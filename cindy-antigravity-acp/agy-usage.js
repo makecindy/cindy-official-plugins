@@ -86,11 +86,35 @@ function usageEnvironment(options) {
     : env;
 }
 
-async function readUsage(options) {
+const VERIFICATION_CONTINUE = 'https://developers.google.com/gemini-code-assist/auth/auth_success_gemini';
+const VERIFICATION_URL_RE = /https:\/\/accounts\.google\.com\/v3\/signin\/continue\?[^\s"'<>]+/g;
+
+/**
+ * Google's "Verify your account to continue" page, from agy's own `/usage` error report. Only the
+ * Google sign-in continuation that returns to Gemini Code Assist is accepted, never another link.
+ */
+function verificationUrlFromReport(report) {
+  if (report?.status !== 'ERROR' || typeof report.error !== 'string' || report.error.length > 8192) return null;
+  if (!/verify your account/i.test(report.error)) return null;
+  const found = report.error.match(VERIFICATION_URL_RE);
+  for (const raw of (found || []).reverse()) {
+    if (raw.length > 2048) continue;
+    try {
+      const url = new URL(raw);
+      if (url.origin === 'https://accounts.google.com' && !url.username && !url.password &&
+          url.pathname === '/v3/signin/continue' && url.searchParams.get('plt') &&
+          url.searchParams.get('continue') === VERIFICATION_CONTINUE) return url.href;
+    } catch { /* Unrecognized provider response. */ }
+  }
+  return null;
+}
+
+/** The account's quota, or why it has none: `verificationUrl` when Google wants the account verified. */
+async function readUsageReport(options) {
   const accountDir = options && typeof options.accountDir === 'string' && options.accountDir ? options.accountDir : undefined;
-  if (accountDir && (accountDirProblem(accountDir, options) || !hasVerifiedIsolatedSignIn(accountDir, options))) return null;
+  if (accountDir && (accountDirProblem(accountDir, options) || !hasVerifiedIsolatedSignIn(accountDir, options))) return { usage: null };
   const executable = resolveAgy(options);
-  if (!executable) return null;
+  if (!executable) return { usage: null };
   const launchOptions = {
     ...options,
     env: usageEnvironment(options),
@@ -120,14 +144,20 @@ async function readUsage(options) {
         if (/Authentication required/i.test(stderrTail)) stop();
       });
     });
-    if (code !== 0 || length > 128 * 1024) return null;
+    if (length > 128 * 1024) return { usage: null };
+    if (code !== 0) {
+      let failure = null;
+      try { failure = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { /* not agy's report */ }
+      const verificationUrl = verificationUrlFromReport(failure);
+      return verificationUrl ? { usage: null, verificationUrl } : { usage: null };
+    }
     const report = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     const usage = usageFromReport(report);
-    if (!usage || !report.command.data.groups.some(group => typeof group?.name === 'string' && familyForGroup(group.name.trim()))) return usage;
+    if (!usage || !report.command.data.groups.some(group => typeof group?.name === 'string' && familyForGroup(group.name.trim()))) return { usage };
 
     // Reuse the account's dedicated model-list session without switching models to probe efforts.
     const remaining = deadline - Date.now();
-    if (remaining <= 0) return usage;
+    if (remaining <= 0) return { usage };
     let catalogTimer;
     try {
       const catalog = await listModels({ sessionId: readModelSession(options) }, {
@@ -137,9 +167,9 @@ async function readUsage(options) {
         onSpawn: probe => { catalogTimer = setTimeout(() => killTree(probe, 'SIGKILL'), remaining); },
       });
       if (catalog.sessionId) rememberModelSession(catalog.sessionId, options);
-      return usageFromReport(report, catalog.models);
+      return { usage: usageFromReport(report, catalog.models) };
     } catch {
-      return usage;
+      return { usage };
     } finally {
       clearTimeout(catalogTimer);
     }
@@ -147,6 +177,10 @@ async function readUsage(options) {
     clearTimeout(timer);
     process.removeListener('exit', stop);
   }
+}
+
+async function readUsage(options) {
+  return (await readUsageReport(options)).usage;
 }
 
 // The on-demand worker may be recycled before the next poll. Store only the
@@ -202,5 +236,5 @@ function recordDefaultUsage(result) {
 
 function resetDefaultUsage() { setRetry(null); }
 
-module.exports = { usageEnvironment, readUsage, usageFromReport, windowMinutesOf,
+module.exports = { usageEnvironment, readUsage, readUsageReport, usageFromReport, verificationUrlFromReport, windowMinutesOf,
   defaultUsageCoolingDown, recordDefaultUsage, resetDefaultUsage };

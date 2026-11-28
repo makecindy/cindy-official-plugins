@@ -99,6 +99,13 @@ if (args.at(-1) === '/usage') {
     process.stderr.write('Authentication required. Please visit the URL to log in:\\n');
     process.exit(1);
   }
+  if (process.env.FAKE_USAGE_VERIFY && fs.existsSync(process.env.FAKE_USAGE_VERIFY)) {
+    // agy 1.5.19's report when Google wants the account verified (link shape as agy prints it).
+    process.stdout.write(JSON.stringify({ conversation_id: '', status: 'ERROR', response: '',
+      error: 'Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.\\n\\n' +
+        'Please verify your account in your browser to continue:\\n' + fs.readFileSync(process.env.FAKE_USAGE_VERIFY, 'utf8') }));
+    process.exit(1);
+  }
   const rem = typeof tok.fake_remaining === 'number' ? tok.fake_remaining : 0.75;
   process.stdout.write(JSON.stringify({
     status: 'SUCCESS',
@@ -503,6 +510,42 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
     fs.rmSync(usageGate);
     assert.equal((await stale).result, null);
     assert.ok((await poll()).result.windows.length, 'next refresh starts immediately');
+  });
+
+  test('an account Google wants verified reports the verification page and becomes usable once verified', async (t) => {
+    // Basis: a newly added Google account can be signed in yet refused by Google until verified in a
+    // browser; Cindy showed no quota and no reason. Minimal failing input: /usage answers agy's
+    // eligibility error. Tier: worker integration with the fake agy.
+    const fx = makeMultiFixture(t);
+    const acct = path.join(fx.dir, 'acct-verify');
+    fs.mkdirSync(acct, { recursive: true });
+    const verifyFile = path.join(fx.dir, 'verify-url');
+    const page = 'https://accounts.google.com/v3/signin/continue?plt=example-test-token&continue=' +
+      'https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn&authuser';
+    const worker = startWorker({ ...fx.env, FAKE_USAGE_VERIFY: verifyFile });
+    t.after(() => worker.close());
+
+    fs.writeFileSync(fx.nextLoginFile, JSON.stringify({ email: 'new@example.test', remaining: 0.6 }));
+    assert.deepEqual((await worker.call('accountLogin', { harnessId: 'agy', accountDir: acct, methodId: 'oauth-personal' })).result, { ok: true });
+    fs.writeFileSync(verifyFile, page);
+
+    assert.equal((await worker.call('usage', { harnessId: 'agy', accountDir: acct })).result, null);
+    const waiting = (await worker.call('accountStatus', { harnessId: 'agy', accountDir: acct })).result;
+    assert.equal(waiting.state, 'signed-in');
+    assert.equal(waiting.verification.url, new URL(page).href);
+
+    // Another link in the report is never offered.
+    fs.writeFileSync(verifyFile, 'https://example.test/v3/signin/continue?plt=x');
+    assert.equal((await worker.call('usage', { harnessId: 'agy', accountDir: acct })).result, null);
+    assert.equal((await worker.call('accountStatus', { harnessId: 'agy', accountDir: acct })).result.verification.url, new URL(page).href,
+      'an unrecognized report keeps the last known page');
+
+    // Verified in the browser: the next status read checks again and the quota is readable.
+    fs.rmSync(verifyFile);
+    const verified = (await worker.call('accountStatus', { harnessId: 'agy', accountDir: acct })).result;
+    assert.equal(verified.state, 'signed-in');
+    assert.equal(verified.verification, undefined);
+    assert.equal((await worker.call('usage', { harnessId: 'agy', accountDir: acct })).result.windows[0].remainingPercent, 60);
   });
 
   test('worker signs in two isolated accounts independently, deduplicates same email via fingerprint, and reads per-account usage', async (t) => {

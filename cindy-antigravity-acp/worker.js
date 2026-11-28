@@ -17,10 +17,13 @@
  *      | { supported: false, reason: 'not-installed' | 'not-signed-in' } | { supported: true, error, detail? }
  *     Asks agy over ACP in the plugin's one dedicated session (see agy-models.js); `tier` is the
  *     subscription tier name agy reports.
- *   accountStatus({ harnessId, accountDir? }) -> { state: 'signed-in', identity?, plan?, fingerprint? } | { state: 'signed-out' } | null
+ *   accountStatus({ harnessId, accountDir? }) -> { state: 'signed-in', identity?, plan?, fingerprint?, verification? } | { state: 'signed-out' } | null
  *     Cindy's engine accounts (the engine publishes `accounts: { methods: [{ id: 'oauth-personal', kind: 'browser' }] }`):
  *     reads either the original agy login (no `accountDir`) or an isolated account directory Cindy created.
  *     `identity.email` and `fingerprint` come from agy's own log of the check, for both alike.
+ *     `verification: { url }` when the last /usage of this account got Google's "Verify your account
+ *     to continue": Cindy shows the page to open and keeps tasks off the account. While it is set,
+ *     each status read checks again with its own /usage (older Cindy ignores the field).
  *   accountLogin({ harnessId, accountDir?, methodId: 'oauth-personal' }) -> { ok: true } | { ok: false, error, message? }
  *     Runs agy's Google browser sign-in for the original login or `accountDir`, sending `progress`
  *     notifications every 10 s while waiting.
@@ -47,7 +50,7 @@ const { accountDirProblem, hasVerifiedIsolatedSignIn } = require('./agy-account-
 const { detectAgy, readCustomAgyConfig, runVersion, validateCustomPath, writeCustomAgyPath } = require('./resolve-agy.js');
 const { listModels, readModelSession, rememberModelSession } = require('./agy-models.js');
 const account = require('./agy-account.js');
-const { readUsage, defaultUsageCoolingDown, recordDefaultUsage, resetDefaultUsage } = require('./agy-usage.js');
+const { readUsageReport, defaultUsageCoolingDown, recordDefaultUsage, resetDefaultUsage } = require('./agy-usage.js');
 
 const HARNESS_ID = 'agy';
 /** Cindy waits 26 s for accountStatus; answer "unknown" before that rather than not at all. */
@@ -98,6 +101,10 @@ function targetAccountOf(params, harnessRequired) {
 
 const usageReads = new Map();
 const accountStatusReads = new Map();
+// Accounts Google asked to verify in a browser ("Verify your account to continue"), learned from
+// /usage: key -> the verification page. In memory only; a later successful /usage clears it.
+const verificationUrls = new Map();
+const verificationProbes = new Map();
 const rememberedPlans = new Map();
 const signedInAccountDirs = new Set();
 let maintenanceActive = false;
@@ -110,6 +117,8 @@ let activeLoginKey = null;
 function clearAccountCaches() {
   resetDefaultUsage();
   usageReads.clear();
+  verificationUrls.clear();
+  verificationProbes.clear();
   accountStatusReads.clear();
   rememberedPlans.clear();
   signedInAccountDirs.clear();
@@ -146,6 +155,7 @@ function runAccountLogin(accountDir, timeoutMs) {
   if (activeLoginPromise) return Promise.resolve({ ok: false, error: 'busy' });
   activeLoginKey = key;
   usageReads.delete(key);
+  verificationUrls.delete(key);
   const options = {
     ...(accountDir ? { accountDir } : {}),
     ...(timeoutMs ? { timeoutMs } : {}),
@@ -175,6 +185,33 @@ function runAccountLogin(accountDir, timeoutMs) {
   return run;
 }
 
+function rememberVerification(key, report) {
+  if (report && report.verificationUrl) verificationUrls.set(key, report.verificationUrl);
+  else if (report && report.usage) verificationUrls.delete(key);
+}
+
+/**
+ * While an account waits for verification, every status read checks again with its own /usage, so
+ * Cindy sees the account become usable as soon as the user has verified it in the browser.
+ */
+function probeVerification(key, accountDir) {
+  let probe = verificationProbes.get(key);
+  if (!probe) {
+    probe = readUsageReport(accountDir ? { accountDir } : undefined)
+      .catch(() => ({ usage: null }))
+      .then((report) => {
+        if (verificationProbes.get(key) !== probe) return;
+        rememberVerification(key, report);
+        if (!accountDir && report.usage) recordDefaultUsage(report.usage);
+      })
+      .finally(() => {
+        if (verificationProbes.get(key) === probe) verificationProbes.delete(key);
+      });
+    verificationProbes.set(key, probe);
+  }
+  return probe;
+}
+
 const handlers = {
   cliMaintenance(params) {
     const mutating = params && (params.action === 'install' || params.action === 'update');
@@ -201,12 +238,14 @@ const handlers = {
           // The provider page can request status and usage concurrently. Share its silent ACP
           // check and leave time for the 12-second /usage within the host's request deadline.
           const status = await withDeadline(handlers.accountStatus(params), 10000, null);
-          if (status?.state !== 'signed-in' || usageReads.get(key) !== read) return null;
+          // A verification check already ran /usage for this status read.
+          if (status?.state !== 'signed-in' || status.verification || usageReads.get(key) !== read) return null;
         }
-        const result = await readUsage(accountDir ? { accountDir } : undefined).catch(() => null);
+        const report = await readUsageReport(accountDir ? { accountDir } : undefined).catch(() => ({ usage: null }));
         if (usageReads.get(key) !== read) return null;
-        if (!accountDir) recordDefaultUsage(result);
-        return result;
+        rememberVerification(key, report);
+        if (!accountDir) recordDefaultUsage(report.usage);
+        return report.usage;
       })().finally(() => {
         if (usageReads.get(key) === read) usageReads.delete(key);
       });
@@ -239,8 +278,9 @@ const handlers = {
         ...(sessionId ? { sessionId } : {}),
         ...(fallbackPlan ? { fallbackPlan } : {}),
       };
-      read = account.accountStatus(statusParams, options)
-        .then((result) => {
+      const probe = verificationUrls.has(key) ? probeVerification(key, accountDir) : null;
+      read = Promise.all([account.accountStatus(statusParams, options), probe])
+        .then(([result]) => {
           if (accountStatusReads.get(key) !== read) return null;
           if (accountDir) {
             if (result && result.state === 'signed-in') {
@@ -254,7 +294,9 @@ const handlers = {
           } else if (result && result.state === 'signed-out') {
             rememberedPlans.delete('');
           }
-          return result;
+          if (result && result.state === 'signed-out') verificationUrls.delete(key);
+          const verificationUrl = result && result.state === 'signed-in' ? verificationUrls.get(key) : undefined;
+          return verificationUrl ? { ...result, verification: { url: verificationUrl } } : result;
         }, () => null)
         .finally(() => {
           if (accountStatusReads.get(key) === read) accountStatusReads.delete(key);
