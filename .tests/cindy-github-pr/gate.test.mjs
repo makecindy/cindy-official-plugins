@@ -1173,6 +1173,30 @@ test('终态退避端到端: 复用调度 --ack 后不每 5 分钟空转，且�
   assert.equal(fx.snapshotRuns(), readsBeforeAckSkip, '次日仍保持静默，不再重复唤醒');
 });
 
+test('closed terminal silence checks daily and resumes observation after a missed reopen event', async (t) => {
+  const fx = createFixture(t);
+  fx.setSnapshot(snap({ state: 'CLOSED', closed: true, verdict: 'CLOSED' }));
+  assert.equal((await fx.run(['--json'])).code, 0);
+  assert.equal((await fx.run(['--ack'])).code, 0);
+  fx.writeState({ terminalSilenced: true, terminalPassCount: 4 });
+  const args = ['--pacing', '--json'];
+  const reads = fx.snapshotRuns();
+  fx.advance(60);
+  assert.equal((await fx.run(args)).code, 2);
+  assert.equal(fx.snapshotRuns(), reads, 'closed PR stays silent between daily reads');
+  fx.advance(24 * 60 - 60);
+  const stillClosed = await fx.run(args);
+  assert.equal(stillClosed.code, 2);
+  assert.equal(stillClosed.json().reason, 'terminal-silent');
+  assert.equal(fx.snapshotRuns(), reads + 1, 'daily check reads the real PR state');
+  fx.setSnapshot(snap());
+  fx.advance(24 * 60);
+  await fx.run(args);
+  assert.equal(fx.snapshotRuns(), reads + 2, 'reopen is detected without a host trigger');
+  assert.equal(fx.readState().closed, false);
+  assert.equal(fx.readState().terminalSilenced, undefined);
+});
+
 test('宿主触发完整快照会用 snap.probe 刷新探测基线，下一轮普通巡检直接命中 unchanged', async (t) => {
   const fx = createFixture(t);
   const freshProbe = { status: 'OPEN false MERGEABLE aaa1111  SUCCESS:2 ', remarks: '0  0  0', base: 'base-1' };

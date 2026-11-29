@@ -131,7 +131,8 @@ const DEFAULT_RETRY_BACKOFF_MINUTES = 30;
  * Wait interval (minutes) before issuing one final manual-action reminder after a merged/closed PR
  * exhausts its initial cleanup passes and the schedule is still alive (e.g. a custom hook or
  * non-owned schedule the agent cannot delete or pause). Once that single final reminder has run,
- * subsequent ticks stay silent (`terminal-silent`) until a closed PR reopens or a new follow-up starts.
+ * subsequent ticks do not wake the model. A closed, unmerged PR is read once daily to detect
+ * reopening even if the host misses its watch event; a merged PR stays fully silent.
  */
 const TERMINAL_REMINDER_DELAY_MINUTES = 30;
 

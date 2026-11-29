@@ -127,6 +127,10 @@ test('pacing: each stage looks at its own interval; fast reasons look every tick
     nextAt: null,
   });
   assert.equal(pacingDue({ ...terminalSilent, pendingWatch: undefined }, T0 + 24 * 60 * MIN, { triggered: true }).due, true, '宿主事件触发仍可穿透以检测重开');
+  const closedSilent = { ...terminalSilent, merged: false, closed: true, pendingWatch: undefined };
+  assert.equal(pacingDue(closedSilent, T0 + 24 * 60 * MIN - 2 * MIN).due, false);
+  assert.equal(pacingDue(closedSilent, T0 + 24 * 60 * MIN).due, true, '关闭后每日检查重开，不依赖宿主事件');
+  assert.equal(pacingDue({ ...closedSilent, lastFullReadAt: T0 + 24 * 60 * MIN }, T0 + 24 * 60 * MIN).due, false, '已检查仍关闭时重新计时');
 
   // retry-backoff: unacknowledged updates waiting for their next retry window skip with zero API calls,
   // while host triggers still break in immediately and expiry resumes at fast pace.
