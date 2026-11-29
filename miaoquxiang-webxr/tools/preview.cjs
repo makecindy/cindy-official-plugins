@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
-const { readyBuild, fail, hash } = require('./project.cjs');
+const { readyBuild, fail, hash, regularFile, diagnosticLimit } = require('./project.cjs');
 
 const types = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
@@ -26,11 +26,16 @@ function browserReporter(endpoint, buildId) {
       const match = error?.stack?.match(/(http[^\\s)]+):(\\d+):(\\d+)/);
       return match ? {source:match[1],line:Number(match[2]),column:Number(match[3]),stack:error.stack.slice(0,4000)} : {};
     }
+    let quotaReached = false;
     function send(event) {
+      if (quotaReached) return;
       const data = {...event, buildId, occurredAt: new Date().toISOString()};
       fetch(endpoint, {method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify(data),keepalive:true}).then(response => {
-          if (!response.ok) warning('预览诊断保存失败 HTTP ' + response.status);
+          if (response.status === 429) {
+            if (!quotaReached) warning('本次构建的诊断日志已达到上限');
+            quotaReached = true;
+          } else if (!response.ok) warning('预览诊断保存失败 HTTP ' + response.status);
         }).catch(error => warning('预览诊断保存失败',error.message));
     }
     addEventListener('error', event => {
@@ -61,8 +66,11 @@ class Previews {
     if (this.sessions.has(key)) return this.describe(this.sessions.get(key));
     const prefix = '/' + build.buildId + '/' + crypto.randomBytes(16).toString('hex') + '/';
     const endpoint = prefix + '__diagnostics';
-    const reportFile = path.join(build.root, 'runtime.jsonl');
+    const buildRelative = '.webxr/builds/' + build.buildId;
+    const reportRelative = buildRelative + '/runtime.jsonl';
+    const reportFile = path.join(build.dir, reportRelative);
     let origin;
+    let quotaReported = false;
     const server = http.createServer((request, response) => {
       response.setHeader('Cache-Control', 'no-store');
       response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -105,7 +113,17 @@ class Previews {
               file: source, line: event.line, column: event.column, stack: event.stack,
               occurredAt: event.occurredAt, receivedAt: new Date().toISOString(),
             };
-            fs.appendFileSync(reportFile, JSON.stringify(diagnostic) + '\n');
+            const record = JSON.stringify(diagnostic) + '\n';
+            const size = regularFile(build.dir, reportRelative)?.size || 0;
+            const nextSize = size + Buffer.byteLength(record);
+            if (nextSize > diagnosticLimit) {
+              if (!quotaReported) {
+                process.stderr.write('PREVIEW_DIAGNOSTIC_LIMIT build=' + build.buildId + ' attemptedBytes=' + nextSize + ' limit=' + diagnosticLimit + '\n');
+                quotaReported = true;
+              }
+              return reject(429, '本次构建的诊断日志已达到上限');
+            }
+            fs.appendFileSync(reportFile, record);
             response.writeHead(204).end();
           } catch (error) {
             process.stderr.write('PREVIEW_DIAGNOSTIC_FAILED ' + error.message + '\n');
@@ -125,6 +143,7 @@ class Previews {
       }
       if (!Object.hasOwn(build.manifest.hashes, file)) return reject(404, '构建中没有该文件');
       try {
+        if (!regularFile(build.dir, buildRelative + '/site/' + file)) return reject(409, '构建文件位置异常，请重新构建');
         const content = fs.readFileSync(path.join(build.root, 'site', file));
         if (hash(content) !== build.manifest.hashes[file]) {
           return reject(409, '构建文件校验失败，请重新构建');

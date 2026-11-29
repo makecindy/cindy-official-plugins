@@ -4,7 +4,7 @@ const os = require('node:os');
 const net = require('node:net');
 const http = require('node:http');
 const crypto = require('node:crypto');
-const { readyBuild, fail, hash, buildRevision } = require('./project.cjs');
+const { readyBuild, fail, hash, buildRevision, shareFiles, regularFile } = require('./project.cjs');
 const { writeClipboard } = require('./clipboard.cjs');
 
 const types = {
@@ -70,9 +70,13 @@ class LanPreview {
     const prefix = '/' + build.buildId + '/' + crypto.randomBytes(16).toString('hex') + '/';
     const shareId = crypto.randomUUID();
     const workTitle = typeof title === 'string' && title.trim() ? title.slice(0, 100) : path.basename(build.dir);
-    const files = Object.entries(build.manifest.hashes).sort(([a], [b]) => a.localeCompare(b)).map(([file, sha256]) => ({
-      path: file, bytes: fs.statSync(path.join(build.root, 'site', file)).size, sha256,
-    }));
+    const published = await shareFiles(build);
+    const siteRelative = '.webxr/builds/' + build.buildId + '/site/';
+    const files = [...published].sort((a, b) => a.localeCompare(b)).map(file => {
+      const stat = regularFile(build.dir, siteRelative + file);
+      if (!stat) fail('BUILD_CHANGED', '构建文件缺失，请重新构建。', { file, buildId: build.buildId });
+      return { path: file, bytes: stat.size, sha256: build.manifest.hashes[file] };
+    });
     if (files.length > 2048 || files.some(file => file.bytes > 64 * 1024 * 1024 || ['__share', '__instance', '__diagnostics', '__diagnostics.js'].includes(file.path.toLowerCase())) ||
         files.reduce((sum, file) => sum + file.bytes, 0) > 256 * 1024 * 1024)
       fail('LAN_SHARE_LIMIT', '作品超出局域网接收范围，请减少素材或移除保留的接口文件名。');
@@ -99,12 +103,11 @@ class LanPreview {
         response.end(request.method === 'HEAD' ? '' : receipt);
         return;
       }
-      if (!file || file.startsWith('.') || file.includes('\\') || file.split('/').includes('..') || !Object.hasOwn(build.manifest.hashes, file))
+      if (!file || file.startsWith('.') || file.includes('\\') || file.split('/').includes('..') || !published.has(file))
         return reject(404, '分享中没有该文件');
       try {
         const filePath = path.join(build.root, 'site', file);
-        const boundary = fs.realpathSync(path.join(build.root, 'site')) + path.sep;
-        if (!fs.realpathSync(filePath).startsWith(boundary)) return reject(409, '构建文件位置异常，请重新构建');
+        if (!regularFile(build.dir, siteRelative + file)) return reject(409, '构建文件位置异常，请重新构建');
         const content = fs.readFileSync(filePath);
         if (hash(content) !== build.manifest.hashes[file]) {
           process.stderr.write('LAN_BUILD_HASH_MISMATCH build=' + build.buildId + ' file=' + file + '\n');
