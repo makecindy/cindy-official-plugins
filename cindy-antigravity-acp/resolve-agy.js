@@ -493,9 +493,12 @@ function spawnAgy(agyPath, args, options) {
       throw error;
     }
     allowedGeminiDir = geminiDirOf(accountDir, options);
-  } else if (options && options.isolatedGeminiDir) {
-    // Remote-workspace hooks use an empty per-launch Gemini directory so the default agent
-    // cannot load this computer's global MCP servers or plugins. Only this launch owns it.
+  }
+  if (options && options.isolatedGeminiDir) {
+    // Remote-workspace hooks use a private per-launch Gemini directory (with an empty config/
+    // and linked antigravity-cli app data) so the default agent cannot load host global MCP
+    // servers or plugins. Only this launch owns it; when paired with an added account, it
+    // replaces accountDir's `--gemini-dir` while accountDir still enforces file token storage.
     const expected = options.cwd && ctx.p.join(options.cwd, '.gemini');
     if (!expected || options.isolatedGeminiDir !== expected) throw new Error('Invalid isolated Gemini directory');
     allowedGeminiDir = expected;
