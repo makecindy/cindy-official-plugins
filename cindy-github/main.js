@@ -196,10 +196,10 @@ var MESSAGES = {
     prAutoArchiveHint: '你看过已合并的卡片、离开这个任务后归档；有未提交的改动时保留',
     prIndependentFollow: '在独立任务中跟进 PR',
     prIndependentFollowHint: '发布后自动为 PR 新建隔离工作区的独立任务跟进，避免与开发会话互相排队阻塞',
+    prCardAutoMerge: '本 PR 全绿后自动合并（#{number}）',
+    prCardAutoMergeHint: '仅限当前 PR；CI、评审与分支规则全部通过后自动合并，转草稿或改目标分支后自动撤销',
     prRepoAutoMerge: '本仓库全绿自动合并（{repo}）',
     prRepoAutoMergeHint: '仅限当前仓库与当前 GitHub 账号，绝不跨仓库继承；CI、评审与分支规则全部通过后自动合并',
-    prAutoMergeOn: '全绿后自动合并',
-    prAutoMergeOff: '取消自动合并',
     prAutoMergeActive: '已设全绿自动合并',
     prAutoMergeRepoActive: '本仓库已开启全绿自动合并',
     prAutoMergeFailed: '未能保存自动合并策略，请稍后再试',
@@ -382,10 +382,10 @@ var MESSAGES = {
     prAutoArchiveHint: 'Archive the task after you have seen it merged and moved on; kept while anything is uncommitted',
     prIndependentFollow: 'Follow PRs in an independent task',
     prIndependentFollowHint: 'Hand off PR follow-up to a dedicated task with an isolated worktree so long dev sessions do not block it',
+    prCardAutoMerge: 'Auto-merge this PR when green (#{number})',
+    prCardAutoMergeHint: 'Scoped strictly to this PR; merges once CI, reviews and rules pass, and revokes if converted to draft or retargeted',
     prRepoAutoMerge: 'Auto-merge green PRs in {repo}',
     prRepoAutoMergeHint: 'Scoped strictly to this repository and your GitHub account, never inherited across repos; merges once CI, reviews and rules pass',
-    prAutoMergeOn: 'Auto-merge when green',
-    prAutoMergeOff: 'Cancel auto-merge',
     prAutoMergeActive: 'Auto-merge when green is on',
     prAutoMergeRepoActive: 'Repo auto-merge when green is on',
     prAutoMergeFailed: 'Could not save the auto-merge policy. Try again later.',
@@ -568,10 +568,10 @@ var MESSAGES = {
     prAutoArchiveHint: 'マージ済みのカードを見てこのタスクを離れたらアーカイブします。未コミットの変更があるときは残します',
     prIndependentFollow: '独立タスクで PR をフォロー',
     prIndependentFollowHint: '作成後に隔離 worktree 付きの専用タスクへ引き継ぎ、開発セッションのキュー詰まりを防ぎます',
+    prCardAutoMerge: 'この PR を全通過後に自動マージ（#{number}）',
+    prCardAutoMergeHint: 'この PR のみ有効。CI・レビュー・ルール通過後にマージし、下書き化やベース変更時に解除されます',
     prRepoAutoMerge: 'このリポジトリで全通過後に自動マージ（{repo}）',
     prRepoAutoMergeHint: 'このリポジトリと現在の GitHub アカウントのみ有効（他リポジトリへ引き継ぎません）。CI・レビュー・ルール通過後にマージします',
-    prAutoMergeOn: '全通過後に自動マージ',
-    prAutoMergeOff: '自動マージを解除',
     prAutoMergeActive: '全通過後の自動マージ有効',
     prAutoMergeRepoActive: 'リポジトリ自動マージ有効',
     prAutoMergeFailed: '自動マージ設定を保存できませんでした。しばらくしてから再試行してください',
@@ -754,10 +754,10 @@ var MESSAGES = {
     prAutoArchiveHint: '병합된 카드를 보고 이 작업을 떠나면 보관합니다. 커밋하지 않은 변경이 있으면 남겨 둡니다',
     prIndependentFollow: '독립 작업에서 PR 팔로우',
     prIndependentFollowHint: '게시 후 격리된 worktree를 가진 전용 작업으로 넘겨 긴 개발 세션의 대기열 차단을 방지합니다',
+    prCardAutoMerge: '이 PR 통과 시 자동 병합(#{number})',
+    prCardAutoMergeHint: '이 PR에만 적용됩니다. CI·리뷰·규칙 통과 후 자동 병합하며, 초안 전환이나 대상 브랜치 변경 시 해제됩니다',
     prRepoAutoMerge: '이 저장소 전체 통과 시 자동 병합({repo})',
     prRepoAutoMergeHint: '현재 저장소와 현재 GitHub 계정에만 적용되며 다른 저장소로 상속되지 않습니다. CI·리뷰·규칙 통과 후 자동 병합합니다',
-    prAutoMergeOn: '통과 시 자동 병합',
-    prAutoMergeOff: '자동 병합 해제',
     prAutoMergeActive: '통과 시 자동 병합 켜짐',
     prAutoMergeRepoActive: '저장소 자동 병합 켜짐',
     prAutoMergeFailed: '자동 병합 정책을 저장하지 못했습니다. 잠시 후 다시 시도하세요',
@@ -3849,11 +3849,42 @@ function prModelRow(settings) {
   return '<div style="padding:8px">' + head + picker + '</div>';
 }
 
+function prCanShowCardAutoMergeSetting(card, settings) {
+  if (!card || !card.pr || card.stage !== 'open' || card.pr.draft || !hasCardScheduler()) return false;
+  if (isCardAutoMergeEnabled(card)) return true;
+  if (isRepoAutoMergeEnabled(settings, card.repo)) return false;
+  return !card.mergeUncertain && (card.pr.mergeEligible === true || !!card.pr.merge);
+}
+
+function prAutoMergeNotice(card, settings) {
+  if (isRepoAutoMergeEnabled(settings, card.repo)) {
+    return '<div style="margin-top:4px;color:var(--text-secondary)">' +
+      prEsc(settings.autoFollow && prAutoMergeHasFollow(card) ? t('prAutoMergeRepoActive') : t('prAutoMergeNeedsFollow')) +
+      '</div>';
+  }
+  if (isCardAutoMergeEnabled(card)) {
+    return '<div style="margin-top:4px;color:var(--text-secondary)">' +
+      prEsc(prAutoMergeHasFollow(card) ? t('prAutoMergeActive') : t('prAutoMergeNeedsFollow')) +
+      '</div>';
+  }
+  return '';
+}
+
 function prSettingsPanel(settings, card) {
+  var showCardAutoMerge = prCanShowCardAutoMergeSetting(card, settings);
+  var cardAutoMergeOn = showCardAutoMerge && isCardAutoMergeEnabled(card);
   var controls = prSettingRow('prset:rename', t('prAutoRename'), t('prAutoRenameHint'), settings.autoRename) +
     prSettingRow('prset:follow', t('prAutoFollow'), t('prAutoFollowHint'), settings.autoFollow) +
     prSettingRow('prset:independent', t('prIndependentFollow'), t('prIndependentFollowHint'), settings.independentFollow) +
     prSettingRow('prset:archive', t('prAutoArchive'), t('prAutoArchiveHint'), settings.autoArchive) +
+    (showCardAutoMerge
+      ? prSettingRow(
+        'prset:pr-auto-merge',
+        t('prCardAutoMerge', { number: card.pr.number }),
+        prAutoMergeHasFollow(card) ? t('prCardAutoMergeHint') : t('prAutoMergeNeedsFollow'),
+        cardAutoMergeOn
+      )
+      : '') +
     (card && card.repo && hasCardScheduler()
       ? prSettingRow('prset:repo-auto-merge', t('prRepoAutoMerge', { repo: card.repo }), t('prRepoAutoMergeHint'), isRepoAutoMergeEnabled(settings, card.repo))
       : '') +
@@ -4187,29 +4218,11 @@ function renderPrCard(card, settings) {
           actions = prPillButton('pr:merge-cancel:' + confirmation.revision, t('prMergeCancel')) +
             prCtaButton('pr:merge-confirm:' + confirmation.revision, t('prMergeConfirm'));
         } else {
-          if (isRepoAutoMergeEnabled(settings, card.repo)) {
-            left += '<div style="margin-top:4px;color:var(--text-secondary)">' + prEsc(settings.autoFollow && prAutoMergeHasFollow(card) ? t('prAutoMergeRepoActive') : t('prAutoMergeNeedsFollow')) + '</div>';
-          } else if (isCardAutoMergeEnabled(card)) {
-            left += '<div style="margin-top:4px;color:var(--text-secondary)">' + prEsc(prAutoMergeHasFollow(card) ? t('prAutoMergeActive') : t('prAutoMergeNeedsFollow')) + '</div>';
-            actions += prQuietButton('pr:auto-merge-off', t('prAutoMergeOff'));
-          } else if (hasCardScheduler() && prAutoMergeHasFollow(card)) {
-            actions += prQuietButton('pr:auto-merge-on', t('prAutoMergeOn'));
-          } else if (hasCardScheduler()) {
-            left += '<div style="margin-top:4px;color:var(--text-secondary)">' + prEsc(t('prAutoMergeNeedsFollow')) + '</div>';
-          }
+          left += prAutoMergeNotice(card, settings);
           actions += prMergeButton(card, true);
         }
       } else if (prMayMergeWhenClean(card)) {
-        if (isRepoAutoMergeEnabled(settings, card.repo)) {
-          left += '<div style="margin-top:4px;color:var(--text-secondary)">' + prEsc(settings.autoFollow && prAutoMergeHasFollow(card) ? t('prAutoMergeRepoActive') : t('prAutoMergeNeedsFollow')) + '</div>';
-        } else if (isCardAutoMergeEnabled(card)) {
-          left += '<div style="margin-top:4px;color:var(--text-secondary)">' + prEsc(prAutoMergeHasFollow(card) ? t('prAutoMergeActive') : t('prAutoMergeNeedsFollow')) + '</div>';
-          actions += prQuietButton('pr:auto-merge-off', t('prAutoMergeOff'));
-        } else if (hasCardScheduler() && prAutoMergeHasFollow(card)) {
-          actions += prQuietButton('pr:auto-merge-on', t('prAutoMergeOn'));
-        } else if (hasCardScheduler()) {
-          left += '<div style="margin-top:4px;color:var(--text-secondary)">' + prEsc(t('prAutoMergeNeedsFollow')) + '</div>';
-        }
+        left += prAutoMergeNotice(card, settings);
         actions += prMergeButton(card, false);
       }
       if (!card.mergeConfirmation) {
@@ -6286,10 +6299,11 @@ async function prCardAction(msg) {
         }
       }
     }
-  } else if ((action === 'pr:auto-merge-on' || action === 'pr:auto-merge-off') && card.pr && card.stage === 'open') {
+  } else if ((action === 'prset:pr-auto-merge' || action === 'pr:auto-merge-on' || action === 'pr:auto-merge-off') && card.pr && card.stage === 'open') {
+    var turningOffPrAutoMerge = action === 'pr:auto-merge-off' || (action === 'prset:pr-auto-merge' && isCardAutoMergeEnabled(card));
     if (!msg.userActionToken) {
       card.note = t('prAutoMergeFailed');
-    } else if (action === 'pr:auto-merge-off') {
+    } else if (turningOffPrAutoMerge) {
       var clearPrRes = await syncCardAutoMergePolicy({ op: 'clear-pr', repo: card.repo, number: card.pr.number });
       if (!clearPrRes.ok) {
         card.note = t('prAutoMergeFailed');

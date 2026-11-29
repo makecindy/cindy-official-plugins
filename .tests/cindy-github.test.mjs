@@ -103,7 +103,7 @@ test('manifest pins host GitHub login injection to the GitHub API', () => {
   assert.deepEqual(manifest.agent, { hostTools: ['scheduler'] });
   assert.equal(manifest.node.entry, 'node/follow.cjs');
   const auth = manifest.network?.secrets?.find((secret) => secret.key === 'github_pat');
-  assert.equal(manifest.version, '1.5.56');
+  assert.equal(manifest.version, '1.5.57');
   assert.deepEqual(auth, {
     key: 'github_pat',
     label: 'GitHub 登录',
@@ -6735,7 +6735,7 @@ test('A1 decoupling hands off to an independent worktree PR task only for settin
   }
 });
 
-test('Scheme B auto-merge requires explicit human clicks, isolates per-repo scope, rolls back on sync failure, and invalidates on PR changes', async () => {
+test('Scheme B auto-merge lives in gear settings, keeps the main card clean, requires explicit human clicks, isolates per-repo scope, rolls back on sync failure, and invalidates on PR changes', async () => {
   const syncCalls = [];
   let failSync = false;
   const { hostApi, rows } = followScheduler();
@@ -6758,40 +6758,69 @@ test('Scheme B auto-merge requires explicit human clicks, isolates per-repo scop
   viewedSaved.publishedHere = true;
   rt.files.set(`pr-cards/${cardId}.json`, JSON.stringify(viewedSaved));
 
-  // 1) Without verified follow-up, the card must not claim auto-merge is available.
-  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-on"/);
-  assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeNeedsFollow)));
-  await rt.click(cardId, 'pr:auto-merge-on');
+  // 1) Main card face stays clean when auto-merge is off: no footer button and no unsolicited hint.
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-(?:on|off)"/);
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge"/);
+  assert.equal(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeNeedsFollow)), false);
+
+  // Opening gear settings exposes the per-PR toggle (off) with the needs-follow hint until follow starts.
+  await rt.click(cardId, 'prui:settings');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="off"/);
+  assert.match(rt.lastCard(cardId).html, new RegExp(zhCopy.prAutoMergeNeedsFollow));
+  await rt.click(cardId, 'prset:pr-auto-merge');
   assert.equal(syncCalls.length, 0);
   assert.equal(savedCard(rt, cardId).autoMerge, undefined);
-  await rt.click(cardId, 'prui:settings');
   await rt.click(cardId, 'prset:repo-auto-merge');
   assert.equal(syncCalls.length, 0);
   assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeNeedsFollow)));
+
   await rt.click(cardId, 'pr:follow');
   assert.equal(rows.size, 1);
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-on"/);
+  // Even after follow starts, auto-merge stays inside gear settings — never on the main card footer.
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-(?:on|off)"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="off"/);
+  assert.match(rt.lastCard(cardId).html, new RegExp(zhCopy.prCardAutoMergeHint));
 
   // 2) Missing userActionToken is rejected with zero sync calls.
-  await rt.click(cardId, 'pr:auto-merge-on', { userActionToken: undefined });
+  await rt.click(cardId, 'prset:pr-auto-merge', { userActionToken: undefined });
   assert.equal(syncCalls.length, 0);
   assert.equal(savedCard(rt, cardId).autoMerge, undefined);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="off"/);
 
-  // 3) Explicit human click enables per-PR auto-merge and syncs policy.
-  await rt.click(cardId, 'pr:auto-merge-on');
+  // 3) Explicit human click on the settings toggle enables per-PR auto-merge and syncs policy.
+  await rt.click(cardId, 'prset:pr-auto-merge');
   assert.equal(syncCalls.length, 1);
   assert.equal(syncCalls[0].op, 'set-pr');
   assert.equal(syncCalls[0].repo, 'octo/repo');
   assert.equal(syncCalls[0].number, 42);
   assert.equal(syncCalls[0].actor, 'octocat');
   assert.equal(syncCalls[0].base, 'main');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-off"/);
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-(?:on|off)"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="on"/);
   assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeActive)));
+
+  // Turning off via settings fails closed when clear-pr fails, and clears cleanly once sync succeeds.
+  failSync = true;
+  await rt.click(cardId, 'prset:pr-auto-merge');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="on"/);
+  assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeFailed)));
+  failSync = false;
+  await rt.click(cardId, 'prset:pr-auto-merge');
+  assert.equal(syncCalls.at(-1).op, 'clear-pr');
+  assert.equal(savedCard(rt, cardId).autoMerge, undefined);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="off"/);
+  assert.equal(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeActive)), false);
+
+  // Legacy pr:auto-merge-on / pr:auto-merge-off actions from pre-existing cards remain compatible.
+  await rt.click(cardId, 'pr:auto-merge-on');
+  assert.equal(syncCalls.at(-1).op, 'set-pr');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="on"/);
 
   // A stopped schedule invalidates a stale card click without persisting policy.
   rows.get('sch-1').status = 'paused';
+  const syncCountBeforePaused = syncCalls.length;
   await rt.click(cardId, 'pr:auto-merge-on');
-  assert.equal(syncCalls.length, 1);
+  assert.equal(syncCalls.length, syncCountBeforePaused);
   rows.get('sch-1').status = 'active';
 
   // 4) Failed policy clear keeps a pending revocation; later refresh retries even if base returns.
@@ -6799,14 +6828,14 @@ test('Scheme B auto-merge requires explicit human clicks, isolates per-repo scop
   failSync = true;
   await rt.tool({ card_id: cardId });
   assert.equal(savedCard(rt, cardId).autoMerge.revokePending, true);
-  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-off"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="off"/);
   rt.pr.baseRef.name = rt.pr.baseRefName = 'main';
   failSync = false;
   await rt.tool({ card_id: cardId });
   assert.equal(savedCard(rt, cardId).autoMerge, undefined);
   assert.equal(syncCalls.at(-1).op, 'clear-pr');
 
-  // 5) Per-repo toggle requires userActionToken, rolls back on sync failure, and applies strictly to this exact repo.
+  // 5) Per-repo toggle requires userActionToken, rolls back on sync failure, hides redundant off per-PR row, and applies strictly to this exact repo.
   if (!savedCard(rt, cardId).settingsOpen) await rt.click(cardId, 'prui:settings');
   assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:repo-auto-merge" data-ghost-toggle="off"/);
   const syncCountBeforeNoToken = syncCalls.length;
@@ -6825,6 +6854,7 @@ test('Scheme B auto-merge requires explicit human clicks, isolates per-repo scop
   assert.equal(syncCalls.at(-1).repo, 'octo/repo');
   assert.equal(syncCalls.at(-1).actor, 'octocat');
   assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:repo-auto-merge" data-ghost-toggle="on"/);
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge"/);
   assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeRepoActive)));
 
   // Another repo sharing a KV with octo/repo enabled MUST NOT inherit octo/repo's auto-merge setting!
@@ -6836,8 +6866,19 @@ test('Scheme B auto-merge requires explicit human clicks, isolates per-repo scop
   const otherCard = await otherRt.tool({ repo: 'other/proj', pr: 9 });
   assert.equal(visibleText(otherRt.lastCard(otherCard.callId).html).some((line) => line.includes(zhCopy.prAutoMergeRepoActive)), false);
 
-  // Toggling off reads persisted enabled state from KV and clears the repo policy.
+  // Toggling off reads persisted enabled state from KV, clears the repo policy, and restores the per-PR toggle in settings.
   await rt.click(cardId, 'prset:repo-auto-merge');
   assert.equal(syncCalls.at(-1).op, 'clear-repo');
   assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:repo-auto-merge" data-ghost-toggle="off"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="off"/);
+
+  // Non-eligible, draft, or terminal cards do not expose the per-PR auto-merge toggle in settings.
+  rt.pr.isDraft = true;
+  await rt.tool({ card_id: cardId });
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge"/);
+  rt.pr.isDraft = false;
+  rt.pr.state = 'MERGED';
+  rt.pr.merged = true;
+  await rt.tool({ card_id: cardId });
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge"/);
 });
