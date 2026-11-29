@@ -1264,6 +1264,92 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     });
   });
 
+  // Why: inside Cindy (Electron 42.11.12, Node 24.19.0) a recursive fs.rmSync on Windows goes
+  // through a junction and empties the directory it points to; stock Node does not, so neither
+  // CI nor a local `node --test` sees it. Ending a remote task (and the 24-hour sweep at the next
+  // start) then deleted the account's real conversations, brain and file-based sign-in. A child
+  // process replaces fs.rmSync with one that deletes the way Cindy does on Windows (the swap stays
+  // out of the tests running next to this one), so these checks fail on any platform when a link
+  // is still in the directory being removed.
+  if (official) test('remote-workspace cleanup removes the history links on their own, never what they point to', async (t) => {
+    const remote = (await import(pathToFileURL(path.join(root, 'remote-workspace.js')).href)).default;
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-cleanup-'));
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const home = path.join(base, 'home');
+    const real = path.join(home, '.gemini', 'antigravity-cli');
+    const files = {
+      'conversations/earlier.db': 'earlier conversation',
+      'brain/earlier/step.txt': 'earlier step',
+      'antigravity-oauth-token': 'file-token-placeholder',
+    };
+    for (const [name, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(real, name)), { recursive: true });
+      fs.writeFileSync(path.join(real, name), text);
+    }
+    const intact = () => {
+      for (const [name, text] of Object.entries(files)) assert.equal(fs.readFileSync(path.join(real, name), 'utf8'), text, name);
+    };
+    const tmp = path.join(base, 'tmp');
+    fs.mkdirSync(tmp);
+    const launchDir = () => fs.mkdtempSync(path.join(tmp, 'cindy-agy-remote-'));
+    // Current layout: `.gemini/antigravity-cli` is the link.
+    const current = launchDir();
+    remote.prepareIsolatedGeminiDir(path.join(current, '.gemini'), { accountDir: null }, { homeDir: home });
+    assert.equal(fs.lstatSync(path.join(current, '.gemini', 'antigravity-cli')).isSymbolicLink(), true);
+    // Layout of earlier versions, still in temp folders: `conversations` and `brain` are the links.
+    const legacy = launchDir();
+    const legacyAppData = path.join(legacy, '.gemini', 'antigravity-cli');
+    fs.mkdirSync(legacyAppData, { recursive: true });
+    fs.writeFileSync(path.join(legacyAppData, 'conversation_summaries.db'), 'private index');
+    for (const name of ['conversations', 'brain']) {
+      fs.symlinkSync(path.join(real, name), path.join(legacyAppData, name), remote.historyLinkType());
+    }
+
+    const script = path.join(base, 'cleanup.cjs');
+    fs.writeFileSync(script, `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const [entry, mode, tmp, dir] = process.argv.slice(2);
+      const realRmSync = fs.rmSync;
+      const followLinks = (target) => {
+        const stat = fs.statSync(target, { throwIfNoEntry: false });
+        if (stat && stat.isDirectory()) {
+          for (const name of fs.readdirSync(target)) followLinks(path.join(target, name));
+          try { fs.rmdirSync(target); } catch { fs.unlinkSync(target); }
+        } else {
+          realRmSync(target, { force: true });
+        }
+      };
+      let recursive = 0;
+      fs.rmSync = (target, options) => {
+        if (!options || !options.recursive) return realRmSync(target, options);
+        recursive += 1;
+        return followLinks(target);
+      };
+      if (mode === 'stuck') {
+        fs.unlinkSync = fs.rmdirSync = () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); };
+      }
+      const remote = require(entry);
+      remote.removeLaunchDir(dir);
+      remote.removeStaleLaunchDirs(tmp, Date.now() + 25 * 60 * 60 * 1000);
+      process.stdout.write(JSON.stringify({ recursive }));
+    `);
+    const cleanup = (mode, dir) => JSON.parse(execFileSync(process.execPath,
+      [script, path.join(root, 'remote-workspace.js'), mode, tmp, dir], { encoding: 'utf8' }));
+
+    cleanup('follow', current);
+    assert.equal(fs.existsSync(current), false, 'the launch directory is gone');
+    assert.equal(fs.existsSync(legacy), false, 'the stale launch directory of an earlier version is gone');
+    intact();
+
+    // A link that cannot be taken out keeps the whole directory: no recursive delete runs.
+    const stuck = launchDir();
+    remote.prepareIsolatedGeminiDir(path.join(stuck, '.gemini'), { accountDir: null }, { homeDir: home });
+    assert.deepEqual(cleanup('stuck', stuck), { recursive: 0 }, 'nothing is deleted recursively while a link is still there');
+    assert.equal(fs.lstatSync(path.join(stuck, '.gemini', 'antigravity-cli')).isSymbolicLink(), true);
+    intact();
+  });
+
   test('remote-workspace mode refuses an Antigravity CLI older than the version it was checked with', async (t) => {
     const fixture = makeFixture(t); // the fake reports 0.2.2
     const bridge = startBridge(fixture.env, ['--cindy-remote-workspace']);
