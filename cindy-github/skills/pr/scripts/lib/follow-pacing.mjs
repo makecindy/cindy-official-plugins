@@ -35,6 +35,8 @@ export const PACE_MS = {
 export const PACE_SLACK_MS = 60_000;
 export const ACTIVE_WINDOW_MS = 60 * 60_000;
 export const QUIET_AFTER_MS = 6 * 60 * 60_000;
+/** A closed PR can reopen without a host watch event; check a stranded schedule once per day. */
+export const CLOSED_REOPEN_CHECK_MS = 24 * 60 * 60_000;
 export const SETTLE_MAX_MS = 20 * 60_000;
 /** Bot activity this long before the commit was first seen still counts (the check runs on a tick). */
 export const SETTLE_SLACK_MS = 5 * 60_000;
@@ -324,6 +326,16 @@ export function isPendingTerminalBackoffRetry(previous, now, minPassSpacingMs = 
 export function pacingDue(previous, now, { triggered = false, minPassSpacingMs = TICK_MS } = {}) {
   if (triggered) return { due: true, pace: 'fast', reason: 'host-trigger' };
   if (!previous?.watch) return { due: true, pace: 'fast', reason: 'first-check' };
+  if (previous.closed && !previous.merged && previous.terminalSilenced
+    && !isPendingTerminalBackoffRetry(previous, now, minPassSpacingMs)) {
+    const nextAt = (Number(previous.lastFullReadAt) || 0) + CLOSED_REOPEN_CHECK_MS;
+    return { due: now + PACE_SLACK_MS >= nextAt, pace: 'terminal-silent',
+      reason: 'closed-reopen-check', nextAt };
+  }
+  if (previous.merged && previous.terminalSilenced
+    && !isPendingTerminalBackoffRetry(previous, now, minPassSpacingMs)) {
+    return { due: false, pace: 'terminal-silent', reason: 'terminal-silent', nextAt: null };
+  }
   const terminalBackoffUntil = Number(previous.terminalBackoffUntil) || 0;
   if ((previous.merged || previous.closed) && terminalBackoffUntil > now
     && !isPendingTerminalBackoffRetry(previous, now, minPassSpacingMs)) {

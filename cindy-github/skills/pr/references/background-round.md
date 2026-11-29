@@ -22,7 +22,12 @@ Stay silent for observation-only polls and rounds with no user decision or repor
 
 ## Ending following
 
-Before deleting a schedule, confirm its ID, PR, task and exact plugin-generated hook in a fresh read. For a reused or discovered existing schedule, the host lacks conditional deletion: leave it intact and guide the user to stop it in Automation settings using the verified ID. The same applies when the hook has been replaced with a custom command. Do not report stopped until the scheduler confirms absence. Otherwise delete the schedule and verify deletion first; then set `following: false` on its card (add `to_latest: true` when notifying). If deletion is uncertain, keep the reservation and resolve it. This order also applies to foreground cleanup and a user stop request (do not run the full background-round steps above for a foreground stop).
+Before stopping or deleting a schedule, confirm its ID, PR, task and exact plugin-generated hook in a fresh read.
+- **Unmodified card/session-created schedule** (not reused/discovered, exact plugin-generated hook confirmed): delete it with `schedule_delete`, verify absence with `schedule_get`, then refresh the card with `following: false` (add `to_latest: true` when notifying). Do not report deleted/stopped until the scheduler confirms absence.
+- **Reused, discovered, legacy, or user-edited schedule that belongs to this task and still uses the exact plugin-generated hook**: the host lacks conditional deletion, so do not call `schedule_delete` (preserve user edits and run history). Instead call `schedule_pause` (in-run self-pause is safe and exempts the current run), verify `status: "paused"` with `schedule_get`, then refresh the card **without** `following: false` (`card_id`, `repo`, `pr`, plus `to_latest: true` when notifying) so it records `follow_state: "paused"`. Report once that follow-up was paused while preserving their Automation settings.
+- **Custom hook (not the exact plugin-generated command) or unverified ownership**: leave the schedule intact (do not delete or pause) and guide the user once to review or stop it in Automation settings using the verified ID.
+
+If pausing or deletion is uncertain, keep the reservation and resolve it. This order also applies to foreground cleanup and a user stop request (do not run the full background-round steps above for a foreground stop).
 
 ## Older schedules
 
