@@ -103,7 +103,7 @@ test('manifest pins host GitHub login injection to the GitHub API', () => {
   assert.deepEqual(manifest.agent, { hostTools: ['scheduler'] });
   assert.equal(manifest.node.entry, 'node/follow.cjs');
   const auth = manifest.network?.secrets?.find((secret) => secret.key === 'github_pat');
-  assert.equal(manifest.version, '1.5.56');
+  assert.equal(manifest.version, '1.5.57');
   assert.deepEqual(auth, {
     key: 'github_pat',
     label: 'GitHub 登录',
@@ -2804,24 +2804,37 @@ test('a merge from the PR card settles the bound follow-up immediately (delete u
   }
 });
 
-test('first card selection before publishing sets the model on the first follow-up', async () => {
+test('follow-up model row stays hidden until PR settings are opened and sets the model on the first follow-up', async () => {
   const { hostApi, rows } = followScheduler();
   const runtime = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } },
     pickModel: () => assert.fail('an inline choice must not open a second picker') });
   const route = { agentKind: 'codex', providerId: 'openai', model: 'sol', effort: 'high', fastMode: false };
   const { callId } = await runtime.tool({ repo: 'octo/repo', head: 'topic' });
-  const html = runtime.lastCard(callId).html;
-  assert.match(html, /data-ghost-action="prset:model"[^>]+data-ghost-model-select=""/);
-  assert.ok(html.indexOf('data-ghost-action="prset:model"') < html.indexOf('data-ghost-action="pr:publish"'));
+  const collapsedAskHtml = runtime.lastCard(callId).html;
+  assert.doesNotMatch(collapsedAskHtml, /data-ghost-action="prset:model(?:Task|Pick)?"/);
+
+  await runtime.click(callId, 'prui:settings');
+  const openSettingsHtml = runtime.lastCard(callId).html;
+  assert.match(openSettingsHtml, /data-ghost-action="prset:model"[^>]+data-ghost-model-select=""/);
   await runtime.click(callId, 'prset:model', { modelSelection: route });
   assert.deepEqual(runtime.kv.prCard.followModel.route, route);
   assert.match(runtime.lastCard(callId).html, /data-ghost-action="prset:modelPick"[^>]+sol/);
   assert.equal(rows.size, 0);
+
+  await runtime.click(callId, 'prui:settings');
+  assert.doesNotMatch(runtime.lastCard(callId).html, /data-ghost-action="prset:model(?:Task|Pick)?"/);
+
   await runtime.tool({ card_id: callId, pr: 42, published: true });
   assert.equal(rows.size, 1);
   assert.equal(rows.get('sch-1').model, 'sol');
   assert.equal(rows.get('sch-1').effort, 'high');
-  assert.doesNotMatch(runtime.lastCard(callId).html, /data-ghost-action="prset:model"/);
+  assert.doesNotMatch(runtime.lastCard(callId).html, /data-ghost-action="prset:model(?:Task|Pick)?"/);
+
+  // Open PR before following starts also keeps the model selector inside PR settings.
+  const openRuntime = createPrRuntime({ github: prGraphql(), hostApi: followScheduler().hostApi, kv: { prCard: { autoFollow: false } },
+    pickModel: () => assert.fail('collapsed open card must not open model picker') });
+  const openCard = await openRuntime.tool({ repo: 'octo/repo', pr: 42 });
+  assert.doesNotMatch(openRuntime.lastCard(openCard.callId).html, /data-ghost-action="prset:model(?:Task|Pick)?"/);
 });
 
 test('publication starts exactly one verified follow-up without a model turn and stop removes it', async () => {
