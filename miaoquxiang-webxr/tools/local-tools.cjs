@@ -18,7 +18,7 @@ class LocalTools {
       'project/diagnostics': project.diagnostics,
       'project/status': input => {
         const dir = project.projectDir(input.dir);
-        return { dir, ...project.readState(dir) };
+        return { ...project.readState(dir), dir };
       },
       ...workspaceMethods(options.documentsFolder, options.openWorkFolder),
       'preview/start': input => this.previews.start(input),

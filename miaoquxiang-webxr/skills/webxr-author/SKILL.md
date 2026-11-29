@@ -33,6 +33,8 @@ description: 用自然语言新建或修改 WebXR 教学场景、游戏及已有
 
 ## 工程修改、预览与撤销
 
+局域网分享收集入口网页直接引用的文件、可解析的模块和样式依赖。运行时按名称加载的额外公开素材放在工程的 `public/` 目录，并让作品使用对应路径。该目录会整体随局域网分享发送，私人文件保存在其他位置。
+
 环境提供本地工程工具时，编辑前调用 `project/checkpoint` 并保存本轮 ID，编辑完成后用 `project/seal` 封存，再调用 `project/build` 和 `preview/start`。读取 `project/diagnostics` 时核对构建版本，浏览器报错归属于实际打开的版本。用户要求撤销时，把本轮 ID 交给 `project/undo`。冲突说明文件在封存后再次变化，应把具体情况告诉用户并保留其编辑。
 
 在 Cindy 的妙趣象插件中，通过 `project_action` 的 `operation` 调用 `checkpoint`、`seal`、`build_preview`、`diagnostics`、`undo`、`status`。`build_preview` 打开右侧电脑预览。用户明确要求在 Windows 上连接的兼容眼镜中试玩时，用 `glasses_preview` 将本次构建交给妙趣象 XR 浏览器，并提示用户在网页点击「进入 XR」。交接结果以实际回执为准。使用 Quest、PICO 等设备浏览器时，按 `webxr-https` 准备用户自行发布的作品地址。
