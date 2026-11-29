@@ -810,7 +810,7 @@ test('decide:merged / closed 前 N 次快速放行后进入递增退避且跨 --
   assert.equal(d3.nextTerminalPassCount, 2);
   assert.equal(d3.nextTerminalBackoffUntil, at(35));
 
-  // Once backoff expires, wakes with user-notification guidance and escalates to 2h.
+  // Once backoff expires, wakes with one final user-notification reminder and marks terminalSilenced.
   const d4 = decide({
     snap: mergedSnap,
     previous: { watch, terminalPassCount: 2, terminalBackoffUntil: at(35), lastPassAt: at(5) },
@@ -822,9 +822,10 @@ test('decide:merged / closed 前 N 次快速放行后进入递增退避且跨 --
   assert.equal(d4.reason, 'terminal-backoff-attempt');
   assert.match(d4.detail, /schedule_notify_current_run/);
   assert.equal(d4.nextTerminalPassCount, 3);
-  assert.equal(d4.nextTerminalBackoffUntil, at(35 + 120));
+  assert.equal(d4.nextTerminalBackoffUntil, undefined);
+  assert.equal(d4.nextTerminalSilenced, true);
 
-  // Host-deferred retry of an unacknowledged terminal-backoff-attempt keeps notify guidance & backoff deadline.
+  // Host-deferred retry of an unacknowledged final reminder keeps notify guidance & terminalSilenced.
   const d4Retry = decide({
     snap: mergedSnap,
     previous: {
@@ -835,7 +836,7 @@ test('decide:merged / closed 前 N 次快速放行后进入递增退避且跨 --
       pendingPassCount: d4.nextPendingCount,
       lastDecisionReason: 'terminal-backoff-attempt',
       terminalPassCount: d4.nextTerminalPassCount,
-      terminalBackoffUntil: d4.nextTerminalBackoffUntil,
+      terminalSilenced: true,
       lastPassAt: at(35),
     },
     now: at(36.5),
@@ -846,9 +847,9 @@ test('decide:merged / closed 前 N 次快速放行后进入递增退避且跨 --
   assert.equal(d4Retry.reason, 'terminal-backoff-attempt');
   assert.match(d4Retry.detail, /schedule_notify_current_run/);
   assert.equal(d4Retry.nextTerminalPassCount, 3);
-  assert.equal(d4Retry.nextTerminalBackoffUntil, at(35 + 120));
+  assert.equal(d4Retry.nextTerminalSilenced, true);
 
-  // Once acknowledged (pendingWatch cleared), even a tick within minPassSpacingMs stays in terminal-backoff.
+  // Once acknowledged (pendingWatch cleared) or past empty-pass spacing, gate stays permanently silent.
   const d4AfterAck = decide({
     snap: mergedSnap,
     previous: {
@@ -856,7 +857,7 @@ test('decide:merged / closed 前 N 次快速放行后进入递增退避且跨 --
       merged: true,
       lastDecisionReason: 'terminal-backoff-attempt',
       terminalPassCount: d4.nextTerminalPassCount,
-      terminalBackoffUntil: d4.nextTerminalBackoffUntil,
+      terminalSilenced: true,
       lastPassAt: at(35),
     },
     now: at(36.5),
@@ -864,21 +865,39 @@ test('decide:merged / closed 前 N 次快速放行后进入递增退避且跨 --
     retryBackoffMs: 30 * MIN,
   });
   assert.equal(d4AfterAck.exitCode, 2);
-  assert.equal(d4AfterAck.reason, 'terminal-backoff');
+  assert.equal(d4AfterAck.reason, 'terminal-silent');
   assert.equal(d4AfterAck.nextPendingWatch, null);
   assert.equal(d4AfterAck.nextTerminalPassCount, 3);
-  assert.equal(d4AfterAck.nextTerminalBackoffUntil, at(35 + 120));
+  assert.equal(d4AfterAck.nextTerminalSilenced, true);
 
-  // Reopening a closed PR clears terminal backoff state.
+  const d5MuchLater = decide({
+    snap: mergedSnap,
+    previous: {
+      watch,
+      merged: true,
+      terminalPassCount: 3,
+      terminalSilenced: true,
+      lastPassAt: at(35),
+    },
+    now: at(35 + 24 * 60),
+    maxPassAttempts: 2,
+    retryBackoffMs: 30 * MIN,
+  });
+  assert.equal(d5MuchLater.exitCode, 2);
+  assert.equal(d5MuchLater.reason, 'terminal-silent');
+  assert.equal(d5MuchLater.nextTerminalSilenced, true);
+
+  // Reopening a closed PR clears terminal backoff and silent state.
   const reopened = decide({
     snap: snap({ closed: false, merged: false }),
-    previous: { watch, closed: true, terminalPassCount: 3, terminalBackoffUntil: at(35 + 120), lastPassAt: at(35) },
+    previous: { watch, closed: true, terminalPassCount: 3, terminalSilenced: true, lastPassAt: at(35) },
     now: at(40),
     maxPassAttempts: 2,
     retryBackoffMs: 30 * MIN,
   });
   assert.equal(reopened.nextTerminalPassCount, undefined);
   assert.equal(reopened.nextTerminalBackoffUntil, undefined);
+  assert.equal(reopened.nextTerminalSilenced, undefined);
 
   const truncated = decide({ snap: snap({ gate: { truncated: true } }), previous: { watch }, now: T0 });
   assert.equal(truncated.reason, 'truncated');
@@ -1111,7 +1130,7 @@ test('终态退避端到端: 复用调度 --ack 后不每 5 分钟空转，且�
   assert.equal(b2.code, 2);
   assert.equal(b2.json().reason, 'terminal-backoff');
 
-  // Once the 30-minute window passes, pacing becomes due and gate emits terminal-backoff-attempt with notify directive, escalating to 2h.
+  // Once the 30-minute window passes, pacing becomes due and gate emits one final reminder, then marks terminalSilenced.
   fx.advance(25);
   assert.equal(pacingDue(fx.readState(), fx.now()).due, true);
   const b3 = await fx.run(['--pacing', '--json']);
@@ -1119,12 +1138,12 @@ test('终态退避端到端: 复用调度 --ack 后不每 5 分钟空转，且�
   assert.equal(b3.json().reason, 'terminal-backoff-attempt');
   assert.match(b3.json().detail, /schedule_notify_current_run/);
   assert.equal(fx.readState().terminalPassCount, 4);
-  const nextDeadline = fx.now() + 120 * MIN;
-  assert.equal(fx.readState().terminalBackoffUntil, nextDeadline);
+  assert.equal(fx.readState().terminalSilenced, true);
+  assert.equal(fx.readState().terminalBackoffUntil, undefined);
 
-  // If the host defers that terminal-backoff-attempt (e.g. user-active) and retries ~90s later
+  // If the host defers that final reminder (e.g. user-active) and retries ~90s later
   // with pacing enabled (default minPassSpacingMinutes=5), pacing must let it through so decide()
-  // replays the unexecuted reminder with the notify directive and unchanged deadline.
+  // replays the unexecuted final reminder with the notify directive.
   fx.advance(1.5);
   const retryArgs = ['--pacing', '--min-pass-spacing-minutes', '5', '--json'];
   assert.equal(pacingDue(fx.readState(), fx.now()).due, true);
@@ -1133,18 +1152,25 @@ test('终态退避端到端: 复用调度 --ack 后不每 5 分钟空转，且�
   assert.equal(b3Retry.json().reason, 'terminal-backoff-attempt');
   assert.match(b3Retry.json().detail, /schedule_notify_current_run/);
   assert.equal(fx.readState().terminalPassCount, 4);
-  assert.equal(fx.readState().terminalBackoffUntil, nextDeadline);
+  assert.equal(fx.readState().terminalSilenced, true);
 
-  // Once the agent actually runs and acknowledges (--ack), even a tick 90s later stays in
-  // terminal-backoff with zero GitHub calls.
+  // Once the agent actually runs and acknowledges (--ack), further ticks stay permanently silent
+  // with zero GitHub calls (even hours later).
   assert.equal((await fx.run(['--ack'])).code, 0);
   fx.advance(1.5);
   const readsBeforeAckSkip = fx.snapshotRuns();
   const b3PostAck = await fx.run(retryArgs);
   assert.equal(b3PostAck.code, 2);
   assert.equal(b3PostAck.json().reason, 'not-due');
-  assert.match(b3PostAck.json().detail, /pace=terminal-backoff/);
-  assert.equal(fx.snapshotRuns(), readsBeforeAckSkip, '已确认后在退避期内不得调用 GitHub');
+  assert.equal(b3PostAck.json().detail, 'pace=terminal-silent');
+  assert.equal(fx.snapshotRuns(), readsBeforeAckSkip, '已确认后静默期内不得调用 GitHub');
+
+  fx.advance(24 * 60);
+  const b4DayLater = await fx.run(retryArgs);
+  assert.equal(b4DayLater.code, 2);
+  assert.equal(b4DayLater.json().reason, 'not-due');
+  assert.equal(b4DayLater.json().detail, 'pace=terminal-silent');
+  assert.equal(fx.snapshotRuns(), readsBeforeAckSkip, '次日仍保持静默，不再重复唤醒');
 });
 
 test('宿主触发完整快照会用 snap.probe 刷新探测基线，下一轮普通巡检直接命中 unchanged', async (t) => {

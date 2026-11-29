@@ -128,15 +128,15 @@ const DEFAULT_MAX_PASS_ATTEMPTS = 3;
  */
 const DEFAULT_RETRY_BACKOFF_MINUTES = 30;
 /**
- * Escalating reminder intervals (minutes) after a merged/closed PR exhausts its initial cleanup
- * passes and the schedule is still alive (e.g. a reused schedule the agent cannot delete itself).
- * Survives --ack so an agent acknowledging a manual-stop reminder cannot trigger a 5-minute burn loop.
+ * Wait interval (minutes) before issuing one final manual-action reminder after a merged/closed PR
+ * exhausts its initial cleanup passes and the schedule is still alive (e.g. a custom hook or
+ * non-owned schedule the agent cannot delete or pause). Once that single final reminder has run,
+ * subsequent ticks stay silent (`terminal-silent`) until a closed PR reopens or a new follow-up starts.
  */
-const TERMINAL_BACKOFF_STEPS_MIN = [30, 120, 360, 720];
+const TERMINAL_REMINDER_DELAY_MINUTES = 30;
 
-function terminalBackoffMs(backoffIndex, retryBackoffMs) {
-  const stepMin = TERMINAL_BACKOFF_STEPS_MIN[Math.min(Math.max(0, backoffIndex), TERMINAL_BACKOFF_STEPS_MIN.length - 1)];
-  const scaled = Math.round(retryBackoffMs * (stepMin / DEFAULT_RETRY_BACKOFF_MINUTES));
+function terminalBackoffMs(_backoffIndex, retryBackoffMs) {
+  const scaled = Math.round(retryBackoffMs * (TERMINAL_REMINDER_DELAY_MINUTES / DEFAULT_RETRY_BACKOFF_MINUTES));
   return Math.max(retryBackoffMs, scaled);
 }
 
@@ -1212,31 +1212,43 @@ export function decide({
 
   if (snap.merged || snap.closed) {
     // Allow up to maxPassAttempts fast cleanup wakes (ignoring host-deferred empty passes), then
-    // escalate reminders (30m -> 2h -> 6h -> 12h) using dedicated terminalPassCount /
-    // terminalBackoffUntil fields that survive --ack (e.g. reused schedules requiring manual stop).
+    // wait one backoff interval and emit at most one final manual-action reminder before silencing
+    // (`terminal-silent`) so an unstoppable schedule never burns tokens indefinitely.
     // Cleared automatically if a closed PR reopens or a new follow-up starts.
     const stateLabel = snap.merged ? 'merged' : 'closed';
     const prevTerminalCount = Number(previous?.terminalPassCount) || (pendingKey === 'terminal' ? pendingCount : 0);
     const prevTerminalBackoffUntil = Number(previous?.terminalBackoffUntil) || 0;
+    const prevTerminalSilenced = Boolean(previous?.terminalSilenced);
     const unackedEmptyPass = Boolean(pendingWatch) && emptyPass;
     const repeatBackoffAttempt = isPendingTerminalBackoffRetry(previous, now, minPassSpacingMs);
     const attempt = prevTerminalCount > 0 && unackedEmptyPass ? prevTerminalCount : prevTerminalCount + 1;
     if (attempt > maxPassAttempts) {
       if (repeatBackoffAttempt) {
-        const nextReminderNote = prevTerminalBackoffUntil > 0
-          ? ` (next reminder at ${isoAt(prevTerminalBackoffUntil)})`
-          : '';
         return {
           ...base,
           exitCode: EXIT_PASS,
           reason: 'terminal-backoff-attempt',
-          detail: `${stateLabel}; cleanup already attempted ${attempt} times and the schedule is still running${nextReminderNote}: notify the user (schedule_notify_current_run) with the schedule ID so it can be stopped manually if it cannot be deleted automatically${emptyPassNote}`,
+          detail: `${stateLabel}; cleanup already attempted ${attempt} times and the schedule is still running (final reminder; further checks stay silent unless reopened): notify the user (schedule_notify_current_run) with the schedule ID so it can be paused or stopped manually${emptyPassNote}`,
           nextWatch: baseline,
           nextPendingWatch: pendingWatch ?? result.next,
           nextPendingKey: 'terminal',
           nextPendingCount: attempt,
           nextTerminalPassCount: attempt,
-          ...(prevTerminalBackoffUntil > 0 ? { nextTerminalBackoffUntil: prevTerminalBackoffUntil } : {}),
+          nextTerminalSilenced: true,
+        };
+      }
+      if (prevTerminalSilenced || attempt > maxPassAttempts + 1) {
+        return {
+          ...base,
+          exitCode: EXIT_SKIP,
+          reason: 'terminal-silent',
+          detail: `${stateLabel}; final cleanup reminder already sent (${prevTerminalCount} attempts), staying silent unless reopened`,
+          nextWatch: baseline,
+          nextPendingWatch: null,
+          nextPendingKey: null,
+          nextPendingCount: 0,
+          nextTerminalPassCount: prevTerminalCount,
+          nextTerminalSilenced: true,
         };
       }
       const backoffUntil = prevTerminalBackoffUntil > 0
@@ -1247,7 +1259,7 @@ export function decide({
           ...base,
           exitCode: EXIT_SKIP,
           reason: 'terminal-backoff',
-          detail: `${stateLabel}; cleanup already requested ${prevTerminalCount} times, next reminder at ${isoAt(backoffUntil)}`,
+          detail: `${stateLabel}; cleanup already requested ${prevTerminalCount} times, final reminder at ${isoAt(backoffUntil)}`,
           nextWatch: baseline,
           nextPendingWatch: pendingWatch,
           nextPendingKey: pendingWatch ? 'terminal' : null,
@@ -1256,19 +1268,17 @@ export function decide({
           nextTerminalBackoffUntil: backoffUntil,
         };
       }
-      const backoffIndex = Math.min(attempt - maxPassAttempts, TERMINAL_BACKOFF_STEPS_MIN.length - 1);
-      const nextBackoffMs = terminalBackoffMs(backoffIndex, retryBackoffMs);
       return {
         ...base,
         exitCode: EXIT_PASS,
         reason: 'terminal-backoff-attempt',
-        detail: `${stateLabel}; cleanup already attempted ${prevTerminalCount} times and the schedule is still running (next reminder in ${Math.round(nextBackoffMs / 60_000)} min): notify the user (schedule_notify_current_run) with the schedule ID so it can be stopped manually if it cannot be deleted automatically${emptyPassNote}`,
+        detail: `${stateLabel}; cleanup already attempted ${prevTerminalCount} times and the schedule is still running (final reminder; further checks stay silent unless reopened): notify the user (schedule_notify_current_run) with the schedule ID so it can be paused or stopped manually${emptyPassNote}`,
         nextWatch: baseline,
         nextPendingWatch: pendingWatch ?? result.next,
         nextPendingKey: 'terminal',
         nextPendingCount: attempt,
         nextTerminalPassCount: attempt,
-        nextTerminalBackoffUntil: now + nextBackoffMs,
+        nextTerminalSilenced: true,
       };
     }
     return {
@@ -1882,7 +1892,7 @@ async function gateMain(argv, ctx) {
         repo: args.repo,
         number: args.number,
         reason: 'not-due',
-        detail: `pace=${pace.pace}; next look at ${isoAt(pace.nextAt)}`,
+        detail: pace.nextAt ? `pace=${pace.pace}; next look at ${isoAt(pace.nextAt)}` : `pace=${pace.pace}`,
       }, out);
       if (!args.json && !recovering) emitPrecheckOk();
       return EXIT_SKIP;
@@ -2203,6 +2213,7 @@ async function gateMain(argv, ctx) {
     ...(decision.nextRetryBackoffUntil ? { retryBackoffUntil: decision.nextRetryBackoffUntil } : {}),
     ...(decision.nextTerminalPassCount ? { terminalPassCount: decision.nextTerminalPassCount } : {}),
     ...(decision.nextTerminalBackoffUntil ? { terminalBackoffUntil: decision.nextTerminalBackoffUntil } : {}),
+    ...(decision.nextTerminalSilenced ? { terminalSilenced: true } : {}),
     // 旧版状态的未确认指纹:在 agent 确认前保留,让升级那一轮能继续按未确认处理
     ...(previous?.pendingFingerprint && !previous?.watch && decision.nextPendingWatch
       ? { pendingFingerprint: previous.pendingFingerprint } : {}),

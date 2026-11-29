@@ -324,6 +324,10 @@ export function isPendingTerminalBackoffRetry(previous, now, minPassSpacingMs = 
 export function pacingDue(previous, now, { triggered = false, minPassSpacingMs = TICK_MS } = {}) {
   if (triggered) return { due: true, pace: 'fast', reason: 'host-trigger' };
   if (!previous?.watch) return { due: true, pace: 'fast', reason: 'first-check' };
+  if ((previous.merged || previous.closed) && previous.terminalSilenced
+    && !isPendingTerminalBackoffRetry(previous, now, minPassSpacingMs)) {
+    return { due: false, pace: 'terminal-silent', reason: 'terminal-silent', nextAt: null };
+  }
   const terminalBackoffUntil = Number(previous.terminalBackoffUntil) || 0;
   if ((previous.merged || previous.closed) && terminalBackoffUntil > now
     && !isPendingTerminalBackoffRetry(previous, now, minPassSpacingMs)) {

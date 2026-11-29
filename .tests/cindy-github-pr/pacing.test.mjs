@@ -103,6 +103,31 @@ test('pacing: each stage looks at its own interval; fast reasons look every tick
   assert.equal(pacingDue({ ...terminalAttempt, pendingWatch: undefined }, T0 + 1.5 * MIN).due, false, '已 --ack 确认后即使在 5 分钟内也不再重复放行');
   assert.equal(pacingDue({ ...terminalAttempt, lastDecisionReason: 'terminal-backoff' }, T0 + 1.5 * MIN).due, false, '普通退避跳过态保持零调用');
 
+  // terminal-silent: stays silent forever on scheduled ticks, while host triggers still break in to detect reopen,
+  // and an unacknowledged host-deferred retry within minPassSpacingMs still passes.
+  const terminalSilent = looked({
+    merged: true,
+    pendingWatch: watch(),
+    lastDecisionReason: 'terminal-backoff-attempt',
+    lastPassAt: T0,
+    terminalPassCount: 4,
+    terminalSilenced: true,
+  });
+  assert.equal(pacingDue(terminalSilent, T0 + 1.5 * MIN).due, true, '最终提醒被宿主顺延后 90s 内仍放行');
+  assert.deepEqual(pacingDue({ ...terminalSilent, pendingWatch: undefined }, T0 + 1.5 * MIN), {
+    due: false,
+    pace: 'terminal-silent',
+    reason: 'terminal-silent',
+    nextAt: null,
+  });
+  assert.deepEqual(pacingDue(terminalSilent, T0 + 24 * 60 * MIN), {
+    due: false,
+    pace: 'terminal-silent',
+    reason: 'terminal-silent',
+    nextAt: null,
+  });
+  assert.equal(pacingDue({ ...terminalSilent, pendingWatch: undefined }, T0 + 24 * 60 * MIN, { triggered: true }).due, true, '宿主事件触发仍可穿透以检测重开');
+
   // retry-backoff: unacknowledged updates waiting for their next retry window skip with zero API calls,
   // while host triggers still break in immediately and expiry resumes at fast pace.
   const retryBackedOff = looked({
