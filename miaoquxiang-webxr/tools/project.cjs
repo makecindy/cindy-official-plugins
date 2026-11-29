@@ -457,15 +457,17 @@ async function validateSnapshot(root, files) {
   const document = await parseHtml(files.get('index.html').toString('utf8'), { sourceCodeLocationInfo: true });
   const scripts = [];
   const publicFiles = new Set(['index.html']);
+  const styleBlocks = [];
+  const styleAttributes = [];
   function visit(node) {
     if (node.tagName === 'script') scripts.push(node);
     for (const child of node.childNodes || []) visit(child);
   }
   visit(document);
   const diagnostics = [];
-  function checkReference(value, location) {
+  function checkReference(value, location, base = projectOrigin) {
     if (!value || value.startsWith('#') || /^(https?:|data:)/i.test(value)) return;
-    const url = new URL(value, 'http://project/');
+    const url = new URL(value, base);
     const file = decodeURIComponent(url.pathname).slice(1);
     if (!files.has(file)) fail('RESOURCE_MISSING', '页面引用的文件缺失。', { file, line: location?.startLine });
     if (value.startsWith('/')) fail('ABSOLUTE_URL', '本机预览请使用相对资源路径。', { file });
@@ -475,6 +477,13 @@ async function validateSnapshot(root, files) {
     const attrs = Object.fromEntries((node.attrs || []).map(attr => [attr.name, attr.value]));
     checkReference(attrs.src, node.sourceCodeLocation);
     if (node.tagName === 'link') checkReference(attrs.href, node.sourceCodeLocation);
+    if (node.tagName === 'style' && (!attrs.type || attrs.type.toLowerCase() === 'text/css')) {
+      styleBlocks.push({
+        contents: node.childNodes.map(child => child.value || '').join(''),
+        location: node.sourceCodeLocation,
+      });
+    }
+    if (attrs.style) styleAttributes.push({ contents: ':root { ' + attrs.style + ' }', location: node.sourceCodeLocation });
     for (const child of node.childNodes || []) checkHTML(child);
   }
   checkHTML(document);
@@ -561,7 +570,34 @@ async function validateSnapshot(root, files) {
         throw error;
       }
     }
+    const cssReferences = [];
+    const traceCssUrls = {
+      name: 'inline-style-assets',
+      setup(build) {
+        build.onResolve({ filter: /.*/ }, args => {
+          if (args.kind !== 'url-token') return;
+          if (args.path && !args.path.startsWith('//')) {
+            const directory = path.relative(root, args.resolveDir).split(path.sep).map(encodeURIComponent).join('/');
+            const base = projectOrigin + (directory ? '/' + directory + '/' : '/');
+            cssReferences.push({ value: args.path, base });
+          }
+          // Trace all formats without asking esbuild to load the asset.
+          // The preview and share still serve the original CSS unchanged.
+          return { path: args.path, external: true };
+        });
+      },
+    };
+    for (const { contents, location } of [...styleBlocks, ...styleAttributes]) {
+      if (!contents.trim()) continue;
+      const result = await buildAsset({
+        ...options, plugins: [...options.plugins, traceCssUrls],
+        stdin: { contents, loader: 'css', sourcefile: 'index.html', resolveDir: root },
+      });
+      for (const { value, base } of cssReferences.splice(0)) checkReference(value, location, base);
+      for (const file of Object.keys(result.metafile.inputs)) if (files.has(file)) publicFiles.add(file);
+    }
   } catch (error) {
+    if (error instanceof ToolError) throw error;
     if (!error.errors?.length) {
       fail(error.code || 'BUILD_RUNTIME_FAILED', '构建工具运行失败。', { reason: error.message });
     }
