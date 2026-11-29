@@ -43,23 +43,24 @@
  *    agy expands into the file at `path` in rule text, is made inert so it cannot pull a file of this
  *    computer into the conversation.
  *
- * From agy 1.5.19 on macOS and Windows with the default account, the session runs under agy's default
- * agent, held in by lifecycle hooks. Since agy 1.5.17 a session under a custom agent, its subagents included, uses up
+ * From agy 1.5.19 on macOS, Windows and Linux (for both the default account and added Cindy
+ * accounts), the session runs under agy's default agent, held in by lifecycle hooks. Since agy
+ * 1.5.17 a session under a custom agent, its subagents included, uses up
  * the Gemini quota four times as fast as one under the default agent (google-antigravity/
  * antigravity-cli#1890: intended, not a regression). Measured with the real CLI on 2026-11-28 and
  * 2026-11-29: the same task took about a third of the quota under the default agent, although its
- * built-in prompt is larger. How the hooks hold the session in (checked against agy 1.5.19):
+ * built-in prompt is larger. How the hooks hold the session in (checked against agy 1.5.19/1.5.20):
  *  - A `PreToolUse` hook that answers `deny` stops the tool before it runs, in the session and in
  *    every subagent of it (whose own tool calls agy still does not report). When several hooks
  *    answer, `deny` wins over `allow`, so a hook of the user's own cannot let a tool through.
  *  - A hook that fails (non-zero exit, timeout, output that is not JSON) also stops the tool, but a
  *    hook that prints nothing lets it run. The hook therefore only prints a file of this launch
- *    whose content is fixed (`cat`, run in `.agents/`, where agy runs hooks); without the file
- *    `cat` fails and the tool is stopped. On Windows agy runs a hook with `cmd /c`, which has no
- *    `cat` or `:`, so the commands there are `type` and `type nul >` (checked on Windows 11 with
- *    agy 1.5.19: same output, exit code 1 for a missing file). No program of the plugin runs: in
- *    Cindy this entry runs inside Cindy's own process, which cannot run a script, and the computer
- *    may have no Node.
+ *    whose content is fixed (`cat`, run in `.agents/`, where agy runs hooks on macOS and Linux);
+ *    without the file `cat` fails and the tool is stopped. On Windows agy runs a hook with `cmd /c`,
+ *    which has no `cat` or `:`, so the commands there are `type` and `type nul >` (checked on
+ *    Windows 11 with agy 1.5.19: same output, exit code 1 for a missing file). No program of the
+ *    plugin runs: in Cindy this entry runs inside Cindy's own process, which cannot run a script,
+ *    and the computer may have no Node.
  *  - The hook's `matcher` is matched against the whole tool name. It is built to match every name
  *    except the tools of this task's MCP servers (`mcp_<server>_…`) and agy's own tools that touch
  *    no computer, so a tool agy adds later is stopped as well.
@@ -70,14 +71,18 @@
  *    agy did not load the hooks, and the task is stopped before any tool can run.
  *  - A resumed session loads the hooks of the directory its process starts in. New instructions
  *    on resume are prepended to its first prompt, since SessionStart does not fire on resume.
- *  - The default agent uses a private Gemini directory, so the host account's configured MCP
- *    servers and plugins are not loaded. The default account's sign-in is not in that directory:
- *    the macOS keychain or the Windows Credential Manager still authenticates this session. (agy
- *    started from an SSH session looks for a token file instead, finds none in the private
- *    directory and asks to sign in; on Windows as on macOS this is a known limit.) Its
- *    conversation history is linked in: a symbolic link on macOS, a junction on Windows (a
- *    directory symbolic link needs administrator rights or Developer Mode there; removing the
- *    launch directory removes the junction only, not the history it points to).
+ *  - The default agent uses a private Gemini directory whose `config/` contains only an empty
+ *    `.migrated` marker, so the host account's configured global MCP servers, plugins, rules and
+ *    custom agents are not loaded (and agy's legacy migrator does not copy legacy config files out
+ *    of `antigravity-cli/`). Its `antigravity-cli` subdirectory is linked to the account's real
+ *    app-data directory (`<accountDir>/.gemini/antigravity-cli` for an added account, or
+ *    `~/.gemini/antigravity-cli` for the default login): a symbolic link on macOS and Linux, a
+ *    junction on Windows (a directory symbolic link needs administrator rights or Developer Mode
+ *    there; removing the launch directory removes the link/junction only, not the directory it
+ *    points to). This preserves conversation history (`conversations`, `brain`, summaries) and
+ *    file-based OAuth tokens (added accounts, Linux headless/SSH, and macOS/Windows SSH sessions),
+ *    including atomic token refreshes, while OS keyring logins (macOS Keychain, Windows Credential
+ *    Manager, Linux Secret Service) continue working as usual.
  * Not hidden in either mode: agy names the skills of its home directory (`~/.agents/skills`; for
  * the default account the user's own) to the model, with their descriptions. `skills.json` cannot
  * filter them, and another home directory breaks the default account's sign-in (macOS keychain,
@@ -106,6 +111,7 @@ const {
   normalizeMcpToolCall,
 } = require('./agy-mcp.js');
 const { createSteeringRelay } = require('./agy-steering.js');
+const { APP_DATA_DIR_NAME, appDataDirOf } = require('./agy-account-dir.js');
 const { accountErrorRelay, classifyAccountErrorResponse, isolationViolationLine } = require('./agy-account-errors.js');
 const { CLOSE_BUDGET_MS, warmMcpServers } = require('./mcp-warmup.js');
 
@@ -116,6 +122,8 @@ const AGENT_NAME = 'cindy-remote';
 const EXEC_SERVER = 'cindy_exec';
 /** First agy version this mode was checked against. */
 const MIN_VERSION = Object.freeze([1, 5, 13]);
+/** First agy version where custom agents incur the higher Gemini quota multiplier (antigravity-cli#1890). */
+const CUSTOM_AGENT_HIGHER_RATE_MIN_VERSION = Object.freeze([1, 5, 17]);
 /** First agy version the full tool set was checked against; an older agy keeps the basic set. */
 const FULL_TOOLS_MIN_VERSION = Object.freeze([1, 5, 18]);
 /** agy's own tools that touch no computer: they run at the model service or inside agy's session. */
@@ -214,32 +222,87 @@ function fullToolsSupported(version) {
 }
 
 /**
- * Whether the isolated default-agent mode has been checked on this platform: its sign-in with an
- * empty Gemini directory and its hook commands (macOS and Windows; Linux has not been checked).
+ * Whether the isolated default-agent mode is supported on this platform: hook commands (`sh -c` on
+ * macOS/Linux, `cmd /c` on Windows) and the private Gemini directory work from agy 1.5.19.
  */
 function hooksSupported(version, platform = process.platform) {
-  return (platform === 'darwin' || platform === 'win32') && versionAtLeast(version, HOOKS_MIN_VERSION);
+  return (platform === 'darwin' || platform === 'win32' || platform === 'linux') && versionAtLeast(version, HOOKS_MIN_VERSION);
 }
 
 /**
- * Whether a remote task runs under the default agent and the hooks: the default account only. An
- * added account has its own Gemini directory, which the isolated mode would replace.
+ * Whether a remote task runs under the default agent and the hooks: both the default account and
+ * added accounts, on macOS, Windows and Linux from agy 1.5.19.
  */
 function usesDefaultAgent(host, platform = process.platform) {
-  return !host.accountDir && hooksSupported(host.agyVersion, platform);
-}
-
-/** The arguments of the agy process that runs the session, after the constant ACP arguments. */
-function sessionArgs(acpArgs, dir, hooked) {
-  return hooked ? [...acpArgs, '--gemini-dir', path.join(dir, '.gemini')] : [...acpArgs, '--agent', AGENT_NAME];
+  return hooksSupported(host?.agyVersion, platform);
 }
 
 /**
- * How the private Gemini directory links agy's conversation history: Windows creates a directory
- * symbolic link only with administrator rights or Developer Mode, a junction without either.
+ * The arguments of the agy process that runs the session, after the constant ACP arguments.
+ * When an added account already put `--gemini-dir <accountDir>/.gemini` into `acpArgs`,
+ * isolated mode replaces its value with the per-launch directory instead of passing the flag twice.
+ */
+function sessionArgs(acpArgs, dir, hooked, options) {
+  if (!hooked) return [...acpArgs, '--agent', AGENT_NAME];
+  const p = (options && options.platform === 'win32') ? path.win32 : (options && options.platform ? path.posix : path);
+  const isolated = p.join(dir, '.gemini');
+  const next = [...acpArgs];
+  const index = next.indexOf('--gemini-dir');
+  if (index !== -1 && index + 1 < next.length) {
+    next[index + 1] = isolated;
+    return next;
+  }
+  return [...next, '--gemini-dir', isolated];
+}
+
+/**
+ * How the private Gemini directory links agy's application-data directory (`antigravity-cli`):
+ * Windows creates a directory symbolic link only with administrator rights or Developer Mode,
+ * a junction without either.
  */
 function historyLinkType(platform = process.platform) {
   return platform === 'win32' ? 'junction' : 'dir';
+}
+
+/**
+ * The account's real `antigravity-cli` application-data directory: inside `host.accountDir` for an
+ * added account, or `~/.gemini/antigravity-cli` for the default login.
+ */
+function sourceAppDataDir(host, options) {
+  const platform = (options && options.platform) || process.platform;
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  if (host && host.accountDir) return appDataDirOf(host.accountDir, { platform });
+  const home = (options && options.homeDir) || os.homedir();
+  return p.join(home, '.gemini', APP_DATA_DIR_NAME);
+}
+
+/**
+ * Prepares the per-launch Gemini directory for isolated default-agent mode:
+ *  - `config/.migrated` (empty) keeps `config/` empty of host global MCP servers, plugins, rules
+ *    and custom agents, and stops agy's legacy migrator from copying files out of `antigravity-cli/`.
+ *  - `antigravity-cli` links to the account's real app-data directory so conversation history and
+ *    file-based OAuth tokens (added accounts, Linux headless/SSH, macOS/Windows SSH) keep working
+ *    including atomic token refreshes, without opening or copying credentials.
+ */
+function prepareIsolatedGeminiDir(geminiDir, host, options) {
+  const platform = (options && options.platform) || process.platform;
+  const configDir = path.join(geminiDir, 'config');
+  fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  const migrated = path.join(configDir, '.migrated');
+  if (!fs.existsSync(migrated)) fs.writeFileSync(migrated, '', { mode: 0o600 });
+
+  const source = path.resolve(sourceAppDataDir(host, options));
+  fs.mkdirSync(source, { recursive: true, mode: 0o700 });
+  const link = path.join(geminiDir, APP_DATA_DIR_NAME);
+  let exists = false;
+  try {
+    fs.lstatSync(link);
+    exists = true;
+  } catch (error) {
+    if (!error || error.code !== 'ENOENT') throw error;
+  }
+  if (!exists) fs.symlinkSync(source, link, historyLinkType(platform));
+  return { geminiDir, configDir, migrated, link, source };
 }
 
 /** A private, otherwise empty directory agy runs in for this task; it holds the agent definition. */
@@ -783,20 +846,10 @@ function startRemoteWorkspace(agyPath, host) {
   });
 
   const launch = (args, launchOptions) => {
-    const isolate = usesDefaultAgent(host);
+    const isolate = Boolean(launchOptions && launchOptions.isolate);
     const geminiDir = path.join(dir, '.gemini');
     if (isolate) {
-      // Keep conversation history available when Cindy resumes in a fresh launch directory.
-      // Configuration and plugins stay in the private Gemini directory.
-      const appData = path.join(geminiDir, 'antigravity-cli');
-      const original = path.join(os.homedir(), '.gemini', 'antigravity-cli');
-      fs.mkdirSync(appData, { recursive: true });
-      for (const name of ['conversations', 'brain']) {
-        const source = path.join(original, name);
-        fs.mkdirSync(source, { recursive: true });
-        const link = path.join(appData, name);
-        if (!fs.existsSync(link)) fs.symlinkSync(source, link, historyLinkType());
-      }
+      prepareIsolatedGeminiDir(geminiDir, host);
     }
     const child = spawnAgy(agyPath, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -873,8 +926,6 @@ function startRemoteWorkspace(agyPath, host) {
     }
     try {
       const names = servers.map((server) => server.name);
-      // The empty Gemini directory was verified with the macOS keychain and the Windows Credential
-      // Manager login. Added accounts and Linux have not been checked; they retain the restricted custom agent.
       hooked = usesDefaultAgent(host);
       if (hooked) {
         const marker = writeRemoteHooks(dir, names, { instructions: instructions.text });
@@ -882,9 +933,17 @@ function startRemoteWorkspace(agyPath, host) {
         hookMarker = request.method === 'session/new' ? marker : null;
         if (request.method !== 'session/new') resumeInstructions = instructions.text;
       } else {
+        if (versionAtLeast(host.agyVersion, CUSTOM_AGENT_HIGHER_RATE_MIN_VERSION)) {
+          process.stderr.write(
+            `[agy-acp] Antigravity ${host.agyVersion} uses the restricted custom agent for remote tasks (higher Gemini quota usage since 1.5.17); upgrade agy to ${HOOKS_MIN_VERSION.join('.')} or later to use the default agent.\n`,
+          );
+        }
         writeAgentDefinition(dir, names, { fullTools: fullToolsSupported(host.agyVersion), instructions: instructions.text });
       }
-      agent = launch(sessionArgs(acpArgs, dir, hooked), sessionLog ? { logFile: sessionLog.file } : undefined);
+      agent = launch(sessionArgs(acpArgs, dir, hooked), {
+        isolate: hooked,
+        ...(sessionLog ? { logFile: sessionLog.file } : {}),
+      });
       // Started only once agy is: a launch that throws leaves no warm-up running. session/new waits for
       // it (see onAgentLine).
       warmup = warmMcpServers(servers, { log: (text) => process.stderr.write(`[agy-acp] ${text}\n`) });
@@ -1195,7 +1254,9 @@ module.exports = {
   inspectToolCall,
   isGuestWorkspaceLaunch,
   isRemoteWorkspaceLaunch,
+  prepareIsolatedGeminiDir,
   sessionArgs,
+  sourceAppDataDir,
   startRemoteWorkspace,
   usableServers,
   usesDefaultAgent,

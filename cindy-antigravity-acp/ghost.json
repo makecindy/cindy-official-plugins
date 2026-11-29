@@ -4,7 +4,7 @@
   "name": "Antigravity",
   "description": "Run Cindy tasks with the Google Antigravity CLI (agy) installed on this computer.",
   "version": "0.7.2",
-  "releaseNotes": "On Windows (default account, agy 1.5.19 or later), tasks on another computer and shared tasks now run under Antigravity's default agent, billed at the normal Gemini rate instead of the custom agent's fourfold rate. As on macOS, hooks and a private Gemini directory keep Antigravity's own tools off. Added accounts, older agy versions and Linux keep the restricted custom agent.",
+  "releaseNotes": "On macOS, Windows and Linux (agy 1.5.19 or later), remote and shared tasks now run under Antigravity's default agent for both the default account and added Google accounts, including file-based and SSH sign-ins, avoiding the custom agent's fourfold Gemini quota rate. Hooks and a private Gemini directory keep Antigravity's own tools and host global MCP/plugins off. Older agy versions keep the restricted custom agent.",
   "minCindyVersion": "0.1.148",
   "icon": "icon.png",
   "locales": {
