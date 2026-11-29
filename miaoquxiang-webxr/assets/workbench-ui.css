@@ -1,0 +1,148 @@
+/* Cindy supplies theme tokens. The same components also run in the offline review. */
+:where(:root) { color-scheme: light dark; }
+.workbench-ui {
+  --bench-canvas: var(--panel-bg, var(--surface, light-dark(#f2f2ed, #181818)));
+  --bench-surface: var(--surface-elevated, light-dark(#fdfdf8, #1f1f1f));
+  --bench-text: var(--text-primary, light-dark(#222221, #d7d7d7));
+  --bench-muted: var(--text-secondary, light-dark(#5c5c58, #adadad));
+  --bench-divider: var(--border-default, light-dark(#deded9, #363636));
+  --bench-control: color-mix(in srgb, var(--bench-text) 58%, var(--bench-surface));
+  --bench-accent: var(--accent-cta-bg, light-dark(#3c3f43, #eee));
+  --bench-accent-hover: color-mix(in srgb, var(--bench-accent) 88%, var(--bench-surface));
+  --bench-on-accent: var(--accent-pure-cta-fg, light-dark(#fcfcfc, #151515));
+  --bench-focus: var(--focus-ring, var(--bench-accent));
+  --bench-tint: var(--surface-chip, light-dark(#eeeee9, #303030));
+  --bench-success: var(--status-success, var(--bench-accent));
+  --bench-warning: light-dark(#79531e, #efc789);
+  --bench-warning-edge: light-dark(#a3804d, #b79461);
+  --bench-warning-tint: light-dark(#faf3e7, #382e21);
+  --bench-error: var(--error-fg, light-dark(#8a3e30, #f0b4a5));
+  --bench-error-tint: var(--error-bg, light-dark(#fff2ee, #3b2925));
+  --bench-space-control: 8px;
+  --bench-space-group: 16px;
+  --bench-space-section: 24px;
+  --bench-radius-control: 8px;
+  --bench-radius-card: 14px;
+  --bench-control-height: 40px;
+  --bench-font: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  background: var(--bench-canvas);
+  color: var(--bench-text);
+  font: 400 14px/22px var(--bench-font);
+  user-select: text;
+}
+
+.workbench-ui *, .workbench-ui *::before, .workbench-ui *::after { box-sizing: border-box; }
+.workbench-ui [hidden] { display: none !important; }
+.workbench-ui :where(h1, h2, h3, p, ol) { margin: 0; }
+.workbench-ui :where(button, input, select) { font: inherit; }
+.workbench-ui :where(button, input, select, summary, a):focus-visible {
+  outline: 2px solid var(--bench-focus);
+  outline-offset: 2px;
+}
+.ui-page-title, .ui-work-title, .ui-section-title { font-weight: 600; overflow-wrap: anywhere; }
+.ui-page-title { font-size: 24px; line-height: 32px; }
+.ui-work-title { font-size: 20px; line-height: 28px; }
+.ui-section-title { font-size: 16px; line-height: 24px; }
+.ui-secondary { color: var(--bench-muted); font-size: 13px; line-height: 20px; }
+.ui-label { display: block; font-weight: 600; }
+.ui-card { background: var(--bench-surface); border: 1px solid var(--bench-divider); border-radius: var(--bench-radius-card); }
+/* Tint the section without dimming its text or the controls inside it. */
+.ui-card--panel {
+  --bench-muted: var(--text-secondary-mid, var(--text-secondary, light-dark(#50504c, #c6c6c6)));
+  background-color: color-mix(in srgb, var(--bench-surface) 78%, transparent);
+}
+.ui-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--bench-space-control); }
+
+.ui-button, .ui-field {
+  min-height: var(--bench-control-height);
+  max-width: 100%;
+  border: 1px solid var(--bench-control);
+  border-radius: var(--bench-radius-control);
+  color: var(--bench-text);
+  background: var(--bench-surface);
+}
+.ui-button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  font-weight: 500;
+  line-height: 22px;
+  text-align: center;
+  cursor: pointer;
+}
+.ui-button:hover { border-color: var(--bench-accent); background: var(--bench-tint); }
+.ui-button:active { box-shadow: inset 0 0 0 1px currentColor; }
+.ui-button--primary { color: var(--bench-on-accent); background: var(--bench-accent); border-color: var(--bench-accent); }
+.ui-button--primary:hover { color: var(--bench-on-accent); background: var(--bench-accent-hover); border-color: var(--bench-accent-hover); }
+.ui-button--accent { border-color: var(--bench-accent); color: var(--bench-accent); }
+.ui-button--caution { border-color: var(--bench-warning-edge); color: var(--bench-warning); }
+.ui-button--caution:hover { background: var(--bench-warning-tint); border-color: var(--bench-warning); }
+.ui-button--quiet { background: transparent; border-color: transparent; }
+.ui-button--quiet:hover { background: var(--bench-tint); border-color: transparent; }
+.ui-button--icon { flex: none; inline-size: var(--bench-control-height); padding-inline: 0; }
+.ui-button[aria-expanded="true"], details[open] > .ui-button { border-color: var(--bench-accent); background: var(--bench-tint); }
+.ui-button[data-state="copied"] { background: var(--bench-tint); }
+.ui-button[data-state="error"] { color: var(--bench-error); border-color: var(--bench-error); }
+.ui-button:disabled, .ui-field:disabled { opacity: .6; cursor: default; pointer-events: none; }
+.ui-button[aria-busy="true"] { cursor: progress; }
+@media (prefers-reduced-motion: no-preference) {
+  .ui-button { transition: background-color 120ms, border-color 120ms; }
+  .ui-button[aria-busy="true"] [data-lucide="loader-circle"] { animation: bench-spin 1s linear infinite; }
+}
+@keyframes bench-spin { to { transform: rotate(360deg); } }
+
+.ui-field { display: block; width: 100%; min-width: 0; padding: 8px 12px; }
+.ui-field[readonly] { user-select: text; }
+.ui-path-action { display: flex; align-items: center; gap: var(--bench-space-control); }
+.ui-path-action > p { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ui-copy-field { display: flex; flex-wrap: wrap; align-items: center; gap: var(--bench-space-control); }
+.ui-copy-field > .ui-field { flex: 1 1 15em; }
+.ui-copy-field > .ui-button {
+  flex: none;
+  inline-size: 8em;
+  margin-inline-start: auto;
+  padding-inline: var(--bench-space-control);
+  white-space: nowrap;
+}
+.ui-choice {
+  display: flex; align-items: center; gap: 12px; padding: 8px 12px;
+  border: 1px solid var(--bench-divider); border-radius: var(--bench-radius-control); cursor: pointer;
+}
+.ui-choice input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--bench-accent); }
+.ui-choice:has(input:checked) { background: var(--bench-tint); border-color: var(--bench-accent); }
+.ui-choice .ui-secondary { display: block; }
+.ui-status { display: flex; align-items: baseline; gap: 8px; min-width: 0; color: var(--bench-success); }
+.ui-status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+.ui-status[data-issue="true"] { color: var(--bench-warning); }
+.ui-status > span { overflow-wrap: anywhere; }
+.ui-status strong { font-weight: 600; }
+.ui-alert {
+  display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px;
+  border-radius: var(--bench-radius-control); color: var(--bench-error); background: var(--bench-error-tint); overflow-wrap: anywhere;
+}
+.ui-alert [data-lucide] { margin-top: 3px; }
+
+.ui-disclosure { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; font-weight: 500; cursor: pointer; }
+#xr-device-help > p + p { margin-top: 4px; }
+.workbench-ui summary { list-style: none; cursor: pointer; }
+.workbench-ui summary::-webkit-details-marker { display: none; }
+.workbench-ui [data-lucide="chevron-down"] { --lucide-size: 14px; }
+.workbench-ui [aria-expanded="true"] [data-lucide="chevron-down"],
+.workbench-ui details[open] > summary [data-lucide="chevron-down"] { transform: rotate(180deg); }
+.ui-menu { position: relative; }
+.ui-menu-list {
+  position: absolute; z-index: 2; inset-block-start: calc(100% + 4px); inset-inline-end: 0;
+  min-width: 150px; width: max-content; max-width: 240px; padding: 4px;
+  border: 1px solid var(--bench-divider); border-radius: 10px; background: var(--bench-surface);
+  box-shadow: 0 5px 18px #0002;
+}
+.ui-menu-list .ui-button { display: flex; justify-content: flex-start; width: 100%; text-align: left; overflow-wrap: anywhere; }
+.ui-menu-list [aria-pressed="true"] { color: var(--bench-accent); background: var(--bench-tint); }
+.ui-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (forced-colors: active) {
+  .ui-card--panel { background-color: Canvas; }
+  .ui-button, .ui-field { border-color: ButtonText; }
+  .ui-status::before, .workbench-ui [data-lucide], .workbench-ui [data-device-icon] { background-color: CanvasText; }
+}

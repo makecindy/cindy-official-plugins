@@ -1,0 +1,6 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>互动课堂</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#edf5fa;background:#0f1c25;font:16px/1.5 "Microsoft YaHei",system-ui,sans-serif}main{max-width:1120px;margin:auto;padding:clamp(12px,4vw,52px)}header{display:flex;align-items:center;justify-content:space-between;gap:1rem}h1{margin:0;font-size:clamp(1.7rem,4vw,3rem)}p{margin:.4rem 0 1rem}button{font:inherit;color:inherit;background:#243945;border:1px solid #77909e;border-radius:8px;padding:.55rem .9rem;cursor:pointer;white-space:nowrap}button:disabled{opacity:.6}canvas#world{display:block;width:100%;height:clamp(280px,53vh,570px);border-radius:14px;touch-action:manipulation}#feedback{min-height:3rem;padding:.8em 0;border-bottom:2px solid var(--accent,#7fd8dd)}#error{color:#ffbc9e}#error:empty{display:none}
+</style></head><body><main><header><h1 id="title">互动课堂</h1><button id="xr" disabled>检测眼镜</button></header><p id="instruction"></p><canvas id="world" aria-label="可点选的三维场景"></canvas><div id="feedback" role="status">点选一个目标查看说明</div><p id="error" role="alert"></p></main>
+<script type="module">import('./viewer.js').catch(error=>{document.querySelector('#error').textContent='场景加载失败 · '+error.message;console.error(error)})</script></body></html>
