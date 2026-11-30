@@ -20,6 +20,7 @@ import {
   mustFullReadBeforeProbe,
   probeAllowsSkip,
   stateFilePath,
+  readSharedRateLimit,
   adoptLegacyStateFile,
   snapshotFailurePlan,
 } from '../../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs';
@@ -3637,4 +3638,195 @@ test('retry-backoff 退避期内普通巡检零 API 调用，宿主触发仍可�
   const retried = await run();
   assert.equal(retried.code, 0);
   assert.equal(retried.json().reason, 'retry-backoff-attempt');
+});
+
+test('已合并 PR 后续巡检本地零 API 短路，而已关闭 PR 仍保留远端检查以捕获重新打开', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-merged-zero-api-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stateDir = path.join(dir, 'state');
+  const fakeSnapshot = path.join(dir, 'fake-snapshot.mjs');
+  fs.writeFileSync(fakeSnapshot, '// placeholder\n', 'utf8');
+
+  let clock = T0;
+  let probeCalls = 0;
+  let snapshotCalls = 0;
+  const mergedUrl = 'https://github.com/acme/widgets/pull/550';
+  const closedUrl = 'https://github.com/acme/widgets/pull/551';
+  const mergedSnap = snap({
+    repo: 'acme/widgets',
+    number: 550,
+    url: mergedUrl,
+    state: 'MERGED',
+    merged: true,
+    closed: true,
+    mergedAt: '2026-04-20T00:00:00Z',
+    verdict: 'TERMINAL',
+  });
+  const closedSnap = snap({
+    repo: 'acme/widgets',
+    number: 551,
+    url: closedUrl,
+    state: 'CLOSED',
+    merged: false,
+    closed: true,
+    closedAt: '2026-04-20T00:00:00Z',
+    verdict: 'TERMINAL',
+  });
+
+  const invoke = async (url, payload, trigger = null) => {
+    let stdout = '';
+    const code = await runGate(
+      [url, '--state-dir', stateDir, '--snapshot', fakeSnapshot, '--min-pass-spacing-minutes', '0', '--max-pass-attempts', '1', '--json'],
+      {
+        now: () => clock,
+        runProbe: async () => {
+          probeCalls += 1;
+          return { code: 0, stdout: JSON.stringify({ status: 'MERGED', remarks: '0', base: 'b' }), stderr: '' };
+        },
+        runSnapshot: async () => {
+          snapshotCalls += 1;
+          return { code: 0, stdout: JSON.stringify(payload), stderr: '' };
+        },
+        readTrigger: async () => trigger,
+        out: (text) => { stdout += text; },
+        err: () => {},
+      },
+    );
+    return { code, json: JSON.parse(stdout) };
+  };
+
+  // First observation of merged PR reads GitHub once and wakes to clean up.
+  const firstMerged = await invoke(mergedUrl, mergedSnap);
+  assert.equal(firstMerged.code, 0);
+  const probesAfterFirstMerged = probeCalls;
+  assert.equal(snapshotCalls, 1);
+
+  // Subsequent ticks (even watch triggers and after backoff) perform 0 additional probe and 0 snapshot calls!
+  clock += 5 * MIN;
+  const secondMerged = await invoke(mergedUrl, mergedSnap, { kind: 'watch', source: 'pr-status', detail: mergedUrl });
+  assert.equal(secondMerged.code, 2);
+  assert.equal(secondMerged.json.reason, 'terminal-backoff');
+  assert.equal(probeCalls, probesAfterFirstMerged, 'already-merged PR must not probe GitHub again');
+  assert.equal(snapshotCalls, 1, 'already-merged PR must not hit GitHub again');
+
+  // Even after terminal backoff window expires (2 hours later), merged PR stays zero-API while emitting final reminder and then silencing.
+  clock += 120 * MIN;
+  const thirdMerged = await invoke(mergedUrl, mergedSnap);
+  assert.equal(thirdMerged.code, 0);
+  assert.equal(thirdMerged.json.reason, 'terminal-backoff-attempt');
+  assert.equal(probeCalls, probesAfterFirstMerged);
+  assert.equal(snapshotCalls, 1, 'irreversible merged state never needs another GitHub API call');
+  clock += 5 * MIN;
+  const fourthMerged = await invoke(mergedUrl, mergedSnap, { kind: 'watch', source: 'pr-status', detail: mergedUrl });
+  assert.equal(fourthMerged.code, 2);
+  assert.equal(fourthMerged.json.reason, 'terminal-silent');
+  assert.equal(probeCalls, probesAfterFirstMerged);
+  assert.equal(snapshotCalls, 1);
+
+  // By contrast, a closed (unmerged) PR still checks GitHub when due so a reopen can be observed.
+  const firstClosed = await invoke(closedUrl, closedSnap);
+  assert.equal(firstClosed.code, 0);
+  const snapshotsAfterClosedFirst = snapshotCalls;
+  clock += 24 * 60 * MIN + MIN;
+  await invoke(closedUrl, closedSnap);
+  assert.ok(snapshotCalls > snapshotsAfterClosedFirst, 'closed PR must still check GitHub after daily cadence to catch reopens');
+});
+
+test('分桶 .rate-limit.json 隔离 GraphQL 与 REST 限流，并兼容旧版顶层 until 格式', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-bucket-rl-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stateDir = path.join(dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const fakeSnapshot = path.join(dir, 'fake-snapshot.mjs');
+  fs.writeFileSync(fakeSnapshot, '// placeholder\n', 'utf8');
+
+  let clock = T0;
+  let probeCalls = 0;
+  let snapshotCalls = 0;
+  const prUrl = 'https://github.com/acme/widgets/pull/600';
+  const probePayload = { status: 'OPEN false MERGEABLE aaa1111  SUCCESS:1 ', remarks: '0  0  0', base: 'base-1' };
+  const okSnap = { ...snap({ repo: 'acme/widgets', number: 600, url: prUrl, checks: [check('ci', 'passed', { required: true })] }), probe: probePayload };
+
+  const invoke = async (opts = {}) => {
+    let stdout = '';
+    const code = await runGate(
+      [prUrl, '--state-dir', stateDir, '--snapshot', fakeSnapshot, '--no-pacing', '--min-pass-spacing-minutes', '0', '--json', ...(opts.extra || [])],
+      {
+        now: () => clock,
+        runProbe: opts.runProbe || (async () => {
+          probeCalls += 1;
+          return { code: 0, stdout: JSON.stringify(probePayload), stderr: '' };
+        }),
+        runSnapshot: opts.runSnapshot || (async () => {
+          snapshotCalls += 1;
+          return { code: 0, stdout: JSON.stringify(okSnap), stderr: '' };
+        }),
+        readTrigger: async () => null,
+        out: (text) => { stdout += text; },
+        err: () => {},
+      },
+    );
+    const json = stdout.split('\n').filter((line) => !line.startsWith('CINDY_')).join('\n').trim();
+    return { code, json: json ? JSON.parse(json) : null };
+  };
+
+  // Seed and acknowledge baseline with matching probe so subsequent ticks within 30m use GraphQL-only --probe.
+  assert.equal((await invoke()).code, 0);
+  assert.equal((await invoke({ extra: ['--ack'] })).code, 0);
+  const probesAfterSeed = probeCalls;
+  assert.equal(snapshotCalls, 1);
+
+  // Record a REST-only rate limit (GraphQL is healthy): GraphQL --probe tick must still run and stay quiet!
+  clock += 5 * MIN;
+  const activeRestResetAt = clock + 30 * MIN;
+  fs.writeFileSync(
+    path.join(stateDir, '.rate-limit.json'),
+    JSON.stringify({ version: 2, until: 0, buckets: { graphql: { until: 0 }, rest: { until: activeRestResetAt } } }),
+    'utf8',
+  );
+  const probeDuringRestLimit = await invoke();
+  assert.equal(probeDuringRestLimit.code, 2);
+  assert.equal(probeDuringRestLimit.json.reason, 'unchanged');
+  assert.equal(probeCalls, probesAfterSeed + 1, 'REST-only rate limit must not block GraphQL-only probe');
+  assert.equal(snapshotCalls, 1);
+
+  // If probe sees a change while REST is exhausted, full snapshot is skipped before hitting REST.
+  const probeBeforeSkip = probeCalls;
+  clock += 5 * MIN;
+  const skippedFull = await invoke({
+    runProbe: async () => {
+      probeCalls += 1;
+      return { code: 0, stdout: JSON.stringify({ ...probePayload, status: 'OPEN false MERGEABLE bbb2222  SUCCESS:1 ' }), stderr: '' };
+    },
+  });
+  assert.equal(skippedFull.code, 2);
+  assert.equal(skippedFull.json.reason, 'snapshot-failure-backoff');
+  assert.match(skippedFull.json.detail, /shared GitHub REST rate limit/i);
+  assert.equal(probeCalls, probeBeforeSkip + 1);
+  assert.equal(snapshotCalls, 1, 'REST-exhausted full snapshot must be skipped without spawning snapshot');
+
+  // A GraphQL probe can itself hit its limit while the REST backoff is active.
+  clock += MIN;
+  const probeResetAt = clock + 5 * MIN;
+  const probeLimited = await invoke({
+    runProbe: async () => ({
+      code: 1, stdout: '', stderr: `[gh-rate-limit] retryAt=${probeResetAt} bucket=graphql\nAPI rate limit exceeded`,
+    }),
+    runSnapshot: async () => {
+      throw new Error('REST is still in backoff');
+    },
+  });
+  assert.equal(probeLimited.code, 1);
+  assert.equal(readSharedRateLimit(stateDir, clock, 'rest')?.until, activeRestResetAt);
+  assert.equal(readSharedRateLimit(stateDir, clock, 'graphql')?.until, probeResetAt + 1000);
+
+  // Legacy v1 file with only top-level until still blocks GraphQL probes cleanly.
+  clock += 5 * MIN;
+  const gqlResetAt = clock + 20 * MIN;
+  fs.writeFileSync(path.join(stateDir, '.rate-limit.json'), JSON.stringify({ until: gqlResetAt }), 'utf8');
+  const probesBeforeGql = probeCalls;
+  const skippedLegacy = await invoke();
+  assert.equal(skippedLegacy.code, 2);
+  assert.equal(skippedLegacy.json.reason, 'snapshot-failure-backoff');
+  assert.equal(probeCalls, probesBeforeGql, 'legacy top-level until must still block GraphQL probe');
 });

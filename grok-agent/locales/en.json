@@ -1,0 +1,5 @@
+{
+  "name": "Grok Agent",
+  "description": "Run tasks with the Grok agent installed on this computer.",
+  "whenToUse": "Use when a task should run on the native Grok agent instead of Claude Code, Codex, or Pi."
+}

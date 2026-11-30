@@ -755,6 +755,7 @@ function createPrRuntime(options = {}) {
       if (init.method === 'PUT') { kv = JSON.parse(init.body); return { ok: true, status: 204 }; }
       return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(kv)) };
     },
+    Date: options.now ? class extends Date { static now() { return options.now(); } } : Date,
     setTimeout(fn, delay) {
       if (options.onTimer) return options.onTimer(fn, delay);
       return delay >= 300_000 ? 0 : setTimeout(fn, delay);
@@ -5006,6 +5007,155 @@ test('a dispatcher keeps its ask card when publication follow-up belongs in a de
   assert.equal(rows.size, 0);
 });
 
+test('a follow-up published: true call still starts auto-follow after an earlier published: false or lookup-only card, without restarting stopped or opted-out PRs', async () => {
+  // 1. Prior published: false (or omitted published) must not permanently block a later published: true in the same session.
+  for (const initialArgs of [{ repo: 'octo/repo', pr: 42, published: false }, { repo: 'octo/repo', pr: 42 }]) {
+    const { hostApi, rows, calls } = followScheduler();
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoRename: true, autoFollow: true } } });
+    const first = await rt.tool(initialArgs);
+    assert.equal(first.reply.ok, true);
+    assert.equal(first.reply.result.follow_state, undefined);
+    assert.equal(rows.size, 0);
+
+    const promoted = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(promoted.reply.ok, true);
+    assert.equal(promoted.reply.result.card_id, first.callId);
+    assert.equal(promoted.reply.result.follow_state, 'active');
+    assert.equal(rows.size, 1);
+    assert.equal(calls.filter((c) => c === 'schedule_create').length, 1);
+    assert.equal(savedCard(rt, first.callId).publishedHere, true);
+
+    // Stopping follow-up and calling published: true again must NOT restart follow-up.
+    await rt.click(first.callId, 'pr:stop');
+    assert.equal(rows.size, 0);
+    const afterStop = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(afterStop.reply.ok, true);
+    assert.equal(rows.size, 0);
+  }
+
+  // 2. An original published: true when autoFollow was off must NOT start later if autoFollow is turned on.
+  {
+    const kv = { prCard: { autoFollow: false } };
+    const { hostApi, rows } = followScheduler();
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv });
+    const first = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(first.reply.ok, true);
+    assert.equal(rows.size, 0);
+    assert.equal(savedCard(rt, first.callId).publishedHere, true);
+
+    kv.prCard.autoFollow = true;
+    const second = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(second.reply.ok, true);
+    assert.equal(rows.size, 0);
+  }
+
+  // 3. Unreadable settings during promotion keep retryability for the next ordinary refresh.
+  {
+    const { hostApi, rows } = followScheduler();
+    const options = { github: prGraphql(), hostApi, kvFails: false, kv: { prCard: { autoFollow: true } } };
+    const rt = createPrRuntime(options);
+    const first = await rt.tool({ repo: 'octo/repo', pr: 42, published: false });
+    assert.equal(rows.size, 0);
+
+    options.kvFails = true;
+    const promoted = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(promoted.reply.ok, true);
+    assert.ok(promoted.reply.result.note.includes(zhCopy.prSettingsLater));
+    assert.equal(rows.size, 0);
+
+    options.kvFails = false;
+    const recovered = await rt.tool({ card_id: first.callId });
+    assert.equal(recovered.reply.ok, true);
+    assert.equal(recovered.reply.result.follow_state, 'active');
+    assert.equal(rows.size, 1);
+  }
+
+  // 4. Recovery after unreadable settings (both promoted and first-time published: true) must still run
+  // independentFollow / goal_active / multi_pr_session decoupling checks on an ordinary refresh.
+  for (const scenario of [
+    { label: 'promoted + independentFollow', priorFalse: true, kv: { autoFollow: true, autoRename: true, independentFollow: true }, expectedReason: 'setting' },
+    { label: 'promoted + goal_active', priorFalse: true, kv: { autoFollow: true, autoRename: true }, sessionContext: { session_id: 's1', goal_active: true }, expectedReason: 'goal_active' },
+    { label: 'promoted + multi_pr_session', priorFalse: true, kv: { autoFollow: true, autoRename: true }, otherPrSchedule: true, expectedReason: 'multi_pr_session' },
+    { label: 'initial + independentFollow', priorFalse: false, kv: { autoFollow: true, autoRename: true, independentFollow: true }, expectedReason: 'setting' },
+  ]) {
+    const { hostApi, rows, calls } = followScheduler();
+    if (scenario.otherPrSchedule) {
+      rows.set('sch-other', taskSchedule('sch-other', 's1', {
+        command: 'node "/approved skills/agent-skills/skills/_root__cindy-github--pr/scripts/pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/octo/repo/pull/10',
+        timeoutMs: 180000,
+      }));
+      rows.get('sch-other').prTrigger = { url: 'https://github.com/octo/repo/pull/10', change: 'any' };
+    }
+    const baseCtx = scenario.sessionContext || { session_id: 's1' };
+    const options = { github: prGraphql(), hostApi, kvFails: false, kv: { prCard: { ...scenario.kv } } };
+    const rt = createPrRuntime(options);
+    let cardId;
+    if (scenario.priorFalse) {
+      const first = await rt.tool({ repo: 'octo/repo', pr: 42, published: false, session_context: baseCtx });
+      assert.equal(first.reply.ok, true, scenario.label);
+      cardId = first.callId;
+    }
+
+    options.kvFails = true;
+    const promoted = await rt.tool({ repo: 'octo/repo', pr: 42, published: true, session_context: baseCtx });
+    assert.equal(promoted.reply.ok, true, scenario.label);
+    assert.ok(promoted.reply.result.note.includes(zhCopy.prSettingsLater), scenario.label);
+    cardId = cardId || promoted.callId;
+    assert.equal(savedCard(rt, cardId).publishPending, true, scenario.label);
+
+    options.kvFails = false;
+    const recovered = await rt.tool({ card_id: cardId, session_context: baseCtx });
+    assert.equal(recovered.reply.ok, true, scenario.label);
+    assert.equal(recovered.reply.result.follow_handoff?.recommended, true, scenario.label);
+    assert.equal(recovered.reply.result.follow_handoff?.reason, scenario.expectedReason, scenario.label);
+    assert.equal(recovered.reply.result.todo.length, 1, scenario.label);
+    assert.match(recovered.reply.result.todo[0], /独立跟进任务.*use_worktree: true/, scenario.label);
+    assert.equal(calls.includes('schedule_create'), false, scenario.label);
+    assert.equal(savedCard(rt, cardId).publishPending, undefined, scenario.label);
+  }
+
+  // 5. Delivery failure during promoted published: true preserves publishPending for an ordinary card_id retry,
+  // while an explicit published: false clears pending publish intent.
+  {
+    const { hostApi, rows, calls } = followScheduler();
+    const options = { github: prGraphql(), hostApi, refuseCards: false, kv: { prCard: { autoFollow: true, autoRename: true, independentFollow: true } } };
+    const rt = createPrRuntime(options);
+    const first = await rt.tool({ repo: 'octo/repo', pr: 42, published: false });
+    assert.equal(first.reply.ok, true);
+
+    options.refuseCards = true;
+    const undelivered = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(undelivered.reply.ok, false);
+    assert.equal(undelivered.reply.message, zhCopy.prCardNotDelivered);
+    assert.equal(savedCard(rt, first.callId).publishPending, true);
+
+    options.refuseCards = false;
+    const retried = await rt.tool({ card_id: first.callId });
+    assert.equal(retried.reply.ok, true);
+    assert.equal(retried.reply.result.follow_handoff?.reason, 'setting');
+    assert.equal(calls.includes('schedule_create'), false);
+    assert.equal(rows.size, 0);
+  }
+
+  {
+    const { hostApi, rows } = followScheduler();
+    const options = { github: prGraphql(), hostApi, kvFails: false, kv: { prCard: { autoFollow: true } } };
+    const rt = createPrRuntime(options);
+    const first = await rt.tool({ repo: 'octo/repo', pr: 42, published: false });
+    options.kvFails = true;
+    await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(savedCard(rt, first.callId).publishPending, true);
+
+    options.kvFails = false;
+    const cancelled = await rt.tool({ card_id: first.callId, pr: 42, published: false });
+    assert.equal(cancelled.reply.ok, true);
+    assert.equal(savedCard(rt, first.callId).publishPending, undefined);
+    const refresh = await rt.tool({ card_id: first.callId });
+    assert.equal(refresh.reply.ok, true);
+    assert.equal(rows.size, 0);
+  }
+});
+
 test('first publish pr_card does not let following: false suppress auto-follow and binds schedule to the dedicated task after source settings check', async () => {
   // Scenario 1: even if the agent passes following: false on first publish, saved auto_follow still starts follow-up
   {
@@ -7371,4 +7521,388 @@ test('Scheme B auto-merge lives in gear settings, keeps the main card clean, req
   rt.pr.merged = true;
   await rt.tool({ card_id: cardId });
   assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge"/);
+});
+
+test('GraphQL RATE_LIMITED falls back to REST with ETag 304, preserves auto-follow, and auto-recovers on reset timer', async () => {
+  const { hostApi, calls } = followScheduler();
+  const requests = [];
+  const timers = [];
+  let now = Date.now();
+  const resetSec = Math.floor((now + 60_000) / 1000);
+  let graphqlLimited = true;
+  let restHits = 0;
+
+  const rt = createPrRuntime({
+    hostApi,
+    now: () => now,
+    kv: { prCard: { autoFollow: true, autoRename: true } },
+    onTimer(fn, delay) {
+      timers.push({ fn, delay });
+      return timers.length;
+    },
+    github(request) {
+      requests.push(request);
+      if (request.url === 'https://api.github.com/graphql') {
+        if (graphqlLimited) {
+          return {
+            ok: true,
+            status: 200,
+            headers: {
+              'x-ratelimit-resource': 'graphql',
+              'x-ratelimit-remaining': '0',
+              'x-ratelimit-limit': '5000',
+              'x-ratelimit-reset': String(resetSec),
+            },
+            body: JSON.stringify({
+              errors: [{ type: 'RATE_LIMITED', message: 'API rate limit already exceeded for user ID 99999.' }],
+            }),
+          };
+        }
+        return prGraphql({ owner: 'octo', repo: 'repo', number: 108, title: 'docs: sample workflow', ci: 'SUCCESS', threads: [false] })(request);
+      }
+      if (request.url === 'https://api.github.com/repos/octo/repo/pulls/108') {
+        restHits += 1;
+        if (request.headers['If-None-Match'] === '"pr-108-v1"') {
+          return { ok: true, status: 304, headers: { etag: '"pr-108-v1"', 'x-ratelimit-resource': 'core', 'x-ratelimit-remaining': '4990' }, body: '' };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { etag: '"pr-108-v1"', 'x-ratelimit-resource': 'core', 'x-ratelimit-remaining': '4990' },
+          body: JSON.stringify({
+            number: 108,
+            title: 'docs: sample workflow',
+            html_url: 'https://github.com/octo/repo/pull/108',
+            state: 'open',
+            draft: false,
+            merged: false,
+            mergeable: true,
+            mergeable_state: 'clean',
+            base: { ref: 'main' },
+            head: { ref: 'feat/sample-workflow' },
+          }),
+        };
+      }
+      throw new Error(`unexpected request ${request.url}`);
+    },
+  });
+
+  const published = await rt.tool({ repo: 'octo/repo', pr: '108', published: true });
+  assert.equal(published.reply.ok, true);
+  assert.equal(published.reply.result.stage, 'open');
+  assert.equal(published.reply.result.status_degraded, true);
+  assert.equal(published.reply.result.rate_limited, true);
+  assert.equal(published.reply.result.follow_state, 'active');
+  assert.ok(calls.includes('schedule_create'), 'REST fallback must still start native auto-follow');
+  const html = rt.lastCard(published.callId).html;
+  assert.match(html, /#108/);
+  assert.match(html, /docs: sample workflow/);
+  assert.match(html, /data-ghost-action="pr:refresh"/);
+  assert.match(html, /已改用基础接口显示卡片/);
+  assert.doesNotMatch(html, /没有待处理意见/, 'degraded REST snapshot must not render a fake green 0 threads');
+  const refreshTimers = timers.filter((t) => t.delay >= 5_000);
+  assert.equal(refreshTimers.length, 1, 'should arm automatic refresh timer for GraphQL reset');
+
+  // Second ordinary tool refresh while GraphQL bucket is still backed off skips GraphQL completely and gets REST 304.
+  const gqlCountBefore = requests.filter((r) => r.url === 'https://api.github.com/graphql').length;
+  await rt.tool({ card_id: published.callId });
+  assert.equal(
+    requests.filter((r) => r.url === 'https://api.github.com/graphql').length,
+    gqlCountBefore,
+    'active GraphQL backoff must not hammer /graphql again before reset',
+  );
+  assert.equal(restHits, 2);
+  assert.equal(requests.at(-1).headers['If-None-Match'], '"pr-108-v1"');
+
+  // Simulate quota reset + timer firing: GraphQL recovers, degraded note clears, full status renders.
+  graphqlLimited = false;
+  now = resetSec * 1000 + 2_000;
+  await timers.at(-1).fn();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const recoveredHtml = rt.lastCard(published.callId).html;
+  assert.doesNotMatch(recoveredHtml, /已改用基础接口显示卡片/);
+  assert.match(recoveredHtml, /1 条意见待处理/);
+});
+
+test('both GraphQL and REST rate-limited on publish keeps an unverified card and auto-starts follow on refresh', async () => {
+  const { hostApi, calls } = followScheduler();
+  const resetSec = Math.floor((Date.now() + 120_000) / 1000);
+  let rateLimited = true;
+  const timers = [];
+
+  const rt = createPrRuntime({
+    hostApi,
+    kv: { prCard: { autoFollow: true } },
+    onTimer(fn, delay) {
+      timers.push({ fn, delay });
+      return timers.length;
+    },
+    github(request) {
+      if (rateLimited) {
+        const resource = request.url.endsWith('/graphql') ? 'graphql' : 'core';
+        return {
+          ok: true,
+          status: 403,
+          headers: {
+            'x-ratelimit-resource': resource,
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(resetSec),
+          },
+          body: JSON.stringify({ message: 'API rate limit exceeded' }),
+        };
+      }
+      return prGraphql({ owner: 'octo', repo: 'repo', number: 108, title: 'docs: sample workflow', ci: 'SUCCESS' })(request);
+    },
+  });
+
+  const published = await rt.tool({
+    repo: 'octo/repo',
+    pr: '108',
+    published: true,
+    title: 'docs: sample workflow',
+    draft: false,
+    head: 'feat/sample-workflow',
+    base: 'main',
+    commits: 1,
+    files_total: 18,
+  });
+
+  assert.equal(published.reply.ok, true, 'published PR card must never fail/disappear on rate limit');
+  assert.equal(published.reply.result.stage, 'unverified');
+  assert.equal(published.reply.result.status_pending, true);
+  assert.equal(published.reply.result.rate_limited, true);
+  assert.ok(published.reply.result.retry_at);
+  assert.equal(published.reply.result.pr.number, 108);
+  assert.equal(published.reply.result.pr.title, 'docs: sample workflow');
+  assert.equal(calls.includes('schedule_create'), false, 'must wait for verified status before creating schedule');
+
+  const cardId = published.callId;
+  const unverifiedHtml = rt.lastCard(cardId).html;
+  assert.match(unverifiedHtml, /href="https:\/\/github\.com\/octo\/repo\/pull\/108"/);
+  assert.match(unverifiedHtml, /docs: sample workflow/);
+  assert.match(unverifiedHtml, /状态待同步/);
+  assert.match(unverifiedHtml, /data-ghost-action="pr:refresh"/);
+  assert.match(unverifiedHtml, /GitHub 接口已达上限/);
+  assert.equal(savedCard(rt, cardId).publishPending, true);
+
+  // Opening settings on an unverified card preserves its rate-limit status note.
+  await rt.click(cardId, 'prui:settings');
+  assert.match(rt.lastCard(cardId).html, /GitHub 接口已达上限/);
+
+  // Once quota resets, clicking Refresh upgrades the card to open and automatically starts native follow-up.
+  rateLimited = false;
+  await rt.click(cardId, 'pr:refresh');
+  assert.equal(savedCard(rt, cardId).stage, 'open');
+  assert.equal(savedCard(rt, cardId).publishPending, undefined);
+  assert.equal(savedCard(rt, cardId).following, true);
+  assert.ok(calls.includes('schedule_create'), 'refreshing a publishPending unverified card starts auto-follow');
+  const openHtml = rt.lastCard(cardId).html;
+  assert.doesNotMatch(openHtml, /状态待同步/);
+  assert.match(openHtml, /data-ghost-live-label="跟进中"/);
+});
+
+test('restart after reset retries a second limit and a transient outage and keeps the independent follow handoff on the card', async () => {
+  let now = Date.now();
+  const { hostApi, calls } = followScheduler();
+  const timers = [];
+  let status = 429;
+  let resetAt = Math.ceil((now + 60_000) / 1000) * 1000;
+  const options = {
+    hostApi,
+    now: () => now,
+    kv: { prCard: { autoFollow: true, independentFollow: true } },
+    onTimer(fn, delay) {
+      timers.push({ fn, delay });
+      return timers.length;
+    },
+    github(request) {
+      if (status === 200) return prGraphql()(request);
+      if (status === 503 && request.url.endsWith('/graphql')) throw new Error('temporarily offline');
+      return {
+        ok: true,
+        status,
+        headers: resetAt ? { 'x-ratelimit-reset': String(resetAt / 1000) } : {},
+        body: '{}',
+      };
+    },
+  };
+  const initial = createPrRuntime(options);
+  const card = await initial.tool({ repo: 'octo/repo', pr: 42, published: true });
+  assert.equal(card.reply.result.stage, 'unverified');
+
+  now = resetAt + 2_000;
+  resetAt = null; // Even without a reset header a confirmed limit gets a retry.
+  timers.length = 0;
+  const restarted = createPrRuntime({ ...options, files: initial.files });
+  await new Promise(setImmediate);
+  assert.equal(timers.at(-1)?.delay, 5_000);
+  await timers.at(-1).fn();
+  await new Promise(setImmediate);
+  assert.equal(savedCard(restarted, card.callId).rateLimitResetAt, now + 60_000);
+  assert.equal(timers.at(-1)?.delay, 62_000);
+  assert.equal(savedCard(restarted, card.callId).stage, 'unverified');
+
+  now += 62_000;
+  status = 503;
+  await timers.at(-1).fn();
+  await new Promise(setImmediate);
+  assert.equal(savedCard(restarted, card.callId).stage, 'unverified');
+  assert.equal(savedCard(restarted, card.callId).publishPending, true);
+  assert.equal(savedCard(restarted, card.callId).rateLimitResetAt, now + 60_000);
+  assert.equal(timers.at(-1)?.delay, 62_000);
+
+  now += 62_000;
+  status = 200;
+  await timers.at(-1).fn();
+  await new Promise(setImmediate);
+  assert.equal(savedCard(restarted, card.callId).stage, 'open');
+  assert.equal(savedCard(restarted, card.callId).statusRetryCount, undefined);
+  assert.equal(savedCard(restarted, card.callId).publishPending, true);
+  assert.equal(restarted.agentRuns.length, 0);
+  assert.match(restarted.lastCard(card.callId).html, /data-ghost-action="pr:follow"/);
+  await restarted.click(card.callId, 'pr:follow');
+  const handoff = restarted.agentRuns.at(-1);
+  assert.equal(handoff?.event.independent_follow, true);
+  assert.equal(handoff?.event.card_id, card.callId);
+  assert.equal(handoff?.userActionToken, 'token-1');
+  assert.equal(calls.includes('schedule_create'), false);
+});
+
+test('a published card bounds transient refreshes and stops on a permanent lookup error', async () => {
+  for (const permanentError of [null, 401, 404]) {
+    let now = Date.now();
+    let status = 503;
+    const timers = [];
+    const runtime = createPrRuntime({
+      now: () => now,
+      onTimer(fn, delay) {
+        if (delay > 60_000) timers.push({ fn, delay });
+        return timers.length;
+      },
+      github: () => ({ ok: true, status, headers: {}, body: '{}' }),
+    });
+    const card = await runtime.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(card.reply.result.stage, 'unverified');
+    assert.equal(card.reply.result.rate_limited, undefined);
+    const expectedDelays = permanentError ? [62_000] : [62_000, 122_000, 242_000];
+    if (permanentError) status = permanentError;
+
+    for (const delay of expectedDelays) {
+      assert.equal(timers.length, 1);
+      const timer = timers.shift();
+      assert.equal(timer.delay, delay);
+      now += delay;
+      await timer.fn();
+      await new Promise(setImmediate);
+    }
+    assert.equal(timers.length, 0);
+    const saved = savedCard(runtime, card.callId);
+    assert.equal(saved.rateLimitResetAt, null);
+    assert.equal(saved.stage, 'unverified');
+    assert.equal(saved.publishPending, true);
+    assert.match(runtime.lastCard(card.callId).html, /data-ghost-action="pr:refresh"/);
+  }
+});
+
+test('rulesets use ETag 304 caching, low GraphQL quota skips merge query, and shared rate-limit state syncs with node worker', async () => {
+  const rulesetRequests = [];
+  const nodeCalls = [];
+  const resetSec = Math.floor((Date.now() + 300_000) / 1000);
+  let sharedState = { version: 2, until: 0, buckets: { graphql: { until: 0 }, rest: { until: 0 } } };
+
+  const runtime = mergeablePrRuntime({
+    hostApi: {
+      node: {
+        async request(req) {
+          nodeCalls.push(req);
+          if (req.method === 'readRateLimitState') return { ok: true, result: sharedState };
+          if (req.method === 'recordRateLimitState') {
+            sharedState.buckets[req.params.bucket] = { ...req.params };
+            return { ok: true, result: sharedState };
+          }
+          return { ok: false };
+        },
+      },
+    },
+  });
+  runtime.pr.baseRef.rules.nodes = [{ type: 'UPDATE', repositoryRuleset: { databaseId: 99 } }];
+  runtime.rulesets.set(99, (req) => {
+    rulesetRequests.push(req);
+    if (req.headers['If-None-Match'] === '"rs-99"') {
+      return { ok: true, status: 304, headers: { etag: '"rs-99"' }, body: '' };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: { etag: '"rs-99"' },
+      body: JSON.stringify({ id: 99, current_user_can_bypass: 'always' }),
+    };
+  });
+
+  const first = await runtime.tool({ repo: 'octo/repo', pr: '42' });
+  assert.equal(first.reply.ok, true);
+  assert.match(runtime.lastCard(first.callId).html, /data-ghost-action="pr:merge"/);
+  assert.equal(rulesetRequests.length, 1);
+  assert.equal(rulesetRequests[0].headers['If-None-Match'], undefined);
+
+  await runtime.tool({ card_id: first.callId });
+  assert.equal(rulesetRequests.length, 2);
+  assert.equal(rulesetRequests[1].headers['If-None-Match'], '"rs-99"');
+  assert.match(runtime.lastCard(first.callId).html, /data-ghost-action="pr:merge"/);
+
+  // When GraphQL remaining drops to <= 100, PR_MERGE_QUERY is skipped and low quota is recorded to node worker.
+  const gqlQueries = [];
+  const lowQuotaRt = createPrRuntime({
+    hostApi: {
+      node: {
+        async request(req) {
+          nodeCalls.push(req);
+          if (req.method === 'readRateLimitState') return { ok: true, result: { version: 2, until: 0, buckets: {} } };
+          if (req.method === 'recordRateLimitState') return { ok: true, result: {} };
+          return { ok: false };
+        },
+      },
+    },
+    github(request) {
+      assert.equal(request.url, 'https://api.github.com/graphql');
+      const { query } = JSON.parse(request.body);
+      gqlQueries.push(query);
+      return {
+        ok: true,
+        status: 200,
+        headers: {
+          'x-ratelimit-resource': 'graphql',
+          'x-ratelimit-remaining': '42',
+          'x-ratelimit-limit': '5000',
+          'x-ratelimit-reset': String(resetSec),
+        },
+        body: JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                number: 42,
+                title: 'Low quota PR',
+                url: 'https://github.com/octo/repo/pull/42',
+                state: 'OPEN',
+                isDraft: false,
+                merged: false,
+                mergeable: 'MERGEABLE',
+                mergeStateStatus: 'CLEAN',
+                headRefOid: 'a'.repeat(40),
+                reviewDecision: null,
+                baseRefName: 'main',
+                headRefName: 'feat/low',
+                commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+                reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+              },
+            },
+          },
+        }),
+      };
+    },
+  });
+  const lowRes = await lowQuotaRt.tool({ repo: 'octo/repo', pr: '42' });
+  assert.equal(lowRes.reply.ok, true);
+  assert.equal(gqlQueries.length, 1, 'low GraphQL quota must skip optional PR_MERGE_QUERY');
+  assert.ok(nodeCalls.some((c) => c.method === 'recordRateLimitState' && c.params.bucket === 'graphql' && c.params.remaining === 42));
 });

@@ -68,7 +68,8 @@ function usageFromReport(report, catalog) {
       const resetsAt = Date.parse(bucket.reset_time);
       const windowMinutes = windowMinutesOf(period);
       windows.push({ label, remainingPercent: Math.round(fraction * 10000) / 100,
-        ...(models.length ? { models } : {}),
+        // Omitting models means account-wide. An unmatched family still has a scope.
+        ...(family ? { models } : {}),
         ...(Number.isFinite(resetsAt) && resetsAt > 0 ? { resetsAt } : {}),
         ...(windowMinutes ? { windowMinutes } : {}) });
       if (windows.length === 24) break;

@@ -1,0 +1,5 @@
+{
+  "name": "Grok Agent",
+  "description": "이 컴퓨터에 설치된 Grok 에이전트로 Cindy 작업을 실행합니다.",
+  "whenToUse": "로컬 Grok CLI와 로그인된 계정으로 Grok 모델을 사용할 때 선택합니다."
+}

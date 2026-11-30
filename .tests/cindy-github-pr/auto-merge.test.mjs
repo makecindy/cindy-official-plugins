@@ -117,6 +117,44 @@ test('node/follow.cjs policy store validates inputs, scopes per-PR and single-re
   }
 });
 
+test('node/follow.cjs shared rate-limit store isolates graphql/rest buckets and stays v1-compatible', () => {
+  const dir = makeTempDir('cindy-pr-rl-');
+  try {
+    // Legacy v1 file maps top-level until into graphql bucket.
+    const rlFile = followNode.rateLimitStatePath(dir);
+    const futureGql = Date.now() + 600_000;
+    const futureRest = Date.now() + 900_000;
+    fs.writeFileSync(rlFile, JSON.stringify({ until: futureGql, reportedBy: 'legacy', summary: 'old limit' }), 'utf8');
+    const legacy = followNode.readRateLimitState(dir);
+    assert.equal(legacy.version, 2);
+    assert.equal(legacy.until, futureGql);
+    assert.equal(legacy.buckets.graphql.until, futureGql);
+    assert.equal(legacy.buckets.rest.until, 0);
+
+    // Recording rest bucket does not clobber graphql bucket or top-level graphql until.
+    const afterRest = followNode.recordRateLimitState(
+      { bucket: 'rest', until: futureRest, remaining: 0, limit: 5000, resetAt: futureRest, reportedBy: 'cindy-github' },
+      dir,
+    );
+    assert.equal(afterRest.buckets.graphql.until, futureGql);
+    assert.equal(afterRest.buckets.rest.until, futureRest);
+    assert.equal(afterRest.buckets.rest.remaining, 0);
+    assert.equal(afterRest.until, futureGql);
+
+    fs.writeFileSync(rlFile, JSON.stringify({ bucket: 'rest', until: futureRest }), 'utf8');
+    followNode.recordRateLimitState({ bucket: 'graphql', remaining: 40, resetAt: futureGql }, dir);
+    const restOnly = followNode.readRateLimitState(dir);
+    assert.equal(restOnly.until, 0);
+    assert.equal(restOnly.buckets.graphql.until, 0);
+    assert.equal(restOnly.buckets.rest.until, futureRest);
+
+    // Invalid bucket fails closed.
+    assert.throws(() => followNode.recordRateLimitState({ bucket: 'search', until: futureRest }, dir));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('isSnapshotEligibleForAutoMerge fails closed on every incomplete or unready condition', () => {
   assert.equal(isSnapshotEligibleForAutoMerge(makeReadySnapshot(), { open: false }), true);
   assert.equal(isSnapshotEligibleForAutoMerge(makeReadySnapshot(), { open: true }), false);
