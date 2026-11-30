@@ -60,12 +60,12 @@ function stripScripts(html) {
   while (index < html.length) {
     const lt = html.indexOf('<', index);
     if (lt < 0) { out += html.slice(index); break; }
+    out += html.slice(index, lt);
     if (lower.startsWith('<!--', lt)) {
       const end = lower.indexOf('-->', lt + 4);
       index = end < 0 ? html.length : end + 3;
       continue;
     }
-    out += html.slice(index, lt);
     let cursor = lt + 1;
     let quote = '';
     while (cursor < html.length) {

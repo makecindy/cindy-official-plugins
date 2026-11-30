@@ -262,7 +262,7 @@ test('reply_all remaps new inline CIDs when quoted images already use generated 
       { name: 'Subject', value: 'Images' },
       { name: 'Message-ID', value: '<orig-89@example.test>' },
     ], parts: [
-      { mimeType: 'text/html', body: { data: Buffer.from('<p>Original</p><img src="cid:img1@cindy.local">').toString('base64url') } },
+      { mimeType: 'text/html', body: { data: Buffer.from('<p>Original 100<!-- note -->，请确认。</p><img src="cid:img1@cindy.local">').toString('base64url') } },
       { partId: '2', filename: 'original.png', mimeType: 'image/png', headers: [{ name: 'Content-ID', value: '<img1@cindy.local>' }], body: { attachmentId: 'orig-img', size: original.length } },
     ] },
   };
@@ -282,7 +282,9 @@ test('reply_all remaps new inline CIDs when quoted images already use generated 
   assert.equal(result.ok, true, result.message);
   assert.match(savedRaw, /Content-ID: <img1@cindy\.local>/);
   assert.match(savedRaw, /Content-ID: <img2@cindy\.local>/);
-  assert.match(Buffer.from(savedRaw.match(/Content-Type: text\/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+\/=\r\n]+)\r\n--alt-/)[1], 'base64').toString('utf8'), /cid:img2@cindy\.local/);
+  const savedHtml = Buffer.from(savedRaw.match(/Content-Type: text\/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+\/=\r\n]+)\r\n--alt-/)[1], 'base64').toString('utf8');
+  assert.match(savedHtml, /cid:img2@cindy\.local/);
+  assert.match(savedHtml, /Original 100，?请确认/);
   assert.equal((savedRaw.match(/Content-ID:/g) || []).length, 2);
 });
 
