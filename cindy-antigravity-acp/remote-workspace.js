@@ -108,6 +108,8 @@ const {
   completeInitializeResult,
   isObject,
   isSessionOpen,
+  mcpToolPrefixes,
+  normalizedServerName,
   normalizeMcpToolCall,
 } = require('./agy-mcp.js');
 const { createSteeringRelay } = require('./agy-steering.js');
@@ -507,7 +509,7 @@ function everythingExcept(names, prefixes) {
 
 /** The tools the hook stops: all but those of the task's MCP servers and agy's harmless own tools. */
 function hookMatcher(serverNames) {
-  return everythingExcept(FULL_TOOLS, serverNames.map((name) => `mcp_${name.replace(/[^A-Za-z0-9_]/g, '_')}_`));
+  return everythingExcept(FULL_TOOLS, serverNames.flatMap(mcpToolPrefixes));
 }
 
 /**
@@ -560,7 +562,7 @@ function usableServers(params) {
   const normalizedNames = new Set();
   for (const server of list) {
     const name = isObject(server) && typeof server.name === 'string' ? server.name : '';
-    const normalized = name.replace(/[^A-Za-z0-9_]/g, '_');
+    const normalized = normalizedServerName(name);
     const usable = isObject(server) && server.type === 'http' && typeof server.url === 'string'
       && SERVER_NAME.test(name) && !normalizedNames.has(normalized) && servers.length < MAX_SERVERS;
     if (usable) { servers.push(server); normalizedNames.add(normalized); }
