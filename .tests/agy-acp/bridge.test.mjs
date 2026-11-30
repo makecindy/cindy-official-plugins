@@ -3282,17 +3282,20 @@ if (official) test('usage polling scopes both quota periods to the account’s a
   const thirdParty = ['claude-future', 'gpt-future', 'experimental'];
   const options = [...gemini, ...thirdParty.slice(0, 2), 'unknown', ...gemini].map(id => ({ value: id, name: id }));
   options.push({ name: 'Claude and GPT models', options: [{ value: 'experimental', name: 'Preview' }] });
-  const fixture = makeFixture(t);
-  const state = path.join(fixture.dir, 'state');
-  fs.writeFileSync(state, 'signed-in');
-  for (const catalog of [JSON.stringify(options), '[]']) {
+  for (const [catalog, expected] of [
+    [options, [gemini, gemini, thirdParty, thirdParty]],
+    [options.slice(0, 2), [gemini, gemini, [], []]],
+    [[], [[], [], [], []]],
+  ]) {
+    const fixture = makeFixture(t);
+    const state = path.join(fixture.dir, 'state');
+    fs.writeFileSync(state, 'signed-in');
     const worker = startWorker({ ...fixture.env, FAKE_AGY_STATE: state,
-      FAKE_USAGE_GROUPS: JSON.stringify(groups), FAKE_MODEL_CATALOG: catalog });
+      FAKE_USAGE_GROUPS: JSON.stringify(groups), FAKE_MODEL_CATALOG: JSON.stringify(catalog) });
     t.after(() => worker.close());
     const { result } = await worker.call({ jsonrpc: '2.0', id: 1, method: 'usage' });
     const scopes = result.windows.map(window => window.models);
-    assert.deepEqual(scopes, catalog === '[]' ? Array(6).fill(undefined)
-      : [gemini, gemini, thirdParty, thirdParty, undefined, undefined]);
+    assert.deepEqual(scopes, [...expected, undefined, undefined]);
     assert.deepEqual(result.windows.map(window => window.remainingPercent), [84, 88, 0, 50, 100, 100]);
   }
 });
@@ -3368,9 +3371,9 @@ test('native /usage preserves exhausted groups and ignores model turns and disab
   ] }, { name: 'Claude/GPT', buckets: [{ window: '5h', remaining_fraction: 1 }, { window: 'monthly', remaining_fraction: 0.25 }] }] } };
   const usage = usageFromReport({ status: 'SUCCESS', num_turns: 0, command });
   assert.deepEqual(usage.windows, [
-    { label: 'Gemini · weekly', remainingPercent: 0, resetsAt: Date.UTC(2030, 0, 1), ...(official ? { windowMinutes: 10080 } : {}) },
-    { label: 'Claude/GPT · 5h', remainingPercent: 100, ...(official ? { windowMinutes: 300 } : {}) },
-    { label: 'Claude/GPT · monthly', remainingPercent: 25 },
+    { label: 'Gemini · weekly', remainingPercent: 0, resetsAt: Date.UTC(2030, 0, 1), ...(official ? { models: [], windowMinutes: 10080 } : {}) },
+    { label: 'Claude/GPT · 5h', remainingPercent: 100, ...(official ? { models: [], windowMinutes: 300 } : {}) },
+    { label: 'Claude/GPT · monthly', remainingPercent: 25, ...(official ? { models: [] } : {}) },
   ]);
   assert.equal(usageFromReport({ status: 'SUCCESS', num_turns: 1, command }), null);
 });
