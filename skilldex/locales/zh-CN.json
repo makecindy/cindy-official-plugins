@@ -1,0 +1,51 @@
+{
+  "name": "SkillDex 技能图鉴",
+  "description": "跨端本地 Agent 技能图鉴与省额度体检工作台：一屏查看 Cindy、Claude Code、Codex、Cursor 与共享目录的已装技能、触发口令与真实调用频次，支持无损收纳与重复副本清理。",
+  "whenToUse": "需要查看本机装了哪些 Agent Skill、查找技能触发口令或示例提示词、诊断常驻规则每轮消耗多少 Token、找出 0 次调用的吃灰技能、清理同名重复软链，或将闲置技能归档进收纳箱与恢复时找我",
+  "mainView": {
+    "title": "SkillDex 技能图鉴"
+  },
+  "tools": {
+    "skilldex_audit": {
+      "description": "扫描本机各端技能目录（.cindy、.agents、.claude、.codex、.cursor、.gemini）与常驻规则文件，返回技能清单、已扫描本地日志中的调用次数（部分日志覆盖）、重复/冲突组及每轮规则 Token 水位估算。",
+      "parameters": {
+        "/properties/source_filter": {
+          "description": "可选来源筛选，如 Cindy、Shared、Claude、Codex、Cursor、Antigravity 或 archived。"
+        },
+        "/properties/query": {
+          "description": "可选关键词，按技能名称、摘要、分类或触发词筛选。"
+        },
+        "/properties/refresh_usage": {
+          "description": "是否强制重新扫描本地会话日志以刷新技能调用频次（默认 false）。"
+        }
+      }
+    },
+    "skilldex_inspect": {
+      "description": "读取已扫描本地技能的完整 SKILL.md 正文、提取的触发指令、推荐示例口令与附带资源文件清单。",
+      "parameters": {
+        "/properties/skill_path": {
+          "description": "来自 skilldex_audit 的技能目录或 SKILL.md 绝对路径。"
+        }
+      }
+    },
+    "skilldex_archive": {
+      "description": "将一个或多个用户级技能目录无损移入同级 skills-archive 收纳箱以节省上下文开销，或从收纳箱恢复启用。执行前会请求用户确认。",
+      "parameters": {
+        "/properties/mode": {
+          "description": "执行操作模式：archive（收入收纳箱）或 restore（恢复启用）。"
+        },
+        "/properties/folder_paths": {
+          "description": "要归档或恢复的受管技能目录绝对路径列表。"
+        }
+      }
+    },
+    "skilldex_deduplicate": {
+      "description": "安全处理内容一致的同名重复技能组：解除冗余符号链接或将重复的用户副本移入 skills-archive 收纳箱，保护链接依赖链且绝不删除真实源码文件；内容不同的同名冲突组会拒绝自动去重。执行前会请求用户确认。",
+      "parameters": {
+        "/properties/group_id": {
+          "description": "skilldex_audit 返回的重复技能组标识 group_id。"
+        }
+      }
+    }
+  }
+}

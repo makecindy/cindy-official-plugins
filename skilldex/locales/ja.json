@@ -1,0 +1,51 @@
+{
+  "name": "SkillDex スキル図鑑",
+  "description": "Cindy、Claude Code、Codex、Cursor、共有フォルダ全体のローカル Agent Skill を一覧・監査し、トークン消費診断、非破壊アーカイブ、重複整理を行うワークベンチです。",
+  "whenToUse": "ローカルにインストールされた Agent Skill の確認、トリガーコマンドやサンプルプロンプトの検索、常駐ルールのトークン消費監査、未使用スキルの特定、重複シンボリックリンクの解消、スキルの退避・復元を行うときに使用します。",
+  "mainView": {
+    "title": "SkillDex スキル図鑑"
+  },
+  "tools": {
+    "skilldex_audit": {
+      "description": "ローカルの Agent Skill ディレクトリ（.cindy、.agents、.claude、.codex、.cursor、.gemini）と常駐ルールをスキャンし、スキル一覧、ローカルログ上の観測利用回数（部分カバレッジ）、重複/競合グループ、推定トークン負荷を返します。",
+      "parameters": {
+        "/properties/source_filter": {
+          "description": "任意のソース絞り込み（Cindy、Shared、Claude、Codex、Cursor、Antigravity、archived など）。"
+        },
+        "/properties/query": {
+          "description": "名前、要約、カテゴリ、トリガーで絞り込む検索キーワード（任意）。"
+        },
+        "/properties/refresh_usage": {
+          "description": "ローカルセッション履歴を再スキャンして利用回数を更新するかどうか（既定値: false）。"
+        }
+      }
+    },
+    "skilldex_inspect": {
+      "description": "スキャン済みローカルスキルの SKILL.md 全文、トリガーコマンド、サンプルプロンプト、同梱アセット一覧を読み取ります。",
+      "parameters": {
+        "/properties/skill_path": {
+          "description": "skilldex_audit で取得したスキルディレクトリまたは SKILL.md の絶対パス。"
+        }
+      }
+    },
+    "skilldex_archive": {
+      "description": "ユーザー管理のスキルフォルダを同階層の skills-archive へ非破壊移動してコンテキスト負荷を抑えるか、アーカイブから復元します。実行前に確認ダイアログを表示します。",
+      "parameters": {
+        "/properties/mode": {
+          "description": "archive（アーカイブへ移動）または restore（有効状態へ復元）。"
+        },
+        "/properties/folder_paths": {
+          "description": "アーカイブまたは復元する管理対象スキルフォルダの絶対パス配列。"
+        }
+      }
+    },
+    "skilldex_deduplicate": {
+      "description": "内容が同一の重複スキルグループについて、依存チェーンと実体ソースファイルを保持したまま冗長なシンボリックリンクの解除またはコピーの退避を行います。内容が異なる競合グループは拒否します。実行前に確認ダイアログを表示します。",
+      "parameters": {
+        "/properties/group_id": {
+          "description": "skilldex_audit が返した重複グループ ID。"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 3,
+  "minCindyVersion": "0.1.140",
+  "id": "skilldex",
+  "name": "SkillDex",
+  "description": "Visual catalog and token-budget auditor for local Agent Skills across Cindy, Claude Code, Codex, Cursor, and shared skill folders, with non-destructive archiving and duplicate cleanup.",
+  "whenToUse": "Use when browsing installed local Agent Skills, finding trigger commands or sample prompts, auditing always-on rule token overhead, identifying unused 0-hit skills, deduplicating redundant skill symlinks, or archiving and restoring skills.",
+  "version": "1.0.0",
+  "author": "isdou",
+  "icon": "assets/icon.png",
+  "entry": "main.js",
+  "launch": "on-demand",
+  "command": "skilldex",
+  "confirm": true,
+  "mainView": {
+    "title": "SkillDex",
+    "icon": "puzzle",
+    "html": "main-view.html"
+  },
+  "node": {
+    "entry": "node/worker.cjs",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "on-demand",
+    "idleTimeoutSeconds": 120
+  },
+  "readme": {
+    "en": "README.md",
+    "zh-CN": "README.zh-CN.md"
+  },
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "tools": [
+    {
+      "name": "skilldex_audit",
+      "description": "Scan local Agent Skill directories (.cindy, .agents, .claude, .codex, .cursor, .gemini) and always-on rule files. Returns the skill catalog, observed local session invocation counts (partial log coverage), duplicate/collision groups, and estimated per-turn rule token overhead.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "source_filter": {
+            "type": "string",
+            "description": "Optional source filter such as Cindy, Shared, Claude, Codex, Cursor, Antigravity, or archived."
+          },
+          "query": {
+            "type": "string",
+            "description": "Optional keyword to filter skills by name, summary, category, or trigger."
+          },
+          "refresh_usage": {
+            "type": "boolean",
+            "description": "Re-scan local session transcripts to refresh skill invocation counts (default: false)."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "skilldex_inspect",
+      "description": "Read the full SKILL.md instructions, extracted trigger commands, sample prompts, and bundled asset list of a scanned local skill.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "skill_path": {
+            "type": "string",
+            "description": "Absolute path to the skill directory or its SKILL.md file from skilldex_audit."
+          }
+        },
+        "required": [
+          "skill_path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "skilldex_archive",
+      "description": "Non-destructively move one or more user-managed skill directories into their sibling skills-archive folder to save context overhead, or restore archived skills back to active use. Prompts the user for confirmation.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "archive",
+              "restore"
+            ],
+            "description": "Whether to archive active skills or restore archived skills."
+          },
+          "folder_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Absolute paths of managed skill folders to archive or restore."
+          }
+        },
+        "required": [
+          "mode",
+          "folder_paths"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "skilldex_deduplicate",
+      "description": "Resolve an identical duplicate skill group by unlinking redundant symbolic links or archiving duplicate user copies while preserving symlink dependency chains and real source files. Refuses groups whose entries have different contents. Prompts the user for confirmation.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "description": "Duplicate group identifier returned by skilldex_audit."
+          }
+        },
+        "required": [
+          "group_id"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

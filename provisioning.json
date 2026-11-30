@@ -136,6 +136,11 @@
       "audience": {
         "emails": []
       }
+    },
+    "skilldex": {
+      "audience": {
+        "emails": []
+      }
     }
   }
 }

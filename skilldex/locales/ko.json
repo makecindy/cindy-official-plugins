@@ -1,0 +1,51 @@
+{
+  "name": "SkillDex 스킬 도감",
+  "description": "Cindy, Claude Code, Codex, Cursor 및 공유 스킬 폴더의 로컬 Agent Skill 카탈로그와 토큰 예산을 점검하고, 비파괴 보관 및 중복 정리를 지원하는 워크벤치입니다.",
+  "whenToUse": "설치된 로컬 Agent Skill 탐색, 트리거 명령어나 예시 프롬프트 조회, 상시 활성 규칙의 토큰 소모량 점검, 미사용 스킬 식별, 중복 심볼릭 링크 정리, 스킬 보관 및 복원이 필요할 때 사용합니다.",
+  "mainView": {
+    "title": "SkillDex 스킬 도감"
+  },
+  "tools": {
+    "skilldex_audit": {
+      "description": "로컬 Agent Skill 디렉터리(.cindy, .agents, .claude, .codex, .cursor, .gemini)와 상시 규칙 파일을 스캔하여 스킬 목록, 로컬 로그 기반 관측 호출 횟수(부분 커버리지), 중복/충돌 그룹, 턴당 예상 토큰 오버헤드를 반환합니다.",
+      "parameters": {
+        "/properties/source_filter": {
+          "description": "선택적 소스 필터(Cindy, Shared, Claude, Codex, Cursor, Antigravity 또는 archived)."
+        },
+        "/properties/query": {
+          "description": "이름, 요약, 카테고리 또는 트리거로 스킬을 필터링할 검색어(선택)."
+        },
+        "/properties/refresh_usage": {
+          "description": "로컬 세션 로그를 다시 스캔하여 스킬 호출 횟수를 갱신할지 여부(기본값: false)."
+        }
+      }
+    },
+    "skilldex_inspect": {
+      "description": "스캔된 로컬 스킬의 전체 SKILL.md 지침, 트리거 명령어, 샘플 프롬프트 및 포함된 파일 목록을 읽습니다.",
+      "parameters": {
+        "/properties/skill_path": {
+          "description": "skilldex_audit에서 반환된 스킬 디렉터리 또는 SKILL.md의 절대 경로."
+        }
+      }
+    },
+    "skilldex_archive": {
+      "description": "사용자 관리 스킬 디렉터리를 인접한 skills-archive 폴더로 비파괴 이동하여 컨텍스트 비용을 줄이거나, 보관된 스킬을 다시 복원합니다. 실행 전 사용자 확인을 요청합니다.",
+      "parameters": {
+        "/properties/mode": {
+          "description": "작업 모드: archive(보관함으로 이동) 또는 restore(다시 활성화)."
+        },
+        "/properties/folder_paths": {
+          "description": "보관하거나 복원할 관리 대상 스킬 폴더의 절대 경로 목록."
+        }
+      }
+    },
+    "skilldex_deduplicate": {
+      "description": "내용이 동일한 중복 스킬 그룹에서 심볼릭 링크 의존 체인과 원본 소스 파일을 보존한 채 불필요한 심볼릭 링크를 해제하거나 중복 복사본을 보관함으로 이동합니다. 내용이 다른 충돌 그룹은 거부합니다. 실행 전 사용자 확인을 요청합니다.",
+      "parameters": {
+        "/properties/group_id": {
+          "description": "skilldex_audit에서 반환된 중복 그룹 식별자."
+        }
+      }
+    }
+  }
+}

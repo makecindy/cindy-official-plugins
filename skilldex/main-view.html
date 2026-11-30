@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/main-view.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="mode-tabs" id="mode-tabs" role="tablist">
+        <button type="button" class="mode-tab active" data-tab="gallery" role="tab" aria-selected="true" data-i18n="tabGallery">Gallery</button>
+        <button type="button" class="mode-tab" data-tab="audit" role="tab" aria-selected="false"><span data-i18n="tabAudit">Token Audit</span> <em id="badge-audit"></em></button>
+        <button type="button" class="mode-tab" data-tab="archived" role="tab" aria-selected="false"><span data-i18n="tabArchived">Archive</span> <em id="badge-archived">0</em></button>
+      </div>
+
+      <div class="metrics">
+        <div class="metric">
+          <span class="metric-value" id="m-active">0</span>
+          <span class="metric-label" data-i18n="activeSkills">Active</span>
+        </div>
+        <span class="metric-sep" aria-hidden="true"></span>
+        <div class="metric">
+          <span class="metric-value" id="m-index-tokens">~0</span>
+          <span class="metric-label" data-i18n="indexTokens">Index tok</span>
+        </div>
+        <span class="metric-sep" aria-hidden="true"></span>
+        <div class="metric">
+          <span class="metric-value accent" id="m-rule-tokens">~0</span>
+          <span class="metric-label" data-i18n="ruleTokens">Rule tok/turn</span>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <span class="toast" id="toast" role="status"></span>
+        <button type="button" class="icon-btn" id="btn-refresh" aria-label="Refresh">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.8-4.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            <path d="M13.5 2v3.2h-3.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="filterbar" id="gallery-filters">
+      <div class="source-chips" id="source-chips">
+        <button type="button" class="src-chip active" data-source="all" data-i18n="srcAll">All</button>
+        <button type="button" class="src-chip" data-source="Cindy">Cindy</button>
+        <button type="button" class="src-chip" data-source="Shared">Shared</button>
+        <button type="button" class="src-chip" data-source="Claude">Claude</button>
+        <button type="button" class="src-chip" data-source="Codex">Codex</button>
+        <button type="button" class="src-chip" data-source="Cursor">Cursor</button>
+        <button type="button" class="src-chip" data-source="Antigravity">Antigravity</button>
+      </div>
+      <input type="search" id="search-input" class="search-input" autocomplete="off" spellcheck="false">
+    </div>
+
+    <main class="workspace">
+      <section class="content-pane" id="content-pane"></section>
+
+      <aside class="inspector" id="inspector" hidden>
+        <div class="inspector-head">
+          <div class="inspector-titles">
+            <div class="inspector-name-row">
+              <h2 id="ins-name"></h2>
+              <span class="chip" id="ins-source"></span>
+            </div>
+            <div class="inspector-path" id="ins-path"></div>
+          </div>
+          <button type="button" class="icon-btn" id="btn-close-inspector" aria-label="Close">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="inspector-actions">
+          <button type="button" class="btn ghost" id="btn-reveal" data-i18n="reveal">Reveal</button>
+          <button type="button" class="btn ghost" id="btn-archive-toggle"></button>
+        </div>
+
+        <div class="inspector-body" id="ins-body"></div>
+      </aside>
+    </main>
+  </div>
+  <script src="/main-view.js"></script>
+</body>
+</html>
