@@ -133,6 +133,13 @@ var MESSAGES = {
     prQueuedMeta: '已排队，当前回复结束后开始',
     prStateOpen: '已发布',
     prStateDraft: '草稿',
+    prStateUnverified: '状态待同步',
+    prRefresh: '刷新状态',
+    prRateLimitPending: 'GitHub 接口已达上限，暂未同步最新状态，请稍后点击刷新',
+    prRateLimitPendingEta: 'GitHub 接口已达上限，暂未同步最新状态（预计 {eta} 恢复），可稍后点击刷新',
+    prGraphqlDegraded: 'GitHub GraphQL 接口限流，已改用基础接口显示卡片，部分检查与评审详情暂不可用',
+    prGraphqlDegradedEta: 'GitHub GraphQL 接口限流（预计 {eta} 恢复），已改用基础接口显示卡片，部分检查与评审详情暂不可用',
+    prNextUnverified: 'PR 卡片已以待同步状态展示（未丢失）。配额恢复后会自动或点击卡片「刷新状态」补全最新状态与跟进；不要绕过卡片重复创建定时任务。',
     prFollowPaused: '跟进已暂停',
     prStateFollowing: '跟进中',
     prStateMerged: '已合并',
@@ -319,6 +326,13 @@ var MESSAGES = {
     prQueuedMeta: 'Queued. It starts after the current reply.',
     prStateOpen: 'Open',
     prStateDraft: 'Draft',
+    prStateUnverified: 'Status pending',
+    prRefresh: 'Refresh status',
+    prRateLimitPending: 'GitHub API rate limit reached; status not synced yet. Refresh later.',
+    prRateLimitPendingEta: 'GitHub API rate limit reached; status not synced yet (resets around {eta}). Refresh later.',
+    prGraphqlDegraded: 'GitHub GraphQL rate limit reached; showing basic PR details via REST until it resets.',
+    prGraphqlDegradedEta: 'GitHub GraphQL rate limit reached (resets around {eta}); showing basic PR details via REST.',
+    prNextUnverified: 'The PR card is shown in a pending-sync state so it is not lost. Once quota resets it will refresh automatically or when the user clicks "Refresh status"; do not bypass the card to create duplicate schedules.',
     prFollowPaused: 'Follow-up paused',
     prStateFollowing: 'Following',
     prStateMerged: 'Merged',
@@ -505,6 +519,13 @@ var MESSAGES = {
     prQueuedMeta: 'キューに追加しました。現在の返信が終わると始まります',
     prStateOpen: '公開済み',
     prStateDraft: '下書き',
+    prStateUnverified: '状態同期待ち',
+    prRefresh: '状態を更新',
+    prRateLimitPending: 'GitHub API のレート制限に達したため最新状態を同期できていません。しばらくしてから更新してください',
+    prRateLimitPendingEta: 'GitHub API のレート制限に達したため最新状態を同期できていません（{eta} ごろ回復予定）。しばらくしてから更新してください',
+    prGraphqlDegraded: 'GitHub GraphQL がレート制限中のため基本 API で表示しています。一部のチェックとレビュー詳細は一時的に利用できません',
+    prGraphqlDegradedEta: 'GitHub GraphQL がレート制限中（{eta} ごろ回復予定）のため基本 API で表示しています。一部のチェックとレビュー詳細は一時的に利用できません',
+    prNextUnverified: 'PR カードを状態同期待ちで表示しました（カードは失われていません）。レート制限の回復後に自動または「状態を更新」ボタンで最新状態とフォローを補完します。カードを迂回して重複スケジュールを作成しないでください。',
     prFollowPaused: 'フォローを一時停止中',
     prStateFollowing: 'フォロー中',
     prStateMerged: 'マージ済み',
@@ -691,6 +712,13 @@ var MESSAGES = {
     prQueuedMeta: '대기열에 추가했습니다. 현재 응답이 끝나면 시작합니다',
     prStateOpen: '게시됨',
     prStateDraft: '초안',
+    prStateUnverified: '상태 동기화 대기',
+    prRefresh: '상태 새로 고침',
+    prRateLimitPending: 'GitHub API 요청 한도에 도달해 상태를 아직 동기화하지 못했습니다. 잠시 후 새로 고치세요',
+    prRateLimitPendingEta: 'GitHub API 요청 한도에 도달해 상태를 아직 동기화하지 못했습니다({eta}경 복구 예정). 잠시 후 새로 고치세요',
+    prGraphqlDegraded: 'GitHub GraphQL 요청 한도에 도달해 기본 REST 정보로 표시하고 있습니다',
+    prGraphqlDegradedEta: 'GitHub GraphQL 요청 한도에 도달했습니다({eta}경 복구 예정). 기본 REST 정보로 표시하고 있습니다',
+    prNextUnverified: 'PR 카드를 동기화 대기 상태로 표시했습니다. 한도 복구 후 자동으로 갱신되거나 "상태 새로 고침"을 눌러 최신 상태와 팔로우를 이어갈 수 있습니다. 카드를 우회해 중복 일정을 만들지 마세요.',
     prFollowPaused: '팔로우 일시 중지됨',
     prStateFollowing: '팔로우 중',
     prStateMerged: '병합됨',
@@ -886,26 +914,215 @@ function classifyStatus(status, bodySnippet) {
   return t('statusOther', { status: status, detail: bodySnippet });
 }
 
+/* ── 限流感知、分桶共享退避与条件 ETag 缓存 ── */
+
+var ETAG_CACHE_MAX = 200;
+var etagCache = new Map();
+var SHARED_RL_CACHE_TTL_MS = 5000;
+var MAX_RL_BACKOFF_MS = 2 * 60 * 60 * 1000;
+var LOW_QUOTA_THRESHOLD = 100;
+var bucketRateLimit = {
+  graphql: { until: 0, remaining: null, limit: null, resetAt: 0 },
+  rest: { until: 0, remaining: null, limit: null, resetAt: 0 },
+};
+var lastSharedRlSyncAt = 0;
+
+function headerValue(headers, name) {
+  if (!headers || typeof headers !== 'object') return null;
+  var lower = String(name).toLowerCase();
+  for (var k in headers) {
+    if (!Object.prototype.hasOwnProperty.call(headers, k)) continue;
+    if (String(k).toLowerCase() === lower) {
+      var val = headers[k];
+      if (val === undefined || val === null) return null;
+      return Array.isArray(val) ? String(val[0]) : String(val);
+    }
+  }
+  return null;
+}
+
+function parseRetryAfterHeader(raw, now) {
+  if (!raw) return null;
+  var trimmed = String(raw).trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) {
+    var sec = Number(trimmed);
+    return Number.isFinite(sec) && sec > 0 ? now + sec * 1000 : null;
+  }
+  var parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) && parsed > now ? parsed : null;
+}
+
+function parseRateLimitMeta(headers, fallbackBucket, now) {
+  var resource = (headerValue(headers, 'x-ratelimit-resource') || '').trim().toLowerCase();
+  var bucket = resource === 'graphql' ? 'graphql' : resource === 'core' ? 'rest' : (fallbackBucket === 'graphql' ? 'graphql' : 'rest');
+  var rawRemaining = headerValue(headers, 'x-ratelimit-remaining');
+  var rawLimit = headerValue(headers, 'x-ratelimit-limit');
+  var rawReset = headerValue(headers, 'x-ratelimit-reset');
+  var remaining = rawRemaining !== null && /^\d+$/.test(rawRemaining.trim()) ? Number(rawRemaining.trim()) : null;
+  var limit = rawLimit !== null && /^\d+$/.test(rawLimit.trim()) ? Number(rawLimit.trim()) : null;
+  var resetSec = rawReset !== null && /^\d+$/.test(rawReset.trim()) ? Number(rawReset.trim()) : null;
+  var resetAt = resetSec && resetSec > 0 ? Math.min(resetSec * 1000, now + MAX_RL_BACKOFF_MS) : 0;
+  var retryAfter = parseRetryAfterHeader(headerValue(headers, 'retry-after'), now);
+  if (retryAfter) retryAfter = Math.min(retryAfter, now + MAX_RL_BACKOFF_MS);
+  var retryAt = null;
+  if (retryAfter && remaining !== 0) {
+    retryAt = retryAfter;
+  } else {
+    var primaryReset = resetAt > now && (remaining === 0 || remaining === null) ? resetAt : 0;
+    var best = Math.max(retryAfter || 0, primaryReset);
+    if (best > now) retryAt = best;
+  }
+  return { bucket: bucket, remaining: remaining, limit: limit, resetAt: resetAt, retryAt: retryAt };
+}
+
+function formatRateLimitEta(resetAt) {
+  var ts = Number(resetAt);
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  try {
+    var d = new Date(ts);
+    var hh = String(d.getHours()).padStart(2, '0');
+    var mm = String(d.getMinutes()).padStart(2, '0');
+    return hh + ':' + mm;
+  } catch (e) {
+    return '';
+  }
+}
+
+function formatRateLimitNote(resetAt) {
+  var eta = formatRateLimitEta(resetAt);
+  return eta ? t('prRateLimitPendingEta', { eta: eta }) : t('prRateLimitPending');
+}
+
+function formatGraphqlDegradedNote(resetAt) {
+  var eta = formatRateLimitEta(resetAt);
+  return eta ? t('prGraphqlDegradedEta', { eta: eta }) : t('prGraphqlDegraded');
+}
+
+function activeBucketRateLimitUntil(bucket, now) {
+  var entry = bucketRateLimit[bucket === 'rest' ? 'rest' : 'graphql'];
+  if (!entry || !entry.until || entry.until <= now) return 0;
+  return entry.until;
+}
+
+function isBucketQuotaLow(bucket, now) {
+  var entry = bucketRateLimit[bucket === 'rest' ? 'rest' : 'graphql'];
+  if (!entry) return false;
+  if (entry.until > now) return true;
+  if (entry.remaining === null || !entry.resetAt || entry.resetAt <= now) return false;
+  return entry.remaining <= LOW_QUOTA_THRESHOLD;
+}
+
+function syncSharedRateLimitToDisk(bucket, entry, summary) {
+  if (!cindy.node || typeof cindy.node.request !== 'function') return;
+  try {
+    Promise.resolve(cindy.node.request({
+      method: 'recordRateLimitState',
+      params: {
+        bucket: bucket,
+        until: entry.until || 0,
+        ...(entry.remaining !== null ? { remaining: entry.remaining } : {}),
+        ...(entry.limit !== null ? { limit: entry.limit } : {}),
+        ...(entry.resetAt > 0 ? { resetAt: entry.resetAt } : {}),
+        reportedBy: 'cindy-github',
+        ...(summary ? { summary: summary } : {}),
+      },
+    })).catch(function () {});
+  } catch (e) {}
+}
+
+async function syncSharedRateLimitFromDisk(now) {
+  if (!cindy.node || typeof cindy.node.request !== 'function') return;
+  if (now - lastSharedRlSyncAt < SHARED_RL_CACHE_TTL_MS) return;
+  lastSharedRlSyncAt = now;
+  try {
+    var resp = await cindy.node.request({ method: 'readRateLimitState' });
+    var state = resp && resp.ok && resp.result;
+    if (!state || typeof state !== 'object') return;
+    var buckets = state.buckets && typeof state.buckets === 'object' ? state.buckets : {};
+    ['graphql', 'rest'].forEach(function (name) {
+      var ext = buckets[name];
+      if (!ext || typeof ext !== 'object') return;
+      var cur = bucketRateLimit[name];
+      var extUntil = Number(ext.until) || 0;
+      if (extUntil > now && extUntil > cur.until) cur.until = Math.min(extUntil, now + MAX_RL_BACKOFF_MS);
+      var extReset = Number(ext.resetAt) || 0;
+      if (extReset > now && typeof ext.remaining === 'number' && (!cur.resetAt || extReset >= cur.resetAt)) {
+        cur.remaining = ext.remaining;
+        if (typeof ext.limit === 'number') cur.limit = ext.limit;
+        cur.resetAt = Math.min(extReset, now + MAX_RL_BACKOFF_MS);
+      }
+    });
+  } catch (e) {}
+}
+
+function observeRateLimit(meta, rateLimited, summary, now) {
+  if (!meta) return;
+  var cur = bucketRateLimit[meta.bucket];
+  if (!cur) return;
+  var prevLow = isBucketQuotaLow(meta.bucket, now);
+  if (meta.remaining !== null) cur.remaining = meta.remaining;
+  if (meta.limit !== null) cur.limit = meta.limit;
+  if (meta.resetAt > now) cur.resetAt = meta.resetAt;
+  var becameExhausted = false;
+  if (rateLimited && meta.retryAt && meta.retryAt > now) {
+    if (meta.retryAt > cur.until) {
+      cur.until = meta.retryAt;
+      becameExhausted = true;
+    }
+  } else if (meta.remaining === 0 && meta.resetAt > now) {
+    if (meta.resetAt > cur.until) {
+      cur.until = meta.resetAt;
+      becameExhausted = true;
+    }
+  }
+  var nowLow = isBucketQuotaLow(meta.bucket, now);
+  if (becameExhausted || (!prevLow && nowLow)) {
+    syncSharedRateLimitToDisk(meta.bucket, cur, summary);
+  }
+}
+
+function putEtagCache(key, entry) {
+  etagCache.delete(key);
+  while (etagCache.size >= ETAG_CACHE_MAX) {
+    etagCache.delete(etagCache.keys().next().value);
+  }
+  etagCache.set(key, entry);
+}
+
 /**
  * 统一的 GitHub REST 调用。凭证由主机注入,这里只管 URL / 方法 / 体。
- * 成功 { data, status, headers },失败 { err }。
+ * 成功 { data, status, headers, rateLimitMeta },失败 { err, status, rateLimited, rateLimitBucket, retryAt }。
  */
 async function api(opts) {
+  var method = opts.method || 'GET';
+  var useEtag = opts.etagCache === true && method === 'GET';
+  var cached = useEtag ? etagCache.get(opts.url) : null;
   var req = {
     url: opts.url,
-    method: opts.method || 'GET',
+    method: method,
     headers: {
       Accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
     },
     callId: opts.callId,
   };
+  if (cached && cached.etag) {
+    req.headers['If-None-Match'] = cached.etag;
+  }
   if (opts.body !== undefined) {
     req.headers['Content-Type'] = 'application/json';
     req.body = JSON.stringify(opts.body);
   }
   var r = await cindy.fetch(req);
   if (!r.ok) return { err: r.message };
+  var now = Date.now();
+  var fallbackBucket = opts.rateLimitBucket || (opts.url === API + '/graphql' ? 'graphql' : 'rest');
+  var meta = parseRateLimitMeta(r.headers, fallbackBucket, now);
+  if (useEtag && r.status === 304 && cached) {
+    putEtagCache(opts.url, cached);
+    return { data: cached.data, status: 200, headers: r.headers || {}, notModified: true, rateLimitMeta: meta };
+  }
   var data = null;
   if (r.body) {
     try {
@@ -916,16 +1133,39 @@ async function api(opts) {
   }
   if (r.status < 200 || r.status >= 300) {
     var snippet = typeof r.body === 'string' ? r.body.slice(0, 300) : '';
-    return { err: classifyStatus(r.status, snippet), status: r.status,
-      rateLimited: r.status === 403 && /rate limit/i.test(snippet) };
+    var rateLimited = r.status === 429 ||
+      (r.status === 403 && (/rate limit/i.test(snippet) || meta.remaining === 0 || Boolean(meta.retryAt)));
+    observeRateLimit(meta, rateLimited, rateLimited ? classifyStatus(r.status, snippet) : null, now);
+    return {
+      err: classifyStatus(r.status, snippet),
+      status: r.status,
+      rateLimited: rateLimited,
+      rateLimitBucket: meta.bucket,
+      retryAt: meta.retryAt,
+    };
   }
-  return { data: data, status: r.status, headers: r.headers || {} };
+  observeRateLimit(meta, false, null, now);
+  if (useEtag) {
+    var etag = headerValue(r.headers, 'etag');
+    if (etag && data !== null && typeof data === 'object') {
+      putEtagCache(opts.url, { etag: etag, data: data });
+    }
+  }
+  return { data: data, status: r.status, headers: r.headers || {}, rateLimitMeta: meta };
 }
 
 /** GraphQL 调用(github.com 固定 /graphql;errors 非空视为失败)。 */
 async function gql(query, variables, callId) {
-  var r = await api({ url: API + '/graphql', method: 'POST', body: { query: query, variables: variables || {} }, callId: callId });
-  if (r.err) return { err: r.err };
+  var r = await api({ url: API + '/graphql', method: 'POST', body: { query: query, variables: variables || {} }, callId: callId, rateLimitBucket: 'graphql' });
+  if (r.err) {
+    return {
+      err: r.err,
+      status: r.status,
+      rateLimited: Boolean(r.rateLimited),
+      rateLimitBucket: r.rateLimitBucket || 'graphql',
+      retryAt: r.retryAt || null,
+    };
+  }
   var d = r.data;
   if (d && Array.isArray(d.errors) && d.errors.length) {
     // errors 加上 data 是 GraphQL 允许的部分成功:data 里有内容时写操作可能已执行,不能当作确定拒绝。
@@ -936,7 +1176,23 @@ async function gql(query, variables, callId) {
     var beforeRun = d.errors.every(function (e) {
       return e && typeof e === 'object' && /^(FORBIDDEN|NOT_FOUND|UNPROCESSABLE|INSUFFICIENT_SCOPES|VALIDATION|BAD_USER_INPUT|UNAUTHENTICATED)$/.test(String(e.type || (e.extensions && e.extensions.code) || ''));
     });
-    var failure = { err: t('graphqlError', { detail: JSON.stringify(d.errors).slice(0, 500) }), rejected: !hasData && beforeRun };
+    var isGraphqlRateLimit = d.errors.some(function (e) {
+      return e && typeof e === 'object' && (
+        String(e.type || (e.extensions && e.extensions.code) || '').toUpperCase() === 'RATE_LIMITED' ||
+        /rate limit/i.test(String(e.message || ''))
+      );
+    });
+    var errText = t('graphqlError', { detail: JSON.stringify(d.errors).slice(0, 500) });
+    if (isGraphqlRateLimit) {
+      observeRateLimit(r.rateLimitMeta || { bucket: 'graphql', remaining: 0, limit: null, resetAt: 0, retryAt: null }, true, errText, Date.now());
+    }
+    var failure = {
+      err: errText,
+      rejected: !hasData && beforeRun,
+      rateLimited: isGraphqlRateLimit,
+      rateLimitBucket: isGraphqlRateLimit ? 'graphql' : undefined,
+      retryAt: isGraphqlRateLimit && r.rateLimitMeta ? (r.rateLimitMeta.retryAt || null) : null,
+    };
     if (hasData) failure.data = d.data;
     return failure;
   }
@@ -2909,7 +3165,7 @@ async function verifiedAutoMergeFollow(card) {
 }
 
 function prCardProtected(card) {
-  return prFollowActive(card) || card.stage === 'publishing' || !!card.pending || !!card.scheduleAction || card.readyUncertain === true;
+  return prFollowActive(card) || card.stage === 'publishing' || card.stage === 'unverified' || card.publishPending === true || !!card.pending || !!card.scheduleAction || card.readyUncertain === true;
 }
 
 async function listPrCardCandidates(repo, number, head) {
@@ -3036,12 +3292,20 @@ async function prOtherTask(owner, callId, sessionId, localCard, toLatest, stateO
   if (prNumber) {
     var status = prefetchedStatus || await fetchPrStatus(local.repo, prNumber, callId);
     if (status.err) {
-      if (!local.pr || local.pr.number !== prNumber) return fail(t('prFetchFailed', { detail: status.err }));
-      local.note = t('prFetchFailed', { detail: status.err });
+      if (!local.pr || local.pr.number !== prNumber) {
+        if (!status.rateLimited) return fail(t('prFetchFailed', { detail: status.err }));
+        local.pr = {
+          number: prNumber, title: '', url: 'https://github.com/' + local.repo + '/pull/' + prNumber,
+          state: 'unknown', draft: null, base: local.base || '', head: local.head || '',
+          ci: null, openThreads: null, mergeState: null, review: null, merge: null, mergeEligible: false, statusPending: true,
+        };
+        local.stage = 'unverified';
+      }
+      local.note = status.rateLimited ? formatRateLimitNote(status.retryAt) : t('prFetchFailed', { detail: status.err });
     } else if (status.pr) {
       local.pr = status.pr;
       local.stage = status.pr.state;
-      local.note = null;
+      local.note = status.degradedNote || null;
     }
   }
   // The read-only card moves like any other card; its local card_id stays.
@@ -3379,10 +3643,57 @@ async function canBypassUpdateRulesets(variables, ruleNodes, callId) {
     var res = await api({
       url: API + '/repos/' + encodeURIComponent(variables.owner) + '/' + encodeURIComponent(variables.name) + '/rulesets/' + ids[j],
       callId: callId,
+      etagCache: true,
     });
     if (res.err || !res.data || !/^(always|pull_requests_only|exempt)$/.test(res.data.current_user_can_bypass)) return false;
   }
   return true;
+}
+
+function mapRestMergeState(mergeableState, mergeable) {
+  if (mergeable === false) return 'DIRTY';
+  var s = typeof mergeableState === 'string' ? mergeableState.trim().toUpperCase() : '';
+  if (s === 'CLEAN' || s === 'DIRTY' || s === 'BEHIND' || s === 'BLOCKED' || s === 'UNSTABLE' || s === 'DRAFT') return s;
+  return null;
+}
+
+async function fetchPrStatusRest(repo, number, callId) {
+  var slash = repo.indexOf('/');
+  var owner = repo.slice(0, slash);
+  var name = repo.slice(slash + 1);
+  var url = API + '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(name) + '/pulls/' + number;
+  var res;
+  try {
+    res = await api({ url: url, callId: callId, etagCache: true, rateLimitBucket: 'rest' });
+  } catch (err) {
+    return { err: String(err && err.message || err) };
+  }
+  if (res.err) {
+    return { err: res.err, status: res.status, rateLimited: Boolean(res.rateLimited), retryAt: res.retryAt || null };
+  }
+  var pr = res.data;
+  if (!pr || typeof pr !== 'object' || typeof pr.state !== 'string') {
+    return { err: t('status404') };
+  }
+  var merged = Boolean(pr.merged || pr.merged_at);
+  return {
+    pr: {
+      number: typeof pr.number === 'number' ? pr.number : number,
+      title: typeof pr.title === 'string' ? pr.title : '',
+      url: typeof pr.html_url === 'string' && pr.html_url ? pr.html_url : ('https://github.com/' + repo + '/pull/' + number),
+      state: merged ? 'merged' : pr.state === 'closed' ? 'closed' : 'open',
+      draft: pr.draft === true,
+      base: pr.base && typeof pr.base.ref === 'string' ? pr.base.ref : '',
+      head: pr.head && typeof pr.head.ref === 'string' ? pr.head.ref : '',
+      ci: null,
+      openThreads: null,
+      mergeState: mapRestMergeState(pr.mergeable_state, pr.mergeable),
+      review: null,
+      merge: null,
+      mergeEligible: false,
+      degraded: true,
+    },
+  };
 }
 
 async function fetchPrMergeInfo(variables, snapshot, callId) {
@@ -3429,13 +3740,62 @@ async function fetchPrMergeInfo(variables, snapshot, callId) {
   };
 }
 
-async function fetchPrStatus(repo, number, callId) {
+async function fetchPrStatus(repo, number, callId, options) {
+  var opts = options || {};
+  var bypassBackoff = opts.bypassBackoff === true;
   var slash = repo.indexOf('/');
   var variables = { owner: repo.slice(0, slash), name: repo.slice(slash + 1), number: number };
-  var r = await gql(PR_STATUS_QUERY, variables, callId);
-  if (r.err) return { err: r.err };
+  var now = Date.now();
+  await syncSharedRateLimitFromDisk(now);
+  var gqlBackoffUntil = bypassBackoff ? 0 : activeBucketRateLimitUntil('graphql', now);
+  var r;
+  if (gqlBackoffUntil > now) {
+    r = {
+      err: t('status403RateLimit'),
+      status: 403,
+      rateLimited: true,
+      rateLimitBucket: 'graphql',
+      retryAt: gqlBackoffUntil,
+    };
+  } else {
+    r = await gql(PR_STATUS_QUERY, variables, callId);
+  }
+  if (r.err) {
+    if (r.status === 401 || r.status === 404) {
+      return { err: r.err, status: r.status };
+    }
+    var restBackoffUntil = bypassBackoff ? 0 : activeBucketRateLimitUntil('rest', Date.now());
+    if (restBackoffUntil <= Date.now()) {
+      var rest = await fetchPrStatusRest(repo, number, callId);
+      if (rest.pr) {
+        return {
+          pr: rest.pr,
+          degraded: true,
+          rateLimited: Boolean(r.rateLimited),
+          retryAt: r.retryAt || null,
+          degradedNote: r.rateLimited ? formatGraphqlDegradedNote(r.retryAt) : null,
+        };
+      }
+      if (rest.status === 401 || rest.status === 404) {
+        return { err: rest.err, status: rest.status };
+      }
+      var mergedRetryAt = Math.max(Number(r.retryAt) || 0, Number(rest.retryAt) || 0) || null;
+      return {
+        err: r.err,
+        status: r.status || rest.status,
+        rateLimited: Boolean(r.rateLimited || rest.rateLimited),
+        retryAt: mergedRetryAt,
+      };
+    }
+    return {
+      err: r.err,
+      status: r.status,
+      rateLimited: Boolean(r.rateLimited || restBackoffUntil > Date.now()),
+      retryAt: Math.max(Number(r.retryAt) || 0, restBackoffUntil) || null,
+    };
+  }
   var pr = r.data.repository && r.data.repository.pullRequest;
-  if (!pr) return { err: t('status404') };
+  if (!pr) return { err: t('status404'), status: 404 };
   var last = pr.commits && pr.commits.nodes && pr.commits.nodes[0];
   var rollup = last && last.commit && last.commit.statusCheckRollup;
   var threads = ((pr.reviewThreads && pr.reviewThreads.nodes) || []).slice();
@@ -3444,14 +3804,23 @@ async function fetchPrStatus(repo, number, callId) {
   for (var pages = 1; page && page.hasNextPage && page.endCursor && pages < PR_THREAD_PAGES_MAX; pages++) {
     var more = await gql(PR_THREADS_QUERY, { owner: repo.slice(0, slash), name: repo.slice(slash + 1), number: number, after: page.endCursor }, callId);
     // A page that cannot be read leaves the count unknown, so the whole status is an error rather than a green zero.
-    if (more.err) return { err: more.err };
+    if (more.err) {
+      return {
+        err: more.err,
+        status: more.status,
+        rateLimited: Boolean(more.rateLimited),
+        retryAt: more.retryAt || null,
+      };
+    }
     var next = more.data.repository && more.data.repository.pullRequest && more.data.repository.pullRequest.reviewThreads;
-    if (!next) return { err: t('status404') };
+    if (!next) return { err: t('status404'), status: 404 };
     threads = threads.concat(next.nodes || []);
     page = next.pageInfo;
   }
   if (page && page.hasNextPage) return { err: t('prThreadsTruncated') };
-  var mergeInfo = await fetchPrMergeInfo(variables, pr, callId).catch(function () { return { eligible: false, target: null }; });
+  var mergeInfo = isBucketQuotaLow('graphql', Date.now())
+    ? { eligible: false, target: null }
+    : await fetchPrMergeInfo(variables, pr, callId).catch(function () { return { eligible: false, target: null }; });
   return {
     pr: {
       number: pr.number,
@@ -3766,15 +4135,17 @@ function prStatusStrip(pr) {
   if (pr.ci === 'SUCCESS') items += prStatusItem('good', t('prCiPassed'));
   else if (pr.ci === 'FAILURE' || pr.ci === 'ERROR') items += prStatusItem('bad', t('prCiFailed'));
   else if (pr.ci) items += prStatusItem('wait', t('prCiRunning'));
-  items += pr.openThreads > 0
-    ? prStatusItem('wait', t('prThreadsOpen', { count: pr.openThreads }))
-    : prStatusItem('good', t('prThreadsNone'));
+  if (typeof pr.openThreads === 'number') {
+    items += pr.openThreads > 0
+      ? prStatusItem('wait', t('prThreadsOpen', { count: pr.openThreads }))
+      : prStatusItem('good', t('prThreadsNone'));
+  }
   if (pr.mergeState === 'DIRTY') items += prStatusItem('bad', t('prMergeConflict'));
   else if (pr.mergeState === 'BEHIND') items += prStatusItem('wait', t('prMergeBehind', { base: pr.base || 'base' }));
   else if (pr.mergeState === 'CLEAN') items += prStatusItem('good', t('prMergeReady'));
   else if (pr.review === 'CHANGES_REQUESTED') items += prStatusItem('wait', t('prMergeChanges'));
   else if (pr.review === 'REVIEW_REQUIRED') items += prStatusItem('wait', t('prMergeApproval'));
-  else items += prStatusItem('wait', t('prMergeWaiting'));
+  else if (pr.mergeState !== null || pr.review !== null || pr.ci !== null || typeof pr.openThreads === 'number') items += prStatusItem('wait', t('prMergeWaiting'));
   return '<div style="display:flex;flex-wrap:wrap;gap:6px 16px">' + items + '</div>';
 }
 
@@ -3951,10 +4322,10 @@ function renderPrReference(card, owner) {
   var pr = card.pr;
   var title = pr ? '#' + pr.number + ' ' + (pr.title || card.repo) : t('prAskTitle');
   var tile = !pr ? prTile('branch') : card.stage === 'merged' ? prTile('merged', 'merged') :
-    card.stage === 'closed' ? prTile('closed', 'muted') : pr.draft ? prTile('draft', 'muted') : prTile('pr', 'open');
+    card.stage === 'closed' ? prTile('closed', 'muted') : card.stage === 'unverified' ? prTile('pr', 'muted') : pr.draft ? prTile('draft', 'muted') : prTile('pr', 'open');
   var status = !pr ? prContextLine(card) :
     '<div data-ghost-pr-status="' + prEsc(card.repo + '#' + pr.number) + '">' +
-    (card.stage === 'merged' ? prEsc(t('prStateMerged')) : card.stage === 'closed' ? prEsc(t('prStateClosed')) : prStatusStrip(pr)) + '</div>';
+    (card.stage === 'merged' ? prEsc(t('prStateMerged')) : card.stage === 'closed' ? prEsc(t('prStateClosed')) : card.stage === 'unverified' ? prEsc(t('prStateUnverified')) : prStatusStrip(pr)) + '</div>';
   if (card.note) status += '<div style="margin-top:4px;color:var(--text-secondary)">' + prEsc(card.note) + '</div>';
   var taskLink = '<button data-ghost-action="pr:open-task" data-ghost-session-link="cindy://session/' + prEsc(encodeURIComponent(owner.sessionId)) +
     '" style="display:inline-flex;align-items:center;padding:5px 10px;border:1px solid var(--border-default);' +
@@ -3966,7 +4337,7 @@ function renderPrReference(card, owner) {
 }
 
 function prHasSettings(card) {
-  return card.stage === 'ask' || card.stage === 'open' || card.stage === 'merged' || card.stage === 'closed';
+  return card.stage === 'ask' || card.stage === 'open' || card.stage === 'unverified' || card.stage === 'merged' || card.stage === 'closed';
 }
 
 
@@ -4234,6 +4605,15 @@ function renderPrCard(card, settings) {
           persistentActions = prQuietButton('pr:manual-stop', t('prManualStopEntry'));
         }
       }
+      if (!card.mergeConfirmation && !card.pending && !card.mergeUncertain && ((pr && pr.degraded) || Boolean(card.rateLimitResetAt))) {
+        actions += prQuietButton('pr:refresh', t('prRefresh'));
+      }
+    } else if (card.stage === 'unverified') {
+      tile = pr.draft === true ? prTile('draft', 'muted') : prTile('pr', 'muted');
+      meta = [prEsc(card.repo), prEsc(t('prStateUnverified'))];
+      left = prContextLine(card) +
+        '<div data-ghost-pr-status="' + prEsc(card.repo + '#' + pr.number) + '"></div>';
+      actions = prPillButton('pr:refresh', t('prRefresh'));
     } else {
       tile = card.stage === 'merged' ? prTile('merged', 'merged') : prTile('closed', 'muted');
       meta = [prEsc(card.repo), prEsc(card.stage === 'merged' ? t('prStateMerged') : t('prStateClosed'))];
@@ -4603,7 +4983,7 @@ function settleUnsourcedLegacyError(card) {
 }
 
 function deriveCardNote(card, manualStopNote) {
-  return card.scheduleError || card.legacyScheduleNotice || manualStopNote || null;
+  return card.scheduleError || card.legacyScheduleNotice || manualStopNote || card.statusNote || null;
 }
 
 function isPreservedCreateError(card) {
@@ -5201,7 +5581,7 @@ async function syncCardSchedule(card, settings, mode, options) {
     clearCardScheduleError(card);
     clearLegacyScheduleNotice(card);
     card.legacyHookRepair = repair;
-    card.note = null;
+    card.note = deriveCardNote(card);
   } catch (err) {
     setCardScheduleError(card, String(err.message || err).slice(0, 160), errorSource);
     card.note = card.scheduleError;
@@ -5557,6 +5937,122 @@ function armPrClaimTimer(id, delay) {
   }, delay);
 }
 
+var PR_REFRESH_MIN_DELAY = 5 * 1000;
+var PR_REFRESH_BUFFER_MS = 2 * 1000;
+var prRefreshTimers = Object.create(null);
+
+function clearPrRefreshTimer(id) {
+  if (prRefreshTimers[id]) {
+    clearTimeout(prRefreshTimers[id]);
+    delete prRefreshTimers[id];
+  }
+}
+
+function armPrRefreshTimer(id, resetAt) {
+  clearPrRefreshTimer(id);
+  var target = Number(resetAt);
+  if (!Number.isFinite(target) || target <= 0) return;
+  var delay = Math.max(PR_REFRESH_MIN_DELAY, Math.min(MAX_RL_BACKOFF_MS, target - Date.now() + PR_REFRESH_BUFFER_MS));
+  var timer = setTimeout(function () {
+    delete prRefreshTimers[id];
+    enqueuePr(async function () {
+      await ensureLocale();
+      var current = await readPrCard(id);
+      if (!current || current.id !== id || !current.pr) return;
+      if (current.stage !== 'unverified' && !current.pr.degraded && !current.rateLimitResetAt) return;
+      var curSettings = await readPrSettings();
+      await refreshDegradedPrCard(current, curSettings, { fromTimer: true });
+    }).catch(function () {});
+  }, delay);
+  if (timer && typeof timer.unref === 'function') timer.unref();
+  prRefreshTimers[id] = timer;
+}
+
+async function refreshDegradedPrCard(card, settings, options) {
+  var opts = options || {};
+  if (!card || !card.pr || !card.repo) return { ok: false };
+  var fresh;
+  try { fresh = await fetchPrStatus(card.repo, card.pr.number, null, { bypassBackoff: true }); }
+  catch (err) { fresh = { err: String(err && err.message || err) }; }
+  if (fresh.err || !fresh.pr) {
+    card.statusError = fresh.err || 'status';
+    card.rateLimitResetAt = fresh.retryAt || null;
+    if (card.stage === 'unverified' || card.pr.statusPending || fresh.rateLimited) {
+      card.statusNote = fresh.rateLimited
+        ? formatRateLimitNote(fresh.retryAt)
+        : t('prFetchFailed', { detail: card.statusError });
+    } else {
+      card.statusNote = t('prFetchFailed', { detail: card.statusError });
+    }
+    card.note = deriveCardNote(card);
+    await savePrCardRetry(card);
+    await sendPrCard(card, settings, null);
+    if (!opts.fromTimer && card.rateLimitResetAt && card.rateLimitResetAt > Date.now()) {
+      armPrRefreshTimer(card.id, card.rateLimitResetAt);
+    }
+    return { ok: false };
+  }
+  updatePrMergeStatus(card, fresh);
+  card.readyUncertain = false;
+  card.statusError = null;
+  card.rateLimitResetAt = fresh.retryAt || null;
+  card.statusNote = fresh.degradedNote || null;
+  clearPrRefreshTimer(card.id);
+  card.stage = card.pr.state === 'merged' ? 'merged' : card.pr.state === 'closed' ? 'closed' : 'open';
+  if (card.stage !== 'open') {
+    card.pending = null;
+    delete card.publishPending;
+    delete card.publishGoalActive;
+    if (card.stage === 'merged') await settleMergedCardSchedule(card);
+  } else if (card.publishPending === true && !settings.unreadable) {
+    if (card.pr.draft) {
+      delete card.publishPending;
+      delete card.publishGoalActive;
+      card.settingsApplied = true;
+      card.publishedHere = true;
+    } else if (settings.autoFollow && hasCardScheduler() && !card.followDeclined && !card.following &&
+        !card.followedEver && !card.scheduleId && !card.pending) {
+      var decoupled = Boolean(settings.independentFollow || card.publishGoalActive);
+      var prefetchedRows = null;
+      var prefetchedErr = null;
+      if (!decoupled && card.sessionId && hasSchedulerQuery()) {
+        try {
+          var scan = await fetchSessionAndPrSchedules(card.sessionId, followUrl(card));
+          prefetchedRows = scan.prRows;
+          if (scan.prRows.length === 0 && scan.otherActivePrSchedules > 0) decoupled = true;
+        } catch (err) {
+          prefetchedErr = err;
+        }
+      }
+      if (!decoupled) {
+        delete card.publishPending;
+        delete card.publishGoalActive;
+        card.settingsApplied = true;
+        card.publishedHere = true;
+        var refreshSync = await syncCardSchedule(card, settings, 'start', {
+          prefetchedRows: prefetchedRows,
+          prefetchedError: prefetchedErr,
+        });
+        if (refreshSync && refreshSync.otherOwner) {
+          await deliverPrCard(card, settings, null, refreshSync.otherOwner);
+          return { ok: true, otherOwner: refreshSync.otherOwner };
+        }
+      }
+    } else if (!settings.autoFollow) {
+      delete card.publishPending;
+      delete card.publishGoalActive;
+      card.publishedHere = true;
+    }
+  }
+  card.note = deriveCardNote(card);
+  await savePrCardRetry(card);
+  await sendPrCard(card, settings, null);
+  if (card.pr.degraded && card.rateLimitResetAt && card.rateLimitResetAt > Date.now()) {
+    armPrRefreshTimer(card.id, card.rateLimitResetAt);
+  }
+  return { ok: true };
+}
+
 // Manual discovery and bundled Skills are separate host surfaces. Keep the recovery
 // route in tool receipts and click handoffs, where an agent without the Skill can see it.
 function prFollowWorkflow() {
@@ -5673,17 +6169,67 @@ async function prCardTool(args, callId, fromLegacyStop) {
     try { status = await fetchPrStatus(card.repo, number, callId); }
     catch (err) { status = { err: String(err && err.message || err) }; }
     if (status.err) {
-      // 读不到这条 PR 的状态又没有旧快照时不凭空画一张「开放、非草稿」的卡:状态未知,让 Agent 稍后重试。
-      if (!card.pr || card.pr.number !== number) return fail(t('prFetchFailed', { detail: status.err }));
-      notes.push(t('prFetchFailed', { detail: status.err }));
+      var isFatalLookup = status.status === 401 || status.status === 404;
+      if (!card.pr || card.pr.number !== number) {
+        // 鉴权/404 或非限流的普通查询仍 fail-closed；限流或刚发布确认的 PR 绝不吞卡，改用待同步态保留。
+        if (isFatalLookup || (!status.rateLimited && a.published !== true)) {
+          return fail(t('prFetchFailed', { detail: status.err }));
+        }
+        card.pr = {
+          number: number,
+          title: prText(a.title) || '',
+          url: 'https://github.com/' + card.repo + '/pull/' + number,
+          state: 'unknown',
+          draft: typeof a.draft === 'boolean' ? a.draft : null,
+          base: card.base || '',
+          head: card.head || '',
+          ci: null,
+          openThreads: null,
+          mergeState: null,
+          review: null,
+          merge: null,
+          mergeEligible: false,
+          statusPending: true,
+        };
+        card.stage = 'unverified';
+        card.statusError = status.err;
+        card.rateLimitResetAt = status.retryAt || null;
+        card.statusNote = status.rateLimited
+          ? formatRateLimitNote(status.retryAt)
+          : t('prFetchFailed', { detail: status.err });
+      } else {
+        card.statusError = status.err;
+        card.rateLimitResetAt = status.retryAt || null;
+        if (card.stage === 'unverified' || card.pr.statusPending) {
+          if (prText(a.title) && !card.pr.title) card.pr.title = prText(a.title);
+          if (typeof a.draft === 'boolean' && card.pr.draft === null) card.pr.draft = a.draft;
+          if (card.base && !card.pr.base) card.pr.base = card.base;
+          if (card.head && !card.pr.head) card.pr.head = card.head;
+          card.stage = 'unverified';
+          card.statusNote = status.rateLimited
+            ? formatRateLimitNote(status.retryAt)
+            : t('prFetchFailed', { detail: status.err });
+        } else {
+          if (status.rateLimited) {
+            card.statusNote = formatRateLimitNote(status.retryAt);
+          }
+          notes.push(t('prFetchFailed', { detail: status.err }));
+        }
+      }
     }
     updatePrMergeStatus(card, status);
     if (status.pr) {
       card.readyUncertain = false;
+      card.statusError = null;
+      card.rateLimitResetAt = status.retryAt || null;
+      card.statusNote = status.degradedNote || null;
+      clearPrRefreshTimer(card.id);
       // The PR was read: a 'ready' left by a mark-ready flow whose last save was lost is over (nothing runs concurrently).
       if (card.pending === 'ready') card.pending = null;
+      card.stage = card.pr.state === 'merged' ? 'merged' : card.pr.state === 'closed' ? 'closed' : 'open';
+    } else if (card.stage !== 'unverified') {
+      card.stage = card.pr.state === 'merged' ? 'merged' : card.pr.state === 'closed' ? 'closed' : 'open';
     }
-    card.stage = card.pr.state === 'merged' ? 'merged' : card.pr.state === 'closed' ? 'closed' : 'open';
     card.queued = false;
     if (card.stage !== 'open') {
       card.pending = null;
@@ -5833,26 +6379,30 @@ async function prCardTool(args, callId, fromLegacyStop) {
   // applies post-publish preferences once, provided follow-up was never started or declined.
   // Keep pending publish intent across unreadable-settings, transient-fetch, or delivery retries
   // so recovery still runs independent-task decoupling checks on ordinary refreshes.
-  var canPromotePublished = card.stage === 'open' && !card.publishedHere &&
+  var canPromotePublished = (card.stage === 'open' || card.stage === 'unverified') && !card.publishedHere &&
     !wasPendingStop && !card.followedEver && !card.followDeclined && !card.following &&
     !card.scheduleId && !card.pending && !legacyFollow && a.published !== false;
   if (!canPromotePublished) {
     delete card.publishPending;
+    delete card.publishGoalActive;
   }
   var publishIntent = a.published === true || card.publishPending === true;
   var promoteToPublished = publishIntent && canPromotePublished && Boolean(card.settingsApplied);
-  var needPublishSettings = card.stage === 'open' && (!card.settingsApplied || promoteToPublished);
+  var needPublishSettings = (card.stage === 'open' || card.stage === 'unverified') && (!card.settingsApplied || promoteToPublished);
   var needReadyFollow = card.stage === 'open' && !card.followDeclined && !needPublishSettings &&
     (readyAfterPublish || card.readyFollowPending === true) && !card.followedEver;
   if (needPublishSettings && publishIntent && canPromotePublished && (!prFresh || settings.unreadable)) {
     card.publishPending = true;
+    if (a.session_context && a.session_context.goal_active === true) card.publishGoalActive = true;
   }
   if ((needPublishSettings || needReadyFollow) && prFresh && settings.unreadable) {
     // Unreadable settings are not "all off": keep the one-time to-do list for the next call.
     notes.push(t('prSettingsLater'));
   }
   if (needPublishSettings && prFresh && !settings.unreadable) {
+    var goalActiveForPublish = Boolean((a.session_context && a.session_context.goal_active === true) || card.publishGoalActive === true);
     delete card.publishPending;
+    delete card.publishGoalActive;
     card.settingsApplied = true;
     card.publishedHere = true;
     var wantsAutoFollow = !legacyFollow && settings.autoFollow && !card.followDeclined && !wasPendingStop && card.pending !== 'stop' && !card.following && !card.followedEver && !card.scheduleId && !card.pr.draft;
@@ -5861,7 +6411,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
     if (wantsAutoFollow && publishIntent) {
       if (settings.independentFollow) {
         decoupleReason = 'setting';
-      } else if (a.session_context && a.session_context.goal_active === true) {
+      } else if (goalActiveForPublish) {
         decoupleReason = 'goal_active';
       } else if (sessionId && hasSchedulerQuery()) {
         try {
@@ -5983,6 +6533,19 @@ async function prCardTool(args, callId, fromLegacyStop) {
     stage: card.stage === 'open' && card.pr.draft ? 'draft' : card.stage,
     settings: prSettingsForAgent(settings, settings.autoFollow),
   };
+  if (card.stage === 'unverified') {
+    result.status_pending = true;
+    if (status && status.rateLimited) result.rate_limited = true;
+    if (card.rateLimitResetAt && card.rateLimitResetAt > Date.now()) {
+      result.retry_at = new Date(card.rateLimitResetAt).toISOString();
+    }
+  } else if (status && status.degraded) {
+    result.status_degraded = true;
+    if (status.rateLimited) result.rate_limited = true;
+    if (card.rateLimitResetAt && card.rateLimitResetAt > Date.now()) {
+      result.retry_at = new Date(card.rateLimitResetAt).toISOString();
+    }
+  }
   if (nativeStart || card.scheduleId || card.scheduleAction || card.managedFollow) {
     if (card.scheduleAction || card.legacyHookRepair || unverifiedLegacyFollow(card) || boundFollowUnverified(card)) result.follow_state = 'unverified';
     else if (card.following) result.follow_state = 'active';
@@ -6001,6 +6564,8 @@ async function prCardTool(args, callId, fromLegacyStop) {
   if (todo.length) {
     result.todo = todo;
     result.next = t('prNextApply');
+  } else if (card.stage === 'unverified') {
+    result.next = t('prNextUnverified');
   } else if (!result.follow_state && prClaimWaiting(card)) {
     // Say plainly that the claim is not a running follow-up, and what finishes it.
     result.next = t('prNextClaimed', prClaimMinutes());
@@ -6008,6 +6573,9 @@ async function prCardTool(args, callId, fromLegacyStop) {
     result.next = card.stage === 'ask' ? t('prNextAsk') : t('prNextUpdated');
   }
   if (notes.length) result.note = notes.join(' ');
+  if ((card.stage === 'unverified' || (card.pr && card.pr.degraded)) && card.rateLimitResetAt && card.rateLimitResetAt > Date.now()) {
+    armPrRefreshTimer(card.id, card.rateLimitResetAt);
+  }
   return { ok: true, result: result };
 }
 
@@ -6387,6 +6955,9 @@ async function prCardAction(msg) {
     } catch (e) {
       card.note = t('prSettingFailed');
     }
+  } else if (action === 'pr:refresh' && card.pr && !card.pending) {
+    await refreshDegradedPrCard(card, settings, { fromTimer: false });
+    return;
   } else if (action === 'pr:ready' && card.stage === 'open' && card.pr.draft && !card.following && !card.pending && !card.readyUncertain && !unverifiedLegacyFollow(card) && !card.scheduleId) {
     await markPrReady(card, settings, msg);
     return;
@@ -6513,6 +7084,9 @@ async function prCardAction(msg) {
         else if (!handoff.ok) card.note = t('prHandoffFailed');
       }
     }
+  }
+  if (!card.note && card.stage === 'unverified' && card.statusNote) {
+    card.note = card.statusNote;
   }
   var recorded = await savePrCard(card);
   // A normal handoff leaves the working card exactly as shown.
@@ -6658,6 +7232,11 @@ void enqueuePr(async function () {
       } else {
         armPrClaimTimer(record.id, prClaimDelay(record));
       }
+    }
+    if (record && record.id === match[1] && record.pr &&
+        (record.stage === 'unverified' || record.pr.degraded) &&
+        record.rateLimitResetAt && record.rateLimitResetAt > Date.now()) {
+      armPrRefreshTimer(record.id, record.rateLimitResetAt);
     }
   }
 }).catch(function () {});

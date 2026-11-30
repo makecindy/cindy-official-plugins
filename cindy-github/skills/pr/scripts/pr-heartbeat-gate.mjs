@@ -76,7 +76,7 @@
  */
 
 import { appendTrace, scrub } from './lib/follow-trace.mjs';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { BACKOFF_STEPS_MIN, baseMovedWait, checkOutcome, handledFailure, inspectWait, isSettledBaselineWait, makeWait, setsAside, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
 import { mergeQueueFingerprint } from './lib/merge-queue.mjs';
 import { SETTLE_MAX_MS, TICK_MS, breaksSettle, expectedBots, isEmptyPass, isPendingTerminalBackoffRetry, pacingDue, resolvePrReviewerBots, settleState, updateRepoBots } from './lib/follow-pacing.mjs';
@@ -550,12 +550,31 @@ export function rateLimitFilePath(stateDir) {
   return path.join(stateDir, '.rate-limit.json');
 }
 
-export function readSharedRateLimit(stateDir, now = Date.now()) {
+export function readSharedRateLimit(stateDir, now = Date.now(), bucket = 'graphql') {
   const parsed = readState(rateLimitFilePath(stateDir));
+  if (!parsed || typeof parsed !== 'object') return null;
+  const bucketEntry = parsed.buckets && typeof parsed.buckets === 'object' ? parsed.buckets[bucket] : null;
+  const bucketUntil = Number(bucketEntry?.until);
+  if (Number.isFinite(bucketUntil) && bucketUntil > now) {
+    return {
+      until: Math.min(bucketUntil, now + MAX_SHARED_RATE_LIMIT_MS),
+      bucket,
+      reportedAt: Number(bucketEntry?.reportedAt ?? parsed.reportedAt) || 0,
+      reportedBy: typeof bucketEntry?.reportedBy === 'string'
+        ? bucketEntry.reportedBy
+        : (typeof parsed.reportedBy === 'string' ? parsed.reportedBy : null),
+      summary: typeof bucketEntry?.summary === 'string'
+        ? bucketEntry.summary
+        : (typeof parsed.summary === 'string' ? parsed.summary : 'GitHub API rate limit reached'),
+    };
+  }
+  const topBucket = typeof parsed.bucket === 'string' ? parsed.bucket : null;
+  if (topBucket && topBucket !== bucket && topBucket !== 'all') return null;
   const until = Number(parsed?.until);
   if (!Number.isFinite(until) || until <= now) return null;
   return {
     until: Math.min(until, now + MAX_SHARED_RATE_LIMIT_MS),
+    bucket: topBucket || bucket,
     reportedAt: Number(parsed?.reportedAt) || 0,
     reportedBy: typeof parsed?.reportedBy === 'string' ? parsed.reportedBy : null,
     summary: typeof parsed?.summary === 'string' ? parsed.summary : 'GitHub API rate limit reached',
@@ -563,10 +582,10 @@ export function readSharedRateLimit(stateDir, now = Date.now()) {
 }
 
 function tryAtomicCreateFile(file, content) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   try {
-    fs.writeFileSync(tmp, content, 'utf8');
+    fs.writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 });
     try {
       fs.linkSync(tmp, file);
       return true;
@@ -574,7 +593,7 @@ function tryAtomicCreateFile(file, content) {
       if (err?.code === 'EEXIST') return false;
       // Fallback for filesystems without hard links.
       try {
-        fs.writeFileSync(file, content, { encoding: 'utf8', flag: 'wx' });
+        fs.writeFileSync(file, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
         return true;
       } catch (wxErr) {
         if (wxErr?.code === 'EEXIST') return false;
@@ -590,22 +609,65 @@ function tryAtomicCreateFile(file, content) {
  * 跨 PR 共享 GitHub 限流退避:同一限流窗口内只有第一个原子创建 .rate-limit.json 的 PR
  * 负责 fail-closed 提醒一次,其余并发或后续 PR 直接静默退避并零额外 API 调用。
  */
-function claimSharedRateLimit(stateDir, { until, reportedBy, summary }, now) {
+function claimSharedRateLimit(stateDir, { until, bucket = 'graphql', reportedBy, summary }, now) {
   const file = rateLimitFilePath(stateDir);
   const clampedUntil = Math.min(Math.max(Number(until) || 0, now + TICK_MS), now + MAX_SHARED_RATE_LIMIT_MS);
-  const entry = { until: clampedUntil, reportedAt: now, reportedBy, summary, updatedAt: now };
-  const payload = `${JSON.stringify(entry, null, 2)}\n`;
+  const targetBucket = bucket === 'rest' ? 'rest' : 'graphql';
+  const buildEntry = (prevDoc) => {
+    const prevBuckets = prevDoc && prevDoc.buckets && typeof prevDoc.buckets === 'object' ? { ...prevDoc.buckets } : {};
+    prevBuckets[targetBucket] = {
+      ...(prevBuckets[targetBucket] && typeof prevBuckets[targetBucket] === 'object' ? prevBuckets[targetBucket] : {}),
+      until: clampedUntil,
+      reportedAt: now,
+      reportedBy,
+      summary,
+      updatedAt: now,
+    };
+    const prevTopUntil = Number(prevDoc?.until) > now ? Number(prevDoc.until) : 0;
+    const topUntil = targetBucket === 'graphql' ? Math.max(prevTopUntil, clampedUntil) : prevTopUntil;
+    return {
+      until: topUntil || clampedUntil,
+      bucket: targetBucket === 'graphql' || !prevTopUntil ? targetBucket : (prevDoc?.bucket || 'graphql'),
+      reportedAt: now,
+      reportedBy,
+      summary,
+      updatedAt: now,
+      buckets: prevBuckets,
+    };
+  };
   try {
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      const prevDoc = readState(file);
+      const entry = buildEntry(prevDoc);
+      const payload = `${JSON.stringify(entry, null, 2)}\n`;
       if (tryAtomicCreateFile(file, payload)) {
         return { claimed: true, until: clampedUntil, existing: null };
       }
-      const existing = readSharedRateLimit(stateDir, now);
+      const existing = readSharedRateLimit(stateDir, now, targetBucket);
       if (existing) {
         const mergedUntil = Math.max(existing.until, clampedUntil);
         if (mergedUntil > existing.until) {
           try {
-            writeState(file, { ...existing, until: mergedUntil, updatedAt: now });
+            const latestDoc = readState(file) || {};
+            const latestBuckets = latestDoc.buckets && typeof latestDoc.buckets === 'object' ? { ...latestDoc.buckets } : {};
+            latestBuckets[targetBucket] = {
+              ...(latestBuckets[targetBucket] && typeof latestBuckets[targetBucket] === 'object' ? latestBuckets[targetBucket] : {}),
+              until: mergedUntil,
+              reportedAt: existing.reportedAt || now,
+              reportedBy: existing.reportedBy || reportedBy,
+              summary: existing.summary || summary,
+              updatedAt: now,
+            };
+            writeState(file, {
+              ...latestDoc,
+              until: Math.max(Number(latestDoc.until) || 0, targetBucket === 'graphql' ? mergedUntil : 0) || mergedUntil,
+              bucket: targetBucket === 'graphql' ? 'graphql' : (latestDoc.bucket || targetBucket),
+              reportedAt: existing.reportedAt || now,
+              reportedBy: existing.reportedBy || reportedBy,
+              summary: existing.summary || summary,
+              updatedAt: now,
+              buckets: latestBuckets,
+            });
           } catch { /* best-effort extension */ }
         }
         return { claimed: false, until: mergedUntil, existing };
@@ -614,7 +676,7 @@ function claimSharedRateLimit(stateDir, { until, reportedBy, summary }, now) {
         try { fs.unlinkSync(file); } catch { /* another process may have removed or replaced it */ }
       }
     }
-    writeState(file, entry);
+    writeState(file, buildEntry(readState(file)));
     return { claimed: true, until: clampedUntil, existing: null };
   } catch {
     return { claimed: true, until: clampedUntil, existing: null };
@@ -1655,6 +1717,8 @@ export function snapshotFailurePlan(run, previous, now, threshold = DEFAULT_MAX_
     .filter(([, at]) => Number.isFinite(at) && at > now - 24 * 60 * 60_000));
   const alreadyReported = Number(reports[fingerprint]) > now - 24 * 60 * 60_000;
   const retryAt = Number(/\[gh-rate-limit\] retryAt=(\d+)/.exec(run.stderr)?.[1]);
+  const rawBucket = /\[gh-rate-limit\] retryAt=\d+\s+bucket=(graphql|rest)\b/i.exec(run.stderr)?.[1]?.toLowerCase();
+  const rateLimitBucket = rawBucket === 'rest' ? 'rest' : 'graphql';
   const scheduledRetry = Number(previous?.snapshotFailureBackoffUntil) || 0;
   let until = eligible ? (rateLimited && retryAt > now ? retryAt + 1000 : now + 30 * 60_000) : 0;
   let watchRetryAt;
@@ -1666,7 +1730,7 @@ export function snapshotFailurePlan(run, previous, now, threshold = DEFAULT_MAX_
   }
   const block = eligible && !alreadyReported;
   if (block) reports[fingerprint] = now;
-  return { diagnosis, failures, fingerprint, rateLimited, block, until, watchRetryAt, reports: Object.fromEntries(Object.entries(reports).slice(-8)) };
+  return { diagnosis, failures, fingerprint, rateLimited, rateLimitBucket, block, until, watchRetryAt, reports: Object.fromEntries(Object.entries(reports).slice(-8)) };
 }
 
 async function gateMain(argv, ctx) {
@@ -1906,7 +1970,10 @@ async function gateMain(argv, ctx) {
   // rather than a rerun on the old head, so they can use the lightweight probe between 30m full reads.
   // Also skip the probe whenever state already forces a full snapshot (except when a legacy snapshot
   // without embedded `snap.probe` still needs the probe solely to refresh the probe baseline).
-  const skipProbe = args.triggered || newFollow || diagnostic || autoMergeProbeBypass
+  // A merged PR on GitHub is irreversible: once merged is already persisted, evaluate the
+  // terminal cleanup / backoff / silence state machine locally with zero GitHub API calls.
+  const mergedLocalBypass = Boolean(previous?.merged === true && !diagnostic && !newFollow && !recovering);
+  const skipProbe = mergedLocalBypass || args.triggered || newFollow || diagnostic || autoMergeProbeBypass
     || (hookTrigger?.kind === 'watch' && !isReconcileWatch)
     || targetedWait || recovering
     || mustFullReadBeforeProbe(previous, now, args.maxSilenceMs)
@@ -1925,15 +1992,58 @@ async function gateMain(argv, ctx) {
   const probeRateLimited = Boolean(
     probeRun && probeRun.code !== 0 && snapshotDiagnosis(String(probeRun.stderr ?? '')).kind === 'rate-limit',
   );
-  const run = probeRateLimited
-    ? { code: probeRun.code, stdout: '', stderr: String(probeRun.stderr ?? '') }
-    : await ctx.runSnapshot(args.snapshot, args.repo, args.number, {
-        stateDir: diagnostic ? null : args.stateDir,
-        env,
-      });
+  if (!mergedLocalBypass && !probeRateLimited && !diagnostic) {
+    const sharedRestLimit = readSharedRateLimit(args.stateDir, now, 'rest');
+    if (sharedRestLimit) {
+      const detail = `shared GitHub REST rate limit; nextProbeAt=${isoAt(sharedRestLimit.until)}`;
+      const lastResult = { decision: 'skip', exitCode: EXIT_SKIP, reason: 'snapshot-failure-backoff', detail, checkedAt: now };
+      persist(file, { ...(previous ?? {}), lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult });
+      emit(args, { ...lastResult, repo: args.repo, number: args.number }, out);
+      return EXIT_SKIP;
+    }
+  }
+  const syntheticMergedSnap = mergedLocalBypass
+    ? {
+        fetchedAt: new Date(now).toISOString(),
+        repo: args.repo,
+        number: args.number,
+        url: previous.url || `https://github.com/${args.repo}/pull/${args.number}`,
+        state: 'MERGED',
+        closed: true,
+        merged: true,
+        isDraft: false,
+        latestCommitOid: previous.headOid || previous.watch?.headSha || null,
+        verdict: 'MERGED_CLEANUP_READY',
+        blockers: [],
+        checks: [],
+        checksSummary: {
+          total: 0, totalCount: 0, pending: 0, failed: 0, actionRequired: 0,
+          unavailable: false, truncated: false, pendingRuns: [], failingRuns: [], actionRequiredRuns: [],
+        },
+        reviewThreads: {
+          totalCount: 0, fetchedCount: 0, unresolvedCount: 0, activeUnresolvedCount: 0,
+          outdatedUnresolvedCount: 0, rawUnresolvedCount: 0, truncated: false, commentsOmitted: 0, nodes: [],
+        },
+        reviews: [],
+        comments: [],
+        reactions: [],
+        gate: {
+          verdict: 'MERGED_CLEANUP_READY', requiredChecksUnavailable: false,
+          truncated: false, reviewThreadsTruncated: false, checksTruncated: false,
+        },
+      }
+    : null;
+  const run = mergedLocalBypass
+    ? { code: 0, stdout: '', stderr: '' }
+    : probeRateLimited
+      ? { code: probeRun.code, stdout: '', stderr: String(probeRun.stderr ?? '') }
+      : await ctx.runSnapshot(args.snapshot, args.repo, args.number, {
+          stateDir: diagnostic ? null : args.stateDir,
+          env,
+        });
 
-  let snap = null;
-  if (run.code === 0) {
+  let snap = syntheticMergedSnap;
+  if (!snap && run.code === 0) {
     try {
       snap = JSON.parse(run.stdout);
     } catch (err) {
@@ -1953,7 +2063,7 @@ async function gateMain(argv, ctx) {
     if (plan.rateLimited && !diagnostic) {
       const sharedClaim = claimSharedRateLimit(
         args.stateDir,
-        { until: plan.until, reportedBy: `${args.repo}#${args.number}`, summary },
+        { until: plan.until, bucket: plan.rateLimitBucket, reportedBy: `${args.repo}#${args.number}`, summary },
         now,
       );
       effectiveUntil = Math.max(plan.until, sharedClaim.until);

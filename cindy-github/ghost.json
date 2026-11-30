@@ -176,6 +176,14 @@
           "published": {
             "type": "boolean",
             "description": "仅当当前任务刚刚成功创建了该 PR 时传 true；仅展示来源任务卡片并由专属任务跟进时传 false；查看已有 PR 时省略。"
+          },
+          "title": {
+            "type": "string",
+            "description": "可选:已知的 PR 标题（例如刚创建 PR 后传入，便于 GitHub 限流降级时仍展示完整卡片标题）"
+          },
+          "draft": {
+            "type": "boolean",
+            "description": "可选:已知是否为草稿 PR（例如刚创建 PR 后传入，用于限流降级卡展示）"
           }
         }
       }

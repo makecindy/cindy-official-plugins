@@ -70,10 +70,19 @@ export function rateLimitRetryAt(headers, now = Date.now()) {
   return Number.isFinite(value) && value > now ? value : null;
 }
 
-function reportRateLimit(error) {
+export function rateLimitBucketFromHeaders(headers, fallback = 'rest') {
+  const resource = extractHeader(headers, 'x-ratelimit-resource')?.toLowerCase();
+  if (resource === 'graphql') return 'graphql';
+  if (resource === 'core') return 'rest';
+  return fallback === 'graphql' ? 'graphql' : 'rest';
+}
+
+function reportRateLimit(error, fallbackBucket = 'rest') {
   if (!/rate limit|HTTP 429/i.test(`${error.stderr ?? ''} ${error.message ?? ''}`)) return;
-  const retryAt = rateLimitRetryAt(splitHttpResponse(String(error.stdout ?? '')).headers);
-  process.stderr.write(`[gh-rate-limit] retryAt=${retryAt ?? 0}\n`);
+  const headers = splitHttpResponse(String(error.stdout ?? '')).headers;
+  const retryAt = rateLimitRetryAt(headers);
+  const bucket = rateLimitBucketFromHeaders(headers, fallbackBucket);
+  process.stderr.write(`[gh-rate-limit] retryAt=${retryAt ?? 0} bucket=${bucket}\n`);
 }
 
 // Run `gh --version` and exit(1) if not installed / not on PATH.
@@ -188,7 +197,8 @@ export async function ghGraphQL(query, variables = {}, { retries = 1, includeHea
         const message = parsed.errors.map((err) => err?.message || err?.type || '').filter(Boolean).join('; ');
         if (includeHeaders) {
           const retryAt = rateLimitRetryAt(headers);
-          process.stderr.write(`[gh-rate-limit] retryAt=${retryAt ?? 0}\n`);
+          const bucket = rateLimitBucketFromHeaders(headers, 'graphql');
+          process.stderr.write(`[gh-rate-limit] retryAt=${retryAt ?? 0} bucket=${bucket}\n`);
         }
         process.stderr.write(`[gh] fatal on graphql: ${message.slice(0, 500)}\n`);
         process.exit(1);
@@ -198,7 +208,7 @@ export async function ghGraphQL(query, variables = {}, { retries = 1, includeHea
       lastErr = e;
       const errStr = String(e.stderr || '') + String(e.message || '');
       if (looksFatal(errStr)) {
-        if (includeHeaders) reportRateLimit(e);
+        if (includeHeaders) reportRateLimit(e, 'graphql');
         process.stderr.write(`[gh] fatal on graphql: ${errStr.slice(0, 500)}\n`);
         process.exit(1);
       }
