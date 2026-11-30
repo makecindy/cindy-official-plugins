@@ -26,6 +26,7 @@ import {
 } from '../../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs';
 import { classifyMergeQueue } from '../../cindy-github/skills/pr/scripts/lib/merge-queue.mjs';
 import { pacingDue } from '../../cindy-github/skills/pr/scripts/lib/follow-pacing.mjs';
+import { makeWait, waitFacts } from '../../cindy-github/skills/pr/scripts/lib/follow-wait.mjs';
 
 const gatePath = fileURLToPath(new URL('../../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs', import.meta.url));
 
@@ -3829,4 +3830,69 @@ test('分桶 .rate-limit.json 隔离 GraphQL 与 REST 限流，并兼容旧版�
   assert.equal(skippedLegacy.code, 2);
   assert.equal(skippedLegacy.json.reason, 'snapshot-failure-backoff');
   assert.equal(probeCalls, probesBeforeGql, 'legacy top-level until must still block GraphQL probe');
+});
+
+test('plain human wait absorbs optional checks-passed while waiting on human merge, and makeWait validation includes allowed schema keys', async () => {
+  const runningOptional = snap({
+    verdict: 'READY',
+    blockers: [],
+    checks: [
+      { name: 'required-ci', workflowName: 'CI', required: true, status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'optional-bench', workflowName: 'Bench', required: false, status: 'IN_PROGRESS', conclusion: null },
+    ],
+  });
+  const allGreen = snap({
+    verdict: 'READY',
+    blockers: [],
+    checks: [
+      { name: 'required-ci', workflowName: 'CI', required: true, status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'optional-bench', workflowName: 'Bench', required: false, status: 'COMPLETED', conclusion: 'SUCCESS' },
+    ],
+  });
+  const baseWatch = evaluateWatch(freshWatch(runningOptional, T0), runningOptional, T0).next;
+  assert.deepEqual(
+    evaluateWatch(baseWatch, allGreen, T0 + 5 * MIN).events.map((e) => e.kind),
+    ['checks-passed'],
+  );
+
+  const plainHumanWait = {
+    kind: 'human',
+    headSha: allGreen.latestCommitOid,
+    reason: 'Waiting for user merge authorization.',
+    createdAt: T0,
+    until: null,
+    checks: [],
+    threads: [],
+    threadStates: [],
+    reviewDecision: allGreen.reviewDecision ?? null,
+    blockers: [],
+  };
+
+  const absorbed = decide({
+    snap: allGreen,
+    previous: { watch: baseWatch, wait: plainHumanWait, lastPassAt: T0 },
+    now: T0 + 5 * MIN,
+  });
+  assert.equal(absorbed.exitCode, 2);
+  assert.equal(absorbed.reason, 'waiting');
+  assert.match(absorbed.detail, /optional check completion absorbed/);
+
+  // A new comment or review change must STILL wake even under a plain human wait.
+  const withFeedback = snap({
+    ...allGreen,
+    reviews: [{ id: 'rev-new', author: 'reviewer', state: 'COMMENTED', body: 'Please check edge case', submittedAt: new Date(T0 + 6 * MIN).toISOString() }],
+  });
+  const woken = decide({
+    snap: withFeedback,
+    previous: { watch: absorbed.nextWatch, wait: absorbed.nextWait, lastPassAt: T0 },
+    now: T0 + 6 * MIN,
+  });
+  assert.equal(woken.exitCode, 0);
+  assert.equal(woken.reason, 'changed');
+
+  // makeWait validation errors include allowed keys to prevent repeated schema retries.
+  assert.throws(
+    () => makeWait({ kind: 'human', headSha: allGreen.latestCommitOid, reason: 'wait', afterMinutes: null, checks: [], threads: [], extraKey: 1 }, waitFacts(allGreen), T0),
+    /unknown wait field: extraKey \(allowed keys: kind/,
+  );
 });

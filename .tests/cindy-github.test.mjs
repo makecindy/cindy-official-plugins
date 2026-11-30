@@ -7906,3 +7906,36 @@ test('rulesets use ETag 304 caching, low GraphQL quota skips merge query, and sh
   assert.equal(gqlQueries.length, 1, 'low GraphQL quota must skip optional PR_MERGE_QUERY');
   assert.ok(nodeCalls.some((c) => c.method === 'recordRateLimitState' && c.params.bucket === 'graphql' && c.params.remaining === 42));
 });
+
+test('card follow prompt localizes to host locale and preserves Stop provenance across legacy English and localized prompts', async () => {
+  const { hostApi, rows, createAttempts } = followScheduler();
+  const runtime = createPrRuntime({
+    locale: 'zh-CN',
+    github: prGraphql(),
+    hostApi,
+    kv: { prCard: { autoFollow: true } },
+  });
+
+  const published = await runtime.tool({ repo: 'octo/repo', pr: 42, published: true });
+  assert.equal(published.reply.ok, true);
+  assert.equal(createAttempts.length, 1);
+  const createdPrompt = createAttempts[0].prompt;
+  assert.match(createdPrompt, /使用 PR 技能跟进 https:\/\/github\.com\/octo\/repo\/pull\/42/);
+  assert.match(createdPrompt, /保持使用本任务与用户的语言/);
+  assert.match(createdPrompt, /\/SKILL\.md/);
+  assert.match(createdPrompt, new RegExp(published.callId));
+  assert.equal(savedCard(runtime, published.callId).manualStop, false);
+
+  // Legacy English prompt written before localization must still keep card Stop authority (manualStop === false).
+  const row = rows.get('sch-1');
+  const dirMatch = createdPrompt.match(/阅读 (.+?)\/SKILL\.md/);
+  assert.ok(dirMatch, 'created prompt should contain resolved skill dir');
+  row.prompt = `Follow https://github.com/octo/repo/pull/42 with the PR Skill (background round). Read ${dirMatch[1]}/SKILL.md and follow section 5. PR card: ${published.callId}. Respect the user’s instructions in this task.`;
+  await runtime.tool({ card_id: published.callId, repo: 'octo/repo', pr: 42 });
+  assert.equal(savedCard(runtime, published.callId).manualStop, false, 'legacy English prompt must stay recognized as unmodified');
+
+  // User-edited custom prompt must still flip to manualStop to protect user edits.
+  row.prompt = 'Custom user follow prompt';
+  await runtime.tool({ card_id: published.callId, repo: 'octo/repo', pr: 42 });
+  assert.equal(savedCard(runtime, published.callId).manualStop, true, 'user-edited prompt must stay protected');
+});

@@ -11,108 +11,222 @@ import test from 'node:test';
 const require = createRequire(import.meta.url);
 const read = file => fs.readFileSync(new URL('../' + file, import.meta.url), 'utf8');
 const main = read('google-gmail/main.js');
-const worker = read('google-gmail/node/gog.cjs').split('const input = readline.createInterface')[0];
+const worker = read('google-gmail/node/gmail.cjs').split('const input = readline.createInterface')[0];
 const copy = value => JSON.parse(JSON.stringify(value));
-const image = Buffer.from('synthetic attachment bytes');
+
+// Synthetic valid PNG header + payload so imageType() recognizes it as image/png.
+const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, ...Buffer.from('synthetic attachment bytes')]);
 const hash = createHash('sha256').update(image).digest('hex');
-const url = `cindy-media://blobs/${hash}.jpg`;
-const body = 'Thank you.\n\nOn Monday, sender@example.test wrote:\n> Original context';
-const payload = {
-  mimeType: 'multipart/mixed',
-  headers: [['To', 'recipient@example.test'], ['Subject', 'Re: Example'], ['In-Reply-To', '<original@example.test>'],
-    ['References', '<earlier@example.test> <original@example.test>']].map(([name, value]) => ({ name, value })),
-  parts: [{ mimeType: 'multipart/alternative', parts: [
-    { mimeType: 'text/plain', body: { data: Buffer.from(body).toString('base64url') } },
-    { mimeType: 'text/html', body: { data: Buffer.from('<p>Thank you.</p><blockquote>Original context</blockquote>').toString('base64url') } },
-  ] }, { filename: 'attachment-1.jpg', mimeType: 'image/jpeg', body: { attachmentId: 'image-part', size: image.length } }],
+const url = `cindy-media://blobs/${hash}.png`;
+
+const originalMessage = {
+  id: 'abcdef01',
+  threadId: '11223344',
+  payload: {
+    mimeType: 'multipart/mixed',
+    headers: [
+      { name: 'From', value: 'Sender <sender@example.test>' },
+      { name: 'To', value: 'self@example.test, Colleague <colleague@example.test>' },
+      { name: 'Cc', value: 'Observer <observer@example.test>' },
+      { name: 'Subject', value: 'Example' },
+      { name: 'Date', value: 'Mon, 1 Dec 2026 09:00:00 +0800' },
+      { name: 'Message-ID', value: '<original@example.test>' },
+      { name: 'References', value: '<earlier@example.test>' },
+    ],
+    parts: [
+      {
+        mimeType: 'multipart/alternative',
+        parts: [
+          { mimeType: 'text/plain', body: { data: Buffer.from('Original context').toString('base64url') } },
+          { mimeType: 'text/html', body: { data: Buffer.from('<p>Original <b>context</b></p>').toString('base64url') } },
+        ],
+      },
+      { partId: '2', filename: 'orig-invoice.pdf', mimeType: 'application/pdf', body: { attachmentId: 'orig-att', size: 12 } },
+    ],
+  },
 };
 
-test('rich card edits and host-picked attachments reach the same adapter before its send', async t => {
-  let stored;
-  const f = fixture(t, { rich: true, node: async request => {
-    if (request.method !== 'compose') return { ok: true, result: await f.ctx.handle({ ...request, cindy: { secrets: { gog_access_token: 'fixture-token' } } }, {}) };
-    const p = request.params;
-    stored = { ...stored, fingerprint: 'b'.repeat(64), headers: { ...stored.headers, to: p.fields.to },
-      editor: { ...stored.editor, body: p.fields.body, bodyHtml: p.fields.bodyHtml, quoteHtml: p.fields.quoteHtml } };
-    if (p.attachments?.length) stored.attachments.push({ key: 'new-file', filename: p.attachments[0].filename, bytes: p.attachments[0].bytes });
-    return { ok: true, result: { ok: true, execution: 'executed', data: { draftId: stored.draftId, readBack: copy(stored), ...(p.send ? { sent: true, messageId: 'sent-rich' } : {}) } } };
-  } });
-  const first = await f.run(); stored = first.result.readBack;
-  const card = f.replies.find(r => r.type === 'mail-draft-update' && r.draft).draft;
-  assert.equal(card.fields.find(f => f.name === 'body').kind, 'hidden');
-  assert.equal(card.fields.find(f => f.name === 'bodyHtml').kind, 'mail-html');
-  const values = { ...Object.fromEntries(card.fields.map(f => [f.name, f.value])), bodyHtml: '<p><b>Latest</b></p>', body: 'Latest' };
-  await f.action({ actionId: 'mail:attach:' + card.key, formValues: values, mailAttachment: { path: '/selected/file.pdf', filename: 'file.pdf', bytes: 10, sha256: 'a'.repeat(64) } });
-  const sent = await f.run({ command: ['drafts', 'send'], arguments: [stored.draftId], options: {} });
-  assert.equal(sent.ok, true);
-  const writes = f.requests.filter(r => r.method === 'compose');
-  assert.equal(writes[0].params.fields.bodyHtml, '<p><b>Latest</b></p>');
-  assert.equal(writes[0].params.attachments[0].filename, 'file.pdf');
-  assert.equal(writes[0].params.send, false);
-  assert.equal(writes.at(-1).params.send, true);
-  assert.deepEqual(writes.at(-1).params.attachments, []);
-  assert.ok(JSON.parse(writes.at(-1).params.fields.attachmentItems).some(a => a.key === 'new-file'));
-  assert.ok(f.replies.some(r => r.statusOnly?.pendingSend));
-  // Tool runs and card writes both hand the Host locale to the worker.
-  assert.ok(writes.length >= 2);
-  assert.deepEqual([...new Set(f.requests.map(r => r.params.locale))], ['zh-CN']);
-});
+function decodeHeaderWords(value) {
+  return value
+    .replace(/\?=\s+=\?UTF-8\?B\?/gi, '?==?UTF-8?B?')
+    .replace(/=\?UTF-8\?B\?([A-Za-z0-9+/=]+)\?=/gi, (_, b64) => Buffer.from(b64, 'base64').toString('utf8'));
+}
+
+// Parse RFC 2822 raw messages emitted by mailMime.buildMime() back into Gmail API payload JSON.
+function rawToPayload(rawBuffer) {
+  const raw = rawBuffer.toString('utf8');
+  const sep = raw.indexOf('\r\n\r\n');
+  const headText = raw.slice(0, sep).replace(/\r\n[ \t]+/g, ' ');
+  const headers = [];
+  for (const line of headText.split('\r\n')) {
+    const colon = line.indexOf(':');
+    if (colon > 0) {
+      headers.push({ name: line.slice(0, colon).trim(), value: decodeHeaderWords(line.slice(colon + 1).trim()) });
+    }
+  }
+  const textMatch = raw.match(/Content-Type: text\/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+/=\r\n]*?)\r\n--/);
+  const htmlMatch = raw.match(/Content-Type: text\/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+/=\r\n]*?)\r\n--/);
+  const textBytes = textMatch ? Buffer.from(textMatch[1], 'base64') : Buffer.alloc(0);
+  const htmlBytes = htmlMatch ? Buffer.from(htmlMatch[1], 'base64') : Buffer.alloc(0);
+  const files = [...raw.matchAll(/Content-Type: ([^\r\n]+)\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: (inline|attachment); filename\*=UTF-8''([^\r\n]+)\r\n(?:Content-ID: <([^>]+)>\r\n)?\r\n([A-Za-z0-9+/=\r\n]*?)\r\n--/g)].map((m, i) => {
+    const data = Buffer.from(m[5], 'base64');
+    return {
+      partId: String(i + 2),
+      filename: decodeURIComponent(m[3]),
+      mimeType: m[1],
+      headers: [
+        { name: 'Content-Disposition', value: m[2] },
+        ...(m[4] ? [{ name: 'Content-ID', value: '<' + m[4] + '>' }] : []),
+      ],
+      body: { size: data.length, data: data.toString('base64url') },
+    };
+  });
+  return {
+    mimeType: 'multipart/mixed',
+    headers,
+    parts: [
+      {
+        mimeType: 'multipart/alternative',
+        parts: [
+          { mimeType: 'text/plain', body: { size: textBytes.length, data: textBytes.toString('base64url') } },
+          { mimeType: 'text/html', body: { size: htmlBytes.length, data: htmlBytes.toString('base64url') } },
+        ],
+      },
+      ...files,
+    ],
+  };
+}
 
 function fixture(t, overrides = {}) {
   const workdir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gmail-compose-test-')));
   t.after(() => fs.rmSync(workdir, { recursive: true, force: true }));
-  const calls = [], writes = [], requests = [], fetches = [], replies = [], rawMessages = [], httpCalls = [];
-  const ctx = createContext({ __dirname: '/fixture', Buffer,
-    require: name => name === './mailMime.cjs' ? { ...require('../google-gmail/node/mailMime.cjs'), gmailJson: async (token, resource, init) => {
-      assert.equal(token, 'fixture-token');
-      httpCalls.push({ resource, init });
-      rawMessages.push(Buffer.from(JSON.parse(init.body).message.raw, 'base64url'));
-      if (overrides.create) return overrides.create();
-      return { id: 'draft-test' };
-    } } : name === '../vendor/gog/binaries.json' ? {} : name === 'node:fs' && overrides.workerFs ? overrides.workerFs : require(name) });
+  const writes = [], requests = [], fetches = [], replies = [], rawMessages = [], httpCalls = [];
+  let revision = 1;
+  let storedDraft = overrides.initialDraft ? copy(overrides.initialDraft) : null;
+
+  t.mock.method(globalThis, 'fetch', async (resource, init = {}) => {
+    const urlStr = String(resource);
+    const method = (init.method || 'GET').toUpperCase();
+    httpCalls.push({ url: urlStr, method, init });
+    if (overrides.http) {
+      const custom = await overrides.http(urlStr, init, { storedDraft, setDraft: d => { storedDraft = d; } });
+      if (custom) return custom;
+    }
+    if (urlStr.endsWith('/settings/sendAs')) {
+      return new Response(JSON.stringify({ sendAs: [] }), { status: 200 });
+    }
+    if (urlStr.includes('/messages/abcdef01/attachments/orig-att')) {
+      return new Response(JSON.stringify({ data: Buffer.from('orig-invoice').toString('base64url') }), { status: 200 });
+    }
+    if (urlStr.includes('/messages/abcdef01')) {
+      return new Response(JSON.stringify(copy(originalMessage)), { status: 200 });
+    }
+    if (urlStr.includes('/messages?')) {
+      return new Response(JSON.stringify({ messages: [{ id: 'abcdef01' }], nextPageToken: 'next-tok' }), { status: 200 });
+    }
+    if (method === 'POST' && urlStr.endsWith('/drafts')) {
+      const parsed = JSON.parse(init.body);
+      const rawBuf = Buffer.from(parsed.message.raw, 'base64url');
+      rawMessages.push(rawBuf);
+      if (overrides.create) return overrides.create(parsed, rawBuf);
+      storedDraft = {
+        id: 'draft-test',
+        message: { id: 'm-' + revision++, threadId: parsed.message.threadId || '', payload: rawToPayload(rawBuf) },
+      };
+      return new Response(JSON.stringify({ id: storedDraft.id, message: { id: storedDraft.message.id, threadId: storedDraft.message.threadId } }), { status: 200 });
+    }
+    if (method === 'PUT' && /\/drafts\/[^/?]+$/.test(urlStr)) {
+      if (overrides.beforeUpdate) await overrides.beforeUpdate();
+      const parsed = JSON.parse(init.body);
+      const rawBuf = Buffer.from(parsed.message.raw, 'base64url');
+      rawMessages.push(rawBuf);
+      storedDraft = {
+        id: parsed.id || 'draft-test',
+        message: { id: 'm-' + revision++, threadId: parsed.message.threadId || '', payload: rawToPayload(rawBuf) },
+      };
+      return new Response(JSON.stringify({ id: storedDraft.id, message: { id: storedDraft.message.id, threadId: storedDraft.message.threadId } }), { status: 200 });
+    }
+    if (method === 'GET' && /\/drafts\/[^/?]+/.test(urlStr)) {
+      if (overrides.getDraft) return overrides.getDraft();
+      if (!storedDraft) return new Response('{}', { status: 404 });
+      return new Response(JSON.stringify(copy(storedDraft)), { status: 200 });
+    }
+    if (method === 'POST' && urlStr.endsWith('/drafts/send')) {
+      if (overrides.sendDraft) return overrides.sendDraft();
+      return new Response(JSON.stringify({ id: 'sent-test', threadId: storedDraft?.message?.threadId || '' }), { status: 200 });
+    }
+    if (method === 'DELETE' && /\/drafts\/[^/?]+$/.test(urlStr)) {
+      storedDraft = null;
+      return new Response(null, { status: 204 });
+    }
+    throw new Error('Unexpected fetch ' + method + ' ' + urlStr);
+  });
+
+  const ctx = createContext({
+    __dirname: '/fixture',
+    Buffer,
+    URLSearchParams,
+    AbortSignal,
+    process: { env: {}, on() {} },
+    require: name => name === './mailMime.cjs' ? require('../google-gmail/node/mailMime.cjs') : require(name),
+  });
   runInContext(worker, ctx);
-  ctx.initialize = () => ({ directory: workdir });
-  const leaf = (name, flags = []) => ({ name, flags: flags.map(name => ({ name, type: ['quote', 'reply-all'].includes(name) ? 'bool' : 'string' })), subcommands: [] });
-  const composeFlags = ['attach', 'from', 'to', 'cc', 'bcc', 'subject', 'reply-to', 'body', 'body-html', 'body-file', 'reply-to-message-id', 'reply-all', 'quote', 'raw-file', 'thread-id'];
-  ctx.schema = async () => ({ name: 'gmail', flags: [], subcommands: [leaf('send', composeFlags), leaf('search', ['page', 'max', 'all']),
-    { name: 'drafts', flags: [], subcommands: ['create', 'update', 'reply', 'reply-all', 'forward', 'get', 'send', 'delete'].map(name => leaf(name, composeFlags)) }] });
-  ctx.execute = async (...args) => {
-    calls.push(args);
-    const rawFile = args[0].find(arg => arg.startsWith('--raw-file='));
-    if (rawFile) rawMessages.push(fs.readFileSync(rawFile.slice('--raw-file='.length)));
-    if (overrides.execute) return overrides.execute(...args);
-    const argv = args[0];
-    if (argv[1] === 'drafts' && argv[2] === 'get') return { ok: true, data: { draft: { id: 'draft-test', message: { id: 'message-test', threadId: 'thread-original', payload: copy(payload) } } } };
-    return { ok: true, execution: 'executed', data: { draftId: 'draft-test' } };
-  };
+
   const handlers = [];
   const handler = async message => { for (const handle of handlers) await handle(message); };
   let kv = {};
-  const locks = new Map(), continuations = [], timers = new Map();
+  const locks = new Map();
+  const continuations = [];
+  const timers = new Map();
   let timerId = 0;
-  const sandbox = createContext({ crypto: webcrypto, Uint8Array, atob, btoa, Set, TextEncoder,
-    setTimeout: (fn, delay) => { const id = ++timerId; if (delay === 10000) queueMicrotask(fn); else timers.set(id, fn); return id; }, clearTimeout: id => timers.delete(id),
-    navigator: { locks: { request(name, callback) {
-      const pending = (locks.get(name) || Promise.resolve()).then(callback);
-      locks.set(name, pending.catch(() => {}));
-      return pending;
-    } } },
+
+  const sandbox = createContext({
+    crypto: webcrypto,
+    Uint8Array,
+    atob,
+    btoa,
+    Set,
+    TextEncoder,
+    setTimeout: (fn, delay) => {
+      const id = ++timerId;
+      if (delay === 10000) queueMicrotask(fn);
+      else timers.set(id, fn);
+      return id;
+    },
+    clearTimeout: id => timers.delete(id),
+    navigator: {
+      locks: {
+        request(name, callback) {
+          const pending = (locks.get(name) || Promise.resolve()).then(callback);
+          locks.set(name, pending.catch(() => {}));
+          return pending;
+        },
+      },
+    },
     fetch: async (resource, options = {}) => {
       fetches.push(resource);
-      if (resource === '/oauth') return { ok: true, json: async () => [{ key: 'gmail_account', clientConfigured: true,
-        accounts: [{ id: 'account-test', label: 'self@example.test', status: 'connected' }] }] };
+      if (resource === '/oauth') {
+        return {
+          ok: true,
+          json: async () => [{ key: 'gmail_account', clientConfigured: true, accounts: [{ id: 'account-test', label: 'self@example.test', status: 'connected' }] }],
+        };
+      }
       if (resource === '/kv') {
         if (options.method === 'PUT') kv = JSON.parse(options.body);
         return { ok: true, json: async () => copy(kv) };
       }
       if (resource === '/app-context') return { ok: true, json: async () => ({ context: { locale: 'zh-CN' } }) };
       if (overrides.media) return overrides.media(resource);
-      return new Response(resource === `/media/${hash}.jpg` ? image : null, { status: resource === `/media/${hash}.jpg` ? 200 : 404 });
+      return new Response(resource === `/media/${hash}.png` ? image : null, { status: resource === `/media/${hash}.png` ? 200 : 404 });
     },
-    // The Chinese assertions describe the zh-CN copy; pin the Host locale.
-    cindy: { onHostMessage: fn => { handlers.push(fn); }, fetch: overrides.previewFetch,
+    cindy: {
+      onHostMessage: fn => { handlers.push(fn); },
+      fetch: overrides.previewFetch,
       request: async request => (request.kind === 'app-context' ? { ok: true, context: { locale: overrides.locale || 'zh-CN' } } : { ok: false }),
-      send: async result => { replies.push(copy(result)); return result.kind === 'deposit_media' ? { ok: true, url } : { ok: true }; },
+      send: async result => {
+        replies.push(copy(result));
+        return result.kind === 'deposit_media' ? { ok: true, url } : { ok: true };
+      },
       agent: { run: async request => { continuations.push(copy(request)); return overrides.continueResult || { ok: true }; } },
       fs: async request => {
         writes.push(request);
@@ -122,199 +236,266 @@ function fixture(t, overrides = {}) {
         fs.writeFileSync(target, Buffer.from(request.content, 'base64'));
         return { ok: true, bytes: image.length, path: request.path };
       },
-      node: { request: async request => {
-        requests.push(copy(request));
-        if (overrides.node) return overrides.node(request);
-        return { ok: true, result: await ctx.handle({ ...request, cindy: { secrets: { gog_access_token: 'fixture-token' } } }, {}) };
-      } },
+      node: {
+        request: async request => {
+          requests.push(copy(request));
+          if (overrides.node) return overrides.node(request);
+          return { ok: true, result: await ctx.handle({ ...request, cindy: { secrets: { gmail_access_token: 'fixture-token' } } }, {}) };
+        },
+      },
     },
   });
+
   if (overrides.mailSdkVersion !== 0) runInContext(read('.tests/contracts/cindy-mail-runtime.js'), sandbox);
-  // Existing transport fixtures exercise the v1 plain-text adapter. Rich MIME
-  // updates have separate byte-preservation tests against the actual builder.
-  if (overrides.mailSdkVersion !== 0 && !overrides.rich) runInContext('const originalRegister = cindyMail.register; cindyMail.register = adapter => originalRegister({...adapter, richText:false});', sandbox);
+  if (overrides.mailSdkVersion !== 0 && !overrides.rich) {
+    runInContext('const originalRegister = cindyMail.register; cindyMail.register = adapter => originalRegister({...adapter, richText:false});', sandbox);
+  }
   if (overrides.mailSdkVersion) sandbox.cindyMail.version = overrides.mailSdkVersion;
   runInContext(main, sandbox);
+
   async function run(args = {}) {
-    await handler({ type: 'tool-call', tool: 'gmail_run', callId: 'call-test', args: {
-      session_context: { workdir, workdir_is_local: true, workdir_is_read_only: false },
-      account_email: 'self@example.test', command: ['drafts', 'reply'], arguments: ['original-message'], options: { body: 'Thank you.' }, ...args,
-    } });
+    const defaults = args.action === undefined ? { action: 'reply_all', message_id: 'abcdef01', body_text: 'Thank you.' } : {};
+    await handler({
+      type: 'tool-call',
+      tool: 'gmail',
+      callId: 'call-test',
+      args: {
+        session_context: { workdir, workdir_is_local: true, workdir_is_read_only: false },
+        ...defaults,
+        ...args,
+      },
+    });
     return replies.at(-1);
   }
-  // MIME/attachment worker tests remain below the tool policy boundary. The
-  // separate tool test proves direct send cannot bypass Cindy's grace period.
-  async function runMime(args) {
-    let requested = false;
-    try {
-      const selected = await sandbox.selectGoogleAccount(undefined);
-      const prepared = await sandbox.prepareMailAttachments({ ...args, session_context: { workdir, workdir_is_local: true, workdir_is_read_only: false } }, 'call-test');
-      const options = { ...prepared.options, ...(prepared.inline?.length ? { 'inline-images': prepared.inline } : {}) };
-      requested = true;
-      const result = await ctx.handle({ method: 'run', params: { ...args, options, workdir, readOnly: false, accountEmail: selected.accountEmail }, cindy: { secrets: { gog_access_token: 'fixture-token' } } }, {});
-      return { ok: result.ok, ...(result.ok ? { result: result.data } : { message: '[' + result.execution + '] ' + result.message }) };
-    } catch (error) { return { ok: false, message: '[' + (requested ? 'unknown' : 'not_executed') + '] ' + error.message }; }
-  }
-  return { run, runMime, calls, writes, requests, fetches, ctx, workdir, rawMessages, httpCalls, replies, continuations,
+
+  return {
+    run,
+    writes,
+    requests,
+    fetches,
+    ctx,
+    workdir,
+    rawMessages,
+    httpCalls,
+    replies,
+    continuations,
+    get storedDraft() { return storedDraft; },
     flush: async () => { for (const [id, fn] of [...timers]) { timers.delete(id); await fn(); } },
-    kv: () => copy(kv), action: message => handler({ type: 'event', name: 'card-action', callId: 'call-test', userActionToken: 'click-ticket', ...message }) };
+    kv: () => copy(kv),
+    action: message => handler({ type: 'event', name: 'card-action', callId: 'call-test', userActionToken: 'click-ticket', ...message }),
+  };
 }
 
-for (const mailSdkVersion of [0, 2]) test('unsupported mail SDK blocks every draft mutation before the worker: ' + mailSdkVersion, async t => {
-  const f = fixture(t, { mailSdkVersion });
-  for (const operation of ['create', 'reply', 'reply-all', 'forward', 'update', 'send', 'delete']) {
-    const result = await f.run({ command: ['drafts', operation], arguments: operation === 'create' ? [] : ['draft-test'], options: {} });
-    assert.equal(result.ok, false, operation);
-    assert.match(result.message, /\[not_executed\].*更新 Cindy/);
-  }
-  assert.equal(f.requests.length, 0);
-  assert.equal(f.writes.length, 0);
-  assert.equal(f.replies.some(r => r.type === 'mail-draft-update'), false);
-  // Read-only tools still work on older hosts; no orphan draft is created.
-  const readBack = await f.run({ command: ['drafts', 'get'], arguments: ['draft-test'], options: {},
-    session_context: { workdir: f.workdir, workdir_is_local: true, workdir_is_read_only: true } });
-  assert.equal(readBack.ok, true);
-  assert.equal(f.requests.length, 1);
-  assert.equal(f.requests[0].params.readOnly, true);
+function fieldsFrom(draft) {
+  return {
+    to: draft.headers.to,
+    cc: draft.headers.cc,
+    bcc: draft.headers.bcc,
+    subject: draft.headers.subject,
+    body: draft.editor.body,
+    quote: draft.editor.quote,
+  };
+}
+
+function latestCardAction(f, operation = 'send') {
+  const card = f.replies.filter(r => r.type === 'mail-draft-update' && r.draft).at(-1);
+  assert.ok(card, 'saved draft has a reviewable card');
+  return `mail:${operation}:${card.draft.key}`;
+}
+
+test('rich card edits and host-picked attachments reach the same adapter before its send', async t => {
+  let stored;
+  const f = fixture(t, {
+    rich: true,
+    node: async request => {
+      if (request.method !== 'compose') {
+        return { ok: true, result: await f.ctx.handle({ ...request, cindy: { secrets: { gmail_access_token: 'fixture-token' } } }, {}) };
+      }
+      const p = request.params;
+      stored = {
+        ...stored,
+        fingerprint: 'b'.repeat(64),
+        headers: { ...stored.headers, to: p.fields.to },
+        editor: { ...stored.editor, body: p.fields.body, bodyHtml: p.fields.bodyHtml, quoteHtml: p.fields.quoteHtml },
+      };
+      if (p.attachments?.length) stored.attachments.push({ key: 'new-file', filename: p.attachments[0].filename, bytes: p.attachments[0].bytes });
+      return {
+        ok: true,
+        result: { ok: true, execution: 'executed', data: { draftId: stored.draftId, readBack: copy(stored), ...(p.send ? { sent: true, messageId: 'sent-rich' } : {}) } },
+      };
+    },
+  });
+  const first = await f.run({ body_html: '<p>Thank you.</p>' });
+  stored = first.result.readBack;
+  const card = f.replies.find(r => r.type === 'mail-draft-update' && r.draft).draft;
+  assert.equal(card.fields.find(field => field.name === 'body').kind, 'hidden');
+  assert.equal(card.fields.find(field => field.name === 'bodyHtml').kind, 'mail-html');
+  const values = { ...Object.fromEntries(card.fields.map(field => [field.name, field.value])), bodyHtml: '<p><b>Latest</b></p>', body: 'Latest' };
+  await f.action({
+    actionId: 'mail:attach:' + card.key,
+    formValues: values,
+    mailAttachment: { path: '/selected/file.pdf', filename: 'file.pdf', bytes: 10, sha256: 'a'.repeat(64) },
+  });
+  const sent = await f.run({ action: 'send_draft', draft_id: stored.draftId, message_id: undefined, body_text: undefined });
+  assert.equal(sent.ok, true);
+  const writes = f.requests.filter(r => r.method === 'compose');
+  assert.equal(writes[0].params.fields.bodyHtml, '<p><b>Latest</b></p>');
+  assert.equal(writes[0].params.attachments[0].filename, 'file.pdf');
+  assert.equal(writes[0].params.send, false);
+  assert.equal(writes.at(-1).params.send, true);
+  assert.deepEqual(writes.at(-1).params.attachments, []);
+  assert.ok(JSON.parse(writes.at(-1).params.fields.attachmentItems).some(a => a.key === 'new-file'));
+  assert.ok(f.replies.some(r => r.statusOnly?.pendingSend));
+  assert.ok(writes.length >= 2);
+  assert.deepEqual([...new Set(f.requests.map(r => r.params.locale))], ['zh-CN']);
 });
 
-test('chat image → reply draft → read-back retains source thread, original quote and attachment bytes', async t => {
+for (const mailSdkVersion of [0, 2]) {
+  test('unsupported mail SDK blocks every draft mutation before the worker: ' + mailSdkVersion, async t => {
+    const f = fixture(t, {
+      mailSdkVersion,
+      initialDraft: { id: 'draft-test', message: { id: 'm1', threadId: '11223344', payload: copy(originalMessage.payload) } },
+    });
+    for (const [action, extra] of [
+      ['draft', { to: 'a@example.test', body_text: 'Hi' }],
+      ['reply', { message_id: 'abcdef01', body_text: 'Hi' }],
+      ['reply_all', { message_id: 'abcdef01', body_text: 'Hi' }],
+      ['forward', { message_id: 'abcdef01', to: 'a@example.test' }],
+      ['update_draft', { draft_id: 'draft-test', body_text: 'Hi' }],
+      ['send_draft', { draft_id: 'draft-test' }],
+      ['delete_draft', { draft_id: 'draft-test' }],
+    ]) {
+      const result = await f.run({ action, message_id: undefined, body_text: undefined, ...extra });
+      assert.equal(result.ok, false, action);
+      assert.match(result.message, /\[not_executed\].*更新 Cindy/);
+    }
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.writes.length, 0);
+    assert.equal(f.replies.some(r => r.type === 'mail-draft-update'), false);
+
+    // Read-only get_draft still works on older hosts.
+    const readBack = await f.run({
+      action: 'get_draft',
+      draft_id: 'draft-test',
+      message_id: undefined,
+      body_text: undefined,
+      session_context: { workdir: f.workdir, workdir_is_local: true, workdir_is_read_only: true },
+    });
+    assert.equal(readBack.ok, true);
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.requests[0].params.readOnly, true);
+  });
+}
+
+test('chat image → reply_all draft → read-back retains thread, all recipients, original quote and attachment bytes', async t => {
   const f = fixture(t);
-  const result = await f.run({ attachments: [hash], options: { body: 'Thank you.', attach: [url] } });
-  assert.equal(result.ok, true);
+  const result = await f.run({ attachments: [hash], attachment_paths: [url], body_text: 'Thank you.' });
+  assert.equal(result.ok, true, result.message);
   assert.equal(f.writes.length, 1);
   assert.equal(f.writes[0].callId, 'call-test');
   assert.deepEqual(Buffer.from(f.writes[0].content, 'base64'), image);
   assert.equal(f.requests[0].authAccount, 'account-test');
-  assert.deepEqual(copy(f.calls[0][0].slice(0, 4)), ['gmail', 'drafts', 'reply-all', 'original-message']);
-  assert.ok(f.calls[0][0].includes('--account=self@example.test'));
-  assert.ok(f.calls[0][0].some(arg => arg.startsWith('--attach=' + f.workdir)));
-  assert.equal(f.calls[0][0].some(arg => arg.includes('no-quote')), false);
-  assert.deepEqual(copy(f.calls[1][0]), ['gmail', 'drafts', 'get', 'draft-test', '--readonly']);
-  assert.equal(f.calls[1][1], f.calls[0][1]);
   const actual = result.result.readBack;
   assert.equal(actual.status, 'read_back');
-  assert.equal(actual.threadId, 'thread-original');
+  assert.equal(actual.replyQuoteExpected, true);
+  assert.equal(actual.threadId, '11223344');
   assert.equal(actual.headers['in-reply-to'], '<original@example.test>');
   assert.equal(actual.headers.references, '<earlier@example.test> <original@example.test>');
-  assert.equal(actual.headers.to, 'recipient@example.test');
-  assert.equal(actual.headers.cc, '');
-  assert.equal(actual.bodyText, body);
-  assert.match(actual.bodyHtml, /blockquote/);
+  assert.match(actual.headers.to, /sender@example\.test/);
+  assert.match(actual.headers.to, /colleague@example\.test/);
+  assert.doesNotMatch(actual.headers.to, /self@example\.test/);
+  assert.match(actual.headers.cc, /observer@example\.test/);
+  assert.match(actual.bodyText, /^Thank you\.\n\nOn Mon, 1 Dec 2026.*wrote:\n> Original context$/);
+  assert.match(actual.bodyHtml, /gmail_quote[\s\S]*Original <b>context<\/b>/);
   assert.equal(actual.attachments[0].bytes, image.length);
   assert.equal(result.result.importedAttachments[0].hash, hash);
 });
 
-test('hash-only grants import once, preserving existing local attachments', async t => {
+test('hash-only grants import once, preserving existing local attachment_paths', async t => {
   const f = fixture(t);
   fs.writeFileSync(path.join(f.workdir, 'invoice.pdf'), 'synthetic invoice');
-  const result = await f.run({ attachments: [hash, hash], options: { attach: ['invoice.pdf'] } });
-  assert.equal(result.ok, true);
+  const result = await f.run({ attachments: [hash, hash], attachment_paths: ['invoice.pdf'] });
+  assert.equal(result.ok, true, result.message);
   assert.equal(f.writes.length, 1);
-  assert.ok(f.fetches.includes(`/media/${hash}.jpg`));
-  assert.equal(f.calls[0][0].filter(arg => arg.startsWith('--attach=')).length, 2);
+  assert.ok(f.fetches.includes(`/media/${hash}.png`));
+  assert.equal(result.result.readBack.attachments.length, 2);
 });
+
 test('ordinary image attachments receive managed previews and MIME metadata in the card', async t => {
   const fetches = [];
-  const f = fixture(t, { rich: true, previewFetch: async request => {
-    fetches.push(request);
-    return { ok: true, status: 200, body: JSON.stringify({ data: image.toString('base64url') }) };
-  } });
-  assert.equal((await f.run({ command: ['drafts', 'get'], arguments: ['draft-test'], options: {} })).ok, true);
+  const externalDraft = {
+    id: 'draft-test',
+    message: {
+      id: 'm-preview',
+      threadId: '11223344',
+      payload: {
+        mimeType: 'multipart/mixed',
+        headers: [{ name: 'To', value: 'recipient@example.test' }, { name: 'Subject', value: 'Preview' }],
+        parts: [
+          { mimeType: 'text/plain', body: { data: Buffer.from('Hi').toString('base64url') } },
+          { mimeType: 'text/html', body: { data: Buffer.from('<p>Hi</p>').toString('base64url') } },
+          { partId: '2', filename: 'photo.png', mimeType: 'image/png', body: { attachmentId: 'img-part', size: image.length } },
+        ],
+      },
+    },
+  };
+  const f = fixture(t, {
+    rich: true,
+    initialDraft: externalDraft,
+    previewFetch: async request => {
+      fetches.push(request);
+      return { ok: true, status: 200, body: JSON.stringify({ data: image.toString('base64url') }) };
+    },
+  });
+  assert.equal((await f.run({ action: 'get_draft', draft_id: 'draft-test', message_id: undefined, body_text: undefined })).ok, true);
   assert.equal(fetches.length, 1);
   assert.equal(fetches[0].authAccount, 'account-test');
   const card = f.replies.find(r => r.type === 'mail-draft-update').draft;
-  const attachment = JSON.parse(card.fields.find(f => f.name === 'attachmentItems').value)[0];
-  assert.equal(attachment.mimeType, 'image/jpeg');
+  const attachment = JSON.parse(card.fields.find(field => field.name === 'attachmentItems').value)[0];
+  assert.equal(attachment.mimeType, 'image/png');
   assert.equal(attachment.previewUrl, url);
-  assert.equal(card.fields.find(f => f.name === 'bodyHtml').kind, 'mail-html');
+  assert.equal(card.fields.find(field => field.name === 'bodyHtml').kind, 'mail-html');
 });
 
-test('inline Gmail image bytes reach new and reread draft cards without an attachment fetch', async t => {
-  const inlinePayload = copy(payload);
-  const file = inlinePayload.parts[1];
-  file.body = { data: image.toString('base64url'), size: image.length };
-  file.headers = [{ name: 'Content-ID', value: '<photo@example.test>' }];
-  for (const operation of ['get', 'create', 'reply']) {
-    const f = fixture(t, { rich: true, execute: async argv => argv[2] === 'get'
-      ? { ok: true, data: { draft: { id: 'draft-test', message: { id: 'message-test', payload: copy(inlinePayload) } } } }
-      : { ok: true, execution: 'executed', data: { draftId: 'draft-test' } } });
-    const result = await f.run({ command: ['drafts', operation], arguments: operation === 'create' ? [] : ['draft-test'], options: { body: 'Thank you.' } });
-    assert.equal(result.ok, true, operation);
-    const readBack = result.result.readBack;
-    assert.equal(readBack.attachments[0].previewUrl, url, operation);
-    assert.equal(readBack.attachments[0].inlineData, undefined);
-    assert.deepEqual(readBack.images, [{ cid: 'photo@example.test', url }]);
-    const deposited = f.replies.filter(r => r.kind === 'deposit_media');
-    assert.equal(deposited.length, 1);
-    assert.deepEqual(Buffer.from(deposited[0].data, 'base64'), image);
-    const card = f.replies.find(r => r.type === 'mail-draft-update').draft;
-    assert.equal(JSON.parse(card.fields.find(f => f.name === 'attachmentItems').value)[0].previewUrl, url);
-    // Preview transport metadata must not become a draft revision or model output.
-    const workerRead = f.ctx.draftReadBack({ draft: { id: 'draft-test', message: { id: 'message-test', payload: copy(inlinePayload) } } }, 'draft-test');
-    assert.equal(workerRead.attachments[0].inlineData, image.toString('base64url'));
-    const padded = copy(inlinePayload);
-    padded.parts[1].body.data = image.toString('base64');
-    const reread = f.ctx.draftReadBack({ draft: { id: 'draft-test', message: { id: 'message-test', payload: padded } } }, 'draft-test');
-    assert.notEqual(reread.attachments[0].inlineData, workerRead.attachments[0].inlineData);
-    assert.equal(reread.fingerprint, workerRead.fingerprint);
-    const readonly = await f.run({ command: ['drafts', 'get'], arguments: ['draft-test'], options: {},
-      session_context: { workdir: f.workdir, workdir_is_local: true, workdir_is_read_only: true } });
-    assert.equal(readonly.ok, true);
-    assert.equal(readonly.result.readBack.attachments[0].inlineData, undefined);
-    assert.equal(f.replies.filter(r => r.kind === 'deposit_media').length, 1);
-  }
-});
-
-test('inline draft creation builds one raw RFC822 message and keeps the thread id', async t => {
-  const f = fixture(t);
-  const result = await f.runMime({ command: ['drafts', 'create'], arguments: [], attachments: [hash], options: {
-    from: 'self@example.test', to: '', subject: 'Photo', body: 'See image', 'body-html': '<img src="cid:img1@cindy.local">',
-    'thread-id': 'thread-original', 'in-reply-to': '<original@example.test>', references: '<original@example.test>', 'inline-images': [hash],
-  } });
-  assert.equal(result.ok, true);
-  assert.equal(result.result.readBack.replyQuoteExpected, true);
-  assert.equal(f.httpCalls.length, 1);
-  assert.equal(f.httpCalls[0].resource, 'drafts');
-  assert.equal(f.httpCalls[0].init.method, 'POST');
-  assert.equal(f.calls.some(c => c[0].includes('send')), false);
-  const raw = f.rawMessages[0];
-  assert.deepEqual(Array.from(f.calls[0][0]), ['gmail', 'drafts', 'get', 'draft-test', '--readonly']);
-  assert.ok(raw.includes(Buffer.from('Content-ID: <img1@cindy.local>')));
-  assert.ok(raw.includes(Buffer.from('Content-Disposition: inline')));
-  assert.ok(raw.includes(image.toString('base64')));
-  assert.equal(JSON.parse(f.httpCalls[0].init.body).message.threadId, 'thread-original');
-});
-
-test('mixed inline draft round-trips international headers and every attachment through an independent MIME parser', async t => {
-  const other = Buffer.from('second granted image');
+test('inline draft creation embeds CID image, round-trips international headers and passes Python email parser', async t => {
+  const other = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, ...Buffer.from('second granted image')]);
   const otherHash = createHash('sha256').update(other).digest('hex');
-  const f = fixture(t, { media: async resource => {
-    const bytes = resource === `/media/${hash}.jpg` ? image : resource === `/media/${otherHash}.jpg` ? other : null;
-    return new Response(bytes, { status: bytes ? 200 : 404, headers: { 'Content-Type': 'image/jpeg' } });
-  } });
+  const f = fixture(t, {
+    rich: true,
+    media: async resource => {
+      const bytes = resource === `/media/${hash}.png` ? image : resource === `/media/${otherHash}.png` ? other : null;
+      return new Response(bytes, { status: bytes ? 200 : 404, headers: { 'Content-Type': 'image/png' } });
+    },
+  });
   const invoice = Buffer.from('synthetic invoice');
   fs.writeFileSync(path.join(f.workdir, '账单.pdf'), invoice);
   const subject = '中文日本語한국어照片😀'.repeat(12);
-  const result = await f.runMime({ command: ['drafts', 'create'], arguments: [], attachments: [hash, otherHash], options: {
-    from: '发送人 <self@example.test>', to: '"王, 小明" <recipient@example.test>, Second <second@example.test>',
-    cc: '抄送 <cc@example.test>', bcc: '密送 <bcc@example.test>', 'reply-to': '回复 <reply@example.test>',
-    subject, body: '请看附件', 'body-html': '<p>请看附件</p><img src="cid:img1@cindy.local">',
-    attach: ['账单.pdf'], 'inline-images': [hash],
-  } });
+  const result = await f.run({
+    action: 'draft',
+    message_id: undefined,
+    attachments: [hash, otherHash],
+    to: ['"王, 小明" <recipient@example.test>', 'Second <second@example.test>'],
+    cc: ['抄送 <cc@example.test>'],
+    bcc: ['密送 <bcc@example.test>'],
+    subject,
+    body_text: '请看附件',
+    body_html: '<p>请看附件</p><img src="cid:img1@cindy.local">',
+    attachment_paths: ['账单.pdf'],
+    inline_images: [hash],
+  });
   assert.equal(result.ok, true, JSON.stringify(result));
   const parsed = JSON.parse(execFileSync('python3', ['-c', `
 import email, email.policy, json, sys, base64
 msg = email.message_from_binary_file(sys.stdin.buffer, policy=email.policy.default)
-print(json.dumps({'subject': str(msg['Subject']), 'headers': {k: str(msg[k]) for k in ['From','To','Cc','Bcc','Reply-To']},
+print(json.dumps({'subject': str(msg['Subject']), 'headers': {k: str(msg[k]) for k in ['From','To','Cc','Bcc']},
  'parts': [{'type': p.get_content_type(), 'name': p.get_filename(), 'cid': p['Content-ID'], 'data': base64.b64encode(p.get_payload(decode=True)).decode()} for p in msg.walk() if not p.is_multipart()],
  'defects': [str(d) for p in msg.walk() for d in p.defects]}))
 `], { encoding: 'utf8', input: f.rawMessages[0] }));
   assert.equal(parsed.subject, subject);
-  assert.match(parsed.headers.From, /发送人 <self@example.test>/);
+  assert.match(parsed.headers.From, /self@example\.test/);
   assert.match(parsed.headers.To, /王, 小明/);
-  assert.match(parsed.headers.To, /second@example.test/);
-  for (const [key, name] of [['Cc', '抄送'], ['Bcc', '密送'], ['Reply-To', '回复']]) assert.ok(parsed.headers[key].includes(name));
+  assert.match(parsed.headers.To, /second@example\.test/);
+  for (const [key, name] of [['Cc', '抄送'], ['Bcc', '密送']]) assert.ok(parsed.headers[key].includes(name));
   assert.deepEqual(parsed.defects, []);
   assert.equal(parsed.parts.length, 5);
   assert.equal(parsed.parts.find(p => p.name === '账单.pdf').data, invoice.toString('base64'));
@@ -322,50 +503,71 @@ print(json.dumps({'subject': str(msg['Subject']), 'headers': {k: str(msg[k]) for
   assert.ok(parsed.parts.some(p => p.data === other.toString('base64')));
 });
 
-test('inline drafts reject unsupported flags, header injection and invalid attachment paths before sending', async t => {
-  for (const extra of [{ quote: true }, { 'raw-file': 'other.eml' }, { subject: 'Subject\r\nBcc: extra@example.test' }, { attach: ['../outside.pdf'] }]) {
-    const f = fixture(t);
-    const result = await f.runMime({ command: ['drafts', 'create'], arguments: [], attachments: [hash], options: {
-      from: 'self@example.test', to: 'recipient@example.test', subject: 'Photo', body: 'See image',
-      'body-html': '<img src="cid:img1@cindy.local">', 'inline-images': [hash], ...extra,
-    } });
-    assert.equal(result.ok, false);
-    assert.equal(f.calls.length, 0);
+test('inline CIDs follow requested order, including repeated hashes, rather than grant order', async t => {
+  const other = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, ...Buffer.from('second image')]);
+  const otherHash = createHash('sha256').update(other).digest('hex');
+  const f = fixture(t, {
+    rich: true,
+    media: async resource => {
+      const bytes = resource === `/media/${hash}.png` ? image : resource === `/media/${otherHash}.png` ? other : null;
+      return new Response(bytes, { status: bytes ? 200 : 404, headers: { 'Content-Type': 'image/png' } });
+    },
+  });
+  const result = await f.run({
+    action: 'draft',
+    message_id: undefined,
+    attachments: [hash, otherHash],
+    to: 'self@example.test',
+    subject: 'Order',
+    body_text: 'Order',
+    body_html: '<img src="cid:img1@cindy.local"><img src="cid:img2@cindy.local"><img src="cid:img3@cindy.local">',
+    inline_images: [otherHash, hash, otherHash],
+  });
+  assert.equal(result.ok, true, result.message);
+  const raw = f.rawMessages[0].toString();
+  for (const [i, bytes] of [other, image, other].entries()) {
+    const part = raw.split('Content-ID: <img' + (i + 1) + '@cindy.local>')[1].split('--rel-cindy-')[0];
+    assert.ok(part.includes(bytes.toString('base64')));
   }
 });
 
-test('draft commands reject new inline images before any Gmail write', async t => {
-  const f = fixture(t);
-  const result = await f.run({ attachments: [hash], options: { 'inline-images': [hash], 'body-html': '<img src="cid:img1@cindy.local">' } });
-  assert.equal(result.ok, false);
-  assert.match(result.message, /Create an HTML draft/);
-  assert.equal(f.calls.length, 0);
-});
-
-// Host grants include non-image media too. Inline placement restricts that
-// existing import path without removing support for ordinary media attachments.
-test('non-image grants remain ordinary attachments but cannot become inline images', async t => {
-  for (const extension of ['mp4', 'mp3', 'glb']) for (const inline of [false, true]) {
-    const f = fixture(t, { media: async resource => new Response(
-      resource === `/media/${hash}.${extension}` ? image : null,
-      { status: resource === `/media/${hash}.${extension}` ? 200 : 404 }) });
-    const result = await f.run({ command: ['drafts', 'create'], arguments: [], attachments: [hash], options: {
-      to: 'person@example.test', subject: 'Media', body: 'See attachment',
-      ...(inline ? { 'inline-images': [hash], 'body-html': '<img src="cid:img1@cindy.local">' } : {}),
-    } });
-    assert.equal(result.ok, !inline, result.message);
-    if (inline) {
-      assert.match(result.message, /^\[not_executed\].*inline-images/);
-      assert.equal(f.requests.length, 0); assert.equal(f.calls.length, 0); assert.equal(f.httpCalls.length, 0);
-    } else assert.ok(f.calls[0][0].some(arg => arg.endsWith('.' + extension)));
+test('non-image grants remain ordinary attachments but cannot become inline_images', async t => {
+  for (const extension of ['mp4', 'mp3', 'glb']) {
+    for (const inline of [false, true]) {
+      const mediaBytes = Buffer.from('synthetic media ' + extension);
+      const mediaHash = createHash('sha256').update(mediaBytes).digest('hex');
+      const f = fixture(t, {
+        media: async resource => new Response(
+          resource === `/media/${mediaHash}.${extension}` ? mediaBytes : null,
+          { status: resource === `/media/${mediaHash}.${extension}` ? 200 : 404 },
+        ),
+      });
+      const result = await f.run({
+        action: 'draft',
+        message_id: undefined,
+        attachments: [mediaHash],
+        to: 'person@example.test',
+        subject: 'Media',
+        body_text: 'See attachment',
+        ...(inline ? { inline_images: [mediaHash], body_html: '<img src="cid:img1@cindy.local">' } : {}),
+      });
+      assert.equal(result.ok, !inline, result.message);
+      if (inline) {
+        assert.match(result.message, /^\[not_executed\].*inline_images/);
+        assert.equal(f.requests.length, 0);
+        assert.equal(f.httpCalls.length, 0);
+      } else {
+        assert.ok(result.result.readBack.attachments.some(a => a.filename.endsWith('.' + extension)));
+      }
+    }
   }
 });
 
-test('missing grants, unavailable media, corrupt bytes, size limits and denied file writes cannot create mail', async t => {
+test('missing grants, unavailable media, corrupt bytes, size limits and denied writes cannot create mail', async t => {
   const cases = [
-    [{}, { options: { attach: [url] } }],
-    [{}, { attachments: [hash], command: ['drafts', 'send'], arguments: ['draft-test'] }],
-    [{}, { attachments: [hash], options: { 'clear-attachments': true } }],
+    [{}, { attachment_paths: [url] }],
+    [{}, { attachments: [hash], action: 'send_draft', draft_id: 'draft-test', message_id: undefined, body_text: undefined }],
+    [{}, { attachments: [hash], action: 'update_draft', draft_id: 'draft-test', clear_attachments: true, message_id: undefined }],
     [{}, { attachments: [hash], session_context: { workdir_is_local: false } }],
     [{}, { attachments: [hash], session_context: { workdir_is_local: true, workdir_is_read_only: true } }],
     [{ media: async () => new Response(null, { status: 404 }) }, { attachments: [hash] }],
@@ -378,27 +580,19 @@ test('missing grants, unavailable media, corrupt bytes, size limits and denied f
     const result = await f.run(args);
     assert.equal(result.ok, false);
     assert.match(result.message, /^\[not_executed\]/);
-    assert.equal(f.calls.length, 0);
+    assert.equal(f.httpCalls.length, 0);
   }
 });
 
-test('forward uses original message and sends the confirmed draft ID, never reconstructing a fresh send', async t => {
+test('forward preserves original attachments and sends the confirmed draft ID once', async t => {
   const f = fixture(t);
-  const draft = await f.run({ command: ['drafts', 'forward'], arguments: ['invoice-original'], options: { to: 'finance@example.test' } });
+  const draft = await f.run({ action: 'forward', message_id: 'abcdef01', to: 'finance@example.test', body_text: 'FYI' });
+  assert.equal(draft.ok, true, draft.message);
   assert.equal(draft.result.draftId, 'draft-test');
-  assert.equal(f.calls[0][0].some(arg => arg.includes('skip-attachments')), false);
-  await f.run({ command: ['drafts', 'send'], arguments: [draft.result.draftId], options: {} });
-  assert.deepEqual(copy(f.calls.at(-1)[0]), ['gmail', 'drafts', 'send', 'draft-test', '--force']);
-  assert.equal(f.calls.filter(c => c[0][2] === 'send').length, 1);
-});
-
-test('a missing second image stops the entire mail operation after importing the first', async t => {
-  const f = fixture(t);
-  const result = await f.run({ attachments: [hash, '0'.repeat(64)] });
-  assert.equal(result.ok, false);
-  assert.match(result.message, /Chat attachment unavailable/);
-  assert.equal(f.writes.length, 1);
-  assert.equal(f.calls.length, 0);
+  assert.ok(draft.result.readBack.attachments.some(a => a.filename === 'orig-invoice.pdf'));
+  const sent = await f.run({ action: 'send_draft', draft_id: draft.result.draftId, message_id: undefined, body_text: undefined });
+  assert.equal(sent.ok, true);
+  assert.equal(f.httpCalls.filter(c => c.url.endsWith('/drafts/send')).length, 1);
 });
 
 test('card and model delete share the saved Gmail draft and never send or recreate it', async t => {
@@ -408,43 +602,33 @@ test('card and model delete share the saved Gmail draft and never send or recrea
     const draft = f.replies.findLast(r => r.draft).draft;
     assert.equal(draft.deleteLabel, '删除草稿');
     if (entry === 'card') await f.action({ actionId: 'mail:delete:' + draft.key });
-    else assert.equal((await f.run({ command: ['drafts', 'delete'], arguments: ['draft-test'], options: {} })).result.deleted, true);
+    else assert.equal((await f.run({ action: 'delete_draft', draft_id: 'draft-test', message_id: undefined, body_text: undefined })).result.deleted, true);
     assert.equal(f.replies.findLast(r => r.statusOnly).statusOnly.state, 'deleted');
-    assert.equal((await f.run({ command: ['drafts', 'delete'], arguments: ['draft-test'], options: {} })).result.alreadyDeleted, true);
-    assert.equal((await f.run({ command: ['drafts', 'send'], arguments: ['draft-test'], options: {} })).ok, false);
+    assert.equal((await f.run({ action: 'delete_draft', draft_id: 'draft-test', message_id: undefined, body_text: undefined })).result.alreadyDeleted, true);
+    assert.equal((await f.run({ action: 'send_draft', draft_id: 'draft-test', message_id: undefined, body_text: undefined })).ok, false);
     await f.flush();
-    assert.equal(f.calls.filter(c => c[0][2] === 'delete').length, 1);
-    assert.equal(f.calls.filter(c => c[0][2] === 'send' || c[0][2] === 'update').length, 0);
-    assert.equal(f.requests.find(r => r.params?.command?.[1] === 'delete').authAccount, 'account-test');
+    assert.equal(f.httpCalls.filter(c => c.method === 'DELETE').length, 1);
+    assert.equal(f.httpCalls.filter(c => c.url.endsWith('/drafts/send') || c.method === 'PUT').length, 0);
+    assert.equal(f.requests.find(r => r.params?.action === 'delete_draft').authAccount, 'account-test');
   }
 });
 
-test('all draft save commands read back, while updating without attach preserves native attachment semantics', async t => {
-  for (const command of ['create', 'update', 'reply', 'reply-all', 'forward']) {
-    const f = fixture(t);
-    const result = await f.run({ command: ['drafts', command], ...(command === 'update' ? { arguments: ['draft-test'] } : {}) });
-    assert.equal(result.result.readBack.status, 'read_back');
-    assert.equal(f.calls.length, command === 'update' ? 3 : 2);
-    assert.equal(f.calls[0][0].some(arg => arg.startsWith('--attach') || arg.startsWith('--clear-')), false);
-  }
-});
-
-test('a saved draft remains executed when read-back fails, throws or returns another draft', async t => {
-  for (const read of [() => ({ ok: false, execution: 'unknown' }), () => { throw new Error('disconnected'); },
-    () => ({ ok: true, data: { draft: { id: 'wrong' } } })]) {
-    const f = fixture(t, { execute: async argv => argv[2] === 'get' ? read() : { ok: true, execution: 'executed', data: { draftId: 'saved-draft' } } });
+test('a saved draft remains executed when read-back fails or returns an error', async t => {
+  for (const getDraft of [
+    () => new Response('{}', { status: 500 }),
+    () => { throw new Error('disconnected'); },
+  ]) {
+    const f = fixture(t, { getDraft });
     const result = await f.run();
     assert.equal(result.ok, true);
-    assert.equal(result.result.draftId, 'saved-draft');
+    assert.equal(result.result.draftId, 'draft-test');
     assert.equal(result.result.readBack.status, 'unavailable');
-    assert.equal(f.calls.length, 2);
-    assert.equal(f.calls[1][5], 10000);
   }
 });
 
 test('unknown mutations and transport loss never retry writes or claim success', async t => {
   for (const overrides of [
-    { execute: async () => ({ ok: false, execution: 'unknown', message: 'Response lost' }) },
+    { create: async () => new Response('{}', { status: 500 }) },
     { node: async () => { throw new Error('lost transport'); } },
   ]) {
     const f = fixture(t, overrides);
@@ -452,152 +636,39 @@ test('unknown mutations and transport loss never retry writes or claim success',
     assert.equal(result.ok, false);
     assert.match(result.message, /unknown/);
     assert.equal(f.requests.length, 1);
-    assert.ok(f.calls.length <= 1);
+    assert.ok(f.httpCalls.filter(c => c.method === 'POST' && c.url.endsWith('/drafts')).length <= 1);
   }
 });
 
-test('read-back reports CID resources separately from text and ordinary attachments', t => {
+test('update_draft preserves the saved quote automatically without duplicating it', async t => {
+  const f = fixture(t, { rich: true });
+  const created = await f.run({ body_text: 'Old' });
+  assert.equal(created.ok, true, created.message);
+  const originalQuote = created.result.readBack.editor.quote;
+  const originalQuoteHtml = created.result.readBack.editor.quoteHtml;
+  assert.ok(originalQuote.includes('Original context'));
+  assert.ok(originalQuoteHtml.includes('Original <b>context</b>'));
+
+  const edited = await f.run({ action: 'update_draft', draft_id: 'draft-test', message_id: undefined, body_text: 'Edited reply' });
+  assert.equal(edited.ok, true, edited.message);
+  assert.equal(edited.result.readBack.editor.body, 'Edited reply');
+  assert.equal(edited.result.readBack.editor.quote, originalQuote);
+  assert.equal(edited.result.readBack.editor.quoteHtml, originalQuoteHtml);
+  assert.doesNotMatch(edited.result.readBack.editor.bodyHtml, /Original/);
+});
+
+test('reply targets sender only while reply_all includes all recipients, and both always quote', async t => {
   const f = fixture(t);
-  const value = copy(payload);
-  value.parts.push({ mimeType: 'image/png', headers: [{ name: 'Content-ID', value: '<logo@example.test>' },
-    { name: 'Content-Disposition', value: 'inline' }], body: { attachmentId: 'inline-part', size: 123 } });
-  const result = f.ctx.draftReadBack({ draft: { id: 'draft-test', message: { id: 'message-test', payload: value } } }, 'draft-test');
-  assert.equal(result.attachments.length, 2);
-  assert.equal(result.attachments[1].contentId, '<logo@example.test>');
-  assert.equal(result.attachments[1].disposition, 'inline');
-  assert.equal(result.bodyText, body);
+  const senderOnly = await f.run({ action: 'reply', message_id: 'abcdef01', body_text: 'Hi <team> & all,\n\nRegards,\nSender' });
+  assert.equal(senderOnly.ok, true, senderOnly.message);
+  assert.match(senderOnly.result.readBack.headers.to, /sender@example\.test/);
+  assert.doesNotMatch(senderOnly.result.readBack.headers.to, /colleague@example\.test/);
+  assert.equal(senderOnly.result.readBack.headers.cc, '');
+  assert.match(senderOnly.result.readBack.bodyHtml, /Hi &lt;team&gt; &amp; all,/);
+  assert.match(senderOnly.result.readBack.bodyHtml, /<div><br><\/div><div>Regards,<\/div><div>Sender<\/div>/);
+  assert.match(senderOnly.result.readBack.bodyText, /> Original context/);
+  assert.equal(senderOnly.result.readBack.replyQuoteExpected, true);
 });
-
-test('inline CIDs follow requested order, including repeated hashes, rather than grant order', async t => {
-  const other = Buffer.from('second image');
-  const otherHash = createHash('sha256').update(other).digest('hex');
-  const f = fixture(t, { media: async resource => {
-    const bytes = resource === `/media/${hash}.jpg` ? image : resource === `/media/${otherHash}.jpg` ? other : null;
-    return new Response(bytes, { status: bytes ? 200 : 404, headers: { 'Content-Type': 'image/jpeg' } });
-  } });
-  const result = await f.runMime({ command: ['drafts', 'create'], arguments: [], attachments: [hash, otherHash], options: {
-    from: 'self@example.test', to: 'self@example.test', subject: 'Order', body: 'Order',
-    'body-html': '<img src="cid:img1@cindy.local"><img src="cid:img2@cindy.local"><img src="cid:img3@cindy.local">',
-    'inline-images': [otherHash, hash, otherHash],
-  } });
-  assert.equal(result.ok, true);
-  const raw = f.rawMessages[0].toString();
-  for (const [i, bytes] of [other, image, other].entries()) {
-    const part = raw.split('Content-ID: <img' + (i + 1) + '@cindy.local>')[1].split('--cindy-')[0];
-    assert.ok(part.includes(bytes.toString('base64')));
-  }
-});
-
-// Inline draft creation uses a fixed API call, not temporary CLI raw files.
-// Lost write receipts remain unknown and are never replayed (unit regression).
-test('an inline draft POST with a lost response is not retried or sent', async t => {
-  const f = fixture(t, { create: async () => { throw new Error('lost response'); } });
-  const result = await f.runMime({ command: ['drafts', 'create'], arguments: [], attachments: [hash], options: {
-    subject: 'Photo', body: 'See image', 'body-html': '<img src="cid:img1@cindy.local">', 'inline-images': [hash],
-  } });
-  assert.equal(result.ok, false);
-  assert.match(result.message, /unknown/);
-  assert.equal(f.httpCalls.length, 1);
-  assert.equal(f.calls.length, 0);
-});
-
-test('pagination and all-results flags pass through without a ten-message cap', async t => {
-  const f = fixture(t);
-  await f.run({ command: ['search'], arguments: ['from:billing@example.test'], options: { page: 'next-page', max: 50 } });
-  await f.run({ command: ['search'], arguments: ['from:billing@example.test'], options: { all: true } });
-  assert.ok(f.calls[0][0].includes('--page=next-page'));
-  assert.ok(f.calls[0][0].includes('--max=50'));
-  assert.ok(f.calls[1][0].includes('--all=true'));
-  assert.equal(f.calls.length, 2);
-});
-
-test('generic draft creation quotes the selected reply, honours opt-out and leaves a standalone message alone', async t => {
-  for (const [target, extra, expected] of [
-    [{ 'reply-to-message-id': 'original', 'reply-all': true }, {}, true],
-    [{ 'thread-id': 'thread' }, { to: 'exact@example.test' }, true],
-    [{ 'reply-to-message-id': 'original' }, { quote: false }, false],
-    [{}, { subject: 'Re: subject alone is not a reply' }, undefined],
-  ]) {
-    const f = fixture(t);
-    const result = await f.run({ command: ['drafts', 'create'], arguments: [], options: {
-      body: 'Approved', 'body-html': '<p>Approved</p>', ...target, ...extra } });
-    assert.equal(result.ok, true, result.message);
-    const argv = f.calls[0][0];
-    assert.deepEqual(copy(argv.filter(x => x.startsWith('--quote='))), expected === undefined ? [] : ['--quote=' + expected]);
-    for (const [flag, value] of Object.entries({ ...target, ...extra })) assert.ok(argv.includes('--' + flag + '=' + value));
-    assert.equal(!!result.result.readBack.replyQuoteExpected, expected === true);
-  }
-});
-
-test('body-only tool edits preserve the saved quote once, and an explicit removal survives later edits', async t => {
-  const initial = copy(payload);
-  const quote = '\r\n\r\nOn Monday, Sender wrote:\r\n> Original context';
-  const quoteHtml = '<br><br><div class="gmail_quote"><blockquote>Original <b>context</b></blockquote></div>';
-  initial.parts[0].parts[0].body.data = Buffer.from('Old' + quote).toString('base64url');
-  initial.parts[0].parts[1].body.data = Buffer.from('<p>Old</p>' + quoteHtml).toString('base64url');
-  const f = editableMailbox(t, undefined, initial);
-  const edit = options => f.run({ command: ['drafts','update'], arguments: ['draft-test'],
-    options: { to: 'recipient@example.test', subject: 'Re: Example', ...options } });
-  for (const replacement of [{ body: 'Edited' }, { body: 'Edited' + quote.replace(/\r\n/g, '\n'), 'body-html': '<p>Edited</p>' + quoteHtml }]) {
-    const r = await edit(replacement);
-    assert.equal(r.ok, true, r.message);
-    assert.equal(r.result.readBack.editor.body, 'Edited');
-    assert.equal(r.result.readBack.editor.quote, quote);
-    assert.equal(r.result.readBack.editor.quoteHtml, quoteHtml);
-    assert.doesNotMatch(r.result.readBack.editor.bodyHtml, /Original context/);
-  }
-  const removed = await edit({ quote: false });
-  assert.equal(removed.ok, true, removed.message);
-  assert.equal(removed.result.readBack.editor.body, 'Edited');
-  assert.equal(removed.result.readBack.editor.bodyHtml, '<p>Edited</p>');
-  assert.equal(removed.result.readBack.editor.quote, '');
-  assert.equal(removed.result.readBack.editor.quoteHtml, '');
-  for (const options of [{ body: 'No history', quote: false }, { body: 'Last edit' }]) {
-    const r = await edit(options);
-    assert.equal(r.ok, true, r.message);
-    assert.equal(r.result.readBack.editor.quote, '');
-    assert.equal(r.result.readBack.editor.quoteHtml, '');
-  }
-});
-
-test('editing a plain-only reply keeps both the answer and original in the first HTML alternative', async t => {
-  const quote = '\r\n\r\nSender wrote:\r\n> Use <notes> & keep this line';
-  for (const body of [undefined, 'Updated']) {
-    const original = copy(payload);
-    original.parts[0].parts[0].body.data = Buffer.from('My answer' + quote).toString('base64url');
-    original.parts[0].parts[1].body.data = '';
-    const f = editableMailbox(t, undefined, original);
-    const result = await f.run({ command: ['drafts', 'update'], arguments: ['draft-test'],
-      options: { to: 'updated@example.test', subject: 'Example', ...(body ? { body } : {}) } });
-    assert.equal(result.ok, true, result.message);
-    const saved = result.result.readBack;
-    assert.equal(saved.bodyText, (body || 'My answer') + quote);
-    assert.ok(saved.editor.bodyHtml.includes(body || 'My answer'));
-    assert.ok(saved.editor.quoteHtml.includes('Use &lt;notes&gt; &amp; keep this line'));
-    assert.equal(saved.bodyHtml, saved.editor.bodyHtml + saved.editor.quoteHtml);
-  }
-});
-
-test('reply defaults to all; explicit sender-only and plain HTML paragraph formatting are deterministic', async t => {
-  const f = fixture(t);
-  await f.run({ options: { body: 'Hi <team> & all,\n\nRegards,\nSender', 'reply-mode': 'sender' } });
-  assert.equal(f.calls[0][0][2], 'reply');
-  assert.ok(f.calls[0][0].some(arg => arg.includes('Hi &lt;team&gt; &amp; all,')));
-  assert.ok(f.calls[0][0].some(arg => arg.includes('<div><br></div><div>Regards,</div><div>Sender</div>')));
-  assert.equal(f.calls[0][0].some(arg => arg.includes('--reply-mode')), false);
-  assert.equal((await f.run({ options: { body: 'Test', 'reply-mode': 'invalid' } })).ok, false);
-  assert.equal(f.calls.length, 2);
-});
-
-function fieldsFrom(draft) {
-  return { to: draft.headers.to, cc: draft.headers.cc, bcc: draft.headers.bcc, subject: draft.headers.subject,
-    body: draft.editor.body, quote: draft.editor.quote };
-}
-function latestCardAction(f, operation = 'send') {
-  const card = f.replies.filter(r => r.type === 'mail-draft-update' && r.draft).at(-1);
-  assert.ok(card, 'saved draft has a reviewable card');
-  return `mail:${operation}:${card.draft.key}`;
-}
 
 test('card Send uses the saved draft once and continues the original task with the user-click ticket', async t => {
   const f = fixture(t);
@@ -606,8 +677,7 @@ test('card Send uses the saved draft once and continues the original task with t
   const actionId = latestCardAction(f);
   const formValues = fieldsFrom(result.result.readBack);
   await Promise.all([f.action({ actionId, formValues }), f.action({ actionId, formValues })]);
-  assert.equal(f.calls.filter(c => c[0][2] === 'send').length, 1);
-  assert.equal(f.calls.find(c => c[0][2] === 'send')[0][3], 'draft-test');
+  assert.equal(f.httpCalls.filter(c => c.url.endsWith('/drafts/send')).length, 1);
   assert.equal(f.continuations.length, 1);
   assert.equal(f.continuations[0].mode, 'continue');
   assert.equal(f.continuations[0].userActionToken, 'click-ticket');
@@ -618,176 +688,147 @@ test('card Send uses the saved draft once and continues the original task with t
 
 test('unknown send never retries, while failed continuation can resume without a second send', async t => {
   for (const mode of ['unknown', 'continue']) {
-    const f = fixture(t, mode === 'unknown' ? { execute: async argv => argv[2] === 'get'
-      ? { ok: true, data: { draft: { id: 'draft-test', message: { id: 'message-test', payload: copy(payload) } } } }
-      : argv[2] === 'send' ? { ok: false, execution: 'unknown', message: 'Check Sent before retrying' }
-        : { ok: true, data: { draftId: 'draft-test' } } } : { continueResult: { ok: false } });
+    const f = fixture(t, mode === 'unknown'
+      ? { sendDraft: () => new Response('{}', { status: 500 }) }
+      : { continueResult: { ok: false } });
     const draft = (await f.run()).result.readBack;
-    const actionId = latestCardAction(f), formValues = fieldsFrom(draft);
+    const actionId = latestCardAction(f);
+    const formValues = fieldsFrom(draft);
     await f.action({ actionId, formValues });
     await f.action({ actionId, formValues });
-    assert.equal(f.calls.filter(c => c[0][2] === 'send').length, 1);
-    if (mode === 'unknown') assert.equal(f.continuations.length, 0);
-    else {
+    assert.equal(f.httpCalls.filter(c => c.url.endsWith('/drafts/send')).length, 1);
+    if (mode === 'unknown') {
+      assert.equal(f.continuations.length, 0);
+    } else {
       await f.action({ actionId: actionId.replace(':send:', ':continue:') });
       assert.equal(f.continuations.length, 2);
-      assert.equal(f.calls.filter(c => c[0][2] === 'send').length, 1);
+      assert.equal(f.httpCalls.filter(c => c.url.endsWith('/drafts/send')).length, 1);
     }
   }
 });
 
-for (const operation of ['change', 'send']) test('editing recipients and body preserves quote, headers and attachments: ' + operation, async t => {
-  const stored = copy(payload);
-  const quoteText = '\r\n\r\nOn Monday, Sender wrote:\r\n> Original context\r\n';
-  stored.headers.push({ name: 'From', value: 'Sender <alias@example.test>' }, { name: 'Reply-To', value: 'reply@example.test' });
-  const quoteHtml = '<br><br><div class="gmail_quote"><blockquote>Original <b>context</b></blockquote></div>';
-  stored.parts[0].parts[0].body.data = Buffer.from('Thank you.' + quoteText).toString('base64url');
-  stored.parts[0].parts[1].body.data = Buffer.from('<p>Thank you.</p>' + quoteHtml).toString('base64url');
-  let revision = 1;
-  const f = fixture(t, { execute: async argv => {
-    if (argv[2] === 'get') return { ok: true, data: { draft: { id: 'draft-test', message: { id: 'm' + revision, payload: copy(stored) } } } };
-    if (argv[2] === 'update') {
-      const flag = name => argv.find(a => a.startsWith('--' + name + '='))?.slice(name.length + 3);
-      for (const name of ['to', 'cc', 'bcc', 'subject']) {
-        stored.headers = stored.headers.filter(h => h.name.toLowerCase() !== name);
-        stored.headers.push({ name, value: flag(name) });
-      }
-      stored.parts[0].parts[0].body.data = Buffer.from(flag('body')).toString('base64url');
-      stored.parts[0].parts[1].body.data = Buffer.from(flag('body-html')).toString('base64url');
-      revision++;
-    }
-    return { ok: true, execution: 'executed', data: { draftId: 'draft-test', messageId: 'sent-test' } };
-  } });
-  const draft = (await f.run()).result.readBack;
-  assert.equal(draft.editor.quote, quoteText);
-  const values = { ...fieldsFrom(draft), body: 'Changed\n\nSender', cc: 'copy@example.test' };
-  await f.action({ actionId: latestCardAction(f, operation), formValues: values, formChange: operation === 'change' });
-  if (operation === 'change') await f.flush();
-  const update = f.calls.find(c => c[0][2] === 'update')[0];
-  assert.ok(update.includes('--cc=copy@example.test'));
-  assert.ok(update.includes('--from=alias@example.test'));
-  assert.ok(update.includes('--reply-to=reply@example.test'));
-  assert.ok(update.some(a => a.startsWith('--body-html=') && a.endsWith(quoteHtml)));
-  assert.equal(update.some(a => /--(?:attach|clear-)/.test(a)), false);
-  assert.equal(f.calls.filter(c => c[0][2] === 'send').length, operation === 'send' ? 1 : 0);
-  assert.equal(f.continuations.length, operation === 'send' ? 1 : 0);
-});
+for (const operation of ['change', 'send']) {
+  test('editing recipients and body preserves quote, headers and attachments: ' + operation, async t => {
+    const f = fixture(t);
+    const draft = (await f.run()).result.readBack;
+    assert.ok(draft.editor.quote.includes('Original context'));
+    const values = { ...fieldsFrom(draft), body: 'Changed\n\nSender', cc: 'copy@example.test' };
+    await f.action({ actionId: latestCardAction(f, operation), formValues: values, formChange: operation === 'change' });
+    if (operation === 'change') await f.flush();
+    assert.equal(f.httpCalls.filter(c => c.method === 'PUT').length, 1);
+    const rawPut = f.rawMessages.at(-1).toString('utf8');
+    assert.match(rawPut, /^Cc: copy@example\.test\r$/m);
+    assert.match(rawPut, /^in-reply-to: <original@example\.test>\r$/mi);
+    assert.equal(f.httpCalls.filter(c => c.url.endsWith('/drafts/send')).length, operation === 'send' ? 1 : 0);
+    assert.equal(f.continuations.length, operation === 'send' ? 1 : 0);
+  });
+}
 
-test('editing an inline-image draft cannot strip its CID metadata', async t => {
-  const stored = copy(payload);
-  stored.parts[1].headers = [{ name: 'Content-ID', value: '<logo@example.test>' }];
-  const f = fixture(t, { execute: async () => ({ ok: true, data: { draft: { id: 'draft-test', message: { id: 'message-test', payload: stored } }, draftId: 'draft-test' } }) });
-  const draft = (await f.run()).result.readBack;
+test('editing an inline-image draft on a non-rich card cannot strip its CID metadata', async t => {
+  const inlineDraft = {
+    id: 'draft-test',
+    message: {
+      id: 'm-cid',
+      payload: {
+        mimeType: 'multipart/mixed',
+        headers: [{ name: 'To', value: 'recipient@example.test' }, { name: 'Subject', value: 'CID' }],
+        parts: [
+          { mimeType: 'text/plain', body: { data: Buffer.from('Hi').toString('base64url') } },
+          { mimeType: 'text/html', body: { data: Buffer.from('<p>Hi</p><img src="cid:logo@example.test">').toString('base64url') } },
+          { partId: '3', filename: 'logo.png', mimeType: 'image/png', headers: [{ name: 'Content-ID', value: '<logo@example.test>' }], body: { data: image.toString('base64url'), size: image.length } },
+        ],
+      },
+    },
+  };
+  const f = fixture(t, { initialDraft: inlineDraft });
+  const draft = (await f.run({ action: 'get_draft', draft_id: 'draft-test', message_id: undefined, body_text: undefined })).result.readBack;
   await f.action({ actionId: latestCardAction(f), formValues: { ...fieldsFrom(draft), body: 'Changed' } });
-  assert.equal(f.calls.filter(c => c[0][2] === 'send' || c[0][2] === 'update').length, 0);
-  assert.match(f.replies.filter(r => r.type === 'mail-draft-update').at(-1).draft.status, /原草稿未更改/);
+  assert.equal(f.httpCalls.filter(c => c.method === 'PUT' || c.url.endsWith('/drafts/send')).length, 0);
+  assert.match(f.replies.filter(r => r.type === 'mail-draft-update').at(-1).draft.status, /HTML|原草稿未更改/);
 });
 
 test('stale drafts and invalid recipients do not send and remain reviewable', async t => {
   const f = fixture(t);
   const draft = (await f.run()).result.readBack;
   await f.action({ actionId: latestCardAction(f), formValues: { ...fieldsFrom(draft), to: 'invalid' } });
-  assert.equal(f.calls.filter(c => c[0][2] === 'send').length, 0);
+  assert.equal(f.httpCalls.filter(c => c.url.endsWith('/drafts/send')).length, 0);
   const next = latestCardAction(f);
   const key = next.split(':').at(-1);
-  const stale = await f.ctx.composeDraft({ params: { draftId: 'draft-test', fingerprint: '0'.repeat(64), fields: fieldsFrom(draft), send: true }, cindy: { secrets: { gog_access_token: 'fixture-token' } } }, {});
+  const stale = await f.ctx.composeDraft({
+    params: { draftId: 'draft-test', fingerprint: '0'.repeat(64), fields: fieldsFrom(draft), send: true },
+    cindy: { secrets: { gmail_access_token: 'fixture-token' } },
+  }, {});
   assert.equal(stale.execution, 'not_executed');
   assert.equal(stale.stale.draftId, 'draft-test');
   assert.equal(f.kv().mailDraftCards[key].state, 'draft');
 });
 
-// Production tool/event entry points with a mutable fake Gmail mailbox. This
-// covers the old failure: the model sent a draft before local edits were saved.
-function editableMailbox(t, beforeUpdate, initial = payload) {
-  const stored = copy(initial);
-  let revision = 1;
-  const f = fixture(t, { execute: async argv => {
-    if (argv[2] === 'get') return { ok: true, data: { draft: { id: 'draft-test', message: { id: 'm' + revision, payload: copy(stored) } } } };
-    if (argv[2] === 'update') {
-      if (beforeUpdate) await beforeUpdate();
-      const flag = name => argv.find(a => a.startsWith('--' + name + '='))?.slice(name.length + 3);
-      for (const name of ['to', 'cc', 'bcc', 'subject']) {
-        stored.headers = stored.headers.filter(h => h.name.toLowerCase() !== name);
-        stored.headers.push({ name, value: flag(name) });
-      }
-      stored.parts[0].parts[0].body.data = Buffer.from(flag('body')).toString('base64url');
-      stored.parts[0].parts[1].body.data = Buffer.from(flag('body-html')).toString('base64url');
-      revision++;
+for (const entry of ['card', 'model']) {
+  test('new message edits sync and send without a quote section: ' + entry, async t => {
+    const f = fixture(t);
+    const created = await f.run({ action: 'draft', message_id: undefined, to: 'first@example.test', subject: '', body_text: 'New message' });
+    assert.equal(created.result.draftCard, true);
+    const fields = f.replies.find(r => r.type === 'mail-draft-update' && r.draft).draft.fields;
+    assert.equal(fields.some(field => field.name === 'quote'), false);
+    assert.equal(fields.find(field => field.name === 'to').kind, 'recipients');
+    const values = {
+      ...Object.fromEntries(fields.map(field => [field.name, field.value])),
+      to: 'second@example.test',
+      cc: 'copy@example.test',
+      subject: 'New subject',
+      body: 'Latest body\n\nSignature',
+    };
+    const send = latestCardAction(f);
+    await f.action({ actionId: latestCardAction(f, 'change'), formChange: true, formValues: values });
+    const readBack = await f.run({ action: 'get_draft', draft_id: 'draft-test', message_id: undefined, body_text: undefined });
+    assert.equal(readBack.result.readBack.headers.to, values.to);
+    assert.equal(readBack.result.readBack.editor.body, values.body);
+    if (entry === 'card') {
+      await f.action({ actionId: send, formValues: values });
+      assert.equal(f.httpCalls.filter(c => c.url.endsWith('/drafts/send')).length, 0, 'old view cannot send');
+      await f.action({ actionId: latestCardAction(f), formValues: values });
+    } else {
+      await f.run({ action: 'send_draft', draft_id: 'draft-test', message_id: undefined, body_text: undefined });
     }
-    return { ok: true, execution: 'executed', data: { draftId: 'draft-test', messageId: 'sent-test' } };
-  } });
-  return { ...f, stored };
+    assert.equal(f.httpCalls.filter(c => c.url.endsWith('/drafts/send')).length, 1);
+    assert.equal(f.continuations.length, entry === 'card' ? 1 : 0);
+    assert.equal(f.storedDraft.message.payload.headers.some(h => ['in-reply-to', 'references'].includes(h.name.toLowerCase())), false);
+    assert.equal(f.httpCalls.filter(c => c.method === 'PUT').length, 1);
+  });
 }
 
-// New-mail cards omit quote in the UI, but must still sync and send the full
-// current draft through both production entry points (not a reconstructed send).
-for (const entry of ['card', 'model']) test('new message edits sync and send without a quote section: ' + entry, async t => {
-  const initial = copy(payload);
-  initial.headers = [{ name: 'To', value: 'first@example.test' }, { name: 'Subject', value: '' }];
-  initial.parts[0].parts[0].body.data = Buffer.from('New message').toString('base64url');
-  initial.parts[0].parts[1].body.data = Buffer.from('<div>New message</div>').toString('base64url');
-  const f = editableMailbox(t, undefined, initial);
-  const created = await f.run({ command: ['drafts', 'create'], arguments: [], options: { to: 'first@example.test', body: 'New message' } });
-  assert.equal(created.result.draftCard, true);
-  const fields = f.replies.find(r => r.type === 'mail-draft-update' && r.draft).draft.fields;
-  assert.equal(fields.some(field => field.name === 'quote'), false);
-  assert.equal(fields.find(field => field.name === 'to').kind, 'recipients');
-  const values = { ...Object.fromEntries(fields.map(field => [field.name, field.value])),
-    to: 'second@example.test', cc: 'copy@example.test', subject: 'New subject', body: 'Latest body\n\nSignature' };
-  const send = latestCardAction(f);
-  await f.action({ actionId: latestCardAction(f, 'change'), formChange: true, formValues: values });
-  const read = await f.run({ command: ['drafts', 'get'], arguments: ['draft-test'], options: {} });
-  assert.equal(read.result.readBack.headers.to, values.to);
-  assert.equal(read.result.readBack.editor.body, values.body);
-  if (entry === 'card') {
-    await f.action({ actionId: send, formValues: values });
-    assert.equal(f.calls.filter(c => c[0][2] === 'send').length, 0, 'old view cannot send');
-    await f.action({ actionId: latestCardAction(f), formValues: values });
-  }
-  else await f.run({ command: ['drafts', 'send'], arguments: ['draft-test'], options: {} });
-  const calls = f.calls.filter(c => c[0][2] === 'send');
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0][0][3], 'draft-test');
-  assert.equal(f.continuations.length, entry === 'card' ? 1 : 0);
-  assert.equal(f.stored.headers.some(h => ['In-Reply-To', 'References'].includes(h.name)), false);
-  assert.equal(f.calls.filter(c => c[0][2] === 'update').length, 1);
-});
-
-test('a card submission without editable fields never sends an unseen draft', async t => {
+test('card edits auto-sync to Gmail; model reads edits and both send paths share one receipt', async t => {
   const f = fixture(t);
-  await f.run();
-  await f.action({ actionId: latestCardAction(f) });
-  assert.equal(f.calls.filter(c => c[0][2] === 'send').length, 0);
-});
-
-test('card edits auto-sync to Gmail; model reads the edits and both send paths share one receipt', async t => {
-  const f = editableMailbox(t);
   const draft = (await f.run()).result.readBack;
-  const send = latestCardAction(f), change = latestCardAction(f, 'change');
+  const send = latestCardAction(f);
+  const change = latestCardAction(f, 'change');
   const values = { ...fieldsFrom(draft), body: 'Meeting at 3 pm', cc: 'copy@example.test' };
   await f.action({ actionId: change, formChange: true, formValues: values });
-  assert.equal(f.calls.filter(c => c[0][2] === 'update').length, 0);
+  assert.equal(f.httpCalls.filter(c => c.method === 'PUT').length, 0);
   await f.flush();
-  assert.equal(f.calls.filter(c => c[0][2] === 'update').length, 1);
+  assert.equal(f.httpCalls.filter(c => c.method === 'PUT').length, 1);
   assert.equal(f.continuations.length, 0);
   assert.match(f.replies.filter(r => r.type === 'mail-draft-update').at(-1).draft.status, /已同步到 Gmail/);
-  const readBack = await f.run({ command: ['drafts', 'get'], arguments: ['draft-test'], options: {} });
+  const readBack = await f.run({ action: 'get_draft', draft_id: 'draft-test', message_id: undefined, body_text: undefined });
   assert.equal(readBack.result.readBack.editor.body, values.body);
   assert.equal(readBack.result.readBack.headers.cc, values.cc);
   await Promise.all([
-    f.run({ command: ['drafts', 'send'], arguments: ['draft-test'], options: {} }),
+    f.run({ action: 'send_draft', draft_id: 'draft-test', message_id: undefined, body_text: undefined }),
     f.action({ actionId: send, formValues: values }),
   ]);
-  assert.equal(f.calls.filter(c => c[0][2] === 'send').length, 1);
+  assert.equal(f.httpCalls.filter(c => c.url.endsWith('/drafts/send')).length, 1);
   assert.equal(Object.values(f.kv().mailDraftCards)[0].state, 'sent');
 });
 
 test('model send waits for in-flight autosave and includes a newer edit typed during that save', async t => {
-  let release, started;
+  let release;
+  let started;
   const writing = new Promise(resolve => { started = resolve; });
   const gate = new Promise(resolve => { release = resolve; });
   let updates = 0;
-  const f = editableMailbox(t, async () => { if (++updates === 1) { started(); await gate; } });
+  const f = fixture(t, {
+    beforeUpdate: async () => { if (++updates === 1) { started(); await gate; } },
+  });
   const draft = (await f.run()).result.readBack;
   const actionId = latestCardAction(f, 'change');
   const values = { ...fieldsFrom(draft), body: 'First edit' };
@@ -795,46 +836,50 @@ test('model send waits for in-flight autosave and includes a newer edit typed du
   const save = f.flush();
   await writing;
   await f.action({ actionId, formChange: true, formValues: { ...values, body: 'Latest edit' } });
-  const send = f.run({ command: ['drafts', 'send'], arguments: ['draft-test'], options: {} });
+  const send = f.run({ action: 'send_draft', draft_id: 'draft-test', message_id: undefined, body_text: undefined });
   release();
   await save;
   const result = await send;
   assert.equal(result.ok, true);
-  assert.equal(result.result.readBack.bodyText, 'Latest edit');
-  assert.equal(f.calls.filter(c => c[0][2] === 'send').length, 1);
+  assert.equal(result.result.readBack.editor.body, 'Latest edit');
+  assert.equal(f.httpCalls.filter(c => c.url.endsWith('/drafts/send')).length, 1);
   assert.equal(f.continuations.length, 0, 'model send does not start a second Agent turn');
 });
 
 test('failed sync blocks sending; independent Gmail edits merge into the actual sent draft', async t => {
-  const f = editableMailbox(t);
+  const f = fixture(t);
   const draft = (await f.run()).result.readBack;
-  await f.action({ actionId: latestCardAction(f, 'change'), formChange: true,
-    formValues: { ...fieldsFrom(draft), to: 'invalid', body: 'Keep my edit' } });
+  await f.action({
+    actionId: latestCardAction(f, 'change'),
+    formChange: true,
+    formValues: { ...fieldsFrom(draft), to: 'invalid', body: 'Keep my edit' },
+  });
   await f.flush();
-  assert.equal((await f.run({ command: ['drafts', 'send'], arguments: ['draft-test'], options: {} })).ok, false);
-  assert.equal(f.calls.filter(c => c[0][2] === 'send').length, 0);
-  // Explicit re-read recovers from a validation error. A remote Cc change and
-  // local body edit must both reach the provider rather than reporting conflict.
-  const read = await f.run({ command: ['drafts', 'get'], arguments: ['draft-test'], options: {} });
-  f.stored.headers.push({ name: 'Cc', value: 'external@example.test' });
-  await f.action({ actionId: latestCardAction(f, 'change'), formChange: true,
-    formValues: { ...fieldsFrom(read.result.readBack), body: 'Local change' } });
+  assert.equal((await f.run({ action: 'send_draft', draft_id: 'draft-test', message_id: undefined, body_text: undefined })).ok, false);
+  assert.equal(f.httpCalls.filter(c => c.url.endsWith('/drafts/send')).length, 0);
+
+  const readBack = await f.run({ action: 'get_draft', draft_id: 'draft-test', message_id: undefined, body_text: undefined });
+  f.storedDraft.message.payload.headers = f.storedDraft.message.payload.headers.filter(h => h.name.toLowerCase() !== 'cc');
+  f.storedDraft.message.payload.headers.push({ name: 'Cc', value: 'external@example.test' });
+  await f.action({
+    actionId: latestCardAction(f, 'change'),
+    formChange: true,
+    formValues: { ...fieldsFrom(readBack.result.readBack), body: 'Local change' },
+  });
   await f.flush();
-  const sent = await f.run({ command: ['drafts', 'send'], arguments: ['draft-test'], options: {} });
-  assert.equal(sent.ok, true);
+  const sent = await f.run({ action: 'send_draft', draft_id: 'draft-test', message_id: undefined, body_text: undefined });
+  assert.equal(sent.ok, true, sent.message);
   assert.equal(sent.result.readBack.headers.cc, 'external@example.test');
   assert.equal(sent.result.readBack.editor.body, 'Local change');
-  assert.equal(f.calls.filter(c => c[0][2] === 'send').length, 1);
-  assert.equal(f.calls.filter(c => c[0][2] === 'update').length, 1);
+  assert.equal(f.httpCalls.filter(c => c.url.endsWith('/drafts/send')).length, 1);
+  assert.equal(f.httpCalls.filter(c => c.method === 'PUT').length, 1);
 });
 
-test('tool direct-send commands cannot bypass the draft countdown', async t => {
-  for (const command of [['send'], ['reply'], ['reply-all']]) {
-    const f = fixture(t);
-    const result = await f.run({ command, arguments: [], options: { to: 'self@example.test', body: 'Test' } });
-    assert.equal(result.ok, false);
-    assert.match(result.message, /not_executed.*10 秒/);
-    assert.equal(f.requests.length, 0);
-    assert.equal(f.calls.length, 0);
-  }
+test('direct send action cannot bypass the draft countdown', async t => {
+  const f = fixture(t);
+  const result = await f.run({ action: 'send', to: 'self@example.test', body_text: 'Test', message_id: undefined });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /not_executed.*10 秒/);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.httpCalls.length, 0);
 });

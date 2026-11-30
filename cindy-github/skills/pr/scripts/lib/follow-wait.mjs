@@ -132,12 +132,13 @@ const HUMAN_BLOCKERS = new Set(['required_checks_unavailable','ci_failing', 'unr
 
 /** Validate before ack or any state write. Missing/ambiguous targets fail rather than widening scope. */
 export function makeWait(input, facts, now, prior = null) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('--wait expects a JSON object');
+  const schemaHint = 'allowed keys: kind ("human"|"baseline"|"checks"|"retry"), headSha, reason, afterMinutes (5..1440 or null), checks ([{name, workflowName?}]), threads ([threadId])';
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error(`--wait expects a JSON object (${schemaHint})`);
   const fields = new Set(['kind', 'headSha', 'reason', 'afterMinutes', 'checks', 'threads']);
-  for (const key of Object.keys(input)) if (!fields.has(key)) throw new Error(`unknown wait field: ${key}`);
-  if (!KINDS.has(input.kind)) throw new Error('wait kind must be human, baseline, checks or retry');
+  for (const key of Object.keys(input)) if (!fields.has(key)) throw new Error(`unknown wait field: ${key} (${schemaHint})`);
+  if (!KINDS.has(input.kind)) throw new Error(`wait kind must be human, baseline, checks or retry (${schemaHint})`);
   if (!facts?.complete || !facts.headSha) throw new Error('wait needs a complete gate observation; run the gate and read --last-result first');
-  if (input.headSha !== facts.headSha) throw new Error('wait headSha must match the acknowledged observation');
+  if (input.headSha !== facts.headSha) throw new Error(`wait headSha must match the acknowledged observation (${facts.headSha})`);
   if (typeof input.reason !== 'string' || !input.reason.trim() || input.reason.length > 2000) throw new Error('wait reason must be 1–2000 characters');
   const minutes = input.afterMinutes;
   if (!(minutes === null && (input.kind === 'human' || BACKOFF_KINDS.has(input.kind)))
@@ -147,11 +148,14 @@ export function makeWait(input, facts, now, prior = null) {
   if (!Array.isArray(input.checks) || !Array.isArray(input.threads)) throw new Error('wait checks and threads must be arrays (use [] when empty)');
   const checks = input.checks.map((target) => {
     if (!target || typeof target.name !== 'string' || Object.keys(target).some((k) => !['name', 'workflowName'].includes(k))) {
-      throw new Error('each wait check must have name and optionally workflowName');
+      throw new Error('each wait check must have name and optionally workflowName (e.g. {"name":"CI","workflowName":"build"})');
     }
     const matches = facts.checks.filter((c) => c.name === target.name
       && (target.workflowName === undefined || c.workflowName === target.workflowName));
-    if (matches.length !== 1) throw new Error(`unknown or ambiguous wait check: ${target.name}; use its exact workflowName`);
+    if (matches.length !== 1) {
+      const available = facts.checks.slice(0, 8).map((c) => `${c.workflowName ? `${c.workflowName} / ` : ''}${c.name}`).join(', ');
+      throw new Error(`unknown or ambiguous wait check: ${target.name}; use its exact workflowName${available ? ` (available: ${available})` : ''}`);
+    }
     return matches[0];
   });
   const threads = input.threads.map((id) => {

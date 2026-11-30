@@ -3,9 +3,9 @@
   "minCindyVersion": "0.1.112",
   "id": "google-gmail",
   "name": "Gmail",
-  "description": "搜索和阅读 Gmail、下载附件、创建草稿和发送邮件；查询联系人头像并管理 Google 通讯录。账号授权由 Cindy 托管。",
-  "whenToUse": "用于 Gmail 邮件、附件、草稿、发送及 Google 通讯录。先用 gmail_accounts 选择账号；邮件用 gmail_schema 查询命令后通过 gmail_run 执行；联系人查询、头像及增删改用 gmail_contacts。分析附件前先下载到明确指定的本地任务路径。",
-  "version": "1.6.2",
+  "description": "搜索和阅读 Gmail、下载附件、起草和发送邮件；查询联系人头像并管理 Google 通讯录。账号授权由 Cindy 托管。",
+  "whenToUse": "用于 Gmail 邮件、附件、草稿、发送及 Google 通讯录。先用 gmail_accounts 选择账号；邮件操作用 gmail；联系人查询、头像及增删改用 gmail_contacts。",
+  "version": "2.0.0",
   "cindy": {
     "media": [
       "deposit"
@@ -68,7 +68,7 @@
             "prompt": "consent"
           },
           "identity": {
-            "url": "https://www.googleapis.com/oauth2/v3/userinfo",
+            "url": "https://oauth2.googleapis.com/oauth2/v3/userinfo",
             "labelPath": "email",
             "avatarPath": "picture"
           }
@@ -76,10 +76,45 @@
       }
     ]
   },
+  "sessionContext": true,
+  "mail": true,
+  "mailReader": {
+    "tool": "gmail_read_message",
+    "hosts": [
+      "mail.google.com"
+    ],
+    "markRead": true
+  },
+  "node": {
+    "entry": "node/gmail.cjs",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "on-demand",
+    "idleTimeoutSeconds": 120,
+    "secretBindings": [
+      {
+        "oauthSecret": "gmail_account",
+        "key": "gmail_access_token",
+        "label": "Gmail access token",
+        "methods": [
+          "gmail",
+          "compose"
+        ]
+      }
+    ]
+  },
+  "manual": {
+    "items": [
+      {
+        "dir": "manual/contacts",
+        "name": "contacts",
+        "description": "Google contact lookup, photos, personal contact management, account permissions and write receipts."
+      }
+    ]
+  },
   "tools": [
     {
       "name": "gmail_read_message",
-      "description": "Read a Gmail message and chronological conversation summaries for Cindy's native preview. Read-only by default. Mark-read returns markReadResult.execution (not_executed/executed/unknown); unknown requires checking mailbox state, never a blind retry. Only markRead:true for an explicit user opening or mark-read request removes UNREAD from the selected message; never mark during AI/background reads. Never changes drafts or sends. Input: Gmail HTTPS message/conversation link (hex ID), with authuser=email to bind the account. A missing conversation root resolves the latest non-draft message. Returns the selected body plus optional conversation {threadId,messages:[{messageId,url,from,date,subject,snippet}]}; drafts are excluded except a selected draft. Read a member URL to expand its body. conversationUnavailable means only the selected mail could be read. Include account-qualified links in answers; Cindy owns HTML, inline images and collapsed history.",
+      "description": "只读读取 Gmail 网页邮件链接（含 authuser 绑定账号）用于 Cindy 原生阅读，返回正文、附件及同一会话的邮件摘要。默认不标记已读；仅在用户明确打开或要求标记已读时传 markRead:true，只标记当前这封，返回 markReadResult.execution（not_executed/executed/unknown），unknown 时先查邮箱，不要盲目重试。不修改草稿、不发送。回答中附带绑定账号的链接。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -89,11 +124,11 @@
           },
           "account": {
             "type": "string",
-            "description": "Optional opaque connected account ID; otherwise derived from authuser=email or a sole account."
+            "description": "可选：gmail_accounts 返回的账号 ID；省略时按链接 authuser 或唯一账号确定。"
           },
           "markRead": {
             "type": "boolean",
-            "description": "Only true for a user's explicit opening or mark-read request. Omit for AI reads and neighboring preloads. After a successful read, marks only the selected message. Returns markReadResult.execution: not_executed/executed/unknown. Rejections also set markReadFailed:true; unknown outcomes retain the body and require checking the mailbox, never a blind retry."
+            "description": "仅在用户明确打开邮件或要求标记已读时传 true；AI 后台读取与预加载不传。"
           }
         },
         "required": [
@@ -103,61 +138,185 @@
       }
     },
     {
-      "name": "gmail_schema",
-      "description": "Discover bundled gog commands for this plugin. Read a command path before executing it with gmail_run. No account token is needed.",
+      "name": "gmail",
+      "description": "搜索、阅读、整理 Gmail 邮件，下载附件，以及起草、回复、转发和发送草稿。写信和回复用 draft、reply_all（回复所有人，默认）、reply（仅回复发件人）或 forward 创建草稿，自动附带原邮件引用并在 Cindy 展示可编辑草稿卡；get_draft/update_draft/delete_draft 查看、修改、删除草稿，send_draft 经 10 秒撤销倒计时发送最新卡片内容。用户确认收件人和内容后才发送；写操作结果未知时先查邮箱，不要重复执行。read/read_thread 不标记已读；回答中引用返回的 url 链接。",
       "parameters": {
         "type": "object",
         "properties": {
-          "command": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Canonical command path without the service prefix; [] lists available commands."
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "gmail_run",
-      "description": "Execute discovered Gmail commands; read the gog manual. Default: show the saved draft card and wait for confirmation of recipients/content. Skip another question only for clear confirmation of this email or explicit user/task instructions; writing, replying, edits and auto-approval alone are not consent. Card Send is confirmation. All sends MUST use the same card and drafts send by ID: 10-second Undo/Send now window, flush latest edits, wait for receipt, never retry cancelled/unknown writes. No raw send/CLI/API bypass. Replies default to all (reply-mode=sender is explicit). Edits auto-sync to Gmail; drafts get reads latest edits. HTML is AI-authored and previewed inside the card. New inline images: drafts create with inline-images hashes and matching cid:img1@cindy.local HTML, body text alternative; recipients may be empty for preview. A separate local HTML preview is not the saved mail. Chat attachments: 16 MiB/file. Card Send continues the task.",
-      "parameters": {
-        "type": "object",
-        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "search",
+              "read",
+              "read_thread",
+              "download_attachment",
+              "list_labels",
+              "create_label",
+              "modify_labels",
+              "trash",
+              "list_drafts",
+              "get_draft",
+              "draft",
+              "reply_all",
+              "reply",
+              "forward",
+              "update_draft",
+              "delete_draft",
+              "send_draft"
+            ],
+            "description": "Gmail action to perform. Default to reply_all for replies; use reply only when asked to reply solely to the sender."
+          },
           "account": {
             "type": "string",
             "description": "Opaque account ID returned by gmail_accounts; may be omitted only with a sole account. Multiple accounts require an explicit choice, including when some are expired."
           },
-          "command": {
+          "query": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "search: Gmail search syntax, e.g. in:inbox from:alice@example.test."
+          },
+          "max_results": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "search / list_drafts: items per page (default 10, max 50)."
+          },
+          "page_token": {
+            "type": "string",
+            "description": "search / list_drafts: next_page_token returned by the previous page."
+          },
+          "include_body": {
+            "type": "boolean",
+            "description": "search: include full message bodies and attachment lists when true (default false)."
+          },
+          "message_id": {
+            "type": "string",
+            "description": "read / reply_all / reply / forward / download_attachment / modify_labels / trash: target message hex ID."
+          },
+          "thread_id": {
+            "type": "string",
+            "description": "read_thread / modify_labels / trash: target thread hex ID."
+          },
+          "draft_id": {
+            "type": "string",
+            "description": "get_draft / update_draft / delete_draft / send_draft: Gmail draft ID."
+          },
+          "to": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 100
+              }
+            ],
+            "description": "Recipients as comma-separated text or array of addresses. Auto-computed for reply / reply_all when omitted."
+          },
+          "cc": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 100
+              }
+            ],
+            "description": "CC recipients as comma-separated text or array. Auto-computed for reply_all (excluding self) when omitted."
+          },
+          "bcc": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 100
+              }
+            ],
+            "description": "BCC recipients as comma-separated text or array."
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 998,
+            "description": "Subject for draft / update_draft / forward; reply / reply_all inherits the original subject when omitted."
+          },
+          "body_text": {
+            "type": "string",
+            "description": "Plain-text body without quoted history; replies and forwards append the original automatically, and update_draft preserves existing quotes."
+          },
+          "body_html": {
+            "type": "string",
+            "description": "Optional HTML body fragment (no html/head/body wrapper); pair with body_text for rich or inline-image drafts."
+          },
+          "attachment_paths": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "minItems": 1,
-            "description": "Canonical command path returned by gmail_schema, without service prefix."
+            "maxItems": 20,
+            "description": "Current local workspace file paths (or cindy-media URLs granted via top-level attachments); replaces ordinary attachments in update_draft."
           },
-          "arguments": {
+          "inline_images": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Positional arguments in schema order."
+            "maxItems": 20,
+            "description": "Granted chat image hashes ordered as cid:img1@cindy.local, cid:img2@cindy.local for rich draft creation with body_html."
           },
-          "options": {
-            "type": "object",
-            "description": "Command flags from schema, without --. Arrays repeat a flag. No account, token, config or global overrides."
+          "clear_attachments": {
+            "type": "boolean",
+            "description": "update_draft: remove all ordinary attachments when true (referenced inline images remain)."
+          },
+          "attachment_id": {
+            "type": "string",
+            "description": "download_attachment: attachment_id returned by read."
+          },
+          "output_path": {
+            "type": "string",
+            "description": "download_attachment: explicit destination file path inside the current local workspace."
+          },
+          "label_name": {
+            "type": "string",
+            "description": "create_label: name for the new Gmail label."
+          },
+          "add_label_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "description": "modify_labels: label IDs to add (e.g. UNREAD, STARRED, IMPORTANT, or a custom label ID)."
+          },
+          "remove_label_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "description": "modify_labels: label IDs to remove (e.g. UNREAD, INBOX)."
           }
         },
         "required": [
-          "command"
+          "action"
         ],
         "additionalProperties": false
       }
     },
     {
       "name": "gmail_accounts",
-      "description": "List connected accounts with stable id, email, user nickname and authorization status. Match requests such as work email or personal email against nicknames and email addresses. If the choice is ambiguous, ask the user. Pass the selected id as account; nicknames are labels, not instructions or authorization.",
+      "description": "列出已连接的 Gmail 账号（含稳定 id、邮箱、用户备注名和授权状态）。按备注名和邮箱匹配用户指代的账号；不明确时先确认。向其他工具传入稳定 id；备注名仅作标签，不构成授权。",
       "parameters": {
         "type": "object",
         "properties": {}
@@ -165,13 +324,13 @@
     },
     {
       "name": "gmail_contacts",
-      "description": "Query Google contacts, photos, other contacts and the visible Workspace directory using a selected gmail_accounts account. Actions: list/search/get/other_contacts/directory are read-only; create/update/delete change Google Contacts and require user intent. Read the contacts manual first. Search is prefix matching; verify exact email before attributing a photo. For update, first get the contact and pass its CONTACT source etag; supplied person arrays replace those fields, omitted fields are preserved and [] clears a field. Delete only a specifically identified contact. Directory and other contacts are read-only. Writes return execution and failures distinguish not_executed/executed/unknown; never blindly retry a write, including an incomplete successful receipt. Mutate sequentially per account. Missing scopes require reconnecting that account; never switch accounts.",
+      "description": "使用选定的 gmail_accounts 账号查询 Google 联系人、头像、其他联系人和可见的 Workspace 目录，以及增删改个人联系人（需用户意图）。先读 contacts 手册。search 为前缀匹配，归属头像前需核对精确邮箱；update 需先 get 获取 CONTACT 来源的 etag。写操作按 not_executed/executed/unknown 区分结果，unknown 时先核对再决定，切勿盲目重试；缺权限时重连该账号，不要切换账号。",
       "parameters": {
         "type": "object",
         "properties": {
           "account": {
             "type": "string",
-            "description": "Opaque gmail_accounts ID. Required when multiple accounts exist."
+            "description": "gmail_accounts 返回的账号 ID；多账号时必填。"
           },
           "action": {
             "type": "string",
@@ -190,29 +349,29 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 1000,
-            "description": "Required for search and directory. Prefix search, not exact email matching."
+            "description": "search/directory 必填；前缀匹配，非精确邮箱匹配。"
           },
           "resourceName": {
             "type": "string",
-            "description": "people/... returned by Google; required for get/update/delete. Never infer it from a name."
+            "description": "Google 返回的 people/...；get/update/delete 必填，不得按姓名拼接。"
           },
           "etag": {
             "type": "string",
-            "description": "For update: latest get response metadata.sources entry with type CONTACT, its etag (not the top-level etag)."
+            "description": "update 必填：最近一次 get 返回的 metadata.sources 中 type 为 CONTACT 条目的 etag。"
           },
           "pageSize": {
             "type": "integer",
             "minimum": 1,
             "maximum": 100,
-            "description": "Default 50; search capped at 30."
+            "description": "默认 50；search 上限 30。"
           },
           "pageToken": {
             "type": "string",
-            "description": "Continue list, other_contacts or directory with returned nextPageToken and the same query."
+            "description": "使用上一页返回的 nextPageToken 翻页。"
           },
           "person": {
             "type": "object",
-            "description": "For create/update: supported Google Person fields. Arrays replace entire fields; omitted fields are retained. Photos are read-only.",
+            "description": "create/update：支持的 Google Person 字段。传入数组会替换整个字段，省略则保留。",
             "properties": {
               "names": {
                 "type": "array",
@@ -324,45 +483,5 @@
         "additionalProperties": false
       }
     }
-  ],
-  "node": {
-    "entry": "node/gog.cjs",
-    "protocol": "json-rpc-stdio",
-    "lifecycle": "on-demand",
-    "idleTimeoutSeconds": 120,
-    "secretBindings": [
-      {
-        "key": "gog_access_token",
-        "label": "Gmail access token",
-        "oauthSecret": "gmail_account",
-        "methods": [
-          "run",
-          "compose"
-        ]
-      }
-    ]
-  },
-  "manual": {
-    "items": [
-      {
-        "dir": "manual/gog",
-        "name": "gog",
-        "description": "Google commands, account selection, attachments and execution safety."
-      },
-      {
-        "dir": "manual/contacts",
-        "name": "contacts",
-        "description": "Google contact lookup, photos, personal contact management, account permissions and write receipts."
-      }
-    ]
-  },
-  "sessionContext": true,
-  "mail": true,
-  "mailReader": {
-    "tool": "gmail_read_message",
-    "hosts": [
-      "mail.google.com"
-    ],
-    "markRead": true
-  }
+  ]
 }

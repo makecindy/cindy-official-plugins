@@ -1568,6 +1568,17 @@ export function decide({
     && result.events.every((e) => e.kind === 'checks-passed') && isHumanOnlyReviewPending(snap)) {
     return skip('blocked-human', `${humanOnlyReviewDetail(snap)}; only external state changed, confirmed without waking the agent`, result.next);
   }
+  // 模型已显式登记纯人工等待（只等批准或合并，不含被搁置的失败检查/未解线程）且无评审状态或新阻塞变化时，
+  // 后续可选/迟到检查的 checks-passed 直接吸收，不再额外唤起 agent 重复询问合并。
+  if (result.events.length > 0 && !pendingWatch && waiting.wait?.kind === 'human' && !setsAside(waiting.wait)
+    && waiting.changed.length === 0 && result.events.every((e) => e.kind === 'checks-passed') && waitingOnHumans(snap)) {
+    const dueAt = waitDueAt(waiting.wait);
+    return skip(
+      'waiting',
+      `${waiting.wait.kind}: ${waiting.wait.reason}; ${dueAt === null ? 'relevant events only' : `review at ${isoAt(dueAt)}`}; optional check completion absorbed while awaiting human action`,
+      result.next,
+    );
+  }
   if (result.events.length > 0) {
     const kinds = [...new Set(result.events.map((e) => e.kind))];
     const reason = result.exhausted ? 'comment-limit' : kinds.length === 1 && kinds[0].startsWith('draft-') ? kinds[0] : 'changed';
