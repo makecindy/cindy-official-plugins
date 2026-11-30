@@ -2758,7 +2758,7 @@ async function taskFor(key, title, fresh) {
   if (saved && saved.taskId) {
     try {
       const t = await cindy.tasks.get({ taskId: saved.taskId });
-      if (t && t.revision !== undefined) {
+      if (t && t.status !== 'archived' && t.revision !== undefined) {
         const view = { taskId: saved.taskId, revision: t.revision, permissionMode: t.permissionMode };
         return ensureAutoReview(key, saved, view);
       }
@@ -2779,6 +2779,7 @@ async function taskFor(key, title, fresh) {
  */
 async function ensureAutoReview(key, record, view) {
   const mode = String(view.permissionMode || '');
+  if (mode === 'bypassPermissions') return view;
   if (mode === 'auto') {
     const known = await getMeta('auto_access');
     if (!known || !known.granted) await batch([setMetaStmt('auto_access', { granted: true, at: nowIso() })]);
@@ -2807,7 +2808,7 @@ async function ensureAutoReview(key, record, view) {
 async function sendToTask(key, title, text, info) {
   if (!(await tasksAvailable())) throw fail('UNSUPPORTED', '当前 Cindy 版本不支持由插件新建任务');
   if (running.has(key) && running.get(key).status === 'running') throw fail('BUSY', '上一件事还在处理，等它完成再说。');
-  let t = await taskFor(key, title);
+  let t = await taskFor(key, title, key === 'maintain');
   const sentAt = nowIso();
   let run;
   try {
@@ -2942,7 +2943,7 @@ async function ask(input) {
 }
 
 /** 页面上的「整理最近 N 天 / 往前补 / 补这个人更早的往来」，都交给 AI 按时间段去做。 */
-async function tidy(input) {
+async function tidy(input, preview = false) {
   const scope = ['recent', 'backfill', 'contact'].includes(input.scope) ? input.scope : 'recent';
   const settings = await getSettings();
   const months = Number(input.months) || settings.backfillMonths;
@@ -2967,8 +2968,11 @@ async function tidy(input) {
     '4. 最后调用 maintenance，action 为 "end"，带上 run_id、数量和 coverage（每个来源读全了没有、哪里没读完）。',
     '最终回复只写两行：第一行「整理了 N 个人」（或为什么没整理成）；第二行写哪些来源没读到、为什么，都读到了就不写。',
   ].join('\n');
+  if (preview) return { text };
+  const prompt = input.prompt === undefined ? text : str(input.prompt).trim();
+  if (!prompt) throw fail('INVALID_INPUT', '整理指令不能为空');
   const n = await taskNames();
-  return sendToTask('maintain', `${n.app} · ${n.tidy}`, text, { purpose: scope });
+  return sendToTask('maintain', `${n.app} · ${n.tidy}`, prompt, { purpose: scope });
 }
 
 /* ───────────── 广播与主视图请求 ───────────── */
@@ -3042,6 +3046,7 @@ const VIEW_METHODS = {
   importLegacy: () => importLegacy({ force: true }),
   ask: (p) => ask(p),
   qa: (p) => getQa(str(p.contactId)),
+  tidyDraft: (p) => tidy({ scope: p.scope === 'backfill' ? 'backfill' : 'recent', months: p.months }, true),
   tidy: (p) => tidy(p),
   unmerge: (p) => undoMerge(p.id),
   loop: (p) => setLoopStatus(p),

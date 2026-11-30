@@ -404,3 +404,7 @@ h3.hrow > span { display: inline-flex; align-items: center; gap: 7px; }
 .before ul { margin: 6px 0 0; padding-left: 18px; color: var(--c-text-2); font-size: 13.5px; line-height: 1.8; }
 .hello .acts { margin-top: 20px; }
 .warnline { color: var(--c-danger); }
+
+#tidyDraft { width: min(38rem, 94vw); max-height: 90vh; border: 1px solid var(--c-line); border-radius: 12px; padding: 16px; background: var(--c-paper); color: var(--c-text); }
+#tidyDraft textarea { width: 100%; max-height: 55vh; }
+#tidyDraft footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
