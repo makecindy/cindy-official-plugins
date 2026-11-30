@@ -4529,6 +4529,70 @@ test('a dispatcher keeps its ask card when publication follow-up belongs in a de
   assert.equal(rows.size, 0);
 });
 
+test('a follow-up published: true call still starts auto-follow after an earlier published: false or lookup-only card, without restarting stopped or opted-out PRs', async () => {
+  // 1. Prior published: false (or omitted published) must not permanently block a later published: true in the same session.
+  for (const initialArgs of [{ repo: 'octo/repo', pr: 42, published: false }, { repo: 'octo/repo', pr: 42 }]) {
+    const { hostApi, rows, calls } = followScheduler();
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoRename: true, autoFollow: true } } });
+    const first = await rt.tool(initialArgs);
+    assert.equal(first.reply.ok, true);
+    assert.equal(first.reply.result.follow_state, undefined);
+    assert.equal(rows.size, 0);
+
+    const promoted = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(promoted.reply.ok, true);
+    assert.equal(promoted.reply.result.card_id, first.callId);
+    assert.equal(promoted.reply.result.follow_state, 'active');
+    assert.equal(rows.size, 1);
+    assert.equal(calls.filter((c) => c === 'schedule_create').length, 1);
+    assert.equal(savedCard(rt, first.callId).publishedHere, true);
+
+    // Stopping follow-up and calling published: true again must NOT restart follow-up.
+    await rt.click(first.callId, 'pr:stop');
+    assert.equal(rows.size, 0);
+    const afterStop = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(afterStop.reply.ok, true);
+    assert.equal(rows.size, 0);
+  }
+
+  // 2. An original published: true when autoFollow was off must NOT start later if autoFollow is turned on.
+  {
+    const kv = { prCard: { autoFollow: false } };
+    const { hostApi, rows } = followScheduler();
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv });
+    const first = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(first.reply.ok, true);
+    assert.equal(rows.size, 0);
+    assert.equal(savedCard(rt, first.callId).publishedHere, true);
+
+    kv.prCard.autoFollow = true;
+    const second = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(second.reply.ok, true);
+    assert.equal(rows.size, 0);
+  }
+
+  // 3. Unreadable settings during promotion keep retryability for the next ordinary refresh.
+  {
+    const { hostApi, rows } = followScheduler();
+    const options = { github: prGraphql(), hostApi, kvFails: false, kv: { prCard: { autoFollow: true } } };
+    const rt = createPrRuntime(options);
+    const first = await rt.tool({ repo: 'octo/repo', pr: 42, published: false });
+    assert.equal(rows.size, 0);
+
+    options.kvFails = true;
+    const promoted = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(promoted.reply.ok, true);
+    assert.ok(promoted.reply.result.note.includes(zhCopy.prSettingsLater));
+    assert.equal(rows.size, 0);
+
+    options.kvFails = false;
+    const recovered = await rt.tool({ card_id: first.callId });
+    assert.equal(recovered.reply.ok, true);
+    assert.equal(recovered.reply.result.follow_state, 'active');
+    assert.equal(rows.size, 1);
+  }
+});
+
 test('first publish pr_card does not let following: false suppress auto-follow and binds schedule to the dedicated task after source settings check', async () => {
   // Scenario 1: even if the agent passes following: false on first publish, saved auto_follow still starts follow-up
   {

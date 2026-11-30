@@ -5826,11 +5826,17 @@ async function prCardTool(args, callId, fromLegacyStop) {
   } else if (readyAfterPublish && settings.unreadable) {
     card.readyFollowPending = true;
   }
-  var needPublishSettings = card.stage === 'open' && !card.settingsApplied;
+  // A prior lookup or `published: false` display marks `settingsApplied = true` without
+  // claiming publication here. A subsequent `published: true` in the same session still
+  // applies post-publish preferences once, provided follow-up was never started or declined.
+  var promoteToPublished = a.published === true && card.stage === 'open' && !card.publishedHere &&
+    !card.followedEver && !card.followDeclined && !card.following && !card.scheduleId && !card.pending && !legacyFollow;
+  var needPublishSettings = card.stage === 'open' && (!card.settingsApplied || promoteToPublished);
   var needReadyFollow = card.stage === 'open' && !card.followDeclined && !needPublishSettings &&
     (readyAfterPublish || card.readyFollowPending === true) && !card.followedEver;
   if ((needPublishSettings || needReadyFollow) && prFresh && settings.unreadable) {
     // Unreadable settings are not "all off": keep the one-time to-do list for the next call.
+    if (promoteToPublished) card.settingsApplied = false;
     notes.push(t('prSettingsLater'));
   }
   if (needPublishSettings && prFresh && !settings.unreadable) {
@@ -5944,8 +5950,10 @@ async function prCardTool(args, callId, fromLegacyStop) {
     var nextReadyPending = needReadyFollow ? true : readyFollowPendingBefore;
     var readyRestored = Boolean(card.readyFollowPending) !== nextReadyPending;
     if (readyRestored) card.readyFollowPending = nextReadyPending;
-    if (card.settingsApplied !== settingsAppliedBefore || released || readyRestored) {
+    var publishedHereChanged = card.publishedHere !== publishedHereBefore;
+    if (card.settingsApplied !== settingsAppliedBefore || publishedHereChanged || released || readyRestored) {
       card.settingsApplied = settingsAppliedBefore;
+      if (publishedHereBefore === undefined) delete card.publishedHere; else card.publishedHere = publishedHereBefore;
       await savePrCardRetry(card);
     }
     return fail(t('prCardNotDelivered'));
