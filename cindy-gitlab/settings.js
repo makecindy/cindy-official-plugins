@@ -369,7 +369,8 @@ var MESSAGES = {
       for (var i = 0; i < list.length; i++) {
         var m = list[i];
         if (!m || !m.id || !m.providerId) continue;
-        var kind = m.agentKind || (String(m.providerId).indexOf('acp-plugin:') === 0 ? 'acp' : 'codex');
+        var agent = m.agent || (String(m.providerId).indexOf('acp-plugin:') === 0 ? 'acp' : 'codex');
+        var kind = agent === 'claude-code' ? 'cc' : agent;
         var route = {
           agentKind: kind,
           providerId: m.providerId,

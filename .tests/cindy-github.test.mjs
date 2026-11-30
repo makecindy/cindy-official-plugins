@@ -231,6 +231,9 @@ function createRuntime(options = {}) {
 }
 
 function createSettings(options = {}) {
+  const plugin = options.plugin ?? 'cindy-github';
+  const pageHtml = plugin === 'cindy-github' ? settingsHtml : readFileSync(new URL('../cindy-gitlab/settings.html', import.meta.url), 'utf8');
+  const pageScript = plugin === 'cindy-github' ? settingsSource : readFileSync(new URL('../cindy-gitlab/settings.js', import.meta.url), 'utf8');
   const elements = new Map();
   const element = () => ({
     value: '', textContent: '', hidden: false, open: false, disabled: false, placeholder: '', type: 'password',
@@ -241,7 +244,7 @@ function createSettings(options = {}) {
   const copyNodes = {};
   for (const attribute of ['data-i18n', 'data-i18n-title', 'data-i18n-placeholder']) {
     const re = new RegExp(`\\s${attribute}="(\\w+)"`, 'g');
-    copyNodes[attribute] = [...settingsHtml.matchAll(re)].map((m) => {
+    copyNodes[attribute] = [...pageHtml.matchAll(re)].map((m) => {
       const attrs = new Map([[attribute, m[1]]]);
       return { textContent: '', getAttribute: (n) => (attrs.has(n) ? attrs.get(n) : null), setAttribute: (n, v) => attrs.set(n, v) };
     });
@@ -278,13 +281,28 @@ function createSettings(options = {}) {
           hostSource: 'gh-cli', hostAvailable: options.hostAvailable ?? false }] };
       }
       if (url === '/kv') return { ok: true, json: async () => options.kv ?? {} };
+      if (url === '/agent-models') return { ok: true, json: async () => ({ models: options.models ?? [] }) };
+      if (url === '/connections') return { ok: true, json: async () => [] };
       if (options.secretWrite) return options.secretWrite(url, init);
       return { status: 204 };
     },
   });
-  new Script(settingsSource, { filename: 'cindy-github/settings.js' }).runInContext(context);
+  new Script(pageScript, { filename: plugin + '/settings.js' }).runInContext(context);
   return { context, document, elements, copyNodes, fetchCalls, messages: context.MESSAGES };
 }
+
+test('GitHub and GitLab settings use the host catalog engine for follow models', async () => {
+  const routes = [['claude-code', 'cc'], ['pi', 'pi'], ['codex', 'codex']];
+  const models = routes.map(([agent]) => ({ agent, id: agent + '-model', providerId: 'provider', defaultEffort: 'medium' }));
+  for (const plugin of ['cindy-github', 'cindy-gitlab']) {
+    const { elements } = createSettings({ plugin, models });
+    await flushAsync();
+    const select = elements.get('global-follow-model');
+    for (const [agent, kind] of routes) {
+      assert.ok(select.children.some((option) => option.value === `${kind}|provider|${agent}-model|medium||`), `${plugin}: ${agent}`);
+    }
+  }
+});
 
 function assertParity(tables, label, { allowJaSameAsZh = new Set(), allowSameAsZh = new Set() } = {}) {
   assert.deepEqual(Object.keys(tables).sort(), [...hostLocales].sort(), `${label} locales`);
@@ -7170,15 +7188,22 @@ test('GraphQL RATE_LIMITED falls back to REST with ETag 304, preserves auto-foll
   assert.match(recoveredHtml, /1 条意见待处理/);
 });
 
-test('both GraphQL and REST rate-limited on publish keeps an unverified card and auto-starts follow on refresh', async () => {
+test('rate-limited publication retains its explicit auto-merge opt-out and syncs it before following', async () => {
   const { hostApi, calls } = followScheduler();
+  const nodeRequest = hostApi.node.request;
+  let denyAvailable = false;
+  hostApi.node.request = async (req) => {
+    if (req.method !== 'syncAutoMergePolicy') return nodeRequest(req);
+    calls.push(req.params.op);
+    return { ok: denyAvailable };
+  };
   const resetSec = Math.floor((Date.now() + 120_000) / 1000);
   let rateLimited = true;
   const timers = [];
 
   const rt = createPrRuntime({
     hostApi,
-    kv: { prCard: { autoFollow: true } },
+    kv: { prCard: { autoFollow: true, autoMergeGlobal: { enabled: true, actor: 'octocat', authorizedAt: 1 } } },
     onTimer(fn, delay) {
       timers.push({ fn, delay });
       return timers.length;
@@ -7201,7 +7226,14 @@ test('both GraphQL and REST rate-limited on publish keeps an unverified card and
     },
   });
 
+  const { callId: cardId } = await rt.tool({ repo: 'octo/repo', head: 'feat/sample-workflow', base: 'main' });
+  await rt.click(cardId, 'prui:settings');
+  await rt.click(cardId, 'prset:autoMerge');
+  const pendingDenial = savedCard(rt, cardId).overrides.autoMerge;
+  assert.equal(pendingDenial.enabled, false);
+  assert.equal(pendingDenial.pendingSync, true);
   const published = await rt.tool({
+    card_id: cardId,
     repo: 'octo/repo',
     pr: '108',
     published: true,
@@ -7222,7 +7254,6 @@ test('both GraphQL and REST rate-limited on publish keeps an unverified card and
   assert.equal(published.reply.result.pr.title, 'docs: sample workflow');
   assert.equal(calls.includes('schedule_create'), false, 'must wait for verified status before creating schedule');
 
-  const cardId = published.callId;
   const unverifiedHtml = rt.lastCard(cardId).html;
   assert.match(unverifiedHtml, /href="https:\/\/github\.com\/octo\/repo\/pull\/108"/);
   assert.match(unverifiedHtml, /docs: sample workflow/);
@@ -7230,15 +7261,26 @@ test('both GraphQL and REST rate-limited on publish keeps an unverified card and
   assert.match(unverifiedHtml, /data-ghost-action="pr:refresh"/);
   assert.match(unverifiedHtml, /GitHub 接口已达上限/);
   assert.equal(savedCard(rt, cardId).publishPending, true);
+  assert.deepEqual(savedCard(rt, cardId).overrides.autoMerge, pendingDenial);
 
   // Opening settings on an unverified card preserves its rate-limit status note.
   await rt.click(cardId, 'prui:settings');
   assert.match(rt.lastCard(cardId).html, /GitHub 接口已达上限/);
 
-  // Once quota resets, clicking Refresh upgrades the card to open and automatically starts native follow-up.
+  // Once quota resets, a failed policy write must leave native follow-up pending.
   rateLimited = false;
+  await rt.tool({ card_id: cardId, claim_follow: true });
+  assert.equal(savedCard(rt, cardId).stage, 'unverified', 'ordinary lookup respects the rate-limit backoff');
   await rt.click(cardId, 'pr:refresh');
   assert.equal(savedCard(rt, cardId).stage, 'open');
+  assert.deepEqual(savedCard(rt, cardId).overrides.autoMerge, pendingDenial);
+  assert.ok(calls.includes('deny-pr'));
+  assert.equal(calls.includes('schedule_create'), false);
+
+  denyAvailable = true;
+  await rt.click(cardId, 'pr:refresh');
+  assert.deepEqual(savedCard(rt, cardId).overrides.autoMerge, { enabled: false, authorizedAt: pendingDenial.authorizedAt });
+  assert.ok(calls.lastIndexOf('deny-pr') < calls.indexOf('schedule_create'));
   assert.equal(savedCard(rt, cardId).publishPending, undefined);
   assert.equal(savedCard(rt, cardId).following, true);
   assert.ok(calls.includes('schedule_create'), 'refreshing a publishPending unverified card starts auto-follow');

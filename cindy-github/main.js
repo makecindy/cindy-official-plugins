@@ -3960,6 +3960,16 @@ async function syncCardAutoMergePolicy(params) {
   }
 }
 
+async function syncPendingAutoMergeDenial(card) {
+  var override = card.overrides && card.overrides.autoMerge;
+  if (!card.pr || card.stage !== 'open' || !override || override.enabled !== false || override.pendingSync !== true) return true;
+  var result = await syncCardAutoMergePolicy({
+    op: 'deny-pr', repo: card.repo, number: card.pr.number, authorizedAt: Number(override.authorizedAt) || Date.now(),
+  });
+  if (result.ok) delete override.pendingSync;
+  return result.ok;
+}
+
 async function fetchViewerLogin(callId) {
   var res = await gql('query{viewer{login}}', {}, callId);
   var login = res && !res.err && res.data && res.data.viewer && res.data.viewer.login;
@@ -6688,6 +6698,7 @@ async function refreshDegradedPrCard(card, settings, click) {
   try { fresh = await fetchPrStatus(card.repo, card.pr.number, null, { bypassBackoff: Boolean(click) }); }
   catch (err) { fresh = { err: String(err && err.message || err), retryable: true }; }
   var handoffPlan = null;
+  var policyNote = null;
   updatePrMergeStatus(card, fresh);
   if (fresh.pr) card.stage = card.pr.state;
   recordPrStatusRetry(card, fresh);
@@ -6705,6 +6716,9 @@ async function refreshDegradedPrCard(card, settings, click) {
       delete card.publishPending;
       delete card.publishGoalActive;
       if (card.stage === 'merged') await settleMergedCardSchedule(card);
+    } else if (!(await syncPendingAutoMergeDenial(card))) {
+      // Leave publication pending so a refresh can retry before following.
+      policyNote = t('prAutoMergeFailed');
     } else if (card.publishPending && !settings.unreadable) {
       var eff = effectivePrSettings(card, settings);
       var wantsFollow = eff.autoFollow && canAutoFollowPublishedPr(card);
@@ -6728,7 +6742,7 @@ async function refreshDegradedPrCard(card, settings, click) {
       }
     }
   }
-  card.note = deriveCardNote(card);
+  card.note = deriveCardNote(card, policyNote);
   if (await savePrCardRetry(card)) {
     syncPrRefreshTimer(card);
     if (click && handoffPlan) {
@@ -6943,7 +6957,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
       } else {
         card.note = t('prAutoMergeFailed');
       }
-    } else if (card.stage !== 'open' && card.overrides && card.overrides.autoMerge) {
+    } else if ((card.stage === 'closed' || card.stage === 'merged') && card.overrides && card.overrides.autoMerge) {
       if (card.overrides.autoMerge.enabled === false && hasCardScheduler()) {
         await syncCardAutoMergePolicy({ op: 'clear-pr', repo: card.repo, number: card.pr.number }).catch(function () {});
       }
@@ -7052,8 +7066,12 @@ async function prCardTool(args, callId, fromLegacyStop) {
   // A claim is permission to create a schedule, not a report that one already exists.
   // Keep stop reservations until deletion is confirmed; contradictory requests never reacquire.
   var prFresh = Boolean(status && !status.err);
+  // The scheduler reads the policy file directly, so install the deny before
+  // starting follow-up or handing it off to another task.
+  var publishPolicyReady = card.stage !== 'open' || !prFresh || await syncPendingAutoMergeDenial(card);
+  if (!publishPolicyReady) card.note = t('prAutoMergeFailed');
   var pendingBefore = card.pending;
-  if (!legacyFollow && prFresh && a.claim_follow === true && a.following !== false && card.stage === 'open' && card.pending !== 'stop' && !card.following && !card.scheduleId && !card.scheduleError) {
+  if (!legacyFollow && publishPolicyReady && prFresh && a.claim_follow === true && a.following !== false && card.stage === 'open' && card.pending !== 'stop' && !card.following && !card.scheduleId && !card.scheduleError) {
     card.pending = 'follow';
     clearLegacyScheduleNotice(card);
     card.note = deriveCardNote(card, showManualStop ? t('prManualStop', { id: card.scheduleId }) : null);
@@ -7095,7 +7113,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
   var needPublishSettings = (card.stage === 'open' || card.stage === 'unverified') && (!card.settingsApplied || promoteToPublished);
   var needReadyFollow = card.stage === 'open' && !card.followDeclined && !needPublishSettings &&
     (readyAfterPublish || card.readyFollowPending === true) && !card.followedEver;
-  if (needPublishSettings && publishIntent && canPromotePublished && (!prFresh || settings.unreadable)) {
+  if (needPublishSettings && publishIntent && canPromotePublished && (!prFresh || settings.unreadable || !publishPolicyReady)) {
     card.publishPending = true;
     if (a.session_context && a.session_context.goal_active === true) card.publishGoalActive = true;
   }
@@ -7103,7 +7121,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
     // Unreadable settings are not "all off": keep the one-time to-do list for the next call.
     notes.push(t('prSettingsLater'));
   }
-  if (needPublishSettings && prFresh && !settings.unreadable) {
+  if (needPublishSettings && prFresh && !settings.unreadable && publishPolicyReady) {
     var effPublish = effectivePrSettings(card, settings);
     var goalActiveForPublish = Boolean((a.session_context && a.session_context.goal_active === true) || card.publishGoalActive === true);
     delete card.publishPending;
@@ -7139,7 +7157,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
         if (!nativeStart) todo.push(t('prTodoFollow', { url: card.pr.url }));
       }
     }
-  } else if (needReadyFollow && prFresh && !settings.unreadable) {
+  } else if (needReadyFollow && prFresh && !settings.unreadable && publishPolicyReady) {
     var effReady = effectivePrSettings(card, settings);
     card.readyFollowPending = false;
     if (!legacyFollow && effReady.autoFollow && !card.followDeclined && !wasPendingStop && card.pending !== 'stop' &&
@@ -7155,8 +7173,8 @@ async function prCardTool(args, callId, fromLegacyStop) {
     if ((syncAction === 'start' && (card.stage !== 'open' || card.pr.draft)) ||
         ((syncAction === 'resume' || syncAction === 'pause') && !card.scheduleId)) {
       card.scheduleAction = card.pending = null;
-    } else if ((syncAction === 'start' || syncAction === 'resume') && ((syncAction === 'start' && settings.unreadable) || status && status.err)) {
-      card.note = syncAction === 'start' && settings.unreadable ? t('prSettingsUnreadable') : t('prFetchFailed', { detail: status.err });
+    } else if ((syncAction === 'start' || syncAction === 'resume') && (!publishPolicyReady || (syncAction === 'start' && settings.unreadable) || status && status.err)) {
+      card.note = !publishPolicyReady ? t('prAutoMergeFailed') : syncAction === 'start' && settings.unreadable ? t('prSettingsUnreadable') : t('prFetchFailed', { detail: status.err });
       notes.push(card.note);
       card.scheduleAction = syncAction;
     } else {
@@ -7179,7 +7197,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
     }
   }
   if (card.stage !== 'open') card.followNotice = null;
-  // 发布前在「本次发布」设定的单 PR 自动合并开启或关闭，在 PR 发布且满足条件后同步到策略文件。
+  // 发布前选择开启自动合并时，验证跟进已启动后再写入授权。
   if (card.pr && card.overrides && card.overrides.autoMerge && hasCardScheduler()) {
     var pendingAm = card.overrides.autoMerge;
     if (pendingAm.pendingPublish === true && pendingAm.enabled === true &&
@@ -7203,11 +7221,6 @@ async function prCardTool(args, callId, fromLegacyStop) {
           }
         }
       }
-    } else if (pendingAm.enabled === false && pendingAm.pendingSync === true && card.stage === 'open') {
-      var denySyncRes = await syncCardAutoMergePolicy({
-        op: 'deny-pr', repo: card.repo, number: card.pr.number, authorizedAt: Number(pendingAm.authorizedAt) || Date.now(),
-      });
-      if (denySyncRes.ok) delete card.overrides.autoMerge.pendingSync;
     }
   }
   var activeFollowNotice = card.stage === 'open' && card.following && !boundFollowUnverified(card) ? card.followNotice : null;
@@ -7280,7 +7293,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
   if (activeFollowNotice) result.follow_model_fallback = true;
   if (followHandoff) result.follow_handoff = followHandoff;
   if (!delivered) { result.card_shown = false; notes.push(t('prCardNotShown')); }
-  if (a.claim_follow === true) result.follow_claimed = prFresh && a.following !== false && card.stage === 'open' &&
+  if (a.claim_follow === true) result.follow_claimed = publishPolicyReady && prFresh && a.following !== false && card.stage === 'open' &&
     card.pending !== 'stop' && card.pending !== 'pause' && !card.scheduleId && !unverifiedLegacyFollow(card) && !(legacyFollow && hasCardScheduler()) && prFollowActive(card);
   if (card.pr) {
     result.pr = { number: card.pr.number, title: card.pr.title, url: card.pr.url, state: card.pr.state, draft: card.pr.draft };
@@ -8003,6 +8016,10 @@ async function prCardAction(msg) {
       (action === 'pr:follow' && card.publishPending && effectivePrSettings(card, settings).autoFollow && PR_AGENT_ACTIONS[action](card))) {
     await refreshDegradedPrCard(card, settings, msg);
     return;
+  } else if ((action === 'pr:ready' ||
+      ((action === 'pr:follow' || action === 'pr:resume') && PR_AGENT_ACTIONS[action](card))) &&
+      !(await syncPendingAutoMergeDenial(card))) {
+    card.note = t('prAutoMergeFailed');
   } else if (action === 'pr:ready' && card.stage === 'open' && card.pr.draft && !card.following && !card.pending && !card.readyUncertain && !unverifiedLegacyFollow(card) && !card.scheduleId) {
     await markPrReady(card, settings, msg);
     return;
