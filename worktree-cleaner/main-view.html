@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/main-view.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="metrics" id="metrics">
+        <div class="metric">
+          <span class="metric-value" id="m-total">0</span>
+          <span class="metric-label" data-i18n="worktrees">Worktrees</span>
+        </div>
+        <span class="metric-sep" aria-hidden="true"></span>
+        <div class="metric">
+          <span class="metric-value" id="m-disk">0 B</span>
+          <span class="metric-label" data-i18n="diskUsed">Total</span>
+        </div>
+        <span class="metric-sep" aria-hidden="true"></span>
+        <div class="metric">
+          <span class="metric-value accent" id="m-cache">0 B</span>
+          <span class="metric-label" data-i18n="caches">Caches</span>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <span class="status-pill" id="status-pill" role="status"></span>
+        <button type="button" class="btn ghost" id="btn-prune" data-i18n="prune">Prune</button>
+        <button type="button" class="btn primary" id="btn-clean-safe" disabled data-i18n="cleanSafe">Clean Safe</button>
+        <button type="button" class="icon-btn" id="btn-refresh" aria-label="Refresh">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.8-4.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            <path d="M13.5 2v3.2h-3.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="filterbar">
+      <div class="segments" id="segments" role="tablist">
+        <button type="button" class="seg active" data-filter="all" role="tab" aria-selected="true"><span data-i18n="filterAll">All</span> <em id="c-all">0</em></button>
+        <button type="button" class="seg" data-filter="safe" role="tab" aria-selected="false"><span data-i18n="filterSafe">Safe</span> <em id="c-safe">0</em></button>
+        <button type="button" class="seg" data-filter="dirty" role="tab" aria-selected="false"><span data-i18n="filterDirty">Modified</span> <em id="c-dirty">0</em></button>
+        <button type="button" class="seg" data-filter="unpushed" role="tab" aria-selected="false"><span data-i18n="filterUnpushed">Unpushed</span> <em id="c-unpushed">0</em></button>
+        <button type="button" class="seg" data-filter="missing" role="tab" aria-selected="false"><span data-i18n="filterMissing">Missing</span> <em id="c-missing">0</em></button>
+      </div>
+
+      <input type="search" id="search-input" class="search-input" autocomplete="off" spellcheck="false">
+    </div>
+
+    <main class="workspace" id="workspace">
+      <section class="list-pane" id="list-pane" role="list"></section>
+
+      <aside class="inspector" id="inspector" hidden>
+        <div class="inspector-head">
+          <div class="inspector-titles">
+            <div class="inspector-name-row">
+              <h2 id="ins-name"></h2>
+              <span class="badge" id="ins-status"></span>
+            </div>
+            <div class="inspector-path" id="ins-path"></div>
+          </div>
+          <button type="button" class="icon-btn" id="btn-close-inspector" aria-label="Close">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="inspector-actions" id="ins-actions">
+          <button type="button" class="btn ghost" id="btn-reveal" data-i18n="reveal">Reveal</button>
+          <button type="button" class="btn ghost" id="btn-slim" data-i18n="slimCaches">Slim Caches</button>
+          <button type="button" class="btn ghost" id="btn-backup-env" data-i18n="backupEnv">Back Up .env</button>
+          <button type="button" class="btn ghost" id="btn-push" data-i18n="push">Push</button>
+          <button type="button" class="btn danger" id="btn-trash-one" data-i18n="moveToTrash">Trash</button>
+        </div>
+
+        <div class="inspector-body" id="ins-body"></div>
+      </aside>
+    </main>
+  </div>
+  <script src="/main-view.js"></script>
+</body>
+</html>

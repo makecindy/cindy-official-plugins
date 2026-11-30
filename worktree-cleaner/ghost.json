@@ -1,0 +1,144 @@
+{
+  "schemaVersion": 3,
+  "minCindyVersion": "0.1.140",
+  "id": "worktree-cleaner",
+  "name": "Worktree Cleaner",
+  "description": "Inspect and safely clean up linked Git worktrees left behind by coding agents, reclaim build cache space, back up untracked env files, and prune stale entries.",
+  "whenToUse": "Use when scanning, inspecting, slimming build caches, backing up untracked .env files, pruning missing entries, or safely moving stale Git worktrees created by coding agents to the system Trash.",
+  "version": "1.0.0",
+  "author": "isdou",
+  "icon": "assets/icon.png",
+  "entry": "main.js",
+  "launch": "on-demand",
+  "command": "worktree-cleaner",
+  "confirm": true,
+  "mainView": {
+    "title": "Worktree Cleaner",
+    "icon": "folder",
+    "preferredIcon": "workflow",
+    "html": "main-view.html"
+  },
+  "node": {
+    "entry": "node/worker.cjs",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "on-demand",
+    "idleTimeoutSeconds": 120
+  },
+  "readme": {
+    "en": "README.md",
+    "zh-CN": "README.zh-CN.md"
+  },
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "tools": [
+    {
+      "name": "worktree_scan",
+      "description": "Scan linked Git worktrees across local coding agent directories and optional repository paths. Returns status classification (safe, dirty, unpushed, missing), disk usage, reclaimable build caches, and untracked configuration files without touching primary checkouts.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "repo_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional additional Git repository paths to include in the scan."
+          },
+          "status_filter": {
+            "type": "string",
+            "enum": [
+              "all",
+              "safe",
+              "dirty",
+              "unpushed",
+              "unknown",
+              "missing"
+            ],
+            "description": "Filter returned worktrees by safety status (default: all)."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "worktree_inspect",
+      "description": "Read git status, recent commits, and a bounded diff preview for a linked Git worktree to verify what changed before cleaning or pushing.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path of the linked Git worktree."
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "worktree_slim",
+      "description": "Move regenerable build cache directories (such as node_modules, .next, .build, target, dist, venv) inside a linked worktree to the system Trash while keeping all source code, Git history, and configuration files intact. Prompts the user for confirmation.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path of the linked Git worktree whose build caches should be moved to Trash."
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "worktree_backup_env",
+      "description": "Copy untracked local configuration files (such as .env or local.properties) from a linked worktree into the main repository checkout without overwriting existing files. Prompts the user for confirmation.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path of the linked Git worktree."
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "worktree_clean",
+      "description": "Move selected linked Git worktrees to the system Trash and prune stale Git worktree administrative entries, or prune missing entries only. Dirty or unpushed worktrees are refused unless allow_dirty_or_unpushed is true. Prompts the user for confirmation.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Absolute paths of linked Git worktrees to move to Trash. Omit when prune_only is true."
+          },
+          "prune_only": {
+            "type": "boolean",
+            "description": "When true, only run git worktree prune for missing administrative entries without deleting existing directories."
+          },
+          "allow_dirty_or_unpushed": {
+            "type": "boolean",
+            "description": "Allow trashing worktrees that still have uncommitted changes or unpushed commits (default: false)."
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  ]
+}

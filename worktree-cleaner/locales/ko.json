@@ -1,0 +1,59 @@
+{
+  "name": "Worktree 클리너",
+  "description": "코딩 에이전트가 남긴 연결된 Git worktree를 점검하고 안전하게 정리하며, 빌드 캐시 비우기, 미추적 .env 백업, 유령 항목 prune을 수행합니다.",
+  "whenToUse": "로컬에 남은 Git worktree 스캔, 변경 내역 확인, 빌드 캐시 정리를 통한 디스크 공간 확보, 미추적 .env 설정 파일 백업, 유령 worktree 항목 prune 또는 불필요한 worktree를 휴지통으로 안전하게 이동할 때 사용합니다.",
+  "mainView": {
+    "title": "Worktree 클리너"
+  },
+  "tools": {
+    "worktree_scan": {
+      "description": "로컬 코딩 에이전트 디렉터리 및 추가 저장소 경로에서 연결된 Git worktree를 스캔하여 상태(safe / dirty / unpushed / missing), 디스크 사용량, 정리 가능한 빌드 캐시, 미추적 설정 파일을 반환합니다(기본 체크아웃 제외).",
+      "parameters": {
+        "/properties/repo_paths": {
+          "description": "스캔에 추가로 포함할 Git 저장소 경로 목록(선택)."
+        },
+        "/properties/status_filter": {
+          "description": "안전 상태별로 결과를 필터링합니다(기본값: all)."
+        }
+      }
+    },
+    "worktree_inspect": {
+      "description": "연결된 Git worktree의 git status, 최근 커밋, 제한된 diff 미리보기를 읽어 정리 전 변경 사항을 확인합니다.",
+      "parameters": {
+        "/properties/path": {
+          "description": "연결된 Git worktree의 절대 경로."
+        }
+      }
+    },
+    "worktree_slim": {
+      "description": "연결된 worktree 내부의 재생성 가능한 빌드 캐시 디렉터리(node_modules, .next, .build, target, dist, venv 등)를 시스템 휴지통으로 이동하여 소스 코드와 Git 기록을 유지한 채 용량을 확보합니다. 실행 전 사용자 확인을 요청합니다.",
+      "parameters": {
+        "/properties/path": {
+          "description": "빌드 캐시를 정리할 연결된 Git worktree의 절대 경로."
+        }
+      }
+    },
+    "worktree_backup_env": {
+      "description": "연결된 worktree 안의 미추적 로컬 설정 파일(.env, local.properties 등)을 기존 파일을 덮어쓰지 않고 메인 저장소로 복사합니다. 실행 전 사용자 확인을 요청합니다.",
+      "parameters": {
+        "/properties/path": {
+          "description": "연결된 Git worktree의 절대 경로."
+        }
+      }
+    },
+    "worktree_clean": {
+      "description": "선택한 연결된 Git worktree를 시스템 휴지통으로 이동하고 git worktree prune을 실행하거나, 누락된 유령 항목만 prune합니다. 커밋되지 않은 변경이나 푸시되지 않은 커밋이 있으면 allow_dirty_or_unpushed가 true가 아닌 한 거부합니다. 실행 전 사용자 확인을 요청합니다.",
+      "parameters": {
+        "/properties/paths": {
+          "description": "휴지통으로 이동할 연결된 Git worktree 절대 경로 배열(prune_only가 true이면 생략 가능)."
+        },
+        "/properties/prune_only": {
+          "description": "true이면 기존 디렉터리를 삭제하지 않고 누락된 항목에 대해 git worktree prune만 실행합니다."
+        },
+        "/properties/allow_dirty_or_unpushed": {
+          "description": "커밋되지 않은 변경 사항이나 푸시되지 않은 커밋이 있는 worktree 정리를 허용할지 여부(기본값: false)."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "name": "Worktree 清理台",
+  "description": "可视化巡检并安全清理各类编程 Agent 遗留的 Git 衍生工作树：识别未提交改动与未推送分支、瘦身构建缓存、备份未追踪 .env 配置，并安全移入系统废纸篓。",
+  "whenToUse": "需要扫描本机遗留的 Git worktree、查看某个衍生工作树改了什么、清理 node_modules/.build/target 等构建缓存释放磁盘、备份未追踪的 .env 文件、清理失效幽灵记录或把闲置 worktree 移入废纸篓时找我",
+  "mainView": {
+    "title": "Worktree 清理台"
+  },
+  "tools": {
+    "worktree_scan": {
+      "description": "扫描本机各编程 Agent 目录及可选仓库路径下的衍生 Git worktree，返回安全状态分类（safe / dirty / unpushed / missing）、磁盘占用、可回收构建缓存和未追踪配置文件清单（绝不包含主仓库工作树）。",
+      "parameters": {
+        "/properties/repo_paths": {
+          "description": "可选：额外纳入扫描的本地 Git 仓库路径列表。"
+        },
+        "/properties/status_filter": {
+          "description": "按状态筛选返回的衍生工作树（默认 all）。"
+        }
+      }
+    },
+    "worktree_inspect": {
+      "description": "读取指定衍生 Git worktree 的 git status、最近提交记录与受限长度的 diff 预览，在清理前核对修改内容。",
+      "parameters": {
+        "/properties/path": {
+          "description": "衍生 Git worktree 的绝对路径。"
+        }
+      }
+    },
+    "worktree_slim": {
+      "description": "将指定衍生 worktree 内的可再生构建缓存目录（如 node_modules、.next、.build、target、dist、venv）移入系统废纸篓以释放空间，保留全部源码、Git 历史与配置文件。执行前会请求用户确认。",
+      "parameters": {
+        "/properties/path": {
+          "description": "需要瘦身构建缓存的衍生 Git worktree 绝对路径。"
+        }
+      }
+    },
+    "worktree_backup_env": {
+      "description": "将衍生 worktree 内未追踪的本地配置文件（如 .env、local.properties）复制到主仓库对应相对路径，仅补充缺失文件，绝不覆盖已有文件。执行前会请求用户确认。",
+      "parameters": {
+        "/properties/path": {
+          "description": "衍生 Git worktree 的绝对路径。"
+        }
+      }
+    },
+    "worktree_clean": {
+      "description": "将选定的衍生 Git worktree 移入系统废纸篓并执行 git worktree prune，或仅清理已失效的幽灵记录。默认拒绝清理存在未提交改动或未推送提交的工作树（除非显式开启 allow_dirty_or_unpushed）。执行前会请求用户确认。",
+      "parameters": {
+        "/properties/paths": {
+          "description": "需要移入系统废纸篓的衍生 Git worktree 绝对路径列表；prune_only 为 true 时可省略。"
+        },
+        "/properties/prune_only": {
+          "description": "设为 true 时仅对主仓库执行 git worktree prune 清理失效记录，不删除任何现有目录。"
+        },
+        "/properties/allow_dirty_or_unpushed": {
+          "description": "是否允许清理仍包含未提交改动或未推送提交的工作树（默认 false）。"
+        }
+      }
+    }
+  }
+}

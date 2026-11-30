@@ -1,0 +1,59 @@
+{
+  "name": "Worktree クリーナー",
+  "description": "コーディングエージェントが残したリンク済み Git worktree を検査・安全に整理し、ビルドキャッシュの削減、未追跡 .env の退避、孤立エントリの prune を行います。",
+  "whenToUse": "ローカルに残った Git worktree のスキャン、変更差分の確認、ビルドキャッシュ削減による空き容量確保、未追跡 .env ファイルのバックアップ、孤立エントリの prune、不要な worktree のゴミ箱移動を行うときに使用します。",
+  "mainView": {
+    "title": "Worktree クリーナー"
+  },
+  "tools": {
+    "worktree_scan": {
+      "description": "コーディングエージェント用ディレクトリおよび指定リポジトリのリンク済み Git worktree をスキャンし、状態（safe / dirty / unpushed / missing）、ディスク使用量、削減可能なキャッシュ、未追跡設定ファイルを返します（メイン作業ツリーは除外）。",
+      "parameters": {
+        "/properties/repo_paths": {
+          "description": "スキャン対象に追加する Git リポジトリパスの配列（任意）。"
+        },
+        "/properties/status_filter": {
+          "description": "安全状態で結果を絞り込みます（既定値: all）。"
+        }
+      }
+    },
+    "worktree_inspect": {
+      "description": "指定したリンク済み Git worktree の git status、直近コミット、差分プレビューを取得して変更内容を確認します。",
+      "parameters": {
+        "/properties/path": {
+          "description": "リンク済み Git worktree の絶対パス。"
+        }
+      }
+    },
+    "worktree_slim": {
+      "description": "リンク済み worktree 内の再生成可能なビルドキャッシュ（node_modules、.next、.build、target、dist、venv など）をゴミ箱へ移動し、ソースコードや履歴を残したまま容量を解放します。実行前に確認ダイアログを表示します。",
+      "parameters": {
+        "/properties/path": {
+          "description": "ビルドキャッシュを整理するリンク済み Git worktree の絶対パス。"
+        }
+      }
+    },
+    "worktree_backup_env": {
+      "description": "リンク済み worktree 内の未追跡設定ファイル（.env や local.properties など）を、既存ファイルを上書きせずにメインリポジトリへコピーします。実行前に確認ダイアログを表示します。",
+      "parameters": {
+        "/properties/path": {
+          "description": "リンク済み Git worktree の絶対パス。"
+        }
+      }
+    },
+    "worktree_clean": {
+      "description": "指定したリンク済み Git worktree をシステムのゴミ箱へ移動して git worktree prune を実行するか、欠落エントリの prune のみを行います。未コミット変更や未プッシュコミットがある場合は allow_dirty_or_unpushed が true でない限り拒否します。実行前に確認ダイアログを表示します。",
+      "parameters": {
+        "/properties/paths": {
+          "description": "ゴミ箱へ移動するリンク済み Git worktree の絶対パス配列（prune_only が true の場合は省略可）。"
+        },
+        "/properties/prune_only": {
+          "description": "true の場合、既存ディレクトリは削除せず git worktree prune のみを実行します。"
+        },
+        "/properties/allow_dirty_or_unpushed": {
+          "description": "未コミット変更または未プッシュコミットがある worktree の整理を許可するかどうか（既定値: false）。"
+        }
+      }
+    }
+  }
+}
