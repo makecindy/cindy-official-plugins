@@ -84,6 +84,7 @@ import { createHash } from 'node:crypto';
 import { BACKOFF_STEPS_MIN, baseMovedWait, checkOutcome, handledFailure, inspectWait, isSettledBaselineWait, makeWait, setsAside, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
 import { mergeQueueFingerprint } from './lib/merge-queue.mjs';
 import { SETTLE_MAX_MS, TICK_MS, breaksSettle, expectedBots, isEmptyPass, isPendingTerminalBackoffRetry, pacingDue, resolvePrReviewerBots, settleState, updateRepoBots } from './lib/follow-pacing.mjs';
+import { attemptAutoMerge, hasBlockedAutoMergeAttempt, isSnapshotEligibleForAutoMerge, matchAutoMergePolicy, readAutoMergePolicy, revokePrAutoMergePolicy, shouldBypassProbeForAutoMerge } from './lib/auto-merge.mjs';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { createCiRetryReceiptIO } from './lib/ci-retry-receipts.mjs';
@@ -132,15 +133,16 @@ const DEFAULT_MAX_PASS_ATTEMPTS = 3;
  */
 const DEFAULT_RETRY_BACKOFF_MINUTES = 30;
 /**
- * Escalating reminder intervals (minutes) after a merged/closed PR exhausts its initial cleanup
- * passes and the schedule is still alive (e.g. a reused schedule the agent cannot delete itself).
- * Survives --ack so an agent acknowledging a manual-stop reminder cannot trigger a 5-minute burn loop.
+ * Wait interval (minutes) before issuing one final manual-action reminder after a merged/closed PR
+ * exhausts its initial cleanup passes and the schedule is still alive (e.g. a custom hook or
+ * non-owned schedule the agent cannot delete or pause). Once that single final reminder has run,
+ * subsequent ticks do not wake the model. A closed, unmerged PR is read once daily to detect
+ * reopening even if the host misses its watch event; a merged PR stays fully silent.
  */
-const TERMINAL_BACKOFF_STEPS_MIN = [30, 120, 360, 720];
+const TERMINAL_REMINDER_DELAY_MINUTES = 30;
 
-function terminalBackoffMs(backoffIndex, retryBackoffMs) {
-  const stepMin = TERMINAL_BACKOFF_STEPS_MIN[Math.min(Math.max(0, backoffIndex), TERMINAL_BACKOFF_STEPS_MIN.length - 1)];
-  const scaled = Math.round(retryBackoffMs * (stepMin / DEFAULT_RETRY_BACKOFF_MINUTES));
+function terminalBackoffMs(_backoffIndex, retryBackoffMs) {
+  const scaled = Math.round(retryBackoffMs * (TERMINAL_REMINDER_DELAY_MINUTES / DEFAULT_RETRY_BACKOFF_MINUTES));
   return Math.max(retryBackoffMs, scaled);
 }
 
@@ -1418,31 +1420,43 @@ export function decide({
 
   if (snap.merged || snap.closed) {
     // Allow up to maxPassAttempts fast cleanup wakes (ignoring host-deferred empty passes), then
-    // escalate reminders (30m -> 2h -> 6h -> 12h) using dedicated terminalPassCount /
-    // terminalBackoffUntil fields that survive --ack (e.g. reused schedules requiring manual stop).
+    // wait one backoff interval and emit at most one final manual-action reminder before silencing
+    // (`terminal-silent`) so an unstoppable schedule never burns tokens indefinitely.
     // Cleared automatically if a closed PR reopens or a new follow-up starts.
     const stateLabel = snap.merged ? 'merged' : 'closed';
     const prevTerminalCount = Number(previous?.terminalPassCount) || (pendingKey === 'terminal' ? pendingCount : 0);
     const prevTerminalBackoffUntil = Number(previous?.terminalBackoffUntil) || 0;
+    const prevTerminalSilenced = Boolean(previous?.terminalSilenced);
     const unackedEmptyPass = Boolean(pendingWatch) && emptyPass;
     const repeatBackoffAttempt = isPendingTerminalBackoffRetry(previous, now, minPassSpacingMs);
     const attempt = prevTerminalCount > 0 && unackedEmptyPass ? prevTerminalCount : prevTerminalCount + 1;
     if (attempt > maxPassAttempts) {
       if (repeatBackoffAttempt) {
-        const nextReminderNote = prevTerminalBackoffUntil > 0
-          ? ` (next reminder at ${isoAt(prevTerminalBackoffUntil)})`
-          : '';
         return {
           ...base,
           exitCode: EXIT_PASS,
           reason: 'terminal-backoff-attempt',
-          detail: `${stateLabel}; cleanup already attempted ${attempt} times and the schedule is still running${nextReminderNote}: notify the user (schedule_notify_current_run) with the schedule ID so it can be stopped manually if it cannot be deleted automatically${emptyPassNote}`,
+          detail: `${stateLabel}; cleanup already attempted ${attempt} times and the schedule is still running (final reminder; further checks stay silent unless reopened): notify the user (schedule_notify_current_run) with the schedule ID so it can be paused or stopped manually${emptyPassNote}`,
           nextWatch: baseline,
           nextPendingWatch: pendingWatch ?? result.next,
           nextPendingKey: 'terminal',
           nextPendingCount: attempt,
           nextTerminalPassCount: attempt,
-          ...(prevTerminalBackoffUntil > 0 ? { nextTerminalBackoffUntil: prevTerminalBackoffUntil } : {}),
+          nextTerminalSilenced: true,
+        };
+      }
+      if (prevTerminalSilenced || attempt > maxPassAttempts + 1) {
+        return {
+          ...base,
+          exitCode: EXIT_SKIP,
+          reason: 'terminal-silent',
+          detail: `${stateLabel}; final cleanup reminder already sent (${prevTerminalCount} attempts), staying silent unless reopened`,
+          nextWatch: baseline,
+          nextPendingWatch: null,
+          nextPendingKey: null,
+          nextPendingCount: 0,
+          nextTerminalPassCount: prevTerminalCount,
+          nextTerminalSilenced: true,
         };
       }
       const backoffUntil = prevTerminalBackoffUntil > 0
@@ -1453,7 +1467,7 @@ export function decide({
           ...base,
           exitCode: EXIT_SKIP,
           reason: 'terminal-backoff',
-          detail: `${stateLabel}; cleanup already requested ${prevTerminalCount} times, next reminder at ${isoAt(backoffUntil)}`,
+          detail: `${stateLabel}; cleanup already requested ${prevTerminalCount} times, final reminder at ${isoAt(backoffUntil)}`,
           nextWatch: baseline,
           nextPendingWatch: pendingWatch,
           nextPendingKey: pendingWatch ? 'terminal' : null,
@@ -1462,19 +1476,17 @@ export function decide({
           nextTerminalBackoffUntil: backoffUntil,
         };
       }
-      const backoffIndex = Math.min(attempt - maxPassAttempts, TERMINAL_BACKOFF_STEPS_MIN.length - 1);
-      const nextBackoffMs = terminalBackoffMs(backoffIndex, retryBackoffMs);
       return {
         ...base,
         exitCode: EXIT_PASS,
         reason: 'terminal-backoff-attempt',
-        detail: `${stateLabel}; cleanup already attempted ${prevTerminalCount} times and the schedule is still running (next reminder in ${Math.round(nextBackoffMs / 60_000)} min): notify the user (schedule_notify_current_run) with the schedule ID so it can be stopped manually if it cannot be deleted automatically${emptyPassNote}`,
+        detail: `${stateLabel}; cleanup already attempted ${prevTerminalCount} times and the schedule is still running (final reminder; further checks stay silent unless reopened): notify the user (schedule_notify_current_run) with the schedule ID so it can be paused or stopped manually${emptyPassNote}`,
         nextWatch: baseline,
         nextPendingWatch: pendingWatch ?? result.next,
         nextPendingKey: 'terminal',
         nextPendingCount: attempt,
         nextTerminalPassCount: attempt,
-        nextTerminalBackoffUntil: now + nextBackoffMs,
+        nextTerminalSilenced: true,
       };
     }
     return {
@@ -2051,7 +2063,8 @@ async function gateMain(args, ctx) {
       'initialAdditions', 'headSeenAt', 'reviewerBots', 'reviewerBotsVersion', 'lastKnownConflicting',
       'currentFingerprint', 'fingerprintFields', 'lastChangeAt', 'inventoryFailures',
       'consecutiveSnapshotFailures', 'lastSnapshotFailureAt', 'snapshotFailureFingerprint',
-      'snapshotFailureSummary', 'snapshotFailureBackoffUntil', 'snapshotWatchRetryAt'];
+      'snapshotFailureSummary', 'snapshotFailureBackoffUntil', 'snapshotWatchRetryAt',
+      'autoMergeAttempt', 'autoMergeAttempts', 'autoMergeRevokePending'];
     // The 1.5.35 cache stored the failure reason only in lastResult.
     if (previous?.lastResult?.reason === 'snapshot-failed') facts.push('lastResult');
     // CI having existed is a PR fact, not an acknowledgement. Prefer the
@@ -2114,9 +2127,14 @@ async function gateMain(args, ctx) {
   const triggered = args.triggered || (hookTrigger?.kind === 'watch') || newFollow || diagnostic;
   // Neither an idle tick nor an unchanged summary proves that a failed snapshot recovered.
   const recovering = previous?.consecutiveSnapshotFailures > 0;
+  let autoMergePolicy = diagnostic ? null : readAutoMergePolicy(args.stateDir);
+  const autoMergeProbeBypass = shouldBypassProbeForAutoMerge(previous, autoMergePolicy, {
+    repo: args.repo,
+    number: args.number,
+  });
   // 按阶段决定这一轮要不要看:不到时间就直接跳过,不调用 GitHub,也不改状态。
   const scheduledRetryDue = backoffUntil > 0 && !backingOff;
-  if (args.pacing && !scheduledRetryDue) {
+  if (args.pacing && !scheduledRetryDue && !autoMergeProbeBypass) {
     const pace = pacingDue(previous, now, { triggered, minPassSpacingMs: args.minPassSpacingMs });
     if (!pace.due) {
       emit(args, {
@@ -2124,7 +2142,7 @@ async function gateMain(args, ctx) {
         repo: args.repo,
         number: args.number,
         reason: 'not-due',
-        detail: `pace=${pace.pace}; next look at ${isoAt(pace.nextAt)}`,
+        detail: pace.nextAt ? `pace=${pace.pace}; next look at ${isoAt(pace.nextAt)}` : `pace=${pace.pace}`,
       }, out);
       if (!args.json && !recovering) emitPrecheckOk();
       return EXIT_SKIP;
@@ -2137,7 +2155,7 @@ async function gateMain(args, ctx) {
   // rather than a rerun on the old head, so they can use the lightweight probe between 30m full reads.
   // Also skip the probe whenever state already forces a full snapshot (except when a legacy snapshot
   // without embedded `snap.probe` still needs the probe solely to refresh the probe baseline).
-  const skipProbe = args.triggered || newFollow || diagnostic
+  const skipProbe = args.triggered || newFollow || diagnostic || autoMergeProbeBypass
     || (hookTrigger?.kind === 'watch' && !isReconcileWatch)
     || targetedWait || recovering
     || mustFullReadBeforeProbe(previous, now, args.maxSilenceMs)
@@ -2245,6 +2263,102 @@ async function gateMain(args, ctx) {
   const waitFor = expectedBots({ snap, previous, repoBots, viewer: snap.viewer });
   // 旧版状态没有 headSeenAt:这个提交不知道何时推送的,不压。
   const settle = settleState({ snap, headSeenAt, expected: waitFor, now });
+
+  // 卡片可能一直排在繁忙来源会话后面。后台看见授权失效条件时，
+  // 先持久化待撤销标记，再清理策略；失败后即使 PR 恢复 READY 也必须继续清理。
+  let autoMergeRevokePending = previous?.autoMergeRevokePending ?? null;
+  if (!diagnostic && autoMergePolicy) {
+    const policyKey = `${args.repo.toLowerCase()}#${args.number}`;
+    const grant = autoMergePolicy.prs?.[policyKey];
+    const invalidGrant = grant && (
+      snap.state === 'CLOSED' || snap.state === 'MERGED' || snap.closed === true ||
+      snap.merged === true || snap.isDraft === true ||
+      (typeof snap.baseRefName === 'string' && snap.baseRefName !== grant.base)
+    );
+    if (!autoMergeRevokePending && invalidGrant) {
+      autoMergeRevokePending = { repo: args.repo, number: args.number, authorizedAt: grant.authorizedAt, base: grant.base };
+      persist(file, { ...(previous ?? {}), autoMergeRevokePending });
+    }
+    if (autoMergeRevokePending) {
+      ctx.revokePrPolicy(args.stateDir, autoMergeRevokePending);
+      autoMergeRevokePending = null;
+    }
+    // 用户可能在快照读取期间关闭授权；合并判定使用最新落盘策略。
+    autoMergePolicy = readAutoMergePolicy(args.stateDir);
+  }
+  // 每个 SHA 的 pending/unknown/rejected 都要跨分支切换与调度重启保留。
+  const autoMergeAttempts = { ...(previous?.autoMergeAttempts ?? {}) };
+  if (previous?.autoMergeAttempt?.sha && !autoMergeAttempts[previous.autoMergeAttempt.sha]) {
+    autoMergeAttempts[previous.autoMergeAttempt.sha] = previous.autoMergeAttempt;
+  }
+  let autoMergeAttempt = autoMergeAttempts[snap.latestCommitOid] ?? null;
+  // 零队列直合(显式授权时才启用,默认关闭):在进目标会话队列前、经完整全绿与实时规则复核后直合远端 PR。
+  let autoMergeDetail = null;
+  let autoMergeForcePass = false;
+  if (!diagnostic && autoMergePolicy && isSnapshotEligibleForAutoMerge(snap, settle)) {
+    const policyMatch = matchAutoMergePolicy(autoMergePolicy, {
+      repo: args.repo,
+      number: args.number,
+      viewer: snap.viewer,
+      baseRefName: snap.baseRefName,
+    });
+    if (policyMatch && !hasBlockedAutoMergeAttempt({ autoMergeAttempts }, snap.latestCommitOid)) {
+      const mergeRes = await ctx.runAutoMerge({
+        repo: args.repo,
+        number: args.number,
+        snap,
+        match: policyMatch,
+        now,
+        persistBeforeWrite: (pendingMarker) => {
+          autoMergeAttempt = pendingMarker;
+          autoMergeAttempts[pendingMarker.sha] = pendingMarker;
+          persist(file, { ...(previous ?? {}), autoMergeAttempts });
+        },
+      });
+      if (mergeRes.outcome === 'merged') {
+        autoMergeAttempt = {
+          sha: mergeRes.sha,
+          status: 'merged',
+          method: mergeRes.method,
+          scope: mergeRes.scope,
+          at: now,
+        };
+        snap = {
+          ...snap,
+          state: 'MERGED',
+          merged: true,
+          closed: true,
+          verdict: 'MERGED_CLEANUP_READY',
+          blockers: [],
+        };
+        autoMergeDetail = `auto-merged (${mergeRes.scope} policy, method=${mergeRes.method}, sha=${String(mergeRes.sha).slice(0, 7)})`;
+      } else if (mergeRes.outcome === 'rejected') {
+        autoMergeAttempt = {
+          sha: mergeRes.sha,
+          status: 'rejected',
+          method: mergeRes.method,
+          scope: mergeRes.scope,
+          reason: mergeRes.reason,
+          at: now,
+        };
+        autoMergeDetail = `auto-merge rejected (${mergeRes.reason}); will not retry this head`;
+        autoMergeForcePass = true;
+      } else if (mergeRes.outcome === 'unknown') {
+        autoMergeAttempt = {
+          sha: mergeRes.sha,
+          status: 'unknown',
+          method: mergeRes.method,
+          scope: mergeRes.scope,
+          reason: mergeRes.reason,
+          at: now,
+        };
+        autoMergeDetail = `auto-merge outcome unknown (${mergeRes.reason}); check PR status manually, will not auto-retry this head`;
+        autoMergeForcePass = true;
+      }
+      if (autoMergeAttempt?.sha) autoMergeAttempts[autoMergeAttempt.sha] = autoMergeAttempt;
+    }
+  }
+
   const decision = decide({
     snap,
     previous,
@@ -2255,6 +2369,14 @@ async function gateMain(args, ctx) {
     maxSilenceMs: args.maxSilenceMs,
     settle,
   });
+  if (autoMergeDetail) {
+    if (autoMergeForcePass && decision.exitCode === EXIT_SKIP) {
+      decision.exitCode = EXIT_PASS;
+      decision.reason = autoMergeAttempt?.status === 'unknown' ? 'auto-merge-unknown' : 'auto-merge-rejected';
+    }
+    decision.detail = decision.detail ? `${decision.detail}; ${autoMergeDetail}` : autoMergeDetail;
+    decision.report = decision.report ? `${decision.report}\n- ${autoMergeDetail}` : `- ${autoMergeDetail}`;
+  }
   const passed = decision.exitCode === EXIT_PASS;
   if (passed && snap.gate?.requiredChecksUnavailable && snap.verdict === 'NOT_READY'
       && !snap.isDraft && decision.nextPendingWatch?.headSha === snap.latestCommitOid) {
@@ -2328,6 +2450,8 @@ async function gateMain(args, ctx) {
     // watch 只由 --ack / --defer 或「没有新事件」推进,放行时不推进
     watch: decision.nextWatch,
     ...(previous?.followStartId ? { followStartId: previous.followStartId } : {}),
+    ...(Object.keys(autoMergeAttempts).length ? { autoMergeAttempts } : {}),
+    ...(autoMergeRevokePending ? { autoMergeRevokePending } : {}),
     ...(decision.nextWait ? { wait: decision.nextWait } : {}),
     ...(decision.nextPendingWatch
       ? {
@@ -2339,6 +2463,7 @@ async function gateMain(args, ctx) {
     ...(decision.nextRetryBackoffUntil ? { retryBackoffUntil: decision.nextRetryBackoffUntil } : {}),
     ...(decision.nextTerminalPassCount ? { terminalPassCount: decision.nextTerminalPassCount } : {}),
     ...(decision.nextTerminalBackoffUntil ? { terminalBackoffUntil: decision.nextTerminalBackoffUntil } : {}),
+    ...(decision.nextTerminalSilenced ? { terminalSilenced: true } : {}),
     // 旧版状态的未确认指纹:在 agent 确认前保留,让升级那一轮能继续按未确认处理
     ...(previous?.pendingFingerprint && !previous?.watch && decision.nextPendingWatch
       ? { pendingFingerprint: previous.pendingFingerprint } : {}),
@@ -2489,6 +2614,8 @@ export async function runGate(argv, {
   now = Date.now,
   runSnapshot: snapshotRunner = runSnapshot,
   runProbe: probeRunner = runProbe,
+  runAutoMerge: autoMergeRunner = attemptAutoMerge,
+  revokePrPolicy: revokePrPolicyRunner = revokePrAutoMergePolicy,
   readTrigger = readHookTrigger,
   out = (text) => process.stdout.write(text),
   err = (text) => process.stderr.write(text),
@@ -2535,6 +2662,8 @@ export async function runGate(argv, {
         return value;
       },
       runProbe: async (...a) => { const value = await probeRunner(...a); if (record) { try { record.probe = value.code === 0 ? JSON.parse(value.stdout) : null; } catch { record.probe = null; } } return value; },
+      runAutoMerge: autoMergeRunner,
+      revokePrPolicy: revokePrPolicyRunner,
       readTrigger: async () => {
         const event = await readTrigger();
         if (event?.kind === 'diagnostic') {
