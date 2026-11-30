@@ -254,6 +254,7 @@ test('reply_all excludes self and sendAs aliases, omits Bcc, preserves inline CI
 test('reply_all remaps new inline CIDs when quoted images already use generated IDs', async t => {
   const original = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
   const added = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 4, 5, 6]);
+  const addedTwo = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 7, 8, 9]);
   const sourceMsg = {
     id: 'abcdef03', threadId: 'thread-89',
     payload: { mimeType: 'multipart/related', headers: [
@@ -278,14 +279,17 @@ test('reply_all remaps new inline CIDs when quoted images already use generated 
     throw new Error('Unexpected URL ' + url);
   });
   fs.writeFileSync(path.join(f.workdir, 'new.png'), added);
-  const result = await f.call({ action: 'reply_all', message_id: 'abcdef03', body_html: '<p>New</p><img src="cid:img1@cindy.local">', inline_images: [{ path: 'new.png' }] });
+  fs.writeFileSync(path.join(f.workdir, 'new-two.png'), addedTwo);
+  const result = await f.call({ action: 'reply_all', message_id: 'abcdef03', body_html: '<p>New</p><img src="cid:img1@cindy.local"><img src="cid:img2@cindy.local">', inline_images: [{ path: 'new.png' }, { path: 'new-two.png' }] });
   assert.equal(result.ok, true, result.message);
   assert.match(savedRaw, /Content-ID: <img1@cindy\.local>/);
   assert.match(savedRaw, /Content-ID: <img2@cindy\.local>/);
+  assert.match(savedRaw, /Content-ID: <img3@cindy\.local>/);
   const savedHtml = Buffer.from(savedRaw.match(/Content-Type: text\/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+\/=\r\n]+)\r\n--alt-/)[1], 'base64').toString('utf8');
   assert.match(savedHtml, /cid:img2@cindy\.local/);
+  assert.match(savedHtml, /cid:img3@cindy\.local/);
   assert.match(savedHtml, /Original 100，?请确认/);
-  assert.equal((savedRaw.match(/Content-ID:/g) || []).length, 2);
+  assert.equal((savedRaw.match(/Content-ID:/g) || []).length, 3);
 });
 
 test('reply_all degrades quoted HTML cleanly when an original inline CID cannot be fetched', async t => {

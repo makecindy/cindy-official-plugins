@@ -594,12 +594,12 @@ function loadAgentAttachments(params, cwd, locale) {
   return { files, total };
 }
 function rewriteCidReferences(html, replacements) {
-  let result = html;
-  for (const [from, to] of replacements) {
-    const escaped = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    result = result.replace(new RegExp('(\\bcid:)' + escaped + '(?=[^A-Za-z0-9_.@-]|$)', 'gi'), '$1' + to);
-  }
-  return result;
+  const mapping = new Map(replacements);
+  const alternatives = [...mapping.keys()].sort((a, b) => b.length - a.length)
+    .map(value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (!alternatives.length) return html;
+  const pattern = new RegExp('(\\bcid:)(' + alternatives.join('|') + ')(?=[^A-Za-z0-9_.@-]|$)', 'gi');
+  return html.replace(pattern, (_match, prefix, value) => prefix + (mapping.get(value) || mapping.get(value.toLowerCase()) || value));
 }
 function avoidInlineCidCollisions(bodyHtml, quotedFiles, agentFiles) {
   const used = new Set(quotedFiles.filter(file => file.contentId).map(file => file.contentId.replace(/^<|>$/g, '')));
