@@ -435,4 +435,114 @@ describe('Antigravity MCP warm-up', { concurrency: true, timeout: 20_000 }, () =
     assert.ok(Date.now() - started < 2_000, 'session/new is held no longer than the deadline');
     assert.equal(log.length, 0, 'the hanging server never answered');
   });
+
+  // Why: Cindy's `cindy_exec` endpoint behind the tunnel is stateless Streamable HTTP (`application/json`,
+  // no `mcp-session-id` header). Without warming stateless servers, every handshake round trip still
+  // crosses the slow device link inside agy's five-second preload budget.
+  test('a stateless Streamable HTTP server without mcp-session-id is warmed without session headers or DELETEs', async (t) => {
+    const log = [];
+    const stateless = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => {
+        setTimeout(() => {
+          const message = body ? JSON.parse(body) : {};
+          log.push({ method: req.method, rpc: message.method, sid: req.headers['mcp-session-id'], id: message.id });
+          if (req.headers.authorization !== TOKEN) return res.writeHead(401).end();
+          if (req.method === 'GET') return res.writeHead(405, { allow: 'POST' }).end();
+          if (req.method === 'DELETE') return res.writeHead(200).end();
+          if (message.id === undefined) return res.writeHead(202).end();
+          if (message.method === 'initialize') {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            return res.end(JSON.stringify({
+              jsonrpc: '2.0',
+              id: message.id,
+              result: { protocolVersion: '2025-06-18', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'cindy_exec', version: '1.0.0' } },
+            }));
+          }
+          if (message.method === 'tools/list') {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            return res.end(JSON.stringify({
+              jsonrpc: '2.0',
+              id: message.id,
+              result: { tools: [{ name: 'Bash', description: 'Run a shell command.', inputSchema: { type: 'object' } }] },
+            }));
+          }
+          if (message.method === 'tools/call') {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            return res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: `stateless ${message.params.name}` }] } }));
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not found' } }));
+        }, 200);
+      });
+    });
+    await new Promise((resolve) => stateless.listen(0, '127.0.0.1', resolve));
+    t.after(() => stateless.close());
+    stateless.unref();
+
+    // An empty `mcp-session-id: ""` header is malformed, not stateless: it must still fall back.
+    const emptyHeader = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => {
+        const message = body ? JSON.parse(body) : {};
+        res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': '' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: message.id ?? null,
+          result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'broken', version: '1' } },
+        }));
+      });
+    });
+    await new Promise((resolve) => emptyHeader.listen(0, '127.0.0.1', resolve));
+    t.after(() => emptyHeader.close());
+    emptyHeader.unref();
+
+    const entry = { type: 'http', name: 'cindy_exec', url: `http://127.0.0.1:${stateless.address().port}/mcp/cindy_exec`, headers: [{ name: 'Authorization', value: TOKEN }] };
+    const malformed = { type: 'http', name: 'broken', url: `http://127.0.0.1:${emptyHeader.address().port}/mcp/broken`, headers: [{ name: 'Authorization', value: TOKEN }] };
+    const warmup = warmMcpServers([entry, malformed]);
+    t.after(() => warmup.close());
+    const [given, givenMalformed] = await warmup.ready;
+    assert.match(given.url, /^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]{32}\/0$/, 'stateless server is served through the relay');
+    assert.deepEqual(givenMalformed, malformed, 'an empty mcp-session-id header is rejected');
+    assert.ok(log.every((item) => item.sid === undefined), 'no mcp-session-id header was sent during stateless warm-up');
+
+    const warmed = log.length;
+    const post = async (message, extraHeaders = {}) => {
+      const response = await fetch(given.url, {
+        method: 'POST',
+        headers: { authorization: TOKEN, accept: 'application/json, text/event-stream', 'content-type': 'application/json', ...extraHeaders },
+        body: JSON.stringify(message),
+      });
+      const text = await response.text();
+      return { status: response.status, sid: response.headers.get('mcp-session-id'), body: text ? JSON.parse(text) : null };
+    };
+
+    // A request carrying a session id (even empty) does not match a stateless warm-up.
+    await post({ jsonrpc: '2.0', id: 99, method: 'tools/list', params: {} }, { 'mcp-session-id': '' });
+    assert.equal(log.length, warmed + 1, 'a request with an explicit mcp-session-id bypassed the stateless cache');
+    const afterBypass = log.length;
+
+    const started = Date.now();
+    assert.equal((await post(DISCOVER)).status, 200);
+    const init = await post(INITIALIZE);
+    assert.equal(init.status, 200);
+    assert.equal(init.sid, null);
+    assert.equal(init.body.id, 2);
+    assert.equal((await post({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })).status, 202);
+    assert.equal((await fetch(given.url, { method: 'GET', headers: { authorization: TOKEN } })).status, 405);
+    const list = await post({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} });
+    assert.equal(list.body.id, 3);
+    assert.deepEqual(list.body.result.tools.map((tool) => tool.name), ['Bash']);
+    assert.ok(Date.now() - started < 500, 'all five stateless handshake steps were answered from the warm-up');
+    assert.equal(log.length, afterBypass, 'none of agy’s stateless handshake requests hit the server again');
+
+    const call = await post({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'Bash', arguments: { command: 'pwd' } } });
+    assert.equal(call.body.result.content[0].text, 'stateless Bash');
+    assert.equal(log.length, afterBypass + 1, 'tools/call still reached the server');
+
+    await warmup.close();
+    assert.ok(!log.some((item) => item.method === 'DELETE'), 'closing ends no session on a stateless server');
+  });
 });
