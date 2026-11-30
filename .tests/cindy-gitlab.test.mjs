@@ -562,3 +562,98 @@ test('unrecognized or ambiguous foreign MR schedules still fail closed without m
   assert.equal(pub.follow_state, 'failed');
   assert.equal(r.schedules.size, 1);
 });
+
+test('GitLab MR settings cascade 本 MR > 本项目 > 所有任务 with stage-aware rows, per-field reset, and resetAll', async () => {
+  const modelGlobal = { agentKind: 'cc', providerId: 'anthropic', model: 'sonnet-global', effort: 'medium', fastMode: false };
+  const modelProject = { agentKind: 'codex', providerId: 'openai', model: 'gpt-project', effort: 'high', fastMode: false };
+  const modelMr = { agentKind: 'codex', providerId: 'openai', model: 'gpt-mr', effort: 'xhigh', fastMode: false };
+  const r = runtime(false, { route: modelGlobal, label: 'Sonnet · Anthropic' }, true);
+  const shown = await r.show({ mr: url }, 's-1');
+  await r.click(shown.anchor, 'prui:settings', { sessionId: 's-1' });
+  let html = r.lastCard().html;
+  assert.match(html, /<div data-ghost-pr-settings="MR settings"/);
+  assert.match(html, /data-ghost-action="prset:scope:pr"[^>]*data-ghost-selected/);
+  assert.match(html, /data-ghost-action="prset:archive" data-ghost-toggle="on"/);
+  assert.doesNotMatch(html, /data-ghost-action="prset:follow"/);
+
+  // Switch to project scope, override autoArchive=off & followModel=modelProject
+  await r.click(shown.anchor, 'prset:scope:repo', { sessionId: 's-1' });
+  assert.match(r.lastCard().html, /data-ghost-action="prset:follow" data-ghost-toggle="on"/);
+  await r.click(shown.anchor, 'prset:archive', { sessionId: 's-1' });
+  await r.click(shown.anchor, 'prset:modelPick', { sessionId: 's-1', modelSelection: modelProject });
+  assert.match(r.lastCard().html, /data-ghost-action="prset:resetAll"/);
+
+  // MR scope inherits project autoArchive=off and overrides followModel=modelMr
+  await r.click(shown.anchor, 'prset:scope:pr', { sessionId: 's-1' });
+  assert.match(r.lastCard().html, /data-ghost-action="prset:archive" data-ghost-toggle="off"/);
+  assert.doesNotMatch(r.lastCard().html, /data-ghost-task-archive-auto/);
+  await r.click(shown.anchor, 'prset:modelPick', { sessionId: 's-1', modelSelection: modelMr });
+  const saved = JSON.parse(r.files.get('mr-cards/' + shown.card_id + '.json'));
+  assert.equal(saved.overrides.followModel.route.model, 'gpt-mr');
+
+  // Per-field reset restores project model; repo resetAll restores global defaults
+  await r.click(shown.anchor, 'prset:reset:followModel', { sessionId: 's-1' });
+  assert.equal(JSON.parse(r.files.get('mr-cards/' + shown.card_id + '.json')).overrides, undefined);
+  await r.click(shown.anchor, 'prset:scope:repo', { sessionId: 's-1' });
+  await r.click(shown.anchor, 'prset:resetAll', { sessionId: 's-1' });
+  await r.click(shown.anchor, 'prset:scope:pr', { sessionId: 's-1' });
+  assert.match(r.lastCard().html, /data-ghost-task-archive-auto/);
+});
+
+test('GitLab mrCardFileCache avoids re-reading unchanged mr-cards files on settings open/close', async () => {
+  let handler;
+  const files = new Map();
+  const baseTime = 1_760_000_000_000;
+  for (let i = 0; i < 180; i++) {
+    const id = 'old-' + i;
+    files.set('mr-cards/' + id + '.json', JSON.stringify({
+      id, repo: 'git.team.test/other/proj', head: 'h-' + i, stage: 'merged', sessionId: 's-old-' + i,
+      pr: { number: i + 1, title: 'Old', url: 'https://git.team.test/other/proj/-/merge_requests/' + (i + 1), state: 'merged', draft: false },
+    }));
+  }
+  const activeId = 'active-mr-card';
+  files.set('mr-cards/' + activeId + '.json', JSON.stringify({
+    id: activeId, repo: 'git.team.test/group/sub/repo', head: 'fix', base: 'main', stage: 'open', sessionId: 's1',
+    pr: { number: 2, title: 'Fix', url, state: 'open', draft: false },
+  }));
+  let readCount = 0;
+  let listCount = 0;
+  let kv = { prCard: { autoFollow: true } };
+  runInNewContext(source, {
+    BroadcastChannel: class {}, setTimeout, clearTimeout,
+    async fetch(p, init) {
+      if (init?.method === 'PUT') kv = JSON.parse(init.body);
+      return { ok: true, json: async () => kv };
+    },
+    cindy: {
+      onHostMessage(fn) { handler = fn; },
+      request: async () => ({ ok: true, context: { locale: 'en' } }),
+      async send(m) {
+        if (m.type === 'fs-request') {
+          if (m.op === 'list') {
+            listCount++;
+            return {
+              ok: true,
+              entries: [...files.keys()].map((p, idx) => ({ path: p, bytes: Buffer.byteLength(files.get(p)), mtime: baseTime + idx })),
+            };
+          }
+          if (m.op === 'read') {
+            readCount++;
+            return files.has(m.path) ? { ok: true, content: files.get(m.path) } : { ok: false, errorCode: 'NOT_FOUND' };
+          }
+          if (m.op === 'write') files.set(m.path, m.content);
+        }
+        return { ok: true };
+      },
+    },
+  });
+  // Warm once
+  await handler({ type: 'event', name: 'card-action', callId: activeId, sessionId: 's1', actionId: 'prui:settings', userActionToken: 't' });
+  readCount = 0;
+  listCount = 0;
+  // Open & close again
+  await handler({ type: 'event', name: 'card-action', callId: activeId, sessionId: 's1', actionId: 'prui:settings', userActionToken: 't' });
+  await handler({ type: 'event', name: 'card-action', callId: activeId, sessionId: 's1', actionId: 'prui:settings', userActionToken: 't' });
+  assert.equal(listCount, 2);
+  assert.ok(readCount <= 4, `expected <=4 reads across open+close with 181 cards, got ${readCount}`);
+});

@@ -2098,7 +2098,7 @@ async function gateMain(argv, ctx) {
   if (!diagnostic && autoMergePolicy) {
     const policyKey = `${args.repo.toLowerCase()}#${args.number}`;
     const grant = autoMergePolicy.prs?.[policyKey];
-    const invalidGrant = grant && (
+    const invalidGrant = grant && grant.enabled !== false && (
       snap.state === 'CLOSED' || snap.state === 'MERGED' || snap.closed === true ||
       snap.merged === true || snap.isDraft === true ||
       (typeof snap.baseRefName === 'string' && snap.baseRefName !== grant.base)

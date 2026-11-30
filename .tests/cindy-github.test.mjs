@@ -103,7 +103,7 @@ test('manifest pins host GitHub login injection to the GitHub API', () => {
   assert.deepEqual(manifest.agent, { hostTools: ['scheduler'] });
   assert.equal(manifest.node.entry, 'node/follow.cjs');
   const auth = manifest.network?.secrets?.find((secret) => secret.key === 'github_pat');
-  assert.equal(manifest.version, '1.5.58');
+  assert.equal(manifest.version, '1.6.0');
   assert.deepEqual(auth, {
     key: 'github_pat',
     label: 'GitHub 登录',
@@ -598,7 +598,7 @@ for (const locale of hostLocales) {
     const m = page.messages[locale];
     assert.equal(page.fetchCalls[0].url, '/app-context', 'locale is resolved before any copy is rendered');
     assert.equal(page.document.documentElement.lang, locale);
-    assert.equal(page.copyNodes['data-i18n'].length, 10);
+    assert.equal(page.copyNodes['data-i18n'].length, 28);
     for (const node of page.copyNodes['data-i18n']) {
       const key = node.getAttribute('data-i18n');
       if (key !== 'save') assert.equal(node.textContent, m[key], key);
@@ -707,7 +707,11 @@ function createPrRuntime(options = {}) {
           : { ok: false, errorCode: 'NOT_FOUND', message: 'missing' };
       }
       if (message.op === 'list') {
-        const entries = [...files.keys()].filter((p) => p.startsWith(`${message.path}/`)).map((p, mtime) => ({ path: p, bytes: 1, mtime }));
+        const entries = [...files.keys()].filter((p) => p.startsWith(`${message.path}/`)).map((p, idx) => (
+          options.realStatMeta
+            ? { path: p, bytes: Buffer.byteLength(files.get(p) || ''), mtime: (options.fileMtimes?.get(p) ?? (1_700_000_000_000 + idx)) }
+            : { path: p, bytes: 1, mtime: idx }
+        ));
         return { ok: true, op: 'list', entries, ...(options.listTruncated ? { truncated: true } : {}) };
       }
       if (message.op === 'delete') return { ok: true, op: 'delete', path: message.path, existed: files.delete(message.path) };
@@ -809,7 +813,7 @@ function mergeablePrRuntime(options = {}) {
       return jsonResponse({ data: query.includes('viewerDefaultMergeMethod') ? { viewer, repository } : { repository: { pullRequest: pr } } });
     },
   });
-  return { ...runtime, pr, repository, viewer, rulesets, writes, setOutcome(value) { outcome = value; } };
+  return { ...runtime, get kv() { return runtime.kv; }, pr, repository, viewer, rulesets, writes, setOutcome(value) { outcome = value; } };
 }
 
 test('the PR merge button requires a clean direct merge and write permission on the base branch', async () => {
@@ -1084,6 +1088,7 @@ test('card settings persist in /kv and become one-time todos once the PR exists'
   const runtime = createPrRuntime({ github: prGraphql({ number: 7, title: 'Fix login', ci: 'PENDING', threads: [false, true], mergeState: 'BLOCKED' }), kv: { unrelated: 1 } });
   const cardId = (await runtime.tool({ repo: 'octo/repo', head: 'fix/login', base: 'main' })).reply.result.card_id;
   await runtime.click(cardId, 'prui:settings');
+  await runtime.click(cardId, 'prset:scope:global');
   await runtime.click(cardId, 'prset:follow');
   assert.deepEqual(runtime.kv, { unrelated: 1, prCard: { autoRename: false, autoFollow: true } });
   // The toggle state lets the phone draw a native switch.
@@ -1146,6 +1151,7 @@ test('PR cards carry a hidden host archive button and the auto-archive setting',
   assert.doesNotMatch(runtime.lastCard(cardId).html, /data-ghost-pr-open-only="[^"]*"[^>]*>(?:(?!<\/div>).)*data-ghost-task-archive/s);
 
   await runtime.click(cardId, 'prui:settings');
+  await runtime.click(cardId, 'prset:scope:global');
   await runtime.click(cardId, 'prset:archive');
   assert.equal(runtime.kv.prCard.autoArchive, true);
   assert.match(runtime.lastCard(cardId).html, /data-ghost-action="prset:archive" data-ghost-toggle="on" aria-label="关闭「合并后自动归档」"/);
@@ -1164,7 +1170,8 @@ for (const state of ['MERGED', 'CLOSED']) {
     assert.match(runtime.lastCard(cardId).html, /data-ghost-action="prui:settings"/);
     await runtime.click(cardId, 'prui:settings');
     assert.match(runtime.lastCard(cardId).html, /data-ghost-action="prset:archive"/);
-    assert.equal(runtime.lastCard(cardId).height, 280);
+    assert.equal(runtime.lastCard(cardId).height, 330);
+    await runtime.click(cardId, 'prset:scope:global');
     await runtime.click(cardId, 'prset:archive');
     assert.equal(runtime.kv.prCard.autoArchive, true);
     await runtime.tool({ card_id: cardId });
@@ -1527,35 +1534,34 @@ test('card settings pick the auto-follow model with the host picker and hand its
   const route = { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-5-5', effort: 'medium', fastMode: false };
   const pickModel = async (request) => { picks.push(JSON.parse(JSON.stringify(request))); return { ok: true, route }; };
   const picks = [];
-  const runtime = createPrRuntime({ github: prGraphql({ number: 7 }), pickModel,
+  const runtime = createPrRuntime({ github: prGraphql({ number: 7 }), pickModel, kv: { prCard: { autoFollow: true } },
     agentModels: [{ id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', providerId: 'anthropic', providerName: 'Anthropic' }] });
   const cardId = (await runtime.tool({ repo: 'octo/repo', head: 'fix/login', base: 'main' })).reply.result.card_id;
   await runtime.click(cardId, 'prui:settings');
-  // Default is following the task; the choice is a two-way switch.
-  assert.ok(visibleText(runtime.lastCard(cardId).html).includes(zhCopy.prFollowModelTaskHint));
-  // The phone sees only button names, so the selected half says so.
-  assert.match(runtime.lastCard(cardId).html, /data-ghost-action="prset:modelTask" aria-label="跟随当前任务（当前）"/);
-  assert.match(runtime.lastCard(cardId).html, /data-ghost-action="prset:model" aria-label="指定模型"/);
+  await runtime.click(cardId, 'prset:scope:global');
+  // Default is following the task; single-row dropdown carries the clear action metadata.
+  assert.ok(visibleText(runtime.lastCard(cardId).html).includes(zhCopy.prFollowModelTaskShort));
+  assert.match(runtime.lastCard(cardId).html, /data-ghost-action="prset:modelPick"[^>]*data-ghost-model-select="" data-ghost-model-clear-action="prset:modelTask"/);
 
-  await runtime.click(cardId, 'prset:model', { mobilePageId: '12345678-1234-1234-1234-123456789abc' });
+  await runtime.click(cardId, 'prset:modelPick', { mobilePageId: '12345678-1234-1234-1234-123456789abc' });
   // The picker opens on the device that tapped the card.
   assert.deepEqual(picks, [{ mobilePageId: '12345678-1234-1234-1234-123456789abc' }]);
   const chosen = { route, label: 'Sonnet 5.5 · Anthropic' };
-  assert.deepEqual(runtime.kv.prCard, { autoRename: false, autoFollow: false, followModel: chosen, lastFollowModel: chosen });
-  // The chosen model shows as a clickable name; clicking it changes the model.
-  assert.match(runtime.lastCard(cardId).html, /data-ghost-action="prset:modelPick"[^>]*>.*Sonnet 5\.5 · Anthropic<\/span>/);
+  assert.deepEqual(runtime.kv.prCard, { autoRename: false, autoFollow: true, followModel: chosen, lastFollowModel: chosen });
+  // The chosen model shows as a compact single-row trigger (model name + provider subtitle).
+  assert.match(runtime.lastCard(cardId).html, /data-ghost-action="prset:modelPick"[^>]*>.*Sonnet 5\.5<\/span>/);
+  assert.ok(visibleText(runtime.lastCard(cardId).html).includes('Anthropic'));
 
-  await runtime.tool({ card_id: cardId, pr: '7' });
+  await runtime.tool({ card_id: cardId, pr: '7', published: false });
   await runtime.click(cardId, 'pr:follow');
   assert.deepEqual(runtime.agentRuns.at(-1).event.follow_workflow, followWorkflow);
   assert.deepEqual(runtime.agentRuns.at(-1).event.follow_model, {
     model_agent_kind: 'claude-code', provider_id: 'anthropic', model: 'claude-sonnet-5-5', effort: 'medium', fast_mode: false, label: 'Sonnet 5.5 · Anthropic',
   });
 
-  // Back to following the task keeps the chosen model in memory: picking "choose a model" again
-  // restores it without reopening the picker; changing it goes through the model name.
+  // Resetting to task model keeps lastFollowModel in memory; legacy prset:model restores it without reopening the picker.
   await runtime.click(cardId, 'prset:modelTask');
-  assert.deepEqual(runtime.kv.prCard, { autoRename: false, autoFollow: false, lastFollowModel: { route, label: 'Sonnet 5.5 · Anthropic' } });
+  assert.deepEqual(runtime.kv.prCard, { autoRename: false, autoFollow: true, lastFollowModel: { route, label: 'Sonnet 5.5 · Anthropic' } });
   await runtime.click(cardId, 'prset:model');
   assert.equal(picks.length, 1);
   assert.deepEqual(runtime.kv.prCard.followModel, { route, label: 'Sonnet 5.5 · Anthropic' });
@@ -1594,7 +1600,8 @@ test('plugin-engine follow models require acp-plugin provider prefix and fastMod
     });
     const opened = await runtime.tool({ repo: 'octo/repo', head: 'fix/login', base: 'main' });
     await runtime.click(opened.reply.result.card_id, 'prui:settings');
-    await runtime.click(opened.reply.result.card_id, 'prset:model');
+    await runtime.click(opened.reply.result.card_id, 'prset:scope:global');
+    await runtime.click(opened.reply.result.card_id, 'prset:modelPick');
     assert.equal(runtime.kv.prCard?.followModel, undefined);
     assert.ok(visibleText(runtime.lastCard(opened.reply.result.card_id).html).some((line) => line.includes('INVALID_ROUTE')));
   }
@@ -1606,7 +1613,8 @@ test('plugin-engine follow models require acp-plugin provider prefix and fastMod
   });
   const cardId = (await runtime.tool({ repo: 'octo/repo', head: 'fix/login', base: 'main' })).reply.result.card_id;
   await runtime.click(cardId, 'prui:settings');
-  await runtime.click(cardId, 'prset:model');
+  await runtime.click(cardId, 'prset:scope:global');
+  await runtime.click(cardId, 'prset:modelPick');
   assert.deepEqual(runtime.kv.prCard.followModel, { route: validRoute, label: 'Gemini 4 Neon · Antigravity' });
 
   await runtime.tool({ card_id: cardId, pr: '7' });
@@ -1889,6 +1897,8 @@ test('a follow model on another computer or a shared provider keeps its location
   });
   const cardId = (await runtime.tool({ repo: 'octo/repo', head: 'fix/login', base: 'main' })).reply.result.card_id;
   await runtime.click(cardId, 'prui:settings');
+  await runtime.click(cardId, 'prset:scope:global');
+  await runtime.click(cardId, 'prset:follow');
   const remote = { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', effort: 'high', fastMode: false, agentDeviceId: 'mac-mini' };
   await runtime.click(cardId, 'prset:modelPick', { modelSelection: remote });
   assert.deepEqual(runtime.kv.prCard.followModel, { route: remote, label: 'Opus 5.5 · Anthropic · Mac mini' });
@@ -1898,7 +1908,7 @@ test('a follow model on another computer or a shared provider keeps its location
   await runtime.click(cardId, 'prset:modelPick', { modelSelection: shared });
   assert.equal(runtime.kv.prCard.followModel.label, 'GPT-6.1-Sol · OpenAI · 来自 Magi 的分享');
 
-  await runtime.tool({ card_id: cardId, pr: '7' });
+  await runtime.tool({ card_id: cardId, pr: '7', published: false });
   await runtime.click(cardId, 'pr:follow');
   assert.equal(runtime.agentRuns.at(-1).event.follow_model.agent_device_id, 'share:abc');
   // The generic picker (phone, older hosts) only knows this computer: no remote initial value.
@@ -2509,8 +2519,10 @@ test('IM follow settings share card preferences and selected remote model withou
   const ask = await runtime.tool({ repo: 'octo/repo', head: 'feature' });
   const card = await runtime.tool({ card_id: ask.callId, pr: 42 });
   assert.deepEqual(card.reply.result.settings, read.reply.result.settings);
-  // Card switch changes are immediately visible to the IM entry; the reader never consumes card todos.
+  // Global card switch changes are immediately visible to the IM entry; the reader never consumes card todos.
   assert.ok(card.reply.result.todo.some((item) => item.includes('42')));
+  await runtime.click(card.reply.result.card_id, 'prui:settings');
+  await runtime.click(card.reply.result.card_id, 'prset:scope:global');
   await runtime.click(card.reply.result.card_id, 'prset:follow');
   assert.equal((await runtime.tool({}, 'pr_follow_settings')).reply.result.settings.auto_follow, false);
 });
@@ -2816,9 +2828,9 @@ test('follow-up model row stays hidden until PR settings are opened and sets the
 
   await runtime.click(callId, 'prui:settings');
   const openSettingsHtml = runtime.lastCard(callId).html;
-  assert.match(openSettingsHtml, /data-ghost-action="prset:model"[^>]+data-ghost-model-select=""/);
-  await runtime.click(callId, 'prset:model', { modelSelection: route });
-  assert.deepEqual(runtime.kv.prCard.followModel.route, route);
+  assert.match(openSettingsHtml, /data-ghost-action="prset:modelPick"[^>]+data-ghost-model-select=""/);
+  await runtime.click(callId, 'prset:modelPick', { modelSelection: route });
+  assert.deepEqual(savedCard(runtime, callId).overrides.followModel.route, route);
   assert.match(runtime.lastCard(callId).html, /data-ghost-action="prset:modelPick"[^>]+sol/);
   assert.equal(rows.size, 0);
 
@@ -6070,13 +6082,13 @@ test('pause button and schedule guidance work in both host PR summary popovers a
 
   await rt.click(opened.callId, 'prui:settings');
   const settingsHtml = rt.lastCard(opened.callId).html;
-  const panelStart = settingsHtml.lastIndexOf('display:flex;flex-direction:column;padding:8px 8px 10px');
+  const panelStart = settingsHtml.indexOf('<div data-ghost-pr-settings="PR 设置"');
   assert.ok(panelStart > 0, 'manualFollowStop settingsPanel must exist');
   const settingsPanelHtml = settingsHtml.slice(panelStart);
-  assert.match(settingsPanelHtml, /<div style="display:none"><\/div><div style="order:2;/, 'empty first child protects schedule guidance from projectPrCard heading.remove()');
   assert.match(settingsPanelHtml, /查看调度/);
   assert.match(settingsPanelHtml, /已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：old）/);
-  assert.match(settingsPanelHtml, /data-ghost-action="prset:rename"/);
+  assert.match(settingsPanelHtml, /data-ghost-action="prset:scope:pr"[^>]*data-ghost-selected/);
+  assert.match(settingsPanelHtml, /data-ghost-action="prset:archive"/);
   assert.match(settingsHtml, /<button data-ghost-action="prui:settings" aria-label="PR 设置"/, 'gear aria-label stays PR 设置 so projectPrCard dialog title stays PR 设置');
   assert.deepEqual(rows.get('old'), old);
   await rt.click(opened.callId, 'prui:settings');
@@ -6134,13 +6146,13 @@ function projectMobileRichTextLines(html) {
   return text.split('\n').map(l => l.trim()).filter(Boolean);
 }
 
-test('mobile settings projection preserves trailing heading and follow-model lines for default, custom and no-picker configs', async () => {
+test('mobile settings projection exposes structured data-ghost-pr-settings block for default, custom and no-picker configs', async () => {
   const url = 'https://github.com/octo/repo/pull/42';
-  for (const [label, kv, pickModel, expectedTail] of [
-    ['default-model', {}, async () => ({ ok: false }), ['PR 设置', '自动跟进用的模型', '每次跟进用这个任务当时的模型']],
-    ['custom-model', { prCard: { followModel: { label: 'Claude Sonnet', route: { agentKind: 'cc', providerId: 'p', model: 'sonnet', effort: 'high', fastMode: false } } } },
-      async () => ({ ok: false }), ['PR 设置', '自动跟进用的模型']],
-    ['no-model-picker', {}, undefined, ['PR 设置']],
+  for (const [label, kv, pickModel, expectModelLines] of [
+    ['default-model', {}, async () => ({ ok: false }), ['跟进模型', '使用任务当前模型']],
+    ['custom-model', { prCard: { followModel: { label: 'Claude Sonnet · Anthropic', route: { agentKind: 'cc', providerId: 'p', model: 'sonnet', effort: 'high', fastMode: false } } } },
+      async () => ({ ok: false }), ['跟进模型', 'Anthropic']],
+    ['no-model-picker', {}, undefined, []],
   ]) {
     const { hostApi, rows, runs } = followScheduler();
     const rt = createPrRuntime({ github: prGraphql(), hostApi, kv, pickModel });
@@ -6151,16 +6163,18 @@ test('mobile settings projection preserves trailing heading and follow-model lin
     await rt.click(opened.callId, 'prui:settings');
 
     const html = rt.lastCard(opened.callId).html;
+    assert.match(html, /<div data-ghost-pr-settings="PR 设置"/, label);
     const projectedLines = projectMobileRichTextLines(html);
-    const hasModelChoices = html.includes('data-ghost-action="prset:modelTask"') && html.includes('data-ghost-action="prset:model"');
-    const hasModelPicker = html.includes('data-ghost-action="prset:modelPick"');
-    const settingsLineCount = 1 + (hasModelChoices ? (hasModelPicker ? 1 : 2) : 0);
-    const settingsLines = projectedLines.slice(-settingsLineCount);
-    const bodyLines = projectedLines.slice(0, -settingsLineCount);
-
-    assert.deepEqual(settingsLines, expectedTail, label);
-    assert.ok(bodyLines.includes('查看调度'), `${label}: schedule info title should stay in body lines`);
-    assert.ok(bodyLines.some(line => line.includes('已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：old）')), `${label}: schedule guidance with ID should stay in body lines`);
+    assert.ok(projectedLines.includes('生效范围'), `${label}: scope label present`);
+    assert.ok(projectedLines.some((line) => line.includes('仅对 #42 生效')), `${label}: scope context present`);
+    for (const expectedLine of expectModelLines) {
+      assert.ok(projectedLines.includes(expectedLine), `${label}: expected line ${expectedLine}`);
+    }
+    if (!expectModelLines.length) {
+      assert.equal(projectedLines.includes('跟进模型'), false, `${label}: no model row without picker`);
+    }
+    assert.ok(projectedLines.includes('查看调度'), `${label}: schedule info title present`);
+    assert.ok(projectedLines.some((line) => line.includes('已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：old）')), `${label}: schedule guidance with ID present`);
   }
 });
 
@@ -6845,7 +6859,8 @@ test('A1 decoupling hands off to an independent worktree PR task only for settin
     const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true, autoRename: true } } });
     const ask = await rt.tool({ repo: 'octo/repo', head: 'feat/decouple' });
     await rt.click(ask.callId, 'prui:settings');
-    await rt.click(ask.callId, 'prset:independent');
+    await rt.click(ask.callId, 'prset:scope:global');
+    await rt.click(ask.callId, 'prset:followMode:independent');
     assert.equal(rt.kv.prCard.independentFollow, true);
     const opened = await rt.tool({ card_id: ask.callId, pr: 42, published: true });
     assert.deepEqual(opened.reply.result.follow_handoff, {
@@ -6898,7 +6913,7 @@ test('A1 decoupling hands off to an independent worktree PR task only for settin
   }
 });
 
-test('Scheme B auto-merge lives in gear settings, keeps the main card clean, requires explicit human clicks, isolates per-repo scope, rolls back on sync failure, and invalidates on PR changes', async () => {
+test('Scheme B auto-merge lives in 3-scope gear settings, keeps the main card clean, requires explicit human clicks, isolates per-repo scope, rolls back on sync failure, and invalidates on PR changes', async () => {
   const syncCalls = [];
   let failSync = false;
   const { hostApi, rows } = followScheduler();
@@ -6914,44 +6929,39 @@ test('Scheme B auto-merge lives in gear settings, keeps the main card clean, req
 
   const rt = mergeablePrRuntime({ hostApi, kv: { prCard: { autoFollow: true } } });
   rt.viewer.login = 'octocat';
-  // Start with a viewed (unfollowed) card; clicking pr:follow below starts verified follow-up.
+  // Start with a viewed (unfollowed, publishedHere=false) card; enabling PR auto-merge cannot auto-start follow-up until publishedHere or follow is started.
   const cardId = (await rt.tool({ repo: 'octo/repo', pr: 42 })).reply.result.card_id;
-  // Mark publishedHere so clicking pr:follow starts a native schedule directly on this card.
-  const viewedSaved = savedCard(rt, cardId);
-  viewedSaved.publishedHere = true;
-  rt.files.set(`pr-cards/${cardId}.json`, JSON.stringify(viewedSaved));
 
   // 1) Main card face stays clean when auto-merge is off: no footer button and no unsolicited hint.
   assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-(?:on|off)"/);
-  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge"/);
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge"/);
   assert.equal(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeNeedsFollow)), false);
 
-  // Opening gear settings exposes the per-PR toggle (off) with the needs-follow hint until follow starts.
+  // Opening gear settings exposes the unified prset:autoMerge toggle (off, inherited from global).
   await rt.click(cardId, 'prui:settings');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="off"/);
-  assert.match(rt.lastCard(cardId).html, new RegExp(zhCopy.prAutoMergeNeedsFollow));
-  await rt.click(cardId, 'prset:pr-auto-merge');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
+  await rt.click(cardId, 'prset:autoMerge');
   assert.equal(syncCalls.length, 0);
   assert.equal(savedCard(rt, cardId).autoMerge, undefined);
-  await rt.click(cardId, 'prset:repo-auto-merge');
-  assert.equal(syncCalls.length, 0);
   assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeNeedsFollow)));
 
+  // Mark publishedHere and start follow-up cleanly.
+  const viewedSaved = savedCard(rt, cardId);
+  viewedSaved.publishedHere = true;
+  rt.files.set(`pr-cards/${cardId}.json`, JSON.stringify(viewedSaved));
   await rt.click(cardId, 'pr:follow');
   assert.equal(rows.size, 1);
-  // Even after follow starts, auto-merge stays inside gear settings — never on the main card footer.
   assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-(?:on|off)"/);
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="off"/);
-  assert.match(rt.lastCard(cardId).html, new RegExp(zhCopy.prCardAutoMergeHint));
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
 
   // 2) Missing userActionToken is rejected with zero sync calls.
-  await rt.click(cardId, 'prset:pr-auto-merge', { userActionToken: undefined });
+  await rt.click(cardId, 'prset:autoMerge', { userActionToken: undefined });
   assert.equal(syncCalls.length, 0);
   assert.equal(savedCard(rt, cardId).autoMerge, undefined);
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="off"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
 
   // 3) Explicit human click on the settings toggle enables per-PR auto-merge and syncs policy.
-  await rt.click(cardId, 'prset:pr-auto-merge');
+  await rt.click(cardId, 'prset:autoMerge');
   assert.equal(syncCalls.length, 1);
   assert.equal(syncCalls[0].op, 'set-pr');
   assert.equal(syncCalls[0].repo, 'octo/repo');
@@ -6959,27 +6969,27 @@ test('Scheme B auto-merge lives in gear settings, keeps the main card clean, req
   assert.equal(syncCalls[0].actor, 'octocat');
   assert.equal(syncCalls[0].base, 'main');
   assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-(?:on|off)"/);
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="on"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="on"/);
   assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeActive)));
 
   // Turning off via settings fails closed when clear-pr fails, and clears cleanly once sync succeeds.
   failSync = true;
-  await rt.click(cardId, 'prset:pr-auto-merge');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="on"/);
+  await rt.click(cardId, 'prset:autoMerge');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="on"/);
   assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeFailed)));
   failSync = false;
-  await rt.click(cardId, 'prset:pr-auto-merge');
+  await rt.click(cardId, 'prset:autoMerge');
   assert.equal(syncCalls.at(-1).op, 'clear-pr');
   assert.equal(savedCard(rt, cardId).autoMerge, undefined);
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="off"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
   assert.equal(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeActive)), false);
 
   // Legacy pr:auto-merge-on / pr:auto-merge-off actions from pre-existing cards remain compatible.
   await rt.click(cardId, 'pr:auto-merge-on');
   assert.equal(syncCalls.at(-1).op, 'set-pr');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="on"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="on"/);
 
-  // A stopped schedule invalidates a stale card click without persisting policy.
+  // A stopped/paused live schedule invalidates a stale pr:auto-merge-on click without persisting policy.
   rows.get('sch-1').status = 'paused';
   const syncCountBeforePaused = syncCalls.length;
   await rt.click(cardId, 'pr:auto-merge-on');
@@ -6991,33 +7001,33 @@ test('Scheme B auto-merge lives in gear settings, keeps the main card clean, req
   failSync = true;
   await rt.tool({ card_id: cardId });
   assert.equal(savedCard(rt, cardId).autoMerge.revokePending, true);
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="off"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
   rt.pr.baseRef.name = rt.pr.baseRefName = 'main';
   failSync = false;
   await rt.tool({ card_id: cardId });
   assert.equal(savedCard(rt, cardId).autoMerge, undefined);
   assert.equal(syncCalls.at(-1).op, 'clear-pr');
 
-  // 5) Per-repo toggle requires userActionToken, rolls back on sync failure, hides redundant off per-PR row, and applies strictly to this exact repo.
-  if (!savedCard(rt, cardId).settingsOpen) await rt.click(cardId, 'prui:settings');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:repo-auto-merge" data-ghost-toggle="off"/);
+  // 5) Per-repo toggle (via prset:scope:repo) requires userActionToken, rolls back on sync failure,
+  //    propagates to this PR as inherited from repo, and applies strictly to this exact repo.
+  await rt.click(cardId, 'prset:scope:repo');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
   const syncCountBeforeNoToken = syncCalls.length;
-  await rt.click(cardId, 'prset:repo-auto-merge', { userActionToken: undefined });
+  await rt.click(cardId, 'prset:autoMerge', { userActionToken: undefined });
   assert.equal(syncCalls.length, syncCountBeforeNoToken);
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:repo-auto-merge" data-ghost-toggle="off"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
 
   failSync = true;
-  await rt.click(cardId, 'prset:repo-auto-merge');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:repo-auto-merge" data-ghost-toggle="off"/);
+  await rt.click(cardId, 'prset:autoMerge');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
   assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeFailed)));
 
   failSync = false;
-  await rt.click(cardId, 'prset:repo-auto-merge');
+  await rt.click(cardId, 'prset:autoMerge');
   assert.equal(syncCalls.at(-1).op, 'set-repo');
   assert.equal(syncCalls.at(-1).repo, 'octo/repo');
   assert.equal(syncCalls.at(-1).actor, 'octocat');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:repo-auto-merge" data-ghost-toggle="on"/);
-  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="on"/);
   assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeRepoActive)));
 
   // Another repo sharing a KV with octo/repo enabled MUST NOT inherit octo/repo's auto-merge setting!
@@ -7029,21 +7039,34 @@ test('Scheme B auto-merge lives in gear settings, keeps the main card clean, req
   const otherCard = await otherRt.tool({ repo: 'other/proj', pr: 9 });
   assert.equal(visibleText(otherRt.lastCard(otherCard.callId).html).some((line) => line.includes(zhCopy.prAutoMergeRepoActive)), false);
 
-  // Toggling off reads persisted enabled state from KV, clears the repo policy, and restores the per-PR toggle in settings.
-  await rt.click(cardId, 'prset:repo-auto-merge');
-  assert.equal(syncCalls.at(-1).op, 'clear-repo');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:repo-auto-merge" data-ghost-toggle="off"/);
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="off"/);
+  // Per-PR explicit opt-out (deny-pr) overrides repo auto-merge ON cleanly, and reset restores repo inheritance!
+  await rt.click(cardId, 'prset:scope:pr');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="on"/);
+  await rt.click(cardId, 'prset:autoMerge');
+  assert.equal(syncCalls.at(-1).op, 'deny-pr');
+  assert.equal(savedCard(rt, cardId).overrides.autoMerge.enabled, false);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:reset:autoMerge"/);
+  await rt.click(cardId, 'prset:reset:autoMerge');
+  assert.equal(syncCalls.at(-1).op, 'clear-pr');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="on"/);
 
-  // Non-eligible, draft, or terminal cards do not expose the per-PR auto-merge toggle in settings.
+  // Toggling repo off clears the repo policy.
+  await rt.click(cardId, 'prset:scope:repo');
+  await rt.click(cardId, 'prset:autoMerge');
+  assert.equal(syncCalls.at(-1).op, 'clear-repo');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
+
+  // Draft cards show disabled per-PR toggle with draft hint; merged/closed cards omit auto-merge on This PR tab.
+  await rt.click(cardId, 'prset:scope:pr');
   rt.pr.isDraft = true;
   await rt.tool({ card_id: cardId });
-  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"[^>]*disabled/);
   rt.pr.isDraft = false;
   rt.pr.state = 'MERGED';
   rt.pr.merged = true;
   await rt.tool({ card_id: cardId });
-  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge"/);
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge"/);
 });
 
 test('GraphQL RATE_LIMITED falls back to REST with ETag 304, preserves auto-follow, and auto-recovers on reset timer', async () => {
@@ -7428,4 +7451,205 @@ test('rulesets use ETag 304 caching, low GraphQL quota skips merge query, and sh
   assert.equal(lowRes.reply.ok, true);
   assert.equal(gqlQueries.length, 1, 'low GraphQL quota must skip optional PR_MERGE_QUERY');
   assert.ok(nodeCalls.some((c) => c.method === 'recordRateLimitState' && c.params.bucket === 'graphql' && c.params.remaining === 42));
+});
+
+test('3-scope PR settings cascade pr > repo > global, support stage-aware rows, per-field reset and resetAll', async () => {
+  const { hostApi } = followScheduler();
+  const modelGlobal = { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet', effort: 'medium', fastMode: false };
+  const modelRepo = { agentKind: 'codex', providerId: 'openai', model: 'gpt-6-repo', effort: 'high', fastMode: false };
+  const modelPr = { agentKind: 'codex', providerId: 'openai', model: 'gpt-6-pr', effort: 'xhigh', fastMode: false };
+  const rt = createPrRuntime({
+    github: prGraphql({ number: 55 }),
+    hostApi,
+    pickModel: async () => ({ ok: false, errorCode: 'CANCELLED' }),
+    kv: {
+      prCard: {
+        autoFollow: true,
+        autoRename: false,
+        autoArchive: false,
+        followModel: { route: modelGlobal, label: 'Sonnet · Anthropic' },
+      },
+    },
+  });
+
+  // Published open PR: "本 PR" tab shows only live-effective rows (autoMerge, followModel, autoArchive), hiding autoFollow & autoRename.
+  const opened = await rt.tool({ repo: 'octo/repo', pr: 55 });
+  const cardId = opened.callId;
+  await rt.click(cardId, 'prui:settings');
+  let html = rt.lastCard(cardId).html;
+  assert.match(html, /<div data-ghost-pr-settings="PR 设置"/);
+  assert.match(html, /data-ghost-action="prset:scope:pr"[^>]*data-ghost-selected/);
+  assert.match(html, /data-ghost-action="prset:autoMerge"/);
+  assert.match(html, /data-ghost-action="prset:modelPick"/);
+  assert.match(html, /data-ghost-action="prset:archive"/);
+  assert.doesNotMatch(html, /data-ghost-action="prset:follow"/);
+  assert.doesNotMatch(html, /data-ghost-action="prset:rename"/);
+
+  // Switch to "本仓库": shows all 6 structured rows with indented followMode & followModel under autoFollow=on.
+  await rt.click(cardId, 'prset:scope:repo');
+  html = rt.lastCard(cardId).html;
+  assert.match(html, /data-ghost-action="prset:scope:repo"[^>]*data-ghost-selected/);
+  assert.match(html, /data-ghost-action="prset:follow" data-ghost-toggle="on"/);
+  assert.match(html, /data-ghost-action="prset:followMode:current"[^>]*data-ghost-selected/);
+  assert.match(html, /data-ghost-action="prset:modelPick"/);
+  assert.match(html, /data-ghost-action="prset:rename" data-ghost-toggle="off"/);
+  assert.match(html, /data-ghost-action="prset:archive" data-ghost-toggle="off"/);
+
+  // Override followModel and autoArchive at repo scope; PR scope immediately inherits repo.
+  await rt.click(cardId, 'prset:modelPick', { modelSelection: modelRepo });
+  await rt.click(cardId, 'prset:archive');
+  assert.equal(rt.kv.prCard.repoOverrides['octo/repo'].autoArchive, true);
+  assert.equal(rt.kv.prCard.repoOverrides['octo/repo'].followModel.route.model, 'gpt-6-repo');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:resetAll"[^>]*>恢复继承 \(2\)</);
+
+  await rt.click(cardId, 'prset:scope:pr');
+  assert.match(rt.lastCard(cardId).html, /继承仓库/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:archive" data-ghost-toggle="on"/);
+
+  // Override followModel at PR scope -> beats repo; per-field reset returns to repo model.
+  await rt.click(cardId, 'prset:modelPick', { modelSelection: modelPr });
+  assert.equal(savedCard(rt, cardId).overrides.followModel.route.model, 'gpt-6-pr');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:reset:followModel"/);
+  await rt.click(cardId, 'prset:reset:followModel');
+  assert.equal(savedCard(rt, cardId).overrides, undefined);
+  assert.match(rt.lastCard(cardId).html, /gpt-6-repo/);
+
+  // Reset all overrides on repo scope -> restores global inheritance cleanly.
+  await rt.click(cardId, 'prset:scope:repo');
+  await rt.click(cardId, 'prset:resetAll');
+  assert.equal(rt.kv.prCard.repoOverrides, undefined);
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:resetAll"/);
+});
+
+test('global auto-merge requires inline confirmation, supports deny-repo opt-out, and per-PR auto-merge auto-starts follow-up on publishedHere PRs', async () => {
+  const syncCalls = [];
+  const { hostApi, rows } = followScheduler();
+  const baseNodeRequest = hostApi.node.request;
+  hostApi.node.request = async (req) => {
+    if (req.method === 'syncAutoMergePolicy') {
+      syncCalls.push(req.params);
+      return { ok: true, result: { ok: true } };
+    }
+    return baseNodeRequest(req);
+  };
+  const rt = mergeablePrRuntime({ hostApi, kv: { prCard: { autoFollow: false } } });
+  rt.viewer.login = 'octocat';
+  const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+  const cardId = opened.callId;
+  assert.equal(rows.size, 0);
+
+  // 1) Enabling per-PR auto-merge on a publishedHere unfollowed PR auto-starts native follow-up and writes set-pr.
+  await rt.click(cardId, 'prui:settings');
+  await rt.click(cardId, 'prset:autoMerge');
+  assert.equal(rows.size, 1);
+  assert.equal(syncCalls.at(-1).op, 'set-pr');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="on"/);
+
+  // Clear per-PR override before testing global scope.
+  await rt.click(cardId, 'prset:reset:autoMerge');
+  assert.equal(syncCalls.at(-1).op, 'clear-pr');
+
+  // 2) Turning global auto-merge ON opens inline confirm banner without writing policy; Cancel dismisses; Confirm writes set-global.
+  await rt.click(cardId, 'prset:scope:global');
+  const countBeforeGlobal = syncCalls.length;
+  await rt.click(cardId, 'prset:autoMerge');
+  assert.equal(syncCalls.length, countBeforeGlobal);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMergeConfirm"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMergeCancel"/);
+  await rt.click(cardId, 'prset:autoMergeCancel');
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMergeConfirm"/);
+
+  await rt.click(cardId, 'prset:autoMerge');
+  await rt.click(cardId, 'prset:autoMergeConfirm');
+  assert.equal(syncCalls.at(-1).op, 'set-global');
+  assert.equal(rt.kv.prCard.autoMergeGlobal.enabled, true);
+
+  // 3) Switching to repo scope and turning OFF writes deny-repo (explicit opt-out of global).
+  await rt.click(cardId, 'prset:scope:repo');
+  await rt.click(cardId, 'prset:autoMerge');
+  assert.equal(syncCalls.at(-1).op, 'deny-repo');
+  assert.equal(rt.kv.prCard.repoOverrides['octo/repo'].autoMerge.enabled, false);
+});
+
+test('prCardFileCache eliminates repeated pr-cards directory reads when opening and closing PR settings across 316 cards', async () => {
+  const files = new Map();
+  const fileMtimes = new Map();
+  const baseTime = 1_760_000_000_000;
+  for (let i = 0; i < 315; i++) {
+    const id = `00000000-0000-4000-8000-${String(1000 + i).padStart(12, '0')}`;
+    const p = `pr-cards/${id}.json`;
+    files.set(p, JSON.stringify({
+      id, repo: 'other/repo', head: `feat/old-${i}`, base: 'main', stage: 'merged',
+      sessionId: `s-old-${i}`, pr: { number: i + 1, title: `Old #${i + 1}`, url: `https://github.com/other/repo/pull/${i + 1}`, state: 'merged', draft: false },
+    }));
+    fileMtimes.set(p, baseTime + i);
+  }
+  const rt = createPrRuntime({ github: prGraphql({ number: 77 }), files, realStatMeta: true, fileMtimes });
+  const opened = await rt.tool({ repo: 'octo/repo', pr: 77 });
+  const cardId = opened.callId;
+  fileMtimes.set(`pr-cards/${cardId}.json`, baseTime + 999);
+
+  // Warm cache once (e.g. first open), then measure steady-state open/close reads.
+  await rt.click(cardId, 'prui:settings');
+  fileMtimes.set(`pr-cards/${cardId}.json`, baseTime + 1000);
+  await rt.click(cardId, 'prui:settings');
+  fileMtimes.set(`pr-cards/${cardId}.json`, baseTime + 1001);
+
+  const sentBefore = rt.sent.length;
+  await rt.click(cardId, 'prui:settings');
+  fileMtimes.set(`pr-cards/${cardId}.json`, baseTime + 1002);
+  await rt.click(cardId, 'prui:settings');
+
+  const fsOps = rt.sent.slice(sentBefore).filter((m) => m.type === 'fs-request');
+  const readOps = fsOps.filter((m) => m.op === 'read');
+  const listOps = fsOps.filter((m) => m.op === 'list');
+  // Each click: 1 lookupPrCard read + 1 cached list (at most 1 read for self after own write, NEVER 315 stale card reads!) and NO trailing sendPrCard scan.
+  assert.equal(listOps.length, 2, 'exactly one list scan per click (no duplicate trailing scan)');
+  assert.ok(readOps.length <= 4, `expected <=4 read IPCs across open+close with 316 files, got ${readOps.length}`);
+});
+
+test('settings page BroadcastChannel pr-settings-update manages global defaults, repo overrides and reset-repo', async () => {
+  const syncCalls = [];
+  const kv = { prCard: { autoFollow: false } };
+  const rt = createRuntime({
+    localFetch: async (url, init) => {
+      if (url === '/kv') {
+        if (init?.method === 'PUT') Object.assign(kv, JSON.parse(init.body));
+        return { ok: true, json: async () => structuredClone(kv) };
+      }
+      return { ok: true, json: async () => ({}) };
+    },
+    github: async () => ({ ok: true, status: 200, body: JSON.stringify({ data: { viewer: { login: 'octocat' } } }), headers: {} }),
+  });
+  rt.context.cindy.host = { call: async () => ({ content: [{ type: 'text', text: '{"ok":true,"data":[]}' }] }) };
+  rt.context.cindy.node = {
+    request: async (req) => {
+      if (req.method === 'syncAutoMergePolicy') {
+        syncCalls.push(req.params);
+        return { ok: true, result: { ok: true } };
+      }
+      return { ok: false };
+    },
+  };
+  const sendUpdate = async (payload) => {
+    const reqId = `req-${Math.random()}`;
+    rt.channel.onmessage({ data: { type: 'pr-settings-update', reqId, ...payload } });
+    await flushAsync();
+    await flushAsync();
+    return rt.channel.posted.find((m) => m.type === 'pr-settings-updated' && m.reqId === reqId);
+  };
+
+  const r1 = await sendUpdate({ op: 'set', scope: 'global', key: 'autoRename', value: true });
+  assert.equal(r1.ok, true);
+  assert.equal(kv.prCard.autoRename, true);
+
+  const r2 = await sendUpdate({ op: 'set', scope: 'repo', repo: 'octo/repo', key: 'autoMerge', value: true });
+  assert.equal(r2.ok, true);
+  assert.equal(syncCalls.at(-1).op, 'set-repo');
+  assert.equal(kv.prCard.repoOverrides['octo/repo'].autoMerge.enabled, true);
+
+  const r3 = await sendUpdate({ op: 'reset-repo', repo: 'octo/repo' });
+  assert.equal(r3.ok, true);
+  assert.equal(syncCalls.at(-1).op, 'clear-repo');
+  assert.equal(kv.prCard.repoOverrides, undefined);
 });

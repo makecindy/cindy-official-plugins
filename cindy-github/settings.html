@@ -3,23 +3,160 @@
 <head>
 <meta charset="utf-8">
 <!-- GitHub 意识自定义设置区(意识自绘,cindy-ghost:// 沙箱页)。
-     主流程 = 宿主优先复用本机 gh 登录；本页只管理备用 Personal Access Token。
-     PAT 经 /secrets 只写通道一次性交给主机保险库(交出后本页只能查回
-     saved + 尾 4 位指纹,拿不回明文)。GET /secrets 额外回 gh 可用布尔,
-     不回账号或 token。
-     「测试连接」只检查当前生效的 GitHub 连接,由电子脑代跑:本页 fetch('/wake') 叫醒电子脑,经 BroadcastChannel
-     递活,电子脑 cindy.fetch GET /user(PAT 由主机注入)后把用户名广播回来——
-     本页零网络直连,token 字节不经过任何可读回的地方。
-     页面文案按宿主语言(GET /app-context)由 settings.js 经 data-i18n* 属性填入,
-     不支持的语言回退英文。 -->
+     主流程 = 宿主优先复用本机 gh 登录；本页管理 PR 全局默认设置、按仓库单独配置及备用 Personal Access Token。
+     PAT 经 /secrets 只写通道一次性交给主机保险库(交出后本页只能查回 saved + 尾 4 位指纹,拿不回明文)。
+     PR 设置与测试连接经 /wake + BroadcastChannel('cindy-github') 交由电子脑串行写入 /kv 与自动合并策略文件。
+     页面文案按宿主语言(GET /app-context)由 settings.js 经 data-i18n* 属性填入,不支持的语言回退英文。 -->
 <style>
   * { box-sizing: border-box; margin: 0; }
   body {
-    padding: 2px 0 0;
+    padding: 4px 0 12px;
     color: var(--text-primary, #1a1a1a);
     font: 13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
   }
-  /* title 与控制台链接右缩 2px 对齐胶囊输入框的文字视觉边(同 xd-mivo)。 */
+  .section { margin-top: 16px; }
+  .section:first-child { margin-top: 0; }
+  .section-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 0 2px; margin-bottom: 8px;
+  }
+  .section-title { font-size: 13px; font-weight: 600; color: var(--text-primary, #1a1a1a); }
+  .section-sub { font-size: 12px; color: var(--text-tertiary, #8a8a86); margin: -4px 2px 8px; }
+  .card {
+    border: 1px solid var(--border-default, #e4e4e0);
+    border-radius: 12px;
+    background: var(--surface-elevated, #ffffff);
+    overflow: hidden;
+  }
+  .row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 11px 14px;
+    position: relative;
+  }
+  .row + .row::before, .sub-group + .row::before {
+    content: "";
+    position: absolute; top: 0; left: 14px; right: 14px; height: 1px;
+    background: var(--border-default, #e4e4e0);
+    opacity: 0.7;
+  }
+  .row-text { flex: 1 1 auto; min-width: 0; }
+  .row-title { font-size: 13px; line-height: 18px; font-weight: 500; color: var(--text-primary, #1a1a1a); }
+  .row-hint { font-size: 12px; line-height: 16px; color: var(--text-secondary, #666662); margin-top: 2px; }
+  .row-ctrl { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+  .sub-group {
+    margin: 0 14px 10px 22px;
+    padding-left: 12px;
+    border-left: 2px solid var(--border-default, #e4e4e0);
+  }
+  .sub-group .row { padding: 8px 0; }
+  .sub-group .row + .row::before { left: 0; right: 0; }
+  .sub-group[hidden] { display: none; }
+
+  /* 原生 checkbox role="switch" 渲染为 36x20 Cindy 胶囊开关 */
+  input[type="checkbox"][role="switch"] {
+    appearance: none; -webkit-appearance: none;
+    position: relative; flex: none;
+    width: 36px; height: 20px; border-radius: 9999px;
+    background: light-dark(#808080, #787878);
+    cursor: pointer; margin: 0; vertical-align: middle;
+    transition: background-color 140ms ease-out;
+  }
+  input[type="checkbox"][role="switch"]::after {
+    content: ""; position: absolute; top: 2px; left: 2px;
+    width: 16px; height: 16px; border-radius: 50%;
+    background: #fcfcfc;
+    transition: transform 140ms ease-out;
+  }
+  input[type="checkbox"][role="switch"]:checked { background: #417cdd; }
+  input[type="checkbox"][role="switch"]:checked::after { transform: translateX(16px); }
+  input[type="checkbox"][role="switch"]:disabled { opacity: 0.5; cursor: default; }
+  input[type="checkbox"][role="switch"]:focus-visible { outline: 2px solid var(--focus-ring, #417cdd); outline-offset: 2px; }
+
+  .seg {
+    display: inline-flex; gap: 2px; padding: 2px; border-radius: 9999px;
+    background: var(--surface-chip, #efefec);
+  }
+  .seg-btn {
+    height: 26px; padding: 0 10px; border: 0; border-radius: 9999px;
+    background: transparent; color: var(--text-secondary, #666662);
+    font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+  }
+  .seg-btn.active {
+    background: var(--surface-elevated, #ffffff);
+    color: var(--text-primary, #1a1a1a);
+    box-shadow: 0 0 0 1px var(--border-default, #e4e4e0);
+  }
+  .seg-btn:disabled { opacity: 0.5; cursor: default; }
+
+  .model-select {
+    height: 30px; max-width: 220px; padding: 0 8px; border-radius: 8px;
+    border: 1px solid var(--border-default, #e4e4e0);
+    background: var(--surface-elevated, #ffffff);
+    color: var(--text-primary, #1a1a1a);
+    font: inherit; font-size: 12px;
+  }
+  .model-select:disabled { opacity: 0.5; }
+
+  .confirm-box {
+    margin: 0 14px 10px; padding: 10px 12px; border-radius: 10px;
+    border: 1px solid var(--border-default, #e4e4e0);
+    background: var(--surface-chip, #efefec);
+  }
+  .confirm-box[hidden] { display: none; }
+  .confirm-text { font-size: 12px; line-height: 18px; color: var(--text-primary, #1a1a1a); }
+  .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+  .btn-cta {
+    padding: 5px 14px; border-radius: 999px; cursor: pointer;
+    border: 1px solid transparent;
+    background: var(--accent-cta-bg, #1a1a1a); color: var(--accent-pure-cta-fg, #ffffff);
+    font: inherit; font-size: 12px; font-weight: 500;
+  }
+  .btn-cta:disabled { opacity: 0.5; cursor: default; }
+
+  .override-pill {
+    padding: 1px 6px; border-radius: 9999px; font-size: 11px; line-height: 15px; font-weight: 500;
+    background: color-mix(in srgb, #417cdd 14%, transparent); color: #417cdd; white-space: nowrap;
+  }
+  .inherited-tag { font-size: 11px; line-height: 16px; color: var(--text-tertiary, #8a8a86); white-space: nowrap; }
+  .reset-icon {
+    display: inline-grid; place-items: center; width: 24px; height: 24px;
+    border: 0; border-radius: 9999px; background: transparent;
+    color: var(--text-tertiary, #8a8a86); cursor: pointer; font-size: 13px; line-height: 1;
+  }
+  .reset-icon:hover { background: var(--surface-chip, #efefec); color: var(--text-primary, #1a1a1a); }
+  .reset-spacer { display: inline-block; width: 24px; height: 24px; flex: none; }
+
+  .repo-empty { padding: 14px; font-size: 12px; color: var(--text-tertiary, #8a8a86); }
+  .repo-item { position: relative; }
+  .repo-item + .repo-item::before {
+    content: ""; position: absolute; top: 0; left: 14px; right: 14px; height: 1px;
+    background: var(--border-default, #e4e4e0); opacity: 0.7;
+  }
+  .repo-summary {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 11px 14px; cursor: pointer; list-style: none;
+  }
+  .repo-summary::-webkit-details-marker { display: none; }
+  .repo-meta { flex: 1 1 auto; min-width: 0; }
+  .repo-name { font-size: 13px; font-weight: 500; color: var(--text-primary, #1a1a1a); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .repo-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+  .repo-tag {
+    padding: 1px 7px; border-radius: 9999px; font-size: 11px; line-height: 16px;
+    background: var(--surface-chip, #efefec); color: var(--text-secondary, #666662);
+  }
+  .repo-body {
+    border-top: 1px solid var(--border-default, #e4e4e0);
+    background: color-mix(in srgb, var(--surface-chip, #efefec) 35%, var(--surface-elevated, #ffffff));
+  }
+  .repo-body .row { padding: 9px 14px; }
+  .repo-reset-btn {
+    padding: 3px 10px; border-radius: 9999px; font-size: 11px; font-weight: 500;
+    border: 1px solid var(--border-default, #e4e4e0); background: transparent;
+    color: var(--text-secondary, #666662); cursor: pointer; white-space: nowrap; flex: none;
+  }
+  .repo-reset-btn:hover { background: var(--surface-chip, #efefec); }
+
+  /* 兼容既有账号与备用 Token 样式 */
   .label-row { display: flex; align-items: center; gap: 8px; padding-left: 2px; }
   .label-row .name { font-weight: 500; }
   .hint { margin: 7px 2px 0; font-size: 12px; color: var(--text-tertiary, #8a8a86); }
@@ -30,9 +167,6 @@
     padding: 1px 8px; border-radius: 6px; font-size: 11px;
     background: var(--surface-chip, #efefec); color: var(--text-tertiary, #8a8a86);
   }
-  /* 控制台链接:主字色(暗色主题下即白),观感对齐 xd-mivo 设置页「前往控制台获取 ↗」。
-     href 与身份卡 network.secrets[].url 逐字一致,点击经主机外链闸转系统
-     浏览器打开(声明之外的地址会被主机拦下,链接点了没反应)。 */
   .console-link {
     display: inline-block; margin-top: 8px; margin-left: 2px;
     font-size: 12px; font-weight: 500;
@@ -40,7 +174,6 @@
   }
   .console-link:hover { text-decoration: underline; text-underline-offset: 2px; }
   .input-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
-  /* 胶囊输入框 + 眼睛切换,样式与 xd-mivo 设置页逐字对齐。 */
   .pill {
     display: flex; flex: 1 1 auto; align-items: center; height: 32px;
     border: 1px solid var(--border-default, #e4e4e0); border-radius: 999px;
@@ -58,7 +191,6 @@
     background: transparent; color: var(--text-tertiary, #8a8a86); cursor: pointer;
   }
   .icon-btn:hover { background: var(--surface-chip, #efefec); }
-  /* 空框时藏眼睛(已存值读不回,点了必没反应);占位不塌,免输入首字符时行内跳动。 */
   .icon-btn.hidden { visibility: hidden; pointer-events: none; }
   .icon-btn svg { width: 14px; height: 14px; }
   .icon-btn .off { display: none; }
@@ -79,47 +211,126 @@
   }
   .account .who { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .account .tag { font-size: 11px; color: var(--text-tertiary, #8a8a86); flex: 0 0 auto; }
-  .account .mini {
-    padding: 2px 10px; border-radius: 999px; font-size: 11px; cursor: pointer; flex: 0 0 auto;
-    border: 1px solid var(--border-default, #e4e4e0); background: transparent;
-    color: var(--text-secondary, #55554f); font-family: inherit;
-  }
-  .account .mini:hover { background: var(--surface-chip, #efefec); }
+  #follow-status:empty, #status:empty { display: none; }
   #status { margin-top: 8px; font-size: 11px; color: var(--text-tertiary, #8a8a86); min-height: 16px; }
-  #status:empty { display: none; }
 </style>
 </head>
 <body>
-  <div id="legacy-account" hidden>
-  <div class="label-row">
-    <span class="name" data-i18n="accountTitle"></span>
-    <span class="badge">github.com</span>
-  </div>
-  <p class="hint" data-i18n="accountHint"></p>
-  <div id="host-account"></div>
-  </div>
-  <label class="label-row"><input type="checkbox" role="switch" id="follow-after-open" aria-describedby="follow-hint" disabled><span class="name" data-i18n="followLabel"></span></label>
-  <p class="hint" id="follow-hint" data-i18n="followHint"></p>
-  <div id="follow-status" role="status" class="hint"></div>
-  <details id="other-methods">
-  <summary class="subhead" data-i18n="otherMethods"></summary>
-  <p class="hint" data-i18n="fallbackHint"></p>
-  <div id="fallback-account"></div>
-  <div class="input-row" id="token-row">
-    <div class="pill">
-      <input id="token" type="password" data-i18n-placeholder="tokenFormat" autocomplete="off" spellcheck="false">
-      <button id="eye" class="icon-btn" type="button" data-i18n-title="eyeTitle">
-        <svg class="on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
-        <svg class="off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
-      </button>
+  <div id="legacy-account" class="section" hidden>
+    <div class="label-row">
+      <span class="name" data-i18n="accountTitle"></span>
+      <span class="badge">github.com</span>
     </div>
-    <button id="save" class="btn" type="button" data-i18n="save"></button>
+    <p class="hint" data-i18n="accountHint"></p>
+    <div id="host-account"></div>
   </div>
-  <div class="input-row">
-    <button id="test" class="btn" type="button" data-i18n="test"></button>
-    <button id="clear" class="btn" type="button" data-i18n="clear"></button>
+
+  <div class="section">
+    <div class="section-head">
+      <span class="section-title" data-i18n="globalSectionTitle"></span>
+    </div>
+    <p class="section-sub" data-i18n="globalSectionHint"></p>
+    <div class="card">
+      <label class="row">
+        <span class="row-text">
+          <div class="row-title" data-i18n="autoMergeLabel"></div>
+          <div class="row-hint" data-i18n="autoMergeHint"></div>
+        </span>
+        <span class="row-ctrl">
+          <input type="checkbox" role="switch" id="global-auto-merge" disabled>
+        </span>
+      </label>
+      <div id="global-auto-merge-confirm" class="confirm-box" hidden>
+        <div class="confirm-text" data-i18n="autoMergeConfirmText"></div>
+        <div class="confirm-actions">
+          <button id="global-auto-merge-cancel" class="btn" type="button" data-i18n="cancel"></button>
+          <button id="global-auto-merge-confirm-btn" class="btn-cta" type="button" data-i18n="autoMergeConfirmBtn"></button>
+        </div>
+      </div>
+
+      <label class="row">
+        <span class="row-text">
+          <div class="row-title" data-i18n="followLabel"></div>
+          <div class="row-hint" id="follow-hint" data-i18n="followHint"></div>
+        </span>
+        <span class="row-ctrl">
+          <input type="checkbox" role="switch" id="follow-after-open" aria-describedby="follow-hint" disabled>
+        </span>
+      </label>
+      <div id="global-follow-children" class="sub-group" hidden>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title" data-i18n="followModeLabel"></div>
+            <div class="row-hint" data-i18n="followModeHint"></div>
+          </div>
+          <div class="row-ctrl">
+            <div class="seg">
+              <button id="global-mode-current" class="seg-btn active" type="button" data-i18n="followModeCurrent" disabled></button>
+              <button id="global-mode-independent" class="seg-btn" type="button" data-i18n="followModeIndependent" disabled></button>
+            </div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title" data-i18n="followModelLabel"></div>
+            <div class="row-hint" data-i18n="followModelHint"></div>
+          </div>
+          <div class="row-ctrl">
+            <select id="global-follow-model" class="model-select" disabled></select>
+          </div>
+        </div>
+      </div>
+
+      <label class="row">
+        <span class="row-text">
+          <div class="row-title" data-i18n="autoRenameLabel"></div>
+          <div class="row-hint" data-i18n="autoRenameHint"></div>
+        </span>
+        <span class="row-ctrl">
+          <input type="checkbox" role="switch" id="global-auto-rename" disabled>
+        </span>
+      </label>
+
+      <label class="row">
+        <span class="row-text">
+          <div class="row-title" data-i18n="autoArchiveLabel"></div>
+          <div class="row-hint" data-i18n="autoArchiveHint"></div>
+        </span>
+        <span class="row-ctrl">
+          <input type="checkbox" role="switch" id="global-auto-archive" disabled>
+        </span>
+      </label>
+    </div>
+    <div id="follow-status" role="status" class="hint"></div>
   </div>
-  <a class="console-link" href="https://github.com/settings/tokens" data-i18n="tokenLink"></a>
+
+  <div class="section" id="repo-overrides-section">
+    <div class="section-head">
+      <span class="section-title" data-i18n="repoSectionTitle"></span>
+      <span class="badge" id="repo-overrides-count" hidden></span>
+    </div>
+    <div class="card" id="repo-overrides-list"></div>
+  </div>
+
+  <details id="other-methods" class="section">
+    <summary class="subhead" data-i18n="otherMethods"></summary>
+    <p class="hint" data-i18n="fallbackHint"></p>
+    <div id="fallback-account"></div>
+    <div class="input-row" id="token-row">
+      <div class="pill">
+        <input id="token" type="password" data-i18n-placeholder="tokenFormat" autocomplete="off" spellcheck="false">
+        <button id="eye" class="icon-btn" type="button" data-i18n-title="eyeTitle">
+          <svg class="on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <svg class="off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+        </button>
+      </div>
+      <button id="save" class="btn" type="button" data-i18n="save"></button>
+    </div>
+    <div class="input-row">
+      <button id="test" class="btn" type="button" data-i18n="test"></button>
+      <button id="clear" class="btn" type="button" data-i18n="clear"></button>
+    </div>
+    <a class="console-link" href="https://github.com/settings/tokens" data-i18n="tokenLink"></a>
   </details>
   <p id="status"></p>
   <script src="/settings.js"></script>

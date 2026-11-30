@@ -52,11 +52,15 @@ export function readAutoMergePolicy(stateDir) {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return { version: 1, prs: {}, repos: {} };
     }
-    return {
+    const out = {
       version: 1,
       prs: parsed.prs && typeof parsed.prs === 'object' && !Array.isArray(parsed.prs) ? parsed.prs : {},
       repos: parsed.repos && typeof parsed.repos === 'object' && !Array.isArray(parsed.repos) ? parsed.repos : {},
     };
+    if (parsed.global && typeof parsed.global === 'object' && !Array.isArray(parsed.global) && parsed.global.enabled === true) {
+      out.global = parsed.global;
+    }
+    return out;
   } catch {
     return { version: 1, prs: {}, repos: {} };
   }
@@ -85,7 +89,9 @@ export function revokePrAutoMergePolicy(stateDir, { repo, number, authorizedAt, 
 }
 
 /**
- * Match an explicit user auto-merge policy for this exact PR or exact single repo.
+ * Match an explicit user auto-merge policy with 3-tier cascading priority:
+ *   PR (`prs`) > Repo (`repos`) > Global (`global`).
+ * Explicit `enabled: false` at a more specific tier blocks inherited tiers immediately.
  * Requires matching verified GitHub viewer login; per-PR also binds the base branch.
  */
 export function matchAutoMergePolicy(policy, { repo, number, viewer, baseRefName }) {
@@ -97,25 +103,37 @@ export function matchAutoMergePolicy(policy, { repo, number, viewer, baseRefName
   if (!repoKey || !actorKey || !Number.isInteger(prNum) || prNum <= 0 || !base) return null;
 
   const prEntry = policy.prs && policy.prs[`${repoKey}#${prNum}`];
-  if (
-    prEntry &&
-    typeof prEntry === 'object' &&
-    String(prEntry.repo || '').toLowerCase() === repoKey &&
-    Number(prEntry.number) === prNum &&
-    String(prEntry.actor || '').toLowerCase() === actorKey &&
-    String(prEntry.base || '') === base
-  ) {
-    return { scope: 'pr', entry: prEntry };
+  if (prEntry && typeof prEntry === 'object') {
+    if (prEntry.enabled === false) return null;
+    if (
+      String(prEntry.repo || '').toLowerCase() === repoKey &&
+      Number(prEntry.number) === prNum &&
+      String(prEntry.actor || '').toLowerCase() === actorKey &&
+      String(prEntry.base || '') === base
+    ) {
+      return { scope: 'pr', entry: prEntry };
+    }
   }
 
   const repoEntry = policy.repos && policy.repos[repoKey];
+  if (repoEntry && typeof repoEntry === 'object') {
+    if (repoEntry.enabled === false) return null;
+    if (
+      String(repoEntry.repo || '').toLowerCase() === repoKey &&
+      String(repoEntry.actor || '').toLowerCase() === actorKey
+    ) {
+      return { scope: 'repo', entry: repoEntry };
+    }
+  }
+
+  const globalEntry = policy.global;
   if (
-    repoEntry &&
-    typeof repoEntry === 'object' &&
-    String(repoEntry.repo || '').toLowerCase() === repoKey &&
-    String(repoEntry.actor || '').toLowerCase() === actorKey
+    globalEntry &&
+    typeof globalEntry === 'object' &&
+    globalEntry.enabled === true &&
+    String(globalEntry.actor || '').toLowerCase() === actorKey
   ) {
-    return { scope: 'repo', entry: repoEntry };
+    return { scope: 'global', entry: globalEntry };
   }
 
   return null;
@@ -172,11 +190,17 @@ export function shouldBypassProbeForAutoMerge(previous, policy, { repo, number }
   if (previous.verdict !== 'READY') return false;
   if (!previous.headOid || hasBlockedAutoMergeAttempt(previous, previous.headOid)) return false;
   const repoKey = String(repo || '').toLowerCase();
-  const hasAnyPolicy = Boolean(
-    (policy?.prs && policy.prs[`${repoKey}#${number}`]) ||
-    (policy?.repos && policy.repos[repoKey]),
-  );
-  return hasAnyPolicy;
+  const prEntry = policy?.prs && policy.prs[`${repoKey}#${number}`];
+  if (prEntry && typeof prEntry === 'object') {
+    if (prEntry.enabled === false) return false;
+    return true;
+  }
+  const repoEntry = policy?.repos && policy.repos[repoKey];
+  if (repoEntry && typeof repoEntry === 'object') {
+    if (repoEntry.enabled === false) return false;
+    return true;
+  }
+  return Boolean(policy?.global && policy.global.enabled === true);
 }
 
 async function canBypassUpdateRulesets(owner, name, ruleNodes, runRestGet) {

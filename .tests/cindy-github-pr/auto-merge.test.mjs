@@ -12,6 +12,7 @@ import {
   matchAutoMergePolicy,
   readAutoMergePolicy,
   revokePrAutoMergePolicy,
+  shouldBypassProbeForAutoMerge,
   verifyLivePrMergeTarget,
 } from '../../cindy-github/skills/pr/scripts/lib/auto-merge.mjs';
 import { runGate, stateFilePath } from '../../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs';
@@ -501,6 +502,48 @@ test('unknown auto-merge attempt stays blocked when head moves A to B and back t
       out: () => {}, err: () => {},
     });
     assert.equal(calls, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('3-tier auto-merge policy resolves pr > repo > global with explicit deny-pr and deny-repo opt-outs', () => {
+  const dir = makeTempDir();
+  const readyPrev = { merged: false, closed: false, verdict: 'READY', headOid: SHA_A };
+  try {
+    followNode.updateAutoMergePolicyFile({ op: 'set-global', actor: 'Dash', authorizedAt: 1000 }, dir);
+    let policy = readAutoMergePolicy(dir);
+    assert.equal(policy.global?.enabled, true);
+    assert.equal(policy.global?.actor, 'dash');
+    assert.equal(matchAutoMergePolicy(policy, { repo: 'octo/any', number: 1, viewer: 'dash', baseRefName: 'main' })?.scope, 'global');
+    assert.equal(matchAutoMergePolicy(policy, { repo: 'octo/any', number: 1, viewer: 'other', baseRefName: 'main' }), null);
+    assert.equal(shouldBypassProbeForAutoMerge(readyPrev, policy, { repo: 'octo/any', number: 1 }), true);
+
+    // Explicit repo deny overrides global allow.
+    followNode.updateAutoMergePolicyFile({ op: 'deny-repo', repo: 'octo/blocked', authorizedAt: 2000 }, dir);
+    policy = readAutoMergePolicy(dir);
+    assert.equal(matchAutoMergePolicy(policy, { repo: 'octo/blocked', number: 2, viewer: 'dash', baseRefName: 'main' }), null);
+    assert.equal(shouldBypassProbeForAutoMerge(readyPrev, policy, { repo: 'octo/blocked', number: 2 }), false);
+    assert.equal(matchAutoMergePolicy(policy, { repo: 'octo/other', number: 2, viewer: 'dash', baseRefName: 'main' })?.scope, 'global');
+
+    // Explicit PR allow overrides repo deny.
+    followNode.updateAutoMergePolicyFile({ op: 'set-pr', repo: 'octo/blocked', number: 2, actor: 'dash', base: 'main', authorizedAt: 3000 }, dir);
+    policy = readAutoMergePolicy(dir);
+    assert.equal(matchAutoMergePolicy(policy, { repo: 'octo/blocked', number: 2, viewer: 'dash', baseRefName: 'main' })?.scope, 'pr');
+    assert.equal(shouldBypassProbeForAutoMerge(readyPrev, policy, { repo: 'octo/blocked', number: 2 }), true);
+
+    // Explicit PR deny overrides repo allow and global allow.
+    followNode.updateAutoMergePolicyFile({ op: 'deny-pr', repo: 'octo/other', number: 9, authorizedAt: 4000 }, dir);
+    policy = readAutoMergePolicy(dir);
+    assert.equal(matchAutoMergePolicy(policy, { repo: 'octo/other', number: 9, viewer: 'dash', baseRefName: 'main' }), null);
+    assert.equal(shouldBypassProbeForAutoMerge(readyPrev, policy, { repo: 'octo/other', number: 9 }), false);
+
+    // Clearing all entries returns the canonical empty policy shape.
+    followNode.updateAutoMergePolicyFile({ op: 'clear-pr', repo: 'octo/blocked', number: 2 }, dir);
+    followNode.updateAutoMergePolicyFile({ op: 'clear-pr', repo: 'octo/other', number: 9 }, dir);
+    followNode.updateAutoMergePolicyFile({ op: 'clear-repo', repo: 'octo/blocked' }, dir);
+    followNode.updateAutoMergePolicyFile({ op: 'clear-global' }, dir);
+    assert.deepEqual(readAutoMergePolicy(dir), { version: 1, prs: {}, repos: {} });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
