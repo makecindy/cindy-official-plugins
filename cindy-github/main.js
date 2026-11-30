@@ -3025,6 +3025,7 @@ async function prOtherTask(owner, callId, sessionId, localCard, toLatest, stateO
   if (owner.head) local.head = owner.head;
   if (owner.base) local.base = owner.base;
   local.settingsApplied = true;
+  delete local.publishPending;
   local.pending = null;
   local.scheduleAction = null;
   local.followNotice = null;
@@ -5818,6 +5819,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
   var prefetchedListError = null;
   var settingsAppliedBefore = card.settingsApplied;
   var publishedHereBefore = card.publishedHere;
+  var publishPendingBefore = Boolean(card.publishPending);
   var readyFollowPendingBefore = Boolean(card.readyFollowPending);
   var readyAfterPublish = updating && prFresh && wasDraft &&
     Boolean(card.pr && !card.pr.draft) && card.publishedHere === true && !card.followedEver;
@@ -5829,23 +5831,34 @@ async function prCardTool(args, callId, fromLegacyStop) {
   // A prior lookup or `published: false` display marks `settingsApplied = true` without
   // claiming publication here. A subsequent `published: true` in the same session still
   // applies post-publish preferences once, provided follow-up was never started or declined.
-  var promoteToPublished = a.published === true && card.stage === 'open' && !card.publishedHere &&
-    !card.followedEver && !card.followDeclined && !card.following && !card.scheduleId && !card.pending && !legacyFollow;
+  // Keep pending publish intent across unreadable-settings, transient-fetch, or delivery retries
+  // so recovery still runs independent-task decoupling checks on ordinary refreshes.
+  var canPromotePublished = card.stage === 'open' && !card.publishedHere &&
+    !wasPendingStop && !card.followedEver && !card.followDeclined && !card.following &&
+    !card.scheduleId && !card.pending && !legacyFollow && a.published !== false;
+  if (!canPromotePublished) {
+    delete card.publishPending;
+  }
+  var publishIntent = a.published === true || card.publishPending === true;
+  var promoteToPublished = publishIntent && canPromotePublished && Boolean(card.settingsApplied);
   var needPublishSettings = card.stage === 'open' && (!card.settingsApplied || promoteToPublished);
   var needReadyFollow = card.stage === 'open' && !card.followDeclined && !needPublishSettings &&
     (readyAfterPublish || card.readyFollowPending === true) && !card.followedEver;
+  if (needPublishSettings && publishIntent && canPromotePublished && (!prFresh || settings.unreadable)) {
+    card.publishPending = true;
+  }
   if ((needPublishSettings || needReadyFollow) && prFresh && settings.unreadable) {
     // Unreadable settings are not "all off": keep the one-time to-do list for the next call.
-    if (promoteToPublished) card.settingsApplied = false;
     notes.push(t('prSettingsLater'));
   }
   if (needPublishSettings && prFresh && !settings.unreadable) {
+    delete card.publishPending;
     card.settingsApplied = true;
     card.publishedHere = true;
     var wantsAutoFollow = !legacyFollow && settings.autoFollow && !card.followDeclined && !wasPendingStop && card.pending !== 'stop' && !card.following && !card.followedEver && !card.scheduleId && !card.pr.draft;
     var decoupleReason = null;
     var otherActivePrSchedules = 0;
-    if (wantsAutoFollow && a.published === true) {
+    if (wantsAutoFollow && publishIntent) {
       if (settings.independentFollow) {
         decoupleReason = 'setting';
       } else if (a.session_context && a.session_context.goal_active === true) {
@@ -5950,8 +5963,14 @@ async function prCardTool(args, callId, fromLegacyStop) {
     var nextReadyPending = needReadyFollow ? true : readyFollowPendingBefore;
     var readyRestored = Boolean(card.readyFollowPending) !== nextReadyPending;
     if (readyRestored) card.readyFollowPending = nextReadyPending;
+    var nextPublishPending = (needPublishSettings && publishIntent && canPromotePublished) ? true : publishPendingBefore;
+    var publishPendingRestored = Boolean(card.publishPending) !== nextPublishPending;
+    if (publishPendingRestored) {
+      if (nextPublishPending) card.publishPending = true;
+      else delete card.publishPending;
+    }
     var publishedHereChanged = card.publishedHere !== publishedHereBefore;
-    if (card.settingsApplied !== settingsAppliedBefore || publishedHereChanged || released || readyRestored) {
+    if (card.settingsApplied !== settingsAppliedBefore || publishedHereChanged || publishPendingRestored || released || readyRestored) {
       card.settingsApplied = settingsAppliedBefore;
       if (publishedHereBefore === undefined) delete card.publishedHere; else card.publishedHere = publishedHereBefore;
       await savePrCardRetry(card);

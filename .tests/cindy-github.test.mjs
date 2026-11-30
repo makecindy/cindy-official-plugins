@@ -4591,6 +4591,91 @@ test('a follow-up published: true call still starts auto-follow after an earlier
     assert.equal(recovered.reply.result.follow_state, 'active');
     assert.equal(rows.size, 1);
   }
+
+  // 4. Recovery after unreadable settings (both promoted and first-time published: true) must still run
+  // independentFollow / goal_active / multi_pr_session decoupling checks on an ordinary refresh.
+  for (const scenario of [
+    { label: 'promoted + independentFollow', priorFalse: true, kv: { autoFollow: true, autoRename: true, independentFollow: true }, expectedReason: 'setting' },
+    { label: 'promoted + goal_active', priorFalse: true, kv: { autoFollow: true, autoRename: true }, sessionContext: { session_id: 's1', goal_active: true }, expectedReason: 'goal_active' },
+    { label: 'promoted + multi_pr_session', priorFalse: true, kv: { autoFollow: true, autoRename: true }, otherPrSchedule: true, expectedReason: 'multi_pr_session' },
+    { label: 'initial + independentFollow', priorFalse: false, kv: { autoFollow: true, autoRename: true, independentFollow: true }, expectedReason: 'setting' },
+  ]) {
+    const { hostApi, rows, calls } = followScheduler();
+    if (scenario.otherPrSchedule) {
+      rows.set('sch-other', taskSchedule('sch-other', 's1', {
+        command: 'node "/approved skills/agent-skills/skills/_root__cindy-github--pr/scripts/pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/octo/repo/pull/10',
+        timeoutMs: 180000,
+      }));
+      rows.get('sch-other').prTrigger = { url: 'https://github.com/octo/repo/pull/10', change: 'any' };
+    }
+    const baseCtx = scenario.sessionContext || { session_id: 's1' };
+    const options = { github: prGraphql(), hostApi, kvFails: false, kv: { prCard: { ...scenario.kv } } };
+    const rt = createPrRuntime(options);
+    let cardId;
+    if (scenario.priorFalse) {
+      const first = await rt.tool({ repo: 'octo/repo', pr: 42, published: false, session_context: baseCtx });
+      assert.equal(first.reply.ok, true, scenario.label);
+      cardId = first.callId;
+    }
+
+    options.kvFails = true;
+    const promoted = await rt.tool({ repo: 'octo/repo', pr: 42, published: true, session_context: baseCtx });
+    assert.equal(promoted.reply.ok, true, scenario.label);
+    assert.ok(promoted.reply.result.note.includes(zhCopy.prSettingsLater), scenario.label);
+    cardId = cardId || promoted.callId;
+    assert.equal(savedCard(rt, cardId).publishPending, true, scenario.label);
+
+    options.kvFails = false;
+    const recovered = await rt.tool({ card_id: cardId, session_context: baseCtx });
+    assert.equal(recovered.reply.ok, true, scenario.label);
+    assert.equal(recovered.reply.result.follow_handoff?.recommended, true, scenario.label);
+    assert.equal(recovered.reply.result.follow_handoff?.reason, scenario.expectedReason, scenario.label);
+    assert.equal(recovered.reply.result.todo.length, 1, scenario.label);
+    assert.match(recovered.reply.result.todo[0], /独立跟进任务.*use_worktree: true/, scenario.label);
+    assert.equal(calls.includes('schedule_create'), false, scenario.label);
+    assert.equal(savedCard(rt, cardId).publishPending, undefined, scenario.label);
+  }
+
+  // 5. Delivery failure during promoted published: true preserves publishPending for an ordinary card_id retry,
+  // while an explicit published: false clears pending publish intent.
+  {
+    const { hostApi, rows, calls } = followScheduler();
+    const options = { github: prGraphql(), hostApi, refuseCards: false, kv: { prCard: { autoFollow: true, autoRename: true, independentFollow: true } } };
+    const rt = createPrRuntime(options);
+    const first = await rt.tool({ repo: 'octo/repo', pr: 42, published: false });
+    assert.equal(first.reply.ok, true);
+
+    options.refuseCards = true;
+    const undelivered = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(undelivered.reply.ok, false);
+    assert.equal(undelivered.reply.message, zhCopy.prCardNotDelivered);
+    assert.equal(savedCard(rt, first.callId).publishPending, true);
+
+    options.refuseCards = false;
+    const retried = await rt.tool({ card_id: first.callId });
+    assert.equal(retried.reply.ok, true);
+    assert.equal(retried.reply.result.follow_handoff?.reason, 'setting');
+    assert.equal(calls.includes('schedule_create'), false);
+    assert.equal(rows.size, 0);
+  }
+
+  {
+    const { hostApi, rows } = followScheduler();
+    const options = { github: prGraphql(), hostApi, kvFails: false, kv: { prCard: { autoFollow: true } } };
+    const rt = createPrRuntime(options);
+    const first = await rt.tool({ repo: 'octo/repo', pr: 42, published: false });
+    options.kvFails = true;
+    await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(savedCard(rt, first.callId).publishPending, true);
+
+    options.kvFails = false;
+    const cancelled = await rt.tool({ card_id: first.callId, pr: 42, published: false });
+    assert.equal(cancelled.reply.ok, true);
+    assert.equal(savedCard(rt, first.callId).publishPending, undefined);
+    const refresh = await rt.tool({ card_id: first.callId });
+    assert.equal(refresh.reply.ok, true);
+    assert.equal(rows.size, 0);
+  }
 });
 
 test('first publish pr_card does not let following: false suppress auto-follow and binds schedule to the dedicated task after source settings check', async () => {
