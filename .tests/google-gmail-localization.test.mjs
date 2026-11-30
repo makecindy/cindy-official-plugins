@@ -10,7 +10,7 @@ const read = file => readFileSync(new URL('../google-gmail/' + file, import.meta
 const mainSource = read('main.js');
 const settingsSource = read('settings.js');
 const settingsHtml = read('settings.html');
-const gogSource = read('node/gog.cjs');
+const gmailSource = read('node/gmail.cjs');
 const mimeSource = read('node/mailMime.cjs');
 const { MESSAGES: workerMessages, workerMessage, draftBodyErrorMessage } = require('../google-gmail/node/mailMime.cjs');
 
@@ -57,10 +57,11 @@ test('runtime, worker and settings tables have identical keys and placeholders i
 
 test('every referenced message key exists and no table key is unused', () => {
   const mainKeys = new Set([...mainSource.matchAll(/\bt\('(\w+)'/g)].map(m => m[1]));
-  const workerKeys = new Set([...(gogSource + mimeSource).matchAll(/(?:\btext\(|workerMessage\([^,()]+, )'(\w+)'/g)].map(m => m[1]));
-  // draftWriteFailure maps execution states to keys through an object literal.
-  for (const key of ['draftNotSaved', 'draftSavedReceiptUnverified', 'draftSaveUnknown']) {
-    assert.match(gogSource, new RegExp(`: '${key}'`));
+  const workerKeys = new Set([...(gmailSource + mimeSource).matchAll(/(?:\btext\(|workerMessage\([^,()]+, )'(\w+)'/g)].map(m => m[1]));
+  // draftWriteFailure and draftSendFailure map execution states to keys through object literals.
+  for (const key of ['draftNotSaved', 'draftSavedReceiptUnverified', 'draftSaveUnknown',
+    'draftSendNotExecuted', 'draftSendReceiptUnverified', 'draftSendUnknown']) {
+    assert.match(gmailSource, new RegExp(`: '${key}'`));
     workerKeys.add(key);
   }
   const settingsKeys = new Set([...settingsSource.matchAll(/\bt\('(\w+)'/g)].map(m => m[1]).concat(['title', 'scopeHint', 'connect', 'reauth']));
@@ -77,18 +78,18 @@ test('no hardcoded Chinese copy remains outside comments and the zh-CN and ja ta
   const stripComments = text => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/<!--[\s\S]*?-->/g, '');
   const cjkTables = /\n( +)(?:'zh-CN'|ja): \{[\s\S]*?\n\1\},(?=\n)/g;
   for (const [label, text] of [['main.js', mainSource], ['settings.js', settingsSource], ['settings.html', settingsHtml],
-    ['node/gog.cjs', gogSource], ['node/mailMime.cjs', mimeSource]]) {
+    ['node/gmail.cjs', gmailSource], ['node/mailMime.cjs', mimeSource]]) {
     const outside = stripComments(text).replace(cjkTables, '\n');
     assert.deepEqual(outside.split('\n').filter(line => hanRe.test(line)), [], label);
   }
-  for (const source of [mainSource, settingsSource, gogSource, mimeSource]) assert.doesNotMatch(stripComments(source), /navigator\.language/);
+  for (const source of [mainSource, settingsSource, gmailSource, mimeSource]) assert.doesNotMatch(stripComments(source), /navigator\.language/);
 });
 
-test('zh-CN copy is the previous Simplified Chinese text, unchanged for Chinese users', () => {
+test('zh-CN copy preserves Simplified Chinese guidance for Chinese users', () => {
   const zh = mainMessages['zh-CN'];
   assert.equal(zh.accountServiceUnreachable, '无法连接 Cindy 本地账号服务，请稍后重试；若持续失败，请重新打开 Gmail 插件详情检查服务状态');
   assert.equal(zh.noAccount, '尚未连接账号，请到「{plugin}」详情页单独授权');
-  assert.equal(zh.sendRequiresDraft, '邮件未发送。请先用 drafts create / drafts reply / drafts reply-all 创建并展示草稿，再用 drafts send 发送；Cindy 公共流程会提供 10 秒撤销窗口。不要绕过草稿流程直接发送。');
+  assert.equal(zh.sendRequiresDraft, '邮件未发送。请先用 draft / reply_all / reply / forward 创建并展示草稿，再用 send_draft 发送；Cindy 公共流程会提供 10 秒撤销窗口。不要绕过草稿流程直接发送。');
   assert.equal(zh.outcomeUnknown, '无法确认邮箱操作结果，请先核对邮箱中的实际状态，不要重复发送、保存或删除。');
   const worker = workerMessages['zh-CN'];
   assert.equal(worker.draftSavedReceiptUnverified, '草稿已保存但未发送：无法完整核对 Gmail 回执，请先重新读取或到 Gmail 检查，不要重复创建、保存或发送。');
@@ -121,10 +122,10 @@ test('agent-safety meaning survives in every locale', () => {
     [mainMessages, ['notExecuted', 'multipleAccounts', 'accountNotFound', 'accountReauth', 'unknownTool', 'runtimeMissing'], 'notExecuted'],
     [mainMessages, ['markReadUnknown', 'earlierDraftUnconfirmed', 'executedUnreturned', 'outcomeUnknown'], 'doNotRepeat'],
     [mainMessages, ['sendRequiresDraft'], 'notSent'],
-    [workerMessages, ['draftSavedReceiptUnverified', 'draftSaveUnknown', 'draftSavedReadBackUnverified'], 'doNotRepeat'],
+    [workerMessages, ['draftSavedReceiptUnverified', 'draftSaveUnknown', 'draftSavedReadBackUnverified', 'draftSendReceiptUnverified', 'draftSendUnknown'], 'doNotRepeat'],
     [workerMessages, ['draftNotSaved', 'draftSavedReceiptUnverified', 'draftSaveUnknown', 'composeFieldsIncomplete', 'composeReadFailed',
-      'composeHeadersInvalid', 'composeHtmlDraft', 'draftSavedReadBackUnverified', 'draftSaveUnconfirmed', 'draftSavedNoReadBack', 'draftSavedMismatch'], 'notSent'],
-    [workerMessages, ['inlineImagesNotPreserved', 'draftAttachmentsUnverified', 'htmlDraftFieldsOnly', 'tooManyAttachments', 'attachmentReadIncomplete', 'attachmentSizeInvalid'], 'unchanged'],
+      'composeHeadersInvalid', 'composeHtmlDraft', 'draftSavedReadBackUnverified', 'draftSavedNoReadBack', 'draftSavedMismatch', 'draftSendNotExecuted'], 'notSent'],
+    [workerMessages, ['inlineImagesNotPreserved', 'draftAttachmentsUnverified', 'tooManyAttachments', 'attachmentReadIncomplete', 'attachmentSizeInvalid'], 'unchanged'],
   ];
   for (const [messages, keys, mark] of cases) {
     for (const locale of hostLocales) for (const key of keys) assert.match(messages[locale][key], marks[mark][locale], `${locale}.${key} ${mark}`);
@@ -167,11 +168,11 @@ function mainHarness(options = {}) {
     unknownTool: async () => (await call('gmail_missing')).message };
 }
 
-test('zh-CN tool results are byte-identical to the previous hardcoded strings', async () => {
+test('zh-CN tool results match expected Simplified Chinese guidance', async () => {
   const f = mainHarness({ accounts: [] });
   assert.equal((await f.call('gmail_accounts')).message, '尚未连接账号，请到「Gmail」详情页单独授权');
   assert.equal(await f.unknownTool(), '尚未执行：未知工具，请重新查看当前插件工具列表。');
-  assert.equal((await f.call('gmail_run', { command: ['list'], session_context: {} })).message,
+  assert.equal((await f.call('gmail', { action: 'list_labels', session_context: {} })).message,
     '尚未执行：尚未连接账号，请到「Gmail」详情页单独授权');
 });
 
@@ -196,14 +197,14 @@ for (const locale of ['ja', 'ko']) {
     const f = mainHarness({ locale });
     const table = mainMessages[locale];
     assert.equal(await f.unknownTool(), table.unknownTool);
-    assert.equal((await f.call('gmail_run', { command: ['list'] })).message, table.runtimeMissing);
-    assert.equal((await f.call('gmail_run', { command: ['send'], session_context: { workdir_is_read_only: false } })).message,
+    assert.equal((await f.call('gmail', { action: 'list_labels' })).message, table.runtimeMissing);
+    assert.equal((await f.call('gmail', { action: 'send', session_context: { workdir_is_read_only: false } })).message,
       '[not_executed] ' + table.sendRequiresDraft);
-    const result = await f.call('gmail_run', { command: ['search'], arguments: ['in:inbox'], session_context: {} });
+    const result = await f.call('gmail', { action: 'search', query: 'in:inbox', session_context: {} });
     assert.equal(result.ok, true);
     assert.equal(f.nodeRequests.length, 1);
     assert.equal(f.nodeRequests[0].params.locale, locale);
-    assert.deepEqual(f.nodeRequests[0].params.command, ['search']);
+    assert.equal(f.nodeRequests[0].params.action, 'search');
     const none = mainHarness({ locale, accounts: [] });
     assert.equal((await none.call('gmail_accounts')).message, table.noAccount.replace('{plugin}', 'Gmail'));
   });
@@ -215,7 +216,7 @@ test('host-context-changed switches runtime and worker locale without another ap
   for (const [context, expected] of [[{ region: 'global', locale: 'ko' }, 'ko'], [{ locale: 'ja' }, 'ja'], [{ locale: 'xx' }, 'en'], [undefined, 'en']]) {
     await f.hostMessage({ type: 'host-context-changed', context });
     assert.equal(await f.unknownTool(), mainMessages[expected].unknownTool, expected);
-    await f.call('gmail_run', { command: ['search'], session_context: {} });
+    await f.call('gmail', { action: 'search', session_context: {} });
     assert.equal(f.nodeRequests.at(-1).params.locale, expected);
   }
   assert.equal(f.appContextRequests.length, 1);
@@ -235,7 +236,7 @@ test('a locale change during the app-context request wins over the stale reply',
 test('concurrent tool calls share one app-context request and wait for the Host locale', async () => {
   let resolve;
   const f = mainHarness({ appContext: () => new Promise(done => { resolve = done; }) });
-  const calls = [1, 2, 3].map(() => f.call('gmail_run', { command: ['search'], session_context: {} }));
+  const calls = [1, 2, 3].map(() => f.call('gmail', { action: 'search', session_context: {} }));
   await flush();
   assert.equal(f.appContextRequests.length, 1);
   assert.equal(f.nodeRequests.length, 0, 'no worker request before the locale is known');
@@ -266,10 +267,10 @@ test('a hung app-context lookup is waited for once per tool call, then retried o
   const english = mainMessages.en;
   const cases = [
     ['gmail_accounts', {}, result => assert.equal(result.ok, true)],
-    ['gmail_run', { command: ['search'], arguments: ['in:inbox'], session_context: {} }, result => assert.equal(result.ok, true)],
+    ['gmail', { action: 'search', query: 'in:inbox', session_context: {} }, result => assert.equal(result.ok, true)],
     // Reaches account listing and selection, then stops at the missing cindy.fetch.
     ['gmail_read_message', { url: 'https://mail.google.com/mail/u/0/#inbox/abcdef1234' }, result => assert.equal(result.ok, false)],
-    ['gmail_run', { command: ['list'], account: 'acc-missing', session_context: {} },
+    ['gmail', { action: 'list_labels', account: 'acc-missing', session_context: {} },
       result => assert.equal(result.message, english.accountNotFound)],
   ];
   for (const [index, [tool, args, check]] of cases.entries()) {
@@ -320,7 +321,7 @@ function cardHarness() {
       node: { request: async request => {
         requests.push(copy(request));
         if (request.method === 'compose') return { ok: true, result: { ok: true, execution: 'executed', data: { draftId: 'draft-test', readBack: copy(readBack) } } };
-        if (request.params.command[0] === 'search' && runReply) return runReply;
+        if (request.params.action === 'search' && runReply) return runReply;
         return { ok: true, result: { ok: true, execution: 'executed', data: { draftId: 'draft-test', readBack: copy(readBack) } } };
       } },
     },
@@ -335,10 +336,10 @@ function cardHarness() {
   };
   return { appContext, requests, fire, session, waits: () => timers.filter(timer => timer.ms === 3000).map(timer => timer.ms),
     holdSearch: reply => { runReply = reply; },
-    tool: (callId, args) => dispatch({ type: 'tool-call', tool: 'gmail_run', callId, args: { session_context: session, ...args } }),
+    tool: (callId, args) => dispatch({ type: 'tool-call', tool: 'gmail', callId, args: { session_context: session, ...args } }),
     // A draft card shown while the Host never answered, so no locale is known yet.
     async showCard() {
-      const shown = this.tool('call-card', { command: ['drafts', 'get'], arguments: ['draft-test'] });
+      const shown = this.tool('call-card', { action: 'get_draft', draft_id: 'draft-test' });
       await flush();
       await fire(3000);
       await shown;
@@ -363,7 +364,7 @@ test('a card autosave during a tool call\'s pending lookup waits for that same r
   const f = cardHarness();
   const key = await f.showCard();
   assert.equal(f.appContext.length, 1);
-  const search = f.tool('call-search', { command: ['search'], arguments: ['in:inbox'] });
+  const search = f.tool('call-search', { action: 'search', query: 'in:inbox' });
   await flush();
   assert.equal(f.appContext.length, 2, 'the tool call is waiting for the Host');
   const saving = f.editCard(key);
@@ -373,7 +374,7 @@ test('a card autosave during a tool call\'s pending lookup waits for that same r
   f.appContext[1]({ ok: true, context: { locale: 'ja' } });
   await Promise.all([saving, search]);
   assert.deepEqual(f.composeLocales(), ['ja']);
-  assert.equal(f.requests.find(request => request.params.command?.[0] === 'search').params.locale, 'ja');
+  assert.equal(f.requests.find(request => request.params.action === 'search').params.locale, 'ja');
 });
 
 test('a card autosave after a timed-out lookup asks the Host itself while a tool call is still running', async () => {
@@ -381,11 +382,11 @@ test('a card autosave after a timed-out lookup asks the Host itself while a tool
   const key = await f.showCard();
   let releaseSearch;
   f.holdSearch(new Promise(resolve => { releaseSearch = resolve; }));
-  const search = f.tool('call-search', { command: ['search'], arguments: ['in:inbox'] });
+  const search = f.tool('call-search', { action: 'search', query: 'in:inbox' });
   await flush();
   await f.fire(3000);
   await flush();
-  const searchRequest = f.requests.find(request => request.params.command?.[0] === 'search');
+  const searchRequest = f.requests.find(request => request.params.action === 'search');
   assert.equal(searchRequest.params.locale, 'en', 'the tool call fell back to English after its one wait');
   const saving = f.editCard(key);
   await flush();
@@ -400,9 +401,9 @@ test('a card autosave after a timed-out lookup asks the Host itself while a tool
 test('draft callbacks made for a tool call reuse its single wait', async () => {
   const f = cardHarness();
   const key = await f.showCard();
-  // An unsaved card edit makes drafts update write through the mail SDK.
+  // An unsaved card edit makes update_draft write through the mail SDK.
   await f.editCard(key, { autosave: false });
-  const update = f.tool('call-update', { command: ['drafts', 'update'], arguments: ['draft-test'], options: {} });
+  const update = f.tool('call-update', { action: 'update_draft', draft_id: 'draft-test' });
   await flush();
   assert.equal(f.appContext.length, 2);
   await f.fire(3000);
@@ -414,8 +415,8 @@ test('draft callbacks made for a tool call reuse its single wait', async () => {
 
 function workerContext() {
   const ctx = createContext({ Buffer, __dirname: '/fixture', process: { env: {}, on() {} },
-    require: name => name === '../vendor/gog/binaries.json' ? {} : name === './mailMime.cjs' ? require('../google-gmail/node/mailMime.cjs') : require(name) });
-  runInContext(gogSource.split('const input = readline.createInterface')[0], ctx);
+    require: name => name === './mailMime.cjs' ? require('../google-gmail/node/mailMime.cjs') : require(name) });
+  runInContext(gmailSource.split('const input = readline.createInterface')[0], ctx);
   return ctx;
 }
 
