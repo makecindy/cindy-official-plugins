@@ -264,6 +264,8 @@ async function main() {
       canCleanupLocal: plan.canCleanupLocal,
       canSyncPrimary: plan.canSyncPrimary,
       canFastForwardPrimary: plan.canFastForwardPrimary,
+      archiveBlockedByDirtyWorktree: plan.archiveBlockedByDirtyWorktree,
+      canCleanDeclaredNoise: plan.canCleanDeclaredNoise,
       blockers: plan.blockers,
       notes: plan.notes,
       commands: plan.canCleanupLocal

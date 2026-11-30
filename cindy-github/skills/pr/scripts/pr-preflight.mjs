@@ -180,7 +180,7 @@ export function preflight(target, options = {}) {
     }
   }
   const dirty = git(root, ['status', '--porcelain']).out;
-  if (dirty) warns.push(`${dirty.split('\n').length} uncommitted change(s): commit what belongs to this PR; leave the rest alone.`);
+  if (dirty) warns.push(`${dirty.split('\n').length} uncommitted change(s): commit what belongs to this PR, remove scratch files you created in the worktree, and leave user changes or reusable build/editor outputs alone until merge.`);
   const gap = git(root, ['rev-list', '--count', `HEAD..origin/${base}`]);
   if (gap.ok && Number(gap.out) > 0) notes.push(`origin/${base} is ${gap.out} commit(s) ahead. If the repository wants branches current, merge it in before the final checks.`);
   checkPrettier(root, base, warns, notes);

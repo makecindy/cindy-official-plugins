@@ -141,6 +141,23 @@ export function planLocalCleanup({
   const canSyncPrimary = primaryReadable && !primaryDirty;
   // Without a cleanup the primary checkout is never switched: only fast-forward the base branch it is already on.
   const canFastForwardPrimary = Boolean(terminal) && Boolean(merged) && canSyncPrimary && Boolean(primaryOnBase);
+  const archiveBlockedByDirtyWorktree = Boolean(terminal)
+    && Boolean(merged)
+    && Boolean(cindyManagedWorktree)
+    && dirtyTargetCount > 0;
+  const canCleanDeclaredNoise = Boolean(terminal)
+    && Boolean(merged)
+    && dirtyTargetCount > 0
+    && !localWorkNotInPr
+    && !primaryIsHead;
+
+  if (archiveBlockedByDirtyWorktree) {
+    notes.push(canCleanDeclaredNoise
+      ? 'Target Cindy-managed worktree has uncommitted changes, which blocks Cindy auto-archiving after merge. Clean only agent-created scratch files and repository-declared generated noise, then verify git status is clean; report any remaining changes to the user.'
+      : 'Target Cindy-managed worktree has uncommitted changes, which blocks Cindy auto-archiving after merge; review local commits and uncommitted files with the user before discarding anything.');
+  } else if (!cindyManagedWorktree && canCleanDeclaredNoise) {
+    notes.push('Target PR worktree has uncommitted changes after merge. If all dirty entries are agent-created scratch files or repository-declared generated noise, clean only those and re-run pr-cleanup-plan before removing the worktree; report any remaining changes to the user.');
+  }
 
   let recommendation = 'do_not_cleanup';
   if (cindyManagedWorktree) recommendation = 'leave_to_cindy_task';
@@ -154,6 +171,8 @@ export function planLocalCleanup({
     canCleanupLocal: canRemoveLocalArtifacts,
     canSyncPrimary,
     canFastForwardPrimary,
+    archiveBlockedByDirtyWorktree,
+    canCleanDeclaredNoise,
   };
 }
 
