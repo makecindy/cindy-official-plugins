@@ -187,8 +187,8 @@ async function markAgentOpened(tabId) {
 }
 async function userTookOver(tabId) {
   if (!(await loadAgentTabs()).delete(tabId)) return;
-  await saveAgentTabs();
   for (const rec of owned.values()) if (rec.id === tabId) rec.claimed = true;
+  await saveAgentTabs();
   await remember();
   quietly(() => chrome.action.setBadgeText({tabId,text:null}));
 }
@@ -637,7 +637,7 @@ async function fetchJSON(base,path,session,body,timeout = 5000,version = wireVer
   try { return await withDeadline((async () => {
     const boot = await bootId();
     const response = await fetch(base+path,{method:body === undefined ? 'GET' : 'POST',
-      headers:{...(boot ? {'X-My-Browser-Boot':boot} : {}),'X-My-Browser-Extension':chrome.runtime.id,'X-My-Browser-Origin':chrome.runtime.getURL('').replace(/\/$/,''),'X-My-Browser-Client':clientId,'X-My-Browser-Family':family,'X-My-Browser-Version':version,'X-My-Browser-Installed-Version':VERSION,...(auth.publicKey ? {'X-My-Browser-Key':auth.publicKey} : {}),...(auth.learningChallenge ? {'X-My-Browser-Learning-Challenge':auth.learningChallenge} : {}),...(auth.proof ? {'X-My-Browser-Proof':auth.proof} : {}),...(session ? {'X-My-Browser-Session':session} : {}),...(body === undefined ? {} : {'Content-Type':'application/json'})},
+      headers:{...(boot ? {'X-My-Browser-Boot':boot,'X-My-Browser-Task-Tabs':'1'} : {}),'X-My-Browser-Extension':chrome.runtime.id,'X-My-Browser-Origin':chrome.runtime.getURL('').replace(/\/$/,''),'X-My-Browser-Client':clientId,'X-My-Browser-Family':family,'X-My-Browser-Version':version,'X-My-Browser-Installed-Version':VERSION,...(auth.publicKey ? {'X-My-Browser-Key':auth.publicKey} : {}),...(auth.learningChallenge ? {'X-My-Browser-Learning-Challenge':auth.learningChallenge} : {}),...(auth.proof ? {'X-My-Browser-Proof':auth.proof} : {}),...(session ? {'X-My-Browser-Session':session} : {}),...(body === undefined ? {} : {'Content-Type':'application/json'})},
       ...(body === undefined ? {} : {body:JSON.stringify(body)}),signal:controller.signal}).catch(()=>{throw Error('BRIDGE_REQUEST_FAILED');});
     const data = await response.json().catch(()=>{throw Error('BRIDGE_REQUEST_FAILED');});
     if (!response.ok) throw new Error(data.error || 'BRIDGE_REQUEST_FAILED');
@@ -706,6 +706,7 @@ async function getTab(id) {
 async function closeOwned(url) {
   if (pageJobActive) return false;
   const rec = owned.get(url); if (!rec) return true;
+  if (rec.taskOwner) return false;
   const tab = await getTab(rec.id);
   // Cleanup may have waited on Chrome while a job renewed/replaced this record
   // or the user claimed the tab. Check before closing OR forgetting the record.
@@ -724,12 +725,79 @@ async function closeOwned(url) {
 }
 async function cleanup() {
   await restore;
-  for (const [url,rec] of [...owned]) if (Date.now()-rec.used > 600000) {
+  for (const [url,rec] of [...owned]) if (!rec.taskOwner && Date.now()-rec.used > 600000) {
     if (!rec.created) {owned.delete(url); await remember();}
     else await closeOwned(url);
   }
 }
+async function releaseTask(tabId) {
+  let changed = false;
+  for (const rec of owned.values()) if (rec.id === tabId) {
+    if ('taskOwner' in rec) { delete rec.taskOwner; changed = true; }
+    if ('taskHandoff' in rec) { delete rec.taskHandoff; changed = true; }
+    if ('taskWindowId' in rec) { delete rec.taskWindowId; changed = true; }
+  }
+  if (changed) await remember();
+}
+async function closeTaskTab(job, target) {
+  await restore;
+  const {tabId, taskOwner} = job.payload;
+  const entry = [...owned].find(([,rec]) => rec.id === tabId && rec.taskOwner === taskOwner);
+  if (!entry) return {...fail('TAB_CHANGED','The tab is no longer owned by the task in Cindy’s window.'), released:true};
+  const [, rec] = entry;
+  const changed = (extra = {}) => ({
+    ...fail('TAB_CHANGED','The tab is no longer owned by the task in Cindy’s window.'),
+    ...extra,
+  });
+  if (job.payload.release === true) {
+    if (rec.taskHandoff) return changed({handoff:true});
+    await releaseTask(tabId);
+    return {ok:true,execution:'executed',tabId,released:true};
+  }
+  if (rec.taskHandoff) return changed({handoff:true});
+  const mayClose = () => owned.get(entry[0]) === rec && !rec.claimed && !rec.taskHandoff;
+  const windowId = await agentWindow();
+  if (!mayClose() || windowId == null || rec.taskWindowId !== windowId) {
+    await releaseTask(tabId);
+    return changed({released:true});
+  }
+  // Recheck host authority after delivery. The task may have handed the tab over while queued.
+  let tab;
+  try {
+    const authorization = await fetchJSON(target.base,'/authorize',target.session,{id:job.id});
+    if (!authorization.ok) {
+      await releaseTask(tabId);
+      return changed({released:true});
+    }
+    tab = await getTab(tabId);
+  } catch {
+    await releaseTask(tabId);
+    return changed({released:true});
+  }
+  // No await between verifying Chrome's current window and asking Chrome to remove the tab.
+  if (!tab || tab.windowId !== windowId || agentWindowId !== windowId || !mayClose() || tab.url !== rec.actualUrl) {
+    await releaseTask(tabId);
+    return changed({released:true});
+  }
+  try {
+    const removed = await removeTabSafely(tab, current =>
+      current.windowId === windowId && agentWindowId === windowId && mayClose() && current.url === rec.actualUrl);
+    if (!removed) {
+      await releaseTask(tabId);
+      return changed({released:true});
+    }
+  } catch {
+    await releaseTask(tabId);
+    return {...fail('TAB_CLOSE_FAILED','Chrome did not confirm the tab was closed.','unknown'), released:true};
+  }
+  await release(tabId).catch(() => {});
+  return {ok:true,execution:'executed',tabId};
+}
 chrome.tabs.onRemoved.addListener(id => { restore.then(() => release(id)); if (id === keepAliveTabId) void setKeepAliveTab(null); if (agentTabs?.delete(id)) saveAgentTabs().catch(() => {}); });
+chrome.tabs.onDetached?.addListener(id => { void restore.then(async () => {
+  const rec = [...owned.values()].find(rec => rec.id === id && rec.taskOwner);
+  if (rec) { rec.claimed = true; await remember(); }
+}).catch(() => {}); });
 chrome.tabs.onActivated.addListener(({tabId,windowId}) => { restore.then(async () => {
   // Switching tabs inside Cindy's own window is the agent's doing, not the user claiming a page.
   if (windowId != null && windowId === agentWindowId) return;
@@ -1217,8 +1285,14 @@ async function tabAction(job,tab,policy) {
     // windows and no window brought to the front. In Cindy's own window, focus shows the page there and
     // asks for attention (the browser icon flashes) so the user can find it for a sign-in.
     if (tab.windowId !== await agentWindow()) return fail('USER_WINDOW',"This tab is in a window the user is using; switching to it would change what they see. Ask the user to look at it, or open the page with open (it goes to Cindy's own window).");
+    if (a.taskOwner) {
+      const rec = [...owned.values()].find(rec => rec.id === tab.id && rec.taskOwner === a.taskOwner);
+      if (!rec || rec.taskWindowId !== tab.windowId) return fail('TAB_CHANGED','The task no longer owns this tab.');
+      rec.taskHandoff = true;
+    }
     await chrome.tabs.update(tab.id,{active:true});
     await chrome.windows.update(tab.windowId,{drawAttention:true}).catch(() => {});
+    if (a.taskOwner) await remember();
     return {ok:true,execution:'executed',tabId:tab.id,handoff:true};
   }
   if (job.action === 'close') {
@@ -1418,6 +1492,7 @@ async function handle(job,policy,target) {
   try { P.validate(job.action,job.payload); } catch (e) { return fail('INVALID_JOB',String(e.message || 'The browser job was invalid.').slice(0,300)+' No action was executed.'); }
   const gate = P.check(policy,job.action,job.payload.url);
   if (!gate.ok) return gate;
+  if (job.action === 'closeTaskTab') return closeTaskTab(job,target);
   if (job.action === 'debuggerAccess') return debuggerAccess();
   // The agent's task stopped: end its mark on this tab now instead of waiting for it to fade.
   if (job.action === 'unmark') { await markAgentTab(job.payload.tabId,'clear'); return {ok:true,execution:'executed',tabId:job.payload.tabId}; }
@@ -1442,25 +1517,34 @@ async function handle(job,policy,target) {
     }
     return {ok:true,tabs:records,truncated};
   }
-  let injecting = false, navigating = false;
+  let injecting = false, navigating = false, taskOwnedOpen = null;
   const failureState = () => navigating || (injecting && P.INTERACT.includes(job.action)) ? 'unknown' : 'not_executed';
   try {
     if (job.action === 'open') {
       // A new page always goes to Cindy's own background window, never into the user's windows.
       navigating = true;
       const created = await openInAgentWindow(job.payload.url);
-      let loaded = created;
-      try { loaded = await waitForLoad(created.id); } catch { loaded = await chrome.tabs.get(created.id).catch(() => null); }
-      // The tab can be closed while it loads, by the user or the site; say so instead of a generic failure.
-      if (!loaded) return fail('TAB_CLOSED','The new tab was closed before it finished loading, by the user or the site. Ask the user before opening it again.','executed');
       // The ledger is keyed by URL: opening an address again must not drop the record of the earlier tab,
       // or that tab could never be reclaimed when idle.
       const ownedKey = canonical(job.payload.url), earlier = owned.get(ownedKey);
       if (earlier && earlier.id !== created.id) { owned.delete(ownedKey); owned.set(ownedKey+'#cindy-tab-'+earlier.id,earlier); }
-      owned.set(canonical(job.payload.url),{id:created.id,actualUrl:loaded.url || job.payload.url,created:true,claimed:false,loading:false,used:Date.now()}); await remember();
-      if (loaded.url && !P.check(policy,'open',loaded.url).ok) return fail('REDIRECT_BLOCKED','The page moved to a blocked site.','executed');
+      const taskOwner = created.windowId != null && created.windowId === agentWindowId ? job.payload.taskOwner : undefined;
+      const record = {id:created.id,actualUrl:created.url || job.payload.url,created:true,claimed:false,loading:true,used:Date.now(),
+        ...(taskOwner ? {taskOwner,taskWindowId:created.windowId} : {})};
+      owned.set(ownedKey,record);
+      if (taskOwner) taskOwnedOpen = created.id;
+      if (taskOwner) await remember();
+      let loaded = created;
+      try { loaded = await waitForLoad(created.id); } catch { loaded = await chrome.tabs.get(created.id).catch(() => null); }
+      // The tab can be closed while it loads, by the user or the site; say so instead of a generic failure.
+      if (!loaded) { await release(created.id); return fail('TAB_CLOSED','The new tab was closed before it finished loading, by the user or the site. Ask the user before opening it again.','executed'); }
+      record.actualUrl = loaded.url || job.payload.url; record.loading = false; record.used = Date.now(); await remember();
+      if (loaded.url && !P.check(policy,'open',loaded.url).ok) {
+        await releaseTask(created.id);
+        return fail('REDIRECT_BLOCKED','The page moved to a blocked site.','executed');
+      }
       markAgentTab(created.id); await markAgentOpened(created.id);
-      return {ok:true,execution:'executed',tabId:created.id,window:created.windowId,url:loaded.url || undefined,title:(loaded.title || '').slice(0,300),status:loaded.status};
+      return {ok:true,execution:'executed',tabId:created.id,window:created.windowId,url:loaded.url || undefined,title:(loaded.title || '').slice(0,300),status:loaded.status,...(taskOwner ? {taskTabOwned:true} : {})};
     }
     let tab;
     if (Number.isInteger(job.payload.tabId)) {
@@ -1473,6 +1557,8 @@ async function handle(job,policy,target) {
         await chrome.tabs.update(tab.id,{url:job.payload.url});
         try { tab = await waitForLoad(tab.id); } catch { tab = await chrome.tabs.get(tab.id); }
         if (!P.check(policy,'navigate',tab.url).ok) return fail('REDIRECT_BLOCKED','The page moved to a blocked site.','executed');
+        const navRecord = [...owned].find(([,rec]) => rec.id === tab.id);
+        if (navRecord) { navRecord[1].actualUrl = tab.url || job.payload.url; await remember(); }
         markAgentTab(tab.id);
         return {ok:true,execution:'executed',tabId:tab.id,url:tab.url,title:(tab.title || '').slice(0,300)};
       }
@@ -1525,6 +1611,7 @@ async function handle(job,policy,target) {
     const debuggerError = debuggerFailure(e);
     if (debuggerError) return debuggerError;
     const messages = {BROWSER_PAGE_RESTRICTED:'Chrome protects this Web Store domain from extension access, including the legacy developer console. Store-installed extensions have the same restriction. Refreshing or granting site access will not help; no page content was read or modified.',ADDRESS_UNVERIFIED:'The browser could not identify an accessible current document. See reason for the document or local-URL restriction. No page content was read. Inspect the retained tab; do not open replacements or retry in a loop.',PAGE_NOT_OPEN:'This action has no open target. Inspect browser_tabs once; do not repeatedly open the URL to repair a stale action.',PAGE_CHANGED:'The existing tab navigated. No new tab was opened. Inspect browser_tabs once and use the actual URL; do not retry the old URL or invent URL variants.',TAB_ACCESS_FAILED:'The existing tab is still present but inaccessible. No replacement was opened. Check browser permissions.',PAGE_LOAD_TIMEOUT:'Loading timed out; the same tab was retained. Inspect its state once. Do not loop retries, change query strings, or open duplicate URLs.',REDIRECT_BLOCKED:'The existing tab redirected to a site that is not allowed. No replacement will be opened. Review its permissions; do not bypass the denial.'};
+    if (taskOwnedOpen != null) await releaseTask(taskOwnedOpen).catch(() => {});
     return {...fail(e.message in messages ? e.message : 'CHROME_OPERATION_FAILED',messages[e.message] || 'Browser access failed. Inspect the existing page and extension permissions; do not automatically open a replacement.',failureState()),...(e.message==='ADDRESS_UNVERIFIED' ? {reason:e.reason || 'UNKNOWN'} : {}),...(e.message==='PAGE_LOAD_TIMEOUT'?{tabId:e.tabId,status:e.tabStatus}:{}),retryable:false};
   }
 }
