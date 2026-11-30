@@ -7224,11 +7224,11 @@ test('both GraphQL and REST rate-limited on publish keeps an unverified card and
   assert.match(openHtml, /data-ghost-live-label="跟进中"/);
 });
 
-test('restart after reset retries a second limit and keeps the independent follow handoff on the card', async () => {
+test('restart after reset retries a second limit and a transient outage and keeps the independent follow handoff on the card', async () => {
   let now = Date.now();
   const { hostApi, calls } = followScheduler();
   const timers = [];
-  let limited = true;
+  let status = 429;
   let resetAt = Math.ceil((now + 60_000) / 1000) * 1000;
   const options = {
     hostApi,
@@ -7239,10 +7239,11 @@ test('restart after reset retries a second limit and keeps the independent follo
       return timers.length;
     },
     github(request) {
-      if (!limited) return prGraphql()(request);
+      if (status === 200) return prGraphql()(request);
+      if (status === 503 && request.url.endsWith('/graphql')) throw new Error('temporarily offline');
       return {
         ok: true,
-        status: 429,
+        status,
         headers: resetAt ? { 'x-ratelimit-reset': String(resetAt / 1000) } : {},
         body: '{}',
       };
@@ -7265,10 +7266,20 @@ test('restart after reset retries a second limit and keeps the independent follo
   assert.equal(savedCard(restarted, card.callId).stage, 'unverified');
 
   now += 62_000;
-  limited = false;
+  status = 503;
+  await timers.at(-1).fn();
+  await new Promise(setImmediate);
+  assert.equal(savedCard(restarted, card.callId).stage, 'unverified');
+  assert.equal(savedCard(restarted, card.callId).publishPending, true);
+  assert.equal(savedCard(restarted, card.callId).rateLimitResetAt, now + 60_000);
+  assert.equal(timers.at(-1)?.delay, 62_000);
+
+  now += 62_000;
+  status = 200;
   await timers.at(-1).fn();
   await new Promise(setImmediate);
   assert.equal(savedCard(restarted, card.callId).stage, 'open');
+  assert.equal(savedCard(restarted, card.callId).statusRetryCount, undefined);
   assert.equal(savedCard(restarted, card.callId).publishPending, true);
   assert.equal(restarted.agentRuns.length, 0);
   assert.match(restarted.lastCard(card.callId).html, /data-ghost-action="pr:follow"/);
@@ -7278,6 +7289,42 @@ test('restart after reset retries a second limit and keeps the independent follo
   assert.equal(handoff?.event.card_id, card.callId);
   assert.equal(handoff?.userActionToken, 'token-1');
   assert.equal(calls.includes('schedule_create'), false);
+});
+
+test('a published card bounds transient refreshes and stops on a permanent lookup error', async () => {
+  for (const permanentError of [null, 401, 404]) {
+    let now = Date.now();
+    let status = 503;
+    const timers = [];
+    const runtime = createPrRuntime({
+      now: () => now,
+      onTimer(fn, delay) {
+        if (delay > 60_000) timers.push({ fn, delay });
+        return timers.length;
+      },
+      github: () => ({ ok: true, status, headers: {}, body: '{}' }),
+    });
+    const card = await runtime.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(card.reply.result.stage, 'unverified');
+    assert.equal(card.reply.result.rate_limited, undefined);
+    const expectedDelays = permanentError ? [62_000] : [62_000, 122_000, 242_000];
+    if (permanentError) status = permanentError;
+
+    for (const delay of expectedDelays) {
+      assert.equal(timers.length, 1);
+      const timer = timers.shift();
+      assert.equal(timer.delay, delay);
+      now += delay;
+      await timer.fn();
+      await new Promise(setImmediate);
+    }
+    assert.equal(timers.length, 0);
+    const saved = savedCard(runtime, card.callId);
+    assert.equal(saved.rateLimitResetAt, null);
+    assert.equal(saved.stage, 'unverified');
+    assert.equal(saved.publishPending, true);
+    assert.match(runtime.lastCard(card.callId).html, /data-ghost-action="pr:refresh"/);
+  }
 });
 
 test('rulesets use ETag 304 caching, low GraphQL quota skips merge query, and shared rate-limit state syncs with node worker', async () => {
