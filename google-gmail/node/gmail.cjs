@@ -54,27 +54,62 @@ function mailBodyHtml(text) {
 }
 function stripScripts(html) {
   const lower = html.toLowerCase();
-  const nameEnd = at => !/[a-z0-9:_-]/.test(lower[at] || '');
+  const blocked = new Set(['script', 'style', 'title', 'textarea', 'iframe', 'object', 'embed', 'template']);
+  let out = '';
+  let index = 0;
+  while (index < html.length) {
+    const lt = html.indexOf('<', index);
+    if (lt < 0) { out += html.slice(index); break; }
+    if (lower.startsWith('<!--', lt)) {
+      const end = lower.indexOf('-->', lt + 4);
+      index = end < 0 ? html.length : end + 3;
+      continue;
+    }
+    out += html.slice(index, lt);
+    let cursor = lt + 1;
+    let quote = '';
+    while (cursor < html.length) {
+      const ch = html[cursor];
+      if (quote) { if (ch === quote) quote = ''; }
+      else if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === '>') break;
+      cursor++;
+    }
+    if (cursor >= html.length) { out += html.slice(lt); break; }
+    const tag = /^<\/?\s*([a-z][a-z0-9:-]*)/i.exec(html.slice(lt, cursor + 1));
+    const name = tag ? tag[1].toLowerCase() : '';
+    const closing = /^<\//.test(html.slice(lt, cursor + 1));
+    if (name && blocked.has(name) && !closing) {
+      const endTag = lower.indexOf('</' + name, cursor + 1);
+      if (endTag < 0) break;
+      const end = lower.indexOf('>', endTag + name.length + 2);
+      if (end < 0) break;
+      index = end + 1;
+      continue;
+    }
+    out += html.slice(lt, cursor + 1);
+    index = cursor + 1;
+  }
+  return out;
+}
+function stripTags(html) {
   let out = '';
   let index = 0;
   while (index < html.length) {
     const lt = html.indexOf('<', index);
     if (lt < 0) { out += html.slice(index); break; }
     out += html.slice(index, lt);
-    const open = lower.startsWith('<script', lt) && nameEnd(lt + 7);
-    const close = lower.startsWith('</script', lt) && nameEnd(lt + 8);
-    if (!open && !close) { out += '<'; index = lt + 1; continue; }
-    if (open) {
-      const end = lower.indexOf('</script', lt + 7);
-      if (end < 0) break;
-      const closeGt = html.indexOf('>', end + 8);
-      if (closeGt < 0) break;
-      index = closeGt + 1;
-    } else {
-      const closeGt = html.indexOf('>', lt + 8);
-      if (closeGt < 0) break;
-      index = closeGt + 1;
+    let cursor = lt + 1;
+    let quote = '';
+    while (cursor < html.length) {
+      const ch = html[cursor];
+      if (quote) { if (ch === quote) quote = ''; }
+      else if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === '>') break;
+      cursor++;
     }
+    if (cursor >= html.length) { out += html.slice(lt); break; }
+    index = cursor + 1;
   }
   return out;
 }
@@ -92,12 +127,10 @@ function decodeEntities(text) {
 }
 function htmlToText(html) {
   const stripped = stripScripts(String(html || ''))
-    .replace(/<(style|title)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(?:p|div|tr|li|h[1-6]|blockquote)\s*>/gi, '\n')
-    .replace(/<[^>]*>/g, '');
-  return normalizeNewlines(decodeEntities(stripped)).replace(/\n{3,}/g, '\n\n').trim();
+  const text = stripTags(stripped);
+  return normalizeNewlines(decodeEntities(text)).replace(/\n{3,}/g, '\n\n').trim();
 }
 function encodeHeader(value) {
   const text = String(value || '');
@@ -560,6 +593,31 @@ function loadAgentAttachments(params, cwd, locale) {
   }
   return { files, total };
 }
+function rewriteCidReferences(html, replacements) {
+  let result = html;
+  for (const [from, to] of replacements) {
+    const escaped = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    result = result.replace(new RegExp('(\\bcid:)' + escaped + '(?=[^A-Za-z0-9_.@-]|$)', 'gi'), '$1' + to);
+  }
+  return result;
+}
+function avoidInlineCidCollisions(bodyHtml, quotedFiles, agentFiles) {
+  const used = new Set(quotedFiles.filter(file => file.contentId).map(file => file.contentId.replace(/^<|>$/g, '')));
+  const replacements = [];
+  let next = 1;
+  for (const file of agentFiles) {
+    if (!file.contentId) continue;
+    const original = file.contentId.replace(/^<|>$/g, '');
+    let replacement = original;
+    while (used.has(replacement)) replacement = 'img' + (next++) + '@cindy.local';
+    used.add(replacement);
+    if (replacement !== original) {
+      replacements.push([original, replacement]);
+      file.contentId = replacement;
+    }
+  }
+  return replacements.length ? rewriteCidReferences(bodyHtml, replacements) : bodyHtml;
+}
 async function createAndReadDraft(token, { raw, threadId, expectsQuote }, execution, locale) {
   if (Buffer.byteLength(raw) > MAX_RAW_BYTES) return failure(workerMessage(locale, 'messageTooLarge'));
   const requestBody = JSON.stringify({
@@ -974,8 +1032,9 @@ async function handleGmail(message, execution) {
     for (const field of [to, cc, bcc]) parseRecipients(field);
     const bodyText = params.body_text !== undefined ? params.body_text
       : params.body_html !== undefined ? htmlToText(params.body_html) : '';
-    const bodyHtml = params.body_html !== undefined ? params.body_html : mailBodyHtml(bodyText);
+    let bodyHtml = params.body_html !== undefined ? params.body_html : mailBodyHtml(bodyText);
     const files = [...extraFiles, ...agentFiles];
+    bodyHtml = avoidInlineCidCollisions(bodyHtml, extraFiles, agentFiles);
 
     // Validate CID references in both directions so no dangling or orphaned inline images are written.
     const cids = new Set(files.filter(f => f.contentId).map(f => f.contentId.replace(/^<|>$/g, '')));

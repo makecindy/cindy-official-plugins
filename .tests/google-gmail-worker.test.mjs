@@ -251,6 +251,41 @@ test('reply_all excludes self and sendAs aliases, omits Bcc, preserves inline CI
   assert.match(Buffer.from(savedRaw.match(/Content-Type: text\/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+/=\r\n]+)\r\n--alt-/)[1], 'base64').toString('utf8'), /On Mon, 1 Dec 2026.*Alice.*wrote:\n> Please review the timeline\./);
 });
 
+test('reply_all remaps new inline CIDs when quoted images already use generated IDs', async t => {
+  const original = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+  const added = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 4, 5, 6]);
+  const sourceMsg = {
+    id: 'abcdef03', threadId: 'thread-89',
+    payload: { mimeType: 'multipart/related', headers: [
+      { name: 'From', value: 'Alice <alice@example.test>' },
+      { name: 'To', value: 'me@example.test' },
+      { name: 'Subject', value: 'Images' },
+      { name: 'Message-ID', value: '<orig-89@example.test>' },
+    ], parts: [
+      { mimeType: 'text/html', body: { data: Buffer.from('<p>Original</p><img src="cid:img1@cindy.local">').toString('base64url') } },
+      { partId: '2', filename: 'original.png', mimeType: 'image/png', headers: [{ name: 'Content-ID', value: '<img1@cindy.local>' }], body: { attachmentId: 'orig-img', size: original.length } },
+    ] },
+  };
+  let savedRaw;
+  const f = workerFixture(t, (url, init) => {
+    if (url.includes('/messages/abcdef03/attachments/orig-img')) return jsonResponse({ data: original.toString('base64url') });
+    if (url.includes('/messages/abcdef03?format=full')) return jsonResponse(sourceMsg);
+    if (url.endsWith('/drafts') && init.method === 'POST') {
+      savedRaw = Buffer.from(JSON.parse(init.body).message.raw, 'base64url').toString('utf8');
+      return jsonResponse({ id: 'draft-cid-remap' });
+    }
+    if (url.includes('/drafts/draft-cid-remap?format=full')) return jsonResponse({ id: 'draft-cid-remap', message: { id: 'm-cid', threadId: 'thread-89', payload: { mimeType: 'multipart/alternative', headers: [], parts: [] } } });
+    throw new Error('Unexpected URL ' + url);
+  });
+  fs.writeFileSync(path.join(f.workdir, 'new.png'), added);
+  const result = await f.call({ action: 'reply_all', message_id: 'abcdef03', body_html: '<p>New</p><img src="cid:img1@cindy.local">', inline_images: [{ path: 'new.png' }] });
+  assert.equal(result.ok, true, result.message);
+  assert.match(savedRaw, /Content-ID: <img1@cindy\.local>/);
+  assert.match(savedRaw, /Content-ID: <img2@cindy\.local>/);
+  assert.match(Buffer.from(savedRaw.match(/Content-Type: text\/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+\/=\r\n]+)\r\n--alt-/)[1], 'base64').toString('utf8'), /cid:img2@cindy\.local/);
+  assert.equal((savedRaw.match(/Content-ID:/g) || []).length, 2);
+});
+
 test('reply_all degrades quoted HTML cleanly when an original inline CID cannot be fetched', async t => {
   const sourceMsg = {
     id: 'abcdef02',
