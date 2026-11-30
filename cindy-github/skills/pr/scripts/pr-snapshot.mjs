@@ -421,7 +421,7 @@ function normalizeCheckRun(x) {
     detailsUrl: x.detailsUrl || x.targetUrl || null,
     startedAt: x.startedAt || x.createdAt || null,
     completedAt: x.completedAt || null,
-    workflowName: x.workflowName || null,
+    workflowName: x.workflowName || x.checkSuite?.workflowRun?.workflow?.name || null,
   };
 }
 
@@ -568,8 +568,8 @@ query($owner: String!, $name: String!, $number: Int!) {
                 statusContextCountsByState { state count }
                 nodes {
                   __typename
-                  ... on CheckRun { name isRequired(pullRequestNumber: $number) status conclusion detailsUrl startedAt completedAt checkSuite { app { databaseId slug } } }
-                  ... on StatusContext { context isRequired(pullRequestNumber: $number) }
+                  ... on CheckRun { name isRequired(pullRequestNumber: $number) status conclusion detailsUrl startedAt completedAt checkSuite { app { databaseId slug } workflowRun { workflow { name } } } }
+                  ... on StatusContext { context isRequired(pullRequestNumber: $number) state targetUrl createdAt }
                 }
               }
             }
@@ -710,29 +710,6 @@ async function main() {
 
   const prView = await fetchPrView(args.repo, args.number, args.stateDir);
   const ghView = prView;
-
-  let rawCheckRollup = [];
-  let checkRollup = [];
-  let checksUnavailable = false;
-  let checksError = null;
-  let checksHeadOid = null;
-  try {
-    const stdoutShape = await ghPrViewJson(args.number, args.repo);
-    checksHeadOid = stdoutShape.headRefOid || null;
-    rawCheckRollup = Array.isArray(stdoutShape.statusCheckRollup)
-      ? stdoutShape.statusCheckRollup.filter((x) => x && typeof x === 'object')
-      : [];
-    checkRollup = latestChecks(rawCheckRollup.map(normalizeCheckRun).filter(Boolean));
-    if (Array.isArray(stdoutShape.commits) && stdoutShape.commits.length) {
-      prView.__ghCommits = stdoutShape.commits;
-    }
-  } catch (e) {
-    checksUnavailable = true;
-    checksError = String(e.stderr || e.message || e).slice(0, 1000);
-    rawCheckRollup = [];
-    checkRollup = [];
-  }
-
   const gql = await ghGraphQL(THREAD_QUERY, {
     owner: args.owner,
     name: args.name,
@@ -741,6 +718,62 @@ async function main() {
   if (gql.errors?.length) throw new Error('Incomplete GraphQL snapshot: ' + gql.errors.map(e => e.message).join('; '));
   const pr = gql.data?.repository?.pullRequest;
   if (!pr) throw new Error(`Pull request not found: ${args.repo}#${args.number}`);
+
+  let rawCheckRollup = [];
+  let checkRollup = [];
+  let checksUnavailable = false;
+  let checksError = null;
+  let checksHeadOid = null;
+
+  // Reuse THREAD_QUERY's head commit statusCheckRollup whenever it returned a complete page
+  // (<=100 contexts with full CheckRun/StatusContext states), avoiding a redundant second GraphQL
+  // round-trip (`gh pr view`) and eliminating cross-request head/check skew.
+  const gqlCommit = pr.commits?.nodes?.[0]?.commit ?? null;
+  const gqlRollup = gqlCommit?.statusCheckRollup;
+  const gqlContexts = gqlRollup?.contexts ?? null;
+  const gqlNodesComplete = Boolean(
+    gqlCommit &&
+    typeof gqlCommit.oid === 'string' &&
+    gqlCommit.oid &&
+    (
+      gqlRollup === null ||
+      (
+        gqlContexts &&
+        typeof gqlContexts.totalCount === 'number' &&
+        gqlContexts.pageInfo?.hasNextPage === false &&
+        Array.isArray(gqlContexts.nodes) &&
+        gqlContexts.nodes.length === gqlContexts.totalCount &&
+        gqlContexts.nodes.every((n) => n && typeof n === 'object' && (
+          (n.__typename === 'CheckRun' && typeof n.status === 'string') ||
+          (n.__typename === 'StatusContext' && typeof n.state === 'string')
+        ))
+      )
+    ),
+  );
+
+  if (gqlNodesComplete) {
+    checksHeadOid = gqlCommit.oid;
+    rawCheckRollup = gqlRollup === null ? [] : gqlContexts.nodes.filter((x) => x && typeof x === 'object');
+    checkRollup = latestChecks(rawCheckRollup.map(normalizeCheckRun).filter(Boolean));
+  } else {
+    try {
+      const stdoutShape = await ghPrViewJson(args.number, args.repo);
+      checksHeadOid = stdoutShape.headRefOid || null;
+      rawCheckRollup = Array.isArray(stdoutShape.statusCheckRollup)
+        ? stdoutShape.statusCheckRollup.filter((x) => x && typeof x === 'object')
+        : [];
+      checkRollup = latestChecks(rawCheckRollup.map(normalizeCheckRun).filter(Boolean));
+      if (Array.isArray(stdoutShape.commits) && stdoutShape.commits.length) {
+        prView.__ghCommits = stdoutShape.commits;
+      }
+    } catch (e) {
+      checksUnavailable = true;
+      checksError = String(e.stderr || e.message || e).slice(0, 1000);
+      rawCheckRollup = [];
+      checkRollup = [];
+    }
+  }
+
   // All head-scoped evidence must refer to the same commit. A push between
   // requests invalidates old checks/mergeability; do not present them as green
   // evidence for the newer GraphQL head. The next normal heartbeat can retry.
