@@ -738,6 +738,7 @@ function createPrRuntime(options = {}) {
       if (init.method === 'PUT') { kv = JSON.parse(init.body); return { ok: true, status: 204 }; }
       return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(kv)) };
     },
+    Date: options.now ? class extends Date { static now() { return options.now(); } } : Date,
     setTimeout(fn, delay) {
       if (options.onTimer) return options.onTimer(fn, delay);
       return delay >= 300_000 ? 0 : setTimeout(fn, delay);
@@ -7049,12 +7050,14 @@ test('GraphQL RATE_LIMITED falls back to REST with ETag 304, preserves auto-foll
   const { hostApi, calls } = followScheduler();
   const requests = [];
   const timers = [];
-  const resetSec = Math.floor((Date.now() + 60_000) / 1000);
+  let now = Date.now();
+  const resetSec = Math.floor((now + 60_000) / 1000);
   let graphqlLimited = true;
   let restHits = 0;
 
   const rt = createPrRuntime({
     hostApi,
+    now: () => now,
     kv: { prCard: { autoFollow: true, autoRename: true } },
     onTimer(fn, delay) {
       timers.push({ fn, delay });
@@ -7136,6 +7139,7 @@ test('GraphQL RATE_LIMITED falls back to REST with ETag 304, preserves auto-foll
 
   // Simulate quota reset + timer firing: GraphQL recovers, degraded note clears, full status renders.
   graphqlLimited = false;
+  now = resetSec * 1000 + 2_000;
   await timers.at(-1).fn();
   await new Promise((resolve) => setTimeout(resolve, 20));
   const recoveredHtml = rt.lastCard(published.callId).html;
@@ -7218,6 +7222,62 @@ test('both GraphQL and REST rate-limited on publish keeps an unverified card and
   const openHtml = rt.lastCard(cardId).html;
   assert.doesNotMatch(openHtml, /状态待同步/);
   assert.match(openHtml, /data-ghost-live-label="跟进中"/);
+});
+
+test('restart after reset retries a second limit and keeps the independent follow handoff on the card', async () => {
+  let now = Date.now();
+  const { hostApi, calls } = followScheduler();
+  const timers = [];
+  let limited = true;
+  let resetAt = Math.ceil((now + 60_000) / 1000) * 1000;
+  const options = {
+    hostApi,
+    now: () => now,
+    kv: { prCard: { autoFollow: true, independentFollow: true } },
+    onTimer(fn, delay) {
+      timers.push({ fn, delay });
+      return timers.length;
+    },
+    github(request) {
+      if (!limited) return prGraphql()(request);
+      return {
+        ok: true,
+        status: 429,
+        headers: resetAt ? { 'x-ratelimit-reset': String(resetAt / 1000) } : {},
+        body: '{}',
+      };
+    },
+  };
+  const initial = createPrRuntime(options);
+  const card = await initial.tool({ repo: 'octo/repo', pr: 42, published: true });
+  assert.equal(card.reply.result.stage, 'unverified');
+
+  now = resetAt + 2_000;
+  resetAt = null; // Even without a reset header a confirmed limit gets a retry.
+  timers.length = 0;
+  const restarted = createPrRuntime({ ...options, files: initial.files });
+  await new Promise(setImmediate);
+  assert.equal(timers.at(-1)?.delay, 5_000);
+  await timers.at(-1).fn();
+  await new Promise(setImmediate);
+  assert.equal(savedCard(restarted, card.callId).rateLimitResetAt, now + 60_000);
+  assert.equal(timers.at(-1)?.delay, 62_000);
+  assert.equal(savedCard(restarted, card.callId).stage, 'unverified');
+
+  now += 62_000;
+  limited = false;
+  await timers.at(-1).fn();
+  await new Promise(setImmediate);
+  assert.equal(savedCard(restarted, card.callId).stage, 'open');
+  assert.equal(savedCard(restarted, card.callId).publishPending, true);
+  assert.equal(restarted.agentRuns.length, 0);
+  assert.match(restarted.lastCard(card.callId).html, /data-ghost-action="pr:follow"/);
+  await restarted.click(card.callId, 'pr:follow');
+  const handoff = restarted.agentRuns.at(-1);
+  assert.equal(handoff?.event.independent_follow, true);
+  assert.equal(handoff?.event.card_id, card.callId);
+  assert.equal(handoff?.userActionToken, 'token-1');
+  assert.equal(calls.includes('schedule_create'), false);
 });
 
 test('rulesets use ETag 304 caching, low GraphQL quota skips merge query, and shared rate-limit state syncs with node worker', async () => {

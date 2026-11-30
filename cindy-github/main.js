@@ -919,6 +919,7 @@ function classifyStatus(status, bodySnippet) {
 var ETAG_CACHE_MAX = 200;
 var etagCache = new Map();
 var SHARED_RL_CACHE_TTL_MS = 5000;
+var DEFAULT_RL_BACKOFF_MS = 60 * 1000;
 var MAX_RL_BACKOFF_MS = 2 * 60 * 60 * 1000;
 var LOW_QUOTA_THRESHOLD = 100;
 var bucketRateLimit = {
@@ -1135,6 +1136,7 @@ async function api(opts) {
     var snippet = typeof r.body === 'string' ? r.body.slice(0, 300) : '';
     var rateLimited = r.status === 429 ||
       (r.status === 403 && (/rate limit/i.test(snippet) || meta.remaining === 0 || Boolean(meta.retryAt)));
+    if (rateLimited && !meta.retryAt) meta.retryAt = now + DEFAULT_RL_BACKOFF_MS;
     observeRateLimit(meta, rateLimited, rateLimited ? classifyStatus(r.status, snippet) : null, now);
     return {
       err: classifyStatus(r.status, snippet),
@@ -1184,15 +1186,19 @@ async function gql(query, variables, callId) {
         /rate limit/i.test(String(e.message || ''));
     });
     var errText = t('graphqlError', { detail: JSON.stringify(d.errors).slice(0, 500) });
+    var retryAt = null;
     if (isGraphqlRateLimit) {
-      observeRateLimit(r.rateLimitMeta || { bucket: 'graphql', remaining: 0, limit: null, resetAt: 0, retryAt: null }, true, errText, Date.now());
+      var now = Date.now();
+      var meta = r.rateLimitMeta || { bucket: 'graphql', remaining: null, limit: null, resetAt: 0 };
+      retryAt = meta.retryAt || now + DEFAULT_RL_BACKOFF_MS;
+      observeRateLimit(Object.assign({}, meta, { retryAt: retryAt }), true, errText, now);
     }
     var failure = {
       err: errText,
       rejected: !hasData && beforeRun,
       rateLimited: isGraphqlRateLimit,
       rateLimitBucket: isGraphqlRateLimit ? 'graphql' : undefined,
-      retryAt: isGraphqlRateLimit && r.rateLimitMeta ? (r.rateLimitMeta.retryAt || null) : null,
+      retryAt: retryAt,
     };
     if (hasData) failure.data = d.data;
     return failure;
@@ -4606,7 +4612,7 @@ function renderPrCard(card, settings) {
           persistentActions = prQuietButton('pr:manual-stop', t('prManualStopEntry'));
         }
       }
-      if (!card.mergeConfirmation && !card.pending && !card.mergeUncertain && ((pr && pr.degraded) || Boolean(card.rateLimitResetAt))) {
+      if (!card.mergeConfirmation && !card.pending && !card.mergeUncertain && (pr.degraded || card.statusError)) {
         actions += prQuietButton('pr:refresh', t('prRefresh'));
       }
     } else if (card.stage === 'unverified') {
@@ -5949,6 +5955,34 @@ function clearPrRefreshTimer(id) {
   }
 }
 
+function syncPrRefreshTimer(card) {
+  if (card.pr && (card.stage === 'open' || card.stage === 'unverified') && card.rateLimitResetAt > 0) {
+    armPrRefreshTimer(card.id, card.rateLimitResetAt);
+  } else {
+    clearPrRefreshTimer(card.id);
+  }
+}
+
+function canAutoFollowPublishedPr(card) {
+  return !card.pr.draft && !card.followDeclined && !card.following &&
+    !card.followedEver && !card.scheduleId && !card.pending;
+}
+
+async function planPublishedPrFollow(card, settings, goalActive) {
+  if (settings.independentFollow) return { reason: 'setting' };
+  if (goalActive) return { reason: 'goal_active' };
+  if (!card.sessionId || !hasSchedulerQuery()) return {};
+  try {
+    var scan = await fetchSessionAndPrSchedules(card.sessionId, followUrl(card));
+    if (!scan.prRows.length && scan.otherActivePrSchedules > 0) {
+      return { reason: 'multi_pr_session', otherActivePrSchedules: scan.otherActivePrSchedules };
+    }
+    return { prefetchedRows: scan.prRows };
+  } catch (err) {
+    return { prefetchedError: err };
+  }
+}
+
 function armPrRefreshTimer(id, resetAt) {
   clearPrRefreshTimer(id);
   var target = Number(resetAt);
@@ -5960,98 +5994,75 @@ function armPrRefreshTimer(id, resetAt) {
       await ensureLocale();
       var current = await readPrCard(id);
       if (!current || current.id !== id || !current.pr) return;
-      if (current.stage !== 'unverified' && !current.pr.degraded && !current.rateLimitResetAt) return;
-      var curSettings = await readPrSettings();
-      await refreshDegradedPrCard(current, curSettings, { fromTimer: true });
+      if ((current.stage !== 'open' && current.stage !== 'unverified') || !current.rateLimitResetAt) return;
+      if (current.rateLimitResetAt > Date.now()) {
+        syncPrRefreshTimer(current);
+        return;
+      }
+      await refreshDegradedPrCard(current, await readPrSettings());
     }).catch(function () {});
   }, delay);
   if (timer && typeof timer.unref === 'function') timer.unref();
   prRefreshTimers[id] = timer;
 }
 
-async function refreshDegradedPrCard(card, settings, options) {
-  var opts = options || {};
-  if (!card || !card.pr || !card.repo) return { ok: false };
+async function refreshDegradedPrCard(card, settings, click) {
   var fresh;
-  try { fresh = await fetchPrStatus(card.repo, card.pr.number, null, { bypassBackoff: true }); }
+  try { fresh = await fetchPrStatus(card.repo, card.pr.number, null, { bypassBackoff: Boolean(click) }); }
   catch (err) { fresh = { err: String(err && err.message || err) }; }
-  if (fresh.err || !fresh.pr) {
-    card.statusError = fresh.err || 'status';
-    card.rateLimitResetAt = fresh.retryAt || null;
-    if (card.stage === 'unverified' || card.pr.statusPending || fresh.rateLimited) {
-      card.statusNote = fresh.rateLimited
-        ? formatRateLimitNote(fresh.retryAt)
-        : t('prFetchFailed', { detail: card.statusError });
-    } else {
-      card.statusNote = t('prFetchFailed', { detail: card.statusError });
-    }
-    card.note = deriveCardNote(card);
-    await savePrCardRetry(card);
-    await sendPrCard(card, settings, null);
-    if (!opts.fromTimer && card.rateLimitResetAt && card.rateLimitResetAt > Date.now()) {
-      armPrRefreshTimer(card.id, card.rateLimitResetAt);
-    }
-    return { ok: false };
-  }
-  updatePrMergeStatus(card, fresh);
-  card.readyUncertain = false;
-  card.statusError = null;
   card.rateLimitResetAt = fresh.retryAt || null;
-  card.statusNote = fresh.degradedNote || null;
-  clearPrRefreshTimer(card.id);
-  card.stage = card.pr.state === 'merged' ? 'merged' : card.pr.state === 'closed' ? 'closed' : 'open';
-  if (card.stage !== 'open') {
-    card.pending = null;
-    delete card.publishPending;
-    delete card.publishGoalActive;
-    if (card.stage === 'merged') await settleMergedCardSchedule(card);
-  } else if (card.publishPending === true && !settings.unreadable) {
-    if (card.pr.draft) {
+  var handoffPlan = null;
+  updatePrMergeStatus(card, fresh);
+  if (!fresh.pr) {
+    card.statusError = fresh.err || 'status';
+    card.statusNote = fresh.rateLimited
+      ? formatRateLimitNote(fresh.retryAt)
+      : t('prFetchFailed', { detail: card.statusError });
+  } else {
+    card.readyUncertain = false;
+    card.statusError = null;
+    card.statusNote = fresh.degradedNote || null;
+    card.stage = card.pr.state === 'merged' ? 'merged' : card.pr.state === 'closed' ? 'closed' : 'open';
+    if (card.stage !== 'open') {
+      card.pending = null;
       delete card.publishPending;
       delete card.publishGoalActive;
-      card.settingsApplied = true;
-      card.publishedHere = true;
-    } else if (settings.autoFollow && hasCardScheduler() && !card.followDeclined && !card.following &&
-        !card.followedEver && !card.scheduleId && !card.pending) {
-      var decoupled = Boolean(settings.independentFollow || card.publishGoalActive);
-      var prefetchedRows = null;
-      var prefetchedErr = null;
-      if (!decoupled && card.sessionId && hasSchedulerQuery()) {
-        try {
-          var scan = await fetchSessionAndPrSchedules(card.sessionId, followUrl(card));
-          prefetchedRows = scan.prRows;
-          if (scan.prRows.length === 0 && scan.otherActivePrSchedules > 0) decoupled = true;
-        } catch (err) {
-          prefetchedErr = err;
-        }
-      }
-      if (!decoupled) {
+      if (card.stage === 'merged') await settleMergedCardSchedule(card);
+    } else if (card.publishPending && !settings.unreadable) {
+      var wantsFollow = settings.autoFollow && canAutoFollowPublishedPr(card);
+      var plan = wantsFollow ? await planPublishedPrFollow(card, settings, card.publishGoalActive) : {};
+      if (wantsFollow && (plan.reason || !hasCardScheduler())) {
+        // A timer has no click token. Leave publication pending so the Follow
+        // button or a tool refresh can hand off without binding the source task.
+        handoffPlan = plan;
+      } else {
         delete card.publishPending;
         delete card.publishGoalActive;
         card.settingsApplied = true;
         card.publishedHere = true;
-        var refreshSync = await syncCardSchedule(card, settings, 'start', {
-          prefetchedRows: prefetchedRows,
-          prefetchedError: prefetchedErr,
-        });
-        if (refreshSync && refreshSync.otherOwner) {
-          await deliverPrCard(card, settings, null, refreshSync.otherOwner);
-          return { ok: true, otherOwner: refreshSync.otherOwner };
+        if (wantsFollow) {
+          var result = await syncCardSchedule(card, settings, 'start', plan);
+          if (result && result.otherOwner) {
+            await deliverPrCard(card, settings, null, result.otherOwner);
+            return;
+          }
         }
       }
-    } else if (!settings.autoFollow) {
-      delete card.publishPending;
-      delete card.publishGoalActive;
-      card.publishedHere = true;
     }
   }
   card.note = deriveCardNote(card);
-  await savePrCardRetry(card);
-  await sendPrCard(card, settings, null);
-  if (card.pr.degraded && card.rateLimitResetAt && card.rateLimitResetAt > Date.now()) {
-    armPrRefreshTimer(card.id, card.rateLimitResetAt);
+  if (await savePrCardRetry(card)) {
+    syncPrRefreshTimer(card);
+    if (click && handoffPlan) {
+      var handoff = await handOffPr(card, 'pr:follow', settings, Object.assign({}, click, {
+        afterRecovery: true,
+        independentRecovery: Boolean(handoffPlan.reason),
+      }));
+      if (handoff.unknown) card.note = t('prHandoffUnknown');
+      else if (!handoff.ok) card.note = t('prHandoffFailed');
+    }
+    await sendPrCard(card, settings, null);
   }
-  return { ok: true };
 }
 
 // Manual discovery and bundled Skills are separate host surfaces. Keep the recovery
@@ -6406,27 +6417,12 @@ async function prCardTool(args, callId, fromLegacyStop) {
     delete card.publishGoalActive;
     card.settingsApplied = true;
     card.publishedHere = true;
-    var wantsAutoFollow = !legacyFollow && settings.autoFollow && !card.followDeclined && !wasPendingStop && card.pending !== 'stop' && !card.following && !card.followedEver && !card.scheduleId && !card.pr.draft;
-    var decoupleReason = null;
-    var otherActivePrSchedules = 0;
-    if (wantsAutoFollow && publishIntent) {
-      if (settings.independentFollow) {
-        decoupleReason = 'setting';
-      } else if (goalActiveForPublish) {
-        decoupleReason = 'goal_active';
-      } else if (sessionId && hasSchedulerQuery()) {
-        try {
-          var scan = await fetchSessionAndPrSchedules(sessionId, followUrl(card));
-          prefetchedPrRows = scan.prRows;
-          if (scan.prRows.length === 0 && scan.otherActivePrSchedules > 0) {
-            otherActivePrSchedules = scan.otherActivePrSchedules;
-            decoupleReason = 'multi_pr_session';
-          }
-        } catch (err) {
-          prefetchedListError = err;
-        }
-      }
-    }
+    var wantsAutoFollow = !legacyFollow && settings.autoFollow && !wasPendingStop && canAutoFollowPublishedPr(card);
+    var followPlan = wantsAutoFollow && publishIntent ? await planPublishedPrFollow(card, settings, goalActiveForPublish) : {};
+    var decoupleReason = followPlan.reason;
+    var otherActivePrSchedules = followPlan.otherActivePrSchedules;
+    prefetchedPrRows = followPlan.prefetchedRows || null;
+    prefetchedListError = followPlan.prefetchedError || null;
     // 命中独立任务解耦（设置开启 / 活跃 Goal / 同会话已挂其它活跃 PR 跟进）时：
     // 不给来源会话改名，也不直接把调度绑回来源会话，而是交接给隔离 worktree 的独立 PR 任务。
     if (!decoupleReason && settings.autoRename && !card.renamed) {
@@ -6574,9 +6570,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
     result.next = card.stage === 'ask' ? t('prNextAsk') : t('prNextUpdated');
   }
   if (notes.length) result.note = notes.join(' ');
-  if ((card.stage === 'unverified' || (card.pr && card.pr.degraded)) && card.rateLimitResetAt && card.rateLimitResetAt > Date.now()) {
-    armPrRefreshTimer(card.id, card.rateLimitResetAt);
-  }
+  syncPrRefreshTimer(card);
   return { ok: true, result: result };
 }
 
@@ -6605,7 +6599,10 @@ async function handOffPr(card, action, settings, msg, taskUrl) {
   var text;
   if (action === 'pr:publish') text = t('prClickPublish');
   else if (action === 'pr:draft') text = t('prClickPublishDraft');
-  else if (action === 'pr:follow') text = msg.afterReady ? t('prReadyFollow', { url: url }) : t('prClickFollow', { url: url });
+  else if (action === 'pr:follow') {
+    if (msg.independentRecovery) text = t('prTodoDecoupleFollow', { url: url, title: prTaskTitle(card) });
+    else text = msg.afterReady ? t('prReadyFollow', { url: url }) : t('prClickFollow', { url: url });
+  }
   else if (action === 'pr:resume') text = t('prClickResume', { url: url, id: card.scheduleId || '' });
   else if (action === 'pr:open-task') text = t('prClickOpenTask', { url: taskUrl });
   else text = t('prClickStop', { url: url });
@@ -6620,6 +6617,8 @@ async function handOffPr(card, action, settings, msg, taskUrl) {
     event.pr_url = url;
     // 插件替用户把草稿转了正式:告诉 Agent,免得它以为是用户在 GitHub 上改的。
     if (card.markedReady) event.marked_ready_on_card = true;
+    if (msg.afterRecovery) event.recovered_publish = true;
+    if (msg.independentRecovery) event.independent_follow = true;
     if (action === 'pr:follow' && settings.followModel) event.follow_model = prSettingsForAgent(settings, true).follow_model;
   } else {
     event.head = card.head;
@@ -6956,8 +6955,9 @@ async function prCardAction(msg) {
     } catch (e) {
       card.note = t('prSettingFailed');
     }
-  } else if (action === 'pr:refresh' && card.pr && !card.pending) {
-    await refreshDegradedPrCard(card, settings, { fromTimer: false });
+  } else if ((action === 'pr:refresh' && card.pr && !card.pending) ||
+      (action === 'pr:follow' && card.publishPending && settings.autoFollow && PR_AGENT_ACTIONS[action](card))) {
+    await refreshDegradedPrCard(card, settings, msg);
     return;
   } else if (action === 'pr:ready' && card.stage === 'open' && card.pr.draft && !card.following && !card.pending && !card.readyUncertain && !unverifiedLegacyFollow(card) && !card.scheduleId) {
     await markPrReady(card, settings, msg);
@@ -7234,10 +7234,6 @@ void enqueuePr(async function () {
         armPrClaimTimer(record.id, prClaimDelay(record));
       }
     }
-    if (record && record.id === match[1] && record.pr &&
-        (record.stage === 'unverified' || record.pr.degraded) &&
-        record.rateLimitResetAt && record.rateLimitResetAt > Date.now()) {
-      armPrRefreshTimer(record.id, record.rateLimitResetAt);
-    }
+    if (record && record.id === match[1]) syncPrRefreshTimer(record);
   }
 }).catch(function () {});

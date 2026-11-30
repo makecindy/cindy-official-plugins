@@ -141,6 +141,13 @@ test('node/follow.cjs shared rate-limit store isolates graphql/rest buckets and 
     assert.equal(afterRest.buckets.rest.remaining, 0);
     assert.equal(afterRest.until, futureGql);
 
+    fs.writeFileSync(rlFile, JSON.stringify({ bucket: 'rest', until: futureRest }), 'utf8');
+    followNode.recordRateLimitState({ bucket: 'graphql', remaining: 40, resetAt: futureGql }, dir);
+    const restOnly = followNode.readRateLimitState(dir);
+    assert.equal(restOnly.until, 0);
+    assert.equal(restOnly.buckets.graphql.until, 0);
+    assert.equal(restOnly.buckets.rest.until, futureRest);
+
     // Invalid bucket fails closed.
     assert.throws(() => followNode.recordRateLimitState({ bucket: 'search', until: futureRest }, dir));
   } finally {

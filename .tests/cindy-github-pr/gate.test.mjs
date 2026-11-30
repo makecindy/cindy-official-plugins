@@ -20,6 +20,7 @@ import {
   mustFullReadBeforeProbe,
   probeAllowsSkip,
   stateFilePath,
+  readSharedRateLimit,
   adoptLegacyStateFile,
   snapshotFailurePlan,
 } from '../../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs';
@@ -3765,7 +3766,8 @@ test('分桶 .rate-limit.json 隔离 GraphQL 与 REST 限流，并兼容旧版�
         err: () => {},
       },
     );
-    return { code, json: stdout ? JSON.parse(stdout) : null };
+    const json = stdout.split('\n').filter((line) => !line.startsWith('CINDY_')).join('\n').trim();
+    return { code, json: json ? JSON.parse(json) : null };
   };
 
   // Seed and acknowledge baseline with matching probe so subsequent ticks within 30m use GraphQL-only --probe.
@@ -3802,6 +3804,21 @@ test('分桶 .rate-limit.json 隔离 GraphQL 与 REST 限流，并兼容旧版�
   assert.match(skippedFull.json.detail, /shared GitHub REST rate limit/i);
   assert.equal(probeCalls, probeBeforeSkip + 1);
   assert.equal(snapshotCalls, 1, 'REST-exhausted full snapshot must be skipped without spawning snapshot');
+
+  // A GraphQL probe can itself hit its limit while the REST backoff is active.
+  clock += MIN;
+  const probeResetAt = clock + 5 * MIN;
+  const probeLimited = await invoke({
+    runProbe: async () => ({
+      code: 1, stdout: '', stderr: `[gh-rate-limit] retryAt=${probeResetAt} bucket=graphql\nAPI rate limit exceeded`,
+    }),
+    runSnapshot: async () => {
+      throw new Error('REST is still in backoff');
+    },
+  });
+  assert.equal(probeLimited.code, 1);
+  assert.equal(readSharedRateLimit(stateDir, clock, 'rest')?.until, activeRestResetAt);
+  assert.equal(readSharedRateLimit(stateDir, clock, 'graphql')?.until, probeResetAt + 1000);
 
   // Legacy v1 file with only top-level until still blocks GraphQL probes cleanly.
   clock += 5 * MIN;

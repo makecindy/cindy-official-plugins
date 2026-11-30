@@ -178,10 +178,12 @@ function readRateLimitState(stateDir = defaultPrStateDir(), now = Date.now()) {
       }
     }
     const legacyUntil = clampRateLimitTime(raw.until, now);
-    const legacyBucket = typeof raw.bucket === 'string' && RATE_LIMIT_BUCKETS.has(raw.bucket) ? raw.bucket : 'graphql';
-    if (legacyUntil > now && (!buckets[legacyBucket] || buckets[legacyBucket].until < legacyUntil)) {
-      buckets[legacyBucket] = {
-        ...(buckets[legacyBucket] || {}),
+    const legacyBuckets = raw.bucket === 'all' ? RATE_LIMIT_BUCKETS :
+      [RATE_LIMIT_BUCKETS.has(raw.bucket) ? raw.bucket : 'graphql'];
+    for (const name of legacyBuckets) {
+      if (legacyUntil <= now || buckets[name].until >= legacyUntil) continue;
+      buckets[name] = {
+        ...buckets[name],
         until: legacyUntil,
         reportedAt: Number(raw.reportedAt) || 0,
         reportedBy: typeof raw.reportedBy === 'string' ? raw.reportedBy.slice(0, 120) : null,
@@ -189,7 +191,7 @@ function readRateLimitState(stateDir = defaultPrStateDir(), now = Date.now()) {
         updatedAt: Number(raw.updatedAt) || now,
       };
     }
-    return { version: 2, until: legacyUntil > now ? legacyUntil : 0, buckets };
+    return { version: 2, until: buckets.graphql.until > now ? buckets.graphql.until : 0, buckets };
   } catch {
     return empty();
   }
@@ -216,15 +218,17 @@ function recordRateLimitState(params, stateDir = defaultPrStateDir(), now = Date
   }, now);
   const buckets = { ...current.buckets, [bucket]: nextBucket };
   // Keep top-level until synchronized with graphql exhaustion so legacy pr-heartbeat-gate readers stay protected.
-  const gqlUntil = buckets.graphql && buckets.graphql.until > now ? buckets.graphql.until : 0;
-  const topUntil = Math.max(current.until > now ? current.until : 0, gqlUntil);
+  const graphql = buckets.graphql;
+  const topUntil = graphql.until > now ? graphql.until : 0;
   const nextDoc = {
     version: 2,
     until: topUntil,
-    ...(topUntil > 0 ? { bucket: 'graphql' } : {}),
-    reportedAt: nextBucket.reportedAt || now,
-    reportedBy: nextBucket.reportedBy || 'cindy-github',
-    summary: nextBucket.summary || 'GitHub API rate limit reached',
+    ...(topUntil > 0 ? {
+      bucket: 'graphql',
+      reportedAt: graphql.reportedAt || now,
+      reportedBy: graphql.reportedBy || 'cindy-github',
+      summary: graphql.summary || 'GitHub API rate limit reached',
+    } : {}),
     updatedAt: now,
     buckets,
   };

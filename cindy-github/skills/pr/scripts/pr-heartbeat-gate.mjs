@@ -551,33 +551,24 @@ export function rateLimitFilePath(stateDir) {
 }
 
 export function readSharedRateLimit(stateDir, now = Date.now(), bucket = 'graphql') {
-  const parsed = readState(rateLimitFilePath(stateDir));
+  return sharedRateLimitForBucket(readState(rateLimitFilePath(stateDir)), now, bucket);
+}
+
+function sharedRateLimitForBucket(parsed, now, bucket) {
   if (!parsed || typeof parsed !== 'object') return null;
   const bucketEntry = parsed.buckets && typeof parsed.buckets === 'object' ? parsed.buckets[bucket] : null;
-  const bucketUntil = Number(bucketEntry?.until);
-  if (Number.isFinite(bucketUntil) && bucketUntil > now) {
-    return {
-      until: Math.min(bucketUntil, now + MAX_SHARED_RATE_LIMIT_MS),
-      bucket,
-      reportedAt: Number(bucketEntry?.reportedAt ?? parsed.reportedAt) || 0,
-      reportedBy: typeof bucketEntry?.reportedBy === 'string'
-        ? bucketEntry.reportedBy
-        : (typeof parsed.reportedBy === 'string' ? parsed.reportedBy : null),
-      summary: typeof bucketEntry?.summary === 'string'
-        ? bucketEntry.summary
-        : (typeof parsed.summary === 'string' ? parsed.summary : 'GitHub API rate limit reached'),
-    };
-  }
-  const topBucket = typeof parsed.bucket === 'string' ? parsed.bucket : null;
-  if (topBucket && topBucket !== bucket && topBucket !== 'all') return null;
-  const until = Number(parsed?.until);
+  const topBucket = parsed.bucket || 'graphql';
+  const topUntil = topBucket === bucket || topBucket === 'all' ? Number(parsed.until) || 0 : 0;
+  const bucketUntil = Number(bucketEntry?.until) || 0;
+  const until = Math.max(bucketUntil, topUntil);
   if (!Number.isFinite(until) || until <= now) return null;
+  const entry = bucketUntil >= topUntil ? bucketEntry : parsed;
   return {
     until: Math.min(until, now + MAX_SHARED_RATE_LIMIT_MS),
-    bucket: topBucket || bucket,
-    reportedAt: Number(parsed?.reportedAt) || 0,
-    reportedBy: typeof parsed?.reportedBy === 'string' ? parsed.reportedBy : null,
-    summary: typeof parsed?.summary === 'string' ? parsed.summary : 'GitHub API rate limit reached',
+    bucket,
+    reportedAt: Number(entry?.reportedAt) || 0,
+    reportedBy: typeof entry?.reportedBy === 'string' ? entry.reportedBy : null,
+    summary: typeof entry?.summary === 'string' ? entry.summary : 'GitHub API rate limit reached',
   };
 }
 
@@ -613,71 +604,47 @@ function claimSharedRateLimit(stateDir, { until, bucket = 'graphql', reportedBy,
   const file = rateLimitFilePath(stateDir);
   const clampedUntil = Math.min(Math.max(Number(until) || 0, now + TICK_MS), now + MAX_SHARED_RATE_LIMIT_MS);
   const targetBucket = bucket === 'rest' ? 'rest' : 'graphql';
-  const buildEntry = (prevDoc) => {
-    const prevBuckets = prevDoc && prevDoc.buckets && typeof prevDoc.buckets === 'object' ? { ...prevDoc.buckets } : {};
-    prevBuckets[targetBucket] = {
-      ...(prevBuckets[targetBucket] && typeof prevBuckets[targetBucket] === 'object' ? prevBuckets[targetBucket] : {}),
+  const buildEntry = (previous, existing) => {
+    const buckets = { ...previous?.buckets };
+    for (const name of ['graphql', 'rest']) {
+      const active = sharedRateLimitForBucket(previous, now, name);
+      if (active) buckets[name] = { ...buckets[name], ...active };
+    }
+    buckets[targetBucket] = {
+      ...buckets[targetBucket],
       until: clampedUntil,
-      reportedAt: now,
-      reportedBy,
-      summary,
+      reportedAt: existing?.reportedAt || now,
+      reportedBy: existing?.reportedBy || reportedBy,
+      summary: existing?.summary || summary,
       updatedAt: now,
     };
-    const prevTopUntil = Number(prevDoc?.until) > now ? Number(prevDoc.until) : 0;
-    const topUntil = targetBucket === 'graphql' ? Math.max(prevTopUntil, clampedUntil) : prevTopUntil;
+    const graphql = buckets.graphql;
+    const graphqlUntil = graphql?.until > now ? graphql.until : 0;
     return {
-      until: topUntil || clampedUntil,
-      bucket: targetBucket === 'graphql' || !prevTopUntil ? targetBucket : (prevDoc?.bucket || 'graphql'),
-      reportedAt: now,
-      reportedBy,
-      summary,
+      version: 2,
+      until: graphqlUntil,
+      ...(graphqlUntil > 0 ? {
+        bucket: 'graphql',
+        reportedAt: graphql.reportedAt,
+        reportedBy: graphql.reportedBy,
+        summary: graphql.summary,
+      } : {}),
       updatedAt: now,
-      buckets: prevBuckets,
+      buckets,
     };
   };
   try {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const prevDoc = readState(file);
-      const entry = buildEntry(prevDoc);
-      const payload = `${JSON.stringify(entry, null, 2)}\n`;
-      if (tryAtomicCreateFile(file, payload)) {
-        return { claimed: true, until: clampedUntil, existing: null };
-      }
-      const existing = readSharedRateLimit(stateDir, now, targetBucket);
-      if (existing) {
-        const mergedUntil = Math.max(existing.until, clampedUntil);
-        if (mergedUntil > existing.until) {
-          try {
-            const latestDoc = readState(file) || {};
-            const latestBuckets = latestDoc.buckets && typeof latestDoc.buckets === 'object' ? { ...latestDoc.buckets } : {};
-            latestBuckets[targetBucket] = {
-              ...(latestBuckets[targetBucket] && typeof latestBuckets[targetBucket] === 'object' ? latestBuckets[targetBucket] : {}),
-              until: mergedUntil,
-              reportedAt: existing.reportedAt || now,
-              reportedBy: existing.reportedBy || reportedBy,
-              summary: existing.summary || summary,
-              updatedAt: now,
-            };
-            writeState(file, {
-              ...latestDoc,
-              until: Math.max(Number(latestDoc.until) || 0, targetBucket === 'graphql' ? mergedUntil : 0) || mergedUntil,
-              bucket: targetBucket === 'graphql' ? 'graphql' : (latestDoc.bucket || targetBucket),
-              reportedAt: existing.reportedAt || now,
-              reportedBy: existing.reportedBy || reportedBy,
-              summary: existing.summary || summary,
-              updatedAt: now,
-              buckets: latestBuckets,
-            });
-          } catch { /* best-effort extension */ }
-        }
-        return { claimed: false, until: mergedUntil, existing };
-      }
-      if (attempt === 0) {
-        try { fs.unlinkSync(file); } catch { /* another process may have removed or replaced it */ }
-      }
+    if (tryAtomicCreateFile(file, `${JSON.stringify(buildEntry(null, null), null, 2)}\n`)) {
+      return { claimed: true, until: clampedUntil, existing: null };
     }
-    writeState(file, buildEntry(readState(file)));
-    return { claimed: true, until: clampedUntil, existing: null };
+    const previous = readState(file);
+    const existing = sharedRateLimitForBucket(previous, now, targetBucket);
+    if (existing?.until >= clampedUntil) {
+      return { claimed: false, until: existing.until, existing };
+    }
+    // An inactive target bucket does not make the other bucket disposable.
+    writeState(file, buildEntry(previous, existing), { mode: 0o600 });
+    return { claimed: !existing, until: clampedUntil, existing };
   } catch {
     return { claimed: true, until: clampedUntil, existing: null };
   }
@@ -707,11 +674,11 @@ function readState(file) {
   }
 }
 
-function writeState(file, state) {
+function writeState(file, state, { mode } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   // 临时文件 + rename:避免进程被 abort 树杀时留下半截 JSON
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { encoding: 'utf8', mode });
   fs.renameSync(tmp, file);
 }
 
