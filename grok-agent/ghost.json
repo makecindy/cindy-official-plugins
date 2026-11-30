@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 3,
+  "id": "grok-agent",
+  "name": "Grok Agent",
+  "description": "Run tasks with the Grok agent installed on this computer.",
+  "whenToUse": "Use when a task should run on the native Grok agent instead of Claude Code, Codex, or Pi.",
+  "version": "1.1.1",
+  "minCindyVersion": "0.1.148",
+  "entry": "main.js",
+  "launch": "resident",
+  "node": {
+    "entry": "node/worker.cjs",
+    "protocol": "json-rpc-stdio",
+    "entries": [
+      "node/grok-acp.cjs"
+    ]
+  },
+  "harnesses": [
+    {
+      "id": "grok",
+      "name": "Grok",
+      "description": "Runs the Grok agent installed on this computer.",
+      "protocol": "acp",
+      "entry": "node/grok-acp.cjs",
+      "locales": {
+        "zh-CN": {
+          "name": "Grok",
+          "description": "运行本机已安装的 Grok agent。"
+        }
+      }
+    }
+  ],
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "settingsHtml": "settings.html",
+  "releaseNotes": "Connect Cindy Worker input and output to the native Grok ACP stream.",
+  "author": "rbt666"
+}
