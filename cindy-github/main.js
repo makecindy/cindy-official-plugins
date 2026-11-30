@@ -1177,10 +1177,11 @@ async function gql(query, variables, callId) {
       return e && typeof e === 'object' && /^(FORBIDDEN|NOT_FOUND|UNPROCESSABLE|INSUFFICIENT_SCOPES|VALIDATION|BAD_USER_INPUT|UNAUTHENTICATED)$/.test(String(e.type || (e.extensions && e.extensions.code) || ''));
     });
     var isGraphqlRateLimit = d.errors.some(function (e) {
-      return e && typeof e === 'object' && (
-        String(e.type || (e.extensions && e.extensions.code) || '').toUpperCase() === 'RATE_LIMITED' ||
-        /rate limit/i.test(String(e.message || ''))
-      );
+      if (!e || typeof e !== 'object') return false;
+      var kind = String(e.type || (e.extensions && e.extensions.code) || '').toUpperCase();
+      var code = String(e.code || '').toLowerCase();
+      return kind === 'RATE_LIMITED' || kind === 'RATE_LIMIT' || code === 'graphql_rate_limit' ||
+        /rate limit/i.test(String(e.message || ''));
     });
     var errText = t('graphqlError', { detail: JSON.stringify(d.errors).slice(0, 500) });
     if (isGraphqlRateLimit) {

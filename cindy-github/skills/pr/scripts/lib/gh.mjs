@@ -170,10 +170,12 @@ export async function ghJsonConditional(
 }
 
 function hasGraphQLRateLimitError(parsed) {
-  return Array.isArray(parsed?.errors) && parsed.errors.some((err) =>
-    String(err?.type ?? '').toUpperCase() === 'RATE_LIMITED'
-    || /rate limit/i.test(String(err?.message ?? '')),
-  );
+  return Array.isArray(parsed?.errors) && parsed.errors.some((err) => {
+    const kind = String(err?.type ?? err?.extensions?.code ?? '').toUpperCase();
+    const code = String(err?.code ?? '').toLowerCase();
+    return kind === 'RATE_LIMITED' || kind === 'RATE_LIMIT' || code === 'graphql_rate_limit'
+      || /rate limit/i.test(String(err?.message ?? ''));
+  });
 }
 
 // `gh api graphql -f query=...` returning parsed JSON.
