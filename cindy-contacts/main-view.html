@@ -11,6 +11,12 @@
   <aside class="listpane" id="listpane" aria-label="Contacts list"></aside>
   <main class="detail" id="detail"></main>
 </div>
+<dialog id="tidyDraft" aria-labelledby="tidyLabel">
+  <form method="dialog">
+    <label class="field"><span id="tidyLabel"></span><textarea name="prompt" rows="12" required></textarea></label>
+    <footer><button class="pill" value="cancel" formnovalidate></button><button class="pill" value="run"></button></footer>
+  </form>
+</dialog>
 <div class="menu" id="menu" role="menu" hidden></div>
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <script src="vendor/pinyin-pro-3.29.5.js"></script>

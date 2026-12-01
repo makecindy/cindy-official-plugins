@@ -5,8 +5,8 @@
   "name": "GitHub",
   "description": "在 Cindy 中管理 GitHub 仓库、Issues、PR 和 Actions。提交 PR 时显示交互卡片，帮你发出 PR，并自动跟进 CI 和评审直到合并。默认使用本机 GitHub 登录，支持 github.com。",
   "whenToUse": "仅用于 github.com 仓库和链接，GitLab 实例请使用 GitLab。可查询或修改 issue 与 PR，提交和回复 code review，合并 PR，查看仓库、分支、commit 与文件，触发或查看 GitHub Actions，管理 release，搜索代码、仓库与用户，或下载 Actions 产物与日志。问用户要不要发 PR、发出后展示 PR 状态时用 PR 卡片。优先使用本机 GitHub 登录；在插件详情页连接账号，或配置备用 Token。",
-  "version": "1.5.55",
-  "releaseNotes": "支持将 PR 后台跟进解耦到隔离 worktree 的独立任务（多 PR 会话、活跃 /goal 会话或开启「在独立任务中跟进 PR」时自动交接，附带同分支竞争保护）；新增默认关闭、由用户在 PR 卡片显式授权的单 PR 与单仓库「全绿后自动合并」能力（满足全绿与分支规则实时复核后在 preRunHook 中零队列直合远端 PR，结果未知不自动重试）。沿用此前优化：支持插件引擎（ACP）模型路由校验、确认合并，以及经调度器实测为 Node.js 18+ 后不再标为「跟进待修复」。",
+  "version": "1.5.60",
+  "releaseNotes": "修复 PR 跟进 gate 在存在 merge_conflict 时未推送提交就调用 --resume 会被静默跳过（SKIP unchanged/idle）的问题：下轮巡检会核验 headSha 是否前进或冲突是否解除，未解除则重新唤起并在重复未推送 --resume 时退避提醒用户；同时在 PR 技能文档中明确合并目标 base 分支解决冲突属于常规跟进职责，不因 base 改动文件多而中止。沿用此前宿主语言本地化、独立任务交接、--wait 校验提示优化以及 Node.js 18+ 后不再标为「跟进待修复」的改进。",
   "locales": {
     "en": "locales/en.json",
     "zh-CN": "locales/zh-CN.json",
@@ -176,6 +176,14 @@
           "published": {
             "type": "boolean",
             "description": "仅当当前任务刚刚成功创建了该 PR 时传 true；仅展示来源任务卡片并由专属任务跟进时传 false；查看已有 PR 时省略。"
+          },
+          "title": {
+            "type": "string",
+            "description": "可选:已知的 PR 标题（例如刚创建 PR 后传入，便于 GitHub 限流降级时仍展示完整卡片标题）"
+          },
+          "draft": {
+            "type": "boolean",
+            "description": "可选:已知是否为草稿 PR（例如刚创建 PR 后传入，用于限流降级卡展示）"
           }
         }
       }

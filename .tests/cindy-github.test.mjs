@@ -103,7 +103,7 @@ test('manifest pins host GitHub login injection to the GitHub API', () => {
   assert.deepEqual(manifest.agent, { hostTools: ['scheduler'] });
   assert.equal(manifest.node.entry, 'node/follow.cjs');
   const auth = manifest.network?.secrets?.find((secret) => secret.key === 'github_pat');
-  assert.equal(manifest.version, '1.5.55');
+  assert.equal(manifest.version, '1.5.60');
   assert.deepEqual(auth, {
     key: 'github_pat',
     label: 'GitHub 登录',
@@ -728,16 +728,30 @@ function createPrRuntime(options = {}) {
     cindy,
     BroadcastChannel: class { postMessage() {} },
     fetch: async (url, init = {}) => {
-      if (String(url).startsWith('/agent-models') && options.agentModels) {
+      if (String(url).startsWith('/agent-models') && (options.agentModels || options.agentModelGroups)) {
         const device = new URL(url, 'http://plugin').searchParams.get('agent_device_id');
-        const models = typeof options.agentModels === 'function' ? options.agentModels(device) : options.agentModels;
-        return { ok: true, status: 200, json: async () => ({ ok: true, models, ...(device ? { agentDeviceId: device } : { locations: options.agentLocations ?? [] }) }) };
+        const models = typeof options.agentModels === 'function' ? options.agentModels(device) : (options.agentModels ?? []);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            models,
+            ...(device
+              ? { agentDeviceId: device }
+              : {
+                  locations: options.agentLocations ?? [],
+                  ...(options.agentModelGroups ? { modelGroups: options.agentModelGroups } : {}),
+                }),
+          }),
+        };
       }
       assert.equal(url, '/kv');
       if (options.kvFails && init.method !== 'PUT') return { ok: false, status: 500, json: async () => ({}) };
       if (init.method === 'PUT') { kv = JSON.parse(init.body); return { ok: true, status: 204 }; }
       return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(kv)) };
     },
+    Date: options.now ? class extends Date { static now() { return options.now(); } } : Date,
     setTimeout(fn, delay) {
       if (options.onTimer) return options.onTimer(fn, delay);
       return delay >= 300_000 ? 0 : setTimeout(fn, delay);
@@ -1117,7 +1131,7 @@ test('card settings persist in /kv and become one-time todos once the PR exists'
   assert.equal(merged.reply.result.stage, 'merged');
   assert.doesNotMatch(runtime.lastCard(cardId).html, /data-ghost-pr-open-only/);
   assert.deepEqual(visibleText(runtime.lastCard(cardId).html).slice(0, 3), [
-    '#7 Fix login', `octo/repo · ${zhCopy.prStateMerged} · ${zhCopy.prFollowEnded}`, 'fix/login → main',
+    '#7 Fix login', `octo/repo · ${zhCopy.prStateMerged}`, 'fix/login → main',
   ]);
 });
 
@@ -1908,6 +1922,358 @@ test('a follow model on another computer or a shared provider keeps its location
   assert.equal(runtime.kv.prCard.followModel.route.agentDeviceId, 'share:abc');
 });
 
+test('a follow model chosen from a model group keeps modelGroup, resolves its group name, and forwards it', async () => {
+  const runtime = createPrRuntime({
+    github: prGraphql({ number: 7 }),
+    pickModel: async () => ({ ok: false, errorCode: 'CANCELLED' }),
+    agentModels: (device) => device === 'mac-mini'
+      ? [{ id: 'claude-opus-5-5', name: 'Opus 5.5', providerId: 'anthropic', providerName: 'Anthropic' }]
+      : [{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', providerId: 'openai', providerName: 'OpenAI' }],
+    agentLocations: [{ agentDeviceId: 'mac-mini', name: 'Mac mini' }],
+    agentModelGroups: [{ id: 'pr-follow', name: 'PR跟进', strategy: 'order', candidateCount: 2 }],
+  });
+  const cardId = (await runtime.tool({ repo: 'octo/repo', head: 'fix/login', base: 'main' })).reply.result.card_id;
+  await runtime.click(cardId, 'prui:settings');
+
+  // Even when candidate #1 lives on a remote device, the group name comes from local /agent-models.
+  const grouped = {
+    agentKind: 'cc',
+    providerId: 'anthropic',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    fastMode: false,
+    agentDeviceId: 'mac-mini',
+    modelGroup: 'pr-follow',
+  };
+  await runtime.click(cardId, 'prset:modelPick', { modelSelection: grouped });
+  assert.deepEqual(runtime.kv.prCard.followModel, { route: grouped, label: 'PR跟进' });
+  assert.match(runtime.lastCard(cardId).html, /data-ghost-action="prset:modelPick"[^>]*>.*PR跟进<\/span>/);
+  assert.ok(runtime.lastCard(cardId).html.includes(JSON.stringify(grouped).replace(/"/g, '&quot;')));
+
+  const opened = await runtime.tool({ card_id: cardId, pr: '7' });
+  assert.equal(opened.reply.result.settings.follow_model.model_group, 'pr-follow');
+  await runtime.click(cardId, 'pr:follow');
+  assert.deepEqual(runtime.agentRuns.at(-1).event.follow_model, {
+    model_agent_kind: 'claude-code',
+    provider_id: 'anthropic',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    fast_mode: false,
+    agent_device_id: 'mac-mini',
+    model_group: 'pr-follow',
+    label: 'PR跟进',
+  });
+
+  // Merged provider routes (not listed in top-level modelGroups) fall back to the model label while preserving modelGroup.
+  const merged = { ...grouped, modelGroup: 'src:anthropic-opus' };
+  await runtime.click(cardId, 'prset:modelPick', { modelSelection: merged });
+  assert.deepEqual(runtime.kv.prCard.followModel, { route: merged, label: 'Opus 5.5 · Anthropic · Mac mini' });
+
+  // Invalid modelGroup values are rejected cleanly without clobbering the stored route.
+  await runtime.click(cardId, 'prset:modelPick', { modelSelection: { ...grouped, modelGroup: '   ' } });
+  await runtime.click(cardId, 'prset:modelPick', { modelSelection: { ...grouped, modelGroup: 'x'.repeat(129) } });
+  assert.equal(runtime.kv.prCard.followModel.route.modelGroup, 'src:anthropic-opus');
+
+  // Switching back to a concrete model clears modelGroup.
+  const concrete = { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', effort: 'xhigh', fastMode: false };
+  await runtime.click(cardId, 'prset:modelPick', { modelSelection: concrete });
+  assert.deepEqual(runtime.kv.prCard.followModel, { route: concrete, label: 'GPT-6.2-Sol · OpenAI' });
+  assert.equal(runtime.kv.prCard.followModel.route.modelGroup, undefined);
+});
+
+test('card-managed scheduling forwards modelGroup, preserves stop authority, and degrades safely on older hosts', async () => {
+  const route = {
+    agentKind: 'codex',
+    providerId: 'openai',
+    model: 'gpt-6.2-sol',
+    effort: 'high',
+    fastMode: false,
+    modelGroup: 'pr-follow',
+  };
+
+  // Modern host: schedule_create accepts modelGroup and stop authority stays intact on untouched schedule.
+  const modern = followScheduler();
+  const modernRuntime = createPrRuntime({
+    github: prGraphql({ number: 7 }),
+    hostApi: modern.hostApi,
+    kv: { prCard: { autoFollow: true, followModel: { route, label: 'PR跟进' } } },
+  });
+  const modernCard = await modernRuntime.tool({ repo: 'octo/repo', head: 'fix/login', base: 'main' });
+  const modernPub = (await modernRuntime.tool({ card_id: modernCard.callId, pr: 7, published: true })).reply.result;
+  assert.equal(modernPub.follow_state, 'active');
+  assert.equal(modern.createAttempts.length, 1);
+  assert.equal(modern.createAttempts[0].modelGroup, 'pr-follow');
+  assert.equal(modern.rows.get('sch-1').modelGroup, 'pr-follow');
+  await modernRuntime.click(modernCard.callId, 'pr:stop');
+  assert.equal(modern.rows.size, 0);
+
+  // Older host with strict schedule_create rejects unknown modelGroup: plugin retries once with concrete 6-field route.
+  const legacy = followScheduler({
+    onCreate(args) {
+      if (args.modelGroup) {
+        return { ok: false, errorCode: 'INVALID_ARGS', message: "Unrecognized key(s) in object: 'modelGroup'" };
+      }
+      return null;
+    },
+  });
+  const legacyRuntime = createPrRuntime({
+    github: prGraphql({ number: 7 }),
+    hostApi: legacy.hostApi,
+    kv: { prCard: { autoFollow: true, followModel: { route, label: 'PR跟进' } } },
+  });
+  const legacyCard = await legacyRuntime.tool({ repo: 'octo/repo', head: 'fix/login', base: 'main' });
+  const legacyPub = (await legacyRuntime.tool({ card_id: legacyCard.callId, pr: 7, published: true })).reply.result;
+  assert.equal(legacyPub.follow_state, 'active');
+  assert.equal(legacy.createAttempts.length, 2);
+  assert.equal(legacy.createAttempts[0].modelGroup, 'pr-follow');
+  assert.equal(legacy.createAttempts[1].modelGroup, undefined);
+  assert.equal(legacy.createAttempts[1].model, 'gpt-6.2-sol');
+  await legacyRuntime.click(legacyCard.callId, 'pr:stop');
+  assert.equal(legacy.rows.size, 0);
+
+  // modelGroup ids over schedule_create's 64-char limit still preserve the concrete route without failing validation.
+  const overLimit = followScheduler();
+  const longGroupRoute = { ...route, modelGroup: 'src:' + 'a'.repeat(65) };
+  const overLimitRuntime = createPrRuntime({
+    github: prGraphql({ number: 7 }),
+    hostApi: overLimit.hostApi,
+    kv: { prCard: { autoFollow: true, followModel: { route: longGroupRoute, label: 'GPT-6.2-Sol · OpenAI' } } },
+  });
+  const overLimitCard = await overLimitRuntime.tool({ repo: 'octo/repo', head: 'fix/login', base: 'main' });
+  const overLimitPub = (await overLimitRuntime.tool({ card_id: overLimitCard.callId, pr: 7, published: true })).reply.result;
+  assert.equal(overLimitPub.follow_state, 'active');
+  assert.equal(overLimit.createAttempts.length, 1);
+  assert.equal(overLimit.createAttempts[0].modelGroup, undefined);
+  assert.equal(overLimit.createAttempts[0].model, 'gpt-6.2-sol');
+});
+
+test('changing or clearing global followModel syncs all unmodified live PR schedules without clobbering user edits', async () => {
+  const initialRoute = { agentKind: 'codex', providerId: 'openai-sub', model: 'gpt-6.2-sol', effort: 'xhigh', fastMode: false };
+  const autoRoute = { agentKind: 'codex', providerId: 'xd', model: 'auto', effort: 'high', fastMode: false };
+  const scheduler = followScheduler();
+  const multiGithub = (request) => {
+    const vars = JSON.parse(request.body).variables;
+    return jsonResponse({ data: { repository: { pullRequest: {
+      number: vars.number, title: `PR #${vars.number}`, url: `https://github.com/${vars.owner}/${vars.name}/pull/${vars.number}`,
+      state: 'OPEN', isDraft: false, merged: false, mergeStateStatus: 'CLEAN', reviewDecision: null, baseRefName: 'main',
+      commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+      reviewThreads: { nodes: [] },
+    } } } });
+  };
+  const runtime = createPrRuntime({
+    github: multiGithub,
+    hostApi: scheduler.hostApi,
+    pickModel: async () => ({ ok: false, errorCode: 'CANCELLED' }),
+    kv: { prCard: { autoFollow: true, followModel: { route: initialRoute, label: 'GPT-6.2-Sol · OpenAI' } } },
+    agentModels: [
+      { id: 'auto', name: 'Auto', providerId: 'xd', providerName: 'Cindy AI · 心动' },
+      { id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', providerId: 'openai-sub', providerName: 'OpenAI' },
+    ],
+  });
+
+  // Publish three PRs in separate sessions: #7 active, #8 paused, #9 later manually edited in Automation.
+  const c7 = await runtime.tool({ repo: 'octo/repo', head: 'feat/7', base: 'main', session_context: { session_id: 's1' } });
+  assert.equal((await runtime.tool({ card_id: c7.callId, pr: 7, published: true, session_context: { session_id: 's1' } })).reply.result.follow_state, 'active');
+  const c8 = await runtime.tool({ repo: 'octo/repo', head: 'feat/8', base: 'main', session_context: { session_id: 's2' } });
+  assert.equal((await runtime.tool({ card_id: c8.callId, pr: 8, published: true, session_context: { session_id: 's2' } })).reply.result.follow_state, 'active');
+  const c9 = await runtime.tool({ repo: 'octo/repo', head: 'feat/9', base: 'main', session_context: { session_id: 's3' } });
+  assert.equal((await runtime.tool({ card_id: c9.callId, pr: 9, published: true, session_context: { session_id: 's3' } })).reply.result.follow_state, 'active');
+
+  scheduler.rows.get('sch-2').status = 'paused';
+  scheduler.rows.get('sch-3').model = 'claude-opus-5-5';
+  scheduler.rows.get('sch-3').providerId = 'anthropic';
+  scheduler.rows.get('sch-3').agentKind = 'claude-code';
+  scheduler.rows.get('sch-3').modelAgentKind = 'claude-code';
+
+  // Switching followModel on PR #7 syncs both #7 (active) and #8 (paused) while leaving #9's manual edit intact.
+  await runtime.click(c7.callId, 'prui:settings', { sessionId: 's1' });
+  await runtime.click(c7.callId, 'prset:modelPick', { sessionId: 's1', modelSelection: autoRoute });
+
+  assert.equal(scheduler.rows.get('sch-1').providerId, 'xd');
+  assert.equal(scheduler.rows.get('sch-1').model, 'auto');
+  assert.equal(scheduler.rows.get('sch-1').effort, 'high');
+  assert.equal(scheduler.rows.get('sch-2').providerId, 'xd');
+  assert.equal(scheduler.rows.get('sch-2').model, 'auto');
+  assert.equal(scheduler.rows.get('sch-2').effort, 'high');
+  assert.equal(scheduler.rows.get('sch-2').status, 'paused');
+  assert.equal(scheduler.rows.get('sch-3').model, 'claude-opus-5-5');
+  assert.equal(scheduler.rows.get('sch-3').providerId, 'anthropic');
+
+  // Cancelled picker triggers zero schedule_update calls.
+  const updatesBeforeCancel = scheduler.updateAttempts.length;
+  await runtime.click(c7.callId, 'prset:modelPick', { sessionId: 's1' });
+  assert.equal(scheduler.updateAttempts.length, updatesBeforeCancel);
+
+  // Clearing followModel (跟随当前任务) sends null (never '') for nullable enum/string fields and clears both live schedules.
+  await runtime.click(c7.callId, 'prset:modelTask', { sessionId: 's1' });
+  const clearPatches = scheduler.updateAttempts.slice(updatesBeforeCancel);
+  assert.equal(clearPatches.length, 2);
+  for (const patch of clearPatches) {
+    assert.equal(patch.agentKind, 'codex');
+    assert.equal(patch.modelAgentKind, null);
+    assert.equal(patch.model, null);
+    assert.equal(patch.providerId, null);
+    assert.equal(patch.modelAgentDeviceId, null);
+    assert.equal(patch.effort, null);
+    assert.equal(patch.fastMode, false);
+  }
+  assert.equal(scheduler.rows.get('sch-1').model, undefined);
+  assert.equal(scheduler.rows.get('sch-1').modelAgentKind, undefined);
+  assert.equal(scheduler.rows.get('sch-2').model, undefined);
+  assert.equal(scheduler.rows.get('sch-2').modelAgentKind, undefined);
+
+  // Re-enabling lastFollowModel via prset:model syncs both schedules back to Auto · Cindy AI.
+  await runtime.click(c7.callId, 'prset:model', { sessionId: 's1' });
+  assert.equal(scheduler.rows.get('sch-1').model, 'auto');
+  assert.equal(scheduler.rows.get('sch-1').providerId, 'xd');
+  assert.equal(scheduler.rows.get('sch-2').model, 'auto');
+  assert.equal(scheduler.rows.get('sch-2').providerId, 'xd');
+
+  // Stop authority stays intact on both #7 and #8 after repeated live model syncs.
+  await runtime.click(c7.callId, 'pr:stop', { sessionId: 's1' });
+  assert.equal(scheduler.rows.has('sch-1'), false);
+  scheduler.rows.get('sch-2').status = 'active';
+  await runtime.tool({ card_id: c8.callId, pr: 8, session_context: { session_id: 's2' } });
+  await runtime.click(c8.callId, 'pr:stop', { sessionId: 's2' });
+  assert.equal(scheduler.rows.has('sch-2'), false);
+});
+
+test('live followModel sync clears modelGroup, degrades on older hosts, and falls back to task model when bound ACP is rejected', async () => {
+  const grouped = {
+    agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', effort: 'high', fastMode: false, modelGroup: 'pr-follow',
+  };
+  const concreteSame = {
+    agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', effort: 'high', fastMode: false,
+  };
+  const acpRoute = {
+    agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon', effort: 'xhigh', fastMode: false,
+  };
+
+  let rejectModelGroupOnUpdate = false;
+  let rejectAcpOnUpdate = false;
+  const scheduler = followScheduler({
+    onUpdate(args) {
+      if (rejectModelGroupOnUpdate && Object.prototype.hasOwnProperty.call(args, 'modelGroup')) {
+        return { ok: false, errorCode: 'INVALID_ARGS', message: "Unrecognized key(s) in object: 'modelGroup'" };
+      }
+      if (rejectAcpOnUpdate && args.modelAgentKind === 'acp') {
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'This task cannot switch to or from a plugin engine' };
+      }
+      return null;
+    },
+  });
+  const runtime = createPrRuntime({
+    github: prGraphql({ number: 7 }),
+    hostApi: scheduler.hostApi,
+    kv: { prCard: { autoFollow: true, followModel: { route: grouped, label: 'PR跟进' } } },
+    agentModels: [
+      { id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', providerId: 'openai', providerName: 'OpenAI' },
+    ],
+    agentModelGroups: [{ id: 'pr-follow', name: 'PR跟进', strategy: 'order', candidateCount: 2 }],
+  });
+
+  const c7 = await runtime.tool({ repo: 'octo/repo', head: 'feat/7', base: 'main' });
+  assert.equal((await runtime.tool({ card_id: c7.callId, pr: 7, published: true })).reply.result.follow_state, 'active');
+  assert.equal(scheduler.rows.get('sch-1').modelGroup, 'pr-follow');
+
+  // Switching from modelGroup to the same concrete 6-field route sends modelGroup: null to clear it.
+  await runtime.click(c7.callId, 'prui:settings');
+  await runtime.click(c7.callId, 'prset:modelPick', { modelSelection: concreteSame });
+  assert.equal(scheduler.updateAttempts.at(-1).modelGroup, null);
+  assert.equal(scheduler.rows.get('sch-1').modelGroup, undefined);
+
+  // Older host rejecting modelGroup on schedule_update retries once without modelGroup and keeps Stop authority.
+  rejectModelGroupOnUpdate = true;
+  const groupedClaude = {
+    agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-5-5', effort: '', fastMode: false, modelGroup: 'pr-follow',
+  };
+  const beforeGroupRetry = scheduler.updateAttempts.length;
+  await runtime.click(c7.callId, 'prset:modelPick', { modelSelection: groupedClaude });
+  const retryAttempts = scheduler.updateAttempts.slice(beforeGroupRetry);
+  assert.equal(retryAttempts.length, 2);
+  assert.equal(retryAttempts[0].modelGroup, 'pr-follow');
+  assert.equal(retryAttempts[0].effort, null);
+  assert.equal(retryAttempts[1].modelGroup, undefined);
+  assert.equal(scheduler.rows.get('sch-1').model, 'claude-sonnet-5-5');
+  assert.equal(scheduler.rows.get('sch-1').modelAgentKind, 'claude-code');
+  assert.equal(scheduler.rows.get('sch-1').effort, undefined);
+
+  // Bound task rejecting ACP falls back to clearing override to task model and sets prFollowModelFallback notice.
+  rejectModelGroupOnUpdate = false;
+  rejectAcpOnUpdate = true;
+  await runtime.click(c7.callId, 'prset:modelPick', { modelSelection: acpRoute });
+  assert.equal(scheduler.rows.get('sch-1').model, undefined);
+  assert.equal(scheduler.rows.get('sch-1').modelAgentKind, undefined);
+  assert.ok(visibleText(runtime.lastCard(c7.callId).html).includes(zhCopy.prFollowModelFallback));
+
+  // Explicitly choosing task model clears the fallback notice without an unnecessary schedule_update.
+  const beforeClearNotice = scheduler.updateAttempts.length;
+  await runtime.click(c7.callId, 'prset:modelTask');
+  assert.equal(scheduler.updateAttempts.length, beforeClearNotice);
+  assert.ok(!visibleText(runtime.lastCard(c7.callId).html).includes(zhCopy.prFollowModelFallback));
+
+  // Stop authority still works after all retries and fallbacks.
+  await runtime.click(c7.callId, 'pr:stop');
+  assert.equal(scheduler.rows.has('sch-1'), false);
+});
+
+test('live followModel sync discovers peer cards across localized prompts and falls back to schedule_get when schedule_list fails', async () => {
+  const initialRoute = { agentKind: 'codex', providerId: 'openai-sub', model: 'gpt-6.2-sol', effort: 'xhigh', fastMode: false };
+  const autoRoute = { agentKind: 'codex', providerId: 'xd', model: 'auto', effort: 'high', fastMode: false };
+
+  // Localized prompts (ja / ko / en) created in another session are discovered via schedule_list.
+  for (const locale of ['en', 'ja', 'ko']) {
+    const scheduler = followScheduler();
+    const multiGithub = (request) => {
+      const vars = JSON.parse(request.body).variables;
+      return jsonResponse({ data: { repository: { pullRequest: {
+        number: vars.number, title: `PR #${vars.number}`, url: `https://github.com/${vars.owner}/${vars.name}/pull/${vars.number}`,
+        state: 'OPEN', isDraft: false, merged: false, mergeStateStatus: 'CLEAN', reviewDecision: null, baseRefName: 'main',
+        commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+        reviewThreads: { nodes: [] },
+      } } } });
+    };
+    const runtime = createPrRuntime({
+      locale,
+      github: multiGithub,
+      hostApi: scheduler.hostApi,
+      kv: { prCard: { autoFollow: true, followModel: { route: initialRoute, label: 'GPT-6.2-Sol · OpenAI' } } },
+    });
+    const peer = await runtime.tool({ repo: 'octo/repo', head: 'feat/peer', base: 'main', session_context: { session_id: 's-peer' } });
+    assert.equal((await runtime.tool({ card_id: peer.callId, pr: 11, published: true, session_context: { session_id: 's-peer' } })).reply.result.follow_state, 'active');
+    const prePublish = await runtime.tool({ repo: 'octo/repo', head: 'feat/new', base: 'main', session_context: { session_id: 's-cur' } });
+    await runtime.click(prePublish.callId, 'prui:settings', { sessionId: 's-cur' });
+    await runtime.click(prePublish.callId, 'prset:modelPick', { sessionId: 's-cur', modelSelection: autoRoute });
+    assert.equal(scheduler.rows.get('sch-1').model, 'auto', `locale=${locale} should sync peer schedule`);
+    assert.equal(scheduler.rows.get('sch-1').providerId, 'xd');
+  }
+
+  // When schedule_list fails transiently, the current card still syncs via schedule_get.
+  let failList = false;
+  const fallbackScheduler = followScheduler();
+  const wrappedHostApi = {
+    ...fallbackScheduler.hostApi,
+    host: {
+      async call(server, tool, args) {
+        if (tool === 'schedule_list' && failList) throw new Error('temporary list error');
+        return fallbackScheduler.hostApi.host.call(server, tool, args);
+      },
+    },
+  };
+  const fallbackRuntime = createPrRuntime({
+    github: prGraphql({ number: 7 }),
+    hostApi: wrappedHostApi,
+    kv: { prCard: { autoFollow: true, followModel: { route: initialRoute, label: 'GPT-6.2-Sol · OpenAI' } } },
+  });
+  const c7 = await fallbackRuntime.tool({ repo: 'octo/repo', head: 'feat/7', base: 'main' });
+  assert.equal((await fallbackRuntime.tool({ card_id: c7.callId, pr: 7, published: true })).reply.result.follow_state, 'active');
+  failList = true;
+  await fallbackRuntime.click(c7.callId, 'prui:settings');
+  await fallbackRuntime.click(c7.callId, 'prset:modelPick', { modelSelection: autoRoute });
+  assert.equal(fallbackScheduler.rows.get('sch-1').model, 'auto');
+  assert.equal(fallbackScheduler.rows.get('sch-1').providerId, 'xd');
+});
+
 test('a click the agent clearly did not receive keeps the ask card; an unclear one stays in progress', async () => {
   const cases = [
     [() => ({ ok: false, errorCode: 'TOKEN_EXPIRED' }), {}, zhCopy.prHandoffFailed],
@@ -2663,6 +3029,9 @@ function followScheduler(options = {}) {
   const runs = new Map();
   const calls = [];
   const createAttempts = [];
+  const updateAttempts = [];
+  const VALID_AGENTS = new Set(['codex', 'claude-code', 'pi', 'acp']);
+  const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
   const hostApi = {
     host: { async call(server, tool, args) {
       assert.equal(server, 'cindy_scheduler');
@@ -2682,10 +3051,49 @@ function followScheduler(options = {}) {
           data = { ...data, id: 'created-receipt' };
         } else {
         if (options.reject) throw new Error('scheduler unavailable');
-        data = { ...args, id: 'sch-1', status: 'active', updatedAt: 1000 };
+        let id = 'sch-1';
+        if (rows.has(id)) {
+          let n = 2;
+          while (rows.has(`sch-${n}`)) n++;
+          id = `sch-${n}`;
+        }
+        data = { ...args, id, status: 'active', updatedAt: 1000 };
         rows.set(data.id, data);
         if (options.loseCreateReceipt) throw new Error('lost receipt');
         }
+      } else if (tool === 'schedule_update') {
+        updateAttempts.push(JSON.parse(JSON.stringify(args)));
+        if (options.onUpdate) {
+          const override = options.onUpdate(args, rows, updateAttempts);
+          if (override) return { content: [{ type: 'text', text: JSON.stringify(override) }] };
+        }
+        if (options.failUpdate) throw new Error('update unavailable');
+        const row = rows.get(args.id);
+        if (!row) throw new Error('Schedule not found: ' + args.id);
+        if (args.agentKind !== undefined && !VALID_AGENTS.has(args.agentKind)) {
+          return { content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS', message: 'Invalid enum value agentKind' }) }] };
+        }
+        if (args.modelAgentKind !== undefined && args.modelAgentKind !== null && !VALID_AGENTS.has(args.modelAgentKind)) {
+          return { content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS', message: 'Invalid enum value modelAgentKind' }) }] };
+        }
+        if (args.effort !== undefined && args.effort !== null && !VALID_EFFORTS.has(args.effort)) {
+          return { content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS', message: 'Invalid enum value effort' }) }] };
+        }
+        if (args.modelGroup !== undefined && args.modelGroup !== null && (typeof args.modelGroup !== 'string' || !args.modelGroup || args.modelGroup.length > 64)) {
+          return { content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS', message: 'Invalid modelGroup' }) }] };
+        }
+        const next = { ...row };
+        for (const [key, value] of Object.entries(args)) {
+          if (key === 'device' || key === 'id') continue;
+          if (value === null && ['model', 'providerId', 'effort', 'modelAgentKind', 'modelAgentDeviceId', 'modelGroup'].includes(key)) {
+            delete next[key];
+          } else {
+            next[key] = value;
+          }
+        }
+        next.updatedAt = (row.updatedAt || 1000) + 1;
+        rows.set(args.id, next);
+        data = { ...next };
       } else if (tool === 'schedule_get') {
         if (options.failGet) throw new Error('cannot verify');
         if (options.beforeGet) options.beforeGet(rows, args.id);
@@ -2713,6 +3121,18 @@ function followScheduler(options = {}) {
         }
         data = { ...row };
         if (options.loseResumeReceipt) throw new Error('lost resume receipt');
+      } else if (tool === 'schedule_pause') {
+        if (options.beforePause) options.beforePause(rows, args.id);
+        if (options.failPause) throw new Error('pause unavailable');
+        const row = rows.get(args.id);
+        if (!row) throw new Error('not found');
+        if (options.rejectPauseStatus) {
+          row.status = options.rejectPauseStatus;
+        } else {
+          row.status = 'paused';
+        }
+        data = { ...row };
+        if (options.losePauseReceipt) throw new Error('lost pause receipt');
       } else throw new Error('unexpected ' + tool);
       return { content: [{ type: 'text', text: JSON.stringify({ ok: true, data }) }] };
     } },
@@ -2724,10 +3144,10 @@ function followScheduler(options = {}) {
       return { ok: true, result: options.platform === undefined ? dir : { dir, platform: options.platform } };
     } },
   };
-  return { hostApi, calls, rows, runs, createAttempts };
+  return { hostApi, calls, rows, runs, createAttempts, updateAttempts };
 }
 
-test('a merge from the PR card preserves the existing follow-up for the terminal round', async () => {
+test('a merge from the PR card settles the bound follow-up immediately (delete unmodified, pause manualStop, keep custom hook)', async () => {
   for (const outcome of ['merged', 'unknown']) {
     const { hostApi, calls, rows } = followScheduler();
     const runtime = mergeablePrRuntime({ hostApi, kv: { prCard: { autoFollow: true } } });
@@ -2743,37 +3163,86 @@ test('a merge from the PR card preserves the existing follow-up for the terminal
       runtime.pr.merged = true;
       await runtime.click(cardId, 'pr:merge-recheck');
     }
-    assert.match(runtime.lastCard(cardId).html, /data-ghost-task-archive-state="merged"/);
-    assert.equal(rows.get('sch-1').status, 'active');
-    assert.equal(calls.includes('schedule_delete'), false);
-    assert.equal(calls.filter(call => call === 'schedule_create').length, 1);
-    assert.equal((await runtime.tool({ card_id: cardId })).reply.result.stage, 'merged');
-    assert.equal(rows.get('sch-1').status, 'active');
+    const mergedHtml = runtime.lastCard(cardId).html;
+    assert.match(mergedHtml, /data-ghost-task-archive-state="merged"/);
+    assert.equal(rows.size, 0, outcome);
+    assert.equal(calls.includes('schedule_delete'), true, outcome);
+    assert.equal(calls.includes('schedule_pause'), false, outcome);
+    assert.doesNotMatch(mergedHtml, /跟进中|暂停跟进|查看调度|手动停止/, outcome);
+    const refreshed = await runtime.tool({ card_id: cardId });
+    assert.equal(refreshed.reply.result.stage, 'merged', outcome);
+    assert.equal(refreshed.reply.result.follow_state, 'stopped', outcome);
+  }
 
-    rows.delete('sch-1');
-    const finished = await runtime.tool({ card_id: cardId, following: false });
-    assert.equal(finished.reply.result.follow_state, 'stopped');
+  // User-edited / legacy schedule with verified plugin hook is paused (not deleted) on in-card merge.
+  {
+    const { hostApi, calls, rows } = followScheduler();
+    const runtime = mergeablePrRuntime({ hostApi, kv: { prCard: { autoFollow: true } } });
+    const opened = await runtime.tool({ repo: 'octo/repo', pr: 42, published: true });
+    const cardId = opened.reply.result.card_id;
+    rows.get('sch-1').model = 'custom-user-model';
+    rows.get('sch-1').providerId = 'custom';
+    rows.get('sch-1').modelAgentKind = 'claude-code';
+    await runtime.click(cardId, 'pr:merge');
+    await runtime.click(cardId, 'pr:merge-confirm:1');
+    assert.equal(calls.includes('schedule_delete'), false);
+    assert.equal(calls.includes('schedule_pause'), true);
+    assert.equal(rows.get('sch-1').status, 'paused');
+    assert.equal(rows.get('sch-1').model, 'custom-user-model');
+    const html = runtime.lastCard(cardId).html;
+    assert.doesNotMatch(html, /跟进中|跟进已暂停|暂停跟进|查看调度|手动停止/);
+    assert.match(visibleText(html)[1], /^octo\/repo · 已合并$/);
+    const refreshed = await runtime.tool({ card_id: cardId });
+    assert.equal(refreshed.reply.result.follow_state, 'paused');
+  }
+
+  // Custom preRunHook schedule is left untouched on in-card merge and falls back to read-only View schedule.
+  {
+    const { hostApi, calls, rows } = followScheduler();
+    const runtime = mergeablePrRuntime({ hostApi, kv: { prCard: { autoFollow: true } } });
+    const opened = await runtime.tool({ repo: 'octo/repo', pr: 42, published: true });
+    const cardId = opened.reply.result.card_id;
+    rows.get('sch-1').preRunHook = { command: 'node /custom/user-check.mjs', timeoutMs: 60000 };
+    await runtime.click(cardId, 'pr:merge');
+    await runtime.click(cardId, 'pr:merge-confirm:1');
+    assert.equal(calls.includes('schedule_delete'), false);
+    assert.equal(calls.includes('schedule_pause'), false);
+    assert.equal(rows.get('sch-1').status, 'active');
+    assert.match(runtime.lastCard(cardId).html, /<button data-ghost-action="pr:manual-stop" aria-label="查看调度"/);
   }
 });
 
-test('first card selection before publishing sets the model on the first follow-up', async () => {
+test('follow-up model row stays hidden until PR settings are opened and sets the model on the first follow-up', async () => {
   const { hostApi, rows } = followScheduler();
   const runtime = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } },
     pickModel: () => assert.fail('an inline choice must not open a second picker') });
   const route = { agentKind: 'codex', providerId: 'openai', model: 'sol', effort: 'high', fastMode: false };
   const { callId } = await runtime.tool({ repo: 'octo/repo', head: 'topic' });
-  const html = runtime.lastCard(callId).html;
-  assert.match(html, /data-ghost-action="prset:model"[^>]+data-ghost-model-select=""/);
-  assert.ok(html.indexOf('data-ghost-action="prset:model"') < html.indexOf('data-ghost-action="pr:publish"'));
+  const collapsedAskHtml = runtime.lastCard(callId).html;
+  assert.doesNotMatch(collapsedAskHtml, /data-ghost-action="prset:model(?:Task|Pick)?"/);
+
+  await runtime.click(callId, 'prui:settings');
+  const openSettingsHtml = runtime.lastCard(callId).html;
+  assert.match(openSettingsHtml, /data-ghost-action="prset:model"[^>]+data-ghost-model-select=""/);
   await runtime.click(callId, 'prset:model', { modelSelection: route });
   assert.deepEqual(runtime.kv.prCard.followModel.route, route);
   assert.match(runtime.lastCard(callId).html, /data-ghost-action="prset:modelPick"[^>]+sol/);
   assert.equal(rows.size, 0);
+
+  await runtime.click(callId, 'prui:settings');
+  assert.doesNotMatch(runtime.lastCard(callId).html, /data-ghost-action="prset:model(?:Task|Pick)?"/);
+
   await runtime.tool({ card_id: callId, pr: 42, published: true });
   assert.equal(rows.size, 1);
   assert.equal(rows.get('sch-1').model, 'sol');
   assert.equal(rows.get('sch-1').effort, 'high');
-  assert.doesNotMatch(runtime.lastCard(callId).html, /data-ghost-action="prset:model"/);
+  assert.doesNotMatch(runtime.lastCard(callId).html, /data-ghost-action="prset:model(?:Task|Pick)?"/);
+
+  // Open PR before following starts also keeps the model selector inside PR settings.
+  const openRuntime = createPrRuntime({ github: prGraphql(), hostApi: followScheduler().hostApi, kv: { prCard: { autoFollow: false } },
+    pickModel: () => assert.fail('collapsed open card must not open model picker') });
+  const openCard = await openRuntime.tool({ repo: 'octo/repo', pr: 42 });
+  assert.doesNotMatch(openRuntime.lastCard(openCard.callId).html, /data-ghost-action="prset:model(?:Task|Pick)?"/);
 });
 
 test('publication starts exactly one verified follow-up without a model turn and stop removes it', async () => {
@@ -2813,14 +3282,15 @@ test('native Stop authority requires a successful matching create receipt, not a
     assert.equal(opened.reply.result.follow_state, 'active');
     const row = [...rows.values()][0];
     assert.equal(JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`)).scheduleId, row.id);
-    assert.doesNotMatch(opened.reply.result.note || '', /已有调度请在自动化设置手动停止/);
-    assert.doesNotMatch(rt.lastCard(opened.callId).html, /已有调度请在自动化设置手动停止/);
+    assert.doesNotMatch(opened.reply.result.note || '', /已有调度不会自动删除/);
+    assert.doesNotMatch(rt.lastCard(opened.callId).html, /已有调度不会自动删除/);
     assert.doesNotMatch(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/);
+    assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/);
     await rt.click(opened.callId, 'pr:stop');
     assert.equal(calls.includes('schedule_delete'), false);
     assert.equal(rt.agentRuns.length, 0);
     assert.deepEqual(rows.get(row.id), row);
-    assert.match(rt.lastCard(opened.callId).html, new RegExp(`已有调度请在自动化设置手动停止（ID：${row.id}）`));
+    assert.match(rt.lastCard(opened.callId).html, new RegExp(`已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：${row.id}）`));
   }
 });
 
@@ -4467,6 +4937,155 @@ test('a dispatcher keeps its ask card when publication follow-up belongs in a de
   assert.equal(rows.size, 0);
 });
 
+test('a follow-up published: true call still starts auto-follow after an earlier published: false or lookup-only card, without restarting stopped or opted-out PRs', async () => {
+  // 1. Prior published: false (or omitted published) must not permanently block a later published: true in the same session.
+  for (const initialArgs of [{ repo: 'octo/repo', pr: 42, published: false }, { repo: 'octo/repo', pr: 42 }]) {
+    const { hostApi, rows, calls } = followScheduler();
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoRename: true, autoFollow: true } } });
+    const first = await rt.tool(initialArgs);
+    assert.equal(first.reply.ok, true);
+    assert.equal(first.reply.result.follow_state, undefined);
+    assert.equal(rows.size, 0);
+
+    const promoted = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(promoted.reply.ok, true);
+    assert.equal(promoted.reply.result.card_id, first.callId);
+    assert.equal(promoted.reply.result.follow_state, 'active');
+    assert.equal(rows.size, 1);
+    assert.equal(calls.filter((c) => c === 'schedule_create').length, 1);
+    assert.equal(savedCard(rt, first.callId).publishedHere, true);
+
+    // Stopping follow-up and calling published: true again must NOT restart follow-up.
+    await rt.click(first.callId, 'pr:stop');
+    assert.equal(rows.size, 0);
+    const afterStop = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(afterStop.reply.ok, true);
+    assert.equal(rows.size, 0);
+  }
+
+  // 2. An original published: true when autoFollow was off must NOT start later if autoFollow is turned on.
+  {
+    const kv = { prCard: { autoFollow: false } };
+    const { hostApi, rows } = followScheduler();
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv });
+    const first = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(first.reply.ok, true);
+    assert.equal(rows.size, 0);
+    assert.equal(savedCard(rt, first.callId).publishedHere, true);
+
+    kv.prCard.autoFollow = true;
+    const second = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(second.reply.ok, true);
+    assert.equal(rows.size, 0);
+  }
+
+  // 3. Unreadable settings during promotion keep retryability for the next ordinary refresh.
+  {
+    const { hostApi, rows } = followScheduler();
+    const options = { github: prGraphql(), hostApi, kvFails: false, kv: { prCard: { autoFollow: true } } };
+    const rt = createPrRuntime(options);
+    const first = await rt.tool({ repo: 'octo/repo', pr: 42, published: false });
+    assert.equal(rows.size, 0);
+
+    options.kvFails = true;
+    const promoted = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(promoted.reply.ok, true);
+    assert.ok(promoted.reply.result.note.includes(zhCopy.prSettingsLater));
+    assert.equal(rows.size, 0);
+
+    options.kvFails = false;
+    const recovered = await rt.tool({ card_id: first.callId });
+    assert.equal(recovered.reply.ok, true);
+    assert.equal(recovered.reply.result.follow_state, 'active');
+    assert.equal(rows.size, 1);
+  }
+
+  // 4. Recovery after unreadable settings (both promoted and first-time published: true) must still run
+  // independentFollow / goal_active / multi_pr_session decoupling checks on an ordinary refresh.
+  for (const scenario of [
+    { label: 'promoted + independentFollow', priorFalse: true, kv: { autoFollow: true, autoRename: true, independentFollow: true }, expectedReason: 'setting' },
+    { label: 'promoted + goal_active', priorFalse: true, kv: { autoFollow: true, autoRename: true }, sessionContext: { session_id: 's1', goal_active: true }, expectedReason: 'goal_active' },
+    { label: 'promoted + multi_pr_session', priorFalse: true, kv: { autoFollow: true, autoRename: true }, otherPrSchedule: true, expectedReason: 'multi_pr_session' },
+    { label: 'initial + independentFollow', priorFalse: false, kv: { autoFollow: true, autoRename: true, independentFollow: true }, expectedReason: 'setting' },
+  ]) {
+    const { hostApi, rows, calls } = followScheduler();
+    if (scenario.otherPrSchedule) {
+      rows.set('sch-other', taskSchedule('sch-other', 's1', {
+        command: 'node "/approved skills/agent-skills/skills/_root__cindy-github--pr/scripts/pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/octo/repo/pull/10',
+        timeoutMs: 180000,
+      }));
+      rows.get('sch-other').prTrigger = { url: 'https://github.com/octo/repo/pull/10', change: 'any' };
+    }
+    const baseCtx = scenario.sessionContext || { session_id: 's1' };
+    const options = { github: prGraphql(), hostApi, kvFails: false, kv: { prCard: { ...scenario.kv } } };
+    const rt = createPrRuntime(options);
+    let cardId;
+    if (scenario.priorFalse) {
+      const first = await rt.tool({ repo: 'octo/repo', pr: 42, published: false, session_context: baseCtx });
+      assert.equal(first.reply.ok, true, scenario.label);
+      cardId = first.callId;
+    }
+
+    options.kvFails = true;
+    const promoted = await rt.tool({ repo: 'octo/repo', pr: 42, published: true, session_context: baseCtx });
+    assert.equal(promoted.reply.ok, true, scenario.label);
+    assert.ok(promoted.reply.result.note.includes(zhCopy.prSettingsLater), scenario.label);
+    cardId = cardId || promoted.callId;
+    assert.equal(savedCard(rt, cardId).publishPending, true, scenario.label);
+
+    options.kvFails = false;
+    const recovered = await rt.tool({ card_id: cardId, session_context: baseCtx });
+    assert.equal(recovered.reply.ok, true, scenario.label);
+    assert.equal(recovered.reply.result.follow_handoff?.recommended, true, scenario.label);
+    assert.equal(recovered.reply.result.follow_handoff?.reason, scenario.expectedReason, scenario.label);
+    assert.equal(recovered.reply.result.todo.length, 1, scenario.label);
+    assert.match(recovered.reply.result.todo[0], /独立跟进任务.*use_worktree: true/, scenario.label);
+    assert.equal(calls.includes('schedule_create'), false, scenario.label);
+    assert.equal(savedCard(rt, cardId).publishPending, undefined, scenario.label);
+  }
+
+  // 5. Delivery failure during promoted published: true preserves publishPending for an ordinary card_id retry,
+  // while an explicit published: false clears pending publish intent.
+  {
+    const { hostApi, rows, calls } = followScheduler();
+    const options = { github: prGraphql(), hostApi, refuseCards: false, kv: { prCard: { autoFollow: true, autoRename: true, independentFollow: true } } };
+    const rt = createPrRuntime(options);
+    const first = await rt.tool({ repo: 'octo/repo', pr: 42, published: false });
+    assert.equal(first.reply.ok, true);
+
+    options.refuseCards = true;
+    const undelivered = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(undelivered.reply.ok, false);
+    assert.equal(undelivered.reply.message, zhCopy.prCardNotDelivered);
+    assert.equal(savedCard(rt, first.callId).publishPending, true);
+
+    options.refuseCards = false;
+    const retried = await rt.tool({ card_id: first.callId });
+    assert.equal(retried.reply.ok, true);
+    assert.equal(retried.reply.result.follow_handoff?.reason, 'setting');
+    assert.equal(calls.includes('schedule_create'), false);
+    assert.equal(rows.size, 0);
+  }
+
+  {
+    const { hostApi, rows } = followScheduler();
+    const options = { github: prGraphql(), hostApi, kvFails: false, kv: { prCard: { autoFollow: true } } };
+    const rt = createPrRuntime(options);
+    const first = await rt.tool({ repo: 'octo/repo', pr: 42, published: false });
+    options.kvFails = true;
+    await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(savedCard(rt, first.callId).publishPending, true);
+
+    options.kvFails = false;
+    const cancelled = await rt.tool({ card_id: first.callId, pr: 42, published: false });
+    assert.equal(cancelled.reply.ok, true);
+    assert.equal(savedCard(rt, first.callId).publishPending, undefined);
+    const refresh = await rt.tool({ card_id: first.callId });
+    assert.equal(refresh.reply.ok, true);
+    assert.equal(rows.size, 0);
+  }
+});
+
 test('first publish pr_card does not let following: false suppress auto-follow and binds schedule to the dedicated task after source settings check', async () => {
   // Scenario 1: even if the agent passes following: false on first publish, saved auto_follow still starts follow-up
   {
@@ -4662,7 +5281,7 @@ test('an ID-less pre-upgrade Stop is reconciled by ordinary refresh without touc
     if (status === 'absent') {
       assert.match(rt.lastCard(opened.callId).html, /data-ghost-action="pr:follow"/);
     } else {
-      assert.match(rt.lastCard(opened.callId).html, /已有调度请在自动化设置手动停止（ID：old）/);
+      assert.match(rt.lastCard(opened.callId).html, /已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：old）/);
       assert.doesNotMatch(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/);
       if (status === 'legacy-active') assert.equal(result.reply.result.legacy_hook_repair.schedule_id, 'old');
     }
@@ -4672,7 +5291,7 @@ test('an ID-less pre-upgrade Stop is reconciled by ordinary refresh without touc
   }
 });
 
-test('terminal PR shows the actual final schedule state, not an ended label while still present', async () => {
+test('terminal PR simplifies paused/stopped subtitle to merged/closed while exposing active lingering schedule', async () => {
   for (const status of ['active', 'paused']) {
     const { hostApi, rows, calls } = followScheduler();
     const rt = createPrRuntime({ github: prGraphql(), hostApi });
@@ -4681,11 +5300,17 @@ test('terminal PR shows the actual final schedule state, not an ended label whil
       preRunHook: oldFollowHook('https://github.com/octo/repo/pull/42') });
     rt.setGithub(prGraphql({ state: 'CLOSED' }));
     assert.equal((await rt.tool({ card_id: opened.callId })).reply.result.follow_state, status);
-    assert.match(rt.lastCard(opened.callId).html, status === 'active' ? /跟进中/ : /跟进已暂停/);
-    assert.doesNotMatch(rt.lastCard(opened.callId).html, /跟进已结束/);
+    const html = rt.lastCard(opened.callId).html;
+    if (status === 'active') {
+      assert.match(html, /跟进中/);
+      assert.match(html, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/);
+    } else {
+      assert.equal(visibleText(html)[1], 'octo/repo · 已关闭');
+      assert.doesNotMatch(html, /跟进中|跟进已暂停|跟进已结束|<button[^>]*data-ghost-action="pr:(?:pause|stop|manual-stop)"/);
+    }
     rows.delete('old');
     assert.equal((await rt.tool({ card_id: opened.callId })).reply.result.follow_state, 'stopped');
-    assert.match(rt.lastCard(opened.callId).html, /跟进已结束/);
+    assert.equal(visibleText(rt.lastCard(opened.callId).html)[1], 'octo/repo · 已关闭');
     assert.equal(calls.includes('schedule_delete'), false);
   }
 });
@@ -5249,8 +5874,8 @@ test('cards without a trusted creation baseline stay manualStop fail-closed, whi
         assert.equal(JSON.parse(rt.files.get(key)).manualStop, true, `${variant}:${flow}`);
         const html = rt.lastCard(opened.callId).html;
         assert.doesNotMatch(html, /<button data-ghost-action="pr:stop"/, `${variant}:${flow}`);
-        assert.match(html, /<button data-ghost-action="pr:manual-stop" aria-label="手动停止"/, `${variant}:${flow}`);
-        assert.doesNotMatch(html, /已有调度请在自动化设置手动停止/, `${variant}:${flow}`);
+        assert.match(html, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/, `${variant}:${flow}`);
+        assert.doesNotMatch(html, /已有调度不会自动删除/, `${variant}:${flow}`);
       }
       await rt.click(opened.callId, 'pr:stop');
       assert.equal(calls.filter(c => c === 'schedule_delete').length, 0, `${variant}:${flow}`);
@@ -5259,8 +5884,12 @@ test('cards without a trusted creation baseline stay manualStop fail-closed, whi
       assert.equal(JSON.parse(rt.files.get(key)).manualStop, true, `${variant}:${flow}`);
       const stopHtml = rt.lastCard(opened.callId).html;
       assert.doesNotMatch(stopHtml, /<button data-ghost-action="pr:stop"/, `${variant}:${flow}`);
-      assert.match(stopHtml, /<button data-ghost-action="pr:manual-stop" aria-label="手动停止"/, `${variant}:${flow}`);
-      assert.match(stopHtml, /已有调度请在自动化设置手动停止（ID：sch-1）/, `${variant}:${flow}`);
+      if (flow === 'direct-stop-paused') {
+        assert.doesNotMatch(stopHtml, /<button data-ghost-action="pr:(?:pause|manual-stop)"/, `${variant}:${flow}`);
+      } else {
+        assert.match(stopHtml, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/, `${variant}:${flow}`);
+      }
+      assert.match(stopHtml, /已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：sch-1）/, `${variant}:${flow}`);
       if (flow === 'direct-stop-paused') {
         assert.match(stopHtml, /<button data-ghost-action="pr:resume"/, `${variant}:${flow}`);
         await rt.click(opened.callId, 'pr:resume');
@@ -5324,11 +5953,11 @@ test('cards without a trusted creation baseline stay manualStop fail-closed, whi
       assert.equal(after.scheduleDefaults, undefined, `${mutation}:${via}`);
       const html = rt.lastCard(opened.callId).html;
       assert.doesNotMatch(html, /<button data-ghost-action="pr:stop"/, `${mutation}:${via}`);
-      assert.match(html, /<button data-ghost-action="pr:manual-stop" aria-label="手动停止"/, `${mutation}:${via}`);
+      assert.doesNotMatch(html, /<button data-ghost-action="pr:(?:pause|manual-stop)"/, `${mutation}:${via}`);
       if (via === 'direct-stop') {
-        assert.equal((html.match(/已有调度请在自动化设置手动停止/g) || []).length, 1, `${mutation}:${via}`);
+        assert.equal((html.match(/已有调度不会自动删除/g) || []).length, 1, `${mutation}:${via}`);
       } else {
-        assert.doesNotMatch(html, /已有调度请在自动化设置手动停止/, `${mutation}:${via}`);
+        assert.doesNotMatch(html, /已有调度不会自动删除/, `${mutation}:${via}`);
       }
       assert.match(html, /<button data-ghost-action="pr:resume"/, `${mutation}:${via}`);
 
@@ -5431,14 +6060,14 @@ test('cards without a trusted creation baseline stay manualStop fail-closed, whi
     assert.equal(createdCard.scheduleDefaults, undefined, earlyEdit);
     const openHtml = rt.lastCard(opened.callId).html;
     assert.doesNotMatch(openHtml, /<button data-ghost-action="pr:stop"/, earlyEdit);
-    assert.match(openHtml, /<button data-ghost-action="pr:manual-stop" aria-label="手动停止"/, earlyEdit);
+    assert.match(openHtml, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/, earlyEdit);
 
     const beforeStop = structuredClone(rows.get('sch-1'));
     await rt.click(opened.callId, 'pr:stop');
     assert.equal(calls.filter(c => c === 'schedule_delete').length, 0, earlyEdit);
     assert.equal(rows.size, 1, earlyEdit);
     assert.deepEqual(structuredClone(rows.get('sch-1')), beforeStop, earlyEdit);
-    assert.match(rt.lastCard(opened.callId).html, /已有调度请在自动化设置手动停止（ID：sch-1）/, earlyEdit);
+    assert.match(rt.lastCard(opened.callId).html, /已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：sch-1）/, earlyEdit);
   }
 
   // Changing a card-created schedule's hook command to the legacy direct Node command still keeps
@@ -5471,7 +6100,7 @@ test('cards without a trusted creation baseline stay manualStop fail-closed, whi
       const html = rt.lastCard(opened.callId).html;
       assert.match(visibleText(html).join('\n'), /跟进待修复/, flow);
       assert.doesNotMatch(html, /<button data-ghost-action="pr:stop"/, flow);
-      assert.match(html, /<button data-ghost-action="pr:manual-stop" aria-label="手动停止"/, flow);
+      assert.match(html, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/, flow);
     } else if (flow === 'early-before-first-get') {
       assert.equal(opened.reply.result.legacy_hook_repair.schedule_id, 'sch-1', flow);
       assert.equal(JSON.parse(rt.files.get(key)).manualStop, true, flow);
@@ -5487,8 +6116,8 @@ test('cards without a trusted creation baseline stay manualStop fail-closed, whi
     assert.equal(afterStop.scheduleDefaults, undefined, flow);
     const stopHtml = rt.lastCard(opened.callId).html;
     assert.doesNotMatch(stopHtml, /<button data-ghost-action="pr:stop"/, flow);
-    assert.match(stopHtml, /<button data-ghost-action="pr:manual-stop" aria-label="手动停止"/, flow);
-    assert.match(stopHtml, /已有调度请在自动化设置手动停止（ID：sch-1）/, flow);
+    assert.match(stopHtml, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/, flow);
+    assert.match(stopHtml, /已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：sch-1）/, flow);
   }
 
   // Legacy host without card scheduler stays fail-closed on cards without a trusted creation baseline.
@@ -5674,81 +6303,116 @@ test('legacy hook keeps repair guidance whenever scheduler runs cannot confirm N
   }
 });
 
-test('refreshed legacy cards expose a visible read-only manual-stop entry across active, paused and terminal states', async () => {
+test('refreshed legacy cards offer one-click pause when active, clean paused/terminal states, and read-only view-schedule for custom hooks', async () => {
   const url = 'https://github.com/octo/repo/pull/42';
   const { hostApi, rows, runs, calls } = followScheduler();
   const rt = createPrRuntime({ github: prGraphql(), hostApi });
   const opened = await rt.tool({ repo: 'octo/repo', pr: 42, following: true });
-  const old = { id: 'old', targetSessionId: 's1', status: 'active', recurring: true, updatedAt: 1000, lastFiredAt: 2000, preRunHook: oldFollowHook(url) };
+  const old = { id: 'old', targetSessionId: 's1', status: 'active', recurring: true, updatedAt: 1000, lastFiredAt: 2000, model: 'custom-model', preRunHook: oldFollowHook(url) };
   rows.set('old', structuredClone(old));
   runs.set('old', [verifiedNodeRun('old', { firedAt: 2000 })]);
 
-  // Active ordinary refresh: no permanent manual-stop line, no destructive pr:stop, HAS visible pr:manual-stop entry
+  // Active ordinary refresh: no permanent guidance line, no destructive pr:stop, HAS actionable pr:pause button
   const active = await rt.tool({ card_id: opened.callId });
   assert.equal(active.reply.result.follow_state, 'active');
   assert.equal(active.reply.result.note, undefined);
   const activeHtml = rt.lastCard(opened.callId).html;
-  assert.doesNotMatch(activeHtml, /已有调度请在自动化设置手动停止/);
+  assert.doesNotMatch(activeHtml, /已有调度不会自动删除/);
   assert.doesNotMatch(activeHtml, /<button data-ghost-action="pr:stop"/);
-  assert.match(activeHtml, /<button data-ghost-action="pr:manual-stop" aria-label="手动停止"/);
+  assert.match(activeHtml, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/);
 
-  // Clicking the rendered read-only entry on the refreshed card opens manual-stop guidance without deleting
-  await rt.click(opened.callId, 'pr:manual-stop');
+  // Without userActionToken, pr:pause must never mutate the schedule
+  await rt.click(opened.callId, 'pr:pause', { userActionToken: undefined });
+  assert.equal(calls.includes('schedule_pause'), false);
+  assert.equal(rows.get('old').status, 'active');
+
+  // Clicking pr:pause pauses the schedule (0 schedule_delete), preserves user edits, and switches cleanly to paused + resume
+  await rt.click(opened.callId, 'pr:pause');
   assert.equal(calls.includes('schedule_delete'), false);
+  assert.equal(calls.filter(c => c === 'schedule_pause').length, 1);
   assert.equal(rt.agentRuns.length, 0);
-  assert.deepEqual(rows.get('old'), old);
-  assert.match(rt.lastCard(opened.callId).html, /已有调度请在自动化设置手动停止（ID：old）/);
+  assert.equal(rows.get('old').status, 'paused');
+  assert.equal(rows.get('old').model, 'custom-model');
+  const pausedAfterClick = rt.lastCard(opened.callId).html;
+  assert.match(pausedAfterClick, /跟进已暂停/);
+  assert.match(pausedAfterClick, /<button data-ghost-action="pr:resume" aria-label="继续跟进"/);
+  assert.doesNotMatch(pausedAfterClick, /<button data-ghost-action="pr:(?:pause|stop|manual-stop)"/);
 
-  // Toggling settings gear keeps manual-stop guidance visible (deduplicated inside PR settings)
-  // and closing settings restores the standalone panel; clicking pr:manual-stop collapses it.
+  // PR settings gear surfaces the paused schedule ID cleanly without duplicating it
   await rt.click(opened.callId, 'prui:settings');
   const withSettings = rt.lastCard(opened.callId).html;
-  assert.equal((withSettings.match(/已有调度请在自动化设置手动停止（ID：old）/g) || []).length, 1);
+  assert.match(withSettings, /查看调度/);
+  assert.equal((withSettings.match(/该跟进调度已暂停并保留原有配置；如需删除请在自动化设置处理（ID：old）/g) || []).length, 1);
   await rt.click(opened.callId, 'prui:settings');
-  assert.match(rt.lastCard(opened.callId).html, /已有调度请在自动化设置手动停止（ID：old）/);
-  await rt.click(opened.callId, 'pr:manual-stop');
-  assert.doesNotMatch(rt.lastCard(opened.callId).html, /已有调度请在自动化设置手动停止/);
 
-  // Paused ordinary refresh: visible read-only entry works and preserves paused schedule
-  rows.get('old').status = 'paused';
-  const paused = await rt.tool({ card_id: opened.callId });
-  assert.equal(paused.reply.result.follow_state, 'paused');
-  assert.equal(paused.reply.result.note, undefined);
-  assert.doesNotMatch(rt.lastCard(opened.callId).html, /已有调度请在自动化设置手动停止/);
-  assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:manual-stop" aria-label="手动停止"/);
-  await rt.click(opened.callId, 'pr:manual-stop');
-  assert.match(rt.lastCard(opened.callId).html, /已有调度请在自动化设置手动停止（ID：old）/);
-  assert.equal(rows.get('old').status, 'paused');
-  await rt.click(opened.callId, 'pr:manual-stop');
-  assert.doesNotMatch(rt.lastCard(opened.callId).html, /已有调度请在自动化设置手动停止/);
+  // Resume brings it back to active with pr:pause available again
+  await rt.click(opened.callId, 'pr:resume');
+  assert.equal(rows.get('old').status, 'active');
+  assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/);
 
-  // Stale pre-upgrade pr:stop click still shows manual-stop note once without deleting; ordinary refresh clears it
+  // Stale pre-upgrade pr:stop click still shows non-destructive guidance once without deleting; ordinary refresh clears it
   await rt.click(opened.callId, 'pr:stop');
-  assert.match(rt.lastCard(opened.callId).html, /已有调度请在自动化设置手动停止（ID：old）/);
+  assert.match(rt.lastCard(opened.callId).html, /已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：old）/);
   await rt.tool({ card_id: opened.callId });
-  assert.doesNotMatch(rt.lastCard(opened.callId).html, /已有调度请在自动化设置手动停止/);
+  assert.doesNotMatch(rt.lastCard(opened.callId).html, /已有调度不会自动删除/);
 
-  // Terminal PR with lingering schedule still exposes visible read-only entry and clears once externally deleted
+  // Terminal PR with lingering active legacy schedule exposes one-click pr:pause; clicking it yields clean "已合并" with no stop/pause button
   rows.get('old').status = 'active';
   rt.setGithub(prGraphql({ merged: true }));
   await rt.tool({ card_id: opened.callId });
-  assert.doesNotMatch(rt.lastCard(opened.callId).html, /已有调度请在自动化设置手动停止/);
-  assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:manual-stop" aria-label="手动停止"/);
-  await rt.click(opened.callId, 'pr:manual-stop');
-  assert.match(rt.lastCard(opened.callId).html, /已有调度请在自动化设置手动停止（ID：old）/);
-  assert.equal(rows.get('old').status, 'active');
-  rows.delete('old');
-  await rt.tool({ card_id: opened.callId });
-  assert.doesNotMatch(rt.lastCard(opened.callId).html, /data-ghost-action="pr:manual-stop"|已有调度请在自动化设置手动停止/);
+  const mergedActiveHtml = rt.lastCard(opened.callId).html;
+  assert.match(mergedActiveHtml, /跟进中/);
+  assert.match(mergedActiveHtml, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/);
+  await rt.click(opened.callId, 'pr:pause');
+  assert.equal(rows.get('old').status, 'paused');
+  const mergedPausedHtml = rt.lastCard(opened.callId).html;
+  assert.equal(visibleText(mergedPausedHtml)[1], 'octo/repo · 已合并');
+  assert.doesNotMatch(mergedPausedHtml, /跟进中|跟进已暂停|跟进已结束|<button[^>]*data-ghost-action="pr:(?:pause|stop|manual-stop)"/);
   assert.equal(calls.includes('schedule_delete'), false);
   assert.equal(rt.agentRuns.length, 0);
 
-  // Native card-owned schedule renders pr:stop rather than pr:manual-stop
+  // Custom preRunHook falls back to read-only pr:manual-stop ("查看调度") and never calls schedule_pause or schedule_delete
+  {
+    const custom = followScheduler();
+    const customRt = createPrRuntime({ github: prGraphql(), hostApi: custom.hostApi });
+    const cOpen = await customRt.tool({ repo: 'octo/repo', pr: 42, following: true });
+    custom.rows.set('old', { id: 'old', targetSessionId: 's1', status: 'active', recurring: true, preRunHook: oldFollowHook(url) });
+    custom.runs.set('old', [verifiedNodeRun('old', { firedAt: 2000 })]);
+    await customRt.tool({ card_id: cOpen.callId });
+    // User replaces preRunHook with custom script before clicking pause
+    custom.rows.get('old').preRunHook = { command: 'node /custom/my-check.mjs', timeoutMs: 30000 };
+    await customRt.click(cOpen.callId, 'pr:pause');
+    assert.equal(custom.calls.includes('schedule_pause'), false);
+    assert.equal(custom.calls.includes('schedule_delete'), false);
+    assert.equal(custom.rows.get('old').status, 'active');
+    const customHtml = customRt.lastCard(cOpen.callId).html;
+    assert.doesNotMatch(customHtml, /<button data-ghost-action="pr:pause"/);
+    assert.match(customHtml, /<button data-ghost-action="pr:manual-stop" aria-label="查看调度"/);
+    await customRt.click(cOpen.callId, 'pr:manual-stop');
+    assert.match(customRt.lastCard(cOpen.callId).html, /无法确认这条调度仍使用插件生成的前置检查，未自动暂停。如需停用请在自动化设置处理（ID：old）/);
+  }
+
+  // Lost schedule_pause receipt reconciles cleanly to paused on read-back
+  {
+    const lost = followScheduler({ losePauseReceipt: true });
+    const lostRt = createPrRuntime({ github: prGraphql(), hostApi: lost.hostApi });
+    const lOpen = await lostRt.tool({ repo: 'octo/repo', pr: 42, following: true });
+    lost.rows.set('old', { id: 'old', targetSessionId: 's1', status: 'active', recurring: true, preRunHook: oldFollowHook(url) });
+    lost.runs.set('old', [verifiedNodeRun('old', { firedAt: 2000 })]);
+    await lostRt.tool({ card_id: lOpen.callId });
+    await lostRt.click(lOpen.callId, 'pr:pause');
+    assert.equal(lost.rows.get('old').status, 'paused');
+    assert.equal(savedCard(lostRt, lOpen.callId).scheduleStatus, 'paused');
+    assert.equal(savedCard(lostRt, lOpen.callId).following, false);
+    assert.equal(savedCard(lostRt, lOpen.callId).pending, null);
+  }
+
+  // Native card-owned schedule renders pr:stop rather than pr:pause or pr:manual-stop
   const native = followScheduler();
   const nativeRt = createPrRuntime({ github: prGraphql(), hostApi: native.hostApi, kv: { prCard: { autoFollow: true } } });
   const created = await nativeRt.tool({ repo: 'octo/repo', pr: 42, published: true });
   assert.match(nativeRt.lastCard(created.callId).html, /<button data-ghost-action="pr:stop"/);
-  assert.doesNotMatch(nativeRt.lastCard(created.callId).html, /data-ghost-action="pr:manual-stop"/);
+  assert.doesNotMatch(nativeRt.lastCard(created.callId).html, /data-ghost-action="pr:(?:pause|manual-stop)"/);
 });
 
 function stripOpenOnlySubtrees(html) {
@@ -5789,7 +6453,7 @@ function extractOpenOnlyActionsDiv(html) {
   return null;
 }
 
-test('manual-stop guidance works in both host PR summary popovers and open cards after GitHub merge/close', async () => {
+test('pause button and schedule guidance work in both host PR summary popovers and open cards after GitHub merge/close', async () => {
   const url = 'https://github.com/octo/repo/pull/42';
   const { hostApi, rows, runs, calls } = followScheduler();
   const rt = createPrRuntime({ github: prGraphql(), hostApi });
@@ -5802,40 +6466,39 @@ test('manual-stop guidance works in both host PR summary popovers and open cards
   const openHtml = rt.lastCard(opened.callId).html;
 
   // Path 1: Host PR summary popover projection (projectPrCard)
-  // - Open-only actions row projects live follow state without a dead pr:manual-stop button
-  // - Clicking gear (prui:settings, as openCardSettings does) projects manual-stop guidance + ID inside settingsPanel
+  // - Open-only actions row projects live follow state cleanly
+  // - Clicking gear (prui:settings, as openCardSettings does) projects schedule guidance + ID inside settingsPanel
   const projectedActions = extractOpenOnlyActionsDiv(openHtml);
   assert.ok(projectedActions, 'host projectPrCard must still find the open-only actions div');
   assert.match(projectedActions, /data-ghost-live-label="跟进中"/);
-  assert.doesNotMatch(projectedActions, /data-ghost-action="pr:manual-stop"/);
+  assert.doesNotMatch(projectedActions, /data-ghost-action="pr:(?:pause|manual-stop)"/);
   assert.match(openHtml, /<button data-ghost-action="prui:settings"/);
-  assert.equal((openHtml.match(/data-ghost-action="pr:manual-stop"/g) || []).length, 1, 'no duplicate mobile button');
+  assert.equal((openHtml.match(/data-ghost-action="pr:pause"/g) || []).length, 1, 'no duplicate mobile button');
 
   await rt.click(opened.callId, 'prui:settings');
   const settingsHtml = rt.lastCard(opened.callId).html;
   const panelStart = settingsHtml.lastIndexOf('display:flex;flex-direction:column;padding:8px 8px 10px');
   assert.ok(panelStart > 0, 'manualFollowStop settingsPanel must exist');
   const settingsPanelHtml = settingsHtml.slice(panelStart);
-  assert.match(settingsPanelHtml, /<div style="display:none"><\/div><div style="order:2;/, 'empty first child protects manual guidance from projectPrCard heading.remove()');
-  assert.match(settingsPanelHtml, /手动停止/);
-  assert.match(settingsPanelHtml, /已有调度请在自动化设置手动停止（ID：old）/);
+  assert.match(settingsPanelHtml, /<div style="display:none"><\/div><div style="order:2;/, 'empty first child protects schedule guidance from projectPrCard heading.remove()');
+  assert.match(settingsPanelHtml, /查看调度/);
+  assert.match(settingsPanelHtml, /已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：old）/);
   assert.match(settingsPanelHtml, /data-ghost-action="prset:rename"/);
   assert.match(settingsHtml, /<button data-ghost-action="prui:settings" aria-label="PR 设置"/, 'gear aria-label stays PR 设置 so projectPrCard dialog title stays PR 设置');
   assert.deepEqual(rows.get('old'), old);
   await rt.click(opened.callId, 'prui:settings');
 
   // Path 2: PR merged/closed on GitHub BEFORE plugin card refresh (host applyOpenOnly / omitEndedPrOpenOnly)
-  // - Stripping every data-ghost-pr-open-only subtree still leaves pr:manual-stop visible on the open card
-  // - Clicking pr:manual-stop on that existing card opens the explanation + ID outside open-only, leaving schedule intact
+  // - Stripping every data-ghost-pr-open-only subtree still leaves pr:pause visible so the user can pause immediately
   const mergedHostViewBeforeClick = stripOpenOnlySubtrees(rt.lastCard(opened.callId).html);
   assert.doesNotMatch(mergedHostViewBeforeClick, /data-ghost-live-label="跟进中"/);
-  assert.match(mergedHostViewBeforeClick, /<button data-ghost-action="pr:manual-stop" aria-label="手动停止"/);
+  assert.match(mergedHostViewBeforeClick, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/);
 
-  await rt.click(opened.callId, 'pr:manual-stop');
+  await rt.click(opened.callId, 'pr:pause');
   const mergedHostViewAfterClick = stripOpenOnlySubtrees(rt.lastCard(opened.callId).html);
-  assert.match(mergedHostViewAfterClick, /<button data-ghost-action="pr:manual-stop" aria-label="手动停止"/);
-  assert.match(mergedHostViewAfterClick, /已有调度请在自动化设置手动停止（ID：old）/);
-  assert.deepEqual(rows.get('old'), old);
+  assert.doesNotMatch(mergedHostViewAfterClick, /data-ghost-action="pr:(?:pause|manual-stop)"/);
+  assert.equal(rows.get('old').status, 'paused');
+  assert.equal(calls.includes('schedule_pause'), true);
   assert.equal(calls.includes('schedule_delete'), false);
   assert.equal(rt.agentRuns.length, 0);
 });
@@ -5903,8 +6566,8 @@ test('mobile settings projection preserves trailing heading and follow-model lin
     const bodyLines = projectedLines.slice(0, -settingsLineCount);
 
     assert.deepEqual(settingsLines, expectedTail, label);
-    assert.ok(bodyLines.includes('手动停止'), `${label}: manual-stop title should stay in body lines`);
-    assert.ok(bodyLines.some(line => line.includes('已有调度请在自动化设置手动停止（ID：old）')), `${label}: manual-stop guidance with ID should stay in body lines`);
+    assert.ok(bodyLines.includes('查看调度'), `${label}: schedule info title should stay in body lines`);
+    assert.ok(bodyLines.some(line => line.includes('已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：old）')), `${label}: schedule guidance with ID should stay in body lines`);
   }
 });
 
@@ -5973,17 +6636,17 @@ test('ID-less pre-upgrade Stop preserves manual-stop guidance when the PR is alr
     if (present) {
       assert.equal(settled.reply.result.follow_state, 'active', label);
       assert.equal(saved.scheduleId, 'old', label);
-      assert.match(settled.reply.result.note || '', /已有调度请在自动化设置手动停止（ID：old）/, label);
-      assert.match(rt.lastCard(opened.callId).html, /已有调度请在自动化设置手动停止（ID：old）/, label);
-      // Next ordinary refresh clears the one-time stop notice while keeping the read-only entry available.
+      assert.match(settled.reply.result.note || '', /已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：old）/, label);
+      assert.match(rt.lastCard(opened.callId).html, /已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：old）/, label);
+      // Next ordinary refresh clears the one-time stop notice while keeping the actionable pause button available.
       const next = await rt.tool({ card_id: opened.callId });
       assert.equal(next.reply.result.note, undefined, label);
-      assert.doesNotMatch(rt.lastCard(opened.callId).html, /已有调度请在自动化设置手动停止/, label);
-      assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:manual-stop" aria-label="手动停止"/, label);
+      assert.doesNotMatch(rt.lastCard(opened.callId).html, /已有调度不会自动删除/, label);
+      assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/, label);
     } else {
       assert.equal(settled.reply.result.follow_state, 'stopped', label);
       assert.equal(settled.reply.result.note, undefined, label);
-      assert.doesNotMatch(rt.lastCard(opened.callId).html, /已有调度请在自动化设置手动停止/, label);
+      assert.doesNotMatch(rt.lastCard(opened.callId).html, /已有调度不会自动删除/, label);
     }
     assert.equal(calls.includes('schedule_delete'), false, label);
     assert.equal(rt.agentRuns.length, 0, label);
@@ -6199,9 +6862,9 @@ test('an expired hand-off whose schedule is running is adopted with the existing
   assert.equal(saved.following, true);
   assert.equal(saved.pending, null);
   assert.equal(saved.scheduleId, 'agent-made');
-  // Adopted like any task-made schedule: it is stopped from Automation settings, so user edits are never deleted.
+  // Adopted like any task-made schedule: it is paused (not deleted) from the card so user edits are never lost.
   assert.equal(saved.manualStop, true);
-  assert.match(runtime.lastCard(id).html, new RegExp(zhCopy.prManualStopEntry));
+  assert.match(runtime.lastCard(id).html, new RegExp(zhCopy.prPauseFollow));
   assert.equal(calls.includes('schedule_create'), false);
 });
 
@@ -6642,7 +7305,7 @@ test('A1 decoupling hands off to an independent worktree PR task only for settin
   }
 });
 
-test('Scheme B auto-merge requires explicit human clicks, isolates per-repo scope, rolls back on sync failure, and invalidates on PR changes', async () => {
+test('Scheme B auto-merge lives in gear settings, keeps the main card clean, requires explicit human clicks, isolates per-repo scope, rolls back on sync failure, and invalidates on PR changes', async () => {
   const syncCalls = [];
   let failSync = false;
   const { hostApi, rows } = followScheduler();
@@ -6665,40 +7328,69 @@ test('Scheme B auto-merge requires explicit human clicks, isolates per-repo scop
   viewedSaved.publishedHere = true;
   rt.files.set(`pr-cards/${cardId}.json`, JSON.stringify(viewedSaved));
 
-  // 1) Without verified follow-up, the card must not claim auto-merge is available.
-  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-on"/);
-  assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeNeedsFollow)));
-  await rt.click(cardId, 'pr:auto-merge-on');
+  // 1) Main card face stays clean when auto-merge is off: no footer button and no unsolicited hint.
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-(?:on|off)"/);
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge"/);
+  assert.equal(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeNeedsFollow)), false);
+
+  // Opening gear settings exposes the per-PR toggle (off) with the needs-follow hint until follow starts.
+  await rt.click(cardId, 'prui:settings');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="off"/);
+  assert.match(rt.lastCard(cardId).html, new RegExp(zhCopy.prAutoMergeNeedsFollow));
+  await rt.click(cardId, 'prset:pr-auto-merge');
   assert.equal(syncCalls.length, 0);
   assert.equal(savedCard(rt, cardId).autoMerge, undefined);
-  await rt.click(cardId, 'prui:settings');
   await rt.click(cardId, 'prset:repo-auto-merge');
   assert.equal(syncCalls.length, 0);
   assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeNeedsFollow)));
+
   await rt.click(cardId, 'pr:follow');
   assert.equal(rows.size, 1);
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-on"/);
+  // Even after follow starts, auto-merge stays inside gear settings — never on the main card footer.
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-(?:on|off)"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="off"/);
+  assert.match(rt.lastCard(cardId).html, new RegExp(zhCopy.prCardAutoMergeHint));
 
   // 2) Missing userActionToken is rejected with zero sync calls.
-  await rt.click(cardId, 'pr:auto-merge-on', { userActionToken: undefined });
+  await rt.click(cardId, 'prset:pr-auto-merge', { userActionToken: undefined });
   assert.equal(syncCalls.length, 0);
   assert.equal(savedCard(rt, cardId).autoMerge, undefined);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="off"/);
 
-  // 3) Explicit human click enables per-PR auto-merge and syncs policy.
-  await rt.click(cardId, 'pr:auto-merge-on');
+  // 3) Explicit human click on the settings toggle enables per-PR auto-merge and syncs policy.
+  await rt.click(cardId, 'prset:pr-auto-merge');
   assert.equal(syncCalls.length, 1);
   assert.equal(syncCalls[0].op, 'set-pr');
   assert.equal(syncCalls[0].repo, 'octo/repo');
   assert.equal(syncCalls[0].number, 42);
   assert.equal(syncCalls[0].actor, 'octocat');
   assert.equal(syncCalls[0].base, 'main');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-off"/);
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-(?:on|off)"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="on"/);
   assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeActive)));
+
+  // Turning off via settings fails closed when clear-pr fails, and clears cleanly once sync succeeds.
+  failSync = true;
+  await rt.click(cardId, 'prset:pr-auto-merge');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="on"/);
+  assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeFailed)));
+  failSync = false;
+  await rt.click(cardId, 'prset:pr-auto-merge');
+  assert.equal(syncCalls.at(-1).op, 'clear-pr');
+  assert.equal(savedCard(rt, cardId).autoMerge, undefined);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="off"/);
+  assert.equal(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeActive)), false);
+
+  // Legacy pr:auto-merge-on / pr:auto-merge-off actions from pre-existing cards remain compatible.
+  await rt.click(cardId, 'pr:auto-merge-on');
+  assert.equal(syncCalls.at(-1).op, 'set-pr');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="on"/);
 
   // A stopped schedule invalidates a stale card click without persisting policy.
   rows.get('sch-1').status = 'paused';
+  const syncCountBeforePaused = syncCalls.length;
   await rt.click(cardId, 'pr:auto-merge-on');
-  assert.equal(syncCalls.length, 1);
+  assert.equal(syncCalls.length, syncCountBeforePaused);
   rows.get('sch-1').status = 'active';
 
   // 4) Failed policy clear keeps a pending revocation; later refresh retries even if base returns.
@@ -6706,14 +7398,14 @@ test('Scheme B auto-merge requires explicit human clicks, isolates per-repo scop
   failSync = true;
   await rt.tool({ card_id: cardId });
   assert.equal(savedCard(rt, cardId).autoMerge.revokePending, true);
-  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-off"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="off"/);
   rt.pr.baseRef.name = rt.pr.baseRefName = 'main';
   failSync = false;
   await rt.tool({ card_id: cardId });
   assert.equal(savedCard(rt, cardId).autoMerge, undefined);
   assert.equal(syncCalls.at(-1).op, 'clear-pr');
 
-  // 5) Per-repo toggle requires userActionToken, rolls back on sync failure, and applies strictly to this exact repo.
+  // 5) Per-repo toggle requires userActionToken, rolls back on sync failure, hides redundant off per-PR row, and applies strictly to this exact repo.
   if (!savedCard(rt, cardId).settingsOpen) await rt.click(cardId, 'prui:settings');
   assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:repo-auto-merge" data-ghost-toggle="off"/);
   const syncCountBeforeNoToken = syncCalls.length;
@@ -6732,6 +7424,7 @@ test('Scheme B auto-merge requires explicit human clicks, isolates per-repo scop
   assert.equal(syncCalls.at(-1).repo, 'octo/repo');
   assert.equal(syncCalls.at(-1).actor, 'octocat');
   assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:repo-auto-merge" data-ghost-toggle="on"/);
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge"/);
   assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeRepoActive)));
 
   // Another repo sharing a KV with octo/repo enabled MUST NOT inherit octo/repo's auto-merge setting!
@@ -6743,8 +7436,436 @@ test('Scheme B auto-merge requires explicit human clicks, isolates per-repo scop
   const otherCard = await otherRt.tool({ repo: 'other/proj', pr: 9 });
   assert.equal(visibleText(otherRt.lastCard(otherCard.callId).html).some((line) => line.includes(zhCopy.prAutoMergeRepoActive)), false);
 
-  // Toggling off reads persisted enabled state from KV and clears the repo policy.
+  // Toggling off reads persisted enabled state from KV, clears the repo policy, and restores the per-PR toggle in settings.
   await rt.click(cardId, 'prset:repo-auto-merge');
   assert.equal(syncCalls.at(-1).op, 'clear-repo');
   assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:repo-auto-merge" data-ghost-toggle="off"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge" data-ghost-toggle="off"/);
+
+  // Non-eligible, draft, or terminal cards do not expose the per-PR auto-merge toggle in settings.
+  rt.pr.isDraft = true;
+  await rt.tool({ card_id: cardId });
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge"/);
+  rt.pr.isDraft = false;
+  rt.pr.state = 'MERGED';
+  rt.pr.merged = true;
+  await rt.tool({ card_id: cardId });
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:pr-auto-merge"/);
+});
+
+test('GraphQL RATE_LIMITED falls back to REST with ETag 304, preserves auto-follow, and auto-recovers on reset timer', async () => {
+  const { hostApi, calls } = followScheduler();
+  const requests = [];
+  const timers = [];
+  let now = Date.now();
+  const resetSec = Math.floor((now + 60_000) / 1000);
+  let graphqlLimited = true;
+  let restHits = 0;
+
+  const rt = createPrRuntime({
+    hostApi,
+    now: () => now,
+    kv: { prCard: { autoFollow: true, autoRename: true } },
+    onTimer(fn, delay) {
+      timers.push({ fn, delay });
+      return timers.length;
+    },
+    github(request) {
+      requests.push(request);
+      if (request.url === 'https://api.github.com/graphql') {
+        if (graphqlLimited) {
+          return {
+            ok: true,
+            status: 200,
+            headers: {
+              'x-ratelimit-resource': 'graphql',
+              'x-ratelimit-remaining': '0',
+              'x-ratelimit-limit': '5000',
+              'x-ratelimit-reset': String(resetSec),
+            },
+            body: JSON.stringify({
+              errors: [{ type: 'RATE_LIMITED', message: 'API rate limit already exceeded for user ID 99999.' }],
+            }),
+          };
+        }
+        return prGraphql({ owner: 'octo', repo: 'repo', number: 108, title: 'docs: sample workflow', ci: 'SUCCESS', threads: [false] })(request);
+      }
+      if (request.url === 'https://api.github.com/repos/octo/repo/pulls/108') {
+        restHits += 1;
+        if (request.headers['If-None-Match'] === '"pr-108-v1"') {
+          return { ok: true, status: 304, headers: { etag: '"pr-108-v1"', 'x-ratelimit-resource': 'core', 'x-ratelimit-remaining': '4990' }, body: '' };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { etag: '"pr-108-v1"', 'x-ratelimit-resource': 'core', 'x-ratelimit-remaining': '4990' },
+          body: JSON.stringify({
+            number: 108,
+            title: 'docs: sample workflow',
+            html_url: 'https://github.com/octo/repo/pull/108',
+            state: 'open',
+            draft: false,
+            merged: false,
+            mergeable: true,
+            mergeable_state: 'clean',
+            base: { ref: 'main' },
+            head: { ref: 'feat/sample-workflow' },
+          }),
+        };
+      }
+      throw new Error(`unexpected request ${request.url}`);
+    },
+  });
+
+  const published = await rt.tool({ repo: 'octo/repo', pr: '108', published: true });
+  assert.equal(published.reply.ok, true);
+  assert.equal(published.reply.result.stage, 'open');
+  assert.equal(published.reply.result.status_degraded, true);
+  assert.equal(published.reply.result.rate_limited, true);
+  assert.equal(published.reply.result.follow_state, 'active');
+  assert.ok(calls.includes('schedule_create'), 'REST fallback must still start native auto-follow');
+  const html = rt.lastCard(published.callId).html;
+  assert.match(html, /#108/);
+  assert.match(html, /docs: sample workflow/);
+  assert.match(html, /data-ghost-action="pr:refresh"/);
+  assert.match(html, /已改用基础接口显示卡片/);
+  assert.doesNotMatch(html, /没有待处理意见/, 'degraded REST snapshot must not render a fake green 0 threads');
+  const refreshTimers = timers.filter((t) => t.delay >= 5_000);
+  assert.equal(refreshTimers.length, 1, 'should arm automatic refresh timer for GraphQL reset');
+
+  // Second ordinary tool refresh while GraphQL bucket is still backed off skips GraphQL completely and gets REST 304.
+  const gqlCountBefore = requests.filter((r) => r.url === 'https://api.github.com/graphql').length;
+  await rt.tool({ card_id: published.callId });
+  assert.equal(
+    requests.filter((r) => r.url === 'https://api.github.com/graphql').length,
+    gqlCountBefore,
+    'active GraphQL backoff must not hammer /graphql again before reset',
+  );
+  assert.equal(restHits, 2);
+  assert.equal(requests.at(-1).headers['If-None-Match'], '"pr-108-v1"');
+
+  // Simulate quota reset + timer firing: GraphQL recovers, degraded note clears, full status renders.
+  graphqlLimited = false;
+  now = resetSec * 1000 + 2_000;
+  await timers.at(-1).fn();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const recoveredHtml = rt.lastCard(published.callId).html;
+  assert.doesNotMatch(recoveredHtml, /已改用基础接口显示卡片/);
+  assert.match(recoveredHtml, /1 条意见待处理/);
+});
+
+test('both GraphQL and REST rate-limited on publish keeps an unverified card and auto-starts follow on refresh', async () => {
+  const { hostApi, calls } = followScheduler();
+  const resetSec = Math.floor((Date.now() + 120_000) / 1000);
+  let rateLimited = true;
+  const timers = [];
+
+  const rt = createPrRuntime({
+    hostApi,
+    kv: { prCard: { autoFollow: true } },
+    onTimer(fn, delay) {
+      timers.push({ fn, delay });
+      return timers.length;
+    },
+    github(request) {
+      if (rateLimited) {
+        const resource = request.url.endsWith('/graphql') ? 'graphql' : 'core';
+        return {
+          ok: true,
+          status: 403,
+          headers: {
+            'x-ratelimit-resource': resource,
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(resetSec),
+          },
+          body: JSON.stringify({ message: 'API rate limit exceeded' }),
+        };
+      }
+      return prGraphql({ owner: 'octo', repo: 'repo', number: 108, title: 'docs: sample workflow', ci: 'SUCCESS' })(request);
+    },
+  });
+
+  const published = await rt.tool({
+    repo: 'octo/repo',
+    pr: '108',
+    published: true,
+    title: 'docs: sample workflow',
+    draft: false,
+    head: 'feat/sample-workflow',
+    base: 'main',
+    commits: 1,
+    files_total: 18,
+  });
+
+  assert.equal(published.reply.ok, true, 'published PR card must never fail/disappear on rate limit');
+  assert.equal(published.reply.result.stage, 'unverified');
+  assert.equal(published.reply.result.status_pending, true);
+  assert.equal(published.reply.result.rate_limited, true);
+  assert.ok(published.reply.result.retry_at);
+  assert.equal(published.reply.result.pr.number, 108);
+  assert.equal(published.reply.result.pr.title, 'docs: sample workflow');
+  assert.equal(calls.includes('schedule_create'), false, 'must wait for verified status before creating schedule');
+
+  const cardId = published.callId;
+  const unverifiedHtml = rt.lastCard(cardId).html;
+  assert.match(unverifiedHtml, /href="https:\/\/github\.com\/octo\/repo\/pull\/108"/);
+  assert.match(unverifiedHtml, /docs: sample workflow/);
+  assert.match(unverifiedHtml, /状态待同步/);
+  assert.match(unverifiedHtml, /data-ghost-action="pr:refresh"/);
+  assert.match(unverifiedHtml, /GitHub 接口已达上限/);
+  assert.equal(savedCard(rt, cardId).publishPending, true);
+
+  // Opening settings on an unverified card preserves its rate-limit status note.
+  await rt.click(cardId, 'prui:settings');
+  assert.match(rt.lastCard(cardId).html, /GitHub 接口已达上限/);
+
+  // Once quota resets, clicking Refresh upgrades the card to open and automatically starts native follow-up.
+  rateLimited = false;
+  await rt.click(cardId, 'pr:refresh');
+  assert.equal(savedCard(rt, cardId).stage, 'open');
+  assert.equal(savedCard(rt, cardId).publishPending, undefined);
+  assert.equal(savedCard(rt, cardId).following, true);
+  assert.ok(calls.includes('schedule_create'), 'refreshing a publishPending unverified card starts auto-follow');
+  const openHtml = rt.lastCard(cardId).html;
+  assert.doesNotMatch(openHtml, /状态待同步/);
+  assert.match(openHtml, /data-ghost-live-label="跟进中"/);
+});
+
+test('restart after reset retries a second limit and a transient outage and keeps the independent follow handoff on the card', async () => {
+  let now = Date.now();
+  const { hostApi, calls } = followScheduler();
+  const timers = [];
+  let status = 429;
+  let resetAt = Math.ceil((now + 60_000) / 1000) * 1000;
+  const options = {
+    hostApi,
+    now: () => now,
+    kv: { prCard: { autoFollow: true, independentFollow: true } },
+    onTimer(fn, delay) {
+      timers.push({ fn, delay });
+      return timers.length;
+    },
+    github(request) {
+      if (status === 200) return prGraphql()(request);
+      if (status === 503 && request.url.endsWith('/graphql')) throw new Error('temporarily offline');
+      return {
+        ok: true,
+        status,
+        headers: resetAt ? { 'x-ratelimit-reset': String(resetAt / 1000) } : {},
+        body: '{}',
+      };
+    },
+  };
+  const initial = createPrRuntime(options);
+  const card = await initial.tool({ repo: 'octo/repo', pr: 42, published: true });
+  assert.equal(card.reply.result.stage, 'unverified');
+
+  now = resetAt + 2_000;
+  resetAt = null; // Even without a reset header a confirmed limit gets a retry.
+  timers.length = 0;
+  const restarted = createPrRuntime({ ...options, files: initial.files });
+  await new Promise(setImmediate);
+  assert.equal(timers.at(-1)?.delay, 5_000);
+  await timers.at(-1).fn();
+  await new Promise(setImmediate);
+  assert.equal(savedCard(restarted, card.callId).rateLimitResetAt, now + 60_000);
+  assert.equal(timers.at(-1)?.delay, 62_000);
+  assert.equal(savedCard(restarted, card.callId).stage, 'unverified');
+
+  now += 62_000;
+  status = 503;
+  await timers.at(-1).fn();
+  await new Promise(setImmediate);
+  assert.equal(savedCard(restarted, card.callId).stage, 'unverified');
+  assert.equal(savedCard(restarted, card.callId).publishPending, true);
+  assert.equal(savedCard(restarted, card.callId).rateLimitResetAt, now + 60_000);
+  assert.equal(timers.at(-1)?.delay, 62_000);
+
+  now += 62_000;
+  status = 200;
+  await timers.at(-1).fn();
+  await new Promise(setImmediate);
+  assert.equal(savedCard(restarted, card.callId).stage, 'open');
+  assert.equal(savedCard(restarted, card.callId).statusRetryCount, undefined);
+  assert.equal(savedCard(restarted, card.callId).publishPending, true);
+  assert.equal(restarted.agentRuns.length, 0);
+  assert.match(restarted.lastCard(card.callId).html, /data-ghost-action="pr:follow"/);
+  await restarted.click(card.callId, 'pr:follow');
+  const handoff = restarted.agentRuns.at(-1);
+  assert.equal(handoff?.event.independent_follow, true);
+  assert.equal(handoff?.event.card_id, card.callId);
+  assert.equal(handoff?.userActionToken, 'token-1');
+  assert.equal(calls.includes('schedule_create'), false);
+});
+
+test('a published card bounds transient refreshes and stops on a permanent lookup error', async () => {
+  for (const permanentError of [null, 401, 404]) {
+    let now = Date.now();
+    let status = 503;
+    const timers = [];
+    const runtime = createPrRuntime({
+      now: () => now,
+      onTimer(fn, delay) {
+        if (delay > 60_000) timers.push({ fn, delay });
+        return timers.length;
+      },
+      github: () => ({ ok: true, status, headers: {}, body: '{}' }),
+    });
+    const card = await runtime.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(card.reply.result.stage, 'unverified');
+    assert.equal(card.reply.result.rate_limited, undefined);
+    const expectedDelays = permanentError ? [62_000] : [62_000, 122_000, 242_000];
+    if (permanentError) status = permanentError;
+
+    for (const delay of expectedDelays) {
+      assert.equal(timers.length, 1);
+      const timer = timers.shift();
+      assert.equal(timer.delay, delay);
+      now += delay;
+      await timer.fn();
+      await new Promise(setImmediate);
+    }
+    assert.equal(timers.length, 0);
+    const saved = savedCard(runtime, card.callId);
+    assert.equal(saved.rateLimitResetAt, null);
+    assert.equal(saved.stage, 'unverified');
+    assert.equal(saved.publishPending, true);
+    assert.match(runtime.lastCard(card.callId).html, /data-ghost-action="pr:refresh"/);
+  }
+});
+
+test('rulesets use ETag 304 caching, low GraphQL quota skips merge query, and shared rate-limit state syncs with node worker', async () => {
+  const rulesetRequests = [];
+  const nodeCalls = [];
+  const resetSec = Math.floor((Date.now() + 300_000) / 1000);
+  let sharedState = { version: 2, until: 0, buckets: { graphql: { until: 0 }, rest: { until: 0 } } };
+
+  const runtime = mergeablePrRuntime({
+    hostApi: {
+      node: {
+        async request(req) {
+          nodeCalls.push(req);
+          if (req.method === 'readRateLimitState') return { ok: true, result: sharedState };
+          if (req.method === 'recordRateLimitState') {
+            sharedState.buckets[req.params.bucket] = { ...req.params };
+            return { ok: true, result: sharedState };
+          }
+          return { ok: false };
+        },
+      },
+    },
+  });
+  runtime.pr.baseRef.rules.nodes = [{ type: 'UPDATE', repositoryRuleset: { databaseId: 99 } }];
+  runtime.rulesets.set(99, (req) => {
+    rulesetRequests.push(req);
+    if (req.headers['If-None-Match'] === '"rs-99"') {
+      return { ok: true, status: 304, headers: { etag: '"rs-99"' }, body: '' };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: { etag: '"rs-99"' },
+      body: JSON.stringify({ id: 99, current_user_can_bypass: 'always' }),
+    };
+  });
+
+  const first = await runtime.tool({ repo: 'octo/repo', pr: '42' });
+  assert.equal(first.reply.ok, true);
+  assert.match(runtime.lastCard(first.callId).html, /data-ghost-action="pr:merge"/);
+  assert.equal(rulesetRequests.length, 1);
+  assert.equal(rulesetRequests[0].headers['If-None-Match'], undefined);
+
+  await runtime.tool({ card_id: first.callId });
+  assert.equal(rulesetRequests.length, 2);
+  assert.equal(rulesetRequests[1].headers['If-None-Match'], '"rs-99"');
+  assert.match(runtime.lastCard(first.callId).html, /data-ghost-action="pr:merge"/);
+
+  // When GraphQL remaining drops to <= 100, PR_MERGE_QUERY is skipped and low quota is recorded to node worker.
+  const gqlQueries = [];
+  const lowQuotaRt = createPrRuntime({
+    hostApi: {
+      node: {
+        async request(req) {
+          nodeCalls.push(req);
+          if (req.method === 'readRateLimitState') return { ok: true, result: { version: 2, until: 0, buckets: {} } };
+          if (req.method === 'recordRateLimitState') return { ok: true, result: {} };
+          return { ok: false };
+        },
+      },
+    },
+    github(request) {
+      assert.equal(request.url, 'https://api.github.com/graphql');
+      const { query } = JSON.parse(request.body);
+      gqlQueries.push(query);
+      return {
+        ok: true,
+        status: 200,
+        headers: {
+          'x-ratelimit-resource': 'graphql',
+          'x-ratelimit-remaining': '42',
+          'x-ratelimit-limit': '5000',
+          'x-ratelimit-reset': String(resetSec),
+        },
+        body: JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                number: 42,
+                title: 'Low quota PR',
+                url: 'https://github.com/octo/repo/pull/42',
+                state: 'OPEN',
+                isDraft: false,
+                merged: false,
+                mergeable: 'MERGEABLE',
+                mergeStateStatus: 'CLEAN',
+                headRefOid: 'a'.repeat(40),
+                reviewDecision: null,
+                baseRefName: 'main',
+                headRefName: 'feat/low',
+                commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+                reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+              },
+            },
+          },
+        }),
+      };
+    },
+  });
+  const lowRes = await lowQuotaRt.tool({ repo: 'octo/repo', pr: '42' });
+  assert.equal(lowRes.reply.ok, true);
+  assert.equal(gqlQueries.length, 1, 'low GraphQL quota must skip optional PR_MERGE_QUERY');
+  assert.ok(nodeCalls.some((c) => c.method === 'recordRateLimitState' && c.params.bucket === 'graphql' && c.params.remaining === 42));
+});
+
+test('card follow prompt localizes to host locale and preserves Stop provenance across legacy English and localized prompts', async () => {
+  const { hostApi, rows, createAttempts } = followScheduler();
+  const runtime = createPrRuntime({
+    locale: 'zh-CN',
+    github: prGraphql(),
+    hostApi,
+    kv: { prCard: { autoFollow: true } },
+  });
+
+  const published = await runtime.tool({ repo: 'octo/repo', pr: 42, published: true });
+  assert.equal(published.reply.ok, true);
+  assert.equal(createAttempts.length, 1);
+  const createdPrompt = createAttempts[0].prompt;
+  assert.match(createdPrompt, /使用 PR 技能跟进 https:\/\/github\.com\/octo\/repo\/pull\/42/);
+  assert.match(createdPrompt, /保持使用本任务与用户的语言/);
+  assert.match(createdPrompt, /\/SKILL\.md/);
+  assert.match(createdPrompt, new RegExp(published.callId));
+  assert.equal(savedCard(runtime, published.callId).manualStop, false);
+
+  // Legacy English prompt written before localization must still keep card Stop authority (manualStop === false).
+  const row = rows.get('sch-1');
+  const dirMatch = createdPrompt.match(/阅读 (.+?)\/SKILL\.md/);
+  assert.ok(dirMatch, 'created prompt should contain resolved skill dir');
+  row.prompt = `Follow https://github.com/octo/repo/pull/42 with the PR Skill (background round). Read ${dirMatch[1]}/SKILL.md and follow section 5. PR card: ${published.callId}. Respect the user’s instructions in this task.`;
+  await runtime.tool({ card_id: published.callId, repo: 'octo/repo', pr: 42 });
+  assert.equal(savedCard(runtime, published.callId).manualStop, false, 'legacy English prompt must stay recognized as unmodified');
+
+  // User-edited custom prompt must still flip to manualStop to protect user edits.
+  row.prompt = 'Custom user follow prompt';
+  await runtime.tool({ card_id: published.callId, repo: 'octo/repo', pr: 42 });
+  assert.equal(savedCard(runtime, published.callId).manualStop, true, 'user-edited prompt must stay protected');
 });

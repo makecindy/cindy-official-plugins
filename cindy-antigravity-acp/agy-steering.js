@@ -514,7 +514,7 @@ function createSteeringRelay(onSteeringDispatch) {
   };
 }
 
-function attachSteering(input, output, child, stop, errorRelay, verification) {
+function attachSteering(input, output, child, stop, errorRelay, verification, requestUsageRelay) {
   const steering = createSteeringRelay(errorRelay?.steeringDispatched);
   const openingSessions = new Map();
   const mcpSessions = new Map();
@@ -574,6 +574,15 @@ function attachSteering(input, output, child, stop, errorRelay, verification) {
           if (action.hold) return null;
         }
       }
+      if (isAntigravity && requestUsageRelay) {
+        const enriched = requestUsageRelay.notification(outgoing);
+        if (enriched) {
+          if (enriched.before) {
+            for (const item of enriched.before) toClient.push(encode(item));
+          }
+          return encode(enriched.message);
+        }
+      }
       return normalized ? encode(normalized) : line;
     }
     if (message.id === undefined) return line;
@@ -604,11 +613,13 @@ function attachSteering(input, output, child, stop, errorRelay, verification) {
       for (const item of handled.toClient) pushToClient(item);
       for (const item of handled.toAgent) pushToAgent(item);
       if (handled.turnResponse) {
+        requestUsageRelay?.response(handled.turnResponse);
         const classified = errorRelay ? errorRelay.response(handled.turnResponse, pushToClient) : handled.turnResponse;
         return encode(classified);
       }
       return null;
     }
+    if (requestUsageRelay) requestUsageRelay.response(message);
     if (errorRelay) {
       const classified = errorRelay.response(message, pushToClient);
       if (classified !== message) return encode(classified);
@@ -646,21 +657,14 @@ function attachSteering(input, output, child, stop, errorRelay, verification) {
       mcpSessions.delete(params.sessionId);
     }
     const handled = steering.handleClientMessage(message);
-    if (!handled) {
-      if (errorRelay && message.id !== undefined) errorRelay.request(message);
-      return line;
+    if (handled) {
+      for (const item of handled.toClient ?? []) pushToClient(item);
+      for (const item of handled.toAgent ?? []) pushToAgent(item);
+      if (!handled.forward) return null;
     }
-    if (handled.toClient) {
-      for (const item of handled.toClient) pushToClient(item);
-    }
-    if (handled.toAgent) {
-      for (const item of handled.toAgent) pushToAgent(item);
-    }
-    if (handled.forward) {
-      if (errorRelay && message.id !== undefined) errorRelay.request(message);
-      return line;
-    }
-    return null;
+    errorRelay?.request(message);
+    requestUsageRelay?.request(message);
+    return line;
   });
   toAgent.on('error', stop);
   toClient.on('error', stop);

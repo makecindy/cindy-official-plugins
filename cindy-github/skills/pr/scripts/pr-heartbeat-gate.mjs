@@ -76,7 +76,7 @@
  */
 
 import { appendTrace, scrub } from './lib/follow-trace.mjs';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { BACKOFF_STEPS_MIN, baseMovedWait, checkOutcome, handledFailure, inspectWait, isSettledBaselineWait, makeWait, setsAside, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
 import { mergeQueueFingerprint } from './lib/merge-queue.mjs';
 import { SETTLE_MAX_MS, TICK_MS, breaksSettle, expectedBots, isEmptyPass, isPendingTerminalBackoffRetry, pacingDue, resolvePrReviewerBots, settleState, updateRepoBots } from './lib/follow-pacing.mjs';
@@ -128,15 +128,16 @@ const DEFAULT_MAX_PASS_ATTEMPTS = 3;
  */
 const DEFAULT_RETRY_BACKOFF_MINUTES = 30;
 /**
- * Escalating reminder intervals (minutes) after a merged/closed PR exhausts its initial cleanup
- * passes and the schedule is still alive (e.g. a reused schedule the agent cannot delete itself).
- * Survives --ack so an agent acknowledging a manual-stop reminder cannot trigger a 5-minute burn loop.
+ * Wait interval (minutes) before issuing one final manual-action reminder after a merged/closed PR
+ * exhausts its initial cleanup passes and the schedule is still alive (e.g. a custom hook or
+ * non-owned schedule the agent cannot delete or pause). Once that single final reminder has run,
+ * subsequent ticks do not wake the model. A closed, unmerged PR is read once daily to detect
+ * reopening even if the host misses its watch event; a merged PR stays fully silent.
  */
-const TERMINAL_BACKOFF_STEPS_MIN = [30, 120, 360, 720];
+const TERMINAL_REMINDER_DELAY_MINUTES = 30;
 
-function terminalBackoffMs(backoffIndex, retryBackoffMs) {
-  const stepMin = TERMINAL_BACKOFF_STEPS_MIN[Math.min(Math.max(0, backoffIndex), TERMINAL_BACKOFF_STEPS_MIN.length - 1)];
-  const scaled = Math.round(retryBackoffMs * (stepMin / DEFAULT_RETRY_BACKOFF_MINUTES));
+function terminalBackoffMs(_backoffIndex, retryBackoffMs) {
+  const scaled = Math.round(retryBackoffMs * (TERMINAL_REMINDER_DELAY_MINUTES / DEFAULT_RETRY_BACKOFF_MINUTES));
   return Math.max(retryBackoffMs, scaled);
 }
 
@@ -549,23 +550,33 @@ export function rateLimitFilePath(stateDir) {
   return path.join(stateDir, '.rate-limit.json');
 }
 
-export function readSharedRateLimit(stateDir, now = Date.now()) {
-  const parsed = readState(rateLimitFilePath(stateDir));
-  const until = Number(parsed?.until);
+export function readSharedRateLimit(stateDir, now = Date.now(), bucket = 'graphql') {
+  return sharedRateLimitForBucket(readState(rateLimitFilePath(stateDir)), now, bucket);
+}
+
+function sharedRateLimitForBucket(parsed, now, bucket) {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const bucketEntry = parsed.buckets && typeof parsed.buckets === 'object' ? parsed.buckets[bucket] : null;
+  const topBucket = parsed.bucket || 'graphql';
+  const topUntil = topBucket === bucket || topBucket === 'all' ? Number(parsed.until) || 0 : 0;
+  const bucketUntil = Number(bucketEntry?.until) || 0;
+  const until = Math.max(bucketUntil, topUntil);
   if (!Number.isFinite(until) || until <= now) return null;
+  const entry = bucketUntil >= topUntil ? bucketEntry : parsed;
   return {
     until: Math.min(until, now + MAX_SHARED_RATE_LIMIT_MS),
-    reportedAt: Number(parsed?.reportedAt) || 0,
-    reportedBy: typeof parsed?.reportedBy === 'string' ? parsed.reportedBy : null,
-    summary: typeof parsed?.summary === 'string' ? parsed.summary : 'GitHub API rate limit reached',
+    bucket,
+    reportedAt: Number(entry?.reportedAt) || 0,
+    reportedBy: typeof entry?.reportedBy === 'string' ? entry.reportedBy : null,
+    summary: typeof entry?.summary === 'string' ? entry.summary : 'GitHub API rate limit reached',
   };
 }
 
 function tryAtomicCreateFile(file, content) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   try {
-    fs.writeFileSync(tmp, content, 'utf8');
+    fs.writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 });
     try {
       fs.linkSync(tmp, file);
       return true;
@@ -573,7 +584,7 @@ function tryAtomicCreateFile(file, content) {
       if (err?.code === 'EEXIST') return false;
       // Fallback for filesystems without hard links.
       try {
-        fs.writeFileSync(file, content, { encoding: 'utf8', flag: 'wx' });
+        fs.writeFileSync(file, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
         return true;
       } catch (wxErr) {
         if (wxErr?.code === 'EEXIST') return false;
@@ -589,32 +600,51 @@ function tryAtomicCreateFile(file, content) {
  * 跨 PR 共享 GitHub 限流退避:同一限流窗口内只有第一个原子创建 .rate-limit.json 的 PR
  * 负责 fail-closed 提醒一次,其余并发或后续 PR 直接静默退避并零额外 API 调用。
  */
-function claimSharedRateLimit(stateDir, { until, reportedBy, summary }, now) {
+function claimSharedRateLimit(stateDir, { until, bucket = 'graphql', reportedBy, summary }, now) {
   const file = rateLimitFilePath(stateDir);
   const clampedUntil = Math.min(Math.max(Number(until) || 0, now + TICK_MS), now + MAX_SHARED_RATE_LIMIT_MS);
-  const entry = { until: clampedUntil, reportedAt: now, reportedBy, summary, updatedAt: now };
-  const payload = `${JSON.stringify(entry, null, 2)}\n`;
-  try {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (tryAtomicCreateFile(file, payload)) {
-        return { claimed: true, until: clampedUntil, existing: null };
-      }
-      const existing = readSharedRateLimit(stateDir, now);
-      if (existing) {
-        const mergedUntil = Math.max(existing.until, clampedUntil);
-        if (mergedUntil > existing.until) {
-          try {
-            writeState(file, { ...existing, until: mergedUntil, updatedAt: now });
-          } catch { /* best-effort extension */ }
-        }
-        return { claimed: false, until: mergedUntil, existing };
-      }
-      if (attempt === 0) {
-        try { fs.unlinkSync(file); } catch { /* another process may have removed or replaced it */ }
-      }
+  const targetBucket = bucket === 'rest' ? 'rest' : 'graphql';
+  const buildEntry = (previous, existing) => {
+    const buckets = { ...previous?.buckets };
+    for (const name of ['graphql', 'rest']) {
+      const active = sharedRateLimitForBucket(previous, now, name);
+      if (active) buckets[name] = { ...buckets[name], ...active };
     }
-    writeState(file, entry);
-    return { claimed: true, until: clampedUntil, existing: null };
+    buckets[targetBucket] = {
+      ...buckets[targetBucket],
+      until: clampedUntil,
+      reportedAt: existing?.reportedAt || now,
+      reportedBy: existing?.reportedBy || reportedBy,
+      summary: existing?.summary || summary,
+      updatedAt: now,
+    };
+    const graphql = buckets.graphql;
+    const graphqlUntil = graphql?.until > now ? graphql.until : 0;
+    return {
+      version: 2,
+      until: graphqlUntil,
+      ...(graphqlUntil > 0 ? {
+        bucket: 'graphql',
+        reportedAt: graphql.reportedAt,
+        reportedBy: graphql.reportedBy,
+        summary: graphql.summary,
+      } : {}),
+      updatedAt: now,
+      buckets,
+    };
+  };
+  try {
+    if (tryAtomicCreateFile(file, `${JSON.stringify(buildEntry(null, null), null, 2)}\n`)) {
+      return { claimed: true, until: clampedUntil, existing: null };
+    }
+    const previous = readState(file);
+    const existing = sharedRateLimitForBucket(previous, now, targetBucket);
+    if (existing?.until >= clampedUntil) {
+      return { claimed: false, until: existing.until, existing };
+    }
+    // An inactive target bucket does not make the other bucket disposable.
+    writeState(file, buildEntry(previous, existing), { mode: 0o600 });
+    return { claimed: !existing, until: clampedUntil, existing };
   } catch {
     return { claimed: true, until: clampedUntil, existing: null };
   }
@@ -644,11 +674,11 @@ function readState(file) {
   }
 }
 
-function writeState(file, state) {
+function writeState(file, state, { mode } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   // 临时文件 + rename:避免进程被 abort 树杀时留下半截 JSON
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { encoding: 'utf8', mode });
   fs.renameSync(tmp, file);
 }
 
@@ -1050,7 +1080,14 @@ export function eventReport(events, snap, exhausted = false) {
         ? `- Required checks have not registered${commit} after ${e.minutes} minutes: ${e.missing.join(', ')}. Check whether they were triggered.`
         : `- No checks have reported${commit} after ${e.minutes} minutes, although this PR ran checks before. They may not have been triggered.`);
     } else if (e.kind === 'conflicting') {
-      lines.push(`- The branch now conflicts with ${base}.`);
+      if (e.unresolvedAfterResume) {
+        const repeatedNote = e.repeated
+          ? ' Repeated --resume calls without a pushed commit will not clear this blocker: notify the user (schedule_notify_current_run) if human intervention is genuinely required.'
+          : '';
+        lines.push(`- Merge conflicts remain unresolved${commit} after --resume (no new commit was pushed). Merge ${base} into this branch to resolve the conflicts and push; do not use --resume without pushing a fix.${repeatedNote}`);
+      } else {
+        lines.push(`- The branch now conflicts with ${base}.`);
+      }
     } else if (e.kind === 'draft-entered') {
       lines.push('- The PR was converted to a draft.');
     } else if (e.kind === 'draft-exited') {
@@ -1139,6 +1176,38 @@ export function decide({
     baseline = { ...baseline, inventoryRecoveryOwed: true };
   }
   const result = evaluateWatch(baseline, snap, now, lastKnownConflicting);
+  // If an agent finished a conflicting round with --resume without pushing a new commit,
+  // verify on the next poll that headSha moved or mergeability cleared; never silently park
+  // an unchanged conflicting head in SKIP unchanged/idle.
+  const prevResumedConflictHead = previous?.resumedConflictHead ?? null;
+  const prevResumedConflictCount = Number(previous?.resumedConflictCount) || 0;
+  const prevResumedConflictBackoffUntil = Number(previous?.resumedConflictBackoffUntil) || 0;
+  const snapHead = snap?.latestCommitOid ?? null;
+  const sameResumedConflictHead = Boolean(prevResumedConflictHead && snapHead === prevResumedConflictHead);
+  const conflictKnown = mergeSignalKnown(snap);
+  let nextResumedConflict = null;
+  let resumedConflictBackoffSkip = null;
+  const snapshotTruncated = Boolean(snap.gate?.truncated);
+  if (prevResumedConflictHead && !snap.merged && !snap.closed && (snapshotTruncated || sameResumedConflictHead)) {
+    if (snapshotTruncated || !conflictKnown) {
+      nextResumedConflict = {
+        head: prevResumedConflictHead,
+        count: Math.max(1, prevResumedConflictCount),
+        ...(prevResumedConflictBackoffUntil > now ? { backoffUntil: prevResumedConflictBackoffUntil } : {}),
+      };
+    } else if (result.next.conflicting) {
+      const count = Math.max(1, prevResumedConflictCount);
+      if (!pendingWatch && prevResumedConflictBackoffUntil > now && result.events.length === 0) {
+        nextResumedConflict = { head: prevResumedConflictHead, count, backoffUntil: prevResumedConflictBackoffUntil };
+        resumedConflictBackoffSkip = `merge conflict on ${String(snapHead).slice(0, 7)} remained unresolved after repeated --resume without a pushed commit; next try at ${isoAt(prevResumedConflictBackoffUntil)}`;
+      } else {
+        if (!result.events.some((e) => e.kind === 'conflicting')) {
+          result.events.push({ kind: 'conflicting', unresolvedAfterResume: true, repeated: count >= 2 });
+        }
+        nextResumedConflict = { head: prevResumedConflictHead, count };
+      }
+    }
+  }
   const waiting = inspectWait(previous?.wait, snap);
   // A wait was installed only after ack; base noise must not defeat retries of its deadline.
   if (waiting.wait && waiting.ignoreBase) {
@@ -1162,7 +1231,11 @@ export function decide({
   const progress = baseline.headSha !== result.next.headSha || (result.events.length > 0 && !commentsOnly);
   result.next.wakes = (progress ? 0 : Number(baseline.wakes) || 0) + (commentsOnly ? 1 : 0);
   result.exhausted = commentsOnly && result.next.wakes >= COMMENT_WAKE_LIMIT;
-  const base = { fingerprint: current, nextWait: waiting.wait };
+  const base = {
+    fingerprint: current,
+    nextWait: waiting.wait,
+    ...(nextResumedConflict ? { nextResumedConflict } : {}),
+  };
 
   /**
    * 放行并登记「已放行未确认」。同一批事件每轮快速重试 maxPassAttempts 次后转入退避重试:
@@ -1212,31 +1285,43 @@ export function decide({
 
   if (snap.merged || snap.closed) {
     // Allow up to maxPassAttempts fast cleanup wakes (ignoring host-deferred empty passes), then
-    // escalate reminders (30m -> 2h -> 6h -> 12h) using dedicated terminalPassCount /
-    // terminalBackoffUntil fields that survive --ack (e.g. reused schedules requiring manual stop).
+    // wait one backoff interval and emit at most one final manual-action reminder before silencing
+    // (`terminal-silent`) so an unstoppable schedule never burns tokens indefinitely.
     // Cleared automatically if a closed PR reopens or a new follow-up starts.
     const stateLabel = snap.merged ? 'merged' : 'closed';
     const prevTerminalCount = Number(previous?.terminalPassCount) || (pendingKey === 'terminal' ? pendingCount : 0);
     const prevTerminalBackoffUntil = Number(previous?.terminalBackoffUntil) || 0;
+    const prevTerminalSilenced = Boolean(previous?.terminalSilenced);
     const unackedEmptyPass = Boolean(pendingWatch) && emptyPass;
     const repeatBackoffAttempt = isPendingTerminalBackoffRetry(previous, now, minPassSpacingMs);
     const attempt = prevTerminalCount > 0 && unackedEmptyPass ? prevTerminalCount : prevTerminalCount + 1;
     if (attempt > maxPassAttempts) {
       if (repeatBackoffAttempt) {
-        const nextReminderNote = prevTerminalBackoffUntil > 0
-          ? ` (next reminder at ${isoAt(prevTerminalBackoffUntil)})`
-          : '';
         return {
           ...base,
           exitCode: EXIT_PASS,
           reason: 'terminal-backoff-attempt',
-          detail: `${stateLabel}; cleanup already attempted ${attempt} times and the schedule is still running${nextReminderNote}: notify the user (schedule_notify_current_run) with the schedule ID so it can be stopped manually if it cannot be deleted automatically${emptyPassNote}`,
+          detail: `${stateLabel}; cleanup already attempted ${attempt} times and the schedule is still running (final reminder; further checks stay silent unless reopened): notify the user (schedule_notify_current_run) with the schedule ID so it can be paused or stopped manually${emptyPassNote}`,
           nextWatch: baseline,
           nextPendingWatch: pendingWatch ?? result.next,
           nextPendingKey: 'terminal',
           nextPendingCount: attempt,
           nextTerminalPassCount: attempt,
-          ...(prevTerminalBackoffUntil > 0 ? { nextTerminalBackoffUntil: prevTerminalBackoffUntil } : {}),
+          nextTerminalSilenced: true,
+        };
+      }
+      if (prevTerminalSilenced || attempt > maxPassAttempts + 1) {
+        return {
+          ...base,
+          exitCode: EXIT_SKIP,
+          reason: 'terminal-silent',
+          detail: `${stateLabel}; final cleanup reminder already sent (${prevTerminalCount} attempts), staying silent unless reopened`,
+          nextWatch: baseline,
+          nextPendingWatch: null,
+          nextPendingKey: null,
+          nextPendingCount: 0,
+          nextTerminalPassCount: prevTerminalCount,
+          nextTerminalSilenced: true,
         };
       }
       const backoffUntil = prevTerminalBackoffUntil > 0
@@ -1247,7 +1332,7 @@ export function decide({
           ...base,
           exitCode: EXIT_SKIP,
           reason: 'terminal-backoff',
-          detail: `${stateLabel}; cleanup already requested ${prevTerminalCount} times, next reminder at ${isoAt(backoffUntil)}`,
+          detail: `${stateLabel}; cleanup already requested ${prevTerminalCount} times, final reminder at ${isoAt(backoffUntil)}`,
           nextWatch: baseline,
           nextPendingWatch: pendingWatch,
           nextPendingKey: pendingWatch ? 'terminal' : null,
@@ -1256,19 +1341,17 @@ export function decide({
           nextTerminalBackoffUntil: backoffUntil,
         };
       }
-      const backoffIndex = Math.min(attempt - maxPassAttempts, TERMINAL_BACKOFF_STEPS_MIN.length - 1);
-      const nextBackoffMs = terminalBackoffMs(backoffIndex, retryBackoffMs);
       return {
         ...base,
         exitCode: EXIT_PASS,
         reason: 'terminal-backoff-attempt',
-        detail: `${stateLabel}; cleanup already attempted ${prevTerminalCount} times and the schedule is still running (next reminder in ${Math.round(nextBackoffMs / 60_000)} min): notify the user (schedule_notify_current_run) with the schedule ID so it can be stopped manually if it cannot be deleted automatically${emptyPassNote}`,
+        detail: `${stateLabel}; cleanup already attempted ${prevTerminalCount} times and the schedule is still running (final reminder; further checks stay silent unless reopened): notify the user (schedule_notify_current_run) with the schedule ID so it can be paused or stopped manually${emptyPassNote}`,
         nextWatch: baseline,
         nextPendingWatch: pendingWatch ?? result.next,
         nextPendingKey: 'terminal',
         nextPendingCount: attempt,
         nextTerminalPassCount: attempt,
-        nextTerminalBackoffUntil: now + nextBackoffMs,
+        nextTerminalSilenced: true,
       };
     }
     return {
@@ -1321,6 +1404,17 @@ export function decide({
     && result.events.every((e) => e.kind === 'checks-passed') && isHumanOnlyReviewPending(snap)) {
     return skip('blocked-human', `${humanOnlyReviewDetail(snap)}; only external state changed, confirmed without waking the agent`, result.next);
   }
+  // 模型已显式登记纯人工等待（只等批准或合并，不含被搁置的失败检查/未解线程）且无评审状态或新阻塞变化时，
+  // 后续可选/迟到检查的 checks-passed 直接吸收，不再额外唤起 agent 重复询问合并。
+  if (result.events.length > 0 && !pendingWatch && waiting.wait?.kind === 'human' && !setsAside(waiting.wait)
+    && waiting.changed.length === 0 && result.events.every((e) => e.kind === 'checks-passed') && waitingOnHumans(snap)) {
+    const dueAt = waitDueAt(waiting.wait);
+    return skip(
+      'waiting',
+      `${waiting.wait.kind}: ${waiting.wait.reason}; ${dueAt === null ? 'relevant events only' : `review at ${isoAt(dueAt)}`}; optional check completion absorbed while awaiting human action`,
+      result.next,
+    );
+  }
   if (result.events.length > 0) {
     const kinds = [...new Set(result.events.map((e) => e.kind))];
     const reason = result.exhausted ? 'comment-limit' : kinds.length === 1 && kinds[0].startsWith('draft-') ? kinds[0] : 'changed';
@@ -1336,6 +1430,9 @@ export function decide({
       delivery.detail += '; handle the check results; stay silent if you fix and push for CI or wait on an external/baseline fix without a user decision or --wait notice';
     }
     return delivery;
+  }
+  if (resumedConflictBackoffSkip) {
+    return skip('retry-backoff', resumedConflictBackoffSkip, result.next);
   }
 
   // 没有新事件:推送、检查在跑、自己的评论这类变化直接并入基线,不唤起 agent。
@@ -1551,6 +1648,9 @@ function probeStatusMatches(previousStatus, currentStatus) {
 export function mustFullReadBeforeProbe(previous, now, maxSilenceMs = DEFAULT_MAX_SILENCE_HOURS * 3_600_000) {
   if (!previous?.watch) return false;
   if (previous.pendingWatch || previous.inFlight || previous.merged || previous.closed) return true;
+  // After --resume on a conflicting head, verify the next snapshot in full once due
+  // so --probe cannot silently skip an unchanged CONFLICTING head.
+  if (previous.resumedConflictHead && (Number(previous.resumedConflictBackoffUntil) || 0) <= now) return true;
   // News is being held until the bots answer: read in full each time so the hold ends at its deadline.
   if ((Number(previous.settleUntil) || 0) > 0) return true;
   if ((Number(previous.nextAllowAt) || 0) > 0 && now >= Number(previous.nextAllowAt)) return true;
@@ -1605,26 +1705,43 @@ function emit(args, payload, out = (text) => process.stdout.write(text)) {
   );
 }
 
+const NETWORK_DIAGNOSIS_RE =
+  /\b(?:no route to host|network is unreachable|network is down|host is down|connection refused|connection reset(?: by peer)?|software caused connection abort|broken pipe|cannot assign requested address|proxyconnect tcp|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EHOSTDOWN|ECONNREFUSED|ECONNRESET|ECONNABORTED|EPIPE|ERR_INTERNET_DISCONNECTED|ERR_NETWORK_CHANGED|ERR_CONNECTION_(?:REFUSED|RESET|CLOSED|ABORTED))\b|(?:dial tcp|read tcp|write tcp|tls:|https?:\/\/api\.github\.com)[^\n]*:\s*(?:unexpected )?EOF\b/i;
+
+const SNAPSHOT_WRAPPER_LINE_RE = /^(?:\[pr-snapshot\]\s*)?Command failed:\s*/i;
+
 // gh CLI auth failures may print recovery suggestions even when it cannot reach GitHub.
 function snapshotDiagnosis(stderr) {
-  const explicitRateLimit = /\[gh-rate-limit\]|HTTP 429\b/i.test(stderr);
-  const dns = /\blookup ([\w.-]+)(?::\d+)?[^\n]*(?:no such host|server misbehaving|i\/o timeout|context deadline exceeded)|\b(?:ENOTFOUND|EAI_AGAIN) ([\w.-]+)/i.exec(stderr);
+  const raw = String(stderr ?? '');
+  const lines = raw.trim().split(/\r?\n/).map(line => line.trim())
+    .filter(line => line && !/^-?\s*To (?:re-authenticate|forget about this account)/i.test(line));
+  const detailLines = lines.filter(line => !SNAPSHOT_WRAPPER_LINE_RE.test(line));
+  const candidateLines = detailLines.length > 0 ? detailLines : lines;
+
+  const explicitRateLimit = /\[gh-rate-limit\]|HTTP 429\b/i.test(raw);
+  const dns = /\blookup ([\w.-]+)(?::\d+)?[^\n]*(?:no such host|server misbehaving|i\/o timeout|context deadline exceeded)|\b(?:ENOTFOUND|EAI_AGAIN) ([\w.-]+)/i.exec(raw);
   if (dns && !explicitRateLimit) {
     const host = dns[1] || dns[2];
     return { kind: 'dns', host, summary: `DNS lookup failed for ${host}` };
   }
-  if (explicitRateLimit || /rate limit/i.test(stderr)) {
+  if (explicitRateLimit || /rate limit/i.test(raw)) {
     return { kind: 'rate-limit', summary: 'GitHub API rate limit reached' };
   }
-  if (/i\/o timeout|timed? ?out|context deadline exceeded/i.test(stderr)) {
+  if (/i\/o timeout|timed? ?out|context deadline exceeded/i.test(raw)) {
     return { kind: 'timeout', summary: 'Connection to GitHub timed out' };
   }
-  if (/HTTP 401\b|bad credentials|token[^\n]* is invalid|not logged into any(?: GitHub)? hosts|no oauth token found|gh auth login|populate the GH_TOKEN|authentication required|requires authentication/i.test(stderr)) {
+  const networkLine = candidateLines.findLast(line => NETWORK_DIAGNOSIS_RE.test(line));
+  if (networkLine) {
+    const concise = networkLine.replace(/^(?:Get|Post|Put|Patch|Delete|Head)\s+"https?:\/\/[^"]+":\s*/i, '');
+    return {
+      kind: 'network',
+      summary: `Network error reaching GitHub: ${concise || networkLine}`.slice(0, 200),
+    };
+  }
+  if (/HTTP 401\b|bad credentials|token[^\n]* is invalid|not logged into any(?: GitHub)? hosts|no oauth token found|gh auth login|populate the GH_TOKEN|authentication required|requires authentication/i.test(raw)) {
     return { kind: 'auth', summary: 'GitHub sign-in required' };
   }
-  const lines = stderr.trim().split(/\r?\n/).map(line => line.trim())
-    .filter(line => line && !/^-?\s*To (?:re-authenticate|forget about this account)/i.test(line));
-  const summary = lines.findLast(line => /\b(?:error|failed|fatal)\b/i.test(line)) ?? lines.at(-1);
+  const summary = candidateLines.findLast(line => /\b(?:error|failed|fatal)\b/i.test(line)) ?? candidateLines.at(-1);
   return { kind: 'unknown', summary: summary?.slice(0, 200) || 'PR snapshot failed' };
 }
 
@@ -1632,7 +1749,7 @@ function snapshotDiagnosis(stderr) {
 export function snapshotFailurePlan(run, previous, now, threshold = DEFAULT_MAX_SNAPSHOT_FAILURES) {
   const diagnosis = snapshotDiagnosis(run.stderr);
   const rateLimited = diagnosis.kind === 'rate-limit';
-  const networkFailure = diagnosis.kind === 'dns' || diagnosis.kind === 'timeout';
+  const networkFailure = diagnosis.kind === 'dns' || diagnosis.kind === 'timeout' || diagnosis.kind === 'network';
   const normalized = rateLimited ? 'rate-limit' : run.stderr.trim().split('\n').slice(-3).join(' ')
     .replace(/\b\d{4}-\d{2}-\d{2}T\S+/g, '<time>')
     .replace(/\b(?:request|trace)[-_ ]?id[=: ]+\S+/gi, 'request-id=<id>');
@@ -1644,6 +1761,8 @@ export function snapshotFailurePlan(run, previous, now, threshold = DEFAULT_MAX_
     .filter(([, at]) => Number.isFinite(at) && at > now - 24 * 60 * 60_000));
   const alreadyReported = Number(reports[fingerprint]) > now - 24 * 60 * 60_000;
   const retryAt = Number(/\[gh-rate-limit\] retryAt=(\d+)/.exec(run.stderr)?.[1]);
+  const rawBucket = /\[gh-rate-limit\] retryAt=\d+\s+bucket=(graphql|rest)\b/i.exec(run.stderr)?.[1]?.toLowerCase();
+  const rateLimitBucket = rawBucket === 'rest' ? 'rest' : 'graphql';
   const scheduledRetry = Number(previous?.snapshotFailureBackoffUntil) || 0;
   let until = eligible ? (rateLimited && retryAt > now ? retryAt + 1000 : now + 30 * 60_000) : 0;
   let watchRetryAt;
@@ -1655,7 +1774,7 @@ export function snapshotFailurePlan(run, previous, now, threshold = DEFAULT_MAX_
   }
   const block = eligible && !alreadyReported;
   if (block) reports[fingerprint] = now;
-  return { diagnosis, failures, fingerprint, rateLimited, block, until, watchRetryAt, reports: Object.fromEntries(Object.entries(reports).slice(-8)) };
+  return { diagnosis, failures, fingerprint, rateLimited, rateLimitBucket, block, until, watchRetryAt, reports: Object.fromEntries(Object.entries(reports).slice(-8)) };
 }
 
 async function gateMain(argv, ctx) {
@@ -1739,16 +1858,42 @@ async function gateMain(argv, ctx) {
     const wait = args.waitFile ? makeWait(JSON.parse(fs.readFileSync(args.waitFile, 'utf8')),
       facts, now, previous.wait) : null;
     let next = promotePending(previous, now);
+    const acknowledgedHead = next.watch?.headSha ?? facts?.headSha ?? previous.headOid ?? null;
+    const conflictAtResume = Boolean(
+      args.resumeReason && acknowledgedHead
+      && (next.watch?.conflicting || facts?.blockers?.includes('merge_conflict')),
+    );
     if (args.resumeReason) {
       delete next.wait;
       delete next.nextAllowAt;
+      if (conflictAtResume) {
+        const sameHead = previous.resumedConflictHead === acknowledgedHead;
+        const count = sameHead ? (Number(previous.resumedConflictCount) || 0) + 1 : 1;
+        next.resumedConflictHead = acknowledgedHead;
+        next.resumedConflictCount = count;
+        if (count >= 2) {
+          next.resumedConflictBackoffUntil = now + args.retryBackoffMs;
+        } else {
+          delete next.resumedConflictBackoffUntil;
+        }
+      } else {
+        delete next.resumedConflictHead;
+        delete next.resumedConflictCount;
+        delete next.resumedConflictBackoffUntil;
+      }
     }
     if (wait) {
       next.wait = wait;
       delete next.nextAllowAt;
+      delete next.resumedConflictHead;
+      delete next.resumedConflictCount;
+      delete next.resumedConflictBackoffUntil;
     }
     let detail = next.watch ? `confirmed head=${String(next.watch.headSha ?? 'none').slice(0, 7)}` : 'confirmed';
     if (args.resumeReason) detail += `; ${args.resumeReason}`;
+    if (conflictAtResume) {
+      detail += '; merge_conflict still requires a new pushed commit (next check will re-wake if head has not moved)';
+    }
     if (args.deferMinutes !== undefined) {
       // defer 隐含 ack,并约定到点再唤起一次;期间新事件照常唤起。
       // deferredHeadOid:当前 head 已用掉一次等待额度(回合制机判依据),head 一变由普通轮清掉。
@@ -1882,7 +2027,7 @@ async function gateMain(argv, ctx) {
         repo: args.repo,
         number: args.number,
         reason: 'not-due',
-        detail: `pace=${pace.pace}; next look at ${isoAt(pace.nextAt)}`,
+        detail: pace.nextAt ? `pace=${pace.pace}; next look at ${isoAt(pace.nextAt)}` : `pace=${pace.pace}`,
       }, out);
       if (!args.json && !recovering) emitPrecheckOk();
       return EXIT_SKIP;
@@ -1895,7 +2040,10 @@ async function gateMain(argv, ctx) {
   // rather than a rerun on the old head, so they can use the lightweight probe between 30m full reads.
   // Also skip the probe whenever state already forces a full snapshot (except when a legacy snapshot
   // without embedded `snap.probe` still needs the probe solely to refresh the probe baseline).
-  const skipProbe = args.triggered || newFollow || diagnostic || autoMergeProbeBypass
+  // A merged PR on GitHub is irreversible: once merged is already persisted, evaluate the
+  // terminal cleanup / backoff / silence state machine locally with zero GitHub API calls.
+  const mergedLocalBypass = Boolean(previous?.merged === true && !diagnostic && !newFollow && !recovering);
+  const skipProbe = mergedLocalBypass || args.triggered || newFollow || diagnostic || autoMergeProbeBypass
     || (hookTrigger?.kind === 'watch' && !isReconcileWatch)
     || targetedWait || recovering
     || mustFullReadBeforeProbe(previous, now, args.maxSilenceMs)
@@ -1914,15 +2062,58 @@ async function gateMain(argv, ctx) {
   const probeRateLimited = Boolean(
     probeRun && probeRun.code !== 0 && snapshotDiagnosis(String(probeRun.stderr ?? '')).kind === 'rate-limit',
   );
-  const run = probeRateLimited
-    ? { code: probeRun.code, stdout: '', stderr: String(probeRun.stderr ?? '') }
-    : await ctx.runSnapshot(args.snapshot, args.repo, args.number, {
-        stateDir: diagnostic ? null : args.stateDir,
-        env,
-      });
+  if (!mergedLocalBypass && !probeRateLimited && !diagnostic) {
+    const sharedRestLimit = readSharedRateLimit(args.stateDir, now, 'rest');
+    if (sharedRestLimit) {
+      const detail = `shared GitHub REST rate limit; nextProbeAt=${isoAt(sharedRestLimit.until)}`;
+      const lastResult = { decision: 'skip', exitCode: EXIT_SKIP, reason: 'snapshot-failure-backoff', detail, checkedAt: now };
+      persist(file, { ...(previous ?? {}), lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult });
+      emit(args, { ...lastResult, repo: args.repo, number: args.number }, out);
+      return EXIT_SKIP;
+    }
+  }
+  const syntheticMergedSnap = mergedLocalBypass
+    ? {
+        fetchedAt: new Date(now).toISOString(),
+        repo: args.repo,
+        number: args.number,
+        url: previous.url || `https://github.com/${args.repo}/pull/${args.number}`,
+        state: 'MERGED',
+        closed: true,
+        merged: true,
+        isDraft: false,
+        latestCommitOid: previous.headOid || previous.watch?.headSha || null,
+        verdict: 'MERGED_CLEANUP_READY',
+        blockers: [],
+        checks: [],
+        checksSummary: {
+          total: 0, totalCount: 0, pending: 0, failed: 0, actionRequired: 0,
+          unavailable: false, truncated: false, pendingRuns: [], failingRuns: [], actionRequiredRuns: [],
+        },
+        reviewThreads: {
+          totalCount: 0, fetchedCount: 0, unresolvedCount: 0, activeUnresolvedCount: 0,
+          outdatedUnresolvedCount: 0, rawUnresolvedCount: 0, truncated: false, commentsOmitted: 0, nodes: [],
+        },
+        reviews: [],
+        comments: [],
+        reactions: [],
+        gate: {
+          verdict: 'MERGED_CLEANUP_READY', requiredChecksUnavailable: false,
+          truncated: false, reviewThreadsTruncated: false, checksTruncated: false,
+        },
+      }
+    : null;
+  const run = mergedLocalBypass
+    ? { code: 0, stdout: '', stderr: '' }
+    : probeRateLimited
+      ? { code: probeRun.code, stdout: '', stderr: String(probeRun.stderr ?? '') }
+      : await ctx.runSnapshot(args.snapshot, args.repo, args.number, {
+          stateDir: diagnostic ? null : args.stateDir,
+          env,
+        });
 
-  let snap = null;
-  if (run.code === 0) {
+  let snap = syntheticMergedSnap;
+  if (!snap && run.code === 0) {
     try {
       snap = JSON.parse(run.stdout);
     } catch (err) {
@@ -1942,7 +2133,7 @@ async function gateMain(argv, ctx) {
     if (plan.rateLimited && !diagnostic) {
       const sharedClaim = claimSharedRateLimit(
         args.stateDir,
-        { until: plan.until, reportedBy: `${args.repo}#${args.number}`, summary },
+        { until: plan.until, bucket: plan.rateLimitBucket, reportedBy: `${args.repo}#${args.number}`, summary },
         now,
       );
       effectiveUntil = Math.max(plan.until, sharedClaim.until);
@@ -1975,7 +2166,10 @@ async function gateMain(argv, ctx) {
       },
     }, out);
     if (shouldBlock) {
-      out(`CINDY_PR_CHECK_DIAGNOSIS ${JSON.stringify({ ...cause, failures, retryAt: effectiveUntil })}\n`);
+      // Keep wire kind within the host's 5-value contract (dns | timeout | auth | rate-limit | unknown)
+      // so deployed Cindy hosts retain structured device/failures/retryAt metadata.
+      const wireKind = cause.kind === 'network' ? 'unknown' : cause.kind;
+      out(`CINDY_PR_CHECK_DIAGNOSIS ${JSON.stringify({ ...cause, kind: wireKind, failures, retryAt: effectiveUntil })}\n`);
       throw new Error(`${summary}; PR snapshot failed ${failures} consecutive rounds. Scheduled checks may retry from ${new Date(effectiveUntil).toISOString()}\n${run.stderr.trim()}`);
     }
     emit(args, {
@@ -2193,6 +2387,15 @@ async function gateMain(argv, ctx) {
     ...(Object.keys(autoMergeAttempts).length ? { autoMergeAttempts } : {}),
     ...(autoMergeRevokePending ? { autoMergeRevokePending } : {}),
     ...(decision.nextWait ? { wait: decision.nextWait } : {}),
+    ...(decision.nextResumedConflict
+      ? {
+          resumedConflictHead: decision.nextResumedConflict.head,
+          resumedConflictCount: decision.nextResumedConflict.count,
+          ...(decision.nextResumedConflict.backoffUntil
+            ? { resumedConflictBackoffUntil: decision.nextResumedConflict.backoffUntil }
+            : {}),
+        }
+      : {}),
     ...(decision.nextPendingWatch
       ? {
           pendingWatch: decision.nextPendingWatch,
@@ -2203,6 +2406,7 @@ async function gateMain(argv, ctx) {
     ...(decision.nextRetryBackoffUntil ? { retryBackoffUntil: decision.nextRetryBackoffUntil } : {}),
     ...(decision.nextTerminalPassCount ? { terminalPassCount: decision.nextTerminalPassCount } : {}),
     ...(decision.nextTerminalBackoffUntil ? { terminalBackoffUntil: decision.nextTerminalBackoffUntil } : {}),
+    ...(decision.nextTerminalSilenced ? { terminalSilenced: true } : {}),
     // 旧版状态的未确认指纹:在 agent 确认前保留,让升级那一轮能继续按未确认处理
     ...(previous?.pendingFingerprint && !previous?.watch && decision.nextPendingWatch
       ? { pendingFingerprint: previous.pendingFingerprint } : {}),

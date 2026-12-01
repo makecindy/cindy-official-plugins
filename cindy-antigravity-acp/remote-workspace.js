@@ -43,20 +43,24 @@
  *    agy expands into the file at `path` in rule text, is made inert so it cannot pull a file of this
  *    computer into the conversation.
  *
- * From agy 1.5.19 on macOS with the default account, the session runs under agy's default agent, held in by
- * lifecycle hooks. Since agy 1.5.17 a session under a custom agent, its subagents included, uses up
+ * From agy 1.5.19 on macOS, Windows and Linux (for both the default account and added Cindy
+ * accounts), the session runs under agy's default agent, held in by lifecycle hooks. Since agy
+ * 1.5.17 a session under a custom agent, its subagents included, uses up
  * the Gemini quota four times as fast as one under the default agent (google-antigravity/
  * antigravity-cli#1890: intended, not a regression). Measured with the real CLI on 2026-11-28 and
  * 2026-11-29: the same task took about a third of the quota under the default agent, although its
- * built-in prompt is larger. How the hooks hold the session in (checked against agy 1.5.19):
+ * built-in prompt is larger. How the hooks hold the session in (checked against agy 1.5.19/1.5.20):
  *  - A `PreToolUse` hook that answers `deny` stops the tool before it runs, in the session and in
  *    every subagent of it (whose own tool calls agy still does not report). When several hooks
  *    answer, `deny` wins over `allow`, so a hook of the user's own cannot let a tool through.
  *  - A hook that fails (non-zero exit, timeout, output that is not JSON) also stops the tool, but a
  *    hook that prints nothing lets it run. The hook therefore only prints a file of this launch
- *    whose content is fixed (`cat`, run in `.agents/`, where agy runs hooks); without the file
- *    `cat` fails and the tool is stopped. No program of the plugin runs: in Cindy this entry runs
- *    inside Cindy's own process, which cannot run a script, and the computer may have no Node.
+ *    whose content is fixed (`cat`, run in `.agents/`, where agy runs hooks on macOS and Linux);
+ *    without the file `cat` fails and the tool is stopped. On Windows agy runs a hook with `cmd /c`,
+ *    which has no `cat` or `:`, so the commands there are `type` and `type nul >` (checked on
+ *    Windows 11 with agy 1.5.19: same output, exit code 1 for a missing file). No program of the
+ *    plugin runs: in Cindy this entry runs inside Cindy's own process, which cannot run a script,
+ *    and the computer may have no Node.
  *  - The hook's `matcher` is matched against the whole tool name. It is built to match every name
  *    except the tools of this task's MCP servers (`mcp_<server>_…`) and agy's own tools that touch
  *    no computer, so a tool agy adds later is stopped as well.
@@ -67,11 +71,25 @@
  *    agy did not load the hooks, and the task is stopped before any tool can run.
  *  - A resumed session loads the hooks of the directory its process starts in. New instructions
  *    on resume are prepended to its first prompt, since SessionStart does not fire on resume.
- *  - The default agent uses a private Gemini directory, so the host account's configured MCP
- *    servers and plugins are not loaded. The macOS keychain still authenticates this session.
+ *  - The default agent uses a private Gemini directory whose `config/` contains only an empty
+ *    `.migrated` marker, so the host account's configured global MCP servers, plugins, rules and
+ *    custom agents are not loaded (and agy's legacy migrator does not copy legacy config files out
+ *    of `antigravity-cli/`). Its `antigravity-cli` subdirectory is linked to the account's real
+ *    app-data directory (`<accountDir>/.gemini/antigravity-cli` for an added account, or
+ *    `~/.gemini/antigravity-cli` for the default login): a symbolic link on macOS and Linux, a
+ *    junction on Windows (a directory symbolic link needs administrator rights or Developer Mode
+ *    there). The launch directory is removed by first taking out every link in it on its own and
+ *    only then deleting the rest, because a recursive `fs.rmSync` inside Cindy (Electron 42.11.12,
+ *    Node 24.19.0) on Windows goes through a junction and empties the directory it points to
+ *    (stock Node 24.19.0 and 26 do not; checked on Windows 11 on 2026-11-29). This preserves
+ *    conversation history (`conversations`, `brain`, summaries) and file-based OAuth tokens
+ *    (added accounts, Linux headless/SSH, and macOS/Windows SSH sessions), including atomic token
+ *    refreshes, while OS keyring logins (macOS Keychain, Windows Credential
+ *    Manager, Linux Secret Service) continue working as usual.
  * Not hidden in either mode: agy names the skills of its home directory (`~/.agents/skills`; for
  * the default account the user's own) to the model, with their descriptions. `skills.json` cannot
- * filter them, and another home directory breaks the default account's sign-in (macOS keychain).
+ * filter them, and another home directory breaks the default account's sign-in (macOS keychain,
+ * Windows Credential Manager).
  *
  * Nothing persistent changes: the definition or hooks live in a private directory of this one
  * launch, removed when the task ends. The user's Antigravity settings, sign-in and agents are untouched.
@@ -93,10 +111,14 @@ const {
   completeInitializeResult,
   isObject,
   isSessionOpen,
+  mcpToolPrefixes,
+  normalizedServerName,
   normalizeMcpToolCall,
 } = require('./agy-mcp.js');
 const { createSteeringRelay } = require('./agy-steering.js');
+const { APP_DATA_DIR_NAME, appDataDirOf } = require('./agy-account-dir.js');
 const { accountErrorRelay, classifyAccountErrorResponse, isolationViolationLine } = require('./agy-account-errors.js');
+const { createRequestUsageRelay } = require('./agy-request-usage.js');
 const { CLOSE_BUDGET_MS, warmMcpServers } = require('./mcp-warmup.js');
 
 const REMOTE_WORKSPACE_ARG = '--cindy-remote-workspace';
@@ -106,6 +128,8 @@ const AGENT_NAME = 'cindy-remote';
 const EXEC_SERVER = 'cindy_exec';
 /** First agy version this mode was checked against. */
 const MIN_VERSION = Object.freeze([1, 5, 13]);
+/** First agy version where custom agents incur the higher Gemini quota multiplier (antigravity-cli#1890). */
+const CUSTOM_AGENT_HIGHER_RATE_MIN_VERSION = Object.freeze([1, 5, 17]);
 /** First agy version the full tool set was checked against; an older agy keeps the basic set. */
 const FULL_TOOLS_MIN_VERSION = Object.freeze([1, 5, 18]);
 /** agy's own tools that touch no computer: they run at the model service or inside agy's session. */
@@ -203,9 +227,88 @@ function fullToolsSupported(version) {
   return versionAtLeast(version, FULL_TOOLS_MIN_VERSION);
 }
 
-/** Whether the isolated default-agent mode has been checked on this platform. */
+/**
+ * Whether the isolated default-agent mode is supported on this platform: hook commands (`sh -c` on
+ * macOS/Linux, `cmd /c` on Windows) and the private Gemini directory work from agy 1.5.19.
+ */
 function hooksSupported(version, platform = process.platform) {
-  return platform === 'darwin' && versionAtLeast(version, HOOKS_MIN_VERSION);
+  return (platform === 'darwin' || platform === 'win32' || platform === 'linux') && versionAtLeast(version, HOOKS_MIN_VERSION);
+}
+
+/**
+ * Whether a remote task runs under the default agent and the hooks: both the default account and
+ * added accounts, on macOS, Windows and Linux from agy 1.5.19.
+ */
+function usesDefaultAgent(host, platform = process.platform) {
+  return hooksSupported(host?.agyVersion, platform);
+}
+
+/**
+ * The arguments of the agy process that runs the session, after the constant ACP arguments.
+ * When an added account already put `--gemini-dir <accountDir>/.gemini` into `acpArgs`,
+ * isolated mode replaces its value with the per-launch directory instead of passing the flag twice.
+ */
+function sessionArgs(acpArgs, dir, hooked, options) {
+  if (!hooked) return [...acpArgs, '--agent', AGENT_NAME];
+  const p = (options && options.platform === 'win32') ? path.win32 : (options && options.platform ? path.posix : path);
+  const isolated = p.join(dir, '.gemini');
+  const next = [...acpArgs];
+  const index = next.indexOf('--gemini-dir');
+  if (index !== -1 && index + 1 < next.length) {
+    next[index + 1] = isolated;
+    return next;
+  }
+  return [...next, '--gemini-dir', isolated];
+}
+
+/**
+ * How the private Gemini directory links agy's application-data directory (`antigravity-cli`):
+ * Windows creates a directory symbolic link only with administrator rights or Developer Mode,
+ * a junction without either.
+ */
+function historyLinkType(platform = process.platform) {
+  return platform === 'win32' ? 'junction' : 'dir';
+}
+
+/**
+ * The account's real `antigravity-cli` application-data directory: inside `host.accountDir` for an
+ * added account, or `~/.gemini/antigravity-cli` for the default login.
+ */
+function sourceAppDataDir(host, options) {
+  const platform = (options && options.platform) || process.platform;
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  if (host && host.accountDir) return appDataDirOf(host.accountDir, { platform });
+  const home = (options && options.homeDir) || os.homedir();
+  return p.join(home, '.gemini', APP_DATA_DIR_NAME);
+}
+
+/**
+ * Prepares the per-launch Gemini directory for isolated default-agent mode:
+ *  - `config/.migrated` (empty) keeps `config/` empty of host global MCP servers, plugins, rules
+ *    and custom agents, and stops agy's legacy migrator from copying files out of `antigravity-cli/`.
+ *  - `antigravity-cli` links to the account's real app-data directory so conversation history and
+ *    file-based OAuth tokens (added accounts, Linux headless/SSH, macOS/Windows SSH) keep working
+ *    including atomic token refreshes, without opening or copying credentials.
+ */
+function prepareIsolatedGeminiDir(geminiDir, host, options) {
+  const platform = (options && options.platform) || process.platform;
+  const configDir = path.join(geminiDir, 'config');
+  fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  const migrated = path.join(configDir, '.migrated');
+  if (!fs.existsSync(migrated)) fs.writeFileSync(migrated, '', { mode: 0o600 });
+
+  const source = path.resolve(sourceAppDataDir(host, options));
+  fs.mkdirSync(source, { recursive: true, mode: 0o700 });
+  const link = path.join(geminiDir, APP_DATA_DIR_NAME);
+  let exists = false;
+  try {
+    fs.lstatSync(link);
+    exists = true;
+  } catch (error) {
+    if (!error || error.code !== 'ENOENT') throw error;
+  }
+  if (!exists) fs.symlinkSync(source, link, historyLinkType(platform));
+  return { geminiDir, configDir, migrated, link, source };
 }
 
 /** A private, otherwise empty directory agy runs in for this task; it holds the agent definition. */
@@ -215,10 +318,70 @@ function prepareLaunchDir(tmpRoot) {
   return fs.mkdtempSync(path.join(root, LAUNCH_DIR_PREFIX));
 }
 
+/**
+ * Takes every symbolic link and junction under `dir` out on its own, without touching what it
+ * points to. A directory under `dir` is only entered when `lstat` says it is a real directory.
+ * Throws when a link cannot be removed, so the caller never deletes `dir` recursively while a link
+ * to the account's real `antigravity-cli` (conversations, brain, file-based sign-in) is still in it.
+ * Covers the current layout (`.gemini/antigravity-cli` is the link) and launch directories left by
+ * earlier versions (`.gemini/antigravity-cli/{conversations,brain}` were the links).
+ */
+function detachLinks(dir) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return;
+    throw error;
+  }
+  for (const name of entries) {
+    const entry = path.join(dir, name);
+    let stat;
+    try {
+      stat = fs.lstatSync(entry);
+    } catch (error) {
+      if (error && error.code === 'ENOENT') continue;
+      throw error;
+    }
+    if (stat.isSymbolicLink()) unlinkLink(entry);
+    else if (stat.isDirectory()) detachLinks(entry);
+  }
+}
+
+/** Removes a junction or a directory symbolic link (Windows) or a symbolic link, never its target. */
+function unlinkLink(link) {
+  try {
+    fs.unlinkSync(link);
+  } catch {
+    fs.rmdirSync(link);
+  }
+}
+
+/**
+ * Deletes a launch or log directory. Links are taken out first (see `detachLinks`); if one cannot
+ * be, nothing is deleted recursively and the directory stays for a later sweep. A `dir` that is
+ * itself a link is only unlinked.
+ */
+function removeTree(dir, options) {
+  let stat;
+  try {
+    stat = fs.lstatSync(dir);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return;
+    throw error;
+  }
+  if (stat.isSymbolicLink()) {
+    unlinkLink(dir);
+    return;
+  }
+  detachLinks(dir);
+  fs.rmSync(dir, { recursive: true, force: true, ...options });
+}
+
 function removeLaunchDir(dir) {
   try {
     // agy may need a moment to let go of its working directory (Windows keeps it locked until then).
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    removeTree(dir, { maxRetries: 5, retryDelay: 100 });
   } catch {
     // best effort: a small directory in the temp folder, swept by a later launch
   }
@@ -237,7 +400,10 @@ function prepareSessionLog(tmpRoot) {
   }
 }
 
-/** Directories left by tasks that could not clean up. They hold one small file and no secret. */
+/**
+ * Directories left by tasks that could not clean up. They hold small files and no secret, but may
+ * hold a link to the account's real app-data directory, so they are removed like a launch directory.
+ */
 function removeStaleLaunchDirs(root, now = Date.now()) {
   let names;
   try {
@@ -249,7 +415,7 @@ function removeStaleLaunchDirs(root, now = Date.now()) {
     if (!name.startsWith(LAUNCH_DIR_PREFIX) && !name.startsWith(LOG_DIR_PREFIX)) continue;
     const dir = path.join(root, name);
     try {
-      if (now - fs.statSync(dir).mtimeMs > STALE_LAUNCH_DIR_MS) fs.rmSync(dir, { recursive: true, force: true });
+      if (now - fs.lstatSync(dir).mtimeMs > STALE_LAUNCH_DIR_MS) removeTree(dir);
     } catch {
       // someone else's, or still in use
     }
@@ -410,7 +576,24 @@ function everythingExcept(names, prefixes) {
 
 /** The tools the hook stops: all but those of the task's MCP servers and agy's harmless own tools. */
 function hookMatcher(serverNames) {
-  return everythingExcept(FULL_TOOLS, serverNames.map((name) => `mcp_${name.replace(/[^A-Za-z0-9_]/g, '_')}_`));
+  return everythingExcept(FULL_TOOLS, serverNames.flatMap(mcpToolPrefixes));
+}
+
+/**
+ * The hook commands: print a file, and (SessionStart) leave the marker. agy runs them with `sh -c`
+ * on macOS and `cmd /c` on Windows, in `.agents/`; a missing file fails the command either way.
+ */
+function hookCommands(platform = process.platform) {
+  if (platform === 'win32') {
+    return {
+      sessionStart: `type ${HOOK_START_FILE} && type nul > ${HOOK_MARKER_FILE}`,
+      preToolUse: `type ${HOOK_DENY_FILE}`,
+    };
+  }
+  return {
+    sessionStart: `cat ${HOOK_START_FILE} && : > ${HOOK_MARKER_FILE}`,
+    preToolUse: `cat ${HOOK_DENY_FILE}`,
+  };
 }
 
 /**
@@ -418,18 +601,19 @@ function hookMatcher(serverNames) {
  * fixed `deny` for every tool `hookMatcher` names, `SessionStart` prints the instructions and leaves
  * the marker. Both only print files written here, from `.agents/`, where agy runs them.
  */
-function writeRemoteHooks(dir, serverNames, { instructions = '' } = {}) {
+function writeRemoteHooks(dir, serverNames, { instructions = '', platform = process.platform } = {}) {
   const agents = path.join(dir, '.agents');
   fs.mkdirSync(agents, { recursive: true });
   fs.writeFileSync(path.join(agents, HOOK_DENY_FILE), `${JSON.stringify({ decision: 'deny', reason: HOOK_DENY_REASON })}\n`, 'utf8');
   const text = remoteInstructions(serverNames, { subagentType: HOOKS_SUBAGENT_TYPE, instructions });
   fs.writeFileSync(path.join(agents, HOOK_START_FILE), `${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: text } }] })}\n`, 'utf8');
+  const commands = hookCommands(platform);
   const hooks = {
     [HOOK_NAME]: {
-      SessionStart: [{ type: 'command', command: `cat ${HOOK_START_FILE} && : > ${HOOK_MARKER_FILE}`, timeout: HOOK_TIMEOUT_SECONDS }],
+      SessionStart: [{ type: 'command', command: commands.sessionStart, timeout: HOOK_TIMEOUT_SECONDS }],
       PreToolUse: [{
         matcher: hookMatcher(serverNames),
-        hooks: [{ type: 'command', command: `cat ${HOOK_DENY_FILE}`, timeout: HOOK_TIMEOUT_SECONDS }],
+        hooks: [{ type: 'command', command: commands.preToolUse, timeout: HOOK_TIMEOUT_SECONDS }],
       }],
     },
   };
@@ -445,7 +629,7 @@ function usableServers(params) {
   const normalizedNames = new Set();
   for (const server of list) {
     const name = isObject(server) && typeof server.name === 'string' ? server.name : '';
-    const normalized = name.replace(/[^A-Za-z0-9_]/g, '_');
+    const normalized = normalizedServerName(name);
     const usable = isObject(server) && server.type === 'http' && typeof server.url === 'string'
       && SERVER_NAME.test(name) && !normalizedNames.has(normalized) && servers.length < MAX_SERVERS;
     if (usable) { servers.push(server); normalizedNames.add(normalized); }
@@ -627,6 +811,7 @@ function startRemoteWorkspace(agyPath, host) {
         }
         if (!handled.forward) return;
       }
+      let outgoing = message;
       if (message.method === 'session/prompt') {
         promptSent = true;
         if (resumeInstructions) {
@@ -634,15 +819,17 @@ function startRemoteWorkspace(agyPath, host) {
           const prompt = Array.isArray(params.prompt) ? params.prompt : [];
           const instructions = resumeInstructions.replace(/@\[/g, '@\\[');
           resumeInstructions = '';
-          const amended = { ...message, params: { ...params, prompt: [
+          outgoing = { ...message, params: { ...params, prompt: [
             { type: 'text', text: `Additional instructions for this resumed task:\n${instructions}\n` }, ...prompt,
           ] } };
-          errorRelay.request(amended);
-          toAgent(amended);
-          return;
         }
       }
-      errorRelay.request(message);
+      errorRelay.request(outgoing);
+      requestUsageRelay.request(outgoing);
+      if (outgoing !== message) {
+        toAgent(outgoing);
+        return;
+      }
     }
     toAgentLine(line);
   };
@@ -731,22 +918,13 @@ function startRemoteWorkspace(agyPath, host) {
     } : {}),
   });
   const steering = createSteeringRelay(errorRelay.steeringDispatched);
+  const requestUsageRelay = createRequestUsageRelay(host.accountDir ? { accountDir: host.accountDir } : undefined);
 
   const launch = (args, launchOptions) => {
-    const isolate = !host.accountDir && hooksSupported(host.agyVersion);
+    const isolate = Boolean(launchOptions && launchOptions.isolate);
     const geminiDir = path.join(dir, '.gemini');
     if (isolate) {
-      // Keep conversation history available when Cindy resumes in a fresh launch directory.
-      // Configuration and plugins stay in the private Gemini directory.
-      const appData = path.join(geminiDir, 'antigravity-cli');
-      const original = path.join(os.homedir(), '.gemini', 'antigravity-cli');
-      fs.mkdirSync(appData, { recursive: true });
-      for (const name of ['conversations', 'brain']) {
-        const source = path.join(original, name);
-        fs.mkdirSync(source, { recursive: true });
-        const link = path.join(appData, name);
-        if (!fs.existsSync(link)) fs.symlinkSync(source, link, 'dir');
-      }
+      prepareIsolatedGeminiDir(geminiDir, host);
     }
     const child = spawnAgy(agyPath, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -823,19 +1001,24 @@ function startRemoteWorkspace(agyPath, host) {
     }
     try {
       const names = servers.map((server) => server.name);
-      // The empty Gemini directory was verified with the macOS keychain login. Other account
-      // storage and Linux have not been checked; they retain the restricted custom agent.
-      hooked = !host.accountDir && hooksSupported(host.agyVersion);
+      hooked = usesDefaultAgent(host);
       if (hooked) {
         const marker = writeRemoteHooks(dir, names, { instructions: instructions.text });
         // Only a new session runs `SessionStart`; a resumed one already has the instructions.
         hookMarker = request.method === 'session/new' ? marker : null;
         if (request.method !== 'session/new') resumeInstructions = instructions.text;
       } else {
+        if (versionAtLeast(host.agyVersion, CUSTOM_AGENT_HIGHER_RATE_MIN_VERSION)) {
+          process.stderr.write(
+            `[agy-acp] Antigravity ${host.agyVersion} uses the restricted custom agent for remote tasks (higher Gemini quota usage since 1.5.17); upgrade agy to ${HOOKS_MIN_VERSION.join('.')} or later to use the default agent.\n`,
+          );
+        }
         writeAgentDefinition(dir, names, { fullTools: fullToolsSupported(host.agyVersion), instructions: instructions.text });
       }
-      const hookArgs = hooked ? [...acpArgs, '--gemini-dir', path.join(dir, '.gemini')] : [...acpArgs, '--agent', AGENT_NAME];
-      agent = launch(hookArgs, sessionLog ? { logFile: sessionLog.file } : undefined);
+      agent = launch(sessionArgs(acpArgs, dir, hooked), {
+        isolate: hooked,
+        ...(sessionLog ? { logFile: sessionLog.file } : {}),
+      });
       // Started only once agy is: a launch that throws leaves no warm-up running. session/new waits for
       // it (see onAgentLine).
       warmup = warmMcpServers(servers, { log: (text) => process.stderr.write(`[agy-acp] ${text}\n`) });
@@ -928,6 +1111,7 @@ function startRemoteWorkspace(agyPath, host) {
         if (finished || stopCode !== null || stdinEnded || agentExited || phase !== 'warming') return;
         const opened = { ...sessionRequest, params: { ...sessionRequest.params, mcpServers } };
         errorRelay.request(opened);
+        requestUsageRelay.request(opened);
         toAgent(opened);
         phase = 'opening-session';
       };
@@ -939,6 +1123,7 @@ function startRemoteWorkspace(agyPath, host) {
         failOpen(message.error);
         return;
       }
+      requestUsageRelay.response(message);
       const classified = errorRelay.response(message, (item) => toClient(item, agent.stdout));
       if (classified !== message) toClient(classified, agent.stdout);
       else toClientLine(line, agent.stdout);
@@ -954,10 +1139,12 @@ function startRemoteWorkspace(agyPath, host) {
         for (const item of handled.toClient) toClient(item, agent.stdout);
         for (const item of handled.toAgent) toAgent(item);
         if (handled.turnResponse) {
+          requestUsageRelay.response(handled.turnResponse);
           toClient(errorRelay.response(handled.turnResponse, flushHeld), agent.stdout);
         }
         return;
       }
+      requestUsageRelay.response(message);
       const classified = errorRelay.response(message, flushHeld);
       if (classified !== message) {
         toClient(classified, agent.stdout);
@@ -998,6 +1185,14 @@ function startRemoteWorkspace(agyPath, host) {
             for (const item of action.flush) toClient(item, agent.stdout);
           }
           if (action.hold) return;
+        }
+        const enriched = requestUsageRelay.notification(message);
+        if (enriched) {
+          if (enriched.before) {
+            for (const item of enriched.before) toClient(item, agent.stdout);
+          }
+          toClient(enriched.message, agent.stdout);
+          return;
         }
       }
       toClientLine(line, agent.stdout);
@@ -1044,6 +1239,14 @@ function startRemoteWorkspace(agyPath, host) {
       const action = errorRelay.notification(outgoing);
       if (action?.flush) {
         for (const item of action.flush) toClient(item, agent.stdout);
+      }
+      const enriched = requestUsageRelay.notification(outgoing);
+      if (enriched) {
+        if (enriched.before) {
+          for (const item of enriched.before) toClient(item, agent.stdout);
+        }
+        toClient(enriched.message, agent.stdout);
+        return;
       }
     }
     if (verdict.type === 'mcp' || adapted?.action === 'replace') {
@@ -1145,12 +1348,21 @@ module.exports = {
   completeInitializeResult,
   everythingExcept,
   fullToolsSupported,
+  historyLinkType,
+  hookCommands,
   hookMatcher,
   hooksSupported,
   inspectToolCall,
   isGuestWorkspaceLaunch,
   isRemoteWorkspaceLaunch,
+  prepareIsolatedGeminiDir,
+  removeLaunchDir,
+  removeStaleLaunchDirs,
+  sessionArgs,
+  sourceAppDataDir,
   startRemoteWorkspace,
   usableServers,
+  usesDefaultAgent,
   versionSupported,
+  writeRemoteHooks,
 };

@@ -15,6 +15,7 @@ const { accountErrorRelay, classifyAccountErrorResponse } = require(path.join(ro
 
 const NOW = Date.parse('2026-11-27T01:00:00.000Z');
 const QUOTA_MSG = 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h13m2s.';
+const NOT_FOUND_MSG = 'NOT_FOUND (code 404): Requested entity was not found.';
 const EXPECTED_RESET_MS = NOW + ((2 * 60 + 13) * 60 + 2) * 1000;
 
 function makeFakeAgyEnv(t, scriptBody) {
@@ -269,6 +270,134 @@ describe('cindy-antigravity-acp account-errors', () => {
     assert.equal(tailConfirmed.error?.data?._meta?.cindy?.kind, 'usage-limit');
   });
 
+  test('accountErrorRelay converts log-confirmed unclassified executor warnings into -32603 RPC errors without false positives', (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-official-unclassified-err-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const taskLog = path.join(dir, 'session.log');
+    fs.writeFileSync(taskLog, 'I1201 21:00:00.000001 100 server_oauth.go:1] OAuth: authenticated successfully\n', 'utf8');
+
+    const update = (u) => ({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: u } });
+    const notFoundChunk = update({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: `\n⚠ ${NOT_FOUND_MSG}\n` },
+    });
+
+    // Without a task log, unclassified warnings are never held or converted.
+    const noLogRelay = accountErrorRelay(() => NOW);
+    noLogRelay.request({ jsonrpc: '2.0', id: 40, method: 'session/prompt', params: { sessionId: 's1', prompt: [] } });
+    assert.equal(noLogRelay.notification(notFoundChunk), null);
+    const noLogResult = { jsonrpc: '2.0', id: 40, result: { stopReason: 'end_turn' } };
+    assert.equal(noLogRelay.response(noLogResult), noLogResult);
+
+    const relay = accountErrorRelay(() => NOW, { taskLog });
+
+    // 1. Confirmed HTTP 404 executor failure after prose and tool calls -> plain -32603 RPC error (no _meta.cindy).
+    relay.request({ jsonrpc: '2.0', id: 41, method: 'session/prompt', params: { sessionId: 's1', prompt: [] } });
+    assert.equal(relay.notification(update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Checking logs.' } })), null);
+    assert.equal(relay.notification(update({ sessionUpdate: 'tool_call', toolCallId: 'tc-404', title: 'Read', status: 'in_progress' })), null);
+    assert.equal(relay.notification(update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-404', status: 'completed' })), null);
+    fs.appendFileSync(
+      taskLog,
+      `E1201 21:22:25.012116 7445 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.: ${NOT_FOUND_MSG}\r\n`,
+      'utf8',
+    );
+    assert.deepEqual(relay.notification(notFoundChunk), { hold: true });
+    assert.equal(relay.notification(update({ sessionUpdate: 'usage_update', used: 200, size: 100000 })), null);
+    const converted404 = relay.response({ jsonrpc: '2.0', id: 41, result: { stopReason: 'end_turn' } });
+    assert.equal(converted404.result, undefined);
+    assert.deepEqual(converted404.error, { code: -32603, message: NOT_FOUND_MSG });
+
+    // 2. Previous prompt's logged 404 does NOT leak into a subsequent prompt that merely quotes the warning.
+    relay.request({ jsonrpc: '2.0', id: 42, method: 'session/prompt', params: { sessionId: 's1', prompt: [] } });
+    fs.appendFileSync(taskLog, 'I1201 21:23:00.000001 7445 executor.go:42] step done\n', 'utf8');
+    assert.deepEqual(relay.notification(notFoundChunk), { hold: true });
+    const flushedQuote = [];
+    const quoteOk = { jsonrpc: '2.0', id: 42, result: { stopReason: 'end_turn' } };
+    assert.equal(relay.response(quoteOk, (m) => flushedQuote.push(m)), quoteOk);
+    assert.deepEqual(flushedQuote, [notFoundChunk]);
+
+    // 3. Confirmed failed-to-construct-executor error -> plain -32603 RPC error.
+    const constructMsg = 'plan model not specified; you must specify a valid model';
+    const constructChunk = update({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: `\n⚠ ${constructMsg}\n` },
+    });
+    relay.request({ jsonrpc: '2.0', id: 43, method: 'session/prompt', params: { sessionId: 's1', prompt: [] } });
+    fs.appendFileSync(taskLog, `E1201 21:24:00.000001 7445 errorreport.go:282] failed to construct executor: ${constructMsg}\n`, 'utf8');
+    assert.deepEqual(relay.notification(constructChunk), { hold: true });
+    const convertedConstruct = relay.response({ jsonrpc: '2.0', id: 43, result: { stopReason: 'end_turn' } });
+    assert.deepEqual(convertedConstruct.error, { code: -32603, message: constructMsg });
+
+    // 4. Unrelated background E-level logs (watcher, title generation, polling) must NOT confirm unclassified warnings.
+    relay.request({ jsonrpc: '2.0', id: 44, method: 'session/prompt', params: { sessionId: 's1', prompt: [] } });
+    fs.appendFileSync(
+      taskLog,
+      [
+        'E1201 21:25:00.000001 100 errorreport.go:282] Unable to start git event watcher for workspace file:///tmp/x: unknown extension: worktreeconfig',
+        `E1201 21:25:01.000001 100 errorreport.go:282] conversation title generation for abc: transport error (NotFound, HTTP 404): Requested entity was not found.: ${NOT_FOUND_MSG}`,
+        'E1201 21:25:02.000001 100 errorreport.go:282] Failed to poll ListExperiments: INTERNAL (code 500): stop',
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    assert.deepEqual(relay.notification(notFoundChunk), { hold: true });
+    const flushedBg = [];
+    const bgOk = { jsonrpc: '2.0', id: 44, result: { stopReason: 'end_turn' } };
+    assert.equal(relay.response(bgOk, (m) => flushedBg.push(m)), bgOk);
+    assert.deepEqual(flushedBg, [notFoundChunk]);
+
+    // 5. Short coincidental substring of an executor error must NOT confirm.
+    const shortChunk = update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n⚠ not found.\n' } });
+    relay.request({ jsonrpc: '2.0', id: 45, method: 'session/prompt', params: { sessionId: 's1', prompt: [] } });
+    fs.appendFileSync(
+      taskLog,
+      `E1201 21:26:00.000001 7445 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.: ${NOT_FOUND_MSG}\n`,
+      'utf8',
+    );
+    assert.deepEqual(relay.notification(shortChunk), { hold: true });
+    const flushedShort = [];
+    const shortOk = { jsonrpc: '2.0', id: 45, result: { stopReason: 'end_turn' } };
+    assert.equal(relay.response(shortOk, (m) => flushedShort.push(m)), shortOk);
+    assert.deepEqual(flushedShort, [shortChunk]);
+
+    // 6. `⚠ Verification Required` is never held so Cindy host verification recovery still receives end_turn.
+    const verifyChunk = update({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: '\n⚠ Verification Required\n' },
+    });
+    relay.request({ jsonrpc: '2.0', id: 46, method: 'session/prompt', params: { sessionId: 's1', prompt: [] } });
+    fs.appendFileSync(
+      taskLog,
+      'E1201 21:27:00.000001 7445 errorreport.go:282] agent executor error: generating and executing: Verification Required\n',
+      'utf8',
+    );
+    assert.equal(relay.notification(verifyChunk), null);
+    const verifyOk = { jsonrpc: '2.0', id: 46, result: { stopReason: 'end_turn' } };
+    assert.equal(relay.response(verifyOk), verifyOk);
+
+    // 7. Explicit RPC error with an unconfirmed held unclassified warning flushes prose without crashing.
+    const noteChunk = update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n⚠ Backup before running.\n' } });
+    relay.request({ jsonrpc: '2.0', id: 47, method: 'session/prompt', params: { sessionId: 's1', prompt: [] } });
+    fs.appendFileSync(taskLog, 'I1201 21:28:00.000001 7445 executor.go:10] ordinary step\n', 'utf8');
+    assert.deepEqual(relay.notification(noteChunk), { hold: true });
+    const flushedRpc = [];
+    const rpcErr = { jsonrpc: '2.0', id: 47, error: { code: -32603, message: 'Tool timed out' } };
+    assert.equal(relay.response(rpcErr, (m) => flushedRpc.push(m)), rpcErr);
+    assert.deepEqual(flushedRpc, [noteChunk]);
+
+    // 8. Cancelled turn with a logged unclassified warning flushes and preserves cancelled stopReason.
+    relay.request({ jsonrpc: '2.0', id: 48, method: 'session/prompt', params: { sessionId: 's1', prompt: [] } });
+    fs.appendFileSync(
+      taskLog,
+      `E1201 21:29:00.000001 7445 errorreport.go:282] agent executor error: generating and executing: ${NOT_FOUND_MSG}\n`,
+      'utf8',
+    );
+    assert.deepEqual(relay.notification(notFoundChunk), { hold: true });
+    const flushedCancel = [];
+    const cancelled = { jsonrpc: '2.0', id: 48, result: { stopReason: 'cancelled' } };
+    assert.equal(relay.response(cancelled, (m) => flushedCancel.push(m)), cancelled);
+    assert.deepEqual(flushedCancel, [notFoundChunk]);
+  });
+
   test('local and remote bridges preserve quoted warnings and classify native quota failures', async (t) => {
     const fakeAgy = `'use strict';
 const fs = require('node:fs');
@@ -290,7 +419,7 @@ rl.on('line', (line) => {
     if (scenario === 'quote' || scenario === 'explicit' || scenario === 'midstream-logged') {
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'The CLI displayed this message:' } } } });
     }
-    if (scenario === 'multistep-quota' || scenario === 'post-tool-logged-quote') {
+    if (scenario === 'multistep-quota' || scenario === 'post-tool-logged-quote' || scenario === 'unclassified-404' || scenario === 'unclassified-quote') {
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Checking files...' } } } });
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Inspecting workspace.' } } } });
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: 'search_web', kind: 'search', status: 'in_progress' } } });
@@ -299,10 +428,21 @@ rl.on('line', (line) => {
     if (scenario === 'midstream-logged') {
       appendLog('E1128 23:15:55.818089 267 errorreport.go:282] agent executor error: generating and executing: transport error (ResourceExhausted, HTTP 429): ${QUOTA_MSG}');
     }
-    if (scenario === 'post-tool-logged-quote') {
+    if (scenario === 'post-tool-logged-quote' || scenario === 'unclassified-quote') {
       appendLog('I1128 23:16:00.000001 267 executor.go:10] step completed cleanly');
     }
-    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\\n⚠ ${QUOTA_MSG}\\n' } } } });
+    if (scenario === 'unclassified-404') {
+      appendLog('E1201 21:22:25.012116 7445 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.: ${NOT_FOUND_MSG}');
+    }
+    if (scenario === 'verification-required') {
+      appendLog('E1201 21:22:30.000001 7445 errorreport.go:282] agent executor error: generating and executing: Verification Required');
+    }
+    const warningText = scenario === 'unclassified-404' || scenario === 'unclassified-quote'
+      ? '\\n⚠ ${NOT_FOUND_MSG}\\n'
+      : scenario === 'verification-required'
+        ? '\\n⚠ Verification Required\\n'
+        : '\\n⚠ ${QUOTA_MSG}\\n';
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: warningText } } } });
     send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'usage_update', used: 200, size: 100000 } } });
     if (scenario === 'explicit') {
       send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'Quota exhausted', data: { reason: 'QUOTA_EXHAUSTED' } } });
@@ -380,6 +520,22 @@ rl.on('line', (line) => {
       const loggedQuote = await prompt('post-tool-logged-quote');
       assert.deepEqual(loggedQuote.text, ['Inspecting workspace.', quotaWarning]);
       assert.deepEqual(loggedQuote.response.result, { stopReason: 'end_turn' });
+
+      // Log-confirmed unclassified executor failure (e.g. upstream HTTP 404) becomes a plain -32603 RPC error.
+      const notFoundWarning = `\n⚠ ${NOT_FOUND_MSG}\n`;
+      const unclassified404 = await prompt('unclassified-404');
+      assert.deepEqual(unclassified404.text, ['Inspecting workspace.']);
+      assert.deepEqual(unclassified404.response.error, { code: -32603, message: NOT_FOUND_MSG });
+
+      // Quoted unclassified warning without a matching executor error in this prompt stays ordinary text.
+      const unclassifiedQuote = await prompt('unclassified-quote');
+      assert.deepEqual(unclassifiedQuote.text, ['Inspecting workspace.', notFoundWarning]);
+      assert.deepEqual(unclassifiedQuote.response.result, { stopReason: 'end_turn' });
+
+      // `⚠ Verification Required` always passes through on end_turn for host verification recovery.
+      const verificationRequired = await prompt('verification-required');
+      assert.deepEqual(verificationRequired.text, ['\n⚠ Verification Required\n']);
+      assert.deepEqual(verificationRequired.response.result, { stopReason: 'end_turn' });
 
       bridge.child.stdin.end();
       await bridge.closed;

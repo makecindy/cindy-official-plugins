@@ -2283,9 +2283,13 @@ function prFollowModelFrom(value) {
   var device = typeof r.agentDeviceId === 'string' && r.agentDeviceId && r.agentDeviceId.length <= 128 && r.agentDeviceId !== 'local'
     ? r.agentDeviceId : null;
   if (r.agentDeviceId !== undefined && !device) return null;
+  var group = typeof r.modelGroup === 'string' && r.modelGroup.trim() && r.modelGroup.length <= 128
+    ? r.modelGroup.trim() : null;
+  if (r.modelGroup !== undefined && !group) return null;
   return {
     route: Object.assign({ agentKind: r.agentKind, providerId: r.providerId, model: r.model, effort: r.effort, fastMode: r.fastMode },
-      device ? { agentDeviceId: device } : {}),
+      device ? { agentDeviceId: device } : {},
+      group ? { modelGroup: group } : {}),
     label: typeof v.label === 'string' && v.label ? v.label.slice(0, 120) : r.model,
   };
 }
@@ -2309,6 +2313,7 @@ function prSettingsForAgent(settings, autoFollow) {
       provider_id: m.route.providerId, model: m.route.model, effort: m.route.effort, fast_mode: m.route.fastMode, label: m.label,
     };
     if (m.route.agentDeviceId) out.follow_model.agent_device_id = m.route.agentDeviceId;
+    if (m.route.modelGroup) out.follow_model.model_group = m.route.modelGroup;
   }
   return out;
 }
@@ -2356,22 +2361,44 @@ async function pickPrFollowModel(settings, msg) {
 async function savePrFollowModel(settings, route) {
   var label = '';
   var device = route && typeof route.agentDeviceId === 'string' ? route.agentDeviceId : '';
+  var groupId = route && typeof route.modelGroup === 'string' ? route.modelGroup.trim() : '';
   try {
-    var res = await fetch('/agent-models' + (device ? '?agent_device_id=' + encodeURIComponent(device) : ''));
-    var list = res && res.ok !== false ? (await res.json()).models : null;
-    var hit = Array.isArray(list) && list.find(function (m) { return m && m.id === route.model && m.providerId === route.providerId; });
-    if (hit) label = hit.name + (hit.providerName ? ' · ' + hit.providerName : '');
-    if (hit && device) {
-      // 写上在哪里运行:电脑名;分享的位置名本身就是「供应商 · 分享者」,替换掉供应商那一段
-      var where = await fetch('/agent-models');
-      var locations = where && where.ok !== false ? (await where.json()).locations : null;
-      var place = Array.isArray(locations) && locations.find(function (l) { return l && l.agentDeviceId === device; });
-      if (place && place.name) label = device.indexOf('share:') === 0 ? hit.name + ' · ' + place.name : label + ' · ' + place.name;
+    var localData = null;
+    if (groupId || !device) {
+      var localRes = await fetch('/agent-models');
+      if (localRes && localRes.ok !== false) localData = await localRes.json();
+    }
+    if (groupId && localData && Array.isArray(localData.modelGroups)) {
+      var group = localData.modelGroups.find(function (g) { return g && g.id === groupId; });
+      if (group && typeof group.name === 'string' && group.name.trim()) label = group.name.trim();
+    }
+    if (!label) {
+      var catalogData = device ? null : localData;
+      if (device) {
+        var res = await fetch('/agent-models?agent_device_id=' + encodeURIComponent(device));
+        if (res && res.ok !== false) catalogData = await res.json();
+      }
+      var list = catalogData ? catalogData.models : null;
+      var hit = Array.isArray(list) && list.find(function (m) { return m && m.id === route.model && m.providerId === route.providerId; });
+      if (hit) label = hit.name + (hit.providerName ? ' · ' + hit.providerName : '');
+      if (hit && device) {
+        // 写上在哪里运行:电脑名;分享的位置名本身就是「供应商 · 分享者」,替换掉供应商那一段
+        if (!localData) {
+          var where = await fetch('/agent-models');
+          if (where && where.ok !== false) localData = await where.json();
+        }
+        var locations = localData ? localData.locations : null;
+        var place = Array.isArray(locations) && locations.find(function (l) { return l && l.agentDeviceId === device; });
+        if (place && place.name) label = device.indexOf('share:') === 0 ? hit.name + ' · ' + place.name : label + ' · ' + place.name;
+      }
     }
   } catch (e) { /* 名字只是展示,取不到用模型 id */ }
   var value = prFollowModelFrom({ route: route, label: label });
   if (!value) return { settings: settings, error: 'INVALID_ROUTE' };
-  return { settings: await writePrSettings(function (next) { next.followModel = value; next.lastFollowModel = value; }) };
+  return {
+    settings: await writePrSettings(function (next) { next.followModel = value; next.lastFollowModel = value; }),
+    saved: true,
+  };
 }
 
 /* ── PR 状态(GitLab REST,按实例取卡片状态) ── */
@@ -3174,8 +3201,16 @@ function buildCardScheduleInput(card, model) {
     input.modelAgentDeviceId = model.agent_device_id || '';
     input.fastMode = model.fast_mode;
     if (model.effort) input.effort = model.effort;
+    if (typeof model.model_group === 'string' && model.model_group && model.model_group.length <= 64) {
+      input.modelGroup = model.model_group;
+    }
   }
   return input;
+}
+
+function isUnsupportedScheduleModelGroup(err) {
+  var msg = String(err && (err.message || err) || '');
+  return /unrecognized key[^\n]*\bmodelGroup\b|INVALID_ARGS[^\n]*\bmodelGroup\b|\bmodelGroup\b[^\n]*(?:not supported|unsupported|unknown|unrecognized)/i.test(msg);
 }
 
 function isUnsupportedBoundPluginEngineOverride(err) {
@@ -3185,15 +3220,233 @@ function isUnsupportedBoundPluginEngineOverride(err) {
 
 async function createCardSchedule(card, settings) {
   var model = prSettingsForAgent(settings, true).follow_model;
+  var input = buildCardScheduleInput(card, model);
   try {
-    return { schedule: await prSchedule('schedule_create', buildCardScheduleInput(card, model)), usedTaskModelFallback: false };
+    return { schedule: await prSchedule('schedule_create', input), usedTaskModelFallback: false };
   } catch (err) {
-    if (!model || model.model_agent_kind !== 'acp' || !isUnsupportedBoundPluginEngineOverride(err)) throw err;
+    var retryErr = err;
+    if (input.modelGroup && isUnsupportedScheduleModelGroup(err)) {
+      var existingBeforeGroupFallback = await schedulesForPr(card);
+      if (existingBeforeGroupFallback.length > 0) throw err;
+      var withoutGroupModel = Object.assign({}, model);
+      delete withoutGroupModel.model_group;
+      try {
+        return {
+          schedule: await prSchedule('schedule_create', buildCardScheduleInput(card, withoutGroupModel)),
+          usedTaskModelFallback: false,
+        };
+      } catch (nextErr) {
+        retryErr = nextErr;
+      }
+    }
+    if (!model || model.model_agent_kind !== 'acp' || !isUnsupportedBoundPluginEngineOverride(retryErr)) throw retryErr;
     var existing = await schedulesForPr(card);
-    if (existing.length > 0) throw err;
+    if (existing.length > 0) throw retryErr;
     // Older hosts or tasks that disallow explicit bound ACP overrides still accept
     // a bound schedule without model override fields, using the task's current model.
     return { schedule: await prSchedule('schedule_create', buildCardScheduleInput(card, null)), usedTaskModelFallback: true };
+  }
+}
+
+function normScheduleStr(v) {
+  return typeof v === 'string' ? v : '';
+}
+
+function normFastMode(v) {
+  return v === undefined || v === null || v === false || v === '' ? false : v;
+}
+
+function scheduleModelConfigSnapshot(src) {
+  return {
+    agentKind: normScheduleStr(src && src.agentKind) || 'codex',
+    modelAgentKind: normScheduleStr(src && src.modelAgentKind),
+    model: normScheduleStr(src && src.model),
+    providerId: normScheduleStr(src && src.providerId),
+    modelAgentDeviceId: normScheduleStr(src && src.modelAgentDeviceId),
+    fastMode: normFastMode(src && src.fastMode),
+    effort: normScheduleStr(src && src.effort),
+    modelGroup: normScheduleStr(src && src.modelGroup),
+  };
+}
+
+function sameScheduleModelConfig(a, b) {
+  if (!a || !b) return false;
+  return a.agentKind === b.agentKind &&
+    a.modelAgentKind === b.modelAgentKind &&
+    a.model === b.model &&
+    a.providerId === b.providerId &&
+    a.modelAgentDeviceId === b.modelAgentDeviceId &&
+    a.fastMode === b.fastMode &&
+    a.effort === b.effort &&
+    a.modelGroup === b.modelGroup;
+}
+
+function extractCardIdFromFollowPrompt(prompt) {
+  if (typeof prompt !== 'string' || !prompt) return '';
+  var m = /\bMR card: ([A-Za-z0-9_-]{1,64})$/.exec(prompt);
+  return m && PR_CARD_ID_RE.test(m[1]) ? m[1] : '';
+}
+
+function buildCardScheduleModelPatch(scheduleId, model, currentRow) {
+  var patch = { id: scheduleId };
+  if (model) {
+    patch.agentKind = model.model_agent_kind;
+    patch.modelAgentKind = model.model_agent_kind;
+    patch.model = model.model;
+    patch.providerId = model.provider_id;
+    patch.modelAgentDeviceId = model.agent_device_id || '';
+    patch.fastMode = model.fast_mode;
+    patch.effort = model.effort || null;
+    if (typeof model.model_group === 'string' && model.model_group && model.model_group.length <= 64) {
+      patch.modelGroup = model.model_group;
+    } else if (currentRow && currentRow.modelGroup) {
+      patch.modelGroup = null;
+    }
+  } else {
+    patch.agentKind = 'codex';
+    patch.modelAgentKind = null;
+    patch.model = null;
+    patch.providerId = null;
+    patch.modelAgentDeviceId = null;
+    patch.fastMode = false;
+    patch.effort = null;
+    if (currentRow && currentRow.modelGroup) {
+      patch.modelGroup = null;
+    }
+  }
+  return patch;
+}
+
+async function updateCardScheduleModel(scheduleId, model, currentRow) {
+  var patch = buildCardScheduleModelPatch(scheduleId, model, currentRow);
+  try {
+    await prSchedule('schedule_update', patch);
+    return { appliedPatch: patch, usedTaskModelFallback: false };
+  } catch (err) {
+    var retryErr = err;
+    if (Object.prototype.hasOwnProperty.call(patch, 'modelGroup') && isUnsupportedScheduleModelGroup(err)) {
+      var withoutGroupPatch = Object.assign({}, patch);
+      delete withoutGroupPatch.modelGroup;
+      try {
+        await prSchedule('schedule_update', withoutGroupPatch);
+        return { appliedPatch: withoutGroupPatch, usedTaskModelFallback: false };
+      } catch (nextErr) {
+        retryErr = nextErr;
+      }
+    }
+    if (!model || model.model_agent_kind !== 'acp' || !isUnsupportedBoundPluginEngineOverride(retryErr)) {
+      throw retryErr;
+    }
+    var fallbackPatch = buildCardScheduleModelPatch(scheduleId, null, currentRow);
+    var fallbackConfig = scheduleModelConfigSnapshot(Object.assign({}, fallbackPatch, { modelGroup: '' }));
+    if (sameScheduleModelConfig(scheduleModelConfigSnapshot(currentRow), fallbackConfig)) {
+      return { appliedPatch: fallbackPatch, usedTaskModelFallback: true };
+    }
+    try {
+      await prSchedule('schedule_update', fallbackPatch);
+      return { appliedPatch: fallbackPatch, usedTaskModelFallback: true };
+    } catch (fbErr) {
+      if (Object.prototype.hasOwnProperty.call(fallbackPatch, 'modelGroup') && isUnsupportedScheduleModelGroup(fbErr)) {
+        var fbNoGroup = Object.assign({}, fallbackPatch);
+        delete fbNoGroup.modelGroup;
+        await prSchedule('schedule_update', fbNoGroup);
+        return { appliedPatch: fbNoGroup, usedTaskModelFallback: true };
+      }
+      throw fbErr;
+    }
+  }
+}
+
+/** 同步所有卡片管理的活跃/暂停 MR 跟进调度到最新全局跟进模型。 */
+async function syncLiveFollowModelSchedules(currentCard, settings) {
+  if (!hasCardScheduler()) return;
+  var rows = null;
+  try {
+    var listed = await prSchedule('schedule_list', {});
+    if (Array.isArray(listed)) rows = listed;
+  } catch (_) {
+    rows = null;
+  }
+  var candidates = [];
+  var seenScheduleIds = {};
+  var seenCardIds = {};
+  var addCandidate = function (targetCard, row) {
+    if (!targetCard || !row || !row.id || seenScheduleIds[row.id] || seenCardIds[targetCard.id]) return;
+    if (row.status !== 'active' && row.status !== 'paused') return;
+    if (targetCard.stage !== 'open' || targetCard.scheduleId !== row.id || targetCard.managedFollow !== true) return;
+    if (targetCard.pending || targetCard.scheduleAction || targetCard.scheduleError || targetCard.scheduleStatus === 'unverified') return;
+    seenScheduleIds[row.id] = true;
+    seenCardIds[targetCard.id] = true;
+    candidates.push({ card: targetCard, row: row });
+  };
+
+  if (rows !== null) {
+    var liveById = {};
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (r && r.id && (r.status === 'active' || r.status === 'paused')) liveById[r.id] = r;
+    }
+    if (currentCard && currentCard.scheduleId && liveById[currentCard.scheduleId]) {
+      addCandidate(currentCard, liveById[currentCard.scheduleId]);
+    }
+    for (var j = 0; j < rows.length; j++) {
+      var row = rows[j];
+      if (!row || !row.id || seenScheduleIds[row.id] || (row.status !== 'active' && row.status !== 'paused')) continue;
+      var promptCardId = extractCardIdFromFollowPrompt(row.prompt);
+      if (!promptCardId || seenCardIds[promptCardId]) continue;
+      if (currentCard && promptCardId === currentCard.id) {
+        addCandidate(currentCard, row);
+        continue;
+      }
+      var otherCard = null;
+      try { otherCard = await readPrCard(promptCardId); } catch (_) {}
+      if (otherCard) addCandidate(otherCard, row);
+    }
+  } else if (currentCard && currentCard.scheduleId && currentCard.managedFollow === true &&
+      !currentCard.pending && !currentCard.scheduleAction && !currentCard.scheduleError &&
+      currentCard.scheduleStatus !== 'unverified') {
+    try {
+      var singleRow = await prSchedule('schedule_get', { id: currentCard.scheduleId });
+      if (singleRow) addCandidate(currentCard, singleRow);
+    } catch (_) {}
+  }
+
+  if (!candidates.length) return;
+  var model = prSettingsForAgent(settings, true).follow_model || null;
+  for (var k = 0; k < candidates.length; k++) {
+    var targetCard = candidates[k].card;
+    var liveRow = candidates[k].row;
+    var defaults = targetCard.scheduleModelDefaults;
+    if (!defaults || defaults.id !== liveRow.id || !ownedFollowSchedule(liveRow, targetCard)) continue;
+    if (rows !== null) {
+      try { liveRow = await prSchedule('schedule_get', { id: liveRow.id }); } catch (_) { continue; }
+    }
+    if (!liveRow || liveRow.id !== defaults.id || (liveRow.status !== 'active' && liveRow.status !== 'paused') ||
+        !ownedFollowSchedule(liveRow, targetCard) ||
+        !sameScheduleModelConfig(scheduleModelConfigSnapshot(liveRow), defaults)) continue;
+    var desiredPatch = buildCardScheduleModelPatch(liveRow.id, model, liveRow);
+    var desiredConfig = scheduleModelConfigSnapshot(Object.assign({}, desiredPatch, {
+      modelGroup: typeof desiredPatch.modelGroup === 'string' ? desiredPatch.modelGroup : '',
+    }));
+    if (sameScheduleModelConfig(scheduleModelConfigSnapshot(liveRow), desiredConfig)) {
+      if (targetCard.followNotice && (!model || model.model_agent_kind !== 'acp')) {
+        targetCard.followNotice = null;
+        if (targetCard !== currentCard) await savePrCardRetry(targetCard).catch(function () {});
+      }
+      continue;
+    }
+    try {
+      var updated = await updateCardScheduleModel(liveRow.id, model, liveRow);
+      targetCard.scheduleModelDefaults = Object.assign({ id: liveRow.id },
+        scheduleModelConfigSnapshot(Object.assign({}, liveRow, updated.appliedPatch)));
+      var nextNotice = (liveRow.status === 'active' && updated.usedTaskModelFallback) ? t('prFollowModelFallback') : null;
+      targetCard.followNotice = nextNotice;
+      if (targetCard !== currentCard) {
+        await savePrCardRetry(targetCard).catch(function () {});
+      }
+    } catch (_) {
+      // 宿主不支持或单条调度拒绝直接改模型时跳过，不影响设置保存与其他调度同步。
+    }
   }
 }
 
@@ -3217,10 +3470,12 @@ async function syncCardSchedule(card, settings, start) {
     var rows = start ? await schedulesForPr(card) : [];
     var requestedModel = start ? prSettingsForAgent(settings, true).follow_model : null;
     var usedTaskModelFallback = false;
+    var createdSchedule = null;
     if (start && rows.length === 0) {
       var creationError;
       try {
         var created = await createCardSchedule(card, settings);
+        createdSchedule = created && created.schedule;
         usedTaskModelFallback = Boolean(created && created.usedTaskModelFallback);
       } catch (err) { creationError = err; }
       rows = await schedulesForPr(card);
@@ -3252,6 +3507,9 @@ async function syncCardSchedule(card, settings, start) {
       var saved = await prSchedule('schedule_get', { id: row.id });
       if (!ownedFollowSchedule(saved, card) || (saved.status !== 'active' && saved.status !== 'paused') || saved.id !== row.id) throw new Error('schedule_get');
       card.scheduleId = row.id;
+      if (createdSchedule && createdSchedule.id === saved.id) {
+        card.scheduleModelDefaults = Object.assign({ id: saved.id }, scheduleModelConfigSnapshot(createdSchedule));
+      }
       card.following = saved.status === 'active';
       card.scheduleStatus = card.following ? null : saved.status;
       card.followedEver = true;
@@ -3267,6 +3525,7 @@ async function syncCardSchedule(card, settings, start) {
         if (await prSchedule('schedule_get', { id: owned.id })) throw new Error('schedule_delete');
       }
       card.scheduleId = null;
+      delete card.scheduleModelDefaults;
       card.scheduleStatus = null;
       card.followNotice = null;
       card.following = false;
@@ -3412,6 +3671,7 @@ async function prCardTool(args, callId) {
       if (!card.following || (currentSchedule && currentSchedule.modelAgentKind)) card.followNotice = null;
       if (!currentSchedule) {
         card.scheduleId = null;
+        delete card.scheduleModelDefaults;
         if (a.following === true) return fail(t('prScheduleFailed', { detail: 'schedule_get' }));
       }
     } catch (err) { return fail(t('prScheduleFailed', { detail: String(err.message || err) })); }
@@ -3425,7 +3685,11 @@ async function prCardTool(args, callId) {
   if (!stopSchedule && typeof a.following === 'boolean') {
     card.following = a.following;
     card.scheduleAction = null;
-    if (!a.following) { card.scheduleId = card.scheduleStatus = null; card.followNotice = null; }
+    if (!a.following) {
+      card.scheduleId = card.scheduleStatus = null;
+      delete card.scheduleModelDefaults;
+      card.followNotice = null;
+    }
     if (a.following) {
       card.followedEver = true;
       card.followDeclined = false;
@@ -3771,20 +4035,22 @@ async function prCardAction(msg) {
     } catch (e) {
       card.note = t('prSettingFailed');
     }
-  } else if (action === 'prset:model' && settings.followModel) {
-    // 已经是「指定模型」:不重复打开选择器,换模型点下面的模型名。
-  } else if (action === 'prset:model' && settings.lastFollowModel) {
-    try {
-      settings = await writePrSettings(function (next) { next.followModel = next.lastFollowModel; });
-    } catch (e) {
-      card.note = t('prSettingFailed');
-    }
-  } else if (action === 'prset:modelPick' && msg.modelSelection) {
+  } else if ((action === 'prset:model' || action === 'prset:modelPick') && msg.modelSelection) {
     // 新版宿主在卡内下拉框里已选好(并核对过可用),直接记下。
     try {
       var chosen = await savePrFollowModel(settings, msg.modelSelection);
       settings = chosen.settings;
       if (chosen.error) card.note = t('prFollowModelFailed', { detail: chosen.error });
+      else if (chosen.saved) await syncLiveFollowModelSchedules(card, settings);
+    } catch (e) {
+      card.note = t('prSettingFailed');
+    }
+  } else if (action === 'prset:model' && settings.followModel) {
+    // 已经是「指定模型」:不重复打开选择器,换模型点下面的模型名。
+  } else if (action === 'prset:model' && settings.lastFollowModel) {
+    try {
+      settings = await writePrSettings(function (next) { next.followModel = next.lastFollowModel; });
+      await syncLiveFollowModelSchedules(card, settings);
     } catch (e) {
       card.note = t('prSettingFailed');
     }
@@ -3793,12 +4059,14 @@ async function prCardAction(msg) {
       var picked = await pickPrFollowModel(settings, msg);
       settings = picked.settings;
       if (picked.error) card.note = t('prFollowModelFailed', { detail: String(picked.error).slice(0, 120) });
+      else if (picked.saved) await syncLiveFollowModelSchedules(card, settings);
     } catch (e) {
       card.note = t('prSettingFailed');
     }
   } else if (action === 'prset:modelTask') {
     try {
       settings = await writePrSettings(function (next) { next.followModel = null; });
+      await syncLiveFollowModelSchedules(card, settings);
     } catch (e) {
       card.note = t('prSettingFailed');
     }

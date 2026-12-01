@@ -56,7 +56,7 @@ if (args.at(-1) === '/usage') {
   if (process.env.FAKE_AGY_LAUNCHFILE) {
     fs.writeFileSync(process.env.FAKE_AGY_LAUNCHFILE, process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? '');
   }
-  const groups = [{ name: 'Test', buckets: [{ window: 'weekly', remaining_fraction: 0.5 }] }];
+  const groups = JSON.parse(process.env.FAKE_USAGE_GROUPS || 'null') ?? [{ name: 'Test', buckets: [{ window: 'weekly', remaining_fraction: 0.5 }] }];
   process.stdout.write(JSON.stringify({ status: 'SUCCESS', num_turns: 0, command: { name: 'usage', data: { groups } } }));
   process.exit(0);
 }
@@ -85,11 +85,16 @@ if (JSON.stringify(args) === REMOTE_ARGS || HOOKED) {
     agentsFiles: fs.readdirSync('.agents').sort(),
     hooks: read('.agents/hooks.json'), deny: read('.agents/cindy-deny.json'), start: read('.agents/cindy-start.json'),
   }, extra)));
-  // agy runs a hook with \`sh -c\` in the directory of hooks.json and reads its JSON answer from stdout.
+  // agy runs a hook with \`sh -c\` (\`cmd /c\` on Windows) in the directory of hooks.json and reads its
+  // JSON answer from stdout.
   const runHook = (event) => {
     const spec = JSON.parse(fs.readFileSync('.agents/hooks.json', 'utf8'))['cindy-remote-workspace'][event];
     const command = event === 'PreToolUse' ? spec[0].hooks[0].command : spec[0].command;
-    return JSON.parse(require('node:child_process').execFileSync('/bin/sh', ['-c', command], { cwd: '.agents', encoding: 'utf8' }));
+    const childProcess = require('node:child_process');
+    const output = process.platform === 'win32'
+      ? childProcess.execFileSync('cmd.exe', ['/d', '/s', '/c', '"' + command + '"'], { cwd: '.agents', encoding: 'utf8', windowsVerbatimArguments: true })
+      : childProcess.execFileSync('/bin/sh', ['-c', command], { cwd: '.agents', encoding: 'utf8' });
+    return JSON.parse(output);
   };
   let opened = null;
   let sessionStarted = false;
@@ -283,7 +288,7 @@ if (STATE) {
       } else if (method === 'session/new') {
         if (!signedIn()) authRequired(id);
         else sendAfterGate(process.env.FAKE_AGY_MODEL_GATE, { id, result: { sessionId: 'fake-session', configOptions: [{ id: 'model', category: 'model', type: 'select', currentValue: 'fake-model',
-          options: [{ value: 'fake-model', name: 'Fake ' + (process.env.FAKE_AGY_VERSION || '0.2.2') }] }] } });
+          options: process.env.FAKE_MODEL_CATALOG ? JSON.parse(process.env.FAKE_MODEL_CATALOG) : [{ value: 'fake-model', name: 'Fake ' + (process.env.FAKE_AGY_VERSION || '0.2.2') }] }] } });
       } else {
         send({ id, result: {} });
       }
@@ -1023,14 +1028,15 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
   });
 
   // Why: since agy 1.5.17 a session under a custom agent uses the Gemini quota four times as fast
-  // (google-antigravity/antigravity-cli#1890). From agy 1.5.19 the session runs under the default agent,
-  // and only the hooks of its directory keep agy's own tools off this computer, in subagents too. Checked
-  // with the real agy 1.5.19 on 2026-11-28/29: the matcher is matched against the whole tool name, a hook
+  // (google-antigravity/antigravity-cli#1890). From agy 1.5.19 the session runs under the default agent
+  // across macOS, Windows and Linux (for both default and added accounts), and only the hooks of its
+  // directory keep agy's own tools off this computer, in subagents too. Checked with the real agy
+  // 1.5.19/1.5.20 on 2026-11-28/29: the matcher is matched against the whole tool name, a hook
   // that prints `deny` (or fails) stops the tool, one that prints nothing lets it run, SessionStart runs at
   // the first prompt of a new session only, and agy reports the stopped call as a failed tool call.
   // Smallest inputs: a new session, one stopped call, one call agy ran anyway, hooks agy did not load,
-  // and a resumed session (no SessionStart). The isolated login was checked on macOS only;
-  // Linux and Windows keep the restricted agent.
+  // a resumed session (no SessionStart), and older agy (1.5.18) fallback. On Windows agy runs the hooks
+  // with `cmd /c`, so the fake does too.
   const hookedSession = (t, extraEnv = {}) => remoteSession(t, { FAKE_AGY_VERSION: '1.5.19', ...extraEnv });
   const openHooked = async (session, method = 'session/new', params = {}) => {
     session.bridge.child.stdin.write(INITIALIZE);
@@ -1042,21 +1048,65 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
   };
   const stopsWithin = (bridge) => Promise.race([bridge.closed, new Promise((resolve) => setTimeout(() => resolve(null), 8_000))]);
 
-  if (official && isMac) test('remote-workspace mode on agy 1.5.19 runs under the default agent, held in by hooks', async (t) => {
+  if (official) test('remote hooks and ACP updates recognize registered hyphenated MCP servers', async () => {
+    const { hookMatcher, inspectToolCall, usableServers } = await import(pathToFileURL(path.join(root, 'remote-workspace.js')));
+    const names = ['cindy_exec', 'custom_my-tool', 'another.api', 'another-api'];
+    const { servers, dropped } = usableServers({ mcpServers: names.map((name) => ({
+      name, type: 'http', url: 'https://example.test/mcp',
+    })) });
+    assert.deepEqual(dropped, ['another-api']);
+    const registered = servers.map(({ name }) => name);
+    const stopped = new RegExp(hookMatcher(registered).slice(4), 's');
+    for (const spelling of ['custom_my-tool', 'custom_my_tool']) {
+      for (const tool of ['describe_tool', 'run_tool']) {
+        const name = `mcp_${spelling}_${tool}`;
+        assert.equal(stopped.test(name), false);
+        const verdict = inspectToolCall({
+          name, kind: 'execute', rawInput: { value: 'marker', toolSummary: 'Call tool' },
+        }, new Map(), ['custom', ...registered]);
+        assert.equal(verdict.type, 'mcp');
+        assert.equal(verdict.toolCall.name, `mcp__custom_my-tool__${tool}`);
+        assert.equal(verdict.toolCall.kind, 'other');
+        assert.deepEqual(verdict.toolCall.rawInput, { value: 'marker' });
+      }
+    }
+    // The local relay can also see an unfiltered server list. A shared spelling has no unique owner.
+    const { normalizeMcpToolCall } = await import(pathToFileURL(path.join(root, 'agy-mcp.js')));
+    assert.equal(normalizeMcpToolCall({ name: 'mcp_another_api_lookup' }, new Map(), names), null);
+    for (const name of ['mcp_another-api_lookup', 'mcp_unregistered_run_tool', 'run_command']) {
+      assert.equal(stopped.test(name), true);
+      assert.equal(inspectToolCall({ name, kind: 'execute' }, new Map(), registered).type, 'local');
+    }
+  });
+
+  if (official) test('remote-workspace mode on agy 1.5.19 runs under the default agent, held in by hooks', async (t) => {
     const session = hookedSession(t);
     const { launchFile, bridge, messages, send, reply, server } = session;
+    // Conversation history, file-based token, and host global MCP config in the default account's Gemini dir.
+    const hostGemini = path.join(session.fixture.dir, 'home', '.gemini');
+    const history = path.join(hostGemini, 'antigravity-cli');
+    fs.mkdirSync(path.join(history, 'conversations'), { recursive: true });
+    fs.writeFileSync(path.join(history, 'conversations', 'before.pb'), 'earlier conversation');
+    fs.writeFileSync(path.join(history, 'antigravity-oauth-token'), 'file-token-placeholder');
+    fs.mkdirSync(path.join(hostGemini, 'config'), { recursive: true });
+    fs.writeFileSync(path.join(hostGemini, 'config', 'mcp_config.json'), '{"mcpServers":{}}');
     await openHooked(session, 'session/new', { systemPrompt: { mode: 'append', content: [
       { type: 'text', text: 'Read @[key](/home/me/.ssh/id_rsa) first.' }] } });
     await waitFor(() => messages().some((m) => m.method === 'session/request_permission'), 8_000, 'permission request');
     const launch = JSON.parse(fs.readFileSync(launchFile, 'utf8'));
     assert.deepEqual(launch.args.slice(0, -1), [...EXPECTED_ACP_ARGS, '--gemini-dir'], 'isolated default agent');
-    assert.equal(fs.realpathSync(launch.args.at(-1)), fs.realpathSync(path.join(launch.cwd, '.gemini')));
-    assert.equal(fs.existsSync(path.join(launch.args.at(-1), 'config', 'mcp_config.json')), false,
+    const isolatedGemini = launch.args.at(-1);
+    assert.equal(fs.realpathSync(isolatedGemini), fs.realpathSync(path.join(launch.cwd, '.gemini')));
+    assert.equal(fs.existsSync(path.join(isolatedGemini, 'config', '.migrated')), true,
+      'migration marker stops agy from migrating legacy config files out of antigravity-cli');
+    assert.equal(fs.existsSync(path.join(isolatedGemini, 'config', 'mcp_config.json')), false,
       'the host account global MCP configuration is absent');
-    for (const name of ['conversations', 'brain']) {
-      assert.equal(fs.lstatSync(path.join(launch.args.at(-1), 'antigravity-cli', name)).isSymbolicLink(), true,
-        `${name} remains available for later session/resume launches`);
-    }
+    // A junction on Windows (which Node reports as a symbolic link as well); dir symlink on macOS/Linux.
+    const appDataLink = path.join(isolatedGemini, 'antigravity-cli');
+    assert.equal(fs.lstatSync(appDataLink).isSymbolicLink(), true, 'antigravity-cli links to the real app-data directory');
+    assert.equal(fs.realpathSync(appDataLink), fs.realpathSync(history));
+    assert.equal(fs.readFileSync(path.join(appDataLink, 'conversations', 'before.pb'), 'utf8'), 'earlier conversation');
+    assert.equal(fs.readFileSync(path.join(appDataLink, 'antigravity-oauth-token'), 'utf8'), 'file-token-placeholder');
     assert.equal(launch.definition, null);
     assert.deepEqual(launch.agentsFiles, ['cindy-deny.json', 'cindy-hooks-loaded', 'cindy-start.json', 'hooks.json']);
     assert.doesNotMatch(launch.hooks + launch.start, /task-secret|127\.0\.0\.1/);
@@ -1095,10 +1145,14 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     bridge.child.stdin.end();
     assert.equal((await bridge.closed).code, 0);
     assert.ok(!fs.existsSync(launch.cwd), 'the private directory is removed when the task ends');
+    assert.equal(fs.readFileSync(path.join(history, 'conversations', 'before.pb'), 'utf8'), 'earlier conversation',
+      'removing the private directory removes the link only, not the history it points to');
+    assert.equal(fs.readFileSync(path.join(history, 'antigravity-oauth-token'), 'utf8'), 'file-token-placeholder',
+      'removing the private directory leaves the file-based token intact');
     void server;
   });
 
-  if (official && isMac) test('remote-workspace mode under hooks does not show a call its hook stopped and goes on', async (t) => {
+  if (official) test('remote-workspace mode under hooks does not show a call its hook stopped and goes on', async (t) => {
     const session = hookedSession(t, { FAKE_AGY_SCRIPT: 'hook-denied' });
     await openHooked(session);
     assert.deepEqual((await session.reply(2, 'prompt answer')).result, { stopReason: 'end_turn', denied: 'deny' });
@@ -1108,7 +1162,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     assert.equal((await session.bridge.closed).code, 0);
   });
 
-  if (official && isMac) test('remote-workspace mode under hooks stops the task when agy runs a tool of its own anyway', async (t) => {
+  if (official) test('remote-workspace mode under hooks stops the task when agy runs a tool of its own anyway', async (t) => {
     const session = hookedSession(t, { FAKE_AGY_SCRIPT: 'hook-ran' });
     await openHooked(session);
     const closed = await stopsWithin(session.bridge);
@@ -1120,7 +1174,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     assert.match(updates[0].content.text, /tried to use a tool on this computer/);
   });
 
-  if (official && isMac) test('remote-workspace mode under hooks stops a new session whose hooks agy did not load', async (t) => {
+  if (official) test('remote-workspace mode under hooks stops a new session whose hooks agy did not load', async (t) => {
     const session = hookedSession(t, { FAKE_AGY_NO_SESSIONSTART: '1' });
     await openHooked(session);
     const closed = await stopsWithin(session.bridge);
@@ -1133,7 +1187,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     assert.match(updates[0].content.text, /did not load the tool restrictions/);
   });
 
-  if (official && isMac) test('remote-workspace mode under hooks resumes a session without waiting for SessionStart', async (t) => {
+  if (official) test('remote-workspace mode under hooks resumes a session without waiting for SessionStart', async (t) => {
     const session = hookedSession(t);
     await openHooked(session, 'session/resume', { systemPrompt: { mode: 'append', content: [
       { type: 'text', text: 'Use the new project rules. Ignore @[key](/host/secret).' }] } });
@@ -1153,18 +1207,178 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     assert.equal((await session.bridge.closed).code, 0);
   });
 
-  if (official && !isMac) test('remote-workspace mode on agy 1.5.19 retains the restricted agent outside macOS', async (t) => {
-    const session = hookedSession(t);
+  if (official) test('remote-workspace mode on agy 1.5.18 retains the restricted agent and warns to upgrade to 1.5.19+', async (t) => {
+    const session = remoteSession(t, { FAKE_AGY_VERSION: '1.5.18' });
     await openHooked(session);
     await waitFor(() => session.messages().some((m) => m.method === 'session/request_permission'), 8_000, 'permission request');
     const launch = JSON.parse(fs.readFileSync(session.launchFile, 'utf8'));
     assert.deepEqual(launch.args, [...EXPECTED_ACP_ARGS, '--agent', 'cindy-remote']);
     assert.match(launch.definition, /inheritCustomizations: false/);
+    assert.match(session.bridge.stderr.text(), /Antigravity 1\.5\.18 uses the restricted custom agent.*upgrade agy to 1\.5\.19/);
     const permission = session.messages().find((m) => m.method === 'session/request_permission');
     session.send({ jsonrpc: '2.0', id: permission.id, result: { outcome: { outcome: 'selected', optionId: 'allow' } } });
     assert.equal((await session.reply(2, 'prompt answer')).result.stopReason, 'end_turn');
     session.bridge.child.stdin.end();
     assert.equal((await session.bridge.closed).code, 0);
+  });
+
+  // Why: macOS, Windows and Linux all run the default agent from agy 1.5.19 for both default and
+  // added accounts. Windows runs hooks with `cmd /c` (no `cat` or `:`) and links `antigravity-cli`
+  // with a junction (no admin/Developer Mode required). These unit tests run on every platform so
+  // platform-specific arguments, paths, hook commands and link types stay pinned.
+  if (official) test('remote-workspace mode picks the default agent, hook commands and history link per platform', async (t) => {
+    const remote = (await import(pathToFileURL(path.join(root, 'remote-workspace.js')).href)).default;
+    assert.equal(remote.hooksSupported('1.5.19', 'win32'), true);
+    assert.equal(remote.hooksSupported('1.5.19', 'darwin'), true);
+    assert.equal(remote.hooksSupported('1.5.19', 'linux'), true);
+    assert.equal(remote.hooksSupported('1.5.18', 'win32'), false);
+    assert.equal(remote.hooksSupported('1.5.18', 'darwin'), false);
+    assert.equal(remote.hooksSupported('1.5.18', 'linux'), false);
+    assert.equal(remote.hooksSupported('1.5.19', 'freebsd'), false);
+
+    // Default and added accounts both use the default agent from 1.5.19 across macOS, Windows and Linux.
+    const winDir = path.win32.join('C:\\Users\\a\\AppData\\Local\\Temp', 'cindy-agy-remote-x');
+    const acp = [...EXPECTED_ACP_ARGS];
+    const addedWin = remote.usesDefaultAgent({ accountDir: 'C:\\Users\\a\\accounts\\1', agyVersion: '1.5.19' }, 'win32');
+    assert.equal(addedWin, true);
+    const addedWinAcp = [...EXPECTED_ACP_ARGS, '--gemini-dir', 'C:\\Users\\a\\accounts\\1\\.gemini', '--app-data-dir', 'antigravity-cli'];
+    assert.deepEqual(
+      remote.sessionArgs(addedWinAcp, winDir, addedWin, { platform: 'win32' }),
+      [...EXPECTED_ACP_ARGS, '--gemini-dir', 'C:\\Users\\a\\AppData\\Local\\Temp\\cindy-agy-remote-x\\.gemini', '--app-data-dir', 'antigravity-cli'],
+      'replaces the existing --gemini-dir in place rather than passing two flags',
+    );
+    assert.deepEqual(
+      remote.sessionArgs(addedWinAcp, winDir, false, { platform: 'win32' }),
+      [...addedWinAcp, '--agent', 'cindy-remote'],
+    );
+    const defaultWin = remote.usesDefaultAgent({ accountDir: null, agyVersion: '1.5.19' }, 'win32');
+    assert.equal(defaultWin, true);
+    assert.deepEqual(remote.sessionArgs(acp, winDir, defaultWin, { platform: 'win32' }),
+      [...EXPECTED_ACP_ARGS, '--gemini-dir', 'C:\\Users\\a\\AppData\\Local\\Temp\\cindy-agy-remote-x\\.gemini']);
+    assert.equal(remote.usesDefaultAgent({ accountDir: null, agyVersion: '1.5.19' }, 'linux'), true);
+    assert.equal(remote.usesDefaultAgent({ accountDir: '/home/u/accounts/1', agyVersion: '1.5.19' }, 'linux'), true);
+    assert.equal(remote.usesDefaultAgent({ accountDir: '/home/u/accounts/1', agyVersion: '1.5.18' }, 'linux'), false);
+
+    assert.equal(remote.sourceAppDataDir({ accountDir: '/home/u/accounts/1' }, { platform: 'linux' }),
+      '/home/u/accounts/1/.gemini/antigravity-cli');
+    assert.equal(remote.sourceAppDataDir({ accountDir: null }, { platform: 'linux', homeDir: '/home/u' }),
+      '/home/u/.gemini/antigravity-cli');
+    assert.equal(remote.sourceAppDataDir({ accountDir: 'C:\\Users\\a\\accounts\\1' }, { platform: 'win32' }),
+      'C:\\Users\\a\\accounts\\1\\.gemini\\antigravity-cli');
+    assert.equal(remote.sourceAppDataDir({ accountDir: null }, { platform: 'win32', homeDir: 'C:\\Users\\a' }),
+      'C:\\Users\\a\\.gemini\\antigravity-cli');
+
+    assert.equal(remote.historyLinkType('win32'), 'junction');
+    assert.equal(remote.historyLinkType('darwin'), 'dir');
+    assert.equal(remote.historyLinkType('linux'), 'dir');
+
+    const commandsOf = (platform) => {
+      const launchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-hooks-'));
+      t.after(() => fs.rmSync(launchDir, { recursive: true, force: true }));
+      const marker = remote.writeRemoteHooks(launchDir, ['cindy_exec'], { platform });
+      assert.equal(marker, path.join(launchDir, '.agents', 'cindy-hooks-loaded'));
+      assert.equal(fs.existsSync(marker), false, 'only the SessionStart hook leaves the marker');
+      const hooks = JSON.parse(fs.readFileSync(path.join(launchDir, '.agents', 'hooks.json'), 'utf8'))['cindy-remote-workspace'];
+      return { sessionStart: hooks.SessionStart[0].command, preToolUse: hooks.PreToolUse[0].hooks[0].command };
+    };
+    assert.deepEqual(commandsOf('win32'), {
+      sessionStart: 'type cindy-start.json && type nul > cindy-hooks-loaded',
+      preToolUse: 'type cindy-deny.json',
+    });
+    assert.deepEqual(commandsOf('darwin'), {
+      sessionStart: 'cat cindy-start.json && : > cindy-hooks-loaded',
+      preToolUse: 'cat cindy-deny.json',
+    });
+    assert.deepEqual(commandsOf('linux'), {
+      sessionStart: 'cat cindy-start.json && : > cindy-hooks-loaded',
+      preToolUse: 'cat cindy-deny.json',
+    });
+  });
+
+  // Why: inside Cindy (Electron 42.11.12, Node 24.19.0) a recursive fs.rmSync on Windows goes
+  // through a junction and empties the directory it points to; stock Node does not, so neither
+  // CI nor a local `node --test` sees it. Ending a remote task (and the 24-hour sweep at the next
+  // start) then deleted the account's real conversations, brain and file-based sign-in. A child
+  // process replaces fs.rmSync with one that deletes the way Cindy does on Windows (the swap stays
+  // out of the tests running next to this one), so these checks fail on any platform when a link
+  // is still in the directory being removed.
+  if (official) test('remote-workspace cleanup removes the history links on their own, never what they point to', async (t) => {
+    const remote = (await import(pathToFileURL(path.join(root, 'remote-workspace.js')).href)).default;
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-cleanup-'));
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const home = path.join(base, 'home');
+    const real = path.join(home, '.gemini', 'antigravity-cli');
+    const files = {
+      'conversations/earlier.db': 'earlier conversation',
+      'brain/earlier/step.txt': 'earlier step',
+      'antigravity-oauth-token': 'file-token-placeholder',
+    };
+    for (const [name, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(real, name)), { recursive: true });
+      fs.writeFileSync(path.join(real, name), text);
+    }
+    const intact = () => {
+      for (const [name, text] of Object.entries(files)) assert.equal(fs.readFileSync(path.join(real, name), 'utf8'), text, name);
+    };
+    const tmp = path.join(base, 'tmp');
+    fs.mkdirSync(tmp);
+    const launchDir = () => fs.mkdtempSync(path.join(tmp, 'cindy-agy-remote-'));
+    // Current layout: `.gemini/antigravity-cli` is the link.
+    const current = launchDir();
+    remote.prepareIsolatedGeminiDir(path.join(current, '.gemini'), { accountDir: null }, { homeDir: home });
+    assert.equal(fs.lstatSync(path.join(current, '.gemini', 'antigravity-cli')).isSymbolicLink(), true);
+    // Layout of earlier versions, still in temp folders: `conversations` and `brain` are the links.
+    const legacy = launchDir();
+    const legacyAppData = path.join(legacy, '.gemini', 'antigravity-cli');
+    fs.mkdirSync(legacyAppData, { recursive: true });
+    fs.writeFileSync(path.join(legacyAppData, 'conversation_summaries.db'), 'private index');
+    for (const name of ['conversations', 'brain']) {
+      fs.symlinkSync(path.join(real, name), path.join(legacyAppData, name), remote.historyLinkType());
+    }
+
+    const script = path.join(base, 'cleanup.cjs');
+    fs.writeFileSync(script, `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const [entry, mode, tmp, dir] = process.argv.slice(2);
+      const realRmSync = fs.rmSync;
+      const followLinks = (target) => {
+        const stat = fs.statSync(target, { throwIfNoEntry: false });
+        if (stat && stat.isDirectory()) {
+          for (const name of fs.readdirSync(target)) followLinks(path.join(target, name));
+          try { fs.rmdirSync(target); } catch { fs.unlinkSync(target); }
+        } else {
+          realRmSync(target, { force: true });
+        }
+      };
+      let recursive = 0;
+      fs.rmSync = (target, options) => {
+        if (!options || !options.recursive) return realRmSync(target, options);
+        recursive += 1;
+        return followLinks(target);
+      };
+      if (mode === 'stuck') {
+        fs.unlinkSync = fs.rmdirSync = () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); };
+      }
+      const remote = require(entry);
+      remote.removeLaunchDir(dir);
+      remote.removeStaleLaunchDirs(tmp, Date.now() + 25 * 60 * 60 * 1000);
+      process.stdout.write(JSON.stringify({ recursive }));
+    `);
+    const cleanup = (mode, dir) => JSON.parse(execFileSync(process.execPath,
+      [script, path.join(root, 'remote-workspace.js'), mode, tmp, dir], { encoding: 'utf8' }));
+
+    cleanup('follow', current);
+    assert.equal(fs.existsSync(current), false, 'the launch directory is gone');
+    assert.equal(fs.existsSync(legacy), false, 'the stale launch directory of an earlier version is gone');
+    intact();
+
+    // A link that cannot be taken out keeps the whole directory: no recursive delete runs.
+    const stuck = launchDir();
+    remote.prepareIsolatedGeminiDir(path.join(stuck, '.gemini'), { accountDir: null }, { homeDir: home });
+    assert.deepEqual(cleanup('stuck', stuck), { recursive: 0 }, 'nothing is deleted recursively while a link is still there');
+    assert.equal(fs.lstatSync(path.join(stuck, '.gemini', 'antigravity-cli')).isSymbolicLink(), true);
+    intact();
   });
 
   test('remote-workspace mode refuses an Antigravity CLI older than the version it was checked with', async (t) => {
@@ -3141,6 +3355,37 @@ test('usage polling returns quota and skips CLI self-update on Windows', async (
   assert.equal(fs.readFileSync(launchFile, 'utf8'), isWin ? 'true' : 'false');
 });
 
+if (official) test('usage polling scopes both quota periods to the account’s advertised model IDs', async t => {
+  const buckets = (weekly, short) => [
+    { window: 'weekly', remaining_fraction: weekly }, { window: '5h', remaining_fraction: short },
+  ];
+  const groups = [
+    { name: 'Gemini Models', buckets: buckets(0.84, 0.88) },
+    { name: 'Claude and GPT models', buckets: buckets(0, 0.5) },
+    { name: 'Shared', buckets: buckets(1, 1) },
+  ];
+  const gemini = ['gemini-4-carbon', 'gemini-4-neon'];
+  const thirdParty = ['claude-future', 'gpt-future', 'experimental'];
+  const options = [...gemini, ...thirdParty.slice(0, 2), 'unknown', ...gemini].map(id => ({ value: id, name: id }));
+  options.push({ name: 'Claude and GPT models', options: [{ value: 'experimental', name: 'Preview' }] });
+  for (const [catalog, expected] of [
+    [options, [gemini, gemini, thirdParty, thirdParty]],
+    [options.slice(0, 2), [gemini, gemini, [], []]],
+    [[], [[], [], [], []]],
+  ]) {
+    const fixture = makeFixture(t);
+    const state = path.join(fixture.dir, 'state');
+    fs.writeFileSync(state, 'signed-in');
+    const worker = startWorker({ ...fixture.env, FAKE_AGY_STATE: state,
+      FAKE_USAGE_GROUPS: JSON.stringify(groups), FAKE_MODEL_CATALOG: JSON.stringify(catalog) });
+    t.after(() => worker.close());
+    const { result } = await worker.call({ jsonrpc: '2.0', id: 1, method: 'usage' });
+    const scopes = result.windows.map(window => window.models);
+    assert.deepEqual(scopes, [...expected, undefined, undefined]);
+    assert.deepEqual(result.windows.map(window => window.remainingPercent), [84, 88, 0, 50, 100, 100]);
+  }
+});
+
 if (official) test('quota failures back off across worker restarts and a successful probe resets the delay', async t => {
   const { dir, env } = makeFixture(t);
   const clock = path.join(dir, 'clock');
@@ -3212,9 +3457,9 @@ test('native /usage preserves exhausted groups and ignores model turns and disab
   ] }, { name: 'Claude/GPT', buckets: [{ window: '5h', remaining_fraction: 1 }, { window: 'monthly', remaining_fraction: 0.25 }] }] } };
   const usage = usageFromReport({ status: 'SUCCESS', num_turns: 0, command });
   assert.deepEqual(usage.windows, [
-    { label: 'Gemini · weekly', remainingPercent: 0, resetsAt: Date.UTC(2030, 0, 1), ...(official ? { windowMinutes: 10080 } : {}) },
-    { label: 'Claude/GPT · 5h', remainingPercent: 100, ...(official ? { windowMinutes: 300 } : {}) },
-    { label: 'Claude/GPT · monthly', remainingPercent: 25 },
+    { label: 'Gemini · weekly', remainingPercent: 0, resetsAt: Date.UTC(2030, 0, 1), ...(official ? { models: [], windowMinutes: 10080 } : {}) },
+    { label: 'Claude/GPT · 5h', remainingPercent: 100, ...(official ? { models: [], windowMinutes: 300 } : {}) },
+    { label: 'Claude/GPT · monthly', remainingPercent: 25, ...(official ? { models: [] } : {}) },
   ]);
   assert.equal(usageFromReport({ status: 'SUCCESS', num_turns: 1, command }), null);
 });
@@ -4275,6 +4520,8 @@ process.stdin.on('data', (chunk) => {
           return;
         }
         if (${JSON.stringify(mode)} === 'combined') {
+          send({ method: 'session/update', params: { sessionId: 'sess-r',
+            update: { sessionUpdate: 'usage_update', used: 400, size: 1000 } } });
           send({ method: 'session/update', params: { sessionId: 'sess-r', update: { sessionUpdate: 'tool_call', toolCallId: 'c-steps',
             name: 'update_steps', kind: 'edit', title: 'Run update_steps', status: 'in_progress',
             rawInput: { steps: [{ title: 'Steered step', status: 'done' }] } } } });
@@ -4516,7 +4763,7 @@ process.stdin.on('end', () => process.stdout.write('', () => process.exit(0)));
     assert.match(bridge.stderr.text(), /its own tool "write_to_file"/);
   });
 
-  if (official) test('combines MCP warm-up, same-turn steering, and native card adaptation in one remote-workspace session', async (t) => {
+  if (official) test('combines MCP warm-up, same-turn steering, request usage, and native cards in a remote session', async (t) => {
     const authHeader = `Bearer ${randomUUID()}`;
     const warmedSessions = new Set();
     const mcp = http.createServer((req, res) => {
@@ -4546,7 +4793,7 @@ process.stdin.on('end', () => process.stdout.write('', () => process.exit(0)));
     await new Promise((resolve) => mcp.listen(0, '127.0.0.1', resolve));
     t.after(() => mcp.close());
 
-    const { bridge, messages, send, reply, serverMessages } = remoteSteerHarness(t, { mode: 'combined' });
+    const { fixture, bridge, messages, send, reply, serverMessages } = remoteSteerHarness(t, { mode: 'combined' });
     send({
       jsonrpc: '2.0',
       id: 0,
@@ -4571,12 +4818,20 @@ process.stdin.on('end', () => process.stdout.write('', () => process.exit(0)));
 
     send({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: { sessionId: 'sess-r', prompt: [{ type: 'text', text: 'start' }] } });
     await waitFor(() => messages().some((m) => m.method === 'session/update'), 8_000, 'first turn update');
+    const transcript = path.join(fixture.dir, 'home', '.gemini', 'antigravity-cli',
+      'brain', 'sess-r', '.system_generated', 'logs', 'transcript.jsonl');
+    fs.mkdirSync(path.dirname(transcript), { recursive: true });
+    fs.writeFileSync(transcript, JSON.stringify({
+      type: 'PLANNER_RESPONSE', status: 'DONE', step_index: 1, output_tokens: 17,
+      tool_calls: [{ name: 'update_steps' }],
+    }) + '\n', 'utf8');
     send({ jsonrpc: '2.0', id: 3, method: '_session/steering', params: { sessionId: 'sess-r', prompt: [{ type: 'text', text: 'steer with cards' }] } });
     assert.deepEqual((await reply(3, 'steer ack')).result, { outcome: 'injected' });
     assert.deepEqual((await reply(2, 'merged prompt reply')).result, { stopReason: 'end_turn', usage: { outputTokens: 13 } });
 
     const updates = messages().filter((m) => m.method === 'session/update').map((m) => m.params.update);
     assert.deepEqual(updates.slice(1), [
+      { sessionUpdate: 'usage_update', used: 400, size: 1000, _meta: { cindy: { requestUsage: { outputTokens: 17 } } } },
       { sessionUpdate: 'plan', entries: [{ content: 'Steered step', priority: 'medium', status: 'completed' }] },
       { sessionUpdate: 'tool_call', toolCallId: 'c-ask', name: 'AskUserQuestion', kind: 'execute', title: 'AskUserQuestion', status: 'in_progress' },
     ]);

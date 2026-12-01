@@ -116,6 +116,16 @@ that alone is no reason to refuse an artifact they asked for.
    the page as the person will, when you can look at images, `Artifact {action: "call", url, name: "snapshot"}`
    returns a screenshot's path. Never run the type's own `scripts/cli.mjs open | serve | share | wait`: the daemon
    serves the page.
+
+   For large images and other media files, keep the file in the task workspace and use
+   `Artifact {action: "call", url, name: "upload", args: {file: "<absolute workspace path>"}}` if the type offers
+   `upload`. Use the returned media URL in the artifact. Embedding large Base64 strings in `publish.files` can
+   exceed Cindy's 256 KiB request limit. For large `ArtifactData` batches, put bulky `set` and `update` values in
+   workspace JSON files and pass their paths as `file_path`. Split a batch only when its writes can commit independently.
+
+   For export, use `Artifact {action: "read", url}` to check which actions the type offers. If the type offers
+   `export`, follow its arguments and keep the output path inside the task workspace. Otherwise, open the Export
+   tab for the person with `Artifact {action: "open", url, panel: "export"}`.
 5. **Show it.** Your app shows the page by itself: with `open: "after_first_write"` (the default) it opens once you
    write. If you created it with `open: "never"`, call `Artifact {action: "open", url}` once the content is written — or right after the first playable batch when the type's
    instructions ask to show progress live (never while it is empty) — and the app shows it.

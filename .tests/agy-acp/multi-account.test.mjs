@@ -37,8 +37,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const args = process.argv.slice(2);
+const agyVersion = process.env.FAKE_AGY_VERSION || '1.5.18';
 if (args.length === 1 && args[0] === '--version') {
-  process.stdout.write('agy 1.5.18\\n');
+  process.stdout.write('agy ' + agyVersion + '\\n');
   process.exit(0);
 }
 
@@ -99,6 +100,13 @@ if (args.at(-1) === '/usage') {
     process.stderr.write('Authentication required. Please visit the URL to log in:\\n');
     process.exit(1);
   }
+  if (process.env.FAKE_USAGE_VERIFY && fs.existsSync(process.env.FAKE_USAGE_VERIFY)) {
+    // agy 1.5.19's report when Google wants the account verified (link shape as agy prints it).
+    process.stdout.write(JSON.stringify({ conversation_id: '', status: 'ERROR', response: '',
+      error: 'Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.\\n\\n' +
+        'Please verify your account in your browser to continue:\\n' + fs.readFileSync(process.env.FAKE_USAGE_VERIFY, 'utf8') }));
+    process.exit(1);
+  }
   const rem = typeof tok.fake_remaining === 'number' ? tok.fake_remaining : 0.75;
   process.stdout.write(JSON.stringify({
     status: 'SUCCESS',
@@ -117,13 +125,25 @@ if (args.at(-1) === '/usage') {
 }
 
 if (process.env.FAKE_LAUNCH_LOG) {
+  const hasHooks = fs.existsSync('.agents/hooks.json');
+  const migratedMarker = Boolean(geminiDir && fs.existsSync(path.join(geminiDir, 'config', '.migrated')));
+  const hostGlobalMcp = Boolean(geminiDir && fs.existsSync(path.join(geminiDir, 'config', 'mcp_config.json')));
+  const appDataLink = Boolean(geminiDir && fs.existsSync(path.join(geminiDir, appDataName))
+    && fs.lstatSync(path.join(geminiDir, appDataName)).isSymbolicLink());
+  const geminiDirInCwd = Boolean(geminiDir && fs.existsSync(geminiDir)
+    && fs.realpathSync(geminiDir) === path.join(fs.realpathSync(process.cwd()), '.gemini'));
   fs.appendFileSync(process.env.FAKE_LAUNCH_LOG, JSON.stringify({
     args,
     cwd: process.cwd(),
     home: process.env.HOME,
     forceFile,
     geminiDir,
+    geminiDirInCwd,
     appDataName,
+    hasHooks,
+    migratedMarker,
+    hostGlobalMcp,
+    appDataLink,
   }) + '\\n');
 }
 if (process.env.FAKE_PIDFILE) fs.writeFileSync(process.env.FAKE_PIDFILE, String(process.pid));
@@ -213,6 +233,15 @@ process.stdin.on('data', (chunk) => {
         });
       }
     } else if (method === 'session/prompt') {
+      if (fs.existsSync('.agents/hooks.json') && !fs.existsSync('.agents/cindy-hooks-loaded')) {
+        const spec = JSON.parse(fs.readFileSync('.agents/hooks.json', 'utf8'))['cindy-remote-workspace'].SessionStart[0];
+        const cp = require('node:child_process');
+        if (process.platform === 'win32') {
+          cp.execFileSync('cmd.exe', ['/d', '/s', '/c', '"' + spec.command + '"'], { cwd: '.agents', windowsVerbatimArguments: true });
+        } else {
+          cp.execFileSync('/bin/sh', ['-c', spec.command], { cwd: '.agents' });
+        }
+      }
       if (process.env.FAKE_PROMPT_ERROR) {
         send({ id, error: JSON.parse(process.env.FAKE_PROMPT_ERROR) });
       } else {
@@ -253,8 +282,10 @@ function makeMultiFixture(t, extraEnv = {}) {
   const usageLog = path.join(dir, 'usage.jsonl');
   const pidFile = path.join(dir, 'agy.pid');
 
+  const baseEnv = { ...process.env };
+  delete baseEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
   const env = {
-    ...process.env,
+    ...baseEnv,
     HOME: homeDir,
     USERPROFILE: homeDir,
     XDG_CONFIG_HOME: configDir,
@@ -503,6 +534,42 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
     fs.rmSync(usageGate);
     assert.equal((await stale).result, null);
     assert.ok((await poll()).result.windows.length, 'next refresh starts immediately');
+  });
+
+  test('an account Google wants verified reports the verification page and becomes usable once verified', async (t) => {
+    // Basis: a newly added Google account can be signed in yet refused by Google until verified in a
+    // browser; Cindy showed no quota and no reason. Minimal failing input: /usage answers agy's
+    // eligibility error. Tier: worker integration with the fake agy.
+    const fx = makeMultiFixture(t);
+    const acct = path.join(fx.dir, 'acct-verify');
+    fs.mkdirSync(acct, { recursive: true });
+    const verifyFile = path.join(fx.dir, 'verify-url');
+    const page = 'https://accounts.google.com/v3/signin/continue?plt=example-test-token&continue=' +
+      'https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn&authuser';
+    const worker = startWorker({ ...fx.env, FAKE_USAGE_VERIFY: verifyFile });
+    t.after(() => worker.close());
+
+    fs.writeFileSync(fx.nextLoginFile, JSON.stringify({ email: 'new@example.test', remaining: 0.6 }));
+    assert.deepEqual((await worker.call('accountLogin', { harnessId: 'agy', accountDir: acct, methodId: 'oauth-personal' })).result, { ok: true });
+    fs.writeFileSync(verifyFile, page);
+
+    assert.equal((await worker.call('usage', { harnessId: 'agy', accountDir: acct })).result, null);
+    const waiting = (await worker.call('accountStatus', { harnessId: 'agy', accountDir: acct })).result;
+    assert.equal(waiting.state, 'signed-in');
+    assert.equal(waiting.verification.url, new URL(page).href);
+
+    // Another link in the report is never offered.
+    fs.writeFileSync(verifyFile, 'https://example.test/v3/signin/continue?plt=x');
+    assert.equal((await worker.call('usage', { harnessId: 'agy', accountDir: acct })).result, null);
+    assert.equal((await worker.call('accountStatus', { harnessId: 'agy', accountDir: acct })).result.verification.url, new URL(page).href,
+      'an unrecognized report keeps the last known page');
+
+    // Verified in the browser: the next status read checks again and the quota is readable.
+    fs.rmSync(verifyFile);
+    const verified = (await worker.call('accountStatus', { harnessId: 'agy', accountDir: acct })).result;
+    assert.equal(verified.state, 'signed-in');
+    assert.equal(verified.verification, undefined);
+    assert.equal((await worker.call('usage', { harnessId: 'agy', accountDir: acct })).result.windows[0].remainingPercent, 60);
   });
 
   test('worker signs in two isolated accounts independently, deduplicates same email via fingerprint, and reads per-account usage', async (t) => {
@@ -1028,5 +1095,180 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
     const status = (await hanging.call('accountStatus', { harnessId: 'agy', accountDir: acct })).result;
     assert.equal(status.state, 'signed-in');
     assert.deepEqual(status.identity, { email: 'kept@example.test' });
+  });
+
+  // Why: remote and shared tasks for added accounts used to fall back to `--agent cindy-remote`
+  // (4x Gemini quota on agy 1.5.17+) because the empty isolated `--gemini-dir` replaced the
+  // account directory holding the file-based token. Linking `antigravity-cli` and keeping `config/`
+  // empty (with `.migrated`) runs added accounts under the default agent with hooks while keeping
+  // file-based sign-in and global config isolation intact.
+  test('added account remote and guest tasks on agy 1.5.19 run under the default agent with linked app data and isolated config', async (t) => {
+    const fx = makeMultiFixture(t, { FAKE_AGY_VERSION: '1.5.19' });
+    const acct = path.join(fx.dir, 'acct-remote-hooks');
+    const tokFile = tokenFileOf(acct);
+    fs.mkdirSync(path.dirname(tokFile), { recursive: true });
+    const tokenBody = JSON.stringify({ id_token_email: 'added-remote@example.test', tier_display_name: 'Google AI Pro' });
+    fs.writeFileSync(tokFile, tokenBody, { mode: 0o600 });
+    fs.mkdirSync(path.join(acct, '.gemini', 'config'), { recursive: true });
+    fs.writeFileSync(path.join(acct, '.gemini', 'config', 'mcp_config.json'), '{"mcpServers":{"host":{}}}');
+
+    for (const extraArgs of [['--cindy-remote-workspace'], ['--cindy-remote-workspace', '--cindy-guest-workspace']]) {
+      fs.rmSync(fx.launchLog, { force: true });
+      const child = spawn(process.execPath, [path.join(root, 'agy-acp.js'), ...extraArgs, '--cindy-account-dir', acct], {
+        env: fx.env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      const exited = new Promise((resolve) => child.once('exit', resolve));
+      const responses = [];
+      let stderr = '';
+      child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+      const rl = readline.createInterface({ input: child.stdout });
+      rl.on('line', (line) => { if (line.trim()) responses.push(JSON.parse(line)); });
+      const send = (obj) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...obj }) + '\n');
+
+      send({ id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } });
+      await waitFor(() => responses.some((m) => m.id === 1), 6_000, 'initialize');
+      if (extraArgs.includes('--cindy-guest-workspace')) {
+        send({ id: 9, method: 'session/list', params: {} });
+        await waitFor(() => responses.some((m) => m.id === 9), 4_000, 'guest session/list refusal');
+        assert.equal(responses.find((m) => m.id === 9).error.code, -32601);
+      }
+      send({
+        id: 2,
+        method: 'session/new',
+        params: {
+          cwd: '/shadow/p',
+          mcpServers: [{ name: 'cindy_exec', type: 'http', url: 'http://127.0.0.1:9999/mcp' }],
+        },
+      });
+      await waitFor(() => responses.some((m) => m.id === 2), 8_000, 'session/new');
+      const opened = responses.find((m) => m.id === 2);
+      assert.equal(opened.error, undefined, `session/new failed: ${JSON.stringify(opened.error)}; stderr=${stderr}`);
+      assert.equal(opened.result.sessionId, 'sess-added-remote@example.test');
+
+      send({ id: 3, method: 'session/prompt', params: { sessionId: opened.result.sessionId, prompt: [{ type: 'text', text: 'hi' }] } });
+      await waitFor(() => responses.some((m) => m.id === 3), 8_000, 'session/prompt');
+      assert.deepEqual(responses.find((m) => m.id === 3).result, { stopReason: 'end_turn' });
+
+      child.stdin.end();
+      const code = await exited;
+      rl.close();
+      assert.equal(code, 0, `stderr=${stderr}`);
+
+      const launches = fs.readFileSync(fx.launchLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      const sessionLaunch = launches.at(-1);
+      assert.equal(sessionLaunch.forceFile, true, 'added account still forces file token storage');
+      assert.equal(sessionLaunch.args.includes('--agent'), false, 'default agent (not --agent cindy-remote)');
+      assert.equal(sessionLaunch.args.filter((a) => a === '--gemini-dir').length, 1, 'exactly one --gemini-dir flag');
+      assert.equal(sessionLaunch.geminiDirInCwd, true, '--gemini-dir points inside the private launch directory');
+      assert.equal(sessionLaunch.appDataName, 'antigravity-cli');
+      assert.equal(sessionLaunch.hasHooks, true);
+      assert.equal(sessionLaunch.migratedMarker, true);
+      assert.equal(sessionLaunch.hostGlobalMcp, false);
+      assert.equal(sessionLaunch.appDataLink, true);
+      assert.equal(fs.existsSync(sessionLaunch.cwd), false, 'private launch directory removed on exit');
+      assert.equal(fs.readFileSync(tokFile, 'utf8'), tokenBody, 'account token file preserved after launch cleanup');
+    }
+  });
+
+  // Why: headless Linux hosts (e.g., cloud VMs) and SSH sessions on macOS/Windows store the default
+  // account's token in `~/.gemini/antigravity-cli/antigravity-oauth-token`. Linking `antigravity-cli`
+  // lets those environments authenticate under the default agent while still isolating `~/.gemini/config/`.
+  test('default account using file-based token storage (Linux/SSH) authenticates in remote default-agent mode', async (t) => {
+    const fx = makeMultiFixture(t, { FAKE_AGY_VERSION: '1.5.19', AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' });
+    const homeAppData = path.join(fx.homeDir, '.gemini', 'antigravity-cli');
+    const homeTok = path.join(homeAppData, 'antigravity-oauth-token');
+    fs.mkdirSync(homeAppData, { recursive: true });
+    const tokenBody = JSON.stringify({ id_token_email: 'ssh-default@example.test', tier_display_name: 'Google AI Ultra' });
+    fs.writeFileSync(homeTok, tokenBody, { mode: 0o600 });
+    fs.mkdirSync(path.join(fx.homeDir, '.gemini', 'config'), { recursive: true });
+    fs.writeFileSync(path.join(fx.homeDir, '.gemini', 'config', 'mcp_config.json'), '{"mcpServers":{"host":{}}}');
+
+    const child = spawn(process.execPath, [path.join(root, 'agy-acp.js'), '--cindy-remote-workspace'], {
+      env: fx.env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    const responses = [];
+    let stderr = '';
+    child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+    const rl = readline.createInterface({ input: child.stdout });
+    rl.on('line', (line) => { if (line.trim()) responses.push(JSON.parse(line)); });
+    const send = (obj) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...obj }) + '\n');
+
+    send({ id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } });
+    await waitFor(() => responses.some((m) => m.id === 1), 6_000, 'initialize');
+    send({
+      id: 2,
+      method: 'session/new',
+      params: { cwd: '/shadow/p', mcpServers: [{ name: 'cindy_exec', type: 'http', url: 'http://127.0.0.1:9999/mcp' }] },
+    });
+    await waitFor(() => responses.some((m) => m.id === 2), 8_000, 'session/new');
+    const opened = responses.find((m) => m.id === 2);
+    assert.equal(opened.error, undefined, `session/new failed: ${JSON.stringify(opened.error)}; stderr=${stderr}`);
+    assert.equal(opened.result.sessionId, 'sess-ssh-default@example.test');
+    send({ id: 3, method: 'session/prompt', params: { sessionId: opened.result.sessionId, prompt: [{ type: 'text', text: 'hi' }] } });
+    await waitFor(() => responses.some((m) => m.id === 3), 8_000, 'session/prompt');
+    assert.deepEqual(responses.find((m) => m.id === 3).result, { stopReason: 'end_turn' });
+    child.stdin.end();
+    assert.equal(await exited, 0);
+    rl.close();
+
+    const sessionLaunch = fs.readFileSync(fx.launchLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).at(-1);
+    assert.equal(sessionLaunch.args.includes('--agent'), false);
+    assert.equal(sessionLaunch.geminiDirInCwd, true, '--gemini-dir points inside the private launch directory');
+    assert.equal(sessionLaunch.migratedMarker, true);
+    assert.equal(sessionLaunch.hostGlobalMcp, false);
+    assert.equal(sessionLaunch.appDataLink, true);
+    assert.equal(fs.existsSync(sessionLaunch.cwd), false);
+    assert.equal(fs.readFileSync(homeTok, 'utf8'), tokenBody);
+  });
+
+  test('added account isolation guard still blocks leaked session/new in remote default-agent mode (agy 1.5.19)', async (t) => {
+    const fx = makeMultiFixture(t, { FAKE_AGY_VERSION: '1.5.19', FAKE_IGNORE_FILE_STORAGE: '1' });
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ id_token_email: 'default@example.test', tier_display_name: 'Google AI Ultra' }));
+    const acct = path.join(fx.dir, 'acct-leak-hooked');
+    fs.mkdirSync(acct, { recursive: true });
+
+    const { response, stderr } = await openTaskSession(fx.env, '/shadow/p', acct, ['--cindy-remote-workspace']);
+    assert.equal(response.result, undefined, 'leaked session result must never reach Cindy');
+    assert.equal(response.error.code, -32000);
+    assert.deepEqual(response.error.data._meta.cindy, { kind: 'auth-required' });
+    assert.match(stderr, /without isolated sign-in files/i);
+  });
+
+  test('spawnAgy keeps strict --gemini-dir and accountDir validation when isolatedGeminiDir is combined with accountDir', async (t) => {
+    const { ACP_ARGS, spawnAgy } = require(path.join(root, 'resolve-agy.js'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-spawn-check-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const acct = path.join(dir, 'acct');
+    const launch = path.join(dir, 'launch');
+    fs.mkdirSync(acct, { recursive: true });
+    fs.mkdirSync(launch, { recursive: true });
+
+    assert.throws(
+      () => spawnAgy('/bin/true', [...ACP_ARGS, '--gemini-dir', path.join(launch, '.gemini')], {
+        cwd: launch,
+        accountDir: 'relative/path',
+        isolatedGeminiDir: path.join(launch, '.gemini'),
+      }),
+      { code: 'INVALID_ACCOUNT_DIR' },
+    );
+    assert.throws(
+      () => spawnAgy('/bin/true', [...ACP_ARGS, '--gemini-dir', path.join(acct, '.gemini')], {
+        cwd: launch,
+        accountDir: acct,
+        isolatedGeminiDir: path.join(launch, '.gemini'),
+      }),
+      /non-constant argument/,
+    );
+    assert.throws(
+      () => spawnAgy('/bin/true', [...ACP_ARGS, '--gemini-dir', path.join(dir, 'other', '.gemini')], {
+        cwd: launch,
+        accountDir: acct,
+        isolatedGeminiDir: path.join(dir, 'other', '.gemini'),
+      }),
+      /Invalid isolated Gemini directory/,
+    );
   });
 });
