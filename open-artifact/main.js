@@ -123,7 +123,8 @@ cindy.onHostMessage(async msg => {
       (!cloudPublication || (cloud?.remote === args.cloud && typeof cloud?.view_url === 'string' && cloud.view_url));
     if (confirmed) {
       await reply({ ok: true, result: { ...output, [statusField]: cloudPublication ? 'published' : 'completed' } });
-    } else if (!forwarded || result?.data?.[statusField] === 'not_executed') {
+    } else if (!forwarded || result?.data?.[statusField] === 'not_executed' ||
+        (!result?.ok && result?.errorCode === 'INVALID_REQUEST')) {
       await reply({
         ok: false, errorCode: `${prefix}_NOT_EXECUTED`,
         message: result?.message ?? (cloudPublication ? 'Open Artifact could not start the cloud publication.' : 'Open Artifact could not start the write.'),
@@ -136,11 +137,13 @@ cindy.onHostMessage(async msg => {
         result: output,
       });
     } else {
+      const detail = typeof output?.error === 'string' ? output.error : output?.error?.message ?? result?.message;
+      const writeMessage = 'The write may have completed. Check the artifact or the remote before trying again.';
       await reply({
         ok: false, errorCode: `${prefix}_UNKNOWN`,
         message: cloudPublication
           ? 'The artifact may have been published. Check the remote or the Share panel before trying again.'
-          : 'The write may have completed. Check the artifact or the remote before trying again.',
+          : typeof detail === 'string' && detail ? `${detail} ${writeMessage}` : writeMessage,
         result: { ...feedback, [statusField]: 'unknown' },
       });
     }

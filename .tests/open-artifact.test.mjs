@@ -119,6 +119,48 @@ test('a read that fails after lookup still returns pending feedback', async () =
   assert.deepEqual(reply.result.messages, messages);
 });
 
+test('a host rejection reports that an oversized publish did not execute', async () => {
+  const reason = 'params 不能超过 262144 字节';
+  const { calls, onMessage } = harness({ nodeResponse: () => ({
+    ok: false, errorCode: 'INVALID_REQUEST', message: reason,
+  }) });
+  await onMessage({
+    type: 'tool-call', tool: 'artifact', callId: 'publish', args: {
+      action: 'publish', url: 'open-artifact://artifact/art_test',
+      files: { 'image.png': { content: 'x'.repeat(262144), encoding: 'base64' } },
+      session_context: { session_id: 'task-one', workdir: '/project', workdir_is_local: true },
+    },
+  });
+  const reply = calls.at(-1)[1];
+  assert.equal(reply.errorCode, 'ARTIFACT_WRITE_NOT_EXECUTED');
+  assert.equal(reply.result.executionStatus, 'not_executed');
+  assert.equal(reply.message, reason);
+});
+
+test('local write failures show the underlying reason without inviting an unsafe retry', async () => {
+  for (const [tool, args, error] of [
+    ['artifact_data', { action: 'batch' }, { code: 'invalid', message: 'The document exists and needs if_match.' }],
+    ['artifact', { action: 'call', name: 'snapshot' }, { code: 'failed', message: 'snapshot: ENOTEMPTY' }],
+    ['artifact', { action: 'call', name: 'export' }, { code: 'unknown_action', message: 'data has no action export.' }],
+  ]) {
+    const { calls, onMessage } = harness({ nodeResponse: () => ({
+      ok: true, result: { error: { ...error, fix: 'Try the write again.' } },
+    }) });
+    await onMessage({
+      type: 'tool-call', tool, callId: 'failed-write', args: {
+        ...args, url: 'open-artifact://artifact/art_test',
+        session_context: { session_id: 'task-one', workdir: '/project', workdir_is_local: true },
+      },
+    });
+    const reply = calls.at(-1)[1];
+    assert.equal(reply.errorCode, 'ARTIFACT_WRITE_UNKNOWN');
+    assert.equal(reply.result.executionStatus, 'unknown');
+    assert.match(reply.message, /check .* before trying again/i);
+    assert.ok(reply.message.includes(error.message));
+    assert.equal(reply.message.includes('Try the write again.'), false);
+  }
+});
+
 test('a local file conflict retains the current content for resolving the edit', async () => {
   const url = 'open-artifact://artifact/art_test';
   const current = { 'Draft.md': { sha256: 'current', content: 'Edited draft' } };
