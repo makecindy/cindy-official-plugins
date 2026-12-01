@@ -995,6 +995,100 @@ async function googleContacts(args, callId, beginOperation, operation) {
   }
 }
 
+// Strip worker-only attachment bytes and keep oversized draft read-backs compact
+// for model tool-results without mutating the full snapshot held by cindyMail.
+var MODEL_READBACK_SOFT_LIMIT = 4096;
+function clipModelText(value, maxChars) {
+  if (typeof value !== 'string' || value.length <= maxChars) return value;
+  var cut = maxChars;
+  if (cut > 0 && value.charCodeAt(cut - 1) >= 0xd800 && value.charCodeAt(cut - 1) <= 0xdbff) cut--;
+  return value.slice(0, cut) + '\n…[truncated, ' + value.length + ' chars total]';
+}
+function stripReadBackAttachmentInlineData(readBack) {
+  if (!readBack || typeof readBack !== 'object') return readBack;
+  if (!Array.isArray(readBack.attachments)) return { ...readBack };
+  return {
+    ...readBack,
+    attachments: readBack.attachments.map(function ({ inlineData, ...metadata }) { return metadata; }),
+  };
+}
+function projectReadBackForModel(readBack, action, conflicts) {
+  var clean = stripReadBackAttachmentInlineData(readBack);
+  if (!clean || clean.status !== 'read_back') return clean;
+  if (JSON.stringify(clean).length <= MODEL_READBACK_SOFT_LIMIT) return clean;
+  var isGetDraft = action === 'get_draft';
+  var conflictList = Array.isArray(conflicts) ? conflicts : [];
+  var quoteInConflict = conflictList.includes('quote') || conflictList.includes('quoteHtml');
+  var bodyLimit = isGetDraft ? 3000 : 2000;
+  var bodyHtmlLimit = isGetDraft ? 2000 : 1200;
+  var quoteLimit = quoteInConflict ? 1200 : 400;
+  var fullBodyText = typeof clean.bodyText === 'string' ? clean.bodyText : '';
+  var fullBodyHtml = typeof clean.bodyHtml === 'string' ? clean.bodyHtml : '';
+  var editor = clean.editor && typeof clean.editor === 'object' ? clean.editor : null;
+  var fullEditorBody = editor && typeof editor.body === 'string' ? editor.body : '';
+  var fullEditorBodyHtml = editor && typeof editor.bodyHtml === 'string' ? editor.bodyHtml : '';
+  var fullQuote = editor && typeof editor.quote === 'string' ? editor.quote : '';
+  var fullQuoteHtml = editor && typeof editor.quoteHtml === 'string' ? editor.quoteHtml : '';
+  var hasQuote = Boolean(fullQuote || fullQuoteHtml);
+  var compactEditor = editor ? {
+    format: editor.format,
+    body: clipModelText(fullEditorBody, bodyLimit),
+    quote: fullQuote ? clipModelText(fullQuote, quoteLimit) : '',
+    bodyHtml: editor.format === 'html' ? clipModelText(fullEditorBodyHtml, bodyHtmlLimit) : '',
+    quoteHtml: '',
+    ...(editor.quoteSender !== undefined ? { quoteSender: editor.quoteSender } : {}),
+    ...(editor.quoteInBody !== undefined ? { quoteInBody: editor.quoteInBody } : {}),
+    editable: editor.editable,
+    ...(editor.format !== 'html' && fullEditorBodyHtml ? { bodyHtmlOmitted: true } : {}),
+    ...(fullQuoteHtml ? { quoteHtmlOmitted: true, quoteHtmlChars: fullQuoteHtml.length } : {}),
+  } : undefined;
+  var quoteNotice = hasQuote
+    ? '\n\n[quoted history omitted from tool output (' + fullQuote.length + ' text chars, ' + fullQuoteHtml.length
+      + ' html chars); full quote preserved in Gmail draft and card]'
+    : '';
+  var compactBodyText = compactEditor
+    ? (fullEditorBody.length > 600 ? clipModelText(fullEditorBody, 600) : compactEditor.body) + quoteNotice
+    : clipModelText(fullBodyText, bodyLimit);
+  return {
+    ...clean,
+    bodyText: compactBodyText,
+    bodyHtml: '',
+    readBackCompacted: true,
+    bodyTextChars: fullBodyText.length,
+    bodyHtmlChars: fullBodyHtml.length,
+    ...(fullBodyHtml ? { bodyHtmlOmitted: true } : {}),
+    ...(hasQuote ? { quoteIncluded: true, quoteTextChars: fullQuote.length, quoteHtmlChars: fullQuoteHtml.length } : {}),
+    ...(compactEditor ? { editor: compactEditor } : {}),
+  };
+}
+function projectCardEditsForModel(cardEdits, conflicts) {
+  if (!cardEdits || typeof cardEdits !== 'object') return cardEdits;
+  if (JSON.stringify(cardEdits).length <= MODEL_READBACK_SOFT_LIMIT) return cardEdits;
+  var conflictList = Array.isArray(conflicts) ? conflicts : [];
+  var next = { ...cardEdits };
+  if (!conflictList.includes('quoteHtml') && typeof next.quoteHtml === 'string' && next.quoteHtml.length > 400) {
+    next.quoteHtmlChars = next.quoteHtml.length;
+    next.quoteHtmlOmitted = true;
+    next.quoteHtml = '';
+  }
+  if (!conflictList.includes('quote') && typeof next.quote === 'string' && next.quote.length > 400) {
+    next.quote = clipModelText(next.quote, 400);
+  }
+  return next;
+}
+function projectDraftResultForModel(data, action) {
+  if (!data || typeof data !== 'object') return data;
+  if (!data.readBack && !data.cardEdits) return data;
+  var next = { ...data };
+  if (data.readBack && typeof data.readBack === 'object') {
+    next.readBack = projectReadBackForModel(data.readBack, action, data.conflicts);
+  }
+  if (data.cardEdits && typeof data.cardEdits === 'object') {
+    next.cardEdits = projectCardEditsForModel(data.cardEdits, data.conflicts);
+  }
+  return next;
+}
+
 (function () {
   cindy.onHostMessage(async function (message) {
     if (message && message.type === 'host-context-changed') {
@@ -1061,7 +1155,7 @@ async function googleContacts(args, callId, beginOperation, operation) {
       var cardResult = await mailToolDraft(args, message.callId, beginOperation);
       if (cardResult) {
         await cindy.send({ type: 'tool-result', callId: message.callId, ok: !!cardResult.ok,
-          ...(cardResult.ok ? { result: cardResult.data } : { message: '[' + cardResult.execution + '] ' + cardResult.message }) });
+          ...(cardResult.ok ? { result: projectDraftResultForModel(cardResult.data, args.action) } : { message: '[' + cardResult.execution + '] ' + cardResult.message }) });
         return;
       }
       var prepared = await prepareMailAttachments(args, message.callId);
@@ -1093,11 +1187,8 @@ async function googleContacts(args, callId, beginOperation, operation) {
         try { result.data.draftCard = await gmailCompose.present(message, selected, result.data.readBack); }
         catch (_) { result.data.draftCard = false; } // Do not change the known Gmail receipt.
       }
-      if (result.ok && result.data?.readBack) {
-        result.data.readBack.attachments = result.data.readBack.attachments.map(function ({ inlineData, ...metadata }) { return metadata; });
-      }
       await cindy.send({ type: 'tool-result', callId: message.callId, ok: !!result.ok,
-        ...(result.ok ? { result: result.data } : { message: '[' + execution + '] ' + (execution === result.execution
+        ...(result.ok ? { result: projectDraftResultForModel(result.data, args.action) } : { message: '[' + execution + '] ' + (execution === result.execution
           ? result.message : t('earlierDraftUnconfirmed')) }) });
     } catch (error) {
       if (message.tool === 'gmail_contacts') {
