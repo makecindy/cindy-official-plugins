@@ -6,8 +6,10 @@ import { runInNewContext } from 'node:vm';
 const source = readFileSync(new URL('../cindy-gitlab/main.js', import.meta.url), 'utf8');
 const url = 'https://git.team.test/group/sub/repo/-/merge_requests/2';
 
-function runtime(draft = false, followModel = null, nativeScheduler = true, onCreateSchedule = null, extraOpts = {}) {
-  let handler, card, result, call = 0;
+function runtime(draft = false, followModel = null, nativeScheduler = true, onCreateSchedule = null, withModelPickerOrOpts = false) {
+  const extraOpts = typeof withModelPickerOrOpts === 'object' && withModelPickerOrOpts ? withModelPickerOrOpts : {};
+  const withModelPicker = withModelPickerOrOpts === true || Boolean(extraOpts.pickModel);
+  let handler, card, result, call = 0, channel = null;
   const files = new Map(), schedules = new Map(), requests = [], merges = [], createAttempts = [], updateAttempts = [];
   const failures = new Set(), handoffs = [];
   const viewer = { id: 19 };
@@ -19,7 +21,11 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
   const VALID_AGENTS = new Set(['codex', 'claude-code', 'pi', 'acp']);
   const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
   runInNewContext(source, {
-    BroadcastChannel: class {}, setTimeout, clearTimeout, URL, encodeURIComponent,
+    BroadcastChannel: class {
+      constructor() { channel = this; this.posted = []; }
+      postMessage(msg) { this.posted.push(msg); }
+    },
+    setTimeout, clearTimeout, URL, encodeURIComponent,
     async fetch(path, init) {
       if (path === '/connections') return { json: async () => [{ key: 'gitlab_conn', connections: [
         { host: 'other.team.test', id: 'other', isDefault: true }, { host: 'git.team.test', id: 'team' },
@@ -48,8 +54,8 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
     },
     cindy: {
       onHostMessage(fn) { handler = fn; },
+      ...(withModelPicker ? { pickModel: extraOpts.pickModel ?? (async () => ({ ok: false, errorCode: 'CANCELLED' })) } : {}),
       request: async () => ({ ok: true, context: { locale: 'en' } }),
-      ...(extraOpts.pickModel ? { pickModel: extraOpts.pickModel } : {}),
       async fetch(req) {
         requests.push(req.url);
         if (req.url === 'https://git.team.test/api/v4/user') {
@@ -150,6 +156,7 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
   });
   return {
     files, schedules, mr, viewer, requests, failures, merges, handoffs, createAttempts, updateAttempts,
+    get channel() { return channel; },
     setMergeOutcome(value) { mergeOutcome = value; },
     getKv: () => kv,
     lastCard: () => card,
@@ -628,6 +635,114 @@ test('unrecognized or ambiguous foreign MR schedules still fail closed without m
   assert.equal(r.schedules.size, 1);
 });
 
+test('GitLab MR settings cascade 本 MR > 本项目 > 所有任务 with full per-MR overrides, per-field reset, and resetAll', async () => {
+  const modelGlobal = { agentKind: 'cc', providerId: 'anthropic', model: 'sonnet-global', effort: 'medium', fastMode: false };
+  const modelProject = { agentKind: 'codex', providerId: 'openai', model: 'gpt-project', effort: 'high', fastMode: false };
+  const modelMr = { agentKind: 'codex', providerId: 'openai', model: 'gpt-mr', effort: 'xhigh', fastMode: false };
+  const r = runtime(false, { route: modelGlobal, label: 'Sonnet · Anthropic' }, true, null, true);
+  const shown = await r.show({ mr: url }, 's-1');
+  await r.click(shown.anchor, 'prui:settings', { sessionId: 's-1' });
+  let html = r.lastCard().html;
+  assert.match(html, /<div data-ghost-pr-settings="MR settings"/);
+  assert.match(html, /data-ghost-action="prset:scope:pr"[^>]*data-ghost-selected/);
+  assert.match(html, /data-ghost-action="prset:follow" data-ghost-toggle="on"/);
+  assert.match(html, /data-ghost-action="prset:modelPick"/);
+  assert.match(html, /data-ghost-action="prset:rename" data-ghost-toggle="on"/);
+  assert.match(html, /data-ghost-action="prset:archive" data-ghost-toggle="on"/);
+
+  // Overriding autoFollow=off and autoRename=off on "本 MR" keeps followModel visible and resets cleanly via resetAll.
+  await r.click(shown.anchor, 'prset:follow', { sessionId: 's-1' });
+  await r.click(shown.anchor, 'prset:rename', { sessionId: 's-1' });
+  html = r.lastCard().html;
+  assert.match(html, /data-ghost-action="prset:follow" data-ghost-toggle="off"/);
+  assert.match(html, /data-ghost-action="prset:modelPick"/);
+  assert.match(html, /data-ghost-action="prset:rename" data-ghost-toggle="off"/);
+  assert.match(html, /data-ghost-action="prset:resetAll"/);
+  await r.click(shown.anchor, 'prset:resetAll', { sessionId: 's-1' });
+  assert.equal(JSON.parse(r.files.get('mr-cards/' + shown.card_id + '.json')).overrides, undefined);
+
+  // Switch to project scope, override autoArchive=off & followModel=modelProject
+  await r.click(shown.anchor, 'prset:scope:repo', { sessionId: 's-1' });
+  assert.match(r.lastCard().html, /data-ghost-action="prset:follow" data-ghost-toggle="on"/);
+  await r.click(shown.anchor, 'prset:archive', { sessionId: 's-1' });
+  await r.click(shown.anchor, 'prset:modelPick', { sessionId: 's-1', modelSelection: modelProject });
+  assert.match(r.lastCard().html, /data-ghost-action="prset:resetAll"/);
+
+  // MR scope inherits project autoArchive=off and overrides followModel=modelMr
+  await r.click(shown.anchor, 'prset:scope:pr', { sessionId: 's-1' });
+  assert.match(r.lastCard().html, /data-ghost-action="prset:archive" data-ghost-toggle="off"/);
+  assert.doesNotMatch(r.lastCard().html, /data-ghost-task-archive-auto/);
+  await r.click(shown.anchor, 'prset:modelPick', { sessionId: 's-1', modelSelection: modelMr });
+  const saved = JSON.parse(r.files.get('mr-cards/' + shown.card_id + '.json'));
+  assert.equal(saved.overrides.followModel.route.model, 'gpt-mr');
+
+  // Per-field reset restores project model; repo resetAll restores global defaults
+  await r.click(shown.anchor, 'prset:reset:followModel', { sessionId: 's-1' });
+  assert.equal(JSON.parse(r.files.get('mr-cards/' + shown.card_id + '.json')).overrides, undefined);
+  await r.click(shown.anchor, 'prset:scope:repo', { sessionId: 's-1' });
+  await r.click(shown.anchor, 'prset:resetAll', { sessionId: 's-1' });
+  await r.click(shown.anchor, 'prset:scope:pr', { sessionId: 's-1' });
+  assert.match(r.lastCard().html, /data-ghost-task-archive-auto/);
+});
+
+test('GitLab mrCardFileCache avoids re-reading unchanged mr-cards files on settings open/close', async () => {
+  let handler;
+  const files = new Map();
+  const baseTime = 1_760_000_000_000;
+  for (let i = 0; i < 180; i++) {
+    const id = 'old-' + i;
+    files.set('mr-cards/' + id + '.json', JSON.stringify({
+      id, repo: 'git.team.test/other/proj', head: 'h-' + i, stage: 'merged', sessionId: 's-old-' + i,
+      pr: { number: i + 1, title: 'Old', url: 'https://git.team.test/other/proj/-/merge_requests/' + (i + 1), state: 'merged', draft: false },
+    }));
+  }
+  const activeId = 'active-mr-card';
+  files.set('mr-cards/' + activeId + '.json', JSON.stringify({
+    id: activeId, repo: 'git.team.test/group/sub/repo', head: 'fix', base: 'main', stage: 'open', sessionId: 's1',
+    pr: { number: 2, title: 'Fix', url, state: 'open', draft: false },
+  }));
+  let readCount = 0;
+  let listCount = 0;
+  let kv = { prCard: { autoFollow: true } };
+  runInNewContext(source, {
+    BroadcastChannel: class {}, setTimeout, clearTimeout,
+    async fetch(p, init) {
+      if (init?.method === 'PUT') kv = JSON.parse(init.body);
+      return { ok: true, json: async () => kv };
+    },
+    cindy: {
+      onHostMessage(fn) { handler = fn; },
+      request: async () => ({ ok: true, context: { locale: 'en' } }),
+      async send(m) {
+        if (m.type === 'fs-request') {
+          if (m.op === 'list') {
+            listCount++;
+            return {
+              ok: true,
+              entries: [...files.keys()].map((p, idx) => ({ path: p, bytes: Buffer.byteLength(files.get(p)), mtime: baseTime + idx })),
+            };
+          }
+          if (m.op === 'read') {
+            readCount++;
+            return files.has(m.path) ? { ok: true, content: files.get(m.path) } : { ok: false, errorCode: 'NOT_FOUND' };
+          }
+          if (m.op === 'write') files.set(m.path, m.content);
+        }
+        return { ok: true };
+      },
+    },
+  });
+  // Warm once
+  await handler({ type: 'event', name: 'card-action', callId: activeId, sessionId: 's1', actionId: 'prui:settings', userActionToken: 't' });
+  readCount = 0;
+  listCount = 0;
+  // Open & close again
+  await handler({ type: 'event', name: 'card-action', callId: activeId, sessionId: 's1', actionId: 'prui:settings', userActionToken: 't' });
+  await handler({ type: 'event', name: 'card-action', callId: activeId, sessionId: 's1', actionId: 'prui:settings', userActionToken: 't' });
+  assert.equal(listCount, 2);
+  assert.ok(readCount <= 4, `expected <=4 reads across open+close with 181 cards, got ${readCount}`);
+});
+
 test('MR follow model preserves modelGroup, resolves group label, forwards to scheduler, and degrades safely on older hosts', async () => {
   const grouped = {
     agentKind: 'cc',
@@ -648,6 +763,7 @@ test('MR follow model preserves modelGroup, resolves group label, forwards to sc
   });
   const view = await r.show({ mr: url });
   await r.click(view.anchor, 'prui:settings');
+  await r.click(view.anchor, 'prset:scope:global');
   await r.click(view.anchor, 'prset:modelPick', { modelSelection: grouped });
   assert.deepEqual(r.getKv().prCard.followModel, { route: grouped, label: 'MR跟进' });
   assert.ok(r.lastCard().html.includes('MR跟进'));
@@ -687,6 +803,51 @@ test('MR follow model preserves modelGroup, resolves group label, forwards to sc
   assert.equal(legacy.createAttempts[1].model, 'claude-opus-5-5');
 });
 
+test('GitLab settings BroadcastChannel pr-settings-pick-model and syncLiveScheduleModel preserve modelGroup and nullable clears', async () => {
+  const grouped = {
+    agentKind: 'cc',
+    providerId: 'anthropic',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    fastMode: false,
+    agentDeviceId: 'mac-mini',
+    modelGroup: 'mr-follow',
+  };
+  const pickCalls = [];
+  const r = runtime(false, null, true, null, {
+    pickModel: async (opts) => {
+      pickCalls.push(opts);
+      return { ok: true, route: grouped };
+    },
+    agentModels: (device) => device === 'mac-mini'
+      ? [{ id: 'claude-opus-5-5', name: 'Opus 5.5', providerId: 'anthropic', providerName: 'Anthropic' }]
+      : [],
+    agentLocations: [{ agentDeviceId: 'mac-mini', name: 'Mac mini' }],
+    agentModelGroups: [{ id: 'mr-follow', name: 'MR跟进', strategy: 'order', candidateCount: 2 }],
+  });
+
+  // 1) BroadcastChannel pr-settings-pick-model resolves modelGroup label and writes global followModel.
+  r.channel.onmessage({ data: { type: 'pr-settings-pick-model', reqId: 'mr-pick-1', scope: 'global', mobilePageId: 'mob-gl-1' } });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const reply = r.channel.posted.find((m) => m.type === 'pr-settings-updated' && m.reqId === 'mr-pick-1');
+  assert.equal(reply?.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(pickCalls[0])), { allowRemote: true, mobilePageId: 'mob-gl-1' });
+  assert.deepEqual(r.getKv().prCard.followModel, { route: grouped, label: 'MR跟进' });
+
+  // 2) Live schedule model sync forwards modelGroup and uses null (not empty strings) when clearing back to task model.
+  const pub = await r.show({ mr: url, published: true });
+  assert.equal(pub.follow_state, 'active');
+  await r.click(pub.anchor, 'prui:settings');
+  await r.click(pub.anchor, 'prset:modelTask');
+  assert.equal(r.updateAttempts.length, 1);
+  assert.equal(r.updateAttempts[0].modelAgentKind, null);
+  assert.equal(r.updateAttempts[0].model, null);
+  assert.equal(r.updateAttempts[0].providerId, null);
+  assert.equal(r.updateAttempts[0].modelAgentDeviceId, null);
+  assert.equal(r.updateAttempts[0].effort, null);
+  assert.equal(r.updateAttempts[0].modelGroup, null);
+});
+
 test('changing or clearing MR followModel syncs unmodified live schedules with null clearing and fallbacks', async () => {
   const initialRoute = { agentKind: 'codex', providerId: 'openai-sub', model: 'gpt-6.2-sol', effort: 'xhigh', fastMode: false, modelGroup: 'mr-follow' };
   const autoRoute = { agentKind: 'codex', providerId: 'xd', model: 'auto', effort: 'high', fastMode: false };
@@ -724,8 +885,9 @@ test('changing or clearing MR followModel syncs unmodified live schedules with n
     providerId: 'openai-sub', model: 'gpt-6.2-sol', effort: 'xhigh',
   });
 
-  // Switching from modelGroup to concrete model clears modelGroup with null on both live MR schedules.
+  // Switching from modelGroup to concrete model on global scope clears modelGroup with null on both live MR schedules.
   await r.click(m2.anchor, 'prui:settings');
+  await r.click(m2.anchor, 'prset:scope:global');
   await r.click(m2.anchor, 'prset:modelPick', { modelSelection: autoRoute });
   assert.equal(r.schedules.get('schedule').providerId, 'xd');
   assert.equal(r.schedules.get('schedule').model, 'auto');
@@ -800,6 +962,7 @@ test('MR follow model changes preserve manual routes and schedules without a ver
       schedule.effort = 'xhigh';
     }
     await r.click(published.anchor, 'prui:settings');
+    await r.click(published.anchor, 'prset:scope:global');
     await r.click(published.anchor, 'prset:modelPick', { modelSelection: autoRoute });
     await r.click(published.anchor, 'prset:modelTask');
     assert.equal(r.getKv().prCard.followModel ?? null, null);
