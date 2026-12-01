@@ -8165,13 +8165,20 @@ test('3-scope PR settings cascade pr > repo > global, support stage-aware rows, 
   assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:resetAll"[^>]*>恢复继承 \(2\)</);
 
   await rt.click(cardId, 'prset:scope:pr');
-  assert.match(rt.lastCard(cardId).html, /继承仓库/);
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:archive" data-ghost-toggle="on"/);
+  const inheritedPrHtml = rt.lastCard(cardId).html;
+  assert.doesNotMatch(inheritedPrHtml, /继承仓库|继承全局/);
+  assert.match(inheritedPrHtml, /data-ghost-action="prset:archive" data-ghost-toggle="on"/);
+  assert.match(inheritedPrHtml, /gpt-6-repo/);
 
   // Override followModel at PR scope -> beats repo; per-field reset returns to repo model.
   await rt.click(cardId, 'prset:modelPick', { modelSelection: modelPr });
   assert.equal(savedCard(rt, cardId).overrides.followModel.route.model, 'gpt-6-pr');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:reset:followModel"/);
+  const prModelHtml = rt.lastCard(cardId).html;
+  assert.match(prModelHtml, /data-ghost-action="prset:reset:followModel"/);
+  assert.ok(
+    prModelHtml.indexOf('data-ghost-action="prset:reset:followModel"') < prModelHtml.indexOf('data-ghost-action="prset:modelPick"'),
+    'reset button should render to the left of the model picker trigger',
+  );
   await rt.click(cardId, 'prset:reset:followModel');
   assert.equal(savedCard(rt, cardId).overrides, undefined);
   assert.match(rt.lastCard(cardId).html, /gpt-6-repo/);
@@ -8181,6 +8188,110 @@ test('3-scope PR settings cascade pr > repo > global, support stage-aware rows, 
   await rt.click(cardId, 'prset:resetAll');
   assert.equal(rt.kv.prCard.repoOverrides, undefined);
   assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:resetAll"/);
+});
+
+test('PR card and GitHub/GitLab settings pages place reset buttons to the left of controls and omit inherited labels', async () => {
+  const modelGlobal = { agentKind: 'cc', providerId: 'anthropic', model: 'sonnet-global', effort: 'medium', fastMode: false };
+  const modelRepo = { agentKind: 'codex', providerId: 'openai', model: 'gpt-6-repo', effort: 'high', fastMode: false };
+  const rt = createPrRuntime({
+    github: prGraphql({ number: 56 }),
+    pickModel: async () => ({ ok: true, route: modelRepo }),
+    kv: { prCard: { autoFollow: true, followModel: { route: modelGlobal, label: 'Sonnet · Anthropic' } } },
+  });
+  const opened = await rt.tool({ repo: 'octo/repo', pr: 56 });
+  const cardId = opened.callId;
+  await rt.click(cardId, 'prui:settings');
+  await rt.click(cardId, 'prset:scope:repo');
+  await rt.click(cardId, 'prset:rename');
+  await rt.click(cardId, 'prset:followMode:independent');
+  await rt.click(cardId, 'prset:modelPick', { modelSelection: modelRepo });
+
+  const cardHtml = rt.lastCard(cardId).html;
+  assert.doesNotMatch(cardHtml, /继承全局|继承仓库|From global|From repo/);
+  // Overridden toggle row overlays the reset button to the left of the 36px switch (right:48px) without nesting <button>.
+  assert.match(cardHtml, /data-ghost-action="prset:reset:autoRename"[^>]*style="[^"]*position:absolute;right:48px;/);
+  assert.doesNotMatch(cardHtml, /<button\b[^>]*>(?:(?!<\/button>).)*<button\b/s);
+  // Overridden sub-rows place reset buttons before their segmented/model controls.
+  assert.ok(
+    cardHtml.indexOf('data-ghost-action="prset:reset:independentFollow"') < cardHtml.indexOf('data-ghost-action="prset:followMode:current"'),
+    'followMode reset button should precede the segmented control',
+  );
+  assert.ok(
+    cardHtml.indexOf('data-ghost-action="prset:reset:followModel"') < cardHtml.indexOf('data-ghost-action="prset:modelPick"'),
+    'followModel reset button should precede the model trigger',
+  );
+  // Non-overridden toggle rows do not reserve an extra 24x24 spacer slot.
+  const followBtnMatch = cardHtml.match(/<button data-ghost-action="prset:follow"[\s\S]*?<\/button>/);
+  assert.ok(followBtnMatch);
+  assert.doesNotMatch(followBtnMatch[0], /width:24px;height:24px/);
+
+  // Global scope also places the global model reset button before the model trigger.
+  await rt.click(cardId, 'prset:scope:global');
+  const globalHtml = rt.lastCard(cardId).html;
+  assert.ok(
+    globalHtml.indexOf('data-ghost-action="prset:modelTask"') < globalHtml.indexOf('data-ghost-action="prset:modelPick"'),
+    'global model reset button should precede the model trigger',
+  );
+
+  // Settings pages (both GitHub and GitLab): global model clear precedes trigger; repo rows omit inherited tags & spacers and put reset before control.
+  const gitlabSettingsHtml = readFileSync(new URL('../cindy-gitlab/settings.html', import.meta.url), 'utf8');
+  for (const [name, htmlSrc] of [['cindy-github', settingsHtml], ['cindy-gitlab', gitlabSettingsHtml]]) {
+    assert.ok(
+      htmlSrc.indexOf('id="global-follow-model-clear"') < htmlSrc.indexOf('id="global-follow-model"'),
+      `${name}/settings.html should place #global-follow-model-clear before #global-follow-model`,
+    );
+    assert.doesNotMatch(htmlSrc, /\.inherited-tag|\.reset-spacer/, `${name}/settings.html should drop unused inherited-tag/reset-spacer CSS`);
+    assert.match(htmlSrc, /\.reset-icon\[hidden\]\s*\{\s*display:\s*none;\s*\}/, `${name}/settings.html should hide .reset-icon[hidden]`);
+  }
+
+  const findAll = (root, pred, out = []) => {
+    if (!root || typeof root !== 'object') return out;
+    if (pred(root)) out.push(root);
+    for (const child of root.children ?? []) findAll(child, pred, out);
+    return out;
+  };
+  for (const plugin of ['cindy-github', 'cindy-gitlab']) {
+    const page = createSettings({
+      plugin,
+      kv: {
+        prCard: {
+          autoFollow: true,
+          repoOverrides: {
+            'octo/repo': { autoRename: true, followModel: { route: modelRepo, label: 'GPT-6 · OpenAI' } },
+          },
+        },
+      },
+    });
+    await flushAsync();
+    await flushAsync();
+    const list = page.elements.get('repo-overrides-list');
+    assert.equal(findAll(list, (n) => n.className === 'inherited-tag').length, 0, `${plugin} should not render inherited-tag`);
+    assert.equal(findAll(list, (n) => n.className === 'reset-spacer').length, 0, `${plugin} should not render reset-spacer`);
+    const rows = findAll(list, (n) => n.className === 'row');
+    assert.ok(rows.length >= 4);
+    const renameRow = rows.find((r) => findAll(r, (n) => n.className === 'row-title')[0]?.textContent === '发完自动改名');
+    assert.ok(renameRow, `${plugin} rename row`);
+    const renameCtrl = renameRow.children.find((c) => c.className === 'row-ctrl');
+    assert.deepEqual(
+      renameCtrl.children.map((c) => c.className || c.tagName),
+      ['override-pill', 'reset-icon', 'INPUT'],
+      `${plugin} overridden toggle row order`,
+    );
+    const archiveRow = rows.find((r) => findAll(r, (n) => n.className === 'row-title')[0]?.textContent === '合并后自动归档');
+    assert.ok(archiveRow, `${plugin} archive row`);
+    const archiveCtrl = archiveRow.children.find((c) => c.className === 'row-ctrl');
+    assert.deepEqual(
+      archiveCtrl.children.map((c) => c.className || c.tagName),
+      ['INPUT'],
+      `${plugin} inherited toggle row should only render the switch`,
+    );
+    const modelRow = rows.find((r) => findAll(r, (n) => n.className === 'row-title')[0]?.textContent === '跟进模型');
+    assert.ok(modelRow, `${plugin} model row`);
+    const modelCtrl = modelRow.children.find((c) => c.className === 'row-ctrl');
+    assert.equal(modelCtrl.children[0].className, 'override-pill');
+    assert.equal(modelCtrl.children[1].className, 'reset-icon');
+    assert.equal(modelCtrl.children.at(-1).className, 'model-trigger');
+  }
 });
 
 test('global auto-merge requires inline confirmation, supports deny-repo opt-out, and per-PR auto-merge auto-starts follow-up on publishedHere PRs', async () => {
