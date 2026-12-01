@@ -8,7 +8,6 @@
     "agy-acp": {
       "audience": { "emails": [] }
     },
-    "grok-agent": { "audience": { "emails": [] } },
     "dsh-acp": {
       "audience": { "emails": [] }
     },

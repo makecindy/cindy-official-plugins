@@ -78,10 +78,13 @@
  *    app-data directory (`<accountDir>/.gemini/antigravity-cli` for an added account, or
  *    `~/.gemini/antigravity-cli` for the default login): a symbolic link on macOS and Linux, a
  *    junction on Windows (a directory symbolic link needs administrator rights or Developer Mode
- *    there; removing the launch directory removes the link/junction only, not the directory it
- *    points to). This preserves conversation history (`conversations`, `brain`, summaries) and
- *    file-based OAuth tokens (added accounts, Linux headless/SSH, and macOS/Windows SSH sessions),
- *    including atomic token refreshes, while OS keyring logins (macOS Keychain, Windows Credential
+ *    there). The launch directory is removed by first taking out every link in it on its own and
+ *    only then deleting the rest, because a recursive `fs.rmSync` inside Cindy (Electron 42.11.12,
+ *    Node 24.19.0) on Windows goes through a junction and empties the directory it points to
+ *    (stock Node 24.19.0 and 26 do not; checked on Windows 11 on 2026-11-29). This preserves
+ *    conversation history (`conversations`, `brain`, summaries) and file-based OAuth tokens
+ *    (added accounts, Linux headless/SSH, and macOS/Windows SSH sessions), including atomic token
+ *    refreshes, while OS keyring logins (macOS Keychain, Windows Credential
  *    Manager, Linux Secret Service) continue working as usual.
  * Not hidden in either mode: agy names the skills of its home directory (`~/.agents/skills`; for
  * the default account the user's own) to the model, with their descriptions. `skills.json` cannot
@@ -115,6 +118,7 @@ const {
 const { createSteeringRelay } = require('./agy-steering.js');
 const { APP_DATA_DIR_NAME, appDataDirOf } = require('./agy-account-dir.js');
 const { accountErrorRelay, classifyAccountErrorResponse, isolationViolationLine } = require('./agy-account-errors.js');
+const { createRequestUsageRelay } = require('./agy-request-usage.js');
 const { CLOSE_BUDGET_MS, warmMcpServers } = require('./mcp-warmup.js');
 
 const REMOTE_WORKSPACE_ARG = '--cindy-remote-workspace';
@@ -314,10 +318,70 @@ function prepareLaunchDir(tmpRoot) {
   return fs.mkdtempSync(path.join(root, LAUNCH_DIR_PREFIX));
 }
 
+/**
+ * Takes every symbolic link and junction under `dir` out on its own, without touching what it
+ * points to. A directory under `dir` is only entered when `lstat` says it is a real directory.
+ * Throws when a link cannot be removed, so the caller never deletes `dir` recursively while a link
+ * to the account's real `antigravity-cli` (conversations, brain, file-based sign-in) is still in it.
+ * Covers the current layout (`.gemini/antigravity-cli` is the link) and launch directories left by
+ * earlier versions (`.gemini/antigravity-cli/{conversations,brain}` were the links).
+ */
+function detachLinks(dir) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return;
+    throw error;
+  }
+  for (const name of entries) {
+    const entry = path.join(dir, name);
+    let stat;
+    try {
+      stat = fs.lstatSync(entry);
+    } catch (error) {
+      if (error && error.code === 'ENOENT') continue;
+      throw error;
+    }
+    if (stat.isSymbolicLink()) unlinkLink(entry);
+    else if (stat.isDirectory()) detachLinks(entry);
+  }
+}
+
+/** Removes a junction or a directory symbolic link (Windows) or a symbolic link, never its target. */
+function unlinkLink(link) {
+  try {
+    fs.unlinkSync(link);
+  } catch {
+    fs.rmdirSync(link);
+  }
+}
+
+/**
+ * Deletes a launch or log directory. Links are taken out first (see `detachLinks`); if one cannot
+ * be, nothing is deleted recursively and the directory stays for a later sweep. A `dir` that is
+ * itself a link is only unlinked.
+ */
+function removeTree(dir, options) {
+  let stat;
+  try {
+    stat = fs.lstatSync(dir);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return;
+    throw error;
+  }
+  if (stat.isSymbolicLink()) {
+    unlinkLink(dir);
+    return;
+  }
+  detachLinks(dir);
+  fs.rmSync(dir, { recursive: true, force: true, ...options });
+}
+
 function removeLaunchDir(dir) {
   try {
     // agy may need a moment to let go of its working directory (Windows keeps it locked until then).
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    removeTree(dir, { maxRetries: 5, retryDelay: 100 });
   } catch {
     // best effort: a small directory in the temp folder, swept by a later launch
   }
@@ -336,7 +400,10 @@ function prepareSessionLog(tmpRoot) {
   }
 }
 
-/** Directories left by tasks that could not clean up. They hold one small file and no secret. */
+/**
+ * Directories left by tasks that could not clean up. They hold small files and no secret, but may
+ * hold a link to the account's real app-data directory, so they are removed like a launch directory.
+ */
 function removeStaleLaunchDirs(root, now = Date.now()) {
   let names;
   try {
@@ -348,7 +415,7 @@ function removeStaleLaunchDirs(root, now = Date.now()) {
     if (!name.startsWith(LAUNCH_DIR_PREFIX) && !name.startsWith(LOG_DIR_PREFIX)) continue;
     const dir = path.join(root, name);
     try {
-      if (now - fs.statSync(dir).mtimeMs > STALE_LAUNCH_DIR_MS) fs.rmSync(dir, { recursive: true, force: true });
+      if (now - fs.lstatSync(dir).mtimeMs > STALE_LAUNCH_DIR_MS) removeTree(dir);
     } catch {
       // someone else's, or still in use
     }
@@ -745,6 +812,7 @@ function startRemoteWorkspace(agyPath, host) {
           { type: 'text', text: `Additional instructions for this resumed task:\n${instructions}\n` }, ...prompt,
         ] } };
         errorRelay.request(amended);
+        requestUsageRelay.request(amended);
         const handled = steering.handleClientMessage(amended);
         if (handled) {
           if (handled.toClient) toClient(handled.toClient);
@@ -753,6 +821,7 @@ function startRemoteWorkspace(agyPath, host) {
         return;
       }
       errorRelay.request(message);
+      requestUsageRelay.request(message);
       const handled = steering.handleClientMessage(message);
       if (handled) {
         if (handled.toClient) toClient(handled.toClient);
@@ -846,6 +915,7 @@ function startRemoteWorkspace(agyPath, host) {
       },
     } : {}),
   });
+  const requestUsageRelay = createRequestUsageRelay(host.accountDir ? { accountDir: host.accountDir } : undefined);
 
   const launch = (args, launchOptions) => {
     const isolate = Boolean(launchOptions && launchOptions.isolate);
@@ -1038,6 +1108,7 @@ function startRemoteWorkspace(agyPath, host) {
         if (finished || stopCode !== null || stdinEnded || agentExited || phase !== 'warming') return;
         const opened = { ...sessionRequest, params: { ...sessionRequest.params, mcpServers } };
         errorRelay.request(opened);
+        requestUsageRelay.request(opened);
         toAgent(opened);
         phase = 'opening-session';
       };
@@ -1049,6 +1120,7 @@ function startRemoteWorkspace(agyPath, host) {
         failOpen(message.error);
         return;
       }
+      requestUsageRelay.response(message);
       const classified = errorRelay.response(message, (item) => toClient(item, agent.stdout));
       if (classified !== message) toClient(classified, agent.stdout);
       else toClientLine(line, agent.stdout);
@@ -1062,9 +1134,11 @@ function startRemoteWorkspace(agyPath, host) {
       const handled = steering.handleAgentResponse(message);
       if (handled.action === 'drop') return;
       if (handled.action === 'reply') {
+        requestUsageRelay.response(handled.message);
         toClient(errorRelay.response(handled.message, flushHeld), agent.stdout);
         return;
       }
+      requestUsageRelay.response(message);
       const classified = errorRelay.response(message, flushHeld);
       if (classified !== message) {
         toClient(classified, agent.stdout);
@@ -1104,6 +1178,14 @@ function startRemoteWorkspace(agyPath, host) {
             for (const item of action.flush) toClient(item, agent.stdout);
           }
           if (action.hold) return;
+        }
+        const enriched = requestUsageRelay.notification(message);
+        if (enriched) {
+          if (enriched.before) {
+            for (const item of enriched.before) toClient(item, agent.stdout);
+          }
+          toClient(enriched.message, agent.stdout);
+          return;
         }
       }
       toClientLine(line, agent.stdout);
@@ -1149,6 +1231,14 @@ function startRemoteWorkspace(agyPath, host) {
       const action = errorRelay.notification(outgoing);
       if (action?.flush) {
         for (const item of action.flush) toClient(item, agent.stdout);
+      }
+      const enriched = requestUsageRelay.notification(outgoing);
+      if (enriched) {
+        if (enriched.before) {
+          for (const item of enriched.before) toClient(item, agent.stdout);
+        }
+        toClient(enriched.message, agent.stdout);
+        return;
       }
     }
     if (verdict.type === 'mcp' || adapted?.action === 'replace') {
@@ -1257,6 +1347,8 @@ module.exports = {
   isGuestWorkspaceLaunch,
   isRemoteWorkspaceLaunch,
   prepareIsolatedGeminiDir,
+  removeLaunchDir,
+  removeStaleLaunchDirs,
   sessionArgs,
   sourceAppDataDir,
   startRemoteWorkspace,

@@ -502,6 +502,10 @@ if (mode === 'timeout') {
   process.stderr.write('Get "https://api.github.com/repos/acme/game/pulls/54": dial tcp 140.82.121.6:443: i/o timeout\\n');
   process.exit(1);
 }
+if (mode === 'no-route') {
+  process.stderr.write('Get "https://api.github.com/repos/acme/game/pulls/54": dial tcp 4.237.22.34:443: connect: no route to host\\n');
+  process.exit(1);
+}
 process.exit(2);
 `, { mode: 0o755 });
 
@@ -543,6 +547,14 @@ process.exit(2);
   const timeoutRun = runCase('timeout', []);
   assert.notEqual(timeoutRun.res.status, 0);
   assert.equal(snapshotFailurePlan({ code: timeoutRun.res.status, stderr: timeoutRun.res.stderr }, null, now, 1).diagnosis.kind, 'timeout');
+
+  const noRouteRun = runCase('no-route', []);
+  assert.notEqual(noRouteRun.res.status, 0);
+  const noRoutePlan = snapshotFailurePlan({ code: noRouteRun.res.status, stderr: noRouteRun.res.stderr }, null, now, 1);
+  assert.equal(noRoutePlan.diagnosis.kind, 'network');
+  assert.match(noRoutePlan.diagnosis.summary, /no route to host/i);
+  assert.doesNotMatch(noRoutePlan.diagnosis.summary, /Command failed:/);
+  assert.equal(noRoutePlan.watchRetryAt, now);
 });
 
 nodeTest('pr-cleanup-plan stays read-only and skips gh auth prechecks', { skip: process.platform === 'win32' ? 'POSIX-only: fake gh shim / symlink' : false }, (t) => {

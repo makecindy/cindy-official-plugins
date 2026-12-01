@@ -1863,26 +1863,43 @@ function emit(args, payload, out = (text) => process.stdout.write(text)) {
   );
 }
 
+const NETWORK_DIAGNOSIS_RE =
+  /\b(?:no route to host|network is unreachable|network is down|host is down|connection refused|connection reset(?: by peer)?|software caused connection abort|broken pipe|cannot assign requested address|proxyconnect tcp|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EHOSTDOWN|ECONNREFUSED|ECONNRESET|ECONNABORTED|EPIPE|ERR_INTERNET_DISCONNECTED|ERR_NETWORK_CHANGED|ERR_CONNECTION_(?:REFUSED|RESET|CLOSED|ABORTED))\b|(?:dial tcp|read tcp|write tcp|tls:|https?:\/\/api\.github\.com)[^\n]*:\s*(?:unexpected )?EOF\b/i;
+
+const SNAPSHOT_WRAPPER_LINE_RE = /^(?:\[pr-snapshot\]\s*)?Command failed:\s*/i;
+
 // gh CLI auth failures may print recovery suggestions even when it cannot reach GitHub.
 function snapshotDiagnosis(stderr) {
-  const explicitRateLimit = /\[gh-rate-limit\]|HTTP 429\b/i.test(stderr);
-  const dns = /\blookup ([\w.-]+)(?::\d+)?[^\n]*(?:no such host|server misbehaving|i\/o timeout|context deadline exceeded)|\b(?:ENOTFOUND|EAI_AGAIN) ([\w.-]+)/i.exec(stderr);
+  const raw = String(stderr ?? '');
+  const lines = raw.trim().split(/\r?\n/).map(line => line.trim())
+    .filter(line => line && !/^-?\s*To (?:re-authenticate|forget about this account)/i.test(line));
+  const detailLines = lines.filter(line => !SNAPSHOT_WRAPPER_LINE_RE.test(line));
+  const candidateLines = detailLines.length > 0 ? detailLines : lines;
+
+  const explicitRateLimit = /\[gh-rate-limit\]|HTTP 429\b/i.test(raw);
+  const dns = /\blookup ([\w.-]+)(?::\d+)?[^\n]*(?:no such host|server misbehaving|i\/o timeout|context deadline exceeded)|\b(?:ENOTFOUND|EAI_AGAIN) ([\w.-]+)/i.exec(raw);
   if (dns && !explicitRateLimit) {
     const host = dns[1] || dns[2];
     return { kind: 'dns', host, summary: `DNS lookup failed for ${host}` };
   }
-  if (explicitRateLimit || /rate limit/i.test(stderr)) {
+  if (explicitRateLimit || /rate limit/i.test(raw)) {
     return { kind: 'rate-limit', summary: 'GitHub API rate limit reached' };
   }
-  if (/i\/o timeout|timed? ?out|context deadline exceeded/i.test(stderr)) {
+  if (/i\/o timeout|timed? ?out|context deadline exceeded/i.test(raw)) {
     return { kind: 'timeout', summary: 'Connection to GitHub timed out' };
   }
-  if (/HTTP 401\b|bad credentials|token[^\n]* is invalid|not logged into any(?: GitHub)? hosts|no oauth token found|gh auth login|populate the GH_TOKEN|authentication required|requires authentication/i.test(stderr)) {
+  const networkLine = candidateLines.findLast(line => NETWORK_DIAGNOSIS_RE.test(line));
+  if (networkLine) {
+    const concise = networkLine.replace(/^(?:Get|Post|Put|Patch|Delete|Head)\s+"https?:\/\/[^"]+":\s*/i, '');
+    return {
+      kind: 'network',
+      summary: `Network error reaching GitHub: ${concise || networkLine}`.slice(0, 200),
+    };
+  }
+  if (/HTTP 401\b|bad credentials|token[^\n]* is invalid|not logged into any(?: GitHub)? hosts|no oauth token found|gh auth login|populate the GH_TOKEN|authentication required|requires authentication/i.test(raw)) {
     return { kind: 'auth', summary: 'GitHub sign-in required' };
   }
-  const lines = stderr.trim().split(/\r?\n/).map(line => line.trim())
-    .filter(line => line && !/^-?\s*To (?:re-authenticate|forget about this account)/i.test(line));
-  const summary = lines.findLast(line => /\b(?:error|failed|fatal)\b/i.test(line)) ?? lines.at(-1);
+  const summary = candidateLines.findLast(line => /\b(?:error|failed|fatal)\b/i.test(line)) ?? candidateLines.at(-1);
   return { kind: 'unknown', summary: summary?.slice(0, 200) || 'PR snapshot failed' };
 }
 
@@ -1890,7 +1907,7 @@ function snapshotDiagnosis(stderr) {
 export function snapshotFailurePlan(run, previous, now, threshold = DEFAULT_MAX_SNAPSHOT_FAILURES) {
   const diagnosis = snapshotDiagnosis(run.stderr);
   const rateLimited = diagnosis.kind === 'rate-limit';
-  const networkFailure = diagnosis.kind === 'dns' || diagnosis.kind === 'timeout';
+  const networkFailure = diagnosis.kind === 'dns' || diagnosis.kind === 'timeout' || diagnosis.kind === 'network';
   const normalized = rateLimited ? 'rate-limit' : run.stderr.trim().split('\n').slice(-3).join(' ')
     .replace(/\b\d{4}-\d{2}-\d{2}T\S+/g, '<time>')
     .replace(/\b(?:request|trace)[-_ ]?id[=: ]+\S+/gi, 'request-id=<id>');
@@ -2323,7 +2340,10 @@ async function gateMain(args, ctx) {
       },
     }, out);
     if (shouldBlock) {
-      out(`CINDY_PR_CHECK_DIAGNOSIS ${JSON.stringify({ ...cause, failures, retryAt: effectiveUntil })}\n`);
+      // Keep wire kind within the host's 5-value contract (dns | timeout | auth | rate-limit | unknown)
+      // so deployed Cindy hosts retain structured device/failures/retryAt metadata.
+      const wireKind = cause.kind === 'network' ? 'unknown' : cause.kind;
+      out(`CINDY_PR_CHECK_DIAGNOSIS ${JSON.stringify({ ...cause, kind: wireKind, failures, retryAt: effectiveUntil })}\n`);
       throw new Error(`${summary}; PR snapshot failed ${failures} consecutive rounds. Scheduled checks may retry from ${new Date(effectiveUntil).toISOString()}\n${run.stderr.trim()}`);
     }
     emit(args, {

@@ -3486,9 +3486,13 @@ function prFollowModelFrom(value) {
   var device = typeof r.agentDeviceId === 'string' && r.agentDeviceId && r.agentDeviceId.length <= 128 && r.agentDeviceId !== 'local'
     ? r.agentDeviceId : null;
   if (r.agentDeviceId !== undefined && !device) return null;
+  var group = typeof r.modelGroup === 'string' && r.modelGroup.trim() && r.modelGroup.length <= 128
+    ? r.modelGroup.trim() : null;
+  if (r.modelGroup !== undefined && !group) return null;
   return {
     route: Object.assign({ agentKind: r.agentKind, providerId: r.providerId, model: r.model, effort: r.effort, fastMode: r.fastMode },
-      device ? { agentDeviceId: device } : {}),
+      device ? { agentDeviceId: device } : {},
+      group ? { modelGroup: group } : {}),
     label: typeof v.label === 'string' && v.label ? v.label.slice(0, 120) : r.model,
   };
 }
@@ -3550,6 +3554,7 @@ function prSettingsForAgent(settings, autoFollow) {
       provider_id: m.route.providerId, model: m.route.model, effort: m.route.effort, fast_mode: m.route.fastMode, label: m.label,
     };
     if (m.route.agentDeviceId) out.follow_model.agent_device_id = m.route.agentDeviceId;
+    if (m.route.modelGroup) out.follow_model.model_group = m.route.modelGroup;
   }
   return out;
 }
@@ -3638,17 +3643,36 @@ async function pickPrFollowModel(settings, msg) {
 async function savePrFollowModel(settings, route) {
   var label = '';
   var device = route && typeof route.agentDeviceId === 'string' ? route.agentDeviceId : '';
+  var groupId = route && typeof route.modelGroup === 'string' ? route.modelGroup.trim() : '';
   try {
-    var res = await fetch('/agent-models' + (device ? '?agent_device_id=' + encodeURIComponent(device) : ''));
-    var list = res && res.ok !== false ? (await res.json()).models : null;
-    var hit = Array.isArray(list) && list.find(function (m) { return m && m.id === route.model && m.providerId === route.providerId; });
-    if (hit) label = hit.name + (hit.providerName ? ' · ' + hit.providerName : '');
-    if (hit && device) {
-      // 写上在哪里运行:电脑名;分享的位置名本身就是「供应商 · 分享者」,替换掉供应商那一段
-      var where = await fetch('/agent-models');
-      var locations = where && where.ok !== false ? (await where.json()).locations : null;
-      var place = Array.isArray(locations) && locations.find(function (l) { return l && l.agentDeviceId === device; });
-      if (place && place.name) label = device.indexOf('share:') === 0 ? hit.name + ' · ' + place.name : label + ' · ' + place.name;
+    var localData = null;
+    if (groupId || !device) {
+      var localRes = await fetch('/agent-models');
+      if (localRes && localRes.ok !== false) localData = await localRes.json();
+    }
+    if (groupId && localData && Array.isArray(localData.modelGroups)) {
+      var group = localData.modelGroups.find(function (g) { return g && g.id === groupId; });
+      if (group && typeof group.name === 'string' && group.name.trim()) label = group.name.trim();
+    }
+    if (!label) {
+      var catalogData = device ? null : localData;
+      if (device) {
+        var res = await fetch('/agent-models?agent_device_id=' + encodeURIComponent(device));
+        if (res && res.ok !== false) catalogData = await res.json();
+      }
+      var list = catalogData ? catalogData.models : null;
+      var hit = Array.isArray(list) && list.find(function (m) { return m && m.id === route.model && m.providerId === route.providerId; });
+      if (hit) label = hit.name + (hit.providerName ? ' · ' + hit.providerName : '');
+      if (hit && device) {
+        // 写上在哪里运行:电脑名;分享的位置名本身就是「供应商 · 分享者」,替换掉供应商那一段
+        if (!localData) {
+          var where = await fetch('/agent-models');
+          if (where && where.ok !== false) localData = await where.json();
+        }
+        var locations = localData ? localData.locations : null;
+        var place = Array.isArray(locations) && locations.find(function (l) { return l && l.agentDeviceId === device; });
+        if (place && place.name) label = device.indexOf('share:') === 0 ? hit.name + ' · ' + place.name : label + ' · ' + place.name;
+      }
     }
   } catch (e) { /* 名字只是展示,取不到用模型 id */ }
   var value = prFollowModelFrom({ route: route, label: label });
@@ -5194,6 +5218,7 @@ function scheduleConfigSnapshot(src) {
     modelAgentDeviceId: normScheduleStr(src && src.modelAgentDeviceId),
     fastMode: normFastMode(src && src.fastMode),
     effort: normScheduleStr(src && src.effort),
+    modelGroup: normScheduleStr(src && src.modelGroup),
   };
 }
 
@@ -5206,7 +5231,8 @@ function sameScheduleConfig(a, b) {
     a.providerId === b.providerId &&
     a.modelAgentDeviceId === b.modelAgentDeviceId &&
     a.fastMode === b.fastMode &&
-    a.effort === b.effort;
+    a.effort === b.effort &&
+    normScheduleStr(a.modelGroup) === normScheduleStr(b.modelGroup);
 }
 
 // Verify the live schedule still matches every setting written by
@@ -5333,8 +5359,16 @@ function buildCardScheduleInput(card, dir, model) {
     input.modelAgentDeviceId = model.agent_device_id || '';
     input.fastMode = model.fast_mode;
     if (model.effort) input.effort = model.effort;
+    if (typeof model.model_group === 'string' && model.model_group && model.model_group.length <= 64) {
+      input.modelGroup = model.model_group;
+    }
   }
   return input;
+}
+
+function isUnsupportedScheduleModelGroup(err) {
+  var msg = String(err && (err.message || err) || '');
+  return /unrecognized key[^\n]*\bmodelGroup\b|INVALID_ARGS[^\n]*\bmodelGroup\b|\bmodelGroup\b[^\n]*(?:not supported|unsupported|unknown|unrecognized)/i.test(msg);
 }
 
 function isUnsupportedBoundPluginEngineOverride(err) {
@@ -5352,9 +5386,29 @@ async function createCardSchedule(card, settings) {
     var created = await prSchedule('schedule_create', input);
     return { created: created, defaults: defaults, usedTaskModelFallback: false };
   } catch (err) {
-    if (!model || model.model_agent_kind !== 'acp' || !isUnsupportedBoundPluginEngineOverride(err)) throw err;
+    var retryErr = err;
+    if (input.modelGroup && isUnsupportedScheduleModelGroup(err)) {
+      var existingBeforeGroupFallback = await schedulesForPr(card);
+      if (existingBeforeGroupFallback.length > 0) throw err;
+      // Older hosts reject unknown modelGroup on strict schedule_create schemas;
+      // fall back to the concrete 6-field model route that accompanied it.
+      var withoutGroupModel = Object.assign({}, model);
+      delete withoutGroupModel.model_group;
+      var withoutGroupInput = buildCardScheduleInput(card, dir, withoutGroupModel);
+      var withoutGroupDefaults = scheduleConfigSnapshot(withoutGroupInput);
+      try {
+        return {
+          created: await prSchedule('schedule_create', withoutGroupInput),
+          defaults: withoutGroupDefaults,
+          usedTaskModelFallback: false,
+        };
+      } catch (nextErr) {
+        retryErr = nextErr;
+      }
+    }
+    if (!model || model.model_agent_kind !== 'acp' || !isUnsupportedBoundPluginEngineOverride(retryErr)) throw retryErr;
     var existing = await schedulesForPr(card);
-    if (existing.length > 0) throw err;
+    if (existing.length > 0) throw retryErr;
     // Older hosts or tasks that disallow explicit bound ACP overrides still accept
     // a bound schedule without model override fields, using the task's current model.
     var fallbackInput = buildCardScheduleInput(card, dir, null);

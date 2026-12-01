@@ -1580,6 +1580,70 @@ test('rate limits respect reset, deduplicate the episode, and remind after one d
   assert.equal(different.block, true);
 });
 
+test('TCP/路由断网归类为网络故障、跳过 Command failed 包装行，并支持 pr-status 提前自愈', async (t) => {
+  const now = 10_000_000;
+  const wrappedNoRoute = [
+    '[pr-snapshot] Command failed: gh api repos/acme/widgets/pulls/42 --include -H If-None-Match: "etag-123"',
+    'Get "https://api.github.com/repos/acme/widgets/pulls/42": dial tcp 4.237.22.34:443: connect: no route to host',
+  ].join('\n');
+
+  for (const [label, stderr] of [
+    ['no route to host', wrappedNoRoute],
+    ['network is unreachable', '[pr-snapshot] Command failed: gh api graphql\nPost "https://api.github.com/graphql": dial tcp 4.237.22.34:443: connect: network is unreachable'],
+    ['network is down', 'dial tcp 140.82.121.6:443: connect: network is down'],
+    ['connection refused', 'Get "https://api.github.com/repos/acme/widgets/pulls/42": proxyconnect tcp: dial tcp 127.0.0.1:7890: connect: connection refused'],
+    ['connection reset', 'read tcp 192.168.1.2:55123->140.82.121.6:443: read: connection reset by peer'],
+    ['unexpected EOF', 'Get "https://api.github.com/repos/acme/widgets/pulls/42": unexpected EOF'],
+  ]) {
+    const plan = snapshotFailurePlan({ code: 2, stderr }, null, now, 1);
+    assert.equal(plan.diagnosis.kind, 'network', `${label}: ${plan.diagnosis.summary}`);
+    assert.doesNotMatch(plan.diagnosis.summary, /\[pr-snapshot\] Command failed:/, `${label} summary must skip wrapper`);
+    assert.equal(plan.watchRetryAt, now, `${label} must arm watchRetryAt for early pr-status recovery`);
+  }
+
+  // Same outage alternating between DNS, timeout, and no-route shares one deduplication fingerprint.
+  const dnsPlan = snapshotFailurePlan({ code: 2, stderr: 'lookup api.github.com: no such host' }, null, now, 1);
+  const routePlan = snapshotFailurePlan({ code: 2, stderr: wrappedNoRoute }, null, now, 1);
+  assert.equal(routePlan.fingerprint, dnsPlan.fingerprint);
+  assert.equal(routePlan.diagnosis.summary, 'Network error reaching GitHub: dial tcp 4.237.22.34:443: connect: no route to host');
+
+  // Unknown failures also skip the [pr-snapshot] Command failed wrapper line in favor of the underlying error.
+  const unknownWrapped = snapshotFailurePlan(
+    {
+      code: 2,
+      stderr: '[pr-snapshot] Command failed: gh api repos/acme/widgets/pulls/42 --include -H If-None-Match: "abc"\nHTTP 502 Bad Gateway',
+    },
+    null,
+    now,
+    1,
+  );
+  assert.equal(unknownWrapped.diagnosis.kind, 'unknown');
+  assert.equal(unknownWrapped.diagnosis.summary, 'HTTP 502 Bad Gateway');
+  assert.equal(unknownWrapped.watchRetryAt, undefined);
+
+  // End-to-end gate check: wire CINDY_PR_CHECK_DIAGNOSIS stays within host 5-value enum,
+  // stderr leads with the real TCP cause, and a pr-status watch recovers immediately once network returns.
+  const fx = createFixture(t);
+  fx.setSnapshot(snap());
+  const blocked = await fx.run(['--max-snapshot-failures', '1'], {
+    FAKE_SNAPSHOT_EXIT: '2',
+    FAKE_SNAPSHOT_STDERR: wrappedNoRoute,
+  });
+  assert.equal(blocked.code, 1);
+  assert.match(blocked.stderr, /^\[pr-heartbeat-gate\] Network error reaching GitHub: dial tcp 4\.237\.22\.34:443: connect: no route to host;/);
+  const diagMatch = /CINDY_PR_CHECK_DIAGNOSIS (\{[^\n]+\})/.exec(blocked.stdout);
+  assert.ok(diagMatch, blocked.stdout);
+  assert.equal(JSON.parse(diagMatch[1]).kind, 'unknown');
+  assert.equal(fx.readState().snapshotWatchRetryAt, fx.now());
+
+  fx.advance(1);
+  fx.setTrigger({ kind: 'watch', source: 'pr-status', detail: PR_URL });
+  const recovered = await fx.run(['--pacing']);
+  assert.equal(recovered.code, 0, recovered.stderr);
+  assert.match(recovered.stdout, /CINDY_PRECHECK_OK/);
+  assert.equal(fx.readState().consecutiveSnapshotFailures, 0);
+});
+
 test('无效 JSON 与缺失的快照脚本都 fail-closed;快照不全时不打健康标记', async (t) => {
   const fx = createFixture(t);
   fx.setSnapshot(snap());

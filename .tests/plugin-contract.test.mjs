@@ -477,9 +477,14 @@ function validateIdMigrations(entries) {
   return entries;
 }
 
-function isUnpublishedMisakanetCopy(pluginDir, lastChange) {
-  // #356: only the official submission from #312 was rejected.
-  return pluginDir === 'misakanet' && lastChange === 'bfadffb3de352576d431a3279409cca82ad20dbc';
+function isRejectedUnpublishedSubmission(pluginDir, lastChange) {
+  const rejectedSubmissions = new Map([
+    // #356: only the official submission from #312 was rejected.
+    ['misakanet', 'bfadffb3de352576d431a3279409cca82ad20dbc'],
+    // #466: the official submission from #455 was rejected and archived before listing.
+    ['grok-agent', 'd3ee8d1c287ee135ee7729a1ac859d5d36c5a5d1'],
+  ]);
+  return rejectedSubmissions.get(pluginDir) === lastChange;
 }
 
 function validateReleaseDiff({ cwd = root, base = process.env.BASE_SHA, head = process.env.HEAD_SHA } = {}) {
@@ -510,7 +515,7 @@ function validateReleaseDiff({ cwd = root, base = process.env.BASE_SHA, head = p
     const afterDir = renamedRoots.get(pluginDir) ?? pluginDir;
     if (!targetRoots.has(afterDir)) {
       const lastChange = gitAt(['log', '-1', '--format=%H', base, '--', pluginDir]).trim();
-      assert.ok(isUnpublishedMisakanetCopy(pluginDir, lastChange),
+      assert.ok(isRejectedUnpublishedSubmission(pluginDir, lastChange),
         `${pluginDir}: deleting or renaming an official plugin requires an explicit Server migration`);
       continue;
     }
@@ -598,10 +603,14 @@ test('release diff permits a previously registered paired rename and unbumped ro
   }
 });
 
-test('only the unpublished MisakaNet submission may be removed without migration', () => {
-  const rejectedSubmission = 'bfadffb3de352576d431a3279409cca82ad20dbc';
-  assert.equal(isUnpublishedMisakanetCopy('misakanet', rejectedSubmission), true);
-  assert.equal(isUnpublishedMisakanetCopy('other-plugin', rejectedSubmission), false);
+test('only the exact rejected and unpublished submissions may be removed without migration', () => {
+  const misakanet = 'bfadffb3de352576d431a3279409cca82ad20dbc';
+  const grok = 'd3ee8d1c287ee135ee7729a1ac859d5d36c5a5d1';
+  assert.equal(isRejectedUnpublishedSubmission('misakanet', misakanet), true);
+  assert.equal(isRejectedUnpublishedSubmission('grok-agent', grok), true);
+  assert.equal(isRejectedUnpublishedSubmission('misakanet', grok), false);
+  assert.equal(isRejectedUnpublishedSubmission('grok-agent', misakanet), false);
+  assert.equal(isRejectedUnpublishedSubmission('other-plugin', grok), false);
 });
 
 test('release diff rejects unregistered or incomplete migrations and retains package gates', async (t) => {
@@ -612,6 +621,7 @@ test('release diff rejects unregistered or incomplete migrations and retains pac
     ['registration only in the rename PR', { baseMigrations: null, headMigrations: [fixtureMigration] }, /explicit Server migration/],
     ['deletion without replacement', { after: {} }, /explicit Server migration/],
     ['same MisakaNet ID introduced in a different commit', { before: { misakanet: {} }, after: {} }, /misakanet: deleting or renaming/],
+    ['same Grok Agent ID introduced in a different commit', { before: { 'grok-agent': {} }, after: {} }, /grok-agent: deleting or renaming/],
     ['replacement without deletion', { after: { ...before, ...after } }, /paired deletion and addition/],
     ['target already existed', { before: { ...before, 'new-plugin': {} } }, /paired deletion and addition/],
     ['different target', { after: { 'other-plugin': { version: '1.0.1' } } }, /explicit Server migration/],

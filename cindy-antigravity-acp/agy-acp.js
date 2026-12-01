@@ -22,6 +22,7 @@
 const os = require('node:os');
 const { createVerification } = require('./agy-verification.js');
 const { attachSteering } = require('./agy-steering.js');
+const { createRequestUsageRelay } = require('./agy-request-usage.js');
 const {
   ACCOUNT_DIR_EXIT_CODE,
   accountDirProblem,
@@ -162,6 +163,7 @@ function run(agyPath, options) {
       } : {}),
     }),
     verification,
+    createRequestUsageRelay(options && options.accountDir ? { accountDir: options.accountDir } : undefined),
   );
   child.stdin.on('error', () => {
     // EPIPE after agy exited; the exit handler takes care of shutting down.
