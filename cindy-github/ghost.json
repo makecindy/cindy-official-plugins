@@ -5,8 +5,8 @@
   "name": "GitHub",
   "description": "在 Cindy 中管理 GitHub 仓库、Issues、PR 和 Actions。提交 PR 时显示交互卡片，帮你发出 PR，并自动跟进 CI 和评审直到合并。默认使用本机 GitHub 登录，支持 github.com。",
   "whenToUse": "仅用于 github.com 仓库和链接，GitLab 实例请使用 GitLab。可查询或修改 issue 与 PR，提交和回复 code review，合并 PR，查看仓库、分支、commit 与文件，触发或查看 GitHub Actions，管理 release，搜索代码、仓库与用户，或下载 Actions 产物与日志。问用户要不要发 PR、发出后展示 PR 状态时用 PR 卡片。优先使用本机 GitHub 登录；在插件详情页连接账号，或配置备用 Token。",
-  "version": "1.5.73",
-  "releaseNotes": "新增默认关闭、本机所有仓库/PR 共用的受限 CI 恢复授权，可随时关闭；引用卡也可撤权。仅确认临时故障且正常 rerun 明确被权限拒绝时，允许对独占功能分支受限改写 SHA：同一故障一次、每 PR/电脑累计两次，到上限停止；预留前核对本地写入边界、只读 GitHub HTTPS 接收端及有效 hooks，回执须同步文件与完整父目录链。同时包含 PR 跟进 gate 修复（存在 merge_conflict 时未推送提交调用 --resume 不再被静默跳过，明确合并 base 解决冲突属常规跟进职责）与跟进模型变更同步更新活跃调度，沿用此前宿主语言本地化、独立任务交接、--wait 校验提示优化以及 Node.js 18+ 后不再标为「跟进待修复」的改进。",
+  "version": "1.6.0",
+  "releaseNotes": "新增默认关闭、本机所有仓库/PR 共用的受限 CI 恢复授权，可随时关闭；引用卡也可撤权。仅确认临时故障且正常 rerun 明确被权限拒绝时，允许对独占功能分支受限改写 SHA：同一故障一次、每 PR/电脑累计两次，到上限停止；预留前核对本地写入边界、只读 GitHub HTTPS 接收端及有效 hooks，回执须同步文件与完整父目录链。同时包含 PR 卡片三层作用域（本 PR > 本仓库 > 所有任务）设置与继承覆盖、目录 stat 缓存提速，延续一键暂停跟进、独立任务跟进解耦及 Node.js 18+ 下不再误标「跟进待修复」等特性。",
   "locales": {
     "en": "locales/en.json",
     "zh-CN": "locales/zh-CN.json",

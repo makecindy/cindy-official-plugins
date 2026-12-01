@@ -52,11 +52,15 @@ function readAutoMergePolicy(stateDir = defaultPrStateDir()) {
   try {
     const raw = JSON.parse(fs.readFileSync(autoMergePolicyPath(stateDir), 'utf8'));
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return emptyPolicy();
-    return {
+    const out = {
       version: POLICY_VERSION,
       prs: raw.prs && typeof raw.prs === 'object' && !Array.isArray(raw.prs) ? { ...raw.prs } : {},
       repos: raw.repos && typeof raw.repos === 'object' && !Array.isArray(raw.repos) ? { ...raw.repos } : {},
     };
+    if (raw.global && typeof raw.global === 'object' && !Array.isArray(raw.global) && raw.global.enabled === true) {
+      out.global = { ...raw.global };
+    }
+    return out;
   } catch {
     return emptyPolicy();
   }
@@ -92,9 +96,22 @@ function updateAutoMergePolicyFile(params, stateDir = defaultPrStateDir()) {
     throw new Error('Invalid policy update');
   }
   const op = params.op;
-  const repo = normalizeRepo(params.repo);
   const policy = readAutoMergePolicy(stateDir);
   const authorizedAt = Number.isFinite(Number(params.authorizedAt)) ? Number(params.authorizedAt) : Date.now();
+
+  if (op === 'set-global') {
+    const actor = normalizeActor(params.actor);
+    policy.global = { enabled: true, actor, authorizedAt };
+    writePolicyAtomic(autoMergePolicyPath(stateDir), policy);
+    return { ok: true, op };
+  }
+  if (op === 'clear-global') {
+    delete policy.global;
+    writePolicyAtomic(autoMergePolicyPath(stateDir), policy);
+    return { ok: true, op };
+  }
+
+  const repo = normalizeRepo(params.repo);
 
   if (op === 'set-pr') {
     const number = Number(params.number);
@@ -107,10 +124,20 @@ function updateAutoMergePolicyFile(params, stateDir = defaultPrStateDir()) {
     policy.prs[`${repo}#${number}`] = {
       repo,
       number,
+      enabled: true,
       actor,
       base,
       ...(method ? { method } : {}),
       authorizedAt,
+    };
+  } else if (op === 'deny-pr') {
+    const number = Number(params.number);
+    if (!Number.isInteger(number) || number <= 0) throw new Error('Invalid PR number');
+    policy.prs[`${repo}#${number}`] = {
+      repo,
+      number,
+      enabled: false,
+      updatedAt: authorizedAt,
     };
   } else if (op === 'clear-pr') {
     const number = Number(params.number);
@@ -118,7 +145,9 @@ function updateAutoMergePolicyFile(params, stateDir = defaultPrStateDir()) {
     delete policy.prs[`${repo}#${number}`];
   } else if (op === 'set-repo') {
     const actor = normalizeActor(params.actor);
-    policy.repos[repo] = { repo, actor, authorizedAt };
+    policy.repos[repo] = { repo, enabled: true, actor, authorizedAt };
+  } else if (op === 'deny-repo') {
+    policy.repos[repo] = { repo, enabled: false, updatedAt: authorizedAt };
   } else if (op === 'clear-repo') {
     delete policy.repos[repo];
   } else {
