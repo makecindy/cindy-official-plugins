@@ -118,6 +118,7 @@ const {
 const { createSteeringRelay } = require('./agy-steering.js');
 const { APP_DATA_DIR_NAME, appDataDirOf } = require('./agy-account-dir.js');
 const { accountErrorRelay, classifyAccountErrorResponse, isolationViolationLine } = require('./agy-account-errors.js');
+const { createRequestUsageRelay } = require('./agy-request-usage.js');
 const { CLOSE_BUDGET_MS, warmMcpServers } = require('./mcp-warmup.js');
 
 const REMOTE_WORKSPACE_ARG = '--cindy-remote-workspace';
@@ -811,6 +812,7 @@ function startRemoteWorkspace(agyPath, host) {
           { type: 'text', text: `Additional instructions for this resumed task:\n${instructions}\n` }, ...prompt,
         ] } };
         errorRelay.request(amended);
+        requestUsageRelay.request(amended);
         const handled = steering.handleClientMessage(amended);
         if (handled) {
           if (handled.toClient) toClient(handled.toClient);
@@ -819,6 +821,7 @@ function startRemoteWorkspace(agyPath, host) {
         return;
       }
       errorRelay.request(message);
+      requestUsageRelay.request(message);
       const handled = steering.handleClientMessage(message);
       if (handled) {
         if (handled.toClient) toClient(handled.toClient);
@@ -912,6 +915,7 @@ function startRemoteWorkspace(agyPath, host) {
       },
     } : {}),
   });
+  const requestUsageRelay = createRequestUsageRelay(host.accountDir ? { accountDir: host.accountDir } : undefined);
 
   const launch = (args, launchOptions) => {
     const isolate = Boolean(launchOptions && launchOptions.isolate);
@@ -1104,6 +1108,7 @@ function startRemoteWorkspace(agyPath, host) {
         if (finished || stopCode !== null || stdinEnded || agentExited || phase !== 'warming') return;
         const opened = { ...sessionRequest, params: { ...sessionRequest.params, mcpServers } };
         errorRelay.request(opened);
+        requestUsageRelay.request(opened);
         toAgent(opened);
         phase = 'opening-session';
       };
@@ -1115,6 +1120,7 @@ function startRemoteWorkspace(agyPath, host) {
         failOpen(message.error);
         return;
       }
+      requestUsageRelay.response(message);
       const classified = errorRelay.response(message, (item) => toClient(item, agent.stdout));
       if (classified !== message) toClient(classified, agent.stdout);
       else toClientLine(line, agent.stdout);
@@ -1128,9 +1134,11 @@ function startRemoteWorkspace(agyPath, host) {
       const handled = steering.handleAgentResponse(message);
       if (handled.action === 'drop') return;
       if (handled.action === 'reply') {
+        requestUsageRelay.response(handled.message);
         toClient(errorRelay.response(handled.message, flushHeld), agent.stdout);
         return;
       }
+      requestUsageRelay.response(message);
       const classified = errorRelay.response(message, flushHeld);
       if (classified !== message) {
         toClient(classified, agent.stdout);
@@ -1170,6 +1178,14 @@ function startRemoteWorkspace(agyPath, host) {
             for (const item of action.flush) toClient(item, agent.stdout);
           }
           if (action.hold) return;
+        }
+        const enriched = requestUsageRelay.notification(message);
+        if (enriched) {
+          if (enriched.before) {
+            for (const item of enriched.before) toClient(item, agent.stdout);
+          }
+          toClient(enriched.message, agent.stdout);
+          return;
         }
       }
       toClientLine(line, agent.stdout);
@@ -1215,6 +1231,14 @@ function startRemoteWorkspace(agyPath, host) {
       const action = errorRelay.notification(outgoing);
       if (action?.flush) {
         for (const item of action.flush) toClient(item, agent.stdout);
+      }
+      const enriched = requestUsageRelay.notification(outgoing);
+      if (enriched) {
+        if (enriched.before) {
+          for (const item of enriched.before) toClient(item, agent.stdout);
+        }
+        toClient(enriched.message, agent.stdout);
+        return;
       }
     }
     if (verdict.type === 'mcp' || adapted?.action === 'replace') {
