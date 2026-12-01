@@ -1101,6 +1101,8 @@ export function eventReport(events, snap, exhausted = false) {
       lines.push(`- ${base} moved to ${String(e.sha).slice(0, 7)} while checks are failing${commit}. If the failure came from ${base}, check for its fix on the updated base; if present, merge, verify and push, then confirm CI starts on the new head. Re-running the old head does not bring in the fix.${uncoveredNote}`);
     } else if (e.kind === 'merge-queue') {
       lines.push(`- Merge queue problem: ${e.blockers.join(', ')}${e.reason ? ` (reason: ${e.reason})` : ''}.`);
+    } else if (e.kind === 'auto-merge-notice') {
+      lines.push(`- ${e.detail}`);
     }
   }
   if (exhausted) {
@@ -1117,9 +1119,26 @@ function eventKey(events) {
     if (e.kind === 'merge-queue') return `${e.kind}:${e.blockers.join(',')}`;
     if (e.kind === 'wait-changed') return `${e.kind}:${e.signature}`;
     if (e.kind === 'base-moved') return `${e.kind}:${e.sha}`;
+    if (e.kind === 'auto-merge-notice') return e.key;
     return e.kind;
   });
   return createHash('sha256').update(parts.sort().join('\n')).digest('hex').slice(0, 16);
+}
+
+function autoMergeNoticeFor(attempt) {
+  if (!attempt) return null;
+  const { sha, status, reason } = attempt;
+  let detail;
+  if (status === 'ineligible') {
+    detail = `auto-merge unavailable (${reason}); check branch rules or account permissions`;
+  } else if (status === 'rejected') {
+    detail = `auto-merge rejected (${reason}); will not retry this head`;
+  } else if (status === 'unknown') {
+    detail = `auto-merge outcome unknown (${reason}); check PR status manually, will not auto-retry this head`;
+  } else {
+    return null;
+  }
+  return { kind: 'auto-merge-notice', key: `auto-merge:${sha}:${status}:${reason}`, reason: `auto-merge-${status}`, detail };
 }
 
 /**
@@ -1149,6 +1168,7 @@ export function decide({
   maxSilenceMs = DEFAULT_MAX_SILENCE_HOURS * 3_600_000,
   settle = null,
   autoMergeEnqueued = false,
+  autoMergeAttempt = null,
 }) {
   const lastKnownConflicting =
     typeof previous?.lastKnownConflicting === 'boolean' ? previous.lastKnownConflicting : null;
@@ -1236,6 +1256,11 @@ export function decide({
       .filter((e) => e.kind !== 'checks-failed' || e.failed.length > 0);
   }
   if (waiting.changed.length > 0) result.events.push({ kind: 'wait-changed', changes: waiting.changed, signature: waiting.signature });
+  const autoMergeNotice = !snap.isDraft && autoMergeAttempt?.sha === snap.latestCommitOid
+    ? autoMergeNoticeFor(autoMergeAttempt) : null;
+  const hasAutoMergeNotice = autoMergeNotice && autoMergeNotice.key !== baseline.autoMergeNoticeKey;
+  if (baseline.autoMergeNoticeKey) result.next.autoMergeNoticeKey = baseline.autoMergeNoticeKey;
+  if (hasAutoMergeNotice) result.events.push(autoMergeNotice);
   // Absorbed base commits must not reset the comment-loop guard.
   const commentsOnly = result.events.length > 0 && result.events.every((e) => e.kind === 'remarks');
   const progress = baseline.headSha !== result.next.headSha || (result.events.length > 0 && !commentsOnly);
@@ -1404,7 +1429,7 @@ export function decide({
   // 推送后收齐再叫醒:新提交上要等的 bot reviewer 还没全部给出结果、也没超过收齐窗口时,
   // 只由 bot 与检查产生的新事件先压着(watch 不推进,下一轮连同新到的一起报);人的留言、
   // 合并队列问题和草稿变化不压。已放行未确认的更新照常走重试,不在这里压。
-  if (result.events.length > 0 && !pendingWatch && settle?.open && !breaksSettle(result.events)) {
+  if (result.events.length > 0 && !pendingWatch && settle?.open && !hasAutoMergeNotice && !breaksSettle(result.events)) {
     const kinds = [...new Set(result.events.map((e) => e.kind))];
     return skip(
       'settling',
@@ -1445,10 +1470,13 @@ export function decide({
   }
   if (result.events.length > 0) {
     const kinds = [...new Set(result.events.map((e) => e.kind))];
-    const reason = result.exhausted ? 'comment-limit' : kinds.length === 1 && kinds[0].startsWith('draft-') ? kinds[0] : 'changed';
+    const reason = result.exhausted ? 'comment-limit'
+      : hasAutoMergeNotice ? autoMergeNotice.reason
+        : kinds.length === 1 && kinds[0].startsWith('draft-') ? kinds[0] : 'changed';
+    if (hasAutoMergeNotice) result.next.autoMergeNoticeKey = autoMergeNotice.key;
     const delivery = passPending(
       reason,
-      `events=[${kinds.join(',')}]; verdict=${snap.verdict}`,
+      `events=[${kinds.join(',')}]; verdict=${snap.verdict}${hasAutoMergeNotice ? `; ${autoMergeNotice.reason}: ${autoMergeNotice.detail}` : ''}`,
       eventReport(result.events, snap, result.exhausted),
       eventKey(result.events),
       result.next,
@@ -2266,7 +2294,6 @@ async function gateMain(argv, ctx) {
   let autoMergeAttempt = autoMergeAttempts[snap.latestCommitOid] ?? null;
   // 零队列直合/自动入队(显式授权时才启用,默认关闭):在进目标会话队列前、经完整全绿与实时规则复核后直合或入队远端 PR。
   let autoMergeDetail = null;
-  let autoMergeForcePass = false;
   let autoMergeEnqueued = false;
   if (!diagnostic && autoMergePolicy && isSnapshotEligibleForAutoMerge(snap, settle)) {
     const policyMatch = matchAutoMergePolicy(autoMergePolicy, {
@@ -2276,7 +2303,6 @@ async function gateMain(argv, ctx) {
       baseRefName: snap.baseRefName,
     });
     if (policyMatch && !hasBlockedAutoMergeAttempt({ autoMergeAttempts }, snap.latestCommitOid)) {
-      const priorAttempt = autoMergeAttempts[snap.latestCommitOid] ?? null;
       const mergeRes = await ctx.runAutoMerge({
         repo: args.repo,
         number: args.number,
@@ -2344,8 +2370,6 @@ async function gateMain(argv, ctx) {
           reason: mergeRes.reason,
           at: now,
         };
-        autoMergeDetail = `auto-merge rejected (${mergeRes.reason}); will not retry this head`;
-        autoMergeForcePass = true;
       } else if (mergeRes.outcome === 'unknown') {
         autoMergeAttempt = {
           sha: mergeRes.sha,
@@ -2355,11 +2379,8 @@ async function gateMain(argv, ctx) {
           reason: mergeRes.reason,
           at: now,
         };
-        autoMergeDetail = `auto-merge outcome unknown (${mergeRes.reason}); check PR status manually, will not auto-retry this head`;
-        autoMergeForcePass = true;
       } else if (mergeRes.outcome === 'not-eligible' && mergeRes.reason) {
         if (isPersistentAutoMergeIneligible(mergeRes.reason)) {
-          const alreadyNotified = priorAttempt?.status === 'ineligible' && priorAttempt?.reason === mergeRes.reason;
           autoMergeAttempt = {
             sha: snap.latestCommitOid,
             status: 'ineligible',
@@ -2367,8 +2388,6 @@ async function gateMain(argv, ctx) {
             reason: mergeRes.reason,
             at: now,
           };
-          autoMergeDetail = `auto-merge unavailable (${mergeRes.reason}); check branch rules or account permissions`;
-          if (!alreadyNotified) autoMergeForcePass = true;
         } else {
           autoMergeDetail = `auto-merge skipped (${mergeRes.reason})`;
         }
@@ -2387,16 +2406,10 @@ async function gateMain(argv, ctx) {
     maxSilenceMs: args.maxSilenceMs,
     settle,
     autoMergeEnqueued,
+    autoMergeAttempt,
   });
   if (autoMergeDetail) {
-    if (autoMergeForcePass && decision.exitCode === EXIT_SKIP) {
-      decision.exitCode = EXIT_PASS;
-      decision.reason = autoMergeAttempt?.status === 'unknown'
-        ? 'auto-merge-unknown'
-        : autoMergeAttempt?.status === 'ineligible'
-          ? 'auto-merge-ineligible'
-          : 'auto-merge-rejected';
-    } else if (autoMergeEnqueued && decision.exitCode === EXIT_SKIP) {
+    if (autoMergeEnqueued && decision.exitCode === EXIT_SKIP) {
       decision.reason = 'auto-enqueued';
     }
     decision.detail = decision.detail ? `${decision.detail}; ${autoMergeDetail}` : autoMergeDetail;

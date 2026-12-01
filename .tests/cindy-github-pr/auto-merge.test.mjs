@@ -404,7 +404,20 @@ test('runGate executes zero-queue auto-merge only when explicitly authorized, ne
     assert.equal(codeU1, 0);
     assert.match(outU, /auto-merge outcome unknown/);
 
-    // Second tick (even with a brand new schedule firstScheduleId) MUST NOT retry SHA_A!
+    outU = '';
+    const unknownReplay = await runGate(['https://github.com/octo/repo-u/pull/7', '--snapshot', fakeSnapPath, '--state-dir', dir, '--no-pacing'], {
+      now: () => 24_000,
+      runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(snapU), stderr: '' }),
+      runProbe,
+      readTrigger: async () => null,
+      runAutoMerge: async () => assert.fail('replaying the notice must not retry the write'),
+      out: (s) => { outU += s; },
+      err: () => {},
+    });
+    assert.equal(unknownReplay, 0);
+    assert.match(outU, /auto-merge outcome unknown/);
+
+    // Even a brand new schedule firstScheduleId MUST NOT retry SHA_A.
     await runGate(['https://github.com/octo/repo-u/pull/7', '--snapshot', fakeSnapPath, '--state-dir', dir, '--no-pacing'], {
       now: () => 25_000,
       runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(snapU), stderr: '' }),
@@ -886,8 +899,7 @@ test('runGate handles zero-token auto-enqueued, persistent auto-merge-ineligible
       }).then((code) => ({ code, stdout }));
     };
 
-    // First look on already-READY PR wakes and reports auto-merge unavailable; ack it, then verify
-    // next ineligible tick does NOT keep spamming or bypassing probe.
+    // First look on already-READY PR wakes and reports auto-merge unavailable.
     const b1 = await runBlocked(40_000);
     assert.equal(b1.code, 0);
     assert.equal(blockedCalls, 1);
@@ -895,20 +907,27 @@ test('runGate handles zero-token auto-enqueued, persistent auto-merge-ineligible
     const bState = JSON.parse(fs.readFileSync(stateFilePath(dir, 'octo/blocked-repo', 3), 'utf8'));
     assert.equal(bState.autoMergeAttempts[SHA_A].status, 'ineligible');
     assert.equal(bState.autoMergeAttempts[SHA_A].reason, 'update-ruleset-blocked');
+    assert.equal(bState.watch.autoMergeNoticeKey, undefined);
+    assert.ok(bState.pendingWatch.autoMergeNoticeKey);
     assert.equal(
       shouldBypassProbeForAutoMerge(bState, readAutoMergePolicy(dir), { repo: 'octo/blocked-repo', number: 3 }),
       false,
     );
+    const replay = await runBlocked(45_000);
+    assert.equal(replay.code, 0, 'a deferred run does not acknowledge the notice');
+    assert.match(replay.stdout, /auto-merge unavailable \(update-ruleset-blocked\)/);
     await runGate([blockedUrl, '--ack', '--snapshot', fakeSnapPath, '--state-dir', dir], {
-      now: () => 40_500,
+      now: () => 45_500,
       runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(blockedSnap), stderr: '' }),
       runProbe: async () => ({ code: 0, stdout: '{}', stderr: '' }),
       readTrigger: async () => null,
       out: () => {},
       err: () => {},
     });
-    const b2 = await runBlocked(45_000);
+    const b2 = await runBlocked(50_000);
     assert.equal(b2.code, 2, 'already-notified persistent ineligibility does not re-wake every tick');
+    const b3 = await runBlocked(55_000);
+    assert.equal(b3.code, 2, 'a quiet observation retains the acknowledged notice');
 
     // 3. Quiet bot settle: an expected bot that never starts reviewing unblocks auto-merge after
     //    AUTO_MERGE_QUIET_SETTLE_MS instead of holding 20 minutes.
