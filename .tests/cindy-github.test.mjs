@@ -2047,6 +2047,233 @@ test('card-managed scheduling forwards modelGroup, preserves stop authority, and
   assert.equal(overLimit.createAttempts[0].model, 'gpt-6.2-sol');
 });
 
+test('changing or clearing global followModel syncs all unmodified live PR schedules without clobbering user edits', async () => {
+  const initialRoute = { agentKind: 'codex', providerId: 'openai-sub', model: 'gpt-6.2-sol', effort: 'xhigh', fastMode: false };
+  const autoRoute = { agentKind: 'codex', providerId: 'xd', model: 'auto', effort: 'high', fastMode: false };
+  const scheduler = followScheduler();
+  const multiGithub = (request) => {
+    const vars = JSON.parse(request.body).variables;
+    return jsonResponse({ data: { repository: { pullRequest: {
+      number: vars.number, title: `PR #${vars.number}`, url: `https://github.com/${vars.owner}/${vars.name}/pull/${vars.number}`,
+      state: 'OPEN', isDraft: false, merged: false, mergeStateStatus: 'CLEAN', reviewDecision: null, baseRefName: 'main',
+      commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+      reviewThreads: { nodes: [] },
+    } } } });
+  };
+  const runtime = createPrRuntime({
+    github: multiGithub,
+    hostApi: scheduler.hostApi,
+    pickModel: async () => ({ ok: false, errorCode: 'CANCELLED' }),
+    kv: { prCard: { autoFollow: true, followModel: { route: initialRoute, label: 'GPT-6.2-Sol · OpenAI' } } },
+    agentModels: [
+      { id: 'auto', name: 'Auto', providerId: 'xd', providerName: 'Cindy AI · 心动' },
+      { id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', providerId: 'openai-sub', providerName: 'OpenAI' },
+    ],
+  });
+
+  // Publish three PRs in separate sessions: #7 active, #8 paused, #9 later manually edited in Automation.
+  const c7 = await runtime.tool({ repo: 'octo/repo', head: 'feat/7', base: 'main', session_context: { session_id: 's1' } });
+  assert.equal((await runtime.tool({ card_id: c7.callId, pr: 7, published: true, session_context: { session_id: 's1' } })).reply.result.follow_state, 'active');
+  const c8 = await runtime.tool({ repo: 'octo/repo', head: 'feat/8', base: 'main', session_context: { session_id: 's2' } });
+  assert.equal((await runtime.tool({ card_id: c8.callId, pr: 8, published: true, session_context: { session_id: 's2' } })).reply.result.follow_state, 'active');
+  const c9 = await runtime.tool({ repo: 'octo/repo', head: 'feat/9', base: 'main', session_context: { session_id: 's3' } });
+  assert.equal((await runtime.tool({ card_id: c9.callId, pr: 9, published: true, session_context: { session_id: 's3' } })).reply.result.follow_state, 'active');
+
+  scheduler.rows.get('sch-2').status = 'paused';
+  scheduler.rows.get('sch-3').model = 'claude-opus-5-5';
+  scheduler.rows.get('sch-3').providerId = 'anthropic';
+  scheduler.rows.get('sch-3').agentKind = 'claude-code';
+  scheduler.rows.get('sch-3').modelAgentKind = 'claude-code';
+
+  // Switching followModel on PR #7 syncs both #7 (active) and #8 (paused) while leaving #9's manual edit intact.
+  await runtime.click(c7.callId, 'prui:settings', { sessionId: 's1' });
+  await runtime.click(c7.callId, 'prset:modelPick', { sessionId: 's1', modelSelection: autoRoute });
+
+  assert.equal(scheduler.rows.get('sch-1').providerId, 'xd');
+  assert.equal(scheduler.rows.get('sch-1').model, 'auto');
+  assert.equal(scheduler.rows.get('sch-1').effort, 'high');
+  assert.equal(scheduler.rows.get('sch-2').providerId, 'xd');
+  assert.equal(scheduler.rows.get('sch-2').model, 'auto');
+  assert.equal(scheduler.rows.get('sch-2').effort, 'high');
+  assert.equal(scheduler.rows.get('sch-2').status, 'paused');
+  assert.equal(scheduler.rows.get('sch-3').model, 'claude-opus-5-5');
+  assert.equal(scheduler.rows.get('sch-3').providerId, 'anthropic');
+
+  // Cancelled picker triggers zero schedule_update calls.
+  const updatesBeforeCancel = scheduler.updateAttempts.length;
+  await runtime.click(c7.callId, 'prset:modelPick', { sessionId: 's1' });
+  assert.equal(scheduler.updateAttempts.length, updatesBeforeCancel);
+
+  // Clearing followModel (跟随当前任务) sends null (never '') for nullable enum/string fields and clears both live schedules.
+  await runtime.click(c7.callId, 'prset:modelTask', { sessionId: 's1' });
+  const clearPatches = scheduler.updateAttempts.slice(updatesBeforeCancel);
+  assert.equal(clearPatches.length, 2);
+  for (const patch of clearPatches) {
+    assert.equal(patch.agentKind, 'codex');
+    assert.equal(patch.modelAgentKind, null);
+    assert.equal(patch.model, null);
+    assert.equal(patch.providerId, null);
+    assert.equal(patch.modelAgentDeviceId, null);
+    assert.equal(patch.effort, null);
+    assert.equal(patch.fastMode, false);
+  }
+  assert.equal(scheduler.rows.get('sch-1').model, undefined);
+  assert.equal(scheduler.rows.get('sch-1').modelAgentKind, undefined);
+  assert.equal(scheduler.rows.get('sch-2').model, undefined);
+  assert.equal(scheduler.rows.get('sch-2').modelAgentKind, undefined);
+
+  // Re-enabling lastFollowModel via prset:model syncs both schedules back to Auto · Cindy AI.
+  await runtime.click(c7.callId, 'prset:model', { sessionId: 's1' });
+  assert.equal(scheduler.rows.get('sch-1').model, 'auto');
+  assert.equal(scheduler.rows.get('sch-1').providerId, 'xd');
+  assert.equal(scheduler.rows.get('sch-2').model, 'auto');
+  assert.equal(scheduler.rows.get('sch-2').providerId, 'xd');
+
+  // Stop authority stays intact on both #7 and #8 after repeated live model syncs.
+  await runtime.click(c7.callId, 'pr:stop', { sessionId: 's1' });
+  assert.equal(scheduler.rows.has('sch-1'), false);
+  scheduler.rows.get('sch-2').status = 'active';
+  await runtime.tool({ card_id: c8.callId, pr: 8, session_context: { session_id: 's2' } });
+  await runtime.click(c8.callId, 'pr:stop', { sessionId: 's2' });
+  assert.equal(scheduler.rows.has('sch-2'), false);
+});
+
+test('live followModel sync clears modelGroup, degrades on older hosts, and falls back to task model when bound ACP is rejected', async () => {
+  const grouped = {
+    agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', effort: 'high', fastMode: false, modelGroup: 'pr-follow',
+  };
+  const concreteSame = {
+    agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', effort: 'high', fastMode: false,
+  };
+  const acpRoute = {
+    agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon', effort: 'xhigh', fastMode: false,
+  };
+
+  let rejectModelGroupOnUpdate = false;
+  let rejectAcpOnUpdate = false;
+  const scheduler = followScheduler({
+    onUpdate(args) {
+      if (rejectModelGroupOnUpdate && Object.prototype.hasOwnProperty.call(args, 'modelGroup')) {
+        return { ok: false, errorCode: 'INVALID_ARGS', message: "Unrecognized key(s) in object: 'modelGroup'" };
+      }
+      if (rejectAcpOnUpdate && args.modelAgentKind === 'acp') {
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'This task cannot switch to or from a plugin engine' };
+      }
+      return null;
+    },
+  });
+  const runtime = createPrRuntime({
+    github: prGraphql({ number: 7 }),
+    hostApi: scheduler.hostApi,
+    kv: { prCard: { autoFollow: true, followModel: { route: grouped, label: 'PR跟进' } } },
+    agentModels: [
+      { id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', providerId: 'openai', providerName: 'OpenAI' },
+    ],
+    agentModelGroups: [{ id: 'pr-follow', name: 'PR跟进', strategy: 'order', candidateCount: 2 }],
+  });
+
+  const c7 = await runtime.tool({ repo: 'octo/repo', head: 'feat/7', base: 'main' });
+  assert.equal((await runtime.tool({ card_id: c7.callId, pr: 7, published: true })).reply.result.follow_state, 'active');
+  assert.equal(scheduler.rows.get('sch-1').modelGroup, 'pr-follow');
+
+  // Switching from modelGroup to the same concrete 6-field route sends modelGroup: null to clear it.
+  await runtime.click(c7.callId, 'prui:settings');
+  await runtime.click(c7.callId, 'prset:modelPick', { modelSelection: concreteSame });
+  assert.equal(scheduler.updateAttempts.at(-1).modelGroup, null);
+  assert.equal(scheduler.rows.get('sch-1').modelGroup, undefined);
+
+  // Older host rejecting modelGroup on schedule_update retries once without modelGroup and keeps Stop authority.
+  rejectModelGroupOnUpdate = true;
+  const groupedClaude = {
+    agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-5-5', effort: '', fastMode: false, modelGroup: 'pr-follow',
+  };
+  const beforeGroupRetry = scheduler.updateAttempts.length;
+  await runtime.click(c7.callId, 'prset:modelPick', { modelSelection: groupedClaude });
+  const retryAttempts = scheduler.updateAttempts.slice(beforeGroupRetry);
+  assert.equal(retryAttempts.length, 2);
+  assert.equal(retryAttempts[0].modelGroup, 'pr-follow');
+  assert.equal(retryAttempts[0].effort, null);
+  assert.equal(retryAttempts[1].modelGroup, undefined);
+  assert.equal(scheduler.rows.get('sch-1').model, 'claude-sonnet-5-5');
+  assert.equal(scheduler.rows.get('sch-1').modelAgentKind, 'claude-code');
+  assert.equal(scheduler.rows.get('sch-1').effort, undefined);
+
+  // Bound task rejecting ACP falls back to clearing override to task model and sets prFollowModelFallback notice.
+  rejectModelGroupOnUpdate = false;
+  rejectAcpOnUpdate = true;
+  await runtime.click(c7.callId, 'prset:modelPick', { modelSelection: acpRoute });
+  assert.equal(scheduler.rows.get('sch-1').model, undefined);
+  assert.equal(scheduler.rows.get('sch-1').modelAgentKind, undefined);
+  assert.ok(visibleText(runtime.lastCard(c7.callId).html).includes(zhCopy.prFollowModelFallback));
+
+  // Explicitly choosing task model clears the fallback notice without an unnecessary schedule_update.
+  const beforeClearNotice = scheduler.updateAttempts.length;
+  await runtime.click(c7.callId, 'prset:modelTask');
+  assert.equal(scheduler.updateAttempts.length, beforeClearNotice);
+  assert.ok(!visibleText(runtime.lastCard(c7.callId).html).includes(zhCopy.prFollowModelFallback));
+
+  // Stop authority still works after all retries and fallbacks.
+  await runtime.click(c7.callId, 'pr:stop');
+  assert.equal(scheduler.rows.has('sch-1'), false);
+});
+
+test('live followModel sync discovers peer cards across localized prompts and falls back to schedule_get when schedule_list fails', async () => {
+  const initialRoute = { agentKind: 'codex', providerId: 'openai-sub', model: 'gpt-6.2-sol', effort: 'xhigh', fastMode: false };
+  const autoRoute = { agentKind: 'codex', providerId: 'xd', model: 'auto', effort: 'high', fastMode: false };
+
+  // Localized prompts (ja / ko / en) created in another session are discovered via schedule_list.
+  for (const locale of ['en', 'ja', 'ko']) {
+    const scheduler = followScheduler();
+    const multiGithub = (request) => {
+      const vars = JSON.parse(request.body).variables;
+      return jsonResponse({ data: { repository: { pullRequest: {
+        number: vars.number, title: `PR #${vars.number}`, url: `https://github.com/${vars.owner}/${vars.name}/pull/${vars.number}`,
+        state: 'OPEN', isDraft: false, merged: false, mergeStateStatus: 'CLEAN', reviewDecision: null, baseRefName: 'main',
+        commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+        reviewThreads: { nodes: [] },
+      } } } });
+    };
+    const runtime = createPrRuntime({
+      locale,
+      github: multiGithub,
+      hostApi: scheduler.hostApi,
+      kv: { prCard: { autoFollow: true, followModel: { route: initialRoute, label: 'GPT-6.2-Sol · OpenAI' } } },
+    });
+    const peer = await runtime.tool({ repo: 'octo/repo', head: 'feat/peer', base: 'main', session_context: { session_id: 's-peer' } });
+    assert.equal((await runtime.tool({ card_id: peer.callId, pr: 11, published: true, session_context: { session_id: 's-peer' } })).reply.result.follow_state, 'active');
+    const prePublish = await runtime.tool({ repo: 'octo/repo', head: 'feat/new', base: 'main', session_context: { session_id: 's-cur' } });
+    await runtime.click(prePublish.callId, 'prui:settings', { sessionId: 's-cur' });
+    await runtime.click(prePublish.callId, 'prset:modelPick', { sessionId: 's-cur', modelSelection: autoRoute });
+    assert.equal(scheduler.rows.get('sch-1').model, 'auto', `locale=${locale} should sync peer schedule`);
+    assert.equal(scheduler.rows.get('sch-1').providerId, 'xd');
+  }
+
+  // When schedule_list fails transiently, the current card still syncs via schedule_get.
+  let failList = false;
+  const fallbackScheduler = followScheduler();
+  const wrappedHostApi = {
+    ...fallbackScheduler.hostApi,
+    host: {
+      async call(server, tool, args) {
+        if (tool === 'schedule_list' && failList) throw new Error('temporary list error');
+        return fallbackScheduler.hostApi.host.call(server, tool, args);
+      },
+    },
+  };
+  const fallbackRuntime = createPrRuntime({
+    github: prGraphql({ number: 7 }),
+    hostApi: wrappedHostApi,
+    kv: { prCard: { autoFollow: true, followModel: { route: initialRoute, label: 'GPT-6.2-Sol · OpenAI' } } },
+  });
+  const c7 = await fallbackRuntime.tool({ repo: 'octo/repo', head: 'feat/7', base: 'main' });
+  assert.equal((await fallbackRuntime.tool({ card_id: c7.callId, pr: 7, published: true })).reply.result.follow_state, 'active');
+  failList = true;
+  await fallbackRuntime.click(c7.callId, 'prui:settings');
+  await fallbackRuntime.click(c7.callId, 'prset:modelPick', { modelSelection: autoRoute });
+  assert.equal(fallbackScheduler.rows.get('sch-1').model, 'auto');
+  assert.equal(fallbackScheduler.rows.get('sch-1').providerId, 'xd');
+});
+
 test('a click the agent clearly did not receive keeps the ask card; an unclear one stays in progress', async () => {
   const cases = [
     [() => ({ ok: false, errorCode: 'TOKEN_EXPIRED' }), {}, zhCopy.prHandoffFailed],
@@ -2802,6 +3029,9 @@ function followScheduler(options = {}) {
   const runs = new Map();
   const calls = [];
   const createAttempts = [];
+  const updateAttempts = [];
+  const VALID_AGENTS = new Set(['codex', 'claude-code', 'pi', 'acp']);
+  const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
   const hostApi = {
     host: { async call(server, tool, args) {
       assert.equal(server, 'cindy_scheduler');
@@ -2821,10 +3051,49 @@ function followScheduler(options = {}) {
           data = { ...data, id: 'created-receipt' };
         } else {
         if (options.reject) throw new Error('scheduler unavailable');
-        data = { ...args, id: 'sch-1', status: 'active', updatedAt: 1000 };
+        let id = 'sch-1';
+        if (rows.has(id)) {
+          let n = 2;
+          while (rows.has(`sch-${n}`)) n++;
+          id = `sch-${n}`;
+        }
+        data = { ...args, id, status: 'active', updatedAt: 1000 };
         rows.set(data.id, data);
         if (options.loseCreateReceipt) throw new Error('lost receipt');
         }
+      } else if (tool === 'schedule_update') {
+        updateAttempts.push(JSON.parse(JSON.stringify(args)));
+        if (options.onUpdate) {
+          const override = options.onUpdate(args, rows, updateAttempts);
+          if (override) return { content: [{ type: 'text', text: JSON.stringify(override) }] };
+        }
+        if (options.failUpdate) throw new Error('update unavailable');
+        const row = rows.get(args.id);
+        if (!row) throw new Error('Schedule not found: ' + args.id);
+        if (args.agentKind !== undefined && !VALID_AGENTS.has(args.agentKind)) {
+          return { content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS', message: 'Invalid enum value agentKind' }) }] };
+        }
+        if (args.modelAgentKind !== undefined && args.modelAgentKind !== null && !VALID_AGENTS.has(args.modelAgentKind)) {
+          return { content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS', message: 'Invalid enum value modelAgentKind' }) }] };
+        }
+        if (args.effort !== undefined && args.effort !== null && !VALID_EFFORTS.has(args.effort)) {
+          return { content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS', message: 'Invalid enum value effort' }) }] };
+        }
+        if (args.modelGroup !== undefined && args.modelGroup !== null && (typeof args.modelGroup !== 'string' || !args.modelGroup || args.modelGroup.length > 64)) {
+          return { content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS', message: 'Invalid modelGroup' }) }] };
+        }
+        const next = { ...row };
+        for (const [key, value] of Object.entries(args)) {
+          if (key === 'device' || key === 'id') continue;
+          if (value === null && ['model', 'providerId', 'effort', 'modelAgentKind', 'modelAgentDeviceId', 'modelGroup'].includes(key)) {
+            delete next[key];
+          } else {
+            next[key] = value;
+          }
+        }
+        next.updatedAt = (row.updatedAt || 1000) + 1;
+        rows.set(args.id, next);
+        data = { ...next };
       } else if (tool === 'schedule_get') {
         if (options.failGet) throw new Error('cannot verify');
         if (options.beforeGet) options.beforeGet(rows, args.id);
@@ -2875,7 +3144,7 @@ function followScheduler(options = {}) {
       return { ok: true, result: options.platform === undefined ? dir : { dir, platform: options.platform } };
     } },
   };
-  return { hostApi, calls, rows, runs, createAttempts };
+  return { hostApi, calls, rows, runs, createAttempts, updateAttempts };
 }
 
 test('a merge from the PR card settles the bound follow-up immediately (delete unmodified, pause manualStop, keep custom hook)', async () => {
