@@ -1,5 +1,0 @@
-{
-  "name": "Grok Agent",
-  "description": "用本机已安装的 Grok 原生 Agent 运行 Cindy 任务。",
-  "whenToUse": "需要使用本机 Grok CLI 和已登录账号运行 Grok 模型时使用。"
-}
