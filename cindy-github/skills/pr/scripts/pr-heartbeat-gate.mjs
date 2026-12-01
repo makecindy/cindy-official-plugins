@@ -39,7 +39,7 @@
  * 成本:调度每 5 分钟触发,宿主看到这个 PR 的标题栏状态变了还会提前触发一次。每次先按阶段判断
  * 这一轮该不该看(lib/follow-pacing.mjs,不该看就直接跳过,不调用 GitHub);该看时先跑一个很小的
  * 探测查询(pr-snapshot.mjs --probe),与上次完整读取一致就直接跳过;有变化、有未确认的放行、检查
- * 在跑或超过 30 分钟没完整读过时,才做完整快照(三四个接口)。推送后的收齐也在这里(settling)。
+ * 在跑或超过 2 小时没完整读过时,才做完整快照(三四个接口)。推送后的收齐也在这里(settling)。
  *
  * 用法:
  *   node pr-heartbeat-gate.mjs <PR_URL|PR号> [--repo owner/name] [选项]
@@ -77,9 +77,9 @@
 
 import { appendTrace, scrub } from './lib/follow-trace.mjs';
 import { createHash, randomBytes } from 'node:crypto';
-import { BACKOFF_STEPS_MIN, baseMovedWait, checkOutcome, handledFailure, inspectWait, isSettledBaselineWait, makeWait, setsAside, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
+import { BACKOFF_STEPS_MIN, baseMovedWait, checkOutcome, handledFailure, inspectWait, isSettledBaselineWait, makeWait, setsAside, uncoveredFailedChecks, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
 import { mergeQueueFingerprint } from './lib/merge-queue.mjs';
-import { SETTLE_MAX_MS, TICK_MS, breaksSettle, expectedBots, isEmptyPass, isPendingTerminalBackoffRetry, pacingDue, resolvePrReviewerBots, settleState, updateRepoBots } from './lib/follow-pacing.mjs';
+import { SETTLE_MAX_MS, TICK_MS, breaksSettle, expectedBots, isEmptyPass, isPendingTerminalBackoffRetry, pacingDue, resolvePrCheckAppBots, resolvePrReviewerBots, settleState, updateRepoBots, updateRepoCheckAppBots } from './lib/follow-pacing.mjs';
 import { attemptAutoMerge, hasBlockedAutoMergeAttempt, isSnapshotEligibleForAutoMerge, matchAutoMergePolicy, readAutoMergePolicy, revokePrAutoMergePolicy, shouldBypassProbeForAutoMerge } from './lib/auto-merge.mjs';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -287,8 +287,8 @@ const NO_CHECKS_MS = 15 * 60_000;
 const COMMENT_WAKE_LIMIT = 10;
 /** 新跟进的首次检查最多晚一个调度间隔,这段时间里别人的评论仍算新消息。 */
 const FIRST_CHECK_LOOKBACK_MS = 10 * 60_000;
-/** 低成本探测看不到 review thread 里的评论编辑,隔这么久无条件完整读一次。 */
-const FULL_REREAD_MS = 30 * 60_000;
+/** 低成本探测看不到 review thread 里的评论编辑,隔这么久无条件完整读一次(明显大于 30m waiting 节拍,避免每轮都跳过 --probe)。 */
+export const FULL_REREAD_MS = 2 * 60 * 60_000;
 const LISTED_ITEMS = 10;
 const SNIPPET_LENGTH = 200;
 
@@ -1095,7 +1095,10 @@ export function eventReport(events, snap, exhausted = false) {
     } else if (e.kind === 'wait-changed') {
       lines.push(`- The wait condition changed: ${e.changes.join(', ')}. Reassess what can proceed.`);
     } else if (e.kind === 'base-moved') {
-      lines.push(`- ${base} moved to ${String(e.sha).slice(0, 7)} while checks are failing${commit}. If the failure came from ${base}, check for its fix on the updated base; if present, merge, verify and push, then confirm CI starts on the new head. Re-running the old head does not bring in the fix.`);
+      const uncoveredNote = e.uncovered?.length
+        ? ` Active baseline wait does not cover failing check(s): ${e.uncovered.join(', ')} — include all baseline failures in --wait checks to absorb unrelated ${base} commits.`
+        : '';
+      lines.push(`- ${base} moved to ${String(e.sha).slice(0, 7)} while checks are failing${commit}. If the failure came from ${base}, check for its fix on the updated base; if present, merge, verify and push, then confirm CI starts on the new head. Re-running the old head does not bring in the fix.${uncoveredNote}`);
     } else if (e.kind === 'merge-queue') {
       lines.push(`- Merge queue problem: ${e.blockers.join(', ')}${e.reason ? ` (reason: ${e.reason})` : ''}.`);
     }
@@ -1214,6 +1217,12 @@ export function decide({
     // A baseline wait exists to catch the base's fix: absorb the commit but look within the hour.
     if (result.events.some((e) => e.kind === 'base-moved')) waiting.wait = baseMovedWait(waiting.wait, now);
     result.events = result.events.filter((e) => e.kind !== 'base-moved');
+  } else if (waiting.wait?.kind === 'baseline' && result.events.some((e) => e.kind === 'base-moved')) {
+    const uncovered = uncoveredFailedChecks(waiting.wait.checks, result.next.waitFacts)
+      .map((c) => (c.workflowName ? `${c.workflowName} / ${c.name}` : c.name));
+    if (uncovered.length > 0) {
+      result.events = result.events.map((e) => (e.kind === 'base-moved' ? { ...e, uncovered } : e));
+    }
   }
   // The ordinary required-check milestone must not bypass a batch of awaited checks.
   // Keep failures and all non-check events; the original wait deadline remains unchanged.
@@ -1412,6 +1421,19 @@ export function decide({
     return skip(
       'waiting',
       `${waiting.wait.kind}: ${waiting.wait.reason}; ${dueAt === null ? 'relevant events only' : `review at ${isoAt(dueAt)}`}; optional check completion absorbed while awaiting human action`,
+      result.next,
+    );
+  }
+  // 同一提交上必需检查此前已通过且 PR 上一轮已处于纯人工等待态（READY / BLOCKED_HUMAN）时，
+  // 迟到的非必需检查（如 CodeQL）通过且无其他事件或 wait 变化，直接吸收不再二次唤起模型。
+  if (result.events.length > 0 && !pendingWatch && !waiting.wait
+    && waiting.changed.length === 0
+    && baseline.headSha === snap.latestCommitOid && baseline.passed === true
+    && waitingOnHumans(previous) && waitingOnHumans(snap)
+    && result.events.every((e) => e.kind === 'checks-passed' && e.required === false)) {
+    return skip(
+      'waiting-human',
+      `verdict=${snap.verdict}; optional check completion absorbed while already awaiting human action`,
       result.next,
     );
   }
@@ -1676,7 +1698,7 @@ export function canSkipWithProbe(previous, now, maxSilenceMs = DEFAULT_MAX_SILEN
 
 /**
  * 探测结果与上次完整读取时一致、且没有必须完整读取的理由时,本轮直接跳过。必须完整读取:
- * 还有未确认的放行、上次读到检查在跑或合并态未知、已合并/关闭、超过 30 分钟没完整读过、
+ * 还有未确认的放行、上次读到检查在跑或合并态未知、已合并/关闭、超过 2 小时没完整读过、
  * 新 head 等检查的期限到了、保底巡检到点。
  */
 export function probeAllowsSkip(previous, probe, now, maxSilenceMs = DEFAULT_MAX_SILENCE_HOURS * 3_600_000) {
@@ -1907,9 +1929,15 @@ async function gateMain(argv, ctx) {
       detail += ` nextAllowAt=${new Date(nextAllowAt).toISOString()}`;
     }
     const notice = waitNotice(wait, now);
+    const uncovered = wait?.kind === 'baseline'
+      ? uncoveredFailedChecks(wait.checks, facts).map((c) => (c.workflowName ? `${c.workflowName} / ${c.name}` : c.name))
+      : [];
     if (wait && waitDueAt(wait) !== null) detail += `; review at ${isoAt(waitDueAt(wait))}`;
     if (wait && Number.isInteger(wait.step)) {
       detail += ` (backoff step ${wait.step + 1}/${BACKOFF_STEPS_MIN.length}; the same blocker on this head waits longer each renewal, up to ${BACKOFF_STEPS_MIN.at(-1) / 60} h)`;
+    }
+    if (uncovered.length > 0) {
+      detail += `; warning: uncovered failing check(s) [${uncovered.join(', ')}] will still wake on base-branch moves`;
     }
     if (notice === 'entered') {
       detail += '; tell the user now who has to act and what exactly they have to do (in a background round also schedule_notify_current_run)';
@@ -1924,6 +1952,7 @@ async function gateMain(argv, ctx) {
       reason: wait ? 'wait-set' : args.resumeReason ? 'resumed' : args.deferMinutes !== undefined ? 'defer-set' : 'acked',
       detail,
       ...(wait ? { wait } : {}),
+      ...(uncovered.length > 0 ? { uncoveredFailedChecks: uncovered } : {}),
       ...(notice ? { notice } : {}),
     }, out);
     return EXIT_PASS;
@@ -1945,7 +1974,7 @@ async function gateMain(argv, ctx) {
     // owner's deliveries, acknowledgements, pacing or suppression markers.
     // New notification fields must not silently inherit an old owner's state.
     const facts = ['headOid', 'roundCount', 'reviewersSeen', 'deferredHeadOid',
-      'initialAdditions', 'headSeenAt', 'reviewerBots', 'reviewerBotsVersion', 'lastKnownConflicting',
+      'initialAdditions', 'headSeenAt', 'reviewerBots', 'reviewerBotsVersion', 'reviewerCheckAppBots', 'lastKnownConflicting',
       'currentFingerprint', 'fingerprintFields', 'lastChangeAt', 'inventoryFailures',
       'consecutiveSnapshotFailures', 'lastSnapshotFailureAt', 'snapshotFailureFingerprint',
       'snapshotFailureSummary', 'snapshotFailureBackoffUntil', 'snapshotWatchRetryAt',
@@ -2194,9 +2223,12 @@ async function gateMain(argv, ctx) {
   const repoFile = repoStateFilePath(args.stateDir, args.repo);
   const repoState = readState(repoFile) ?? {};
   const repoBots = updateRepoBots(repoState.reviewerBots, snap, now);
+  const repoCheckAppBots = updateRepoCheckAppBots(repoState.reviewerCheckAppBots, snap, now);
+  const prCheckAppBots = resolvePrCheckAppBots(previous, snap);
+  const checkAppBots = [...new Set([...prCheckAppBots, ...Object.keys(repoCheckAppBots)])].sort();
   const waitFor = expectedBots({ snap, previous, repoBots, viewer: snap.viewer });
   // 旧版状态没有 headSeenAt:这个提交不知道何时推送的,不压。
-  const settle = settleState({ snap, headSeenAt, expected: waitFor, now });
+  const settle = settleState({ snap, headSeenAt, expected: waitFor, now, checkAppBots });
 
   // 卡片可能一直排在繁忙来源会话后面。后台看见授权失效条件时，
   // 先持久化待撤销标记，再清理策略；失败后即使 PR 恢复 READY 也必须继续清理。
@@ -2317,7 +2349,10 @@ async function gateMain(argv, ctx) {
     decision.nextPendingWatch = { ...decision.nextPendingWatch, inventoryRecoveryOwed: true };
   }
   if (passed && snap.gate?.requiredChecksUnavailable) decision.detail += '; rules unknown: observed check results are not proof the PR is ready to merge';
-  persist(repoFile, { ...repoState, reviewerBots: repoBots });
+  const nextRepoState = { ...repoState, reviewerBots: repoBots };
+  if (Object.keys(repoCheckAppBots).length) nextRepoState.reviewerCheckAppBots = repoCheckAppBots;
+  else delete nextRepoState.reviewerCheckAppBots;
+  persist(repoFile, nextRepoState);
   // 回合状态:per-head 持久化,供「回合制与收敛止损」的机判使用(references/review-convergence.md)。
   // 这些信息理论上能从即时快照推导,但快照的 reviews 窗口只有 50 条、defer 痕迹又只活
   // 一轮,推导出的判据在边界上会失效 —— 所以由 gate 用确定性代码跨轮累积:
@@ -2465,7 +2500,11 @@ async function gateMain(argv, ctx) {
     ...(headSeenAt ? { headSeenAt } : {}),
     ...(() => {
       const resolved = resolvePrReviewerBots(previous, snap);
-      return { reviewerBots: resolved.bots, reviewerBotsVersion: resolved.version };
+      return {
+        reviewerBots: resolved.bots,
+        reviewerBotsVersion: resolved.version,
+        ...(prCheckAppBots.length ? { reviewerCheckAppBots: prCheckAppBots } : {}),
+      };
     })(),
     ...(settle.open && decision.reason === 'settling' ? { settleUntil: settle.until } : {}),
     lastChangeAt: decision.fingerprint !== previous?.currentFingerprint || !previous?.lastChangeAt

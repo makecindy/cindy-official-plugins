@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { REVIEWER_BOTS_VERSION, botKey, botsAnswered, breaksSettle, expectedBots, pacingDue, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots } from '../../cindy-github/skills/pr/scripts/lib/follow-pacing.mjs';
+import { CHECK_APP_NO_SHOW_MS, REVIEWER_BOTS_VERSION, botKey, botsAnswered, breaksSettle, expectedBots, pacingDue, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from '../../cindy-github/skills/pr/scripts/lib/follow-pacing.mjs';
 
 const T0 = Date.parse('2026-11-06T00:00:00Z');
 const MIN = 60_000;
@@ -360,4 +360,50 @@ test('legacy per-PR reviewerBots decouples settle expiry from migration and wait
   const newHeadNoChecks = { latestCommitOid: 'ddd4444', reviews: [], reviewerChecks: [] };
   assert.deepEqual(expectedBots({ snap: newHeadNoChecks, previous: v2Prev, repoBots: {} }), ['greptile-apps']);
   assert.deepEqual(resolvePrReviewerBots(v2Prev, newHeadNoChecks), { bots: ['greptile-apps'], version: REVIEWER_BOTS_VERSION });
+});
+
+test('settle: NEUTRAL reviewer check completes settling, auto-approval boilerplate joins batch, and non-running check Apps expire after CHECK_APP_NO_SHOW_MS', () => {
+  // 1) CodeQL / github-advanced-security finishing with COMPLETED / NEUTRAL counts as answered, while SKIPPED/FAILURE remain unanswered.
+  const neutralCheck = {
+    name: 'CodeQL',
+    appSlug: 'github-advanced-security',
+    appId: 57789,
+    headSha: 'h1',
+    status: 'COMPLETED',
+    conclusion: 'NEUTRAL',
+    startedAt: new Date(T0).toISOString(),
+    completedAt: new Date(T0 + 2 * MIN).toISOString(),
+  };
+  assert.deepEqual(botsAnswered({ reviewerChecks: [neutralCheck] }, ['github-advanced-security'], 'h1', T0), ['github-advanced-security']);
+  assert.equal(settleState({ snap: { latestCommitOid: 'h1', reviewerChecks: [neutralCheck] }, headSeenAt: T0, expected: ['github-advanced-security'], now: T0 + 2 * MIN }).open, false);
+
+  // 2) Single-line automated approval boilerplate joins the bot batch; actionable approvals still break settle immediately.
+  assert.equal(breaksSettle([{ kind: 'remarks', remarks: [{ authorIsBot: false, state: 'APPROVED', body: "Auto-approved by Chris's trusted-author rule (author: alice)." }] }]), false);
+  assert.equal(breaksSettle([{ kind: 'remarks', remarks: [{ authorIsBot: false, state: 'APPROVED', body: 'Auto-approved, please rename the flag.' }] }]), true);
+  assert.equal(breaksSettle([{ kind: 'remarks', remarks: [{ authorIsBot: false, state: 'APPROVED', body: 'Auto-approved — did you check edge cases?' }] }]), true);
+  assert.equal(breaksSettle([{ kind: 'remarks', remarks: [{ authorIsBot: false, state: 'APPROVED', body: 'Auto-approved by rule.\nPlease fix line 42.' }] }]), true);
+
+  // 3) Check-run-backed reviewer App (e.g. Greptile) drops out after CHECK_APP_NO_SHOW_MS when absent on the new head,
+  //    but keeps waiting up to 20m if it started (queued/in_progress check or EYES/review) or if checks are unavailable/truncated.
+  const repoApps = updateRepoCheckAppBots({}, {
+    reviewerChecks: [{ name: 'Greptile Review', appSlug: 'greptile-apps', appId: 99, headSha: 'h0', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: new Date(T0 - 10 * MIN).toISOString(), completedAt: new Date(T0 - 9 * MIN).toISOString() }],
+  }, T0);
+  assert.deepEqual(Object.keys(repoApps), ['greptile-apps']);
+  assert.deepEqual(resolvePrCheckAppBots({ reviewerCheckAppBots: ['greptile-apps'] }, { reviewerChecks: [] }), ['greptile-apps']);
+
+  const quietHead = { latestCommitOid: 'h2', reviewerChecks: [], reviews: [], reactions: [], comments: [], reviewThreads: { nodes: [] } };
+  assert.equal(settleState({ snap: quietHead, headSeenAt: T0, expected: ['greptile-apps'], now: T0 + CHECK_APP_NO_SHOW_MS - 1000, checkAppBots: ['greptile-apps'] }).open, true);
+  assert.equal(settleState({ snap: quietHead, headSeenAt: T0, expected: ['greptile-apps'], now: T0 + CHECK_APP_NO_SHOW_MS, checkAppBots: ['greptile-apps'] }).open, false);
+
+  // Non-check-app bot (Codex) still keeps full 20m window even after CHECK_APP_NO_SHOW_MS.
+  const mixed = settleState({ snap: quietHead, headSeenAt: T0, expected: ['chatgpt-codex-connector', 'greptile-apps'], now: T0 + CHECK_APP_NO_SHOW_MS, checkAppBots: ['greptile-apps'] });
+  assert.equal(mixed.open, true);
+  assert.deepEqual(mixed.waiting, ['chatgpt-codex-connector']);
+
+  // If Greptile DID start a check run on h2, keep waiting past CHECK_APP_NO_SHOW_MS.
+  const startedHead = { ...quietHead, reviewerChecks: [{ name: 'Greptile Review', appSlug: 'greptile-apps', appId: 99, headSha: 'h2', status: 'IN_PROGRESS', conclusion: null, startedAt: new Date(T0 + MIN).toISOString(), completedAt: null }] };
+  assert.equal(settleState({ snap: startedHead, headSeenAt: T0, expected: ['greptile-apps'], now: T0 + 10 * MIN, checkAppBots: ['greptile-apps'] }).open, true);
+
+  // If checks are unavailable/truncated, fail safe and keep holding.
+  assert.equal(settleState({ snap: { ...quietHead, checksSummary: { truncated: true } }, headSeenAt: T0, expected: ['greptile-apps'], now: T0 + 10 * MIN, checkAppBots: ['greptile-apps'] }).open, true);
 });

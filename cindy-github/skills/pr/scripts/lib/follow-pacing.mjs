@@ -38,6 +38,8 @@ export const QUIET_AFTER_MS = 6 * 60 * 60_000;
 /** A closed PR can reopen without a host watch event; check a stranded schedule once per day. */
 export const CLOSED_REOPEN_CHECK_MS = 24 * 60 * 60_000;
 export const SETTLE_MAX_MS = 20 * 60_000;
+/** Check-run-backed reviewer Apps register a check run shortly after push when they intend to run; stop holding if absent after this window. */
+export const CHECK_APP_NO_SHOW_MS = 5 * 60_000;
 /** Bot activity this long before the commit was first seen still counts (the check runs on a tick). */
 export const SETTLE_SLACK_MS = 5 * 60_000;
 /** A repository bot that has not reviewed anything for this long is no longer waited for. */
@@ -149,6 +151,42 @@ export function updateRepoBots(record, snap, now) {
     if (now - at < REPO_BOT_TTL_MS && at > (next[bot] ?? 0)) next[bot] = at;
   }
   return next;
+}
+
+/** Reviewer GitHub Apps observed running dedicated check suites on this snapshot (excludes github-actions). */
+export function reviewerCheckAppBotsOf(snap) {
+  const bots = new Set();
+  for (const check of snap?.reviewerChecks ?? []) {
+    const slug = botKey(check?.appSlug);
+    if (slug && slug !== 'github-actions' && Number.isInteger(check.appId) && check.appId > 0) {
+      bots.add(slug);
+    }
+  }
+  bots.delete('');
+  return bots;
+}
+
+/** Merge this snapshot's dedicated reviewer check Apps into `{ <bot>: lastSeenAtMs }`, expiring after REPO_BOT_TTL_MS. */
+export function updateRepoCheckAppBots(record, snap, now) {
+  const next = {};
+  for (const [bot, at] of Object.entries(record && typeof record === 'object' ? record : {})) {
+    if (Number.isFinite(Number(at)) && now - Number(at) < REPO_BOT_TTL_MS) next[bot] = Number(at);
+  }
+  for (const check of snap?.reviewerChecks ?? []) {
+    const slug = botKey(check?.appSlug);
+    if (!slug || slug === 'github-actions' || !Number.isInteger(check.appId) || check.appId <= 0) continue;
+    const at = timeOf(check.completedAt) ?? timeOf(check.startedAt) ?? now;
+    if (now - at < REPO_BOT_TTL_MS && at > (next[slug] ?? 0)) next[slug] = at;
+  }
+  return next;
+}
+
+/** Carry forward known check-run-backed reviewer Apps on this PR. */
+export function resolvePrCheckAppBots(previous, snap) {
+  const prevList = Array.isArray(previous?.reviewerCheckAppBots)
+    ? previous.reviewerCheckAppBots.map(botKey).filter(Boolean)
+    : [];
+  return [...new Set([...prevList, ...reviewerCheckAppBotsOf(snap)])].sort();
 }
 
 export const REVIEWER_BOTS_VERSION = 2;
@@ -264,15 +302,26 @@ export function botsAnswered(snap, bots, head, since) {
         }
       }
       if (!unfinished && latest.size && [...latest.values()].every(({c}) => c.status === 'COMPLETED'
-        && c.conclusion === 'SUCCESS' && timeOf(c.completedAt) !== null)) mark(bot);
+        && (c.conclusion === 'SUCCESS' || c.conclusion === 'NEUTRAL')
+        && timeOf(c.completedAt) !== null)) mark(bot);
     }
   }
   return [...answered].sort();
 }
 
-/** An approval without a comment asks nothing of the agent; it joins the batch the bots complete. */
+const AUTO_APPROVAL_RE = /^(?:auto[- ]?approved(?:\s+(?:by|via|for)\b|\s*[:(—–-]|$)|automatically\s+approved(?:\s+(?:by|via|for)\b|\s*[:(—–-]|$))/i;
+const ACTION_HINT_RE = /[?？]|\b(?:please|fix|rename|change|update|nit|todo|however|but)\b|请|修改|改成|注意|不过|但是/i;
+
+function isBareApprovalBody(body) {
+  const text = String(body ?? '').trim();
+  if (!text) return true;
+  if (text.length > 320 || /[\r\n]/.test(text)) return false;
+  return AUTO_APPROVAL_RE.test(text) && !ACTION_HINT_RE.test(text);
+}
+
+/** An approval without actionable review feedback asks nothing of the agent; it joins the batch the bots complete. */
 const bareApproval = (remark) => String(remark.state ?? '').toUpperCase() === 'APPROVED'
-  && !String(remark.body ?? '').trim();
+  && isBareApprovalBody(remark.body);
 
 /** Events that wake the agent at once even while a round is settling. */
 export function breaksSettle(events) {
@@ -285,18 +334,57 @@ export function breaksSettle(events) {
     || event.kind === 'draft-exited');
 }
 
+/** Whether `bot` has shown any activity on `head` since `since` (check run, review, reaction, or comment). */
+function botStartedOnHead(snap, bot, head, since) {
+  const after = (value) => {
+    const at = timeOf(value);
+    return at !== null && at >= since;
+  };
+  for (const c of snap?.reviewerChecks ?? []) {
+    if (c.headSha === head && botKey(c.appSlug) === bot && Number.isInteger(c.appId) && c.appId > 0) return true;
+  }
+  for (const r of snap?.reviews ?? []) {
+    if (botKey(r?.author) !== bot) continue;
+    if (r?.commitOid ? r.commitOid === head : after(r?.submittedAt)) return true;
+  }
+  for (const reaction of snap?.reactions ?? []) {
+    if (botKey(reaction?.author) === bot && after(reaction?.at)) return true;
+  }
+  for (const comment of snap?.comments ?? []) {
+    if (botKey(comment?.author) === bot && after(comment?.createdAt)) return true;
+  }
+  for (const thread of snap?.reviewThreads?.nodes ?? []) {
+    for (const comment of thread?.comments ?? []) {
+      if (botKey(comment?.author) === bot && after(comment?.createdAt)) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Settle state for the current head: `open` while expected bots have not all answered and the
  * window has not expired. `waiting` lists the bots still owed.
+ *
+ * When `checkAppBots` names dedicated check-run-backed reviewer Apps (e.g. Greptile) and complete
+ * check data shows the App never registered a check run or any review/reaction/comment on `head`
+ * within CHECK_APP_NO_SHOW_MS, stop holding the settle window for that non-running App.
  */
-export function settleState({ snap, headSeenAt, expected, now }) {
+export function settleState({ snap, headSeenAt, expected, now, checkAppBots = [] }) {
   const head = snap?.latestCommitOid ?? null;
   if (!head || !Number.isFinite(headSeenAt) || expected.length === 0) {
     return { open: false, waiting: [], until: null };
   }
   const until = headSeenAt + SETTLE_MAX_MS;
-  const answered = new Set(botsAnswered(snap, expected, head, headSeenAt - SETTLE_SLACK_MS));
-  const waiting = expected.filter((bot) => !answered.has(bot));
+  const since = headSeenAt - SETTLE_SLACK_MS;
+  const answered = new Set(botsAnswered(snap, expected, head, since));
+  const checkApps = new Set([...(checkAppBots ?? [])].map(botKey).filter(Boolean));
+  const checksComplete = !snap?.checksSummary?.unavailable && !snap?.checksSummary?.truncated;
+  const noShowElapsed = checksComplete && now - headSeenAt >= CHECK_APP_NO_SHOW_MS;
+  const waiting = expected.filter((bot) => {
+    if (answered.has(bot)) return false;
+    if (noShowElapsed && checkApps.has(bot) && !botStartedOnHead(snap, bot, head, since)) return false;
+    return true;
+  });
   return { open: waiting.length > 0 && now < until, waiting, until };
 }
 
