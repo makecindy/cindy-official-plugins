@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 const source = readFileSync(new URL('../cindy-gitlab/main.js', import.meta.url), 'utf8');
 const url = 'https://git.team.test/group/sub/repo/-/merge_requests/2';
 
-function runtime(draft = false, followModel = null, nativeScheduler = true, onCreateSchedule = null) {
+function runtime(draft = false, followModel = null, nativeScheduler = true, onCreateSchedule = null, extraOpts = {}) {
   let handler, card, result, call = 0;
   const files = new Map(), schedules = new Map(), requests = [], merges = [], createAttempts = [];
   const failures = new Set(), handoffs = [];
@@ -16,11 +16,28 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
   const mr = { iid: 2, title: 'Fix rendering', state: 'opened', draft, target_branch: 'main', source_branch: 'fix' };
   let kv = { prCard: { autoFollow: true, autoRename: true, autoArchive: true, followModel } };
   runInNewContext(source, {
-    BroadcastChannel: class {}, setTimeout, clearTimeout,
+    BroadcastChannel: class {}, setTimeout, clearTimeout, URL, encodeURIComponent,
     async fetch(path, init) {
       if (path === '/connections') return { json: async () => [{ key: 'gitlab_conn', connections: [
         { host: 'other.team.test', id: 'other', isDefault: true }, { host: 'git.team.test', id: 'team' },
       ] }] };
+      if (String(path).startsWith('/agent-models')) {
+        const device = new URL(path, 'http://plugin').searchParams.get('agent_device_id');
+        const models = typeof extraOpts.agentModels === 'function' ? extraOpts.agentModels(device) : (extraOpts.agentModels ?? []);
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            models,
+            ...(device
+              ? { agentDeviceId: device }
+              : {
+                  locations: extraOpts.agentLocations ?? [],
+                  ...(extraOpts.agentModelGroups ? { modelGroups: extraOpts.agentModelGroups } : {}),
+                }),
+          }),
+        };
+      }
       assert.equal(path, '/kv');
       if (!settingsReadable) return { ok: false, status: 503 };
       if (init?.method === 'PUT') kv = JSON.parse(init.body);
@@ -29,6 +46,7 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
     cindy: {
       onHostMessage(fn) { handler = fn; },
       request: async () => ({ ok: true, context: { locale: 'en' } }),
+      ...(extraOpts.pickModel ? { pickModel: extraOpts.pickModel } : {}),
       async fetch(req) {
         requests.push(req.url);
         if (req.url === 'https://git.team.test/api/v4/user') {
@@ -87,6 +105,7 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
   return {
     files, schedules, mr, viewer, requests, failures, merges, handoffs, createAttempts,
     setMergeOutcome(value) { mergeOutcome = value; },
+    getKv: () => kv,
     lastCard: () => card,
     setSettingsReadable(value) { settingsReadable = value; },
     async show(args, session = 's1') {
@@ -561,4 +580,63 @@ test('unrecognized or ambiguous foreign MR schedules still fail closed without m
   assert.equal(pub.disposition, undefined);
   assert.equal(pub.follow_state, 'failed');
   assert.equal(r.schedules.size, 1);
+});
+
+test('MR follow model preserves modelGroup, resolves group label, forwards to scheduler, and degrades safely on older hosts', async () => {
+  const grouped = {
+    agentKind: 'cc',
+    providerId: 'anthropic',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    fastMode: false,
+    agentDeviceId: 'mac-mini',
+    modelGroup: 'mr-follow',
+  };
+  const r = runtime(false, null, false, null, {
+    pickModel: async () => ({ ok: false, errorCode: 'CANCELLED' }),
+    agentModels: (device) => device === 'mac-mini'
+      ? [{ id: 'claude-opus-5-5', name: 'Opus 5.5', providerId: 'anthropic', providerName: 'Anthropic' }]
+      : [{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', providerId: 'openai', providerName: 'OpenAI' }],
+    agentLocations: [{ agentDeviceId: 'mac-mini', name: 'Mac mini' }],
+    agentModelGroups: [{ id: 'mr-follow', name: 'MR跟进', strategy: 'order', candidateCount: 2 }],
+  });
+  const view = await r.show({ mr: url });
+  await r.click(view.anchor, 'prui:settings');
+  await r.click(view.anchor, 'prset:modelPick', { modelSelection: grouped });
+  assert.deepEqual(r.getKv().prCard.followModel, { route: grouped, label: 'MR跟进' });
+  assert.ok(r.lastCard().html.includes('MR跟进'));
+  assert.ok(r.lastCard().html.includes(JSON.stringify(grouped).replace(/"/g, '&quot;')));
+
+  await r.click(view.anchor, 'pr:follow');
+  assert.equal(r.handoffs.at(-1).event.follow_model.model_group, 'mr-follow');
+
+  // Invalid modelGroup values are rejected without clobbering the stored route.
+  await r.click(view.anchor, 'prset:modelPick', { modelSelection: { ...grouped, modelGroup: '' } });
+  await r.click(view.anchor, 'prset:modelPick', { modelSelection: { ...grouped, modelGroup: 'x'.repeat(129) } });
+  assert.equal(r.getKv().prCard.followModel.route.modelGroup, 'mr-follow');
+
+  // Switching to a concrete model clears modelGroup.
+  const concrete = { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', effort: 'high', fastMode: false };
+  await r.click(view.anchor, 'prset:modelPick', { modelSelection: concrete });
+  assert.deepEqual(r.getKv().prCard.followModel, { route: concrete, label: 'GPT-6.2-Sol · OpenAI' });
+
+  // Card-managed schedule_create forwards modelGroup on modern hosts.
+  const modern = runtime(false, { route: grouped, label: 'MR跟进' }, true);
+  const modernPub = await modern.show({ mr: url, published: true });
+  assert.equal(modernPub.follow_state, 'active');
+  assert.equal(modern.createAttempts.length, 1);
+  assert.equal(modern.createAttempts[0].modelGroup, 'mr-follow');
+
+  // Older hosts rejecting unknown modelGroup retry once with concrete 6-field route.
+  const legacy = runtime(false, { route: grouped, label: 'MR跟进' }, true, (args) => (
+    args.modelGroup
+      ? { ok: false, errorCode: 'INVALID_ARGS', message: "Unrecognized key(s) in object: 'modelGroup'" }
+      : null
+  ));
+  const legacyPub = await legacy.show({ mr: url, published: true });
+  assert.equal(legacyPub.follow_state, 'active');
+  assert.equal(legacy.createAttempts.length, 2);
+  assert.equal(legacy.createAttempts[0].modelGroup, 'mr-follow');
+  assert.equal(legacy.createAttempts[1].modelGroup, undefined);
+  assert.equal(legacy.createAttempts[1].model, 'claude-opus-5-5');
 });
