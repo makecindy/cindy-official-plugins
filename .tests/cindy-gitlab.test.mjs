@@ -687,7 +687,7 @@ test('MR follow model preserves modelGroup, resolves group label, forwards to sc
   assert.equal(legacy.createAttempts[1].model, 'claude-opus-5-5');
 });
 
-test('changing or clearing MR followModel syncs all owned live MR schedules with null clearing and fallbacks', async () => {
+test('changing or clearing MR followModel syncs unmodified live schedules with null clearing and fallbacks', async () => {
   const initialRoute = { agentKind: 'codex', providerId: 'openai-sub', model: 'gpt-6.2-sol', effort: 'xhigh', fastMode: false, modelGroup: 'mr-follow' };
   const autoRoute = { agentKind: 'codex', providerId: 'xd', model: 'auto', effort: 'high', fastMode: false };
   const acpRoute = { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon', effort: 'high', fastMode: false };
@@ -779,4 +779,31 @@ test('changing or clearing MR followModel syncs all owned live MR schedules with
   assert.equal(r.schedules.get('schedule').model, undefined);
   assert.equal(r.schedules.get('schedule-2').model, undefined);
   assert.ok(r.lastCard().html.includes('does not support an explicit plugin-engine override'));
+});
+
+test('MR follow model changes preserve manual routes and schedules without a verified default', async () => {
+  const initialRoute = { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', effort: 'high', fastMode: false };
+  const autoRoute = { agentKind: 'codex', providerId: 'xd', model: 'auto', effort: 'high', fastMode: false };
+  for (const legacy of [false, true]) {
+    const r = runtime(false, { route: initialRoute, label: 'Original model' });
+    const published = await r.show({ mr: url, published: true });
+    assert.equal(published.follow_state, 'active');
+    const schedule = r.schedules.get('schedule');
+    if (legacy) {
+      const cardEntry = [...r.files.entries()].find(([, content]) => JSON.parse(content).id === published.card_id);
+      assert.ok(cardEntry);
+      const [cardPath, content] = cardEntry;
+      const card = JSON.parse(content);
+      delete card.scheduleModelDefaults;
+      r.files.set(cardPath, JSON.stringify(card));
+    } else {
+      schedule.effort = 'xhigh';
+    }
+    await r.click(published.anchor, 'prui:settings');
+    await r.click(published.anchor, 'prset:modelPick', { modelSelection: autoRoute });
+    await r.click(published.anchor, 'prset:modelTask');
+    assert.equal(r.getKv().prCard.followModel ?? null, null);
+    assert.equal(r.updateAttempts.length, 0, legacy ? 'unknown defaults' : 'manual effort override');
+    assert.deepEqual(r.schedules.get('schedule'), schedule);
+  }
 });

@@ -3416,7 +3416,14 @@ async function syncLiveFollowModelSchedules(currentCard, settings) {
   for (var k = 0; k < candidates.length; k++) {
     var targetCard = candidates[k].card;
     var liveRow = candidates[k].row;
-    if (!ownedFollowSchedule(liveRow, targetCard)) continue;
+    var defaults = targetCard.scheduleModelDefaults;
+    if (!defaults || defaults.id !== liveRow.id || !ownedFollowSchedule(liveRow, targetCard)) continue;
+    if (rows !== null) {
+      try { liveRow = await prSchedule('schedule_get', { id: liveRow.id }); } catch (_) { continue; }
+    }
+    if (!liveRow || liveRow.id !== defaults.id || (liveRow.status !== 'active' && liveRow.status !== 'paused') ||
+        !ownedFollowSchedule(liveRow, targetCard) ||
+        !sameScheduleModelConfig(scheduleModelConfigSnapshot(liveRow), defaults)) continue;
     var desiredPatch = buildCardScheduleModelPatch(liveRow.id, model, liveRow);
     var desiredConfig = scheduleModelConfigSnapshot(Object.assign({}, desiredPatch, {
       modelGroup: typeof desiredPatch.modelGroup === 'string' ? desiredPatch.modelGroup : '',
@@ -3430,10 +3437,11 @@ async function syncLiveFollowModelSchedules(currentCard, settings) {
     }
     try {
       var updated = await updateCardScheduleModel(liveRow.id, model, liveRow);
+      targetCard.scheduleModelDefaults = Object.assign({ id: liveRow.id },
+        scheduleModelConfigSnapshot(Object.assign({}, liveRow, updated.appliedPatch)));
       var nextNotice = (liveRow.status === 'active' && updated.usedTaskModelFallback) ? t('prFollowModelFallback') : null;
-      var noticeChanged = targetCard.followNotice !== nextNotice;
       targetCard.followNotice = nextNotice;
-      if (targetCard !== currentCard && noticeChanged) {
+      if (targetCard !== currentCard) {
         await savePrCardRetry(targetCard).catch(function () {});
       }
     } catch (_) {
@@ -3462,10 +3470,12 @@ async function syncCardSchedule(card, settings, start) {
     var rows = start ? await schedulesForPr(card) : [];
     var requestedModel = start ? prSettingsForAgent(settings, true).follow_model : null;
     var usedTaskModelFallback = false;
+    var createdSchedule = null;
     if (start && rows.length === 0) {
       var creationError;
       try {
         var created = await createCardSchedule(card, settings);
+        createdSchedule = created && created.schedule;
         usedTaskModelFallback = Boolean(created && created.usedTaskModelFallback);
       } catch (err) { creationError = err; }
       rows = await schedulesForPr(card);
@@ -3497,6 +3507,9 @@ async function syncCardSchedule(card, settings, start) {
       var saved = await prSchedule('schedule_get', { id: row.id });
       if (!ownedFollowSchedule(saved, card) || (saved.status !== 'active' && saved.status !== 'paused') || saved.id !== row.id) throw new Error('schedule_get');
       card.scheduleId = row.id;
+      if (createdSchedule && createdSchedule.id === saved.id) {
+        card.scheduleModelDefaults = Object.assign({ id: saved.id }, scheduleModelConfigSnapshot(createdSchedule));
+      }
       card.following = saved.status === 'active';
       card.scheduleStatus = card.following ? null : saved.status;
       card.followedEver = true;
@@ -3512,6 +3525,7 @@ async function syncCardSchedule(card, settings, start) {
         if (await prSchedule('schedule_get', { id: owned.id })) throw new Error('schedule_delete');
       }
       card.scheduleId = null;
+      delete card.scheduleModelDefaults;
       card.scheduleStatus = null;
       card.followNotice = null;
       card.following = false;
@@ -3657,6 +3671,7 @@ async function prCardTool(args, callId) {
       if (!card.following || (currentSchedule && currentSchedule.modelAgentKind)) card.followNotice = null;
       if (!currentSchedule) {
         card.scheduleId = null;
+        delete card.scheduleModelDefaults;
         if (a.following === true) return fail(t('prScheduleFailed', { detail: 'schedule_get' }));
       }
     } catch (err) { return fail(t('prScheduleFailed', { detail: String(err.message || err) })); }
@@ -3670,7 +3685,11 @@ async function prCardTool(args, callId) {
   if (!stopSchedule && typeof a.following === 'boolean') {
     card.following = a.following;
     card.scheduleAction = null;
-    if (!a.following) { card.scheduleId = card.scheduleStatus = null; card.followNotice = null; }
+    if (!a.following) {
+      card.scheduleId = card.scheduleStatus = null;
+      delete card.scheduleModelDefaults;
+      card.followNotice = null;
+    }
     if (a.following) {
       card.followedEver = true;
       card.followDeclined = false;
