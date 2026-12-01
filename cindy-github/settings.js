@@ -548,7 +548,6 @@ var MESSAGES = {
     var followSwitch = $('follow-after-open');
     followSwitch.checked = s.autoFollow === true;
     followSwitch.indeterminate = false;
-    $('global-follow-children').hidden = !s.autoFollow;
     $('global-mode-current').classList.toggle('active', !s.independentFollow);
     $('global-mode-independent').classList.toggle('active', s.independentFollow === true);
     populateModelSelect($('global-follow-model'), s.followModel);
@@ -705,78 +704,76 @@ var MESSAGES = {
         var followVal = hasFollowOv ? Boolean(repoOv.autoFollow) : s.autoFollow;
         body.appendChild(makeRepoToggleRow(repo, 'autoFollow', 'followLabel', 'followHint', followVal, hasFollowOv));
 
-        if (followVal) {
-          var sub = document.createElement('div');
-          sub.className = 'sub-group';
+        var sub = document.createElement('div');
+        sub.className = 'sub-group';
 
-          var hasIndOv = hasOwn.call(repoOv, 'independentFollow');
-          var indVal = hasIndOv ? Boolean(repoOv.independentFollow) : s.independentFollow;
-          var modeRow = document.createElement('div');
-          modeRow.className = 'row';
-          var modeText = document.createElement('div');
-          modeText.className = 'row-text';
-          var modeTitle = document.createElement('div');
-          modeTitle.className = 'row-title';
-          modeTitle.textContent = t('followModeLabel');
-          modeText.appendChild(modeTitle);
-          var modeCtrl = document.createElement('div');
-          modeCtrl.className = 'row-ctrl';
-          modeCtrl.appendChild(makeRepoBadge(hasIndOv));
-          var seg = document.createElement('div');
-          seg.className = 'seg';
-          var btnCur = document.createElement('button');
-          btnCur.type = 'button';
-          btnCur.className = 'seg-btn' + (!indVal ? ' active' : '');
-          btnCur.textContent = t('followModeCurrent');
-          btnCur.disabled = prSaving;
-          btnCur.addEventListener('click', function () {
-            void sendPrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: 'independentFollow', value: false });
-          });
-          var btnInd = document.createElement('button');
-          btnInd.type = 'button';
-          btnInd.className = 'seg-btn' + (indVal ? ' active' : '');
-          btnInd.textContent = t('followModeIndependent');
-          btnInd.disabled = prSaving;
-          btnInd.addEventListener('click', function () {
-            void sendPrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: 'independentFollow', value: true });
-          });
-          seg.appendChild(btnCur);
-          seg.appendChild(btnInd);
-          modeCtrl.appendChild(seg);
-          modeCtrl.appendChild(makeRepoResetBtn(repo, 'independentFollow', hasIndOv));
-          modeRow.appendChild(modeText);
-          modeRow.appendChild(modeCtrl);
-          sub.appendChild(modeRow);
+        var hasIndOv = hasOwn.call(repoOv, 'independentFollow');
+        var indVal = hasIndOv ? Boolean(repoOv.independentFollow) : s.independentFollow;
+        var modeRow = document.createElement('div');
+        modeRow.className = 'row';
+        var modeText = document.createElement('div');
+        modeText.className = 'row-text';
+        var modeTitle = document.createElement('div');
+        modeTitle.className = 'row-title';
+        modeTitle.textContent = t('followModeLabel');
+        modeText.appendChild(modeTitle);
+        var modeCtrl = document.createElement('div');
+        modeCtrl.className = 'row-ctrl';
+        modeCtrl.appendChild(makeRepoBadge(hasIndOv));
+        var seg = document.createElement('div');
+        seg.className = 'seg';
+        var btnCur = document.createElement('button');
+        btnCur.type = 'button';
+        btnCur.className = 'seg-btn' + (!indVal ? ' active' : '');
+        btnCur.textContent = t('followModeCurrent');
+        btnCur.disabled = prSaving;
+        btnCur.addEventListener('click', function () {
+          void sendPrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: 'independentFollow', value: false });
+        });
+        var btnInd = document.createElement('button');
+        btnInd.type = 'button';
+        btnInd.className = 'seg-btn' + (indVal ? ' active' : '');
+        btnInd.textContent = t('followModeIndependent');
+        btnInd.disabled = prSaving;
+        btnInd.addEventListener('click', function () {
+          void sendPrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: 'independentFollow', value: true });
+        });
+        seg.appendChild(btnCur);
+        seg.appendChild(btnInd);
+        modeCtrl.appendChild(seg);
+        modeCtrl.appendChild(makeRepoResetBtn(repo, 'independentFollow', hasIndOv));
+        modeRow.appendChild(modeText);
+        modeRow.appendChild(modeCtrl);
+        sub.appendChild(modeRow);
 
-          var hasModelOv = hasOwn.call(repoOv, 'followModel');
-          var modelVal = hasModelOv ? (repoOv.followModel || null) : s.followModel;
-          var modelRow = document.createElement('div');
-          modelRow.className = 'row';
-          var modelText = document.createElement('div');
-          modelText.className = 'row-text';
-          var modelTitle = document.createElement('div');
-          modelTitle.className = 'row-title';
-          modelTitle.textContent = t('followModelLabel');
-          modelText.appendChild(modelTitle);
-          var modelCtrl = document.createElement('div');
-          modelCtrl.className = 'row-ctrl';
-          modelCtrl.appendChild(makeRepoBadge(hasModelOv));
-          var sel = document.createElement('select');
-          sel.className = 'model-select';
-          populateModelSelect(sel, modelVal);
-          sel.disabled = prSaving;
-          sel.addEventListener('change', function () {
-            var route = findRouteByKey(sel.value);
-            void sendPrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: 'followModel', value: route });
-          });
-          modelCtrl.appendChild(sel);
-          modelCtrl.appendChild(makeRepoResetBtn(repo, 'followModel', hasModelOv));
-          modelRow.appendChild(modelText);
-          modelRow.appendChild(modelCtrl);
-          sub.appendChild(modelRow);
+        var hasModelOv = hasOwn.call(repoOv, 'followModel');
+        var modelVal = hasModelOv ? (repoOv.followModel || null) : s.followModel;
+        var modelRow = document.createElement('div');
+        modelRow.className = 'row';
+        var modelText = document.createElement('div');
+        modelText.className = 'row-text';
+        var modelTitle = document.createElement('div');
+        modelTitle.className = 'row-title';
+        modelTitle.textContent = t('followModelLabel');
+        modelText.appendChild(modelTitle);
+        var modelCtrl = document.createElement('div');
+        modelCtrl.className = 'row-ctrl';
+        modelCtrl.appendChild(makeRepoBadge(hasModelOv));
+        var sel = document.createElement('select');
+        sel.className = 'model-select';
+        populateModelSelect(sel, modelVal);
+        sel.disabled = prSaving;
+        sel.addEventListener('change', function () {
+          var route = findRouteByKey(sel.value);
+          void sendPrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: 'followModel', value: route });
+        });
+        modelCtrl.appendChild(sel);
+        modelCtrl.appendChild(makeRepoResetBtn(repo, 'followModel', hasModelOv));
+        modelRow.appendChild(modelText);
+        modelRow.appendChild(modelCtrl);
+        sub.appendChild(modelRow);
 
-          body.appendChild(sub);
-        }
+        body.appendChild(sub);
 
         var hasRenameOv = hasOwn.call(repoOv, 'autoRename');
         var renameVal = hasRenameOv ? Boolean(repoOv.autoRename) : s.autoRename;

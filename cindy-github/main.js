@@ -3858,16 +3858,7 @@ function effectivePrSettings(card, settings) {
   };
 }
 
-function prScopeKeysForCard(card, scope) {
-  var isPublished = card && card.stage !== 'ask';
-  if (scope === 'pr' && isPublished) {
-    var keys = ['autoArchive'];
-    if (card.stage === 'open') {
-      if (hasCardScheduler()) keys.unshift('autoMerge');
-      if (typeof cindy.pickModel === 'function') keys.push('followModel');
-    }
-    return keys;
-  }
+function prScopeKeysForCard() {
   var all = ['autoFollow', 'independentFollow', 'autoRename', 'autoArchive'];
   if (hasCardScheduler()) all.unshift('autoMerge');
   if (typeof cindy.pickModel === 'function') all.push('followModel');
@@ -4881,16 +4872,23 @@ function prSettingsPanel(settings, card) {
   var rowOpts = { isAsk: isAsk, reserveReset: reserveReset };
 
   // 1) 全绿后自动合并
-  var showAutoMerge = hasCardScheduler() && !(scope === 'pr' && isPublished && card.stage !== 'open');
+  var showAutoMerge = hasCardScheduler();
   if (showAutoMerge) {
     var amResolved = resolvePrSetting(card, settings, scope, 'autoMerge');
     var amDisabled = false;
     var amHint = t('prAutoMergeHint');
-    if (scope === 'pr' && isPublished && card.pr) {
-      if (card.pr.draft) {
+    if (scope === 'pr' && isPublished) {
+      if (card.stage === 'merged' || card.stage === 'closed') {
         amDisabled = true;
+      } else if (card.stage === 'unverified') {
+        if (!amResolved.value) {
+          amDisabled = true;
+          amHint = t('prAutoMergeIneligibleHint');
+        }
+      } else if (card.pr && card.pr.draft) {
         amHint = t('prAutoMergeDraftHint');
-      } else if (!amResolved.value && (card.mergeUncertain || !(card.pr.mergeEligible === true || !!card.pr.merge))) {
+        if (!amResolved.value) amDisabled = true;
+      } else if (card.pr && !amResolved.value && (card.mergeUncertain || !(card.pr.mergeEligible === true || !!card.pr.merge))) {
         amDisabled = true;
         amHint = t('prAutoMergeIneligibleHint');
       }
@@ -4911,29 +4909,17 @@ function prSettingsPanel(settings, card) {
     }
   }
 
-  // 2) 阶段感知展示:
-  //    - 已发布 PR 的「本 PR」标签只显示当前仍实时生效的三项:全绿后自动合并 / 跟进模型 / 合并后自动归档。
-  //    - 「本仓库」「所有任务」及发布前「本次发布」显示完整 6 项，发完自动跟进开启时在其下方缩进展示跟进位置与跟进模型。
-  if (scope === 'pr' && isPublished) {
-    if (card.stage === 'open') {
-      rows += prScopedModelRow(scope, resolvePrSetting(card, settings, scope, 'followModel'), rowOpts);
-    }
-    rows += prScopedToggleRow('prset:archive', 'autoArchive', t('prAutoArchive'), t('prAutoArchiveHint'),
-      scope, resolvePrSetting(card, settings, scope, 'autoArchive'), rowOpts);
-  } else {
-    var followResolved = resolvePrSetting(card, settings, scope, 'autoFollow');
-    rows += prScopedToggleRow('prset:follow', 'autoFollow', t('prAutoFollow'), t('prAutoFollowHint'), scope, followResolved, rowOpts);
-    if (followResolved.value) {
-      rows += '<div style="margin:2px 0 4px 12px;padding-left:10px;border-left:2px solid var(--border-default)">' +
-        prScopedFollowModeRow(scope, resolvePrSetting(card, settings, scope, 'independentFollow'), rowOpts) +
-        prScopedModelRow(scope, resolvePrSetting(card, settings, scope, 'followModel'), rowOpts) +
-      '</div>';
-    }
-    rows += prScopedToggleRow('prset:rename', 'autoRename', t('prAutoRename'), t('prAutoRenameHint'),
-      scope, resolvePrSetting(card, settings, scope, 'autoRename'), rowOpts);
-    rows += prScopedToggleRow('prset:archive', 'autoArchive', t('prAutoArchive'), t('prAutoArchiveHint'),
-      scope, resolvePrSetting(card, settings, scope, 'autoArchive'), rowOpts);
-  }
+  // 2) 所有生效范围（本 PR / 本次发布 / 本仓库 / 所有任务）展示完整选项，支持在当前 PR 直接覆盖任意一项。
+  var followResolved = resolvePrSetting(card, settings, scope, 'autoFollow');
+  rows += prScopedToggleRow('prset:follow', 'autoFollow', t('prAutoFollow'), t('prAutoFollowHint'), scope, followResolved, rowOpts);
+  rows += '<div style="margin:2px 0 4px 12px;padding-left:10px;border-left:2px solid var(--border-default)">' +
+    prScopedFollowModeRow(scope, resolvePrSetting(card, settings, scope, 'independentFollow'), rowOpts) +
+    prScopedModelRow(scope, resolvePrSetting(card, settings, scope, 'followModel'), rowOpts) +
+  '</div>';
+  rows += prScopedToggleRow('prset:rename', 'autoRename', t('prAutoRename'), t('prAutoRenameHint'),
+    scope, resolvePrSetting(card, settings, scope, 'autoRename'), rowOpts);
+  rows += prScopedToggleRow('prset:archive', 'autoArchive', t('prAutoArchive'), t('prAutoArchiveHint'),
+    scope, resolvePrSetting(card, settings, scope, 'autoArchive'), rowOpts);
 
   var manualInfo = showManualScheduleInfo(card)
     ? '<div style="margin-top:8px;padding:8px 6px 2px;border-top:1px solid var(--border-default)">' +
@@ -5362,8 +5348,7 @@ function prCardHeight(card) {
   if (showManualScheduleInfo(card) && card.manualStopOpen === true && !settingsShown && card.note !== manualPanelText) h += 40;
   if (settingsShown) {
     var scope = prCardActiveScope(card);
-    var compact = scope === 'pr' && card.stage !== 'ask';
-    h += (compact ? 210 : 300) + (scope === 'global' && card.confirmGlobalAutoMerge ? 72 : 0) + (showManualScheduleInfo(card) ? 48 : 0);
+    h += 300 + (scope === 'global' && card.confirmGlobalAutoMerge ? 72 : 0) + (showManualScheduleInfo(card) ? 48 : 0);
   }
   return Math.min(900, h);
 }
@@ -6678,6 +6663,10 @@ function canAutoFollowPublishedPr(card) {
     !card.followedEver && !card.scheduleId && !card.pending;
 }
 
+function shouldDecouplePrFollow(card, eff) {
+  return Boolean(eff && eff.independentFollow && (card.publishedHere || (card.overrides && card.overrides.independentFollow === true)));
+}
+
 async function planPublishedPrFollow(card, settings, goalActive) {
   var eff = effectivePrSettings(card, settings);
   if (eff.independentFollow) return { reason: 'setting' };
@@ -7186,9 +7175,21 @@ async function prCardTool(args, callId, fromLegacyStop) {
     card.readyFollowPending = false;
     if (!legacyFollow && effReady.autoFollow && !card.followDeclined && !wasPendingStop && card.pending !== 'stop' &&
         !card.following && !card.followedEver && !card.scheduleId && !card.pr.draft) {
-      card.pending = 'follow';
-      nativeStart = Boolean(card.publishedHere) && hasCardScheduler();
-      if (!nativeStart) todo.push(t('prTodoFollow', { url: card.pr.url }));
+      if (shouldDecouplePrFollow(card, effReady)) {
+        followHandoff = {
+          recommended: true,
+          reason: 'setting',
+          pr_url: card.pr.url,
+          repo: card.repo,
+          pr_number: card.pr.number,
+          title: prTaskTitle(card),
+        };
+        todo.push(t('prTodoDecoupleFollow', { url: card.pr.url, title: prTaskTitle(card) }));
+      } else {
+        card.pending = 'follow';
+        nativeStart = Boolean(card.publishedHere) && hasCardScheduler();
+        if (!nativeStart) todo.push(t('prTodoFollow', { url: card.pr.url }));
+      }
     }
   }
 
@@ -7480,6 +7481,10 @@ async function markPrReadyInner(card, settings, msg, progress) {
     // Mutation only confirmed leaving draft; defer follow-up until fresh PR status confirms it is still open and non-draft.
     card.readyFollowPending = true;
     card.note = !fresh.pr ? t('prFetchFailed', { detail: fresh.err || '' }) : t('prSettingsLater');
+  } else if (eff.autoFollow && card.stage === 'open' && !card.followDeclined && !card.followedEver && shouldDecouplePrFollow(card, eff)) {
+    var readyDecoupleHandoff = await handOffPr(card, 'pr:follow', settings, Object.assign({}, msg, { afterReady: true, independentRecovery: true }));
+    if (readyDecoupleHandoff.unknown) card.note = t('prHandoffUnknown');
+    else if (!readyDecoupleHandoff.ok) card.note = t('prHandoffFailed');
   } else if (eff.autoFollow && card.stage === 'open' && !card.followDeclined && !card.followedEver && card.publishedHere && hasCardScheduler()) {
     var readySync = await syncCardSchedule(card, settings, true);
     if (readySync && readySync.otherOwner) otherOwner = readySync.otherOwner;
@@ -7717,8 +7722,8 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
     return { settings: settings, ok: true };
   }
 
-  if (!card.pr || card.stage !== 'open') return { settings: settings, ok: false };
-  if (o.reset || Boolean(targetVal) === parentOn) {
+  if (!card.pr) return { settings: settings, ok: false };
+  if (o.reset || (card.stage === 'open' || card.stage === 'unverified') && Boolean(targetVal) === parentOn) {
     var clearPrRes = await syncCardAutoMergePolicy({ op: 'clear-pr', repo: card.repo, number: card.pr.number });
     if (!clearPrRes.ok) {
       card.note = t('prAutoMergeFailed');
@@ -7731,6 +7736,7 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
     }
     return { settings: settings, ok: true };
   }
+  if (card.stage !== 'open' && card.stage !== 'unverified') return { settings: settings, ok: false };
   if (!targetVal) {
     var denyPrAt = Date.now();
     var denyPrRes = await syncCardAutoMergePolicy({ op: 'deny-pr', repo: card.repo, number: card.pr.number, authorizedAt: denyPrAt });
@@ -7743,6 +7749,7 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
     card.overrides.autoMerge = { enabled: false, authorizedAt: denyPrAt };
     return { settings: settings, ok: true };
   }
+  if (card.stage !== 'open') return { settings: settings, ok: false };
   // 本 PR 开启全绿后自动合并:若尚未跟进且本卡可原生拉起/恢复跟进,自动联动开启。
   if (!o.noAutoStartFollow && !prAutoMergeHasFollow(card) && !card.pr.draft &&
       card.publishedHere && !card.pending && !card.scheduleAction && !boundFollowUnverified(card) && !settings.unreadable) {
@@ -8115,6 +8122,14 @@ async function prCardAction(msg) {
     card.manualStop = true;
     delete card.scheduleDefaults;
     card.note = t('prManualStop', { id: card.scheduleId });
+  } else if (action === 'pr:follow' && PR_AGENT_ACTIONS[action](card) && shouldDecouplePrFollow(card, effectivePrSettings(card, settings))) {
+    if (settings.unreadable) {
+      card.note = t('prSettingsUnreadable');
+    } else {
+      var decoupleHandoff = await handOffPr(card, 'pr:follow', settings, Object.assign({}, msg, { independentRecovery: true }));
+      if (decoupleHandoff.unknown) card.note = t('prHandoffUnknown');
+      else if (!decoupleHandoff.ok) card.note = t('prHandoffFailed');
+    }
   } else if (msg.userActionToken && hasCardScheduler() && (action === 'pr:follow' && card.publishedHere ||
       action === 'pr:stop' && card.scheduleId) && PR_AGENT_ACTIONS[action](card)) {
     if (settings.unreadable && action === 'pr:follow') card.note = t('prSettingsUnreadable');

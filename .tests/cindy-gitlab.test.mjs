@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 const source = readFileSync(new URL('../cindy-gitlab/main.js', import.meta.url), 'utf8');
 const url = 'https://git.team.test/group/sub/repo/-/merge_requests/2';
 
-function runtime(draft = false, followModel = null, nativeScheduler = true, onCreateSchedule = null) {
+function runtime(draft = false, followModel = null, nativeScheduler = true, onCreateSchedule = null, withModelPicker = false) {
   let handler, card, result, call = 0;
   const files = new Map(), schedules = new Map(), requests = [], merges = [], createAttempts = [];
   const failures = new Set(), handoffs = [];
@@ -21,6 +21,7 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
       if (path === '/connections') return { json: async () => [{ key: 'gitlab_conn', connections: [
         { host: 'other.team.test', id: 'other', isDefault: true }, { host: 'git.team.test', id: 'team' },
       ] }] };
+      if (path.startsWith('/agent-models')) return { ok: true, json: async () => ({ models: [], locations: [] }) };
       assert.equal(path, '/kv');
       if (!settingsReadable) return { ok: false, status: 503 };
       if (init?.method === 'PUT') kv = JSON.parse(init.body);
@@ -28,6 +29,7 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
     },
     cindy: {
       onHostMessage(fn) { handler = fn; },
+      ...(withModelPicker ? { pickModel: async () => ({ ok: false, errorCode: 'CANCELLED' }) } : {}),
       request: async () => ({ ok: true, context: { locale: 'en' } }),
       async fetch(req) {
         requests.push(req.url);
@@ -563,18 +565,31 @@ test('unrecognized or ambiguous foreign MR schedules still fail closed without m
   assert.equal(r.schedules.size, 1);
 });
 
-test('GitLab MR settings cascade 本 MR > 本项目 > 所有任务 with stage-aware rows, per-field reset, and resetAll', async () => {
+test('GitLab MR settings cascade 本 MR > 本项目 > 所有任务 with full per-MR overrides, per-field reset, and resetAll', async () => {
   const modelGlobal = { agentKind: 'cc', providerId: 'anthropic', model: 'sonnet-global', effort: 'medium', fastMode: false };
   const modelProject = { agentKind: 'codex', providerId: 'openai', model: 'gpt-project', effort: 'high', fastMode: false };
   const modelMr = { agentKind: 'codex', providerId: 'openai', model: 'gpt-mr', effort: 'xhigh', fastMode: false };
-  const r = runtime(false, { route: modelGlobal, label: 'Sonnet · Anthropic' }, true);
+  const r = runtime(false, { route: modelGlobal, label: 'Sonnet · Anthropic' }, true, null, true);
   const shown = await r.show({ mr: url }, 's-1');
   await r.click(shown.anchor, 'prui:settings', { sessionId: 's-1' });
   let html = r.lastCard().html;
   assert.match(html, /<div data-ghost-pr-settings="MR settings"/);
   assert.match(html, /data-ghost-action="prset:scope:pr"[^>]*data-ghost-selected/);
+  assert.match(html, /data-ghost-action="prset:follow" data-ghost-toggle="on"/);
+  assert.match(html, /data-ghost-action="prset:modelPick"/);
+  assert.match(html, /data-ghost-action="prset:rename" data-ghost-toggle="on"/);
   assert.match(html, /data-ghost-action="prset:archive" data-ghost-toggle="on"/);
-  assert.doesNotMatch(html, /data-ghost-action="prset:follow"/);
+
+  // Overriding autoFollow=off and autoRename=off on "本 MR" keeps followModel visible and resets cleanly via resetAll.
+  await r.click(shown.anchor, 'prset:follow', { sessionId: 's-1' });
+  await r.click(shown.anchor, 'prset:rename', { sessionId: 's-1' });
+  html = r.lastCard().html;
+  assert.match(html, /data-ghost-action="prset:follow" data-ghost-toggle="off"/);
+  assert.match(html, /data-ghost-action="prset:modelPick"/);
+  assert.match(html, /data-ghost-action="prset:rename" data-ghost-toggle="off"/);
+  assert.match(html, /data-ghost-action="prset:resetAll"/);
+  await r.click(shown.anchor, 'prset:resetAll', { sessionId: 's-1' });
+  assert.equal(JSON.parse(r.files.get('mr-cards/' + shown.card_id + '.json')).overrides, undefined);
 
   // Switch to project scope, override autoArchive=off & followModel=modelProject
   await r.click(shown.anchor, 'prset:scope:repo', { sessionId: 's-1' });

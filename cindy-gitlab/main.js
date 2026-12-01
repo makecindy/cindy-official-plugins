@@ -2519,13 +2519,7 @@ function effectivePrSettings(card, settings) {
   };
 }
 
-function prScopeKeysForCard(card, scope) {
-  var isPublished = card && card.stage !== 'ask';
-  if (scope === 'pr' && isPublished) {
-    var keys = ['autoArchive'];
-    if (card.stage === 'open' && typeof cindy.pickModel === 'function') keys.unshift('followModel');
-    return keys;
-  }
+function prScopeKeysForCard() {
   var all = ['autoFollow', 'autoRename', 'autoArchive'];
   if (typeof cindy.pickModel === 'function') all.push('followModel');
   return all;
@@ -3199,26 +3193,16 @@ function prSettingsPanel(settings, card) {
 
   var rows = '';
   var rowOpts = { isAsk: isAsk, reserveReset: reserveReset };
-  if (scope === 'pr' && isPublished) {
-    if (card.stage === 'open') {
-      rows += prScopedModelRow(scope, resolvePrSetting(card, settings, scope, 'followModel'), rowOpts);
-    }
-    rows += prScopedToggleRow('prset:archive', 'autoArchive', t('prAutoArchive'), t('prAutoArchiveHint'),
-      scope, resolvePrSetting(card, settings, scope, 'autoArchive'), rowOpts);
-  } else {
-    var followResolved = resolvePrSetting(card, settings, scope, 'autoFollow');
-    rows += prScopedToggleRow('prset:follow', 'autoFollow', t('prAutoFollow'), t('prAutoFollowHint'), scope, followResolved, rowOpts);
-    if (followResolved.value) {
-      var modelHtml = prScopedModelRow(scope, resolvePrSetting(card, settings, scope, 'followModel'), rowOpts);
-      if (modelHtml) {
-        rows += '<div style="margin:2px 0 4px 12px;padding-left:10px;border-left:2px solid var(--border-default)">' + modelHtml + '</div>';
-      }
-    }
-    rows += prScopedToggleRow('prset:rename', 'autoRename', t('prAutoRename'), t('prAutoRenameHint'),
-      scope, resolvePrSetting(card, settings, scope, 'autoRename'), rowOpts);
-    rows += prScopedToggleRow('prset:archive', 'autoArchive', t('prAutoArchive'), t('prAutoArchiveHint'),
-      scope, resolvePrSetting(card, settings, scope, 'autoArchive'), rowOpts);
+  var followResolved = resolvePrSetting(card, settings, scope, 'autoFollow');
+  rows += prScopedToggleRow('prset:follow', 'autoFollow', t('prAutoFollow'), t('prAutoFollowHint'), scope, followResolved, rowOpts);
+  var modelHtml = prScopedModelRow(scope, resolvePrSetting(card, settings, scope, 'followModel'), rowOpts);
+  if (modelHtml) {
+    rows += '<div style="margin:2px 0 4px 12px;padding-left:10px;border-left:2px solid var(--border-default)">' + modelHtml + '</div>';
   }
+  rows += prScopedToggleRow('prset:rename', 'autoRename', t('prAutoRename'), t('prAutoRenameHint'),
+    scope, resolvePrSetting(card, settings, scope, 'autoRename'), rowOpts);
+  rows += prScopedToggleRow('prset:archive', 'autoArchive', t('prAutoArchive'), t('prAutoArchiveHint'),
+    scope, resolvePrSetting(card, settings, scope, 'autoArchive'), rowOpts);
 
   return '<div data-ghost-pr-settings="' + prEsc(t('prSettings')) + '" style="padding:10px 10px 12px;border-top:1px solid var(--border-default)">' +
     scopeHeader +
@@ -3470,8 +3454,7 @@ function prCardHeight(card) {
   var h = 120;
   if (card.note || (card.followNotice && card.stage === 'open' && card.following)) h += 22;
   if (card.settingsOpen && prHasSettings(card)) {
-    var scope = prCardActiveScope(card);
-    h += scope === 'pr' && card.stage !== 'ask' ? 176 : 240;
+    h += 240;
   }
   return Math.min(900, h);
 }

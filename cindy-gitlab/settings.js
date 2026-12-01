@@ -396,7 +396,6 @@ var MESSAGES = {
 
   function renderGlobalMrSettings(s) {
     $('global-auto-follow').checked = s.autoFollow === true;
-    $('global-follow-children').hidden = !s.autoFollow;
     populateModelSelect($('global-follow-model'), s.followModel);
     $('global-auto-rename').checked = s.autoRename === true;
     $('global-auto-archive').checked = s.autoArchive === true;
@@ -541,37 +540,35 @@ var MESSAGES = {
         var followVal = hasFollowOv ? Boolean(repoOv.autoFollow) : s.autoFollow;
         body.appendChild(makeRepoToggleRow(repo, 'autoFollow', 'followLabel', 'followHint', followVal, hasFollowOv));
 
-        if (followVal) {
-          var sub = document.createElement('div');
-          sub.className = 'sub-group';
-          var hasModelOv = hasOwn.call(repoOv, 'followModel');
-          var modelVal = hasModelOv ? (repoOv.followModel || null) : s.followModel;
-          var modelRow = document.createElement('div');
-          modelRow.className = 'row';
-          var modelText = document.createElement('div');
-          modelText.className = 'row-text';
-          var modelTitle = document.createElement('div');
-          modelTitle.className = 'row-title';
-          modelTitle.textContent = t('followModelLabel');
-          modelText.appendChild(modelTitle);
-          var modelCtrl = document.createElement('div');
-          modelCtrl.className = 'row-ctrl';
-          modelCtrl.appendChild(makeRepoBadge(hasModelOv));
-          var sel = document.createElement('select');
-          sel.className = 'model-select';
-          populateModelSelect(sel, modelVal);
-          sel.disabled = mrSaving;
-          sel.addEventListener('change', function () {
-            var route = findRouteByKey(sel.value);
-            void sendMrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: 'followModel', value: route });
-          });
-          modelCtrl.appendChild(sel);
-          modelCtrl.appendChild(makeRepoResetBtn(repo, 'followModel', hasModelOv));
-          modelRow.appendChild(modelText);
-          modelRow.appendChild(modelCtrl);
-          sub.appendChild(modelRow);
-          body.appendChild(sub);
-        }
+        var sub = document.createElement('div');
+        sub.className = 'sub-group';
+        var hasModelOv = hasOwn.call(repoOv, 'followModel');
+        var modelVal = hasModelOv ? (repoOv.followModel || null) : s.followModel;
+        var modelRow = document.createElement('div');
+        modelRow.className = 'row';
+        var modelText = document.createElement('div');
+        modelText.className = 'row-text';
+        var modelTitle = document.createElement('div');
+        modelTitle.className = 'row-title';
+        modelTitle.textContent = t('followModelLabel');
+        modelText.appendChild(modelTitle);
+        var modelCtrl = document.createElement('div');
+        modelCtrl.className = 'row-ctrl';
+        modelCtrl.appendChild(makeRepoBadge(hasModelOv));
+        var sel = document.createElement('select');
+        sel.className = 'model-select';
+        populateModelSelect(sel, modelVal);
+        sel.disabled = mrSaving;
+        sel.addEventListener('change', function () {
+          var route = findRouteByKey(sel.value);
+          void sendMrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: 'followModel', value: route });
+        });
+        modelCtrl.appendChild(sel);
+        modelCtrl.appendChild(makeRepoResetBtn(repo, 'followModel', hasModelOv));
+        modelRow.appendChild(modelText);
+        modelRow.appendChild(modelCtrl);
+        sub.appendChild(modelRow);
+        body.appendChild(sub);
 
         var hasRenameOv = hasOwn.call(repoOv, 'autoRename');
         var renameVal = hasRenameOv ? Boolean(repoOv.autoRename) : s.autoRename;

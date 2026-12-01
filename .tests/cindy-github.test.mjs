@@ -1188,7 +1188,7 @@ for (const state of ['MERGED', 'CLOSED']) {
     assert.match(runtime.lastCard(cardId).html, /data-ghost-action="prui:settings"/);
     await runtime.click(cardId, 'prui:settings');
     assert.match(runtime.lastCard(cardId).html, /data-ghost-action="prset:archive"/);
-    assert.equal(runtime.lastCard(cardId).height, 330);
+    assert.equal(runtime.lastCard(cardId).height, 420);
     await runtime.click(cardId, 'prset:scope:global');
     await runtime.click(cardId, 'prset:archive');
     assert.equal(runtime.kv.prCard.autoArchive, true);
@@ -7075,7 +7075,7 @@ test('Scheme B auto-merge lives in 3-scope gear settings, keeps the main card cl
   assert.equal(syncCalls.at(-1).op, 'clear-repo');
   assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
 
-  // Draft cards show disabled per-PR toggle with draft hint; merged/closed cards omit auto-merge on This PR tab.
+  // Draft cards disable turning auto-merge ON with draft hint; merged/closed cards keep auto-merge visible as disabled on This PR tab.
   await rt.click(cardId, 'prset:scope:pr');
   rt.pr.isDraft = true;
   await rt.tool({ card_id: cardId });
@@ -7084,7 +7084,7 @@ test('Scheme B auto-merge lives in 3-scope gear settings, keeps the main card cl
   rt.pr.state = 'MERGED';
   rt.pr.merged = true;
   await rt.tool({ card_id: cardId });
-  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"[^>]*disabled/);
 });
 
 test('GraphQL RATE_LIMITED falls back to REST with ETag 304, preserves auto-follow, and auto-recovers on reset timer', async () => {
@@ -7514,7 +7514,7 @@ test('3-scope PR settings cascade pr > repo > global, support stage-aware rows, 
     },
   });
 
-  // Published open PR: "本 PR" tab shows only live-effective rows (autoMerge, followModel, autoArchive), hiding autoFollow & autoRename.
+  // Published open PR: "本 PR" tab shows all 6 structured rows (autoMerge, autoFollow, followMode, followModel, autoRename, autoArchive).
   const opened = await rt.tool({ repo: 'octo/repo', pr: 55 });
   const cardId = opened.callId;
   await rt.click(cardId, 'prui:settings');
@@ -7522,10 +7522,28 @@ test('3-scope PR settings cascade pr > repo > global, support stage-aware rows, 
   assert.match(html, /<div data-ghost-pr-settings="PR 设置"/);
   assert.match(html, /data-ghost-action="prset:scope:pr"[^>]*data-ghost-selected/);
   assert.match(html, /data-ghost-action="prset:autoMerge"/);
+  assert.match(html, /data-ghost-action="prset:follow" data-ghost-toggle="on"/);
+  assert.match(html, /data-ghost-action="prset:followMode:current"[^>]*data-ghost-selected/);
   assert.match(html, /data-ghost-action="prset:modelPick"/);
-  assert.match(html, /data-ghost-action="prset:archive"/);
-  assert.doesNotMatch(html, /data-ghost-action="prset:follow"/);
-  assert.doesNotMatch(html, /data-ghost-action="prset:rename"/);
+  assert.match(html, /data-ghost-action="prset:rename" data-ghost-toggle="off"/);
+  assert.match(html, /data-ghost-action="prset:archive" data-ghost-toggle="off"/);
+
+  // Turning autoFollow OFF on "本 PR" stores the per-PR override while keeping followMode & followModel visible and overridable.
+  await rt.click(cardId, 'prset:follow');
+  await rt.click(cardId, 'prset:followMode:independent');
+  await rt.click(cardId, 'prset:rename');
+  html = rt.lastCard(cardId).html;
+  assert.equal(savedCard(rt, cardId).overrides.autoFollow, false);
+  assert.equal(savedCard(rt, cardId).overrides.independentFollow, true);
+  assert.equal(savedCard(rt, cardId).overrides.autoRename, true);
+  assert.match(html, /data-ghost-action="prset:follow" data-ghost-toggle="off"/);
+  assert.match(html, /data-ghost-action="prset:followMode:independent"[^>]*data-ghost-selected/);
+  assert.match(html, /data-ghost-action="prset:modelPick"/);
+  assert.match(html, /data-ghost-action="prset:rename" data-ghost-toggle="on"/);
+  assert.match(html, /data-ghost-action="prset:resetAll"[^>]*>恢复继承 \(3\)</);
+  await rt.click(cardId, 'prset:resetAll');
+  assert.equal(savedCard(rt, cardId).overrides, undefined);
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:resetAll"/);
 
   // Switch to "本仓库": shows all 6 structured rows with indented followMode & followModel under autoFollow=on.
   await rt.click(cardId, 'prset:scope:repo');
@@ -7694,4 +7712,117 @@ test('settings page BroadcastChannel pr-settings-update manages global defaults,
   assert.equal(r3.ok, true);
   assert.equal(syncCalls.at(-1).op, 'clear-repo');
   assert.equal(kv.prCard.repoOverrides, undefined);
+});
+
+test('per-PR overrides on published draft, open, and unverified PRs take effect on pr:ready, pr:follow, and autoMerge opt-out', async () => {
+  const syncCalls = [];
+  const { hostApi, rows } = followScheduler();
+  const baseNodeRequest = hostApi.node.request;
+  hostApi.node.request = async (req) => {
+    if (req.method === 'syncAutoMergePolicy') {
+      syncCalls.push(req.params);
+      return { ok: true, result: { ok: true } };
+    }
+    return baseNodeRequest(req);
+  };
+
+  // 1) Draft PR inheriting repo autoMerge=true and global autoFollow=true:
+  //    - User can opt out of autoMerge (deny-pr) while still draft.
+  //    - User can override followMode=independent on "本 PR" and click pr:ready -> hands off without setting pending='follow'.
+  {
+    let isDraft = true;
+    const rt = createPrRuntime({
+      hostApi,
+      kv: {
+        prCard: {
+          autoFollow: true,
+          repoOverrides: {
+            'octo/repo': { autoMerge: { enabled: true, actor: 'octocat', authorizedAt: 1 } },
+          },
+        },
+      },
+      github(req) {
+        if (req.url.endsWith('/graphql')) {
+          const body = JSON.parse(req.body || '{}');
+          if (String(body.query).includes('markPullRequestReadyForReview')) {
+            isDraft = false;
+            return { ok: true, status: 200, headers: {}, body: JSON.stringify({ data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false } } } }) };
+          }
+          if (String(body.query).includes('pullRequest(number:$number){id}')) {
+            return { ok: true, status: 200, headers: {}, body: JSON.stringify({ data: { repository: { pullRequest: { id: 'PR_draft_1' } } } }) };
+          }
+        }
+        return prGraphql({ number: 88, draft: isDraft })(req);
+      },
+    });
+    const draft = await rt.tool({ repo: 'octo/repo', pr: 88, published: true });
+    const cardId = draft.callId;
+    await rt.click(cardId, 'prui:settings');
+    const draftHtml = rt.lastCard(cardId).html;
+    // Inherited autoMerge=on on draft is enabled so user can opt out.
+    assert.match(draftHtml, /data-ghost-action="prset:autoMerge" data-ghost-toggle="on"/);
+    assert.doesNotMatch(draftHtml, /data-ghost-action="prset:autoMerge"[^>]*disabled/);
+    await rt.click(cardId, 'prset:autoMerge');
+    assert.equal(syncCalls.at(-1).op, 'deny-pr');
+    assert.equal(savedCard(rt, cardId).overrides.autoMerge.enabled, false);
+    assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"[^>]*disabled/);
+
+    // Override independentFollow=true on "本 PR" before marking ready.
+    await rt.click(cardId, 'prset:followMode:independent');
+    assert.equal(savedCard(rt, cardId).overrides.independentFollow, true);
+    await rt.click(cardId, 'pr:ready');
+    assert.equal(rows.size, 0);
+    assert.equal(savedCard(rt, cardId).pending, null);
+    assert.equal(rt.agentRuns.at(-1)?.event.independent_follow, true);
+    assert.equal(rt.agentRuns.at(-1)?.event.marked_ready_on_card, true);
+  }
+
+  // 2) Open unfollowed PR with global autoFollow=false:
+  //    User overrides followMode=independent on "本 PR" and clicks pr:follow -> decouples cleanly without claiming locally.
+  {
+    const rt = createPrRuntime({
+      github: prGraphql({ number: 89 }),
+      hostApi,
+      kv: { prCard: { autoFollow: false } },
+    });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 89, published: true });
+    const cardId = opened.callId;
+    await rt.click(cardId, 'prui:settings');
+    assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:follow" data-ghost-toggle="off"/);
+    assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:followMode:current"[^>]*data-ghost-selected/);
+    await rt.click(cardId, 'prset:followMode:independent');
+    await rt.click(cardId, 'pr:follow');
+    assert.equal(rows.size, 0);
+    assert.equal(savedCard(rt, cardId).pending, null);
+    assert.equal(rt.agentRuns.at(-1)?.event.independent_follow, true);
+  }
+
+  // 3) Unverified (rate-limited) PR shows all 6 settings and allows opting out of inherited autoMerge=true.
+  {
+    const rt = createPrRuntime({
+      hostApi,
+      kv: {
+        prCard: {
+          autoFollow: true,
+          repoOverrides: {
+            'octo/repo': { autoMerge: { enabled: true, actor: 'octocat', authorizedAt: 1 } },
+          },
+        },
+      },
+      github: () => ({ ok: true, status: 429, headers: {}, body: '{}' }),
+    });
+    const unverified = await rt.tool({ repo: 'octo/repo', pr: 90, published: true });
+    const cardId = unverified.callId;
+    assert.equal(unverified.reply.result.stage, 'unverified');
+    await rt.click(cardId, 'prui:settings');
+    const html = rt.lastCard(cardId).html;
+    assert.match(html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="on"/);
+    assert.match(html, /data-ghost-action="prset:follow" data-ghost-toggle="on"/);
+    assert.match(html, /data-ghost-action="prset:followMode:current"/);
+    assert.match(html, /data-ghost-action="prset:rename"/);
+    assert.match(html, /data-ghost-action="prset:archive"/);
+    await rt.click(cardId, 'prset:autoMerge');
+    assert.equal(syncCalls.at(-1).op, 'deny-pr');
+    assert.equal(savedCard(rt, cardId).overrides.autoMerge.enabled, false);
+  }
 });
