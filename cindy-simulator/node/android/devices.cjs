@@ -121,9 +121,8 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn}){
       await fs.writeFile(configPath,Object.entries(config).map(([k,v])=>`${k}=${v}`).join('\n')+'\n',{mode:0o600});
       const port=await freePort(),logs=await fs.open(path.join(d.directory,'emulator.log'),'w',0o600);
       const env={...process.env,ANDROID_AVD_HOME:avds,ANDROID_EMULATOR_HOME:root,ANDROID_HOME:path.dirname(path.dirname(local.emulator)),ANDROID_SDK_ROOT:path.dirname(path.dirname(local.emulator))};
-      // Headless `-gpu auto` selects SwiftShader/lavapipe, which renders on
-      // about eleven CPU cores while the screen moves. Host GPU is the
-      // default; `auto` remains the fallback when the host GPU cannot start.
+      // `auto` can select CPU-intensive software rendering. Prefer the host
+      // GPU except on Linux without a display or after a host GPU failure.
       const child=launchProcess(local.emulator,['-avd',d.avdName,'-no-window','-gpu',mode,'-no-boot-anim','-no-snapshot',...(p.audioEnabled===true?[]:['-no-audio']),'-grpc',String(port),'-grpc-use-token','-no-metrics','-camera-back','none','-camera-front','none'],{env,stdio:['ignore',logs.fd,logs.fd],windowsHide:true});
       children.add(child);processes.set(d.udid,child);started=true;gpu=mode;
       child.on('error',()=>{if(processes.get(d.udid)===child)processes.delete(d.udid);children.delete(child);});child.on('exit',()=>{if(processes.get(d.udid)===child)processes.delete(d.udid);children.delete(child);});
@@ -131,7 +130,10 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn}){
     };
     if(!ep&&!processes.has(d.udid)){
       await trustAdb(local);
-      await launch(hostGpuFailed?'auto':'host');
+      // Without a Linux display, host GL can stall without exiting, so the
+      // exit-triggered fallback below would never run.
+      const headlessLinux=os.platform()==='linux'&&!process.env.DISPLAY&&!process.env.WAYLAND_DISPLAY;
+      await launch(hostGpuFailed||headlessLinux?'auto':'host');
     }
     const deadline=p._deadline??Date.now()+105000;
     while(Date.now()<deadline-1000){
