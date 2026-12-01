@@ -1187,9 +1187,9 @@ export function decide({
   const conflictKnown = mergeSignalKnown(snap);
   let nextResumedConflict = null;
   let resumedConflictBackoffSkip = null;
-  if (sameResumedConflictHead && !snap.merged && !snap.closed && !snap.gate?.truncated) {
-    if (!conflictKnown) {
-      // GitHub is transiently recalculating mergeability: keep the guard until known.
+  const snapshotTruncated = Boolean(snap.gate?.truncated);
+  if (prevResumedConflictHead && !snap.merged && !snap.closed && (snapshotTruncated || sameResumedConflictHead)) {
+    if (snapshotTruncated || !conflictKnown) {
       nextResumedConflict = {
         head: prevResumedConflictHead,
         count: Math.max(1, prevResumedConflictCount),

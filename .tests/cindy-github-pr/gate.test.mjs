@@ -4018,6 +4018,42 @@ test('resume without pushing on merge_conflict re-wakes instead of silencing the
   assert.equal(fx.readState().resumedConflictCount, undefined);
 });
 
+test('truncated snapshot preserves resumed merge conflict retry state until a complete snapshot', async (t) => {
+  const fixture = createFixture(t);
+  const conflicting = snap({
+    latestCommitOid: 'aaa1111',
+    mergeable: 'CONFLICTING',
+    mergeStateStatus: 'DIRTY',
+    verdict: 'NEEDS_WORK',
+    blockers: ['merge_conflict'],
+  });
+  fixture.setSnapshot(conflicting);
+  assert.equal((await fixture.run()).code, 0);
+  assert.equal((await fixture.run(['--resume', 'Handling conflict.'])).code, 0);
+  fixture.advance(5);
+  assert.equal((await fixture.run()).code, 0);
+  assert.equal((await fixture.run(['--resume', 'Conflict still unresolved.'])).code, 0);
+  const { resumedConflictBackoffUntil } = fixture.readState();
+  assert.ok(resumedConflictBackoffUntil > 0);
+
+  fixture.advance(5);
+  fixture.setSnapshot({ ...conflicting, gate: { truncated: true } });
+  const truncated = await fixture.run(['--json']);
+  assert.equal(truncated.json().reason, 'truncated');
+  const state = fixture.readState();
+  assert.equal(state.resumedConflictHead, 'aaa1111');
+  assert.equal(state.resumedConflictCount, 2);
+  assert.equal(state.resumedConflictBackoffUntil, resumedConflictBackoffUntil);
+
+  fixture.advance(60);
+  fixture.setSnapshot(conflicting);
+  const recovered = await fixture.run(['--json']);
+  assert.equal(recovered.code, 0);
+  assert.equal(recovered.json().reason, 'changed');
+  assert.match(recovered.json().report, /remain unresolved on aaa1111 after --resume/i);
+  assert.match(recovered.json().report, /schedule_notify_current_run/);
+});
+
 test('resume on merge_conflict waits out transient UNKNOWN mergeability before deciding', async (t) => {
   const fx = createFixture(t);
   const dirty = snap({
