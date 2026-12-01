@@ -9021,4 +9021,79 @@ test('native dedicatedSession provisions independent follow-up for multi-PR sess
     assert.match(opened.reply.result.note, /WORKTREE_UNAVAILABLE/);
     assert.equal(rows.size, 0);
   }
+
+  // 9) Pre-Round-1 Stop and Merge on a dedicated source card never re-expose source-task archive / auto-archive markers.
+  {
+    // 9a) Pre-Round-1 Stop deletes scheduleTargetSessionId but preserves dedicatedFollowSource so archive stays hidden.
+    const stopSched = followScheduler({ supportsDedicatedSession: true });
+    const stopRt = createPrRuntime({
+      hostApi: stopSched.hostApi,
+      kv: { prCard: { autoFollow: true, autoArchive: true, independentFollow: true } },
+      github: prGraphql({ number: 207 }),
+    });
+    const stoppedPr = await stopRt.tool({ repo: 'octo/repo', pr: 207, published: true });
+    assert.equal(savedCard(stopRt, stoppedPr.callId).scheduleTargetSessionId, 'dedicated-s-1');
+    assert.doesNotMatch(stopRt.lastCard(stoppedPr.callId).html, /data-ghost-task-archive="|data-ghost-task-archive-auto/);
+    await stopRt.click(stoppedPr.callId, 'pr:stop');
+    assert.equal(savedCard(stopRt, stoppedPr.callId).scheduleTargetSessionId, undefined);
+    assert.equal(savedCard(stopRt, stoppedPr.callId).dedicatedFollowSource, true);
+    assert.equal(stopSched.rows.size, 0);
+    assert.doesNotMatch(stopRt.lastCard(stoppedPr.callId).html, /data-ghost-task-archive="|data-ghost-task-archive-auto/);
+
+    // 9b) Pre-Round-1 Merge via source card settles the dedicated schedule without exposing archive/auto-archive on s1.
+    const mergeSched = followScheduler({ supportsDedicatedSession: true });
+    const mergeRt = mergeablePrRuntime({
+      hostApi: mergeSched.hostApi,
+      kv: { prCard: { autoFollow: true, autoArchive: true, independentFollow: true } },
+    });
+    const mergedPr = await mergeRt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(savedCard(mergeRt, mergedPr.callId).scheduleTargetSessionId, 'dedicated-s-1');
+    assert.doesNotMatch(mergeRt.lastCard(mergedPr.callId).html, /data-ghost-task-archive="|data-ghost-task-archive-auto/);
+    await mergeRt.click(mergedPr.callId, 'pr:merge');
+    await mergeRt.click(mergedPr.callId, 'pr:merge-confirm:1');
+    assert.equal(savedCard(mergeRt, mergedPr.callId).stage, 'merged');
+    assert.equal(savedCard(mergeRt, mergedPr.callId).scheduleTargetSessionId, undefined);
+    assert.equal(savedCard(mergeRt, mergedPr.callId).dedicatedFollowSource, true);
+    assert.equal(mergeSched.rows.size, 0);
+    assert.doesNotMatch(mergeRt.lastCard(mergedPr.callId).html, /data-ghost-task-archive="|data-ghost-task-archive-auto/);
+
+    // 9c) Dedicated task's adopted card retains its own archive / auto-archive marker.
+    const adoptSched = followScheduler({ supportsDedicatedSession: true });
+    const adoptRt = createPrRuntime({
+      hostApi: adoptSched.hostApi,
+      kv: { prCard: { autoFollow: true, autoArchive: true, independentFollow: true } },
+      github: prGraphql({ number: 208 }),
+    });
+    const adoptedPr = await adoptRt.tool({ repo: 'octo/repo', pr: 208, published: true });
+    assert.equal(savedCard(adoptRt, adoptedPr.callId).scheduleTargetSessionId, 'dedicated-s-1');
+    const adopted = await adoptRt.tool({
+      repo: 'octo/repo', pr: 208,
+      session_context: { session_id: 'dedicated-s-1' },
+    });
+    assert.equal(savedCard(adoptRt, adopted.callId).dedicatedFollowSource, undefined);
+    assert.match(adoptRt.lastCard(adopted.callId).html, /data-ghost-task-archive="octo\/repo#208".*data-ghost-task-archive-auto/);
+  }
+
+  // 10) Per-PR auto-merge on an older host (without dedicatedSession) falls back to legacy independent follow handoff
+  //     without writing auto-merge policy before follow-up is verified.
+  {
+    const { hostApi, rows } = followScheduler({ supportsDedicatedSession: false });
+    const rt = createPrRuntime({
+      hostApi,
+      kv: { prCard: { autoFollow: false, independentFollow: true } },
+      github: prGraphql({ number: 209, mergeStateStatus: 'CLEAN', viewerCanMerge: true }),
+    });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 209, published: true });
+    assert.equal(savedCard(rt, opened.callId).scheduleId, undefined);
+    await rt.click(opened.callId, 'prui:settings');
+    await rt.click(opened.callId, 'prset:autoMerge');
+    assert.equal(rows.size, 0);
+    assert.equal(savedCard(rt, opened.callId).autoMerge, undefined);
+    assert.equal(savedCard(rt, opened.callId).pending, 'follow');
+    assert.equal(savedCard(rt, opened.callId).claimKind, 'handoff');
+    assert.equal(rt.agentRuns.length, 1);
+    assert.equal(rt.agentRuns[0].event.action, 'follow');
+    assert.equal(rt.agentRuns[0].event.independent_follow, true);
+    assert.ok(visibleText(rt.lastCard(opened.callId).html).some((line) => line.includes(zhCopy.prAutoMergeNeedsFollow)));
+  }
 });

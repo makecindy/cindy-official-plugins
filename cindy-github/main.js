@@ -3385,6 +3385,14 @@ function prFollowOwnerSessionId(card) {
   return (card && card.scheduleTargetSessionId) || (card && card.sessionId) || '';
 }
 
+function clearCardScheduleTarget(card, preserveSource) {
+  if (!card) return;
+  if (preserveSource && card.scheduleTargetSessionId) {
+    card.dedicatedFollowSource = true;
+  }
+  delete card.scheduleTargetSessionId;
+}
+
 function selectPrCardOwner(candidates, explicitId, sessionId, localOnly) {
   // Only an active (or starting/stopping) follow-up excludes other tasks.
   // A task's own active record wins, so records duplicated before this rule existed can still be stopped by their own task.
@@ -4584,7 +4592,7 @@ function prFooter(leftHtml, actionsHtml, openOnly, archiveHtml, persistentHtml) 
  * 已合并、用户看过并离开、归档不会丢东西后才归档。
  */
 function prArchiveButton(card, settings) {
-  if (!card.pr || card.scheduleTargetSessionId) return '';
+  if (!card.pr || card.scheduleTargetSessionId || card.dedicatedFollowSource) return '';
   var eff = effectivePrSettings(card, settings);
   var ended = card.stage === 'merged' || card.stage === 'closed';
   return '<button data-ghost-task-archive="' + prEsc(card.repo + '#' + card.pr.number) + '"' +
@@ -5079,7 +5087,7 @@ async function settleMergedCardSchedule(card) {
     var owned = await prSchedule('schedule_get', { id: card.scheduleId });
     if (!owned) {
       card.scheduleId = null;
-      delete card.scheduleTargetSessionId;
+      clearCardScheduleTarget(card, true);
       card.manualStop = false;
       delete card.manualStopOpen;
       delete card.scheduleDefaults;
@@ -5111,7 +5119,7 @@ async function settleMergedCardSchedule(card) {
       await prSchedule('schedule_delete', { id: owned.id });
       if (!(await prSchedule('schedule_get', { id: owned.id }))) {
         card.scheduleId = null;
-        delete card.scheduleTargetSessionId;
+        clearCardScheduleTarget(card, true);
         card.manualStop = false;
         delete card.manualStopOpen;
         delete card.scheduleDefaults;
@@ -5129,7 +5137,7 @@ async function settleMergedCardSchedule(card) {
       var pausedRow = await prSchedule('schedule_get', { id: owned.id });
       if (!pausedRow) {
         card.scheduleId = null;
-        delete card.scheduleTargetSessionId;
+        clearCardScheduleTarget(card, true);
         card.manualStop = false;
         delete card.manualStopOpen;
         delete card.scheduleDefaults;
@@ -5926,7 +5934,7 @@ async function reconcileBoundSchedule(card, row, options) {
     card.manualStop = false;
     delete card.manualStopOpen;
     delete card.scheduleDefaults;
-    delete card.scheduleTargetSessionId;
+    clearCardScheduleTarget(card, true);
     card.scheduleId = null;
     card.followNotice = null;
     clearCardScheduleError(card);
@@ -6409,9 +6417,11 @@ async function syncCardSchedule(card, settings, mode, options) {
       card.scheduleId = row.id;
       if (saved.targetSessionId && saved.targetSessionId !== card.sessionId) {
         card.scheduleTargetSessionId = saved.targetSessionId;
+        card.dedicatedFollowSource = true;
         committedTargetSessionId = true;
       } else {
         delete card.scheduleTargetSessionId;
+        delete card.dedicatedFollowSource;
         committedTargetSessionId = true;
       }
       applyCardStopProvenance(card, saved, env, createdId === saved.id ? createdDefaults : null);
@@ -6428,7 +6438,7 @@ async function syncCardSchedule(card, settings, mode, options) {
       ownedToResume = await prSchedule('schedule_get', { id: card.scheduleId });
       if (!ownedToResume) {
         card.scheduleId = null;
-        delete card.scheduleTargetSessionId;
+        clearCardScheduleTarget(card, true);
         card.manualStop = false;
         delete card.manualStopOpen;
         delete card.scheduleDefaults;
@@ -6464,7 +6474,7 @@ async function syncCardSchedule(card, settings, mode, options) {
           resumeReadBack = true;
           if (!finalSchedule) {
             card.scheduleId = null;
-            delete card.scheduleTargetSessionId;
+            clearCardScheduleTarget(card, true);
             card.manualStop = false;
             delete card.manualStopOpen;
             delete card.scheduleDefaults;
@@ -6521,7 +6531,7 @@ async function syncCardSchedule(card, settings, mode, options) {
       ownedToPause = await prSchedule('schedule_get', { id: card.scheduleId });
       if (!ownedToPause) {
         card.scheduleId = null;
-        delete card.scheduleTargetSessionId;
+        clearCardScheduleTarget(card, true);
         card.manualStop = false;
         delete card.manualStopOpen;
         delete card.scheduleDefaults;
@@ -6554,7 +6564,7 @@ async function syncCardSchedule(card, settings, mode, options) {
           pauseReadBack = true;
           if (!finalPaused) {
             card.scheduleId = null;
-            delete card.scheduleTargetSessionId;
+            clearCardScheduleTarget(card, true);
             card.manualStop = false;
             delete card.manualStopOpen;
             delete card.scheduleDefaults;
@@ -6625,7 +6635,7 @@ async function syncCardSchedule(card, settings, mode, options) {
         if (await prSchedule('schedule_get', { id: owned.id })) throw new Error('schedule_delete');
       }
       card.scheduleId = null;
-      delete card.scheduleTargetSessionId;
+      clearCardScheduleTarget(card, true);
       card.manualStop = false;
       delete card.manualStopOpen;
       delete card.scheduleDefaults;
@@ -6677,7 +6687,7 @@ async function syncCardSchedule(card, settings, mode, options) {
             var afterResume = await prSchedule('schedule_get', { id: card.scheduleId });
             if (!afterResume) {
               card.scheduleId = null;
-              delete card.scheduleTargetSessionId;
+              clearCardScheduleTarget(card, true);
               card.manualStop = false;
               delete card.manualStopOpen;
               delete card.scheduleDefaults;
@@ -6758,7 +6768,7 @@ async function syncCardSchedule(card, settings, mode, options) {
             var afterPause = await prSchedule('schedule_get', { id: card.scheduleId });
             if (!afterPause) {
               card.scheduleId = null;
-              delete card.scheduleTargetSessionId;
+              clearCardScheduleTarget(card, true);
               card.manualStop = false;
               delete card.manualStopOpen;
               delete card.scheduleDefaults;
@@ -7274,6 +7284,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
       if (owner.autoMerge) card.autoMerge = Object.assign({}, owner.autoMerge);
       if (owner.overrides) card.overrides = JSON.parse(JSON.stringify(owner.overrides));
       delete card.scheduleTargetSessionId;
+      delete card.dedicatedFollowSource;
     } else if (owner.sessionId && owner.sessionId !== sessionId) {
       // Reuse a local card even when a different task currently holds the follow-up.
       var local = card || selectPrCardOwner(candidates, null, sessionId, true);
@@ -7471,7 +7482,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
       }
       card.following = false;
       card.scheduleId = card.scheduleStatus = null;
-      delete card.scheduleTargetSessionId;
+      clearCardScheduleTarget(card, true);
       card.followNotice = null;
       card.manualStop = false;
       delete card.manualStopOpen;
@@ -7710,7 +7721,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
   }
   if (adoptedFromProxy) {
     adoptedFromProxy.scheduleId = null;
-    delete adoptedFromProxy.scheduleTargetSessionId;
+    clearCardScheduleTarget(adoptedFromProxy, true);
     adoptedFromProxy.following = false;
     adoptedFromProxy.managedFollow = false;
     adoptedFromProxy.scheduleStatus = null;
@@ -8251,6 +8262,34 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
       if (startRes && startRes.otherOwner) {
         return { settings: settings, ok: false, otherOwner: startRes.otherOwner };
       }
+      if (startRes && startRes.dedicatedUnsupported) {
+        var amBeforeHandoff = { pending: card.pending, claimedAt: card.claimedAt, claimKind: card.claimKind };
+        var restoreAmHandoff = function () {
+          card.pending = amBeforeHandoff.pending;
+          if (amBeforeHandoff.claimedAt === undefined) delete card.claimedAt; else card.claimedAt = amBeforeHandoff.claimedAt;
+          if (amBeforeHandoff.claimKind === undefined) delete card.claimKind; else card.claimKind = amBeforeHandoff.claimKind;
+        };
+        card.pending = 'follow';
+        stampPrClaim(card);
+        card.claimKind = 'handoff';
+        if (!(await savePrCard(card))) {
+          restoreAmHandoff();
+          card.note = t('prSaveFailed');
+          return { settings: settings, ok: false };
+        }
+        var amHandoffRes = await handOffPr(card, 'pr:follow', settings, Object.assign({}, msg, { independentRecovery: true }));
+        var amHandedOff = amHandoffRes.ok || amHandoffRes.unknown === true;
+        if (!amHandedOff) {
+          restoreAmHandoff();
+          await savePrCardRetry(card);
+        }
+        card.note = amHandoffRes.unknown
+          ? t('prHandoffUnknown')
+          : !amHandoffRes.ok
+            ? t('prHandoffFailed')
+            : t('prAutoMergeNeedsFollow');
+        return { settings: settings, ok: false, handedOff: amHandedOff };
+      }
     }
   }
   if (!(await verifiedAutoMergeFollow(card))) {
@@ -8481,6 +8520,7 @@ async function prCardAction(msg) {
     var curAm = resolvePrSetting(card, settings, scope, 'autoMerge').value;
     var amRes = await applyScopedAutoMerge(card, settings, scope, !curAm, msg, {});
     settings = amRes.settings;
+    if (amRes.handedOff) handedOff = true;
     if (amRes.otherOwner) {
       await deliverPrCard(card, settings, null, amRes.otherOwner);
       return;
@@ -8499,6 +8539,7 @@ async function prCardAction(msg) {
       noAutoStartFollow: action === 'pr:auto-merge-on',
     });
     settings = legacyPrRes.settings;
+    if (legacyPrRes.handedOff) handedOff = true;
     if (legacyPrRes.otherOwner) {
       await deliverPrCard(card, settings, null, legacyPrRes.otherOwner);
       return;
