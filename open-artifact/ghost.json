@@ -4,7 +4,7 @@
   "id": "open-artifact",
   "name": "Open Artifact",
   "author": "GaoWeiLiuXD",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "icon": "assets/icon.png",
   "description": "Create, edit, and comment on Open Artifact work in the task sidebar.",
   "whenToUse": "Create or edit a deck, design, whiteboard, spreadsheet, dashboard, document, or animation as a live artifact.",
@@ -103,7 +103,7 @@
           "files": {
             "type": "object",
             "additionalProperties": true,
-            "description": "publish with url: files to write under the artifact root, as {\"rel/path\": \"text\"} or {\"rel/path\": {\"content\": \"...\", \"encoding\": \"base64\"}}; null deletes."
+            "description": "publish with url: files to write under the artifact root, as {\"rel/path\": \"text\"} or {\"rel/path\": {\"content\": \"...\", \"encoding\": \"base64\"}}; null deletes. For large media, use the type's upload action with a workspace file path when available."
           },
           "if_match": {
             "type": "object",
@@ -254,7 +254,7 @@
               "type": "object",
               "additionalProperties": true
             },
-            "description": "batch: [{op: set|update|delete|str_replace, path | collection+doc_id, data | file_path, if_match?, field?, old?, new?}], at most 500."
+            "description": "batch: [{op: set|update|delete|str_replace, path | collection+doc_id, data | file_path, if_match?, field?, old?, new?}], at most 500. For large set or update data, use file_path inside the task workspace."
           }
         },
         "required": [
