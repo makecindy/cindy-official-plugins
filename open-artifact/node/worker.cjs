@@ -9,16 +9,45 @@ const runtimeInventory = require('../vendor/runtime-integrity.json');
 
 const runtimeDirectory = `runtime-${version}`;
 const runtimeArchive = path.join(__dirname, '../vendor/open-artifact-runtime/runtime.tgz');
-const pinnedIntegrity = 'sc7ZhZZsU+AGawcgeMcva4pzfzz6HU+O6jVmNApOy6RhHy5mQRtBCrYorbgdzI/e+fflM0oHfW+dTOlxP2PYoA==';
+const pinnedIntegrity = 'jWfxBehY8BGLtT2dzPDqw8hnsa/qW5X5liU7jJoX/z2UQ7Oo2j4srx4DhNRAu0eKrlsCreQ34MpEZvYsRMzREw==';
 const allowedTools = new Set(['Artifact', 'ArtifactData', 'ArtifactComments']);
 const sessions = new Map();
 const hostRequests = new Map();
+const argsTransfers = new Map();
+const maxPartChars = 32 * 1024;
+const maxParts = 256;
+const maxTransfers = 4;
 let adapter;
 let runtime;
 let ownerScope;
 
 function send(frame) {
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n');
+}
+
+function discardArgs(transfer, session) {
+  const staging = argsTransfers.get(transfer);
+  if (!staging || staging.session !== session) return;
+  clearTimeout(staging.expiry);
+  argsTransfers.delete(transfer);
+  return staging;
+}
+
+function stageArgs({ transfer, session, index, parts, content }) {
+  if (typeof transfer !== 'string' || !/^[a-f0-9-]{36}$/.test(transfer) ||
+      typeof session !== 'string' || !Number.isInteger(parts) || parts < 1 || parts > maxParts ||
+      !Number.isInteger(index) || index < 0 || index >= parts ||
+      typeof content !== 'string' || content.length === 0 || content.length > maxPartChars) return false;
+  let staging = argsTransfers.get(transfer);
+  if (!staging && index === 0 && argsTransfers.size < maxTransfers) {
+    const expiry = setTimeout(() => discardArgs(transfer, session), 120000);
+    expiry.unref();
+    staging = { session, parts, chunks: [], expiry };
+    argsTransfers.set(transfer, staging);
+  }
+  if (!staging || staging.session !== session || staging.parts !== parts || staging.chunks.length !== index) return false;
+  staging.chunks.push(content);
+  return true;
 }
 
 function callHost(method, params, timedOutValue, timeoutMs = 20000) {
@@ -205,6 +234,16 @@ async function run({ method, params, id }) {
       send({ id, result: true });
       return;
     }
+    if (method === 'artifact/args-part') {
+      if (!params || !stageArgs(params)) fail(-32602, 'Invalid or unavailable Open Artifact write transfer.');
+      else send({ id, result: true });
+      return;
+    }
+    if (method === 'artifact/args-discard') {
+      discardArgs(params?.transfer, params?.session);
+      send({ id, result: true });
+      return;
+    }
     if (method !== 'artifact/call' || !allowedTools.has(params?.tool) ||
         typeof params.session !== 'string' || typeof params.workspace !== 'string' ||
         !path.isAbsolute(params.workspace)) {
@@ -213,8 +252,28 @@ async function run({ method, params, id }) {
     }
     const caller = { session: params.session, workspace: params.workspace };
     let args;
+    if (params.argsTransfer !== undefined) {
+      const staging = discardArgs(params.argsTransfer, caller.session);
+      if (!staging || staging.parts !== staging.chunks.length || params.args !== undefined) {
+        fail(-32602, 'Open Artifact did not receive the full write input.');
+        return;
+      }
+      try {
+        args = JSON.parse(staging.chunks.join(''));
+      } catch {
+        fail(-32602, 'Invalid Open Artifact write input.');
+        return;
+      }
+      if (!((params.tool === 'Artifact' && args?.url && (args.action ?? 'publish') === 'publish') ||
+            (params.tool === 'ArtifactData' && args?.action === 'batch'))) {
+        fail(-32602, 'This Open Artifact action does not accept staged input.');
+        return;
+      }
+    } else {
+      args = params.args;
+    }
     try {
-      args = await workspaceArguments(params.tool, params.args, caller.workspace);
+      args = await workspaceArguments(params.tool, args, caller.workspace);
     } catch {
       fail(-32602, 'Use files and directories inside the task workspace.');
       return;
