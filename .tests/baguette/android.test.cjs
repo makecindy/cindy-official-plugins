@@ -848,7 +848,39 @@ for(const rediscovered of [false,true])test('Android audio waits for the old pro
   assert.equal(launches.length,3,'an unchanged setting never restarts');
   await devices.shutdown({udid});
 });
+for(const [label,platform,display,wayland,gpu]of [
+  ['headless Linux','linux',undefined,undefined,'auto'],
+  ['empty Linux display variables','linux','','','auto'],
+  ['Linux X11','linux',':0',undefined,'host'],
+  ['Linux Wayland','linux',undefined,'wayland-0','host'],
+  ['macOS','darwin',undefined,undefined,'host'],
+  ['Windows','win32',undefined,undefined,'host'],
+])test('Android boot chooses a working renderer on '+label,async t=>{
+  t.mock.method(os,'platform',()=>platform);
+  const root=await temp(t),runtime='android:android-36:google_apis:x86_64',saved={};
+  for(const [key,value]of Object.entries({DISPLAY:display,WAYLAND_DISPLAY:wayland,ANDROID_USER_HOME:path.join(root,'keys')})){
+    saved[key]=process.env[key];if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }
+  t.after(()=>{for(const [key,value]of Object.entries(saved)){if(value===undefined)delete process.env[key];else process.env[key]=value;}});
+  const launches=[],{EventEmitter}=require('node:events');let d,running=false;
+  const record='pid_'+process.pid+'.ini',list=fs.readdir,read=fs.readFile;
+  t.mock.method(fs,'readdir',async(dir,...args)=>String(dir).endsWith(path.join('avd','running'))?(running?[record]:[]):list(dir,...args));
+  t.mock.method(fs,'readFile',async(file,...args)=>path.basename(String(file))===record?
+    `avd.id=${d.avdName}\navd.dir=${d.directory}\ngrpc.port=8554\ngrpc.token=test-capability\nport.serial=5554\n`:read(file,...args));
+  const sdk={inspect:async()=>({ready:true,emulator:path.join(root,'sdk/emulator/emulator'),adb:path.join(root,'sdk/platform-tools/adb'),images:[{identifier:runtime,directory:path.join(root,'image'),abi:'x86_64',version:'36'}]})};
+  const run=async(_file,args)=>({stdout:args.includes('emu')?d.avdName:'1'});
+  const spawn=(_file,args)=>{
+    const child=new EventEmitter();child.exitCode=null;launches.push(args[args.indexOf('-gpu')+1]);
+    // An incompatible host renderer stays alive without publishing a VM.
+    running=launches.at(-1)===gpu;t.after(()=>child.emit('exit',0));return child;
+  };
+  const devices=require(path.join(A,'devices.cjs')).createDevices({root,sdk,run,children:new Set(),spawn});
+  const {udid}=await devices.create({name:'Renderer fixture',runtime,deviceType:'android:phone'});d=await devices.target({udid},false);
+  const result=await devices.boot({udid,_deadline:Date.now()+2000});
+  assert.equal(result.state,'Booted');assert.equal(result.execution,'executed');assert.deepEqual(launches,[gpu]);
+});
 test('Android boots on the host GPU, falls back once, and aligns the adb key first',async t=>{
+  t.mock.method(os,'platform',()=> 'darwin');
   const root=await temp(t),runtime='android:android-36:google_apis:arm64-v8a',userHome=path.join(root,'user-android'),previous=process.env.ANDROID_USER_HOME;
   process.env.ANDROID_USER_HOME=userHome;t.after(()=>{if(previous===undefined)delete process.env.ANDROID_USER_HOME;else process.env.ANDROID_USER_HOME=previous;});
   const commands=[],launches=[],{EventEmitter}=require('node:events');
