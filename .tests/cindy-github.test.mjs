@@ -750,10 +750,23 @@ function createPrRuntime(options = {}) {
     cindy,
     BroadcastChannel: class { postMessage() {} },
     fetch: async (url, init = {}) => {
-      if (String(url).startsWith('/agent-models') && options.agentModels) {
+      if (String(url).startsWith('/agent-models') && (options.agentModels || options.agentModelGroups)) {
         const device = new URL(url, 'http://plugin').searchParams.get('agent_device_id');
-        const models = typeof options.agentModels === 'function' ? options.agentModels(device) : options.agentModels;
-        return { ok: true, status: 200, json: async () => ({ ok: true, models, ...(device ? { agentDeviceId: device } : { locations: options.agentLocations ?? [] }) }) };
+        const models = typeof options.agentModels === 'function' ? options.agentModels(device) : (options.agentModels ?? []);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            models,
+            ...(device
+              ? { agentDeviceId: device }
+              : {
+                  locations: options.agentLocations ?? [],
+                  ...(options.agentModelGroups ? { modelGroups: options.agentModelGroups } : {}),
+                }),
+          }),
+        };
       }
       assert.equal(url, '/kv');
       if (options.kvFails && init.method !== 'PUT') return { ok: false, status: 500, json: async () => ({}) };
@@ -1935,6 +1948,132 @@ test('a follow model on another computer or a shared provider keeps its location
   // A location the host would not offer never gets stored.
   await runtime.click(cardId, 'prset:modelPick', { modelSelection: { ...remote, agentDeviceId: 'local' } });
   assert.equal(runtime.kv.prCard.followModel.route.agentDeviceId, 'share:abc');
+});
+
+test('a follow model chosen from a model group keeps modelGroup, resolves its group name, and forwards it', async () => {
+  const runtime = createPrRuntime({
+    github: prGraphql({ number: 7 }),
+    pickModel: async () => ({ ok: false, errorCode: 'CANCELLED' }),
+    agentModels: (device) => device === 'mac-mini'
+      ? [{ id: 'claude-opus-5-5', name: 'Opus 5.5', providerId: 'anthropic', providerName: 'Anthropic' }]
+      : [{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', providerId: 'openai', providerName: 'OpenAI' }],
+    agentLocations: [{ agentDeviceId: 'mac-mini', name: 'Mac mini' }],
+    agentModelGroups: [{ id: 'pr-follow', name: 'PR跟进', strategy: 'order', candidateCount: 2 }],
+  });
+  const cardId = (await runtime.tool({ repo: 'octo/repo', head: 'fix/login', base: 'main' })).reply.result.card_id;
+  await runtime.click(cardId, 'prui:settings');
+  await runtime.click(cardId, 'prset:scope:global');
+
+  // Even when candidate #1 lives on a remote device, the group name comes from local /agent-models.
+  const grouped = {
+    agentKind: 'cc',
+    providerId: 'anthropic',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    fastMode: false,
+    agentDeviceId: 'mac-mini',
+    modelGroup: 'pr-follow',
+  };
+  await runtime.click(cardId, 'prset:modelPick', { modelSelection: grouped });
+  assert.deepEqual(runtime.kv.prCard.followModel, { route: grouped, label: 'PR跟进' });
+  assert.match(runtime.lastCard(cardId).html, /data-ghost-action="prset:modelPick"[^>]*>.*PR跟进<\/span>/);
+  assert.ok(runtime.lastCard(cardId).html.includes(JSON.stringify(grouped).replace(/"/g, '&quot;')));
+
+  const opened = await runtime.tool({ card_id: cardId, pr: '7' });
+  assert.equal(opened.reply.result.settings.follow_model.model_group, 'pr-follow');
+  await runtime.click(cardId, 'pr:follow');
+  assert.deepEqual(runtime.agentRuns.at(-1).event.follow_model, {
+    model_agent_kind: 'claude-code',
+    provider_id: 'anthropic',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    fast_mode: false,
+    agent_device_id: 'mac-mini',
+    model_group: 'pr-follow',
+    label: 'PR跟进',
+  });
+
+  // Merged provider routes (not listed in top-level modelGroups) fall back to the model label while preserving modelGroup.
+  const merged = { ...grouped, modelGroup: 'src:anthropic-opus' };
+  await runtime.click(cardId, 'prset:modelPick', { modelSelection: merged });
+  assert.deepEqual(runtime.kv.prCard.followModel, { route: merged, label: 'Opus 5.5 · Anthropic · Mac mini' });
+
+  // Invalid modelGroup values are rejected cleanly without clobbering the stored route.
+  await runtime.click(cardId, 'prset:modelPick', { modelSelection: { ...grouped, modelGroup: '   ' } });
+  await runtime.click(cardId, 'prset:modelPick', { modelSelection: { ...grouped, modelGroup: 'x'.repeat(129) } });
+  assert.equal(runtime.kv.prCard.followModel.route.modelGroup, 'src:anthropic-opus');
+
+  // Switching back to a concrete model clears modelGroup.
+  const concrete = { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', effort: 'xhigh', fastMode: false };
+  await runtime.click(cardId, 'prset:modelPick', { modelSelection: concrete });
+  assert.deepEqual(runtime.kv.prCard.followModel, { route: concrete, label: 'GPT-6.2-Sol · OpenAI' });
+  assert.equal(runtime.kv.prCard.followModel.route.modelGroup, undefined);
+});
+
+test('card-managed scheduling forwards modelGroup, preserves stop authority, and degrades safely on older hosts', async () => {
+  const route = {
+    agentKind: 'codex',
+    providerId: 'openai',
+    model: 'gpt-6.2-sol',
+    effort: 'high',
+    fastMode: false,
+    modelGroup: 'pr-follow',
+  };
+
+  // Modern host: schedule_create accepts modelGroup and stop authority stays intact on untouched schedule.
+  const modern = followScheduler();
+  const modernRuntime = createPrRuntime({
+    github: prGraphql({ number: 7 }),
+    hostApi: modern.hostApi,
+    kv: { prCard: { autoFollow: true, followModel: { route, label: 'PR跟进' } } },
+  });
+  const modernCard = await modernRuntime.tool({ repo: 'octo/repo', head: 'fix/login', base: 'main' });
+  const modernPub = (await modernRuntime.tool({ card_id: modernCard.callId, pr: 7, published: true })).reply.result;
+  assert.equal(modernPub.follow_state, 'active');
+  assert.equal(modern.createAttempts.length, 1);
+  assert.equal(modern.createAttempts[0].modelGroup, 'pr-follow');
+  assert.equal(modern.rows.get('sch-1').modelGroup, 'pr-follow');
+  await modernRuntime.click(modernCard.callId, 'pr:stop');
+  assert.equal(modern.rows.size, 0);
+
+  // Older host with strict schedule_create rejects unknown modelGroup: plugin retries once with concrete 6-field route.
+  const legacy = followScheduler({
+    onCreate(args) {
+      if (args.modelGroup) {
+        return { ok: false, errorCode: 'INVALID_ARGS', message: "Unrecognized key(s) in object: 'modelGroup'" };
+      }
+      return null;
+    },
+  });
+  const legacyRuntime = createPrRuntime({
+    github: prGraphql({ number: 7 }),
+    hostApi: legacy.hostApi,
+    kv: { prCard: { autoFollow: true, followModel: { route, label: 'PR跟进' } } },
+  });
+  const legacyCard = await legacyRuntime.tool({ repo: 'octo/repo', head: 'fix/login', base: 'main' });
+  const legacyPub = (await legacyRuntime.tool({ card_id: legacyCard.callId, pr: 7, published: true })).reply.result;
+  assert.equal(legacyPub.follow_state, 'active');
+  assert.equal(legacy.createAttempts.length, 2);
+  assert.equal(legacy.createAttempts[0].modelGroup, 'pr-follow');
+  assert.equal(legacy.createAttempts[1].modelGroup, undefined);
+  assert.equal(legacy.createAttempts[1].model, 'gpt-6.2-sol');
+  await legacyRuntime.click(legacyCard.callId, 'pr:stop');
+  assert.equal(legacy.rows.size, 0);
+
+  // modelGroup ids over schedule_create's 64-char limit still preserve the concrete route without failing validation.
+  const overLimit = followScheduler();
+  const longGroupRoute = { ...route, modelGroup: 'src:' + 'a'.repeat(65) };
+  const overLimitRuntime = createPrRuntime({
+    github: prGraphql({ number: 7 }),
+    hostApi: overLimit.hostApi,
+    kv: { prCard: { autoFollow: true, followModel: { route: longGroupRoute, label: 'GPT-6.2-Sol · OpenAI' } } },
+  });
+  const overLimitCard = await overLimitRuntime.tool({ repo: 'octo/repo', head: 'fix/login', base: 'main' });
+  const overLimitPub = (await overLimitRuntime.tool({ card_id: overLimitCard.callId, pr: 7, published: true })).reply.result;
+  assert.equal(overLimitPub.follow_state, 'active');
+  assert.equal(overLimit.createAttempts.length, 1);
+  assert.equal(overLimit.createAttempts[0].modelGroup, undefined);
+  assert.equal(overLimit.createAttempts[0].model, 'gpt-6.2-sol');
 });
 
 test('a click the agent clearly did not receive keeps the ask card; an unclear one stays in progress', async () => {
