@@ -159,6 +159,7 @@ var MESSAGES = {
     prMergeMethod_merge: '创建合并提交',
     prMergeMethod_squash: '压缩合并',
     prMergeMethod_rebase: '变基合并',
+    prMergeMethod_merge_queue: '加入合并队列',
     prMergeChanged: '未发送合并请求：提交、目标分支、账号或可合并状态已变化，或现在无法核实。',
     prMergeRejected: '平台拒绝了合并，本次未合并。请在原站查看状态。',
     prMergeUnknown: '无法确认上次合并结果，请核对状态。不会自动重试。',
@@ -261,6 +262,7 @@ var MESSAGES = {
     prMergeApproval: '等待审批',
     prMergeChanges: '需要修改',
     prMergeWaiting: '等待合并',
+    prMergeQueued: '已在合并队列中',
     prHandoffFailed: '没能交给 Agent，请直接在对话里告诉它',
     prHandoffUnknown: '不确定是否已交给 Agent，请先看对话，不要重复点',
     prSettingFailed: '设置没有保存，请稍后再试',
@@ -370,6 +372,7 @@ var MESSAGES = {
     prMergeMethod_merge: 'Create a merge commit',
     prMergeMethod_squash: 'Squash and merge',
     prMergeMethod_rebase: 'Rebase and merge',
+    prMergeMethod_merge_queue: 'Add to merge queue',
     prMergeChanged: 'Merge not sent: the commit, target branch, account or eligibility changed or could not be verified.',
     prMergeRejected: 'The platform rejected the merge. Check the status on the original site.',
     prMergeUnknown: 'Could not confirm the merge result. Check the status. No automatic retry.',
@@ -472,6 +475,7 @@ var MESSAGES = {
     prMergeApproval: 'Waiting for approval',
     prMergeChanges: 'Changes requested',
     prMergeWaiting: 'Waiting to merge',
+    prMergeQueued: 'In merge queue',
     prHandoffFailed: 'Could not hand this to the agent. Tell it in the conversation instead.',
     prHandoffUnknown: 'Not sure the agent received this. Check the conversation before clicking again.',
     prSettingFailed: 'The setting was not saved. Try again later.',
@@ -581,6 +585,7 @@ var MESSAGES = {
     prMergeMethod_merge: 'マージコミットを作成',
     prMergeMethod_squash: 'スカッシュしてマージ',
     prMergeMethod_rebase: 'リベースしてマージ',
+    prMergeMethod_merge_queue: 'マージキューに追加',
     prMergeChanged: 'コミット、対象ブランチ、アカウントまたはマージ可否が変わったか確認できないため、マージを要求しませんでした。',
     prMergeRejected: 'プラットフォームがマージを拒否しました。元のサイトで状態を確認してください。',
     prMergeUnknown: 'マージ結果を確認できません。状態を確認してください。自動再試行は行いません。',
@@ -683,6 +688,7 @@ var MESSAGES = {
     prMergeApproval: '承認待ち',
     prMergeChanges: '修正依頼あり',
     prMergeWaiting: 'マージ待ち',
+    prMergeQueued: 'マージキュー待機中',
     prHandoffFailed: 'エージェントに渡せませんでした。会話で直接伝えてください',
     prHandoffUnknown: 'エージェントに届いたか分かりません。もう一度押す前に会話を確認してください',
     prSettingFailed: '設定を保存できませんでした。しばらくしてから再試行してください',
@@ -792,6 +798,7 @@ var MESSAGES = {
     prMergeMethod_merge: '병합 커밋 생성',
     prMergeMethod_squash: '스쿼시 후 병합',
     prMergeMethod_rebase: '리베이스 후 병합',
+    prMergeMethod_merge_queue: '병합 대기열에 추가',
     prMergeChanged: '커밋, 대상 브랜치, 계정 또는 병합 가능 여부가 변경되었거나 확인되지 않아 병합을 요청하지 않았습니다.',
     prMergeRejected: '플랫폼에서 병합을 거부했습니다. 원본 사이트에서 상태를 확인하세요.',
     prMergeUnknown: '병합 결과를 확인할 수 없습니다. 상태를 확인하세요. 자동으로 재시도하지 않습니다.',
@@ -894,6 +901,7 @@ var MESSAGES = {
     prMergeApproval: '승인 대기 중',
     prMergeChanges: '수정 요청됨',
     prMergeWaiting: '병합 대기 중',
+    prMergeQueued: '병합 대기열에 있음',
     prHandoffFailed: '에이전트에게 전달하지 못했습니다. 대화에서 직접 말해 주세요',
     prHandoffUnknown: '에이전트에게 전달됐는지 확실하지 않습니다. 다시 누르기 전에 대화를 확인하세요',
     prSettingFailed: '설정을 저장하지 못했습니다. 잠시 후 다시 시도하세요',
@@ -4101,6 +4109,7 @@ async function savePrFollowModelForScope(card, settings, scope, route) {
 var PR_STATUS_QUERY =
   'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){' +
   'number title url state isDraft merged mergeable mergeStateStatus headRefOid reviewDecision baseRefName headRefName ' +
+  'mergeQueueEntry{id state} ' +
   'commits(last:1){nodes{commit{statusCheckRollup{state}}}} reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}';
 
 /** Later pages of a PR's review threads (the status query reads the first 100). */
@@ -4112,9 +4121,13 @@ var PR_THREAD_PAGES_MAX = 20;
 var PR_MERGE_QUERY =
   'query($owner:String!,$name:String!,$number:Int!){viewer{id login} repository(owner:$owner,name:$name){' +
   'id viewerPermission viewerDefaultMergeMethod mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed ' +
-  'pullRequest(number:$number){id state isDraft mergeable mergeStateStatus headRefOid mergeQueue{id} ' +
+  'pullRequest(number:$number){id state isDraft mergeable mergeStateStatus headRefOid mergeQueue{id} mergeQueueEntry{id state} ' +
   'baseRef{name branchProtectionRule{restrictsPushes lockBranch requiresLinearHistory} ' +
   'rules(first:100){pageInfo{hasNextPage} nodes{type repositoryRuleset{databaseId} parameters{... on PullRequestParameters{allowedMergeMethods}}}}}}}}';
+
+var PR_ENQUEUE_MUTATION =
+  'mutation($pullRequestId:ID!,$expectedHeadOid:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$pullRequestId,expectedHeadOid:$expectedHeadOid}){' +
+  'mergeQueueEntry{id state position}}}';
 
 async function canBypassUpdateRulesets(variables, ruleNodes, callId) {
   var ids = [];
@@ -4198,16 +4211,39 @@ async function fetchPrMergeInfo(variables, snapshot, callId) {
   var repository = data && data.repository;
   var viewer = data && data.viewer;
   var pr = repository && repository.pullRequest;
+  var actorLogin = viewer && typeof viewer.login === 'string' && viewer.login.trim()
+    ? viewer.login.trim().toLowerCase() : null;
   if (result.err || !viewer || !viewer.id || !repository || !repository.id ||
       !/^(WRITE|MAINTAIN|ADMIN)$/.test(repository.viewerPermission) || !pr || !pr.id ||
-      pr.state !== 'OPEN' || pr.isDraft !== false || pr.mergeQueue !== null ||
+      pr.state !== 'OPEN' || pr.isDraft !== false ||
       !pr.baseRef || !pr.baseRef.name || pr.baseRef.name !== snapshot.baseRefName) return denied;
+  if (pr.mergeQueueEntry != null) {
+    return { eligible: false, target: null, enqueued: true, actorLogin: actorLogin };
+  }
+  if (pr.mergeQueue !== null && !(pr.mergeQueue && typeof pr.mergeQueue.id === 'string' && pr.mergeQueue.id)) {
+    return denied;
+  }
   var protection = pr.baseRef.branchProtectionRule;
   var rules = pr.baseRef.rules;
   if ((protection !== null && (!protection || protection.restrictsPushes !== false || protection.lockBranch !== false)) ||
       !rules || !rules.pageInfo || rules.pageInfo.hasNextPage !== false || !Array.isArray(rules.nodes) ||
-      rules.nodes.some(function (rule) { return !rule || !rule.type || /^(LOCK_BRANCH|MERGE_QUEUE|MERGE_QUEUE_LOCKED_REF)$/.test(rule.type); })) return denied;
+      rules.nodes.some(function (rule) { return !rule || !rule.type || /^(LOCK_BRANCH|MERGE_QUEUE_LOCKED_REF)$/.test(rule.type); })) return denied;
   if (!await canBypassUpdateRulesets(variables, rules.nodes, callId)) return denied;
+  var hasMergeQueueRule = rules.nodes.some(function (rule) { return rule.type === 'MERGE_QUEUE'; });
+  var hasMergeQueue = Boolean(pr.mergeQueue && pr.mergeQueue.id);
+  if (hasMergeQueueRule && !hasMergeQueue) return denied;
+  var clean = snapshot.mergeable === 'MERGEABLE' && snapshot.mergeStateStatus === 'CLEAN' &&
+      /^[a-f0-9]{40}$/.test(snapshot.headRefOid) &&
+      pr.mergeable === 'MERGEABLE' && pr.mergeStateStatus === 'CLEAN' && pr.headRefOid === snapshot.headRefOid;
+  if (hasMergeQueue) {
+    return {
+      eligible: true,
+      actorLogin: actorLogin,
+      target: clean ? {
+        id: repository.id + ':' + pr.id, prId: pr.id, actor: viewer.id, base: pr.baseRef.name, sha: pr.headRefOid, method: 'merge_queue',
+      } : null,
+    };
+  }
   var methods = [
     repository.mergeCommitAllowed === true && !(protection && protection.requiresLinearHistory) &&
       !rules.nodes.some(function (rule) { return rule.type === 'REQUIRED_LINEAR_HISTORY'; }) ? 'MERGE' : null,
@@ -4221,12 +4257,9 @@ async function fetchPrMergeInfo(variables, snapshot, callId) {
   });
   var method = methods.includes(repository.viewerDefaultMergeMethod) ? repository.viewerDefaultMergeMethod : methods[0];
   if (!method) return denied;
-  var clean = snapshot.mergeable === 'MERGEABLE' && snapshot.mergeStateStatus === 'CLEAN' &&
-      /^[a-f0-9]{40}$/.test(snapshot.headRefOid) &&
-      pr.mergeable === 'MERGEABLE' && pr.mergeStateStatus === 'CLEAN' && pr.headRefOid === snapshot.headRefOid;
   return {
     eligible: true,
-    actorLogin: typeof viewer.login === 'string' && viewer.login.trim() ? viewer.login.trim().toLowerCase() : null,
+    actorLogin: actorLogin,
     target: clean ? {
       id: repository.id + ':' + pr.id, actor: viewer.id, base: pr.baseRef.name, sha: pr.headRefOid, method: method.toLowerCase(),
     } : null,
@@ -4334,6 +4367,7 @@ async function fetchPrStatus(repo, number, callId, options) {
       review: pr.reviewDecision || null,
       merge: mergeInfo.target,
       mergeEligible: mergeInfo.eligible,
+      mergeQueued: Boolean(pr.mergeQueueEntry != null || mergeInfo.enqueued === true),
       ...(mergeInfo.actorLogin ? { mergeActorLogin: mergeInfo.actorLogin } : {}),
     },
   };
@@ -4639,7 +4673,8 @@ function prStatusStrip(pr) {
       ? prStatusItem('wait', t('prThreadsOpen', { count: pr.openThreads }))
       : prStatusItem('good', t('prThreadsNone'));
   }
-  if (pr.mergeState === 'DIRTY') items += prStatusItem('bad', t('prMergeConflict'));
+  if (pr.mergeQueued) items += prStatusItem('wait', t('prMergeQueued'));
+  else if (pr.mergeState === 'DIRTY') items += prStatusItem('bad', t('prMergeConflict'));
   else if (pr.mergeState === 'BEHIND') items += prStatusItem('wait', t('prMergeBehind', { base: pr.base || 'base' }));
   else if (pr.mergeState === 'CLEAN') items += prStatusItem('good', t('prMergeReady'));
   else if (pr.review === 'CHANGES_REQUESTED') items += prStatusItem('wait', t('prMergeChanges'));
@@ -4872,6 +4907,9 @@ function prSettingsPanel(settings, card) {
       } else if (card.pr && card.pr.draft) {
         amHint = t('prAutoMergeDraftHint');
         if (!amResolved.value) amDisabled = true;
+      } else if (card.pr && card.pr.mergeQueued && !amResolved.value) {
+        amDisabled = true;
+        amHint = t('prMergeQueued');
       } else if (card.pr && !amResolved.value && (card.mergeUncertain || !(card.pr.mergeEligible === true || !!card.pr.merge))) {
         amDisabled = true;
         amHint = t('prAutoMergeIneligibleHint');
@@ -4997,7 +5035,7 @@ function updatePrMergeStatus(card, status) {
     card.pr.mergeEligible = false;
   }
   if (card.mergeConfirmation && !samePrMerge(card.mergeConfirmation.target, card.pr.merge)) card.mergeConfirmation = null;
-  if (status.pr && status.pr.state !== 'open') card.mergeUncertain = false;
+  if (status.pr && (status.pr.state !== 'open' || status.pr.mergeQueued === true)) card.mergeUncertain = false;
 }
 
 async function readPrMergeStatus(card) {
@@ -5132,25 +5170,48 @@ async function prMergeAction(card, settings, msg, action) {
         card.note = t('prSaveFailed');
       } else {
         attempted = true;
-        var result = await OPS.merge_pull_request.run({
-            owner: card.repo.split('/')[0], repo: card.repo.split('/')[1], pr_number: card.pr.number,
-            sha: confirmation.target.sha, merge_method: confirmation.target.method,
+        if (confirmation.target.method === 'merge_queue') {
+          var enqueueResult = await gql(PR_ENQUEUE_MUTATION, {
+            pullRequestId: confirmation.target.prId,
+            expectedHeadOid: confirmation.target.sha,
           }).catch(function () { return {}; });
-        if (result.data && result.data.merged === true) {
-          card.stage = card.pr.state = 'merged';
-          card.pr.merge = null;
-          card.pr.mergeEligible = false;
-          card.mergeUncertain = false;
-          card.note = null;
-          await settleMergedCardSchedule(card);
-        } else if ((result.data && result.data.merged === false) || /^(400|401|403|404|405|409|422|429)$/.test(result.status)) {
-          card.mergeUncertain = false;
-          card.pr.merge = null;
-          card.pr.mergeEligible = false;
-          card.note = t('prMergeRejected');
+          var entry = enqueueResult.data && enqueueResult.data.enqueuePullRequest && enqueueResult.data.enqueuePullRequest.mergeQueueEntry;
+          if (!enqueueResult.err && entry && entry.id) {
+            card.pr.mergeQueued = true;
+            card.pr.merge = null;
+            card.pr.mergeEligible = false;
+            card.mergeUncertain = false;
+            card.note = null;
+          } else if (enqueueResult.rejected === true || /^(400|401|403|404|405|409|422|429)$/.test(enqueueResult.status)) {
+            card.mergeUncertain = false;
+            card.pr.merge = null;
+            card.pr.mergeEligible = false;
+            card.note = t('prMergeRejected');
+          } else {
+            await readPrMergeStatus(card);
+            if (card.stage === 'merged') await settleMergedCardSchedule(card);
+          }
         } else {
-          await readPrMergeStatus(card);
-          if (card.stage === 'merged') await settleMergedCardSchedule(card);
+          var result = await OPS.merge_pull_request.run({
+              owner: card.repo.split('/')[0], repo: card.repo.split('/')[1], pr_number: card.pr.number,
+              sha: confirmation.target.sha, merge_method: confirmation.target.method,
+            }).catch(function () { return {}; });
+          if (result.data && result.data.merged === true) {
+            card.stage = card.pr.state = 'merged';
+            card.pr.merge = null;
+            card.pr.mergeEligible = false;
+            card.mergeUncertain = false;
+            card.note = null;
+            await settleMergedCardSchedule(card);
+          } else if ((result.data && result.data.merged === false) || /^(400|401|403|404|405|409|422|429)$/.test(result.status)) {
+            card.mergeUncertain = false;
+            card.pr.merge = null;
+            card.pr.mergeEligible = false;
+            card.note = t('prMergeRejected');
+          } else {
+            await readPrMergeStatus(card);
+            if (card.stage === 'merged') await settleMergedCardSchedule(card);
+          }
         }
       }
     }
@@ -5196,7 +5257,7 @@ function renderPrCard(card, settings) {
       // (旧版宿主、手机,或宿主还没查到这条 PR 时显示)。
       left = followingLive
         ? '<div data-ghost-pr-status="' + prEsc(card.repo + '#' + pr.number) + '">' + prStatusStrip(pr) + '</div>'
-        : prContextLine(card);
+        : prContextLine(card) + (pr.mergeQueued ? '<div style="margin-top:4px">' + prStatusItem('wait', t('prMergeQueued')) + '</div>' : '');
       // 停止排在状态左边:悬停这一行才出现,出现时不推动「跟进中」。
       // 草稿不提供自动跟进(还在改,Agent 后台推提交会撞车),主操作是转为正式。
       actions = card.pending === 'follow'
@@ -5229,8 +5290,9 @@ function renderPrCard(card, settings) {
         if (confirmation) {
           var target = confirmation.target;
           left += '<div style="overflow-wrap:anywhere">' + prEsc(t('prMergePrompt', { base: target.base, sha: target.sha.slice(0, 12) })) +
-            ' · ' + prEsc(target.method === 'squash' ? t('prMergeMethod_squash') :
-              target.method === 'rebase' ? t('prMergeMethod_rebase') : t('prMergeMethod_merge')) + '</div>';
+            ' · ' + prEsc(target.method === 'merge_queue' ? t('prMergeMethod_merge_queue') :
+              target.method === 'squash' ? t('prMergeMethod_squash') :
+                target.method === 'rebase' ? t('prMergeMethod_rebase') : t('prMergeMethod_merge')) + '</div>';
           actions = prPillButton('pr:merge-cancel:' + confirmation.revision, t('prMergeCancel')) +
             prCtaButton('pr:merge-confirm:' + confirmation.revision, t('prMergeConfirm'));
         } else {
@@ -7436,7 +7498,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
         var promoteActor = (card.pr && card.pr.mergeActorLogin) || pendingAm.actor || await fetchViewerLogin().catch(function () { return null; });
         if (promoteActor) {
           var promoteAuthAt = Number(pendingAm.authorizedAt) || Date.now();
-          var promoteMethod = card.pr.merge && card.pr.merge.method ? card.pr.merge.method : undefined;
+          var promoteMethod = card.pr.merge && card.pr.merge.method && card.pr.merge.method !== 'merge_queue' ? card.pr.merge.method : undefined;
           var promoteRes = await syncCardAutoMergePolicy({
             op: 'set-pr', repo: card.repo, number: card.pr.number, actor: promoteActor, base: card.pr.base,
             ...(promoteMethod ? { method: promoteMethod } : {}), authorizedAt: promoteAuthAt,
@@ -7995,7 +8057,7 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
     return { settings: settings, ok: false };
   }
   var prAuthAt = Date.now();
-  var prMethod = card.pr.merge && card.pr.merge.method ? card.pr.merge.method : undefined;
+  var prMethod = card.pr.merge && card.pr.merge.method && card.pr.merge.method !== 'merge_queue' ? card.pr.merge.method : undefined;
   var setPrRes = await syncCardAutoMergePolicy({
     op: 'set-pr', repo: card.repo, number: card.pr.number, actor: prActor, base: card.pr.base,
     ...(prMethod ? { method: prMethod } : {}), authorizedAt: prAuthAt,

@@ -29,17 +29,34 @@ const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SHA_RE = /^[a-f0-9]{40}$/i;
 const MERGE_METHODS = new Set(['MERGE', 'SQUASH', 'REBASE']);
 const REJECTED_STATUS_RE = /^(400|401|403|404|405|409|422|429)$/;
+const GRAPHQL_BEFORE_RUN_RE = /^(FORBIDDEN|NOT_FOUND|UNPROCESSABLE|INSUFFICIENT_SCOPES|VALIDATION|BAD_USER_INPUT|UNAUTHENTICATED)$/;
+const PERSISTENT_INELIGIBLE_REASONS = new Set([
+  'branch-rules-disallowed',
+  'update-ruleset-blocked',
+  'viewer-permission-denied',
+  'actor-mismatch',
+  'no-allowed-merge-method',
+]);
 
 const PR_MERGE_QUERY =
   'query($owner:String!,$name:String!,$number:Int!){viewer{id login} repository(owner:$owner,name:$name){' +
   'id viewerPermission viewerDefaultMergeMethod mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed ' +
-  'pullRequest(number:$number){id state isDraft merged mergeable mergeStateStatus headRefOid mergeQueue{id} ' +
+  'pullRequest(number:$number){id state isDraft merged mergeable mergeStateStatus headRefOid mergeQueue{id} mergeQueueEntry{id state} ' +
   'baseRef{name branchProtectionRule{restrictsPushes lockBranch requiresLinearHistory} ' +
   'rules(first:100){pageInfo{hasNextPage} nodes{type repositoryRuleset{databaseId} parameters{... on PullRequestParameters{allowedMergeMethods}}}}}}}}';
 
 const PR_MERGED_RECHECK_QUERY =
   'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){' +
-  'pullRequest(number:$number){state merged headRefOid}}}';
+  'pullRequest(number:$number){state merged headRefOid mergeQueueEntry{id state}}}}';
+
+const ENQUEUE_PR_MUTATION =
+  'mutation($pullRequestId:ID!,$expectedHeadOid:GitObjectID!){' +
+  'enqueuePullRequest(input:{pullRequestId:$pullRequestId,expectedHeadOid:$expectedHeadOid}){' +
+  'mergeQueueEntry{id state position}}}';
+
+export function isPersistentAutoMergeIneligible(reason) {
+  return typeof reason === 'string' && PERSISTENT_INELIGIBLE_REASONS.has(reason);
+}
 
 export function autoMergePolicyPath(stateDir) {
   return path.join(stateDir, POLICY_FILENAME);
@@ -150,7 +167,10 @@ export function isSnapshotEligibleForAutoMerge(snap, settle) {
     return false;
   }
   if (snap.verdict !== 'READY') return false;
-  if (settle?.open === true) return false;
+  const settleBlocking = typeof settle?.autoMergeOpen === 'boolean'
+    ? settle.autoMergeOpen
+    : settle?.open === true;
+  if (settleBlocking) return false;
   if (snap.gate?.truncated === true || snap.gate?.requiredChecksUnavailable === true) return false;
   const checks = snap.checksSummary;
   if (!checks || checks.unavailable === true || checks.truncated === true) return false;
@@ -165,20 +185,20 @@ export function isSnapshotEligibleForAutoMerge(snap, settle) {
   if (typeof threads.rawUnresolvedCount === 'number' && threads.rawUnresolvedCount > 0) return false;
   if (!SHA_RE.test(String(snap.latestCommitOid || ''))) return false;
   if (snap.mergeable !== true || snap.mergeStateStatus !== 'CLEAN') return false;
-  if (!snap.mergeQueue || snap.mergeQueue.status !== 'NONE') return false;
+  if (!snap.mergeQueue || !['NONE', 'SUPERSEDED'].includes(snap.mergeQueue.status)) return false;
   if (Array.isArray(snap.blockers) && snap.blockers.length > 0) return false;
   return true;
 }
 
 /**
  * Whether an existing auto-merge attempt on this exact head SHA blocks another try.
- * Unknown, pending (crashed mid-write), rejected, or merged attempts NEVER auto-retry.
+ * Unknown, pending (crashed mid-write), rejected, enqueued, or merged attempts NEVER auto-retry.
  */
 export function hasBlockedAutoMergeAttempt(previous, headSha) {
   const attempt = previous?.autoMergeAttempts?.[headSha] ?? previous?.autoMergeAttempt;
   if (!attempt || typeof attempt !== 'object' || !headSha) return false;
   if (attempt.sha !== headSha) return false;
-  return ['pending', 'unknown', 'rejected', 'merged'].includes(attempt.status);
+  return ['pending', 'unknown', 'rejected', 'merged', 'enqueued'].includes(attempt.status);
 }
 
 /**
@@ -189,6 +209,10 @@ export function shouldBypassProbeForAutoMerge(previous, policy, { repo, number }
   if (!previous || previous.merged || previous.closed) return false;
   if (previous.verdict !== 'READY') return false;
   if (!previous.headOid || hasBlockedAutoMergeAttempt(previous, previous.headOid)) return false;
+  const priorAttempt = previous.autoMergeAttempts?.[previous.headOid] ?? previous.autoMergeAttempt;
+  if (priorAttempt && priorAttempt.sha === previous.headOid && priorAttempt.status === 'ineligible') {
+    return false;
+  }
   const repoKey = String(repo || '').toLowerCase();
   const prEntry = policy?.prs && policy.prs[`${repoKey}#${number}`];
   if (prEntry && typeof prEntry === 'object') {
@@ -266,7 +290,16 @@ export async function verifyLivePrMergeTarget({
   if (pr.merged === true) {
     return { ok: false, reason: 'already-merged', alreadyMerged: true };
   }
-  if (pr.state !== 'OPEN' || pr.isDraft !== false || pr.mergeQueue !== null) {
+  if (pr.mergeQueueEntry != null) {
+    return { ok: false, reason: 'already-enqueued', alreadyEnqueued: true, entryId: pr.mergeQueueEntry.id ?? null };
+  }
+  if (pr.mergeQueue === undefined) {
+    return { ok: false, reason: 'verify-incomplete' };
+  }
+  if (pr.mergeQueue !== null && !(typeof pr.mergeQueue.id === 'string' && pr.mergeQueue.id)) {
+    return { ok: false, reason: 'branch-rules-disallowed' };
+  }
+  if (pr.state !== 'OPEN' || pr.isDraft !== false) {
     return { ok: false, reason: 'pr-state-changed' };
   }
   if (!pr.baseRef?.name || pr.baseRef.name !== expectedBase) {
@@ -286,12 +319,30 @@ export async function verifyLivePrMergeTarget({
     !rules.pageInfo ||
     rules.pageInfo.hasNextPage !== false ||
     !Array.isArray(rules.nodes) ||
-    rules.nodes.some((rule) => !rule || !rule.type || /^(LOCK_BRANCH|MERGE_QUEUE|MERGE_QUEUE_LOCKED_REF)$/.test(rule.type))
+    rules.nodes.some((rule) => !rule || !rule.type || /^(LOCK_BRANCH|MERGE_QUEUE_LOCKED_REF)$/.test(rule.type))
   ) {
     return { ok: false, reason: 'branch-rules-disallowed' };
   }
   if (!(await canBypassUpdateRulesets(owner, name, rules.nodes, runRestGet))) {
     return { ok: false, reason: 'update-ruleset-blocked' };
+  }
+  const hasMergeQueueRule = rules.nodes.some((rule) => rule.type === 'MERGE_QUEUE');
+  const hasMergeQueue = Boolean(pr.mergeQueue && pr.mergeQueue.id);
+  if (hasMergeQueueRule && !hasMergeQueue) {
+    return { ok: false, reason: 'branch-rules-disallowed' };
+  }
+  if (hasMergeQueue) {
+    return {
+      ok: true,
+      target: {
+        prId: pr.id,
+        sha: pr.headRefOid,
+        base: pr.baseRef.name,
+        method: 'merge_queue',
+        mode: 'merge_queue',
+        actor: viewer.login,
+      },
+    };
   }
   const methods = [
     repository.mergeCommitAllowed === true &&
@@ -318,9 +369,11 @@ export async function verifyLivePrMergeTarget({
   return {
     ok: true,
     target: {
+      prId: pr.id,
       sha: pr.headRefOid,
       base: pr.baseRef.name,
       method: method.toLowerCase(),
+      mode: 'direct',
       actor: viewer.login,
     },
   };
@@ -358,6 +411,74 @@ export async function defaultExecuteMerge({ repo, number, sha, method }) {
   }
 }
 
+export function parseEnqueueGraphQLResponse(statusCode, body, fallbackError) {
+  let parsed = null;
+  try { parsed = body ? JSON.parse(body) : null; } catch { parsed = null; }
+  const data = parsed?.data ?? null;
+  const errors = Array.isArray(parsed?.errors) ? parsed.errors : [];
+  const entry = data?.enqueuePullRequest?.mergeQueueEntry ?? null;
+  if (errors.length === 0 && entry?.id) {
+    return {
+      statusCode,
+      entryId: entry.id,
+      state: entry.state ?? null,
+      position: entry.position ?? null,
+      rejected: false,
+      error: null,
+    };
+  }
+  const statusStr = statusCode != null ? String(statusCode) : '';
+  if (errors.length > 0) {
+    const hasData = Boolean(
+      data && typeof data === 'object' && Object.keys(data).some((k) => data[k] !== null),
+    );
+    const beforeRun = errors.every(
+      (e) => e && typeof e === 'object' && GRAPHQL_BEFORE_RUN_RE.test(String(e.type || e.extensions?.code || '')),
+    );
+    const reason = errors.map((e) => e?.message || e?.type || 'GraphQL error').join('; ');
+    return {
+      statusCode,
+      entryId: entry?.id ?? null,
+      rejected: (!hasData && beforeRun) || REJECTED_STATUS_RE.test(statusStr),
+      error: String(reason || fallbackError || `HTTP ${statusStr || 'error'}`).slice(0, 240),
+    };
+  }
+  return {
+    statusCode,
+    entryId: null,
+    rejected: REJECTED_STATUS_RE.test(statusStr),
+    error: String(parsed?.message || fallbackError || `HTTP ${statusStr || 'unknown'}`).slice(0, 240),
+  };
+}
+
+/**
+ * Default production enqueue executor: GraphQL enqueuePullRequest with exact expectedHeadOid.
+ */
+export async function defaultExecuteEnqueue({ prId, sha }) {
+  try {
+    const { stdout } = await exec(
+      'gh',
+      [
+        'api', '--include', 'graphql',
+        '-f', `query=${ENQUEUE_PR_MUTATION}`,
+        '-f', `pullRequestId=${prId}`,
+        '-f', `expectedHeadOid=${sha}`,
+      ],
+      { encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 },
+    );
+    const { statusCode, body } = splitHttpResponse(stdout);
+    return parseEnqueueGraphQLResponse(statusCode, body, null);
+  } catch (err) {
+    const { statusCode, body } = splitHttpResponse(String(err?.stdout ?? ''));
+    const statusFromStderr = /\bHTTP (\d{3})\b/.exec(String(err?.stderr ?? ''))?.[1];
+    return parseEnqueueGraphQLResponse(
+      statusCode ?? (statusFromStderr ? Number(statusFromStderr) : null),
+      body,
+      String(err?.stderr || err?.message || err).slice(0, 240),
+    );
+  }
+}
+
 async function defaultRecheckMerged({ repo, number, runGraphQL = (q, v) => ghGraphQL(q, v, { retries: 0 }) }) {
   const slash = repo.indexOf('/');
   const owner = repo.slice(0, slash);
@@ -365,17 +486,23 @@ async function defaultRecheckMerged({ repo, number, runGraphQL = (q, v) => ghGra
   try {
     const res = await runGraphQL(PR_MERGED_RECHECK_QUERY, { owner, name, number });
     const pr = res?.data?.repository?.pullRequest;
-    return { known: Boolean(pr), merged: pr?.merged === true };
+    return {
+      known: Boolean(pr),
+      merged: pr?.merged === true,
+      enqueued: Boolean(pr?.mergeQueueEntry?.id),
+      entryId: pr?.mergeQueueEntry?.id ?? null,
+    };
   } catch {
-    return { known: false, merged: false };
+    return { known: false, merged: false, enqueued: false, entryId: null };
   }
 }
 
 /**
- * Execute an explicitly authorized auto-merge with strict 3-state semantics:
+ * Execute an explicitly authorized auto-merge (or merge-queue enqueue) with strict 3-state semantics:
  *   - 'not-eligible' (no write sent)
  *   - 'merged'       (confirmed merged on GitHub)
- *   - 'rejected'     (explicit GitHub rejection / 4xx, not merged)
+ *   - 'enqueued'     (confirmed added to GitHub Merge Queue)
+ *   - 'rejected'     (explicit GitHub rejection / 4xx, not merged or enqueued)
  *   - 'unknown'      (write sent, outcome uncertain — fail closed, never retry SHA)
  */
 export async function attemptAutoMerge({
@@ -387,6 +514,7 @@ export async function attemptAutoMerge({
   persistBeforeWrite,
   verifyTarget = verifyLivePrMergeTarget,
   executeMerge = defaultExecuteMerge,
+  executeEnqueue = defaultExecuteEnqueue,
   recheckMerged = defaultRecheckMerged,
 }) {
   const expectedSha = snap.latestCommitOid;
@@ -402,10 +530,24 @@ export async function attemptAutoMerge({
     if (verified.alreadyMerged) {
       return { outcome: 'merged', sha: expectedSha, method: match.entry?.method || 'merge', scope: match.scope, alreadyMerged: true };
     }
+    if (verified.alreadyEnqueued) {
+      return {
+        outcome: 'enqueued',
+        sha: expectedSha,
+        method: 'merge_queue',
+        scope: match.scope,
+        entryId: verified.entryId ?? null,
+        alreadyEnqueued: true,
+      };
+    }
     return { outcome: 'not-eligible', reason: verified.reason || 'verification-failed' };
   }
 
   const target = verified.target;
+  const isMergeQueue = target.mode === 'merge_queue' || target.method === 'merge_queue';
+  if (isMergeQueue && !target.prId) {
+    return { outcome: 'not-eligible', reason: 'invalid-target' };
+  }
   // Persist the pending write marker BEFORE touching GitHub so a crash mid-request
   // never leaves the next tick free to blindly retry an unknown external write.
   try {
@@ -419,6 +561,68 @@ export async function attemptAutoMerge({
     });
   } catch (err) {
     return { outcome: 'not-eligible', reason: `state-persist-failed:${String(err?.message || err).slice(0, 120)}` };
+  }
+
+  if (isMergeQueue) {
+    let res;
+    try {
+      res = await executeEnqueue({ repo, number, prId: target.prId, sha: target.sha });
+    } catch (err) {
+      res = { statusCode: null, entryId: null, rejected: false, error: String(err?.message || err).slice(0, 200) };
+    }
+    const entryId = res?.entryId ?? res?.data?.enqueuePullRequest?.mergeQueueEntry?.id ?? null;
+    if (entryId && !res?.error && !res?.rejected) {
+      return {
+        outcome: 'enqueued',
+        sha: target.sha,
+        method: 'merge_queue',
+        scope: match.scope,
+        actor: target.actor,
+        entryId,
+      };
+    }
+    const statusStr = res?.statusCode != null ? String(res.statusCode) : '';
+    if (res?.rejected === true || REJECTED_STATUS_RE.test(statusStr)) {
+      return {
+        outcome: 'rejected',
+        sha: target.sha,
+        method: 'merge_queue',
+        scope: match.scope,
+        statusCode: res?.statusCode ?? null,
+        reason: String(res?.error || `HTTP ${statusStr || 'rejected'}`).slice(0, 200),
+      };
+    }
+    const recheck = await recheckMerged({ repo, number }).catch(() => ({
+      known: false, merged: false, enqueued: false, entryId: null,
+    }));
+    if (recheck.merged === true) {
+      return {
+        outcome: 'merged',
+        sha: target.sha,
+        method: 'merge_queue',
+        scope: match.scope,
+        actor: target.actor,
+        confirmedByRecheck: true,
+      };
+    }
+    if (recheck.enqueued === true) {
+      return {
+        outcome: 'enqueued',
+        sha: target.sha,
+        method: 'merge_queue',
+        scope: match.scope,
+        actor: target.actor,
+        entryId: recheck.entryId ?? null,
+        confirmedByRecheck: true,
+      };
+    }
+    return {
+      outcome: 'unknown',
+      sha: target.sha,
+      method: 'merge_queue',
+      scope: match.scope,
+      reason: String(res?.error || `ambiguous-status-${statusStr || 'none'}`).slice(0, 200),
+    };
   }
 
   let res;
