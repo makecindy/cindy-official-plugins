@@ -107,10 +107,12 @@
       .sort(function (a, b) { return raw.indexOf(a) - raw.indexOf(b); });
   }
 
+  var autoEffort = false;
   var stateLoaded = fetch('/kv')
     .then(function (response) { return response.ok ? response.json() : null; })
     .then(function (saved) {
       if (!saved || typeof saved !== 'object') return;
+      if (saved.autoEffort === true) autoEffort = true;
       if (Array.isArray(saved.models)) models = sanitizeModels(saved.models);
       if (typeof saved.modelSessionId === 'string') modelSessionId = saved.modelSessionId.slice(0, 128);
       if (typeof saved.modelsListedAt === 'number') modelsListedAt = saved.modelsListedAt;
@@ -122,6 +124,7 @@
   function saveState() {
     var state = { models: models || [], modes: modes || [], modelsListedAt: modelsListedAt };
     if (defaultMode) state.defaultMode = defaultMode;
+    if (autoEffort) state.autoEffort = true;
     if (modelSessionId) state.modelSessionId = modelSessionId;
     return fetch('/kv', { method: 'PUT', body: JSON.stringify(state) }).catch(function () { /* best effort */ });
   }
@@ -617,6 +620,22 @@
             }
           });
         });
+        return;
+      }
+      if (data.type === 'auto-effort-state-request') {
+        channel.postMessage({ type: 'auto-effort-state', reqId: data.reqId, enabled: autoEffort });
+        return;
+      }
+      if (data.type === 'auto-effort-request') {
+        channel.postMessage({ type: 'auto-effort-ack', reqId: data.reqId });
+        cindy.node.request({ method: 'setAutoEffort', params: { enabled: data.enabled === true }, timeoutMs: 5000 })
+          .then(function (response) {
+            var ok = !!(response && response.ok && response.result && response.result.ok);
+            if (ok) { autoEffort = data.enabled === true; saveState(); }
+            channel.postMessage({ type: 'auto-effort-result', reqId: data.reqId, ok: ok, enabled: data.enabled === true });
+          }, function () {
+            channel.postMessage({ type: 'auto-effort-result', reqId: data.reqId, ok: false });
+          });
         return;
       }
       if (data.type === 'custom-path-request') {

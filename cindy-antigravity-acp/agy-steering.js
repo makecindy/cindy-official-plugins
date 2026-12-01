@@ -2,6 +2,9 @@
 
 const { Transform } = require('node:stream');
 const { StringDecoder } = require('node:string_decoder');
+const path = require('node:path');
+const { effortOption, estimateWorkload, suggestEffort, readAutoEffort } = require('./agy-auto-effort.js');
+const { configFilePath } = require('./resolve-agy.js');
 const {
   adaptAgyNativeToolUpdate,
   clientSupportsElicitationForm,
@@ -10,6 +13,44 @@ const {
   isSessionOpen,
   normalizeMcpToolCall,
 } = require('./agy-mcp.js');
+
+function createAutoEffort(options) {
+  const config = configFilePath(options);
+  const prefOptions = config ? { baseDir: path.dirname(config) } : {};
+  const sessions = new Map();
+  let nextId = 0;
+  return {
+    request(message) {
+      if (message.method === 'session/set_config_option') {
+        const option = effortOption(sessions.get(message.params?.sessionId)?.configOptions);
+        if (option && message.params?.configId === option.id) {
+          const session = sessions.get(message.params.sessionId);
+          sessions.set(message.params.sessionId, { ...session, explicit: true });
+        }
+      }
+    },
+    opened(message) {
+      const id = message.params?.sessionId || message.result?.sessionId;
+      if (typeof id === 'string') {
+        const previous = sessions.get(id);
+        sessions.set(id, { configOptions: message.result?.configOptions, explicit: previous?.explicit === true });
+      }
+    },
+    beforePrompt(message) {
+      if (message.method !== 'session/prompt') return null;
+      const session = sessions.get(message.params?.sessionId);
+      if (!session || session.explicit || !readAutoEffort(prefOptions)) return null;
+      const option = effortOption(session.configOptions);
+      const effort = suggestEffort(estimateWorkload(message.params?.prompt).size, session.configOptions);
+      if (!option || !effort) return null;
+      // First prompt only; an explicit Cindy selection before or after it wins normally.
+      session.explicit = true;
+      return { jsonrpc: '2.0', id: 'cindy-auto-effort-' + (++nextId), method: 'session/set_config_option',
+        params: { sessionId: message.params.sessionId, configId: option.id, value: effort } };
+    },
+    isAutoEffortResponse(message) { return typeof message.id === 'string' && message.id.startsWith('cindy-auto-effort-'); },
+  };
+}
 
 function lineTransform(handle) {
   const decoder = new StringDecoder('utf8');
@@ -135,8 +176,9 @@ function createSteeringRelay() {
   };
 }
 
-function attachSteering(input, output, child, stop, errorRelay, verification, requestUsageRelay) {
+function attachSteering(input, output, child, stop, errorRelay, verification, requestUsageRelay, options) {
   const steering = createSteeringRelay();
+  const autoEffort = createAutoEffort(options);
   const openingSessions = new Map();
   const mcpSessions = new Map();
   let initializeId;
@@ -204,11 +246,14 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
         return encode({ ...message, result });
       }
     }
+    if (autoEffort.isAutoEffortResponse(message)) return null;
+    if (message.method === undefined && message.params?.sessionId) autoEffort.opened(message);
     const opening = openingSessions.get(message.id);
     if (opening) {
       openingSessions.delete(message.id);
       const sessionId = opening.sessionId ?? message.result?.sessionId;
       if (isObject(message.result) && typeof sessionId === 'string') {
+        autoEffort.opened(message);
         if (verification) {
           const previous = mcpSessions.get(sessionId);
           opening.account = previous ? previous.account : verification.sessionAccount();
@@ -246,6 +291,9 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
     }
     if (errorRelay) errorRelay.request(message);
     if (requestUsageRelay) requestUsageRelay.request(message);
+    autoEffort.request(message);
+    const auto = autoEffort.beforePrompt(message);
+    if (auto) toClient.push(encode(auto));
     if (message.method === 'initialize') {
       initializeId = message.id;
       elicitationForm = clientSupportsElicitationForm(params);
@@ -268,4 +316,4 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
   return { detach: () => input.unpipe(toAgent), relay: toClient };
 }
 
-module.exports = { attachSteering, createSteeringRelay, supportsSteering };
+module.exports = { attachSteering, createSteeringRelay, createAutoEffort, supportsSteering };

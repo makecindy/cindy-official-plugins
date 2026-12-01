@@ -115,7 +115,7 @@ const {
   normalizedServerName,
   normalizeMcpToolCall,
 } = require('./agy-mcp.js');
-const { createSteeringRelay } = require('./agy-steering.js');
+const { createSteeringRelay, createAutoEffort } = require('./agy-steering.js');
 const { APP_DATA_DIR_NAME, appDataDirOf } = require('./agy-account-dir.js');
 const { accountErrorRelay, classifyAccountErrorResponse, isolationViolationLine } = require('./agy-account-errors.js');
 const { createRequestUsageRelay } = require('./agy-request-usage.js');
@@ -754,6 +754,7 @@ function startRemoteWorkspace(agyPath, host) {
   const seenSafeTools = new Set();
   let serverNames = [];
   const steering = createSteeringRelay();
+  const autoEffort = createAutoEffort(host.accountDir ? { accountDir: host.accountDir } : undefined);
   /** The session runs under the default agent and the hooks (instead of the restricted agent). */
   let hooked = false;
   let resumeInstructions = '';
@@ -802,6 +803,9 @@ function startRemoteWorkspace(agyPath, host) {
   const forwardClientLine = (line, parsed) => {
     const message = parsed === undefined ? parseLine(line) : parsed;
     if (message) {
+      autoEffort.request(message);
+      const auto = autoEffort.beforePrompt(message);
+      if (auto) toAgent(auto);
       if (message.method === 'session/prompt') promptSent = true;
       if (message.method === 'session/prompt' && resumeInstructions) {
         const params = isObject(message.params) ? message.params : {};
@@ -1121,6 +1125,7 @@ function startRemoteWorkspace(agyPath, host) {
         return;
       }
       requestUsageRelay.response(message);
+      autoEffort.opened({ ...message, params: sessionRequest.params });
       const classified = errorRelay.response(message, (item) => toClient(item, agent.stdout));
       if (classified !== message) toClient(classified, agent.stdout);
       else toClientLine(line, agent.stdout);
@@ -1130,6 +1135,8 @@ function startRemoteWorkspace(agyPath, host) {
       return;
     }
     if (message.method === undefined && message.id !== undefined) {
+      if (autoEffort.isAutoEffortResponse(message)) return;
+      if (message.params?.sessionId) autoEffort.opened(message);
       const flushHeld = (item) => toClient(item, agent.stdout);
       const handled = steering.handleAgentResponse(message);
       if (handled.action === 'drop') return;

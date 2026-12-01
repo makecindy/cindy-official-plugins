@@ -11,3 +11,7 @@ During long sessions that run many short shell commands, try dragging a window i
 To slow further accumulation, group related short commands that share the same approval requirements into one reviewable script. For example, check a list of files in a loop within one `run_command` call. Keep the usual isolation and approval checks, and run steps that need separate approval separately. Batching reduces new desktop creation. Objects already accumulated remain.
 
 [Original source and CLI documentation](https://github.com/makecindy/cindy-antigravity-plugin/tree/768ffa8d26f2e5ea9f0e6e3476d0c49dc1b8681d)
+
+### Optional workload-based default effort
+
+Plugin settings includes **Choose default effort from first-turn workload**, off by default. When enabled, the first turn of a new task uses only its input length and task wording to suggest low, medium or high effort, mapped to the levels the selected model actually supports. The plugin never changes the selected model and makes no extra model calls. An effort explicitly selected in the session takes precedence. Models without reasoning levels keep their existing behavior.
