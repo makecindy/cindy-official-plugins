@@ -16,7 +16,10 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
   let mergeOutcome = 'merged';
   let settingsReadable = true;
   const mr = { iid: 2, title: 'Fix rendering', state: 'opened', draft, target_branch: 'main', source_branch: 'fix' };
+  const extraMrs = extraOpts.mrs ?? null;
   let kv = { prCard: { autoFollow: true, autoRename: true, autoArchive: true, followModel } };
+  const VALID_AGENTS = new Set(['codex', 'claude-code', 'pi', 'acp']);
+  const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
   runInNewContext(source, {
     BroadcastChannel: class {
       constructor() { channel = this; this.posted = []; }
@@ -71,6 +74,12 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
           mr.draft = false;
           return { ok: true, status: 201, body: '{}' };
         }
+        if (extraMrs) {
+          const match = /\/merge_requests\/(\d+)$/.exec(req.url);
+          if (match && extraMrs[Number(match[1])]) {
+            return { ok: true, status: 200, body: JSON.stringify(extraMrs[Number(match[1])]) };
+          }
+        }
         assert.equal(req.url, 'https://git.team.test/api/v4/projects/group%2Fsub%2Frepo/merge_requests/2');
         return { ok: true, status: 200, body: JSON.stringify(mr) };
       },
@@ -99,19 +108,46 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
             const rejected = onCreateSchedule(args);
             if (rejected) return { isError: true, content: [{ type: 'text', text: JSON.stringify(rejected) }] };
           }
-          assert.equal(schedules.size, 0);
-          data = { ...args, id: 'schedule', status: 'active' }; schedules.set(data.id, data);
-        } else if (tool === 'schedule_get') data = schedules.get(args.id) ?? null;
-        else if (tool === 'schedule_update') {
-          updateAttempts.push({ ...args });
+          if (!extraOpts.allowMultipleSchedules) assert.equal(schedules.size, 0);
+          let id = 'schedule';
+          if (schedules.has(id)) {
+            let n = 2;
+            while (schedules.has(`schedule-${n}`)) n++;
+            id = `schedule-${n}`;
+          }
+          data = { ...args, id, status: 'active' }; schedules.set(data.id, data);
+        } else if (tool === 'schedule_update') {
+          updateAttempts.push(JSON.parse(JSON.stringify(args)));
           if (extraOpts.onUpdateSchedule) {
             const rejected = extraOpts.onUpdateSchedule(args);
             if (rejected) return { isError: true, content: [{ type: 'text', text: JSON.stringify(rejected) }] };
           }
-          const existing = schedules.get(args.id) ?? { id: args.id, status: 'active' };
-          data = { ...existing, ...args };
-          schedules.set(args.id, data);
-        }
+          const row = schedules.get(args.id);
+          if (!row) throw new Error('Schedule not found: ' + args.id);
+          if (args.agentKind !== undefined && !VALID_AGENTS.has(args.agentKind)) {
+            return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS', message: 'Invalid enum value agentKind' }) }] };
+          }
+          if (args.modelAgentKind !== undefined && args.modelAgentKind !== null && !VALID_AGENTS.has(args.modelAgentKind)) {
+            return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS', message: 'Invalid enum value modelAgentKind' }) }] };
+          }
+          if (args.effort !== undefined && args.effort !== null && !VALID_EFFORTS.has(args.effort)) {
+            return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS', message: 'Invalid enum value effort' }) }] };
+          }
+          if (args.modelGroup !== undefined && args.modelGroup !== null && (typeof args.modelGroup !== 'string' || !args.modelGroup || args.modelGroup.length > 64)) {
+            return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS', message: 'Invalid modelGroup' }) }] };
+          }
+          const next = { ...row };
+          for (const [key, value] of Object.entries(args)) {
+            if (key === 'device' || key === 'id') continue;
+            if (value === null && ['model', 'providerId', 'effort', 'modelAgentKind', 'modelAgentDeviceId', 'modelGroup'].includes(key)) {
+              delete next[key];
+            } else {
+              next[key] = value;
+            }
+          }
+          schedules.set(args.id, next);
+          data = { ...next };
+        } else if (tool === 'schedule_get') data = schedules.get(args.id) ?? null;
         else if (tool === 'schedule_delete') { schedules.delete(args.id); data = true; }
         else throw new Error(tool);
         return { content: [{ type: 'text', text: JSON.stringify({ ok: true, data }) }] };
@@ -810,4 +846,127 @@ test('GitLab settings BroadcastChannel pr-settings-pick-model and syncLiveSchedu
   assert.equal(r.updateAttempts[0].modelAgentDeviceId, null);
   assert.equal(r.updateAttempts[0].effort, null);
   assert.equal(r.updateAttempts[0].modelGroup, null);
+});
+
+test('changing or clearing MR followModel syncs unmodified live schedules with null clearing and fallbacks', async () => {
+  const initialRoute = { agentKind: 'codex', providerId: 'openai-sub', model: 'gpt-6.2-sol', effort: 'xhigh', fastMode: false, modelGroup: 'mr-follow' };
+  const autoRoute = { agentKind: 'codex', providerId: 'xd', model: 'auto', effort: 'high', fastMode: false };
+  const acpRoute = { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon', effort: 'high', fastMode: false };
+  const url3 = 'https://git.team.test/group/sub/repo/-/merge_requests/3';
+  let rejectModelGroupOnUpdate = false;
+  let rejectAcpOnUpdate = false;
+
+  const r = runtime(false, { route: initialRoute, label: 'MR跟进' }, true, null, {
+    allowMultipleSchedules: true,
+    mrs: {
+      2: { iid: 2, title: 'Fix rendering', state: 'opened', draft: false, target_branch: 'main', source_branch: 'fix-2' },
+      3: { iid: 3, title: 'Fix sync', state: 'opened', draft: false, target_branch: 'main', source_branch: 'fix-3' },
+    },
+    pickModel: async () => ({ ok: false, errorCode: 'CANCELLED' }),
+    onUpdateSchedule(args) {
+      if (rejectModelGroupOnUpdate && Object.prototype.hasOwnProperty.call(args, 'modelGroup')) {
+        return { ok: false, errorCode: 'INVALID_ARGS', message: "Unrecognized key(s) in object: 'modelGroup'" };
+      }
+      if (rejectAcpOnUpdate && args.modelAgentKind === 'acp') {
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'This task cannot switch to or from a plugin engine' };
+      }
+      return null;
+    },
+  });
+
+  const m2 = await r.show({ mr: url, published: true }, 's1');
+  assert.equal(m2.follow_state, 'active');
+  const m3 = await r.show({ mr: url3, published: true }, 's2');
+  assert.equal(m3.follow_state, 'active');
+  // Unowned manual schedule must never be touched by MR card model sync.
+  r.schedules.set('manual-1', {
+    id: 'manual-1', status: 'active', recurring: true, targetSessionId: 's9',
+    prompt: 'Custom manual automation', agentKind: 'codex', modelAgentKind: 'codex',
+    providerId: 'openai-sub', model: 'gpt-6.2-sol', effort: 'xhigh',
+  });
+
+  // Switching from modelGroup to concrete model on global scope clears modelGroup with null on both live MR schedules.
+  await r.click(m2.anchor, 'prui:settings');
+  await r.click(m2.anchor, 'prset:scope:global');
+  await r.click(m2.anchor, 'prset:modelPick', { modelSelection: autoRoute });
+  assert.equal(r.schedules.get('schedule').providerId, 'xd');
+  assert.equal(r.schedules.get('schedule').model, 'auto');
+  assert.equal(r.schedules.get('schedule').effort, 'high');
+  assert.equal(r.schedules.get('schedule').modelGroup, undefined);
+  assert.equal(r.schedules.get('schedule-2').providerId, 'xd');
+  assert.equal(r.schedules.get('schedule-2').model, 'auto');
+  assert.equal(r.schedules.get('schedule-2').modelGroup, undefined);
+  assert.equal(r.schedules.get('manual-1').model, 'gpt-6.2-sol');
+
+  // Cancelled picker sends no updates.
+  const updatesBeforeCancel = r.updateAttempts.length;
+  await r.click(m2.anchor, 'prset:modelPick');
+  assert.equal(r.updateAttempts.length, updatesBeforeCancel);
+
+  // Clearing to task model sends null (never '') for nullable fields and clears both MR schedules.
+  await r.click(m2.anchor, 'prset:modelTask');
+  const clearPatches = r.updateAttempts.slice(updatesBeforeCancel);
+  assert.equal(clearPatches.length, 2);
+  for (const patch of clearPatches) {
+    assert.equal(patch.agentKind, 'codex');
+    assert.equal(patch.modelAgentKind, null);
+    assert.equal(patch.model, null);
+    assert.equal(patch.providerId, null);
+    assert.equal(patch.modelAgentDeviceId, null);
+    assert.equal(patch.effort, null);
+    assert.equal(patch.fastMode, false);
+  }
+  assert.equal(r.schedules.get('schedule').model, undefined);
+  assert.equal(r.schedules.get('schedule-2').model, undefined);
+
+  // Re-enabling lastFollowModel syncs both MR schedules back.
+  await r.click(m2.anchor, 'prset:model');
+  assert.equal(r.schedules.get('schedule').model, 'auto');
+  assert.equal(r.schedules.get('schedule-2').model, 'auto');
+
+  // Older host rejecting modelGroup retries once with concrete route.
+  rejectModelGroupOnUpdate = true;
+  const beforeGroupRetry = r.updateAttempts.length;
+  await r.click(m2.anchor, 'prset:modelPick', { modelSelection: { ...initialRoute, effort: '' } });
+  const groupRetries = r.updateAttempts.slice(beforeGroupRetry);
+  assert.equal(groupRetries.length, 4); // 2 schedules x (initial with modelGroup + retry without)
+  assert.equal(r.schedules.get('schedule').model, 'gpt-6.2-sol');
+  assert.equal(r.schedules.get('schedule').effort, undefined);
+  assert.equal(r.schedules.get('schedule-2').model, 'gpt-6.2-sol');
+
+  // Rejected bound ACP falls back to task model and sets fallback notice on card.
+  rejectModelGroupOnUpdate = false;
+  rejectAcpOnUpdate = true;
+  await r.click(m2.anchor, 'prset:modelPick', { modelSelection: acpRoute });
+  assert.equal(r.schedules.get('schedule').model, undefined);
+  assert.equal(r.schedules.get('schedule-2').model, undefined);
+  assert.ok(r.lastCard().html.includes('does not support an explicit plugin-engine override'));
+});
+
+test('MR follow model changes preserve manual routes and schedules without a verified default', async () => {
+  const initialRoute = { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', effort: 'high', fastMode: false };
+  const autoRoute = { agentKind: 'codex', providerId: 'xd', model: 'auto', effort: 'high', fastMode: false };
+  for (const legacy of [false, true]) {
+    const r = runtime(false, { route: initialRoute, label: 'Original model' });
+    const published = await r.show({ mr: url, published: true });
+    assert.equal(published.follow_state, 'active');
+    const schedule = r.schedules.get('schedule');
+    if (legacy) {
+      const cardEntry = [...r.files.entries()].find(([, content]) => JSON.parse(content).id === published.card_id);
+      assert.ok(cardEntry);
+      const [cardPath, content] = cardEntry;
+      const card = JSON.parse(content);
+      delete card.scheduleModelDefaults;
+      r.files.set(cardPath, JSON.stringify(card));
+    } else {
+      schedule.effort = 'xhigh';
+    }
+    await r.click(published.anchor, 'prui:settings');
+    await r.click(published.anchor, 'prset:scope:global');
+    await r.click(published.anchor, 'prset:modelPick', { modelSelection: autoRoute });
+    await r.click(published.anchor, 'prset:modelTask');
+    assert.equal(r.getKv().prCard.followModel ?? null, null);
+    assert.equal(r.updateAttempts.length, 0, legacy ? 'unknown defaults' : 'manual effort override');
+    assert.deepEqual(r.schedules.get('schedule'), schedule);
+  }
 });

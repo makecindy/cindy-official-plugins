@@ -3776,7 +3776,8 @@ function sameFollowModel(a, b) {
     a.route.model === b.route.model &&
     a.route.effort === b.route.effort &&
     a.route.fastMode === b.route.fastMode &&
-    (a.route.agentDeviceId || '') === (b.route.agentDeviceId || '');
+    (a.route.agentDeviceId || '') === (b.route.agentDeviceId || '') &&
+    (a.route.modelGroup || '') === (b.route.modelGroup || '');
 }
 
 function sameSettingValue(key, a, b) {
@@ -4056,39 +4057,9 @@ async function resolveFollowModelValue(route) {
   return prFollowModelFrom({ route: route, label: label });
 }
 
-/** 同步已启动的卡片管理调度模型（若支持 schedule_update 且调度未损坏，更新下次跟进模型）。 */
+/** 同步单张卡片的已启动跟进调度模型（复用安全校验与兜底逻辑）。 */
 async function syncLiveScheduleModel(card, settings) {
-  if (!card || !card.scheduleId || !hasCardScheduler() || boundFollowUnverified(card) || card.pending || card.scheduleAction) return;
-  try {
-    var eff = effectivePrSettings(card, settings);
-    var model = prSettingsForAgent(eff, true).follow_model;
-    var patch = {
-      id: card.scheduleId,
-      agentKind: model ? model.model_agent_kind : 'codex',
-      modelAgentKind: model ? model.model_agent_kind : null,
-      model: model ? model.model : null,
-      providerId: model ? model.provider_id : null,
-      modelAgentDeviceId: model ? (model.agent_device_id || '') : null,
-      fastMode: model ? model.fast_mode : false,
-      effort: model && model.effort ? model.effort : null,
-      modelGroup: model && typeof model.model_group === 'string' && model.model_group && model.model_group.length <= 64 ? model.model_group : null,
-    };
-    try {
-      await prSchedule('schedule_update', patch);
-    } catch (err) {
-      if (isUnsupportedScheduleModelGroup(err)) {
-        delete patch.modelGroup;
-        await prSchedule('schedule_update', patch);
-      } else {
-        throw err;
-      }
-    }
-    if (card.scheduleDefaults) {
-      card.scheduleDefaults = scheduleConfigSnapshot(Object.assign({}, card.scheduleDefaults, patch));
-    }
-  } catch (_) {
-    // 宿主不支持或该调度不允许直接改模型时静默忽略，已保存的覆盖在下一次启动/恢复时生效。
-  }
+  return syncLiveFollowModelSchedules(card, settings, { onlyCurrentCard: true });
 }
 
 /** 用宿主统一的模型选择器选跟进模型;名字从同源模型目录取,取不到就显示模型 id。 */
@@ -4106,15 +4077,15 @@ async function pickPrFollowModel(card, settings, scope, msg) {
   return savePrFollowModelForScope(card, settings, scope, picked.route);
 }
 
-/** 记下选中的跟进模型(按当前生效范围写入 pr / repo / global)。 */
+/** 记下选中的跟进模型(按当前生效范围写入 pr / repo / global)，并同步受影响的活跃/暂停调度。 */
 async function savePrFollowModelForScope(card, settings, scope, route) {
   var value = await resolveFollowModelValue(route);
   if (!value) return { settings: settings, error: 'INVALID_ROUTE' };
   if (scope === 'pr') {
     setCardOverrideKey(card, settings, 'followModel', value);
     var nextSettings = await writePrSettings(function (next) { next.lastFollowModel = value; }).catch(function () { return settings; });
-    await syncLiveScheduleModel(card, nextSettings);
-    return { settings: nextSettings };
+    await syncLiveFollowModelSchedules(card, nextSettings, { onlyCurrentCard: true });
+    return { settings: nextSettings, saved: true };
   }
   if (scope === 'repo' && card && card.repo) {
     var repoKey = String(card.repo).toLowerCase();
@@ -4122,19 +4093,15 @@ async function savePrFollowModelForScope(card, settings, scope, route) {
       setRepoOverrideKey(next, repoKey, 'followModel', value);
       next.lastFollowModel = value;
     });
-    if (!resolvePrSetting(card, savedRepo, 'pr', 'followModel').overridden) {
-      await syncLiveScheduleModel(card, savedRepo);
-    }
-    return { settings: savedRepo };
+    await syncLiveFollowModelSchedules(card, savedRepo, { repo: repoKey });
+    return { settings: savedRepo, saved: true };
   }
   var savedGlobal = await writePrSettings(function (next) {
     next.followModel = value;
     next.lastFollowModel = value;
   });
-  if (card && resolvePrSetting(card, savedGlobal, 'pr', 'followModel').source === 'global') {
-    await syncLiveScheduleModel(card, savedGlobal);
-  }
-  return { settings: savedGlobal };
+  await syncLiveFollowModelSchedules(card, savedGlobal);
+  return { settings: savedGlobal, saved: true };
 }
 
 /* ── PR 状态(GitHub GraphQL,一次取齐卡片要显示的字段) ── */
@@ -6011,6 +5978,197 @@ async function createCardSchedule(card, settings) {
   }
 }
 
+function extractCardIdFromFollowPrompt(prompt) {
+  if (typeof prompt !== 'string' || !prompt) return '';
+  var legacy = /PR card:\s*([A-Za-z0-9_-]{1,64})(?:\.|$)/.exec(prompt);
+  if (legacy && PR_CARD_ID_RE.test(legacy[1])) return legacy[1];
+  var locales = Object.keys(MESSAGES);
+  for (var i = 0; i < locales.length; i++) {
+    var tpl = MESSAGES[locales[i]] && MESSAGES[locales[i]].prFollowPrompt;
+    if (typeof tpl !== 'string') continue;
+    var marker = tpl.indexOf('{cardId}');
+    if (marker < 0) continue;
+    var before = tpl.slice(0, marker);
+    var after = tpl.slice(marker + '{cardId}'.length);
+    var prefixMatch = /(?:^|[\s.\u3002])([^\s.\u3002]{1,24}(?:\s+[^\s.\u3002]{1,24})?\s*)$/.exec(before);
+    var prefix = prefixMatch ? prefixMatch[1] : '';
+    var nextChar = after ? after.charAt(0) : '';
+    if (!prefix) continue;
+    var idx = prompt.indexOf(prefix);
+    if (idx < 0) continue;
+    var rest = prompt.slice(idx + prefix.length);
+    var end = nextChar ? rest.indexOf(nextChar) : rest.length;
+    var candidate = end >= 0 ? rest.slice(0, end).trim() : '';
+    if (PR_CARD_ID_RE.test(candidate)) return candidate;
+  }
+  return '';
+}
+
+function buildCardScheduleModelPatch(scheduleId, model, currentRow) {
+  var patch = { id: scheduleId };
+  if (model) {
+    patch.agentKind = model.model_agent_kind;
+    patch.modelAgentKind = model.model_agent_kind;
+    patch.model = model.model;
+    patch.providerId = model.provider_id;
+    patch.modelAgentDeviceId = model.agent_device_id || '';
+    patch.fastMode = model.fast_mode;
+    patch.effort = model.effort || null;
+    if (typeof model.model_group === 'string' && model.model_group && model.model_group.length <= 64) {
+      patch.modelGroup = model.model_group;
+    } else if (currentRow && currentRow.modelGroup) {
+      patch.modelGroup = null;
+    }
+  } else {
+    patch.agentKind = 'codex';
+    patch.modelAgentKind = null;
+    patch.model = null;
+    patch.providerId = null;
+    patch.modelAgentDeviceId = null;
+    patch.fastMode = false;
+    patch.effort = null;
+    if (currentRow && currentRow.modelGroup) {
+      patch.modelGroup = null;
+    }
+  }
+  return patch;
+}
+
+async function updateCardScheduleModel(scheduleId, model, currentRow) {
+  var patch = buildCardScheduleModelPatch(scheduleId, model, currentRow);
+  try {
+    await prSchedule('schedule_update', patch);
+    return { appliedPatch: patch, usedTaskModelFallback: false };
+  } catch (err) {
+    var retryErr = err;
+    if (Object.prototype.hasOwnProperty.call(patch, 'modelGroup') && isUnsupportedScheduleModelGroup(err)) {
+      var withoutGroupPatch = Object.assign({}, patch);
+      delete withoutGroupPatch.modelGroup;
+      try {
+        await prSchedule('schedule_update', withoutGroupPatch);
+        return { appliedPatch: withoutGroupPatch, usedTaskModelFallback: false };
+      } catch (nextErr) {
+        retryErr = nextErr;
+      }
+    }
+    if (!model || model.model_agent_kind !== 'acp' || !isUnsupportedBoundPluginEngineOverride(retryErr)) {
+      throw retryErr;
+    }
+    var fallbackPatch = buildCardScheduleModelPatch(scheduleId, null, currentRow);
+    var fallbackConfig = scheduleConfigSnapshot(Object.assign({}, currentRow, fallbackPatch, { modelGroup: '' }));
+    if (sameScheduleConfig(scheduleConfigSnapshot(currentRow), fallbackConfig)) {
+      return { appliedPatch: fallbackPatch, usedTaskModelFallback: true };
+    }
+    try {
+      await prSchedule('schedule_update', fallbackPatch);
+      return { appliedPatch: fallbackPatch, usedTaskModelFallback: true };
+    } catch (fbErr) {
+      if (Object.prototype.hasOwnProperty.call(fallbackPatch, 'modelGroup') && isUnsupportedScheduleModelGroup(fbErr)) {
+        var fbNoGroup = Object.assign({}, fallbackPatch);
+        delete fbNoGroup.modelGroup;
+        await prSchedule('schedule_update', fbNoGroup);
+        return { appliedPatch: fbNoGroup, usedTaskModelFallback: true };
+      }
+      throw fbErr;
+    }
+  }
+}
+
+/** 同步所有未手动改过的卡片管理活跃/暂停跟进调度到各自当前生效的跟进模型。 */
+async function syncLiveFollowModelSchedules(currentCard, settings, opts) {
+  if (!hasCardScheduler()) return;
+  var o = opts || {};
+  var onlyCurrentCard = o.onlyCurrentCard === true;
+  var filterRepo = typeof o.repo === 'string' && o.repo ? o.repo.toLowerCase() : '';
+  if (onlyCurrentCard && (!currentCard || !currentCard.scheduleId)) return;
+  var skillEnv;
+  try { skillEnv = await cardFollowSkillEnv(); }
+  catch (_) { return; }
+  var rows = null;
+  if (!onlyCurrentCard) {
+    try {
+      var listed = await prSchedule('schedule_list', {});
+      if (Array.isArray(listed)) rows = listed;
+    } catch (_) {
+      rows = null;
+    }
+  }
+  var candidates = [];
+  var seenScheduleIds = {};
+  var seenCardIds = {};
+  var addCandidate = function (targetCard, row) {
+    if (!targetCard || !row || !row.id || seenScheduleIds[row.id] || seenCardIds[targetCard.id]) return;
+    if (filterRepo && String(targetCard.repo || '').toLowerCase() !== filterRepo) return;
+    if (row.status !== 'active' && row.status !== 'paused') return;
+    if (targetCard.stage !== 'open' || targetCard.scheduleId !== row.id) return;
+    if (boundFollowUnverified(targetCard) || targetCard.pending || targetCard.scheduleAction || manualFollowStop(targetCard)) return;
+    seenScheduleIds[row.id] = true;
+    seenCardIds[targetCard.id] = true;
+    candidates.push({ card: targetCard, row: row });
+  };
+
+  if (rows !== null) {
+    var liveById = {};
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (r && r.id && (r.status === 'active' || r.status === 'paused')) liveById[r.id] = r;
+    }
+    if (currentCard && currentCard.scheduleId && liveById[currentCard.scheduleId]) {
+      addCandidate(currentCard, liveById[currentCard.scheduleId]);
+    }
+    for (var j = 0; j < rows.length; j++) {
+      var row = rows[j];
+      if (!row || !row.id || seenScheduleIds[row.id] || (row.status !== 'active' && row.status !== 'paused')) continue;
+      var promptCardId = extractCardIdFromFollowPrompt(row.prompt);
+      if (!promptCardId || seenCardIds[promptCardId]) continue;
+      if (currentCard && promptCardId === currentCard.id) {
+        addCandidate(currentCard, row);
+        continue;
+      }
+      var otherCard = null;
+      try { otherCard = await readPrCard(promptCardId); } catch (_) {}
+      if (otherCard) addCandidate(otherCard, row);
+    }
+  } else if (currentCard && currentCard.scheduleId && !boundFollowUnverified(currentCard) &&
+      !currentCard.pending && !currentCard.scheduleAction && !manualFollowStop(currentCard)) {
+    try {
+      var singleRow = await prSchedule('schedule_get', { id: currentCard.scheduleId });
+      if (singleRow) addCandidate(currentCard, singleRow);
+    } catch (_) {}
+  }
+
+  if (!candidates.length) return;
+  for (var k = 0; k < candidates.length; k++) {
+    var targetCard = candidates[k].card;
+    var liveRow = candidates[k].row;
+    if (!isCardCreatedSchedule(liveRow, targetCard, skillEnv, targetCard.scheduleDefaults)) continue;
+    var model = prSettingsForAgent(effectivePrSettings(targetCard, settings), true).follow_model || null;
+    var desiredPatch = buildCardScheduleModelPatch(liveRow.id, model, liveRow);
+    var desiredDefaults = scheduleConfigSnapshot(Object.assign({}, targetCard.scheduleDefaults, desiredPatch, {
+      modelGroup: typeof desiredPatch.modelGroup === 'string' ? desiredPatch.modelGroup : '',
+    }));
+    if (sameScheduleConfig(scheduleConfigSnapshot(liveRow), desiredDefaults)) {
+      if (targetCard.followNotice && (!model || model.model_agent_kind !== 'acp')) {
+        targetCard.followNotice = null;
+        if (targetCard !== currentCard) await savePrCardRetry(targetCard).catch(function () {});
+      }
+      continue;
+    }
+    try {
+      var updated = await updateCardScheduleModel(liveRow.id, model, liveRow);
+      targetCard.scheduleDefaults = scheduleConfigSnapshot(Object.assign({}, targetCard.scheduleDefaults, updated.appliedPatch, {
+        modelGroup: typeof updated.appliedPatch.modelGroup === 'string' ? updated.appliedPatch.modelGroup : '',
+      }));
+      targetCard.followNotice = (liveRow.status === 'active' && updated.usedTaskModelFallback) ? t('prFollowModelFallback') : null;
+      if (targetCard !== currentCard) {
+        await savePrCardRetry(targetCard).catch(function () {});
+      }
+    } catch (_) {
+      // 宿主不支持或单条调度拒绝直接改模型时跳过，不影响设置保存与其他调度同步。
+    }
+  }
+}
+
 // Save the intent first. After a lost receipt or a restart, look up the schedule
 // before creating one. All local card operations already share the same queue.
 async function syncCardSchedule(card, settings, mode, options) {
@@ -7638,7 +7796,7 @@ async function applyScopedBoolSetting(card, settings, scope, key, value) {
 async function applyScopedModelTask(card, settings, scope) {
   if (scope === 'pr') {
     setCardOverrideKey(card, settings, 'followModel', null);
-    await syncLiveScheduleModel(card, settings);
+    await syncLiveFollowModelSchedules(card, settings, { onlyCurrentCard: true });
     return settings;
   }
   if (scope === 'repo' && card && card.repo) {
@@ -7646,17 +7804,13 @@ async function applyScopedModelTask(card, settings, scope) {
     var savedRepo = await writePrSettings(function (next) {
       setRepoOverrideKey(next, repoKey, 'followModel', null);
     });
-    if (!resolvePrSetting(card, savedRepo, 'pr', 'followModel').overridden) {
-      await syncLiveScheduleModel(card, savedRepo);
-    }
+    await syncLiveFollowModelSchedules(card, savedRepo, { repo: repoKey });
     return savedRepo;
   }
   var savedGlobal = await writePrSettings(function (next) {
     next.followModel = null;
   });
-  if (card && resolvePrSetting(card, savedGlobal, 'pr', 'followModel').source === 'global') {
-    await syncLiveScheduleModel(card, savedGlobal);
-  }
+  await syncLiveFollowModelSchedules(card, savedGlobal);
   return savedGlobal;
 }
 
@@ -7900,8 +8054,8 @@ async function applyScopedResetKey(card, settings, scope, key, msg) {
           if (Object.keys(next.repoOverrides[repoKey]).length === 0) delete next.repoOverrides[repoKey];
         }
       });
-      if (key === 'followModel' && !resolvePrSetting(card, settings, 'pr', 'followModel').overridden) {
-        await syncLiveScheduleModel(card, settings);
+      if (key === 'followModel') {
+        await syncLiveFollowModelSchedules(card, settings, { repo: repoKey });
       }
     }
   }
@@ -7925,7 +8079,7 @@ async function applyScopedResetAll(card, settings, scope, msg) {
       }
       cleanPrCardOverrides(card);
     }
-    if (hadModel) await syncLiveScheduleModel(card, settings);
+    if (hadModel) await syncLiveFollowModelSchedules(card, settings, { onlyCurrentCard: true });
     return { settings: settings };
   }
   if (scope === 'repo' && card && card.repo) {
@@ -7942,8 +8096,8 @@ async function applyScopedResetAll(card, settings, scope, msg) {
     settings = await writePrSettings(function (next) {
       if (next.repoOverrides) delete next.repoOverrides[repoKey];
     });
-    if (hadRepoModel && !resolvePrSetting(card, settings, 'pr', 'followModel').overridden) {
-      await syncLiveScheduleModel(card, settings);
+    if (hadRepoModel) {
+      await syncLiveFollowModelSchedules(card, settings, { repo: repoKey });
     }
   }
   return { settings: settings };
@@ -8097,7 +8251,7 @@ async function prCardAction(msg) {
       return;
     }
   } else if ((action === 'prset:model' || action === 'prset:modelPick') && msg.modelSelection) {
-    // 新版宿主在卡内下拉框里已选好(并核对过可用),按当前生效范围写入。
+    // 新版宿主在卡内下拉框里已选好(并核对过可用),按当前生效范围写入并同步受影响调度。
     try {
       var chosen = await savePrFollowModelForScope(card, settings, scope, msg.modelSelection);
       settings = chosen.settings;
@@ -8332,6 +8486,8 @@ async function applySettingsPageUpdate(m) {
       if (!PR_REPO_RE.test(repo)) return { ok: false, message: t('prNeedRepo') };
       var rk = repo.toLowerCase();
       var hadAm = Boolean(settings.repoOverrides && settings.repoOverrides[rk] && settings.repoOverrides[rk].autoMerge);
+      var hadRepoModelReset = Boolean(settings.repoOverrides && settings.repoOverrides[rk] &&
+        Object.prototype.hasOwnProperty.call(settings.repoOverrides[rk], 'followModel'));
       if (hadAm) {
         if (!hasCardScheduler()) return { ok: false, message: t('prAutoMergeFailed') };
         var clr = await syncCardAutoMergePolicy({ op: 'clear-repo', repo: repo });
@@ -8340,6 +8496,7 @@ async function applySettingsPageUpdate(m) {
       var nextAfterReset = await writePrSettings(function (next) {
         if (next.repoOverrides) delete next.repoOverrides[rk];
       });
+      if (hadRepoModelReset) await syncLiveFollowModelSchedules(null, nextAfterReset, { repo: rk });
       return { ok: true, settings: nextAfterReset };
     }
 
@@ -8357,6 +8514,7 @@ async function applySettingsPageUpdate(m) {
           if (Object.keys(next.repoOverrides[rk2]).length === 0) delete next.repoOverrides[rk2];
         }
       });
+      if (key === 'followModel') await syncLiveFollowModelSchedules(null, nextAfterKey, { repo: rk2 });
       return { ok: true, settings: nextAfterKey };
     }
 
@@ -8393,6 +8551,7 @@ async function applySettingsPageUpdate(m) {
           next.followModel = gm;
           if (gm) next.lastFollowModel = gm;
         });
+        await syncLiveFollowModelSchedules(null, savedGm);
         return { ok: true, settings: savedGm };
       }
       if (!PR_BOOL_SETTING_KEY_SET[key]) return { ok: false, message: t('prSettingFailed') };
@@ -8457,6 +8616,7 @@ async function applySettingsPageUpdate(m) {
           setRepoOverrideKey(next, rKey, 'followModel', rm);
           if (rm) next.lastFollowModel = rm;
         });
+        await syncLiveFollowModelSchedules(null, savedRm, { repo: rKey });
         return { ok: true, settings: savedRm };
       }
       if (!PR_BOOL_SETTING_KEY_SET[key]) return { ok: false, message: t('prSettingFailed') };
