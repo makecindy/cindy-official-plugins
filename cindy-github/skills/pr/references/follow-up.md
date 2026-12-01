@@ -81,7 +81,7 @@ an existing wait, incomplete/missing observations or remaining checks, threads o
 it leaves state untouched and tells the model how to finish in the same turn. The gate's event
 output carries the same short hint, including for schedules created before this protocol.
 No extra wake or migration timer is added; an interrupted turn uses the existing retry/backoff.
-Resume is the model's explicit account of its work, not machine proof that a failure was fixed.
+Resume is the model's explicit account of its work, not machine proof that a failure was fixed. When `--resume` acknowledges a head with an active `merge_conflict`, the next check verifies in full that `headSha` advanced or mergeability cleared; if the same commit is still conflicting, the gate re-wakes instead of falling into `SKIP unchanged/idle` (and applies retry backoff with a user-notification reminder on repeated unpushed `--resume` calls).
 
 A wait delays **model work**, not observation of GitHub. No extra scheduler, background process,
 lock or queue is added: `--wait` acknowledges the current round and writes one record alongside

@@ -355,6 +355,7 @@ export function pacingDue(previous, now, { triggered = false, minPassSpacingMs =
   const nextAllowAt = Number(previous.nextAllowAt) || 0;
   const awaited = timeOf(watch.checksAwaitedSince);
   const fast = previous.pendingWatch
+    || (previous.resumedConflictHead && (Number(previous.resumedConflictBackoffUntil) || 0) <= now)
     || (nextAllowAt > 0 && now >= nextAllowAt)
     || waitIsDue(previous.wait, now)
     || (awaited !== null && now - awaited >= 15 * 60_000)
