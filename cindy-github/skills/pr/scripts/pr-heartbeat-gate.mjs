@@ -1080,7 +1080,14 @@ export function eventReport(events, snap, exhausted = false) {
         ? `- Required checks have not registered${commit} after ${e.minutes} minutes: ${e.missing.join(', ')}. Check whether they were triggered.`
         : `- No checks have reported${commit} after ${e.minutes} minutes, although this PR ran checks before. They may not have been triggered.`);
     } else if (e.kind === 'conflicting') {
-      lines.push(`- The branch now conflicts with ${base}.`);
+      if (e.unresolvedAfterResume) {
+        const repeatedNote = e.repeated
+          ? ' Repeated --resume calls without a pushed commit will not clear this blocker: notify the user (schedule_notify_current_run) if human intervention is genuinely required.'
+          : '';
+        lines.push(`- Merge conflicts remain unresolved${commit} after --resume (no new commit was pushed). Merge ${base} into this branch to resolve the conflicts and push; do not use --resume without pushing a fix.${repeatedNote}`);
+      } else {
+        lines.push(`- The branch now conflicts with ${base}.`);
+      }
     } else if (e.kind === 'draft-entered') {
       lines.push('- The PR was converted to a draft.');
     } else if (e.kind === 'draft-exited') {
@@ -1169,6 +1176,38 @@ export function decide({
     baseline = { ...baseline, inventoryRecoveryOwed: true };
   }
   const result = evaluateWatch(baseline, snap, now, lastKnownConflicting);
+  // If an agent finished a conflicting round with --resume without pushing a new commit,
+  // verify on the next poll that headSha moved or mergeability cleared; never silently park
+  // an unchanged conflicting head in SKIP unchanged/idle.
+  const prevResumedConflictHead = previous?.resumedConflictHead ?? null;
+  const prevResumedConflictCount = Number(previous?.resumedConflictCount) || 0;
+  const prevResumedConflictBackoffUntil = Number(previous?.resumedConflictBackoffUntil) || 0;
+  const snapHead = snap?.latestCommitOid ?? null;
+  const sameResumedConflictHead = Boolean(prevResumedConflictHead && snapHead === prevResumedConflictHead);
+  const conflictKnown = mergeSignalKnown(snap);
+  let nextResumedConflict = null;
+  let resumedConflictBackoffSkip = null;
+  if (sameResumedConflictHead && !snap.merged && !snap.closed && !snap.gate?.truncated) {
+    if (!conflictKnown) {
+      // GitHub is transiently recalculating mergeability: keep the guard until known.
+      nextResumedConflict = {
+        head: prevResumedConflictHead,
+        count: Math.max(1, prevResumedConflictCount),
+        ...(prevResumedConflictBackoffUntil > now ? { backoffUntil: prevResumedConflictBackoffUntil } : {}),
+      };
+    } else if (result.next.conflicting) {
+      const count = Math.max(1, prevResumedConflictCount);
+      if (!pendingWatch && prevResumedConflictBackoffUntil > now && result.events.length === 0) {
+        nextResumedConflict = { head: prevResumedConflictHead, count, backoffUntil: prevResumedConflictBackoffUntil };
+        resumedConflictBackoffSkip = `merge conflict on ${String(snapHead).slice(0, 7)} remained unresolved after repeated --resume without a pushed commit; next try at ${isoAt(prevResumedConflictBackoffUntil)}`;
+      } else {
+        if (!result.events.some((e) => e.kind === 'conflicting')) {
+          result.events.push({ kind: 'conflicting', unresolvedAfterResume: true, repeated: count >= 2 });
+        }
+        nextResumedConflict = { head: prevResumedConflictHead, count };
+      }
+    }
+  }
   const waiting = inspectWait(previous?.wait, snap);
   // A wait was installed only after ack; base noise must not defeat retries of its deadline.
   if (waiting.wait && waiting.ignoreBase) {
@@ -1192,7 +1231,11 @@ export function decide({
   const progress = baseline.headSha !== result.next.headSha || (result.events.length > 0 && !commentsOnly);
   result.next.wakes = (progress ? 0 : Number(baseline.wakes) || 0) + (commentsOnly ? 1 : 0);
   result.exhausted = commentsOnly && result.next.wakes >= COMMENT_WAKE_LIMIT;
-  const base = { fingerprint: current, nextWait: waiting.wait };
+  const base = {
+    fingerprint: current,
+    nextWait: waiting.wait,
+    ...(nextResumedConflict ? { nextResumedConflict } : {}),
+  };
 
   /**
    * 放行并登记「已放行未确认」。同一批事件每轮快速重试 maxPassAttempts 次后转入退避重试:
@@ -1387,6 +1430,9 @@ export function decide({
       delivery.detail += '; handle the check results; stay silent if you fix and push for CI or wait on an external/baseline fix without a user decision or --wait notice';
     }
     return delivery;
+  }
+  if (resumedConflictBackoffSkip) {
+    return skip('retry-backoff', resumedConflictBackoffSkip, result.next);
   }
 
   // 没有新事件:推送、检查在跑、自己的评论这类变化直接并入基线,不唤起 agent。
@@ -1602,6 +1648,9 @@ function probeStatusMatches(previousStatus, currentStatus) {
 export function mustFullReadBeforeProbe(previous, now, maxSilenceMs = DEFAULT_MAX_SILENCE_HOURS * 3_600_000) {
   if (!previous?.watch) return false;
   if (previous.pendingWatch || previous.inFlight || previous.merged || previous.closed) return true;
+  // After --resume on a conflicting head, verify the next snapshot in full once due
+  // so --probe cannot silently skip an unchanged CONFLICTING head.
+  if (previous.resumedConflictHead && (Number(previous.resumedConflictBackoffUntil) || 0) <= now) return true;
   // News is being held until the bots answer: read in full each time so the hold ends at its deadline.
   if ((Number(previous.settleUntil) || 0) > 0) return true;
   if ((Number(previous.nextAllowAt) || 0) > 0 && now >= Number(previous.nextAllowAt)) return true;
@@ -1809,16 +1858,42 @@ async function gateMain(argv, ctx) {
     const wait = args.waitFile ? makeWait(JSON.parse(fs.readFileSync(args.waitFile, 'utf8')),
       facts, now, previous.wait) : null;
     let next = promotePending(previous, now);
+    const acknowledgedHead = next.watch?.headSha ?? facts?.headSha ?? previous.headOid ?? null;
+    const conflictAtResume = Boolean(
+      args.resumeReason && acknowledgedHead
+      && (next.watch?.conflicting || facts?.blockers?.includes('merge_conflict')),
+    );
     if (args.resumeReason) {
       delete next.wait;
       delete next.nextAllowAt;
+      if (conflictAtResume) {
+        const sameHead = previous.resumedConflictHead === acknowledgedHead;
+        const count = sameHead ? (Number(previous.resumedConflictCount) || 0) + 1 : 1;
+        next.resumedConflictHead = acknowledgedHead;
+        next.resumedConflictCount = count;
+        if (count >= 2) {
+          next.resumedConflictBackoffUntil = now + args.retryBackoffMs;
+        } else {
+          delete next.resumedConflictBackoffUntil;
+        }
+      } else {
+        delete next.resumedConflictHead;
+        delete next.resumedConflictCount;
+        delete next.resumedConflictBackoffUntil;
+      }
     }
     if (wait) {
       next.wait = wait;
       delete next.nextAllowAt;
+      delete next.resumedConflictHead;
+      delete next.resumedConflictCount;
+      delete next.resumedConflictBackoffUntil;
     }
     let detail = next.watch ? `confirmed head=${String(next.watch.headSha ?? 'none').slice(0, 7)}` : 'confirmed';
     if (args.resumeReason) detail += `; ${args.resumeReason}`;
+    if (conflictAtResume) {
+      detail += '; merge_conflict still requires a new pushed commit (next check will re-wake if head has not moved)';
+    }
     if (args.deferMinutes !== undefined) {
       // defer 隐含 ack,并约定到点再唤起一次;期间新事件照常唤起。
       // deferredHeadOid:当前 head 已用掉一次等待额度(回合制机判依据),head 一变由普通轮清掉。
@@ -2312,6 +2387,15 @@ async function gateMain(argv, ctx) {
     ...(Object.keys(autoMergeAttempts).length ? { autoMergeAttempts } : {}),
     ...(autoMergeRevokePending ? { autoMergeRevokePending } : {}),
     ...(decision.nextWait ? { wait: decision.nextWait } : {}),
+    ...(decision.nextResumedConflict
+      ? {
+          resumedConflictHead: decision.nextResumedConflict.head,
+          resumedConflictCount: decision.nextResumedConflict.count,
+          ...(decision.nextResumedConflict.backoffUntil
+            ? { resumedConflictBackoffUntil: decision.nextResumedConflict.backoffUntil }
+            : {}),
+        }
+      : {}),
     ...(decision.nextPendingWatch
       ? {
           pendingWatch: decision.nextPendingWatch,

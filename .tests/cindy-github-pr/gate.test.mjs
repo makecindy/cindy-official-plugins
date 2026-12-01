@@ -3960,3 +3960,100 @@ test('plain human wait absorbs optional checks-passed while waiting on human mer
     /unknown wait field: extraKey \(allowed keys: kind/,
   );
 });
+
+test('resume without pushing on merge_conflict re-wakes instead of silencing the PR, while a pushed commit clears cleanly', async (t) => {
+  const fx = createFixture(t);
+  const dirty = snap({
+    latestCommitOid: 'aaa1111',
+    mergeable: 'CONFLICTING',
+    mergeStateStatus: 'DIRTY',
+    verdict: 'NEEDS_WORK',
+    blockers: ['merge_conflict'],
+  });
+  fx.setSnapshot(dirty);
+  const first = await fx.run(['--json']);
+  assert.equal(first.code, 0);
+  assert.match(first.json().detail, /events=\[[^\]]*conflicting/);
+
+  // Agent misuses --resume without pushing any commit (e.g. after --wait kind=human rejected merge_conflict).
+  const resumed = await fx.run(['--resume', 'Reported merge conflict without pushing.', '--json']);
+  assert.equal(resumed.code, 0);
+  assert.match(resumed.json().detail, /merge_conflict still requires a new pushed commit/);
+
+  // Next poll sees the exact same conflicting head (even if --probe reports unchanged status).
+  fx.advance(5);
+  const rewake = await fx.run(['--json']);
+  assert.equal(rewake.code, 0, 'must not fall into SKIP unchanged/idle while merge_conflict persists on unchanged head');
+  assert.equal(rewake.json().reason, 'changed');
+  assert.match(rewake.json().report, /remain unresolved on aaa1111 after --resume/i);
+
+  // A second bogus --resume on the same conflicting head enters backoff instead of burning tokens every 5 minutes,
+  // then re-wakes once backoff expires with a notify-user prompt.
+  const resumedAgain = await fx.run(['--resume', 'Still did not push.', '--json']);
+  assert.equal(resumedAgain.code, 0);
+  fx.advance(5);
+  const backedOff = await fx.run(['--json']);
+  assert.equal(backedOff.code, 2);
+  assert.equal(backedOff.json().reason, 'retry-backoff');
+
+  fx.advance(60);
+  const afterBackoff = await fx.run(['--json']);
+  assert.equal(afterBackoff.code, 0);
+  assert.match(afterBackoff.json().report, /schedule_notify_current_run/);
+
+  // Once the agent actually merges main, pushes a new head, and calls --resume, the next poll clears cleanly.
+  assert.equal((await fx.run(['--resume', 'Merged main and pushed bbb2222.'])).code, 0);
+  fx.advance(5);
+  fx.setSnapshot(snap({
+    latestCommitOid: 'bbb2222',
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'CLEAN',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_running'],
+    checks: [check('ci', 'pending')],
+  }));
+  const cleared = await fx.run(['--json']);
+  assert.equal(cleared.code, 2, 'pushed clean head must not falsely re-wake for old conflict');
+  assert.equal(fx.readState().resumedConflictHead, undefined);
+  assert.equal(fx.readState().resumedConflictCount, undefined);
+});
+
+test('resume on merge_conflict waits out transient UNKNOWN mergeability before deciding', async (t) => {
+  const fx = createFixture(t);
+  const dirty = snap({
+    latestCommitOid: 'aaa1111',
+    mergeable: 'CONFLICTING',
+    mergeStateStatus: 'DIRTY',
+    verdict: 'NEEDS_WORK',
+    blockers: ['merge_conflict'],
+  });
+  fx.setSnapshot(dirty);
+  assert.equal((await fx.run()).code, 0);
+  assert.equal((await fx.run(['--resume', 'Handling conflict.'])).code, 0);
+
+  // Transient UNKNOWN while GitHub recalculates: neither falsely re-wakes nor drops the guard.
+  fx.advance(5);
+  fx.setSnapshot(snap({
+    latestCommitOid: 'aaa1111',
+    mergeable: null,
+    mergeStateStatus: 'UNKNOWN',
+    verdict: 'NEEDS_WORK',
+    blockers: ['mergeability_pending'],
+  }));
+  const unknownTick = await fx.run(['--json']);
+  assert.equal(unknownTick.code, 2);
+  assert.equal(fx.readState().resumedConflictHead, 'aaa1111');
+
+  // Once GitHub finishes calculating and confirms MERGEABLE (e.g. base reverted), the guard clears.
+  fx.advance(5);
+  fx.setSnapshot(snap({
+    latestCommitOid: 'aaa1111',
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'CLEAN',
+    verdict: 'READY',
+    blockers: [],
+  }));
+  const resolvedTick = await fx.run(['--json']);
+  assert.equal(resolvedTick.code, 2);
+  assert.equal(fx.readState().resumedConflictHead, undefined);
+});
