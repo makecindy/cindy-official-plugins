@@ -235,12 +235,25 @@ function createSettings(options = {}) {
   const pageHtml = plugin === 'cindy-github' ? settingsHtml : readFileSync(new URL('../cindy-gitlab/settings.html', import.meta.url), 'utf8');
   const pageScript = plugin === 'cindy-github' ? settingsSource : readFileSync(new URL('../cindy-gitlab/settings.js', import.meta.url), 'utf8');
   const elements = new Map();
-  const element = () => ({
-    value: '', textContent: '', hidden: false, open: false, disabled: false, placeholder: '', type: 'password',
-    classList: { toggle() {}, remove() {} }, appendChild(child) { (this.children ??= []).push(child); },
-    addEventListener(type, fn) { (this.listeners ??= {})[type] = fn; },
-    set innerHTML(v) { this.children = []; },
-  });
+  const element = (tag = '') => {
+    let text = '';
+    const attrs = new Map();
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      value: '', hidden: false, open: false, disabled: false, placeholder: '', type: 'password', title: '', className: '',
+      children: [],
+      classList: { toggle() {}, remove() {} },
+      appendChild(child) { this.children.push(child); return child; },
+      addEventListener(type, fn) { (this.listeners ??= {})[type] = fn; },
+      setAttribute(name, val) { attrs.set(name, String(val)); },
+      getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; },
+      getBoundingClientRect() { return { x: 120, y: 240, width: 180, height: 30 }; },
+      get textContent() { return text; },
+      set textContent(v) { text = String(v ?? ''); if (text === '') this.children = []; },
+      set innerHTML(v) { this.children = []; },
+    };
+    return el;
+  };
   const copyNodes = {};
   for (const attribute of ['data-i18n', 'data-i18n-title', 'data-i18n-placeholder']) {
     const re = new RegExp(`\\s${attribute}="(\\w+)"`, 'g');
@@ -262,6 +275,7 @@ function createSettings(options = {}) {
   };
   const context = createContext({
     document,
+    ...(options.window !== undefined ? { window: options.window } : {}),
     AbortController,
     crypto: globalThis.crypto,
     BroadcastChannel: options.channel ?? class { postMessage() {} addEventListener() {} removeEventListener() {} },
@@ -291,15 +305,187 @@ function createSettings(options = {}) {
   return { context, document, elements, copyNodes, fetchCalls, messages: context.MESSAGES };
 }
 
-test('GitHub and GitLab settings use the host catalog engine for follow models', async () => {
-  const routes = [['claude-code', 'cc'], ['pi', 'pi'], ['codex', 'codex']];
-  const models = routes.map(([agent]) => ({ agent, id: agent + '-model', providerId: 'provider', defaultEffort: 'medium' }));
+test('GitHub and GitLab settings use unified window.cindyUI.pickModel with clearOption and BroadcastChannel fallback', async () => {
+  const findAll = (root, pred, out = []) => {
+    if (!root || typeof root !== 'object') return out;
+    if (pred(root)) out.push(root);
+    for (const child of root.children ?? []) findAll(child, pred, out);
+    return out;
+  };
+  const makeChannelClass = (posted, listeners) => class {
+    postMessage(msg) {
+      posted.push(msg);
+      if (msg.type === 'pr-settings-ping') {
+        for (const fn of [...listeners]) fn({ data: { type: 'pr-settings-ready', reqId: msg.reqId } });
+      }
+    }
+    addEventListener(type, fn) { if (type === 'message') listeners.add(fn); }
+    removeEventListener(type, fn) { if (type === 'message') listeners.delete(fn); }
+  };
+
+  const groupedRoute = {
+    agentKind: 'cc',
+    providerId: 'anthropic',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    fastMode: false,
+    agentDeviceId: 'mac-mini',
+    modelGroup: 'pr-follow',
+  };
+  const concreteRoute = {
+    agentKind: 'codex',
+    providerId: 'openai',
+    model: 'gpt-6.2-sol',
+    effort: 'xhigh',
+    fastMode: 'ultrafast',
+  };
+
   for (const plugin of ['cindy-github', 'cindy-gitlab']) {
-    const { elements } = createSettings({ plugin, models });
-    await flushAsync();
-    const select = elements.get('global-follow-model');
-    for (const [agent, kind] of routes) {
-      assert.ok(select.children.some((option) => option.value === `${kind}|provider|${agent}-model|medium||`), `${plugin}: ${agent}`);
+    // 1) Local Desktop host with window.cindyUI.pickModel + supportsClearOption: true
+    {
+      const posted = [];
+      const listeners = new Set();
+      const pickCalls = [];
+      let nextPickResult = { ok: true, route: groupedRoute };
+      const { elements, fetchCalls } = createSettings({
+        plugin,
+        channel: makeChannelClass(posted, listeners),
+        window: {
+          cindyUI: {
+            supportsClearOption: true,
+            pickModel: async (opts) => {
+              pickCalls.push(opts);
+              return nextPickResult;
+            },
+          },
+        },
+        kv: {
+          prCard: {
+            autoFollow: true,
+            followModel: { route: concreteRoute, label: 'GPT-6.2-Sol · OpenAI' },
+            repoOverrides: {
+              'octo/repo': { followModel: { route: groupedRoute, label: 'PR跟进' } },
+            },
+          },
+        },
+      });
+      await flushAsync();
+      await flushAsync();
+
+      // Settings page no longer fetches flat /agent-models on load.
+      assert.equal(fetchCalls.some((c) => c.url === '/agent-models'), false, `${plugin}: should not fetch /agent-models`);
+
+      // Trigger renders primary name, effort/fast badges, provider subtitle, and visible global clear button.
+      const globalBtn = elements.get('global-follow-model');
+      assert.equal(globalBtn.children.map((c) => c.textContent).join(' ').trim(), 'GPT-6.2-Sol 超高 超快');
+      assert.equal(elements.get('global-follow-model-hint').textContent, 'OpenAI');
+      assert.equal(elements.get('global-follow-model-clear').hidden, false);
+
+      // Clicking global trigger passes anchor, allowRemote, initial, and clearOption to window.cindyUI.pickModel.
+      await globalBtn.listeners.click();
+      await flushAsync();
+      assert.equal(pickCalls.length, 1);
+      const firstPick = JSON.parse(JSON.stringify(pickCalls[0]));
+      assert.deepEqual(firstPick.anchor, { x: 120, y: 240, width: 180, height: 30 });
+      assert.equal(firstPick.allowRemote, true);
+      assert.deepEqual(firstPick.initial, concreteRoute);
+      assert.deepEqual(firstPick.clearOption, { label: '跟随当前任务', selected: false });
+      const updateMsg = JSON.parse(JSON.stringify(posted.find((m) => m.type === 'pr-settings-update')));
+      assert.deepEqual(updateMsg.value, groupedRoute);
+      assert.equal(updateMsg.scope, 'global');
+      assert.equal(updateMsg.key, 'followModel');
+      for (const fn of [...listeners]) {
+        fn({
+          data: {
+            type: 'pr-settings-updated',
+            reqId: updateMsg.reqId,
+            ok: true,
+            settings: {
+              autoFollow: true,
+              followModel: { route: groupedRoute, label: 'PR跟进' },
+              repoOverrides: { 'octo/repo': { followModel: { route: groupedRoute, label: 'PR跟进' } } },
+            },
+          },
+        });
+      }
+      await flushAsync();
+      assert.equal(globalBtn.children.map((c) => c.textContent).join(' ').trim(), 'PR跟进 高');
+
+      // Popover clearOption reply ({ ok: true, route: null, cleared: true }) clears followModel to null.
+      posted.length = 0;
+      nextPickResult = { ok: true, route: null, cleared: true };
+      const repoTriggers = findAll(elements.get('repo-overrides-list'), (el) => el.className === 'model-trigger');
+      assert.equal(repoTriggers.length, 1);
+      // supportsClearOption=true omits the inline fallback clear button in repo rows.
+      assert.equal(findAll(elements.get('repo-overrides-list'), (el) => el.className === 'model-clear-btn').length, 0);
+      await repoTriggers[0].listeners.click();
+      await flushAsync();
+      const secondPick = JSON.parse(JSON.stringify(pickCalls[1]));
+      assert.deepEqual(secondPick.initial, groupedRoute);
+      assert.deepEqual(secondPick.clearOption, { label: '跟随当前任务', selected: false });
+      const repoClearMsg = posted.find((m) => m.type === 'pr-settings-update');
+      assert.equal(repoClearMsg.scope, 'repo');
+      assert.equal(repoClearMsg.repo, 'octo/repo');
+      assert.equal(repoClearMsg.key, 'followModel');
+      assert.equal(repoClearMsg.value, null);
+    }
+
+    // 2) Legacy Desktop host (window.cindyUI.pickModel without supportsClearOption): omits clearOption and shows fallback clear button.
+    {
+      const posted = [];
+      const listeners = new Set();
+      const pickCalls = [];
+      const { elements } = createSettings({
+        plugin,
+        channel: makeChannelClass(posted, listeners),
+        window: {
+          cindyUI: {
+            pickModel: async (opts) => {
+              pickCalls.push(opts);
+              return { ok: false, errorCode: 'CANCELLED' };
+            },
+          },
+        },
+        kv: {
+          prCard: {
+            autoFollow: true,
+            repoOverrides: { 'octo/repo': { followModel: { route: groupedRoute, label: 'PR跟进' } } },
+          },
+        },
+      });
+      await flushAsync();
+      await flushAsync();
+      const repoTriggers = findAll(elements.get('repo-overrides-list'), (el) => el.className === 'model-trigger');
+      const repoClears = findAll(elements.get('repo-overrides-list'), (el) => el.className === 'model-clear-btn');
+      assert.equal(repoClears.length, 1, `${plugin}: legacy host shows repo clear fallback`);
+      await repoTriggers[0].listeners.click();
+      await flushAsync();
+      assert.equal('clearOption' in pickCalls[0], false, `${plugin}: never send clearOption to legacy host`);
+      repoClears[0].listeners.click();
+      await flushAsync();
+      const clearMsg = posted.find((m) => m.type === 'pr-settings-update');
+      assert.equal(clearMsg.scope, 'repo');
+      assert.equal(clearMsg.repo, 'octo/repo');
+      assert.equal(clearMsg.value, null);
+    }
+
+    // 3) Mobile / Remote Desktop (no window.cindyUI): falls back to BroadcastChannel pr-settings-pick-model.
+    {
+      const posted = [];
+      const listeners = new Set();
+      const { elements } = createSettings({
+        plugin,
+        channel: makeChannelClass(posted, listeners),
+        kv: { prCard: { autoFollow: true, followModel: { route: groupedRoute, label: 'PR跟进' } } },
+      });
+      await flushAsync();
+      await flushAsync();
+      await elements.get('global-follow-model').listeners.click();
+      await flushAsync();
+      const pickMsg = JSON.parse(JSON.stringify(posted.find((m) => m.type === 'pr-settings-pick-model')));
+      assert.ok(pickMsg, `${plugin}: sends pr-settings-pick-model fallback`);
+      assert.equal(pickMsg.scope, 'global');
+      assert.deepEqual(pickMsg.initial, groupedRoute);
     }
   }
 });
@@ -329,7 +515,9 @@ test('runtime, catalog and settings tables have identical keys and placeholders 
     allowJaSameAsZh: new Set(['prEffortLow', 'prEffortMedium', 'prEffortHigh', 'prEffortXhigh', 'prEffortMax']),
   });
   assertParity(runtime.PARAM_NOTES, 'main.js PARAM_NOTES');
-  assertParity(createSettings().messages, 'settings.js', { allowJaSameAsZh: new Set(['save']) });
+  assertParity(createSettings().messages, 'settings.js', {
+    allowJaSameAsZh: new Set(['save', 'effortLow', 'effortMedium', 'effortHigh', 'effortXhigh', 'effortMax']),
+  });
 
   // Catalog descriptions: zh-CN stays next to each op() / in CATEGORIES; en/ja/ko are keyed by
   // the stable operation and category names and must cover exactly the same set.
@@ -621,7 +809,11 @@ for (const locale of hostLocales) {
       const key = node.getAttribute('data-i18n');
       if (key !== 'save') assert.equal(node.textContent, m[key], key);
     }
-    assert.equal(page.copyNodes['data-i18n-title'][0].getAttribute('title'), m.eyeTitle);
+    assert.equal(page.copyNodes['data-i18n-title'].length, 2);
+    for (const node of page.copyNodes['data-i18n-title']) {
+      const key = node.getAttribute('data-i18n-title');
+      assert.equal(node.getAttribute('title'), m[key], key);
+    }
     assert.equal(page.copyNodes['data-i18n-placeholder'][0].getAttribute('placeholder'), m.tokenFormat);
     // A saved fallback token switches the input row to "replace".
     assert.equal(page.elements.get('save').textContent, m.replace);
@@ -7853,6 +8045,83 @@ test('settings page BroadcastChannel pr-settings-update manages global defaults,
   assert.equal(kv.prCard.repoOverrides, undefined);
 });
 
+test('settings page BroadcastChannel pr-settings-pick-model delegates to cindy.pickModel and resolves modelGroup', async () => {
+  const kv = { prCard: { autoFollow: true } };
+  const pickCalls = [];
+  const grouped = {
+    agentKind: 'cc',
+    providerId: 'anthropic',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    fastMode: false,
+    agentDeviceId: 'mac-mini',
+    modelGroup: 'pr-follow',
+  };
+  let nextPick = async (opts) => {
+    pickCalls.push(opts);
+    return { ok: true, route: grouped };
+  };
+  const rt = createRuntime({
+    localFetch: async (url, init) => {
+      if (url === '/kv') {
+        if (init?.method === 'PUT') Object.assign(kv, JSON.parse(init.body));
+        return { ok: true, json: async () => structuredClone(kv) };
+      }
+      if (String(url).startsWith('/agent-models')) {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            models: [{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', providerId: 'openai', providerName: 'OpenAI' }],
+            modelGroups: [{ id: 'pr-follow', name: 'PR跟进', strategy: 'order', candidateCount: 2 }],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    },
+  });
+  rt.context.cindy.pickModel = (opts) => nextPick(opts);
+  const sendPick = async (payload) => {
+    const reqId = `pick-${Math.random()}`;
+    rt.channel.onmessage({ data: { type: 'pr-settings-pick-model', reqId, ...payload } });
+    await flushAsync();
+    await flushAsync();
+    await flushAsync();
+    return rt.channel.posted.find((m) => m.type === 'pr-settings-updated' && m.reqId === reqId);
+  };
+
+  // Mobile / remote settings page: mobilePageId + allowRemote: true forwarded, group label resolved and saved.
+  const r1 = await sendPick({ scope: 'global', mobilePageId: 'mob-page-1' });
+  assert.equal(r1.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(pickCalls[0])), { allowRemote: true, mobilePageId: 'mob-page-1' });
+  assert.deepEqual(kv.prCard.followModel, { route: grouped, label: 'PR跟进' });
+
+  // Repo scope inherits current global route as initial (preserving agentDeviceId) and handles cancellation cleanly.
+  nextPick = async (opts) => {
+    pickCalls.push(opts);
+    return { ok: false, errorCode: 'CANCELLED' };
+  };
+  const r2 = await sendPick({ scope: 'repo', repo: 'octo/repo', mobilePageId: 'mob-page-2' });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.cancelled, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(pickCalls[1])), { allowRemote: true, initial: grouped, mobilePageId: 'mob-page-2' });
+
+  // Legacy Desktop host rejecting allowRemote retries once without allowRemote ONLY when initial is local.
+  const localRoute = { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', effort: 'medium', fastMode: false };
+  let legacyAttempt = 0;
+  nextPick = async (opts) => {
+    pickCalls.push(opts);
+    legacyAttempt += 1;
+    if (legacyAttempt === 1 && opts.allowRemote) return { ok: false, errorCode: 'INVALID_REQUEST', message: 'Invalid model picker options' };
+    return { ok: true, route: localRoute };
+  };
+  const r3 = await sendPick({ scope: 'repo', repo: 'octo/repo', initial: localRoute });
+  assert.equal(r3.ok, true);
+  assert.equal(legacyAttempt, 2);
+  assert.equal('allowRemote' in pickCalls.at(-1), false);
+  assert.deepEqual(kv.prCard.repoOverrides['octo/repo'].followModel, { route: localRoute, label: 'GPT-6.2-Sol · OpenAI' });
+});
+
 test('per-PR overrides on published draft, open, and unverified PRs take effect on pr:ready, pr:follow, and autoMerge opt-out', async () => {
   const syncCalls = [];
   const { hostApi, rows } = followScheduler();
@@ -7867,7 +8136,7 @@ test('per-PR overrides on published draft, open, and unverified PRs take effect 
 
   // 1) Draft PR inheriting repo autoMerge=true and global autoFollow=true:
   //    - User can opt out of autoMerge (deny-pr) while still draft.
-  //    - User can override followMode=independent on "本 PR" and click pr:ready -> hands off without setting pending='follow'.
+  //    - User can override followMode=independent on "本 PR" and click pr:ready -> saves pending='follow' before handoff.
   {
     let isDraft = true;
     const rt = createPrRuntime({
@@ -7911,13 +8180,18 @@ test('per-PR overrides on published draft, open, and unverified PRs take effect 
     assert.equal(savedCard(rt, cardId).overrides.independentFollow, true);
     await rt.click(cardId, 'pr:ready');
     assert.equal(rows.size, 0);
-    assert.equal(savedCard(rt, cardId).pending, null);
+    assert.equal(savedCard(rt, cardId).pending, 'follow');
+    assert.equal(savedCard(rt, cardId).claimKind, 'handoff');
     assert.equal(rt.agentRuns.at(-1)?.event.independent_follow, true);
     assert.equal(rt.agentRuns.at(-1)?.event.marked_ready_on_card, true);
+    // Repeated pr:follow click while handoff is in flight is blocked.
+    const runsAfterReady = rt.agentRuns.length;
+    await rt.click(cardId, 'pr:follow');
+    assert.equal(rt.agentRuns.length, runsAfterReady);
   }
 
   // 2) Open unfollowed PR with global autoFollow=false:
-  //    User overrides followMode=independent on "本 PR" and clicks pr:follow -> decouples cleanly without claiming locally.
+  //    User overrides followMode=independent on "本 PR" and clicks pr:follow -> persists pending='follow' before handoff and blocks duplicate clicks.
   {
     const rt = createPrRuntime({
       github: prGraphql({ number: 89 }),
@@ -7932,8 +8206,58 @@ test('per-PR overrides on published draft, open, and unverified PRs take effect 
     await rt.click(cardId, 'prset:followMode:independent');
     await rt.click(cardId, 'pr:follow');
     assert.equal(rows.size, 0);
-    assert.equal(savedCard(rt, cardId).pending, null);
+    assert.equal(savedCard(rt, cardId).pending, 'follow');
+    assert.equal(savedCard(rt, cardId).claimKind, 'handoff');
     assert.equal(rt.agentRuns.at(-1)?.event.independent_follow, true);
+    // Second click while pending='follow' does not spawn a duplicate independent task.
+    const runsAfterFollow = rt.agentRuns.length;
+    await rt.click(cardId, 'pr:follow');
+    assert.equal(rt.agentRuns.length, runsAfterFollow);
+  }
+
+  // 2b) Decoupled pr:follow guards save failure, definite refusal rollback, and uncertain outcome persistence.
+  {
+    // Definite refusal rolls back pending so the user can retry.
+    const refused = createPrRuntime({
+      github: prGraphql({ number: 91 }),
+      hostApi,
+      kv: { prCard: { autoFollow: false, independentFollow: true } },
+      agentRun: async () => ({ ok: false }),
+    });
+    const refusedId = (await refused.tool({ repo: 'octo/repo', pr: 91, published: true })).callId;
+    await refused.click(refusedId, 'pr:follow');
+    assert.equal(savedCard(refused, refusedId).pending, null);
+    assert.equal(refused.agentRuns.length, 1);
+
+    // Uncertain outcome (throwing agent.run) keeps pending='follow' and blocks duplicate clicks.
+    const uncertain = createPrRuntime({
+      github: prGraphql({ number: 92 }),
+      hostApi,
+      kv: { prCard: { autoFollow: false, independentFollow: true } },
+      agentRun: async () => { throw new Error('transport dropped'); },
+    });
+    const uncertainId = (await uncertain.tool({ repo: 'octo/repo', pr: 92, published: true })).callId;
+    await uncertain.click(uncertainId, 'pr:follow');
+    assert.equal(savedCard(uncertain, uncertainId).pending, 'follow');
+    assert.equal(savedCard(uncertain, uncertainId).claimKind, 'handoff');
+    await uncertain.click(uncertainId, 'pr:follow');
+    assert.equal(uncertain.agentRuns.length, 1);
+
+    // Save failure before handoff aborts without sending handOffPr.
+    let failWrites = false;
+    const files = new Map();
+    const saveFail = createPrRuntime({
+      github: prGraphql({ number: 93 }),
+      hostApi,
+      files,
+      kv: { prCard: { autoFollow: false, independentFollow: true } },
+      failWrites: () => failWrites,
+    });
+    const saveFailId = (await saveFail.tool({ repo: 'octo/repo', pr: 93, published: true })).callId;
+    failWrites = true;
+    await saveFail.click(saveFailId, 'pr:follow');
+    assert.equal(saveFail.agentRuns.length, 0);
+    assert.equal(savedCard(saveFail, saveFailId).pending, null);
   }
 
   // 3) Unverified (rate-limited) PR shows all 6 settings and allows opting out of inherited autoMerge=true.

@@ -4065,14 +4065,24 @@ async function syncLiveScheduleModel(card, settings) {
     var patch = {
       id: card.scheduleId,
       agentKind: model ? model.model_agent_kind : 'codex',
-      modelAgentKind: model ? model.model_agent_kind : '',
-      model: model ? model.model : '',
-      providerId: model ? model.provider_id : '',
-      modelAgentDeviceId: model ? (model.agent_device_id || '') : '',
+      modelAgentKind: model ? model.model_agent_kind : null,
+      model: model ? model.model : null,
+      providerId: model ? model.provider_id : null,
+      modelAgentDeviceId: model ? (model.agent_device_id || '') : null,
       fastMode: model ? model.fast_mode : false,
-      effort: model && model.effort ? model.effort : '',
+      effort: model && model.effort ? model.effort : null,
+      modelGroup: model && typeof model.model_group === 'string' && model.model_group && model.model_group.length <= 64 ? model.model_group : null,
     };
-    await prSchedule('schedule_update', patch);
+    try {
+      await prSchedule('schedule_update', patch);
+    } catch (err) {
+      if (isUnsupportedScheduleModelGroup(err)) {
+        delete patch.modelGroup;
+        await prSchedule('schedule_update', patch);
+      } else {
+        throw err;
+      }
+    }
     if (card.scheduleDefaults) {
       card.scheduleDefaults = scheduleConfigSnapshot(Object.assign({}, card.scheduleDefaults, patch));
     }
@@ -7536,9 +7546,30 @@ async function markPrReadyInner(card, settings, msg, progress) {
     card.readyFollowPending = true;
     card.note = !fresh.pr ? t('prFetchFailed', { detail: fresh.err || '' }) : t('prSettingsLater');
   } else if (eff.autoFollow && card.stage === 'open' && !card.followDeclined && !card.followedEver && shouldDecouplePrFollow(card, eff)) {
-    var readyDecoupleHandoff = await handOffPr(card, 'pr:follow', settings, Object.assign({}, msg, { afterReady: true, independentRecovery: true }));
-    if (readyDecoupleHandoff.unknown) card.note = t('prHandoffUnknown');
-    else if (!readyDecoupleHandoff.ok) card.note = t('prHandoffFailed');
+    // Record "following is starting" before handing independent follow-up to the agent:
+    // if saving fails, nothing is sent; on ok or unknown, keep pending so a second click cannot duplicate it.
+    var beforeDecoupleClaimedAt = card.claimedAt;
+    var beforeDecoupleClaimKind = card.claimKind;
+    card.pending = 'follow';
+    stampPrClaim(card);
+    card.claimKind = 'handoff';
+    if (!(await savePrCard(card))) {
+      card.pending = null;
+      card.claimedAt = beforeDecoupleClaimedAt;
+      card.claimKind = beforeDecoupleClaimKind;
+      card.note = t('prSaveFailed');
+    } else {
+      var readyDecoupleHandoff = await handOffPr(card, 'pr:follow', settings, Object.assign({}, msg, { afterReady: true, independentRecovery: true }));
+      progress.handedOff = readyDecoupleHandoff.ok || readyDecoupleHandoff.unknown === true;
+      if (!progress.handedOff) {
+        card.pending = null;
+        card.claimedAt = beforeDecoupleClaimedAt;
+        card.claimKind = beforeDecoupleClaimKind;
+        await savePrCardRetry(card);
+      }
+      if (readyDecoupleHandoff.unknown) card.note = t('prHandoffUnknown');
+      else if (!readyDecoupleHandoff.ok) card.note = t('prHandoffFailed');
+    }
   } else if (eff.autoFollow && card.stage === 'open' && !card.followDeclined && !card.followedEver && card.publishedHere && hasCardScheduler()) {
     var readySync = await syncCardSchedule(card, settings, true);
     if (readySync && readySync.otherOwner) otherOwner = readySync.otherOwner;
@@ -8180,9 +8211,26 @@ async function prCardAction(msg) {
     if (settings.unreadable) {
       card.note = t('prSettingsUnreadable');
     } else {
-      var decoupleHandoff = await handOffPr(card, 'pr:follow', settings, Object.assign({}, msg, { independentRecovery: true }));
-      if (decoupleHandoff.unknown) card.note = t('prHandoffUnknown');
-      else if (!decoupleHandoff.ok) card.note = t('prHandoffFailed');
+      // Persist in-progress follow state before sending the independent handoff so repeated clicks or
+      // uncertain outcomes cannot spawn duplicate independent follow tasks.
+      var beforeDecouple = { pending: card.pending, claimedAt: card.claimedAt, claimKind: card.claimKind };
+      var restoreDecouple = function () { Object.assign(card, beforeDecouple); };
+      card.pending = 'follow';
+      stampPrClaim(card);
+      card.claimKind = 'handoff';
+      if (!(await savePrCard(card))) {
+        restoreDecouple();
+        card.note = t('prSaveFailed');
+      } else {
+        var decoupleHandoff = await handOffPr(card, 'pr:follow', settings, Object.assign({}, msg, { independentRecovery: true }));
+        handedOff = decoupleHandoff.ok || decoupleHandoff.unknown === true;
+        if (!handedOff) {
+          restoreDecouple();
+          await savePrCardRetry(card);
+        }
+        if (decoupleHandoff.unknown) card.note = t('prHandoffUnknown');
+        else if (!decoupleHandoff.ok) card.note = t('prHandoffFailed');
+      }
     }
   } else if (msg.userActionToken && hasCardScheduler() && (action === 'pr:follow' && card.publishedHere ||
       action === 'pr:stop' && card.scheduleId) && PR_AGENT_ACTIONS[action](card)) {
@@ -8422,6 +8470,58 @@ async function applySettingsPageUpdate(m) {
   });
 }
 
+async function pickSettingsPageFollowModel(m) {
+  await ensureLocale();
+  var scope = m.scope === 'repo' ? 'repo' : 'global';
+  var repo = typeof m.repo === 'string' ? m.repo.trim() : '';
+  if (scope === 'repo' && !PR_REPO_RE.test(repo)) return { ok: false, message: t('prNeedRepo') };
+  if (typeof cindy.pickModel !== 'function') {
+    return { ok: false, message: t('prFollowModelFailed', { detail: 'UNAVAILABLE' }) };
+  }
+  var initialParsed = m.initial ? prFollowModelFrom({ route: m.initial }) : null;
+  var initial = initialParsed ? initialParsed.route : null;
+  if (!initial) {
+    var currentSettings = await readPrSettings();
+    if (!currentSettings.unreadable) {
+      var currentModel = scope === 'repo'
+        ? (currentSettings.repoOverrides && currentSettings.repoOverrides[repo.toLowerCase()] &&
+          Object.prototype.hasOwnProperty.call(currentSettings.repoOverrides[repo.toLowerCase()], 'followModel')
+          ? currentSettings.repoOverrides[repo.toLowerCase()].followModel
+          : currentSettings.followModel)
+        : currentSettings.followModel;
+      initial = currentModel && currentModel.route ? currentModel.route : null;
+    }
+  }
+  var mobilePageId = typeof m.mobilePageId === 'string' && m.mobilePageId ? m.mobilePageId : '';
+  var reqOpts = Object.assign(
+    { allowRemote: true },
+    initial ? { initial: initial } : {},
+    mobilePageId ? { mobilePageId: mobilePageId } : {}
+  );
+  var picked = await cindy.pickModel(reqOpts);
+  if (picked && !picked.ok && picked.errorCode === 'INVALID_REQUEST' && !(initial && initial.agentDeviceId)) {
+    // Legacy Desktop hosts whose cindy.pickModel predates allowRemote reject the unknown key;
+    // retry without allowRemote only when initial is local (never strip initial.agentDeviceId).
+    var legacyOpts = Object.assign(
+      initial ? { initial: initial } : {},
+      mobilePageId ? { mobilePageId: mobilePageId } : {}
+    );
+    picked = await cindy.pickModel(legacyOpts);
+  }
+  if (!picked || picked.ok !== true) {
+    if (picked && picked.errorCode === 'CANCELLED') return { ok: true, cancelled: true };
+    var detail = String((picked && (picked.message || picked.errorCode)) || 'UNAVAILABLE').slice(0, 120);
+    return { ok: false, message: t('prFollowModelFailed', { detail: detail }) };
+  }
+  return applySettingsPageUpdate({
+    op: 'set',
+    scope: scope,
+    repo: repo,
+    key: 'followModel',
+    value: picked.cleared === true ? null : picked.route,
+  });
+}
+
 /* ── 设置页测试连接(BroadcastChannel;settings.js 先 /wake 再广播) ── */
 
 var bc = new BroadcastChannel('cindy-github');
@@ -8445,6 +8545,21 @@ bc.onmessage = function (ev) {
     void applySettingsPageUpdate(m).then(function (r) {
       bc.postMessage({
         type: 'pr-settings-updated', reqId: m.reqId, ok: Boolean(r && r.ok),
+        settings: r && r.settings, message: r && r.message,
+      });
+    }, function (err) {
+      bc.postMessage({
+        type: 'pr-settings-updated', reqId: m.reqId, ok: false,
+        message: String(err && err.message || err),
+      });
+    });
+    return;
+  }
+  if (m && m.type === 'pr-settings-pick-model' && m.reqId) {
+    void pickSettingsPageFollowModel(m).then(function (r) {
+      bc.postMessage({
+        type: 'pr-settings-updated', reqId: m.reqId, ok: Boolean(r && r.ok),
+        cancelled: Boolean(r && r.cancelled),
         settings: r && r.settings, message: r && r.message,
       });
     }, function (err) {

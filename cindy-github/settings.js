@@ -6,8 +6,9 @@
  *   PUT  /secrets/github_pat     → { value } 一次性入库(204)
  *   DELETE /secrets/github_pat   → 清除
  *   GET  /kv                     → 读取 PR 全局默认与按仓库覆盖配置
- *   GET  /agent-models           → 读取可选跟进模型目录
  *   GET  /wake                   → 叫醒电子脑(幂等)
+ * 跟进模型选择优先调用宿主统一模型选择器 window.cindyUI.pickModel，无本地桥接时经
+ * BroadcastChannel('cindy-github') 交由电子脑调用 cindy.pickModel。
  * PR 设置写入与测试连接均经 BroadcastChannel('cindy-github') 递活给电子脑串行执行。
  */
 var MESSAGES = {
@@ -29,6 +30,16 @@ var MESSAGES = {
     followModelLabel: '跟进模型',
     followModelHint: '后台自动跟进 PR 时使用的模型',
     followModelTask: '跟随当前任务',
+    followModelClear: '恢复为「跟随当前任务」',
+    followModelPickFailed: '没能打开模型选择：{detail}',
+    effortMinimal: '最低',
+    effortLow: '低',
+    effortMedium: '中',
+    effortHigh: '高',
+    effortXhigh: '超高',
+    effortMax: '最高',
+    fastMode: '快速',
+    ultrafastMode: '超快',
     autoRenameLabel: '发完自动改名',
     autoRenameHint: '任务标题改成 #编号 简短主题',
     autoArchiveLabel: '合并后自动归档',
@@ -92,6 +103,16 @@ var MESSAGES = {
     followModelLabel: 'Follow model',
     followModelHint: 'Model used for background PR follow-up rounds',
     followModelTask: 'Follow this task',
+    followModelClear: 'Reset to "Follow this task"',
+    followModelPickFailed: 'Could not open the model picker: {detail}',
+    effortMinimal: 'Minimal',
+    effortLow: 'Low',
+    effortMedium: 'Medium',
+    effortHigh: 'High',
+    effortXhigh: 'Extra high',
+    effortMax: 'Max',
+    fastMode: 'Fast',
+    ultrafastMode: 'Ultra fast',
     autoRenameLabel: 'Rename after opening',
     autoRenameHint: 'Retitle the task as #number short topic',
     autoArchiveLabel: 'Archive after merge',
@@ -155,6 +176,16 @@ var MESSAGES = {
     followModelLabel: 'フォローモデル',
     followModelHint: 'バックグラウンドフォローで使うモデル',
     followModelTask: 'タスクに合わせる',
+    followModelClear: '「タスクに合わせる」に戻す',
+    followModelPickFailed: 'モデルの選択を開けませんでした：{detail}',
+    effortMinimal: '最小',
+    effortLow: '低',
+    effortMedium: '中',
+    effortHigh: '高',
+    effortXhigh: '超高',
+    effortMax: '最高',
+    fastMode: '高速',
+    ultrafastMode: '超高速',
     autoRenameLabel: '作成後に自動で改名',
     autoRenameHint: 'タスク名を「#番号 短いテーマ」に変更します',
     autoArchiveLabel: 'マージ後に自動でアーカイブ',
@@ -218,6 +249,16 @@ var MESSAGES = {
     followModelLabel: '팔로우 모델',
     followModelHint: '백그라운드 PR 팔로우에 사용할 모델',
     followModelTask: '현재 작업 따르기',
+    followModelClear: "'현재 작업 따르기'로 복원",
+    followModelPickFailed: '모델 선택을 열지 못했습니다: {detail}',
+    effortMinimal: '최소',
+    effortLow: '낮음',
+    effortMedium: '중간',
+    effortHigh: '높음',
+    effortXhigh: '매우 높음',
+    effortMax: '최대',
+    fastMode: '빠름',
+    ultrafastMode: '초고속',
     autoRenameLabel: '만든 뒤 자동으로 이름 변경',
     autoRenameHint: '작업 제목을 #번호 짧은 주제로 바꿉니다',
     autoArchiveLabel: '병합 후 자동 보관',
@@ -272,9 +313,9 @@ var MESSAGES = {
   var bc = new BroadcastChannel('cindy-github');
   var ghAvailable = false;
   var hostManagedSetup = false;
-  var modelCatalog = [];
   var currentPrSettings = null;
   var prSaving = false;
+  var pickingModel = false;
   var openRepos = Object.create(null);
 
   function $(id) { return document.getElementById(id); }
@@ -465,70 +506,134 @@ var MESSAGES = {
     };
   }
 
-  function routeKey(route) {
-    if (!route || typeof route !== 'object') return '';
-    return [route.agentKind || '', route.providerId || '', route.model || '', route.effort || '', route.fastMode || '', route.agentDeviceId || ''].join('|');
+  function getPageModelPicker() {
+    if (typeof window === 'undefined' || !window) return null;
+    var ui = window.cindyUI;
+    return ui && typeof ui.pickModel === 'function' ? ui : null;
   }
 
-  function populateModelSelect(selectEl, currentModel) {
-    selectEl.textContent = '';
-    var taskOpt = document.createElement('option');
-    taskOpt.value = '';
-    taskOpt.textContent = t('followModelTask');
-    selectEl.appendChild(taskOpt);
-    var currentKey = currentModel && currentModel.route ? routeKey(currentModel.route) : '';
-    var found = !currentKey;
-    for (var i = 0; i < modelCatalog.length; i++) {
-      var item = modelCatalog[i];
-      var opt = document.createElement('option');
-      opt.value = item.key;
-      opt.textContent = item.label;
-      if (item.key === currentKey) found = true;
-      selectEl.appendChild(opt);
-    }
-    if (currentKey && !found) {
-      var customOpt = document.createElement('option');
-      customOpt.value = currentKey;
-      customOpt.textContent = currentModel.label || currentModel.route.model;
-      selectEl.appendChild(customOpt);
-    }
-    selectEl.value = currentKey;
+  function supportsPageClearOption() {
+    var ui = getPageModelPicker();
+    return Boolean(ui && ui.supportsClearOption === true);
   }
 
-  function findRouteByKey(key) {
-    if (!key) return null;
-    for (var i = 0; i < modelCatalog.length; i++) {
-      if (modelCatalog[i].key === key) return modelCatalog[i].route;
+  function splitModelLabel(label) {
+    var raw = typeof label === 'string' ? label.trim() : '';
+    var sep = raw.indexOf(' · ');
+    if (sep > 0) {
+      var primary = raw.slice(0, sep).trim();
+      var secondary = raw.slice(sep + 3).trim();
+      if (primary && secondary) return { primary: primary, secondary: secondary };
     }
-    return null;
+    return { primary: raw, secondary: '' };
   }
 
-  async function loadModelCatalog() {
-    try {
-      var res = await fetch('/agent-models');
-      if (!res || !res.ok || typeof res.json !== 'function') return;
-      var data = await res.json();
-      var list = data && Array.isArray(data.models) ? data.models : [];
-      var out = [];
-      for (var i = 0; i < list.length; i++) {
-        var m = list[i];
-        if (!m || !m.id || !m.providerId) continue;
-        var agent = m.agent || (String(m.providerId).indexOf('acp-plugin:') === 0 ? 'acp' : 'codex');
-        var kind = agent === 'claude-code' ? 'cc' : agent;
-        var route = {
-          agentKind: kind,
-          providerId: m.providerId,
-          model: m.id,
-          effort: m.defaultEffort || (kind === 'acp' ? '' : 'medium'),
-          fastMode: false,
-        };
-        var label = (m.name || m.id) + (m.providerName ? ' · ' + m.providerName : '');
-        out.push({ key: routeKey(route), label: label, route: route });
+  function routeExtras(route) {
+    if (!route || typeof route !== 'object') return [];
+    var effortMap = {
+      minimal: t('effortMinimal'),
+      low: t('effortLow'),
+      medium: t('effortMedium'),
+      high: t('effortHigh'),
+      xhigh: t('effortXhigh'),
+      max: t('effortMax'),
+    };
+    var effort = route.effort ? (effortMap[route.effort] || route.effort) : '';
+    var parts = effort ? [effort] : [];
+    if (route.fastMode === 'ultrafast') parts.push(t('ultrafastMode'));
+    else if (route.fastMode === true) parts.push(t('fastMode'));
+    return parts;
+  }
+
+  function renderModelTrigger(btn, model, hintEl, defaultHintText) {
+    btn.textContent = '';
+    var fullLabel = model && (model.label || (model.route && model.route.model)) ? (model.label || model.route.model) : '';
+    var parts = fullLabel ? splitModelLabel(fullLabel) : null;
+    var primary = parts && parts.primary ? parts.primary : t('followModelTask');
+    var labelSpan = document.createElement('span');
+    labelSpan.className = 'model-trigger-label';
+    labelSpan.textContent = primary;
+    btn.appendChild(labelSpan);
+    if (model && model.route) {
+      var extras = routeExtras(model.route);
+      for (var i = 0; i < extras.length; i++) {
+        var metaSpan = document.createElement('span');
+        metaSpan.className = 'model-trigger-meta';
+        metaSpan.textContent = extras[i];
+        btn.appendChild(metaSpan);
       }
-      modelCatalog = out;
-    } catch (_) {
-      modelCatalog = [];
     }
+    var chevron = document.createElement('span');
+    chevron.className = 'model-trigger-chevron';
+    if (typeof chevron.setAttribute === 'function') chevron.setAttribute('aria-hidden', 'true');
+    btn.appendChild(chevron);
+    btn.title = fullLabel || t('followModelTask');
+    if (hintEl) {
+      var subtitle = parts && parts.secondary ? parts.secondary : (defaultHintText || '');
+      hintEl.textContent = subtitle;
+      hintEl.hidden = !subtitle;
+    }
+  }
+
+  function readAnchorRect(btn) {
+    var r = btn && typeof btn.getBoundingClientRect === 'function' ? btn.getBoundingClientRect() : null;
+    if (r && Number.isFinite(r.x) && Number.isFinite(r.y) && Number.isFinite(r.width) && Number.isFinite(r.height)) {
+      return { x: r.x, y: r.y, width: r.width, height: r.height };
+    }
+    return { x: 0, y: 0, width: 160, height: 30 };
+  }
+
+  async function pickFollowModel(triggerBtn, scope, repo, currentModel) {
+    if (prSaving || pickingModel) return;
+    var ui = getPageModelPicker();
+    if (ui) {
+      pickingModel = true;
+      setGlobalControlsDisabled(true);
+      if (currentPrSettings) renderRepoOverrides(currentPrSettings);
+      $('follow-status').textContent = '';
+      var opts = { anchor: readAnchorRect(triggerBtn), allowRemote: true };
+      if (currentModel && currentModel.route) opts.initial = currentModel.route;
+      if (ui.supportsClearOption === true) {
+        opts.clearOption = { label: t('followModelTask'), selected: !currentModel };
+      }
+      var result = null;
+      try {
+        result = await ui.pickModel(opts);
+      } catch (err) {
+        result = { ok: false, errorCode: 'UNAVAILABLE', message: String(err && err.message || err) };
+      } finally {
+        pickingModel = false;
+      }
+      if (result && result.ok === true) {
+        var nextValue = result.cleared === true ? null : (result.route || null);
+        if (result.cleared === true || result.route) {
+          var upd = { op: 'set', scope: scope, key: 'followModel', value: nextValue };
+          if (scope === 'repo' && repo) upd.repo = repo;
+          void sendPrSettingsUpdate(upd);
+          return;
+        }
+      }
+      if (currentPrSettings) renderPrSettings(currentPrSettings);
+      else setGlobalControlsDisabled(prSaving);
+      if (result && result.ok === false && result.errorCode && result.errorCode !== 'CANCELLED') {
+        $('follow-status').textContent = t('followModelPickFailed', { detail: result.message || result.errorCode });
+      }
+      return;
+    }
+
+    var payload = { type: 'pr-settings-pick-model', scope: scope };
+    if (scope === 'repo' && repo) payload.repo = repo;
+    if (currentModel && currentModel.route) payload.initial = currentModel.route;
+    sendChannelRequest(payload, 'pr-settings-updated', function (ok, msg) {
+      if (ok && msg && msg.cancelled) {
+        if (currentPrSettings) renderPrSettings(currentPrSettings);
+        else void loadFollowSetting();
+      } else if (ok && msg && msg.settings) {
+        renderPrSettings(normalizePrSettingsFromKv({ prCard: msg.settings }));
+      } else {
+        void loadFollowSetting();
+      }
+    }, 95000);
   }
 
   function setGlobalControlsDisabled(disabled) {
@@ -537,6 +642,7 @@ var MESSAGES = {
     $('global-mode-current').disabled = disabled;
     $('global-mode-independent').disabled = disabled;
     $('global-follow-model').disabled = disabled;
+    $('global-follow-model-clear').disabled = disabled;
     $('global-auto-rename').disabled = disabled;
     $('global-auto-archive').disabled = disabled;
   }
@@ -550,10 +656,11 @@ var MESSAGES = {
     followSwitch.indeterminate = false;
     $('global-mode-current').classList.toggle('active', !s.independentFollow);
     $('global-mode-independent').classList.toggle('active', s.independentFollow === true);
-    populateModelSelect($('global-follow-model'), s.followModel);
+    renderModelTrigger($('global-follow-model'), s.followModel, $('global-follow-model-hint'), t('followModelHint'));
+    $('global-follow-model-clear').hidden = !s.followModel;
     $('global-auto-rename').checked = s.autoRename === true;
     $('global-auto-archive').checked = s.autoArchive === true;
-    setGlobalControlsDisabled(prSaving);
+    setGlobalControlsDisabled(prSaving || pickingModel);
   }
 
   function repoOverrideSummary(repoOv) {
@@ -597,7 +704,7 @@ var MESSAGES = {
     btn.className = 'reset-icon';
     btn.textContent = '↺';
     btn.title = t('repoResetField');
-    btn.disabled = prSaving;
+    btn.disabled = prSaving || pickingModel;
     btn.addEventListener('click', function () {
       void sendPrSettingsUpdate({ op: 'reset-repo-key', repo: repo, key: key });
     });
@@ -624,7 +731,7 @@ var MESSAGES = {
     input.type = 'checkbox';
     if (typeof input.setAttribute === 'function') input.setAttribute('role', 'switch');
     input.checked = Boolean(checked);
-    input.disabled = prSaving;
+    input.disabled = prSaving || pickingModel;
     input.addEventListener('change', function () {
       void sendPrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: key, value: Boolean(input.checked) });
     });
@@ -685,7 +792,7 @@ var MESSAGES = {
         resetAll.type = 'button';
         resetAll.className = 'repo-reset-btn';
         resetAll.textContent = t('repoResetAll');
-        resetAll.disabled = prSaving;
+        resetAll.disabled = prSaving || pickingModel;
         resetAll.addEventListener('click', function (ev) {
           if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
           if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
@@ -726,7 +833,7 @@ var MESSAGES = {
         btnCur.type = 'button';
         btnCur.className = 'seg-btn' + (!indVal ? ' active' : '');
         btnCur.textContent = t('followModeCurrent');
-        btnCur.disabled = prSaving;
+        btnCur.disabled = prSaving || pickingModel;
         btnCur.addEventListener('click', function () {
           void sendPrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: 'independentFollow', value: false });
         });
@@ -734,7 +841,7 @@ var MESSAGES = {
         btnInd.type = 'button';
         btnInd.className = 'seg-btn' + (indVal ? ' active' : '');
         btnInd.textContent = t('followModeIndependent');
-        btnInd.disabled = prSaving;
+        btnInd.disabled = prSaving || pickingModel;
         btnInd.addEventListener('click', function () {
           void sendPrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: 'independentFollow', value: true });
         });
@@ -755,19 +862,34 @@ var MESSAGES = {
         var modelTitle = document.createElement('div');
         modelTitle.className = 'row-title';
         modelTitle.textContent = t('followModelLabel');
+        var modelHint = document.createElement('div');
+        modelHint.className = 'row-hint';
         modelText.appendChild(modelTitle);
+        modelText.appendChild(modelHint);
         var modelCtrl = document.createElement('div');
         modelCtrl.className = 'row-ctrl';
         modelCtrl.appendChild(makeRepoBadge(hasModelOv));
-        var sel = document.createElement('select');
-        sel.className = 'model-select';
-        populateModelSelect(sel, modelVal);
-        sel.disabled = prSaving;
-        sel.addEventListener('change', function () {
-          var route = findRouteByKey(sel.value);
-          void sendPrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: 'followModel', value: route });
+        var modelBtn = document.createElement('button');
+        modelBtn.type = 'button';
+        modelBtn.className = 'model-trigger';
+        renderModelTrigger(modelBtn, modelVal, modelHint, '');
+        modelBtn.disabled = prSaving || pickingModel;
+        modelBtn.addEventListener('click', function () {
+          void pickFollowModel(modelBtn, 'repo', repo, modelVal);
         });
-        modelCtrl.appendChild(sel);
+        modelCtrl.appendChild(modelBtn);
+        if (!supportsPageClearOption() && modelVal) {
+          var clearBtn = document.createElement('button');
+          clearBtn.type = 'button';
+          clearBtn.className = 'model-clear-btn';
+          clearBtn.textContent = t('followModelTask');
+          clearBtn.title = t('followModelClear');
+          clearBtn.disabled = prSaving || pickingModel;
+          clearBtn.addEventListener('click', function () {
+            void sendPrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: 'followModel', value: null });
+          });
+          modelCtrl.appendChild(clearBtn);
+        }
         modelCtrl.appendChild(makeRepoResetBtn(repo, 'followModel', hasModelOv));
         modelRow.appendChild(modelText);
         modelRow.appendChild(modelCtrl);
@@ -809,7 +931,7 @@ var MESSAGES = {
     }
   }
 
-  function sendChannelRequest(payload, replyType, onDone) {
+  function sendChannelRequest(payload, replyType, onDone, timeoutMs) {
     prSaving = true;
     setGlobalControlsDisabled(true);
     if (currentPrSettings) renderRepoOverrides(currentPrSettings);
@@ -844,7 +966,7 @@ var MESSAGES = {
       if (!sent) { finish(false); return; }
       clearInterval(timer);
       $('follow-status').textContent = t('followPending');
-    }, 15000);
+    }, timeoutMs || 15000);
     ping();
     void fetch('/wake').catch(function () { /* timeout reports the failure */ });
   }
@@ -888,9 +1010,11 @@ var MESSAGES = {
   $('global-mode-independent').addEventListener('click', function () {
     void sendPrSettingsUpdate({ op: 'set', scope: 'global', key: 'independentFollow', value: true });
   });
-  $('global-follow-model').addEventListener('change', function () {
-    var route = findRouteByKey($('global-follow-model').value);
-    void sendPrSettingsUpdate({ op: 'set', scope: 'global', key: 'followModel', value: route });
+  $('global-follow-model').addEventListener('click', function () {
+    void pickFollowModel($('global-follow-model'), 'global', '', currentPrSettings ? currentPrSettings.followModel : null);
+  });
+  $('global-follow-model-clear').addEventListener('click', function () {
+    void sendPrSettingsUpdate({ op: 'set', scope: 'global', key: 'followModel', value: null });
   });
   $('global-auto-rename').addEventListener('change', function () {
     void sendPrSettingsUpdate({ op: 'set', scope: 'global', key: 'autoRename', value: Boolean($('global-auto-rename').checked) });
@@ -969,9 +1093,7 @@ var MESSAGES = {
   syncEye();
   void loadLocale().then(function renderLocalized() {
     applyStaticCopy();
-    void loadModelCatalog().then(function () {
-      void loadFollowSetting();
-    });
+    void loadFollowSetting();
     void load();
   });
 })();

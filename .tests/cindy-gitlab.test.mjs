@@ -9,8 +9,8 @@ const url = 'https://git.team.test/group/sub/repo/-/merge_requests/2';
 function runtime(draft = false, followModel = null, nativeScheduler = true, onCreateSchedule = null, withModelPickerOrOpts = false) {
   const extraOpts = typeof withModelPickerOrOpts === 'object' && withModelPickerOrOpts ? withModelPickerOrOpts : {};
   const withModelPicker = withModelPickerOrOpts === true || Boolean(extraOpts.pickModel);
-  let handler, card, result, call = 0;
-  const files = new Map(), schedules = new Map(), requests = [], merges = [], createAttempts = [];
+  let handler, card, result, call = 0, channel = null;
+  const files = new Map(), schedules = new Map(), requests = [], merges = [], createAttempts = [], updateAttempts = [];
   const failures = new Set(), handoffs = [];
   const viewer = { id: 19 };
   let mergeOutcome = 'merged';
@@ -18,7 +18,11 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
   const mr = { iid: 2, title: 'Fix rendering', state: 'opened', draft, target_branch: 'main', source_branch: 'fix' };
   let kv = { prCard: { autoFollow: true, autoRename: true, autoArchive: true, followModel } };
   runInNewContext(source, {
-    BroadcastChannel: class {}, setTimeout, clearTimeout, URL, encodeURIComponent,
+    BroadcastChannel: class {
+      constructor() { channel = this; this.posted = []; }
+      postMessage(msg) { this.posted.push(msg); }
+    },
+    setTimeout, clearTimeout, URL, encodeURIComponent,
     async fetch(path, init) {
       if (path === '/connections') return { json: async () => [{ key: 'gitlab_conn', connections: [
         { host: 'other.team.test', id: 'other', isDefault: true }, { host: 'git.team.test', id: 'team' },
@@ -98,6 +102,16 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
           assert.equal(schedules.size, 0);
           data = { ...args, id: 'schedule', status: 'active' }; schedules.set(data.id, data);
         } else if (tool === 'schedule_get') data = schedules.get(args.id) ?? null;
+        else if (tool === 'schedule_update') {
+          updateAttempts.push({ ...args });
+          if (extraOpts.onUpdateSchedule) {
+            const rejected = extraOpts.onUpdateSchedule(args);
+            if (rejected) return { isError: true, content: [{ type: 'text', text: JSON.stringify(rejected) }] };
+          }
+          const existing = schedules.get(args.id) ?? { id: args.id, status: 'active' };
+          data = { ...existing, ...args };
+          schedules.set(args.id, data);
+        }
         else if (tool === 'schedule_delete') { schedules.delete(args.id); data = true; }
         else throw new Error(tool);
         return { content: [{ type: 'text', text: JSON.stringify({ ok: true, data }) }] };
@@ -105,7 +119,8 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
     },
   });
   return {
-    files, schedules, mr, viewer, requests, failures, merges, handoffs, createAttempts,
+    files, schedules, mr, viewer, requests, failures, merges, handoffs, createAttempts, updateAttempts,
+    get channel() { return channel; },
     setMergeOutcome(value) { mergeOutcome = value; },
     getKv: () => kv,
     lastCard: () => card,
@@ -750,4 +765,49 @@ test('MR follow model preserves modelGroup, resolves group label, forwards to sc
   assert.equal(legacy.createAttempts[0].modelGroup, 'mr-follow');
   assert.equal(legacy.createAttempts[1].modelGroup, undefined);
   assert.equal(legacy.createAttempts[1].model, 'claude-opus-5-5');
+});
+
+test('GitLab settings BroadcastChannel pr-settings-pick-model and syncLiveScheduleModel preserve modelGroup and nullable clears', async () => {
+  const grouped = {
+    agentKind: 'cc',
+    providerId: 'anthropic',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    fastMode: false,
+    agentDeviceId: 'mac-mini',
+    modelGroup: 'mr-follow',
+  };
+  const pickCalls = [];
+  const r = runtime(false, null, true, null, {
+    pickModel: async (opts) => {
+      pickCalls.push(opts);
+      return { ok: true, route: grouped };
+    },
+    agentModels: (device) => device === 'mac-mini'
+      ? [{ id: 'claude-opus-5-5', name: 'Opus 5.5', providerId: 'anthropic', providerName: 'Anthropic' }]
+      : [],
+    agentLocations: [{ agentDeviceId: 'mac-mini', name: 'Mac mini' }],
+    agentModelGroups: [{ id: 'mr-follow', name: 'MR跟进', strategy: 'order', candidateCount: 2 }],
+  });
+
+  // 1) BroadcastChannel pr-settings-pick-model resolves modelGroup label and writes global followModel.
+  r.channel.onmessage({ data: { type: 'pr-settings-pick-model', reqId: 'mr-pick-1', scope: 'global', mobilePageId: 'mob-gl-1' } });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const reply = r.channel.posted.find((m) => m.type === 'pr-settings-updated' && m.reqId === 'mr-pick-1');
+  assert.equal(reply?.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(pickCalls[0])), { allowRemote: true, mobilePageId: 'mob-gl-1' });
+  assert.deepEqual(r.getKv().prCard.followModel, { route: grouped, label: 'MR跟进' });
+
+  // 2) Live schedule model sync forwards modelGroup and uses null (not empty strings) when clearing back to task model.
+  const pub = await r.show({ mr: url, published: true });
+  assert.equal(pub.follow_state, 'active');
+  await r.click(pub.anchor, 'prui:settings');
+  await r.click(pub.anchor, 'prset:modelTask');
+  assert.equal(r.updateAttempts.length, 1);
+  assert.equal(r.updateAttempts[0].modelAgentKind, null);
+  assert.equal(r.updateAttempts[0].model, null);
+  assert.equal(r.updateAttempts[0].providerId, null);
+  assert.equal(r.updateAttempts[0].modelAgentDeviceId, null);
+  assert.equal(r.updateAttempts[0].effort, null);
+  assert.equal(r.updateAttempts[0].modelGroup, null);
 });

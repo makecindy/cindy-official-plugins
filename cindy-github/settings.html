@@ -88,14 +88,34 @@
   }
   .seg-btn:disabled { opacity: 0.5; cursor: default; }
 
-  .model-select {
-    height: 30px; max-width: 220px; padding: 0 8px; border-radius: 8px;
+  .model-trigger {
+    display: inline-flex; align-items: center; max-width: 240px; height: 30px;
+    padding: 0 10px; border-radius: 8px;
     border: 1px solid var(--border-default, #e4e4e0);
     background: var(--surface-elevated, #ffffff);
     color: var(--text-primary, #1a1a1a);
-    font: inherit; font-size: 12px;
+    font: inherit; font-size: 12px; cursor: pointer; text-align: left;
   }
-  .model-select:disabled { opacity: 0.5; }
+  .model-trigger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--surface-elevated, #ffffff), var(--text-primary, #1a1a1a) 6%);
+  }
+  .model-trigger:focus-visible { outline: 2px solid var(--focus-ring, #417cdd); outline-offset: 2px; }
+  .model-trigger:disabled { opacity: 0.5; cursor: default; }
+  .model-trigger-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
+  .model-trigger-meta { flex: none; margin-left: 6px; color: var(--text-secondary, #666662); white-space: nowrap; }
+  .model-trigger-chevron {
+    flex: none; display: inline-block; width: 6px; height: 6px; margin: 0 2px -1px 8px;
+    border-right: 1.5px solid var(--text-tertiary, #8a8a86);
+    border-bottom: 1.5px solid var(--text-tertiary, #8a8a86);
+    transform: translateY(-2px) rotate(45deg);
+  }
+  .model-clear-btn {
+    height: 26px; padding: 0 8px; border-radius: 9999px; font: inherit; font-size: 11px; font-weight: 500;
+    border: 1px solid var(--border-default, #e4e4e0); background: transparent;
+    color: var(--text-secondary, #666662); cursor: pointer; white-space: nowrap; flex: none;
+  }
+  .model-clear-btn:hover:not(:disabled) { background: var(--surface-chip, #efefec); color: var(--text-primary, #1a1a1a); }
+  .model-clear-btn:disabled { opacity: 0.5; cursor: default; }
 
   .confirm-box {
     margin: 0 14px 10px; padding: 10px 12px; border-radius: 10px;
@@ -273,10 +293,11 @@
         <div class="row">
           <div class="row-text">
             <div class="row-title" data-i18n="followModelLabel"></div>
-            <div class="row-hint" data-i18n="followModelHint"></div>
+            <div class="row-hint" id="global-follow-model-hint" data-i18n="followModelHint"></div>
           </div>
           <div class="row-ctrl">
-            <select id="global-follow-model" class="model-select" disabled></select>
+            <button id="global-follow-model" class="model-trigger" type="button" disabled></button>
+            <button id="global-follow-model-clear" class="reset-icon" type="button" data-i18n-title="followModelClear" hidden>↺</button>
           </div>
         </div>
       </div>

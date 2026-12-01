@@ -2665,16 +2665,27 @@ async function syncLiveScheduleModel(card, settings) {
   try {
     var eff = effectivePrSettings(card, settings);
     var model = prSettingsForAgent(eff, true).follow_model;
-    await prSchedule('schedule_update', {
+    var patch = {
       id: card.scheduleId,
       agentKind: model ? model.model_agent_kind : 'codex',
-      modelAgentKind: model ? model.model_agent_kind : '',
-      model: model ? model.model : '',
-      providerId: model ? model.provider_id : '',
-      modelAgentDeviceId: model ? (model.agent_device_id || '') : '',
+      modelAgentKind: model ? model.model_agent_kind : null,
+      model: model ? model.model : null,
+      providerId: model ? model.provider_id : null,
+      modelAgentDeviceId: model ? (model.agent_device_id || '') : null,
       fastMode: model ? model.fast_mode : false,
-      effort: model && model.effort ? model.effort : '',
-    });
+      effort: model && model.effort ? model.effort : null,
+      modelGroup: model && typeof model.model_group === 'string' && model.model_group && model.model_group.length <= 64 ? model.model_group : null,
+    };
+    try {
+      await prSchedule('schedule_update', patch);
+    } catch (err) {
+      if (isUnsupportedScheduleModelGroup(err)) {
+        delete patch.modelGroup;
+        await prSchedule('schedule_update', patch);
+      } else {
+        throw err;
+      }
+    }
   } catch (_) {}
 }
 
@@ -4578,6 +4589,59 @@ async function applySettingsPageUpdate(m) {
 }
 
 
+async function pickSettingsPageFollowModel(m) {
+  await ensureLocale();
+  var scope = m.scope === 'repo' ? 'repo' : 'global';
+  var repo = typeof m.repo === 'string' ? m.repo.trim() : '';
+  if (scope === 'repo' && !PR_REPO_RE.test(repo)) return { ok: false, message: t('prNeedRepo') };
+  if (typeof cindy.pickModel !== 'function') {
+    return { ok: false, message: t('prFollowModelFailed', { detail: 'UNAVAILABLE' }) };
+  }
+  var initialParsed = m.initial ? prFollowModelFrom({ route: m.initial }) : null;
+  var initial = initialParsed ? initialParsed.route : null;
+  if (!initial) {
+    var currentSettings = await readPrSettings();
+    if (!currentSettings.unreadable) {
+      var currentModel = scope === 'repo'
+        ? (currentSettings.repoOverrides && currentSettings.repoOverrides[repo.toLowerCase()] &&
+          Object.prototype.hasOwnProperty.call(currentSettings.repoOverrides[repo.toLowerCase()], 'followModel')
+          ? currentSettings.repoOverrides[repo.toLowerCase()].followModel
+          : currentSettings.followModel)
+        : currentSettings.followModel;
+      initial = currentModel && currentModel.route ? currentModel.route : null;
+    }
+  }
+  var mobilePageId = typeof m.mobilePageId === 'string' && m.mobilePageId ? m.mobilePageId : '';
+  var reqOpts = Object.assign(
+    { allowRemote: true },
+    initial ? { initial: initial } : {},
+    mobilePageId ? { mobilePageId: mobilePageId } : {}
+  );
+  var picked = await cindy.pickModel(reqOpts);
+  if (picked && !picked.ok && picked.errorCode === 'INVALID_REQUEST' && !(initial && initial.agentDeviceId)) {
+    // Legacy Desktop hosts whose cindy.pickModel predates allowRemote reject the unknown key;
+    // retry without allowRemote only when initial is local (never strip initial.agentDeviceId).
+    var legacyOpts = Object.assign(
+      initial ? { initial: initial } : {},
+      mobilePageId ? { mobilePageId: mobilePageId } : {}
+    );
+    picked = await cindy.pickModel(legacyOpts);
+  }
+  if (!picked || picked.ok !== true) {
+    if (picked && picked.errorCode === 'CANCELLED') return { ok: true, cancelled: true };
+    var detail = String((picked && (picked.message || picked.errorCode)) || 'UNAVAILABLE').slice(0, 120);
+    return { ok: false, message: t('prFollowModelFailed', { detail: detail }) };
+  }
+  return applySettingsPageUpdate({
+    op: 'set',
+    scope: scope,
+    repo: repo,
+    key: 'followModel',
+    value: picked.cleared === true ? null : picked.route,
+  });
+}
+
+
 /* ── 设置页测试连接(BroadcastChannel;settings.js 先 /wake 再广播) ── */
 
 var bc = new BroadcastChannel('cindy-gitlab');
@@ -4593,6 +4657,21 @@ bc.onmessage = function (ev) {
     void applySettingsPageUpdate(m).then(function (r) {
       bc.postMessage({
         type: 'pr-settings-updated', reqId: m.reqId, ok: Boolean(r && r.ok),
+        settings: r && r.settings, message: r && r.message,
+      });
+    }, function (err) {
+      bc.postMessage({
+        type: 'pr-settings-updated', reqId: m.reqId, ok: false,
+        message: String(err && err.message || err),
+      });
+    });
+    return;
+  }
+  if (m && m.type === 'pr-settings-pick-model' && m.reqId) {
+    void pickSettingsPageFollowModel(m).then(function (r) {
+      bc.postMessage({
+        type: 'pr-settings-updated', reqId: m.reqId, ok: Boolean(r && r.ok),
+        cancelled: Boolean(r && r.cancelled),
         settings: r && r.settings, message: r && r.message,
       });
     }, function (err) {

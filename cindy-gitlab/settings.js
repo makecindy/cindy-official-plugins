@@ -1,7 +1,8 @@
 /**
  * GitLab 意识设置页脚本(CSP 禁内联,外挂加载)。
- * 多连接管理经 /connections 通道;MR 全局默认设置、按项目单独配置及连接测试经
- * BroadcastChannel('cindy-gitlab') 交由电子脑串行执行。
+ * 多连接管理经 /connections 通道;跟进模型选择优先调用宿主统一模型选择器
+ * window.cindyUI.pickModel，无本地桥接时经 BroadcastChannel('cindy-gitlab') 交由电子脑调用
+ * cindy.pickModel。MR 全局默认设置、按项目单独配置及连接测试经 BroadcastChannel 串行执行。
  */
 var MESSAGES = {
   'zh-CN': {
@@ -26,6 +27,16 @@ var MESSAGES = {
     followModelLabel: '跟进模型',
     followModelHint: '后台自动跟进 MR 时使用的模型',
     followModelTask: '跟随当前任务',
+    followModelClear: '恢复为「跟随当前任务」',
+    followModelPickFailed: '没能打开模型选择：{detail}',
+    effortMinimal: '最低',
+    effortLow: '低',
+    effortMedium: '中',
+    effortHigh: '高',
+    effortXhigh: '超高',
+    effortMax: '最高',
+    fastMode: '快速',
+    ultrafastMode: '超快',
     autoRenameLabel: '发完自动改名',
     autoRenameHint: '任务标题改成 !编号 简短主题',
     autoArchiveLabel: '合并后自动归档',
@@ -64,6 +75,16 @@ var MESSAGES = {
     followModelLabel: 'Follow model',
     followModelHint: 'Model used for background MR follow-up rounds',
     followModelTask: 'Follow this task',
+    followModelClear: 'Reset to "Follow this task"',
+    followModelPickFailed: 'Could not open the model picker: {detail}',
+    effortMinimal: 'Minimal',
+    effortLow: 'Low',
+    effortMedium: 'Medium',
+    effortHigh: 'High',
+    effortXhigh: 'Extra high',
+    effortMax: 'Max',
+    fastMode: 'Fast',
+    ultrafastMode: 'Ultra fast',
     autoRenameLabel: 'Rename after opening',
     autoRenameHint: 'Retitle the task as !number short topic',
     autoArchiveLabel: 'Archive after merge',
@@ -102,6 +123,16 @@ var MESSAGES = {
     followModelLabel: 'フォローモデル',
     followModelHint: 'バックグラウンドフォローで使うモデル',
     followModelTask: 'タスクに合わせる',
+    followModelClear: '「タスクに合わせる」に戻す',
+    followModelPickFailed: 'モデルの選択を開けませんでした：{detail}',
+    effortMinimal: '最小',
+    effortLow: '低',
+    effortMedium: '中',
+    effortHigh: '高',
+    effortXhigh: '超高',
+    effortMax: '最高',
+    fastMode: '高速',
+    ultrafastMode: '超高速',
     autoRenameLabel: '作成後に自動で改名',
     autoRenameHint: 'タスク名を「!番号 短いテーマ」に変更します',
     autoArchiveLabel: 'マージ後に自動でアーカイブ',
@@ -140,6 +171,16 @@ var MESSAGES = {
     followModelLabel: '팔로우 모델',
     followModelHint: '백그라운드 MR 팔로우에 사용할 모델',
     followModelTask: '현재 작업 따르기',
+    followModelClear: "'현재 작업 따르기'로 복원",
+    followModelPickFailed: '모델 선택을 열지 못했습니다: {detail}',
+    effortMinimal: '최소',
+    effortLow: '낮음',
+    effortMedium: '중간',
+    effortHigh: '높음',
+    effortXhigh: '매우 높음',
+    effortMax: '최대',
+    fastMode: '빠름',
+    ultrafastMode: '초고속',
     autoRenameLabel: '만든 뒤 자동으로 이름 변경',
     autoRenameHint: '작업 제목을 !번호 짧은 주제로 바꿉니다',
     autoArchiveLabel: '병합 후 자동 보관',
@@ -165,9 +206,9 @@ var MESSAGES = {
   var bc = new BroadcastChannel('cindy-gitlab');
   var hasOwn = Object.prototype.hasOwnProperty;
   var locale = 'en';
-  var modelCatalog = [];
   var currentMrSettings = null;
   var mrSaving = false;
+  var pickingModel = false;
   var openRepos = Object.create(null);
 
   function $(id) { return document.getElementById(id); }
@@ -321,85 +362,142 @@ var MESSAGES = {
     };
   }
 
-  function routeKey(route) {
-    if (!route || typeof route !== 'object') return '';
-    return [route.agentKind || '', route.providerId || '', route.model || '', route.effort || '', route.fastMode || '', route.agentDeviceId || ''].join('|');
+  function getPageModelPicker() {
+    if (typeof window === 'undefined' || !window) return null;
+    var ui = window.cindyUI;
+    return ui && typeof ui.pickModel === 'function' ? ui : null;
   }
 
-  function populateModelSelect(selectEl, currentModel) {
-    selectEl.textContent = '';
-    var taskOpt = document.createElement('option');
-    taskOpt.value = '';
-    taskOpt.textContent = t('followModelTask');
-    selectEl.appendChild(taskOpt);
-    var currentKey = currentModel && currentModel.route ? routeKey(currentModel.route) : '';
-    var found = !currentKey;
-    for (var i = 0; i < modelCatalog.length; i++) {
-      var item = modelCatalog[i];
-      var opt = document.createElement('option');
-      opt.value = item.key;
-      opt.textContent = item.label;
-      if (item.key === currentKey) found = true;
-      selectEl.appendChild(opt);
-    }
-    if (currentKey && !found) {
-      var customOpt = document.createElement('option');
-      customOpt.value = currentKey;
-      customOpt.textContent = currentModel.label || currentModel.route.model;
-      selectEl.appendChild(customOpt);
-    }
-    selectEl.value = currentKey;
+  function supportsPageClearOption() {
+    var ui = getPageModelPicker();
+    return Boolean(ui && ui.supportsClearOption === true);
   }
 
-  function findRouteByKey(key) {
-    if (!key) return null;
-    for (var i = 0; i < modelCatalog.length; i++) {
-      if (modelCatalog[i].key === key) return modelCatalog[i].route;
+  function splitModelLabel(label) {
+    var raw = typeof label === 'string' ? label.trim() : '';
+    var sep = raw.indexOf(' · ');
+    if (sep > 0) {
+      var primary = raw.slice(0, sep).trim();
+      var secondary = raw.slice(sep + 3).trim();
+      if (primary && secondary) return { primary: primary, secondary: secondary };
     }
-    return null;
+    return { primary: raw, secondary: '' };
   }
 
-  async function loadModelCatalog() {
-    try {
-      var res = await fetch('/agent-models');
-      if (!res || !res.ok || typeof res.json !== 'function') return;
-      var data = await res.json();
-      var list = data && Array.isArray(data.models) ? data.models : [];
-      var out = [];
-      for (var i = 0; i < list.length; i++) {
-        var m = list[i];
-        if (!m || !m.id || !m.providerId) continue;
-        var agent = m.agent || (String(m.providerId).indexOf('acp-plugin:') === 0 ? 'acp' : 'codex');
-        var kind = agent === 'claude-code' ? 'cc' : agent;
-        var route = {
-          agentKind: kind,
-          providerId: m.providerId,
-          model: m.id,
-          effort: m.defaultEffort || (kind === 'acp' ? '' : 'medium'),
-          fastMode: false,
-        };
-        var label = (m.name || m.id) + (m.providerName ? ' · ' + m.providerName : '');
-        out.push({ key: routeKey(route), label: label, route: route });
+  function routeExtras(route) {
+    if (!route || typeof route !== 'object') return [];
+    var effortMap = {
+      minimal: t('effortMinimal'),
+      low: t('effortLow'),
+      medium: t('effortMedium'),
+      high: t('effortHigh'),
+      xhigh: t('effortXhigh'),
+      max: t('effortMax'),
+    };
+    var effort = route.effort ? (effortMap[route.effort] || route.effort) : '';
+    var parts = effort ? [effort] : [];
+    if (route.fastMode === 'ultrafast') parts.push(t('ultrafastMode'));
+    else if (route.fastMode === true) parts.push(t('fastMode'));
+    return parts;
+  }
+
+  function renderModelTrigger(btn, model, hintEl, defaultHintText) {
+    btn.textContent = '';
+    var fullLabel = model && (model.label || (model.route && model.route.model)) ? (model.label || model.route.model) : '';
+    var parts = fullLabel ? splitModelLabel(fullLabel) : null;
+    var primary = parts && parts.primary ? parts.primary : t('followModelTask');
+    var labelSpan = document.createElement('span');
+    labelSpan.className = 'model-trigger-label';
+    labelSpan.textContent = primary;
+    btn.appendChild(labelSpan);
+    if (model && model.route) {
+      var extras = routeExtras(model.route);
+      for (var i = 0; i < extras.length; i++) {
+        var metaSpan = document.createElement('span');
+        metaSpan.className = 'model-trigger-meta';
+        metaSpan.textContent = extras[i];
+        btn.appendChild(metaSpan);
       }
-      modelCatalog = out;
-    } catch (_) {
-      modelCatalog = [];
     }
+    var chevron = document.createElement('span');
+    chevron.className = 'model-trigger-chevron';
+    if (typeof chevron.setAttribute === 'function') chevron.setAttribute('aria-hidden', 'true');
+    btn.appendChild(chevron);
+    btn.title = fullLabel || t('followModelTask');
+    if (hintEl) {
+      var subtitle = parts && parts.secondary ? parts.secondary : (defaultHintText || '');
+      hintEl.textContent = subtitle;
+      hintEl.hidden = !subtitle;
+    }
+  }
+
+  function readAnchorRect(btn) {
+    var r = btn && typeof btn.getBoundingClientRect === 'function' ? btn.getBoundingClientRect() : null;
+    if (r && Number.isFinite(r.x) && Number.isFinite(r.y) && Number.isFinite(r.width) && Number.isFinite(r.height)) {
+      return { x: r.x, y: r.y, width: r.width, height: r.height };
+    }
+    return { x: 0, y: 0, width: 160, height: 30 };
+  }
+
+  async function pickFollowModel(triggerBtn, scope, repo, currentModel) {
+    if (mrSaving || pickingModel) return;
+    var ui = getPageModelPicker();
+    if (ui) {
+      pickingModel = true;
+      setGlobalMrDisabled(true);
+      if (currentMrSettings) renderRepoOverrides(currentMrSettings);
+      $('mr-status').textContent = '';
+      var opts = { anchor: readAnchorRect(triggerBtn), allowRemote: true };
+      if (currentModel && currentModel.route) opts.initial = currentModel.route;
+      if (ui.supportsClearOption === true) {
+        opts.clearOption = { label: t('followModelTask'), selected: !currentModel };
+      }
+      var result = null;
+      try {
+        result = await ui.pickModel(opts);
+      } catch (err) {
+        result = { ok: false, errorCode: 'UNAVAILABLE', message: String(err && err.message || err) };
+      } finally {
+        pickingModel = false;
+      }
+      if (result && result.ok === true) {
+        var nextValue = result.cleared === true ? null : (result.route || null);
+        if (result.cleared === true || result.route) {
+          var upd = { op: 'set', scope: scope, key: 'followModel', value: nextValue };
+          if (scope === 'repo' && repo) upd.repo = repo;
+          void sendMrSettingsUpdate(upd);
+          return;
+        }
+      }
+      if (currentMrSettings) renderMrSettings(currentMrSettings);
+      else setGlobalMrDisabled(mrSaving);
+      if (result && result.ok === false && result.errorCode && result.errorCode !== 'CANCELLED') {
+        $('mr-status').textContent = t('followModelPickFailed', { detail: result.message || result.errorCode });
+      }
+      return;
+    }
+
+    var payload = { type: 'pr-settings-pick-model', scope: scope };
+    if (scope === 'repo' && repo) payload.repo = repo;
+    if (currentModel && currentModel.route) payload.initial = currentModel.route;
+    void sendMrChannelRequest(payload, 95000);
   }
 
   function setGlobalMrDisabled(disabled) {
     $('global-auto-follow').disabled = disabled;
     $('global-follow-model').disabled = disabled;
+    $('global-follow-model-clear').disabled = disabled;
     $('global-auto-rename').disabled = disabled;
     $('global-auto-archive').disabled = disabled;
   }
 
   function renderGlobalMrSettings(s) {
     $('global-auto-follow').checked = s.autoFollow === true;
-    populateModelSelect($('global-follow-model'), s.followModel);
+    renderModelTrigger($('global-follow-model'), s.followModel, $('global-follow-model-hint'), t('followModelHint'));
+    $('global-follow-model-clear').hidden = !s.followModel;
     $('global-auto-rename').checked = s.autoRename === true;
     $('global-auto-archive').checked = s.autoArchive === true;
-    setGlobalMrDisabled(mrSaving);
+    setGlobalMrDisabled(mrSaving || pickingModel);
   }
 
   function repoOverrideSummary(repoOv) {
@@ -437,7 +535,7 @@ var MESSAGES = {
     btn.className = 'reset-icon';
     btn.textContent = '↺';
     btn.title = t('repoResetField');
-    btn.disabled = mrSaving;
+    btn.disabled = mrSaving || pickingModel;
     btn.addEventListener('click', function () {
       void sendMrSettingsUpdate({ op: 'reset-repo-key', repo: repo, key: key });
     });
@@ -464,7 +562,7 @@ var MESSAGES = {
     input.type = 'checkbox';
     if (typeof input.setAttribute === 'function') input.setAttribute('role', 'switch');
     input.checked = Boolean(checked);
-    input.disabled = mrSaving;
+    input.disabled = mrSaving || pickingModel;
     input.addEventListener('change', function () {
       void sendMrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: key, value: Boolean(input.checked) });
     });
@@ -524,7 +622,7 @@ var MESSAGES = {
         resetAll.type = 'button';
         resetAll.className = 'repo-reset-btn';
         resetAll.textContent = t('repoResetAll');
-        resetAll.disabled = mrSaving;
+        resetAll.disabled = mrSaving || pickingModel;
         resetAll.addEventListener('click', function (ev) {
           if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
           if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
@@ -551,19 +649,34 @@ var MESSAGES = {
         var modelTitle = document.createElement('div');
         modelTitle.className = 'row-title';
         modelTitle.textContent = t('followModelLabel');
+        var modelHint = document.createElement('div');
+        modelHint.className = 'row-hint';
         modelText.appendChild(modelTitle);
+        modelText.appendChild(modelHint);
         var modelCtrl = document.createElement('div');
         modelCtrl.className = 'row-ctrl';
         modelCtrl.appendChild(makeRepoBadge(hasModelOv));
-        var sel = document.createElement('select');
-        sel.className = 'model-select';
-        populateModelSelect(sel, modelVal);
-        sel.disabled = mrSaving;
-        sel.addEventListener('change', function () {
-          var route = findRouteByKey(sel.value);
-          void sendMrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: 'followModel', value: route });
+        var modelBtn = document.createElement('button');
+        modelBtn.type = 'button';
+        modelBtn.className = 'model-trigger';
+        renderModelTrigger(modelBtn, modelVal, modelHint, '');
+        modelBtn.disabled = mrSaving || pickingModel;
+        modelBtn.addEventListener('click', function () {
+          void pickFollowModel(modelBtn, 'repo', repo, modelVal);
         });
-        modelCtrl.appendChild(sel);
+        modelCtrl.appendChild(modelBtn);
+        if (!supportsPageClearOption() && modelVal) {
+          var clearBtn = document.createElement('button');
+          clearBtn.type = 'button';
+          clearBtn.className = 'model-clear-btn';
+          clearBtn.textContent = t('followModelTask');
+          clearBtn.title = t('followModelClear');
+          clearBtn.disabled = mrSaving || pickingModel;
+          clearBtn.addEventListener('click', function () {
+            void sendMrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: 'followModel', value: null });
+          });
+          modelCtrl.appendChild(clearBtn);
+        }
         modelCtrl.appendChild(makeRepoResetBtn(repo, 'followModel', hasModelOv));
         modelRow.appendChild(modelText);
         modelRow.appendChild(modelCtrl);
@@ -602,7 +715,7 @@ var MESSAGES = {
     }
   }
 
-  async function sendMrSettingsUpdate(update) {
+  async function sendMrChannelRequest(payload, timeoutMs) {
     mrSaving = true;
     setGlobalMrDisabled(true);
     if (currentMrSettings) renderRepoOverrides(currentMrSettings);
@@ -618,7 +731,10 @@ var MESSAGES = {
       bc.removeEventListener('message', onReply);
       mrSaving = false;
       $('mr-status').textContent = ok ? '' : ((msg && msg.message) || t('saveFailed'));
-      if (ok && msg && msg.settings) {
+      if (ok && msg && msg.cancelled) {
+        if (currentMrSettings) renderMrSettings(currentMrSettings);
+        else void loadMrSettings();
+      } else if (ok && msg && msg.settings) {
         renderMrSettings(normalizeMrSettingsFromKv({ prCard: msg.settings }));
       } else {
         void loadMrSettings();
@@ -630,7 +746,7 @@ var MESSAGES = {
       if (msg.type === 'pr-settings-ready' && !sent) {
         sent = true;
         clearInterval(timer);
-        bc.postMessage(Object.assign({ type: 'pr-settings-update', reqId: reqId }, update));
+        bc.postMessage(Object.assign({ reqId: reqId }, payload));
       } else if (msg.type === 'pr-settings-updated') {
         finish(msg.ok === true, msg);
       }
@@ -641,9 +757,13 @@ var MESSAGES = {
       if (!sent) { finish(false); return; }
       clearInterval(timer);
       $('mr-status').textContent = t('followPending');
-    }, 15000);
+    }, timeoutMs || 15000);
     ping();
     void fetch('/wake').catch(function () {});
+  }
+
+  async function sendMrSettingsUpdate(update) {
+    return sendMrChannelRequest(Object.assign({ type: 'pr-settings-update' }, update), 15000);
   }
 
   async function load() {
@@ -800,9 +920,11 @@ var MESSAGES = {
   $('global-auto-follow').addEventListener('change', function () {
     void sendMrSettingsUpdate({ op: 'set', scope: 'global', key: 'autoFollow', value: Boolean($('global-auto-follow').checked) });
   });
-  $('global-follow-model').addEventListener('change', function () {
-    var route = findRouteByKey($('global-follow-model').value);
-    void sendMrSettingsUpdate({ op: 'set', scope: 'global', key: 'followModel', value: route });
+  $('global-follow-model').addEventListener('click', function () {
+    void pickFollowModel($('global-follow-model'), 'global', '', currentMrSettings ? currentMrSettings.followModel : null);
+  });
+  $('global-follow-model-clear').addEventListener('click', function () {
+    void sendMrSettingsUpdate({ op: 'set', scope: 'global', key: 'followModel', value: null });
   });
   $('global-auto-rename').addEventListener('change', function () {
     void sendMrSettingsUpdate({ op: 'set', scope: 'global', key: 'autoRename', value: Boolean($('global-auto-rename').checked) });
@@ -828,8 +950,6 @@ var MESSAGES = {
   syncEye();
   void loadLocale().then(function () {
     applyStaticCopy();
-    void loadModelCatalog().then(function () {
-      void load();
-    });
+    void load();
   });
 })();
