@@ -8,13 +8,16 @@ import { createRequire } from 'node:module';
 import {
   attemptAutoMerge,
   hasBlockedAutoMergeAttempt,
+  isPersistentAutoMergeIneligible,
   isSnapshotEligibleForAutoMerge,
   matchAutoMergePolicy,
+  parseEnqueueGraphQLResponse,
   readAutoMergePolicy,
   revokePrAutoMergePolicy,
   shouldBypassProbeForAutoMerge,
   verifyLivePrMergeTarget,
 } from '../../cindy-github/skills/pr/scripts/lib/auto-merge.mjs';
+import { AUTO_MERGE_QUIET_SETTLE_MS } from '../../cindy-github/skills/pr/scripts/lib/follow-pacing.mjs';
 import { runGate, stateFilePath } from '../../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs';
 
 const require = createRequire(import.meta.url);
@@ -168,6 +171,11 @@ test('isSnapshotEligibleForAutoMerge fails closed on every incomplete or unready
   assert.equal(isSnapshotEligibleForAutoMerge(makeReadySnapshot({ mergeable: null }), { open: false }), false);
   assert.equal(isSnapshotEligibleForAutoMerge(makeReadySnapshot({ mergeQueue: null }), { open: false }), false);
   assert.equal(isSnapshotEligibleForAutoMerge(makeReadySnapshot({ mergeQueue: { id: 'mq-1' } }), { open: false }), false);
+  assert.equal(isSnapshotEligibleForAutoMerge(makeReadySnapshot({ mergeQueue: { status: 'ENQUEUED', blockers: [] } }), { open: false }), false);
+  assert.equal(isSnapshotEligibleForAutoMerge(makeReadySnapshot({ mergeQueue: { status: 'REMOVED', blockers: ['merge_queue_removed'] } }), { open: false }), false);
+  assert.equal(isSnapshotEligibleForAutoMerge(makeReadySnapshot({ mergeQueue: { status: 'SUPERSEDED', blockers: [] } }), { open: false }), true);
+  assert.equal(isSnapshotEligibleForAutoMerge(makeReadySnapshot(), { open: true, autoMergeOpen: false }), true);
+  assert.equal(isSnapshotEligibleForAutoMerge(makeReadySnapshot(), { open: true, autoMergeOpen: true }), false);
 });
 
 test('verifyLivePrMergeTarget checks actor, permissions, head SHA, base branch, and rulesets', async () => {
@@ -544,6 +552,443 @@ test('3-tier auto-merge policy resolves pr > repo > global with explicit deny-pr
     followNode.updateAutoMergePolicyFile({ op: 'clear-repo', repo: 'octo/blocked' }, dir);
     followNode.updateAutoMergePolicyFile({ op: 'clear-global' }, dir);
     assert.deepEqual(readAutoMergePolicy(dir), { version: 1, prs: {}, repos: {} });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('verifyLivePrMergeTarget supports Merge Queue and fails closed on ineligible or already-enqueued PRs', async () => {
+  const makeResponse = (prOverrides = {}, repoOverrides = {}) => ({
+    data: {
+      viewer: { id: 'V1', login: 'dash' },
+      repository: {
+        id: 'R1',
+        viewerPermission: 'WRITE',
+        viewerDefaultMergeMethod: 'SQUASH',
+        mergeCommitAllowed: false,
+        squashMergeAllowed: false,
+        rebaseMergeAllowed: false,
+        ...repoOverrides,
+        pullRequest: {
+          id: 'PR1',
+          state: 'OPEN',
+          isDraft: false,
+          merged: false,
+          mergeable: 'MERGEABLE',
+          mergeStateStatus: 'CLEAN',
+          headRefOid: SHA_A,
+          mergeQueue: { id: 'MQ_1' },
+          mergeQueueEntry: null,
+          baseRef: {
+            name: 'main',
+            branchProtectionRule: null,
+            rules: { pageInfo: { hasNextPage: false }, nodes: [{ type: 'MERGE_QUEUE' }] },
+          },
+          ...prOverrides,
+        },
+      },
+    },
+  });
+
+  // Merge Queue enabled: succeeds even when direct repo merge methods are all disabled.
+  const mqOk = await verifyLivePrMergeTarget({
+    repo: 'octo/repo',
+    number: 122,
+    expectedSha: SHA_A,
+    expectedBase: 'main',
+    expectedViewer: 'dash',
+    runGraphQL: async () => makeResponse(),
+    runRestGet: async () => null,
+  });
+  assert.equal(mqOk.ok, true);
+  assert.deepEqual(mqOk.target, {
+    prId: 'PR1',
+    sha: SHA_A,
+    base: 'main',
+    method: 'merge_queue',
+    mode: 'merge_queue',
+    actor: 'dash',
+  });
+
+  // Already enqueued returns alreadyEnqueued without attempting a duplicate write.
+  const already = await verifyLivePrMergeTarget({
+    repo: 'octo/repo',
+    number: 122,
+    expectedSha: SHA_A,
+    expectedBase: 'main',
+    expectedViewer: 'dash',
+    runGraphQL: async () => makeResponse({ mergeQueueEntry: { id: 'MQE_1', state: 'AWAITING_CHECKS' } }),
+    runRestGet: async () => null,
+  });
+  assert.equal(already.ok, false);
+  assert.equal(already.alreadyEnqueued, true);
+  assert.equal(already.entryId, 'MQE_1');
+
+  // MERGE_QUEUE rule without pr.mergeQueue fails closed.
+  const noQueueObj = await verifyLivePrMergeTarget({
+    repo: 'octo/repo',
+    number: 122,
+    expectedSha: SHA_A,
+    expectedBase: 'main',
+    expectedViewer: 'dash',
+    runGraphQL: async () => makeResponse({ mergeQueue: null }),
+    runRestGet: async () => null,
+  });
+  assert.equal(noQueueObj.ok, false);
+  assert.equal(noQueueObj.reason, 'branch-rules-disallowed');
+  assert.equal(isPersistentAutoMergeIneligible(noQueueObj.reason), true);
+
+  // MERGE_QUEUE_LOCKED_REF and malformed mergeQueue fail closed.
+  const lockedRef = await verifyLivePrMergeTarget({
+    repo: 'octo/repo',
+    number: 122,
+    expectedSha: SHA_A,
+    expectedBase: 'main',
+    expectedViewer: 'dash',
+    runGraphQL: async () => makeResponse({
+      baseRef: { name: 'main', branchProtectionRule: null, rules: { pageInfo: { hasNextPage: false }, nodes: [{ type: 'MERGE_QUEUE_LOCKED_REF' }] } },
+    }),
+    runRestGet: async () => null,
+  });
+  assert.equal(lockedRef.ok, false);
+  assert.equal(lockedRef.reason, 'branch-rules-disallowed');
+
+  const missingQueueField = await verifyLivePrMergeTarget({
+    repo: 'octo/repo',
+    number: 122,
+    expectedSha: SHA_A,
+    expectedBase: 'main',
+    expectedViewer: 'dash',
+    runGraphQL: async () => makeResponse({ mergeQueue: undefined }),
+    runRestGet: async () => null,
+  });
+  assert.equal(missingQueueField.ok, false);
+  assert.equal(missingQueueField.reason, 'verify-incomplete');
+  assert.equal(isPersistentAutoMergeIneligible(missingQueueField.reason), false);
+});
+
+test('attemptAutoMerge handles Merge Queue enqueue, explicit rejection, and unknown recheck', async () => {
+  const snap = makeReadySnapshot();
+  const match = { scope: 'repo', entry: {} };
+  const verifyTarget = async () => ({
+    ok: true,
+    target: { prId: 'PR1', sha: SHA_A, base: 'main', method: 'merge_queue', mode: 'merge_queue', actor: 'dash' },
+  });
+
+  // 1. Enqueued: persistBeforeWrite runs before executeEnqueue.
+  const order = [];
+  const enqueued = await attemptAutoMerge({
+    repo: 'octo/repo',
+    number: 122,
+    snap,
+    match,
+    now: 5000,
+    verifyTarget,
+    persistBeforeWrite: (marker) => { order.push(['persist', marker.status, marker.method]); },
+    executeEnqueue: async ({ prId, sha }) => {
+      order.push(['enqueue', prId, sha]);
+      return { entryId: 'MQE_9', statusCode: 200, rejected: false, error: null };
+    },
+    executeMerge: async () => { throw new Error('must not call direct REST merge for merge_queue'); },
+  });
+  assert.equal(enqueued.outcome, 'enqueued');
+  assert.equal(enqueued.entryId, 'MQE_9');
+  assert.deepEqual(order, [['persist', 'pending', 'merge_queue'], ['enqueue', 'PR1', SHA_A]]);
+  assert.equal(hasBlockedAutoMergeAttempt({ autoMergeAttempt: { sha: SHA_A, status: 'enqueued' } }, SHA_A), true);
+  assert.equal(hasBlockedAutoMergeAttempt({ autoMergeAttempt: { sha: SHA_A, status: 'enqueued' } }, SHA_B), false);
+
+  // 2. Already enqueued during live verification does not write again.
+  let persistCalls = 0;
+  const already = await attemptAutoMerge({
+    repo: 'octo/repo',
+    number: 122,
+    snap,
+    match,
+    now: 5500,
+    verifyTarget: async () => ({ ok: false, reason: 'already-enqueued', alreadyEnqueued: true, entryId: 'MQE_OLD' }),
+    persistBeforeWrite: () => { persistCalls++; },
+    executeEnqueue: async () => { throw new Error('must not enqueue when already enqueued'); },
+  });
+  assert.equal(already.outcome, 'enqueued');
+  assert.equal(already.alreadyEnqueued, true);
+  assert.equal(already.entryId, 'MQE_OLD');
+  assert.equal(persistCalls, 0);
+
+  // 3. Explicit pre-execution GraphQL rejection returns rejected without recheck.
+  const rejected = await attemptAutoMerge({
+    repo: 'octo/repo',
+    number: 122,
+    snap,
+    match,
+    now: 6000,
+    verifyTarget,
+    persistBeforeWrite: () => {},
+    executeEnqueue: async () => ({ enqueued: false, rejected: true, statusCode: 200, error: 'UNPROCESSABLE: expectedHeadOid mismatch' }),
+    recheckMerged: async () => { throw new Error('must not recheck explicit rejection'); },
+  });
+  assert.equal(rejected.outcome, 'rejected');
+
+  // 4. Ambiguous failure: recheck confirming enqueued resolves to enqueued; neither stays unknown.
+  const recovered = await attemptAutoMerge({
+    repo: 'octo/repo',
+    number: 122,
+    snap,
+    match,
+    now: 7000,
+    verifyTarget,
+    persistBeforeWrite: () => {},
+    executeEnqueue: async () => ({ enqueued: false, rejected: false, statusCode: null, error: 'ETIMEDOUT' }),
+    recheckMerged: async () => ({ known: true, merged: false, enqueued: true, entryId: 'MQE_REC' }),
+  });
+  assert.equal(recovered.outcome, 'enqueued');
+  assert.equal(recovered.entryId, 'MQE_REC');
+
+  const stillUnknown = await attemptAutoMerge({
+    repo: 'octo/repo',
+    number: 122,
+    snap,
+    match,
+    now: 8000,
+    verifyTarget,
+    persistBeforeWrite: () => {},
+    executeEnqueue: async () => ({ entryId: null, rejected: false, statusCode: null, error: 'ETIMEDOUT' }),
+    recheckMerged: async () => ({ known: true, merged: false, enqueued: false }),
+  });
+  assert.equal(stillUnknown.outcome, 'unknown');
+
+  // 5. parseEnqueueGraphQLResponse enforces strict 3-state semantics on GraphQL responses.
+  const gqlOk = parseEnqueueGraphQLResponse(
+    200,
+    JSON.stringify({ data: { enqueuePullRequest: { mergeQueueEntry: { id: 'MQE_7', state: 'AWAITING_CHECKS', position: 1 } } } }),
+    null,
+  );
+  assert.equal(gqlOk.entryId, 'MQE_7');
+  assert.equal(gqlOk.rejected, false);
+  assert.equal(gqlOk.error, null);
+
+  const gqlRejected = parseEnqueueGraphQLResponse(
+    200,
+    JSON.stringify({ data: { enqueuePullRequest: null }, errors: [{ type: 'UNPROCESSABLE', message: 'Head changed' }] }),
+    null,
+  );
+  assert.equal(gqlRejected.rejected, true);
+
+  const gqlPartial = parseEnqueueGraphQLResponse(
+    200,
+    JSON.stringify({ data: { enqueuePullRequest: { mergeQueueEntry: { id: 'MQE_7' } } }, errors: [{ type: 'INTERNAL', message: 'timeout' }] }),
+    null,
+  );
+  assert.equal(gqlPartial.rejected, false);
+  assert.ok(gqlPartial.error);
+
+  const gqlServerErr = parseEnqueueGraphQLResponse(502, '', 'HTTP 502');
+  assert.equal(gqlServerErr.rejected, false);
+  assert.equal(gqlServerErr.entryId, null);
+});
+
+test('runGate handles zero-token auto-enqueued, persistent auto-merge-ineligible, and quiet-bot auto-merge settle', async () => {
+  const dir = makeTempDir();
+  const fakeSnapPath = path.join(dir, 'fake-snap.mjs');
+  fs.writeFileSync(fakeSnapPath, '// placeholder\n', 'utf8');
+  try {
+    // 1. Merge Queue auto-enqueue: zero-token skip on checks-passed, no retry on next tick,
+    //    and human comments in the same round still wake the agent.
+    followNode.updateAutoMergePolicyFile(
+      { op: 'set-repo', repo: 'octo/mq-repo', actor: 'dash', authorizedAt: 1000 },
+      dir,
+    );
+    const prUrl = 'https://github.com/octo/mq-repo/pull/9';
+    const pendingSnap = makeReadySnapshot({
+      repo: 'octo/mq-repo',
+      number: 9,
+      url: prUrl,
+      verdict: 'WAITING_CI',
+      mergeStateStatus: 'BLOCKED',
+      checksSummary: {
+        total: 2, totalCount: 2, passed: 1, pending: 1, failed: 0, actionRequired: 0,
+        unavailable: false, truncated: false, pendingRuns: ['test'], failingRuns: [], actionRequiredRuns: [],
+      },
+      checks: [
+        { name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS', required: true },
+        { name: 'test', status: 'IN_PROGRESS', conclusion: null, required: true },
+      ],
+    });
+    const readySnap = makeReadySnapshot({ repo: 'octo/mq-repo', number: 9, url: prUrl });
+    let currentSnap = pendingSnap;
+    let calls = 0;
+    const baseArgs = [prUrl, '--snapshot', fakeSnapPath, '--state-dir', dir, '--no-pacing'];
+    const run = (nowMs, runAutoMerge) => {
+      let stdout = '';
+      return runGate(baseArgs, {
+        now: () => nowMs,
+        runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(currentSnap), stderr: '' }),
+        runProbe: async () => ({ code: 0, stdout: '{}', stderr: '' }),
+        readTrigger: async () => null,
+        runAutoMerge,
+        out: (s) => { stdout += s; },
+        err: () => {},
+      }).then((code) => ({ code, stdout }));
+    };
+
+    // Baseline check while CI is running (skip).
+    const r0 = await run(10_000, async () => { calls++; return { outcome: 'enqueued' }; });
+    assert.equal(r0.code, 2);
+    assert.equal(calls, 0);
+
+    // CI finishes -> auto-enqueues silently (exit 2, reason=auto-enqueued) without waking model.
+    currentSnap = readySnap;
+    const r1 = await run(20_000, async ({ persistBeforeWrite }) => {
+      calls++;
+      persistBeforeWrite({ sha: SHA_A, status: 'pending', method: 'merge_queue', scope: 'repo', at: 20_000 });
+      return { outcome: 'enqueued', sha: SHA_A, method: 'merge_queue', scope: 'repo', entryId: 'MQE_1' };
+    });
+    assert.equal(calls, 1);
+    assert.equal(r1.code, 2);
+    assert.match(r1.stdout, /reason=auto-enqueued/);
+    const mqState = JSON.parse(fs.readFileSync(stateFilePath(dir, 'octo/mq-repo', 9), 'utf8'));
+    assert.equal(mqState.autoMergeAttempts[SHA_A].status, 'enqueued');
+    assert.equal(mqState.inFlight, true);
+    assert.equal(mqState.probe, undefined);
+
+    // Next tick on same head does NOT retry enqueue.
+    currentSnap = makeReadySnapshot({
+      repo: 'octo/mq-repo',
+      number: 9,
+      url: prUrl,
+      verdict: 'WAITING_CI',
+      mergeQueue: { status: 'ENQUEUED', blockers: ['merge_queue_pending'], entryState: 'AWAITING_CHECKS' },
+    });
+    const r2 = await run(30_000, async () => { calls++; return { outcome: 'enqueued' }; });
+    assert.equal(calls, 1);
+    assert.equal(r2.code, 2);
+
+    // 2. Persistent auto-merge ineligibility wakes ONCE per head+reason and stops probe bypass.
+    followNode.updateAutoMergePolicyFile(
+      { op: 'set-repo', repo: 'octo/blocked-repo', actor: 'dash', authorizedAt: 1000 },
+      dir,
+    );
+    const blockedUrl = 'https://github.com/octo/blocked-repo/pull/3';
+    const blockedSnap = makeReadySnapshot({ repo: 'octo/blocked-repo', number: 3, url: blockedUrl });
+    let blockedCalls = 0;
+    const runBlocked = (nowMs) => {
+      let stdout = '';
+      return runGate([blockedUrl, '--snapshot', fakeSnapPath, '--state-dir', dir, '--no-pacing'], {
+        now: () => nowMs,
+        runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(blockedSnap), stderr: '' }),
+        runProbe: async () => ({ code: 0, stdout: '{}', stderr: '' }),
+        readTrigger: async () => null,
+        runAutoMerge: async () => {
+          blockedCalls++;
+          return { outcome: 'not-eligible', reason: 'update-ruleset-blocked' };
+        },
+        out: (s) => { stdout += s; },
+        err: () => {},
+      }).then((code) => ({ code, stdout }));
+    };
+
+    // First look on already-READY PR wakes and reports auto-merge unavailable; ack it, then verify
+    // next ineligible tick does NOT keep spamming or bypassing probe.
+    const b1 = await runBlocked(40_000);
+    assert.equal(b1.code, 0);
+    assert.equal(blockedCalls, 1);
+    assert.match(b1.stdout, /auto-merge unavailable \(update-ruleset-blocked\)/);
+    const bState = JSON.parse(fs.readFileSync(stateFilePath(dir, 'octo/blocked-repo', 3), 'utf8'));
+    assert.equal(bState.autoMergeAttempts[SHA_A].status, 'ineligible');
+    assert.equal(bState.autoMergeAttempts[SHA_A].reason, 'update-ruleset-blocked');
+    assert.equal(
+      shouldBypassProbeForAutoMerge(bState, readAutoMergePolicy(dir), { repo: 'octo/blocked-repo', number: 3 }),
+      false,
+    );
+    await runGate([blockedUrl, '--ack', '--snapshot', fakeSnapPath, '--state-dir', dir], {
+      now: () => 40_500,
+      runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(blockedSnap), stderr: '' }),
+      runProbe: async () => ({ code: 0, stdout: '{}', stderr: '' }),
+      readTrigger: async () => null,
+      out: () => {},
+      err: () => {},
+    });
+    const b2 = await runBlocked(45_000);
+    assert.equal(b2.code, 2, 'already-notified persistent ineligibility does not re-wake every tick');
+
+    // 3. Quiet bot settle: an expected bot that never starts reviewing unblocks auto-merge after
+    //    AUTO_MERGE_QUIET_SETTLE_MS instead of holding 20 minutes.
+    followNode.updateAutoMergePolicyFile(
+      { op: 'set-repo', repo: 'octo/settle-repo', actor: 'dash', authorizedAt: 1000 },
+      dir,
+    );
+    const settleUrl = 'https://github.com/octo/settle-repo/pull/5';
+    const T0 = Date.UTC(2026, 10, 28, 12, 0, 0);
+    const oldReviewAt = new Date(T0 - 60 * 60_000).toISOString();
+    // Seed PR state with an older head reviewed by greptile-apps and codex.
+    const oldHeadSnap = makeReadySnapshot({
+      repo: 'octo/settle-repo',
+      number: 5,
+      url: settleUrl,
+      latestCommitOid: SHA_A,
+      verdict: 'WAITING_CI',
+      mergeStateStatus: 'BLOCKED',
+      checksSummary: {
+        total: 2, totalCount: 2, passed: 1, pending: 1, failed: 0, actionRequired: 0,
+        unavailable: false, truncated: false, pendingRuns: ['test'], failingRuns: [], actionRequiredRuns: [],
+      },
+      checks: [
+        { name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS', required: true },
+        { name: 'test', status: 'IN_PROGRESS', conclusion: null, required: true },
+      ],
+      reviews: [
+        { id: 'rev-g', author: 'greptile-apps', authorIsBot: true, state: 'COMMENTED', body: 'ok', commitOid: SHA_A, submittedAt: oldReviewAt },
+        { id: 'rev-c', author: 'chatgpt-codex-connector', authorIsBot: true, state: 'COMMENTED', body: 'ok', commitOid: SHA_A, submittedAt: oldReviewAt },
+      ],
+    });
+    const newHeadSnap = makeReadySnapshot({
+      repo: 'octo/settle-repo',
+      number: 5,
+      url: settleUrl,
+      latestCommitOid: SHA_B,
+      reviews: oldHeadSnap.reviews,
+      comments: [
+        {
+          id: 'c-codex',
+          author: 'chatgpt-codex-connector',
+          authorIsBot: true,
+          createdAt: new Date(T0 + 60_000).toISOString(),
+          updatedAt: new Date(T0 + 60_000).toISOString(),
+          body: `<!-- codex-review-state:v1 {"code_review":{"commit_sha":"${SHA_B}","has_any_findings":false,"has_unresolved_findings":false,"status":"completed"},"security_review":{"commit_sha":null,"has_any_findings":null,"has_unresolved_findings":null,"status":null}} -->`,
+        },
+      ],
+    });
+    let settleSnap = oldHeadSnap;
+    let settleMergeCalls = 0;
+    const runSettle = (nowMs) => {
+      let stdout = '';
+      return runGate([settleUrl, '--snapshot', fakeSnapPath, '--state-dir', dir, '--no-pacing'], {
+        now: () => nowMs,
+        runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(settleSnap), stderr: '' }),
+        runProbe: async () => ({ code: 0, stdout: '{}', stderr: '' }),
+        readTrigger: async () => null,
+        runAutoMerge: async () => {
+          settleMergeCalls++;
+          return { outcome: 'merged', sha: SHA_B, method: 'squash', scope: 'repo' };
+        },
+        out: (s) => { stdout += s; },
+        err: () => {},
+      }).then((code) => ({ code, stdout }));
+    };
+
+    // Seed old head with both bots known.
+    await runSettle(T0 - 10 * 60_000);
+    // New head arrives at T0: Codex finished via codex-review-state:v1, greptile-apps is quiet.
+    settleSnap = newHeadSnap;
+    const s1 = await runSettle(T0);
+    assert.equal(settleMergeCalls, 0, 'waits during the quiet settle grace window');
+    assert.equal(s1.code, 2);
+    assert.match(s1.stdout, /reason=settling/);
+
+    // At T0 + AUTO_MERGE_QUIET_SETTLE_MS (4m): greptile-apps never started -> auto-merge fires!
+    const s2 = await runSettle(T0 + AUTO_MERGE_QUIET_SETTLE_MS);
+    assert.equal(settleMergeCalls, 1, 'auto-merges once quiet settle window elapses without waiting 20m');
+    assert.equal(s2.code, 0);
+    assert.match(s2.stdout, /auto-merged/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

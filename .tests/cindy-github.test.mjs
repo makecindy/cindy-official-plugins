@@ -1003,15 +1003,17 @@ function mergeablePrRuntime(options = {}) {
   const pr = {
     id: 'PR_node', number: 42, title: 'Mergeable PR', url: 'https://example.test/octo/repo/pull/42',
     state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
-    headRefOid: 'a'.repeat(40), baseRefName: 'main', mergeQueue: null,
+    headRefOid: 'a'.repeat(40), baseRefName: 'main', mergeQueue: null, mergeQueueEntry: null,
     baseRef: { name: 'main', branchProtectionRule: null, rules: { nodes: [], pageInfo: { hasNextPage: false } } },
   };
   const repository = { id: 'REPO_node', viewerPermission: 'WRITE', viewerDefaultMergeMethod: 'SQUASH',
     mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: false, pullRequest: pr };
-  const viewer = { id: 'VIEWER_node' };
+  const viewer = { id: 'VIEWER_node', login: 'dash' };
   const rulesets = new Map();
   const writes = [];
+  const enqueueWrites = [];
   let outcome = 'merged';
+  let enqueueOutcome = 'enqueued';
   const runtime = createPrRuntime({
     ...options,
     github(request) {
@@ -1032,11 +1034,36 @@ function mergeablePrRuntime(options = {}) {
       }
       assert.equal(request.url, 'https://api.github.com/graphql');
       const { query, variables } = JSON.parse(request.body);
+      if (query.includes('enqueuePullRequest')) {
+        enqueueWrites.push(variables);
+        if (enqueueOutcome === 'unknown') return { ok: false, message: 'connection lost' };
+        if (enqueueOutcome === 'rejected') {
+          return jsonResponse({
+            data: { enqueuePullRequest: null },
+            errors: [{ type: 'UNPROCESSABLE', message: 'Pull request cannot be enqueued' }],
+          });
+        }
+        pr.mergeQueueEntry = { id: 'MQE_node', state: 'AWAITING_CHECKS' };
+        return jsonResponse({
+          data: { enqueuePullRequest: { mergeQueueEntry: { id: 'MQE_node', state: 'AWAITING_CHECKS', position: 1 } } },
+        });
+      }
       assert.deepEqual(variables, { owner: 'octo', name: 'repo', number: 42 });
       return jsonResponse({ data: query.includes('viewerDefaultMergeMethod') ? { viewer, repository } : { repository: { pullRequest: pr } } });
     },
   });
-  return { ...runtime, get kv() { return runtime.kv; }, pr, repository, viewer, rulesets, writes, setOutcome(value) { outcome = value; } };
+  return {
+    ...runtime,
+    get kv() { return runtime.kv; },
+    pr,
+    repository,
+    viewer,
+    rulesets,
+    writes,
+    enqueueWrites,
+    setOutcome(value) { outcome = value; },
+    setEnqueueOutcome(value) { enqueueOutcome = value; },
+  };
 }
 
 test('the PR merge button requires a clean direct merge and write permission on the base branch', async () => {
@@ -1062,7 +1089,10 @@ test('the PR merge button requires a clean direct merge and write permission on 
   // Hard blockers and non-bypassable rules emit neither an active nor a dormant button.
   for (const changes of [
     { isDraft: true }, { state: 'CLOSED' },
-    { mergeQueue: { id: 'queue' } },
+    { mergeQueueEntry: { id: 'MQE_1', state: 'AWAITING_CHECKS' } },
+    { mergeQueue: {} },
+    { baseRef: { ...runtime.pr.baseRef, rules: { nodes: [{ type: 'MERGE_QUEUE' }], pageInfo: { hasNextPage: false } } } },
+    { baseRef: { ...runtime.pr.baseRef, rules: { nodes: [{ type: 'MERGE_QUEUE_LOCKED_REF' }], pageInfo: { hasNextPage: false } } } },
     { baseRef: { ...runtime.pr.baseRef, branchProtectionRule: { restrictsPushes: true, lockBranch: false } } },
     { baseRef: { ...runtime.pr.baseRef, rules: { nodes: [{ type: 'UPDATE' }], pageInfo: { hasNextPage: false } } } },
     { baseRef: { ...runtime.pr.baseRef, rules: { nodes: [{ type: 'LOCK_BRANCH' }], pageInfo: { hasNextPage: false } } } },
@@ -1191,6 +1221,70 @@ test('the PR merge card distinguishes definitive refusal from a lost receipt', a
       assert.match(runtime.lastCard(cardId).html, /data-ghost-task-archive-state="merged"/);
     }
     assert.equal(runtime.writes.length, 1);
+  }
+});
+
+test('the PR merge card supports GitHub Merge Queue enqueue, status display, rejection and uncertain recheck', async () => {
+  // 1. Clean Merge Queue PR: confirms with "加入合并队列", calls enqueuePullRequest, shows "已在合并队列中".
+  const runtime = mergeablePrRuntime();
+  runtime.repository.mergeCommitAllowed = false;
+  runtime.repository.squashMergeAllowed = false;
+  runtime.repository.rebaseMergeAllowed = false;
+  runtime.pr.mergeQueue = { id: 'MQ_1' };
+  runtime.pr.baseRef = {
+    name: 'main',
+    branchProtectionRule: null,
+    rules: { nodes: [{ type: 'MERGE_QUEUE' }], pageInfo: { hasNextPage: false } },
+  };
+  const cardId = (await runtime.tool({ repo: 'octo/repo', pr: '42' })).reply.result.card_id;
+  assert.match(runtime.lastCard(cardId).html, /data-ghost-action="pr:merge"/);
+
+  // Non-CLEAN Merge Queue PR keeps dormant slot until CLEAN.
+  runtime.pr.mergeStateStatus = 'BLOCKED';
+  await runtime.tool({ card_id: cardId });
+  assert.doesNotMatch(runtime.lastCard(cardId).html, /data-ghost-action="pr:merge"/);
+  assert.match(runtime.lastCard(cardId).html, /data-ghost-pr-merge-action="pr:merge"/);
+
+  // Back to CLEAN -> click merge -> confirmation shows "加入合并队列" -> confirm enqueues via GraphQL.
+  runtime.pr.mergeStateStatus = 'CLEAN';
+  await runtime.tool({ card_id: cardId });
+  await runtime.click(cardId, 'pr:merge');
+  const confirmHtml = runtime.lastCard(cardId).html;
+  assert.match(confirmHtml, /data-ghost-action="pr:merge-confirm:1" aria-label="确认合并"/);
+  assert.ok(visibleText(confirmHtml).includes(`将提交 aaaaaaaaaaaa 合并到 main？ · ${zhCopy.prMergeMethod_merge_queue}`));
+  await runtime.click(cardId, 'pr:merge-confirm:1');
+  assert.equal(runtime.writes.length, 0);
+  assert.deepEqual(runtime.enqueueWrites, [{ pullRequestId: 'PR_node', expectedHeadOid: 'a'.repeat(40) }]);
+  const queuedHtml = runtime.lastCard(cardId).html;
+  assert.doesNotMatch(queuedHtml, /data-ghost-action="pr:merge"/);
+  assert.ok(visibleText(queuedHtml).includes(zhCopy.prMergeQueued));
+
+  // 2. Definitive GraphQL rejection vs ambiguous network drop + recheck recovery.
+  for (const outcome of ['rejected', 'unknown']) {
+    const rt = mergeablePrRuntime();
+    rt.pr.mergeQueue = { id: 'MQ_1' };
+    rt.pr.baseRef = {
+      name: 'main',
+      branchProtectionRule: null,
+      rules: { nodes: [{ type: 'MERGE_QUEUE' }], pageInfo: { hasNextPage: false } },
+    };
+    rt.setEnqueueOutcome(outcome);
+    const id = (await rt.tool({ repo: 'octo/repo', pr: '42' })).reply.result.card_id;
+    await rt.click(id, 'pr:merge');
+    await rt.click(id, 'pr:merge-confirm:1');
+    const expected = outcome === 'rejected' ? zhCopy.prMergeRejected : zhCopy.prMergeUnknown;
+    assert.ok(visibleText(rt.lastCard(id).html).includes(expected));
+    assert.doesNotMatch(rt.lastCard(id).html, /data-ghost-action="pr:merge"/);
+    if (outcome === 'unknown') {
+      await rt.click(id, 'pr:merge-recheck');
+      assert.ok(visibleText(rt.lastCard(id).html).includes(zhCopy.prMergeUnknown));
+      rt.pr.mergeQueueEntry = { id: 'MQE_recovered', state: 'AWAITING_CHECKS' };
+      await rt.click(id, 'pr:merge-recheck');
+      const recoveredHtml = rt.lastCard(id).html;
+      assert.ok(visibleText(recoveredHtml).includes(zhCopy.prMergeQueued));
+      assert.ok(!visibleText(recoveredHtml).includes(zhCopy.prMergeUnknown));
+    }
+    assert.equal(rt.enqueueWrites.length, 1);
   }
 });
 

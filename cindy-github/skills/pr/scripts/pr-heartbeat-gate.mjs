@@ -80,7 +80,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { BACKOFF_STEPS_MIN, baseMovedWait, checkOutcome, handledFailure, inspectWait, isSettledBaselineWait, makeWait, setsAside, uncoveredFailedChecks, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
 import { mergeQueueFingerprint } from './lib/merge-queue.mjs';
 import { SETTLE_MAX_MS, TICK_MS, breaksSettle, expectedBots, isEmptyPass, isPendingTerminalBackoffRetry, pacingDue, resolvePrCheckAppBots, resolvePrReviewerBots, settleState, updateRepoBots, updateRepoCheckAppBots } from './lib/follow-pacing.mjs';
-import { attemptAutoMerge, hasBlockedAutoMergeAttempt, isSnapshotEligibleForAutoMerge, matchAutoMergePolicy, readAutoMergePolicy, revokePrAutoMergePolicy, shouldBypassProbeForAutoMerge } from './lib/auto-merge.mjs';
+import { attemptAutoMerge, hasBlockedAutoMergeAttempt, isPersistentAutoMergeIneligible, isSnapshotEligibleForAutoMerge, matchAutoMergePolicy, readAutoMergePolicy, revokePrAutoMergePolicy, shouldBypassProbeForAutoMerge } from './lib/auto-merge.mjs';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1148,6 +1148,7 @@ export function decide({
   minPassSpacingMs = DEFAULT_MIN_PASS_SPACING_MINUTES * 60_000,
   maxSilenceMs = DEFAULT_MAX_SILENCE_HOURS * 3_600_000,
   settle = null,
+  autoMergeEnqueued = false,
 }) {
   const lastKnownConflicting =
     typeof previous?.lastKnownConflicting === 'boolean' ? previous.lastKnownConflicting : null;
@@ -1394,6 +1395,11 @@ export function decide({
   }
   if (legacy && previous?.pendingFingerprint) {
     return passPending('upgraded', 'the follow-up check was upgraded while an update was still unacknowledged; look at the PR once', '', 'upgraded', result.next);
+  }
+  // 本轮零队列自动入队成功:只由检查通过/bot 评论构成的新事件不再额外唤起模型,推进基线并等待合并队列终态;
+  // 若同轮有人工留言、冲突或队列异常(breaksSettle),仍照常唤起。
+  if (autoMergeEnqueued && result.events.length > 0 && !pendingWatch && !breaksSettle(result.events)) {
+    return skip('auto-enqueued', 'enqueued in merge queue; waiting for queue completion', result.next);
   }
   // 推送后收齐再叫醒:新提交上要等的 bot reviewer 还没全部给出结果、也没超过收齐窗口时,
   // 只由 bot 与检查产生的新事件先压着(watch 不推进,下一轮连同新到的一起报);人的留言、
@@ -2258,9 +2264,10 @@ async function gateMain(argv, ctx) {
     autoMergeAttempts[previous.autoMergeAttempt.sha] = previous.autoMergeAttempt;
   }
   let autoMergeAttempt = autoMergeAttempts[snap.latestCommitOid] ?? null;
-  // 零队列直合(显式授权时才启用,默认关闭):在进目标会话队列前、经完整全绿与实时规则复核后直合远端 PR。
+  // 零队列直合/自动入队(显式授权时才启用,默认关闭):在进目标会话队列前、经完整全绿与实时规则复核后直合或入队远端 PR。
   let autoMergeDetail = null;
   let autoMergeForcePass = false;
+  let autoMergeEnqueued = false;
   if (!diagnostic && autoMergePolicy && isSnapshotEligibleForAutoMerge(snap, settle)) {
     const policyMatch = matchAutoMergePolicy(autoMergePolicy, {
       repo: args.repo,
@@ -2269,6 +2276,7 @@ async function gateMain(argv, ctx) {
       baseRefName: snap.baseRefName,
     });
     if (policyMatch && !hasBlockedAutoMergeAttempt({ autoMergeAttempts }, snap.latestCommitOid)) {
+      const priorAttempt = autoMergeAttempts[snap.latestCommitOid] ?? null;
       const mergeRes = await ctx.runAutoMerge({
         repo: args.repo,
         number: args.number,
@@ -2298,6 +2306,35 @@ async function gateMain(argv, ctx) {
           blockers: [],
         };
         autoMergeDetail = `auto-merged (${mergeRes.scope} policy, method=${mergeRes.method}, sha=${String(mergeRes.sha).slice(0, 7)})`;
+      } else if (mergeRes.outcome === 'enqueued') {
+        autoMergeAttempt = {
+          sha: mergeRes.sha,
+          status: 'enqueued',
+          method: 'merge_queue',
+          scope: mergeRes.scope,
+          ...(mergeRes.entryId ? { entryId: mergeRes.entryId } : {}),
+          at: now,
+        };
+        snap = {
+          ...snap,
+          verdict: 'WAITING_CI',
+          blockers: ['merge_queue_pending'],
+          mergeQueue: {
+            status: 'ENQUEUED',
+            entryId: mergeRes.entryId ?? null,
+            state: 'AWAITING_CHECKS',
+            eventId: null,
+            reason: null,
+            groupCommitOid: null,
+            checksSummary: {
+              total: 0, totalCount: 0, pending: 0, failed: 0, actionRequired: 0,
+              unavailable: false, truncated: false, pendingRuns: [], failingRuns: [], actionRequiredRuns: [],
+            },
+            blockers: ['merge_queue_pending'],
+          },
+        };
+        autoMergeEnqueued = true;
+        autoMergeDetail = `auto-enqueued in merge queue (${mergeRes.scope} policy, sha=${String(mergeRes.sha).slice(0, 7)})`;
       } else if (mergeRes.outcome === 'rejected') {
         autoMergeAttempt = {
           sha: mergeRes.sha,
@@ -2320,6 +2357,21 @@ async function gateMain(argv, ctx) {
         };
         autoMergeDetail = `auto-merge outcome unknown (${mergeRes.reason}); check PR status manually, will not auto-retry this head`;
         autoMergeForcePass = true;
+      } else if (mergeRes.outcome === 'not-eligible' && mergeRes.reason) {
+        if (isPersistentAutoMergeIneligible(mergeRes.reason)) {
+          const alreadyNotified = priorAttempt?.status === 'ineligible' && priorAttempt?.reason === mergeRes.reason;
+          autoMergeAttempt = {
+            sha: snap.latestCommitOid,
+            status: 'ineligible',
+            scope: policyMatch.scope,
+            reason: mergeRes.reason,
+            at: now,
+          };
+          autoMergeDetail = `auto-merge unavailable (${mergeRes.reason}); check branch rules or account permissions`;
+          if (!alreadyNotified) autoMergeForcePass = true;
+        } else {
+          autoMergeDetail = `auto-merge skipped (${mergeRes.reason})`;
+        }
       }
       if (autoMergeAttempt?.sha) autoMergeAttempts[autoMergeAttempt.sha] = autoMergeAttempt;
     }
@@ -2334,11 +2386,18 @@ async function gateMain(argv, ctx) {
     minPassSpacingMs: args.minPassSpacingMs,
     maxSilenceMs: args.maxSilenceMs,
     settle,
+    autoMergeEnqueued,
   });
   if (autoMergeDetail) {
     if (autoMergeForcePass && decision.exitCode === EXIT_SKIP) {
       decision.exitCode = EXIT_PASS;
-      decision.reason = autoMergeAttempt?.status === 'unknown' ? 'auto-merge-unknown' : 'auto-merge-rejected';
+      decision.reason = autoMergeAttempt?.status === 'unknown'
+        ? 'auto-merge-unknown'
+        : autoMergeAttempt?.status === 'ineligible'
+          ? 'auto-merge-ineligible'
+          : 'auto-merge-rejected';
+    } else if (autoMergeEnqueued && decision.exitCode === EXIT_SKIP) {
+      decision.reason = 'auto-enqueued';
     }
     decision.detail = decision.detail ? `${decision.detail}; ${autoMergeDetail}` : autoMergeDetail;
     decision.report = decision.report ? `${decision.report}\n- ${autoMergeDetail}` : `- ${autoMergeDetail}`;
@@ -2409,8 +2468,9 @@ async function gateMain(argv, ctx) {
   const probeSkewed = !snap.merged && !snap.closed && checksTrustworthy && snapshotHasProbe && !snapProbe;
   const inFlight = !mergeSignalKnown(snap)
     || (snap.checks ?? []).some((c) => checkOutcome(c) === 'pending')
+    || snap.mergeQueue?.status === 'ENQUEUED'
     || probeSkewed;
-  const savedProbe = !checksTrustworthy
+  const savedProbe = !checksTrustworthy || autoMergeEnqueued
     ? null
     : snapshotHasProbe
       ? snapProbe

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { CHECK_APP_NO_SHOW_MS, REVIEWER_BOTS_VERSION, botKey, botsAnswered, breaksSettle, expectedBots, pacingDue, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from '../../cindy-github/skills/pr/scripts/lib/follow-pacing.mjs';
+import { AUTO_MERGE_QUIET_SETTLE_MS, CHECK_APP_NO_SHOW_MS, REVIEWER_BOTS_VERSION, botKey, botsAnswered, botsStarted, breaksSettle, expectedBots, pacingDue, parseCodexReviewState, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from '../../cindy-github/skills/pr/scripts/lib/follow-pacing.mjs';
 
 const T0 = Date.parse('2026-11-06T00:00:00Z');
 const MIN = 60_000;
@@ -406,4 +406,113 @@ test('settle: NEUTRAL reviewer check completes settling, auto-approval boilerpla
 
   // If checks are unavailable/truncated, fail safe and keep holding.
   assert.equal(settleState({ snap: { ...quietHead, checksSummary: { truncated: true } }, headSeenAt: T0, expected: ['greptile-apps'], now: T0 + 10 * MIN, checkAppBots: ['greptile-apps'] }).open, true);
+});
+
+test('botsAnswered recognizes Codex structured codex-review-state:v1 completion bound to exact head SHA', () => {
+  const head = '53a544a42882c8b023482491aa9a07b29ef24f27';
+  const oldHead = '1111111111111111111111111111111111111111';
+  const codex = 'chatgpt-codex-connector';
+  const stateBody = (payload) => `### Codex Review\n<!-- codex-review-state:v1 ${JSON.stringify(payload)} -->`;
+  const completedPayload = {
+    code_review: { commit_sha: head, has_any_findings: false, has_unresolved_findings: false, status: 'completed' },
+    security_review: { commit_sha: null, has_any_findings: null, has_unresolved_findings: null, status: null },
+  };
+
+  assert.deepEqual(parseCodexReviewState(stateBody(completedPayload)), completedPayload);
+  assert.equal(parseCodexReviewState('<!-- codex-review-state:v1 {broken -->'), null);
+  assert.equal(parseCodexReviewState('plain comment'), null);
+
+  // Completed for exact head (even if THUMBS_UP reaction timestamp is from an older commit).
+  const completedSnap = {
+    latestCommitOid: head,
+    reactions: [{ author: `${codex}[bot]`, content: 'THUMBS_UP', at: new Date(T0 - 60 * MIN).toISOString() }],
+    comments: [{ author: codex, authorIsBot: true, body: stateBody(completedPayload), updatedAt: new Date(T0 + 2 * MIN).toISOString() }],
+  };
+  assert.deepEqual(botsAnswered(completedSnap, [codex], head, T0), [codex]);
+
+  // Stale commit_sha does not count as answered for the new head.
+  const staleSnap = {
+    latestCommitOid: head,
+    comments: [{
+      author: codex,
+      authorIsBot: true,
+      body: stateBody({ ...completedPayload, code_review: { ...completedPayload.code_review, commit_sha: oldHead } }),
+      updatedAt: new Date(T0 + MIN).toISOString(),
+    }],
+  };
+  assert.deepEqual(botsAnswered(staleSnap, [codex], head, T0), []);
+
+  // Partial completion (code_review completed, security_review still in_progress on head) does not count.
+  const partialSnap = {
+    latestCommitOid: head,
+    comments: [{
+      author: codex,
+      authorIsBot: true,
+      body: stateBody({
+        code_review: { commit_sha: head, status: 'completed' },
+        security_review: { commit_sha: head, status: 'in_progress' },
+      }),
+      updatedAt: new Date(T0 + MIN).toISOString(),
+    }],
+  };
+  assert.deepEqual(botsAnswered(partialSnap, [codex], head, T0), []);
+  assert.deepEqual(botsStarted(partialSnap, [codex], head, T0), [codex]);
+
+  // Spoofed comment from a human or another bot is ignored.
+  const spoofHuman = {
+    latestCommitOid: head,
+    comments: [{ author: codex, authorIsBot: false, body: stateBody(completedPayload), updatedAt: new Date(T0 + MIN).toISOString() }],
+  };
+  const spoofOtherBot = {
+    latestCommitOid: head,
+    comments: [{ author: 'greptile-apps', authorIsBot: true, body: stateBody(completedPayload), updatedAt: new Date(T0 + MIN).toISOString() }],
+  };
+  assert.deepEqual(botsAnswered(spoofHuman, [codex], head, T0), []);
+  assert.deepEqual(botsAnswered(spoofOtherBot, [codex, 'greptile-apps'], head, T0), []);
+});
+
+test('settleState bounds quiet bots to AUTO_MERGE_QUIET_SETTLE_MS while active bots hold autoMergeOpen up to 20m', () => {
+  const head = 'b'.repeat(40);
+  const oldHead = 'a'.repeat(40);
+  const quietSnap = {
+    latestCommitOid: head,
+    reviews: [{ author: 'greptile-apps', authorIsBot: true, state: 'COMMENTED', commitOid: oldHead, submittedAt: new Date(T0 - 2 * MIN).toISOString() }],
+    // Summary comment posted alongside the previous commit's review does not count as starting on `head`.
+    comments: [
+      { author: 'greptile-apps', authorIsBot: true, body: 'Greptile summary for commit a', updatedAt: new Date(T0 - 2 * MIN).toISOString() },
+      {
+        author: 'chatgpt-codex-connector',
+        authorIsBot: true,
+        body: `<!-- codex-review-state:v1 {"code_review":{"commit_sha":"${oldHead}","status":"completed"}} -->`,
+        updatedAt: new Date(T0 - MIN).toISOString(),
+      },
+    ],
+    reactions: [],
+    reviewerChecks: [],
+  };
+  const expected = ['chatgpt-codex-connector', 'greptile-apps'];
+  const beforeQuiet = settleState({ snap: quietSnap, headSeenAt: T0, expected, now: T0 + AUTO_MERGE_QUIET_SETTLE_MS - 1000 });
+  assert.equal(beforeQuiet.open, true);
+  assert.equal(beforeQuiet.autoMergeOpen, true);
+  assert.deepEqual(beforeQuiet.activeWaiting, []);
+  assert.deepEqual(beforeQuiet.quietWaiting, expected);
+
+  const atQuiet = settleState({ snap: quietSnap, headSeenAt: T0, expected, now: T0 + AUTO_MERGE_QUIET_SETTLE_MS });
+  assert.equal(atQuiet.open, true, 'general agent-wake settle window stays 20m');
+  assert.equal(atQuiet.autoMergeOpen, false, 'auto-merge settle unblocks quiet bots after AUTO_MERGE_QUIET_SETTLE_MS');
+
+  // Active signals keep autoMergeOpen true up to 20m: EYES, unfinished reviewer check, PENDING review, or fresh status comment.
+  const activeCases = [
+    ['EYES reaction', { ...quietSnap, reactions: [{ author: 'chatgpt-codex-connector[bot]', content: 'EYES', at: new Date(T0 + 20_000).toISOString() }] }, ['chatgpt-codex-connector']],
+    ['in-progress reviewer check', { ...quietSnap, reviewerChecks: [{ name: 'Greptile Review', appSlug: 'greptile-apps', appId: 99, headSha: head, status: 'IN_PROGRESS', conclusion: null }] }, ['greptile-apps']],
+    ['PENDING review on head', { ...quietSnap, reviews: [...quietSnap.reviews, { author: 'greptile-apps', authorIsBot: true, state: 'PENDING', commitOid: head, updatedAt: new Date(T0 + 30_000).toISOString() }] }, ['greptile-apps']],
+    ['fresh bot status comment', { ...quietSnap, comments: [...quietSnap.comments, { author: 'greptile-apps', authorIsBot: true, body: 'Reviewing new commit...', updatedAt: new Date(T0 + 30_000).toISOString() }] }, ['greptile-apps']],
+  ];
+  for (const [label, snapCase, expectedActive] of activeCases) {
+    const mid = settleState({ snap: snapCase, headSeenAt: T0, expected, now: T0 + 10 * MIN });
+    assert.deepEqual(mid.activeWaiting, expectedActive, label);
+    assert.equal(mid.autoMergeOpen, true, `${label} holds auto-merge past quiet window`);
+    const expired = settleState({ snap: snapCase, headSeenAt: T0, expected, now: T0 + 20 * MIN });
+    assert.equal(expired.autoMergeOpen, false, `${label} expires at 20m`);
+  }
 });
