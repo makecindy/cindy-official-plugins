@@ -1646,8 +1646,6 @@ var MESSAGES = {
     "prResetAll": "恢复继承 ({count})",
     "prResetField": "恢复「{name}」继承",
     "prResetModelTask": "恢复跟随当前任务",
-    "prInheritedRepo": "继承项目",
-    "prInheritedGlobal": "继承全局",
     "prFollowModelShort": "跟进模型",
     "prFollowModelTask": "跟随当前任务",
     "prFollowModelTaskShort": "使用任务当前模型",
@@ -1772,8 +1770,6 @@ var MESSAGES = {
     "prResetAll": "Reset ({count})",
     "prResetField": "Reset \"{name}\" to inherited",
     "prResetModelTask": "Reset to task model",
-    "prInheritedRepo": "From project",
-    "prInheritedGlobal": "From global",
     "prFollowModelShort": "Follow model",
     "prFollowModelTask": "Follow this task",
     "prFollowModelTaskShort": "Uses this task's current model",
@@ -1898,8 +1894,6 @@ var MESSAGES = {
     "prResetAll": "継承に戻す ({count})",
     "prResetField": "「{name}」を継承に戻す",
     "prResetModelTask": "タスクのモデルに戻す",
-    "prInheritedRepo": "プロジェクト継承",
-    "prInheritedGlobal": "全体継承",
     "prFollowModelShort": "フォローモデル",
     "prFollowModelTask": "タスクに合わせる",
     "prFollowModelTaskShort": "このタスクの現在のモデルを使用",
@@ -2024,8 +2018,6 @@ var MESSAGES = {
     "prResetAll": "상속 복원 ({count})",
     "prResetField": "\"{name}\" 상속으로 복원",
     "prResetModelTask": "현재 작업 모델로 복원",
-    "prInheritedRepo": "프로젝트 상속",
-    "prInheritedGlobal": "전역 상속",
     "prFollowModelShort": "팔로우 모델",
     "prFollowModelTask": "현재 작업 따르기",
     "prFollowModelTaskShort": "현재 작업의 모델 사용",
@@ -3037,25 +3029,18 @@ function prRotateGlyph() {
   return '<span data-ghost-icon="rotate-ccw" style="display:inline-flex;align-items:center;justify-content:center;width:13px;height:13px;font-size:13px;line-height:1">↺</span>';
 }
 
-function prResetIconButton(action, label) {
+function prResetIconButton(action, label, extraStyle) {
   return prButton(action, label,
-    'display:grid;flex:none;place-items:center;width:24px;height:24px;border-radius:9999px;color:var(--text-tertiary);--hover:' + PR_HOVER,
+    'display:grid;flex:none;place-items:center;width:24px;height:24px;border-radius:9999px;color:var(--text-tertiary);--hover:' + PR_HOVER +
+    (extraStyle ? ';' + extraStyle : ''),
     prRotateGlyph());
 }
 
-function prResetSpacer(reserve) {
-  return reserve ? '<span style="flex:none;width:24px;height:24px"></span>' : '';
-}
-
 function prScopeSourceBadge(scope, resolved, isAsk) {
-  if (scope === 'global') return '';
-  if (resolved.overridden) {
-    var badgeText = scope === 'pr' ? (isAsk ? t('prScopePublish') : t('prScopePr')) : t('prScopeRepo');
-    return '<span style="flex:none;padding:1px 6px;border-radius:9999px;font-size:11px;line-height:15px;font-weight:500;' +
-      'background:color-mix(in srgb,' + PR_BLUE + ' 14%,transparent);color:' + PR_BLUE + ';white-space:nowrap">' + prEsc(badgeText) + '</span>';
-  }
-  var inhText = resolved.source === 'repo' ? t('prInheritedRepo') : t('prInheritedGlobal');
-  return '<span style="flex:none;font-size:11px;line-height:16px;color:var(--text-tertiary);white-space:nowrap">' + prEsc(inhText) + '</span>';
+  if (scope === 'global' || !resolved.overridden) return '';
+  var badgeText = scope === 'pr' ? (isAsk ? t('prScopePublish') : t('prScopePr')) : t('prScopeRepo');
+  return '<span style="flex:none;padding:1px 6px;border-radius:9999px;font-size:11px;line-height:15px;font-weight:500;' +
+    'background:color-mix(in srgb,' + PR_BLUE + ' 14%,transparent);color:' + PR_BLUE + ';white-space:nowrap">' + prEsc(badgeText) + '</span>';
 }
 
 function prScopedToggleRow(action, resetKey, label, hint, scope, resolved, opts) {
@@ -3066,6 +3051,7 @@ function prScopedToggleRow(action, resetKey, label, hint, scope, resolved, opts)
   var switchHtml = '<span style="position:relative;flex:none;width:36px;height:20px;border-radius:9999px;background:' +
     (on ? PR_BLUE : 'light-dark(#808080,#787878)') + '">' +
     '<span style="position:absolute;top:2px;left:' + (on ? 18 : 2) + 'px;width:16px;height:16px;border-radius:50%;background:#fcfcfc"></span></span>';
+  var resetSlot = showReset ? '<span style="flex:none;width:24px;height:24px"></span>' : '';
   var toggleBtn = '<button data-ghost-action="' + action + '" data-ghost-toggle="' + (on ? 'on' : 'off') + '" aria-label="' +
     prEsc(on ? t('prTurnOff', { name: label }) : t('prTurnOn', { name: label })) + '"' +
     ' style="display:flex;flex:1;min-width:0;align-items:center;justify-content:space-between;gap:12px;padding:7px 6px;border-radius:8px;text-align:left;--hover:' + PR_HOVER + '">' +
@@ -3073,11 +3059,13 @@ function prScopedToggleRow(action, resetKey, label, hint, scope, resolved, opts)
       '<div style="font-size:13px;line-height:18px;font-weight:500">' + prEsc(label) + '</div>' +
       (hint ? '<div style="font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(hint) + '</div>' : '') +
     '</div>' +
-    '<span style="display:inline-flex;flex:none;align-items:center;gap:8px">' + badgeHtml + switchHtml + '</span></button>';
-  var rightSlot = showReset
-    ? prResetIconButton('prset:reset:' + resetKey, t('prResetField', { name: label }))
-    : prResetSpacer(o.reserveReset);
-  return '<div style="display:flex;align-items:center;gap:4px">' + toggleBtn + rightSlot + '</div>';
+    '<span style="display:inline-flex;flex:none;align-items:center;gap:6px">' + badgeHtml + resetSlot + switchHtml + '</span></button>';
+  // 重置按钮位于开关左侧:避免 <button> 嵌套且兼容手机端 data-ghost-toggle 解析,叠在 24px 占位槽上(6px 右边距 + 36px 开关 + 6px 间距 = 48px)。
+  var resetBtn = showReset
+    ? prResetIconButton('prset:reset:' + resetKey, t('prResetField', { name: label }),
+      'position:absolute;right:48px;top:50%;transform:translateY(-50%);z-index:1')
+    : '';
+  return '<div style="position:relative;display:flex;align-items:center">' + toggleBtn + resetBtn + '</div>';
 }
 
 // 手机端只看得到按钮的名字(aria-label),选中的那一段在名字里注明「当前」并附 data-ghost-selected;电脑端显示里面的文字。
@@ -3126,7 +3114,7 @@ function prScopedModelRow(scope, resolved, opts) {
   var triggerAttrs = ' data-ghost-model-select="' + (m ? prEsc(JSON.stringify(m.route)) : '') + '"' +
     ' data-ghost-model-clear-action="prset:modelTask" data-ghost-model-clear-label="' + prEsc(t('prFollowModelTask')) + '"';
   var trigger = prButton('prset:modelPick', ariaLabel,
-    'display:inline-flex;align-items:center;max-width:220px;height:30px;padding:0 10px;border-radius:8px;font-size:12px;' +
+    'display:inline-flex;align-items:center;min-width:0;max-width:220px;height:30px;padding:0 10px;border-radius:8px;font-size:12px;' +
     'border:1px solid var(--border-default);--bg:var(--surface-elevated);--hover:color-mix(in srgb,var(--surface-elevated),var(--text-primary) 6%)',
     '<span style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:500">' + prEsc(displayTitle) + '</span>' +
     (m ? prRouteExtras(m.route).map(function (x) { return '<span style="flex:none;margin-left:6px;color:var(--text-secondary)">' + prEsc(x) + '</span>'; }).join('') : '') +
@@ -3137,17 +3125,14 @@ function prScopedModelRow(scope, resolved, opts) {
     resetBtn = prResetIconButton('prset:reset:followModel', t('prResetField', { name: t('prFollowModelShort') }));
   } else if (scope === 'global' && m) {
     resetBtn = prResetIconButton('prset:modelTask', t('prResetModelTask'));
-  } else {
-    resetBtn = prResetSpacer(o.reserveReset);
   }
-  return '<div style="display:flex;align-items:center;gap:4px">' +
-    '<div style="display:flex;flex:1;min-width:0;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:7px 6px">' +
-      '<div style="flex:1 1 120px;min-width:0">' +
-        '<div style="font-size:13px;line-height:18px;font-weight:500">' + prEsc(t('prFollowModelShort')) + '</div>' +
-        (subtitle ? '<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(subtitle) + '</div>' : '') +
-      '</div>' +
-      '<div style="display:inline-flex;flex:none;align-items:center;gap:8px;max-width:100%">' + badgeHtml + trigger + '</div>' +
-    '</div>' + resetBtn + '</div>';
+  return '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:7px 6px">' +
+    '<div style="flex:1 1 120px;min-width:0">' +
+      '<div style="font-size:13px;line-height:18px;font-weight:500">' + prEsc(t('prFollowModelShort')) + '</div>' +
+      (subtitle ? '<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(subtitle) + '</div>' : '') +
+    '</div>' +
+    '<div style="display:inline-flex;flex:none;align-items:center;gap:6px;max-width:100%">' + badgeHtml + resetBtn + trigger + '</div>' +
+  '</div>';
 }
 
 function prScopeTabDot(activeCount) {
@@ -3165,7 +3150,6 @@ function prSettingsPanel(settings, card) {
   var prCount = countScopeOverrides(card, settings, 'pr');
   var repoCount = hasRepo ? countScopeOverrides(card, settings, 'repo') : 0;
   var activeOverrides = scope === 'pr' ? prCount : scope === 'repo' ? repoCount : 0;
-  var reserveReset = activeOverrides > 0;
 
   var prTabLabel = isAsk ? t('prScopePublish') : t('prScopePr');
   var tabs = prSegment('prset:scope:pr', prTabLabel, scope === 'pr', prEsc(prTabLabel) + prScopeTabDot(prCount)) +
@@ -3199,7 +3183,7 @@ function prSettingsPanel(settings, card) {
     '</div>';
 
   var rows = '';
-  var rowOpts = { isAsk: isAsk, reserveReset: reserveReset };
+  var rowOpts = { isAsk: isAsk };
   var followResolved = resolvePrSetting(card, settings, scope, 'autoFollow');
   rows += prScopedToggleRow('prset:follow', 'autoFollow', t('prAutoFollow'), t('prAutoFollowHint'), scope, followResolved, rowOpts);
   var modelHtml = prScopedModelRow(scope, resolvePrSetting(card, settings, scope, 'followModel'), rowOpts);

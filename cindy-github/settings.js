@@ -50,7 +50,6 @@ var MESSAGES = {
     repoResetAll: '恢复默认',
     repoResetField: '恢复继承全局',
     badgeRepoOverride: '本仓库',
-    badgeInheritedGlobal: '继承全局',
     stateOn: '开',
     stateOff: '关',
     accountTitle: 'GitHub 账号',
@@ -123,7 +122,6 @@ var MESSAGES = {
     repoResetAll: 'Reset to default',
     repoResetField: 'Reset to global',
     badgeRepoOverride: 'Repo',
-    badgeInheritedGlobal: 'Global',
     stateOn: 'On',
     stateOff: 'Off',
     accountTitle: 'GitHub account',
@@ -196,7 +194,6 @@ var MESSAGES = {
     repoResetAll: '既定値に戻す',
     repoResetField: '全体設定に戻す',
     badgeRepoOverride: '個別',
-    badgeInheritedGlobal: '全体継承',
     stateOn: 'オン',
     stateOff: 'オフ',
     accountTitle: 'GitHub アカウント',
@@ -269,7 +266,6 @@ var MESSAGES = {
     repoResetAll: '기본값 복원',
     repoResetField: '전역 상속으로 복원',
     badgeRepoOverride: '저장소',
-    badgeInheritedGlobal: '전역 상속',
     stateOn: '켜짐',
     stateOff: '꺼짐',
     accountTitle: 'GitHub 계정',
@@ -687,18 +683,15 @@ var MESSAGES = {
   }
 
   function makeRepoBadge(overridden) {
+    if (!overridden) return null;
     var span = document.createElement('span');
-    span.className = overridden ? 'override-pill' : 'inherited-tag';
-    span.textContent = overridden ? t('badgeRepoOverride') : t('badgeInheritedGlobal');
+    span.className = 'override-pill';
+    span.textContent = t('badgeRepoOverride');
     return span;
   }
 
   function makeRepoResetBtn(repo, key, overridden) {
-    if (!overridden) {
-      var sp = document.createElement('span');
-      sp.className = 'reset-spacer';
-      return sp;
-    }
+    if (!overridden) return null;
     var btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'reset-icon';
@@ -726,7 +719,10 @@ var MESSAGES = {
     text.appendChild(hint);
     var ctrl = document.createElement('div');
     ctrl.className = 'row-ctrl';
-    ctrl.appendChild(makeRepoBadge(overridden));
+    var badge = makeRepoBadge(overridden);
+    if (badge) ctrl.appendChild(badge);
+    var resetBtn = makeRepoResetBtn(repo, key, overridden);
+    if (resetBtn) ctrl.appendChild(resetBtn);
     var input = document.createElement('input');
     input.type = 'checkbox';
     if (typeof input.setAttribute === 'function') input.setAttribute('role', 'switch');
@@ -736,7 +732,6 @@ var MESSAGES = {
       void sendPrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: key, value: Boolean(input.checked) });
     });
     ctrl.appendChild(input);
-    ctrl.appendChild(makeRepoResetBtn(repo, key, overridden));
     row.appendChild(text);
     row.appendChild(ctrl);
     return row;
@@ -826,7 +821,10 @@ var MESSAGES = {
         modeText.appendChild(modeTitle);
         var modeCtrl = document.createElement('div');
         modeCtrl.className = 'row-ctrl';
-        modeCtrl.appendChild(makeRepoBadge(hasIndOv));
+        var modeBadge = makeRepoBadge(hasIndOv);
+        if (modeBadge) modeCtrl.appendChild(modeBadge);
+        var modeReset = makeRepoResetBtn(repo, 'independentFollow', hasIndOv);
+        if (modeReset) modeCtrl.appendChild(modeReset);
         var seg = document.createElement('div');
         seg.className = 'seg';
         var btnCur = document.createElement('button');
@@ -848,7 +846,6 @@ var MESSAGES = {
         seg.appendChild(btnCur);
         seg.appendChild(btnInd);
         modeCtrl.appendChild(seg);
-        modeCtrl.appendChild(makeRepoResetBtn(repo, 'independentFollow', hasIndOv));
         modeRow.appendChild(modeText);
         modeRow.appendChild(modeCtrl);
         sub.appendChild(modeRow);
@@ -868,16 +865,10 @@ var MESSAGES = {
         modelText.appendChild(modelHint);
         var modelCtrl = document.createElement('div');
         modelCtrl.className = 'row-ctrl';
-        modelCtrl.appendChild(makeRepoBadge(hasModelOv));
-        var modelBtn = document.createElement('button');
-        modelBtn.type = 'button';
-        modelBtn.className = 'model-trigger';
-        renderModelTrigger(modelBtn, modelVal, modelHint, '');
-        modelBtn.disabled = prSaving || pickingModel;
-        modelBtn.addEventListener('click', function () {
-          void pickFollowModel(modelBtn, 'repo', repo, modelVal);
-        });
-        modelCtrl.appendChild(modelBtn);
+        var modelBadge = makeRepoBadge(hasModelOv);
+        if (modelBadge) modelCtrl.appendChild(modelBadge);
+        var modelReset = makeRepoResetBtn(repo, 'followModel', hasModelOv);
+        if (modelReset) modelCtrl.appendChild(modelReset);
         if (!supportsPageClearOption() && modelVal) {
           var clearBtn = document.createElement('button');
           clearBtn.type = 'button';
@@ -890,7 +881,15 @@ var MESSAGES = {
           });
           modelCtrl.appendChild(clearBtn);
         }
-        modelCtrl.appendChild(makeRepoResetBtn(repo, 'followModel', hasModelOv));
+        var modelBtn = document.createElement('button');
+        modelBtn.type = 'button';
+        modelBtn.className = 'model-trigger';
+        renderModelTrigger(modelBtn, modelVal, modelHint, '');
+        modelBtn.disabled = prSaving || pickingModel;
+        modelBtn.addEventListener('click', function () {
+          void pickFollowModel(modelBtn, 'repo', repo, modelVal);
+        });
+        modelCtrl.appendChild(modelBtn);
         modelRow.appendChild(modelText);
         modelRow.appendChild(modelCtrl);
         sub.appendChild(modelRow);

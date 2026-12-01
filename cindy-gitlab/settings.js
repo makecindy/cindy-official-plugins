@@ -47,7 +47,6 @@ var MESSAGES = {
     repoResetAll: '恢复默认',
     repoResetField: '恢复继承全局',
     badgeRepoOverride: '本项目',
-    badgeInheritedGlobal: '继承全局',
     stateOn: '开',
     stateOff: '关',
     loadFailed: '状态加载失败，请稍后重试',
@@ -95,7 +94,6 @@ var MESSAGES = {
     repoResetAll: 'Reset to default',
     repoResetField: 'Reset to global',
     badgeRepoOverride: 'Project',
-    badgeInheritedGlobal: 'Global',
     stateOn: 'On',
     stateOff: 'Off',
     loadFailed: 'Could not load the status. Try again later.',
@@ -143,7 +141,6 @@ var MESSAGES = {
     repoResetAll: '既定値に戻す',
     repoResetField: '全体設定に戻す',
     badgeRepoOverride: '個別',
-    badgeInheritedGlobal: '全体継承',
     stateOn: 'オン',
     stateOff: 'オフ',
     loadFailed: '状態を読み込めませんでした。しばらくしてから再試行してください',
@@ -191,7 +188,6 @@ var MESSAGES = {
     repoResetAll: '기본값 복원',
     repoResetField: '전역 상속으로 복원',
     badgeRepoOverride: '프로젝트',
-    badgeInheritedGlobal: '전역 상속',
     stateOn: '켜짐',
     stateOff: '꺼짐',
     loadFailed: '상태를 불러오지 못했습니다. 잠시 후 다시 시도하세요',
@@ -518,18 +514,15 @@ var MESSAGES = {
   }
 
   function makeRepoBadge(overridden) {
+    if (!overridden) return null;
     var span = document.createElement('span');
-    span.className = overridden ? 'override-pill' : 'inherited-tag';
-    span.textContent = overridden ? t('badgeRepoOverride') : t('badgeInheritedGlobal');
+    span.className = 'override-pill';
+    span.textContent = t('badgeRepoOverride');
     return span;
   }
 
   function makeRepoResetBtn(repo, key, overridden) {
-    if (!overridden) {
-      var sp = document.createElement('span');
-      sp.className = 'reset-spacer';
-      return sp;
-    }
+    if (!overridden) return null;
     var btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'reset-icon';
@@ -557,7 +550,10 @@ var MESSAGES = {
     text.appendChild(hint);
     var ctrl = document.createElement('div');
     ctrl.className = 'row-ctrl';
-    ctrl.appendChild(makeRepoBadge(overridden));
+    var badge = makeRepoBadge(overridden);
+    if (badge) ctrl.appendChild(badge);
+    var resetBtn = makeRepoResetBtn(repo, key, overridden);
+    if (resetBtn) ctrl.appendChild(resetBtn);
     var input = document.createElement('input');
     input.type = 'checkbox';
     if (typeof input.setAttribute === 'function') input.setAttribute('role', 'switch');
@@ -567,7 +563,6 @@ var MESSAGES = {
       void sendMrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: key, value: Boolean(input.checked) });
     });
     ctrl.appendChild(input);
-    ctrl.appendChild(makeRepoResetBtn(repo, key, overridden));
     row.appendChild(text);
     row.appendChild(ctrl);
     return row;
@@ -655,16 +650,10 @@ var MESSAGES = {
         modelText.appendChild(modelHint);
         var modelCtrl = document.createElement('div');
         modelCtrl.className = 'row-ctrl';
-        modelCtrl.appendChild(makeRepoBadge(hasModelOv));
-        var modelBtn = document.createElement('button');
-        modelBtn.type = 'button';
-        modelBtn.className = 'model-trigger';
-        renderModelTrigger(modelBtn, modelVal, modelHint, '');
-        modelBtn.disabled = mrSaving || pickingModel;
-        modelBtn.addEventListener('click', function () {
-          void pickFollowModel(modelBtn, 'repo', repo, modelVal);
-        });
-        modelCtrl.appendChild(modelBtn);
+        var modelBadge = makeRepoBadge(hasModelOv);
+        if (modelBadge) modelCtrl.appendChild(modelBadge);
+        var modelReset = makeRepoResetBtn(repo, 'followModel', hasModelOv);
+        if (modelReset) modelCtrl.appendChild(modelReset);
         if (!supportsPageClearOption() && modelVal) {
           var clearBtn = document.createElement('button');
           clearBtn.type = 'button';
@@ -677,7 +666,15 @@ var MESSAGES = {
           });
           modelCtrl.appendChild(clearBtn);
         }
-        modelCtrl.appendChild(makeRepoResetBtn(repo, 'followModel', hasModelOv));
+        var modelBtn = document.createElement('button');
+        modelBtn.type = 'button';
+        modelBtn.className = 'model-trigger';
+        renderModelTrigger(modelBtn, modelVal, modelHint, '');
+        modelBtn.disabled = mrSaving || pickingModel;
+        modelBtn.addEventListener('click', function () {
+          void pickFollowModel(modelBtn, 'repo', repo, modelVal);
+        });
+        modelCtrl.appendChild(modelBtn);
         modelRow.appendChild(modelText);
         modelRow.appendChild(modelCtrl);
         sub.appendChild(modelRow);

@@ -666,7 +666,14 @@ test('GitLab MR settings cascade 本 MR > 本项目 > 所有任务 with full per
   assert.match(r.lastCard().html, /data-ghost-action="prset:follow" data-ghost-toggle="on"/);
   await r.click(shown.anchor, 'prset:archive', { sessionId: 's-1' });
   await r.click(shown.anchor, 'prset:modelPick', { sessionId: 's-1', modelSelection: modelProject });
-  assert.match(r.lastCard().html, /data-ghost-action="prset:resetAll"/);
+  const repoHtml = r.lastCard().html;
+  assert.match(repoHtml, /data-ghost-action="prset:resetAll"/);
+  assert.doesNotMatch(repoHtml, /From global|From project|继承全局|继承项目/);
+  assert.match(repoHtml, /data-ghost-action="prset:reset:autoArchive"[^>]*style="[^"]*position:absolute;right:48px;/);
+  assert.ok(
+    repoHtml.indexOf('data-ghost-action="prset:reset:followModel"') < repoHtml.indexOf('data-ghost-action="prset:modelPick"'),
+    'GitLab MR model reset button should precede the model trigger',
+  );
 
   // MR scope inherits project autoArchive=off and overrides followModel=modelMr
   await r.click(shown.anchor, 'prset:scope:pr', { sessionId: 's-1' });
