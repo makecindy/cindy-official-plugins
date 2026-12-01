@@ -84,6 +84,15 @@ export function waitIsDue(wait, now) {
   return at !== null && now >= at;
 }
 
+/** Currently failing checks on `facts` that are not accounted for by `checks`. */
+export function uncoveredFailedChecks(checks, facts) {
+  if (!facts?.complete) return [];
+  const listed = new Set((checks ?? []).filter((c) => c?.outcome === 'failed').map(checkKey));
+  return (facts.checks ?? []).filter((c) => c.outcome === 'failed' && !listed.has(checkKey(c)));
+}
+
+const formatWaitCheckLabel = (c) => (c.workflowName ? `${c.workflowName} / ${c.name}` : c.name);
+
 /** Whether `wait` accounts for every currently failing check on the same head in `watch`. */
 export function waitCoversFailedChecks(wait, watch) {
   if (!wait || !watch || !wait.headSha || wait.headSha !== watch.headSha) return false;
@@ -163,7 +172,24 @@ export function makeWait(input, facts, now, prior = null) {
     if (!thread) throw new Error(`unknown wait thread: ${id}`);
     return thread;
   });
-  if (input.kind === 'baseline' && !checks.some((c) => c.outcome === 'failed')) throw new Error('a baseline wait must name a failing check');
+  if (input.kind === 'baseline') {
+    if (!checks.some((c) => c.outcome === 'failed')) throw new Error('a baseline wait must name a failing check');
+    const missing = uncoveredFailedChecks(checks, facts);
+    if (missing.length > 0) {
+      if (minutes === null) {
+        throw new Error(
+          `a program-paced baseline wait (afterMinutes: null) must cover every failing check on this head (missing: ${missing.map(formatWaitCheckLabel).join(', ')})`,
+        );
+      }
+      const listedWorkflows = new Set(checks.filter((c) => c.outcome === 'failed' && c.workflowName).map((c) => c.workflowName));
+      const sameWorkflowMissing = missing.filter((c) => c.workflowName && listedWorkflows.has(c.workflowName));
+      if (sameWorkflowMissing.length > 0) {
+        throw new Error(
+          `a baseline wait must include dependent failing check(s) in the same workflow (missing: ${sameWorkflowMissing.map(formatWaitCheckLabel).join(', ')})`,
+        );
+      }
+    }
+  }
   if (input.kind === 'checks' && checks.length === 0) throw new Error('a checks wait must name the checks being awaited');
   if (input.kind === 'human') {
     if (facts.blockers.some((b) => !HUMAN_BLOCKERS.has(b))) throw new Error('cannot wait only for a human while other blockers remain');
