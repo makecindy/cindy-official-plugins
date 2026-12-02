@@ -235,6 +235,7 @@ var MESSAGES = {
     prAutoMergeNeedsFollow: '请先开启并确认 PR 后台跟进，再开启全绿自动合并',
     prTodoDecoupleFollow: '为 {url} 新建独立跟进任务（避免与当前任务串行阻塞）：用 cindy_helper 的 send_to_session（use_worktree: true，标题「{title}」）交接给独立任务建立并核实后台跟进（按 pr 技能第 4 节），完成后再刷新当前任务卡片使其显示只读状态与跳转入口',
     prFollowPrompt: '使用 PR 技能跟进 {url}（后台轮次）。先阅读 {dir}/SKILL.md 并按第 5 节执行。PR 卡片：{cardId}。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。',
+    prDedicatedFollowPrompt: '使用 PR 技能跟进 {url}（后台轮次）。先阅读 {dir}/SKILL.md 并按第 5 节执行。首次运行时用 pr_card 接管本 PR 卡片。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。',
     prArchiveTask: '归档任务',
     prTurnOn: '开启「{name}」',
     prFollowModelTask: '跟随当前任务',
@@ -448,6 +449,7 @@ var MESSAGES = {
     prAutoMergeNeedsFollow: 'Start and verify PR background follow-up before enabling auto-merge.',
     prTodoDecoupleFollow: 'Hand off follow-up for {url} to a dedicated PR task (to avoid serial queue blocking): call cindy_helper send_to_session (use_worktree: true, title "{title}") to set up and verify background follow-up per section 4 of the pr Skill, then refresh this source card so it displays the read-only status and task link',
     prFollowPrompt: 'Follow {url} with the PR Skill (background round). Read {dir}/SKILL.md and follow section 5. PR card: {cardId}. Respect the user’s instructions in this task and keep replies and notifications in this task’s language.',
+    prDedicatedFollowPrompt: 'Follow {url} with the PR Skill (background round). Read {dir}/SKILL.md and follow section 5. On the first round, call pr_card to adopt this PR card in this task. Respect the user’s instructions in this task and keep replies and notifications in this task’s language.',
     prArchiveTask: 'Archive task',
     prTurnOn: 'Turn on "{name}"',
     prFollowModelTask: 'Follow this task',
@@ -661,6 +663,7 @@ var MESSAGES = {
     prAutoMergeNeedsFollow: '先に PR のバックグラウンドフォローを開始・確認してから自動マージを有効にしてください',
     prTodoDecoupleFollow: '{url} のフォローを専用タスクへ引き継ぐ（現在のセッションとの直列詰まりを防ぐため）：cindy_helper の send_to_session（use_worktree: true、タイトル「{title}」）で pr スキル第 4 節に沿ってフォローを作成・確認し、完了後にこの元カードを更新して読み取り専用リンクを表示する',
     prFollowPrompt: 'PR スキルで {url} をフォローします（バックグラウンドラウンド）。{dir}/SKILL.md を読み、セクション 5 に従って実行してください。PR カード：{cardId}。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。',
+    prDedicatedFollowPrompt: 'PR スキルで {url} をフォローします（バックグラウンドラウンド）。{dir}/SKILL.md を読み、セクション 5 に従って実行してください。初回実行時は pr_card でこの PR カードを引き継いでください。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。',
     prArchiveTask: 'タスクをアーカイブ',
     prTurnOn: '「{name}」をオン',
     prFollowModelTask: 'タスクに合わせる',
@@ -874,6 +877,7 @@ var MESSAGES = {
     prAutoMergeNeedsFollow: 'PR 백그라운드 추적을 시작하고 확인한 후 자동 병합을 켜세요',
     prTodoDecoupleFollow: '{url} 팔로우를 전용 PR 작업으로 인계하세요(현재 작업의 직렬 대기열 차단 방지): cindy_helper send_to_session(use_worktree: true, 제목 "{title}")으로 pr 스킬 4절에 따라 팔로우를 설정·확인한 뒤 이 원본 카드를 새로 고쳐 읽기 전용 상태와 작업 링크를 표시하세요',
     prFollowPrompt: 'PR 스킬로 {url} 을(를) 추적합니다(백그라운드 라운드). {dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. PR 카드: {cardId}. 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.',
+    prDedicatedFollowPrompt: 'PR 스킬로 {url} 을(를) 추적합니다(백그라운드 라운드). {dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. 첫 실행 시 pr_card로 이 PR 카드를 이 작업으로 인수하세요. 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.',
     prArchiveTask: '작업 보관',
     prTurnOn: '"{name}" 켜기',
     prFollowModelTask: '현재 작업 따르기',
@@ -3377,10 +3381,23 @@ async function listPrCardCandidates(repo, number, head) {
   return candidates;
 }
 
+function prFollowOwnerSessionId(card) {
+  return (card && card.scheduleTargetSessionId) || (card && card.sessionId) || '';
+}
+
+function clearCardScheduleTarget(card, preserveSource) {
+  if (!card) return;
+  if (preserveSource && card.scheduleTargetSessionId) {
+    card.dedicatedFollowSource = true;
+  }
+  delete card.scheduleTargetSessionId;
+}
+
 function selectPrCardOwner(candidates, explicitId, sessionId, localOnly) {
   // Only an active (or starting/stopping) follow-up excludes other tasks.
   // A task's own active record wins, so records duplicated before this rule existed can still be stopped by their own task.
   return (!localOnly && (candidates.find(function (c) { return prFollowActive(c) && c.sessionId === sessionId; }) ||
+    candidates.find(function (c) { return prFollowActive(c) && c.scheduleTargetSessionId === sessionId; }) ||
     candidates.find(prFollowActive))) || candidates.find(function (c) { return c.sessionId === sessionId; }) ||
     candidates.find(function (c) { return !c.sessionId && c.id === explicitId; }) || null;
 }
@@ -3512,9 +3529,10 @@ async function prOtherTask(owner, callId, sessionId, localCard, toLatest, stateO
   if (!updating || movedFrom === local.id) await prunePrCards(local.id);
   // A claim or stop report still needs the answer when no card can be shown (IM).
   if (!shown && !stateOp) return fail(t('prCardNotDelivered'));
+  var ownerSessionId = prFollowOwnerSessionId(owner);
   var other = {
-    disposition: 'existing_task', card_id: local.id, owner_session_id: owner.sessionId,
-    task_url: 'cindy://session/' + encodeURIComponent(owner.sessionId), follow_claimed: false, todo: [], next: t('prOtherTask'),
+    disposition: 'existing_task', card_id: local.id, owner_session_id: ownerSessionId,
+    task_url: 'cindy://session/' + encodeURIComponent(ownerSessionId), follow_claimed: false, todo: [], next: t('prOtherTask'),
   };
   if (owner.id) other.owner_card_id = owner.id;
   if (!shown) { other.card_shown = false; other.note = t('prCardNotShown'); }
@@ -4574,7 +4592,7 @@ function prFooter(leftHtml, actionsHtml, openOnly, archiveHtml, persistentHtml) 
  * 已合并、用户看过并离开、归档不会丢东西后才归档。
  */
 function prArchiveButton(card, settings) {
-  if (!card.pr) return '';
+  if (!card.pr || card.scheduleTargetSessionId || card.dedicatedFollowSource) return '';
   var eff = effectivePrSettings(card, settings);
   var ended = card.stage === 'merged' || card.stage === 'closed';
   return '<button data-ghost-task-archive="' + prEsc(card.repo + '#' + card.pr.number) + '"' +
@@ -4992,6 +5010,13 @@ function prStatsParts(card) {
   return parts;
 }
 
+function prOpenTaskButton(sessionId) {
+  return '<button data-ghost-action="pr:open-task" data-ghost-session-link="cindy://session/' + prEsc(encodeURIComponent(sessionId)) +
+    '" style="display:inline-flex;align-items:center;padding:5px 10px;border:1px solid var(--border-default);' +
+    'border-radius:9999px;background:transparent;color:var(--text-primary);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer">' +
+    prEsc(t('prOpenTask')) + ' ↗</button>';
+}
+
 function renderPrReference(card, owner) {
   owner = owner || card;
   var pr = card.pr;
@@ -5002,10 +5027,7 @@ function renderPrReference(card, owner) {
     '<div data-ghost-pr-status="' + prEsc(card.repo + '#' + pr.number) + '">' +
     (card.stage === 'merged' ? prEsc(t('prStateMerged')) : card.stage === 'closed' ? prEsc(t('prStateClosed')) : card.stage === 'unverified' ? prEsc(t('prStateUnverified')) : prStatusStrip(pr)) + '</div>';
   if (card.note) status += '<div style="margin-top:4px;color:var(--text-secondary)">' + prEsc(card.note) + '</div>';
-  var taskLink = '<button data-ghost-action="pr:open-task" data-ghost-session-link="cindy://session/' + prEsc(encodeURIComponent(owner.sessionId)) +
-    '" style="display:inline-flex;align-items:center;padding:5px 10px;border:1px solid var(--border-default);' +
-    'border-radius:9999px;background:transparent;color:var(--text-primary);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer">' +
-    prEsc(t('prOpenTask')) + ' ↗</button>';
+  var taskLink = prOpenTaskButton(prFollowOwnerSessionId(owner));
   return '<style>' + PR_BASE_CSS + '</style><div data-ghost-width="full" style="overflow:hidden;border:1px solid var(--border-default);border-radius:12px;' +
     'background:var(--surface-elevated);color:var(--text-primary);font-family:Inter,system-ui,sans-serif;font-size:14px;line-height:1.5">' +
     prHeader(tile, prEsc(title), [prEsc(card.repo), prEsc(owner.pending === 'follow' || owner.pending === 'resume' ? t('prOtherStarting') : owner.pending === 'stop' || owner.pending === 'pause' ? t('prOtherStopping') : t('prReadOnly'))], pr) + prFooter(status, taskLink, '', '') + '</div>';
@@ -5065,6 +5087,7 @@ async function settleMergedCardSchedule(card) {
     var owned = await prSchedule('schedule_get', { id: card.scheduleId });
     if (!owned) {
       card.scheduleId = null;
+      clearCardScheduleTarget(card, true);
       card.manualStop = false;
       delete card.manualStopOpen;
       delete card.scheduleDefaults;
@@ -5096,6 +5119,7 @@ async function settleMergedCardSchedule(card) {
       await prSchedule('schedule_delete', { id: owned.id });
       if (!(await prSchedule('schedule_get', { id: owned.id }))) {
         card.scheduleId = null;
+        clearCardScheduleTarget(card, true);
         card.manualStop = false;
         delete card.manualStopOpen;
         delete card.scheduleDefaults;
@@ -5113,6 +5137,7 @@ async function settleMergedCardSchedule(card) {
       var pausedRow = await prSchedule('schedule_get', { id: owned.id });
       if (!pausedRow) {
         card.scheduleId = null;
+        clearCardScheduleTarget(card, true);
         card.manualStop = false;
         delete card.manualStopOpen;
         delete card.scheduleDefaults;
@@ -5310,6 +5335,9 @@ function renderPrCard(card, settings) {
             ((card.following && manualFollowStop(card)) || boundHookUnverified(card))) {
           persistentActions = prQuietButton('pr:manual-stop', t('prManualStopEntry'));
         }
+        if (card.scheduleTargetSessionId) {
+          persistentActions = prOpenTaskButton(card.scheduleTargetSessionId) + persistentActions;
+        }
       }
       if (!card.mergeConfirmation && !card.pending && !card.mergeUncertain && (pr.degraded || card.statusError)) {
         actions += prQuietButton('pr:refresh', t('prRefresh'));
@@ -5345,6 +5373,9 @@ function renderPrCard(card, settings) {
           ((card.following && manualFollowStop(card)) || boundHookUnverified(card) ||
             (boundFollowUnverified(card) && manualFollowStop(card)))) {
         persistentActions = prQuietButton('pr:manual-stop', t('prManualStopEntry'));
+      }
+      if (card.scheduleTargetSessionId) {
+        persistentActions = prOpenTaskButton(card.scheduleTargetSessionId) + persistentActions;
       }
     }
   }
@@ -5527,7 +5558,7 @@ async function fetchSessionAndPrSchedules(sessionId, currentUrl) {
 }
 
 function ownedFollowSchedule(row, card) {
-  return !!row && row.targetSessionId === card.sessionId && isFollowScheduleForUrl(row, followUrl(card));
+  return !!row && row.targetSessionId === prFollowOwnerSessionId(card) && isFollowScheduleForUrl(row, followUrl(card));
 }
 
 async function schedulesForPrRef(repo, number) {
@@ -5785,12 +5816,18 @@ function cardFollowPrompt(card, dir, locale) {
   return locale ? tForLocale(locale, 'prFollowPrompt', vars) : t('prFollowPrompt', vars);
 }
 
+function cardDedicatedFollowPrompt(card, dir, locale) {
+  var vars = { url: followUrl(card), dir: dir };
+  return locale ? tForLocale(locale, 'prDedicatedFollowPrompt', vars) : t('prDedicatedFollowPrompt', vars);
+}
+
 function isCardFollowPrompt(prompt, card, dir) {
   if (typeof prompt !== 'string' || !prompt) return false;
   if (prompt === legacyCardFollowPrompt(card, dir)) return true;
   var locales = Object.keys(MESSAGES);
   for (var i = 0; i < locales.length; i++) {
     if (prompt === cardFollowPrompt(card, dir, locales[i])) return true;
+    if (prompt === cardDedicatedFollowPrompt(card, dir, locales[i])) return true;
   }
   return false;
 }
@@ -5897,6 +5934,7 @@ async function reconcileBoundSchedule(card, row, options) {
     card.manualStop = false;
     delete card.manualStopOpen;
     delete card.scheduleDefaults;
+    clearCardScheduleTarget(card, true);
     card.scheduleId = null;
     card.followNotice = null;
     clearCardScheduleError(card);
@@ -5946,11 +5984,11 @@ async function reconcileBoundSchedule(card, row, options) {
   }
 }
 
-function buildCardScheduleInput(card, dir, model) {
+function buildCardScheduleInput(card, dir, model, dedicated) {
   var url = followUrl(card);
   var input = {
-    name: 'PR #' + card.pr.number, targetSessionId: card.sessionId,
-    prompt: cardFollowPrompt(card, dir),
+    name: 'PR #' + card.pr.number,
+    prompt: dedicated ? cardDedicatedFollowPrompt(card, dir) : cardFollowPrompt(card, dir),
     // The bound session supplies its live engine unless a model override is present.
     agentKind: model ? model.model_agent_kind : 'codex',
     recurring: true, cronExpr: '*/5 * * * *', intervalMs: 300000,
@@ -5958,6 +5996,15 @@ function buildCardScheduleInput(card, dir, model) {
     prTrigger: { url: url, change: 'any' }, silentWhenIdle: true, notify: { desktop: true, feishu: false },
     preRunHook: { command: cardFollowCommand(dir, url), timeoutMs: 180000 },
   };
+  if (dedicated) {
+    input.dedicatedSession = {
+      sourceSessionId: card.sessionId,
+      title: prTaskTitle(card),
+      useWorktree: 'auto',
+    };
+  } else {
+    input.targetSessionId = card.sessionId;
+  }
   if (model) {
     input.modelAgentKind = model.model_agent_kind;
     input.model = model.model;
@@ -5977,16 +6024,22 @@ function isUnsupportedScheduleModelGroup(err) {
   return /unrecognized key[^\n]*\bmodelGroup\b|INVALID_ARGS[^\n]*\bmodelGroup\b|\bmodelGroup\b[^\n]*(?:not supported|unsupported|unknown|unrecognized)/i.test(msg);
 }
 
+function isUnsupportedDedicatedSession(err) {
+  var msg = String(err && (err.message || err) || '');
+  return /\bUNSUPPORTED_CAPABILITY\b|unrecognized key[^\n]*\bdedicatedSession\b|INVALID_ARGS[^\n]*\bdedicatedSession\b|\bdedicatedSession\b[^\n]*(?:not supported|unsupported|unknown|unrecognized)/i.test(msg);
+}
+
 function isUnsupportedBoundPluginEngineOverride(err) {
   var msg = String(err && (err.message || err) || '');
   return /A plugin engine schedule starts a new task each run|Plugin engines run on the automation host only|Explicit scheduled model Harness requires a supported Harness and model|A plugin engine schedule must choose the plugin engine as its model|SSH automation targets must keep their current Harness|Collaborative tasks cannot switch to or from a plugin engine|This task cannot switch to or from a plugin engine|INVALID_ARGS[^\n]*\b(?:modelAgentKind|agentKind)\b|Invalid (?:enum value|option)[^\n]*\bacp\b/i.test(msg);
 }
 
-async function createCardSchedule(card, settings) {
+async function createCardSchedule(card, settings, options) {
+  var dedicated = Boolean(options && options.dedicated);
   await ensureLocale();
   var dir = (await cardFollowSkillEnv()).dir;
   var model = prSettingsForAgent(effectivePrSettings(card, settings), true).follow_model;
-  var input = buildCardScheduleInput(card, dir, model);
+  var input = buildCardScheduleInput(card, dir, model, dedicated);
   var defaults = scheduleConfigSnapshot(input);
   try {
     var created = await prSchedule('schedule_create', input);
@@ -6000,7 +6053,7 @@ async function createCardSchedule(card, settings) {
       // fall back to the concrete 6-field model route that accompanied it.
       var withoutGroupModel = Object.assign({}, model);
       delete withoutGroupModel.model_group;
-      var withoutGroupInput = buildCardScheduleInput(card, dir, withoutGroupModel);
+      var withoutGroupInput = buildCardScheduleInput(card, dir, withoutGroupModel, dedicated);
       var withoutGroupDefaults = scheduleConfigSnapshot(withoutGroupInput);
       try {
         return {
@@ -6012,14 +6065,26 @@ async function createCardSchedule(card, settings) {
         retryErr = nextErr;
       }
     }
-    if (!model || model.model_agent_kind !== 'acp' || !isUnsupportedBoundPluginEngineOverride(retryErr)) throw retryErr;
-    var existing = await schedulesForPr(card);
-    if (existing.length > 0) throw retryErr;
-    // Older hosts or tasks that disallow explicit bound ACP overrides still accept
-    // a bound schedule without model override fields, using the task's current model.
-    var fallbackInput = buildCardScheduleInput(card, dir, null);
-    var fallbackDefaults = scheduleConfigSnapshot(fallbackInput);
-    return { created: await prSchedule('schedule_create', fallbackInput), defaults: fallbackDefaults, usedTaskModelFallback: true };
+    if (model && model.model_agent_kind === 'acp' && isUnsupportedBoundPluginEngineOverride(retryErr)) {
+      var existing = await schedulesForPr(card);
+      if (existing.length > 0) throw retryErr;
+      // Older hosts or tasks that disallow explicit bound ACP overrides still accept
+      // a bound schedule without model override fields, using the task's current model.
+      var fallbackInput = buildCardScheduleInput(card, dir, null, dedicated);
+      var fallbackDefaults = scheduleConfigSnapshot(fallbackInput);
+      try {
+        return { created: await prSchedule('schedule_create', fallbackInput), defaults: fallbackDefaults, usedTaskModelFallback: true };
+      } catch (acpFallbackErr) {
+        retryErr = acpFallbackErr;
+      }
+    }
+    if (dedicated && isUnsupportedDedicatedSession(retryErr)) {
+      var existingBeforeDedicatedFallback = await schedulesForPr(card);
+      if (existingBeforeDedicatedFallback.length === 0) {
+        retryErr.dedicatedSessionUnsupported = true;
+      }
+    }
+    throw retryErr;
   }
 }
 
@@ -6165,14 +6230,24 @@ async function syncLiveFollowModelSchedules(currentCard, settings, opts) {
       var row = rows[j];
       if (!row || !row.id || seenScheduleIds[row.id] || (row.status !== 'active' && row.status !== 'paused')) continue;
       var promptCardId = extractCardIdFromFollowPrompt(row.prompt);
-      if (!promptCardId || seenCardIds[promptCardId]) continue;
-      if (currentCard && promptCardId === currentCard.id) {
-        addCandidate(currentCard, row);
+      if (promptCardId) {
+        if (seenCardIds[promptCardId]) continue;
+        if (currentCard && promptCardId === currentCard.id) {
+          addCandidate(currentCard, row);
+          continue;
+        }
+        var otherCard = null;
+        try { otherCard = await readPrCard(promptCardId); } catch (_) {}
+        if (otherCard) addCandidate(otherCard, row);
         continue;
       }
-      var otherCard = null;
-      try { otherCard = await readPrCard(promptCardId); } catch (_) {}
-      if (otherCard) addCandidate(otherCard, row);
+      var triggerUrl = row.prTrigger && typeof row.prTrigger.url === 'string' ? row.prTrigger.url : '';
+      var urlMatch = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/i.exec(triggerUrl);
+      if (!urlMatch) continue;
+      var prCandidates = [];
+      try { prCandidates = await listPrCardCandidates(urlMatch[1], Number(urlMatch[2])); } catch (_) {}
+      var matchedCard = prCandidates.find(function (c) { return c && c.scheduleId === row.id; }) || null;
+      if (matchedCard) addCandidate(matchedCard, row);
     }
   } else if (currentCard && currentCard.scheduleId && !boundFollowUnverified(currentCard) &&
       !currentCard.pending && !currentCard.scheduleAction && !manualFollowStop(currentCard)) {
@@ -6229,6 +6304,9 @@ async function syncCardSchedule(card, settings, mode, options) {
   var prevPending = card.pending;
   var prevAction = card.scheduleAction;
   var prevManaged = card.managedFollow;
+  var prevTargetSessionId = card.scheduleTargetSessionId;
+  var dedicated = action === 'start' && Boolean(opts.dedicated);
+  var committedTargetSessionId = false;
   card.pending = action === 'start' ? 'follow' : action;
   card.scheduleAction = action;
   card.managedFollow = true;
@@ -6254,23 +6332,44 @@ async function syncCardSchedule(card, settings, mode, options) {
       var requestedModel = prSettingsForAgent(effectivePrSettings(card, settings), true).follow_model;
       var usedTaskModelFallback = false;
       var createdId = null;
+      var createdTargetSessionId = null;
       var createdDefaults = null;
       if (rows.length === 0) {
         var creationError;
         try {
-          var createdResult = await createCardSchedule(card, settings);
+          var createdResult = await createCardSchedule(card, settings, { dedicated: dedicated });
           var created = createdResult && createdResult.created;
           createdId = created && typeof created.id === 'string' ? created.id : null;
+          createdTargetSessionId = created && typeof created.targetSessionId === 'string' && created.targetSessionId
+            ? created.targetSessionId
+            : created && created.dedicatedSession && typeof created.dedicatedSession.sessionId === 'string' && created.dedicatedSession.sessionId
+              ? created.dedicatedSession.sessionId
+              : null;
           createdDefaults = createdId && createdResult.defaults ? createdResult.defaults : null;
           usedTaskModelFallback = Boolean(createdResult && createdResult.usedTaskModelFallback);
         } catch (err) { creationError = err; }
         rows = await schedulesForPr(card);
         if (!rows.length) {
+          if (dedicated && creationError && creationError.dedicatedSessionUnsupported === true) {
+            card.pending = prevPending;
+            card.scheduleAction = prevAction;
+            card.managedFollow = prevManaged;
+            if (prevTargetSessionId === undefined) delete card.scheduleTargetSessionId;
+            else card.scheduleTargetSessionId = prevTargetSessionId;
+            clearCardScheduleError(card);
+            clearLegacyScheduleNotice(card);
+            card.note = deriveCardNote(card);
+            await savePrCardRetry(card);
+            return { dedicatedUnsupported: true };
+          }
           errorSource = 'create';
           throw creationError || new Error('schedule_create');
         }
       }
-      var otherRow = otherTaskFollowSchedule(rows, card.repo, card.pr.number, card.sessionId);
+      var expectedOwnerSessionId = (dedicated && createdId && createdTargetSessionId && createdTargetSessionId !== card.sessionId)
+        ? createdTargetSessionId
+        : prFollowOwnerSessionId(card);
+      var otherRow = otherTaskFollowSchedule(rows, card.repo, card.pr.number, expectedOwnerSessionId);
       if (otherRow) {
         errorSource = 'read';
         var peerCandidates = [];
@@ -6281,6 +6380,8 @@ async function syncCardSchedule(card, settings, mode, options) {
         if (otherOwner) {
           card.pending = card.scheduleAction = null;
           card.managedFollow = prevManaged;
+          if (prevTargetSessionId === undefined) delete card.scheduleTargetSessionId;
+          else card.scheduleTargetSessionId = prevTargetSessionId;
           card.followNotice = null;
           clearCardScheduleError(card);
           clearLegacyScheduleNotice(card);
@@ -6290,6 +6391,10 @@ async function syncCardSchedule(card, settings, mode, options) {
         }
       }
       var row = rows.length === 1 && rows[0];
+      if (dedicated && createdId && createdTargetSessionId && createdTargetSessionId !== card.sessionId &&
+          row && row.id === createdId && row.targetSessionId === createdTargetSessionId) {
+        card.scheduleTargetSessionId = createdTargetSessionId;
+      }
       if (!ownedFollowSchedule(row, card) || !row.id || (row.status !== 'active' && row.status !== 'paused')) {
         card.pending = card.scheduleAction = null;
         errorSource = 'verify';
@@ -6310,6 +6415,15 @@ async function syncCardSchedule(card, settings, mode, options) {
       }
       repair = saved.status === 'active' ? await resolveLegacyHookRepair(hook, saved) : null;
       card.scheduleId = row.id;
+      if (saved.targetSessionId && saved.targetSessionId !== card.sessionId) {
+        card.scheduleTargetSessionId = saved.targetSessionId;
+        card.dedicatedFollowSource = true;
+        committedTargetSessionId = true;
+      } else {
+        delete card.scheduleTargetSessionId;
+        delete card.dedicatedFollowSource;
+        committedTargetSessionId = true;
+      }
       applyCardStopProvenance(card, saved, env, createdId === saved.id ? createdDefaults : null);
       card.followedEver = true;
       card.following = saved.status === 'active';
@@ -6324,6 +6438,7 @@ async function syncCardSchedule(card, settings, mode, options) {
       ownedToResume = await prSchedule('schedule_get', { id: card.scheduleId });
       if (!ownedToResume) {
         card.scheduleId = null;
+        clearCardScheduleTarget(card, true);
         card.manualStop = false;
         delete card.manualStopOpen;
         delete card.scheduleDefaults;
@@ -6359,6 +6474,7 @@ async function syncCardSchedule(card, settings, mode, options) {
           resumeReadBack = true;
           if (!finalSchedule) {
             card.scheduleId = null;
+            clearCardScheduleTarget(card, true);
             card.manualStop = false;
             delete card.manualStopOpen;
             delete card.scheduleDefaults;
@@ -6415,6 +6531,7 @@ async function syncCardSchedule(card, settings, mode, options) {
       ownedToPause = await prSchedule('schedule_get', { id: card.scheduleId });
       if (!ownedToPause) {
         card.scheduleId = null;
+        clearCardScheduleTarget(card, true);
         card.manualStop = false;
         delete card.manualStopOpen;
         delete card.scheduleDefaults;
@@ -6447,6 +6564,7 @@ async function syncCardSchedule(card, settings, mode, options) {
           pauseReadBack = true;
           if (!finalPaused) {
             card.scheduleId = null;
+            clearCardScheduleTarget(card, true);
             card.manualStop = false;
             delete card.manualStopOpen;
             delete card.scheduleDefaults;
@@ -6517,6 +6635,7 @@ async function syncCardSchedule(card, settings, mode, options) {
         if (await prSchedule('schedule_get', { id: owned.id })) throw new Error('schedule_delete');
       }
       card.scheduleId = null;
+      clearCardScheduleTarget(card, true);
       card.manualStop = false;
       delete card.manualStopOpen;
       delete card.scheduleDefaults;
@@ -6531,6 +6650,10 @@ async function syncCardSchedule(card, settings, mode, options) {
     card.legacyHookRepair = repair;
     card.note = deriveCardNote(card);
   } catch (err) {
+    if (action === 'start' && !committedTargetSessionId) {
+      if (prevTargetSessionId === undefined) delete card.scheduleTargetSessionId;
+      else card.scheduleTargetSessionId = prevTargetSessionId;
+    }
     setCardScheduleError(card, String(err.message || err).slice(0, 160), errorSource);
     card.note = card.scheduleError;
     card.followNotice = null;
@@ -6564,6 +6687,7 @@ async function syncCardSchedule(card, settings, mode, options) {
             var afterResume = await prSchedule('schedule_get', { id: card.scheduleId });
             if (!afterResume) {
               card.scheduleId = null;
+              clearCardScheduleTarget(card, true);
               card.manualStop = false;
               delete card.manualStopOpen;
               delete card.scheduleDefaults;
@@ -6644,6 +6768,7 @@ async function syncCardSchedule(card, settings, mode, options) {
             var afterPause = await prSchedule('schedule_get', { id: card.scheduleId });
             if (!afterPause) {
               card.scheduleId = null;
+              clearCardScheduleTarget(card, true);
               card.manualStop = false;
               delete card.manualStopOpen;
               delete card.scheduleDefaults;
@@ -6687,7 +6812,8 @@ async function syncCardSchedule(card, settings, mode, options) {
           }
         } else {
           var remaining = await schedulesForPr(card);
-          if (action === 'start' && !remaining.some(function (s) { return s.targetSessionId === card.sessionId; })) {
+          var ownerSid = prFollowOwnerSessionId(card);
+          if (action === 'start' && !remaining.some(function (s) { return s.targetSessionId === ownerSid; })) {
             card.pending = card.scheduleAction = null;
           }
           if (action === 'stop' && remaining.some(function (s) { return s.id === card.scheduleId; })) {
@@ -6934,6 +7060,19 @@ function shouldDecouplePrFollow(card, eff) {
   return Boolean(eff && eff.independentFollow && (card.publishedHere || (card.overrides && card.overrides.independentFollow === true)));
 }
 
+function buildFollowHandoffPayload(card, reason, otherActivePrSchedules) {
+  var payload = {
+    recommended: true,
+    reason: reason,
+    pr_url: card.pr.url,
+    repo: card.repo,
+    pr_number: card.pr.number,
+    title: prTaskTitle(card),
+  };
+  if (otherActivePrSchedules > 0) payload.active_session_pr_schedules = otherActivePrSchedules;
+  return payload;
+}
+
 async function planPublishedPrFollow(card, settings, goalActive) {
   var eff = effectivePrSettings(card, settings);
   if (eff.independentFollow) return { reason: 'setting' };
@@ -7002,8 +7141,9 @@ async function refreshDegradedPrCard(card, settings, click) {
     } else if (card.publishPending && !settings.unreadable) {
       var eff = effectivePrSettings(card, settings);
       var wantsFollow = eff.autoFollow && canAutoFollowPublishedPr(card);
-      var plan = wantsFollow ? await planPublishedPrFollow(card, settings, card.publishGoalActive) : {};
-      if (wantsFollow && (plan.reason || !hasCardScheduler())) {
+      var prevGoalActive = card.publishGoalActive;
+      var plan = wantsFollow ? await planPublishedPrFollow(card, settings, prevGoalActive) : {};
+      if (wantsFollow && !hasCardScheduler()) {
         // A timer has no click token. Leave publication pending so the Follow
         // button or a tool refresh can hand off without binding the source task.
         handoffPlan = plan;
@@ -7013,10 +7153,16 @@ async function refreshDegradedPrCard(card, settings, click) {
         card.settingsApplied = true;
         card.publishedHere = true;
         if (wantsFollow) {
-          var result = await syncCardSchedule(card, settings, 'start', plan);
+          var syncOpts = plan.reason ? Object.assign({}, plan, { dedicated: true }) : plan;
+          var result = await syncCardSchedule(card, settings, 'start', syncOpts);
           if (result && result.otherOwner) {
             await deliverPrCard(card, settings, null, result.otherOwner);
             return;
+          }
+          if (result && result.dedicatedUnsupported) {
+            card.publishPending = true;
+            if (prevGoalActive) card.publishGoalActive = true;
+            handoffPlan = plan;
           }
         }
       }
@@ -7108,15 +7254,45 @@ async function prCardTool(args, callId, fromLegacyStop) {
     var earlyLiveOwner = await resolveLiveOtherTaskOwner(targetRepo, targetNumber, sessionId, candidates, owner || card);
     if (earlyLiveOwner) owner = earlyLiveOwner;
   }
+  var adoptedFromProxy = null;
   if (owner) {
     if (!owner.sessionId && (!card || card.id !== owner.id)) return fail(t('prOwnershipUnknown'));
-    if (owner.sessionId && owner.sessionId !== sessionId) {
+    if (owner.sessionId && owner.sessionId !== sessionId && owner.scheduleTargetSessionId === sessionId) {
+      // Dedicated follow-up task waking up for the first time adopts the proxy card's
+      // bound schedule and preferences cleanly, turning the source card into a reference.
+      adoptedFromProxy = owner;
+      var localForAdopt = card || selectPrCardOwner(candidates, null, sessionId, true);
+      card = localForAdopt || newPrCard(callId, targetRepo || owner.repo);
+      updating = Boolean(localForAdopt);
+      card.sessionId = sessionId;
+      card.repo = owner.repo;
+      if (owner.pr) card.pr = owner.pr;
+      if (owner.stage) card.stage = owner.stage;
+      if (owner.head) card.head = owner.head;
+      if (owner.base) card.base = owner.base;
+      card.settingsApplied = true;
+      card.publishedHere = true;
+      card.renamed = true;
+      card.scheduleId = owner.scheduleId;
+      card.scheduleStatus = owner.scheduleStatus || null;
+      card.following = Boolean(owner.following);
+      card.followedEver = true;
+      card.managedFollow = Boolean(owner.managedFollow);
+      card.manualStop = Boolean(owner.manualStop);
+      if (owner.scheduleDefaults) card.scheduleDefaults = Object.assign({}, owner.scheduleDefaults);
+      if (owner.followNotice) card.followNotice = owner.followNotice;
+      if (owner.autoMerge) card.autoMerge = Object.assign({}, owner.autoMerge);
+      if (owner.overrides) card.overrides = JSON.parse(JSON.stringify(owner.overrides));
+      delete card.scheduleTargetSessionId;
+      delete card.dedicatedFollowSource;
+    } else if (owner.sessionId && owner.sessionId !== sessionId) {
       // Reuse a local card even when a different task currently holds the follow-up.
       var local = card || selectPrCardOwner(candidates, null, sessionId, true);
       return prOtherTask(owner, callId, sessionId, local, a.to_latest === true, stateOp);
+    } else {
+      card = owner;
+      updating = true;
     }
-    card = owner;
-    updating = true;
   }
   if (card && !card.pr && ref && card.repo.toLowerCase() !== ref.repo.toLowerCase()) return fail(t('prBadCardId'));
   if (!card) {
@@ -7306,6 +7482,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
       }
       card.following = false;
       card.scheduleId = card.scheduleStatus = null;
+      clearCardScheduleTarget(card, true);
       card.followNotice = null;
       card.manualStop = false;
       delete card.manualStopOpen;
@@ -7362,6 +7539,8 @@ async function prCardTool(args, callId, fromLegacyStop) {
 
   var todo = [];
   var nativeStart = false;
+  var nativeDedicated = false;
+  var decoupleFallbackPlan = null;
   var followHandoff = null;
   var prefetchedPrRows = null;
   var prefetchedListError = null;
@@ -7415,22 +7594,22 @@ async function prCardTool(args, callId, fromLegacyStop) {
     prefetchedPrRows = followPlan.prefetchedRows || null;
     prefetchedListError = followPlan.prefetchedError || null;
     // 命中独立任务解耦（设置开启 / 活跃 Goal / 同会话已挂其它活跃 PR 跟进）时：
-    // 不给来源会话改名，也不直接把调度绑回来源会话，而是交接给隔离 worktree 的独立 PR 任务。
+    // 不给来源会话改名，直接经 schedule_create({ dedicatedSession }) 原子建独立任务并绑定调度；
+    // 旧宿主不支持 dedicatedSession 时平滑回落到 follow_handoff + todo。
     if (!decoupleReason && effPublish.autoRename && !card.renamed) {
       todo.push(t('prTodoRename', { title: prTaskTitle(card) }));
     }
     if (wantsAutoFollow) {
       if (decoupleReason) {
-        followHandoff = {
-          recommended: true,
-          reason: decoupleReason,
-          pr_url: card.pr.url,
-          repo: card.repo,
-          pr_number: card.pr.number,
-          title: prTaskTitle(card),
-        };
-        if (otherActivePrSchedules > 0) followHandoff.active_session_pr_schedules = otherActivePrSchedules;
-        todo.push(t('prTodoDecoupleFollow', { url: card.pr.url, title: prTaskTitle(card) }));
+        if (hasCardScheduler()) {
+          card.pending = 'follow';
+          nativeStart = true;
+          nativeDedicated = true;
+          decoupleFallbackPlan = { reason: decoupleReason, otherActivePrSchedules: otherActivePrSchedules };
+        } else {
+          followHandoff = buildFollowHandoffPayload(card, decoupleReason, otherActivePrSchedules);
+          todo.push(t('prTodoDecoupleFollow', { url: card.pr.url, title: prTaskTitle(card) }));
+        }
       } else {
         card.pending = 'follow';
         nativeStart = hasCardScheduler();
@@ -7442,16 +7621,22 @@ async function prCardTool(args, callId, fromLegacyStop) {
     card.readyFollowPending = false;
     if (!legacyFollow && effReady.autoFollow && !card.followDeclined && !wasPendingStop && card.pending !== 'stop' &&
         !card.following && !card.followedEver && !card.scheduleId && !card.pr.draft) {
-      if (shouldDecouplePrFollow(card, effReady)) {
-        followHandoff = {
-          recommended: true,
-          reason: 'setting',
-          pr_url: card.pr.url,
-          repo: card.repo,
-          pr_number: card.pr.number,
-          title: prTaskTitle(card),
-        };
-        todo.push(t('prTodoDecoupleFollow', { url: card.pr.url, title: prTaskTitle(card) }));
+      var readyGoalActive = Boolean(a.session_context && a.session_context.goal_active === true);
+      var readyPlan = shouldDecouplePrFollow(card, effReady)
+        ? { reason: 'setting' }
+        : await planPublishedPrFollow(card, settings, readyGoalActive);
+      prefetchedPrRows = readyPlan.prefetchedRows || null;
+      prefetchedListError = readyPlan.prefetchedError || null;
+      if (readyPlan.reason) {
+        if (hasCardScheduler()) {
+          card.pending = 'follow';
+          nativeStart = true;
+          nativeDedicated = true;
+          decoupleFallbackPlan = { reason: readyPlan.reason, otherActivePrSchedules: readyPlan.otherActivePrSchedules };
+        } else {
+          followHandoff = buildFollowHandoffPayload(card, readyPlan.reason, readyPlan.otherActivePrSchedules);
+          todo.push(t('prTodoDecoupleFollow', { url: card.pr.url, title: prTaskTitle(card) }));
+        }
       } else {
         card.pending = 'follow';
         nativeStart = Boolean(card.publishedHere) && hasCardScheduler();
@@ -7471,10 +7656,19 @@ async function prCardTool(args, callId, fromLegacyStop) {
       card.scheduleAction = syncAction;
     } else {
       var syncResult = await syncCardSchedule(card, settings, syncAction,
-        syncAction === 'start' ? { prefetchedRows: prefetchedPrRows, prefetchedError: prefetchedListError } : undefined);
+        syncAction === 'start'
+          ? { dedicated: nativeDedicated, prefetchedRows: prefetchedPrRows, prefetchedError: prefetchedListError }
+          : undefined);
       if (syncResult && syncResult.otherOwner) {
         if (publishedHereBefore === undefined) delete card.publishedHere; else card.publishedHere = publishedHereBefore;
         return prOtherTask(syncResult.otherOwner, callId, sessionId, updating ? card : null, a.to_latest === true, stateOp, status);
+      }
+      if (syncResult && syncResult.dedicatedUnsupported && decoupleFallbackPlan) {
+        nativeStart = false;
+        nativeDedicated = false;
+        card.pending = pendingBefore;
+        followHandoff = buildFollowHandoffPayload(card, decoupleFallbackPlan.reason, decoupleFallbackPlan.otherActivePrSchedules);
+        todo.push(t('prTodoDecoupleFollow', { url: card.pr.url, title: prTaskTitle(card) }));
       }
     }
   } else if (!checkedLiveOwner && !hadBoundSchedule && !legacyFollow && !retryScheduleError &&
@@ -7524,6 +7718,26 @@ async function prCardTool(args, callId, fromLegacyStop) {
   if (!(await savePrCard(card))) {
     if (movedFrom) await deletePrCardFile(prCardPath(callId));
     return fail(t('prSaveFailed'));
+  }
+  if (adoptedFromProxy) {
+    adoptedFromProxy.scheduleId = null;
+    clearCardScheduleTarget(adoptedFromProxy, true);
+    adoptedFromProxy.following = false;
+    adoptedFromProxy.managedFollow = false;
+    adoptedFromProxy.scheduleStatus = null;
+    adoptedFromProxy.manualStop = false;
+    delete adoptedFromProxy.manualStopOpen;
+    delete adoptedFromProxy.scheduleDefaults;
+    adoptedFromProxy.followNotice = null;
+    adoptedFromProxy.legacyHookRepair = null;
+    clearCardScheduleError(adoptedFromProxy);
+    clearLegacyScheduleNotice(adoptedFromProxy);
+    adoptedFromProxy.note = null;
+    if (card.pr) adoptedFromProxy.pr = card.pr;
+    if (card.stage) adoptedFromProxy.stage = card.stage;
+    if (await savePrCardRetry(adoptedFromProxy)) {
+      await deliverPrCard(adoptedFromProxy, settings, null, card);
+    }
   }
   syncPrRefreshTimer(card);
   if (movedFrom) {
@@ -7583,6 +7797,10 @@ async function prCardTool(args, callId, fromLegacyStop) {
   }
   if (card.legacyHookRepair) result.legacy_hook_repair = card.legacyHookRepair;
   if (activeFollowNotice) result.follow_model_fallback = true;
+  if (card.scheduleTargetSessionId) {
+    result.follow_session_id = card.scheduleTargetSessionId;
+    result.task_url = 'cindy://session/' + encodeURIComponent(card.scheduleTargetSessionId);
+  }
   if (followHandoff) result.follow_handoff = followHandoff;
   if (!delivered) { result.card_shown = false; notes.push(t('prCardNotShown')); }
   if (a.claim_follow === true) result.follow_claimed = publishPolicyReady && prFresh && a.following !== false && card.stage === 'open' &&
@@ -7748,54 +7966,52 @@ async function markPrReadyInner(card, settings, msg, progress) {
     // Mutation only confirmed leaving draft; defer follow-up until fresh PR status confirms it is still open and non-draft.
     card.readyFollowPending = true;
     card.note = !fresh.pr ? t('prFetchFailed', { detail: fresh.err || '' }) : t('prSettingsLater');
-  } else if (eff.autoFollow && card.stage === 'open' && !card.followDeclined && !card.followedEver && shouldDecouplePrFollow(card, eff)) {
-    // Record "following is starting" before handing independent follow-up to the agent:
-    // if saving fails, nothing is sent; on ok or unknown, keep pending so a second click cannot duplicate it.
-    var beforeDecoupleClaimedAt = card.claimedAt;
-    var beforeDecoupleClaimKind = card.claimKind;
-    card.pending = 'follow';
-    stampPrClaim(card);
-    card.claimKind = 'handoff';
-    if (!(await savePrCard(card))) {
-      card.pending = null;
-      card.claimedAt = beforeDecoupleClaimedAt;
-      card.claimKind = beforeDecoupleClaimKind;
-      card.note = t('prSaveFailed');
-    } else {
-      var readyDecoupleHandoff = await handOffPr(card, 'pr:follow', settings, Object.assign({}, msg, { afterReady: true, independentRecovery: true }));
-      progress.handedOff = readyDecoupleHandoff.ok || readyDecoupleHandoff.unknown === true;
-      if (!progress.handedOff) {
-        card.pending = null;
-        card.claimedAt = beforeDecoupleClaimedAt;
-        card.claimKind = beforeDecoupleClaimKind;
-        await savePrCardRetry(card);
-      }
-      if (readyDecoupleHandoff.unknown) card.note = t('prHandoffUnknown');
-      else if (!readyDecoupleHandoff.ok) card.note = t('prHandoffFailed');
-    }
-  } else if (eff.autoFollow && card.stage === 'open' && !card.followDeclined && !card.followedEver && card.publishedHere && hasCardScheduler()) {
-    var readySync = await syncCardSchedule(card, settings, true);
-    if (readySync && readySync.otherOwner) otherOwner = readySync.otherOwner;
   } else if (eff.autoFollow && card.stage === 'open' && !card.followDeclined && !card.followedEver) {
-    // Record "following is starting" before handing it to the agent, as the first step does for "ready":
-    // if that cannot be saved, nothing is sent, so a later click can never send it a second time.
-    card.pending = 'follow';
-    stampPrClaim(card);
-    card.claimKind = 'handoff';
-    if (!(await savePrCard(card))) {
-      card.pending = null;
-      card.note = t('prSaveFailed');
+    var readyFollowPlan = shouldDecouplePrFollow(card, eff)
+      ? { reason: 'setting' }
+      : (card.publishedHere && hasCardScheduler() ? await planPublishedPrFollow(card, settings, false) : {});
+    var needReadyHandoff = false;
+    var readyIndependentHandoff = Boolean(readyFollowPlan.reason);
+    if (readyFollowPlan.reason && hasCardScheduler()) {
+      var readyDecoupledSync = await syncCardSchedule(card, settings, 'start', Object.assign({}, readyFollowPlan, { dedicated: true }));
+      if (readyDecoupledSync && readyDecoupledSync.otherOwner) otherOwner = readyDecoupledSync.otherOwner;
+      else if (readyDecoupledSync && readyDecoupledSync.dedicatedUnsupported) needReadyHandoff = true;
+    } else if (!readyFollowPlan.reason && card.publishedHere && hasCardScheduler()) {
+      var readySync = await syncCardSchedule(card, settings, 'start', readyFollowPlan);
+      if (readySync && readySync.otherOwner) otherOwner = readySync.otherOwner;
     } else {
-      var handoff = await handOffPr(card, 'pr:follow', settings, Object.assign({}, msg, { afterReady: true }));
-      // An unclear result may still have been delivered: treat it as handed off, never as "not sent".
-      progress.handedOff = handoff.ok || handoff.unknown === true;
-      if (!progress.handedOff) {
-        // A clear refusal: the saved 'follow' is wrong now, so write it back before anything else can fail.
+      needReadyHandoff = true;
+    }
+    if (needReadyHandoff) {
+      // Record "following is starting" before handing it to the agent, as the first step does for "ready":
+      // if that cannot be saved, nothing is sent, so a later click can never send it a second time.
+      var beforeReadyClaimedAt = card.claimedAt;
+      var beforeReadyClaimKind = card.claimKind;
+      card.pending = 'follow';
+      stampPrClaim(card);
+      card.claimKind = 'handoff';
+      if (!(await savePrCard(card))) {
         card.pending = null;
-        await savePrCardRetry(card);
+        card.claimedAt = beforeReadyClaimedAt;
+        card.claimKind = beforeReadyClaimKind;
+        card.note = t('prSaveFailed');
+      } else {
+        var handoffOpts = readyIndependentHandoff
+          ? Object.assign({}, msg, { afterReady: true, independentRecovery: true })
+          : Object.assign({}, msg, { afterReady: true });
+        var handoff = await handOffPr(card, 'pr:follow', settings, handoffOpts);
+        // An unclear result may still have been delivered: treat it as handed off, never as "not sent".
+        progress.handedOff = handoff.ok || handoff.unknown === true;
+        if (!progress.handedOff) {
+          // A clear refusal: the saved 'follow' is wrong now, so write it back before anything else can fail.
+          card.pending = null;
+          card.claimedAt = beforeReadyClaimedAt;
+          card.claimKind = beforeReadyClaimKind;
+          await savePrCardRetry(card);
+        }
+        if (handoff.unknown) card.note = t('prHandoffUnknown');
+        else if (!handoff.ok) card.note = t('prHandoffFailed');
       }
-      if (handoff.unknown) card.note = t('prHandoffUnknown');
-      else if (!handoff.ok) card.note = t('prHandoffFailed');
     }
   }
   if (!(await savePrCard(card))) {
@@ -8040,9 +8256,39 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
     if (canResumePrFollow(card)) {
       await syncCardSchedule(card, settings, 'resume');
     } else if (!card.scheduleId && !unverifiedLegacyFollow(card)) {
-      var startRes = await syncCardSchedule(card, settings, 'start');
+      var amPlan = await planPublishedPrFollow(card, settings, false);
+      var amSyncOpts = amPlan.reason ? Object.assign({}, amPlan, { dedicated: true }) : amPlan;
+      var startRes = await syncCardSchedule(card, settings, 'start', amSyncOpts);
       if (startRes && startRes.otherOwner) {
         return { settings: settings, ok: false, otherOwner: startRes.otherOwner };
+      }
+      if (startRes && startRes.dedicatedUnsupported) {
+        var amBeforeHandoff = { pending: card.pending, claimedAt: card.claimedAt, claimKind: card.claimKind };
+        var restoreAmHandoff = function () {
+          card.pending = amBeforeHandoff.pending;
+          if (amBeforeHandoff.claimedAt === undefined) delete card.claimedAt; else card.claimedAt = amBeforeHandoff.claimedAt;
+          if (amBeforeHandoff.claimKind === undefined) delete card.claimKind; else card.claimKind = amBeforeHandoff.claimKind;
+        };
+        card.pending = 'follow';
+        stampPrClaim(card);
+        card.claimKind = 'handoff';
+        if (!(await savePrCard(card))) {
+          restoreAmHandoff();
+          card.note = t('prSaveFailed');
+          return { settings: settings, ok: false };
+        }
+        var amHandoffRes = await handOffPr(card, 'pr:follow', settings, Object.assign({}, msg, { independentRecovery: true }));
+        var amHandedOff = amHandoffRes.ok || amHandoffRes.unknown === true;
+        if (!amHandedOff) {
+          restoreAmHandoff();
+          await savePrCardRetry(card);
+        }
+        card.note = amHandoffRes.unknown
+          ? t('prHandoffUnknown')
+          : !amHandoffRes.ok
+            ? t('prHandoffFailed')
+            : t('prAutoMergeNeedsFollow');
+        return { settings: settings, ok: false, handedOff: amHandedOff };
       }
     }
   }
@@ -8185,8 +8431,9 @@ async function prCardAction(msg) {
     }
     // Legacy clients use the existing click handoff to provide a normal task link.
     // Re-resolve the active task at click time; never start/stop or transfer follow-up.
-    if (action === 'pr:open-task' && active.sessionId) {
-      var navigation = await handOffPr(card, action, settings, msg, 'cindy://session/' + encodeURIComponent(active.sessionId));
+    var activeOwnerSessionId = prFollowOwnerSessionId(active);
+    if (action === 'pr:open-task' && activeOwnerSessionId) {
+      var navigation = await handOffPr(card, action, settings, msg, 'cindy://session/' + encodeURIComponent(activeOwnerSessionId));
       card.note = navigation.unknown ? t('prHandoffUnknown') : navigation.ok ? null : t('prHandoffFailed');
       await savePrCard(card);
     } else if (clearedLocalError) {
@@ -8273,6 +8520,7 @@ async function prCardAction(msg) {
     var curAm = resolvePrSetting(card, settings, scope, 'autoMerge').value;
     var amRes = await applyScopedAutoMerge(card, settings, scope, !curAm, msg, {});
     settings = amRes.settings;
+    if (amRes.handedOff) handedOff = true;
     if (amRes.otherOwner) {
       await deliverPrCard(card, settings, null, amRes.otherOwner);
       return;
@@ -8291,6 +8539,7 @@ async function prCardAction(msg) {
       noAutoStartFollow: action === 'pr:auto-merge-on',
     });
     settings = legacyPrRes.settings;
+    if (legacyPrRes.handedOff) handedOff = true;
     if (legacyPrRes.otherOwner) {
       await deliverPrCard(card, settings, null, legacyPrRes.otherOwner);
       return;
@@ -8402,44 +8651,77 @@ async function prCardAction(msg) {
     } else {
       card.manualStopOpen = hadManualStopNote ? false : !card.manualStopOpen;
     }
+  } else if (action === 'pr:open-task' && card.scheduleTargetSessionId) {
+    var proxyNav = await handOffPr(card, action, settings, msg, 'cindy://session/' + encodeURIComponent(card.scheduleTargetSessionId));
+    card.note = proxyNav.unknown ? t('prHandoffUnknown') : proxyNav.ok ? null : t('prHandoffFailed');
   } else if (action === 'pr:stop' && (card.stage === 'open' || card.stage === 'merged' || card.stage === 'closed') && manualFollowStop(card) && !card.pending) {
     card.manualStop = true;
     delete card.scheduleDefaults;
     card.note = t('prManualStop', { id: card.scheduleId });
-  } else if (action === 'pr:follow' && PR_AGENT_ACTIONS[action](card) && shouldDecouplePrFollow(card, effectivePrSettings(card, settings))) {
+  } else if (action === 'pr:follow' && PR_AGENT_ACTIONS[action](card)) {
     if (settings.unreadable) {
       card.note = t('prSettingsUnreadable');
     } else {
-      // Persist in-progress follow state before sending the independent handoff so repeated clicks or
-      // uncertain outcomes cannot spawn duplicate independent follow tasks.
-      var beforeDecouple = { pending: card.pending, claimedAt: card.claimedAt, claimKind: card.claimKind };
-      var restoreDecouple = function () { Object.assign(card, beforeDecouple); };
-      card.pending = 'follow';
-      stampPrClaim(card);
-      card.claimKind = 'handoff';
-      if (!(await savePrCard(card))) {
-        restoreDecouple();
-        card.note = t('prSaveFailed');
-      } else {
-        var decoupleHandoff = await handOffPr(card, 'pr:follow', settings, Object.assign({}, msg, { independentRecovery: true }));
-        handedOff = decoupleHandoff.ok || decoupleHandoff.unknown === true;
-        if (!handedOff) {
-          restoreDecouple();
-          await savePrCardRetry(card);
+      var effFollow = effectivePrSettings(card, settings);
+      var decoupleBySetting = shouldDecouplePrFollow(card, effFollow);
+      var followActionPlan = decoupleBySetting
+        ? { reason: 'setting' }
+        : (card.publishedHere && hasCardScheduler() ? await planPublishedPrFollow(card, settings, false) : {});
+      var needFollowHandoff = false;
+      var followIndependentHandoff = Boolean(followActionPlan.reason);
+      if (followActionPlan.reason) {
+        if (msg.userActionToken && hasCardScheduler()) {
+          var decActionSync = await syncCardSchedule(card, settings, 'start', Object.assign({}, followActionPlan, { dedicated: true }));
+          if (decActionSync && decActionSync.otherOwner) {
+            await deliverPrCard(card, settings, null, decActionSync.otherOwner);
+            return;
+          }
+          if (decActionSync && decActionSync.dedicatedUnsupported) {
+            needFollowHandoff = true;
+          }
+        } else {
+          needFollowHandoff = true;
         }
-        if (decoupleHandoff.unknown) card.note = t('prHandoffUnknown');
-        else if (!decoupleHandoff.ok) card.note = t('prHandoffFailed');
+      } else if (msg.userActionToken && hasCardScheduler() && card.publishedHere) {
+        var actionSync = await syncCardSchedule(card, settings, 'start', followActionPlan);
+        if (actionSync && actionSync.otherOwner) {
+          await deliverPrCard(card, settings, null, actionSync.otherOwner);
+          return;
+        }
+      } else {
+        needFollowHandoff = true;
+      }
+      if (needFollowHandoff) {
+        // Persist in-progress follow state before sending the handoff so repeated clicks or
+        // uncertain outcomes cannot spawn duplicate follow tasks.
+        var beforeFollowHandoff = { pending: card.pending, claimedAt: card.claimedAt, claimKind: card.claimKind };
+        var restoreFollowHandoff = function () { Object.assign(card, beforeFollowHandoff); };
+        card.pending = 'follow';
+        stampPrClaim(card);
+        card.claimKind = 'handoff';
+        if (!(await savePrCard(card))) {
+          restoreFollowHandoff();
+          card.note = t('prSaveFailed');
+        } else {
+          var followHandoffOpts = followIndependentHandoff
+            ? Object.assign({}, msg, { independentRecovery: true })
+            : msg;
+          var followHandoffRes = await handOffPr(card, 'pr:follow', settings, followHandoffOpts);
+          handedOff = followHandoffRes.ok || followHandoffRes.unknown === true;
+          if (!handedOff) {
+            restoreFollowHandoff();
+            await savePrCardRetry(card);
+          }
+          if (followHandoffRes.unknown) card.note = t('prHandoffUnknown');
+          else if (!followHandoffRes.ok) card.note = t('prHandoffFailed');
+        }
       }
     }
-  } else if (msg.userActionToken && hasCardScheduler() && (action === 'pr:follow' && card.publishedHere ||
-      action === 'pr:stop' && card.scheduleId) && PR_AGENT_ACTIONS[action](card)) {
-    if (settings.unreadable && action === 'pr:follow') card.note = t('prSettingsUnreadable');
-    else {
-      var actionSync = await syncCardSchedule(card, settings, action === 'pr:follow' ? 'start' : 'stop');
-      if (actionSync && actionSync.otherOwner) {
-        await deliverPrCard(card, settings, null, actionSync.otherOwner);
-        return;
-      }
+  } else if (msg.userActionToken && hasCardScheduler() && action === 'pr:stop' && card.scheduleId && PR_AGENT_ACTIONS[action](card)) {
+    var stopSync = await syncCardSchedule(card, settings, 'stop');
+    if (stopSync && stopSync.otherOwner) {
+      await deliverPrCard(card, settings, null, stopSync.otherOwner);
+      return;
     }
   } else if (PR_AGENT_ACTIONS[action] && PR_AGENT_ACTIONS[action](card)) {
     var publishing = action === 'pr:publish' || action === 'pr:draft';
