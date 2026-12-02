@@ -1,7 +1,7 @@
 {
   "name": "GitHub",
   "description": "Manage GitHub repositories, issues, pull requests, and Actions in Cindy. When you open a PR, an interactive card helps you submit it and automatically follows CI and reviews until merge. Uses the local GitHub login. Supports github.com.",
-  "whenToUse": "Use for github.com repositories and links; use GitLab for GitLab instances. Handles issues, PRs, reviews, merges, repositories, Actions, releases, search, and logs. Use the PR card to ask about opening a PR and to show its status afterwards. Uses the local GitHub login or a fallback token.",
+  "whenToUse": "For github.com repositories and links. Use the PR card for pull requests and their follow-up; use the Actions card for a specific GitHub Actions run and its follow-up. Use GitLab for GitLab projects.",
   "tools": {
     "list_tools": {
       "description": "List this plugin's 117 GitHub operations across issues, pulls, repo, commits, actions, releases, search, users, orgs, events, notifications, gists, git_data, reactions, and meta. With no category, return category names, counts, and descriptions; with a category, return every operation in that category with its description and parameters."
@@ -17,6 +17,9 @@
     },
     "set_pr_follow_settings": {
       "description": "Set the follow-after-opening preference on this computer. auto_follow must be a boolean. Applies to future non-draft PRs."
+    },
+    "actions_card": {
+      "description": "Show or refresh a native card for one GitHub Actions run, including failed runs. Use run_url or repo and run_id; refresh with card_id. Only pass follow=true when the user explicitly asks to follow one matching run. Optionally choose exceptions, final, or a local custom rule. Only follow_state=active confirms tracking. This tool never starts or reruns a workflow."
     }
   }
 }

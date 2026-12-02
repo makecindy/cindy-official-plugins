@@ -1,7 +1,7 @@
 {
   "name": "GitHub",
   "description": "Cindy で GitHub のリポジトリ、Issue、PR、Actions を管理します。PR を作成するときはインタラクティブなカードで提出を手伝い、マージまで CI とレビューを自動でフォローします。この端末の GitHub ログインを使用。github.com に対応。",
-  "whenToUse": "github.com のリポジトリとリンクにだけ使用します（GitLab インスタンスは GitLab）。issue・PR の確認と変更、コードレビュー、PR のマージ、リポジトリ・ブランチ・commit・ファイルの確認、GitHub Actions、release、検索、成果物やログのダウンロードができます。PR を作成するか尋ねるとき、作成後に PR の状態を示すときは PR カードを使います。この端末の GitHub ログインを優先し、予備トークンも設定できます。",
+  "whenToUse": "github.com のリポジトリとリンクに使用します。PR の作成・フォローは PR カード、特定の Actions 実行の確認・フォローは Actions カードを使用します。GitLab には GitLab を使用してください。",
   "tools": {
     "list_tools": {
       "description": "issues、pulls、repo、commits、actions、releases、search、users、orgs、events、notifications、gists、git_data、reactions、meta を含む 117 個の GitHub 操作を一覧表示します。category なしではカテゴリ名・件数・説明を返し、category を指定するとそのカテゴリの全操作と説明・パラメータを返します。"
@@ -17,6 +17,9 @@
     },
     "set_pr_follow_settings": {
       "description": "この端末で PR 作成後の自動フォローを設定します。auto_follow は真偽値です。今後作成するドラフト以外の PR に適用します。"
+    },
+    "actions_card": {
+      "description": "GitHub Actions の特定の実行をネイティブカードで表示・更新します。失敗した実行も表示できます。run_url、または repo と run_id を指定し、更新には card_id を使います。ユーザーが対象を明示してフォローを依頼した場合だけ follow=true を指定します。例外と最終結果、最終結果のみ、ローカルルールから選択できます。follow_state=active の場合のみ開始済みです。ワークフローの開始や再実行は行いません。"
     }
   }
 }
