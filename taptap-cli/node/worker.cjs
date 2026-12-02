@@ -546,7 +546,7 @@ const DESCRIPTION_OVERLAY = {
   doctor: '检查 CLI 配置、凭证与连通性',
   status: '检查 Capability API 可达性',
   config: '查看本地 CLI 配置与运行策略',
-  profile: '查看/切换服务器 profile',
+  profile: '查看/切换 TapTap 账号 profile',
   event: '消费与管理实时事件',
   version: '查看 CLI 版本',
   aliases: '列出友好快捷命令允许清单',

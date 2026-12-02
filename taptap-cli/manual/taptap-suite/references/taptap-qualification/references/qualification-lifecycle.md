@@ -2,7 +2,7 @@
 
 ## 保存与跨端接续
 
-先读取命令 schema，再调用 `call_tool(name:"qualification get-qualification-assessment", …)`，核对目标游戏、版本及已保存材料。查询可读取当前成员在开发者后台保存的资质草稿，因此应复用已有材料，只询问缺失或需要修改的内容。不得读取其他成员的私人草稿；材料来源存在冲突时，请用户在开发者后台核实后重新查询。
+先读取命令 schema，再调用 `call_tool(name:"qualification get-assessment", …)`，核对目标游戏、版本及已保存材料。查询可读取当前成员在开发者后台保存的资质草稿，因此应复用已有材料，只询问缺失或需要修改的内容。不得读取其他成员的私人草稿；材料来源存在冲突时，请用户在开发者后台核实后重新查询。
 
 写请求的 `expected_snapshot` 必须使用本次查询返回的 `snapshot`。保存成功后再次查询，再用返回的确认标识提交审核。幂等键防止重复执行，确认标识用于检查材料是否在执行前发生变化。该检查不能阻止检查完成后的并发修改；多人同时编辑时，先协调编辑操作，再读取并确认材料。
 
@@ -16,8 +16,8 @@
    {"qualification_type":"game-license","expected_snapshot":"<刚读取的 snapshot>"}
    ```
 
-   分别执行 `qualification submit-qualification` / `qualification withdraw-qualification`（`call_tool(name:"qualification submit-qualification", args:{developer_id, app_id, data:{…}, idempotency_key:"<key>", dry_run:true})`），传稳定幂等键，先预览；用户确认后用相同参数加 `yes:true`。
-4. 请求成功或结果未知时，都调用 `qualification get-qualification-assessment` 核实。提交后检查 `reviewing` 和审核字段范围；撤回后检查对应字段是否已退出审核。提交成功不等于审核通过。请求超时时先查询结果，不更换幂等键重复提交。
+   分别执行 `qualification submit` / `qualification withdraw`（`call_tool(name:"qualification submit", args:{developer_id, app_id, data:{…}, idempotency_key:"<key>", dry_run:true})`），传稳定幂等键，先预览；用户确认后用相同参数加 `yes:true`。
+4. 请求成功或结果未知时，都调用 `qualification get-assessment` 核实。提交后检查 `reviewing` 和审核字段范围；撤回后检查对应字段是否已退出审核。提交成功不等于审核通过。请求超时时先查询结果，不更换幂等键重复提交。
 
 撤回是否成功，以本次撤回操作的结果为依据；随后读回确认目标材料已退出审核，并核对材料是否保留。操作成功、目标退出审核且材料保留均已核实后，可说明“已撤回审核，材料已保留。再次提交前需重新核对材料和提交条件”。不承诺撤回后查询一定显示已保存，也不把独立查询里的驳回状态解释为撤回成功。请求超时且结果不明确时，说明暂时无法确认；不要根据原因文字猜测，也不要自动再次撤回。部分撤回还需确认其他材料仍在审核。
 
@@ -27,7 +27,7 @@
 
 ## 适龄分级
 
-适龄使用独立的保存、提审和撤回命令。先读取以下 schema；命令不可用时，请用户在开发者后台填写实际适龄分级并保存，按其意图办理提审或撤回。完成后，CLI 查询 `get-qualification-assessment`，核对分级值和审核状态，再继续资料检查；不通过普通资料字段代替适龄审核：
+适龄使用独立的保存、提审和撤回命令。先读取以下 schema；命令不可用时，请用户在开发者后台填写实际适龄分级并保存，按其意图办理提审或撤回。完成后，CLI 查询 `get-assessment`，核对分级值和审核状态，再继续资料检查；不通过普通资料字段代替适龄审核：
 
 ```text
 call_tool(name:"schema", args:{_positional:["qualification","save-age-grade-qualification"]})
@@ -43,6 +43,6 @@ call_tool(name:"schema", args:{_positional:["qualification","withdraw-age-grade-
 
 编辑 AI 证明前，先读取 `assessment.material_summary.proof_files`。只修改用户指定的包体证明，保留其他包体的文件引用，再提交完整列表；保存后逐项核对结果。文件类型等必要信息缺失时，请用户在开发者后台补齐，不自行猜测。
 
-## 小游戏隐私与备案
+## H5、Spark 和 Tap 小游戏的隐私与备案
 
-小游戏域不调用通用 `qualification submit-qualification`。按 [全类型交接接续](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md) 查询独立能力、使用对应进度快照，并在开发者后台保存敏感材料后接回。独立隐私快照、备案快照和 assessment 快照互不替换。
+小游戏域不调用通用 `qualification submit`。按 [全类型交接接续](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md) 查询独立能力、使用对应进度快照，并在开发者后台保存敏感材料后接回。独立隐私快照、备案快照和 assessment 快照互不替换。
