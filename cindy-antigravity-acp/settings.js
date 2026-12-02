@@ -139,6 +139,9 @@
   var canOpenProviders = false;
   var openProvidersFailed = false;
   var autoEffortPending = false;
+  var autoEffortStateLoaded = false;
+  var autoEffortStateTimer = null;
+  var autoEffortStateAttempts = 0;
 
   function $(id) {
     return document.getElementById(id);
@@ -426,6 +429,9 @@
       var data = event && event.data;
       if (!data || typeof data !== 'object') return;
       if (data.type === 'auto-effort-state' && data.reqId === 'initial' && !autoEffortPending) {
+        autoEffortStateLoaded = true;
+        clearInterval(autoEffortStateTimer);
+        autoEffortStateTimer = null;
         $('auto-effort').checked = data.enabled === true;
         return;
       }
@@ -524,12 +530,28 @@
     });
   }
 
+  function retryAutoEffortState() {
+    if (autoEffortPending || autoEffortStateLoaded || autoEffortStateTimer) return;
+    autoEffortStateTimer = setInterval(function () {
+      autoEffortStateAttempts += 1;
+      if (autoEffortStateAttempts > 10) {
+        clearInterval(autoEffortStateTimer);
+        autoEffortStateTimer = null;
+        return;
+      }
+      if (channel) channel.postMessage({ type: 'auto-effort-state-request', reqId: 'initial' });
+    }, 500);
+  }
+
   $('accounts-open').addEventListener('click', openProviders);
   $('auto-effort').addEventListener('change', function () { setAutoEffort($('auto-effort').checked); });
 
   loadLocale().then(function () {
     requestDetect();
-    if (channel) channel.postMessage({ type: 'auto-effort-state-request', reqId: 'initial' });
+    wake().then(function () {
+      if (channel) channel.postMessage({ type: 'auto-effort-state-request', reqId: 'initial' });
+      retryAutoEffortState();
+    });
   });
   probeOpenProviders();
 })();

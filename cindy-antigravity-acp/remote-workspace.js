@@ -1111,6 +1111,7 @@ function startRemoteWorkspace(agyPath, host) {
       const sendSessionOpen = (mcpServers) => {
         if (finished || stopCode !== null || stdinEnded || agentExited || phase !== 'warming') return;
         const opened = { ...sessionRequest, params: { ...sessionRequest.params, mcpServers } };
+        autoEffort.request(opened);
         errorRelay.request(opened);
         requestUsageRelay.request(opened);
         toAgent(opened);
