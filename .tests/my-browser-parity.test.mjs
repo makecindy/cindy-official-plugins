@@ -16,7 +16,8 @@ const source=fs.readFileSync(new URL('../my-browser/extension/background.js',imp
 function harness(local={clientId:'fixture'},shared,options={}) {
   const tabs=shared?.tabs||new Map(),windows=shared?.windows||new Map([[1,{id:1,state:'normal'}]]),data={},calls=[];let next=10,nextWindow=500;
   const state={closeOnCreate:false};
-  const chrome={permissions:{contains:async()=>false},action:{onClicked:{addListener(){}}},runtime:{getURL:path=> 'chrome-extension://fixture/'+(path||''),getManifest:()=>({version:'0.4.42'}),onStartup:{addListener(){}},onInstalled:{addListener(){}},onMessage:{addListener(){}}},
+  const messageListeners=[];
+  const chrome={permissions:{contains:async()=>false},action:{onClicked:{addListener(){}},setBadgeText:async()=>{},setBadgeBackgroundColor:async()=>{}},runtime:{id:'fixture',getURL:path=> 'chrome-extension://fixture/'+(path||''),getManifest:()=>({version:'0.4.74'}),onStartup:{addListener(){}},onInstalled:{addListener(){}},onMessage:{addListener:fn=>messageListeners.push(fn)}},
     storage:{local:{get:async key=>({[key]:structuredClone(local[key])}),set:async value=>Object.assign(local,structuredClone(value)),remove:async keys=>{for(const k of [].concat(keys))delete local[k];}},session:{get:async key=>({[key]:structuredClone(data[key])}),set:async value=>Object.assign(data,structuredClone(value))}},
     tabs:{...(options.updates?{onUpdated:{addListener:fn=>options.updates.push(fn),removeListener(){}}}:{}),get:async id=>{if(!tabs.has(id))throw new Error('No tab');return {...tabs.get(id)};},query:async q=>[...tabs.values()].filter(t=>!q?.windowId || t.windowId===q.windowId).map(t=>({...t})),
       create:async({url,windowId=1,active=false})=>{const t={id:next++,url,windowId,status:'complete',active};if(state.closeOnCreate)queueMicrotask(()=>tabs.delete(t.id));if(active)for(const o of tabs.values())if(o.windowId===windowId)o.active=false;tabs.set(t.id,t);calls.push(['tabs.create',{url,windowId,active}]);return {...t};},
@@ -29,14 +30,14 @@ function harness(local={clientId:'fixture'},shared,options={}) {
   const context={chrome,MyBrowserPolicy:P,MyBrowserNetwork:{create:()=>({assertSupported,isReady:async()=>true,document:async()=> 'doc'})},fetch:async()=>({ok:true,json:async()=>({policy:P.defaults()})}),navigator:{userAgent:'Chrome/140'},URL,crypto:globalThis.crypto,TextEncoder,btoa,AbortController,
     // Timers fire at once by default; 'never' keeps idle timers and deadlines from firing.
     // 'manual' queues them in options.queue for the test to fire.
-    setTimeout(fn,ms){if(options.timers==='manual'){const t={fn,ms};options.queue.push(t);return t;}if(options.timers!=='never')queueMicrotask(fn);return 0;},
+    setTimeout(fn,ms){if(options.timers==='manual'){const t={fn,ms};options.queue.push(t);return t;}if(options.timers==='keep-long'){if(ms>=1500){const t={fn,ms};options.queue?.push(t);return t;}queueMicrotask(fn);return 0;}if(options.timers!=='never')queueMicrotask(fn);return 0;},
     clearTimeout(t){const i=options.queue?.indexOf(t);if(i>=0)options.queue.splice(i,1);}};
-  vm.runInNewContext(source.replace(/\nchain\(\);\s*$/,'')+'\nglobalThis.tabTest={handle};',context);
-  const run=(action,payload,policy=P.defaults())=>context.tabTest.handle({id:'job',action,payload},policy,{base:'http://fixture',session:'fixture'});
+  vm.runInNewContext(source.replace(/\nchain\(\);\s*$/,'')+'\nglobalThis.tabTest={handle,setBridge(b){bridge=b;},openAgentTask};',context);
+  const run=(action,payload,policy=P.defaults(),extra={})=>context.tabTest.handle({id:'job',action,payload,...extra},policy,{base:'http://fixture',session:'fixture'});
   // A tab the user has open in their own window, behind the one they are looking at.
   if(!shared)tabs.set(1,{id:1,url:'https://example.test/user',windowId:1,status:'complete',active:true});
   if(!shared)tabs.set(2,{id:2,url:'https://example.test/behind',windowId:1,status:'complete',active:false});
-  return {run,tabs,windows,calls,state,chrome,context};
+  return {run,tabs,windows,calls,state,chrome,context,messageListeners};
 }
 
 test('policy: open is a read like navigate; new actions need a tab id and bounded input',()=>{
@@ -315,4 +316,68 @@ test('another debugger holding the tab fails the attach; our own leftover is acc
   assert.equal(foreign.ok,false);assert.equal(foreign.error,'DEBUGGER_ATTACH_FAILED');
   message='Debugger is already attached to the tab with id: 1.';
   assert.equal((await h.run('cdp',{...tab,op:'begin'})).ok,true);
+});
+
+test('task-scoped marks keep taskId in the worker, survive screenshots and reloads, and open the active task',async()=>{
+  const queue=[],updates=[];
+  const h=harness(undefined,undefined,{timers:'keep-long',queue,updates});
+  const sent=[],requests=[];
+  h.chrome.tabs.sendMessage=async(tabId,message,options)=>{sent.push({tabId,message,options});return {ok:true};};
+  let openResponse={status:200,body:{ok:true}};
+  h.context.fetch=async(url,init)=>{
+    const path=new URL(url).pathname;
+    const body=init?.body?JSON.parse(init.body):undefined;
+    requests.push({path,body});
+    if(path==='/open-task')return {ok:openResponse.status>=200&&openResponse.status<300,json:async()=>openResponse.body};
+    return {ok:true,json:async()=>({policy:P.defaults()})};
+  };
+  const settle=()=>new Promise(r=>setImmediate(r));
+  const askOpen=(tabId,frameId=0)=>new Promise(resolve=>{
+    let handled=false;
+    for(const fn of h.messageListeners){
+      if(fn({type:'cindy-open-agent-task'},{id:'fixture',frameId,tab:{id:tabId}},r=>{handled=true;resolve(r);}))return;
+    }
+    if(!handled)resolve(null);
+  });
+
+  // Opening a page with job.taskId sends boolean task:true to the content script, never the raw id.
+  const opened=await h.run('open',{url:'https://example.test/task'},undefined,{taskId:'sess/alpha 1'});
+  await settle();
+  const markMsg=sent.find(s=>s.tabId===opened.tabId&&s.message.ms>0);
+  assert.equal(markMsg?.message?.task,true);
+  assert.equal('taskId' in (markMsg?.message||{}),false);
+
+  // Page reload and screenshot hide/restore preserve the task link.
+  for(const fn of updates)fn(opened.tabId,{status:'complete'});
+  await settle();
+  assert.equal(sent.filter(s=>s.tabId===opened.tabId&&s.message.ms>0).at(-1)?.message?.task,true);
+  await h.run('screenshot',{url:'https://example.test/task',tabId:opened.tabId},undefined,{});
+  await settle();
+  assert.equal(sent.filter(s=>s.tabId===opened.tabId&&s.message.ms>0).at(-1)?.message?.task,true);
+
+  // Non-top-frame senders cannot trigger task navigation.
+  assert.equal(await askOpen(opened.tabId,2),null);
+
+  // Connected host with open-task-v1 handles POST /open-task directly without opening a tab.
+  h.context.tabTest.setBridge({base:'http://127.0.0.1:18810',session:'sess-token',learning:true,ws:true,openTask:true});
+  same(await askOpen(opened.tabId),{ok:true});
+  same(requests.at(-1),{path:'/open-task',body:{taskId:'sess/alpha 1'}});
+  assert.equal(h.calls.some(c=>c[0]==='tabs.create'&&String(c[1].url).startsWith('cindy://')),false);
+
+  // Explicit host refusal (FORBIDDEN) must not fall back to cindy:// deep link.
+  openResponse={status:403,body:{ok:false,error:'FORBIDDEN'}};
+  same(await askOpen(opened.tabId),{ok:false,error:'FORBIDDEN'});
+  assert.equal(h.calls.some(c=>c[0]==='tabs.create'&&String(c[1].url).startsWith('cindy://')),false);
+
+  // WINDOW_UNAVAILABLE or host without open-task-v1 falls back to encoded cindy://session/<id>.
+  openResponse={status:503,body:{ok:false,error:'WINDOW_UNAVAILABLE'}};
+  same(await askOpen(opened.tabId),{ok:true,fallback:true});
+  same(h.calls.filter(c=>c[0]==='tabs.create').at(-1),['tabs.create',{url:'cindy://session/sess%2Falpha%201',windowId:1,active:false}]);
+
+  // Another task's unmark must not clear the current task's mark; the owning task's unmark does.
+  await h.run('unmark',{tabId:opened.tabId},undefined,{taskId:'other-task'});
+  assert.equal(sent.some(s=>s.tabId===opened.tabId&&s.message.clear===true),false);
+  await h.run('unmark',{tabId:opened.tabId},undefined,{taskId:'sess/alpha 1'});
+  assert.equal(sent.some(s=>s.tabId===opened.tabId&&s.message.clear===true),true);
+  same(await askOpen(opened.tabId),{ok:false,error:'NO_ACTIVE_TASK'});
 });
