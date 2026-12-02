@@ -126,6 +126,8 @@ const GUEST_WORKSPACE_ARG = '--cindy-guest-workspace';
 const AGENT_NAME = 'cindy-remote';
 /** The server that replaces the agent's own file and command tools; the task cannot run without it. */
 const EXEC_SERVER = 'cindy_exec';
+/** Cindy's scheduler MCP server; when mounted, agy's built-in `schedule` tool must not keep a turn open. */
+const SCHEDULER_SERVER = 'cindy_scheduler';
 /** First agy version this mode was checked against. */
 const MIN_VERSION = Object.freeze([1, 5, 13]);
 /** First agy version where custom agents incur the higher Gemini quota multiplier (antigravity-cli#1890). */
@@ -134,8 +136,9 @@ const CUSTOM_AGENT_HIGHER_RATE_MIN_VERSION = Object.freeze([1, 5, 17]);
 const FULL_TOOLS_MIN_VERSION = Object.freeze([1, 5, 18]);
 /** agy's own tools that touch no computer: they run at the model service or inside agy's session. */
 const BASIC_TOOLS = Object.freeze(['search_web', 'ask_question', 'update_steps']);
+const SCHEDULE_TOOL = 'schedule';
 const FULL_TOOLS = Object.freeze([
-  ...BASIC_TOOLS, 'schedule', 'invoke_subagent', 'manage_subagents', 'send_message',
+  ...BASIC_TOOLS, SCHEDULE_TOOL, 'invoke_subagent', 'manage_subagents', 'send_message',
 ]);
 const SUBAGENT_TOOL = 'invoke_subagent';
 /** First agy version the hooks were checked against; an older agy runs under the restricted agent. */
@@ -145,6 +148,7 @@ const HOOKS_SUBAGENT_TYPE = 'self';
 const HOOK_NAME = 'cindy-remote-workspace';
 /** Files in the launch directory's `.agents/`, where agy runs the hooks. */
 const HOOK_DENY_FILE = 'cindy-deny.json';
+const HOOK_SCHEDULE_DENY_FILE = 'cindy-deny-schedule.json';
 const HOOK_START_FILE = 'cindy-start.json';
 const HOOK_MARKER_FILE = 'cindy-hooks-loaded';
 /** Seconds agy gives a hook; one that takes longer stops the tool. */
@@ -152,6 +156,10 @@ const HOOK_TIMEOUT_SECONDS = 10;
 const HOOK_DENY_REASON =
   "This tool of Antigravity's own is turned off: the project of this task is on another computer. "
   + 'Use the tools of the cindy_exec MCP server (Bash, Read, Write, Edit) instead.';
+const HOOK_SCHEDULE_DENY_REASON =
+  "Antigravity's built-in schedule tool is turned off when cindy_scheduler is available: "
+  + 'it keeps the current Cindy turn open and blocks queued user messages and callbacks from other tasks. '
+  + 'End this turn to wait for callbacks (Cindy wakes this session automatically), or use cindy_scheduler for timers and recurring schedules.';
 /** `session/update` kinds that are the model's own output (a turn is under way). */
 const MODEL_OUTPUT_UPDATES = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan']);
 /** Names that can be written into the definition's YAML as they are. */
@@ -430,13 +438,17 @@ function removeStaleLaunchDirs(root, now = Date.now()) {
  * client's `systemPrompt` text, ends the body.
  */
 function agentDefinition(serverNames, { fullTools = false, instructions = '' } = {}) {
+  const hasScheduler = serverNames.includes(SCHEDULER_SERVER);
+  const tools = fullTools
+    ? (hasScheduler ? FULL_TOOLS.filter((tool) => tool !== SCHEDULE_TOOL) : FULL_TOOLS)
+    : BASIC_TOOLS;
   return [
     '---',
     `name: ${AGENT_NAME}`,
     'description: Works on a project that is on another computer, through the tools Cindy provides.',
     ...(fullTools ? ['inheritCustomizations: false'] : []),
     'tools:',
-    ...(fullTools ? FULL_TOOLS : BASIC_TOOLS).map((tool) => `  - ${tool}`),
+    ...tools.map((tool) => `  - ${tool}`),
     ...(fullTools ? ['agents:', `  - ${AGENT_NAME}.md`] : []),
     'mcpServers:',
     ...serverNames.map((name) => `  - name: ${name}`),
@@ -452,6 +464,7 @@ function agentDefinition(serverNames, { fullTools = false, instructions = '' } =
  */
 function remoteInstructions(serverNames, { subagentType = null, instructions = '' } = {}) {
   const others = serverNames.filter((name) => name !== EXEC_SERVER);
+  const hasScheduler = serverNames.includes(SCHEDULER_SERVER);
   return [
     'You are a coding agent running inside Cindy. The project you are working on is on another computer, not on this one.',
     '',
@@ -465,6 +478,9 @@ function remoteInstructions(serverNames, { subagentType = null, instructions = '
     '',
     '- Use the workspace path given in the conversation for file paths and as the directory of commands. Paths on this computer mean nothing for the project.',
     '- Search files with Bash (rg, find, ls). Read a file before you edit it, and make the smallest change that does the job.',
+    ...(hasScheduler
+      ? [`- Do not use Antigravity's built-in \`${SCHEDULE_TOOL}\` tool to wait or poll: it keeps the current Cindy turn open and blocks queued user messages and callbacks. End the turn to wait for callbacks from other tasks, or use \`${SCHEDULER_SERVER}\` for timers and recurring checks.`]
+      : []),
     '- Never say you read, changed or ran something unless the tool call for it succeeded. If a tool is refused or missing, say so instead of guessing.',
     '- Keep answers short and concrete: what you changed, and how you checked it.',
     '',
@@ -588,33 +604,48 @@ function hookCommands(platform = process.platform) {
     return {
       sessionStart: `type ${HOOK_START_FILE} && type nul > ${HOOK_MARKER_FILE}`,
       preToolUse: `type ${HOOK_DENY_FILE}`,
+      preToolUseSchedule: `type ${HOOK_SCHEDULE_DENY_FILE}`,
     };
   }
   return {
     sessionStart: `cat ${HOOK_START_FILE} && : > ${HOOK_MARKER_FILE}`,
     preToolUse: `cat ${HOOK_DENY_FILE}`,
+    preToolUseSchedule: `cat ${HOOK_SCHEDULE_DENY_FILE}`,
   };
 }
 
 /**
  * The hooks of a session under the default agent (see the top of this file): `PreToolUse` prints a
- * fixed `deny` for every tool `hookMatcher` names, `SessionStart` prints the instructions and leaves
- * the marker. Both only print files written here, from `.agents/`, where agy runs them.
+ * fixed `deny` for every tool `hookMatcher` names (and a dedicated `deny` for `schedule` when
+ * `cindy_scheduler` is mounted so a single turn cannot stay open and starve Cindy's queue),
+ * `SessionStart` prints the instructions and leaves the marker. Both only print files written here,
+ * from `.agents/`, where agy runs them.
  */
 function writeRemoteHooks(dir, serverNames, { instructions = '', platform = process.platform } = {}) {
   const agents = path.join(dir, '.agents');
+  const hasScheduler = serverNames.includes(SCHEDULER_SERVER);
   fs.mkdirSync(agents, { recursive: true });
   fs.writeFileSync(path.join(agents, HOOK_DENY_FILE), `${JSON.stringify({ decision: 'deny', reason: HOOK_DENY_REASON })}\n`, 'utf8');
+  if (hasScheduler) {
+    fs.writeFileSync(path.join(agents, HOOK_SCHEDULE_DENY_FILE), `${JSON.stringify({ decision: 'deny', reason: HOOK_SCHEDULE_DENY_REASON })}\n`, 'utf8');
+  }
   const text = remoteInstructions(serverNames, { subagentType: HOOKS_SUBAGENT_TYPE, instructions });
   fs.writeFileSync(path.join(agents, HOOK_START_FILE), `${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: text } }] })}\n`, 'utf8');
   const commands = hookCommands(platform);
+  const preToolUse = [{
+    matcher: hookMatcher(serverNames),
+    hooks: [{ type: 'command', command: commands.preToolUse, timeout: HOOK_TIMEOUT_SECONDS }],
+  }];
+  if (hasScheduler) {
+    preToolUse.push({
+      matcher: `^${SCHEDULE_TOOL}$`,
+      hooks: [{ type: 'command', command: commands.preToolUseSchedule, timeout: HOOK_TIMEOUT_SECONDS }],
+    });
+  }
   const hooks = {
     [HOOK_NAME]: {
       SessionStart: [{ type: 'command', command: commands.sessionStart, timeout: HOOK_TIMEOUT_SECONDS }],
-      PreToolUse: [{
-        matcher: hookMatcher(serverNames),
-        hooks: [{ type: 'command', command: commands.preToolUse, timeout: HOOK_TIMEOUT_SECONDS }],
-      }],
+      PreToolUse: preToolUse,
     },
   };
   fs.writeFileSync(path.join(agents, 'hooks.json'), `${JSON.stringify(hooks, null, 2)}\n`, 'utf8');
