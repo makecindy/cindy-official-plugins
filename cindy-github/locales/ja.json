@@ -1,7 +1,7 @@
 {
   "name": "GitHub",
   "description": "Cindy で GitHub のリポジトリ、Issue、PR、Actions を管理します。PR を作成するときはインタラクティブなカードで提出を手伝い、マージまで CI とレビューを自動でフォローします。この端末の GitHub ログインを使用。github.com に対応。",
-  "whenToUse": "github.com のリポジトリとリンクに使用します。PR には PR カードを使います。リリース、公開、デプロイ、CI/CD パイプラインが GitHub Actions の実行に対応する場合は、ポーリングせずに Actions カードで進捗を確認・フォローします。GitLab には GitLab を使います。",
+  "whenToUse": "github.com のリポジトリとリンクに使用します。Issue、PR、レビュー、ブランチ、コミット、ファイル、Actions、Release を確認・管理できます。PR の作成・フォローは PR カードで行います。リリース、公開、デプロイ、CI/CD パイプラインに対応する GitHub Actions の実行は、ポーリングせず Actions カードで確認・フォローします。GitLab には GitLab を使用してください。",
   "tools": {
     "list_tools": {
       "description": "issues、pulls、repo、commits、actions、releases、search、users、orgs、events、notifications、gists、git_data、reactions、meta を含む 117 個の GitHub 操作を一覧表示します。category なしではカテゴリ名・件数・説明を返し、category を指定するとそのカテゴリの全操作と説明・パラメータを返します。"

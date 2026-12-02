@@ -1,7 +1,7 @@
 {
   "name": "GitHub",
   "description": "Cindy에서 GitHub 저장소, Issue, PR, Actions를 관리하세요. PR을 만들 때 대화형 카드로 제출을 돕고, 병합까지 CI와 리뷰를 자동으로 팔로우합니다. 이 컴퓨터의 GitHub 로그인을 사용하며 github.com을 지원합니다.",
-  "whenToUse": "github.com 저장소와 링크에 사용합니다. PR은 PR 카드로 작업합니다. 릴리스, 게시, 배포, CI/CD 파이프라인이 GitHub Actions 실행에 해당하면 직접 반복 조회하지 말고 Actions 카드에서 진행 상황을 확인하거나 팔로우하세요. GitLab 프로젝트에는 GitLab을 사용하세요.",
+  "whenToUse": "github.com 저장소와 링크에서 이슈, PR, 리뷰, 브랜치, 커밋, 파일, Actions 및 릴리스를 조회하거나 관리합니다. PR을 제출하거나 팔로우할 때는 PR 카드를 사용하세요. 릴리스, 게시, 배포, CI/CD 파이프라인이 GitHub Actions에서 실행되면 직접 반복 조회하지 말고 Actions 카드에서 확인하거나 팔로우하세요. GitLab 프로젝트에는 GitLab을 사용하세요.",
   "tools": {
     "list_tools": {
       "description": "issues, pulls, repo, commits, actions, releases, search, users, orgs, events, notifications, gists, git_data, reactions, meta를 포함한 117개 GitHub 작업을 나열합니다. category를 생략하면 카테고리 이름, 개수, 설명을 반환하고, category를 지정하면 해당 카테고리의 모든 작업과 설명 및 매개변수를 반환합니다."
