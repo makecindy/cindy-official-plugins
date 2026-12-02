@@ -9266,6 +9266,57 @@ test('running Actions job has a motion-aware open arc, localized text and indepe
   assert.doesNotMatch(rt.lastCard(id).html, /Run tests/);
 });
 
+test('Actions renders the header status outside the log link and graph labels without leading dots', async () => {
+  const f = actionsFixture({workflows:{
+    'workflow.yml': 'jobs:\n  verify:\n    name: Verify\n  publish:\n    name: Publish\n    needs: verify\n'
+  }});
+  Object.assign(f.run,{path:'.github/workflows/workflow.yml',event:'push'});
+  f.job.status = 'in_progress';
+  f.job.conclusion = null;
+  f.jobs.push({id:2,name:'Publish',status:'queued',steps:[]});
+  const rt = createPrRuntime({github:f.github,hostApi:f.hostApi});
+  const {card_id:id} = (await actionsTool(rt,{repo:'octo/repo',run_id:6201})).reply.result;
+  const running = rt.lastCard(id).html;
+  assert.match(running, /<a href="https:\/\/github\.com\/octo\/repo\/actions\/runs\/6201"[^>]*>Build image<\/a><\/span><span[^>]*>运行中<\/span>/);
+  assert.match(running, /title="运行期间，作业总数可能增加。">已结束 0 \/ 2 个作业/);
+  assert.match(running, /font-size:11px;">排队中<\/span>/);
+  Object.assign(f.run,{status:'completed',conclusion:'failure'});
+  Object.assign(f.job,{status:'completed',conclusion:'failure'});
+  Object.assign(f.jobs[1],{status:'completed',conclusion:'skipped'});
+  await actionsTool(rt,{card_id:id});
+  const failed = rt.lastCard(id).html;
+  assert.match(failed, /<a href="[^"]+\/jobs?\/1"[^>]*>Build image<\/a><\/span><span[^>]*>失败<\/span>/);
+  assert.match(failed, /font-size:11px;">已跳过<\/span>/);
+  assert.doesNotMatch(failed, /title="运行期间，作业总数可能增加。"/);
+});
+
+test('Actions renders decision reasons and final results in four languages without exposing raw diagnostics', async () => {
+  const reasonKeys = {
+    idle:'actionsRuleIdle',filtered:'actionsRuleFiltered',allowed:'actionsRuleAllowed',
+    'awaiting receipt':'actionsRuleAwaitingReceipt','delivery uncertain':'actionsRuleDeliveryUncertain',
+    'retry deferred':'actionsRuleRetryDeferred','REST backoff until 2026-12-02T00:00:00.000Z':'actionsRuleRateLimited',
+    'Rule exited with status 3':'actionsRuleScriptFailed','rule or observation failed':'actionsRuleCheckFailed',
+    'gh-auth':'actionsGhAuth','future-private-reason':'actionsRuleCheckFailed',
+  };
+  for (const locale of ['zh-CN','en','ja','ko']) {
+    const rt = createRuntime({locale});
+    await rt.context.ensureLocale();
+    const words = rt.context.MESSAGES[locale];
+    for (const [reason,key] of Object.entries(reasonKeys)) {
+      const details = rt.context.actionsDetails({repo:'octo/repo',ruleLastResult:{reason}});
+      assert.ok(details.includes(words.actionsRuleDecision.replace('{result}',words[key])),locale + ': ' + reason);
+      assert.ok(!details.includes(reason),locale + ': leaked ' + reason);
+    }
+    const final = rt.context.actionsEventText({kind:'run_finished',state:'failure'});
+    assert.equal(final,words.actionsRunResult.replace('{state}',words.actionsState_failure));
+    assert.notEqual(final,words.actionsState_failure);
+    const count = rt.context.actionsCountSummary({total:3,done:1,terminal:false});
+    assert.ok(count.includes(words.actionsProgressMayGrow));
+    assert.ok(count.includes(words.actionsObservedProgress.replace('{finished}','1').replace('{total}','3')));
+    assert.ok(!rt.context.actionsCountSummary({total:3,done:3,terminal:true}).includes(words.actionsProgressMayGrow));
+  }
+});
+
 test('independent Actions card opens an exact URL or repo and run ID without starting follow-up', async () => {
   const f = actionsFixture();
   const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi });
@@ -9435,9 +9486,9 @@ test('Actions run summary shows a shortened display title and a count, with jobs
   const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi });
   const { card_id } = (await actionsTool(rt, { repo: 'octo/repo', run_id: 6201 })).reply.result;
   const main = rt.lastCard(card_id).html;
-  assert.match(main, /Fixture release<\/span>.*>bbbbbbbb<\/div>/s);
+  assert.match(main, /Fixture release<\/a>.*>bbbbbbbb<\/div>/s);
   assert.match(main, /color:light-dark\(#2660a5,#8ab8f3\)">运行中<\/span>/);
-  assert.match(main, /已结束 0 \/ 已登记 3 个作业/);
+  assert.match(main, /已结束 0 \/ 3 个作业/);
   assert.doesNotMatch(main, new RegExp(sourceSha));
   assert.doesNotMatch(main, /style="--actions-wire-wide:1/);
   await rt.click(card_id, 'actions:more');
@@ -9618,7 +9669,7 @@ test('unknown workflow or matrix preserves real jobs with no inferred edge', asy
     const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi });
     const { card_id: id } = (await actionsTool(rt, { repo: 'octo/repo', run_id: 6201 })).reply.result;
     const main = rt.lastCard(id).html;
-    assert.match(main, /已结束 1 \/ 已登记 2 个作业/);
+    assert.match(main, /已结束 1 \/ 2 个作业/);
     assert.match(main, /build \(linux\)/);
     assert.doesNotMatch(main, /release · 排队中/);
     const edges = (main.match(/style="--actions-wire-wide:1/g) || []).length;
@@ -9635,7 +9686,7 @@ test('Actions shows observed counts for pending empty and dense runs without lis
     const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi });
     const { card_id: id } = (await actionsTool(rt, { repo: 'octo/repo', run_id: 6201 })).reply.result;
     const front = rt.lastCard(id).html;
-    assert.match(front, new RegExp('已结束 ' + count + ' / 已登记 ' + count));
+    assert.match(front, new RegExp('已结束 ' + count + ' / ' + count));
     assert.doesNotMatch(front, /data-ghost-action="actions:graphpage:/);
     await rt.click(id, 'actions:more');
     assert.doesNotMatch(rt.lastCard(id).html, /Package 49|data-ghost-action="actions:jobs:all"/);
@@ -9876,7 +9927,9 @@ test('Actions preserves cancelled job event IDs with distinct copy and marks exh
   assert.equal(end.delivery,'unknown');
   assert.deepEqual(end.pending_notices,[]);
   assert.equal(f.schedules.get('actions-sch-1').status,'paused');
-  assert.match(rt.lastCard(a.card_id).html,/无法确定是否送达/);
+  assert.match(rt.lastCard(a.card_id).html,/最近一次规则判定：无法确定是否送达/);
+  assert.doesNotMatch(rt.lastCard(a.card_id).html,/delivery uncertain/);
+  assert.match(rt.lastCard(a.card_id).html,/>运行已通过<\/div>/);
   assert.match(rt.lastCard(a.card_id).html,/作业已取消：Verify/);
 });
 

@@ -87,7 +87,19 @@ var MESSAGES = {
     actionsAttempt: "第 {attempt} 次尝试",
     actionsStepProgress: "已结束 {finished}/{total} 个步骤",
     actionsStepUnknown: "步骤总数尚未核实",
-    actionsObservedProgress: "当前已读：已结束 {finished} / 已登记 {total} 个作业",
+    actionsObservedProgress: "已结束 {finished} / {total} 个作业",
+    actionsProgressMayGrow: "运行期间，作业总数可能增加。",
+    actionsRuleDecision: "最近一次规则判定：{result}",
+    actionsRuleIdle: "没有需要通知的新变化",
+    actionsRuleFiltered: "规则未选中本次事件",
+    actionsRuleAllowed: "已发现需要通知的事件",
+    actionsRuleAwaitingReceipt: "正在等待送达回执",
+    actionsRuleDeliveryUncertain: "无法确定是否送达",
+    actionsRuleRetryDeferred: "等待下次重试",
+    actionsRuleRateLimited: "GitHub 请求受限，暂缓检查",
+    actionsRuleScriptFailed: "规则脚本未能完成检查",
+    actionsRuleCheckFailed: "暂时无法完成检查",
+    actionsRunResult: "运行{state}",
     actionsJobProgress: "{finished}/{total} 个作业已结束",
     actionsGraphMinutes: "{minutes} 分 {seconds} 秒",
     actionsGraphSeconds: "{seconds} 秒",
@@ -104,7 +116,6 @@ var MESSAGES = {
     actionsGraphNext: "下一页",
     actionsOriginalTitle: "原始运行标题",
     actionsFollowPrompt: "检查运行进度",
-    actionsRuleDecision: "最近一次过滤结果",
     actionsFollowReport: "用原会话内的普通消息简短报告 pending_notices，只附上每项返回的 marker。先确认同一 marker 尚未出现在本会话的助手消息中，禁止重复投递、修改运行或部署。没有待处理消息时保持静默。",
     actionsAllJobs: "全部作业",
     actionsApproval: "正在等待环境批准",
@@ -359,7 +370,19 @@ var MESSAGES = {
     actionsAttempt: "Attempt {attempt}",
     actionsStepProgress: "{finished}/{total} steps finished",
     actionsStepUnknown: "Step total unavailable",
-    actionsObservedProgress: "Observed: {finished} finished / {total} registered jobs",
+    actionsObservedProgress: "{finished} of {total} jobs finished",
+    actionsProgressMayGrow: "The total may increase while the run is in progress.",
+    actionsRuleDecision: "Last rule decision: {result}",
+    actionsRuleIdle: "No new changes to report",
+    actionsRuleFiltered: "The rule excluded these events",
+    actionsRuleAllowed: "Found events to report",
+    actionsRuleAwaitingReceipt: "Waiting for delivery confirmation",
+    actionsRuleDeliveryUncertain: "Delivery could not be confirmed",
+    actionsRuleRetryDeferred: "Waiting to retry",
+    actionsRuleRateLimited: "Checking paused due to GitHub rate limits",
+    actionsRuleScriptFailed: "The rule script could not complete the check",
+    actionsRuleCheckFailed: "Could not complete the check",
+    actionsRunResult: "Run result: {state}",
     actionsJobProgress: "{finished}/{total} jobs finished",
     actionsGraphMinutes: "{minutes}m {seconds}s",
     actionsGraphSeconds: "{seconds}s",
@@ -376,7 +399,6 @@ var MESSAGES = {
     actionsGraphNext: "Next",
     actionsOriginalTitle: "Original run title",
     actionsFollowPrompt: "Check run progress",
-    actionsRuleDecision: "Last rule decision",
     actionsFollowReport: "Report pending_notices briefly in the original conversation and include each returned marker. Skip markers already posted by the assistant in this conversation. Do not change the run or deploy. Stay silent when there are no pending notices.",
     actionsAllJobs: "All jobs",
     actionsApproval: "Waiting for environment approval",
@@ -631,7 +653,19 @@ var MESSAGES = {
     actionsAttempt: "試行 {attempt}",
     actionsStepProgress: "完了したステップ {finished}/{total}",
     actionsStepUnknown: "ステップ総数は未確認",
-    actionsObservedProgress: "確認済み：完了 {finished} / 登録済み {total} ジョブ",
+    actionsObservedProgress: "{total} 件中 {finished} 件のジョブが終了",
+    actionsProgressMayGrow: "実行中はジョブの総数が増える場合があります。",
+    actionsRuleDecision: "ルールの最終判定：{result}",
+    actionsRuleIdle: "通知する新しい変更はありません",
+    actionsRuleFiltered: "今回のイベントはルールの対象外です",
+    actionsRuleAllowed: "通知するイベントが見つかりました",
+    actionsRuleAwaitingReceipt: "配信の確認を待っています",
+    actionsRuleDeliveryUncertain: "配信を確認できませんでした",
+    actionsRuleRetryDeferred: "再試行を待っています",
+    actionsRuleRateLimited: "GitHub の利用制限により確認を一時停止しています",
+    actionsRuleScriptFailed: "ルールスクリプトで確認を完了できませんでした",
+    actionsRuleCheckFailed: "確認を完了できませんでした",
+    actionsRunResult: "実行結果：{state}",
     actionsJobProgress: "{finished}/{total} 件のジョブが完了",
     actionsGraphMinutes: "{minutes}分{seconds}秒",
     actionsGraphSeconds: "{seconds}秒",
@@ -648,7 +682,6 @@ var MESSAGES = {
     actionsGraphNext: "次のページ",
     actionsOriginalTitle: "実行の元のタイトル",
     actionsFollowPrompt: "実行状況を確認",
-    actionsRuleDecision: "ルールの最終判定",
     actionsFollowReport: "pending_notices をこの会話に短く報告し、各 marker を添えます。すでにアシスタントが投稿した marker は再送しません。実行やデプロイは変更せず、未処理通知がなければ応答しません。",
     actionsAllJobs: "すべてのジョブ",
     actionsApproval: "環境の承認待ち",
@@ -903,7 +936,19 @@ var MESSAGES = {
     actionsAttempt: "시도 {attempt}",
     actionsStepProgress: "완료된 단계 {finished}/{total}",
     actionsStepUnknown: "단계 수 미확인",
-    actionsObservedProgress: "현재 확인: 완료 {finished} / 등록된 작업 {total}",
+    actionsObservedProgress: "작업 {total}개 중 {finished}개 종료",
+    actionsProgressMayGrow: "실행 중에는 전체 작업 수가 늘어날 수 있습니다.",
+    actionsRuleDecision: "최근 규칙 결과: {result}",
+    actionsRuleIdle: "알릴 새 변경 사항 없음",
+    actionsRuleFiltered: "규칙에서 이 이벤트를 제외함",
+    actionsRuleAllowed: "알릴 이벤트를 찾음",
+    actionsRuleAwaitingReceipt: "전송 확인을 기다리는 중",
+    actionsRuleDeliveryUncertain: "전송 여부를 확인할 수 없음",
+    actionsRuleRetryDeferred: "재시도 대기 중",
+    actionsRuleRateLimited: "GitHub 요청 제한으로 확인을 잠시 쉬는 중",
+    actionsRuleScriptFailed: "규칙 스크립트가 확인을 완료하지 못함",
+    actionsRuleCheckFailed: "확인을 완료할 수 없음",
+    actionsRunResult: "실행 결과: {state}",
     actionsJobProgress: "작업 {finished}/{total}개 완료",
     actionsGraphMinutes: "{minutes}분 {seconds}초",
     actionsGraphSeconds: "{seconds}초",
@@ -920,7 +965,6 @@ var MESSAGES = {
     actionsGraphNext: "다음 페이지",
     actionsOriginalTitle: "원래 실행 제목",
     actionsFollowPrompt: "실행 진행 확인",
-    actionsRuleDecision: "최근 규칙 결과",
     actionsFollowReport: "pending_notices를 원래 대화에 간단히 보고하고 각 marker를 넣습니다. 이미 이 대화의 어시스턴트 메시지에 있는 marker는 재전송하지 않습니다. 실행이나 배포를 변경하지 않고 대기 알림이 없으면 응답하지 않습니다.",
     actionsAllJobs: "모든 작업",
     actionsApproval: "환경 승인 대기 중",
@@ -9869,9 +9913,9 @@ function actionsTileFrame(glyphHtml, color, background) {
     ';background:' + background + '">' + glyphHtml + '</div>';
 }
 
-function actionsHeader(tile, titleHtml, metaParts) {
+function actionsHeader(tile, titleHtml, statusHtml, metaParts) {
   var titleRow = '<div style="display:flex;align-items:baseline;gap:2px 8px;flex-wrap:wrap;justify-content:space-between">' +
-    '<span style="min-width:0;font-size:14px;line-height:20px;font-weight:500">' + titleHtml + '</span></div>';
+    '<span style="flex:1;min-width:0;font-size:14px;line-height:20px;font-weight:500">' + titleHtml + '</span>' + statusHtml + '</div>';
   var meta = metaParts.length ? '<div style="margin-top:2px;font-size:12px;line-height:16px;color:var(--text-secondary)">' +
     metaParts.join(PR_SEP) + '</div>' : '';
   return '<div style="display:flex;align-items:center;gap:12px;padding:14px 12px 14px 16px">' + tile +
@@ -9892,6 +9936,10 @@ function actionsFrame(body, extraStyle) {
     (extraStyle || '') + '">' + body + '</div>';
 }
 
+function actionsProgressTitle() {
+  return ' title="' + prEsc(t('actionsProgressMayGrow')) + '"';
+}
+
 function actionsCountSummary(view) {
   var rows = [view.total === null ? t('actionsCountUnknown') : (view.terminal ? t('actionsGraphJobs', {count:view.total}) : t('actionsCurrentCount', {count:view.total}))];
   if (Number.isSafeInteger(view.done)) rows[0] = t('actionsObservedProgress', {finished:view.done,total:view.total});
@@ -9901,7 +9949,9 @@ function actionsCountSummary(view) {
     var time = Date.parse(field[0]);
     if (Number.isFinite(time)) rows.push(field[1] + ' · ' + format.format(time));
   }
-  return rows.map(function (row) { return '<div>' + prEsc(row) + '</div>'; }).join('');
+  return rows.map(function (row, index) {
+    return '<div' + (!index && !view.terminal && view.total !== null ? actionsProgressTitle() : '') + '>' + prEsc(row) + '</div>';
+  }).join('');
 }
 
 function actionsRender(card) {
@@ -9941,10 +9991,9 @@ function actionsRender(card) {
   var title = prEsc(heading);
   if (card.runId) {
     var destination = actionsUrl(card) + (card.countView ? '/attempts/' + card.countView.attempt : '') + (logJob ? '/job/' + logJob.id : '');
-    title = '<a href="' + prEsc(destination) + '" style="--actions-title:1;display:flex;align-items:baseline;gap:6px;text-decoration:underline;text-decoration-color:var(--border-default)">' +
-      '<span style="flex:1;min-width:0;white-space:normal">' + title + '</span>' + (statusHtml ? ' · ' + statusHtml : '') + '</a>';
+    title = '<a href="' + prEsc(destination) + '" style="text-decoration:underline;text-decoration-color:var(--border-default)">' + title + '</a>';
   }
-  var content = actionsHeader(tile, title, meta);
+  var content = actionsHeader(tile, title, statusHtml, meta);
   var notice = card.note !== t('actionsFollowApprovalNotice') && card.note;
   if (notice || summary) content += '<div style="padding:0 16px 12px">' +
     (notice ? '<div style="' + ACTIONS_SECONDARY + '">' + prEsc(notice) + '</div>' : '') + summary + '</div>';
@@ -9972,7 +10021,6 @@ var ACTIONS_CARD_STYLE = '<style>' + PR_BASE_CSS +
   'div[style*="--actions-graph:1"]>[style*="--actions-graph-node:"]{position:absolute;z-index:1;left:var(--wide-x);top:var(--wide-y);width:var(--wide-w)}' +
   'span[style*="--actions-wire-"]{position:absolute;display:block;color:var(--wire-color);pointer-events:none}' +
   'span[style*="--actions-wire-small"],span[style*="--actions-node-stem:"]{display:none}' +
-  'span:has(>a[style*="--actions-title:"]){flex:1;min-width:0}' +
   '@keyframes actionsRunSpin{to{transform:rotate(1turn)}}' +
   'span[style*="--actions-run-arc:1"]{animation:actionsRunSpin 1.2s linear infinite;transform-origin:center}' +
   '@media(prefers-reduced-motion:reduce){span[style*="--actions-run-arc:1"]{animation:none}}' +
@@ -10099,7 +10147,7 @@ function actionsGraphNode(node, css, outgoing, expanded) {
   }
   var inner = '<span style="--actions-node-label:1;color:' + labelTone + '">' + icon + title +
     (caption ? '<span style="color:var(--text-secondary);font-size:11px;' + (duration ? 'white-space:nowrap' : '') + '">' +
-      (expandable ? '' : ' · ') + prEsc(caption) + '</span>' : '') + '</span>';
+      prEsc(caption) + '</span>' : '') + '</span>';
   if (outgoing) inner += '<span style="--actions-node-stem:1;--wire-color:' + actionsGraphWireColor(state) +
     (state === 'skipped' ? ';--actions-stem-dashed:1' : '') + '"></span>';
   var style = '--actions-graph-node:1;' + css;
@@ -10273,7 +10321,8 @@ function actionsRunSummary(card) {
   } else if (!run.terminal && run.jobs.length) {
     overview = t('actionsObservedProgress', {finished:finished,total:run.jobs.length});
   }
-  var info = overview ? '<div style="' + ACTIONS_SECONDARY + '">' + prEsc(overview) + '</div>' : '';
+  var info = overview ? '<div style="' + ACTIONS_SECONDARY + '"' + (!run.terminal ? actionsProgressTitle() : '') +
+    '>' + prEsc(overview) + '</div>' : '';
   failures.slice(0, 1).forEach(function (job) {
     var step = job.failedStep || (job.steps.find(function (item) { return actionsJobFailed(item.state); }) || {}).name;
     info += '<div style="white-space:pre-wrap">' + prEsc(t('actionsFailedJobs', {jobs:job.name}) + (step ? ' · ' + step : '')) + '</div>';
@@ -10335,6 +10384,21 @@ function actionsDetailsJobs(run) {
   return lines + (partial ? '<div>' + prEsc(t('actionsPartial')) + '</div>' : '');
 }
 
+function actionsRuleReason(reason) {
+  switch (reason) {
+    case 'idle': return t('actionsRuleIdle');
+    case 'filtered': return t('actionsRuleFiltered');
+    case 'allowed': return t('actionsRuleAllowed');
+    case 'awaiting receipt': return t('actionsRuleAwaitingReceipt');
+    case 'delivery uncertain': return t('actionsRuleDeliveryUncertain');
+    case 'retry deferred': return t('actionsRuleRetryDeferred');
+    case 'gh-auth': return t('actionsGhAuth');
+  }
+  if (typeof reason === 'string' && /^REST backoff(?: |$)/.test(reason)) return t('actionsRuleRateLimited');
+  if (typeof reason === 'string' && /^(Rule |Choose a local rule|Custom rule requires)/.test(reason)) return t('actionsRuleScriptFailed');
+  return t('actionsRuleCheckFailed');
+}
+
 function actionsDetails(card) {
   var run = card.snapshot;
   var metadata = [card.repo, card.runId && '#' + card.runId, run && run.branch, card.sha && card.sha.slice(0, 8)];
@@ -10359,8 +10423,7 @@ function actionsDetails(card) {
   if (run && run.checkedAt) lines += '<div>' + prEsc(t('actionsLastChecked')) + ' ' +
     prEsc(new Date(run.checkedAt).toLocaleString(currentLocale(), { month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false })) + '</div>';
   if (card.following || card.note === t('actionsFollowApprovalNotice')) lines += '<div>' + prEsc(t('actionsFollowApprovalNotice')) + '</div>';
-  if (card.ruleLastResult) lines += '<div>' + prEsc(card.ruleLastResult.reason === 'gh-auth' ? t('actionsGhAuth') :
-    t('actionsRuleDecision') + ' · ' + card.ruleLastResult.reason) + '</div>';
+  if (card.ruleLastResult) lines += '<div>' + prEsc(t('actionsRuleDecision', {result:actionsRuleReason(card.ruleLastResult.reason)})) + '</div>';
   var uncertain = card.uncertain || [];
   if (uncertain.length) lines += '<div style="margin-top:8px">' + prEsc(t('actionsDeliveryUncertain')) + '</div>' +
     uncertain.slice(0, 8).map(function (event) { return '<div>' + prEsc(event.text) + '</div>'; }).join('');
@@ -10436,6 +10499,7 @@ function actionsEventText(event) {
     if (event.state === 'cancelled') return t('actionsCancelledJob', {job:event.jobName});
     return t('actionsFailedJobs', {jobs:event.jobName}) + (event.step ? ' · ' + event.step : '');
   }
+  if (event.kind === 'run_finished') return t('actionsRunResult', {state:actionsLabel(event.state)});
   return actionsLabel(event.state);
 }
 
