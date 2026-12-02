@@ -1152,6 +1152,37 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     void server;
   });
 
+  if (official) test('remote-workspace mode blocks built-in schedule when cindy_scheduler is mounted', async (t) => {
+    const remote = (await import(pathToFileURL(path.join(root, 'remote-workspace.js')).href)).default;
+    const withScheduler = ['cindy_exec', 'cindy_scheduler'];
+
+    // 1.5.18 restricted-agent definition drops `schedule` and tells the model to use cindy_scheduler / end turn.
+    const defWith = remote.agentDefinition(withScheduler, { fullTools: true });
+    assert.doesNotMatch(defWith, /^  - schedule$/m);
+    assert.match(defWith, /^  - invoke_subagent$/m);
+    assert.match(defWith, /Do not use Antigravity's built-in `schedule` tool/);
+    const defWithout = remote.agentDefinition(['cindy_exec'], { fullTools: true });
+    assert.match(defWithout, /^  - schedule$/m);
+    assert.doesNotMatch(defWithout, /Do not use Antigravity's built-in `schedule` tool/);
+
+    // 1.5.19+ default-agent hooks add a dedicated PreToolUse deny rule for `schedule` on POSIX and Windows.
+    for (const [platform, prefix] of [['darwin', 'cat'], ['win32', 'type']]) {
+      const launchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-sched-hooks-'));
+      t.after(() => fs.rmSync(launchDir, { recursive: true, force: true }));
+      remote.writeRemoteHooks(launchDir, withScheduler, { platform });
+      const agentsDir = path.join(launchDir, '.agents');
+      const hooks = JSON.parse(fs.readFileSync(path.join(agentsDir, 'hooks.json'), 'utf8'))['cindy-remote-workspace'];
+      assert.equal(hooks.PreToolUse.length, 2);
+      assert.equal(hooks.PreToolUse[1].matcher, '^schedule$');
+      assert.equal(hooks.PreToolUse[1].hooks[0].command, `${prefix} cindy-deny-schedule.json`);
+      const denyPayload = JSON.parse(fs.readFileSync(path.join(agentsDir, 'cindy-deny-schedule.json'), 'utf8'));
+      assert.equal(denyPayload.decision, 'deny');
+      assert.match(denyPayload.reason, /cindy_scheduler/);
+      const startPayload = JSON.parse(fs.readFileSync(path.join(agentsDir, 'cindy-start.json'), 'utf8'));
+      assert.match(startPayload.injectSteps[0].systemMessage.systemMessage, /Do not use Antigravity's built-in `schedule` tool/);
+    }
+  });
+
   if (official) test('remote-workspace mode under hooks does not show a call its hook stopped and goes on', async (t) => {
     const session = hookedSession(t, { FAKE_AGY_SCRIPT: 'hook-denied' });
     await openHooked(session);
