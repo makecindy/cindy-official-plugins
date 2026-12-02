@@ -29,9 +29,7 @@ const manifest = JSON.parse(
   readFileSync(new URL('../cindy-github/ghost.json', import.meta.url), 'utf8'),
 );
 
-test('legacy repair is disclosed in release notes and the four-language pr_card tool contract', () => {
-  assert.match(manifest.releaseNotes, /Node\.js 18\+/);
-  assert.match(manifest.releaseNotes, /跟进待修复/);
+test('legacy repair is disclosed in the four-language pr_card tool contract', () => {
   const base = manifest.tools.find(tool => tool.name === 'pr_card').description;
   for (const locale of ['zh-CN', 'en', 'ja', 'ko']) {
     const catalog = JSON.parse(readFileSync(new URL(`../cindy-github/locales/${locale}.json`, import.meta.url), 'utf8'));
@@ -104,7 +102,7 @@ test('manifest pins host GitHub login injection to the GitHub API', () => {
   assert.deepEqual(manifest.agent, { hostTools: ['scheduler'] });
   assert.equal(manifest.node.entry, 'node/follow.cjs');
   const auth = manifest.network?.secrets?.find((secret) => secret.key === 'github_pat');
-  assert.equal(manifest.version, '1.7.0');
+  assert.equal(manifest.version, '1.7.1');
   assert.deepEqual(auth, {
     key: 'github_pat',
     label: 'GitHub 登录',
@@ -9584,7 +9582,7 @@ test('Actions text intent starts only a verified unique schedule and reuses the 
   assert.equal(f.schedules.get('actions-sch-1').targetSessionId, 's1');
   assert.deepEqual(results[0].reply.result.pending_notices.map(event => event.id), ['1:failure:1']);
   const foreign = (await actionsTool(rt, { session_context: { session_id: 's2' }, ...target, follow: true })).reply.result;
-  assert.equal(foreign.follow_state, 'unverified');
+  assert.equal(foreign.follow_state, 'existing_task');
   assert.equal(foreign.following, false);
   assert.equal(f.schedules.size, 1);
   assert.ok(results.every(row => row.reply.result.following));
@@ -9877,7 +9875,7 @@ test('Actions follow keeps one owner and unconfirmed facts across restart, limit
   assert.equal(f.hostCalls.filter((tool) => tool === 'schedule_create').length, 1);
   const other = await actionsTool(rt, { session_context: { session_id: 's2' }, repo: 'octo/repo', run_id: 6201 });
   await rt.click(other.callId, 'actions:follow', { sessionId: 's2' });
-  assert.match(rt.lastCard(other.callId).html, /无法.*跟进|跟进待核实/);
+  assert.match(rt.lastCard(other.callId).html, /其他任务正在跟进/);
   assert.equal(f.schedules.size, 1);
 
   const restarted = createPrRuntime({ github: f.github, hostApi: f.hostApi, now: f.now, files: rt.files });
@@ -10064,6 +10062,101 @@ test('Actions uses exact hook ownership, not the translated prompt or appended s
     await rt.click(started.card_id,'actions:stop');
     assert.equal(row.status,recognized?'paused':'active',variant);
     assert.equal(f.schedules.size,1,variant);
+  }
+});
+
+test('Actions returns a read-only reference to the verified task with an active or paused follow', async () => {
+  for (const status of ['active', 'paused']) {
+    const f = actionsFixture();
+    const rt = createPrRuntime({github:f.github,hostApi:f.hostApi});
+    const args = {repo:'octo/repo',run_id:6201,follow:true,follow_rule:'custom'};
+    const first = (await actionsTool(rt,args)).reply.result;
+    assert.equal(first.follow_state,'active');
+    const row = f.schedules.get('actions-sch-1');
+    row.status = status;
+    row.preRunHook.command = row.preRunHook.command.replace(/"([^"]+)"/, "'$1'") + ' --rule-file "/home/fixture/example.cjs"';
+    const ownerBefore = JSON.stringify(row);
+    const before = f.hostCalls.length;
+    const second = await actionsTool(rt,{...args,follow_rule:'exceptions',session_context:{session_id:'s2'}});
+    assert.equal(second.reply.result.disposition,'existing_task');
+    assert.equal(second.reply.result.follow_state,'existing_task');
+    assert.equal(second.reply.result.following,false);
+    assert.equal(second.reply.result.owner_session_id,'s1');
+    assert.equal(second.reply.result.owner_card_id,first.card_id);
+    assert.equal(second.reply.result.task_url,'cindy://session/s1');
+    assert.match(second.reply.result.next,/不要在回复中重复显示 task_url/);
+    assert.equal(second.reply.result.read_error,undefined);
+    assert.deepEqual(second.reply.result.pending_notices,[]);
+    const html = rt.lastCard(second.callId).html;
+    assert.match(html,/其他任务正在跟进/);
+    assert.equal(html.includes('跟进已暂停'),status==='paused');
+    assert.match(html,/data-ghost-action="actions:open-task" data-ghost-session-link="cindy:\/\/session\/s1"/);
+    assert.doesNotMatch(html,/data-ghost-action="actions:(follow|stop)"/);
+    assert.ok(f.hostCalls.slice(before).every(tool => ['schedule_list','schedule_get'].includes(tool)));
+    assert.equal(f.schedules.size,1);
+    assert.equal(JSON.stringify(row),ownerBefore);
+    const refreshed = await actionsTool(rt,{ card_id:second.callId,session_context:{session_id:'s2'} });
+    assert.equal(refreshed.reply.result.follow_state,'existing_task');
+    await rt.click(second.callId,'actions:open-task',{sessionId:'s2'});
+    assert.equal(rt.agentRuns.at(-1)?.event.task_url,'cindy://session/s1');
+    assert.equal(rt.agentRuns.at(-1)?.event.action,'open-task');
+    await rt.click(second.callId,'actions:stop',{sessionId:'s2'});
+    assert.equal(JSON.stringify(row),ownerBefore);
+    f.schedules.delete(row.id);
+    await rt.click(second.callId,'actions:open-task',{sessionId:'s2'});
+    assert.equal(rt.agentRuns.length,1, 'never navigate to an owner that disappeared');
+    assert.doesNotMatch(rt.lastCard(second.callId).html,/data-ghost-session-link/);
+  }
+});
+
+test('Actions reuses the same owner card and does not create a second subscription in the same task', async () => {
+  const f = actionsFixture();
+  const rt = createPrRuntime({github:f.github,hostApi:f.hostApi});
+  const args = {repo:'octo/repo',run_id:6201,follow:true};
+  const first = (await actionsTool(rt,args)).reply.result;
+  const repeat = (await actionsTool(rt,args)).reply.result;
+  assert.equal(repeat.card_id,first.card_id);
+  assert.equal(repeat.follow_state,'active');
+  const other = await actionsTool(rt,{repo:'octo/repo',run_id:6201,session_context:{session_id:'s2'}});
+  const files = [...rt.files.entries()].filter(([path]) => path.startsWith('actions-cards/'));
+  const [path, record] = files.find(([,raw]) => JSON.parse(raw).id === other.callId);
+  rt.files.set(path,JSON.stringify({...JSON.parse(record),sessionId:'s1'}));
+  const duplicate = await actionsTool(rt,{card_id:other.callId,follow:true});
+  assert.equal(duplicate.reply.result.follow_state,'existing_task');
+  assert.equal(duplicate.reply.result.owner_session_id,'s1');
+  assert.equal(duplicate.reply.result.owner_card_id,first.card_id);
+  assert.equal(duplicate.reply.result.task_url,undefined);
+  assert.match(rt.cards(other.callId).at(-1).html,/本会话已有另一张卡在跟进/);
+  assert.doesNotMatch(rt.cards(other.callId).at(-1).html,/data-ghost-session-link/);
+  assert.equal(f.hostCalls.filter(tool => tool==='schedule_create').length,1);
+  assert.equal(f.schedules.size,1);
+});
+
+test('Actions names unverified automations without granting ownership or writing schedules', async () => {
+  for (const variant of ['custom-prompt','wrong-card','wrong-run','no-recurring','wrong-launcher','extra-arguments','changed-id','multiple']) {
+    const f = actionsFixture();
+    const rt = createPrRuntime({github:f.github,hostApi:f.hostApi});
+    const args = {repo:'octo/repo',run_id:6201,follow:true};
+    const first = (await actionsTool(rt,args)).reply.result;
+    const row = f.schedules.get('actions-sch-1');
+    row.name = 'Fixture follow-up ' + variant;
+    const url = 'https://github.com/octo/repo/actions/runs/6201';
+    if (variant==='custom-prompt') row.prompt = 'Read ' + url;
+    if (variant==='wrong-card') row.prompt = row.prompt.replace(first.card_id,'different-card');
+    if (variant==='wrong-run') row.prompt = 'Related: ' + url + '\n' + row.prompt.replace('/6201','/6202');
+    if (variant==='no-recurring') row.recurring = false;
+    if (variant==='wrong-launcher') row.preRunHook.command = row.preRunHook.command.replace('/approved','/unapproved');
+    if (variant==='extra-arguments') row.preRunHook.command += ' --unexpected';
+    if (variant==='changed-id') f.onGet(() => { row.id = 'changed-schedule'; });
+    if (variant==='multiple') f.schedules.set('second',{...row,id:'second'});
+    const before = f.hostCalls.length;
+    const second = await actionsTool(rt,{...args,session_context:{session_id:'s2'}});
+    const res = second.reply.result;
+    assert.equal(res.follow_state,'unverified',variant);
+    assert.ok(res.read_error.includes(row.name),variant);
+    assert.equal(res.task_url,undefined,variant);
+    assert.doesNotMatch(rt.lastCard(second.callId).html,/data-ghost-session-link/,variant);
+    assert.ok(f.hostCalls.slice(before).every(tool => ['schedule_list','schedule_get'].includes(tool)),variant);
   }
 });
 

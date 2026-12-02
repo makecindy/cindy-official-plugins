@@ -1,7 +1,7 @@
 {
   "name": "GitHub",
   "description": "在 Cindy 中管理 GitHub 仓库、Issues、PR 和 Actions。提交 PR 时显示交互卡片，帮你发出 PR，并自动跟进 CI 和评审直到合并。默认使用本机 GitHub 登录，支持 github.com。",
-  "whenToUse": "用于 github.com 仓库和链接，可查看或管理 Issue、PR、评审、分支、提交、文件、Actions 和 Release。提交或跟进 PR 用 PR 卡；查看或跟进某次 GitHub Actions 运行用独立进度卡。GitLab 项目使用 GitLab。",
+  "whenToUse": "用于 github.com 仓库和链接。提交或跟进 PR 用 PR 卡；发版、发布、部署、CI/CD 或流水线对应 GitHub Actions 运行时，用 Actions 进度卡查看或跟进，不要自行轮询。GitLab 项目用 GitLab。",
   "tools": {
     "list_tools": {
       "description": "列出本插件 117 个 GitHub 操作，覆盖 issues、pulls、repo、commits、actions、releases、search、users、orgs、events、notifications、gists、git_data、reactions、meta。不传 category 时返回类目名称、数量和说明；传 category 时返回该类目下所有操作的名称、说明与参数。"
