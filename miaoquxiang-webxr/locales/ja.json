@@ -1,7 +1,7 @@
 {
   "name": "Miaoquxiang WebXR スタジオ",
   "description": "自然な言葉で VR・AR デバイス向けの WebXR シーンを作成できます。Cindy でプレビューし、HTTPS で公開した作品は Quest や PICO などの対応ブラウザーで開けます。対応する RayNeo グラスを Windows PC に接続し、Miaoquxiang XR ブラウザーで体験することもできます。",
-  "whenToUse": "ローカルの WebXR 教材やインタラクティブなシーンの作成と編集、変更の保存と取り消し、ビルドや実行時のエラーの確認、PC でのプレビュー、Quest や PICO などのデバイスに向けた HTTPS 配信の準備に使用します。",
+  "whenToUse": "ローカルの WebXR 教材やインタラクティブなシーンの作成と編集、変更の保存と取り消し、ビルドや実行時のエラーの確認、PC でのプレビュー、Quest や PICO 向けの HTTPS 配信の準備、公開済み作品の妙趣象 WebXR コミュニティカタログへの投稿に使用します。",
   "mainView": {
     "title": "Miaoquxiang WebXR スタジオ"
   },

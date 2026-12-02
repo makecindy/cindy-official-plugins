@@ -1,7 +1,7 @@
 {
   "name": "Miaoquxiang WebXR Studio",
   "description": "Create WebXR scenes for VR and AR devices using natural language. Preview in Cindy or open an HTTPS-hosted project in a compatible browser on devices such as Quest or PICO. Use Miaoquxiang XR Browser on Windows to try the project on compatible RayNeo glasses.",
-  "whenToUse": "Create or edit local WebXR lessons and interactive scenes, save or undo changes, inspect build and runtime errors, open a desktop preview, or prepare an HTTPS deployment for devices such as Quest and PICO.",
+  "whenToUse": "Create or edit local WebXR lessons and interactive scenes, save or undo changes, inspect build and runtime errors, preview on desktop, prepare HTTPS deployment for Quest or PICO, or submit a published experience to the Miaoquxiang WebXR Community Catalog.",
   "mainView": {
     "title": "Miaoquxiang WebXR Studio"
   },

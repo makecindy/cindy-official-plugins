@@ -4,10 +4,10 @@
   "name": "妙趣象 WebXR 创作",
   "version": "0.8.1",
   "author": "Meng Jiao",
-  "releaseNotes": "补充 Quest、PICO 等 VR/AR 设备共用的 WebXR 浏览器试玩说明和 HTTPS 部署 Skill。工作台、侧栏及商店文案更新为四语，Windows 上连接的眼镜通过妙趣象 XR 浏览器试玩。",
+  "releaseNotes": "新增妙趣象 WebXR 社区目录投稿 Skill，支持在创作对话中生成、校验并提交已部署 HTTPS 作品的收录清单与查询审核进度。",
   "minCindyVersion": "0.1.146",
   "description": "用自然语言创作面向 VR/AR 设备的 WebXR 场景。可在 Cindy 中预览，也可用 Quest、PICO 等兼容设备的 WebXR 浏览器打开已部署的 HTTPS 作品。连接兼容雷鸟眼镜的 Windows 电脑可通过妙趣象 XR 浏览器试玩。",
-  "whenToUse": "创建或修改本机 WebXR 教学场景和三维互动作品，保存、撤销或检查构建与运行错误，打开电脑预览，或为 Quest、PICO 等设备准备 HTTPS 部署。",
+  "whenToUse": "创建或修改本机 WebXR 教学场景和三维互动作品，保存、撤销或检查构建与运行错误，打开电脑预览，为 Quest、PICO 等设备准备 HTTPS 部署，或将已上线的作品投稿到妙趣象 WebXR 社区目录。",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "command": "XR创作",
@@ -41,7 +41,7 @@
       {
         "dir": "skills/webxr-author",
         "name": "webxr-author",
-        "description": "用自然语言新建或修改 WebXR 教学场景、游戏及已有作品。负责选择起点、组合专业 Skill、保存或撤销源码修改，以及交付预览。"
+        "description": "用自然语言新建或修改 WebXR 教学场景、游戏及已有作品。负责选择起点、组合专业 Skill、保存或撤销源码修改、交付预览，以及将已上线作品投稿到妙趣象 WebXR 社区目录。"
       },
       {
         "dir": "skills/webxr-layout",
