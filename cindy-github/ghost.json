@@ -4,9 +4,9 @@
   "id": "cindy-github",
   "name": "GitHub",
   "description": "在 Cindy 中管理 GitHub 仓库、Issues、PR 和 Actions。提交 PR 时显示交互卡片，帮你发出 PR，并自动跟进 CI 和评审直到合并。默认使用本机 GitHub 登录，支持 github.com。",
-  "whenToUse": "仅用于 github.com 仓库和链接，GitLab 实例请使用 GitLab。可查询或修改 issue 与 PR，提交和回复 code review，合并 PR，查看仓库、分支、commit 与文件，触发或查看 GitHub Actions，管理 release，搜索代码、仓库与用户，或下载 Actions 产物与日志。问用户要不要发 PR、发出后展示 PR 状态时用 PR 卡片。优先使用本机 GitHub 登录；在插件详情页连接账号，或配置备用 Token。",
-  "version": "1.6.0",
-  "releaseNotes": "PR 卡片设置升级为「本 PR > 本仓库 > 所有任务」三层作用域与继承覆盖模型（全绿后自动合并、发完自动跟进、跟进位置、跟进模型、发完自动改名、合并后自动归档均支持分层覆盖与一键恢复继承），插件设置页同步支持全局默认与按仓库单独配置管理；新增 pr-cards/ 目录 stat 缓存与并发批量读取并消除卡片点击重复扫描，大幅提升 PR 卡片设置开关速度。延续一键暂停跟进、独立任务跟进解耦及 Node.js 18+ 下不再误标「跟进待修复」等特性。",
+  "whenToUse": "用于 github.com 仓库和链接，可查看或管理 Issue、PR、评审、分支、提交、文件、Actions 和 Release。提交或跟进 PR 用 PR 卡；查看或跟进某次 GitHub Actions 运行用独立进度卡。GitLab 项目使用 GitLab。",
+  "version": "1.7.0",
+  "releaseNotes": "新增独立的 GitHub Actions 进度卡。可查看发布流水线的作业关系，单测型运行显示状态和作业计数。明确开启跟进后，可选择异常和最终结果、只看最终结果，或在自动化设置使用本机规则脚本。延续 PR 跟进：Node.js 18+ 可正常运行的旧检查脚本不再误报「跟进待修复」。",
   "locales": {
     "en": "locales/en.json",
     "zh-CN": "locales/zh-CN.json",
@@ -209,6 +209,49 @@
         "required": [
           "auto_follow"
         ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "actions_card",
+      "description": "显示或重看同一次 GitHub Actions 运行的原生进度卡，无论成功或失败都用本工具。用 run_url 或 repo 和 run_id 打开，用 card_id 刷新。只有用户明确要求跟进且运行唯一时传 follow=true；可用 follow_rule 选择异常和最终结果、只看最终结果或本地自定义规则。仅在 follow_state=active 时报告已开启。跟进只读，不会启动或重跑流水线。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "run_url": {
+            "type": "string",
+            "description": "Canonical https://github.com/OWNER/REPO/actions/runs/ID URL. Supply instead of repo and run_id."
+          },
+          "repo": {
+            "type": "string",
+            "description": "GitHub owner/repo. Pair with run_id if not using run_url."
+          },
+          "run_id": {
+            "type": "integer",
+            "description": "Exact GitHub run ID."
+          },
+          "head_sha": {
+            "type": "string",
+            "description": "Optional exact full commit SHA to verify against this run."
+          },
+          "follow": {
+            "type": "boolean",
+            "description": "Only pass true when the user explicitly asks to monitor one exact run. Only follow_state=active confirms monitoring."
+          },
+          "follow_rule": {
+            "type": "string",
+            "enum": [
+              "exceptions",
+              "final",
+              "custom"
+            ],
+            "description": "Only with follow=true. exceptions reports exceptions and the final result; final reports only the final result; custom uses a rule selected locally in automation settings."
+          },
+          "card_id": {
+            "type": "string",
+            "description": "Existing card ID, from the same task."
+          }
+        },
         "additionalProperties": false
       }
     }

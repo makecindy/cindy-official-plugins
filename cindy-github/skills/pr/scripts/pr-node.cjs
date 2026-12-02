@@ -11,7 +11,7 @@ var childProcess = require('child_process');
 var MIN_NODE_MAJOR = 18;
 var PR_SCRIPTS = [
   'pr-heartbeat-gate.mjs', 'pr-snapshot.mjs', 'pr-preflight.mjs',
-  'pr-cleanup-plan.mjs', 'pr-follow-replay.mjs'
+  'pr-cleanup-plan.mjs', 'pr-follow-replay.mjs', 'actions-heartbeat-gate.mjs'
 ];
 
 function supported(version) {
