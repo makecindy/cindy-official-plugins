@@ -14,7 +14,7 @@ const {createDeviceLifecycle,planReclamation}=require('./device-lifecycle.cjs');
 // alive while any device is running, so that rule outlives the host's idle
 // recycling of on-demand workers.
 const HOLD_MS = 100000, HOLD_POLL_MS = 10000;
-function createRuntime({dispatch, settingsFile, now = Date.now, inUse = async () => false, viewing = () => false, forgetViewer = () => {},
+function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () => {}, now = Date.now, inUse = async () => false, viewing = () => false, forgetViewer = () => {},
   tasks = null, rotationOf = () => undefined, existingViewerUrl = () => null, pendingOperation = () => null, pendingJob = () => null, viewerWanted = () => true,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), holdMs = HOLD_MS, holdPollMs = HOLD_POLL_MS}) {
   const lifecycle=createDeviceLifecycle(settingsFile+'.devices.json',now);
@@ -36,10 +36,12 @@ function createRuntime({dispatch, settingsFile, now = Date.now, inUse = async ()
   async function load() {
     if (config) return config;
     const value = await readJsonRecord(settingsFile, {initial:{enabled:true, idleMinutes:15},
-      validate:value=>typeof value.enabled === 'boolean' && [0,15,30,60].includes(value.idleMinutes),
+      validate:value=>typeof value.enabled === 'boolean' && [0,15,30,60].includes(value.idleMinutes)
+        && (value.androidGpuMode===undefined||['auto','host','software'].includes(value.androidGpuMode)),
       code:'SETTINGS_UNREADABLE', message:'Cannot read Device Simulator settings. Restore the settings file before starting a device.'});
     config ||= {enabled: value.enabled, idleMinutes: value.idleMinutes,
-      ...(['desktop','clipboard'].includes(value.screenshotDestination) ? {screenshotDestination:value.screenshotDestination} : {})};
+      ...(['desktop','clipboard'].includes(value.screenshotDestination) ? {screenshotDestination:value.screenshotDestination} : {}),
+      ...(['auto','host','software'].includes(value.androidGpuMode) ? {androidGpuMode:value.androidGpuMode} : {androidGpuMode:'auto'})};
     return config;
   }
   async function save(value) {
@@ -295,7 +297,7 @@ function createRuntime({dispatch, settingsFile, now = Date.now, inUse = async ()
     if (method === 'environment') return dispatch(method, params);
     // Device operations are independent. The manager serializes only shared
     // record writes; stopping the shared viewer/settings still excludes all.
-    const key = typeof params?.udid === 'string' && params.udid && !['settings_stop_all', 'settings_save', 'screenshot_destination', 'close_viewer'].includes(method) ? `device:${params.udid}` : '*';
+    const key = typeof params?.udid === 'string' && params.udid && !['settings_stop_all', 'settings_save', 'screenshot_destination', 'android_gpu_mode', 'close_viewer'].includes(method) ? `device:${params.udid}` : '*';
     return exclusive(async () => {
       // Emergency stop stays available even if settings are damaged.
       if (method === 'shutdown') return dispatch(method, params);
@@ -332,6 +334,13 @@ function createRuntime({dispatch, settingsFile, now = Date.now, inUse = async ()
         await save({...settings, screenshotDestination:params.destination});
         return {ok:true, destination:params.destination, execution:'executed'};
       }
+      if (method === 'android_gpu_mode') {
+        if (!['auto','host','software'].includes(params.mode)) throw failure('INVALID_ARGUMENT', 'Invalid Android GPU mode.');
+        await save({...settings, androidGpuMode:params.mode});
+        // Apply the new choice right away so a later boot in this worker uses it.
+        await applyAndroidGpuMode(params.mode);
+        return {...await dispatch('android_gpu_mode', {mode:params.mode}), settings:{...(await load())}, ok:true, execution:'executed'};
+      }
       if (method === 'settings_save') {
         if (typeof params.enabled !== 'boolean' || ![0,15,30,60].includes(params.idleMinutes)) throw failure('INVALID_ARGUMENT', 'Invalid runtime settings. Refresh this page.');
         // Persist the stop switch BEFORE touching devices. Partial failure must
@@ -344,6 +353,9 @@ function createRuntime({dispatch, settingsFile, now = Date.now, inUse = async ()
       }
       const actual = {settings_boot:'boot', settings_restart:'boot', settings_viewer:'open_viewer'}[method] || method;
       if (!settings.enabled) throw failure('RUNTIME_DISABLED', 'Device Simulator is paused. Enable simulator operation in Plugins → Device Simulator settings.');
+      // The saved renderer choice reaches the Android launcher here; it is a
+      // plain process substitution, not a device operation.
+      if (settings.androidGpuMode) await applyAndroidGpuMode(settings.androidGpuMode);
       if(actual==='create_device')return allocate(params,deadline);
       if (method === 'settings_restart') {
         // Keep the existing per-device lock across both steps. A page going away

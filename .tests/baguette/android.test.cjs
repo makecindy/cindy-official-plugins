@@ -903,6 +903,33 @@ test('Android boots on the host GPU, falls back once, and aligns the adb key fir
   await fs.writeFile(path.join(d.directory,'emulator.log'),'INFO | emuglConfig_init: vulkan_mode_selected:host gles_mode_selected:host\n');
   assert.equal((await devices.devices()).find(x=>x.udid===udid).renderer,'gpu');
 });
+
+test('Android GPU mode is persisted and an explicit software choice is never upgraded',async t=>{
+  t.mock.method(os,'platform',()=> 'darwin');
+  const root=await temp(t),settingsFile=path.join(root,'runtime-settings.json'),runtimeId='android:android-36:google_apis:arm64-v8a';
+  const launches=[],{EventEmitter}=require('node:events');
+  const sdk={inspect:async()=>({ready:true,emulator:path.join(root,'sdk/emulator/emulator'),adb:path.join(root,'sdk/platform-tools/adb'),images:[{identifier:runtimeId,directory:path.join(root,'image'),abi:'arm64-v8a',version:'36'}]})};
+  const run=async()=>({stdout:''});
+  const spawn=(file,args)=>{const child=new EventEmitter();child.exitCode=null;launches.push(args[args.indexOf('-gpu')+1]);
+    t.after(()=>child.emit('exit',0));return child;};
+  const dispatch=async(method,p)=>{
+    if(method==='devices')return {devices:[{udid,state:'Shutdown',platform:'android',runtime:runtimeId}]};
+    if(method==='android_gpu_mode'){await fs.writeFile(settingsFile,JSON.stringify({enabled:true,idleMinutes:15,androidGpuMode:p.mode}));return {mode:p.mode};}
+    if(method==='boot')return {udid,state:'Booted',execution:'executed',renderer:'software'};
+    throw Error('Unexpected '+method);
+  };
+  const devices=require(path.join(A,'devices.cjs')).createDevices({root,sdk,run,children:new Set(),spawn,gpuMode:'software'});
+  const {udid}=await devices.create({name:'GPU mode fixture',runtime:runtimeId,deviceType:'android:phone'});
+  await assert.rejects(devices.boot({udid,_deadline:Date.now()+300}),e=>e.code==='ANDROID_BOOT_TIMEOUT');
+  assert.deepEqual(launches,['software'],'an explicit software choice is not upgraded to the host GPU');
+  assert.equal(devices.gpuMode(),'software');
+  const runtime=require(path.join(A,'../runtime.cjs')).createRuntime({settingsFile,dispatch,
+    applyAndroidGpuMode:async mode=>devices.setGpuMode(mode)});
+  await fs.writeFile(settingsFile,JSON.stringify({enabled:true,idleMinutes:15,androidGpuMode:'host'}));
+  await runtime.request('android_gpu_mode',{mode:'host'});
+  assert.equal(devices.gpuMode(),'host','the saved mode reaches the launcher');
+});
+
 function streamFixture(t,{onRequest}={}){
   const frames=[];let live=null;
   const ready=emulator(t,(s,h,body)=>{
