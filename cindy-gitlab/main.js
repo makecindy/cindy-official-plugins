@@ -3509,18 +3509,42 @@ function hasCardScheduler() {
   return !!(cindy.host && typeof cindy.host.call === 'function');
 }
 
+function formatScheduleValidationIssue(verr) {
+  if (!verr || typeof verr !== 'object') return '';
+  var vpath = Array.isArray(verr.path) && verr.path.length ? verr.path.join('.') + ': ' : '';
+  if (verr.code === 'unrecognized_keys' && Array.isArray(verr.keys) && verr.keys.length) {
+    var msg = typeof verr.message === 'string' ? verr.message : '';
+    var mentionsKey = verr.keys.some(function (k) { return typeof k === 'string' && k && msg.indexOf(k) >= 0; });
+    if (!mentionsKey) {
+      return vpath + 'Unrecognized key' + (verr.keys.length > 1 ? 's' : '') + ': ' + verr.keys.join(', ');
+    }
+  }
+  return verr.message ? vpath + verr.message : '';
+}
+
 async function prSchedule(tool, args) {
   var result = await cindy.host.call('cindy_scheduler', tool, Object.assign({ device: 'local' }, args));
   var block = result && result.content && result.content.find(function (item) { return item.type === 'text'; });
   var body = block && JSON.parse(block.text);
   if (!body || result.isError || body.ok !== true) {
-    var detail = body && (body.message || body.code || body.errorCode);
-    var verr = body && body.data && Array.isArray(body.data.validation_errors) && body.data.validation_errors[0];
-    if (verr && verr.message) {
-      var vpath = Array.isArray(verr.path) && verr.path.length ? verr.path.join('.') + ': ' : '';
-      detail = (detail ? detail + ': ' : '') + vpath + verr.message;
+    var code = body && (body.code || body.errorCode);
+    var detail = body && (body.message || code);
+    if (code && detail && detail.indexOf(code) < 0) detail = code + ': ' + detail;
+    var validationErrors = body && body.data && Array.isArray(body.data.validation_errors)
+      ? body.data.validation_errors
+      : null;
+    var verr = validationErrors && validationErrors[0];
+    var verrText = formatScheduleValidationIssue(verr);
+    if (verrText) {
+      detail = (detail ? detail + ': ' : '') + verrText;
     }
-    throw new Error(detail || tool);
+    var err = new Error(detail || tool);
+    if (code) err.errorCode = code;
+    if (validationErrors) err.validationErrors = validationErrors;
+    if (body && body.data && body.data.schema && typeof body.data.schema === 'object') {
+      err.schema = body.data.schema;
+    }
+    throw err;
   }
   return body.data;
 }
@@ -3616,12 +3640,44 @@ function buildCardScheduleInput(card, model) {
   return input;
 }
 
+function hasUnrecognizedScheduleKey(err, keyName) {
+  var issues = err && Array.isArray(err.validationErrors) ? err.validationErrors : null;
+  if (!issues || !issues.length) return false;
+  var schemaProps = err && err.schema && err.schema.properties && typeof err.schema.properties === 'object'
+    ? err.schema.properties
+    : null;
+  var schemaMissingKey = Boolean(
+    schemaProps &&
+    Object.keys(schemaProps).length > 0 &&
+    !Object.prototype.hasOwnProperty.call(schemaProps, keyName)
+  );
+  for (var i = 0; i < issues.length; i++) {
+    var issue = issues[i];
+    if (!issue || issue.code !== 'unrecognized_keys') continue;
+    if (Array.isArray(issue.keys) && issue.keys.indexOf(keyName) >= 0) return true;
+    if ((!Array.isArray(issue.keys) || !issue.keys.length) && schemaMissingKey) return true;
+  }
+  return false;
+}
+
 function isUnsupportedScheduleModelGroup(err) {
+  if (hasUnrecognizedScheduleKey(err, 'modelGroup')) return true;
   var msg = String(err && (err.message || err) || '');
   return /unrecognized key[^\n]*\bmodelGroup\b|INVALID_ARGS[^\n]*\bmodelGroup\b|\bmodelGroup\b[^\n]*(?:not supported|unsupported|unknown|unrecognized)/i.test(msg);
 }
 
 function isUnsupportedBoundPluginEngineOverride(err) {
+  var issues = err && Array.isArray(err.validationErrors) ? err.validationErrors : null;
+  if (issues) {
+    for (var i = 0; i < issues.length; i++) {
+      var issue = issues[i];
+      var field = issue && Array.isArray(issue.path) && issue.path.length === 1 ? issue.path[0] : '';
+      if ((field === 'modelAgentKind' || field === 'agentKind') &&
+          (issue.code === 'invalid_value' || issue.code === 'invalid_enum_value')) {
+        return true;
+      }
+    }
+  }
   var msg = String(err && (err.message || err) || '');
   return /A plugin engine schedule starts a new task each run|Plugin engines run on the automation host only|Explicit scheduled model Harness requires a supported Harness and model|A plugin engine schedule must choose the plugin engine as its model|SSH automation targets must keep their current Harness|Collaborative tasks cannot switch to or from a plugin engine|This task cannot switch to or from a plugin engine|INVALID_ARGS[^\n]*\b(?:modelAgentKind|agentKind)\b|Invalid (?:enum value|option)[^\n]*\bacp\b/i.test(msg);
 }
