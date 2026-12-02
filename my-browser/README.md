@@ -648,6 +648,14 @@ Verified with the real content script in isolated headless Chrome, in light and 
 
 Verification: Node unit tests cover WebSocket ticket authentication, host-driven `ping`/`pong` keepalive, `job_available` wakeup, legacy HTTP fallback, and last-tab placeholder preservation/retirement; isolated Chromium tests verify the real MV3 extension against a fenced local bridge fixture without touching the user's browser.
 
+## 0.4.74 Clickable task link on the activity badge (host package 0.4.97)
+
+- **Jump to the active task:** When Cindy operates a page, the top "Cindy is working on this page" badge now shows a clickable **View task ↗** link. Clicking the badge asks the connected Cindy host (`open-task-v1` / `POST /open-task`) to bring Cindy to the front and open the exact task currently operating that tab, with a `cindy://session/<id>` fallback when no local desktop window is attached. On older Cindy hosts that do not send a task id, the badge remains non-interactive as before.
+- **Privacy & non-interference:** Task ids stay inside the extension service worker and never enter the webpage DOM, content script, or `MAIN`-world page scripts. Clicking the badge stops propagation to the underlying page and does not count as taking over a Cindy-opened tab; coordinate clicks/drags (`clickCoords` / `drag`) skip the badge element via `elementsFromPoint`. No new Chrome permissions and no wire-version (`0.4.13`) change.
+
+Verification: Node unit tests cover task-scoped mark/unmark, screenshot mark restoration, authenticated `/open-task` calls, deep-link fallback, and host refusal handling; isolated headless Chromium tests verify the real content script badge in light/dark and zh-CN/en modes, click isolation, takeover exemption, and coordinate hit-testing.
+
+
 
 ## Chat with the current webpage
 

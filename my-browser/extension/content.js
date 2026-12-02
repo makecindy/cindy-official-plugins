@@ -28,7 +28,7 @@
     for(const rec of translations.values())unpresent(rec);translations.clear();
     for(const entry of document.querySelectorAll('[data-cindy-player-entry]'))entry.remove();
     selectionButton?.remove();selectionButton=null;host?.remove();host=null;shadow=null;footer=null;status=null;
-    clearTimeout(agentMarkTimer);agentMark?.remove();agentMark=null;openedMark?.remove();openedMark=null;clearOpenedTitle();
+    clearTimeout(agentMarkTimer);agentMark?.remove();agentMark=null;agentLabelNode=agentLabelText=agentTaskAction=agentTaskText=null;openedMark?.remove();openedMark=null;clearOpenedTitle();
     try{api?.runtime?.onMessage?.removeListener(onRuntimeMessage);api?.storage?.onChanged?.removeListener(onPreferencesChanged);}catch{}
   }
   let localeKnown=false,subtitleCacheSupported=false,expandedLanguages=false,prefs={selectionButton:false,videoTarget:'zh-CN',videoMode:'both',videoSize:'medium',autoVideo:true,bufferPause:false,backgroundFill:false,captionTheme:'dark',autoSites:{}},selectionPoint=null,configuring=null,subtitleSegmentation=false,subtitleEditorial=false,locale=/^zh/i.test(globalThis.navigator?.language||'')?'zh-CN':'en',t=U.copy(locale),target='zh-CN',host,shadow,body,status,footer,cancelButton,selected='',selectedContext='',lastResult='',taskKey='',taskPayload='',generation=0,translated=false;
@@ -837,12 +837,13 @@
     document.documentElement.append(h);selectionButton=h;
   },{signal:lifecycle.signal});
   // While the agent works on this page: a thin Cindy-red glow around the viewport and a small label.
-  // It never takes clicks, lives in a closed shadow root (so page reads do not see it) and fades a few
-  // seconds after the last action (long enough to bridge the agent's thinking between steps).
-  // Screenshots hide it first.
+  // The glow never takes clicks; when a Cindy task owns the activity, the label offers a "View task"
+  // link to jump back to that task. Everything lives in a closed shadow root (so page reads do not
+  // see it) and fades a few seconds after the last action (long enough to bridge thinking between
+  // steps). Screenshots hide it first.
   const AGENT_MARK_MS=20000;
-  let agentMark,agentMarkTimer,agentCopy;
-  function endAgentMark(){clearTimeout(agentMarkTimer);const leaving=agentMark;if(!leaving)return;leaving.classList.add('leaving');agentMarkTimer=setTimeout(()=>{leaving.remove();if(agentMark===leaving)agentMark=null;},800);}
+  let agentMark,agentMarkTimer,agentCopy,agentMarkSeq=0,agentLabelNode,agentLabelText,agentTaskAction,agentTaskText;
+  function endAgentMark(){agentMarkSeq++;clearTimeout(agentMarkTimer);const leaving=agentMark;if(!leaving)return;leaving.classList.add('leaving');agentMarkTimer=setTimeout(()=>{leaving.remove();if(agentMark===leaving){agentMark=null;agentLabelNode=agentLabelText=agentTaskAction=agentTaskText=null;}},800);}
   async function agentStrings(){
     if(!agentCopy){agentCopy=t;try{const r=await request({op:'config'});agentCopy=U.copy(r.locale||'en');sendMessage({type:'cindy-ui-locale',locale:r.locale||'en'}).catch(()=>{});}catch{}}
     return agentCopy;
@@ -861,7 +862,7 @@
     originalTitle=markedTitle=undefined;
   }
   function tookOver(e){
-    if(!e.isTrusted||!openedByCindy)return;
+    if(!e.isTrusted||!openedByCindy||e.target===agentMark)return;
     userClaimed=true;clearOpenedTitle();openedMark?.remove();openedMark=null;
     for(const type of ['pointerdown','keydown'])document.removeEventListener(type,tookOver,true);
     sendMessage({type:'cindy-user-took-over'}).catch(()=>{});
@@ -881,32 +882,59 @@
     const pill=el('div',undefined,'pill');const icon=el('img');icon.src=brandURL;icon.alt='';pill.append(icon,el('span',copy.agentOpened),el('span',undefined,'dot'));
     root.append(pill);document.documentElement.append(openedMark);
   }
-  async function markAgent(hidden,clear,opened,ms){
+  async function markAgent(hidden,clear,opened,ms,hasTask){
     if(opened){await showOpenedMark();return;}
     if(clear){endAgentMark();return;}
-    if(hidden){agentMark?.style.setProperty('display','none','important');openedMark?.style.setProperty('display','none','important');return;}
+    if(hidden){agentMarkSeq++;agentMark?.style.setProperty('display','none','important');openedMark?.style.setProperty('display','none','important');return;}
+    const seq=++agentMarkSeq;
     openedMark?.style.setProperty('display','block','important');
     await agentStrings();
-    if(disposed)return;
+    if(disposed||seq!==agentMarkSeq)return;
     if(!agentMark?.isConnected){
       agentMark=el('div');agentMark.setAttribute('data-cindy-agent-mark','');
       isolateHost(agentMark,{position:'fixed',inset:'0',display:'block','z-index':'2147483645','pointer-events':'none'});
       const root=agentMark.attachShadow({mode:'closed'});
-      root.append(el('style',`@keyframes fade{to{opacity:0}}:host(.leaving) .frame,:host(.leaving) .label{animation:fade .8s ease forwards}
-.frame{position:fixed;inset:0;box-shadow:inset 0 0 0 2px rgba(217,58,58,.85),inset 0 0 22px rgba(217,58,58,.35);animation:glow 1.6s ease-in-out infinite alternate}
-.label{position:fixed;top:10px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:7px;padding:6px 12px 6px 8px;border-radius:999px;background:#d93a3a;color:#fff;font:600 12px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.18);white-space:nowrap}
-.label img{width:16px;height:16px;border-radius:50%;background:#fff}
-@keyframes glow{from{opacity:.65}to{opacity:1}}@media (prefers-reduced-motion:reduce){.frame{animation:none}}`));
-      const label=el('div',undefined,'label');const icon=el('img');icon.src=brandURL;icon.alt='';label.append(icon,el('span',agentCopy.agentWorking));
-      root.append(el('div',undefined,'frame'),label);
+      root.append(el('style',`@keyframes fade{to{opacity:0}}:host(.leaving) .frame,:host(.leaving) .label{animation:fade .8s ease forwards;pointer-events:none}
+.frame{position:fixed;inset:0;pointer-events:none;box-shadow:inset 0 0 0 2px rgba(217,58,58,.85),inset 0 0 22px rgba(217,58,58,.35);animation:glow 1.6s ease-in-out infinite alternate}
+.label{position:fixed;top:10px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:7px;padding:6px 12px 6px 8px;border-radius:999px;background:#d93a3a;color:#fff;font:600 12px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.18);white-space:nowrap;pointer-events:none}
+.label.has-task{padding:4px 5px 4px 8px;pointer-events:auto;cursor:pointer;transition:background-color .15s ease,box-shadow .15s ease}
+.label.has-task:hover{background:#c53030;box-shadow:0 6px 18px rgba(0,0,0,.24)}
+.label.has-task:active{background:#b52828}
+.label img{width:16px;height:16px;border-radius:50%;background:#fff;flex:none}
+.task-link{all:unset;display:inline-flex;align-items:center;gap:3px;padding:2px 8px;margin-left:1px;border-radius:999px;background:rgba(255,255,255,.18);color:#fff;font-family:inherit;font-size:11px;font-weight:600;line-height:1.2;cursor:pointer;transition:background-color .15s ease}
+.label.has-task:hover .task-link,.task-link:hover{background:rgba(255,255,255,.28)}
+.task-link:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.task-link .arrow{font-size:11px;line-height:1}
+.task-link[hidden]{display:none}
+@keyframes glow{from{opacity:.65}to{opacity:1}}@media (prefers-reduced-motion:reduce){.frame{animation:none}.label.has-task,.task-link{transition:none}}`));
+      agentLabelNode=el('div',undefined,'label');const icon=el('img');icon.src=brandURL;icon.alt='';
+      agentLabelText=el('span',agentCopy.agentWorking);
+      agentTaskAction=el('button',undefined,'task-link');agentTaskAction.type='button';agentTaskAction.hidden=true;
+      agentTaskText=el('span',agentCopy.viewTask);const arrow=el('span','↗','arrow');arrow.setAttribute('aria-hidden','true');
+      agentTaskAction.append(agentTaskText,arrow);
+      const stopPageEvent=e=>{if(agentLabelNode?.classList.contains('has-task'))e.stopPropagation();};
+      agentLabelNode.addEventListener('pointerdown',stopPageEvent);
+      agentLabelNode.addEventListener('mousedown',stopPageEvent);
+      agentLabelNode.addEventListener('click',e=>{
+        if(!e.isTrusted||!agentLabelNode?.classList.contains('has-task')||agentMark?.classList.contains('leaving')||!runtimeReady())return;
+        e.preventDefault();e.stopPropagation();
+        sendMessage({type:'cindy-open-agent-task'}).catch(()=>{});
+      });
+      agentLabelNode.append(icon,agentLabelText,agentTaskAction);
+      root.append(el('div',undefined,'frame'),agentLabelNode);
       document.documentElement.append(agentMark);
     }
+    const actionable=hasTask===true;
+    agentLabelText.textContent=agentCopy.agentWorking;
+    agentTaskText.textContent=agentCopy.viewTask;
+    agentLabelNode.classList.toggle('has-task',actionable);
+    agentTaskAction.hidden=!actionable;
     agentMark.style.setProperty('display','block','important');agentMark.classList.remove('leaving');
     clearTimeout(agentMarkTimer);
     // A mark re-sent after the page loaded only lasts for the time the worker has left.
     agentMarkTimer=setTimeout(endAgentMark,Number.isFinite(ms)&&ms>0?Math.min(ms,AGENT_MARK_MS):AGENT_MARK_MS);
   }
-  function onRuntimeMessage(m,_sender,reply){if(!runtimeReady())return;if(m?.type==='cindy-agent-mark'&&_sender.id===api.runtime.id){markAgent(m.hidden===true,m.clear===true,m.opened===true,m.ms).then(()=>reply({ok:true}),()=>reply({ok:false}));return true;}if(m?.type==='cindy-learning-progress'){if(_sender.id===api.runtime.id)progressHandlers.get(m.id)?.(m.progress);return;}// Side panel page commands use their own type: older page scripts open their panel for any unknown cindy-ui action.
+  function onRuntimeMessage(m,_sender,reply){if(!runtimeReady())return;if(m?.type==='cindy-agent-mark'&&_sender.id===api.runtime.id){markAgent(m.hidden===true,m.clear===true,m.opened===true,m.ms,m.task===true).then(()=>reply({ok:true}),()=>reply({ok:false}));return true;}if(m?.type==='cindy-learning-progress'){if(_sender.id===api.runtime.id)progressHandlers.get(m.id)?.(m.progress);return;}// Side panel page commands use their own type: older page scripts open their panel for any unknown cindy-ui action.
     if(m?.type==='cindy-page'&&_sender.id===api.runtime.id&&!inFrame&&['state','translate'].includes(m.action)){pageCommand(m.action).then(r=>{if(!disposed)reply(r);},e=>{if(!disposed)reply({ok:false,error:e?.message||String(e)});});return true;}
     if(m?.type!=='cindy-ui')return;if(inFrame?!m.frame||!allMedia().length:m.frame)return;open(m.action).then(()=>{if(!disposed)reply({ok:true});},e=>{report(e);if(!disposed)reply({ok:false,error:e.message});}).catch(()=>{});return true;}
   api.runtime.onMessage.addListener(onRuntimeMessage);

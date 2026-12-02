@@ -216,33 +216,71 @@ function sendMarkMessage(tabId,message,attempt = 0) {
 }
 // Tab id → when its activity mark ends. A page that loads while the mark is on (the agent navigated or
 // clicked a link) gets it again for the time that is left, and a capture in progress is never re-marked.
-const AGENT_MARK_MS = 20000, agentMarkUntil = new Map(), agentMarkHidden = new Set();
+// Task ids stay in the worker only; the page mark receives a boolean so the webpage never sees a task id.
+const AGENT_MARK_MS = 20000, agentMarkUntil = new Map(), agentMarkHidden = new Set(), agentMarkTasks = new Map();
+function normalizeJobTaskId(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed && trimmed.length <= 256 && !/[\x00-\x1f\x7f]/.test(trimmed) ? trimmed : null;
+}
 function agentMarkMessage(tabId,until) {
   const ms = until - Date.now();
-  return agentMarkUntil.get(tabId) === until && !agentMarkHidden.has(tabId) && ms > 0 && {type:'cindy-agent-mark',ms};
+  return agentMarkUntil.get(tabId) === until && !agentMarkHidden.has(tabId) && ms > 0 && {type:'cindy-agent-mark',ms,...(agentMarkTasks.has(tabId) ? {task:true} : {})};
 }
 // mode: undefined shows (or extends) the mark, 'hidden' hides it for a capture, 'clear' ends it now.
-function markAgentTab(tabId,mode) {
+// taskId: string sets the owning task, null clears any previous task, undefined keeps the existing task (e.g. screenshot restore).
+function markAgentTab(tabId,mode,taskId) {
   if (mode === 'hidden') {
     agentMarkHidden.add(tabId);
     return quietly(() => withDeadline(chrome.tabs.sendMessage(tabId,{type:'cindy-agent-mark',hidden:true},TOP_FRAME),1500,Error('MARK_TIMEOUT')));
   }
   agentMarkHidden.delete(tabId);
-  clearTimeout(agentMarkTimers.get(tabId));
   if (mode === 'clear') {
-    agentMarkTimers.delete(tabId); agentMarkUntil.delete(tabId);
+    const cleanTask = normalizeJobTaskId(taskId);
+    if (cleanTask && agentMarkTasks.has(tabId) && agentMarkTasks.get(tabId) !== cleanTask) return Promise.resolve();
+    clearTimeout(agentMarkTimers.get(tabId));
+    agentMarkTimers.delete(tabId); agentMarkUntil.delete(tabId); agentMarkTasks.delete(tabId);
     quietly(() => chrome.action.setBadgeText({tabId,text:restingBadge(tabId)}));
     return quietly(() => withDeadline(chrome.tabs.sendMessage(tabId,{type:'cindy-agent-mark',clear:true},TOP_FRAME),1500,Error('MARK_TIMEOUT')));
+  }
+  clearTimeout(agentMarkTimers.get(tabId));
+  if (taskId === null) agentMarkTasks.delete(tabId);
+  else if (taskId !== undefined) {
+    const cleanTask = normalizeJobTaskId(taskId);
+    if (cleanTask) agentMarkTasks.set(tabId,cleanTask);
+    else agentMarkTasks.delete(tabId);
   }
   const until = Date.now()+AGENT_MARK_MS;
   agentMarkUntil.set(tabId,until);
   const sent = quietly(() => sendMarkMessage(tabId,() => agentMarkMessage(tabId,until)));
   quietly(() => chrome.action.setBadgeText({tabId,text:'AI'}));
   agentMarkTimers.set(tabId,setTimeout(() => {
-    agentMarkTimers.delete(tabId); agentMarkUntil.delete(tabId);
+    agentMarkTimers.delete(tabId); agentMarkUntil.delete(tabId); agentMarkTasks.delete(tabId);
     quietly(() => chrome.action.setBadgeText({tabId,text:restingBadge(tabId)}));
   },AGENT_MARK_MS));
   return sent;
+}
+async function openAgentTask(tabId) {
+  const taskId = agentMarkTasks.get(tabId);
+  if (!taskId) return {ok:false,error:'NO_ACTIVE_TASK'};
+  const target = bridge || await discover().catch(() => null);
+  if (target?.openTask) {
+    try {
+      const r = await fetchJSON(target.base,'/open-task',target.session,{taskId},5000);
+      if (r?.ok) return {ok:true};
+    } catch (e) {
+      if (['FORBIDDEN','INVALID_TASK'].includes(e?.message)) return {ok:false,error:e.message};
+      if (['SESSION_CHANGED','BRIDGE_REQUEST_FAILED'].includes(e?.message) && bridge === target) {
+        bridge = null; closeBridgeSocket(); await connection({connected:false});
+      }
+    }
+  }
+  try {
+    await chrome.tabs.create({url:'cindy://session/'+encodeURIComponent(taskId)});
+    return {ok:true,fallback:true};
+  } catch {
+    return {ok:false,error:'OPEN_TASK_FAILED'};
+  }
 }
 // A loaded page starts without marks: give it back the ones its tab still carries.
 function remarkLoadedTab(tabId) {
@@ -574,7 +612,7 @@ async function debuggerAccess() {
   return {ok:true,execution:'not_executed',granted:await debuggerAllowed(),attachedTabs:debugged.size};
 }
 // Element or full-page screenshot, or a tab that is not visible: rendered by the debugger.
-async function debuggerScreenshot(tab,a) {
+async function debuggerScreenshot(tab,a,taskId) {
   let clip;
   if (a.ref || a.selector) {
     const documentId = await network.document(tab.id,PAGE_ACCESS);
@@ -608,7 +646,7 @@ async function debuggerScreenshot(tab,a) {
   }).finally(async () => {
     // Wait for the window to go back to minimized, so the next capture does not start while it is still moving.
     if (reminimize) await chrome.windows.update(tab.windowId,{state:'minimized'}).catch(() => {});
-    markAgentTab(tab.id);
+    markAgentTab(tab.id,undefined,taskId);
   });
   return {ok:true,execution:'executed',tabId:tab.id,mimeType:'image/'+format,data:shot.data,bytes:Math.floor(shot.data.length*3/4),viaDebugger:true};
 }
@@ -682,11 +720,12 @@ async function discoverBridge() {
         if(typeof r.session!=='string'||!r.session)return null;
         const learning=r.capabilities?.includes('learning-v1')===true&&r.capabilities?.includes('learning-auth-v2')===true;
         if(r.capabilities?.includes('ws-v1')===true)wsCapable.add(base+'|'+r.session);
-        return {base,port,version,session:r.session,learning,auth};
+        const openTask=r.capabilities?.includes('open-task-v1')===true;
+        return {base,port,version,session:r.session,learning,openTask,auth};
       }catch{return null;}
     }));
     const found=candidates.find(Boolean);
-    if(found){wireVersion=found.version;const ws=wsCapable.has(found.base+'|'+found.session);wsCapable.clear();bridge={base:found.base,session:found.session,learning:found.learning,ws};await connection({connected:true,port:found.port});return bridge;}
+    if(found){wireVersion=found.version;const ws=wsCapable.has(found.base+'|'+found.session);wsCapable.clear();bridge={base:found.base,session:found.session,learning:found.learning,ws,openTask:found.openTask};await connection({connected:true,port:found.port});return bridge;}
   }
   wsCapable.clear();
   await connection({connected:false,error:diagnostic||'CINDY_DISCONNECTED'});
@@ -1081,9 +1120,11 @@ async function pageOperation(job) {
         const Ctor = type.startsWith('pointer') ? PointerEvent : type.startsWith('drag') || type === 'drop' ? DragEvent : MouseEvent;
         target.dispatchEvent(new Ctor(type,{bubbles:true,cancelable:true,composed:true,clientX:p.x,clientY:p.y,button,buttons:type.endsWith('up') ? 0 : 1,view:window,...keys,...extra}));
       };
-      // What a pointer at (x, y) reaches, shadow roots included: elementFromPoint stops at the host.
+      // What a pointer at (x, y) reaches, shadow roots included: elementFromPoint stops at the host,
+      // and Cindy's own viewport mark sits above the page so skip it when hit-testing coordinates.
       const hit = p => {
-        let target = document.elementFromPoint(p.x,p.y);
+        const stack = typeof document.elementsFromPoint === 'function' ? document.elementsFromPoint(p.x,p.y) : [document.elementFromPoint(p.x,p.y)];
+        let target = stack.find(node => node && !node.hasAttribute?.('data-cindy-agent-mark') && !node.hasAttribute?.('data-cindy-agent-tab')) || null;
         while (target?.shadowRoot) {
           const inner = target.shadowRoot.elementFromPoint(p.x,p.y);
           if (!inner || inner === target) break;
@@ -1243,8 +1284,9 @@ async function tabAction(job,tab,policy) {
     const inCindyWindow = tab.windowId === await agentWindow();
     const userWindowBackground = !tab.active && !inCindyWindow;
     const hiddenInCindyWindow = inCindyWindow && (!tab.active || (await chrome.windows.get(tab.windowId)).state === 'minimized');
+    const jobTaskId = normalizeJobTaskId(job.taskId) ?? undefined;
     const allowed = (a.fullPage || a.ref || a.selector || userWindowBackground || hiddenInCindyWindow) && await debuggerAllowed();
-    if (allowed) return debuggerScreenshot(tab,a);
+    if (allowed) return debuggerScreenshot(tab,a,jobTaskId);
     // Chrome captures the visible tab of a window. Tabs in Cindy's own window are brought to the front
     // there; a background tab in one of the user's windows is not, because that would change their view.
     if (!tab.active) {
@@ -1271,7 +1313,7 @@ async function tabAction(job,tab,policy) {
       }
     } finally {
       if (reminimize) await chrome.windows.update(tab.windowId,{state:'minimized'}).catch(() => {});
-      markAgentTab(tab.id);
+      markAgentTab(tab.id,undefined,jobTaskId);
     }
     const data = dataUrl.slice(dataUrl.indexOf(',')+1);
     const partial = a.fullPage || a.ref || a.selector;
@@ -1419,8 +1461,9 @@ async function handle(job,policy,target) {
   const gate = P.check(policy,job.action,job.payload.url);
   if (!gate.ok) return gate;
   if (job.action === 'debuggerAccess') return debuggerAccess();
+  const jobTaskId = normalizeJobTaskId(job.taskId);
   // The agent's task stopped: end its mark on this tab now instead of waiting for it to fade.
-  if (job.action === 'unmark') { await markAgentTab(job.payload.tabId,'clear'); return {ok:true,execution:'executed',tabId:job.payload.tabId}; }
+  if (job.action === 'unmark') { await markAgentTab(job.payload.tabId,'clear',jobTaskId); return {ok:true,execution:'executed',tabId:job.payload.tabId}; }
   if (job.action === 'tabs') {
     const tabs = (await chrome.tabs.query({})).filter(t => /^https?:/.test(t.url || '') && (!job.payload.host || (P.check(policy,'text',t.url).ok && P.matches(new URL(t.url).hostname,P.normalizeHost(job.payload.host)))));
     const records=[];let remaining=30000,truncated=false;
@@ -1459,7 +1502,7 @@ async function handle(job,policy,target) {
       if (earlier && earlier.id !== created.id) { owned.delete(ownedKey); owned.set(ownedKey+'#cindy-tab-'+earlier.id,earlier); }
       owned.set(canonical(job.payload.url),{id:created.id,actualUrl:loaded.url || job.payload.url,created:true,claimed:false,loading:false,used:Date.now()}); await remember();
       if (loaded.url && !P.check(policy,'open',loaded.url).ok) return fail('REDIRECT_BLOCKED','The page moved to a blocked site.','executed');
-      markAgentTab(created.id); await markAgentOpened(created.id);
+      markAgentTab(created.id,undefined,jobTaskId); await markAgentOpened(created.id);
       return {ok:true,execution:'executed',tabId:created.id,window:created.windowId,url:loaded.url || undefined,title:(loaded.title || '').slice(0,300),status:loaded.status};
     }
     let tab;
@@ -1473,7 +1516,7 @@ async function handle(job,policy,target) {
         await chrome.tabs.update(tab.id,{url:job.payload.url});
         try { tab = await waitForLoad(tab.id); } catch { tab = await chrome.tabs.get(tab.id); }
         if (!P.check(policy,'navigate',tab.url).ok) return fail('REDIRECT_BLOCKED','The page moved to a blocked site.','executed');
-        markAgentTab(tab.id);
+        markAgentTab(tab.id,undefined,jobTaskId);
         return {ok:true,execution:'executed',tabId:tab.id,url:tab.url,title:(tab.title || '').slice(0,300)};
       }
     } else {
@@ -1481,7 +1524,7 @@ async function handle(job,policy,target) {
       tab = await ensureTab(job.payload.url,policy,job.action,() => { navigating = true; });
     }
     const actual = await chrome.tabs.get(tab.id);
-    if (!['close','screenshot','pdf'].includes(job.action)) markAgentTab(actual.id);
+    if (!['close','screenshot','pdf'].includes(job.action)) markAgentTab(actual.id,undefined,jobTaskId);
     // Tab-level actions need no page script: answer them before injecting anything.
     const direct = await tabAction(job,actual,policy);
     if (direct) return direct;
@@ -1905,6 +1948,9 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
   if(message?.type==='cindy-user-took-over'&&sender.tab?.id!=null) {
     userTookOver(sender.tab.id).then(()=>reply({ok:true}),()=>reply({ok:false}));return true;
   }
+  if(message?.type==='cindy-open-agent-task'&&sender.frameId===0&&sender.tab?.id!=null) {
+    openAgentTask(sender.tab.id).then(reply,()=>reply({ok:false,error:'OPEN_TASK_FAILED'}));return true;
+  }
   if(message?.type==='cindy-ui-locale'&&typeof message.locale==='string') {
     // Cindy's interface language, reported by a content script: names the agent's tab group.
     uiLocale=message.locale.slice(0,20);
@@ -2157,6 +2203,6 @@ chrome.runtime.onMessage.addListener((m,sender,reply)=>{
     return {enabled:true};
   })().then(reply).catch(()=>reply({enabled:false}));return true;
 });
-chrome.tabs.onRemoved.addListener(id=>{const key='cindy-video-'+id;if(sessionStore.remove)sessionStore.remove(key).catch(()=>{});else delete memory[key];});
+chrome.tabs.onRemoved.addListener(id=>{clearTimeout(agentMarkTimers.get(id));agentMarkTimers.delete(id);agentMarkUntil.delete(id);agentMarkHidden.delete(id);agentMarkTasks.delete(id);const key='cindy-video-'+id;if(sessionStore.remove)sessionStore.remove(key).catch(()=>{});else delete memory[key];});
 
 chain();
