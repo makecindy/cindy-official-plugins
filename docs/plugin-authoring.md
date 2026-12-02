@@ -545,7 +545,7 @@ availability still depends on the target Host.
 - The Host type-checks `agent.checks`, `agent.checkSources`, and `node.inheritEnv`. Server publish and stored reads still keep them as unknown extensions, so a non-boolean currently passes. This update does not turn that into a rejection.
 - The Host accepts only `user` / `glab-cli` for `network.connections[].source`. Server publish normalization and the pinned official validator omit `source`, so a same-version preflight cannot see a change to that field alone. Market installation still reads the original manifest.
 - The Host keeps valid `agentSettings` and drops invalid ones without failing the manifest. The server preserves the authored object, including values the Host would drop. This update does not change that difference.
-- Known `agent.hostTools` groups now include `github`. The Host grants runtime authority only for known groups. The server still accepts a string array and does not keep a group allowlist.
+- Known `agent.hostTools` groups now include `github`. The Host grants runtime authority only for known groups. The server keeps the field as an unknown extension and does not check that it is a string array or maintain a group allowlist.
 - The Host new-package entry validates composer `composerAction`, `concurrency`, `visible`, `dynamicItems`, and task-view `readyWhen`. Server uploads and the pinned validator still preserve `mcpApps.host` whole and do not reject these fields.
 The server reserves `cindy-org-*` for platform-managed common plugins. Official
 repository submissions cannot create plugins with that prefix. Existing plugin

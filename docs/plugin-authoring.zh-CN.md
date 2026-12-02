@@ -444,7 +444,7 @@ Host 自动回调插件。旧 `cindy-request` 图片/视频生成接口用于存
 - `agent.checks`、`agent.checkSources` 和 `node.inheritEnv` 由 Host 校验类型。服务端发布与历史读取仍把它们当未知扩展保留，因此非布尔值目前也会通过；本轮不改为拒收。
 - `network.connections[].source` 在 Host 只接受 `user` / `glab-cli`。服务端发布规范化与官方固定校验器省略该字段，所以只改 `source` 时，同版本运行内容预检识别不到变化。市场安装仍读包内原清单。
 - `agentSettings` 由 Host 保留合法项，非法项直接省略且清单仍可通过。服务端原样保留作者写入的对象，包括 Host 会省略的非法项。本轮不改变这个规范化差异。
-- `agent.hostTools` 的已知组现包含 `github`。Host 只把已知组变成运行时授权；服务端仍只要求字符串数组，不维护组别白名单。
+- `agent.hostTools` 的已知组现包含 `github`。Host 只把已知组变成运行时授权；服务端将该字段作为未知扩展原样保留，不检查其是否为字符串数组，也不维护组别白名单。
 - 输入区 `composerAction`、`concurrency`、`visible`、`dynamicItems` 和任务视图 `readyWhen` 由 Host 的新包入口校验。服务端与官方固定校验器继续整段保留 `mcpApps.host`，不改为拒收。
 服务端将 `cindy-org-*` 保留给平台管理的通用插件。官方仓投稿不能用该前缀新建插件，
 存量插件沿用既有 ID。详见[服务端发布契约](https://github.com/xindong/cindy-server/blob/7c26366d7d/docs/plugin-server.md)。
