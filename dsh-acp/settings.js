@@ -99,8 +99,108 @@
     },
   };
 
+  /** The "dsh location" section, in all four plugin languages (other host languages use English). */
+  var PATH_STRINGS = {
+    'zh-CN': {
+      title: 'dsh 位置',
+      auto: '自动查找',
+      chosen: '使用你指定的路径',
+      placeholder: '粘贴 dsh 的完整路径',
+      use: '使用',
+      checking: '检查中…',
+      clear: '恢复自动查找',
+      clearing: '恢复中…',
+      help: '已经装了 dsh，这里却没找到？在终端运行 which dsh（Windows 上运行 where dsh），把显示的路径粘贴到这里。插件会先运行 dsh --version 确认能用，再改用它。',
+      helpChosen: '现在使用你指定的 dsh。恢复自动查找后，优先使用从官方安装的版本，其次是在这台电脑上找到的 dsh。',
+      saved: '已改用这个 dsh。',
+      cleared: '已恢复自动查找。',
+      broken: '你指定的 dsh 现在无法使用。请重新指定路径，或恢复自动查找。',
+      'invalid-path': '请输入 dsh 的完整路径（macOS 和 Linux 以 / 或 ~ 开头，Windows 以盘符开头）。',
+      'not-found': '这个位置找不到 dsh。',
+      'not-dsh': '这不是 dsh。请填写名为 dsh 的文件（Windows 上是 dsh.cmd 或 dsh.exe），或它所在的文件夹。',
+      'not-executable': '这个 dsh 文件没有运行权限。',
+      'not-runnable': function (detail) { return '运行 dsh --version 失败' + (detail ? '：' + detail : '。'); },
+      'store-failed': function (detail) { return '没能保存设置' + (detail ? '：' + detail : '。'); },
+      'worker-failed': '插件后台没有响应，请稍后重试。',
+      timeout: '操作没有完成，请重试。',
+    },
+    en: {
+      title: 'dsh location',
+      auto: 'Found automatically',
+      chosen: 'Chosen by you',
+      placeholder: 'Paste the full path to dsh',
+      use: 'Use',
+      checking: 'Checking…',
+      clear: 'Find automatically',
+      clearing: 'Switching…',
+      help: 'Installed dsh but it isn’t found here? Run which dsh in a terminal (where dsh on Windows) and paste the path here. The plugin runs dsh --version to make sure it works before switching to it.',
+      helpChosen: 'The dsh you chose is in use. When you switch back to finding it automatically, the copy installed from the official source comes first, then any dsh found on this computer.',
+      saved: 'Now using this dsh.',
+      cleared: 'dsh is found automatically again.',
+      broken: 'The dsh you chose can’t be used right now. Enter its path again, or switch back to finding it automatically.',
+      'invalid-path': 'Enter the full path to dsh (starting with / or ~ on macOS and Linux, or a drive letter on Windows).',
+      'not-found': 'No dsh was found at that location.',
+      'not-dsh': 'That isn’t dsh. Enter the file named dsh (dsh.cmd or dsh.exe on Windows) or the folder that contains it.',
+      'not-executable': 'That dsh file isn’t allowed to run (no execute permission).',
+      'not-runnable': function (detail) { return 'dsh --version didn’t run' + (detail ? ': ' + detail : '.'); },
+      'store-failed': function (detail) { return 'Couldn’t save the setting' + (detail ? ': ' + detail : '.'); },
+      'worker-failed': 'The plugin’s background process didn’t respond. Try again later.',
+      timeout: 'That didn’t finish. Try again.',
+    },
+    ja: {
+      title: 'dsh の場所',
+      auto: '自動検出',
+      chosen: '指定したパスを使用',
+      placeholder: 'dsh のフルパスを貼り付け',
+      use: '使用',
+      checking: '確認中…',
+      clear: '自動検出に戻す',
+      clearing: '切り替え中…',
+      help: 'dsh をインストール済みなのにここで見つからない場合は、ターミナルで which dsh（Windows では where dsh）を実行し、表示されたパスをここに貼り付けてください。プラグインは dsh --version で動作を確認してから切り替えます。',
+      helpChosen: '指定した dsh を使用しています。自動検出に戻すと、公式ソースからインストールしたものが優先され、次にこのコンピューターで見つかった dsh が使われます。',
+      saved: 'この dsh に切り替えました。',
+      cleared: '自動検出に戻しました。',
+      broken: '指定した dsh を現在使用できません。パスを指定し直すか、自動検出に戻してください。',
+      'invalid-path': 'dsh のフルパスを入力してください（macOS と Linux では / または ~、Windows ではドライブ文字から始まるパス）。',
+      'not-found': 'この場所に dsh が見つかりません。',
+      'not-dsh': 'これは dsh ではありません。dsh という名前のファイル（Windows では dsh.cmd または dsh.exe）か、それを含むフォルダーを指定してください。',
+      'not-executable': 'この dsh ファイルには実行権限がありません。',
+      'not-runnable': function (detail) { return 'dsh --version を実行できませんでした' + (detail ? '：' + detail : '。'); },
+      'store-failed': function (detail) { return '設定を保存できませんでした' + (detail ? '：' + detail : '。'); },
+      'worker-failed': 'プラグインのバックグラウンド処理が応答しません。しばらくしてからもう一度お試しください。',
+      timeout: '完了しませんでした。もう一度お試しください。',
+    },
+    ko: {
+      title: 'dsh 위치',
+      auto: '자동 검색',
+      chosen: '직접 지정한 경로 사용',
+      placeholder: 'dsh 전체 경로 붙여넣기',
+      use: '사용',
+      checking: '확인 중…',
+      clear: '자동 검색으로 되돌리기',
+      clearing: '전환 중…',
+      help: 'dsh를 설치했는데 여기서 찾지 못하나요? 터미널에서 which dsh(Windows에서는 where dsh)를 실행하고 표시된 경로를 여기에 붙여넣으세요. 플러그인이 dsh --version으로 실행되는지 확인한 뒤 전환합니다.',
+      helpChosen: '직접 지정한 dsh를 사용하고 있습니다. 자동 검색으로 되돌리면 공식 소스에서 설치한 버전을 먼저 사용하고, 그다음 이 컴퓨터에서 찾은 dsh를 사용합니다.',
+      saved: '이 dsh로 전환했습니다.',
+      cleared: '자동 검색으로 되돌렸습니다.',
+      broken: '지정한 dsh를 지금 사용할 수 없습니다. 경로를 다시 지정하거나 자동 검색으로 되돌리세요.',
+      'invalid-path': 'dsh 전체 경로를 입력하세요(macOS와 Linux는 / 또는 ~, Windows는 드라이브 문자로 시작).',
+      'not-found': '이 위치에서 dsh를 찾을 수 없습니다.',
+      'not-dsh': 'dsh가 아닙니다. 이름이 dsh인 파일(Windows에서는 dsh.cmd 또는 dsh.exe)이나 그 파일이 있는 폴더를 지정하세요.',
+      'not-executable': '이 dsh 파일에는 실행 권한이 없습니다.',
+      'not-runnable': function (detail) { return 'dsh --version을 실행하지 못했습니다' + (detail ? ': ' + detail : '.'); },
+      'store-failed': function (detail) { return '설정을 저장하지 못했습니다' + (detail ? ': ' + detail : '.'); },
+      'worker-failed': '플러그인 백그라운드 프로세스가 응답하지 않습니다. 잠시 후 다시 시도하세요.',
+      timeout: '완료되지 않았습니다. 다시 시도하세요.',
+    },
+  };
+
   var locale = 'en';
   var t = STRINGS.en;
+  var tp = PATH_STRINGS.en;
+  /** Last path operation: { op, reqId, acked, sends, resend, deadline } while it runs. */
+  var pathPending = null;
+  var pathNote = null;
   var channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(CHANNEL_NAME) : null;
   var renderMaintenance = window.createCliMaintenance(channel, requestDetect, 'recheck');
   var snapshot = null;
@@ -124,11 +224,14 @@
       .then(function (response) { return response.ok ? response.json() : null; })
       .then(function (body) {
         var context = body && body.context;
-        locale = context && (context.uiLocale || context.locale) === 'zh-CN' ? 'zh-CN' : 'en';
+        var value = context && (context.uiLocale || context.locale);
+        locale = Object.prototype.hasOwnProperty.call(PATH_STRINGS, value) ? value : 'en';
       })
       .catch(function () { /* keep the current language */ })
       .then(function () {
-        t = STRINGS[locale];
+        // Older parts of this page have zh-CN and English only; the dsh location has all four.
+        t = STRINGS[locale] || STRINGS.en;
+        tp = PATH_STRINGS[locale];
         document.documentElement.lang = locale;
         render();
       });
@@ -194,7 +297,104 @@
     show('note', Boolean(note));
 
     $('foot').textContent = t.foot;
+    renderPath();
     renderKey();
+  }
+
+  /** Where dsh comes from, with the box to enter a path that automatic search misses. */
+  function renderPath() {
+    var result = snapshot && snapshot.result;
+    var chosen = Boolean(result && result.source === 'chosen');
+    var broken = Boolean(chosen && !result.available);
+    $('path-title').textContent = tp.title;
+    $('path-mode').textContent = result ? (chosen ? tp.chosen : tp.auto) : '';
+    $('path-mode').setAttribute('data-tone', broken ? 'error' : 'neutral');
+    var busy = Boolean(pathPending);
+    var input = $('path-input');
+    input.disabled = busy;
+    input.placeholder = tp.placeholder;
+    input.setAttribute('aria-label', tp.title);
+    $('path-use').textContent = pathPending && pathPending.op === 'set' ? tp.checking : tp.use;
+    $('path-use').disabled = busy;
+    $('path-clear').textContent = pathPending && pathPending.op === 'clear' ? tp.clearing : tp.clear;
+    $('path-clear').disabled = busy;
+    show('path-clear', chosen);
+    $('path-help').textContent = chosen ? tp.helpChosen : tp.help;
+    // A failed attempt explains itself; otherwise a chosen dsh that stopped working outranks an
+    // older "Now using this dsh".
+    var failed = pathNote && pathNote.tone === 'error';
+    var note = failed ? pathNote : broken && !busy ? { text: tp.broken, tone: 'error' } : pathNote;
+    $('path-note').textContent = note ? note.text : '';
+    $('path-note').setAttribute('data-tone', note && note.tone === 'error' ? 'error' : 'neutral');
+    show('path-note', Boolean(note));
+  }
+
+  function pathFailureText(result) {
+    var text = tp[result && result.error] || tp['worker-failed'];
+    return typeof text === 'function' ? text(result.detail) : text;
+  }
+
+  function settlePath(state, message, errorKey) {
+    if (pathPending !== state) return;
+    pathPending = null;
+    clearInterval(state.resend);
+    clearTimeout(state.deadline);
+    var result = message && message.result;
+    if (!result) {
+      pathNote = { text: tp[errorKey], tone: 'error' };
+    } else if (!result.ok) {
+      pathNote = { text: pathFailureText(result), tone: 'error' };
+    } else {
+      if (state.op === 'set') $('path-input').value = '';
+      pathNote = { text: state.op === 'set' ? tp.saved : tp.cleared, tone: 'neutral' };
+      if (message.snapshot && typeof message.snapshot === 'object') {
+        snapshot = message.snapshot.result || !snapshot ? message.snapshot : snapshot;
+        error = message.snapshot.ok ? null : { key: 'detectFailed', text: message.snapshot.error };
+      }
+    }
+    render();
+    if (result && result.ok && snapshot && snapshot.result && snapshot.result.available) requestKey('status');
+  }
+
+  /** Same bounded resend-until-acknowledged handshake as detection; `value` only for 'set'. */
+  function requestPath(op, value) {
+    if (pathPending) return;
+    var state = {
+      reqId: 'p' + crypto.randomUUID(),
+      op: op,
+      acked: false,
+      sends: 0,
+      resend: null,
+      deadline: null,
+    };
+    pathPending = state;
+    pathNote = null;
+    renderPath();
+    if (!channel) {
+      settlePath(state, null, 'worker-failed');
+      return;
+    }
+    state.deadline = setTimeout(function () { settlePath(state, null, 'timeout'); }, RESULT_TIMEOUT_MS);
+    var send = function () {
+      if (pathPending !== state || state.acked) return;
+      if (state.sends >= MAX_SENDS) {
+        settlePath(state, null, 'worker-failed');
+        return;
+      }
+      state.sends += 1;
+      var message = { type: 'path-request', reqId: state.reqId, op: op };
+      if (op === 'set') message.path = value;
+      channel.postMessage(message);
+    };
+    wake().then(function (wakeState) {
+      if (pathPending !== state) return;
+      if (wakeState === 'off' || wakeState === 'fused') {
+        settlePath(state, null, 'worker-failed');
+        return;
+      }
+      send();
+      state.resend = setInterval(send, RESEND_INTERVAL_MS);
+    });
   }
 
   function keyStatusLabel() {
@@ -397,6 +597,17 @@
         if (keyPending && data.reqId === keyPending.reqId) settleKey(keyPending, data.result);
         return;
       }
+      if (data.type === 'path-ack') {
+        if (pathPending && data.reqId === pathPending.reqId) {
+          pathPending.acked = true;
+          clearInterval(pathPending.resend);
+        }
+        return;
+      }
+      if (data.type === 'path-result' && data.result && typeof data.result === 'object') {
+        if (pathPending && data.reqId === pathPending.reqId) settlePath(pathPending, data);
+        return;
+      }
       if (data.type === 'locale-changed') loadLocale();
     };
   }
@@ -412,6 +623,17 @@
     requestKey('set', value);
   });
   $('key-clear').addEventListener('click', function () { requestKey('clear'); });
+  $('path-form').addEventListener('submit', function (event) {
+    event.preventDefault();
+    var value = $('path-input').value.trim();
+    if (!value) {
+      pathNote = { text: tp['invalid-path'], tone: 'error' };
+      renderPath();
+      return;
+    }
+    requestPath('set', value);
+  });
+  $('path-clear').addEventListener('click', function () { requestPath('clear'); });
 
   loadLocale().then(requestDetect);
 })();

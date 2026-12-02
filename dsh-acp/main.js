@@ -15,6 +15,12 @@
  *   page -> { type: 'key-request', reqId, op: 'status' | 'set' | 'clear', key? }  (resent until acknowledged)
  *   main -> { type: 'key-ack', reqId }
  *   main -> { type: 'key-result', reqId, result }
+ *   page -> { type: 'path-request', reqId, op: 'set' | 'clear', path? }  (resent until acknowledged)
+ *   main -> { type: 'path-ack', reqId }
+ *   main -> { type: 'path-result', reqId, result: { ok, error?, detail? }, snapshot? }
+ *
+ * The dsh path the user enters goes to the Node worker, which saves it only after `dsh --version`
+ * runs from it; detection then runs again so Cindy and every open settings view see the new dsh.
  *
  * The DeepSeek API key passes through once on its way to the Node worker, which saves it in
  * DSH's own credential store. This page never keeps, logs or publishes it; results only say
@@ -137,9 +143,12 @@
     return fetch('/kv', { method: 'PUT', body: JSON.stringify(state) }).catch(function () { /* best effort */ });
   }
 
+  var LOCALES = ['zh-CN', 'en', 'ja', 'ko'];
+
+  /** The host language when the plugin has it, English otherwise (per message, see harnessEntry). */
   function pickLocale(context) {
     var value = context && (context.uiLocale || context.locale);
-    return value === 'zh-CN' ? 'zh-CN' : 'en';
+    return LOCALES.indexOf(value) !== -1 ? value : 'en';
   }
 
   function refreshLocale() {
@@ -196,18 +205,25 @@
     });
   }
 
+  var SOURCES = ['chosen', 'managed', 'auto'];
+
   function sanitizeResult(raw) {
     var result = {
       available: raw.available === true,
       path: shortString(raw.path, 1024),
       version: shortString(raw.version, 64),
+      source: SOURCES.indexOf(raw.source) !== -1 ? raw.source : undefined,
     };
     if (!result.available) {
       result.reason = raw.reason === 'not-runnable' ? 'not-runnable' : 'not-installed';
       result.message = shortString(raw.message, 200);
-      result.messages = raw.messages && typeof raw.messages === 'object'
-        ? { 'zh-CN': shortString(raw.messages['zh-CN'], 200), en: shortString(raw.messages.en, 200) }
-        : undefined;
+      if (raw.messages && typeof raw.messages === 'object') {
+        result.messages = {};
+        LOCALES.forEach(function (key) {
+          var text = shortString(raw.messages[key], 200);
+          if (text) result.messages[key] = text;
+        });
+      }
       result.detail = shortString(raw.detail, 300);
     }
     return result;
@@ -258,6 +274,51 @@
         return snapshot();
       });
     return inflight;
+  }
+
+  /** A detection that starts after any running one, so it sees a dsh path changed meanwhile. */
+  function detectFresh() {
+    return (inflight || Promise.resolve()).then(function () { return detect(); });
+  }
+
+  var PATH_METHODS = { set: 'setDshPath', clear: 'clearDshPath' };
+  var PATH_ERRORS = ['invalid-path', 'not-found', 'not-dsh', 'not-executable', 'not-runnable', 'store-failed'];
+
+  /** Only these fields reach the settings page. */
+  function sanitizePathResult(raw) {
+    if (raw && raw.ok === true) return { ok: true };
+    var failed = { ok: false, error: raw && PATH_ERRORS.indexOf(raw.error) !== -1 ? raw.error : 'worker-failed' };
+    var detail = raw && shortString(raw.detail, 300);
+    if (detail) failed.detail = detail;
+    return failed;
+  }
+
+  /**
+   * Saves or clears the dsh path chosen in the settings page, then detects again and republishes,
+   * so the model picker follows the change. Returns { result, snapshot? }.
+   */
+  function runPathRequest(op, value) {
+    return Promise.resolve()
+      .then(function () {
+        return cindy.node.request({
+          method: PATH_METHODS[op],
+          params: op === 'set' ? { path: value } : {},
+          timeoutMs: DETECT_TIMEOUT_MS,
+        });
+      })
+      .then(function (response) {
+        return response && response.ok === true ? sanitizePathResult(response.result) : { ok: false, error: 'worker-failed' };
+      }, function () {
+        return { ok: false, error: 'worker-failed' };
+      })
+      .then(function (result) {
+        if (!result.ok) return { result: result };
+        return detectFresh().then(function (next) {
+          // A different dsh may offer other models: read them again in the background.
+          refreshModels('force');
+          return { result: result, snapshot: next };
+        });
+      });
   }
 
   /**
@@ -476,6 +537,19 @@
           // "Check again" / settings opened: also re-read the model list (in the background),
           // at most once a minute so reopening the page does not keep starting dsh.
           refreshModels('if-stale');
+        });
+        return;
+      }
+      if (data.type === 'path-request' && Object.prototype.hasOwnProperty.call(PATH_METHODS, data.op)) {
+        channel.postMessage({ type: 'path-ack', reqId: data.reqId });
+        if (!remember(data.reqId)) return;
+        var chosen = data.op === 'set' && typeof data.path === 'string' ? data.path.slice(0, 2048) : undefined;
+        runPathRequest(data.op, chosen).then(function (outcome) {
+          var message = { type: 'path-result', reqId: data.reqId, result: outcome.result };
+          if (outcome.snapshot) message.snapshot = outcome.snapshot;
+          channel.postMessage(message);
+          // Other open settings views take the fresh detection like any other.
+          if (outcome.snapshot) channel.postMessage({ type: 'detect-result', reqId: data.reqId, snapshot: outcome.snapshot });
         });
         return;
       }
