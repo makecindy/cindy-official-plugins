@@ -9099,6 +9099,179 @@ test('native dedicatedSession provisions independent follow-up for multi-PR sess
   }
 });
 
+test('structured INVALID_ARGS unrecognized_keys with generic "Invalid input" message still triggers dedicatedSession and modelGroup fallbacks', async () => {
+  // 1) Multi-PR publish on an older bundled host where Zod v4 emits message="Invalid input"
+  //    with structured validation_errors[{ code: "unrecognized_keys", keys: ["dedicatedSession"] }]:
+  //    auto-publish falls back to follow_handoff and manual Follow click hands off cleanly.
+  {
+    const { hostApi, createAttempts, rows } = followScheduler({
+      onCreate(args) {
+        if (args.dedicatedSession !== undefined) {
+          return {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            data: {
+              tool: 'schedule_create',
+              validation_errors: [
+                { code: 'unrecognized_keys', keys: ['dedicatedSession'], path: [], message: 'Invalid input' },
+              ],
+              schema: { type: 'object', properties: { name: { type: 'string' }, targetSessionId: { type: 'string' } } },
+            },
+          };
+        }
+        return null;
+      },
+    });
+    rows.set('sch-other', taskSchedule('sch-other', 's1', {
+      command: 'node "/approved skills/agent-skills/skills/_root__cindy-github--pr/scripts/pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/octo/repo/pull/10',
+      timeoutMs: 180000,
+    }));
+    rows.get('sch-other').prTrigger = { url: 'https://github.com/octo/repo/pull/10', change: 'any' };
+    const rt = createPrRuntime({
+      github: prGraphql({ number: 210 }),
+      hostApi,
+      kv: { prCard: { autoFollow: true, autoRename: true } },
+    });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 210, published: true });
+    assert.equal(opened.reply.result.follow_handoff.recommended, true);
+    assert.equal(opened.reply.result.follow_handoff.reason, 'multi_pr_session');
+    assert.equal(savedCard(rt, opened.callId).scheduleError, null);
+    assert.equal(createAttempts.length, 1);
+    assert.equal(rows.size, 1);
+
+    // Clicking the Follow button on that same card also hands off instead of surfacing INVALID_ARGS: Invalid input.
+    await rt.click(opened.callId, 'pr:follow');
+    assert.equal(savedCard(rt, opened.callId).scheduleError, null);
+    assert.equal(savedCard(rt, opened.callId).pending, 'follow');
+    assert.equal(savedCard(rt, opened.callId).claimKind, 'handoff');
+    assert.equal(rt.agentRuns.length, 1);
+    assert.equal(rt.agentRuns[0].event.action, 'follow');
+    assert.equal(rt.agentRuns[0].event.independent_follow, true);
+  }
+
+  // 2) Older bundled host rejects both modelGroup and dedicatedSession with generic "Invalid input":
+  //    retries once without modelGroup, then falls back cleanly to follow_handoff.
+  {
+    const { hostApi, createAttempts, rows } = followScheduler({
+      onCreate(args) {
+        const unknown = [];
+        if (args.modelGroup !== undefined) unknown.push('modelGroup');
+        if (args.dedicatedSession !== undefined) unknown.push('dedicatedSession');
+        if (unknown.length) {
+          return {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            data: {
+              tool: 'schedule_create',
+              validation_errors: [
+                { code: 'unrecognized_keys', keys: unknown, path: [], message: 'Invalid input' },
+              ],
+            },
+          };
+        }
+        return null;
+      },
+    });
+    const groupedModel = {
+      route: {
+        agentKind: 'codex',
+        providerId: 'openai-sub',
+        model: 'gpt-6.2-sol',
+        effort: 'high',
+        fastMode: false,
+        modelGroup: 'pr-follow',
+      },
+      label: 'PR跟进',
+    };
+    const rt = createPrRuntime({
+      github: prGraphql({ number: 211 }),
+      hostApi,
+      kv: { prCard: { autoFollow: true, independentFollow: true, followModel: groupedModel } },
+    });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 211, published: true });
+    assert.equal(createAttempts.length, 2);
+    assert.equal(createAttempts[0].modelGroup, 'pr-follow');
+    assert.equal(createAttempts[1].modelGroup, undefined);
+    assert.equal(opened.reply.result.follow_handoff.recommended, true);
+    assert.equal(opened.reply.result.follow_handoff.reason, 'setting');
+    assert.equal(savedCard(rt, opened.callId).scheduleError, null);
+    assert.equal(rows.size, 0);
+  }
+
+  // 3) Older bundled host rejects modelGroup only with generic "Invalid input" on a single-PR publish:
+  //    retries once with concrete 6-field route and succeeds.
+  {
+    const { hostApi, createAttempts, rows } = followScheduler({
+      onCreate(args) {
+        if (args.modelGroup !== undefined) {
+          return {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            data: {
+              tool: 'schedule_create',
+              validation_errors: [
+                { code: 'unrecognized_keys', keys: ['modelGroup'], path: [], message: 'Invalid input' },
+              ],
+            },
+          };
+        }
+        return null;
+      },
+    });
+    const groupedModel = {
+      route: {
+        agentKind: 'codex',
+        providerId: 'openai-sub',
+        model: 'gpt-6.2-sol',
+        effort: 'high',
+        fastMode: false,
+        modelGroup: 'pr-follow',
+      },
+      label: 'PR跟进',
+    };
+    const rt = createPrRuntime({
+      github: prGraphql({ number: 212 }),
+      hostApi,
+      kv: { prCard: { autoFollow: true, followModel: groupedModel } },
+    });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 212, published: true });
+    assert.equal(opened.reply.result.follow_state, 'active');
+    assert.equal(createAttempts.length, 2);
+    assert.equal(createAttempts[0].modelGroup, 'pr-follow');
+    assert.equal(createAttempts[1].modelGroup, undefined);
+    assert.equal(rows.size, 1);
+  }
+
+  // 4) Unrelated INVALID_ARGS with generic "Invalid input" (e.g. invalid cronExpr) is NOT misclassified
+  //    as unsupported dedicatedSession and surfaces the error instead of falling back.
+  {
+    const { hostApi, rows } = followScheduler({
+      onCreate() {
+        return {
+          ok: false,
+          errorCode: 'INVALID_ARGS',
+          data: {
+            tool: 'schedule_create',
+            validation_errors: [
+              { code: 'invalid_type', path: ['cronExpr'], message: 'Invalid input' },
+            ],
+            schema: { type: 'object', properties: { name: { type: 'string' }, cronExpr: { type: 'string' } } },
+          },
+        };
+      },
+    });
+    const rt = createPrRuntime({
+      github: prGraphql({ number: 213 }),
+      hostApi,
+      kv: { prCard: { autoFollow: true, independentFollow: true } },
+    });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 213, published: true });
+    assert.equal(opened.reply.result.follow_handoff, undefined);
+    assert.match(savedCard(rt, opened.callId).scheduleError, /INVALID_ARGS: cronExpr: Invalid input/);
+    assert.equal(rows.size, 0);
+  }
+});
+
 function actionsFixture({ now = Date.now(), workflows = {} } = {}) {
   const sha = 'a'.repeat(40);
   const run = { id: 6201, run_attempt: 1, head_sha: sha, head_branch: 'main', name: 'Build image',

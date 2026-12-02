@@ -808,6 +808,29 @@ test('MR follow model preserves modelGroup, resolves group label, forwards to sc
   assert.equal(legacy.createAttempts[0].modelGroup, 'mr-follow');
   assert.equal(legacy.createAttempts[1].modelGroup, undefined);
   assert.equal(legacy.createAttempts[1].model, 'claude-opus-5-5');
+
+  // Older bundled hosts where Zod v4 emits message="Invalid input" with structured unrecognized_keys
+  // still trigger the modelGroup fallback cleanly.
+  const legacyBundled = runtime(false, { route: grouped, label: 'MR跟进' }, true, (args) => (
+    args.modelGroup
+      ? {
+          ok: false,
+          errorCode: 'INVALID_ARGS',
+          data: {
+            tool: 'schedule_create',
+            validation_errors: [
+              { code: 'unrecognized_keys', keys: ['modelGroup'], path: [], message: 'Invalid input' },
+            ],
+          },
+        }
+      : null
+  ));
+  const legacyBundledPub = await legacyBundled.show({ mr: url, published: true });
+  assert.equal(legacyBundledPub.follow_state, 'active');
+  assert.equal(legacyBundled.createAttempts.length, 2);
+  assert.equal(legacyBundled.createAttempts[0].modelGroup, 'mr-follow');
+  assert.equal(legacyBundled.createAttempts[1].modelGroup, undefined);
+  assert.equal(legacyBundled.createAttempts[1].model, 'claude-opus-5-5');
 });
 
 test('GitLab settings BroadcastChannel pr-settings-pick-model and syncLiveScheduleModel preserve modelGroup and nullable clears', async () => {
