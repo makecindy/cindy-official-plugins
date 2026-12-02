@@ -1,7 +1,7 @@
 {
   "name": "GitHub",
   "description": "Manage GitHub repositories, issues, pull requests, and Actions in Cindy. When you open a PR, an interactive card helps you submit it and automatically follows CI and reviews until merge. Uses the local GitHub login. Supports github.com.",
-  "whenToUse": "For github.com repositories and links. Use the PR card for pull requests and their follow-up; use the Actions card for a specific GitHub Actions run and its follow-up. Use GitLab for GitLab projects.",
+  "whenToUse": "For github.com repos and links: view or manage issues, PRs, reviews, branches, commits, files, Actions and releases. Open or follow PRs with the PR card. For releases, deployments and CI/CD pipelines on GitHub Actions, view or follow with the Actions card instead of polling. Use GitLab for GitLab.",
   "tools": {
     "list_tools": {
       "description": "List this plugin's 117 GitHub operations across issues, pulls, repo, commits, actions, releases, search, users, orgs, events, notifications, gists, git_data, reactions, and meta. With no category, return category names, counts, and descriptions; with a category, return every operation in that category with its description and parameters."

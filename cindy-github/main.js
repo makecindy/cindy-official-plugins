@@ -83,6 +83,10 @@ var MESSAGES = {
     actionsInvalid: "Actions 目标或发布证据无效",
     actionsUnavailable: "暂时无法读取当前数据，可刷新重试",
     actionsScheduleUnavailable: "无法核实跟进自动化，请在自动化中检查后重试",
+    actionsScheduleUnverified: "无法核实跟进自动化「{task}」；未开启新的跟进。",
+    actionsSameTask: "本会话已有另一张卡在跟进",
+    actionsOtherTask: "已展示只读 Actions 进度卡。跳转入口已在卡片内，不要在回复中重复显示 task_url；不要在当前会话启动跟进或操作原卡片。",
+    actionsSameTaskNext: "本会话的另一张卡已有跟进；不要启动第二条跟进或操作原卡片。",
     actionsFollowApprovalNotice: "默认权限下，后台轮次可能需要在当前会话批准 GitHub 插件的 Actions 进度检查。未获批准时，待确认消息会保留。",
     actionsAttempt: "第 {attempt} 次尝试",
     actionsStepProgress: "已结束 {finished}/{total} 个步骤",
@@ -371,6 +375,10 @@ var MESSAGES = {
     actionsInvalid: "Invalid Actions target or release evidence",
     actionsUnavailable: "Could not read the current data. Refresh to retry.",
     actionsScheduleUnavailable: "Could not verify the follow-up automation. Check Automations and try again.",
+    actionsScheduleUnverified: "Could not verify the follow-up automation “{task}”; no new follow-up was started.",
+    actionsSameTask: "Already followed on another card in this conversation",
+    actionsOtherTask: "A read-only Actions card is shown. The task link is on the card; do not repeat task_url, start following here, or operate the original card.",
+    actionsSameTaskNext: "Another card in this conversation already owns follow-up. Do not start a second follow-up or operate the original card.",
     actionsFollowApprovalNotice: "With default permissions, a background run may ask you to approve the GitHub plugin’s Actions check in this conversation. Pending notices are kept while approval is outstanding.",
     actionsAttempt: "Attempt {attempt}",
     actionsStepProgress: "{finished}/{total} steps finished",
@@ -659,6 +667,10 @@ var MESSAGES = {
     actionsInvalid: "Actions 対象またはリリースの証跡が無効です",
     actionsUnavailable: "現在のデータを読み取れません。再読み込みしてください",
     actionsScheduleUnavailable: "自動化を確認できません。自動化の設定を確認してください",
+    actionsScheduleUnverified: "自動化「{task}」を確認できなかったため、新しいフォローは開始しませんでした。",
+    actionsSameTask: "この会話の別のカードでフォロー中",
+    actionsOtherTask: "読み取り専用の Actions カードを表示しました。タスクへのリンクはカード内にあります。返信で task_url を繰り返したり、ここでフォローを開始したり、元のカードを操作したりしないでください。",
+    actionsSameTaskNext: "この会話の別のカードでフォローしています。重複してフォローを開始したり、元のカードを操作したりしないでください。",
     actionsFollowApprovalNotice: "既定の権限では、バックグラウンド実行で GitHub プラグインの Actions 確認の承認をこの会話で求められる場合があります。承認待ちの間も未確認の通知は保持されます。",
     actionsAttempt: "試行 {attempt}",
     actionsStepProgress: "完了したステップ {finished}/{total}",
@@ -947,6 +959,10 @@ var MESSAGES = {
     actionsInvalid: "Actions 대상 또는 릴리스 증거가 올바르지 않습니다",
     actionsUnavailable: "현재 데이터를 읽을 수 없습니다. 새로 고침하여 다시 시도하세요",
     actionsScheduleUnavailable: "자동화를 확인할 수 없습니다. 자동화 설정을 확인하세요",
+    actionsScheduleUnverified: "자동화 ‘{task}’을 확인할 수 없어 새 팔로우를 시작하지 않았습니다.",
+    actionsSameTask: "이 대화의 다른 카드에서 팔로우 중",
+    actionsOtherTask: "읽기 전용 Actions 카드를 표시했습니다. 작업 링크는 카드에 있으므로 task_url을 답변에 다시 쓰거나, 여기서 팔로우를 시작하거나, 원래 카드를 조작하지 마세요.",
+    actionsSameTaskNext: "이 대화의 다른 카드에 이미 팔로우가 있습니다. 중복으로 시작하거나 원래 카드를 조작하지 마세요.",
     actionsFollowApprovalNotice: "기본 권한에서는 백그라운드 실행이 이 대화에서 GitHub 플러그인의 Actions 확인 승인을 요청할 수 있습니다. 승인 대기 중에도 미확인 알림은 보존됩니다.",
     actionsAttempt: "시도 {attempt}",
     actionsStepProgress: "완료된 단계 {finished}/{total}",
@@ -5350,8 +5366,8 @@ function prReferenceRetry(settings) {
   } : { html: '', height: 0 };
 }
 
-function prOpenTaskButton(sessionId) {
-  return '<button data-ghost-action="pr:open-task" data-ghost-session-link="cindy://session/' + prEsc(encodeURIComponent(sessionId)) +
+function prOpenTaskButton(sessionId, action) {
+  return '<button data-ghost-action="' + (action || 'pr:open-task') + '" data-ghost-session-link="cindy://session/' + prEsc(encodeURIComponent(sessionId)) +
     '" style="display:inline-flex;align-items:center;padding:5px 10px;border:1px solid var(--border-default);' +
     'border-radius:9999px;background:transparent;color:var(--text-primary);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer">' +
     prEsc(t('prOpenTask')) + ' ↗</button>';
@@ -9971,24 +9987,65 @@ function actionsFollowPrompt(card) {
 }
 
 async function ownsActionsSchedule(row, card, id) {
-  if (!row || !id || row.id !== id || !row.recurring || row.targetSessionId !== card.sessionId ||
-      !row.preRunHook || typeof row.preRunHook.command !== 'string') return false;
-  var env = await cardFollowSkillEnv();
-  var command = row.preRunHook.command;
+  return Boolean(row && id && row.id === id && row.recurring && row.targetSessionId === card.sessionId &&
+    row.preRunHook && typeof row.preRunHook.command === 'string' &&
+    exactActionsHook(row.preRunHook.command, card.id, card.followRule === 'custom', await cardFollowSkillEnv()));
+}
+
+function exactActionsHook(command, cardId, allowRuleFile, env) {
   var windows = env.platform === 'win32';
   var file = env.dir + '/scripts/pr-node.cjs';
   var launchers = ['node "' + file + '"'];
   if (windows) launchers.push('node "' + file.replace(/\//g, '\\') + '"');
   if (env.platform === 'darwin' || env.platform === 'linux') launchers.push('node ' + posixSingleQuoted(file));
   return launchers.some(function (launcher) {
-    var prefix = launcher + ' actions-heartbeat-gate.mjs ' + card.id + ' --subscription';
+    var prefix = launcher + ' actions-heartbeat-gate.mjs ' + cardId + ' --subscription';
     if (command === prefix) return true;
-    if (card.followRule !== 'custom' || !command.startsWith(prefix + ' --rule-file ')) return false;
+    if (!allowRuleFile || !command.startsWith(prefix + ' --rule-file ')) return false;
     var tail = command.slice(prefix.length + ' --rule-file '.length);
     return windows ? /^"[a-z]:[\\/][^"$`%!\r\n]*\.cjs"$/i.test(tail) :
       (/^"\/[^"$`\\\r\n]*\.cjs"$/.test(tail) || /^'\/[^'\r\n]*\.cjs'$/.test(tail) ||
         /^\/[\w.\/-]+\.cjs$/.test(tail));
   });
+}
+
+function liveActionsSchedule(row) {
+  return row && (row.status === 'active' || row.status === 'paused');
+}
+
+function actionsScheduleConflict(rows) {
+  var tasks = rows.map(function (row) { return prText(row.name) || prText(row.id); }).filter(Boolean);
+  return new Error(tasks.length ? t('actionsScheduleUnverified', { task: tasks.slice(0, 3).join(', ').slice(0, 100) }) :
+    t('actionsScheduleUnavailable'));
+}
+
+async function actionsOtherOwner(row, card, id) {
+  if (!liveActionsSchedule(row) || !id || row.id !== id || !row.recurring ||
+      typeof row.targetSessionId !== 'string' || !row.targetSessionId.trim() ||
+      !row.preRunHook || typeof row.preRunHook.command !== 'string') return null;
+  // The stable reference and exact launcher must name the same other card.
+  // A matching URL in an arbitrary prompt does not confer ownership.
+  var refs = String(row.prompt || '').split(/\r?\n/).filter(function (line) { return line.startsWith('[Actions card] '); });
+  var ref = refs.length === 1 && /^\[Actions card\] (https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+) card=(.+)$/.exec(refs[0]);
+  if (!ref || ref[1].toLowerCase() !== actionsUrl(card).toLowerCase() || !ACTIONS_CARD_ID.test(ref[2]) || ref[2] === card.id ||
+      !exactActionsHook(row.preRunHook.command, ref[2], true, await cardFollowSkillEnv())) return null;
+  return { scheduleId: id, cardId: ref[2], sessionId: row.targetSessionId, status: row.status };
+}
+
+async function actionsRefreshOwner(card) {
+  var saved = card.followOwner;
+  if (!saved) return;
+  delete card.followOwner;
+  try {
+    var row = await prSchedule('schedule_get', { id: saved.scheduleId });
+    if (!liveActionsSchedule(row)) return;
+    var owner = await actionsOtherOwner(row, card, saved.scheduleId);
+    if (!owner || owner.sessionId !== saved.sessionId || owner.cardId !== saved.cardId) throw actionsScheduleConflict([row]);
+    card.followOwner = owner;
+  } catch (error) {
+    card.followUnknown = true;
+    card.note = String(error.message || t('actionsScheduleUnavailable')).slice(0, 200);
+  }
 }
 
 async function actionsPause(card, id) {
@@ -10014,18 +10071,24 @@ async function actionsFollow(card, start) {
     var byId = await prSchedule('schedule_list', {query:card.id});
     if (!Array.isArray(byUrl) || !Array.isArray(byId)) throw new Error(t('actionsScheduleUnavailable'));
     var rows = Array.from(new Map(byUrl.concat(byId).filter(function (item) {
-      if (!item || !['active','paused'].includes(item.status)) return false;
+      if (!liveActionsSchedule(item)) return false;
       var command = item.preRunHook && item.preRunHook.command || '';
       var prompt = String(item.prompt || '');
       var links = (prompt + ' ' + command).toLowerCase().match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+(?=$|[/?#\s"'\],).])/g);
       return (links && links.includes(actionsUrl(card).toLowerCase())) || command.split(/\s+/).includes(card.id);
     }).map(function (item) { return [item.id,item]; })).values());
-    if (rows.length > 1) throw new Error(t('actionsScheduleUnavailable'));
+    if (rows.length > 1) throw actionsScheduleConflict(rows);
     row = rows[0];
     if (row) {
+      var listed = row;
       var discoveredId = row.id;
+      if (!discoveredId) throw actionsScheduleConflict([listed]);
       row = await prSchedule('schedule_get', {id:discoveredId});
-      if (!await ownsActionsSchedule(row, card, discoveredId)) throw new Error(t('actionsScheduleUnavailable'));
+      if (!await ownsActionsSchedule(row, card, discoveredId)) {
+        var owner = await actionsOtherOwner(row, card, discoveredId);
+        if (owner) return owner;
+        throw actionsScheduleConflict([row || listed]);
+      }
     }
   }
   if (!start) {
@@ -10127,7 +10190,10 @@ function actionsRender(card) {
   }
   var refresh = actionsButton('actions:refresh', t('prRefresh'), 'secondary');
   var primary = '';
-  {
+  var owner = card.followOwner;
+  if (owner) {
+    if (owner.sessionId !== card.sessionId) primary = prOpenTaskButton(owner.sessionId, 'actions:open-task');
+  } else {
     if (card.runId && (card.following || card.followUnknown || (run && !actionsTargetFinished(card)))) {
       primary = actionsButton(card.following ? 'actions:stop' : 'actions:follow',
         card.following ? t('actionsStop') : t('actionsFollow'), card.following || card.followUnknown ? 'secondary' : 'primary');
@@ -10151,7 +10217,10 @@ function actionsRender(card) {
   }
   var content = actionsHeader(tile, title, statusHtml, meta);
   var notice = card.note !== t('actionsFollowApprovalNotice') && card.note;
-  if (notice || summary) content += '<div style="padding:0 16px 12px">' +
+  var ownerLabel = owner ? (owner.sessionId === card.sessionId ? t('actionsSameTask') : t('prReadOnly')) +
+    (owner.status === 'paused' ? ' · ' + t('prFollowPaused') : '') : '';
+  if (notice || summary || ownerLabel) content += '<div style="padding:0 16px 12px">' +
+    (ownerLabel ? '<div style="' + ACTIONS_SECONDARY + '">' + prEsc(ownerLabel) + '</div>' : '') +
     (notice ? '<div style="' + ACTIONS_SECONDARY + '">' + prEsc(notice) + '</div>' : '') + summary + '</div>';
   return ACTIONS_CARD_STYLE + actionsFrame(content + actionsFooter(secondary, refresh + primary) + details, ';overflow-wrap:anywhere');
 }
@@ -10614,6 +10683,7 @@ async function actionsDraw(card, sourceCallId) {
 
 async function actionsRefresh(card, callId, loadGraph, startingFollow) {
   card.note = '';
+  await actionsRefreshOwner(card);
   if (card.scheduleId) {
     try {
       var schedule = await prSchedule('schedule_get', { id: card.scheduleId });
@@ -10688,13 +10758,19 @@ function actionsTargetFinished(card) {
 
 async function actionsStart(card, fresh) {
   if (card.following && !card.followUnknown) return 'active';
+  if (card.followOwner) return 'existing_task';
   if (!fresh) return 'unverified';
   if (actionsTargetFinished(card)) return 'finished';
   card.followRule = card.followRule || 'exceptions';
   await actionsCardFile(card.id, card);
   try {
-    await actionsFollow(card, true);
+    var owner = await actionsFollow(card, true);
     card.followUnknown = false;
+    if (owner) {
+      card.followOwner = owner;
+      card.note = '';
+      return 'existing_task';
+    }
     await actionsCollectNotices(card);
     if (!card.note) card.note = t('actionsFollowApprovalNotice');
     return 'active';
@@ -10859,8 +10935,15 @@ async function actionsCardTool(args, callId) {
   await actionsDraw(card, callId);
   actionsWatchReceipts(card);
   var active = card.following && !card.followUnknown;
+  var owner = card.followOwner;
+  var otherTask = owner && owner.sessionId !== card.sessionId;
   return { ok: true, result: { card_id: card.id, run_id: card.runId, following: Boolean(active),
-    follow_state: active ? 'active' : card.followUnknown || followState === 'unverified' ? 'unverified' : actionsTargetFinished(card) ? 'finished' : 'inactive',
+    follow_state: owner ? 'existing_task' : active ? 'active' : card.followUnknown || followState === 'unverified' ? 'unverified' : actionsTargetFinished(card) ? 'finished' : 'inactive',
+    disposition: owner ? 'existing_task' : undefined,
+    owner_card_id: owner ? owner.cardId : undefined,
+    owner_session_id: owner ? owner.sessionId : undefined,
+    task_url: otherTask ? 'cindy://session/' + encodeURIComponent(owner.sessionId) : undefined,
+    next: owner ? (otherTask ? t('actionsOtherTask') : t('actionsSameTaskNext')) : undefined,
     state: (card.countView || card.snapshot || {}).state,
     pending_notices: (card.pending || []).map(function (event) {
       return Object.assign({ marker: actionsDeliveryMarker(card, event) }, event);
@@ -10878,9 +10961,20 @@ async function actionsCardAction(msg) {
   var graphAction = /^actions:(graph:(\d+)|graphpage:(\d+)|member:(\d+))$/.exec(action);
   var jobAction = /^actions:(jobs:(all|more|[0-9]+)|jobpage:([0-9]+))$/.exec(action);
   var stepsAction = /^actions:(membersteps|detailsteps):([0-9]+)$/.exec(action);
-  if (!jobAction && !graphAction && !stepsAction && !['actions:ack', 'actions:more', 'actions:follow', 'actions:stop', 'actions:refresh'].includes(action)) return;
+  if (!jobAction && !graphAction && !stepsAction && !['actions:ack', 'actions:more', 'actions:follow', 'actions:stop', 'actions:refresh', 'actions:open-task'].includes(action)) return;
   var card = await actionsCardFile(msg.callId);
   if (!card || card.sessionId !== msg.sessionId || !card.runId) return;
+  if (action === 'actions:open-task') {
+    if (!card.followOwner || card.followOwner.sessionId === card.sessionId) return;
+    card.note = '';
+    await actionsRefreshOwner(card);
+    if (card.followOwner) {
+      var navigation = await handOffPr(card, 'pr:open-task', null, msg, 'cindy://session/' + encodeURIComponent(card.followOwner.sessionId));
+      card.note = navigation.unknown ? t('prHandoffUnknown') : navigation.ok ? '' : t('prHandoffFailed');
+    }
+    return actionsDraw(card);
+  }
+  if (card.followOwner && (action === 'actions:ack' || action === 'actions:stop')) return;
   if (action === 'actions:follow' && card.following && !card.followUnknown) return;
   if (stepsAction) {
     if (!card.snapshot) return;
