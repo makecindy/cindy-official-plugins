@@ -510,9 +510,9 @@ function createWorktreeCleanerEngine(options = {}) {
     return [...repoSet];
   }
 
-  // Count commits on HEAD (named branch OR detached HEAD) that are not reachable from remotes.
+  // Count worktree commits missing upstream, using the primary HEAD if there are no remote refs.
   // Returns { ok: true, count } or { ok: false, error }.
-  async function checkUnpushedReachability(wtPath, mainRepo, mainHead) {
+  async function checkUnpushedReachability(wtPath, mainHead) {
     const upRes = await gitExec(['rev-list', '--count', '@{u}..HEAD'], wtPath, 5000);
     if (upRes.ok) {
       const parsed = parseStrictNonNegativeInt(upRes.stdout);
@@ -540,21 +540,16 @@ function createWorktreeCleanerEngine(options = {}) {
       return { ok: true, count: parsed };
     }
 
-    // Repository has zero remote refs at all: only treat as 0 unpushed if HEAD is already
-    // merged into / an ancestor of the primary checkout's HEAD.
     if (!mainHead) {
       return { ok: false, error: 'No remote refs and primary repository HEAD is unknown' };
     }
-    const ancRes = await gitExec(['merge-base', '--is-ancestor', 'HEAD', mainHead], mainRepo, 5000);
-    if (ancRes.ok) {
-      return { ok: true, count: 0 };
+    const localAhead = await gitExec(['rev-list', '--count', `${mainHead}..HEAD`], wtPath, 5000);
+    if (!localAhead.ok) {
+      return { ok: false, error: localAhead.stderr || 'Failed to verify commit reachability' };
     }
-    if (ancRes.code === 1) {
-      const localAhead = await gitExec(['rev-list', '--count', `${mainHead}..HEAD`], wtPath, 5000);
-      const count = localAhead.ok ? (parseStrictNonNegativeInt(localAhead.stdout) || 1) : 1;
-      return { ok: true, count: Math.max(1, count) };
-    }
-    return { ok: false, error: ancRes.stderr || 'Failed to verify commit reachability' };
+    const count = parseStrictNonNegativeInt(localAhead.stdout);
+    if (count === null) return { ok: false, error: 'Malformed local rev-list count' };
+    return { ok: true, count };
   }
 
   async function inspectSingleWorktreeEntry(mainRepo, entry, mainHead = '') {
@@ -610,7 +605,7 @@ function createWorktreeCleanerEngine(options = {}) {
         }
       }
 
-      const reachRes = await checkUnpushedReachability(entry.path, mainRepo, mainHead);
+      const reachRes = await checkUnpushedReachability(entry.path, mainHead);
       if (!reachRes.ok) {
         checkError = checkError || reachRes.error || 'Failed to verify unpushed commits';
       } else {

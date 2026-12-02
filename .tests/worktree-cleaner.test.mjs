@@ -238,6 +238,35 @@ test('marks detached HEAD with unpushed commits as unpushed and refuses default 
   assert.ok(trashDir);
 });
 
+test('protects a detached worktree with a unique commit when there are no remote refs', async (t) => {
+  const { homeDir, mainRepo, safeWt, engine } = setupFixtureRepo(t);
+  git(['remote', 'remove', 'origin'], mainRepo);
+  const detachedWt = path.join(homeDir, '.codex', 'worktrees', 'wt-local-only');
+  git(['worktree', 'add', '--detach', detachedWt, 'main'], mainRepo);
+  fs.writeFileSync(path.join(detachedWt, 'index.js'), 'console.log("local only");\n');
+  git(['commit', '-am', 'worktree-only change'], detachedWt);
+  const localHead = git(['rev-parse', 'HEAD'], detachedWt);
+  git(['commit', '--allow-empty', '-m', 'advance main'], mainRepo);
+
+  const { items } = await engine.scanAll();
+  const detached = items.find((item) => sameRealPath(item.path, detachedWt));
+  assert.equal(detached?.status, 'unpushed');
+  assert.equal(detached.unpushedCount, 1);
+  assert.equal(items.find((item) => sameRealPath(item.path, safeWt))?.status, 'safe');
+  await assert.rejects(() => engine.cleanWorktrees({ paths: [detachedWt] }), /Refused to clean/);
+  assert.equal(git(['rev-parse', 'HEAD'], detachedWt), localHead);
+});
+
+test('refuses cleanup when there are no remote refs and the primary HEAD cannot be resolved', async (t) => {
+  const { mainRepo, unpushedWt, engine } = setupFixtureRepo(t);
+  git(['remote', 'remove', 'origin'], mainRepo);
+  git(['switch', '--orphan', 'unborn'], mainRepo);
+
+  const { items } = await engine.scanAll();
+  assert.equal(items.find((item) => sameRealPath(item.path, unpushedWt))?.status, 'unknown');
+  await assert.rejects(() => engine.cleanWorktrees({ paths: [unpushedWt] }), /could not be verified/);
+});
+
 test('fails closed as unknown when git status fails and includes staged diff in inspectDiff', async (t) => {
   const { homeDir, trashDir, safeWt, dirtyWt } = setupFixtureRepo(t);
 
