@@ -930,6 +930,20 @@ test('Android GPU mode is persisted and an explicit software choice is never upg
   assert.equal(devices.gpuMode(),'host','the saved mode reaches the launcher');
 });
 
+test('Android GPU mode saves and applies without a second dispatch',async t=>{
+  const root=await temp(t),settingsFile=path.join(root,'settings.json');
+  const calls=[];let devicesMode='auto';
+  const runtime=require(path.join(A,'../runtime.cjs')).createRuntime({settingsFile,
+    dispatch:async method=>{calls.push(method);throw Error('Unexpected '+method);},
+    applyAndroidGpuMode:async mode=>{devicesMode=mode;}});
+  await fs.writeFile(settingsFile,JSON.stringify({enabled:true,idleMinutes:15}));
+  const result=await runtime.request('android_gpu_mode',{mode:'software'});
+  assert.equal(result.ok,true);
+  assert.equal(devicesMode,'software');
+  assert.deepEqual(calls,[],'the saved mode is applied directly, not through a generic dispatch');
+  assert.equal(JSON.parse(await fs.readFile(settingsFile,'utf8')).androidGpuMode,'software');
+});
+
 function streamFixture(t,{onRequest}={}){
   const frames=[];let live=null;
   const ready=emulator(t,(s,h,body)=>{

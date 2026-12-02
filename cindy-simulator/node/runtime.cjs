@@ -339,7 +339,7 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
         await save({...settings, androidGpuMode:params.mode});
         // Apply the new choice right away so a later boot in this worker uses it.
         await applyAndroidGpuMode(params.mode);
-        return {...await dispatch('android_gpu_mode', {mode:params.mode}), settings:{...(await load())}, ok:true, execution:'executed'};
+        return {mode:params.mode, settings:{...(await load())}, ok:true, execution:'executed'};
       }
       if (method === 'settings_save') {
         if (typeof params.enabled !== 'boolean' || ![0,15,30,60].includes(params.idleMinutes)) throw failure('INVALID_ARGUMENT', 'Invalid runtime settings. Refresh this page.');
