@@ -152,10 +152,11 @@ do not edit the generated `dist/maker.js` by hand.
    historical release is delivered instead; without one, the plugin is hidden.
    Desktop treats that Server selection as authoritative and does not add a
    second `minCindyVersion` filter or install confirmation, so keep this field accurate.
-   Release notes in `ghost.json.releaseNotes` are **optional, but recommended**
-   for version updates. If included, use a plain-text string describing the
-   changes; missing or empty notes do not block validation or publication.
-   See the [release-note reference](docs/plugin-authoring.md#release-notes-optional-recommended).
+   Release notes in `ghost.json.releaseNotes` are **optional, but strongly recommended**
+   for version updates. Provide one plain-text original in a single language.
+   Enter translations separately for each language on the marketplace platform.
+   Missing or empty notes do not block validation or publication.
+   See the [release-note format and prompt](docs/plugin-authoring.md#release-notes-optional-strongly-recommended).
 4. When changing tool declarations, note any Agent-facing behavior changes and
    include the automated tests you ran. Manual Cindy client verification is not
    a merge gate for routine updates. If you change OAuth scopes or depend on an

@@ -153,23 +153,43 @@ permission nor proves Host implementation. Business functionality built on
 existing network, file, or Node interfaces does not require client-side business
 registration. An invented field or method cannot create an unimplemented Host API.
 
-## Release notes (optional, recommended)
+## Release notes (optional, strongly recommended)
 
 In this official repository, `ghost.json.releaseNotes` is optional in both v2
-and v3. For a version update, include a user-facing summary of the changes when
-possible: new features, fixes, and compatibility changes. Keep the plugin's
-purpose in `description`; release notes describe this particular version.
+and v3, and strongly recommended for version updates. Keep the plugin's purpose
+in `description` and use release notes for changes users will notice in this version.
 
 ```json
 { "releaseNotes": "Added batch processing.\nFixed result display for empty input." }
 ```
 
-When present, the value must be a plain-text string. Validation preserves it
+If you provide release notes, write one plain-text original in a single language.
+Enter translations separately on the marketplace platform for each version and
+language. Keep other languages and language-specific fields out of the plugin package.
+Validation preserves the original
 verbatim, including line breaks, without trimming or truncation. It is not an
 HTML or Markdown execution surface. Omitting it or leaving it empty does not
 block repository validation or publication. Existing plugins need no historical
 backfill or separate version bump just to add release notes; include them with
 the next actual update, following the existing package-version rules.
+
+### Prompt for drafting release notes
+
+```text
+Draft release notes in [language] for [plugin name] [new version]. Compare this
+version with [last version listed on the marketplace], using the actual changes
+in the diff, tests, or release materials. If the comparison point is unknown or
+an important change cannot be verified, ask for the missing information.
+
+Describe what users can now do, what specific problem was fixed, and any
+compatibility change that affects them. Put the most important change first.
+If users need to take action after updating, say what to do. Combine related
+changes. Omit internal refactoring, test-only changes, commit IDs, PR numbers,
+and vague claims such as “optimized the experience”. Do not invent benefits.
+
+Return only the plain-text release notes in the requested language, with one
+concise change per line. Omit headings, JSON, and translations.
+```
 
 ## Host default settings card
 
