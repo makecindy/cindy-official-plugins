@@ -883,3 +883,121 @@ test('direct send action cannot bypass the draft countdown', async t => {
   assert.equal(f.requests.length, 0);
   assert.equal(f.httpCalls.length, 0);
 });
+
+test('oversized quoted thread read-back compacts model tool-result while keeping card and Gmail draft intact', async t => {
+  const longPlainQuote = 'Historical thread line with context.\n'.repeat(240) + 'TAIL_MARKER_PLAIN';
+  const longHtmlQuote = '<div>' + '<p>Historical thread paragraph with <b>rich</b> markup.</p>'.repeat(320) + '<p>TAIL_MARKER_HTML</p></div>';
+  const longMessage = copy(originalMessage);
+  longMessage.payload.parts[0].parts[0].body.data = Buffer.from(longPlainQuote).toString('base64url');
+  longMessage.payload.parts[0].parts[1].body.data = Buffer.from(longHtmlQuote).toString('base64url');
+
+  const f = fixture(t, {
+    rich: true,
+    http: async urlStr => {
+      if (urlStr.includes('/messages/abcdef01') && !urlStr.includes('/attachments/')) {
+        return new Response(JSON.stringify(copy(longMessage)), { status: 200 });
+      }
+      return null;
+    },
+  });
+
+  const created = await f.run({ body_text: 'Sounds good, let us proceed.' });
+  assert.equal(created.ok, true, created.message);
+  assert.equal(created.result.draftCard, true);
+
+  // Card rendered to the user keeps the complete quoted text and quoted HTML.
+  const card = f.replies.findLast(r => r.type === 'mail-draft-update' && r.draft).draft;
+  const cardFields = Object.fromEntries(card.fields.map(field => [field.name, field.value]));
+  assert.ok(cardFields.quote.includes('TAIL_MARKER_PLAIN'), 'card quote preserves full plain thread');
+  assert.ok(cardFields.quoteHtml.includes('TAIL_MARKER_HTML'), 'card quoteHtml preserves full HTML thread');
+
+  // Model-facing tool-result is compacted well under MCP/DB truncation thresholds
+  // while preserving every verification fact and the full authored body.
+  const serializedCreated = JSON.stringify(created.result);
+  assert.ok(serializedCreated.length < 4500, `expected compact tool-result, got ${serializedCreated.length} chars`);
+  const rb = created.result.readBack;
+  assert.equal(rb.status, 'read_back');
+  assert.equal(rb.readBackCompacted, true);
+  assert.equal(rb.replyQuoteExpected, true);
+  assert.equal(rb.quoteIncluded, true);
+  assert.ok(rb.quoteTextChars > 8000);
+  assert.ok(rb.quoteHtmlChars > 18000);
+  assert.equal(rb.bodyHtml, '');
+  assert.equal(rb.bodyHtmlOmitted, true);
+  assert.equal(rb.editor.format, 'text');
+  assert.equal(rb.editor.body, 'Sounds good, let us proceed.');
+  assert.equal(rb.editor.bodyHtml, '');
+  assert.equal(rb.editor.bodyHtmlOmitted, true);
+  assert.equal(rb.editor.quoteHtml, '');
+  assert.equal(rb.editor.quoteHtmlOmitted, true);
+  assert.ok(rb.editor.quote.includes('wrote:'));
+  assert.ok(rb.editor.quote.includes('truncated'));
+  assert.equal(rb.headers['in-reply-to'], '<original@example.test>');
+  assert.match(rb.headers.to, /sender@example\.test/);
+
+  // Editing the card and sending still writes the full unmutated quote to Gmail,
+  // and send_draft's model tool-result is also compacted.
+  await f.action({
+    actionId: latestCardAction(f, 'change'),
+    formChange: true,
+    formValues: { ...cardFields, body: 'Edited on card.', bodyHtml: '<div>Edited on card.</div>' },
+  });
+  await f.flush();
+  const rawPut = f.rawMessages.at(-1).toString('utf8');
+  const decodedParts = [...rawPut.matchAll(/Content-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+/=\r\n]+?)\r\n--/g)]
+    .map(m => Buffer.from(m[1], 'base64').toString('utf8'));
+  assert.ok(decodedParts.some(p => p.includes('TAIL_MARKER_PLAIN')), 'card autosave preserves full plain quote');
+  assert.ok(decodedParts.some(p => p.includes('TAIL_MARKER_HTML')), 'card autosave preserves full HTML quote');
+
+  const sent = await f.run({ action: 'send_draft', draft_id: 'draft-test', message_id: undefined, body_text: undefined });
+  assert.equal(sent.ok, true, sent.message);
+  assert.equal(sent.result.sent, true);
+  assert.equal(sent.result.readBack.readBackCompacted, true);
+  assert.equal(sent.result.readBack.editor.body, 'Edited on card.');
+  assert.ok(JSON.stringify(sent.result).length < 4500);
+});
+
+test('rich HTML reply on oversized thread preserves authored bodyHtml while omitting quoted HTML', async t => {
+  const longHtmlQuote = '<div>' + '<p>Long thread HTML block.</p>'.repeat(400) + '</div>';
+  const longMessage = copy(originalMessage);
+  longMessage.payload.parts[0].parts[0].body.data = Buffer.from('Long thread line.\n'.repeat(300)).toString('base64url');
+  longMessage.payload.parts[0].parts[1].body.data = Buffer.from(longHtmlQuote).toString('base64url');
+
+  const f = fixture(t, {
+    rich: true,
+    http: async urlStr => {
+      if (urlStr.includes('/messages/abcdef01') && !urlStr.includes('/attachments/')) {
+        return new Response(JSON.stringify(copy(longMessage)), { status: 200 });
+      }
+      return null;
+    },
+  });
+
+  const created = await f.run({
+    body_text: 'Custom rich reply',
+    body_html: '<p><strong>Custom</strong> rich reply</p>',
+  });
+  assert.equal(created.ok, true, created.message);
+  assert.ok(JSON.stringify(created.result).length < 4500);
+  assert.equal(created.result.readBack.readBackCompacted, true);
+  assert.equal(created.result.readBack.editor.format, 'html');
+  assert.equal(created.result.readBack.editor.bodyHtml, '<p><strong>Custom</strong> rich reply</p>');
+  assert.equal(created.result.readBack.editor.quoteHtml, '');
+  assert.equal(created.result.readBack.editor.quoteHtmlOmitted, true);
+  assert.equal(created.result.readBack.bodyHtml, '');
+  assert.equal(created.result.readBack.bodyHtmlOmitted, true);
+
+  // Read-only get_draft without card presentation also compacts oversized read-backs cleanly.
+  const readOnly = await f.run({
+    action: 'get_draft',
+    draft_id: 'draft-test',
+    message_id: undefined,
+    body_text: undefined,
+    session_context: { workdir: f.workdir, workdir_is_local: true, workdir_is_read_only: true },
+  });
+  assert.equal(readOnly.ok, true, readOnly.message);
+  assert.ok(JSON.stringify(readOnly.result).length < 4500);
+  assert.equal(readOnly.result.readBack.readBackCompacted, true);
+  assert.equal(readOnly.result.readBack.editor.bodyHtml, '<p><strong>Custom</strong> rich reply</p>');
+  assert.equal(readOnly.result.readBack.attachments.every(a => a.inlineData === undefined), true);
+});
