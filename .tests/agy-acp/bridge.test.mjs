@@ -3539,7 +3539,7 @@ if (official) test('binds usage checks to the opening ACP account and removes a 
   assert.ok(!bridge.stderr.text().includes('@example.test'));
 });
 
-async function localRelay(t, checkAccount) {
+async function localRelay(t, checkAccount, relayOptions) {
   const { PassThrough } = await import('node:stream');
   const { default: steering } = await import(pathToFileURL(path.join(root, 'agy-steering.js')));
   const source = new PassThrough();
@@ -3549,7 +3549,7 @@ async function localRelay(t, checkAccount) {
   const client = [];
   child.stdin.on('data', (data) => server.push(JSON.parse(data)));
   output.on('data', (data) => client.push(JSON.parse(data)));
-  steering.attachSteering(source, output, child, (error) => { throw error; }, undefined, checkAccount && { sessionAccount: () => "synthetic", check: checkAccount });
+  steering.attachSteering(source, output, child, (error) => { throw error; }, undefined, checkAccount && { sessionAccount: () => "synthetic", check: checkAccount }, undefined, relayOptions);
   const write = (stream, message) => stream.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
   const request = (id, method, extra = {}) => write(source, { id, method, params: { sessionId: 'one', ...extra } });
   const response = (id, result) => write(child.stdout, { id, result });
@@ -3578,6 +3578,25 @@ describe('Antigravity local ACP relay', () => {
     request(3, '_cindy/checkAccountVerification'); await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(client.at(-1).result, { status: 'required', url });
     assert.ok(!server.some(req => req.method === '_cindy/checkAccountVerification'));
+  });
+
+  test('auto effort request reaches agy before the first prompt on local relay', async (t) => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-effort-relay-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(dir, '.config', 'cindy-antigravity-acp'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.config', 'cindy-antigravity-acp', 'auto-effort.json'), '{"autoEffort":true}');
+    const { server, client, request, response } = await localRelay(t, null, { env: { HOME: dir }, platform: 'linux' });
+    request(1, 'initialize');
+    response(1, { agentInfo: { name: 'Antigravity ACP Server', version: '1.5.18' } });
+    request(2, 'session/new');
+    response(2, { sessionId: 'one', configOptions: [{ type: 'select', id: 'thought_level', category: 'thought_level', currentValue: 'medium', options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }] }] });
+    request(3, 'session/prompt', { prompt: [{ type: 'text', text: 'explain a short phrase' }] });
+    assert.deepEqual(server.slice(-2).map((message) => message.method), ['session/set_config_option', 'session/prompt']);
+    assert.equal(server.at(-2).params.value, 'low');
+    assert.equal(client.some((message) => message.method === 'session/set_config_option'), false);
   });
 
   test('adds HTTP MCP to Antigravity initialize and preserves capabilities and steering metadata', async (t) => {

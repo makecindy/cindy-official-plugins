@@ -1125,7 +1125,7 @@ function startRemoteWorkspace(agyPath, host) {
         return;
       }
       requestUsageRelay.response(message);
-      autoEffort.opened({ ...message, params: sessionRequest.params });
+      autoEffort.response(message);
       const classified = errorRelay.response(message, (item) => toClient(item, agent.stdout));
       if (classified !== message) toClient(classified, agent.stdout);
       else toClientLine(line, agent.stdout);
@@ -1136,7 +1136,7 @@ function startRemoteWorkspace(agyPath, host) {
     }
     if (message.method === undefined && message.id !== undefined) {
       if (autoEffort.isAutoEffortResponse(message)) return;
-      if (message.params?.sessionId) autoEffort.opened(message);
+      autoEffort.response(message);
       const flushHeld = (item) => toClient(item, agent.stdout);
       const handled = steering.handleAgentResponse(message);
       if (handled.action === 'drop') return;

@@ -45,11 +45,11 @@ test('an explicit session effort wins over the suggestion', () => {
     writeAutoEffort(true, { baseDir: base });
     const relay = createAutoEffort({ env: { XDG_CONFIG_HOME: dir }, platform: 'linux' });
     const message = { method: 'session/new', params: {}, result: { sessionId: 's', configOptions: options() } };
-    relay.opened(message);
+    relay.opened(message, 'session/new');
     relay.request({ method: 'session/set_config_option', params: { sessionId: 's', configId: 'thought_level', value: 'max' } });
     assert.equal(relay.beforePrompt({ method: 'session/prompt', params: { sessionId: 's', prompt: 'x'.repeat(12000) } }), null);
     const second = createAutoEffort({ env: { XDG_CONFIG_HOME: dir }, platform: 'linux' });
-    second.opened(message);
+    second.opened(message, 'session/new');
     assert.equal(second.beforePrompt({ method: 'session/prompt', params: { sessionId: 's', prompt: 'hello' } }).params.value, 'low');
     assert.equal(second.beforePrompt({ method: 'session/prompt', params: { sessionId: 's', prompt: 'next turn' } }), null);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }

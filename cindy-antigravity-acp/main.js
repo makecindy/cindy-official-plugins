@@ -623,7 +623,9 @@
         return;
       }
       if (data.type === 'auto-effort-state-request') {
-        channel.postMessage({ type: 'auto-effort-state', reqId: data.reqId, enabled: autoEffort });
+        stateLoaded.then(function () {
+          channel.postMessage({ type: 'auto-effort-state', reqId: data.reqId, enabled: autoEffort });
+        });
         return;
       }
       if (data.type === 'auto-effort-request') {

@@ -3,7 +3,7 @@
 /** Conservative, deterministic first-turn workload hints. No model calls or prompt persistence. */
 const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const MAX_PROMPT_CHARS = 100_000;
-const COMPLEX = /\b(refactor|migrat(?:e|ion)|architect(?:ure)?|debug|investigate|optimize|security|concurr(?:ent|ency)|race condition|across|multi[- ]file|end[- ]to[- ]end)\b|重构|迁移|架构|调试|排查|优化|安全|并发|竞态|跨文件|多文件|端到端/giu;
+const COMPLEX = /\b(refactor|migrat(?:e|ion)|architect(?:ure)?|debug|investigate|optimize|security|concurr(?:ent|ency)|race condition|across|multi[- ]file|end[- ]to[- ]end)\b|重构|迁移|架构|调试|排查|优化|安全|并发|竞态|跨文件|多文件|端到端/iu;
 const SIMPLE = /^(?:hi|hello|thanks|thank you|what is|define|explain|translate|summari[sz]e|fix (?:a )?typo)\b|^(?:你好|谢谢|什么是|解释|翻译|总结|错别字)/iu;
 
 function promptText(prompt) {

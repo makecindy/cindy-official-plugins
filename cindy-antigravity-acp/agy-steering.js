@@ -18,37 +18,60 @@ function createAutoEffort(options) {
   const config = configFilePath(options);
   const prefOptions = config ? { baseDir: path.dirname(config) } : {};
   const sessions = new Map();
+  const pendingOptions = new Map();
+  const opening = new Map();
   let nextId = 0;
   return {
     request(message) {
-      if (message.method === 'session/set_config_option') {
-        const option = effortOption(sessions.get(message.params?.sessionId)?.configOptions);
-        if (option && message.params?.configId === option.id) {
-          const session = sessions.get(message.params.sessionId);
-          sessions.set(message.params.sessionId, { ...session, explicit: true });
-        }
+      const params = message.params || {};
+      if (message.method === 'session/set_config_option' && params.sessionId) {
+        pendingOptions.set(message.id, { sessionId: params.sessionId, configId: params.configId, explicit: true });
+        const session = sessions.get(params.sessionId);
+        const option = effortOption(session?.configOptions);
+        if (option && params.configId === option.id && session) session.explicit = true;
+      }
+      if (message.method === 'session/new' || message.method === 'session/resume' || message.method === 'session/load') {
+        opening.set(message.id, message.method);
       }
     },
-    opened(message) {
+    opened(message, method) {
       const id = message.params?.sessionId || message.result?.sessionId;
-      if (typeof id === 'string') {
-        const previous = sessions.get(id);
-        sessions.set(id, { configOptions: message.result?.configOptions, explicit: previous?.explicit === true });
+      if (typeof id !== 'string') return;
+      const previous = sessions.get(id);
+      sessions.set(id, { configOptions: message.result?.configOptions, explicit: previous?.explicit === true, eligible: method === 'session/new' });
+    },
+    response(message) {
+      const pending = pendingOptions.get(message.id);
+      if (pending) {
+        pendingOptions.delete(message.id);
+        const session = sessions.get(pending.sessionId);
+        if (session && Array.isArray(message.result?.configOptions)) session.configOptions = message.result.configOptions;
+      }
+      const method = opening.get(message.id);
+      if (method) {
+        opening.delete(message.id);
+        this.opened(message, method);
       }
     },
     beforePrompt(message) {
       if (message.method !== 'session/prompt') return null;
       const session = sessions.get(message.params?.sessionId);
-      if (!session || session.explicit || !readAutoEffort(prefOptions)) return null;
+      if (!session || !session.eligible || session.explicit || !readAutoEffort(prefOptions)) return null;
+      session.eligible = false;
       const option = effortOption(session.configOptions);
       const effort = suggestEffort(estimateWorkload(message.params?.prompt).size, session.configOptions);
       if (!option || !effort) return null;
-      // First prompt only; an explicit Cindy selection before or after it wins normally.
       session.explicit = true;
-      return { jsonrpc: '2.0', id: 'cindy-auto-effort-' + (++nextId), method: 'session/set_config_option',
+      const id = 'cindy-auto-effort-' + (++nextId);
+      pendingOptions.set(id, { sessionId: message.params.sessionId, configId: option.id, explicit: false });
+      return { jsonrpc: '2.0', id, method: 'session/set_config_option',
         params: { sessionId: message.params.sessionId, configId: option.id, value: effort } };
     },
-    isAutoEffortResponse(message) { return typeof message.id === 'string' && message.id.startsWith('cindy-auto-effort-'); },
+    isAutoEffortResponse(message) {
+      if (typeof message.id !== 'string' || !message.id.startsWith('cindy-auto-effort-')) return false;
+      pendingOptions.delete(message.id);
+      return true;
+    },
   };
 }
 
@@ -247,13 +270,12 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
       }
     }
     if (autoEffort.isAutoEffortResponse(message)) return null;
-    if (message.method === undefined && message.params?.sessionId) autoEffort.opened(message);
+    autoEffort.response(message);
     const opening = openingSessions.get(message.id);
     if (opening) {
       openingSessions.delete(message.id);
       const sessionId = opening.sessionId ?? message.result?.sessionId;
       if (isObject(message.result) && typeof sessionId === 'string') {
-        autoEffort.opened(message);
         if (verification) {
           const previous = mcpSessions.get(sessionId);
           opening.account = previous ? previous.account : verification.sessionAccount();
@@ -293,7 +315,7 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
     if (requestUsageRelay) requestUsageRelay.request(message);
     autoEffort.request(message);
     const auto = autoEffort.beforePrompt(message);
-    if (auto) toClient.push(encode(auto));
+    if (auto) toAgent.push(encode(auto));
     if (message.method === 'initialize') {
       initializeId = message.id;
       elicitationForm = clientSupportsElicitationForm(params);
