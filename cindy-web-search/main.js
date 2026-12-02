@@ -20,6 +20,7 @@ var BRAVE_URL = 'https://api.search.brave.com/res/v1/web/search';
 var TAVILY_URL = 'https://api.tavily.com/search';
 var DEEPSEEK_URL = 'https://api.deepseek.com/v1/tools/search';
 var TAVILY_EXTRACT_URL = 'https://api.tavily.com/extract';
+var DEEPSEEK_FETCH_URL = 'https://api.deepseek.com/v1/tools/fetch';
 var FETCH_PAGE_MAX_URL_CHARS = 2048;
 var FETCH_PAGE_MAX_CONTENT_CHARS = 50000;
 var FETCH_PAGE_MAX_RESPONSE_CHARS = 1000000;
@@ -51,6 +52,20 @@ var MESSAGES = {
     unknownTool: '未知工具:{tool}',
     pageUrlInvalid: 'url 必须是最多 2048 字符且不含凭证的公开 HTTP(S) 绝对地址',
     pageConfirmRequired: '发送前必须请用户明确确认：该 URL 是公开页面，完整路径和查询参数不含会话、重置、签名或 webhook 凭证，并允许将完整 URL 发送给 Tavily；确认后传 confirm_public_url:true 重试',
+    pageConfirmRequiredDeepSeek: '发送前必须请用户明确确认：该 URL 是公开页面，完整路径和查询参数不含会话、重置、签名或 webhook 凭证，并允许将完整 URL 发送给 DeepSeek；确认后传 confirm_public_url:true 重试',
+    pageProviderUnsupported: 'provider 只支持 tavily / deepseek',
+    pageDepthOnlyTavily: 'extract_depth 只适用于 Tavily，DeepSeek 正文读取只有一种深度',
+    pageDeepSeekKeyMissing: 'DeepSeek API Key 未配置或未就绪，请在主界面侧边栏「插件」→「Web Search」详情页填写 Key',
+    pageDeepSeekAuthRejected: 'DeepSeek API Key 无效，请在主界面侧边栏「插件」→「Web Search」详情页更新 Key',
+    pageDeepSeekPolicyDenied: 'DeepSeek 安全策略拒绝了这次网页读取，请换一个公开页面后再试',
+    pageDeepSeekUnreadable: 'DeepSeek 无法读取这个网页（不可用、被站点拦截、内容类型不支持或没有可提取正文），请确认页面可公开访问后重试',
+    pageDeepSeekRateLimited: 'DeepSeek 网页读取请求过于频繁，请稍后重试',
+    pageDeepSeekQuotaExhausted: 'DeepSeek 账户余额不足，请充值后再读取网页',
+    pageDeepSeekUnavailable: 'DeepSeek 网页读取服务暂时不可用，请稍后再试',
+    pageDeepSeekRejected: 'DeepSeek 未接受这次网页读取请求，请检查账号权限后重试',
+    pageDeepSeekTooLarge: 'DeepSeek 返回的数据过大，无法安全解析，请换一个更具体的网页',
+    pageDeepSeekMalformed: 'DeepSeek 返回的网页数据无法解析，请稍后再试',
+    pageDeepSeekTransportFailed: '无法连接 DeepSeek 网页读取服务，请检查网络后再试',
     pageDepthUnsupported: 'extract_depth 只支持 basic / advanced',
     pageTavilyKeyRejected: 'Tavily API Key 无效或未配置，请在主界面侧边栏「插件」→「Web Search」详情页检查 Key',
     pageTavilyPermissionDenied: 'Tavily 拒绝了正文读取请求，请检查 API Key 权限或账户状态',
@@ -90,6 +105,20 @@ var MESSAGES = {
     unknownTool: 'Unknown tool: {tool}',
     pageUrlInvalid: 'url must be a public HTTP(S) absolute address of at most 2048 characters and must not contain credentials',
     pageConfirmRequired: 'Ask the user for explicit confirmation before sending: the URL is a public page, its full path and query contain no session, reset, signature or webhook credential, and the full URL may be sent to Tavily; then retry with confirm_public_url:true',
+    pageConfirmRequiredDeepSeek: 'Ask the user for explicit confirmation before sending: the URL is a public page, its full path and query contain no session, reset, signature or webhook credential, and the full URL may be sent to DeepSeek; then retry with confirm_public_url:true',
+    pageProviderUnsupported: 'provider only supports tavily / deepseek',
+    pageDepthOnlyTavily: 'extract_depth only applies to Tavily; DeepSeek page reading has a single depth',
+    pageDeepSeekKeyMissing: 'No DeepSeek API Key is configured or ready. Paste one in "Plugins" > "Web Search" details.',
+    pageDeepSeekAuthRejected: 'The DeepSeek API Key is invalid. Update the key in "Plugins" > "Web Search" details.',
+    pageDeepSeekPolicyDenied: 'DeepSeek security policy rejected this page reading request. Try another public page.',
+    pageDeepSeekUnreadable: 'DeepSeek could not read this page (unavailable, blocked by site policy, unsupported content type, or no extractable body). Confirm the page is publicly reachable and try again.',
+    pageDeepSeekRateLimited: 'Too many DeepSeek page reading requests. Please try again later.',
+    pageDeepSeekQuotaExhausted: 'Your DeepSeek account balance is insufficient. Top up before reading pages again.',
+    pageDeepSeekUnavailable: 'DeepSeek page reading is temporarily unavailable. Please try again later.',
+    pageDeepSeekRejected: 'DeepSeek did not accept this page reading request. Check your account permissions and try again.',
+    pageDeepSeekTooLarge: 'DeepSeek returned too much data to parse safely. Try a more specific page.',
+    pageDeepSeekMalformed: 'DeepSeek returned page data that could not be parsed. Please try again later.',
+    pageDeepSeekTransportFailed: 'Could not reach the DeepSeek page reading service. Check your network and try again.',
     pageDepthUnsupported: 'extract_depth only supports basic / advanced',
     pageTavilyKeyRejected: 'The Tavily API Key is invalid or missing. Check the key in "Plugins" > "Web Search" details.',
     pageTavilyPermissionDenied: 'Tavily rejected the page reading request. Check the API Key permissions and account status.',
@@ -129,6 +158,20 @@ var MESSAGES = {
     unknownTool: '不明なツール: {tool}',
     pageUrlInvalid: 'url は 2048 文字以内の公開 HTTP(S) 絶対アドレスで、認証情報を含まない形式で指定してください',
     pageConfirmRequired: '送信前にユーザーへ明示的な確認を求めてください:その URL は公開ページであり、パスとクエリにセッション、リセット、署名、webhook の認証情報を含まず、完全な URL を Tavily へ送信してよいことの確認です。確認後に confirm_public_url:true を指定して再試行してください',
+    pageConfirmRequiredDeepSeek: '送信前にユーザーへ明示的な確認を求めてください:その URL は公開ページであり、パスとクエリにセッション、リセット、署名、webhook の認証情報を含まず、完全な URL を DeepSeek へ送信してよいことの確認です。確認後に confirm_public_url:true を指定して再試行してください',
+    pageProviderUnsupported: 'provider は tavily / deepseek のみ対応しています',
+    pageDepthOnlyTavily: 'extract_depth は Tavily 専用です。DeepSeek の本文読み取りには深さの指定はありません',
+    pageDeepSeekKeyMissing: 'DeepSeek API キーが未設定か準備できていません。メイン画面サイドバーの「プラグイン」→「Web Search」詳細画面でキーを入力してください',
+    pageDeepSeekAuthRejected: 'DeepSeek API キーが無効です。メイン画面サイドバーの「プラグイン」→「Web Search」詳細画面でキーを更新してください',
+    pageDeepSeekPolicyDenied: 'DeepSeek の安全ポリシーがこの本文読み取りを拒否しました。別の公開ページで再試行してください',
+    pageDeepSeekUnreadable: 'DeepSeek はこのページを読み取れませんでした（利用不可、サイトによるブロック、未対応のコンテンツ種別、抽出できる本文なし）。公開アクセス可能か確認して再試行してください',
+    pageDeepSeekRateLimited: 'DeepSeek への本文読み取りリクエストが多すぎます。しばらくしてから再試行してください',
+    pageDeepSeekQuotaExhausted: 'DeepSeek アカウントの残高が不足しています。チャージしてから再度お試しください',
+    pageDeepSeekUnavailable: 'DeepSeek の本文読み取りサービスは一時的に利用できません。しばらくしてから再試行してください',
+    pageDeepSeekRejected: 'DeepSeek が本文読み取りリクエストを受け付けませんでした。アカウントの権限を確認して再試行してください',
+    pageDeepSeekTooLarge: 'DeepSeek の応答が大きすぎて安全に解析できません。より具体的なページを指定してください',
+    pageDeepSeekMalformed: 'DeepSeek が解析できないページデータを返しました。しばらくしてから再試行してください',
+    pageDeepSeekTransportFailed: 'DeepSeek の本文読み取りサービスに接続できません。ネットワークを確認して再試行してください',
     pageDepthUnsupported: 'extract_depth は basic / advanced のみ対応しています',
     pageTavilyKeyRejected: 'Tavily API キーが無効または未設定です。メイン画面サイドバーの「プラグイン」→「Web Search」詳細画面でキーを確認してください',
     pageTavilyPermissionDenied: 'Tavily が本文の読み取りリクエストを拒否しました。API キーの権限とアカウント状態を確認してください',
@@ -168,6 +211,20 @@ var MESSAGES = {
     unknownTool: '알 수 없는 도구: {tool}',
     pageUrlInvalid: 'url은 2048자 이하의 공개 HTTP(S) 절대 주소여야 하며 자격 증명을 포함할 수 없습니다',
     pageConfirmRequired: '전송 전에 사용자에게 명시적으로 확인을 받으세요: 해당 URL은 공개 페이지이고, 전체 경로와 쿼리에 세션, 재설정, 서명, webhook 자격 증명이 없으며 전체 URL을 Tavily로 보내도 된다는 확인입니다. 확인 후 confirm_public_url:true로 다시 시도하세요',
+    pageConfirmRequiredDeepSeek: '전송 전에 사용자에게 명시적으로 확인을 받으세요: 해당 URL은 공개 페이지이고, 전체 경로와 쿼리에 세션, 재설정, 서명, webhook 자격 증명이 없으며 전체 URL을 DeepSeek로 보내도 된다는 확인입니다. 확인 후 confirm_public_url:true로 다시 시도하세요',
+    pageProviderUnsupported: 'provider는 tavily / deepseek만 지원합니다',
+    pageDepthOnlyTavily: 'extract_depth는 Tavily 전용입니다. DeepSeek 본문 읽기에는 깊이 지정이 없습니다',
+    pageDeepSeekKeyMissing: 'DeepSeek API 키가 설정되지 않았거나 준비되지 않았습니다. 기본 화면 사이드바의 "플러그인" → "Web Search" 상세 화면에 키를 입력하세요',
+    pageDeepSeekAuthRejected: 'DeepSeek API 키가 유효하지 않습니다. 기본 화면 사이드바의 "플러그인" → "Web Search" 상세 화면에서 키를 업데이트하세요',
+    pageDeepSeekPolicyDenied: 'DeepSeek 보안 정책이 이 본문 읽기 요청을 거부했습니다. 다른 공개 페이지로 다시 시도하세요',
+    pageDeepSeekUnreadable: 'DeepSeek이 이 페이지를 읽지 못했습니다(사용 불가, 사이트 차단, 지원되지 않는 콘텐츠 유형 또는 추출할 본문 없음). 공개 접근이 가능한지 확인하고 다시 시도하세요',
+    pageDeepSeekRateLimited: 'DeepSeek 본문 읽기 요청이 너무 많습니다. 잠시 후 다시 시도하세요',
+    pageDeepSeekQuotaExhausted: 'DeepSeek 계정 잔액이 부족합니다. 충전한 후 다시 시도하세요',
+    pageDeepSeekUnavailable: 'DeepSeek 본문 읽기 서비스를 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도하세요',
+    pageDeepSeekRejected: 'DeepSeek이 이 본문 읽기 요청을 받아들이지 않았습니다. 계정 권한을 확인하고 다시 시도하세요',
+    pageDeepSeekTooLarge: 'DeepSeek 응답이 너무 커서 안전하게 파싱할 수 없습니다. 더 구체적인 페이지를 지정하세요',
+    pageDeepSeekMalformed: 'DeepSeek이 파싱할 수 없는 페이지 데이터를 반환했습니다. 잠시 후 다시 시도하세요',
+    pageDeepSeekTransportFailed: 'DeepSeek 본문 읽기 서비스에 연결할 수 없습니다. 네트워크를 확인하고 다시 시도하세요',
     pageDepthUnsupported: 'extract_depth는 basic / advanced만 지원합니다',
     pageTavilyKeyRejected: 'Tavily API 키가 유효하지 않거나 설정되지 않았습니다. 기본 화면 사이드바의 "플러그인" → "Web Search" 상세 화면에서 키를 확인하세요',
     pageTavilyPermissionDenied: 'Tavily가 페이지 읽기 요청을 거부했습니다. API 키 권한과 계정 상태를 확인하세요',
@@ -469,21 +526,133 @@ function tavilyTransportError(message) {
   return t('pageReadTransportFailed');
 }
 
-/** Tavily Extract:单 URL 正文读取，Key 仍由主机注入 Authorization:Bearer。 */
+/** 读取已配置的 Key 状态（只拿到 saved 布尔，不接触明文）；旧宿主不支持时返回 null。 */
+async function readSavedSecrets() {
+  try {
+    var response = await fetch('/secrets');
+    if (!response.ok) return null;
+    var list = await response.json();
+    if (!Array.isArray(list)) return null;
+    var saved = {};
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (item && item.saved === true && typeof item.key === 'string') saved[item.key] = true;
+    }
+    return saved;
+  } catch (e) {
+    return null;
+  }
+}
+
+/** 显式 provider 优先；省略时保持 Tavily 默认，只有 DeepSeek Key 时才切到 DeepSeek。 */
+async function resolveFetchProvider(requested) {
+  if (requested !== undefined && requested !== null && requested !== '') {
+    if (requested !== 'tavily' && requested !== 'deepseek') {
+      return { ok: false, message: t('pageProviderUnsupported') };
+    }
+    return { ok: true, provider: requested };
+  }
+  var saved = await readSavedSecrets();
+  if (saved && saved.deepseek_api_key && !saved.tavily_api_key) {
+    return { ok: true, provider: 'deepseek' };
+  }
+  return { ok: true, provider: 'tavily' };
+}
+
+function deepSeekFetchHttpError(status) {
+  if (status === 401) return t('pageDeepSeekAuthRejected');
+  if (status === 402) return t('pageDeepSeekQuotaExhausted');
+  if (status === 403) return t('pageDeepSeekPolicyDenied');
+  if (status === 404) return t('pageDeepSeekUnreadable');
+  if (status === 408) return t('pageDeepSeekUnavailable');
+  if (status === 429) return t('pageDeepSeekRateLimited');
+  if (status >= 500) return t('pageDeepSeekUnavailable');
+  return t('pageDeepSeekRejected');
+}
+
+function deepSeekFetchTransportError(error) {
+  var code = error && error.errorCode;
+  if (code === 'AUTH_REJECTED') return t('pageDeepSeekAuthRejected');
+  if (code === 'NOT_CONFIGURED') return t('pageDeepSeekKeyMissing');
+  var text = error && typeof error.message === 'string' ? error.message : '';
+  if (/timeout|abort/i.test(text)) return t('pageDeepSeekUnavailable');
+  if (/credential|secret|api\s*key|not configured/i.test(text)) return t('pageDeepSeekKeyMissing');
+  return t('pageDeepSeekTransportFailed');
+}
+
+/** DeepSeek Fetch：单 URL 正文读取，Key 仍由主机注入 Authorization:Bearer。 */
+async function fetchPageDeepSeek(requestedUrl, callId) {
+  var r;
+  try {
+    r = await cindy.fetch({
+      url: DEEPSEEK_FETCH_URL,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ url: requestedUrl }),
+      timeoutMs: FETCH_PAGE_HOST_TIMEOUT_MS,
+      callId: callId,
+    });
+  } catch (e) {
+    return { ok: false, message: deepSeekFetchTransportError(e) };
+  }
+  if (!r.ok) return { ok: false, message: deepSeekFetchTransportError(r) };
+  if (r.status !== 200) return { ok: false, message: deepSeekFetchHttpError(r.status) };
+  if (r.truncated) return { ok: false, message: t('pageDeepSeekTooLarge') };
+  if (typeof r.body !== 'string' || r.body.length > FETCH_PAGE_MAX_RESPONSE_CHARS) {
+    return { ok: false, message: t('pageDeepSeekTooLarge') };
+  }
+
+  var data;
+  try {
+    data = JSON.parse(r.body);
+  } catch (e) {
+    return { ok: false, message: t('pageDeepSeekMalformed') };
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { ok: false, message: t('pageDeepSeekMalformed') };
+  }
+
+  var title = typeof data.title === 'string' ? data.title : '';
+  var content = typeof data.content === 'string' ? data.content.trim() : '';
+  if (!content) return { ok: false, message: t('pageNoContent') };
+  var contentChars = content.length;
+  var truncated = contentChars > FETCH_PAGE_MAX_CONTENT_CHARS;
+  if (truncated) content = content.slice(0, FETCH_PAGE_MAX_CONTENT_CHARS);
+  return {
+    ok: true,
+    provider: 'deepseek',
+    url: requestedUrl,
+    title: title,
+    content: content,
+    format: 'markdown',
+    content_chars: contentChars,
+    truncated: truncated,
+  };
+}
+
+/** 正文读取入口：Tavily Extract 或 DeepSeek Fetch，两条通道都只由主机注入各自的 Key。 */
 async function fetchPage(args, callId) {
   var requestedUrl = parsePublicPageUrl(args && args.url);
   if (!requestedUrl) {
     return { ok: false, message: t('pageUrlInvalid') };
   }
+  var selection = await resolveFetchProvider(args && args.provider);
+  if (!selection.ok) return selection;
   if (!args || args.confirm_public_url !== true) {
     return {
       ok: false,
-      message: t('pageConfirmRequired'),
+      message: selection.provider === 'deepseek' ? t('pageConfirmRequiredDeepSeek') : t('pageConfirmRequired'),
     };
   }
   var depth = args && args.extract_depth === 'advanced' ? 'advanced' : 'basic';
   if (args && args.extract_depth !== undefined && args.extract_depth !== 'basic' && args.extract_depth !== 'advanced') {
     return { ok: false, message: t('pageDepthUnsupported') };
+  }
+  if (selection.provider === 'deepseek') {
+    if (args && args.extract_depth !== undefined) {
+      return { ok: false, message: t('pageDepthOnlyTavily') };
+    }
+    return fetchPageDeepSeek(requestedUrl, callId);
   }
 
   var r;
@@ -594,20 +763,22 @@ cindy.onHostMessage(async function (msg) {
         : await searchWeb(msg.args || {}, msg.callId, msg.tool);
     if (r.ok) {
       if (msg.tool === 'fetch_page') {
+        var pageResult = {
+          provider: r.provider,
+          url: r.url,
+          content: r.content,
+          format: r.format,
+          content_chars: r.content_chars,
+          truncated: r.truncated,
+          content_is_untrusted: true,
+        };
+        if (typeof r.title === 'string' && r.title) pageResult.title = r.title;
+        if (typeof r.extract_depth === 'string' && r.extract_depth) pageResult.extract_depth = r.extract_depth;
         cindy.send({
           type: 'tool-result',
           callId: msg.callId,
           ok: true,
-          result: {
-            provider: r.provider,
-            url: r.url,
-            content: r.content,
-            format: r.format,
-            extract_depth: r.extract_depth,
-            content_chars: r.content_chars,
-            truncated: r.truncated,
-            content_is_untrusted: true,
-          },
+          result: pageResult,
         });
         return;
       }
