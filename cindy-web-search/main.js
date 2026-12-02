@@ -51,8 +51,8 @@ var MESSAGES = {
     prefsUnavailable: '搜索偏好读取失败，请稍后重试或显式选择搜索源',
     unknownTool: '未知工具:{tool}',
     pageUrlInvalid: 'url 必须是最多 2048 字符且不含凭证的公开 HTTP(S) 绝对地址',
-    pageConfirmRequired: '发送前必须请用户明确确认：该 URL 是公开页面，完整路径和查询参数不含会话、重置、签名或 webhook 凭证，并允许将完整 URL 发送给 Tavily；确认后传 confirm_public_url:true 重试',
-    pageConfirmRequiredDeepSeek: '发送前必须请用户明确确认：该 URL 是公开页面，完整路径和查询参数不含会话、重置、签名或 webhook 凭证，并允许将完整 URL 发送给 DeepSeek；确认后传 confirm_public_url:true 重试',
+    pageConfirmRequired: '发送前必须请用户明确确认：该 URL 是公开页面，完整路径和查询参数不含会话、重置、签名或 webhook 凭证，并允许将完整 URL 发送给 Tavily；确认后传 confirm_public_url:true 且 provider:"tavily" 一起重试，确认后不要省略 provider',
+    pageConfirmRequiredDeepSeek: '发送前必须请用户明确确认：该 URL 是公开页面，完整路径和查询参数不含会话、重置、签名或 webhook 凭证，并允许将完整 URL 发送给 DeepSeek；确认后传 confirm_public_url:true 且 provider:"deepseek" 一起重试，确认后不要省略 provider',
     pageProviderUnsupported: 'provider 只支持 tavily / deepseek',
     pageDepthOnlyTavily: 'extract_depth 只适用于 Tavily，DeepSeek 正文读取只有一种深度',
     pageDeepSeekKeyMissing: 'DeepSeek API Key 未配置或未就绪，请在主界面侧边栏「插件」→「Web Search」详情页填写 Key',
@@ -104,8 +104,8 @@ var MESSAGES = {
     prefsUnavailable: 'Failed to read search preferences. Try again later or choose a provider explicitly.',
     unknownTool: 'Unknown tool: {tool}',
     pageUrlInvalid: 'url must be a public HTTP(S) absolute address of at most 2048 characters and must not contain credentials',
-    pageConfirmRequired: 'Ask the user for explicit confirmation before sending: the URL is a public page, its full path and query contain no session, reset, signature or webhook credential, and the full URL may be sent to Tavily; then retry with confirm_public_url:true',
-    pageConfirmRequiredDeepSeek: 'Ask the user for explicit confirmation before sending: the URL is a public page, its full path and query contain no session, reset, signature or webhook credential, and the full URL may be sent to DeepSeek; then retry with confirm_public_url:true',
+    pageConfirmRequired: 'Ask the user for explicit confirmation before sending: the URL is a public page, its full path and query contain no session, reset, signature or webhook credential, and the full URL may be sent to Tavily; then retry with confirm_public_url:true and provider:"tavily", keeping provider explicit after confirmation',
+    pageConfirmRequiredDeepSeek: 'Ask the user for explicit confirmation before sending: the URL is a public page, its full path and query contain no session, reset, signature or webhook credential, and the full URL may be sent to DeepSeek; then retry with confirm_public_url:true and provider:"deepseek", keeping provider explicit after confirmation',
     pageProviderUnsupported: 'provider only supports tavily / deepseek',
     pageDepthOnlyTavily: 'extract_depth only applies to Tavily; DeepSeek page reading has a single depth',
     pageDeepSeekKeyMissing: 'No DeepSeek API Key is configured or ready. Paste one in "Plugins" > "Web Search" details.',
@@ -157,8 +157,8 @@ var MESSAGES = {
     prefsUnavailable: '検索設定を読み込めませんでした。しばらくしてから再試行するか、検索元を明示的に指定してください。',
     unknownTool: '不明なツール: {tool}',
     pageUrlInvalid: 'url は 2048 文字以内の公開 HTTP(S) 絶対アドレスで、認証情報を含まない形式で指定してください',
-    pageConfirmRequired: '送信前にユーザーへ明示的な確認を求めてください:その URL は公開ページであり、パスとクエリにセッション、リセット、署名、webhook の認証情報を含まず、完全な URL を Tavily へ送信してよいことの確認です。確認後に confirm_public_url:true を指定して再試行してください',
-    pageConfirmRequiredDeepSeek: '送信前にユーザーへ明示的な確認を求めてください:その URL は公開ページであり、パスとクエリにセッション、リセット、署名、webhook の認証情報を含まず、完全な URL を DeepSeek へ送信してよいことの確認です。確認後に confirm_public_url:true を指定して再試行してください',
+    pageConfirmRequired: '送信前にユーザーへ明示的な確認を求めてください:その URL は公開ページであり、パスとクエリにセッション、リセット、署名、webhook の認証情報を含まず、完全な URL を Tavily へ送信してよいことの確認です。確認後は confirm_public_url:true と provider:"tavily" を一緒に指定して再試行し、provider を省略しないでください',
+    pageConfirmRequiredDeepSeek: '送信前にユーザーへ明示的な確認を求めてください:その URL は公開ページであり、パスとクエリにセッション、リセット、署名、webhook の認証情報を含まず、完全な URL を DeepSeek へ送信してよいことの確認です。確認後は confirm_public_url:true と provider:"deepseek" を一緒に指定して再試行し、provider を省略しないでください',
     pageProviderUnsupported: 'provider は tavily / deepseek のみ対応しています',
     pageDepthOnlyTavily: 'extract_depth は Tavily 専用です。DeepSeek の本文読み取りには深さの指定はありません',
     pageDeepSeekKeyMissing: 'DeepSeek API キーが未設定か準備できていません。メイン画面サイドバーの「プラグイン」→「Web Search」詳細画面でキーを入力してください',
@@ -210,8 +210,8 @@ var MESSAGES = {
     prefsUnavailable: '검색 설정을 읽지 못했습니다. 잠시 후 다시 시도하거나 검색 공급자를 직접 지정하세요.',
     unknownTool: '알 수 없는 도구: {tool}',
     pageUrlInvalid: 'url은 2048자 이하의 공개 HTTP(S) 절대 주소여야 하며 자격 증명을 포함할 수 없습니다',
-    pageConfirmRequired: '전송 전에 사용자에게 명시적으로 확인을 받으세요: 해당 URL은 공개 페이지이고, 전체 경로와 쿼리에 세션, 재설정, 서명, webhook 자격 증명이 없으며 전체 URL을 Tavily로 보내도 된다는 확인입니다. 확인 후 confirm_public_url:true로 다시 시도하세요',
-    pageConfirmRequiredDeepSeek: '전송 전에 사용자에게 명시적으로 확인을 받으세요: 해당 URL은 공개 페이지이고, 전체 경로와 쿼리에 세션, 재설정, 서명, webhook 자격 증명이 없으며 전체 URL을 DeepSeek로 보내도 된다는 확인입니다. 확인 후 confirm_public_url:true로 다시 시도하세요',
+    pageConfirmRequired: '전송 전에 사용자에게 명시적으로 확인을 받으세요: 해당 URL은 공개 페이지이고, 전체 경로와 쿼리에 세션, 재설정, 서명, webhook 자격 증명이 없으며 전체 URL을 Tavily로 보내도 된다는 확인입니다. 확인 후에는 confirm_public_url:true와 provider:"tavily"를 함께 지정해 다시 시도하고 provider를 생략하지 마세요',
+    pageConfirmRequiredDeepSeek: '전송 전에 사용자에게 명시적으로 확인을 받으세요: 해당 URL은 공개 페이지이고, 전체 경로와 쿼리에 세션, 재설정, 서명, webhook 자격 증명이 없으며 전체 URL을 DeepSeek로 보내도 된다는 확인입니다. 확인 후에는 confirm_public_url:true와 provider:"deepseek"를 함께 지정해 다시 시도하고 provider를 생략하지 마세요',
     pageProviderUnsupported: 'provider는 tavily / deepseek만 지원합니다',
     pageDepthOnlyTavily: 'extract_depth는 Tavily 전용입니다. DeepSeek 본문 읽기에는 깊이 지정이 없습니다',
     pageDeepSeekKeyMissing: 'DeepSeek API 키가 설정되지 않았거나 준비되지 않았습니다. 기본 화면 사이드바의 "플러그인" → "Web Search" 상세 화면에 키를 입력하세요',
@@ -636,9 +636,13 @@ async function fetchPage(args, callId) {
   if (!requestedUrl) {
     return { ok: false, message: t('pageUrlInvalid') };
   }
-  var selection = await resolveFetchProvider(args && args.provider);
+  var requestedProvider = args && args.provider;
+  var selection = await resolveFetchProvider(requestedProvider);
   if (!selection.ok) return selection;
-  if (!args || args.confirm_public_url !== true) {
+  // 确认后的读取必须带着 provider 重试：选中的通道要被钉死，
+  // 不能让两次调用之间的 Key 变化把 URL 发给用户没确认的服务。
+  var providerPinned = requestedProvider !== undefined && requestedProvider !== null && requestedProvider !== '';
+  if (!args || args.confirm_public_url !== true || !providerPinned) {
     return {
       ok: false,
       message: selection.provider === 'deepseek' ? t('pageConfirmRequiredDeepSeek') : t('pageConfirmRequired'),

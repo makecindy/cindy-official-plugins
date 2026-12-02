@@ -140,6 +140,7 @@ function createHarness(options = {}) {
       return this.tool('fetch_page', {
         url: 'https://example.test/article',
         confirm_public_url: true,
+        provider: 'tavily',
         ...args,
       });
     },
@@ -458,7 +459,14 @@ test('fetch_page keeps Tavily as the default reader for existing configurations'
       };
     },
   });
+  const prompt = await harness.tool('fetch_page', { url: 'https://example.test/article' });
+  assert.equal(prompt.ok, false);
+  assert.match(prompt.message, /Tavily/);
+  assert.doesNotMatch(prompt.message, /DeepSeek/);
+  assert.equal(harness.networkCalls.length, 0);
+
   const result = await harness.fetchPage();
+  assert.equal(harness.networkCalls.length, 1);
   assert.equal(result.ok, true);
   assert.equal(result.result.provider, 'tavily');
 });
@@ -489,7 +497,7 @@ test('fetch_page switches to DeepSeek when only its key is configured', async ()
   assert.doesNotMatch(blocked.message, /Tavily/);
   assert.equal(harness.networkCalls.length, 0);
 
-  const result = await harness.fetchPage();
+  const result = await harness.fetchPage({ provider: 'deepseek' });
   assert.equal(harness.networkCalls.length, 1);
   assert.equal(result.ok, true);
   assert.deepEqual(JSON.parse(JSON.stringify(result.result)), {
@@ -594,9 +602,35 @@ test('fetch_page keeps working with a legacy host that cannot report keys', asyn
       };
     },
   });
+  const prompt = await harness.tool('fetch_page', { url: 'https://example.test/article' });
+  assert.equal(prompt.ok, false);
+  assert.match(prompt.message, /Tavily/);
+  assert.equal(harness.networkCalls.length, 0);
+
   const result = await harness.fetchPage();
   assert.equal(result.ok, true);
   assert.equal(result.result.provider, 'tavily');
+});
+
+test('fetch_page rejects a confirmed call without a pinned provider', async () => {
+  const harness = createHarness({ secrets: [{ key: 'deepseek_api_key', saved: true }] });
+  const result = await harness.tool('fetch_page', {
+    url: 'https://example.test/article',
+    confirm_public_url: true,
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /DeepSeek/);
+  assert.match(result.message, /provider:"deepseek"/);
+  assert.equal(harness.networkCalls.length, 0);
+
+  const tavily = createHarness({ secrets: [] });
+  const fallback = await tavily.tool('fetch_page', {
+    url: 'https://example.test/article',
+    confirm_public_url: true,
+  });
+  assert.equal(fallback.ok, false);
+  assert.match(fallback.message, /provider:"tavily"/);
+  assert.equal(tavily.networkCalls.length, 0);
 });
 
 test('fetch_page rejects invalid URLs before any network request', async (t) => {
