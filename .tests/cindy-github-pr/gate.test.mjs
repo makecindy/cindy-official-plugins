@@ -3537,6 +3537,50 @@ test('replay: skips redundant probe when state already requires a full read', as
   assert.equal(mustFullReadBeforeProbe(quiet, T0 + 121 * MIN), false, '2h reread handled separately so legacy snapshots keep refreshing probe');
 });
 
+test('heartbeat rate-limit claim merges a Desktop update published while waiting for the lock', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-shared-rate-limit-lock-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const snapshot = path.join(dir, 'snapshot.mjs');
+  fs.writeFileSync(snapshot, '// placeholder\n');
+  const file = path.join(dir, '.rate-limit.json');
+  const lock = file + '.lock';
+  const resetAt = T0 + 40 * MIN;
+  let snapshotReturned;
+  const snapshotReady = new Promise((resolve) => { snapshotReturned = resolve; });
+  const pending = runGate([PR_URL, '--state-dir', dir, '--snapshot', snapshot, '--triggered'], {
+    now: () => T0,
+    readTrigger: async () => null,
+    runProbe: async () => ({ code: 1, stdout: '', stderr: '' }),
+    runSnapshot: async () => {
+      fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, startedAt: Date.now(), nonce: 'desktop' }), { flag: 'wx' });
+      snapshotReturned();
+      return {
+        code: 1,
+        stdout: '',
+        stderr: `[gh-rate-limit] retryAt=${resetAt}\n[gh] fatal on graphql: API rate limit already exceeded\n`,
+      };
+    },
+    out: () => {},
+    err: () => {},
+  });
+  await snapshotReady;
+  await new Promise(setImmediate);
+  let code;
+  try {
+    assert.equal(fs.existsSync(file), false, 'the heartbeat must wait for Desktop to finish its update');
+    fs.writeFileSync(file, JSON.stringify({ buckets: { rest: { remaining: 42, resetAt } } }));
+  } finally {
+    fs.unlinkSync(lock);
+    code = await pending;
+  }
+  assert.equal(code, 1);
+  const updated = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(updated.until, resetAt + 1_000);
+  assert.equal(updated.buckets.graphql.until, updated.until);
+  assert.equal(updated.buckets.rest.remaining, 42);
+  assert.equal(fs.existsSync(lock), false);
+});
+
 test('跨 PR 共享限流退避: 首条报警写 .rate-limit.json，后续与并发 PR 零额外调用且不重复 exit 1，重置后恢复', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-shared-rate-limit-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
