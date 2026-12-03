@@ -10047,21 +10047,30 @@ function isUnsupportedActionsPushTrigger(err) {
 // Once the interval is seen edited in Automation, this card stops managing it.
 async function actionsSyncCadence(card, row) {
   if (card.cadenceManual || !actionsHasPushTrigger(row, card)) return;
+  var pendingMs = card.cadencePendingMs;
+  if (pendingMs) delete card.cadencePendingMs;
   if (row.intervalMs !== (card.cadenceMs || ACTIONS_POLL_MS)) {
-    card.cadenceManual = true;
+    // An update this card started can land without its reply (timeout or restart).
+    if (row.intervalMs === pendingMs) card.cadenceMs = pendingMs;
+    else card.cadenceManual = true;
     await actionsCardFile(card.id, card);
-    return;
+    if (card.cadenceManual) return;
+  } else if (pendingMs) {
+    await actionsCardFile(card.id, card);
   }
   var delivered = Boolean(row.webhookStatus && row.webhookStatus.connected === true);
   var healthy = Boolean(card.ruleLastResult) && card.ruleLastResult.code !== 1;
   var wanted = delivered && healthy && !(card.pending || []).length ? ACTIONS_FALLBACK_MS : ACTIONS_POLL_MS;
   if (row.intervalMs === wanted) return;
+  card.cadencePendingMs = wanted;
+  await actionsCardFile(card.id, card);
   try {
     await prSchedule('schedule_update', Object.assign({ id: row.id }, actionsCadence(wanted)));
   } catch (_) {
-    return; // The current timer keeps working; the next observation retries.
+    return; // The current timer keeps working; the next observation settles the outcome.
   }
   card.cadenceMs = wanted;
+  delete card.cadencePendingMs;
   await actionsCardFile(card.id, card);
 }
 
@@ -10193,6 +10202,7 @@ async function actionsFollow(card, start) {
     created = true;
     // A new schedule starts at five minutes and has no background check yet.
     delete card.cadenceMs;
+    delete card.cadencePendingMs;
     delete card.cadenceManual;
     card.ruleLastResult = null;
   }

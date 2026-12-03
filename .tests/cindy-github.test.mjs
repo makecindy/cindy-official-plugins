@@ -9769,6 +9769,7 @@ function actionsFixture({ now = Date.now(), workflows = {} } = {}) {
   let writeFailure = false;
   let platform = 'darwin';
   let createCheck;
+  let updateLost = false;
   const hostApi = {
     host: { async call(server, tool, args) {
       assert.equal(server, 'cindy_scheduler');
@@ -9787,6 +9788,7 @@ function actionsFixture({ now = Date.now(), workflows = {} } = {}) {
         schedules.set(data.id, data);
       } else if (tool === 'schedule_update') {
         data = Object.assign(schedules.get(args.id), args);
+        if (updateLost) { updateLost = false; throw new Error('timed out'); }
       } else if (tool === 'schedule_resume') {
         data = schedules.get(args.id);
         data.status = 'active';
@@ -9832,7 +9834,7 @@ function actionsFixture({ now = Date.now(), workflows = {} } = {}) {
   };
   return { run, job, jobs, sha, reads, hostApi, hostCalls, schedules, receipts, github, now: () => now,
     setDecision(value) { decision=value; }, refuseCheckpoint() { writeFailure=true; }, setPlatform(value) { platform=value; },
-    onCreate(fn) { createCheck = fn; },
+    onCreate(fn) { createCheck = fn; }, loseNextUpdateReply() { updateLost = true; },
     advance(ms) { now += ms; }, onRunRead(fn) { beforeRunRead = fn; }, onGet(fn) { beforeGet = fn; }, rejectReads(value) { rateLimited = value; }, setApproval(value) { approval = value; } };
 }
 
@@ -10615,6 +10617,18 @@ test('Actions follow wakes on App repository events and relaxes its timer only w
   decide(2, 4);
   await tick();
   assert.equal(row.intervalMs, 1800000);
+
+  // An update that lands without its reply is still recognised as this card's.
+  row.webhookStatus = { receiver: 'cloud', hasSecret: true, connected: false, problem: 'failed' };
+  f.loseNextUpdateReply();
+  await poll();
+  assert.equal(row.intervalMs, 300000);
+  const afterLost = updates();
+  await poll();
+  assert.equal(updates(), afterLost);
+  row.webhookStatus = { receiver: 'cloud', hasSecret: true, connected: true };
+  await poll();
+  assert.equal(row.intervalMs, 1800000, 'the card still manages the interval');
 
   // Once an Automation edit is seen, the interval stays the user's, even after
   // it is set back to the value this card last chose.
