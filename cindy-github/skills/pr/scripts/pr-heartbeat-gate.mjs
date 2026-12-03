@@ -80,7 +80,8 @@
  */
 
 import { appendTrace, scrub } from './lib/follow-trace.mjs';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import rateLimitLock from './lib/rate-limit-lock.cjs';
 import { BACKOFF_STEPS_MIN, baseMovedWait, checkOutcome, handledFailure, inspectWait, isSettledBaselineWait, makeWait, setsAside, uncoveredFailedChecks, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
 import { mergeQueueFingerprint } from './lib/merge-queue.mjs';
 import { SETTLE_MAX_MS, TICK_MS, breaksSettle, expectedBots, isEmptyPass, isPendingTerminalBackoffRetry, pacingDue, resolvePrCheckAppBots, resolvePrReviewerBots, settleState, updateRepoBots, updateRepoCheckAppBots } from './lib/follow-pacing.mjs';
@@ -641,35 +642,8 @@ function sharedRateLimitForBucket(parsed, now, bucket) {
   };
 }
 
-function tryAtomicCreateFile(file, content) {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-  try {
-    fs.writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 });
-    try {
-      fs.linkSync(tmp, file);
-      return true;
-    } catch (err) {
-      if (err?.code === 'EEXIST') return false;
-      // Fallback for filesystems without hard links.
-      try {
-        fs.writeFileSync(file, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-        return true;
-      } catch (wxErr) {
-        if (wxErr?.code === 'EEXIST') return false;
-        throw wxErr;
-      }
-    }
-  } finally {
-    try { fs.unlinkSync(tmp); } catch { /* best-effort temp cleanup */ }
-  }
-}
-
-/**
- * 跨 PR 共享 GitHub 限流退避:同一限流窗口内只有第一个原子创建 .rate-limit.json 的 PR
- * 负责 fail-closed 提醒一次,其余并发或后续 PR 直接静默退避并零额外 API 调用。
- */
-function claimSharedRateLimit(stateDir, { until, bucket = 'graphql', reportedBy, summary }, now) {
+/** A single claimant announces a new shared bucket backoff window. */
+async function claimSharedRateLimit(stateDir, { until, bucket = 'graphql', reportedBy, summary }, now) {
   const file = rateLimitFilePath(stateDir);
   const clampedUntil = Math.min(Math.max(Number(until) || 0, now + TICK_MS), now + MAX_SHARED_RATE_LIMIT_MS);
   const targetBucket = bucket === 'rest' ? 'rest' : 'graphql';
@@ -703,20 +677,24 @@ function claimSharedRateLimit(stateDir, { until, bucket = 'graphql', reportedBy,
     };
   };
   try {
-    if (tryAtomicCreateFile(file, `${JSON.stringify(buildEntry(null, null), null, 2)}\n`)) {
-      return { claimed: true, until: clampedUntil, existing: null };
-    }
-    const previous = readState(file);
-    const existing = sharedRateLimitForBucket(previous, now, targetBucket);
+    const result = await rateLimitLock.withRateLimitWriteLock(file, () => {
+      const previous = readState(file);
+      const existing = sharedRateLimitForBucket(previous, now, targetBucket);
+      if (existing?.until >= clampedUntil) {
+        return { claimed: false, until: existing.until, existing };
+      }
+      writeState(file, buildEntry(previous, existing), { mode: 0o600 });
+      return { claimed: !existing, until: clampedUntil, existing };
+    });
+    if (result) return result;
+    const existing = readSharedRateLimit(stateDir, now, targetBucket);
     if (existing?.until >= clampedUntil) {
       return { claimed: false, until: existing.until, existing };
     }
-    // An inactive target bucket does not make the other bucket disposable.
-    writeState(file, buildEntry(previous, existing), { mode: 0o600 });
-    return { claimed: !existing, until: clampedUntil, existing };
   } catch {
-    return { claimed: true, until: clampedUntil, existing: null };
+    // Keep the local backoff when shared persistence is unavailable.
   }
+  return { claimed: true, until: clampedUntil, existing: null };
 }
 
 export function adoptLegacyStateFile(stateDir, repo, number, file) {
@@ -2443,7 +2421,7 @@ async function gateMain(args, ctx) {
     let shouldBlock = plan.block;
     let sharedSuppressed = false;
     if (plan.rateLimited && !diagnostic) {
-      const sharedClaim = claimSharedRateLimit(
+      const sharedClaim = await claimSharedRateLimit(
         args.stateDir,
         { until: plan.until, bucket: plan.rateLimitBucket, reportedBy: `${args.repo}#${args.number}`, summary },
         now,

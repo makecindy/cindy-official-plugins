@@ -121,7 +121,7 @@ test('node/follow.cjs policy store validates inputs, scopes per-PR and single-re
   }
 });
 
-test('node/follow.cjs shared rate-limit store isolates graphql/rest buckets and stays v1-compatible', () => {
+test('node/follow.cjs shared rate-limit store isolates graphql/rest buckets and stays v1-compatible', async () => {
   const dir = makeTempDir('cindy-pr-rl-');
   try {
     // Legacy v1 file maps top-level until into graphql bucket.
@@ -136,7 +136,7 @@ test('node/follow.cjs shared rate-limit store isolates graphql/rest buckets and 
     assert.equal(legacy.buckets.rest.until, 0);
 
     // Recording rest bucket does not clobber graphql bucket or top-level graphql until.
-    const afterRest = followNode.recordRateLimitState(
+    const afterRest = await followNode.recordRateLimitState(
       { bucket: 'rest', until: futureRest, remaining: 0, limit: 5000, resetAt: futureRest, reportedBy: 'cindy-github' },
       dir,
     );
@@ -146,17 +146,86 @@ test('node/follow.cjs shared rate-limit store isolates graphql/rest buckets and 
     assert.equal(afterRest.until, futureGql);
 
     fs.writeFileSync(rlFile, JSON.stringify({ bucket: 'rest', until: futureRest }), 'utf8');
-    followNode.recordRateLimitState({ bucket: 'graphql', remaining: 40, resetAt: futureGql }, dir);
+    await followNode.recordRateLimitState({ bucket: 'graphql', remaining: 40, resetAt: futureGql }, dir);
     const restOnly = followNode.readRateLimitState(dir);
     assert.equal(restOnly.until, 0);
     assert.equal(restOnly.buckets.graphql.until, 0);
     assert.equal(restOnly.buckets.rest.until, futureRest);
 
     // Invalid bucket fails closed.
-    assert.throws(() => followNode.recordRateLimitState({ bucket: 'search', until: futureRest }, dir));
+    await assert.rejects(() => followNode.recordRateLimitState({ bucket: 'search', until: futureRest }, dir));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+
+test('plugin rate-limit write merges a Desktop update published while waiting for the lock', async (t) => {
+  const dir = makeTempDir('cindy-pr-rl-lock-');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = followNode.rateLimitStatePath(dir);
+  const lock = file + '.lock';
+  const now = Date.now();
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, startedAt: now, nonce: 'desktop' }), { flag: 'wx' });
+
+  const pending = followNode.recordRateLimitState({ bucket: 'rest', remaining: 42 }, dir, now);
+  try {
+    assert.equal(fs.existsSync(file), false, 'the plugin must wait for Desktop to finish its update');
+    fs.writeFileSync(file, JSON.stringify({ buckets: { graphql: { until: now + 60_000 } } }));
+  } finally {
+    fs.unlinkSync(lock);
+    await pending;
+  }
+  const updated = followNode.readRateLimitState(dir, now);
+  assert.equal(updated.buckets.graphql.until, now + 60_000);
+  assert.equal(updated.buckets.rest.remaining, 42);
+  assert.equal(updated.until, now + 60_000);
+  assert.equal(fs.existsSync(lock), false);
+});
+
+
+test('plugin rate-limit write recovers a dead Desktop-style owner without hard links', async (t) => {
+  const dir = makeTempDir('cindy-pr-rl-reclaim-');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = followNode.rateLimitStatePath(dir);
+  const lock = file + '.lock';
+  const now = Date.now();
+  const knownDeadPid = 123456789;
+  const kill = process.kill;
+  t.mock.method(process, 'kill', (pid, signal) => {
+    if (pid === knownDeadPid && signal === 0) throw Object.assign(new Error('No process'), { code: 'ESRCH' });
+    return kill(pid, signal);
+  });
+  t.mock.method(fs, 'linkSync', () => {
+    throw Object.assign(new Error('No hard link support'), { code: 'ENOTSUP' });
+  });
+  fs.writeFileSync(lock, JSON.stringify({ pid: knownDeadPid, startedAt: now - 20_000, nonce: 'desktop' }), { flag: 'wx' });
+  fs.utimesSync(lock, (now - 20_000) / 1000, (now - 20_000) / 1000);
+  const updated = await followNode.recordRateLimitState({ bucket: 'rest', until: now + 60_000 }, dir, now);
+  assert.equal(updated.buckets.rest.until, now + 60_000);
+  assert.deepEqual(fs.readdirSync(dir), ['.rate-limit.json']);
+});
+
+test('plugin rate-limit write recovers its lock after a transient release error', async (t) => {
+  const dir = makeTempDir('cindy-pr-rl-release-');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const lock = followNode.rateLimitStatePath(dir) + '.lock';
+  const unlink = fs.unlinkSync;
+  let intercepted = false;
+  t.mock.method(fs, 'unlinkSync', (file) => {
+    if (file === lock && !intercepted) {
+      intercepted = true;
+      throw Object.assign(new Error('Temporary file contention'), { code: 'EPERM' });
+    }
+    return unlink(file);
+  });
+  const now = Date.now();
+  await followNode.recordRateLimitState({ bucket: 'rest', remaining: 42 }, dir, now);
+  const result = await followNode.recordRateLimitState({ bucket: 'graphql', until: now + 60_000 }, dir, now);
+  assert.ok(intercepted);
+  assert.equal(result.buckets.rest.remaining, 42);
+  assert.equal(result.buckets.graphql.until, now + 60_000);
+  assert.equal(fs.existsSync(lock), false);
 });
 
 test('isSnapshotEligibleForAutoMerge fails closed on every incomplete or unready condition', () => {
