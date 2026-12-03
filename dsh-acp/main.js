@@ -99,6 +99,10 @@
   var modelSessionId = null;
   var modelsListedAt = 0;
   var modelsInflight = null;
+  /** The listing still running, even one dropped by forgetModels: dsh lists one at a time. */
+  var modelsRunning = null;
+  /** Bumped when the dsh in use changes; a listing started before that is dropped. */
+  var modelsGeneration = 0;
 
   function sanitizeModels(raw) {
     if (!Array.isArray(raw)) return [];
@@ -313,6 +317,7 @@
       })
       .then(function (result) {
         if (!result.ok) return { result: result };
+        forgetModels();
         return detectFresh().then(function (next) {
           // A different dsh may offer other models: read them again in the background.
           refreshModels('force');
@@ -332,8 +337,10 @@
     if (modelsInflight) return modelsInflight;
     if (mode === 'if-missing' && models && models.length) return Promise.resolve();
     if (mode === 'if-stale' && models && Date.now() - modelsListedAt < MODELS_MIN_INTERVAL_MS) return Promise.resolve();
-    modelsInflight = Promise.resolve()
+    var generation = modelsGeneration;
+    var listing = (modelsRunning || Promise.resolve())
       .then(function () {
+        if (generation !== modelsGeneration) return null;
         return cindy.node.request({
           method: 'listModels',
           params: modelSessionId ? { sessionId: modelSessionId } : {},
@@ -341,6 +348,8 @@
         });
       })
       .then(function (response) {
+        // Read from a dsh that is no longer in use: not this engine's models.
+        if (generation !== modelsGeneration) return undefined;
         var result = response && response.ok === true ? response.result : null;
         if (!result || result.supported !== true || !Array.isArray(result.models)) return undefined;
         var next = sanitizeModels(result.models);
@@ -353,8 +362,26 @@
         return publish(lastResult).then(function (published) { lastPublish = published; });
       })
       .catch(function () { /* keep the previous list */ })
-      .then(function () { modelsInflight = null; });
-    return modelsInflight;
+      .then(function () {
+        if (modelsInflight === listing) modelsInflight = null;
+        if (modelsRunning === listing) modelsRunning = null;
+      });
+    modelsInflight = listing;
+    modelsRunning = listing;
+    return listing;
+  }
+
+  /**
+   * The dsh in use changed (a path was chosen or cleared): stop offering the previous dsh's models,
+   * also after a restart, and drop any listing still running for it. The next refreshModels reads
+   * the new dsh once that listing has ended.
+   */
+  function forgetModels() {
+    modelsGeneration++;
+    modelsInflight = null;
+    models = null;
+    modelsListedAt = 0;
+    saveState();
   }
 
   function remember(reqId) {

@@ -6,6 +6,7 @@
 //   - a dsh path entered in the settings page is checked with `dsh --version`, saved, and then
 //     used first by detection, the settings page and the task engine (dsh-acp.js);
 //   - a chosen dsh that stops working is reported as such instead of being replaced silently;
+//   - after choosing another dsh, Cindy only gets models read from that dsh;
 //   - automatic search also looks where common Node.js version managers put npm's global bins;
 //   - users who never choose a path keep exactly the dsh they had (official install first, then
 //     the original search order).
@@ -423,6 +424,90 @@ describe('dsh location chosen in the settings page', { concurrency: true, timeou
     assert.equal(el('badge').textContent, 'Not installed');
     await waitFor(() => published.at(-1)?.available === false, 3_000, 'engine republished as unavailable');
     assert.equal(published.at(-1).reason, 'not-installed');
+    await worker.close();
+  });
+
+  test('choosing another dsh drops the previous one\'s models, also from a listing still running', async (t) => {
+    if (systemHasDsh()) {
+      t.skip('a real dsh is installed in a fixed system directory on this machine');
+      return;
+    }
+    // Review finding on this PR: opening the settings page starts reading models from the dsh in
+    // use; a dsh chosen meanwhile was published with the old list, so the picker offered models
+    // the new dsh may not accept.
+    const fixture = makeHome(t);
+    addDsh(fixture, fixture.bin, { version: '0.2.2' });
+    const chosen = addDsh(fixture, path.join(fixture.home, 'custom', 'bin'), { version: '0.9.0' });
+    const worker = startWorker(t, fixture.env);
+    const channels = [];
+    class TrackedChannel extends BroadcastChannel {
+      constructor(name) { super(`${name}:${t.name}`); channels.push(this); }
+    }
+    t.after(() => channels.forEach((channel) => channel.close()));
+    const modelsOf = (version) => [{ id: `model-${version}`, name: `Model ${version}` }];
+    const published = [];
+    const saved = [];
+    const listings = [];
+    let running = 0;
+    let overlapped = false;
+    vm.runInContext(fs.readFileSync(path.join(root, 'main.js'), 'utf8'), vm.createContext({
+      BroadcastChannel: TrackedChannel, setTimeout, clearTimeout,
+      cindy: {
+        request: async () => ({ ok: true, context: { locale: 'en', uiLocale: 'en' } }),
+        node: {
+          request: async (request) => {
+            const copy = JSON.parse(JSON.stringify(request));
+            if (copy.method === 'usage') return { ok: false };
+            if (copy.method === 'listModels') {
+              // Like the worker, a listing asks the dsh in use when it starts; it answers when the test says so.
+              running++;
+              if (running > 1) overlapped = true;
+              const { version } = (await worker.call('detect')).result;
+              await new Promise((release) => listings.push({ version, release }));
+              running--;
+              return { ok: true, result: { supported: true, models: modelsOf(version) } };
+            }
+            const response = await worker.call(copy.method, copy.params);
+            return response.error ? { ok: false, message: response.error.message } : { ok: true, result: response.result };
+          },
+        },
+        onHostMessage: () => () => {},
+      },
+      fetch: async (url, init) => {
+        if (url === '/harnesses') published.push(JSON.parse(init.body).harnesses[0]);
+        if (url === '/kv' && init && init.method === 'PUT') saved.push(JSON.parse(init.body));
+        // The previous run saved the old dsh's list long enough ago to be read again.
+        const body = url === '/kv' && !init ? { models: modelsOf('0.2.2'), modelsListedAt: 0 } : {};
+        return { ok: true, status: 200, json: async () => body };
+      },
+    }), { filename: 'main.js' });
+
+    const page = new TrackedChannel('dsh-acp');
+    const replies = [];
+    page.onmessage = (event) => replies.push(event.data);
+    await waitFor(() => published.length > 0, 8_000, 'start-up detection');
+    assert.deepEqual(published.at(-1).models, modelsOf('0.2.2'));
+    page.postMessage({ type: 'detect-request', reqId: 'settings-opened' });
+    await waitFor(() => listings.length === 1, 8_000, 'models read when settings open');
+    assert.equal(listings[0].version, '0.2.2');
+
+    page.postMessage({ type: 'path-request', reqId: 'choose', op: 'set', path: chosen });
+    await waitFor(() => replies.some((message) => message.type === 'path-result' && message.reqId === 'choose'), 8_000, 'path saved');
+    const switchedAt = published.length;
+    assert.equal(published.at(-1).version, '0.9.0');
+    assert.equal(published.at(-1).models, undefined, 'the chosen dsh is not published with the previous dsh\'s models');
+
+    listings[0].release(); // the old listing ends only after the switch
+    await waitFor(() => listings.length === 2, 8_000, 'models read from the chosen dsh');
+    assert.equal(listings[1].version, '0.9.0');
+    assert.equal(overlapped, false, 'one dsh model listing at a time');
+    listings[1].release();
+    await waitFor(() => published.at(-1).models !== undefined, 8_000, 'new models published');
+    assert.deepEqual(published.at(-1).models, modelsOf('0.9.0'));
+    assert.equal(published.at(-1).version, '0.9.0');
+    assert.equal(JSON.stringify(published.slice(switchedAt)).includes('model-0.2.2'), false, 'nothing after the switch carries old models');
+    assert.equal(JSON.stringify(saved).includes('model-0.2.2'), false, 'a restart does not bring the old models back');
+    assert.deepEqual(saved.at(-1).models, modelsOf('0.9.0'));
     await worker.close();
   });
 
