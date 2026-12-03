@@ -120,6 +120,14 @@ const { APP_DATA_DIR_NAME, appDataDirOf } = require('./agy-account-dir.js');
 const { accountErrorRelay, classifyAccountErrorResponse, isolationViolationLine } = require('./agy-account-errors.js');
 const { createRequestUsageRelay } = require('./agy-request-usage.js');
 const { CLOSE_BUDGET_MS, warmMcpServers } = require('./mcp-warmup.js');
+const {
+  READ_FILE_TOOL,
+  createReadFileGate,
+  detectReadGateRunner,
+  extractAcpReadFilePath,
+  isAllowedOffloadedReadPath,
+  writeReadGateHookAssets,
+} = require('./remote-read-gate.js');
 
 const REMOTE_WORKSPACE_ARG = '--cindy-remote-workspace';
 const GUEST_WORKSPACE_ARG = '--cindy-guest-workspace';
@@ -462,7 +470,7 @@ function agentDefinition(serverNames, { fullTools = false, instructions = '' } =
  * `SessionStart` hook adds. `subagentType` is the subagent type that keeps the MCP servers (none
  * when the agent cannot start subagents); `instructions` is the client's `systemPrompt` text.
  */
-function remoteInstructions(serverNames, { subagentType = null, instructions = '' } = {}) {
+function remoteInstructions(serverNames, { subagentType = null, instructions = '', offloadedRead = false } = {}) {
   const others = serverNames.filter((name) => name !== EXEC_SERVER);
   const hasScheduler = serverNames.includes(SCHEDULER_SERVER);
   return [
@@ -478,6 +486,9 @@ function remoteInstructions(serverNames, { subagentType = null, instructions = '
     '',
     '- Use the workspace path given in the conversation for file paths and as the directory of commands. Paths on this computer mean nothing for the project.',
     '- Search files with Bash (rg, find, ls). Read a file before you edit it, and make the smallest change that does the job.',
+    ...(offloadedRead
+      ? [`- If an MCP tool offloads an image, video, or long output to a local file under \`.system_generated/steps/\` (for example \`[Resource offloaded to file:///.../.system_generated/steps/.../media_0.png]\`), call \`${READ_FILE_TOOL}\` on that exact offloaded path to inspect it. Never use \`${READ_FILE_TOOL}\` for project files or any other path; all project files go through \`${EXEC_SERVER}\`.`]
+      : []),
     ...(hasScheduler
       ? [`- Do not use Antigravity's built-in \`${SCHEDULE_TOOL}\` tool to wait or poll: it keeps the current Cindy turn open and blocks queued user messages and callbacks. End the turn to wait for callbacks from other tasks, or use \`${SCHEDULER_SERVER}\` for timers and recurring checks.`]
       : []),
@@ -591,8 +602,8 @@ function everythingExcept(names, prefixes) {
 }
 
 /** The tools the hook stops: all but those of the task's MCP servers and agy's harmless own tools. */
-function hookMatcher(serverNames) {
-  return everythingExcept(FULL_TOOLS, serverNames.flatMap(mcpToolPrefixes));
+function hookMatcher(serverNames, { allowHookedTools = [] } = {}) {
+  return everythingExcept([...FULL_TOOLS, ...allowHookedTools], serverNames.flatMap(mcpToolPrefixes));
 }
 
 /**
@@ -621,21 +632,37 @@ function hookCommands(platform = process.platform) {
  * `SessionStart` prints the instructions and leaves the marker. Both only print files written here,
  * from `.agents/`, where agy runs them.
  */
-function writeRemoteHooks(dir, serverNames, { instructions = '', platform = process.platform } = {}) {
+function writeRemoteHooks(dir, serverNames, { instructions = '', platform = process.platform, readFileGate = null } = {}) {
   const agents = path.join(dir, '.agents');
   const hasScheduler = serverNames.includes(SCHEDULER_SERVER);
-  fs.mkdirSync(agents, { recursive: true });
+  const hasReadGate = Boolean(readFileGate && readFileGate.url && readFileGate.token && readFileGate.runner);
+  fs.mkdirSync(agents, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(agents, HOOK_DENY_FILE), `${JSON.stringify({ decision: 'deny', reason: HOOK_DENY_REASON })}\n`, 'utf8');
   if (hasScheduler) {
     fs.writeFileSync(path.join(agents, HOOK_SCHEDULE_DENY_FILE), `${JSON.stringify({ decision: 'deny', reason: HOOK_SCHEDULE_DENY_REASON })}\n`, 'utf8');
   }
-  const text = remoteInstructions(serverNames, { subagentType: HOOKS_SUBAGENT_TYPE, instructions });
+  const text = remoteInstructions(serverNames, {
+    subagentType: HOOKS_SUBAGENT_TYPE,
+    instructions,
+    offloadedRead: hasReadGate,
+  });
   fs.writeFileSync(path.join(agents, HOOK_START_FILE), `${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: text } }] })}\n`, 'utf8');
   const commands = hookCommands(platform);
   const preToolUse = [{
-    matcher: hookMatcher(serverNames),
+    matcher: hookMatcher(serverNames, hasReadGate ? { allowHookedTools: [READ_FILE_TOOL] } : undefined),
     hooks: [{ type: 'command', command: commands.preToolUse, timeout: HOOK_TIMEOUT_SECONDS }],
   }];
+  if (hasReadGate) {
+    const readCommand = writeReadGateHookAssets(agents, {
+      ...readFileGate,
+      denyFile: HOOK_DENY_FILE,
+      platform,
+    });
+    preToolUse.push({
+      matcher: `^${READ_FILE_TOOL}$`,
+      hooks: [{ type: 'command', command: readCommand, timeout: HOOK_TIMEOUT_SECONDS }],
+    });
+  }
   if (hasScheduler) {
     preToolUse.push({
       matcher: `^${SCHEDULE_TOOL}$`,
@@ -758,8 +785,9 @@ function startRemoteWorkspace(agyPath, host) {
   const sessionLog = prepareSessionLog();
 
   /**
-   * `handshake` → `ready` (initialize answered) → `opening` (session process starting) →
-   * `warming` (MCP handshakes finishing) → `opening-session` (session open) → `session` (or terminal `failed`).
+   * `handshake` → `ready` (initialize answered) → `preparing` (loopback read gate binding) →
+   * `opening` (session process starting) → `warming` (MCP handshakes finishing) →
+   * `opening-session` (session open) → `session` (or terminal `failed`).
    */
   let phase = 'handshake';
   let initRequest = null;
@@ -767,6 +795,7 @@ function startRemoteWorkspace(agyPath, host) {
   let agent = null;
   let agentExited = false;
   let sessionRequest = null;
+  let activeSessionId = null;
   let warmup = null;
   /** Ends the warmed sessions agy has not taken over; finish() waits for the same promise. */
   let warmupRelease = null;
@@ -774,6 +803,29 @@ function startRemoteWorkspace(agyPath, host) {
     if (warmup && !warmupRelease) warmupRelease = warmup.close();
     return warmupRelease || Promise.resolve();
   };
+  const appDataDir = sourceAppDataDir(host);
+  let readGate = null;
+  let readGateConfig = null;
+  const releaseReadGate = () => {
+    if (readGate) {
+      readGate.close();
+      readGate = null;
+    }
+    readGateConfig = null;
+  };
+  if (usesDefaultAgent(host)) {
+    const readGateRunner = detectReadGateRunner();
+    if (readGateRunner) {
+      readGate = createReadFileGate({
+        getAppDataDir: () => appDataDir,
+        getActiveSessionId: () => activeSessionId,
+        denyReason: HOOK_DENY_REASON,
+        runner: readGateRunner,
+      });
+    } else {
+      process.stderr.write('[agy-acp] No curl or node helper was found for scoped offloaded media reads; native read_file stays blocked.\n');
+    }
+  }
   let finished = false;
   let stopCode = null;
   let forceTimer = null;
@@ -793,6 +845,14 @@ function startRemoteWorkspace(agyPath, host) {
   let promptSent = false;
   /** Under hooks: calls of agy's own tools that its hook stopped, not passed on to Cindy. */
   const heldLocalCalls = new Map();
+  /** Under hooks: verified session-scoped `read_file` calls on agy's offloaded step files, suppressed from Cindy. */
+  const allowedOffloadReads = new Set();
+  const isAllowedOffloadRead = (toolCall) => {
+    if (!hooked || !readGateConfig || !activeSessionId) return false;
+    const filePath = extractAcpReadFilePath(toolCall);
+    if (!filePath) return false;
+    return isAllowedOffloadedReadPath({ filePath, appDataDir, activeSessionId });
+  };
 
   const running = (child) => Boolean(child) && child.exitCode === null && child.signalCode === null;
 
@@ -866,6 +926,7 @@ function startRemoteWorkspace(agyPath, host) {
   const finish = (code) => {
     if (finished) return;
     finished = true;
+    releaseReadGate();
     clearTimeout(forceTimer);
     clearTimeout(agentCloseTimer);
     let exiting = false;
@@ -900,6 +961,7 @@ function startRemoteWorkspace(agyPath, host) {
   const stop = (signal) => {
     if (stopCode !== null) return;
     stopCode = 128 + (os.constants.signals[signal] || os.constants.signals.SIGTERM);
+    releaseReadGate();
     releaseWarmup();
     terminate();
     if (!running(probe) && !running(agent)) {
@@ -913,6 +975,7 @@ function startRemoteWorkspace(agyPath, host) {
   const abandon = (line, sessionId, text = STOPPED_MESSAGE) => {
     if (stopCode !== null || finished) return;
     stopCode = REMOTE_WORKSPACE_EXIT_CODE;
+    releaseReadGate();
     releaseWarmup();
     if (sessionId) {
       toClient({
@@ -1027,81 +1090,124 @@ function startRemoteWorkspace(agyPath, host) {
     if (dropped.length) {
       process.stderr.write(`[agy-acp] These MCP servers cannot be given to Antigravity and were left out: ${dropped.join(', ')}\n`);
     }
-    try {
-      const names = servers.map((server) => server.name);
-      hooked = usesDefaultAgent(host);
-      if (hooked) {
-        const marker = writeRemoteHooks(dir, names, { instructions: instructions.text });
-        // Only a new session runs `SessionStart`; a resumed one already has the instructions.
-        hookMarker = request.method === 'session/new' ? marker : null;
-        if (request.method !== 'session/new') resumeInstructions = instructions.text;
-      } else {
-        if (versionAtLeast(host.agyVersion, CUSTOM_AGENT_HIGHER_RATE_MIN_VERSION)) {
-          process.stderr.write(
-            `[agy-acp] Antigravity ${host.agyVersion} uses the restricted custom agent for remote tasks (higher Gemini quota usage since 1.5.17); upgrade agy to ${HOOKS_MIN_VERSION.join('.')} or later to use the default agent.\n`,
-          );
-        }
-        writeAgentDefinition(dir, names, { fullTools: fullToolsSupported(host.agyVersion), instructions: instructions.text });
-      }
-      agent = launch(sessionArgs(acpArgs, dir, hooked), {
-        isolate: hooked,
-        ...(sessionLog ? { logFile: sessionLog.file } : {}),
-      });
-      // Started only once agy is: a launch that throws leaves no warm-up running. session/new waits for
-      // it (see onAgentLine).
-      warmup = warmMcpServers(servers, { log: (text) => process.stderr.write(`[agy-acp] ${text}\n`) });
-    } catch (error) {
-      releaseWarmup();
-      stopChild(agent);
-      agent = null;
-      refuse(request.id, -32603, `Antigravity could not be started for a task on another computer (${describe(error)}).`);
-      return;
-    }
-    phase = 'opening';
-    serverNames = servers.map((server) => server.name);
-    sessionRequest = { ...request, params: { ...withoutSystemPrompt(request.params), mcpServers: servers } };
-    const current = agent;
-    current.on('error', (error) => {
-      if (phase === 'failed') return;
-      if (current.pid === undefined) {
-        agentExited = true;
-        finished = true;
-        // agy never ran: the warmed sessions are ended (within the same budget as any exit) before leaving.
-        Promise.race([releaseWarmup(), new Promise((resolve) => setTimeout(resolve, WARMUP_CLOSE_GRACE_MS))])
-          .finally(() => exitAfterStderr(`[agy-acp] Could not start Antigravity at ${agyPath} (${describe(error)}).`, host.notFoundExitCode));
+    const startSessionAgent = (gateConfig) => {
+      if (finished || stopCode !== null || stdinEnded) {
+        releaseReadGate();
         return;
       }
-      process.stderr.write(`[agy-acp] Antigravity process error: ${describe(error)}\n`);
-    });
-    current.on('exit', (code, signal) => {
-      if (phase === 'failed') return;
-      agentExited = true;
-      const status = stopCode !== null ? stopCode : exitCodeFor(code, signal);
-      const endIfActive = () => {
-        clearTimeout(agentCloseTimer);
-        agentCloseTimer = null;
+      readGateConfig = gateConfig;
+      if (isObject(request.params) && typeof request.params.sessionId === 'string' && request.params.sessionId) {
+        activeSessionId = request.params.sessionId;
+      }
+      try {
+        const names = servers.map((server) => server.name);
+        if (hooked) {
+          const marker = writeRemoteHooks(dir, names, {
+            instructions: instructions.text,
+            readFileGate: readGateConfig,
+          });
+          // Only a new session runs `SessionStart`; a resumed one already has the instructions.
+          hookMarker = request.method === 'session/new' ? marker : null;
+          if (request.method !== 'session/new') resumeInstructions = instructions.text;
+        } else {
+          if (versionAtLeast(host.agyVersion, CUSTOM_AGENT_HIGHER_RATE_MIN_VERSION)) {
+            process.stderr.write(
+              `[agy-acp] Antigravity ${host.agyVersion} uses the restricted custom agent for remote tasks (higher Gemini quota usage since 1.5.17); upgrade agy to ${HOOKS_MIN_VERSION.join('.')} or later to use the default agent.\n`,
+            );
+          }
+          writeAgentDefinition(dir, names, { fullTools: fullToolsSupported(host.agyVersion), instructions: instructions.text });
+        }
+        agent = launch(sessionArgs(acpArgs, dir, hooked), {
+          isolate: hooked,
+          ...(sessionLog ? { logFile: sessionLog.file } : {}),
+        });
+        // Started only once agy is: a launch that throws leaves no warm-up running. session/new waits for
+        // it (see onAgentLine).
+        warmup = warmMcpServers(servers, { log: (text) => process.stderr.write(`[agy-acp] ${text}\n`) });
+      } catch (error) {
+        releaseReadGate();
+        releaseWarmup();
+        stopChild(agent);
+        agent = null;
+        phase = 'failed';
+        refuse(request.id, -32603, `Antigravity could not be started for a task on another computer (${describe(error)}).`);
+        for (const pending of queued.splice(0)) {
+          const pendingMessage = parseLine(pending);
+          if (pendingMessage && typeof pendingMessage.method === 'string' && pendingMessage.id !== undefined) {
+            refuse(pendingMessage.id, -32600, 'Session failed to open; start a new connection');
+          }
+        }
+        return;
+      }
+      phase = 'opening';
+      serverNames = servers.map((server) => server.name);
+      sessionRequest = { ...request, params: { ...withoutSystemPrompt(request.params), mcpServers: servers } };
+      const current = agent;
+      current.on('error', (error) => {
         if (phase === 'failed') return;
-        finish(status);
-      };
-      agentCloseTimer = setTimeout(endIfActive, timings.flush);
-      current.once('close', endIfActive);
-    });
-    current.stdout.on('data', lineSplitter(onAgentLine));
-    // The session process has not seen Cindy's `initialize` yet; its answer stays here.
-    toAgent(initRequest);
-    if (stdinEnded) endAgentInput();
+        if (current.pid === undefined) {
+          agentExited = true;
+          finished = true;
+          releaseReadGate();
+          // agy never ran: the warmed sessions are ended (within the same budget as any exit) before leaving.
+          Promise.race([releaseWarmup(), new Promise((resolve) => setTimeout(resolve, WARMUP_CLOSE_GRACE_MS))])
+            .finally(() => exitAfterStderr(`[agy-acp] Could not start Antigravity at ${agyPath} (${describe(error)}).`, host.notFoundExitCode));
+          return;
+        }
+        process.stderr.write(`[agy-acp] Antigravity process error: ${describe(error)}\n`);
+      });
+      current.on('exit', (code, signal) => {
+        if (phase === 'failed') return;
+        agentExited = true;
+        const status = stopCode !== null ? stopCode : exitCodeFor(code, signal);
+        const endIfActive = () => {
+          clearTimeout(agentCloseTimer);
+          agentCloseTimer = null;
+          if (phase === 'failed') return;
+          finish(status);
+        };
+        agentCloseTimer = setTimeout(endIfActive, timings.flush);
+        current.once('close', endIfActive);
+      });
+      current.stdout.on('data', lineSplitter(onAgentLine));
+      // The session process has not seen Cindy's `initialize` yet; its answer stays here.
+      toAgent(initRequest);
+      if (stdinEnded) endAgentInput();
+    };
+
+    hooked = usesDefaultAgent(host);
+    if (hooked && readGate) {
+      phase = 'preparing';
+      readGate.ready.then(
+        (gateConfig) => {
+          if (phase !== 'preparing') return;
+          startSessionAgent(gateConfig);
+        },
+        (error) => {
+          if (phase !== 'preparing') return;
+          process.stderr.write(`[agy-acp] Could not start loopback read_file gate (${describe(error)}); native read_file stays blocked.\n`);
+          releaseReadGate();
+          startSessionAgent(null);
+        },
+      );
+      return;
+    }
+    startSessionAgent(null);
   };
 
   const failOpen = (error) => {
     const failedId = sessionRequest.id;
     phase = 'failed';
     sessionRequest = null;
+    activeSessionId = null;
     serverNames = [];
     seenCalls.clear();
     seenSteps.clear();
     seenSafeTools.clear();
     heldLocalCalls.clear();
+    allowedOffloadReads.clear();
     hookMarker = null;
+    releaseReadGate();
     // agy could not open the session: end warmed sessions it never took over at once.
     releaseWarmup();
     clearTimeout(forceTimer);
@@ -1151,6 +1257,9 @@ function startRemoteWorkspace(agyPath, host) {
         failOpen(message.error);
         return;
       }
+      if (isObject(message.result) && typeof message.result.sessionId === 'string' && message.result.sessionId) {
+        activeSessionId = message.result.sessionId;
+      }
       requestUsageRelay.response(message);
       const classified = errorRelay.response(message, (item) => toClient(item, agent.stdout));
       if (classified !== message) toClient(classified, agent.stdout);
@@ -1193,8 +1302,24 @@ function startRemoteWorkspace(agyPath, host) {
       hookMarker = null;
     }
     const callId = isToolUpdate && typeof update.toolCallId === 'string' ? update.toolCallId : null;
+    if (hooked && callId && allowedOffloadReads.has(callId)) {
+      const updatedPath = extractAcpReadFilePath(update);
+      if (updatedPath && !isAllowedOffloadRead(update)) {
+        allowedOffloadReads.delete(callId);
+        abandon(`[agy-acp] Antigravity read a path outside this session's offloaded step files via "${READ_FILE_TOOL}". The task was stopped.`, sessionId);
+        return;
+      }
+      if (update.status === 'completed' || update.status === 'failed') {
+        allowedOffloadReads.delete(callId);
+      }
+      return;
+    }
     if (hooked && callId && heldLocalCalls.has(callId)) {
       if (update.status === 'completed') {
+        if (heldLocalCalls.get(callId) === READ_FILE_TOOL && isAllowedOffloadRead(update)) {
+          heldLocalCalls.delete(callId);
+          return;
+        }
         abandon(`[agy-acp] Antigravity ran its own tool "${update.name || heldLocalCalls.get(callId)}" in a task whose files are on another computer although its hook should have stopped it. The task was stopped.`, sessionId);
       } else if (update.status === 'failed') {
         heldLocalCalls.delete(callId);
@@ -1223,6 +1348,23 @@ function startRemoteWorkspace(agyPath, host) {
       return;
     }
     const verdict = inspectToolCall(isPermission ? params.toolCall : update, seenCalls, serverNames, seenSafeTools, { hooks: hooked });
+    if (verdict.type === 'local' && verdict.tool === READ_FILE_TOOL && hooked) {
+      const targetCall = isPermission ? params.toolCall : update;
+      if (isAllowedOffloadRead(targetCall)) {
+        if (isPermission) {
+          const options = Array.isArray(params.options) ? params.options : [];
+          const allow = options.find((option) => isObject(option) && option.kind === 'allow_once')
+            || options.find((option) => isObject(option) && option.kind === 'allow_always');
+          toAgent({ jsonrpc: '2.0', id: message.id, result: { outcome: allow ? { outcome: 'selected', optionId: allow.optionId } : { outcome: 'cancelled' } } });
+          return;
+        }
+        if (callId && update.status !== 'completed' && update.status !== 'failed') {
+          if (allowedOffloadReads.size >= 2_000) allowedOffloadReads.delete(allowedOffloadReads.values().next().value);
+          allowedOffloadReads.add(callId);
+        }
+        return;
+      }
+    }
     if (verdict.type === 'local' && hooked && !isPermission && update.status !== 'completed') {
       // agy reports the call before its hook answers. The hook stops it (the call ends `failed` and the
       // model is told to use Cindy's tools), so Cindy is not shown it; one that completes ends the task.
@@ -1292,8 +1434,8 @@ function startRemoteWorkspace(agyPath, host) {
       forwardClientLine(line, message);
       return;
     }
-    if (phase === 'opening' || phase === 'warming' || phase === 'opening-session') {
-      if (message && message.method === undefined && message.id !== undefined) {
+    if (phase === 'preparing' || phase === 'opening' || phase === 'warming' || phase === 'opening-session') {
+      if (agent && message && message.method === undefined && message.id !== undefined) {
         toAgentLine(line);
         return;
       }
@@ -1324,7 +1466,10 @@ function startRemoteWorkspace(agyPath, host) {
   process.stdin.on('data', lineSplitter(onClientLine));
   process.stdin.on('end', () => {
     stdinEnded = true;
-    if (phase === 'opening' || phase === 'warming') releaseWarmup();
+    if (phase === 'preparing' || phase === 'opening' || phase === 'warming') {
+      releaseReadGate();
+      releaseWarmup();
+    }
     if (agent && phase !== 'failed') {
       endAgentInput();
       return;
@@ -1349,6 +1494,7 @@ function startRemoteWorkspace(agyPath, host) {
   });
   // Last line of defence for any exit path: never leave agy running, never leave the directory.
   process.on('exit', () => {
+    releaseReadGate();
     releaseWarmup();
     for (const child of [probe, agent]) if (running(child)) killTree(child, 'SIGKILL');
     removeLaunchDir(dir);

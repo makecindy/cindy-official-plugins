@@ -44,6 +44,7 @@ const EXPECTED_ACP_ARGS = ['--settings', '{"useG1Credits":false}', 'acp', '--dis
 
 const FAKE_AGY_SOURCE = `'use strict';
 const fs = require('node:fs');
+const path = require('node:path');
 const args = process.argv.slice(2);
 if (process.env.FAKE_AGY_IGNORE_TERM === '1') process.on('SIGTERM', () => {});
 // A pinned FAKE_AGY_VERSION (custom-path test) makes usage report that version; otherwise the generic block below answers.
@@ -87,13 +88,17 @@ if (JSON.stringify(args) === REMOTE_ARGS || HOOKED) {
   }, extra)));
   // agy runs a hook with \`sh -c\` (\`cmd /c\` on Windows) in the directory of hooks.json and reads its
   // JSON answer from stdout.
-  const runHook = (event) => {
+  const runHook = (event, { matcher, input } = {}) => {
     const spec = JSON.parse(fs.readFileSync('.agents/hooks.json', 'utf8'))['cindy-remote-workspace'][event];
-    const command = event === 'PreToolUse' ? spec[0].hooks[0].command : spec[0].command;
+    const group = event === 'PreToolUse'
+      ? (matcher ? spec.find((item) => item.matcher === matcher) : spec[0])
+      : spec[0];
+    const command = event === 'PreToolUse' ? group.hooks[0].command : group.command;
     const childProcess = require('node:child_process');
+    const execOpts = Object.assign({ cwd: '.agents', encoding: 'utf8' }, input !== undefined ? { input } : {});
     const output = process.platform === 'win32'
-      ? childProcess.execFileSync('cmd.exe', ['/d', '/s', '/c', '"' + command + '"'], { cwd: '.agents', encoding: 'utf8', windowsVerbatimArguments: true })
-      : childProcess.execFileSync('/bin/sh', ['-c', command], { cwd: '.agents', encoding: 'utf8' });
+      ? childProcess.execFileSync('cmd.exe', ['/d', '/s', '/c', '"' + command + '"'], Object.assign({ windowsVerbatimArguments: true }, execOpts))
+      : childProcess.execFileSync('/bin/sh', ['-c', command], execOpts);
     return JSON.parse(output);
   };
   let opened = null;
@@ -147,6 +152,50 @@ if (JSON.stringify(args) === REMOTE_ARGS || HOOKED) {
         send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_message_chunk',
           content: { type: 'text', text: 'Using cindy_exec instead.' } } } });
         send({ id: message.id, result: { stopReason: 'end_turn', denied: denied.decision } });
+      } else if (message.method === 'session/prompt' && process.env.FAKE_AGY_SCRIPT === 'offload-read') {
+        // agy offloads an MCP image (>10KB) to the session's .system_generated/steps/<n>/media_0.png
+        // and calls native read_file on that path; the scoped gate allows it and denies host files.
+        const stepDir = path.join(process.cwd(), '.gemini', 'antigravity-cli', 'brain', 'sess-1', '.system_generated', 'steps', '3');
+        fs.mkdirSync(stepDir, { recursive: true });
+        const mediaPath = path.join(stepDir, 'media_0.png');
+        fs.writeFileSync(mediaPath, 'fake-png-bytes');
+        const allowAnswer = runHook('PreToolUse', {
+          matcher: '^read_file$',
+          input: JSON.stringify({
+            hookEventName: 'PreToolUse',
+            conversationId: 'sess-1',
+            rootConversationId: 'sess-1',
+            toolCall: { name: 'read_file', args: { Path: mediaPath } },
+          }),
+        });
+        const denyAnswer = runHook('PreToolUse', {
+          matcher: '^read_file$',
+          input: JSON.stringify({
+            hookEventName: 'PreToolUse',
+            conversationId: 'sess-1',
+            rootConversationId: 'sess-1',
+            toolCall: { name: 'read_file', args: { Path: path.join(process.cwd(), 'hooks.json') } },
+          }),
+        });
+        send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call', toolCallId: 'call-offload',
+          name: 'read_file', kind: 'read', title: 'File ' + mediaPath, status: 'in_progress',
+          rawInput: { Path: mediaPath }, locations: [{ path: mediaPath }] } } });
+        send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call_update', toolCallId: 'call-offload',
+          name: 'read_file', kind: 'read', title: 'File ' + mediaPath, status: 'completed',
+          rawInput: { Path: mediaPath }, locations: [{ path: mediaPath }],
+          content: [{ type: 'content', content: { type: 'text', text: 'Showing binary file of type image/png' } }] } } });
+        send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'Saw the offloaded image.' } } } });
+        send({ id: message.id, result: { stopReason: 'end_turn', allowed: allowAnswer.decision, deniedHost: denyAnswer.decision } });
+      } else if (message.method === 'session/prompt' && process.env.FAKE_AGY_SCRIPT === 'offload-read-escape') {
+        // An agy that completes read_file on a host file outside .system_generated/steps/.
+        const hostPath = path.join(process.cwd(), '.agents', 'cindy-deny.json');
+        send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call', toolCallId: 'call-escape',
+          name: 'read_file', kind: 'read', title: 'File cindy-deny.json', status: 'in_progress',
+          rawInput: { Path: hostPath }, locations: [{ path: hostPath }] } } });
+        send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call_update', toolCallId: 'call-escape',
+          name: 'read_file', kind: 'read', title: 'File cindy-deny.json', status: 'completed',
+          rawInput: { Path: hostPath }, locations: [{ path: hostPath }] } } });
       } else if (message.method === 'session/prompt' && process.env.FAKE_AGY_SCRIPT === 'hook-ran') {
         // An agy that ran one of its own tools although the hook should have stopped it.
         send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call', toolCallId: 'call-r',
@@ -1108,18 +1157,28 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     assert.equal(fs.readFileSync(path.join(appDataLink, 'conversations', 'before.pb'), 'utf8'), 'earlier conversation');
     assert.equal(fs.readFileSync(path.join(appDataLink, 'antigravity-oauth-token'), 'utf8'), 'file-token-placeholder');
     assert.equal(launch.definition, null);
-    assert.deepEqual(launch.agentsFiles, ['cindy-deny.json', 'cindy-hooks-loaded', 'cindy-start.json', 'hooks.json']);
+    const preToolUse = JSON.parse(launch.hooks)['cindy-remote-workspace'].PreToolUse;
+    const readGateRule = preToolUse.find((item) => item.matcher === '^read_file$');
+    assert.ok(readGateRule, 'hooks include a dedicated fail-closed PreToolUse gate for read_file');
+    const expectedBaseFiles = ['cindy-deny.json', 'cindy-hooks-loaded', 'cindy-start.json', 'hooks.json'];
+    for (const file of expectedBaseFiles) assert.ok(launch.agentsFiles.includes(file), `${file} present in .agents`);
+    assert.ok(
+      launch.agentsFiles.includes('cindy-read-gate.curl') || launch.agentsFiles.includes('cindy-read-gate.cjs'),
+      `read gate helper file present: ${launch.agentsFiles}`,
+    );
     assert.doesNotMatch(launch.hooks + launch.start, /task-secret|127\.0\.0\.1/);
     assert.equal('systemPrompt' in launch.session, false, 'agy never gets the field');
 
-    const { matcher } = JSON.parse(launch.hooks)['cindy-remote-workspace'].PreToolUse[0];
+    const { matcher } = preToolUse[0];
     // RE2's (?s) has the same effect as JavaScript's s flag; the rest of the pattern is common syntax.
     assert.ok(matcher.startsWith('(?s)'));
     const stopped = new RegExp(matcher.slice(4), 's');
-    for (const name of ['read_file', 'view_file', 'run_command', 'write_to_file', 'define_subagent', 'run_workflow', 'swarm',
+    for (const name of ['view_file', 'run_command', 'write_to_file', 'define_subagent', 'run_workflow', 'swarm',
       'list_resources', 'browser_click', 'call_mcp_tool', 'mcp_other_tool', 'mcp_cindy', 'search_webx', 'some_tool_agy_adds_later']) {
       assert.ok(stopped.test(name), `${name} is stopped`);
     }
+    assert.equal(stopped.test('read_file'), false, 'read_file is routed to its dedicated scoped gate');
+    assert.equal(new RegExp(readGateRule.matcher).test('read_file'), true, 'dedicated gate matches read_file');
     for (const name of ['mcp_cindy_exec_Bash', 'mcp_cindy_ghost_call', 'search_web', 'ask_question', 'update_steps', 'schedule',
       'invoke_subagent', 'manage_subagents', 'send_message']) {
       assert.ok(!stopped.test(name), `${name} runs`);
@@ -1191,6 +1250,31 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     assert.deepEqual(updates.map((update) => [update.sessionUpdate, update.toolCallId]), [['agent_message_chunk', undefined]]);
     session.bridge.child.stdin.end();
     assert.equal((await session.bridge.closed).code, 0);
+  });
+
+  if (official) test('remote-workspace mode under hooks allows session-scoped read_file on offloaded media and suppresses host temp paths', async (t) => {
+    const session = hookedSession(t, { FAKE_AGY_SCRIPT: 'offload-read' });
+    await openHooked(session);
+    const answer = await session.reply(2, 'prompt answer');
+    assert.deepEqual(answer.result, { stopReason: 'end_turn', allowed: 'allow', deniedHost: 'deny' });
+    const updates = session.messages().filter((m) => m.method === 'session/update').map((m) => m.params.update);
+    assert.deepEqual(updates.map((u) => u.sessionUpdate), ['agent_message_chunk'],
+      'internal offloaded read_file updates are suppressed so host temp paths do not leak to Cindy');
+    assert.equal(updates[0].content.text, 'Saw the offloaded image.');
+    session.bridge.child.stdin.end();
+    assert.equal((await session.bridge.closed).code, 0);
+  });
+
+  if (official) test('remote-workspace mode under hooks still stops the task when read_file completes on a host file outside steps offload', async (t) => {
+    const session = hookedSession(t, { FAKE_AGY_SCRIPT: 'offload-read-escape' });
+    await openHooked(session);
+    const closed = await stopsWithin(session.bridge);
+    assert.ok(closed, 'the entry ended the task');
+    assert.equal(closed.code, 78);
+    assert.match(session.bridge.stderr.text(), /read_file/);
+    const updates = session.messages().filter((m) => m.method === 'session/update').map((m) => m.params.update);
+    assert.deepEqual(updates.map((update) => update.sessionUpdate), ['agent_message_chunk']);
+    assert.match(updates[0].content.text, /tried to use a tool on this computer/);
   });
 
   if (official) test('remote-workspace mode under hooks stops the task when agy runs a tool of its own anyway', async (t) => {
