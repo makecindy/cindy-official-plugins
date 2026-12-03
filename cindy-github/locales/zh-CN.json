@@ -1,7 +1,7 @@
 {
   "name": "GitHub",
   "description": "在 Cindy 中管理 GitHub 仓库、Issues、PR 和 Actions。提交 PR 时显示交互卡片，帮你发出 PR，并自动跟进 CI 和评审直到合并。默认使用本机 GitHub 登录，支持 github.com。",
-  "whenToUse": "用于 github.com 仓库和链接，可查看或管理 Issue、PR、评审、分支、提交、文件、Actions 和 Release。提交或跟进 PR 用 PR 卡；发版、发布、部署这类 GitHub Actions 运行用 Actions 进度卡查看或跟进。GitLab 项目用 GitLab。",
+  "whenToUse": "用于 github.com 仓库和链接，可查看或管理 Issue、PR、评审、分支、提交、文件、Actions 和 Release。提交或跟进 PR 用 PR 卡；发版、发布、部署这类 GitHub Actions 运行用 Actions 进度卡查看或开启状态通知。GitLab 项目用 GitLab。",
   "tools": {
     "list_tools": {
       "description": "列出本插件 117 个 GitHub 操作，覆盖 issues、pulls、repo、commits、actions、releases、search、users、orgs、events、notifications、gists、git_data、reactions、meta。不传 category 时返回类目名称、数量和说明；传 category 时返回该类目下所有操作的名称、说明与参数。"
@@ -19,7 +19,7 @@
       "description": "设置本机「发完自动跟进」默认值。auto_follow 必须是布尔值；只影响以后发布的非草稿 PR。"
     },
     "actions_card": {
-      "description": "用户贴运行链接，或要求查看、跟进某次 GitHub Actions 运行时，调用本工具展示原生进度卡，成功或失败都一样。发版、发布、部署或上线运行（含助手替用户触发的）可按需要开卡；测试、lint、PR 检查等检查类运行，除非用户要求，否则不开卡，PR 检查用 PR 卡。本轮内短暂等待可直接查询。只在用户明确要求后台跟进，或助手替用户触发发版且需在本轮结束后报告结果时，对唯一确认的运行传 follow=true；不要用自写脚本或另建定时任务跟进。用 run_url 或 repo 和 run_id 打开，用 card_id 刷新。follow_rule 可选异常和最终结果、只看最终结果或本地自定义规则。仅在 follow_state=active 时报告已开启；跟进只读，不启动或重跑工作流。"
+      "description": "用户贴运行链接，或要求查看、开启状态通知时，调用本工具展示原生 Actions 进度卡，成功或失败都一样。发版、发布、部署或上线运行（含助手替用户触发的）可按需要开卡；测试、lint、PR 检查等检查类运行，除非用户要求，否则不开卡，PR 检查用 PR 卡。本轮内短暂等待可直接查询。助手替用户触发发版或部署、但用户未明确要求通知时，传 triggered=true 并省略 follow，由插件按用户「发版/部署时自动开启状态通知」设置（默认关闭）决定是否订阅；仅在用户明确要求后台通知时对唯一确认的运行传 follow=true；不要用自写脚本或另建定时任务轮询。若返回 card_disabled=true，说明用户已关闭进度卡，请直接用简短文字汇报状态与链接，不要再次调用。用 run_url 或 repo 和 run_id 打开，用 card_id 刷新。follow_rule 可选异常与结果、仅最终结果或本地自定义规则。仅在 follow_state=active 时报告已开启通知；状态通知只读，不启动或重跑工作流。"
     }
   }
 }

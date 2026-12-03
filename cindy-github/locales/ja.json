@@ -1,7 +1,7 @@
 {
   "name": "GitHub",
   "description": "Cindy で GitHub のリポジトリ、Issue、PR、Actions を管理します。PR を作成するときはインタラクティブなカードで提出を手伝い、マージまで CI とレビューを自動でフォローします。この端末の GitHub ログインを使用。github.com に対応。",
-  "whenToUse": "github.com のリポジトリとリンクに使用します。Issue、PR、レビュー、ブランチ、コミット、ファイル、Actions、Release を確認・管理できます。PR の作成・フォローは PR カード、リリース・公開・デプロイの GitHub Actions 実行は Actions カードで確認・フォローします。GitLab には GitLab を使用してください。",
+  "whenToUse": "github.com のリポジトリとリンクに使用します。Issue、PR、レビュー、ブランチ、コミット、ファイル、Actions、Release を確認・管理できます。PR の作成・フォローは PR カード、リリース・公開・デプロイの GitHub Actions 実行は Actions カードで確認・状態通知をオンにできます。GitLab には GitLab を使用してください。",
   "tools": {
     "list_tools": {
       "description": "issues、pulls、repo、commits、actions、releases、search、users、orgs、events、notifications、gists、git_data、reactions、meta を含む 117 個の GitHub 操作を一覧表示します。category なしではカテゴリ名・件数・説明を返し、category を指定するとそのカテゴリの全操作と説明・パラメータを返します。"
@@ -19,7 +19,7 @@
       "description": "この端末で PR 作成後の自動フォローを設定します。auto_follow は真偽値です。今後作成するドラフト以外の PR に適用します。"
     },
     "actions_card": {
-      "description": "ユーザーが GitHub Actions の実行リンクを貼るか、確認・フォローを依頼したら、成功・失敗を問わず標準の進捗カードを表示します。リリース・公開・デプロイ・本番反映（ユーザーに代わって開始した実行も含む）は必要に応じてカードを表示します。テスト・lint・PR チェックなどはユーザーの依頼がない限りカードを出さず、PR チェックには PR カードを使います。このターン内の短い待機なら直接確認できます。対象が一件に確定し、ユーザーが明示的にフォローを依頼したか、ユーザーに代わってリリースを開始してこのターンの後で結果を報告する必要がある場合のみ follow=true を指定します。独自スクリプトや別の定期タスクは作りません。run_url または repo と run_id で開き、card_id で更新します。follow_rule で異常と最終結果・最終結果のみ・ローカルの独自ルールを選べます。follow_state=active のときだけ開始済みと伝えてください。読み取り専用で、実行や再実行はしません。"
+      "description": "ユーザーが GitHub Actions の実行リンクを貼るか、確認・状態通知を依頼したら、成功・失敗を問わず標準の進捗カードを表示します。リリース・公開・デプロイ・本番反映（ユーザーに代わって開始した実行も含む）は必要に応じてカードを表示します。テスト・lint・PR チェックなどはユーザーの依頼がない限りカードを出さず、PR チェックには PR カードを使います。このターン内の短い待機なら直接確認できます。ユーザーに代わってリリースやデプロイを開始したが明示的な通知依頼がない場合は triggered=true を渡し follow を省略してユーザーの自動通知設定（既定オフ）に従います。対象が一件に確定しユーザーが明示的に通知を依頼した場合のみ follow=true を指定します。独自スクリプトや別の定期タスクは作りません。card_disabled=true が返った場合はカードを出さず、要約とリンクを簡潔なテキストで伝えて再呼び出ししないでください。run_url または repo と run_id で開き、card_id で更新します。follow_rule で異常と結果・最終結果のみ・ローカルの独自ルールを選べます。follow_state=active のときだけ通知オンと伝えてください。読み取り専用で、実行や再実行はしません。"
     }
   }
 }
