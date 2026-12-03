@@ -218,17 +218,24 @@ test('occupied local ports are skipped and exhaustion can recover without restar
  await new Promise(r=>occupied.close(r));assert.equal((await exhausted.request('status')).port,port);
 });
 test('default listener allocation stays inside the compatible range while binding only loopback',async()=>{
- const {EventEmitter}=await import('node:events');const candidates=[];let denied=false;
+ const {EventEmitter}=await import('node:events');const candidates=[];let mode='busy';
  class Server extends EventEmitter {
-   listen(port,host,resolve){candidates.push(port);assert.equal(host,'127.0.0.1');this.port=port;queueMicrotask(()=>denied?this.emit('error',Object.assign(Error('fixture'),{code:'EACCES'})):this.emit('error',Object.assign(Error('fixture'),{code:'EADDRINUSE'})));}
+   listen(port,host,resolve){candidates.push(port);assert.equal(host,'127.0.0.1');this.port=port;queueMicrotask(()=>{
+     if(mode==='denied')this.emit('error',Object.assign(Error('fixture'),{code:'EACCES'}));
+     else if(mode==='skip-first-denied'&&port<18820)this.emit('error',Object.assign(Error('fixture'),{code:'EACCES'}));
+     else if(mode==='skip-first-denied')resolve();
+     else this.emit('error',Object.assign(Error('fixture'),{code:'EADDRINUSE'}));
+   });}
    address(){return {port:this.port};}close(cb){cb?.();}closeAllConnections(){}
  }
  const code=fs.readFileSync(new URL('../my-browser/node/bridge.cjs',import.meta.url),'utf8');
  const localRequire=createRequire(new URL('../my-browser/node/bridge.cjs',import.meta.url));
  const context={require:name=>name==='node:http'?{createServer:()=>new Server()}:localRequire(name),module:{exports:{}},Buffer,setTimeout,clearTimeout,__dirname:new URL('../my-browser/node',import.meta.url).pathname};
  vm.runInNewContext(code,context);const bridge=context.module.exports.createBridge();
- assert.equal((await bridge.request('status')).error,'BRIDGE_PORTS_BUSY');assert.deepEqual(candidates,Array.from({length:10},(_,i)=>18810+i));await bridge.close();
- denied=true;assert.equal((await context.module.exports.createBridge().request('status')).error,'BRIDGE_LISTEN_DENIED');
+ assert.equal((await bridge.request('status')).error,'BRIDGE_PORTS_BUSY');assert.deepEqual(candidates,Array.from({length:100},(_,i)=>18810+i));await bridge.close();
+ mode='skip-first-denied';candidates.length=0;const fallback=context.module.exports.createBridge();
+ const status=await fallback.request('status');assert.equal(status.ok,true);assert.equal(status.port,18820);assert.deepEqual(candidates,Array.from({length:11},(_,i)=>18810+i));await fallback.close();
+ mode='denied';assert.equal((await context.module.exports.createBridge().request('status')).error,'BRIDGE_LISTEN_DENIED');
 });
 
 test('subtitle cache survives service restart, isolates language and transcript, and can be explicitly refreshed',async()=>{
@@ -556,4 +563,48 @@ test('webpage chat uses page evidence and user question without changing languag
   await assert.rejects(s.handle(client,{...request,instruction:''}),/EMPTY_TEXT/);
   await s.handle(client,{op:'conversation',text:'Hello',scenario:'At a cafe'});
   assert.match(calls[2].prompt,/language practice partner/);assert.equal(calls[2].purpose,undefined);
+});
+
+// Issue #10498: same-language script detection avoids sending already-target-language blocks to the model,
+// while preserving Japanese/Traditional conversions and sibling Latin languages.
+test('textMatchesTarget conservatively detects unambiguous same-language text',()=>{
+  assert.equal(core.textMatchesTarget('这是一段中文网页正文内容。','zh-CN','zh-CN'),true);
+  assert.equal(core.textMatchesTarget('使用 Chrome 浏览器翻译页面内容','zh-CN','zh-CN'),true);
+  assert.equal(core.textMatchesTarget('Use "你好" as a common Chinese greeting in everyday speech.','zh-CN','en'),false);
+  assert.equal(core.textMatchesTarget('これは日本語のニュース記事です。','zh-CN','ja'),false);
+  assert.equal(core.textMatchesTarget('これは日本語のニュース記事です。','ja','ja'),true);
+  assert.equal(core.textMatchesTarget('日本経済新聞','zh-CN','ja'),false,'kanji-only heading on a Japanese page is not treated as Chinese');
+  assert.equal(core.textMatchesTarget('这是一段简体中文正文。','zh-TW','zh-CN'),false,'explicit zh-CN to zh-TW conversion is not skipped');
+  assert.equal(core.textMatchesTarget('這是一段繁體中文正文。','zh-CN','zh-TW'),false,'explicit zh-TW to zh-CN conversion is not skipped');
+  assert.equal(core.textMatchesTarget('한국어 웹페이지 본문입니다.','ko','ko'),true);
+  assert.equal(core.textMatchesTarget('한국어 웹페이지 본문입니다.','zh-CN','ko'),false);
+  assert.equal(core.textMatchesTarget('Hello world from Paris','fr','en'),false,'Latin sibling languages are never skipped');
+  assert.equal(core.textMatchesTarget('Hello world from London','en','en'),false,'Latin script does not guess English vs other Latin languages');
+  assert.equal(core.textMatchesTarget('मराठी बातम्या आजच्या ताज्या घडामोडी','hi','mr'),false,'shared Devanagari scripts (Marathi -> Hindi) are never skipped');
+  assert.equal(core.textMatchesTarget('123456','zh-CN','zh-CN'),false);
+});
+
+test('translate prompt instructs the model to leave same-language inputs unchanged',async()=>{
+  const prompts=[];const client=crypto.randomUUID();
+  const s=createLearningService({core,model:async args=>{prompts.push(args.prompt);return {ok:true,text:JSON.stringify({translations:['Hello']})};},library:async()=>({ok:true})});
+  await s.handle(client,{op:'translate',target:'en',texts:['Hello'],source:{url:'https://example.test/'}});
+  assert.match(prompts[0],/already in the output language, return it unchanged/);
+});
+
+test('bilibili SPA navigation prefers URL bvid over stale __INITIAL_STATE__',async()=>{
+  await import('../my-browser/extension/site-captions.js').catch(()=>{});
+  const saved={fetch:globalThis.fetch,location:globalThis.location,state:globalThis.__INITIAL_STATE__};
+  const asked=[];
+  globalThis.fetch=async url=>{
+    asked.push(url);
+    if(url.includes('/x/web-interface/view'))return {ok:true,text:async()=>JSON.stringify({data:{cid:999,pages:[{cid:999}]}})};
+    return {ok:true,text:async()=>JSON.stringify({data:{subtitle:{subtitles:[]}}})};
+  };
+  Object.defineProperty(globalThis,'location',{value:new URL('https://www.bilibili.com/video/BV1newVideo'),configurable:true,writable:true});
+  globalThis.__INITIAL_STATE__={bvid:'BV1oldStale',videoData:{cid:111,pages:[{cid:111}]}};
+  try{
+    await globalThis.CindySiteCaptions.read('bilibili',{});
+    assert.equal(asked[0],'https://api.bilibili.com/x/web-interface/view?bvid=BV1newVideo');
+    assert.equal(asked[1],'https://api.bilibili.com/x/player/v2?bvid=BV1newVideo&cid=999');
+  }finally{globalThis.fetch=saved.fetch;Object.defineProperty(globalThis,'location',{value:saved.location,configurable:true,writable:true});globalThis.__INITIAL_STATE__=saved.state;}
 });

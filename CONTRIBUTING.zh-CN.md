@@ -120,9 +120,10 @@ cd 163-mail && npm ci && npm run build
    回退到兼容历史版本，没有兼容历史版本时不展示该插件。
    Desktop 以该 Server 选择为准，不再追加 `minCindyVersion` 二次筛选或安装确认，
    因此必须准确填写这个字段。
-   `ghost.json.releaseNotes` 更新摘要**可选，推荐在版本更新时填写**。
-   填写时使用描述本版变化的纯文本字符串；缺失或留空不阻止校验与发布。
-   详见[更新摘要说明](docs/plugin-authoring.zh-CN.md#更新摘要可选推荐填写)。
+   `ghost.json.releaseNotes` 更新摘要**可选，强烈建议在版本更新时填写**。
+   作者只需填写一份单语言纯文本原文。译文在市场平台按语言单独录入。
+   缺失或留空不阻止校验与发布。
+   详见[更新摘要格式和参考提示词](docs/plugin-authoring.zh-CN.md#更新摘要可选强烈建议填写)。
 4. 改动工具声明时说明对 Agent 行为的影响，并附上跑过的自动化测试结果；常规更新
    不再把人工实机验证作为合并门禁。若变更第三方 OAuth scope 或依赖未就绪的
    Cindy 本体授权，在 PR 说明中写明 scope、平台批准与宿主发布状态。

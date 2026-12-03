@@ -72,9 +72,11 @@
 | --- | --- | --- |
 | 查询能力、查看某域有哪些操作 | 本手册 | `list_tools()` 看顶层命令,再用 `list_tools(category:"<命令路径>")` 逐层下钻;不确定名字时传前缀搜索 |
 | 登录、当前身份、找 developerId/appId | `identity` | 已有适用的调用 scope 不重复查；先区分目标资源 ID，否则查候选 |
+| 查看或切换 TapTap 账号 profile | `identity` | 用户明确要求才切换;单次命令可传 `profile:"<name>"` |
 | 查厂商成员、核对某人的单游戏权限、调整角色或追溯权限变更 | `member` | 定位厂商和目标账号,按需导出、核权或预览变更 |
 | 创建新游戏、选择游戏类型或包体方向 | `app-edit`(新游戏创建一节) | 先收集并确认创建字段 |
 | 改资料、素材、主包体、整版提审/撤审/发布 | `app-edit` | 先 read-before-write |
+| 查整版能否提审、缺哪些资料或资质 | `app-edit`(整版准备情况) | 用 `app +readiness`;完整预检加 `with_precheck:true` |
 | 关卡游戏升级为独立游戏(创意工坊升级) | `app-edit`(level upgrade) | 先查升级条件，隐私声明与升级分别确认 |
 | 本地图片收录到素材库、准备资料视频或上传包体(单个文件或目录/zip 盘点) | `materials`(第一部分) | 先盘点和确认用途,再逐项上传和交接 |
 | 查资质缺口、补资质材料、资质增量提审/撤回 | `qualification` | 先确认发布意图,再分析 |
@@ -123,7 +125,7 @@
 | Reference | 什么时候读 | 读取方式 |
 | --- | --- | --- |
 | shared execution | 复杂流程、写操作、确认门禁、错误处理和输出边界 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/shared-execution.md"})` |
-| 前置条件与账号状态恢复 | 无开发者账号、多开发者未指定 scope、包体类型未声明、发布额度不足、小游戏隐私配置未开通、资质材料域等「服务端状态拒绝」的分流与下一步 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/prerequisite-recovery.md"})` |
+| 前置条件与账号状态恢复 | 无开发者账号、多开发者未指定 scope、包体类型未声明、发布额度不足、独立隐私声明暂不可用、资质材料域等「服务端状态拒绝」的分流与下一步 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/prerequisite-recovery.md"})` |
 | CLI command patterns | 命令树、上传命令与快捷命令的具体形态 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/cli-command-patterns.md"})` |
 | feedback | CLI 问题反馈的触发条件、脱敏和回执话术 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/feedback.md"})` |
 | business routing | 请求横跨多个业务域或路由不确定 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/business-routing.md"})` |

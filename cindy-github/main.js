@@ -80,6 +80,104 @@ function ensureLocale() {
 
 var MESSAGES = {
   'zh-CN': {
+    actionsInvalid: "Actions 目标或发布证据无效",
+    actionsUnavailable: "暂时无法读取当前数据，可刷新重试",
+    actionsScheduleUnavailable: "无法核实状态通知调度，请在自动化中检查后重试",
+    actionsScheduleUnverified: "无法核实状态通知调度「{task}」；未开启新的通知。",
+    actionsSameTask: "本会话已有另一张卡开启通知",
+    actionsOtherTask: "已展示只读 Actions 进度卡。跳转入口已在卡片内，不要在回复中重复显示 task_url；不要在当前会话开启通知或操作原卡片。",
+    actionsSameTaskNext: "本会话的另一张卡已开启通知；不要重复开启或操作原卡片。",
+    actionsFollowApprovalNotice: "默认权限下，后台轮次可能需要在当前会话批准 GitHub 插件的 Actions 进度检查。未获批准时，待确认消息会保留。",
+    actionsStateNotifying: "已开启通知",
+    actionsNotifyUnverified: "通知状态待核实",
+    actionsOtherTaskOwner: "其他任务已开启通知",
+    actionsNotifyPaused: "通知已暂停",
+    actionsSettings: "Actions 设置",
+    actionsHideSettings: "收起设置",
+    actionsSettingsUnknown: "暂时无法读取 Actions 设置，当前状态未知。请刷新后核对。",
+    actionsRefreshSettings: "刷新 Actions 设置",
+    actionsSettingsReadFailed: "无法读取 Actions 设置，请稍后重试；当前不能判断进度卡或自动通知是否开启。",
+    actionsScopeHintRepo: "仅覆盖 {repo} 仓库的 Actions 进度卡与通知设置",
+    actionsScopeHintGlobal: "作为所有仓库和任务的 Actions 默认设置",
+    actionsCardEnabledTitle: "启用 Actions 进度卡",
+    actionsCardEnabledHint: "关闭后不再主动展示进度卡或自动开启通知，改用简短文字回复",
+    actionsAutoNotifyTitle: "发版/部署时自动开启状态通知",
+    actionsAutoNotifyHint: "触发发版、发布或部署后自动订阅状态通知（只读，不修改运行）",
+    actionsNotifyRuleTitle: "通知时机",
+    actionsNotifyRuleHint: "选择哪些运行变化触发后台通知",
+    actionsNotifyRuleExceptions: "异常与结果",
+    actionsNotifyRuleFinal: "仅最终结果",
+    actionsNotifyModelShort: "通知模型",
+    actionsNotifyModelTaskShort: "跟随当前任务模型",
+    actionsViewList: "列表",
+    actionsViewDag: "依赖图",
+    actionsCardDisabledNext: "用户已关闭 Actions 进度卡，未展示卡片也未开启后台通知。请仅用简短文字汇报当前状态并附运行链接，不要再次调用 actions_card。",
+    actionsAttempt: "第 {attempt} 次尝试",
+    actionsStepProgress: "已结束 {finished}/{total} 个步骤",
+    actionsStepUnknown: "步骤总数尚未核实",
+    actionsFailedStep: "失败步骤：{step}",
+    actionsObservedProgress: "已结束 {finished} / {total} 个作业",
+    actionsProgressMayGrow: "运行期间，作业总数可能增加。",
+    actionsRuleDecision: "最近一次规则判定：{result}",
+    actionsRuleIdle: "没有需要通知的新变化",
+    actionsRuleFiltered: "规则未选中本次事件",
+    actionsRuleAllowed: "已发现需要通知的事件",
+    actionsRuleAwaitingReceipt: "正在等待送达回执",
+    actionsRuleDeliveryUncertain: "无法确定是否送达",
+    actionsRuleRetryDeferred: "等待下次重试",
+    actionsRuleRateLimited: "GitHub 请求受限，暂缓检查",
+    actionsRuleScriptFailed: "规则脚本未能完成检查",
+    actionsRuleCheckFailed: "暂时无法完成检查",
+    actionsRunResult: "运行{state}",
+    actionsJobProgress: "{finished}/{total} 个作业已结束",
+    actionsGraphMinutes: "{minutes} 分 {seconds} 秒",
+    actionsGraphSeconds: "{seconds} 秒",
+    actionsCurrentCount: "当前 {count} 个作业",
+    actionsCountUnknown: "作业总数暂不可读",
+    actionsRunStart: "开始",
+    actionsRunUpdate: "最后更新",
+    actionsGraphJobs: "{count} 个作业",
+    actionsGraphWaitingFor: "等待 {jobs}",
+    actionsMatrixPending: "矩阵数量待定",
+    actionsGraphNotStarted: "尚未开始",
+    actionsExpanded: "已展开",
+    actionsGraphPrev: "上一页",
+    actionsGraphNext: "下一页",
+    actionsOriginalTitle: "原始运行标题",
+    actionsFollowPrompt: "检查运行进度",
+    actionsFollowReport: "用原会话内的普通消息简短报告 pending_notices，只附上每项返回的 marker。先确认同一 marker 尚未出现在本会话的助手消息中，禁止重复投递、修改运行或部署。没有待处理消息时保持静默。",
+    actionsAllJobs: "全部作业",
+    actionsApproval: "正在等待环境批准",
+    actionsPartial: "仅显示已读取的作业",
+    actionsFailedJobs: "失败作业：{jobs}",
+    actionsMore: "详情",
+    actionsLastChecked: "最后检查",
+    actionsPending: "已发现，等待送达回执",
+    actionsAck: "确认已收到",
+    actionsFollow: "开启通知",
+    actionsStop: "关闭通知",
+    actionsState_queued: "排队中",
+    actionsState_requested: "已请求",
+    actionsState_waiting: "等待中",
+    actionsState_pending: "待开始",
+    actionsState_in_progress: "运行中",
+    actionsState_completed: "已结束",
+    actionsState_success: "已通过",
+    actionsState_failure: "失败",
+    actionsState_timed_out: "超时",
+    actionsState_cancelled: "已取消",
+    actionsState_skipped: "已跳过",
+    actionsState_neutral: "中性",
+    actionsState_action_required: "需要处理",
+    actionsState_stale: "已失效",
+    actionsState_startup_failure: "启动失败",
+    actionsState_blocked: "受阻",
+    actionsState_unknown: "未知",
+    actionsCancelledJob: "作业已取消：{job}",
+    actionsCheckpointFailed: "未能保存本机通知记录，状态通知未开启。",
+    actionsGhAuth: "后台无法读取此运行。请在运行调度的电脑上检查 gh 登录和仓库访问权限；插件备用 Token 不用于后台。",
+    actionsDeliveryRetry: "本轮未发出，等待重试",
+    actionsDeliveryUncertain: "无法确定是否送达；以下通知已停止自动重试。",
     status401: 'GitHub 授权未配置或已失效，请到「插件」→「GitHub」详情页重新连接账号，或更换备用 Token',
     status403RateLimit: 'GitHub 接口限流(HTTP 403 rate limit),请稍后重试',
     status403: '此操作没有权限(HTTP 403)，请检查仓库访问权及授权范围；账号的其他功能可能仍可使用：{detail}',
@@ -194,12 +292,17 @@ var MESSAGES = {
     prStop: '停止',
     prStopping: '正在停止跟进',
     prSettings: 'PR 设置',
+    prSettingsUnknown: '设置状态未知，无法确认重推授权已关闭。请刷新后核对。',
+    prRefreshSettings: '刷新 PR 设置',
     prCopyLink: '复制链接',
     prHideSettings: '收起 PR 设置',
     prAutoRename: '发完自动改名',
     prAutoRenameHint: '任务标题改成 #编号 简短主题',
     prAutoFollow: '发完自动跟进',
     prAutoFollowHint: '后台修 CI 和 review 意见，需要你时再通知',
+    prCiRetry: 'CI 无重跑权限时重推重试',
+    prCiRetryScope: '本机所有仓库 / PR 共用',
+    prCiRetryHint: '仅确认临时故障且重跑被权限拒绝时，可改写独占分支的提交 SHA 并受限重推',
     prAutoArchive: '合并后自动归档',
     prAutoArchiveHint: '你看过已合并的卡片、离开这个任务后归档；有未提交的改动时保留',
     prAutoMergeActive: '已设全绿自动合并',
@@ -266,7 +369,7 @@ var MESSAGES = {
     prMergeQueued: '已在合并队列中',
     prHandoffFailed: '没能交给 Agent，请直接在对话里告诉它',
     prHandoffUnknown: '不确定是否已交给 Agent，请先看对话，不要重复点',
-    prSettingFailed: '设置没有保存，请稍后再试',
+    prSettingFailed: '设置保存结果未确认，请先核对当前状态，不要重复操作',
     prNeedRepo: '需要 repo(owner/repo 形式)',
     prNeedHead: '询问卡片需要 head(改动所在的分支)',
     prBadPr: 'pr 需要是 GitHub PR 链接或编号',
@@ -294,6 +397,104 @@ var MESSAGES = {
     prClickStop: '用户在 PR 卡片上点了「停止」跟进。删除 {url} 的跟进定时任务，再用 card_id 调用 pr_card，following=false。',
   },
   en: {
+    actionsInvalid: "Invalid Actions target or release evidence",
+    actionsUnavailable: "Could not read the current data. Refresh to retry.",
+    actionsScheduleUnavailable: "Could not verify the status notification schedule. Check Automations and try again.",
+    actionsScheduleUnverified: "Could not verify the status notification schedule “{task}”; notifications were not enabled.",
+    actionsSameTask: "Notifications are already enabled on another card in this conversation",
+    actionsOtherTask: "A read-only Actions card is shown. The task link is on the card; do not repeat task_url, enable notifications here, or operate the original card.",
+    actionsSameTaskNext: "Another card in this conversation already has notifications enabled. Do not enable a second subscription or operate the original card.",
+    actionsFollowApprovalNotice: "With default permissions, a background run may ask you to approve the GitHub plugin’s Actions check in this conversation. Pending notices are kept while approval is outstanding.",
+    actionsStateNotifying: "Notifications on",
+    actionsNotifyUnverified: "Notification status unverified",
+    actionsOtherTaskOwner: "Notifications enabled in another task",
+    actionsNotifyPaused: "Notifications paused",
+    actionsSettings: "Actions settings",
+    actionsHideSettings: "Hide settings",
+    actionsSettingsUnknown: "Could not read Actions settings; current state is unknown. Refresh to check.",
+    actionsRefreshSettings: "Refresh Actions settings",
+    actionsSettingsReadFailed: "Could not read Actions settings. Try again later; card and auto-notify state are unknown.",
+    actionsScopeHintRepo: "Overrides Actions card and notification defaults for {repo} only",
+    actionsScopeHintGlobal: "Default Actions card and notification settings across all repos and tasks",
+    actionsCardEnabledTitle: "Show Actions progress cards",
+    actionsCardEnabledHint: "When off, skip cards and auto-notifications for new runs and reply in plain text",
+    actionsAutoNotifyTitle: "Auto-notify on releases & deployments",
+    actionsAutoNotifyHint: "Automatically subscribe to read-only status notifications after triggering a release or deploy",
+    actionsNotifyRuleTitle: "Notify when",
+    actionsNotifyRuleHint: "Choose which run events trigger background notifications",
+    actionsNotifyRuleExceptions: "Errors & result",
+    actionsNotifyRuleFinal: "Final result only",
+    actionsNotifyModelShort: "Notification model",
+    actionsNotifyModelTaskShort: "Uses this task’s model",
+    actionsViewList: "List",
+    actionsViewDag: "Graph",
+    actionsCardDisabledNext: "Actions progress cards are turned off in user settings; no card was shown and notifications were not started. Reply concisely in plain text with the run link, and do not call actions_card again.",
+    actionsAttempt: "Attempt {attempt}",
+    actionsStepProgress: "{finished}/{total} steps finished",
+    actionsStepUnknown: "Step total unavailable",
+    actionsFailedStep: "Failed step: {step}",
+    actionsObservedProgress: "{finished} of {total} jobs finished",
+    actionsProgressMayGrow: "The total may increase while the run is in progress.",
+    actionsRuleDecision: "Last rule decision: {result}",
+    actionsRuleIdle: "No new changes to report",
+    actionsRuleFiltered: "The rule excluded these events",
+    actionsRuleAllowed: "Found events to report",
+    actionsRuleAwaitingReceipt: "Waiting for delivery confirmation",
+    actionsRuleDeliveryUncertain: "Delivery could not be confirmed",
+    actionsRuleRetryDeferred: "Waiting to retry",
+    actionsRuleRateLimited: "Checking paused due to GitHub rate limits",
+    actionsRuleScriptFailed: "The rule script could not complete the check",
+    actionsRuleCheckFailed: "Could not complete the check",
+    actionsRunResult: "Run result: {state}",
+    actionsJobProgress: "{finished}/{total} jobs finished",
+    actionsGraphMinutes: "{minutes}m {seconds}s",
+    actionsGraphSeconds: "{seconds}s",
+    actionsCurrentCount: "Currently {count} jobs",
+    actionsCountUnknown: "Job total unavailable",
+    actionsRunStart: "Started",
+    actionsRunUpdate: "Last updated",
+    actionsGraphJobs: "{count} jobs",
+    actionsGraphWaitingFor: "Waiting for {jobs}",
+    actionsMatrixPending: "Matrix size pending",
+    actionsGraphNotStarted: "Not started",
+    actionsExpanded: "Expanded",
+    actionsGraphPrev: "Previous",
+    actionsGraphNext: "Next",
+    actionsOriginalTitle: "Original run title",
+    actionsFollowPrompt: "Check run progress",
+    actionsFollowReport: "Report pending_notices briefly in the original conversation and include each returned marker. Skip markers already posted by the assistant in this conversation. Do not change the run or deploy. Stay silent when there are no pending notices.",
+    actionsAllJobs: "All jobs",
+    actionsApproval: "Waiting for environment approval",
+    actionsPartial: "Only the available jobs are shown",
+    actionsFailedJobs: "Failed jobs: {jobs}",
+    actionsMore: "Details",
+    actionsLastChecked: "Last checked",
+    actionsPending: "Found; waiting for a delivery receipt",
+    actionsAck: "Confirm receipt",
+    actionsFollow: "Enable notifications",
+    actionsStop: "Turn off notifications",
+    actionsState_queued: "Queued",
+    actionsState_requested: "Requested",
+    actionsState_waiting: "Waiting",
+    actionsState_pending: "Pending",
+    actionsState_in_progress: "In progress",
+    actionsState_completed: "Completed",
+    actionsState_success: "Passed",
+    actionsState_failure: "Failed",
+    actionsState_timed_out: "Timed out",
+    actionsState_cancelled: "Cancelled",
+    actionsState_skipped: "Skipped",
+    actionsState_neutral: "Neutral",
+    actionsState_action_required: "Action required",
+    actionsState_stale: "Stale",
+    actionsState_startup_failure: "Failed to start",
+    actionsState_blocked: "Blocked",
+    actionsState_unknown: "Unknown",
+    actionsCancelledJob: "Job cancelled: {job}",
+    actionsCheckpointFailed: "Could not save the local notification record. Notifications were not enabled.",
+    actionsGhAuth: "The background check could not read this run. Check gh sign-in and repository access on the scheduling computer; the plugin fallback token is not used.",
+    actionsDeliveryRetry: "This round did not send; waiting to retry",
+    actionsDeliveryUncertain: "Delivery could not be confirmed; automatic retries have stopped for these notices.",
     status401: 'GitHub authorization is missing or expired. Open Plugins > GitHub details to reconnect your account, or replace the fallback token.',
     status403RateLimit: 'GitHub API rate limit hit (HTTP 403 rate limit). Try again later.',
     status403: 'No permission for this operation (HTTP 403). Check repository access and authorization scopes; other features of the account may still work: {detail}',
@@ -408,12 +609,17 @@ var MESSAGES = {
     prStop: 'Stop',
     prStopping: 'Stopping',
     prSettings: 'PR settings',
+    prSettingsUnknown: 'Settings are unknown; repush permission is not confirmed off. Refresh to check.',
+    prRefreshSettings: 'Refresh PR settings',
     prCopyLink: 'Copy link',
     prHideSettings: 'Hide PR settings',
     prAutoRename: 'Rename after opening',
     prAutoRenameHint: 'Retitle the task as #number short topic',
     prAutoFollow: 'Follow after opening',
     prAutoFollowHint: 'Fix CI and review feedback in the background and notify you only when needed',
+    prCiRetry: 'Repush CI when rerun permission is denied',
+    prCiRetryScope: 'Shared by all repos / PRs on this computer',
+    prCiRetryHint: 'Only for confirmed transient failures and permission-denied reruns: rewrite the commit SHA on an exclusive branch and repush with safeguards',
     prAutoArchive: 'Archive after merge',
     prAutoArchiveHint: 'Archive the task after you have seen it merged and moved on; kept while anything is uncommitted',
     prAutoMergeActive: 'Auto-merge when green is on',
@@ -480,7 +686,7 @@ var MESSAGES = {
     prMergeQueued: 'In merge queue',
     prHandoffFailed: 'Could not hand this to the agent. Tell it in the conversation instead.',
     prHandoffUnknown: 'Not sure the agent received this. Check the conversation before clicking again.',
-    prSettingFailed: 'The setting was not saved. Try again later.',
+    prSettingFailed: 'The save outcome is unconfirmed. Check the current state before acting again.',
     prNeedRepo: 'repo is required (owner/repo)',
     prNeedHead: 'An ask card needs head (the branch with the changes)',
     prBadPr: 'pr must be a GitHub pull request URL or number',
@@ -508,6 +714,104 @@ var MESSAGES = {
     prClickStop: 'The user clicked "Stop" following on the PR card. Delete the follow-up schedule for {url}, then call pr_card with card_id and following=false.',
   },
   ja: {
+    actionsInvalid: "Actions 対象またはリリースの証跡が無効です",
+    actionsUnavailable: "現在のデータを読み取れません。再読み込みしてください",
+    actionsScheduleUnavailable: "状態通知の自動化を確認できません。自動化の設定を確認して再試行してください",
+    actionsScheduleUnverified: "状態通知の自動化「{task}」を確認できなかったため、新しい通知はオンにしませんでした。",
+    actionsSameTask: "この会話の別のカードで通知がオンになっています",
+    actionsOtherTask: "読み取り専用の Actions カードを表示しました。タスクへのリンクはカード内にあります。返信で task_url を繰り返したり、ここで通知をオンにしたり、元のカードを操作したりしないでください。",
+    actionsSameTaskNext: "この会話の別のカードで通知がオンになっています。重複してオンにしたり、元のカードを操作したりしないでください。",
+    actionsFollowApprovalNotice: "既定の権限では、バックグラウンド実行で GitHub プラグインの Actions 確認の承認をこの会話で求められる場合があります。承認待ちの間も未確認の通知は保持されます。",
+    actionsStateNotifying: "通知オン",
+    actionsNotifyUnverified: "通知状態は未確認",
+    actionsOtherTaskOwner: "別のタスクで通知オン",
+    actionsNotifyPaused: "通知を一時停止中",
+    actionsSettings: "Actions 設定",
+    actionsHideSettings: "設定を閉じる",
+    actionsSettingsUnknown: "Actions 設定を読み取れないため、現在の状態は不明です。更新して確認してください。",
+    actionsRefreshSettings: "Actions 設定を更新",
+    actionsSettingsReadFailed: "Actions 設定を読み取れません。しばらくしてから再試行してください。進捗カードと自動通知の状態は不明です。",
+    actionsScopeHintRepo: "{repo} リポジトリの Actions カードと通知の既定値のみ上書きします",
+    actionsScopeHintGlobal: "すべてのリポジトリとタスクの Actions 既定設定",
+    actionsCardEnabledTitle: "Actions 進捗カードを表示",
+    actionsCardEnabledHint: "オフにすると新しい実行のカード表示と自動通知を抑止し、簡潔なテキストで返信します",
+    actionsAutoNotifyTitle: "リリース・デプロイ時に自動で状態通知をオン",
+    actionsAutoNotifyHint: "リリース・公開・デプロイ開始後に読み取り専用の状態通知を自動でオンにします",
+    actionsNotifyRuleTitle: "通知タイミング",
+    actionsNotifyRuleHint: "バックグラウンド通知を送るイベントを選びます",
+    actionsNotifyRuleExceptions: "異常と結果",
+    actionsNotifyRuleFinal: "最終結果のみ",
+    actionsNotifyModelShort: "通知モデル",
+    actionsNotifyModelTaskShort: "現在のタスクのモデルを使用",
+    actionsViewList: "リスト",
+    actionsViewDag: "依存グラフ",
+    actionsCardDisabledNext: "ユーザー設定で Actions 進捗カードがオフのため、カードは表示せず通知も開始していません。実行リンクを添えて簡潔なテキストで報告し、actions_card を再呼び出ししないでください。",
+    actionsAttempt: "試行 {attempt}",
+    actionsStepProgress: "完了したステップ {finished}/{total}",
+    actionsStepUnknown: "ステップ総数は未確認",
+    actionsFailedStep: "失敗したステップ：{step}",
+    actionsObservedProgress: "{total} 件中 {finished} 件のジョブが終了",
+    actionsProgressMayGrow: "実行中はジョブの総数が増える場合があります。",
+    actionsRuleDecision: "ルールの最終判定：{result}",
+    actionsRuleIdle: "通知する新しい変更はありません",
+    actionsRuleFiltered: "今回のイベントはルールの対象外です",
+    actionsRuleAllowed: "通知するイベントが見つかりました",
+    actionsRuleAwaitingReceipt: "配信の確認を待っています",
+    actionsRuleDeliveryUncertain: "配信を確認できませんでした",
+    actionsRuleRetryDeferred: "再試行を待っています",
+    actionsRuleRateLimited: "GitHub の利用制限により確認を一時停止しています",
+    actionsRuleScriptFailed: "ルールスクリプトで確認を完了できませんでした",
+    actionsRuleCheckFailed: "確認を完了できませんでした",
+    actionsRunResult: "実行結果：{state}",
+    actionsJobProgress: "{finished}/{total} 件のジョブが完了",
+    actionsGraphMinutes: "{minutes}分{seconds}秒",
+    actionsGraphSeconds: "{seconds}秒",
+    actionsCurrentCount: "現在 {count} 件のジョブ",
+    actionsCountUnknown: "ジョブ総数は未確認",
+    actionsRunStart: "開始",
+    actionsRunUpdate: "最終更新",
+    actionsGraphJobs: "{count} 件のジョブ",
+    actionsGraphWaitingFor: "{jobs} を待機中",
+    actionsMatrixPending: "ジョブ数は未確定",
+    actionsGraphNotStarted: "未開始",
+    actionsExpanded: "展開済み",
+    actionsGraphPrev: "前のページ",
+    actionsGraphNext: "次のページ",
+    actionsOriginalTitle: "実行の元のタイトル",
+    actionsFollowPrompt: "実行状況を確認",
+    actionsFollowReport: "pending_notices をこの会話に短く報告し、各 marker を添えます。すでにアシスタントが投稿した marker は再送しません。実行やデプロイは変更せず、未処理通知がなければ応答しません。",
+    actionsAllJobs: "すべてのジョブ",
+    actionsApproval: "環境の承認待ち",
+    actionsPartial: "取得できたジョブのみ表示",
+    actionsFailedJobs: "失敗したジョブ：{jobs}",
+    actionsMore: "詳細",
+    actionsLastChecked: "最終確認",
+    actionsPending: "このタスクで確認待ち",
+    actionsAck: "受信を確認",
+    actionsFollow: "通知をオン",
+    actionsStop: "通知をオフ",
+    actionsState_queued: "キュー内",
+    actionsState_requested: "要求済み",
+    actionsState_waiting: "待機中",
+    actionsState_pending: "保留",
+    actionsState_in_progress: "実行中",
+    actionsState_completed: "完了",
+    actionsState_success: "成功",
+    actionsState_failure: "失敗",
+    actionsState_timed_out: "タイムアウト",
+    actionsState_cancelled: "キャンセル済み",
+    actionsState_skipped: "スキップ",
+    actionsState_neutral: "中立",
+    actionsState_action_required: "操作が必要",
+    actionsState_stale: "期限切れ",
+    actionsState_startup_failure: "起動失敗",
+    actionsState_blocked: "ブロック中",
+    actionsState_unknown: "不明",
+    actionsCancelledJob: "ジョブがキャンセルされました：{job}",
+    actionsCheckpointFailed: "ローカルの通知記録を保存できなかったため、状態通知はオンになりませんでした。",
+    actionsGhAuth: "バックグラウンドで実行を読み取れません。スケジュールを実行する端末の gh ログインとリポジトリ権限を確認してください。プラグインの予備トークンは使用されません。",
+    actionsDeliveryRetry: "この回は未送信。再試行を待っています",
+    actionsDeliveryUncertain: "以下の通知の配信を確認できなかったため、自動再試行を終了しました。",
     status401: 'GitHub の認証が未設定か期限切れです。「プラグイン」→「GitHub」の詳細ページでアカウントを再接続するか、予備トークンを差し替えてください。',
     status403RateLimit: 'GitHub API のレート制限に達しました(HTTP 403 rate limit)。しばらくしてから再試行してください。',
     status403: 'この操作の権限がありません(HTTP 403)。リポジトリへのアクセス権と認可スコープを確認してください。アカウントのほかの機能は引き続き使える場合があります: {detail}',
@@ -622,12 +926,17 @@ var MESSAGES = {
     prStop: 'フォロー停止',
     prStopping: 'フォローを停止しています',
     prSettings: 'PR 設定',
+    prSettingsUnknown: '設定は不明で、再プッシュ許可がオフとは確認できません。更新して確認してください。',
+    prRefreshSettings: 'PR 設定を更新',
     prCopyLink: 'リンクをコピー',
     prHideSettings: 'PR 設定を閉じる',
     prAutoRename: '作成後に自動で改名',
     prAutoRenameHint: 'タスク名を「#番号 短いテーマ」に変更します',
     prAutoFollow: '作成後に自動でフォロー',
     prAutoFollowHint: 'バックグラウンドで CI とレビュー指摘を直し、必要なときだけ通知します',
+    prCiRetry: 'CI の再実行権限がない場合に再プッシュ',
+    prCiRetryScope: 'この端末の全リポジトリ・PR で共用',
+    prCiRetryHint: '一時的な障害と再実行の権限拒否を確認した場合のみ、専用ブランチのコミット SHA を書き換え、安全条件の下で再プッシュします',
     prAutoArchive: 'マージ後に自動でアーカイブ',
     prAutoArchiveHint: 'マージ済みのカードを見てこのタスクを離れたらアーカイブします。未コミットの変更があるときは残します',
     prAutoMergeActive: '全通過後の自動マージ有効',
@@ -694,7 +1003,7 @@ var MESSAGES = {
     prMergeQueued: 'マージキュー待機中',
     prHandoffFailed: 'エージェントに渡せませんでした。会話で直接伝えてください',
     prHandoffUnknown: 'エージェントに届いたか分かりません。もう一度押す前に会話を確認してください',
-    prSettingFailed: '設定を保存できませんでした。しばらくしてから再試行してください',
+    prSettingFailed: '保存結果を確認できません。操作を繰り返す前に現在の状態を確認してください。',
     prNeedRepo: 'repo(owner/repo 形式)が必要です',
     prNeedHead: '確認カードには head(変更のあるブランチ)が必要です',
     prBadPr: 'pr には GitHub の PR URL か番号を指定してください',
@@ -722,6 +1031,104 @@ var MESSAGES = {
     prClickStop: 'ユーザーが PR カードの「フォロー停止」を押しました。{url} のフォロー用スケジュールを削除し、card_id と following=false を付けて pr_card を呼んでください。',
   },
   ko: {
+    actionsInvalid: "Actions 대상 또는 릴리스 증거가 올바르지 않습니다",
+    actionsUnavailable: "현재 데이터를 읽을 수 없습니다. 새로 고침하여 다시 시도하세요",
+    actionsScheduleUnavailable: "상태 알림 자동화를 확인할 수 없습니다. 자동화 설정을 확인한 뒤 다시 시도하세요",
+    actionsScheduleUnverified: "상태 알림 자동화 ‘{task}’을 확인할 수 없어 새 알림을 켜지 않았습니다.",
+    actionsSameTask: "이 대화의 다른 카드에서 이미 알림이 켜져 있습니다",
+    actionsOtherTask: "읽기 전용 Actions 카드를 표시했습니다. 작업 링크는 카드에 있으므로 task_url을 답변에 다시 쓰거나, 여기서 알림을 켜거나, 원래 카드를 조작하지 마세요.",
+    actionsSameTaskNext: "이 대화의 다른 카드에 이미 알림이 켜져 있습니다. 중복으로 켜거나 원래 카드를 조작하지 마세요.",
+    actionsFollowApprovalNotice: "기본 권한에서는 백그라운드 실행이 이 대화에서 GitHub 플러그인의 Actions 확인 승인을 요청할 수 있습니다. 승인 대기 중에도 미확인 알림은 보존됩니다.",
+    actionsStateNotifying: "알림 켜짐",
+    actionsNotifyUnverified: "알림 상태 미확인",
+    actionsOtherTaskOwner: "다른 작업에서 알림 켜짐",
+    actionsNotifyPaused: "알림 일시 중지됨",
+    actionsSettings: "Actions 설정",
+    actionsHideSettings: "설정 접기",
+    actionsSettingsUnknown: "Actions 설정을 읽을 수 없어 현재 상태를 알 수 없습니다. 새로고침해 확인하세요.",
+    actionsRefreshSettings: "Actions 설정 새로고침",
+    actionsSettingsReadFailed: "Actions 설정을 읽을 수 없습니다. 잠시 후 다시 시도하세요. 진행 카드와 자동 알림 상태를 알 수 없습니다.",
+    actionsScopeHintRepo: "{repo} 저장소의 Actions 카드 및 알림 기본값만 재정의합니다",
+    actionsScopeHintGlobal: "모든 저장소와 작업의 Actions 기본 설정",
+    actionsCardEnabledTitle: "Actions 진행 카드 표시",
+    actionsCardEnabledHint: "끄면 새 실행의 카드 표시와 자동 알림을 건너뛰고 간단한 텍스트로 답변합니다",
+    actionsAutoNotifyTitle: "릴리스·배포 시 자동으로 상태 알림 켜기",
+    actionsAutoNotifyHint: "릴리스·게시·배포를 시작한 뒤 읽기 전용 상태 알림을 자동으로 켭니다",
+    actionsNotifyRuleTitle: "알림 시점",
+    actionsNotifyRuleHint: "백그라운드 알림을 보낼 이벤트를 선택합니다",
+    actionsNotifyRuleExceptions: "오류 및 결과",
+    actionsNotifyRuleFinal: "최종 결과만",
+    actionsNotifyModelShort: "알림 모델",
+    actionsNotifyModelTaskShort: "현재 작업 모델 사용",
+    actionsViewList: "목록",
+    actionsViewDag: "의존성 그래프",
+    actionsCardDisabledNext: "사용자 설정에서 Actions 진행 카드가 꺼져 있어 카드를 표시하지 않았고 알림도 시작하지 않았습니다. 실행 링크와 함께 간단한 텍스트로만 보고하고 actions_card를 다시 호출하지 마세요.",
+    actionsAttempt: "시도 {attempt}",
+    actionsStepProgress: "완료된 단계 {finished}/{total}",
+    actionsStepUnknown: "단계 수 미확인",
+    actionsFailedStep: "실패한 단계: {step}",
+    actionsObservedProgress: "작업 {total}개 중 {finished}개 종료",
+    actionsProgressMayGrow: "실행 중에는 전체 작업 수가 늘어날 수 있습니다.",
+    actionsRuleDecision: "최근 규칙 결과: {result}",
+    actionsRuleIdle: "알릴 새 변경 사항 없음",
+    actionsRuleFiltered: "규칙에서 이 이벤트를 제외함",
+    actionsRuleAllowed: "알릴 이벤트를 찾음",
+    actionsRuleAwaitingReceipt: "전송 확인을 기다리는 중",
+    actionsRuleDeliveryUncertain: "전송 여부를 확인할 수 없음",
+    actionsRuleRetryDeferred: "재시도 대기 중",
+    actionsRuleRateLimited: "GitHub 요청 제한으로 확인을 잠시 쉬는 중",
+    actionsRuleScriptFailed: "규칙 스크립트가 확인을 완료하지 못함",
+    actionsRuleCheckFailed: "확인을 완료할 수 없음",
+    actionsRunResult: "실행 결과: {state}",
+    actionsJobProgress: "작업 {finished}/{total}개 완료",
+    actionsGraphMinutes: "{minutes}분 {seconds}초",
+    actionsGraphSeconds: "{seconds}초",
+    actionsCurrentCount: "현재 작업 {count}개",
+    actionsCountUnknown: "작업 수 미확인",
+    actionsRunStart: "시작",
+    actionsRunUpdate: "마지막 업데이트",
+    actionsGraphJobs: "작업 {count}개",
+    actionsGraphWaitingFor: "{jobs} 대기 중",
+    actionsMatrixPending: "작업 수 미정",
+    actionsGraphNotStarted: "아직 시작하지 않음",
+    actionsExpanded: "펼쳐짐",
+    actionsGraphPrev: "이전 페이지",
+    actionsGraphNext: "다음 페이지",
+    actionsOriginalTitle: "원래 실행 제목",
+    actionsFollowPrompt: "실행 진행 확인",
+    actionsFollowReport: "pending_notices를 원래 대화에 간단히 보고하고 각 marker를 넣습니다. 이미 이 대화의 어시스턴트 메시지에 있는 marker는 재전송하지 않습니다. 실행이나 배포를 변경하지 않고 대기 알림이 없으면 응답하지 않습니다.",
+    actionsAllJobs: "모든 작업",
+    actionsApproval: "환경 승인 대기 중",
+    actionsPartial: "확인된 작업만 표시됩니다",
+    actionsFailedJobs: "실패한 작업: {jobs}",
+    actionsMore: "세부 정보",
+    actionsLastChecked: "마지막 확인",
+    actionsPending: "이 작업의 확인 대기 메시지",
+    actionsAck: "수신 확인",
+    actionsFollow: "알림 켜기",
+    actionsStop: "알림 끄기",
+    actionsState_queued: "대기열",
+    actionsState_requested: "요청됨",
+    actionsState_waiting: "대기 중",
+    actionsState_pending: "보류 중",
+    actionsState_in_progress: "실행 중",
+    actionsState_completed: "완료",
+    actionsState_success: "성공",
+    actionsState_failure: "실패",
+    actionsState_timed_out: "시간 초과",
+    actionsState_cancelled: "취소됨",
+    actionsState_skipped: "건너뜀",
+    actionsState_neutral: "중립",
+    actionsState_action_required: "조치 필요",
+    actionsState_stale: "만료됨",
+    actionsState_startup_failure: "시작 실패",
+    actionsState_blocked: "차단됨",
+    actionsState_unknown: "알 수 없음",
+    actionsCancelledJob: "작업 취소됨: {job}",
+    actionsCheckpointFailed: "로컬 알림 기록을 저장하지 못해 상태 알림을 켜지 않았습니다.",
+    actionsGhAuth: "백그라운드에서 실행을 읽지 못했습니다. 예약을 실행하는 컴퓨터의 gh 로그인과 저장소 권한을 확인하세요. 플러그인의 대체 토큰은 사용되지 않습니다.",
+    actionsDeliveryRetry: "이번 회차 미전송: 다시 시도 대기 중",
+    actionsDeliveryUncertain: "다음 알림의 전송을 확인하지 못해 자동 재시도를 종료했습니다.",
     status401: 'GitHub 인증이 설정되지 않았거나 만료되었습니다. ‘플러그인’ > ‘GitHub’ 상세 페이지에서 계정을 다시 연결하거나 예비 토큰을 교체하세요.',
     status403RateLimit: 'GitHub API 요청 한도에 도달했습니다(HTTP 403 rate limit). 잠시 후 다시 시도하세요.',
     status403: '이 작업에 대한 권한이 없습니다(HTTP 403). 저장소 접근 권한과 인증 범위를 확인하세요. 계정의 다른 기능은 계속 사용할 수 있을 수 있습니다: {detail}',
@@ -836,12 +1243,17 @@ var MESSAGES = {
     prStop: '중지',
     prStopping: '팔로우 중지 중',
     prSettings: 'PR 설정',
+    prSettingsUnknown: '설정 상태가 알 수 없으며 다시 푸시 권한이 꺼졌는지 확인되지 않았습니다. 새로고침하여 확인하세요.',
+    prRefreshSettings: 'PR 설정 새로고침',
     prCopyLink: '링크 복사',
     prHideSettings: 'PR 설정 닫기',
     prAutoRename: '만든 뒤 자동으로 이름 변경',
     prAutoRenameHint: '작업 제목을 #번호 짧은 주제로 바꿉니다',
     prAutoFollow: '만든 뒤 자동으로 팔로우',
     prAutoFollowHint: '백그라운드에서 CI와 리뷰 의견을 고치고 필요할 때만 알립니다',
+    prCiRetry: 'CI 재실행 권한이 없으면 다시 푸시',
+    prCiRetryScope: '이 컴퓨터의 모든 저장소 / PR에 공통 적용',
+    prCiRetryHint: '일시적 장애와 재실행 권한 거부를 확인한 경우에만 전용 브랜치의 커밋 SHA를 바꾸고 안전 조건에 따라 다시 푸시합니다',
     prAutoArchive: '병합 후 자동 보관',
     prAutoArchiveHint: '병합된 카드를 보고 이 작업을 떠나면 보관합니다. 커밋하지 않은 변경이 있으면 남겨 둡니다',
     prAutoMergeActive: '통과 시 자동 병합 켜짐',
@@ -908,7 +1320,7 @@ var MESSAGES = {
     prMergeQueued: '병합 대기열에 있음',
     prHandoffFailed: '에이전트에게 전달하지 못했습니다. 대화에서 직접 말해 주세요',
     prHandoffUnknown: '에이전트에게 전달됐는지 확실하지 않습니다. 다시 누르기 전에 대화를 확인하세요',
-    prSettingFailed: '설정을 저장하지 못했습니다. 잠시 후 다시 시도하세요',
+    prSettingFailed: '저장 결과를 확인하지 못했습니다. 다시 조작하기 전에 현재 상태를 확인하세요.',
     prNeedRepo: 'repo(owner/repo 형식)가 필요합니다',
     prNeedHead: '확인 카드에는 head(변경이 있는 브랜치)가 필요합니다',
     prBadPr: 'pr은 GitHub PR URL이나 번호여야 합니다',
@@ -3053,11 +3465,12 @@ var PR_FILES_KEPT = 50;
 var PR_TITLE_MAX = 120;
 var PR_TRIGGER = '[UI_ACTION_TRIGGER]';
 
-/* 同一张卡片可能同时收到工具调用和按钮点击;全部串行,状态不互相覆盖。 */
+/* 卡片/偏好操作与实时授权读取共用队列,后到的读取不能越过先到的设置变更。 */
 var prQueue = Promise.resolve();
 
 function enqueuePr(fn) {
-  var run = prQueue.then(fn);
+  // Locale initialization must wait inside the reserved position too.
+  var run = prQueue.then(ensureLocale).then(fn);
   prQueue = run.catch(function () {});
   return run;
 }
@@ -3619,13 +4032,12 @@ async function prunePrCards(keepId) {
 }
 
 /* 读失败时不写:/kv 是整体替换,读不到就写会抹掉别的键。 */
-async function readKv(requireObject) {
+async function readKv() {
   var r = await fetch('/kv');
   if (!r || r.ok === false) throw new Error('kv unavailable');
   var kv = await r.json();
-  if (kv && typeof kv === 'object' && !Array.isArray(kv)) return kv;
-  if (requireObject) throw new Error('invalid kv data');
-  return {};
+  if (!kv || typeof kv !== 'object' || Array.isArray(kv)) throw new Error('invalid kv');
+  return kv;
 }
 
 // Keep this in sync with the Host scheduler routes accepted by the model picker.
@@ -3872,6 +4284,7 @@ function effectivePrSettings(card, settings) {
     autoRename: resolvePrSetting(card, s, 'pr', 'autoRename').value,
     autoFollow: resolvePrSetting(card, s, 'pr', 'autoFollow').value,
     autoArchive: resolvePrSetting(card, s, 'pr', 'autoArchive').value,
+    ciRetryRepush: s.ciRetryRepush === true,
     independentFollow: resolvePrSetting(card, s, 'pr', 'independentFollow').value,
     followModel: resolvePrSetting(card, s, 'pr', 'followModel').value,
     lastFollowModel: s.lastFollowModel || null,
@@ -3912,6 +4325,7 @@ function prSettingsFrom(kv) {
     autoRename: s.autoRename === true,
     autoFollow: s.autoFollow === true,
     autoArchive: s.autoArchive === true,
+    ciRetryRepush: s.ciRetryRepush === true,
     independentFollow: s.independentFollow === true,
     autoMergeGlobal: prAutoMergeGlobalFrom(s.autoMergeGlobal),
     autoMergeRepos: syncLegacyAutoMergeRepos(repoOverrides),
@@ -3923,7 +4337,8 @@ function prSettingsFrom(kv) {
 
 /** 交给 Agent 的设置:跟进模型按定时任务参数的写法给出,没选就不带(沿用当前任务)。 */
 function prSettingsForAgent(settings, autoFollow) {
-  var out = { auto_rename: settings.autoRename, auto_follow: autoFollow };
+  if (settings.unreadable) return { unreadable: true };
+  var out = { auto_rename: settings.autoRename, auto_follow: autoFollow, ci_retry_repush: settings.ciRetryRepush };
   if (settings.independentFollow) out.independent_follow = true;
   var m = settings.followModel;
   if (m) {
@@ -3937,6 +4352,14 @@ function prSettingsForAgent(settings, autoFollow) {
   return out;
 }
 
+/* 串行化 /kv 的读改写，避免 PR 设置与 Actions 设置并发写互相覆盖；绝不包裹远端网络请求。 */
+var kvQueue = Promise.resolve();
+function enqueueKv(fn) {
+  var next = kvQueue.then(fn);
+  kvQueue = next.catch(function () {});
+  return next;
+}
+
 async function readPrSettings() {
   try {
     return prSettingsFrom(await readKv());
@@ -3947,27 +4370,240 @@ async function readPrSettings() {
 }
 
 async function writePrSettings(change) {
-  var kv = await readKv();
-  var next = prSettingsFrom(kv);
-  change(next);
-  next.repoOverrides = prRepoOverridesFrom(next.repoOverrides, null);
-  next.autoMergeRepos = syncLegacyAutoMergeRepos(next.repoOverrides);
-  next.autoMergeGlobal = prAutoMergeGlobalFrom(next.autoMergeGlobal);
-  kv.prCard = { autoRename: next.autoRename, autoFollow: next.autoFollow };
-  if (next.autoArchive) kv.prCard.autoArchive = true;
-  if (next.independentFollow) kv.prCard.independentFollow = true;
-  if (next.autoMergeGlobal) kv.prCard.autoMergeGlobal = next.autoMergeGlobal;
-  if (Object.keys(next.autoMergeRepos).length > 0) {
-    kv.prCard.autoMergeRepos = next.autoMergeRepos;
+  return enqueueKv(async function () {
+    var kv = await readKv();
+    var next = prSettingsFrom(kv);
+    change(next);
+    next.repoOverrides = prRepoOverridesFrom(next.repoOverrides, null);
+    next.autoMergeRepos = syncLegacyAutoMergeRepos(next.repoOverrides);
+    next.autoMergeGlobal = prAutoMergeGlobalFrom(next.autoMergeGlobal);
+    kv.prCard = Object.assign({}, kv.prCard && typeof kv.prCard === 'object' ? kv.prCard : {}, { autoRename: next.autoRename, autoFollow: next.autoFollow });
+    // Preserve unknown preferences; explicitly remove the optional values that were turned off.
+    delete kv.prCard.autoArchive;
+    delete kv.prCard.independentFollow;
+    delete kv.prCard.autoMergeGlobal;
+    delete kv.prCard.autoMergeRepos;
+    delete kv.prCard.repoOverrides;
+    delete kv.prCard.followModel;
+    delete kv.prCard.lastFollowModel;
+    delete kv.prCard.ciRetryRepush;
+    if (next.ciRetryRepush) kv.prCard.ciRetryRepush = true;
+    if (next.autoArchive) kv.prCard.autoArchive = true;
+    if (next.independentFollow) kv.prCard.independentFollow = true;
+    if (next.autoMergeGlobal) kv.prCard.autoMergeGlobal = next.autoMergeGlobal;
+    if (Object.keys(next.autoMergeRepos).length > 0) {
+      kv.prCard.autoMergeRepos = next.autoMergeRepos;
+    }
+    if (Object.keys(next.repoOverrides).length > 0) {
+      kv.prCard.repoOverrides = next.repoOverrides;
+    }
+    if (next.followModel) kv.prCard.followModel = next.followModel;
+    if (next.lastFollowModel) kv.prCard.lastFollowModel = next.lastFollowModel;
+    var r = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
+    if (!r || r.ok === false) throw new Error('kv write failed');
+    return next;
+  });
+}
+
+/* ── Actions 进度卡与通知偏好（/kv.actionsCard，两层生效范围：本仓库 > 所有任务） ── */
+
+var ACTIONS_NOTIFY_RULES = { exceptions: 1, final: 1 };
+var ACTIONS_SETTING_KEYS = ['cardEnabled', 'autoNotify', 'notifyRule', 'notifyModel'];
+
+function actionsNotifyRuleFrom(value) {
+  return typeof value === 'string' && ACTIONS_NOTIFY_RULES[value] ? value : 'exceptions';
+}
+
+function actionsRepoOverridesFrom(rawOverrides) {
+  var out = {};
+  if (!rawOverrides || typeof rawOverrides !== 'object' || Array.isArray(rawOverrides)) return out;
+  var keys = Object.keys(rawOverrides);
+  for (var i = 0; i < keys.length; i++) {
+    var repo = String(keys[i] || '').trim().toLowerCase();
+    var src = rawOverrides[keys[i]];
+    if (!PR_REPO_RE.test(repo) || !src || typeof src !== 'object' || Array.isArray(src)) continue;
+    var clean = {};
+    if (typeof src.cardEnabled === 'boolean') clean.cardEnabled = src.cardEnabled;
+    if (typeof src.autoNotify === 'boolean') clean.autoNotify = src.autoNotify;
+    if (typeof src.notifyRule === 'string' && ACTIONS_NOTIFY_RULES[src.notifyRule]) clean.notifyRule = src.notifyRule;
+    if (Object.prototype.hasOwnProperty.call(src, 'notifyModel')) {
+      if (src.notifyModel === null) clean.notifyModel = null;
+      else {
+        var nm = prFollowModelFrom(src.notifyModel);
+        if (nm) clean.notifyModel = nm;
+      }
+    }
+    if (Object.keys(clean).length > 0) out[repo] = clean;
   }
-  if (Object.keys(next.repoOverrides).length > 0) {
-    kv.prCard.repoOverrides = next.repoOverrides;
+  return out;
+}
+
+function actionsSettingsFrom(kv) {
+  var s = kv && kv.actionsCard && typeof kv.actionsCard === 'object' ? kv.actionsCard : {};
+  return {
+    cardEnabled: s.cardEnabled !== false,
+    autoNotify: s.autoNotify === true,
+    notifyRule: actionsNotifyRuleFrom(s.notifyRule),
+    notifyModel: prFollowModelFrom(s.notifyModel),
+    lastNotifyModel: prFollowModelFrom(s.lastNotifyModel),
+    repoOverrides: actionsRepoOverridesFrom(s.repoOverrides),
+  };
+}
+
+async function readActionsSettings() {
+  try {
+    return actionsSettingsFrom(await readKv());
+  } catch (e) {
+    return Object.assign(actionsSettingsFrom(null), { unreadable: true });
   }
-  if (next.followModel) kv.prCard.followModel = next.followModel;
-  if (next.lastFollowModel) kv.prCard.lastFollowModel = next.lastFollowModel;
-  var r = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
-  if (!r || r.ok === false) throw new Error('kv write failed');
-  return next;
+}
+
+async function writeActionsSettings(change) {
+  return enqueueKv(async function () {
+    var kv = await readKv();
+    var next = actionsSettingsFrom(kv);
+    change(next);
+    next.cardEnabled = next.cardEnabled !== false;
+    next.autoNotify = next.autoNotify === true;
+    next.notifyRule = actionsNotifyRuleFrom(next.notifyRule);
+    next.notifyModel = next.notifyModel ? prFollowModelFrom(next.notifyModel) : null;
+    next.lastNotifyModel = next.lastNotifyModel ? prFollowModelFrom(next.lastNotifyModel) : null;
+    next.repoOverrides = actionsRepoOverridesFrom(next.repoOverrides);
+    kv.actionsCard = Object.assign({}, kv.actionsCard && typeof kv.actionsCard === 'object' && !Array.isArray(kv.actionsCard) ? kv.actionsCard : {}, {
+      cardEnabled: next.cardEnabled,
+      autoNotify: next.autoNotify,
+      notifyRule: next.notifyRule,
+    });
+    delete kv.actionsCard.notifyModel;
+    delete kv.actionsCard.lastNotifyModel;
+    delete kv.actionsCard.repoOverrides;
+    if (next.notifyModel) kv.actionsCard.notifyModel = next.notifyModel;
+    if (next.lastNotifyModel) kv.actionsCard.lastNotifyModel = next.lastNotifyModel;
+    if (Object.keys(next.repoOverrides).length > 0) kv.actionsCard.repoOverrides = next.repoOverrides;
+    var r = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
+    if (!r || r.ok === false) throw new Error('kv write failed');
+    return next;
+  });
+}
+
+function sameActionsSettingValue(key, a, b) {
+  if (key === 'notifyModel') return sameFollowModel(a, b);
+  if (key === 'notifyRule') return actionsNotifyRuleFrom(a) === actionsNotifyRuleFrom(b);
+  return Boolean(a) === Boolean(b);
+}
+
+function actionsCardActiveScope(card) {
+  var scope = card && card.settingsScope;
+  if (scope === 'global') return 'global';
+  if (scope === 'repo' && card && card.repo) return 'repo';
+  return card && card.repo ? 'repo' : 'global';
+}
+
+function resolveActionsSetting(repo, settings, viewScope, key) {
+  var s = settings || actionsSettingsFrom(null);
+  var globalVal = key === 'notifyModel'
+    ? (s.notifyModel || null)
+    : key === 'notifyRule'
+      ? actionsNotifyRuleFrom(s.notifyRule)
+      : key === 'cardEnabled'
+        ? (s.cardEnabled !== false)
+        : (s.autoNotify === true);
+  if (viewScope === 'global') {
+    return { value: globalVal, source: 'global', overridden: false, parentValue: globalVal };
+  }
+  var repoKey = repo ? String(repo).toLowerCase() : '';
+  var repoOv = (repoKey && s.repoOverrides && s.repoOverrides[repoKey]) || null;
+  var hasRepoOv = Boolean(repoOv && Object.prototype.hasOwnProperty.call(repoOv, key));
+  var repoVal = hasRepoOv
+    ? (key === 'notifyModel' ? (repoOv.notifyModel || null)
+      : key === 'notifyRule' ? actionsNotifyRuleFrom(repoOv.notifyRule)
+        : Boolean(repoOv[key]))
+    : globalVal;
+  return {
+    value: repoVal,
+    source: hasRepoOv ? 'repo' : 'global',
+    overridden: hasRepoOv,
+    parentValue: globalVal,
+  };
+}
+
+function effectiveActionsSettings(repo, settings) {
+  var s = settings || actionsSettingsFrom(null);
+  if (s.unreadable) {
+    return {
+      cardEnabled: true,
+      autoNotify: false,
+      notifyRule: 'exceptions',
+      notifyModel: null,
+      unreadable: true,
+    };
+  }
+  return {
+    cardEnabled: resolveActionsSetting(repo, s, 'repo', 'cardEnabled').value,
+    autoNotify: resolveActionsSetting(repo, s, 'repo', 'autoNotify').value,
+    notifyRule: resolveActionsSetting(repo, s, 'repo', 'notifyRule').value,
+    notifyModel: resolveActionsSetting(repo, s, 'repo', 'notifyModel').value,
+    unreadable: false,
+  };
+}
+
+function countActionsScopeOverrides(repo, settings) {
+  var s = settings || actionsSettingsFrom(null);
+  var repoKey = repo ? String(repo).toLowerCase() : '';
+  var repoOv = (repoKey && s.repoOverrides && s.repoOverrides[repoKey]) || null;
+  if (!repoOv) return 0;
+  var count = 0;
+  for (var i = 0; i < ACTIONS_SETTING_KEYS.length; i++) {
+    if (Object.prototype.hasOwnProperty.call(repoOv, ACTIONS_SETTING_KEYS[i])) count++;
+  }
+  return count;
+}
+
+function setActionsRepoOverrideKey(next, repoKey, key, value) {
+  next.repoOverrides = next.repoOverrides || {};
+  var globalVal = key === 'notifyModel'
+    ? (next.notifyModel || null)
+    : key === 'notifyRule'
+      ? actionsNotifyRuleFrom(next.notifyRule)
+      : key === 'cardEnabled'
+        ? (next.cardEnabled !== false)
+        : (next.autoNotify === true);
+  if (sameActionsSettingValue(key, value, globalVal)) {
+    if (next.repoOverrides[repoKey]) {
+      delete next.repoOverrides[repoKey][key];
+      if (Object.keys(next.repoOverrides[repoKey]).length === 0) delete next.repoOverrides[repoKey];
+    }
+  } else {
+    next.repoOverrides[repoKey] = next.repoOverrides[repoKey] || {};
+    next.repoOverrides[repoKey][key] = value;
+  }
+}
+
+function actionsModelForSchedule(m) {
+  if (!m || !m.route) return null;
+  var out = {
+    model_agent_kind: m.route.agentKind === 'cc' ? 'claude-code' : m.route.agentKind,
+    provider_id: m.route.providerId,
+    model: m.route.model,
+    effort: m.route.effort,
+    fast_mode: m.route.fastMode,
+    label: m.label,
+  };
+  if (m.route.agentDeviceId) out.agent_device_id = m.route.agentDeviceId;
+  if (m.route.modelGroup) out.model_group = m.route.modelGroup;
+  return out;
+}
+
+function actionsSettingsForAgent(eff) {
+  if (!eff || eff.unreadable) return { unreadable: true };
+  var out = {
+    card_enabled: eff.cardEnabled !== false,
+    auto_notify: eff.autoNotify === true,
+    notify_rule: actionsNotifyRuleFrom(eff.notifyRule),
+  };
+  var m = actionsModelForSchedule(eff.notifyModel);
+  if (m) out.notify_model = m;
+  return out;
 }
 
 async function syncCardAutoMergePolicy(params) {
@@ -4002,11 +4638,13 @@ async function fetchViewerLogin(callId) {
 async function setPrAutoFollow(enabled) {
   if (typeof enabled !== 'boolean') return fail(t('required', { fields: 'auto_follow (boolean)' }));
   return enqueuePr(async function () {
-    var kv = await readKv(true);
-    kv.prCard = Object.assign({}, kv.prCard, { autoFollow: enabled });
-    var response = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
-    if (!response || response.ok === false) throw new Error('kv write failed');
-    return { ok: true, result: { settings: prSettingsForAgent(prSettingsFrom(kv), enabled) } };
+    return enqueueKv(async function () {
+      var kv = await readKv(true);
+      kv.prCard = Object.assign({}, kv.prCard, { autoFollow: enabled });
+      var response = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
+      if (!response || response.ok === false) throw new Error('kv write failed');
+      return { ok: true, result: { settings: prSettingsForAgent(prSettingsFrom(kv), enabled) } };
+    });
   });
 }
 
@@ -4710,6 +5348,18 @@ function prContextLine(card) {
   return '<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">' + parts.join(PR_SEP) + '</div>';
 }
 
+function prSettingRow(action, label, hint, on, scope) {
+  // data-ghost-toggle:手机端把这一行画成原生开关(文字取按钮里的标题和说明)。
+  var accessibleLabel = scope ? label + ' (' + scope + ')' : label;
+  return '<button data-ghost-action="' + action + '" data-ghost-toggle="' + (on ? 'on' : 'off') + '" aria-label="' + prEsc(on ? t('prTurnOff', { name: accessibleLabel }) : t('prTurnOn', { name: accessibleLabel })) + '" ' +
+    'style="display:flex;width:100%;align-items:center;justify-content:space-between;gap:12px;padding:8px;border-radius:8px;text-align:left;--hover:' + PR_HOVER + '">' +
+    '<div style="min-width:0"><div style="font-size:13px;line-height:18px;font-weight:500">' + prEsc(label) +
+    (scope ? '<span style="display:inline-block;margin-left:6px;font-size:11px;font-weight:400;color:var(--text-secondary)">' + prEsc(scope) + '</span>' : '') + '</div>' +
+    '<div style="font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(hint) + '</div></div>' +
+    '<span style="position:relative;flex:none;width:36px;height:20px;border-radius:9999px;background:' + (on ? PR_BLUE : 'light-dark(#808080,#787878)') + '">' +
+    '<span style="position:absolute;top:2px;left:' + (on ? 18 : 2) + 'px;width:16px;height:16px;border-radius:50%;background:#fcfcfc"></span></span></button>';
+}
+
 function prRotateGlyph() {
   return '<span data-ghost-icon="rotate-ccw" style="display:inline-flex;align-items:center;justify-content:center;width:13px;height:13px;font-size:13px;line-height:1">↺</span>';
 }
@@ -4865,6 +5515,12 @@ function prScopeTabDot(activeCount) {
 }
 
 function prSettingsPanel(settings, card) {
+  if (settings.unreadable) {
+    return '<div data-ghost-pr-settings="' + prEsc(t('prSettings')) + '" style="padding:10px 10px 12px;border-top:1px solid var(--border-default)">' +
+      '<div style="padding:4px 8px;font-size:12px;line-height:16px;font-weight:600;color:var(--text-tertiary)">' + prEsc(t('prSettings')) + '</div>' +
+      '<div role="status" style="padding:8px;color:var(--text-secondary)">' + prEsc(t('prSettingsUnknown')) + '</div>' +
+      prPillButton('prui:settingsRefresh', t('prRefreshSettings')) + '</div>';
+  }
   var isAsk = !card || card.stage === 'ask';
   var isPublished = !isAsk;
   var hasRepo = Boolean(card && card.repo);
@@ -4960,6 +5616,7 @@ function prSettingsPanel(settings, card) {
     scope, resolvePrSetting(card, settings, scope, 'autoRename'), rowOpts);
   rows += prScopedToggleRow('prset:archive', 'autoArchive', t('prAutoArchive'), t('prAutoArchiveHint'),
     scope, resolvePrSetting(card, settings, scope, 'autoArchive'), rowOpts);
+  rows += prSettingRow('prset:ciRetry:' + (settings.ciRetryRepush ? 'off' : 'on'), t('prCiRetry'), t('prCiRetryHint'), settings.ciRetryRepush, t('prCiRetryScope'));
 
   var manualInfo = showManualScheduleInfo(card)
     ? '<div style="margin-top:8px;padding:8px 6px 2px;border-top:1px solid var(--border-default)">' +
@@ -5010,14 +5667,26 @@ function prStatsParts(card) {
   return parts;
 }
 
-function prOpenTaskButton(sessionId) {
-  return '<button data-ghost-action="pr:open-task" data-ghost-session-link="cindy://session/' + prEsc(encodeURIComponent(sessionId)) +
+function prReferenceRetry(settings) {
+  if (settings.unreadable) return {
+    html: '<div role="status" style="padding:8px;color:var(--text-secondary)">' + prEsc(t('prSettingsUnknown')) + '</div>' +
+      prPillButton('prui:settingsRefresh', t('prRefreshSettings')),
+    height: 120,
+  };
+  return settings.ciRetryRepush ? {
+    html: prSettingRow('prset:ciRetry:off', t('prCiRetry'), t('prCiRetryHint'), true, t('prCiRetryScope')),
+    height: 100,
+  } : { html: '', height: 0 };
+}
+
+function prOpenTaskButton(sessionId, action) {
+  return '<button data-ghost-action="' + (action || 'pr:open-task') + '" data-ghost-session-link="cindy://session/' + prEsc(encodeURIComponent(sessionId)) +
     '" style="display:inline-flex;align-items:center;padding:5px 10px;border:1px solid var(--border-default);' +
     'border-radius:9999px;background:transparent;color:var(--text-primary);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer">' +
     prEsc(t('prOpenTask')) + ' ↗</button>';
 }
 
-function renderPrReference(card, owner) {
+function renderPrReference(card, owner, settings) {
   owner = owner || card;
   var pr = card.pr;
   var title = pr ? '#' + pr.number + ' ' + (pr.title || card.repo) : t('prAskTitle');
@@ -5030,7 +5699,7 @@ function renderPrReference(card, owner) {
   var taskLink = prOpenTaskButton(prFollowOwnerSessionId(owner));
   return '<style>' + PR_BASE_CSS + '</style><div data-ghost-width="full" style="overflow:hidden;border:1px solid var(--border-default);border-radius:12px;' +
     'background:var(--surface-elevated);color:var(--text-primary);font-family:Inter,system-ui,sans-serif;font-size:14px;line-height:1.5">' +
-    prHeader(tile, prEsc(title), [prEsc(card.repo), prEsc(owner.pending === 'follow' || owner.pending === 'resume' ? t('prOtherStarting') : owner.pending === 'stop' || owner.pending === 'pause' ? t('prOtherStopping') : t('prReadOnly'))], pr) + prFooter(status, taskLink, '', '') + '</div>';
+    prHeader(tile, prEsc(title), [prEsc(card.repo), prEsc(owner.pending === 'follow' || owner.pending === 'resume' ? t('prOtherStarting') : owner.pending === 'stop' || owner.pending === 'pause' ? t('prOtherStopping') : t('prReadOnly'))], pr) + prFooter(status, taskLink, '', '') + prReferenceRetry(settings).html + '</div>';
 }
 
 function prHasSettings(card) {
@@ -5416,16 +6085,23 @@ function renderPrCard(card, settings) {
 }
 
 /** 声明高度宁低勿高:宿主按实际内容量高只会往上调,声明偏高会在卡片下方留白。 */
-function prCardHeight(card) {
+function prCardHeight(card, settings, reference) {
   var h = 120;
-  if (card.note || (card.followNotice && card.stage === 'open' && card.following && !boundFollowUnverified(card))) h += 22;
-  if (card.stage === 'open' && card.legacyHookRepair) h += 68;
-  var settingsShown = card.settingsOpen && prHasSettings(card);
-  var manualPanelText = manualStopPanelText(card);
-  if (showManualScheduleInfo(card) && card.manualStopOpen === true && !settingsShown && card.note !== manualPanelText) h += 40;
-  if (settingsShown) {
-    var scope = prCardActiveScope(card);
-    h += 300 + (scope === 'global' && card.confirmGlobalAutoMerge ? 72 : 0) + (showManualScheduleInfo(card) ? 48 : 0);
+  if (card.note || (!reference && card.followNotice && card.stage === 'open' && card.following && !boundFollowUnverified(card))) h += 22;
+  if (reference) h += prReferenceRetry(settings).height;
+  if (!reference) {
+    if (card.stage === 'open' && card.legacyHookRepair) h += 68;
+    var settingsShown = card.settingsOpen && prHasSettings(card);
+    var manualPanelText = manualStopPanelText(card);
+    if (showManualScheduleInfo(card) && card.manualStopOpen === true && !settingsShown && card.note !== manualPanelText) h += 40;
+    if (settingsShown) {
+      if (settings && settings.unreadable) {
+        h += 120;
+      } else {
+        var scope = prCardActiveScope(card);
+        h += 300 + (scope === 'global' && card.confirmGlobalAutoMerge ? 72 : 0) + (showManualScheduleInfo(card) ? 48 : 0);
+      }
+    }
   }
   return Math.min(900, h);
 }
@@ -5442,7 +6118,7 @@ async function deliverPrCard(card, settings, sourceCallId, other) {
     // Agent 用 pr_card 更新结果时换回 done。
     type: 'card-update', callId: prAnchor(card), v: 2,
     state: !other && (card.stage === 'publishing' || card.pending) ? 'working' : 'done',
-    html: other ? renderPrReference(card, other) : renderPrCard(card, settings), height: prCardHeight(card),
+    html: other ? renderPrReference(card, other, settings) : renderPrCard(card, settings), height: prCardHeight(card, settings, other),
   };
   // 后续工具调用改的是之前那张卡片:带上当前调用作凭证,宿主才会重开旧卡片。
   if (sourceCallId) msg.sourceCallId = sourceCallId;
@@ -5489,6 +6165,19 @@ function hasCardScheduler() {
   return !!(cindy.host && typeof cindy.host.call === 'function' && cindy.node && typeof cindy.node.request === 'function');
 }
 
+function formatScheduleValidationIssue(verr) {
+  if (!verr || typeof verr !== 'object') return '';
+  var vpath = Array.isArray(verr.path) && verr.path.length ? verr.path.join('.') + ': ' : '';
+  if (verr.code === 'unrecognized_keys' && Array.isArray(verr.keys) && verr.keys.length) {
+    var msg = typeof verr.message === 'string' ? verr.message : '';
+    var mentionsKey = verr.keys.some(function (k) { return typeof k === 'string' && k && msg.indexOf(k) >= 0; });
+    if (!mentionsKey) {
+      return vpath + 'Unrecognized key' + (verr.keys.length > 1 ? 's' : '') + ': ' + verr.keys.join(', ');
+    }
+  }
+  return verr.message ? vpath + verr.message : '';
+}
+
 async function prSchedule(tool, args) {
   var result = await cindy.host.call('cindy_scheduler', tool, Object.assign({ device: 'local' }, args));
   var block = result && result.content && result.content.find(function (item) { return item.type === 'text'; });
@@ -5497,12 +6186,21 @@ async function prSchedule(tool, args) {
     var code = body && (body.code || body.errorCode);
     var detail = body && (body.message || code);
     if (code && detail && detail.indexOf(code) < 0) detail = code + ': ' + detail;
-    var verr = body && body.data && Array.isArray(body.data.validation_errors) && body.data.validation_errors[0];
-    if (verr && verr.message) {
-      var vpath = Array.isArray(verr.path) && verr.path.length ? verr.path.join('.') + ': ' : '';
-      detail = (detail ? detail + ': ' : '') + vpath + verr.message;
+    var validationErrors = body && body.data && Array.isArray(body.data.validation_errors)
+      ? body.data.validation_errors
+      : null;
+    var verr = validationErrors && validationErrors[0];
+    var verrText = formatScheduleValidationIssue(verr);
+    if (verrText) {
+      detail = (detail ? detail + ': ' : '') + verrText;
     }
-    throw new Error(detail || tool);
+    var err = new Error(detail || tool);
+    if (code) err.errorCode = code;
+    if (validationErrors) err.validationErrors = validationErrors;
+    if (body && body.data && body.data.schema && typeof body.data.schema === 'object') {
+      err.schema = body.data.schema;
+    }
+    throw err;
   }
   return body.data;
 }
@@ -6019,17 +6717,50 @@ function buildCardScheduleInput(card, dir, model, dedicated) {
   return input;
 }
 
+function hasUnrecognizedScheduleKey(err, keyName) {
+  var issues = err && Array.isArray(err.validationErrors) ? err.validationErrors : null;
+  if (!issues || !issues.length) return false;
+  var schemaProps = err && err.schema && err.schema.properties && typeof err.schema.properties === 'object'
+    ? err.schema.properties
+    : null;
+  var schemaMissingKey = Boolean(
+    schemaProps &&
+    Object.keys(schemaProps).length > 0 &&
+    !Object.prototype.hasOwnProperty.call(schemaProps, keyName)
+  );
+  for (var i = 0; i < issues.length; i++) {
+    var issue = issues[i];
+    if (!issue || issue.code !== 'unrecognized_keys') continue;
+    if (Array.isArray(issue.keys) && issue.keys.indexOf(keyName) >= 0) return true;
+    if ((!Array.isArray(issue.keys) || !issue.keys.length) && schemaMissingKey) return true;
+  }
+  return false;
+}
+
 function isUnsupportedScheduleModelGroup(err) {
+  if (hasUnrecognizedScheduleKey(err, 'modelGroup')) return true;
   var msg = String(err && (err.message || err) || '');
   return /unrecognized key[^\n]*\bmodelGroup\b|INVALID_ARGS[^\n]*\bmodelGroup\b|\bmodelGroup\b[^\n]*(?:not supported|unsupported|unknown|unrecognized)/i.test(msg);
 }
 
 function isUnsupportedDedicatedSession(err) {
+  if (hasUnrecognizedScheduleKey(err, 'dedicatedSession')) return true;
   var msg = String(err && (err.message || err) || '');
   return /\bUNSUPPORTED_CAPABILITY\b|unrecognized key[^\n]*\bdedicatedSession\b|INVALID_ARGS[^\n]*\bdedicatedSession\b|\bdedicatedSession\b[^\n]*(?:not supported|unsupported|unknown|unrecognized)/i.test(msg);
 }
 
 function isUnsupportedBoundPluginEngineOverride(err) {
+  var issues = err && Array.isArray(err.validationErrors) ? err.validationErrors : null;
+  if (issues) {
+    for (var i = 0; i < issues.length; i++) {
+      var issue = issues[i];
+      var field = issue && Array.isArray(issue.path) && issue.path.length === 1 ? issue.path[0] : '';
+      if ((field === 'modelAgentKind' || field === 'agentKind') &&
+          (issue.code === 'invalid_value' || issue.code === 'invalid_enum_value')) {
+        return true;
+      }
+    }
+  }
   var msg = String(err && (err.message || err) || '');
   return /A plugin engine schedule starts a new task each run|Plugin engines run on the automation host only|Explicit scheduled model Harness requires a supported Harness and model|A plugin engine schedule must choose the plugin engine as its model|SSH automation targets must keep their current Harness|Collaborative tasks cannot switch to or from a plugin engine|This task cannot switch to or from a plugin engine|INVALID_ARGS[^\n]*\b(?:modelAgentKind|agentKind)\b|Invalid (?:enum value|option)[^\n]*\bacp\b/i.test(msg);
 }
@@ -7856,6 +8587,7 @@ async function handOffPr(card, action, settings, msg, taskUrl) {
   else if (action === 'pr:open-task') text = t('prClickOpenTask', { url: taskUrl });
   else text = t('prClickStop', { url: url });
   var event = { card_id: card.id, action: action.slice(3), repo: card.repo };
+  if (action !== 'pr:open-task') event.settings = prSettingsForAgent(settings, settings.autoFollow && action === 'pr:publish');
   if (action === 'pr:publish' || action === 'pr:draft' || action === 'pr:follow') {
     event.follow_workflow = prFollowWorkflow();
   }
@@ -8409,6 +9141,17 @@ async function prCardAction(msg) {
   // 旧版淘汰可能误删过活跃卡的锚点别名:校验归属后再补回,避免跨会话点击写盘。
   if (lookup.missingAlias) await repairPrCardAlias(id, card.id);
   var action = String(msg.actionId || '');
+  // Revoking this computer-wide permission never needs ownership of a PR follow-up.
+  // Use the same queued write and read-back as ordinary cards; a stale Off stays Off.
+  if (action === 'prset:ciRetry:off') {
+    card.note = null;
+    try { await writePrSettings(function (next) { next.ciRetryRepush = false; }); }
+    catch (e) { card.note = t('prSettingFailed'); }
+    settings = await readPrSettings();
+    await savePrCard(card);
+    await sendPrCard(card, settings, null);
+    return;
+  }
   var candidates = card.repo ? await listPrCardCandidates(card.repo, card.pr && card.pr.number, card.head) : [];
   var active = selectPrCardOwner(candidates, card.id, card.sessionId, false);
   if ((!active || !prFollowActive(active)) && card.pr &&
@@ -8417,6 +9160,10 @@ async function prCardAction(msg) {
     if (liveOther) active = liveOther;
   }
   if (active && (prFollowActive(active) || active.scheduleId) && active.sessionId && active.sessionId !== card.sessionId) {
+    if (action === 'prui:settingsRefresh') {
+      await deliverPrCard(card, settings, null, active);
+      return;
+    }
     var clearedLocalError = false;
     if (card.scheduleError || card.legacyScheduleNotice || card.followNotice || card.pending || card.scheduleAction || card.settingsOpen) {
       card.pending = null;
@@ -8475,6 +9222,17 @@ async function prCardAction(msg) {
   if (action === 'prui:settings' && prHasSettings(card)) {
     card.settingsOpen = !card.settingsOpen;
     if (!card.settingsOpen) card.confirmGlobalAutoMerge = false;
+  } else if (action === 'prui:settingsRefresh' && prHasSettings(card)) {
+    // The settings were read at entry. Refresh is read-only, not a retry of a save.
+    card.settingsOpen = true;
+  } else if (action === 'prset:ciRetry:on') {
+    try {
+      settings = await writePrSettings(function (next) { next.ciRetryRepush = true; });
+    } catch (e) {
+      card.note = t('prSettingFailed');
+    }
+  } else if (action === 'prset:ciRetry') {
+    // An old card has no explicit target. Refresh it, never infer new rewrite consent.
   } else if (action === 'prset:scope:pr' || action === 'prset:scope:repo' || action === 'prset:scope:global') {
     var nextScope = action.slice('prset:scope:'.length);
     if (nextScope !== 'repo' || card.repo) card.settingsScope = nextScope;
@@ -8769,6 +9527,9 @@ async function prCardAction(msg) {
       }
     }
   }
+  // Reconcile every preference action, including a PUT whose response was lost.
+  // Never render pre-write values as the result or repeat an uncertain mutation.
+  if (action.indexOf('prset:') === 0) settings = await readPrSettings();
   if (!card.note && card.stage === 'unverified' && card.statusNote) {
     card.note = card.statusNote;
   }
@@ -9009,6 +9770,143 @@ async function pickSettingsPageFollowModel(m) {
   });
 }
 
+async function applyActionsSettingsPageUpdate(m) {
+  return enqueueActions(async function () {
+    await ensureLocale();
+    var op = m.op;
+    var scope = m.scope === 'repo' ? 'repo' : 'global';
+    var repo = typeof m.repo === 'string' ? m.repo.trim() : '';
+    var key = typeof m.key === 'string' ? m.key : '';
+    var settings = await readActionsSettings();
+    if (settings.unreadable) return { ok: false, message: t('actionsSettingsReadFailed') };
+
+    if (op === 'reset-repo') {
+      if (!PR_REPO_RE.test(repo)) return { ok: false, message: t('prNeedRepo') };
+      var rrKey = repo.toLowerCase();
+      var savedReset = await writeActionsSettings(function (next) {
+        if (next.repoOverrides) delete next.repoOverrides[rrKey];
+      });
+      await syncLiveActionsModelSchedules(null, savedReset, { repo: rrKey });
+      return { ok: true, settings: savedReset };
+    }
+
+    if (op === 'reset-repo-key') {
+      if (!PR_REPO_RE.test(repo)) return { ok: false, message: t('prNeedRepo') };
+      if (ACTIONS_SETTING_KEYS.indexOf(key) < 0) return { ok: false, message: t('prSettingFailed') };
+      var rkKey = repo.toLowerCase();
+      var savedRk = await writeActionsSettings(function (next) {
+        if (next.repoOverrides && next.repoOverrides[rkKey]) {
+          delete next.repoOverrides[rkKey][key];
+          if (Object.keys(next.repoOverrides[rkKey]).length === 0) delete next.repoOverrides[rkKey];
+        }
+      });
+      if (key === 'notifyModel') await syncLiveActionsModelSchedules(null, savedRk, { repo: rkKey });
+      return { ok: true, settings: savedRk };
+    }
+
+    if (op !== 'set') return { ok: false, message: t('prSettingFailed') };
+
+    if (scope === 'global') {
+      if (key === 'cardEnabled' || key === 'autoNotify') {
+        var savedGb = await writeActionsSettings(function (next) { next[key] = Boolean(m.value); });
+        return { ok: true, settings: savedGb };
+      }
+      if (key === 'notifyRule') {
+        if (typeof m.value !== 'string' || !ACTIONS_NOTIFY_RULES[m.value]) return { ok: false, message: t('prSettingFailed') };
+        var savedGr = await writeActionsSettings(function (next) { next.notifyRule = m.value; });
+        return { ok: true, settings: savedGr };
+      }
+      if (key === 'notifyModel') {
+        var gm = m.value === null ? null : (prFollowModelFrom(m.value) || await resolveFollowModelValue(m.value));
+        if (m.value !== null && !gm) return { ok: false, message: t('prSettingFailed') };
+        var savedGm = await writeActionsSettings(function (next) {
+          next.notifyModel = gm;
+          if (gm) next.lastNotifyModel = gm;
+        });
+        await syncLiveActionsModelSchedules(null, savedGm);
+        return { ok: true, settings: savedGm };
+      }
+      return { ok: false, message: t('prSettingFailed') };
+    }
+
+    if (scope === 'repo') {
+      if (!PR_REPO_RE.test(repo)) return { ok: false, message: t('prNeedRepo') };
+      var rKey = repo.toLowerCase();
+      if (key === 'cardEnabled' || key === 'autoNotify') {
+        var savedRb = await writeActionsSettings(function (next) {
+          setActionsRepoOverrideKey(next, rKey, key, Boolean(m.value));
+        });
+        return { ok: true, settings: savedRb };
+      }
+      if (key === 'notifyRule') {
+        if (typeof m.value !== 'string' || !ACTIONS_NOTIFY_RULES[m.value]) return { ok: false, message: t('prSettingFailed') };
+        var savedRr = await writeActionsSettings(function (next) {
+          setActionsRepoOverrideKey(next, rKey, 'notifyRule', m.value);
+        });
+        return { ok: true, settings: savedRr };
+      }
+      if (key === 'notifyModel') {
+        var rm = m.value === null ? null : (prFollowModelFrom(m.value) || await resolveFollowModelValue(m.value));
+        if (m.value !== null && !rm) return { ok: false, message: t('prSettingFailed') };
+        var savedRm = await writeActionsSettings(function (next) {
+          setActionsRepoOverrideKey(next, rKey, 'notifyModel', rm);
+          if (rm) next.lastNotifyModel = rm;
+        });
+        await syncLiveActionsModelSchedules(null, savedRm, { repo: rKey });
+        return { ok: true, settings: savedRm };
+      }
+      return { ok: false, message: t('prSettingFailed') };
+    }
+
+    return { ok: false, message: t('prSettingFailed') };
+  });
+}
+
+async function pickActionsSettingsPageModel(m) {
+  await ensureLocale();
+  var scope = m.scope === 'repo' ? 'repo' : 'global';
+  var repo = typeof m.repo === 'string' ? m.repo.trim() : '';
+  if (scope === 'repo' && !PR_REPO_RE.test(repo)) return { ok: false, message: t('prNeedRepo') };
+  if (typeof cindy.pickModel !== 'function') {
+    return { ok: false, message: t('prFollowModelFailed', { detail: 'UNAVAILABLE' }) };
+  }
+  var initialParsed = m.initial ? prFollowModelFrom({ route: m.initial }) : null;
+  var initial = initialParsed ? initialParsed.route : null;
+  if (!initial) {
+    var currentSettings = await readActionsSettings();
+    if (!currentSettings.unreadable) {
+      var currentModel = resolveActionsSetting(scope === 'repo' ? repo : '', currentSettings, scope, 'notifyModel').value;
+      initial = currentModel && currentModel.route ? currentModel.route : null;
+    }
+  }
+  var mobilePageId = typeof m.mobilePageId === 'string' && m.mobilePageId ? m.mobilePageId : '';
+  var reqOpts = Object.assign(
+    { allowRemote: true },
+    initial ? { initial: initial } : {},
+    mobilePageId ? { mobilePageId: mobilePageId } : {}
+  );
+  var picked = await cindy.pickModel(reqOpts);
+  if (picked && !picked.ok && picked.errorCode === 'INVALID_REQUEST' && !(initial && initial.agentDeviceId)) {
+    var legacyOpts = Object.assign(
+      initial ? { initial: initial } : {},
+      mobilePageId ? { mobilePageId: mobilePageId } : {}
+    );
+    picked = await cindy.pickModel(legacyOpts);
+  }
+  if (!picked || picked.ok !== true) {
+    if (picked && picked.errorCode === 'CANCELLED') return { ok: true, cancelled: true };
+    var detail = String((picked && (picked.message || picked.errorCode)) || 'UNAVAILABLE').slice(0, 120);
+    return { ok: false, message: t('prFollowModelFailed', { detail: detail }) };
+  }
+  return applyActionsSettingsPageUpdate({
+    op: 'set',
+    scope: scope,
+    repo: repo,
+    key: 'notifyModel',
+    value: picked.cleared === true ? null : picked.route,
+  });
+}
+
 /* ── 设置页测试连接(BroadcastChannel;settings.js 先 /wake 再广播) ── */
 
 var bc = new BroadcastChannel('cindy-github');
@@ -9057,6 +9955,35 @@ bc.onmessage = function (ev) {
     });
     return;
   }
+  if (m && m.type === 'actions-settings-update' && m.reqId) {
+    void applyActionsSettingsPageUpdate(m).then(function (r) {
+      bc.postMessage({
+        type: 'actions-settings-updated', reqId: m.reqId, ok: Boolean(r && r.ok),
+        settings: r && r.settings, message: r && r.message,
+      });
+    }, function (err) {
+      bc.postMessage({
+        type: 'actions-settings-updated', reqId: m.reqId, ok: false,
+        message: String(err && err.message || err),
+      });
+    });
+    return;
+  }
+  if (m && m.type === 'actions-settings-pick-model' && m.reqId) {
+    void pickActionsSettingsPageModel(m).then(function (r) {
+      bc.postMessage({
+        type: 'actions-settings-updated', reqId: m.reqId, ok: Boolean(r && r.ok),
+        cancelled: Boolean(r && r.cancelled),
+        settings: r && r.settings, message: r && r.message,
+      });
+    }, function (err) {
+      bc.postMessage({
+        type: 'actions-settings-updated', reqId: m.reqId, ok: false,
+        message: String(err && err.message || err),
+      });
+    });
+    return;
+  }
   if (!m || m.type !== 'test-connection' || !m.reqId) return;
   if (seenTestReqs[m.reqId]) return;
   // 去重表只为吸收 settings 页的重发风暴,超量直接清零重来(常驻期不泄漏)。
@@ -9084,6 +10011,2223 @@ bc.onmessage = function (ev) {
   })();
 };
 
+/* ── Actions progress cards ── */
+
+var ACTIONS_CARD_ID = /^[A-Za-z0-9_:-]{1,160}$/;
+var ACTIONS_SHA = /^[a-f0-9]{40}$/i;
+
+function actionsRepo(value) {
+  var repo = prText(value).toLowerCase();
+  return PR_REPO_RE.test(repo) && repo.split('/').every(function (part) {
+    return part !== '.' && part !== '..';
+  }) ? repo : '';
+}
+
+function actionsUrl(card) {
+  return 'https://github.com/' + card.repo + '/actions/runs/' + card.runId;
+}
+
+function actionsCardPath(id) {
+  return 'actions-cards/' + id.replace(/_/g, '_u').replace(/:/g, '_c') + '.json';
+}
+
+// Actions cards share discovery and receipt state with other Actions entries only.
+var actionsQueue = Promise.resolve();
+function enqueueActions(fn) {
+  var next = actionsQueue.then(fn);
+  actionsQueue = next.catch(function () {});
+  return next;
+}
+
+async function actionsCardFile(id, card) {
+  if (typeof id !== 'string' || !ACTIONS_CARD_ID.test(id)) throw new Error(t('actionsInvalid'));
+  // Preserve the filename encoding used by older Actions cards.
+  // Escape underscores to keep the mapping unique.
+  var request = { type: 'fs-request', root: 'data', path: actionsCardPath(id) };
+  var receipt = await cindy.send(card
+    ? Object.assign(request, { op: 'write', content: JSON.stringify(card) })
+    : Object.assign(request, { op: 'read' }));
+  if (!card && receipt && receipt.errorCode === 'NOT_FOUND') return null;
+  if (!receipt || !receipt.ok) throw new Error(t('actionsUnavailable'));
+  return card || JSON.parse(receipt.content);
+}
+
+async function actionsFindCard(target) {
+  var listing = await cindy.send({ type: 'fs-request', root: 'data', op: 'list', path: 'actions-cards' });
+  if (listing && listing.errorCode === 'NOT_FOUND') return null;
+  if (!listing || !listing.ok || listing.truncated || !Array.isArray(listing.entries)) throw new Error(t('actionsUnavailable'));
+  var matches = [];
+  for (var entry of listing.entries) {
+    var file = /^actions-cards\/([\w-]+)\.json$/.exec(entry.path);
+    if (!file) continue;
+    var id = file[1].replace(/_([uc])/g, function (_, code) { return code === 'u' ? '_' : ':'; });
+    if (!ACTIONS_CARD_ID.test(id) || actionsCardPath(id) !== entry.path) continue;
+    var saved = await actionsCardFile(id);
+    if (!saved) continue;
+    if (saved.id !== id) throw new Error(t('actionsInvalid'));
+    if (saved.sessionId !== target.sessionId || saved.repo !== target.repo || saved.runId !== target.runId) continue;
+    if (target.sha && saved.sha && target.sha.toLowerCase() !== saved.sha.toLowerCase()) throw new Error(t('actionsInvalid'));
+    matches.push(saved);
+  }
+  if (matches.length < 2) return matches[0] || null;
+  var bound = matches.filter(function (card) { return card.scheduleId; });
+  if (bound.length === 1) return bound[0];
+  throw new Error(t('actionsScheduleUnavailable'));
+}
+
+function actionsState(value) {
+  return ['queued', 'requested', 'waiting', 'pending', 'in_progress', 'completed', 'success',
+    'failure', 'timed_out', 'cancelled', 'skipped', 'neutral', 'action_required', 'stale',
+    'startup_failure', 'blocked'].indexOf(value) >= 0 ? value : 'unknown';
+}
+
+function actionsLabel(value) {
+  var labels = {
+    queued: t('actionsState_queued'),
+    requested: t('actionsState_requested'),
+    waiting: t('actionsState_waiting'),
+    pending: t('actionsState_pending'),
+    in_progress: t('actionsState_in_progress'),
+    completed: t('actionsState_completed'),
+    success: t('actionsState_success'),
+    failure: t('actionsState_failure'),
+    timed_out: t('actionsState_timed_out'),
+    cancelled: t('actionsState_cancelled'),
+    skipped: t('actionsState_skipped'),
+    neutral: t('actionsState_neutral'),
+    action_required: t('actionsState_action_required'),
+    stale: t('actionsState_stale'),
+    startup_failure: t('actionsState_startup_failure'),
+    blocked: t('actionsState_blocked'),
+    unknown: t('actionsState_unknown'),
+  };
+  return labels[actionsState(value)];
+}
+
+function actionsResult(row) {
+  return actionsState(row.status === 'completed' ? row.conclusion : row.status);
+}
+
+function actionsFailed(status) {
+  return ['failure', 'timed_out', 'startup_failure', 'cancelled', 'stale'].indexOf(status) >= 0;
+}
+
+function actionsItem(row) {
+  return { name: prText(row.name).slice(0, 120), state: actionsResult(row) };
+}
+
+async function actionsRead(path, callId) {
+  var now = Date.now();
+  await syncSharedRateLimitFromDisk(now);
+  var until = activeBucketRateLimitUntil('rest', now);
+  var result = until ? { err: true, rateLimited: true, retryAt: until } :
+    await api({ url: API + path, callId: callId, etagCache: true });
+  if (result.err) {
+    var error = new Error(result.rateLimited ? formatRateLimitNote(result.retryAt) : t('actionsUnavailable'));
+    error.retryAt = result.retryAt;
+    throw error;
+  }
+  return result.data;
+}
+
+async function actionsReadRun(card, callId) {
+  var path = '/repos/' + card.repo + '/actions/runs/' + card.runId;
+  var run = await actionsRead(path, callId);
+  if (!run || run.id !== card.runId || !Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1 ||
+      !ACTIONS_SHA.test(run.head_sha) || (card.sha && run.head_sha.toLowerCase() !== card.sha.toLowerCase())) {
+    throw new Error(t('actionsInvalid'));
+  }
+  if (card.snapshot && run.run_attempt < card.snapshot.attempt) throw new Error(t('actionsUnavailable'));
+  return run;
+}
+
+var actionsWorkflowCache = new Map();
+
+function actionsWorkflowIdentity(repo, run) {
+  // For events whose workflow can come from another ref, a run's head
+  // commit alone does not pin the workflow definition.
+  var match = /^(\.github\/workflows\/[\w.-]{1,120}\.ya?ml)(?:@([a-f0-9]{40}))?$/.exec(run.path || '');
+  if (!match || (!match[2] && !['workflow_dispatch', 'push', 'schedule'].includes(run.event))) return null;
+  return { repo: repo, path: match[1], sha: (match[2] || run.head_sha).toLowerCase() };
+}
+
+function actionsReferencedWorkflow(parent, uses, refs) {
+  var local = /^\.\/(\.github\/workflows\/[\w.-]{1,120}\.ya?ml)$/.exec(uses);
+  var external = /^([\w.-]+\/[\w.-]+)\/(\.github\/workflows\/[\w.-]{1,120}\.ya?ml)@([^\s@]{1,255})$/.exec(uses);
+  if (!local && !external) return null;
+  var repo = local ? parent.repo : actionsRepo(external[1]);
+  if (!repo) return null;
+  var path = local ? local[1] : external[2];
+  var ref = local ? parent.sha : external[3];
+  var prefix = repo + '/' + path + '@';
+  var shas = new Set(refs.filter(function (row) {
+    if (!row || !ACTIONS_SHA.test(row.sha) || typeof row.path !== 'string' || !row.path.startsWith(prefix)) return false;
+    var suffix = row.path.slice(prefix.length);
+    return local ? row.sha.toLowerCase() === parent.sha :
+      suffix === ref || row.ref === ref || row.ref === 'refs/heads/' + ref || row.ref === 'refs/tags/' + ref;
+  }).map(function (row) { return row.sha.toLowerCase(); }));
+  return shas.size === 1 ? { repo: repo, path: path, sha: shas.values().next().value } : null;
+}
+
+async function actionsWorkflowDefinition(source, callId) {
+  var key = source.repo + '/' + source.path + '@' + source.sha;
+  if (actionsWorkflowCache.has(key)) return actionsWorkflowCache.get(key);
+  var file = await actionsRead('/repos/' + source.repo + '/contents/' + source.path + '?ref=' + source.sha, callId);
+  if (!file || file.encoding !== 'base64' || typeof file.content !== 'string' || file.content.length > 180000) return null;
+  var parsed = await cindy.node.request({ method: 'parseActionsWorkflow', params: { content: file.content } });
+  if (!parsed || !parsed.ok || !Array.isArray(parsed.result)) return null;
+  if (actionsWorkflowCache.size >= 48) actionsWorkflowCache.delete(actionsWorkflowCache.keys().next().value);
+  actionsWorkflowCache.set(key, parsed.result);
+  return parsed.result;
+}
+
+async function actionsLoadGraph(card, run, callId, allowRead) {
+  var source = actionsWorkflowIdentity(card.repo, run);
+  var refs = Array.isArray(run.referenced_workflows) ? run.referenced_workflows.slice(0, 40) : [];
+  var key = JSON.stringify([2, source, refs.map(function (row) { return row && [row.path, row.sha, row.ref]; })]);
+  if (card.graph && card.graph.key !== key) delete card.graph;
+  if (!allowRead || (card.graph && card.graph.complete)) return;
+  var graph = { key: key, nodes: [], edges: [], complete: Boolean(source) };
+  var remaining = 8;
+  async function visit(file, scope, depth) {
+    if (!file || remaining-- <= 0 || depth > 3) return null;
+    var defs;
+    try { defs = await actionsWorkflowDefinition(file, callId); } catch (_) { return null; }
+    if (!defs || defs.length === 0 || graph.nodes.length + defs.length > 100) return null;
+    var boundaries = new Map();
+    for (var job of defs) {
+      var id = (scope && scope.id + '/' || '') + job.id;
+      var name = job.name.includes('${{') ? job.id : job.name;
+      var prefix = (scope && scope.prefix || '') + name + ' / ';
+      var child = job.uses && !job.matrix && job.names.length === 1 &&
+        await visit(actionsReferencedWorkflow(file, job.uses, refs), { id: id, prefix: prefix }, depth + 1);
+      if (child) {
+        boundaries.set(job.id, child);
+        continue;
+      }
+      if (job.uses || (!job.names.length && !job.template)) graph.complete = false;
+      graph.nodes.push({ id: id, matrix: job.matrix,
+        template: job.template && [(scope && scope.prefix || '') + job.template[0], job.template[1]],
+        names: job.uses ? [] : job.names.map(function (label) { return (scope && scope.prefix || '') + label; }) });
+      boundaries.set(job.id, { starts: [id], ends: [id] });
+    }
+    var used = new Set();
+    for (var job of defs) {
+      for (var need of job.needs) {
+        if (!boundaries.has(need) || need === job.id) { graph.complete = false; continue; }
+        used.add(need);
+        for (var from of boundaries.get(need).ends) {
+          for (var to of boundaries.get(job.id).starts) {
+            if (graph.edges.length < 160) graph.edges.push([from, to]);
+            else graph.complete = false;
+          }
+        }
+      }
+    }
+    return {
+      starts: defs.filter(function (job) { return !job.needs.some(function (need) { return boundaries.has(need); }); })
+        .flatMap(function (job) { return boundaries.get(job.id).starts; }),
+      ends: defs.filter(function (job) { return !used.has(job.id); })
+        .flatMap(function (job) { return boundaries.get(job.id).ends; }),
+    };
+  }
+  if (!await visit(source, null, 0)) graph.complete = false;
+  card.graph = graph;
+}
+
+function actionsBindGraph(card) {
+  var graph = card.graph || { nodes: [], edges: [], complete: false };
+  var jobs = actionsJobsInOrder(card.snapshot);
+  var assignments = new Map();
+  var used = new Set();
+  var hasOpaqueNames = graph.nodes.some(function (node) { return !node.names.length && !node.template; });
+  for (var job of jobs) {
+    var candidates = graph.nodes.filter(function (node) {
+      if (node.names.includes(job.name)) return true;
+      if (!node.template) return false;
+      var prefix = node.template[0], suffix = node.template[1];
+      return job.name.startsWith(prefix) && job.name.endsWith(suffix) &&
+        job.name.length > prefix.length + suffix.length;
+    });
+    if (candidates.length !== 1 || (hasOpaqueNames && candidates[0].template)) continue;
+    var key = candidates[0].id;
+    if (!assignments.has(key)) assignments.set(key, []);
+    assignments.get(key).push(job);
+  }
+  var nodes = [];
+  // Only a full, nonterminal jobs read can establish that a declared job
+  // has no API instance yet. Keep declarations out of the event snapshot.
+  var showDeclarations = graph.complete && card.snapshot.complete && !card.snapshot.terminal;
+  for (var node of graph.nodes) {
+    var children = assignments.get(node.id) || [];
+    if (!children.length) {
+      var matrixPending = node.matrix && Boolean(node.template);
+      if (!showDeclarations || (!matrixPending && (node.matrix || node.names.length !== 1))) continue;
+      var name = matrixPending ? node.id : node.names[0];
+      var incoming = graph.edges.filter(function (edge) { return edge[1] === node.id; });
+      if (jobs.some(function (job) { return job.name === name; }) ||
+          graph.nodes.some(function (other) { return other !== node && other.names.includes(name); })) continue;
+      // Within a workflow scope the first path component of an incoming
+      // endpoint is the declared need (including a reusable workflow call).
+      var scope = node.id.slice(0, node.id.lastIndexOf('/') + 1);
+      var waiting = new Set();
+      for (var edge of incoming) {
+        if (edge[0].startsWith(scope) && (assignments.get(edge[0]) || []).some(function (job) {
+          return ['in_progress', 'waiting', 'queued', 'pending'].includes(job.state);
+        })) waiting.add(edge[0].slice(scope.length).split('/')[0]);
+      }
+      var declaration = waiting.size ? t('actionsGraphWaitingFor', {jobs:Array.from(waiting).join(', ')}) : t('actionsGraphNotStarted');
+      if (matrixPending) declaration = t('actionsMatrixPending');
+      nodes.push({id:node.id,name:name,jobs:[],declaration:declaration, matrixPending:matrixPending});
+      continue;
+    }
+    if (!node.matrix && children.length !== 1) continue;
+    children.forEach(function (job) { used.add(job.id); });
+    var group = children.length > 1;
+    nodes.push({ id: node.id, name: group ? t('actionsGraphJobs', { count: children.length }) : children[0].name,
+      matrix: group, jobs: children });
+  }
+  var bound = new Set(nodes.map(function (node) { return node.id; }));
+  var ungrouped = jobs.filter(function (job) { return !used.has(job.id); });
+  for (var job of ungrouped) nodes.push({ id: '@' + job.id, name: job.name, jobs: [job] });
+  return { nodes: nodes, edges: graph.edges.filter(function (edge) { return bound.has(edge[0]) && bound.has(edge[1]); }),
+    partial: !graph.complete || ungrouped.length > 0 || (!card.snapshot.terminal && bound.size !== graph.nodes.length) };
+
+}
+
+// Use the run metadata before requesting job rows. A PR check or test workflow
+// needs only its count. A release with a pinned graph retains its graph path.
+function actionsUsesCountCard(run, card) {
+  var workflow = String(run.path || '').split('/').pop().split('@')[0].replace(/\.ya?ml$/i, '');
+  return /^(pull_request|pull_request_target|merge_group)$/.test(run.event) ||
+    /(^|[-_. ])(ci|tests?|unittests?)([-_. ]|$)/i.test(workflow || run.name || '');
+}
+
+async function actionsFirstAttemptCounts(run, callId) {
+  if (run.run_attempt !== 1 || !run.check_suite_node_id || !run.node_id) return null;
+  var query = 'query ActionsJobCounts($id:ID!){node(id:$id){...on CheckSuite{id workflowRun{id runAttempt} ' +
+    'all:checkRuns(first:1){totalCount} done:checkRuns(first:1,filterBy:{status:COMPLETED}){totalCount}}}}';
+  var reply = await gql(query, {id:run.check_suite_node_id}, callId);
+  var suite = reply.data && reply.data.node;
+  if (!suite || suite.id !== run.check_suite_node_id || !suite.workflowRun ||
+      suite.workflowRun.id !== run.node_id || suite.workflowRun.runAttempt !== 1) return null;
+  var total = suite.all && suite.all.totalCount, done = suite.done && suite.done.totalCount;
+  return Number.isSafeInteger(total) && Number.isSafeInteger(done) && done >= 0 && done <= total
+    ? {total:total, done:done} : null;
+}
+
+function actionsJobMatchesAttempt(job, run) {
+  return job && Number.isSafeInteger(job.id) &&
+    (job.run_id === undefined || job.run_id === run.id) &&
+    (job.run_attempt === undefined || job.run_attempt === run.run_attempt);
+}
+
+function actionsJobFromApi(job) {
+  return Object.assign(actionsItem(job), { name: typeof job.name === 'string' ? job.name : '', id: job.id, environment: typeof job.environment === 'string' ? job.environment : job.environment && job.environment.name || null, failedStep: (Array.isArray(job.steps) && job.steps.find(function (step) { return actionsJobFailed(actionsResult(step)); }) || {}).name, startedAt: Date.parse(job.started_at), completedAt: Date.parse(job.completed_at),
+    stepTotal: Array.isArray(job.steps) ? job.steps.length : null,
+    stepsDone: Array.isArray(job.steps) ? job.steps.filter(function (step) { return step.status === 'completed'; }).length : null,
+    steps: Array.isArray(job.steps) ? job.steps.slice(0, 25).map(actionsItem) : [] });
+}
+
+async function actionsSnapshot(card, callId, loadGraph, startingFollow) {
+  var run = await actionsReadRun(card, callId);
+  var path = '/repos/' + card.repo + '/actions/runs/' + card.runId;
+  // This presentation record never substitutes for the full observation used
+  // by rules and receipts. Its only jobs field is GitHub's total_count.
+  var countView = actionsUsesCountCard(run, card);
+  if (countView) {
+    var attemptPath = path + '/attempts/' + run.run_attempt;
+    var needJobs = (startingFollow || card.following) && card.followRule !== 'final';
+    var view = {attempt:run.run_attempt, name:run.name || run.display_title, state:actionsResult(run),
+      terminal:run.status === 'completed', startedAt:run.run_started_at, updatedAt:run.updated_at, total:null};
+    if (!needJobs) {
+      try {
+        var aggregate = await actionsFirstAttemptCounts(run, callId).catch(function () { return null; });
+        if (aggregate) Object.assign(view, aggregate);
+        if (!aggregate || aggregate.total === 1) {
+          var counts = await actionsRead(attemptPath + '/jobs?per_page=1', callId);
+          if (Number.isSafeInteger(counts.total_count) && counts.total_count >= 0) {
+            if (counts.total_count !== view.total) delete view.done;
+            view.total = counts.total_count;
+          }
+          if (counts.total_count === 1 && Array.isArray(counts.jobs) && counts.jobs.length === 1 &&
+              actionsJobMatchesAttempt(counts.jobs[0], run)) {
+            view.job = actionsJobFromApi(counts.jobs[0]);
+            view.checkedAt = Date.now();
+          }
+        }
+      } catch (error) {
+        if (error.retryAt) card.retryAt = error.retryAt;
+      }
+      card.countView = view;
+      card.sha = run.head_sha;
+      return;
+    }
+    card.countView = view;
+  } else delete card.countView;
+  var jobs = [];
+  var complete = false;
+  var reportedTotal = null;
+  for (var page = 1; page <= 4; page++) {
+    var data = await actionsRead(path + '/attempts/' + run.run_attempt + '/jobs?per_page=100&page=' + page, callId);
+    if (!data || !Array.isArray(data.jobs)) throw new Error(t('actionsUnavailable'));
+    jobs = jobs.concat(data.jobs);
+    if (Number.isSafeInteger(data.total_count) && data.total_count >= 0) reportedTotal = data.total_count;
+    if (data.jobs.length < 100 || (reportedTotal !== null && jobs.length >= reportedTotal)) {
+      complete = reportedTotal === null || jobs.length === reportedTotal;
+      break;
+    }
+  }
+  var approval = false;
+  if (run.status === 'waiting') {
+    // A waiting runner alone is not evidence of an environment approval.
+    try {
+      var waiting = await actionsRead(path + '/pending_deployments', callId);
+      approval = Array.isArray(waiting) && waiting.some(function (item) {
+        return item.environment && item.reviewers && item.reviewers.length;
+      });
+    } catch (error) {
+      if (error.retryAt) card.retryAt = error.retryAt;
+    }
+  }
+  var changedAttempt = card.snapshot && card.snapshot.attempt !== run.run_attempt;
+  if (changedAttempt) {
+    card.previousAttempt = { attempt: card.snapshot.attempt, state: card.snapshot.state };
+  }
+  card.sha = run.head_sha;
+  card.snapshot = {
+    attempt: run.run_attempt, name: prText(run.name || run.display_title),
+    branch: prText(run.head_branch).slice(0, 120), state: actionsResult(run), terminal: run.status === 'completed',
+    approval: approval, complete: complete, reportedTotal: reportedTotal, checkedAt: Date.now(),
+    jobs: jobs.filter(function (job) { return actionsJobMatchesAttempt(job, run); }).map(actionsJobFromApi),
+  };
+  if (new Set(card.snapshot.jobs.map(function (job) { return job.id; })).size !== jobs.length) card.snapshot.complete = false;
+  if (countView) {
+    card.countView.total = reportedTotal;
+    if (card.snapshot.complete && card.snapshot.jobs.length === 1) {
+      card.countView.job = card.snapshot.jobs[0];
+      card.countView.checkedAt = card.snapshot.checkedAt;
+    }
+  } else await actionsLoadGraph(card, run, callId, loadGraph);
+}
+
+function actionsDeliveryMarker(card, event) {
+  return '[actions:' + card.id + ':' + event.id + ']';
+}
+
+async function actionsReadDecision(card) {
+  var reply = await cindy.node.request({method:'readActionsDecision',params:{cardId:card.id,scheduleId:card.scheduleId}});
+  var record = reply && reply.result;
+  return record && record.scheduleId === card.scheduleId ? record : null;
+}
+
+function actionsApplyDecision(card, record) {
+  if (!record) return;
+  card.ruleLastResult = record.lastResult || null;
+  card.ruleFiltered = record.filtered || [];
+  var handled = new Set(card.notified || []);
+  var uncertain = new Map((card.uncertain || []).map(function (event) { return [event.id,event]; }));
+  for (var event of record.uncertain || []) {
+    if (!handled.has(event.id)) uncertain.set(event.id, {id:event.id,text:actionsEventText(event)});
+  }
+  card.uncertain = Array.from(uncertain.values());
+  var pending = new Map((card.pending || []).filter(function (event) {
+    return !uncertain.has(event.id);
+  }).map(function (event) { return [event.id,event]; }));
+  for (var event of record.allowed || []) {
+    if (!handled.has(event.id) && !uncertain.has(event.id)) pending.set(event.id, {id:event.id,text:actionsEventText(event)});
+  }
+  card.pending = Array.from(pending.values());
+}
+
+async function actionsReconcileDelivery(card) {
+  if (!card.following || !card.scheduleId) return false;
+  var before = JSON.stringify([card.pending,card.uncertain,card.deliveryIssue]);
+  try {
+    if (!(card.pending || []).length && !(card.uncertain || []).length) return false;
+    var runs = await prSchedule('schedule_list_runs', {scheduleId:card.scheduleId,limit:40});
+    if (!Array.isArray(runs)) return false;
+    runs = runs.filter(function (row) { return row.scheduleId === card.scheduleId; });
+    var texts = runs.filter(function (row) {
+      return row.sessionId === card.sessionId && row.status === 'success' && typeof row.resultText === 'string';
+    }).map(function (row) { return row.resultText; });
+    var delivered = [];
+    for (var key of ['pending','uncertain']) card[key] = (card[key] || []).filter(function (event) {
+      if (!texts.some(function (body) { return body.includes(actionsDeliveryMarker(card,event)); })) return true;
+      delivered.push(event.id);
+      return false;
+    });
+    card.notified = (card.notified || []).concat(delivered);
+    // A skipped precheck is not a delivery attempt. Only an explicit
+    // pre-dispatch refusal proves that the model could not send this time.
+    var latest = runs.find(function (row) { return row.preRunHookResult && row.preRunHookResult.exitCode === 0; });
+    var refused = latest && latest.status === 'failed' && !latest.resultText &&
+      (!latest.sessionId || latest.sessionId === card.sessionId) &&
+      /REMOTE_AGENT_(?:SHARE_UNAVAILABLE|UNAVAILABLE|SHARE_PAUSED|SHARE_REMOVED)/.test(latest.errorMsg || '');
+    card.deliveryIssue = (card.pending || []).length && refused ? 'retry' : null;
+  } catch (_) {
+    // A failed receipt lookup leaves the report pending, not delivered.
+  }
+  return before !== JSON.stringify([card.pending,card.uncertain,card.deliveryIssue]);
+}
+
+async function actionsPublishCheckpoint(card) {
+  if (!card.following || !card.scheduleId) return;
+  var saved = await cindy.node.request({ method: 'saveActionsGate', params: {
+    cardId: card.id, repo: card.repo, runId: card.runId, sha: card.sha,
+    scheduleId: card.scheduleId, rule: card.followRule, knownNotices: card.notified || [],
+    pendingEvents:card.ruleCandidates || [],
+  } });
+  if (!saved || !saved.ok) throw new Error(t('actionsCheckpointFailed'));
+}
+
+function actionsFollowPrompt(card) {
+  return t('actionsFollowPrompt') + '\n[Actions card] ' + actionsUrl(card) + ' card=' + card.id;
+}
+
+// Repository events from the Cindy GitHub App ring the existing precheck early.
+// The timer remains: five minutes until this computer confirms App delivery,
+// then a 30-minute fallback for missed events and approval waits.
+var ACTIONS_PUSH_EVENTS = ['workflow_run.completed', 'check_run.completed'];
+var ACTIONS_POLL_MS = 300000;
+var ACTIONS_FALLBACK_MS = 1800000;
+
+function actionsCadence(ms) {
+  return { cronExpr: '*/' + Math.round(ms / 60000) + ' * * * *', intervalMs: ms };
+}
+
+function actionsPushTrigger(card) {
+  return { source: { preset: 'github-app', repositories: [card.repo] }, events: ACTIONS_PUSH_EVENTS.slice() };
+}
+
+function actionsHasPushTrigger(row, card) {
+  var source = row && row.webhookTrigger && row.webhookTrigger.source;
+  return Boolean(source && source.preset === 'github-app' && Array.isArray(source.repositories) &&
+    source.repositories.some(function (repo) { return String(repo).toLowerCase() === card.repo; }));
+}
+
+// Hosts before repository events reject the trigger during validation, before
+// anything is stored, so creating the timed schedule alone is safe there.
+function isUnsupportedActionsPushTrigger(err) {
+  if (hasUnrecognizedScheduleKey(err, 'webhookTrigger')) return true;
+  if (!err || (err.errorCode !== 'INVALID_ARGS' && err.errorCode !== 'INVALID_PARAMS')) return false;
+  var issues = Array.isArray(err.validationErrors) ? err.validationErrors : [];
+  return issues.some(function (issue) { return issue && Array.isArray(issue.path) && issue.path[0] === 'webhookTrigger'; }) ||
+    /webhook|github app/i.test(String(err.message || ''));
+}
+
+// Relax the timer only while the host reports App delivery for this schedule's
+// repository, a background check has succeeded (it reads GitHub with this
+// computer's gh sign-in, unlike the card) and no notice awaits a delivery retry.
+// Once the interval is seen edited in Automation, this card stops managing it.
+async function actionsSyncCadence(card, row) {
+  if (card.cadenceManual || !actionsHasPushTrigger(row, card)) return;
+  var pendingMs = card.cadencePendingMs;
+  if (pendingMs) delete card.cadencePendingMs;
+  if (row.intervalMs !== (card.cadenceMs || ACTIONS_POLL_MS)) {
+    // An update this card started can land without its reply (timeout or restart).
+    if (row.intervalMs === pendingMs) card.cadenceMs = pendingMs;
+    else card.cadenceManual = true;
+    await actionsCardFile(card.id, card);
+    if (card.cadenceManual) return;
+  } else if (pendingMs) {
+    await actionsCardFile(card.id, card);
+  }
+  var delivered = Boolean(row.webhookStatus && row.webhookStatus.connected === true);
+  var healthy = Boolean(card.ruleLastResult) && card.ruleLastResult.code !== 1;
+  var wanted = delivered && healthy && !(card.pending || []).length ? ACTIONS_FALLBACK_MS : ACTIONS_POLL_MS;
+  if (row.intervalMs === wanted) return;
+  card.cadencePendingMs = wanted;
+  await actionsCardFile(card.id, card);
+  try {
+    await prSchedule('schedule_update', Object.assign({ id: row.id }, actionsCadence(wanted)));
+  } catch (_) {
+    return; // The current timer keeps working; the next observation settles the outcome.
+  }
+  card.cadenceMs = wanted;
+  delete card.cadencePendingMs;
+  await actionsCardFile(card.id, card);
+}
+
+async function ownsActionsSchedule(row, card, id) {
+  return Boolean(row && id && row.id === id && row.recurring && row.targetSessionId === card.sessionId &&
+    row.preRunHook && typeof row.preRunHook.command === 'string' &&
+    exactActionsHook(row.preRunHook.command, card.id, card.followRule === 'custom', await cardFollowSkillEnv()));
+}
+
+function exactActionsHook(command, cardId, allowRuleFile, env) {
+  var windows = env.platform === 'win32';
+  var file = env.dir + '/scripts/pr-node.cjs';
+  var launchers = ['node "' + file + '"'];
+  if (windows) launchers.push('node "' + file.replace(/\//g, '\\') + '"');
+  if (env.platform === 'darwin' || env.platform === 'linux') launchers.push('node ' + posixSingleQuoted(file));
+  return launchers.some(function (launcher) {
+    var prefix = launcher + ' actions-heartbeat-gate.mjs ' + cardId + ' --subscription';
+    if (command === prefix) return true;
+    if (!allowRuleFile || !command.startsWith(prefix + ' --rule-file ')) return false;
+    var tail = command.slice(prefix.length + ' --rule-file '.length);
+    return windows ? /^"[a-z]:[\\/][^"$`%!\r\n]*\.cjs"$/i.test(tail) :
+      (/^"\/[^"$`\\\r\n]*\.cjs"$/.test(tail) || /^'\/[^'\r\n]*\.cjs'$/.test(tail) ||
+        /^\/[\w.\/-]+\.cjs$/.test(tail));
+  });
+}
+
+function liveActionsSchedule(row) {
+  return row && (row.status === 'active' || row.status === 'paused');
+}
+
+function actionsScheduleConflict(rows) {
+  var tasks = rows.map(function (row) { return prText(row.name) || prText(row.id); }).filter(Boolean);
+  return new Error(tasks.length ? t('actionsScheduleUnverified', { task: tasks.slice(0, 3).join(', ').slice(0, 100) }) :
+    t('actionsScheduleUnavailable'));
+}
+
+async function actionsOtherOwner(row, card, id) {
+  if (!liveActionsSchedule(row) || !id || row.id !== id || !row.recurring ||
+      typeof row.targetSessionId !== 'string' || !row.targetSessionId.trim() ||
+      !row.preRunHook || typeof row.preRunHook.command !== 'string') return null;
+  // The stable reference and exact launcher must name the same other card.
+  // A matching URL in an arbitrary prompt does not confer ownership.
+  var refs = String(row.prompt || '').split(/\r?\n/).filter(function (line) { return line.startsWith('[Actions card] '); });
+  var ref = refs.length === 1 && /^\[Actions card\] (https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+) card=(.+)$/.exec(refs[0]);
+  if (!ref || ref[1].toLowerCase() !== actionsUrl(card).toLowerCase() || !ACTIONS_CARD_ID.test(ref[2]) || ref[2] === card.id ||
+      !exactActionsHook(row.preRunHook.command, ref[2], true, await cardFollowSkillEnv())) return null;
+  return { scheduleId: id, cardId: ref[2], sessionId: row.targetSessionId, status: row.status };
+}
+
+async function actionsRefreshOwner(card) {
+  var saved = card.followOwner;
+  if (!saved) return;
+  delete card.followOwner;
+  try {
+    var row = await prSchedule('schedule_get', { id: saved.scheduleId });
+    if (!liveActionsSchedule(row)) return;
+    var owner = await actionsOtherOwner(row, card, saved.scheduleId);
+    if (!owner || owner.sessionId !== saved.sessionId || owner.cardId !== saved.cardId) throw actionsScheduleConflict([row]);
+    card.followOwner = owner;
+  } catch (error) {
+    card.followUnknown = true;
+    card.note = String(error.message || t('actionsScheduleUnavailable')).slice(0, 200);
+  }
+}
+
+async function actionsPause(card, id) {
+  var row = await prSchedule('schedule_get', {id:id});
+  if (!await ownsActionsSchedule(row, card, id) || !['active','paused'].includes(row.status)) {
+    throw new Error(t('actionsScheduleUnavailable'));
+  }
+  if (row.status === 'active') await prSchedule('schedule_pause', {id:id});
+  var saved = await prSchedule('schedule_get', {id:id});
+  if (!await ownsActionsSchedule(saved, card, id) || saved.status !== 'paused') throw new Error(t('actionsScheduleUnavailable'));
+  card.following = false;
+}
+
+function buildActionsScheduleInput(card, dir, model, withPush) {
+  var input = Object.assign({
+    name: 'Actions #' + card.runId, targetSessionId: card.sessionId,
+    prompt: actionsFollowPrompt(card), agentKind: model ? model.model_agent_kind : 'codex', recurring: true,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    silentWhenIdle: true, notify: { desktop: true, feishu: false },
+    preRunHook: { command: 'node "' + dir + '/scripts/pr-node.cjs" actions-heartbeat-gate.mjs ' + card.id + ' --subscription', timeoutMs: 45000 },
+  }, actionsCadence(ACTIONS_POLL_MS));
+  if (withPush) input.webhookTrigger = actionsPushTrigger(card);
+  if (model) {
+    input.modelAgentKind = model.model_agent_kind;
+    input.model = model.model;
+    input.providerId = model.provider_id;
+    input.modelAgentDeviceId = model.agent_device_id || '';
+    input.fastMode = model.fast_mode;
+    if (model.effort) input.effort = model.effort;
+    if (typeof model.model_group === 'string' && model.model_group && model.model_group.length <= 64) {
+      input.modelGroup = model.model_group;
+    }
+  }
+  return input;
+}
+
+async function createActionsSchedule(card, dir, model) {
+  var withPush = true;
+  var activeModel = model ? Object.assign({}, model) : null;
+  while (true) {
+    var input = buildActionsScheduleInput(card, dir, activeModel, withPush);
+    try {
+      return await prSchedule('schedule_create', input);
+    } catch (err) {
+      if (withPush && isUnsupportedActionsPushTrigger(err)) {
+        withPush = false;
+        continue;
+      }
+      if (activeModel && activeModel.model_group && isUnsupportedScheduleModelGroup(err)) {
+        delete activeModel.model_group;
+        continue;
+      }
+      if (activeModel && activeModel.model_agent_kind === 'acp' && isUnsupportedBoundPluginEngineOverride(err)) {
+        activeModel = null;
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+function actionsScheduleModelMatches(row, model) {
+  if (!row) return false;
+  if (!model) {
+    return !row.modelAgentKind && !row.model && !row.providerId && !row.modelGroup;
+  }
+  return row.modelAgentKind === model.model_agent_kind &&
+    row.model === model.model &&
+    row.providerId === model.provider_id &&
+    (row.modelAgentDeviceId || '') === (model.agent_device_id || '') &&
+    Boolean(row.fastMode === model.fast_mode) &&
+    (row.effort || '') === (model.effort || '') &&
+    (row.modelGroup || '') === (model.model_group || '');
+}
+
+async function syncLiveActionsModelSchedules(currentCard, settings, opts) {
+  if (!hasCardScheduler() || !settings || settings.unreadable) return;
+  var o = opts || {};
+  var filterRepo = typeof o.repo === 'string' && o.repo ? o.repo.toLowerCase() : '';
+  var candidates = [];
+  var seenIds = Object.create(null);
+  function addCandidate(c) {
+    if (!c || !c.id || !c.scheduleId || !c.repo || seenIds[c.scheduleId]) return;
+    if (filterRepo && String(c.repo).toLowerCase() !== filterRepo) return;
+    seenIds[c.scheduleId] = true;
+    candidates.push(c);
+  }
+  if (currentCard) addCandidate(currentCard);
+  try {
+    var listing = await cindy.send({ type: 'fs-request', root: 'data', op: 'list', path: 'actions-cards' });
+    if (listing && listing.ok && Array.isArray(listing.entries)) {
+      for (var i = 0; i < listing.entries.length; i++) {
+        var entry = listing.entries[i];
+        var match = /^actions-cards\/([\w-]+)\.json$/.exec(entry && entry.path || '');
+        if (!match) continue;
+        var id = match[1].replace(/_([uc])/g, function (_, code) { return code === 'u' ? '_' : ':'; });
+        if (!ACTIONS_CARD_ID.test(id) || actionsCardPath(id) !== entry.path) continue;
+        var saved = await actionsCardFile(id).catch(function () { return null; });
+        if (saved && saved.id === id) addCandidate(saved);
+      }
+    }
+  } catch (_) {}
+  for (var j = 0; j < candidates.length; j++) {
+    var cand = candidates[j];
+    try {
+      var row = await prSchedule('schedule_get', { id: cand.scheduleId });
+      if (!await ownsActionsSchedule(row, cand, cand.scheduleId) || !liveActionsSchedule(row)) continue;
+      var eff = effectiveActionsSettings(cand.repo, settings);
+      var model = actionsModelForSchedule(eff.notifyModel);
+      if (actionsScheduleModelMatches(row, model)) continue;
+      await updateCardScheduleModel(cand.scheduleId, model, row);
+    } catch (_) {
+      // Active/paused schedule keeps working with its existing model if host rejects the live patch.
+    }
+  }
+}
+
+async function actionsFollow(card, start, notifyModel) {
+  if (!hasCardScheduler()) throw new Error(t('actionsScheduleUnavailable'));
+  var row;
+  var created = false;
+  if (card.scheduleId) {
+    row = await prSchedule('schedule_get', {id:card.scheduleId});
+    if (!await ownsActionsSchedule(row, card, card.scheduleId)) throw new Error(t('actionsScheduleUnavailable'));
+  } else if (start) {
+    var byUrl = await prSchedule('schedule_list', {query:actionsUrl(card)});
+    var byId = await prSchedule('schedule_list', {query:card.id});
+    if (!Array.isArray(byUrl) || !Array.isArray(byId)) throw new Error(t('actionsScheduleUnavailable'));
+    var rows = Array.from(new Map(byUrl.concat(byId).filter(function (item) {
+      if (!liveActionsSchedule(item)) return false;
+      var command = item.preRunHook && item.preRunHook.command || '';
+      var prompt = String(item.prompt || '');
+      var links = (prompt + ' ' + command).toLowerCase().match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+(?=$|[/?#\s"'\],).])/g);
+      return (links && links.includes(actionsUrl(card).toLowerCase())) || command.split(/\s+/).includes(card.id);
+    }).map(function (item) { return [item.id,item]; })).values());
+    if (rows.length > 1) throw actionsScheduleConflict(rows);
+    row = rows[0];
+    if (row) {
+      var listed = row;
+      var discoveredId = row.id;
+      if (!discoveredId) throw actionsScheduleConflict([listed]);
+      row = await prSchedule('schedule_get', {id:discoveredId});
+      if (!await ownsActionsSchedule(row, card, discoveredId)) {
+        var owner = await actionsOtherOwner(row, card, discoveredId);
+        if (owner) return owner;
+        throw actionsScheduleConflict([row || listed]);
+      }
+    }
+  }
+  if (!start) {
+    if (!row) throw new Error(t('actionsScheduleUnavailable'));
+    await actionsPause(card, row.id);
+    return;
+  }
+  if (!row) {
+    var dir = (await cardFollowSkillEnv()).dir;
+    row = await createActionsSchedule(card, dir, actionsModelForSchedule(notifyModel));
+    created = true;
+    // A new schedule starts at five minutes and has no background check yet.
+    delete card.cadenceMs;
+    delete card.cadencePendingMs;
+    delete card.cadenceManual;
+    card.ruleLastResult = null;
+  }
+  var id = row && row.id;
+  var latest = id && await prSchedule('schedule_get', {id:id});
+  if (!await ownsActionsSchedule(latest, card, id) || !['active','paused'].includes(latest.status)) {
+    throw new Error(t('actionsScheduleUnavailable'));
+  }
+  card.scheduleId = id;
+  card.following = true; // Provisional until the checkpoint and host readback both succeed.
+  try {
+    await actionsPublishCheckpoint(card);
+    await actionsCardFile(card.id, card);
+  } catch (_) {
+    if (created) await actionsPause(card, id);
+    throw Object.assign(new Error(t('actionsCheckpointFailed')), {followState:'checkpoint_failed'});
+
+  }
+  if (latest.status === 'paused') {
+    if (notifyModel !== undefined) {
+      var desiredModel = actionsModelForSchedule(notifyModel);
+      if (!actionsScheduleModelMatches(latest, desiredModel)) {
+        await updateCardScheduleModel(id, desiredModel, latest).catch(function () {});
+      }
+    }
+    await prSchedule('schedule_resume', {id:id});
+  }
+  var saved = await prSchedule('schedule_get', {id:id});
+  if (!await ownsActionsSchedule(saved, card, id) || saved.status !== 'active') throw new Error(t('actionsScheduleUnavailable'));
+}
+
+function actionsTileFrame(glyphHtml, color, background) {
+  return '<div style="display:grid;flex:none;place-items:center;width:36px;height:36px;border-radius:8px;color:' + color +
+    ';background:' + background + '">' + glyphHtml + '</div>';
+}
+
+function actionsHeader(tile, titleHtml, statusHtml, metaParts, gearHtml) {
+  var titleRow = '<div style="display:flex;align-items:baseline;gap:2px 8px;flex-wrap:wrap;justify-content:space-between">' +
+    '<span style="flex:1;min-width:0;font-size:14px;line-height:20px;font-weight:500">' + titleHtml + '</span>' + statusHtml + '</div>';
+  var meta = metaParts.length ? '<div style="margin-top:2px;font-size:12px;line-height:16px;color:var(--text-secondary)">' +
+    metaParts.join(PR_SEP) + '</div>' : '';
+  return '<div style="display:flex;align-items:center;gap:12px;padding:14px 12px 14px 16px">' + tile +
+    '<div style="flex:1;min-width:0">' + titleRow + meta + '</div>' + (gearHtml || '') + '</div>';
+}
+
+function actionsGearButton(open) {
+  return prButton('actions:settings', open ? t('actionsHideSettings') : t('actionsSettings'),
+    'display:grid;flex:none;align-self:flex-start;place-items:center;width:32px;height:32px;border-radius:9999px;' +
+    'color:' + (open ? 'var(--text-primary);--bg:' + PR_HOVER : 'var(--text-tertiary)') + ';--hover:' + PR_HOVER,
+    prGearGlyph());
+}
+
+/** 已开启通知：与 PR 卡跟进中一致的安静状态（呼吸绿点 + 次级文案）。 */
+function actionsNotifyingPill() {
+  return '<div data-ghost-live-label="' + prEsc(t('actionsStateNotifying')) + '" style="display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 4px;font-size:13px;color:var(--text-secondary);white-space:nowrap">' +
+    '<span style="position:relative;flex:none;width:6px;height:6px">' +
+    '<span data-ghost-live style="position:absolute;inset:0;border-radius:50%;background:' + PR_GREEN + '"></span>' +
+    '<span style="position:absolute;inset:0;border-radius:50%;background:' + PR_GREEN + '"></span></span>' +
+    prEsc(t('actionsStateNotifying')) + '</div>';
+}
+
+function actionsFooter(leftHtml, actionsHtml) {
+  return '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;min-height:52px;padding:10px 16px;border-top:1px solid var(--border-default)">' +
+    '<div style="flex:1 1 180px;min-width:0;font-size:12px;line-height:16px;color:var(--text-secondary)">' + leftHtml + '</div>' +
+    (actionsHtml ? '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto">' + actionsHtml + '</div>' : '') +
+    '</div>';
+}
+
+function actionsFrame(body, extraStyle) {
+  return '<div data-ghost-placement="turn-end" data-ghost-width="full" style="display:flex;flex-direction:column;justify-content:space-between;' +
+    'min-height:114px;overflow:hidden;border:1px solid var(--border-default);border-radius:12px;background:var(--surface-elevated);' +
+    'color:var(--text-primary);font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;font-size:14px;line-height:1.5' +
+    (extraStyle || '') + '">' + body + '</div>';
+}
+
+function actionsProgressTitle() {
+  return ' title="' + prEsc(t('actionsProgressMayGrow')) + '"';
+}
+
+function actionsCountSummary(view) {
+  var rows = [view.total === null ? t('actionsCountUnknown') : (view.terminal ? t('actionsGraphJobs', {count:view.total}) : t('actionsCurrentCount', {count:view.total}))];
+  if (Number.isSafeInteger(view.done)) rows[0] = t('actionsObservedProgress', {finished:view.done,total:view.total});
+  var format = new Intl.DateTimeFormat(currentLocale(), {year:'numeric',month:'short',day:'numeric',
+    hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false,timeZoneName:'short'});
+  for (var field of [[view.startedAt, t('actionsRunStart')], [view.updatedAt, t('actionsRunUpdate')]]) {
+    var time = Date.parse(field[0]);
+    if (Number.isFinite(time)) rows.push(field[1] + ' · ' + format.format(time));
+  }
+  return rows.map(function (row, index) {
+    return '<div' + (!index && !view.terminal && view.total !== null ? actionsProgressTitle() : '') + '>' + prEsc(row) + '</div>';
+  }).join('');
+}
+
+function actionsSingleJob(card) {
+  if (card.countView) return card.countView.job;
+  var run = card.snapshot;
+  // A complete page can still be the leading edge of an in-flight workflow.
+  if (!run || !run.complete || run.jobs.length !== 1) return null;
+  if (!run.terminal && card.graph && (card.graph.nodes.length > 1 ||
+      card.graph.nodes.some(function (node) { return node.matrix; }))) return null;
+  return run.jobs[0];
+}
+
+function actionsFooterSummary(card, single) {
+  var run = card.countView || card.snapshot;
+  if (!run) return '';
+  if (single) {
+    var state = actionsLabel(single.state);
+    var duration = actionsJobDuration(single, run.checkedAt);
+    return '<span style="display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-width:0;font-size:12px;line-height:18px">' +
+      actionsStatusIcon(single.state) +
+      '<strong style="color:var(--text-primary);font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere">' + prEsc(single.name) + '</strong>' +
+      '<span>' + prEsc(state) + '</span>' +
+      '<span>' + prEsc(actionsStepCount(single)) + '</span>' +
+      (duration ? '<span style="white-space:nowrap">' + prEsc(duration) + '</span>' : '') + '</span>';
+  }
+  if (card.countView) return actionsCountSummary(card.countView);
+  var failures = run.jobs.filter(function (job) { return actionsJobFailed(job.state); });
+  var cancelled = run.jobs.filter(function (job) { return job.state === 'cancelled'; }).length;
+  var skipped = run.jobs.filter(function (job) { return job.state === 'skipped'; }).length;
+  var finished = run.jobs.filter(function (job) {
+    return ['success','failure','cancelled','skipped','timed_out','startup_failure','stale','neutral','action_required'].includes(job.state);
+  }).length;
+  var running = run.jobs.filter(function (job) { return job.state === 'in_progress'; }).length;
+  var counts = [running && (actionsLabel('in_progress') + ' ' + running), failures.length && (actionsLabel('failure') + ' ' + failures.length),
+    cancelled && (actionsLabel('cancelled') + ' ' + cancelled), skipped && (actionsLabel('skipped') + ' ' + skipped)].filter(Boolean);
+  var total = run.complete ? run.jobs.length : run.reportedTotal;
+  var values = { finished: finished, total: Number.isSafeInteger(total) ? total : '?' };
+  var overview = run.complete && run.terminal ? t('actionsJobProgress', values) : t('actionsObservedProgress', values);
+  if (counts.length) overview += ' · ' + counts.join(' · ');
+  if (run.jobs.length === 1 && !failures.length) {
+    var onlyJob = run.jobs[0];
+    var onlyDur = actionsJobDuration(onlyJob, run.checkedAt);
+    overview += ' · ' + onlyJob.name + (onlyDur ? ' · ' + onlyDur : '');
+  }
+  var iconState = running > 0 ? 'in_progress' : failures.length ? failures[0].state : run.approval ? 'waiting' : run.state;
+  var lines = '<span style="display:inline-flex;align-items:center;gap:7px;min-width:0">' +
+    actionsStatusIcon(iconState) +
+    '<span style="min-width:0"' + (!run.terminal ? actionsProgressTitle() : '') + '>' + prEsc(overview) + '</span></span>';
+  if (failures.length) {
+    var firstFail = failures[0];
+    var failStep = firstFail.failedStep || (firstFail.steps.find(function (item) { return actionsJobFailed(item.state); }) || {}).name;
+    lines += '<span style="display:block;margin-top:2px;color:var(--text-primary);white-space:pre-wrap">' +
+      prEsc(t('actionsFailedJobs', { jobs: firstFail.name }) + (failStep ? ' · ' + failStep : '')) + '</span>';
+  }
+  if (!run.complete) {
+    lines += '<span style="display:block;margin-top:2px;color:var(--text-tertiary)">' + prEsc(t('actionsPartial')) + '</span>';
+  }
+  return lines;
+}
+
+function actionsScopedToggleRow(action, resetKey, label, hint, scope, resolved) {
+  var on = Boolean(resolved.value);
+  var showReset = scope !== 'global' && resolved.overridden;
+  var badgeHtml = prScopeSourceBadge(scope, resolved, false);
+  var switchHtml = '<span style="position:relative;flex:none;width:36px;height:20px;border-radius:9999px;background:' +
+    (on ? PR_BLUE : 'light-dark(#808080,#787878)') + '">' +
+    '<span style="position:absolute;top:2px;left:' + (on ? 18 : 2) + 'px;width:16px;height:16px;border-radius:50%;background:#fcfcfc"></span></span>';
+  var resetSlot = showReset ? '<span style="flex:none;width:24px;height:24px"></span>' : '';
+  var toggleBtn = '<button data-ghost-action="' + action + '" data-ghost-toggle="' + (on ? 'on' : 'off') + '" aria-label="' +
+    prEsc(on ? t('prTurnOff', { name: label }) : t('prTurnOn', { name: label })) + '"' +
+    ' style="display:flex;flex:1;min-width:0;align-items:center;justify-content:space-between;gap:12px;padding:7px 6px;border-radius:8px;text-align:left;--hover:' + PR_HOVER + '">' +
+    '<div style="min-width:0">' +
+      '<div style="font-size:13px;line-height:18px;font-weight:500">' + prEsc(label) + '</div>' +
+      (hint ? '<div style="font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(hint) + '</div>' : '') +
+    '</div>' +
+    '<span style="display:inline-flex;flex:none;align-items:center;gap:6px">' + badgeHtml + resetSlot + switchHtml + '</span></button>';
+  var resetBtn = showReset
+    ? prResetIconButton('actions:set:reset:' + resetKey, t('prResetField', { name: label }),
+      'position:absolute;right:48px;top:50%;transform:translateY(-50%);z-index:1')
+    : '';
+  return '<div style="position:relative;display:flex;align-items:center">' + toggleBtn + resetBtn + '</div>';
+}
+
+function actionsScopedRuleRow(scope, resolved) {
+  var rule = actionsNotifyRuleFrom(resolved.value);
+  var badgeHtml = prScopeSourceBadge(scope, resolved, false);
+  var seg = '<div style="display:inline-flex;flex:none;gap:2px;padding:2px;border-radius:9999px;background:var(--surface-chip)">' +
+    prSegment('actions:set:rule:exceptions', t('actionsNotifyRuleExceptions'), rule === 'exceptions', prEsc(t('actionsNotifyRuleExceptions'))) +
+    prSegment('actions:set:rule:final', t('actionsNotifyRuleFinal'), rule === 'final', prEsc(t('actionsNotifyRuleFinal'))) +
+    '</div>';
+  var resetBtn = scope !== 'global' && resolved.overridden
+    ? prResetIconButton('actions:set:reset:notifyRule', t('prResetField', { name: t('actionsNotifyRuleTitle') }))
+    : '';
+  return '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:7px 6px">' +
+    '<div style="flex:1 1 120px;min-width:0">' +
+      '<div style="font-size:13px;line-height:18px;font-weight:500">' + prEsc(t('actionsNotifyRuleTitle')) + '</div>' +
+      '<div style="font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(t('actionsNotifyRuleHint')) + '</div>' +
+    '</div>' +
+    '<div style="display:inline-flex;flex:none;align-items:center;gap:6px">' + badgeHtml + resetBtn + seg + '</div>' +
+  '</div>';
+}
+
+function actionsScopedModelRow(scope, resolved) {
+  if (typeof cindy.pickModel !== 'function') return '';
+  var m = resolved.value;
+  var parts = m ? prSplitModelLabel(m.label) : null;
+  var subtitle = m ? (parts.secondary || '') : t('actionsNotifyModelTaskShort');
+  var displayTitle = m ? parts.primary : t('prFollowModelTask');
+  var ariaLabel = t('prFollowModelChangeTo', { name: m ? m.label : t('prFollowModelTask') });
+  var triggerAttrs = ' data-ghost-model-select="' + (m ? prEsc(JSON.stringify(m.route)) : '') + '"' +
+    ' data-ghost-model-clear-action="actions:set:modelTask" data-ghost-model-clear-label="' + prEsc(t('prFollowModelTask')) + '"';
+  var trigger = prButton('actions:set:modelPick', ariaLabel,
+    'display:inline-flex;align-items:center;min-width:0;max-width:220px;height:30px;padding:0 10px;border-radius:8px;font-size:12px;' +
+    'border:1px solid var(--border-default);--bg:var(--surface-elevated);--hover:color-mix(in srgb,var(--surface-elevated),var(--text-primary) 6%)',
+    '<span style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:500">' + prEsc(displayTitle) + '</span>' +
+    (m ? prRouteExtras(m.route).map(function (x) { return '<span style="flex:none;margin-left:6px;color:var(--text-secondary)">' + prEsc(x) + '</span>'; }).join('') : '') +
+    prChevron(), triggerAttrs);
+  var badgeHtml = prScopeSourceBadge(scope, resolved, false);
+  var resetBtn = '';
+  if (scope !== 'global' && resolved.overridden) {
+    resetBtn = prResetIconButton('actions:set:reset:notifyModel', t('prResetField', { name: t('actionsNotifyModelShort') }));
+  } else if (scope === 'global' && m) {
+    resetBtn = prResetIconButton('actions:set:modelTask', t('prResetModelTask'));
+  }
+  return '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:7px 6px">' +
+    '<div style="flex:1 1 120px;min-width:0">' +
+      '<div style="font-size:13px;line-height:18px;font-weight:500">' + prEsc(t('actionsNotifyModelShort')) + '</div>' +
+      (subtitle ? '<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(subtitle) + '</div>' : '') +
+    '</div>' +
+    '<div style="display:inline-flex;flex:none;align-items:center;gap:6px;max-width:100%">' + badgeHtml + resetBtn + trigger + '</div>' +
+  '</div>';
+}
+
+function actionsSettingsPanel(settings, card) {
+  if (!settings || settings.unreadable) {
+    return '<div role="region" aria-label="' + prEsc(t('actionsSettings')) + '" style="padding:10px 10px 12px;border-top:1px solid var(--border-default)">' +
+      '<div style="padding:4px 8px;font-size:12px;line-height:16px;font-weight:600;color:var(--text-tertiary)">' + prEsc(t('actionsSettings')) + '</div>' +
+      '<div role="status" style="padding:8px;color:var(--text-secondary)">' + prEsc(t('actionsSettingsUnknown')) + '</div>' +
+      prButton('actions:set:refresh', t('actionsRefreshSettings'),
+        PR_PILL + 'border:1px solid var(--border-default);--bg:var(--surface-elevated);--hover:color-mix(in srgb,var(--surface-elevated),var(--text-primary) 8%)',
+        prEsc(t('actionsRefreshSettings'))) + '</div>';
+  }
+  var hasRepo = Boolean(card && card.repo);
+  var scope = actionsCardActiveScope(card);
+  if (scope === 'repo' && !hasRepo) scope = 'global';
+  var repoCount = hasRepo ? countActionsScopeOverrides(card.repo, settings) : 0;
+  var tabs = (hasRepo ? prSegment('actions:set:scope:repo', t('prScopeRepo'), scope === 'repo', prEsc(t('prScopeRepo')) + prScopeTabDot(repoCount)) : '') +
+    prSegment('actions:set:scope:global', t('prScopeGlobal'), scope === 'global', prEsc(t('prScopeGlobal')));
+  var contextHint = scope === 'global'
+    ? t('actionsScopeHintGlobal')
+    : t('actionsScopeHintRepo', { repo: card.repo });
+  var resetAllBtn = scope === 'repo' && repoCount > 0
+    ? prButton('actions:set:resetAll', t('prResetAll', { count: repoCount }),
+      'display:inline-flex;align-items:center;flex:none;height:24px;padding:0 8px;border-radius:9999px;font-size:12px;font-weight:500;' +
+      'color:var(--text-secondary);--hover:' + PR_HOVER, prEsc(t('prResetAll', { count: repoCount })))
+    : '';
+  var scopeHeader =
+    '<div style="padding:2px 4px 10px;border-bottom:1px solid var(--border-default)">' +
+      '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">' +
+        '<span style="font-size:12px;line-height:16px;font-weight:500;color:var(--text-tertiary)">' + prEsc(t('prScopeLabel')) + '</span>' +
+        '<div style="display:inline-flex;flex:none;gap:2px;padding:2px;border-radius:9999px;background:var(--surface-chip)">' + tabs + '</div>' +
+      '</div>' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px">' +
+        '<div style="min-width:0;font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(contextHint) + '</div>' +
+        resetAllBtn +
+      '</div>' +
+    '</div>';
+
+  var rows = '';
+  rows += actionsScopedToggleRow('actions:set:toggle:cardEnabled', 'cardEnabled',
+    t('actionsCardEnabledTitle'), t('actionsCardEnabledHint'),
+    scope, resolveActionsSetting(card && card.repo, settings, scope, 'cardEnabled'));
+  rows += actionsScopedToggleRow('actions:set:toggle:autoNotify', 'autoNotify',
+    t('actionsAutoNotifyTitle'), t('actionsAutoNotifyHint'),
+    scope, resolveActionsSetting(card && card.repo, settings, scope, 'autoNotify'));
+  rows += '<div style="margin:2px 0 4px 12px;padding-left:10px;border-left:2px solid var(--border-default)">' +
+    actionsScopedRuleRow(scope, resolveActionsSetting(card && card.repo, settings, scope, 'notifyRule')) +
+    actionsScopedModelRow(scope, resolveActionsSetting(card && card.repo, settings, scope, 'notifyModel')) +
+  '</div>';
+
+  return '<div role="region" aria-label="' + prEsc(t('actionsSettings')) + '" style="padding:10px 10px 12px;border-top:1px solid var(--border-default)">' +
+    scopeHeader +
+    '<div style="padding-top:6px">' + rows + '</div>' +
+    '</div>';
+}
+
+function actionsRender(card, settings) {
+  var run = card.countView || card.snapshot;
+  var state = run && (run.approval ? 'waiting' : run.state);
+  var heading = run && actionsShortTitle(run.name) || 'GitHub Actions';
+  var source = run && /\s+[·–—]\s*([a-f0-9]{40})$/i.exec(run.name || '');
+  if (source) heading = actionsShortTitle(run.name.slice(0, source.index));
+  var status = state ? actionsLabel(state) : '';
+  var subtitle = run && run.approval ? t('actionsApproval') : '';
+  var single = actionsSingleJob(card);
+  var summaryHtml = actionsFooterSummary(card, single);
+  var canExpand = Boolean(card.runId && (single || !card.countView || card.scheduleId || card.deliveryIssue));
+  // Keep summaryHtml outside any <button data-ghost-action> so Mobile card projection preserves it.
+  var moreBtn = canExpand ? actionsButton('actions:more', t('actionsMore'), 'secondary', Boolean(card.more)) : '';
+  var drawer = card.settingsOpen
+    ? actionsSettingsPanel(settings, card)
+    : card.more ? actionsDetails(card) : '';
+
+  var refresh = actionsButton('actions:refresh', t('prRefresh'), 'secondary');
+  var primary = '';
+  var owner = card.followOwner;
+  if (owner) {
+    if (owner.sessionId !== card.sessionId) primary = prOpenTaskButton(owner.sessionId, 'actions:open-task');
+  } else {
+    if (card.runId && (card.following || card.followUnknown || (run && !actionsTargetFinished(card)))) {
+      primary = actionsButton(card.following ? 'actions:stop' : 'actions:follow',
+        card.following ? t('actionsStop') : t('actionsFollow'), card.following || card.followUnknown ? 'secondary' : 'primary');
+    }
+    if (card.following || card.followUnknown) {
+      primary = (card.followUnknown ? prChip(t('actionsNotifyUnverified'), 'wait') : actionsNotifyingPill()) + primary;
+    }
+  }
+
+  var tone = actionsTone(state);
+  var tile = actionsTileFrame(actionsPlayGlyph(), tone, 'color-mix(in srgb,' + tone + ' 14%,transparent)');
+  var statusHtml = status ? '<span style="font-size:12px;font-weight:500;color:' +
+    actionsTone(state === 'cancelled' ? null : state) + '">' + prEsc(status) + '</span>' : '';
+  var meta = [card.repo, card.runId && '#' + card.runId, run && run.branch, source && source[1].slice(0, 8), subtitle].filter(Boolean).map(prEsc);
+  var failedJobs = single ? (actionsJobFailed(single.state) ? [single] : []) :
+    !card.countView && run ? run.jobs.filter(function (job) { return actionsJobFailed(job.state); }) : [];
+  var logJob = failedJobs.length === 1 && Number.isSafeInteger(failedJobs[0].id) ? failedJobs[0] : null;
+  var title = prEsc(heading);
+  if (card.runId) {
+    var destination = actionsUrl(card) + (logJob ? '/job/' + logJob.id : card.countView ? '/attempts/' + card.countView.attempt : '');
+    title = '<a href="' + prEsc(destination) + '" style="text-decoration:underline;text-decoration-color:var(--border-default)">' + title + '</a>';
+  }
+  var content = actionsHeader(tile, title, statusHtml, meta, actionsGearButton(Boolean(card.settingsOpen)));
+  var notice = card.note !== t('actionsFollowApprovalNotice') && card.note;
+  var ownerLabel = owner ? (owner.sessionId === card.sessionId ? t('actionsSameTask') : t('actionsOtherTaskOwner')) +
+    (owner.status === 'paused' ? ' · ' + t('actionsNotifyPaused') : '') : '';
+  var deliveryBanner = card.deliveryIssue === 'retry'
+    ? t('actionsDeliveryRetry')
+    : (card.uncertain || []).length ? t('actionsDeliveryUncertain') : '';
+  if (ownerLabel || notice || deliveryBanner) {
+    content += '<div style="padding:0 16px 10px;font-size:12px;line-height:16px;color:var(--text-secondary)">' +
+      (ownerLabel ? '<div>' + prEsc(ownerLabel) + '</div>' : '') +
+      (notice ? '<div>' + prEsc(notice) + '</div>' : '') +
+      (deliveryBanner ? '<div style="color:var(--text-primary)">' + prEsc(deliveryBanner) + '</div>' : '') + '</div>';
+  }
+  return ACTIONS_CARD_STYLE + actionsFrame(content + actionsFooter(summaryHtml, moreBtn + refresh + primary) + drawer, ';overflow-wrap:anywhere');
+}
+
+var ACTIONS_SECONDARY = 'color:var(--text-secondary,#555);font-size:12px';
+function actionsNarrowGraphStyle(columns) {
+  return '@media(max-width:' + (columns * 126 + 28) + 'px){div[style*="--actions-columns:' + columns + ';"]{height:var(--small-height)}' +
+  'div[style*="--actions-columns:' + columns + ';"]>[style*="--actions-graph-node:"]{left:calc(var(--small-x) + 4px);top:var(--small-y);width:calc(var(--small-w) - 8px)}' +
+  'div[style*="--actions-columns:' + columns + ';"]>span[style*="--actions-wire-wide"]{display:none}' +
+  'div[style*="--actions-columns:' + columns + ';"]>span[style*="--actions-wire-small"]{display:block}' +
+  'div[style*="--actions-columns:' + columns + ';"]>[style*="--actions-graph-node:"]>[style*="--actions-node-label:"]{margin:auto}' +
+  'div[style*="--actions-columns:' + columns + ';"]>[style*="--actions-graph-node:"]{text-align:center;height:90px}' +
+  'div[style*="--actions-columns:' + columns + ';"]>[style*="--actions-graph-node:"]>[style*="--actions-node-stem:"]{display:block;position:absolute;bottom:0;left:50%;height:18px;border-left:1px solid var(--wire-color);pointer-events:none}' +
+  'div[style*="--actions-columns:' + columns + ';"]>[style*="--actions-graph-node:"]>[style*="--actions-stem-dashed:"]{border-left-style:dashed}}';
+}
+
+var ACTIONS_CARD_STYLE = '<style>' + PR_BASE_CSS +
+  'a{color:inherit;text-decoration:none}a:hover{text-decoration:underline;text-underline-offset:2px}' +
+  'div[style*="--actions-graph:1"]{position:relative;max-width:880px;height:var(--wide-height);margin-top:10px}' +
+  '[style*="--actions-graph-node:"]{display:block;min-width:0;min-height:44px;color:var(--text-primary);text-align:start;font-size:13px;line-height:16px}' +
+  '[style*="--actions-graph-node:"]>[style*="--actions-node-label:"]{display:flex;flex-direction:column;align-items:center;gap:4px;max-width:100%;padding:8px 3px 0;text-align:center;overflow-wrap:anywhere}' +
+  'button[style*="--actions-graph-node:"]:hover strong{text-decoration:underline;text-underline-offset:2px}' +
+  'div[style*="--actions-graph:1"]>[style*="--actions-graph-node:"]{position:absolute;z-index:1;left:var(--wide-x);top:var(--wide-y);width:var(--wide-w)}' +
+  'span[style*="--actions-wire-"]{position:absolute;display:block;color:var(--wire-color);pointer-events:none}' +
+  'span[style*="--actions-wire-small"],span[style*="--actions-node-stem:"]{display:none}' +
+  '@keyframes actionsRunSpin{to{transform:rotate(1turn)}}' +
+  'span[style*="--actions-run-arc:1"]{animation:actionsRunSpin 1.2s linear infinite;transform-origin:center}' +
+  '@media(prefers-reduced-motion:reduce){span[style*="--actions-run-arc:1"]{animation:none}}' +
+  [3, 4, 5, 6].map(actionsNarrowGraphStyle).join('') +
+  '</style>';
+
+function actionsPlayGlyph() {
+  return '<span aria-hidden="true" style="display:grid;place-items:center;width:16px;height:16px;border:1.6px solid currentColor;border-radius:50%">' +
+    '<span style="width:0;height:0;margin-left:1px;border-top:3px solid transparent;border-bottom:3px solid transparent;border-left:5px solid currentColor"></span></span>';
+}
+
+function actionsTone(state) {
+  if (state === 'success') return 'light-dark(#247448,#6bc48d)';
+  if (actionsFailed(state)) return 'light-dark(#ac302d,#ff8d85)';
+  if (state === 'waiting') return 'light-dark(#896311,#ecc26b)';
+  if (state === 'in_progress') return 'light-dark(#2660a5,#8ab8f3)';
+  return 'var(--text-secondary,#555)';
+}
+
+function actionsShortTitle(name) {
+  return (name || '').replace(/\b[0-9a-f]{40}\b/gi, function (sha) { return sha.slice(0, 8); });
+}
+
+// A cancellation can matter to a follow-up rule without being a failed job.
+function actionsJobFailed(state) {
+  return state === 'failure' || state === 'timed_out' || state === 'startup_failure';
+}
+
+function actionsJobStep(job) {
+  return job.steps.find(function (step) { return actionsJobFailed(step.state); }) ||
+    job.steps.find(function (step) { return step.state === 'in_progress'; });
+}
+
+function actionsJobLine(job) {
+  var step = actionsJobStep(job);
+  return '<strong style="white-space:pre-wrap">' + prEsc(job.name) + '</strong> · ' + prEsc(actionsLabel(job.state)) +
+    (step && step.name ? ' · ' + prEsc(step.name) : '');
+}
+
+function actionsJobsInOrder(run) {
+  return run.jobs.slice().sort(function (a, b) { return a.id - b.id; });
+}
+
+function actionsJobDuration(job, checkedAt) {
+  if (!job || !Number.isFinite(job.startedAt) || job.state === 'skipped') return '';
+  var end = Number.isFinite(job.completedAt) ? job.completedAt : job.state === 'in_progress' ? checkedAt : null;
+  if (!Number.isFinite(end) || end < job.startedAt) return '';
+  var seconds = Math.floor((end - job.startedAt) / 1000);
+  return seconds >= 60 ? t('actionsGraphMinutes', { minutes: Math.floor(seconds / 60), seconds: seconds % 60 }) :
+    t('actionsGraphSeconds', { seconds: seconds });
+}
+
+function actionsGraphState(node) {
+  var jobs = node.jobs;
+  if (!node.matrix) return jobs[0] && jobs[0].state || 'unknown';
+  var failure = jobs.find(function (job) { return actionsJobFailed(job.state); });
+  if (failure) return failure.state;
+  if (jobs.length && jobs.every(function (job) { return job.state === jobs[0].state; })) return jobs[0].state;
+  return jobs.some(function (job) { return job.state === 'in_progress'; }) ? 'in_progress' : 'unknown';
+}
+
+function actionsGraphWireColor(state) {
+  return state === 'skipped' ? 'var(--text-tertiary,#888)' :
+    'color-mix(in srgb,var(--text-tertiary,#888) 70%,light-dark(#4b8566,#75a591))';
+}
+
+function actionsDisclosureLabel(label, expanded) {
+  // Hosts that retain aria-label but strip aria-expanded still announce the state.
+  return expanded ? label + ' · ' + t('actionsExpanded') : label;
+}
+
+function actionsChevron(expanded) {
+  return '<span aria-hidden="true" style="display:inline-block;flex:none;width:6px;height:6px;margin:4px 4px 3px 1px;' +
+    'border-right:1.5px solid var(--text-tertiary);border-bottom:1.5px solid var(--text-tertiary);transform:rotate(' +
+    (expanded ? '45deg' : '-45deg') + ')"></span>';
+}
+
+var ACTIONS_ROW = 'display:flex;align-items:baseline;gap:5px;width:100%;min-height:28px;text-align:start;padding:3px 0;color:var(--text-primary);';
+
+function actionsStepCount(job) {
+  return Number.isInteger(job.stepTotal) && Number.isInteger(job.stepsDone)
+    ? t('actionsStepProgress', {finished:job.stepsDone, total:job.stepTotal})
+    : t('actionsStepUnknown');
+}
+
+function actionsSteps(job) {
+  return '<div style="margin-inline-start:16px">' + prEsc(actionsStepCount(job)) + '</div>';
+}
+
+function actionsJobRow(job, action, openId) {
+  var duration = actionsJobDuration(job);
+  var line = actionsJobLine(job) + (duration ? ' · ' + prEsc(duration) : '');
+  if (!job.steps.length) return '<div style="padding:4px 0;color:var(--text-primary)">' + line + '</div>';
+  var open = openId === job.id;
+  return prButton(action + job.id, actionsDisclosureLabel(job.name + ' · ' + actionsLabel(job.state), open), ACTIONS_ROW,
+    actionsChevron(open) + '<span>' + line + '</span>', ' aria-expanded="' + open + '"') + (open ? actionsSteps(job) : '');
+}
+
+function actionsStatusIcon(state, declaration) {
+  var tone = actionsTone(state === 'cancelled' ? null : state);
+  var stroke = '<span style="width:8px;border-top:1.5px solid currentColor;transform:rotate(-45deg)"></span>';
+  var mark = state === 'skipped' || state === 'cancelled' ? stroke : '';
+  if (actionsJobFailed(state)) mark = '<span style="display:grid;place-items:center"><span style="grid-area:1/1;width:8px;border-top:1.5px solid;transform:rotate(45deg)"></span><span style="grid-area:1/1;width:8px;border-top:1.5px solid;transform:rotate(-45deg)"></span></span>';
+  var iconStyle = 'display:inline-grid;place-items:center;flex:none;width:16px;height:16px;background:var(--surface-elevated);' +
+    'border:1.5px solid currentColor;border-radius:50%;color:' + tone + ';';
+  if (state === 'success') mark = '<span style="display:block;width:7px;height:4px;border-left:1.5px solid currentColor;' +
+    'border-bottom:1.5px solid currentColor;transform:translateY(-1px) rotate(-45deg)"></span>';
+  if (state === 'in_progress' || declaration) mark = '';
+
+  if (declaration) iconStyle += 'border-style:dashed;';
+  var icon = '<span aria-hidden="true" style="' + iconStyle + '">' + mark + '</span>';
+  if (state === 'in_progress') {
+    icon = '<span aria-hidden="true" style="display:inline-grid;place-items:center;flex:none;width:16px;height:16px;background:var(--surface-elevated);color:' + tone + '">' +
+      '<span style="--actions-run-arc:1;display:block;width:16px;height:16px;border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%"></span></span>';
+  }
+  return icon;
+}
+
+function actionsGraphNode(node, css, outgoing, expanded) {
+  var job = node.jobs[0];
+  var state = actionsGraphState(node);
+  var duration = !node.matrix && actionsJobDuration(job);
+  var counts = new Map();
+  node.jobs.forEach(function (item) { counts.set(item.state, (counts.get(item.state) || 0) + 1); });
+  var detail = node.matrix ? Array.from(counts, function (entry) { return actionsLabel(entry[0]) + ' ' + entry[1]; }).join(' · ') :
+    [actionsLabel(state), duration].filter(Boolean).join(' · ');
+  var labelTone = state === 'skipped' ? 'var(--text-secondary)' : 'var(--text-primary)';
+  if (node.declaration) detail = node.declaration;
+  var caption = node.declaration ? (node.declaration === t('actionsGraphNotStarted') ? '' : node.declaration) : (node.matrix ? detail : state === 'success' ? duration : actionsLabel(state));
+  var expandable = job && (node.jobs.length > 1 || job.steps.length);
+  var title = '<span style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;' +
+    (state === 'skipped' ? '' : 'font-weight:600') + '">' + (expandable ? actionsChevron(expanded) : '') + prEsc(node.name) + '</span>';
+  var icon = actionsStatusIcon(state, node.declaration);
+  var inner = '<span style="--actions-node-label:1;color:' + labelTone + '">' + icon + title +
+    (caption ? '<span style="color:var(--text-secondary);font-size:11px;' + (duration ? 'white-space:nowrap' : '') + '">' +
+      prEsc(caption) + '</span>' : '') + '</span>';
+  if (outgoing) inner += '<span style="--actions-node-stem:1;--wire-color:' + actionsGraphWireColor(state) +
+    (state === 'skipped' ? ';--actions-stem-dashed:1' : '') + '"></span>';
+  var style = '--actions-graph-node:1;' + css;
+  var label = node.name + ' · ' + (expandable && node.matrix && counts.size > 1 ? actionsLabel(state) : detail);
+  if (!expandable) return '<div role="img" aria-label="' + prEsc(label) + '" title="' + prEsc(label) + '" style="' + style + '">' + inner + '</div>';
+  return prButton('actions:graph:' + job.id, actionsDisclosureLabel(label, expanded), style, inner, ' aria-expanded="' + expanded + '"');
+}
+
+function actionsGraphLayout(graph) {
+  var depth = new Map();
+  var pending = graph.nodes.slice();
+  while (pending.length) {
+    var ready = pending.filter(function (node) {
+      return graph.edges.every(function (edge) { return edge[1] !== node.id || depth.has(edge[0]); });
+    });
+    if (!ready.length) return null;
+    for (var node of ready) {
+      var incoming = graph.edges.filter(function (edge) { return edge[1] === node.id; });
+      depth.set(node.id, Math.max(0, ...incoming.map(function (edge) { return depth.get(edge[0]) + 1; })));
+    }
+    pending = pending.filter(function (node) { return !depth.has(node.id); });
+  }
+  var layers = [];
+  for (var node of graph.nodes) (layers[depth.get(node.id)] ||= []).push(node);
+  if (layers.length > 6 || layers.some(function (layer) { return layer.length > 4; })) return null;
+  var columns = layers.length;
+  var points = new Map();
+  layers.forEach(function (layer, col) {
+    layer.sort(function (a, b) { return Number(actionsGraphState(a) === 'skipped') - Number(actionsGraphState(b) === 'skipped'); });
+    var left = col * 100 / columns;
+    var width = 100 / columns;
+    layer.forEach(function (node, row) {
+      points.set(node.id, { col: col, row: row, count: layer.length, left: left, width: width, state: actionsGraphState(node) });
+    });
+  });
+  // A shared corner denotes a fork or join. Label verified dependencies
+  // explicitly when overlapping diagonal routes could imply a false join.
+  var wires = new Map();
+  var bypasses = [];
+  for (var edge of graph.edges) {
+    var from = points.get(edge[0]);
+    var to = points.get(edge[1]);
+    if (to.col !== from.col + 1) {
+      if (layers.some(function (layer) { return layer.length !== 1; }) ||
+          bypasses.some(function (span) { return from.col < span[1] && to.col > span[0]; })) return null;
+      bypasses.push([from.col, to.col]);
+      continue;
+    }
+    if (!wires.has(from.col)) wires.set(from.col, []);
+    wires.get(from.col).push(edge);
+  }
+  for (var routes of wires.values()) {
+    if (new Set(routes.map(function (edge) { return edge[0]; })).size > 1 &&
+        new Set(routes.map(function (edge) { return edge[1]; })).size > 1 &&
+        routes.some(function (edge) {
+          var from = points.get(edge[0]);
+          var to = points.get(edge[1]);
+          return from.row !== to.row || from.count !== to.count;
+        })) return null;
+  }
+  return { layers: layers, points: points, bypass: bypasses.length > 0 };
+}
+
+function actionsGraphWire(from, to) {
+  var stroke = '1px ' + (from.state === 'skipped' ? 'dashed' : 'solid') + ' currentColor';
+  var common = ';--wire-color:' + actionsGraphWireColor(from.state);
+  function piece(variant, css) {
+    return '<span style="--actions-wire-' + variant + ':1' + common + ';' + css + '"></span>';
+  }
+  var fromY = from.row * 90 + 16;
+  var toY = to.row * 90 + 16;
+  var fromCenter = from.left + from.width / 2;
+  var toCenter = to.left + to.width / 2;
+  var width = toCenter - fromCenter;
+  if (to.col > from.col + 1) {
+    // Route a nonadjacent prerequisite outside the row. Distinct endpoints
+    // at a shared job keep incoming and outgoing arcs visibly separate.
+    var startX = fromCenter;
+    var endX = toCenter;
+    var startY = from.col * 104 + 16;
+    var endY = to.col * 104 + 16;
+    return piece('wide', 'left:' + startX + '%;top:-4px;width:' + (endX - startX) +
+      '%;height:20px;border:1px solid currentColor;border-bottom:0;border-radius:6px 6px 0 0') +
+      piece('small', 'right:0;top:' + startY + 'px;width:50%;height:' + (endY - startY) +
+      'px;border:1px solid currentColor;border-left:0;border-radius:0 6px 6px 0');
+  }
+  var wide;
+  if (fromY === toY) {
+    wide = piece('wide', 'left:calc(' + fromCenter + '% + 8px);top:' + fromY + 'px;width:' + 'calc(' + width + '% - 16px);border-top:' + stroke);
+  } else {
+    // Two rounded bends turn a lower branch smoothly into the main line.
+    var bottom = Math.max(fromY, toY);
+    var top = Math.min(fromY, toY);
+    var middle = (top + bottom) / 2;
+    var up = fromY > toY;
+    var sourceSide = up ? 'bottom' : 'top';
+    var targetSide = up ? 'top' : 'bottom';
+    wide = piece('wide', 'left:calc(' + fromCenter + '% + 8px);top:' + fromY +
+      'px;width:calc(' + (width / 2) + '% - 24px);border-top:' + stroke) +
+      piece('wide', 'left:calc(' + (fromCenter + width / 2) + '% - 8px);top:' + (up ? middle : top) +
+        'px;width:16px;height:' + (middle - top + 1) + 'px;border-' + sourceSide + ':' + stroke +
+        ';border-right:' + stroke + ';border-' + sourceSide + '-right-radius:16px') +
+      piece('wide', 'left:calc(' + (fromCenter + width / 2) + '% + 7px);top:' + (up ? top : middle) +
+        'px;width:calc(' + (width / 2) + '% - 15px);height:' + (middle - top + 1) + 'px;border-' + targetSide + ':' + stroke +
+        ';border-left:' + stroke + ';border-' + targetSide + '-left-radius:16px');
+  }
+  var fromX = (from.row + 0.5) * 100 / from.count;
+  var toX = (to.row + 0.5) * 100 / to.count;
+  var start = from.col * 104 + 90;
+  var end = to.col * 104 + 7;
+  var bend = (start + end) / 2;
+  return wide + piece('small', 'left:' + fromX + '%;top:' + start + 'px;height:' + (bend - start) + 'px;border-left:' + stroke) +
+    piece('small', 'left:' + Math.min(fromX, toX) + '%;top:' + bend + 'px;width:calc(' +
+      Math.abs(toX - fromX) + '% + 1px);border-top:' + stroke) +
+    piece('small', 'left:' + toX + '%;top:' + bend + 'px;height:' + (end - bend) + 'px;border-left:' + stroke);
+}
+
+function actionsGraphView(card, graph, layout) {
+  var columns = layout.layers.length;
+  var rows = Math.max(...layout.layers.map(function (layer) { return layer.length; }));
+  var wires = graph.edges.map(function (edge) {
+    return actionsGraphWire(layout.points.get(edge[0]), layout.points.get(edge[1]));
+  }).join('');
+  var content = '<div style="--actions-graph:1;' + (columns > 2 ? '--actions-stacks:1;--actions-columns:' + columns + ';' : '') + '--wide-height:' +
+    (rows * 90) + 'px;--small-height:' + (columns * 104 - 8) + 'px">' + wires + graph.nodes.map(function (node) {
+    var point = layout.points.get(node.id);
+    return actionsGraphNode(node, '--wide-x:' + point.left + '%;--wide-y:' + (point.row * 90) +
+      'px;--wide-w:' + point.width + '%;--small-x:' + (point.row * 100 / point.count) + '%;--small-y:' +
+      (point.col * 104) + 'px;--small-w:' + (100 / point.count) + '%',
+    graph.edges.some(function (edge) { return edge[0] === node.id; }), card.graphSelection === node.id);
+  }).join('') + '</div>';
+  var selected = graph.nodes.find(function (node) { return node.id === card.graphSelection; });
+  if (selected && selected.jobs.length && (selected.jobs.length > 1 || selected.jobs[0].steps.length)) {
+    var first = selected.jobs[0];
+    var header = '<strong style="white-space:pre-wrap">' + prEsc(selected.name) + '</strong>';
+    var page = card.graphMemberPage || 0;
+    content += '<div style="margin:8px 0;padding:8px 10px;border:1px solid var(--border-default);border-radius:8px;' +
+      ACTIONS_SECONDARY + '">' + header + (selected.jobs.length === 1 ? actionsSteps(first) :
+      selected.jobs.slice(page * 12, (page + 1) * 12).map(function (job) {
+        return actionsJobRow(job, 'actions:membersteps:', card.graphOpenJob);
+      }).join('')) + (page > 0 ? actionsButton('actions:member:' + (page - 1), t('actionsGraphPrev'), 'secondary') : '') +
+      ((page + 1) * 12 < selected.jobs.length ? actionsButton('actions:member:' + (page + 1), t('actionsGraphNext'), 'secondary') : '') + '</div>';
+  }
+  return content;
+}
+
+function actionsClipLabel(text, max) {
+  var s = String(text || '');
+  return s.length > max ? s.slice(0, max - 1) + '…' : s;
+}
+
+function actionsApproxBytes(html) {
+  return html.replace(/[^\x00-\x7f]/g, '...').length;
+}
+
+function actionsCompactJobRow(job, checkedAt, openId) {
+  var duration = actionsJobDuration(job, checkedAt);
+  var step = actionsJobStep(job);
+  var displayName = actionsClipLabel(job.name, 120);
+  var tail = [actionsLabel(job.state), step && step.name && actionsClipLabel(step.name, 120), duration].filter(Boolean).join(' · ');
+  var rowBody = actionsStatusIcon(job.state) +
+    '<strong style="color:var(--text-primary);font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere">' + prEsc(displayName) + '</strong>' +
+    (tail ? '<span style="color:var(--text-secondary)"> · ' + prEsc(tail) + '</span>' : '');
+  if (!job.steps.length) {
+    return '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-height:28px;padding:3px 0">' + rowBody + '</div>';
+  }
+  var open = openId === job.id;
+  var aria = actionsClipLabel(actionsDisclosureLabel(displayName + ' · ' + actionsLabel(job.state), open), 120);
+  return prButton('actions:detailsteps:' + job.id, aria,
+    'display:flex;align-items:center;flex-wrap:wrap;gap:6px;width:100%;min-height:28px;text-align:start;padding:3px 0;color:var(--text-primary);',
+    actionsChevron(open) + rowBody, ' aria-expanded="' + open + '"') + (open ? actionsSteps(job) : '');
+}
+
+function actionsDeclaredNodeRow(node) {
+  var displayName = actionsClipLabel(node.name, 120);
+  return '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-height:28px;padding:3px 0">' +
+    actionsStatusIcon('unknown', node.declaration) +
+    '<span style="color:var(--text-primary);font-weight:500;white-space:pre-wrap">' + prEsc(displayName) + '</span>' +
+    (node.declaration ? '<span style="color:var(--text-secondary)"> · ' + prEsc(node.declaration) + '</span>' : '') + '</div>';
+}
+
+function actionsBoundedCompactList(jobs, declaredNodes, checkedAt, openId) {
+  var out = '';
+  var bytes = 0;
+  var truncated = false;
+  for (var i = 0; i < jobs.length; i++) {
+    var rowHtml = actionsCompactJobRow(jobs[i], checkedAt, openId);
+    bytes += actionsApproxBytes(rowHtml);
+    if (bytes > 13500) { truncated = true; break; }
+    out += rowHtml;
+  }
+  if (!truncated) {
+    for (var j = 0; j < declaredNodes.length; j++) {
+      var nodeHtml = actionsDeclaredNodeRow(declaredNodes[j]);
+      bytes += actionsApproxBytes(nodeHtml);
+      if (bytes > 13500) { truncated = true; break; }
+      out += nodeHtml;
+    }
+  }
+  return out + (truncated ? '<div>' + prEsc(t('actionsPartial')) + '</div>' : '');
+}
+
+function actionsJobSelection(run, selection, page, openId) {
+  var jobs = actionsJobsInOrder(run);
+  if (selection !== 'all' && selection !== 'more') {
+    jobs = jobs.filter(function (job) { return String(job.id) === selection; });
+  }
+  var size = 12;
+  var offset = Math.max(0, Math.min((page || 0) * size, Math.floor((jobs.length - 1) / size) * size));
+  var lines = jobs.slice(offset, offset + size).map(function (job) {
+    return actionsJobRow(job, 'actions:detailsteps:', openId);
+  }).join('');
+  return lines + (jobs.length > size ? '<div>' + (offset + 1) + '–' + Math.min(offset + size, jobs.length) + '/' + jobs.length +
+    (offset > 0 ? actionsButton('actions:jobpage:' + (offset / size - 1), '‹', 'secondary') : '') +
+    (offset + size < jobs.length ? actionsButton('actions:jobpage:' + (offset / size + 1), '›', 'secondary') : '') + '</div>' : '');
+}
+
+function actionsDetailsJobs(run) {
+  var groups = new Map();
+  var attention = [];
+  for (var job of run.jobs) {
+    if (actionsJobFailed(job.state) || job.state === 'in_progress' || job.state === 'waiting' || job.state === 'action_required') {
+      attention.push(job);
+    } else {
+      if (!groups.has(job.state)) groups.set(job.state, []);
+      groups.get(job.state).push(job.name);
+    }
+  }
+  var lines = '';
+  var bytes = 0;
+  function appendLine(html) {
+    bytes += html.replace(/[^\x00-\x7f]/g, '...').length;
+    if (bytes > 20000) return false;
+    lines += '<div style="padding:3px 0">' + html + '</div>';
+    return true;
+  }
+  var partial = !run.complete;
+  var sortedAttention = attention.sort(function (a, b) { return Number(actionsJobFailed(b.state)) - Number(actionsJobFailed(a.state)); });
+  if (sortedAttention.length > 8) partial = true;
+  for (var job of sortedAttention.slice(0, 8)) {
+    var steps = job.steps.filter(function (step) { return actionsJobFailed(step.state) || step.state === 'in_progress'; });
+    var html = '<strong style="color:var(--text-primary)">' + prEsc(job.name) + '</strong> · ' + prEsc(actionsLabel(job.state));
+    for (var step of steps.slice(0, 3)) html += '<div style="margin-inline-start:12px">' + prEsc(step.name) + ' · ' + prEsc(actionsLabel(step.state)) + '</div>';
+    if (!appendLine(html)) { partial = true; break; }
+  }
+  for (var pair of groups) {
+    var names = pair[1];
+    var preview = names.slice(0, 8).map(prEsc).join(' / ') + (names.length > 8 ? ' …' : '');
+    if (!appendLine('<strong style="color:var(--text-primary)">' + prEsc(actionsLabel(pair[0])) + ' (' + names.length + ')</strong>　' + preview)) {
+      partial = true;
+      break;
+    }
+  }
+  return lines + (partial ? '<div>' + prEsc(t('actionsPartial')) + '</div>' : '');
+}
+
+function actionsRuleReason(reason) {
+  switch (reason) {
+    case 'idle': return t('actionsRuleIdle');
+    case 'filtered': return t('actionsRuleFiltered');
+    case 'allowed': return t('actionsRuleAllowed');
+    case 'awaiting receipt': return t('actionsRuleAwaitingReceipt');
+    case 'delivery uncertain': return t('actionsRuleDeliveryUncertain');
+    case 'retry deferred': return t('actionsRuleRetryDeferred');
+    case 'gh-auth': return t('actionsGhAuth');
+  }
+  if (typeof reason === 'string' && /^REST backoff(?: |$)/.test(reason)) return t('actionsRuleRateLimited');
+  if (typeof reason === 'string' && /^(Rule |Choose a local rule|Custom rule requires)/.test(reason)) return t('actionsRuleScriptFailed');
+  return t('actionsRuleCheckFailed');
+}
+
+function actionsDetails(card) {
+  var run = card.countView || card.snapshot;
+  var single = actionsSingleJob(card);
+  var metadata = [card.repo, card.runId && '#' + card.runId, run && run.branch, card.sha && card.sha.slice(0, 8)];
+  var lines = '';
+  if (single && actionsJobFailed(single.state)) {
+    var failedStep = single.failedStep || (actionsJobStep(single) || {}).name;
+    if (failedStep) lines += '<div>' + prEsc(t('actionsFailedStep', {step:failedStep})) + '</div>';
+  }
+  if (run && !card.countView) {
+    if (run.name && actionsShortTitle(run.name) !== run.name) {
+      lines += '<div style="margin-bottom:8px">' + prEsc(t('actionsOriginalTitle')) + ' ' + prEsc(run.name) + '</div>';
+    }
+    if (!single) {
+      var graph = actionsBindGraph(card);
+      var declaredNodes = graph.nodes.filter(function (node) { return node.declaration && !node.jobs.length; });
+      // Only offer DAG layout when at least 2 verified nodes exist (never a 1x1 graph void).
+      var dagLayout = graph.nodes.length >= 2 && !graph.partial ? actionsGraphLayout(graph) : null;
+      var dagHtml = dagLayout ? actionsGraphView(card, graph, dagLayout) : '';
+      if (dagHtml && actionsApproxBytes(dagHtml) > 14500) {
+        dagLayout = null;
+        dagHtml = '';
+      }
+      var isDag = Boolean(dagLayout && card.viewMode === 'dag');
+      var showAllJobs = !isDag && run.jobs.length > 12;
+      if (dagLayout || showAllJobs) {
+        lines += '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">' +
+          (dagLayout ? '<div style="display:inline-flex;flex:none;gap:2px;padding:2px;border-radius:9999px;background:var(--surface-chip)">' +
+            prSegment('actions:view:list', t('actionsViewList'), !isDag, prEsc(t('actionsViewList'))) +
+            prSegment('actions:view:dag', t('actionsViewDag'), isDag, prEsc(t('actionsViewDag'))) +
+          '</div>' : '') +
+          (showAllJobs ? actionsButton('actions:jobs:all', t('actionsAllJobs'), 'secondary', card.jobSelection === 'all') : '') +
+        '</div>';
+      }
+      if (isDag) {
+        lines += dagHtml;
+      } else if (card.jobSelection) {
+        lines += actionsJobSelection(run, card.jobSelection, card.jobPage, card.detailOpenJob);
+      } else if (run.jobs.length > 12) {
+        lines += actionsDetailsJobs(run);
+      } else if (run.jobs.length > 0 || declaredNodes.length > 0) {
+        lines += actionsBoundedCompactList(actionsJobsInOrder(run), declaredNodes, run.checkedAt, card.detailOpenJob);
+      }
+    }
+    if (run.attempt > 1 || card.previousAttempt) {
+      var history = [t('actionsAttempt', { attempt: run.attempt }), actionsLabel(run.state)];
+      if (card.previousAttempt) history.push(t('actionsAttempt', { attempt: card.previousAttempt.attempt }), actionsLabel(card.previousAttempt.state));
+      lines += '<div style="margin-top:8px">' + prEsc(history.join(' · ')) + '</div>';
+    }
+  }
+  lines += '<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border-default)">' +
+    prEsc(metadata.filter(Boolean).join(' · ')) + '</div>';
+  if (run && run.checkedAt) lines += '<div>' + prEsc(t('actionsLastChecked')) + ' ' +
+    prEsc(new Date(run.checkedAt).toLocaleString(currentLocale(), { month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false })) + '</div>';
+  if (card.ruleLastResult) lines += '<div>' + prEsc(t('actionsRuleDecision', {result:actionsRuleReason(card.ruleLastResult.reason)})) + '</div>';
+  var uncertain = card.uncertain || [];
+  if (uncertain.length) lines += '<div style="margin-top:8px">' + prEsc(t('actionsDeliveryUncertain')) + '</div>' +
+    uncertain.slice(0, 8).map(function (event) { return '<div>' + prEsc(event.text) + '</div>'; }).join('');
+  var pending = card.pending || [];
+  if (pending.length) lines += '<div style="margin-top:11px;color:var(--text-primary,#191919);font-weight:600">' + prEsc(card.deliveryIssue === 'retry' ? t('actionsDeliveryRetry') : t('actionsPending')) + '</div>' +
+    pending.slice(0, 8).map(function (event) { return '<div style="padding:3px 0">' + prEsc(event.text) + '</div>'; }).join('') +
+    '<div style="margin-top:4px">' + prEsc(t('actionsFollowApprovalNotice')) + '</div>' +
+    actionsButton('actions:ack', t('actionsAck'), 'secondary');
+  return '<div style="border-top:1px solid var(--border-default,#ddd);padding:12px 16px;' + ACTIONS_SECONDARY + '"><div style="max-height:360px;overflow:auto;overscroll-behavior:contain">' + lines + '</div></div>';
+}
+
+function actionsButton(action, label, appearance, expanded) {
+  var inner = prEsc(label);
+  var attributes = typeof expanded === 'boolean' ? ' aria-expanded="' + expanded + '"' : '';
+  if (appearance === 'primary') return prButton(action, label, PR_PILL + PR_CTA_STYLE, inner, ' data-ghost-primary');
+  return prButton(action, attributes ? actionsDisclosureLabel(label, expanded) : label, 'display:inline-flex;align-items:center;height:32px;padding:0 7px;gap:4px;border-radius:9999px;font-size:12px;font-weight:500;color:var(--text-secondary);--hover:' + PR_HOVER, (attributes ? actionsChevron(expanded) : '') + inner, attributes);
+}
+
+/** 声明高度宁低勿高，宿主按内容量高只会往上调，避免卡片底部留白。 */
+function actionsCardHeight(card, settings) {
+  var h = 118;
+  var hasBanner = Boolean(card.followOwner || (card.note && card.note !== t('actionsFollowApprovalNotice')) ||
+    card.deliveryIssue === 'retry' || (card.uncertain || []).length);
+  if (hasBanner) h += 26;
+  if (card.settingsOpen) {
+    h += (!settings || settings.unreadable) ? 120 : 280;
+  } else if (card.more) {
+    var hasDagView = card.viewMode === 'dag' && !actionsSingleJob(card) && card.snapshot && !card.countView;
+    h += hasDagView ? 240 : 180;
+  }
+  return Math.min(640, h);
+}
+
+async function actionsDraw(card, sourceCallId, settings) {
+  await actionsCardFile(card.id, card);
+  await actionsPublishCheckpoint(card).catch(function () {});
+  actionsWatchDecision(card);
+  var activeSettings = settings;
+  if (!activeSettings && card.settingsOpen) {
+    activeSettings = await readActionsSettings();
+  }
+  var html = actionsRender(card, activeSettings);
+  // Ghost v2 displays the compositor-safe animated document only while the
+  // card is working. Terminal reads and pages without running icons stay static.
+  var working = card.snapshot && !card.snapshot.terminal && html.includes('style="--actions-run-arc:1;');
+  var msg = { type: 'card-update', callId: card.id, v: 2, state: working ? 'working' : 'done', html: html,
+    height: actionsCardHeight(card, activeSettings) };
+  if (sourceCallId && sourceCallId !== card.id) msg.sourceCallId = sourceCallId;
+  var receipt = await cindy.send(msg);
+  if (receipt && receipt.ok === false) throw new Error(t('actionsUnavailable'));
+}
+
+async function actionsRefresh(card, callId, loadGraph, startingFollow) {
+  card.note = '';
+  await actionsRefreshOwner(card);
+  var ownedSchedule = null;
+  if (card.scheduleId) {
+    try {
+      var schedule = await prSchedule('schedule_get', { id: card.scheduleId });
+      if (await ownsActionsSchedule(schedule, card, card.scheduleId)) {
+        card.following = schedule.status === 'active';
+        card.followUnknown = false;
+        ownedSchedule = schedule;
+      } else {
+        card.following = false;
+        card.followUnknown = Boolean(schedule);
+      }
+    } catch (_) {
+      card.followUnknown = true;
+    }
+  }
+  if (card.following) {
+    try { actionsApplyDecision(card, await actionsReadDecision(card)); } catch (_) {}
+    await actionsReconcileDelivery(card);
+  }
+  var fresh = false;
+  try {
+    if (!card.retryAt || Date.now() >= card.retryAt) {
+      card.retryAt = null;
+      await actionsSnapshot(card, callId, loadGraph, startingFollow);
+      fresh = true;
+    } else {
+      card.note = formatRateLimitNote(card.retryAt);
+    }
+  } catch (error) {
+    card.note = String(error.message || t('actionsUnavailable')).slice(0, 240);
+    if (error.retryAt) card.retryAt = error.retryAt;
+  }
+  if (card.following && fresh) await actionsCollectNotices(card);
+  if (card.following && ownedSchedule) await actionsSyncCadence(card, ownedSchedule);
+  return fresh;
+}
+
+function actionsEventText(event) {
+  if (event.kind === 'approval') return t('actionsApproval');
+  if (event.kind === 'job_failure') {
+    if (event.state === 'cancelled') return t('actionsCancelledJob', {job:event.jobName});
+    return t('actionsFailedJobs', {jobs:event.jobName}) + (event.step ? ' · ' + event.step : '');
+  }
+  if (event.kind === 'run_finished') return t('actionsRunResult', {state:actionsLabel(event.state)});
+  return actionsLabel(event.state);
+}
+
+async function actionsCollectNotices(card) {
+  var observed = card.followRule === 'final' && card.countView
+    ? Object.assign({jobs:[]}, card.countView) : card.snapshot;
+  if (!card.followRule || !observed) return;
+  var result = await cindy.node.request({method:'actionsEvents',params:{run:observed}});
+  if (!result || !Array.isArray(result.result)) throw new Error(t('actionsUnavailable'));
+  var record = await actionsReadDecision(card);
+  actionsApplyDecision(card, record);
+  card.ruleFinal = result.result.find(function (event) { return event.final; }) || null;
+  var stored = new Set((card.notified || []).concat((card.pending || []).map(function (event) { return event.id; }),
+    (card.uncertain || []).map(function (event) { return event.id; }), card.ruleFiltered || []));
+  var candidates = new Map();
+  for (var event of (card.ruleCandidates || []).concat(result.result)) {
+    if (!stored.has(event.id) && (card.followRule !== 'final' || event.final)) candidates.set(event.id,event);
+  }
+  card.ruleCandidates = Array.from(candidates.values());
+  if (card.followRule !== 'custom') {
+    card.pending = (card.pending || []).concat(result.result.filter(function (event) {
+      return !stored.has(event.id) && (card.followRule === 'exceptions' || event.final);
+    }).map(function (event) { return {id:event.id,text:actionsEventText(event)}; }));
+  }
+}
+
+function actionsTargetFinished(card) {
+  return Boolean((card.countView || card.snapshot || {}).terminal);
+}
+
+async function actionsStart(card, fresh, eff) {
+  if (card.following && !card.followUnknown) return 'active';
+  if (card.followOwner) return 'existing_task';
+  if (!fresh) return 'unverified';
+  if (actionsTargetFinished(card)) return 'finished';
+  card.followRule = card.followRule || (eff && !eff.unreadable && eff.notifyRule) || 'exceptions';
+  await actionsCardFile(card.id, card);
+  try {
+    var owner = await actionsFollow(card, true, eff && !eff.unreadable ? eff.notifyModel : undefined);
+    card.followUnknown = false;
+    if (owner) {
+      card.followOwner = owner;
+      card.note = '';
+      return 'existing_task';
+    }
+    await actionsCollectNotices(card);
+    return 'active';
+  } catch (error) {
+    card.following = false;
+    card.followUnknown = error.followState !== 'checkpoint_failed';
+    card.note = String(error.message || t('actionsScheduleUnavailable')).slice(0, 200);
+    return error.followState || 'unverified';
+  }
+}
+
+function shouldFinishActionsFollow(card) {
+  if (!card.following || card.followUnknown || !card.scheduleId || (card.pending || []).length) return false;
+  var terminal = card.ruleFinal;
+  return Boolean(terminal && (card.notified || []).concat(card.ruleFiltered || [],
+    (card.uncertain || []).map(function (event) { return event.id; })).includes(terminal.id));
+}
+
+async function actionsFinishFollow(card, callId, fresh) {
+  if (!fresh || !shouldFinishActionsFollow(card)) return true;
+  // A rerun can start before settlement. Check its attempt and conclusion,
+  // then re-read this card's exact schedule before pausing it.
+  try {
+    var latest = await actionsReadRun(card, callId);
+    if (latest.status !== 'completed' || latest.run_attempt + ':final:' + actionsResult(latest) !== card.ruleFinal.id) return true;
+    await actionsPause(card, card.scheduleId);
+    return true;
+  } catch (_) {
+    // The checkpoint leaves this round eligible if pause could not be verified.
+    return false;
+  }
+}
+
+// Decisions can change without an Agent turn (filtered final, route
+// refusal, or exhausted delivery retries). Observe only local state on idle.
+var actionsRuleTimers = new Map();
+// App delivery can start or stop without any check running, so the idle watch
+// also rereads the schedule's delivery state, at most once per five minutes.
+var actionsCadenceChecks = new Map();
+function actionsWatchDecision(card) {
+  if (!card.following || card.followUnknown || !card.scheduleId) {
+    if (actionsRuleTimers.has(card.id)) clearTimeout(actionsRuleTimers.get(card.id));
+    actionsRuleTimers.delete(card.id);
+    actionsCadenceChecks.delete(card.id);
+    return;
+  }
+  if (actionsRuleTimers.has(card.id)) return;
+  var id = card.id, scheduleId = card.scheduleId, sessionId = card.sessionId;
+  var timer = setTimeout(function () {
+    enqueueActions(async function () {
+      var saved = await actionsCardFile(id);
+      if (!saved || !saved.following || saved.scheduleId !== scheduleId || saved.sessionId !== sessionId) return null;
+      var record = await actionsReadDecision(saved);
+      if (!record || !record.lastResult || record.lastResult.at === (saved.observedDecisionAt || 0)) {
+        if (Date.now() - (actionsCadenceChecks.get(id) || 0) >= ACTIONS_POLL_MS) {
+          actionsCadenceChecks.set(id, Date.now());
+          var current = await prSchedule('schedule_get', {id:scheduleId});
+          if (await ownsActionsSchedule(current,saved,scheduleId) && current.status === 'active') await actionsSyncCadence(saved,current);
+        }
+        return saved;
+      }
+      var row = await prSchedule('schedule_get', {id:scheduleId});
+      if (!await ownsActionsSchedule(row,saved,scheduleId) || row.status !== 'active') return null;
+      var before = JSON.stringify([saved.pending,saved.uncertain,saved.ruleLastResult && saved.ruleLastResult.reason,saved.deliveryIssue]);
+      actionsApplyDecision(saved,record);
+      var delivered = await actionsReconcileDelivery(saved);
+      if (record.terminal) saved.ruleFinal = {id:record.terminal};
+      var settle = shouldFinishActionsFollow(saved);
+      if (settle) {
+        // Refresh terminal status for display before pausing, without
+        // dropping the retained outcome if GitHub is temporarily unavailable.
+        var fresh = await actionsRefresh(saved);
+        if (fresh) await actionsFinishFollow(saved,undefined,true);
+        if (!fresh || saved.following && shouldFinishActionsFollow(saved)) return saved;
+      } else {
+        // The refresh above already did this for a settling follow.
+        await actionsSyncCadence(saved,row);
+      }
+      saved.observedDecisionAt = record.lastResult.at;
+      await actionsCardFile(id,saved);
+      if (settle || delivered || before !== JSON.stringify([saved.pending,saved.uncertain,saved.ruleLastResult && saved.ruleLastResult.reason,saved.deliveryIssue])) {
+        await actionsDraw(saved);
+      }
+      return saved;
+    }).then(function (saved) {
+      actionsRuleTimers.delete(id);
+      if (saved) actionsWatchDecision(saved);
+    }, function () {
+      actionsRuleTimers.delete(id);
+      actionsWatchDecision(card);
+    });
+  }, 60000);
+  if (timer && typeof timer.unref === 'function') timer.unref();
+  actionsRuleTimers.set(id,timer);
+}
+
+var actionsReceiptChecks = new Set();
+var ACTIONS_RECEIPT_DELAYS = [2000, 4000, 8000, 16000, 30000, 60000];
+
+// The host finalizes a schedule receipt after the reporting tool has returned.
+// Recheck only this subscription, for a bounded window, using the same public
+// scheduler calls as manual refresh. The persisted gate still covers restarts.
+function actionsWatchReceipts(card) {
+  if (!card.following || card.followUnknown || !card.scheduleId ||
+      !(card.pending || []).length || actionsReceiptChecks.has(card.id)) return;
+  var id = card.id;
+  var scheduleId = card.scheduleId;
+  var sessionId = card.sessionId;
+  actionsReceiptChecks.add(id);
+  function check(index) {
+    if (index === ACTIONS_RECEIPT_DELAYS.length) {
+      actionsReceiptChecks.delete(id);
+      return;
+    }
+    var timer = setTimeout(function () {
+      enqueueActions(async function () {
+        var current = await actionsCardFile(id);
+        if (!current || !current.following || current.followUnknown ||
+            current.scheduleId !== scheduleId || current.sessionId !== sessionId) return true;
+        var schedule = await prSchedule('schedule_get', { id: scheduleId });
+        if (!await ownsActionsSchedule(schedule, current, scheduleId)) return true;
+        if (schedule.status === 'paused') {
+          current.following = false;
+          await actionsDraw(current);
+          return true;
+        }
+        if (schedule.status !== 'active') return true;
+        var delivered = await actionsReconcileDelivery(current);
+        // Persist receipt before pausing, then publish only the final card
+        // state. The host rate-limits two consecutive card updates.
+        if (delivered) await actionsCardFile(id, current);
+        var done = !(current.pending || []).length && await actionsFinishFollow(current, undefined, true);
+        if (delivered || !current.following) await actionsDraw(current);
+        return done;
+      }).then(function (done) {
+        if (done) actionsReceiptChecks.delete(id);
+        else check(index + 1);
+      }, function () { check(index + 1); });
+    }, ACTIONS_RECEIPT_DELAYS[index]);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+  }
+  check(0);
+}
+
+function actionsPlainSummary(card) {
+  var run = card.countView || card.snapshot;
+  if (!run) return card.note || '';
+  var heading = actionsShortTitle(run.name) || 'GitHub Actions';
+  var stateText = actionsLabel(run.approval ? 'waiting' : run.state);
+  var parts = [heading, stateText];
+  if (run.approval) parts.push(t('actionsApproval'));
+  var single = actionsSingleJob(card);
+  if (single) {
+    var seg = [single.name, actionsLabel(single.state), actionsStepCount(single), actionsJobDuration(single, run.checkedAt)].filter(Boolean);
+    parts.push(seg.join(' · '));
+    if (actionsJobFailed(single.state)) {
+      var fStep = single.failedStep || (actionsJobStep(single) || {}).name;
+      if (fStep) parts.push(t('actionsFailedStep', { step: fStep }));
+    }
+  } else if (card.countView) {
+    if (Number.isSafeInteger(card.countView.done)) {
+      parts.push(t('actionsObservedProgress', { finished: card.countView.done, total: card.countView.total }));
+    } else if (card.countView.total !== null) {
+      parts.push(card.countView.terminal
+        ? t('actionsGraphJobs', { count: card.countView.total })
+        : t('actionsCurrentCount', { count: card.countView.total }));
+    }
+  } else if (Array.isArray(run.jobs)) {
+    var finished = run.jobs.filter(function (job) {
+      return ['success', 'failure', 'cancelled', 'skipped', 'timed_out', 'startup_failure', 'stale', 'neutral', 'action_required'].includes(job.state);
+    }).length;
+    var total = run.complete ? run.jobs.length : run.reportedTotal;
+    var vals = { finished: finished, total: Number.isSafeInteger(total) ? total : '?' };
+    parts.push(run.complete && run.terminal ? t('actionsJobProgress', vals) : t('actionsObservedProgress', vals));
+    var failed = run.jobs.filter(function (job) { return actionsJobFailed(job.state); });
+    if (failed.length) {
+      var step = failed[0].failedStep || (actionsJobStep(failed[0]) || {}).name;
+      parts.push(t('actionsFailedJobs', { jobs: failed[0].name }) + (step ? ' · ' + step : ''));
+    }
+  }
+  return parts.filter(Boolean).join(' · ');
+}
+
+async function actionsCardTool(args, callId) {
+  var sessionId = args.session_context && args.session_context.session_id;
+  if (!sessionId || typeof callId !== 'string' || !ACTIONS_CARD_ID.test(callId) ||
+      (args.follow !== undefined && typeof args.follow !== 'boolean') ||
+      (args.triggered !== undefined && typeof args.triggered !== 'boolean')) return fail(t('actionsInvalid'));
+  var card;
+  var existingCard = null;
+  if (args.card_id) {
+    card = await actionsCardFile(args.card_id);
+    if (!card || card.sessionId !== sessionId || !card.runId ||
+        args.run_url || args.repo || args.run_id || args.head_sha) return fail(t('actionsInvalid'));
+    existingCard = card;
+  } else {
+    var repo = actionsRepo(args.repo);
+    var runId = args.run_id;
+    if (args.run_url !== undefined) {
+      var match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/actions\/runs\/([1-9]\d*)\/?(?:[?#][^\s]*)?$/i.exec(prText(args.run_url));
+      if (!match || args.repo !== undefined || runId !== undefined) return fail(t('actionsInvalid'));
+      repo = actionsRepo(match[1]);
+      runId = Number(match[2]);
+    }
+    if (!repo || !Number.isSafeInteger(runId) || runId < 1 ||
+        (args.head_sha && !ACTIONS_SHA.test(args.head_sha))) return fail(t('actionsInvalid'));
+    card = { id: callId, sessionId: sessionId, repo: repo, runId: runId, sha: args.head_sha || '', following: false };
+    existingCard = await actionsFindCard(card);
+    if (existingCard) card = existingCard;
+  }
+  if (args.follow_rule !== undefined) {
+    if (args.follow === false || (args.follow !== true && args.triggered !== true) ||
+        !['exceptions', 'final', 'custom'].includes(args.follow_rule)) return fail(t('actionsInvalid'));
+  }
+  var settings = await readActionsSettings();
+  var eff = effectiveActionsSettings(card.repo, settings);
+  var hasOwnedSubscription = Boolean(existingCard && (existingCard.following || existingCard.followUnknown || existingCard.scheduleId));
+  if (!args.card_id && !hasOwnedSubscription && !settings.unreadable && eff.cardEnabled === false) {
+    var probeCard = { id: callId, sessionId: sessionId, repo: card.repo, runId: card.runId, sha: card.sha, following: false };
+    await actionsRefresh(probeCard, callId, false, false);
+    var disabledRun = probeCard.countView || probeCard.snapshot;
+    return {
+      ok: true,
+      result: {
+        card_disabled: true,
+        card_shown: false,
+        repo: probeCard.repo,
+        run_id: probeCard.runId,
+        url: actionsUrl(probeCard),
+        state: disabledRun ? disabledRun.state : undefined,
+        following: false,
+        follow_state: actionsTargetFinished(probeCard) ? 'finished' : 'inactive',
+        summary: actionsPlainSummary(probeCard),
+        settings: actionsSettingsForAgent(eff),
+        next: t('actionsCardDisabledNext'),
+        read_error: probeCard.note || undefined,
+      },
+    };
+  }
+  var wantNotify = args.follow === true || (args.triggered === true && args.follow !== false && !settings.unreadable && eff.autoNotify === true);
+  if (wantNotify) {
+    if (args.follow_rule !== undefined) {
+      if (card.scheduleId && card.followRule !== args.follow_rule) return fail(t('actionsInvalid'));
+      card.followRule = args.follow_rule;
+    } else if (!card.followRule && !settings.unreadable) {
+      card.followRule = eff.notifyRule || 'exceptions';
+    }
+  }
+  var fresh = await actionsRefresh(card, callId, !args.card_id, wantNotify);
+  var followState = wantNotify ? await actionsStart(card, fresh, eff) : null;
+  await actionsFinishFollow(card, callId, fresh);
+  await actionsDraw(card, callId, settings);
+  actionsWatchReceipts(card);
+  var active = card.following && !card.followUnknown;
+  var owner = card.followOwner;
+  var otherTask = owner && owner.sessionId !== card.sessionId;
+  return { ok: true, result: { card_id: card.id, run_id: card.runId, following: Boolean(active),
+    follow_state: owner ? 'existing_task' : active ? 'active' : card.followUnknown || followState === 'unverified' ? 'unverified' : actionsTargetFinished(card) ? 'finished' : 'inactive',
+    disposition: owner ? 'existing_task' : undefined,
+    owner_card_id: owner ? owner.cardId : undefined,
+    owner_session_id: owner ? owner.sessionId : undefined,
+    task_url: otherTask ? 'cindy://session/' + encodeURIComponent(owner.sessionId) : undefined,
+    next: owner ? (otherTask ? t('actionsOtherTask') : t('actionsSameTaskNext')) : undefined,
+    state: (card.countView || card.snapshot || {}).state,
+    settings: actionsSettingsForAgent(eff),
+    pending_notices: (card.pending || []).map(function (event) {
+      return Object.assign({ marker: actionsDeliveryMarker(card, event) }, event);
+    }),
+    delivery: card.pending && card.pending.length ? (card.deliveryIssue === 'retry' ? 'retrying' : 'unconfirmed') :
+      (card.uncertain || []).length ? 'unknown' : 'no_pending_notice',
+    rule_guide: active && card.followRule ? 'skills/pr/references/actions-notifications.md' : undefined,
+    follow_up: active ? t('actionsFollowReport') : undefined,
+    read_error: card.note || undefined } };
+}
+
+async function saveActionsNotifyModelForScope(card, settings, scope, route) {
+  var resolved = route === null ? null : (prFollowModelFrom(route) || await resolveFollowModelValue(route));
+  if (route !== null && !resolved) return { settings: settings, error: t('prSettingFailed') };
+  var repoKey = card.repo ? String(card.repo).toLowerCase() : '';
+  var saved = await writeActionsSettings(function (next) {
+    if (scope === 'repo' && repoKey) {
+      setActionsRepoOverrideKey(next, repoKey, 'notifyModel', resolved);
+    } else {
+      next.notifyModel = resolved;
+    }
+    if (resolved) next.lastNotifyModel = resolved;
+  });
+  await syncLiveActionsModelSchedules(card, saved, scope === 'repo' && repoKey ? { repo: repoKey } : {});
+  return { settings: saved };
+}
+
+async function pickActionsNotifyModel(card, settings, scope, msg) {
+  var current = resolveActionsSetting(card.repo, settings, scope, 'notifyModel').value;
+  var initial = current && !current.route.agentDeviceId ? current.route : null;
+  var picked = await cindy.pickModel(Object.assign(
+    initial ? { initial: initial } : {},
+    msg.mobilePageId ? { mobilePageId: msg.mobilePageId } : {}
+  ));
+  if (!picked || picked.ok !== true) {
+    if (picked && picked.errorCode === 'CANCELLED') return { settings: settings };
+    return { settings: settings, error: (picked && (picked.message || picked.errorCode)) || 'UNAVAILABLE' };
+  }
+  return saveActionsNotifyModelForScope(card, settings, scope, picked.cleared === true ? null : picked.route);
+}
+
+async function actionsCardAction(msg) {
+  if (!msg.sessionId || typeof msg.callId !== 'string' || !ACTIONS_CARD_ID.test(msg.callId)) return;
+  var action = msg.actionId;
+  var graphAction = /^actions:(graph:(\d+)|graphpage:(\d+)|member:(\d+))$/.exec(action);
+  var jobAction = /^actions:(jobs:(all|more|[0-9]+)|jobpage:([0-9]+))$/.exec(action);
+  var stepsAction = /^actions:(membersteps|detailsteps):([0-9]+)$/.exec(action);
+  var setAction = /^actions:set:(scope:(repo|global)|toggle:(cardEnabled|autoNotify)|rule:(exceptions|final)|reset:(cardEnabled|autoNotify|notifyRule|notifyModel)|resetAll|modelPick|modelTask|refresh)$/.exec(action);
+  var viewAction = /^actions:view:(list|dag)$/.exec(action);
+  if (!jobAction && !graphAction && !stepsAction && !setAction && !viewAction &&
+      !['actions:ack', 'actions:more', 'actions:settings', 'actions:follow', 'actions:stop', 'actions:refresh', 'actions:open-task'].includes(action)) return;
+  var card = await actionsCardFile(msg.callId);
+  if (!card || card.sessionId !== msg.sessionId || !card.runId) return;
+  if (action === 'actions:settings') {
+    card.settingsOpen = !card.settingsOpen;
+    if (card.settingsOpen) card.more = false;
+    var toggleSettings = card.settingsOpen ? await readActionsSettings() : null;
+    return actionsDraw(card, undefined, toggleSettings);
+  }
+  if (setAction) {
+    var curSettings = await readActionsSettings();
+    var scope = actionsCardActiveScope(card);
+    if (scope === 'repo' && !card.repo) scope = 'global';
+    var repoKey = card.repo ? String(card.repo).toLowerCase() : '';
+    card.note = '';
+    if (action === 'actions:set:refresh') {
+      return actionsDraw(card, undefined, curSettings);
+    }
+    if (setAction[2]) {
+      card.settingsScope = setAction[2] === 'repo' && card.repo ? 'repo' : 'global';
+      return actionsDraw(card, undefined, curSettings);
+    }
+    if (curSettings.unreadable) {
+      card.note = t('actionsSettingsReadFailed');
+      return actionsDraw(card, undefined, curSettings);
+    }
+    try {
+      if (setAction[3]) {
+        var toggleKey = setAction[3];
+        var curVal = resolveActionsSetting(card.repo, curSettings, scope, toggleKey).value;
+        curSettings = await writeActionsSettings(function (next) {
+          if (scope === 'repo' && repoKey) setActionsRepoOverrideKey(next, repoKey, toggleKey, !curVal);
+          else next[toggleKey] = !curVal;
+        });
+      } else if (setAction[4]) {
+        var nextRule = setAction[4];
+        curSettings = await writeActionsSettings(function (next) {
+          if (scope === 'repo' && repoKey) setActionsRepoOverrideKey(next, repoKey, 'notifyRule', nextRule);
+          else next.notifyRule = nextRule;
+        });
+      } else if (setAction[5]) {
+        var resetKey = setAction[5];
+        if (scope === 'repo' && repoKey) {
+          curSettings = await writeActionsSettings(function (next) {
+            if (next.repoOverrides && next.repoOverrides[repoKey]) {
+              delete next.repoOverrides[repoKey][resetKey];
+              if (Object.keys(next.repoOverrides[repoKey]).length === 0) delete next.repoOverrides[repoKey];
+            }
+          });
+          if (resetKey === 'notifyModel') await syncLiveActionsModelSchedules(card, curSettings, { repo: repoKey });
+        }
+      } else if (action === 'actions:set:resetAll') {
+        if (scope === 'repo' && repoKey) {
+          curSettings = await writeActionsSettings(function (next) {
+            if (next.repoOverrides) delete next.repoOverrides[repoKey];
+          });
+          await syncLiveActionsModelSchedules(card, curSettings, { repo: repoKey });
+        }
+      } else if (action === 'actions:set:modelTask') {
+        var cleared = await saveActionsNotifyModelForScope(card, curSettings, scope, null);
+        curSettings = cleared.settings;
+      } else if (action === 'actions:set:modelPick') {
+        if (msg.modelSelection) {
+          var chosen = await saveActionsNotifyModelForScope(card, curSettings, scope, msg.modelSelection);
+          curSettings = chosen.settings;
+          if (chosen.error) card.note = t('prFollowModelFailed', { detail: chosen.error });
+        } else if (typeof cindy.pickModel === 'function') {
+          var picked = await pickActionsNotifyModel(card, curSettings, scope, msg);
+          curSettings = picked.settings;
+          if (picked.error) card.note = t('prFollowModelFailed', { detail: String(picked.error).slice(0, 120) });
+        }
+      }
+    } catch (e) {
+      card.note = t('prSettingFailed');
+    }
+    return actionsDraw(card, undefined, curSettings);
+  }
+  if (viewAction) {
+    card.viewMode = viewAction[1];
+    card.more = true;
+    card.settingsOpen = false;
+    return actionsDraw(card);
+  }
+  if (action === 'actions:open-task') {
+    if (!card.followOwner || card.followOwner.sessionId === card.sessionId) return;
+    card.note = '';
+    await actionsRefreshOwner(card);
+    if (card.followOwner) {
+      var navigation = await handOffPr(card, 'pr:open-task', null, msg, 'cindy://session/' + encodeURIComponent(card.followOwner.sessionId));
+      card.note = navigation.unknown ? t('prHandoffUnknown') : navigation.ok ? '' : t('prHandoffFailed');
+    }
+    return actionsDraw(card);
+  }
+  if (card.followOwner && (action === 'actions:ack' || action === 'actions:stop')) return;
+  if (action === 'actions:follow' && card.following && !card.followUnknown) return;
+  if (stepsAction) {
+    if (!card.snapshot) return;
+    var id = Number(stepsAction[2]);
+    var rows = card.snapshot.jobs;
+    var field = 'detailOpenJob';
+    if (stepsAction[1] === 'membersteps') {
+      var parent = actionsBindGraph(card).nodes.find(function (node) { return node.id === card.graphSelection; });
+      if (!parent || parent.jobs.length < 2) return;
+      rows = parent.jobs;
+      field = 'graphOpenJob';
+    } else if (!card.more) return;
+    if (!rows.some(function (job) { return job.id === id && job.steps.length; })) return;
+    card[field] = card[field] === id ? null : id;
+    return actionsDraw(card);
+  }
+  if (graphAction) {
+    if (!card.snapshot) return;
+    if (graphAction[2]) {
+      var selected = actionsBindGraph(card).nodes.find(function (node) {
+        return node.jobs.length && String(node.jobs[0].id) === graphAction[2];
+      });
+      if (!selected || (selected.jobs.length === 1 && !selected.jobs[0].steps.length)) return;
+      card.graphSelection = card.graphSelection === selected.id ? null : selected.id;
+      card.graphMemberPage = 0;
+      delete card.graphOpenJob;
+    } else if (graphAction[4]) {
+      var group = actionsBindGraph(card).nodes.find(function (node) { return node.id === card.graphSelection; });
+      if (!group || Number(graphAction[4]) * 12 >= group.jobs.length) return;
+      card.graphMemberPage = Number(graphAction[4]);
+      delete card.graphOpenJob;
+    } else {
+      card.graphPage = Math.min(100, Number(graphAction[3]));
+    }
+    return actionsDraw(card);
+  }
+  if (jobAction) {
+    if (!card.snapshot) return;
+    if (jobAction[2]) {
+      if (jobAction[2] !== 'all' && jobAction[2] !== 'more' &&
+          !card.snapshot.jobs.some(function (job) { return String(job.id) === jobAction[2]; })) return;
+      card.jobSelection = card.jobSelection === 'all' && jobAction[2] === 'all' ? null : jobAction[2];
+      card.jobPage = 0;
+    } else {
+      if (!card.jobSelection || !card.more) return;
+      card.jobPage = Number(jobAction[3]);
+    }
+    delete card.detailOpenJob;
+    card.more = true;
+    card.settingsOpen = false;
+    return actionsDraw(card);
+  }
+  if (action === 'actions:ack') {
+    card.notified = (card.notified || []).concat((card.pending || []).map(function (event) { return event.id; }));
+    card.pending = [];
+  } else if (action === 'actions:more') {
+    card.more = !card.more;
+    if (card.more) card.settingsOpen = false;
+    delete card.detailOpenJob;
+    delete card.jobSelection;
+    delete card.jobPage;
+    return actionsDraw(card);
+  } else if (action === 'actions:stop') {
+    if (!card.followUnknown && !card.following) return;
+    card.followUnknown = true;
+    await actionsCardFile(card.id, card);
+    try {
+      await actionsFollow(card, false);
+      card.followUnknown = false;
+    } catch (error) {
+      card.note = String(error.message || t('actionsScheduleUnavailable')).slice(0, 200);
+      return actionsDraw(card);
+    }
+  }
+  var actionSettings = action === 'actions:follow' ? await readActionsSettings() : null;
+  var actionEff = actionSettings ? effectiveActionsSettings(card.repo, actionSettings) : null;
+  if (action === 'actions:follow' && actionSettings && !actionSettings.unreadable && !card.followRule) {
+    card.followRule = actionEff.notifyRule || 'exceptions';
+  }
+  var fresh = await actionsRefresh(card, undefined, action === 'actions:refresh', action === 'actions:follow');
+  if (action === 'actions:follow') await actionsStart(card, fresh, actionEff);
+  await actionsFinishFollow(card, undefined, fresh);
+  await actionsDraw(card, undefined, actionSettings);
+}
+
 /* ── 派单 ──────────────────────────────────────────────────────────── */
 
 cindy.onHostMessage(async function (msg) {
@@ -9093,8 +12237,12 @@ cindy.onHostMessage(async function (msg) {
   }
   if (msg && msg.type === 'event' && msg.name === 'card-action') {
     try {
-      await ensureLocale();
-      await enqueuePr(function () { return prCardAction(msg); });
+      if (String(msg.actionId).startsWith('actions:')) {
+        await ensureLocale();
+        await enqueueActions(function () { return actionsCardAction(msg); });
+      } else {
+        await enqueuePr(function () { return prCardAction(msg); });
+      }
     } catch (e) {
       // 点击没有回执通道;卡片保持上一版,宿主的「运行中」由超时兜底收口。
     }
@@ -9102,7 +12250,7 @@ cindy.onHostMessage(async function (msg) {
   }
   if (!msg || msg.type !== 'tool-call') return;
   try {
-    await ensureLocale();
+    if (msg.tool !== 'pr_follow_settings' && msg.tool !== 'pr_card') await ensureLocale();
     var r;
     if (msg.tool === 'list_tools') {
       r = listTools(msg.args || {});
@@ -9111,10 +12259,12 @@ cindy.onHostMessage(async function (msg) {
     } else if (msg.tool === 'set_pr_follow_settings') {
       r = await setPrAutoFollow((msg.args || {}).auto_follow);
     } else if (msg.tool === 'pr_follow_settings') {
-      var settings = await readPrSettings();
+      var settings = await enqueuePr(readPrSettings);
       r = settings.unreadable
         ? fail(t('prSettingsReadFailed'))
         : { ok: true, result: { settings: prSettingsForAgent(settings, settings.autoFollow) } };
+    } else if (msg.tool === 'actions_card') {
+      r = await enqueueActions(function () { return actionsCardTool(msg.args || {}, msg.callId); });
     } else if (msg.tool === 'pr_card') {
       r = await enqueuePr(function () { return prCardTool(msg.args || {}, msg.callId); });
     } else {
@@ -9154,5 +12304,24 @@ void enqueuePr(async function () {
       }
     }
     if (record && record.id === item.id) syncPrRefreshTimer(record);
+  }
+}).catch(function () {});
+
+
+// Restore only Actions lifecycle observers. No GitHub request or new schedule is
+// needed to resume reading the decision for an explicitly subscribed card.
+void enqueueActions(async function () {
+  var listing = await cindy.send({type:'fs-request',root:'data',op:'list',path:'actions-cards'});
+  if (!listing || !listing.ok || !Array.isArray(listing.entries)) return;
+  for (var entry of listing.entries) {
+    var match = /^actions-cards\/([\w-]+)\.json$/.exec(entry.path);
+    if (!match) continue;
+    var id = match[1].replace(/_([uc])/g, function (_, c) { return c === 'u' ? '_' : ':'; });
+    if (!ACTIONS_CARD_ID.test(id) || actionsCardPath(id) !== entry.path) continue;
+    var saved = await actionsCardFile(id);
+    if (saved && saved.id === id && saved.followRule && saved.following) {
+      actionsWatchDecision(saved);
+      actionsWatchReceipts(saved);
+    }
   }
 }).catch(function () {});

@@ -54,6 +54,7 @@
   .key-status { color: var(--text-secondary, #5c5c58); font-size: 12px; text-align: right; }
   .key-status[data-tone="success"] { color: var(--status-success, #2f7d4f); }
   .key-status[data-tone="warning"] { color: var(--warning-fg, #b54708); }
+  .key-status[data-tone="error"] { color: var(--error-fg, #b42318); }
   .key-form { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
   .key-form input {
     flex: 1 1 220px; min-width: 0; height: 32px; padding: 0 12px; box-sizing: border-box;
@@ -135,6 +136,19 @@
   <p class="detail" id="detail" hidden></p>
   <p class="note" id="note" hidden></p>
 
+  <section class="key" id="path-section">
+    <div class="key-head">
+      <span class="key-title" id="path-title"></span>
+      <span class="key-status" id="path-mode" role="status" aria-live="polite"></span>
+    </div>
+    <form class="key-form" id="path-form" autocomplete="off">
+      <input type="text" id="path-input" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <button type="submit" id="path-use"></button>
+      <button type="button" id="path-clear" hidden></button>
+    </form>
+    <p class="key-help" id="path-help"></p>
+    <p class="note" id="path-note" hidden></p>
+  </section>
 
   <section class="key" id="key-section" hidden>
     <div class="key-head">

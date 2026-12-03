@@ -230,7 +230,7 @@
   }
   .account .who { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .account .tag { font-size: 11px; color: var(--text-tertiary, #8a8a86); flex: 0 0 auto; }
-  #follow-status:empty, #status:empty { display: none; }
+  #follow-status:empty, #actions-status:empty, #status:empty { display: none; }
   #status { margin-top: 8px; font-size: 11px; color: var(--text-tertiary, #8a8a86); min-height: 16px; }
 </style>
 </head>
@@ -330,6 +330,67 @@
       <span class="badge" id="repo-overrides-count" hidden></span>
     </div>
     <div class="card" id="repo-overrides-list"></div>
+  </div>
+
+  <div class="section" id="actions-global-section">
+    <div class="section-head">
+      <span class="section-title" data-i18n="actionsGlobalSectionTitle"></span>
+    </div>
+    <p class="section-sub" data-i18n="actionsGlobalSectionHint"></p>
+    <div class="card">
+      <label class="row">
+        <span class="row-text">
+          <div class="row-title" data-i18n="actionsCardEnabledLabel"></div>
+          <div class="row-hint" data-i18n="actionsCardEnabledHint"></div>
+        </span>
+        <span class="row-ctrl">
+          <input type="checkbox" role="switch" id="global-actions-card-enabled" disabled>
+        </span>
+      </label>
+
+      <label class="row">
+        <span class="row-text">
+          <div class="row-title" data-i18n="actionsAutoNotifyLabel"></div>
+          <div class="row-hint" data-i18n="actionsAutoNotifyHint"></div>
+        </span>
+        <span class="row-ctrl">
+          <input type="checkbox" role="switch" id="global-actions-auto-notify" disabled>
+        </span>
+      </label>
+      <div id="global-actions-notify-children" class="sub-group">
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title" data-i18n="actionsNotifyRuleLabel"></div>
+            <div class="row-hint" data-i18n="actionsNotifyRuleHint"></div>
+          </div>
+          <div class="row-ctrl">
+            <div class="seg">
+              <button id="global-actions-rule-exceptions" class="seg-btn active" type="button" data-i18n="actionsNotifyRuleExceptions" disabled></button>
+              <button id="global-actions-rule-final" class="seg-btn" type="button" data-i18n="actionsNotifyRuleFinal" disabled></button>
+            </div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="row-text">
+            <div class="row-title" data-i18n="actionsNotifyModelLabel"></div>
+            <div class="row-hint" id="global-actions-notify-model-hint" data-i18n="actionsNotifyModelHint"></div>
+          </div>
+          <div class="row-ctrl">
+            <button id="global-actions-notify-model-clear" class="reset-icon" type="button" data-i18n-title="followModelClear" hidden>↺</button>
+            <button id="global-actions-notify-model" class="model-trigger" type="button" disabled></button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="actions-status" role="status" class="hint"></div>
+  </div>
+
+  <div class="section" id="actions-repo-overrides-section">
+    <div class="section-head">
+      <span class="section-title" data-i18n="actionsRepoSectionTitle"></span>
+      <span class="badge" id="actions-repo-overrides-count" hidden></span>
+    </div>
+    <div class="card" id="actions-repo-overrides-list"></div>
   </div>
 
   <details id="other-methods" class="section">

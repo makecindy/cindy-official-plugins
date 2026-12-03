@@ -6,7 +6,7 @@
 
 1. 先调 `package-management get-available-package-types`，拿本次实际返回的 `available_package_types`。
 2. `available_package_types` 为空时不要重试同一个命令；按响应的 `empty_reason` 分流（`declared_package_types` 只是创建声明的核对值，不代表可上传类型）：
-   - `package_type_undeclared`：还没保存创建时的包体类型，也没有已绑定的 APK/PC 包体。先与用户确认方向，再用 `call_tool(name:"qualification save-qualification-draft", args:{developer_id:"<developerId>", app_id:"<appId>", data:{app_features:{package_types:["<类型>"]}}, idempotency_key:"<package-type-key>", dry_run:true})` 预览；用户确认后复用同一参数与 key 加 `yes:true` 执行，补存创建时的同一类型，读回后重调本接口；不要猜类型、不要新建游戏、不要改用其它类型试探。跨域恢复口径见 [前置条件与账号状态恢复](taptap-suite/references/prerequisite-recovery.md)。
+   - `package_type_undeclared`：还没保存创建时的包体类型，也没有已绑定的 APK/PC 包体。先与用户确认方向，再用 `call_tool(name:"qualification save-draft", args:{developer_id:"<developerId>", app_id:"<appId>", data:{app_features:{package_types:["<类型>"]}}, idempotency_key:"<package-type-key>", dry_run:true})` 预览；用户确认后复用同一参数与 key 加 `yes:true` 执行，补存创建时的同一类型，读回后重调本接口；不要猜类型、不要新建游戏、不要改用其它类型试探。跨域恢复口径见 [前置条件与账号状态恢复](taptap-suite/references/prerequisite-recovery.md)。
    - `declared_not_applicable`：已保存声明与当前形态或包体状态冲突（例如声明 `spark` 但应用仍是 H5、仍有 H5 包体）。不要尝试切换或清空类型。先调 `call_tool(name:"package-management diagnose-package-type", args:{developer_id:"<developerId>", app_id:"<appId>"})`，按返回的 `suggestedAction` 分流：
      - `recover_declaration`：把 `nextCommand`（`recover-package-type-declaration`，受控恢复命令）交给用户，说明这是平台受控的声明修正（evidence-bound），不是自行切换类型；需人工确认后执行。若命令不存在，先让用户在本机终端运行 `taptap-cli update` 刷新能力目录再试。
      - `contact_support`：没有可自动判定的修复目标，只说明冲突并请平台协助，不要重试切换或重建游戏。
@@ -15,7 +15,7 @@
    - `launcher_only`：纯启动器分发，本来就不承载包体，不需要上传。
    - 字段缺省：矩阵非空时属正常（没有需要解释的成因）；矩阵为空而字段缺省时可能是旧服务，刷新能力信息后重读一次，仍缺省就只说明“包体矩阵为空且原因未下发”，不得据此放宽上传或绑定。
 
-补充：矩阵非空时按矩阵判断即可；若已保存声明为 native（`apk`/`windows`）且矩阵提供了更多 native 类型，`diagnose-package-type` 会返回 `suggestedAction=additive_declaration`，按 `nextCommand` 用 `save-qualification-draft` 追加即可，属正常保存、不算换类型，不要描述成“修复声明冲突”。
+补充：矩阵非空时按矩阵判断即可；若已保存声明为 native（`apk`/`windows`）且矩阵提供了更多 native 类型，`diagnose-package-type` 会返回 `suggestedAction=additive_declaration`，按 `nextCommand` 用 `save-draft` 追加即可，属正常保存、不算换类型，不要描述成“修复声明冲突”。
 3. 只用该数组里实际出现的类型（`apk`、`windows`、`mini_app`、`h5`、`spark`），再按类型调对应列表：
    - `apk` → `package-management list-apk-packages`
    - `windows` → `package-management list-pc-packages`

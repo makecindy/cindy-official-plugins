@@ -45,11 +45,23 @@
         return await finish(tracks,/(^|\.)(tiktok|tiktokcdn|tiktokcdn-us|tiktokv|ibytedtos|byteoversea|muscdn)\.(com|net|us)$/,'tiktok:'+hint.id,'text');
       }
       if(site==='bilibili'){
-        const state=globalThis.__INITIAL_STATE__,bvid=state?.bvid||location.pathname.match(/\/(BV\w{1,20})/)?.[1]||new URLSearchParams(location.search).get('bvid'),page=Number(new URLSearchParams(location.search).get('p'))||1;
+        const state=globalThis.__INITIAL_STATE__,params=new URLSearchParams(location.search);
+        const urlBvid=location.pathname.match(/\/(BV\w{1,20})/)?.[1]||params.get('bvid');
+        const stateBvid=state?.bvid||state?.videoData?.bvid;
+        const stateMatches=!urlBvid||!stateBvid||stateBvid===urlBvid;
+        const bvid=urlBvid||stateBvid,page=Number(params.get('p'))||1;
         // An embedded player page has no page state, but its address carries the video's cid.
-        const queryCid=new URLSearchParams(location.search).get('cid');
-        const cid=state?.videoData?.pages?.[page-1]?.cid||state?.cid||state?.videoData?.cid||(/^\d{1,20}$/.test(queryCid||'')?queryCid:undefined);
-        if(!bvid||!cid)return {ok:true,tracks:[],cues:[]};
+        const queryCid=params.get('cid');
+        if(queryCid&&!/^\d{1,20}$/.test(queryCid))return {ok:true,tracks:[],cues:[]};
+        let cid=(stateMatches?(state?.videoData?.pages?.[page-1]?.cid||state?.cid||state?.videoData?.cid):undefined)||(queryCid||undefined);
+        if(!bvid)return {ok:true,tracks:[],cues:[]};
+        if(!cid&&/^BV\w{1,20}$/.test(bvid)){
+          // SPA navigation updates the URL bvid without refreshing __INITIAL_STATE__; resolve cid via view API.
+          const view=JSON.parse(await fetchText(`https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bvid)}`,/(^|\.)bilibili\.com$/,{credentials:'include'}));
+          const resolved=view?.data?.pages?.[page-1]?.cid||view?.data?.cid;
+          if(/^\d{1,20}$/.test(String(resolved||'')))cid=String(resolved);
+        }
+        if(!cid)return {ok:true,tracks:[],cues:[]};
         const reply=JSON.parse(await fetchText(`https://api.bilibili.com/x/player/v2?bvid=${encodeURIComponent(bvid)}&cid=${encodeURIComponent(cid)}`,/(^|\.)bilibili\.com$/,{credentials:'include'}));
         const subtitle=reply?.data?.subtitle,tracks=(subtitle?.subtitles||[]).map(t=>{const language=short(String(t.lan||'').replace(/^ai-/,''));return {id:String(t.lan||''),language,label:String(t.lan_doc||t.lan||'').slice(0,80),url:t.subtitle_url};});
         if(!tracks.length&&reply?.data?.need_login_subtitle)return {ok:false,error:'SUBTITLE_LOGIN_REQUIRED'};

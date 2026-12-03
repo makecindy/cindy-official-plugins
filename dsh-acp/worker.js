@@ -5,9 +5,15 @@
  * stdout carries protocol messages only.
  *
  * Methods:
- *   detect({ locale? }) -> { available, path?, version?, reason?, message?, messages?, detail? }
+ *   detect({ locale? }) -> { available, path?, version?, source, reason?, message?, messages?, detail? }
  *     Finds the local dsh executable and checks that `dsh --version` runs. `message`
- *     is in the requested locale ('zh-CN' or English); `messages` carries both.
+ *     is in the requested locale (English when it has no text of its own); `messages`
+ *     carries every language it has. `source` says whether the dsh was chosen in the
+ *     settings ('chosen'), installed by the settings page ('managed') or found ('auto').
+ *   setDshPath({ path }) -> { ok: true, path, version? } | { ok: false, error, path?, detail? }
+ *   clearDshPath() -> { ok: true } | { ok: false, error, detail? }
+ *     The dsh the user entered in the settings page: saved only once it runs `dsh --version`
+ *     (see chooseDsh in resolve-dsh.js); clearing goes back to finding dsh automatically.
  *   keyStatus() / setKey({ key }) / clearKey()
  *     -> { supported: true, configured, source?: 'file' | 'env' | 'dotenv', writable }
  *      | { supported: false, reason } | { supported: true, error, detail? }
@@ -24,7 +30,7 @@
 
 const readline = require('node:readline');
 const maintain = require('./cli-installer.cjs');
-const { detectDsh } = require('./resolve-dsh.js');
+const { chooseDsh, clearChosenDsh, detectDsh } = require('./resolve-dsh.js');
 const { clearKey, keyStatus, readUsage, setKey } = require('./dsh-credentials.js');
 const { listModels } = require('./dsh-models.js');
 
@@ -59,6 +65,14 @@ const handlers = {
   async detect(params) {
     const locale = params && typeof params.locale === 'string' ? params.locale : undefined;
     return detectDsh({ locale });
+  },
+  async setDshPath(params) {
+    usageRead = undefined;
+    return chooseDsh(params && params.path);
+  },
+  async clearDshPath() {
+    usageRead = undefined;
+    return clearChosenDsh();
   },
   async keyStatus() {
     return keyStatus().catch(storeFailure);

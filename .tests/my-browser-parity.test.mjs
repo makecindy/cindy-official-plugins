@@ -16,7 +16,8 @@ const source=fs.readFileSync(new URL('../my-browser/extension/background.js',imp
 function harness(local={clientId:'fixture'},shared,options={}) {
   const tabs=shared?.tabs||new Map(),windows=shared?.windows||new Map([[1,{id:1,state:'normal'}]]),data={},calls=[];let next=10,nextWindow=500;
   const state={closeOnCreate:false};
-  const chrome={permissions:{contains:async()=>false},action:{onClicked:{addListener(){}}},runtime:{getURL:path=> 'chrome-extension://fixture/'+(path||''),getManifest:()=>({version:'0.4.42'}),onStartup:{addListener(){}},onInstalled:{addListener(){}},onMessage:{addListener(){}}},
+  const messageListeners=[];
+  const chrome={permissions:{contains:async()=>false},action:{onClicked:{addListener(){}},setBadgeText:async()=>{},setBadgeBackgroundColor:async()=>{}},runtime:{id:'fixture',getURL:path=> 'chrome-extension://fixture/'+(path||''),getManifest:()=>({version:'0.4.74'}),onStartup:{addListener(){}},onInstalled:{addListener(){}},onMessage:{addListener:fn=>messageListeners.push(fn)}},
     storage:{local:{get:async key=>({[key]:structuredClone(local[key])}),set:async value=>Object.assign(local,structuredClone(value)),remove:async keys=>{for(const k of [].concat(keys))delete local[k];}},session:{get:async key=>({[key]:structuredClone(data[key])}),set:async value=>Object.assign(data,structuredClone(value))}},
     tabs:{...(options.updates?{onUpdated:{addListener:fn=>options.updates.push(fn),removeListener(){}}}:{}),get:async id=>{if(!tabs.has(id))throw new Error('No tab');return {...tabs.get(id)};},query:async q=>[...tabs.values()].filter(t=>!q?.windowId || t.windowId===q.windowId).map(t=>({...t})),
       create:async({url,windowId=1,active=false})=>{const t={id:next++,url,windowId,status:'complete',active};if(state.closeOnCreate)queueMicrotask(()=>tabs.delete(t.id));if(active)for(const o of tabs.values())if(o.windowId===windowId)o.active=false;tabs.set(t.id,t);calls.push(['tabs.create',{url,windowId,active}]);return {...t};},
@@ -29,14 +30,14 @@ function harness(local={clientId:'fixture'},shared,options={}) {
   const context={chrome,MyBrowserPolicy:P,MyBrowserNetwork:{create:()=>({assertSupported,isReady:async()=>true,document:async()=> 'doc'})},fetch:async()=>({ok:true,json:async()=>({policy:P.defaults()})}),navigator:{userAgent:'Chrome/140'},URL,crypto:globalThis.crypto,TextEncoder,btoa,AbortController,
     // Timers fire at once by default; 'never' keeps idle timers and deadlines from firing.
     // 'manual' queues them in options.queue for the test to fire.
-    setTimeout(fn,ms){if(options.timers==='manual'){const t={fn,ms};options.queue.push(t);return t;}if(options.timers!=='never')queueMicrotask(fn);return 0;},
+    setTimeout(fn,ms){if(options.timers==='manual'){const t={fn,ms};options.queue.push(t);return t;}if(options.timers==='keep-long'){if(ms>=1500){const t={fn,ms};options.queue?.push(t);return t;}queueMicrotask(fn);return 0;}if(options.timers!=='never')queueMicrotask(fn);return 0;},
     clearTimeout(t){const i=options.queue?.indexOf(t);if(i>=0)options.queue.splice(i,1);}};
-  vm.runInNewContext(source.replace(/\nchain\(\);\s*$/,'')+'\nglobalThis.tabTest={handle};',context);
-  const run=(action,payload,policy=P.defaults())=>context.tabTest.handle({id:'job',action,payload},policy,{base:'http://fixture',session:'fixture'});
+  vm.runInNewContext(source.replace(/\nchain\(\);\s*$/,'')+'\nglobalThis.tabTest={handle,setBridge(b){bridge=b;},openAgentTask};',context);
+  const run=(action,payload,policy=P.defaults(),extra={})=>context.tabTest.handle({id:'job',action,payload,...extra},policy,{base:'http://fixture',session:'fixture'});
   // A tab the user has open in their own window, behind the one they are looking at.
   if(!shared)tabs.set(1,{id:1,url:'https://example.test/user',windowId:1,status:'complete',active:true});
   if(!shared)tabs.set(2,{id:2,url:'https://example.test/behind',windowId:1,status:'complete',active:false});
-  return {run,tabs,windows,calls,state,chrome,context};
+  return {run,tabs,windows,calls,state,chrome,context,messageListeners};
 }
 
 test('policy: open is a read like navigate; new actions need a tab id and bounded input',()=>{
@@ -71,7 +72,7 @@ test('open goes to an unfocused Cindy window and reuses it; the user window is u
 });
 
 test('screenshot never switches the tab the user is looking at',async()=>{
-  const h=harness();
+  const h=harness(undefined,undefined,{timers:'keep-long'});
   const behind=await h.run('screenshot',{url:'https://example.test/behind',tabId:2});
   assert.equal(behind.error,'TAB_NOT_VISIBLE');assert.equal(h.tabs.get(1).active,true);
   assert.equal(h.calls.some(c=>c[0]==='capture'),false);
@@ -98,7 +99,7 @@ test('resize only touches the Cindy window; focus and close act on the addressed
 });
 
 test('without the debugger, what needs it says so and opens no page; a screenshot falls back to the visible area',async()=>{
-  const h=harness();
+  const h=harness(undefined,undefined,{timers:'keep-long'});
   const pdf=await h.run('pdf',{url:'https://example.test/user',tabId:1});
   assert.equal(pdf.error,'DEBUGGER_UNAVAILABLE');assert.match(pdf.message,/dedicated browser/);
   assert.equal((await h.run('cdp',{url:'https://example.test/user',tabId:1,op:'begin'})).error,'DEBUGGER_UNAVAILABLE');
@@ -315,4 +316,161 @@ test('another debugger holding the tab fails the attach; our own leftover is acc
   assert.equal(foreign.ok,false);assert.equal(foreign.error,'DEBUGGER_ATTACH_FAILED');
   message='Debugger is already attached to the tab with id: 1.';
   assert.equal((await h.run('cdp',{...tab,op:'begin'})).ok,true);
+});
+
+test('task-scoped marks keep taskId in the worker, survive screenshots and reloads, and open the active task',async()=>{
+  const queue=[],updates=[];
+  const h=harness(undefined,undefined,{timers:'keep-long',queue,updates});
+  const sent=[],requests=[];
+  h.chrome.tabs.sendMessage=async(tabId,message,options)=>{sent.push({tabId,message,options});return {ok:true};};
+  let openResponse={status:200,body:{ok:true}};
+  h.context.fetch=async(url,init)=>{
+    const path=new URL(url).pathname;
+    const body=init?.body?JSON.parse(init.body):undefined;
+    requests.push({path,body});
+    if(path==='/open-task')return {ok:openResponse.status>=200&&openResponse.status<300,json:async()=>openResponse.body};
+    return {ok:true,json:async()=>({policy:P.defaults()})};
+  };
+  const settle=()=>new Promise(r=>setImmediate(r));
+  const askOpen=(tabId,frameId=0)=>new Promise(resolve=>{
+    let handled=false;
+    for(const fn of h.messageListeners){
+      if(fn({type:'cindy-open-agent-task'},{id:'fixture',frameId,tab:{id:tabId}},r=>{handled=true;resolve(r);}))return;
+    }
+    if(!handled)resolve(null);
+  });
+
+  // Opening a page with job.taskId sends boolean task:true to the content script, never the raw id.
+  const opened=await h.run('open',{url:'https://example.test/task'},undefined,{taskId:'sess/alpha 1'});
+  await settle();
+  const markMsg=sent.find(s=>s.tabId===opened.tabId&&s.message.ms>0);
+  assert.equal(markMsg?.message?.task,true);
+  assert.equal('taskId' in (markMsg?.message||{}),false);
+
+  // Page reload and screenshot hide/restore preserve the task link.
+  for(const fn of updates)fn(opened.tabId,{status:'complete'});
+  await settle();
+  assert.equal(sent.filter(s=>s.tabId===opened.tabId&&s.message.ms>0).at(-1)?.message?.task,true);
+  await h.run('screenshot',{url:'https://example.test/task',tabId:opened.tabId},undefined,{});
+  await settle();
+  assert.equal(sent.filter(s=>s.tabId===opened.tabId&&s.message.ms>0).at(-1)?.message?.task,true);
+
+  // Non-top-frame senders cannot trigger task navigation.
+  assert.equal(await askOpen(opened.tabId,2),null);
+
+  // Connected host with open-task-v1 handles POST /open-task directly without opening a tab.
+  h.context.tabTest.setBridge({base:'http://127.0.0.1:18810',session:'sess-token',learning:true,ws:true,openTask:true});
+  same(await askOpen(opened.tabId),{ok:true});
+  same(requests.at(-1),{path:'/open-task',body:{taskId:'sess/alpha 1'}});
+  assert.equal(h.calls.some(c=>c[0]==='tabs.create'&&String(c[1].url).startsWith('cindy://')),false);
+
+  // Explicit host refusal (FORBIDDEN) must not fall back to cindy:// deep link.
+  openResponse={status:403,body:{ok:false,error:'FORBIDDEN'}};
+  same(await askOpen(opened.tabId),{ok:false,error:'FORBIDDEN'});
+  assert.equal(h.calls.some(c=>c[0]==='tabs.create'&&String(c[1].url).startsWith('cindy://')),false);
+
+  // WINDOW_UNAVAILABLE or host without open-task-v1 falls back to encoded cindy://session/<id>.
+  openResponse={status:503,body:{ok:false,error:'WINDOW_UNAVAILABLE'}};
+  same(await askOpen(opened.tabId),{ok:true,fallback:true});
+  same(h.calls.filter(c=>c[0]==='tabs.create').at(-1),['tabs.create',{url:'cindy://session/sess%2Falpha%201',windowId:1,active:false}]);
+
+  // Another task's unmark must not clear the current task's mark; the owning task's unmark does.
+  await h.run('unmark',{tabId:opened.tabId},undefined,{taskId:'other-task'});
+  assert.equal(sent.some(s=>s.tabId===opened.tabId&&s.message.clear===true),false);
+  await h.run('unmark',{tabId:opened.tabId},undefined,{taskId:'sess/alpha 1'});
+  assert.equal(sent.some(s=>s.tabId===opened.tabId&&s.message.clear===true),true);
+  same(await askOpen(opened.tabId),{ok:false,error:'NO_ACTIVE_TASK'});
+});
+
+// Issue #477 & SW restart: screenshot resolves Cindy's window after SW restart and times out
+// cleanly (re-minimizing and restoring marks) instead of hanging when Chrome yields no frame.
+test('screenshot survives service worker restart on minimized Cindy window and times out cleanly when occluded',async()=>{
+  const local={clientId:'fixture',agentWindow:500};
+  const tabs=new Map([[10,{id:10,url:'https://example.test/agent',windowId:500,status:'complete',active:true}]]);
+  const windows=new Map([[1,{id:1,state:'normal'}],[500,{id:500,state:'minimized'}]]);
+  const h=harness(local,{tabs,windows},{timers:'keep-long'});
+  const shot=await h.run('screenshot',{url:'https://example.test/agent',tabId:10});
+  assert.equal(shot.ok,true,JSON.stringify(shot));
+  assert.equal(windows.get(500).state,'minimized','re-minimizes Cindy window after capture');
+
+  // Occluded / other-Space window where captureVisibleTab never settles.
+  const queue=[];
+  const stuck=harness(local,{tabs,windows},{timers:'keep-long',queue});
+  const marks=[];
+  stuck.chrome.tabs.sendMessage=async(_id,m)=>{marks.push(m.hidden?'hidden':'shown');};
+  stuck.chrome.tabs.captureVisibleTab=()=>new Promise(()=>{});
+  const pending=stuck.run('screenshot',{url:'https://example.test/agent',tabId:10});
+  await new Promise(r=>setImmediate(r));
+  const timeoutTimer=queue.find(t=>t.ms===12000);
+  assert.ok(timeoutTimer,'captureVisibleTab installs a 12s deadline');
+  timeoutTimer.fn();
+  const failed=await pending;
+  assert.equal(failed.ok,false);assert.equal(failed.error,'SCREENSHOT_TIMEOUT');
+  assert.equal(windows.get(500).state,'minimized','re-minimizes Cindy window even after timeout');
+  assert.equal(marks.at(-1),'shown','restores activity mark after timeout');
+});
+
+// Issue #461: press focuses target, populates standard code/keyCode/which/composed fields, and submits forms on Enter.
+test('press focuses target, sets standard key metadata with composed:true, and submits forms on Enter',async()=>{
+  const start=source.indexOf('async function pageOperation(');
+  const end=source.indexOf('\nconst LINK_URL_MAX',start);
+  const dispatched=[];let focused=false,submitted=false;
+  const form={requestSubmit(){submitted=true;}};
+  const input={
+    tagName:'INPUT',isConnected:true,form,
+    focus(opts){focused=opts;},
+    dispatchEvent(ev){dispatched.push(ev);return true;},
+    getBoundingClientRect:()=>({width:120,height:30,left:0,top:0}),
+    getAttribute:()=>null,
+  };
+  class KeyboardEvent{constructor(type,init){Object.assign(this,{type,...init});}}
+  const ctx={
+    chrome:{runtime:{sendMessage:(_m,cb)=>cb('https://example.test/')}},
+    getComputedStyle:()=>({display:'block',visibility:'visible'}),
+    document:{
+      querySelector:s=>s==='#field'?input:null,
+      activeElement:null,
+      documentElement:input,
+      body:input,
+    },
+    location:{href:'https://example.test/'},
+    navigator:{platform:'MacIntel'},
+    KeyboardEvent,
+    Element:class{},
+    HTMLInputElement:class{},
+    HTMLTextAreaElement:class{},
+    HTMLSelectElement:class{},
+    window:{scrollY:0},
+  };
+  vm.runInNewContext(source.slice(start,end)+'\nglobalThis.run=pageOperation;',ctx);
+  // Plain Enter on a form control focuses and submits via requestSubmit without double-sending.
+  const plainEnter=await ctx.run({id:'j1',action:'press',payload:{selector:'#field',key:'Enter'}});
+  assert.equal(plainEnter.ok,true);
+  assert.deepEqual(JSON.parse(JSON.stringify(focused)),{preventScroll:true});
+  assert.equal(submitted,true);
+  assert.equal(dispatched.length,0);
+
+  // Shift+Enter dispatches keyboard events with code/keyCode/which/composed and does not submit the form.
+  submitted=false;focused=false;
+  const shiftEnter=await ctx.run({id:'j2',action:'press',payload:{selector:'#field',key:'Enter',modifiers:['Shift']}});
+  assert.equal(shiftEnter.ok,true);
+  assert.deepEqual(JSON.parse(JSON.stringify(focused)),{preventScroll:true});
+  assert.equal(submitted,false);
+  assert.equal(dispatched.length,2);
+  assert.equal(dispatched[0].type,'keydown');
+  assert.equal(dispatched[0].key,'Enter');assert.equal(dispatched[0].code,'Enter');
+  assert.equal(dispatched[0].keyCode,13);assert.equal(dispatched[0].which,13);
+  assert.equal(dispatched[0].composed,true);assert.equal(dispatched[0].shiftKey,true);
+
+  dispatched.length=0;
+  await ctx.run({id:'j3',action:'press',payload:{selector:'#field',key:'Space'}});
+  assert.equal(dispatched[0].key,' ');assert.equal(dispatched[0].code,'Space');assert.equal(dispatched[0].keyCode,32);
+
+  dispatched.length=0;
+  await ctx.run({id:'j4',action:'press',payload:{selector:'#field',key:'ArrowDown'}});
+  assert.equal(dispatched[0].code,'ArrowDown');assert.equal(dispatched[0].keyCode,40);
+
+  dispatched.length=0;
+  await ctx.run({id:'j5',action:'press',payload:{selector:'#field',key:'a',modifiers:['Control']}});
+  assert.equal(dispatched[0].code,'KeyA');assert.equal(dispatched[0].keyCode,65);assert.equal(dispatched[0].ctrlKey,true);
 });
