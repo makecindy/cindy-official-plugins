@@ -1,5 +1,0 @@
-{
-  "name": "Grok Agent",
-  "description": "このコンピューターの Grok エージェントで Cindy のタスクを実行します。",
-  "whenToUse": "ローカルの Grok CLI とログイン済みアカウントで Grok モデルを使用するときに選択します。"
-}

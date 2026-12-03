@@ -1,5 +1,5 @@
-Open Artifact CLI 0.16.1
-https://github.com/JimLiu/open-artifact/tree/5757cdf5348d8e33da0ed31cc44d5bb8547869c8
+Open Artifact CLI 0.19.2
+https://github.com/JimLiu/open-artifact/tree/7990220978bcc07b83b37d803dba4fc2cc8bb4a0
 Apache-2.0; see vendor/OPEN-ARTIFACT-LICENSE and vendor/OPEN-ARTIFACT-NOTICE.
 The CLI archive also carries its original vendor notices and licenses.
 

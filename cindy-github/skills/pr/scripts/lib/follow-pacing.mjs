@@ -38,6 +38,16 @@ export const QUIET_AFTER_MS = 6 * 60 * 60_000;
 /** A closed PR can reopen without a host watch event; check a stranded schedule once per day. */
 export const CLOSED_REOPEN_CHECK_MS = 24 * 60 * 60_000;
 export const SETTLE_MAX_MS = 20 * 60_000;
+/** Check-run-backed reviewer Apps register a check run shortly after push when they intend to run; stop holding if absent after this window. */
+export const CHECK_APP_NO_SHOW_MS = 5 * 60_000;
+/**
+ * Auto-merge settle bound for quiet expected bots that have shown no sign of starting a review on
+ * the new commit (no EYES reaction, no in-progress reviewer check, no PENDING review, no new
+ * review status comment). Equals one 5-minute tick minus PACE_SLACK_MS so jittered cron ticks
+ * unblock auto-merge on the first follow-up check instead of waiting an extra cycle. Any bot with
+ * active in-progress evidence still holds auto-merge up to SETTLE_MAX_MS.
+ */
+export const AUTO_MERGE_QUIET_SETTLE_MS = TICK_MS - PACE_SLACK_MS;
 /** Bot activity this long before the commit was first seen still counts (the check runs on a tick). */
 export const SETTLE_SLACK_MS = 5 * 60_000;
 /** A repository bot that has not reviewed anything for this long is no longer waited for. */
@@ -151,6 +161,42 @@ export function updateRepoBots(record, snap, now) {
   return next;
 }
 
+/** Reviewer GitHub Apps observed running dedicated check suites on this snapshot (excludes github-actions). */
+export function reviewerCheckAppBotsOf(snap) {
+  const bots = new Set();
+  for (const check of snap?.reviewerChecks ?? []) {
+    const slug = botKey(check?.appSlug);
+    if (slug && slug !== 'github-actions' && Number.isInteger(check.appId) && check.appId > 0) {
+      bots.add(slug);
+    }
+  }
+  bots.delete('');
+  return bots;
+}
+
+/** Merge this snapshot's dedicated reviewer check Apps into `{ <bot>: lastSeenAtMs }`, expiring after REPO_BOT_TTL_MS. */
+export function updateRepoCheckAppBots(record, snap, now) {
+  const next = {};
+  for (const [bot, at] of Object.entries(record && typeof record === 'object' ? record : {})) {
+    if (Number.isFinite(Number(at)) && now - Number(at) < REPO_BOT_TTL_MS) next[bot] = Number(at);
+  }
+  for (const check of snap?.reviewerChecks ?? []) {
+    const slug = botKey(check?.appSlug);
+    if (!slug || slug === 'github-actions' || !Number.isInteger(check.appId) || check.appId <= 0) continue;
+    const at = timeOf(check.completedAt) ?? timeOf(check.startedAt) ?? now;
+    if (now - at < REPO_BOT_TTL_MS && at > (next[slug] ?? 0)) next[slug] = at;
+  }
+  return next;
+}
+
+/** Carry forward known check-run-backed reviewer Apps on this PR. */
+export function resolvePrCheckAppBots(previous, snap) {
+  const prevList = Array.isArray(previous?.reviewerCheckAppBots)
+    ? previous.reviewerCheckAppBots.map(botKey).filter(Boolean)
+    : [];
+  return [...new Set([...prevList, ...reviewerCheckAppBotsOf(snap)])].sort();
+}
+
 export const REVIEWER_BOTS_VERSION = 2;
 
 const REVIEW_WINDOW_LIMIT = 50;
@@ -218,6 +264,57 @@ export function expectedBots({ snap, previous, repoBots, viewer }) {
   return [...bots].sort();
 }
 
+const CODEX_BOT_KEY = 'chatgpt-codex-connector';
+const CODEX_STATE_RE = /<!--\s*codex-review-state:v1\s+(\{[\s\S]*?\})\s*-->/;
+const PREV_REVIEW_COMMENT_SLACK_MS = 30_000;
+
+/**
+ * Parse Codex's machine-structured state comment (`<!-- codex-review-state:v1 {...} -->`).
+ * Returns the parsed plain object, or null when absent/invalid.
+ */
+export function parseCodexReviewState(body) {
+  if (typeof body !== 'string' || !body.includes('codex-review-state:v1')) return null;
+  const match = CODEX_STATE_RE.exec(body);
+  if (!match) return null;
+  try {
+    const parsed = JSON.parse(match[1]);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function isCodexBotComment(comment) {
+  if (!comment || botKey(comment.author) !== CODEX_BOT_KEY) return false;
+  return comment.authorIsBot === true || /\[bot\]$/i.test(String(comment.author ?? ''));
+}
+
+function codexTracksForHead(state, head) {
+  if (!state || !head) return [];
+  const tracks = [];
+  for (const track of Object.values(state)) {
+    if (!track || typeof track !== 'object' || Array.isArray(track)) continue;
+    if (track.commit_sha === head) tracks.push(track);
+  }
+  return tracks;
+}
+
+function latestCodexReviewState(snap) {
+  let best = null;
+  let bestAt = -Infinity;
+  for (const comment of snap?.comments ?? []) {
+    if (!isCodexBotComment(comment)) continue;
+    const state = parseCodexReviewState(comment.body);
+    if (!state) continue;
+    const at = timeOf(comment.updatedAt) ?? timeOf(comment.createdAt) ?? -Infinity;
+    if (best === null || at >= bestAt) {
+      best = state;
+      bestAt = at;
+    }
+  }
+  return best;
+}
+
 /** Which expected bots have answered on `head` since `since` (ms). */
 export function botsAnswered(snap, bots, head, since) {
   const answered = new Set();
@@ -237,6 +334,16 @@ export function botsAnswered(snap, bots, head, since) {
   }
   // Plain comments (including edited status summaries) and individual inline findings do not
   // prove the reviewer has finished. Unknown/comment-only bots retain the 20-minute bound.
+  // Exception: Codex's machine-structured `codex-review-state:v1` payload binds completion to the
+  // exact commit_sha (GitHub deduplicates reactions per user, so THUMBS_UP timestamps do not always
+  // advance on later commits).
+  if (wanted.has(CODEX_BOT_KEY)) {
+    const codexState = latestCodexReviewState(snap);
+    const tracks = codexTracksForHead(codexState, head);
+    if (tracks.length > 0 && tracks.every((track) => String(track.status ?? '').toLowerCase() === 'completed')) {
+      answered.add(CODEX_BOT_KEY);
+    }
+  }
   // EYES means started, not finished. Only a positive completion reaction closes the window.
   for (const reaction of snap?.reactions ?? []) {
     if (reaction?.content === 'THUMBS_UP' && after(reaction?.at)) mark(reaction?.author);
@@ -264,15 +371,94 @@ export function botsAnswered(snap, bots, head, since) {
         }
       }
       if (!unfinished && latest.size && [...latest.values()].every(({c}) => c.status === 'COMPLETED'
-        && c.conclusion === 'SUCCESS' && timeOf(c.completedAt) !== null)) mark(bot);
+        && (c.conclusion === 'SUCCESS' || c.conclusion === 'NEUTRAL')
+        && timeOf(c.completedAt) !== null)) mark(bot);
     }
   }
   return [...answered].sort();
 }
 
-/** An approval without a comment asks nothing of the agent; it joins the batch the bots complete. */
+/**
+ * Which expected bots show active in-progress evidence on `head` since `since` (ms):
+ * an EYES reaction, an unfinished reviewer App check run on `head`, a PENDING review on `head`,
+ * a Codex structured state with a non-completed track for `head`, or a recent bot status comment
+ * that is not simply the summary of an earlier commit's submitted review.
+ */
+export function botsStarted(snap, bots, head, since) {
+  const started = new Set();
+  const after = (value) => {
+    const at = timeOf(value);
+    return at !== null && at >= since;
+  };
+  const wanted = new Set(bots);
+  const mark = (login) => {
+    const key = botKey(login);
+    if (wanted.has(key)) started.add(key);
+  };
+  for (const reaction of snap?.reactions ?? []) {
+    if (reaction?.content === 'EYES' && after(reaction?.at)) mark(reaction?.author);
+  }
+  if (!snap?.checksSummary?.unavailable && !snap?.checksSummary?.truncated) {
+    for (const c of snap?.reviewerChecks ?? []) {
+      if (c.headSha !== head || !Number.isInteger(c.appId) || c.appId <= 0 || !c.name) continue;
+      const slug = botKey(c.appSlug);
+      if (wanted.has(slug) && c.status !== 'COMPLETED') started.add(slug);
+    }
+  }
+  const otherHeadReviewAt = new Map();
+  for (const review of snap?.reviews ?? []) {
+    const state = String(review?.state ?? '').toUpperCase();
+    if (state === 'PENDING') {
+      if (review?.authorIsBot === false) continue;
+      if (review?.commitOid ? review.commitOid === head : (after(review?.updatedAt) || after(review?.submittedAt))) {
+        mark(review?.author);
+      }
+      continue;
+    }
+    if (!review?.commitOid || review.commitOid === head) continue;
+    const key = botKey(review?.author);
+    if (!wanted.has(key)) continue;
+    const at = timeOf(review?.submittedAt);
+    if (at !== null && at > (otherHeadReviewAt.get(key) ?? -Infinity)) {
+      otherHeadReviewAt.set(key, at);
+    }
+  }
+  for (const comment of snap?.comments ?? []) {
+    if (comment?.authorIsBot === false) continue;
+    const key = botKey(comment?.author);
+    if (!wanted.has(key)) continue;
+    if (isCodexBotComment(comment)) {
+      const codexState = parseCodexReviewState(comment.body);
+      if (codexState) {
+        const tracks = codexTracksForHead(codexState, head);
+        if (tracks.some((track) => String(track.status ?? '').toLowerCase() !== 'completed')) {
+          started.add(key);
+        }
+        continue;
+      }
+    }
+    const at = timeOf(comment?.updatedAt) ?? timeOf(comment?.createdAt);
+    if (at === null || at < since) continue;
+    const prevReviewAt = otherHeadReviewAt.get(key);
+    if (prevReviewAt !== undefined && prevReviewAt >= at - PREV_REVIEW_COMMENT_SLACK_MS) continue;
+    started.add(key);
+  }
+  return [...started].sort();
+}
+
+const AUTO_APPROVAL_RE = /^(?:auto[- ]?approved(?:\s+(?:by|via|for)\b|\s*[:(—–-]|$)|automatically\s+approved(?:\s+(?:by|via|for)\b|\s*[:(—–-]|$))/i;
+const ACTION_HINT_RE = /[?？]|\b(?:please|fix|rename|change|update|nit|todo|however|but)\b|请|修改|改成|注意|不过|但是/i;
+
+function isBareApprovalBody(body) {
+  const text = String(body ?? '').trim();
+  if (!text) return true;
+  if (text.length > 320 || /[\r\n]/.test(text)) return false;
+  return AUTO_APPROVAL_RE.test(text) && !ACTION_HINT_RE.test(text);
+}
+
+/** An approval without actionable review feedback asks nothing of the agent; it joins the batch the bots complete. */
 const bareApproval = (remark) => String(remark.state ?? '').toUpperCase() === 'APPROVED'
-  && !String(remark.body ?? '').trim();
+  && isBareApprovalBody(remark.body);
 
 /** Events that wake the agent at once even while a round is settling. */
 export function breaksSettle(events) {
@@ -285,19 +471,85 @@ export function breaksSettle(events) {
     || event.kind === 'draft-exited');
 }
 
+/** Whether `bot` has shown any activity on `head` since `since` (check run, review, reaction, or comment). */
+function botStartedOnHead(snap, bot, head, since) {
+  const after = (value) => {
+    const at = timeOf(value);
+    return at !== null && at >= since;
+  };
+  for (const c of snap?.reviewerChecks ?? []) {
+    if (c.headSha === head && botKey(c.appSlug) === bot && Number.isInteger(c.appId) && c.appId > 0) return true;
+  }
+  for (const r of snap?.reviews ?? []) {
+    if (botKey(r?.author) !== bot) continue;
+    if (r?.commitOid ? r.commitOid === head : after(r?.submittedAt)) return true;
+  }
+  for (const reaction of snap?.reactions ?? []) {
+    if (botKey(reaction?.author) === bot && after(reaction?.at)) return true;
+  }
+  for (const comment of snap?.comments ?? []) {
+    if (botKey(comment?.author) === bot && after(comment?.createdAt)) return true;
+  }
+  for (const thread of snap?.reviewThreads?.nodes ?? []) {
+    for (const comment of thread?.comments ?? []) {
+      if (botKey(comment?.author) === bot && after(comment?.createdAt)) return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Settle state for the current head: `open` while expected bots have not all answered and the
- * window has not expired. `waiting` lists the bots still owed.
+ * Settle state for the current head:
+ * - `open` stays true for up to `SETTLE_MAX_MS` while any expected bot has not answered (preserves
+ *   general round-batching when waiting to wake the agent on CI/bot events). When `checkAppBots`
+ *   names dedicated check-run-backed reviewer Apps (e.g. Greptile) and complete check data shows
+ *   the App never registered a check run or any review/reaction/comment on `head` within
+ *   CHECK_APP_NO_SHOW_MS, stop holding `open` for that non-running App.
+ * - `autoMergeOpen` waits up to `SETTLE_MAX_MS` when any waiting bot shows active in-progress
+ *   evidence on `head` (`activeWaiting`), but bounds quiet bots that never started reviewing
+ *   (`quietWaiting`) to `AUTO_MERGE_QUIET_SETTLE_MS` so already-green auto-merge is not stalled
+ *   for 20 minutes by bots that only review PR open or are inactive on this PR.
  */
-export function settleState({ snap, headSeenAt, expected, now }) {
+export function settleState({ snap, headSeenAt, expected, now, checkAppBots = [] }) {
   const head = snap?.latestCommitOid ?? null;
   if (!head || !Number.isFinite(headSeenAt) || expected.length === 0) {
-    return { open: false, waiting: [], until: null };
+    return {
+      open: false,
+      waiting: [],
+      until: null,
+      autoMergeOpen: false,
+      autoMergeUntil: null,
+      activeWaiting: [],
+      quietWaiting: [],
+    };
   }
+  const since = headSeenAt - SETTLE_SLACK_MS;
   const until = headSeenAt + SETTLE_MAX_MS;
-  const answered = new Set(botsAnswered(snap, expected, head, headSeenAt - SETTLE_SLACK_MS));
-  const waiting = expected.filter((bot) => !answered.has(bot));
-  return { open: waiting.length > 0 && now < until, waiting, until };
+  const quietUntil = headSeenAt + AUTO_MERGE_QUIET_SETTLE_MS;
+  const answered = new Set(botsAnswered(snap, expected, head, since));
+  const checkApps = new Set([...(checkAppBots ?? [])].map(botKey).filter(Boolean));
+  const checksComplete = !snap?.checksSummary?.unavailable && !snap?.checksSummary?.truncated;
+  const noShowElapsed = checksComplete && now - headSeenAt >= CHECK_APP_NO_SHOW_MS;
+  const waiting = expected.filter((bot) => {
+    if (answered.has(bot)) return false;
+    if (noShowElapsed && checkApps.has(bot) && !botStartedOnHead(snap, bot, head, since)) return false;
+    return true;
+  });
+  const started = waiting.length > 0 ? new Set(botsStarted(snap, waiting, head, since)) : new Set();
+  const activeWaiting = waiting.filter((bot) => started.has(bot));
+  const quietWaiting = waiting.filter((bot) => !started.has(bot));
+  const autoMergeUntil = activeWaiting.length > 0 ? until : (quietWaiting.length > 0 ? quietUntil : null);
+  const autoMergeOpen = (activeWaiting.length > 0 && now < until)
+    || (quietWaiting.length > 0 && now < quietUntil);
+  return {
+    open: waiting.length > 0 && now < until,
+    waiting,
+    until,
+    autoMergeOpen,
+    autoMergeUntil,
+    activeWaiting,
+    quietWaiting,
+  };
 }
 
 /**
@@ -355,6 +607,7 @@ export function pacingDue(previous, now, { triggered = false, minPassSpacingMs =
   const nextAllowAt = Number(previous.nextAllowAt) || 0;
   const awaited = timeOf(watch.checksAwaitedSince);
   const fast = previous.pendingWatch
+    || (previous.resumedConflictHead && (Number(previous.resumedConflictBackoffUntil) || 0) <= now)
     || (nextAllowAt > 0 && now >= nextAllowAt)
     || waitIsDue(previous.wait, now)
     || (awaited !== null && now - awaited >= 15 * 60_000)

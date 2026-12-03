@@ -502,6 +502,10 @@ if (mode === 'timeout') {
   process.stderr.write('Get "https://api.github.com/repos/acme/game/pulls/54": dial tcp 140.82.121.6:443: i/o timeout\\n');
   process.exit(1);
 }
+if (mode === 'no-route') {
+  process.stderr.write('Get "https://api.github.com/repos/acme/game/pulls/54": dial tcp 4.237.22.34:443: connect: no route to host\\n');
+  process.exit(1);
+}
 process.exit(2);
 `, { mode: 0o755 });
 
@@ -543,6 +547,14 @@ process.exit(2);
   const timeoutRun = runCase('timeout', []);
   assert.notEqual(timeoutRun.res.status, 0);
   assert.equal(snapshotFailurePlan({ code: timeoutRun.res.status, stderr: timeoutRun.res.stderr }, null, now, 1).diagnosis.kind, 'timeout');
+
+  const noRouteRun = runCase('no-route', []);
+  assert.notEqual(noRouteRun.res.status, 0);
+  const noRoutePlan = snapshotFailurePlan({ code: noRouteRun.res.status, stderr: noRouteRun.res.stderr }, null, now, 1);
+  assert.equal(noRoutePlan.diagnosis.kind, 'network');
+  assert.match(noRoutePlan.diagnosis.summary, /no route to host/i);
+  assert.doesNotMatch(noRoutePlan.diagnosis.summary, /Command failed:/);
+  assert.equal(noRoutePlan.watchRetryAt, now);
 });
 
 nodeTest('pr-cleanup-plan stays read-only and skips gh auth prechecks', { skip: process.platform === 'win32' ? 'POSIX-only: fake gh shim / symlink' : false }, (t) => {
@@ -1020,4 +1032,132 @@ test('full snapshot emits the same probe fingerprint as --probe when check count
     },
   };
   assert.equal(run(truncatedPr, 'ahead', { rollup: twoGreen }).probe, null);
+});
+
+test('full snapshot skips redundant gh pr view when THREAD_QUERY returns complete statusCheckRollup nodes', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-snap-single-gql-'));
+  const callsFile = path.join(dir, 'calls.log');
+  const gh = path.join(dir, 'gh');
+  const gqlResponse = {
+    data: {
+      viewer: { login: 'octocat' },
+      repository: {
+        pullRequest: {
+          number: 88,
+          state: 'OPEN',
+          isDraft: false,
+          closed: false,
+          merged: false,
+          mergedAt: null,
+          closedAt: null,
+          createdAt: '2026-11-26T00:00:00Z',
+          updatedAt: '2026-11-26T00:05:00Z',
+          reviewDecision: null,
+          mergeStateStatus: 'CLEAN',
+          headRefName: 'feat/single-gql',
+          headRefOid: 'head-sha-88',
+          baseRefName: 'main',
+          baseRef: { target: { oid: 'base-sha-88' }, branchProtectionRule: null },
+          mergeQueueEntry: null,
+          timelineItems: { nodes: [] },
+          reviewThreads: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] },
+          commits: {
+            nodes: [{
+              commit: {
+                oid: 'head-sha-88',
+                statusCheckRollup: {
+                  contexts: {
+                    totalCount: 2,
+                    pageInfo: { hasNextPage: false },
+                    checkRunCountsByState: [{ state: 'SUCCESS', count: 1 }],
+                    statusContextCountsByState: [{ state: 'SUCCESS', count: 1 }],
+                    nodes: [
+                      {
+                        __typename: 'CheckRun',
+                        name: 'unit-tests',
+                        isRequired: true,
+                        status: 'COMPLETED',
+                        conclusion: 'SUCCESS',
+                        detailsUrl: 'https://github.com/acme/game/runs/1',
+                        startedAt: '2026-11-26T00:01:00Z',
+                        completedAt: '2026-11-26T00:02:00Z',
+                        checkSuite: { app: { databaseId: 15368, slug: 'github-actions' }, workflowRun: { workflow: { name: 'CI' } } },
+                      },
+                      {
+                        __typename: 'StatusContext',
+                        context: 'cla/signed',
+                        isRequired: false,
+                        state: 'SUCCESS',
+                        targetUrl: 'https://cla.example.test/88',
+                        createdAt: '2026-11-26T00:01:30Z',
+                      },
+                    ],
+                  },
+                },
+              },
+            }],
+          },
+          reviews: { totalCount: 0, nodes: [] },
+          reactions: { totalCount: 0, nodes: [] },
+          comments: { totalCount: 0, nodes: [] },
+        },
+      },
+    },
+  };
+  fs.writeFileSync(gh, `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(callsFile)}, args.join(' ') + '\\n');
+const withHeaders = (body, extra = 'content-type: application/json\\r\\n') => (args.includes('--include') ? 'HTTP/2.0 200 OK\\r\\n' + extra + '\\r\\n' + body : body);
+if (args[0] === '--version') { process.stdout.write('gh version 2.74.0\\n'); process.exit(0); }
+if (args[0] === 'pr' && args[1] === 'view') {
+  process.stderr.write('unexpected gh pr view call\\n');
+  process.exit(1);
+}
+if (args[0] === 'api' && args[1] === 'graphql') {
+  process.stdout.write(withHeaders(${JSON.stringify(JSON.stringify(gqlResponse))}, 'x-ratelimit-resource: graphql\\r\\n'));
+  process.exit(0);
+}
+if (args[0] === 'api' && args[1] === 'repos/acme/game/pulls/88') {
+  process.stdout.write(withHeaders(JSON.stringify({
+    html_url: 'https://github.com/acme/game/pull/88',
+    title: 'Single GraphQL PR',
+    mergeable: true,
+    mergeable_state: 'clean',
+    additions: 12,
+    deletions: 3,
+    changed_files: 2,
+    head: { sha: 'head-sha-88' },
+  })));
+  process.exit(0);
+}
+if (args[0] === 'api' && args[1].startsWith('repos/acme/game/rules/branches/')) {
+  process.stdout.write(withHeaders('[]'));
+  process.exit(0);
+}
+process.exit(1);
+`, { mode: 0o755 });
+
+  try {
+    const res = spawnSync(process.execPath, [script, 'https://github.com/acme/game/pull/88'], {
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+      encoding: 'utf8',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const out = JSON.parse(res.stdout);
+    assert.equal(out.checks.length, 2);
+    assert.equal(out.checks[0].name, 'unit-tests');
+    assert.equal(out.checks[0].workflowName, 'CI');
+    assert.equal(out.checks[0].required, true);
+    assert.equal(out.checks[1].name, 'cla/signed');
+    assert.equal(out.checks[1].status, 'SUCCESS');
+    assert.equal(out.checks[1].outcome, 'passed');
+    assert.equal(out.checks[1].detailsUrl, 'https://cla.example.test/88');
+    assert.ok(out.probe, 'complete GraphQL rollup must preserve probe baseline');
+    const calls = fs.readFileSync(callsFile, 'utf8').trim().split('\n');
+    assert.equal(calls.some((line) => line.startsWith('pr view')), false, 'must skip redundant gh pr view');
+    assert.equal(calls.filter((line) => line.startsWith('api graphql')).length, 1, 'must execute only one GraphQL call');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

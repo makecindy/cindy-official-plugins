@@ -249,15 +249,24 @@ function createBridge(options = {}) {
   async function start() {
     if (server) return; if (starting) return starting;
     starting = (async () => {
-      // Keep the listener inside the ten ports scanned by compatible 0.3.x/0.4.x
-      // extensions. Binding outside that range would leave those clients permanently
-      // disconnected during a staggered plugin/extension update.
-      for (const candidate of options.ports || Array.from({length:10},(_,i)=>18810+i)) {
+      // Try the original ten ports first for older 0.3.x/0.4.x extensions, then fall back across
+      // 18820-18909 (scanned by current extensions and allowed by the native host) so Windows
+      // WSL/Hyper-V excluded port bands (EACCES) do not leave the bridge unable to start.
+      const legacyPorts = Array.from({length:10},(_,i)=>18810+i);
+      const fallbackPorts = Array.from({length:90},(_,i)=>18820+i);
+      let deniedError = null, sawBusy = false;
+      for (const candidate of options.ports || [...legacyPorts, ...fallbackPorts]) {
         const srv = http.createServer((req,res) => route(req,res).catch(() => send(res,failure('INVALID_REQUEST','Invalid bridge request.'),400)));
         srv.requestTimeout = 30000; srv.headersTimeout = 10000;
         try { await new Promise((resolve,reject) => { srv.once('error',reject); srv.listen(candidate,'127.0.0.1',resolve); }); server = srv; port = srv.address().port; return; }
-        catch (e) { srv.close(); if (e.code !== 'EADDRINUSE') throw e; }
+        catch (e) {
+          srv.close();
+          if (e.code === 'EADDRINUSE') { sawBusy = true; continue; }
+          if (e.code === 'EACCES' || e.code === 'EPERM') { deniedError ||= e; continue; }
+          throw e;
+        }
       }
+      if (deniedError && !sawBusy) throw deniedError;
       throw Object.assign(new Error('All Cindy Chrome loopback ports are occupied.'),{code:'BRIDGE_PORTS_BUSY'});
     })();
     try { await starting; } finally { starting = null; }

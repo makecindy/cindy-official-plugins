@@ -12,7 +12,7 @@ export function harness(local={clientId:'fixture'},shared,options={}) {
   let next=10,nextWindow=500,detached,removed,clockOffset=0;
   const messageListeners=[];
   const state={closeOnCreate:false};
-  const chrome={permissions:{contains:async()=>false},action:{onClicked:{addListener(){}}},runtime:{id:'fixture',getURL:path=> 'chrome-extension://fixture/'+(path||''),getManifest:()=>({version:'0.4.42'}),onStartup:{addListener(){}},onInstalled:{addListener(){}},onMessage:{addListener(listener){messageListeners.push(listener);}}},
+  const chrome={permissions:{contains:async()=>false},action:{onClicked:{addListener(){}},setBadgeText:async()=>{},setBadgeBackgroundColor:async()=>{}},runtime:{id:'fixture',getURL:path=> 'chrome-extension://fixture/'+(path||''),getManifest:()=>({version:'0.4.74'}),onStartup:{addListener(){}},onInstalled:{addListener(){}},onMessage:{addListener(listener){messageListeners.push(listener);}}},
     storage:{local:{get:async key=>({[key]:structuredClone(local[key])}),set:async value=>Object.assign(local,structuredClone(value)),remove:async keys=>{for(const k of [].concat(keys))delete local[k];}},session:{get:async key=>({[key]:structuredClone(data[key])}),set:async value=>Object.assign(data,structuredClone(value))}},
     tabs:{...(options.updates?{onUpdated:{addListener:fn=>options.updates.push(fn),removeListener(){}}}:{}),get:async id=>{if(!tabs.has(id))throw new Error('No tab');return {...tabs.get(id)};},query:async q=>[...tabs.values()].filter(t=>!q?.windowId || t.windowId===q.windowId).map(t=>({...t})),
       create:async({url,windowId=1,active=false})=>{const t={id:next++,url,windowId,status:'complete',active};if(state.closeOnCreate)queueMicrotask(()=>tabs.delete(t.id));if(active)for(const o of tabs.values())if(o.windowId===windowId)o.active=false;tabs.set(t.id,t);calls.push(['tabs.create',{url,windowId,active}]);return {...t};},
@@ -25,8 +25,8 @@ export function harness(local={clientId:'fixture'},shared,options={}) {
   const context={chrome,MyBrowserPolicy:P,MyBrowserNetwork:{create:()=>({assertSupported,isReady:async()=>true,document:async()=> 'doc'})},fetch:async()=>({ok:true,json:async()=>({ok:true,policy:P.defaults()})}),navigator:{userAgent:'Chrome/140'},URL,crypto:globalThis.crypto,TextEncoder,btoa,AbortController,
     Date:class extends Date {static now(){return Date.now()+clockOffset;}},
     // Timers fire at once by default; 'never' keeps idle timers and deadlines from firing.
-    // 'manual' queues them in options.queue for the test to fire. 'transport'
-    // lets HTTP requests finish without letting a cosmetic badge hold the runner open.
+    // 'manual' queues them in options.queue for the test to fire. 'keep-long' queues
+    // only longer timers. 'transport' lets HTTP requests finish without waiting for badge expiry.
     setTimeout(fn,ms){
       if(options.timers==='transport'){
         const timer=setTimeout(fn,ms<1000?0:ms);
@@ -34,18 +34,19 @@ export function harness(local={clientId:'fixture'},shared,options={}) {
         return timer;
       }
       if(options.timers==='manual'){const t={fn,ms};options.queue.push(t);return t;}
+      if(options.timers==='keep-long'&&ms>=1500){const t={fn,ms};options.queue?.push(t);return t;}
       if(options.timers!=='never')queueMicrotask(fn);
       return 0;
     },
     clearTimeout(t){if(options.timers==='transport')clearTimeout(t);const i=options.queue?.indexOf(t);if(i>=0)options.queue.splice(i,1);}};
   // The caller drives polling in protocol tests. Only disable the worker's self-starting loop.
-  vm.runInNewContext(source.replace(/\nchain\(\);\s*$/,'')+'\nglobalThis.tabTest={handle,cleanup};',context);
+  vm.runInNewContext(source.replace(/\nchain\(\);\s*$/,'')+'\nglobalThis.tabTest={handle,cleanup,setBridge(b){bridge=b;}};',context);
   const runJob=(job,policy=P.defaults(),target={base:'http://fixture',session:'fixture'})=>context.tabTest.handle(job,policy,target);
-  const run=(action,payload,policy)=>runJob({id:'job',action,payload},policy);
+  const run=(action,payload,policy,extra={})=>runJob({id:'job',action,payload,...extra},policy);
   // A tab the user has open in their own window, behind the one they are looking at.
   if(!shared)tabs.set(1,{id:1,url:'https://example.test/user',windowId:1,status:'complete',active:true});
   if(!shared)tabs.set(2,{id:2,url:'https://example.test/behind',windowId:1,status:'complete',active:false});
-  return {run,runJob,tabs,windows,calls,state,chrome,context,sessionData:data,cleanup:context.tabTest.cleanup,
+  return {run,runJob,tabs,windows,calls,state,chrome,context,messageListeners,sessionData:data,cleanup:context.tabTest.cleanup,
     advance:ms=>{clockOffset+=ms;},move:(id,windowId)=>{tabs.get(id).windowId=windowId;detached(id);},
     sendFromTab:async (message,id)=>{
       const reply=Promise.withResolvers();

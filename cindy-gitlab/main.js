@@ -1634,10 +1634,21 @@ var MESSAGES = {
     "prAutoArchiveHint": "你看过已合并的卡片、离开这个任务后归档；有未提交的改动时保留",
     "prArchiveTask": "归档任务",
     "prTurnOn": "开启「{name}」",
-    "prFollowModel": "自动跟进用的模型",
+    "prScopeLabel": "生效范围",
+    "prScopePr": "本 MR",
+    "prScopePublish": "本次发布",
+    "prScopeRepo": "本项目",
+    "prScopeGlobal": "所有任务",
+    "prScopeHintPr": "仅对 !{number} 生效，优先于 {repo}",
+    "prScopeHintPublish": "仅对本次发布生效，优先于 {repo}",
+    "prScopeHintRepo": "对 {repo} 生效，优先于所有任务",
+    "prScopeHintGlobal": "对所有未单独设置的项目与 MR 生效",
+    "prResetAll": "恢复继承 ({count})",
+    "prResetField": "恢复「{name}」继承",
+    "prResetModelTask": "恢复跟随当前任务",
+    "prFollowModelShort": "跟进模型",
     "prFollowModelTask": "跟随当前任务",
-    "prFollowModelTaskHint": "每次跟进用这个任务当时的模型",
-    "prFollowModelCustom": "指定模型",
+    "prFollowModelTaskShort": "使用任务当前模型",
     "prChoiceCurrent": "{name}（当前）",
     "prFollowModelChangeTo": "更换模型（当前：{name}）",
     "prEffortMinimal": "最低",
@@ -1747,10 +1758,21 @@ var MESSAGES = {
     "prAutoArchiveHint": "Archive the task after you have seen it merged and moved on; kept while anything is uncommitted",
     "prArchiveTask": "Archive task",
     "prTurnOn": "Turn on \"{name}\"",
-    "prFollowModel": "Model for auto-follow",
+    "prScopeLabel": "Scope",
+    "prScopePr": "This MR",
+    "prScopePublish": "This publish",
+    "prScopeRepo": "This project",
+    "prScopeGlobal": "All tasks",
+    "prScopeHintPr": "Applies only to !{number}; overrides {repo}",
+    "prScopeHintPublish": "Applies only to this publish; overrides {repo}",
+    "prScopeHintRepo": "Applies to {repo}; overrides all tasks",
+    "prScopeHintGlobal": "Default for all projects and MRs without overrides",
+    "prResetAll": "Reset ({count})",
+    "prResetField": "Reset \"{name}\" to inherited",
+    "prResetModelTask": "Reset to task model",
+    "prFollowModelShort": "Follow model",
     "prFollowModelTask": "Follow this task",
-    "prFollowModelTaskHint": "Each round uses the model this task has at the time",
-    "prFollowModelCustom": "Choose a model",
+    "prFollowModelTaskShort": "Uses this task's current model",
     "prChoiceCurrent": "{name} (current)",
     "prFollowModelChangeTo": "Change model (now {name})",
     "prEffortMinimal": "Minimal",
@@ -1860,10 +1882,21 @@ var MESSAGES = {
     "prAutoArchiveHint": "マージ済みのカードを見てこのタスクを離れたらアーカイブします。未コミットの変更があるときは残します",
     "prArchiveTask": "タスクをアーカイブ",
     "prTurnOn": "「{name}」をオン",
-    "prFollowModel": "自動フォローに使うモデル",
+    "prScopeLabel": "適用範囲",
+    "prScopePr": "この MR",
+    "prScopePublish": "今回の作成",
+    "prScopeRepo": "このプロジェクト",
+    "prScopeGlobal": "すべてのタスク",
+    "prScopeHintPr": "!{number} のみに適用（{repo} より優先）",
+    "prScopeHintPublish": "今回の作成のみに適用（{repo} より優先）",
+    "prScopeHintRepo": "{repo} に適用（すべてのタスクより優先）",
+    "prScopeHintGlobal": "個別設定のないすべてのプロジェクトと MR の既定値",
+    "prResetAll": "継承に戻す ({count})",
+    "prResetField": "「{name}」を継承に戻す",
+    "prResetModelTask": "タスクのモデルに戻す",
+    "prFollowModelShort": "フォローモデル",
     "prFollowModelTask": "タスクに合わせる",
-    "prFollowModelTaskHint": "毎回、その時点のこのタスクのモデルを使います",
-    "prFollowModelCustom": "モデルを指定",
+    "prFollowModelTaskShort": "このタスクの現在のモデルを使用",
     "prChoiceCurrent": "{name}（現在）",
     "prFollowModelChangeTo": "モデルを変更（現在：{name}）",
     "prEffortMinimal": "最小",
@@ -1973,10 +2006,21 @@ var MESSAGES = {
     "prAutoArchiveHint": "병합된 카드를 보고 이 작업을 떠나면 보관합니다. 커밋하지 않은 변경이 있으면 남겨 둡니다",
     "prArchiveTask": "작업 보관",
     "prTurnOn": "\"{name}\" 켜기",
-    "prFollowModel": "자동 팔로우에 쓸 모델",
+    "prScopeLabel": "적용 범위",
+    "prScopePr": "이 MR",
+    "prScopePublish": "이번 게시",
+    "prScopeRepo": "이 프로젝트",
+    "prScopeGlobal": "모든 작업",
+    "prScopeHintPr": "!{number}에만 적용({repo}보다 우선)",
+    "prScopeHintPublish": "이번 게시에만 적용({repo}보다 우선)",
+    "prScopeHintRepo": "{repo}에 적용(모든 작업보다 우선)",
+    "prScopeHintGlobal": "개별 설정이 없는 모든 프로젝트와 MR의 기본값",
+    "prResetAll": "상속 복원 ({count})",
+    "prResetField": "\"{name}\" 상속으로 복원",
+    "prResetModelTask": "현재 작업 모델로 복원",
+    "prFollowModelShort": "팔로우 모델",
     "prFollowModelTask": "현재 작업 따르기",
-    "prFollowModelTaskHint": "매번 그 시점의 이 작업 모델을 사용합니다",
-    "prFollowModelCustom": "모델 지정",
+    "prFollowModelTaskShort": "현재 작업의 모델 사용",
     "prChoiceCurrent": "{name} (현재)",
     "prFollowModelChangeTo": "모델 변경 (현재: {name})",
     "prEffortMinimal": "최소",
@@ -2059,8 +2103,96 @@ function prEsc(value) {
 
 /* ── 卡片状态(私有数据目录)与设置(/kv) ── */
 
+var PR_CARD_READ_BATCH = 16;
+var prCardFileCache = Object.create(null);
+
+function prHasStatMeta(entry) {
+  return Boolean(entry && typeof entry.mtime === 'number' && entry.mtime >= 1e9 &&
+    typeof entry.bytes === 'number' && entry.bytes > 1);
+}
+
+function prCloneRecord(record) {
+  return record ? JSON.parse(JSON.stringify(record)) : null;
+}
+
 function prCardPath(id) {
   return PR_CARD_DIR + '/' + id + '.json';
+}
+
+async function syncPrCardDir(options) {
+  var strict = Boolean(options && options.strict);
+  var listing = await cindy.send({ type: 'fs-request', root: 'data', op: 'list', path: PR_CARD_DIR });
+  if (listing && !listing.ok && listing.errorCode === 'NOT_FOUND') {
+    prCardFileCache = Object.create(null);
+    return { ok: true, missing: true, items: [], entryCount: 0 };
+  }
+  if (!listing || !listing.ok || !Array.isArray(listing.entries)) {
+    if (strict) throw new Error(t('prOwnershipUnknown'));
+    return { ok: false, missing: false, items: [], entryCount: 0 };
+  }
+  var present = Object.create(null);
+  var items = [];
+  var toRead = [];
+  for (var i = 0; i < listing.entries.length; i++) {
+    var entry = listing.entries[i];
+    var path = entry && entry.path;
+    var match = /^mr-cards\/([A-Za-z0-9_-]{1,64})\.json$/.exec(path || '');
+    if (!match) continue;
+    present[path] = true;
+    var id = match[1];
+    var mtime = typeof entry.mtime === 'number' ? entry.mtime : 0;
+    var cached = prCardFileCache[path];
+    if (cached && prHasStatMeta(entry) && cached.mtime === entry.mtime && cached.bytes === entry.bytes) {
+      items.push({ id: id, path: path, mtime: mtime, record: prCloneRecord(cached.record) });
+    } else {
+      toRead.push({ id: id, path: path, mtime: mtime, entry: entry });
+    }
+  }
+  var cacheKeys = Object.keys(prCardFileCache);
+  for (var c = 0; c < cacheKeys.length; c++) {
+    if (!present[cacheKeys[c]]) delete prCardFileCache[cacheKeys[c]];
+  }
+  for (var start = 0; start < toRead.length; start += PR_CARD_READ_BATCH) {
+    var chunk = toRead.slice(start, start + PR_CARD_READ_BATCH);
+    var results = await Promise.all(chunk.map(async function (task) {
+      var saved;
+      try {
+        saved = await cindy.send({ type: 'fs-request', root: 'data', op: 'read', path: task.path });
+      } catch (e) {
+        return { task: task, err: e };
+      }
+      return { task: task, saved: saved };
+    }));
+    for (var j = 0; j < results.length; j++) {
+      var res = results[j];
+      var task = res.task;
+      var saved = res.saved;
+      if (res.err || !saved || !saved.ok) {
+        if (strict) throw new Error(t('prOwnershipUnknown'));
+        continue;
+      }
+      var record;
+      try {
+        record = JSON.parse(saved.content);
+      } catch (e) {
+        if (strict) throw e;
+        continue;
+      }
+      if (!record || typeof record !== 'object') {
+        if (strict) throw new Error(t('prOwnershipUnknown'));
+        continue;
+      }
+      if (prHasStatMeta(task.entry)) {
+        prCardFileCache[task.path] = {
+          mtime: task.entry.mtime,
+          bytes: task.entry.bytes,
+          record: prCloneRecord(record),
+        };
+      }
+      items.push({ id: task.id, path: task.path, mtime: task.mtime, record: record });
+    }
+  }
+  return { ok: true, missing: false, items: items, entryCount: listing.entries.length };
 }
 
 async function readPrCard(id, viaAlias) {
@@ -2084,9 +2216,11 @@ function prAnchor(card) {
 }
 
 async function savePrCard(card) {
+  var path = prCardPath(card.id);
+  delete prCardFileCache[path];
   var r = await cindy.send({
     type: 'fs-request', root: 'data', op: 'write',
-    path: prCardPath(card.id), content: JSON.stringify(card),
+    path: path, content: JSON.stringify(card),
   });
   return Boolean(r && r.ok);
 }
@@ -2106,19 +2240,14 @@ function prFollowActive(card) {
 }
 
 async function listPrCardCandidates(repo, number, head) {
-  var listing = await cindy.send({ type: 'fs-request', root: 'data', op: 'list', path: PR_CARD_DIR });
-  if (listing && !listing.ok && listing.errorCode === 'NOT_FOUND') return [];
-  if (!listing || !listing.ok || !Array.isArray(listing.entries)) throw new Error(t('prOwnershipUnknown'));
+  var scan = await syncPrCardDir({ strict: true });
+  if (scan.missing) return [];
+  var repoLower = repo.toLowerCase();
   var candidates = [];
-  for (var i = 0; i < listing.entries.length; i++) {
-    var path = listing.entries[i].path;
-    var match = /^mr-cards\/([A-Za-z0-9_-]{1,64})\.json$/.exec(path);
-    if (!match) continue;
-    var saved = await cindy.send({ type: 'fs-request', root: 'data', op: 'read', path: path });
-    if (!saved || !saved.ok) throw new Error(t('prOwnershipUnknown'));
-    var record = JSON.parse(saved.content);
+  for (var i = 0; i < scan.items.length; i++) {
+    var record = scan.items[i].record;
     if (record.alias) continue;
-    if (String(record.repo).toLowerCase() !== repo.toLowerCase()) continue;
+    if (String(record.repo).toLowerCase() !== repoLower) continue;
     if (number ? record.pr && record.pr.number === number : !record.pr && record.head === head) candidates.push(record);
   }
   return candidates;
@@ -2248,6 +2377,7 @@ async function prunePrCards() {
         }
       }
     } catch (e) { continue; }
+    delete prCardFileCache[stale[i].path];
     await cindy.send({ type: 'fs-request', root: 'data', op: 'delete', path: stale[i].path });
   }
 }
@@ -2283,19 +2413,139 @@ function prFollowModelFrom(value) {
   var device = typeof r.agentDeviceId === 'string' && r.agentDeviceId && r.agentDeviceId.length <= 128 && r.agentDeviceId !== 'local'
     ? r.agentDeviceId : null;
   if (r.agentDeviceId !== undefined && !device) return null;
+  var group = typeof r.modelGroup === 'string' && r.modelGroup.trim() && r.modelGroup.length <= 128
+    ? r.modelGroup.trim() : null;
+  if (r.modelGroup !== undefined && !group) return null;
   return {
     route: Object.assign({ agentKind: r.agentKind, providerId: r.providerId, model: r.model, effort: r.effort, fastMode: r.fastMode },
-      device ? { agentDeviceId: device } : {}),
+      device ? { agentDeviceId: device } : {},
+      group ? { modelGroup: group } : {}),
     label: typeof v.label === 'string' && v.label ? v.label.slice(0, 120) : r.model,
   };
+}
+
+function prRepoOverridesFrom(rawOverrides) {
+  var out = {};
+  if (!rawOverrides || typeof rawOverrides !== 'object') return out;
+  var keys = Object.keys(rawOverrides);
+  for (var i = 0; i < keys.length; i++) {
+    var key = String(keys[i] || '').trim().toLowerCase();
+    var entry = rawOverrides[keys[i]];
+    if (!key || !PR_REPO_RE.test(key) || !entry || typeof entry !== 'object') continue;
+    var clean = {};
+    if (typeof entry.autoRename === 'boolean') clean.autoRename = entry.autoRename;
+    if (typeof entry.autoFollow === 'boolean') clean.autoFollow = entry.autoFollow;
+    if (typeof entry.autoArchive === 'boolean') clean.autoArchive = entry.autoArchive;
+    if (Object.prototype.hasOwnProperty.call(entry, 'followModel')) {
+      if (entry.followModel === null) clean.followModel = null;
+      else {
+        var fm = prFollowModelFrom(entry.followModel);
+        if (fm) clean.followModel = fm;
+      }
+    }
+    if (Object.keys(clean).length > 0) out[key] = clean;
+  }
+  return out;
+}
+
+function sameFollowModel(a, b) {
+  if (!a && !b) return true;
+  if (!a || !b || !a.route || !b.route) return false;
+  return a.route.agentKind === b.route.agentKind &&
+    a.route.providerId === b.route.providerId &&
+    a.route.model === b.route.model &&
+    a.route.effort === b.route.effort &&
+    a.route.fastMode === b.route.fastMode &&
+    (a.route.agentDeviceId || '') === (b.route.agentDeviceId || '') &&
+    (a.route.modelGroup || '') === (b.route.modelGroup || '');
+}
+
+function sameSettingValue(key, a, b) {
+  if (key === 'followModel') return sameFollowModel(a, b);
+  return Boolean(a) === Boolean(b);
+}
+
+function prCardActiveScope(card) {
+  var scope = card && card.settingsScope;
+  if (scope === 'global') return 'global';
+  if (scope === 'repo' && card && card.repo) return 'repo';
+  if (scope === 'pr') return 'pr';
+  return 'pr';
+}
+
+function resolvePrSetting(card, settings, viewScope, key) {
+  var s = settings || prSettingsFrom(null);
+  var globalVal = key === 'followModel' ? (s.followModel || null) : Boolean(s[key]);
+
+  var repoKey = card && card.repo ? String(card.repo).toLowerCase() : '';
+  var repoOv = (repoKey && s.repoOverrides && s.repoOverrides[repoKey]) || null;
+  var hasRepoOv = Boolean(repoOv && Object.prototype.hasOwnProperty.call(repoOv, key));
+  var repoVal = hasRepoOv
+    ? (key === 'followModel' ? (repoOv.followModel || null) : Boolean(repoOv[key]))
+    : globalVal;
+
+  var prOv = (card && card.overrides) || null;
+  var hasPrOv = Boolean(prOv && Object.prototype.hasOwnProperty.call(prOv, key));
+  var prVal = hasPrOv
+    ? (key === 'followModel' ? (prOv.followModel || null) : Boolean(prOv[key]))
+    : repoVal;
+
+  if (viewScope === 'global') {
+    return { value: globalVal, source: 'global', overridden: false };
+  }
+  if (viewScope === 'repo') {
+    return { value: repoVal, source: hasRepoOv ? 'repo' : 'global', overridden: hasRepoOv, parentValue: globalVal };
+  }
+  return {
+    value: prVal,
+    source: hasPrOv ? 'pr' : (hasRepoOv ? 'repo' : 'global'),
+    overridden: hasPrOv,
+    parentValue: repoVal,
+  };
+}
+
+function effectivePrSettings(card, settings) {
+  var s = settings || prSettingsFrom(null);
+  return {
+    autoRename: resolvePrSetting(card, s, 'pr', 'autoRename').value,
+    autoFollow: resolvePrSetting(card, s, 'pr', 'autoFollow').value,
+    autoArchive: resolvePrSetting(card, s, 'pr', 'autoArchive').value,
+    followModel: resolvePrSetting(card, s, 'pr', 'followModel').value,
+    lastFollowModel: s.lastFollowModel || null,
+    unreadable: Boolean(s.unreadable),
+  };
+}
+
+function prScopeKeysForCard() {
+  var all = ['autoFollow', 'autoRename', 'autoArchive'];
+  if (typeof cindy.pickModel === 'function') all.push('followModel');
+  return all;
+}
+
+function countScopeOverrides(card, settings, scope) {
+  if (scope === 'global') return 0;
+  var keys = prScopeKeysForCard(card, scope);
+  var count = 0;
+  for (var i = 0; i < keys.length; i++) {
+    if (resolvePrSetting(card, settings, scope, keys[i]).overridden) count++;
+  }
+  return count;
+}
+
+function cleanPrCardOverrides(card) {
+  if (card && card.overrides && Object.keys(card.overrides).length === 0) delete card.overrides;
 }
 
 function prSettingsFrom(kv) {
   var s = kv && kv.prCard && typeof kv.prCard === 'object' ? kv.prCard : {};
   // lastFollowModel:切回「跟随当前任务」时记住上次指定的模型,再切回「指定模型」直接用它。
   return {
-    autoRename: s.autoRename === true, autoFollow: s.autoFollow === true, autoArchive: s.autoArchive === true,
-    followModel: prFollowModelFrom(s.followModel), lastFollowModel: prFollowModelFrom(s.lastFollowModel),
+    autoRename: s.autoRename === true,
+    autoFollow: s.autoFollow === true,
+    autoArchive: s.autoArchive === true,
+    repoOverrides: prRepoOverridesFrom(s.repoOverrides),
+    followModel: prFollowModelFrom(s.followModel),
+    lastFollowModel: prFollowModelFrom(s.lastFollowModel),
   };
 }
 
@@ -2309,6 +2559,7 @@ function prSettingsForAgent(settings, autoFollow) {
       provider_id: m.route.providerId, model: m.route.model, effort: m.route.effort, fast_mode: m.route.fastMode, label: m.label,
     };
     if (m.route.agentDeviceId) out.follow_model.agent_device_id = m.route.agentDeviceId;
+    if (m.route.modelGroup) out.follow_model.model_group = m.route.modelGroup;
   }
   return out;
 }
@@ -2326,22 +2577,91 @@ async function writePrSettings(change) {
   var kv = await readKv();
   var next = prSettingsFrom(kv);
   change(next);
+  next.repoOverrides = prRepoOverridesFrom(next.repoOverrides);
   kv.prCard = { autoRename: next.autoRename, autoFollow: next.autoFollow };
   if (next.autoArchive) kv.prCard.autoArchive = true;
+  if (Object.keys(next.repoOverrides).length > 0) kv.prCard.repoOverrides = next.repoOverrides;
   if (next.followModel) kv.prCard.followModel = next.followModel;
   if (next.lastFollowModel) kv.prCard.lastFollowModel = next.lastFollowModel;
   var r = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
   if (!r || r.ok === false) throw new Error('kv write failed');
   return next;
 }
-function togglePrSetting(key) {
-  return writePrSettings(function (next) { next[key] = !next[key]; });
+
+function setRepoOverrideKey(next, repoKey, key, value) {
+  next.repoOverrides = next.repoOverrides || {};
+  var globalVal = key === 'followModel' ? (next.followModel || null) : Boolean(next[key]);
+  if (sameSettingValue(key, value, globalVal)) {
+    if (next.repoOverrides[repoKey]) {
+      delete next.repoOverrides[repoKey][key];
+      if (Object.keys(next.repoOverrides[repoKey]).length === 0) delete next.repoOverrides[repoKey];
+    }
+  } else {
+    next.repoOverrides[repoKey] = next.repoOverrides[repoKey] || {};
+    next.repoOverrides[repoKey][key] = value;
+  }
+}
+
+function setCardOverrideKey(card, settings, key, value) {
+  var resolved = resolvePrSetting(card, settings, 'pr', key);
+  if (sameSettingValue(key, value, resolved.parentValue)) {
+    if (card.overrides) {
+      delete card.overrides[key];
+      cleanPrCardOverrides(card);
+    }
+  } else {
+    card.overrides = card.overrides || {};
+    card.overrides[key] = value;
+  }
+}
+
+async function resolveFollowModelValue(route) {
+  var label = '';
+  var device = route && typeof route.agentDeviceId === 'string' ? route.agentDeviceId : '';
+  var groupId = route && typeof route.modelGroup === 'string' ? route.modelGroup.trim() : '';
+  try {
+    var localData = null;
+    if (groupId || !device) {
+      var localRes = await fetch('/agent-models');
+      if (localRes && localRes.ok !== false) localData = await localRes.json();
+    }
+    if (groupId && localData && Array.isArray(localData.modelGroups)) {
+      var group = localData.modelGroups.find(function (g) { return g && g.id === groupId; });
+      if (group && typeof group.name === 'string' && group.name.trim()) label = group.name.trim();
+    }
+    if (!label) {
+      var catalogData = device ? null : localData;
+      if (device) {
+        var res = await fetch('/agent-models?agent_device_id=' + encodeURIComponent(device));
+        if (res && res.ok !== false) catalogData = await res.json();
+      }
+      var list = catalogData ? catalogData.models : null;
+      var hit = Array.isArray(list) && list.find(function (m) { return m && m.id === route.model && m.providerId === route.providerId; });
+      if (hit) label = hit.name + (hit.providerName ? ' · ' + hit.providerName : '');
+      if (hit && device) {
+        // 写上在哪里运行:电脑名;分享的位置名本身就是「供应商 · 分享者」,替换掉供应商那一段
+        if (!localData) {
+          var where = await fetch('/agent-models');
+          if (where && where.ok !== false) localData = await where.json();
+        }
+        var locations = localData ? localData.locations : null;
+        var place = Array.isArray(locations) && locations.find(function (l) { return l && l.agentDeviceId === device; });
+        if (place && place.name) label = device.indexOf('share:') === 0 ? hit.name + ' · ' + place.name : label + ' · ' + place.name;
+      }
+    }
+  } catch (e) { /* 名字只是展示,取不到用模型 id */ }
+  return prFollowModelFrom({ route: route, label: label });
+}
+
+async function syncLiveScheduleModel(card, settings) {
+  return syncLiveFollowModelSchedules(card, settings, { onlyCurrentCard: true });
 }
 
 /** 用宿主统一的模型选择器选跟进模型;名字从同源模型目录取,取不到就显示模型 id。 */
-async function pickPrFollowModel(settings, msg) {
+async function pickPrFollowModel(card, settings, scope, msg) {
+  var current = resolvePrSetting(card, settings, scope, 'followModel').value;
   // 通用选择器只认本机组合:带运行位置的旧选择不作为初始值。
-  var initial = settings.followModel && !settings.followModel.route.agentDeviceId ? settings.followModel.route : null;
+  var initial = current && !current.route.agentDeviceId ? current.route : null;
   var picked = await cindy.pickModel(Object.assign(
     initial ? { initial: initial } : {},
     msg.mobilePageId ? { mobilePageId: msg.mobilePageId } : {}
@@ -2349,29 +2669,34 @@ async function pickPrFollowModel(settings, msg) {
   if (!picked || picked.ok !== true) {
     return picked && picked.errorCode === 'CANCELLED' ? { settings: settings } : { settings: settings, error: (picked && picked.message) || 'UNAVAILABLE' };
   }
-  return savePrFollowModel(settings, picked.route);
+  return savePrFollowModelForScope(card, settings, scope, picked.route);
 }
 
-/** 记下选中的跟进模型(卡内下拉框或选择器选的都走这里)。 */
-async function savePrFollowModel(settings, route) {
-  var label = '';
-  var device = route && typeof route.agentDeviceId === 'string' ? route.agentDeviceId : '';
-  try {
-    var res = await fetch('/agent-models' + (device ? '?agent_device_id=' + encodeURIComponent(device) : ''));
-    var list = res && res.ok !== false ? (await res.json()).models : null;
-    var hit = Array.isArray(list) && list.find(function (m) { return m && m.id === route.model && m.providerId === route.providerId; });
-    if (hit) label = hit.name + (hit.providerName ? ' · ' + hit.providerName : '');
-    if (hit && device) {
-      // 写上在哪里运行:电脑名;分享的位置名本身就是「供应商 · 分享者」,替换掉供应商那一段
-      var where = await fetch('/agent-models');
-      var locations = where && where.ok !== false ? (await where.json()).locations : null;
-      var place = Array.isArray(locations) && locations.find(function (l) { return l && l.agentDeviceId === device; });
-      if (place && place.name) label = device.indexOf('share:') === 0 ? hit.name + ' · ' + place.name : label + ' · ' + place.name;
-    }
-  } catch (e) { /* 名字只是展示,取不到用模型 id */ }
-  var value = prFollowModelFrom({ route: route, label: label });
+/** 记下选中的跟进模型(按当前生效范围写入 pr / repo / global)，并同步受影响的活跃/暂停调度。 */
+async function savePrFollowModelForScope(card, settings, scope, route) {
+  var value = await resolveFollowModelValue(route);
   if (!value) return { settings: settings, error: 'INVALID_ROUTE' };
-  return { settings: await writePrSettings(function (next) { next.followModel = value; next.lastFollowModel = value; }) };
+  if (scope === 'pr') {
+    setCardOverrideKey(card, settings, 'followModel', value);
+    var nextSettings = await writePrSettings(function (next) { next.lastFollowModel = value; }).catch(function () { return settings; });
+    await syncLiveFollowModelSchedules(card, nextSettings, { onlyCurrentCard: true });
+    return { settings: nextSettings, saved: true };
+  }
+  if (scope === 'repo' && card && card.repo) {
+    var repoKey = String(card.repo).toLowerCase();
+    var savedRepo = await writePrSettings(function (next) {
+      setRepoOverrideKey(next, repoKey, 'followModel', value);
+      next.lastFollowModel = value;
+    });
+    await syncLiveFollowModelSchedules(card, savedRepo, { repo: repoKey });
+    return { settings: savedRepo, saved: true };
+  }
+  var savedGlobal = await writePrSettings(function (next) {
+    next.followModel = value;
+    next.lastFollowModel = value;
+  });
+  await syncLiveFollowModelSchedules(card, savedGlobal);
+  return { settings: savedGlobal, saved: true };
 }
 
 /* ── PR 状态(GitLab REST,按实例取卡片状态) ── */
@@ -2607,10 +2932,11 @@ function prFooter(leftHtml, actionsHtml, openOnly, archiveHtml) {
  */
 function prArchiveButton(card, settings) {
   if (!card.pr) return '';
+  var eff = effectivePrSettings(card, settings);
   var ended = card.stage === 'merged' || card.stage === 'closed';
   return '<button data-ghost-task-archive="' + prEsc(card.pr.url) + '"' +
     (ended ? ' data-ghost-task-archive-state="' + card.stage + '"' : '') +
-    (settings.autoArchive ? ' data-ghost-task-archive-auto' : '') +
+    (eff.autoArchive ? ' data-ghost-task-archive-auto' : '') +
     ' aria-label="' + prEsc(t('prArchiveTask')) + '" style="' + PR_PILL.replace('display:inline-flex;', 'display:none;') +
     'border:1px solid var(--border-default);--bg:var(--surface-elevated);--hover:color-mix(in srgb,var(--surface-elevated),var(--text-primary) 8%)"></button>';
 }
@@ -2699,22 +3025,55 @@ function prContextLine(card) {
   return '<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">' + parts.join(PR_SEP) + '</div>';
 }
 
-function prSettingRow(action, label, hint, on) {
-  // data-ghost-toggle:手机端把这一行画成原生开关(文字取按钮里的标题和说明)。
-  return '<button data-ghost-action="' + action + '" data-ghost-toggle="' + (on ? 'on' : 'off') + '" aria-label="' + prEsc(on ? t('prTurnOff', { name: label }) : t('prTurnOn', { name: label })) + '" ' +
-    'style="display:flex;width:100%;align-items:center;justify-content:space-between;gap:12px;padding:8px;border-radius:8px;text-align:left;--hover:' + PR_HOVER + '">' +
-    '<div style="min-width:0"><div style="font-size:13px;line-height:18px;font-weight:500">' + prEsc(label) + '</div>' +
-    '<div style="font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(hint) + '</div></div>' +
-    '<span style="position:relative;flex:none;width:36px;height:20px;border-radius:9999px;background:' + (on ? PR_BLUE : 'light-dark(#808080,#787878)') + '">' +
-    '<span style="position:absolute;top:2px;left:' + (on ? 18 : 2) + 'px;width:16px;height:16px;border-radius:50%;background:#fcfcfc"></span></span></button>';
+function prRotateGlyph() {
+  return '<span data-ghost-icon="rotate-ccw" style="display:inline-flex;align-items:center;justify-content:center;width:13px;height:13px;font-size:13px;line-height:1">↺</span>';
 }
 
-// 手机端只看得到按钮的名字(aria-label),选中的那一段在名字里注明「当前」;电脑端显示里面的文字。
-function prSegment(action, label, active, inner) {
-  return prButton(action, active ? t('prChoiceCurrent', { name: label }) : label, 'display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:9999px;' +
+function prResetIconButton(action, label, extraStyle) {
+  return prButton(action, label,
+    'display:grid;flex:none;place-items:center;width:24px;height:24px;border-radius:9999px;color:var(--text-tertiary);--hover:' + PR_HOVER +
+    (extraStyle ? ';' + extraStyle : ''),
+    prRotateGlyph());
+}
+
+function prScopeSourceBadge(scope, resolved, isAsk) {
+  if (scope === 'global' || !resolved.overridden) return '';
+  var badgeText = scope === 'pr' ? (isAsk ? t('prScopePublish') : t('prScopePr')) : t('prScopeRepo');
+  return '<span style="flex:none;padding:1px 6px;border-radius:9999px;font-size:11px;line-height:15px;font-weight:500;' +
+    'background:color-mix(in srgb,' + PR_BLUE + ' 14%,transparent);color:' + PR_BLUE + ';white-space:nowrap">' + prEsc(badgeText) + '</span>';
+}
+
+function prScopedToggleRow(action, resetKey, label, hint, scope, resolved, opts) {
+  var o = opts || {};
+  var on = Boolean(resolved.value);
+  var showReset = scope !== 'global' && resolved.overridden;
+  var badgeHtml = prScopeSourceBadge(scope, resolved, o.isAsk);
+  var switchHtml = '<span style="position:relative;flex:none;width:36px;height:20px;border-radius:9999px;background:' +
+    (on ? PR_BLUE : 'light-dark(#808080,#787878)') + '">' +
+    '<span style="position:absolute;top:2px;left:' + (on ? 18 : 2) + 'px;width:16px;height:16px;border-radius:50%;background:#fcfcfc"></span></span>';
+  var resetSlot = showReset ? '<span style="flex:none;width:24px;height:24px"></span>' : '';
+  var toggleBtn = '<button data-ghost-action="' + action + '" data-ghost-toggle="' + (on ? 'on' : 'off') + '" aria-label="' +
+    prEsc(on ? t('prTurnOff', { name: label }) : t('prTurnOn', { name: label })) + '"' +
+    ' style="display:flex;flex:1;min-width:0;align-items:center;justify-content:space-between;gap:12px;padding:7px 6px;border-radius:8px;text-align:left;--hover:' + PR_HOVER + '">' +
+    '<div style="min-width:0">' +
+      '<div style="font-size:13px;line-height:18px;font-weight:500">' + prEsc(label) + '</div>' +
+      (hint ? '<div style="font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(hint) + '</div>' : '') +
+    '</div>' +
+    '<span style="display:inline-flex;flex:none;align-items:center;gap:6px">' + badgeHtml + resetSlot + switchHtml + '</span></button>';
+  // 重置按钮位于开关左侧:避免 <button> 嵌套且兼容手机端 data-ghost-toggle 解析,叠在 24px 占位槽上(6px 右边距 + 36px 开关 + 6px 间距 = 48px)。
+  var resetBtn = showReset
+    ? prResetIconButton('prset:reset:' + resetKey, t('prResetField', { name: label }),
+      'position:absolute;right:48px;top:50%;transform:translateY(-50%);z-index:1')
+    : '';
+  return '<div style="position:relative;display:flex;align-items:center">' + toggleBtn + resetBtn + '</div>';
+}
+
+// 手机端只看得到按钮的名字(aria-label),选中的那一段在名字里注明「当前」并附 data-ghost-selected;电脑端显示里面的文字。
+function prSegment(action, label, active, inner, extraAttrs) {
+  return prButton(action, active ? t('prChoiceCurrent', { name: label }) : label, 'display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 10px;border-radius:9999px;' +
     'font-size:12px;font-weight:500;white-space:nowrap;' + (active
       ? 'color:var(--text-primary);--bg:var(--surface-elevated);box-shadow:0 0 0 1px var(--border-default)'
-      : 'color:var(--text-secondary);--hover:' + PR_HOVER), inner);
+      : 'color:var(--text-secondary);--hover:' + PR_HOVER), inner, (active ? ' data-ghost-selected' : '') + (extraAttrs || ''));
 }
 
 /** 推理档位与速度的显示名(和输入框旁的模型选择器一样跟在模型名后面)。 */
@@ -2733,41 +3092,112 @@ function prChevron() {
     'border-right:1.5px solid var(--text-tertiary);border-bottom:1.5px solid var(--text-tertiary);transform:translateY(-2px) rotate(45deg)"></span>';
 }
 
-/**
- * 跟进模型二选一:跟随当前任务(默认),或指定一个模型。指定时下面单独一行是模型下拉框
- * (模型名 · 档位 ⌄)。新版宿主认 data-ghost-model-select,点它在框下方弹出模型列表;
- * 手机和旧版宿主照常派发动作,由这里打开 Cindy 的模型选择器;切回「跟随」再切回
- * 「指定」直接恢复上次的模型。旧版宿主没有统一选择器时不显示这一行。
- */
-function prModelRow(settings) {
-  if (typeof cindy.pickModel !== 'function') return '';
-  var m = settings.followModel;
-  var head = '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px">' +
-    '<div style="flex:1;min-width:0"><div style="font-size:13px;line-height:18px;font-weight:500">' + prEsc(t('prFollowModel')) + '</div>' +
-    (m ? '' : '<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;line-height:16px;color:var(--text-secondary)">' +
-      prEsc(t('prFollowModelTaskHint')) + '</div>') + '</div>' +
-    '<div style="display:flex;flex:none;gap:2px;padding:2px;border-radius:9999px;background:var(--surface-chip)">' +
-    prSegment('prset:modelTask', t('prFollowModelTask'), !m, prEsc(t('prFollowModelTask'))) +
-    prSegment('prset:model', t('prFollowModelCustom'), !!m, prEsc(t('prFollowModelCustom'))) +
-    '</div></div>';
-  var picker = m
-    ? '<div style="margin-top:8px">' + prButton('prset:modelPick', t('prFollowModelChangeTo', { name: m.label }),
-      'display:inline-flex;align-items:center;max-width:100%;height:32px;padding:0 10px;border-radius:8px;font-size:13px;' +
-      'border:1px solid var(--border-default);--bg:var(--surface-elevated);--hover:color-mix(in srgb,var(--surface-elevated),var(--text-primary) 6%)',
-      '<span style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:500">' + prEsc(m.label) + '</span>' +
-      prRouteExtras(m.route).map(function (x) { return '<span style="flex:none;margin-left:8px;color:var(--text-secondary)">' + prEsc(x) + '</span>'; }).join('') +
-      prChevron(), ' data-ghost-model-select="' + prEsc(JSON.stringify(m.route)) + '"') + '</div>'
-    : '';
-  return '<div style="padding:8px">' + head + picker + '</div>';
+function prSplitModelLabel(label) {
+  var raw = typeof label === 'string' ? label.trim() : '';
+  var sep = raw.indexOf(' · ');
+  if (sep > 0) {
+    var primary = raw.slice(0, sep).trim();
+    var secondary = raw.slice(sep + 3).trim();
+    if (primary && secondary) return { primary: primary, secondary: secondary };
+  }
+  return { primary: raw, secondary: '' };
 }
 
-function prSettingsPanel(settings) {
-  return '<div style="padding:8px 8px 10px;border-top:1px solid var(--border-default)">' +
-    '<div style="padding:4px 8px;font-size:12px;line-height:16px;font-weight:600;color:var(--text-tertiary)">' + prEsc(t('prSettings')) + '</div>' +
-    prSettingRow('prset:rename', t('prAutoRename'), t('prAutoRenameHint'), settings.autoRename) +
-    prSettingRow('prset:follow', t('prAutoFollow'), t('prAutoFollowHint'), settings.autoFollow) +
-    prSettingRow('prset:archive', t('prAutoArchive'), t('prAutoArchiveHint'), settings.autoArchive) +
-    prModelRow(settings) +
+function prScopedModelRow(scope, resolved, opts) {
+  if (typeof cindy.pickModel !== 'function') return '';
+  var o = opts || {};
+  var m = resolved.value;
+  var parts = m ? prSplitModelLabel(m.label) : null;
+  var subtitle = m ? (parts.secondary || '') : t('prFollowModelTaskShort');
+  var displayTitle = m ? parts.primary : t('prFollowModelTask');
+  var ariaLabel = t('prFollowModelChangeTo', { name: m ? m.label : t('prFollowModelTask') });
+  var triggerAttrs = ' data-ghost-model-select="' + (m ? prEsc(JSON.stringify(m.route)) : '') + '"' +
+    ' data-ghost-model-clear-action="prset:modelTask" data-ghost-model-clear-label="' + prEsc(t('prFollowModelTask')) + '"';
+  var trigger = prButton('prset:modelPick', ariaLabel,
+    'display:inline-flex;align-items:center;min-width:0;max-width:220px;height:30px;padding:0 10px;border-radius:8px;font-size:12px;' +
+    'border:1px solid var(--border-default);--bg:var(--surface-elevated);--hover:color-mix(in srgb,var(--surface-elevated),var(--text-primary) 6%)',
+    '<span style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:500">' + prEsc(displayTitle) + '</span>' +
+    (m ? prRouteExtras(m.route).map(function (x) { return '<span style="flex:none;margin-left:6px;color:var(--text-secondary)">' + prEsc(x) + '</span>'; }).join('') : '') +
+    prChevron(), triggerAttrs);
+  var badgeHtml = prScopeSourceBadge(scope, resolved, o.isAsk);
+  var resetBtn = '';
+  if (scope !== 'global' && resolved.overridden) {
+    resetBtn = prResetIconButton('prset:reset:followModel', t('prResetField', { name: t('prFollowModelShort') }));
+  } else if (scope === 'global' && m) {
+    resetBtn = prResetIconButton('prset:modelTask', t('prResetModelTask'));
+  }
+  return '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:7px 6px">' +
+    '<div style="flex:1 1 120px;min-width:0">' +
+      '<div style="font-size:13px;line-height:18px;font-weight:500">' + prEsc(t('prFollowModelShort')) + '</div>' +
+      (subtitle ? '<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(subtitle) + '</div>' : '') +
+    '</div>' +
+    '<div style="display:inline-flex;flex:none;align-items:center;gap:6px;max-width:100%">' + badgeHtml + resetBtn + trigger + '</div>' +
+  '</div>';
+}
+
+function prScopeTabDot(activeCount) {
+  return activeCount > 0
+    ? '<span style="display:inline-block;width:5px;height:5px;border-radius:50%;background:' + PR_BLUE + ';flex:none"></span>'
+    : '';
+}
+
+function prSettingsPanel(settings, card) {
+  var isAsk = !card || card.stage === 'ask';
+  var isPublished = !isAsk;
+  var hasRepo = Boolean(card && card.repo);
+  var scope = prCardActiveScope(card);
+  if (scope === 'repo' && !hasRepo) scope = 'pr';
+  var prCount = countScopeOverrides(card, settings, 'pr');
+  var repoCount = hasRepo ? countScopeOverrides(card, settings, 'repo') : 0;
+  var activeOverrides = scope === 'pr' ? prCount : scope === 'repo' ? repoCount : 0;
+
+  var prTabLabel = isAsk ? t('prScopePublish') : t('prScopePr');
+  var tabs = prSegment('prset:scope:pr', prTabLabel, scope === 'pr', prEsc(prTabLabel) + prScopeTabDot(prCount)) +
+    (hasRepo ? prSegment('prset:scope:repo', t('prScopeRepo'), scope === 'repo', prEsc(t('prScopeRepo')) + prScopeTabDot(repoCount)) : '') +
+    prSegment('prset:scope:global', t('prScopeGlobal'), scope === 'global', prEsc(t('prScopeGlobal')));
+
+  var contextHint = scope === 'global'
+    ? t('prScopeHintGlobal')
+    : scope === 'repo'
+      ? t('prScopeHintRepo', { repo: card.repo })
+      : isAsk
+        ? t('prScopeHintPublish', { repo: card && card.repo ? card.repo : '' })
+        : t('prScopeHintPr', { number: card && card.pr ? card.pr.number : '', repo: card && card.repo ? card.repo : '' });
+
+  var resetAllBtn = activeOverrides > 0
+    ? prButton('prset:resetAll', t('prResetAll', { count: activeOverrides }),
+      'display:inline-flex;align-items:center;flex:none;height:24px;padding:0 8px;border-radius:9999px;font-size:12px;font-weight:500;' +
+      'color:var(--text-secondary);--hover:' + PR_HOVER, prEsc(t('prResetAll', { count: activeOverrides })))
+    : '';
+
+  var scopeHeader =
+    '<div style="padding:2px 4px 10px;border-bottom:1px solid var(--border-default)">' +
+      '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">' +
+        '<span style="font-size:12px;line-height:16px;font-weight:500;color:var(--text-tertiary)">' + prEsc(t('prScopeLabel')) + '</span>' +
+        '<div style="display:inline-flex;flex:none;gap:2px;padding:2px;border-radius:9999px;background:var(--surface-chip)">' + tabs + '</div>' +
+      '</div>' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px">' +
+        '<div style="min-width:0;font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(contextHint) + '</div>' +
+        resetAllBtn +
+      '</div>' +
+    '</div>';
+
+  var rows = '';
+  var rowOpts = { isAsk: isAsk };
+  var followResolved = resolvePrSetting(card, settings, scope, 'autoFollow');
+  rows += prScopedToggleRow('prset:follow', 'autoFollow', t('prAutoFollow'), t('prAutoFollowHint'), scope, followResolved, rowOpts);
+  var modelHtml = prScopedModelRow(scope, resolvePrSetting(card, settings, scope, 'followModel'), rowOpts);
+  if (modelHtml) {
+    rows += '<div style="margin:2px 0 4px 12px;padding-left:10px;border-left:2px solid var(--border-default)">' + modelHtml + '</div>';
+  }
+  rows += prScopedToggleRow('prset:rename', 'autoRename', t('prAutoRename'), t('prAutoRenameHint'),
+    scope, resolvePrSetting(card, settings, scope, 'autoRename'), rowOpts);
+  rows += prScopedToggleRow('prset:archive', 'autoArchive', t('prAutoArchive'), t('prAutoArchiveHint'),
+    scope, resolvePrSetting(card, settings, scope, 'autoArchive'), rowOpts);
+
+  return '<div data-ghost-pr-settings="' + prEsc(t('prSettings')) + '" style="padding:10px 10px 12px;border-top:1px solid var(--border-default)">' +
+    scopeHeader +
+    '<div style="padding-top:6px">' + rows + '</div>' +
     '</div>';
 }
 
@@ -2839,7 +3269,8 @@ function prCanStartFollow(card) {
 }
 
 function prShouldAutoFollow(card, settings) {
-  return settings.autoFollow && !card.followDeclined && !card.followedEver && prCanStartFollow(card);
+  var eff = effectivePrSettings(card, settings);
+  return eff.autoFollow && !card.followDeclined && !card.followedEver && prCanStartFollow(card);
 }
 
 function prShouldStopSchedule(card, verified) {
@@ -3000,7 +3431,7 @@ function renderPrCard(card, settings) {
   var openOnly = card.stage === 'open' ? prOpenOnly(card) : '';
   var body = prHeader(tile, title, meta, card.pr, gear ? prGearButton(card.settingsOpen) : '') + prFooter(left, actions, openOnly, prArchiveButton(card, settings));
   // Settings remain available after merge/close, including when the host updates an open snapshot.
-  if (gear && card.settingsOpen) body += prSettingsPanel(settings);
+  if (gear && card.settingsOpen) body += prSettingsPanel(settings, card);
   // 排到本轮末尾、铺满消息列:宿主把卡放在「已更改 N 个文件」卡之后,与它同宽。
   return PR_CSS +
     '<div data-ghost-placement="turn-end" data-ghost-width="full" style="display:flex;flex-direction:column;justify-content:space-between;' +
@@ -3013,7 +3444,9 @@ function renderPrCard(card, settings) {
 function prCardHeight(card) {
   var h = 120;
   if (card.note || (card.followNotice && card.stage === 'open' && card.following)) h += 22;
-  if (card.settingsOpen && prHasSettings(card)) h += 160;
+  if (card.settingsOpen && prHasSettings(card)) {
+    h += 240;
+  }
   return Math.min(900, h);
 }
 
@@ -3050,9 +3483,11 @@ function renderPrMovedStub(card) {
 /** 挪卡第一步:新位置记别名并改 anchor(卡片状态保存成功后再用 sendPrMovedStub 收口旧位置)。返回旧位置,别名写不进去时返回 null。 */
 async function movePrCard(card, callId) {
   var from = prAnchor(card);
+  var aliasPath = prCardPath(callId);
+  delete prCardFileCache[aliasPath];
   var alias = await cindy.send({
     type: 'fs-request', root: 'data', op: 'write',
-    path: prCardPath(callId), content: JSON.stringify({ id: callId, alias: card.id }),
+    path: aliasPath, content: JSON.stringify({ id: callId, alias: card.id }),
   });
   // 别名写不进去时不挪:新位置的按钮会找不回卡片。
   if (!alias || !alias.ok) return null;
@@ -3074,18 +3509,42 @@ function hasCardScheduler() {
   return !!(cindy.host && typeof cindy.host.call === 'function');
 }
 
+function formatScheduleValidationIssue(verr) {
+  if (!verr || typeof verr !== 'object') return '';
+  var vpath = Array.isArray(verr.path) && verr.path.length ? verr.path.join('.') + ': ' : '';
+  if (verr.code === 'unrecognized_keys' && Array.isArray(verr.keys) && verr.keys.length) {
+    var msg = typeof verr.message === 'string' ? verr.message : '';
+    var mentionsKey = verr.keys.some(function (k) { return typeof k === 'string' && k && msg.indexOf(k) >= 0; });
+    if (!mentionsKey) {
+      return vpath + 'Unrecognized key' + (verr.keys.length > 1 ? 's' : '') + ': ' + verr.keys.join(', ');
+    }
+  }
+  return verr.message ? vpath + verr.message : '';
+}
+
 async function prSchedule(tool, args) {
   var result = await cindy.host.call('cindy_scheduler', tool, Object.assign({ device: 'local' }, args));
   var block = result && result.content && result.content.find(function (item) { return item.type === 'text'; });
   var body = block && JSON.parse(block.text);
   if (!body || result.isError || body.ok !== true) {
-    var detail = body && (body.message || body.code || body.errorCode);
-    var verr = body && body.data && Array.isArray(body.data.validation_errors) && body.data.validation_errors[0];
-    if (verr && verr.message) {
-      var vpath = Array.isArray(verr.path) && verr.path.length ? verr.path.join('.') + ': ' : '';
-      detail = (detail ? detail + ': ' : '') + vpath + verr.message;
+    var code = body && (body.code || body.errorCode);
+    var detail = body && (body.message || code);
+    if (code && detail && detail.indexOf(code) < 0) detail = code + ': ' + detail;
+    var validationErrors = body && body.data && Array.isArray(body.data.validation_errors)
+      ? body.data.validation_errors
+      : null;
+    var verr = validationErrors && validationErrors[0];
+    var verrText = formatScheduleValidationIssue(verr);
+    if (verrText) {
+      detail = (detail ? detail + ': ' : '') + verrText;
     }
-    throw new Error(detail || tool);
+    var err = new Error(detail || tool);
+    if (code) err.errorCode = code;
+    if (validationErrors) err.validationErrors = validationErrors;
+    if (body && body.data && body.data.schema && typeof body.data.schema === 'object') {
+      err.schema = body.data.schema;
+    }
+    throw err;
   }
   return body.data;
 }
@@ -3174,26 +3633,291 @@ function buildCardScheduleInput(card, model) {
     input.modelAgentDeviceId = model.agent_device_id || '';
     input.fastMode = model.fast_mode;
     if (model.effort) input.effort = model.effort;
+    if (typeof model.model_group === 'string' && model.model_group && model.model_group.length <= 64) {
+      input.modelGroup = model.model_group;
+    }
   }
   return input;
 }
 
+function hasUnrecognizedScheduleKey(err, keyName) {
+  var issues = err && Array.isArray(err.validationErrors) ? err.validationErrors : null;
+  if (!issues || !issues.length) return false;
+  var schemaProps = err && err.schema && err.schema.properties && typeof err.schema.properties === 'object'
+    ? err.schema.properties
+    : null;
+  var schemaMissingKey = Boolean(
+    schemaProps &&
+    Object.keys(schemaProps).length > 0 &&
+    !Object.prototype.hasOwnProperty.call(schemaProps, keyName)
+  );
+  for (var i = 0; i < issues.length; i++) {
+    var issue = issues[i];
+    if (!issue || issue.code !== 'unrecognized_keys') continue;
+    if (Array.isArray(issue.keys) && issue.keys.indexOf(keyName) >= 0) return true;
+    if ((!Array.isArray(issue.keys) || !issue.keys.length) && schemaMissingKey) return true;
+  }
+  return false;
+}
+
+function isUnsupportedScheduleModelGroup(err) {
+  if (hasUnrecognizedScheduleKey(err, 'modelGroup')) return true;
+  var msg = String(err && (err.message || err) || '');
+  return /unrecognized key[^\n]*\bmodelGroup\b|INVALID_ARGS[^\n]*\bmodelGroup\b|\bmodelGroup\b[^\n]*(?:not supported|unsupported|unknown|unrecognized)/i.test(msg);
+}
+
 function isUnsupportedBoundPluginEngineOverride(err) {
+  var issues = err && Array.isArray(err.validationErrors) ? err.validationErrors : null;
+  if (issues) {
+    for (var i = 0; i < issues.length; i++) {
+      var issue = issues[i];
+      var field = issue && Array.isArray(issue.path) && issue.path.length === 1 ? issue.path[0] : '';
+      if ((field === 'modelAgentKind' || field === 'agentKind') &&
+          (issue.code === 'invalid_value' || issue.code === 'invalid_enum_value')) {
+        return true;
+      }
+    }
+  }
   var msg = String(err && (err.message || err) || '');
   return /A plugin engine schedule starts a new task each run|Plugin engines run on the automation host only|Explicit scheduled model Harness requires a supported Harness and model|A plugin engine schedule must choose the plugin engine as its model|SSH automation targets must keep their current Harness|Collaborative tasks cannot switch to or from a plugin engine|This task cannot switch to or from a plugin engine|INVALID_ARGS[^\n]*\b(?:modelAgentKind|agentKind)\b|Invalid (?:enum value|option)[^\n]*\bacp\b/i.test(msg);
 }
 
 async function createCardSchedule(card, settings) {
-  var model = prSettingsForAgent(settings, true).follow_model;
+  var model = prSettingsForAgent(effectivePrSettings(card, settings), true).follow_model;
+  var input = buildCardScheduleInput(card, model);
   try {
-    return { schedule: await prSchedule('schedule_create', buildCardScheduleInput(card, model)), usedTaskModelFallback: false };
+    return { schedule: await prSchedule('schedule_create', input), usedTaskModelFallback: false };
   } catch (err) {
-    if (!model || model.model_agent_kind !== 'acp' || !isUnsupportedBoundPluginEngineOverride(err)) throw err;
+    var retryErr = err;
+    if (input.modelGroup && isUnsupportedScheduleModelGroup(err)) {
+      var existingBeforeGroupFallback = await schedulesForPr(card);
+      if (existingBeforeGroupFallback.length > 0) throw err;
+      var withoutGroupModel = Object.assign({}, model);
+      delete withoutGroupModel.model_group;
+      try {
+        return {
+          schedule: await prSchedule('schedule_create', buildCardScheduleInput(card, withoutGroupModel)),
+          usedTaskModelFallback: false,
+        };
+      } catch (nextErr) {
+        retryErr = nextErr;
+      }
+    }
+    if (!model || model.model_agent_kind !== 'acp' || !isUnsupportedBoundPluginEngineOverride(retryErr)) throw retryErr;
     var existing = await schedulesForPr(card);
-    if (existing.length > 0) throw err;
+    if (existing.length > 0) throw retryErr;
     // Older hosts or tasks that disallow explicit bound ACP overrides still accept
     // a bound schedule without model override fields, using the task's current model.
     return { schedule: await prSchedule('schedule_create', buildCardScheduleInput(card, null)), usedTaskModelFallback: true };
+  }
+}
+
+function normScheduleStr(v) {
+  return typeof v === 'string' ? v : '';
+}
+
+function normFastMode(v) {
+  return v === undefined || v === null || v === false || v === '' ? false : v;
+}
+
+function scheduleModelConfigSnapshot(src) {
+  return {
+    agentKind: normScheduleStr(src && src.agentKind) || 'codex',
+    modelAgentKind: normScheduleStr(src && src.modelAgentKind),
+    model: normScheduleStr(src && src.model),
+    providerId: normScheduleStr(src && src.providerId),
+    modelAgentDeviceId: normScheduleStr(src && src.modelAgentDeviceId),
+    fastMode: normFastMode(src && src.fastMode),
+    effort: normScheduleStr(src && src.effort),
+    modelGroup: normScheduleStr(src && src.modelGroup),
+  };
+}
+
+function sameScheduleModelConfig(a, b) {
+  if (!a || !b) return false;
+  return a.agentKind === b.agentKind &&
+    a.modelAgentKind === b.modelAgentKind &&
+    a.model === b.model &&
+    a.providerId === b.providerId &&
+    a.modelAgentDeviceId === b.modelAgentDeviceId &&
+    a.fastMode === b.fastMode &&
+    a.effort === b.effort &&
+    a.modelGroup === b.modelGroup;
+}
+
+function extractCardIdFromFollowPrompt(prompt) {
+  if (typeof prompt !== 'string' || !prompt) return '';
+  var m = /\bMR card: ([A-Za-z0-9_-]{1,64})$/.exec(prompt);
+  return m && PR_CARD_ID_RE.test(m[1]) ? m[1] : '';
+}
+
+function buildCardScheduleModelPatch(scheduleId, model, currentRow) {
+  var patch = { id: scheduleId };
+  if (model) {
+    patch.agentKind = model.model_agent_kind;
+    patch.modelAgentKind = model.model_agent_kind;
+    patch.model = model.model;
+    patch.providerId = model.provider_id;
+    patch.modelAgentDeviceId = model.agent_device_id || '';
+    patch.fastMode = model.fast_mode;
+    patch.effort = model.effort || null;
+    if (typeof model.model_group === 'string' && model.model_group && model.model_group.length <= 64) {
+      patch.modelGroup = model.model_group;
+    } else if (currentRow && currentRow.modelGroup) {
+      patch.modelGroup = null;
+    }
+  } else {
+    patch.agentKind = 'codex';
+    patch.modelAgentKind = null;
+    patch.model = null;
+    patch.providerId = null;
+    patch.modelAgentDeviceId = null;
+    patch.fastMode = false;
+    patch.effort = null;
+    if (currentRow && currentRow.modelGroup) {
+      patch.modelGroup = null;
+    }
+  }
+  return patch;
+}
+
+async function updateCardScheduleModel(scheduleId, model, currentRow) {
+  var patch = buildCardScheduleModelPatch(scheduleId, model, currentRow);
+  try {
+    await prSchedule('schedule_update', patch);
+    return { appliedPatch: patch, usedTaskModelFallback: false };
+  } catch (err) {
+    var retryErr = err;
+    if (Object.prototype.hasOwnProperty.call(patch, 'modelGroup') && isUnsupportedScheduleModelGroup(err)) {
+      var withoutGroupPatch = Object.assign({}, patch);
+      delete withoutGroupPatch.modelGroup;
+      try {
+        await prSchedule('schedule_update', withoutGroupPatch);
+        return { appliedPatch: withoutGroupPatch, usedTaskModelFallback: false };
+      } catch (nextErr) {
+        retryErr = nextErr;
+      }
+    }
+    if (!model || model.model_agent_kind !== 'acp' || !isUnsupportedBoundPluginEngineOverride(retryErr)) {
+      throw retryErr;
+    }
+    var fallbackPatch = buildCardScheduleModelPatch(scheduleId, null, currentRow);
+    var fallbackConfig = scheduleModelConfigSnapshot(Object.assign({}, fallbackPatch, { modelGroup: '' }));
+    if (sameScheduleModelConfig(scheduleModelConfigSnapshot(currentRow), fallbackConfig)) {
+      return { appliedPatch: fallbackPatch, usedTaskModelFallback: true };
+    }
+    try {
+      await prSchedule('schedule_update', fallbackPatch);
+      return { appliedPatch: fallbackPatch, usedTaskModelFallback: true };
+    } catch (fbErr) {
+      if (Object.prototype.hasOwnProperty.call(fallbackPatch, 'modelGroup') && isUnsupportedScheduleModelGroup(fbErr)) {
+        var fbNoGroup = Object.assign({}, fallbackPatch);
+        delete fbNoGroup.modelGroup;
+        await prSchedule('schedule_update', fbNoGroup);
+        return { appliedPatch: fbNoGroup, usedTaskModelFallback: true };
+      }
+      throw fbErr;
+    }
+  }
+}
+
+/** 同步所有卡片管理的活跃/暂停 MR 跟进调度到各自当前生效的跟进模型。 */
+async function syncLiveFollowModelSchedules(currentCard, settings, opts) {
+  if (!hasCardScheduler()) return;
+  var o = opts || {};
+  var onlyCurrentCard = o.onlyCurrentCard === true;
+  var filterRepo = typeof o.repo === 'string' && o.repo ? o.repo.toLowerCase() : '';
+  if (onlyCurrentCard && (!currentCard || !currentCard.scheduleId)) return;
+  var rows = null;
+  if (!onlyCurrentCard) {
+    try {
+      var listed = await prSchedule('schedule_list', {});
+      if (Array.isArray(listed)) rows = listed;
+    } catch (_) {
+      rows = null;
+    }
+  }
+  var candidates = [];
+  var seenScheduleIds = {};
+  var seenCardIds = {};
+  var addCandidate = function (targetCard, row) {
+    if (!targetCard || !row || !row.id || seenScheduleIds[row.id] || seenCardIds[targetCard.id]) return;
+    if (filterRepo && String(targetCard.repo || '').toLowerCase() !== filterRepo) return;
+    if (row.status !== 'active' && row.status !== 'paused') return;
+    if (targetCard.stage !== 'open' || targetCard.scheduleId !== row.id || targetCard.managedFollow !== true) return;
+    if (targetCard.pending || targetCard.scheduleAction || targetCard.scheduleError || targetCard.scheduleStatus === 'unverified') return;
+    seenScheduleIds[row.id] = true;
+    seenCardIds[targetCard.id] = true;
+    candidates.push({ card: targetCard, row: row });
+  };
+
+  if (rows !== null) {
+    var liveById = {};
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (r && r.id && (r.status === 'active' || r.status === 'paused')) liveById[r.id] = r;
+    }
+    if (currentCard && currentCard.scheduleId && liveById[currentCard.scheduleId]) {
+      addCandidate(currentCard, liveById[currentCard.scheduleId]);
+    }
+    for (var j = 0; j < rows.length; j++) {
+      var row = rows[j];
+      if (!row || !row.id || seenScheduleIds[row.id] || (row.status !== 'active' && row.status !== 'paused')) continue;
+      var promptCardId = extractCardIdFromFollowPrompt(row.prompt);
+      if (!promptCardId || seenCardIds[promptCardId]) continue;
+      if (currentCard && promptCardId === currentCard.id) {
+        addCandidate(currentCard, row);
+        continue;
+      }
+      var otherCard = null;
+      try { otherCard = await readPrCard(promptCardId); } catch (_) {}
+      if (otherCard) addCandidate(otherCard, row);
+    }
+  } else if (currentCard && currentCard.scheduleId && currentCard.managedFollow === true &&
+      !currentCard.pending && !currentCard.scheduleAction && !currentCard.scheduleError &&
+      currentCard.scheduleStatus !== 'unverified') {
+    try {
+      var singleRow = await prSchedule('schedule_get', { id: currentCard.scheduleId });
+      if (singleRow) addCandidate(currentCard, singleRow);
+    } catch (_) {}
+  }
+
+  if (!candidates.length) return;
+  for (var k = 0; k < candidates.length; k++) {
+    var targetCard = candidates[k].card;
+    var liveRow = candidates[k].row;
+    var defaults = targetCard.scheduleModelDefaults;
+    if (!defaults || defaults.id !== liveRow.id || !ownedFollowSchedule(liveRow, targetCard)) continue;
+    if (rows !== null) {
+      try { liveRow = await prSchedule('schedule_get', { id: liveRow.id }); } catch (_) { continue; }
+    }
+    if (!liveRow || liveRow.id !== defaults.id || (liveRow.status !== 'active' && liveRow.status !== 'paused') ||
+        !ownedFollowSchedule(liveRow, targetCard) ||
+        !sameScheduleModelConfig(scheduleModelConfigSnapshot(liveRow), defaults)) continue;
+    var model = prSettingsForAgent(effectivePrSettings(targetCard, settings), true).follow_model || null;
+    var desiredPatch = buildCardScheduleModelPatch(liveRow.id, model, liveRow);
+    var desiredConfig = scheduleModelConfigSnapshot(Object.assign({}, desiredPatch, {
+      modelGroup: typeof desiredPatch.modelGroup === 'string' ? desiredPatch.modelGroup : '',
+    }));
+    if (sameScheduleModelConfig(scheduleModelConfigSnapshot(liveRow), desiredConfig)) {
+      if (targetCard.followNotice && (!model || model.model_agent_kind !== 'acp')) {
+        targetCard.followNotice = null;
+        if (targetCard !== currentCard) await savePrCardRetry(targetCard).catch(function () {});
+      }
+      continue;
+    }
+    try {
+      var updated = await updateCardScheduleModel(liveRow.id, model, liveRow);
+      targetCard.scheduleModelDefaults = Object.assign({ id: liveRow.id },
+        scheduleModelConfigSnapshot(Object.assign({}, liveRow, updated.appliedPatch)));
+      var nextNotice = (liveRow.status === 'active' && updated.usedTaskModelFallback) ? t('prFollowModelFallback') : null;
+      targetCard.followNotice = nextNotice;
+      if (targetCard !== currentCard) {
+        await savePrCardRetry(targetCard).catch(function () {});
+      }
+    } catch (_) {
+      // 宿主不支持或单条调度拒绝直接改模型时跳过，不影响设置保存与其他调度同步。
+    }
   }
 }
 
@@ -3215,12 +3939,14 @@ async function syncCardSchedule(card, settings, start) {
   }
   try {
     var rows = start ? await schedulesForPr(card) : [];
-    var requestedModel = start ? prSettingsForAgent(settings, true).follow_model : null;
+    var requestedModel = start ? prSettingsForAgent(effectivePrSettings(card, settings), true).follow_model : null;
     var usedTaskModelFallback = false;
+    var createdSchedule = null;
     if (start && rows.length === 0) {
       var creationError;
       try {
         var created = await createCardSchedule(card, settings);
+        createdSchedule = created && created.schedule;
         usedTaskModelFallback = Boolean(created && created.usedTaskModelFallback);
       } catch (err) { creationError = err; }
       rows = await schedulesForPr(card);
@@ -3252,6 +3978,9 @@ async function syncCardSchedule(card, settings, start) {
       var saved = await prSchedule('schedule_get', { id: row.id });
       if (!ownedFollowSchedule(saved, card) || (saved.status !== 'active' && saved.status !== 'paused') || saved.id !== row.id) throw new Error('schedule_get');
       card.scheduleId = row.id;
+      if (createdSchedule && createdSchedule.id === saved.id) {
+        card.scheduleModelDefaults = Object.assign({ id: saved.id }, scheduleModelConfigSnapshot(createdSchedule));
+      }
       card.following = saved.status === 'active';
       card.scheduleStatus = card.following ? null : saved.status;
       card.followedEver = true;
@@ -3267,6 +3996,7 @@ async function syncCardSchedule(card, settings, start) {
         if (await prSchedule('schedule_get', { id: owned.id })) throw new Error('schedule_delete');
       }
       card.scheduleId = null;
+      delete card.scheduleModelDefaults;
       card.scheduleStatus = null;
       card.followNotice = null;
       card.following = false;
@@ -3412,6 +4142,7 @@ async function prCardTool(args, callId) {
       if (!card.following || (currentSchedule && currentSchedule.modelAgentKind)) card.followNotice = null;
       if (!currentSchedule) {
         card.scheduleId = null;
+        delete card.scheduleModelDefaults;
         if (a.following === true) return fail(t('prScheduleFailed', { detail: 'schedule_get' }));
       }
     } catch (err) { return fail(t('prScheduleFailed', { detail: String(err.message || err) })); }
@@ -3425,7 +4156,11 @@ async function prCardTool(args, callId) {
   if (!stopSchedule && typeof a.following === 'boolean') {
     card.following = a.following;
     card.scheduleAction = null;
-    if (!a.following) { card.scheduleId = card.scheduleStatus = null; card.followNotice = null; }
+    if (!a.following) {
+      card.scheduleId = card.scheduleStatus = null;
+      delete card.scheduleModelDefaults;
+      card.followNotice = null;
+    }
     if (a.following) {
       card.followedEver = true;
       card.followDeclined = false;
@@ -3463,9 +4198,10 @@ async function prCardTool(args, callId) {
     // Unreadable settings are not "all off": keep the one-time to-do list for the next call.
     notes.push(t('prSettingsLater'));
   }
+  var eff = effectivePrSettings(card, settings);
   if (applyPublishedSettings && prFresh && !settings.unreadable) {
     card.settingsApplied = true;
-    card.renameRequested = settings.autoRename;
+    card.renameRequested = eff.autoRename;
     if (prShouldAutoFollow(card, settings) && !wasPendingStop) {
       card.pending = 'follow';
       nativeStart = hasCardScheduler();
@@ -3480,7 +4216,7 @@ async function prCardTool(args, callId) {
     }
   }
 
-  if (card.renameRequested && !card.renamed && card.stage === 'open' && !settings.unreadable && settings.autoRename) {
+  if (card.renameRequested && !card.renamed && card.stage === 'open' && !settings.unreadable && eff.autoRename) {
     todo.push(t('prTodoRename', { title: prTaskTitle(card) }));
   }
 
@@ -3533,10 +4269,11 @@ async function prCardTool(args, callId) {
     return fail(t('prCardNotDelivered'));
   }
 
+  var effReceipt = effectivePrSettings(card, settings);
   var result = {
     card_id: card.id,
     stage: card.stage === 'open' && card.pr.draft ? 'draft' : card.stage,
-    settings: prSettingsForAgent(settings, settings.autoFollow),
+    settings: prSettingsForAgent(effReceipt, effReceipt.autoFollow),
   };
   if (nativeStart || card.scheduleId || card.scheduleAction || card.managedFollow) {
     if (card.scheduleAction) result.follow_state = 'unverified';
@@ -3585,16 +4322,17 @@ async function handOffPr(card, action, settings, msg, taskUrl) {
   else text = t('prClickStop', { url: url });
   var event = Object.assign({ card_id: card.id, action: action.slice(3) }, mrApiArgs(card.repo, card.pr && card.pr.number));
   if (action === 'pr:open-task') event.task_url = taskUrl;
+  var eff = effectivePrSettings(card, settings);
   if (card.pr) {
     event.mr_number = card.pr.number;
     event.mr_url = url;
     // 插件替用户把草稿转了正式:告诉 Agent,免得它以为是用户在 GitLab 上改的。
     if (card.markedReady) event.marked_ready_on_card = true;
-    if (action === 'pr:follow' && settings.followModel) event.follow_model = prSettingsForAgent(settings, true).follow_model;
+    if (action === 'pr:follow' && eff.followModel) event.follow_model = prSettingsForAgent(eff, true).follow_model;
   } else {
     event.head = card.head;
     if (card.base) event.base = card.base;
-    event.settings = prSettingsForAgent(settings, settings.autoFollow && action === 'pr:publish');
+    event.settings = prSettingsForAgent(eff, eff.autoFollow && action === 'pr:publish');
   }
   var r;
   try {
@@ -3675,7 +4413,7 @@ async function markPrReadyInner(card, settings, msg, progress) {
     card.note = uncertain
       ? t('prReadyUnknown')
       : t('prReadyFailed', { detail: String(err || fresh.err || '').slice(0, 160) });
-  } else if (card.stage === 'open' && !card.followDeclined && !card.followedEver && (settings.unreadable || (settings.autoFollow && !fresh.pr))) {
+  } else if (card.stage === 'open' && !card.followDeclined && !card.followedEver && (settings.unreadable || (effectivePrSettings(card, settings).autoFollow && !fresh.pr))) {
     card.readyFollowPending = true;
     card.note = !fresh.pr ? t('prFetchFailed', { detail: fresh.err || '' }) : t('prSettingsLater');
   } else if (prShouldAutoFollow(card, settings) && card.publishedHere && hasCardScheduler()) {
@@ -3710,14 +4448,111 @@ async function markPrReadyInner(card, settings, msg, progress) {
   else await sendPrCard(card, settings, null);
 }
 
+var PR_BOOL_SETTING_KEYS = { autoRename: 1, autoFollow: 1, autoArchive: 1 };
+var PR_RESETTABLE_KEYS = { autoFollow: 1, autoRename: 1, autoArchive: 1, followModel: 1 };
+
+async function applyScopedBoolSetting(card, settings, scope, key, value) {
+  var nextVal = Boolean(value);
+  if (scope === 'pr') {
+    setCardOverrideKey(card, settings, key, nextVal);
+    return settings;
+  }
+  if (scope === 'repo' && card && card.repo) {
+    var repoKey = String(card.repo).toLowerCase();
+    return writePrSettings(function (next) {
+      setRepoOverrideKey(next, repoKey, key, nextVal);
+    });
+  }
+  return writePrSettings(function (next) {
+    next[key] = nextVal;
+  });
+}
+
+async function applyScopedModelTask(card, settings, scope) {
+  if (scope === 'pr') {
+    setCardOverrideKey(card, settings, 'followModel', null);
+    await syncLiveFollowModelSchedules(card, settings, { onlyCurrentCard: true });
+    return settings;
+  }
+  if (scope === 'repo' && card && card.repo) {
+    var repoKey = String(card.repo).toLowerCase();
+    var savedRepo = await writePrSettings(function (next) {
+      setRepoOverrideKey(next, repoKey, 'followModel', null);
+    });
+    await syncLiveFollowModelSchedules(card, savedRepo, { repo: repoKey });
+    return savedRepo;
+  }
+  var savedGlobal = await writePrSettings(function (next) {
+    next.followModel = null;
+  });
+  await syncLiveFollowModelSchedules(card, savedGlobal);
+  return savedGlobal;
+}
+
+async function applyScopedResetKey(card, settings, scope, key) {
+  if (scope === 'global' || !PR_RESETTABLE_KEYS[key]) return settings;
+  if (scope === 'pr') {
+    if (card.overrides && Object.prototype.hasOwnProperty.call(card.overrides, key)) {
+      delete card.overrides[key];
+      cleanPrCardOverrides(card);
+      if (key === 'followModel') await syncLiveFollowModelSchedules(card, settings, { onlyCurrentCard: true });
+    }
+    return settings;
+  }
+  if (scope === 'repo' && card && card.repo) {
+    var repoKey = String(card.repo).toLowerCase();
+    var hadKey = Boolean(settings.repoOverrides && settings.repoOverrides[repoKey] && Object.prototype.hasOwnProperty.call(settings.repoOverrides[repoKey], key));
+    if (hadKey) {
+      settings = await writePrSettings(function (next) {
+        if (next.repoOverrides && next.repoOverrides[repoKey]) {
+          delete next.repoOverrides[repoKey][key];
+          if (Object.keys(next.repoOverrides[repoKey]).length === 0) delete next.repoOverrides[repoKey];
+        }
+      });
+      if (key === 'followModel') {
+        await syncLiveFollowModelSchedules(card, settings, { repo: repoKey });
+      }
+    }
+  }
+  return settings;
+}
+
+async function applyScopedResetAll(card, settings, scope) {
+  if (scope === 'global') return settings;
+  var keys = prScopeKeysForCard(card, scope);
+  if (scope === 'pr') {
+    var hadModel = Boolean(card.overrides && Object.prototype.hasOwnProperty.call(card.overrides, 'followModel') && keys.indexOf('followModel') >= 0);
+    if (card.overrides) {
+      for (var i = 0; i < keys.length; i++) delete card.overrides[keys[i]];
+      cleanPrCardOverrides(card);
+    }
+    if (hadModel) await syncLiveFollowModelSchedules(card, settings, { onlyCurrentCard: true });
+    return settings;
+  }
+  if (scope === 'repo' && card && card.repo) {
+    var repoKey = String(card.repo).toLowerCase();
+    var repoOv = settings.repoOverrides && settings.repoOverrides[repoKey];
+    if (!repoOv) return settings;
+    var hadRepoModel = Object.prototype.hasOwnProperty.call(repoOv, 'followModel');
+    settings = await writePrSettings(function (next) {
+      if (next.repoOverrides) delete next.repoOverrides[repoKey];
+    });
+    if (hadRepoModel) {
+      await syncLiveFollowModelSchedules(card, settings, { repo: repoKey });
+    }
+  }
+  return settings;
+}
+
 async function prCardAction(msg) {
   var id = String(msg.callId || '');
   if (!PR_CARD_ID_RE.test(id)) return;
-  var card = await readPrCard(id);
+  var initial = await Promise.all([readPrCard(id), readPrSettings()]);
+  var card = initial[0];
+  var settings = initial[1];
   if (!card) return;
   if (card.sessionId && card.sessionId !== msg.sessionId) return;
   var action = String(msg.actionId || '');
-  var settings = await readPrSettings();
   var candidates = card.repo ? await listPrCardCandidates(card.repo, card.pr && card.pr.number, card.head) : [];
   var active = selectPrCardOwner(candidates, card.id, card.sessionId, false);
   if ((!active || !prFollowActive(active)) && card.pr &&
@@ -3761,36 +4596,55 @@ async function prCardAction(msg) {
     }
   }
   card.note = null;
+  var scope = prCardActiveScope(card);
   var handedOff = false;
   var nextUpdateAt = 0;
   if (action === 'prui:settings' && prHasSettings(card)) {
     card.settingsOpen = !card.settingsOpen;
+  } else if (action === 'prset:scope:pr' || action === 'prset:scope:repo' || action === 'prset:scope:global') {
+    var nextScope = action.slice('prset:scope:'.length);
+    if (nextScope !== 'repo' || card.repo) card.settingsScope = nextScope;
+  } else if (action === 'prset:resetAll') {
+    try {
+      settings = await applyScopedResetAll(card, settings, scope);
+    } catch (e) {
+      card.note = t('prSettingFailed');
+    }
+  } else if (action.indexOf('prset:reset:') === 0) {
+    try {
+      settings = await applyScopedResetKey(card, settings, scope, action.slice('prset:reset:'.length));
+    } catch (e) {
+      card.note = t('prSettingFailed');
+    }
   } else if (action === 'prset:rename' || action === 'prset:follow' || action === 'prset:archive') {
     try {
-      settings = await togglePrSetting(action === 'prset:rename' ? 'autoRename' : action === 'prset:follow' ? 'autoFollow' : 'autoArchive');
+      var settingKey = action === 'prset:rename' ? 'autoRename' : action === 'prset:follow' ? 'autoFollow' : 'autoArchive';
+      var curBool = resolvePrSetting(card, settings, scope, settingKey).value;
+      settings = await applyScopedBoolSetting(card, settings, scope, settingKey, !curBool);
     } catch (e) {
       card.note = t('prSettingFailed');
     }
-  } else if (action === 'prset:model' && settings.followModel) {
-    // 已经是「指定模型」:不重复打开选择器,换模型点下面的模型名。
-  } else if (action === 'prset:model' && settings.lastFollowModel) {
+  } else if ((action === 'prset:model' || action === 'prset:modelPick') && msg.modelSelection) {
+    // 新版宿主在卡内下拉框里已选好(并核对过可用),按当前生效范围写入并同步受影响调度。
     try {
-      settings = await writePrSettings(function (next) { next.followModel = next.lastFollowModel; });
-    } catch (e) {
-      card.note = t('prSettingFailed');
-    }
-  } else if (action === 'prset:modelPick' && msg.modelSelection) {
-    // 新版宿主在卡内下拉框里已选好(并核对过可用),直接记下。
-    try {
-      var chosen = await savePrFollowModel(settings, msg.modelSelection);
+      var chosen = await savePrFollowModelForScope(card, settings, scope, msg.modelSelection);
       settings = chosen.settings;
       if (chosen.error) card.note = t('prFollowModelFailed', { detail: chosen.error });
     } catch (e) {
       card.note = t('prSettingFailed');
     }
+  } else if (action === 'prset:model' && resolvePrSetting(card, settings, scope, 'followModel').value) {
+    // 兼容旧卡片按钮:已经是「指定模型」时不重复打开选择器。
+  } else if (action === 'prset:model' && settings.lastFollowModel) {
+    try {
+      var reused = await savePrFollowModelForScope(card, settings, scope, settings.lastFollowModel.route);
+      settings = reused.settings;
+    } catch (e) {
+      card.note = t('prSettingFailed');
+    }
   } else if ((action === 'prset:model' || action === 'prset:modelPick') && typeof cindy.pickModel === 'function') {
     try {
-      var picked = await pickPrFollowModel(settings, msg);
+      var picked = await pickPrFollowModel(card, settings, scope, msg);
       settings = picked.settings;
       if (picked.error) card.note = t('prFollowModelFailed', { detail: String(picked.error).slice(0, 120) });
     } catch (e) {
@@ -3798,7 +4652,7 @@ async function prCardAction(msg) {
     }
   } else if (action === 'prset:modelTask') {
     try {
-      settings = await writePrSettings(function (next) { next.followModel = null; });
+      settings = await applyScopedModelTask(card, settings, scope);
     } catch (e) {
       card.note = t('prSettingFailed');
     }
@@ -3877,18 +4731,148 @@ async function prCardAction(msg) {
       // 点击已经交给 Agent:卡片不能退回有按钮的旧状态,否则用户会把同一件事再派一遍。
       // 画交出后的进行中状态(没有操作按钮)并提示先看对话;Agent 之后用 card_id 回写时仍读到旧记录,照常更新。
       card.note = t('prHandedOffSaveFailed');
-      await sendPrCard(card, settings, null);
+      await deliverPrCard(card, settings, null, null);
       return;
     }
     // 没存上就不显示新状态(按钮会和记录对不上):重画已保存的那一版并提示。
     var saved = await readPrCard(id);
     if (!saved) return;
     saved.note = t('prSaveFailed');
-    await sendPrCard(saved, settings, null);
+    await deliverPrCard(saved, settings, null, null);
     return;
   }
-  // 原地更新被点的卡片:交给 Agent 的动作报 working 直到它用 mr_card 回写结果,其余点击报 done 立即结束。
-  await sendPrCard(card, settings, null);
+  // 原地更新被点的卡片:归属已在本轮序列化动作开头核实,无需再扫整目录。
+  await deliverPrCard(card, settings, null, null);
+}
+
+async function applySettingsPageUpdate(m) {
+  return enqueuePr(async function () {
+    await ensureLocale();
+    var op = m.op || 'set';
+    var scope = m.scope || 'global';
+    var key = m.key;
+    var repo = typeof m.repo === 'string' ? m.repo.trim() : '';
+    var settings = await readPrSettings();
+    if (settings.unreadable) return { ok: false, message: t('prSettingsReadFailed') };
+
+    if (op === 'reset-repo') {
+      if (!PR_REPO_RE.test(repo)) return { ok: false, message: t('prNeedRepo') };
+      var rk = repo.toLowerCase();
+      var hadRepoModelReset = Boolean(settings.repoOverrides && settings.repoOverrides[rk] &&
+        Object.prototype.hasOwnProperty.call(settings.repoOverrides[rk], 'followModel'));
+      var nextAfterReset = await writePrSettings(function (next) {
+        if (next.repoOverrides) delete next.repoOverrides[rk];
+      });
+      if (hadRepoModelReset) await syncLiveFollowModelSchedules(null, nextAfterReset, { repo: rk });
+      return { ok: true, settings: nextAfterReset };
+    }
+
+    if (op === 'reset-repo-key') {
+      if (!PR_REPO_RE.test(repo) || !PR_RESETTABLE_KEYS[key]) return { ok: false, message: t('prSettingFailed') };
+      var rk2 = repo.toLowerCase();
+      var nextAfterKey = await writePrSettings(function (next) {
+        if (next.repoOverrides && next.repoOverrides[rk2]) {
+          delete next.repoOverrides[rk2][key];
+          if (Object.keys(next.repoOverrides[rk2]).length === 0) delete next.repoOverrides[rk2];
+        }
+      });
+      if (key === 'followModel') await syncLiveFollowModelSchedules(null, nextAfterKey, { repo: rk2 });
+      return { ok: true, settings: nextAfterKey };
+    }
+
+    if (op !== 'set') return { ok: false, message: t('prSettingFailed') };
+
+    if (scope === 'global') {
+      if (key === 'followModel') {
+        var gm = m.value === null ? null : (prFollowModelFrom(m.value) || await resolveFollowModelValue(m.value));
+        if (m.value !== null && !gm) return { ok: false, message: t('prSettingFailed') };
+        var savedGm = await writePrSettings(function (next) {
+          next.followModel = gm;
+          if (gm) next.lastFollowModel = gm;
+        });
+        await syncLiveFollowModelSchedules(null, savedGm);
+        return { ok: true, settings: savedGm };
+      }
+      if (!PR_BOOL_SETTING_KEYS[key]) return { ok: false, message: t('prSettingFailed') };
+      var savedGb = await writePrSettings(function (next) { next[key] = Boolean(m.value); });
+      return { ok: true, settings: savedGb };
+    }
+
+    if (scope === 'repo') {
+      if (!PR_REPO_RE.test(repo)) return { ok: false, message: t('prNeedRepo') };
+      var rKey = repo.toLowerCase();
+      if (key === 'followModel') {
+        var rm = m.value === null ? null : (prFollowModelFrom(m.value) || await resolveFollowModelValue(m.value));
+        if (m.value !== null && !rm) return { ok: false, message: t('prSettingFailed') };
+        var savedRm = await writePrSettings(function (next) {
+          setRepoOverrideKey(next, rKey, 'followModel', rm);
+          if (rm) next.lastFollowModel = rm;
+        });
+        await syncLiveFollowModelSchedules(null, savedRm, { repo: rKey });
+        return { ok: true, settings: savedRm };
+      }
+      if (!PR_BOOL_SETTING_KEYS[key]) return { ok: false, message: t('prSettingFailed') };
+      var savedRb = await writePrSettings(function (next) {
+        setRepoOverrideKey(next, rKey, key, Boolean(m.value));
+      });
+      return { ok: true, settings: savedRb };
+    }
+
+    return { ok: false, message: t('prSettingFailed') };
+  });
+}
+
+
+async function pickSettingsPageFollowModel(m) {
+  await ensureLocale();
+  var scope = m.scope === 'repo' ? 'repo' : 'global';
+  var repo = typeof m.repo === 'string' ? m.repo.trim() : '';
+  if (scope === 'repo' && !PR_REPO_RE.test(repo)) return { ok: false, message: t('prNeedRepo') };
+  if (typeof cindy.pickModel !== 'function') {
+    return { ok: false, message: t('prFollowModelFailed', { detail: 'UNAVAILABLE' }) };
+  }
+  var initialParsed = m.initial ? prFollowModelFrom({ route: m.initial }) : null;
+  var initial = initialParsed ? initialParsed.route : null;
+  if (!initial) {
+    var currentSettings = await readPrSettings();
+    if (!currentSettings.unreadable) {
+      var currentModel = scope === 'repo'
+        ? (currentSettings.repoOverrides && currentSettings.repoOverrides[repo.toLowerCase()] &&
+          Object.prototype.hasOwnProperty.call(currentSettings.repoOverrides[repo.toLowerCase()], 'followModel')
+          ? currentSettings.repoOverrides[repo.toLowerCase()].followModel
+          : currentSettings.followModel)
+        : currentSettings.followModel;
+      initial = currentModel && currentModel.route ? currentModel.route : null;
+    }
+  }
+  var mobilePageId = typeof m.mobilePageId === 'string' && m.mobilePageId ? m.mobilePageId : '';
+  var reqOpts = Object.assign(
+    { allowRemote: true },
+    initial ? { initial: initial } : {},
+    mobilePageId ? { mobilePageId: mobilePageId } : {}
+  );
+  var picked = await cindy.pickModel(reqOpts);
+  if (picked && !picked.ok && picked.errorCode === 'INVALID_REQUEST' && !(initial && initial.agentDeviceId)) {
+    // Legacy Desktop hosts whose cindy.pickModel predates allowRemote reject the unknown key;
+    // retry without allowRemote only when initial is local (never strip initial.agentDeviceId).
+    var legacyOpts = Object.assign(
+      initial ? { initial: initial } : {},
+      mobilePageId ? { mobilePageId: mobilePageId } : {}
+    );
+    picked = await cindy.pickModel(legacyOpts);
+  }
+  if (!picked || picked.ok !== true) {
+    if (picked && picked.errorCode === 'CANCELLED') return { ok: true, cancelled: true };
+    var detail = String((picked && (picked.message || picked.errorCode)) || 'UNAVAILABLE').slice(0, 120);
+    return { ok: false, message: t('prFollowModelFailed', { detail: detail }) };
+  }
+  return applySettingsPageUpdate({
+    op: 'set',
+    scope: scope,
+    repo: repo,
+    key: 'followModel',
+    value: picked.cleared === true ? null : picked.route,
+  });
 }
 
 
@@ -3899,6 +4883,39 @@ var seenTestReqs = {};
 
 bc.onmessage = function (ev) {
   var m = ev && ev.data;
+  if (m && m.type === 'pr-settings-ping') {
+    bc.postMessage({ type: 'pr-settings-ready', reqId: m.reqId });
+    return;
+  }
+  if (m && m.type === 'pr-settings-update' && m.reqId) {
+    void applySettingsPageUpdate(m).then(function (r) {
+      bc.postMessage({
+        type: 'pr-settings-updated', reqId: m.reqId, ok: Boolean(r && r.ok),
+        settings: r && r.settings, message: r && r.message,
+      });
+    }, function (err) {
+      bc.postMessage({
+        type: 'pr-settings-updated', reqId: m.reqId, ok: false,
+        message: String(err && err.message || err),
+      });
+    });
+    return;
+  }
+  if (m && m.type === 'pr-settings-pick-model' && m.reqId) {
+    void pickSettingsPageFollowModel(m).then(function (r) {
+      bc.postMessage({
+        type: 'pr-settings-updated', reqId: m.reqId, ok: Boolean(r && r.ok),
+        cancelled: Boolean(r && r.cancelled),
+        settings: r && r.settings, message: r && r.message,
+      });
+    }, function (err) {
+      bc.postMessage({
+        type: 'pr-settings-updated', reqId: m.reqId, ok: false,
+        message: String(err && err.message || err),
+      });
+    });
+    return;
+  }
   if (!m || m.type !== 'test-connection' || !m.reqId) return;
   if (seenTestReqs[m.reqId]) return;
   // 去重表只为吸收 settings 页的重发风暴,超量直接清零重来(常驻期不泄漏)。

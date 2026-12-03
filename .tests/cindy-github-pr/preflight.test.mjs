@@ -190,6 +190,14 @@ test('prints the post-publish pr_card handoff reminder in text output while keep
   assert.equal(JSON.parse(jsonOut).branch, 'fix');
 });
 
+test('warns on uncommitted changes while distinguishing agent scratch files from user or reusable build outputs', (t) => {
+  const { work, git } = repo(t);
+  git(work, 'checkout', '-q', '-b', 'fix');
+  fs.writeFileSync(path.join(work, 'scratch.log'), 'temp');
+  const result = preflight(work);
+  assert.match(result.warns.join('\n'), /1 uncommitted change\(s\):.*remove scratch files you created.*leave user changes or reusable build\/editor outputs alone until merge/);
+});
+
 test('pr SKILL.md stays concise and every referenced scenario doc exists', () => {
   const skillDir = fileURLToPath(new URL('../../cindy-github/skills/pr', import.meta.url));
   const skillText = fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8');

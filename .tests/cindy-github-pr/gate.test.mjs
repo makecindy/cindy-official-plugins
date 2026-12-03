@@ -20,11 +20,13 @@ import {
   mustFullReadBeforeProbe,
   probeAllowsSkip,
   stateFilePath,
+  readSharedRateLimit,
   adoptLegacyStateFile,
   snapshotFailurePlan,
 } from '../../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs';
 import { classifyMergeQueue } from '../../cindy-github/skills/pr/scripts/lib/merge-queue.mjs';
 import { pacingDue } from '../../cindy-github/skills/pr/scripts/lib/follow-pacing.mjs';
+import { makeWait, waitFacts } from '../../cindy-github/skills/pr/scripts/lib/follow-wait.mjs';
 
 const gatePath = fileURLToPath(new URL('../../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs', import.meta.url));
 
@@ -1077,7 +1079,8 @@ test('低成本探测:与上次完整读取一致时不做完整快照;有理由
   assert.equal(probeAllowsSkip(settled, previous.probe, now + MIN), true);
   assert.equal(probeAllowsSkip(previous, previous.probe, now + MIN), false, '有未确认的放行');
   assert.equal(probeAllowsSkip({ ...settled, inFlight: true }, previous.probe, now + MIN), false, '检查在跑');
-  assert.equal(probeAllowsSkip(settled, previous.probe, now + 31 * MIN), false, '30 分钟完整读一次');
+  assert.equal(probeAllowsSkip(settled, previous.probe, now + 31 * MIN), true, '30 分钟等待态巡检继续命中低成本探测');
+  assert.equal(probeAllowsSkip(settled, previous.probe, now + 121 * MIN), false, '2 小时无条件完整读一次');
   assert.equal(probeAllowsSkip(settled, { ...previous.probe, status: 'x' }, now + MIN), false);
   assert.equal(probeAllowsSkip(settled, null, now + MIN), false, '探测失败');
   assert.equal(probeAllowsSkip({ ...settled, verdict: 'NEEDS_WORK', blockers: ['ci_failing'], lastPassAt: now - 24 * 60 * MIN }, previous.probe, now + MIN), false, '保底巡检到点');
@@ -1371,15 +1374,15 @@ test('从未放行过的跟进也能数满静默时长:起点固定在首次检�
   fx.writeState({ lastPassAt: undefined, silenceSince: undefined });
   assert.equal(fx.readState().lastPassAt, undefined);
 
-  fx.advance(31); // 超过 30 分钟的完整读取间隔:这一轮走完整读取并跳过
+  fx.advance(121); // 超过 2 小时的完整读取间隔:这一轮走完整读取并跳过
   let r = await fx.run();
   assert.equal(r.code, 2, r.stdout);
   const anchor = fx.readState().silenceSince;
   assert.ok(anchor > 0, '首次跳过时写下计时起点');
   assert.equal(fx.readState().lastPassAt, undefined);
 
-  // 每 10 分钟一轮、每 30 分钟完整读取一次(lastCheckedAt 随之刷新),连续跑 23 小时:起点不变,仍未到点
-  for (let i = 0; i < 6 * 23; i++) {
+  // 每 10 分钟一轮、每 2 小时完整读取一次(lastCheckedAt 随之刷新),连续跑 21 小时(加前 2h 共 23h):起点不变,仍未到点
+  for (let i = 0; i < 6 * 21; i++) {
     fx.advance(10);
     r = await fx.run();
     assert.equal(r.code, 2, `第 ${i} 轮不该放行: ${r.stdout}`);
@@ -1578,6 +1581,70 @@ test('rate limits respect reset, deduplicate the episode, and remind after one d
   assert.equal(different.block, true);
 });
 
+test('TCP/路由断网归类为网络故障、跳过 Command failed 包装行，并支持 pr-status 提前自愈', async (t) => {
+  const now = 10_000_000;
+  const wrappedNoRoute = [
+    '[pr-snapshot] Command failed: gh api repos/acme/widgets/pulls/42 --include -H If-None-Match: "etag-123"',
+    'Get "https://api.github.com/repos/acme/widgets/pulls/42": dial tcp 4.237.22.34:443: connect: no route to host',
+  ].join('\n');
+
+  for (const [label, stderr] of [
+    ['no route to host', wrappedNoRoute],
+    ['network is unreachable', '[pr-snapshot] Command failed: gh api graphql\nPost "https://api.github.com/graphql": dial tcp 4.237.22.34:443: connect: network is unreachable'],
+    ['network is down', 'dial tcp 140.82.121.6:443: connect: network is down'],
+    ['connection refused', 'Get "https://api.github.com/repos/acme/widgets/pulls/42": proxyconnect tcp: dial tcp 127.0.0.1:7890: connect: connection refused'],
+    ['connection reset', 'read tcp 192.168.1.2:55123->140.82.121.6:443: read: connection reset by peer'],
+    ['unexpected EOF', 'Get "https://api.github.com/repos/acme/widgets/pulls/42": unexpected EOF'],
+  ]) {
+    const plan = snapshotFailurePlan({ code: 2, stderr }, null, now, 1);
+    assert.equal(plan.diagnosis.kind, 'network', `${label}: ${plan.diagnosis.summary}`);
+    assert.doesNotMatch(plan.diagnosis.summary, /\[pr-snapshot\] Command failed:/, `${label} summary must skip wrapper`);
+    assert.equal(plan.watchRetryAt, now, `${label} must arm watchRetryAt for early pr-status recovery`);
+  }
+
+  // Same outage alternating between DNS, timeout, and no-route shares one deduplication fingerprint.
+  const dnsPlan = snapshotFailurePlan({ code: 2, stderr: 'lookup api.github.com: no such host' }, null, now, 1);
+  const routePlan = snapshotFailurePlan({ code: 2, stderr: wrappedNoRoute }, null, now, 1);
+  assert.equal(routePlan.fingerprint, dnsPlan.fingerprint);
+  assert.equal(routePlan.diagnosis.summary, 'Network error reaching GitHub: dial tcp 4.237.22.34:443: connect: no route to host');
+
+  // Unknown failures also skip the [pr-snapshot] Command failed wrapper line in favor of the underlying error.
+  const unknownWrapped = snapshotFailurePlan(
+    {
+      code: 2,
+      stderr: '[pr-snapshot] Command failed: gh api repos/acme/widgets/pulls/42 --include -H If-None-Match: "abc"\nHTTP 502 Bad Gateway',
+    },
+    null,
+    now,
+    1,
+  );
+  assert.equal(unknownWrapped.diagnosis.kind, 'unknown');
+  assert.equal(unknownWrapped.diagnosis.summary, 'HTTP 502 Bad Gateway');
+  assert.equal(unknownWrapped.watchRetryAt, undefined);
+
+  // End-to-end gate check: wire CINDY_PR_CHECK_DIAGNOSIS stays within host 5-value enum,
+  // stderr leads with the real TCP cause, and a pr-status watch recovers immediately once network returns.
+  const fx = createFixture(t);
+  fx.setSnapshot(snap());
+  const blocked = await fx.run(['--max-snapshot-failures', '1'], {
+    FAKE_SNAPSHOT_EXIT: '2',
+    FAKE_SNAPSHOT_STDERR: wrappedNoRoute,
+  });
+  assert.equal(blocked.code, 1);
+  assert.match(blocked.stderr, /^\[pr-heartbeat-gate\] Network error reaching GitHub: dial tcp 4\.237\.22\.34:443: connect: no route to host;/);
+  const diagMatch = /CINDY_PR_CHECK_DIAGNOSIS (\{[^\n]+\})/.exec(blocked.stdout);
+  assert.ok(diagMatch, blocked.stdout);
+  assert.equal(JSON.parse(diagMatch[1]).kind, 'unknown');
+  assert.equal(fx.readState().snapshotWatchRetryAt, fx.now());
+
+  fx.advance(1);
+  fx.setTrigger({ kind: 'watch', source: 'pr-status', detail: PR_URL });
+  const recovered = await fx.run(['--pacing']);
+  assert.equal(recovered.code, 0, recovered.stderr);
+  assert.match(recovered.stdout, /CINDY_PRECHECK_OK/);
+  assert.equal(fx.readState().consecutiveSnapshotFailures, 0);
+});
+
 test('无效 JSON 与缺失的快照脚本都 fail-closed;快照不全时不打健康标记', async (t) => {
   const fx = createFixture(t);
   fx.setSnapshot(snap());
@@ -1730,7 +1797,7 @@ test('manual/unknown removal still wakes investigation, not automatic reenqueuin
 
 test('state files of different repositories never share a name, and ordinary names keep the old form', () => {
   const dir = '/state';
-  assert.equal(stateFilePath(dir, 'acme/app', 12), '/state/acme__app-12.json');
+  assert.equal(stateFilePath(dir, 'acme/app', 12), path.join(dir, 'acme__app-12.json'));
   assert.notEqual(stateFilePath(dir, 'acme__tools/app', 12), stateFilePath(dir, 'acme/tools__app', 12));
   assert.ok(path.basename(stateFilePath(dir, 'acme__tools/app', 12)).startsWith('~'));
 });
@@ -3411,19 +3478,27 @@ test('replay: skips redundant probe when state already requires a full read', as
   assert.equal(fx.snapshotRuns(), snaps + 1);
   assert.equal((await fx.run(['--ack'])).code, 0);
 
-  // 3. 30m full reread when snapshot embeds snap.probe: skips probe AND refreshes probe baseline.
+  // 3. 30m waiting tick uses lightweight probe instead of forcing full reread; 2h full reread skips redundant probe AND refreshes probe baseline.
+  fx.setProbe(p0);
+  probes = fx.probeRuns();
+  snaps = fx.snapshotRuns();
+  fx.advance(31);
+  assert.equal((await fx.run(['--pacing', '--json'])).json().reason, 'unchanged');
+  assert.equal(fx.probeRuns(), probes + 1, '30m waiting tick uses lightweight probe');
+  assert.equal(fx.snapshotRuns(), snaps, '30m waiting tick skips full snapshot when probe matches');
+
   const p1 = { ...p0, status: 'OPEN false MERGEABLE aaa1111  SUCCESS:3' };
   fx.setProbe(p1);
   fx.setSnapshot({ ...green, probe: p1 });
   probes = fx.probeRuns();
   snaps = fx.snapshotRuns();
-  fx.advance(31);
+  fx.advance(90); // total 121m since lastFullReadAt (> FULL_REREAD_MS = 2h)
   assert.equal((await fx.run(['--pacing', '--json'])).code, 2);
-  assert.equal(fx.probeRuns(), probes, '30m reread skips probe when snapshotProvidesProbe is true');
+  assert.equal(fx.probeRuns(), probes, '2h reread skips probe when snapshotProvidesProbe is true');
   assert.equal(fx.snapshotRuns(), snaps + 1);
   assert.deepEqual(fx.readState().probe, p1, 'probe baseline refreshed from snap.probe');
 
-  // Next tick within 30m still uses probe and skips full snapshot.
+  // Next tick within 2h still uses probe and skips full snapshot.
   fx.writeState({ lastPassAt: fx.now() - 10 * MIN }); // active window so 5m tick is due
   probes = fx.probeRuns();
   snaps = fx.snapshotRuns();
@@ -3457,8 +3532,9 @@ test('replay: skips redundant probe when state already requires a full read', as
   assert.equal(mustFullReadBeforeProbe(quiet, T0 + 5 * MIN), false);
   assert.equal(canSkipWithProbe(quiet, T0 + 5 * MIN), true);
   assert.equal(mustFullReadBeforeProbe({ ...quiet, merged: true }, T0 + 5 * MIN), true);
-  assert.equal(canSkipWithProbe(quiet, T0 + 31 * MIN), false);
-  assert.equal(mustFullReadBeforeProbe(quiet, T0 + 31 * MIN), false, '30m reread handled separately so legacy snapshots keep refreshing probe');
+  assert.equal(canSkipWithProbe(quiet, T0 + 31 * MIN), true, '30m waiting tick stays within 2h FULL_REREAD_MS');
+  assert.equal(canSkipWithProbe(quiet, T0 + 121 * MIN), false);
+  assert.equal(mustFullReadBeforeProbe(quiet, T0 + 121 * MIN), false, '2h reread handled separately so legacy snapshots keep refreshing probe');
 });
 
 test('跨 PR 共享限流退避: 首条报警写 .rate-limit.json，后续与并发 PR 零额外调用且不重复 exit 1，重置后恢复', async (t) => {
@@ -3637,4 +3713,554 @@ test('retry-backoff 退避期内普通巡检零 API 调用，宿主触发仍可�
   const retried = await run();
   assert.equal(retried.code, 0);
   assert.equal(retried.json().reason, 'retry-backoff-attempt');
+});
+
+test('已合并 PR 后续巡检本地零 API 短路，而已关闭 PR 仍保留远端检查以捕获重新打开', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-merged-zero-api-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stateDir = path.join(dir, 'state');
+  const fakeSnapshot = path.join(dir, 'fake-snapshot.mjs');
+  fs.writeFileSync(fakeSnapshot, '// placeholder\n', 'utf8');
+
+  let clock = T0;
+  let probeCalls = 0;
+  let snapshotCalls = 0;
+  const mergedUrl = 'https://github.com/acme/widgets/pull/550';
+  const closedUrl = 'https://github.com/acme/widgets/pull/551';
+  const mergedSnap = snap({
+    repo: 'acme/widgets',
+    number: 550,
+    url: mergedUrl,
+    state: 'MERGED',
+    merged: true,
+    closed: true,
+    mergedAt: '2026-04-20T00:00:00Z',
+    verdict: 'TERMINAL',
+  });
+  const closedSnap = snap({
+    repo: 'acme/widgets',
+    number: 551,
+    url: closedUrl,
+    state: 'CLOSED',
+    merged: false,
+    closed: true,
+    closedAt: '2026-04-20T00:00:00Z',
+    verdict: 'TERMINAL',
+  });
+
+  const invoke = async (url, payload, trigger = null) => {
+    let stdout = '';
+    const code = await runGate(
+      [url, '--state-dir', stateDir, '--snapshot', fakeSnapshot, '--min-pass-spacing-minutes', '0', '--max-pass-attempts', '1', '--json'],
+      {
+        now: () => clock,
+        runProbe: async () => {
+          probeCalls += 1;
+          return { code: 0, stdout: JSON.stringify({ status: 'MERGED', remarks: '0', base: 'b' }), stderr: '' };
+        },
+        runSnapshot: async () => {
+          snapshotCalls += 1;
+          return { code: 0, stdout: JSON.stringify(payload), stderr: '' };
+        },
+        readTrigger: async () => trigger,
+        out: (text) => { stdout += text; },
+        err: () => {},
+      },
+    );
+    return { code, json: JSON.parse(stdout) };
+  };
+
+  // First observation of merged PR reads GitHub once and wakes to clean up.
+  const firstMerged = await invoke(mergedUrl, mergedSnap);
+  assert.equal(firstMerged.code, 0);
+  const probesAfterFirstMerged = probeCalls;
+  assert.equal(snapshotCalls, 1);
+
+  // Subsequent ticks (even watch triggers and after backoff) perform 0 additional probe and 0 snapshot calls!
+  clock += 5 * MIN;
+  const secondMerged = await invoke(mergedUrl, mergedSnap, { kind: 'watch', source: 'pr-status', detail: mergedUrl });
+  assert.equal(secondMerged.code, 2);
+  assert.equal(secondMerged.json.reason, 'terminal-backoff');
+  assert.equal(probeCalls, probesAfterFirstMerged, 'already-merged PR must not probe GitHub again');
+  assert.equal(snapshotCalls, 1, 'already-merged PR must not hit GitHub again');
+
+  // Even after terminal backoff window expires (2 hours later), merged PR stays zero-API while emitting final reminder and then silencing.
+  clock += 120 * MIN;
+  const thirdMerged = await invoke(mergedUrl, mergedSnap);
+  assert.equal(thirdMerged.code, 0);
+  assert.equal(thirdMerged.json.reason, 'terminal-backoff-attempt');
+  assert.equal(probeCalls, probesAfterFirstMerged);
+  assert.equal(snapshotCalls, 1, 'irreversible merged state never needs another GitHub API call');
+  clock += 5 * MIN;
+  const fourthMerged = await invoke(mergedUrl, mergedSnap, { kind: 'watch', source: 'pr-status', detail: mergedUrl });
+  assert.equal(fourthMerged.code, 2);
+  assert.equal(fourthMerged.json.reason, 'terminal-silent');
+  assert.equal(probeCalls, probesAfterFirstMerged);
+  assert.equal(snapshotCalls, 1);
+
+  // By contrast, a closed (unmerged) PR still checks GitHub when due so a reopen can be observed.
+  const firstClosed = await invoke(closedUrl, closedSnap);
+  assert.equal(firstClosed.code, 0);
+  const snapshotsAfterClosedFirst = snapshotCalls;
+  clock += 24 * 60 * MIN + MIN;
+  await invoke(closedUrl, closedSnap);
+  assert.ok(snapshotCalls > snapshotsAfterClosedFirst, 'closed PR must still check GitHub after daily cadence to catch reopens');
+});
+
+test('分桶 .rate-limit.json 隔离 GraphQL 与 REST 限流，并兼容旧版顶层 until 格式', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-bucket-rl-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stateDir = path.join(dir, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const fakeSnapshot = path.join(dir, 'fake-snapshot.mjs');
+  fs.writeFileSync(fakeSnapshot, '// placeholder\n', 'utf8');
+
+  let clock = T0;
+  let probeCalls = 0;
+  let snapshotCalls = 0;
+  const prUrl = 'https://github.com/acme/widgets/pull/600';
+  const probePayload = { status: 'OPEN false MERGEABLE aaa1111  SUCCESS:1 ', remarks: '0  0  0', base: 'base-1' };
+  const okSnap = { ...snap({ repo: 'acme/widgets', number: 600, url: prUrl, checks: [check('ci', 'passed', { required: true })] }), probe: probePayload };
+
+  const invoke = async (opts = {}) => {
+    let stdout = '';
+    const code = await runGate(
+      [prUrl, '--state-dir', stateDir, '--snapshot', fakeSnapshot, '--no-pacing', '--min-pass-spacing-minutes', '0', '--json', ...(opts.extra || [])],
+      {
+        now: () => clock,
+        runProbe: opts.runProbe || (async () => {
+          probeCalls += 1;
+          return { code: 0, stdout: JSON.stringify(probePayload), stderr: '' };
+        }),
+        runSnapshot: opts.runSnapshot || (async () => {
+          snapshotCalls += 1;
+          return { code: 0, stdout: JSON.stringify(okSnap), stderr: '' };
+        }),
+        readTrigger: async () => null,
+        out: (text) => { stdout += text; },
+        err: () => {},
+      },
+    );
+    const json = stdout.split('\n').filter((line) => !line.startsWith('CINDY_')).join('\n').trim();
+    return { code, json: json ? JSON.parse(json) : null };
+  };
+
+  // Seed and acknowledge baseline with matching probe so subsequent ticks within 30m use GraphQL-only --probe.
+  assert.equal((await invoke()).code, 0);
+  assert.equal((await invoke({ extra: ['--ack'] })).code, 0);
+  const probesAfterSeed = probeCalls;
+  assert.equal(snapshotCalls, 1);
+
+  // Record a REST-only rate limit (GraphQL is healthy): GraphQL --probe tick must still run and stay quiet!
+  clock += 5 * MIN;
+  const activeRestResetAt = clock + 30 * MIN;
+  fs.writeFileSync(
+    path.join(stateDir, '.rate-limit.json'),
+    JSON.stringify({ version: 2, until: 0, buckets: { graphql: { until: 0 }, rest: { until: activeRestResetAt } } }),
+    'utf8',
+  );
+  const probeDuringRestLimit = await invoke();
+  assert.equal(probeDuringRestLimit.code, 2);
+  assert.equal(probeDuringRestLimit.json.reason, 'unchanged');
+  assert.equal(probeCalls, probesAfterSeed + 1, 'REST-only rate limit must not block GraphQL-only probe');
+  assert.equal(snapshotCalls, 1);
+
+  // If probe sees a change while REST is exhausted, full snapshot is skipped before hitting REST.
+  const probeBeforeSkip = probeCalls;
+  clock += 5 * MIN;
+  const skippedFull = await invoke({
+    runProbe: async () => {
+      probeCalls += 1;
+      return { code: 0, stdout: JSON.stringify({ ...probePayload, status: 'OPEN false MERGEABLE bbb2222  SUCCESS:1 ' }), stderr: '' };
+    },
+  });
+  assert.equal(skippedFull.code, 2);
+  assert.equal(skippedFull.json.reason, 'snapshot-failure-backoff');
+  assert.match(skippedFull.json.detail, /shared GitHub REST rate limit/i);
+  assert.equal(probeCalls, probeBeforeSkip + 1);
+  assert.equal(snapshotCalls, 1, 'REST-exhausted full snapshot must be skipped without spawning snapshot');
+
+  // A GraphQL probe can itself hit its limit while the REST backoff is active.
+  clock += MIN;
+  const probeResetAt = clock + 5 * MIN;
+  const probeLimited = await invoke({
+    runProbe: async () => ({
+      code: 1, stdout: '', stderr: `[gh-rate-limit] retryAt=${probeResetAt} bucket=graphql\nAPI rate limit exceeded`,
+    }),
+    runSnapshot: async () => {
+      throw new Error('REST is still in backoff');
+    },
+  });
+  assert.equal(probeLimited.code, 1);
+  assert.equal(readSharedRateLimit(stateDir, clock, 'rest')?.until, activeRestResetAt);
+  assert.equal(readSharedRateLimit(stateDir, clock, 'graphql')?.until, probeResetAt + 1000);
+
+  // Legacy v1 file with only top-level until still blocks GraphQL probes cleanly.
+  clock += 5 * MIN;
+  const gqlResetAt = clock + 20 * MIN;
+  fs.writeFileSync(path.join(stateDir, '.rate-limit.json'), JSON.stringify({ until: gqlResetAt }), 'utf8');
+  const probesBeforeGql = probeCalls;
+  const skippedLegacy = await invoke();
+  assert.equal(skippedLegacy.code, 2);
+  assert.equal(skippedLegacy.json.reason, 'snapshot-failure-backoff');
+  assert.equal(probeCalls, probesBeforeGql, 'legacy top-level until must still block GraphQL probe');
+});
+
+test('plain human wait absorbs optional checks-passed while waiting on human merge, and makeWait validation includes allowed schema keys', async () => {
+  const runningOptional = snap({
+    verdict: 'READY',
+    blockers: [],
+    checks: [
+      { name: 'required-ci', workflowName: 'CI', required: true, status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'optional-bench', workflowName: 'Bench', required: false, status: 'IN_PROGRESS', conclusion: null },
+    ],
+  });
+  const allGreen = snap({
+    verdict: 'READY',
+    blockers: [],
+    checks: [
+      { name: 'required-ci', workflowName: 'CI', required: true, status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'optional-bench', workflowName: 'Bench', required: false, status: 'COMPLETED', conclusion: 'SUCCESS' },
+    ],
+  });
+  const baseWatch = evaluateWatch(freshWatch(runningOptional, T0), runningOptional, T0).next;
+  assert.deepEqual(
+    evaluateWatch(baseWatch, allGreen, T0 + 5 * MIN).events.map((e) => e.kind),
+    ['checks-passed'],
+  );
+
+  const plainHumanWait = {
+    kind: 'human',
+    headSha: allGreen.latestCommitOid,
+    reason: 'Waiting for user merge authorization.',
+    createdAt: T0,
+    until: null,
+    checks: [],
+    threads: [],
+    threadStates: [],
+    reviewDecision: allGreen.reviewDecision ?? null,
+    blockers: [],
+  };
+
+  const absorbed = decide({
+    snap: allGreen,
+    previous: { watch: baseWatch, wait: plainHumanWait, lastPassAt: T0 },
+    now: T0 + 5 * MIN,
+  });
+  assert.equal(absorbed.exitCode, 2);
+  assert.equal(absorbed.reason, 'waiting');
+  assert.match(absorbed.detail, /optional check completion absorbed/);
+
+  // A new comment or review change must STILL wake even under a plain human wait.
+  const withFeedback = snap({
+    ...allGreen,
+    reviews: [{ id: 'rev-new', author: 'reviewer', state: 'COMMENTED', body: 'Please check edge case', submittedAt: new Date(T0 + 6 * MIN).toISOString() }],
+  });
+  const woken = decide({
+    snap: withFeedback,
+    previous: { watch: absorbed.nextWatch, wait: absorbed.nextWait, lastPassAt: T0 },
+    now: T0 + 6 * MIN,
+  });
+  assert.equal(woken.exitCode, 0);
+  assert.equal(woken.reason, 'changed');
+
+  // makeWait validation errors include allowed keys to prevent repeated schema retries.
+  assert.throws(
+    () => makeWait({ kind: 'human', headSha: allGreen.latestCommitOid, reason: 'wait', afterMinutes: null, checks: [], threads: [], extraKey: 1 }, waitFacts(allGreen), T0),
+    /unknown wait field: extraKey \(allowed keys: kind/,
+  );
+});
+
+test('resume without pushing on merge_conflict re-wakes instead of silencing the PR, while a pushed commit clears cleanly', async (t) => {
+  const fx = createFixture(t);
+  const dirty = snap({
+    latestCommitOid: 'aaa1111',
+    mergeable: 'CONFLICTING',
+    mergeStateStatus: 'DIRTY',
+    verdict: 'NEEDS_WORK',
+    blockers: ['merge_conflict'],
+  });
+  fx.setSnapshot(dirty);
+  const first = await fx.run(['--json']);
+  assert.equal(first.code, 0);
+  assert.match(first.json().detail, /events=\[[^\]]*conflicting/);
+
+  // Agent misuses --resume without pushing any commit (e.g. after --wait kind=human rejected merge_conflict).
+  const resumed = await fx.run(['--resume', 'Reported merge conflict without pushing.', '--json']);
+  assert.equal(resumed.code, 0);
+  assert.match(resumed.json().detail, /merge_conflict still requires a new pushed commit/);
+
+  // Next poll sees the exact same conflicting head (even if --probe reports unchanged status).
+  fx.advance(5);
+  const rewake = await fx.run(['--json']);
+  assert.equal(rewake.code, 0, 'must not fall into SKIP unchanged/idle while merge_conflict persists on unchanged head');
+  assert.equal(rewake.json().reason, 'changed');
+  assert.match(rewake.json().report, /remain unresolved on aaa1111 after --resume/i);
+
+  // A second bogus --resume on the same conflicting head enters backoff instead of burning tokens every 5 minutes,
+  // then re-wakes once backoff expires with a notify-user prompt.
+  const resumedAgain = await fx.run(['--resume', 'Still did not push.', '--json']);
+  assert.equal(resumedAgain.code, 0);
+  fx.advance(5);
+  const backedOff = await fx.run(['--json']);
+  assert.equal(backedOff.code, 2);
+  assert.equal(backedOff.json().reason, 'retry-backoff');
+
+  fx.advance(60);
+  const afterBackoff = await fx.run(['--json']);
+  assert.equal(afterBackoff.code, 0);
+  assert.match(afterBackoff.json().report, /schedule_notify_current_run/);
+
+  // Once the agent actually merges main, pushes a new head, and calls --resume, the next poll clears cleanly.
+  assert.equal((await fx.run(['--resume', 'Merged main and pushed bbb2222.'])).code, 0);
+  fx.advance(5);
+  fx.setSnapshot(snap({
+    latestCommitOid: 'bbb2222',
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'CLEAN',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_running'],
+    checks: [check('ci', 'pending')],
+  }));
+  const cleared = await fx.run(['--json']);
+  assert.equal(cleared.code, 2, 'pushed clean head must not falsely re-wake for old conflict');
+  assert.equal(fx.readState().resumedConflictHead, undefined);
+  assert.equal(fx.readState().resumedConflictCount, undefined);
+});
+
+test('truncated snapshot preserves resumed merge conflict retry state until a complete snapshot', async (t) => {
+  const fixture = createFixture(t);
+  const conflicting = snap({
+    latestCommitOid: 'aaa1111',
+    mergeable: 'CONFLICTING',
+    mergeStateStatus: 'DIRTY',
+    verdict: 'NEEDS_WORK',
+    blockers: ['merge_conflict'],
+  });
+  fixture.setSnapshot(conflicting);
+  assert.equal((await fixture.run()).code, 0);
+  assert.equal((await fixture.run(['--resume', 'Handling conflict.'])).code, 0);
+  fixture.advance(5);
+  assert.equal((await fixture.run()).code, 0);
+  assert.equal((await fixture.run(['--resume', 'Conflict still unresolved.'])).code, 0);
+  const { resumedConflictBackoffUntil } = fixture.readState();
+  assert.ok(resumedConflictBackoffUntil > 0);
+
+  fixture.advance(5);
+  fixture.setSnapshot({ ...conflicting, gate: { truncated: true } });
+  const truncated = await fixture.run(['--json']);
+  assert.equal(truncated.json().reason, 'truncated');
+  const state = fixture.readState();
+  assert.equal(state.resumedConflictHead, 'aaa1111');
+  assert.equal(state.resumedConflictCount, 2);
+  assert.equal(state.resumedConflictBackoffUntil, resumedConflictBackoffUntil);
+
+  fixture.advance(60);
+  fixture.setSnapshot(conflicting);
+  const recovered = await fixture.run(['--json']);
+  assert.equal(recovered.code, 0);
+  assert.equal(recovered.json().reason, 'changed');
+  assert.match(recovered.json().report, /remain unresolved on aaa1111 after --resume/i);
+  assert.match(recovered.json().report, /schedule_notify_current_run/);
+});
+
+test('resume on merge_conflict waits out transient UNKNOWN mergeability before deciding', async (t) => {
+  const fx = createFixture(t);
+  const dirty = snap({
+    latestCommitOid: 'aaa1111',
+    mergeable: 'CONFLICTING',
+    mergeStateStatus: 'DIRTY',
+    verdict: 'NEEDS_WORK',
+    blockers: ['merge_conflict'],
+  });
+  fx.setSnapshot(dirty);
+  assert.equal((await fx.run()).code, 0);
+  assert.equal((await fx.run(['--resume', 'Handling conflict.'])).code, 0);
+
+  // Transient UNKNOWN while GitHub recalculates: neither falsely re-wakes nor drops the guard.
+  fx.advance(5);
+  fx.setSnapshot(snap({
+    latestCommitOid: 'aaa1111',
+    mergeable: null,
+    mergeStateStatus: 'UNKNOWN',
+    verdict: 'NEEDS_WORK',
+    blockers: ['mergeability_pending'],
+  }));
+  const unknownTick = await fx.run(['--json']);
+  assert.equal(unknownTick.code, 2);
+  assert.equal(fx.readState().resumedConflictHead, 'aaa1111');
+
+  // Once GitHub finishes calculating and confirms MERGEABLE (e.g. base reverted), the guard clears.
+  fx.advance(5);
+  fx.setSnapshot(snap({
+    latestCommitOid: 'aaa1111',
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'CLEAN',
+    verdict: 'READY',
+    blockers: [],
+  }));
+  const resolvedTick = await fx.run(['--json']);
+  assert.equal(resolvedTick.code, 2);
+  assert.equal(fx.readState().resumedConflictHead, undefined);
+});
+
+test('baseline wait rejects uncovered failures when program-paced or sharing workflow, and reports uncovered failures on partial timed waits', async (t) => {
+  const fx = createFixture(t);
+  const s = snap({
+    baseCommitOid: 'base-0',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [
+      check('Windows runner and database checks', 'failed', { workflowName: 'client-ci' }),
+      check('Windows unit tests', 'failed', { workflowName: 'client-ci' }),
+    ],
+  });
+  fx.setSnapshot(s);
+  assert.equal((await fx.run(['--json'])).code, 0);
+
+  // Program-paced (afterMinutes: null) baseline wait omitting the aggregate job is rejected with the missing check name.
+  const partialNull = waitPlan(s, {
+    kind: 'baseline',
+    afterMinutes: null,
+    checks: [{ name: 'Windows runner and database checks', workflowName: 'client-ci' }],
+    threads: [],
+  });
+  const rejNull = await fx.run(['--wait', fx.writeWait(partialNull)]);
+  assert.equal(rejNull.code, 1);
+  assert.match(rejNull.stderr, /client-ci \/ Windows unit tests/);
+
+  // Explicit timed baseline wait omitting a failing sibling in the same workflow is also rejected.
+  const partialSameWf = waitPlan(s, {
+    kind: 'baseline',
+    afterMinutes: 60,
+    checks: [{ name: 'Windows runner and database checks', workflowName: 'client-ci' }],
+    threads: [],
+  });
+  const rejSameWf = await fx.run(['--wait', fx.writeWait(partialSameWf)]);
+  assert.equal(rejSameWf.code, 1);
+  assert.match(rejSameWf.stderr, /same workflow.*client-ci \/ Windows unit tests/);
+
+  // Listing both failing checks succeeds and absorbs subsequent unrelated base moves cleanly.
+  const fullPlan = waitPlan(s, {
+    kind: 'baseline',
+    afterMinutes: null,
+    checks: [
+      { name: 'Windows runner and database checks', workflowName: 'client-ci' },
+      { name: 'Windows unit tests', workflowName: 'client-ci' },
+    ],
+    threads: [],
+  });
+  assert.equal((await fx.run(['--wait', fx.writeWait(fullPlan)])).code, 0);
+  fx.setSnapshot({ ...s, baseCommitOid: 'base-1' });
+  const firstMove = await fx.run(['--json']);
+  assert.equal(firstMove.code, 2);
+  assert.equal(firstMove.json().reason, 'waiting');
+
+  // Cross-workflow explicit timed wait still warns in receipt and in base-moved report.
+  const fx2 = createFixture(t);
+  const cross = snap({
+    baseCommitOid: 'base-0',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [
+      check('test', 'failed', { workflowName: 'Linux' }),
+      check('test', 'failed', { workflowName: 'Windows' }),
+    ],
+  });
+  fx2.setSnapshot(cross);
+  await fx2.run(['--json']);
+  const crossPlan = waitPlan(cross, { kind: 'baseline', afterMinutes: 30, checks: [{ name: 'test', workflowName: 'Linux' }], threads: [] });
+  const setCross = await fx2.run(['--wait', fx2.writeWait(crossPlan), '--json']);
+  assert.equal(setCross.code, 0);
+  assert.deepEqual(setCross.json().uncoveredFailedChecks, ['Windows / test']);
+  fx2.setSnapshot({ ...cross, baseCommitOid: 'base-1' });
+  const moved = await fx2.run(['--json']);
+  assert.equal(moved.code, 0);
+  assert.match(moved.json().report, /Active baseline wait does not cover failing check\(s\): Windows \/ test/);
+});
+
+test('late optional checks-passed is absorbed without waking when already awaiting human action after --ack, while explicit --wait checks still wakes', async (t) => {
+  const fx = createFixture(t);
+  const reqDoneOptRunning = snap({
+    verdict: 'READY',
+    blockers: [],
+    checks: [
+      { name: 'verify', workflowName: 'client-ci', required: true, status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'Analyze (javascript-typescript)', workflowName: 'CodeQL', required: false, status: 'IN_PROGRESS', conclusion: null },
+    ],
+  });
+  const allGreen = snap({
+    verdict: 'READY',
+    blockers: [],
+    checks: [
+      { name: 'verify', workflowName: 'client-ci', required: true, status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'Analyze (javascript-typescript)', workflowName: 'CodeQL', required: false, status: 'COMPLETED', conclusion: 'SUCCESS' },
+    ],
+  });
+  // First wake when required checks pass while CodeQL is still running; agent acknowledges (no explicit wait).
+  fx.setSnapshot(reqDoneOptRunning);
+  const first = await fx.run(['--json']);
+  assert.equal(first.code, 0);
+  assert.match(first.json().detail, /events=\[checks-passed\]/);
+  // Acknowledge cleanly (or simulate READY state after required passed).
+  assert.equal((await fx.run(['--resume', 'Required checks passed; waiting for maintainer merge.'])).code, 0);
+
+  // Later, optional CodeQL finishes: absorbed silently without a redundant agent turn.
+  fx.advance(25);
+  fx.setSnapshot(allGreen);
+  const lateOpt = await fx.run(['--json']);
+  assert.equal(lateOpt.code, 2);
+  assert.equal(lateOpt.json().reason, 'waiting-human');
+  assert.match(lateOpt.json().detail, /optional check completion absorbed/);
+
+  // Contrast: if the model explicitly registered `--wait checks` on CodeQL, completion STILL wakes.
+  const fx2 = createFixture(t);
+  fx2.setSnapshot(reqDoneOptRunning);
+  assert.equal((await fx2.run(['--json'])).code, 0);
+  const waitChecks = waitPlan(reqDoneOptRunning, {
+    kind: 'checks',
+    afterMinutes: 45,
+    reason: 'Wait for CodeQL before merging.',
+    checks: [{ name: 'Analyze (javascript-typescript)', workflowName: 'CodeQL' }],
+    threads: [],
+  });
+  assert.equal((await fx2.run(['--wait', fx2.writeWait(waitChecks)])).code, 0);
+  fx2.advance(25);
+  fx2.setSnapshot(allGreen);
+  const woken = await fx2.run(['--json']);
+  assert.equal(woken.code, 0);
+  assert.match(woken.json().detail, /wait-changed/);
+});
+
+test('gate end-to-end: check-app reviewer bot remembered across commits stops holding settling after CHECK_APP_NO_SHOW_MS when absent on new push', async (t) => {
+  const fx = createFixture(t);
+  const commit1 = snap({
+    latestCommitOid: 'aaa1111',
+    reviews: [{ id: 'R1', author: 'greptile-apps', authorIsBot: true, state: 'COMMENTED', body: 'Looks good', submittedAt: iso(T0 - 2 * MIN), commitOid: 'aaa1111' }],
+    reviewerChecks: [{ name: 'Greptile Review', appSlug: 'greptile-apps', appId: 99, headSha: 'aaa1111', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: iso(T0 - 3 * MIN), completedAt: iso(T0 - 2 * MIN) }],
+  });
+  fx.setSnapshot(commit1);
+  assert.equal((await fx.run()).code, 0);
+  assert.equal((await fx.run(['--ack'])).code, 0);
+  assert.deepEqual(fx.readState().reviewerCheckAppBots, ['greptile-apps']);
+
+  // New push: required CI fails immediately, Greptile does not start on bbb2222.
+  fx.advance(5);
+  const commit2 = snap({
+    latestCommitOid: 'bbb2222',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true })],
+    reviews: commit1.reviews,
+    reviewerChecks: [],
+  });
+  fx.setSnapshot(commit2);
+  // First seen on bbb2222: holds briefly so Greptile has time to register.
+  assert.equal((await fx.run(['--json'])).json().reason, 'settling');
+
+  // At +5m with still no Greptile check/review/comment on bbb2222: releases immediately instead of waiting 20m.
+  fx.advance(5);
+  const released = await fx.run(['--json']);
+  assert.equal(released.code, 0);
+  assert.match(released.json().detail, /events=\[checks-failed\]/);
 });

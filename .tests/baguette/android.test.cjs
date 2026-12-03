@@ -848,7 +848,39 @@ for(const rediscovered of [false,true])test('Android audio waits for the old pro
   assert.equal(launches.length,3,'an unchanged setting never restarts');
   await devices.shutdown({udid});
 });
+for(const [label,platform,display,wayland,gpu]of [
+  ['headless Linux','linux',undefined,undefined,'auto'],
+  ['empty Linux display variables','linux','','','auto'],
+  ['Linux X11','linux',':0',undefined,'host'],
+  ['Linux Wayland','linux',undefined,'wayland-0','host'],
+  ['macOS','darwin',undefined,undefined,'host'],
+  ['Windows','win32',undefined,undefined,'host'],
+])test('Android boot chooses a working renderer on '+label,async t=>{
+  t.mock.method(os,'platform',()=>platform);
+  const root=await temp(t),runtime='android:android-36:google_apis:x86_64',saved={};
+  for(const [key,value]of Object.entries({DISPLAY:display,WAYLAND_DISPLAY:wayland,ANDROID_USER_HOME:path.join(root,'keys')})){
+    saved[key]=process.env[key];if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }
+  t.after(()=>{for(const [key,value]of Object.entries(saved)){if(value===undefined)delete process.env[key];else process.env[key]=value;}});
+  const launches=[],{EventEmitter}=require('node:events');let d,running=false;
+  const record='pid_'+process.pid+'.ini',list=fs.readdir,read=fs.readFile;
+  t.mock.method(fs,'readdir',async(dir,...args)=>String(dir).endsWith(path.join('avd','running'))?(running?[record]:[]):list(dir,...args));
+  t.mock.method(fs,'readFile',async(file,...args)=>path.basename(String(file))===record?
+    `avd.id=${d.avdName}\navd.dir=${d.directory}\ngrpc.port=8554\ngrpc.token=test-capability\nport.serial=5554\n`:read(file,...args));
+  const sdk={inspect:async()=>({ready:true,emulator:path.join(root,'sdk/emulator/emulator'),adb:path.join(root,'sdk/platform-tools/adb'),images:[{identifier:runtime,directory:path.join(root,'image'),abi:'x86_64',version:'36'}]})};
+  const run=async(_file,args)=>({stdout:args.includes('emu')?d.avdName:'1'});
+  const spawn=(_file,args)=>{
+    const child=new EventEmitter();child.exitCode=null;launches.push(args[args.indexOf('-gpu')+1]);
+    // An incompatible host renderer stays alive without publishing a VM.
+    running=launches.at(-1)===gpu;t.after(()=>child.emit('exit',0));return child;
+  };
+  const devices=require(path.join(A,'devices.cjs')).createDevices({root,sdk,run,children:new Set(),spawn});
+  const {udid}=await devices.create({name:'Renderer fixture',runtime,deviceType:'android:phone'});d=await devices.target({udid},false);
+  const result=await devices.boot({udid,_deadline:Date.now()+2000});
+  assert.equal(result.state,'Booted');assert.equal(result.execution,'executed');assert.deepEqual(launches,[gpu]);
+});
 test('Android boots on the host GPU, falls back once, and aligns the adb key first',async t=>{
+  t.mock.method(os,'platform',()=> 'darwin');
   const root=await temp(t),runtime='android:android-36:google_apis:arm64-v8a',userHome=path.join(root,'user-android'),previous=process.env.ANDROID_USER_HOME;
   process.env.ANDROID_USER_HOME=userHome;t.after(()=>{if(previous===undefined)delete process.env.ANDROID_USER_HOME;else process.env.ANDROID_USER_HOME=previous;});
   const commands=[],launches=[],{EventEmitter}=require('node:events');
@@ -871,6 +903,47 @@ test('Android boots on the host GPU, falls back once, and aligns the adb key fir
   await fs.writeFile(path.join(d.directory,'emulator.log'),'INFO | emuglConfig_init: vulkan_mode_selected:host gles_mode_selected:host\n');
   assert.equal((await devices.devices()).find(x=>x.udid===udid).renderer,'gpu');
 });
+
+test('Android GPU mode is persisted and an explicit software choice is never upgraded',async t=>{
+  t.mock.method(os,'platform',()=> 'darwin');
+  const root=await temp(t),settingsFile=path.join(root,'runtime-settings.json'),runtimeId='android:android-36:google_apis:arm64-v8a';
+  const launches=[],{EventEmitter}=require('node:events');
+  const sdk={inspect:async()=>({ready:true,emulator:path.join(root,'sdk/emulator/emulator'),adb:path.join(root,'sdk/platform-tools/adb'),images:[{identifier:runtimeId,directory:path.join(root,'image'),abi:'arm64-v8a',version:'36'}]})};
+  const run=async()=>({stdout:''});
+  const spawn=(file,args)=>{const child=new EventEmitter();child.exitCode=null;launches.push(args[args.indexOf('-gpu')+1]);
+    t.after(()=>child.emit('exit',0));return child;};
+  const dispatch=async(method,p)=>{
+    if(method==='devices')return {devices:[{udid,state:'Shutdown',platform:'android',runtime:runtimeId}]};
+    if(method==='android_gpu_mode'){await fs.writeFile(settingsFile,JSON.stringify({enabled:true,idleMinutes:15,androidGpuMode:p.mode}));return {mode:p.mode};}
+    if(method==='boot')return {udid,state:'Booted',execution:'executed',renderer:'software'};
+    throw Error('Unexpected '+method);
+  };
+  const devices=require(path.join(A,'devices.cjs')).createDevices({root,sdk,run,children:new Set(),spawn,gpuMode:'software'});
+  const {udid}=await devices.create({name:'GPU mode fixture',runtime:runtimeId,deviceType:'android:phone'});
+  await assert.rejects(devices.boot({udid,_deadline:Date.now()+300}),e=>e.code==='ANDROID_BOOT_TIMEOUT');
+  assert.deepEqual(launches,['software'],'an explicit software choice is not upgraded to the host GPU');
+  assert.equal(devices.gpuMode(),'software');
+  const runtime=require(path.join(A,'../runtime.cjs')).createRuntime({settingsFile,dispatch,
+    applyAndroidGpuMode:async mode=>devices.setGpuMode(mode)});
+  await fs.writeFile(settingsFile,JSON.stringify({enabled:true,idleMinutes:15,androidGpuMode:'host'}));
+  await runtime.request('android_gpu_mode',{mode:'host'});
+  assert.equal(devices.gpuMode(),'host','the saved mode reaches the launcher');
+});
+
+test('Android GPU mode saves and applies without a second dispatch',async t=>{
+  const root=await temp(t),settingsFile=path.join(root,'settings.json');
+  const calls=[];let devicesMode='auto';
+  const runtime=require(path.join(A,'../runtime.cjs')).createRuntime({settingsFile,
+    dispatch:async method=>{calls.push(method);throw Error('Unexpected '+method);},
+    applyAndroidGpuMode:async mode=>{devicesMode=mode;}});
+  await fs.writeFile(settingsFile,JSON.stringify({enabled:true,idleMinutes:15}));
+  const result=await runtime.request('android_gpu_mode',{mode:'software'});
+  assert.equal(result.ok,true);
+  assert.equal(devicesMode,'software');
+  assert.deepEqual(calls,[],'the saved mode is applied directly, not through a generic dispatch');
+  assert.equal(JSON.parse(await fs.readFile(settingsFile,'utf8')).androidGpuMode,'software');
+});
+
 function streamFixture(t,{onRequest}={}){
   const frames=[];let live=null;
   const ready=emulator(t,(s,h,body)=>{

@@ -273,13 +273,15 @@ async function warmServer(server, signal, closing, initializeSignal) {
     });
     const accepted = successfulInitialize(initialize, 'cindy-warm-initialize');
     const created = initialize.headers['mcp-session-id'];
-    // Only an unmistakable success makes the named session ours; a failed or unclear answer is left to
-    // the server (agy connects directly) and nothing is ended for it, whatever its headers say.
-    if (!accepted || typeof created !== 'string' || !created) return null;
-    sessionId = created;
+    // Only an unmistakable success makes the session ours; a failed or unclear answer, or an empty
+    // session header, is left to the server (agy connects directly) and nothing is ended for it.
+    // A stateless Streamable HTTP server (such as Cindy's `cindy_exec`) omits `mcp-session-id` (`undefined`).
+    const hasSession = typeof created === 'string' && created !== '';
+    if (!accepted || (!hasSession && created !== undefined)) return null;
+    sessionId = hasSession ? created : null;
     if (signal.aborted) return null; // closed or past the deadline: the session is ended below
     const protocol = accepted.protocolVersion;
-    const session = { ...auth, 'mcp-session-id': sessionId, 'mcp-protocol-version': protocol };
+    const session = { ...auth, ...(sessionId ? { 'mcp-session-id': sessionId } : {}), 'mcp-protocol-version': protocol };
     const initialized = await post({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }, session);
     if (initialized.status < 200 || initialized.status >= 300) return null;
     const [stream, tools] = await Promise.all([
@@ -297,6 +299,7 @@ async function warmServer(server, signal, closing, initializeSignal) {
 
 /** Ends a warmed MCP session nobody will use; `closing` holds the DELETEs still on their way. */
 function closeWarmSession(server, warm, closing) {
+  if (!warm || !warm.sessionId) return Promise.resolve();
   const done = exchange(server.url, { method: 'DELETE', headers: { ...serverHeaders(server), 'mcp-session-id': warm.sessionId },
     signal: AbortSignal.timeout(DELETE_TIMEOUT_MS) })
     .catch(() => {})
@@ -406,7 +409,9 @@ function warmMcpServers(servers, { deadlineMs = WARMUP_DEADLINE_MS, log = () => 
     // Kept answers were fetched with Cindy's authorization for this server; only the same one gets them,
     // and a request that does not match neither receives nor uses them up.
     if (!sameAuthentication(req.headers, serverHeaders(state.server))) return null;
-    const sameSession = req.headers['mcp-session-id'] === warm.sessionId;
+    const sameSession = warm.sessionId !== null
+      ? req.headers['mcp-session-id'] === warm.sessionId
+      : req.headers['mcp-session-id'] === undefined;
     const message = req.method === 'POST' ? parseJson(body.toString('utf8')) : undefined;
     const method = isObject(message) ? message.method : undefined;
     let key = null;

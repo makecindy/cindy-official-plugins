@@ -22,8 +22,9 @@ function adbKeyPath(env=process.env){
   if(env.ANDROID_USER_HOME)return path.join(env.ANDROID_USER_HOME,'adbkey');
   return path.join(env.ANDROID_SDK_HOME?path.join(env.ANDROID_SDK_HOME,'.android'):path.join(os.homedir(),'.android'),'adbkey');
 }
-function createDevices({root,sdk,run,children,spawn:launchProcess=spawn}){
+function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:initialGpuMode='auto'}){
   const avds=path.join(root,'avd'),processes=new Map();let hostGpuFailed=false;
+  let chosenGpuMode=initialGpuMode;
   async function trustAdb(local){
     try{await run(local.adb,['start-server'],{timeout:15000});}catch{/* The boot loop reports adb failures. */}
     const user=await fs.readFile(adbKeyPath()).catch(()=>null);if(!user)return;
@@ -58,6 +59,8 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn}){
     }
     return null;
   }
+  function setGpuMode(mode){chosenGpuMode=mode;}
+  function gpuMode(){return chosenGpuMode;}
   async function devices(){
     const local=await sdk.inspect(),out=[];
     for(const name of await fs.readdir(avds).catch(e=>{if(e.code==='ENOENT')return [];throw e;})){
@@ -121,9 +124,8 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn}){
       await fs.writeFile(configPath,Object.entries(config).map(([k,v])=>`${k}=${v}`).join('\n')+'\n',{mode:0o600});
       const port=await freePort(),logs=await fs.open(path.join(d.directory,'emulator.log'),'w',0o600);
       const env={...process.env,ANDROID_AVD_HOME:avds,ANDROID_EMULATOR_HOME:root,ANDROID_HOME:path.dirname(path.dirname(local.emulator)),ANDROID_SDK_ROOT:path.dirname(path.dirname(local.emulator))};
-      // Headless `-gpu auto` selects SwiftShader/lavapipe, which renders on
-      // about eleven CPU cores while the screen moves. Host GPU is the
-      // default; `auto` remains the fallback when the host GPU cannot start.
+      // `auto` can select CPU-intensive software rendering. Prefer the host
+      // GPU except on Linux without a display or after a host GPU failure.
       const child=launchProcess(local.emulator,['-avd',d.avdName,'-no-window','-gpu',mode,'-no-boot-anim','-no-snapshot',...(p.audioEnabled===true?[]:['-no-audio']),'-grpc',String(port),'-grpc-use-token','-no-metrics','-camera-back','none','-camera-front','none'],{env,stdio:['ignore',logs.fd,logs.fd],windowsHide:true});
       children.add(child);processes.set(d.udid,child);started=true;gpu=mode;
       child.on('error',()=>{if(processes.get(d.udid)===child)processes.delete(d.udid);children.delete(child);});child.on('exit',()=>{if(processes.get(d.udid)===child)processes.delete(d.udid);children.delete(child);});
@@ -131,7 +133,13 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn}){
     };
     if(!ep&&!processes.has(d.udid)){
       await trustAdb(local);
-      await launch(hostGpuFailed?'auto':'host');
+      // Without a Linux display, host GL can stall without exiting, so the
+      // exit-triggered fallback below would never run.
+      const headlessLinux=os.platform()==='linux'&&!process.env.DISPLAY&&!process.env.WAYLAND_DISPLAY;
+      // An explicit choice wins. Otherwise prefer the host GPU, except on a
+      // headless Linux host or after this worker already saw it fail.
+      const mode=chosenGpuMode==='host'||chosenGpuMode==='software'?chosenGpuMode:(hostGpuFailed||headlessLinux?'auto':'host');
+      await launch(mode);
     }
     const deadline=p._deadline??Date.now()+105000;
     while(Date.now()<deadline-1000){
@@ -140,7 +148,7 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn}){
       if(started&&!processes.has(d.udid)){
         // A host without a usable GPU exits during startup. Retry once with
         // the emulator's own choice and keep that choice for this worker.
-        if(gpu==='host'){hostGpuFailed=true;await launch('auto');continue;}
+        if(gpu==='host'){hostGpuFailed=true;await launch(chosenGpuMode==='software'?'software':'auto');continue;}
         throw fail('ANDROID_BOOT_FAILED','Android Emulator stopped during startup. Check hardware virtualization and the device emulator.log; retry after correcting the environment.','unknown');
       }
       await sleep(500);
@@ -207,6 +215,6 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn}){
       return {udid:d.udid,outcome:'partial',execution:writeStarted||stopped?.execution==='executed'?'unknown':e.execution||'not_executed',completedSteps,failedStep,...(entry?{entry}:{}),...(stopped?{shutdown:stopped}:{}),deviceError:{code:e.code||'DEVICE_CHANGE_FAILED',message:e.message,execution:e.execution||'unknown'},nextAction:'Inspect this private device and the completed steps before continuing; do not blindly repeat deletion or erasure.'};
     }
   }
-  return {devices,target,adb,create,boot,shutdown,manage,endpoint,audio,owns:id=>UUID.test(id||'')?fs.access(file(id)).then(()=>true,()=>false):Promise.resolve(false),models:MODELS};
+  return {devices,target,adb,create,boot,shutdown,manage,endpoint,audio,setGpuMode,gpuMode,owns:id=>UUID.test(id||'')?fs.access(file(id)).then(()=>true,()=>false):Promise.resolve(false),models:MODELS};
 }
 module.exports={createDevices,MODELS,ini};

@@ -62,7 +62,7 @@
       sourcesLabel: '读哪些来源', src: { mail: '邮件', calendar: '日历', im: '消息（飞书、iMessage 等）', cindy: 'Cindy 对话', github: 'GitHub（只用来补全资料）' },
       srcHint: '用已装的插件、本机命令行工具和能直接读的数据；都读不到的会跳过，并写明原因。',
       backLabel: '往前补每次', monthsOpt: (m) => `${m} 个月`,
-      tidyNow: '现在整理一次', backfillAll: (m) => `所有人往前补 ${m} 个月`, tidySent: '已交给 Cindy，在侧边栏「通讯录 · 整理」任务里可以看过程',
+      tidyPrompt: '本次整理指令', tidyStart: '开始整理', tidyNow: '现在整理一次', backfillAll: (m) => `所有人往前补 ${m} 个月`, tidySent: '已交给 Cindy，在侧边栏「通讯录 · 整理」任务里可以看过程',
       profileLabel: '你的通讯录主要是', profColleagues: '同事和朋友', profClients: '很多客户',
       profColleaguesHint: '每天整理一次', profClientsHint: '每 6 小时整理一次，客户按公司归类，记下需求、报价和跟进约定',
       macSync: '每天和 macOS 通讯录对一次账（不用 AI）', macSyncHint: '只在你导入过一次后生效；只读，不改 Mac 通讯录',
@@ -155,7 +155,7 @@
       sourcesLabel: 'Sources to read', src: { mail: 'Mail', calendar: 'Calendar', im: 'Chats (Feishu, iMessage, etc.)', cindy: 'Cindy chats', github: 'GitHub (profile details only)' },
       srcHint: 'Uses installed plugins, command-line tools and data this Mac can read; sources it cannot read are skipped with the reason shown.',
       backLabel: 'Each backfill goes back', monthsOpt: (m) => `${m} ${m === 1 ? 'month' : 'months'}`,
-      tidyNow: 'Tidy up now', backfillAll: (m) => `Go back ${m} months for everyone`, tidySent: 'Sent to Cindy; follow along in the tidy-up task in the sidebar',
+      tidyPrompt: 'Instructions for this run', tidyStart: 'Start tidy-up', tidyNow: 'Tidy up now', backfillAll: (m) => `Go back ${m} months for everyone`, tidySent: 'Sent to Cindy; follow along in the tidy-up task in the sidebar',
       profileLabel: 'Your contacts are mostly', profColleagues: 'Colleagues and friends', profClients: 'Many clients',
       profColleaguesHint: 'Tidy once a day', profClientsHint: 'Tidy every 6 hours, group clients by company, note needs, quotes and follow-ups',
       macSync: 'Reconcile with macOS Contacts daily (no AI)', macSyncHint: 'Starts after your first import; read-only',
@@ -1338,6 +1338,21 @@
 
   async function startTidy(params) {
     try {
+      if (params.scope !== 'contact') {
+        const draft = await rpc('tidyDraft', params);
+        const dialog = $('#tidyDraft');
+        if (dialog.open) return;
+        $('#tidyLabel').textContent = T.tidyPrompt;
+        $('button[value="cancel"]', dialog).textContent = T.cancel;
+        $('button[value="run"]', dialog).textContent = T.tidyStart;
+        const input = $('textarea', dialog);
+        input.value = draft.text;
+        dialog.returnValue = '';
+        dialog.showModal();
+        await new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+        if (dialog.returnValue !== 'run' || !input.value.trim()) return;
+        params = { ...params, prompt: input.value };
+      }
       const r = await rpc('tidy', params);
       S.tasks.set(r.key, r);
       if (params.scope !== 'contact') toast(T.tidySent);
@@ -1668,6 +1683,7 @@
   });
 
   document.addEventListener('submit', async (e) => {
+    if (e.target.method === 'dialog') return;
     e.preventDefault();
     const f = e.target;
     if (f.id === 'editForm') return submitForm(false);

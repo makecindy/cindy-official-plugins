@@ -4,12 +4,16 @@
  * Classifies Antigravity account / quota / capacity ACP errors into Cindy's
  * plugin-engine account protocol (`error.data._meta.cindy = { kind, resetsAt?, model? }`).
  *
- * Also handles `agy acp`'s step-error wire behavior: `agy` often reports quota or
- * capacity failures as a standalone `\n⚠ <message>\n` `agent_message_chunk`
- * followed by a normal `session/prompt` result (`stopReason: "end_turn"`). The
- * relay holds a single classified warning chunk while a prompt is active, flushes
- * it immediately if real content follows, and converts a terminal warning-only
- * ending into a classified JSON-RPC error so Cindy handles it like built-in models.
+ * Also handles `agy acp`'s step-error wire behavior: `agy` reports terminal step
+ * failures as a standalone `\n⚠ <message>\n` `agent_message_chunk` followed by a
+ * normal `session/prompt` result (`stopReason: "end_turn"`). The relay holds a
+ * single candidate warning chunk while a prompt is active, flushes it immediately
+ * if real content follows, and converts a terminal warning-only ending into a
+ * JSON-RPC error: classified account/quota/capacity warnings carry `_meta.cindy`,
+ * while unclassified warnings (such as upstream HTTP 404/500 transport failures)
+ * are converted to plain `-32603` errors only when confirmed by a matching agent
+ * executor failure in `agy`'s private session log. `⚠ Verification Required` is
+ * always passed through so Cindy's host verification recovery can handle it.
  */
 
 const fs = require('node:fs');
@@ -39,6 +43,8 @@ const QUOTA_TEXT = /you have exhausted your quota|prepaid balance is insufficien
 const OVERLOADED_TEXT = /\bMODEL_CAPACITY_EXHAUSTED\b|\bPREFILL_QUEUE_OVERLOADED\b|\bCAPACITY_EXHAUSTED\b|\b(?:model|server|service)\s+overloaded\b|\brate[- ]?limit(?:ed| exceeded)?\b/i;
 
 const WARNING_CHUNK_RE = /^\r?\n⚠ ([^\r\n]+)\r?\n$/;
+/** Handled directly by Cindy host's AcpUpdateTranslator.verificationWarning() on `end_turn`. */
+const VERIFICATION_REQUIRED_TEXT = /^Verification Required$/;
 const RELATIVE_RESET_RE = /\b(?:resets?|retry(?:\s+after)?|try\s+again)\s+(?:in\s+)?(?:~\s*|about\s+)?(?:(\d+)\s*d(?:ays?)?\s*)?(?:(\d+)\s*h(?:ours?|rs?)?\s*)?(?:(\d+)\s*m(?:in(?:ute)?s?)?\s*)?(?:(\d+)\s*s(?:ec(?:ond)?s?)?)?(?=$|[\s.,;!?)])/i;
 const ISO_TIMESTAMP_RE = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})\b/g;
 
@@ -76,6 +82,14 @@ const MAX_TASK_LOG_DELTA_BYTES = 256 * 1024;
 const AGY_GLOG_LINE_RE = /^[IWEF]\d{4} [\d:.]+\s+\d+ [^:\]\r\n]+:\d+\] /m;
 const AGY_ERROR_LOG_LINE_RE = /^E\d{4} [\d:.]+\s+\d+ ([^:\]\r\n]+:\d+)\] (.+)$/gm;
 const AGY_EXECUTOR_ERROR_RE = /\b(?:agent executor error|generating and executing|transport error|streamGenerateContent)\b/i;
+/** Tighter executor-failure match for unclassified warnings so background poll/watcher/title errors never match. */
+const AGY_EXECUTOR_FAILURE_RE = /\b(?:agent executor error|failed to construct executor|generating and executing)\b/i;
+
+function matchesExecutorLogError(body, errorText) {
+  const trimmed = errorText.trim();
+  if (!trimmed) return false;
+  return body === trimmed || body.endsWith(`: ${trimmed}`);
+}
 
 function readTaskLogSize(file) {
   if (!file) return null;
@@ -110,11 +124,15 @@ function confirmWarningInTaskLog(taskLog, startOffset, errorText, kind, now) {
     let match;
     while ((match = AGY_ERROR_LOG_LINE_RE.exec(slice)) !== null) {
       const source = match[1];
-      const body = match[2];
-      if (body.includes(errorText)) return 'confirmed';
-      if (source.startsWith('errorreport.go:') || AGY_EXECUTOR_ERROR_RE.test(body)) {
-        const logged = classifyAccountErrorInfo({ text: body, now });
-        if (logged && logged.kind === kind) return 'confirmed';
+      const body = match[2].trimEnd();
+      if (kind !== null) {
+        if (body.includes(errorText)) return 'confirmed';
+        if (source.startsWith('errorreport.go:') || AGY_EXECUTOR_ERROR_RE.test(body)) {
+          const logged = classifyAccountErrorInfo({ text: body, now });
+          if (logged && logged.kind === kind) return 'confirmed';
+        }
+      } else if (AGY_EXECUTOR_FAILURE_RE.test(body) && matchesExecutorLogError(body, errorText)) {
+        return 'confirmed';
       }
     }
     return 'unconfirmed';
@@ -333,10 +351,14 @@ function accountErrorRelay(nowFn = Date.now, options) {
           const match = WARNING_CHUNK_RE.exec(content.text);
           if (match) {
             const errorText = match[1];
-            const info = classifyAccountErrorInfo({ text: errorText, now: nowFn() });
-            if (info) {
-              prompt.warning = { rawMessage: message, errorText, info, hadPriorText: prompt.stepHadText };
-              return flushed ? { hold: true, flush: flushed } : { hold: true };
+            const trimmedError = errorText.trim();
+            if (trimmedError) {
+              const info = classifyAccountErrorInfo({ text: errorText, now: nowFn() });
+              const canHoldUnclassified = !info && hasActiveTaskLog() && !VERIFICATION_REQUIRED_TEXT.test(trimmedError);
+              if (info || canHoldUnclassified) {
+                prompt.warning = { rawMessage: message, errorText, info, hadPriorText: prompt.stepHadText };
+                return flushed ? { hold: true, flush: flushed } : { hold: true };
+              }
             }
           }
         }
@@ -377,8 +399,20 @@ function accountErrorRelay(nowFn = Date.now, options) {
       if (isObject(message.error)) {
         const classified = classifyAccountErrorResponse(message, nowFn());
         if (classified !== message || !held) {
-          if (held && held.hadPriorText) flush?.(held.rawMessage);
+          if (held) {
+            if (held.info) {
+              if (held.hadPriorText) flush?.(held.rawMessage);
+            } else if (confirmWarningInTaskLog(taskLog, tracked.logOffset, held.errorText, null, nowFn()) !== 'confirmed') {
+              flush?.(held.rawMessage);
+            }
+          }
           return classified;
+        }
+        if (!held.info) {
+          if (confirmWarningInTaskLog(taskLog, tracked.logOffset, held.errorText, null, nowFn()) !== 'confirmed') {
+            flush?.(held.rawMessage);
+          }
+          return message;
         }
         if (message.error.data !== undefined && !isObject(message.error.data)) {
           if (held.hadPriorText) flush?.(held.rawMessage);
@@ -401,19 +435,30 @@ function accountErrorRelay(nowFn = Date.now, options) {
       }
 
       if (held && message.result?.stopReason === 'end_turn') {
-        const logVerdict = confirmWarningInTaskLog(taskLog, tracked.logOffset, held.errorText, held.info.kind, nowFn());
-        if (logVerdict === 'confirmed' || (logVerdict === 'unavailable' && !held.hadPriorText)) {
+        const logVerdict = confirmWarningInTaskLog(taskLog, tracked.logOffset, held.errorText, held.info?.kind ?? null, nowFn());
+        if (held.info) {
+          if (logVerdict === 'confirmed' || (logVerdict === 'unavailable' && !held.hadPriorText)) {
+            return {
+              jsonrpc: '2.0',
+              id: message.id,
+              error: {
+                code: held.info.kind === 'auth-required' ? -32000 : -32603,
+                message: held.errorText,
+                data: {
+                  _meta: {
+                    cindy: held.info,
+                  },
+                },
+              },
+            };
+          }
+        } else if (logVerdict === 'confirmed') {
           return {
             jsonrpc: '2.0',
             id: message.id,
             error: {
-              code: held.info.kind === 'auth-required' ? -32000 : -32603,
+              code: -32603,
               message: held.errorText,
-              data: {
-                _meta: {
-                  cindy: held.info,
-                },
-              },
             },
           };
         }

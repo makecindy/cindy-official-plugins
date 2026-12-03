@@ -34,14 +34,21 @@ After repeated DNS or connection timeouts, scheduled checks wait 30 minutes. A s
 After a new commit (one first seen while following, or the commit of a PR opened less than 20 minutes before following started; not an older commit already there), news that only bots and checks produced is held (`settling`) until every expected bot has answered on that commit, or 20 minutes after the commit was first seen:
 
 - **Expected bots:** bots that reviewed or reacted on this PR, plus bots that reviewed or reacted on other PRs of this repository in the last 14 days (`<owner>__<repo>.repo.json` in the state directory). Plain comment bots (deploy previews) are not waited for; neither is the agent's own account.
-- **Answered:** a submitted review on the new commit, or a 👍 from that bot since the commit was first seen (5 minutes of slack). A review naming an older commit never counts.
+- **Answered:** a submitted review on the new commit, a 👍 from that bot since the commit was first seen (5 minutes of slack), a completed reviewer App check run on the new commit, or Codex's machine-structured `codex-review-state:v1` completion payload matching the exact new commit SHA. A review naming an older commit never counts.
 - **Not held:** comments or reviews from people (an approval without a comment asks nothing of the agent and is held with the batch), new conflicts, changes to named wait conditions, merge-queue problems, draft changes, merged or closed, and an update already released but not acknowledged.
 - **Checks are not waited for.** A failure that arrives while the agent works is folded in before its push.
 
-Only submitted `APPROVED`, `CHANGES_REQUESTED` or `COMMENTED` reviews, or a recent 👍,
+Only submitted `APPROVED`, `CHANGES_REQUESTED` or `COMMENTED` reviews, a recent 👍, a matching
+reviewer App check run, or Codex's commit-SHA-bound `codex-review-state:v1` completion state
 count as completion. Plain comments (including Running/Queued summaries), individual inline
 findings, pending reviews and 👀 do not close the window. Unknown or comment-only bot formats
-remain bounded by the same 20-minute deadline; their feedback is retained for that round.
+remain bounded by the same 20-minute deadline; their feedback is retained for that round. For
+authorized auto-merge on an already-green PR, waiting bots with active in-progress evidence on
+the new commit (👀 reaction, unfinished reviewer check, `PENDING` review, non-completed Codex
+state, or a fresh status comment) still hold auto-merge up to the full 20-minute deadline, while
+quiet bots that never started reviewing are bounded to 4 minutes (`AUTO_MERGE_QUIET_SETTLE_MS`)
+so already-green PRs do not stall for 20 minutes waiting on bots that only review PR creation or
+did not trigger on the commit.
 
 While a round settles the watch does not advance, so the held items and anything newer arrive together in one wake.
 
@@ -63,7 +70,9 @@ The check keeps a `watch`: what the agent has already been told about. On the fi
 - **Draft:** the PR became a draft (`draft-entered`) or left draft (`draft-exited`).
 - **Merge queue:** the merge queue removed the PR, its group's checks failed, or the group cannot merge. Waiting in the queue does not wake.
 - **Merged or closed:** wakes immediately for up to 3 cleanup rounds (`maxPassAttempts`, ignoring host-deferred empty passes) so the agent can delete an unmodified schedule or pause a reused/user-edited schedule. If the schedule is still running after those passes (for example a custom hook that could not be stopped automatically), the gate waits 30 minutes and sends **one** final reminder, then stops waking the model. A merged PR stays silent with zero scheduled API calls. A closed, unmerged PR gets one full status read per day so a missed host event cannot hide a later reopen; it stays silent if still closed. The reminder count and silent state survive `--ack` and clear automatically if a closed PR reopens or a new follow-up starts.
-- **Explicitly authorized auto-merge when green (default OFF):** only when the user explicitly enabled the per-PR "Auto-merge this PR when green" toggle or the single-repository "Auto-merge green PRs in `<owner/repo>`" toggle in the PR card settings (bound to that repository and verified GitHub account; never inherited across repositories and never enabled by agent prompts), and the full snapshot confirms `verdict === 'READY'`, bot settling has finished, all checks pass with zero pending/failed/action-required runs, both active and outdated unresolved review threads are zero, required-check rules are readable, and live GraphQL/ruleset re-verification confirms `MERGEABLE` + `CLEAN` + unchanged 40-char head SHA, the pre-run check merges the PR remotely with `--match-head-commit` / `sha` matching before queueing into the bound session (0 tokens, no local worktree touch). A pending marker is persisted before the write; an explicit rejection or unknown outcome is recorded for that SHA and never auto-retried. Once merged, the round flows into the normal `merged` terminal cleanup path.
+- **Explicitly authorized auto-merge when green (default OFF):** only when the user explicitly enabled auto-merge in the PR card settings (per-PR, per-repo, or global; bound to the verified GitHub account and never enabled by agent prompts), and the full snapshot confirms `verdict === 'READY'`, auto-merge bot settling (`settle.autoMergeOpen`) has finished, all checks pass with zero pending/failed/action-required runs, both active and outdated unresolved review threads are zero, required-check rules are readable, and live GraphQL/ruleset re-verification confirms `MERGEABLE` + `CLEAN` + unchanged 40-char head SHA, the pre-run check either merges the PR remotely (`sha` matching) or enqueues it into the target branch's GitHub Merge Queue (`enqueuePullRequest` with `expectedHeadOid`, 0 tokens, no local worktree touch). A pending marker is persisted before the write; an explicit rejection, enqueued entry, or unknown outcome is recorded for that SHA and never auto-retried. When the PR is enqueued (`auto-enqueued`), the gate advances silently and keeps watching until the queue merges or evicts it; when live branch rules or permissions persistently disallow auto-merge (`auto-merge-ineligible`), the gate wakes once per head/reason so the user is notified instead of silently skipping forever. Once merged, the round flows into the normal `merged` terminal cleanup path.
+
+- **Auto-merge notice delivery:** a persistent eligibility block, explicit rejection or unknown result remains pending until the follow-up round acknowledges it. If the host defers that round, the gate replays the notice with its normal backoff. Replaying the notice does not retry a rejected or unknown merge write.
 
 Not woken: pushes, checks starting or running, an unchanged failure, the agent's own comments, base progress covered by an explicit wait. New technical comments are never suppressed merely because an older thread awaits approval. These advance the watch silently.
 
@@ -81,7 +90,7 @@ an existing wait, incomplete/missing observations or remaining checks, threads o
 it leaves state untouched and tells the model how to finish in the same turn. The gate's event
 output carries the same short hint, including for schedules created before this protocol.
 No extra wake or migration timer is added; an interrupted turn uses the existing retry/backoff.
-Resume is the model's explicit account of its work, not machine proof that a failure was fixed.
+Resume is the model's explicit account of its work, not machine proof that a failure was fixed. When `--resume` acknowledges a head with an active `merge_conflict`, the next check verifies in full that `headSha` advanced or mergeability cleared; if the same commit is still conflicting, the gate re-wakes instead of falling into `SKIP unchanged/idle` (and applies retry backoff with a user-notification reminder on repeated unpushed `--resume` calls).
 
 A wait delays **model work**, not observation of GitHub. No extra scheduler, background process,
 lock or queue is added: `--wait` acknowledges the current round and writes one record alongside
