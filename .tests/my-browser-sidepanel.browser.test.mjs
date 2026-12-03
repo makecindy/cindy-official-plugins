@@ -118,3 +118,69 @@ test('sidepanel chats with the active page and cancels stale work',{skip:!proces
   assert.equal(limited.text.length,18000);assert.equal(limited.truncated,true);
   assert.match(extracted.text,/Public facts/);assert.doesNotMatch(extracted.text,/private|secret|invisible/);
 });
+
+test('sidepanel recovers from newtab navigation, page reloads, disconnected model config, and rapid picker reopen',{skip:!process.env.PLAYWRIGHT_CORE},async t=>{
+  const {chromium}=require(process.env.PLAYWRIGHT_CORE);
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true});t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:320,height:720}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.addInitScript(()=>{
+    window.fixture={tab:{id:1,url:'chrome://newtab/',title:'New Tab'},online:false,translated:false,listeners:{},stored:{}};const f=window.fixture;
+    window.chrome={
+      permissions:{contains:async()=>false},
+      storage:{local:{get:async()=>({...f.stored}),set:async v=>Object.assign(f.stored,v),remove:async k=>{delete f.stored[k];}}},
+      windows:{getCurrent:async()=>({id:9})},
+      tabs:{
+        query:async()=>[f.tab],
+        sendMessage:async(_id,m)=>{
+          if(m.type==='cindy-page'&&m.action==='state')return {ok:true,translated:f.translated};
+          if(m.type==='cindy-page'&&m.action==='translate'){f.translated=!f.translated;return {ok:true,translated:f.translated};}
+          return {ok:true};
+        },
+        onActivated:{addListener:fn=>f.listeners.active=fn},
+        onUpdated:{addListener:fn=>f.listeners.update=fn},
+      },
+      scripting:{executeScript:async()=>[{frameId:0,documentId:'doc-1',result:{text:'Loaded page text',source:{url:f.tab.url,title:f.tab.title}}}]},
+      runtime:{
+        onMessage:{addListener:fn=>{const prev=f.listeners.runtime;f.listeners.runtime=m=>{prev?.(m);fn(m);};}},
+        sendMessage:async message=>{
+          if(message.type==='cindy-cancel')return {ok:true};
+          if(!f.online)return {ok:false,error:'BRIDGE_DISCONNECTED'};
+          if(message.request.op==='config')return {ok:true,locale:'zh-CN',features:['webpage-chat-v1','webpage-chat-models-v1']};
+          if(message.request.op==='models')return {ok:true,preferences:'ok',favorites:[],recents:[],models:[{name:'Recovered Model',provider:'Provider A',visible:true,route:{agentKind:'pi',providerId:'a',model:'recovered',effort:'',fastMode:false},efforts:[]}]};
+          return {ok:true,text:'ok'};
+        },
+      },
+    };
+  });
+  await page.goto(new URL('../my-browser/extension/sidepanel.html',import.meta.url).href);
+  // Opened on chrome://newtab: controls are disabled until the tab navigates to a webpage.
+  await page.waitForFunction(()=>document.querySelector('#tools').disabled===true);
+  await page.evaluate(()=>{
+    fixture.tab={id:1,url:'https://example.test/arrived',title:'Arrived Page'};
+    fixture.listeners.update(1,{url:fixture.tab.url,status:'complete'},fixture.tab);
+  });
+  await page.waitForFunction(()=>document.querySelector('#page').textContent==='Arrived Page'&&document.querySelector('#tools').disabled===false);
+
+  // Translate, then simulate a full page reload (Cmd+R): button resets back from active to idle.
+  await page.locator('#tools').click();
+  await page.waitForFunction(()=>document.querySelector('#tools').classList.contains('on'));
+  await page.evaluate(()=>{fixture.translated=false;fixture.listeners.update(1,{status:'complete'},fixture.tab);});
+  await page.waitForFunction(()=>!document.querySelector('#tools').classList.contains('on'));
+
+  // Initial configure failed while disconnected; once Cindy reconnects, opening the model picker recovers.
+  await page.evaluate(()=>{fixture.online=true;});
+  await page.locator('#model').click();
+  await page.locator('.mp-panel.settled').waitFor();
+  assert.match(await page.locator('.mp-panel').innerText(),/Recovered Model/);
+
+  // Closing the picker removes any floating tooltip and rapid close->reopen->close never locks the panel open.
+  await page.locator('.mp-cell').first().hover();
+  await page.locator('.mp-tooltip').waitFor();
+  await page.locator('#model').click();
+  assert.equal(await page.locator('.mp-tooltip').count(),0,'tooltip cleaned up on picker close');
+  await page.locator('#model').click();
+  await page.locator('.mp-panel:not(.closing)').waitFor();
+  await page.locator('#model').click();
+  await page.waitForFunction(()=>document.querySelectorAll('.mp-panel:not(.closing)').length===0);
+  assert.deepEqual(errors,[]);
+});
