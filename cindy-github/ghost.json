@@ -4,9 +4,9 @@
   "id": "cindy-github",
   "name": "GitHub",
   "description": "在 Cindy 中管理 GitHub 仓库、Issues、PR 和 Actions。提交 PR 时显示交互卡片，帮你发出 PR，并自动跟进 CI 和评审直到合并。默认使用本机 GitHub 登录，支持 github.com。",
-  "whenToUse": "用于 github.com 仓库和链接，可查看或管理 Issue、PR、评审、分支、提交、文件、Actions 和 Release。提交或跟进 PR 用 PR 卡；发版、发布、部署、CI/CD 或流水线对应 GitHub Actions 运行时，用 Actions 进度卡查看或跟进，不要自行轮询。GitLab 项目用 GitLab。",
-  "version": "1.7.1",
-  "releaseNotes": "新增默认关闭、本机所有仓库/PR 共用的受限 CI 恢复授权，可随时关闭；引用卡也可撤权。仅确认临时故障且正常 rerun 明确被权限拒绝时，允许对独占功能分支受限改写 SHA：同一故障一次、每 PR/电脑累计两次，到上限停止；预留前核对本地写入边界、只读 GitHub HTTPS 接收端及有效 hooks，回执须同步文件与完整父目录链。同时包含同一次 GitHub Actions 运行已在其他任务中跟进时提供跳转入口、不再重复开启跟进的优化；延续 Node.js 18+ 下不再误报「跟进待修复」等特性。",
+  "whenToUse": "用于 github.com 仓库和链接，可查看或管理 Issue、PR、评审、分支、提交、文件、Actions 和 Release。提交或跟进 PR 用 PR 卡；发版、发布、部署这类 GitHub Actions 运行用 Actions 进度卡查看或跟进。GitLab 项目用 GitLab。",
+  "version": "1.7.2",
+  "releaseNotes": "发版、发布和部署可按需展示 Actions 进度卡，普通检查不再主动出卡。单个作业直接显示状态、步骤进度和可用耗时。",
   "locales": {
     "en": "locales/en.json",
     "zh-CN": "locales/zh-CN.json",
@@ -214,7 +214,7 @@
     },
     {
       "name": "actions_card",
-      "description": "显示或重看同一次 GitHub Actions 运行的原生进度卡，无论成功或失败都用本工具。用 run_url 或 repo 和 run_id 打开，用 card_id 刷新。只有用户明确要求跟进且运行唯一时传 follow=true；可用 follow_rule 选择异常和最终结果、只看最终结果或本地自定义规则。仅在 follow_state=active 时报告已开启。跟进只读，不会启动或重跑流水线。",
+      "description": "用户贴运行链接，或要求查看、跟进某次 GitHub Actions 运行时，调用本工具展示原生进度卡，成功或失败都一样。发版、发布、部署或上线运行（含助手替用户触发的）可按需要开卡；测试、lint、PR 检查等检查类运行，除非用户要求，否则不开卡，PR 检查用 PR 卡。本轮内短暂等待可直接查询。只在用户明确要求后台跟进，或助手替用户触发发版且需在本轮结束后报告结果时，对唯一确认的运行传 follow=true；不要用自写脚本或另建定时任务跟进。用 run_url 或 repo 和 run_id 打开，用 card_id 刷新。follow_rule 可选异常和最终结果、只看最终结果或本地自定义规则。仅在 follow_state=active 时报告已开启；跟进只读，不启动或重跑工作流。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -236,7 +236,7 @@
           },
           "follow": {
             "type": "boolean",
-            "description": "Only pass true when the user explicitly asks to monitor one exact run. Only follow_state=active confirms monitoring."
+            "description": "Request background follow-up for this exact run."
           },
           "follow_rule": {
             "type": "string",
