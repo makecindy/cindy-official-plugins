@@ -137,6 +137,65 @@ test('refuses auto-deduplicating different-content name collisions and preserves
   assert.ok(uiAudit);
 });
 
+test('deduplication preserves a differently named plugin link added after the audit', async (t) => {
+  const { homeDir, engine } = setupSkillDexFixture(t);
+  const shared = writeSkill(path.join(homeDir, '.agents', 'skills'), 'foo', 'Shared instructions');
+  const codex = writeSkill(path.join(homeDir, '.codex', 'skills'), 'foo', 'Shared instructions');
+  assert.equal(engine.audit().duplicates.find((g) => g.id === 'foo').canDeduplicate, true);
+
+  const pluginSkills = path.join(homeDir, '.gemini', 'config', 'plugins', 'demo', 'skills');
+  fs.mkdirSync(pluginSkills, { recursive: true });
+  const alias = path.join(pluginSkills, 'bar');
+  fs.symlinkSync(codex, alias, 'dir');
+  const result = await engine.dispatch('skilldex/deduplicate', { group_id: 'foo' });
+
+  assert.equal(fs.existsSync(path.join(alias, 'SKILL.md')), true, 'the plugin must still load its skill');
+  assert.equal(fs.realpathSync(alias), fs.realpathSync(codex));
+  assert.ok(fs.existsSync(path.join(shared, 'SKILL.md')));
+  assert.equal(result.archivedCopies, 0);
+  assert.equal(result.unlinkedSymlinks, 0);
+  assert.equal(result.audit.duplicates.find((g) => g.id === 'foo').canDeduplicate, false);
+});
+
+test('deduplication keeps the entire path to a nested plugin skill and archives an independent copy', (t) => {
+  const { homeDir, claudeSkills, engine } = setupSkillDexFixture(t);
+  const codex = writeSkill(path.join(homeDir, '.codex', 'skills'), 'bundle', 'Skill bundle');
+  // This plugin skill is usable even though its markdown exceeds the gallery preview limit.
+  const nested = writeSkill(codex, 'nested', 'Plugin instructions', 'x'.repeat(512 * 1024));
+  const shared = path.join(homeDir, '.agents', 'skills', 'bundle');
+  const extra = path.join(homeDir, '.cindy', 'skills', 'bundle');
+  fs.cpSync(codex, shared, { recursive: true });
+  fs.cpSync(codex, extra, { recursive: true });
+
+  const cursorSkills = path.join(homeDir, '.cursor', 'skills');
+  fs.mkdirSync(cursorSkills, { recursive: true });
+  const cursorLink = path.join(cursorSkills, 'bundle');
+  const claudeLink = path.join(claudeSkills, 'bundle');
+  fs.symlinkSync(path.relative(cursorSkills, codex), cursorLink, 'dir');
+  fs.symlinkSync(path.relative(claudeSkills, cursorLink), claudeLink, 'dir');
+  const pluginSkills = path.join(homeDir, '.gemini', 'config', 'plugins', 'demo', 'skills');
+  const installedSkills = path.join(homeDir, 'plugin-package', 'skills');
+  fs.mkdirSync(installedSkills, { recursive: true });
+  fs.mkdirSync(path.dirname(pluginSkills), { recursive: true });
+  fs.symlinkSync(installedSkills, pluginSkills, 'dir');
+  const alias = path.join(pluginSkills, 'nested-alias');
+  // A plugin may spell a link differently on a case-insensitive filesystem.
+  const alternateCase = path.join(claudeSkills, 'BUNDLE');
+  const pluginTarget = path.join(fs.existsSync(alternateCase) ? alternateCase : claudeLink, 'nested');
+  fs.symlinkSync(path.relative(installedSkills, pluginTarget), alias, 'dir');
+
+  assert.equal(engine.audit().duplicates.find((g) => g.id === 'bundle').canDeduplicate, true);
+  const result = engine.deduplicateGroup('bundle');
+  assert.equal(result.archivedCopies, 1);
+  assert.equal(result.unlinkedSymlinks, 0);
+  assert.equal(fs.realpathSync(alias), fs.realpathSync(nested));
+  assert.ok(fs.existsSync(path.join(alias, 'SKILL.md')));
+  assert.ok(fs.existsSync(path.join(shared, 'SKILL.md')));
+  assert.equal(fs.existsSync(extra), false);
+  assert.ok(result.audit.archivedSkills.some((s) => s.dirName === 'bundle' && s.source === 'Cindy'));
+  assert.equal(result.audit.duplicates.find((g) => g.id === 'bundle').canDeduplicate, false);
+});
+
 test('keeps relative symlinks visible and restorable in archive and refuses overwriting conflicts on restore', (t) => {
   const { homeDir, engine } = setupSkillDexFixture(t);
   const cindySkills = path.join(homeDir, '.cindy', 'skills');

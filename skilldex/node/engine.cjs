@@ -325,36 +325,67 @@ function managedSourceDefs(homeDir) {
   ];
 }
 
-// Trace every symlink hop from `startPath` down to its resolved destination so deduplication
-// never unlinks an intermediate link or archives a real directory that a kept symlink depends on.
-function collectSymlinkDependencyChain(startPath) {
-  const visited = new Set();
-  let current = path.resolve(startPath);
-  for (let hop = 0; hop < 32; hop += 1) {
-    if (visited.has(current)) break;
-    visited.add(current);
-    const parentReal = safeRealpath(path.dirname(current));
-    visited.add(path.join(parentReal, path.basename(current)));
-
-    const lst = safeLstat(current);
-    if (!lst) break;
-    if (!lst.isSymbolicLink()) {
-      visited.add(safeRealpath(current));
-      break;
+// An alias can traverse a managed directory or link before reaching a nested skill.
+// Record each component as the filesystem resolves it, including intermediate links.
+function walkSymlinkDependencies(startPath, visit) {
+  const absolute = path.resolve(startPath);
+  const separator = path.sep === '\\' ? /[\\/]/ : '/';
+  let parent = path.parse(absolute).root;
+  const pending = absolute.slice(parent.length).split(separator).reverse();
+  let hops = 0;
+  try {
+    while (pending.length) {
+      const part = pending.pop();
+      if (!part || part === '.') continue;
+      if (part === '..') {
+        parent = path.dirname(parent);
+        continue;
+      }
+      const entry = path.join(parent, part);
+      const stat = fs.lstatSync(entry, { bigint: true });
+      visit(entry, stat);
+      if (stat.isSymbolicLink()) {
+        if (++hops > 64) return false;
+        const target = fs.readlinkSync(entry);
+        const root = path.parse(target).root;
+        if (root) parent = path.parse(path.resolve(parent, target)).root;
+        pending.push(...target.slice(root.length).split(separator).reverse());
+      } else {
+        parent = entry;
+      }
     }
-    let rawLink = '';
-    try {
-      rawLink = fs.readlinkSync(current);
-    } catch (_) {
-      break;
-    }
-    if (!rawLink) break;
-    current = path.isAbsolute(rawLink)
-      ? path.resolve(rawLink)
-      : path.resolve(path.dirname(current), rawLink);
+    return true;
+  } catch {
+    return false;
   }
-  visited.add(safeRealpath(startPath));
-  return visited;
+}
+
+function collectSymlinkDependencyChain(startPath) {
+  const paths = new Set([path.resolve(startPath)]);
+  walkSymlinkDependencies(startPath, (entry) => paths.add(entry));
+  paths.add(safeRealpath(startPath));
+  return paths;
+}
+
+// lstat identifies the link itself, keeping independent aliases to the same skill removable.
+function entryKey(entry, stat) {
+  if (stat.ino) return `${stat.dev}:${stat.ino}`;
+  const pathname = path.join(fs.realpathSync.native(path.dirname(entry)), path.basename(entry));
+  // When the filesystem has no file IDs, conservatively protect alternate spellings.
+  return pathname.normalize('NFC').toLowerCase();
+}
+
+function addDependencyKeys(folderPath, keys) {
+  const complete = walkSymlinkDependencies(folderPath, (entry, stat) => keys.add(entryKey(entry, stat)));
+  return complete ? keys : null;
+}
+
+function isProtectedEntry(keys, folderPath) {
+  try {
+    return keys.has(entryKey(folderPath, fs.lstatSync(folderPath, { bigint: true })));
+  } catch {
+    return true;
+  }
 }
 
 // Stream-scan JSONL files of any size (including >2 MiB long sessions) in 64 KiB chunks.
@@ -471,8 +502,9 @@ function createSkillDexEngine(options = {}) {
     throw new Error(`Path is outside managed user skill directories: ${resolved}`);
   }
 
-  function scanSkillDirectory(rootDir, source, { pluginName = null, canArchive = true, isArchived = false } = {}) {
-    const rootStat = safeLstat(rootDir);
+  function scanSkillDirectory(rootDir, source, options = {}) {
+    const { pluginName = null, canArchive = true, isArchived = false, onPluginFolder } = options;
+    const rootStat = pluginName ? safeStat(rootDir) : safeLstat(rootDir);
     if (!rootStat || !rootStat.isDirectory()) return [];
     let dirNames = [];
     try {
@@ -490,6 +522,8 @@ function createSkillDexEngine(options = {}) {
       if (!lst) continue;
       const isSymlink = lst.isSymbolicLink();
       const targetStat = isSymlink ? safeStat(folderPath) : lst;
+      // A plugin can depend on this folder even when its markdown cannot be indexed.
+      if (onPluginFolder && targetStat?.isDirectory()) onPluginFolder(folderPath);
       const originalDirName = (archiveManifest && archiveManifest.entries[dirName]?.originalName) || dirName;
 
       let symlinkTarget = null;
@@ -730,8 +764,16 @@ function createSkillDexEngine(options = {}) {
   }
 
   function buildFullCatalog({ refreshUsage = false } = {}) {
+    let pluginDependencies = new Set();
+    const protectPluginFolder = (folderPath) => {
+      if (pluginDependencies) pluginDependencies = addDependencyKeys(folderPath, pluginDependencies);
+    };
     const activeSkills = activeSkillRoots().flatMap(({ dir, source, pluginName }) =>
-      scanSkillDirectory(dir, source, { pluginName, canArchive: !pluginName }));
+      scanSkillDirectory(dir, source, {
+        pluginName,
+        canArchive: !pluginName,
+        onPluginFolder: pluginName ? protectPluginFolder : undefined,
+      }));
     const archivedSkills = sources.flatMap((def) =>
       scanSkillDirectory(def.archiveDir, def.source, { isArchived: true }));
     const rules = [];
@@ -796,21 +838,15 @@ function createSkillDexEngine(options = {}) {
         kind = sameTarget ? 'same-target-symlink' : 'identical-copy';
       }
 
-      const protectedPaths = computeProtectedPathsForGroup(group);
-      const isEntryProtected = (x) => {
-        const entryNorm = path.join(safeRealpath(path.dirname(x.folderPath)), path.basename(x.folderPath));
-        return protectedPaths.has(path.resolve(x.folderPath)) || protectedPaths.has(entryNorm);
-      };
-      const removableCount =
-        kind === 'name-collision'
-          ? 0
-          : group.filter((x) => x.canArchive && !isEntryProtected(x)).length;
+      const protectedEntries = protectedGroupEntries(group, pluginDependencies);
+      const canDeduplicate = kind !== 'name-collision' && protectedEntries !== null &&
+        group.some((entry) => entry.canArchive && !isProtectedEntry(protectedEntries, entry.folderPath));
 
       duplicates.push({
         id: key,
         name: group[0].dirName,
         kind,
-        canDeduplicate: kind !== 'name-collision' && removableCount > 0,
+        canDeduplicate,
         entries: group.map((e) => ({
           id: e.id,
           source: e.source,
@@ -840,6 +876,7 @@ function createSkillDexEngine(options = {}) {
       unobservedArchivableCount,
       activeSkills,
       archivedSkills,
+      pluginDependencies,
       rules,
       duplicates,
     };
@@ -854,19 +891,10 @@ function createSkillDexEngine(options = {}) {
     return 20;
   }
 
-  function computeProtectedPathsForGroup(entries) {
-    const protectedPaths = new Set();
-    const unarchivable = entries.filter((e) => !e.canArchive);
-    const keepers = unarchivable.length > 0
-      ? unarchivable
-      : [[...entries].sort((a, b) => keeperPriority(b) - keeperPriority(a))[0]].filter(Boolean);
-
-    for (const keeper of keepers) {
-      for (const hop of collectSymlinkDependencyChain(keeper.folderPath)) {
-        protectedPaths.add(hop);
-      }
-    }
-    return protectedPaths;
+  function protectedGroupEntries(entries, pluginDependencies) {
+    if (!pluginDependencies || entries.some((entry) => !entry.canArchive)) return pluginDependencies;
+    const keeper = [...entries].sort((a, b) => keeperPriority(b) - keeperPriority(a))[0];
+    return addDependencyKeys(keeper.folderPath, new Set(pluginDependencies));
   }
 
   function audit({ sourceFilter = '', query = '', refreshUsage = false } = {}) {
@@ -1059,7 +1087,8 @@ function createSkillDexEngine(options = {}) {
 
     const sorted = [...group.entries].sort((a, b) => keeperPriority(b) - keeperPriority(a));
     const keeper = sorted[0];
-    const protectedPaths = computeProtectedPathsForGroup(group.entries);
+    const protectedEntries = protectedGroupEntries(group.entries, full.pluginDependencies);
+    if (!protectedEntries) throw new Error('Refused to auto-deduplicate because active skill links could not be verified.');
 
     let unlinkedSymlinks = 0;
     let archivedCopies = 0;
@@ -1067,13 +1096,7 @@ function createSkillDexEngine(options = {}) {
     for (const candidate of sorted) {
       if (!candidate.canArchive) continue;
       const verified = verifyManagedSkillEntry(candidate.folderPath, 'archive');
-      const candResolved = path.resolve(verified.entryPath);
-      const candParentNorm = path.join(safeRealpath(path.dirname(verified.entryPath)), path.basename(verified.entryPath));
-
-      // Never touch any path (symlink or real directory) that lies on a keeper's resolution chain!
-      if (protectedPaths.has(candResolved) || protectedPaths.has(candParentNorm)) {
-        continue;
-      }
+      if (isProtectedEntry(protectedEntries, verified.entryPath)) continue;
 
       if (verified.entryLstat.isSymbolicLink()) {
         fs.unlinkSync(verified.entryPath);
