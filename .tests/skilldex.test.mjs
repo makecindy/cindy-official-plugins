@@ -166,6 +166,63 @@ test('keeps relative symlinks visible and restorable in archive and refuses over
   );
 });
 
+test('deduplication compares large attachments through the last byte before archiving a copy', (t) => {
+  const { unusedSkill, claudeSkills, engine } = setupSkillDexFixture(t);
+  const name = path.basename(unusedSkill);
+  const copy = path.join(claudeSkills, name);
+  const originalAsset = path.join(unusedSkill, 'asset.bin');
+  const copiedAsset = path.join(copy, 'asset.bin');
+  const bytes = Buffer.alloc(2 * 1024 * 1024 + 1, 0x41);
+  fs.writeFileSync(originalAsset, bytes);
+  fs.cpSync(unusedSkill, copy, { recursive: true });
+  assert.equal(engine.audit().duplicates.find((group) => group.id === name).canDeduplicate, true);
+
+  bytes[bytes.length - 1] = 0x42;
+  fs.writeFileSync(copiedAsset, bytes);
+  const group = engine.audit().duplicates.find((entry) => entry.id === name);
+  assert.equal(group.kind, 'name-collision');
+  assert.equal(group.canDeduplicate, false);
+  assert.throws(() => engine.deduplicateGroup(name), /Refused to auto-deduplicate/);
+  assert.deepEqual(fs.readFileSync(copiedAsset), bytes);
+
+  fs.copyFileSync(originalAsset, copiedAsset);
+  assert.equal(engine.deduplicateGroup(name).archivedCopies, 1);
+  assert.ok(fs.existsSync(originalAsset));
+});
+
+test('deduplication leaves both copies active when attachment reads fail', (t) => {
+  const { unusedSkill, claudeSkills, engine } = setupSkillDexFixture(t);
+  const name = path.basename(unusedSkill);
+  const copy = path.join(claudeSkills, name);
+  fs.writeFileSync(path.join(unusedSkill, 'unreadable.bin'), 'attachment');
+  fs.cpSync(unusedSkill, copy, { recursive: true });
+
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (path.basename(file) === 'unreadable.bin') throw new Error('simulated read failure');
+    return open(file, ...args);
+  });
+  const group = engine.audit().duplicates.find((entry) => entry.id === name);
+  assert.equal(group.canDeduplicate, false);
+  assert.throws(() => engine.deduplicateGroup(name), /Refused to auto-deduplicate/);
+  assert.ok(fs.existsSync(copy));
+  assert.ok(fs.existsSync(unusedSkill));
+});
+
+test('deduplication preserves linked entries when the directory scan reaches its limit', (t) => {
+  const { uiAudit, claudeSkills, engine } = setupSkillDexFixture(t);
+  const assets = path.join(uiAudit, 'assets');
+  fs.mkdirSync(assets);
+  for (let i = 0; i < 2001; i += 1) {
+    fs.writeFileSync(path.join(assets, String(i)), '');
+  }
+
+  const group = engine.audit().duplicates.find((entry) => entry.id === 'ui-audit');
+  assert.equal(group.canDeduplicate, false);
+  assert.throws(() => engine.deduplicateGroup('ui-audit'), /Refused to auto-deduplicate/);
+  assert.ok(fs.lstatSync(path.join(claudeSkills, 'ui-audit')).isSymbolicLink());
+});
+
 test('archives and restores managed skills non-destructively and rejects outside paths', (t) => {
   const { homeDir, unusedSkill, engine } = setupSkillDexFixture(t);
 

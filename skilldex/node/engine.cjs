@@ -130,60 +130,63 @@ function categorizeSkill(name, desc) {
   return 'engineering';
 }
 
-// Compute a deterministic SHA-256 over the entire skill directory tree (all files and relative paths)
-// so two same-named skills with different helper scripts or references are never mistaken as identical.
-function computeSkillTreeHash(folderPath, fallbackText = '') {
-  const hash = crypto.createHash('sha256');
-  const rootReal = safeRealpath(folderPath);
-  const rootStat = safeStat(folderPath);
-  if (!rootStat || !rootStat.isDirectory()) {
-    hash.update(`dangling:${fallbackText}`);
-    return hash.digest('hex').slice(0, 24);
+function hashFileContents(hash, filePath, stat, buffer) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    let total = 0;
+    let read;
+    while ((read = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      total += read;
+      if (total > stat.size) return false;
+      hash.update(buffer.subarray(0, read));
+    }
+    const after = fs.fstatSync(fd);
+    return total === stat.size && after.size === stat.size &&
+      after.mtimeMs === stat.mtimeMs && after.dev === stat.dev && after.ino === stat.ino;
+  } finally {
+    fs.closeSync(fd);
   }
+}
 
-  let visited = 0;
-  const walk = (dir, relPrefix) => {
-    if (visited > 2000) return;
-    let entries = [];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
-    } catch (_) {
-      return;
-    }
-    for (const ent of entries) {
-      if (ent.name === '.DS_Store') continue;
-      visited += 1;
-      if (visited > 2000) break;
-      const full = path.join(dir, ent.name);
-      const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
-      const lst = safeLstat(full);
-      if (!lst) continue;
-      if (lst.isSymbolicLink()) {
-        let target = '';
-        try {
-          target = fs.readlinkSync(full);
-        } catch (_) {}
-        hash.update(`L:${rel}->${target}\0`);
-      } else if (lst.isDirectory()) {
-        const subReal = safeRealpath(full);
-        if (subReal !== rootReal && subReal.startsWith(rootReal + path.sep)) {
+// A null hash means the tree could not be compared in full.
+function computeSkillTreeHash(folderPath) {
+  try {
+    const rootReal = fs.realpathSync(folderPath);
+    const hash = crypto.createHash('sha256');
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    let visited = 0;
+
+    function walk(dir, relPrefix) {
+      const names = fs.readdirSync(dir).sort((a, b) => a.localeCompare(b));
+      for (const name of names) {
+        if (name === '.DS_Store') continue;
+        visited += 1;
+        if (visited > 2000) return false;
+        const full = path.join(dir, name);
+        const rel = relPrefix ? `${relPrefix}/${name}` : name;
+        const stat = fs.lstatSync(full);
+        if (stat.isSymbolicLink()) {
+          hash.update(`L:${rel}->${fs.readlinkSync(full)}\0`);
+        } else if (stat.isDirectory()) {
+          const subReal = fs.realpathSync(full);
+          if (!subReal.startsWith(rootReal + path.sep)) return false;
           hash.update(`D:${rel}\0`);
-          walk(full, rel);
+          if (!walk(subReal, rel)) return false;
+        } else if (stat.isFile()) {
+          hash.update(`F:${rel}:${stat.size}\0`);
+          if (!hashFileContents(hash, full, stat, buffer)) return false;
+          hash.update('\0');
+        } else {
+          return false;
         }
-      } else if (lst.isFile()) {
-        hash.update(`F:${rel}:${lst.size}\0`);
-        if (lst.size <= 2 * 1024 * 1024) {
-          try {
-            hash.update(fs.readFileSync(full));
-          } catch (_) {}
-        }
-        hash.update('\0');
       }
+      return true;
     }
-  };
 
-  walk(rootReal, '');
-  return hash.digest('hex').slice(0, 24);
+    return walk(rootReal, '') ? hash.digest('hex').slice(0, 24) : null;
+  } catch {
+    return null;
+  }
 }
 
 function parseSkillMarkdown(md, fallbackName) {
@@ -503,6 +506,7 @@ function createSkillDexEngine(options = {}) {
       // Keep archived symlinks visible and restorable even when their target was moved/archived separately.
       if (!mdStat || !mdStat.isFile() || mdStat.size > 512 * 1024) {
         if (isArchived && isSymlink) {
+          const treeHash = computeSkillTreeHash(folderPath);
           out.push({
             id: `${source}||arch|${folderPath}`,
             dirName: originalDirName,
@@ -526,8 +530,9 @@ function createSkillDexEngine(options = {}) {
             triggers: [`/${originalDirName}`],
             samplePrompts: [`/${originalDirName}`],
             bundledFiles: [],
-            contentHash: computeSkillTreeHash(folderPath, symlinkTarget || dirName),
-            treeHash: computeSkillTreeHash(folderPath, symlinkTarget || dirName),
+            contentHash: treeHash ?? crypto.createHash('sha256')
+              .update(`dangling:${symlinkTarget || dirName}`).digest('hex').slice(0, 24),
+            treeHash,
             totalUseCount: 0,
             usageObserved: false,
             usageCoverage: 'partial-local-logs',
@@ -547,7 +552,7 @@ function createSkillDexEngine(options = {}) {
       const parsed = parseSkillMarkdown(mdText, originalDirName);
       const { files } = discoverBundledAssets(folderPath);
       const realFolder = safeRealpath(folderPath);
-      const treeHash = computeSkillTreeHash(folderPath, mdText);
+      const treeHash = computeSkillTreeHash(folderPath);
 
       out.push({
         id: `${source}|${pluginName || ''}|${isArchived ? 'arch' : 'act'}|${folderPath}`,
@@ -789,8 +794,11 @@ function createSkillDexEngine(options = {}) {
     for (const [key, group] of byKey.entries()) {
       if (group.length <= 1) continue;
       const sameTarget = new Set(group.map((x) => x.realFolderPath)).size === 1;
-      const sameTreeHash = new Set(group.map((x) => x.treeHash)).size === 1;
-      const kind = sameTarget ? 'same-target-symlink' : sameTreeHash ? 'identical-copy' : 'name-collision';
+      const firstHash = group[0].treeHash;
+      let kind = 'name-collision';
+      if (firstHash && group.every((entry) => entry.treeHash === firstHash)) {
+        kind = sameTarget ? 'same-target-symlink' : 'identical-copy';
+      }
 
       const protectedPaths = computeProtectedPathsForGroup(group);
       const isEntryProtected = (x) => {
@@ -1049,7 +1057,7 @@ function createSkillDexEngine(options = {}) {
 
     if (group.kind === 'name-collision') {
       throw new Error(
-        `Refused to auto-deduplicate "${group.name}": entries have different contents (name collision). Inspect and archive the unwanted copy explicitly.`,
+        `Refused to auto-deduplicate "${group.name}" because the entries have different contents or could not be fully compared. Inspect the copies before archiving.`,
       );
     }
 
