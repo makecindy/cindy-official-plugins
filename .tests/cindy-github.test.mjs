@@ -819,12 +819,12 @@ for (const locale of hostLocales) {
     const m = page.messages[locale];
     assert.equal(page.fetchCalls[0].url, '/app-context', 'locale is resolved before any copy is rendered');
     assert.equal(page.document.documentElement.lang, locale);
-    assert.equal(page.copyNodes['data-i18n'].length, 28);
+    assert.equal(page.copyNodes['data-i18n'].length, 41);
     for (const node of page.copyNodes['data-i18n']) {
       const key = node.getAttribute('data-i18n');
       if (key !== 'save') assert.equal(node.textContent, m[key], key);
     }
-    assert.equal(page.copyNodes['data-i18n-title'].length, 2);
+    assert.equal(page.copyNodes['data-i18n-title'].length, 3);
     for (const node of page.copyNodes['data-i18n-title']) {
       const key = node.getAttribute('data-i18n-title');
       assert.equal(node.getAttribute('title'), m[key], key);
@@ -9914,6 +9914,11 @@ test('running Actions job has a motion-aware open arc, localized text and indepe
   f.jobs.push({id:2,name:'Release',status:'queued',steps:[]});
   const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi });
   const {card_id: id} = (await actionsTool(rt, {repo:'octo/repo',run_id:6201})).reply.result;
+  // Collapsed card stays compact with a live running spinner and no front-card DAG canvas.
+  assert.equal(rt.lastCard(id).state, 'working');
+  assert.match(rt.lastCard(id).html, /--actions-run-arc:1/);
+  assert.doesNotMatch(rt.lastCard(id).html, /<div style="--actions-graph:1;/);
+  await rt.click(id, 'actions:view:dag');
   const button = () => rt.lastCard(id).html.match(/<button data-ghost-action="actions:graph:1".*?<\/button>/s)[0];
   assert.equal(rt.lastCard(id).state, 'working');
   assert.match(button(), /aria-label="Verify · 运行中"/);
@@ -9965,21 +9970,28 @@ test('Actions does not collapse a declared multi-job workflow while only the fir
   Object.assign(f.job,{status:'in_progress',conclusion:null});
   const rt = createPrRuntime({github:f.github,hostApi:f.hostApi});
   const out = (await actionsTool(rt,{repo:'octo/repo',run_id:6201})).reply.result;
-  const html = rt.lastCard(out.card_id).html;
-  assert.match(html, /<div style="--actions-graph:1;/);
-  assert.match(html, />Release<\/span>/);
-  assert.match(html, /等待 verify/);
+  const collapsed = rt.lastCard(out.card_id).html;
+  assert.match(collapsed, /已结束 0 \/ 1 个作业 · 运行中 1 · Verify/);
+  assert.doesNotMatch(collapsed, /<div style="--actions-graph:1;|已结束 1\/1 个步骤/);
+  await rt.click(out.card_id, 'actions:more');
+  assert.match(rt.lastCard(out.card_id).html, /Release.*等待 verify/);
+  await rt.click(out.card_id, 'actions:view:dag');
+  const dagHtml = rt.lastCard(out.card_id).html;
+  assert.match(dagHtml, /<div style="--actions-graph:1;/);
+  assert.match(dagHtml, />Release<\/span>/);
+  assert.match(dagHtml, /等待 verify/);
 });
 
-test('Actions does not render a single-job row for an incomplete jobs response', async () => {
+test('Actions does not render a single-job row or 1x1 graph for an incomplete jobs response', async () => {
   const f = actionsFixture();
   const rt = createPrRuntime({hostApi:f.hostApi,github:request=>{
     if (new URL(request.url).pathname.endsWith('/jobs')) return jsonResponse({total_count:3,jobs:[f.job]});
     return f.github(request);
   }});
   const out = (await actionsTool(rt,{repo:'octo/repo',run_id:6201})).reply.result;
-  assert.match(rt.lastCard(out.card_id).html, /data-ghost-action="actions:graph:1"/);
-  assert.doesNotMatch(rt.lastCard(out.card_id).html, /已结束 1\/1 个步骤/);
+  assert.match(rt.lastCard(out.card_id).html, /已结束 1 \/ 3 个作业/);
+  assert.match(rt.lastCard(out.card_id).html, /仅显示已读取的作业/);
+  assert.doesNotMatch(rt.lastCard(out.card_id).html, /已结束 1\/1 个步骤|<div style="--actions-graph:1;|data-ghost-action="actions:graph:/);
 });
 
 test('Actions renders the header status outside the log link and graph labels without leading dots', async () => {
@@ -9995,7 +10007,8 @@ test('Actions renders the header status outside the log link and graph labels wi
   const running = rt.lastCard(id).html;
   assert.match(running, /<a href="https:\/\/github\.com\/octo\/repo\/actions\/runs\/6201"[^>]*>Build image<\/a><\/span><span[^>]*>运行中<\/span>/);
   assert.match(running, /title="运行期间，作业总数可能增加。">已结束 0 \/ 2 个作业/);
-  assert.match(running, /font-size:11px;">排队中<\/span>/);
+  await rt.click(id, 'actions:view:dag');
+  assert.match(rt.lastCard(id).html, /font-size:11px;">排队中<\/span>/);
   Object.assign(f.run,{status:'completed',conclusion:'failure'});
   Object.assign(f.job,{status:'completed',conclusion:'failure'});
   Object.assign(f.jobs[1],{status:'completed',conclusion:'skipped'});
@@ -10052,7 +10065,7 @@ test('independent Actions card opens an exact URL or repo and run ID without sta
   assert.match(rt.lastCard(byUrl.callId).html, /href="[^"]+\/job\/1"/);
   await rt.click(byUrl.callId, 'actions:more');
   assert.match(rt.lastCard(byUrl.callId).html, /失败步骤：Run tests/);
-  assert.match(rt.lastCard(byUrl.callId).html, /开始跟进/);
+  assert.match(rt.lastCard(byUrl.callId).html, /开启通知/);
   const byId = await actionsTool(rt, { repo: 'octo/repo', run_id: 6201 });
   assert.equal(byId.reply.result.run_id, 6201);
   assert.ok(f.reads.some(url => url.pathname === '/repos/octo/repo/actions/runs/6201'));
@@ -10181,6 +10194,7 @@ test('queued run renders fixed roots and a conditional matrix without inventing 
   f.run.status='queued'; f.jobs.splice(0);
   const rt=createPrRuntime({github:f.github,hostApi:f.hostApi});
   const id=(await actionsTool(rt,{repo:'octo/repo',run_id:6201})).reply.result.card_id;
+  await rt.click(id, 'actions:view:dag');
   const html=()=>rt.lastCard(id).html;
   assert.match(html(),/Detect services/); assert.match(html(),/矩阵数量待定/);
   assert.match(html(),/Finalize/); assert.doesNotMatch(html(),/部分作业关系无法核实|actions:graph:\d/);
@@ -10202,14 +10216,14 @@ test('Actions run summary shows a shortened display title and a count, with jobs
   const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi });
   const { card_id } = (await actionsTool(rt, { repo: 'octo/repo', run_id: 6201 })).reply.result;
   const main = rt.lastCard(card_id).html;
-  assert.match(main, /Fixture release<\/a>.*>bbbbbbbb<\/div>/s);
+  assert.match(main, /Fixture release<\/a>.*bbbbbbbb<\/div>/s);
   assert.match(main, /color:light-dark\(#2660a5,#8ab8f3\)">运行中<\/span>/);
   assert.match(main, /已结束 0 \/ 3 个作业/);
   assert.doesNotMatch(main, new RegExp(sourceSha));
-  assert.doesNotMatch(main, /style="--actions-wire-wide:1/);
+  assert.doesNotMatch(main, /style="--actions-wire-wide:1|Publish Linux|Publish Mac/);
   await rt.click(card_id, 'actions:more');
   assert.match(rt.lastCard(card_id).html, new RegExp(sourceSha));
-  assert.doesNotMatch(rt.lastCard(card_id).html, /Publish Linux|Build package|Publish Mac/);
+  assert.match(rt.lastCard(card_id).html, /Publish Linux.*Publish Mac/s);
 });
 
 test('pinned reusable workflow draws only the declared verified dependencies and expands the matrix', async () => {
@@ -10235,6 +10249,8 @@ test('pinned reusable workflow draws only the declared verified dependencies and
     steps: [{ name: 'Publish snapshot', status: 'completed', conclusion: 'success' }] });
   const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi });
   const { card_id: id } = (await actionsTool(rt, { repo: 'octo/repo', run_id: 6201 })).reply.result;
+  assert.doesNotMatch(rt.lastCard(id).html, /<div style="--actions-graph:1;/);
+  await rt.click(id, 'actions:view:dag');
   const main = rt.lastCard(id).html;
   assert.match(main, /3 个作业 · 已通过 3/);
   assert.match(main, /verify \/ shutdown-integration · 已跳过/);
@@ -10273,6 +10289,7 @@ test('deploy-dev verification preserves declared release before its API job arri
   })));
   const rt=createPrRuntime({github:f.github,hostApi:f.hostApi});
   const result=(await actionsTool(rt,{repo:'octo/repo',run_id:6201})).reply.result;
+  await rt.click(result.card_id, 'actions:view:dag');
   const html=()=>rt.lastCard(result.card_id).html;
   assert.match(html(), /title="release · 等待 verify"/);
   assert.doesNotMatch(html(), /部分作业关系无法核实|<button[^>]*aria-label="release ·/);
@@ -10303,6 +10320,7 @@ test('Actions renders a confirmed fork and join and keeps an unconnected job sep
     ({ id: i + 1, name, status: 'completed', conclusion: 'success', steps: [{name:'Actual step',status:'completed',conclusion:'success'}] })));
   const runtime = createPrRuntime({ github: f.github, hostApi: f.hostApi });
   const { card_id: id } = (await actionsTool(runtime, { repo: 'octo/repo', run_id: 6201 })).reply.result;
+  await runtime.click(id, 'actions:view:dag');
   const main = runtime.lastCard(id).html;
   assert.match(main, /--actions-stacks:1/);
   assert.equal((main.match(/style="--actions-wire-wide:1/g) || []).length, 8);
@@ -10332,6 +10350,7 @@ test('dynamic output matrix binds exact run names once, shows mixed counts and p
       {id:100, name:'  Deploy_Job / EU  ', status:'queued'});
     const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi });
     const { card_id: id } = (await actionsTool(rt, {repo:'octo/repo',run_id:6201})).reply.result;
+    await rt.click(id, 'actions:view:dag');
     const html = rt.lastCard(id).html;
     assert.match(html, />  Deploy_Job \/ EU  </);
     assert.doesNotMatch(html, /部分作业关系无法核实/);
@@ -10348,7 +10367,7 @@ test('dynamic output matrix binds exact run names once, shows mixed counts and p
       const htmlNow = () => rt.lastCard(id).html;
       const expanded = (action, open) => assert.match(htmlNow(), new RegExp('data-ghost-action="' + action + '"[^>]*aria-expanded="' + open + '"'));
       expanded('actions:graph:10', true);
-      expanded('actions:more', false);
+      expanded('actions:more', true);
       expanded('actions:membersteps:32', false);
       assert.doesNotMatch(htmlNow(), /actions:membersteps:31|Test member 22/);
       await rt.click(id, 'actions:membersteps:32');
@@ -10356,12 +10375,10 @@ test('dynamic output matrix binds exact run names once, shows mixed counts and p
       assert.match(htmlNow(), /已结束 1\/1 个步骤/);
       await rt.click(id, 'actions:membersteps:32');
       assert.doesNotMatch(htmlNow(), /Test member 22/);
-      await rt.click(id, 'actions:more');
-      expanded('actions:more', true);
       await rt.click(id, 'actions:graph:10');
       expanded('actions:graph:10', false);
-      expanded('actions:more', true);
       assert.doesNotMatch(htmlNow(), /actions:membersteps:|actions:member:0/);
+      await rt.click(id, 'actions:view:list');
       await rt.click(id, 'actions:jobs:all');
       await rt.click(id, 'actions:detailsteps:10');
       assert.match(htmlNow(), /已结束 1\/1 个步骤/);
@@ -10372,6 +10389,37 @@ test('dynamic output matrix binds exact run names once, shows mixed counts and p
       assert.doesNotMatch(htmlNow(), /actions:detailsteps:/);
     }
   }
+});
+
+test('Actions pages all matrix jobs even when the dependency graph has only one node', async () => {
+  const workflow = [
+    'jobs:', '  build:', '    name: Build / ${{ matrix.service }}', '    strategy:', '      matrix:',
+    '        service: [' + Array.from({ length: 13 }, (_, index) => 'Service_' + (index + 1)).join(', ') + ']',
+  ].join('\n');
+  const fixture = actionsFixture({ workflows: { 'run.yml': workflow } });
+  Object.assign(fixture.run, { path: '.github/workflows/run.yml', event: 'push' });
+  fixture.jobs.splice(0, 1, ...Array.from({ length: 13 }, (_, index) => ({
+    id: index + 1, name: 'Build / Service_' + (index + 1), status: 'completed', conclusion: 'success',
+    steps: [{ name: 'Verify instance ' + (index + 1), status: 'completed', conclusion: 'success' }],
+  })));
+  const runtime = createPrRuntime({ github: fixture.github, hostApi: fixture.hostApi });
+  const { card_id: id } = (await actionsTool(runtime, { repo: 'octo/repo', run_id: 6201 })).reply.result;
+  const html = () => runtime.lastCard(id).html;
+  await runtime.click(id, 'actions:more');
+  assert.doesNotMatch(html(), /actions:view:dag|Build \/ Service_13</);
+  assert.match(html(), /data-ghost-action="actions:jobs:all"/);
+  await runtime.click(id, 'actions:jobs:all');
+  assert.match(html(), /1–12\/13/);
+  await runtime.click(id, 'actions:jobpage:1');
+  assert.match(html(), /13–13\/13/);
+  assert.match(html(), /Build \/ Service_13</);
+  assert.doesNotMatch(html(), /已结束 1\/1 个步骤/);
+  await runtime.click(id, 'actions:detailsteps:13');
+  assert.match(html(), /已结束 1\/1 个步骤/);
+  await runtime.click(id, 'actions:jobpage:0');
+  assert.match(html(), /1–12\/13/);
+  await runtime.click(id, 'actions:jobs:all');
+  assert.doesNotMatch(html(), /actions:jobpage:|actions:detailsteps:13/);
 });
 
 test('unknown workflow or matrix preserves real jobs with no inferred edge', async () => {
@@ -10394,7 +10442,7 @@ test('unknown workflow or matrix preserves real jobs with no inferred edge', asy
   }
 });
 
-test('Actions shows observed counts for pending empty and dense runs without listing jobs', async () => {
+test('Actions summarizes empty and dense runs until the full job list is requested', async () => {
   for (const count of [0, 49]) {
     const f = actionsFixture();
     f.jobs.length = 0;
@@ -10403,9 +10451,17 @@ test('Actions shows observed counts for pending empty and dense runs without lis
     const { card_id: id } = (await actionsTool(rt, { repo: 'octo/repo', run_id: 6201 })).reply.result;
     const front = rt.lastCard(id).html;
     assert.match(front, new RegExp('已结束 ' + count + ' / ' + count));
-    assert.doesNotMatch(front, /data-ghost-action="actions:graphpage:/);
+    assert.doesNotMatch(front, /Package 49|data-ghost-action="actions:(graphpage:|jobs:all)/);
     await rt.click(id, 'actions:more');
-    assert.doesNotMatch(rt.lastCard(id).html, /Package 49|data-ghost-action="actions:jobs:all"/);
+    assert.doesNotMatch(rt.lastCard(id).html, /Package 49/);
+    if (count > 0) {
+      assert.match(rt.lastCard(id).html, /data-ghost-action="actions:jobs:all"/);
+      await rt.click(id, 'actions:jobs:all');
+      for (const page of [1, 2, 3, 4]) await rt.click(id, 'actions:jobpage:' + page);
+      assert.match(rt.lastCard(id).html, /Package 49</);
+    } else {
+      assert.doesNotMatch(rt.lastCard(id).html, /data-ghost-action="actions:jobs:all"/);
+    }
   }
 });
 
@@ -10420,7 +10476,7 @@ test('Actions follow keeps one owner and unconfirmed facts across restart, limit
   assert.equal(f.hostCalls.filter((tool) => tool === 'schedule_create').length, 1);
   const other = await actionsTool(rt, { session_context: { session_id: 's2' }, repo: 'octo/repo', run_id: 6201 });
   await rt.click(other.callId, 'actions:follow', { sessionId: 's2' });
-  assert.match(rt.lastCard(other.callId).html, /其他任务正在跟进/);
+  assert.match(rt.lastCard(other.callId).html, /其他任务已开启通知/);
   assert.equal(f.schedules.size, 1);
 
   const restarted = createPrRuntime({ github: f.github, hostApi: f.hostApi, now: f.now, files: rt.files });
@@ -10758,8 +10814,8 @@ test('Actions returns a read-only reference to the verified task with an active 
     assert.equal(second.reply.result.read_error,undefined);
     assert.deepEqual(second.reply.result.pending_notices,[]);
     const html = rt.lastCard(second.callId).html;
-    assert.match(html,/其他任务正在跟进/);
-    assert.equal(html.includes('跟进已暂停'),status==='paused');
+    assert.match(html,/其他任务已开启通知/);
+    assert.equal(html.includes('通知已暂停'),status==='paused');
     assert.match(html,/data-ghost-action="actions:open-task" data-ghost-session-link="cindy:\/\/session\/s1"/);
     assert.doesNotMatch(html,/data-ghost-action="actions:(follow|stop)"/);
     assert.ok(f.hostCalls.slice(before).every(tool => ['schedule_list','schedule_get'].includes(tool)));
@@ -10796,7 +10852,7 @@ test('Actions reuses the same owner card and does not create a second subscripti
   assert.equal(duplicate.reply.result.owner_session_id,'s1');
   assert.equal(duplicate.reply.result.owner_card_id,first.card_id);
   assert.equal(duplicate.reply.result.task_url,undefined);
-  assert.match(rt.cards(other.callId).at(-1).html,/本会话已有另一张卡在跟进/);
+  assert.match(rt.cards(other.callId).at(-1).html,/本会话已有另一张卡开启通知/);
   assert.doesNotMatch(rt.cards(other.callId).at(-1).html,/data-ghost-session-link/);
   assert.equal(f.hostCalls.filter(tool => tool==='schedule_create').length,1);
   assert.equal(f.schedules.size,1);
@@ -10837,7 +10893,7 @@ test('Actions cannot report an active follow if the initial checkpoint write fai
   const reply = (await actionsTool(rt,{repo:'octo/repo',run_id:6201,follow:true})).reply.result;
   assert.equal(reply.following,false);
   assert.notEqual(reply.follow_state,'active');
-  assert.match(reply.read_error,/未能保存本机跟进记录/);
+  assert.match(reply.read_error,/未能保存本机通知记录/);
   assert.equal(f.schedules.get('actions-sch-1').status,'paused');
   assert.deepEqual(reply.pending_notices,[]);
 });
@@ -10998,4 +11054,434 @@ process.stdout.write('HTTP/2 200 OK\\r\\ncontent-type: application/json\\r\\n\\r
   run.run_attempt = 6; run.conclusion = 'failure';
   invoke(0, /allowed/, [], push(sha));
   invoke(2, /awaiting receipt/, [], push(other));
+});
+
+test('Actions cardEnabled=false suppresses new cards and schedules globally or per-repo while keeping existing card_id refreshes working', async () => {
+  // 1) Global cardEnabled=false returns concise plain-text summary without card-update or schedule.
+  {
+    const f = actionsFixture();
+    const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi, kv: { actionsCard: { cardEnabled: false, autoNotify: true } } });
+    const res = (await actionsTool(rt, { repo: 'octo/repo', run_id: 6201, triggered: true })).reply.result;
+    assert.equal(res.card_disabled, true);
+    assert.equal(res.card_shown, false);
+    assert.equal(res.following, false);
+    assert.equal(res.follow_state, 'inactive');
+    assert.equal(res.url, 'https://github.com/octo/repo/actions/runs/6201');
+    assert.equal(res.settings.card_enabled, false);
+    assert.match(res.summary, /Build image.*Verify/);
+    assert.match(res.next, /已关闭 Actions 进度卡/);
+    assert.equal(rt.sent.filter((m) => m.type === 'card-update').length, 0);
+    assert.equal(f.schedules.size, 0);
+  }
+
+  // 2) Per-repo override cardEnabled=true overrides global false; another repo stays disabled.
+  {
+    const f = actionsFixture();
+    const rt = createPrRuntime({
+      github: f.github,
+      hostApi: f.hostApi,
+      kv: { actionsCard: { cardEnabled: false, repoOverrides: { 'octo/repo': { cardEnabled: true } } } },
+    });
+    const enabled = await actionsTool(rt, { repo: 'octo/repo', run_id: 6201 });
+    assert.equal(enabled.reply.result.card_disabled, undefined);
+    assert.equal(rt.cards(enabled.callId).length, 1);
+
+    // Flip repo override off via settings gear on the active card: existing card_id refresh still works.
+    await rt.click(enabled.callId, 'actions:settings');
+    await rt.click(enabled.callId, 'actions:set:toggle:cardEnabled');
+    assert.equal(rt.kv.actionsCard.repoOverrides, undefined); // matches global false, pruned cleanly
+    const refreshed = await actionsTool(rt, { card_id: enabled.callId });
+    assert.equal(refreshed.reply.result.card_disabled, undefined);
+    assert.equal(refreshed.reply.result.card_id, enabled.callId);
+  }
+});
+
+test('Actions triggered=true obeys autoNotify, notifyRule, and notifyModel with older-host fallbacks', async () => {
+  const modelRoute = {
+    agentKind: 'cc',
+    providerId: 'anthropic',
+    model: 'claude-sonnet-4-5',
+    effort: 'medium',
+    fastMode: false,
+    modelGroup: 'actions-fast',
+  };
+
+  // 1) Default autoNotify=false: triggered=true renders compact card with CTA and creates no schedule.
+  {
+    const f = actionsFixture();
+    const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi });
+    const out = await actionsTool(rt, { repo: 'octo/repo', run_id: 6201, triggered: true });
+    assert.equal(out.reply.result.following, false);
+    assert.equal(out.reply.result.follow_state, 'inactive');
+    assert.equal(out.reply.result.settings.auto_notify, false);
+    assert.equal(f.schedules.size, 0);
+    assert.match(rt.lastCard(out.callId).html, /开启通知/);
+  }
+
+  // 2) Global autoNotify=true + notifyRule=final + notifyModel with modelGroup rejected on older host -> falls back cleanly.
+  {
+    const f = actionsFixture();
+    const createdArgs = [];
+    f.onCreate((args) => {
+      createdArgs.push(JSON.parse(JSON.stringify(args)));
+      if (args.modelGroup) {
+        return {
+          errorCode: 'INVALID_ARGS',
+          message: 'Invalid arguments',
+          data: { validation_errors: [{ code: 'unrecognized_keys', keys: ['modelGroup'], path: [] }] },
+        };
+      }
+      return null;
+    });
+    const rt = createPrRuntime({
+      github: f.github,
+      hostApi: f.hostApi,
+      kv: {
+        actionsCard: {
+          cardEnabled: true,
+          autoNotify: true,
+          notifyRule: 'final',
+          notifyModel: { route: modelRoute, label: 'Actions通知 · Anthropic' },
+        },
+      },
+    });
+    const out = await actionsTool(rt, { repo: 'octo/repo', run_id: 6201, triggered: true });
+    assert.equal(out.reply.result.following, true);
+    assert.equal(out.reply.result.follow_state, 'active');
+    assert.equal(out.reply.result.settings.auto_notify, true);
+    assert.equal(out.reply.result.settings.notify_rule, 'final');
+    assert.equal(createdArgs.length, 2);
+    assert.equal(createdArgs[0].modelGroup, 'actions-fast');
+    assert.equal(createdArgs[1].modelGroup, undefined);
+    assert.equal(createdArgs[1].modelAgentKind, 'claude-code');
+    assert.equal(createdArgs[1].model, 'claude-sonnet-4-5');
+    assert.equal(createdArgs[1].providerId, 'anthropic');
+    assert.equal(createdArgs[1].effort, 'medium');
+    // followRule=final skips intermediate job failure notices.
+    assert.deepEqual(out.reply.result.pending_notices, []);
+    assert.match(rt.lastCard(out.callId).html, /已开启通知/);
+    assert.match(rt.lastCard(out.callId).html, /关闭通知/);
+  }
+
+  // 3) Per-repo autoNotify=false overrides global true on triggered=true, while explicit follow=true still works.
+  {
+    const f = actionsFixture();
+    const rt = createPrRuntime({
+      github: f.github,
+      hostApi: f.hostApi,
+      kv: { actionsCard: { autoNotify: true, repoOverrides: { 'octo/repo': { autoNotify: false } } } },
+    });
+    const triggeredOut = await actionsTool(rt, { repo: 'octo/repo', run_id: 6201, triggered: true });
+    assert.equal(triggeredOut.reply.result.following, false);
+    assert.equal(f.schedules.size, 0);
+    const explicitOut = await actionsTool(rt, { card_id: triggeredOut.callId, follow: true });
+    assert.equal(explicitOut.reply.result.following, true);
+    assert.equal(f.schedules.size, 1);
+  }
+});
+
+test('Actions partial multi-job workflow with one visible job (#513) stays compact without a 1x1 DAG or permanent approval notice', async () => {
+  const f = actionsFixture({
+    workflows: {
+      'release.yml': [
+        'jobs:',
+        '  plan:',
+        '    name: plan',
+        '  build:',
+        '    needs: plan',
+        '    uses: org/other/.github/workflows/build.yml@main',
+        '  deploy:',
+        '    needs: build',
+      ].join('\n'),
+    },
+  });
+  Object.assign(f.run, { path: '.github/workflows/release.yml', event: 'workflow_dispatch', name: 'Release' });
+  Object.assign(f.job, { name: 'plan', status: 'in_progress', conclusion: null, steps: [{ name: 'Resolve tag', status: 'in_progress' }] });
+  const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi });
+  const opened = await actionsTool(rt, { repo: 'octo/repo', run_id: 6201, follow: true });
+  const id = opened.callId;
+  const collapsedCard = rt.lastCard(id);
+  assert.ok(collapsedCard.height <= 140, `expected compact height <= 140, got ${collapsedCard.height}`);
+  assert.equal(collapsedCard.state, 'working');
+  assert.match(collapsedCard.html, /已结束 0 \/ 1 个作业 · 运行中 1 · plan/);
+  assert.doesNotMatch(collapsedCard.html, /<div style="--actions-graph:1;|data-ghost-action="actions:graph:/);
+  assert.doesNotMatch(collapsedCard.html, /后台轮次可能需要在当前会话批准/);
+
+  // Expanding details shows no 1x1 DAG canvas, no DAG view toggle, and no permanent approval boilerplate when no notices are pending.
+  await rt.click(id, 'actions:more');
+  const expandedHtml = rt.lastCard(id).html;
+  assert.doesNotMatch(expandedHtml, /<div style="--actions-graph:1;|actions:view:dag|后台轮次可能需要在当前会话批准/);
+  assert.match(expandedHtml, /plan.*运行中.*Resolve tag/);
+});
+
+test('Actions inline settings panel supports 2-scope overrides, model picker, live schedule sync, reset, and mutual exclusion with details', async () => {
+  const pickedRoute = {
+    agentKind: 'codex',
+    providerId: 'openai',
+    model: 'gpt-5.4-mini',
+    effort: 'low',
+    fastMode: true,
+  };
+  const f = actionsFixture();
+  Object.assign(f.job, { status: 'in_progress', conclusion: null });
+  const rt = createPrRuntime({
+    github: f.github,
+    hostApi: f.hostApi,
+    agentModels: [{ id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini', providerId: 'openai', providerName: 'OpenAI' }],
+    pickModel: async () => ({ ok: true, route: pickedRoute }),
+  });
+  const opened = await actionsTool(rt, { repo: 'octo/repo', run_id: 6201, follow: true });
+  const id = opened.callId;
+
+  // Open details, then open settings -> details closes automatically (mutually exclusive).
+  await rt.click(id, 'actions:more');
+  assert.match(rt.lastCard(id).html, /最后检查/);
+  await rt.click(id, 'actions:settings');
+  assert.match(rt.lastCard(id).html, /role="region" aria-label="Actions 设置"/);
+  assert.doesNotMatch(rt.lastCard(id).html, /最后检查/);
+
+  // Default scope is repo: toggle autoNotify and notifyRule -> writes repoOverrides['octo/repo'].
+  await rt.click(id, 'actions:set:toggle:autoNotify');
+  await rt.click(id, 'actions:set:rule:final');
+  assert.equal(rt.kv.actionsCard.repoOverrides['octo/repo'].autoNotify, true);
+  assert.equal(rt.kv.actionsCard.repoOverrides['octo/repo'].notifyRule, 'final');
+  assert.match(rt.lastCard(id).html, /恢复继承 \(2\)/);
+
+  // Pick notifyModel via host picker -> saves override and syncs the active Actions schedule.
+  await rt.click(id, 'actions:set:modelPick');
+  assert.equal(rt.kv.actionsCard.repoOverrides['octo/repo'].notifyModel.label, 'GPT-5.4 Mini · OpenAI');
+  assert.equal(f.schedules.get('actions-sch-1').model, 'gpt-5.4-mini');
+
+  // Switch to global scope, toggle global autoNotify, then back to repo and resetAll.
+  await rt.click(id, 'actions:set:scope:global');
+  await rt.click(id, 'actions:set:toggle:autoNotify');
+  assert.equal(rt.kv.actionsCard.autoNotify, true);
+  await rt.click(id, 'actions:set:scope:repo');
+  await rt.click(id, 'actions:set:resetAll');
+  assert.equal(rt.kv.actionsCard.repoOverrides, undefined);
+  assert.equal(f.schedules.get('actions-sch-1').model, null);
+
+  // Opening details closes settings.
+  await rt.click(id, 'actions:more');
+  assert.doesNotMatch(rt.lastCard(id).html, /role="region" aria-label="Actions 设置"/);
+  assert.match(rt.lastCard(id).html, /最后检查/);
+});
+
+test('Settings page and BroadcastChannel manage Actions settings and serialize concurrent /kv writes with PR settings', async () => {
+  const route = { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4-mini', effort: 'low', fastMode: false };
+  let kv = {};
+  let kvReadCount = 0;
+  let releaseFirstPut;
+  const firstPutStarted = new Promise((resolve) => {
+    // Delay the first /kv PUT to verify enqueueKv prevents PR and Actions writes from clobbering each other.
+    releaseFirstPut = resolve;
+  });
+  let gateResolve;
+  const putGate = new Promise((resolve) => { gateResolve = resolve; });
+  let channelInstance = null;
+  class TrackingChannel {
+    constructor(name) { assert.equal(name, 'cindy-github'); this.posted = []; channelInstance = this; }
+    postMessage(msg) { this.posted.push(msg); }
+  }
+  const rt = createPrRuntime({
+    BroadcastChannel: TrackingChannel,
+    agentModels: [{ id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini', providerId: 'openai', providerName: 'OpenAI' }],
+    pickModel: async () => ({ ok: true, route }),
+    preferences: async (_url, init) => {
+      if (init.method === 'PUT') {
+        kvReadCount++;
+        if (kvReadCount === 1) {
+          releaseFirstPut();
+          await putGate;
+        }
+        kv = JSON.parse(init.body);
+        return { ok: true, status: 204 };
+      }
+      return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(kv)) };
+    },
+  });
+
+  // Fire a PR settings write and an Actions settings write concurrently.
+  channelInstance.onmessage({ data: { type: 'pr-settings-update', reqId: 'pr-1', op: 'set', scope: 'global', key: 'autoRename', value: true } });
+  channelInstance.onmessage({ data: { type: 'actions-settings-update', reqId: 'act-1', op: 'set', scope: 'global', key: 'cardEnabled', value: false } });
+  await firstPutStarted;
+  gateResolve();
+  await flushAsync();
+  await flushAsync();
+  const prReply = channelInstance.posted.find((m) => m.type === 'pr-settings-updated' && m.reqId === 'pr-1');
+  const actReply = channelInstance.posted.find((m) => m.type === 'actions-settings-updated' && m.reqId === 'act-1');
+  assert.equal(prReply?.ok, true);
+  assert.equal(actReply?.ok, true);
+  assert.equal(kv.prCard.autoRename, true, 'PR setting survived concurrent Actions KV write');
+  assert.equal(kv.actionsCard.cardEnabled, false, 'Actions setting survived concurrent PR KV write');
+
+  // BroadcastChannel actions-settings-pick-model resolves label and stores repo override.
+  channelInstance.onmessage({ data: { type: 'actions-settings-pick-model', reqId: 'act-pick', scope: 'repo', repo: 'octo/repo' } });
+  await flushAsync();
+  await flushAsync();
+  const pickReply = channelInstance.posted.find((m) => m.type === 'actions-settings-updated' && m.reqId === 'act-pick');
+  assert.equal(pickReply?.ok, true);
+  assert.equal(kv.actionsCard.repoOverrides['octo/repo'].notifyModel.label, 'GPT-5.4 Mini · OpenAI');
+
+  // Settings page renders global Actions settings and per-repo overrides and dispatches updates.
+  const posted = [];
+  const listeners = new Set();
+  const page = createSettings({
+    kv,
+    channel: class {
+      postMessage(msg) {
+        posted.push(msg);
+        if (msg.type === 'pr-settings-ping') {
+          for (const fn of [...listeners]) fn({ data: { type: 'pr-settings-ready', reqId: msg.reqId } });
+        }
+      }
+      addEventListener(type, fn) { if (type === 'message') listeners.add(fn); }
+      removeEventListener(type, fn) { listeners.delete(fn); }
+    },
+  });
+  await flushAsync();
+  await flushAsync();
+  assert.equal(page.elements.get('global-actions-card-enabled').checked, false);
+  assert.equal(page.elements.get('global-actions-auto-notify').checked, false);
+  assert.equal(page.elements.get('actions-repo-overrides-count').hidden, false);
+  assert.equal(page.elements.get('actions-repo-overrides-count').textContent, '1 个仓库');
+
+  page.elements.get('global-actions-auto-notify').checked = true;
+  page.elements.get('global-actions-auto-notify').listeners.change();
+  await flushAsync();
+  const updateMsg = posted.find((m) => m.type === 'actions-settings-update');
+  assert.equal(updateMsg?.scope, 'global');
+  assert.equal(updateMsg?.key, 'autoNotify');
+  assert.equal(updateMsg?.value, true);
+});
+
+test('Actions P1 edge cases: mobile-safe summary outside buttons, unreadable settings copy, follow:false/follow_rule gating, paused-schedule model sync, and settings page PR controls re-enable', async () => {
+  // 1) Progress summary sits outside <button data-ghost-action="actions:more"> so Mobile projection keeps it intact.
+  {
+    const f = actionsFixture();
+    const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi });
+    const out = await actionsTool(rt, { repo: 'octo/repo', run_id: 6201 });
+    const html = rt.lastCard(out.callId).html;
+    const moreMatch = html.match(/<button data-ghost-action="actions:more"[^>]*>.*?<\/button>/s);
+    assert.ok(moreMatch, 'actions:more button rendered');
+    assert.doesNotMatch(moreMatch[0], /Verify|Run tests|步骤/, 'summary must not be trapped inside actions:more button');
+    assert.match(html, /<strong[^>]*>Verify<\/strong>/);
+  }
+
+  // 2) Unreadable Actions settings shows visible refresh button label and Actions-specific copy (no blank pill, no PR copy).
+  {
+    const f = actionsFixture();
+    const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi, kvFails: true });
+    const out = await actionsTool(rt, { repo: 'octo/repo', run_id: 6201 });
+    await rt.click(out.callId, 'actions:settings');
+    const html = rt.lastCard(out.callId).html;
+    assert.match(html, /暂时无法读取 Actions 设置/);
+    assert.match(html, /data-ghost-action="actions:set:refresh"[^>]*>刷新 Actions 设置<\/button>/);
+    assert.doesNotMatch(html, /重推授权|刷新 PR 设置/);
+  }
+
+  // 3) Explicit follow:false overrides triggered:true even when autoNotify=true, and follow_rule on non-subscribed triggered call does not pollute card.followRule.
+  {
+    const f = actionsFixture();
+    const rtAutoOn = createPrRuntime({ github: f.github, hostApi: f.hostApi, kv: { actionsCard: { autoNotify: true } } });
+    const suppressed = await actionsTool(rtAutoOn, { repo: 'octo/repo', run_id: 6201, triggered: true, follow: false });
+    assert.equal(suppressed.reply.result.following, false);
+    assert.equal(f.schedules.size, 0);
+
+    const f2 = actionsFixture();
+    const rtAutoOff = createPrRuntime({ github: f2.github, hostApi: f2.hostApi, kv: { actionsCard: { autoNotify: false, notifyRule: 'exceptions' } } });
+    const opened = await actionsTool(rtAutoOff, { repo: 'octo/repo', run_id: 6201, triggered: true, follow_rule: 'final' });
+    assert.equal(opened.reply.result.following, false);
+    await rtAutoOff.click(opened.callId, 'actions:follow');
+    const saved = JSON.parse(rtAutoOff.files.get('actions-cards/' + opened.callId + '.json'));
+    assert.equal(saved.followRule, 'exceptions', 'manual click must use user notifyRule instead of unused triggered follow_rule');
+  }
+
+  // 4) Settings page notifyModel update syncs active and paused schedules, and resuming a paused schedule applies updated notifyModel.
+  {
+    const modelA = { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4-mini', effort: 'low', fastMode: false };
+    const modelB = { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-4-5', effort: 'medium', fastMode: false };
+    const f = actionsFixture();
+    Object.assign(f.job, { status: 'in_progress', conclusion: null });
+    let ch = null;
+    class CaptureChannel {
+      constructor() { this.posted = []; ch = this; }
+      postMessage(m) { this.posted.push(m); }
+    }
+    const rt = createPrRuntime({
+      github: f.github,
+      hostApi: f.hostApi,
+      BroadcastChannel: CaptureChannel,
+      agentModels: [
+        { id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini', providerId: 'openai', providerName: 'OpenAI' },
+        { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', providerId: 'anthropic', providerName: 'Anthropic' },
+      ],
+    });
+    const started = await actionsTool(rt, { repo: 'octo/repo', run_id: 6201, follow: true });
+    // Settings page BroadcastChannel update syncs active schedule model.
+    ch.onmessage({ data: { type: 'actions-settings-update', reqId: 'sync-1', op: 'set', scope: 'global', key: 'notifyModel', value: modelA } });
+    await flushAsync();
+    await flushAsync();
+    assert.equal(f.schedules.get('actions-sch-1').model, 'gpt-5.4-mini');
+
+    // Pause notification, change KV notifyModel directly (simulating offline/other update), then re-enable -> resume syncs to modelB.
+    await rt.click(started.callId, 'actions:stop');
+    assert.equal(f.schedules.get('actions-sch-1').status, 'paused');
+    rt.kv.actionsCard.notifyModel = { route: modelB, label: 'Claude Sonnet 4.5 · Anthropic' };
+    await rt.click(started.callId, 'actions:follow');
+    assert.equal(f.schedules.get('actions-sch-1').status, 'active');
+    assert.equal(f.schedules.get('actions-sch-1').model, 'claude-sonnet-4-5');
+  }
+
+  // 5) cardEnabled=false never suppresses an existing owned schedule (even when followUnknown=true).
+  {
+    const f = actionsFixture();
+    const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi });
+    const started = await actionsTool(rt, { repo: 'octo/repo', run_id: 6201, follow: true });
+    const filePath = 'actions-cards/' + started.callId + '.json';
+    const rec = JSON.parse(rt.files.get(filePath));
+    rec.following = false;
+    rec.followUnknown = true;
+    rt.files.set(filePath, JSON.stringify(rec));
+    rt.kv.actionsCard = { cardEnabled: false };
+    const refreshed = (await actionsTool(rt, { repo: 'octo/repo', run_id: 6201 })).reply.result;
+    assert.equal(refreshed.card_disabled, undefined);
+    assert.equal(refreshed.following, true);
+    assert.equal(refreshed.follow_state, 'active');
+  }
+
+  // 6) settings.js pickActionsNotifyModel BroadcastChannel fallback re-enables PR repo override controls on cancel and update.
+  {
+    const findAll = (root, pred, out = []) => {
+      if (!root || typeof root !== 'object') return out;
+      if (pred(root)) out.push(root);
+      for (const child of root.children ?? []) findAll(child, pred, out);
+      return out;
+    };
+    const posted = [];
+    const listeners = new Set();
+    const page = createSettings({
+      kv: { prCard: { autoFollow: true, repoOverrides: { 'octo/repo': { autoRename: true } } }, actionsCard: { cardEnabled: true } },
+      channel: class {
+        postMessage(msg) {
+          posted.push(msg);
+          if (msg.type === 'pr-settings-ping') {
+            for (const fn of [...listeners]) fn({ data: { type: 'pr-settings-ready', reqId: msg.reqId } });
+          }
+        }
+        addEventListener(type, fn) { if (type === 'message') listeners.add(fn); }
+        removeEventListener(type, fn) { listeners.delete(fn); }
+      },
+    });
+    await flushAsync();
+    await flushAsync();
+    await page.elements.get('global-actions-notify-model').listeners.click();
+    await flushAsync();
+    const pickMsg = posted.find((m) => m.type === 'actions-settings-pick-model');
+    assert.ok(pickMsg);
+    for (const fn of [...listeners]) fn({ data: { type: 'actions-settings-updated', reqId: pickMsg.reqId, ok: true, cancelled: true } });
+    await flushAsync();
+    const prInputs = findAll(page.elements.get('repo-overrides-list'), (el) => el.tagName === 'INPUT');
+    assert.ok(prInputs.length > 0 && prInputs.every((i) => i.disabled === false), 'PR repo inputs must be re-enabled after Actions model picker cancel');
+  }
 });

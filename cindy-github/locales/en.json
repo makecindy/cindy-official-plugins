@@ -1,7 +1,7 @@
 {
   "name": "GitHub",
   "description": "Manage GitHub repositories, issues, pull requests, and Actions in Cindy. When you open a PR, an interactive card helps you submit it and automatically follows CI and reviews until merge. Uses the local GitHub login. Supports github.com.",
-  "whenToUse": "For github.com repos and links: view or manage issues, PRs, reviews, branches, commits, files, Actions and releases. Open or follow PRs with the PR card. View or follow GitHub Actions releases, publishing, and deployments with the Actions card. Use GitLab for GitLab.",
+  "whenToUse": "For github.com repos and links: view or manage issues, PRs, reviews, branches, commits, files, Actions and releases. Open or follow PRs with the PR card. View or enable status notifications for GitHub Actions releases, publishing, and deployments with the Actions card. Use GitLab for GitLab.",
   "tools": {
     "list_tools": {
       "description": "List this plugin's 117 GitHub operations across issues, pulls, repo, commits, actions, releases, search, users, orgs, events, notifications, gists, git_data, reactions, and meta. With no category, return category names, counts, and descriptions; with a category, return every operation in that category with its description and parameters."
@@ -19,7 +19,7 @@
       "description": "Set the follow-after-opening preference on this computer. auto_follow must be a boolean. Applies to future non-draft PRs."
     },
     "actions_card": {
-      "description": "Show the native card, even for a failed run, when the user shares a GitHub Actions run URL or asks to view or follow a run. Open cards as useful for releases, publishing, deployments or rollouts, including those you trigger for the user. Do not open cards for tests, lint or PR checks unless the user asks; use the PR card for PR checks. For a brief wait in this turn, direct queries are fine. Pass follow=true only for one confirmed run when the user explicitly requests follow-up or when you triggered their release and need to report back after this turn. Do not write a polling script or create a separate schedule. Open with run_url or repo and run_id; refresh with card_id. follow_rule selects exceptions plus final result, final only or a local custom rule. Only follow_state=active confirms follow-up. This tool never starts or reruns workflows."
+      "description": "Show the native Actions card (even for failures) when the user shares a run URL or asks to view or notify on a run. Open cards as useful for releases, publishing, deployments or rollouts, including runs you trigger. Skip cards for tests, lint or PR checks unless requested (use pr_card for PR checks). Direct queries are fine for brief waits. When you trigger a release/deploy without an explicit notification request, pass triggered=true and omit follow so the user's auto-notify setting (default off) applies; pass follow=true only when the user explicitly requests notifications for one confirmed run. Never write polling scripts or separate schedules. If card_disabled=true, reply concisely in plain text with the summary and URL and stop calling actions_card. Open with run_url or repo+run_id; refresh with card_id. follow_rule picks exceptions, final or custom. Only follow_state=active confirms notifications; read-only, never starts or reruns workflows."
     }
   }
 }
