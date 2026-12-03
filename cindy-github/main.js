@@ -10010,6 +10010,55 @@ function actionsFollowPrompt(card) {
   return t('actionsFollowPrompt') + '\n[Actions card] ' + actionsUrl(card) + ' card=' + card.id;
 }
 
+// Repository events from the Cindy GitHub App ring the existing precheck early.
+// The timer remains: five minutes until this computer confirms App delivery,
+// then a 30-minute fallback for missed events and approval waits.
+var ACTIONS_PUSH_EVENTS = ['workflow_run.completed', 'check_run.completed'];
+var ACTIONS_POLL_MS = 300000;
+var ACTIONS_FALLBACK_MS = 1800000;
+
+function actionsCadence(ms) {
+  return { cronExpr: '*/' + Math.round(ms / 60000) + ' * * * *', intervalMs: ms };
+}
+
+function actionsPushTrigger(card) {
+  return { source: { preset: 'github-app', repositories: [card.repo] }, events: ACTIONS_PUSH_EVENTS.slice() };
+}
+
+function actionsHasPushTrigger(row, card) {
+  var source = row && row.webhookTrigger && row.webhookTrigger.source;
+  return Boolean(source && source.preset === 'github-app' && Array.isArray(source.repositories) &&
+    source.repositories.some(function (repo) { return String(repo).toLowerCase() === card.repo; }));
+}
+
+// Hosts before repository events reject the trigger during validation, before
+// anything is stored, so creating the timed schedule alone is safe there.
+function isUnsupportedActionsPushTrigger(err) {
+  if (hasUnrecognizedScheduleKey(err, 'webhookTrigger')) return true;
+  if (!err || (err.errorCode !== 'INVALID_ARGS' && err.errorCode !== 'INVALID_PARAMS')) return false;
+  var issues = Array.isArray(err.validationErrors) ? err.validationErrors : [];
+  return issues.some(function (issue) { return issue && Array.isArray(issue.path) && issue.path[0] === 'webhookTrigger'; }) ||
+    /webhook|github app/i.test(String(err.message || ''));
+}
+
+// Relax the timer only while the host reports App delivery for this schedule's
+// repository, the last check succeeded and no notice awaits a delivery retry.
+// Only the interval this card set is managed; one edited in Automation stays.
+async function actionsSyncCadence(card, row) {
+  if (!actionsHasPushTrigger(row, card) || row.intervalMs !== (card.cadenceMs || ACTIONS_POLL_MS)) return;
+  var delivered = Boolean(row.webhookStatus && row.webhookStatus.connected === true);
+  var healthy = !(card.ruleLastResult && card.ruleLastResult.code === 1);
+  var wanted = delivered && healthy && !(card.pending || []).length ? ACTIONS_FALLBACK_MS : ACTIONS_POLL_MS;
+  if (row.intervalMs === wanted) return;
+  try {
+    await prSchedule('schedule_update', Object.assign({ id: row.id }, actionsCadence(wanted)));
+  } catch (_) {
+    return; // The current timer keeps working; the next observation retries.
+  }
+  card.cadenceMs = wanted;
+  await actionsCardFile(card.id, card);
+}
+
 async function ownsActionsSchedule(row, card, id) {
   return Boolean(row && id && row.id === id && row.recurring && row.targetSessionId === card.sessionId &&
     row.preRunHook && typeof row.preRunHook.command === 'string' &&
@@ -10122,14 +10171,21 @@ async function actionsFollow(card, start) {
   }
   if (!row) {
     var dir = (await cardFollowSkillEnv()).dir;
-    row = await prSchedule('schedule_create', {
+    var definition = Object.assign({
       name: 'Actions #' + card.runId, targetSessionId: card.sessionId,
-      prompt: actionsFollowPrompt(card), agentKind: 'codex', recurring: true, cronExpr: '*/5 * * * *', intervalMs: 300000,
+      prompt: actionsFollowPrompt(card), agentKind: 'codex', recurring: true,
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
       silentWhenIdle: true, notify: { desktop: true, feishu: false },
       preRunHook: { command: 'node "' + dir + '/scripts/pr-node.cjs" actions-heartbeat-gate.mjs ' + card.id + ' --subscription', timeoutMs:45000 },
-    });
+    }, actionsCadence(ACTIONS_POLL_MS));
+    try {
+      row = await prSchedule('schedule_create', Object.assign({ webhookTrigger: actionsPushTrigger(card) }, definition));
+    } catch (error) {
+      if (!isUnsupportedActionsPushTrigger(error)) throw error;
+      row = await prSchedule('schedule_create', definition);
+    }
     created = true;
+    delete card.cadenceMs;
   }
   var id = row && row.id;
   var latest = id && await prSchedule('schedule_get', {id:id});
@@ -10746,12 +10802,14 @@ async function actionsDraw(card, sourceCallId) {
 async function actionsRefresh(card, callId, loadGraph, startingFollow) {
   card.note = '';
   await actionsRefreshOwner(card);
+  var ownedSchedule = null;
   if (card.scheduleId) {
     try {
       var schedule = await prSchedule('schedule_get', { id: card.scheduleId });
       if (await ownsActionsSchedule(schedule, card, card.scheduleId)) {
         card.following = schedule.status === 'active';
         card.followUnknown = false;
+        ownedSchedule = schedule;
       } else {
         card.following = false;
         card.followUnknown = Boolean(schedule);
@@ -10778,6 +10836,7 @@ async function actionsRefresh(card, callId, loadGraph, startingFollow) {
     if (error.retryAt) card.retryAt = error.retryAt;
   }
   if (card.following && fresh) await actionsCollectNotices(card);
+  if (card.following && ownedSchedule) await actionsSyncCadence(card, ownedSchedule);
   return fresh;
 }
 
@@ -10869,10 +10928,14 @@ async function actionsFinishFollow(card, callId, fresh) {
 // Decisions can change without an Agent turn (filtered final, route
 // refusal, or exhausted delivery retries). Observe only local state on idle.
 var actionsRuleTimers = new Map();
+// App delivery can start or stop without any check running, so the idle watch
+// also rereads the schedule's delivery state, at most once per five minutes.
+var actionsCadenceChecks = new Map();
 function actionsWatchDecision(card) {
   if (!card.following || card.followUnknown || !card.scheduleId) {
     if (actionsRuleTimers.has(card.id)) clearTimeout(actionsRuleTimers.get(card.id));
     actionsRuleTimers.delete(card.id);
+    actionsCadenceChecks.delete(card.id);
     return;
   }
   if (actionsRuleTimers.has(card.id)) return;
@@ -10882,7 +10945,14 @@ function actionsWatchDecision(card) {
       var saved = await actionsCardFile(id);
       if (!saved || !saved.following || saved.scheduleId !== scheduleId || saved.sessionId !== sessionId) return null;
       var record = await actionsReadDecision(saved);
-      if (!record || !record.lastResult || record.lastResult.at === (saved.observedDecisionAt || 0)) return saved;
+      if (!record || !record.lastResult || record.lastResult.at === (saved.observedDecisionAt || 0)) {
+        if (Date.now() - (actionsCadenceChecks.get(id) || 0) >= ACTIONS_POLL_MS) {
+          actionsCadenceChecks.set(id, Date.now());
+          var current = await prSchedule('schedule_get', {id:scheduleId});
+          if (await ownsActionsSchedule(current,saved,scheduleId) && current.status === 'active') await actionsSyncCadence(saved,current);
+        }
+        return saved;
+      }
       var row = await prSchedule('schedule_get', {id:scheduleId});
       if (!await ownsActionsSchedule(row,saved,scheduleId) || row.status !== 'active') return null;
       var before = JSON.stringify([saved.pending,saved.uncertain,saved.ruleLastResult && saved.ruleLastResult.reason,saved.deliveryIssue]);
@@ -10896,6 +10966,9 @@ function actionsWatchDecision(card) {
         var fresh = await actionsRefresh(saved);
         if (fresh) await actionsFinishFollow(saved,undefined,true);
         if (!fresh || saved.following && shouldFinishActionsFollow(saved)) return saved;
+      } else {
+        // The refresh above already did this for a settling follow.
+        await actionsSyncCadence(saved,row);
       }
       saved.observedDecisionAt = record.lastResult.at;
       await actionsCardFile(id,saved);

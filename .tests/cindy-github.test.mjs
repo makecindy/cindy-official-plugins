@@ -9768,6 +9768,7 @@ function actionsFixture({ now = Date.now(), workflows = {} } = {}) {
   let decision = null;
   let writeFailure = false;
   let platform = 'darwin';
+  let createCheck;
   const hostApi = {
     host: { async call(server, tool, args) {
       assert.equal(server, 'cindy_scheduler');
@@ -9780,8 +9781,12 @@ function actionsFixture({ now = Date.now(), workflows = {} } = {}) {
       }
       else if (tool === 'schedule_list_runs') data = receipts;
       else if (tool === 'schedule_create') {
+        const rejected = createCheck?.(args);
+        if (rejected) return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, ...rejected }) }] };
         data = { ...args, id: 'actions-sch-1', status: 'active' };
         schedules.set(data.id, data);
+      } else if (tool === 'schedule_update') {
+        data = Object.assign(schedules.get(args.id), args);
       } else if (tool === 'schedule_resume') {
         data = schedules.get(args.id);
         data.status = 'active';
@@ -9827,6 +9832,7 @@ function actionsFixture({ now = Date.now(), workflows = {} } = {}) {
   };
   return { run, job, jobs, sha, reads, hostApi, hostCalls, schedules, receipts, github, now: () => now,
     setDecision(value) { decision=value; }, refuseCheckpoint() { writeFailure=true; }, setPlatform(value) { platform=value; },
+    onCreate(fn) { createCheck = fn; },
     advance(ms) { now += ms; }, onRunRead(fn) { beforeRunRead = fn; }, onGet(fn) { beforeGet = fn; }, rejectReads(value) { rateLimited = value; }, setApproval(value) { approval = value; } };
 }
 
@@ -10543,6 +10549,112 @@ test('terminal receipt does not pause a newer attempt or a changed schedule owne
   }
 });
 
+test('Actions follow wakes on App repository events and relaxes its timer only while App delivery is confirmed', async () => {
+  const f = actionsFixture();
+  Object.assign(f.job, { status: 'in_progress', conclusion: null });
+  Object.assign(f.job.steps[0], { status: 'in_progress', conclusion: null });
+  const timers = [];
+  const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi, now: f.now,
+    onTimer(fn, delay) { if (delay === 60000) timers.push(fn); return timers.length; } });
+  const { card_id: id } = (await actionsTool(rt, { repo: 'OCTO/Repo', run_id: 6201, follow: true })).reply.result;
+  const row = f.schedules.get('actions-sch-1');
+  assert.deepEqual(JSON.parse(JSON.stringify(row.webhookTrigger)), { source: { preset: 'github-app', repositories: ['octo/repo'] },
+    events: ['workflow_run.completed', 'check_run.completed'] });
+  assert.deepEqual([row.cronExpr, row.intervalMs], ['*/5 * * * *', 300000]);
+  const poll = async () => (await actionsTool(rt, { card_id: id })).reply.result;
+  const updates = () => f.hostCalls.filter(call => call === 'schedule_update').length;
+  const flush = async () => { for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve)); };
+
+  row.webhookStatus = { receiver: 'cloud', hasSecret: true, connected: false, problem: 'failed' };
+  await poll();
+  assert.equal(updates(), 0, 'unconfirmed delivery keeps five-minute checks');
+  row.webhookStatus = { receiver: 'cloud', hasSecret: true, connected: true };
+  await poll();
+  assert.deepEqual([row.cronExpr, row.intervalMs], ['*/30 * * * *', 1800000]);
+  await poll();
+  assert.equal(updates(), 1);
+
+  // A notice waiting for its delivery receipt keeps the five-minute retries.
+  Object.assign(f.job, { status: 'completed', conclusion: 'failure' });
+  Object.assign(f.job.steps[0], { status: 'completed', conclusion: 'failure' });
+  const pending = (await poll()).pending_notices;
+  assert.deepEqual(pending.map(notice => notice.id), ['1:failure:1']);
+  assert.equal(row.intervalMs, 300000);
+  f.receipts.push({ status: 'success', scheduleId: row.id, sessionId: 's1', resultText: pending.map(notice => notice.marker).join(' ') });
+  assert.deepEqual((await poll()).pending_notices, []);
+  assert.equal(row.intervalMs, 1800000);
+
+  // The background observation follows a lost App connection.
+  const decide = (code, at) => f.setDecision({ scheduleId: row.id, lastResult: { code, reason: code === 1 ? 'rule or observation failed' : 'idle', at },
+    allowed: [], filtered: [], uncertain: [] });
+  const tick = async () => { assert.equal(timers.length, 1); timers.shift()(); await flush(); };
+  row.webhookStatus = { receiver: 'cloud', hasSecret: true, connected: false, problem: 'failed' };
+  decide(2, 1);
+  await tick();
+  assert.deepEqual([row.cronExpr, row.intervalMs], ['*/5 * * * *', 300000]);
+
+  // Without a new check, the idle watch rereads delivery at most every five minutes.
+  row.webhookStatus = { receiver: 'cloud', hasSecret: true, connected: true };
+  await tick();
+  assert.equal(row.intervalMs, 1800000);
+  row.webhookStatus = { receiver: 'cloud', hasSecret: true, connected: false, problem: 'failed' };
+  await tick();
+  assert.equal(row.intervalMs, 1800000);
+  f.advance(300000);
+  await tick();
+  assert.equal(row.intervalMs, 300000);
+
+  // A failed check keeps five-minute retries until a check succeeds again.
+  row.webhookStatus = { receiver: 'cloud', hasSecret: true, connected: true };
+  decide(1, 2);
+  await tick();
+  assert.equal(row.intervalMs, 300000);
+  decide(2, 3);
+  await tick();
+  assert.equal(row.intervalMs, 1800000);
+
+  // An interval chosen in Automation is left alone, even one of the managed values.
+  Object.assign(row, { cronExpr: '*/5 * * * *', intervalMs: 300000 });
+  const before = updates();
+  await poll();
+  f.advance(300000);
+  await tick();
+  assert.equal(updates(), before);
+  assert.equal(row.intervalMs, 300000);
+});
+
+test('Actions follow keeps timed checks when the host does not accept App repository events', async () => {
+  const rejections = [
+    { errorCode: 'INVALID_ARGS', message: 'Invalid arguments',
+      data: { validation_errors: [{ code: 'unrecognized_keys', keys: ['webhookTrigger'], path: [] }] } },
+    { errorCode: 'INVALID_ARGS', message: 'Invalid arguments',
+      data: { validation_errors: [{ code: 'unrecognized_keys', keys: ['repositories'], path: ['webhookTrigger', 'source'] }] } },
+    { errorCode: 'INVALID_PARAMS', message: 'unsupported GitHub App event filter' },
+  ];
+  for (const rejection of rejections) {
+    const f = actionsFixture();
+    const created = [];
+    f.onCreate(args => { created.push(args); return args.webhookTrigger ? rejection : null; });
+    const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi, now: f.now });
+    const out = (await actionsTool(rt, { repo: 'octo/repo', run_id: 6201, follow: true })).reply.result;
+    assert.equal(out.follow_state, 'active', rejection.message);
+    assert.equal(created.length, 2, rejection.message);
+    const row = f.schedules.get('actions-sch-1');
+    assert.equal(row.webhookTrigger, undefined);
+    assert.deepEqual([row.cronExpr, row.intervalMs], ['*/5 * * * *', 300000]);
+    row.webhookStatus = { receiver: 'cloud', hasSecret: true, connected: true };
+    await actionsTool(rt, { card_id: out.card_id });
+    assert.equal(f.hostCalls.includes('schedule_update'), false, rejection.message);
+  }
+  const f = actionsFixture();
+  let creates = 0;
+  f.onCreate(() => { creates++; return { errorCode: 'INTERNAL', message: 'storage unavailable' }; });
+  const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi, now: f.now });
+  const out = (await actionsTool(rt, { repo: 'octo/repo', run_id: 6201, follow: true })).reply.result;
+  assert.equal(out.following, false);
+  assert.equal(creates, 1, 'other create failures are not retried');
+});
+
 test('Actions explains background approval at start and keeps pending facts without an authorized receipt', async () => {
   const f = actionsFixture();
   const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi, now: f.now });
@@ -10847,4 +10959,22 @@ process.stdout.write('HTTP/2 200 OK\\r\\ncontent-type: application/json\\r\\n\\r
   assert.equal(read().allowed.length,0);
   assert.deepEqual(read().uncertain.map(e=>e.id),[id]);
   invoke(2,/delivery uncertain/);
+
+  // App repository events: a complete batch for other commits skips without a GitHub read.
+  const push = (...shas) => ({ ...tick, webhook: { omitted: 0, events: shas.map((headSha, index) => ({ deliveryId: 'd' + index,
+    event: 'check_run', action: 'completed', receivedAt: 1, repository: 'octo/repo', ...(headSha ? { headSha } : {}) })) } });
+  const other = 'b'.repeat(40);
+  const settled = JSON.stringify(read());
+  run.id = 999; // any GitHub read would now fail the check
+  invoke(2, /unrelated event/, [], push(other, other));
+  run.id = 42;
+  assert.equal(JSON.stringify(read()), settled, 'an unrelated batch records nothing');
+  invoke(2, /delivery uncertain/, [], push(other, sha.toUpperCase()));
+  invoke(2, /delivery uncertain/, [], push(other, undefined));
+  invoke(2, /delivery uncertain/, [], { ...tick, webhook: { ...push(other).webhook, omitted: 3 } });
+  // A notice waiting for its retry still uses the round.
+  cfg.scheduleId = tick.scheduleId = 'push-schedule';
+  run.run_attempt = 6; run.conclusion = 'failure';
+  invoke(0, /allowed/, [], push(sha));
+  invoke(2, /awaiting receipt/, [], push(other));
 });

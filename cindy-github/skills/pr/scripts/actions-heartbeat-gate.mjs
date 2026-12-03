@@ -13,6 +13,14 @@ function status(row) {
   return row.status === 'completed' ? row.conclusion : row.status;
 }
 
+// Repository events only ring the doorbell. A complete batch whose events all
+// name other commits cannot change this run, so it needs no GitHub read.
+function otherCommitsOnly(webhook, sha) {
+  const events = webhook && Array.isArray(webhook.events) ? webhook.events : [];
+  return events.length > 0 && !webhook.omitted && events.every(event =>
+    typeof event?.headSha === 'string' && event.headSha !== '' && event.headSha.toLowerCase() !== sha.toLowerCase());
+}
+
 async function observe(checkpoint) {
   const target = 'https://api.github.com/repos/' + checkpoint.repo + '/actions/runs/' + checkpoint.runId;
   const get = address => ghJson(address, { retries: 0, fatalExit: false, includeHeaders: true });
@@ -66,6 +74,11 @@ async function applySubscription(checkpoint, payload) {
   record.uncertain = (record.uncertain || []).filter(event => !handled.has(event.id));
   record.attempts ||= {};
   for (const id of handled) delete record.attempts[id];
+  // Retries and undecided candidates still use this round.
+  if (!diagnostic && !record.allowed.length && !(record.undecided || []).length &&
+      !(checkpoint.pendingEvents || []).length && otherCommitsOnly(payload.webhook, checkpoint.sha)) {
+    return [2, 'unrelated event'];
+  }
   try {
     const rest = readSharedRateLimit(stateDir, now, 'rest');
     if (rest) return [2, 'REST backoff until ' + new Date(rest.until).toISOString()];
