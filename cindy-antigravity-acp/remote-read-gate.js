@@ -42,6 +42,9 @@ const READ_GATE_CURL_FILE = 'cindy-read-gate.curl';
 const READ_GATE_CONFIG_FILE = 'cindy-read-gate.json';
 const READ_GATE_SCRIPT_FILE = 'cindy-read-gate.cjs';
 const GATE_PATH = '/read-file-gate';
+const ALLOW_TOKEN = 'cindy-read-allowed';
+const ALLOW_RESPONSE = `${ALLOW_TOKEN}\r\n`;
+const ALLOW_HOOK_JSON = JSON.stringify({ decision: 'allow' });
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_PATH_LENGTH = 4096;
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -341,8 +344,8 @@ process.stdin.on('end', () => {
     const out = [];
     res.on('data', (c) => out.push(c));
     res.on('end', () => {
-      if (res.statusCode !== 200 || out.length === 0) process.exit(1);
-      process.stdout.write(Buffer.concat(out));
+      if (res.statusCode !== 200 || Buffer.concat(out).toString() !== ${JSON.stringify(ALLOW_RESPONSE)}) process.exit(1);
+      process.stdout.write(${JSON.stringify(ALLOW_HOOK_JSON + '\n')});
     });
   });
   req.on('timeout', () => { req.destroy(); process.exit(1); });
@@ -370,7 +373,11 @@ function writeReadGateHookAssets(agentsDir, { url, token, runner, denyFile, plat
       '',
     ].join('\n');
     fs.writeFileSync(path.join(agentsDir, READ_GATE_CURL_FILE), curlConfig, { encoding: 'utf8', mode: 0o600 });
-    return `${runner.command} -K ${READ_GATE_CURL_FILE} --data-binary @- || ${fallback}`;
+    const curl = `${runner.command} -q -K ${READ_GATE_CURL_FILE} --data-binary @-`;
+    if (platform === 'win32') {
+      return `${curl} | "%SystemRoot%\\System32\\findstr.exe" /x /l /c:${ALLOW_TOKEN} >nul && echo ${ALLOW_HOOK_JSON} || ${fallback}`;
+    }
+    return `decision=$(${curl}) && [ "$decision" = "$(printf '${ALLOW_TOKEN}\\r')" ] && printf '%s\\n' '${ALLOW_HOOK_JSON}' || ${fallback}`;
   }
   if (runner.kind === 'node') {
     fs.writeFileSync(
@@ -401,16 +408,20 @@ function createReadFileGate({ getAppDataDir, getActiveSessionId, denyReason, run
   const sockets = new Set();
   let closed = false;
 
-  const respondJson = (res, status, body) => {
+  const respond = (res, status, body) => {
     if (res.destroyed || res.writableEnded) return;
-    res.writeHead(status, { 'content-type': 'application/json', connection: 'close' });
+    res.writeHead(status, {
+      'content-type': status === 200 ? 'text/plain' : 'application/json',
+      'content-length': Buffer.byteLength(body),
+      connection: 'close',
+    });
     res.end(body);
   };
 
   const server = http.createServer((req, res) => {
     if (closed || req.method !== 'POST' || req.url !== GATE_PATH || !tokenMatches(req.headers.authorization, token)) {
       req.resume();
-      respondJson(res, 403, denyBody);
+      respond(res, 403, denyBody);
       return;
     }
     const chunks = [];
@@ -421,7 +432,7 @@ function createReadFileGate({ getAppDataDir, getActiveSessionId, denyReason, run
       size += chunk.length;
       if (size > MAX_BODY_BYTES) {
         rejected = true;
-        respondJson(res, 413, denyBody);
+        respond(res, 413, denyBody);
         req.destroy();
         return;
       }
@@ -433,7 +444,7 @@ function createReadFileGate({ getAppDataDir, getActiveSessionId, denyReason, run
       try {
         parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       } catch {
-        respondJson(res, 200, denyBody);
+        respond(res, 400, denyBody);
         return;
       }
       const verdict = evaluateReadFileHookPayload(parsed, {
@@ -442,10 +453,11 @@ function createReadFileGate({ getAppDataDir, getActiveSessionId, denyReason, run
         denyReason,
         platform,
       });
-      respondJson(res, 200, `${JSON.stringify(verdict)}\n`);
+      if (verdict.decision === 'allow') respond(res, 200, ALLOW_RESPONSE);
+      else respond(res, 403, denyBody);
     });
     req.on('error', () => {
-      if (!rejected) respondJson(res, 200, denyBody);
+      if (!rejected) respond(res, 400, denyBody);
     });
   });
 

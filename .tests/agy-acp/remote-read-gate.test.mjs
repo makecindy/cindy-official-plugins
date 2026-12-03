@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import { exec } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,8 +17,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..', 'cindy-antigravity-acp');
-const gate = require(path.join(root, 'remote-read-gate.js'));
+const gate = require('../../cindy-antigravity-acp/remote-read-gate.js');
 
 const DENY_REASON = 'Blocked by remote workspace policy.';
 
@@ -77,8 +77,11 @@ test('isAllowedOffloadedReadPath allows only verified current-session and subage
   const arbitraryStepFile = fx.writeFile(`brain/${sid}/.system_generated/steps/4/secret.env`, 'SECRET=1');
   const hostSecret = path.join(fx.base, 'host-secret.txt');
   fs.writeFileSync(hostSecret, 'TOP_SECRET');
-  const symlinkMedia = path.join(path.dirname(png.real), 'media_9.png');
-  fs.symlinkSync(hostSecret, symlinkMedia);
+  const linkedStepMedia = path.join(path.dirname(path.dirname(png.linked)), '9', 'media_0.png');
+  const outsideStep = path.join(fx.base, 'outside-step');
+  fs.mkdirSync(outsideStep);
+  fs.writeFileSync(path.join(outsideStep, 'media_0.png'), 'outside bytes');
+  fs.symlinkSync(outsideStep, path.dirname(linkedStepMedia), process.platform === 'win32' ? 'junction' : 'dir');
 
   // Allowed: linked launch path, real path, file:// URI, hashed media name, mp4, output.txt
   for (const filePath of [
@@ -137,7 +140,7 @@ test('isAllowedOffloadedReadPath allows only verified current-session and subage
     ['nested subdirectory in step', { filePath: nested.linked, conversationId: sid, rootConversationId: sid }],
     ['non-offload filename in step', { filePath: arbitraryStepFile.linked, conversationId: sid, rootConversationId: sid }],
     ['host file outside brain', { filePath: hostSecret, conversationId: sid, rootConversationId: sid }],
-    ['symlink leaf escaping step dir', { filePath: path.join(path.dirname(png.linked), 'media_9.png'), conversationId: sid, rootConversationId: sid }],
+    ['symlink step escaping offload dir', { filePath: linkedStepMedia, conversationId: sid, rootConversationId: sid }],
     ['dot-dot traversal to host secret', { filePath: path.join(path.dirname(png.linked), '../../../../../../host-secret.txt'), conversationId: sid, rootConversationId: sid }],
     ['non-existent file probe', { filePath: path.join(path.dirname(png.linked), 'media_404.png'), conversationId: sid, rootConversationId: sid }],
     ['relative path', { filePath: 'steps/4/media_0.png', conversationId: sid, rootConversationId: sid }],
@@ -145,6 +148,11 @@ test('isAllowedOffloadedReadPath allows only verified current-session and subage
     ['no activeSessionId yet', { filePath: png.linked, activeSessionId: null, conversationId: sid, rootConversationId: sid }],
     ['unsafe sessionId', { filePath: png.linked, activeSessionId: '../escape', conversationId: '../escape', rootConversationId: '../escape' }],
   ];
+  if (process.platform !== 'win32') {
+    const linkedLeaf = path.join(path.dirname(png.linked), 'media_9.png');
+    fs.symlinkSync(hostSecret, linkedLeaf);
+    deniedCases.push(['symlink leaf escaping step dir', { filePath: linkedLeaf, conversationId: sid, rootConversationId: sid }]);
+  }
   for (const [label, extra] of deniedCases) {
     assert.equal(gate.isAllowedOffloadedReadPath({
       appDataDir: fx.realAppData,
@@ -229,7 +237,7 @@ test('detectReadGateRunner selects curl first, falls back to node, and fails clo
   }), null);
 });
 
-test('loopback read_file gate works end-to-end with curl and node runners, ignores proxies, and fails closed on shutdown', async (t) => {
+test('loopback read_file gate only allows explicit approvals and ignores user curl configuration', async (t) => {
   const fx = createBrainFixture(t);
   const sid = 'sess-live-1';
   const png = fx.writeFile(`brain/${sid}/.system_generated/steps/4/media_0.png`, 'png');
@@ -240,6 +248,26 @@ test('loopback read_file gate works end-to-end with curl and node runners, ignor
   const runners = [{ kind: 'node', bin: process.execPath }];
   const detected = gate.detectReadGateRunner();
   if (detected && detected.kind === 'curl') runners.unshift(detected);
+
+  const curlHome = path.join(fx.base, 'curl home');
+  fs.mkdirSync(curlHome);
+  const curlConfigName = process.platform === 'win32' ? '_curlrc' : '.curlrc';
+  fs.writeFileSync(path.join(curlHome, curlConfigName), 'header = "X-Cindy-Test-Config: loaded"\n');
+  let responseBody = '';
+  let receivedConfigHeader;
+  let requestCount = 0;
+  const invalidGate = http.createServer((req, res) => {
+    requestCount += 1;
+    receivedConfigHeader = req.headers['x-cindy-test-config'];
+    req.resume();
+    res.setHeader('Connection', 'close');
+    res.end(responseBody);
+  });
+  t.after(() => invalidGate.close());
+  await new Promise((resolve, reject) => {
+    invalidGate.once('error', reject);
+    invalidGate.listen(0, '127.0.0.1', resolve);
+  });
 
   for (const runner of runners) {
     let activeSessionId = null;
@@ -292,5 +320,20 @@ test('loopback read_file gate works end-to-end with curl and node runners, ignor
     serverGate.close();
     const afterClose = await runShellCommand(cmd, agentsDir, payload);
     assert.deepEqual(JSON.parse(afterClose.stdout), { decision: 'deny', reason: DENY_REASON });
+
+    const invalidCommand = gate.writeReadGateHookAssets(agentsDir, {
+      ...cfg,
+      url: `http://127.0.0.1:${invalidGate.address().port}`,
+      denyFile: 'cindy-deny.json',
+    });
+    for (const body of ['', 'unrecognized response\r\n']) {
+      responseBody = body;
+      const expectedRequestCount = requestCount + 1;
+      const invalid = await runShellCommand(invalidCommand, agentsDir, payload, { CURL_HOME: curlHome });
+      assert.equal(invalid.code, 0);
+      assert.deepEqual(JSON.parse(invalid.stdout), { decision: 'deny', reason: DENY_REASON });
+      assert.equal(requestCount, expectedRequestCount);
+      assert.equal(receivedConfigHeader, undefined);
+    }
   }
 });
