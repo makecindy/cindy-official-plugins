@@ -21,7 +21,7 @@ function harness({ accepted = true, openDuringCall = true, confirmation = { ok: 
     node: {
       async request(frame) {
         calls.push(['node', frame]);
-        if (frame.method === 'artifact/call' && nodeResponse) return nodeResponse();
+        if (frame.method.startsWith('artifact/') && nodeResponse) return nodeResponse(frame);
         if (frame.method === 'artifact/call' && openDuringCall) {
           await onMessage({
             type: 'event', name: 'node-notification', method: 'artifact/open',
@@ -33,7 +33,7 @@ function harness({ accepted = true, openDuringCall = true, confirmation = { ok: 
     },
   };
   runInNewContext(source, {
-    cindy, crypto: webcrypto,
+    cindy, crypto: webcrypto, TextEncoder,
     fetch: async () => ({ ok: true, json: async () => ({ runtimeScope: 'a-state' }) }),
   });
   return { calls, onMessage };
@@ -119,7 +119,7 @@ test('a read that fails after lookup still returns pending feedback', async () =
   assert.deepEqual(reply.result.messages, messages);
 });
 
-test('a host rejection reports that an oversized publish did not execute', async () => {
+test('a host rejection reports that a publish did not execute', async () => {
   const reason = 'params 不能超过 262144 字节';
   const { calls, onMessage } = harness({ nodeResponse: () => ({
     ok: false, errorCode: 'INVALID_REQUEST', message: reason,
@@ -127,7 +127,7 @@ test('a host rejection reports that an oversized publish did not execute', async
   await onMessage({
     type: 'tool-call', tool: 'artifact', callId: 'publish', args: {
       action: 'publish', url: 'open-artifact://artifact/art_test',
-      files: { 'image.png': { content: 'x'.repeat(262144), encoding: 'base64' } },
+      files: { 'index.html': 'hello' },
       session_context: { session_id: 'task-one', workdir: '/project', workdir_is_local: true },
     },
   });
@@ -135,6 +135,63 @@ test('a host rejection reports that an oversized publish did not execute', async
   assert.equal(reply.errorCode, 'ARTIFACT_WRITE_NOT_EXECUTED');
   assert.equal(reply.result.executionStatus, 'not_executed');
   assert.equal(reply.message, reason);
+});
+
+test('large publish and batch calls stay below the host frame limit and dispatch once', async () => {
+  const url = 'open-artifact://artifact/art_test';
+  const cases = [
+    ['artifact', { action: 'publish', url, files: {
+      'image.png': { content: Buffer.alloc(250000, 1).toString('base64'), encoding: 'base64' },
+    } }],
+    ['artifact_data', { action: 'batch', url, writes: [
+      { op: 'set', path: 'items/first', data: { text: '"\0😃中'.repeat(22000) } },
+      { op: 'set', path: 'items/second', data: { text: '第二条' } },
+    ] }],
+  ];
+  for (const [tool, args] of cases) {
+    const parts = [];
+    const { calls, onMessage } = harness({ nodeResponse: frame => {
+      assert.ok(Buffer.byteLength(JSON.stringify(frame.params)) <= 256 * 1024);
+      if (frame.method === 'artifact/args-part') {
+        assert.equal(frame.params.index, parts.length);
+        parts.push(frame.params);
+        return { ok: true, result: true };
+      }
+      assert.equal(frame.method, 'artifact/call');
+      assert.equal(frame.params.args, undefined);
+      assert.equal(frame.params.argsTransfer, parts[0].transfer);
+      assert.ok(parts.every(part => part.parts === parts.length && part.transfer === frame.params.argsTransfer));
+      assert.deepEqual(JSON.parse(parts.map(part => part.content).join('')), args);
+      return { ok: true, result: { changed: true } };
+    } });
+    await onMessage({
+      type: 'tool-call', tool, callId: 'large-write', args: {
+        ...args, session_context: { session_id: 'task-one', workdir: '/project', workdir_is_local: true },
+      },
+    });
+    assert.ok(parts.length > 1);
+    assert.equal(calls.filter(([kind, frame]) => kind === 'node' && frame.method === 'artifact/call').length, 1);
+    assert.equal(calls.at(-1)[1].result.executionStatus, 'completed');
+  }
+});
+
+test('an interrupted transfer is discarded before any write is dispatched', async () => {
+  const { calls, onMessage } = harness({ nodeResponse: frame => {
+    if (frame.method === 'artifact/args-part' && frame.params.index === 1) {
+      return { ok: false, message: 'Worker stopped during transfer' };
+    }
+    return { ok: true, result: true };
+  } });
+  await onMessage({
+    type: 'tool-call', tool: 'artifact', callId: 'interrupted', args: {
+      action: 'publish', url: 'open-artifact://artifact/art_test', files: { 'large.txt': 'x'.repeat(300000) },
+      session_context: { session_id: 'task-one', workdir: '/project', workdir_is_local: true },
+    },
+  });
+  assert.deepEqual(calls.filter(([kind]) => kind === 'node').map(([, frame]) => frame.method),
+    ['artifact/args-part', 'artifact/args-part', 'artifact/args-discard']);
+  assert.equal(calls.at(-1)[1].errorCode, 'ARTIFACT_WRITE_NOT_EXECUTED');
+  assert.equal(calls.at(-1)[1].message, 'Worker stopped during transfer');
 });
 
 test('local write failures show the underlying reason without inviting an unsafe retry', async () => {
@@ -282,7 +339,7 @@ test('a wake acknowledges queue acceptance and retains the same request key on r
   }
 });
 
-test('the worker returns pending comments immediately and waits only when none are available', { timeout: 5000 }, async t => {
+async function startWorker(t, adapter) {
   const { spawn } = await import('node:child_process');
   const { copyFile, mkdir, mkdtemp, writeFile } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
@@ -299,7 +356,33 @@ test('the worker returns pending comments immediately and waits only when none a
     await copyFile(new URL(file, plugin), join(fixture, file));
   }
   await writeFile(join(fixture, 'vendor', 'runtime-integrity.json'), '{}');
-  await writeFile(join(fixture, 'vendor', 'adapter.mjs'), `
+  await writeFile(join(fixture, 'vendor', 'adapter.mjs'), adapter);
+  const worker = spawn(process.execPath, [join(fixture, 'node', 'worker.cjs')], {
+    env: { ...process.env, HOME: fixture, USERPROFILE: fixture },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const lines = createInterface({ input: worker.stdout });
+  t.after(() => {
+    lines.close();
+    worker.stdin.end();
+    worker.kill();
+  });
+  const replies = lines[Symbol.asyncIterator]();
+  let requestId = 0;
+  async function rpc(method, params) {
+    const id = ++requestId;
+    worker.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    const reply = await replies.next();
+    assert.equal(reply.done, false);
+    const frame = JSON.parse(reply.value);
+    assert.equal(frame.id, id);
+    return frame;
+  }
+  return { rpc, scope, fixture };
+}
+
+test('the worker returns pending comments immediately and waits only when none are available', { timeout: 5000 }, async t => {
+  const { rpc, scope, fixture } = await startWorker(t, `
     export function createHarness() {
       let reconnectInbox = [];
       return {
@@ -328,26 +411,8 @@ test('the worker returns pending comments immediately and waits only when none a
       };
     }
   `);
-  const worker = spawn(process.execPath, [join(fixture, 'node', 'worker.cjs')], {
-    env: { ...process.env, HOME: fixture, USERPROFILE: fixture },
-    stdio: ['pipe', 'pipe', 'inherit'],
-  });
-  const lines = createInterface({ input: worker.stdout });
-  t.after(() => {
-    lines.close();
-    worker.stdin.end();
-    worker.kill();
-  });
-  const replies = lines[Symbol.asyncIterator]();
-  let requestId = 0;
   async function request(session, tool, args) {
-    const id = ++requestId;
-    const params = { scope, session, workspace: fixture, tool, args };
-    worker.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'artifact/call', params }) + '\n');
-    const reply = await replies.next();
-    assert.equal(reply.done, false);
-    const frame = JSON.parse(reply.value);
-    assert.equal(frame.id, id);
+    const frame = await rpc('artifact/call', { scope, session, workspace: fixture, tool, args });
     assert.equal(frame.error, undefined);
     return frame.result;
   }
@@ -361,6 +426,39 @@ test('the worker returns pending comments immediately and waits only when none a
   assert.deepEqual(await wait('another-task'), { messages: [], timedOut: true });
   assert.deepEqual(await wait('reconnect'), { messages: ['Comment parked on reattach'] });
   assert.deepEqual(await wait('reconnect'), { messages: [], timedOut: true });
+});
+
+test('the worker applies only complete transfers from the issuing session and consumes them once', { timeout: 5000 }, async t => {
+  const { rpc, scope, fixture } = await startWorker(t, `
+    export function createHarness() {
+      return {
+        async call(tool, args, caller) {
+          if (args.action === 'list') return { artifacts: [{ url: 'open-artifact://artifact/art_test', root: caller.workspace }] };
+          return { tool, args };
+        },
+        async attach() { return { inbox: [] }; },
+        close() {},
+      };
+    }
+  `);
+  const transfer = '00000000-0000-4000-8000-000000000001';
+  const session = 'task-a';
+  const args = { action: 'batch', url: 'open-artifact://artifact/art_test', writes: [
+    { op: 'set', path: 'items/one', data: { value: '😃中文' } },
+  ] };
+  const json = JSON.stringify(args);
+  const split = json.indexOf('😃') + 1;
+  const start = { transfer, session, parts: 2, index: 0, content: json.slice(0, split) };
+  const finish = { ...start, index: 1, content: json.slice(split) };
+  const call = { scope, session, workspace: fixture, tool: 'ArtifactData',
+    argsTransfer: transfer, statusField: 'executionStatus' };
+  assert.equal((await rpc('artifact/args-part', start)).result, true);
+  assert.equal((await rpc('artifact/call', call)).error.data.executionStatus, 'not_executed');
+  assert.equal((await rpc('artifact/args-part', start)).result, true);
+  assert.equal((await rpc('artifact/args-part', finish)).result, true);
+  assert.equal((await rpc('artifact/call', { ...call, session: 'task-b' })).error.data.executionStatus, 'not_executed');
+  assert.deepEqual((await rpc('artifact/call', call)).result, { tool: 'ArtifactData', args });
+  assert.equal((await rpc('artifact/call', call)).error.data.executionStatus, 'not_executed');
 });
 
 test('workspace paths resolve to authorized local files, including through symlinks', async () => {

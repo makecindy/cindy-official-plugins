@@ -8,6 +8,9 @@ const writeActions = {
   artifact_data: new Set(['set', 'update', 'delete', 'str_replace', 'batch']),
   artifact_comments: new Set(['reply', 'resolve', 'reopen']),
 };
+const maxNodeRequestBytes = 256 * 1024;
+const argsPartChars = 32 * 1024;
+const maxArgsChars = 8 * 1024 * 1024;
 let ownerScope;
 
 function getScope() {
@@ -33,6 +36,32 @@ function getScope() {
 
 function request(method, params, options = {}) {
   return cindy.node.request({ method, params, ...options });
+}
+
+async function stageWriteArgs(params) {
+  if (!((params.tool === 'Artifact' && params.args.url && (params.args.action ?? 'publish') === 'publish') ||
+        (params.tool === 'ArtifactData' && params.args.action === 'batch'))) return params;
+  const requestJson = JSON.stringify(params);
+  if (requestJson.length <= maxNodeRequestBytes && new TextEncoder().encode(requestJson).length <= maxNodeRequestBytes) return params;
+
+  const { args, ...call } = params;
+  const json = JSON.stringify(args);
+  if (json.length > maxArgsChars) throw new Error('This artifact write exceeds the supported input size.');
+  const transfer = crypto.randomUUID();
+  const parts = Math.ceil(json.length / argsPartChars);
+  // Even a part that needs six bytes per character after JSON escaping fits in one Node request.
+  try {
+    for (let index = 0; index < parts; index++) {
+      const content = json.slice(index * argsPartChars, (index + 1) * argsPartChars);
+      const result = await request('artifact/args-part', { transfer, session: call.session, index, parts, content });
+      if (!result?.ok) throw new Error(result?.message ?? 'Open Artifact could not transfer the write input.');
+    }
+  } catch (error) {
+    // The worker also expires incomplete transfers when the caller goes away.
+    void request('artifact/args-discard', { transfer, session: call.session }).catch(() => {});
+    throw error;
+  }
+  return { ...call, argsTransfer: transfer };
 }
 
 async function answerHost({ method, params }) {
@@ -104,12 +133,14 @@ cindy.onHostMessage(async msg => {
   let forwarded = false;
   try {
     const scope = await getScope();
-    forwarded = true;
-    result = await request('artifact/call', {
+    const params = await stageWriteArgs({
       scope, session, workspace: ctx.workdir, tool: tools[msg.tool], args, statusField,
-    }, longWait ? { timeoutMs: 120000, maxTotalMs: 630000 } : { timeoutMs: 120000 });
-  } catch {
-    result = null;
+    });
+    forwarded = true;
+    result = await request('artifact/call', params,
+      longWait ? { timeoutMs: 120000, maxTotalMs: 630000 } : { timeoutMs: 120000 });
+  } catch (error) {
+    result = !forwarded && error instanceof Error ? { message: error.message } : null;
   } finally {
     if (progress !== undefined) clearInterval(progress);
   }

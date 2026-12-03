@@ -1143,7 +1143,7 @@ test('the 2026.11.4 sync keeps H5 creation, level upgrade and qualification boun
   // Qualification: the unavailable warning is not an all-clear, must-level is
   // derived from the saved identity, and small-game material is not filed here.
   assert.match(qualification, /H5、Spark、Tap 小游戏的隐私与 ICP/);
-  assert.match(qualification, /不能用 `qualification save-draft` 代替/);
+  assert.match(qualification, /创意工坊升级使用 app-edit 手册的升级隐私流程/);
   assert.match(qualDraft, /## 小游戏域材料边界/);
   assert.match(qualDraft, /## 创建类型声明与恢复/);
 
@@ -1181,7 +1181,7 @@ test('the 2026.11.4 sync keeps H5 creation, level upgrade and qualification boun
   assert.doesNotMatch(execRules, /未认证时按服务端 blocker 停止提审/);
 
   assert.match(shared, /## 面向用户的用语/);
-  assert.match(shared, /默认使用中文业务表达/);
+  assert.match(shared, /使用对方的语言/);
   assert.match(shared, /不得夹带字段名、状态码/);
   assert.doesNotMatch(uploadImage, /DC「权限管理/);
 });
@@ -1227,7 +1227,7 @@ test('the 2026.11.6 sync keeps material handoff, empty-matrix and draft idempote
   // through dedicated commands, and the returned facts decide the next step.
   assert.match(qualification, /material-handoff-resume\.md/, 'the domain manual must link the handoff reference');
   assert.match(handoff, /^# 全类型资料交接与接续/);
-  assert.match(handoff, /get-mini-app-privacy-progress/);
+  assert.match(handoff, /get-privacy-progress/);
   assert.match(handoff, /get-mini-app-filing-progress/);
   assert.match(handoff, /saved_editable_draft_required/);
   assert.match(handoff, /ICP_RECORD_UPDATE_UNSUPPORTED/);
@@ -1236,7 +1236,7 @@ test('the 2026.11.6 sync keeps material handoff, empty-matrix and draft idempote
   assert.match(qualDraft, /已确认可公开展示的非敏感图片材料/, 'private material never uses the public asset upload');
   assert.match(qualMaterials, /私密文件不得进入公开素材库/);
   assert.match(qualMaterials, /DOC\/DOCX 不在文件类型枚举中/);
-  assert.match(qualLifecycle, /## 小游戏隐私与备案/);
+  assert.match(qualLifecycle, /## H5、Spark 和 Tap 小游戏的隐私与备案/);
   assert.match(qualLifecycle, /独立隐私快照、备案快照和 assessment 快照互不替换/);
   assert.match(qualification, /完成后 CLI 查询确认/, 'a developer-site age-grade action is confirmed by a read');
 
@@ -1250,7 +1250,7 @@ test('the 2026.11.6 sync keeps material handoff, empty-matrix and draft idempote
   // The recovery is itself a write: the plugin rejects a call with neither
   // `dry_run` nor `yes` (CONFIRM_REQUIRED), so the example has to carry the
   // preview gate and the confirmed write on the same intent key.
-  const saveTypeExample = diagnostics.split('\n').find((line) => line.includes('save-qualification-draft"'));
+  const saveTypeExample = diagnostics.split('\n').find((line) => line.includes('save-draft"'));
   assert.ok(saveTypeExample, 'the empty-matrix branch must show the package-type save call');
   assert.ok(saveTypeExample.includes('dry_run:true'), 'the package-type save example must preview before writing');
   assert.ok(saveTypeExample.includes('yes:true'), 'the package-type save example must show the confirmed write');
@@ -2075,7 +2075,7 @@ test('the 2026.11.16 sync keeps recovery, image metadata and card plans on the p
   // State-class failures get one routing page instead of ad-hoc retries.
   assert.match(suite, /prerequisite-recovery\.md/, 'the suite entry must route to the recovery page');
   assert.match(identity, /prerequisite-recovery\.md/, 'identity must reach the recovery page');
-  for (const key of ['api/failed_precondition', 'QUALIFICATION_DOMAIN_UNSUPPORTED', '发布额度不足', '国内隐私维护资格']) {
+  for (const key of ['api/failed_precondition', 'QUALIFICATION_DOMAIN_UNSUPPORTED', '发布额度不足', '游戏暂时无法使用独立隐私声明']) {
     assert.match(prerequisite, new RegExp(key), `the recovery matrix must cover ${key}`);
   }
   assert.doesNotMatch(prerequisite, /taptap-cli (?!update\b)[a-z]/, 'the recovery page must stay on the call_tool path');
@@ -2114,7 +2114,7 @@ test('the 2026.11.16 sync keeps recovery, image metadata and card plans on the p
 
   // Qualification hides internal keys and needs explicit package types for AI.
   const analysis = read('taptap-suite/references/taptap-qualification/references/qualification-analysis.md');
-  assert.match(analysis, /## 缺口输出格式/, 'gap output maps subjects to Chinese names');
+  assert.match(analysis, /## 资质名称与审核进度/, 'gap output maps subjects to Chinese names');
   assert.match(analysis, /privacy-compliance/, 'the subject map must cover privacy');
   assert.match(qualification, /也必须在 `aigc_qualification.package_types` 声明适用包体/, 'AI declaration needs package types');
   assert.match(handoff, /回执里的 `h5VersionId`/, 'the privacy version id source is named');
@@ -2248,5 +2248,60 @@ test('the 2026.11.27 sync adds member management and the shortened review flow',
       `${locale} metadata must mention member management`,
     );
   }
+});
+
+test('the 2026.12.1 sync adds readiness, account profiles and the privacy flow', () => {
+  // Upstream v2026.12.1 adds app +readiness, account profiles, a direct
+  // --dev-id/--app-id path for single-game queries, and an independent privacy
+  // declaration flow for H5/Spark/mini-games. Each changes what the agent must
+  // do before submitting or reporting status, so the bundled manual has to
+  // carry the contract instead of leaving the old analyze-status path.
+  const manualRoot = path.join(root, 'taptap-cli', 'manual');
+  const read = (relative) => fs.readFileSync(path.join(manualRoot, relative), 'utf8');
+  const suite = read('taptap-suite/MANUAL.md');
+  const shared = read('taptap-suite/references/shared-execution.md');
+  const identity = read('taptap-suite/references/taptap-identity/MANUAL.md');
+  const appEdit = read('taptap-suite/references/taptap-app-edit/MANUAL.md');
+  const audit = read('taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md');
+  const fields = read('taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md');
+  const qualification = read('taptap-suite/references/taptap-qualification/MANUAL.md');
+  const analysis = read('taptap-suite/references/taptap-qualification/references/qualification-analysis.md');
+  const draft = read('taptap-suite/references/taptap-qualification/references/qualification-draft.md');
+  const handoff = read('taptap-suite/references/taptap-qualification/references/material-handoff-resume.md');
+  const ingest = read('taptap-suite/references/taptap-materials/references/asset-library-ingest.md');
+
+  // Whole-listing readiness is a first-class call, not a collection of reads.
+  assert.match(suite, /app \+readiness/, 'the entry must route readiness checks');
+  assert.match(appEdit, /app \+readiness/, 'app-edit must name the readiness call');
+  assert.match(audit, /#### 查看整版准备情况/, 'readiness needs its own section');
+  assert.match(audit, /with_precheck/, 'the full precheck switch must be documented');
+  assert.match(audit, /submission\.can_submit/, 'null readiness must be explained');
+  assert.match(audit, /review\.preaudit/, 'preaudit is separate from qualification progress');
+
+  // Account profiles are user-visible and must not be switched autonomously.
+  assert.match(identity, /profile list/);
+  assert.match(identity, /profile use/);
+  assert.match(identity, /不要主动切换、删除或改写用户的默认 profile/);
+  assert.match(identity, /page_navigation/, 'missing public links fall back to a menu path');
+  assert.match(identity, /直接在查询命令上传 `developer_id` 和 `app_id`/);
+  assert.match(workerSource, /profile: '查看\/切换 TapTap 账号 profile'/);
+
+  // Qualification uses explicit JSON and the independent privacy flow.
+  assert.match(shared, /qualification get-privacy-progress[^\n]*json:true/);
+  assert.match(shared, /error\.hint` 提供英文恢复步骤/);
+  assert.match(qualification, /qualification get-privacy-progress/);
+  assert.match(qualification, /save-mini-app-no-processing-draft|不处理个人信息/);
+  assert.match(handoff, /## 隐私声明办理流程/);
+  assert.match(handoff, /review_state/);
+  assert.match(handoff, /effective_state/);
+  assert.match(handoff, /prepare-privacy-scan/);
+  assert.match(handoff, /submit-privacy-review/);
+  assert.match(analysis, /## 面向用户的回复/);
+  assert.match(draft, /qualification save-draft/);
+
+  // Text-field module selection and invalid field recovery are explicit.
+  assert.match(fields, /首页推荐语读 `profile-promotion`/);
+  assert.match(fields, /save-changes --dry-run/);
+  assert.match(ingest, /横版和方形宣传图都要展示完整游戏名/);
 });
 

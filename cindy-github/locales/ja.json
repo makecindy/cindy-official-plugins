@@ -1,7 +1,7 @@
 {
   "name": "GitHub",
   "description": "Cindy で GitHub のリポジトリ、Issue、PR、Actions を管理します。PR を作成するときはインタラクティブなカードで提出を手伝い、マージまで CI とレビューを自動でフォローします。この端末の GitHub ログインを使用。github.com に対応。",
-  "whenToUse": "github.com のリポジトリとリンクにだけ使用します（GitLab インスタンスは GitLab）。issue・PR の確認と変更、コードレビュー、PR のマージ、リポジトリ・ブランチ・commit・ファイルの確認、GitHub Actions、release、検索、成果物やログのダウンロードができます。PR を作成するか尋ねるとき、作成後に PR の状態を示すときは PR カードを使います。この端末の GitHub ログインを優先し、予備トークンも設定できます。",
+  "whenToUse": "github.com のリポジトリとリンクに使用します。Issue、PR、レビュー、ブランチ、コミット、ファイル、Actions、Release を確認・管理できます。PR の作成・フォローは PR カードで行います。リリース、公開、デプロイ、CI/CD パイプラインに対応する GitHub Actions の実行は、ポーリングせず Actions カードで確認・フォローします。GitLab には GitLab を使用してください。",
   "tools": {
     "list_tools": {
       "description": "issues、pulls、repo、commits、actions、releases、search、users、orgs、events、notifications、gists、git_data、reactions、meta を含む 117 個の GitHub 操作を一覧表示します。category なしではカテゴリ名・件数・説明を返し、category を指定するとそのカテゴリの全操作と説明・パラメータを返します。"
@@ -10,13 +10,16 @@
       "description": "list_tools が返した GitHub 操作を、パラメータ schema に従う args で実行します。リポジトリ操作には owner と repo の明示指定が必要です。Git リポジトリ内では git remote get-url origin から推定できます。既定では html_url を除く API リンク項目を削除し、raw=true で元の JSON を返します。50KB を超える結果はセッション作業ディレクトリへ書き込み、ファイルパスだけを返します。out_file でパスを指定できます。Actions の成果物やログ ZIP のダウンロードでは、ghost_call 最上位の save_dir に保存先を指定します。"
     },
     "pr_card": {
-      "description": "Cindy に PR カードを表示します。作成前に repo、head、base を指定し、必要に応じて commits と files を追加します。このタスクで作成に成功したら published=true と pr を渡し、既存カードがあれば card_id も指定します。対応ホストでは、設定が有効な場合に下書き以外の PR をカードが自動フォローし、following=false で無効化されません。独立フォロー設定が有効、/goal が稼働中、またはこのセッションに別の稼働中 PR スケジュールがある場合は follow_handoff と todo を返します。pr スキルに従って隔離 worktree 付きの専用タスクへ引き継ぎ、完了後に元カードを更新してください（元セッションへの紐付けや改名はしない）。既存 PR の閲覧時は published を省略します。follow_state が返された場合はカードが管理するため、別のスケジュールを作成しないでください。active は実行中、paused は一時停止中、stopped は終了、failed は開始または確認の失敗、unverified は未確認です。unverified と legacy_hook_repair が同時に返された場合は、schedule_id と完全な command をそのままユーザーに伝え、自動化設定でタイムアウトを維持してコマンドを置き換えるよう依頼してください。自動で変更しないでください。旧ホストで follow_state がなければ todo に従います。自分で作成する前に claim_follow=true を渡し、follow_claimed=true を確認します。existing_task は担当済みタスクを示し、カードのリンクは移動専用です。renamed と following は確認済みの操作だけを報告します。更新には card_id、通知時には to_latest を使います。 応答の follow_workflow に同梱フォロー手順とチェックの読み取り先を返します。ghost_manual がマニュアル未宣言を返した場合もこの入口を使い、代替スクリプトを作成しないでください。"
+      "description": "PRカードを表示・更新。作成前はrepo/head/base、本タスクで作成直後はpublished=trueとpr/card_id、閲覧時はpublished省略。対応ホストは非下書きを自動フォロー(following=falseで無効化せず)。独立フォロー有効・/goal稼働中・他PR稼働中はfollow_handoffとtodoを返すので隔離worktree専用タスクへ引継ぎ後元カード更新(元セッションへの紐付け/改名禁止)。follow_stateあり時は別スケジュール作成禁止(active/paused/stopped/failed/unverified)。unverified+legacy_hook_repair時はschedule_idと完全なcommandをそのまま提示し自動化設定でタイムアウト維持しコマンドのみ置換依頼(自動変更禁止)。旧ホストのみclaim_follow/follow_claimed=true後に手動作成。existing_taskは移動専用、renamed/followingは確認済のみ、to_latestは通知用。ci_retry_repushは既定オフ・端末内全PR共用・非同期。毎ラウンドとamend/push前に再読込、false/欠損/不明は書換禁止。pr Skill条件で専用ブランチと厳密leaseにより同一障害1回・PR計2回まで再push(上限停止、マージ権限なし)。記録と全親ディレクトリ同期必須(Windows等未対応停止)、有効hook(LFS/DCO含)は消費/書換前に停止。follow_workflowが同梱Skill/チェッカー経路(代替スクリプト禁止)。"
     },
     "pr_follow_settings": {
-      "description": "PR カードと共通の自動改名・自動フォロー・フォロー用モデル設定を読み取ります。カード表示、タスク作成、フォロー開始は行いません。settings は稼働の証明ではありません。X や IM を含むすべての経路で、PR 作成後は pr_card で Cindy タスクにカードを表示します。このツールはカード呼び出しで設定が返らない場合や設定の照会時に使います。読み取り失敗は無効ではなく不明です。 応答の follow_workflow に同梱フォロー手順とチェックの読み取り先を返します。ghost_manual がマニュアル未宣言を返した場合もこの入口を使い、代替スクリプトを作成しないでください。"
+      "description": "PR カードと共通の自動改名・自動フォロー・フォロー用モデル設定を読み取ります。カード表示、タスク作成、フォロー開始は行いません。settings は稼働の証明ではありません。X や IM を含むすべての経路で、PR 作成後は pr_card で Cindy タスクにカードを表示します。このツールはカード呼び出しで設定が返らない場合や設定の照会時に使います。読み取り失敗は無効ではなく不明です。 ci_retry_repush は初期状態オフで、このコンピュータのプラグインユーザーの全 PR フォローで共用し、他のコンピュータには同期しません。有効時のみ pr Skill の厳格な条件で専用ブランチのコミット SHA を書き換えて再プッシュできます。同一障害につき最大1回、PR ごとに合計最大2回とし、上限に達したら停止して報告します。マージは許可しません。各ラウンドと amend・push 前に再取得し、失敗・欠落時は書き換え禁止です。 記録ファイルと全親ディレクトリの同期が必須です。Windows を含め非対応なら停止します。有効な hook（標準 LFS/DCO を含む）は回数消費・改変前に停止します。 follow_workflow は同梱 Skill/チェックの読み取り先。ghost_manual が未宣言ならこの入口を読み、代替スクリプトは禁止。"
     },
     "set_pr_follow_settings": {
       "description": "この端末で PR 作成後の自動フォローを設定します。auto_follow は真偽値です。今後作成するドラフト以外の PR に適用します。"
+    },
+    "actions_card": {
+      "description": "GitHub Actions の特定の実行をネイティブカードで表示・更新します。失敗した実行も表示できます。run_url、または repo と run_id を指定し、更新には card_id を使います。ユーザーが対象を明示してフォローを依頼した場合だけ follow=true を指定します。例外と最終結果、最終結果のみ、ローカルルールから選択できます。follow_state=active の場合のみ開始済みです。ワークフローの開始や再実行は行いません。"
     }
   }
 }

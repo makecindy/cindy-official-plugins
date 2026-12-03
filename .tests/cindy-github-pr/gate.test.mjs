@@ -1079,7 +1079,8 @@ test('低成本探测:与上次完整读取一致时不做完整快照;有理由
   assert.equal(probeAllowsSkip(settled, previous.probe, now + MIN), true);
   assert.equal(probeAllowsSkip(previous, previous.probe, now + MIN), false, '有未确认的放行');
   assert.equal(probeAllowsSkip({ ...settled, inFlight: true }, previous.probe, now + MIN), false, '检查在跑');
-  assert.equal(probeAllowsSkip(settled, previous.probe, now + 31 * MIN), false, '30 分钟完整读一次');
+  assert.equal(probeAllowsSkip(settled, previous.probe, now + 31 * MIN), true, '30 分钟等待态巡检继续命中低成本探测');
+  assert.equal(probeAllowsSkip(settled, previous.probe, now + 121 * MIN), false, '2 小时无条件完整读一次');
   assert.equal(probeAllowsSkip(settled, { ...previous.probe, status: 'x' }, now + MIN), false);
   assert.equal(probeAllowsSkip(settled, null, now + MIN), false, '探测失败');
   assert.equal(probeAllowsSkip({ ...settled, verdict: 'NEEDS_WORK', blockers: ['ci_failing'], lastPassAt: now - 24 * 60 * MIN }, previous.probe, now + MIN), false, '保底巡检到点');
@@ -1373,15 +1374,15 @@ test('从未放行过的跟进也能数满静默时长:起点固定在首次检�
   fx.writeState({ lastPassAt: undefined, silenceSince: undefined });
   assert.equal(fx.readState().lastPassAt, undefined);
 
-  fx.advance(31); // 超过 30 分钟的完整读取间隔:这一轮走完整读取并跳过
+  fx.advance(121); // 超过 2 小时的完整读取间隔:这一轮走完整读取并跳过
   let r = await fx.run();
   assert.equal(r.code, 2, r.stdout);
   const anchor = fx.readState().silenceSince;
   assert.ok(anchor > 0, '首次跳过时写下计时起点');
   assert.equal(fx.readState().lastPassAt, undefined);
 
-  // 每 10 分钟一轮、每 30 分钟完整读取一次(lastCheckedAt 随之刷新),连续跑 23 小时:起点不变,仍未到点
-  for (let i = 0; i < 6 * 23; i++) {
+  // 每 10 分钟一轮、每 2 小时完整读取一次(lastCheckedAt 随之刷新),连续跑 21 小时(加前 2h 共 23h):起点不变,仍未到点
+  for (let i = 0; i < 6 * 21; i++) {
     fx.advance(10);
     r = await fx.run();
     assert.equal(r.code, 2, `第 ${i} 轮不该放行: ${r.stdout}`);
@@ -1796,7 +1797,7 @@ test('manual/unknown removal still wakes investigation, not automatic reenqueuin
 
 test('state files of different repositories never share a name, and ordinary names keep the old form', () => {
   const dir = '/state';
-  assert.equal(stateFilePath(dir, 'acme/app', 12), '/state/acme__app-12.json');
+  assert.equal(stateFilePath(dir, 'acme/app', 12), path.join(dir, 'acme__app-12.json'));
   assert.notEqual(stateFilePath(dir, 'acme__tools/app', 12), stateFilePath(dir, 'acme/tools__app', 12));
   assert.ok(path.basename(stateFilePath(dir, 'acme__tools/app', 12)).startsWith('~'));
 });
@@ -3477,19 +3478,27 @@ test('replay: skips redundant probe when state already requires a full read', as
   assert.equal(fx.snapshotRuns(), snaps + 1);
   assert.equal((await fx.run(['--ack'])).code, 0);
 
-  // 3. 30m full reread when snapshot embeds snap.probe: skips probe AND refreshes probe baseline.
+  // 3. 30m waiting tick uses lightweight probe instead of forcing full reread; 2h full reread skips redundant probe AND refreshes probe baseline.
+  fx.setProbe(p0);
+  probes = fx.probeRuns();
+  snaps = fx.snapshotRuns();
+  fx.advance(31);
+  assert.equal((await fx.run(['--pacing', '--json'])).json().reason, 'unchanged');
+  assert.equal(fx.probeRuns(), probes + 1, '30m waiting tick uses lightweight probe');
+  assert.equal(fx.snapshotRuns(), snaps, '30m waiting tick skips full snapshot when probe matches');
+
   const p1 = { ...p0, status: 'OPEN false MERGEABLE aaa1111  SUCCESS:3' };
   fx.setProbe(p1);
   fx.setSnapshot({ ...green, probe: p1 });
   probes = fx.probeRuns();
   snaps = fx.snapshotRuns();
-  fx.advance(31);
+  fx.advance(90); // total 121m since lastFullReadAt (> FULL_REREAD_MS = 2h)
   assert.equal((await fx.run(['--pacing', '--json'])).code, 2);
-  assert.equal(fx.probeRuns(), probes, '30m reread skips probe when snapshotProvidesProbe is true');
+  assert.equal(fx.probeRuns(), probes, '2h reread skips probe when snapshotProvidesProbe is true');
   assert.equal(fx.snapshotRuns(), snaps + 1);
   assert.deepEqual(fx.readState().probe, p1, 'probe baseline refreshed from snap.probe');
 
-  // Next tick within 30m still uses probe and skips full snapshot.
+  // Next tick within 2h still uses probe and skips full snapshot.
   fx.writeState({ lastPassAt: fx.now() - 10 * MIN }); // active window so 5m tick is due
   probes = fx.probeRuns();
   snaps = fx.snapshotRuns();
@@ -3523,8 +3532,9 @@ test('replay: skips redundant probe when state already requires a full read', as
   assert.equal(mustFullReadBeforeProbe(quiet, T0 + 5 * MIN), false);
   assert.equal(canSkipWithProbe(quiet, T0 + 5 * MIN), true);
   assert.equal(mustFullReadBeforeProbe({ ...quiet, merged: true }, T0 + 5 * MIN), true);
-  assert.equal(canSkipWithProbe(quiet, T0 + 31 * MIN), false);
-  assert.equal(mustFullReadBeforeProbe(quiet, T0 + 31 * MIN), false, '30m reread handled separately so legacy snapshots keep refreshing probe');
+  assert.equal(canSkipWithProbe(quiet, T0 + 31 * MIN), true, '30m waiting tick stays within 2h FULL_REREAD_MS');
+  assert.equal(canSkipWithProbe(quiet, T0 + 121 * MIN), false);
+  assert.equal(mustFullReadBeforeProbe(quiet, T0 + 121 * MIN), false, '2h reread handled separately so legacy snapshots keep refreshing probe');
 });
 
 test('跨 PR 共享限流退避: 首条报警写 .rate-limit.json，后续与并发 PR 零额外调用且不重复 exit 1，重置后恢复', async (t) => {
@@ -4092,4 +4102,165 @@ test('resume on merge_conflict waits out transient UNKNOWN mergeability before d
   const resolvedTick = await fx.run(['--json']);
   assert.equal(resolvedTick.code, 2);
   assert.equal(fx.readState().resumedConflictHead, undefined);
+});
+
+test('baseline wait rejects uncovered failures when program-paced or sharing workflow, and reports uncovered failures on partial timed waits', async (t) => {
+  const fx = createFixture(t);
+  const s = snap({
+    baseCommitOid: 'base-0',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [
+      check('Windows runner and database checks', 'failed', { workflowName: 'client-ci' }),
+      check('Windows unit tests', 'failed', { workflowName: 'client-ci' }),
+    ],
+  });
+  fx.setSnapshot(s);
+  assert.equal((await fx.run(['--json'])).code, 0);
+
+  // Program-paced (afterMinutes: null) baseline wait omitting the aggregate job is rejected with the missing check name.
+  const partialNull = waitPlan(s, {
+    kind: 'baseline',
+    afterMinutes: null,
+    checks: [{ name: 'Windows runner and database checks', workflowName: 'client-ci' }],
+    threads: [],
+  });
+  const rejNull = await fx.run(['--wait', fx.writeWait(partialNull)]);
+  assert.equal(rejNull.code, 1);
+  assert.match(rejNull.stderr, /client-ci \/ Windows unit tests/);
+
+  // Explicit timed baseline wait omitting a failing sibling in the same workflow is also rejected.
+  const partialSameWf = waitPlan(s, {
+    kind: 'baseline',
+    afterMinutes: 60,
+    checks: [{ name: 'Windows runner and database checks', workflowName: 'client-ci' }],
+    threads: [],
+  });
+  const rejSameWf = await fx.run(['--wait', fx.writeWait(partialSameWf)]);
+  assert.equal(rejSameWf.code, 1);
+  assert.match(rejSameWf.stderr, /same workflow.*client-ci \/ Windows unit tests/);
+
+  // Listing both failing checks succeeds and absorbs subsequent unrelated base moves cleanly.
+  const fullPlan = waitPlan(s, {
+    kind: 'baseline',
+    afterMinutes: null,
+    checks: [
+      { name: 'Windows runner and database checks', workflowName: 'client-ci' },
+      { name: 'Windows unit tests', workflowName: 'client-ci' },
+    ],
+    threads: [],
+  });
+  assert.equal((await fx.run(['--wait', fx.writeWait(fullPlan)])).code, 0);
+  fx.setSnapshot({ ...s, baseCommitOid: 'base-1' });
+  const firstMove = await fx.run(['--json']);
+  assert.equal(firstMove.code, 2);
+  assert.equal(firstMove.json().reason, 'waiting');
+
+  // Cross-workflow explicit timed wait still warns in receipt and in base-moved report.
+  const fx2 = createFixture(t);
+  const cross = snap({
+    baseCommitOid: 'base-0',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [
+      check('test', 'failed', { workflowName: 'Linux' }),
+      check('test', 'failed', { workflowName: 'Windows' }),
+    ],
+  });
+  fx2.setSnapshot(cross);
+  await fx2.run(['--json']);
+  const crossPlan = waitPlan(cross, { kind: 'baseline', afterMinutes: 30, checks: [{ name: 'test', workflowName: 'Linux' }], threads: [] });
+  const setCross = await fx2.run(['--wait', fx2.writeWait(crossPlan), '--json']);
+  assert.equal(setCross.code, 0);
+  assert.deepEqual(setCross.json().uncoveredFailedChecks, ['Windows / test']);
+  fx2.setSnapshot({ ...cross, baseCommitOid: 'base-1' });
+  const moved = await fx2.run(['--json']);
+  assert.equal(moved.code, 0);
+  assert.match(moved.json().report, /Active baseline wait does not cover failing check\(s\): Windows \/ test/);
+});
+
+test('late optional checks-passed is absorbed without waking when already awaiting human action after --ack, while explicit --wait checks still wakes', async (t) => {
+  const fx = createFixture(t);
+  const reqDoneOptRunning = snap({
+    verdict: 'READY',
+    blockers: [],
+    checks: [
+      { name: 'verify', workflowName: 'client-ci', required: true, status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'Analyze (javascript-typescript)', workflowName: 'CodeQL', required: false, status: 'IN_PROGRESS', conclusion: null },
+    ],
+  });
+  const allGreen = snap({
+    verdict: 'READY',
+    blockers: [],
+    checks: [
+      { name: 'verify', workflowName: 'client-ci', required: true, status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'Analyze (javascript-typescript)', workflowName: 'CodeQL', required: false, status: 'COMPLETED', conclusion: 'SUCCESS' },
+    ],
+  });
+  // First wake when required checks pass while CodeQL is still running; agent acknowledges (no explicit wait).
+  fx.setSnapshot(reqDoneOptRunning);
+  const first = await fx.run(['--json']);
+  assert.equal(first.code, 0);
+  assert.match(first.json().detail, /events=\[checks-passed\]/);
+  // Acknowledge cleanly (or simulate READY state after required passed).
+  assert.equal((await fx.run(['--resume', 'Required checks passed; waiting for maintainer merge.'])).code, 0);
+
+  // Later, optional CodeQL finishes: absorbed silently without a redundant agent turn.
+  fx.advance(25);
+  fx.setSnapshot(allGreen);
+  const lateOpt = await fx.run(['--json']);
+  assert.equal(lateOpt.code, 2);
+  assert.equal(lateOpt.json().reason, 'waiting-human');
+  assert.match(lateOpt.json().detail, /optional check completion absorbed/);
+
+  // Contrast: if the model explicitly registered `--wait checks` on CodeQL, completion STILL wakes.
+  const fx2 = createFixture(t);
+  fx2.setSnapshot(reqDoneOptRunning);
+  assert.equal((await fx2.run(['--json'])).code, 0);
+  const waitChecks = waitPlan(reqDoneOptRunning, {
+    kind: 'checks',
+    afterMinutes: 45,
+    reason: 'Wait for CodeQL before merging.',
+    checks: [{ name: 'Analyze (javascript-typescript)', workflowName: 'CodeQL' }],
+    threads: [],
+  });
+  assert.equal((await fx2.run(['--wait', fx2.writeWait(waitChecks)])).code, 0);
+  fx2.advance(25);
+  fx2.setSnapshot(allGreen);
+  const woken = await fx2.run(['--json']);
+  assert.equal(woken.code, 0);
+  assert.match(woken.json().detail, /wait-changed/);
+});
+
+test('gate end-to-end: check-app reviewer bot remembered across commits stops holding settling after CHECK_APP_NO_SHOW_MS when absent on new push', async (t) => {
+  const fx = createFixture(t);
+  const commit1 = snap({
+    latestCommitOid: 'aaa1111',
+    reviews: [{ id: 'R1', author: 'greptile-apps', authorIsBot: true, state: 'COMMENTED', body: 'Looks good', submittedAt: iso(T0 - 2 * MIN), commitOid: 'aaa1111' }],
+    reviewerChecks: [{ name: 'Greptile Review', appSlug: 'greptile-apps', appId: 99, headSha: 'aaa1111', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: iso(T0 - 3 * MIN), completedAt: iso(T0 - 2 * MIN) }],
+  });
+  fx.setSnapshot(commit1);
+  assert.equal((await fx.run()).code, 0);
+  assert.equal((await fx.run(['--ack'])).code, 0);
+  assert.deepEqual(fx.readState().reviewerCheckAppBots, ['greptile-apps']);
+
+  // New push: required CI fails immediately, Greptile does not start on bbb2222.
+  fx.advance(5);
+  const commit2 = snap({
+    latestCommitOid: 'bbb2222',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true })],
+    reviews: commit1.reviews,
+    reviewerChecks: [],
+  });
+  fx.setSnapshot(commit2);
+  // First seen on bbb2222: holds briefly so Greptile has time to register.
+  assert.equal((await fx.run(['--json'])).json().reason, 'settling');
+
+  // At +5m with still no Greptile check/review/comment on bbb2222: releases immediately instead of waiting 20m.
+  fx.advance(5);
+  const released = await fx.run(['--json']);
+  assert.equal(released.code, 0);
+  assert.match(released.json().detail, /events=\[checks-failed\]/);
 });
