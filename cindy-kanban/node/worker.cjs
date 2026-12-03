@@ -86,7 +86,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
     try {
       const result = await callOnce('agent.prompt', {
         target: request.params?.target, text: request.params?.text,
-      }, 20000);
+      }, 15000);
       reply({ jsonrpc: '2.0', id: request.id, result });
     } catch (e) {
       reply({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: String(e && e.message || e) } });
@@ -95,7 +95,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
   }
   if (request.method === 'herdr/read') {
     try {
-      const result = await callOnce('pane.read', { pane_id: request.params?.paneId, source: request.params?.source || 'recent', lines: request.params?.lines ?? 60, strip_ansi: request.params?.stripAnsi === true }, 15000);
+      const result = await callOnce('pane.read', { pane_id: request.params?.paneId, source: request.params?.source || 'recent', lines: request.params?.lines ?? 60, strip_ansi: request.params?.stripAnsi === true }, 12000);
       reply({ jsonrpc: '2.0', id: request.id, result });
     } catch (e) {
       reply({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: String(e && e.message || e) } });
@@ -104,7 +104,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
   }
   if (request.method === 'herdr/send') {
     try {
-      const result = await callOnce('pane.send_text', { pane_id: request.params?.paneId, text: String(request.params?.text ?? '') }, 15000);
+      const result = await callOnce('pane.send_text', { pane_id: request.params?.paneId, text: String(request.params?.text ?? '') }, 12000);
       reply({ jsonrpc: '2.0', id: request.id, result });
     } catch (e) {
       reply({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: String(e && e.message || e) } });
@@ -113,7 +113,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
   }
   if (request.method === 'herdr/send_input') {
     try {
-      const result = await callOnce('pane.send_input', { pane_id: request.params?.paneId, text: String(request.params?.text ?? ''), keys: Array.isArray(request.params?.keys) ? request.params.keys : [] }, 20000);
+      const result = await callOnce('pane.send_input', { pane_id: request.params?.paneId, text: String(request.params?.text ?? ''), keys: Array.isArray(request.params?.keys) ? request.params.keys : [] }, 15000);
       reply({ jsonrpc: '2.0', id: request.id, result });
     } catch (e) {
       reply({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: String(e && e.message || e) } });
@@ -122,7 +122,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
   }
   if (request.method === 'herdr/keys') {
     try {
-      const result = await callOnce('pane.send_keys', { pane_id: request.params?.paneId, keys: request.params?.keys ?? [] }, 15000);
+      const result = await callOnce('pane.send_keys', { pane_id: request.params?.paneId, keys: request.params?.keys ?? [] }, 12000);
       reply({ jsonrpc: '2.0', id: request.id, result });
     } catch (e) {
       reply({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: String(e && e.message || e) } });
@@ -131,7 +131,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
   }
   if (request.method === 'herdr/focus') {
     try {
-      const result = await callOnce('pane.focus', { pane_id: request.params?.paneId }, 15000);
+      const result = await callOnce('pane.focus', { pane_id: request.params?.paneId }, 12000);
       reply({ jsonrpc: '2.0', id: request.id, result });
     } catch (e) {
       reply({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: String(e && e.message || e) } });

@@ -143,26 +143,26 @@ async function paneAction(args) {
   if (action === 'send') {
     const text = String(args.text ?? '');
     if (!text) return { ok: false, errorCode: 'INVALID_PARAMS', message: 'send 需要 text' };
-    const r = await cindy.node.request({ method: 'herdr/send', params: { paneId, text }, timeoutMs: 20000 });
+    const r = await cindy.node.request({ method: 'herdr/send', params: { paneId, text }, timeoutMs: 30000 });
     if (!r.ok) return herdrFailure('发送文本', r.message);
     return { ok: true, sent: true };
   }
   if (action === 'keys') {
     const keys = Array.isArray(args.keys) ? args.keys : [];
     if (!keys.length) return { ok: false, errorCode: 'INVALID_PARAMS', message: 'keys 需要按键数组' };
-    const r = await cindy.node.request({ method: 'herdr/keys', params: { paneId, keys }, timeoutMs: 20000 });
+    const r = await cindy.node.request({ method: 'herdr/keys', params: { paneId, keys }, timeoutMs: 30000 });
     if (!r.ok) return herdrFailure('发送按键', r.message);
     return { ok: true, keys };
   }
   if (action === 'send_input') {
     const text = String(args.text ?? '');
     if (!text) return { ok: false, errorCode: 'INVALID_PARAMS', message: 'send_input 需要 text' };
-    const r = await cindy.node.request({ method: 'herdr/send_input', params: { paneId, text, keys: ['enter'] }, timeoutMs: 20000 });
+    const r = await cindy.node.request({ method: 'herdr/send_input', params: { paneId, text, keys: ['enter'] }, timeoutMs: 30000 });
     if (!r.ok) return herdrFailure('提交整行', r.message);
     return { ok: true, sentLine: true };
   }
   if (action === 'interrupt') {
-    const r = await cindy.node.request({ method: 'herdr/keys', params: { paneId, keys: ['ctrl+c'] }, timeoutMs: 20000 });
+    const r = await cindy.node.request({ method: 'herdr/keys', params: { paneId, keys: ['ctrl+c'] }, timeoutMs: 30000 });
     if (!r.ok) return herdrFailure('中断', r.message);
     return { ok: true, interrupted: true };
   }
@@ -171,7 +171,7 @@ async function paneAction(args) {
 
 async function blockedPaneDigest(paneId, title) {
   try {
-    const r = await cindy.node.request({ method: 'herdr/read', params: { paneId, lines: 12, stripAnsi: true }, timeoutMs: 15000 });
+    const r = await cindy.node.request({ method: 'herdr/read', params: { paneId, lines: 12, stripAnsi: true }, timeoutMs: 20000 });
     if (!r.ok) return { paneId, title, screen: '', error: r.message ?? 'read failed' };
     const read = r.result?.read ?? r.result?.output ?? r.result ?? {};
     const text = String(read.text ?? read.content ?? '').split('\n').slice(-12).join('\n').trim();
@@ -234,17 +234,30 @@ async function dispatch(args) {
   if (!target || !text) return { ok: false, errorCode: 'INVALID_PARAMS', message: 'target 与 text 必填' };
   if (kind === 'herdr') {
     if (typeof cindy.node?.request !== 'function') return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: '本机没有 node worker' };
-    const r = await cindy.node.request({ method: 'herdr/prompt', params: { target, text }, timeoutMs: 20000 });
+    // 宿主预算必须长于 worker 内部预算，让 worker 先给出 outcome_unknown。
+    const r = await cindy.node.request({ method: 'herdr/prompt', params: { target, text }, timeoutMs: 30000 });
     if (!r.ok) return herdrFailure('派活', r.message);
     return { ok: true, targetKind: kind, target, result: r.result };
   }
   if (typeof cindy.targets?.send !== 'function') return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: '本机没有 targets.send' };
-  const sent = await cindy.targets.send({
-    target: { kind: 'bot', id: target },
-    requestKey: `kanban-${Date.now()}-${target.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 32)}`,
-    text,
-  });
-  return { ok: true, targetKind: kind, target, accepted: sent.accepted, delivery: sent.delivery, taskId: sent.taskId };
+  const requestKey = `kanban-${crypto.randomUUID()}`;
+  try {
+    const sent = await cindy.targets.send({
+      target: { kind: 'bot', id: target },
+      requestKey,
+      text,
+    });
+    return { ok: true, targetKind: kind, target, accepted: sent.accepted, delivery: sent.delivery, taskId: sent.taskId, requestKey };
+  } catch (e) {
+    // 宿主可能已受理但回执丢失：结果未知，不能当成没派出去。
+    return {
+      ok: false,
+      errorCode: 'DISPATCH_OUTCOME_UNKNOWN',
+      outcome: 'unknown',
+      requestKey,
+      message: `派活已发出但没收到回执，结果未知。先用 board_state 核对目标状态，不要重复派活（可用同一 requestKey 重试）：${String(e?.message ?? e)}`,
+    };
+  }
 }
 
 async function openTarget(args) {
@@ -306,23 +319,40 @@ function cronFrom(args) {
   return null;
 }
 
-async function scheduleList() {
-  const r = await cindy.host.call('cindy_scheduler', 'schedule_list', { query: '看板巡检' });
-  const text = (r.content ?? []).filter(b => b.type === 'text').map(b => b.text).join('\n');
-  if (r.isError) throw new Error(`schedule_list 被拒绝：${text.slice(0, 300)}`);
-  const parsed = JSON.parse(text);
-  if (parsed && parsed.ok === false) {
-    throw new Error(`schedule_list 被拒绝：${parsed.error?.message ?? parsed.error?.code ?? '未知原因'}`);
+async function scheduleList(names) {
+  const queries = [...new Set((Array.isArray(names) ? names : ['看板巡检']).filter(Boolean))];
+  const rows = [];
+  for (const query of queries) {
+    let r;
+    try {
+      r = await cindy.host.call('cindy_scheduler', 'schedule_list', { query });
+    } catch (e) {
+      // 附加名称查询失败不影响主名称结果。
+      if (query === queries[0]) throw e;
+      continue;
+    }
+    const text = (r.content ?? []).filter(b => b.type === 'text').map(b => b.text).join('\n');
+    if (r.isError) throw new Error(`schedule_list 被拒绝：${text.slice(0, 300)}`);
+    let parsed;
+    try { parsed = JSON.parse(text); } catch { throw new Error(`schedule_list 返回了无法解析的正文，结果未知，请到自动化页核对`); }
+    if (parsed && parsed.ok === false) {
+      throw new Error(`schedule_list 被拒绝：${parsed.error?.message ?? parsed.error?.code ?? '未知原因'}`);
+    }
+    const list = parsed.schedules ?? parsed.data ?? parsed;
+    for (const row of Array.isArray(list) ? list : []) {
+      if (!rows.find(x => x.id === row.id)) rows.push(row);
+    }
   }
-  const list = parsed.schedules ?? parsed.data ?? parsed;
-  return Array.isArray(list) ? list : [];
+  return rows;
 }
 
 class ScheduleAmbiguous extends Error {}
 
 async function scheduleFind() {
-  const arr = await scheduleList();
   const kv = await kvGet();
+  const kvName = typeof kv.patrolAutomationName === 'string' ? kv.patrolAutomationName : null;
+  // 自动化名称由模型生成，可能不是「看板巡检」；按已保存名称一并查询。
+  const arr = await scheduleList(['看板巡检', kvName]);
   const boundId = typeof kv.patrolScheduleId === 'string' ? kv.patrolScheduleId : null;
   if (boundId) {
     const bound = arr.find(x => x.id === boundId);
@@ -330,9 +360,15 @@ async function scheduleFind() {
     if (bound) return bound;
     throw new ScheduleAmbiguous('绑定的巡检自动化已不存在，请到「策略 · 巡检计划」重新确认目标');
   }
-  const kvName = typeof kv.patrolAutomationName === 'string' ? kv.patrolAutomationName : null;
   const candidates = ['看板巡检', kvName].filter(Boolean);
-  const matches = arr.filter(x => candidates.includes(x.name) && /board_state|看板巡检/.test(String(x.prompt ?? '')));
+  const isPatrol = x => /board_state|看板巡检/.test(String(x.prompt ?? ''));
+  // 已保存的名称是我们自己创建的那条，优先按它唯一匹配。
+  if (kvName) {
+    const named = arr.filter(x => x.name === kvName && isPatrol(x));
+    if (named.length === 1) return named[0];
+    if (named.length > 1) throw new ScheduleAmbiguous(`找到 ${named.length} 个同名巡检自动化，请手动打开其中一个再点「应用」确认目标`);
+  }
+  const matches = arr.filter(x => candidates.includes(x.name) && isPatrol(x));
   // 多个同名候选时不自动选，要求用户确认，避免改错别的自动化。
   if (matches.length === 1) return matches[0];
   if (matches.length > 1) {
@@ -434,13 +470,24 @@ async function waitRun(taskId, runId) {
 }
 
 async function runTaskAndWait({ title, text, route }) {
-  const create = { requestKey: `kanban-${Date.now()}-create`, title, autoTitle: false };
+  const create = { requestKey: `kanban-${crypto.randomUUID()}-create`, title, autoTitle: false };
   if (route) create.route = route;
   const task = await cindy.tasks.create(create);
-  const run = await cindy.tasks.send({
-    taskId: task.taskId, expectedRevision: task.revision,
-    requestKey: `kanban-${Date.now()}-send`, text,
-  });
+  const requestKey = `kanban-${crypto.randomUUID()}-send`;
+  let run;
+  try {
+    run = await cindy.tasks.send({
+      taskId: task.taskId, expectedRevision: task.revision,
+      requestKey, text,
+    });
+  } catch (e) {
+    // 宿主可能已受理但回执丢失：结果未知，不要当成没执行。
+    return {
+      ok: false, status: 'unknown', text: '', taskId: task.taskId, requestKey,
+      errorCode: 'SEND_OUTCOME_UNKNOWN',
+      message: `指令已发出但没收到回执，结果未知。先打开任务核对，不要重复发送：${String(e?.message ?? e)}`,
+    };
+  }
   return waitRun(task.taskId, run.runId);
 }
 
@@ -475,20 +522,21 @@ async function startCommander(route, text) {
     text,
   ].join('\n\n');
 
-  const create = { requestKey: `kanban-chat-${Date.now()}-create`, title: '看板指挥', autoTitle: false };
+  const create = { requestKey: `kanban-chat-${crypto.randomUUID()}-create`, title: '看板指挥', autoTitle: false };
   if (route) create.route = route;
   const created = await cindy.tasks.create(create);
   const revision = created.revision ?? created.task?.revision;
+  const requestKey = `kanban-chat-${crypto.randomUUID()}-send`;
   let run;
   try {
     run = await cindy.tasks.send({
       taskId: created.taskId,
       expectedRevision: revision,
-      requestKey: `kanban-chat-${Date.now()}-send`,
+      requestKey,
       text: prompt,
     });
   } catch (e) {
-    throw { code: 'CHAT_SEND_FAILED', message: String(e?.message ?? e), taskId: created.taskId };
+    throw { code: 'CHAT_SEND_FAILED', outcome: 'unknown', requestKey, message: String(e?.message ?? e), taskId: created.taskId };
   }
 
   // 消息已受理：先保留进程内回执，再尝试持久化绑定。
@@ -550,6 +598,7 @@ async function chat(args) {
         message: String(e?.message ?? e),
         ...(e?.taskId ? { taskId: e.taskId } : {}),
         ...(e?.runId ? { runId: e.runId } : {}),
+        ...(e?.requestKey ? { requestKey: e.requestKey } : {}),
         ...(e?.cause ? { cause: e.cause } : {}),
       };
     } finally {
@@ -560,15 +609,20 @@ async function chat(args) {
   // 首条消息已经由 startCommander 发送；并发等待者把自己的指令发到同一个任务。
   if (!run) {
     const revision = task.revision ?? task.task?.revision;
+    const requestKey = `kanban-chat-${crypto.randomUUID()}-send`;
     try {
       run = await cindy.tasks.send({
         taskId,
         expectedRevision: revision,
-        requestKey: `kanban-chat-${Date.now()}-send`,
+        requestKey,
         text,
       });
     } catch (e) {
-      return { ok: false, errorCode: e?.code ?? 'SEND_FAILED', message: String(e?.message ?? e), taskId };
+      return {
+        ok: false, errorCode: e?.code ?? 'SEND_FAILED', outcome: 'unknown', requestKey,
+        message: `指令已发出但没收到回执，结果未知。先打开任务核对，不要重复发送：${String(e?.message ?? e)}`,
+        taskId,
+      };
     }
   }
 
@@ -655,6 +709,7 @@ async function handle(message) {
         return await kvWrite(kv => {
           if (args.herdrIdleAsBusy !== undefined) kv.herdrIdleAsBusy = args.herdrIdleAsBusy === true;
           if (args.termInputVisible !== undefined) kv.termInputVisible = args.termInputVisible === true;
+          if (args.includeTerminalText !== undefined) kv.includeTerminalText = args.includeTerminalText === true;
           if (args.policy !== undefined) kv.policy = String(args.policy ?? '');
           if (args.patrol !== undefined) kv.patrol = String(args.patrol ?? '');
           return {
@@ -663,6 +718,7 @@ async function handle(message) {
             patrol: typeof kv.patrol === 'string' ? kv.patrol : '',
             herdrIdleAsBusy: kv.herdrIdleAsBusy === true,
             termInputVisible: kv.termInputVisible !== false,
+            includeTerminalText: kv.includeTerminalText === true,
           };
         });
       } catch (e) { return kvFailure(e); }
@@ -672,6 +728,7 @@ async function handle(message) {
       patrol: typeof kv.patrol === 'string' ? kv.patrol : '',
       herdrIdleAsBusy: kv.herdrIdleAsBusy === true,
       termInputVisible: kv.termInputVisible !== false,
+      includeTerminalText: kv.includeTerminalText === true,
       reports: Array.isArray(kv.reports) ? kv.reports.slice(-10).reverse() : [] };
   }
   if (tool === 'board_debug') {

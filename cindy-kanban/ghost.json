@@ -4,7 +4,7 @@
   "name": "Agent 看板",
   "description": "侧栏看板：四列展示 Cindy 伙伴与 Herdr agent，点卡片跳转对话或 pane，支持策略、启发分析和自动机制。",
   "whenToUse": "用户想一眼看清各个 agent 和任务谁在跑、谁卡住、谁排队、谁空闲，要制定调度策略、分析现状或设置自动机制时使用。",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "minCindyVersion": "0.1.144",
   "entry": "main.js",
   "icon": "assets/icon.png",
@@ -475,6 +475,6 @@
     "ja": "locales/ja.json",
     "ko": "locales/ko.json"
   },
-  "releaseNotes": "修复首次指挥聊天丢首条指令的问题：首条指令随指挥官提示一起送达，并置于不可信看板数据之外；并发首条指令仍只创建一个指挥任务；绑定保存失败时保留任务与运行 ID。",
+  "releaseNotes": "修复 Greptile 复核提出的问题：终端正文开关写入策略并在读取时返回；巡检自动化按已保存名称查询定位；宿主请求预算长于 worker，使 outcome_unknown 先于超时返回；派活与发指令的 requestKey 改用随机值，失败时区分结果未知；终端面板读取不再重叠请求。",
   "author": "joei4cm"
 }

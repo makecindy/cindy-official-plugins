@@ -901,11 +901,16 @@ async function openPaneModal(paneId, title) {
     body.innerHTML = lastText ? ansiToHtml(lastText) : '';
     body.scrollTop = body.scrollHeight;
   }
+  let loading = false;
   async function load() {
+    // 上一次读取未完成时不发新请求，避免请求堆积与旧画面覆盖新画面。
+    if (loading) return;
+    loading = true;
     try {
       const r = await call('board_pane_read', { paneId, lines: 80 });
       lastText = r.ok ? (r.text || '—') : t('readFailed', { e: r.message ?? '' });
     } catch (e) { lastText = t('readFailed', { e: e?.message ?? e }); }
+    loading = false;
     paint();
   }
 
@@ -913,6 +918,7 @@ async function openPaneModal(paneId, title) {
   function scheduleRefresh() {
     clearTimeout(refreshTimer);
     refreshTimer = setTimeout(load, 260);
+    window.__kanbanRefreshTimer = refreshTimer;
   }
   async function sendKeys(keys) {
     try {
@@ -1034,6 +1040,7 @@ async function openPaneModal(paneId, title) {
 }
 function closePaneModal() {
   if (termTimer) { clearInterval(termTimer); termTimer = null; }
+  if (window.__kanbanRefreshTimer) { clearTimeout(window.__kanbanRefreshTimer); window.__kanbanRefreshTimer = null; }
   if (window.__kanbanDocKey) { document.removeEventListener('keydown', window.__kanbanDocKey, true); window.__kanbanDocKey = null; }
   document.querySelector('.term-modal')?.remove();
 }

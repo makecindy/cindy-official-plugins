@@ -2,18 +2,20 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import vm from 'node:vm';
+import { webcrypto } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const dir = join(dirname(fileURLToPath(import.meta.url)), '..', 'cindy-kanban');
-const source = readFileSync(join(dir, 'main.js'), 'utf8') + '\nglobalThis.__chat = chat;';
+const source = readFileSync(join(dir, 'main.js'), 'utf8') + '\nglobalThis.__chat = chat;\nglobalThis.__handle = handle;';
 
-function boot({ failBinding = false } = {}) {
-  let kv = { chat: [] };
+function boot({ failBinding = false, kv: seed = {}, schedules = [] } = {}) {
+  let kv = { chat: [], ...seed };
   let createCount = 0;
   const sends = [];
   const context = {
     console,
+    crypto: webcrypto,
     JSON,
     Date,
     Promise,
@@ -42,6 +44,15 @@ function boot({ failBinding = false } = {}) {
       targets: { list: async () => ({ targets: [] }) },
       observe: { projectTasks: async () => ({ tasks: [] }) },
       node: { request: async () => ({ ok: false, message: 'no herdr' }) },
+      host: {
+        call: async (_server, tool, args) => {
+          if (tool === 'schedule_list') {
+            const rows = schedules.filter(x => String(x.name).includes(String(args?.query ?? '')));
+            return { content: [{ type: 'text', text: JSON.stringify({ ok: true, schedules: rows }) }], isError: false };
+          }
+          throw new Error(`unexpected host call: ${tool}`);
+        },
+      },
       tasks: {
         create: async () => {
           createCount++;
@@ -60,7 +71,7 @@ function boot({ failBinding = false } = {}) {
   context.globalThis = context;
   vm.createContext(context);
   vm.runInContext(source, context);
-  return { chat: context.__chat, sends, getCreateCount: () => createCount, getKv: () => kv };
+  return { chat: context.__chat, handle: context.__handle, sends, getCreateCount: () => createCount, getKv: () => kv };
 }
 
 test('commander first flow serializes concurrent first messages into one task', async () => {
@@ -86,4 +97,26 @@ test('commander first flow keeps task and run ids when binding persistence fails
   assert.equal(result.outcome, 'unknown');
   assert.equal(result.taskId, 'task-1');
   assert.equal(result.runId, 'run-1');
+});
+
+test('board_policy persists the terminal-text opt-in', async () => {
+  const app = boot();
+  const set = await app.handle({ tool: 'board_policy', args: { op: 'set', includeTerminalText: true } });
+  assert.equal(set.includeTerminalText, true);
+  const got = await app.handle({ tool: 'board_policy', args: { op: 'get' } });
+  assert.equal(got.includeTerminalText, true);
+});
+
+test('schedule lookup finds the saved automation name', async () => {
+  const app = boot({
+    kv: { patrolAutomationName: 'Night Patrol' },
+    schedules: [
+      { id: 'sch-1', name: '看板巡检', cronExpr: '0 9 * * *', prompt: '调用 board_state 巡检' },
+      { id: 'sch-2', name: 'Night Patrol', cronExpr: '0 3 * * *', prompt: 'call board_state to patrol' },
+    ],
+  });
+  const r = await app.handle({ tool: 'board_schedule_get', args: {} });
+  assert.equal(r.ok, true);
+  assert.equal(r.found, true);
+  assert.equal(r.id, 'sch-2');
 });
