@@ -10565,10 +10565,15 @@ test('Actions follow wakes on App repository events and relaxes its timer only w
   const updates = () => f.hostCalls.filter(call => call === 'schedule_update').length;
   const flush = async () => { for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve)); };
 
+  const decide = (code, at) => f.setDecision({ scheduleId: row.id, lastResult: { code, reason: code === 1 ? 'rule or observation failed' : 'idle', at },
+    allowed: [], filtered: [], uncertain: [] });
   row.webhookStatus = { receiver: 'cloud', hasSecret: true, connected: false, problem: 'failed' };
   await poll();
   assert.equal(updates(), 0, 'unconfirmed delivery keeps five-minute checks');
   row.webhookStatus = { receiver: 'cloud', hasSecret: true, connected: true };
+  await poll();
+  assert.equal(updates(), 0, 'no background check has read GitHub yet');
+  decide(2, 1);
   await poll();
   assert.deepEqual([row.cronExpr, row.intervalMs], ['*/30 * * * *', 1800000]);
   await poll();
@@ -10585,11 +10590,9 @@ test('Actions follow wakes on App repository events and relaxes its timer only w
   assert.equal(row.intervalMs, 1800000);
 
   // The background observation follows a lost App connection.
-  const decide = (code, at) => f.setDecision({ scheduleId: row.id, lastResult: { code, reason: code === 1 ? 'rule or observation failed' : 'idle', at },
-    allowed: [], filtered: [], uncertain: [] });
   const tick = async () => { assert.equal(timers.length, 1); timers.shift()(); await flush(); };
   row.webhookStatus = { receiver: 'cloud', hasSecret: true, connected: false, problem: 'failed' };
-  decide(2, 1);
+  decide(2, 2);
   await tick();
   assert.deepEqual([row.cronExpr, row.intervalMs], ['*/5 * * * *', 300000]);
 
@@ -10606,21 +10609,25 @@ test('Actions follow wakes on App repository events and relaxes its timer only w
 
   // A failed check keeps five-minute retries until a check succeeds again.
   row.webhookStatus = { receiver: 'cloud', hasSecret: true, connected: true };
-  decide(1, 2);
+  decide(1, 3);
   await tick();
   assert.equal(row.intervalMs, 300000);
-  decide(2, 3);
+  decide(2, 4);
   await tick();
   assert.equal(row.intervalMs, 1800000);
 
-  // An interval chosen in Automation is left alone, even one of the managed values.
+  // Once an Automation edit is seen, the interval stays the user's, even after
+  // it is set back to the value this card last chose.
   Object.assign(row, { cronExpr: '*/5 * * * *', intervalMs: 300000 });
   const before = updates();
+  await poll();
+  Object.assign(row, { cronExpr: '*/30 * * * *', intervalMs: 1800000,
+    webhookStatus: { receiver: 'cloud', hasSecret: true, connected: false, problem: 'failed' } });
   await poll();
   f.advance(300000);
   await tick();
   assert.equal(updates(), before);
-  assert.equal(row.intervalMs, 300000);
+  assert.equal(row.intervalMs, 1800000);
 });
 
 test('Actions follow keeps timed checks when the host does not accept App repository events', async () => {
