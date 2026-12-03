@@ -91,6 +91,7 @@ var MESSAGES = {
     actionsAttempt: "第 {attempt} 次尝试",
     actionsStepProgress: "已结束 {finished}/{total} 个步骤",
     actionsStepUnknown: "步骤总数尚未核实",
+    actionsFailedStep: "失败步骤：{step}",
     actionsObservedProgress: "已结束 {finished} / {total} 个作业",
     actionsProgressMayGrow: "运行期间，作业总数可能增加。",
     actionsRuleDecision: "最近一次规则判定：{result}",
@@ -383,6 +384,7 @@ var MESSAGES = {
     actionsAttempt: "Attempt {attempt}",
     actionsStepProgress: "{finished}/{total} steps finished",
     actionsStepUnknown: "Step total unavailable",
+    actionsFailedStep: "Failed step: {step}",
     actionsObservedProgress: "{finished} of {total} jobs finished",
     actionsProgressMayGrow: "The total may increase while the run is in progress.",
     actionsRuleDecision: "Last rule decision: {result}",
@@ -675,6 +677,7 @@ var MESSAGES = {
     actionsAttempt: "試行 {attempt}",
     actionsStepProgress: "完了したステップ {finished}/{total}",
     actionsStepUnknown: "ステップ総数は未確認",
+    actionsFailedStep: "失敗したステップ：{step}",
     actionsObservedProgress: "{total} 件中 {finished} 件のジョブが終了",
     actionsProgressMayGrow: "実行中はジョブの総数が増える場合があります。",
     actionsRuleDecision: "ルールの最終判定：{result}",
@@ -967,6 +970,7 @@ var MESSAGES = {
     actionsAttempt: "시도 {attempt}",
     actionsStepProgress: "완료된 단계 {finished}/{total}",
     actionsStepUnknown: "단계 수 미확인",
+    actionsFailedStep: "실패한 단계: {step}",
     actionsObservedProgress: "작업 {total}개 중 {finished}개 종료",
     actionsProgressMayGrow: "실행 중에는 전체 작업 수가 늘어날 수 있습니다.",
     actionsRuleDecision: "최근 규칙 결과: {result}",
@@ -9837,6 +9841,19 @@ async function actionsFirstAttemptCounts(run, callId) {
     ? {total:total, done:done} : null;
 }
 
+function actionsJobMatchesAttempt(job, run) {
+  return job && Number.isSafeInteger(job.id) &&
+    (job.run_id === undefined || job.run_id === run.id) &&
+    (job.run_attempt === undefined || job.run_attempt === run.run_attempt);
+}
+
+function actionsJobFromApi(job) {
+  return Object.assign(actionsItem(job), { name: typeof job.name === 'string' ? job.name : '', id: job.id, environment: typeof job.environment === 'string' ? job.environment : job.environment && job.environment.name || null, failedStep: (Array.isArray(job.steps) && job.steps.find(function (step) { return actionsJobFailed(actionsResult(step)); }) || {}).name, startedAt: Date.parse(job.started_at), completedAt: Date.parse(job.completed_at),
+    stepTotal: Array.isArray(job.steps) ? job.steps.length : null,
+    stepsDone: Array.isArray(job.steps) ? job.steps.filter(function (step) { return step.status === 'completed'; }).length : null,
+    steps: Array.isArray(job.steps) ? job.steps.slice(0, 25).map(actionsItem) : [] });
+}
+
 async function actionsSnapshot(card, callId, loadGraph, startingFollow) {
   var run = await actionsReadRun(card, callId);
   var path = '/repos/' + card.repo + '/actions/runs/' + card.runId;
@@ -9852,9 +9869,17 @@ async function actionsSnapshot(card, callId, loadGraph, startingFollow) {
       try {
         var aggregate = await actionsFirstAttemptCounts(run, callId).catch(function () { return null; });
         if (aggregate) Object.assign(view, aggregate);
-        else {
+        if (!aggregate || aggregate.total === 1) {
           var counts = await actionsRead(attemptPath + '/jobs?per_page=1', callId);
-          if (Number.isSafeInteger(counts.total_count) && counts.total_count >= 0) view.total = counts.total_count;
+          if (Number.isSafeInteger(counts.total_count) && counts.total_count >= 0) {
+            if (counts.total_count !== view.total) delete view.done;
+            view.total = counts.total_count;
+          }
+          if (counts.total_count === 1 && Array.isArray(counts.jobs) && counts.jobs.length === 1 &&
+              actionsJobMatchesAttempt(counts.jobs[0], run)) {
+            view.job = actionsJobFromApi(counts.jobs[0]);
+            view.checkedAt = Date.now();
+          }
         }
       } catch (error) {
         if (error.retryAt) card.retryAt = error.retryAt;
@@ -9899,17 +9924,16 @@ async function actionsSnapshot(card, callId, loadGraph, startingFollow) {
     attempt: run.run_attempt, name: prText(run.name || run.display_title),
     branch: prText(run.head_branch).slice(0, 120), state: actionsResult(run), terminal: run.status === 'completed',
     approval: approval, complete: complete, reportedTotal: reportedTotal, checkedAt: Date.now(),
-    jobs: jobs.filter(function (job) { return job && Number.isSafeInteger(job.id) &&
-      (job.run_id === undefined || job.run_id === run.id) && (job.run_attempt === undefined || job.run_attempt === run.run_attempt); }).map(function (job) {
-      return Object.assign(actionsItem(job), { name: typeof job.name === 'string' ? job.name : '', id: job.id, environment: typeof job.environment === 'string' ? job.environment : job.environment && job.environment.name || null, failedStep: (Array.isArray(job.steps) && job.steps.find(function (step) { return actionsJobFailed(actionsResult(step)); }) || {}).name, startedAt: Date.parse(job.started_at), completedAt: Date.parse(job.completed_at),
-        stepTotal: Array.isArray(job.steps) ? job.steps.length : null,
-        stepsDone: Array.isArray(job.steps) ? job.steps.filter(function (step) { return step.status === 'completed'; }).length : null,
-        steps: Array.isArray(job.steps) ? job.steps.slice(0, 25).map(actionsItem) : [] });
-    }),
+    jobs: jobs.filter(function (job) { return actionsJobMatchesAttempt(job, run); }).map(actionsJobFromApi),
   };
   if (new Set(card.snapshot.jobs.map(function (job) { return job.id; })).size !== jobs.length) card.snapshot.complete = false;
-  if (countView) card.countView.total = reportedTotal;
-  else await actionsLoadGraph(card, run, callId, loadGraph);
+  if (countView) {
+    card.countView.total = reportedTotal;
+    if (card.snapshot.complete && card.snapshot.jobs.length === 1) {
+      card.countView.job = card.snapshot.jobs[0];
+      card.countView.checkedAt = card.snapshot.checkedAt;
+    }
+  } else await actionsLoadGraph(card, run, callId, loadGraph);
 }
 
 function actionsDeliveryMarker(card, event) {
@@ -10173,6 +10197,27 @@ function actionsCountSummary(view) {
   }).join('');
 }
 
+function actionsSingleJob(card) {
+  if (card.countView) return card.countView.job;
+  var run = card.snapshot;
+  // A complete page can still be the leading edge of an in-flight workflow.
+  if (!run || !run.complete || run.jobs.length !== 1) return null;
+  if (!run.terminal && card.graph && (card.graph.nodes.length > 1 ||
+      card.graph.nodes.some(function (node) { return node.matrix; }))) return null;
+  return run.jobs[0];
+}
+
+function actionsSingleJobRow(job, checkedAt) {
+  var state = actionsLabel(job.state);
+  var duration = actionsJobDuration(job, checkedAt);
+  return '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;min-height:28px;font-size:13px">' +
+    '<div style="display:flex;align-items:center;gap:7px;min-width:0">' + actionsStatusIcon(job.state) +
+    '<strong style="white-space:pre-wrap;overflow-wrap:anywhere">' + prEsc(job.name) + '</strong></div>' +
+    '<span style="' + ACTIONS_SECONDARY + '">' + prEsc(state) + '</span>' +
+    '<span style="' + ACTIONS_SECONDARY + '">' + prEsc(actionsStepCount(job)) + '</span>' +
+    (duration ? '<span style="' + ACTIONS_SECONDARY + ';white-space:nowrap">' + prEsc(duration) + '</span>' : '') + '</div>';
+}
+
 function actionsRender(card) {
   var run = card.countView || card.snapshot;
   var state = run && (run.approval ? 'waiting' : run.state);
@@ -10181,10 +10226,12 @@ function actionsRender(card) {
   if (source) heading = actionsShortTitle(run.name.slice(0, source.index));
   var status = state ? actionsLabel(state) : '';
   var subtitle = run && run.approval ? t('actionsApproval') : '';
-  var summary = card.countView ? actionsCountSummary(card.countView) : run ? actionsRunSummary(card) : '';
+  var single = actionsSingleJob(card);
+  var summary = single ? actionsSingleJobRow(single, run.checkedAt) :
+    card.countView ? actionsCountSummary(card.countView) : run ? actionsRunSummary(card) : '';
   var details = card.more ? actionsDetails(card) : '';
   var secondary = '';
-  if (card.runId && (!card.countView || card.scheduleId || card.deliveryIssue)) {
+  if (card.runId && (single || !card.countView || card.scheduleId || card.deliveryIssue)) {
     secondary += actionsButton('actions:more', t('actionsMore'), 'secondary', Boolean(card.more));
 
   }
@@ -10208,11 +10255,12 @@ function actionsRender(card) {
   var statusHtml = status ? '<span style="font-size:12px;font-weight:500;color:' +
     actionsTone(state === 'cancelled' ? null : state) + '">' + prEsc(status) + '</span>' : '';
   var meta = [source && source[1].slice(0, 8), subtitle].filter(Boolean).map(prEsc);
-  var failedJobs = !card.countView && run ? run.jobs.filter(function (job) { return actionsJobFailed(job.state); }) : [];
+  var failedJobs = single ? (actionsJobFailed(single.state) ? [single] : []) :
+    !card.countView && run ? run.jobs.filter(function (job) { return actionsJobFailed(job.state); }) : [];
   var logJob = failedJobs.length === 1 && Number.isSafeInteger(failedJobs[0].id) ? failedJobs[0] : null;
   var title = prEsc(heading);
   if (card.runId) {
-    var destination = actionsUrl(card) + (card.countView ? '/attempts/' + card.countView.attempt : '') + (logJob ? '/job/' + logJob.id : '');
+    var destination = actionsUrl(card) + (logJob ? '/job/' + logJob.id : card.countView ? '/attempts/' + card.countView.attempt : '');
     title = '<a href="' + prEsc(destination) + '" style="text-decoration:underline;text-decoration-color:var(--border-default)">' + title + '</a>';
   }
   var content = actionsHeader(tile, title, statusHtml, meta);
@@ -10289,10 +10337,11 @@ function actionsJobsInOrder(run) {
   return run.jobs.slice().sort(function (a, b) { return a.id - b.id; });
 }
 
-function actionsJobDuration(job) {
-  if (!job || !Number.isFinite(job.startedAt) || !Number.isFinite(job.completedAt) ||
-      job.completedAt < job.startedAt || job.state === 'skipped') return '';
-  var seconds = Math.floor((job.completedAt - job.startedAt) / 1000);
+function actionsJobDuration(job, checkedAt) {
+  if (!job || !Number.isFinite(job.startedAt) || job.state === 'skipped') return '';
+  var end = Number.isFinite(job.completedAt) ? job.completedAt : job.state === 'in_progress' ? checkedAt : null;
+  if (!Number.isFinite(end) || end < job.startedAt) return '';
+  var seconds = Math.floor((end - job.startedAt) / 1000);
   return seconds >= 60 ? t('actionsGraphMinutes', { minutes: Math.floor(seconds / 60), seconds: seconds % 60 }) :
     t('actionsGraphSeconds', { seconds: seconds });
 }
@@ -10324,11 +10373,14 @@ function actionsChevron(expanded) {
 
 var ACTIONS_ROW = 'display:flex;align-items:baseline;gap:5px;width:100%;min-height:28px;text-align:start;padding:3px 0;color:var(--text-primary);';
 
-function actionsSteps(job) {
-  var count = Number.isInteger(job.stepTotal) && Number.isInteger(job.stepsDone)
+function actionsStepCount(job) {
+  return Number.isInteger(job.stepTotal) && Number.isInteger(job.stepsDone)
     ? t('actionsStepProgress', {finished:job.stepsDone, total:job.stepTotal})
     : t('actionsStepUnknown');
-  return '<div style="margin-inline-start:16px">' + prEsc(count) + '</div>';
+}
+
+function actionsSteps(job) {
+  return '<div style="margin-inline-start:16px">' + prEsc(actionsStepCount(job)) + '</div>';
 }
 
 function actionsJobRow(job, action, openId) {
@@ -10340,6 +10392,26 @@ function actionsJobRow(job, action, openId) {
     actionsChevron(open) + '<span>' + line + '</span>', ' aria-expanded="' + open + '"') + (open ? actionsSteps(job) : '');
 }
 
+function actionsStatusIcon(state, declaration) {
+  var tone = actionsTone(state === 'cancelled' ? null : state);
+  var stroke = '<span style="width:8px;border-top:1.5px solid currentColor;transform:rotate(-45deg)"></span>';
+  var mark = state === 'skipped' || state === 'cancelled' ? stroke : '';
+  if (actionsJobFailed(state)) mark = '<span style="display:grid;place-items:center"><span style="grid-area:1/1;width:8px;border-top:1.5px solid;transform:rotate(45deg)"></span><span style="grid-area:1/1;width:8px;border-top:1.5px solid;transform:rotate(-45deg)"></span></span>';
+  var iconStyle = 'display:inline-grid;place-items:center;flex:none;width:16px;height:16px;background:var(--surface-elevated);' +
+    'border:1.5px solid currentColor;border-radius:50%;color:' + tone + ';';
+  if (state === 'success') mark = '<span style="display:block;width:7px;height:4px;border-left:1.5px solid currentColor;' +
+    'border-bottom:1.5px solid currentColor;transform:translateY(-1px) rotate(-45deg)"></span>';
+  if (state === 'in_progress' || declaration) mark = '';
+
+  if (declaration) iconStyle += 'border-style:dashed;';
+  var icon = '<span aria-hidden="true" style="' + iconStyle + '">' + mark + '</span>';
+  if (state === 'in_progress') {
+    icon = '<span aria-hidden="true" style="display:inline-grid;place-items:center;flex:none;width:16px;height:16px;background:var(--surface-elevated);color:' + tone + '">' +
+      '<span style="--actions-run-arc:1;display:block;width:16px;height:16px;border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%"></span></span>';
+  }
+  return icon;
+}
+
 function actionsGraphNode(node, css, outgoing, expanded) {
   var job = node.jobs[0];
   var state = actionsGraphState(node);
@@ -10348,28 +10420,13 @@ function actionsGraphNode(node, css, outgoing, expanded) {
   node.jobs.forEach(function (item) { counts.set(item.state, (counts.get(item.state) || 0) + 1); });
   var detail = node.matrix ? Array.from(counts, function (entry) { return actionsLabel(entry[0]) + ' ' + entry[1]; }).join(' · ') :
     [actionsLabel(state), duration].filter(Boolean).join(' · ');
-  var tone = actionsTone(state === 'cancelled' ? null : state);
   var labelTone = state === 'skipped' ? 'var(--text-secondary)' : 'var(--text-primary)';
-  var stroke = '<span style="width:8px;border-top:1.5px solid currentColor;transform:rotate(-45deg)"></span>';
-  var mark = state === 'skipped' || state === 'cancelled' ? stroke : '';
-  if (actionsJobFailed(state)) mark = '<span style="display:grid;place-items:center"><span style="grid-area:1/1;width:8px;border-top:1.5px solid;transform:rotate(45deg)"></span><span style="grid-area:1/1;width:8px;border-top:1.5px solid;transform:rotate(-45deg)"></span></span>';
   if (node.declaration) detail = node.declaration;
   var caption = node.declaration ? (node.declaration === t('actionsGraphNotStarted') ? '' : node.declaration) : (node.matrix ? detail : state === 'success' ? duration : actionsLabel(state));
   var expandable = job && (node.jobs.length > 1 || job.steps.length);
   var title = '<span style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;' +
     (state === 'skipped' ? '' : 'font-weight:600') + '">' + (expandable ? actionsChevron(expanded) : '') + prEsc(node.name) + '</span>';
-  var iconStyle = 'display:inline-grid;place-items:center;flex:none;width:16px;height:16px;background:var(--surface-elevated);' +
-    'border:1.5px solid currentColor;border-radius:50%;color:' + tone + ';';
-  if (state === 'success') mark = '<span style="display:block;width:7px;height:4px;border-left:1.5px solid currentColor;' +
-    'border-bottom:1.5px solid currentColor;transform:translateY(-1px) rotate(-45deg)"></span>';
-  if (state === 'in_progress' || node.declaration) mark = '';
-
-  if (node.declaration) iconStyle += 'border-style:dashed;';
-  var icon = '<span aria-hidden="true" style="' + iconStyle + '">' + mark + '</span>';
-  if (state === 'in_progress') {
-    icon = '<span aria-hidden="true" style="display:inline-grid;place-items:center;flex:none;width:16px;height:16px;background:var(--surface-elevated);color:' + tone + '">' +
-      '<span style="--actions-run-arc:1;display:block;width:16px;height:16px;border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%"></span></span>';
-  }
+  var icon = actionsStatusIcon(state, node.declaration);
   var inner = '<span style="--actions-node-label:1;color:' + labelTone + '">' + icon + title +
     (caption ? '<span style="color:var(--text-secondary);font-size:11px;' + (duration ? 'white-space:nowrap' : '') + '">' +
       prEsc(caption) + '</span>' : '') + '</span>';
@@ -10625,11 +10682,16 @@ function actionsRuleReason(reason) {
 }
 
 function actionsDetails(card) {
-  var run = card.snapshot;
+  var run = card.countView || card.snapshot;
+  var single = actionsSingleJob(card);
   var metadata = [card.repo, card.runId && '#' + card.runId, run && run.branch, card.sha && card.sha.slice(0, 8)];
   var lines = '';
+  if (single && actionsJobFailed(single.state)) {
+    var failedStep = single.failedStep || (actionsJobStep(single) || {}).name;
+    if (failedStep) lines += '<div>' + prEsc(t('actionsFailedStep', {step:failedStep})) + '</div>';
+  }
   if (run && !card.countView) {
-    var graph = actionsBindGraph(card);
+    var graph = !single && actionsBindGraph(card);
     var showJobs = graph && graph.nodes.length && (!graph.partial || graph.nodes.length === 1) && actionsGraphLayout(graph);
     if (run.name && actionsShortTitle(run.name) !== run.name) {
       lines += '<div style="margin-bottom:8px">' + prEsc(t('actionsOriginalTitle')) + ' ' + prEsc(run.name) + '</div>';

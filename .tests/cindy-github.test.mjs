@@ -104,7 +104,7 @@ test('manifest pins host GitHub login injection to the GitHub API', () => {
   assert.deepEqual(manifest.agent, { hostTools: ['scheduler'] });
   assert.equal(manifest.node.entry, 'node/follow.cjs');
   const auth = manifest.network?.secrets?.find((secret) => secret.key === 'github_pat');
-  assert.equal(manifest.version, '1.7.1');
+  assert.equal(manifest.version, '1.7.2');
   assert.deepEqual(auth, {
     key: 'github_pat',
     label: 'GitHub 登录',
@@ -9897,9 +9897,13 @@ test('ordinary PR refresh never reads Actions or opens a run card', async () => 
 });
 
 test('running Actions job has a motion-aware open arc, localized text and independent disclosure', async () => {
-  const f = actionsFixture();
+  const f = actionsFixture({workflows:{
+    'build.yml':'jobs:\n  verify:\n    name: Verify\n  release:\n    name: Release\n    needs: verify\n'
+  }});
+  Object.assign(f.run,{path:'.github/workflows/build.yml',event:'push'});
   f.job.status = 'in_progress';
   f.job.conclusion = null;
+  f.jobs.push({id:2,name:'Release',status:'queued',steps:[]});
   const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi });
   const {card_id: id} = (await actionsTool(rt, {repo:'octo/repo',run_id:6201})).reply.result;
   const button = () => rt.lastCard(id).html.match(/<button data-ghost-action="actions:graph:1".*?<\/button>/s)[0];
@@ -9915,6 +9919,59 @@ test('running Actions job has a motion-aware open arc, localized text and indepe
   assert.match(button(), /aria-expanded="true".*rotate\(45deg\)/s);
   await rt.click(id, 'actions:graph:1');
   assert.doesNotMatch(rt.lastCard(id).html, /Run tests/);
+});
+
+test('one Actions job shows its status, full step count and elapsed time without a graph or duplicate details', async () => {
+  const now = Date.parse('2026-01-01T12:00:42Z');
+  for (const countView of [false,true]) {
+    const f = actionsFixture({now});
+    if (countView) f.run.event = 'pull_request';
+    Object.assign(f.job,{name:'Publish documentation',status:'in_progress',conclusion:null,started_at:'2026-01-01T12:00:00Z',
+      steps:Array.from({length:30},(_,index)=>({name:'Step ' + (index + 1),status:index<27?'completed':'queued',conclusion:index<27?'success':null}))});
+    const rt = createPrRuntime({github:f.github,hostApi:f.hostApi,now:f.now});
+    const target = (await actionsTool(rt,{repo:'octo/repo',run_id:6201})).reply.result;
+    const html = () => rt.lastCard(target.card_id).html;
+    assert.match(html(), /<strong[^>]*>Publish documentation<\/strong>.*运行中.*已结束 27\/30 个步骤.*42 秒/);
+    assert.match(html(), /<span style="--actions-run-arc:1;/);
+    assert.doesNotMatch(html(), /<div style="--actions-graph:1;|data-ghost-action="actions:graph:/);
+    await rt.click(target.card_id,'actions:more');
+    assert.equal((html().match(/Publish documentation/g) || []).length, 1);
+    assert.doesNotMatch(html(), /data-ghost-action="actions:jobs:all"|Step 27/);
+    if (countView) assert.deepEqual(f.reads.map(url=>url.search),['','?per_page=1']);
+
+    Object.assign(f.run,{status:'completed',conclusion:'failure'});
+    Object.assign(f.job,{status:'completed',conclusion:'failure',completed_at:'2026-01-01T12:01:02Z'});
+    Object.assign(f.job.steps[26],{conclusion:'failure'});
+    await actionsTool(rt,{card_id:target.card_id});
+    assert.match(html(), /href="https:\/\/github.com\/octo\/repo\/actions\/runs\/6201\/job\/1"/);
+    assert.match(html(), /失败步骤：Step 27/);
+    assert.equal((html().match(/Publish documentation/g) || []).length, 1);
+  }
+});
+
+test('Actions does not collapse a declared multi-job workflow while only the first job exists', async () => {
+  const f = actionsFixture({workflows:{
+    'build.yml':'jobs:\n  verify:\n    name: Verify\n  release:\n    name: Release\n    needs: verify\n'
+  }});
+  Object.assign(f.run,{event:'push',path:'.github/workflows/build.yml'});
+  Object.assign(f.job,{status:'in_progress',conclusion:null});
+  const rt = createPrRuntime({github:f.github,hostApi:f.hostApi});
+  const out = (await actionsTool(rt,{repo:'octo/repo',run_id:6201})).reply.result;
+  const html = rt.lastCard(out.card_id).html;
+  assert.match(html, /<div style="--actions-graph:1;/);
+  assert.match(html, />Release<\/span>/);
+  assert.match(html, /等待 verify/);
+});
+
+test('Actions does not render a single-job row for an incomplete jobs response', async () => {
+  const f = actionsFixture();
+  const rt = createPrRuntime({hostApi:f.hostApi,github:request=>{
+    if (new URL(request.url).pathname.endsWith('/jobs')) return jsonResponse({total_count:3,jobs:[f.job]});
+    return f.github(request);
+  }});
+  const out = (await actionsTool(rt,{repo:'octo/repo',run_id:6201})).reply.result;
+  assert.match(rt.lastCard(out.card_id).html, /data-ghost-action="actions:graph:1"/);
+  assert.doesNotMatch(rt.lastCard(out.card_id).html, /已结束 1\/1 个步骤/);
 });
 
 test('Actions renders the header status outside the log link and graph labels without leading dots', async () => {
@@ -9984,9 +10041,9 @@ test('independent Actions card opens an exact URL or repo and run ID without sta
   assert.equal(byUrl.reply.result.run_id, 6201);
   assert.equal(rt.lastCard(byUrl.callId).v, 2);
   assert.match(rt.lastCard(byUrl.callId).html, /Verify/);
-  assert.match(rt.lastCard(byUrl.callId).html, /失败作业：Verify · Run tests/);
-  await rt.click(byUrl.callId, 'actions:graph:1');
-  assert.match(rt.lastCard(byUrl.callId).html, /Verify.*Run tests/s);
+  assert.match(rt.lastCard(byUrl.callId).html, /href="[^"]+\/job\/1"/);
+  await rt.click(byUrl.callId, 'actions:more');
+  assert.match(rt.lastCard(byUrl.callId).html, /失败步骤：Run tests/);
   assert.match(rt.lastCard(byUrl.callId).html, /开始跟进/);
   const byId = await actionsTool(rt, { repo: 'octo/repo', run_id: 6201 });
   assert.equal(byId.reply.result.run_id, 6201);
