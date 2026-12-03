@@ -340,7 +340,7 @@ var MESSAGES = {
     prHandoffFailed: '没能交给 Agent，请直接在对话里告诉它',
     prHandoffUnknown: '不确定是否已交给 Agent，请先看对话，不要重复点',
     prSettingFailed: '设置没有保存，请稍后再试',
-    prNeedRepo: '需要 repo(owner/repo 形式)',
+    prNeedRepo: '需要 repo(owner/repo 形式)；调用 ghost_call 时，必须在嵌套的 args 对象中设置 repo。请修正参数结构，不要原样重试',
     prNeedHead: '询问卡片需要 head(改动所在的分支)',
     prBadPr: 'pr 需要是 GitHub PR 链接或编号',
     prBadCardId: 'card_id 无效',
@@ -627,7 +627,7 @@ var MESSAGES = {
     prHandoffFailed: 'Could not hand this to the agent. Tell it in the conversation instead.',
     prHandoffUnknown: 'Not sure the agent received this. Check the conversation before clicking again.',
     prSettingFailed: 'The setting was not saved. Try again later.',
-    prNeedRepo: 'repo is required (owner/repo)',
+    prNeedRepo: 'repo is required (owner/repo). In ghost_call, set repo inside the nested args object. Fix the argument structure instead of retrying it unchanged',
     prNeedHead: 'An ask card needs head (the branch with the changes)',
     prBadPr: 'pr must be a GitHub pull request URL or number',
     prBadCardId: 'Invalid card_id',
@@ -914,7 +914,7 @@ var MESSAGES = {
     prHandoffFailed: 'エージェントに渡せませんでした。会話で直接伝えてください',
     prHandoffUnknown: 'エージェントに届いたか分かりません。もう一度押す前に会話を確認してください',
     prSettingFailed: '設定を保存できませんでした。しばらくしてから再試行してください',
-    prNeedRepo: 'repo(owner/repo 形式)が必要です',
+    prNeedRepo: 'repo(owner/repo 形式)が必要です。ghost_call では、ネストされた args オブジェクト内に repo を設定してください。同じ無効な引数をそのまま再試行しないでください',
     prNeedHead: '確認カードには head(変更のあるブランチ)が必要です',
     prBadPr: 'pr には GitHub の PR URL か番号を指定してください',
     prBadCardId: 'card_id が無効です',
@@ -1201,7 +1201,7 @@ var MESSAGES = {
     prHandoffFailed: '에이전트에게 전달하지 못했습니다. 대화에서 직접 말해 주세요',
     prHandoffUnknown: '에이전트에게 전달됐는지 확실하지 않습니다. 다시 누르기 전에 대화를 확인하세요',
     prSettingFailed: '설정을 저장하지 못했습니다. 잠시 후 다시 시도하세요',
-    prNeedRepo: 'repo(owner/repo 형식)가 필요합니다',
+    prNeedRepo: 'repo(owner/repo 형식)가 필요합니다. ghost_call에서는 중첩된 args 객체 안에 repo를 설정하세요. 잘못된 인자를 그대로 재시도하지 마세요',
     prNeedHead: '확인 카드에는 head(변경이 있는 브랜치)가 필요합니다',
     prBadPr: 'pr은 GitHub PR URL이나 번호여야 합니다',
     prBadCardId: 'card_id가 올바르지 않습니다',
@@ -1251,6 +1251,10 @@ function need(fields) {
 
 function fail(message) {
   return { ok: false, message: message };
+}
+
+function invalidArgs(message) {
+  return { ok: false, errorCode: 'INVALID_ARGS', message: message };
 }
 
 function qs(params) {
@@ -7547,9 +7551,9 @@ async function prCardTool(args, callId, fromLegacyStop) {
   var sessionId = a.session_context && a.session_context.session_id;
   if (typeof sessionId !== 'string' || !sessionId) return fail(t('prOwnershipUnknown'));
   var repo = prText(a.repo);
-  if (repo && !PR_REPO_RE.test(repo)) return fail(t('prNeedRepo'));
+  if (repo && !PR_REPO_RE.test(repo)) return invalidArgs(t('prNeedRepo'));
   var cardId = a.card_id !== undefined && a.card_id !== null && a.card_id !== '' ? String(a.card_id) : '';
-  if (cardId && !PR_CARD_ID_RE.test(cardId)) return fail(t('prBadCardId'));
+  if (cardId && !PR_CARD_ID_RE.test(cardId)) return invalidArgs(t('prBadCardId'));
 
   var notes = [];
   var card = cardId ? await readPrCard(cardId) : null;
@@ -7559,7 +7563,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
   if (a.pr !== undefined && a.pr !== null && a.pr !== '') {
     // 只给编号时,仓库取参数或卡片上记的那个。
     ref = parsePrRef(a.pr, repo || (card ? card.repo : ''));
-    if (!ref) return fail(t('prBadPr'));
+    if (!ref) return invalidArgs(t('prBadPr'));
   }
   // A saved PR card's identity is immutable, including refreshes that pass
   // only repo. Validate before even looking up another task's ownership.
@@ -7567,7 +7571,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
     var savedRepo = card.repo.toLowerCase();
     if ((repo && repo.toLowerCase() !== savedRepo) ||
         (ref && (ref.repo.toLowerCase() !== savedRepo || ref.number !== card.pr.number)))
-      return fail(t('prBadCardId'));
+      return invalidArgs(t('prBadCardId'));
     ref = { repo: card.repo, number: card.pr.number };
     repo = card.repo;
   }
@@ -7578,7 +7582,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
     updating = false;
   }
   if (card && ref && card.pr && (card.repo.toLowerCase() !== ref.repo.toLowerCase() || card.pr.number !== ref.number)) {
-    return fail(t('prBadCardId'));
+    return invalidArgs(t('prBadCardId'));
   }
   var targetRepo = ref ? ref.repo : repo || (card && card.repo) || '';
   var targetNumber = ref ? ref.number : card && card.pr ? card.pr.number : null;
@@ -7641,10 +7645,10 @@ async function prCardTool(args, callId, fromLegacyStop) {
       updating = true;
     }
   }
-  if (card && !card.pr && ref && card.repo.toLowerCase() !== ref.repo.toLowerCase()) return fail(t('prBadCardId'));
+  if (card && !card.pr && ref && card.repo.toLowerCase() !== ref.repo.toLowerCase()) return invalidArgs(t('prBadCardId'));
   if (!card) {
-    if (!repo && !ref) return fail(t('prNeedRepo'));
-    if (!ref && !prText(a.head)) return fail(t('prNeedHead'));
+    if (!repo && !ref) return invalidArgs(t('prNeedRepo'));
+    if (!ref && !prText(a.head)) return invalidArgs(t('prNeedHead'));
     card = newPrCard(callId, repo);
     if (ref && a.published !== true) card.settingsApplied = true;
   }
@@ -10995,7 +10999,13 @@ cindy.onHostMessage(async function (msg) {
       if (msg.tool === 'pr_card' || msg.tool === 'pr_follow_settings') r.result.follow_workflow = prFollowWorkflow();
       cindy.send({ type: 'tool-result', callId: msg.callId, ok: true, result: r.result });
     } else {
-      cindy.send({ type: 'tool-result', callId: msg.callId, ok: false, message: r.message });
+      cindy.send({
+        type: 'tool-result',
+        callId: msg.callId,
+        ok: false,
+        ...(r.errorCode ? { errorCode: r.errorCode } : {}),
+        message: r.message,
+      });
     }
   } catch (err) {
     cindy.send({

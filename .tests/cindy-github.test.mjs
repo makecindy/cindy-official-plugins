@@ -2616,12 +2616,22 @@ test('a click the agent clearly did not receive keeps the ask card; an unclear o
   assert.equal(card.state, 'working');
 });
 
-test('pr_card rejects unusable input and keeps its largest card under the host size limit', async () => {
+test('pr_card classifies unusable input and keeps its largest card under the host size limit', async () => {
   const runtime = createPrRuntime();
-  assert.equal((await runtime.tool({ head: 'feat/x' })).reply.message, zhCopy.prNeedRepo);
-  assert.equal((await runtime.tool({ repo: 'octo/repo' })).reply.message, zhCopy.prNeedHead);
-  assert.equal((await runtime.tool({ repo: 'octo/repo', pr: 'pull/abc' })).reply.message, zhCopy.prBadPr);
-  assert.equal((await runtime.tool({ card_id: '../escape' })).reply.message, zhCopy.prBadCardId);
+  const invalidCases = [
+    [{ head: 'feat/x' }, zhCopy.prNeedRepo],
+    [{ repo: 'octo/repo' }, zhCopy.prNeedHead],
+    [{ repo: 'octo/repo', pr: 'pull/abc' }, zhCopy.prBadPr],
+    [{ card_id: '../escape' }, zhCopy.prBadCardId],
+  ];
+  for (const [args, message] of invalidCases) {
+    const { reply } = await runtime.tool(args);
+    assert.equal(reply.ok, false);
+    assert.equal(reply.errorCode, 'INVALID_ARGS');
+    assert.equal(reply.message, message);
+  }
+  assert.match(zhCopy.prNeedRepo, /嵌套的 args 对象中设置 repo/);
+  assert.equal((await runtime.tool({}, 'unknown_tool')).reply.errorCode, undefined);
 
   const files = Array.from({ length: 80 }, (_, i) => ({ path: `packages/module-${i}/index.ts`, additions: 1000 + i, deletions: i }));
   const ask = await runtime.tool({ repo: 'octo/repo', head: `feat/${'x'.repeat(250)}`, base: 'main', commits: 99, files, files_total: 80 });
