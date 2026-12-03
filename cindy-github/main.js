@@ -11559,24 +11559,21 @@ function actionsDetails(card) {
         dagLayout = null;
         dagHtml = '';
       }
-      if (dagLayout) {
-        var isDag = card.viewMode === 'dag';
+      var isDag = Boolean(dagLayout && card.viewMode === 'dag');
+      var showAllJobs = !isDag && run.jobs.length > 12;
+      if (dagLayout || showAllJobs) {
         lines += '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">' +
-          '<div style="display:inline-flex;flex:none;gap:2px;padding:2px;border-radius:9999px;background:var(--surface-chip)">' +
+          (dagLayout ? '<div style="display:inline-flex;flex:none;gap:2px;padding:2px;border-radius:9999px;background:var(--surface-chip)">' +
             prSegment('actions:view:list', t('actionsViewList'), !isDag, prEsc(t('actionsViewList'))) +
             prSegment('actions:view:dag', t('actionsViewDag'), isDag, prEsc(t('actionsViewDag'))) +
-          '</div>' +
-          (!isDag && run.jobs.length > 12 ? actionsButton('actions:jobs:all', t('actionsAllJobs'), 'secondary', card.jobSelection === 'all') : '') +
+          '</div>' : '') +
+          (showAllJobs ? actionsButton('actions:jobs:all', t('actionsAllJobs'), 'secondary', card.jobSelection === 'all') : '') +
         '</div>';
-        if (isDag) {
-          lines += dagHtml;
-        } else if (card.jobSelection) {
-          lines += actionsJobSelection(run, card.jobSelection, card.jobPage, card.detailOpenJob);
-        } else if (run.jobs.length <= 12) {
-          lines += actionsBoundedCompactList(actionsJobsInOrder(run), declaredNodes, run.checkedAt, card.detailOpenJob);
-        } else {
-          lines += actionsDetailsJobs(run);
-        }
+      }
+      if (isDag) {
+        lines += dagHtml;
+      } else if (card.jobSelection) {
+        lines += actionsJobSelection(run, card.jobSelection, card.jobPage, card.detailOpenJob);
       } else if (run.jobs.length > 12) {
         lines += actionsDetailsJobs(run);
       } else if (run.jobs.length > 0 || declaredNodes.length > 0) {

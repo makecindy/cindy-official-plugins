@@ -10391,6 +10391,37 @@ test('dynamic output matrix binds exact run names once, shows mixed counts and p
   }
 });
 
+test('Actions pages all matrix jobs even when the dependency graph has only one node', async () => {
+  const workflow = [
+    'jobs:', '  build:', '    name: Build / ${{ matrix.service }}', '    strategy:', '      matrix:',
+    '        service: [' + Array.from({ length: 13 }, (_, index) => 'Service_' + (index + 1)).join(', ') + ']',
+  ].join('\n');
+  const fixture = actionsFixture({ workflows: { 'run.yml': workflow } });
+  Object.assign(fixture.run, { path: '.github/workflows/run.yml', event: 'push' });
+  fixture.jobs.splice(0, 1, ...Array.from({ length: 13 }, (_, index) => ({
+    id: index + 1, name: 'Build / Service_' + (index + 1), status: 'completed', conclusion: 'success',
+    steps: [{ name: 'Verify instance ' + (index + 1), status: 'completed', conclusion: 'success' }],
+  })));
+  const runtime = createPrRuntime({ github: fixture.github, hostApi: fixture.hostApi });
+  const { card_id: id } = (await actionsTool(runtime, { repo: 'octo/repo', run_id: 6201 })).reply.result;
+  const html = () => runtime.lastCard(id).html;
+  await runtime.click(id, 'actions:more');
+  assert.doesNotMatch(html(), /actions:view:dag|Build \/ Service_13</);
+  assert.match(html(), /data-ghost-action="actions:jobs:all"/);
+  await runtime.click(id, 'actions:jobs:all');
+  assert.match(html(), /1–12\/13/);
+  await runtime.click(id, 'actions:jobpage:1');
+  assert.match(html(), /13–13\/13/);
+  assert.match(html(), /Build \/ Service_13</);
+  assert.doesNotMatch(html(), /已结束 1\/1 个步骤/);
+  await runtime.click(id, 'actions:detailsteps:13');
+  assert.match(html(), /已结束 1\/1 个步骤/);
+  await runtime.click(id, 'actions:jobpage:0');
+  assert.match(html(), /1–12\/13/);
+  await runtime.click(id, 'actions:jobs:all');
+  assert.doesNotMatch(html(), /actions:jobpage:|actions:detailsteps:13/);
+});
+
 test('unknown workflow or matrix preserves real jobs with no inferred edge', async () => {
   for (const mode of ['denied', 'dynamic', 'unpinned']) {
     const f = actionsFixture({ workflows: mode === 'dynamic' ?
@@ -10411,7 +10442,7 @@ test('unknown workflow or matrix preserves real jobs with no inferred edge', asy
   }
 });
 
-test('Actions shows observed counts for pending empty and dense runs without listing jobs', async () => {
+test('Actions summarizes empty and dense runs until the full job list is requested', async () => {
   for (const count of [0, 49]) {
     const f = actionsFixture();
     f.jobs.length = 0;
@@ -10420,9 +10451,17 @@ test('Actions shows observed counts for pending empty and dense runs without lis
     const { card_id: id } = (await actionsTool(rt, { repo: 'octo/repo', run_id: 6201 })).reply.result;
     const front = rt.lastCard(id).html;
     assert.match(front, new RegExp('已结束 ' + count + ' / ' + count));
-    assert.doesNotMatch(front, /data-ghost-action="actions:graphpage:/);
+    assert.doesNotMatch(front, /Package 49|data-ghost-action="actions:(graphpage:|jobs:all)/);
     await rt.click(id, 'actions:more');
-    assert.doesNotMatch(rt.lastCard(id).html, /Package 49|data-ghost-action="actions:jobs:all"/);
+    assert.doesNotMatch(rt.lastCard(id).html, /Package 49/);
+    if (count > 0) {
+      assert.match(rt.lastCard(id).html, /data-ghost-action="actions:jobs:all"/);
+      await rt.click(id, 'actions:jobs:all');
+      for (const page of [1, 2, 3, 4]) await rt.click(id, 'actions:jobpage:' + page);
+      assert.match(rt.lastCard(id).html, /Package 49</);
+    } else {
+      assert.doesNotMatch(rt.lastCard(id).html, /data-ghost-action="actions:jobs:all"/);
+    }
   }
 });
 
