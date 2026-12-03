@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const dir = dirname(dirname(fileURLToPath(import.meta.url)));
+const dir = join(dirname(fileURLToPath(import.meta.url)), '..', 'cindy-kanban');
 const source = readFileSync(join(dir, 'main.js'), 'utf8') + '\nglobalThis.__chat = chat;';
 
 function boot({ failBinding = false } = {}) {
