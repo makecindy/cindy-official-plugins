@@ -111,7 +111,6 @@ async function removeTabSafely(tab, stillSafeToClose = () => true) {
 }
 async function adoptRestoredAgentWindow() {
   if (typeof chrome.tabGroups?.query !== 'function') return null;
-  await restore;
   const groups = (await chrome.tabGroups.query({color:'red'}).catch(() => []) || []).filter(g => AGENT_GROUP_TITLES.has(g.title));
   if (!groups.length) return null;
   const byWindow = new Map();
@@ -119,32 +118,17 @@ async function adoptRestoredAgentWindow() {
     if (!byWindow.has(g.windowId)) byWindow.set(g.windowId, new Set());
     byWindow.get(g.windowId).add(g.id);
   }
-  let adopted = null, ownedChanged = false;
-  const trackedIds = new Set([...owned.values()].map(r => r.id));
   for (const [winId, groupIds] of byWindow) {
     const winTabs = await chrome.tabs.query({windowId: winId}).catch(() => []);
     if (!winTabs?.length) continue;
-    // Never adopt or reclaim tabs from a window that also holds the user's own tabs.
     if (!winTabs.every(t => groupIds.has(t.groupId) || isUntouchedKeepAliveTab(t))) continue;
-    if (!adopted) adopted = {windowId: winId, groupId: [...groupIds][0]};
-    for (const t of winTabs) {
-      if (!groupIds.has(t.groupId) || trackedIds.has(t.id) || !/^https?:/.test(t.url || '')) continue;
-      try {
-        const baseKey = canonical(t.url);
-        const key = owned.has(baseKey) ? baseKey + '#cindy-restored-' + t.id : baseKey;
-        owned.set(key, {id:t.id,actualUrl:t.url,created:true,claimed:false,loading:false,used:0});
-        trackedIds.add(t.id);
-        ownedChanged = true;
-      } catch {}
-    }
+    const [groupId] = groupIds;
+    agentWindowId = winId;
+    agentGroupId = groupId;
+    await agentStore.set({agentWindow:winId,agentGroup:groupId}).catch(() => {});
+    return winId;
   }
-  if (ownedChanged) await remember();
-  if (adopted) {
-    agentWindowId = adopted.windowId;
-    agentGroupId = adopted.groupId;
-    await agentStore.set({agentWindow:adopted.windowId,agentGroup:adopted.groupId}).catch(() => {});
-  }
-  return adopted?.windowId ?? null;
+  return null;
 }
 async function isCindyOnlyWindow(windowId) {
   if (windowId == null) return false;
@@ -840,7 +824,6 @@ async function closeOwned(url) {
 }
 async function cleanup() {
   await restore;
-  if (agentWindowId == null) await agentWindow().catch(() => {});
   for (const [url,rec] of [...owned]) if (Date.now()-rec.used > 600000) {
     if (!rec.created) {owned.delete(url); await remember();}
     else await closeOwned(url);

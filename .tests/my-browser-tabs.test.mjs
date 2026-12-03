@@ -189,7 +189,7 @@ test('opening a page preserves a keep-alive tab that has begun navigating', asyn
 // Issue #481: idle cleanup reclaims active tabs in Cindy's minimized window, ungroups
 // keep-alive placeholders, reuses existing red automation groups, and adopts restored
 // Cindy-only windows after Chrome restarts instead of leaking/accumulating red groups.
-test('idle cleanup reclaims active tab in minimized Cindy window and ungroups keep-alive placeholder', async () => {
+test('idle cleanup reclaims its own tabs but preserves restored tabs in a reused window', async () => {
   const tabs = new Map(), windows = new Map(), groups = new Map(), data = {}, ungrouped = [];
   let clock = 0, nextTab = 1, nextGroup = 80;
   const startups = [];
@@ -229,7 +229,7 @@ test('idle cleanup reclaims active tab in minimized Cindy window and ungroups ke
     setTimeout(fn, ms) { const t = { cancelled: false }; if (ms < 1000) { clock += ms; queueMicrotask(() => { if (!t.cancelled) fn(); }); } else setImmediate(() => { if (!t.cancelled) { clock += ms; fn(); } }); return t; },
     clearTimeout(t) { if (t) t.cancelled = true; },
   };
-  vm.runInNewContext(source.replace(/\nchain\(\);\s*$/, '') + '\nglobalThis.tabTest={cleanup,handle,agentWindow};', context);
+  vm.runInNewContext(source.replace(/\nchain\(\);\s*$/, '') + '\nglobalThis.tabTest={cleanup,handle,agentWindow,ensureTab};', context);
   const run = (action, payload) => context.tabTest.handle({ action, payload }, P.defaults(), { base: 'http://fixture', session: 'fixture' });
 
   // Open two tabs in Cindy's minimized window; both land in the single red automation group.
@@ -264,6 +264,13 @@ test('idle cleanup reclaims active tab in minimized Cindy window and ungroups ke
   const third = await run('open', { url: 'https://example.test/after-restart' });
   assert.equal(third.window, 500);
   assert.equal(groups.size, 1, 'reuses the existing red automation group without accumulation');
+  assert.equal(tabs.get(77).active, false, 'opening a new tab makes the restored tab inactive');
+  assert.equal((await context.tabTest.ensureTab('https://example.test/restored', P.defaults(), 'text')).id, 77);
+
+  clock += 600001;
+  await context.tabTest.cleanup();
+  assert.equal(tabs.has(77), true, 'a restored tab may already have been taken over by the user');
+  assert.equal(tabs.has(third.tabId), false, 'newly opened idle tabs are still reclaimed');
 });
 
 // MV3 Service Worker restart: agentWindowId starts null in memory, so onActivated / tabs / onRemoved
