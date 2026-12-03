@@ -601,7 +601,8 @@ function startWorker() {
     const running=(await dispatch('devices')).devices.filter(d=>d.kind!=='physical'&&d.state!=='Shutdown').map(d=>d.udid);
     return process.platform==='win32'?false:(await require('./activity.cjs').externalUse(running)).length>0;
   };
-  runtime=require('./runtime.cjs').createRuntime({dispatch,settingsFile:path.join(ROOT,'runtime-settings.json'),inUse,viewing:()=>require('./viewer.cjs').viewing()||android().viewer.viewing()||android().installing()||live.viewing()||physical().viewer.viewing()||!!physical().pending(),forgetViewer:()=>{require('./viewer.cjs').forgetSession(DEVICE_SET);android().viewer.forget();},
+  runtime=require('./runtime.cjs').createRuntime({dispatch,settingsFile:path.join(ROOT,'runtime-settings.json'),
+    applyAndroidGpuMode:mode=>android().dispatch('android_gpu_mode',{mode}),inUse,viewing:()=>require('./viewer.cjs').viewing()||android().viewer.viewing()||android().installing()||live.viewing()||physical().viewer.viewing()||!!physical().pending(),forgetViewer:()=>{require('./viewer.cjs').forgetSession(DEVICE_SET);android().viewer.forget();},
     pendingOperation:udid=>physical().pending(udid)||android().pending(udid)||appsImpl?.pending(udid),
     pendingJob:udid=>android().runningFor(udid)||appsImpl?.runningFor(udid),
     viewerWanted:()=>require('./viewer.cjs').hasSession(DEVICE_SET)||android().viewer.wanted(),

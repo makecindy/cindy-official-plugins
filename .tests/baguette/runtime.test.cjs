@@ -217,7 +217,7 @@ test('damaged settings preserve incomplete shutdown evidence and recover after f
   assert.deepEqual(result.remaining,[udid]);assert.equal(result.settingsError.code,'SETTINGS_UNREADABLE');
   await fs.writeFile(f.file,JSON.stringify({enabled:false,idleMinutes:30}));
   const status=await f.runtime.request('settings_status');assert.equal(status.settingsError,undefined);
-  assert.deepEqual(status.settings,{enabled:false,idleMinutes:30});
+  assert.deepEqual(status.settings,{enabled:false,idleMinutes:30,androidGpuMode:'auto'});
 });
 
 test('all shutdown entry points share one deadline and retain completed, failed and unprocessed devices',async t=>{
