@@ -3,8 +3,8 @@
   "minCindyVersion": "0.1.140",
   "id": "skilldex",
   "name": "SkillDex",
-  "description": "Visual catalog and token-budget auditor for local Agent Skills across Cindy, Claude Code, Codex, Cursor, and shared skill folders, with non-destructive archiving and duplicate cleanup.",
-  "whenToUse": "Use when browsing installed local Agent Skills, finding trigger commands or sample prompts, auditing always-on rule token overhead, identifying unused 0-hit skills, deduplicating redundant skill symlinks, or archiving and restoring skills.",
+  "description": "Catalog local Agent skills, review content for possible poisoning, prompt injection and promotion, audit token use, and manage duplicates and archives.",
+  "whenToUse": "Use to browse or review local skills, find suspicious instructions or promotional content, check token and usage estimates, or manage duplicate and archived skills.",
   "version": "1.0.0",
   "author": "isdou",
   "icon": "assets/icon.png",
@@ -116,6 +116,20 @@
         "required": [
           "group_id"
         ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "skilldex_review_content",
+      "description": "Read-only local review of active skills for possible poisoning, prompt injection and promotion. Returns rule IDs, sources, file and line locations, example context and coverage gaps. Follow nextCursor for more results.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "string",
+            "description": "Optional pagination cursor from the previous result. Omit on the first call."
+          }
+        },
         "additionalProperties": false
       }
     }

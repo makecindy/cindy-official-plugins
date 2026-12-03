@@ -1,7 +1,7 @@
 {
   "name": "SkillDex 스킬 도감",
-  "description": "Cindy, Claude Code, Codex, Cursor 및 공유 스킬 폴더의 로컬 Agent Skill 카탈로그와 토큰 예산을 점검하고, 비파괴 보관 및 중복 정리를 지원하는 워크벤치입니다.",
-  "whenToUse": "설치된 로컬 Agent Skill 탐색, 트리거 명령어나 예시 프롬프트 조회, 상시 활성 규칙의 토큰 소모량 점검, 미사용 스킬 식별, 중복 심볼릭 링크 정리, 스킬 보관 및 복원이 필요할 때 사용합니다.",
+  "description": "로컬 Agent 스킬의 오염 의심, 프롬프트 주입, 광고 단서를 검토하고 토큰 사용량, 중복 스킬과 보관함을 관리합니다.",
+  "whenToUse": "로컬 스킬 및 의심스러운 지시와 홍보 문구를 확인하거나 토큰 및 사용량, 중복 스킬과 보관함을 관리할 때 사용합니다.",
   "mainView": {
     "title": "SkillDex 스킬 도감"
   },
@@ -44,6 +44,14 @@
       "parameters": {
         "/properties/group_id": {
           "description": "skilldex_audit에서 반환된 중복 그룹 식별자."
+        }
+      }
+    },
+    "skilldex_review_content": {
+      "description": "활성 로컬 스킬에서 오염 의심, 프롬프트 주입 및 홍보 단서를 읽기 전용으로 확인합니다. 규칙 ID, 출처, 파일과 줄 번호, 예시 여부, 검사 누락을 반환합니다. 다음 페이지는 nextCursor로 조회합니다.",
+      "parameters": {
+        "/properties/cursor": {
+          "description": "이전 결과의 페이지 커서입니다. 첫 호출에서는 생략합니다."
         }
       }
     }

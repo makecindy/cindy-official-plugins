@@ -6,6 +6,7 @@ const bc = new BroadcastChannel(CHANNEL);
 const STRINGS = {
   'zh-CN': {
     tabGallery: '技能图鉴',
+    tabReview: '内容审核',
     tabAudit: '省额度体检',
     tabArchived: '收纳箱',
     activeSkills: '生效技能',
@@ -39,6 +40,7 @@ const STRINGS = {
   },
   en: {
     tabGallery: 'Gallery',
+    tabReview: 'Content Review',
     tabAudit: 'Token Audit',
     tabArchived: 'Archive',
     activeSkills: 'Active',
@@ -72,6 +74,7 @@ const STRINGS = {
   },
   ja: {
     tabGallery: 'ギャラリー',
+    tabReview: '内容の確認',
     tabAudit: 'トークン診断',
     tabArchived: 'アーカイブ',
     activeSkills: '有効スキル',
@@ -105,6 +108,7 @@ const STRINGS = {
   },
   ko: {
     tabGallery: '스킬 도감',
+    tabReview: '콘텐츠 검토',
     tabAudit: '토큰 점검',
     tabArchived: '보관함',
     activeSkills: '활성 스킬',
@@ -144,6 +148,8 @@ let currentSource = 'all';
 let searchQuery = '';
 let auditData = { summary: null, skills: [], archivedSkills: [], rules: [], duplicates: [] };
 let selectedFolder = null;
+let reviewState = { data: null, loading: false, error: '' };
+let reviewFilter = 'all';
 let pendingSeq = 0;
 const pendingCalls = new Map();
 
@@ -217,6 +223,8 @@ bc.addEventListener('message', (ev) => {
     return;
   }
   if (msg.kind === 'event' && msg.name === 'changed') {
+    reviewState = { data: null, loading: false, error: '' };
+    if (currentTab === 'review') refreshContentReview();
     if (msg.audit) applyAudit(msg.audit);
     else refresh(false);
     return;
@@ -473,13 +481,47 @@ function applyAudit(data) {
 
 function renderAll() {
   renderMetrics();
-  $('#gallery-filters').hidden = currentTab === 'audit';
-  if (currentTab === 'audit') {
+  $('#gallery-filters').hidden = currentTab === 'audit' || currentTab === 'review';
+  if (currentTab === 'review') {
+    renderContentReview($('#content-pane'), reviewState, reviewFilter, (value) => {
+      reviewFilter = value;
+      renderAll();
+      $('.review-filter')?.focus();
+    });
+  } else if (currentTab === 'audit') {
     renderAuditView();
   } else {
     renderGalleryOrArchived();
   }
-  if (selectedFolder) openInspector(selectedFolder);
+  if (selectedFolder && currentTab !== 'review') openInspector(selectedFolder);
+}
+
+async function refreshContentReview() {
+  if (reviewState.loading) return;
+  const data = { checkedFiles: 0, checkedSkills: 0, totalSkills: 0, unreadableSources: [], items: [] };
+  const state = { data, loading: true, error: '' };
+  reviewState = state;
+  if (currentTab === 'review') renderAll();
+  let cursor = '';
+  try {
+    do {
+      const page = await callBrain('reviewContent', { cursor });
+      if (reviewState !== state) return;
+      data.items.push(...page.items);
+      data.checkedSkills += page.checkedSkills;
+      data.checkedFiles += page.checkedFiles;
+      data.totalSkills = page.totalSkills;
+      data.unreadableSources = [...new Set([...data.unreadableSources, ...page.unreadableSources])];
+      if (page.nextCursor && page.nextCursor <= cursor) throw new Error('Invalid review cursor');
+      cursor = page.nextCursor;
+      if (cursor && currentTab === 'review') renderAll();
+    } while (cursor);
+  } catch (err) {
+    state.error = err.message;
+  } finally {
+    state.loading = false;
+    if (reviewState === state && currentTab === 'review') renderAll();
+  }
 }
 
 async function refresh(refreshUsage = false) {
@@ -493,7 +535,7 @@ async function refresh(refreshUsage = false) {
   }
 }
 
-$('#btn-refresh').addEventListener('click', () => refresh(true));
+$('#btn-refresh').addEventListener('click', () => currentTab === 'review' ? refreshContentReview() : refresh(true));
 
 $('#mode-tabs').addEventListener('click', (ev) => {
   const btn = ev.target.closest('button[data-tab]');
@@ -504,6 +546,14 @@ $('#mode-tabs').addEventListener('click', (ev) => {
     el.classList.toggle('active', active);
     el.setAttribute('aria-selected', active ? 'true' : 'false');
   });
+  if (currentTab === 'review') {
+    selectedFolder = null;
+    $('#inspector').hidden = true;
+    if (!reviewState.data) {
+      refreshContentReview();
+      return;
+    }
+  }
   renderAll();
 });
 

@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
+const { reviewContent } = require('./content-review.cjs');
 
 const USAGE_CACHE_TTL_MS = 60_000;
 const MAX_SKILL_MARKDOWN_CHARS = 40_000;
@@ -704,15 +705,8 @@ function createSkillDexEngine(options = {}) {
     return usageCache;
   }
 
-  function buildFullCatalog({ refreshUsage = false } = {}) {
-    const activeSkills = [];
-    const archivedSkills = [];
-
-    for (const def of sources) {
-      activeSkills.push(...scanSkillDirectory(def.activeDir, def.source, { canArchive: true, isArchived: false }));
-      archivedSkills.push(...scanSkillDirectory(def.archiveDir, def.source, { canArchive: true, isArchived: true }));
-    }
-
+  function activeSkillRoots() {
+    const roots = sources.map((def) => ({ dir: def.activeDir, source: def.source }));
     const agyPluginsDir = path.join(homeDir, '.gemini', 'config', 'plugins');
     const agyConfig = readJsonSafe(path.join(homeDir, '.gemini', 'config', 'config.json'), {}) || {};
     const agyEnabledMap = (agyConfig && agyConfig.plugins) || {};
@@ -728,16 +722,18 @@ function createSkillDexEngine(options = {}) {
         if (!safeStat(pDir)?.isDirectory()) continue;
         const explicitEnabled = agyEnabledMap[pName]?.enabled;
         if (explicitEnabled === false) continue;
-        activeSkills.push(
-          ...scanSkillDirectory(path.join(pDir, 'skills'), 'Plugin', {
-            pluginName: pName,
-            canArchive: false,
-            isArchived: false,
-          }),
-        );
+        roots.push({ dir: path.join(pDir, 'skills'), source: 'Plugin', pluginName: pName });
       }
     }
 
+    return roots;
+  }
+
+  function buildFullCatalog({ refreshUsage = false } = {}) {
+    const activeSkills = activeSkillRoots().flatMap(({ dir, source, pluginName }) =>
+      scanSkillDirectory(dir, source, { pluginName, canArchive: !pluginName }));
+    const archivedSkills = sources.flatMap((def) =>
+      scanSkillDirectory(def.archiveDir, def.source, { isArchived: true }));
     const rules = [];
     const ruleCandidates = [
       [path.join(homeDir, '.claude', 'CLAUDE.md'), '~/.claude/CLAUDE.md', 'Claude'],
@@ -1112,6 +1108,12 @@ function createSkillDexEngine(options = {}) {
   }
 
   async function dispatch(method, params = {}) {
+    if (method === 'skilldex/reviewContent') {
+      return reviewContent(activeSkillRoots(), {
+        cursor: typeof params.cursor === 'string' ? params.cursor : '',
+        excerpts: params.excerpts === true,
+      });
+    }
     if (method === 'skilldex/audit') {
       return audit({
         sourceFilter: params.source_filter || params.sourceFilter || '',

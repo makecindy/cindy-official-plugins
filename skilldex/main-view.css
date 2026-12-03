@@ -39,6 +39,8 @@ body {
 }
 
 .mode-tabs {
+  max-width: 100%;
+  flex-wrap: wrap;
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -338,6 +340,17 @@ body {
 .audit-row-main {
   min-width: 0;
 }
+
+.content-review { max-width: 940px; margin: 0 auto; }
+.review-filter { max-width: 55%; }
+.review-scope, .review-stats, .review-path { color: var(--text-secondary, #666671); }
+.review-stats, .review-path, .review-evidence code { font-size: 12px; overflow-wrap: anywhere; }
+.review-item { border-top: 1px solid var(--border-default, rgba(128,128,128,.25)); padding: 10px 0; }
+.review-item summary { cursor: pointer; overflow-wrap: anywhere; }
+.review-item summary > *, .review-evidence > .chip { margin-inline-end: 6px; }
+.review-evidence { padding: 6px 0 6px 12px; border-inline-start: 2px solid var(--border-default, #aaa); margin: 8px 0; }
+.review-evidence code { margin: 0 8px; }
+.review-evidence pre { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .audit-row-title {
   font-weight: 500;

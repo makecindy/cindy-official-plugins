@@ -148,6 +148,7 @@ async function runDeduplicateWithConfirm(params = {}, callId) {
 }
 
 const VIEW_METHODS = {
+  reviewContent: (p) => callWorker('skilldex/reviewContent', { cursor: p && p.cursor, excerpts: true }),
   audit: (p) => callWorker('skilldex/audit', p || {}, undefined, 45000),
   inspect: (p) => callWorker('skilldex/inspect', { skill_path: p && p.skill_path }, undefined, 25000),
   archive: (p) => runArchiveWithConfirm(p || {}),
@@ -213,7 +214,10 @@ cindy.onHostMessage(async (msg) => {
   const args = msg.args || {};
   try {
     let result;
-    if (msg.tool === 'skilldex_audit') {
+    if (msg.tool === 'skilldex_review_content') {
+      // Keep verbatim instructions in the local view. The agent receives rule IDs and source locations.
+      result = await callWorker('skilldex/reviewContent', { cursor: args.cursor }, msg.callId);
+    } else if (msg.tool === 'skilldex_audit') {
       result = await callWorker('skilldex/audit', args, msg.callId, 45000);
     } else if (msg.tool === 'skilldex_inspect') {
       result = await callWorker('skilldex/inspect', { skill_path: args.skill_path }, msg.callId, 25000);

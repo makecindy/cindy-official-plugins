@@ -1,7 +1,7 @@
 {
   "name": "SkillDex スキル図鑑",
-  "description": "Cindy、Claude Code、Codex、Cursor、共有フォルダ全体のローカル Agent Skill を一覧・監査し、トークン消費診断、非破壊アーカイブ、重複整理を行うワークベンチです。",
-  "whenToUse": "ローカルにインストールされた Agent Skill の確認、トリガーコマンドやサンプルプロンプトの検索、常駐ルールのトークン消費監査、未使用スキルの特定、重複シンボリックリンクの解消、スキルの退避・復元を行うときに使用します。",
+  "description": "ローカルの Agent スキルを一覧し、汚染・プロンプトインジェクション・宣伝の兆候を確認できます。トークン使用量、重複とアーカイブも管理します。",
+  "whenToUse": "ローカルスキルの閲覧、指示や宣伝の確認、トークンや使用状況の確認、重複とアーカイブの管理に使用します。",
   "mainView": {
     "title": "SkillDex スキル図鑑"
   },
@@ -44,6 +44,14 @@
       "parameters": {
         "/properties/group_id": {
           "description": "skilldex_audit が返した重複グループ ID。"
+        }
+      }
+    },
+    "skilldex_review_content": {
+      "description": "有効なローカルスキルを読み取り専用で確認し、汚染、プロンプトインジェクション、宣伝の兆候を探します。ルール ID、取得元、ファイル・行番号、例の文脈、未確認範囲を返します。続きは nextCursor を指定してください。",
+      "parameters": {
+        "/properties/cursor": {
+          "description": "直前の結果のページカーソル。初回は省略します。"
         }
       }
     }

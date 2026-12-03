@@ -1,7 +1,7 @@
 {
   "name": "SkillDex 技能图鉴",
-  "description": "跨端本地 Agent 技能图鉴与省额度体检工作台：一屏查看 Cindy、Claude Code、Codex、Cursor 与共享目录的已装技能、触发口令与真实调用频次，支持无损收纳与重复副本清理。",
-  "whenToUse": "需要查看本机装了哪些 Agent Skill、查找技能触发口令或示例提示词、诊断常驻规则每轮消耗多少 Token、找出 0 次调用的吃灰技能、清理同名重复软链，或将闲置技能归档进收纳箱与恢复时找我",
+  "description": "浏览本机 Agent 技能，审核疑似投毒、提示词注入和广告引流线索，查看 Token 用量，管理重复副本与收纳箱。",
+  "whenToUse": "需要查看本机技能、审核可疑指令与推广内容、估算 Token 和使用情况，或整理重复及归档技能时使用。",
   "mainView": {
     "title": "SkillDex 技能图鉴"
   },
@@ -44,6 +44,14 @@
       "parameters": {
         "/properties/group_id": {
           "description": "skilldex_audit 返回的重复技能组标识 group_id。"
+        }
+      }
+    },
+    "skilldex_review_content": {
+      "description": "只读审核已启用的本机技能，查找疑似投毒、提示词注入和推广线索。返回规则标识、安装来源、文件与行号、示例语境及扫描缺口。使用 nextCursor 继续翻页。",
+      "parameters": {
+        "/properties/cursor": {
+          "description": "上次返回的分页游标。首次调用时省略。"
         }
       }
     }
