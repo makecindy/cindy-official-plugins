@@ -395,6 +395,8 @@ async function scheduleApply(args) {
   try {
     const s = await scheduleFind();
     if (!s) return { ok: false, errorCode: 'NOT_FOUND', message: '没有找到「看板巡检」自动化，请先在「自动机制」里创建' };
+    // 主人点「应用」即确认这个目标：先绑定 id，之后的频率或启停失败也不会改到别的自动化。
+    try { await kvWrite(kv => { kv.patrolScheduleId = s.id; return null; }); } catch { /* 绑定失败不阻断本次应用 */ }
     const cron = cronFrom(args);
     if (!cron) return { ok: false, errorCode: 'INVALID_PARAMS', message: 'mode 必须是 interval/daily/weekly；interval 必须带 every 与 unit（minutes 或 hours）' };
     const patch = { id: s.id, cronExpr: cron.cronExpr };
