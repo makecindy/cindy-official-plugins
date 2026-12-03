@@ -74,6 +74,7 @@ test('commander first flow serializes concurrent first messages into one task', 
   assert.equal(b.taskId, 'task-1');
   assert.equal(app.sends.length, 2);
   assert.match(app.sends[0].text, /你是看板指挥官/);
+  assert.match(app.sends[0].text, /主人的本条指令：\n\nfirst/);
   assert.equal(app.sends[1].text, 'second');
 });
 
