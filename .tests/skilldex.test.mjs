@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { createSkillDexEngine, parseSkillMarkdown } = require('../skilldex/node/engine.cjs');
 const { reviewContent } = require('../skilldex/node/content-review.cjs');
+const archiveManifestFile = '.skilldex-archive.json';
 
 function writeSkill(dir, name, description, extraBody = '') {
   const folder = path.join(dir, name);
@@ -54,6 +55,14 @@ function setupSkillDexFixture(t) {
 
   const engine = createSkillDexEngine({ homeDir });
   return { homeDir, uiAudit, unusedSkill, claudeSkills, engine };
+}
+
+function symlinkArchiveManifest(homeDir, archiveDir) {
+  const target = path.join(homeDir, 'unrelated.txt');
+  fs.writeFileSync(target, 'KEEP');
+  fs.mkdirSync(archiveDir, { recursive: true });
+  fs.symlinkSync(target, path.join(archiveDir, archiveManifestFile), 'file');
+  return target;
 }
 
 test('audits cross-agent skills, usage transcripts including >2 MiB logs, duplicate groups, and rule token overhead', (t) => {
@@ -284,6 +293,91 @@ test('deduplication preserves linked entries when the directory scan reaches its
   assert.ok(fs.lstatSync(path.join(claudeSkills, 'ui-audit')).isSymbolicLink());
 });
 
+test('archive rejects a symlinked manifest before moving any skill in the batch', (t) => {
+  const { homeDir, unusedSkill, uiAudit, engine } = setupSkillDexFixture(t);
+  const target = symlinkArchiveManifest(homeDir, path.join(homeDir, '.agents', 'skills-archive'));
+
+  assert.throws(() => engine.archiveOrRestore({
+    mode: 'archive', folderPaths: [unusedSkill, uiAudit],
+  }), /Archive manifest must be a regular file/);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'KEEP');
+  for (const skill of [unusedSkill, uiAudit]) assert.ok(fs.existsSync(path.join(skill, 'SKILL.md')));
+});
+
+test('restore rejects a symlinked manifest before moving any archived skill', (t) => {
+  const { homeDir, unusedSkill, uiAudit, engine } = setupSkillDexFixture(t);
+  const { movedPaths } = engine.archiveOrRestore({ mode: 'archive', folderPaths: [unusedSkill, uiAudit] });
+  const archiveDir = path.dirname(movedPaths[1].to);
+  fs.unlinkSync(path.join(archiveDir, archiveManifestFile));
+  const target = symlinkArchiveManifest(homeDir, archiveDir);
+
+  assert.throws(() => engine.archiveOrRestore({
+    mode: 'restore', folderPaths: movedPaths.map(({ to }) => to),
+  }), /Archive manifest must be a regular file/);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'KEEP');
+  for (const { from, to } of movedPaths) {
+    assert.ok(fs.existsSync(path.join(to, 'SKILL.md')));
+    assert.equal(fs.existsSync(from), false);
+  }
+});
+
+test('deduplication rejects a symlinked archive manifest before archiving copies or unlinking aliases', (t) => {
+  const { homeDir, uiAudit, claudeSkills, engine } = setupSkillDexFixture(t);
+  const name = path.basename(uiAudit);
+  const cindyCopy = path.join(homeDir, '.cindy', 'skills', name);
+  const codexCopy = path.join(homeDir, '.codex', 'skills', name);
+  fs.cpSync(uiAudit, cindyCopy, { recursive: true });
+  fs.cpSync(uiAudit, codexCopy, { recursive: true });
+  assert.equal(engine.audit().duplicates.find((group) => group.id === name).canDeduplicate, true);
+  const target = symlinkArchiveManifest(homeDir, path.join(homeDir, '.codex', 'skills-archive'));
+
+  assert.throws(() => engine.deduplicateGroup(name), /Archive manifest must be a regular file/);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'KEEP');
+  for (const skill of [uiAudit, cindyCopy, codexCopy]) assert.ok(fs.existsSync(path.join(skill, 'SKILL.md')));
+  assert.ok(fs.lstatSync(path.join(claudeSkills, name)).isSymbolicLink());
+});
+
+test('archive rejects a directory at the manifest path before moving the skill', (t) => {
+  const { homeDir, unusedSkill, engine } = setupSkillDexFixture(t);
+  const manifest = path.join(homeDir, '.cindy', 'skills-archive', archiveManifestFile);
+  fs.mkdirSync(manifest, { recursive: true });
+
+  assert.throws(() => engine.archiveOrRestore({
+    mode: 'archive', folderPaths: [unusedSkill],
+  }), /Archive manifest must be a regular file/);
+  assert.ok(fs.lstatSync(manifest).isDirectory());
+  assert.ok(fs.existsSync(path.join(unusedSkill, 'SKILL.md')));
+});
+
+test('a failed manifest sync preserves the previous file and removes the temporary file', (t) => {
+  const { homeDir, unusedSkill, engine } = setupSkillDexFixture(t);
+  const archiveDir = path.join(homeDir, '.cindy', 'skills-archive');
+  fs.mkdirSync(archiveDir);
+  const manifest = path.join(archiveDir, archiveManifestFile);
+  const previous = '{"entries":{}}\n';
+  fs.writeFileSync(manifest, previous);
+  t.mock.method(fs, 'fsyncSync', () => { throw new Error('simulated sync failure'); });
+
+  assert.throws(() => engine.archiveOrRestore({
+    mode: 'archive', folderPaths: [unusedSkill],
+  }), /simulated sync failure/);
+  assert.equal(fs.readFileSync(manifest, 'utf8'), previous);
+  assert.deepEqual(fs.readdirSync(archiveDir).filter((name) => name.startsWith('.')), [archiveManifestFile]);
+});
+
+test('a missing or malformed regular manifest still allows restore using the archive slot name', (t) => {
+  const { unusedSkill, engine } = setupSkillDexFixture(t);
+  for (const missing of [false, true]) {
+    const { movedPaths } = engine.archiveOrRestore({ mode: 'archive', folderPaths: [unusedSkill] });
+    const slot = movedPaths[0].to;
+    const manifest = path.join(path.dirname(slot), archiveManifestFile);
+    if (missing) fs.unlinkSync(manifest);
+    else fs.writeFileSync(manifest, '{');
+    assert.equal(engine.archiveOrRestore({ mode: 'restore', folderPaths: [slot] }).moved, 1);
+    assert.ok(fs.existsSync(path.join(unusedSkill, 'SKILL.md')));
+  }
+});
+
 test('archives and restores managed skills non-destructively and rejects outside paths', (t) => {
   const { homeDir, unusedSkill, engine } = setupSkillDexFixture(t);
 
@@ -306,10 +400,20 @@ test('archives and restores managed skills non-destructively and rejects outside
   assert.equal(fs.existsSync(unusedSkill), false);
 
   const archivedFolder = archived.audit.archivedSkills[0].folderPath;
+  const manifest = path.join(path.dirname(archivedFolder), archiveManifestFile);
+  assert.ok(fs.lstatSync(manifest).isFile());
+  const entries = JSON.parse(fs.readFileSync(manifest, 'utf8')).entries;
+  assert.equal(entries[path.basename(archivedFolder)].originalName, path.basename(unusedSkill));
+  // A reader of the previous manifest must keep seeing its original contents after replacement.
+  const previous = path.join(homeDir, 'previous-manifest.json');
+  fs.linkSync(manifest, previous);
   const restored = engine.archiveOrRestore({ mode: 'restore', folderPaths: [archivedFolder] });
   assert.equal(restored.moved, 1);
   assert.equal(restored.audit.summary.archivedCount, 0);
   assert.equal(fs.existsSync(unusedSkill), true);
+  assert.ok(fs.lstatSync(manifest).isFile());
+  assert.deepEqual(JSON.parse(fs.readFileSync(manifest, 'utf8')).entries, {});
+  assert.deepEqual(JSON.parse(fs.readFileSync(previous, 'utf8')).entries, entries);
 });
 
 test('deduplicates redundant symlink without deleting real target skill directory', (t) => {
@@ -452,4 +556,16 @@ test('the agent review tool forwards only its pagination cursor, even if a calle
   assert.deepEqual(Object.keys(request.params), ['cursor']);
   assert.equal(request.params.cursor, 'page');
   assert.equal(result.result.checkedSkills, 1);
+});
+
+test('audit still lists skills when an archive manifest is a symlink, without following it', (t) => {
+  const { homeDir, unusedSkill, engine } = setupSkillDexFixture(t);
+  const { movedPaths } = engine.archiveOrRestore({ mode: 'archive', folderPaths: [unusedSkill] });
+  const archiveDir = path.dirname(movedPaths[0].to);
+  fs.unlinkSync(path.join(archiveDir, archiveManifestFile));
+  const target = symlinkArchiveManifest(homeDir, archiveDir);
+
+  const audited = engine.audit();
+  assert.ok(audited.archivedSkills.some((s) => s.folderPath === movedPaths[0].to));
+  assert.equal(fs.readFileSync(target, 'utf8'), 'KEEP');
 });

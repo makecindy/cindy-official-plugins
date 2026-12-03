@@ -53,11 +53,6 @@ function readJsonSafe(filePath, fallback = null) {
   }
 }
 
-function writeJsonSafe(filePath, data) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, JSON.stringify(data, null, 2) + '\n', 'utf8');
-}
-
 function stripQuotes(raw) {
   let out = String(raw || '').trim();
   if ((out.startsWith('"') && out.endsWith('"')) || (out.startsWith("'") && out.endsWith("'"))) {
@@ -424,16 +419,60 @@ function scanJsonlLinesStreaming(filePath, onLine) {
   }
 }
 
-function readArchiveManifest(archiveDir) {
-  const data = readJsonSafe(path.join(archiveDir, ARCHIVE_MANIFEST_FILE), null);
-  if (!data || typeof data !== 'object' || typeof data.entries !== 'object' || Array.isArray(data.entries)) {
-    return { entries: {} };
+function statArchiveManifest(filePath) {
+  const archiveDir = path.dirname(filePath);
+  if (!fs.lstatSync(archiveDir).isDirectory()) {
+    throw new Error('Destination archive directory cannot be a symbolic link');
   }
-  return data;
+  const stat = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  if (stat && !stat.isFile()) {
+    throw new Error(`Archive manifest must be a regular file: ${filePath}`);
+  }
+  return stat;
+}
+
+function readArchiveManifest(archiveDir) {
+  const filePath = path.join(archiveDir, ARCHIVE_MANIFEST_FILE);
+  let fd;
+  try {
+    const expected = statArchiveManifest(filePath);
+    if (!expected) return { entries: {} };
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+    fd = fs.openSync(filePath, flags);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.dev !== expected.dev || stat.ino !== expected.ino) {
+      throw new Error(`Archive manifest changed while opening: ${filePath}`);
+    }
+    if (stat.size <= 1024 * 1024) {
+      const data = JSON.parse(fs.readFileSync(fd, 'utf8'));
+      if (data?.entries && typeof data.entries === 'object' && !Array.isArray(data.entries)) return data;
+    }
+  } catch (err) {
+    if (err.code !== 'ENOENT' && !(err instanceof SyntaxError)) throw err;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+  return { entries: {} };
 }
 
 function writeArchiveManifest(archiveDir, manifest) {
-  writeJsonSafe(path.join(archiveDir, ARCHIVE_MANIFEST_FILE), manifest);
+  const filePath = path.join(archiveDir, ARCHIVE_MANIFEST_FILE);
+  statArchiveManifest(filePath);
+  const tmp = `${filePath}.${crypto.randomUUID()}.tmp`;
+  const fd = fs.openSync(tmp, 'wx', 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    statArchiveManifest(filePath);
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
 // Move a directory or symbolic link while rewriting relative symlink targets so they continue
@@ -512,7 +551,15 @@ function createSkillDexEngine(options = {}) {
     } catch (_) {
       return [];
     }
-    const archiveManifest = isArchived ? readArchiveManifest(rootDir) : null;
+    // 只读列表不因异常清单失败；归档、恢复、去重在移动前仍会拒绝异常清单。
+    let archiveManifest = null;
+    if (isArchived) {
+      try {
+        archiveManifest = readArchiveManifest(rootDir);
+      } catch (_) {
+        archiveManifest = null;
+      }
+    }
     const out = [];
 
     for (const dirName of dirNames) {
@@ -977,10 +1024,7 @@ function createSkillDexEngine(options = {}) {
   function archiveSingleVerifiedEntry(verified) {
     const archiveDir = verified.siblingDir;
     fs.mkdirSync(archiveDir, { recursive: true });
-    const destParentStat = safeLstat(archiveDir);
-    if (!destParentStat || !destParentStat.isDirectory() || destParentStat.isSymbolicLink()) {
-      throw new Error('Destination archive directory cannot be a symbolic link');
-    }
+    const manifest = readArchiveManifest(archiveDir);
 
     const originalName = verified.entryName;
     let slotName = originalName;
@@ -990,7 +1034,6 @@ function createSkillDexEngine(options = {}) {
     const dst = path.join(archiveDir, slotName);
     relocateSkillEntry(verified.entryPath, dst);
 
-    const manifest = readArchiveManifest(archiveDir);
     manifest.entries[slotName] = { originalName, archivedAt: Date.now() };
     writeArchiveManifest(archiveDir, manifest);
     return dst;
@@ -1006,6 +1049,12 @@ function createSkillDexEngine(options = {}) {
     }
 
     const verifiedList = list.map((rawPath) => verifyManagedSkillEntry(rawPath, mode));
+    const archiveDirs = new Set(mode === 'archive' ? verifiedList.map((item) => item.siblingDir) : []);
+    // The audit returned after the moves also reads manifests outside this batch.
+    for (const { archiveDir } of sources) {
+      if (safeLstat(archiveDir)?.isDirectory()) archiveDirs.add(archiveDir);
+    }
+    for (const dir of archiveDirs) readArchiveManifest(dir);
 
     if (mode === 'restore') {
       const plannedRestores = verifiedList.map((item) => {
@@ -1039,8 +1088,8 @@ function createSkillDexEngine(options = {}) {
       let moved = 0;
       for (const { item, dst } of plannedRestores) {
         if (!safeLstat(item.entryPath)) continue;
-        relocateSkillEntry(item.entryPath, dst);
         const manifest = readArchiveManifest(item.currentDir);
+        relocateSkillEntry(item.entryPath, dst);
         if (Object.hasOwn(manifest.entries, item.entryName)) {
           delete manifest.entries[item.entryName];
           writeArchiveManifest(item.currentDir, manifest);
@@ -1090,14 +1139,18 @@ function createSkillDexEngine(options = {}) {
     const protectedEntries = protectedGroupEntries(group.entries, full.pluginDependencies);
     if (!protectedEntries) throw new Error('Refused to auto-deduplicate because active skill links could not be verified.');
 
-    let unlinkedSymlinks = 0;
-    let archivedCopies = 0;
-
+    const plannedEntries = [];
     for (const candidate of sorted) {
       if (!candidate.canArchive) continue;
       const verified = verifyManagedSkillEntry(candidate.folderPath, 'archive');
       if (isProtectedEntry(protectedEntries, verified.entryPath)) continue;
+      if (!verified.entryLstat.isSymbolicLink()) readArchiveManifest(verified.siblingDir);
+      plannedEntries.push(verified);
+    }
 
+    let unlinkedSymlinks = 0;
+    let archivedCopies = 0;
+    for (const verified of plannedEntries) {
       if (verified.entryLstat.isSymbolicLink()) {
         fs.unlinkSync(verified.entryPath);
         unlinkedSymlinks += 1;
