@@ -383,3 +383,58 @@ test('selection toolbar translates and explains with real mouse presses',{
   assert.ok(panel.y+panel.height<=selectedLine.y+1||panel.y>=selectedLine.y+selectedLine.height-1,'the card does not cover the selected line');
   if(process.env.CINDY_SCREENSHOTS){await fs.mkdir(process.env.CINDY_SCREENSHOTS,{recursive:true});await page.screenshot({path:path.join(process.env.CINDY_SCREENSHOTS,'selection-explain.png')});}
 });
+
+// Issue #10498: translating a page whose blocks are already in the target language makes zero
+// model requests and injects no duplicate lines; mixed pages only translate foreign blocks (including h4)
+// and trim leading/trailing whitespace before the 4000-character limit check.
+test('same-language Chinese blocks are skipped before calling the model, while mixed English and h4 blocks translate cleanly',{
+  skip:!process.env.PLAYWRIGHT_CORE,timeout:30000,
+},async t=>{
+  const {chromium}=require(process.env.PLAYWRIGHT_CORE);
+  const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH});t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:960,height:700}});
+  await page.route('https://same-lang.test/**',r=>r.fulfill({
+    contentType:'text/html; charset=utf-8',
+    body:'<!doctype html><html lang="zh-CN"><body><main><h1 id="zh-title">今天发布的浏览器插件稳定性更新</h1><p id="zh-body">这段中文内容已经和目标语言一致，不应再发送给模型或重复插入。</p></main></body></html>',
+  }));
+  await page.goto('https://same-lang.test/');
+  const setup=async()=>{
+    await page.evaluate(()=>{
+      globalThis.sentBatches=[];
+      globalThis.browser={
+        runtime:{id:'fixture',getURL:()=>'data:image/png;base64,',onMessage:{addListener(fn){globalThis.command=fn;},removeListener(){}},
+          async sendMessage(m){
+            if(m.type!=='cindy-learning')return {ok:true};
+            if(m.request.op==='config')return {ok:true,locale:'zh-CN'};
+            if(m.request.op==='preferences')return {ok:true,target:'zh-CN'};
+            if(m.request.op==='translate'){sentBatches.push(m.request.texts);return {ok:true,translations:m.request.texts.map(x=>'译文：'+x)};}
+            return {ok:true};
+          }},
+        storage:{local:{async get(){return {cindyReadingPreferences:{webTarget:'zh-CN',webMode:'both',autoVideo:false}};},async set(){}},onChanged:{addListener(){},removeListener(){}}},
+      };
+    });
+    for(const file of ['brand-icon.js','learning-core.js','subtitle-playback.js','ui.js','reading-ui.js','content.js'])await page.addScriptTag({path:path.join(extension,file)});
+  };
+  await setup();
+  const cmd=action=>page.evaluate(action=>new Promise(resolve=>command({type:'cindy-page',action},{id:'fixture'},resolve)),action);
+  await cmd('translate');
+  await page.waitForTimeout(200);
+  assert.deepEqual(await page.evaluate(()=>sentBatches),[],'same-language Chinese page makes zero translate requests');
+  assert.equal(await page.locator('[data-cindy-translation]').count(),0,'no duplicate translations inserted');
+
+  // Mixed Chinese + English page with h4 heading and whitespace-padded near-limit paragraph.
+  await page.route('https://mixed-lang.test/**',r=>r.fulfill({
+    contentType:'text/html; charset=utf-8',
+    body:'<!doctype html><html lang="zh-CN"><body><main><p id="zh">这一段本来就是中文，保持原样即可。</p><h4 id="en-h4">Release Notes Summary</h4><p id="padded">   '+'word '.repeat(799)+'end   </p></main></body></html>',
+  }));
+  await page.goto('https://mixed-lang.test/');
+  await setup();
+  await cmd('translate');
+  await page.waitForFunction(()=>document.querySelectorAll('[data-cindy-translation]').length===2);
+  const sent=await page.evaluate(()=>sentBatches.flat());
+  assert.equal(sent.length,2,'only the two English blocks are sent');
+  assert.equal(sent[0],'Release Notes Summary');
+  assert.ok(sent[1].length<=4000&&!sent[1].startsWith(' ')&&!sent[1].endsWith(' '),'trimmed before 4000-char limit');
+  assert.equal(await page.locator('#zh + [data-cindy-translation]').count(),0,'Chinese paragraph untouched');
+  assert.equal(await page.locator('#en-h4 + [data-cindy-translation]').count(),1,'h4 heading translated');
+});

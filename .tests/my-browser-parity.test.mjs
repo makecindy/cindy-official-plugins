@@ -72,7 +72,7 @@ test('open goes to an unfocused Cindy window and reuses it; the user window is u
 });
 
 test('screenshot never switches the tab the user is looking at',async()=>{
-  const h=harness();
+  const h=harness(undefined,undefined,{timers:'keep-long'});
   const behind=await h.run('screenshot',{url:'https://example.test/behind',tabId:2});
   assert.equal(behind.error,'TAB_NOT_VISIBLE');assert.equal(h.tabs.get(1).active,true);
   assert.equal(h.calls.some(c=>c[0]==='capture'),false);
@@ -99,7 +99,7 @@ test('resize only touches the Cindy window; focus and close act on the addressed
 });
 
 test('without the debugger, what needs it says so and opens no page; a screenshot falls back to the visible area',async()=>{
-  const h=harness();
+  const h=harness(undefined,undefined,{timers:'keep-long'});
   const pdf=await h.run('pdf',{url:'https://example.test/user',tabId:1});
   assert.equal(pdf.error,'DEBUGGER_UNAVAILABLE');assert.match(pdf.message,/dedicated browser/);
   assert.equal((await h.run('cdp',{url:'https://example.test/user',tabId:1,op:'begin'})).error,'DEBUGGER_UNAVAILABLE');
@@ -380,4 +380,97 @@ test('task-scoped marks keep taskId in the worker, survive screenshots and reloa
   await h.run('unmark',{tabId:opened.tabId},undefined,{taskId:'sess/alpha 1'});
   assert.equal(sent.some(s=>s.tabId===opened.tabId&&s.message.clear===true),true);
   same(await askOpen(opened.tabId),{ok:false,error:'NO_ACTIVE_TASK'});
+});
+
+// Issue #477 & SW restart: screenshot resolves Cindy's window after SW restart and times out
+// cleanly (re-minimizing and restoring marks) instead of hanging when Chrome yields no frame.
+test('screenshot survives service worker restart on minimized Cindy window and times out cleanly when occluded',async()=>{
+  const local={clientId:'fixture',agentWindow:500};
+  const tabs=new Map([[10,{id:10,url:'https://example.test/agent',windowId:500,status:'complete',active:true}]]);
+  const windows=new Map([[1,{id:1,state:'normal'}],[500,{id:500,state:'minimized'}]]);
+  const h=harness(local,{tabs,windows},{timers:'keep-long'});
+  const shot=await h.run('screenshot',{url:'https://example.test/agent',tabId:10});
+  assert.equal(shot.ok,true,JSON.stringify(shot));
+  assert.equal(windows.get(500).state,'minimized','re-minimizes Cindy window after capture');
+
+  // Occluded / other-Space window where captureVisibleTab never settles.
+  const queue=[];
+  const stuck=harness(local,{tabs,windows},{timers:'keep-long',queue});
+  const marks=[];
+  stuck.chrome.tabs.sendMessage=async(_id,m)=>{marks.push(m.hidden?'hidden':'shown');};
+  stuck.chrome.tabs.captureVisibleTab=()=>new Promise(()=>{});
+  const pending=stuck.run('screenshot',{url:'https://example.test/agent',tabId:10});
+  await new Promise(r=>setImmediate(r));
+  const timeoutTimer=queue.find(t=>t.ms===12000);
+  assert.ok(timeoutTimer,'captureVisibleTab installs a 12s deadline');
+  timeoutTimer.fn();
+  const failed=await pending;
+  assert.equal(failed.ok,false);assert.equal(failed.error,'SCREENSHOT_TIMEOUT');
+  assert.equal(windows.get(500).state,'minimized','re-minimizes Cindy window even after timeout');
+  assert.equal(marks.at(-1),'shown','restores activity mark after timeout');
+});
+
+// Issue #461: press focuses target, populates standard code/keyCode/which/composed fields, and submits forms on Enter.
+test('press focuses target, sets standard key metadata with composed:true, and submits forms on Enter',async()=>{
+  const start=source.indexOf('async function pageOperation(');
+  const end=source.indexOf('\nconst LINK_URL_MAX',start);
+  const dispatched=[];let focused=false,submitted=false;
+  const form={requestSubmit(){submitted=true;}};
+  const input={
+    tagName:'INPUT',isConnected:true,form,
+    focus(opts){focused=opts;},
+    dispatchEvent(ev){dispatched.push(ev);return true;},
+    getBoundingClientRect:()=>({width:120,height:30,left:0,top:0}),
+    getAttribute:()=>null,
+  };
+  class KeyboardEvent{constructor(type,init){Object.assign(this,{type,...init});}}
+  const ctx={
+    chrome:{runtime:{sendMessage:(_m,cb)=>cb('https://example.test/')}},
+    getComputedStyle:()=>({display:'block',visibility:'visible'}),
+    document:{
+      querySelector:s=>s==='#field'?input:null,
+      activeElement:null,
+      documentElement:input,
+      body:input,
+    },
+    location:{href:'https://example.test/'},
+    navigator:{platform:'MacIntel'},
+    KeyboardEvent,
+    Element:class{},
+    HTMLInputElement:class{},
+    HTMLTextAreaElement:class{},
+    HTMLSelectElement:class{},
+    window:{scrollY:0},
+  };
+  vm.runInNewContext(source.slice(start,end)+'\nglobalThis.run=pageOperation;',ctx);
+  // Plain Enter on a form control focuses and submits via requestSubmit without double-sending.
+  const plainEnter=await ctx.run({id:'j1',action:'press',payload:{selector:'#field',key:'Enter'}});
+  assert.equal(plainEnter.ok,true);
+  assert.deepEqual(JSON.parse(JSON.stringify(focused)),{preventScroll:true});
+  assert.equal(submitted,true);
+  assert.equal(dispatched.length,0);
+
+  // Shift+Enter dispatches keyboard events with code/keyCode/which/composed and does not submit the form.
+  submitted=false;focused=false;
+  const shiftEnter=await ctx.run({id:'j2',action:'press',payload:{selector:'#field',key:'Enter',modifiers:['Shift']}});
+  assert.equal(shiftEnter.ok,true);
+  assert.deepEqual(JSON.parse(JSON.stringify(focused)),{preventScroll:true});
+  assert.equal(submitted,false);
+  assert.equal(dispatched.length,2);
+  assert.equal(dispatched[0].type,'keydown');
+  assert.equal(dispatched[0].key,'Enter');assert.equal(dispatched[0].code,'Enter');
+  assert.equal(dispatched[0].keyCode,13);assert.equal(dispatched[0].which,13);
+  assert.equal(dispatched[0].composed,true);assert.equal(dispatched[0].shiftKey,true);
+
+  dispatched.length=0;
+  await ctx.run({id:'j3',action:'press',payload:{selector:'#field',key:'Space'}});
+  assert.equal(dispatched[0].key,' ');assert.equal(dispatched[0].code,'Space');assert.equal(dispatched[0].keyCode,32);
+
+  dispatched.length=0;
+  await ctx.run({id:'j4',action:'press',payload:{selector:'#field',key:'ArrowDown'}});
+  assert.equal(dispatched[0].code,'ArrowDown');assert.equal(dispatched[0].keyCode,40);
+
+  dispatched.length=0;
+  await ctx.run({id:'j5',action:'press',payload:{selector:'#field',key:'a',modifiers:['Control']}});
+  assert.equal(dispatched[0].code,'KeyA');assert.equal(dispatched[0].keyCode,65);assert.equal(dispatched[0].ctrlKey,true);
 });

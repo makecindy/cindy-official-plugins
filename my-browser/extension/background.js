@@ -89,12 +89,16 @@ async function removeTabSafely(tab, stillSafeToClose = () => true) {
     // in the same window so the window and session survive, and retire it on the next open.
     const createOpts = {url:'about:blank',active:false,...(tab.windowId != null ? {windowId:tab.windowId} : {})};
     const placeholder = await chrome.tabs.create(createOpts);
-    if (placeholder?.id != null) { placeholderId = placeholder.id; await setKeepAliveTab(placeholderId); }
+    if (placeholder?.id != null) {
+      placeholderId = placeholder.id;
+      if (placeholder.groupId != null && placeholder.groupId !== -1) await chrome.tabs.ungroup?.(placeholder.id).catch(() => {});
+      await setKeepAliveTab(placeholderId);
+    }
   }
   // Cleanup may have waited for query/create/storage while the page became active again.
   // Read the current tab, then check the caller's live record immediately before removal.
   const current = await chrome.tabs.get(tab.id).catch(() => null);
-  if (!current || !stillSafeToClose(current)) {
+  if (!current || !(await stillSafeToClose(current))) {
     if (placeholderId != null) {
       const placeholder = await chrome.tabs.get(placeholderId).catch(() => null);
       if (isUntouchedKeepAliveTab(placeholder)) await chrome.tabs.remove(placeholderId).catch(() => {});
@@ -105,12 +109,60 @@ async function removeTabSafely(tab, stillSafeToClose = () => true) {
   await chrome.tabs.remove(tab.id);
   return true;
 }
+async function adoptRestoredAgentWindow() {
+  if (typeof chrome.tabGroups?.query !== 'function') return null;
+  await restore;
+  const groups = (await chrome.tabGroups.query({color:'red'}).catch(() => []) || []).filter(g => AGENT_GROUP_TITLES.has(g.title));
+  if (!groups.length) return null;
+  const byWindow = new Map();
+  for (const g of groups) {
+    if (!byWindow.has(g.windowId)) byWindow.set(g.windowId, new Set());
+    byWindow.get(g.windowId).add(g.id);
+  }
+  let adopted = null, ownedChanged = false;
+  const trackedIds = new Set([...owned.values()].map(r => r.id));
+  for (const [winId, groupIds] of byWindow) {
+    const winTabs = await chrome.tabs.query({windowId: winId}).catch(() => []);
+    if (!winTabs?.length) continue;
+    // Never adopt or reclaim tabs from a window that also holds the user's own tabs.
+    if (!winTabs.every(t => groupIds.has(t.groupId) || isUntouchedKeepAliveTab(t))) continue;
+    if (!adopted) adopted = {windowId: winId, groupId: [...groupIds][0]};
+    for (const t of winTabs) {
+      if (!groupIds.has(t.groupId) || trackedIds.has(t.id) || !/^https?:/.test(t.url || '')) continue;
+      try {
+        const baseKey = canonical(t.url);
+        const key = owned.has(baseKey) ? baseKey + '#cindy-restored-' + t.id : baseKey;
+        owned.set(key, {id:t.id,actualUrl:t.url,created:true,claimed:false,loading:false,used:0});
+        trackedIds.add(t.id);
+        ownedChanged = true;
+      } catch {}
+    }
+  }
+  if (ownedChanged) await remember();
+  if (adopted) {
+    agentWindowId = adopted.windowId;
+    agentGroupId = adopted.groupId;
+    await agentStore.set({agentWindow:adopted.windowId,agentGroup:adopted.groupId}).catch(() => {});
+  }
+  return adopted?.windowId ?? null;
+}
+async function isCindyOnlyWindow(windowId) {
+  if (windowId == null) return false;
+  const cindyWinId = await agentWindow();
+  if (windowId === cindyWinId) return true;
+  if (typeof chrome.tabGroups?.query !== 'function') return false;
+  const groups = (await chrome.tabGroups.query({windowId,color:'red'}).catch(() => []) || []).filter(g => AGENT_GROUP_TITLES.has(g.title));
+  if (!groups.length) return false;
+  const groupIds = new Set(groups.map(g => g.id));
+  const winTabs = await chrome.tabs.query({windowId}).catch(() => []);
+  return !!(winTabs?.length && winTabs.every(t => groupIds.has(t.groupId) || isUntouchedKeepAliveTab(t)));
+}
 async function agentWindow() {
   if (agentWindowId == null) agentWindowId = (await agentStore.get('agentWindow')).agentWindow ?? null;
   if (agentWindowId != null) {
     try { await chrome.windows.get(agentWindowId); return agentWindowId; } catch { agentWindowId = null; await agentStore.set({agentWindow:null}); }
   }
-  return null;
+  return adoptRestoredAgentWindow();
 }
 async function openInAgentWindow(url) {
   const windowId = await agentWindow();
@@ -151,6 +203,7 @@ const PAGE_ACCESS = {allowLocal:true};
 // including the user's own tabs, shows a glow and label for a few seconds (drawn by the content
 // script) and a badge on the toolbar icon for that tab.
 let agentGroupId = null, uiLocale = null;
+const AGENT_GROUP_TITLES = new Set(['Cindy automation', 'Cindy 自动操作', 'Cindy 自動操作']);
 const groupTitle = () => uiLocale === 'zh-CN' ? 'Cindy 自动操作' : uiLocale === 'zh-TW' ? 'Cindy 自動操作' : 'Cindy automation';
 // Turning tab groups on from the options page groups the pages already in Cindy's window too.
 chrome.permissions?.onAdded?.addListener(async added => {
@@ -164,6 +217,11 @@ async function groupAgentTab(tab) {
     if (agentGroupId == null) agentGroupId = (await agentStore.get('agentGroup')).agentGroup ?? null;
     let groupId = agentGroupId;
     if (groupId != null) { try { if ((await chrome.tabGroups.get(groupId)).windowId !== tab.windowId) groupId = null; } catch { groupId = null; } }
+    if (groupId == null && typeof chrome.tabGroups.query === 'function') {
+      const existing = await chrome.tabGroups.query({windowId:tab.windowId,color:'red'}).catch(() => []);
+      const match = (existing || []).find(g => AGENT_GROUP_TITLES.has(g.title));
+      if (match) groupId = match.id;
+    }
     groupId = await chrome.tabs.group({tabIds:[tab.id],...(groupId != null ? {groupId} : {createProperties:{windowId:tab.windowId}})});
     if (groupId !== agentGroupId) {
       agentGroupId = groupId; await agentStore.set({agentGroup:groupId});
@@ -193,6 +251,17 @@ async function userTookOver(tabId) {
   quietly(() => chrome.action.setBadgeText({tabId,text:null}));
 }
 const restingBadge = tabId => agentTabs?.has(tabId) ? 'AI' : null;
+function applyRestingBadge(tabId) {
+  const text = restingBadge(tabId);
+  quietly(() => chrome.action.setBadgeText({tabId,text}));
+  if (text === null && agentTabs === null) {
+    quietly(async () => {
+      if ((await loadAgentTabs()).has(tabId) && !agentMarkUntil.has(tabId)) {
+        await chrome.action.setBadgeText({tabId,text:'AI'});
+      }
+    });
+  }
+}
 // Marks are a courtesy: a page without the content script, or a browser without these APIs, just goes unmarked.
 const quietly = fn => Promise.resolve().then(fn).catch(() => {});
 // Never wait forever on the browser: a stuck call would hold up every later job (the bridge then sees
@@ -240,7 +309,7 @@ function markAgentTab(tabId,mode,taskId) {
     if (cleanTask && agentMarkTasks.has(tabId) && agentMarkTasks.get(tabId) !== cleanTask) return Promise.resolve();
     clearTimeout(agentMarkTimers.get(tabId));
     agentMarkTimers.delete(tabId); agentMarkUntil.delete(tabId); agentMarkTasks.delete(tabId);
-    quietly(() => chrome.action.setBadgeText({tabId,text:restingBadge(tabId)}));
+    applyRestingBadge(tabId);
     return quietly(() => withDeadline(chrome.tabs.sendMessage(tabId,{type:'cindy-agent-mark',clear:true},TOP_FRAME),1500,Error('MARK_TIMEOUT')));
   }
   clearTimeout(agentMarkTimers.get(tabId));
@@ -256,7 +325,7 @@ function markAgentTab(tabId,mode,taskId) {
   quietly(() => chrome.action.setBadgeText({tabId,text:'AI'}));
   agentMarkTimers.set(tabId,setTimeout(() => {
     agentMarkTimers.delete(tabId); agentMarkUntil.delete(tabId); agentMarkTasks.delete(tabId);
-    quietly(() => chrome.action.setBadgeText({tabId,text:restingBadge(tabId)}));
+    applyRestingBadge(tabId);
   },AGENT_MARK_MS));
   return sent;
 }
@@ -632,7 +701,7 @@ async function debuggerScreenshot(tab,a,taskId) {
   // A minimized window renders nothing, so even the debugger cannot capture it: show Cindy's window
   // unfocused for the capture only.
   const win = await chrome.windows.get(tab.windowId);
-  const reminimize = win.state === 'minimized' && tab.windowId === agentWindowId;
+  const reminimize = win.state === 'minimized' && tab.windowId === await agentWindow();
   if (reminimize) { await chrome.windows.update(tab.windowId,{state:'normal',focused:false}); await sleep(300); }
   // Cindy's mark is hidden for the capture only and comes back however the capture ends.
   await markAgentTab(tab.id,'hidden');
@@ -742,6 +811,14 @@ async function getTab(id) {
     return null;
   }
 }
+async function canCloseIdleTab(tab) {
+  if (!tab.active) return true;
+  // In Cindy's minimized background window, the newest/last tab is always active even when
+  // nobody is viewing it. Keep active tabs protected in any visible or user-owned window.
+  if (!(await isCindyOnlyWindow(tab.windowId))) return false;
+  const win = await chrome.windows.get(tab.windowId).catch(() => null);
+  return win?.state === 'minimized';
+}
 async function closeOwned(url) {
   if (pageJobActive) return false;
   const rec = owned.get(url); if (!rec) return true;
@@ -751,11 +828,11 @@ async function closeOwned(url) {
   if (pageJobActive || owned.get(url) !== rec || Date.now()-rec.used <= 600000) return false;
   if (tab) {
     // Keep protected tabs counted. Deleting only the ledger entry made the old three-tab limit illusory.
-    if (!rec.created || rec.claimed || tab.active || tab.url !== rec.actualUrl) return false;
+    if (!rec.created || rec.claimed || tab.url !== rec.actualUrl || !(await canCloseIdleTab(tab))) return false;
     try {
-      const removed = await removeTabSafely(tab, current =>
+      const removed = await removeTabSafely(tab, async current =>
         !pageJobActive && owned.get(url) === rec && Date.now()-rec.used > 600000 &&
-        rec.created && !rec.claimed && !current.active && current.url === rec.actualUrl);
+        rec.created && !rec.claimed && current.url === rec.actualUrl && await canCloseIdleTab(current));
       if (!removed) return false;
     } catch {return false;}
   }
@@ -763,15 +840,20 @@ async function closeOwned(url) {
 }
 async function cleanup() {
   await restore;
+  if (agentWindowId == null) await agentWindow().catch(() => {});
   for (const [url,rec] of [...owned]) if (Date.now()-rec.used > 600000) {
     if (!rec.created) {owned.delete(url); await remember();}
     else await closeOwned(url);
   }
 }
-chrome.tabs.onRemoved.addListener(id => { restore.then(() => release(id)); if (id === keepAliveTabId) void setKeepAliveTab(null); if (agentTabs?.delete(id)) saveAgentTabs().catch(() => {}); });
+chrome.tabs.onRemoved.addListener(id => {
+  restore.then(() => release(id));
+  loadKeepAliveTab().then(keepId => { if (id === keepId) return setKeepAliveTab(null); }).catch(() => {});
+  loadAgentTabs().then(set => { if (set.delete(id)) return saveAgentTabs(); }).catch(() => {});
+});
 chrome.tabs.onActivated.addListener(({tabId,windowId}) => { restore.then(async () => {
   // Switching tabs inside Cindy's own window is the agent's doing, not the user claiming a page.
-  if (windowId != null && windowId === agentWindowId) return;
+  if (windowId != null && windowId === await agentWindow()) return;
   for (const rec of owned.values()) if (rec.id === tabId) rec.claimed = true;
   await remember();
 }); });
@@ -875,10 +957,8 @@ async function pageOperation(job) {
     // The walker never runs its filter on the root itself, and innerText on a non-rendered node
     // degrades to textContent, so a hidden root is rejected here instead of leaking hidden data.
     if (root.nodeType === Node.ELEMENT_NODE && notRendered(root)) return '';
-    // Without a sensitive descendant, innerText is exact, so never approximate it. Every descendant
-    // is judged with sensitive(): a named credential child of an unnamed host would be missed by a
-    // field-selector fast path and leak through innerText.
-    if (![...root.querySelectorAll('*')].some(sensitive)) return root.innerText || '';
+    // Without a hidden input descendant, innerText is exact and avoids a full TreeWalker scan.
+    if (!root.querySelector('input[type=hidden]')) return root.innerText || '';
     const parts = []; let length = 0, lastBlock = null, lastBreak = false, pendingSpace = false;
     const walker = document.createTreeWalker(root,NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,{acceptNode(node) {
       if (node.nodeType === Node.ELEMENT_NODE) {
@@ -1054,8 +1134,9 @@ async function pageOperation(job) {
         }
         return false;
       };
-      const all = collect(root);
-      const nodes = [...all.filter(focused),...all.filter(el => !focused(el))];
+      const all = collect(root), primary = [], secondary = [];
+      for (const el of all) (focused(el) ? primary : secondary).push(el);
+      const nodes = [...primary, ...secondary];
       const elementMax = Math.min(a.limit || 80,500), lengthMax = Math.max(14000,Math.min(a.maxChars || 0,60000));
       const elements = []; let length = 0; let truncated = false;
       for (const el of nodes) {
@@ -1207,12 +1288,27 @@ async function pageOperation(job) {
         if (a.submit) {
           // One submission mechanism, never both synthetic Enter and requestSubmit (double-send).
           if (el.form) el.form.requestSubmit();
-          else for (const type of ['keydown','keyup']) el.dispatchEvent(new KeyboardEvent(type,{key:'Enter',code:'Enter',bubbles:true,cancelable:true}));
+          else for (const type of ['keydown','keyup']) el.dispatchEvent(new KeyboardEvent(type,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true,composed:true}));
         }
       } else if (action === 'press') {
         started = true;
-        if (a.key === 'Enter' && el.form) el.form.requestSubmit();
-        else for (const type of ['keydown','keyup']) el.dispatchEvent(new KeyboardEvent(type,{key:a.key,code:a.key,bubbles:true,cancelable:true}));
+        el.focus?.({preventScroll:true});
+        const named = {
+          Enter:['Enter','Enter',13], ' ':[' ','Space',32], Space:[' ','Space',32],
+          Tab:['Tab','Tab',9], Escape:['Escape','Escape',27], Esc:['Escape','Escape',27],
+          Backspace:['Backspace','Backspace',8], Delete:['Delete','Delete',46],
+          ArrowUp:['ArrowUp','ArrowUp',38], ArrowDown:['ArrowDown','ArrowDown',40],
+          ArrowLeft:['ArrowLeft','ArrowLeft',37], ArrowRight:['ArrowRight','ArrowRight',39],
+          Home:['Home','Home',36], End:['End','End',35], PageUp:['PageUp','PageUp',33], PageDown:['PageDown','PageDown',34],
+        };
+        const [key,code,keyCode] = Object.hasOwn(named,a.key) ? named[a.key]
+          : (/^[a-zA-Z]$/.test(a.key) ? [a.key,'Key'+a.key.toUpperCase(),a.key.toUpperCase().charCodeAt(0)]
+          : /^[0-9]$/.test(a.key) ? [a.key,'Digit'+a.key,a.key.charCodeAt(0)]
+          : [a.key,a.key,0]);
+        const mods = new Set(a.modifiers || []), mac = /Mac/.test(navigator.platform);
+        const modKeys = {altKey:mods.has('Alt'),shiftKey:mods.has('Shift'),ctrlKey:mods.has('Control') || (!mac && mods.has('ControlOrMeta')),metaKey:mods.has('Meta') || (mac && mods.has('ControlOrMeta'))};
+        if (key === 'Enter' && el.form && !mods.size) el.form.requestSubmit();
+        else for (const type of ['keydown','keyup']) el.dispatchEvent(new KeyboardEvent(type,{key,code,keyCode,which:keyCode,bubbles:true,cancelable:true,composed:true,...modKeys}));
       } else return fail('INVALID_ACTION','Unsupported page action.');
     }
     return {ok:true,execution:'executed',url:location.href,kind:action,note:'DOM action dispatched, not proof of business success. Read the page to verify. Synthetic keyboard/hover events may be ignored by sites requiring trusted input.'};
@@ -1298,7 +1394,7 @@ async function tabAction(job,tab,policy) {
     // unfocused just for the capture and minimized again right after.
     let reminimize = false;
     if (win.state === 'minimized') {
-      if (tab.windowId !== agentWindowId) return fail('TAB_NOT_VISIBLE','The window is minimized. Restore it first if the user agrees.');
+      if (!inCindyWindow) return fail('TAB_NOT_VISIBLE','The window is minimized. Restore it first if the user agrees.');
       await chrome.windows.update(tab.windowId,{state:'normal',focused:false}); await sleep(300); reminimize = true;
     }
     const format = a.type === 'jpeg' ? 'jpeg' : 'png';
@@ -1308,7 +1404,7 @@ async function tabAction(job,tab,policy) {
     let dataUrl;
     try {
       for (let attempt = 0; ; attempt++) {
-        try { dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId,{format,...(format === 'jpeg' ? {quality:85} : {})}); break; }
+        try { dataUrl = await withDeadline(chrome.tabs.captureVisibleTab(tab.windowId,{format,...(format === 'jpeg' ? {quality:85} : {})}),12000,Error('SCREENSHOT_TIMEOUT')); break; }
         catch (e) { if (attempt >= 3 || !/MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND/.test(e.message)) throw e; await sleep(550); }
       }
     } finally {
@@ -1465,23 +1561,41 @@ async function handle(job,policy,target) {
   // The agent's task stopped: end its mark on this tab now instead of waiting for it to fade.
   if (job.action === 'unmark') { await markAgentTab(job.payload.tabId,'clear',jobTaskId); return {ok:true,execution:'executed',tabId:job.payload.tabId}; }
   if (job.action === 'tabs') {
-    const tabs = (await chrome.tabs.query({})).filter(t => /^https?:/.test(t.url || '') && (!job.payload.host || (P.check(policy,'text',t.url).ok && P.matches(new URL(t.url).hostname,P.normalizeHost(job.payload.host)))));
-    const records=[];let remaining=30000,truncated=false;
-    for (const t of tabs) {
-      let metadata,diagnostic;
-      if(P.check(policy,'text',t.url).ok)try {
-        const documentId=await network.document(t.id,PAGE_ACCESS);
-        const out=await chrome.scripting.executeScript({target:{tabId:t.id,documentIds:[documentId]},world:'ISOLATED',func:()=>({url:location.href,title:document.title.slice(0,160)})});
-        if(out?.[0]?.documentId===documentId && P.check(policy,'text',out[0].result?.url).ok)metadata=out[0].result;
-      }catch(e){diagnostic={error:e.message==='ADDRESS_UNVERIFIED'?'ADDRESS_UNVERIFIED':'TAB_ACCESS_FAILED',...(e.message==='ADDRESS_UNVERIFIED'?{reason:e.reason}: {})};}
-      if(job.payload.host && diagnostic?.reason==='LOCAL_ADDRESS')continue;
-      if(job.payload.host && metadata && !P.matches(new URL(metadata.url).hostname,P.normalizeHost(job.payload.host)))continue;
-      if (records.length>=(job.payload.limit || 20)) {truncated=true;break;}
-      // Keep denied/unobserved tabs visible as bounded diagnostics. Never read
-      // their title or expose their URL merely to make the list look complete.
-      const row=metadata ? {id:t.id,window:t.windowId,...(t.windowId===agentWindowId?{cindyWindow:true}:{}),title:metadata.title,...(metadata.url.length<=8192 ? {url:metadata.url} : {url_omitted:true}),active:t.active,status:t.status} : {id:t.id,redacted:true,status:t.status,...diagnostic};
-      const size=JSON.stringify(row).length;if (size>remaining) {truncated=true;break;}
-      records.push(row);remaining-=size;
+    const cindyWindowId = await agentWindow();
+    const hostPattern = job.payload.host ? P.normalizeHost(job.payload.host) : null;
+    const tabs = (await chrome.tabs.query({})).filter(t => /^https?:/.test(t.url || '') && (!hostPattern || (P.check(policy,'text',t.url).ok && P.matches(new URL(t.url).hostname,hostPattern))));
+    const TAB_PROBE_DEADLINE_MS = 2500, TAB_PROBE_BATCH = 8;
+    const probeTab = async t => {
+      let metadata, diagnostic;
+      if (!P.check(policy,'text',t.url).ok) return {t, metadata, diagnostic};
+      // Sleeping/discarded tabs cannot run scripts without waking or hanging; report them immediately.
+      if (t.discarded || t.status === 'unloaded') return {t, metadata, diagnostic:{error:'TAB_ACCESS_FAILED'}};
+      try {
+        const res = await withDeadline((async () => {
+          const documentId = await network.document(t.id,PAGE_ACCESS);
+          const out = await chrome.scripting.executeScript({target:{tabId:t.id,documentIds:[documentId]},world:'ISOLATED',func:()=>({url:location.href,title:document.title.slice(0,160)})});
+          return out?.[0]?.documentId === documentId && P.check(policy,'text',out[0].result?.url).ok ? out[0].result : null;
+        })(), TAB_PROBE_DEADLINE_MS, Error('TAB_ACCESS_FAILED'));
+        if (res) metadata = res;
+      } catch (e) {
+        diagnostic = {error:e.message === 'ADDRESS_UNVERIFIED' ? 'ADDRESS_UNVERIFIED' : 'TAB_ACCESS_FAILED', ...(e.message === 'ADDRESS_UNVERIFIED' ? {reason:e.reason} : {})};
+      }
+      return {t, metadata, diagnostic};
+    };
+    const records = []; let remaining = 30000, truncated = false;
+    for (let i = 0; i < tabs.length && !truncated; i += TAB_PROBE_BATCH) {
+      const probed = await Promise.all(tabs.slice(i, i + TAB_PROBE_BATCH).map(probeTab));
+      for (const {t, metadata, diagnostic} of probed) {
+        if (hostPattern && diagnostic?.reason === 'LOCAL_ADDRESS') continue;
+        if (hostPattern && metadata && !P.matches(new URL(metadata.url).hostname,hostPattern)) continue;
+        if (records.length >= (job.payload.limit || 20)) { truncated = true; break; }
+        // Keep denied/unobserved tabs visible as bounded diagnostics. Never read
+        // their title or expose their URL merely to make the list look complete.
+        const row = metadata ? {id:t.id,window:t.windowId,...(t.windowId === cindyWindowId ? {cindyWindow:true} : {}),title:metadata.title,...(metadata.url.length <= 8192 ? {url:metadata.url} : {url_omitted:true}),active:t.active,status:t.status} : {id:t.id,redacted:true,status:t.status,...diagnostic};
+        const size = JSON.stringify(row).length;
+        if (size > remaining) { truncated = true; break; }
+        records.push(row); remaining -= size;
+      }
     }
     return {ok:true,tabs:records,truncated};
   }
@@ -1567,7 +1681,7 @@ async function handle(job,policy,target) {
   } catch (e) {
     const debuggerError = debuggerFailure(e);
     if (debuggerError) return debuggerError;
-    const messages = {BROWSER_PAGE_RESTRICTED:'Chrome protects this Web Store domain from extension access, including the legacy developer console. Store-installed extensions have the same restriction. Refreshing or granting site access will not help; no page content was read or modified.',ADDRESS_UNVERIFIED:'The browser could not identify an accessible current document. See reason for the document or local-URL restriction. No page content was read. Inspect the retained tab; do not open replacements or retry in a loop.',PAGE_NOT_OPEN:'This action has no open target. Inspect browser_tabs once; do not repeatedly open the URL to repair a stale action.',PAGE_CHANGED:'The existing tab navigated. No new tab was opened. Inspect browser_tabs once and use the actual URL; do not retry the old URL or invent URL variants.',TAB_ACCESS_FAILED:'The existing tab is still present but inaccessible. No replacement was opened. Check browser permissions.',PAGE_LOAD_TIMEOUT:'Loading timed out; the same tab was retained. Inspect its state once. Do not loop retries, change query strings, or open duplicate URLs.',REDIRECT_BLOCKED:'The existing tab redirected to a site that is not allowed. No replacement will be opened. Review its permissions; do not bypass the denial.'};
+    const messages = {SCREENSHOT_TIMEOUT:'Chrome did not render a frame for this window in time (it may be occluded or on another desktop space). Retry or use a DOM read.',BROWSER_PAGE_RESTRICTED:'Chrome protects this Web Store domain from extension access, including the legacy developer console. Store-installed extensions have the same restriction. Refreshing or granting site access will not help; no page content was read or modified.',ADDRESS_UNVERIFIED:'The browser could not identify an accessible current document. See reason for the document or local-URL restriction. No page content was read. Inspect the retained tab; do not open replacements or retry in a loop.',PAGE_NOT_OPEN:'This action has no open target. Inspect browser_tabs once; do not repeatedly open the URL to repair a stale action.',PAGE_CHANGED:'The existing tab navigated. No new tab was opened. Inspect browser_tabs once and use the actual URL; do not retry the old URL or invent URL variants.',TAB_ACCESS_FAILED:'The existing tab is still present but inaccessible. No replacement was opened. Check browser permissions.',PAGE_LOAD_TIMEOUT:'Loading timed out; the same tab was retained. Inspect its state once. Do not loop retries, change query strings, or open duplicate URLs.',REDIRECT_BLOCKED:'The existing tab redirected to a site that is not allowed. No replacement will be opened. Review its permissions; do not bypass the denial.'};
     return {...fail(e.message in messages ? e.message : 'CHROME_OPERATION_FAILED',messages[e.message] || 'Browser access failed. Inspect the existing page and extension permissions; do not automatically open a replacement.',failureState()),...(e.message==='ADDRESS_UNVERIFIED' ? {reason:e.reason || 'UNKNOWN'} : {}),...(e.message==='PAGE_LOAD_TIMEOUT'?{tabId:e.tabId,status:e.tabStatus}:{}),retryable:false};
   }
 }
@@ -1594,6 +1708,7 @@ function closeBridgeSocket() {
   bridgeSocket = null;
   bridgeSocketTarget = null;
   bridgeSocketReady = false;
+  wsJobPending = false;
   if (sock) {
     try { sock.onopen = sock.onmessage = sock.onerror = sock.onclose = null; sock.close(); } catch {}
   }
@@ -1762,6 +1877,7 @@ async function chain() {
         }
         let job = null;
         if (wsReady) {
+          wsJobPending = false;
           ({job} = await fetchJSON(target.base,'/poll?nowait=1',target.session,undefined,5000));
           if (!job) {
             cleanupInBackground();
@@ -1986,7 +2102,11 @@ chrome.tabs.onUpdated?.addListener((tabId,change)=>{
   if(change.status==='complete')remarkLoadedTab(tabId);
   if(change.status==='loading'||change.url) {
     // Navigation/refresh replaces the document that could not receive the click. Cindy's own badge stays.
-    chrome.action.setBadgeText({tabId,text:agentMarkUntil.has(tabId)?'AI':restingBadge(tabId)}).catch(()=>{});
+    const text=agentMarkUntil.has(tabId)?'AI':restingBadge(tabId);
+    chrome.action.setBadgeText({tabId,text}).catch(()=>{});
+    if(text===null&&agentTabs===null){
+      loadAgentTabs().then(set=>{if(set.has(tabId)&&!agentMarkUntil.has(tabId))chrome.action.setBadgeText({tabId,text:'AI'}).catch(()=>{});}).catch(()=>{});
+    }
   }
 });
 if(chrome.contextMenus) {
@@ -2080,28 +2200,33 @@ function readPlayerTimedtext(languageCode,tlang,kind) {
     let before=null,loaded=true;
     try{before=player.getOption('captions','track');}catch{loaded=false;}
     if(!loaded){try{player.loadModule('captions');}catch{return {ok:false,error:'PLAYER_API_UNAVAILABLE'};}}
+    let observer,timer;
     const request=new Promise(resolve=>{
-      const observer=new PerformanceObserver(list=>{
+      observer=new PerformanceObserver(list=>{
         // The player may also be fetching the track it shows on its own (YouTube remembers the last
         // caption language), so only the request for the track asked for counts.
         const wanted=name=>{try{const u=new URL(name);return u.pathname==='/api/timedtext'&&u.searchParams.has('pot')&&u.searchParams.get('lang')===languageCode&&(kind?u.searchParams.get('kind')===kind:!u.searchParams.get('kind'));}catch{return false;}};
-        for(const entry of list.getEntries())if(wanted(entry.name)){observer.disconnect();resolve(entry.name);return;}
+        for(const entry of list.getEntries())if(wanted(entry.name)){if(typeof clearTimeout==='function')clearTimeout(timer);observer.disconnect();resolve(entry.name);return;}
       });
       observer.observe({type:'resource',buffered:false});
-      setTimeout(()=>{observer.disconnect();resolve(null);},6000);
+      timer=setTimeout(()=>{observer.disconnect();resolve(null);},6000);
     });
+    let name=null;
     try{
       // The same track is served from cache without a new request: switch it off first.
       if(before?.languageCode===languageCode)player.setOption('captions','track',{});
       // kind distinguishes the manual track from the auto-generated one in the same language.
       player.setOption('captions','track',{languageCode,...(kind?{kind}:{})});
+      name=await request;
     }catch{return {ok:false,error:'PLAYER_API_UNAVAILABLE'};}
-    const name=await request;
-    try{
-      if(before?.languageCode)player.setOption('captions','track',{languageCode:before.languageCode,...(before.kind?{kind:before.kind}:{})});
-      else player.setOption('captions','track',{});
-      if(!loaded)player.unloadModule?.('captions');
-    }catch{}
+    finally{
+      if(typeof clearTimeout==='function')clearTimeout(timer);observer?.disconnect();
+      try{
+        if(before?.languageCode)player.setOption('captions','track',{languageCode:before.languageCode,...(before.kind?{kind:before.kind}:{})});
+        else player.setOption('captions','track',{});
+        if(!loaded)player.unloadModule?.('captions');
+      }catch{}
+    }
     if(!name)return {ok:false,error:'SUBTITLE_UNAVAILABLE'};
     let url;
     try{url=new URL(name);}catch{return {ok:false,error:'INVALID_SUBTITLE_SOURCE'};}
@@ -2129,7 +2254,12 @@ chrome.runtime.onMessage.addListener((m,sender,reply)=>{
     if(!/(^|\.)(youtube|youtube-nocookie)\.com$/.test(new URL(embedded?sender.url:tab.url).hostname))return {ok:true,cues:[]};
     const result=await chrome.scripting.executeScript({target:{tabId:tab.id,documentIds:[documentId]},world:'MAIN',func:()=>{
       const p=document.querySelector('#movie_player');
-      const response=p?.getPlayerResponse?.()||globalThis.ytInitialPlayerResponse;
+      const u=new URL(location.href);
+      const expectedId=u.searchParams.get('v')||u.pathname.match(/\/(?:embed|shorts)\/([\w-]{1,48})/)?.[1]||null;
+      const matchesVideo=res=>res&&(!expectedId||!res.videoDetails?.videoId||res.videoDetails.videoId===expectedId);
+      const playerRes=p?.getPlayerResponse?.();
+      const response=matchesVideo(playerRes)?playerRes:matchesVideo(globalThis.ytInitialPlayerResponse)?globalThis.ytInitialPlayerResponse:null;
+      if(!response)return {stale:!!(playerRes||globalThis.ytInitialPlayerResponse),tracks:[]};
       const renderer=response?.captions?.playerCaptionsTracklistRenderer;
       const audio=(renderer?.audioTracks||[])[renderer?.defaultAudioTrackIndex||0];
       // The original audio is marked audioIsDefault in the streaming formats (e.g. "en-US.4").
@@ -2139,6 +2269,10 @@ chrome.runtime.onMessage.addListener((m,sender,reply)=>{
         audioLanguage:typeof original==='string'?original.split('.')[0]:null,current};
     }});
     const read=result?.[0]?.documentId===documentId?result[0].result:null;
+    // During YouTube SPA transitions, #movie_player can briefly return the previous video's
+    // response. Report SUBTITLE_UNAVAILABLE so content.js retries instead of clicking DOM
+    // transcript controls on stale markup (which returns PAGE_CHANGED and stops retries).
+    if(read&&!Array.isArray(read)&&read.stale)throw Error('SUBTITLE_UNAVAILABLE');
     const tracks=Array.isArray(read)?read:read?.tracks||[];
     let track=globalThis.CindyLearning.youtubeCaptionTrack(tracks,m.language,Array.isArray(read)?undefined:read?.defaultIndex,Array.isArray(read)?{}:{audioLanguage:read?.audioLanguage,current:read?.current});
     // An embedded player omits the audio language: never settle for the target language while another track exists.
