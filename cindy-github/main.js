@@ -10042,12 +10042,18 @@ function isUnsupportedActionsPushTrigger(err) {
 }
 
 // Relax the timer only while the host reports App delivery for this schedule's
-// repository, the last check succeeded and no notice awaits a delivery retry.
-// Only the interval this card set is managed; one edited in Automation stays.
+// repository, a background check has succeeded (it reads GitHub with this
+// computer's gh sign-in, unlike the card) and no notice awaits a delivery retry.
+// Once the interval is seen edited in Automation, this card stops managing it.
 async function actionsSyncCadence(card, row) {
-  if (!actionsHasPushTrigger(row, card) || row.intervalMs !== (card.cadenceMs || ACTIONS_POLL_MS)) return;
+  if (card.cadenceManual || !actionsHasPushTrigger(row, card)) return;
+  if (row.intervalMs !== (card.cadenceMs || ACTIONS_POLL_MS)) {
+    card.cadenceManual = true;
+    await actionsCardFile(card.id, card);
+    return;
+  }
   var delivered = Boolean(row.webhookStatus && row.webhookStatus.connected === true);
-  var healthy = !(card.ruleLastResult && card.ruleLastResult.code === 1);
+  var healthy = Boolean(card.ruleLastResult) && card.ruleLastResult.code !== 1;
   var wanted = delivered && healthy && !(card.pending || []).length ? ACTIONS_FALLBACK_MS : ACTIONS_POLL_MS;
   if (row.intervalMs === wanted) return;
   try {
@@ -10185,7 +10191,10 @@ async function actionsFollow(card, start) {
       row = await prSchedule('schedule_create', definition);
     }
     created = true;
+    // A new schedule starts at five minutes and has no background check yet.
     delete card.cadenceMs;
+    delete card.cadenceManual;
+    card.ruleLastResult = null;
   }
   var id = row && row.id;
   var latest = id && await prSchedule('schedule_get', {id:id});
