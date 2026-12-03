@@ -6,7 +6,7 @@
  * Shared by worker.js (availability detection) and grok-acp.js (the ACP entry), so
  * both always agree on which executable is used. Order:
  *   1. the grok binary the user chose in plugin settings (grok-path.json, see chooseGrok);
- *   2. the first match in PATH and well-known install directories (candidateDirs).
+ *   2. the first runnable match in PATH and well-known install directories (candidateDirs).
  * A chosen grok that stops working is reported explicitly; it never silently falls back.
  */
 
@@ -251,16 +251,53 @@ function findGrokCandidates(options) {
   return found;
 }
 
-function resolveGrokChoice(options) {
+async function resolveGrokChoice(options) {
   const ctx = context(options);
   const chosen = readChosenGrok(options);
   if (chosen) {
-    if (isExecutable(chosen, ctx.win)) return { path: chosen, source: 'chosen' };
-    return { path: null, source: 'chosen', chosen };
+    if (!isExecutable(chosen, ctx.win)) {
+      return {
+        path: null,
+        source: 'chosen',
+        chosen,
+        reason: 'not-runnable',
+        detail: `Chosen executable is missing or not executable: ${chosen}`,
+      };
+    }
+    const probe = await probeVersion(chosen, options);
+    if (probe.ok) {
+      return { path: chosen, source: 'chosen', chosen, version: probe.version };
+    }
+    return {
+      path: null,
+      source: 'chosen',
+      chosen,
+      reason: 'not-runnable',
+      detail: probe.detail,
+    };
   }
+
   const candidates = findGrokCandidates(options);
-  if (candidates.length > 0) return { path: candidates[0], source: 'auto' };
-  return { path: null, source: 'auto' };
+  if (candidates.length === 0) {
+    return { path: null, source: 'auto', reason: 'not-installed' };
+  }
+
+  let lastDetail;
+  for (const candidate of candidates) {
+    const probe = await probeVersion(candidate, options);
+    if (probe.ok) {
+      return { path: candidate, source: 'auto', version: probe.version };
+    }
+    lastDetail = probe.detail;
+  }
+
+  return {
+    path: null,
+    source: 'auto',
+    failedPath: candidates[0],
+    reason: 'not-runnable',
+    ...(lastDetail ? { detail: lastDetail } : {}),
+  };
 }
 
 function isWindowsShellShim(filePath, platform) {
@@ -328,6 +365,9 @@ function probeVersion(grokPath, options) {
       resolve({ ok: false, detail: String((error && error.message) || error).slice(0, 300) });
       return;
     }
+    if (options && typeof options.onSpawn === 'function') {
+      options.onSpawn(child);
+    }
     let settled = false;
     const chunks = [];
     const errChunks = [];
@@ -373,38 +413,23 @@ function probeVersion(grokPath, options) {
 
 async function detectGrok(options) {
   const locale = options && typeof options.locale === 'string' ? options.locale : 'en';
-  const choice = resolveGrokChoice(options);
+  const choice = await resolveGrokChoice(options);
+  if (choice.path) {
+    return { available: true, source: choice.source, path: choice.path, version: choice.version };
+  }
   if (choice.source === 'chosen') {
-    if (!choice.path) {
-      const msgs = MESSAGES['chosen-unavailable'];
-      return {
-        available: false,
-        source: 'chosen',
-        path: choice.chosen,
-        reason: 'not-runnable',
-        message: msgs[pickLocale(locale, msgs)],
-        messages: msgs,
-        detail: `Chosen executable is missing or not executable: ${choice.chosen}`,
-      };
-    }
-    const probe = await probeVersion(choice.path, options);
-    if (probe.ok) {
-      return { available: true, source: 'chosen', path: choice.path, version: probe.version };
-    }
     const msgs = MESSAGES['chosen-unavailable'];
     return {
       available: false,
       source: 'chosen',
-      path: choice.path,
+      path: choice.chosen,
       reason: 'not-runnable',
       message: msgs[pickLocale(locale, msgs)],
       messages: msgs,
-      detail: probe.detail,
+      ...(choice.detail ? { detail: choice.detail } : {}),
     };
   }
-
-  const candidates = findGrokCandidates(options);
-  if (candidates.length === 0) {
+  if (choice.reason === 'not-installed') {
     const msgs = MESSAGES['not-installed'];
     return {
       available: false,
@@ -414,25 +439,15 @@ async function detectGrok(options) {
       messages: msgs,
     };
   }
-
-  let lastDetail;
-  for (const candidate of candidates) {
-    const probe = await probeVersion(candidate, options);
-    if (probe.ok) {
-      return { available: true, source: 'auto', path: candidate, version: probe.version };
-    }
-    lastDetail = probe.detail;
-  }
-
   const msgs = MESSAGES['not-runnable'];
   return {
     available: false,
     source: 'auto',
-    path: candidates[0],
+    path: choice.failedPath,
     reason: 'not-runnable',
     message: msgs[pickLocale(locale, msgs)],
     messages: msgs,
-    ...(lastDetail ? { detail: lastDetail } : {}),
+    ...(choice.detail ? { detail: choice.detail } : {}),
   };
 }
 

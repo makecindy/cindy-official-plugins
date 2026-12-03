@@ -32,6 +32,7 @@ const SUPPORTED_HOST_PROTOCOLS = new Set(['openai-responses']);
 
 const STDIN_END_GRACE_MS = 5_000;
 const SIGNAL_GRACE_MS = 1_500;
+const EXIT_DRAIN_TIMEOUT_MS = 2_000;
 const FLUSH_TIMEOUT_MS = 2_000;
 const NOT_FOUND_EXIT_CODE = 127;
 const REMOTE_WORKSPACE_EXIT_CODE = 78;
@@ -351,20 +352,39 @@ function run(grokPath, options) {
   }
 
   let childExited = false;
+  let exitCode = null;
   let finished = false;
+  let aborted = false;
+  let stdoutErrored = false;
   let stopCode = null;
   let forceTimer = null;
+  let exitDrainTimer = null;
+  let stopTimer = null;
+  let flushTimer = null;
 
   const finish = (code) => {
     if (finished) return;
     finished = true;
     clearTimeout(forceTimer);
+    clearTimeout(exitDrainTimer);
+    clearTimeout(stopTimer);
     cleanupTemp();
-    const done = () => process.exit(code);
-    if (process.stdout.writableLength > 0) {
-      process.stdout.once('drain', done);
-      setTimeout(done, FLUSH_TIMEOUT_MS);
-    } else {
+    let exited = false;
+    const done = () => {
+      if (exited) return;
+      exited = true;
+      clearTimeout(flushTimer);
+      process.exit(code);
+    };
+    if (stdoutErrored || process.stdout.destroyed || process.stdout.writableEnded) {
+      done();
+      return;
+    }
+    try {
+      process.stdout.once('error', done);
+      process.stdout.write('', done);
+      flushTimer = setTimeout(done, FLUSH_TIMEOUT_MS);
+    } catch {
       done();
     }
   };
@@ -385,21 +405,27 @@ function run(grokPath, options) {
     if (stopCode !== null) return;
     stopCode = 128 + (os.constants.signals[signal] || os.constants.signals.SIGTERM);
     terminate();
-    setTimeout(() => finish(stopCode), SIGNAL_GRACE_MS + 300).unref();
+    stopTimer = setTimeout(() => finish(stopCode), SIGNAL_GRACE_MS + 300);
+    stopTimer.unref();
   };
 
   const abortWithError = (message, code) => {
+    aborted = true;
     if (stopCode !== null) return;
     stopCode = code;
     try { process.stderr.write(`[grok-acp] ${message}\n`); } catch { /* ignore */ }
     terminate();
-    setTimeout(() => finish(code), SIGNAL_GRACE_MS + 300).unref();
+    stopTimer = setTimeout(() => finish(code), SIGNAL_GRACE_MS + 300);
+    stopTimer.unref();
   };
 
   child.on('error', (error) => {
     if (child.pid === undefined) {
       childExited = true;
       finished = true;
+      clearTimeout(forceTimer);
+      clearTimeout(exitDrainTimer);
+      clearTimeout(stopTimer);
       cleanupTemp();
       exitAfterStderr(`[grok-acp] Could not start Grok CLI at ${grokPath} (${describe(error)}).`, NOT_FOUND_EXIT_CODE);
       return;
@@ -409,7 +435,21 @@ function run(grokPath, options) {
 
   child.on('exit', (code, signal) => {
     childExited = true;
-    finish(stopCode !== null ? stopCode : exitCodeFor(code, signal));
+    clearTimeout(forceTimer);
+    exitCode = exitCodeFor(code, signal);
+    if (!finished && !exitDrainTimer) {
+      exitDrainTimer = setTimeout(() => {
+        finish(stopCode !== null ? stopCode : exitCode);
+      }, EXIT_DRAIN_TIMEOUT_MS);
+    }
+  });
+
+  child.on('close', (code, signal) => {
+    childExited = true;
+    const finalCode = stopCode !== null
+      ? stopCode
+      : (exitCode !== null ? exitCode : exitCodeFor(code, signal));
+    finish(finalCode);
   });
 
   const processor = createBridgeProcessor({
@@ -421,7 +461,7 @@ function run(grokPath, options) {
   });
 
   createLineReader(process.stdin, (line) => {
-    if (finished || childExited) return;
+    if (finished || aborted || childExited) return;
     const action = processor.fromClient(line);
     if (action.replyToClient) {
       process.stdout.write(action.replyToClient + '\n');
@@ -435,7 +475,7 @@ function run(grokPath, options) {
   });
 
   createLineReader(child.stdout, (line) => {
-    if (finished) return;
+    if (finished || aborted) return;
     const action = processor.fromGrok(line);
     if (action.stderrNote) {
       try { process.stderr.write(action.stderrNote + '\n'); } catch { /* ignore */ }
@@ -453,7 +493,7 @@ function run(grokPath, options) {
   });
 
   child.stdin.on('error', () => {
-    // EPIPE after grok exited; exit handler shuts down cleanly.
+    // EPIPE after grok exited; exit/close handler shuts down cleanly.
   });
   child.stderr.pipe(process.stderr, { end: false });
 
@@ -464,6 +504,7 @@ function run(grokPath, options) {
     forceTimer.unref();
   });
   process.stdout.on('error', () => {
+    stdoutErrored = true;
     stop('SIGTERM');
   });
 
@@ -478,16 +519,40 @@ function run(grokPath, options) {
   });
 }
 
-function main() {
-  const choice = resolveGrokChoice();
+async function main() {
+  let activeProbe = null;
+  let stopped = false;
+  const stopResolve = listenForStop((signal) => {
+    stopped = true;
+    if (activeProbe) killTree(activeProbe, 'SIGKILL');
+    process.exit(exitCodeFor(null, signal));
+  });
+  let choice;
+  try {
+    choice = await resolveGrokChoice({
+      onSpawn: (child) => { activeProbe = child; },
+    });
+  } finally {
+    activeProbe = null;
+    stopResolve();
+  }
+  if (stopped) return;
+
   const grokPath = choice.path;
   if (grokPath) {
     const remote = remoteWorkspace.isRemoteWorkspaceLaunch(process.argv);
     const guest = remoteWorkspace.isGuestWorkspaceLaunch(process.argv);
     run(grokPath, { remote, guest });
   } else if (choice.source === 'chosen') {
+    const detail = choice.detail ? ` (${choice.detail})` : '';
     exitAfterStderr(
-      `[grok-acp] The Grok CLI chosen in plugin settings is no longer available at ${choice.chosen}. Choose it again in Grok Harness settings or switch back to automatic search.`,
+      `[grok-acp] The Grok CLI chosen in plugin settings is no longer available at ${choice.chosen}${detail}. Choose it again in Grok Harness settings or switch back to automatic search.`,
+      NOT_FOUND_EXIT_CODE,
+    );
+  } else if (choice.reason === 'not-runnable') {
+    const detail = choice.detail ? ` (${choice.detail})` : '';
+    exitAfterStderr(
+      `[grok-acp] Grok CLI was found at ${choice.failedPath} but could not run${detail}. Check permissions or reinstall with "curl -fsSL https://grok.x.ai/install.sh | sh", then start the task again.`,
       NOT_FOUND_EXIT_CODE,
     );
   } else {
@@ -499,7 +564,9 @@ function main() {
 }
 
 if (require.main === module) {
-  main();
+  main().catch((error) => {
+    exitAfterStderr(`[grok-acp] internal error: ${describe(error)}`, 1);
+  });
 }
 
 module.exports = {

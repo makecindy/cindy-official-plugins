@@ -121,6 +121,51 @@ test('chooseGrok validates custom paths and never silently falls back when broke
   }
 });
 
+test('resolveGrokChoice and detectGrok share runtime validation and never fall back from a broken chosen path', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-acp-choice-sync-'));
+  try {
+    const home = path.join(root, 'home');
+    const badBin = path.join(root, 'bad-bin');
+    const goodBin = path.join(root, 'good-bin');
+    const customDir = path.join(root, 'custom');
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(badBin, { recursive: true });
+    fs.mkdirSync(goodBin, { recursive: true });
+    fs.mkdirSync(customDir, { recursive: true });
+
+    makeFakeGrok(badBin, 'echo "stale install broken" >&2; exit 2');
+    const goodGrok = makeFakeGrok(goodBin, 'echo "grok 1.0.100 (good)"');
+    const env = { HOME: home, PATH: `${badBin}:${goodBin}` };
+
+    const choice = await resolveGrok.resolveGrokChoice({ env, platform: 'darwin' });
+    const detected = await resolveGrok.detectGrok({ env, platform: 'darwin', locale: 'en' });
+    assert.equal(choice.source, 'auto');
+    assert.equal(choice.path, goodGrok);
+    assert.equal(choice.version, '1.0.100');
+    assert.equal(detected.available, true);
+    assert.equal(detected.path, choice.path);
+
+    // Choose a custom binary, then break it in place (still executable): neither detect nor launch may fall back to PATH.
+    const customGrok = makeFakeGrok(customDir, 'echo "grok 1.0.101 (custom)"');
+    assert.equal((await resolveGrok.chooseGrok(customGrok, { env, platform: 'darwin' })).ok, true);
+    makeFakeGrok(customDir, 'echo "custom broken" >&2; exit 3');
+
+    const brokenChoice = await resolveGrok.resolveGrokChoice({ env, platform: 'darwin' });
+    const brokenDetect = await resolveGrok.detectGrok({ env, platform: 'darwin', locale: 'en' });
+    assert.equal(brokenChoice.source, 'chosen');
+    assert.equal(brokenChoice.path, null);
+    assert.equal(brokenChoice.chosen, customGrok);
+    assert.equal(brokenChoice.reason, 'not-runnable');
+    assert.match(brokenChoice.detail, /custom broken/);
+    assert.equal(brokenDetect.available, false);
+    assert.equal(brokenDetect.source, 'chosen');
+    assert.equal(brokenDetect.path, customGrok);
+    assert.match(brokenDetect.detail, /custom broken/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('worker.js handles detect, setGrokPath, clearGrokPath, and JSON-RPC error codes over stdio', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-acp-worker-'));
   try {
