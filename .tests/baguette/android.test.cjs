@@ -733,7 +733,7 @@ test('Android launch adaptation preserves a partial App result and never opens a
   const modules={
     './sdk.cjs':{createSdk:()=>({})},'./devices.cjs':{createDevices:()=>({target:async()=>({udid:id})})},
     './agent.cjs':{createAgent:()=>({})},'./apps.cjs':{createApps:()=>({launch:async()=>partial})},
-    './state.cjs':{createState:()=>({})},'./viewer.cjs':{createViewer:()=>({open:async()=>{opens++;}})}
+    './state.cjs':{createState:()=>({})},'./network.cjs':require('../../cindy-simulator/node/android/network.cjs'),'./viewer.cjs':{createViewer:()=>({open:async()=>{opens++;}})}
   },context={module:{exports:{}},require:name=>modules[name]||require(name)};
   require('node:vm').runInNewContext(source,context);
   const android=context.module.exports.createAndroid({root:'/fixture',children:new Set()});

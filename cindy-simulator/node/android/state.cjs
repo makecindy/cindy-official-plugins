@@ -1,5 +1,5 @@
 'use strict';
-const {number}=require('./agent.cjs'),{packageId}=require('./apps.cjs'),{rpc}=require('./grpc.cjs');
+const {number}=require('./agent.cjs'),{packageId}=require('./apps.cjs'),{rpc}=require('./grpc.cjs'),network=require('./network.cjs');
 const fail=(message)=>Object.assign(Error(message),{code:'INVALID_ARGUMENT',execution:'not_executed'});
 function createState({devices,agent}){
   return async function setState(d,p){
@@ -18,10 +18,9 @@ function createState({devices,agent}){
     if(p.contrast!==undefined){if(typeof p.contrast!=='boolean')throw fail('contrast must be boolean.');setting('contrast','secure','high_text_contrast_enabled',p.contrast?1:0);}
     if(p.text_size!==undefined){const sizes={'extra-small':0.8,small:0.9,medium:1,large:1.1,'extra-large':1.2,'extra-extra-large':1.3,'extra-extra-extra-large':1.4,'accessibility-medium':1.5,'accessibility-large':1.6,'accessibility-extra-large':1.7,'accessibility-extra-extra-large':1.8,'accessibility-extra-extra-extra-large':2};if(!sizes[p.text_size])throw fail('Unknown text size.');setting('text_size','system','font_scale',sizes[p.text_size]);}
     if(p.network!==undefined){
-      const presets={wifi:['full','none'],dsl:['5500','none'],lte:['20000','50'], '3g':['umts','umts'],edge:['edge','edge'],'very-bad-network':['gsm','gprs'],clear:['full','none']};
-      if(['offline','100-loss'].includes(p.network)){add('network',['shell','svc','wifi','disable']);add('network',['shell','svc','data','disable']);}
-      else{let speed,delay;if(typeof p.network==='string'){const n=presets[p.network];if(!n)throw fail('Unknown network profile.');[speed,delay]=n;}else{const n=p.network;if(!n||typeof n!=='object'||n.loss!==undefined)throw fail('Android supports bandwidth and latency, or offline. Arbitrary packet loss is unavailable.');speed=String(number(n.bandwidth,'bandwidth',1,1e7,100000));delay=String(number(n.latency,'latency',0,60000,0));}
-        add('network',['emu','network','speed',speed]);add('network',['emu','network','delay',delay]);add('network',['shell','svc','wifi','enable']);add('network',['shell','svc','data','enable']);}
+      const normalized=network.normalize(p.network);
+      if(normalized.offline){add('network',['shell','svc','wifi','disable']);add('network',['shell','svc','data','disable']);}
+      else{add('network',['emu','network','speed',normalized.bandwidth===0?'full':String(normalized.bandwidth)]);add('network',['emu','network','delay',String(normalized.latency)]);add('network',['shell','svc','wifi','enable']);add('network',['shell','svc','data','enable']);}
     }
     if(p.location!==undefined){if(p.location==='clear')throw fail('location=clear is iOS-only. Android cannot restore an unsimulated location; no settings were changed.');const lat=number(p.location?.lat,'latitude',-90,90),lon=number(p.location?.lon,'longitude',-180,180);if(lat===undefined||lon===undefined)throw fail('location needs lat and lon.');add('location',['shell','cmd','location','set-location-enabled','true']);add('location',['emu','geo','fix',String(lon),String(lat)]);}
     if(p.status_bar!==undefined){

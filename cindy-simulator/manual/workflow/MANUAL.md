@@ -1,5 +1,17 @@
 # 设备模拟器：完整工作流
 
+## 安卓手游网络场景
+
+用户需要弱网登录／断网恢复测试时，调用 `device action=scenario scenarioAction=presets` 获取两个模板，再替换示例包名和真实界面文字。用 `device action=scenario scenarioAction=save scenario={schemaVersion:1,name,platform:"android",bundleId,description,steps}` 保存本机草稿，取得 `scenario.id`。步骤类型只支持 `network`、`launch`、`wait_text`、`screenshot`、`logs`、`checkpoint`；最多 24 步、JSON 128 KiB、包名 100 字符。每个启动和日志步骤必须匹配选中包名。网络为固定档位或有限的 `{bandwidth,latency}`，无任意脚本／命令／路径／URL 或自定义丢包率。不要把登录密码放进场景；先准备游戏状态。
+
+先 `devices` 选本插件 Android 模拟器；确认开机且只有当前任务有活动（`thisTaskActive:true,activeTasks:1`），必要时用 `device action=activity` 登记。不要释放其它任务来绕过预检。`device action=scenario scenarioAction=preview id=… udid=…` 是只读预览，返回设备、App、步骤、日志范围、恢复计划和 `previewHash`。`scenarioAction=execute` 可带该 hash，由插件弹原生 Cindy 确认；调用者不传 confirmed／acceptBaseline 等批准字段。取消不执行，确认后重新预检，整个运行沿用设备锁。`launch` 使用 `relaunch:false`，不会为了测试重连而重启 App。预检不代替安装，场景不安装／卸载、清数据或创建设备。
+
+网络整形无法读回，不能拿上次插件写入的档位当当前状态。每次网络测试须明确接受结束时恢复全速／无延迟，并开启 Wi-Fi 和移动数据，即使初始开关关闭。执行提前为 finally 恢复预留 30 秒，不拿已耗尽的步骤 deadline 做恢复。只在网络变更已尝试（含部分／不确定失败）后恢复；单独启动 App 失败不触发网络修改。恢复检查无线开关，始终标注 shapingVerified:false；不声称恢复原样或全流量等价性。
+
+检查 `run.steps` 的 status／execution、`run.overall` 和独立 `run.restore`。未知、失败或待人工判断会停止后续步骤，未执行步骤保留为 not_run。`passed` 只表示配置的文字断言通过；人工检查点、缺失 PID、纯证据收集均需人工判断，空日志不能证明没有崩溃。日志最多保留 120 行、每行 800 字符，受底层最近 3000 条和当前精确 PID 限制，不扩大到全设备或旧进程。截图保存私有路径，不会自动打包图片。
+
+以下均使用 `device action=scenario`，以 `scenarioAction` 选择操作。`list/get` 读取草稿；`import json=…` 只校验并保存，不执行；重名拒绝，只有显式 `replaceId` 更新原草稿。`export id=…` 返回可移植 JSON 文本，无本机 ID／证据。设置页同样支持编辑、步骤排序、导入与全选导出文本。宿主拦截浏览器下载，不声称已保存文件；用户自行复制到 `.json`。`reports` 列最近 100 份报告，`report runId=…` 读取报告。报告可能含本机路径、游戏文字和日志，分享前检查；场景 JSON 不夹带报告。报告写盘失败保留返回的 run，不得重跑补报告。强杀 worker 无法保证恢复，先检查设备与已有报告。权限／首次启动、切后台恢复不在首期；没有实际游戏包时不声称端到端通过。
+
 ## 临时设备与自动回收（0.3.42）
 
 用户从设置、设备管理或模拟器画面手动创建的设备长期保留；Agent 创建的设备默认临时。没有来源记录的旧设备按长期设备保护，不猜测名称或旧任务绑定。真机不参与回收。不增加管理页面或设置项。

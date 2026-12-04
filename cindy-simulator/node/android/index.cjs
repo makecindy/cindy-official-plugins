@@ -5,6 +5,7 @@ function createAndroid({root,run,children}){
   root=path.join(root,'android');
   const sdk=createSdk(root),devices=createDevices({root,sdk,run,children}),agent=createAgent({root,devices,run}),apps=createApps({root,devices});
   const setState=require('./state.cjs').createState({devices,agent});
+  const network=require('./network.cjs').createNetworkController({devices});
   const viewer=require('./viewer.cjs').createViewer({root,devices,agent});
   const fail=(code,message,execution='not_executed')=>Object.assign(Error(message),{code,execution});
   async function environment(){
@@ -14,6 +15,10 @@ function createAndroid({root,run,children}){
   async function dispatch(method,p={}){
     if(method==='environment')return environment();
     if(method==='android_gpu_mode'){devices.setGpuMode(p.mode);return {mode:p.mode};}
+    if(method==='scenario_network_snapshot'){const d=await devices.target(p);return network.snapshot(d,p);}
+    if(method==='scenario_network_apply'){const d=await devices.target(p);return network.apply(d,p.profile,p);}
+    if(method==='scenario_network_restore'){const d=await devices.target(p);return network.restore(d,p.profile,p);}
+    if(method==='scenario_network_restore_baseline'){const d=await devices.target(p);return network.restoreBaseline(d,p);}
     if(method==='devices')return {devices:await devices.devices()};
     if(method==='resource_usage'){
       const d=await devices.target(p,false);
