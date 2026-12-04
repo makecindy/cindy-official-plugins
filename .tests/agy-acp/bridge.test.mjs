@@ -1748,6 +1748,73 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     await waitFor(() => received.some((m) => m.type === 'detect-result' && m.snapshot.signInRequired === false), 3_000, 'updated snapshot');
   });
 
+  // Adding an account while a list already exists must still re-list: the new account can change what
+  // the engine publishes. The old guard skipped this whenever `models` was non-empty.
+  if (official) test('main.js re-lists models after account-ready even when a list already exists', async () => {
+    class Channel {
+      static all = [];
+      constructor(name) {
+        this.name = name;
+        this.onmessage = null;
+        Channel.all.push(this);
+      }
+      postMessage(data) {
+        const copy = JSON.parse(JSON.stringify(data));
+        for (const other of Channel.all) {
+          if (other !== this && other.name === this.name && other.onmessage) setTimeout(() => other.onmessage({ data: copy }), 0);
+        }
+      }
+    }
+    const nodeCalls = [];
+    const puts = [];
+    const hostListeners = [];
+    let savedState = null;
+    let listedModels = [{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }];
+    const context = vm.createContext({
+      BroadcastChannel: Channel,
+      setTimeout,
+      clearTimeout,
+      cindy: {
+        request: async () => ({ ok: true, context: { locale: 'en', uiLocale: 'en' } }),
+        node: {
+          request: async (request) => {
+            nodeCalls.push(JSON.parse(JSON.stringify(request)));
+            if (request.method === 'detect') return { ok: true, result: { available: true, version: '1.5.12' } };
+            if (request.method === 'listModels') {
+              const count = nodeCalls.filter((call) => call.method === 'listModels').length;
+              return { ok: true, result: { supported: true, sessionId: `probe-${count}`, models: listedModels } };
+            }
+            return { ok: false };
+          },
+        },
+        onHostMessage: (listener) => {
+          hostListeners.push(listener);
+          return () => {};
+        },
+      },
+      fetch: async (url, init) => {
+        if (url === '/kv' && !init) return { ok: true, json: async () => ({}) };
+        if (url === '/kv') savedState = JSON.parse(init.body);
+        if (url === '/harnesses') puts.push(JSON.parse(init.body));
+        return { ok: true, status: 204 };
+      },
+    });
+    const calls = (method) => nodeCalls.filter((call) => call.method === method);
+    vm.runInContext(fs.readFileSync(path.join(root, 'main.js'), 'utf8'), context, { filename: 'main.js' });
+
+    await waitFor(() => calls('listModels').length === 1 && puts.length >= 1, 3_000, 'initial listing');
+    assert.deepEqual(savedState.models.map((model) => model.id), ['gemini-4-hydrogen']);
+
+    // A second account signs in and brings another model.
+    listedModels = [...listedModels, { id: 'gemini-4-neon', name: 'Gemini 4 Neon' }];
+    hostListeners[0]({ type: 'event', name: 'node-notification', method: 'account-ready' });
+
+    await waitFor(() => calls('listModels').length === 2, 3_000, 'listing after account-ready');
+    await waitFor(() => savedState.models.length === 2, 3_000, 'new models saved');
+    assert.deepEqual(savedState.models.map((model) => model.id), ['gemini-4-hydrogen', 'gemini-4-neon']);
+    assert.deepEqual(puts.at(-1).harnesses[0].models.map((model) => model.id), ['gemini-4-hydrogen', 'gemini-4-neon']);
+  });
+
   // 2026-11-19 实测 agy 1.5.12:ACP 的 authenticate(oauth-personal)由 agy 打开浏览器登录；logout 一调用就登出。
   if (!official) test('the worker signs agy in and out over ACP and reports only the sign-in and the tier', async (t) => {
     const fixture = makeFixture(t);
