@@ -15,8 +15,10 @@ const { accountErrorRelay, classifyAccountErrorResponse } = require(path.join(ro
 
 const NOW = Date.parse('2026-11-27T01:00:00.000Z');
 const QUOTA_MSG = 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h13m2s.';
+const THIRD_PARTY_QUOTA_MSG = 'Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h7m52s.';
 const NOT_FOUND_MSG = 'NOT_FOUND (code 404): Requested entity was not found.';
 const EXPECTED_RESET_MS = NOW + ((2 * 60 + 13) * 60 + 2) * 1000;
+const EXPECTED_THIRD_PARTY_RESET_MS = NOW + ((4 * 60 + 7) * 60 + 52) * 1000;
 
 function makeFakeAgyEnv(t, scriptBody) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-official-quota-err-'));
@@ -91,6 +93,13 @@ describe('cindy-antigravity-acp account-errors', () => {
     }, NOW);
     assert.deepEqual(individual.error.data._meta.cindy, { kind: 'usage-limit', resetsAt: EXPECTED_RESET_MS });
 
+    const thirdParty = classifyAccountErrorResponse({
+      jsonrpc: '2.0',
+      id: 11,
+      error: { code: -32603, message: THIRD_PARTY_QUOTA_MSG },
+    }, NOW);
+    assert.deepEqual(thirdParty.error.data._meta.cindy, { kind: 'usage-limit', resetsAt: EXPECTED_THIRD_PARTY_RESET_MS });
+
     const structured = classifyAccountErrorResponse({
       jsonrpc: '2.0',
       id: 2,
@@ -146,6 +155,25 @@ describe('cindy-antigravity-acp account-errors', () => {
     assert.equal(converted.error.code, -32603);
     assert.equal(converted.error.message, QUOTA_MSG);
     assert.deepEqual(converted.error.data._meta.cindy, { kind: 'usage-limit', resetsAt: EXPECTED_RESET_MS });
+
+    // Third-party quota warning chunk + end_turn must also convert with resetsAt.
+    relay.request({ jsonrpc: '2.0', id: 12, method: 'session/prompt', params: { sessionId: 's1', prompt: [] } });
+    assert.deepEqual(
+      relay.notification({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n⚠ ${THIRD_PARTY_QUOTA_MSG}\n` } } },
+      }),
+      { hold: true },
+    );
+    const convertedThirdParty = relay.response({ jsonrpc: '2.0', id: 12, result: { stopReason: 'end_turn' } });
+    assert.equal(convertedThirdParty.result, undefined);
+    assert.equal(convertedThirdParty.error.code, -32603);
+    assert.equal(convertedThirdParty.error.message, THIRD_PARTY_QUOTA_MSG);
+    assert.deepEqual(convertedThirdParty.error.data._meta.cindy, {
+      kind: 'usage-limit',
+      resetsAt: EXPECTED_THIRD_PARTY_RESET_MS,
+    });
   });
 
   test('accountErrorRelay flushes held warning if real content follows and never converts cancelled or replay chunks', () => {

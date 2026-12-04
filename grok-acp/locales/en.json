@@ -1,0 +1,5 @@
+{
+  "name": "Grok Harness",
+  "description": "Run Cindy tasks with the official Grok CLI installed on this computer using your Cindy model providers.",
+  "whenToUse": "Use when running Cindy tasks with the local Grok CLI harness paired with Cindy model providers."
+}

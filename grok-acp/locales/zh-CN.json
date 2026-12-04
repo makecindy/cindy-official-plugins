@@ -1,0 +1,5 @@
+{
+  "name": "Grok Harness",
+  "description": "使用本机安装的官方 Grok CLI 与 Cindy 既有模型供应商运行任务。",
+  "whenToUse": "当需要使用本机 Grok CLI 作为执行引擎并搭配 Cindy 模型供应商运行任务时使用。"
+}
