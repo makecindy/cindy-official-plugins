@@ -1343,7 +1343,45 @@ function autoMergeNoticeFor(attempt) {
  *   5. 没有新事件          → 基线直接前进;defer 未到点、等人批准或空闲时跳过,
  *                            defer 到点或太久没唤起过(保底巡检)时放行一次
  */
-export function decide({
+export function decide(input) {
+  const { snap, previous, settle } = input;
+  const decision = decideFollowUp(input);
+  const threads = snap.cleanup?.outdatedUnresolvedThreads;
+  if (!snap.latestCommitOid || snap.merged || snap.closed || snap.isDraft ||
+      snap.gate?.truncated || !threads?.length) return decision;
+
+  const ids = [...new Set(threads.map(thread => thread.id).filter(Boolean))].sort();
+  if (!ids.length) return decision;
+  const key = createHash('sha256').update(JSON.stringify([snap.latestCommitOid, ids])).digest('hex');
+  if (key === previous?.outdatedCleanupKey) return decision;
+
+  // Do not bypass the review settle window, technical waits, backoff, or
+  // defer. Other work already released by the gate carries the same hint.
+  const quietHumanWait = decision.reason === 'waiting' && decision.nextWait?.kind === 'human' &&
+    !setsAside(decision.nextWait);
+  const quietIdle = ['idle', 'waiting-human', 'blocked-human'].includes(decision.reason) &&
+    (waitingOnHumans(snap) || isHumanOnlyReviewPending(snap) || !(snap.blockers ?? []).length);
+  if (decision.exitCode !== EXIT_PASS && (settle?.open || (!quietHumanWait && !quietIdle))) return decision;
+
+  const report = [
+    '- Outdated unresolved review threads (cleanup only; verdict unchanged). Verify against current HEAD and follow the authorization and reply rules in fix-round.md steps 2 and 9.',
+    ...listed(threads, (thread) => `  - ${thread.id}${thread.path ? ` on ${thread.path}` : ''}${thread.lastAuthor ? ` (last reply: ${thread.lastAuthor})` : ''}${thread.url ? ` ${thread.url}` : ''}`),
+  ].join('\n');
+  return {
+    ...decision,
+    ...(decision.exitCode === EXIT_PASS ? {} : {
+      exitCode: EXIT_PASS,
+      reason: 'outdated-thread-cleanup',
+      detail: `${ids.length} outdated unresolved review thread(s); verdict=${snap.verdict}`,
+    }),
+    report: [decision.report, report].filter(Boolean).join('\n'),
+    // This is a one-shot housekeeping hint, not an unacknowledged CI/review
+    // event. A failed or deferred cleanup must not retry the same batch.
+    nextOutdatedCleanupKey: key,
+  };
+}
+
+function decideFollowUp({
   snap,
   previous,
   now,
@@ -2718,6 +2756,8 @@ async function gateMain(args, ctx) {
   persist(file, {
     // watch 只由 --ack / --defer 或「没有新事件」推进,放行时不推进
     watch: decision.nextWatch,
+    ...((decision.nextOutdatedCleanupKey || previous?.outdatedCleanupKey)
+      ? { outdatedCleanupKey: decision.nextOutdatedCleanupKey || previous.outdatedCleanupKey } : {}),
     ...(previous?.followStartId ? { followStartId: previous.followStartId } : {}),
     ...(Object.keys(autoMergeAttempts).length ? { autoMergeAttempts } : {}),
     ...(autoMergeRevokePending ? { autoMergeRevokePending } : {}),

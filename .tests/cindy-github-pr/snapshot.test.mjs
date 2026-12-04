@@ -87,6 +87,37 @@ exit 1
   };
 }
 
+test('outdated unresolved threads are cleanup hints, never verdict blockers', t => {
+  const run = fixture(t);
+  const thread = (id, isOutdated, isResolved, comments = []) => ({
+    id, isOutdated, isResolved, path: 'example.js', comments: { nodes: comments },
+  });
+  const abandoned = thread('outdated', true, false, [
+    { id: 'review', author: { login: 'bot', __typename: 'Bot' } },
+    { id: 'fix', author: { login: 'contributor', __typename: 'User' }, url: 'https://github.com/example/repo/pull/54#discussion_r1' },
+  ]);
+  for (const mergeStateStatus of ['BLOCKED', 'CLEAN']) {
+    const pr = { mergeStateStatus, reviewDecision: 'APPROVED', timelineItems: { nodes: [] } };
+    const baseline = run(pr);
+    const result = run({ ...pr, reviewThreads: { nodes: [abandoned, thread('closed', true, true)] } });
+    assert.equal(result.verdict, mergeStateStatus === 'BLOCKED' ? 'BLOCKED_HUMAN' : 'READY');
+    assert.equal(result.verdict, baseline.verdict);
+    assert.deepEqual(result.blockers, baseline.blockers);
+    assert.equal(result.reviewThreads.unresolvedCount, 0);
+    assert.equal(result.reviewThreads.outdatedUnresolvedCount, 1);
+    assert.deepEqual(result.cleanup.outdatedUnresolvedThreads, [
+      { id: 'outdated', path: 'example.js', lastAuthor: 'contributor', lastAuthorIsBot: false,
+        url: 'https://github.com/example/repo/pull/54#discussion_r1' },
+    ]);
+    assert.deepEqual(baseline.cleanup.outdatedUnresolvedThreads, []);
+  }
+  const active = run({ mergeStateStatus: 'BLOCKED', timelineItems: { nodes: [] },
+    reviewThreads: { nodes: [abandoned, thread('active', false, false)] } });
+  assert.equal(active.verdict, 'NEEDS_WORK');
+  assert.ok(active.blockers.includes('unresolved_review_threads'));
+  assert.deepEqual(active.cleanup.outdatedUnresolvedThreads.map(t => t.id), ['outdated']);
+});
+
 test('base movement uses the live ref in both probe and full snapshot despite a stale REST base', t => {
   const run = fixture(t);
   const pr = (base) => ({ timelineItems: { nodes: [] }, baseRef: base ? { target: { oid: base } } : null });
