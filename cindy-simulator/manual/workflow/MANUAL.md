@@ -4,7 +4,7 @@
 
 用户需要弱网登录／断网恢复测试时，调用 `device action=scenario scenarioAction=presets` 获取两个模板，再替换示例包名和真实界面文字。用 `device action=scenario scenarioAction=save scenario={schemaVersion:1,name,platform:"android",bundleId,description,steps}` 保存本机草稿，取得 `scenario.id`。步骤类型只支持 `network`、`launch`、`wait_text`、`screenshot`、`logs`、`checkpoint`；最多 24 步、JSON 128 KiB、包名 100 字符。每个启动和日志步骤必须匹配选中包名。网络为固定档位或有限的 `{bandwidth,latency}`，无任意脚本／命令／路径／URL 或自定义丢包率。不要把登录密码放进场景；先准备游戏状态。
 
-先 `devices` 选本插件 Android 模拟器；确认开机且只有当前任务有活动（`thisTaskActive:true,activeTasks:1`），必要时用 `device action=activity` 登记。不要释放其它任务来绕过预检。`device action=scenario scenarioAction=preview id=… udid=…` 是只读预览，返回设备、App、步骤、日志范围、恢复计划和 `previewHash`。`scenarioAction=execute` 可带该 hash，由插件弹原生 Cindy 确认；调用者不传 confirmed／acceptBaseline 等批准字段。取消不执行，确认后重新预检，整个运行沿用设备锁。`launch` 使用 `relaunch:false`，不会为了测试重连而重启 App。预检不代替安装，场景不安装／卸载、清数据或创建设备。
+先 `devices` 选本插件 Android 模拟器；**手机与平板模拟器（`android:phone`／`android:tablet`）都支持**，场景只校验「本插件创建、已开机、平台为 android」，不限制机型或分辨率。确认开机且只有当前任务有活动（`thisTaskActive:true,activeTasks:1`），必要时用 `device action=activity` 登记。不要释放其它任务来绕过预检。`device action=scenario scenarioAction=preview id=… udid=…` 是只读预览，返回设备、App、步骤、日志范围、恢复计划和 `previewHash`。`scenarioAction=execute` 可带该 hash，由插件弹原生 Cindy 确认；调用者不传 confirmed／acceptBaseline 等批准字段。取消不执行，确认后重新预检，整个运行沿用设备锁。`launch` 使用 `relaunch:false`，不会为了测试重连而重启 App。预检不代替安装，场景不安装／卸载、清数据或创建设备。
 
 网络整形无法读回，不能拿上次插件写入的档位当当前状态。每次网络测试须明确接受结束时恢复全速／无延迟，并开启 Wi-Fi 和移动数据，即使初始开关关闭。执行提前为 finally 恢复预留 30 秒，不拿已耗尽的步骤 deadline 做恢复。只在网络变更已尝试（含部分／不确定失败）后恢复；单独启动 App 失败不触发网络修改。恢复检查无线开关，始终标注 shapingVerified:false；不声称恢复原样或全流量等价性。
 

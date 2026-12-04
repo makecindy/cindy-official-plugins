@@ -1,7 +1,7 @@
 {
   "name": "Device Simulator",
   "description": "View/control simulators and paired iPhone/iPad. Apple simulators: macOS 15+, Apple Silicon, full Xcode/runtimes. Android: Mac/Windows x64/Linux x64; confirm downloads/licenses. Physical: Mac, Xcode 27+, Developer Mode; text/AX need signing. Shared sidebar, input, screenshots and apps.",
-  "whenToUse": "Android game weak-network login/offline reconnect scenarios and reports. Connect/control iPhone/iPad hardware and iPhone, iPad, Apple TV, Vision Pro or Android simulators; apps, input, screenshots, UI and logs. Use devices first and verify outcomes.",
+  "whenToUse": "Android game weak-network login/offline reconnect scenarios and reports (Android phone and tablet simulators alike). Connect/control iPhone/iPad hardware and iPhone, iPad, Apple TV, Vision Pro or Android simulators; apps, input, screenshots, UI and logs. Use devices first and verify outcomes.",
   "tools": {
     "environment": {
       "description": "Read-only iOS and Android environment, runtime and model discovery. platforms reports readiness and errors. Use devices first for existing devices. Missing Android components are installed through settings after the user reviews sizes and licenses; this tool downloads nothing. Includes iOS, tvOS and visionOS (xrOS identifiers) runtimes and device types."

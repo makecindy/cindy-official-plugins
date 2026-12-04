@@ -1,7 +1,7 @@
 {
   "name": "デバイスシミュレータ",
   "description": "Apple/Android シミュレーターとペアリング済み iPhone/iPad を共通の一覧・サイドバーで表示・操作します。Apple シミュレーター：macOS 15 以降、Apple Silicon、完全な Xcode と対応ランタイムが必要。Android：Mac、Windows x64、Linux x64 に対応し、導入前に容量とライセンスを確認。実機：Mac、Xcode 27 以降、デベロッパモードが必要。文字検索・入力は署名済み XCTest を使用します。",
-  "whenToUse": "Android ゲームの低速通信ログイン・オフライン再接続テストと証拠レポート。iPhone/iPad 実機および iPhone、iPad、Apple TV、Vision Pro、Android シミュレーターの接続・画面操作、App インストール・起動、入力、スクリーンショット、UI 検査、ログ確認。最初に devices で対象を選び、結果を確認してください。",
+  "whenToUse": "Android ゲームの低速通信ログイン・オフライン再接続テストと証拠レポート（Android スマートフォン／タブレットのシミュレーターに対応）。iPhone/iPad 実機および iPhone、iPad、Apple TV、Vision Pro、Android シミュレーターの接続・画面操作、App インストール・起動、入力、スクリーンショット、UI 検査、ログ確認。最初に devices で対象を選び、結果を確認してください。",
   "tools": {
     "environment": {
       "description": "iOS / Android の環境・ランタイム・機種を読み取り専用で確認。platforms に準備状況とエラーを返します。既存端末は devices を先に使用。Android の不足分は設定で容量とライセンスを確認して導入。このツールはダウンロードしません。 iOS、tvOS、visionOS（xrOS 識別子）のランタイムと機種を含みます。"
