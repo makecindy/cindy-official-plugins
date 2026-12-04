@@ -94,7 +94,7 @@ var MESSAGES = {
     contactChanged: "联系人已变化或不是可编辑的个人联系人，请重新读取并核对修改内容。未写入任何修改。",
     contactFailed: "联系人操作失败，请核对 Google 通讯录中的实际状态。",
     contactDelivery: "联系人结果未能完整返回，请先核对 Google 通讯录中的实际状态，不要重复创建、修改或删除。",
-    inlineImagesType: 'inline-images 仅支持 PNG、JPEG、GIF 或 WebP 图片；其他媒体请作为普通附件。',
+    inlineImagesType: 'inline_images 仅支持 PNG、JPEG、GIF 或 WebP 图片；其他媒体请作为普通附件。',
     accountServiceUnreachable: '无法连接 Cindy 本地账号服务，请稍后重试；若持续失败，请重新打开 Gmail 插件详情检查服务状态',
     accountServiceNoResult: 'Cindy 本地账号服务未返回结果，请稍后重试',
     accountServiceDenied: '账号状态服务拒绝访问，请到 Gmail 插件详情检查连接状态后重试（HTTP {status}）',
@@ -120,9 +120,9 @@ var MESSAGES = {
     readBodySizeMismatch: '邮件正文大小不一致',
     markReadFailed: '未能标记已读，请检查邮箱授权和邮件状态后再操作。',
     markReadUnknown: '无法确认已读状态，请先在邮箱中核对，不要盲目重试。',
-    sendRequiresDraft: '邮件未发送。请先用 drafts create / drafts reply / drafts reply-all 创建并展示草稿，再用 drafts send 发送；Cindy 公共流程会提供 10 秒撤销窗口。不要绕过草稿流程直接发送。',
+    sendRequiresDraft: '邮件未发送。请先用 draft / reply_all / reply / forward 创建并展示草稿，再用 send_draft 发送；Cindy 公共流程会提供 10 秒撤销窗口。不要绕过草稿流程直接发送。',
     mailFlowUnsupported: '当前 Cindy 不支持公共邮件流程，请更新 Cindy 后再创建、编辑或发送草稿。',
-    draftCommandShape: '请使用完整的草稿命令和单个草稿 ID。',
+    draftCommandShape: '请提供有效的草稿操作和 draft_id。',
     sendDraftIdOnly: '发送现有草稿只接受草稿 ID；修改请先更新该草稿。',
     undoWindowUnsupported: '当前 Cindy 尚不支持发送前的 10 秒撤销窗口，请更新 Cindy 后再发送。草稿已保留。',
     unknownTool: '尚未执行：未知工具，请重新查看当前插件工具列表。',
@@ -157,7 +157,7 @@ var MESSAGES = {
     contactChanged: "The contact changed or is not an editable personal contact. Read it again and review the changes. No changes were written.",
     contactFailed: "The contact operation failed. Check the actual state in Google Contacts.",
     contactDelivery: "The contact result was not fully returned. Check the actual state in Google Contacts first; do not create, update or delete again.",
-    inlineImagesType: 'inline-images only supports PNG, JPEG, GIF or WebP images; attach other media as regular attachments.',
+    inlineImagesType: 'inline_images only supports PNG, JPEG, GIF or WebP images; attach other media as regular attachments.',
     accountServiceUnreachable: 'Could not reach the Cindy local account service. Try again later; if it keeps failing, reopen the Gmail plugin details to check the service status',
     accountServiceNoResult: 'The Cindy local account service returned no result. Try again later',
     accountServiceDenied: 'The account status service denied access. Check the connection status in the Gmail plugin details, then try again (HTTP {status})',
@@ -183,9 +183,9 @@ var MESSAGES = {
     readBodySizeMismatch: 'Message body size mismatch',
     markReadFailed: 'Could not mark as read. Check the mailbox authorization and message status before trying again.',
     markReadUnknown: 'Could not confirm the read status. Check the mailbox first; do not retry blindly.',
-    sendRequiresDraft: 'Message not sent. First create and show a draft with drafts create / drafts reply / drafts reply-all, then send it with drafts send; the Cindy common mail flow provides a 10-second undo window. Do not bypass the draft flow to send directly.',
+    sendRequiresDraft: 'Message not sent. First create and show a draft with draft / reply_all / reply / forward, then send it with send_draft; the Cindy common mail flow provides a 10-second undo window. Do not bypass the draft flow to send directly.',
     mailFlowUnsupported: 'This Cindy version does not support the common mail flow. Update Cindy before creating, editing or sending drafts.',
-    draftCommandShape: 'Use the full draft command with a single draft ID.',
+    draftCommandShape: 'Provide a valid draft action and draft_id.',
     sendDraftIdOnly: 'Sending an existing draft accepts only the draft ID; to change it, update the draft first.',
     undoWindowUnsupported: 'This Cindy version does not yet support the 10-second undo window before sending. Update Cindy before sending. The draft was kept.',
     unknownTool: 'Not executed: unknown tool. Check the current plugin tool list again.',
@@ -220,7 +220,7 @@ var MESSAGES = {
     contactChanged: "連絡先が変更されたか、編集可能な個人の連絡先ではありません。再取得して変更内容を確認してください。変更は書き込んでいません。",
     contactFailed: "連絡先操作に失敗しました。Google コンタクトで実際の状態を確認してください。",
     contactDelivery: "連絡先の結果をすべて返せませんでした。まず Google コンタクトで実際の状態を確認し、作成、更新、削除を繰り返さないでください。",
-    inlineImagesType: 'inline-images は PNG、JPEG、GIF、WebP 画像のみ対応しています。その他のメディアは通常の添付ファイルとして追加してください。',
+    inlineImagesType: 'inline_images は PNG、JPEG、GIF、WebP 画像のみ対応しています。その他のメディアは通常の添付ファイルとして追加してください。',
     accountServiceUnreachable: 'Cindy のローカルアカウントサービスに接続できません。しばらくしてから再試行してください。失敗が続く場合は、Gmail プラグインの詳細を開き直してサービスの状態を確認してください',
     accountServiceNoResult: 'Cindy のローカルアカウントサービスから結果が返されませんでした。しばらくしてから再試行してください',
     accountServiceDenied: 'アカウント状態サービスがアクセスを拒否しました。Gmail プラグインの詳細で接続状態を確認してから再試行してください（HTTP {status}）',
@@ -246,9 +246,9 @@ var MESSAGES = {
     readBodySizeMismatch: 'メール本文のサイズが一致しません',
     markReadFailed: '既読にできませんでした。メールボックスの認証とメールの状態を確認してから操作してください。',
     markReadUnknown: '既読になったか確認できません。まずメールボックスで確認し、むやみに再試行しないでください。',
-    sendRequiresDraft: 'メールは送信されていません。まず drafts create / drafts reply / drafts reply-all で下書きを作成して表示し、drafts send で送信してください。Cindy の共通メールフローでは 10 秒間の取り消し猶予があります。下書きフローを省いて直接送信しないでください。',
+    sendRequiresDraft: 'メールは送信されていません。まず draft / reply_all / reply / forward で下書きを作成して表示し、send_draft で送信してください。Cindy の共通メールフローでは 10 秒間の取り消し猶予があります。下書きフローを省いて直接送信しないでください。',
     mailFlowUnsupported: 'この Cindy は共通メールフローに対応していません。Cindy を更新してから下書きを作成、編集、送信してください。',
-    draftCommandShape: '完全な下書きコマンドと、下書き ID を 1 つだけ指定してください。',
+    draftCommandShape: '有効な下書き操作と draft_id を指定してください。',
     sendDraftIdOnly: '既存の下書きの送信では下書き ID のみ指定できます。変更する場合は先にその下書きを更新してください。',
     undoWindowUnsupported: 'この Cindy は送信前の 10 秒間の取り消し猶予にまだ対応していません。Cindy を更新してから送信してください。下書きは保持されています。',
     unknownTool: '未実行：不明なツールです。現在のプラグインのツール一覧を確認し直してください。',
@@ -283,7 +283,7 @@ var MESSAGES = {
     contactChanged: "연락처가 변경되었거나 수정할 수 있는 개인 연락처가 아닙니다. 다시 읽고 변경 내용을 확인하세요. 변경 사항을 쓰지 않았습니다.",
     contactFailed: "연락처 작업에 실패했습니다. Google 연락처에서 실제 상태를 확인하세요.",
     contactDelivery: "연락처 결과가 완전히 반환되지 않았습니다. 먼저 Google 연락처에서 실제 상태를 확인하고 만들기, 수정 또는 삭제를 반복하지 마세요.",
-    inlineImagesType: 'inline-images는 PNG, JPEG, GIF, WebP 이미지만 지원합니다. 다른 미디어는 일반 첨부 파일로 추가하세요.',
+    inlineImagesType: 'inline_images는 PNG, JPEG, GIF, WebP 이미지만 지원합니다. 다른 미디어는 일반 첨부 파일로 추가하세요.',
     accountServiceUnreachable: 'Cindy 로컬 계정 서비스에 연결할 수 없습니다. 잠시 후 다시 시도하세요. 계속 실패하면 Gmail 플러그인 상세 페이지를 다시 열어 서비스 상태를 확인하세요',
     accountServiceNoResult: 'Cindy 로컬 계정 서비스가 결과를 반환하지 않았습니다. 잠시 후 다시 시도하세요',
     accountServiceDenied: '계정 상태 서비스가 접근을 거부했습니다. Gmail 플러그인 상세 페이지에서 연결 상태를 확인한 후 다시 시도하세요 (HTTP {status})',
@@ -309,9 +309,9 @@ var MESSAGES = {
     readBodySizeMismatch: '메일 본문 크기가 일치하지 않습니다',
     markReadFailed: '읽음으로 표시하지 못했습니다. 메일함 인증과 메일 상태를 확인한 후 다시 시도하세요.',
     markReadUnknown: '읽음 상태를 확인할 수 없습니다. 먼저 메일함에서 확인하고, 무작정 다시 시도하지 마세요.',
-    sendRequiresDraft: '메일이 전송되지 않았습니다. 먼저 drafts create / drafts reply / drafts reply-all로 초안을 만들어 표시한 후 drafts send로 전송하세요. Cindy 공통 메일 흐름은 10초 실행 취소 시간을 제공합니다. 초안 흐름을 건너뛰고 바로 전송하지 마세요.',
+    sendRequiresDraft: '메일이 전송되지 않았습니다. 먼저 draft / reply_all / reply / forward로 초안을 만들어 표시한 후 send_draft로 전송하세요. Cindy 공통 메일 흐름은 10초 실행 취소 시간을 제공합니다. 초안 흐름을 건너뛰고 바로 전송하지 마세요.',
     mailFlowUnsupported: '현재 Cindy는 공통 메일 흐름을 지원하지 않습니다. Cindy를 업데이트한 후 초안을 만들거나 편집하거나 전송하세요.',
-    draftCommandShape: '완전한 초안 명령과 초안 ID 하나를 사용하세요.',
+    draftCommandShape: '유효한 초안 작업과 draft_id를 지정하세요.',
     sendDraftIdOnly: '기존 초안 전송에는 초안 ID만 사용할 수 있습니다. 수정하려면 먼저 해당 초안을 업데이트하세요.',
     undoWindowUnsupported: '현재 Cindy는 전송 전 10초 실행 취소 시간을 아직 지원하지 않습니다. Cindy를 업데이트한 후 전송하세요. 초안은 그대로 유지됩니다.',
     unknownTool: '실행되지 않음: 알 수 없는 도구입니다. 현재 플러그인 도구 목록을 다시 확인하세요.',
@@ -389,17 +389,20 @@ function draftOperation(sourceCallId) {
 // Host grants contain hashes, not filesystem paths. Read only those grants
 // through the plugin media protocol, then use the existing workdir file bridge.
 async function prepareMailAttachments(args, callId) {
-  var options = Object.assign({}, args.options || {});
+  var params = Object.assign({}, args);
+  delete params.session_context;
+  delete params.attachments;
+  delete params.account;
   var hashes = args.attachments || [];
-  var inputs = options.attach === undefined ? [] : Array.isArray(options.attach) ? options.attach.slice() : [options.attach];
+  var inputs = params.attachment_paths === undefined ? [] : Array.isArray(params.attachment_paths) ? params.attachment_paths.slice() : [params.attachment_paths];
   var refs = inputs.filter(function (item) { return typeof item === 'string' && item.startsWith('cindy-media:'); });
-  if (!hashes.length && !refs.length) return { options: options, files: [] };
+  var inline = params.inline_images;
+  if (!hashes.length && !refs.length && inline === undefined) return { params: params, files: [] };
   if (!Array.isArray(hashes) || hashes.some(function (hash) { return typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash); })) {
     throw new Error('Invalid media grant; pass attachments through ghost_call.');
   }
-  var command = (args.command || []).join(' ');
-  if (!['send', 'reply', 'reply-all', 'drafts create', 'drafts update', 'drafts reply', 'drafts reply-all'].includes(command)) {
-    throw new Error('This command cannot add chat attachments. Use drafts create/update/reply, then send the saved draft.');
+  if (!['draft', 'reply', 'reply_all', 'forward', 'update_draft'].includes(args.action)) {
+    throw new Error('This action cannot add chat attachments. Use draft, reply_all, reply, forward or update_draft, then send_draft.');
   }
   var context = args.session_context;
   if (!context || context.workdir_is_local !== true || context.workdir_is_read_only !== false || !context.workdir || typeof cindy.fs !== 'function') {
@@ -414,13 +417,11 @@ async function prepareMailAttachments(args, callId) {
     }
     preferred[match[1]] = match[2];
   });
-  if (options['clear-attachments']) throw new Error('Chat attachments cannot be combined with clear-attachments.');
-  var inline = options['inline-images'];
+  if (params.clear_attachments) throw new Error('Chat attachments cannot be combined with clear_attachments.');
   if (inline !== undefined && (!Array.isArray(inline) || !inline.length || inline.some(function (item) { return typeof item !== 'string'; }))) {
-    throw new Error('inline-images must be a non-empty list of granted image hashes.');
+    throw new Error('inline_images must be a non-empty list of granted image hashes.');
   }
-  if (inline && command !== 'drafts create') throw new Error('Create an HTML draft with inline-images first, then use the common draft send workflow.');
-  if (inline && options['raw-file']) throw new Error('Do not combine inline-images with a caller-supplied raw-file.');
+  if (inline && args.action === 'update_draft') throw new Error('Pass inline_images when creating a draft, reply or forward.');
   var directory = 'gmail-attachments/' + crypto.randomUUID();
   var files = [];
   var total = 0;
@@ -460,9 +461,11 @@ async function prepareMailAttachments(args, callId) {
   if (embedded.some(function (file) { return !/\.(png|jpe?g|gif|webp)$/i.test(file.path); }))
     throw new Error(t('inlineImagesType'));
   var regular = files.filter(function (file) { return !inlineSet.has(file.hash); });
-  options.attach = inputs.filter(function (item) { return !refs.includes(item); }).concat(regular.map(function (file) { return file.path; }));
-  delete options['inline-images'];
-  return { options: options, files: files, inline: embedded };
+  var mergedPaths = inputs.filter(function (item) { return !refs.includes(item); }).concat(regular.map(function (file) { return file.path; }));
+  if (mergedPaths.length || params.attachment_paths !== undefined) params.attachment_paths = mergedPaths;
+  if (embedded.length) params.inline_images = embedded;
+  else delete params.inline_images;
+  return { params: params, files: files };
 }
 async function listAccounts(operation) {
   await ensureLocale(operation || localeOperation());
@@ -558,8 +561,8 @@ var gmailCompose = typeof cindyMail !== 'undefined' && cindyMail.version === 1 ?
   selectAccount: function (accountId) { return selectGoogleAccount(accountId, { waited: true }); },
   async deleteDraft({ record, sourceCallId }) {
     await ensureLocale(draftOperation(sourceCallId));
-    var response = await cindy.node.request({ method: 'run', authAccount: record.account,
-      params: { command: ['drafts', 'delete'], arguments: [record.draftId], options: {}, readOnly: false, locale: currentLocale() }, timeoutMs: 120000 });
+    var response = await cindy.node.request({ method: 'gmail', authAccount: record.account,
+      params: { action: 'delete_draft', draft_id: record.draftId, readOnly: false, locale: currentLocale() }, timeoutMs: 120000 });
     var result = response && response.ok && response.result;
     return result?.ok ? { ...result, data: { deleted: true, draftId: record.draftId } } : result;
   },
@@ -605,8 +608,8 @@ var gmailCompose = typeof cindyMail !== 'undefined' && cindyMail.version === 1 ?
   },
   async readDraft({ record, sourceCallId }) {
     await ensureLocale(draftOperation(sourceCallId));
-    var response = await cindy.node.request({ method: 'run', authAccount: record.account,
-      params: { command: ['drafts', 'get'], arguments: [record.draftId], options: {}, readOnly: true, locale: currentLocale() }, timeoutMs: 120000 });
+    var response = await cindy.node.request({ method: 'gmail', authAccount: record.account,
+      params: { action: 'get_draft', draft_id: record.draftId, readOnly: true, locale: currentLocale() }, timeoutMs: 120000 });
     var result = response && response.ok && response.result;
     if (result?.ok && result.data?.readBack) result.data.readBack = await mailImagePreviews(result.data.readBack, record.account);
     return result;
@@ -843,26 +846,29 @@ async function readMailMessageLink(args, beginOperation, operation) {
     attachments: preview.attachments.map(function (a) { var clean = { ...a }; delete clean.inlineData; delete clean.attachmentId; return clean; }) };
 }
 async function mailToolDraft(args, sourceCallId, beginOperation) {
-  if (Array.isArray(args.command) && args.command.length === 1 && ['send', 'reply', 'reply-all'].includes(args.command[0]))
-    return { ok: false, execution: 'not_executed', message: t('sendRequiresDraft') };
-  if (!Array.isArray(args.command) || args.command[0] !== 'drafts' || !['get', 'create', 'reply', 'reply-all', 'forward', 'send', 'update', 'delete'].includes(args.command[1])) return null;
-  if (!gmailCompose) return args.command[1] === 'get' ? null : { ok: false, execution: 'not_executed', message: t('mailFlowUnsupported') };
-  if (!['get', 'send', 'update', 'delete'].includes(args.command[1])) return null;
-  if (args.command.length !== 2 || (args.arguments || []).length !== 1) return { ok: false, execution: 'not_executed', message: t('draftCommandShape') };
-  if (args.command[1] === 'send' && (Object.keys(args.options || {}).length || (args.attachments || []).length))
-    return { ok: false, execution: 'not_executed', message: t('sendDraftIdOnly') };
-  if (args.command[1] === 'send' && cindyMail.sendGraceMs !== 10000)
-    return { ok: false, execution: 'not_executed', message: t('undoWindowUnsupported') };
+  var action = args.action;
+  if (action === 'send') return { ok: false, execution: 'not_executed', message: t('sendRequiresDraft') };
+  if (!['draft', 'reply', 'reply_all', 'forward', 'get_draft', 'update_draft', 'delete_draft', 'send_draft'].includes(action)) return null;
+  if (!gmailCompose) return action === 'get_draft' ? null : { ok: false, execution: 'not_executed', message: t('mailFlowUnsupported') };
+  var operationMap = { get_draft: 'get', update_draft: 'update', delete_draft: 'delete', send_draft: 'send' };
+  var operation = operationMap[action];
+  if (!operation) return null;
+  if (typeof args.draft_id !== 'string' || !args.draft_id.trim()) return { ok: false, execution: 'not_executed', message: t('draftCommandShape') };
+  if (operation === 'send') {
+    var extraKeys = Object.keys(args).filter(function (k) { return args[k] !== undefined && !['action', 'account', 'draft_id', 'session_context', 'attachments'].includes(k); });
+    if (extraKeys.length || (args.attachments || []).length) return { ok: false, execution: 'not_executed', message: t('sendDraftIdOnly') };
+    if (cindyMail.sendGraceMs !== 10000) return { ok: false, execution: 'not_executed', message: t('undoWindowUnsupported') };
+  }
   // An unregistered draft has no card edits to flush. Use the existing Host
   // lookup to bypass beforeTool for these reads/updates/deletes; ordinary worker
   // failures must retain their actionable not_executed result. Send still goes
   // through Host policy even when no card exists.
-  if (args.command[1] !== 'send' && !await gmailCompose.resolveDraft(args.account, args.arguments[0])) return null;
+  if (operation !== 'send' && !await gmailCompose.resolveDraft(args.account, args.draft_id)) return null;
   // beforeTool may flush edits even for get/update. null only means the caller
   // can continue; it does not prove that no earlier draft write took place.
   var finish = args.session_context.workdir_is_read_only === false ? beginOperation() : function () {};
-  var result = await gmailCompose.beforeTool({ operation: args.command[1], account: args.account,
-    draftId: args.arguments[0], readOnly: args.session_context.workdir_is_read_only !== false, sourceCallId });
+  var result = await gmailCompose.beforeTool({ operation: operation, account: args.account,
+    draftId: args.draft_id, readOnly: args.session_context.workdir_is_read_only !== false, sourceCallId });
   if (result) finish(result.execution);
   return result;
 }
@@ -989,8 +995,101 @@ async function googleContacts(args, callId, beginOperation, operation) {
   }
 }
 
+// Strip worker-only attachment bytes and keep oversized draft read-backs compact
+// for model tool-results without mutating the full snapshot held by cindyMail.
+var MODEL_READBACK_SOFT_LIMIT = 4096;
+function clipModelText(value, maxChars) {
+  if (typeof value !== 'string' || value.length <= maxChars) return value;
+  var cut = maxChars;
+  if (cut > 0 && value.charCodeAt(cut - 1) >= 0xd800 && value.charCodeAt(cut - 1) <= 0xdbff) cut--;
+  return value.slice(0, cut) + '\n…[truncated, ' + value.length + ' chars total]';
+}
+function stripReadBackAttachmentInlineData(readBack) {
+  if (!readBack || typeof readBack !== 'object') return readBack;
+  if (!Array.isArray(readBack.attachments)) return { ...readBack };
+  return {
+    ...readBack,
+    attachments: readBack.attachments.map(function ({ inlineData, ...metadata }) { return metadata; }),
+  };
+}
+function projectReadBackForModel(readBack, action, conflicts) {
+  var clean = stripReadBackAttachmentInlineData(readBack);
+  if (!clean || clean.status !== 'read_back') return clean;
+  if (JSON.stringify(clean).length <= MODEL_READBACK_SOFT_LIMIT) return clean;
+  var isGetDraft = action === 'get_draft';
+  var conflictList = Array.isArray(conflicts) ? conflicts : [];
+  var quoteInConflict = conflictList.includes('quote') || conflictList.includes('quoteHtml');
+  var bodyLimit = isGetDraft ? 3000 : 2000;
+  var bodyHtmlLimit = isGetDraft ? 2000 : 1200;
+  var quoteLimit = quoteInConflict ? 1200 : 400;
+  var fullBodyText = typeof clean.bodyText === 'string' ? clean.bodyText : '';
+  var fullBodyHtml = typeof clean.bodyHtml === 'string' ? clean.bodyHtml : '';
+  var editor = clean.editor && typeof clean.editor === 'object' ? clean.editor : null;
+  var fullEditorBody = editor && typeof editor.body === 'string' ? editor.body : '';
+  var fullEditorBodyHtml = editor && typeof editor.bodyHtml === 'string' ? editor.bodyHtml : '';
+  var fullQuote = editor && typeof editor.quote === 'string' ? editor.quote : '';
+  var fullQuoteHtml = editor && typeof editor.quoteHtml === 'string' ? editor.quoteHtml : '';
+  var hasQuote = Boolean(fullQuote || fullQuoteHtml);
+  var compactEditor = editor ? {
+    format: editor.format,
+    body: clipModelText(fullEditorBody, bodyLimit),
+    quote: fullQuote ? clipModelText(fullQuote, quoteLimit) : '',
+    bodyHtml: editor.format === 'html' ? clipModelText(fullEditorBodyHtml, bodyHtmlLimit) : '',
+    quoteHtml: '',
+    ...(editor.quoteSender !== undefined ? { quoteSender: editor.quoteSender } : {}),
+    ...(editor.quoteInBody !== undefined ? { quoteInBody: editor.quoteInBody } : {}),
+    editable: editor.editable,
+    ...(editor.format !== 'html' && fullEditorBodyHtml ? { bodyHtmlOmitted: true } : {}),
+    ...(fullQuoteHtml ? { quoteHtmlOmitted: true, quoteHtmlChars: fullQuoteHtml.length } : {}),
+  } : undefined;
+  var quoteNotice = hasQuote
+    ? '\n\n[quoted history omitted from tool output (' + fullQuote.length + ' text chars, ' + fullQuoteHtml.length
+      + ' html chars); full quote preserved in Gmail draft and card]'
+    : '';
+  var compactBodyText = compactEditor
+    ? (fullEditorBody.length > 600 ? clipModelText(fullEditorBody, 600) : compactEditor.body) + quoteNotice
+    : clipModelText(fullBodyText, bodyLimit);
+  return {
+    ...clean,
+    bodyText: compactBodyText,
+    bodyHtml: '',
+    readBackCompacted: true,
+    bodyTextChars: fullBodyText.length,
+    bodyHtmlChars: fullBodyHtml.length,
+    ...(fullBodyHtml ? { bodyHtmlOmitted: true } : {}),
+    ...(hasQuote ? { quoteIncluded: true, quoteTextChars: fullQuote.length, quoteHtmlChars: fullQuoteHtml.length } : {}),
+    ...(compactEditor ? { editor: compactEditor } : {}),
+  };
+}
+function projectCardEditsForModel(cardEdits, conflicts) {
+  if (!cardEdits || typeof cardEdits !== 'object') return cardEdits;
+  if (JSON.stringify(cardEdits).length <= MODEL_READBACK_SOFT_LIMIT) return cardEdits;
+  var conflictList = Array.isArray(conflicts) ? conflicts : [];
+  var next = { ...cardEdits };
+  if (!conflictList.includes('quoteHtml') && typeof next.quoteHtml === 'string' && next.quoteHtml.length > 400) {
+    next.quoteHtmlChars = next.quoteHtml.length;
+    next.quoteHtmlOmitted = true;
+    next.quoteHtml = '';
+  }
+  if (!conflictList.includes('quote') && typeof next.quote === 'string' && next.quote.length > 400) {
+    next.quote = clipModelText(next.quote, 400);
+  }
+  return next;
+}
+function projectDraftResultForModel(data, action) {
+  if (!data || typeof data !== 'object') return data;
+  if (!data.readBack && !data.cardEdits) return data;
+  var next = { ...data };
+  if (data.readBack && typeof data.readBack === 'object') {
+    next.readBack = projectReadBackForModel(data.readBack, action, data.conflicts);
+  }
+  if (data.cardEdits && typeof data.cardEdits === 'object') {
+    next.cardEdits = projectCardEditsForModel(data.cardEdits, data.conflicts);
+  }
+  return next;
+}
+
 (function () {
-  var PREFIX = 'gmail';
   cindy.onHostMessage(async function (message) {
     if (message && message.type === 'host-context-changed') {
       hostLocale = supportedLocale(message.context && message.context.locale);
@@ -1008,7 +1107,6 @@ async function googleContacts(args, callId, beginOperation, operation) {
   });
   async function handleToolCall(message, operation) {
     var args = message.args || {};
-    var isSchema = message.tool === PREFIX + '_schema';
     var context = args.session_context;
     // One call owns its receipt until final delivery. Presentation/IPC failures
     // must never downgrade a confirmed or uncertain Gmail mutation.
@@ -1033,52 +1131,44 @@ async function googleContacts(args, callId, beginOperation, operation) {
         await cindy.send({ type: 'tool-result', callId: message.callId, ok: true, result: mail });
         return;
       }
-      if (message.tool === PREFIX + '_accounts') {
+      if (message.tool === 'gmail_accounts') {
         var listed = await listAccounts(operation);
         await cindy.send(Object.assign({ type: 'tool-result', callId: message.callId }, listed));
         return;
       }
-      if (message.tool !== PREFIX + '_schema' && message.tool !== PREFIX + '_run') {
+      if (message.tool !== 'gmail') {
         await cindy.send({ type: 'tool-result', callId: message.callId, ok: false,
           message: t('unknownTool') });
         return;
       }
-      if (!cindy.node || typeof cindy.node.request !== 'function' || (!isSchema && !context)) {
+      if (!cindy.node || typeof cindy.node.request !== 'function' || !context) {
         await cindy.send({ type: 'tool-result', callId: message.callId, ok: false,
           message: t('runtimeMissing') });
         return;
       }
-      if (!isSchema) {
-        var selected = await selectGoogleAccount(args.account, operation);
-        if (!selected.ok) {
-          await cindy.send({ type: 'tool-result', callId: message.callId, ok: false, message: selected.message });
-          return;
-        }
-        args = Object.assign({}, args, { account: selected.accountId });
+      var selected = await selectGoogleAccount(args.account, operation);
+      if (!selected.ok) {
+        await cindy.send({ type: 'tool-result', callId: message.callId, ok: false, message: selected.message });
+        return;
       }
-      if (!isSchema) {
-        var cardResult = await mailToolDraft(args, message.callId, beginOperation);
-        if (cardResult) {
-          await cindy.send({ type: 'tool-result', callId: message.callId, ok: !!cardResult.ok,
-            ...(cardResult.ok ? { result: cardResult.data } : { message: '[' + cardResult.execution + '] ' + cardResult.message }) });
-          return;
-        }
+      args = Object.assign({}, args, { account: selected.accountId });
+      var cardResult = await mailToolDraft(args, message.callId, beginOperation);
+      if (cardResult) {
+        await cindy.send({ type: 'tool-result', callId: message.callId, ok: !!cardResult.ok,
+          ...(cardResult.ok ? { result: projectDraftResultForModel(cardResult.data, args.action) } : { message: '[' + cardResult.execution + '] ' + cardResult.message }) });
+        return;
       }
-      var prepared = isSchema ? { options: args.options || {}, files: [], inline: [] } : await prepareMailAttachments(args, message.callId);
-      if (prepared.inline && prepared.inline.length) {
-        prepared.options = Object.assign({}, prepared.options, { 'inline-images': prepared.inline });
-      }
+      var prepared = await prepareMailAttachments(args, message.callId);
       var finishWorker = beginOperation();
       var response = await cindy.node.request({
-        method: isSchema ? 'schema' : 'run',
+        method: 'gmail',
         authAccount: args.account,
-        params: {
-          command: args.command || [], arguments: args.arguments || [], options: prepared.options,
-          accountEmail: !isSchema ? selected.accountEmail : undefined,
+        params: Object.assign({}, prepared.params, {
+          accountEmail: selected.accountEmail,
           workdir: context && context.workdir_is_local === true ? context.workdir : undefined,
           readOnly: !context || context.workdir_is_read_only !== false,
           locale: currentLocale(),
-        },
+        }),
         timeoutMs: 120000,
       });
       if (!response || !response.ok) {
@@ -1092,16 +1182,13 @@ async function googleContacts(args, callId, beginOperation, operation) {
       if (result.ok && prepared.files.length && result.data && typeof result.data === 'object') {
         result.data.importedAttachments = prepared.files;
       }
-      if (!isSchema && result.ok && result.data && result.data.readBack && context && context.workdir_is_read_only === false) {
+      if (result.ok && result.data && result.data.readBack && context && context.workdir_is_read_only === false) {
         result.data.readBack = await mailImagePreviews(result.data.readBack, selected.accountId);
         try { result.data.draftCard = await gmailCompose.present(message, selected, result.data.readBack); }
         catch (_) { result.data.draftCard = false; } // Do not change the known Gmail receipt.
       }
-      if (result.ok && result.data?.readBack) {
-        result.data.readBack.attachments = result.data.readBack.attachments.map(function ({ inlineData, ...metadata }) { return metadata; });
-      }
       await cindy.send({ type: 'tool-result', callId: message.callId, ok: !!result.ok,
-        ...(result.ok ? { result: result.data } : { message: '[' + execution + '] ' + (execution === result.execution
+        ...(result.ok ? { result: projectDraftResultForModel(result.data, args.action) } : { message: '[' + execution + '] ' + (execution === result.execution
           ? result.message : t('earlierDraftUnconfirmed')) }) });
     } catch (error) {
       if (message.tool === 'gmail_contacts') {

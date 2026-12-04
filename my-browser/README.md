@@ -641,6 +641,21 @@ Pages Cindy opens now carry a `[Cindy]` title prefix by default, without extra p
 
 Verified with the real content script in isolated headless Chrome, in light and dark modes: repeated ownership messages, dynamic and missing titles, simulated versus real input, late messages after takeover, disposal, and the settings entry. Extension transport is a fixture; this is not installed-Cindy or live-site verification.
 
+## 0.4.73 WebSocket keepalive and last-tab window guard (host package 0.4.96)
+
+- **WebSocket keepalive and instant job wakeup (`ws-v1`):** When the Cindy host advertises `ws-v1` in `/health` capabilities, the extension requests a one-time handshake ticket from `/ws/ticket` on its authenticated session and opens a loopback WebSocket (`ws://127.0.0.1:<port>/ws`). Host-driven 15-second `ping`/`pong` frames keep Chrome MV3's 30-second service-worker idle timer reset without relying on throttled extension JS timers, and queued jobs push `job_available` immediately so the extension pulls via `/poll?nowait=1` while preserving the existing `/ack` → `/authorize` → `/result` lifecycle. Older hosts without `ws-v1` automatically stay on HTTP `/poll` + `/health`. No permission or wire-version (`0.4.13`) changes.
+- **Last-tab window guard:** Before `close` or the 10-minute idle tab cleanup removes the last remaining tab across normal browser windows, the extension opens a lightweight `about:blank` placeholder tab in the same window first so macOS Chrome does not drop to 0 windows and unload the Profile (killing the extension and clearing session cookies via `DestroyProfileOnBrowserClose`) and Windows/Linux Chrome does not exit. The untouched placeholder is automatically removed on the next `open` in Cindy's window.
+
+Verification: Node unit tests cover WebSocket ticket authentication, host-driven `ping`/`pong` keepalive, `job_available` wakeup, legacy HTTP fallback, and last-tab placeholder preservation/retirement; isolated Chromium tests verify the real MV3 extension against a fenced local bridge fixture without touching the user's browser.
+
+## 0.4.74 Clickable task link on the activity badge (host package 0.4.97)
+
+- **Jump to the active task:** When Cindy operates a page, the top "Cindy is working on this page" badge now shows a clickable **View task ↗** link. Clicking the badge asks the connected Cindy host (`open-task-v1` / `POST /open-task`) to bring Cindy to the front and open the exact task currently operating that tab, with a `cindy://session/<id>` fallback when no local desktop window is attached. On older Cindy hosts that do not send a task id, the badge remains non-interactive as before.
+- **Privacy & non-interference:** Task ids stay inside the extension service worker and never enter the webpage DOM, content script, or `MAIN`-world page scripts. Clicking the badge stops propagation to the underlying page and does not count as taking over a Cindy-opened tab; coordinate clicks/drags (`clickCoords` / `drag`) skip the badge element via `elementsFromPoint`. No new Chrome permissions and no wire-version (`0.4.13`) change.
+
+Verification: Node unit tests cover task-scoped mark/unmark, screenshot mark restoration, authenticated `/open-task` calls, deep-link fallback, and host refusal handling; isolated headless Chromium tests verify the real content script badge in light/dark and zh-CN/en modes, click isolation, takeover exemption, and coordinate hit-testing.
+
+
 
 ## Chat with the current webpage
 

@@ -18,6 +18,83 @@ function isSessionOpen(method) {
   return method === 'session/new' || method === 'session/load' || method === 'session/resume';
 }
 
+function clientSupportsElicitationForm(params) {
+  if (!isObject(params)) return false;
+  const caps = isObject(params.clientCapabilities)
+    ? params.clientCapabilities
+    : isObject(params.client_capabilities) ? params.client_capabilities : null;
+  return Boolean(caps && isObject(caps.elicitation) && isObject(caps.elicitation.form));
+}
+
+function mapAgyStepStatus(status) {
+  switch (typeof status === 'string' ? status.toLowerCase() : '') {
+    case 'done':
+    case 'completed':
+    case 'skipped':
+    case 'cancelled':
+    case 'canceled':
+    case 'failed':
+      return 'completed';
+    case 'in_progress':
+    case 'inprogress':
+    case 'running':
+      return 'in_progress';
+    default:
+      return 'pending';
+  }
+}
+
+/**
+ * Adapts Antigravity's native UI-only tool updates into standard ACP / Cindy conventions when
+ * the host negotiated `clientCapabilities.elicitation.form` (Cindy host support for native
+ * question & plan cards; older hosts receive the raw `update_steps` / `ask_question` tool rows
+ * unchanged so existing progress rows do not regress):
+ *  - `update_steps` → standard ACP `plan` notification (deduplicated per toolCallId so
+ *    the follow-up `completed` update neither duplicates nor renders a raw tool card;
+ *    `status: "failed"` updates are always preserved).
+ *  - `ask_question` → `AskUserQuestion`, so Cindy's native question card replaces the raw
+ *    tool row cleanly.
+ */
+function adaptAgyNativeToolUpdate(toolCall, { elicitationForm = false, seenSteps } = {}) {
+  if (!isObject(toolCall) || !elicitationForm) return null;
+  const id = typeof toolCall.toolCallId === 'string' ? toolCall.toolCallId : null;
+  const name = typeof toolCall.name === 'string' ? toolCall.name : '';
+  const status = typeof toolCall.status === 'string' ? toolCall.status.toLowerCase() : '';
+
+  if (name === 'update_steps' || (id && seenSteps && seenSteps.has(id))) {
+    if (status === 'failed' || status === 'error') {
+      if (id && seenSteps) seenSteps.delete(id);
+      return null;
+    }
+    const rawSteps = Array.isArray(toolCall.rawInput?.steps)
+      ? toolCall.rawInput.steps
+      : Array.isArray(toolCall.args?.steps) ? toolCall.args.steps : null;
+    if (!rawSteps) return seenSteps && id && seenSteps.has(id) ? { action: 'drop' } : null;
+    const entries = rawSteps.flatMap((step) => {
+      if (!isObject(step) || typeof step.title !== 'string' || !step.title.trim()) return [];
+      return [{ content: step.title.trim(), priority: 'medium', status: mapAgyStepStatus(step.status) }];
+    });
+    const digest = JSON.stringify(entries);
+    if (id && seenSteps) {
+      if (seenSteps.get(id) === digest) return { action: 'drop' };
+      if (seenSteps.size >= MAX_TRACKED_CALLS && !seenSteps.has(id)) {
+        seenSteps.delete(seenSteps.keys().next().value);
+      }
+      seenSteps.set(id, digest);
+    }
+    return { action: 'replace', update: { sessionUpdate: 'plan', entries } };
+  }
+
+  if (name === 'ask_question') {
+    return {
+      action: 'replace',
+      update: { ...toolCall, name: 'AskUserQuestion', title: 'AskUserQuestion' },
+    };
+  }
+
+  return null;
+}
+
 function mcpArguments(input) {
   const value = input.Arguments;
   if (isObject(value)) return value;
@@ -32,17 +109,35 @@ function mcpArguments(input) {
   return {};
 }
 
+function normalizedServerName(server) {
+  return server.replace(/[^A-Za-z0-9_]/g, '_');
+}
+
+// agy 1.5.20 preserves hyphens in direct tool names. Older spellings use underscores.
+function mcpToolPrefixes(server) {
+  if (typeof server !== 'string' || !server) return [];
+  const normalized = normalizedServerName(server);
+  const withHyphens = server.replace(/[^A-Za-z0-9_-]/g, '_');
+  const prefix = `mcp_${normalized}_`;
+  return withHyphens === normalized ? [prefix] : [prefix, `mcp_${withHyphens}_`];
+}
+
 /** Use the longest matching server name because server names can themselves contain underscores. */
 function directMcpTool(name, serverNames) {
   if (typeof name !== 'string' || !name.startsWith('mcp_')) return null;
   let found = null;
+  let ambiguous = false;
   for (const server of serverNames) {
-    const prefix = `mcp_${server.replace(/[^A-Za-z0-9_]/g, '_')}_`;
-    if (name.startsWith(prefix) && name.length > prefix.length && (!found || server.length > found.server.length)) {
+    const prefix = mcpToolPrefixes(server).find((candidate) => name.startsWith(candidate) && name.length > candidate.length);
+    if (!prefix) continue;
+    if (!found || server.length > found.server.length) {
       found = { server, tool: name.slice(prefix.length) };
+      ambiguous = false;
+    } else if (server.length === found.server.length && server !== found.server) {
+      ambiguous = true;
     }
   }
-  return found;
+  return ambiguous ? null : found;
 }
 
 /** Normalize agy's direct and nested MCP calls. Keep their identity on updates that omit it. */
@@ -60,13 +155,13 @@ function normalizeMcpToolCall(toolCall, seen, serverNames, { allowLegacyEnvelope
   const call = nested || direct;
   if (call) {
     const identity = toolIdentity?.(call) ?? { title: `mcp__${call.server}__${call.tool}`, kind: 'other' };
-    known = { ...identity, sourceName: name };
+    known = { ...identity, sourceName: name, toolName: call.tool };
     if (id) {
       if (seen.size >= MAX_TRACKED_CALLS && !seen.has(id)) seen.delete(seen.keys().next().value);
       seen.set(id, known);
     }
   }
-  if (!known || (!allowLegacyEnvelope && name !== known.sourceName)) return null;
+  if (!known || (!allowLegacyEnvelope && name !== known.sourceName && name !== known.toolName)) return null;
 
   const next = { ...toolCall };
   if ('title' in next) next.title = known.title;
@@ -82,4 +177,13 @@ function normalizeMcpToolCall(toolCall, seen, serverNames, { allowLegacyEnvelope
   return next;
 }
 
-module.exports = { completeInitializeResult, isObject, isSessionOpen, normalizeMcpToolCall };
+module.exports = {
+  adaptAgyNativeToolUpdate,
+  clientSupportsElicitationForm,
+  completeInitializeResult,
+  isObject,
+  isSessionOpen,
+  mcpToolPrefixes,
+  normalizedServerName,
+  normalizeMcpToolCall,
+};

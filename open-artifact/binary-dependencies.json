@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "dependencies": [
+    {
+      "name": "open-artifact-runtime",
+      "version": "0.19.2",
+      "license": "vendor/OPEN-ARTIFACT-LICENSE",
+      "assets": [
+        {
+          "url": "https://registry.npmjs.org/@open-artifact/cli/-/cli-0.19.2.tgz",
+          "sha256": "4267c94eeb98288ea5142d13bf55b87a5601f00991eda5a4390d5862714842e8",
+          "format": "file",
+          "files": [
+            {
+              "target": "vendor/open-artifact-runtime/runtime.tgz"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

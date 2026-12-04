@@ -2,13 +2,13 @@
 
 Read this when debugging a follow-up, or before changing the schedule or the check. Day-to-day rounds only need SKILL.md.
 
-The schedule fires every 5 minutes (older schedules: every 10, switched by their next round). Each time, `scripts/pr-heartbeat-gate.mjs` runs first as the schedule's pre-run check:
+The schedule fires every 5 minutes (older schedules may retain their saved interval). Each time, the bundled `scripts/pr-node.cjs` launcher selects Node.js 18 or newer from PATH and executes `scripts/pr-heartbeat-gate.mjs` as the schedule's pre-run check:
 
 - **exit 0:** wake the agent in the bound task; the check's output, including the list of what happened, is attached to the prompt.
 - **exit 2:** skip this run. No model call, no tokens, nothing in the task.
 - **anything else:** the run is recorded as failed and the user is notified.
 
-Each check saves its decision, reason, detail and list as `lastResult`. The agent reads it with the read-only `--last-result --json`, which also returns the current `wait` and the acknowledged/released `waitContext`.
+Each real scheduled check saves its decision, reason, detail and list as `lastResult`. The host’s “Test run” and hook self-test are read-only previews: they never consume an existing wait, pending event, retry budget or trace history. The agent reads it with the read-only `--last-result --json`, which also returns the current `wait` and the acknowledged/released `waitContext`.
 
 ## Pace: most firings end at once
 
@@ -16,14 +16,16 @@ Before any GitHub call the check asks whether a look is due, from what its last 
 
 | Stage | Looks |
 |---|---|
-| Fast: an unacknowledged update, a due model wait or defer or no-checks deadline, an open settle window | every firing |
-| Explicit model wait | every 5 minutes to detect new work; this does not call the model |
+| Fast: an unacknowledged update (outside retry backoff), a due model wait or defer or no-checks deadline, an open settle window | every firing |
+| Retry backoff: an unacknowledged update waiting for its next 30-minute retry window | skipped with zero API calls until `retryBackoffUntil` (a host status trigger still inspects immediately) |
+| Explicit active wait (`checks`, `retry`, or an unsettled `baseline` wait with running checks or named threads) | every 5 minutes to detect new work; this does not call the model |
 | Active: checks running, a failure, a conflict or merge-queue problem, a new commit or an agent round in the last hour | every firing of the 5-minute schedule |
 | Idle | about every 10 minutes |
-| Waiting: only a human approval or the merge is left (`READY`, `BLOCKED_HUMAN`) | about every 30 minutes |
+| Backoff: a settled `baseline` wait (all failed checks finished, no named threads or unhandled failures/conflicts) | about every 15 minutes (deadline wakes immediately via Fast; host triggers still inspect immediately) |
+| Waiting: only a human approval or the merge is left (`READY`, `BLOCKED_HUMAN`, or an explicit `human` wait after recent activity cools down) | about every 30 minutes |
 | Quiet: a draft, or nothing changed for 6 hours | about every hour |
 
-**Cindy fires it early.** When the title-bar PR status (refreshed about every 90 seconds while someone looks at Cindy) shows a change for this PR, Cindy runs the schedule at once and tells the check through the hook's stdin (`trigger: { kind: 'watch', … }`). Such a run skips both the pace and the probe and reads the PR in full. For ordinary checks, `--triggered` simulates a change and `--no-pacing` disables stage pacing.
+**Cindy fires it early.** When the title-bar PR status (refreshed about every 90 seconds while someone looks at Cindy) shows a change for this PR, Cindy runs the schedule at once and tells the check through the hook's stdin (`trigger: { kind: 'watch', … }`). Such a run skips pacing; explicit status changes also skip the probe and read the PR in full, while reconcile sweeps (`reason: 'reconcile'`, emitted after webhook overflow or reconnect) still run the lightweight probe first and skip the full snapshot when nothing changed. For ordinary checks, `--triggered` simulates a change and `--no-pacing` disables stage pacing.
 
 After repeated DNS or connection timeouts, scheduled checks wait 30 minutes. A status change from Cindy for this same PR can prompt an earlier full read. If it still cannot read the PR, further changes share one retry per five minutes and the scheduled retry keeps its original time. A complete read clears the warning. Rate limits and sign-in failures keep their own retry times.
 
@@ -32,26 +34,34 @@ After repeated DNS or connection timeouts, scheduled checks wait 30 minutes. A s
 After a new commit (one first seen while following, or the commit of a PR opened less than 20 minutes before following started; not an older commit already there), news that only bots and checks produced is held (`settling`) until every expected bot has answered on that commit, or 20 minutes after the commit was first seen:
 
 - **Expected bots:** bots that reviewed or reacted on this PR, plus bots that reviewed or reacted on other PRs of this repository in the last 14 days (`<owner>__<repo>.repo.json` in the state directory). Plain comment bots (deploy previews) are not waited for; neither is the agent's own account.
-- **Answered:** a submitted review on the new commit, or a 👍 from that bot since the commit was first seen (5 minutes of slack). A review naming an older commit never counts.
+- **Answered:** a submitted review on the new commit, a 👍 from that bot since the commit was first seen (5 minutes of slack), a completed reviewer App check run on the new commit, or Codex's machine-structured `codex-review-state:v1` completion payload matching the exact new commit SHA. A review naming an older commit never counts.
 - **Not held:** comments or reviews from people (an approval without a comment asks nothing of the agent and is held with the batch), new conflicts, changes to named wait conditions, merge-queue problems, draft changes, merged or closed, and an update already released but not acknowledged.
 - **Checks are not waited for.** A failure that arrives while the agent works is folded in before its push.
 
-Only submitted `APPROVED`, `CHANGES_REQUESTED` or `COMMENTED` reviews, or a recent 👍,
+Only submitted `APPROVED`, `CHANGES_REQUESTED` or `COMMENTED` reviews, a recent 👍, a matching
+reviewer App check run, or Codex's commit-SHA-bound `codex-review-state:v1` completion state
 count as completion. Plain comments (including Running/Queued summaries), individual inline
 findings, pending reviews and 👀 do not close the window. Unknown or comment-only bot formats
-remain bounded by the same 20-minute deadline; their feedback is retained for that round.
+remain bounded by the same 20-minute deadline; their feedback is retained for that round. For
+authorized auto-merge on an already-green PR, waiting bots with active in-progress evidence on
+the new commit (👀 reaction, unfinished reviewer check, `PENDING` review, non-completed Codex
+state, or a fresh status comment) still hold auto-merge up to the full 20-minute deadline, while
+quiet bots that never started reviewing are bounded to 4 minutes (`AUTO_MERGE_QUIET_SETTLE_MS`)
+so already-green PRs do not stall for 20 minutes waiting on bots that only review PR creation or
+did not trigger on the commit.
 
 While a round settles the watch does not advance, so the held items and anything newer arrive together in one wake.
 
 ## Cost: a small question first
 
-Every check first runs `pr-snapshot.mjs --probe`: one small GraphQL query for the PR's state, head, mergeability, check counts by state, the newest comment and review, and the base branch's commit (used only while a check is failing). When it matches the last full read, the check stops there (`unchanged`). It reads the PR in full (three or four API calls) only when the probe differs or when one of these holds: an update was released but not yet acknowledged, checks were still running or mergeability was unknown at the last full read, the PR is merged or closed, 30 minutes have passed since the last full read (the probe cannot see edits inside review threads), a new commit's check deadline or a defer is due, or the silence guard is due. A failed probe also falls back to a full read. While an explicit wait names checks or threads, each due poll reads in full instead of probing: equal counts can hide a rerun or an inline resolution. Such changes must not wait for the 30-minute fallback. Waits without named targets still use the small probe. Host triggers accelerate observation, never bypass the wait filter.
+Every check first runs `pr-snapshot.mjs --probe`: one small GraphQL query for the PR's state, head, mergeability, check counts by state, the newest comment and review, and the base branch's commit (used only while a check is failing). When it matches the last full read, the check stops there (`unchanged`). Transient `UNKNOWN` mergeability while GitHub recalculates after base branch activity does not break a previously known `MERGEABLE`/`CONFLICTING` probe match, while real transitions (such as `MERGEABLE` → `CONFLICTING`) still trigger a full read; full snapshots also refresh the saved probe baseline when their GraphQL check counts agree with the evaluated check rollup (and force a full read on the next tick if the two requests diverged), so host-triggered rounds do not invalidate the next probe without risking hidden check failures. When existing state already guarantees a full read — an unacknowledged update, checks running or mergeability unknown, a merged/closed PR (unless in terminal backoff), an open bot settle window, or a due defer/wait/no-checks/silence deadline (and on snapshots that embed `probe`, the 30-minute full reread too) — the check skips `--probe` and reads in full directly instead of running both. It reads the PR in full (three or four API calls) when the probe differs or when one of those full-read conditions holds, or after 30 minutes since the last full read (the probe cannot see edits inside review threads). A failed probe also falls back to a full read, except an explicit GitHub rate limit, which enters rate-limit backoff immediately without issuing a full snapshot. While an explicit wait names threads, or names checks outside a settled `baseline` wait, each due poll reads in full instead of probing: equal counts can hide a rerun or an inline resolution. Such changes must not wait for the 30-minute fallback. Settled `baseline` waits (all failed checks already finished, no named threads) and waits without named targets use the small probe; once a `baseline` wait has already recorded its first absorbed base commit (`baseMovedAt`), further base commits are absorbed at the probe without forcing full reads before the 30-minute reread or wait deadline. Host triggers accelerate observation, never bypass the wait filter.
 
 ## When the agent is woken
 
-The check keeps a `watch`: what the agent has already been told about. It wakes the agent only for news against it, in the spirit of T3 Code's pull request watch:
+The check keeps a `watch`: what the agent has already been told about. On the first hook of a newly created schedule, a prior follower's watch and waits for this PR are discarded, so previously observed failures are not lost when following is explicitly restarted. Retrying the same first hook and reusing a running schedule do not reset its watch. It wakes the agent only for news against it, in the spirit of T3 Code's pull request watch:
 
 - **Checks failed:** a check failed (including cancelled, timed out or needing action) that had not failed on this commit before. Reported once per commit and name; a re-run that replaced a failed attempt no longer counts, because the snapshot keeps only the latest run of each check.
+- **Checks finished with failures:** when a failure was observed while other checks were running, their final completion on that same commit is one more event (`checks-finished`) if failures remain. An unchanged fully finished failing batch does not wake again; a new head starts a new batch. This event uses the same acknowledgement and retry handling as other events.
 - **Checks passed:** all required checks passed (all checks when the repository marks none as required). Non-required checks still running at that moment get one more update when they all finish; later changes to them do not wake.
 - **Comments:** new comments, reviews with a body or a verdict, and review-thread comments from anyone except the account the agent uses. Edits count as new. Empty "commented" reviews are skipped; their thread comments carry the content.
 - **Base moved while failing:** a check is failing and the base branch got a new commit (`base-moved`), for example a fix for a baseline failure. Both the probe and full snapshot read the live GraphQL `baseRef.target.oid`; the REST pull base SHA can lag behind the branch. When the updated base contains the fix, merge it into the PR, verify and push, then confirm CI on the new head. While nothing fails the base is not watched, so ordinary base progress never wakes. During an explicit wait, base movement is absorbed only when every currently failing check is the exact named attempt already handled; a baseline wait brings its review forward to at most one hour after the first absorbed base commit (later commits join that look), so a fix on the base is picked up within the hour even late in the backoff. Any other failure retains the ordinary base watch.
@@ -59,7 +69,10 @@ The check keeps a `watch`: what the agent has already been told about. It wakes 
 - **No checks:** 15 minutes after a new commit, no check has reported, although this PR ran checks before.
 - **Draft:** the PR became a draft (`draft-entered`) or left draft (`draft-exited`).
 - **Merge queue:** the merge queue removed the PR, its group's checks failed, or the group cannot merge. Waiting in the queue does not wake.
-- **Merged or closed:** always, until the schedule is deleted (cleanup must happen; a failed cleanup gets another round).
+- **Merged or closed:** wakes immediately for up to 3 cleanup rounds (`maxPassAttempts`, ignoring host-deferred empty passes) so the agent can delete an unmodified schedule or pause a reused/user-edited schedule. If the schedule is still running after those passes (for example a custom hook that could not be stopped automatically), the gate waits 30 minutes and sends **one** final reminder, then stops waking the model. A merged PR stays silent with zero scheduled API calls. A closed, unmerged PR gets one full status read per day so a missed host event cannot hide a later reopen; it stays silent if still closed. The reminder count and silent state survive `--ack` and clear automatically if a closed PR reopens or a new follow-up starts.
+- **Explicitly authorized auto-merge when green (default OFF):** only when the user explicitly enabled auto-merge in the PR card settings (per-PR, per-repo, or global; bound to the verified GitHub account and never enabled by agent prompts), and the full snapshot confirms `verdict === 'READY'`, auto-merge bot settling (`settle.autoMergeOpen`) has finished, all checks pass with zero pending/failed/action-required runs, both active and outdated unresolved review threads are zero, required-check rules are readable, and live GraphQL/ruleset re-verification confirms `MERGEABLE` + `CLEAN` + unchanged 40-char head SHA, the pre-run check either merges the PR remotely (`sha` matching) or enqueues it into the target branch's GitHub Merge Queue (`enqueuePullRequest` with `expectedHeadOid`, 0 tokens, no local worktree touch). A pending marker is persisted before the write; an explicit rejection, enqueued entry, or unknown outcome is recorded for that SHA and never auto-retried. When the PR is enqueued (`auto-enqueued`), the gate advances silently and keeps watching until the queue merges or evicts it; when live branch rules or permissions persistently disallow auto-merge (`auto-merge-ineligible`), the gate wakes once per head/reason so the user is notified instead of silently skipping forever. Once merged, the round flows into the normal `merged` terminal cleanup path.
+
+- **Auto-merge notice delivery:** a persistent eligibility block, explicit rejection or unknown result remains pending until the follow-up round acknowledges it. If the host defers that round, the gate replays the notice with its normal backoff. Replaying the notice does not retry a rejected or unknown merge write.
 
 Not woken: pushes, checks starting or running, an unchanged failure, the agent's own comments, base progress covered by an explicit wait. New technical comments are never suppressed merely because an older thread awaits approval. These advance the watch silently.
 
@@ -77,7 +90,7 @@ an existing wait, incomplete/missing observations or remaining checks, threads o
 it leaves state untouched and tells the model how to finish in the same turn. The gate's event
 output carries the same short hint, including for schedules created before this protocol.
 No extra wake or migration timer is added; an interrupted turn uses the existing retry/backoff.
-Resume is the model's explicit account of its work, not machine proof that a failure was fixed.
+Resume is the model's explicit account of its work, not machine proof that a failure was fixed. When `--resume` acknowledges a head with an active `merge_conflict`, the next check verifies in full that `headSha` advanced or mergeability cleared; if the same commit is still conflicting, the gate re-wakes instead of falling into `SKIP unchanged/idle` (and applies retry backoff with a user-notification reminder on repeated unpushed `--resume` calls).
 
 A wait delays **model work**, not observation of GitHub. No extra scheduler, background process,
 lock or queue is added: `--wait` acknowledges the current round and writes one record alongside
@@ -97,7 +110,7 @@ Read `--last-result --json`, then create a JSON file from its `waitContext` (sub
 }
 ```
 
-Apply with `node "<skill-dir>/scripts/pr-heartbeat-gate.mjs" <PR_URL> --wait <plan.json>`.
+Apply with `node "<skill-dir>/scripts/pr-node.cjs" pr-heartbeat-gate.mjs <PR_URL> --wait <plan.json>`.
 Check the `wait-set` receipt; `--last-result --json` reads it back without changing anything.
 The JSON file is consumed once, not kept as a dependency. The reason is the agent's conclusion,
 never an instruction copied from a PR comment. This changes only wake-up decisions, not GitHub
@@ -132,7 +145,7 @@ only choose human waiting when every failing check and unresolved thread is acco
 The `wait-set` receipt of such a wait carries `notice` when the user is owed a message: `entered`
 the first time on this head, then `reminder` on every model renewal, including a same-day renewal.
 Each actual round states progress and the blocker; if the user must decide, ask that specific
-question again with a recommendation. No-change polls still skip without a message or model call.
+question again with a recommendation under the continuing-follow decision rule in SKILL.md section 5; end the round without blocking on a reply. No-change polls still skip without a message or model call.
 An absent receipt notice does not override a pending user decision known to the agent. A wait recorded before this rule existed is reviewed a day after it was set
 and reported once.
 
@@ -165,18 +178,21 @@ Safety and resumption:
 - Missing/truncated data is never evidence of continued waiting. It requests investigation without
   advancing past potentially unseen events. Existing network failures and rate-limit backoff still apply.
 
-Latency: with Cindy running and GitHub available, an explicit wait is inspected on each five-minute
-poll; a host status trigger can inspect sooner. Model start still depends on the task being available.
-Only post-push bot/check feedback retains the existing maximum 20-minute batching window. This is not
-a real-time delivery guarantee. Without an explicit wait, existing stage pacing and the 30-minute
-full-read fallback remain unchanged.
+Latency: with Cindy running and GitHub available, an explicit active wait (`checks`, `retry`, or an
+unsettled `baseline` wait) is inspected on each five-minute poll, a settled `baseline` wait is
+inspected about every 15 minutes (waking immediately at its deadline), and a `human` wait cools
+down to the 30-minute `waiting` pace after recent activity passes; a host status trigger can inspect
+sooner. Model start
+still depends on the task being available. Only post-push bot/check feedback retains the existing
+maximum 20-minute batching window. This is not a real-time delivery guarantee. Without an explicit
+wait, existing stage pacing and the 30-minute full-read fallback remain unchanged.
 
 ## Reliability rules
 
 - **Two-phase watch.** A released update stays pending until the agent's `--ack` moves `pendingWatch` into `watch`. If the run never starts or crashes, the same items are released again: three quick retries, then every 30 minutes until acknowledged. Releases less than 5 minutes apart (the host postponing a run) do not count as attempts.
 - Pending records only the earliest unacknowledged watch, so a slow agent's `--ack` can only confirm what it was actually told; anything newer is reported again. This relies on one agent turn at a time in the bound task: keep `bindToCurrentSession: true`.
 - If the items disappear before the agent acknowledges them (for example a fix was pushed), the pending update is dropped.
-- **Snapshot failures** are skipped up to three times in a row before the check fails and the user is notified. A GitHub rate limit backs off until the reset time from the response headers. The same failure is reported at most once a day.
+- **Snapshot failures** are skipped up to three times in a row before the check fails and the user is notified. A GitHub rate limit backs off until the reset time from the response headers and records a shared `.rate-limit.json` marker in the state directory so other followed PRs on the same account skip with zero API calls and avoid duplicate alerts until reset (at most one failure notification per active rate-limit window, and the same per-PR failure is reported at most once a day).
 - After the same update goes unacknowledged for three backoff cycles, the detail tells the agent to notify the user.
 - **Upgrades.** A state file written by the earlier version of the check (fingerprints, no watch) starts a watch from the current PR without repeating old news. If it still had an unacknowledged change, the agent is woken once (`upgraded`). Retired options (`--no-cadence-throttle`, `--draft-reminder-hours`, `--max-work-pending-passes`) are accepted and ignored so existing schedules keep working.
 
@@ -210,8 +226,11 @@ Rules-read failures do not discard checks or feedback. After two consecutive fai
 resume/ack and brief recoveries, and repeats at most daily once acknowledged; normal new events still wake. Unacknowledged
 notices retain the existing retry/backoff. Do not report ready with unreadable rules. Ordinary check completion still wakes, and human
 approval waits remain available during the outage. Transient rule calls retain one retry. No stale rules
-cache or new polling loop is added. The lightweight probe may defer a rules-only change until the
-existing full-read cadence; the final snapshot always reads rules again.
+cache or new polling loop is added: when a state directory is configured via `--state-dir` or `CINDY_PR_STATE_DIR` (omitted during read-only diagnostic runs), REST pull and per-repo branch-rules
+reads still revalidate live on every full snapshot via conditional HTTP `ETag` (`If-None-Match` / `304`),
+saving REST rate-limit quota on unchanged responses without serving stale data and persisting only the
+minimal fields consumed by the snapshot (never PR bodies, reviewers, or nested repo payloads). The lightweight probe may
+defer a rules-only change until the existing full-read cadence; the final snapshot always revalidates rules live.
 
 The bot settle window accepts completed SUCCESS checks from the expected reviewer's exact App
 slug on the current commit. Latest attempts per app/check are considered. Failed/cancelled/skipped
@@ -231,7 +250,7 @@ omitted. Raw comment text is never retained. Identifiers, timings, check identit
 pre-observation state remain private diagnostic data. CINDY_PR_TRACE=0 disables recording.
 Recording failures never change the gate decision. Oversized/failed samples are explicit replay gaps.
 
-Run `node <skill-dir>/scripts/pr-follow-replay.mjs <trace.jsonl> [candidate-scripts-directory]`.
+Run `node "<skill-dir>/scripts/pr-node.cjs" pr-follow-replay.mjs <trace.jsonl> [candidate-scripts-directory]`.
 The trace must be chronological and for one PR; concatenate .1 before the current file when needed.
 Replay seeds once, then carries state through observations and recorded ack/wait/resume actions.
 It never changes production state or calls a model. It reports wake counts and decision differences,

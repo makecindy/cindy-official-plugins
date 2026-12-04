@@ -85,6 +85,15 @@ function createHarness(options = {}) {
     cindy,
     fetch: async (url, init) => {
       if (options.kvFetch) return options.kvFetch(url, init);
+      if (url === '/secrets') {
+        if (options.secretsFetch) return options.secretsFetch(init);
+        return {
+          ok: true,
+          async json() {
+            return options.secrets ?? [];
+          },
+        };
+      }
       assert.equal(url, '/kv');
       return {
         ok: true,
@@ -131,6 +140,7 @@ function createHarness(options = {}) {
       return this.tool('fetch_page', {
         url: 'https://example.test/article',
         confirm_public_url: true,
+        provider: 'tavily',
         ...args,
       });
     },
@@ -232,7 +242,7 @@ function createSettingsHarness(options = {}) {
 }
 
 test('manifest declares Cindy Web Search and keeps BYO providers explicit', () => {
-  assert.equal(manifest.version, '1.6.0');
+  assert.equal(manifest.version, '1.7.0');
   assert.equal(manifest.minCindyVersion, '0.1.64');
   assert.equal(manifest.schemaVersion, 3);
   assert.deepEqual(manifest.cindy, { search: ['web'] });
@@ -255,6 +265,8 @@ test('manifest declares Cindy Web Search and keeps BYO providers explicit', () =
   assert.equal(fetchTool.parameters.properties.confirm_public_url.type, 'boolean');
   assert.deepEqual(fetchTool.parameters.required, ['url', 'confirm_public_url']);
   assert.deepEqual(fetchTool.parameters.properties.extract_depth.enum, ['basic', 'advanced']);
+  assert.deepEqual(fetchTool.parameters.properties.provider.enum, ['tavily', 'deepseek']);
+  assert.equal(fetchTool.parameters.required.includes('provider'), false);
   assert.match(fetchTool.description, /50000/);
   assert.match(fetchTool.description, /不可信/);
   assert.match(fetchTool.description, /响应过大/);
@@ -432,6 +444,193 @@ test('fetch_page requires explicit confirmation before disclosing the full URL t
     assert.doesNotMatch(result.message, /session-secret|SECRET/);
   }
   assert.equal(harness.networkCalls.length, 0);
+});
+
+test('fetch_page keeps Tavily as the default reader for existing configurations', async () => {
+  const harness = createHarness({
+    secrets: [{ key: 'tavily_api_key', saved: true }, { key: 'deepseek_api_key', saved: true }],
+    networkResult(request) {
+      assert.equal(request.url, 'https://api.tavily.com/extract');
+      return {
+        ok: true,
+        status: 200,
+        headers: {},
+        body: JSON.stringify({ results: [{ url: 'https://example.test/article', raw_content: '# Article' }], failed_results: [] }),
+      };
+    },
+  });
+  const prompt = await harness.tool('fetch_page', { url: 'https://example.test/article' });
+  assert.equal(prompt.ok, false);
+  assert.match(prompt.message, /Tavily/);
+  assert.doesNotMatch(prompt.message, /DeepSeek/);
+  assert.equal(harness.networkCalls.length, 0);
+
+  const result = await harness.fetchPage();
+  assert.equal(harness.networkCalls.length, 1);
+  assert.equal(result.ok, true);
+  assert.equal(result.result.provider, 'tavily');
+});
+
+test('fetch_page switches to DeepSeek when only its key is configured', async () => {
+  const harness = createHarness({
+    secrets: [{ key: 'tavily_api_key', saved: false }, { key: 'deepseek_api_key', saved: true }],
+    networkResult(request) {
+      assert.equal(request.url, 'https://api.deepseek.com/v1/tools/fetch');
+      assert.equal(request.method, 'POST');
+      assert.equal(request.headers['Content-Type'], 'application/json');
+      assert.equal(request.headers.Accept, 'application/json');
+      assert.equal(request.timeoutMs, 55000);
+      assert.equal(request.callId, 'call-1');
+      assert.equal('Authorization' in request.headers, false);
+      assert.deepEqual(JSON.parse(request.body), { url: 'https://example.test/article' });
+      return {
+        ok: true,
+        status: 200,
+        headers: {},
+        body: JSON.stringify({ title: 'Article', content: '# Article\n\nBody' }),
+      };
+    },
+  });
+  const blocked = await harness.tool('fetch_page', { url: 'https://example.test/article' });
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.message, /DeepSeek/);
+  assert.doesNotMatch(blocked.message, /Tavily/);
+  assert.equal(harness.networkCalls.length, 0);
+
+  const result = await harness.fetchPage({ provider: 'deepseek' });
+  assert.equal(harness.networkCalls.length, 1);
+  assert.equal(result.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.result)), {
+    provider: 'deepseek',
+    url: 'https://example.test/article',
+    title: 'Article',
+    content: '# Article\n\nBody',
+    format: 'markdown',
+    content_chars: 15,
+    truncated: false,
+    content_is_untrusted: true,
+  });
+});
+
+test('fetch_page honours an explicit DeepSeek reader and rejects Tavily-only options', async () => {
+  const harness = createHarness({
+    networkResult() {
+      return { ok: true, status: 200, headers: {}, body: JSON.stringify({ title: '', content: '# Body' }) };
+    },
+  });
+  const depth = await harness.fetchPage({ provider: 'deepseek', extract_depth: 'advanced' });
+  assert.equal(depth.ok, false);
+  assert.match(depth.message, /Tavily/);
+  assert.equal(harness.networkCalls.length, 0);
+
+  const result = await harness.fetchPage({ provider: 'deepseek' });
+  assert.equal(result.ok, true);
+  assert.equal(result.result.provider, 'deepseek');
+  assert.equal('title' in result.result, false);
+  assert.equal('extract_depth' in result.result, false);
+});
+
+test('fetch_page rejects unknown readers without a network request', async () => {
+  const harness = createHarness();
+  const result = await harness.fetchPage({ provider: 'brave' });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /tavily \/ deepseek/);
+  assert.equal(harness.networkCalls.length, 0);
+});
+
+test('fetch_page maps DeepSeek reader failures without leaking upstream bodies', async (t) => {
+  const cases = [
+    [400, /未接受/],
+    [401, /Key 无效/],
+    [402, /余额不足/],
+    [403, /安全策略/],
+    [404, /无法读取/],
+    [413, /未接受/],
+    [429, /过于频繁/],
+    [500, /暂时不可用/],
+    [504, /暂时不可用/],
+  ];
+  for (const [status, pattern] of cases) {
+    await t.test(String(status), async () => {
+      const harness = createHarness({
+        networkResult: () => ({ ok: true, status, body: '{"error":{"message":"private-host-detail"}}' }),
+      });
+      const result = await harness.fetchPage({ provider: 'deepseek' });
+      assert.equal(result.ok, false);
+      assert.match(result.message, pattern);
+      assert.doesNotMatch(result.message, /private-host-detail/);
+    });
+  }
+});
+
+test('fetch_page fails closed on malformed or empty DeepSeek responses', async (t) => {
+  const bodies = ['invalid-json', 'null', '[]', '{}', '{"content":""}', ' '.repeat(1000001)];
+  for (const body of bodies) {
+    await t.test(body.slice(0, 16), async () => {
+      const harness = createHarness({ networkResult: () => ({ ok: true, status: 200, body }) });
+      const result = await harness.fetchPage({ provider: 'deepseek' });
+      assert.equal(result.ok, false);
+      assert.equal(harness.networkCalls.length, 1);
+    });
+  }
+  const truncated = createHarness({ networkResult: () => ({ ok: true, status: 200, truncated: true, body: '{}' }) });
+  assert.equal((await truncated.fetchPage({ provider: 'deepseek' })).ok, false);
+});
+
+test('fetch_page truncates DeepSeek content at the shared 50000 character cap', async () => {
+  const content = 'x'.repeat(50001);
+  const harness = createHarness({
+    networkResult: () => ({ ok: true, status: 200, body: JSON.stringify({ title: 'T', content }) }),
+  });
+  const result = await harness.fetchPage({ provider: 'deepseek' });
+  assert.equal(result.ok, true);
+  assert.equal(result.result.content.length, 50000);
+  assert.equal(result.result.content_chars, 50001);
+  assert.equal(result.result.truncated, true);
+});
+
+test('fetch_page keeps working with a legacy host that cannot report keys', async () => {
+  const harness = createHarness({
+    secretsFetch: () => ({ ok: false }),
+    networkResult(request) {
+      assert.equal(request.url, 'https://api.tavily.com/extract');
+      return {
+        ok: true,
+        status: 200,
+        headers: {},
+        body: JSON.stringify({ results: [{ url: 'https://example.test/article', raw_content: '# Article' }], failed_results: [] }),
+      };
+    },
+  });
+  const prompt = await harness.tool('fetch_page', { url: 'https://example.test/article' });
+  assert.equal(prompt.ok, false);
+  assert.match(prompt.message, /Tavily/);
+  assert.equal(harness.networkCalls.length, 0);
+
+  const result = await harness.fetchPage();
+  assert.equal(result.ok, true);
+  assert.equal(result.result.provider, 'tavily');
+});
+
+test('fetch_page rejects a confirmed call without a pinned provider', async () => {
+  const harness = createHarness({ secrets: [{ key: 'deepseek_api_key', saved: true }] });
+  const result = await harness.tool('fetch_page', {
+    url: 'https://example.test/article',
+    confirm_public_url: true,
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /DeepSeek/);
+  assert.match(result.message, /provider:"deepseek"/);
+  assert.equal(harness.networkCalls.length, 0);
+
+  const tavily = createHarness({ secrets: [] });
+  const fallback = await tavily.tool('fetch_page', {
+    url: 'https://example.test/article',
+    confirm_public_url: true,
+  });
+  assert.equal(fallback.ok, false);
+  assert.match(fallback.message, /provider:"tavily"/);
+  assert.equal(tavily.networkCalls.length, 0);
 });
 
 test('fetch_page rejects invalid URLs before any network request', async (t) => {
@@ -1097,7 +1296,7 @@ test('zh-CN copy is the original Simplified Chinese text, unchanged for Chinese 
   assert.equal(main.prefsUnavailable, '搜索偏好读取失败，请稍后重试或显式选择搜索源');
   const settings = createSettingsHarness().messages['zh-CN'];
   assert.equal(settings.cindyAiTitle, '默认使用 Cindy AI 搜索');
-  assert.equal(settings.deepSeekHint, '查询最多 128 个 Unicode 字符。搜索按成功请求计费，使用你的 DeepSeek 账户余额。');
+  assert.equal(settings.deepSeekHint, '查询最多 128 个 Unicode 字符。搜索与网页正文读取按成功请求计费，使用你的 DeepSeek 账户余额。');
   assert.equal(settings.saveFailedStatus, '保存失败({status}),请重试');
 });
 

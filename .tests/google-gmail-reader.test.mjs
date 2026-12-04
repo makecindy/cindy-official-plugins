@@ -69,7 +69,7 @@ test('reader remains usable without contact permission or during a photo lookup 
 // Tool-result transport is downstream of Gmail writes. A failed delivery must
 // retain the same receipt across card, worker and mark-read paths, without replay.
 test('result delivery failure preserves card and worker execution receipts', async () => {
-  for (const operation of ['get', 'send', 'update', 'delete', 'worker']) {
+  for (const [operation, action] of [['get', 'get_draft'], ['send', 'send_draft'], ['update', 'update_draft'], ['delete', 'delete_draft'], ['worker', 'search']]) {
     for (const execution of ['executed', 'unknown', 'not_executed']) {
       const f = fixture(), replies = [];
       let operations = 0, deliveries = 0;
@@ -81,8 +81,8 @@ test('result delivery failure preserves card and worker execution receipts', asy
         if (++deliveries === 1) throw new Error('result transport unavailable');
         replies.push(reply);
       };
-      await f.invoke({ type: 'tool-call', tool: 'gmail_run', callId: 'receipt-test', args: {
-        command: operation === 'worker' ? ['search'] : ['drafts', operation], arguments: ['12345678'],
+      await f.invoke({ type: 'tool-call', tool: 'gmail', callId: 'receipt-test', args: {
+        action, ...(operation === 'worker' ? { query: 'in:inbox' } : { draft_id: '12345678' }),
         session_context: { workdir_is_read_only: false },
       } });
       assert.equal(operations, 1, operation + ':' + execution);
@@ -132,8 +132,8 @@ test('continuing after card autosave cannot erase an earlier uncertain write', a
       if (++deliveries === 1 && resultDeliveryFails) throw new Error('result transport unavailable');
       replies.push(reply);
     };
-    await f.invoke({ type: 'tool-call', tool: 'gmail_run', callId: 'autosave-receipt-test', args: {
-      command: ['drafts', 'update'], arguments: ['12345678'], session_context: { workdir_is_read_only: false },
+    await f.invoke({ type: 'tool-call', tool: 'gmail', callId: 'autosave-receipt-test', args: {
+      action: 'update_draft', draft_id: '12345678', session_context: { workdir_is_read_only: false },
     } });
     assert.equal(preparations, 1); assert.equal(requests, 1);
     assert.match(replies[0].message, /^\[unknown\]/);
@@ -143,25 +143,25 @@ test('continuing after card autosave cannot erase an earlier uncertain write', a
 // and result-transport failure. Only a writable, managed card can have autosaved.
 test('side-effect-free draft preparation preserves actionable worker rejections', async () => {
   for (const managed of [false, true]) for (const readOnly of [false, true])
-    for (const operation of ['get', 'update', 'delete']) for (const deliveryFails of [false, true]) {
+    for (const action of ['get_draft', 'update_draft', 'delete_draft']) for (const deliveryFails of [false, true]) {
       const f = fixture(), replies = [];
       let preparations = 0, deliveries = 0;
       f.ctx.gmailCompose = { resolveDraft: async () => managed ? {} : null,
         beforeTool: async () => { preparations++; return null; } };
       f.ctx.cindy.node = { request: async () => ({ ok: true, result: {
-        ok: false, execution: 'not_executed', message: 'Missing bundled executable; reinstall plugin',
+        ok: false, execution: 'not_executed', message: 'Valid draft_id is required',
       } }) };
       f.ctx.cindy.send = async reply => {
         if (++deliveries === 1 && deliveryFails) throw new Error('delivery failed');
         replies.push(reply);
       };
-      await f.invoke({ type: 'tool-call', tool: 'gmail_run', callId: 'read-only-receipt', args: {
-        command: ['drafts', operation], arguments: ['12345678'], session_context: { workdir_is_read_only: readOnly },
+      await f.invoke({ type: 'tool-call', tool: 'gmail', callId: 'read-only-receipt', args: {
+        action, draft_id: '12345678', session_context: { workdir_is_read_only: readOnly },
       } });
       const uncertain = managed && !readOnly;
       assert.equal(preparations, managed ? 1 : 0);
       assert.match(replies[0].message, uncertain ? /^\[unknown\]/ : /^\[not_executed\]/);
-      if (!uncertain && !deliveryFails) assert.match(replies[0].message, /reinstall plugin/);
+      if (!uncertain && !deliveryFails) assert.match(replies[0].message, /Valid draft_id is required/);
     }
 });
 test('message, fallback conversation and external body authorization failures explain how to reconnect', async () => {

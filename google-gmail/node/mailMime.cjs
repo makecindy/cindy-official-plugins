@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { TextDecoder } = require('node:util');
 const MAX_BYTES = 25 * 1024 * 1024;
+const safeError = message => Object.assign(new Error(message), { safe: true });
 const header = (part, name) => (part.headers || []).filter(h => h.name.toLowerCase() === name).map(h => h.value).join('\n');
 const hash = data => crypto.createHash('sha256').update(data).digest('hex');
 const keyFor = part => hash(JSON.stringify([part.partId || '', part.filename || '', part.mimeType, part.body?.size, header(part, 'content-id')]));
@@ -25,7 +26,7 @@ function referencedContentIds(html, locale) {
     const match = /^cid:(.+)$/i.exec(value.trim());
     if (!match) return;
     try { ids.add(decodeURIComponent(match[1])); }
-    catch (_) { throw new Error(workerMessage(locale, 'cidInvalid')); }
+    catch (_) { throw safeError(workerMessage(locale, 'cidInvalid')); }
   };
   const entities = value => value.replace(/&(?:#(x[0-9a-f]+|\d+);?|([a-z]+);)/gi, (all, number, name) => {
     if (!number) return ({ amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', colon: ':', commat: '@' })[name] ?? all;
@@ -88,12 +89,13 @@ const MESSAGES = {
     attachmentListInvalid: '附件清单无效，请重新读取草稿。',
     inlineImagesNotPreserved: '草稿包含内嵌图片，当前编辑器无法完整保留图片引用。请在 Gmail 修改后重新读取；原草稿未更改。',
     draftSavedReadBackUnverified: '草稿已保存但未发送：无法完整核对读回内容或附件，请先重新读取或到 Gmail 检查，不要重复保存或发送。',
-    draftSaveUnconfirmed: '无法确认草稿保存结果，请先重新读取核对，邮件尚未发送。',
     draftSavedNoReadBack: '草稿已保存但未发送：无法读回确认，请先到 Gmail 检查。',
     draftSavedMismatch: '草稿已保存但未发送：读回内容、收件人或附件不一致，请先到 Gmail 检查。',
+    draftSendNotExecuted: '邮件尚未发送：Gmail 拒绝发送草稿，请检查收件人、草稿状态和账号授权后重试。',
+    draftSendReceiptUnverified: '邮件已发送，但无法完整核对 Gmail 回执。请先到 Gmail 已发送核对，不要重复发送。',
+    draftSendUnknown: '无法确认邮件是否已发送，请先到 Gmail 已发送和草稿箱核对，不要重复发送。',
     draftAttachmentsUnverified: '无法核对草稿附件，草稿未修改。请重新读取后重试。',
-    htmlDraftFieldsOnly: '此 HTML 草稿仅支持更新收件人、主题、正文和附件，草稿未修改。',
-    richDraftBodyPair: '更新此图文草稿时，请同时提供 body 和 body-html（或对应文件），以保留图片和纯文本版本。',
+    richDraftBodyPair: '更新此图文草稿时，请同时提供 body_text 和 body_html，以保留图片和纯文本版本。',
     tooManyAttachments: '附件过多，草稿未修改。',
     messageTooLarge: '邮件内容超过大小上限',
     draftBodyCharset: '不支持草稿正文的字符编码，请在邮箱中编辑此草稿。',
@@ -133,12 +135,13 @@ const MESSAGES = {
     attachmentListInvalid: 'Invalid attachment list. Read the draft again.',
     inlineImagesNotPreserved: 'The draft contains inline images, and this editor cannot fully preserve their references. Edit it in Gmail, then read it again; the original draft was not changed.',
     draftSavedReadBackUnverified: 'Draft saved but not sent: could not fully verify the read-back content or attachments. Read it again or check Gmail first; do not save or send it again.',
-    draftSaveUnconfirmed: 'Could not confirm whether the draft was saved. Read it again to verify first; the message has not been sent.',
     draftSavedNoReadBack: 'Draft saved but not sent: could not read it back to confirm. Check Gmail first.',
     draftSavedMismatch: 'Draft saved but not sent: the read-back content, recipients or attachments do not match. Check Gmail first.',
+    draftSendNotExecuted: 'Message not sent: Gmail rejected sending the draft. Check the recipients, draft status and account authorization, then try again.',
+    draftSendReceiptUnverified: 'Message sent, but could not fully verify the Gmail receipt. Check Gmail Sent first; do not send it again.',
+    draftSendUnknown: 'Could not confirm whether the message was sent. Check Gmail Sent and Drafts first; do not send it again.',
     draftAttachmentsUnverified: 'Could not verify the draft attachments; the draft was not changed. Read it again, then retry.',
-    htmlDraftFieldsOnly: 'This HTML draft only supports updating recipients, subject, body and attachments; the draft was not changed.',
-    richDraftBodyPair: 'When updating this rich draft, provide both body and body-html (or their file variants) to keep the images and the plain-text version.',
+    richDraftBodyPair: 'When updating this rich draft, provide both body_text and body_html to keep the images and the plain-text version.',
     tooManyAttachments: 'Too many attachments; the draft was not changed.',
     messageTooLarge: 'Message content exceeds the size limit',
     draftBodyCharset: 'The draft body uses an unsupported character encoding. Edit this draft in your mailbox.',
@@ -178,12 +181,13 @@ const MESSAGES = {
     attachmentListInvalid: '添付ファイルの一覧が無効です。下書きを読み込み直してください。',
     inlineImagesNotPreserved: '下書きにインライン画像が含まれており、このエディターでは画像の参照を完全には保持できません。Gmail で編集してから読み込み直してください。元の下書きは変更されていません。',
     draftSavedReadBackUnverified: '下書きは保存されましたが、送信されていません：読み込み直した内容や添付ファイルを完全には確認できませんでした。まず読み込み直すか Gmail で確認し、保存や送信を繰り返さないでください。',
-    draftSaveUnconfirmed: '下書きが保存されたか確認できません。まず読み込み直して確認してください。メールは送信されていません。',
     draftSavedNoReadBack: '下書きは保存されましたが、送信されていません：読み込み直して確認できませんでした。まず Gmail で確認してください。',
     draftSavedMismatch: '下書きは保存されましたが、送信されていません：読み込み直した内容、宛先、添付ファイルが一致しません。まず Gmail で確認してください。',
+    draftSendNotExecuted: 'メールは送信されていません：Gmail が下書きの送信を拒否しました。宛先、下書きの状態、アカウントの認証を確認してから再試行してください。',
+    draftSendReceiptUnverified: 'メールは送信されましたが、Gmail の応答を完全には確認できませんでした。まず Gmail の送信済みを確認し、送信を繰り返さないでください。',
+    draftSendUnknown: 'メールが送信されたか確認できません。まず Gmail の送信済みと下書きを確認し、送信を繰り返さないでください。',
     draftAttachmentsUnverified: '下書きの添付ファイルを確認できません。下書きは変更されていません。読み込み直してから再試行してください。',
-    htmlDraftFieldsOnly: 'この HTML 下書きで更新できるのは宛先、件名、本文、添付ファイルのみです。下書きは変更されていません。',
-    richDraftBodyPair: 'この画像付き下書きを更新するときは、画像とプレーンテキスト版を保持するため、body と body-html（または対応するファイル）を両方指定してください。',
+    richDraftBodyPair: 'この画像付き下書きを更新するときは、画像とプレーンテキスト版を保持するため、body_text と body_html を両方指定してください。',
     tooManyAttachments: '添付ファイルが多すぎます。下書きは変更されていません。',
     messageTooLarge: 'メールの内容がサイズ上限を超えています',
     draftBodyCharset: '下書き本文の文字エンコーディングには対応していません。この下書きはメールボックスで編集してください。',
@@ -223,12 +227,13 @@ const MESSAGES = {
     attachmentListInvalid: '첨부 파일 목록이 올바르지 않습니다. 초안을 다시 읽으세요.',
     inlineImagesNotPreserved: '초안에 인라인 이미지가 포함되어 있어 현재 편집기에서는 이미지 참조를 완전히 유지할 수 없습니다. Gmail에서 수정한 후 다시 읽으세요. 원래 초안은 변경되지 않았습니다.',
     draftSavedReadBackUnverified: '초안은 저장되었지만 전송되지 않았습니다: 다시 읽은 내용이나 첨부 파일을 완전히 확인할 수 없습니다. 먼저 다시 읽거나 Gmail에서 확인하고, 저장이나 전송을 반복하지 마세요.',
-    draftSaveUnconfirmed: '초안 저장 여부를 확인할 수 없습니다. 먼저 다시 읽어 확인하세요. 메일은 전송되지 않았습니다.',
     draftSavedNoReadBack: '초안은 저장되었지만 전송되지 않았습니다: 다시 읽어 확인할 수 없습니다. 먼저 Gmail에서 확인하세요.',
     draftSavedMismatch: '초안은 저장되었지만 전송되지 않았습니다: 다시 읽은 내용, 받는 사람 또는 첨부 파일이 일치하지 않습니다. 먼저 Gmail에서 확인하세요.',
+    draftSendNotExecuted: '메일이 전송되지 않았습니다: Gmail이 초안 전송을 거부했습니다. 받는 사람, 초안 상태, 계정 인증을 확인한 후 다시 시도하세요.',
+    draftSendReceiptUnverified: '메일은 전송되었지만 Gmail 응답을 완전히 확인할 수 없습니다. 먼저 Gmail 보낸편지함을 확인하고, 전송을 반복하지 마세요.',
+    draftSendUnknown: '메일이 전송되었는지 확인할 수 없습니다. 먼저 Gmail 보낸편지함과 임시보관함을 확인하고, 전송을 반복하지 마세요.',
     draftAttachmentsUnverified: '초안 첨부 파일을 확인할 수 없습니다. 초안은 변경되지 않았습니다. 다시 읽은 후 다시 시도하세요.',
-    htmlDraftFieldsOnly: '이 HTML 초안은 받는 사람, 제목, 본문, 첨부 파일만 업데이트할 수 있습니다. 초안은 변경되지 않았습니다.',
-    richDraftBodyPair: '이 이미지 포함 초안을 업데이트할 때는 이미지와 일반 텍스트 버전을 유지하도록 body와 body-html(또는 해당 파일)을 함께 제공하세요.',
+    richDraftBodyPair: '이 이미지 포함 초안을 업데이트할 때는 이미지와 일반 텍스트 버전을 유지하도록 body_text와 body_html을 함께 제공하세요.',
     tooManyAttachments: '첨부 파일이 너무 많습니다. 초안은 변경되지 않았습니다.',
     messageTooLarge: '메일 내용이 크기 제한을 초과합니다',
     draftBodyCharset: '초안 본문의 문자 인코딩을 지원하지 않습니다. 이 초안은 메일함에서 편집하세요.',
@@ -288,7 +293,7 @@ function imageType(data) {
 async function gmailJson(token, resource, init = {}, maxBytes = MAX_BYTES * 2, locale) {
   const response = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/' + resource, {
     ...init, redirect: 'error', signal: AbortSignal.timeout(60000),
-    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    headers: { Authorization: 'Bearer ' + token, ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
   });
   if (!response.ok) {
     // A received rejection is authoritative even if discarding its body fails.
@@ -298,10 +303,13 @@ async function gmailJson(token, resource, init = {}, maxBytes = MAX_BYTES * 2, l
     try { await response.body?.cancel(); } catch (_) { /* Keep the HTTP receipt. */ }
     throw Object.assign(new Error('Gmail HTTP ' + response.status), { execution, status: response.status });
   }
+  if (response.status === 204) return {};
   try {
     const chunks = []; let size = 0;
     for await (const chunk of response.body) { size += chunk.length; if (size > maxBytes) throw new Error(workerMessage(locale, 'messageTooLarge')); chunks.push(chunk); }
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const raw = Buffer.concat(chunks).toString('utf8');
+    if (!raw.trim() && (init.method || 'GET').toUpperCase() === 'DELETE') return {};
+    return JSON.parse(raw);
   } catch (error) {
     // The successful status survives parse/size/stream failure of its receipt.
     throw Object.assign(error, { execution: 'executed', status: response.status });
@@ -371,7 +379,7 @@ async function updateRichDraft(p, token, before, helpers, execution) {
   const text = key => workerMessage(locale, key);
   const fields = p.fields;
   const wanted = JSON.parse(fields.attachmentItems);
-  if (!Array.isArray(wanted) || wanted.length > 100 || wanted.some(a => !a || typeof a.key !== 'string') || new Set(wanted.map(a => a.key)).size !== wanted.length) throw new Error(text('attachmentItemsInvalid'));
+  if (!Array.isArray(wanted) || wanted.length > 100 || wanted.some(a => !a || typeof a.key !== 'string') || new Set(wanted.map(a => a.key)).size !== wanted.length) throw safeError(text('attachmentItemsInvalid'));
   const current = await gmailJson(token, 'drafts/' + encodeURIComponent(p.draftId) + '?format=full', undefined, undefined, locale);
   await loadMessageBodies(current.message, token, locale);
   const verified = helpers.draftReadBack({ draft: current }, p.draftId, locale);
@@ -380,45 +388,45 @@ async function updateRichDraft(p, token, before, helpers, execution) {
   const files = []; let total = 0;
   for (const item of wanted) {
     const part = parts.find(part => keyFor(part) === item.key);
-    if (!part) throw new Error(text('attachmentsModified'));
+    if (!part) throw safeError(text('attachmentsModified'));
     let encoded = part.body?.data;
     if (encoded === undefined && part.body?.attachmentId) {
       const result = await gmailJson(token, 'messages/' + encodeURIComponent(current.message.id) + '/attachments/' + encodeURIComponent(part.body.attachmentId), undefined, undefined, locale);
       encoded = result.data;
     }
-    if (typeof encoded !== 'string') throw new Error(text('attachmentReadIncomplete'));
+    if (typeof encoded !== 'string') throw safeError(text('attachmentReadIncomplete'));
     const data = Buffer.from(encoded, 'base64url'); total += data.length;
-    if (total > MAX_BYTES || data.length !== part.body.size) throw new Error(text('attachmentSizeInvalid'));
+    if (total > MAX_BYTES || data.length !== part.body.size) throw safeError(text('attachmentSizeInvalid'));
     const originalCid = header(part, 'content-id').replace(/^<|>$/g, '');
     const contentId = item.contentId === undefined ? originalCid : item.contentId;
-    if (typeof contentId !== 'string') throw new Error(text('imageReferenceInvalid'));
+    if (typeof contentId !== 'string') throw safeError(text('imageReferenceInvalid'));
     const cid = contentId.replace(/^<|>$/g, '');
-    if (cid !== originalCid && (originalCid || !/^image-[1-9]\d*@cindy\.local$/.test(cid) || !imageType(data))) throw new Error(text('onlyImagesInline'));
+    if (cid !== originalCid && (originalCid || !/^image-[1-9]\d*@cindy\.local$/.test(cid) || !imageType(data))) throw safeError(text('onlyImagesInline'));
     const filename = item.filename ?? part.filename ?? '';
-    if (typeof filename !== 'string' || filename.length > 1024 || /[\r\n\0]/.test(filename)) throw new Error(text('attachmentNameInvalid'));
+    if (typeof filename !== 'string' || filename.length > 1024 || /[\r\n\0]/.test(filename)) throw safeError(text('attachmentNameInvalid'));
     files.push({ filename, mimeType: cid !== originalCid ? imageType(data) : part.mimeType, contentId: cid, data });
   }
-  if (!Array.isArray(p.attachments || []) || (p.attachments || []).length > 20) throw new Error(text('newAttachmentsInvalid'));
+  if (!Array.isArray(p.attachments || []) || (p.attachments || []).length > 20) throw safeError(text('newAttachmentsInvalid'));
   for (const item of p.attachments || []) {
-    if (!item || typeof item.path !== 'string' || typeof item.filename !== 'string' || !/^[a-f0-9]{64}$/.test(item.sha256) || !Number.isSafeInteger(item.bytes) || item.bytes < 0 || item.bytes > 16 * 1024 * 1024) throw new Error(text('attachmentInvalidReselect'));
+    if (!item || typeof item.path !== 'string' || typeof item.filename !== 'string' || !/^[a-f0-9]{64}$/.test(item.sha256) || !Number.isSafeInteger(item.bytes) || item.bytes < 0 || item.bytes > 16 * 1024 * 1024) throw safeError(text('attachmentInvalidReselect'));
     const file = await fs.promises.open(item.path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     let data;
     try {
       const stat = await file.stat();
-      if (!stat.isFile() || stat.size !== item.bytes) throw new Error(text('attachmentChangedReselect'));
+      if (!stat.isFile() || stat.size !== item.bytes) throw safeError(text('attachmentChangedReselect'));
       data = await file.readFile();
     } finally { await file.close(); }
-    if (hash(data) !== item.sha256) throw new Error(text('attachmentChangedReselect'));
+    if (hash(data) !== item.sha256) throw safeError(text('attachmentChangedReselect'));
     total += data.length;
-    if (total > MAX_BYTES) throw new Error(text('attachmentsTotalTooLarge'));
+    if (total > MAX_BYTES) throw safeError(text('attachmentsTotalTooLarge'));
     const mimeType = imageType(data) || 'application/octet-stream';
-    if (item.contentId && (!/^image\//.test(mimeType) || !/^[a-f0-9-]+@cindy\.local$/.test(item.contentId))) throw new Error(text('imageTypeRequired'));
+    if (item.contentId && (!/^image\//.test(mimeType) || !/^[a-f0-9-]+@cindy\.local$/.test(item.contentId))) throw safeError(text('imageTypeRequired'));
     files.push({ filename: item.filename, mimeType, contentId: item.contentId || '', data });
   }
   // Removing an inline attachment must not leave a broken image reference.
   const cids = new Set(files.filter(f => f.contentId).map(f => f.contentId.replace(/^<|>$/g, '')));
-  if (cids.size !== files.filter(f => f.contentId).length) throw new Error(text('imageReferenceDuplicate'));
-  for (const cid of referencedContentIds(fields.bodyHtml + fields.quoteHtml, locale)) if (!cids.has(cid)) throw new Error(text('removedImageReferenced'));
+  if (cids.size !== files.filter(f => f.contentId).length) throw safeError(text('imageReferenceDuplicate'));
+  for (const cid of referencedContentIds(fields.bodyHtml + fields.quoteHtml, locale)) if (!cids.has(cid)) throw safeError(text('removedImageReferenced'));
   const raw = buildMime({ fields, headers: before.headers, files }, helpers);
   // The transport preserves a received write status; without one, do not replay.
   execution.started = true;
@@ -447,4 +455,4 @@ async function verifyDraftAttachmentBytes(token, saved, expected, locale) {
   const facts = files => JSON.stringify(files.map(f => [f.filename, f.mimeType, f.bytes, (f.contentId || '').replace(/^<|>$/g, ''), f.sha256]).sort());
   return facts(actual) === facts(expected);
 }
-module.exports = { MESSAGES, workerMessage, updateRichDraft, buildMime, keyFor, isAttachmentPart, referencedContentIds, gmailJson, decodeMimeBody, draftBodyErrorMessage, loadMessageBodies, verifyDraftAttachmentBytes };
+module.exports = { MESSAGES, workerMessage, updateRichDraft, buildMime, keyFor, isAttachmentPart, referencedContentIds, gmailJson, decodeMimeBody, draftBodyErrorMessage, loadMessageBodies, verifyDraftAttachmentBytes, collectAttachments, imageType, header };

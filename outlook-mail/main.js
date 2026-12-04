@@ -763,8 +763,17 @@ var OutlookMail = (() => {
     if (out.length > 100) invalid('tooManyAddresses', { name });
     return out;
   }
-  const sameRecipients = (a, b) => JSON.stringify((a || []).map(r => [String(r.emailAddress?.address || '').toLowerCase(), r.emailAddress?.name || ''])) ===
-    JSON.stringify((b || []).map(r => [String(r.emailAddress?.address || '').toLowerCase(), r.emailAddress?.name || '']));
+  function sameRecipients(expected = [], actual = []) {
+    const recipients = actual || [];
+    return expected.length === recipients.length && expected.every(({ emailAddress }, index) => {
+      const stored = recipients[index]?.emailAddress;
+      const address = emailAddress.address.toLowerCase();
+      if (address !== stored?.address?.toLowerCase()) return false;
+      // Graph may use the address as the display name when none was submitted.
+      if (!emailAddress.name) return !stored.name || stored.name.toLowerCase() === address;
+      return emailAddress.name === stored.name;
+    });
+  }
   // Profile lookups are read-only, account-scoped and cached in memory only.
   const profiles = new Map();
   async function profile(ctx, transport, callId) {

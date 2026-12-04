@@ -68,7 +68,45 @@ test('Cindy-managed worktree is left to its task', () => {
   const result = plan({ cindyManagedWorktree: true });
   assert.equal(result.recommendation, 'leave_to_cindy_task');
   assert.equal(result.canCleanupLocal, false);
+  assert.equal(result.archiveBlockedByDirtyWorktree, false);
+  assert.equal(result.canCleanDeclaredNoise, false);
   assert.ok(result.blockers.includes('cindy_managed_worktree'));
+});
+
+test('dirty Cindy-managed worktree after merge flags auto-archive blocker and declared-noise eligibility', () => {
+  const mergedDirty = plan({ cindyManagedWorktree: true, dirtyTargetCount: 1 });
+  assert.equal(mergedDirty.recommendation, 'leave_to_cindy_task');
+  assert.equal(mergedDirty.canCleanupLocal, false);
+  assert.equal(mergedDirty.archiveBlockedByDirtyWorktree, true);
+  assert.equal(mergedDirty.canCleanDeclaredNoise, true);
+  assert.ok(mergedDirty.blockers.includes('cindy_managed_worktree'));
+  assert.ok(mergedDirty.blockers.includes('dirty_worktree'));
+  assert.match(mergedDirty.notes.join('\n'), /blocks Cindy auto-archiving after merge.*repository-declared generated noise/);
+
+  // Never permit automatic noise cleanup when local commits are not in the PR, on the primary checkout, or unmerged.
+  const withUnpushed = plan({ cindyManagedWorktree: true, dirtyTargetCount: 1, localWorkNotInPr: true });
+  assert.equal(withUnpushed.archiveBlockedByDirtyWorktree, true);
+  assert.equal(withUnpushed.canCleanDeclaredNoise, false);
+  assert.match(withUnpushed.notes.join('\n'), /review local commits and uncommitted files with the user/);
+
+  const onPrimary = plan({ primaryIsHead: true, dirtyTargetCount: 1 });
+  assert.equal(onPrimary.canCleanDeclaredNoise, false);
+
+  const closedUnmerged = plan({ cindyManagedWorktree: true, dirtyTargetCount: 1, merged: false });
+  assert.equal(closedUnmerged.archiveBlockedByDirtyWorktree, false);
+  assert.equal(closedUnmerged.canCleanDeclaredNoise, false);
+});
+
+test('dirty sibling PR worktree after merge allows declared-noise cleanup only when all commits merged', () => {
+  const siblingDirty = plan({ cindyManagedWorktree: false, dirtyTargetCount: 1 });
+  assert.equal(siblingDirty.recommendation, 'do_not_cleanup');
+  assert.equal(siblingDirty.canCleanupLocal, false);
+  assert.equal(siblingDirty.archiveBlockedByDirtyWorktree, false);
+  assert.equal(siblingDirty.canCleanDeclaredNoise, true);
+  assert.match(siblingDirty.notes.join('\n'), /re-run pr-cleanup-plan before removing the worktree/);
+
+  const siblingUnpushed = plan({ cindyManagedWorktree: false, dirtyTargetCount: 1, localWorkNotInPr: true });
+  assert.equal(siblingUnpushed.canCleanDeclaredNoise, false);
 });
 
 // A Cindy-managed worktree blocks the cleanup, which used to drop the fast-forward with it: the primary

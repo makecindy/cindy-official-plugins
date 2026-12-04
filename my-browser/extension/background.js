@@ -62,17 +62,91 @@ async function remember() { await sessionStore.set({ownedTabs:[...owned]}); }
 // Pages the agent opens live in one separate window of the user's browser, created without focus, so
 // the user's own windows never gain tabs, switch tabs or lose focus. Remembered for the session.
 let agentWindowId = null;
+let keepAliveTabId = null;
 // Cindy's window must survive an extension reload or update (session storage does not), but window and
 // group ids are reused after the browser restarts, so they are forgotten when the browser starts.
 const agentStore = chrome.storage.local;
-chrome.runtime.onStartup?.addListener(() => { agentWindowId = null; agentGroupId = null; agentTabs = null; quietlyForget(); });
-function quietlyForget() { agentStore.remove?.(['agentWindow','agentGroup','agentTabs'])?.catch?.(() => {}); }
+chrome.runtime.onStartup?.addListener(() => { agentWindowId = null; agentGroupId = null; agentTabs = null; keepAliveTabId = null; quietlyForget(); });
+function quietlyForget() { agentStore.remove?.(['agentWindow','agentGroup','agentTabs','agentKeepAliveTab'])?.catch?.(() => {}); }
+async function loadKeepAliveTab() {
+  if (keepAliveTabId == null) keepAliveTabId = (await agentStore.get?.('agentKeepAliveTab'))?.agentKeepAliveTab ?? null;
+  return keepAliveTabId;
+}
+async function setKeepAliveTab(id) {
+  keepAliveTabId = id ?? null;
+  if (id == null) await agentStore.remove?.('agentKeepAliveTab')?.catch?.(() => {});
+  else await agentStore.set?.({agentKeepAliveTab:id})?.catch?.(() => {});
+}
+const isUntouchedKeepAliveTab = tab => tab?.url === 'about:blank' && (!tab.pendingUrl || tab.pendingUrl === 'about:blank');
+async function removeTabSafely(tab, stillSafeToClose = () => true) {
+  const allTabs = await chrome.tabs.query({windowType:'normal'}).catch(() => chrome.tabs.query({}));
+  const others = (allTabs || []).filter(t => t.id !== tab.id);
+  let placeholderId = null;
+  if (others.length === 0) {
+    // Closing the last browser tab on macOS drops Chrome to 0 windows and lets
+    // DestroyProfileOnBrowserClose unload the Profile, killing the extension and wiping
+    // session cookies; on Windows/Linux it exits the browser. Keep a blank placeholder tab
+    // in the same window so the window and session survive, and retire it on the next open.
+    const createOpts = {url:'about:blank',active:false,...(tab.windowId != null ? {windowId:tab.windowId} : {})};
+    const placeholder = await chrome.tabs.create(createOpts);
+    if (placeholder?.id != null) {
+      placeholderId = placeholder.id;
+      if (placeholder.groupId != null && placeholder.groupId !== -1) await chrome.tabs.ungroup?.(placeholder.id).catch(() => {});
+      await setKeepAliveTab(placeholderId);
+    }
+  }
+  // Cleanup may have waited for query/create/storage while the page became active again.
+  // Read the current tab, then check the caller's live record immediately before removal.
+  const current = await chrome.tabs.get(tab.id).catch(() => null);
+  if (!current || !(await stillSafeToClose(current))) {
+    if (placeholderId != null) {
+      const placeholder = await chrome.tabs.get(placeholderId).catch(() => null);
+      if (isUntouchedKeepAliveTab(placeholder)) await chrome.tabs.remove(placeholderId).catch(() => {});
+      await setKeepAliveTab(null);
+    }
+    return false;
+  }
+  await chrome.tabs.remove(tab.id);
+  return true;
+}
+async function adoptRestoredAgentWindow() {
+  if (typeof chrome.tabGroups?.query !== 'function') return null;
+  const groups = (await chrome.tabGroups.query({color:'red'}).catch(() => []) || []).filter(g => AGENT_GROUP_TITLES.has(g.title));
+  if (!groups.length) return null;
+  const byWindow = new Map();
+  for (const g of groups) {
+    if (!byWindow.has(g.windowId)) byWindow.set(g.windowId, new Set());
+    byWindow.get(g.windowId).add(g.id);
+  }
+  for (const [winId, groupIds] of byWindow) {
+    const winTabs = await chrome.tabs.query({windowId: winId}).catch(() => []);
+    if (!winTabs?.length) continue;
+    if (!winTabs.every(t => groupIds.has(t.groupId) || isUntouchedKeepAliveTab(t))) continue;
+    const [groupId] = groupIds;
+    agentWindowId = winId;
+    agentGroupId = groupId;
+    await agentStore.set({agentWindow:winId,agentGroup:groupId}).catch(() => {});
+    return winId;
+  }
+  return null;
+}
+async function isCindyOnlyWindow(windowId) {
+  if (windowId == null) return false;
+  const cindyWinId = await agentWindow();
+  if (windowId === cindyWinId) return true;
+  if (typeof chrome.tabGroups?.query !== 'function') return false;
+  const groups = (await chrome.tabGroups.query({windowId,color:'red'}).catch(() => []) || []).filter(g => AGENT_GROUP_TITLES.has(g.title));
+  if (!groups.length) return false;
+  const groupIds = new Set(groups.map(g => g.id));
+  const winTabs = await chrome.tabs.query({windowId}).catch(() => []);
+  return !!(winTabs?.length && winTabs.every(t => groupIds.has(t.groupId) || isUntouchedKeepAliveTab(t)));
+}
 async function agentWindow() {
   if (agentWindowId == null) agentWindowId = (await agentStore.get('agentWindow')).agentWindow ?? null;
   if (agentWindowId != null) {
     try { await chrome.windows.get(agentWindowId); return agentWindowId; } catch { agentWindowId = null; await agentStore.set({agentWindow:null}); }
   }
-  return null;
+  return adoptRestoredAgentWindow();
 }
 async function openInAgentWindow(url) {
   const windowId = await agentWindow();
@@ -95,6 +169,15 @@ async function openInAgentWindow(url) {
     tab = created.tabs?.[0] || (await chrome.tabs.query({windowId:created.id}))[0];
   }
   await groupAgentTab(tab);
+  // Retire our untouched blank keep-alive placeholder once a real tab exists in the same window.
+  const placeholderId = await loadKeepAliveTab();
+  if (placeholderId != null && placeholderId !== tab?.id) {
+    const placeholder = await chrome.tabs.get(placeholderId).catch(() => null);
+    await setKeepAliveTab(null);
+    if (placeholder && placeholder.windowId === tab?.windowId && isUntouchedKeepAliveTab(placeholder)) {
+      await chrome.tabs.remove(placeholderId).catch(() => {});
+    }
+  }
   return tab;
 }
 const PAGE_ACCESS = {allowLocal:true};
@@ -104,6 +187,7 @@ const PAGE_ACCESS = {allowLocal:true};
 // including the user's own tabs, shows a glow and label for a few seconds (drawn by the content
 // script) and a badge on the toolbar icon for that tab.
 let agentGroupId = null, uiLocale = null;
+const AGENT_GROUP_TITLES = new Set(['Cindy automation', 'Cindy 自动操作', 'Cindy 自動操作']);
 const groupTitle = () => uiLocale === 'zh-CN' ? 'Cindy 自动操作' : uiLocale === 'zh-TW' ? 'Cindy 自動操作' : 'Cindy automation';
 // Turning tab groups on from the options page groups the pages already in Cindy's window too.
 chrome.permissions?.onAdded?.addListener(async added => {
@@ -117,6 +201,11 @@ async function groupAgentTab(tab) {
     if (agentGroupId == null) agentGroupId = (await agentStore.get('agentGroup')).agentGroup ?? null;
     let groupId = agentGroupId;
     if (groupId != null) { try { if ((await chrome.tabGroups.get(groupId)).windowId !== tab.windowId) groupId = null; } catch { groupId = null; } }
+    if (groupId == null && typeof chrome.tabGroups.query === 'function') {
+      const existing = await chrome.tabGroups.query({windowId:tab.windowId,color:'red'}).catch(() => []);
+      const match = (existing || []).find(g => AGENT_GROUP_TITLES.has(g.title));
+      if (match) groupId = match.id;
+    }
     groupId = await chrome.tabs.group({tabIds:[tab.id],...(groupId != null ? {groupId} : {createProperties:{windowId:tab.windowId}})});
     if (groupId !== agentGroupId) {
       agentGroupId = groupId; await agentStore.set({agentGroup:groupId});
@@ -146,6 +235,17 @@ async function userTookOver(tabId) {
   quietly(() => chrome.action.setBadgeText({tabId,text:null}));
 }
 const restingBadge = tabId => agentTabs?.has(tabId) ? 'AI' : null;
+function applyRestingBadge(tabId) {
+  const text = restingBadge(tabId);
+  quietly(() => chrome.action.setBadgeText({tabId,text}));
+  if (text === null && agentTabs === null) {
+    quietly(async () => {
+      if ((await loadAgentTabs()).has(tabId) && !agentMarkUntil.has(tabId)) {
+        await chrome.action.setBadgeText({tabId,text:'AI'});
+      }
+    });
+  }
+}
 // Marks are a courtesy: a page without the content script, or a browser without these APIs, just goes unmarked.
 const quietly = fn => Promise.resolve().then(fn).catch(() => {});
 // Never wait forever on the browser: a stuck call would hold up every later job (the bridge then sees
@@ -169,33 +269,71 @@ function sendMarkMessage(tabId,message,attempt = 0) {
 }
 // Tab id → when its activity mark ends. A page that loads while the mark is on (the agent navigated or
 // clicked a link) gets it again for the time that is left, and a capture in progress is never re-marked.
-const AGENT_MARK_MS = 20000, agentMarkUntil = new Map(), agentMarkHidden = new Set();
+// Task ids stay in the worker only; the page mark receives a boolean so the webpage never sees a task id.
+const AGENT_MARK_MS = 20000, agentMarkUntil = new Map(), agentMarkHidden = new Set(), agentMarkTasks = new Map();
+function normalizeJobTaskId(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed && trimmed.length <= 256 && !/[\x00-\x1f\x7f]/.test(trimmed) ? trimmed : null;
+}
 function agentMarkMessage(tabId,until) {
   const ms = until - Date.now();
-  return agentMarkUntil.get(tabId) === until && !agentMarkHidden.has(tabId) && ms > 0 && {type:'cindy-agent-mark',ms};
+  return agentMarkUntil.get(tabId) === until && !agentMarkHidden.has(tabId) && ms > 0 && {type:'cindy-agent-mark',ms,...(agentMarkTasks.has(tabId) ? {task:true} : {})};
 }
 // mode: undefined shows (or extends) the mark, 'hidden' hides it for a capture, 'clear' ends it now.
-function markAgentTab(tabId,mode) {
+// taskId: string sets the owning task, null clears any previous task, undefined keeps the existing task (e.g. screenshot restore).
+function markAgentTab(tabId,mode,taskId) {
   if (mode === 'hidden') {
     agentMarkHidden.add(tabId);
     return quietly(() => withDeadline(chrome.tabs.sendMessage(tabId,{type:'cindy-agent-mark',hidden:true},TOP_FRAME),1500,Error('MARK_TIMEOUT')));
   }
   agentMarkHidden.delete(tabId);
-  clearTimeout(agentMarkTimers.get(tabId));
   if (mode === 'clear') {
-    agentMarkTimers.delete(tabId); agentMarkUntil.delete(tabId);
-    quietly(() => chrome.action.setBadgeText({tabId,text:restingBadge(tabId)}));
+    const cleanTask = normalizeJobTaskId(taskId);
+    if (cleanTask && agentMarkTasks.has(tabId) && agentMarkTasks.get(tabId) !== cleanTask) return Promise.resolve();
+    clearTimeout(agentMarkTimers.get(tabId));
+    agentMarkTimers.delete(tabId); agentMarkUntil.delete(tabId); agentMarkTasks.delete(tabId);
+    applyRestingBadge(tabId);
     return quietly(() => withDeadline(chrome.tabs.sendMessage(tabId,{type:'cindy-agent-mark',clear:true},TOP_FRAME),1500,Error('MARK_TIMEOUT')));
+  }
+  clearTimeout(agentMarkTimers.get(tabId));
+  if (taskId === null) agentMarkTasks.delete(tabId);
+  else if (taskId !== undefined) {
+    const cleanTask = normalizeJobTaskId(taskId);
+    if (cleanTask) agentMarkTasks.set(tabId,cleanTask);
+    else agentMarkTasks.delete(tabId);
   }
   const until = Date.now()+AGENT_MARK_MS;
   agentMarkUntil.set(tabId,until);
   const sent = quietly(() => sendMarkMessage(tabId,() => agentMarkMessage(tabId,until)));
   quietly(() => chrome.action.setBadgeText({tabId,text:'AI'}));
   agentMarkTimers.set(tabId,setTimeout(() => {
-    agentMarkTimers.delete(tabId); agentMarkUntil.delete(tabId);
-    quietly(() => chrome.action.setBadgeText({tabId,text:restingBadge(tabId)}));
+    agentMarkTimers.delete(tabId); agentMarkUntil.delete(tabId); agentMarkTasks.delete(tabId);
+    applyRestingBadge(tabId);
   },AGENT_MARK_MS));
   return sent;
+}
+async function openAgentTask(tabId) {
+  const taskId = agentMarkTasks.get(tabId);
+  if (!taskId) return {ok:false,error:'NO_ACTIVE_TASK'};
+  const target = bridge || await discover().catch(() => null);
+  if (target?.openTask) {
+    try {
+      const r = await fetchJSON(target.base,'/open-task',target.session,{taskId},5000);
+      if (r?.ok) return {ok:true};
+    } catch (e) {
+      if (['FORBIDDEN','INVALID_TASK'].includes(e?.message)) return {ok:false,error:e.message};
+      if (['SESSION_CHANGED','BRIDGE_REQUEST_FAILED'].includes(e?.message) && bridge === target) {
+        bridge = null; closeBridgeSocket(); await connection({connected:false});
+      }
+    }
+  }
+  try {
+    await chrome.tabs.create({url:'cindy://session/'+encodeURIComponent(taskId)});
+    return {ok:true,fallback:true};
+  } catch {
+    return {ok:false,error:'OPEN_TASK_FAILED'};
+  }
 }
 // A loaded page starts without marks: give it back the ones its tab still carries.
 function remarkLoadedTab(tabId) {
@@ -527,7 +665,7 @@ async function debuggerAccess() {
   return {ok:true,execution:'not_executed',granted:await debuggerAllowed(),attachedTabs:debugged.size};
 }
 // Element or full-page screenshot, or a tab that is not visible: rendered by the debugger.
-async function debuggerScreenshot(tab,a) {
+async function debuggerScreenshot(tab,a,taskId) {
   let clip;
   if (a.ref || a.selector) {
     const documentId = await network.document(tab.id,PAGE_ACCESS);
@@ -547,7 +685,7 @@ async function debuggerScreenshot(tab,a) {
   // A minimized window renders nothing, so even the debugger cannot capture it: show Cindy's window
   // unfocused for the capture only.
   const win = await chrome.windows.get(tab.windowId);
-  const reminimize = win.state === 'minimized' && tab.windowId === agentWindowId;
+  const reminimize = win.state === 'minimized' && tab.windowId === await agentWindow();
   if (reminimize) { await chrome.windows.update(tab.windowId,{state:'normal',focused:false}); await sleep(300); }
   // Cindy's mark is hidden for the capture only and comes back however the capture ends.
   await markAgentTab(tab.id,'hidden');
@@ -561,7 +699,7 @@ async function debuggerScreenshot(tab,a) {
   }).finally(async () => {
     // Wait for the window to go back to minimized, so the next capture does not start while it is still moving.
     if (reminimize) await chrome.windows.update(tab.windowId,{state:'minimized'}).catch(() => {});
-    markAgentTab(tab.id);
+    markAgentTab(tab.id,undefined,taskId);
   });
   return {ok:true,execution:'executed',tabId:tab.id,mimeType:'image/'+format,data:shot.data,bytes:Math.floor(shot.data.length*3/4),viaDebugger:true};
 }
@@ -598,6 +736,7 @@ async function fetchJSON(base,path,session,body,timeout = 5000,version = wireVer
   })(),timeout,Error('BRIDGE_REQUEST_FAILED'));
   } finally { controller.abort(); }
 }
+const wsCapable = new Set();
 function discover() {
   if(discovery)return discovery;
   discovery=discoverBridge().finally(()=>{discovery=null;});
@@ -606,6 +745,7 @@ function discover() {
 async function discoverBridge() {
   await withDeadline(restore,3000,Error('STORAGE_TIMEOUT'));
   if (bridge) return bridge;
+  wsCapable.clear();
   let auth=null;
   let diagnostic;
   // Preserve the original ports first. Probe bounded batches so a silent firewall
@@ -632,12 +772,15 @@ async function discoverBridge() {
         if(r.pairing_required){diagnostic='PAIRING_REQUIRED';return null;}
         if(typeof r.session!=='string'||!r.session)return null;
         const learning=r.capabilities?.includes('learning-v1')===true&&r.capabilities?.includes('learning-auth-v2')===true;
-        return {base,port,version,session:r.session,learning,auth};
+        if(r.capabilities?.includes('ws-v1')===true)wsCapable.add(base+'|'+r.session);
+        const openTask=r.capabilities?.includes('open-task-v1')===true;
+        return {base,port,version,session:r.session,learning,openTask,auth};
       }catch{return null;}
     }));
     const found=candidates.find(Boolean);
-    if(found){wireVersion=found.version;bridge={base:found.base,session:found.session,learning:found.learning};await connection({connected:true,port:found.port});return bridge;}
+    if(found){wireVersion=found.version;const ws=wsCapable.has(found.base+'|'+found.session);wsCapable.clear();bridge={base:found.base,session:found.session,learning:found.learning,ws,openTask:found.openTask};await connection({connected:true,port:found.port});return bridge;}
   }
+  wsCapable.clear();
   await connection({connected:false,error:diagnostic||'CINDY_DISCONNECTED'});
   return null;
 }
@@ -652,6 +795,14 @@ async function getTab(id) {
     return null;
   }
 }
+async function canCloseIdleTab(tab) {
+  if (!tab.active) return true;
+  // In Cindy's minimized background window, the newest/last tab is always active even when
+  // nobody is viewing it. Keep active tabs protected in any visible or user-owned window.
+  if (!(await isCindyOnlyWindow(tab.windowId))) return false;
+  const win = await chrome.windows.get(tab.windowId).catch(() => null);
+  return win?.state === 'minimized';
+}
 async function closeOwned(url) {
   if (pageJobActive) return false;
   const rec = owned.get(url); if (!rec) return true;
@@ -661,8 +812,13 @@ async function closeOwned(url) {
   if (pageJobActive || owned.get(url) !== rec || Date.now()-rec.used <= 600000) return false;
   if (tab) {
     // Keep protected tabs counted. Deleting only the ledger entry made the old three-tab limit illusory.
-    if (!rec.created || rec.claimed || tab.active || tab.url !== rec.actualUrl) return false;
-    try {await chrome.tabs.remove(rec.id);} catch {return false;}
+    if (!rec.created || rec.claimed || tab.url !== rec.actualUrl || !(await canCloseIdleTab(tab))) return false;
+    try {
+      const removed = await removeTabSafely(tab, async current =>
+        !pageJobActive && owned.get(url) === rec && Date.now()-rec.used > 600000 &&
+        rec.created && !rec.claimed && current.url === rec.actualUrl && await canCloseIdleTab(current));
+      if (!removed) return false;
+    } catch {return false;}
   }
   owned.delete(url); await remember(); return true;
 }
@@ -673,10 +829,14 @@ async function cleanup() {
     else await closeOwned(url);
   }
 }
-chrome.tabs.onRemoved.addListener(id => { restore.then(() => release(id)); if (agentTabs?.delete(id)) saveAgentTabs().catch(() => {}); });
+chrome.tabs.onRemoved.addListener(id => {
+  restore.then(() => release(id));
+  loadKeepAliveTab().then(keepId => { if (id === keepId) return setKeepAliveTab(null); }).catch(() => {});
+  loadAgentTabs().then(set => { if (set.delete(id)) return saveAgentTabs(); }).catch(() => {});
+});
 chrome.tabs.onActivated.addListener(({tabId,windowId}) => { restore.then(async () => {
   // Switching tabs inside Cindy's own window is the agent's doing, not the user claiming a page.
-  if (windowId != null && windowId === agentWindowId) return;
+  if (windowId != null && windowId === await agentWindow()) return;
   for (const rec of owned.values()) if (rec.id === tabId) rec.claimed = true;
   await remember();
 }); });
@@ -780,10 +940,8 @@ async function pageOperation(job) {
     // The walker never runs its filter on the root itself, and innerText on a non-rendered node
     // degrades to textContent, so a hidden root is rejected here instead of leaking hidden data.
     if (root.nodeType === Node.ELEMENT_NODE && notRendered(root)) return '';
-    // Without a sensitive descendant, innerText is exact, so never approximate it. Every descendant
-    // is judged with sensitive(): a named credential child of an unnamed host would be missed by a
-    // field-selector fast path and leak through innerText.
-    if (![...root.querySelectorAll('*')].some(sensitive)) return root.innerText || '';
+    // Without a hidden input descendant, innerText is exact and avoids a full TreeWalker scan.
+    if (!root.querySelector('input[type=hidden]')) return root.innerText || '';
     const parts = []; let length = 0, lastBlock = null, lastBreak = false, pendingSpace = false;
     const walker = document.createTreeWalker(root,NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,{acceptNode(node) {
       if (node.nodeType === Node.ELEMENT_NODE) {
@@ -959,8 +1117,9 @@ async function pageOperation(job) {
         }
         return false;
       };
-      const all = collect(root);
-      const nodes = [...all.filter(focused),...all.filter(el => !focused(el))];
+      const all = collect(root), primary = [], secondary = [];
+      for (const el of all) (focused(el) ? primary : secondary).push(el);
+      const nodes = [...primary, ...secondary];
       const elementMax = Math.min(a.limit || 80,500), lengthMax = Math.max(14000,Math.min(a.maxChars || 0,60000));
       const elements = []; let length = 0; let truncated = false;
       for (const el of nodes) {
@@ -1025,9 +1184,11 @@ async function pageOperation(job) {
         const Ctor = type.startsWith('pointer') ? PointerEvent : type.startsWith('drag') || type === 'drop' ? DragEvent : MouseEvent;
         target.dispatchEvent(new Ctor(type,{bubbles:true,cancelable:true,composed:true,clientX:p.x,clientY:p.y,button,buttons:type.endsWith('up') ? 0 : 1,view:window,...keys,...extra}));
       };
-      // What a pointer at (x, y) reaches, shadow roots included: elementFromPoint stops at the host.
+      // What a pointer at (x, y) reaches, shadow roots included: elementFromPoint stops at the host,
+      // and Cindy's own viewport mark sits above the page so skip it when hit-testing coordinates.
       const hit = p => {
-        let target = document.elementFromPoint(p.x,p.y);
+        const stack = typeof document.elementsFromPoint === 'function' ? document.elementsFromPoint(p.x,p.y) : [document.elementFromPoint(p.x,p.y)];
+        let target = stack.find(node => node && !node.hasAttribute?.('data-cindy-agent-mark') && !node.hasAttribute?.('data-cindy-agent-tab')) || null;
         while (target?.shadowRoot) {
           const inner = target.shadowRoot.elementFromPoint(p.x,p.y);
           if (!inner || inner === target) break;
@@ -1110,12 +1271,27 @@ async function pageOperation(job) {
         if (a.submit) {
           // One submission mechanism, never both synthetic Enter and requestSubmit (double-send).
           if (el.form) el.form.requestSubmit();
-          else for (const type of ['keydown','keyup']) el.dispatchEvent(new KeyboardEvent(type,{key:'Enter',code:'Enter',bubbles:true,cancelable:true}));
+          else for (const type of ['keydown','keyup']) el.dispatchEvent(new KeyboardEvent(type,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true,composed:true}));
         }
       } else if (action === 'press') {
         started = true;
-        if (a.key === 'Enter' && el.form) el.form.requestSubmit();
-        else for (const type of ['keydown','keyup']) el.dispatchEvent(new KeyboardEvent(type,{key:a.key,code:a.key,bubbles:true,cancelable:true}));
+        el.focus?.({preventScroll:true});
+        const named = {
+          Enter:['Enter','Enter',13], ' ':[' ','Space',32], Space:[' ','Space',32],
+          Tab:['Tab','Tab',9], Escape:['Escape','Escape',27], Esc:['Escape','Escape',27],
+          Backspace:['Backspace','Backspace',8], Delete:['Delete','Delete',46],
+          ArrowUp:['ArrowUp','ArrowUp',38], ArrowDown:['ArrowDown','ArrowDown',40],
+          ArrowLeft:['ArrowLeft','ArrowLeft',37], ArrowRight:['ArrowRight','ArrowRight',39],
+          Home:['Home','Home',36], End:['End','End',35], PageUp:['PageUp','PageUp',33], PageDown:['PageDown','PageDown',34],
+        };
+        const [key,code,keyCode] = Object.hasOwn(named,a.key) ? named[a.key]
+          : (/^[a-zA-Z]$/.test(a.key) ? [a.key,'Key'+a.key.toUpperCase(),a.key.toUpperCase().charCodeAt(0)]
+          : /^[0-9]$/.test(a.key) ? [a.key,'Digit'+a.key,a.key.charCodeAt(0)]
+          : [a.key,a.key,0]);
+        const mods = new Set(a.modifiers || []), mac = /Mac/.test(navigator.platform);
+        const modKeys = {altKey:mods.has('Alt'),shiftKey:mods.has('Shift'),ctrlKey:mods.has('Control') || (!mac && mods.has('ControlOrMeta')),metaKey:mods.has('Meta') || (mac && mods.has('ControlOrMeta'))};
+        if (key === 'Enter' && el.form && !mods.size) el.form.requestSubmit();
+        else for (const type of ['keydown','keyup']) el.dispatchEvent(new KeyboardEvent(type,{key,code,keyCode,which:keyCode,bubbles:true,cancelable:true,composed:true,...modKeys}));
       } else return fail('INVALID_ACTION','Unsupported page action.');
     }
     return {ok:true,execution:'executed',url:location.href,kind:action,note:'DOM action dispatched, not proof of business success. Read the page to verify. Synthetic keyboard/hover events may be ignored by sites requiring trusted input.'};
@@ -1166,7 +1342,7 @@ async function tabAction(job,tab,policy) {
     return {ok:true,execution:'executed',tabId:tab.id,handoff:true};
   }
   if (job.action === 'close') {
-    await chrome.tabs.remove(tab.id); await release(tab.id);
+    await removeTabSafely(tab); await release(tab.id);
     return {ok:true,execution:'executed',tabId:tab.id};
   }
   if (job.action === 'resize') {
@@ -1187,8 +1363,9 @@ async function tabAction(job,tab,policy) {
     const inCindyWindow = tab.windowId === await agentWindow();
     const userWindowBackground = !tab.active && !inCindyWindow;
     const hiddenInCindyWindow = inCindyWindow && (!tab.active || (await chrome.windows.get(tab.windowId)).state === 'minimized');
+    const jobTaskId = normalizeJobTaskId(job.taskId) ?? undefined;
     const allowed = (a.fullPage || a.ref || a.selector || userWindowBackground || hiddenInCindyWindow) && await debuggerAllowed();
-    if (allowed) return debuggerScreenshot(tab,a);
+    if (allowed) return debuggerScreenshot(tab,a,jobTaskId);
     // Chrome captures the visible tab of a window. Tabs in Cindy's own window are brought to the front
     // there; a background tab in one of the user's windows is not, because that would change their view.
     if (!tab.active) {
@@ -1200,7 +1377,7 @@ async function tabAction(job,tab,policy) {
     // unfocused just for the capture and minimized again right after.
     let reminimize = false;
     if (win.state === 'minimized') {
-      if (tab.windowId !== agentWindowId) return fail('TAB_NOT_VISIBLE','The window is minimized. Restore it first if the user agrees.');
+      if (!inCindyWindow) return fail('TAB_NOT_VISIBLE','The window is minimized. Restore it first if the user agrees.');
       await chrome.windows.update(tab.windowId,{state:'normal',focused:false}); await sleep(300); reminimize = true;
     }
     const format = a.type === 'jpeg' ? 'jpeg' : 'png';
@@ -1210,12 +1387,12 @@ async function tabAction(job,tab,policy) {
     let dataUrl;
     try {
       for (let attempt = 0; ; attempt++) {
-        try { dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId,{format,...(format === 'jpeg' ? {quality:85} : {})}); break; }
+        try { dataUrl = await withDeadline(chrome.tabs.captureVisibleTab(tab.windowId,{format,...(format === 'jpeg' ? {quality:85} : {})}),12000,Error('SCREENSHOT_TIMEOUT')); break; }
         catch (e) { if (attempt >= 3 || !/MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND/.test(e.message)) throw e; await sleep(550); }
       }
     } finally {
       if (reminimize) await chrome.windows.update(tab.windowId,{state:'minimized'}).catch(() => {});
-      markAgentTab(tab.id);
+      markAgentTab(tab.id,undefined,jobTaskId);
     }
     const data = dataUrl.slice(dataUrl.indexOf(',')+1);
     const partial = a.fullPage || a.ref || a.selector;
@@ -1363,26 +1540,45 @@ async function handle(job,policy,target) {
   const gate = P.check(policy,job.action,job.payload.url);
   if (!gate.ok) return gate;
   if (job.action === 'debuggerAccess') return debuggerAccess();
+  const jobTaskId = normalizeJobTaskId(job.taskId);
   // The agent's task stopped: end its mark on this tab now instead of waiting for it to fade.
-  if (job.action === 'unmark') { await markAgentTab(job.payload.tabId,'clear'); return {ok:true,execution:'executed',tabId:job.payload.tabId}; }
+  if (job.action === 'unmark') { await markAgentTab(job.payload.tabId,'clear',jobTaskId); return {ok:true,execution:'executed',tabId:job.payload.tabId}; }
   if (job.action === 'tabs') {
-    const tabs = (await chrome.tabs.query({})).filter(t => /^https?:/.test(t.url || '') && (!job.payload.host || (P.check(policy,'text',t.url).ok && P.matches(new URL(t.url).hostname,P.normalizeHost(job.payload.host)))));
-    const records=[];let remaining=30000,truncated=false;
-    for (const t of tabs) {
-      let metadata,diagnostic;
-      if(P.check(policy,'text',t.url).ok)try {
-        const documentId=await network.document(t.id,PAGE_ACCESS);
-        const out=await chrome.scripting.executeScript({target:{tabId:t.id,documentIds:[documentId]},world:'ISOLATED',func:()=>({url:location.href,title:document.title.slice(0,160)})});
-        if(out?.[0]?.documentId===documentId && P.check(policy,'text',out[0].result?.url).ok)metadata=out[0].result;
-      }catch(e){diagnostic={error:e.message==='ADDRESS_UNVERIFIED'?'ADDRESS_UNVERIFIED':'TAB_ACCESS_FAILED',...(e.message==='ADDRESS_UNVERIFIED'?{reason:e.reason}: {})};}
-      if(job.payload.host && diagnostic?.reason==='LOCAL_ADDRESS')continue;
-      if(job.payload.host && metadata && !P.matches(new URL(metadata.url).hostname,P.normalizeHost(job.payload.host)))continue;
-      if (records.length>=(job.payload.limit || 20)) {truncated=true;break;}
-      // Keep denied/unobserved tabs visible as bounded diagnostics. Never read
-      // their title or expose their URL merely to make the list look complete.
-      const row=metadata ? {id:t.id,window:t.windowId,...(t.windowId===agentWindowId?{cindyWindow:true}:{}),title:metadata.title,...(metadata.url.length<=8192 ? {url:metadata.url} : {url_omitted:true}),active:t.active,status:t.status} : {id:t.id,redacted:true,status:t.status,...diagnostic};
-      const size=JSON.stringify(row).length;if (size>remaining) {truncated=true;break;}
-      records.push(row);remaining-=size;
+    const cindyWindowId = await agentWindow();
+    const hostPattern = job.payload.host ? P.normalizeHost(job.payload.host) : null;
+    const tabs = (await chrome.tabs.query({})).filter(t => /^https?:/.test(t.url || '') && (!hostPattern || (P.check(policy,'text',t.url).ok && P.matches(new URL(t.url).hostname,hostPattern))));
+    const TAB_PROBE_DEADLINE_MS = 2500, TAB_PROBE_BATCH = 8;
+    const probeTab = async t => {
+      let metadata, diagnostic;
+      if (!P.check(policy,'text',t.url).ok) return {t, metadata, diagnostic};
+      // Sleeping/discarded tabs cannot run scripts without waking or hanging; report them immediately.
+      if (t.discarded || t.status === 'unloaded') return {t, metadata, diagnostic:{error:'TAB_ACCESS_FAILED'}};
+      try {
+        const res = await withDeadline((async () => {
+          const documentId = await network.document(t.id,PAGE_ACCESS);
+          const out = await chrome.scripting.executeScript({target:{tabId:t.id,documentIds:[documentId]},world:'ISOLATED',func:()=>({url:location.href,title:document.title.slice(0,160)})});
+          return out?.[0]?.documentId === documentId && P.check(policy,'text',out[0].result?.url).ok ? out[0].result : null;
+        })(), TAB_PROBE_DEADLINE_MS, Error('TAB_ACCESS_FAILED'));
+        if (res) metadata = res;
+      } catch (e) {
+        diagnostic = {error:e.message === 'ADDRESS_UNVERIFIED' ? 'ADDRESS_UNVERIFIED' : 'TAB_ACCESS_FAILED', ...(e.message === 'ADDRESS_UNVERIFIED' ? {reason:e.reason} : {})};
+      }
+      return {t, metadata, diagnostic};
+    };
+    const records = []; let remaining = 30000, truncated = false;
+    for (let i = 0; i < tabs.length && !truncated; i += TAB_PROBE_BATCH) {
+      const probed = await Promise.all(tabs.slice(i, i + TAB_PROBE_BATCH).map(probeTab));
+      for (const {t, metadata, diagnostic} of probed) {
+        if (hostPattern && diagnostic?.reason === 'LOCAL_ADDRESS') continue;
+        if (hostPattern && metadata && !P.matches(new URL(metadata.url).hostname,hostPattern)) continue;
+        if (records.length >= (job.payload.limit || 20)) { truncated = true; break; }
+        // Keep denied/unobserved tabs visible as bounded diagnostics. Never read
+        // their title or expose their URL merely to make the list look complete.
+        const row = metadata ? {id:t.id,window:t.windowId,...(t.windowId === cindyWindowId ? {cindyWindow:true} : {}),title:metadata.title,...(metadata.url.length <= 8192 ? {url:metadata.url} : {url_omitted:true}),active:t.active,status:t.status} : {id:t.id,redacted:true,status:t.status,...diagnostic};
+        const size = JSON.stringify(row).length;
+        if (size > remaining) { truncated = true; break; }
+        records.push(row); remaining -= size;
+      }
     }
     return {ok:true,tabs:records,truncated};
   }
@@ -1403,7 +1599,7 @@ async function handle(job,policy,target) {
       if (earlier && earlier.id !== created.id) { owned.delete(ownedKey); owned.set(ownedKey+'#cindy-tab-'+earlier.id,earlier); }
       owned.set(canonical(job.payload.url),{id:created.id,actualUrl:loaded.url || job.payload.url,created:true,claimed:false,loading:false,used:Date.now()}); await remember();
       if (loaded.url && !P.check(policy,'open',loaded.url).ok) return fail('REDIRECT_BLOCKED','The page moved to a blocked site.','executed');
-      markAgentTab(created.id); await markAgentOpened(created.id);
+      markAgentTab(created.id,undefined,jobTaskId); await markAgentOpened(created.id);
       return {ok:true,execution:'executed',tabId:created.id,window:created.windowId,url:loaded.url || undefined,title:(loaded.title || '').slice(0,300),status:loaded.status};
     }
     let tab;
@@ -1417,7 +1613,7 @@ async function handle(job,policy,target) {
         await chrome.tabs.update(tab.id,{url:job.payload.url});
         try { tab = await waitForLoad(tab.id); } catch { tab = await chrome.tabs.get(tab.id); }
         if (!P.check(policy,'navigate',tab.url).ok) return fail('REDIRECT_BLOCKED','The page moved to a blocked site.','executed');
-        markAgentTab(tab.id);
+        markAgentTab(tab.id,undefined,jobTaskId);
         return {ok:true,execution:'executed',tabId:tab.id,url:tab.url,title:(tab.title || '').slice(0,300)};
       }
     } else {
@@ -1425,7 +1621,7 @@ async function handle(job,policy,target) {
       tab = await ensureTab(job.payload.url,policy,job.action,() => { navigating = true; });
     }
     const actual = await chrome.tabs.get(tab.id);
-    if (!['close','screenshot','pdf'].includes(job.action)) markAgentTab(actual.id);
+    if (!['close','screenshot','pdf'].includes(job.action)) markAgentTab(actual.id,undefined,jobTaskId);
     // Tab-level actions need no page script: answer them before injecting anything.
     const direct = await tabAction(job,actual,policy);
     if (direct) return direct;
@@ -1468,10 +1664,146 @@ async function handle(job,policy,target) {
   } catch (e) {
     const debuggerError = debuggerFailure(e);
     if (debuggerError) return debuggerError;
-    const messages = {BROWSER_PAGE_RESTRICTED:'Chrome protects this Web Store domain from extension access, including the legacy developer console. Store-installed extensions have the same restriction. Refreshing or granting site access will not help; no page content was read or modified.',ADDRESS_UNVERIFIED:'The browser could not identify an accessible current document. See reason for the document or local-URL restriction. No page content was read. Inspect the retained tab; do not open replacements or retry in a loop.',PAGE_NOT_OPEN:'This action has no open target. Inspect browser_tabs once; do not repeatedly open the URL to repair a stale action.',PAGE_CHANGED:'The existing tab navigated. No new tab was opened. Inspect browser_tabs once and use the actual URL; do not retry the old URL or invent URL variants.',TAB_ACCESS_FAILED:'The existing tab is still present but inaccessible. No replacement was opened. Check browser permissions.',PAGE_LOAD_TIMEOUT:'Loading timed out; the same tab was retained. Inspect its state once. Do not loop retries, change query strings, or open duplicate URLs.',REDIRECT_BLOCKED:'The existing tab redirected to a site that is not allowed. No replacement will be opened. Review its permissions; do not bypass the denial.'};
+    const messages = {SCREENSHOT_TIMEOUT:'Chrome did not render a frame for this window in time (it may be occluded or on another desktop space). Retry or use a DOM read.',BROWSER_PAGE_RESTRICTED:'Chrome protects this Web Store domain from extension access, including the legacy developer console. Store-installed extensions have the same restriction. Refreshing or granting site access will not help; no page content was read or modified.',ADDRESS_UNVERIFIED:'The browser could not identify an accessible current document. See reason for the document or local-URL restriction. No page content was read. Inspect the retained tab; do not open replacements or retry in a loop.',PAGE_NOT_OPEN:'This action has no open target. Inspect browser_tabs once; do not repeatedly open the URL to repair a stale action.',PAGE_CHANGED:'The existing tab navigated. No new tab was opened. Inspect browser_tabs once and use the actual URL; do not retry the old URL or invent URL variants.',TAB_ACCESS_FAILED:'The existing tab is still present but inaccessible. No replacement was opened. Check browser permissions.',PAGE_LOAD_TIMEOUT:'Loading timed out; the same tab was retained. Inspect its state once. Do not loop retries, change query strings, or open duplicate URLs.',REDIRECT_BLOCKED:'The existing tab redirected to a site that is not allowed. No replacement will be opened. Review its permissions; do not bypass the denial.'};
     return {...fail(e.message in messages ? e.message : 'CHROME_OPERATION_FAILED',messages[e.message] || 'Browser access failed. Inspect the existing page and extension permissions; do not automatically open a replacement.',failureState()),...(e.message==='ADDRESS_UNVERIFIED' ? {reason:e.reason || 'UNKNOWN'} : {}),...(e.message==='PAGE_LOAD_TIMEOUT'?{tabId:e.tabId,status:e.tabStatus}:{}),retryable:false};
   }
 }
+// Persistent WebSocket keepalive + instant job wakeup (ws-v1 capability).
+// Host-driven pings every 15s reset Chrome MV3's 30s service-worker idle timer even under
+// background timer throttling; older hosts without ws-v1 continue using HTTP /poll + /health.
+let bridgeSocket = null;
+let bridgeSocketTarget = null;
+let bridgeSocketReady = false;
+let bridgeSocketConnecting = null;
+let wsJobPending = false;
+let wsWakeResolve = null;
+let lastWsActivity = 0;
+
+function wakeJobLoop() {
+  wsJobPending = true;
+  const resolve = wsWakeResolve;
+  wsWakeResolve = null;
+  resolve?.();
+}
+
+function closeBridgeSocket() {
+  const sock = bridgeSocket;
+  bridgeSocket = null;
+  bridgeSocketTarget = null;
+  bridgeSocketReady = false;
+  wsJobPending = false;
+  if (sock) {
+    try { sock.onopen = sock.onmessage = sock.onerror = sock.onclose = null; sock.close(); } catch {}
+  }
+  const resolve = wsWakeResolve;
+  wsWakeResolve = null;
+  resolve?.();
+}
+
+function isBridgeSocketOpen(target) {
+  return Boolean(
+    bridgeSocketReady &&
+    bridgeSocketTarget === target &&
+    bridgeSocket &&
+    bridgeSocket.readyState === WebSocket.OPEN,
+  );
+}
+
+async function ensureBridgeSocket(target) {
+  if (!target?.ws || typeof WebSocket !== 'function') return false;
+  if (isBridgeSocketOpen(target)) return true;
+  if (bridgeSocketConnecting && bridgeSocketTarget === target) return bridgeSocketConnecting;
+  closeBridgeSocket();
+  bridgeSocketTarget = target;
+  const connect = (async () => {
+    const ticketReply = await fetchJSON(target.base,'/ws/ticket',target.session,{},4000);
+    if (bridge !== target || typeof ticketReply?.ticket !== 'string' || !ticketReply.ticket) return false;
+    const wsUrl = target.base.replace(/^http:/,'ws:')+'/ws';
+    let ws;
+    try { ws = new WebSocket(wsUrl); } catch { return false; }
+    bridgeSocket = ws;
+    const authenticated = await withDeadline(new Promise(resolve => {
+      let settled = false;
+      const done = ok => { if (settled) return; settled = true; resolve(ok); };
+      ws.onopen = () => {
+        try { ws.send(JSON.stringify({type:'auth',clientId,session:target.session,ticket:ticketReply.ticket})); }
+        catch { done(false); }
+      };
+      ws.onmessage = event => {
+        let msg;
+        try { msg = JSON.parse(typeof event?.data === 'string' ? event.data : String(event?.data ?? '')); }
+        catch { return; }
+        if (!msg || typeof msg !== 'object') return;
+        lastWsActivity = Date.now();
+        if (!settled) {
+          if (msg.type === 'auth_ok') {
+            bridgeSocketReady = true;
+            done(true);
+          } else {
+            done(false);
+          }
+          return;
+        }
+        if (msg.type === 'ping') {
+          try { ws.send(JSON.stringify({type:'pong',ts:msg.ts})); } catch {}
+        } else if (msg.type === 'job_available') {
+          wakeJobLoop();
+        }
+      };
+      ws.onerror = () => { done(false); };
+      ws.onclose = ev => {
+        const wasCurrent = bridgeSocket === ws;
+        if (wasCurrent) {
+          bridgeSocket = null;
+          bridgeSocketTarget = null;
+          bridgeSocketReady = false;
+        }
+        if ((ev?.code === 4403 || ev?.code === 4409) && bridge === target) {
+          bridge = null;
+        }
+        done(false);
+        if (wasCurrent) {
+          const wake = wsWakeResolve;
+          wsWakeResolve = null;
+          wake?.();
+        }
+      };
+    }),4500,Error('WS_AUTH_TIMEOUT')).catch(() => false);
+    if (!authenticated) {
+      if (bridgeSocket === ws) closeBridgeSocket();
+      else { try { ws.close(); } catch {} }
+      return false;
+    }
+    return isBridgeSocketOpen(target);
+  })().finally(() => {
+    if (bridgeSocketConnecting === connect) bridgeSocketConnecting = null;
+  });
+  bridgeSocketConnecting = connect;
+  return connect;
+}
+
+function waitForWsJob(target,timeoutMs = 20000) {
+  if (wsJobPending) { wsJobPending = false; return Promise.resolve('job'); }
+  if (!isBridgeSocketOpen(target)) return Promise.resolve('closed');
+  return new Promise(resolve => {
+    let done = false;
+    const finish = reason => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (wsWakeResolve === onWake) wsWakeResolve = null;
+      resolve(reason);
+    };
+    const onWake = () => {
+      const hadJob = wsJobPending;
+      wsJobPending = false;
+      finish(hadJob ? 'job' : 'closed');
+    };
+    wsWakeResolve = onWake;
+    const timer = setTimeout(() => finish('idle'),timeoutMs);
+  });
+}
+
 // Separate liveness from page jobs: a valid 60s wait must not expire the host's
 // 35s lease. /health is supported by older hosts too and never takes a page job.
 let heartbeatTimer;
@@ -1486,6 +1818,12 @@ async function heartbeat() {
     // bootId and plain fetch alone do not do that while the browser is idle.
     await withDeadline(sessionStore.get('cindyBrowserBoot'),2000,Error('STORAGE_TIMEOUT'));
     if (target) {
+      if (isBridgeSocketOpen(target) && Date.now() - lastWsActivity < 25000) {
+        return;
+      }
+      if (isBridgeSocketOpen(target)) {
+        try { bridgeSocket.send(JSON.stringify({type:'ping',ts:Date.now()})); } catch {}
+      }
       const status = await fetchJSON(target.base,'/health',target.session,undefined,5000);
       if (status.plugin !== 'my-browser' || status.extensionId !== chrome.runtime.id ||
           status.protocol !== 3 || status.session !== target.session) throw Error('SESSION_CHANGED');
@@ -1493,7 +1831,7 @@ async function heartbeat() {
   } catch {
     // Keep the target captured by an already acknowledged job. Reconnect only
     // the next poll; never resend that job to a new bridge or session.
-    if (target && bridge === target) bridge = null;
+    if (target && bridge === target) { bridge = null; closeBridgeSocket(); }
   } finally {
     heartbeatPending = false;
     heartbeatTimer = setTimeout(heartbeat,10000);
@@ -1514,9 +1852,26 @@ async function chain() {
       let target;
       try {
         target = await discover();
-        if (!target) { cleanupInBackground(); await sleep(3000); continue; }
-        const {job} = await fetchJSON(target.base,'/poll',target.session,undefined,25000);
-        if (!job) { cleanupInBackground(); continue; }
+        if (!target) { closeBridgeSocket(); cleanupInBackground(); await sleep(3000); continue; }
+        let wsReady = false;
+        if (target.ws) {
+          try { wsReady = await ensureBridgeSocket(target); }
+          catch (e) { if (e?.message === 'SESSION_CHANGED') throw e; wsReady = false; }
+        }
+        let job = null;
+        if (wsReady) {
+          wsJobPending = false;
+          ({job} = await fetchJSON(target.base,'/poll?nowait=1',target.session,undefined,5000));
+          if (!job) {
+            cleanupInBackground();
+            const signal = await waitForWsJob(target,20000);
+            if (signal === 'job') ({job} = await fetchJSON(target.base,'/poll?nowait=1',target.session,undefined,5000));
+            if (!job) continue;
+          }
+        } else {
+          ({job} = await fetchJSON(target.base,'/poll',target.session,undefined,25000));
+          if (!job) { cleanupInBackground(); continue; }
+        }
         pageJobActive = true;
         for (const rec of owned.values()) {
           if (rec.id === job.payload?.tabId || rec.actualUrl === job.payload?.url) rec.used = Date.now();
@@ -1531,7 +1886,7 @@ async function chain() {
         await fetchJSON(target.base,'/result',target.session,{id:job.id,result});
       } catch {
         // Never retry the browser operation after losing its response.
-        bridge = null; await connection({connected:false,message:'Connection interrupted. Check any in-progress action before retrying.'});
+        bridge = null; closeBridgeSocket(); await connection({connected:false,message:'Connection interrupted. Check any in-progress action before retrying.'});
         await sleep(1500);
       } finally { pageJobActive = false; }
     }
@@ -1667,7 +2022,7 @@ async function learningRequest(message,sender) {
     }
     throw Error('TIMEOUT');
   } catch(error) {
-    if(['SESSION_CHANGED','BRIDGE_REQUEST_FAILED'].includes(error.message)&&bridge===target){bridge=null;await connection({connected:false});}
+    if(['SESSION_CHANGED','BRIDGE_REQUEST_FAILED'].includes(error.message)&&bridge===target){bridge=null;closeBridgeSocket();await connection({connected:false});}
     if(target)await learningFetch(target,'/learning/cancel',{id},()=>Promise.resolve(),Date.now()+5000).catch(()=>{});
     throw error;
   } finally {learningCalls.delete(id);}
@@ -1691,6 +2046,9 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
   }
   if(message?.type==='cindy-user-took-over'&&sender.tab?.id!=null) {
     userTookOver(sender.tab.id).then(()=>reply({ok:true}),()=>reply({ok:false}));return true;
+  }
+  if(message?.type==='cindy-open-agent-task'&&sender.frameId===0&&sender.tab?.id!=null) {
+    openAgentTask(sender.tab.id).then(reply,()=>reply({ok:false,error:'OPEN_TASK_FAILED'}));return true;
   }
   if(message?.type==='cindy-ui-locale'&&typeof message.locale==='string') {
     // Cindy's interface language, reported by a content script: names the agent's tab group.
@@ -1727,7 +2085,11 @@ chrome.tabs.onUpdated?.addListener((tabId,change)=>{
   if(change.status==='complete')remarkLoadedTab(tabId);
   if(change.status==='loading'||change.url) {
     // Navigation/refresh replaces the document that could not receive the click. Cindy's own badge stays.
-    chrome.action.setBadgeText({tabId,text:agentMarkUntil.has(tabId)?'AI':restingBadge(tabId)}).catch(()=>{});
+    const text=agentMarkUntil.has(tabId)?'AI':restingBadge(tabId);
+    chrome.action.setBadgeText({tabId,text}).catch(()=>{});
+    if(text===null&&agentTabs===null){
+      loadAgentTabs().then(set=>{if(set.has(tabId)&&!agentMarkUntil.has(tabId))chrome.action.setBadgeText({tabId,text:'AI'}).catch(()=>{});}).catch(()=>{});
+    }
   }
 });
 if(chrome.contextMenus) {
@@ -1821,28 +2183,33 @@ function readPlayerTimedtext(languageCode,tlang,kind) {
     let before=null,loaded=true;
     try{before=player.getOption('captions','track');}catch{loaded=false;}
     if(!loaded){try{player.loadModule('captions');}catch{return {ok:false,error:'PLAYER_API_UNAVAILABLE'};}}
+    let observer,timer;
     const request=new Promise(resolve=>{
-      const observer=new PerformanceObserver(list=>{
+      observer=new PerformanceObserver(list=>{
         // The player may also be fetching the track it shows on its own (YouTube remembers the last
         // caption language), so only the request for the track asked for counts.
         const wanted=name=>{try{const u=new URL(name);return u.pathname==='/api/timedtext'&&u.searchParams.has('pot')&&u.searchParams.get('lang')===languageCode&&(kind?u.searchParams.get('kind')===kind:!u.searchParams.get('kind'));}catch{return false;}};
-        for(const entry of list.getEntries())if(wanted(entry.name)){observer.disconnect();resolve(entry.name);return;}
+        for(const entry of list.getEntries())if(wanted(entry.name)){if(typeof clearTimeout==='function')clearTimeout(timer);observer.disconnect();resolve(entry.name);return;}
       });
       observer.observe({type:'resource',buffered:false});
-      setTimeout(()=>{observer.disconnect();resolve(null);},6000);
+      timer=setTimeout(()=>{observer.disconnect();resolve(null);},6000);
     });
+    let name=null;
     try{
       // The same track is served from cache without a new request: switch it off first.
       if(before?.languageCode===languageCode)player.setOption('captions','track',{});
       // kind distinguishes the manual track from the auto-generated one in the same language.
       player.setOption('captions','track',{languageCode,...(kind?{kind}:{})});
+      name=await request;
     }catch{return {ok:false,error:'PLAYER_API_UNAVAILABLE'};}
-    const name=await request;
-    try{
-      if(before?.languageCode)player.setOption('captions','track',{languageCode:before.languageCode,...(before.kind?{kind:before.kind}:{})});
-      else player.setOption('captions','track',{});
-      if(!loaded)player.unloadModule?.('captions');
-    }catch{}
+    finally{
+      if(typeof clearTimeout==='function')clearTimeout(timer);observer?.disconnect();
+      try{
+        if(before?.languageCode)player.setOption('captions','track',{languageCode:before.languageCode,...(before.kind?{kind:before.kind}:{})});
+        else player.setOption('captions','track',{});
+        if(!loaded)player.unloadModule?.('captions');
+      }catch{}
+    }
     if(!name)return {ok:false,error:'SUBTITLE_UNAVAILABLE'};
     let url;
     try{url=new URL(name);}catch{return {ok:false,error:'INVALID_SUBTITLE_SOURCE'};}
@@ -1870,7 +2237,12 @@ chrome.runtime.onMessage.addListener((m,sender,reply)=>{
     if(!/(^|\.)(youtube|youtube-nocookie)\.com$/.test(new URL(embedded?sender.url:tab.url).hostname))return {ok:true,cues:[]};
     const result=await chrome.scripting.executeScript({target:{tabId:tab.id,documentIds:[documentId]},world:'MAIN',func:()=>{
       const p=document.querySelector('#movie_player');
-      const response=p?.getPlayerResponse?.()||globalThis.ytInitialPlayerResponse;
+      const u=new URL(location.href);
+      const expectedId=u.searchParams.get('v')||u.pathname.match(/\/(?:embed|shorts)\/([\w-]{1,48})/)?.[1]||null;
+      const matchesVideo=res=>res&&(!expectedId||!res.videoDetails?.videoId||res.videoDetails.videoId===expectedId);
+      const playerRes=p?.getPlayerResponse?.();
+      const response=matchesVideo(playerRes)?playerRes:matchesVideo(globalThis.ytInitialPlayerResponse)?globalThis.ytInitialPlayerResponse:null;
+      if(!response)return {stale:!!(playerRes||globalThis.ytInitialPlayerResponse),tracks:[]};
       const renderer=response?.captions?.playerCaptionsTracklistRenderer;
       const audio=(renderer?.audioTracks||[])[renderer?.defaultAudioTrackIndex||0];
       // The original audio is marked audioIsDefault in the streaming formats (e.g. "en-US.4").
@@ -1880,6 +2252,10 @@ chrome.runtime.onMessage.addListener((m,sender,reply)=>{
         audioLanguage:typeof original==='string'?original.split('.')[0]:null,current};
     }});
     const read=result?.[0]?.documentId===documentId?result[0].result:null;
+    // During YouTube SPA transitions, #movie_player can briefly return the previous video's
+    // response. Report SUBTITLE_UNAVAILABLE so content.js retries instead of clicking DOM
+    // transcript controls on stale markup (which returns PAGE_CHANGED and stops retries).
+    if(read&&!Array.isArray(read)&&read.stale)throw Error('SUBTITLE_UNAVAILABLE');
     const tracks=Array.isArray(read)?read:read?.tracks||[];
     let track=globalThis.CindyLearning.youtubeCaptionTrack(tracks,m.language,Array.isArray(read)?undefined:read?.defaultIndex,Array.isArray(read)?{}:{audioLanguage:read?.audioLanguage,current:read?.current});
     // An embedded player omits the audio language: never settle for the target language while another track exists.
@@ -1944,6 +2320,6 @@ chrome.runtime.onMessage.addListener((m,sender,reply)=>{
     return {enabled:true};
   })().then(reply).catch(()=>reply({enabled:false}));return true;
 });
-chrome.tabs.onRemoved.addListener(id=>{const key='cindy-video-'+id;if(sessionStore.remove)sessionStore.remove(key).catch(()=>{});else delete memory[key];});
+chrome.tabs.onRemoved.addListener(id=>{clearTimeout(agentMarkTimers.get(id));agentMarkTimers.delete(id);agentMarkUntil.delete(id);agentMarkHidden.delete(id);agentMarkTasks.delete(id);const key='cindy-video-'+id;if(sessionStore.remove)sessionStore.remove(key).catch(()=>{});else delete memory[key];});
 
 chain();

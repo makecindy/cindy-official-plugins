@@ -217,7 +217,7 @@ test('damaged settings preserve incomplete shutdown evidence and recover after f
   assert.deepEqual(result.remaining,[udid]);assert.equal(result.settingsError.code,'SETTINGS_UNREADABLE');
   await fs.writeFile(f.file,JSON.stringify({enabled:false,idleMinutes:30}));
   const status=await f.runtime.request('settings_status');assert.equal(status.settingsError,undefined);
-  assert.deepEqual(status.settings,{enabled:false,idleMinutes:30});
+  assert.deepEqual(status.settings,{enabled:false,idleMinutes:30,androidGpuMode:'auto'});
 });
 
 test('all shutdown entry points share one deadline and retain completed, failed and unprocessed devices',async t=>{
@@ -279,4 +279,18 @@ test('single-device shutdown keeps completion evidence when its status confirmat
     else assert.equal(result.devicesError.code,phase==='failed'?'STATUS_FAILED':'TIME_BUDGET_EXHAUSTED');
     assert.deepEqual(calls,phase==='expired'?['shutdown']:['shutdown','devices']);
   }
+});
+
+test('remote task state carries observed live rotation without opening a local viewer',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'sim-remote-pose-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  let rotation;let opened=0;
+  const runtime=createRuntime({settingsFile:path.join(dir,'settings.json'),rotationOf:id=>id===udid?rotation:undefined,
+    tasks:{counts:async()=>({}),get:async()=>({udid})},existingViewerUrl:()=>{opened++;return null;},
+    dispatch:async()=>({devices:[{udid,state:'Booted',runtime:'iOS 27.3'}]})});
+  for(const pose of [undefined,0,1,2,3,4]){
+    rotation=pose;
+    const state=await runtime.request('remote_task_state',{_task:'task-1'});
+    assert.equal(state.device.rotation,pose===undefined||pose===4?undefined:pose);
+  }
+  assert.equal(opened,0);
 });

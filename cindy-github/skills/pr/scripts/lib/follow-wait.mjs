@@ -84,6 +84,54 @@ export function waitIsDue(wait, now) {
   return at !== null && now >= at;
 }
 
+/** Currently failing checks on `facts` that are not accounted for by `checks`. */
+export function uncoveredFailedChecks(checks, facts) {
+  if (!facts?.complete) return [];
+  const listed = new Set((checks ?? []).filter((c) => c?.outcome === 'failed').map(checkKey));
+  return (facts.checks ?? []).filter((c) => c.outcome === 'failed' && !listed.has(checkKey(c)));
+}
+
+const formatWaitCheckLabel = (c) => (c.workflowName ? `${c.workflowName} / ${c.name}` : c.name);
+
+/** Whether `wait` accounts for every currently failing check on the same head in `watch`. */
+export function waitCoversFailedChecks(wait, watch) {
+  if (!wait || !watch || !wait.headSha || wait.headSha !== watch.headSha) return false;
+  const facts = watch.waitFacts;
+  if (!facts?.complete || facts.headSha !== wait.headSha) return false;
+  const failed = (facts.checks ?? []).filter((c) => c.outcome === 'failed');
+  return failed.every((c) => (wait.checks ?? []).some((old) =>
+    checkKey(old) === checkKey(c) && old.attempt === c.attempt && old.outcome === 'failed'));
+}
+
+/**
+ * A baseline wait whose named checks have already finished failing, with no named review threads
+ * and no unhandled failures/conflicts/queue problems. It waits on a base-branch fix rather than
+ * running CI on the old head, so scheduled polls can slow down to `backoff` (15m) and use the
+ * lightweight probe between 30-minute full reads.
+ */
+export function isSettledBaselineWait(previous) {
+  const wait = previous?.wait;
+  const watch = previous?.watch;
+  if (!wait || wait.kind !== 'baseline' || !watch) return false;
+  if (previous.inFlight || watch.conflicting || (watch.queueProblems ?? []).length > 0) return false;
+  if (watch.failureCompletionOwed || watch.inventoryRecoveryOwed) return false;
+  if ((wait.threads ?? []).length > 0) return false;
+  if ((wait.checks ?? []).some((c) => c.outcome === 'pending' || c.expected)) return false;
+  return waitCoversFailedChecks(wait, watch);
+}
+
+/**
+ * Whether a base-branch commit alone would be absorbed as a no-op under the current wait.
+ * A baseline wait still lets the first base commit through so `baseMovedAt` is recorded and the
+ * review deadline is pulled within an hour; subsequent base commits on that wait are absorbed.
+ */
+export function waitAbsorbsBase(previous) {
+  const wait = previous?.wait;
+  if (!wait || !waitCoversFailedChecks(wait, previous?.watch)) return false;
+  if (wait.kind === 'baseline') return Boolean(wait.baseMovedAt);
+  return true;
+}
+
 /** What recording this wait owes the user: a message on entry and on every model renewal. */
 export function waitNotice(wait, now) {
   if (!wait || wait.toldAt !== now) return null;
@@ -93,12 +141,13 @@ const HUMAN_BLOCKERS = new Set(['required_checks_unavailable','ci_failing', 'unr
 
 /** Validate before ack or any state write. Missing/ambiguous targets fail rather than widening scope. */
 export function makeWait(input, facts, now, prior = null) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('--wait expects a JSON object');
+  const schemaHint = 'allowed keys: kind ("human"|"baseline"|"checks"|"retry"), headSha, reason, afterMinutes (5..1440 or null), checks ([{name, workflowName?}]), threads ([threadId])';
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error(`--wait expects a JSON object (${schemaHint})`);
   const fields = new Set(['kind', 'headSha', 'reason', 'afterMinutes', 'checks', 'threads']);
-  for (const key of Object.keys(input)) if (!fields.has(key)) throw new Error(`unknown wait field: ${key}`);
-  if (!KINDS.has(input.kind)) throw new Error('wait kind must be human, baseline, checks or retry');
+  for (const key of Object.keys(input)) if (!fields.has(key)) throw new Error(`unknown wait field: ${key} (${schemaHint})`);
+  if (!KINDS.has(input.kind)) throw new Error(`wait kind must be human, baseline, checks or retry (${schemaHint})`);
   if (!facts?.complete || !facts.headSha) throw new Error('wait needs a complete gate observation; run the gate and read --last-result first');
-  if (input.headSha !== facts.headSha) throw new Error('wait headSha must match the acknowledged observation');
+  if (input.headSha !== facts.headSha) throw new Error(`wait headSha must match the acknowledged observation (${facts.headSha})`);
   if (typeof input.reason !== 'string' || !input.reason.trim() || input.reason.length > 2000) throw new Error('wait reason must be 1–2000 characters');
   const minutes = input.afterMinutes;
   if (!(minutes === null && (input.kind === 'human' || BACKOFF_KINDS.has(input.kind)))
@@ -108,11 +157,14 @@ export function makeWait(input, facts, now, prior = null) {
   if (!Array.isArray(input.checks) || !Array.isArray(input.threads)) throw new Error('wait checks and threads must be arrays (use [] when empty)');
   const checks = input.checks.map((target) => {
     if (!target || typeof target.name !== 'string' || Object.keys(target).some((k) => !['name', 'workflowName'].includes(k))) {
-      throw new Error('each wait check must have name and optionally workflowName');
+      throw new Error('each wait check must have name and optionally workflowName (e.g. {"name":"CI","workflowName":"build"})');
     }
     const matches = facts.checks.filter((c) => c.name === target.name
       && (target.workflowName === undefined || c.workflowName === target.workflowName));
-    if (matches.length !== 1) throw new Error(`unknown or ambiguous wait check: ${target.name}; use its exact workflowName`);
+    if (matches.length !== 1) {
+      const available = facts.checks.slice(0, 8).map((c) => `${c.workflowName ? `${c.workflowName} / ` : ''}${c.name}`).join(', ');
+      throw new Error(`unknown or ambiguous wait check: ${target.name}; use its exact workflowName${available ? ` (available: ${available})` : ''}`);
+    }
     return matches[0];
   });
   const threads = input.threads.map((id) => {
@@ -120,7 +172,24 @@ export function makeWait(input, facts, now, prior = null) {
     if (!thread) throw new Error(`unknown wait thread: ${id}`);
     return thread;
   });
-  if (input.kind === 'baseline' && !checks.some((c) => c.outcome === 'failed')) throw new Error('a baseline wait must name a failing check');
+  if (input.kind === 'baseline') {
+    if (!checks.some((c) => c.outcome === 'failed')) throw new Error('a baseline wait must name a failing check');
+    const missing = uncoveredFailedChecks(checks, facts);
+    if (missing.length > 0) {
+      if (minutes === null) {
+        throw new Error(
+          `a program-paced baseline wait (afterMinutes: null) must cover every failing check on this head (missing: ${missing.map(formatWaitCheckLabel).join(', ')})`,
+        );
+      }
+      const listedWorkflows = new Set(checks.filter((c) => c.outcome === 'failed' && c.workflowName).map((c) => c.workflowName));
+      const sameWorkflowMissing = missing.filter((c) => c.workflowName && listedWorkflows.has(c.workflowName));
+      if (sameWorkflowMissing.length > 0) {
+        throw new Error(
+          `a baseline wait must include dependent failing check(s) in the same workflow (missing: ${sameWorkflowMissing.map(formatWaitCheckLabel).join(', ')})`,
+        );
+      }
+    }
+  }
   if (input.kind === 'checks' && checks.length === 0) throw new Error('a checks wait must name the checks being awaited');
   if (input.kind === 'human') {
     if (facts.blockers.some((b) => !HUMAN_BLOCKERS.has(b))) throw new Error('cannot wait only for a human while other blockers remain');

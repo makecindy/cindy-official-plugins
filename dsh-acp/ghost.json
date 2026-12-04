@@ -4,7 +4,7 @@
   "name": "DeepSeek Harness",
   "description": "Run Cindy tasks with the DeepSeek Harness (dsh) installed on this computer.",
   "version": "0.3.3",
-  "releaseNotes": "Install DeepSeek Harness from the official Cindy plugin marketplace.",
+  "releaseNotes": "If a dsh you installed yourself is not found, paste its path in the settings: it is checked with dsh --version and then used first. Automatic search now also finds dsh installed with fnm, mise, asdf, n, a custom npm prefix (NPM_CONFIG_PREFIX), or Volta / pnpm / Bun home settings.",
   "minCindyVersion": "0.1.143",
   "icon": "icon.png",
   "locales": {

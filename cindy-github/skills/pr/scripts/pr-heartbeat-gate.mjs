@@ -39,7 +39,7 @@
  * 成本:调度每 5 分钟触发,宿主看到这个 PR 的标题栏状态变了还会提前触发一次。每次先按阶段判断
  * 这一轮该不该看(lib/follow-pacing.mjs,不该看就直接跳过,不调用 GitHub);该看时先跑一个很小的
  * 探测查询(pr-snapshot.mjs --probe),与上次完整读取一致就直接跳过;有变化、有未确认的放行、检查
- * 在跑或超过 30 分钟没完整读过时,才做完整快照(三四个接口)。推送后的收齐也在这里(settling)。
+ * 在跑或超过 2 小时没完整读过时,才做完整快照(三四个接口)。推送后的收齐也在这里(settling)。
  *
  * 用法:
  *   node pr-heartbeat-gate.mjs <PR_URL|PR号> [--repo owner/name] [选项]
@@ -53,6 +53,10 @@
  *   --resume <reason>          已处理或推送：确认本轮并清除等待，继续观察。
  *   --last-result              只读输出最近一轮普通 gate 的 run/skip/block、reason、detail 与
  *                              事件清单(零 API、不改状态)。
+ *   --ci-retry-status          读取本机每 PR 总共两次、同一故障一次的 CI 重推额度(不授权 Git 操作)。
+ *   --reserve-ci-retry <SHA>   在 Git 操作前消费额度；独立于 head/心跳状态，崩溃也不返还。
+ *   --ci-retry-id <PR node ID> 两项额度操作必填；使用从当前 PR 读取的不可变 node_id。
+ *   --ci-retry-failure <file>  两项额度操作必填；稳定诊断 JSON（workflow/job/step/cause）。
  *   --defer <分钟>             **隐含 --ack**,并约定到点再唤起一次(期间有新事件照常唤起)。
  *                              兼容旧计时器；不能替换已有的具体等待。
  *   --wait <path>              隐含 --ack；JSON 指定具体等待项与复查时间，见 references/follow-up.md。
@@ -77,11 +81,14 @@
 
 import { appendTrace, scrub } from './lib/follow-trace.mjs';
 import { createHash } from 'node:crypto';
-import { BACKOFF_STEPS_MIN, baseMovedWait, checkOutcome, handledFailure, inspectWait, makeWait, setsAside, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
+import rateLimitLock from './lib/rate-limit-lock.cjs';
+import { BACKOFF_STEPS_MIN, baseMovedWait, checkOutcome, handledFailure, inspectWait, isSettledBaselineWait, makeWait, setsAside, uncoveredFailedChecks, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
 import { mergeQueueFingerprint } from './lib/merge-queue.mjs';
-import { SETTLE_MAX_MS, TICK_MS, breaksSettle, expectedBots, pacingDue, reviewerBotsOf, settleState, updateRepoBots } from './lib/follow-pacing.mjs';
+import { SETTLE_MAX_MS, TICK_MS, breaksSettle, expectedBots, isEmptyPass, isPendingTerminalBackoffRetry, pacingDue, resolvePrCheckAppBots, resolvePrReviewerBots, settleState, updateRepoBots, updateRepoCheckAppBots } from './lib/follow-pacing.mjs';
+import { attemptAutoMerge, hasBlockedAutoMergeAttempt, isPersistentAutoMergeIneligible, isSnapshotEligibleForAutoMerge, matchAutoMergePolicy, readAutoMergePolicy, revokePrAutoMergePolicy, shouldBypassProbeForAutoMerge } from './lib/auto-merge.mjs';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import { createCiRetryReceiptIO } from './lib/ci-retry-receipts.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -90,6 +97,13 @@ import { fileURLToPath } from 'node:url';
 const EXIT_PASS = 0;
 const EXIT_BLOCK = 1;
 const EXIT_SKIP = 2;
+
+const MIN_NODE_MAJOR = 18;
+function supportedNodeMajor(version = process.versions.node) {
+  if (!/^\d+\.\d+\.\d+(?:[-+].*)?$/.test(String(version || ''))) return null;
+  const major = Number(String(version).split('.')[0]);
+  return major >= MIN_NODE_MAJOR ? major : null;
+}
 
 /**
  * pr-snapshot.mjs 的默认位置:与本 gate 同目录的版本控制脚本(随 pr 技能一起
@@ -119,6 +133,19 @@ const DEFAULT_MAX_PASS_ATTEMPTS = 3;
  * 同时保证失败/崩溃的 PR 任务在下一小时内重新获得执行机会。
  */
 const DEFAULT_RETRY_BACKOFF_MINUTES = 30;
+/**
+ * Wait interval (minutes) before issuing one final manual-action reminder after a merged/closed PR
+ * exhausts its initial cleanup passes and the schedule is still alive (e.g. a custom hook or
+ * non-owned schedule the agent cannot delete or pause). Once that single final reminder has run,
+ * subsequent ticks do not wake the model. A closed, unmerged PR is read once daily to detect
+ * reopening even if the host misses its watch event; a merged PR stays fully silent.
+ */
+const TERMINAL_REMINDER_DELAY_MINUTES = 30;
+
+function terminalBackoffMs(_backoffIndex, retryBackoffMs) {
+  const scaled = Math.round(retryBackoffMs * (TERMINAL_REMINDER_DELAY_MINUTES / DEFAULT_RETRY_BACKOFF_MINUTES));
+  return Math.max(retryBackoffMs, scaled);
+}
 
 /**
  * 两次放行之间的最小有效间隔(分钟):比这更密的放行**不计入**任何重试/唤起计数。
@@ -266,8 +293,8 @@ const NO_CHECKS_MS = 15 * 60_000;
 const COMMENT_WAKE_LIMIT = 10;
 /** 新跟进的首次检查最多晚一个调度间隔,这段时间里别人的评论仍算新消息。 */
 const FIRST_CHECK_LOOKBACK_MS = 10 * 60_000;
-/** 低成本探测看不到 review thread 里的评论编辑,隔这么久无条件完整读一次。 */
-const FULL_REREAD_MS = 30 * 60_000;
+/** 低成本探测看不到 review thread 里的评论编辑,隔这么久无条件完整读一次(明显大于 30m waiting 节拍,避免每轮都跳过 --probe)。 */
+export const FULL_REREAD_MS = 2 * 60 * 60_000;
 const LISTED_ITEMS = 10;
 const SNIPPET_LENGTH = 200;
 
@@ -291,9 +318,10 @@ function formatDuration(ms) {
 function usage(err = (text) => process.stderr.write(text)) {
   err(
     'Usage: node pr-heartbeat-gate.mjs <PR_URL|number> [--repo owner/name] ' +
-      '[--ack | --resume <reason> | --wait <plan.json>] [--defer <minutes>] [--last-result] [--snapshot <path>] [--state-dir <dir>] ' +
+      '[--ack | --resume <reason> | --wait <plan.json>] [--defer <minutes>] [--last-result] [--ci-retry-status | --reserve-ci-retry <SHA>] [--ci-retry-id <PR-node-ID>] [--ci-retry-failure <diagnosis.json>] [--snapshot <path>] [--state-dir <dir>] ' +
       '[--max-snapshot-failures <n>] [--max-pass-attempts <n>] ' +
-      '[--retry-backoff-minutes <n>] [--max-silence-hours <n>] [--json]\n',
+      '[--retry-backoff-minutes <n>] [--max-silence-hours <n>] [--json]\n' +
+      'CI retry commands require an explicit non-empty --state-dir <dir>; no environment/default fallback.\n',
   );
 }
 
@@ -307,8 +335,13 @@ export function parseArgs(argv, env = process.env) {
   let ack = false;
   let suggest = false;
   let lastResult = false;
+  let ciRetryStatus = false;
+  let reserveCiRetry;
+  let ciRetryId;
+  let ciRetryFailure;
   let snapshot = env.PR_SNAPSHOT_SCRIPT?.trim() || DEFAULT_SNAPSHOT;
   let stateDir = env.CINDY_PR_STATE_DIR?.trim() || '';
+  let stateDirProvided = false;
   let maxSnapshotFailures = DEFAULT_MAX_SNAPSHOT_FAILURES;
   let maxPassAttempts = DEFAULT_MAX_PASS_ATTEMPTS;
   let retryBackoffMinutes = DEFAULT_RETRY_BACKOFF_MINUTES;
@@ -320,6 +353,7 @@ export function parseArgs(argv, env = process.env) {
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    const nextIsOption = argv[i + 1]?.startsWith('-');
     if (arg === '--help' || arg === '-h') return { help: true };
     if (arg === '--json') {
       json = true;
@@ -358,6 +392,22 @@ export function parseArgs(argv, env = process.env) {
       lastResult = true;
       continue;
     }
+    if (arg === '--ci-retry-status') {
+      ciRetryStatus = true;
+      continue;
+    }
+    if (arg === '--ci-retry-id') {
+      ciRetryId = nextIsOption ? '' : (argv[++i] ?? '');
+      continue;
+    }
+    if (arg === '--reserve-ci-retry') {
+      reserveCiRetry = nextIsOption ? '' : (argv[++i] ?? '');
+      continue;
+    }
+    if (arg === '--ci-retry-failure') {
+      ciRetryFailure = nextIsOption ? '' : (argv[++i] ?? '');
+      continue;
+    }
     if (arg === '--repo') {
       repo = argv[++i];
       continue;
@@ -367,7 +417,8 @@ export function parseArgs(argv, env = process.env) {
       continue;
     }
     if (arg === '--state-dir') {
-      stateDir = argv[++i];
+      stateDirProvided = true;
+      stateDir = nextIsOption ? '' : (argv[++i] ?? '');
       continue;
     }
     if (arg === '--wait') {
@@ -435,6 +486,69 @@ export function parseArgs(argv, env = process.env) {
   }
 
   if (!spec) throw new Error('missing PR url or number');
+  const target = parseTarget(spec, repo);
+  const ciRetryRequested = ciRetryStatus || reserveCiRetry !== undefined || ciRetryId !== undefined || ciRetryFailure !== undefined;
+  // An unknown observation directory cannot identify the history to preserve.
+  // Do not turn a broken custom-directory argument into fresh default quota.
+  if (ciRetryRequested && (!stateDirProvided || !stateDir.trim())) {
+    throw new Error('CI retry status/reservation requires an explicit non-empty --state-dir for the current follow-up; do not fall back to another cache');
+  }
+  return {
+    help: false,
+    spec,
+    repo: target.repo,
+    number: target.number,
+    deferMinutes,
+    waitFile,
+    resumeReason,
+    ack,
+    suggest,
+    lastResult,
+    ciRetryRequested,
+    ciRetryStatus,
+    reserveCiRetry,
+    ciRetryId,
+    ciRetryFailure,
+    ciRetryDir: ciRetryDataDir(env),
+    snapshot,
+    stateDir: stateDir || path.join(os.homedir(), '.cache', 'cindy-pr'),
+    maxSnapshotFailures,
+    maxPassAttempts,
+    retryBackoffMs: Math.round(retryBackoffMinutes * 60_000),
+    minPassSpacingMs: Math.round(minPassSpacingMinutes * 60_000),
+    maxSilenceMs: Math.round(maxSilenceHours * 3_600_000),
+    json,
+    triggered,
+    pacing,
+  };
+}
+
+// Validate the completed request only after raw legacy evidence is preserved.
+// Rejected parsed budget requests cannot allocate slots or write follow-up state.
+function validateArgs(args) {
+  const { ciRetryRequested, ciRetryStatus, reserveCiRetry, ciRetryId, ciRetryFailure,
+    ack, suggest, lastResult, waitFile, resumeReason, deferMinutes } = args;
+  if (ciRetryRequested && !ciRetryStatus && reserveCiRetry === undefined) {
+    throw new Error('CI retry status/reservation requires exactly one mode: --ci-retry-status or --reserve-ci-retry');
+  }
+  if (ciRetryId !== undefined && !validCiRetryId(ciRetryId)) {
+    throw new Error('--ci-retry-id expects the immutable node_id read from the current GitHub PR');
+  }
+  if (reserveCiRetry !== undefined && !/^[a-f0-9]{40}$/.test(reserveCiRetry)) {
+    throw new Error('--reserve-ci-retry expects the verified 40-character remote head SHA');
+  }
+  if (ciRetryFailure !== undefined && (!ciRetryFailure || ciRetryFailure.startsWith('--'))) {
+    throw new Error('--ci-retry-failure expects a diagnosis JSON file');
+  }
+  if (Boolean(ciRetryRequested) !== Boolean(ciRetryId)) {
+    throw new Error('CI retry status/reservation requires --ci-retry-id from the verified GitHub PR; do not derive it from owner/repo or number');
+  }
+  if (Boolean(ciRetryRequested) !== Boolean(ciRetryFailure)) {
+    throw new Error('CI retry status/reservation requires --ci-retry-failure with the stable verified diagnosis');
+  }
+  if (ciRetryRequested && ((ciRetryStatus && reserveCiRetry !== undefined) || ack || suggest || lastResult || waitFile || resumeReason || deferMinutes !== undefined)) {
+    throw new Error('CI retry status/reservation must be a separate command');
+  }
   // --suggest / --last-result 是互斥的只读查询,--ack / --defer 要写状态。混用会让
   // 其中一个被静默跳过(dispatch 顺序决定谁赢),而"以为 ack 了其实没 ack"会让
   // 同一变化继续重试。fail-closed 拒绝,不猜意图。
@@ -452,29 +566,6 @@ export function parseArgs(argv, env = process.env) {
   if (resumeReason && (ack || waitFile || deferMinutes !== undefined || suggest || lastResult)) {
     throw new Error('--resume is a separate finish decision; do not combine it with --ack, --wait, --defer or read-only queries');
   }
-  const target = parseTarget(spec, repo);
-  return {
-    help: false,
-    spec,
-    repo: target.repo,
-    number: target.number,
-    deferMinutes,
-    waitFile,
-    resumeReason,
-    ack,
-    suggest,
-    lastResult,
-    snapshot,
-    stateDir: stateDir || path.join(os.homedir(), '.cache', 'cindy-pr'),
-    maxSnapshotFailures,
-    maxPassAttempts,
-    retryBackoffMs: Math.round(retryBackoffMinutes * 60_000),
-    minPassSpacingMs: Math.round(minPassSpacingMinutes * 60_000),
-    maxSilenceMs: Math.round(maxSilenceHours * 3_600_000),
-    json,
-    triggered,
-    pacing,
-  };
 }
 
 /**
@@ -521,6 +612,91 @@ export function repoStateFilePath(stateDir, repo) {
   return path.join(stateDir, `${repo.replace('/', '__')}.repo.json`);
 }
 
+/** 共享 GitHub 限流退避文件的最大可信跨度:主限流窗口为 1 小时,超过 2 小时视作异常时钟并截断。 */
+const MAX_SHARED_RATE_LIMIT_MS = 2 * 60 * 60_000;
+
+/** 账号级共享 GitHub 限流退避文件:同 stateDir 下所有 PR 心跳共用,避免限流时重复消耗配额与并发刷屏。 */
+export function rateLimitFilePath(stateDir) {
+  return path.join(stateDir, '.rate-limit.json');
+}
+
+export function readSharedRateLimit(stateDir, now = Date.now(), bucket = 'graphql') {
+  return sharedRateLimitForBucket(readState(rateLimitFilePath(stateDir)), now, bucket);
+}
+
+function sharedRateLimitForBucket(parsed, now, bucket) {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const bucketEntry = parsed.buckets && typeof parsed.buckets === 'object' ? parsed.buckets[bucket] : null;
+  const topBucket = parsed.bucket || 'graphql';
+  const topUntil = topBucket === bucket || topBucket === 'all' ? Number(parsed.until) || 0 : 0;
+  const bucketUntil = Number(bucketEntry?.until) || 0;
+  const until = Math.max(bucketUntil, topUntil);
+  if (!Number.isFinite(until) || until <= now) return null;
+  const entry = bucketUntil >= topUntil ? bucketEntry : parsed;
+  return {
+    until: Math.min(until, now + MAX_SHARED_RATE_LIMIT_MS),
+    bucket,
+    reportedAt: Number(entry?.reportedAt) || 0,
+    reportedBy: typeof entry?.reportedBy === 'string' ? entry.reportedBy : null,
+    summary: typeof entry?.summary === 'string' ? entry.summary : 'GitHub API rate limit reached',
+  };
+}
+
+/** A single claimant announces a new shared bucket backoff window. */
+async function claimSharedRateLimit(stateDir, { until, bucket = 'graphql', reportedBy, summary }, now) {
+  const file = rateLimitFilePath(stateDir);
+  const clampedUntil = Math.min(Math.max(Number(until) || 0, now + TICK_MS), now + MAX_SHARED_RATE_LIMIT_MS);
+  const targetBucket = bucket === 'rest' ? 'rest' : 'graphql';
+  const buildEntry = (previous, existing) => {
+    const buckets = { ...previous?.buckets };
+    for (const name of ['graphql', 'rest']) {
+      const active = sharedRateLimitForBucket(previous, now, name);
+      if (active) buckets[name] = { ...buckets[name], ...active };
+    }
+    buckets[targetBucket] = {
+      ...buckets[targetBucket],
+      until: clampedUntil,
+      reportedAt: existing?.reportedAt || now,
+      reportedBy: existing?.reportedBy || reportedBy,
+      summary: existing?.summary || summary,
+      updatedAt: now,
+    };
+    const graphql = buckets.graphql;
+    const graphqlUntil = graphql?.until > now ? graphql.until : 0;
+    return {
+      version: 2,
+      until: graphqlUntil,
+      ...(graphqlUntil > 0 ? {
+        bucket: 'graphql',
+        reportedAt: graphql.reportedAt,
+        reportedBy: graphql.reportedBy,
+        summary: graphql.summary,
+      } : {}),
+      updatedAt: now,
+      buckets,
+    };
+  };
+  try {
+    const result = await rateLimitLock.withRateLimitWriteLock(file, () => {
+      const previous = readState(file);
+      const existing = sharedRateLimitForBucket(previous, now, targetBucket);
+      if (existing?.until >= clampedUntil) {
+        return { claimed: false, until: existing.until, existing };
+      }
+      writeState(file, buildEntry(previous, existing), { mode: 0o600 });
+      return { claimed: !existing, until: clampedUntil, existing };
+    });
+    if (result) return result;
+    const existing = readSharedRateLimit(stateDir, now, targetBucket);
+    if (existing?.until >= clampedUntil) {
+      return { claimed: false, until: existing.until, existing };
+    }
+  } catch {
+    // Keep the local backoff when shared persistence is unavailable.
+  }
+  return { claimed: true, until: clampedUntil, existing: null };
+}
+
 export function adoptLegacyStateFile(stateDir, repo, number, file) {
   if (!repo.includes('__')) return;
   const legacy = path.join(stateDir, `${repo.replace(/\//g, '__')}-${number}.json`);
@@ -535,6 +711,144 @@ export function adoptLegacyStateFile(stateDir, repo, number, file) {
   }
 }
 
+function validCiRetryId(value) {
+  // GitHub node IDs are opaque: legacy base64 and current prefixed IDs both
+  // work. The Agent must verify that this exact value came from the PR.
+  return typeof value === 'string' && /^[A-Za-z0-9_+/=-]{6,256}$/.test(value);
+}
+
+export function ciRetryFilePath(stateDir, prNodeId, failure) {
+  const identity = failure === undefined ? prNodeId : JSON.stringify([prNodeId, failure]);
+  return path.join(stateDir, `ci-retry-${createHash('sha256').update(identity).digest('hex')}.ci-retry`);
+}
+
+export function ciRetryDataDir(env = process.env) {
+  const base = env.XDG_STATE_HOME && path.isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME
+    : process.platform === 'win32'
+    ? (env.LOCALAPPDATA && path.isAbsolute(env.LOCALAPPDATA) ? env.LOCALAPPDATA : path.join(os.homedir(), 'AppData', 'Local'))
+    : process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support')
+      : path.join(os.homedir(), '.local', 'state');
+  return path.join(base, 'Cindy', 'pr-recovery');
+}
+
+function refuseAlternateCiRetryRoot(retryDir) {
+  // One namespace for every selected base, including an explicit default XDG
+  // value. Earlier XDG writers used a different suffix; never grant fresh
+  // quota over that possible history or move/delete it automatically.
+  const alternate = path.join(path.dirname(path.dirname(retryDir)), 'cindy-pr', 'ci-retry');
+  // ENOENT can hide an unavailable intermediate link. Walk the missing suffix
+  // with lstat until a real directory confirms absence; never follow a visible
+  // link (including a junction), create a directory or repair the old root.
+  for (let current = alternate;;) {
+    try {
+      const stat = fs.lstatSync(current);
+      if (current !== alternate && stat.isDirectory() && !stat.isSymbolicLink()) return;
+      break;
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  throw new Error('Existing alternate CI retry root; reconcile its previous outcome before any budget operation. Keep both roots and receipts; do not delete, reset, switch roots or retry.');
+}
+
+function normalizeCiRetryFailure(value) {
+  const keys = ['workflow', 'job', 'step', 'cause'];
+  if (!value || Array.isArray(value) || Object.keys(value).length !== keys.length ||
+      keys.some(key => typeof value[key] !== 'string' || !value[key].trim() || value[key].length > 1000)) {
+    throw new Error('CI retry diagnosis requires only workflow, job, step and cause strings; exclude SHA/run/job IDs, attempts and timestamps');
+  }
+  return Object.fromEntries(keys.map(key => [key, value[key].trim().replace(/\s+/g, ' ').toLowerCase()]));
+}
+
+function readCiRetryFailure(file) {
+  return normalizeCiRetryFailure(JSON.parse(fs.readFileSync(file, 'utf8')));
+}
+
+const CI_RETRY_PR_LIMIT = 2;
+const ciRetryReceiptIO = createCiRetryReceiptIO();
+
+function ciRetrySlots(retryDir, prNodeId) {
+  const prefix = ciRetryFilePath(retryDir, prNodeId);
+  return Array.from({ length: CI_RETRY_PR_LIMIT }, (_, i) => `${prefix}-${i + 1}.slot`);
+}
+
+function validateCiRetryReservation(value, prNodeId) {
+  if (value?.prNodeId !== prNodeId || !/^[a-f0-9]{40}$/.test(value?.sourceHead ?? '') || !Number.isFinite(value?.reservedAt) ||
+      JSON.stringify(normalizeCiRetryFailure(value.failure)) !== JSON.stringify(value.failure)) throw new Error('invalid CI retry reservation');
+  return value;
+}
+
+function readCiRetrySlots(retryDir, prNodeId) {
+  const slots = ciRetrySlots(retryDir, prNodeId).map(file => {
+    const raw = ciRetryReceiptIO.read(file);
+    return raw === null ? null : validateCiRetryReservation(JSON.parse(raw), prNodeId);
+  });
+  // A higher slot proves earlier consumption, even when its file was lost.
+  // Never refill that hole via reservation or legacy adoption.
+  const firstMissing = slots.indexOf(null);
+  if (firstMissing !== -1 && slots.slice(firstMissing + 1).some(Boolean)) {
+    throw new Error('Non-contiguous CI retry receipts; reconcile the missing earlier slot and previous outcomes. Keep all evidence; do not refill, refund, amend or push.');
+  }
+  return slots;
+}
+
+function claimCiRetrySlot(retryDir, reservation) {
+  const files = ciRetrySlots(retryDir, reservation.prNodeId);
+  // Every collision consumes an existing fixed slot; no lock, refund or unbounded retry.
+  for (let attempt = 0; attempt <= CI_RETRY_PR_LIMIT; attempt++) {
+    const slots = readCiRetrySlots(retryDir, reservation.prNodeId);
+    const existing = slots.find(value => value && JSON.stringify(value.failure) === JSON.stringify(reservation.failure));
+    if (existing) return { created: false, reservation: existing };
+    const index = slots.indexOf(null);
+    if (index < 0) throw new Error('CI repush PR total limit of 2 consumed; stop and report, do not amend or push again');
+    if (ciRetryReceiptIO.writeExclusive(files[index], JSON.stringify(reservation))) {
+      return { created: true, reservation };
+    }
+  }
+  throw new Error('CI retry evidence changed concurrently; stop and verify, do not repeat the operation');
+}
+
+function legacyCiRetryFiles(dir) {
+  let names;
+  try { names = fs.readdirSync(dir); }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  // Both historical writers: immutable-ID hashes and earliest URL state filenames.
+  return names.filter(name => /^(?:ci-retry-[a-f0-9]{64}|.+\.json)\.ci-retry$/.test(name)).sort().map(name => path.join(dir, name));
+}
+
+function legacyCiRetryEvidence(dir, prNodeId) {
+  // Earlier per-failure filenames hide the PR ID. Inspect all old receipts so a
+  // different diagnosis cannot hide previous consumption; unreadable data stops.
+  return legacyCiRetryFiles(dir).flatMap(file => {
+    if (file.endsWith('.json.ci-retry')) throw new Error('Legacy URL CI retry evidence lacks an immutable PR ID and diagnosis; reconcile its previous outcome before any further CI rewrite, do not delete it');
+    const value = JSON.parse(ciRetryReceiptIO.read(file));
+    if (!validCiRetryId(value?.prNodeId)) throw new Error('invalid legacy CI retry identity');
+    if (file !== ciRetryFilePath(dir, value.prNodeId, value.failure)) throw new Error('invalid legacy CI retry identity');
+    // The Agent must exclude same-PR ID representation changes before invoking
+    // this exact-key CLI; it cannot discover GitHub aliases from opaque bytes.
+    if (value?.prNodeId !== prNodeId) return [];
+    if (!value.failure) throw new Error('Legacy CI retry evidence has no diagnosis; reconcile its previous outcome before any further CI rewrite, do not delete it');
+    validateCiRetryReservation(value, prNodeId);
+    return [{ file, value }];
+  });
+}
+
+function preserveCiRetryEvidence(stateDir, retryDir) {
+  // Preserve raw earlier evidence before decoding or rejecting it. Otherwise
+  // a cache cleanup can erase an unknown outcome and restore fresh slots.
+  for (const file of legacyCiRetryFiles(stateDir)) {
+    const target = path.join(retryDir, path.basename(file));
+    ciRetryReceiptIO.copyExclusive(file, target);
+  }
+}
+
+function adoptCiRetryEvidence(retryDir, prNodeId) {
+  // Existing durable evidence wins over a stale cache copy. Migration uses the
+  // same exclusive slots as new reservations, and never overwrites or deletes.
+  for (const { value } of legacyCiRetryEvidence(retryDir, prNodeId)) claimCiRetrySlot(retryDir, value);
+}
+
 function readState(file) {
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -545,11 +859,11 @@ function readState(file) {
   }
 }
 
-function writeState(file, state) {
+function writeState(file, state, { mode } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   // 临时文件 + rename:避免进程被 abort 树杀时留下半截 JSON
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { encoding: 'utf8', mode });
   fs.renameSync(tmp, file);
 }
 
@@ -777,6 +1091,9 @@ export function evaluateWatch(watch, snap, now, lastKnownConflicting = null) {
   let passed = headMoved ? false : Boolean(watch.passed);
   let passedChecks = headMoved ? [] : watch.passedChecks ?? [];
   let owedChecks = headMoved ? [] : watch.owedChecks ?? [];
+  const priorChecks = watch.waitFacts?.complete ? watch.waitFacts.checks ?? [] : [];
+  let failureCompletionOwed = !headMoved && (watch.failureCompletionOwed ??
+    (priorChecks.some((c) => c.outcome === 'failed') && priorChecks.some((c) => c.outcome === 'pending')));
   const checksUnavailable = Boolean(snap?.checksSummary?.unavailable);
   const checks = checksUnavailable ? [] : (snap?.checks ?? []).filter((c) => c?.name);
   if (checks.length > 0) {
@@ -787,6 +1104,16 @@ export function evaluateWatch(watch, snap, now, lastKnownConflicting = null) {
     const newlyFailed = failed.filter((c) => !failedChecks.includes(failedKey(c)) && !failedChecks.includes(c.name));
     if (newlyFailed.length > 0) events.push({ kind: 'checks-failed', failed: newlyFailed });
     failedChecks = failed.map(failedKey);
+    // Report the end of the batch once if a failure was seen before all checks finished.
+    // Keep the obligation through partial or unavailable reads and on the acknowledged watch.
+    if (!snap.gate?.truncated && !snap.checksSummary?.truncated) {
+      const pending = checks.some((c) => checkOutcome(c) === 'pending');
+      if (newlyFailed.length && pending) failureCompletionOwed = true;
+      if (!pending && failureCompletionOwed) {
+        if (failed.length) events.push({ kind: 'checks-finished', count: checks.length, failed });
+        failureCompletionOwed = false;
+      }
+    }
 
     const required = checks.filter((c) => c.required === true);
     const gate = required.length > 0 ? required : checks;
@@ -882,7 +1209,7 @@ export function evaluateWatch(watch, snap, now, lastKnownConflicting = null) {
     events,
     exhausted: commentsOnly && wakes >= COMMENT_WAKE_LIMIT,
     next: {
-      headSha, failedChecks, passed, passedChecks, owedChecks, remarksThrough, remarkIds,
+      headSha, failedChecks, passed, passedChecks, owedChecks, failureCompletionOwed, remarksThrough, remarkIds,
       conflicting, isDraft, queueProblems, wakes, checksAwaitedSince, noChecksReminded, everHadChecks, baseSha,
       waitFacts: waitFacts(snap), inventoryRecoveryOwed,
     },
@@ -920,6 +1247,9 @@ export function eventReport(events, snap, exhausted = false) {
         const outcome = String(c.conclusion ?? c.status ?? '').toLowerCase();
         return `  - ${c.name}${outcome && outcome !== 'failure' ? ` (${outcome})` : ''}${c.detailsUrl ? ` ${c.detailsUrl}` : ''}`;
       }));
+    } else if (e.kind === 'checks-finished') {
+      lines.push(`- All ${e.count} checks finished${commit}; ${e.failed.length} still failed:`,
+        ...listed(e.failed, (c) => `  - ${c.workflowName ? c.workflowName + ' / ' : ''}${c.name}${c.detailsUrl ? ' ' + c.detailsUrl : ''}`));
     } else if (e.kind === 'rules-recovered') {
       lines.push('- Required-check rules are readable again. Reassess the previously withheld ready-to-merge result.');
     } else if (e.kind === 'checks-passed') {
@@ -935,7 +1265,14 @@ export function eventReport(events, snap, exhausted = false) {
         ? `- Required checks have not registered${commit} after ${e.minutes} minutes: ${e.missing.join(', ')}. Check whether they were triggered.`
         : `- No checks have reported${commit} after ${e.minutes} minutes, although this PR ran checks before. They may not have been triggered.`);
     } else if (e.kind === 'conflicting') {
-      lines.push(`- The branch now conflicts with ${base}.`);
+      if (e.unresolvedAfterResume) {
+        const repeatedNote = e.repeated
+          ? ' Repeated --resume calls without a pushed commit will not clear this blocker: notify the user (schedule_notify_current_run) if human intervention is genuinely required.'
+          : '';
+        lines.push(`- Merge conflicts remain unresolved${commit} after --resume (no new commit was pushed). Merge ${base} into this branch to resolve the conflicts and push; do not use --resume without pushing a fix.${repeatedNote}`);
+      } else {
+        lines.push(`- The branch now conflicts with ${base}.`);
+      }
     } else if (e.kind === 'draft-entered') {
       lines.push('- The PR was converted to a draft.');
     } else if (e.kind === 'draft-exited') {
@@ -943,9 +1280,14 @@ export function eventReport(events, snap, exhausted = false) {
     } else if (e.kind === 'wait-changed') {
       lines.push(`- The wait condition changed: ${e.changes.join(', ')}. Reassess what can proceed.`);
     } else if (e.kind === 'base-moved') {
-      lines.push(`- ${base} moved to ${String(e.sha).slice(0, 7)} while checks are failing${commit}. If the failure came from ${base}, check for its fix on the updated base; if present, merge, verify and push, then confirm CI starts on the new head. Re-running the old head does not bring in the fix.`);
+      const uncoveredNote = e.uncovered?.length
+        ? ` Active baseline wait does not cover failing check(s): ${e.uncovered.join(', ')} — include all baseline failures in --wait checks to absorb unrelated ${base} commits.`
+        : '';
+      lines.push(`- ${base} moved to ${String(e.sha).slice(0, 7)} while checks are failing${commit}. If the failure came from ${base}, check for its fix on the updated base; if present, merge, verify and push, then confirm CI starts on the new head. Re-running the old head does not bring in the fix.${uncoveredNote}`);
     } else if (e.kind === 'merge-queue') {
       lines.push(`- Merge queue problem: ${e.blockers.join(', ')}${e.reason ? ` (reason: ${e.reason})` : ''}.`);
+    } else if (e.kind === 'auto-merge-notice') {
+      lines.push(`- ${e.detail}`);
     }
   }
   if (exhausted) {
@@ -962,9 +1304,26 @@ function eventKey(events) {
     if (e.kind === 'merge-queue') return `${e.kind}:${e.blockers.join(',')}`;
     if (e.kind === 'wait-changed') return `${e.kind}:${e.signature}`;
     if (e.kind === 'base-moved') return `${e.kind}:${e.sha}`;
+    if (e.kind === 'auto-merge-notice') return e.key;
     return e.kind;
   });
   return createHash('sha256').update(parts.sort().join('\n')).digest('hex').slice(0, 16);
+}
+
+function autoMergeNoticeFor(attempt) {
+  if (!attempt) return null;
+  const { sha, status, reason } = attempt;
+  let detail;
+  if (status === 'ineligible') {
+    detail = `auto-merge unavailable (${reason}); check branch rules or account permissions`;
+  } else if (status === 'rejected') {
+    detail = `auto-merge rejected (${reason}); will not retry this head`;
+  } else if (status === 'unknown') {
+    detail = `auto-merge outcome unknown (${reason}); check PR status manually, will not auto-retry this head`;
+  } else {
+    return null;
+  }
+  return { kind: 'auto-merge-notice', key: `auto-merge:${sha}:${status}:${reason}`, reason: `auto-merge-${status}`, detail };
 }
 
 /**
@@ -993,6 +1352,8 @@ export function decide({
   minPassSpacingMs = DEFAULT_MIN_PASS_SPACING_MINUTES * 60_000,
   maxSilenceMs = DEFAULT_MAX_SILENCE_HOURS * 3_600_000,
   settle = null,
+  autoMergeEnqueued = false,
+  autoMergeAttempt = null,
 }) {
   const lastKnownConflicting =
     typeof previous?.lastKnownConflicting === 'boolean' ? previous.lastKnownConflicting : null;
@@ -1003,7 +1364,7 @@ export function decide({
   // 距上次放行太近 = 上一次放行没换来一轮真实处理(宿主顺延/spawn 失败/重启),
   // 本轮照常放行但不消耗额度。理由见 DEFAULT_MIN_PASS_SPACING_MINUTES 的注释。
   const lastPassAt = Number(previous?.lastPassAt) || 0;
-  const emptyPass = minPassSpacingMs > 0 && lastPassAt > 0 && now - lastPassAt < minPassSpacingMs;
+  const emptyPass = isEmptyPass(previous, now, minPassSpacingMs);
   const emptyPassNote = emptyPass
     ? ` (previous release was only ${formatDuration(now - lastPassAt)} ago and produced no real run; not counted)`
     : '';
@@ -1012,6 +1373,11 @@ export function decide({
   const legacy = !previous?.watch && Boolean(previous?.fingerprint || previous?.pendingFingerprint);
   let baseline = previous?.watch
     ?? (legacy ? watchFromSnapshot(snap, now, lastKnownConflicting) : freshWatch(snap, now));
+  // A takeover may retain only CI registration facts, not an acknowledged
+  // watch. Fill the missing baseline fields using the current snapshot.
+  if (previous?.watch && !previous.watch.remarksThrough) {
+    baseline = { ...freshWatch(snap, now), ...previous.watch };
+  }
   // 规则故障提醒还没被确认就恢复了:待确认的那份记着「欠一次复核」,不能因为已确认的 watch
   // 没有这个标记而丢掉。
   if (pendingWatch?.inventoryRecoveryOwed === true && !baseline.inventoryRecoveryOwed
@@ -1019,12 +1385,50 @@ export function decide({
     baseline = { ...baseline, inventoryRecoveryOwed: true };
   }
   const result = evaluateWatch(baseline, snap, now, lastKnownConflicting);
+  // If an agent finished a conflicting round with --resume without pushing a new commit,
+  // verify on the next poll that headSha moved or mergeability cleared; never silently park
+  // an unchanged conflicting head in SKIP unchanged/idle.
+  const prevResumedConflictHead = previous?.resumedConflictHead ?? null;
+  const prevResumedConflictCount = Number(previous?.resumedConflictCount) || 0;
+  const prevResumedConflictBackoffUntil = Number(previous?.resumedConflictBackoffUntil) || 0;
+  const snapHead = snap?.latestCommitOid ?? null;
+  const sameResumedConflictHead = Boolean(prevResumedConflictHead && snapHead === prevResumedConflictHead);
+  const conflictKnown = mergeSignalKnown(snap);
+  let nextResumedConflict = null;
+  let resumedConflictBackoffSkip = null;
+  const snapshotTruncated = Boolean(snap.gate?.truncated);
+  if (prevResumedConflictHead && !snap.merged && !snap.closed && (snapshotTruncated || sameResumedConflictHead)) {
+    if (snapshotTruncated || !conflictKnown) {
+      nextResumedConflict = {
+        head: prevResumedConflictHead,
+        count: Math.max(1, prevResumedConflictCount),
+        ...(prevResumedConflictBackoffUntil > now ? { backoffUntil: prevResumedConflictBackoffUntil } : {}),
+      };
+    } else if (result.next.conflicting) {
+      const count = Math.max(1, prevResumedConflictCount);
+      if (!pendingWatch && prevResumedConflictBackoffUntil > now && result.events.length === 0) {
+        nextResumedConflict = { head: prevResumedConflictHead, count, backoffUntil: prevResumedConflictBackoffUntil };
+        resumedConflictBackoffSkip = `merge conflict on ${String(snapHead).slice(0, 7)} remained unresolved after repeated --resume without a pushed commit; next try at ${isoAt(prevResumedConflictBackoffUntil)}`;
+      } else {
+        if (!result.events.some((e) => e.kind === 'conflicting')) {
+          result.events.push({ kind: 'conflicting', unresolvedAfterResume: true, repeated: count >= 2 });
+        }
+        nextResumedConflict = { head: prevResumedConflictHead, count };
+      }
+    }
+  }
   const waiting = inspectWait(previous?.wait, snap);
   // A wait was installed only after ack; base noise must not defeat retries of its deadline.
   if (waiting.wait && waiting.ignoreBase) {
     // A baseline wait exists to catch the base's fix: absorb the commit but look within the hour.
     if (result.events.some((e) => e.kind === 'base-moved')) waiting.wait = baseMovedWait(waiting.wait, now);
     result.events = result.events.filter((e) => e.kind !== 'base-moved');
+  } else if (waiting.wait?.kind === 'baseline' && result.events.some((e) => e.kind === 'base-moved')) {
+    const uncovered = uncoveredFailedChecks(waiting.wait.checks, result.next.waitFacts)
+      .map((c) => (c.workflowName ? `${c.workflowName} / ${c.name}` : c.name));
+    if (uncovered.length > 0) {
+      result.events = result.events.map((e) => (e.kind === 'base-moved' ? { ...e, uncovered } : e));
+    }
   }
   // The ordinary required-check milestone must not bypass a batch of awaited checks.
   // Keep failures and all non-check events; the original wait deadline remains unchanged.
@@ -1037,12 +1441,21 @@ export function decide({
       .filter((e) => e.kind !== 'checks-failed' || e.failed.length > 0);
   }
   if (waiting.changed.length > 0) result.events.push({ kind: 'wait-changed', changes: waiting.changed, signature: waiting.signature });
+  const autoMergeNotice = !snap.isDraft && autoMergeAttempt?.sha === snap.latestCommitOid
+    ? autoMergeNoticeFor(autoMergeAttempt) : null;
+  const hasAutoMergeNotice = autoMergeNotice && autoMergeNotice.key !== baseline.autoMergeNoticeKey;
+  if (baseline.autoMergeNoticeKey) result.next.autoMergeNoticeKey = baseline.autoMergeNoticeKey;
+  if (hasAutoMergeNotice) result.events.push(autoMergeNotice);
   // Absorbed base commits must not reset the comment-loop guard.
   const commentsOnly = result.events.length > 0 && result.events.every((e) => e.kind === 'remarks');
   const progress = baseline.headSha !== result.next.headSha || (result.events.length > 0 && !commentsOnly);
   result.next.wakes = (progress ? 0 : Number(baseline.wakes) || 0) + (commentsOnly ? 1 : 0);
   result.exhausted = commentsOnly && result.next.wakes >= COMMENT_WAKE_LIMIT;
-  const base = { fingerprint: current, nextWait: waiting.wait };
+  const base = {
+    fingerprint: current,
+    nextWait: waiting.wait,
+    ...(nextResumedConflict ? { nextResumedConflict } : {}),
+  };
 
   /**
    * 放行并登记「已放行未确认」。同一批事件每轮快速重试 maxPassAttempts 次后转入退避重试:
@@ -1091,16 +1504,86 @@ export function decide({
   });
 
   if (snap.merged || snap.closed) {
-    // 收口每轮都必须放行,不受重试上限约束(agent 收口失败就得再来一轮)
+    // Allow up to maxPassAttempts fast cleanup wakes (ignoring host-deferred empty passes), then
+    // wait one backoff interval and emit at most one final manual-action reminder before silencing
+    // (`terminal-silent`) so an unstoppable schedule never burns tokens indefinitely.
+    // Cleared automatically if a closed PR reopens or a new follow-up starts.
+    const stateLabel = snap.merged ? 'merged' : 'closed';
+    const prevTerminalCount = Number(previous?.terminalPassCount) || (pendingKey === 'terminal' ? pendingCount : 0);
+    const prevTerminalBackoffUntil = Number(previous?.terminalBackoffUntil) || 0;
+    const prevTerminalSilenced = Boolean(previous?.terminalSilenced);
+    const unackedEmptyPass = Boolean(pendingWatch) && emptyPass;
+    const repeatBackoffAttempt = isPendingTerminalBackoffRetry(previous, now, minPassSpacingMs);
+    const attempt = prevTerminalCount > 0 && unackedEmptyPass ? prevTerminalCount : prevTerminalCount + 1;
+    if (attempt > maxPassAttempts) {
+      if (repeatBackoffAttempt) {
+        return {
+          ...base,
+          exitCode: EXIT_PASS,
+          reason: 'terminal-backoff-attempt',
+          detail: `${stateLabel}; cleanup already attempted ${attempt} times and the schedule is still running (final reminder; further checks stay silent unless reopened): notify the user (schedule_notify_current_run) with the schedule ID so it can be paused or stopped manually${emptyPassNote}`,
+          nextWatch: baseline,
+          nextPendingWatch: pendingWatch ?? result.next,
+          nextPendingKey: 'terminal',
+          nextPendingCount: attempt,
+          nextTerminalPassCount: attempt,
+          nextTerminalSilenced: true,
+        };
+      }
+      if (prevTerminalSilenced || attempt > maxPassAttempts + 1) {
+        return {
+          ...base,
+          exitCode: EXIT_SKIP,
+          reason: 'terminal-silent',
+          detail: `${stateLabel}; final cleanup reminder already sent (${prevTerminalCount} attempts), staying silent unless reopened`,
+          nextWatch: baseline,
+          nextPendingWatch: null,
+          nextPendingKey: null,
+          nextPendingCount: 0,
+          nextTerminalPassCount: prevTerminalCount,
+          nextTerminalSilenced: true,
+        };
+      }
+      const backoffUntil = prevTerminalBackoffUntil > 0
+        ? prevTerminalBackoffUntil
+        : (lastPassAt > 0 ? lastPassAt : now) + terminalBackoffMs(0, retryBackoffMs);
+      if (backoffUntil > now) {
+        return {
+          ...base,
+          exitCode: EXIT_SKIP,
+          reason: 'terminal-backoff',
+          detail: `${stateLabel}; cleanup already requested ${prevTerminalCount} times, final reminder at ${isoAt(backoffUntil)}`,
+          nextWatch: baseline,
+          nextPendingWatch: pendingWatch,
+          nextPendingKey: pendingWatch ? 'terminal' : null,
+          nextPendingCount: pendingWatch ? prevTerminalCount : 0,
+          nextTerminalPassCount: prevTerminalCount,
+          nextTerminalBackoffUntil: backoffUntil,
+        };
+      }
+      return {
+        ...base,
+        exitCode: EXIT_PASS,
+        reason: 'terminal-backoff-attempt',
+        detail: `${stateLabel}; cleanup already attempted ${prevTerminalCount} times and the schedule is still running (final reminder; further checks stay silent unless reopened): notify the user (schedule_notify_current_run) with the schedule ID so it can be paused or stopped manually${emptyPassNote}`,
+        nextWatch: baseline,
+        nextPendingWatch: pendingWatch ?? result.next,
+        nextPendingKey: 'terminal',
+        nextPendingCount: attempt,
+        nextTerminalPassCount: attempt,
+        nextTerminalSilenced: true,
+      };
+    }
     return {
       ...base,
       exitCode: EXIT_PASS,
       reason: 'terminal',
-      detail: snap.merged ? 'merged' : 'closed',
+      detail: `${stateLabel}; attempt=${attempt}/${maxPassAttempts}${emptyPassNote}`,
       nextWatch: baseline,
       nextPendingWatch: pendingWatch ?? result.next,
       nextPendingKey: 'terminal',
-      nextPendingCount: pendingKey === 'terminal' ? pendingCount + 1 : 1,
+      nextPendingCount: attempt,
+      nextTerminalPassCount: attempt,
     };
   }
   if (snap.gate?.requiredChecksUnavailable) {
@@ -1123,10 +1606,15 @@ export function decide({
   if (legacy && previous?.pendingFingerprint) {
     return passPending('upgraded', 'the follow-up check was upgraded while an update was still unacknowledged; look at the PR once', '', 'upgraded', result.next);
   }
+  // 本轮零队列自动入队成功:只由检查通过/bot 评论构成的新事件不再额外唤起模型,推进基线并等待合并队列终态;
+  // 若同轮有人工留言、冲突或队列异常(breaksSettle),仍照常唤起。
+  if (autoMergeEnqueued && result.events.length > 0 && !pendingWatch && !breaksSettle(result.events)) {
+    return skip('auto-enqueued', 'enqueued in merge queue; waiting for queue completion', result.next);
+  }
   // 推送后收齐再叫醒:新提交上要等的 bot reviewer 还没全部给出结果、也没超过收齐窗口时,
   // 只由 bot 与检查产生的新事件先压着(watch 不推进,下一轮连同新到的一起报);人的留言、
   // 合并队列问题和草稿变化不压。已放行未确认的更新照常走重试,不在这里压。
-  if (result.events.length > 0 && !pendingWatch && settle?.open && !breaksSettle(result.events)) {
+  if (result.events.length > 0 && !pendingWatch && settle?.open && !hasAutoMergeNotice && !breaksSettle(result.events)) {
     const kinds = [...new Set(result.events.map((e) => e.kind))];
     return skip(
       'settling',
@@ -1141,16 +1629,51 @@ export function decide({
     && result.events.every((e) => e.kind === 'checks-passed') && isHumanOnlyReviewPending(snap)) {
     return skip('blocked-human', `${humanOnlyReviewDetail(snap)}; only external state changed, confirmed without waking the agent`, result.next);
   }
+  // 模型已显式登记纯人工等待（只等批准或合并，不含被搁置的失败检查/未解线程）且无评审状态或新阻塞变化时，
+  // 后续可选/迟到检查的 checks-passed 直接吸收，不再额外唤起 agent 重复询问合并。
+  if (result.events.length > 0 && !pendingWatch && waiting.wait?.kind === 'human' && !setsAside(waiting.wait)
+    && waiting.changed.length === 0 && result.events.every((e) => e.kind === 'checks-passed') && waitingOnHumans(snap)) {
+    const dueAt = waitDueAt(waiting.wait);
+    return skip(
+      'waiting',
+      `${waiting.wait.kind}: ${waiting.wait.reason}; ${dueAt === null ? 'relevant events only' : `review at ${isoAt(dueAt)}`}; optional check completion absorbed while awaiting human action`,
+      result.next,
+    );
+  }
+  // 同一提交上必需检查此前已通过且 PR 上一轮已处于纯人工等待态（READY / BLOCKED_HUMAN）时，
+  // 迟到的非必需检查（如 CodeQL）通过且无其他事件或 wait 变化，直接吸收不再二次唤起模型。
+  if (result.events.length > 0 && !pendingWatch && !waiting.wait
+    && waiting.changed.length === 0
+    && baseline.headSha === snap.latestCommitOid && baseline.passed === true
+    && waitingOnHumans(previous) && waitingOnHumans(snap)
+    && result.events.every((e) => e.kind === 'checks-passed' && e.required === false)) {
+    return skip(
+      'waiting-human',
+      `verdict=${snap.verdict}; optional check completion absorbed while already awaiting human action`,
+      result.next,
+    );
+  }
   if (result.events.length > 0) {
     const kinds = [...new Set(result.events.map((e) => e.kind))];
-    const reason = result.exhausted ? 'comment-limit' : kinds.length === 1 && kinds[0].startsWith('draft-') ? kinds[0] : 'changed';
-    return passPending(
+    const reason = result.exhausted ? 'comment-limit'
+      : hasAutoMergeNotice ? autoMergeNotice.reason
+        : kinds.length === 1 && kinds[0].startsWith('draft-') ? kinds[0] : 'changed';
+    if (hasAutoMergeNotice) result.next.autoMergeNoticeKey = autoMergeNotice.key;
+    const delivery = passPending(
       reason,
-      `events=[${kinds.join(',')}]; verdict=${snap.verdict}`,
+      `events=[${kinds.join(',')}]; verdict=${snap.verdict}${hasAutoMergeNotice ? `; ${autoMergeNotice.reason}: ${autoMergeNotice.detail}` : ''}`,
       eventReport(result.events, snap, result.exhausted),
       eventKey(result.events),
       result.next,
     );
+    if (delivery.exitCode === EXIT_PASS && kinds.some((kind) => kind === 'checks-failed' || kind === 'checks-finished')
+      && !delivery.detail.includes('schedule_notify_current_run')) {
+      delivery.detail += '; handle the check results; stay silent if you fix and push for CI or wait on an external/baseline fix without a user decision or --wait notice';
+    }
+    return delivery;
+  }
+  if (resumedConflictBackoffSkip) {
+    return skip('retry-backoff', resumedConflictBackoffSkip, result.next);
   }
 
   // 没有新事件:推送、检查在跑、自己的评论这类变化直接并入基线,不唤起 agent。
@@ -1289,12 +1812,20 @@ function promotePending(state, now) {
 }
 
 /** 跑快照。永不 throw:把退出码与输出原样交回,由调用方翻译成协议语义。 */
-function runSnapshot(snapshotPath, repo, number) {
+function runSnapshot(snapshotPath, repo, number, { stateDir = null, env = process.env } = {}) {
   return new Promise((resolve) => {
+    // Preserve the legacy CLI argument contract (`<number> --repo <owner/repo>`) for
+    // older/custom `--snapshot` and `PR_SNAPSHOT_SCRIPT` scripts; pass cache location
+    // via `CINDY_PR_STATE_DIR`, and explicitly strip it in diagnostic read-only runs.
+    const childEnv = { ...env };
+    for (const key of Object.keys(childEnv)) {
+      if (key.toUpperCase() === 'CINDY_PR_STATE_DIR') delete childEnv[key];
+    }
+    if (stateDir) childEnv.CINDY_PR_STATE_DIR = stateDir;
     execFile(
       process.execPath,
       [snapshotPath, String(number), '--repo', repo],
-      { encoding: 'utf8', maxBuffer: SNAPSHOT_MAX_BUFFER },
+      { encoding: 'utf8', maxBuffer: SNAPSHOT_MAX_BUFFER, env: childEnv },
       (err, stdout, stderr) => {
         resolve({
           code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
@@ -1307,45 +1838,95 @@ function runSnapshot(snapshotPath, repo, number) {
   });
 }
 
-/** 低成本探测(pr-snapshot.mjs --probe)。永不 throw;失败时 gate 照常做完整读取。 */
+/** 低成本探测(pr-snapshot.mjs --probe)。永不 throw;除明确限流外失败时 gate 照常做完整读取。 */
 function runProbe(snapshotPath, repo, number) {
   return new Promise((resolve) => {
     execFile(process.execPath, [snapshotPath, String(number), '--repo', repo, '--probe'], { encoding: 'utf8' },
-      (err, stdout, stderr) => resolve({ code: err ? 1 : 0, stdout: stdout ?? '', stderr: stderr ?? '' }));
+      (err, stdout, stderr) => resolve({
+        code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+        stdout: stdout ?? '',
+        stderr: stderr ?? '',
+      }));
   });
+}
+
+function parseProbeValue(value) {
+  return typeof value?.status === 'string' && typeof value?.remarks === 'string'
+    ? { status: value.status, remarks: value.remarks, ...(typeof value.base === 'string' ? { base: value.base } : {}) }
+    : null;
 }
 
 function parseProbe(run) {
   if (run?.code !== 0) return null;
   try {
-    const value = JSON.parse(run.stdout);
-    return typeof value?.status === 'string' && typeof value?.remarks === 'string'
-      ? { status: value.status, remarks: value.remarks, ...(typeof value.base === 'string' ? { base: value.base } : {}) } : null;
+    return parseProbeValue(JSON.parse(run.stdout));
   } catch {
     return null;
   }
 }
 
 /**
+ * Compare two probe status strings. Whenever the base branch advances, GitHub briefly reports
+ * `mergeable=UNKNOWN` while recalculating mergeability. If every other status field matches and
+ * the previous full read already had a known mergeable state (`MERGEABLE` or `CONFLICTING`),
+ * treat transient `UNKNOWN` as unchanged so base churn does not force full 4-call snapshots.
+ * Real transitions (`MERGEABLE` <-> `CONFLICTING`, or `UNKNOWN` -> known) still mismatch.
+ */
+function probeStatusMatches(previousStatus, currentStatus) {
+  if (previousStatus === currentStatus) return true;
+  const prevParts = String(previousStatus ?? '').split(' ');
+  const currParts = String(currentStatus ?? '').split(' ');
+  if (prevParts.length < 4 || prevParts.length !== currParts.length) return false;
+  if (currParts[2] !== 'UNKNOWN') return false;
+  if (prevParts[2] !== 'MERGEABLE' && prevParts[2] !== 'CONFLICTING') return false;
+  return prevParts.every((part, i) => i === 2 || part === currParts[i]);
+}
+
+/**
+ * 仅凭上次状态与当前时间即可确定必须做完整快照的场景:此时不必白跑一次 --probe。
+ * 包括未确认放行、检查在跑/合并态未知、终态、收齐窗口未闭、defer/wait/无检查/保底巡检已到点。
+ */
+export function mustFullReadBeforeProbe(previous, now, maxSilenceMs = DEFAULT_MAX_SILENCE_HOURS * 3_600_000) {
+  if (!previous?.watch) return false;
+  if (previous.pendingWatch || previous.inFlight || previous.merged || previous.closed) return true;
+  // After --resume on a conflicting head, verify the next snapshot in full once due
+  // so --probe cannot silently skip an unchanged CONFLICTING head.
+  if (previous.resumedConflictHead && (Number(previous.resumedConflictBackoffUntil) || 0) <= now) return true;
+  // News is being held until the bots answer: read in full each time so the hold ends at its deadline.
+  if ((Number(previous.settleUntil) || 0) > 0) return true;
+  if ((Number(previous.nextAllowAt) || 0) > 0 && now >= Number(previous.nextAllowAt)) return true;
+  if (waitIsDue(previous.wait, now)) return true;
+  const awaited = previous.watch.checksAwaitedSince ? Date.parse(previous.watch.checksAwaitedSince) : NaN;
+  if (Number.isFinite(awaited) && now - awaited >= NO_CHECKS_MS) return true;
+  // Mirror decide(): when silence-guard is suppressed (active non-due wait/defer or human-only wait),
+  // do not discard a matching probe and force a full snapshot on every tick.
+  if (previous.wait || (Number(previous.nextAllowAt) || 0) > now || previous.humanOnlyPending === true || waitingOnHumans(previous)) {
+    return false;
+  }
+  const silenceAnchor = silenceAnchorOf(previous);
+  return silenceAnchor > 0 && now - silenceAnchor >= maxSilenceMs;
+}
+
+/** 本轮是否存在走 --probe 跳过完整快照的可能(未检查实际 probe 结果前)。 */
+export function canSkipWithProbe(previous, now, maxSilenceMs = DEFAULT_MAX_SILENCE_HOURS * 3_600_000) {
+  if (!previous?.watch || !previous.probe) return false;
+  if (mustFullReadBeforeProbe(previous, now, maxSilenceMs)) return false;
+  if (!(now - (Number(previous.lastFullReadAt) || 0) < FULL_REREAD_MS)) return false;
+  return true;
+}
+
+/**
  * 探测结果与上次完整读取时一致、且没有必须完整读取的理由时,本轮直接跳过。必须完整读取:
- * 还有未确认的放行、上次读到检查在跑或合并态未知、已合并/关闭、超过 30 分钟没完整读过、
+ * 还有未确认的放行、上次读到检查在跑或合并态未知、已合并/关闭、超过 2 小时没完整读过、
  * 新 head 等检查的期限到了、保底巡检到点。
  */
 export function probeAllowsSkip(previous, probe, now, maxSilenceMs = DEFAULT_MAX_SILENCE_HOURS * 3_600_000) {
-  if (!probe || !previous?.watch || !previous.probe) return false;
-  if (probe.status !== previous.probe.status || probe.remarks !== previous.probe.remarks) return false;
-  // 检查失败期间 base 前进要报,探测看到 base 变了就完整读取。
-  if (previous.watch.baseSha && probe.base && probe.base !== previous.watch.baseSha) return false;
-  if (previous.pendingWatch || previous.inFlight || previous.merged || previous.closed) return false;
-  // News is being held until the bots answer: read in full each time so the hold ends at its deadline.
-  if ((Number(previous.settleUntil) || 0) > 0) return false;
-  if ((Number(previous.nextAllowAt) || 0) > 0 && now >= Number(previous.nextAllowAt)) return false;
-  if (waitIsDue(previous.wait, now)) return false;
-  if (!(now - (Number(previous.lastFullReadAt) || 0) < FULL_REREAD_MS)) return false;
-  const awaited = previous.watch.checksAwaitedSince ? Date.parse(previous.watch.checksAwaitedSince) : NaN;
-  if (Number.isFinite(awaited) && now - awaited >= NO_CHECKS_MS) return false;
-  const silenceAnchor = silenceAnchorOf(previous);
-  return !(silenceAnchor > 0 && now - silenceAnchor >= maxSilenceMs);
+  if (!probe || !canSkipWithProbe(previous, now, maxSilenceMs)) return false;
+  if (!probeStatusMatches(previous.probe.status, probe.status) || probe.remarks !== previous.probe.remarks) return false;
+  // 检查失败期间 base 前进要报,探测看到 base 变了就完整读取;
+  // 但若显式 wait 已覆盖全部失败检查(且 baseline wait 已记录首次基线移动),后续 base 前进会被吸收。
+  if (previous.watch.baseSha && probe.base && probe.base !== previous.watch.baseSha && !waitAbsorbsBase(previous)) return false;
+  return true;
 }
 
 const FINISH_HINT = 'Finish: blocked → --wait <plan.json>; handled/pushed → --resume <reason>; clear → --ack. See references/follow-up.md.';
@@ -1365,26 +1946,43 @@ function emit(args, payload, out = (text) => process.stdout.write(text)) {
   );
 }
 
-// gh auth status prints recovery suggestions even when it cannot reach GitHub.
+const NETWORK_DIAGNOSIS_RE =
+  /\b(?:no route to host|network is unreachable|network is down|host is down|connection refused|connection reset(?: by peer)?|software caused connection abort|broken pipe|cannot assign requested address|proxyconnect tcp|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EHOSTDOWN|ECONNREFUSED|ECONNRESET|ECONNABORTED|EPIPE|ERR_INTERNET_DISCONNECTED|ERR_NETWORK_CHANGED|ERR_CONNECTION_(?:REFUSED|RESET|CLOSED|ABORTED))\b|(?:dial tcp|read tcp|write tcp|tls:|https?:\/\/api\.github\.com)[^\n]*:\s*(?:unexpected )?EOF\b/i;
+
+const SNAPSHOT_WRAPPER_LINE_RE = /^(?:\[pr-snapshot\]\s*)?Command failed:\s*/i;
+
+// gh CLI auth failures may print recovery suggestions even when it cannot reach GitHub.
 function snapshotDiagnosis(stderr) {
-  const explicitRateLimit = /\[gh-rate-limit\]|HTTP 429\b/i.test(stderr);
-  const dns = /\blookup ([\w.-]+)(?::\d+)?[^\n]*(?:no such host|server misbehaving|i\/o timeout|context deadline exceeded)|\b(?:ENOTFOUND|EAI_AGAIN) ([\w.-]+)/i.exec(stderr);
+  const raw = String(stderr ?? '');
+  const lines = raw.trim().split(/\r?\n/).map(line => line.trim())
+    .filter(line => line && !/^-?\s*To (?:re-authenticate|forget about this account)/i.test(line));
+  const detailLines = lines.filter(line => !SNAPSHOT_WRAPPER_LINE_RE.test(line));
+  const candidateLines = detailLines.length > 0 ? detailLines : lines;
+
+  const explicitRateLimit = /\[gh-rate-limit\]|HTTP 429\b/i.test(raw);
+  const dns = /\blookup ([\w.-]+)(?::\d+)?[^\n]*(?:no such host|server misbehaving|i\/o timeout|context deadline exceeded)|\b(?:ENOTFOUND|EAI_AGAIN) ([\w.-]+)/i.exec(raw);
   if (dns && !explicitRateLimit) {
     const host = dns[1] || dns[2];
     return { kind: 'dns', host, summary: `DNS lookup failed for ${host}` };
   }
-  if (explicitRateLimit || /rate limit/i.test(stderr)) {
+  if (explicitRateLimit || /rate limit/i.test(raw)) {
     return { kind: 'rate-limit', summary: 'GitHub API rate limit reached' };
   }
-  if (/i\/o timeout|timed? ?out|context deadline exceeded/i.test(stderr)) {
+  if (/i\/o timeout|timed? ?out|context deadline exceeded/i.test(raw)) {
     return { kind: 'timeout', summary: 'Connection to GitHub timed out' };
   }
-  if (/HTTP 401\b|bad credentials|token[^\n]* is invalid|not logged into any GitHub hosts|authentication required/i.test(stderr)) {
+  const networkLine = candidateLines.findLast(line => NETWORK_DIAGNOSIS_RE.test(line));
+  if (networkLine) {
+    const concise = networkLine.replace(/^(?:Get|Post|Put|Patch|Delete|Head)\s+"https?:\/\/[^"]+":\s*/i, '');
+    return {
+      kind: 'network',
+      summary: `Network error reaching GitHub: ${concise || networkLine}`.slice(0, 200),
+    };
+  }
+  if (/HTTP 401\b|bad credentials|token[^\n]* is invalid|not logged into any(?: GitHub)? hosts|no oauth token found|gh auth login|populate the GH_TOKEN|authentication required|requires authentication/i.test(raw)) {
     return { kind: 'auth', summary: 'GitHub sign-in required' };
   }
-  const lines = stderr.trim().split(/\r?\n/).map(line => line.trim())
-    .filter(line => line && !/^-?\s*To (?:re-authenticate|forget about this account)/i.test(line));
-  const summary = lines.findLast(line => /\b(?:error|failed|fatal)\b/i.test(line)) ?? lines.at(-1);
+  const summary = candidateLines.findLast(line => /\b(?:error|failed|fatal)\b/i.test(line)) ?? candidateLines.at(-1);
   return { kind: 'unknown', summary: summary?.slice(0, 200) || 'PR snapshot failed' };
 }
 
@@ -1392,7 +1990,7 @@ function snapshotDiagnosis(stderr) {
 export function snapshotFailurePlan(run, previous, now, threshold = DEFAULT_MAX_SNAPSHOT_FAILURES) {
   const diagnosis = snapshotDiagnosis(run.stderr);
   const rateLimited = diagnosis.kind === 'rate-limit';
-  const networkFailure = diagnosis.kind === 'dns' || diagnosis.kind === 'timeout';
+  const networkFailure = diagnosis.kind === 'dns' || diagnosis.kind === 'timeout' || diagnosis.kind === 'network';
   const normalized = rateLimited ? 'rate-limit' : run.stderr.trim().split('\n').slice(-3).join(' ')
     .replace(/\b\d{4}-\d{2}-\d{2}T\S+/g, '<time>')
     .replace(/\b(?:request|trace)[-_ ]?id[=: ]+\S+/gi, 'request-id=<id>');
@@ -1404,6 +2002,8 @@ export function snapshotFailurePlan(run, previous, now, threshold = DEFAULT_MAX_
     .filter(([, at]) => Number.isFinite(at) && at > now - 24 * 60 * 60_000));
   const alreadyReported = Number(reports[fingerprint]) > now - 24 * 60 * 60_000;
   const retryAt = Number(/\[gh-rate-limit\] retryAt=(\d+)/.exec(run.stderr)?.[1]);
+  const rawBucket = /\[gh-rate-limit\] retryAt=\d+\s+bucket=(graphql|rest)\b/i.exec(run.stderr)?.[1]?.toLowerCase();
+  const rateLimitBucket = rawBucket === 'rest' ? 'rest' : 'graphql';
   const scheduledRetry = Number(previous?.snapshotFailureBackoffUntil) || 0;
   let until = eligible ? (rateLimited && retryAt > now ? retryAt + 1000 : now + 30 * 60_000) : 0;
   let watchRetryAt;
@@ -1415,21 +2015,70 @@ export function snapshotFailurePlan(run, previous, now, threshold = DEFAULT_MAX_
   }
   const block = eligible && !alreadyReported;
   if (block) reports[fingerprint] = now;
-  return { diagnosis, failures, fingerprint, rateLimited, block, until, watchRetryAt, reports: Object.fromEntries(Object.entries(reports).slice(-8)) };
+  return { diagnosis, failures, fingerprint, rateLimited, rateLimitBucket, block, until, watchRetryAt, reports: Object.fromEntries(Object.entries(reports).slice(-8)) };
 }
 
-async function gateMain(argv, ctx) {
-  const { env, out, err } = ctx;
-  const args = parseArgs(argv, env);
+async function gateMain(args, ctx) {
+  const { env, out, err, nodeMajor } = ctx;
+  const emitPrecheckOk = () => out(`CINDY_PRECHECK_OK\nCINDY_PR_NODE=${nodeMajor}\n`);
   if (args.help) {
     usage(err);
     return EXIT_PASS;
   }
 
   const file = stateFilePath(args.stateDir, args.repo, args.number);
-  adoptLegacyStateFile(args.stateDir, args.repo, args.number, file);
   const now = ctx.now();
 
+  // Same diagnosed failure on the same PR, across all heads and follow-up restarts.
+  // Exclusive creation prevents two callers from both consuming its one attempt.
+  // Distinct diagnoses share two fixed exclusive slots for the immutable PR ID.
+  // Keep receipts in durable user data, independently of observation cache.
+  // Never refund or prune this sentinel with the
+  // observation/trace state: an interrupted push may already have reached GitHub.
+  // This is a budget receipt only; the agent must read live plugin preferences and
+  // establish every safety condition in references/ci-retry.md before any Git write.
+  if (args.ciRetryRequested) {
+    // Parent directory confirmation is not a receipt-file flush capability probe.
+    // Keep status read-only and report whether returned receipt evidence was
+    // actually flushed; the reservation itself must flush before any Git write.
+    ciRetryReceiptIO.confirmParent(args.ciRetryDir);
+    // The Agent verifies this serialization and its historical identity scope
+    // against GitHub before invoking the CLI; ID migration is not a new budget.
+    // Preserve previous outcomes even when this invocation's diagnosis is invalid.
+    adoptCiRetryEvidence(args.ciRetryDir, args.ciRetryId);
+    const failure = readCiRetryFailure(args.ciRetryFailure);
+    if (args.reserveCiRetry) {
+      const claim = claimCiRetrySlot(args.ciRetryDir, { prNodeId: args.ciRetryId, failure, sourceHead: args.reserveCiRetry, reservedAt: now });
+      if (!claim.created) throw new Error('CI repush budget already consumed for this failure on this PR; verify the previous outcome, do not amend or push again');
+    }
+    // Malformed or unreadable evidence fails closed. Never reinterpret it as unused.
+    const slots = readCiRetrySlots(args.ciRetryDir, args.ciRetryId);
+    const reservation = slots.find(value => value && JSON.stringify(value.failure) === JSON.stringify(failure)) ?? null;
+    const consumed = slots.filter(Boolean).length;
+    emit(args, {
+      exitCode: EXIT_PASS, repo: args.repo, number: args.number,
+      reason: args.reserveCiRetry ? 'ci-retry-reserved' : 'ci-retry-status',
+      detail: !args.reserveCiRetry && consumed === 0
+        ? 'Budget only: quota is unused, but receipt-file flush has not been confirmed. A successful reservation must confirm its file flush before any Git write. Read live pr_follow_settings and follow references/ci-retry.md.'
+        : !args.reserveCiRetry && consumed === CI_RETRY_PR_LIMIT
+        ? 'PR total limit of 2 consumed. Stop and report; no new amend or push regardless of diagnosis. Verify any previous outcome.'
+        : 'Budget only, not authorization. Read live pr_follow_settings and follow references/ci-retry.md before Git writes.',
+      available: reservation === null && consumed < CI_RETRY_PR_LIMIT,
+      // A validated stored slot was read through the flushing I/O boundary.
+      // This does not promise that a future new-slot write will succeed.
+      receipt_flush_confirmed: consumed > 0,
+      pr_limit: CI_RETRY_PR_LIMIT, pr_consumed: consumed, pr_remaining: CI_RETRY_PR_LIMIT - consumed,
+      reservation, reservation_only: true,
+    }, out);
+    return EXIT_PASS;
+  }
+
+  const trigger = await ctx.readTrigger();
+  // Host previews leave follow-up observations and trace unchanged. Explicit
+  // quota-only CLI commands above retain their separate early-return path.
+  const diagnostic = trigger?.kind === 'diagnostic';
+  if (!diagnostic) adoptLegacyStateFile(args.stateDir, args.repo, args.number, file);
+  const persist = diagnostic ? () => {} : writeState;
   // --last-result:只读最近一轮普通 gate 的实际结果。preRunHook 本身只负责 run/skip；
   // 被 run 唤起的 AI 再结合这份 reason/detail/report 与 fresh snapshot 自主决定是否通知。
   if (args.lastResult) {
@@ -1479,6 +2128,7 @@ async function gateMain(argv, ctx) {
 
   // Finish commands are local: validate before acknowledging or changing any wait.
   if (args.ack || args.deferMinutes !== undefined || args.waitFile || args.resumeReason) {
+    if (diagnostic) throw new Error('A diagnostic hook cannot acknowledge or replace a real follow-up wait.');
     const previous = readState(file) ?? {};
     const facts = previous.pendingWatch?.waitFacts ?? previous.watch?.waitFacts;
     if (!args.waitFile && !args.resumeReason) {
@@ -1491,16 +2141,42 @@ async function gateMain(argv, ctx) {
     const wait = args.waitFile ? makeWait(JSON.parse(fs.readFileSync(args.waitFile, 'utf8')),
       facts, now, previous.wait) : null;
     let next = promotePending(previous, now);
+    const acknowledgedHead = next.watch?.headSha ?? facts?.headSha ?? previous.headOid ?? null;
+    const conflictAtResume = Boolean(
+      args.resumeReason && acknowledgedHead
+      && (next.watch?.conflicting || facts?.blockers?.includes('merge_conflict')),
+    );
     if (args.resumeReason) {
       delete next.wait;
       delete next.nextAllowAt;
+      if (conflictAtResume) {
+        const sameHead = previous.resumedConflictHead === acknowledgedHead;
+        const count = sameHead ? (Number(previous.resumedConflictCount) || 0) + 1 : 1;
+        next.resumedConflictHead = acknowledgedHead;
+        next.resumedConflictCount = count;
+        if (count >= 2) {
+          next.resumedConflictBackoffUntil = now + args.retryBackoffMs;
+        } else {
+          delete next.resumedConflictBackoffUntil;
+        }
+      } else {
+        delete next.resumedConflictHead;
+        delete next.resumedConflictCount;
+        delete next.resumedConflictBackoffUntil;
+      }
     }
     if (wait) {
       next.wait = wait;
       delete next.nextAllowAt;
+      delete next.resumedConflictHead;
+      delete next.resumedConflictCount;
+      delete next.resumedConflictBackoffUntil;
     }
     let detail = next.watch ? `confirmed head=${String(next.watch.headSha ?? 'none').slice(0, 7)}` : 'confirmed';
     if (args.resumeReason) detail += `; ${args.resumeReason}`;
+    if (conflictAtResume) {
+      detail += '; merge_conflict still requires a new pushed commit (next check will re-wake if head has not moved)';
+    }
     if (args.deferMinutes !== undefined) {
       // defer 隐含 ack,并约定到点再唤起一次;期间新事件照常唤起。
       // deferredHeadOid:当前 head 已用掉一次等待额度(回合制机判依据),head 一变由普通轮清掉。
@@ -1514,16 +2190,22 @@ async function gateMain(argv, ctx) {
       detail += ` nextAllowAt=${new Date(nextAllowAt).toISOString()}`;
     }
     const notice = waitNotice(wait, now);
+    const uncovered = wait?.kind === 'baseline'
+      ? uncoveredFailedChecks(wait.checks, facts).map((c) => (c.workflowName ? `${c.workflowName} / ${c.name}` : c.name))
+      : [];
     if (wait && waitDueAt(wait) !== null) detail += `; review at ${isoAt(waitDueAt(wait))}`;
     if (wait && Number.isInteger(wait.step)) {
       detail += ` (backoff step ${wait.step + 1}/${BACKOFF_STEPS_MIN.length}; the same blocker on this head waits longer each renewal, up to ${BACKOFF_STEPS_MIN.at(-1) / 60} h)`;
+    }
+    if (uncovered.length > 0) {
+      detail += `; warning: uncovered failing check(s) [${uncovered.join(', ')}] will still wake on base-branch moves`;
     }
     if (notice === 'entered') {
       detail += '; tell the user now who has to act and what exactly they have to do (in a background round also schedule_notify_current_run)';
     } else if (notice === 'reminder') {
       detail += `; still waiting for human action after ${formatDuration(now - wait.since)}: state progress and the blocker; if the user must decide, ask for that specific decision again with a recommendation (in a background round also schedule_notify_current_run)`;
     }
-    writeState(file, next);
+    persist(file, next);
     emit(args, {
       exitCode: EXIT_PASS,
       repo: args.repo,
@@ -1531,6 +2213,7 @@ async function gateMain(argv, ctx) {
       reason: wait ? 'wait-set' : args.resumeReason ? 'resumed' : args.deferMinutes !== undefined ? 'defer-set' : 'acked',
       detail,
       ...(wait ? { wait } : {}),
+      ...(uncovered.length > 0 ? { uncoveredFailedChecks: uncovered } : {}),
       ...(notice ? { notice } : {}),
     }, out);
     return EXIT_PASS;
@@ -1541,54 +2224,186 @@ async function gateMain(argv, ctx) {
     throw new Error(`snapshot script not found: ${args.snapshot}`);
   }
 
-  const previous = readState(file);
+  let previous = readState(file);
+  // The first hook of a newly created schedule must not inherit the old follower's
+  // acknowledged failures or waits after the user stopped and started following again.
+  // A deferred first run can execute the hook several times; keep the ID so retries
+  // use the ordinary pending-watch protocol instead of resetting on every attempt.
+  const newFollow = Boolean(trigger?.firstScheduleId && previous?.followStartId !== trigger.firstScheduleId);
+  if (newFollow) {
+    // Retain only PR-level facts and actual API retry evidence, not the old
+    // owner's deliveries, acknowledgements, pacing or suppression markers.
+    // New notification fields must not silently inherit an old owner's state.
+    const facts = ['headOid', 'roundCount', 'reviewersSeen', 'deferredHeadOid',
+      'initialAdditions', 'headSeenAt', 'reviewerBots', 'reviewerBotsVersion', 'reviewerCheckAppBots', 'lastKnownConflicting',
+      'currentFingerprint', 'fingerprintFields', 'lastChangeAt', 'inventoryFailures',
+      'consecutiveSnapshotFailures', 'lastSnapshotFailureAt', 'snapshotFailureFingerprint',
+      'snapshotFailureSummary', 'snapshotFailureBackoffUntil', 'snapshotWatchRetryAt',
+      'autoMergeAttempt', 'autoMergeAttempts', 'autoMergeRevokePending'];
+    // The 1.5.35 cache stored the failure reason only in lastResult.
+    if (previous?.lastResult?.reason === 'snapshot-failed') facts.push('lastResult');
+    // CI having existed is a PR fact, not an acknowledgement. Prefer the
+    // last observed (possibly unacknowledged) head. When its missing-CI
+    // notice still awaits acknowledgement, its original timer is in watch.
+    const observed = previous?.pendingWatch ?? previous?.watch;
+    const everHadChecks = Boolean(observed?.everHadChecks || previous?.watch?.everHadChecks);
+    const awaited = observed?.checksAwaitedSince ??
+      (observed?.noChecksReminded && observed.headSha === previous?.watch?.headSha
+        ? previous.watch.checksAwaitedSince : null);
+    previous = { ...Object.fromEntries(Object.entries(previous ?? {}).filter(([key]) => facts.includes(key))),
+      followStartId: trigger.firstScheduleId,
+      // Keep the clock only for its original head. If the old notice was
+      // confirmed (clock consumed), the new owner can start a fresh clock.
+      ...(everHadChecks ? { watch: { everHadChecks, headSha: awaited ? observed.headSha : null,
+        checksAwaitedSince: awaited ?? null } } : {}) };
+    persist(file, previous);
+  }
   const backoffUntil = Number(previous?.snapshotFailureBackoffUntil) || 0;
   const backingOff = backoffUntil > now;
+  if (newFollow && backingOff) {
+    // Notify the new owner of the previous failure without touching GitHub
+    // before the actual retry deadline. The same outage is deduplicated again.
+    const inheritedReason = previous.snapshotFailureSummary ||
+      (previous.lastResult?.reason === 'snapshot-failed' && previous.lastResult.detail) || 'Previous PR snapshot failed';
+    const detail = `${inheritedReason}; retry at ${new Date(backoffUntil).toISOString()}`;
+    const lastResult = { decision: 'block', exitCode: EXIT_BLOCK, reason: 'snapshot-failed', detail, checkedAt: now };
+    const reports = previous.snapshotFailureFingerprint ? { [previous.snapshotFailureFingerprint]: now } : {};
+    persist(file, { ...previous, snapshotFailureReports: reports, lastDecision: 'block',
+      lastDecisionReason: lastResult.reason, lastResult });
+    throw new Error(detail);
+  }
   const watchRetryDue = Number.isFinite(previous?.snapshotWatchRetryAt) && previous.snapshotWatchRetryAt <= now;
-  const hookTrigger = backingOff && !watchRetryDue ? null : await ctx.readTrigger();
+  const hookTrigger = backingOff && !watchRetryDue ? null : trigger;
   if (backingOff && hookTrigger?.source !== 'pr-status') {
     const detail = `nextProbeAt=${new Date(backoffUntil).toISOString()}`;
     const lastResult = { decision: 'skip', exitCode: EXIT_SKIP, reason: 'snapshot-failure-backoff', detail, checkedAt: now };
-    writeState(file, { ...previous, lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult });
+    persist(file, { ...previous, lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult });
     emit(args, { ...lastResult, repo: args.repo, number: args.number }, out);
     return EXIT_SKIP;
   }
-  // 宿主看到这个 PR 的状态变了而提前触发的一轮:不看节奏,也不做探测(宿主已经知道有变化)。
-  const triggered = args.triggered || (hookTrigger?.kind === 'watch');
+  // 同一账号下任一 PR 触发 GitHub 限流后,其余 PR(含 pr-status 提前触发)在重置前直接静默跳过,
+  // 不消耗剩余配额也不重复抛 exit 1 报警。
+  const sharedRateLimit = diagnostic ? null : readSharedRateLimit(args.stateDir, now);
+  if (sharedRateLimit) {
+    const detail = `shared GitHub rate limit; nextProbeAt=${isoAt(sharedRateLimit.until)}`;
+    const lastResult = { decision: 'skip', exitCode: EXIT_SKIP, reason: 'snapshot-failure-backoff', detail, checkedAt: now };
+    persist(file, { ...(previous ?? {}), lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult });
+    emit(args, { ...lastResult, repo: args.repo, number: args.number }, out);
+    return EXIT_SKIP;
+  }
+  const isReconcileWatch = hookTrigger?.kind === 'watch' && hookTrigger?.reason === 'reconcile';
+  const settledBaseline = isSettledBaselineWait(previous);
+  const targetedWait = Boolean(previous?.wait)
+    && ((previous.wait.threads?.length ?? 0) > 0
+      || ((previous.wait.checks?.length ?? 0) > 0 && !settledBaseline));
+  // 宿主看到这个 PR 的状态变了而提前触发的一轮:不看节奏;明确状态变化直接完整读取,
+  // 但 overflow/重连补查 (reason='reconcile') 先走轻量 --probe 验证是否真有评论或状态变化,
+  // 避免未变化的 PR 在补查扫表时反复拉全量快照。
+  const triggered = args.triggered || (hookTrigger?.kind === 'watch') || newFollow || diagnostic;
   // Neither an idle tick nor an unchanged summary proves that a failed snapshot recovered.
   const recovering = previous?.consecutiveSnapshotFailures > 0;
+  let autoMergePolicy = diagnostic ? null : readAutoMergePolicy(args.stateDir);
+  const autoMergeProbeBypass = shouldBypassProbeForAutoMerge(previous, autoMergePolicy, {
+    repo: args.repo,
+    number: args.number,
+  });
   // 按阶段决定这一轮要不要看:不到时间就直接跳过,不调用 GitHub,也不改状态。
   const scheduledRetryDue = backoffUntil > 0 && !backingOff;
-  if (args.pacing && !scheduledRetryDue) {
-    const pace = pacingDue(previous, now, { triggered });
+  if (args.pacing && !scheduledRetryDue && !autoMergeProbeBypass) {
+    const pace = pacingDue(previous, now, { triggered, minPassSpacingMs: args.minPassSpacingMs });
     if (!pace.due) {
       emit(args, {
         exitCode: EXIT_SKIP,
         repo: args.repo,
         number: args.number,
         reason: 'not-due',
-        detail: `pace=${pace.pace}; next look at ${isoAt(pace.nextAt)}`,
+        detail: pace.nextAt ? `pace=${pace.pace}; next look at ${isoAt(pace.nextAt)}` : `pace=${pace.pace}`,
       }, out);
-      if (!args.json && !recovering) out('CINDY_PRECHECK_OK\n');
+      if (!args.json && !recovering) emitPrecheckOk();
       return EXIT_SKIP;
     }
   }
   // 先问一句「有没有变」:一个很小的查询,与上次完整读取时一致就不做三四个接口的完整读取。
   // Counts alone cannot reveal a named check's rerun or a thread being resolved/replied to.
   // While explicitly waiting on those items, inspect them each tick rather than waiting 30 minutes.
-  const targetedWait = previous?.wait && (previous.wait.checks.length > 0 || previous.wait.threads.length > 0);
-  const probe = triggered || targetedWait || recovering ? null : parseProbe(await ctx.runProbe(args.snapshot, args.repo, args.number));
-  if (!triggered && probeAllowsSkip(previous, probe, now, args.maxSilenceMs)) {
+  // Settled baseline waits (all failed checks finished, no named threads) wait on a base-branch fix
+  // rather than a rerun on the old head, so they can use the lightweight probe between 30m full reads.
+  // Also skip the probe whenever state already forces a full snapshot (except when a legacy snapshot
+  // without embedded `snap.probe` still needs the probe solely to refresh the probe baseline).
+  // A merged PR on GitHub is irreversible: once merged is already persisted, evaluate the
+  // terminal cleanup / backoff / silence state machine locally with zero GitHub API calls.
+  const mergedLocalBypass = Boolean(previous?.merged === true && !diagnostic && !newFollow && !recovering);
+  const skipProbe = mergedLocalBypass || args.triggered || newFollow || diagnostic || autoMergeProbeBypass
+    || (hookTrigger?.kind === 'watch' && !isReconcileWatch)
+    || targetedWait || recovering
+    || mustFullReadBeforeProbe(previous, now, args.maxSilenceMs)
+    || (Boolean(previous?.snapshotProvidesProbe) && !canSkipWithProbe(previous, now, args.maxSilenceMs));
+  const probeRun = skipProbe ? null : await ctx.runProbe(args.snapshot, args.repo, args.number);
+  const probe = parseProbe(probeRun);
+  if (!skipProbe && probeAllowsSkip(previous, probe, now, args.maxSilenceMs)) {
     const lastResult = { decision: 'skip', exitCode: EXIT_SKIP, reason: 'unchanged', detail: 'probe matches the last full read', checkedAt: now };
-    writeState(file, { ...previous, lastProbeAt: now, lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult });
+    persist(file, { ...previous, lastProbeAt: now, lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult });
     emit(args, { ...lastResult, repo: args.repo, number: args.number }, out);
-    if (!args.json) out('CINDY_PRECHECK_OK\n');
+    if (!args.json) emitPrecheckOk();
     return EXIT_SKIP;
   }
-  const run = await ctx.runSnapshot(args.snapshot, args.repo, args.number);
+  // An explicit GitHub rate limit on the probe must enter the existing backoff path immediately
+  // without issuing a second (full snapshot) set of API calls while already rate-limited.
+  const probeRateLimited = Boolean(
+    probeRun && probeRun.code !== 0 && snapshotDiagnosis(String(probeRun.stderr ?? '')).kind === 'rate-limit',
+  );
+  if (!mergedLocalBypass && !probeRateLimited && !diagnostic) {
+    const sharedRestLimit = readSharedRateLimit(args.stateDir, now, 'rest');
+    if (sharedRestLimit) {
+      const detail = `shared GitHub REST rate limit; nextProbeAt=${isoAt(sharedRestLimit.until)}`;
+      const lastResult = { decision: 'skip', exitCode: EXIT_SKIP, reason: 'snapshot-failure-backoff', detail, checkedAt: now };
+      persist(file, { ...(previous ?? {}), lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult });
+      emit(args, { ...lastResult, repo: args.repo, number: args.number }, out);
+      return EXIT_SKIP;
+    }
+  }
+  const syntheticMergedSnap = mergedLocalBypass
+    ? {
+        fetchedAt: new Date(now).toISOString(),
+        repo: args.repo,
+        number: args.number,
+        url: previous.url || `https://github.com/${args.repo}/pull/${args.number}`,
+        state: 'MERGED',
+        closed: true,
+        merged: true,
+        isDraft: false,
+        latestCommitOid: previous.headOid || previous.watch?.headSha || null,
+        verdict: 'MERGED_CLEANUP_READY',
+        blockers: [],
+        checks: [],
+        checksSummary: {
+          total: 0, totalCount: 0, pending: 0, failed: 0, actionRequired: 0,
+          unavailable: false, truncated: false, pendingRuns: [], failingRuns: [], actionRequiredRuns: [],
+        },
+        reviewThreads: {
+          totalCount: 0, fetchedCount: 0, unresolvedCount: 0, activeUnresolvedCount: 0,
+          outdatedUnresolvedCount: 0, rawUnresolvedCount: 0, truncated: false, commentsOmitted: 0, nodes: [],
+        },
+        reviews: [],
+        comments: [],
+        reactions: [],
+        gate: {
+          verdict: 'MERGED_CLEANUP_READY', requiredChecksUnavailable: false,
+          truncated: false, reviewThreadsTruncated: false, checksTruncated: false,
+        },
+      }
+    : null;
+  const run = mergedLocalBypass
+    ? { code: 0, stdout: '', stderr: '' }
+    : probeRateLimited
+      ? { code: probeRun.code, stdout: '', stderr: String(probeRun.stderr ?? '') }
+      : await ctx.runSnapshot(args.snapshot, args.repo, args.number, {
+          stateDir: diagnostic ? null : args.stateDir,
+          env,
+        });
 
-  let snap = null;
-  if (run.code === 0) {
+  let snap = syntheticMergedSnap;
+  if (!snap && run.code === 0) {
     try {
       snap = JSON.parse(run.stdout);
     } catch (err) {
@@ -1602,34 +2417,56 @@ async function gateMain(argv, ctx) {
     const plan = snapshotFailurePlan(run, previous, now, args.maxSnapshotFailures);
     const { failures } = plan;
     const { summary, ...cause } = plan.diagnosis;
-    const detail = `${summary}; snapshotExit=${run.code} failures=${failures}/${args.maxSnapshotFailures}`;
-    writeState(file, {
+    let effectiveUntil = plan.until;
+    let shouldBlock = plan.block;
+    let sharedSuppressed = false;
+    if (plan.rateLimited && !diagnostic) {
+      const sharedClaim = await claimSharedRateLimit(
+        args.stateDir,
+        { until: plan.until, bucket: plan.rateLimitBucket, reportedBy: `${args.repo}#${args.number}`, summary },
+        now,
+      );
+      effectiveUntil = Math.max(plan.until, sharedClaim.until);
+      if (!sharedClaim.claimed) {
+        shouldBlock = false;
+        sharedSuppressed = true;
+      }
+    }
+    const reports = shouldBlock ? plan.reports : (previous?.snapshotFailureReports ?? {});
+    const detail = sharedSuppressed
+      ? `${summary}; shared rate-limit backoff already active, nextProbeAt=${isoAt(effectiveUntil)}`
+      : `${summary}; snapshotExit=${run.code} failures=${failures}/${args.maxSnapshotFailures}`;
+    persist(file, {
       ...(previous ?? {}),
       consecutiveSnapshotFailures: failures,
       lastSnapshotFailureAt: now,
       snapshotFailureFingerprint: plan.fingerprint,
-      snapshotFailureBackoffUntil: plan.until,
+      snapshotFailureSummary: summary,
+      snapshotFailureBackoffUntil: effectiveUntil,
       snapshotWatchRetryAt: plan.watchRetryAt,
-      snapshotFailureReports: plan.reports,
-      lastDecision: plan.block ? 'block' : 'skip',
-      lastDecisionReason: 'snapshot-failed',
+      snapshotFailureReports: reports,
+      lastDecision: shouldBlock ? 'block' : 'skip',
+      lastDecisionReason: sharedSuppressed ? 'snapshot-failure-backoff' : 'snapshot-failed',
       lastResult: {
-        decision: plan.block ? 'block' : 'skip',
-        exitCode: plan.block ? EXIT_BLOCK : EXIT_SKIP,
-        reason: 'snapshot-failed',
+        decision: shouldBlock ? 'block' : 'skip',
+        exitCode: shouldBlock ? EXIT_BLOCK : EXIT_SKIP,
+        reason: sharedSuppressed ? 'snapshot-failure-backoff' : 'snapshot-failed',
         detail,
         checkedAt: now,
       },
     }, out);
-    if (plan.block) {
-      out(`CINDY_PR_CHECK_DIAGNOSIS ${JSON.stringify({ ...cause, failures, retryAt: plan.until })}\n`);
-      throw new Error(`${summary}; PR snapshot failed ${failures} consecutive rounds. Scheduled checks may retry from ${new Date(plan.until).toISOString()}\n${run.stderr.trim()}`);
+    if (shouldBlock) {
+      // Keep wire kind within the host's 5-value contract (dns | timeout | auth | rate-limit | unknown)
+      // so deployed Cindy hosts retain structured device/failures/retryAt metadata.
+      const wireKind = cause.kind === 'network' ? 'unknown' : cause.kind;
+      out(`CINDY_PR_CHECK_DIAGNOSIS ${JSON.stringify({ ...cause, kind: wireKind, failures, retryAt: effectiveUntil })}\n`);
+      throw new Error(`${summary}; PR snapshot failed ${failures} consecutive rounds. Scheduled checks may retry from ${new Date(effectiveUntil).toISOString()}\n${run.stderr.trim()}`);
     }
     emit(args, {
       exitCode: EXIT_SKIP,
       repo: args.repo,
       number: args.number,
-      reason: 'snapshot-failed',
+      reason: sharedSuppressed ? 'snapshot-failure-backoff' : 'snapshot-failed',
       detail,
     }, out);
     return EXIT_SKIP;
@@ -1647,9 +2484,145 @@ async function gateMain(argv, ctx) {
   const repoFile = repoStateFilePath(args.stateDir, args.repo);
   const repoState = readState(repoFile) ?? {};
   const repoBots = updateRepoBots(repoState.reviewerBots, snap, now);
+  const repoCheckAppBots = updateRepoCheckAppBots(repoState.reviewerCheckAppBots, snap, now);
+  const prCheckAppBots = resolvePrCheckAppBots(previous, snap);
+  const checkAppBots = [...new Set([...prCheckAppBots, ...Object.keys(repoCheckAppBots)])].sort();
   const waitFor = expectedBots({ snap, previous, repoBots, viewer: snap.viewer });
   // 旧版状态没有 headSeenAt:这个提交不知道何时推送的,不压。
-  const settle = settleState({ snap, headSeenAt, expected: waitFor, now });
+  const settle = settleState({ snap, headSeenAt, expected: waitFor, now, checkAppBots });
+
+  // 卡片可能一直排在繁忙来源会话后面。后台看见授权失效条件时，
+  // 先持久化待撤销标记，再清理策略；失败后即使 PR 恢复 READY 也必须继续清理。
+  let autoMergeRevokePending = previous?.autoMergeRevokePending ?? null;
+  if (!diagnostic && autoMergePolicy) {
+    const policyKey = `${args.repo.toLowerCase()}#${args.number}`;
+    const grant = autoMergePolicy.prs?.[policyKey];
+    const invalidGrant = grant && grant.enabled !== false && (
+      snap.state === 'CLOSED' || snap.state === 'MERGED' || snap.closed === true ||
+      snap.merged === true || snap.isDraft === true ||
+      (typeof snap.baseRefName === 'string' && snap.baseRefName !== grant.base)
+    );
+    if (!autoMergeRevokePending && invalidGrant) {
+      autoMergeRevokePending = { repo: args.repo, number: args.number, authorizedAt: grant.authorizedAt, base: grant.base };
+      persist(file, { ...(previous ?? {}), autoMergeRevokePending });
+    }
+    if (autoMergeRevokePending) {
+      ctx.revokePrPolicy(args.stateDir, autoMergeRevokePending);
+      autoMergeRevokePending = null;
+    }
+    // 用户可能在快照读取期间关闭授权；合并判定使用最新落盘策略。
+    autoMergePolicy = readAutoMergePolicy(args.stateDir);
+  }
+  // 每个 SHA 的 pending/unknown/rejected 都要跨分支切换与调度重启保留。
+  const autoMergeAttempts = { ...(previous?.autoMergeAttempts ?? {}) };
+  if (previous?.autoMergeAttempt?.sha && !autoMergeAttempts[previous.autoMergeAttempt.sha]) {
+    autoMergeAttempts[previous.autoMergeAttempt.sha] = previous.autoMergeAttempt;
+  }
+  let autoMergeAttempt = autoMergeAttempts[snap.latestCommitOid] ?? null;
+  // 零队列直合/自动入队(显式授权时才启用,默认关闭):在进目标会话队列前、经完整全绿与实时规则复核后直合或入队远端 PR。
+  let autoMergeDetail = null;
+  let autoMergeEnqueued = false;
+  if (!diagnostic && autoMergePolicy && isSnapshotEligibleForAutoMerge(snap, settle)) {
+    const policyMatch = matchAutoMergePolicy(autoMergePolicy, {
+      repo: args.repo,
+      number: args.number,
+      viewer: snap.viewer,
+      baseRefName: snap.baseRefName,
+    });
+    if (policyMatch && !hasBlockedAutoMergeAttempt({ autoMergeAttempts }, snap.latestCommitOid)) {
+      const mergeRes = await ctx.runAutoMerge({
+        repo: args.repo,
+        number: args.number,
+        snap,
+        match: policyMatch,
+        now,
+        persistBeforeWrite: (pendingMarker) => {
+          autoMergeAttempt = pendingMarker;
+          autoMergeAttempts[pendingMarker.sha] = pendingMarker;
+          persist(file, { ...(previous ?? {}), autoMergeAttempts });
+        },
+      });
+      if (mergeRes.outcome === 'merged') {
+        autoMergeAttempt = {
+          sha: mergeRes.sha,
+          status: 'merged',
+          method: mergeRes.method,
+          scope: mergeRes.scope,
+          at: now,
+        };
+        snap = {
+          ...snap,
+          state: 'MERGED',
+          merged: true,
+          closed: true,
+          verdict: 'MERGED_CLEANUP_READY',
+          blockers: [],
+        };
+        autoMergeDetail = `auto-merged (${mergeRes.scope} policy, method=${mergeRes.method}, sha=${String(mergeRes.sha).slice(0, 7)})`;
+      } else if (mergeRes.outcome === 'enqueued') {
+        autoMergeAttempt = {
+          sha: mergeRes.sha,
+          status: 'enqueued',
+          method: 'merge_queue',
+          scope: mergeRes.scope,
+          ...(mergeRes.entryId ? { entryId: mergeRes.entryId } : {}),
+          at: now,
+        };
+        snap = {
+          ...snap,
+          verdict: 'WAITING_CI',
+          blockers: ['merge_queue_pending'],
+          mergeQueue: {
+            status: 'ENQUEUED',
+            entryId: mergeRes.entryId ?? null,
+            state: 'AWAITING_CHECKS',
+            eventId: null,
+            reason: null,
+            groupCommitOid: null,
+            checksSummary: {
+              total: 0, totalCount: 0, pending: 0, failed: 0, actionRequired: 0,
+              unavailable: false, truncated: false, pendingRuns: [], failingRuns: [], actionRequiredRuns: [],
+            },
+            blockers: ['merge_queue_pending'],
+          },
+        };
+        autoMergeEnqueued = true;
+        autoMergeDetail = `auto-enqueued in merge queue (${mergeRes.scope} policy, sha=${String(mergeRes.sha).slice(0, 7)})`;
+      } else if (mergeRes.outcome === 'rejected') {
+        autoMergeAttempt = {
+          sha: mergeRes.sha,
+          status: 'rejected',
+          method: mergeRes.method,
+          scope: mergeRes.scope,
+          reason: mergeRes.reason,
+          at: now,
+        };
+      } else if (mergeRes.outcome === 'unknown') {
+        autoMergeAttempt = {
+          sha: mergeRes.sha,
+          status: 'unknown',
+          method: mergeRes.method,
+          scope: mergeRes.scope,
+          reason: mergeRes.reason,
+          at: now,
+        };
+      } else if (mergeRes.outcome === 'not-eligible' && mergeRes.reason) {
+        if (isPersistentAutoMergeIneligible(mergeRes.reason)) {
+          autoMergeAttempt = {
+            sha: snap.latestCommitOid,
+            status: 'ineligible',
+            scope: policyMatch.scope,
+            reason: mergeRes.reason,
+            at: now,
+          };
+        } else {
+          autoMergeDetail = `auto-merge skipped (${mergeRes.reason})`;
+        }
+      }
+      if (autoMergeAttempt?.sha) autoMergeAttempts[autoMergeAttempt.sha] = autoMergeAttempt;
+    }
+  }
+
   const decision = decide({
     snap,
     previous,
@@ -1659,14 +2632,26 @@ async function gateMain(argv, ctx) {
     minPassSpacingMs: args.minPassSpacingMs,
     maxSilenceMs: args.maxSilenceMs,
     settle,
+    autoMergeEnqueued,
+    autoMergeAttempt,
   });
+  if (autoMergeDetail) {
+    if (autoMergeEnqueued && decision.exitCode === EXIT_SKIP) {
+      decision.reason = 'auto-enqueued';
+    }
+    decision.detail = decision.detail ? `${decision.detail}; ${autoMergeDetail}` : autoMergeDetail;
+    decision.report = decision.report ? `${decision.report}\n- ${autoMergeDetail}` : `- ${autoMergeDetail}`;
+  }
   const passed = decision.exitCode === EXIT_PASS;
   if (passed && snap.gate?.requiredChecksUnavailable && snap.verdict === 'NOT_READY'
       && !snap.isDraft && decision.nextPendingWatch?.headSha === snap.latestCommitOid) {
     decision.nextPendingWatch = { ...decision.nextPendingWatch, inventoryRecoveryOwed: true };
   }
   if (passed && snap.gate?.requiredChecksUnavailable) decision.detail += '; rules unknown: observed check results are not proof the PR is ready to merge';
-  writeState(repoFile, { ...repoState, reviewerBots: repoBots });
+  const nextRepoState = { ...repoState, reviewerBots: repoBots };
+  if (Object.keys(repoCheckAppBots).length) nextRepoState.reviewerCheckAppBots = repoCheckAppBots;
+  else delete nextRepoState.reviewerCheckAppBots;
+  persist(repoFile, nextRepoState);
   // 回合状态:per-head 持久化,供「回合制与收敛止损」的机判使用(references/review-convergence.md)。
   // 这些信息理论上能从即时快照推导,但快照的 reviews 窗口只有 50 条、defer 痕迹又只活
   // 一轮,推导出的判据在边界上会失效 —— 所以由 gate 用确定性代码跨轮累积:
@@ -1715,12 +2700,37 @@ async function gateMain(argv, ctx) {
     : typeof previous?.lastKnownConflicting === 'boolean'
       ? previous.lastKnownConflicting
       : null;
-  // 上次读到检查在跑或合并态还没算出:下一轮不靠探测跳过,直接完整读取。
-  const inFlight = !mergeSignalKnown(snap) || (snap.checks ?? []).some((c) => checkOutcome(c) === 'pending');
-  writeState(file, {
+  // 上次读到检查在跑、合并态还没算出、或快照内检查列表与探测计数发生时间错位:
+  // 下一轮不靠探测跳过，按活跃节奏直接完整读取。
+  const checksTrustworthy = !snap.checksSummary?.unavailable && !snap.checksSummary?.truncated;
+  const snapshotHasProbe = Boolean(snap && Object.hasOwn(snap, 'probe'));
+  const snapProbe = snapshotHasProbe ? parseProbeValue(snap.probe) : null;
+  const probeSkewed = !snap.merged && !snap.closed && checksTrustworthy && snapshotHasProbe && !snapProbe;
+  const inFlight = !mergeSignalKnown(snap)
+    || (snap.checks ?? []).some((c) => checkOutcome(c) === 'pending')
+    || snap.mergeQueue?.status === 'ENQUEUED'
+    || probeSkewed;
+  const savedProbe = !checksTrustworthy || autoMergeEnqueued
+    ? null
+    : snapshotHasProbe
+      ? snapProbe
+      : probe;
+  persist(file, {
     // watch 只由 --ack / --defer 或「没有新事件」推进,放行时不推进
     watch: decision.nextWatch,
+    ...(previous?.followStartId ? { followStartId: previous.followStartId } : {}),
+    ...(Object.keys(autoMergeAttempts).length ? { autoMergeAttempts } : {}),
+    ...(autoMergeRevokePending ? { autoMergeRevokePending } : {}),
     ...(decision.nextWait ? { wait: decision.nextWait } : {}),
+    ...(decision.nextResumedConflict
+      ? {
+          resumedConflictHead: decision.nextResumedConflict.head,
+          resumedConflictCount: decision.nextResumedConflict.count,
+          ...(decision.nextResumedConflict.backoffUntil
+            ? { resumedConflictBackoffUntil: decision.nextResumedConflict.backoffUntil }
+            : {}),
+        }
+      : {}),
     ...(decision.nextPendingWatch
       ? {
           pendingWatch: decision.nextPendingWatch,
@@ -1729,6 +2739,9 @@ async function gateMain(argv, ctx) {
         }
       : {}),
     ...(decision.nextRetryBackoffUntil ? { retryBackoffUntil: decision.nextRetryBackoffUntil } : {}),
+    ...(decision.nextTerminalPassCount ? { terminalPassCount: decision.nextTerminalPassCount } : {}),
+    ...(decision.nextTerminalBackoffUntil ? { terminalBackoffUntil: decision.nextTerminalBackoffUntil } : {}),
+    ...(decision.nextTerminalSilenced ? { terminalSilenced: true } : {}),
     // 旧版状态的未确认指纹:在 agent 确认前保留,让升级那一轮能继续按未确认处理
     ...(previous?.pendingFingerprint && !previous?.watch && decision.nextPendingWatch
       ? { pendingFingerprint: previous.pendingFingerprint } : {}),
@@ -1742,7 +2755,8 @@ async function gateMain(argv, ctx) {
     merged: Boolean(snap.merged),
     closed: Boolean(snap.closed),
     url: snap.url ?? null,
-    ...(probe ? { probe } : {}),
+    ...(savedProbe ? { probe: savedProbe } : {}),
+    ...(snapshotHasProbe ? { snapshotProvidesProbe: true } : {}),
     inFlight,
     lastFullReadAt: now,
     consecutiveSnapshotFailures: !checkSucceeded
@@ -1784,7 +2798,14 @@ async function gateMain(argv, ctx) {
     ...(typeof lastKnownConflicting === 'boolean' ? { lastKnownConflicting } : {}),
     // 节奏与收齐:新提交首次看到的时刻、本 PR 见过的 bot reviewer、收齐窗口截止、上次有变化的时刻
     ...(headSeenAt ? { headSeenAt } : {}),
-    reviewerBots: [...new Set([...(Array.isArray(previous?.reviewerBots) ? previous.reviewerBots : []), ...reviewerBotsOf(snap)])].sort(),
+    ...(() => {
+      const resolved = resolvePrReviewerBots(previous, snap);
+      return {
+        reviewerBots: resolved.bots,
+        reviewerBotsVersion: resolved.version,
+        ...(prCheckAppBots.length ? { reviewerCheckAppBots: prCheckAppBots } : {}),
+      };
+    })(),
     ...(settle.open && decision.reason === 'settling' ? { settleUntil: settle.until } : {}),
     lastChangeAt: decision.fingerprint !== previous?.currentFingerprint || !previous?.lastChangeAt
       ? now : previous.lastChangeAt,
@@ -1799,14 +2820,14 @@ async function gateMain(argv, ctx) {
     repo: args.repo,
     number: args.number,
     reason: decision.reason,
-    detail: decision.detail,
+    detail: diagnostic ? `${decision.detail}; diagnostic only, follow-up state unchanged` : decision.detail,
     report: decision.report,
     verdict: snap.verdict ?? null,
     ...(passed ? { finish: FINISH_HINT } : {}),
   }, out);
   // Optional host marker: healthy SKIP is recovery, backoff SKIP is not.
   if (!args.json && checkSucceeded) {
-    out('CINDY_PRECHECK_OK\n');
+    emitPrecheckOk();
   }
   return decision.exitCode;
 }
@@ -1855,7 +2876,16 @@ export async function readHookTrigger(stdin = process.stdin, timeoutMs = 500) {
   });
   try {
     const payload = JSON.parse(text);
-    return payload && typeof payload.trigger === 'object' ? payload.trigger : null;
+    const trigger = payload && typeof payload.trigger === 'object' ? payload.trigger : null;
+    if (payload?.event === 'schedule-pre-run' &&
+      (payload.scheduleId === 'test' || payload.scheduleId === 'self-test') && payload.runId === payload.scheduleId) {
+      return { kind: 'diagnostic' };
+    }
+    if (payload?.event === 'schedule-pre-run' && typeof payload.scheduleId === 'string'
+      && payload.scheduleId && payload.lastFinishedAt == null) {
+      return { ...trigger, firstScheduleId: payload.scheduleId };
+    }
+    return trigger;
   } catch {
     return null;
   }
@@ -1866,16 +2896,34 @@ export async function runGate(argv, {
   now = Date.now,
   runSnapshot: snapshotRunner = runSnapshot,
   runProbe: probeRunner = runProbe,
+  runAutoMerge: autoMergeRunner = attemptAutoMerge,
+  revokePrPolicy: revokePrPolicyRunner = revokePrAutoMergePolicy,
   readTrigger = readHookTrigger,
   out = (text) => process.stdout.write(text),
   err = (text) => process.stderr.write(text),
+  nodeVersion = process.versions.node,
 } = {}) {
+  const nodeMajor = supportedNodeMajor(nodeVersion);
+  if (!nodeMajor) {
+    err(`[pr-heartbeat-gate] Node.js ${MIN_NODE_MAJOR}+ is required (running ${nodeVersion || 'unknown'}). Switch to pr-node.cjs in Automation settings.\n`);
+    return EXIT_BLOCK;
+  }
   let record, traceFile, args, code;
   const at = now();
   try {
     args = parseArgs(argv, env);
+    if (!args.help) {
+      // The effective directory comes from the completed parse, even if a CI
+      // value is missing before --state-dir. Reject ambiguous historical roots
+      // first, then preserve raw bytes before semantic validation/adoption.
+      if (args.ciRetryRequested) {
+        refuseAlternateCiRetryRoot(args.ciRetryDir);
+        preserveCiRetryEvidence(args.stateDir, args.ciRetryDir);
+      }
+      validateArgs(args);
+    }
     try {
-    if (!args.help && !args.lastResult && !args.suggest && env.CINDY_PR_TRACE !== '0') {
+    if (!args.help && !args.lastResult && !args.suggest && !args.ciRetryRequested && env.CINDY_PR_TRACE !== '0') {
       const file = stateFilePath(args.stateDir, args.repo, args.number);
       traceFile = file + '.trace.jsonl';
       record = { schema: 1, at, replayable: true, repo: args.repo, number: args.number,
@@ -1886,7 +2934,7 @@ export async function runGate(argv, {
         ...(args.waitFile ? {waitPlan:{...scrub(JSON.parse(fs.readFileSync(args.waitFile,'utf8')),HUMAN_APPROVAL_LANGUAGE),reason:'recorded wait'}} : {}) };
     }
     } catch { record = null; }
-    const ctx = { env, now: () => at, out, err,
+    const ctx = { env, now: () => at, out, err, nodeMajor,
       runSnapshot: async (...a) => {
         const value = await snapshotRunner(...a);
         if (record) {
@@ -1896,22 +2944,40 @@ export async function runGate(argv, {
         return value;
       },
       runProbe: async (...a) => { const value = await probeRunner(...a); if (record) { try { record.probe = value.code === 0 ? JSON.parse(value.stdout) : null; } catch { record.probe = null; } } return value; },
+      runAutoMerge: autoMergeRunner,
+      revokePrPolicy: revokePrPolicyRunner,
       readTrigger: async () => {
         const event = await readTrigger();
+        if (event?.kind === 'diagnostic') {
+          // Do not append a diagnostic observation to the replayable production trace.
+          record = null;
+          return { kind: 'diagnostic' };
+        }
         const url = `https://github.com/${args.repo}/pull/${args.number}`;
         let trigger = null;
         if (event?.kind === 'watch') {
           // Keep replay deterministic without retaining arbitrary event details.
-          trigger = { kind: 'watch' };
+          trigger = {
+            kind: 'watch',
+            ...(event.reason === 'reconcile' ? { reason: 'reconcile' } : {}),
+          };
           if (event.source === 'pr-status' && typeof event.detail === 'string' && event.detail.toLowerCase() === url.toLowerCase()) {
-            trigger = { kind: 'watch', source: 'pr-status', detail: url };
+            trigger = {
+              kind: 'watch',
+              source: 'pr-status',
+              detail: url,
+              ...(event.reason === 'reconcile' ? { reason: 'reconcile' } : {}),
+            };
           }
+        }
+        if (typeof event?.firstScheduleId === 'string' && event.firstScheduleId) {
+          trigger = { ...trigger, firstScheduleId: event.firstScheduleId };
         }
         if (record) record.trigger = trigger;
         return trigger;
       },
     };
-    code = await gateMain(argv, ctx);
+    code = await gateMain(args, ctx);
   } catch (error) {
     err(`[pr-heartbeat-gate] ${error.message}\n`);
     code = EXIT_BLOCK;
@@ -1924,7 +2990,7 @@ export async function runGate(argv, {
     // Never retain the human/model explanation passed to resume.
     if (record.argv.includes('--resume')) record.argv[record.argv.indexOf('--resume')+1] = 'recorded resume';
     // Pacing-only firings contain no new evidence. Do not duplicate the old state each tick.
-    if (record.snapshot || Object.hasOwn(record,'probe') || ['wait','resume','ack','defer'].includes(record.decision) || record.replayable === false) {
+    if (record.trigger?.firstScheduleId || record.snapshot || Object.hasOwn(record,'probe') || ['wait','resume','ack','defer'].includes(record.decision) || record.replayable === false) {
       // 连续编号放在状态文件旁的小文件里(不动状态本身),写入失败也照常前进:
       // 下一条成功记录的编号会跳号,回放据此标出缺口。
       try {

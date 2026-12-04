@@ -18,7 +18,7 @@
  */
 
 const os = require('node:os');
-const { resolveDsh, spawnDsh, killTree } = require('./resolve-dsh.js');
+const { resolveDshChoice, spawnDsh, killTree } = require('./resolve-dsh.js');
 const remoteWorkspace = require('./remote-workspace.js');
 
 /** dsh normally exits right after stdin closes; force it if it lingers. */
@@ -235,13 +235,19 @@ function runRemoteWorkspace(dshPath, guest) {
   });
 }
 
-const dshPath = resolveDsh();
+const choice = resolveDshChoice();
+const dshPath = choice.path;
 if (dshPath) {
   if (remoteWorkspace.isRemoteWorkspaceLaunch(process.argv)) {
     runRemoteWorkspace(dshPath, remoteWorkspace.isGuestWorkspaceLaunch(process.argv));
   } else {
     run(dshPath, LOCAL_ARGS);
   }
+} else if (choice.source === 'chosen') {
+  exitAfterStderr(
+    `[dsh-acp] The DeepSeek Harness (dsh) chosen in the plugin settings is no longer available at ${choice.chosen}. Choose it again in the DeepSeek Harness settings, or switch back to finding it automatically, then start the task again.`,
+    NOT_FOUND_EXIT_CODE,
+  );
 } else {
   exitAfterStderr(
     '[dsh-acp] DeepSeek Harness (dsh) was not found on this computer. Install it with "npm i -g @deepseek-ai/dsh" (requires Node.js 24.9 or later), then start the task again.',

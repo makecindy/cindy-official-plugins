@@ -77,6 +77,7 @@ function fixture(t, options = {}) {
     if (!rest && req.method === 'PATCH') {
       if (req.headers?.['If-Match'] && req.headers['If-Match'] !== 'W/"' + m.changeKey + '"') return reply(412, { error: { code: 'ErrorIrresolvableConflict' } });
       for (const [k, v] of Object.entries(body)) m[k] = k === 'body' ? { contentType: v.contentType.toLowerCase(), content: v.content } : v;
+      options.afterPatch?.(m);
       box.bump(m); return reply(200, view(m));
     }
     if (!rest && req.method === 'DELETE') { box.messages.delete(m.id); return reply(204); }
@@ -184,6 +185,40 @@ test('card edits autosave with If-Match and keep plain-text drafts plain', async
   assert.equal(Object.values(f.kv().mailDraftCards)[0].fingerprint, stored.changeKey);
   assert.equal(sends(f).length, 0);
 });
+
+test('Graph can fill missing To/Cc/Bcc display names with their addresses on save', async t => {
+  const f = fixture(t, { afterPatch(message) {
+    for (const recipients of [message.toRecipients, message.ccRecipients, message.bccRecipients]) {
+      for (const { emailAddress } of recipients) emailAddress.name ??= emailAddress.address.toUpperCase();
+    }
+  } });
+  const created = await f.tool({ action: 'draft', to: 'old@example.test', subject: 'S', body_text: 'B' });
+  const update = fields => f.tool({ action: 'update_draft', draft_id: created.result.draft_id, ...fields });
+  const saved = await update({ to: 'to@example.test', cc: 'cc@example.test', bcc: 'bcc@example.test' });
+  assert.equal(saved.ok, true, saved.message);
+  for (const field of ['to', 'cc', 'bcc']) assert.equal(saved.result.readBack.headers[field], field + '@example.test');
+  const edited = await update({ subject: 'Edited' });
+  assert.equal(edited.ok, true, edited.message);
+  assert.deepEqual(JSON.parse(f.writes().at(-1).body), { subject: 'Edited' });
+  assert.equal(sends(f).length, 0);
+});
+
+for (const [change, returned] of [
+  ['address', person('different@example.test', 'Reader')],
+  ['explicit display name', person('reader@example.test', 'READER')],
+  ['explicit display name replaced with address', person('reader@example.test', 'reader@example.test')],
+]) {
+  test('a changed ' + change + ' still fails draft save verification', async t => {
+    const f = fixture(t, { afterPatch(message) { message.ccRecipients = [returned]; } });
+    await f.tool({ action: 'draft', to: 'to@example.test', subject: 'S', body_text: 'B' });
+    const [card] = f.cards();
+    await f.action(card, 'change', { formValues: { ...f.values(card.draft), cc: '"Reader" <reader@example.test>' } });
+    await f.flush();
+    assert.deepEqual(JSON.parse(f.writes().at(-1).body).ccRecipients, [person('reader@example.test', 'Reader')]);
+    assert.equal(f.cards().at(-1).draft.state, 'error');
+    assert.equal(sends(f).length, 0);
+  });
+}
 
 test('a plain-text card edit whose derived HTML cannot fit the card is refused before Graph is written', async t => {
   const f = fixture(t);
