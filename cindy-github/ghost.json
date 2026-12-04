@@ -5,8 +5,8 @@
   "name": "GitHub",
   "description": "在 Cindy 中管理 GitHub 仓库、Issues、PR 和 Actions。提交 PR 时显示交互卡片，帮你发出 PR，并自动跟进 CI 和评审直到合并。默认使用本机 GitHub 登录，支持 github.com。",
   "whenToUse": "用于 github.com 仓库和链接，可查看或管理 Issue、PR、评审、分支、提交、文件、Actions 和 Release。提交或跟进 PR 用 PR 卡；发版、发布、部署这类 GitHub Actions 运行用 Actions 进度卡查看或开启状态通知。GitLab 项目用 GitLab。",
-  "version": "1.7.3",
-  "releaseNotes": "PR 跟进会单独提醒处理已过时但未解决的评审对话，同一批只提醒一次，不改变合并状态的判断。",
+  "version": "1.7.4",
+  "releaseNotes": "原发布任务解耦出的独立 PR 跟进任务自动继承常规修复与推送授权，原工作树干净空闲时可直接拉取分支修复不再反复等待接管；并厘清 PR 跟进中安全加固与竞态修复的自动处理边界。",
   "locales": {
     "en": "locales/en.json",
     "zh-CN": "locales/zh-CN.json",
