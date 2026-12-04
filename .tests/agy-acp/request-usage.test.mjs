@@ -167,7 +167,7 @@ describe('cindy-antigravity-acp per-request usage relay', () => {
     );
   });
 
-  test('attachSteering forwards _meta.cindy.requestUsage over stdio relay for Antigravity', async () => {
+  test('attachSteering reports per-request usage until the steered turn ends', async () => {
     const fx = makeTempAppData();
     try {
       const sessionId = 'sess-stdio-1';
@@ -176,6 +176,8 @@ describe('cindy-antigravity-acp per-request usage relay', () => {
       const clientOut = new PassThrough();
       const child = { stdin: new PassThrough(), stdout: new PassThrough() };
       const received = [];
+      const sent = [];
+      child.stdin.on('data', (chunk) => sent.push(JSON.parse(chunk.toString('utf8'))));
       clientOut.on('data', (chunk) => {
         for (const line of chunk.toString('utf8').split('\n').filter(Boolean)) {
           received.push(JSON.parse(line));
@@ -196,8 +198,27 @@ describe('cindy-antigravity-acp per-request usage relay', () => {
       child.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: 2, result: { sessionId } }) + '\n');
       clientIn.write(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'session/prompt', params: { sessionId, prompt: [] } }) + '\n');
 
-      // Wait a microtask for toAgent to process session/prompt before agy writes step 1.
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      const sendPrompt = (id, method) => clientIn.write(JSON.stringify({
+        jsonrpc: '2.0', id, method, params: { sessionId, prompt: [{ type: 'text', text: 'continue' }] },
+      }) + '\n');
+      const finish = (id, outputTokens) => child.stdout.write(JSON.stringify({
+        jsonrpc: '2.0', id, result: { stopReason: 'end_turn', usage: { outputTokens } },
+      }) + '\n');
+      const sendUsageUpdate = () => child.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId, update: { sessionUpdate: 'usage_update', used: 5000, size: 1048576 } },
+      }) + '\n');
+
+      sendPrompt(4, 'session/prompt');
+      assert.equal(received.at(-1).error?.code, -32603);
+      sendPrompt(5, '_session/steering');
+      const replacement = sent.at(-1);
+      assert.equal(replacement.method, 'session/prompt');
+      assert.notEqual(replacement.id, 3);
+      finish(3, 7);
+      assert.deepEqual(received.at(-1).result, { outcome: 'injected' });
+
       appendLine(file, {
         step_index: 1,
         type: 'PLANNER_RESPONSE',
@@ -205,15 +226,22 @@ describe('cindy-antigravity-acp per-request usage relay', () => {
         output_tokens: 88,
         tool_calls: [{ name: 'run_command' }],
       });
-      child.stdout.write(JSON.stringify({
-        jsonrpc: '2.0',
-        method: 'session/update',
-        params: { sessionId, update: { sessionUpdate: 'usage_update', used: 5000, size: 1048576 } },
-      }) + '\n');
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      sendUsageUpdate();
+      assert.deepEqual(received.at(-1).params.update._meta, { cindy: { requestUsage: { outputTokens: 88 } } });
+      finish(replacement.id, 13);
+      assert.deepEqual(received.at(-1), {
+        jsonrpc: '2.0', id: 3, result: { stopReason: 'end_turn', usage: { outputTokens: 20 } },
+      });
 
-      const usageMsg = received.find((m) => m.method === 'session/update' && m.params?.update?.sessionUpdate === 'usage_update');
-      assert.deepEqual(usageMsg?.params?.update?._meta, { cindy: { requestUsage: { outputTokens: 88 } } });
+      appendLine(file, {
+        step_index: 2,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        output_tokens: 99,
+        tool_calls: [{ name: 'run_command' }],
+      });
+      sendUsageUpdate();
+      assert.equal(received.at(-1).params.update._meta, undefined, 'the finished turn is no longer tracked');
     } finally {
       fx.cleanup();
     }
