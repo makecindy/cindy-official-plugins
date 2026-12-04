@@ -309,3 +309,40 @@ test('continuous metric scoring enforces hard gates, supports linear/log scales,
   }
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+
+test('metric calibration allows frontier headroom above human reference while enforcing gates and ordering',async()=>{
+ const headroomSpec={
+  id:'perf-headroom',revision:'v1',scoringVersion:'v1',title:'Headroom Metric',environment:'any',
+  groups:[
+   {id:'mem',weight:'1/2',mode:'metric',gate:['correct'],metric:{id:'heap_kb',label:'Heap',unit:'KB',direction:'lower',baseline:1000,target:10,scale:'log'}},
+   {id:'spd',weight:'1/2',mode:'metric',gate:['correct'],metric:{id:'speedup',label:'Speedup',unit:'×',direction:'higher',baseline:1,target:100,scale:'log'}}
+  ]
+ };
+ const runCase=async(id,refVal,incVal,baseVal={ok:true,heap_kb:1000,speedup:1})=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'eval-headroom-'));
+  try{
+   const d=await dispatch('draft',{root,id,revision:'v1',records:[{sessionId:'s',text:'Headroom'}]});
+   const dir=d.directory;
+   for(const sub of ['candidate','reference','controls/incomplete','author'])await fs.mkdir(path.join(dir,sub),{recursive:true});
+   await fs.writeFile(path.join(dir,'question.json'),JSON.stringify({...headroomSpec,id}));
+   await fs.writeFile(path.join(dir,'candidate/val.json'),JSON.stringify(baseVal));
+   await fs.writeFile(path.join(dir,'reference/val.json'),JSON.stringify(refVal));
+   await fs.writeFile(path.join(dir,'controls/incomplete/val.json'),JSON.stringify(incVal));
+   await fs.writeFile(path.join(dir,'author/grade.py'),"import pathlib,json,sys\nv=json.loads((pathlib.Path(sys.argv[1])/'val.json').read_text())\npathlib.Path(sys.argv[2]).write_text(json.dumps({'status':'graded','items':{'correct':bool(v['ok'])},'metrics':{'heap_kb':v['heap_kb'],'speedup':v['speedup']}}))\n");
+   return await dispatch('calibrate',{root,id,revision:'v1'});
+  }finally{await fs.rm(root,{recursive:true,force:true});}
+ };
+ // Human reference lands at ~0.75 (well below target 10 KB / 100x) leaving room for models to beat it.
+ const pass=await runCase('h-pass',{ok:true,heap_kb:31.6,speedup:31.6},{ok:true,heap_kb:316,speedup:3.16});
+ assert.equal(pass.ok,true);
+ assert.ok(pass.results[1].scoreExact!=='1');
+ // Reference below 0.5 floor fails calibration.
+ const tooLow=await runCase('h-low',{ok:true,heap_kb:400,speedup:2.5},{ok:true,heap_kb:800,speedup:1.2});
+ assert.equal(tooLow.ok,false);
+ // Reference failing gate fails calibration even with extreme metric numbers.
+ const badGate=await runCase('h-gate',{ok:false,heap_kb:1,speedup:500},{ok:true,heap_kb:500,speedup:2});
+ assert.equal(badGate.ok,false);
+ // Incomplete tying or beating reference fails calibration.
+ const tied=await runCase('h-tie',{ok:true,heap_kb:31.6,speedup:31.6},{ok:true,heap_kb:31.6,speedup:31.6});
+ assert.equal(tied.ok,false);
+});

@@ -136,10 +136,18 @@ module.exports=function calibration({base,within,files,read,write,id,validateSpe
   const tmp=path.join(attempt,'receipt.json');await write(tmp,result);await fs.rename(tmp,resultPath);
   return publicStep(result);
  }
+ function calibrationPassed(spec,results){
+  if(!results.every(x=>x.status==='graded'))return false;
+  const [baseRes,refRes,incRes]=results;
+  if(!spec.groups.some(g=>g.mode==='metric'))return refRes.score===1&&baseRes.score<1&&incRes.score<1;
+  const nonMetricOk=spec.groups.filter(g=>g.mode!=='metric').every(g=>g.items.every(k=>refRes.raw?.items?.[k]===true));
+  const gatesOk=Array.isArray(refRes.metrics)&&refRes.metrics.length>0&&refRes.metrics.every(m=>m.gatePassed===true);
+  return nonMetricOk&&gatesOk&&refRes.score>=0.5&&baseRes.score<refRes.score&&incRes.score<refRes.score&&baseRes.score<1&&incRes.score<1;
+ }
  async function finish(p){
   const {checks,plan,spec}=await context(p),results=[];
   for(let i=0;i<names.length;i++)results.push(receipt(await read(path.join(checks,'step-'+i+'.json')),names[i],spec));
-  const ok=results.every(x=>x.status==='graded')&&results[1].score===1&&results[0].score<1&&results[2].score<1;
+  const ok=calibrationPassed(spec,results);
   const cal={...plan,ok,results},dest=path.join(checks,'calibration.json');
   const tmp=path.join(checks,'finish-'+crypto.randomUUID()+'.tmp');
   try{
