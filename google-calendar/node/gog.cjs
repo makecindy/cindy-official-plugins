@@ -13,6 +13,9 @@ const children = new Set();
 let runtime;
 let schemaPromise;
 
+// Only these validation errors contain messages safe to return to the caller.
+class InputError extends Error {}
+const invalidCommand = 'Invalid command path. Put only command names in command and positional values such as file IDs in arguments.';
 function failure(message, execution = 'not_executed') { return { ok: false, execution, message }; }
 function cleanup(directory, result) {
   try { fs.rmSync(directory, { recursive: true, force: true }); }
@@ -59,7 +62,6 @@ async function execute(argv, token, cwd, maxOutput = MAX_OUTPUT, execution) {
     let started = false;
     let reason;
     let stdout = '';
-    let stderr = '';
     let size = 0;
     try {
       child = spawn(state.binary, ['--home', home, '--json', '--no-input', ...argv], {
@@ -72,7 +74,7 @@ async function execute(argv, token, cwd, maxOutput = MAX_OUTPUT, execution) {
     function read(chunk, error) {
       size += Buffer.byteLength(chunk);
       if (size > maxOutput) { reason = 'Result too large; narrow the query. A write may already have completed.'; child.kill('SIGKILL'); return; }
-      if (error) stderr += chunk; else stdout += chunk;
+      if (!error) stdout += chunk;
     }
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk) => read(chunk, false));
@@ -82,7 +84,7 @@ async function execute(argv, token, cwd, maxOutput = MAX_OUTPUT, execution) {
       clearTimeout(timer); children.delete(child);
       const redact = (value) => token ? value.split(token).join('[REDACTED]') : value;
       if (reason || code !== 0) {
-        resolve(cleanup(home, failure(redact(reason || stderr || 'gog failed'), started ? 'unknown' : 'not_executed'))); return;
+        resolve(cleanup(home, failure(reason || 'gog failed. Check the result before retrying a write.', started ? 'unknown' : 'not_executed'))); return;
       }
       try { resolve(cleanup(home, { ok: true, execution: 'executed', data: JSON.parse(redact(stdout)) })); }
       catch (_) { resolve(cleanup(home, { ok: true, execution: 'executed', data: redact(stdout) })); }
@@ -111,25 +113,31 @@ async function schema() {
   return schemaPromise;
 }
 function locate(tree, command) {
-  if (!Array.isArray(command) || command.length > 8 || command.some((part) => typeof part !== 'string')) throw new Error('command must be a canonical command path');
+  if (!Array.isArray(command) || command.length > 8 || command.some((part) => typeof part !== 'string')) throw new InputError(invalidCommand);
   let node = tree;
   for (const part of command) {
     node = node.subcommands.find((item) => item.name === part);
-    if (!node) throw new Error('Command unavailable; inspect gog_schema first');
+    if (!node) throw new InputError(invalidCommand);
   }
   return node;
 }
 function localPath(value, directory) {
-  if (!directory || typeof value !== 'string' || value === '-') throw new Error('Local files require an explicit local workspace path');
-  const base = fs.realpathSync(directory);
+  if (!directory || typeof value !== 'string' || value === '-') throw new InputError('Local files require an explicit local workspace path');
+  let base;
+  try { base = fs.realpathSync(directory); }
+  catch (_) { throw new InputError('The local workspace directory is unavailable.'); }
   const target = path.resolve(base, value);
   const relative = path.relative(base, target);
-  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) throw new Error('File must be inside the current workspace');
+  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) throw new InputError('File must be inside the current workspace');
   // Resolve symlinks for both inputs and output parents; do not follow an
   // existing output symlink to an unrelated directory.
-  const resolved = fs.existsSync(target) ? fs.realpathSync(target) : path.join(fs.realpathSync(path.dirname(target)), path.basename(target));
+  let resolved;
+  try {
+    resolved = fs.lstatSync(target, { throwIfNoEntry: false }) ? fs.realpathSync(target)
+      : path.join(fs.realpathSync(path.dirname(target)), path.basename(target));
+  } catch (_) { throw new InputError('The local file or its parent directory is unavailable.'); }
   const resolvedRelative = path.relative(base, resolved);
-  if (resolvedRelative === '..' || resolvedRelative.startsWith('..' + path.sep) || path.isAbsolute(resolvedRelative)) throw new Error('File escapes the current workspace');
+  if (resolvedRelative === '..' || resolvedRelative.startsWith('..' + path.sep) || path.isAbsolute(resolvedRelative)) throw new InputError('File escapes the current workspace');
   return target;
 }
 function optionValue(key, item, directory) {
@@ -166,7 +174,7 @@ async function handle(message, execution) {
   const argv = [SERVICE, ...command, ...positionals];
   for (const [key, value] of Object.entries(options)) {
     const flag = node.flags.find((item) => item.name === key);
-    if (!flag) return failure('Unsupported option: ' + key);
+    if (!flag) return failure('Unsupported option. Inspect the command schema.');
     if (flag.type === 'bool' && typeof value !== 'boolean') return failure('Boolean option must be true or false: ' + key);
     const items = Array.isArray(value) ? value : [value];
     if (items.length > 100) return failure('Too many flag values');
@@ -187,7 +195,8 @@ input.on('line', (line) => {
   try { message = JSON.parse(line); } catch (_) { return; }
   if (message.id === undefined) return;
   const execution = { started: false };
-  void handle(message, execution).catch(() => failure('Unable to execute command; check its schema and workspace paths', execution.started ? 'unknown' : 'not_executed')).then((result) => {
+  void handle(message, execution).catch((error) => failure(
+    error instanceof InputError ? error.message : 'Unable to execute command.', execution.started ? 'unknown' : 'not_executed')).then((result) => {
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\n');
   });
 });
