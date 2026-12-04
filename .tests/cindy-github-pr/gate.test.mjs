@@ -217,6 +217,84 @@ async function startWait(fx, s, extra = {}) {
 
 // ── 目标解析 ────────────────────────────────────────────────────────────────
 
+const outdatedCleanup = (...ids) => ({
+  outdatedUnresolvedThreads: ids.map(id => ({ id, path: 'example.js', lastAuthor: 'author' })),
+});
+
+test('outdated cleanup wakes once during a human wait and uses head plus unordered thread IDs', async t => {
+  const fx = createFixture(t);
+  const blocked = snap({
+    verdict: 'BLOCKED_HUMAN', mergeStateStatus: 'BLOCKED', blockers: ['branch_protection_blocked'],
+  });
+  await startWait(fx, blocked, { checks: [], threads: [] });
+  fx.advance(5);
+  assert.equal((await fx.run(['--json'])).json().reason, 'waiting');
+  fx.setSnapshot({ ...blocked, cleanup: outdatedCleanup('A', 'B') });
+  const first = await fx.run(['--json']);
+  assert.equal(first.code, 0);
+  assert.equal(first.json().reason, 'outdated-thread-cleanup');
+  assert.match(first.json().report, /A on example\.js.*last reply: author/);
+  assert.equal(first.json().verdict, blocked.verdict);
+  assert.deepEqual(fx.readState().blockers, blocked.blockers);
+  assert.equal(fx.readState().wait.kind, 'human');
+  assert.equal(fx.readState().pendingWatch, undefined, 'cleanup alone is never retried as unacknowledged work');
+  const key = fx.readState().outdatedCleanupKey;
+  fx.advance(5);
+  fx.setSnapshot({ ...blocked, cleanup: outdatedCleanup('B', 'A') });
+  assert.equal((await fx.run(['--json'])).code, 2);
+  assert.equal(fx.readState().outdatedCleanupKey, key);
+  fx.setSnapshot({ ...blocked, cleanup: outdatedCleanup('B') });
+  assert.equal((await fx.run(['--json'])).json().reason, 'outdated-thread-cleanup');
+  assert.notEqual(fx.readState().outdatedCleanupKey, key);
+  const changedKey = fx.readState().outdatedCleanupKey;
+  fx.setSnapshot({ ...blocked, latestCommitOid: 'bbb2222', cleanup: outdatedCleanup('B') });
+  const newHead = await fx.run(['--json']);
+  assert.equal(newHead.code, 0);
+  assert.match(newHead.json().report, /Outdated unresolved review threads/);
+  assert.notEqual(fx.readState().outdatedCleanupKey, changedKey);
+});
+
+test('outdated cleanup rides a normal release without changing its retry or adding a second wake', async t => {
+  const fx = createFixture(t);
+  const ready = snap();
+  fx.setSnapshot(ready);
+  assert.equal((await fx.run()).code, 0);
+  assert.equal((await fx.run(['--ack'])).code, 0);
+  fx.advance(5);
+  const review = { ...ready, comments: [comment('new', 'reviewer', iso(fx.now()))] };
+  fx.setSnapshot({ ...review, cleanup: outdatedCleanup('outdated') });
+  const run = await fx.run(['--json']);
+  assert.equal(run.json().reason, 'changed');
+  assert.match(run.json().report, /new comment/);
+  assert.match(run.json().report, /Outdated unresolved review threads/);
+  assert.ok(fx.readState().pendingWatch);
+  assert.equal((await fx.run(['--ack'])).code, 0);
+  fx.advance(5);
+  assert.equal((await fx.run(['--json'])).json().reason, 'idle');
+  assert.equal(fx.readState().verdict, 'READY');
+  assert.deepEqual(fx.readState().blockers, []);
+});
+
+test('outdated cleanup can wake an idle READY gate but does not bypass settling or a technical wait', () => {
+  const ready = snap();
+  const previous = { watch: seenWatch(ready) };
+  assert.equal(decide({ snap: ready, previous, now: T0 }).reason, 'idle');
+  const cleanup = outdatedCleanup('outdated');
+  assert.equal(decide({ snap: { ...ready, cleanup }, previous, now: T0 }).reason, 'outdated-thread-cleanup');
+  const settle = { open: true, waiting: ['reviewer'], until: T0 + MIN * 5 };
+  assert.equal(decide({ snap: { ...ready, cleanup }, previous, now: T0, settle }).reason, 'idle');
+  const remarks = [comment('reviewed', 'reviewer', iso(T0 + MIN), 'Reviewed', { authorIsBot: true })];
+  const held = decide({ snap: { ...ready, cleanup, comments: remarks }, previous, now: T0 + MIN, settle });
+  assert.equal(held.reason, 'settling');
+  assert.equal(held.nextOutdatedCleanupKey, undefined);
+  const red = snap({ verdict: 'NEEDS_WORK', blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true })] });
+  const wait = makeWait(waitPlan(red, { kind: 'baseline', checks: [{ name: 'build' }], threads: [] }), waitFacts(red), T0);
+  const waiting = decide({ snap: { ...red, cleanup }, previous: { watch: seenWatch(red), wait }, now: T0 + MIN });
+  assert.equal(waiting.reason, 'waiting');
+  assert.equal(waiting.nextOutdatedCleanupKey, undefined);
+});
+
 test('parseTarget 接受完整 URL,裸 PR 号要求 --repo(不从 cwd 猜仓库)', () => {
   assert.deepEqual(parseTarget(PR_URL), { repo: REPO, number: 42 });
   assert.deepEqual(parseTarget('42', REPO), { repo: REPO, number: 42 });

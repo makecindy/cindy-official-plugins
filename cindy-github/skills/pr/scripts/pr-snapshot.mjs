@@ -939,6 +939,18 @@ async function main() {
       actionRequiredRuns: checksSummary.actionRequiredRuns,
     },
     reviewThreads,
+    cleanup: {
+      outdatedUnresolvedThreads: outdatedUnresolvedThreads.map(thread => {
+        const last = thread.comments.at(-1);
+        return {
+          id: thread.id,
+          path: thread.path,
+          lastAuthor: last?.author ?? null,
+          lastAuthorIsBot: last?.authorIsBot ?? null,
+          url: last?.url ?? null,
+        };
+      }),
+    },
     reviews: (pr.reviews?.nodes || []).map(normalizeReview),
     comments: (pr.comments?.nodes || []).map(normalizeTopComment),
     // Reactions on the PR itself: a bot reviewer's 👍 can be its whole answer to a push.
