@@ -8067,6 +8067,121 @@ test('start adopts a same-session paused schedule and fails closed when a foreig
   }
 });
 
+test('stale peer card whose bound schedule was rebound, deleted, or expired never locks out follow-up recovery', async () => {
+  // 1) Schedule rebound from a deleted/old task to the new task (paused or active):
+  // new task adopts the bound schedule and clears the stale peer card instead of returning existing_task.
+  for (const status of ['paused', 'active']) {
+    const { hostApi, calls, rows } = followScheduler();
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+    const oldCard = await rt.tool({ repo: 'octo/repo', pr: 42, published: true, session_context: { session_id: 's-deleted' } });
+    const schId = savedCard(rt, oldCard.callId).scheduleId;
+    assert.ok(schId, status);
+
+    // Simulate old task deleted -> schedule rebound to the new recovery task 's-new'.
+    const liveRow = rows.get(schId);
+    rows.set(schId, { ...liveRow, targetSessionId: 's-new', status });
+
+    const takeover = await rt.tool({
+      repo: 'octo/repo',
+      pr: 42,
+      ...(status === 'active' ? { following: true } : { claim_follow: true }),
+      session_context: { session_id: 's-new' },
+    });
+    assert.equal(takeover.reply.result.disposition, undefined, status);
+    assert.equal(takeover.reply.result.follow_state, status, status);
+    const newSaved = savedCard(rt, takeover.callId);
+    assert.equal(newSaved.sessionId, 's-new', status);
+    assert.equal(newSaved.scheduleId, schId, status);
+    assert.equal(newSaved.following, status === 'active', status);
+    assert.equal(newSaved.scheduleStatus, status === 'active' ? null : 'paused', status);
+    assert.doesNotMatch(rt.lastCard(takeover.callId).html, /其他任务正在跟进/, status);
+    assert.doesNotMatch(rt.lastCard(takeover.callId).html, /s-deleted/, status);
+    if (status === 'paused') {
+      assert.match(rt.lastCard(takeover.callId).html, /data-ghost-action="pr:resume"/, status);
+    } else {
+      assert.match(rt.lastCard(takeover.callId).html, /data-ghost-live-label=/, status);
+    }
+
+    // Old peer card is cleared so future refreshes stay clean.
+    const oldAfter = savedCard(rt, oldCard.callId);
+    assert.equal(oldAfter.following, false, status);
+    assert.equal(oldAfter.scheduleId, null, status);
+    assert.equal(calls.filter((c) => c === 'schedule_create').length, 1, status);
+  }
+
+  // 2) Bound schedule deleted or expired: stale peer card is cleared so the new task is not blocked.
+  for (const mode of ['deleted', 'expired']) {
+    const { hostApi, rows } = followScheduler();
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+    const oldCard = await rt.tool({ repo: 'octo/repo', pr: 42, published: true, session_context: { session_id: 's-deleted' } });
+    const schId = savedCard(rt, oldCard.callId).scheduleId;
+    if (mode === 'deleted') rows.delete(schId);
+    else rows.set(schId, { ...rows.get(schId), status: 'expired' });
+
+    const viewed = await rt.tool({ repo: 'octo/repo', pr: 42, session_context: { session_id: 's-new' } });
+    assert.equal(viewed.reply.result.disposition, undefined, mode);
+    assert.doesNotMatch(rt.lastCard(viewed.callId).html, /其他任务正在跟进/, mode);
+    const oldAfter = savedCard(rt, oldCard.callId);
+    assert.equal(oldAfter.following, false, mode);
+    assert.equal(oldAfter.scheduleId, null, mode);
+  }
+
+  // 3) Bound schedule rebound to a third task: stale peer card clears and reference points to the real third task.
+  {
+    const { hostApi, rows } = followScheduler();
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+    const oldCard = await rt.tool({ repo: 'octo/repo', pr: 42, published: true, session_context: { session_id: 's-deleted' } });
+    const schId = savedCard(rt, oldCard.callId).scheduleId;
+    rows.set(schId, { ...rows.get(schId), targetSessionId: 's-third', status: 'active' });
+
+    const viewed = await rt.tool({ repo: 'octo/repo', pr: 42, session_context: { session_id: 's-viewer' } });
+    assert.equal(viewed.reply.result.disposition, 'existing_task');
+    assert.equal(viewed.reply.result.owner_session_id, 's-third');
+    assert.equal(viewed.reply.result.task_url, 'cindy://session/s-third');
+    assert.match(rt.lastCard(viewed.callId).html, /data-ghost-session-link="cindy:\/\/session\/s-third"/);
+    assert.equal(savedCard(rt, oldCard.callId).scheduleId, null);
+  }
+
+  // 4) Clicking a stale reference card after schedule was rebound to this task adopts it instead of handing off dead link.
+  {
+    const { hostApi, rows } = followScheduler();
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+    const oldCard = await rt.tool({ repo: 'octo/repo', pr: 42, published: true, session_context: { session_id: 's-deleted' } });
+    const schId = savedCard(rt, oldCard.callId).scheduleId;
+    // Viewer first gets a reference card while old task still owns the schedule.
+    const refCard = await rt.tool({ repo: 'octo/repo', pr: 42, session_context: { session_id: 's-new' } });
+    assert.equal(refCard.reply.result.disposition, 'existing_task');
+    // Now schedule is rebound (paused) to s-new, and user clicks the card button.
+    rows.set(schId, { ...rows.get(schId), targetSessionId: 's-new', status: 'paused' });
+    await rt.click(refCard.callId, 'pr:open-task', { sessionId: 's-new' });
+    assert.equal(rt.agentRuns.length, 0);
+    assert.equal(savedCard(rt, refCard.callId).scheduleId, schId);
+    assert.equal(savedCard(rt, refCard.callId).scheduleStatus, 'paused');
+    assert.equal(savedCard(rt, oldCard.callId).scheduleId, null);
+    assert.match(rt.lastCard(refCard.callId).html, /data-ghost-action="pr:resume"/);
+  }
+
+  // 5) Scheduler read failure fails closed and preserves existing_task without releasing ownership.
+  {
+    let failGet = false;
+    const { hostApi, rows } = followScheduler({
+      beforeGet() {
+        if (failGet) throw new Error('scheduler unavailable');
+      },
+    });
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+    const oldCard = await rt.tool({ repo: 'octo/repo', pr: 42, published: true, session_context: { session_id: 's-old' } });
+    const schId = savedCard(rt, oldCard.callId).scheduleId;
+    assert.ok(rows.has(schId));
+    failGet = true;
+
+    const blocked = await rt.tool({ repo: 'octo/repo', pr: 42, claim_follow: true, session_context: { session_id: 's-new' } });
+    assert.equal(blocked.reply.result.disposition, 'existing_task');
+    assert.equal(blocked.reply.result.owner_session_id, 's-old');
+    assert.equal(savedCard(rt, oldCard.callId).scheduleId, schId);
+  }
+});
+
 test('A1 decoupling hands off to an independent worktree PR task only for setting, goal_active, or multi_pr_session', async () => {
   // 1) Ordinary single-PR session keeps default in-session native follow-up (no follow_handoff).
   {

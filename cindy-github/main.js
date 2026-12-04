@@ -3892,6 +3892,51 @@ async function resolveLiveOtherTaskOwner(repo, number, sessionId, candidates, fa
   return buildOtherTaskOwner(live, peerCard, repo, number, base.pr, base.stage, base.head, base.base);
 }
 
+/**
+ * Verify a peer card's bound schedule against the live scheduler before letting
+ * it block the current task as `existing_task`. If the bound schedule was
+ * deleted, expired, retargeted to another PR, or rebound to another session
+ * (for example after the original follow-up task was deleted), clear the stale
+ * peer card or hand back the rebound schedule so the new owner can adopt it.
+ * Fails closed on scheduler read errors or failed persistence.
+ */
+async function reconcileStalePeerOwner(owner, sessionId, settings) {
+  if (!owner || !owner.sessionId || owner.sessionId === sessionId ||
+      owner.scheduleTargetSessionId === sessionId ||
+      !owner.scheduleId || owner.scheduleAction || !owner.pr || !owner.pr.number ||
+      !hasSchedulerQuery()) {
+    return null;
+  }
+  var live;
+  try {
+    live = await prSchedule('schedule_get', { id: owner.scheduleId });
+  } catch (_) {
+    return null;
+  }
+  var liveValid = Boolean(live && live.id === owner.scheduleId &&
+    (live.status === 'active' || live.status === 'paused'));
+  if (liveValid && ownedFollowSchedule(live, owner)) {
+    return null;
+  }
+  if (hasCardScheduler() && liveValid && live.targetSessionId === sessionId &&
+      isFollowScheduleForUrl(live, followUrl(owner))) {
+    return { kind: 'rebound-to-self', live: live };
+  }
+  var hadPendingFollow = owner.pending === 'follow' || owner.pending === 'resume' ||
+    owner.pending === 'pause' || owner.pending === 'stop';
+  if (hadPendingFollow) {
+    owner.pending = null;
+    delete owner.claimedAt;
+    delete owner.claimKind;
+  }
+  owner.legacyHookRepair = null;
+  await reconcileBoundSchedule(owner, null);
+  owner.note = deriveCardNote(owner);
+  if (!(await savePrCard(owner))) return null;
+  await deliverPrCard(owner, settings || await readPrSettings(), null, null);
+  return { kind: 'cleared' };
+}
+
 async function prOtherTask(owner, callId, sessionId, localCard, toLatest, stateOp, prefetchedStatus) {
   var local = localCard && localCard.sessionId === sessionId ? localCard : newPrCard(callId, owner.repo);
   var updating = local.id !== callId;
@@ -7976,6 +8021,28 @@ async function prCardTool(args, callId, fromLegacyStop) {
     candidates = targetRepo ? await listPrCardCandidates(targetRepo, targetNumber, targetHead) : [];
     owner = selectPrCardOwner(candidates, card && card.id, sessionId, false);
   }
+  // A peer card whose bound schedule was deleted, expired, or rebound away
+  // (e.g. after its original task was deleted) must not keep this task locked out.
+  var reboundFromPeer = null;
+  var reconciledPeerIds = Object.create(null);
+  while (owner && owner.sessionId && owner.sessionId !== sessionId &&
+         owner.scheduleTargetSessionId !== sessionId &&
+         owner.scheduleId && !owner.scheduleAction && !reconciledPeerIds[owner.id]) {
+    reconciledPeerIds[owner.id] = true;
+    var peerCheck = await reconcileStalePeerOwner(owner, sessionId, null);
+    if (!peerCheck) break;
+    if (peerCheck.kind === 'rebound-to-self') {
+      reboundFromPeer = peerCheck;
+      break;
+    }
+    candidates = targetRepo ? await listPrCardCandidates(targetRepo, targetNumber, targetHead) : [];
+    owner = selectPrCardOwner(candidates, card && card.id, sessionId, false);
+    if (owner && owner.sessionId && owner.sessionId !== sessionId && prClaimWaiting(owner) &&
+        await settlePrClaim(owner) && !prFollowActive(owner)) {
+      candidates = targetRepo ? await listPrCardCandidates(targetRepo, targetNumber, targetHead) : [];
+      owner = selectPrCardOwner(candidates, card && card.id, sessionId, false);
+    }
+  }
   var hasPeerCard = candidates.some(function (c) { return c.sessionId && c.sessionId !== sessionId; });
   var checkedLiveOwner = false;
   if ((!owner || !prFollowActive(owner)) && targetRepo && targetNumber &&
@@ -7988,9 +8055,11 @@ async function prCardTool(args, callId, fromLegacyStop) {
   var adoptedFromProxy = null;
   if (owner) {
     if (!owner.sessionId && (!card || card.id !== owner.id)) return fail(t('prOwnershipUnknown'));
-    if (owner.sessionId && owner.sessionId !== sessionId && owner.scheduleTargetSessionId === sessionId) {
-      // Dedicated follow-up task waking up for the first time adopts the proxy card's
-      // bound schedule and preferences cleanly, turning the source card into a reference.
+    if (owner.sessionId && owner.sessionId !== sessionId && (owner.scheduleTargetSessionId === sessionId || reboundFromPeer)) {
+      // Dedicated follow-up task waking up for the first time (or a task taking over
+      // a rebound schedule) adopts the peer card's bound schedule and preferences
+      // cleanly, clearing the stale peer card after this task's card is saved.
+      var isProxyHandoff = owner.scheduleTargetSessionId === sessionId;
       adoptedFromProxy = owner;
       var localForAdopt = card || selectPrCardOwner(candidates, null, sessionId, true);
       card = localForAdopt || newPrCard(callId, targetRepo || owner.repo);
@@ -8002,18 +8071,24 @@ async function prCardTool(args, callId, fromLegacyStop) {
       if (owner.head) card.head = owner.head;
       if (owner.base) card.base = owner.base;
       card.settingsApplied = true;
-      card.publishedHere = true;
-      card.renamed = true;
-      card.scheduleId = owner.scheduleId;
-      card.scheduleStatus = owner.scheduleStatus || null;
-      card.following = Boolean(owner.following);
+      if (isProxyHandoff) {
+        card.publishedHere = true;
+        card.renamed = true;
+        card.scheduleId = owner.scheduleId;
+        card.scheduleStatus = owner.scheduleStatus || null;
+        card.following = Boolean(owner.following);
+      } else {
+        card.scheduleId = reboundFromPeer.live.id;
+        card.following = reboundFromPeer.live.status === 'active';
+        card.scheduleStatus = card.following ? null : reboundFromPeer.live.status;
+      }
       card.followedEver = true;
       card.managedFollow = Boolean(owner.managedFollow);
       card.manualStop = Boolean(owner.manualStop);
-      if (owner.scheduleDefaults) card.scheduleDefaults = Object.assign({}, owner.scheduleDefaults);
+      if (owner.scheduleDefaults && !card.scheduleDefaults) card.scheduleDefaults = Object.assign({}, owner.scheduleDefaults);
       if (owner.followNotice) card.followNotice = owner.followNotice;
-      if (owner.autoMerge) card.autoMerge = Object.assign({}, owner.autoMerge);
-      if (owner.overrides) card.overrides = JSON.parse(JSON.stringify(owner.overrides));
+      if (owner.autoMerge && !card.autoMerge) card.autoMerge = Object.assign({}, owner.autoMerge);
+      if (owner.overrides && !card.overrides) card.overrides = JSON.parse(JSON.stringify(owner.overrides));
       delete card.scheduleTargetSessionId;
       delete card.dedicatedFollowSource;
     } else if (owner.sessionId && owner.sessionId !== sessionId) {
@@ -8197,7 +8272,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
         delete card.claimedAt;
       }
       await reconcileBoundSchedule(card, currentSchedule, {
-        verifyHook: terminalResume || pendingResume,
+        verifyHook: terminalResume || pendingResume || Boolean(reboundFromPeer),
         skipProvenance: legacyStop,
       });
     } catch (err) { return fail(t('prScheduleFailed', { detail: String(err.message || err) })); }
@@ -8456,6 +8531,9 @@ async function prCardTool(args, callId, fromLegacyStop) {
     adoptedFromProxy.following = false;
     adoptedFromProxy.managedFollow = false;
     adoptedFromProxy.scheduleStatus = null;
+    adoptedFromProxy.pending = null;
+    delete adoptedFromProxy.claimedAt;
+    delete adoptedFromProxy.claimKind;
     adoptedFromProxy.manualStop = false;
     delete adoptedFromProxy.manualStopOpen;
     delete adoptedFromProxy.scheduleDefaults;
@@ -9154,6 +9232,49 @@ async function prCardAction(msg) {
   }
   var candidates = card.repo ? await listPrCardCandidates(card.repo, card.pr && card.pr.number, card.head) : [];
   var active = selectPrCardOwner(candidates, card.id, card.sessionId, false);
+  var reconciledActionPeers = Object.create(null);
+  while (active && active.sessionId && active.sessionId !== card.sessionId &&
+         active.scheduleTargetSessionId !== card.sessionId &&
+         active.scheduleId && !active.scheduleAction && !reconciledActionPeers[active.id]) {
+    reconciledActionPeers[active.id] = true;
+    var actionPeerCheck = await reconcileStalePeerOwner(active, card.sessionId, settings);
+    if (!actionPeerCheck) break;
+    if (actionPeerCheck.kind === 'rebound-to-self') {
+      var liveRebound = actionPeerCheck.live;
+      card.scheduleId = liveRebound.id;
+      card.following = liveRebound.status === 'active';
+      card.scheduleStatus = card.following ? null : liveRebound.status;
+      card.followedEver = true;
+      card.managedFollow = Boolean(active.managedFollow);
+      card.manualStop = Boolean(active.manualStop);
+      if (active.scheduleDefaults && !card.scheduleDefaults) card.scheduleDefaults = Object.assign({}, active.scheduleDefaults);
+      if (active.autoMerge && !card.autoMerge) card.autoMerge = Object.assign({}, active.autoMerge);
+      if (active.overrides && !card.overrides) card.overrides = JSON.parse(JSON.stringify(active.overrides));
+      card.pending = null;
+      card.scheduleAction = null;
+      clearCardScheduleError(card);
+      clearLegacyScheduleNotice(card);
+      await reconcileBoundSchedule(card, liveRebound, { verifyHook: true });
+      card.note = deriveCardNote(card);
+      if (await savePrCard(card)) {
+        active.pending = null;
+        delete active.claimedAt;
+        delete active.claimKind;
+        active.legacyHookRepair = null;
+        await reconcileBoundSchedule(active, null);
+        active.note = deriveCardNote(active);
+        if (await savePrCardRetry(active)) {
+          await deliverPrCard(active, settings, null, card);
+        }
+        syncPrRefreshTimer(card);
+        await deliverPrCard(card, settings, null, null);
+        return;
+      }
+      break;
+    }
+    candidates = card.repo ? await listPrCardCandidates(card.repo, card.pr && card.pr.number, card.head) : [];
+    active = selectPrCardOwner(candidates, card.id, card.sessionId, false);
+  }
   if ((!active || !prFollowActive(active)) && card.pr &&
       (action === 'pr:follow' || action === 'pr:open-task' || action === 'pr:ready')) {
     var liveOther = await resolveLiveOtherTaskOwner(card.repo, card.pr.number, card.sessionId, candidates, card, { settings: settings });
