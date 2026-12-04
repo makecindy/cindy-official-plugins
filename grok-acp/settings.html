@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  body {
+    margin: 0;
+    padding: 16px;
+    font: 13px/1.5 Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+    color: var(--text-primary, #1a1a1a);
+  }
+  [hidden] { display: none !important; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .title { font-size: 14px; font-weight: 600; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px; flex: none;
+    height: 22px; padding: 0 10px; border-radius: 999px;
+    font-size: 12px; font-weight: 500;
+    background: var(--surface-chip, #efefec);
+    color: var(--text-secondary, #5c5c58);
+  }
+  .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .badge[data-tone="success"] { color: var(--status-success, #2f7d4f); }
+  .badge[data-tone="error"] { color: var(--error-fg, #b42318); }
+  .facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 12px 0 0; }
+  .facts dt { color: var(--text-secondary, #5c5c58); }
+  .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  .version-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .note { margin: 12px 0 0; color: var(--text-secondary, #5c5c58); }
+  .note[data-tone="error"] { color: var(--error-fg, #b42318); }
+  .detail { margin: 8px 0 0; color: var(--text-tertiary, #8a8a86); font-size: 12px; overflow-wrap: anywhere; }
+  button {
+    height: 32px; padding: 0 18px; border-radius: 999px;
+    border: 1px solid var(--border-default, #e4e4e0);
+    background: transparent; color: var(--text-primary, #1a1a1a);
+    font: inherit; font-weight: 500; cursor: pointer;
+    transition: background-color var(--motion-fast, 120ms) var(--motion-ease-out, ease-out);
+  }
+  button:hover:not(:disabled) { background: var(--surface-chip, #efefec); }
+  button:disabled { opacity: 0.5; cursor: default; }
+  button:focus-visible { outline: 2px solid var(--focus-ring, #4c8bf5); outline-offset: 2px; }
+  .section {
+    margin: 20px 0 0; padding: 16px 0 0;
+    border-top: 1px solid var(--border-default, #e4e4e0);
+  }
+  .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .section-title { font-weight: 600; }
+  .section-status { color: var(--text-secondary, #5c5c58); font-size: 12px; text-align: right; }
+  .section-status[data-tone="success"] { color: var(--status-success, #2f7d4f); }
+  .section-status[data-tone="error"] { color: var(--error-fg, #b42318); }
+  .path-form { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
+  .path-form input {
+    flex: 1 1 220px; min-width: 0; height: 32px; padding: 0 12px; box-sizing: border-box;
+    border: 1px solid var(--border-default, #e4e4e0); border-radius: 8px;
+    background: transparent; color: var(--text-primary, #1a1a1a);
+    font: 12px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .path-form input::placeholder {
+    color: var(--text-tertiary, #8a8a86);
+    font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  .path-form input:focus-visible { outline: 2px solid var(--focus-ring, #4c8bf5); outline-offset: 1px; }
+  .help { margin: 8px 0 0; color: var(--text-secondary, #5c5c58); font-size: 12px; }
+  .foot { margin: 16px 0 0; color: var(--text-tertiary, #8a8a86); font-size: 12px; }
+</style>
+</head>
+<body>
+  <div class="head">
+    <div class="title">Grok Harness</div>
+    <span class="badge" id="badge" role="status" aria-live="polite"></span>
+  </div>
+
+  <dl class="facts">
+    <dt id="label-version"></dt>
+    <dd class="version-row">
+      <span id="version"></span>
+      <button type="button" id="recheck"></button>
+    </dd>
+    <dt id="label-path"></dt>
+    <dd id="path" class="mono"></dd>
+  </dl>
+
+  <p class="detail" id="detail" hidden></p>
+  <p class="note" id="note" hidden></p>
+
+  <section class="section" id="path-section">
+    <div class="section-head">
+      <div class="section-title" id="path-title"></div>
+      <span class="section-status" id="path-status" role="status" aria-live="polite"></span>
+    </div>
+    <form class="path-form" id="path-form">
+      <input type="text" id="path-input" autocomplete="off" spellcheck="false">
+      <button type="submit" id="path-save"></button>
+      <button type="button" id="path-clear" hidden></button>
+    </form>
+    <p class="help" id="path-help"></p>
+    <p class="note" id="path-feedback" hidden></p>
+  </section>
+
+  <p class="foot" id="foot"></p>
+  <script src="settings.js"></script>
+</body>
+</html>

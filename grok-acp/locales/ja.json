@@ -1,0 +1,5 @@
+{
+  "name": "Grok Harness",
+  "description": "このコンピューターにインストールされた公式 Grok CLI と Cindy のモデルプロバイダーでタスクを実行します。",
+  "whenToUse": "ローカルの Grok CLI ハーネスと Cindy のモデルプロバイダーを組み合わせてタスクを実行するときに使用します。"
+}
