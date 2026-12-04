@@ -330,6 +330,15 @@ test('a short-budget request neither waits for nor fails a longer wake shared wi
    await fs.writeFile(args[args.indexOf('--json-output')+1],JSON.stringify({info:{outcome:'success'},result}));return {stdout:''};
  }});
  const short=devices.target({udid:id,_deadline:Date.now()+50}),long=devices.target({udid:id,_deadline:Date.now()+5000});
- await assert.rejects(short,e=>e.code==='TIME_BUDGET_EXHAUSTED');
+ try{
+  await assert.rejects(short,e=>e.code==='TIME_BUDGET_EXHAUSTED');
+ }catch(error){
+  // Diagnostic only: this test is timing-sensitive on loaded CI runners and has
+  // failed there twice without reproducing locally. Report the observed outcome
+  // so the real failing path shows up in the CI log.
+  const observed=await short.then(d=>({resolvedTunnel:d?.tunnel}),e=>({rejectedCode:e?.code,rejectedMessage:e?.message}));
+  console.log('[short-budget-diagnostic] '+JSON.stringify(observed));
+  throw error;
+ }
  release();assert.equal((await long).tunnel,'connected');
 });
