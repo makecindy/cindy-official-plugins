@@ -44,10 +44,11 @@ function initialize() {
 }
 
 function environment(home, token) {
-  // Allow only OS necessities. In particular no inherited gog/Google credentials,
+  // Allow OS necessities and the proxy routes supplied by the host. In particular no inherited gog/Google credentials,
   // hook settings, LD_PRELOAD, DYLD_*, or user gog configuration.
   const env = {};
-  for (const key of ['PATH', 'SystemRoot', 'WINDIR', 'COMSPEC', 'PATHEXT', 'LANG', 'LC_ALL', 'SSL_CERT_FILE', 'SSL_CERT_DIR']) {
+  for (const key of ['PATH', 'SystemRoot', 'WINDIR', 'COMSPEC', 'PATHEXT', 'LANG', 'LC_ALL', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+    'HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy']) {
     if (process.env[key]) env[key] = process.env[key];
   }
   Object.assign(env, { HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home, GOG_HOME: home, GOG_ACCESS_TOKEN: token || '' });
