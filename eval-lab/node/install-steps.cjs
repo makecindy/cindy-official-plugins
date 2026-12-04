@@ -5,7 +5,7 @@ const digest=x=>crypto.createHash('sha256').update(x).digest('hex');
 const invalid=()=>Object.assign(Error('Question content mismatch'),{code:'PACKAGE_INVALID'});
 const chunkSize=1024*1024;
 // Each operation owns its archives. Borrowed Host files are closed before a step returns.
-module.exports=function installSteps({home,within,validate,verifyPin,checkPlatform,verifySpec,preflight,platform,arch,stepBytes=32*1024*1024}){
+module.exports=function installSteps({home,within,loadStoredIndex,checkPlatform,verifySpec,preflight,platform,arch,stepBytes=32*1024*1024}){
  const limit=Math.max(1,Math.min(stepBytes,32*1024*1024));
  async function* entries(root,rel=''){
   for(const e of (await fs.readdir(path.join(root,rel),{withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name))){
@@ -48,11 +48,11 @@ module.exports=function installSteps({home,within,validate,verifyPin,checkPlatfo
  async function initialize(op,p){
   if(!/^[a-f0-9]{64}$/.test(p.indexId))throw invalid();
   const h=await home(p.root),saved=await readMetadata(path.join(h,'indices',p.indexId,'index.json'));
-  if(verifyPin)verifyPin(p.indexId,saved.url);
-  const index=validate(saved.index,saved.url),q=index.questions.find(q=>q.key===p.question);
+  const {canonicalUrl,index}=loadStoredIndex(saved,p.indexId);
+  const q=index.questions.find(q=>q.key===p.question);
   if(!q)throw invalid();checkPlatform(index.platform,platform,arch);
   const release=digest(JSON.stringify(q)),dest=await within(h,'banks/'+release);
-  Object.assign(op,{identity:JSON.stringify([p.indexId,p.question]),h,index,q,saved,release,dest,result:{bank:dest,key:q.key,title:q.title},checked:0});
+  Object.assign(op,{identity:JSON.stringify([p.indexId,p.question]),h,index,q,saved:{...saved,url:canonicalUrl},release,dest,result:{bank:dest,key:q.key,title:q.title},checked:0});
   try{
    const manifest=await readMetadata(path.join(dest,'distribution.json'));
    if(manifest.format!=='eval-lab-bank-v1'||JSON.stringify(manifest.questions)!==JSON.stringify([q]))throw invalid();

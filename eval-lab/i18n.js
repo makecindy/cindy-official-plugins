@@ -286,7 +286,8 @@ Object.assign(english,{
  '已使用缓存文件':'Using cached files',
  '文件下载完成':'Download complete',
  '下载失败，请重试':'Download failed. Try again.',
- '正在准备题库':'Preparing question bank'
+ '正在准备题库':'Preparing question bank',
+ '检测到题库需要下载或修复，请重试以确认下载体积。':'Question bank download or repair is required. Retry to confirm the download size.'
 });
 const runStatusLabels={prepared:'待交卷',failed:'未能评分',cancelled:'已停止',environment_invalid:'环境受阻，不计分'};
 function runStatus(locale,status){return translate(locale,Object.hasOwn(runStatusLabels,status)?runStatusLabels[status]:'未知');}

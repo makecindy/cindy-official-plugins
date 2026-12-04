@@ -45,6 +45,21 @@ test('default official index enforces built-in SHA-256 pinning and rejects tampe
   // Caller-supplied expectedSha256 cannot override built-in pin or fail open when malformed.
   await assert.rejects(svc.inspect({root,url:DEFAULT_INDEX_URL,expectedSha256:sha(tampered)}),e=>e.code==='INDEX_PIN_MISMATCH');
   await assert.rejects(svc.inspect({root,url:DEFAULT_INDEX_URL,expectedSha256:'NOT-A-VALID-SHA'}),e=>e.code==='INDEX_PIN_MISMATCH');
+
+  // Even inside the exact pinned digest directory, tampered or raw-less stored content is rejected everywhere.
+  const pinDir=path.join(root,'online/indices',expected);
+  await fs.mkdir(pinDir,{recursive:true});
+  for(const forgedPayload of [
+   JSON.stringify({url:DEFAULT_INDEX_URL,index:forgedIndex}),
+   JSON.stringify({url:DEFAULT_INDEX_URL,raw:JSON.stringify(forgedIndex)}),
+  ]){
+   await fs.writeFile(path.join(pinDir,'index.json'),forgedPayload);
+   assert.deepEqual((await svc.cached({root,url:DEFAULT_INDEX_URL})).questions,[]);
+   await assert.rejects(svc.plan({root,indexId:expected,question:'q@v1'}),e=>e.code==='INDEX_PIN_MISMATCH');
+   const op2=svc.begin({root});
+   await assert.rejects(svc.step({root,operationId:op2.operationId,indexId:expected,question:'q@v1'}),e=>e.code==='INDEX_PIN_MISMATCH');
+   await svc.cancel({root,operationId:op2.operationId});
+  }
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
 
@@ -142,6 +157,24 @@ test('ACP plugin engines integrate via unified picker, respect fail-closed rules
  assert.equal(preview.result.totalDownloadBytes,2048);
  assert.equal(preview.result.totalExpandedBytes,8192);
 
+ // Preview download also detects damaged cached questions needing repair, and start refuses unconfirmed repair downloads.
+ const origNodeReq=cindy.node.request;
+ let downloadStarts=0;
+ cindy.downloads.start=async()=>{downloadStarts++;return {ok:true,token:'tok'};};
+ cindy.node.request=async x=>{
+  if(x.method==='online_step'&&x.params.question==='island@v2')return {ok:true,result:{done:false,phase:'copy'}};
+  return origNodeReq(x);
+ };
+ const repairPreview=await ui('prev-repair','preview_download',{questions:['island@v2']});
+ assert.equal(repairPreview.ok,true);
+ assert.equal(repairPreview.result.needsDownload,true);
+ assert.deepEqual(Array.from(repairPreview.result.items.map(i=>i.key)),['island@v2']);
+ const blockedRepair=await ui('go-unconfirmed','start',{questions:['island@v2'],configurations:[{model:'gemini-4-neon',harness:'acp',provider:'acp-plugin:antigravity:agy',effort:'default'}],downloadConfirmed:false});
+ assert.equal(blockedRepair.ok,false);
+ assert.match(blockedRepair.message,/确认下载体积/);
+ assert.equal(downloadStarts,0);
+ cindy.node.request=origNodeReq;
+
  // Start batch with ACP default effort -> sends effort: '' and forwards expectedIndexId to prevent TOCTOU swaps.
  const expectedIndex='a'.repeat(64);
  const started=await ui('go-1','start',{questions:['audio@v2'],configurations:[{model:'gemini-4-neon',harness:'acp',provider:'acp-plugin:antigravity:agy',effort:'default'}],expectedIndexId:expectedIndex});
@@ -221,6 +254,12 @@ test('continuous metric scoring enforces hard gates, supports linear/log scales,
  const midScore=score(metricSpec,{correctness_ok:true},{heap_kb:1000,speedup:5.5});
  assert.equal(midScore.exact,'1/2');
  assert.equal(midScore.value,0.5);
+
+ // Unreached near-target value must never round up to exact 1.
+ const nearSpec={id:'near',revision:'v1',scoringVersion:'v1',title:'Near',groups:[{id:'m',weight:'1',mode:'metric',metric:{id:'x',direction:'higher',baseline:0,target:100,scale:'linear'}}]};
+ const nearScore=score(nearSpec,{},{x:99.96});
+ assert.equal(nearScore.exact,'999/1000');
+ assert.ok(nearScore.value<1);
 
  // Beating target caps score at 1 while preserving exact raw numbers & beatTarget=true.
  const superScore=score(metricSpec,{correctness_ok:true},{heap_kb:25,speedup:24.5});

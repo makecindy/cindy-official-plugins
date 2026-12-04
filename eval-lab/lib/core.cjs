@@ -63,7 +63,8 @@ function score(s,items,metrics){
    const rawRatio=gatePassed?metricRatio(m,val):0;
    if(!Number.isFinite(rawRatio))throw Error('Invalid metric ratio');
    const ratio=Math.max(0,Math.min(1,rawRatio));
-   const milli=Math.round(ratio*1000);
+   let milli=Math.round(ratio*1000);
+   if(ratio<1&&milli>=1000)milli=999;
    total=add(total,mul(parse(g.weight),fraction(milli,1000n)));
    metricRows.push({id:m.id,label:m.label?m.label.trim():m.id,unit:m.unit||'',direction:m.direction,value:val,baseline:m.baseline,target:m.target,score:milli/1000,gatePassed,beatTarget:gatePassed&&(m.direction==='lower'?val<m.target:val>m.target)});
   }else{

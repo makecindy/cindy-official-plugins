@@ -19,7 +19,17 @@ function pinnedSha256(url,expected){
  if(builtin&&expected&&expected!==builtin)throw Object.assign(Error('题库索引哈希校验失败，可能已被修改，已拒绝使用。'),{code:'INDEX_PIN_MISMATCH'});
  return builtin||expected||null;
 }
-function verifyPin(indexId,url,expected){const want=pinnedSha256(url,expected);if(want&&indexId!==want)throw Object.assign(Error('题库索引哈希校验失败，可能已被修改，已拒绝使用。'),{code:'INDEX_PIN_MISMATCH'});return !!want;}
+function loadStoredIndex(saved,indexId,expected){
+ const canonicalUrl=source(saved?.url).href;
+ const want=pinnedSha256(canonicalUrl,expected);
+ if(typeof saved.raw==='string'){
+  const actual=digest(Buffer.from(saved.raw,'utf8'));
+  if(actual!==indexId||(want&&actual!==want))throw Object.assign(Error('题库索引哈希校验失败，可能已被修改，已拒绝使用。'),{code:'INDEX_PIN_MISMATCH'});
+  return {canonicalUrl,index:parseIndex(saved.raw,canonicalUrl),pinned:!!want};
+ }
+ if(want)throw Object.assign(Error('题库索引哈希校验失败，可能已被修改，已拒绝使用。'),{code:'INDEX_PIN_MISMATCH'});
+ return {canonicalUrl,index:validate(saved.index,canonicalUrl),pinned:false};
+}
 function redirect(url){const u=new URL(url);if(u.protocol!=='https:'||u.username||u.password||u.port||!['github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(u.hostname))throw Error('Unsupported download redirect');return u;}
 function downloadError(status){
  if(status===403||status===429)return 'GitHub 限制了公开附件下载，请稍后重试或检查网络访问限制；插件不需要 GitHub Token。';
@@ -61,7 +71,7 @@ function installError(e){
 function service({base,within,runCommand,fetchFile=download,platform=process.platform,arch=process.arch,stepBytes}){
  const preflight=()=>python.preflight(runCommand);
  const operations=new Map();
- const staged=require('./install-steps.cjs')({home,within,validate,verifyPin,checkPlatform,verifySpec,preflight,platform,arch,stepBytes});
+ const staged=require('./install-steps.cjs')({home,within,loadStoredIndex,checkPlatform,verifySpec,preflight,platform,arch,stepBytes});
  async function verifySpec(dir,q){
   let spec;try{spec=await readMetadata(path.join(dir,'question.json'),q.files['question.json']||'');validateSpec(spec);if(q.key!==spec.id+'@'+spec.revision||q.revision!==spec.revision)throw Error('Question identity mismatch');}
   catch(e){if(e.code&&!['ENOENT','PACKAGE_INVALID'].includes(e.code))throw e;throw Object.assign(Error('Invalid question specification'),{code:'PACKAGE_INVALID'});}
@@ -99,16 +109,18 @@ function service({base,within,runCommand,fetchFile=download,platform=process.pla
   const h=await home(p.root),tmp=path.join(h,crypto.randomUUID()+'.part');let pending;
   try{
    const canonicalUrl=source(p.url).href;
-   pinnedSha256(canonicalUrl,p.expectedSha256);
+   const want=pinnedSha256(canonicalUrl,p.expectedSha256);
    const hash=await fetchFile(canonicalUrl,tmp,16*1024*1024);
-   const pinned=verifyPin(hash.sha256,canonicalUrl,p.expectedSha256);
-   const index=parseIndex(await fs.readFile(tmp,'utf8'),canonicalUrl);
+   if(want&&hash.sha256!==want)throw Object.assign(Error('题库索引哈希校验失败，可能已被修改，已拒绝使用。'),{code:'INDEX_PIN_MISMATCH'});
+   const rawText=await fs.readFile(tmp,'utf8');
+   const index=parseIndex(rawText,canonicalUrl);
    const dest=path.join(h,'indices',hash.sha256);await fs.mkdir(dest,{recursive:true});
    pending=path.join(dest,crypto.randomUUID()+'.tmp');
-   await fs.writeFile(pending,JSON.stringify({url:canonicalUrl,index}),{flag:'wx'});
+   const wrapper=want?{url:canonicalUrl,raw:rawText}:{url:canonicalUrl,index};
+   await fs.writeFile(pending,JSON.stringify(wrapper),{flag:'wx'});
    await readMetadata(pending); // Published wrappers must satisfy the same budget as later reads.
    await fs.rename(pending,path.join(dest,'index.json'));
-   return project(hash.sha256,index,canonicalUrl,pinned);
+   return project(hash.sha256,index,canonicalUrl,!!want);
   }catch(e){if(['ENOSPC','EACCES','EPERM','EDQUOT','EIO','EROFS'].includes(e.code))throw storageError(e);throw e;}
   finally{await fs.rm(tmp,{force:true});if(pending)await fs.rm(pending,{force:true});}
  }
@@ -121,14 +133,14 @@ function service({base,within,runCommand,fetchFile=download,platform=process.pla
   for(const id of entries.filter(x=>/^[a-f0-9]{64}$/.test(x))){
    if(expected&&id!==expected)continue;
    const file=path.join(h,'indices',id,'index.json');
-   try{const saved=await readMetadata(file);if(saved?.url!==canonicalUrl)continue;found.push({id,index:validate(saved.index,canonicalUrl),mtime:(await fs.stat(file)).mtimeMs});}
-   catch(e){if(e instanceof SyntaxError||['ENOENT','PACKAGE_INVALID'].includes(e.code)||e.message===invalidIndex)continue;throw e;}
+   try{const saved=await readMetadata(file);if(saved?.url!==canonicalUrl)continue;const loaded=loadStoredIndex(saved,id,p.expectedSha256);found.push({id,index:loaded.index,mtime:(await fs.stat(file)).mtimeMs});}
+   catch(e){if(e instanceof SyntaxError||['ENOENT','PACKAGE_INVALID','INDEX_PIN_MISMATCH'].includes(e.code)||e.message===invalidIndex)continue;throw e;}
   }
   found.sort((a,b)=>b.mtime-a.mtime||a.id.localeCompare(b.id));
   return found.length?{...project(found[0].id,found[0].index,canonicalUrl,!!expected),cached:true}:{questions:[]};
  }
 
- async function plan(p){if(!/^[a-f0-9]{64}$/.test(p.indexId))throw Error('Invalid index ID');const h=await home(p.root),saved=await readMetadata(path.join(h,'indices',p.indexId,'index.json'));const canonicalUrl=source(saved.url).href;verifyPin(p.indexId,canonicalUrl);const index=validate(saved.index,canonicalUrl),q=index.questions.find(q=>q.key===p.question);if(!q)throw Error('Question not found');checkPlatform(index.platform,platform,arch);await preflight();return {artifacts:[...new Set(q.layers.map(l=>l.artifact))].map(k=>index.artifacts[k])};}
+ async function plan(p){if(!/^[a-f0-9]{64}$/.test(p.indexId))throw Error('Invalid index ID');const h=await home(p.root),saved=await readMetadata(path.join(h,'indices',p.indexId,'index.json'));const {index}=loadStoredIndex(saved,p.indexId);const q=index.questions.find(q=>q.key===p.question);if(!q)throw Error('Question not found');checkPlatform(index.platform,platform,arch);await preflight();return {artifacts:[...new Set(q.layers.map(l=>l.artifact))].map(k=>index.artifacts[k])};}
  async function banks(p){const h=await home(p.root);let names;try{names=await fs.readdir(path.join(h,'banks'));}catch(e){if(e.code==='ENOENT')return [];throw e;}return names.filter(n=>/^[a-f0-9]{64}$/.test(n)).map(n=>({id:n,path:path.join(h,'banks',n)}));}
  return {inspect,cached,plan,begin,cancel,step,banks};
 }

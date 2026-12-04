@@ -215,7 +215,18 @@ async function inspectQuestions(args,callId){
  if(downloadBusy)throw Error('题库正在准备，请稍候');
  downloadBusy=true;try{return await node('online_inspect',args,callId);}finally{downloadBusy=false;}
 }
-async function installQuestion(args,fromLaunch=false){
+async function isCachedQuestionHealthy(indexId,question){
+ let opId;
+ try{
+  opId=(await node('online_begin')).operationId;
+  if(typeof opId!=='string')return false;
+  let current;
+  do{current=await node('online_step',{indexId,question,operationId:opId,requireHostDownloads:true});}while(!current.done&&current.phase==='cached');
+  return !!current.done;
+ }catch{return false;}
+ finally{if(opId)await node('online_cancel',{operationId:opId}).catch(()=>{});}
+}
+async function installQuestion(args,fromLaunch=false,allowDownload=true){
  if(fromLaunch&&launchCancelled)throw Error('已停止准备。');
  if(downloadBusy)throw Error('题库正在准备，请稍候');
  downloadBusy=true;if(!fromLaunch)downloadCancelled=false;
@@ -227,6 +238,7 @@ async function installQuestion(args,fromLaunch=false){
  if(!current.done){
  // Host downloads may outlive the Node process. Finish this cache probe first.
  await node('online_cancel',{operationId:activeInstall});activeInstall=null;
+ if(!allowDownload)throw Error('检测到题库需要下载或修复，请重试以确认下载体积。');
  if(!cindy.downloads?.start)throw Error('请更新 Cindy 开发版以使用题库下载');
  const plan=await node('online_plan',args),downloadTokens={};
  for(const a of plan.artifacts){
@@ -249,7 +261,7 @@ async function installQuestion(args,fromLaunch=false){
  }catch(e){channel.postMessage({type:'download-progress',phase:downloadCancelled?'cancelled':'failed'});throw e;}
  finally{try{if(activeInstall)await node('online_cancel',{operationId:activeInstall});}catch{/* Cleanup cannot replace the installation outcome. */}finally{downloadBusy=false;activeDownload=null;activeInstall=null;}}
 }
-async function resolveQuestions(wanted,fromLaunch=false,expectedIndexId){
+async function resolveQuestions(wanted,fromLaunch=false,expectedIndexId,allowDownload=true){
  const c=await readyConfig(),available=(await node('bank')).questions,resolved=[];let remote;
  for(const key of wanted){
   if(fromLaunch&&launchCancelled)throw Error('已停止准备。');
@@ -261,7 +273,7 @@ async function resolveQuestions(wanted,fromLaunch=false,expectedIndexId){
   if(!remote){progress('正在准备默认题库…');remote=await inspectQuestions({url:c.indexUrl||DEFAULT_INDEX,...(expectedIndexId?{expectedSha256:expectedIndexId}:{})});}
   if(fromLaunch&&launchCancelled)throw Error('已停止准备。');
   progress('正在下载并校验：'+key);
-  const installed=await installQuestion({indexId:remote.indexId,question:key},fromLaunch);
+  const installed=await installQuestion({indexId:remote.indexId,question:key},fromLaunch,allowDownload);
   const after=(await node('bank')).questions,q=after.find(q=>q.key==='online:'+installed.bank.split(/[\\/]/).pop()+':'+installed.key);
   if(!q)throw Error('下载的题目不可用，请检查题库后重试。');resolved.push(q.key);
  }
@@ -547,7 +559,12 @@ async function action(name,args={},callId){
   const c=await readyConfig(),available=new Set((await node('bank')).questions.map(q=>q.key));
   const url=args.url||c.indexUrl||DEFAULT_INDEX;
   const remote=await inspectQuestions({url},callId);
-  const missing=onlineWanted.map(key=>remote.questions.find(x=>x.key===key)).filter(q=>q&&!available.has(q.installedKey));
+  const missing=[];
+  for(const key of onlineWanted){
+   const q=remote.questions.find(x=>x.key===key);
+   if(!q)continue;
+   if(!available.has(q.installedKey)||!(await isCachedQuestionHealthy(remote.indexId,q.key)))missing.push(q);
+  }
   if(!missing.length)return {needsDownload:false,url,indexId:remote.indexId,pinned:!!remote.pinned,items:[],totalDownloadBytes:0,totalExpandedBytes:0};
   const items=missing.map(q=>({key:q.key,title:q.title,bytes:q.bytes||0,expandedBytes:q.expandedBytes||0}));
   const uniqueArtifacts=new Map();
@@ -570,7 +587,8 @@ async function action(name,args={},callId){
    const requested=[...new Set(args.questions)];if(requested.length*chosen.length>200)throw Error('单批最多 200 份作答，请分批运行');
    const concurrency=args.concurrency??null;if(concurrency!==null&&(!Number.isInteger(concurrency)||concurrency<1))throw Error('同时作答数必须为正整数');
    const expectedIndexId=typeof args.expectedIndexId==='string'&&args.expectedIndexId?args.expectedIndexId:undefined;
-   const questions=await resolveQuestions(requested,true,expectedIndexId);
+   const allowDownload=args.downloadConfirmed!==false;
+   const questions=await resolveQuestions(requested,true,expectedIndexId,allowDownload);
    if(launchCancelled)return {id:'preparation',status:'cancelled',phase:'cancelled',total:0,finished:0,items:[],message:'已停止准备。'};
    const batch={concurrency,id:crypto.randomUUID(),mode:'coordinator',status:'running',createdAt:new Date().toISOString(),items:questions.flatMap(question=>chosen.map(config=>({runId:crypto.randomUUID(),question,config,status:'pending'})))};
    await updateConfig(c=>({...c,batch}));if(launchCancelled){batch.stopRequestedAt=Date.now();await updateConfig(c=>({...c,batch}));return stopBatch(batch);}progress('题库已就绪，正在创建独立任务…');return await advanceBatch();
