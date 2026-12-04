@@ -16,9 +16,9 @@
  * - project 级操作必须显式传 project_path:沙箱无文件系统,不能像老 MCP 那样从
  *   会话 workdir 的 git remote 推导,由主 agent 自己推导后传入;
  * - 交卷护栏:默认递归剥掉响应里的 avatar_url 与 _links(GitLab 的 web_url 是
- *   人看的页面地址,保留);超 50KB(或调用方点名 out_file)时经 fs 槽把完整
- *   JSON 写进会话工作目录只交路径——老 MCP out_file 泄洪的等价回归(2026-07
- *   fs 槽上线后),写盘不可用(plan 模式 / SSH 远程工作区)才回落截断;
+ *   人看的页面地址,保留);仅在调用方显式传 out_file 时经 fs 槽把完整 JSON 写进
+ *   会话工作目录并返回路径,未传 out_file 且超 50KB 时直接截断并提示分页/缩小范围
+ *   或显式传 out_file,避免在只读查询时静默污染用户的 Git 工作区;
  *   call_tool 传 raw=true 拿原样 JSON(写盘内容与内联同口径,raw 决定剥不剥;
  *   list_project_variables 的 value 剥除是防泄密行为,raw 与落盘都不豁免);
  * - 仓库归档:老 MCP 只返 URL 让调用方自己带 token 下载,这里升级为真下载落盘
@@ -216,33 +216,37 @@ function slim(value) {
 }
 
 /**
- * 交卷:默认瘦身;超长(或调用方点名 out_file)时经 fs 槽把完整 JSON 写进会话
- * 工作目录,只交回文件路径——老 MCP out_file 泄洪的等价回归(agent 拿相对路径
- * 自己读/交给脚本)。写盘跟随会话权限模式(免批模式静默、逐条模式主机会弹
- * 确认卡),被拒/失败/远程工作区时回落截断 + 分页提示。
+ * 交卷:默认瘦身;仅在调用方显式传 out_file 时经 fs 槽把完整 JSON 写进会话
+ * 工作目录并返回文件路径(写盘跟随会话权限模式,被拒/失败/远程工作区时回落)。
+ * 未传 out_file 且超长时不自动写工作目录(避免在只读查询时静默污染 Git 工作区),
+ * 直接返回截断预览与分页/显式 out_file 提示。
  */
 async function deliver(data, raw, outFile, callId) {
   var payload = raw ? data : slim(data === undefined ? null : data);
   var text = JSON.stringify(payload === undefined ? null : payload);
-  if (!outFile && text.length <= RESULT_MAX_CHARS) return { ok: true, result: { data: payload } };
+  var targetFile = typeof outFile === 'string' && outFile.trim() ? outFile.trim() : null;
+  if (!targetFile && text.length <= RESULT_MAX_CHARS) return { ok: true, result: { data: payload } };
   var spillNote = null;
-  if (callId) {
-    var fileName = outFile || 'gitlab-result-' + String(callId).slice(0, 8) + '.json';
-    var w = await cindy.send({
-      type: 'fs-request', op: 'write', root: 'workdir',
-      path: fileName, content: text, callId: callId,
-    });
-    if (w && w.ok) {
-      return {
-        ok: true,
-        result: {
-          saved_to: w.path,
-          bytes: w.bytes,
-          hint: '完整结果已写入会话工作目录的该相对路径,用文件工具读取或交给脚本处理',
-        },
-      };
+  if (targetFile) {
+    if (callId) {
+      var w = await cindy.send({
+        type: 'fs-request', op: 'write', root: 'workdir',
+        path: targetFile, content: text, callId: callId,
+      });
+      if (w && w.ok) {
+        return {
+          ok: true,
+          result: {
+            saved_to: w.path,
+            bytes: w.bytes,
+            hint: '完整结果已写入会话工作目录的该相对路径,用文件工具读取或交给脚本处理',
+          },
+        };
+      }
+      spillNote = w && w.message ? '落盘未成功(' + w.message + ')' : '落盘未成功';
+    } else {
+      spillNote = '落盘未成功';
     }
-    spillNote = w && w.message ? '落盘未成功(' + w.message + ')' : '落盘未成功';
   }
   if (text.length <= RESULT_MAX_CHARS) {
     // 点名 out_file 但写盘被拒/失败,体量本身不超:内联交卷并如实附注。
@@ -252,9 +256,12 @@ async function deliver(data, raw, outFile, callId) {
     ok: true,
     result: {
       truncated: true,
+      total_chars: text.length,
       hint:
         (spillNote ? spillNote + ';' : '') +
-        '响应过大已截断——用 per_page / page 分页,或换更窄的操作(如 get 单条)',
+        (spillNote
+          ? '响应过大已截断——用 per_page / page 分页,或换更窄的操作(如 get 单条)'
+          : '响应过大已截断——用 per_page / page 分页、换更窄的操作(如 get 单条),或在需要落盘时显式传 out_file'),
       preview: text.slice(0, RESULT_MAX_CHARS),
     },
   };
@@ -1521,7 +1528,7 @@ async function callTool(args, callId) {
     return fail(out.err + '\n该操作参数:' + entry.params);
   }
   if (out.result) return { ok: true, result: out.result };
-  var outFile = typeof args.out_file === 'string' && args.out_file ? args.out_file : null;
+  var outFile = typeof args.out_file === 'string' && args.out_file.trim() ? args.out_file.trim() : null;
   return deliver(out.data, Boolean(args.raw), outFile, callId);
 }
 

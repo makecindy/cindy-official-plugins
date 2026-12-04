@@ -12,11 +12,10 @@
  *   的渐进式外形一致,主 agent 零学习成本;改工具只更新意识、不发应用版本;
  * - repo 级操作必须显式传 owner/repo:沙箱无文件系统,不能像老 MCP 那样从会话
  *   workdir 的 git remote 推导,由主 agent 自己推导后传入;
- * - 交卷护栏:默认递归剥掉 GitHub 响应里的 API 链接字段(url / *_url,保留
- *   html_url)压体量;超 50KB(或调用方点名 out_file)时经 fs 槽把完整 JSON 写进
- *   会话工作目录只交路径——老 MCP out_file 泄洪的等价回归(2026-07 fs 槽上线后),
- *   写盘不可用(plan 模式 / SSH 远程工作区)才回落截断;call_tool 传 raw=true
- *   拿原样 JSON(写盘内容与内联同口径,raw 决定剥不剥);
+ * - 交卷护栏:默认递归剥掉 GitHub 响应里的 API 链接字段(保留 html_url)压体量;
+ *   仅在调用方显式传 out_file 时经 fs 槽把完整 JSON 写进会话工作目录并返回路径,
+ *   未传 out_file 且超 50KB 时直接截断并提示分页/缩小范围或显式传 out_file,避免
+ *   在只读查询时静默污染用户的 Git 工作区;call_tool 传 raw=true 拿原样 JSON;
  * - Actions 产物 / 日志 zip:老 MCP 只返回 302 签名地址,这里升级为真下载落盘
  *   (as:'file' + save_dir 票据;GitHub 的下载跳转域已进白名单)。
  */
@@ -190,7 +189,7 @@ var MESSAGES = {
     spillSaved: '完整结果已写入会话工作目录的该相对路径,用文件工具读取或交给脚本处理',
     spillFailedWithReason: '落盘未成功({reason})',
     spillFailed: '落盘未成功',
-    truncated: '响应过大已截断——用 per_page / page 分页,或换更窄的操作(如 get 单条)',
+    truncated: '响应过大已截断——用 per_page / page 分页、换更窄的操作(如 get 单条),或在需要落盘时显式传 out_file',
     truncatedAfterNote: '{note};响应过大已截断——用 per_page / page 分页,或换更窄的操作(如 get 单条)',
     repoRequired: 'repo 级操作必须显式传 owner 与 repo(在 git 仓库里工作时,主 agent 可用 `git remote get-url origin` 推导后传入)',
     saveDirRequired: '下载需要落盘目录——请主 agent 调 ghost_call 时把目标目录绝对路径放在顶层 save_dir 参数',
@@ -507,7 +506,7 @@ var MESSAGES = {
     spillSaved: 'Full result written to this path relative to the session work directory; read it with a file tool or hand it to a script',
     spillFailedWithReason: 'Writing to disk failed ({reason})',
     spillFailed: 'Writing to disk failed',
-    truncated: 'Response too large and truncated. Paginate with per_page / page, or use a narrower operation (such as a single-item get)',
+    truncated: 'Response too large and truncated. Paginate with per_page / page, use a narrower operation (such as a single-item get), or pass out_file explicitly to save the full JSON',
     truncatedAfterNote: '{note}; response too large and truncated. Paginate with per_page / page, or use a narrower operation (such as a single-item get)',
     repoRequired: 'Repo-level operations require explicit owner and repo (when working in a git repository, the main agent can derive them from `git remote get-url origin` and pass them in)',
     saveDirRequired: 'Download needs a destination directory: the main agent must pass the absolute path of the target directory in the top-level save_dir parameter of ghost_call',
@@ -824,7 +823,7 @@ var MESSAGES = {
     spillSaved: '完全な結果をセッション作業ディレクトリのこの相対パスに書き込みました。ファイルツールで読むか、スクリプトに渡してください',
     spillFailedWithReason: 'ディスクへの書き込みに失敗しました({reason})',
     spillFailed: 'ディスクへの書き込みに失敗しました',
-    truncated: 'レスポンスが大きすぎるため切り詰めました。per_page / page でページングするか、より範囲の狭い操作(1 件だけの get など)を使ってください',
+    truncated: 'レスポンスが大きすぎるため切り詰めました。per_page / page でページングするか、より範囲の狭い操作(1 件だけの get など)を使うか、完全な JSON を保存したい場合は out_file を明示指定してください',
     truncatedAfterNote: '{note}。レスポンスが大きすぎるため切り詰めました。per_page / page でページングするか、より範囲の狭い操作(1 件だけの get など)を使ってください',
     repoRequired: 'リポジトリ単位の操作では owner と repo を明示的に渡す必要があります(git リポジトリ内で作業している場合、メイン agent は `git remote get-url origin` から導出して渡せます)',
     saveDirRequired: 'ダウンロードには保存先ディレクトリが必要です。メイン agent が ghost_call を呼ぶとき、保存先ディレクトリの絶対パスをトップレベルの save_dir パラメータに入れてください',
@@ -1141,7 +1140,7 @@ var MESSAGES = {
     spillSaved: '전체 결과를 세션 작업 디렉터리의 이 상대 경로에 기록했습니다. 파일 도구로 읽거나 스크립트에 넘기세요',
     spillFailedWithReason: '디스크에 기록하지 못했습니다({reason})',
     spillFailed: '디스크에 기록하지 못했습니다',
-    truncated: '응답이 너무 커서 잘렸습니다. per_page / page로 페이지를 나누거나 범위가 더 좁은 작업(단건 get 등)을 사용하세요',
+    truncated: '응답이 너무 커서 잘렸습니다. per_page / page로 페이지를 나누거나 범위가 더 좁은 작업(단건 get 등)을 사용하거나, 전체 JSON을 저장하려면 out_file을 명시적으로 전달하세요',
     truncatedAfterNote: '{note}. 응답이 너무 커서 잘렸습니다. per_page / page로 페이지를 나누거나 범위가 더 좁은 작업(단건 get 등)을 사용하세요',
     repoRequired: '저장소 단위 작업에는 owner와 repo를 명시적으로 전달해야 합니다(git 저장소에서 작업 중이면 메인 agent가 `git remote get-url origin`으로 알아내 전달할 수 있음)',
     saveDirRequired: '다운로드하려면 저장할 디렉터리가 필요합니다. 메인 agent가 ghost_call을 호출할 때 대상 디렉터리의 절대 경로를 최상위 save_dir 파라미터에 넣어야 합니다',
@@ -1732,33 +1731,37 @@ function slim(value) {
 }
 
 /**
- * 交卷:默认瘦身;超长(或调用方点名 out_file)时经 fs 槽把完整 JSON 写进会话
- * 工作目录,只交回文件路径——老 MCP out_file 泄洪的等价回归(agent 拿相对路径
- * 自己读/交给脚本)。写盘跟随会话权限模式(免批模式静默、逐条模式主机会弹
- * 确认卡),被拒/失败/远程工作区时回落截断 + 分页提示。
+ * 交卷:默认瘦身;仅在调用方显式传 out_file 时经 fs 槽把完整 JSON 写进会话
+ * 工作目录并返回文件路径(写盘跟随会话权限模式,被拒/失败/远程工作区时回落)。
+ * 未传 out_file 且超长时不自动写工作目录(避免在只读查询时静默污染 Git 工作区),
+ * 直接返回截断预览与分页/显式 out_file 提示。
  */
 async function deliver(data, raw, outFile, callId) {
   var payload = raw ? data : slim(data === undefined ? null : data);
   var text = JSON.stringify(payload === undefined ? null : payload);
-  if (!outFile && text.length <= RESULT_MAX_CHARS) return { ok: true, result: { data: payload } };
+  var targetFile = typeof outFile === 'string' && outFile.trim() ? outFile.trim() : null;
+  if (!targetFile && text.length <= RESULT_MAX_CHARS) return { ok: true, result: { data: payload } };
   var spillNote = null;
-  if (callId) {
-    var fileName = outFile || 'github-result-' + String(callId).slice(0, 8) + '.json';
-    var w = await cindy.send({
-      type: 'fs-request', op: 'write', root: 'workdir',
-      path: fileName, content: text, callId: callId,
-    });
-    if (w && w.ok) {
-      return {
-        ok: true,
-        result: {
-          saved_to: w.path,
-          bytes: w.bytes,
-          hint: t('spillSaved'),
-        },
-      };
+  if (targetFile) {
+    if (callId) {
+      var w = await cindy.send({
+        type: 'fs-request', op: 'write', root: 'workdir',
+        path: targetFile, content: text, callId: callId,
+      });
+      if (w && w.ok) {
+        return {
+          ok: true,
+          result: {
+            saved_to: w.path,
+            bytes: w.bytes,
+            hint: t('spillSaved'),
+          },
+        };
+      }
+      spillNote = w && w.message ? t('spillFailedWithReason', { reason: w.message }) : t('spillFailed');
+    } else {
+      spillNote = t('spillFailed');
     }
-    spillNote = w && w.message ? t('spillFailedWithReason', { reason: w.message }) : t('spillFailed');
   }
   if (text.length <= RESULT_MAX_CHARS) {
     // 点名 out_file 但写盘被拒/失败,体量本身不超:内联交卷并如实附注。
@@ -1768,6 +1771,7 @@ async function deliver(data, raw, outFile, callId) {
     ok: true,
     result: {
       truncated: true,
+      total_chars: text.length,
       hint: spillNote ? t('truncatedAfterNote', { note: spillNote }) : t('truncated'),
       preview: text.slice(0, RESULT_MAX_CHARS),
     },
@@ -3431,7 +3435,7 @@ async function callTool(args, callId) {
     return fail(t('withOperationParams', { error: out.err, params: opParams(name) }));
   }
   if (out.result) return { ok: true, result: out.result };
-  var outFile = typeof args.out_file === 'string' && args.out_file ? args.out_file : null;
+  var outFile = typeof args.out_file === 'string' && args.out_file.trim() ? args.out_file.trim() : null;
   return deliver(out.data, Boolean(args.raw), outFile, callId);
 }
 

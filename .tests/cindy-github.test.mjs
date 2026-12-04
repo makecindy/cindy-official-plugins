@@ -11635,3 +11635,55 @@ test('Actions P1 edge cases: mobile-safe summary outside buttons, unreadable set
     assert.ok(prInputs.length > 0 && prInputs.every((i) => i.disabled === false), 'PR repo inputs must be re-enabled after Actions model picker cancel');
   }
 });
+
+test('call_tool truncates oversized responses without writing to workdir unless out_file is explicit', async () => {
+  const bigBody = 'x'.repeat(60000);
+  const workdirWrites = [];
+  let writeOk = true;
+  const runtime = createRuntime({
+    locale: 'en',
+    github: async (request) => {
+      if (request.url.endsWith('/issues/1')) return jsonResponse({ number: 1, body: bigBody });
+      if (request.url.endsWith('/issues/2')) return jsonResponse({ number: 2, body: 'small' });
+      throw new Error(`unexpected fetch: ${request.url}`);
+    },
+    send: (message) => {
+      if (message.type === 'fs-request' && message.root === 'workdir' && message.op === 'write') {
+        workdirWrites.push(message);
+        return writeOk
+          ? { ok: true, path: message.path, bytes: Buffer.byteLength(message.content) }
+          : { ok: false, message: 'denied' };
+      }
+      return { ok: true };
+    },
+  });
+
+  // 1) Oversized response without out_file must never touch workdir.
+  const r1 = await runtime.tool('call_tool', { name: 'get_issue', args: { owner: 'o', repo: 'r', issue_number: 1 } });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.result.truncated, true);
+  assert.ok(r1.result.total_chars > 50000);
+  assert.equal(r1.result.preview.length, 50000);
+  assert.match(r1.result.hint, /out_file/);
+  assert.equal(workdirWrites.length, 0);
+
+  // 2) Whitespace-only out_file is treated as omitted and never writes to workdir.
+  const r2 = await runtime.tool('call_tool', { name: 'get_issue', args: { owner: 'o', repo: 'r', issue_number: 1 }, out_file: '   ' });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.result.truncated, true);
+  assert.equal(workdirWrites.length, 0);
+
+  // 3) Explicit out_file writes full JSON to workdir.
+  const r3 = await runtime.tool('call_tool', { name: 'get_issue', args: { owner: 'o', repo: 'r', issue_number: 1 }, out_file: 'tmp/gh-issue.json' });
+  assert.equal(r3.ok, true);
+  assert.equal(r3.result.saved_to, 'tmp/gh-issue.json');
+  assert.equal(workdirWrites.length, 1);
+  assert.equal(workdirWrites[0].path, 'tmp/gh-issue.json');
+
+  // 4) Small response with explicit out_file falls back inline with note when write fails.
+  writeOk = false;
+  const r4 = await runtime.tool('call_tool', { name: 'get_issue', args: { owner: 'o', repo: 'r', issue_number: 2 }, out_file: 'tmp/small.json' });
+  assert.equal(r4.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(r4.result.data)), { number: 2, body: 'small' });
+  assert.match(r4.result.note, /denied/);
+});

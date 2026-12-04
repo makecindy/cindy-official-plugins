@@ -76,7 +76,7 @@
     },
     {
       "name": "call_tool",
-      "description": "执行一个具体 GitHub 操作。name 来自 list_tools 的返回;args 按该操作的参数说明传 JSON 对象。repo 级操作必须显式传 owner 与 repo(在 git 仓库里工作时可从 `git remote get-url origin` 推导后传入)。响应默认剥掉 API 链接类字段(保留 html_url)以控制体量,传 raw=true 拿原始 JSON;结果超 50KB 时自动写进会话工作目录只返回文件路径(out_file 可指定路径)。下载类操作(Actions 产物 / 日志 zip)需要调用方把目标目录绝对路径放在 ghost_call 顶层 save_dir 参数。",
+      "description": "执行一个具体 GitHub 操作。name 来自 list_tools 的返回;args 按该操作的参数说明传 JSON 对象。repo 级操作必须显式传 owner 与 repo(在 git 仓库里工作时可从 `git remote get-url origin` 推导后传入)。响应默认剥掉 API 链接类字段(保留 html_url)以控制体量,传 raw=true 拿原始 JSON;结果超 50KB 时默认截断返回预览(不会自动写入会话工作目录),需完整结果落盘时请显式传 out_file。下载类操作(Actions 产物 / 日志 zip)需要调用方把目标目录绝对路径放在 ghost_call 顶层 save_dir 参数。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -94,7 +94,7 @@
           },
           "out_file": {
             "type": "string",
-            "description": "可选:把完整结果 JSON 写进会话工作目录的该相对路径(如 tmp/gh-result.json),只返回文件路径——结果大、要交给脚本处理时用。结果超 50KB 时即使不传也会自动落盘返回路径"
+            "description": "可选:显式把完整结果 JSON 写进会话工作目录的该相对路径(如 tmp/gh-result.json),只返回文件路径——结果大、要交给脚本处理时用。不传时不会自动写入工作目录"
           }
         },
         "required": [

@@ -1000,3 +1000,65 @@ test('MR follow model changes preserve manual routes and schedules without a ver
     assert.deepEqual(r.schedules.get('schedule'), schedule);
   }
 });
+
+test('call_tool truncates oversized responses without writing to workdir unless out_file is explicit', async () => {
+  const bigBody = 'y'.repeat(60000);
+  const workdirWrites = [];
+  let handler = null;
+  let result = null;
+  let writeOk = true;
+  runInNewContext(source, {
+    BroadcastChannel: class { postMessage() {} },
+    setTimeout, clearTimeout, URL, encodeURIComponent,
+    async fetch(path) {
+      if (path === '/connections') return { json: async () => [{ key: 'gitlab_conn', connections: [{ host: 'git.team.test', id: 'team', isDefault: true }] }] };
+      return { ok: true, json: async () => ({}) };
+    },
+    cindy: {
+      onHostMessage(fn) { handler = fn; },
+      request: async () => ({ ok: true, context: { locale: 'zh-CN' } }),
+      async fetch(req) {
+        if (req.url.endsWith('/issues/1')) return { ok: true, status: 200, body: JSON.stringify({ iid: 1, description: bigBody }) };
+        if (req.url.endsWith('/issues/2')) return { ok: true, status: 200, body: JSON.stringify({ iid: 2, description: 'small' }) };
+        throw new Error(`unexpected fetch: ${req.url}`);
+      },
+      async send(m) {
+        if (m.type === 'tool-result') result = m;
+        if (m.type === 'fs-request' && m.root === 'workdir' && m.op === 'write') {
+          workdirWrites.push(m);
+          return writeOk ? { ok: true, path: m.path, bytes: Buffer.byteLength(m.content) } : { ok: false, message: 'denied' };
+        }
+        return { ok: true };
+      },
+    },
+  });
+
+  // 1) Oversized response without out_file must never touch workdir.
+  await handler({ type: 'tool-call', callId: 'call-gl-1', tool: 'call_tool', args: { name: 'get_issue', args: { project_path: 'group/repo', iid: 1 } } });
+  assert.equal(result.ok, true);
+  assert.equal(result.result.truncated, true);
+  assert.ok(result.result.total_chars > 50000);
+  assert.equal(result.result.preview.length, 50000);
+  assert.match(result.result.hint, /out_file/);
+  assert.equal(workdirWrites.length, 0);
+
+  // 2) Whitespace-only out_file is treated as omitted and never writes to workdir.
+  await handler({ type: 'tool-call', callId: 'call-gl-2', tool: 'call_tool', args: { name: 'get_issue', args: { project_path: 'group/repo', iid: 1 }, out_file: '   ' } });
+  assert.equal(result.ok, true);
+  assert.equal(result.result.truncated, true);
+  assert.equal(workdirWrites.length, 0);
+
+  // 3) Explicit out_file writes full JSON to workdir.
+  await handler({ type: 'tool-call', callId: 'call-gl-3', tool: 'call_tool', args: { name: 'get_issue', args: { project_path: 'group/repo', iid: 1 }, out_file: 'tmp/gl-issue.json' } });
+  assert.equal(result.ok, true);
+  assert.equal(result.result.saved_to, 'tmp/gl-issue.json');
+  assert.equal(workdirWrites.length, 1);
+  assert.equal(workdirWrites[0].path, 'tmp/gl-issue.json');
+
+  // 4) Small response with explicit out_file falls back inline with note when write is denied.
+  writeOk = false;
+  await handler({ type: 'tool-call', callId: 'call-gl-4', tool: 'call_tool', args: { name: 'get_issue', args: { project_path: 'group/repo', iid: 2 }, out_file: 'tmp/small.json' } });
+  assert.equal(result.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.result.data)), { iid: 2, description: 'small' });
+  assert.match(result.result.note, /denied/);
+});
