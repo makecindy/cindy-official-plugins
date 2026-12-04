@@ -3913,14 +3913,20 @@ async function reconcileStalePeerOwner(owner, sessionId, settings) {
   } catch (_) {
     return null;
   }
-  var liveValid = Boolean(live && live.id === owner.scheduleId &&
-    (live.status === 'active' || live.status === 'paused'));
-  if (liveValid && ownedFollowSchedule(live, owner)) {
-    return null;
-  }
-  if (hasCardScheduler() && liveValid && live.targetSessionId === sessionId &&
-      isFollowScheduleForUrl(live, followUrl(owner))) {
-    return { kind: 'rebound-to-self', live: live };
+  if (live !== null) {
+    var unverified = { kind: 'unverified', owner: Object.assign({}, owner, { scheduleStatus: 'unverified' }) };
+    if (!live || live.id !== owner.scheduleId) return unverified;
+    if (live.status !== 'expired') {
+      if (live.status !== 'active' && live.status !== 'paused') return unverified;
+      var url = followUrl(owner);
+      var trigger = live.prTrigger && live.prTrigger.url;
+      var triggerPr = typeof trigger === 'string' ? parsePrRef(trigger.toLowerCase(), '') : null;
+      if (!triggerPr || prFollowUrl(triggerPr.repo, triggerPr.number) === url) {
+        if (!live.targetSessionId || !isFollowScheduleForUrl(live, url)) return unverified;
+        if (live.targetSessionId === prFollowOwnerSessionId(owner)) return null;
+        if (hasCardScheduler() && live.targetSessionId === sessionId) return { kind: 'rebound-to-self', live: live };
+      }
+    }
   }
   var hadPendingFollow = owner.pending === 'follow' || owner.pending === 'resume' ||
     owner.pending === 'pause' || owner.pending === 'stop';
@@ -5744,7 +5750,7 @@ function renderPrReference(card, owner, settings) {
   var taskLink = prOpenTaskButton(prFollowOwnerSessionId(owner));
   return '<style>' + PR_BASE_CSS + '</style><div data-ghost-width="full" style="overflow:hidden;border:1px solid var(--border-default);border-radius:12px;' +
     'background:var(--surface-elevated);color:var(--text-primary);font-family:Inter,system-ui,sans-serif;font-size:14px;line-height:1.5">' +
-    prHeader(tile, prEsc(title), [prEsc(card.repo), prEsc(owner.pending === 'follow' || owner.pending === 'resume' ? t('prOtherStarting') : owner.pending === 'stop' || owner.pending === 'pause' ? t('prOtherStopping') : t('prReadOnly'))], pr) + prFooter(status, taskLink, '', '') + prReferenceRetry(settings).html + '</div>';
+    prHeader(tile, prEsc(title), [prEsc(card.repo), prEsc(owner.scheduleStatus === 'unverified' ? t('prFollowUnverified') : owner.pending === 'follow' || owner.pending === 'resume' ? t('prOtherStarting') : owner.pending === 'stop' || owner.pending === 'pause' ? t('prOtherStopping') : t('prReadOnly'))], pr) + prFooter(status, taskLink, '', '') + prReferenceRetry(settings).html + '</div>';
 }
 
 function prHasSettings(card) {
@@ -8031,6 +8037,10 @@ async function prCardTool(args, callId, fromLegacyStop) {
     reconciledPeerIds[owner.id] = true;
     var peerCheck = await reconcileStalePeerOwner(owner, sessionId, null);
     if (!peerCheck) break;
+    if (peerCheck.kind === 'unverified') {
+      owner = peerCheck.owner;
+      break;
+    }
     if (peerCheck.kind === 'rebound-to-self') {
       reboundFromPeer = peerCheck;
       break;
@@ -9239,6 +9249,10 @@ async function prCardAction(msg) {
     reconciledActionPeers[active.id] = true;
     var actionPeerCheck = await reconcileStalePeerOwner(active, card.sessionId, settings);
     if (!actionPeerCheck) break;
+    if (actionPeerCheck.kind === 'unverified') {
+      active = actionPeerCheck.owner;
+      break;
+    }
     if (actionPeerCheck.kind === 'rebound-to-self') {
       var liveRebound = actionPeerCheck.live;
       card.scheduleId = liveRebound.id;

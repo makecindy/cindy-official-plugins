@@ -8109,14 +8109,19 @@ test('stale peer card whose bound schedule was rebound, deleted, or expired neve
     assert.equal(calls.filter((c) => c === 'schedule_create').length, 1, status);
   }
 
-  // 2) Bound schedule deleted or expired: stale peer card is cleared so the new task is not blocked.
-  for (const mode of ['deleted', 'expired']) {
+  // 2) The live scheduler confirms deletion, expiry or a different PR target.
+  for (const mode of ['deleted', 'expired', 'different-pr']) {
     const { hostApi, rows } = followScheduler();
     const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
     const oldCard = await rt.tool({ repo: 'octo/repo', pr: 42, published: true, session_context: { session_id: 's-deleted' } });
     const schId = savedCard(rt, oldCard.callId).scheduleId;
     if (mode === 'deleted') rows.delete(schId);
-    else rows.set(schId, { ...rows.get(schId), status: 'expired' });
+    else if (mode === 'expired') rows.set(schId, { ...rows.get(schId), status: 'expired' });
+    else rows.set(schId, {
+      ...rows.get(schId),
+      prTrigger: { url: 'https://github.com/octo/repo/pull/43', change: 'any' },
+      preRunHook: { command: 'node "/project/scripts/check.mjs"', timeoutMs: 180000 },
+    });
 
     const viewed = await rt.tool({ repo: 'octo/repo', pr: 42, session_context: { session_id: 's-new' } });
     assert.equal(viewed.reply.result.disposition, undefined, mode);
@@ -8179,6 +8184,36 @@ test('stale peer card whose bound schedule was rebound, deleted, or expired neve
     assert.equal(blocked.reply.result.disposition, 'existing_task');
     assert.equal(blocked.reply.result.owner_session_id, 's-old');
     assert.equal(savedCard(rt, oldCard.callId).scheduleId, schId);
+  }
+});
+
+test('a live peer schedule with an unverified hook keeps its reservation on claim and card click', async () => {
+  for (const [label, status, command, trigger] of [
+    ['absolute node', 'active', '/usr/bin/node "/plugin/scripts/pr-node.cjs" pr-heartbeat-gate.mjs ' + PR42, { url: PR42, change: 'any' }],
+    ['custom hook without PR trigger', 'paused', 'node "/project/scripts/check.mjs"', undefined],
+  ]) {
+    const { hostApi, rows, calls } = followScheduler();
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+    const owner = await rt.tool({ repo: 'octo/repo', pr: 42, published: true, session_context: { session_id: 's-owner' } });
+    const viewer = await rt.tool({ repo: 'octo/repo', pr: 42, session_context: { session_id: 's-viewer' } });
+    const original = savedCard(rt, owner.callId);
+    const scheduleId = original.scheduleId;
+    assert.ok(scheduleId, label);
+    const row = { ...rows.get(scheduleId), status, preRunHook: { command, timeoutMs: 180000 }, prTrigger: trigger };
+    rows.set(scheduleId, row);
+    calls.length = 0;
+
+    const claimed = await rt.tool({ repo: 'octo/repo', pr: 42, claim_follow: true, session_context: { session_id: 's-claimant' } });
+    assert.equal(claimed.reply.result.owner_session_id, 's-owner', label);
+    assert.equal(claimed.reply.result.follow_claimed, false, label);
+    assert.match(rt.lastCard(claimed.callId).html, /跟进待核实/, label);
+    assert.deepEqual(savedCard(rt, owner.callId), original, label);
+
+    await rt.click(viewer.callId, 'pr:follow', { sessionId: 's-viewer' });
+    assert.match(rt.lastCard(viewer.callId).html, /跟进待核实/, label);
+    assert.deepEqual(savedCard(rt, owner.callId), original, label);
+    assert.deepEqual(rows.get(scheduleId), row, label);
+    assert.deepEqual(calls, ['schedule_get', 'schedule_get'], label);
   }
 });
 
