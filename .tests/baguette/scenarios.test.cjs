@@ -127,6 +127,32 @@ test('observation errors cannot become failed business assertions or passing run
     assert.equal(result.run.overall,'needs_review');assert.equal(result.run.steps[1].status,'needs_review');assert.equal(result.run.steps[2].status,'not_run');assert.equal(result.run.restore.ok,true);
   });
 });
+test('swallowed observation failures and exhausted budgets never become game assertion failures',async t=>{
+  for(const mode of ['observation','budget'])await t.test(mode,async t=>{
+    const wait=mode==='observation'
+      ?{met:false,timedOut:true,reason:'Not visible after 15 s: "Login".',screenshot:{error:'capture connection timed out'},observationErrors:[{code:'SCREENSHOT_TIMEOUT',message:'capture connection timed out'}]}
+      :{met:false,timedOut:true,budgetExhausted:true};
+    const f=await fixture(t,{override:async method=>method==='wait_for'?wait:undefined});
+    const saved=await f.service.save(scenario),a=args(saved),p=await f.service.preview(a),result=await f.service.execute(confirm(a,p));
+    assert.equal(result.run.overall,'needs_review');assert.equal(result.run.steps[1].status,'needs_review');assert.equal(result.run.steps[1].execution,'unknown');
+    assert.equal(result.run.steps[2].status,'not_run');assert.equal(result.run.restore.ok,true);
+    assert.deepEqual(result.run.steps[1].result.observationErrors,mode==='observation'?wait.observationErrors:[]);
+    assert.equal(result.run.steps[1].result.budgetExhausted,mode==='budget');
+    assert.equal((await f.service.report(result.run.runId)).run.steps[1].status,'needs_review');
+  });
+});
+test('oversized reports truncate scoped logs before saving and remain readable',async t=>{
+  const lines=Array.from({length:120},()=>'长'.repeat(800));
+  const steps=Array.from({length:20},()=>({type:'logs',bundleId:pkg,last_seconds:120,level:'info'}));
+  const f=await fixture(t,{override:async method=>method==='logs'?{lines:[...lines],process:pkg,processRunning:true,total:lines.length}:undefined});
+  const saved=await f.service.save({...scenario,steps}),a=args(saved),p=await f.service.preview(a),result=await f.service.execute(confirm(a,p));
+  assert.equal(result.run.reportError,undefined);assert.ok(result.report);
+  assert.ok(result.run.reportTruncation.linesRemoved>0);assert.match(result.run.reportTruncation.reason,/truncated/);
+  assert.ok((await fs.stat(result.report.path)).size<=4*1024*1024);
+  const report=await f.service.report(result.run.runId);assert.equal(report.run.runId,result.run.runId);
+  assert.equal(report.run.steps.every(s=>s.result.lines.length<120),true);
+  assert.equal(require('node:crypto').createHash('sha256').update(await fs.readFile(result.report.path)).digest('hex'),result.report.sha256);
+});
 test('report persistence errors retain the completed run and never replay device actions',async t=>{
   const f=await fixture(t),saved=await f.service.save(scenario),a=args(saved),p=await f.service.preview(a);
   await fs.writeFile(path.join(f.root,'scenarios','runs'),'blocked');

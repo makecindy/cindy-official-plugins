@@ -80,11 +80,28 @@ function createScenarios({root,dispatch,now=Date.now}){
   }
   async function get(id){const state=await readDrafts(),record=state.drafts.find(x=>x.id===id);if(!record)throw failure('SCENARIO_NOT_FOUND','Scenario not found.');return record;}
   async function persist(run){
+    const encoded=()=>JSON.stringify(run,null,2),fits=(limit=MAX_REPORT)=>Buffer.byteLength(encoded())<=limit;
     try{
+      // Keep saved reports within the same bound that report() enforces on
+      // reads: truncating the scoped logs is disclosed in the report itself.
+      if(!fits(MAX_REPORT-4096)){
+        const logSteps=run.steps.filter(step=>step.type==='logs'&&Array.isArray(step.result?.lines));
+        let linesRemoved=0;
+        while(!fits(MAX_REPORT-4096)&&logSteps.some(step=>step.result.lines.length>0)){
+          for(const step of logSteps){
+            const before=step.result.lines.length;
+            step.result.lines=step.result.lines.slice(0,Math.floor(before/2));
+            linesRemoved+=before-step.result.lines.length;
+          }
+        }
+        if(!fits(MAX_REPORT-4096))throw Error('Report exceeds the supported size after log truncation.');
+        run.reportTruncation={reason:'Log lines were truncated so the saved report stays within the readable size limit.',limitBytes:MAX_REPORT,linesRemoved};
+      }
+      if(!fits())throw Error('Report exceeds the supported size.');
       await fs.mkdir(runDir,{recursive:true,mode:0o700});
       const realRoot=await fs.realpath(safeRoot),realRun=await fs.realpath(runDir);
       if(!realRun.startsWith(realRoot+path.sep))throw Error('Report directory is outside plugin data.');
-      const file=path.join(runDir,run.runId+'.json');await atomicWrite(file,run);return {path:file,sha256:sha(JSON.stringify(run,null,2))};
+      const file=path.join(runDir,run.runId+'.json');await atomicWrite(file,run);return {path:file,sha256:sha(encoded())};
     }catch(error){run.reportError={code:'REPORT_SAVE_FAILED',message:String(error.message||error).slice(0,300)};return null;}
   }
   async function report(runId){
@@ -163,8 +180,10 @@ function createScenarios({root,dispatch,now=Date.now}){
             item.result={appLaunched:result.appLaunched===true,launchError:result.launchError||null,appTerminated:result.appTerminated??null};
           }else if(step.type==='wait_text'){
             const result=await dispatch('wait_for',{...base,text:step.text,timeout:step.timeout,screenshot:true},stepDeadline);
-            item.execution='executed';item.status=result.met===true?'passed':result.met===false?'failed':'needs_review';
-            item.result={text:step.text,met:result.met??null,timedOut:result.timedOut===true,screenshot:result.screenshot?.path||null,screenshotError:result.screenshot?.error||null};
+            const observation=Array.isArray(result.observationErrors)?result.observationErrors.filter(x=>x&&typeof x.code==='string'):[];
+            const uncertain=result.budgetExhausted===true||observation.length>0;
+            item.execution=uncertain?'unknown':'executed';item.status=result.met===true?'passed':uncertain||result.met!==false?'needs_review':'failed';
+            item.result={text:step.text,met:result.met??null,timedOut:result.timedOut===true,screenshot:result.screenshot?.path||null,screenshotError:result.screenshot?.error||null,budgetExhausted:result.budgetExhausted===true,observationErrors:observation};
           }else if(step.type==='screenshot'){
             const result=await dispatch('screenshot',base,stepDeadline);item.execution=result.path?'executed':'unknown';item.status=result.path?'captured':'needs_review';item.result={path:result.path||null,capturedAt:result.capturedAt||null,error:result.error||null};
           }else if(step.type==='logs'){
