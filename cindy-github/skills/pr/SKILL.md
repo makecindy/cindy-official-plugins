@@ -60,7 +60,7 @@ Follow `references/publish.md` §2 to explain the change, run `pr-node.cjs pr-pr
 3. Call `ghost_call` `cindy-github` / `pr_card` in the owning PR task with `repo`, `pr`, and `published: true` (plus `card_id` if one exists; omit `following`).
 4. If `pr_card` returns `legacy_hook_repair`, give the user the exact schedule ID and replacement command to update only the command in Automation settings. If it returns `follow_state`, the card owns setup: do not create another schedule or call `send_to_session`. For `follow_handoff`, use `references/follow-up-setup.md` and refresh the source card. Use the same reference for manual setup only if neither field is present and follow-up is enabled.
 5. Auto-rename only on a card rename todo, using the tag check in [Task title](references/publish.md#2-open-the-pull-request). A setting alone is not a todo.
-5. Report the actual follow-up state alongside the PR link — never end with only "waiting for CI/review".
+6. Report the actual follow-up state alongside the PR link — never end with only "waiting for CI/review".
 
 ## 3. A fix round
 
