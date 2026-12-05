@@ -5167,8 +5167,8 @@ var PR_BASE_CSS =
 var PR_CSS = '<style>' + PR_BASE_CSS +
   'button[data-ghost-action^="pr:"]::before,button[data-ghost-task-archive]::before{content:attr(aria-label)}' +
   'a{color:inherit;text-decoration:none}a:hover{text-decoration:underline;text-underline-offset:2px}' +
-  'button[data-ghost-action="pr:stop"]{opacity:0;visibility:hidden;transition:opacity var(--motion-fast,120ms) var(--motion-ease-out,ease-out),visibility 0s linear var(--motion-fast,120ms)}' +
-  'div:hover>div>button[data-ghost-action="pr:stop"],div:focus-within>div>button[data-ghost-action="pr:stop"]{opacity:1;visibility:visible;transition-delay:0s}' +
+  // 宿主在 PR 于卡片之外合并或关闭时按同一份状态重画头部图标并加底色；新外观的图标不带底色。
+  '[style*="--pr-ic"]{background:transparent!important}' +
   'div[style*="flex-direction"]>div[style*="order:0"],div[style*="flex-direction"]>div[style*="order: 0"]{display:none}' +
   'div[data-ghost-width="full"]>div[style*="flex-direction"]>div[style*="order:0"],div[data-ghost-width="full"]>div[style*="flex-direction"]>div[style*="order: 0"]{display:block}' +
   '@keyframes prspin{to{transform:rotate(360deg)}}' +
@@ -5242,56 +5242,51 @@ function prMiniSpinner() {
     'border-top-color:transparent;border-radius:50%;animation:prspin var(--motion-spinner-cycle,900ms) linear infinite"></span>';
 }
 
+/** 头部的状态图标：开放绿色、已合并蓝色、草稿与关闭为次级色，与 Actions 卡的状态图标同一位置。 */
 function prTile(glyph, tone) {
-  var color = 'var(--text-secondary)';
-  var bg = 'var(--surface-chip)';
-  if (tone === 'open') {
-    color = PR_GREEN;
-    bg = 'color-mix(in srgb,' + PR_GREEN + ' 14%,transparent)';
-  } else if (tone === 'merged') {
-    color = PR_BLUE;
-    bg = 'color-mix(in srgb,' + PR_BLUE + ' 16%,transparent)';
-  } else if (tone === 'muted') {
-    color = 'var(--text-tertiary)';
-  }
-  return '<div style="display:grid;flex:none;place-items:center;width:36px;height:36px;border-radius:8px;color:' + color + ';background:' + bg + '">' +
+  var color = tone === 'open' ? PR_GREEN : tone === 'merged' ? PR_BLUE : tone === 'muted' ? 'var(--text-tertiary)' : 'var(--text-secondary)';
+  return '<div style="--pr-ic:1;display:grid;flex:none;place-items:center;width:20px;height:20px;margin-top:1px;color:' + color + '">' +
     prGlyph(glyph) + '</div>';
 }
 
 var PR_SEP = '<span style="color:var(--text-tertiary)"> · </span>';
 
-/** 上层:图标、标题、仓库或进度说明,设置按钮靠右。 */
-function prHeader(tile, titleHtml, metaParts, pr, gear) {
-  return '<div style="display:flex;align-items:center;gap:12px;padding:14px 12px 14px 16px">' +
+/** 头部：状态图标、标题（是链接时后面跟外链图标）和仓库一行，设置按钮靠右。与 Actions 卡同一套。 */
+function prHeader(tile, titleHtml, metaParts, pr, gear, linked) {
+  return '<div style="display:flex;align-items:flex-start;gap:10px;padding:14px 12px 0 16px">' +
     tile +
     '<div style="flex:1;min-width:0">' +
-    '<div style="display:flex;align-items:center;gap:2px">' +
-    '<span style="min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:14px;line-height:20px;font-weight:500">' + titleHtml + '</span>' +
+    '<div style="display:flex;align-items:center;gap:2px;min-width:0">' +
+    '<span style="min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:15px;line-height:22px;font-weight:600">' + titleHtml + '</span>' +
+    (linked ? '<span style="display:inline-flex;flex:none;margin:0 2px 0 4px;color:var(--text-tertiary)">' + actionsIconSlot('external-link', 13) + '</span>' : '') +
     prCopyButton(pr) + '</div>' +
-    '<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin-top:2px;font-size:12px;line-height:16px;color:var(--text-secondary)">' +
+    '<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;line-height:18px;color:var(--text-secondary)">' +
     metaParts.join(PR_SEP) + '</div>' +
     '</div>' + (gear || '') + '</div>';
 }
 
-/** 下层:左边分支或状态,右边按钮;窄的时候按钮换到下一行。 */
+/** 头部下面的状态区：分支与改动、实时检查状态、提示。 */
+function prStatusArea(html) {
+  return html ? '<div style="padding:8px 16px 0;font-size:12px;line-height:18px;color:var(--text-secondary)">' + html + '</div>' : '';
+}
+
+/**
+ * 底栏：左边是跟进状态（跟进中、正在开启…），右边是按钮，每张卡最多一个主按钮。
+ * 状态和按钮在同一个 open-only 组里(标题栏 PR 浮窗取的就是这一组,跟进中的状态点也在里面);
+ * 常驻入口和归档按钮不在组里,PR 在卡片之外合并后照常显示。
+ */
 function prFooter(leftHtml, actionsHtml, openOnly, archiveHtml, persistentHtml) {
-  if (!persistentHtml) {
-    return '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;min-height:52px;padding:10px 16px;border-top:1px solid var(--border-default)">' +
-      '<div style="flex:1 1 220px;min-width:0;font-size:12px;line-height:16px;color:var(--text-secondary)">' + leftHtml + '</div>' +
-      (actionsHtml ? '<div' + (openOnly || '') + ' style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto">' + actionsHtml + '</div>' : '') +
-      // 归档按钮不放进 open-only 的那一组:PR 在卡片之外合并后,那一组被藏起,这颗正好露出来。
-      (archiveHtml ? '<div style="display:flex;align-items:center;margin-left:auto">' + archiveHtml + '</div>' : '') +
-      '</div>';
-  }
-  return '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;min-height:52px;padding:10px 16px;border-top:1px solid var(--border-default)">' +
-    '<div style="flex:1 1 220px;min-width:0;font-size:12px;line-height:16px;color:var(--text-secondary)">' + leftHtml + '</div>' +
-    // Keep persistent manual-stop outside open-only so merging/closing the PR on
-    // GitHub never hides the only read-only entry while an old schedule remains.
-    '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto">' +
-    persistentHtml +
-    (actionsHtml ? '<div' + (openOnly || '') + ' style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto">' + actionsHtml + '</div>' : '') +
-    (archiveHtml || '') +
-    '</div></div>';
+  if (!leftHtml && !actionsHtml && !archiveHtml && !persistentHtml) return '<div style="height:14px"></div>';
+  var group = leftHtml || actionsHtml
+    // margin-left:auto: 标题栏浮窗在组里没有按钮时(需手动停止的跟进)靠它认出这一组。
+    ? '<div' + (openOnly || '') + ' style="display:flex;flex:1 1 auto;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;margin-left:auto">' +
+      leftHtml + '<span style="flex:1 1 0"></span>' + actionsHtml + '</div>'
+    : '';
+  var rest = (persistentHtml || '') + (archiveHtml || '');
+  return '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 16px 14px">' + group +
+    // 归档按钮不放进 open-only 的那一组:PR 在卡片之外合并后,那一组被藏起,这颗正好露出来。
+    (rest ? '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto">' + rest + '</div>' : '') +
+    '</div>';
 }
 
 /**
@@ -5346,9 +5341,8 @@ function prMergeButton(card, visible) {
     prEsc(t('prMerge')) + '" style="' + PR_PILL.replace('display:inline-flex;', 'display:none;') + PR_CTA_STYLE + '"></button>';
 }
 
-function prPillButton(action, label) {
-  return prButton(action, label, PR_PILL + 'border:1px solid var(--border-default);' +
-    '--bg:var(--surface-elevated);--hover:color-mix(in srgb,var(--surface-elevated),var(--text-primary) 8%)');
+function prPillButton(action, label, primary) {
+  return primary ? prCtaButton(action, label) : prButton(action, label, PR_PILL + ACTIONS_CHIP);
 }
 
 function prQuietButton(action, label, extra, inner) {
@@ -5416,7 +5410,7 @@ function prContextLine(card) {
   var base = card.base || (card.pr && card.pr.base) || '';
   var parts = head ? [prEsc(head) + (base ? ' → ' + prEsc(base) : '')] : [];
   parts = parts.concat(prStatsParts(card));
-  return '<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">' + parts.join(PR_SEP) + '</div>';
+  return parts.length ? '<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">' + parts.join(PR_SEP) + '</div>' : '';
 }
 
 function prSettingRow(action, label, hint, on, scope) {
@@ -5770,7 +5764,8 @@ function renderPrReference(card, owner, settings) {
   var taskLink = prOpenTaskButton(prFollowOwnerSessionId(owner));
   return '<style>' + PR_BASE_CSS + '</style><div data-ghost-width="full" style="overflow:hidden;border:1px solid var(--border-default);border-radius:12px;' +
     'background:var(--surface-elevated);color:var(--text-primary);font-family:Inter,system-ui,sans-serif;font-size:14px;line-height:1.5">' +
-    prHeader(tile, prEsc(title), [prEsc(card.repo), prEsc(owner.scheduleStatus === 'unverified' ? t('prFollowUnverified') : owner.pending === 'follow' || owner.pending === 'resume' ? t('prOtherStarting') : owner.pending === 'stop' || owner.pending === 'pause' ? t('prOtherStopping') : t('prReadOnly'))], pr) + prFooter(status, taskLink, '', '') + prReferenceRetry(settings).html + '</div>';
+    prHeader(tile, prEsc(title), [prEsc(card.repo), prEsc(owner.scheduleStatus === 'unverified' ? t('prFollowUnverified') : owner.pending === 'follow' || owner.pending === 'resume' ? t('prOtherStarting') : owner.pending === 'stop' || owner.pending === 'pause' ? t('prOtherStopping') : t('prReadOnly'))], pr) +
+    prStatusArea(status) + prFooter('', taskLink, '', '') + prReferenceRetry(settings).html + '</div>';
 }
 
 function prHasSettings(card) {
@@ -5990,7 +5985,7 @@ async function prMergeAction(card, settings, msg, action) {
 }
 
 function renderPrCard(card, settings) {
-  var tile, title, meta, left, actions = '', persistentActions = '';
+  var tile, title, meta, left, footLeft = '', actions = '', persistentActions = '', linked = false;
   var gear = prHasSettings(card);
   if (card.stage === 'ask') {
     tile = prTile('branch');
@@ -6010,6 +6005,7 @@ function renderPrCard(card, settings) {
     // 标题即 PR 链接:宿主确认后用系统浏览器打开(需 card.externalLinks)。
     if (/^https:\/\/github\.com\//.test(pr.url)) {
       title = '<a href="' + prEsc(pr.url) + '">' + title + '</a>';
+      linked = true;
     }
     if (card.stage === 'open') {
       tile = pr.draft ? prTile('draft', 'muted') : prTile('pr', 'open');
@@ -6023,30 +6019,28 @@ function renderPrCard(card, settings) {
       left = followingLive
         ? '<div data-ghost-pr-status="' + prEsc(card.repo + '#' + pr.number) + '">' + prStatusStrip(pr) + '</div>'
         : prContextLine(card) + (pr.mergeQueued ? '<div style="margin-top:4px">' + prStatusItem('wait', t('prMergeQueued')) + '</div>' : '');
-      // 停止排在状态左边:悬停这一行才出现,出现时不推动「跟进中」。
-      // 草稿不提供自动跟进(还在改,Agent 后台推提交会撞车),主操作是转为正式。
-      actions = card.pending === 'follow'
-        ? prChip(t('prFollowStarting'), true)
-        : card.pending === 'resume'
-          ? prChip(t('prFollowResuming'), true)
-          : card.pending === 'pause'
-            ? prChip(t('prFollowPausing'), true)
-            : card.pending === 'stop'
-              ? prChip(t('prStopping'), true)
-              : card.pending === 'ready'
-                ? prChip(t('prMarkingReady'), true)
-                : unverifiedLegacyFollow(card)
-                  ? prChip(t('prFollowUnverified'), 'wait')
-                  : followingLive
-                    ? (manualFollowStop(card) ? '' : prQuietButton('pr:stop', t('prStop'))) + (card.legacyHookRepair ? prChip(t('prFollowNeedsRepair'), 'warn') : prFollowingPill())
-                    : card.scheduleId
-                      ? (manualFollowStop(card) || boundHookUnverified(card) ? '' : prQuietButton('pr:stop', t('prStop'))) +
-                        prChip(card.scheduleStatus === 'paused' ? t('prFollowPaused') : boundFollowUnverified(card) ? t('prFollowUnverified') : t('prFollowEnded'),
-                          card.scheduleStatus === 'paused' || boundFollowUnverified(card) ? 'wait' : undefined) +
-                        (canResumePrFollow(card) ? prPillButton('pr:resume', t('prResumeFollow')) : '')
-                      : pr.draft
-                        ? (card.readyUncertain ? '' : prCtaButton('pr:ready', t('prMarkReady')))
-                        : prPillButton('pr:follow', t('prFollow'));
+      // 跟进状态在底栏左边，按钮在右边；草稿不提供自动跟进(还在改,Agent 后台推提交会撞车),主操作是转为正式。
+      var pendingLabel = card.pending === 'follow' ? t('prFollowStarting') : card.pending === 'resume' ? t('prFollowResuming') :
+        card.pending === 'pause' ? t('prFollowPausing') : card.pending === 'stop' ? t('prStopping') : card.pending === 'ready' ? t('prMarkingReady') : '';
+      // 没有合并按钮时「自动跟进到合并」就是这张卡的主按钮。
+      var mergeOffered = card.mergeUncertain || prMayMerge(card) || prMayMergeWhenClean(card);
+      if (pendingLabel) {
+        footLeft = prChip(pendingLabel, true);
+      } else if (unverifiedLegacyFollow(card)) {
+        footLeft = prChip(t('prFollowUnverified'), 'wait');
+      } else if (followingLive) {
+        footLeft = card.legacyHookRepair ? prChip(t('prFollowNeedsRepair'), 'warn') : prFollowingPill();
+        actions = manualFollowStop(card) ? '' : prPillButton('pr:stop', t('prStop'));
+      } else if (card.scheduleId) {
+        footLeft = prChip(card.scheduleStatus === 'paused' ? t('prFollowPaused') : boundFollowUnverified(card) ? t('prFollowUnverified') : t('prFollowEnded'),
+          card.scheduleStatus === 'paused' || boundFollowUnverified(card) ? 'wait' : undefined);
+        actions = (manualFollowStop(card) || boundHookUnverified(card) ? '' : prPillButton('pr:stop', t('prStop'))) +
+          (canResumePrFollow(card) ? prPillButton('pr:resume', t('prResumeFollow'), !mergeOffered) : '');
+      } else if (pr.draft) {
+        actions = card.readyUncertain ? '' : prCtaButton('pr:ready', t('prMarkReady'));
+      } else {
+        actions = prPillButton('pr:follow', t('prFollow'), !mergeOffered);
+      }
       if (card.mergeUncertain) {
         left += '<div>' + prEsc(t('prMergeUnknown')) + '</div>';
         actions += prPillButton('pr:merge-recheck', t('prMergeRecheck'));
@@ -6108,7 +6102,7 @@ function renderPrCard(card, settings) {
         persistentActions = prQuietButton('pr:pause', t('prPauseFollow'));
       } else if (card.scheduleId && card.following && !boundFollowUnverified(card) &&
           !manualFollowStop(card) && hasCardScheduler() && !card.pending) {
-        persistentActions = prQuietButton('pr:stop', t('prStop'), ';opacity:1;visibility:visible');
+        persistentActions = prPillButton('pr:stop', t('prStop'));
       } else if (card.scheduleId && !card.pending &&
           ((card.following && manualFollowStop(card)) || boundHookUnverified(card) ||
             (boundFollowUnverified(card) && manualFollowStop(card)))) {
@@ -6126,8 +6120,8 @@ function renderPrCard(card, settings) {
     left += '<div style="margin-top:4px;color:var(--error-fg,#d93025)">' + prEsc(card.note) + '</div>';
   }
   var openOnly = card.stage === 'open' ? prOpenOnly(card) : '';
-  var body = prHeader(tile, title, meta, card.pr, gear ? prGearButton(card.settingsOpen, showManualScheduleInfo(card)) : '') +
-    prFooter(left, actions, openOnly, prArchiveButton(card, settings), persistentActions);
+  var body = prHeader(tile, title, meta, card.pr, gear ? prGearButton(card.settingsOpen, showManualScheduleInfo(card)) : '', linked) +
+    prStatusArea(left) + prFooter(footLeft, actions, openOnly, prArchiveButton(card, settings), persistentActions);
   // Host copy-link accepts only HTTP(S) URLs. Keep the repair guidance and
   // command together in one panel so ordinary card clicks (e.g. settings) never
   // wipe the explanation while leaving an orphaned command box.
@@ -6150,14 +6144,15 @@ function renderPrCard(card, settings) {
   // 排到本轮末尾、铺满消息列:宿主把卡放在「已更改 N 个文件」卡之后,与它同宽。
   return PR_CSS +
     '<div data-ghost-placement="turn-end" data-ghost-width="full" style="display:flex;flex-direction:column;justify-content:space-between;' +
-    'min-height:120px;overflow:hidden;border:1px solid var(--border-default);border-radius:12px;background:var(--surface-elevated);' +
+    'overflow:hidden;border:1px solid var(--border-default);border-radius:12px;background:var(--surface-elevated);' +
     'color:var(--text-primary);font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;font-size:14px;line-height:1.5">' +
     body + '</div>';
 }
 
 /** 声明高度宁低勿高:宿主按实际内容量高只会往上调,声明偏高会在卡片下方留白。 */
 function prCardHeight(card, settings, reference) {
-  var h = 120;
+  // 头部 54 + 底栏 58;已合并 / 关闭的卡可能没有底栏(只剩头部和底边距)。
+  var h = !reference && (card.stage === 'merged' || card.stage === 'closed') ? 68 : 112;
   if (card.note || (!reference && card.followNotice && card.stage === 'open' && card.following && !boundFollowUnverified(card))) h += 22;
   if (reference) h += prReferenceRetry(settings).height;
   if (!reference) {

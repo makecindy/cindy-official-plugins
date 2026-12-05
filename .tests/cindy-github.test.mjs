@@ -1461,13 +1461,55 @@ test('card settings persist in /kv and become one-time todos once the PR exists'
   ]);
 });
 
+// Rule (2026-12-05): the PR card shares the Actions card layout: a status icon before the title (no tile),
+// the state area under the header, and a footer with the follow-up state on the left and at most one main
+// button on the right. Following and its stop stay in one open-only group, which the title-bar PR popover
+// projects; a card with nothing left to do has no footer.
+test('PR card uses the Actions layout with one main button and following in one group', async () => {
+  const primaries = (html) => (html.match(/data-ghost-primary/g) || []).length;
+  const ask = createPrRuntime({ github: prGraphql() });
+  const askId = (await ask.tool({ repo: 'octo/repo', head: 'fix/a', base: 'main', commits: 1, files: [{ path: 'a.js', additions: 1 }] })).reply.result.card_id;
+  const askHtml = ask.lastCard(askId).html;
+  assert.equal(primaries(askHtml), 1);
+  assert.match(askHtml, /<div style="--pr-ic:1;display:grid;[^"]*width:20px;height:20px/);
+  assert.doesNotMatch(askHtml, /width:36px;height:36px/);
+
+  const open = createPrRuntime({ github: prGraphql({ number: 7, title: 'Fix login' }) });
+  const openId = (await open.tool({ repo: 'octo/repo', pr: '7' })).reply.result.card_id;
+  const openHtml = open.lastCard(openId).html;
+  // Nothing else to do: following is the main step.
+  assert.match(openHtml, /data-ghost-action="pr:follow" aria-label="[^"]+" data-ghost-primary/);
+  assert.equal(primaries(openHtml), 1);
+  assert.match(openHtml, /<\/a><\/span><span[^>]*><span data-ghost-icon="external-link"/);
+
+  const following = createPrRuntime({ github: prGraphql({ number: 7, title: 'Fix login', ci: 'PENDING' }) });
+  const followId = (await following.tool({ repo: 'octo/repo', pr: '7', following: true })).reply.result.card_id;
+  const followHtml = following.lastCard(followId).html;
+  const groups = followHtml.match(/<div data-ghost-pr-open-only="octo\/repo#7"[^>]*>/g) || [];
+  assert.equal(groups.length, 1);
+  const group = extractOpenOnlyActionsDiv(followHtml);
+  assert.match(group, /data-ghost-live-label=[^]*data-ghost-action="pr:stop"/);
+  // Stop is a visible secondary button, as "turn notifications off" is on the Actions card.
+  assert.doesNotMatch(followHtml, /pr:stop"\]\{opacity:0/);
+  assert.equal(primaries(followHtml), 0);
+
+  const merged = createPrRuntime({ github: prGraphql({ number: 7, title: 'Fix login', merged: true }) });
+  const mergedId = (await merged.tool({ repo: 'octo/repo', pr: '7' })).reply.result.card_id;
+  const mergedHtml = merged.lastCard(mergedId).html;
+  assert.doesNotMatch(mergedHtml, /min-height:120px|border-top:1px solid var\(--border-default\)/);
+  assert.equal(merged.lastCard(mergedId).height, 68);
+});
+
 // Rule (2026-11-14): like the title-bar PR popover, the PR card offers "Copy link". Cindy does the copying,
 // so the button only declares the PR URL, stays hidden for hosts that do not know it, and never dispatches.
 test('PR cards carry a hidden host copy-link button for the PR URL', async () => {
   const runtime = createPrRuntime({ github: prGraphql({ number: 7, title: 'Fix login' }) });
   const cardId = (await runtime.tool({ repo: 'octo/repo', pr: '7' })).reply.result.card_id;
   const html = runtime.lastCard(cardId).html;
-  assert.match(html, /Fix login<\/a><\/span><button data-ghost-copy-link=/);
+  // The copy button follows the title; only the decorative external-link mark sits between them.
+  const afterTitle = html.slice(html.indexOf('Fix login</a></span>'), html.indexOf('<button data-ghost-copy-link='));
+  assert.ok(afterTitle.length > 0);
+  assert.doesNotMatch(afterTitle, /<button|<a\s|data-ghost-action/);
   const button = html.match(/<button data-ghost-copy-link=[^>]*>/)?.[0] ?? '';
   assert.match(button, /^<button data-ghost-copy-link="https:\/\/github\.com\/octo\/repo\/pull\/7" aria-label="复制链接" style="display:none;/);
   assert.doesNotMatch(button, /data-ghost-action|data-ghost-link|data-ghost-task-archive/);
@@ -1504,7 +1546,8 @@ for (const state of ['MERGED', 'CLOSED']) {
     assert.match(runtime.lastCard(cardId).html, /data-ghost-action="prui:settings"/);
     await runtime.click(cardId, 'prui:settings');
     assert.match(runtime.lastCard(cardId).html, /data-ghost-action="prset:archive"/);
-    assert.equal(runtime.lastCard(cardId).height, 420);
+    // A merged card can lose its footer, so its declared height starts at the header (68) plus the settings panel.
+    assert.equal(runtime.lastCard(cardId).height, 368);
     await runtime.click(cardId, 'prset:scope:global');
     await runtime.click(cardId, 'prset:archive');
     assert.equal(runtime.kv.prCard.autoArchive, true);
@@ -1514,7 +1557,7 @@ for (const state of ['MERGED', 'CLOSED']) {
     assert.doesNotMatch(runtime.lastCard(cardId).html, /data-ghost-pr-open-only|<button[^>]*data-ghost-action="pr:(?:follow|ready|stop)"/);
     await runtime.click(cardId, 'prui:settings');
     assert.doesNotMatch(runtime.lastCard(cardId).html, /data-ghost-action="prset:archive"/);
-    assert.equal(runtime.lastCard(cardId).height, 120);
+    assert.equal(runtime.lastCard(cardId).height, 68);
     assert.equal(runtime.agentRuns.length, 0);
   });
 }
