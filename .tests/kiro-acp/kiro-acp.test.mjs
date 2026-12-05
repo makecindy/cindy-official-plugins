@@ -1,0 +1,329 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+const entryPath = path.resolve(import.meta.dirname, '..', '..', 'kiro-acp', 'kiro-acp.js');
+
+function spawnRelay(args, env) {
+  return spawn(process.execPath, [entryPath, ...args], {
+    env: { ...process.env, ...env },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+}
+
+test('kiro-acp.js relays ACP JSON-RPC verbatim and flushes final stdout before exiting', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-relay-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binDir = path.join(dir, 'bin');
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  const mockScript = path.join(dir, 'mock-kiro.cjs');
+  fs.writeFileSync(mockScript, `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    rl.on('line', (line) => {
+      const req = JSON.parse(line);
+      if (req.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 1, argv: process.argv.slice(2) } }) + '\\n');
+        // Immediately exit after writing to verify stdout flushing on exit.
+        process.exit(0);
+      }
+    });
+  `);
+  const kiroBin = path.join(binDir, 'kiro-cli');
+  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}" "$@"\n`, { mode: 0o755 });
+
+  const relay = spawnRelay([], { HOME: home, PATH: `${binDir}:/usr/bin:/bin` });
+  let stdout = '';
+  let stderr = '';
+  relay.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+  relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+
+  relay.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } }) + '\n');
+
+  const code = await new Promise((resolve) => relay.once('close', resolve));
+  assert.equal(code, 0, `unexpected exit code ${code}, stderr=${stderr}`);
+  const response = JSON.parse(stdout.trim());
+  assert.equal(response.id, 1);
+  assert.deepEqual(response.result.argv, ['acp']);
+});
+
+test('kiro-acp.js fails closed with exit code 78 for remote and guest workspaces', async () => {
+  for (const flag of ['--cindy-remote-workspace', '--cindy-guest-workspace']) {
+    const relay = spawnRelay([flag], {});
+    let stderr = '';
+    relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+    const code = await new Promise((resolve) => relay.once('close', resolve));
+    assert.equal(code, 78);
+    assert.match(stderr, /not enabled/i);
+  }
+});
+
+function startLineClient(relay) {
+  let buffer = '';
+  const messages = [];
+  const waiters = [];
+  relay.stdout.setEncoding('utf8');
+  relay.stdout.on('data', (chunk) => {
+    buffer += chunk;
+    let index;
+    while ((index = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, index).trim();
+      buffer = buffer.slice(index + 1);
+      if (!line) continue;
+      let parsed;
+      try { parsed = JSON.parse(line); } catch { continue; }
+      messages.push(parsed);
+      for (const waiter of waiters.splice(0)) waiter();
+    }
+  });
+  return {
+    messages,
+    async waitFor(predicate, timeoutMs = 4000) {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const found = messages.find(predicate);
+        if (found) return found;
+        await new Promise((resolve) => {
+          waiters.push(resolve);
+          setTimeout(resolve, 25);
+        });
+      }
+      throw new Error('message not received');
+    },
+    send(message) { relay.stdin.write(JSON.stringify(message) + '\n'); },
+  };
+}
+
+for (const dialect of ['legacy', 'async']) {
+  test(`model selection reaches the ${dialect} engine before prompt`, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-merge-test-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const binDir = path.join(dir, 'bin');
+    const home = path.join(dir, 'home');
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(home, { recursive: true });
+
+    const mockScript = path.join(dir, 'mock-kiro.cjs');
+    fs.writeFileSync(mockScript, `
+      const readline = require('node:readline');
+      const rl = readline.createInterface({ input: process.stdin });
+      const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
+      const modelOptions = [
+        { type: 'select', id: 'model', name: 'Model', category: 'model', currentValue: 'kimi-k3',
+          options: [{ value: 'kimi-k3', name: 'kimi-k3' }, { value: 'deepseek-3.2', name: 'deepseek-3.2' }] },
+        { type: 'select', id: 'effortLevel', category: 'thought_level', currentValue: 'max',
+          options: [{ value: 'low', name: 'Low' }, { value: 'max', name: 'Max' }] },
+      ];
+      let current = 'kimi-k3';
+      rl.on('line', (line) => {
+        const req = JSON.parse(line);
+        if (req.method === 'initialize') {
+          send({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        } else if (req.method === 'session/new') {
+          if (process.env.TEST_DIALECT === 'legacy') {
+            return send({ jsonrpc: '2.0', id: req.id, result: { sessionId: 'sess-1', models: {
+              currentModelId: current, availableModels: modelOptions[0].options.map(m => ({modelId: m.value, name: m.name}))
+            } } });
+          }
+          send({ jsonrpc: '2.0', id: req.id, result: { sessionId: 'sess-1' } });
+          setTimeout(() => {
+            send({ jsonrpc: '2.0', method: 'session/update',
+              params: { sessionId: 'sess-1', update: { sessionUpdate: 'config_option_update', configOptions: modelOptions } } });
+          }, 80);
+        } else if (req.method === (process.env.TEST_DIALECT === 'legacy' ? 'session/set_model' : 'session/set_config_option')) {
+          const requested = req.params.modelId || req.params.value;
+          if (requested !== 'deepseek-3.2') return send({ jsonrpc: '2.0', id: req.id, error: { code: -32602, message: 'Unknown model' } });
+          current = requested;
+          send({ jsonrpc: '2.0', id: req.id, result: {} });
+        } else if (req.method === 'session/prompt') {
+          send({ jsonrpc: '2.0', id: req.id, result: { executedWith: current } });
+        }
+      });
+    `);
+    const kiroBin = path.join(binDir, 'kiro-cli');
+    fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}"\n`, { mode: 0o755 });
+
+    const relay = spawn(process.execPath, [entryPath], {
+      env: { ...process.env, TEST_DIALECT: dialect, HOME: home, PATH: `${binDir}:/usr/bin:/bin` },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    t.after(() => { try { relay.kill('SIGKILL'); } catch { /* already gone */ } });
+    const client = startLineClient(relay);
+
+    client.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } });
+    await client.waitFor((m) => m.id === 1 && m.result, 15000);
+
+    client.send({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: '/tmp', mcpServers: [] } });
+    const response = await client.waitFor((m) => m.id === 2 && m.result);
+    assert.equal(response.result.sessionId, 'sess-1');
+    assert.ok(Array.isArray(response.result.configOptions), 'session/new must carry the model options');
+    const model = response.result.configOptions.find((option) => option.id === 'model');
+    assert.equal(model.currentValue, 'kimi-k3');
+    assert.equal(model.options.length, 2);
+
+    // The original asynchronous update is still forwarded afterwards.
+    if (dialect === 'async') await client.waitFor((m) => m.method === 'session/update');
+    const set = (id, value) => client.send({ jsonrpc: '2.0', id, method: 'session/set_config_option',
+      params: { sessionId: response.result.sessionId, configId: model.id, value } });
+    set(3, 'deepseek-3.2');
+    assert.deepEqual((await client.waitFor(m => m.id === 3)).result, {});
+    set(4, 'missing');
+    assert.equal((await client.waitFor(m => m.id === 4)).error.code, -32602);
+    client.send({ jsonrpc: '2.0', id: 5, method: 'session/prompt', params: { sessionId: response.result.sessionId } });
+    assert.equal((await client.waitFor(m => m.id === 5)).result.executedWith, 'deepseek-3.2');
+
+    relay.stdin.end();
+  });
+}
+
+test('kiro-acp.js releases session/new without waiting forever when Kiro never sends models', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-merge-timeout-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binDir = path.join(dir, 'bin');
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  const mockScript = path.join(dir, 'mock-kiro.cjs');
+  fs.writeFileSync(mockScript, `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
+    rl.on('line', (line) => {
+      const req = JSON.parse(line);
+      if (req.method === 'initialize') send({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 1 } });
+      else if (req.method === 'session/new') send({ jsonrpc: '2.0', id: req.id, result: { sessionId: 'sess-2' } });
+    });
+  `);
+  const kiroBin = path.join(binDir, 'kiro-cli');
+  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}"\n`, { mode: 0o755 });
+
+  const relay = spawn(process.execPath, [entryPath], {
+    env: { ...process.env, HOME: home, PATH: `${binDir}:/usr/bin:/bin`, KIRO_ACP_CONFIG_WAIT_MS: '120' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  t.after(() => { try { relay.kill('SIGKILL'); } catch { /* already gone */ } });
+  const client = startLineClient(relay);
+
+  client.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } });
+  await client.waitFor((m) => m.id === 1 && m.result, 15000);
+  const started = Date.now();
+  client.send({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: '/tmp', mcpServers: [] } });
+  const response = await client.waitFor((m) => m.id === 2);
+  assert.match(response.error.message, /no model catalog/);
+  assert.ok(Date.now() - started < 3000, 'must not hold the answer indefinitely');
+
+  relay.stdin.end();
+});
+
+test('kiro-acp.js keeps serving stdio after the host closes its IPC channel', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-ipc-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binDir = path.join(dir, 'bin');
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  const mockScript = path.join(dir, 'mock-kiro.cjs');
+  fs.writeFileSync(mockScript, `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    rl.on('line', (line) => {
+      const req = JSON.parse(line);
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 1 } }) + '\\n');
+    });
+  `);
+  const kiroBin = path.join(binDir, 'kiro-cli');
+  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}"\n`, { mode: 0o755 });
+
+  const relay = spawn(process.execPath, [entryPath], {
+    env: { ...process.env, HOME: home, PATH: `${binDir}:/usr/bin:/bin` },
+    stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+  });
+  let stdout = '';
+  let stderr = '';
+  relay.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+  relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+  const closed = new Promise((resolve) => relay.once('exit', (code) => resolve(code)));
+
+  // Disconnecting the IPC channel unrefs the child handle, so hold the test event
+  // loop open while the relay keeps serving stdio.
+  const keepAlive = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(keepAlive));
+
+  // The host drops the IPC channel while the task is still running.
+  relay.disconnect();
+  await new Promise((resolve) => setTimeout(resolve, 150));
+
+  relay.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'initialize', params: { protocolVersion: 1 } }) + '\n');
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && !stdout.includes('"id":7')) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  assert.match(stderr, /IPC channel disconnected; keeping the stdio relay alive/);
+  assert.match(stdout, /"id":7/, 'relay must still answer ACP requests after the IPC channel closes');
+
+  relay.stdin.end();
+  let exitTimer;
+  const closedInTime = await Promise.race([
+    closed.then(() => true),
+    new Promise((resolve) => { exitTimer = setTimeout(() => resolve(false), 8000); }),
+  ]);
+  clearTimeout(exitTimer);
+  if (!closedInTime) relay.kill('SIGKILL');
+  assert.equal(closedInTime, true, `relay should exit after stdin closes; stderr=${stderr}`);
+});
+
+test('kiro-acp.js reports startup diagnostics on stderr and keeps stdout clean when kiro-cli stays silent', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-silent-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binDir = path.join(dir, 'bin');
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  const kiroBin = path.join(binDir, 'kiro-cli');
+  fs.writeFileSync(kiroBin, '#!/bin/sh\nsleep 30\n', { mode: 0o755 });
+
+  const relay = spawnRelay([], {
+    HOME: home,
+    PATH: `${binDir}:/usr/bin:/bin`,
+    KIRO_ACP_SILENCE_WARN_MS: '250',
+  });
+  let stdout = '';
+  let stderr = '';
+  relay.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+  relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  relay.kill('SIGTERM');
+  await new Promise((resolve) => relay.once('close', resolve));
+
+  assert.equal(stdout, '', 'stdout must stay reserved for ACP JSON-RPC');
+  assert.match(stderr, /starting .*kiro-cli acp/);
+  assert.match(stderr, /kiro-cli started \(pid \d+\)/);
+  assert.match(stderr, /has not sent any ACP output/);
+  assert.match(stderr, /received SIGTERM/);
+});
+
+test('kiro-acp.js exits with 127 when chosen kiro-cli is missing', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-missing-chosen-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const configDir = path.join(home, '.local', 'share', 'cindy-kiro');
+  fs.mkdirSync(configDir, { recursive: true });
+  fs.writeFileSync(path.join(configDir, 'kiro-path.json'), JSON.stringify({ path: '/nonexistent/kiro-cli' }));
+
+  const relay = spawnRelay([], { HOME: home, PATH: '/usr/bin:/bin' });
+  let stderr = '';
+  relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+  const code = await new Promise((resolve) => relay.once('close', resolve));
+  assert.equal(code, 127);
+  assert.match(stderr, /no longer available/i);
+});
