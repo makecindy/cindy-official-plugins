@@ -10,4 +10,6 @@ During long sessions that run many short shell commands, try dragging a window i
 
 To slow further accumulation, group related short commands that share the same approval requirements into one reviewable script. For example, check a list of files in a loop within one `run_command` call. Keep the usual isolation and approval checks, and run steps that need separate approval separately. Batching reduces new desktop creation. Objects already accumulated remain.
 
+If `agy` needs a proxy to reach Google, enter its address (for example `http://127.0.0.1:7890`) under **HTTP proxy** in the plugin settings. Every `agy` started afterwards uses it, while `localhost`, `127.0.0.1` and `::1` stay direct. Only `http://` and `https://` addresses without credentials are accepted; the address is stored in the plugin's local config file and is not sent to Cindy. Cindy passes the plugin a trimmed environment, so proxy variables set only in a shell profile do not reach `agy`.
+
 [Original source and CLI documentation](https://github.com/makecindy/cindy-antigravity-plugin/tree/768ffa8d26f2e5ea9f0e6e3476d0c49dc1b8681d)
