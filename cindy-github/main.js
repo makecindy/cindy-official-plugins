@@ -5163,12 +5163,12 @@ var PR_BASE_CSS =
   '-webkit-user-select:none;user-select:none;transition:background-color var(--motion-fast,120ms) var(--motion-ease-out,ease-out)}' +
   'button:hover:not(:disabled){background:var(--hover,var(--bg,transparent))}' +
   'button:disabled{cursor:default;opacity:.5}' +
-  'button:focus-visible{outline:2px solid var(--focus-ring,#417cdd);outline-offset:2px}';
+  'button:focus-visible{outline:2px solid var(--focus-ring,#417cdd);outline-offset:2px}' +
+  // 宿主在 PR 于卡片之外合并或关闭时按同一份状态重画头部图标并加底色；新外观的图标不带底色（引用卡同样适用）。
+  '[style*="--pr-ic"]{background:transparent!important}';
 var PR_CSS = '<style>' + PR_BASE_CSS +
   'button[data-ghost-action^="pr:"]::before,button[data-ghost-task-archive]::before{content:attr(aria-label)}' +
   'a{color:inherit;text-decoration:none}a:hover{text-decoration:underline;text-underline-offset:2px}' +
-  // 宿主在 PR 于卡片之外合并或关闭时按同一份状态重画头部图标并加底色；新外观的图标不带底色。
-  '[style*="--pr-ic"]{background:transparent!important}' +
   'div[style*="flex-direction"]>div[style*="order:0"],div[style*="flex-direction"]>div[style*="order: 0"]{display:none}' +
   'div[data-ghost-width="full"]>div[style*="flex-direction"]>div[style*="order:0"],div[data-ghost-width="full"]>div[style*="flex-direction"]>div[style*="order: 0"]{display:block}' +
   '@keyframes prspin{to{transform:rotate(360deg)}}' +
@@ -11442,14 +11442,23 @@ function actionsRender(card, settings) {
   }
   if (logJob && card.runId) right += actionsLinkButton(actionsUrl(card) + '/job/' + logJob.id, t('actionsViewLog'), 'file-text', !approve);
   if (approve) right += actionsLinkButton(actionsUrl(card), t('actionsApproveOnGitHub'), 'external-link', true);
-  var html = ACTIONS_CARD_STYLE + actionsFrame(content + drawer + actionsFooter(left, right), ';overflow-wrap:anywhere');
-  // The host refuses cards over its size limit and the card would freeze; fall back to the lean details.
-  for (var level = 1; level < ACTIONS_DETAIL_LEVELS.length && !card.settingsOpen && card.more && actionsApproxBytes(html) > 30000; level++) {
-    html = ACTIONS_CARD_STYLE + actionsFrame(content + actionsDetails(card, level) + actionsFooter(left, right), ';overflow-wrap:anywhere');
+  function frame(details, footLeft) {
+    return ACTIONS_CARD_STYLE + actionsFrame(content + details + actionsFooter(footLeft === undefined ? left : footLeft, right), ';overflow-wrap:anywhere');
   }
-  // Still too big (many long notices): show the card without its details rather than have it refused.
-  if (!card.settingsOpen && card.more && actionsApproxBytes(html) > 31500) {
-    html = ACTIONS_CARD_STYLE + actionsFrame(content + actionsFooter(left, right), ';overflow-wrap:anywhere');
+  var html = frame(drawer);
+  if (card.settingsOpen || !card.more) return html;
+  // The host refuses cards over its size limit and the card would freeze. The dependency graph is offered
+  // only when its view fits the whole card (otherwise its toggle goes and the list shows).
+  var noDag = /data-ghost-action="actions:view:dag"/.test(html) &&
+    actionsApproxBytes(frame(actionsDetails(Object.assign({}, card, { viewMode: 'dag' }), 0))) > 30000;
+  if (noDag) html = frame(actionsDetails(card, 0, true));
+  // Then the details shrink step by step.
+  for (var level = 1; level < ACTIONS_DETAIL_LEVELS.length && actionsApproxBytes(html) > 30000; level++) {
+    html = frame(actionsDetails(card, level, noDag));
+  }
+  // Still too big: no details, but the refresh stays in the footer.
+  if (actionsApproxBytes(html) > 31500) {
+    html = frame('', (card.runId ? actionsIconButton('actions:refresh', t('prRefresh'), 'refresh-cw', ACTIONS_REFRESH_GLYPH) : '') + left);
   }
   return html;
 }
@@ -11874,16 +11883,24 @@ function actionsBoundedCompactList(jobs, declaredNodes, checkedAt, openId, budge
   return out + (hidden ? '<div style="padding:3px 0;font-size:12px;line-height:18px;color:var(--text-tertiary)">' + prEsc(t('actionsJobsHidden', {count:hidden})) + '</div>' : '');
 }
 
-function actionsJobSelection(run, selection, page, openId) {
+function actionsJobSelection(run, selection, page, openId, budget) {
   var jobs = actionsJobsInOrder(run);
   if (selection !== 'all' && selection !== 'more') {
     jobs = jobs.filter(function (job) { return String(job.id) === selection; });
   }
   var size = 12;
   var offset = Math.max(0, Math.min((page || 0) * size, Math.floor((jobs.length - 1) / size) * size));
-  var lines = jobs.slice(offset, offset + size).map(function (job) {
-    return actionsJobRow(job, 'actions:detailsteps:', openId);
-  }).join('');
+  var lines = '';
+  var bytes = 0;
+  var hidden = 0;
+  // The page shrinks with the card: rows past the budget are counted, the first row always shows.
+  jobs.slice(offset, offset + size).forEach(function (job) {
+    var row = hidden ? '' : actionsJobRow(job, 'actions:detailsteps:', openId);
+    if (!hidden) bytes += actionsApproxBytes(row);
+    if (hidden || (budget && bytes > budget && lines)) { hidden++; return; }
+    lines += row;
+  });
+  if (hidden) lines += '<div style="padding:3px 0;font-size:12px;line-height:18px;color:var(--text-tertiary)">' + prEsc(t('actionsJobsHidden', {count:hidden})) + '</div>';
   return lines + (jobs.length > size ? '<div>' + (offset + 1) + '–' + Math.min(offset + size, jobs.length) + '/' + jobs.length +
     (offset > 0 ? actionsButton('actions:jobpage:' + (offset / size - 1), '‹', 'secondary') : '') +
     (offset + size < jobs.length ? actionsButton('actions:jobpage:' + (offset / size + 1), '›', 'secondary') : '') + '</div>' : '');
@@ -11945,7 +11962,7 @@ function actionsRuleReason(reason) {
 
 /**
  * level：整张卡快超出宿主上限时逐级精简。先少显示几步，再减少作业列表的行数（展开的作业保留），
- * 最后（lean）去掉步骤、展开的作业步骤，通知只留前几条。
+ * 然后（lean）去掉步骤、展开的作业步骤，通知只留前几条；最后只留通知、确认和刷新。
  */
 var ACTIONS_DETAIL_LEVELS = [
   { list: 13500, steps: 10, nested: 8 },
@@ -11953,8 +11970,10 @@ var ACTIONS_DETAIL_LEVELS = [
   { list: 8000, steps: 6, nested: 4 },
   { list: 4000, steps: 6, nested: 4 },
   { list: 1500, lean: true },
+  // Minimal: only the notices (and their acknowledgement) and the refresh at the bottom.
+  { list: 0, lean: true, minimal: true },
 ];
-function actionsDetails(card, level) {
+function actionsDetails(card, level, noDag) {
   var budget = ACTIONS_DETAIL_LEVELS[level || 0];
   var lean = Boolean(budget.lean);
   var run = card.countView || card.snapshot;
@@ -11971,7 +11990,7 @@ function actionsDetails(card, level) {
       var declaredNodes = graph.nodes.filter(function (node) { return node.declaration && !node.jobs.length; });
       // Only offer DAG layout when at least 2 verified nodes exist (never a 1x1 graph void).
       var dagLayout = graph.nodes.length >= 2 && !graph.partial ? actionsGraphLayout(graph) : null;
-      var dagHtml = dagLayout && !(lean && card.viewMode === 'dag') ? actionsGraphView(card, graph, dagLayout) : '';
+      var dagHtml = dagLayout && !noDag ? actionsGraphView(card, graph, dagLayout) : '';
       if (!dagHtml || actionsApproxBytes(dagHtml) > 14500) {
         dagLayout = null;
         dagHtml = '';
@@ -11990,7 +12009,7 @@ function actionsDetails(card, level) {
       if (isDag) {
         lines += dagHtml;
       } else if (card.jobSelection) {
-        lines += actionsJobSelection(run, card.jobSelection, card.jobPage, lean ? null : card.detailOpenJob);
+        lines += actionsJobSelection(run, card.jobSelection, card.jobPage, lean ? null : card.detailOpenJob, budget.list + 6500);
       } else if (run.jobs.length > 12) {
         lines += actionsDetailsJobs(run, budget.list + 6500);
       } else if (run.jobs.length > 0 || declaredNodes.length > 0) {
@@ -12003,6 +12022,7 @@ function actionsDetails(card, level) {
       lines += '<div style="margin-top:8px">' + prEsc(history.join(' · ')) + '</div>';
     }
   }
+  if (budget.minimal) lines = '';
   if (card.ruleLastResult) lines += '<div>' + prEsc(t('actionsRuleDecision', {result:actionsRuleReason(card.ruleLastResult.reason)})) + '</div>';
   // Lean details keep the first few notices, each to one or two lines.
   var noticeLimit = lean ? 3 : 8;
