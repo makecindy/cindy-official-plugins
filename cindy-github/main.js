@@ -342,6 +342,7 @@ var MESSAGES = {
     prTodoDecoupleFollow: '为 {url} 新建独立跟进任务（避免与当前任务串行阻塞）：用 cindy_helper 的 send_to_session（use_worktree: true，标题「{title}」）交接给独立任务建立并核实后台跟进（按 pr 技能第 4 节），完成后再刷新当前任务卡片使其显示只读状态与跳转入口',
     prFollowPrompt: '使用 PR 技能跟进 {url}（后台轮次）。先阅读 {dir}/SKILL.md 并按第 5 节执行。PR 卡片：{cardId}。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。',
     prDedicatedFollowPrompt: '使用 PR 技能跟进 {url}（后台轮次）。先阅读 {dir}/SKILL.md 并按第 5 节执行。首次运行时用 pr_card 接管本 PR 卡片。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。',
+    prDedicatedPublishedFollowPrompt: '使用 PR 技能跟进 {url}（后台轮次）。先阅读 {dir}/SKILL.md 并按第 5 节执行。首次运行时用 pr_card 接管本 PR 卡片。本任务由原发布任务解耦而来，已继承对该 PR 分支常规修复与推送的授权（不含强推与合并）。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。',
     prArchiveTask: '归档任务',
     prTurnOn: '开启「{name}」',
     prFollowModelTask: '跟随当前任务',
@@ -663,6 +664,7 @@ var MESSAGES = {
     prTodoDecoupleFollow: 'Hand off follow-up for {url} to a dedicated PR task (to avoid serial queue blocking): call cindy_helper send_to_session (use_worktree: true, title "{title}") to set up and verify background follow-up per section 4 of the pr Skill, then refresh this source card so it displays the read-only status and task link',
     prFollowPrompt: 'Follow {url} with the PR Skill (background round). Read {dir}/SKILL.md and follow section 5. PR card: {cardId}. Respect the user’s instructions in this task and keep replies and notifications in this task’s language.',
     prDedicatedFollowPrompt: 'Follow {url} with the PR Skill (background round). Read {dir}/SKILL.md and follow section 5. On the first round, call pr_card to adopt this PR card in this task. Respect the user’s instructions in this task and keep replies and notifications in this task’s language.',
+    prDedicatedPublishedFollowPrompt: 'Follow {url} with the PR Skill (background round). Read {dir}/SKILL.md and follow section 5. On the first round, call pr_card to adopt this PR card in this task. This task was decoupled from the publishing task and inherits authorization for ordinary (non-force-push) fix commits and pushes to this PR’s branch (not force-push or merge). Respect the user’s instructions in this task and keep replies and notifications in this task’s language.',
     prArchiveTask: 'Archive task',
     prTurnOn: 'Turn on "{name}"',
     prFollowModelTask: 'Follow this task',
@@ -984,6 +986,7 @@ var MESSAGES = {
     prTodoDecoupleFollow: '{url} のフォローを専用タスクへ引き継ぐ（現在のセッションとの直列詰まりを防ぐため）：cindy_helper の send_to_session（use_worktree: true、タイトル「{title}」）で pr スキル第 4 節に沿ってフォローを作成・確認し、完了後にこの元カードを更新して読み取り専用リンクを表示する',
     prFollowPrompt: 'PR スキルで {url} をフォローします（バックグラウンドラウンド）。{dir}/SKILL.md を読み、セクション 5 に従って実行してください。PR カード：{cardId}。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。',
     prDedicatedFollowPrompt: 'PR スキルで {url} をフォローします（バックグラウンドラウンド）。{dir}/SKILL.md を読み、セクション 5 に従って実行してください。初回実行時は pr_card でこの PR カードを引き継いでください。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。',
+    prDedicatedPublishedFollowPrompt: 'PR スキルで {url} をフォローします（バックグラウンドラウンド）。{dir}/SKILL.md を読み、セクション 5 に従って実行してください。初回実行時は pr_card でこの PR カードを引き継いでください。このタスクは元の公開タスクから分離されており、この PR ブランチへの通常の修正コミットとプッシュの権限を引き継いでいます（強制プッシュとマージは除く）。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。',
     prArchiveTask: 'タスクをアーカイブ',
     prTurnOn: '「{name}」をオン',
     prFollowModelTask: 'タスクに合わせる',
@@ -1305,6 +1308,7 @@ var MESSAGES = {
     prTodoDecoupleFollow: '{url} 팔로우를 전용 PR 작업으로 인계하세요(현재 작업의 직렬 대기열 차단 방지): cindy_helper send_to_session(use_worktree: true, 제목 "{title}")으로 pr 스킬 4절에 따라 팔로우를 설정·확인한 뒤 이 원본 카드를 새로 고쳐 읽기 전용 상태와 작업 링크를 표시하세요',
     prFollowPrompt: 'PR 스킬로 {url} 을(를) 추적합니다(백그라운드 라운드). {dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. PR 카드: {cardId}. 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.',
     prDedicatedFollowPrompt: 'PR 스킬로 {url} 을(를) 추적합니다(백그라운드 라운드). {dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. 첫 실행 시 pr_card로 이 PR 카드를 이 작업으로 인수하세요. 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.',
+    prDedicatedPublishedFollowPrompt: 'PR 스킬로 {url} 을(를) 추적합니다(백그라운드 라운드). {dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. 첫 실행 시 pr_card로 이 PR 카드를 이 작업으로 인수하세요. 이 작업은 원래 게시 작업에서 분리되었으며 이 PR 브랜치에 대한 일반 수정 커밋 및 푸시 권한을 상속합니다(강제 푸시 및 병합 제외). 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.',
     prArchiveTask: '작업 보관',
     prTurnOn: '"{name}" 켜기',
     prFollowModelTask: '현재 작업 따르기',
@@ -6585,6 +6589,11 @@ function cardDedicatedFollowPrompt(card, dir, locale) {
   return locale ? tForLocale(locale, 'prDedicatedFollowPrompt', vars) : t('prDedicatedFollowPrompt', vars);
 }
 
+function cardDedicatedPublishedFollowPrompt(card, dir, locale) {
+  var vars = { url: followUrl(card), dir: dir };
+  return locale ? tForLocale(locale, 'prDedicatedPublishedFollowPrompt', vars) : t('prDedicatedPublishedFollowPrompt', vars);
+}
+
 function isCardFollowPrompt(prompt, card, dir) {
   if (typeof prompt !== 'string' || !prompt) return false;
   if (prompt === legacyCardFollowPrompt(card, dir)) return true;
@@ -6592,6 +6601,7 @@ function isCardFollowPrompt(prompt, card, dir) {
   for (var i = 0; i < locales.length; i++) {
     if (prompt === cardFollowPrompt(card, dir, locales[i])) return true;
     if (prompt === cardDedicatedFollowPrompt(card, dir, locales[i])) return true;
+    if (prompt === cardDedicatedPublishedFollowPrompt(card, dir, locales[i])) return true;
   }
   return false;
 }
@@ -6752,7 +6762,9 @@ function buildCardScheduleInput(card, dir, model, dedicated) {
   var url = followUrl(card);
   var input = {
     name: 'PR #' + card.pr.number,
-    prompt: dedicated ? cardDedicatedFollowPrompt(card, dir) : cardFollowPrompt(card, dir),
+    prompt: dedicated
+      ? (card && card.publishFixAuth === true ? cardDedicatedPublishedFollowPrompt(card, dir) : cardDedicatedFollowPrompt(card, dir))
+      : cardFollowPrompt(card, dir),
     // The bound session supplies its live engine unless a model override is present.
     agentKind: model ? model.model_agent_kind : 'codex',
     recurring: true, cronExpr: '*/5 * * * *', intervalMs: 300000,
@@ -7949,6 +7961,7 @@ async function refreshDegradedPrCard(card, settings, click) {
         delete card.publishGoalActive;
         card.settingsApplied = true;
         card.publishedHere = true;
+        card.publishFixAuth = true;
         if (wantsFollow) {
           var syncOpts = plan.reason ? Object.assign({}, plan, { dedicated: true }) : plan;
           var result = await syncCardSchedule(card, settings, 'start', syncOpts);
@@ -8098,6 +8111,8 @@ async function prCardTool(args, callId, fromLegacyStop) {
       card.settingsApplied = true;
       if (isProxyHandoff) {
         card.publishedHere = true;
+        if (owner.publishFixAuth === true) card.publishFixAuth = true;
+        else delete card.publishFixAuth;
         card.renamed = true;
         card.scheduleId = owner.scheduleId;
         card.scheduleStatus = owner.scheduleStatus || null;
@@ -8377,6 +8392,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
   var prefetchedListError = null;
   var settingsAppliedBefore = card.settingsApplied;
   var publishedHereBefore = card.publishedHere;
+  var publishFixAuthBefore = card.publishFixAuth;
   var publishPendingBefore = Boolean(card.publishPending);
   var readyFollowPendingBefore = Boolean(card.readyFollowPending);
   var readyAfterPublish = updating && prFresh && wasDraft &&
@@ -8418,6 +8434,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
     delete card.publishGoalActive;
     card.settingsApplied = true;
     card.publishedHere = true;
+    card.publishFixAuth = true;
     var wantsAutoFollow = !legacyFollow && effPublish.autoFollow && !wasPendingStop && canAutoFollowPublishedPr(card);
     var followPlan = wantsAutoFollow && publishIntent ? await planPublishedPrFollow(card, settings, goalActiveForPublish) : {};
     var decoupleReason = followPlan.reason;
@@ -8492,6 +8509,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
           : undefined);
       if (syncResult && syncResult.otherOwner) {
         if (publishedHereBefore === undefined) delete card.publishedHere; else card.publishedHere = publishedHereBefore;
+        if (publishFixAuthBefore === undefined) delete card.publishFixAuth; else card.publishFixAuth = publishFixAuthBefore;
         return prOtherTask(syncResult.otherOwner, callId, sessionId, updating ? card : null, a.to_latest === true, stateOp, status);
       }
       if (syncResult && syncResult.dedicatedUnsupported && decoupleFallbackPlan) {
@@ -8510,6 +8528,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
       Array.isArray(prefetchedPrRows) ? { settings: settings, rows: prefetchedPrRows } : { settings: settings });
     if (openLiveOwner) {
       if (publishedHereBefore === undefined) delete card.publishedHere; else card.publishedHere = publishedHereBefore;
+      if (publishFixAuthBefore === undefined) delete card.publishFixAuth; else card.publishFixAuth = publishFixAuthBefore;
       return prOtherTask(openLiveOwner, callId, sessionId, updating ? card : null, a.to_latest === true, stateOp, status);
     }
   }
@@ -8596,9 +8615,11 @@ async function prCardTool(args, callId, fromLegacyStop) {
       else delete card.publishPending;
     }
     var publishedHereChanged = card.publishedHere !== publishedHereBefore;
-    if (card.settingsApplied !== settingsAppliedBefore || publishedHereChanged || publishPendingRestored || released || readyRestored) {
+    var publishFixAuthChanged = card.publishFixAuth !== publishFixAuthBefore;
+    if (card.settingsApplied !== settingsAppliedBefore || publishedHereChanged || publishFixAuthChanged || publishPendingRestored || released || readyRestored) {
       card.settingsApplied = settingsAppliedBefore;
       if (publishedHereBefore === undefined) delete card.publishedHere; else card.publishedHere = publishedHereBefore;
+      if (publishFixAuthBefore === undefined) delete card.publishFixAuth; else card.publishFixAuth = publishFixAuthBefore;
       await savePrCardRetry(card);
     }
     return fail(t('prCardNotDelivered'));
