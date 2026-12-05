@@ -10285,6 +10285,55 @@ test('Actions keeps long jobs within the card size limit and every job row in th
   assert.deepEqual(details.split('data-ghost-row="2"').slice(1).map((row) => Number(/Step (\d+) installs/.exec(row)[1])), [7, 8, 9, 10, 11, 12, 13, 14]);
   assert.match(details, /另有 10 个步骤未显示/);
   assert.doesNotMatch(details, /仅显示已读取的作业/);
+
+  // Eight jobs of 14 steps: opening one shows fewer of its steps instead of nothing, and every job row stays.
+  const e = actionsFixture({ now });
+  const steps14 = (failAt) => Array.from({ length: 14 }, (_, i) => ({
+    name: longName(i), status: 'completed', conclusion: i === failAt ? 'failure' : i > failAt && failAt >= 0 ? 'skipped' : 'success',
+    started_at: '2026-01-01T12:00:05Z', completed_at: '2026-01-01T12:00:10Z',
+  }));
+  const names = ['Lint', 'Typecheck', 'Unit tests (ubuntu)', 'Unit tests (macos)', 'Unit tests (windows)', 'Build docs', 'E2E', 'Package'];
+  Object.assign(e.run, { status: 'completed', conclusion: 'failure', run_started_at: '2026-01-01T12:00:00Z', updated_at: '2026-01-01T12:05:00Z' });
+  Object.assign(e.job, { name: names[0], started_at: '2026-01-01T12:00:05Z', completed_at: '2026-01-01T12:01:00Z', steps: steps14(-1) });
+  for (let i = 1; i < names.length; i++) {
+    e.jobs.push({ id: i + 1, name: names[i], status: 'completed', conclusion: i === 2 ? 'failure' : 'success',
+      started_at: '2026-01-01T12:00:05Z', completed_at: '2026-01-01T12:04:00Z', steps: steps14(i === 2 ? 5 : -1) });
+  }
+  const eight = createPrRuntime({ github: e.github, hostApi: e.hostApi, now: e.now });
+  const eightId = (await actionsTool(eight, { repo: 'octo/repo', run_id: 6201 })).reply.result.card_id;
+  await eight.click(eightId, 'actions:more');
+  await eight.click(eightId, 'actions:detailsteps:3');
+  const eightHtml = eight.lastCard(eightId).html;
+  assert.ok(Buffer.byteLength(eightHtml, 'utf8') < 32 * 1024);
+  const eightDetails = eightHtml.split('data-ghost-details')[1];
+  assert.equal((eightDetails.match(/data-ghost-action="actions:detailsteps:\d+"/g) || []).length, 8);
+  assert.match(eightDetails, /data-ghost-action="actions:detailsteps:3"[^>]*data-ghost-disclosure="open"/);
+  assert.ok(eightDetails.split('data-ghost-row="2"').length - 1 >= 4);
+  assert.doesNotMatch(eightDetails, /个作业未显示/);
+});
+
+test('Actions details shrink step by step and never pass the card size limit', async () => {
+  const rt = createRuntime();
+  await rt.context.ensureLocale();
+  const now = Date.parse('2026-01-01T12:08:00Z');
+  const cjk = (n, seed) => (seed + '构建并发布所有平台的安装包与文档索引').repeat(20).slice(0, n);
+  const job = (id) => ({ id, name: cjk(120, 'J' + id), state: 'failure', environment: null, failedStep: cjk(120, 'S20'), startedAt: now - 200000, completedAt: now - 1000,
+    stepTotal: 25, stepsDone: 25, steps: Array.from({ length: 25 }, (_, i) => ({ name: cjk(120, 'S' + i), state: i === 20 ? 'failure' : i < 20 ? 'success' : 'skipped', startedAt: now - 100000, completedAt: now - 50000 })) });
+  for (const count of [3, 12]) {
+    const jobs = Array.from({ length: count }, (_, i) => job(i + 1));
+    const html = rt.context.actionsRender({
+      id: 'c1', repo: 'octo-organization/some-very-long-repository-name', runId: 123456789012, sessionId: 's1', sha: 'a'.repeat(40), more: true, detailOpenJob: 1,
+      snapshot: { attempt: 3, name: cjk(255, 'R'), branch: cjk(120, 'B'), state: 'failure', terminal: true, approval: false, complete: true, reportedTotal: count, checkedAt: now, startedAt: now - 300000, updatedAt: now, jobs },
+      previousAttempt: { attempt: 2, state: 'failure' }, deliveryIssue: 'retry', note: cjk(200, 'N'),
+      uncertain: Array.from({ length: 8 }, (_, i) => ({ text: cjk(200, 'U' + i) })), pending: Array.from({ length: 8 }, (_, i) => ({ text: cjk(200, 'P' + i) })),
+    }, {});
+    // Before: this input reached 34.7 KB (3 jobs) and 40.5 KB (12 jobs), and the host refused the card.
+    assert.ok(Buffer.byteLength(html, 'utf8') < 32 * 1024, count + ': ' + Buffer.byteLength(html, 'utf8'));
+    const details = html.split('data-ghost-details')[1];
+    assert.ok(details, 'details stay open');
+    assert.match(details, /data-ghost-action="actions:detailsteps:1"/);
+    assert.match(details, /另有 \d+ 个作业未显示/);
+  }
 });
 
 test('Actions renders decision reasons and final results in four languages without exposing raw diagnostics', async () => {

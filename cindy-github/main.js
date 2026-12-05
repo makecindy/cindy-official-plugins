@@ -115,6 +115,7 @@ var MESSAGES = {
     actionsStepProgress: "已结束 {finished}/{total} 个步骤",
     actionsStepUnknown: "步骤总数尚未核实",
     actionsStepsHidden: "另有 {count} 个步骤未显示",
+    actionsJobsHidden: "另有 {count} 个作业未显示",
     actionsFailedStep: "失败步骤：{step}",
     actionsObservedProgress: "已结束 {finished} / {total} 个作业",
     actionsProgressMayGrow: "运行期间，作业总数可能增加。",
@@ -435,6 +436,7 @@ var MESSAGES = {
     actionsStepProgress: "{finished}/{total} steps finished",
     actionsStepUnknown: "Step total unavailable",
     actionsStepsHidden: "{count} more steps not shown",
+    actionsJobsHidden: "{count} more jobs not shown",
     actionsFailedStep: "Failed step: {step}",
     actionsObservedProgress: "{finished} of {total} jobs finished",
     actionsProgressMayGrow: "The total may increase while the run is in progress.",
@@ -755,6 +757,7 @@ var MESSAGES = {
     actionsStepProgress: "完了したステップ {finished}/{total}",
     actionsStepUnknown: "ステップ総数は未確認",
     actionsStepsHidden: "ほかに {count} 件のステップ（非表示）",
+    actionsJobsHidden: "ほかに {count} 件のジョブ（非表示）",
     actionsFailedStep: "失敗したステップ：{step}",
     actionsObservedProgress: "{total} 件中 {finished} 件のジョブが終了",
     actionsProgressMayGrow: "実行中はジョブの総数が増える場合があります。",
@@ -1075,6 +1078,7 @@ var MESSAGES = {
     actionsStepProgress: "완료된 단계 {finished}/{total}",
     actionsStepUnknown: "단계 수 미확인",
     actionsStepsHidden: "표시되지 않은 단계 {count}개",
+    actionsJobsHidden: "표시되지 않은 작업 {count}개",
     actionsFailedStep: "실패한 단계: {step}",
     actionsObservedProgress: "작업 {total}개 중 {finished}개 종료",
     actionsProgressMayGrow: "실행 중에는 전체 작업 수가 늘어날 수 있습니다.",
@@ -11387,7 +11391,7 @@ function actionsRender(card, settings) {
   var canExpand = Boolean(card.runId && (single || !card.countView || card.scheduleId || card.deliveryIssue));
   var drawer = card.settingsOpen
     ? actionsSettingsPanel(settings, card)
-    : card.more ? actionsDetails(card, false) : '';
+    : card.more ? actionsDetails(card, 0) : '';
   var failedJobs = single ? (actionsJobFailed(single.state) ? [single] : []) :
     !card.countView && run ? run.jobs.filter(function (job) { return actionsJobFailed(job.state); }) : [];
   var logJob = failedJobs.length === 1 && Number.isSafeInteger(failedJobs[0].id) ? failedJobs[0] : null;
@@ -11445,8 +11449,12 @@ function actionsRender(card, settings) {
   if (approve) right += actionsLinkButton(actionsUrl(card), t('actionsApproveOnGitHub'), 'external-link', true);
   var html = ACTIONS_CARD_STYLE + actionsFrame(content + drawer + actionsFooter(left, right), ';overflow-wrap:anywhere');
   // The host refuses cards over its size limit and the card would freeze; fall back to the lean details.
-  if (!card.settingsOpen && card.more && actionsApproxBytes(html) > 30000) {
-    html = ACTIONS_CARD_STYLE + actionsFrame(content + actionsDetails(card, true) + actionsFooter(left, right), ';overflow-wrap:anywhere');
+  for (var level = 1; level < ACTIONS_DETAIL_LEVELS.length && !card.settingsOpen && card.more && actionsApproxBytes(html) > 30000; level++) {
+    html = ACTIONS_CARD_STYLE + actionsFrame(content + actionsDetails(card, level) + actionsFooter(left, right), ';overflow-wrap:anywhere');
+  }
+  // Still too big (many long notices): show the card without its details rather than have it refused.
+  if (!card.settingsOpen && card.more && actionsApproxBytes(html) > 31500) {
+    html = ACTIONS_CARD_STYLE + actionsFrame(content + actionsFooter(left, right), ';overflow-wrap:anywhere');
   }
   return html;
 }
@@ -11805,9 +11813,9 @@ function actionsStepWindow(job, limit) {
 }
 
 /** 步骤行：状态、名字和用时；当前步骤用主文字色。level 2 是作业下面缩进的一层。 */
-function actionsStepRows(job, checkedAt, level) {
+function actionsStepRows(job, checkedAt, level, limit) {
   var nested = level === 2;
-  var shown = actionsStepWindow(job, nested ? 8 : 10);
+  var shown = actionsStepWindow(job, limit || (nested ? 8 : 10));
   var rows = shown.map(function (step) {
     var duration = actionsJobDuration(step, checkedAt);
     return '<div data-ghost-row="' + (nested ? '2' : '') + '" style="--ar-step:' + (nested ? '2' : '1') + ';' +
@@ -11823,7 +11831,7 @@ function actionsStepRows(job, checkedAt, level) {
     : rows + more;
 }
 
-function actionsCompactJobRow(job, checkedAt, openId) {
+function actionsCompactJobRow(job, checkedAt, openId, stepLimit) {
   var duration = actionsJobDuration(job, checkedAt);
   var step = actionsJobStep(job);
   var displayName = actionsClipLabel(job.name, 120);
@@ -11838,7 +11846,7 @@ function actionsCompactJobRow(job, checkedAt, openId) {
   return prButton('actions:detailsteps:' + job.id, aria, ACTIONS_LIST_ROW + '--hover:' + PR_HOVER,
     rowBody + '<span style="display:flex;align-self:center">' + actionsChevron(open) + '</span>',
     ' data-ghost-row data-ghost-disclosure="' + (open ? 'open' : 'closed') + '" aria-expanded="' + open + '"') +
-    (open ? actionsStepRows(job, checkedAt, 2) : '');
+    (open ? actionsStepRows(job, checkedAt, 2, stepLimit) : '');
 }
 
 /** 工作流里声明了、但运行里还没出现的作业。 */
@@ -11847,26 +11855,28 @@ function actionsDeclaredNodeRow(node) {
     actionsRowContent(actionsClipLabel(node.name, 120), node.declaration || '', '', 'font-weight:500') + '</div>';
 }
 
-function actionsBoundedCompactList(jobs, declaredNodes, checkedAt, openId) {
+function actionsBoundedCompactList(jobs, declaredNodes, checkedAt, openId, budget, stepLimit) {
+  var openJob = null;
+  for (var k = 0; k < jobs.length; k++) if (jobs[k].id === openId) openJob = jobs[k];
+  // The open job always stays and its steps are bounded on their own: opening a job never hides it or the rows before it.
+  var bytes = openJob ? actionsApproxBytes(actionsCompactJobRow(openJob, checkedAt, null)) : 0;
   var out = '';
-  var bytes = 0;
-  var truncated = false;
+  var hidden = 0;
   for (var i = 0; i < jobs.length; i++) {
-    var rowHtml = actionsCompactJobRow(jobs[i], checkedAt, openId);
-    // The open job's steps are bounded on their own, so they don't count here: opening a job keeps the list exactly as it was.
-    bytes += actionsApproxBytes(jobs[i].id === openId ? actionsCompactJobRow(jobs[i], checkedAt, null) : rowHtml);
-    if (bytes > 13500) { truncated = true; break; }
+    if (jobs[i] === openJob) { out += actionsCompactJobRow(jobs[i], checkedAt, openId, stepLimit); continue; }
+    var rowHtml = hidden ? '' : actionsCompactJobRow(jobs[i], checkedAt, openId);
+    if (!hidden) bytes += actionsApproxBytes(rowHtml);
+    // Even the leanest list keeps its first row.
+    if (hidden || (bytes > budget && out)) { hidden++; continue; }
     out += rowHtml;
   }
-  if (!truncated) {
-    for (var j = 0; j < declaredNodes.length; j++) {
-      var nodeHtml = actionsDeclaredNodeRow(declaredNodes[j]);
-      bytes += actionsApproxBytes(nodeHtml);
-      if (bytes > 13500) { truncated = true; break; }
-      out += nodeHtml;
-    }
+  for (var j = 0; j < declaredNodes.length; j++) {
+    var nodeHtml = hidden ? '' : actionsDeclaredNodeRow(declaredNodes[j]);
+    if (!hidden) bytes += actionsApproxBytes(nodeHtml);
+    if (hidden || bytes > budget) { hidden++; continue; }
+    out += nodeHtml;
   }
-  return out + (truncated ? '<div>' + prEsc(t('actionsPartial')) + '</div>' : '');
+  return out + (hidden ? '<div style="padding:3px 0;font-size:12px;line-height:18px;color:var(--text-tertiary)">' + prEsc(t('actionsJobsHidden', {count:hidden})) + '</div>' : '');
 }
 
 function actionsJobSelection(run, selection, page, openId) {
@@ -11884,7 +11894,7 @@ function actionsJobSelection(run, selection, page, openId) {
     (offset + size < jobs.length ? actionsButton('actions:jobpage:' + (offset / size + 1), '›', 'secondary') : '') + '</div>' : '');
 }
 
-function actionsDetailsJobs(run) {
+function actionsDetailsJobs(run, budget) {
   var groups = new Map();
   var attention = [];
   for (var job of run.jobs) {
@@ -11899,7 +11909,7 @@ function actionsDetailsJobs(run) {
   var bytes = 0;
   function appendLine(html) {
     bytes += html.replace(/[^\x00-\x7f]/g, '...').length;
-    if (bytes > 20000) return false;
+    if (bytes > budget) return false;
     lines += '<div style="padding:3px 0">' + html + '</div>';
     return true;
   }
@@ -11938,12 +11948,24 @@ function actionsRuleReason(reason) {
   return t('actionsRuleCheckFailed');
 }
 
-/** lean：整张卡快超出宿主上限时的精简版，不画步骤、展开的作业步骤和依赖图。 */
-function actionsDetails(card, lean) {
+/**
+ * level：整张卡快超出宿主上限时逐级精简。先少显示几步，再减少作业列表的行数（展开的作业保留），
+ * 最后（lean）去掉步骤、展开的作业步骤，通知只留前几条。
+ */
+var ACTIONS_DETAIL_LEVELS = [
+  { list: 13500, steps: 10, nested: 8 },
+  { list: 13500, steps: 6, nested: 4 },
+  { list: 8000, steps: 6, nested: 4 },
+  { list: 4000, steps: 6, nested: 4 },
+  { list: 1500, lean: true },
+];
+function actionsDetails(card, level) {
+  var budget = ACTIONS_DETAIL_LEVELS[level || 0];
+  var lean = Boolean(budget.lean);
   var run = card.countView || card.snapshot;
   var single = actionsSingleJob(card);
   var lines = '';
-  if (single && single.steps.length && !lean) lines += actionsStepRows(single, run.checkedAt, 1);
+  if (single && single.steps.length && !lean) lines += actionsStepRows(single, run.checkedAt, 1, budget.steps);
   if (card.countView) lines += actionsCountRows(card.countView).slice(1).map(function (row) { return '<div>' + prEsc(row) + '</div>'; }).join('');
   if (run && !card.countView) {
     if (run.name && actionsShortTitle(run.name) !== run.name) {
@@ -11954,7 +11976,7 @@ function actionsDetails(card, lean) {
       var declaredNodes = graph.nodes.filter(function (node) { return node.declaration && !node.jobs.length; });
       // Only offer DAG layout when at least 2 verified nodes exist (never a 1x1 graph void).
       var dagLayout = graph.nodes.length >= 2 && !graph.partial ? actionsGraphLayout(graph) : null;
-      var dagHtml = dagLayout && !lean ? actionsGraphView(card, graph, dagLayout) : '';
+      var dagHtml = dagLayout && !(lean && card.viewMode === 'dag') ? actionsGraphView(card, graph, dagLayout) : '';
       if (!dagHtml || actionsApproxBytes(dagHtml) > 14500) {
         dagLayout = null;
         dagHtml = '';
@@ -11975,9 +11997,9 @@ function actionsDetails(card, lean) {
       } else if (card.jobSelection) {
         lines += actionsJobSelection(run, card.jobSelection, card.jobPage, lean ? null : card.detailOpenJob);
       } else if (run.jobs.length > 12) {
-        lines += actionsDetailsJobs(run);
+        lines += actionsDetailsJobs(run, budget.list + 6500);
       } else if (run.jobs.length > 0 || declaredNodes.length > 0) {
-        lines += actionsBoundedCompactList(actionsJobsInOrder(run), declaredNodes, run.checkedAt, lean ? null : card.detailOpenJob);
+        lines += actionsBoundedCompactList(actionsJobsInOrder(run), declaredNodes, run.checkedAt, lean ? null : card.detailOpenJob, budget.list, budget.nested);
       }
     }
     if (run.attempt > 1 || card.previousAttempt) {
@@ -11987,12 +12009,15 @@ function actionsDetails(card, lean) {
     }
   }
   if (card.ruleLastResult) lines += '<div>' + prEsc(t('actionsRuleDecision', {result:actionsRuleReason(card.ruleLastResult.reason)})) + '</div>';
+  // Lean details keep the first few notices, each to one or two lines.
+  var noticeLimit = lean ? 3 : 8;
+  function noticeText(event) { return lean ? actionsClipLabel(event.text, 120) : event.text; }
   var uncertain = card.uncertain || [];
   if (uncertain.length) lines += '<div style="margin-top:8px">' + prEsc(t('actionsDeliveryUncertain')) + '</div>' +
-    uncertain.slice(0, 8).map(function (event) { return '<div>' + prEsc(event.text) + '</div>'; }).join('');
+    uncertain.slice(0, noticeLimit).map(function (event) { return '<div>' + prEsc(noticeText(event)) + '</div>'; }).join('');
   var pending = card.pending || [];
   if (pending.length) lines += '<div style="margin-top:11px;color:var(--text-primary,#191919);font-weight:600">' + prEsc(card.deliveryIssue === 'retry' ? t('actionsDeliveryRetry') : t('actionsPending')) + '</div>' +
-    pending.slice(0, 8).map(function (event) { return '<div style="padding:3px 0">' + prEsc(event.text) + '</div>'; }).join('') +
+    pending.slice(0, noticeLimit).map(function (event) { return '<div style="padding:3px 0">' + prEsc(noticeText(event)) + '</div>'; }).join('') +
     '<div style="margin-top:4px">' + prEsc(t('actionsFollowApprovalNotice')) + '</div>' +
     actionsButton('actions:ack', t('actionsAck'), 'secondary');
   // Run number, commit and the last check sit with a refresh at the bottom of the details.
@@ -12003,7 +12028,8 @@ function actionsDetails(card, lean) {
     prButton('actions:refresh', t('prRefresh'), 'display:inline-flex;flex:none;align-items:center;gap:5px;height:28px;padding:0 8px;border-radius:9999px;' +
       'font-size:12px;font-weight:500;color:var(--text-primary);--hover:' + PR_HOVER, actionsIconSlot('refresh-cw', 13, ACTIONS_REFRESH_GLYPH) + prEsc(t('prRefresh'))) + '</div>';
   return '<div data-ghost-details style="margin-top:12px;padding:8px 16px 0;border-top:1px solid var(--border-default,#ddd);' + ACTIONS_SECONDARY + ';line-height:18px">' +
-    '<div style="max-height:360px;overflow:auto;overscroll-behavior:contain">' + lines + '</div>' + footer + '</div>';
+    // Rows reach 8px past each side for their hover background; the padding keeps them inside the scroll box.
+    '<div style="max-height:360px;margin:0 -8px;padding:0 8px;overflow:auto;overscroll-behavior:contain">' + lines + '</div>' + footer + '</div>';
 }
 
 function actionsButton(action, label, appearance, expanded) {
