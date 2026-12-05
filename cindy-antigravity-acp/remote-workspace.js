@@ -1262,6 +1262,10 @@ function startRemoteWorkspace(agyPath, host) {
       }
       requestUsageRelay.response(message);
       const classified = errorRelay.response(message, (item) => toClient(item, agent.stdout));
+      if (isObject(classified?.error)) {
+        failOpen(classified.error);
+        return;
+      }
       if (classified !== message) toClient(classified, agent.stdout);
       else toClientLine(line, agent.stdout);
       sessionRequest = null;
