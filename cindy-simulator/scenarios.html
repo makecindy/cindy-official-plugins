@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Mobile game scenarios</title><link rel="stylesheet" href="/node/scenarios.css"></head>
+<body><header><div><h1 id="title">Mobile game scenarios</h1><p id="description-title"></p></div><button id="refresh" type="button"></button></header>
+<p id="error" role="status" aria-live="polite"></p>
+<div class="grid"><section class="card">
+<label class="field"><span id="drafts-label"></span><select id="drafts"></select></label><p id="empty"></p>
+<div class="actions"><button id="new" type="button"></button><button id="export" type="button"></button></div>
+<label class="field"><span id="preset-label"></span><select id="presets"></select></label><button id="use-preset" type="button"></button><p id="preset-hint" class="muted"></p>
+<label class="field"><span id="name-label"></span><input id="name" maxlength="64"></label>
+<label class="field"><span id="bundle-label"></span><input id="bundle" placeholder="com.example.game" maxlength="100"></label>
+<label class="field"><span id="description-label"></span><textarea id="description" maxlength="500"></textarea></label>
+<h2 id="steps-label"></h2><div id="steps"></div><div class="actions"><button id="add" type="button"></button><button id="save" class="primary" type="button"></button></div>
+<label class="field"><span id="json-label"></span><textarea id="json" spellcheck="false"></textarea></label><button id="import" type="button"></button>
+</section><section class="card">
+<h2 id="run-title"></h2><label class="field"><span id="device-label"></span><select id="udid"></select></label><p id="device-hint" class="muted"></p>
+<p id="warning" class="warning"></p><button id="execute" class="primary" type="button"></button>
+<div id="preview-wrap" hidden><h3 id="preview-label"></h3><pre id="preview-summary"></pre><details><summary id="preview-detail-label"></summary><pre id="preview"></pre></details></div>
+<div id="confirm-wrap" hidden><label class="check"><input type="checkbox" id="confirm"><span id="confirm-copy"></span></label><label class="check" id="baseline-wrap" hidden><input type="checkbox" id="baseline-accept"><span id="baseline-copy"></span></label><button id="confirm-run" class="primary" disabled type="button"></button></div>
+<h2 id="result-label"></h2><p id="result-summary" aria-live="polite"></p><pre id="result"></pre><div id="export-wrap" hidden><label class="field"><span>JSON</span><textarea id="export-json" readonly aria-label="JSON export" spellcheck="false"></textarea></label></div>
+<h2 id="reports-label"></h2><label class="field"><span id="report-select-label"></span><select id="reports"></select></label><div class="actions"><button id="read-report" type="button"></button><button id="export-report" type="button"></button></div><p id="report-warning" class="muted"></p>
+</section></div><script src="/node/scenarios.js"></script></body></html>

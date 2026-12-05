@@ -14,7 +14,8 @@ const ROOT = process.platform==='darwin'?path.join(os.homedir(), 'Library/Applic
 const DEVICE_SET = path.join(ROOT, 'devices');
 const children = new Set();
 const methods = new Set(['environment','devices','create_device','rename_device','app_bundle','boot','shutdown','describe_ui','tap','viewer_screen','viewer_tap','viewer_trackpad','viewer_spatial','swipe','gesture','type_text','press','screenshot','install_app','launch_app','heal','open_viewer','close_viewer','delete_device','erase_device','reveal_screenshot',
-  'import_media','wait_for','capture','set_state','logs','app_install','app_install_status','app_info','app_terminate','app_uninstall','open_url','resource_usage','audio']);
+  'import_media','wait_for','capture','set_state','logs','app_install','app_install_status','app_info','app_terminate','app_uninstall','open_url','resource_usage','audio',
+  'scenario_network_snapshot','scenario_network_apply','scenario_network_restore','scenario_network_restore_baseline']);
 // Agent operations that only read the device; they never change what is on screen.
 const READ_ONLY = new Set(['describe_ui','screenshot','wait_for','logs','app_info','app_install_status','viewer_screen']);
 class Failure extends Error {
@@ -219,6 +220,7 @@ async function dispatch(method,p={},deadline=Date.now()+110000) {
     return {deviceSet:DEVICE_SET,devices:[...(results[0].status==='fulfilled'?results[0].value.devices.map(d=>({...d,platform:'ios'})):[]),...(results[1].status==='fulfilled'?results[1].value.devices:[]),...(results[2].status==='fulfilled'?results[2].value.devices:[])],...(errors.length?{platformErrors:errors}:{})};
   }
   if(method==='close_viewer'){await Promise.all([stopViewer(),android().viewer.close(),physical().dispatch('close_viewer',p)]);return {execution:'executed'};}
+  if(method.startsWith('scenario_network_'))return android().dispatch(method,p);
   if(method==='reveal_screenshot'&&p.platform==='physical')return physical().dispatch(method,p);
   if(method==='reveal_screenshot'&&p.platform==='android')return android().dispatch(method,p);
   if((method==='create_device'&&p.runtime?.startsWith('android:'))||await android().owns(p.udid)){
@@ -601,7 +603,7 @@ function startWorker() {
     const running=(await dispatch('devices')).devices.filter(d=>d.kind!=='physical'&&d.state!=='Shutdown').map(d=>d.udid);
     return process.platform==='win32'?false:(await require('./activity.cjs').externalUse(running)).length>0;
   };
-  runtime=require('./runtime.cjs').createRuntime({dispatch,settingsFile:path.join(ROOT,'runtime-settings.json'),
+  runtime=require('./runtime.cjs').createRuntime({dispatch,scenarioRoot:path.join(ROOT,'scenarios-data'),settingsFile:path.join(ROOT,'runtime-settings.json'),
     applyAndroidGpuMode:mode=>android().dispatch('android_gpu_mode',{mode}),inUse,viewing:()=>require('./viewer.cjs').viewing()||android().viewer.viewing()||android().installing()||live.viewing()||physical().viewer.viewing()||!!physical().pending(),forgetViewer:()=>{require('./viewer.cjs').forgetSession(DEVICE_SET);android().viewer.forget();},
     pendingOperation:udid=>physical().pending(udid)||android().pending(udid)||appsImpl?.pending(udid),
     pendingJob:udid=>android().runningFor(udid)||appsImpl?.runningFor(udid),
