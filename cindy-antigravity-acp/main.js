@@ -390,9 +390,10 @@
 
   /**
    * Reads agy's models and modes (agy-models.js) and republishes the engine status when they or the
-   * sign-in state changed. mode: 'force' (settings "Check again" after a sign-in hint), 'if-stale'
-   * (Cindy's picker refresh; at most once a minute here, Cindy itself waits 10 minutes per plugin),
-   * 'if-missing' (start-up: only when no list was saved). Only while agy is detected as available.
+   * sign-in state changed. mode: 'force' (settings "Check again" after a sign-in hint, or an account
+   * just signed in), 'if-stale' (Cindy's picker refresh; at most once a minute here, Cindy itself waits
+   * 10 minutes per plugin), 'if-missing' (start-up: only when no list was saved). Only while agy is
+   * detected as available.
    */
   function refreshModels(mode) {
     if (!lastResult || !lastResult.available) return Promise.resolve();
@@ -646,9 +647,10 @@
     if (handleCliProgress(message)) return;
     if (message && message.type === 'event' && message.name === 'node-notification' && message.method === 'account-ready') {
       // An account just signed in. A listing still running may have started before that sign-in and
-      // answer "not signed in", so list again once it has ended instead of joining it.
+      // answer "not signed in", and a saved list may predate the account's models, so wait for the
+      // in-flight listing and then list again instead of joining it.
       stateLoaded.then(function () { return modelsInflight; }).then(function () {
-        if (lastResult && lastResult.available && (signInRequired || !models || !models.length)) return refreshModels('force');
+        if (lastResult && lastResult.available) return refreshModels('force');
       });
       return;
     }
