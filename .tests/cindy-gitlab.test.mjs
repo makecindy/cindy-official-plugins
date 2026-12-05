@@ -1062,3 +1062,28 @@ test('call_tool truncates oversized responses without writing to workdir unless 
   assert.deepEqual(JSON.parse(JSON.stringify(result.result.data)), { iid: 2, description: 'small' });
   assert.match(result.result.note, /denied/);
 });
+
+test('MR autoRename skips rename todo when session_context.has_tags is true and falls back to tag guard when omitted', async () => {
+  // 1) Host reports has_tags: true -> no rename todo.
+  {
+    const r = runtime(false, null, true);
+    const published = await r.show({ mr: url, published: true, session_context: { session_id: 'task-1', has_tags: true } });
+    assert.equal(published.todo, undefined);
+  }
+  // 2) Host reports has_tags: false -> normal rename todo without tag-check guard.
+  {
+    const r = runtime(false, null, true);
+    const published = await r.show({ mr: url, published: true, session_context: { session_id: 'task-1', has_tags: false } });
+    assert.equal(published.todo?.length, 1);
+    assert.match(published.todo[0], /set_current_session_title/);
+    assert.doesNotMatch(published.todo[0], /get_task_tags/);
+  }
+  // 3) Older host omits has_tags -> append tag-check guard.
+  {
+    const r = runtime(false, null, true);
+    const published = await r.show({ mr: url, published: true, session_context: { session_id: 'task-1' } });
+    assert.equal(published.todo?.length, 1);
+    assert.match(published.todo[0], /set_current_session_title/);
+    assert.match(published.todo[0], /get_task_tags/);
+  }
+});
