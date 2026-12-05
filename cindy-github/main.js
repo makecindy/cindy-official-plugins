@@ -389,6 +389,7 @@ var MESSAGES = {
     prNextClaimed: '已为本任务认领跟进，但后台跟进还没有开启（auto_follow 只是偏好）。现在按 pr 技能创建定时任务，确认运行后用 card_id 和 following=true 回报；决定不跟进时用 following=false 释放认领。回报或释放之前，认领一直保留，卡片显示正在开启跟进。',
     prClaimExpired: '认领后 {minutes} 分钟内没有开启跟进，已恢复为未跟进',
     prTodoRename: '根据「{title}」提炼简短主题，用 cindy_helper 的 set_current_session_title 把当前任务改名为「#编号 简短主题」；保留编号和核心含义，去掉 PR、跟进等流程前缀及冗余描述，不照搬完整 PR 标题',
+    prTodoRenameTagGuard: '；改名前先用 cindy_helper 的 get_task_tags 检查当前任务，如果已被用户打过标签则跳过改名',
     prTodoFollow: '按 pr 技能开始后台跟进 {url}',
     prFollowWorkflowRead: 'entry 和 checker 是插件包内相对路径。从当前会话可用 Skills 中找到同一 namespace 的 cindy-github 插件 pr 技能，按列出的实际文件路径读取 SKILL.md；checker 位于该技能目录的 scripts/pr-heartbeat-gate.mjs。',
     prFollowWorkflowFallback: '若 ghost_manual 仅返回未声明手册，仍按上述入口读取随包技能和跟进检查器。不要在业务仓库搜索，不要另写、复制或内联实现跟进脚本。若技能入口不可用，报告具体缺口；本回执只提供读取入口，不代表已获跟进或合并授权。',
@@ -711,6 +712,7 @@ var MESSAGES = {
     prNextClaimed: 'Follow-up is claimed for this task but not running yet (auto_follow is only a preference). Create the schedule with the pr skill now, confirm it is running, then report following=true with card_id; if you decide not to follow, release the claim with following=false. Until you report or release it, the claim stays and the card shows that following is starting.',
     prClaimExpired: 'Follow-up was not started within {minutes} minutes of the claim, so the card is back to not following',
     prTodoRename: 'Condense "{title}" into "#number short topic" and rename the current task with cindy_helper set_current_session_title; preserve the number and core meaning, omit workflow prefixes such as PR or Follow and redundant wording, and do not copy the full PR title',
+    prTodoRenameTagGuard: '; before renaming, check the current task with cindy_helper get_task_tags and skip renaming if the task already has any tag',
     prTodoFollow: 'Start following {url} in the background with the pr Skill',
     prFollowWorkflowRead: 'entry and checker are relative to the plugin package. Find the pr Skill of the cindy-github plugin with the same namespace in this session\'s available Skills and read SKILL.md at its listed file path; checker is scripts/pr-heartbeat-gate.mjs inside that Skill directory.',
     prFollowWorkflowFallback: 'If ghost_manual only reports that no manual is declared, use the bundled Skill and follow-up checker through the entry above. Do not search the business repository or write, copy or inline a replacement follow-up script. If the Skill entry is unavailable, report the specific gap. This receipt provides reading locations only, not authorization to follow or merge.',
@@ -1033,6 +1035,7 @@ var MESSAGES = {
     prNextClaimed: 'このタスクでフォローを確保しましたが、バックグラウンドフォローはまだ開始していません（auto_follow は設定値にすぎません）。pr スキルでスケジュールを作成し、実行中であることを確認してから card_id と following=true で報告してください。フォローしない場合は following=false で確保を解除してください。報告または解除するまで確保は維持され、カードはフォロー開始中と表示されます。',
     prClaimExpired: '確保から {minutes} 分以内にフォローが開始されなかったため、未フォローに戻しました',
     prTodoRename: '「{title}」から短いテーマをまとめ、cindy_helper の set_current_session_title で現在のタスク名を「#番号 短いテーマ」に変更する。番号と核心を保ち、PR・フォローなどの手順の接頭辞や冗長な説明を省き、PR タイトル全体をそのまま使わない',
+    prTodoRenameTagGuard: '。改名前の確認として cindy_helper の get_task_tags で現在のタスクを確認し、既にタグが付いている場合は改名しない',
     prTodoFollow: 'pr スキルで {url} のバックグラウンドフォローを開始する',
     prFollowWorkflowRead: 'entry と checker はプラグインパッケージ内の相対パスです。この会話の利用可能な Skills から同じ namespace の cindy-github プラグインの pr スキルを探し、表示された実際のファイルパスで SKILL.md を読んでください。checker はそのスキル内の scripts/pr-heartbeat-gate.mjs です。',
     prFollowWorkflowFallback: 'ghost_manual がマニュアル未宣言のみを返した場合も、上記の入口から同梱スキルとフォロー用チェックを読んでください。作業対象リポジトリを検索したり、代替フォロースクリプトを新規作成・コピー・インライン実装したりしないでください。スキル入口が利用できない場合は具体的な不足を報告してください。この応答は読み取り先だけを示し、フォローやマージの許可を意味しません。',
@@ -1355,6 +1358,7 @@ var MESSAGES = {
     prNextClaimed: '이 작업에서 팔로우를 확보했지만 백그라운드 팔로우는 아직 시작되지 않았습니다(auto_follow는 설정값일 뿐입니다). pr 스킬로 예약 작업을 만들고 실행 중인지 확인한 뒤 card_id와 following=true로 보고하세요. 팔로우하지 않기로 했다면 following=false로 확보를 해제하세요. 보고하거나 해제할 때까지 확보가 유지되며 카드에는 팔로우 시작 중으로 표시됩니다.',
     prClaimExpired: '확보 후 {minutes}분 안에 팔로우가 시작되지 않아 팔로우하지 않는 상태로 되돌렸습니다',
     prTodoRename: '"{title}"을 "#번호 짧은 주제"로 요약하고 cindy_helper의 set_current_session_title로 현재 작업 이름을 변경하세요. 번호와 핵심 의미를 유지하고 PR·팔로우 등의 절차 접두사와 중복 설명은 빼며 전체 PR 제목을 그대로 복사하지 마세요',
+    prTodoRenameTagGuard: '. 이름을 바꾸기 전에 cindy_helper의 get_task_tags로 현재 작업을 확인하고 이미 태그가 붙어 있으면 이름 변경을 건너뛰세요',
     prTodoFollow: 'pr 스킬로 {url} 백그라운드 팔로우 시작',
     prFollowWorkflowRead: 'entry와 checker는 플러그인 패키지 내 상대 경로입니다. 이 대화의 사용 가능한 Skills에서 같은 namespace의 cindy-github 플러그인 pr 스킬을 찾고, 표시된 실제 파일 경로에서 SKILL.md를 읽으세요. checker는 해당 스킬 디렉터리의 scripts/pr-heartbeat-gate.mjs입니다.',
     prFollowWorkflowFallback: 'ghost_manual이 매뉴얼 미선언만 보고해도 위 진입점에서 번들 스킬과 팔로우 검사기를 읽으세요. 작업 대상 저장소를 검색하거나 대체 팔로우 스크립트를 새로 작성·복사·인라인 구현하지 마세요. 스킬 진입점을 사용할 수 없으면 구체적인 부족 사항을 보고하세요. 이 응답은 읽기 위치만 제공하며 팔로우나 병합을 허가하지 않습니다.',
@@ -8444,8 +8448,15 @@ async function prCardTool(args, callId, fromLegacyStop) {
     // 命中独立任务解耦（设置开启 / 活跃 Goal / 同会话已挂其它活跃 PR 跟进）时：
     // 不给来源会话改名，直接经 schedule_create({ dedicatedSession }) 原子建独立任务并绑定调度；
     // 旧宿主不支持 dedicatedSession 时平滑回落到 follow_handoff + todo。
-    if (!decoupleReason && effPublish.autoRename && !card.renamed) {
-      todo.push(t('prTodoRename', { title: prTaskTitle(card) }));
+    // 当前任务已被用户打过标签（session_context.has_tags === true）时同样跳过自动改名；
+    // 旧宿主未透出布尔值 has_tags 时，在 todo 中提醒 Agent 先查 get_task_tags 兜底。
+    var hasTagsForPublish = Boolean(a.session_context && a.session_context.has_tags === true);
+    if (!decoupleReason && !hasTagsForPublish && effPublish.autoRename && !card.renamed) {
+      var renameTodo = t('prTodoRename', { title: prTaskTitle(card) });
+      if (!(a.session_context && typeof a.session_context.has_tags === 'boolean')) {
+        renameTodo += t('prTodoRenameTagGuard');
+      }
+      todo.push(renameTodo);
     }
     if (wantsAutoFollow) {
       if (decoupleReason) {

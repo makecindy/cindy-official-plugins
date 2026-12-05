@@ -6031,13 +6031,13 @@ test('ordinary refresh starts auto-follow after settings recover even if initial
     assert.equal(refreshed.reply.ok, true);
     if (scheduler) {
       assert.equal(refreshed.reply.result.follow_state, 'active');
-      assert.deepEqual(refreshed.reply.result.todo, [fill(zhCopy.prTodoRename, { title: '#42 Built-in PR skill' })]);
+      assert.deepEqual(refreshed.reply.result.todo, [fill(zhCopy.prTodoRename, { title: '#42 Built-in PR skill' }) + zhCopy.prTodoRenameTagGuard]);
       assert.equal(scheduler.rows.size, 1);
       assert.equal(scheduler.calls.filter((c) => c === 'schedule_create').length, 1);
     } else {
       assert.equal(refreshed.reply.result.follow_state, undefined);
       assert.deepEqual(refreshed.reply.result.todo, [
-        fill(zhCopy.prTodoRename, { title: '#42 Built-in PR skill' }),
+        fill(zhCopy.prTodoRename, { title: '#42 Built-in PR skill' }) + zhCopy.prTodoRenameTagGuard,
         fill(zhCopy.prTodoFollow, { url: 'https://github.com/octo/repo/pull/42' }),
       ]);
     }
@@ -12040,4 +12040,45 @@ test('call_tool truncates oversized responses without writing to workdir unless 
   assert.equal(r4.ok, true);
   assert.deepEqual(JSON.parse(JSON.stringify(r4.result.data)), { number: 2, body: 'small' });
   assert.match(r4.result.note, /denied/);
+});
+
+test('autoRename skips rename todo when session_context.has_tags is true and falls back to tag guard when omitted', async () => {
+  // 1) Host reports has_tags: true -> suppress auto-rename todo completely.
+  {
+    const rt = createPrRuntime({ github: prGraphql(), kv: { prCard: { autoRename: true, autoFollow: false } } });
+    const res = await rt.tool({
+      repo: 'octo/repo',
+      pr: 42,
+      published: true,
+      session_context: { session_id: 's1', has_tags: true },
+    });
+    assert.equal(res.reply.ok, true);
+    assert.equal(res.reply.result.todo, undefined);
+  }
+  // 2) Host reports has_tags: false -> emit normal prTodoRename without redundant tag-check guard.
+  {
+    const rt = createPrRuntime({ github: prGraphql(), kv: { prCard: { autoRename: true, autoFollow: false } } });
+    const res = await rt.tool({
+      repo: 'octo/repo',
+      pr: 42,
+      published: true,
+      session_context: { session_id: 's1', has_tags: false },
+    });
+    assert.equal(res.reply.ok, true);
+    assert.deepEqual(res.reply.result.todo, [fill(zhCopy.prTodoRename, { title: '#42 Built-in PR skill' })]);
+  }
+  // 3) Older host omits has_tags -> append tag-check guard so the agent checks get_task_tags before renaming.
+  {
+    const rt = createPrRuntime({ github: prGraphql(), kv: { prCard: { autoRename: true, autoFollow: false } } });
+    const res = await rt.tool({
+      repo: 'octo/repo',
+      pr: 42,
+      published: true,
+      session_context: { session_id: 's1' },
+    });
+    assert.equal(res.reply.ok, true);
+    assert.deepEqual(res.reply.result.todo, [
+      fill(zhCopy.prTodoRename, { title: '#42 Built-in PR skill' }) + zhCopy.prTodoRenameTagGuard,
+    ]);
+  }
 });
