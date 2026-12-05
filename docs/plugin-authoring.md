@@ -593,3 +593,16 @@ Contacts uses this optional capability with an explicit per-device setting.
 Local data remains usable on its existing minimum Cindy version. Synchronization
 needs two online same-account desktops with the new Host API, and the exact
 Host/plugin combination still requires stable/Beta two-device verification.
+
+## ACP plugin task engine (`harnesses`) authoring & review checklist
+
+When adding or updating an official plugin that declares `harnesses` (`protocol: "acp"`, such as
+`cindy-antigravity-acp` or `dsh-acp`), verify these operational invariants in addition to the Host
+`plugin-harnesses.md` contract:
+
+1. **Drain stdout before exiting**: when the external CLI exits, wait for `agent.stdout` to flush completely before exiting the relay entry so the final JSON-RPC response or error is never dropped.
+2. **Remote and guest workspace isolation (`remoteWorkspace` / `guestWorkspace`)**: on `--cindy-remote-workspace`, disable the CLI's built-in file and command tools for that launch only (never mutate the user's global config) and exit non-zero if isolation cannot be guaranteed; when `--cindy-guest-workspace` is also present, isolate the sharer's personal config, skills, custom commands, memory, and session list and disable built-in web fetch. If the entry warms remote HTTP MCP handshakes for a CLI with short preload timeouts, close failed streams promptly and propagate broken streams.
+3. **Never fabricate ACP capability advertisements**: only advertise top-level `_meta.steering` (`injected` / `queued` / `promptRequired`) or `_meta.permissionGate` (echoing `turnId` and requesting permission on every tool call in scoped turns) in `initialize` when the underlying CLI genuinely implements them.
+4. **Throttle usage probes and cancel configuration probes**: throttle worker `usage` probes persistently (short active TTL + longer idle cooldown, coalescing in-flight probes) so menubar, widgets, and mobile refreshes do not trip upstream rate limits; bound model/config probes with hard timeouts, stop them on bridge cancellation, and reclaim retired CLI installs.
+5. **Strict multi-account directory isolation**: when declaring `accounts.methods` and launched with `--cindy-account-dir <dir>`, keep credentials, written settings, and session history strictly inside that directory; exit non-zero on failure and never fall back to the default sign-in.
+6. **No reliance on interactive shell env**: harness entries run in Cindy's stripped plugin Node environment without user shell proxy or custom directory variables; expose explicit settings (such as a custom CLI path) in the plugin settings page when needed.
