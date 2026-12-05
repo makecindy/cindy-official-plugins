@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 1,
+  "dependencies": [
+    {
+      "name": "esbuild",
+      "version": "0.28.2",
+      "license": "THIRD-PARTY-LICENSES.txt",
+      "assets": [
+        {
+          "platforms": [
+            "darwin-arm64"
+          ],
+          "url": "https://registry.npmjs.org/@esbuild/darwin-arm64/-/darwin-arm64-0.28.2.tgz",
+          "sha256": "1980cde09749094452b20d36ff267585ccb3f72749c7bc97291cd9996ccf5a2a",
+          "format": "tar.gz",
+          "files": [
+            {
+              "source": "package/bin/esbuild",
+              "target": "vendor/esbuild/darwin-arm64/esbuild",
+              "executable": true
+            }
+          ]
+        },
+        {
+          "platforms": [
+            "darwin-x64"
+          ],
+          "url": "https://registry.npmjs.org/@esbuild/darwin-x64/-/darwin-x64-0.28.2.tgz",
+          "sha256": "abb6a7a895aaf2cc0df36fecc3bf0042479ffec51a643a056d54e9109f27db55",
+          "format": "tar.gz",
+          "files": [
+            {
+              "source": "package/bin/esbuild",
+              "target": "vendor/esbuild/darwin-x64/esbuild",
+              "executable": true
+            }
+          ]
+        },
+        {
+          "platforms": [
+            "linux-arm64"
+          ],
+          "url": "https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.28.2.tgz",
+          "sha256": "a96dbfa41d3ef5dbd1ef22b1c10d5187be9267e86093a870f06402a7ec931596",
+          "format": "tar.gz",
+          "files": [
+            {
+              "source": "package/bin/esbuild",
+              "target": "vendor/esbuild/linux-arm64/esbuild",
+              "executable": true
+            }
+          ]
+        },
+        {
+          "platforms": [
+            "linux-x64"
+          ],
+          "url": "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.28.2.tgz",
+          "sha256": "9573bb2233aab0f9ea7647d5cca9726113cc1768de61d66b17267f4db84488f6",
+          "format": "tar.gz",
+          "files": [
+            {
+              "source": "package/bin/esbuild",
+              "target": "vendor/esbuild/linux-x64/esbuild",
+              "executable": true
+            }
+          ]
+        },
+        {
+          "platforms": [
+            "windows-arm64"
+          ],
+          "url": "https://registry.npmjs.org/@esbuild/win32-arm64/-/win32-arm64-0.28.2.tgz",
+          "sha256": "b3cffeaa165134f7da679c8619266953afd5f41641a254615a57e757f67c7336",
+          "format": "tar.gz",
+          "files": [
+            {
+              "source": "package/esbuild.exe",
+              "target": "vendor/esbuild/windows-arm64/esbuild.exe",
+              "executable": true
+            }
+          ]
+        },
+        {
+          "platforms": [
+            "windows-x64"
+          ],
+          "url": "https://registry.npmjs.org/@esbuild/win32-x64/-/win32-x64-0.28.2.tgz",
+          "sha256": "7286c3611b6f1f4c4d9ec90adcbc478407ff0d28ead96567f361d53e67613e19",
+          "format": "tar.gz",
+          "files": [
+            {
+              "source": "package/esbuild.exe",
+              "target": "vendor/esbuild/windows-x64/esbuild.exe",
+              "executable": true
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
