@@ -9521,6 +9521,7 @@ test('native dedicatedSession provisions independent follow-up for multi-PR sess
     assert.equal(adopted.reply.result.follow_session_id, undefined);
     const adoptedCard = savedCard(rt, adopted.callId);
     assert.equal(adoptedCard.sessionId, 'dedicated-s-1');
+    assert.equal(adoptedCard.publishFixAuth, true);
     assert.equal(adoptedCard.scheduleId, 'sch-2');
     assert.equal(adoptedCard.scheduleTargetSessionId, undefined);
     assert.equal(adoptedCard.manualStop, false);
@@ -9539,6 +9540,15 @@ test('native dedicatedSession provisions independent follow-up for multi-PR sess
     await rt.click(adopted.callId, 'pr:stop', { sessionId: 'dedicated-s-1' });
     assert.equal(rows.has('sch-2'), false);
     assert.equal(savedCard(rt, adopted.callId).scheduleId, null);
+
+    // Restarting dedicated follow-up after stop on a published-here adopted card preserves inherited push authorization.
+    await rt.click(adopted.callId, 'prui:settings', { sessionId: 'dedicated-s-1' });
+    await rt.click(adopted.callId, 'prset:followMode:independent', { sessionId: 'dedicated-s-1' });
+    await rt.click(adopted.callId, 'pr:follow', { sessionId: 'dedicated-s-1' });
+    const restartedId = savedCard(rt, adopted.callId).scheduleId;
+    assert.ok(restartedId);
+    assert.equal(rows.get(restartedId).targetSessionId, 'dedicated-s-3');
+    assert.match(rows.get(restartedId).prompt, /已继承对该 PR 分支常规修复与推送的授权（不含强推与合并）/);
   }
 
   // 5) independentFollow=true and goal_active=true natively start dedicated sessions and skip source rename.
@@ -9605,7 +9615,8 @@ test('native dedicatedSession provisions independent follow-up for multi-PR sess
   }
 
   // 6b) Viewing an existing PR (not publishedHere) and starting dedicated follow-up via per-PR independentFollow
-  //     must NOT claim inherited publish-task push authorization, while still keeping Stop provenance across adoption.
+  //     must NOT claim inherited publish-task push authorization—neither initially nor after adoption + stop + re-follow—
+  //     while still keeping Stop provenance across adoption.
   {
     const { hostApi, rows } = followScheduler({ supportsDedicatedSession: true });
     const rt = createPrRuntime({
@@ -9615,6 +9626,7 @@ test('native dedicatedSession provisions independent follow-up for multi-PR sess
     });
     const viewed = await rt.tool({ repo: 'octo/repo', pr: 206 });
     assert.equal(savedCard(rt, viewed.callId).publishedHere, undefined);
+    assert.equal(savedCard(rt, viewed.callId).publishFixAuth, undefined);
     await rt.click(viewed.callId, 'prui:settings');
     await rt.click(viewed.callId, 'prset:followMode:independent');
     await rt.click(viewed.callId, 'pr:follow');
@@ -9626,7 +9638,29 @@ test('native dedicatedSession provisions independent follow-up for multi-PR sess
       repo: 'octo/repo', pr: 206,
       session_context: { session_id: 'dedicated-s-1' },
     });
-    assert.equal(savedCard(rt, adopted.callId).manualStop, false);
+    const adoptedCard = savedCard(rt, adopted.callId);
+    assert.equal(adoptedCard.publishedHere, true);
+    assert.equal(adoptedCard.publishFixAuth, undefined);
+    assert.equal(adoptedCard.manualStop, false);
+
+    // Stopping and restarting dedicated follow-up on the adopted read-only card must NOT escalate to push authorization.
+    await rt.click(adopted.callId, 'pr:stop', { sessionId: 'dedicated-s-1' });
+    assert.equal(rows.has('sch-1'), false);
+    assert.equal(savedCard(rt, adopted.callId).scheduleId, null);
+
+    await rt.click(adopted.callId, 'pr:follow', { sessionId: 'dedicated-s-1' });
+    const restartedId = savedCard(rt, adopted.callId).scheduleId;
+    assert.ok(restartedId);
+    assert.equal(rows.get(restartedId).targetSessionId, 'dedicated-s-2');
+    assert.doesNotMatch(rows.get(restartedId).prompt, /已继承对该 PR 分支常规修复与推送的授权/);
+    assert.match(rows.get(restartedId).prompt, /首次运行时用 pr_card 接管本 PR 卡片/);
+
+    const adoptedAgain = await rt.tool({
+      repo: 'octo/repo', pr: 206,
+      session_context: { session_id: 'dedicated-s-2' },
+    });
+    assert.equal(savedCard(rt, adoptedAgain.callId).publishFixAuth, undefined);
+    assert.equal(savedCard(rt, adoptedAgain.callId).manualStop, false);
   }
 
   // 7) Rate-limit background timer recovery with independentFollow=true natively starts the dedicated session on timer.

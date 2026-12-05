@@ -6752,7 +6752,7 @@ function buildCardScheduleInput(card, dir, model, dedicated) {
   var input = {
     name: 'PR #' + card.pr.number,
     prompt: dedicated
-      ? (card && card.publishedHere ? cardDedicatedPublishedFollowPrompt(card, dir) : cardDedicatedFollowPrompt(card, dir))
+      ? (card && card.publishFixAuth === true ? cardDedicatedPublishedFollowPrompt(card, dir) : cardDedicatedFollowPrompt(card, dir))
       : cardFollowPrompt(card, dir),
     // The bound session supplies its live engine unless a model override is present.
     agentKind: model ? model.model_agent_kind : 'codex',
@@ -7950,6 +7950,7 @@ async function refreshDegradedPrCard(card, settings, click) {
         delete card.publishGoalActive;
         card.settingsApplied = true;
         card.publishedHere = true;
+        card.publishFixAuth = true;
         if (wantsFollow) {
           var syncOpts = plan.reason ? Object.assign({}, plan, { dedicated: true }) : plan;
           var result = await syncCardSchedule(card, settings, 'start', syncOpts);
@@ -8099,6 +8100,8 @@ async function prCardTool(args, callId, fromLegacyStop) {
       card.settingsApplied = true;
       if (isProxyHandoff) {
         card.publishedHere = true;
+        if (owner.publishFixAuth === true) card.publishFixAuth = true;
+        else delete card.publishFixAuth;
         card.renamed = true;
         card.scheduleId = owner.scheduleId;
         card.scheduleStatus = owner.scheduleStatus || null;
@@ -8378,6 +8381,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
   var prefetchedListError = null;
   var settingsAppliedBefore = card.settingsApplied;
   var publishedHereBefore = card.publishedHere;
+  var publishFixAuthBefore = card.publishFixAuth;
   var publishPendingBefore = Boolean(card.publishPending);
   var readyFollowPendingBefore = Boolean(card.readyFollowPending);
   var readyAfterPublish = updating && prFresh && wasDraft &&
@@ -8419,6 +8423,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
     delete card.publishGoalActive;
     card.settingsApplied = true;
     card.publishedHere = true;
+    card.publishFixAuth = true;
     var wantsAutoFollow = !legacyFollow && effPublish.autoFollow && !wasPendingStop && canAutoFollowPublishedPr(card);
     var followPlan = wantsAutoFollow && publishIntent ? await planPublishedPrFollow(card, settings, goalActiveForPublish) : {};
     var decoupleReason = followPlan.reason;
@@ -8493,6 +8498,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
           : undefined);
       if (syncResult && syncResult.otherOwner) {
         if (publishedHereBefore === undefined) delete card.publishedHere; else card.publishedHere = publishedHereBefore;
+        if (publishFixAuthBefore === undefined) delete card.publishFixAuth; else card.publishFixAuth = publishFixAuthBefore;
         return prOtherTask(syncResult.otherOwner, callId, sessionId, updating ? card : null, a.to_latest === true, stateOp, status);
       }
       if (syncResult && syncResult.dedicatedUnsupported && decoupleFallbackPlan) {
@@ -8511,6 +8517,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
       Array.isArray(prefetchedPrRows) ? { settings: settings, rows: prefetchedPrRows } : { settings: settings });
     if (openLiveOwner) {
       if (publishedHereBefore === undefined) delete card.publishedHere; else card.publishedHere = publishedHereBefore;
+      if (publishFixAuthBefore === undefined) delete card.publishFixAuth; else card.publishFixAuth = publishFixAuthBefore;
       return prOtherTask(openLiveOwner, callId, sessionId, updating ? card : null, a.to_latest === true, stateOp, status);
     }
   }
@@ -8597,9 +8604,11 @@ async function prCardTool(args, callId, fromLegacyStop) {
       else delete card.publishPending;
     }
     var publishedHereChanged = card.publishedHere !== publishedHereBefore;
-    if (card.settingsApplied !== settingsAppliedBefore || publishedHereChanged || publishPendingRestored || released || readyRestored) {
+    var publishFixAuthChanged = card.publishFixAuth !== publishFixAuthBefore;
+    if (card.settingsApplied !== settingsAppliedBefore || publishedHereChanged || publishFixAuthChanged || publishPendingRestored || released || readyRestored) {
       card.settingsApplied = settingsAppliedBefore;
       if (publishedHereBefore === undefined) delete card.publishedHere; else card.publishedHere = publishedHereBefore;
+      if (publishFixAuthBefore === undefined) delete card.publishFixAuth; else card.publishFixAuth = publishFixAuthBefore;
       await savePrCardRetry(card);
     }
     return fail(t('prCardNotDelivered'));
