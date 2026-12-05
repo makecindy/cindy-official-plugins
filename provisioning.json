@@ -11,6 +11,9 @@
     "dsh-acp": {
       "audience": { "emails": [] }
     },
+    "kiro-acp": {
+      "audience": { "emails": [] }
+    },
     "grok-acp": {
       "audience": { "emails": [] }
     },
