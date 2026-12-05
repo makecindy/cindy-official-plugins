@@ -117,7 +117,7 @@ test('author draft identity survives a lost reply before any task is created',as
  await b.ui('retry','author');assert.equal(b.replies.find(x=>x.id==='retry').ok,true);
  assert.equal(ids.length,2);assert.equal(ids[0],ids[1]);
 });
-function bridge(initial={root:'/selected'},catalog={ok:true,models:[{id:'test-model',name:'Model',agent:'codex',providerId:'own-account',providerName:'My account',efforts:['low','high'],defaultEffort:'low'}]}){
+function bridge(initial={root:'/selected'},catalog={ok:true,models:[{id:'test-model',name:'Model',agent:'codex',providerId:'own-account',providerName:'My account',efforts:['low','high'],defaultEffort:'low'}]},official=[]){
  let onMessage,bc,cfg=structuredClone(initial);const calls=[],replies=[],runs=new Map(),tasks=new Map();let sequence=0;
  const cindy={downloads:{start:async()=>({ok:true,token:'fixture'})},library:async x=>{if(x.op==='write'){cfg=JSON.parse(x.content);return {ok:true};}return {ok:true,content:JSON.stringify(cfg)};},node:{request:async x=>{calls.push(x);let result={ok:true};if(x.method==='author_stage')result={directory:x.params.workspace+'/author'};if(x.method==='defaults')result={root:'/automatic'};if(x.method==='bank')result={questions:[{key:'online:fixture:audio@v2'}]};if(['online_inspect','online_cached'].includes(x.method))result={indexId:'fixture',questions:[{key:'audio@v2',installedKey:'online:fixture:audio@v2'}]};if(x.method==='online_plan')result={artifacts:[]};if(x.method==='online_begin')result={operationId:'install-fixture'};if(x.method==='online_step')result={done:true,result:{bank:'/bank/fixture',key:'audio@v2'}};if(x.method==='grade'||x.method==='reconcile_result')result={status:'graded',scoreExact:'1'};if(x.method==='record_failure')result={status:'failed',score:null,reason:x.params.reason};if(x.method==='coordinator_state')result={path:'/state.json'};if(x.method==='coordinator_plan')result={workspace:x.params.workspace,path:x.params.workspace+'/plan.json',prompt:'Coordinate the plan.'};if(['runs','drafts'].includes(x.method))result=[];if(x.method==='prepare')result={runId:x.params.runId,workspace:x.params.workspace||'/answers/'+x.params.runId,prompt:'Read TASK.md and verify.'};return {ok:true,result};}},tasks:{
  capabilities:async()=>({operations:['create','send','getRun']}),
@@ -127,7 +127,7 @@ function bridge(initial={root:'/selected'},catalog={ok:true,models:[{id:'test-mo
  send:async x=>{calls.push({send:x});const route=tasks.get(x.taskId)?.resolvedConfig;const run={runId:'r'+sequence,taskId:x.taskId,status:'running',acceptedConfig:route,acceptedAt:1,execution:{instanceId:'native',generation:1}};runs.set(run.runId,run);return run;},
  getRun:async x=>runs.get(x.runId),cancel:async x=>{calls.push({cancel:x});return {status:'cancelled'};}
  },onHostMessage:fn=>onMessage=fn,send:async x=>calls.push(x)};
- vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname,'../main.js'),'utf8'),{cindy,crypto,fetch:async url=>url==='agent-models'?{ok:catalog.ok,status:catalog.status||200,json:async()=>catalog}:{ok:true,json:async()=>[{key:'audio@v2'}]},BroadcastChannel:class{constructor(){bc=this;}postMessage(x){replies.push(x);}},Map,Error,JSON,Date,Set});
+ vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname,'../main.js'),'utf8'),{cindy,crypto,fetch:async url=>url==='agent-models'?{ok:catalog.ok,status:catalog.status||200,json:async()=>catalog}:url==='bank/official.json'?{ok:true,json:async()=>official}:{ok:true,json:async()=>[{key:'audio@v2'}]},BroadcastChannel:class{constructor(){bc=this;}postMessage(x){replies.push(x);}},Map,Error,JSON,Date,Set});
  return {calls,replies,runs,get config(){return cfg;},tool:m=>onMessage(m),ui:(id,action,args={})=>bc.onmessage({data:{type:'request',id,action,args}}),cindy};
 }
 const args={questions:['audio@v2'],configurations:[configuration]};
@@ -1008,4 +1008,59 @@ test('status exposes damaged custom bank as an actionable row and keeps history'
  const b=bridge(),request=b.cindy.node.request;
  b.cindy.node.request=async x=>x.method==='bank'?{ok:true,result:{questions:[],errors:[{id:'custom',message:'Custom manifest damaged'}]}}:x.method==='runs'?{ok:true,result:[{runId:'saved',score:1}]}:request(x);
  await b.ui('damaged-custom','status');const reply=b.replies.find(x=>x.id==='damaged-custom');assert.equal(reply.ok,true);assert.equal(reply.result.banks.find(x=>x.id==='custom').error,'Custom manifest damaged');assert.equal(reply.result.runs[0].runId,'saved');
+});
+
+const plain=x=>JSON.parse(JSON.stringify(x));
+const OFFICIAL_URL='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-x/index.json';
+const DEFAULT_URL='https://github.com/makecindy/eval-bank/releases/download/eval-bank-20260925/index.json';
+const officialBanks=[{id:'cindy-eval-v2-x',name:'Cindy 实战题库 v2（跨平台）',description:'跨平台，数值优化与根因修复，独立验收',indexUrl:OFFICIAL_URL,questions:[{key:'perf-a@v1',title:'Perf A',revision:'v1'}]}];
+function officialBridge(){
+ const b=bridge({root:'/selected'},undefined,officialBanks),request=b.cindy.node.request,inspected=[];let installed=false;
+ b.cindy.node.request=async x=>{
+  const official=x.params?.url===OFFICIAL_URL;
+  if(x.method==='online_cached'&&official)return {ok:true,result:{indexId:'official-index',questions:[{key:'perf-a@v1',installedKey:'online:official:perf-a@v1',questionId:'perf-a'}]}};
+  if(x.method==='online_inspect'){inspected.push(x.params);if(official)return {ok:true,result:{indexId:'official-index',pinned:true,questions:[{key:'perf-a@v1',title:'Perf A',installedKey:'online:official:perf-a@v1',bytes:10,expandedBytes:20}]}};}
+  if(x.method==='online_step'&&x.params.question==='perf-a@v1'){installed=true;return {ok:true,result:{done:true,result:{bank:'/bank/official',key:'perf-a@v1'}}};}
+  if(x.method==='bank')return {ok:true,result:{questions:[{key:'online:fixture:audio@v2'},...(installed?[{key:'online:official:perf-a@v1'}]:[])]}};
+  return request(x);
+ };
+ return Object.assign(b,{inspected});
+}
+test('official banks list their own questions next to the default bank',async()=>{
+ const b=officialBridge();
+ await b.ui('catalog','status');const banks=b.replies.find(r=>r.id==='catalog').result.banks;
+ assert.equal(banks[0].id,'default');assert.deepEqual(plain(banks[0].questions.map(q=>q.key)),['audio@v2']);
+ const official=banks.find(x=>x.id==='official:cindy-eval-v2-x');assert.ok(official);
+ assert.equal(official.name,'Cindy 实战题库 v2（跨平台）');assert.equal(official.description,'跨平台，数值优化与根因修复，独立验收');
+ assert.deepEqual(plain(official.questions.map(q=>[q.key,q.cached,q.unresolved])),[['perf-a@v1',true,false]]);
+ assert.equal(banks.filter(x=>x.questions.some(q=>q.key==='perf-a@v1')).length,1);
+ await b.ui('list','list_questions');assert.ok(b.replies.at(-1).result.questions.some(q=>q.key==='perf-a@v1'));
+});
+test('official questions preview and resolve through their own pinned index',async()=>{
+ const b=officialBridge();
+ await b.ui('preview','preview_download',{questions:['perf-a@v1']});const preview=b.replies.find(r=>r.id==='preview').result;
+ assert.deepEqual(plain(b.inspected.map(x=>x.url)),[OFFICIAL_URL]);assert.equal(preview.needsDownload,true);assert.equal(preview.url,OFFICIAL_URL);
+ assert.deepEqual(plain(preview.indexIds),{[OFFICIAL_URL]:'official-index'});assert.equal(preview.pinned,true);assert.deepEqual(plain(preview.items.map(x=>x.key)),['perf-a@v1']);
+ await b.ui('start','start',{...args,questions:['perf-a@v1'],expectedIndexIds:preview.indexIds,downloadConfirmed:true});
+ const started=b.replies.find(r=>r.id==='start');assert.equal(started.ok,true,started.error);
+ const launch=b.inspected.at(-1);assert.equal(launch.url,OFFICIAL_URL);assert.equal(launch.expectedSha256,'official-index');
+ assert.equal(b.config.batch.items[0].question,'online:official:perf-a@v1');
+});
+test('a mixed selection inspects each source once and keeps every expected index',async()=>{
+ const b=officialBridge();
+ await b.ui('preview','preview_download',{questions:['audio@v2','perf-a@v1']});const preview=b.replies.find(r=>r.id==='preview').result;
+ assert.equal(new Set(b.inspected.map(x=>x.url)).size,2);assert.equal(preview.url,undefined);assert.equal(preview.indexId,undefined);
+ assert.deepEqual(Object.keys(preview.indexIds).sort(),[OFFICIAL_URL,DEFAULT_URL].sort());
+ b.inspected.length=0;
+ await b.ui('start','start',{...args,questions:['audio@v2','perf-a@v1'],expectedIndexIds:preview.indexIds,downloadConfirmed:true});
+ const started=b.replies.find(r=>r.id==='start');assert.equal(started.ok,true,started.error);
+ assert.deepEqual(plain(b.inspected.map(x=>[x.url,x.expectedSha256]).sort()),plain(Object.entries(preview.indexIds).sort()));
+ assert.deepEqual(plain(b.config.batch.items.map(i=>i.question).sort()),['online:fixture:audio@v2','online:official:perf-a@v1']);
+});
+test('malformed official bank lists are ignored instead of hiding the default bank',async()=>{
+ for(const official of [[{id:'bad id',name:'x',indexUrl:OFFICIAL_URL,questions:[]}],[{id:'ok',name:'x',indexUrl:OFFICIAL_URL,questions:[{key:'online:x:y@v1'}]}],{not:'a list'}]){
+  const b=bridge({root:'/selected'},undefined,official);
+  await b.ui('catalog','status');const banks=b.replies.find(r=>r.id==='catalog').result.banks;
+  assert.equal(banks[0].id,'default');assert.equal(banks.some(x=>x.id.startsWith('official:')),false);
+ }
 });

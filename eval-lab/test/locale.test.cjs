@@ -147,3 +147,7 @@ test('bank manifest and redirect diagnostics use English fallback',()=>{
 test('frozen manifest budget diagnostic keeps all locale fallbacks',()=>{const message='题库清单超过16 MiB，请减少题库元数据后重试；已有题目与材料保留。';assert.equal(translate('zh-CN',message),message);for(const locale of ['en','ja','ko'])assert.doesNotMatch(translate(locale,message),/[\u3400-\u9fff]/);});
 
 test('damaged run and assessment diagnostics retain locale fallback',()=>{for(const message of ['评分诊断损坏，请恢复诊断文件后重试费用复核；原成绩保留。','评测记录损坏，请恢复该记录文件后刷新；原文件保留，未计分。']){assert.equal(translate('zh-CN',message),message);for(const locale of ['en','ja','ko'])assert.doesNotMatch(translate(locale,message),/[\u3400-\u9fff]/);}});
+test('official bank names, descriptions and scoring notes have English text',()=>{
+ const banks=JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname,'../bank/official.json'),'utf8'));
+ for(const b of banks)for(const text of [b.name,b.description,b.note]){assert.equal(translate('zh-CN',text),text);assert.doesNotMatch(translate('en',text),/[㐀-鿿]/,text);}
+});

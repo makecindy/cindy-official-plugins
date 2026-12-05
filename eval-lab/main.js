@@ -200,6 +200,11 @@ async function node(method,args={},callId,downloadTokens){
  return request(method,args);}
 const DEFAULT_INDEX='https://github.com/makecindy/eval-bank/releases/download/eval-bank-20260925/index.json';
 const defaultCatalog=fetch('bank/catalog.json').then(r=>{if(!r.ok)throw Error('Default catalog unavailable');return r.json();});
+// Further official banks, each pinned to its own Release index (see node/online.cjs PINNED_INDICES).
+const officialCatalog=fetch('bank/official.json').then(r=>r.ok?r.json():[]).then(list=>(Array.isArray(list)?list:[]).filter(b=>b&&typeof b.id==='string'&&/^[\w.-]{1,64}$/.test(b.id)&&typeof b.name==='string'&&typeof b.indexUrl==='string'&&Array.isArray(b.questions)&&b.questions.every(q=>q&&typeof q.key==='string'&&!q.key.includes(':')))).catch(()=>[]);
+// Index a default-catalog key comes from: an official bank's own index, otherwise the configured source.
+async function questionSource(key,c){const b=(await officialCatalog).find(b=>b.questions.some(q=>q.key===key));return b?b.indexUrl:(c.indexUrl||DEFAULT_INDEX);}
+function expectedFor(url,expectedIndexId,expectedIndexIds){const id=expectedIndexIds&&typeof expectedIndexIds==='object'&&Object.hasOwn(expectedIndexIds,url)?expectedIndexIds[url]:expectedIndexId;return typeof id==='string'&&id?id:undefined;}
 function progress(message){channel.postMessage({type:'progress',message});}
 let downloadCancelled=false,downloadBusy=false,activeDownload=null,activeInstall=null;
 async function cancelPreparation(){
@@ -261,8 +266,8 @@ async function installQuestion(args,fromLaunch=false,allowDownload=true){
  }catch(e){channel.postMessage({type:'download-progress',phase:downloadCancelled?'cancelled':'failed'});throw e;}
  finally{try{if(activeInstall)await node('online_cancel',{operationId:activeInstall});}catch{/* Cleanup cannot replace the installation outcome. */}finally{downloadBusy=false;activeDownload=null;activeInstall=null;}}
 }
-async function resolveQuestions(wanted,fromLaunch=false,expectedIndexId,allowDownload=true){
- const c=await readyConfig(),available=(await node('bank')).questions,resolved=[];let remote;
+async function resolveQuestions(wanted,fromLaunch=false,expectedIndexId,allowDownload=true,expectedIndexIds){
+ const c=await readyConfig(),available=(await node('bank')).questions,resolved=[],remotes=new Map();
  for(const key of wanted){
   if(fromLaunch&&launchCancelled)throw Error('已停止准备。');
   const matches=available.filter(q=>q.key===key||(!key.includes(':')&&q.key.startsWith('online:')&&q.key.endsWith(':'+key)));
@@ -270,7 +275,8 @@ async function resolveQuestions(wanted,fromLaunch=false,expectedIndexId,allowDow
   if(key.includes(':')&&matches.length&&identities.size===1&&matches.every(q=>q.key===key)){resolved.push(matches[0].key);continue;}
   if(key.includes(':'))throw Error('所选题库版本不可用，请重新选择题库。');
 
-  if(!remote){progress('正在准备默认题库…');remote=await inspectQuestions({url:c.indexUrl||DEFAULT_INDEX,...(expectedIndexId?{expectedSha256:expectedIndexId}:{})});}
+  const url=await questionSource(key,c);let remote=remotes.get(url);
+  if(!remote){progress('正在准备默认题库…');const expected=expectedFor(url,expectedIndexId,expectedIndexIds);remote=await inspectQuestions({url,...(expected?{expectedSha256:expected}:{})});remotes.set(url,remote);}
   if(fromLaunch&&launchCancelled)throw Error('已停止准备。');
   progress('正在下载并校验：'+key);
   const installed=await installQuestion({indexId:remote.indexId,question:key},fromLaunch,allowDownload);
@@ -410,15 +416,24 @@ async function advanceBatchOnce(){
  return jobView(j);
 }
 let authorChecking=false;
-async function questionCatalog(){
- const bank=await node('bank'),c=await config();let current=[],catalogError;
- try{current=(await node('online_cached',{url:c.indexUrl||DEFAULT_INDEX})).questions||[];}catch(e){catalogError=e.message;}
- const defaults=(await defaultCatalog).map(d=>{
+// Catalog entries of one index, resolved against its most recently verified cached version.
+async function indexCatalog(entries,url,bank){
+ let current=[],error;
+ try{current=(await node('online_cached',{url})).questions||[];}catch(e){error=e.message;}
+ const questions=entries.map(d=>{
   const version=current.find(q=>q.key===d.key),installed=version&&bank.questions.find(q=>q.key===version.installedKey);
-  const sourceKeys=bank.questions.filter(q=>q.questionId===(version?.questionId||d.key.split('@')[0])&&(q.key===installed?.key||q.sourceIndexUrl===(c.indexUrl||DEFAULT_INDEX))).map(q=>q.sourceKey).filter(Boolean);
+  const sourceKeys=bank.questions.filter(q=>q.questionId===(version?.questionId||d.key.split('@')[0])&&(q.key===installed?.key||q.sourceIndexUrl===url)).map(q=>q.sourceKey).filter(Boolean);
   return {...d,...(version||{}),sourceKeys:[...new Set(sourceKeys)],key:d.key,installedKey:installed?.key,unresolved:!version,cached:!!version};
  });
- return {...bank,catalogError,availableQuestions:[...defaults,...bank.questions],questions:[...defaults,...bank.questions],defaults};
+ return {questions,error};
+}
+async function questionCatalog(){
+ const bank=await node('bank'),c=await config();
+ const main=await indexCatalog(await defaultCatalog,c.indexUrl||DEFAULT_INDEX,bank),defaults=main.questions;
+ const official=[];
+ for(const b of await officialCatalog){const r=await indexCatalog(b.questions,b.indexUrl,bank);official.push({id:'official:'+b.id,name:b.name,description:b.description,note:b.note,error:r.error,questions:r.questions});}
+ const listed=[...defaults,...official.flatMap(b=>b.questions)];
+ return {...bank,catalogError:main.error,availableQuestions:[...listed,...bank.questions],questions:[...listed,...bank.questions],defaults,official};
 }
 async function createAuthor(a){
  let task;
@@ -527,7 +542,7 @@ async function action(name,args={},callId){
  }
  if(launching&&['setup_root','setup_bank','save_source'].includes(name))throw Error('评测正在准备，完成后可更改设置');
  if(name==='setup_root'||name==='setup_bank'){if(name==='setup_root')await assertRootChangeAllowed(await config());const r=await checked(cindy.pick({mode:'directory',title:name==='setup_root'?'选择评测数据保存目录':'选择解压后的评测题包目录'}));if(r.cancelled)return {cancelled:true};if(name==='setup_root'){await checked(cindy.node.request({method:'validate_storage',params:{root:r.path},timeoutMs:30000}));await updateConfig(async c=>{await assertRootChangeAllowed(c);return {...c,root:r.path};});}else {await checked(cindy.node.request({method:'bank',params:{root:(await readyConfig()).root,bank:r.path},timeoutMs:30000}));await updateConfig(c=>({...c,importedBanks:[...(c.importedBanks||[]).filter(b=>b.path!==r.path),{id:crypto.randomUUID(),name:r.name||'导入题库',path:r.path}]}));}return {name:r.name};}
- if(name==='status'){await checkAuthor();let models=[],modelError=null;try{models=await readModels();}catch(e){modelError=e.message;}void advanceBatch().catch(()=>{});const c=await readyConfig();if(!modelError)models=mergeCustomModels(models,c.customModels);const job=jobView(c.batch);const bank=await questionCatalog();const defaults=bank.defaults;const extra=bank.questions.filter(q=>!defaults.some(d=>q.key===d.key));return {configured:true,models,modelError,modelsUpdatedAt:modelError?null:new Date().toISOString(),canPickModel:typeof cindy.pickModel==='function',automaticRoot:!c.root||c.automaticRoot,bank:{questions:[...defaults,...extra]},banks:[{id:'default',name:'Cindy 实战题库',error:bank.catalogError,questions:defaults},...(bank.errors||[]).filter(e=>e.id==='custom').map(e=>({id:e.id,name:'私人题库',error:e.message,questions:[]})),...(c.importedBanks||[]).map(b=>({id:'imported:'+b.id,name:b.name,error:bank.errors?.find(e=>e.id===b.id)?.message,questions:bank.questions.filter(q=>q.key.startsWith('imported:'+b.id+':'))})),...extra.filter(q=>!q.key.startsWith('imported:')).map(q=>({id:q.key,name:(c.draftNames||{})[q.key.split('@')[0].replace('custom:','')]||q.title,questions:[q]}))],runs:await node('runs'),drafts:await node('drafts'),author:c.author?{id:c.author.id,revision:c.author.revision,checkId:c.author.retryFrom||c.author.calibration?.checkId,canRetry:!!(c.author.retryFrom||c.author.calibration?.ok===false),canEnd:['failed','completed','calibrated'].includes(c.author.status),status:c.author.status,error:c.author.error,canResume:!!(c.author.status==='drafting'||c.author.pendingCreate||c.author.pendingSend)}:null,job:job||c.job||null,indexUrl:c.indexUrl||DEFAULT_INDEX};}
+ if(name==='status'){await checkAuthor();let models=[],modelError=null;try{models=await readModels();}catch(e){modelError=e.message;}void advanceBatch().catch(()=>{});const c=await readyConfig();if(!modelError)models=mergeCustomModels(models,c.customModels);const job=jobView(c.batch);const bank=await questionCatalog();const defaults=bank.defaults,officialQuestions=bank.official.flatMap(b=>b.questions);const extra=bank.questions.filter(q=>!defaults.some(d=>q.key===d.key)&&!officialQuestions.some(d=>q.key===d.key));return {configured:true,models,modelError,modelsUpdatedAt:modelError?null:new Date().toISOString(),canPickModel:typeof cindy.pickModel==='function',automaticRoot:!c.root||c.automaticRoot,bank:{questions:[...defaults,...officialQuestions,...extra]},banks:[{id:'default',name:'Cindy 实战题库',error:bank.catalogError,questions:defaults},...bank.official,...(bank.errors||[]).filter(e=>e.id==='custom').map(e=>({id:e.id,name:'私人题库',error:e.message,questions:[]})),...(c.importedBanks||[]).map(b=>({id:'imported:'+b.id,name:b.name,error:bank.errors?.find(e=>e.id===b.id)?.message,questions:bank.questions.filter(q=>q.key.startsWith('imported:'+b.id+':'))})),...extra.filter(q=>!q.key.startsWith('imported:')).map(q=>({id:q.key,name:(c.draftNames||{})[q.key.split('@')[0].replace('custom:','')]||q.title,questions:[q]}))],runs:await node('runs'),drafts:await node('drafts'),author:c.author?{id:c.author.id,revision:c.author.revision,checkId:c.author.retryFrom||c.author.calibration?.checkId,canRetry:!!(c.author.retryFrom||c.author.calibration?.ok===false),canEnd:['failed','completed','calibrated'].includes(c.author.status),status:c.author.status,error:c.author.error,canResume:!!(c.author.status==='drafting'||c.author.pendingCreate||c.author.pendingSend)}:null,job:job||c.job||null,indexUrl:c.indexUrl||DEFAULT_INDEX};}
  if(name==='save_source'){await updateConfig(c=>({...c,indexUrl:args.url}));return {ok:true};}
  if(name==='add_picked_model'){
   let route=args.route;
@@ -557,15 +572,22 @@ async function action(name,args={},callId){
   const onlineWanted=wanted.filter(key=>!key.includes(':'));
   if(!onlineWanted.length)return {needsDownload:false,items:[],totalDownloadBytes:0,totalExpandedBytes:0};
   const c=await readyConfig(),available=new Set((await node('bank')).questions.map(q=>q.key));
-  const url=args.url||c.indexUrl||DEFAULT_INDEX;
-  const remote=await inspectQuestions({url},callId);
-  const missing=[];
-  for(const key of onlineWanted){
-   const q=remote.questions.find(x=>x.key===key);
-   if(!q)continue;
-   if(!available.has(q.installedKey)||!(await isCachedQuestionHealthy(remote.indexId,q.key)))missing.push(q);
+  // Each question comes from its own bank's index; an explicit url applies to all of them.
+  const groups=new Map();
+  for(const key of onlineWanted){const url=args.url||await questionSource(key,c);if(!groups.has(url))groups.set(url,[]);groups.get(url).push(key);}
+  const sources=[],missing=[];
+  for(const [url,keys]of groups){
+   const remote=await inspectQuestions({url},callId);
+   sources.push({url,indexId:remote.indexId,pinned:!!remote.pinned});
+   for(const key of keys){
+    const q=remote.questions.find(x=>x.key===key);
+    if(!q)continue;
+    if(!available.has(q.installedKey)||!(await isCachedQuestionHealthy(remote.indexId,q.key)))missing.push(q);
+   }
   }
-  if(!missing.length)return {needsDownload:false,url,indexId:remote.indexId,pinned:!!remote.pinned,items:[],totalDownloadBytes:0,totalExpandedBytes:0};
+  const single=sources.length===1?{url:sources[0].url,indexId:sources[0].indexId}:{};
+  const indexIds=Object.fromEntries(sources.map(x=>[x.url,x.indexId])),pinned=sources.every(x=>x.pinned);
+  if(!missing.length)return {needsDownload:false,...single,indexIds,sources,pinned,items:[],totalDownloadBytes:0,totalExpandedBytes:0};
   const items=missing.map(q=>({key:q.key,title:q.title,bytes:q.bytes||0,expandedBytes:q.expandedBytes||0}));
   const uniqueArtifacts=new Map();
   let hasLayerInfo=true;
@@ -574,7 +596,7 @@ async function action(name,args={},callId){
    else hasLayerInfo=false;
   }
   const totalDownloadBytes=hasLayerInfo?[...uniqueArtifacts.values()].reduce((n,b)=>n+b,0):items.reduce((n,x)=>n+x.bytes,0);
-  return {needsDownload:true,url,indexId:remote.indexId,pinned:!!remote.pinned,items,totalDownloadBytes,totalExpandedBytes:items.reduce((n,x)=>n+x.expandedBytes,0)};
+  return {needsDownload:true,...single,indexIds,sources,pinned,items,totalDownloadBytes,totalExpandedBytes:items.reduce((n,x)=>n+x.expandedBytes,0)};
  }
  if(name==='start'){
   if(launching)throw Error('评测正在准备，请勿重复启动');launching=true;launchCancelled=false;downloadCancelled=false;
@@ -587,8 +609,9 @@ async function action(name,args={},callId){
    const requested=[...new Set(args.questions)];if(requested.length*chosen.length>200)throw Error('单批最多 200 份作答，请分批运行');
    const concurrency=args.concurrency??null;if(concurrency!==null&&(!Number.isInteger(concurrency)||concurrency<1))throw Error('同时作答数必须为正整数');
    const expectedIndexId=typeof args.expectedIndexId==='string'&&args.expectedIndexId?args.expectedIndexId:undefined;
+   const expectedIndexIds=args.expectedIndexIds&&typeof args.expectedIndexIds==='object'&&!Array.isArray(args.expectedIndexIds)?args.expectedIndexIds:undefined;
    const allowDownload=args.downloadConfirmed!==false;
-   const questions=await resolveQuestions(requested,true,expectedIndexId,allowDownload);
+   const questions=await resolveQuestions(requested,true,expectedIndexId,allowDownload,expectedIndexIds);
    if(launchCancelled)return {id:'preparation',status:'cancelled',phase:'cancelled',total:0,finished:0,items:[],message:'已停止准备。'};
    const batch={concurrency,id:crypto.randomUUID(),mode:'coordinator',status:'running',createdAt:new Date().toISOString(),items:questions.flatMap(question=>chosen.map(config=>({runId:crypto.randomUUID(),question,config,status:'pending'})))};
    await updateConfig(c=>({...c,batch}));if(launchCancelled){batch.stopRequestedAt=Date.now();await updateConfig(c=>({...c,batch}));return stopBatch(batch);}progress('题库已就绪，正在创建独立任务…');return await advanceBatch();

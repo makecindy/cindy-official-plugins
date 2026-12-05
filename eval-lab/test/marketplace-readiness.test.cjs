@@ -346,3 +346,22 @@ test('metric calibration allows frontier headroom above human reference while en
  const tied=await runCase('h-tie',{ok:true,heap_kb:31.6,speedup:31.6},{ok:true,heap_kb:31.6,speedup:31.6});
  assert.equal(tied.ok,false);
 });
+test('every official bank is pinned and its questions are unique across banks',async()=>{
+ const fsSync=require('node:fs'),p=require('node:path');
+ const official=JSON.parse(fsSync.readFileSync(p.join(__dirname,'../bank/official.json'),'utf8'));
+ const defaults=JSON.parse(fsSync.readFileSync(p.join(__dirname,'../bank/catalog.json'),'utf8'));
+ assert.ok(Array.isArray(official)&&official.length>0);
+ const ids=new Set(),keys=new Set(defaults.map(q=>q.key));
+ for(const b of official){
+  assert.match(b.id,/^[\w.-]{1,64}$/);assert.equal(ids.has(b.id),false);ids.add(b.id);
+  assert.equal(typeof b.name,'string');assert.equal(typeof b.description,'string');assert.equal(typeof b.note,'string');
+  assert.match(PINNED_INDICES[b.indexUrl]||'',/^[a-f0-9]{64}$/,b.indexUrl+' must be pinned');
+  assert.notEqual(b.indexUrl,DEFAULT_INDEX_URL);
+  assert.ok(b.questions.length>0);
+  for(const q of b.questions){
+   assert.match(q.key,/^[a-z0-9][\w.-]*@[\w.-]+$/);assert.equal(q.key.split('@')[1],q.revision);
+   assert.equal(keys.has(q.key),false,q.key+' appears in more than one bank');keys.add(q.key);
+   assert.equal(typeof q.title,'string');
+  }
+ }
+});

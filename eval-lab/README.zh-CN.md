@@ -27,6 +27,13 @@
 
 默认来源为 [makecindy/eval-bank](https://github.com/makecindy/eval-bank) 的[固定 Release](https://github.com/makecindy/eval-bank/releases/tag/eval-bank-20260925)，其 `index.json` 的 SHA-256（`caab1c03ae2cc0fcce39c5bba73b4d7f61456e604047d6effa08504959d7a894`）已内置钉死在插件中，拉取或读缓存时若哈希不符直接拒绝。自定义题库源仍严格限制为 `https://github.com/makecindy/<repo>/releases/download/<tag>/<file>` 公开 HTTPS 附件，下载前展示完整 64 位索引 SHA-256 与磁盘占用并经用户确认。七类题包括音频、灵动岛、自动恢复、输入框发送、手机历史顺序、远程文件和消息投影缓存；同时支持 `platform: "any"` 的跨平台轻量在线题库与 `mode: "metric"` 连续数值结果评分（支持前置正确性门禁、线性/对数连续计分与内存/加速比/配额等原始物理指标展示）。每题1分，按冻结考核权重计算；未测齐与环境无效单列。
 
+另有两套官方题库，各自固定在 eval-bank 的独立 Release 上，索引 SHA-256 同样内置钉死（清单见 `bank/official.json`，钉死值见 `node/online.cjs`）：
+
+- **Cindy 实战题库 v2（跨平台）**（`cindy-eval-v2-20261205`）：4 道连续数值优化题和 3 道复杂根因题，来自 makecindy/cindy 已合并的真实修复，纯 Node.js，支持任意平台。
+- **真实负载优化题**（`cindy-eval-opt-v2-20261206`）：会话归档无损压缩、跨设备同步、弱网中继调度 3 道题。数据来自实机真实负载（已脱敏的真实任务导出、手机会话录制、实测中继链路）。现行方案记 0 分，达到测得的物理或信息下限记满分，模型越强分数越高。
+
+题库选择器按题库分别列出这些题目。下载预览和开始评测时，每道题都按所属题库的索引下载和校验；同一批选了多个题库的题时，会逐个校验每个来源。
+
 按需下载选定题目及运行环境，校验字节数、哈希和解包路径后才启用。旧版本可以离线继续使用，更新不覆盖进行中的作答。默认 2026-09-25 运行环境要求 **macOS Apple Silicon 和 Python 3**（轻量跨平台题包可声明 `platform: "any"`）。不支持的平台在请求题包下载及安装前拒绝，仍可浏览目录。大型题库放在 GitHub Release，不塞进插件。
 
 评分和校准会以本机用户权限**执行题包提供的本地代码**，也可能执行候选程序。首版仅面向可信题库：官方题库由维护者提供并审核；其他题库由用户自行发起生成并使用，或由维护者审核。用户发起的出题流程包含自动校准，不另设生成后的人工审批。生成与校准不等于安全审查，不用于执行来源不明或不受信任的题包。本版不增加系统沙箱或宿主隔离接口。哈希只证明完整性，不证明安全；评分器/参考答案与作答目录分离不等于系统沙箱。
@@ -57,6 +64,7 @@
 - `EVAL_BROWSER_RUNTIME=<composer candidate/runtime> node --test test/view.test.cjs`
 - 可选真实题库验证：`EVAL_TEST_BANK=<已还原题库> node --test test/engine.test.cjs`
 - `python3 dev/build_online_bank.py <离线题库> <资产输出目录> <固定GitHub Release地址>`，资产输出放在本目录外。
+- `node dev/verify_online.cjs <资产输出目录> <临时目录>`：用本地资产逐题走分步安装、缓存复装，并对每题起始代码做真实评分（起始代码不得满分）。不代表 Release 已发布。
 
 浏览器测试使用宿主桥替身，不证明正式/Beta 实机兼容、真实供应商执行或全部重启/切账号行为。仓库 CI 生成 `.cindy` 验证包，发布前须记录安装与实机证据。不新增第三方 Node 内嵌依赖；题目与运行环境许可证随题库分发。
 
