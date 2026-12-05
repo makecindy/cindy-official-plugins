@@ -6,39 +6,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {createRequire} from 'node:module';
+import { harness } from './fixtures/my-browser-runtime.mjs';
 const require=createRequire(import.meta.url);
 const P=require('../my-browser/extension/policy.js');
-const {assertSupported}=require('../my-browser/extension/network-guard.js');
 // vm objects come from another realm; compare their JSON shape.
 const same=(actual,expected)=>assert.deepEqual(JSON.parse(JSON.stringify(actual)),expected);
 const source=fs.readFileSync(new URL('../my-browser/extension/background.js',import.meta.url),'utf8');
-
-function harness(local={clientId:'fixture'},shared,options={}) {
-  const tabs=shared?.tabs||new Map(),windows=shared?.windows||new Map([[1,{id:1,state:'normal'}]]),data={},calls=[];let next=10,nextWindow=500;
-  const state={closeOnCreate:false};
-  const messageListeners=[];
-  const chrome={permissions:{contains:async()=>false},action:{onClicked:{addListener(){}},setBadgeText:async()=>{},setBadgeBackgroundColor:async()=>{}},runtime:{id:'fixture',getURL:path=> 'chrome-extension://fixture/'+(path||''),getManifest:()=>({version:'0.4.74'}),onStartup:{addListener(){}},onInstalled:{addListener(){}},onMessage:{addListener:fn=>messageListeners.push(fn)}},
-    storage:{local:{get:async key=>({[key]:structuredClone(local[key])}),set:async value=>Object.assign(local,structuredClone(value)),remove:async keys=>{for(const k of [].concat(keys))delete local[k];}},session:{get:async key=>({[key]:structuredClone(data[key])}),set:async value=>Object.assign(data,structuredClone(value))}},
-    tabs:{...(options.updates?{onUpdated:{addListener:fn=>options.updates.push(fn),removeListener(){}}}:{}),get:async id=>{if(!tabs.has(id))throw new Error('No tab');return {...tabs.get(id)};},query:async q=>[...tabs.values()].filter(t=>!q?.windowId || t.windowId===q.windowId).map(t=>({...t})),
-      create:async({url,windowId=1,active=false})=>{const t={id:next++,url,windowId,status:'complete',active};if(state.closeOnCreate)queueMicrotask(()=>tabs.delete(t.id));if(active)for(const o of tabs.values())if(o.windowId===windowId)o.active=false;tabs.set(t.id,t);calls.push(['tabs.create',{url,windowId,active}]);return {...t};},
-      update:async(id,props)=>{calls.push(['tabs.update',id,props]);const t=tabs.get(id);if(props.active)for(const o of tabs.values())if(o.windowId===t.windowId)o.active=false;Object.assign(t,props);return {...t};},
-      remove:async id=>{tabs.delete(id);calls.push(['tabs.remove',id]);},
-      captureVisibleTab:async(windowId,options)=>{calls.push(['capture',windowId,options]);return 'data:image/'+options.format+';base64,AAAA';},
-      onActivated:{addListener(){}},onRemoved:{addListener(){}}},alarms:{create(){},onAlarm:{addListener(){}}},
-    windows:{create:async options=>{calls.push(['windows.create',options]);const w={id:nextWindow++,state:'normal'};windows.set(w.id,w);const t=await chrome.tabs.create({url:options.url,windowId:w.id,active:true});return {id:w.id,tabs:[t]};},
-      get:async id=>{if(!windows.has(id))throw new Error('No window');return {...windows.get(id)};},getLastFocused:async()=>({id:1}),getAll:async()=>[...windows.values()].map(w=>({...w,focused:w.id===1})),update:async(id,props)=>{calls.push(['windows.update',id,props]);Object.assign(windows.get(id),props);return {};}}};
-  const context={chrome,MyBrowserPolicy:P,MyBrowserNetwork:{create:()=>({assertSupported,isReady:async()=>true,document:async()=> 'doc'})},fetch:async()=>({ok:true,json:async()=>({policy:P.defaults()})}),navigator:{userAgent:'Chrome/140'},URL,crypto:globalThis.crypto,TextEncoder,btoa,AbortController,
-    // Timers fire at once by default; 'never' keeps idle timers and deadlines from firing.
-    // 'manual' queues them in options.queue for the test to fire.
-    setTimeout(fn,ms){if(options.timers==='manual'){const t={fn,ms};options.queue.push(t);return t;}if(options.timers==='keep-long'){if(ms>=1500){const t={fn,ms};options.queue?.push(t);return t;}queueMicrotask(fn);return 0;}if(options.timers!=='never')queueMicrotask(fn);return 0;},
-    clearTimeout(t){const i=options.queue?.indexOf(t);if(i>=0)options.queue.splice(i,1);}};
-  vm.runInNewContext(source.replace(/\nchain\(\);\s*$/,'')+'\nglobalThis.tabTest={handle,setBridge(b){bridge=b;},openAgentTask};',context);
-  const run=(action,payload,policy=P.defaults(),extra={})=>context.tabTest.handle({id:'job',action,payload,...extra},policy,{base:'http://fixture',session:'fixture'});
-  // A tab the user has open in their own window, behind the one they are looking at.
-  if(!shared)tabs.set(1,{id:1,url:'https://example.test/user',windowId:1,status:'complete',active:true});
-  if(!shared)tabs.set(2,{id:2,url:'https://example.test/behind',windowId:1,status:'complete',active:false});
-  return {run,tabs,windows,calls,state,chrome,context,messageListeners};
-}
 
 test('policy: open is a read like navigate; new actions need a tab id and bounded input',()=>{
   assert.ok(P.READ.includes('open'));assert.ok(!P.INTERACT.includes('open'));
@@ -59,6 +32,9 @@ test('policy: open is a read like navigate; new actions need a tab id and bounde
   assert.throws(()=>P.validate('resize',{url:'https://example.test/',tabId:1,width:50,height:600}),/200/);
   assert.throws(()=>P.validate('upload',{url:'https://example.test/',tabId:1,ref:'r',files:[]}),/files/);
   assert.equal(P.check(P.defaults(),'text','http://127.0.0.1:3000/').ok,true);
+  P.validate('closeTaskTab',{tabId:1,taskOwner:'a'.repeat(32)});
+  assert.throws(()=>P.validate('closeTaskTab',{tabId:1,taskOwner:'bad'}),/task tab owner/);
+  assert.throws(()=>P.validate('closeTaskTab',{taskOwner:'a'.repeat(32)}),/tab id/);
 });
 
 test('open goes to an unfocused Cindy window and reuses it; the user window is untouched',async()=>{
@@ -69,6 +45,155 @@ test('open goes to an unfocused Cindy window and reuses it; the user window is u
   const second=await h.run('open',{url:'https://example.test/b'});
   assert.equal(second.window,500);assert.equal(h.calls.filter(c=>c[0]==='windows.create').length,1);
   assert.equal(h.tabs.get(1).active,true);
+});
+
+// #11275: protected tabs survive a worker restart and the generic idle deadline.
+// The same extension with an old host still reclaims an idle, unclaimed page.
+test('task ownership and handoff survive idle cleanup and a service worker restart',async()=>{
+  const local={clientId:'fixture'};
+  const h=harness(local);
+  const taskOwner='a'.repeat(32),url='https://example.test/long-wait';
+  const legacy=await h.run('open',{url:'https://example.test/old-host'});
+  const retained=await h.run('open',{url,taskOwner});
+  const waiting=await h.run('open',{url:'https://example.test/waiting',taskOwner:'b'.repeat(32)});
+  assert.equal(retained.taskTabOwned,true);
+  assert.equal(legacy.taskTabOwned,undefined);
+  assert.equal((await h.run('focus',{url,tabId:retained.tabId,taskOwner})).ok,true);
+  const reload=harness(local,{tabs:h.tabs,windows:h.windows},{sessionData:h.sessionData,timers:'transport'});
+  reload.advance(600001);
+  await reload.cleanup();
+  assert.equal(reload.tabs.has(legacy.tabId),false);
+  assert.equal(reload.tabs.has(waiting.tabId),true);
+  assert.equal(reload.tabs.has(retained.tabId),true);
+  const handoff=await reload.run('closeTaskTab',{tabId:retained.tabId,taskOwner});
+  assert.equal(handoff.error,'TAB_CHANGED');
+  assert.equal(handoff.handoff,true);
+  assert.equal(handoff.released,undefined);
+  assert.equal((await reload.run('closeTaskTab',{tabId:waiting.tabId,taskOwner})).error,'TAB_CHANGED');
+  assert.equal((await reload.run('closeTaskTab',{tabId:waiting.tabId,taskOwner:'b'.repeat(32)})).ok,true);
+  assert.equal(reload.tabs.has(waiting.tabId),false);
+});
+
+test('conditional close preserves a task tab after the user takes over',async()=>{
+  const h=harness(undefined,undefined,{timers:'transport'});
+  const taskOwner='a'.repeat(32);
+  const page=await h.run('open',{url:'https://example.test/user-takeover',taskOwner});
+  same(await h.sendFromTab({type:'cindy-user-took-over'},page.tabId),{ok:true});
+  assert.equal((await h.run('closeTaskTab',{tabId:page.tabId,taskOwner})).error,'TAB_CHANGED');
+  assert.equal(h.tabs.has(page.tabId),true);
+});
+
+test('conditional close preserves a task tab after address-bar navigation',async()=>{
+  const h=harness(undefined,undefined,{timers:'transport'});
+  const taskOwner='a'.repeat(32);
+  const page=await h.run('open',{url:'https://example.test/task-page',taskOwner});
+  h.tabs.get(page.tabId).url='https://example.test/user-page';
+  const result=await h.run('closeTaskTab',{tabId:page.tabId,taskOwner});
+  assert.equal(result.error,'TAB_CHANGED');
+  assert.equal(result.released,true);
+  assert.equal(h.tabs.has(page.tabId),true);
+  const record=[...(h.sessionData.ownedTabs||[])].find(([,rec])=>rec.id===page.tabId)?.[1];
+  assert.ok(record);
+  assert.equal(record.taskOwner,undefined);
+});
+
+test('agent navigation updates the task URL before conditional close',async()=>{
+  const h=harness(undefined,undefined,{timers:'transport'});
+  const taskOwner='a'.repeat(32);
+  const page=await h.run('open',{url:'https://example.test/task-page',taskOwner});
+  await h.run('navigate',{url:'https://example.test/next',tabId:page.tabId});
+  const result=await h.run('closeTaskTab',{tabId:page.tabId,taskOwner});
+  assert.equal(result.ok,true);
+  assert.equal(h.tabs.has(page.tabId),false);
+});
+
+test('conditional close preserves a tab detached while Chrome is resolving it',async()=>{
+  const h=harness(undefined,undefined,{timers:'transport'});
+  const taskOwner='a'.repeat(32);
+  const page=await h.run('open',{url:'https://example.test/move',taskOwner});
+  const fetched=Promise.withResolvers(),resume=Promise.withResolvers();
+  const originalGet=h.chrome.tabs.get;
+  h.chrome.tabs.get=async id=>{
+    const tab=await originalGet(id);
+    fetched.resolve();
+    await resume.promise;
+    return tab;
+  };
+  const closing=h.run('closeTaskTab',{tabId:page.tabId,taskOwner});
+  await Promise.race([fetched.promise, closing.then(result => assert.fail(JSON.stringify(result)))]);
+  h.move(page.tabId,1);
+  resume.resolve();
+  const moved=await closing;
+  assert.equal(moved.error,'TAB_CHANGED');
+  assert.equal(moved.released,true);
+  assert.equal(h.tabs.get(page.tabId).windowId,1);
+  assert.equal(h.calls.some(call=>call[0]==='tabs.remove'),false);
+});
+
+test('closing the last task tab keeps a placeholder instead of exiting the browser',async()=>{
+  const h=harness(undefined,undefined,{timers:'transport'});
+  const taskOwner='a'.repeat(32);
+  const page=await h.run('open',{url:'https://example.test/last-tab',taskOwner});
+  h.tabs.delete(1);h.tabs.delete(2);
+  const result=await h.run('closeTaskTab',{tabId:page.tabId,taskOwner});
+  assert.equal(result.ok,true);
+  assert.equal(h.tabs.has(page.tabId),false);
+  assert.ok([...h.tabs.values()].some(tab=>tab.url==='about:blank'));
+  assert.equal(h.calls.some(call=>call[0]==='tabs.create'&&call[1]?.url==='about:blank'),true);
+});
+
+test('release-only close clears task ownership without closing the tab',async()=>{
+  const h=harness(undefined,undefined,{timers:'transport'});
+  const taskOwner='a'.repeat(32);
+  const page=await h.run('open',{url:'https://example.test/release-only',taskOwner});
+  const released=await h.run('closeTaskTab',{tabId:page.tabId,taskOwner,release:true});
+  assert.equal(released.ok,true);
+  assert.equal(released.released,true);
+  assert.equal(h.tabs.has(page.tabId),true);
+  const record=[...(h.sessionData.ownedTabs||[])].find(([,rec])=>rec.id===page.tabId)?.[1];
+  assert.ok(record);
+  assert.equal(record.taskOwner,undefined);
+  assert.equal(record.taskHandoff,undefined);
+});
+
+test('a blocked redirect releases task ownership for failed opens',async()=>{
+  const h=harness(undefined,undefined,{timers:'transport'});
+  const taskOwner='a'.repeat(32),url='https://example.test/blocked-redirect';
+  const originalGet=h.chrome.tabs.get;
+  h.chrome.tabs.get=async id=>{
+    const tab=await originalGet(id);
+    return tab.url===url?{...tab,url:'about:blank',status:'complete'}:tab;
+  };
+  const result=await h.run('open',{url,taskOwner});
+  assert.equal(result.error,'REDIRECT_BLOCKED');
+  const created=[...h.tabs.values()].find(tab=>tab.url===url);
+  assert.ok(created);
+  const record=[...(h.sessionData.ownedTabs||[])].find(([,rec])=>rec.id===created.id)?.[1];
+  assert.ok(record);
+  assert.equal(record.taskOwner,undefined);
+  assert.equal(record.taskHandoff,undefined);
+  assert.equal(record.taskWindowId,undefined);
+});
+
+test('a failed conditional close releases task ownership for idle cleanup',async()=>{
+  const h=harness(undefined,undefined,{timers:'transport'});
+  const taskOwner='a'.repeat(32);
+  const page=await h.run('open',{url:'https://example.test/close-fails',taskOwner});
+  const remove=h.chrome.tabs.remove;
+  h.chrome.tabs.remove=async()=>{throw new Error('denied');};
+  const result=await h.run('closeTaskTab',{tabId:page.tabId,taskOwner});
+  h.chrome.tabs.remove=remove;
+  assert.equal(result.error,'TAB_CLOSE_FAILED');
+  assert.equal(result.released,true);
+  assert.equal(h.tabs.has(page.tabId),true);
+  const released=[...(h.sessionData.ownedTabs||[])].find(([,rec])=>rec.id===page.tabId)?.[1];
+  assert.ok(released);
+  assert.equal(released.taskOwner,undefined);
+  assert.equal(released.taskHandoff,undefined);
+  h.tabs.get(page.tabId).active=false;
+  h.advance(600001);
+  await h.cleanup();
+  assert.equal(h.tabs.has(page.tabId),false);
 });
 
 test('screenshot never switches the tab the user is looking at',async()=>{
