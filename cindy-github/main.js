@@ -10473,12 +10473,17 @@ function actionsJobMatchesAttempt(job, run) {
 }
 
 function actionsJobFromApi(job) {
+  var steps = Array.isArray(job.steps) ? job.steps.map(function (step) {
+    return Object.assign(actionsItem(step), { startedAt: Date.parse(step.started_at), completedAt: Date.parse(step.completed_at) });
+  }) : null;
+  var detailSteps = steps ? steps.slice(0, 25) : [];
+  var focus = steps && actionsJobStep({steps:steps});
+  if (focus && !detailSteps.includes(focus)) detailSteps = actionsStepWindow({steps:steps}, 25);
   return Object.assign(actionsItem(job), { name: typeof job.name === 'string' ? job.name : '', id: job.id, environment: typeof job.environment === 'string' ? job.environment : job.environment && job.environment.name || null, failedStep: (Array.isArray(job.steps) && job.steps.find(function (step) { return actionsJobFailed(actionsResult(step)); }) || {}).name, startedAt: Date.parse(job.started_at), completedAt: Date.parse(job.completed_at),
-    stepTotal: Array.isArray(job.steps) ? job.steps.length : null,
-    stepsDone: Array.isArray(job.steps) ? job.steps.filter(function (step) { return step.status === 'completed'; }).length : null,
-    steps: Array.isArray(job.steps) ? job.steps.slice(0, 25).map(function (step) {
-      return Object.assign(actionsItem(step), { startedAt: Date.parse(step.started_at), completedAt: Date.parse(step.completed_at) });
-    }) : [] });
+    stepTotal: steps ? steps.length : null,
+    stepsDone: steps ? job.steps.filter(function (step) { return step.status === 'completed'; }).length : null,
+    stepSegments: steps && steps.length > detailSteps.length ? actionsFitSegments(steps.map(function (step) { return actionsGhostStatus(step.state); })) : undefined,
+    steps: detailSteps });
 }
 
 async function actionsSnapshot(card, callId, loadGraph, startingFollow) {
@@ -11066,15 +11071,9 @@ function actionsProgressSegments(card, single) {
   if (!run) return null;
   if (single) {
     var total = Number.isInteger(single.stepTotal) ? single.stepTotal : single.steps.length;
-    if (!total) return [actionsGhostStatus(single.state)];
-    var done = Number.isInteger(single.stepsDone) ? single.stepsDone : 0;
-    var steps = [];
-    for (var i = 0; i < total; i++) {
-      var step = single.steps[i];
-      steps.push(step ? actionsGhostStatus(step.state) :
-        i < done ? 'success' : single.state === 'in_progress' && i === done ? 'running' : 'queued');
-    }
-    return actionsFitSegments(steps);
+    if (single.stepSegments) return single.stepSegments;
+    if (!total || total > single.steps.length) return [actionsGhostStatus(single.state)];
+    return actionsFitSegments(single.steps.map(function (step) { return actionsGhostStatus(step.state); }));
   }
   if (card.countView) {
     var view = card.countView;

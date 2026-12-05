@@ -10360,6 +10360,42 @@ test('Actions keeps long jobs within the card size limit and every job row in th
   assert.doesNotMatch(eightDetails, /个作业未显示/);
 });
 
+test('Actions shows real step states beyond the detail window in long single jobs', async () => {
+  const runtime = createRuntime();
+  await runtime.context.ensureLocale();
+  const cases = [
+    { state: 'failure', stepCount: 30, focusIndex: 27, laterState: 'skipped' },
+    { state: 'in_progress', stepCount: 75, focusIndex: 65, laterState: 'queued' },
+  ];
+  for (const { state, stepCount, focusIndex, laterState } of cases) {
+    const job = runtime.context.actionsJobFromApi({
+      id: 1, name: 'Build', status: state === 'failure' ? 'completed' : state,
+      conclusion: state === 'failure' ? state : null,
+      steps: Array.from({ length: stepCount }, (_, index) => {
+        const stepState = index < focusIndex ? 'success' : index === focusIndex ? state : laterState;
+        const completed = ['success', 'failure', 'skipped'].includes(stepState);
+        return { name: 'Step ' + (index + 1), status: completed ? 'completed' : stepState, conclusion: completed ? stepState : null };
+      }),
+    });
+    const expected = state === 'failure' ? 'failure' : 'running';
+    for (const data of [
+      { snapshot: { name: 'Release', state, terminal: state === 'failure', complete: true, jobs: [job] } },
+      { countView: { name: 'Release', state, terminal: state === 'failure', total: 1, job } },
+    ]) {
+      const html = runtime.context.actionsRender({ repo: 'octo/repo', runId: 1, more: true, ...data }, {});
+      const segments = /data-ghost-progress="([^"]+)"/.exec(html)?.[1]?.split(',');
+      assert.ok(segments?.includes(expected), state);
+      assert.ok(segments.includes(laterState), state);
+      assert.ok(segments.length <= 60, state);
+      if (stepCount <= 60) assert.equal(segments[focusIndex], expected);
+      assert.match(html.split('data-ghost-details')[1], new RegExp('>Step ' + (focusIndex + 1) + '<'));
+      assert.ok(Buffer.byteLength(html) < 32 * 1024);
+    }
+    const legacy = { ...job, stepSegments: undefined, steps: job.steps.slice(0, 1) };
+    assert.deepEqual(Array.from(runtime.context.actionsProgressSegments({ countView: { job: legacy } }, legacy)), [expected]);
+  }
+});
+
 test('Actions offers the dependency graph only when its view fits, and the job pages shrink with the card', async () => {
   const rt = createRuntime();
   await rt.context.ensureLocale();
