@@ -1461,13 +1461,60 @@ test('card settings persist in /kv and become one-time todos once the PR exists'
   ]);
 });
 
+// Rule (2026-12-05): the PR card shares the Actions card layout: a status icon before the title (no tile),
+// the state area under the header, and a footer with the follow-up state on the left and at most one main
+// button on the right. Following and its stop stay in one open-only group, which the title-bar PR popover
+// projects; a card with nothing left to do has no footer.
+test('PR card uses the Actions layout with one main button and following in one group', async () => {
+  const primaries = (html) => (html.match(/data-ghost-primary/g) || []).length;
+  const ask = createPrRuntime({ github: prGraphql() });
+  const askId = (await ask.tool({ repo: 'octo/repo', head: 'fix/a', base: 'main', commits: 1, files: [{ path: 'a.js', additions: 1 }] })).reply.result.card_id;
+  const askHtml = ask.lastCard(askId).html;
+  assert.equal(primaries(askHtml), 1);
+  assert.match(askHtml, /<div style="--pr-ic:1;display:grid;[^"]*width:20px;height:20px/);
+  assert.doesNotMatch(askHtml, /width:36px;height:36px/);
+
+  const open = createPrRuntime({ github: prGraphql({ number: 7, title: 'Fix login' }) });
+  const openId = (await open.tool({ repo: 'octo/repo', pr: '7' })).reply.result.card_id;
+  const openHtml = open.lastCard(openId).html;
+  // Nothing else to do: following is the main step.
+  assert.match(openHtml, /data-ghost-action="pr:follow" aria-label="[^"]+" data-ghost-primary/);
+  assert.equal(primaries(openHtml), 1);
+  assert.match(openHtml, /<\/a><\/span><span[^>]*><span data-ghost-icon="external-link"/);
+
+  const following = createPrRuntime({ github: prGraphql({ number: 7, title: 'Fix login', ci: 'PENDING' }) });
+  const followId = (await following.tool({ repo: 'octo/repo', pr: '7', following: true })).reply.result.card_id;
+  const followHtml = following.lastCard(followId).html;
+  const groups = followHtml.match(/<div data-ghost-pr-open-only="octo\/repo#7"[^>]*>/g) || [];
+  assert.equal(groups.length, 1);
+  const group = extractOpenOnlyActionsDiv(followHtml);
+  assert.match(group, /data-ghost-live-label=[^]*data-ghost-action="pr:stop"/);
+  // Stop is a visible secondary button, as "turn notifications off" is on the Actions card.
+  assert.doesNotMatch(followHtml, /pr:stop"\]\{opacity:0/);
+  assert.equal(primaries(followHtml), 0);
+
+  const merged = createPrRuntime({ github: prGraphql({ number: 7, title: 'Fix login', merged: true }) });
+  const mergedId = (await merged.tool({ repo: 'octo/repo', pr: '7' })).reply.result.card_id;
+  const mergedHtml = merged.lastCard(mergedId).html;
+  assert.doesNotMatch(mergedHtml, /min-height:120px|border-top:1px solid var\(--border-default\)/);
+  assert.equal(merged.lastCard(mergedId).height, 68);
+  // The read-only reference card keeps the same icon without the host's tint after an outside merge.
+  const plain = createRuntime();
+  await plain.context.ensureLocale();
+  assert.match(plain.context.renderPrReference({ repo: 'octo/repo', stage: 'merged', pr: { number: 7, title: 'Fix login', url: 'https://github.com/octo/repo/pull/7' } }, null, {}),
+    /\[style\*="--pr-ic"\]\{background:transparent!important\}[^]*--pr-ic:1;display:grid/);
+});
+
 // Rule (2026-11-14): like the title-bar PR popover, the PR card offers "Copy link". Cindy does the copying,
 // so the button only declares the PR URL, stays hidden for hosts that do not know it, and never dispatches.
 test('PR cards carry a hidden host copy-link button for the PR URL', async () => {
   const runtime = createPrRuntime({ github: prGraphql({ number: 7, title: 'Fix login' }) });
   const cardId = (await runtime.tool({ repo: 'octo/repo', pr: '7' })).reply.result.card_id;
   const html = runtime.lastCard(cardId).html;
-  assert.match(html, /Fix login<\/a><\/span><button data-ghost-copy-link=/);
+  // The copy button follows the title; only the decorative external-link mark sits between them.
+  const afterTitle = html.slice(html.indexOf('Fix login</a></span>'), html.indexOf('<button data-ghost-copy-link='));
+  assert.ok(afterTitle.length > 0);
+  assert.doesNotMatch(afterTitle, /<button|<a\s|data-ghost-action/);
   const button = html.match(/<button data-ghost-copy-link=[^>]*>/)?.[0] ?? '';
   assert.match(button, /^<button data-ghost-copy-link="https:\/\/github\.com\/octo\/repo\/pull\/7" aria-label="复制链接" style="display:none;/);
   assert.doesNotMatch(button, /data-ghost-action|data-ghost-link|data-ghost-task-archive/);
@@ -1504,7 +1551,8 @@ for (const state of ['MERGED', 'CLOSED']) {
     assert.match(runtime.lastCard(cardId).html, /data-ghost-action="prui:settings"/);
     await runtime.click(cardId, 'prui:settings');
     assert.match(runtime.lastCard(cardId).html, /data-ghost-action="prset:archive"/);
-    assert.equal(runtime.lastCard(cardId).height, 420);
+    // A merged card can lose its footer, so its declared height starts at the header (68) plus the settings panel.
+    assert.equal(runtime.lastCard(cardId).height, 368);
     await runtime.click(cardId, 'prset:scope:global');
     await runtime.click(cardId, 'prset:archive');
     assert.equal(runtime.kv.prCard.autoArchive, true);
@@ -1514,7 +1562,7 @@ for (const state of ['MERGED', 'CLOSED']) {
     assert.doesNotMatch(runtime.lastCard(cardId).html, /data-ghost-pr-open-only|<button[^>]*data-ghost-action="pr:(?:follow|ready|stop)"/);
     await runtime.click(cardId, 'prui:settings');
     assert.doesNotMatch(runtime.lastCard(cardId).html, /data-ghost-action="prset:archive"/);
-    assert.equal(runtime.lastCard(cardId).height, 120);
+    assert.equal(runtime.lastCard(cardId).height, 68);
     assert.equal(runtime.agentRuns.length, 0);
   });
 }
@@ -10081,7 +10129,8 @@ test('running Actions job has a motion-aware open arc, localized text and indepe
   await rt.click(id, 'actions:graph:1');
   assert.match(button(), /aria-expanded="true".*rotate\(45deg\)/s);
   await rt.click(id, 'actions:graph:1');
-  assert.doesNotMatch(rt.lastCard(id).html, /Run tests/);
+  // The progress summary above may name the running step; the collapsed graph does not.
+  assert.doesNotMatch(rt.lastCard(id).html.split('data-ghost-details')[1], /Run tests/);
 });
 
 test('one Actions job shows its status, full step count and elapsed time without a graph or duplicate details', async () => {
@@ -10106,7 +10155,7 @@ test('one Actions job shows its status, full step count and elapsed time without
     Object.assign(f.job,{status:'completed',conclusion:'failure',completed_at:'2026-01-01T12:01:02Z'});
     Object.assign(f.job.steps[26],{conclusion:'failure'});
     await actionsTool(rt,{card_id:target.card_id});
-    assert.match(html(), /href="https:\/\/github.com\/octo\/repo\/actions\/runs\/6201\/job\/1"/);
+    assert.match(html(), /data-ghost-link="https:\/\/github.com\/octo\/repo\/actions\/runs\/6201\/job\/1"/);
     assert.match(html(), /失败步骤：Step 27/);
     assert.equal((html().match(/Publish documentation/g) || []).length, 1);
   }
@@ -10155,7 +10204,8 @@ test('Actions renders the header status outside the log link and graph labels wi
   const rt = createPrRuntime({github:f.github,hostApi:f.hostApi});
   const {card_id:id} = (await actionsTool(rt,{repo:'octo/repo',run_id:6201})).reply.result;
   const running = rt.lastCard(id).html;
-  assert.match(running, /<a href="https:\/\/github\.com\/octo\/repo\/actions\/runs\/6201"[^>]*>Build image<\/a><\/span><span[^>]*>运行中<\/span>/);
+  assert.match(running, /<a href="https:\/\/github\.com\/octo\/repo\/actions\/runs\/6201"[^>]*>Build image<\/a><span[^>]*><span data-ghost-icon="external-link"(?:(?!data-ghost-status)[^])*<span data-ghost-status="running"[^>]*> · 运行中<\/span>/);
+  assert.equal((running.match(/data-ghost-status="running"/g) || []).length, 1);
   assert.match(running, /title="运行期间，作业总数可能增加。">已结束 0 \/ 2 个作业/);
   await rt.click(id, 'actions:view:dag');
   assert.match(rt.lastCard(id).html, /font-size:11px;">排队中<\/span>/);
@@ -10164,9 +10214,251 @@ test('Actions renders the header status outside the log link and graph labels wi
   Object.assign(f.jobs[1],{status:'completed',conclusion:'skipped'});
   await actionsTool(rt,{card_id:id});
   const failed = rt.lastCard(id).html;
-  assert.match(failed, /<a href="[^"]+\/jobs?\/1"[^>]*>Build image<\/a><\/span><span[^>]*>失败<\/span>/);
+  // The title opens the run; the failed job's log has its own button.
+  assert.match(failed, /<a href="[^"]+\/runs\/6201"[^>]*>Build image<\/a><span[^>]*><span data-ghost-icon="external-link"(?:(?!data-ghost-status)[^])*<span data-ghost-status="failure"[^>]*> · 失败<\/span>/);
+  assert.match(failed, /data-ghost-link="[^"]+\/job\/1"/);
   assert.match(failed, /font-size:11px;">已跳过<\/span>/);
   assert.doesNotMatch(failed, /title="运行期间，作业总数可能增加。"/);
+});
+
+// The phone draws this card natively from generic structure hints (the client's plugin-card-structured
+// protocol): one card status, the per-job progress, rows with their end text, the details disclosure and a
+// single main step. Older readers keep "name · end" on one line through the hidden separator.
+test('Actions marks status, progress, rows and one main step for the phone', async () => {
+  const now = Date.parse('2026-01-01T12:08:00Z');
+  const rows = (fragment) => fragment.split(/(?=<(?:div|button)[^>]*\sdata-ghost-row)/).slice(1).map((row) => [
+    /^[^>]*data-ghost-row="2"/.test(row) ? 2 : 1,
+    /data-ghost-status="([a-z]+)"/.exec(row)?.[1],
+    /data-ghost-row-end[^>]*><span[^>]*> · <\/span>([^<]*)/.exec(row)?.[1],
+  ]);
+  const primaries = (html) => [...html.matchAll(/<button (data-ghost-(?:action|link)="[^"]+")[^>]*data-ghost-primary/g)].map((m) => m[1]);
+  const f = actionsFixture({ now });
+  Object.assign(f.run, { event: 'push', run_started_at: '2026-01-01T12:00:00Z' });
+  Object.assign(f.job, { name: 'Lint', status: 'completed', conclusion: 'success', started_at: '2026-01-01T12:00:05Z', completed_at: '2026-01-01T12:01:10Z', steps: [] });
+  f.jobs.push({ id: 2, name: 'Unit tests', status: 'in_progress', conclusion: null, started_at: '2026-01-01T12:01:12Z', steps: [
+    { name: 'Checkout', status: 'completed', conclusion: 'success', started_at: '2026-01-01T12:01:12Z', completed_at: '2026-01-01T12:01:16Z' },
+    { name: 'Run tests', status: 'in_progress', conclusion: null, started_at: '2026-01-01T12:01:16Z' },
+  ] }, { id: 3, name: 'Publish', status: 'queued', conclusion: null, steps: [] });
+  const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi, now: f.now });
+  const { card_id: id } = (await actionsTool(rt, { repo: 'octo/repo', run_id: 6201 })).reply.result;
+  const html = () => rt.lastCard(id).html;
+  assert.deepEqual([...html().matchAll(/data-ghost-status="([a-z]+)"/g)].map((m) => m[1]), ['running']);
+  assert.match(html(), /data-ghost-progress="success,running,queued"[^>]*>.*已结束 1 \/ 3 个作业 · 运行中 1<\/span><span data-ghost-row-end[^>]*><span[^>]*> · <\/span>8 分 0 秒/s);
+  assert.match(html(), /data-ghost-action="actions:more" data-ghost-disclosure="closed" aria-expanded="false"/);
+  assert.deepEqual(primaries(html()), ['data-ghost-action="actions:follow"']);
+
+  await rt.click(id, 'actions:more');
+  assert.match(html(), /data-ghost-action="actions:more" data-ghost-disclosure="open" aria-expanded="true"/);
+  const details = () => html().split('data-ghost-details')[1];
+  assert.deepEqual(rows(details()), [[1, 'success', '1 分 5 秒'], [1, 'running', '6 分 48 秒'], [1, 'queued', '排队中']]);
+  assert.match(details(), /data-ghost-action="actions:detailsteps:2"[^>]*data-ghost-disclosure="closed"/);
+  await rt.click(id, 'actions:detailsteps:2');
+  assert.match(details(), /data-ghost-action="actions:detailsteps:2"[^>]*data-ghost-disclosure="open"/);
+  assert.deepEqual(rows(details()).slice(2, 4), [[2, 'success', '4 秒'], [2, 'running', '6 分 44 秒']]);
+  // Details carry their own refresh, so no control appears twice.
+  const ids = [...html().matchAll(/data-ghost-action="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(ids.filter((action) => action === 'actions:refresh'), ['actions:refresh']);
+  assert.match(details(), /data-ghost-action="actions:refresh"/);
+  assert.equal(new Set(ids).size, ids.length);
+  // The gear opens settings in place of the details and says so.
+  await rt.click(id, 'actions:settings');
+  assert.match(html(), /data-ghost-action="actions:settings"[^>]*data-ghost-disclosure="open"/);
+  assert.match(html(), /data-ghost-action="actions:more" data-ghost-disclosure="closed"/);
+
+  // A failed run points at the failure and makes its log the main step.
+  Object.assign(f.run, { status: 'completed', conclusion: 'failure', updated_at: '2026-01-01T12:08:00Z' });
+  Object.assign(f.jobs[1], { status: 'completed', conclusion: 'failure', completed_at: '2026-01-01T12:07:00Z' });
+  Object.assign(f.jobs[1].steps[1], { status: 'completed', conclusion: 'failure', completed_at: '2026-01-01T12:07:00Z' });
+  Object.assign(f.jobs[2], { status: 'completed', conclusion: 'skipped' });
+  await actionsTool(rt, { card_id: id });
+  assert.match(html(), /<span data-ghost-status="failure"[^>]*> · 失败<\/span>/);
+  assert.match(html(), /data-ghost-callout[^>]*>.*Unit tests.*Run tests/s);
+  assert.deepEqual(primaries(html()), ['data-ghost-link="https://github.com/octo/repo/actions/runs/6201/job/2"']);
+  assert.doesNotMatch(html(), /data-ghost-action="actions:follow"/);
+  // A finished run can still be checked again; the title opens the run, not the log the button already opens.
+  assert.match(html(), /data-ghost-action="actions:refresh"[^>]*><span data-ghost-icon="refresh-cw"/);
+  assert.match(html(), /<a href="https:\/\/github\.com\/octo\/repo\/actions\/runs\/6201">/);
+
+  // An environment approval outranks notifications.
+  const g = actionsFixture({ now });
+  Object.assign(g.run, { status: 'waiting', event: 'push', run_started_at: '2026-01-01T12:00:00Z' });
+  Object.assign(g.job, { name: 'Build', status: 'completed', conclusion: 'success', steps: [] });
+  g.jobs.push({ id: 2, name: 'Deploy', status: 'waiting', conclusion: null, steps: [] });
+  g.setApproval([{ environment: { name: 'production' }, reviewers: [{ type: 'User' }] }]);
+  const waiting = createPrRuntime({ github: g.github, hostApi: g.hostApi, now: g.now });
+  const card = (await actionsTool(waiting, { repo: 'octo/repo', run_id: 6201 })).reply.result.card_id;
+  assert.match(waiting.lastCard(card).html, /data-ghost-progress="success,waiting"/);
+  assert.match(waiting.lastCard(card).html, /<span data-ghost-status="waiting"[^>]*> · /);
+  assert.deepEqual(primaries(waiting.lastCard(card).html), ['data-ghost-link="https://github.com/octo/repo/actions/runs/6201"']);
+  assert.match(waiting.lastCard(card).html, /data-ghost-action="actions:follow"/);
+  // The approval button is the one way to the run page; the title is not a second link to it.
+  assert.doesNotMatch(waiting.lastCard(card).html, /<a href=/);
+});
+
+// The host refuses cards over 32 KB, and a refused card stops updating. Long jobs show a window of steps around the
+// one that matters, and opening a job never pushes it (or the jobs after it) out of the list.
+test('Actions keeps long jobs within the card size limit and every job row in the list', async () => {
+  const now = Date.parse('2026-01-01T12:08:00Z');
+  const longName = (i) => 'Step ' + i + ' installs dependencies and runs a fairly long build command for the release';
+  const f = actionsFixture({ now });
+  Object.assign(f.run, { status: 'completed', conclusion: 'failure', run_started_at: '2026-01-01T12:00:00Z', updated_at: '2026-01-01T12:03:00Z' });
+  Object.assign(f.job, { started_at: '2026-01-01T12:00:05Z', completed_at: '2026-01-01T12:03:00Z', steps: Array.from({ length: 30 }, (_, i) => ({
+    name: longName(i), status: 'completed', conclusion: i === 17 ? 'failure' : 'success', started_at: '2026-01-01T12:00:05Z', completed_at: '2026-01-01T12:00:10Z',
+  })) });
+  const rt = createPrRuntime({ github: f.github, hostApi: f.hostApi, now: f.now });
+  const { card_id: id } = (await actionsTool(rt, { repo: 'octo/repo', run_id: 6201 })).reply.result;
+  await rt.click(id, 'actions:more');
+  const single = rt.lastCard(id).html;
+  assert.ok(Buffer.byteLength(single, 'utf8') < 32 * 1024, String(Buffer.byteLength(single, 'utf8')));
+  const shown = [...single.split('data-ghost-details')[1].matchAll(/Step (\d+) installs/g)].map((m) => Number(m[1]));
+  assert.deepEqual(shown, [15, 16, 17, 18, 19, 20, 21, 22, 23, 24]);
+  assert.match(single, /另有 20 个步骤未显示/);
+
+  const g = actionsFixture({ now });
+  Object.assign(g.run, { event: 'push', run_started_at: '2026-01-01T12:00:00Z' });
+  Object.assign(g.job, { name: 'Build', status: 'in_progress', conclusion: null, started_at: '2026-01-01T12:00:05Z', steps: Array.from({ length: 18 }, (_, i) => ({
+    name: longName(i), status: i < 9 ? 'completed' : i === 9 ? 'in_progress' : 'queued', conclusion: i < 9 ? 'success' : null,
+    started_at: i <= 9 ? '2026-01-01T12:00:05Z' : null, completed_at: i < 9 ? '2026-01-01T12:00:10Z' : null,
+  })) });
+  g.jobs.push({ id: 2, name: 'Unit tests', status: 'queued', conclusion: null, steps: [] }, { id: 3, name: 'Publish', status: 'queued', conclusion: null, steps: [] });
+  const multi = createPrRuntime({ github: g.github, hostApi: g.hostApi, now: g.now });
+  const card = (await actionsTool(multi, { repo: 'octo/repo', run_id: 6201 })).reply.result.card_id;
+  await multi.click(card, 'actions:more');
+  await multi.click(card, 'actions:detailsteps:' + g.job.id);
+  const open = multi.lastCard(card).html;
+  assert.ok(Buffer.byteLength(open, 'utf8') < 32 * 1024);
+  const details = open.split('data-ghost-details')[1];
+  assert.deepEqual([...details.matchAll(/<(?:div|button)[^>]*\sdata-ghost-row(?:="")?[\s>][^]*?--ar-name:1;[^"]*">([^<]+)/g)].map((m) => m[1]).filter((name) => !/^Step/.test(name)),
+    ['Build', 'Unit tests', 'Publish']);
+  assert.deepEqual(details.split('data-ghost-row="2"').slice(1).map((row) => Number(/Step (\d+) installs/.exec(row)[1])), [7, 8, 9, 10, 11, 12, 13, 14]);
+  assert.match(details, /另有 10 个步骤未显示/);
+  assert.doesNotMatch(details, /仅显示已读取的作业/);
+
+  // Eight jobs of 14 steps: opening one shows fewer of its steps instead of nothing, and every job row stays.
+  const e = actionsFixture({ now });
+  const steps14 = (failAt) => Array.from({ length: 14 }, (_, i) => ({
+    name: longName(i), status: 'completed', conclusion: i === failAt ? 'failure' : i > failAt && failAt >= 0 ? 'skipped' : 'success',
+    started_at: '2026-01-01T12:00:05Z', completed_at: '2026-01-01T12:00:10Z',
+  }));
+  const names = ['Lint', 'Typecheck', 'Unit tests (ubuntu)', 'Unit tests (macos)', 'Unit tests (windows)', 'Build docs', 'E2E', 'Package'];
+  Object.assign(e.run, { status: 'completed', conclusion: 'failure', run_started_at: '2026-01-01T12:00:00Z', updated_at: '2026-01-01T12:05:00Z' });
+  Object.assign(e.job, { name: names[0], started_at: '2026-01-01T12:00:05Z', completed_at: '2026-01-01T12:01:00Z', steps: steps14(-1) });
+  for (let i = 1; i < names.length; i++) {
+    e.jobs.push({ id: i + 1, name: names[i], status: 'completed', conclusion: i === 2 ? 'failure' : 'success',
+      started_at: '2026-01-01T12:00:05Z', completed_at: '2026-01-01T12:04:00Z', steps: steps14(i === 2 ? 5 : -1) });
+  }
+  const eight = createPrRuntime({ github: e.github, hostApi: e.hostApi, now: e.now });
+  const eightId = (await actionsTool(eight, { repo: 'octo/repo', run_id: 6201 })).reply.result.card_id;
+  await eight.click(eightId, 'actions:more');
+  await eight.click(eightId, 'actions:detailsteps:3');
+  const eightHtml = eight.lastCard(eightId).html;
+  assert.ok(Buffer.byteLength(eightHtml, 'utf8') < 32 * 1024);
+  const eightDetails = eightHtml.split('data-ghost-details')[1];
+  assert.equal((eightDetails.match(/data-ghost-action="actions:detailsteps:\d+"/g) || []).length, 8);
+  assert.match(eightDetails, /data-ghost-action="actions:detailsteps:3"[^>]*data-ghost-disclosure="open"/);
+  assert.ok(eightDetails.split('data-ghost-row="2"').length - 1 >= 4);
+  assert.doesNotMatch(eightDetails, /个作业未显示/);
+});
+
+test('Actions shows real step states beyond the detail window in long single jobs', async () => {
+  const runtime = createRuntime();
+  await runtime.context.ensureLocale();
+  const cases = [
+    { state: 'failure', stepCount: 30, focusIndex: 27, laterState: 'skipped' },
+    { state: 'in_progress', stepCount: 75, focusIndex: 65, laterState: 'queued' },
+  ];
+  for (const { state, stepCount, focusIndex, laterState } of cases) {
+    const job = runtime.context.actionsJobFromApi({
+      id: 1, name: 'Build', status: state === 'failure' ? 'completed' : state,
+      conclusion: state === 'failure' ? state : null,
+      steps: Array.from({ length: stepCount }, (_, index) => {
+        const stepState = index < focusIndex ? 'success' : index === focusIndex ? state : laterState;
+        const completed = ['success', 'failure', 'skipped'].includes(stepState);
+        return { name: 'Step ' + (index + 1), status: completed ? 'completed' : stepState, conclusion: completed ? stepState : null };
+      }),
+    });
+    const expected = state === 'failure' ? 'failure' : 'running';
+    for (const data of [
+      { snapshot: { name: 'Release', state, terminal: state === 'failure', complete: true, jobs: [job] } },
+      { countView: { name: 'Release', state, terminal: state === 'failure', total: 1, job } },
+    ]) {
+      const html = runtime.context.actionsRender({ repo: 'octo/repo', runId: 1, more: true, ...data }, {});
+      const segments = /data-ghost-progress="([^"]+)"/.exec(html)?.[1]?.split(',');
+      assert.ok(segments?.includes(expected), state);
+      assert.ok(segments.includes(laterState), state);
+      assert.ok(segments.length <= 60, state);
+      if (stepCount <= 60) assert.equal(segments[focusIndex], expected);
+      assert.match(html.split('data-ghost-details')[1], new RegExp('>Step ' + (focusIndex + 1) + '<'));
+      assert.ok(Buffer.byteLength(html) < 32 * 1024);
+    }
+    const legacy = { ...job, stepSegments: undefined, steps: job.steps.slice(0, 1) };
+    assert.deepEqual(Array.from(runtime.context.actionsProgressSegments({ countView: { job: legacy } }, legacy)), [expected]);
+  }
+});
+
+test('Actions offers the dependency graph only when its view fits, and the job pages shrink with the card', async () => {
+  const rt = createRuntime();
+  await rt.context.ensureLocale();
+  const now = Date.parse('2026-01-01T12:08:00Z');
+  const mk = (n, seed) => (seed + ' installs dependencies and runs a fairly long build command for the release ').repeat(5).slice(0, n);
+  const run = (jobs) => ({ attempt: 1, name: 'Release', branch: 'main', state: 'failure', terminal: true, approval: false, complete: true,
+    reportedTotal: jobs.length, checkedAt: now, startedAt: now - 3e5, updatedAt: now, jobs });
+  const graphCard = (count, edges, viewMode) => {
+    const jobs = Array.from({ length: count }, (_, i) => ({ id: i + 1, name: mk(20, 'Job' + i), state: i === 2 ? 'failure' : 'success', failedStep: i === 2 ? 'Run tests' : undefined,
+      startedAt: now - 2e5, completedAt: now - 1e3, stepTotal: 1, stepsDone: 1, steps: [{ name: 'Run tests', state: i === 2 ? 'failure' : 'success' }] }));
+    return rt.context.actionsRender({ id: 'c1', repo: 'octo/repo', runId: 1, sessionId: 's1', snapshot: run(jobs), more: true, viewMode,
+      graph: { nodes: jobs.map((job) => ({ id: 'w/' + job.id, names: [job.name], template: null, matrix: false })), edges, complete: true } }, {});
+  };
+  // A small graph: the toggle shows in the list and the graph view draws the graph.
+  const small = [['w/1', 'w/2'], ['w/1', 'w/3']];
+  assert.match(graphCard(3, small, 'list'), /data-ghost-action="actions:view:dag"/);
+  assert.match(graphCard(3, small, 'dag'), /style="--actions-graph:1/);
+  // Before: this graph's toggle showed in the list, and choosing it left neither graph nor toggle, with one job row.
+  const wide = [['w/1', 'w/2'], ['w/1', 'w/3'], ['w/1', 'w/4'], ['w/2', 'w/5'], ['w/3', 'w/5'], ['w/4', 'w/5']];
+  for (const mode of ['list', 'dag']) {
+    const html = graphCard(5, wide, mode);
+    assert.ok(Buffer.byteLength(html, 'utf8') < 32 * 1024);
+    if (/style="--actions-graph:1/.test(html)) assert.match(html, /actions:view:dag/);
+    else {
+      assert.doesNotMatch(html, /actions:view:dag/);
+      assert.equal((html.split('data-ghost-details')[1].match(/actions:detailsteps:/g) || []).length, 5, mode);
+    }
+  }
+  // Thirty long jobs on the "all jobs" page: the page keeps fewer rows instead of dropping the details and the refresh.
+  const cjk = (n, seed) => (seed + '构建并发布所有平台的安装包与文档索引').repeat(20).slice(0, n);
+  const jobs = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, name: cjk(80, 'J' + i), state: i % 2 ? 'success' : 'failure', environment: null,
+    failedStep: i % 2 ? undefined : cjk(80, 'S6'), startedAt: now - 2e5, completedAt: now - 1e3, stepTotal: 12, stepsDone: 12,
+    steps: Array.from({ length: 12 }, (_, k) => ({ name: cjk(80, 'S' + k), state: i % 2 ? 'success' : k === 6 ? 'failure' : k > 6 ? 'skipped' : 'success', startedAt: now - 1e5, completedAt: now - 5e4 })) }));
+  const page = rt.context.actionsRender({ id: 'c1', repo: 'octo/repo', runId: 1, sessionId: 's1', sha: 'a'.repeat(40), snapshot: run(jobs), more: true, jobSelection: 'all' }, {});
+  assert.ok(Buffer.byteLength(page, 'utf8') < 32 * 1024);
+  const pageDetails = page.split('data-ghost-details')[1];
+  assert.ok(pageDetails, 'details stay open');
+  assert.ok((pageDetails.match(/actions:detailsteps:/g) || []).length >= 1);
+  assert.match(pageDetails, /data-ghost-action="actions:refresh"/);
+});
+
+test('Actions details shrink step by step and never pass the card size limit', async () => {
+  const rt = createRuntime();
+  await rt.context.ensureLocale();
+  const now = Date.parse('2026-01-01T12:08:00Z');
+  const cjk = (n, seed) => (seed + '构建并发布所有平台的安装包与文档索引').repeat(20).slice(0, n);
+  const job = (id) => ({ id, name: cjk(120, 'J' + id), state: 'failure', environment: null, failedStep: cjk(120, 'S20'), startedAt: now - 200000, completedAt: now - 1000,
+    stepTotal: 25, stepsDone: 25, steps: Array.from({ length: 25 }, (_, i) => ({ name: cjk(120, 'S' + i), state: i === 20 ? 'failure' : i < 20 ? 'success' : 'skipped', startedAt: now - 100000, completedAt: now - 50000 })) });
+  for (const count of [3, 12]) {
+    const jobs = Array.from({ length: count }, (_, i) => job(i + 1));
+    const html = rt.context.actionsRender({
+      id: 'c1', repo: 'octo-organization/some-very-long-repository-name', runId: 123456789012, sessionId: 's1', sha: 'a'.repeat(40), more: true, detailOpenJob: 1,
+      snapshot: { attempt: 3, name: cjk(255, 'R'), branch: cjk(120, 'B'), state: 'failure', terminal: true, approval: false, complete: true, reportedTotal: count, checkedAt: now, startedAt: now - 300000, updatedAt: now, jobs },
+      previousAttempt: { attempt: 2, state: 'failure' }, deliveryIssue: 'retry', note: cjk(200, 'N'),
+      uncertain: Array.from({ length: 8 }, (_, i) => ({ text: cjk(200, 'U' + i) })), pending: Array.from({ length: 8 }, (_, i) => ({ text: cjk(200, 'P' + i) })),
+    }, {});
+    // Before: this input reached 34.7 KB (3 jobs) and 40.5 KB (12 jobs), and the host refused the card.
+    assert.ok(Buffer.byteLength(html, 'utf8') < 32 * 1024, count + ': ' + Buffer.byteLength(html, 'utf8'));
+    const details = html.split('data-ghost-details')[1];
+    assert.ok(details, 'details stay open');
+    assert.match(details, /data-ghost-action="actions:detailsteps:1"/);
+    assert.match(details, /另有 \d+ 个作业未显示/);
+  }
 });
 
 test('Actions renders decision reasons and final results in four languages without exposing raw diagnostics', async () => {
@@ -10212,7 +10504,7 @@ test('independent Actions card opens an exact URL or repo and run ID without sta
   assert.equal(byUrl.reply.result.run_id, 6201);
   assert.equal(rt.lastCard(byUrl.callId).v, 2);
   assert.match(rt.lastCard(byUrl.callId).html, /Verify/);
-  assert.match(rt.lastCard(byUrl.callId).html, /href="[^"]+\/job\/1"/);
+  assert.match(rt.lastCard(byUrl.callId).html, /data-ghost-link="[^"]+\/job\/1"/);
   await rt.click(byUrl.callId, 'actions:more');
   assert.match(rt.lastCard(byUrl.callId).html, /失败步骤：Run tests/);
   assert.match(rt.lastCard(byUrl.callId).html, /开启通知/);
@@ -10327,7 +10619,7 @@ test('Actions card distinguishes cancelled and skipped jobs from actionable fail
   assert.match(html(), /3\/3 个作业已结束 · 失败 1 · 已取消 1 · 已跳过 1/);
   assert.match(html(), /失败作业：Verify · Run tests/);
   assert.doesNotMatch(html(), /失败作业：[^<]*peer|╱/);
-  assert.match(html(), /href="https:\/\/github.com\/octo\/repo\/actions\/runs\/6201\/job\/1"/);
+  assert.match(html(), /data-ghost-link="https:\/\/github.com\/octo\/repo\/actions\/runs\/6201\/job\/1"/);
   f.job.conclusion = 'cancelled'; f.run.conclusion = 'cancelled';
   await actionsTool(rt,{card_id:target.card_id});
   assert.doesNotMatch(html(), /失败作业：|\/job\/1"/);
@@ -10367,7 +10659,7 @@ test('Actions run summary shows a shortened display title and a count, with jobs
   const { card_id } = (await actionsTool(rt, { repo: 'octo/repo', run_id: 6201 })).reply.result;
   const main = rt.lastCard(card_id).html;
   assert.match(main, /Fixture release<\/a>.*bbbbbbbb<\/div>/s);
-  assert.match(main, /color:light-dark\(#2660a5,#8ab8f3\)">运行中<\/span>/);
+  assert.match(main, /<span data-ghost-status="running"[^>]*> · 运行中<\/span>/);
   assert.match(main, /已结束 0 \/ 3 个作业/);
   assert.doesNotMatch(main, new RegExp(sourceSha));
   assert.doesNotMatch(main, /style="--actions-wire-wide:1|Publish Linux|Publish Mac/);
