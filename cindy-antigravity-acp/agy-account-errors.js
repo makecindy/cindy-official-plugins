@@ -266,7 +266,9 @@ function readTaskLogSize(file) {
 /**
  * Verifies a held terminal `⚠ <error>` chunk against bytes agy wrote to its private `--log-file`
  * during this prompt:
- *  - 'confirmed'   : an E-level glog line recorded this failure during the prompt;
+ *  - 'confirmed'   : an E-level glog line recorded this failure during the prompt (network errors
+ *                    additionally need an execution failure, so background catalog polling cannot
+ *                    confirm a warning the model merely quoted);
  *  - 'unconfirmed' : agy actively wrote glog entries during the prompt without a matching error;
  *  - 'unavailable' : no active glog log for this prompt (fall back to wire step state).
  */
@@ -289,6 +291,9 @@ function confirmWarningInTaskLog(taskLog, startOffset, errorText, kind, now) {
       const source = match[1];
       const body = match[2].trimEnd();
       if (kind !== null) {
+        // Background model-catalog polling reports the same `network-error` classification, so it must
+        // never confirm a quoted `⚠` chunk on its own: only a real execution failure may fail the turn.
+        if (kind === 'network-error' && !AGY_EXECUTOR_FAILURE_RE.test(body)) continue;
         if (body.includes(errorText)) return 'confirmed';
         if (source.startsWith('errorreport.go:') || AGY_EXECUTOR_ERROR_RE.test(body)) {
           const logged = classifyAccountErrorInfo({ text: body, now });

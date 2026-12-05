@@ -645,6 +645,34 @@ rl.on('line', (line) => {
     });
     assert.deepEqual(midSessionRewrite.error?.data?._meta?.cindy, { kind: 'network-error', proxy: '127.0.0.1:54620' });
 
+    // 5b. A standalone `⚠` chunk the model quotes stays ordinary text when this prompt's log only has a
+    //     background `Failed to poll FetchAvailableModels` network failure: the same classification
+    //     must not confirm it, because the turn itself completed normally.
+    const okUpdate = (u) => ({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's-ok', update: u } });
+    const quotedProxyText = 'Post "https://example.test/v1internal:fetchAvailableModels": proxyconnect tcp: dial tcp 127.0.0.1:54620: connect: connection refused';
+    const quotedProxyChunk = okUpdate({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: `\n⚠ ${quotedProxyText}\n` },
+    });
+    relay.request({ jsonrpc: '2.0', id: 662, method: 'session/prompt', params: { sessionId: 's-ok', prompt: [] } });
+    fs.appendFileSync(taskLog, `E1204 00:49:30.000001 220 errorreport.go:282] Failed to poll FetchAvailableModels: ${quotedProxyText}\n`, 'utf8');
+    assert.deepEqual(relay.notification(quotedProxyChunk), { hold: true });
+    const flushedQuoted = [];
+    const quotedOk = { jsonrpc: '2.0', id: 662, result: { stopReason: 'end_turn' } };
+    assert.equal(relay.response(quotedOk, (m) => flushedQuoted.push(m)), quotedOk);
+    assert.deepEqual(flushedQuoted, [quotedProxyChunk]);
+
+    // 5c. A real executor network failure still converts the same warning into network-error.
+    relay.request({ jsonrpc: '2.0', id: 663, method: 'session/prompt', params: { sessionId: 's-ok', prompt: [] } });
+    fs.appendFileSync(
+      taskLog,
+      `E1204 00:49:40.000001 220 errorreport.go:282] agent executor error: generating and executing: transport error: ${quotedProxyText}\n`,
+      'utf8',
+    );
+    assert.deepEqual(relay.notification(quotedProxyChunk), { hold: true });
+    const convertedProxy = relay.response({ jsonrpc: '2.0', id: 663, result: { stopReason: 'end_turn' } });
+    assert.deepEqual(convertedProxy.error?.data?._meta?.cindy, { kind: 'network-error', proxy: '127.0.0.1:54620' });
+
     // 6. Auth-only availableModels failure (no network/proxy error) must NOT be misclassified as network-error.
     const authLog = path.join(dir, 'auth-only.log');
     fs.writeFileSync(
