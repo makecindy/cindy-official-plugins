@@ -1,10 +1,10 @@
 [
   {
-    "id": "cindy-eval-v2-20261205",
+    "id": "cindy-eval-v2-20261206",
     "name": "Cindy 实战题库 v2（跨平台）",
     "description": "跨平台，数值优化与根因修复，独立验收",
-    "note": "每题 1 分：数值题从基线到目标连续计分，根因题按考核点完成度计分；正确性门禁不过记 0 分。",
-    "indexUrl": "https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261205/index.json",
+    "note": "每题 1 分：数值题从现行基线到目标连续计分，其中真实负载优化题的目标是测得的物理或信息下限；根因题按考核点完成度计分；正确性门禁不过记 0 分。",
+    "indexUrl": "https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json",
     "questions": [
       {
         "key": "perf-jsonl-hotpaths@v1",
@@ -40,16 +40,7 @@
         "key": "smart-routing-three-tiers@v1",
         "title": "智能路由三档优先级、编码套餐按引擎分级与账号池隔离",
         "revision": "v1"
-      }
-    ]
-  },
-  {
-    "id": "cindy-eval-opt-v2-20261206",
-    "name": "真实负载优化题",
-    "description": "真实数据，逼近物理下限，越接近分越高",
-    "note": "每题 1 分：现行方案为 0 分，达到测得的物理或信息下限得满分，中间连续计分；正确性门禁不过记 0 分。",
-    "indexUrl": "https://github.com/makecindy/eval-bank/releases/download/cindy-eval-opt-v2-20261206/index.json",
-    "questions": [
+      },
       {
         "key": "opt-cshare-compression@v2",
         "title": ".cshare 会话归档极限无损压缩优化",
