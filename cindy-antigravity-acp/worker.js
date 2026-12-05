@@ -45,10 +45,13 @@
  */
 
 const readline = require('node:readline');
+const path = require('node:path');
 const maintain = require('./cli-installer.cjs');
 const { accountDirProblem, hasVerifiedIsolatedSignIn } = require('./agy-account-dir.js');
 const { detectAgy, readCustomAgyConfig, runVersion, validateCustomPath, writeCustomAgyPath } = require('./resolve-agy.js');
 const { listModels, readModelSession, rememberModelSession } = require('./agy-models.js');
+const { writeAutoEffort } = require('./agy-auto-effort.js');
+const { configFilePath } = require('./resolve-agy.js');
 const account = require('./agy-account.js');
 const { readUsageReport, defaultUsageCoolingDown, recordDefaultUsage, resetDefaultUsage } = require('./agy-usage.js');
 
@@ -213,6 +216,11 @@ function probeVerification(key, accountDir) {
 }
 
 const handlers = {
+  setAutoEffort(params) {
+    if (!params || typeof params.enabled !== 'boolean') return { ok: false, error: 'invalid' };
+    const file = configFilePath();
+    return writeAutoEffort(params.enabled, file ? { baseDir: path.dirname(file) } : {});
+  },
   cliMaintenance(params) {
     const mutating = params && (params.action === 'install' || params.action === 'update');
     if (mutating && customPathPending > 0) return { error: 'busy' };

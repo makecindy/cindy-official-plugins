@@ -2094,6 +2094,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     let signInRequired = false;
     const account = { signedIn: true, tier: 'Google AI Pro', canSignIn: true, canSignOut: true, busy: null };
     main.onmessage = ({ data }) => {
+      if (data.type === 'auto-effort-state-request') main.postMessage({ type: 'auto-effort-state', reqId: data.reqId, enabled: false });
       if (data.type === 'detect-request') {
         main.postMessage({ type: 'detect-ack', reqId: data.reqId });
         main.postMessage({ type: 'detect-result', reqId: data.reqId, snapshot: { ok: true, ...(official ? {} : { account }),
@@ -2635,7 +2636,13 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     const savedPaths = [];
     const cliActions = [];
     const account = { signedIn: true, canSignIn: true, canSignOut: true, busy: null };
+    let autoEffortStateRequests = 0;
     main.onmessage = ({ data }) => {
+      if (data.type === 'auto-effort-state-request') {
+        autoEffortStateRequests += 1;
+        // Simulate a background restart: the first request is lost, the retry gets saved state.
+        if (autoEffortStateRequests > 1) main.postMessage({ type: 'auto-effort-state', reqId: data.reqId, enabled: true });
+      }
       if (data.type === 'detect-request') {
         main.postMessage({ type: 'detect-ack', reqId: data.reqId });
         main.postMessage({ type: 'detect-result', reqId: data.reqId, snapshot: { ok: true, account,
@@ -2672,6 +2679,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     vm.runInContext(fs.readFileSync(path.join(root, 'settings.js'), 'utf8'), context, { filename: 'settings.js' });
 
     await waitFor(() => element('version').textContent === '1.5.9', 3_000, 'initial detect');
+    if (official) await waitFor(() => element('auto-effort').checked === true, 3_000, 'retried saved auto-effort state');
     assert.equal(element('custom-path-reset').hidden, true);
     assert.equal(element('custom-path-save').disabled, true, 'Save is disabled when unchanged');
 
@@ -3654,7 +3662,7 @@ if (official) test('binds usage checks to the opening ACP account and removes a 
   assert.ok(!bridge.stderr.text().includes('@example.test'));
 });
 
-async function localRelay(t, checkAccount) {
+async function localRelay(t, checkAccount, relayOptions) {
   const { PassThrough } = await import('node:stream');
   const { default: steering } = await import(pathToFileURL(path.join(root, 'agy-steering.js')));
   const source = new PassThrough();
@@ -3664,7 +3672,7 @@ async function localRelay(t, checkAccount) {
   const client = [];
   child.stdin.on('data', (data) => server.push(JSON.parse(data)));
   output.on('data', (data) => client.push(JSON.parse(data)));
-  steering.attachSteering(source, output, child, (error) => { throw error; }, undefined, checkAccount && { sessionAccount: () => "synthetic", check: checkAccount });
+  steering.attachSteering(source, output, child, (error) => { throw error; }, undefined, checkAccount && { sessionAccount: () => "synthetic", check: checkAccount }, undefined, relayOptions);
   const write = (stream, message) => stream.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
   const request = (id, method, extra = {}) => write(source, { id, method, params: { sessionId: 'one', ...extra } });
   const response = (id, result) => write(child.stdout, { id, result });
@@ -3693,6 +3701,25 @@ describe('Antigravity local ACP relay', () => {
     request(3, '_cindy/checkAccountVerification'); await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(client.at(-1).result, { status: 'required', url });
     assert.ok(!server.some(req => req.method === '_cindy/checkAccountVerification'));
+  });
+
+  if (official) test('auto effort request reaches agy before the first prompt on local relay', async (t) => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-effort-relay-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(dir, '.config', 'cindy-antigravity-acp'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.config', 'cindy-antigravity-acp', 'auto-effort.json'), '{"autoEffort":true}');
+    const { server, client, request, response } = await localRelay(t, null, { env: { HOME: dir }, platform: 'linux' });
+    request(1, 'initialize');
+    response(1, { agentInfo: { name: 'Antigravity ACP Server', version: '1.5.18' } });
+    request(2, 'session/new');
+    response(2, { sessionId: 'one', configOptions: [{ type: 'select', id: 'thought_level', category: 'thought_level', currentValue: 'medium', options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }] }] });
+    request(3, 'session/prompt', { prompt: [{ type: 'text', text: 'explain a short phrase' }] });
+    assert.deepEqual(server.slice(-2).map((message) => message.method), ['session/set_config_option', 'session/prompt']);
+    assert.equal(server.at(-2).params.value, 'low');
+    assert.equal(client.some((message) => message.method === 'session/set_config_option'), false);
   });
 
   test('adds HTTP MCP to Antigravity initialize and preserves capabilities and steering metadata', async (t) => {
@@ -4310,7 +4337,7 @@ test('adapts Antigravity update_steps into ACP plan updates and normalizes ask_q
 });
 
 describe('Antigravity remote-workspace steering', () => {
-  const remoteSteerHarness = (t, { version = '1.5.14', args = ['--cindy-remote-workspace'], mode = 'steer' } = {}) => {
+  const remoteSteerHarness = (t, { version = '1.5.14', args = ['--cindy-remote-workspace'], mode = 'steer', configOptions = [] } = {}) => {
     const fixture = makeFixture(t);
     const logFile = path.join(fixture.dir, 'remote-steer.log');
     const script = `'use strict';
@@ -4393,7 +4420,7 @@ process.stdin.on('data', (chunk) => {
           },
         });
       } else {
-        send({ id: message.id, result: { sessionId: 'sess-r', configOptions: [] } });
+        send({ id: message.id, result: { sessionId: 'sess-r', configOptions: ${JSON.stringify(configOptions)} } });
       }
     } else if (message.method === undefined && message.id === 'perm-load' && pendingLoadId !== null) {
       const loadId = pendingLoadId;
@@ -4466,6 +4493,31 @@ process.stdin.on('end', () => process.stdout.write('', () => process.exit(0)));
     };
     return { fixture, bridge, messages, send, reply, serverMessages, execServer };
   };
+
+  if (official) test('auto effort reaches agy for new remote and guest sessions', async (t) => {
+    const configOptions = [{ type: 'select', id: 'thought_level', category: 'thought_level', currentValue: 'medium',
+      options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }] }];
+    for (const guest of [false, true]) {
+      const harness = remoteSteerHarness(t, { configOptions, args: guest
+        ? ['--cindy-remote-workspace', '--cindy-guest-workspace'] : ['--cindy-remote-workspace'] });
+      const { execServer } = harness;
+      const { configFilePath } = await import(pathToFileURL(path.join(root, 'resolve-agy.js')));
+      const prefDir = path.dirname(configFilePath({ env: harness.fixture.env }));
+      fs.mkdirSync(prefDir, { recursive: true });
+      fs.writeFileSync(path.join(prefDir, 'auto-effort.json'), '{"autoEffort":true}');
+      harness.bridge.child.stdin.write(INITIALIZE);
+      await harness.reply(0, 'initialize answer');
+      harness.send({ jsonrpc: '2.0', id: 1, method: 'session/new', params: { cwd: '/shadow/p', mcpServers: [execServer] } });
+      await harness.reply(1, 'session/new answer');
+      harness.send({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: { sessionId: 'sess-r', prompt: [{ type: 'text', text: 'hello' }] } });
+      await waitFor(() => harness.serverMessages().some((m) => m.method === 'session/set_config_option'), 3000, 'auto effort');
+      const effort = harness.serverMessages().find((m) => m.method === 'session/set_config_option');
+      assert.equal(effort.params.value, 'low');
+      assert.equal(harness.messages().some((m) => m.method === 'session/set_config_option'), false);
+      harness.bridge.child.stdin.end();
+      await harness.bridge.closed;
+    }
+  });
 
   test('advertises steering and merges concurrent prompts while normalizing MCP tools in remote and guest workspaces', async (t) => {
     const { bridge, messages, send, reply, serverMessages, execServer } = remoteSteerHarness(t, {

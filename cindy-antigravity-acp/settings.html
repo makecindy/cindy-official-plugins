@@ -89,6 +89,10 @@
   }
   .custom-path-row input:focus-visible { outline: 2px solid var(--focus-ring, #4c8bf5); outline-offset: 2px; }
   .custom-path-row button { padding: 0 14px; }
+  .auto-effort { margin: 16px 0 0; }
+  .auto-effort label { display: flex; align-items: flex-start; gap: 8px; font-weight: 500; }
+  .auto-effort input { margin-top: 3px; }
+  .auto-effort p { margin: 6px 0 0 24px; font-size: 12px; color: var(--text-secondary, #5c5c58); }
   .custom-path .note { margin: 6px 0 0; font-size: 12px; }
 </style>
 </head>
@@ -137,6 +141,12 @@
       <button type="button" id="accounts-open" hidden></button>
     </div>
     <p id="accounts-open-note" role="status" aria-live="polite" hidden></p>
+  </section>
+
+  <section class="auto-effort">
+    <label><input type="checkbox" id="auto-effort"><span id="auto-effort-label"></span></label>
+    <p id="auto-effort-help"></p>
+    <p class="note" id="auto-effort-note" role="status" aria-live="polite" hidden></p>
   </section>
 
   <p class="detail" id="detail" hidden></p>

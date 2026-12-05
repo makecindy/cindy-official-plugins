@@ -164,6 +164,7 @@ function run(agyPath, options) {
     }),
     verification,
     createRequestUsageRelay(options && options.accountDir ? { accountDir: options.accountDir } : undefined),
+    options,
   );
   child.stdin.on('error', () => {
     // EPIPE after agy exited; the exit handler takes care of shutting down.
