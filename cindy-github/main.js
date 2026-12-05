@@ -114,6 +114,7 @@ var MESSAGES = {
     actionsAttempt: "第 {attempt} 次尝试",
     actionsStepProgress: "已结束 {finished}/{total} 个步骤",
     actionsStepUnknown: "步骤总数尚未核实",
+    actionsStepsHidden: "另有 {count} 个步骤未显示",
     actionsFailedStep: "失败步骤：{step}",
     actionsObservedProgress: "已结束 {finished} / {total} 个作业",
     actionsProgressMayGrow: "运行期间，作业总数可能增加。",
@@ -155,6 +156,8 @@ var MESSAGES = {
     actionsAck: "确认已收到",
     actionsFollow: "开启通知",
     actionsStop: "关闭通知",
+    actionsViewLog: "查看失败日志",
+    actionsApproveOnGitHub: "去 GitHub 审批",
     actionsState_queued: "排队中",
     actionsState_requested: "已请求",
     actionsState_waiting: "等待中",
@@ -431,6 +434,7 @@ var MESSAGES = {
     actionsAttempt: "Attempt {attempt}",
     actionsStepProgress: "{finished}/{total} steps finished",
     actionsStepUnknown: "Step total unavailable",
+    actionsStepsHidden: "{count} more steps not shown",
     actionsFailedStep: "Failed step: {step}",
     actionsObservedProgress: "{finished} of {total} jobs finished",
     actionsProgressMayGrow: "The total may increase while the run is in progress.",
@@ -472,6 +476,8 @@ var MESSAGES = {
     actionsAck: "Confirm receipt",
     actionsFollow: "Enable notifications",
     actionsStop: "Turn off notifications",
+    actionsViewLog: "View failed log",
+    actionsApproveOnGitHub: "Review on GitHub",
     actionsState_queued: "Queued",
     actionsState_requested: "Requested",
     actionsState_waiting: "Waiting",
@@ -748,6 +754,7 @@ var MESSAGES = {
     actionsAttempt: "試行 {attempt}",
     actionsStepProgress: "完了したステップ {finished}/{total}",
     actionsStepUnknown: "ステップ総数は未確認",
+    actionsStepsHidden: "ほかに {count} 件のステップ（非表示）",
     actionsFailedStep: "失敗したステップ：{step}",
     actionsObservedProgress: "{total} 件中 {finished} 件のジョブが終了",
     actionsProgressMayGrow: "実行中はジョブの総数が増える場合があります。",
@@ -789,6 +796,8 @@ var MESSAGES = {
     actionsAck: "受信を確認",
     actionsFollow: "通知をオン",
     actionsStop: "通知をオフ",
+    actionsViewLog: "失敗したログを見る",
+    actionsApproveOnGitHub: "GitHub で承認",
     actionsState_queued: "キュー内",
     actionsState_requested: "要求済み",
     actionsState_waiting: "待機中",
@@ -1065,6 +1074,7 @@ var MESSAGES = {
     actionsAttempt: "시도 {attempt}",
     actionsStepProgress: "완료된 단계 {finished}/{total}",
     actionsStepUnknown: "단계 수 미확인",
+    actionsStepsHidden: "표시되지 않은 단계 {count}개",
     actionsFailedStep: "실패한 단계: {step}",
     actionsObservedProgress: "작업 {total}개 중 {finished}개 종료",
     actionsProgressMayGrow: "실행 중에는 전체 작업 수가 늘어날 수 있습니다.",
@@ -1106,6 +1116,8 @@ var MESSAGES = {
     actionsAck: "수신 확인",
     actionsFollow: "알림 켜기",
     actionsStop: "알림 끄기",
+    actionsViewLog: "실패 로그 보기",
+    actionsApproveOnGitHub: "GitHub에서 승인",
     actionsState_queued: "대기열",
     actionsState_requested: "요청됨",
     actionsState_waiting: "대기 중",
@@ -10465,7 +10477,9 @@ function actionsJobFromApi(job) {
   return Object.assign(actionsItem(job), { name: typeof job.name === 'string' ? job.name : '', id: job.id, environment: typeof job.environment === 'string' ? job.environment : job.environment && job.environment.name || null, failedStep: (Array.isArray(job.steps) && job.steps.find(function (step) { return actionsJobFailed(actionsResult(step)); }) || {}).name, startedAt: Date.parse(job.started_at), completedAt: Date.parse(job.completed_at),
     stepTotal: Array.isArray(job.steps) ? job.steps.length : null,
     stepsDone: Array.isArray(job.steps) ? job.steps.filter(function (step) { return step.status === 'completed'; }).length : null,
-    steps: Array.isArray(job.steps) ? job.steps.slice(0, 25).map(actionsItem) : [] });
+    steps: Array.isArray(job.steps) ? job.steps.slice(0, 25).map(function (step) {
+      return Object.assign(actionsItem(step), { startedAt: Date.parse(step.started_at), completedAt: Date.parse(step.completed_at) });
+    }) : [] });
 }
 
 async function actionsSnapshot(card, callId, loadGraph, startingFollow) {
@@ -10538,6 +10552,7 @@ async function actionsSnapshot(card, callId, loadGraph, startingFollow) {
     attempt: run.run_attempt, name: prText(run.name || run.display_title),
     branch: prText(run.head_branch).slice(0, 120), state: actionsResult(run), terminal: run.status === 'completed',
     approval: approval, complete: complete, reportedTotal: reportedTotal, checkedAt: Date.now(),
+    startedAt: Date.parse(run.run_started_at), updatedAt: Date.parse(run.updated_at),
     jobs: jobs.filter(function (job) { return actionsJobMatchesAttempt(job, run); }).map(actionsJobFromApi),
   };
   if (new Set(card.snapshot.jobs.map(function (job) { return job.id; })).size !== jobs.length) card.snapshot.complete = false;
@@ -10940,25 +10955,21 @@ async function actionsFollow(card, start, notifyModel) {
   if (!await ownsActionsSchedule(saved, card, id) || saved.status !== 'active') throw new Error(t('actionsScheduleUnavailable'));
 }
 
-function actionsTileFrame(glyphHtml, color, background) {
-  return '<div style="display:grid;flex:none;place-items:center;width:36px;height:36px;border-radius:8px;color:' + color +
-    ';background:' + background + '">' + glyphHtml + '</div>';
-}
-
-function actionsHeader(tile, titleHtml, statusHtml, metaParts, gearHtml) {
-  var titleRow = '<div style="display:flex;align-items:baseline;gap:2px 8px;flex-wrap:wrap;justify-content:space-between">' +
-    '<span style="flex:1;min-width:0;font-size:14px;line-height:20px;font-weight:500">' + titleHtml + '</span>' + statusHtml + '</div>';
-  var meta = metaParts.length ? '<div style="margin-top:2px;font-size:12px;line-height:16px;color:var(--text-secondary)">' +
-    metaParts.join(PR_SEP) + '</div>' : '';
-  return '<div style="display:flex;align-items:center;gap:12px;padding:14px 12px 14px 16px">' + tile +
-    '<div style="flex:1;min-width:0">' + titleRow + meta + '</div>' + (gearHtml || '') + '</div>';
+/** 上层：状态图标、标题（运行页链接）与「仓库 · 分支」，设置按钮靠右。 */
+function actionsHeader(statusIcon, titleHtml, metaParts, gearHtml) {
+  return '<div style="display:flex;align-items:flex-start;gap:10px;padding:14px 12px 0 16px">' +
+    '<span style="display:flex;flex:none;margin-top:1px">' + statusIcon + '</span>' +
+    '<div style="flex:1;min-width:0">' +
+      '<div style="font-size:15px;line-height:22px;font-weight:600;overflow-wrap:anywhere">' + titleHtml + '</div>' +
+      (metaParts.length ? '<div style="font-size:12px;line-height:18px;color:var(--text-secondary)">' + metaParts.join(PR_SEP) + '</div>' : '') +
+    '</div>' + (gearHtml || '') + '</div>';
 }
 
 function actionsGearButton(open) {
   return prButton('actions:settings', open ? t('actionsHideSettings') : t('actionsSettings'),
     'display:grid;flex:none;align-self:flex-start;place-items:center;width:32px;height:32px;border-radius:9999px;' +
     'color:' + (open ? 'var(--text-primary);--bg:' + PR_HOVER : 'var(--text-tertiary)') + ';--hover:' + PR_HOVER,
-    prGearGlyph());
+    prGearGlyph(), ' data-ghost-disclosure="' + (open ? 'open' : 'closed') + '" aria-expanded="' + open + '"');
 }
 
 /** 已开启通知：与 PR 卡跟进中一致的安静状态（呼吸绿点 + 次级文案）。 */
@@ -10970,10 +10981,12 @@ function actionsNotifyingPill() {
     prEsc(t('actionsStateNotifying')) + '</div>';
 }
 
+/** 底部：左侧是刷新或通知状态，右侧最多一个主按钮；什么都没有时只留底部间距。 */
 function actionsFooter(leftHtml, actionsHtml) {
-  return '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;min-height:52px;padding:10px 16px;border-top:1px solid var(--border-default)">' +
-    '<div style="flex:1 1 180px;min-width:0;font-size:12px;line-height:16px;color:var(--text-secondary)">' + leftHtml + '</div>' +
-    (actionsHtml ? '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto">' + actionsHtml + '</div>' : '') +
+  if (!leftHtml && !actionsHtml) return '<div style="height:14px"></div>';
+  return '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px 14px">' +
+    '<div style="display:flex;align-items:center;gap:8px;min-width:0">' + leftHtml + '</div>' +
+    (actionsHtml ? '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;margin-left:auto">' + actionsHtml + '</div>' : '') +
     '</div>';
 }
 
@@ -10988,7 +11001,7 @@ function actionsProgressTitle() {
   return ' title="' + prEsc(t('actionsProgressMayGrow')) + '"';
 }
 
-function actionsCountSummary(view) {
+function actionsCountRows(view) {
   var rows = [view.total === null ? t('actionsCountUnknown') : (view.terminal ? t('actionsGraphJobs', {count:view.total}) : t('actionsCurrentCount', {count:view.total}))];
   if (Number.isSafeInteger(view.done)) rows[0] = t('actionsObservedProgress', {finished:view.done,total:view.total});
   var format = new Intl.DateTimeFormat(currentLocale(), {year:'numeric',month:'short',day:'numeric',
@@ -10997,7 +11010,11 @@ function actionsCountSummary(view) {
     var time = Date.parse(field[0]);
     if (Number.isFinite(time)) rows.push(field[1] + ' · ' + format.format(time));
   }
-  return rows.map(function (row, index) {
+  return rows;
+}
+
+function actionsCountSummary(view) {
+  return actionsCountRows(view).map(function (row, index) {
     return '<div' + (!index && !view.terminal && view.total !== null ? actionsProgressTitle() : '') + '>' + prEsc(row) + '</div>';
   }).join('');
 }
@@ -11012,20 +11029,98 @@ function actionsSingleJob(card) {
   return run.jobs[0];
 }
 
-function actionsFooterSummary(card, single) {
-  var run = card.countView || card.snapshot;
-  if (!run) return '';
-  if (single) {
-    var state = actionsLabel(single.state);
-    var duration = actionsJobDuration(single, run.checkedAt);
-    return '<span style="display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-width:0;font-size:12px;line-height:18px">' +
-      actionsStatusIcon(single.state) +
-      '<strong style="color:var(--text-primary);font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere">' + prEsc(single.name) + '</strong>' +
-      '<span>' + prEsc(state) + '</span>' +
-      '<span>' + prEsc(actionsStepCount(single)) + '</span>' +
-      (duration ? '<span style="white-space:nowrap">' + prEsc(duration) + '</span>' : '') + '</span>';
+/** 宿主通用的状态词（data-ghost-status / data-ghost-progress）：新版手机据此画原生状态图标和分段进度。 */
+function actionsGhostStatus(state) {
+  if (state === 'success' || state === 'neutral' || state === 'completed') return 'success';
+  if (state === 'cancelled') return 'cancelled';
+  if (state === 'skipped') return 'skipped';
+  if (actionsFailed(state)) return 'failure';
+  if (state === 'in_progress') return 'running';
+  if (state === 'waiting' || state === 'action_required') return 'waiting';
+  return 'queued';
+}
+
+var ACTIONS_MAX_SEGMENTS = 60;
+var ACTIONS_SEGMENT_ORDER = ['success', 'failure', 'cancelled', 'skipped', 'running', 'waiting', 'queued'];
+
+/** 进度条最多 60 段：作业更多时按状态比例压缩，出现过的状态至少留一段。 */
+function actionsFitSegments(list) {
+  if (list.length <= ACTIONS_MAX_SEGMENTS) return list;
+  var counts = {};
+  list.forEach(function (state) { counts[state] = (counts[state] || 0) + 1; });
+  var states = ACTIONS_SEGMENT_ORDER.filter(function (state) { return counts[state]; });
+  states.forEach(function (state) {
+    counts[state] = Math.max(1, Math.round(counts[state] * ACTIONS_MAX_SEGMENTS / list.length));
+  });
+  var total = function () { return states.reduce(function (sum, state) { return sum + counts[state]; }, 0); };
+  while (total() > ACTIONS_MAX_SEGMENTS) {
+    counts[states.reduce(function (a, b) { return counts[b] > counts[a] ? b : a; })] -= 1;
   }
-  if (card.countView) return actionsCountSummary(card.countView);
+  var out = [];
+  states.forEach(function (state) { for (var i = 0; i < counts[state]; i++) out.push(state); });
+  return out;
+}
+
+/** 一个作业画它的步骤，多个作业每段一个作业；计数视图只知道结束了几个，结束的画成中性。 */
+function actionsProgressSegments(card, single) {
+  var run = card.countView || card.snapshot;
+  if (!run) return null;
+  if (single) {
+    var total = Number.isInteger(single.stepTotal) ? single.stepTotal : single.steps.length;
+    if (!total) return [actionsGhostStatus(single.state)];
+    var done = Number.isInteger(single.stepsDone) ? single.stepsDone : 0;
+    var steps = [];
+    for (var i = 0; i < total; i++) {
+      var step = single.steps[i];
+      steps.push(step ? actionsGhostStatus(step.state) :
+        i < done ? 'success' : single.state === 'in_progress' && i === done ? 'running' : 'queued');
+    }
+    return actionsFitSegments(steps);
+  }
+  if (card.countView) {
+    var view = card.countView;
+    if (view.terminal || !Number.isSafeInteger(view.total) || view.total < 1 || !Number.isSafeInteger(view.done)) {
+      return [actionsGhostStatus(view.state)];
+    }
+    var counted = [];
+    for (var j = 0; j < view.total; j++) counted.push(j < view.done ? 'skipped' : j === view.done ? 'running' : 'queued');
+    return actionsFitSegments(counted);
+  }
+  var jobs = actionsJobsInOrder(run).map(function (job) { return actionsGhostStatus(job.state); });
+  var expected = run.complete ? jobs.length : Math.max(jobs.length, Number.isSafeInteger(run.reportedTotal) ? run.reportedTotal : 0);
+  while (jobs.length < expected) jobs.push('queued');
+  return jobs.length ? actionsFitSegments(jobs) : [actionsGhostStatus(run.approval ? 'waiting' : run.state)];
+}
+
+function actionsSpan(start, end) {
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return '';
+  var seconds = Math.floor((end - start) / 1000);
+  return seconds >= 60 ? t('actionsGraphMinutes', { minutes: Math.floor(seconds / 60), seconds: seconds % 60 }) :
+    t('actionsGraphSeconds', { seconds: seconds });
+}
+
+function actionsStrong(text) {
+  return '<strong style="color:var(--text-primary);font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere">' + prEsc(text) + '</strong>';
+}
+
+/** 进度说明：首行是状态与计数，右侧是用时；运行中再补当前作业，未读全时提示。 */
+function actionsProgressInfo(card, single) {
+  var run = card.countView || card.snapshot;
+  if (!run) return null;
+  var info = { lines: [], end: '' };
+  if (single) {
+    var current = single.state === 'in_progress' && (single.steps.find(function (step) { return step.state === 'in_progress'; }) || {}).name;
+    info.lines.push({ html: actionsStrong(single.name) + PR_SEP + prEsc(actionsLabel(single.state)) + (current ? PR_SEP + prEsc(current) : '') });
+    info.end = [Number.isInteger(single.stepTotal) && Number.isInteger(single.stepsDone) ? actionsStepCount(single) : '',
+      actionsJobDuration(single, run.checkedAt)].filter(Boolean).join(' · ');
+    return info;
+  }
+  if (card.countView) {
+    var view = card.countView;
+    info.lines.push({ html: prEsc(actionsCountRows(view)[0]), title: !view.terminal && view.total !== null });
+    info.end = actionsSpan(Date.parse(view.startedAt), view.terminal ? Date.parse(view.updatedAt) : Number.isFinite(view.checkedAt) ? view.checkedAt : Date.now());
+    return info;
+  }
   var failures = run.jobs.filter(function (job) { return actionsJobFailed(job.state); });
   var cancelled = run.jobs.filter(function (job) { return job.state === 'cancelled'; }).length;
   var skipped = run.jobs.filter(function (job) { return job.state === 'skipped'; }).length;
@@ -11044,20 +11139,110 @@ function actionsFooterSummary(card, single) {
     var onlyDur = actionsJobDuration(onlyJob, run.checkedAt);
     overview += ' · ' + onlyJob.name + (onlyDur ? ' · ' + onlyDur : '');
   }
-  var iconState = running > 0 ? 'in_progress' : failures.length ? failures[0].state : run.approval ? 'waiting' : run.state;
-  var lines = '<span style="display:inline-flex;align-items:center;gap:7px;min-width:0">' +
-    actionsStatusIcon(iconState) +
-    '<span style="min-width:0"' + (!run.terminal ? actionsProgressTitle() : '') + '>' + prEsc(overview) + '</span></span>';
-  if (failures.length) {
-    var firstFail = failures[0];
-    var failStep = firstFail.failedStep || (firstFail.steps.find(function (item) { return actionsJobFailed(item.state); }) || {}).name;
-    lines += '<span style="display:block;margin-top:2px;color:var(--text-primary);white-space:pre-wrap">' +
-      prEsc(t('actionsFailedJobs', { jobs: firstFail.name }) + (failStep ? ' · ' + failStep : '')) + '</span>';
+  if (run.approval) {
+    var gate = run.jobs.find(function (job) { return job.state === 'waiting' && job.environment; });
+    info.lines.push({ html: prEsc(t('actionsApproval') + (gate ? ' · ' + gate.environment : '')) });
   }
-  if (!run.complete) {
-    lines += '<span style="display:block;margin-top:2px;color:var(--text-tertiary)">' + prEsc(t('actionsPartial')) + '</span>';
+  info.lines.push({ html: prEsc(overview), title: !run.terminal });
+  var active = running && run.jobs.length > 1 && actionsJobsInOrder(run).find(function (job) { return job.state === 'in_progress'; });
+  if (active) {
+    var step = actionsJobStep(active);
+    info.lines.push({ html: actionsStrong(active.name) + (step && step.name ? PR_SEP + prEsc(step.name) : '') });
   }
+  if (!run.complete) info.lines.push({ html: '<span style="color:var(--text-tertiary)">' + prEsc(t('actionsPartial')) + '</span>' });
+  info.end = actionsSpan(run.startedAt, run.terminal ? run.updatedAt : run.checkedAt);
+  return info;
+}
+
+/** 需要用户注意的一段说明：失败的作业与步骤，以及通知送达异常。 */
+function actionsCallout(card, single) {
+  var run = card.countView || card.snapshot;
+  var lines = [];
+  if (single && actionsJobFailed(single.state)) {
+    var failedStep = single.failedStep || (actionsJobStep(single) || {}).name;
+    if (failedStep) lines.push(t('actionsFailedStep', { step: failedStep }));
+  } else if (!single && run && !card.countView) {
+    var first = run.jobs.find(function (job) { return actionsJobFailed(job.state); });
+    if (first) {
+      var step = first.failedStep || (first.steps.find(function (item) { return actionsJobFailed(item.state); }) || {}).name;
+      lines.push(t('actionsFailedJobs', { jobs: first.name }) + (step ? ' · ' + step : ''));
+    }
+  }
+  var delivery = card.deliveryIssue === 'retry' ? t('actionsDeliveryRetry') : (card.uncertain || []).length ? t('actionsDeliveryUncertain') : '';
+  if (delivery) lines.push(delivery);
   return lines;
+}
+
+var ACTIONS_SEGMENT_COLORS = {
+  success: 'light-dark(#2aae5b,#3fb950)', failure: 'light-dark(#d91f37,#ff6b78)', running: 'light-dark(#ea6b17,#f08a4b)',
+  waiting: 'light-dark(#13a99b,#3fd6c6)', cancelled: 'color-mix(in srgb,var(--text-tertiary) 70%,transparent)',
+  skipped: 'color-mix(in srgb,var(--text-tertiary) 70%,transparent)', queued: 'var(--surface-chip)',
+};
+
+function actionsDisclosureButton(open) {
+  return '<button data-ghost-action="actions:more" data-ghost-disclosure="' + (open ? 'open' : 'closed') + '" aria-expanded="' + open +
+    '" aria-label="' + prEsc(actionsDisclosureLabel(t('actionsMore'), open)) + '" style="position:absolute;inset:-6px -8px;display:flex;' +
+    'align-items:flex-start;justify-content:flex-end;padding:20px 10px 0;border-radius:8px;--hover:' + PR_HOVER + '">' +
+    actionsChevron(open) + '</button>';
+}
+
+/** 分段进度条和说明；有详情时整块就是展开按钮（按钮叠在上面，文字不进按钮，旧手机照样读得到）。 */
+function actionsProgressBlock(segments, info, disclosure) {
+  var bar = '<div aria-hidden="true" style="display:flex;gap:' + (segments.length > 24 ? 1 : 3) + 'px;height:4px">' +
+    segments.map(function (state) {
+      return '<span style="flex:1;min-width:0;border-radius:9999px;background:' + ACTIONS_SEGMENT_COLORS[state] + '"></span>';
+    }).join('') + '</div>';
+  var lines = (info && info.lines) || [];
+  var first = lines[0];
+  var caption = first || (info && info.end) ? '<div style="display:flex;align-items:baseline;gap:12px;' + (disclosure ? 'padding-right:18px;' : '') + '">' +
+    '<span style="flex:1;min-width:0"' + (first && first.title ? actionsProgressTitle() : '') + '>' + (first ? first.html : '') + '</span>' +
+    actionsRowEnd(info.end) + '</div>' : '';
+  var rest = lines.slice(1).map(function (line) {
+    return '<div' + (line.title ? actionsProgressTitle() : '') + '>' + line.html + '</div>';
+  }).join('');
+  return '<div style="position:relative;margin:12px 16px 0">' +
+    '<div data-ghost-progress="' + segments.join(',') + '" style="display:flex;flex-direction:column;gap:8px;font-size:12px;line-height:18px;color:var(--text-secondary)">' +
+    bar + caption + (rest ? '<div style="margin-top:-6px">' + rest + '</div>' : '') + '</div>' + (disclosure || '') + '</div>';
+}
+
+/** An open arc with an arrowhead for hosts that do not fill the refresh icon slot. */
+var ACTIONS_REFRESH_GLYPH = '<span style="position:relative;display:block;width:11px;height:11px;border:1.5px solid currentColor;border-top-color:transparent;border-radius:50%;transform:rotate(30deg)">' +
+  '<span style="position:absolute;top:-3px;right:-2px;border-left:4px solid currentColor;border-top:3px solid transparent;border-bottom:3px solid transparent;transform:rotate(-10deg)"></span></span>';
+
+/** Drawn with borders, not characters, so hosts without these icon slots show a small picture and no stray text. */
+var ACTIONS_BELL_GLYPH = '<span style="position:relative;display:block;width:9px;height:9px;margin-top:-2px;border:1.5px solid currentColor;border-bottom:none;border-radius:5px 5px 0 0">' +
+  '<span style="position:absolute;left:-3px;right:-3px;bottom:0;border-top:1.5px solid currentColor"></span>' +
+  '<span style="position:absolute;left:50%;bottom:-4px;width:3px;height:2px;margin-left:-1.5px;border-radius:0 0 2px 2px;background:currentColor"></span></span>';
+var ACTIONS_FILE_GLYPH = '<span style="display:flex;flex-direction:column;justify-content:center;gap:2px;width:10px;height:12px;padding:0 2px;border:1.5px solid currentColor;border-radius:2px;box-sizing:border-box">' +
+  '<span style="border-top:1.5px solid currentColor"></span><span style="border-top:1.5px solid currentColor"></span></span>';
+var ACTIONS_EXTERNAL_GLYPH = '<span style="position:relative;display:block;width:10px;height:10px">' +
+  '<span style="position:absolute;left:0;bottom:0;width:8px;height:8px;border:1.5px solid currentColor;border-radius:2px;box-sizing:border-box;clip-path:polygon(0 0,40% 0,40% 60%,100% 60%,100% 100%,0 100%)"></span>' +
+  '<span style="position:absolute;top:0;right:0;width:4.5px;height:4.5px;border-top:1.5px solid currentColor;border-right:1.5px solid currentColor;box-sizing:border-box"></span>' +
+  '<span style="position:absolute;left:3px;top:3.5px;width:7px;height:1.5px;background:currentColor;transform:rotate(-45deg)"></span></span>';
+var ACTIONS_GLYPHS = { bell: ACTIONS_BELL_GLYPH, 'file-text': ACTIONS_FILE_GLYPH, 'external-link': ACTIONS_EXTERNAL_GLYPH, 'refresh-cw': '' };
+
+var ACTIONS_CHIP = '--bg:var(--surface-chip);--hover:color-mix(in srgb,var(--surface-chip),var(--text-primary) 8%);color:var(--text-primary);';
+
+function actionsIconSlot(name, size, fallback) {
+  return '<span data-ghost-icon="' + name + '" aria-hidden="true" style="display:inline-flex;flex:none;align-items:center;justify-content:center;width:' +
+    size + 'px;height:' + size + 'px;font-size:' + size + 'px;line-height:1">' + (fallback || ACTIONS_GLYPHS[name] || '') + '</span>';
+}
+
+function actionsPillButton(action, label, primary, icon) {
+  return prButton(action, label, PR_PILL + 'gap:6px;' + (primary ? PR_CTA_STYLE : ACTIONS_CHIP),
+    (icon ? actionsIconSlot(icon, 14) : '') + prEsc(label), primary ? ' data-ghost-primary' : '');
+}
+
+function actionsLinkButton(url, label, icon, primary) {
+  var lead = icon !== 'external-link' ? actionsIconSlot(icon, 14) : '';
+  var trail = icon === 'external-link' ? actionsIconSlot(icon, 13) : '';
+  return '<button data-ghost-link="' + prEsc(url) + '" aria-label="' + prEsc(label) + '"' + (primary ? ' data-ghost-primary' : '') +
+    ' style="' + PR_PILL + 'gap:6px;' + (primary ? PR_CTA_STYLE : ACTIONS_CHIP) + '">' + lead + prEsc(label) + trail + '</button>';
+}
+
+function actionsIconButton(action, label, icon, fallback) {
+  return prButton(action, label, 'display:grid;flex:none;place-items:center;width:32px;height:32px;border-radius:9999px;' + ACTIONS_CHIP,
+    actionsIconSlot(icon, 16, fallback));
 }
 
 function actionsScopedToggleRow(action, resetKey, label, hint, scope, resolved) {
@@ -11093,13 +11278,18 @@ function actionsScopedRuleRow(scope, resolved) {
   var resetBtn = scope !== 'global' && resolved.overridden
     ? prResetIconButton('actions:set:reset:notifyRule', t('prResetField', { name: t('actionsNotifyRuleTitle') }))
     : '';
-  return '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:7px 6px">' +
-    '<div style="flex:1 1 120px;min-width:0">' +
-      '<div style="font-size:13px;line-height:18px;font-weight:500">' + prEsc(t('actionsNotifyRuleTitle')) + '</div>' +
-      '<div style="font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(t('actionsNotifyRuleHint')) + '</div>' +
-    '</div>' +
-    '<div style="display:inline-flex;flex:none;align-items:center;gap:6px">' + badgeHtml + resetBtn + seg + '</div>' +
+  // The label sits right before its choices (newer phones pair them); the hint follows as its own line.
+  return '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px;padding:7px 6px">' +
+    '<div style="display:flex;align-items:center;gap:6px;flex:1 1 120px;min-width:0;font-size:13px;line-height:18px;font-weight:500">' +
+      prEsc(t('actionsNotifyRuleTitle')) + actionsInlineBadge(badgeHtml) + '</div>' +
+    '<div style="display:inline-flex;flex:none;align-items:center;gap:6px">' + seg + resetBtn + '</div>' +
+    actionsSettingCaption(t('actionsNotifyRuleHint')) +
   '</div>';
+}
+
+/** A setting's explanation on its own line under the label and control. */
+function actionsSettingCaption(text) {
+  return text ? '<div style="flex-basis:100%;min-width:0;font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(text) + '</div>' : '';
 }
 
 function actionsScopedModelRow(scope, resolved) {
@@ -11124,18 +11314,22 @@ function actionsScopedModelRow(scope, resolved) {
   } else if (scope === 'global' && m) {
     resetBtn = prResetIconButton('actions:set:modelTask', t('prResetModelTask'));
   }
-  return '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:7px 6px">' +
-    '<div style="flex:1 1 120px;min-width:0">' +
-      '<div style="font-size:13px;line-height:18px;font-weight:500">' + prEsc(t('actionsNotifyModelShort')) + '</div>' +
-      (subtitle ? '<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(subtitle) + '</div>' : '') +
-    '</div>' +
-    '<div style="display:inline-flex;flex:none;align-items:center;gap:6px;max-width:100%">' + badgeHtml + resetBtn + trigger + '</div>' +
+  return '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px;padding:7px 6px">' +
+    '<div style="display:flex;align-items:center;gap:6px;flex:1 1 120px;min-width:0;font-size:13px;line-height:18px;font-weight:500">' +
+      prEsc(t('actionsNotifyModelShort')) + actionsInlineBadge(badgeHtml) + '</div>' +
+    '<div style="display:inline-flex;flex:none;align-items:center;gap:6px;max-width:100%">' + trigger + resetBtn + '</div>' +
+    actionsSettingCaption(subtitle) +
   '</div>';
+}
+
+/** A scope badge beside a label; the hidden separator keeps the phone's text "label · badge". */
+function actionsInlineBadge(badgeHtml) {
+  return badgeHtml ? ACTIONS_HIDDEN_SEP + badgeHtml : '';
 }
 
 function actionsSettingsPanel(settings, card) {
   if (!settings || settings.unreadable) {
-    return '<div role="region" aria-label="' + prEsc(t('actionsSettings')) + '" style="padding:10px 10px 12px;border-top:1px solid var(--border-default)">' +
+    return '<div role="region" aria-label="' + prEsc(t('actionsSettings')) + '" data-ghost-details style="margin-top:12px;padding:10px 10px 0;border-top:1px solid var(--border-default)">' +
       '<div style="padding:4px 8px;font-size:12px;line-height:16px;font-weight:600;color:var(--text-tertiary)">' + prEsc(t('actionsSettings')) + '</div>' +
       '<div role="status" style="padding:8px;color:var(--text-secondary)">' + prEsc(t('actionsSettingsUnknown')) + '</div>' +
       prButton('actions:set:refresh', t('actionsRefreshSettings'),
@@ -11158,10 +11352,7 @@ function actionsSettingsPanel(settings, card) {
     : '';
   var scopeHeader =
     '<div style="padding:2px 4px 10px;border-bottom:1px solid var(--border-default)">' +
-      '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">' +
-        '<span style="font-size:12px;line-height:16px;font-weight:500;color:var(--text-tertiary)">' + prEsc(t('prScopeLabel')) + '</span>' +
-        '<div style="display:inline-flex;flex:none;gap:2px;padding:2px;border-radius:9999px;background:var(--surface-chip)">' + tabs + '</div>' +
-      '</div>' +
+      '<div style="--actions-tabs:1;display:grid;grid-template-columns:repeat(' + (hasRepo ? 2 : 1) + ',1fr);gap:2px;padding:2px;border-radius:9999px;background:var(--surface-chip)">' + tabs + '</div>' +
       '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px">' +
         '<div style="min-width:0;font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(contextHint) + '</div>' +
         resetAllBtn +
@@ -11180,7 +11371,7 @@ function actionsSettingsPanel(settings, card) {
     actionsScopedModelRow(scope, resolveActionsSetting(card && card.repo, settings, scope, 'notifyModel')) +
   '</div>';
 
-  return '<div role="region" aria-label="' + prEsc(t('actionsSettings')) + '" style="padding:10px 10px 12px;border-top:1px solid var(--border-default)">' +
+  return '<div role="region" aria-label="' + prEsc(t('actionsSettings')) + '" data-ghost-details style="margin-top:12px;padding:10px 10px 0;border-top:1px solid var(--border-default)">' +
     scopeHeader +
     '<div style="padding-top:6px">' + rows + '</div>' +
     '</div>';
@@ -11192,59 +11383,72 @@ function actionsRender(card, settings) {
   var heading = run && actionsShortTitle(run.name) || 'GitHub Actions';
   var source = run && /\s+[·–—]\s*([a-f0-9]{40})$/i.exec(run.name || '');
   if (source) heading = actionsShortTitle(run.name.slice(0, source.index));
-  var status = state ? actionsLabel(state) : '';
-  var subtitle = run && run.approval ? t('actionsApproval') : '';
   var single = actionsSingleJob(card);
-  var summaryHtml = actionsFooterSummary(card, single);
   var canExpand = Boolean(card.runId && (single || !card.countView || card.scheduleId || card.deliveryIssue));
-  // Keep summaryHtml outside any <button data-ghost-action> so Mobile card projection preserves it.
-  var moreBtn = canExpand ? actionsButton('actions:more', t('actionsMore'), 'secondary', Boolean(card.more)) : '';
   var drawer = card.settingsOpen
     ? actionsSettingsPanel(settings, card)
-    : card.more ? actionsDetails(card) : '';
-
-  var refresh = actionsButton('actions:refresh', t('prRefresh'), 'secondary');
-  var primary = '';
-  var owner = card.followOwner;
-  if (owner) {
-    if (owner.sessionId !== card.sessionId) primary = prOpenTaskButton(owner.sessionId, 'actions:open-task');
-  } else {
-    if (card.runId && (card.following || card.followUnknown || (run && !actionsTargetFinished(card)))) {
-      primary = actionsButton(card.following ? 'actions:stop' : 'actions:follow',
-        card.following ? t('actionsStop') : t('actionsFollow'), card.following || card.followUnknown ? 'secondary' : 'primary');
-    }
-    if (card.following || card.followUnknown) {
-      primary = (card.followUnknown ? prChip(t('actionsNotifyUnverified'), 'wait') : actionsNotifyingPill()) + primary;
-    }
-  }
-
-  var tone = actionsTone(state);
-  var tile = actionsTileFrame(actionsPlayGlyph(), tone, 'color-mix(in srgb,' + tone + ' 14%,transparent)');
-  var statusHtml = status ? '<span style="font-size:12px;font-weight:500;color:' +
-    actionsTone(state === 'cancelled' ? null : state) + '">' + prEsc(status) + '</span>' : '';
-  var meta = [card.repo, card.runId && '#' + card.runId, run && run.branch, source && source[1].slice(0, 8), subtitle].filter(Boolean).map(prEsc);
+    : card.more ? actionsDetails(card, false) : '';
   var failedJobs = single ? (actionsJobFailed(single.state) ? [single] : []) :
     !card.countView && run ? run.jobs.filter(function (job) { return actionsJobFailed(job.state); }) : [];
   var logJob = failedJobs.length === 1 && Number.isSafeInteger(failedJobs[0].id) ? failedJobs[0] : null;
   var title = prEsc(heading);
-  if (card.runId) {
-    var destination = actionsUrl(card) + (logJob ? '/job/' + logJob.id : card.countView ? '/attempts/' + card.countView.attempt : '');
-    title = '<a href="' + prEsc(destination) + '" style="text-decoration:underline;text-decoration-color:var(--border-default)">' + title + '</a>';
+  var finished = actionsTargetFinished(card);
+  var approve = card.runId && run && run.approval && !finished;
+  // The title opens the run; the failed log and the approval have their own buttons, so no two links lead to the same page.
+  if (card.runId && !approve) {
+    var destination = actionsUrl(card) + (card.countView ? '/attempts/' + card.countView.attempt : '');
+    title = '<a href="' + prEsc(destination) + '">' + title + '</a>' +
+      '<span style="display:inline-flex;margin-left:6px;vertical-align:-1px;color:var(--text-tertiary)">' + actionsIconSlot('external-link', 13) + '</span>';
   }
-  var content = actionsHeader(tile, title, statusHtml, meta, actionsGearButton(Boolean(card.settingsOpen)));
+  var meta = [card.repo, run && run.branch, source && source[1].slice(0, 8)].filter(Boolean).map(prEsc);
+  // The icon is the picture; the state in words rides after the title for screen readers and older phones.
+  if (state) title += '<span data-ghost-status="' + actionsGhostStatus(state) + '" style="--ar-sep:1"> · ' +
+    prEsc(actionsLabel(state)) + '</span>';
+  var content = actionsHeader(actionsStatusIcon(state || 'queued', false, 20, true), title, meta, actionsGearButton(Boolean(card.settingsOpen)));
   var notice = card.note !== t('actionsFollowApprovalNotice') && card.note;
+  var owner = card.followOwner;
   var ownerLabel = owner ? (owner.sessionId === card.sessionId ? t('actionsSameTask') : t('actionsOtherTaskOwner')) +
     (owner.status === 'paused' ? ' · ' + t('actionsNotifyPaused') : '') : '';
-  var deliveryBanner = card.deliveryIssue === 'retry'
-    ? t('actionsDeliveryRetry')
-    : (card.uncertain || []).length ? t('actionsDeliveryUncertain') : '';
-  if (ownerLabel || notice || deliveryBanner) {
-    content += '<div style="padding:0 16px 10px;font-size:12px;line-height:16px;color:var(--text-secondary)">' +
-      (ownerLabel ? '<div>' + prEsc(ownerLabel) + '</div>' : '') +
-      (notice ? '<div>' + prEsc(notice) + '</div>' : '') +
-      (deliveryBanner ? '<div style="color:var(--text-primary)">' + prEsc(deliveryBanner) + '</div>' : '') + '</div>';
+  if (ownerLabel || notice) {
+    content += '<div style="padding:8px 16px 0;font-size:12px;line-height:18px;color:var(--text-secondary)">' +
+      (ownerLabel ? '<div>' + prEsc(ownerLabel) + '</div>' : '') + (notice ? '<div>' + prEsc(notice) + '</div>' : '') + '</div>';
   }
-  return ACTIONS_CARD_STYLE + actionsFrame(content + actionsFooter(summaryHtml, moreBtn + refresh + primary) + drawer, ';overflow-wrap:anywhere');
+  var segments = actionsProgressSegments(card, single);
+  if (segments) content += actionsProgressBlock(segments, actionsProgressInfo(card, single), canExpand ? actionsDisclosureButton(Boolean(card.more)) : '');
+  var callout = actionsCallout(card, single);
+  if (callout.length) {
+    content += '<div style="padding:12px 16px 0"><div data-ghost-callout style="padding:9px 12px;border:1px solid var(--border-default);border-radius:8px;' +
+      'background:color-mix(in srgb,var(--surface-elevated),var(--text-primary) 4%);font-size:13px;line-height:18px">' +
+      callout.map(function (line, index) {
+        return '<div style="' + (index ? 'color:var(--text-secondary)' : 'font-weight:500') + ';white-space:pre-wrap;overflow-wrap:anywhere">' + prEsc(line) + '</div>';
+      }).join('') + '</div></div>';
+  }
+
+  var left = '';
+  var right = '';
+  // Open details carry their own refresh beside the last check.
+  if (card.runId && !card.more) left += actionsIconButton('actions:refresh', t('prRefresh'), 'refresh-cw', ACTIONS_REFRESH_GLYPH);
+  if (!segments && canExpand) left += actionsButton('actions:more', t('actionsMore'), 'secondary', Boolean(card.more));
+  if (owner) {
+    if (owner.sessionId !== card.sessionId) right += prOpenTaskButton(owner.sessionId, 'actions:open-task');
+  } else if (card.following || card.followUnknown) {
+    left += card.followUnknown ? prChip(t('actionsNotifyUnverified'), 'wait') : actionsNotifyingPill();
+  }
+  // One main step per card: approve the run, read the failed log, or turn notifications on.
+  var follow = !owner && card.runId && (card.following || card.followUnknown || (run && !finished));
+  if (follow) {
+    right += card.following
+      ? actionsPillButton('actions:stop', t('actionsStop'), false)
+      : actionsPillButton('actions:follow', t('actionsFollow'), !card.followUnknown && !approve && !logJob, 'bell');
+  }
+  if (logJob && card.runId) right += actionsLinkButton(actionsUrl(card) + '/job/' + logJob.id, t('actionsViewLog'), 'file-text', !approve);
+  if (approve) right += actionsLinkButton(actionsUrl(card), t('actionsApproveOnGitHub'), 'external-link', true);
+  var html = ACTIONS_CARD_STYLE + actionsFrame(content + drawer + actionsFooter(left, right), ';overflow-wrap:anywhere');
+  // The host refuses cards over its size limit and the card would freeze; fall back to the lean details.
+  if (!card.settingsOpen && card.more && actionsApproxBytes(html) > 30000) {
+    html = ACTIONS_CARD_STYLE + actionsFrame(content + actionsDetails(card, true) + actionsFooter(left, right), ';overflow-wrap:anywhere');
+  }
+  return html;
 }
 
 var ACTIONS_SECONDARY = 'color:var(--text-secondary,#555);font-size:12px';
@@ -11271,19 +11475,29 @@ var ACTIONS_CARD_STYLE = '<style>' + PR_BASE_CSS +
   '@keyframes actionsRunSpin{to{transform:rotate(1turn)}}' +
   'span[style*="--actions-run-arc:1"]{animation:actionsRunSpin 1.2s linear infinite;transform-origin:center}' +
   '@media(prefers-reduced-motion:reduce){span[style*="--actions-run-arc:1"]{animation:none}}' +
+  'div[style*="--actions-tabs:1"]>button{justify-content:center}' +
+  // Row and icon pieces repeat for every job and step; their layout lives here so long runs stay within the card size limit.
+  '[style*="--ar-sep:1"]{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}' +
+  '[style*="--ar-end:1"]{flex:none;color:var(--text-tertiary);font-variant-numeric:tabular-nums;white-space:nowrap}' +
+  '[style*="--ar-body:1"]{flex:1;min-width:0}' +
+  '[style*="--ar-line:1"]{display:flex;align-items:baseline;gap:8px}' +
+  '[style*="--ar-name:1"]{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}' +
+  '[style*="--ar-detail:1"]{color:var(--text-secondary);overflow-wrap:anywhere}' +
+  '[style*="--ar-step:"]{display:flex;align-items:flex-start;gap:10px;padding:6px 0;font-size:13px;line-height:18px;color:var(--text-primary)}' +
+  '[style*="--ar-step:2"]{gap:8px;padding:3px 0;font-size:12px;color:var(--text-secondary)}' +
+  '[style*="--ar-ic:1"]{display:flex;margin-top:1px}' +
+  '[style*="--ar-step:2"]>[style*="--ar-ic:1"]{margin-top:2px}' +
+  '[style*="--ai-box:1"]{display:inline-grid;place-items:center;flex:none}' +
+  '[style*="--ai-ring:1"]{display:inline-grid;place-items:center;flex:none;width:16px;height:16px;background:var(--surface-elevated);border:1.5px solid currentColor;border-radius:50%}' +
+  '[style*="--ai-check:1"]{display:block;width:7px;height:4px;border-left:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:translateY(-1px) rotate(-45deg)}' +
   [3, 4, 5, 6].map(actionsNarrowGraphStyle).join('') +
   '</style>';
-
-function actionsPlayGlyph() {
-  return '<span aria-hidden="true" style="display:grid;place-items:center;width:16px;height:16px;border:1.6px solid currentColor;border-radius:50%">' +
-    '<span style="width:0;height:0;margin-left:1px;border-top:3px solid transparent;border-bottom:3px solid transparent;border-left:5px solid currentColor"></span></span>';
-}
 
 function actionsTone(state) {
   if (state === 'success') return 'light-dark(#247448,#6bc48d)';
   if (actionsFailed(state)) return 'light-dark(#ac302d,#ff8d85)';
-  if (state === 'waiting') return 'light-dark(#896311,#ecc26b)';
-  if (state === 'in_progress') return 'light-dark(#2660a5,#8ab8f3)';
+  if (state === 'waiting') return 'light-dark(#0f8a7f,#3fd6c6)';
+  if (state === 'in_progress') return 'light-dark(#c2560f,#f08a4b)';
   return 'var(--text-secondary,#555)';
 }
 
@@ -11314,10 +11528,7 @@ function actionsJobsInOrder(run) {
 function actionsJobDuration(job, checkedAt) {
   if (!job || !Number.isFinite(job.startedAt) || job.state === 'skipped') return '';
   var end = Number.isFinite(job.completedAt) ? job.completedAt : job.state === 'in_progress' ? checkedAt : null;
-  if (!Number.isFinite(end) || end < job.startedAt) return '';
-  var seconds = Math.floor((end - job.startedAt) / 1000);
-  return seconds >= 60 ? t('actionsGraphMinutes', { minutes: Math.floor(seconds / 60), seconds: seconds % 60 }) :
-    t('actionsGraphSeconds', { seconds: seconds });
+  return actionsSpan(job.startedAt, end);
 }
 
 function actionsGraphState(node) {
@@ -11366,15 +11577,16 @@ function actionsJobRow(job, action, openId) {
     actionsChevron(open) + '<span>' + line + '</span>', ' aria-expanded="' + open + '"') + (open ? actionsSteps(job) : '');
 }
 
-function actionsStatusIcon(state, declaration) {
+function actionsStatusIcon(state, declaration, size, unmarked) {
   var tone = actionsTone(state === 'cancelled' ? null : state);
   var stroke = '<span style="width:8px;border-top:1.5px solid currentColor;transform:rotate(-45deg)"></span>';
   var mark = state === 'skipped' || state === 'cancelled' ? stroke : '';
   if (actionsJobFailed(state)) mark = '<span style="display:grid;place-items:center"><span style="grid-area:1/1;width:8px;border-top:1.5px solid;transform:rotate(45deg)"></span><span style="grid-area:1/1;width:8px;border-top:1.5px solid;transform:rotate(-45deg)"></span></span>';
-  var iconStyle = 'display:inline-grid;place-items:center;flex:none;width:16px;height:16px;background:var(--surface-elevated);' +
-    'border:1.5px solid currentColor;border-radius:50%;color:' + tone + ';';
-  if (state === 'success') mark = '<span style="display:block;width:7px;height:4px;border-left:1.5px solid currentColor;' +
-    'border-bottom:1.5px solid currentColor;transform:translateY(-1px) rotate(-45deg)"></span>';
+  var iconStyle = '--ai-ring:1;color:' + tone + ';';
+  if (state === 'success') mark = '<span style="--ai-check:1"></span>';
+  // Waiting on an approval or a deployment gate reads as paused, like the phone's icon.
+  if (state === 'waiting' || state === 'action_required') mark = '<span style="display:flex;gap:2px"><span style="width:1.5px;height:6px;background:currentColor"></span>' +
+    '<span style="width:1.5px;height:6px;background:currentColor"></span></span>';
   if (state === 'in_progress' || declaration) mark = '';
 
   if (declaration) iconStyle += 'border-style:dashed;';
@@ -11383,7 +11595,10 @@ function actionsStatusIcon(state, declaration) {
     icon = '<span aria-hidden="true" style="display:inline-grid;place-items:center;flex:none;width:16px;height:16px;background:var(--surface-elevated);color:' + tone + '">' +
       '<span style="--actions-run-arc:1;display:block;width:16px;height:16px;border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%"></span></span>';
   }
-  return icon;
+  // data-ghost-status lets newer phones draw the same state with native icons.
+  var px = size || 16;
+  return '<span' + (unmarked ? '' : ' data-ghost-status="' + actionsGhostStatus(declaration ? 'queued' : state) + '"') + ' style="--ai-box:1;width:' +
+    px + 'px;height:' + px + 'px">' + (px === 16 ? icon : '<span style="display:inline-grid;transform:scale(' + (px / 16) + ')">' + icon + '</span>') + '</span>';
 }
 
 function actionsGraphNode(node, css, outgoing, expanded) {
@@ -11559,30 +11774,77 @@ function actionsApproxBytes(html) {
   return html.replace(/[^\x00-\x7f]/g, '...').length;
 }
 
+/** Read only by screen readers and older phones, which show the row end in the same line ("Lint · 1 分"). */
+var ACTIONS_HIDDEN_SEP = '<span style="--ar-sep:1"> · </span>';
+
+function actionsRowEnd(text) {
+  return text ? '<span data-ghost-row-end style="--ar-end:1">' + ACTIONS_HIDDEN_SEP + prEsc(text) + '</span>' : '';
+}
+
+/** 行内容：第一行是名字和行尾文字，第二行是说明；名字和说明各自成行，手机上也分行显示。 */
+function actionsRowContent(name, detail, end, nameStyle) {
+  return '<div style="--ar-body:1"><div style="--ar-line:1"><span style="--ar-name:1;' + (nameStyle || '') + '">' + prEsc(name) + '</span>' + actionsRowEnd(end) + '</div>' +
+    (detail ? '<div style="--ar-detail:1">' + prEsc(detail) + '</div>' : '') + '</div>';
+}
+
+var ACTIONS_LIST_ROW = 'display:flex;align-items:flex-start;gap:10px;width:calc(100% + 16px);min-height:32px;margin:0 -8px;padding:7px 8px;' +
+  'border-radius:8px;text-align:start;font-size:13px;line-height:18px;color:var(--text-primary);';
+
+/**
+ * 显示哪几步：最多 limit 步，围绕失败或进行中的那一步（前面留两步）；都结束了就显示最后几步。
+ * 步骤再多，卡片也不会超过宿主的大小上限。
+ */
+function actionsStepWindow(job, limit) {
+  var steps = job.steps;
+  if (steps.length <= limit) return steps;
+  var focus = steps.indexOf(actionsJobStep(job));
+  if (focus < 0) focus = steps.findIndex(function (step) { return !Number.isFinite(step.completedAt) && step.state !== 'skipped'; });
+  if (focus < 0) focus = steps.length - 1;
+  var start = Math.max(0, Math.min(focus - 2, steps.length - limit));
+  return steps.slice(start, start + limit);
+}
+
+/** 步骤行：状态、名字和用时；当前步骤用主文字色。level 2 是作业下面缩进的一层。 */
+function actionsStepRows(job, checkedAt, level) {
+  var nested = level === 2;
+  var shown = actionsStepWindow(job, nested ? 8 : 10);
+  var rows = shown.map(function (step) {
+    var duration = actionsJobDuration(step, checkedAt);
+    return '<div data-ghost-row="' + (nested ? '2' : '') + '" style="--ar-step:' + (nested ? '2' : '1') + ';' +
+      (nested && step.state === 'in_progress' ? 'color:var(--text-primary)' : '') + '">' +
+      '<span style="--ar-ic:1">' + actionsStatusIcon(step.state, false, nested ? 14 : 16) + '</span>' +
+      actionsRowContent(actionsClipLabel(step.name, 120), '', duration) + '</div>';
+  }).join('');
+  var hidden = Math.max(Number.isInteger(job.stepTotal) ? job.stepTotal : 0, job.steps.length) - shown.length;
+  var more = hidden > 0
+    ? '<div style="padding:3px 0;font-size:12px;line-height:18px;color:var(--text-tertiary)">' + prEsc(t('actionsStepsHidden', {count:hidden})) + '</div>' : '';
+  return nested
+    ? '<div style="margin:0 0 6px 7px;padding-left:16px;border-left:1px solid var(--border-default)">' + rows + more + '</div>'
+    : rows + more;
+}
+
 function actionsCompactJobRow(job, checkedAt, openId) {
   var duration = actionsJobDuration(job, checkedAt);
   var step = actionsJobStep(job);
   var displayName = actionsClipLabel(job.name, 120);
-  var tail = [actionsLabel(job.state), step && step.name && actionsClipLabel(step.name, 120), duration].filter(Boolean).join(' · ');
-  var rowBody = actionsStatusIcon(job.state) +
-    '<strong style="color:var(--text-primary);font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere">' + prEsc(displayName) + '</strong>' +
-    (tail ? '<span style="color:var(--text-secondary)"> · ' + prEsc(tail) + '</span>' : '');
-  if (!job.steps.length) {
-    return '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-height:28px;padding:3px 0">' + rowBody + '</div>';
-  }
+  var attention = actionsJobFailed(job.state) || job.state === 'in_progress' || job.state === 'waiting' || job.state === 'action_required';
+  var detail = attention ? [actionsLabel(job.state), step && step.name && actionsClipLabel(step.name, 120)].filter(Boolean).join(' · ') : '';
+  var end = duration || (attention ? '' : actionsLabel(job.state));
+  var rowBody = '<span style="display:flex;margin-top:1px">' + actionsStatusIcon(job.state) + '</span>' +
+    actionsRowContent(displayName, detail, end, 'font-weight:500');
+  if (!job.steps.length) return '<div data-ghost-row style="' + ACTIONS_LIST_ROW + '">' + rowBody + '</div>';
   var open = openId === job.id;
   var aria = actionsClipLabel(actionsDisclosureLabel(displayName + ' · ' + actionsLabel(job.state), open), 120);
-  return prButton('actions:detailsteps:' + job.id, aria,
-    'display:flex;align-items:center;flex-wrap:wrap;gap:6px;width:100%;min-height:28px;text-align:start;padding:3px 0;color:var(--text-primary);',
-    actionsChevron(open) + rowBody, ' aria-expanded="' + open + '"') + (open ? actionsSteps(job) : '');
+  return prButton('actions:detailsteps:' + job.id, aria, ACTIONS_LIST_ROW + '--hover:' + PR_HOVER,
+    rowBody + '<span style="display:flex;align-self:center">' + actionsChevron(open) + '</span>',
+    ' data-ghost-row data-ghost-disclosure="' + (open ? 'open' : 'closed') + '" aria-expanded="' + open + '"') +
+    (open ? actionsStepRows(job, checkedAt, 2) : '');
 }
 
+/** 工作流里声明了、但运行里还没出现的作业。 */
 function actionsDeclaredNodeRow(node) {
-  var displayName = actionsClipLabel(node.name, 120);
-  return '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-height:28px;padding:3px 0">' +
-    actionsStatusIcon('unknown', node.declaration) +
-    '<span style="color:var(--text-primary);font-weight:500;white-space:pre-wrap">' + prEsc(displayName) + '</span>' +
-    (node.declaration ? '<span style="color:var(--text-secondary)"> · ' + prEsc(node.declaration) + '</span>' : '') + '</div>';
+  return '<div data-ghost-row style="' + ACTIONS_LIST_ROW + '"><span style="display:flex;margin-top:1px">' + actionsStatusIcon('unknown', node.declaration) + '</span>' +
+    actionsRowContent(actionsClipLabel(node.name, 120), node.declaration || '', '', 'font-weight:500') + '</div>';
 }
 
 function actionsBoundedCompactList(jobs, declaredNodes, checkedAt, openId) {
@@ -11591,7 +11853,8 @@ function actionsBoundedCompactList(jobs, declaredNodes, checkedAt, openId) {
   var truncated = false;
   for (var i = 0; i < jobs.length; i++) {
     var rowHtml = actionsCompactJobRow(jobs[i], checkedAt, openId);
-    bytes += actionsApproxBytes(rowHtml);
+    // The open job's steps are bounded on their own, so they don't count here: opening a job keeps the list exactly as it was.
+    bytes += actionsApproxBytes(jobs[i].id === openId ? actionsCompactJobRow(jobs[i], checkedAt, null) : rowHtml);
     if (bytes > 13500) { truncated = true; break; }
     out += rowHtml;
   }
@@ -11675,15 +11938,13 @@ function actionsRuleReason(reason) {
   return t('actionsRuleCheckFailed');
 }
 
-function actionsDetails(card) {
+/** lean：整张卡快超出宿主上限时的精简版，不画步骤、展开的作业步骤和依赖图。 */
+function actionsDetails(card, lean) {
   var run = card.countView || card.snapshot;
   var single = actionsSingleJob(card);
-  var metadata = [card.repo, card.runId && '#' + card.runId, run && run.branch, card.sha && card.sha.slice(0, 8)];
   var lines = '';
-  if (single && actionsJobFailed(single.state)) {
-    var failedStep = single.failedStep || (actionsJobStep(single) || {}).name;
-    if (failedStep) lines += '<div>' + prEsc(t('actionsFailedStep', {step:failedStep})) + '</div>';
-  }
+  if (single && single.steps.length && !lean) lines += actionsStepRows(single, run.checkedAt, 1);
+  if (card.countView) lines += actionsCountRows(card.countView).slice(1).map(function (row) { return '<div>' + prEsc(row) + '</div>'; }).join('');
   if (run && !card.countView) {
     if (run.name && actionsShortTitle(run.name) !== run.name) {
       lines += '<div style="margin-bottom:8px">' + prEsc(t('actionsOriginalTitle')) + ' ' + prEsc(run.name) + '</div>';
@@ -11693,8 +11954,8 @@ function actionsDetails(card) {
       var declaredNodes = graph.nodes.filter(function (node) { return node.declaration && !node.jobs.length; });
       // Only offer DAG layout when at least 2 verified nodes exist (never a 1x1 graph void).
       var dagLayout = graph.nodes.length >= 2 && !graph.partial ? actionsGraphLayout(graph) : null;
-      var dagHtml = dagLayout ? actionsGraphView(card, graph, dagLayout) : '';
-      if (dagHtml && actionsApproxBytes(dagHtml) > 14500) {
+      var dagHtml = dagLayout && !lean ? actionsGraphView(card, graph, dagLayout) : '';
+      if (!dagHtml || actionsApproxBytes(dagHtml) > 14500) {
         dagLayout = null;
         dagHtml = '';
       }
@@ -11712,11 +11973,11 @@ function actionsDetails(card) {
       if (isDag) {
         lines += dagHtml;
       } else if (card.jobSelection) {
-        lines += actionsJobSelection(run, card.jobSelection, card.jobPage, card.detailOpenJob);
+        lines += actionsJobSelection(run, card.jobSelection, card.jobPage, lean ? null : card.detailOpenJob);
       } else if (run.jobs.length > 12) {
         lines += actionsDetailsJobs(run);
       } else if (run.jobs.length > 0 || declaredNodes.length > 0) {
-        lines += actionsBoundedCompactList(actionsJobsInOrder(run), declaredNodes, run.checkedAt, card.detailOpenJob);
+        lines += actionsBoundedCompactList(actionsJobsInOrder(run), declaredNodes, run.checkedAt, lean ? null : card.detailOpenJob);
       }
     }
     if (run.attempt > 1 || card.previousAttempt) {
@@ -11725,10 +11986,6 @@ function actionsDetails(card) {
       lines += '<div style="margin-top:8px">' + prEsc(history.join(' · ')) + '</div>';
     }
   }
-  lines += '<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border-default)">' +
-    prEsc(metadata.filter(Boolean).join(' · ')) + '</div>';
-  if (run && run.checkedAt) lines += '<div>' + prEsc(t('actionsLastChecked')) + ' ' +
-    prEsc(new Date(run.checkedAt).toLocaleString(currentLocale(), { month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false })) + '</div>';
   if (card.ruleLastResult) lines += '<div>' + prEsc(t('actionsRuleDecision', {result:actionsRuleReason(card.ruleLastResult.reason)})) + '</div>';
   var uncertain = card.uncertain || [];
   if (uncertain.length) lines += '<div style="margin-top:8px">' + prEsc(t('actionsDeliveryUncertain')) + '</div>' +
@@ -11738,7 +11995,15 @@ function actionsDetails(card) {
     pending.slice(0, 8).map(function (event) { return '<div style="padding:3px 0">' + prEsc(event.text) + '</div>'; }).join('') +
     '<div style="margin-top:4px">' + prEsc(t('actionsFollowApprovalNotice')) + '</div>' +
     actionsButton('actions:ack', t('actionsAck'), 'secondary');
-  return '<div style="border-top:1px solid var(--border-default,#ddd);padding:12px 16px;' + ACTIONS_SECONDARY + '"><div style="max-height:360px;overflow:auto;overscroll-behavior:contain">' + lines + '</div></div>';
+  // Run number, commit and the last check sit with a refresh at the bottom of the details.
+  var metadata = [card.runId && '#' + card.runId, card.sha && card.sha.slice(0, 8), run && run.checkedAt && t('actionsLastChecked') + ' ' +
+    new Date(run.checkedAt).toLocaleString(currentLocale(), { month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false })].filter(Boolean);
+  var footer = '<div style="display:flex;align-items:center;gap:8px;margin-top:6px;padding:6px 0 0;border-top:1px solid var(--border-default)">' +
+    '<div style="flex:1;min-width:0;color:var(--text-tertiary)">' + prEsc(metadata.join(' · ')) + '</div>' +
+    prButton('actions:refresh', t('prRefresh'), 'display:inline-flex;flex:none;align-items:center;gap:5px;height:28px;padding:0 8px;border-radius:9999px;' +
+      'font-size:12px;font-weight:500;color:var(--text-primary);--hover:' + PR_HOVER, actionsIconSlot('refresh-cw', 13, ACTIONS_REFRESH_GLYPH) + prEsc(t('prRefresh'))) + '</div>';
+  return '<div data-ghost-details style="margin-top:12px;padding:8px 16px 0;border-top:1px solid var(--border-default,#ddd);' + ACTIONS_SECONDARY + ';line-height:18px">' +
+    '<div style="max-height:360px;overflow:auto;overscroll-behavior:contain">' + lines + '</div>' + footer + '</div>';
 }
 
 function actionsButton(action, label, appearance, expanded) {
