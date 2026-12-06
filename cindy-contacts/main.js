@@ -1539,7 +1539,7 @@ const SOURCE_GUIDE = {
     '日历：日历插件（如 google_calendar 的 list_events）或 gog CLI（gog calendar events），time_min / time_max 用本时间段。参会人和会议主题记成往来，ref 填 event id。50 人以上的大会只记组织者。',
   im:
     '即时消息：所有可用平台都要逐个扫全（飞书、微信、iMessage、Slack 等彼此独立，飞书扫完不要漏掉微信或其它平台）；每个平台内群聊和单聊要分别找，单聊优先。' +
-    '微信：检查已安装的微信插件（如 cindy-wechat-groups，用 ghost_info 查 tools）。先调 wechat_list_chats（传 since / until 为本时间段，可按需带 includeDirectory: true 对照通讯录备注）枚举活跃单聊和群聊，再用 wechat_chat_history（传 chatId、from、to、limit 最多 50）逐个会话拉取记录；未装微信插件或未连接时跳过并在 note 说明，切勿解密微信本地加密库。入库用 platform: "wechat"，优先保存微信号/wxid 与备注名。' +
+    '微信：检查已安装的微信插件（如 cindy-wechat-groups，用 ghost_info 查 tools）。先调 wechat_list_chats（传 since / until 为本时间段，可按需带 includeDirectory: true 对照通讯录备注）枚举活跃单聊和群聊，再用 wechat_chat_history（将返回的 chatId 传给 chat，另传 from、to、includeSenderIds: true，limit 最多 50）逐个会话拉取记录；未装微信插件或未连接时跳过并在 note 说明，切勿解密微信本地加密库。入库用 platform: "wechat"，优先保存微信号/wxid 与备注名。' +
     '单聊（飞书）：im_list_chats 只列群，不含单聊；用 im_search_messages，query 传一个空格 " "、chat_type 传 "p2p_chat"，结果按时间倒序，翻页直到消息早于本时间段开始，收集出现过的单聊 chat_id 和对方。' +
     '群聊（飞书）：im_list_chats，sort_type=ByActiveTimeDesc，取本时间段内有活动的群。' +
     '然后用 im_read_messages（start_time / end_time 用本时间段，page_size 50）逐个会话读；has_more 为 true 就带 page_token 继续，单个会话最多读 200 条，读不完的那一段写进 coverage 的 gaps。' +
@@ -3771,6 +3771,10 @@ function syncPruneJobs(now = Date.now()) {
   for (const [k, job] of syncApplyJobs) if (job.status !== 'running' && now - job.at > SYNC_APPLY_JOB_TTL) syncApplyJobs.delete(k);
 }
 
+function syncApplying() {
+  return Array.from(syncApplyJobs.values()).some(job => job.status === 'running');
+}
+
 async function syncPersistLastError(nextError) {
   const same = (syncStatus.lastError?.code || null) === (nextError?.code || null) &&
     (syncStatus.lastError?.message || null) === (nextError?.message || null);
@@ -3782,6 +3786,8 @@ async function syncPersistLastError(nextError) {
 
 async function syncIncoming(peer, data) {
   if (!await getMeta('device_sync_enabled')) return { disabled: true };
+  // A request that was already queued can also race with the final chunk.
+  if (syncApplying()) return { error: 'SYNC_BUSY' };
   if (!data || data.version !== 1) return { error: 'SYNC_VERSION' };
   const now = Date.now();
   for (const [k, v] of syncTransfers) if (now - v.at > SYNC_TRANSFER_TTL) syncTransfers.delete(k);
@@ -3842,17 +3848,20 @@ async function syncIncoming(peer, data) {
   syncTransfers.delete(peer);
   const mark = { node: data.node, base: data.base, upTo: data.upTo };
   if (data.asyncApply === true) {
-    const existing = syncApplyJobs.get(peer);
-    if (existing && existing.digest === data.digest && existing.status === 'running') return { accepted: true, applying: true };
     const job = { digest: data.digest, status: 'running', errorCode: null, at: Date.now() };
     syncApplyJobs.set(peer, job);
     setTimeout(() => {
       serial(async () => {
+        // The sync switch runs on this same queue and clears cancelled jobs.
+        if (syncApplyJobs.get(peer) !== job) return;
         try {
           await syncApply(parsed, peer, mark);
-          if (syncApplyJobs.get(peer) === job) { job.status = 'applied'; job.at = Date.now(); }
+          job.status = 'applied';
         } catch (e) {
-          if (syncApplyJobs.get(peer) === job) { job.status = 'error'; job.errorCode = e?.code || 'SYNC_INVALID'; job.at = Date.now(); }
+          job.status = 'error';
+          job.errorCode = e?.code || 'SYNC_INVALID';
+        } finally {
+          job.at = Date.now();
         }
       });
     }, 0);
@@ -3862,13 +3871,19 @@ async function syncIncoming(peer, data) {
   return { applied: true };
 }
 
-async function syncRequest(peer, data) {
-  for (let attempt = 0; attempt <= SYNC_BUSY_RETRIES; attempt++) {
+async function syncRequest(peer, data, deadline = Date.now() + SYNC_APPLY_WAIT_MS) {
+  for (let attempt = 0; ; attempt++) {
     const r = await cindy.deviceSync({ op: 'request', peer, data: { version: 1, ...data } });
-    const busy = (!r?.ok && r?.errorCode === 'SYNC_BUSY') || r?.data?.error === 'SYNC_BUSY';
-    if (busy && attempt < SYNC_BUSY_RETRIES) {
-      await syncSleep(400 * (attempt + 1));
-      continue;
+    // The peer can be writing a bulk transaction. Keep the shorter retry limit
+    // for Host capacity errors. Only repeat an unknown result for a read-only poll.
+    const retry = r?.data?.error === 'SYNC_BUSY'
+      || (!r?.ok && r?.errorCode === 'SYNC_BUSY' && attempt < SYNC_BUSY_RETRIES)
+      || (!r?.ok && r?.errorCode === 'SYNC_RESULT_UNKNOWN' && data.kind === 'apply_status');
+    const delay = Math.min(400 * (attempt + 1), 2000);
+    if (retry && Date.now() + delay < deadline) {
+      await syncSleep(delay);
+      if (!syncStatus.enabled) throw fail('SYNC_DISABLED', '本机设备同步已关闭。');
+      if (Date.now() < deadline) continue;
     }
     if (!r?.ok) {
       if (r?.errorCode === 'SYNC_KEY_MISMATCH') throw fail('SYNC_KEY_MISMATCH', '这台设备与对方设备的安全配对已变化，请重启或重新登录两台电脑的 Cindy 后重试。');
@@ -3957,9 +3972,10 @@ async function syncNow() {
                   const deadline = Date.now() + SYNC_APPLY_WAIT_MS;
                   let confirmed = false;
                   while (Date.now() < deadline) {
-                    if (!await getMeta('device_sync_enabled')) { syncStatus.phase = 'off'; syncStatus.progress = null; return syncStatus; }
                     await syncSleep(SYNC_APPLY_POLL_MS);
-                    const state = await syncRequest(peer.deviceId, { kind: 'apply_status', digest: payload.digest });
+                    if (!syncStatus.enabled) { syncStatus.phase = 'off'; syncStatus.progress = null; return syncStatus; }
+                    if (Date.now() >= deadline) break;
+                    const state = await syncRequest(peer.deviceId, { kind: 'apply_status', digest: payload.digest }, deadline);
                     if (state?.applied) { confirmed = true; break; }
                     if (!state?.applying) throw fail('SYNC_UNCONFIRMED', '对方尚未确认保存。');
                   }
@@ -4029,10 +4045,11 @@ cindy.onHostMessage(async (msg) => {
         const job = syncApplyJobs.get(msg.peer);
         if (!job || job.digest !== msg.data.digest) data = { error: 'SYNC_RESTART' };
         else if (job.status === 'running') data = { applying: true };
-        else if (job.status === 'applied') { syncApplyJobs.delete(msg.peer); data = { applied: true }; }
-        else { syncApplyJobs.delete(msg.peer); data = { error: job.errorCode || 'SYNC_INVALID' }; }
+        // Replies may be lost; keep the outcome until the normal job expiry.
+        else if (job.status === 'applied') data = { applied: true };
+        else data = { error: job.errorCode || 'SYNC_INVALID' };
       }
-    } else if (Array.from(syncApplyJobs.values()).some(job => job.status === 'running')) {
+    } else if (syncApplying()) {
       data = { error: 'SYNC_BUSY' };
     } else {
       data = await serial(() => syncIncoming(msg.peer, msg.data));
