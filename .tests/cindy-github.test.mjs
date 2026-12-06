@@ -1461,6 +1461,23 @@ test('card settings persist in /kv and become one-time todos once the PR exists'
   ]);
 });
 
+test('PR card only shows ready when checks pass and review threads are closed', async () => {
+  // CLEAN mergeState must not display green "Ready to merge" while optional checks (e.g. Bugbot) are pending or review threads are open.
+  for (const [label, opts] of [
+    ['pending optional check', { number: 8, mergeState: 'CLEAN', ci: 'PENDING', threads: [] }],
+    ['open review thread', { number: 9, mergeState: 'CLEAN', ci: 'SUCCESS', threads: [false, false] }],
+  ]) {
+    const rt = createPrRuntime({ github: prGraphql({ title: label, ...opts }) });
+    const res = await rt.tool({ repo: 'octo/repo', pr: String(opts.number), following: true });
+    const cardLines = visibleText(rt.lastCard(res.reply.result.card_id).html);
+    assert.equal(cardLines.includes(zhCopy.prMergeReady), false, `${label} must not show Ready to merge`);
+    assert.equal(cardLines.includes(zhCopy.prMergeWaiting), true, `${label} should show Waiting to merge`);
+  }
+  const greenRt = createPrRuntime({ github: prGraphql({ number: 10, title: 'All green', mergeState: 'CLEAN', ci: 'SUCCESS', threads: [] }) });
+  const greenRes = await greenRt.tool({ repo: 'octo/repo', pr: '10', following: true });
+  assert.equal(visibleText(greenRt.lastCard(greenRes.reply.result.card_id).html).includes(zhCopy.prMergeReady), true);
+});
+
 // Rule (2026-12-05): the PR card shares the Actions card layout: a status icon before the title (no tile),
 // the state area under the header, and a footer with the follow-up state on the left and at most one main
 // button on the right. Following and its stop stay in one open-only group, which the title-bar PR popover

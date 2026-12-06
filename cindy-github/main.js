@@ -5405,7 +5405,7 @@ function prStatusStrip(pr) {
   if (pr.mergeQueued) items += prStatusItem('wait', t('prMergeQueued'));
   else if (pr.mergeState === 'DIRTY') items += prStatusItem('bad', t('prMergeConflict'));
   else if (pr.mergeState === 'BEHIND') items += prStatusItem('wait', t('prMergeBehind', { base: pr.base || 'base' }));
-  else if (pr.mergeState === 'CLEAN') items += prStatusItem('good', t('prMergeReady'));
+  else if (pr.mergeState === 'CLEAN' && !(pr.openThreads > 0) && (!pr.ci || pr.ci === 'SUCCESS')) items += prStatusItem('good', t('prMergeReady'));
   else if (pr.review === 'CHANGES_REQUESTED') items += prStatusItem('wait', t('prMergeChanges'));
   else if (pr.review === 'REVIEW_REQUIRED') items += prStatusItem('wait', t('prMergeApproval'));
   else if (pr.mergeState !== null || pr.review !== null || pr.ci !== null || typeof pr.openThreads === 'number') items += prStatusItem('wait', t('prMergeWaiting'));

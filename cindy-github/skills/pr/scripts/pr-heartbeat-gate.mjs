@@ -84,7 +84,7 @@ import { createHash } from 'node:crypto';
 import rateLimitLock from './lib/rate-limit-lock.cjs';
 import { BACKOFF_STEPS_MIN, baseMovedWait, checkOutcome, handledFailure, inspectWait, isSettledBaselineWait, makeWait, setsAside, uncoveredFailedChecks, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
 import { mergeQueueFingerprint } from './lib/merge-queue.mjs';
-import { SETTLE_MAX_MS, TICK_MS, breaksSettle, expectedBots, isEmptyPass, isPendingTerminalBackoffRetry, pacingDue, resolvePrCheckAppBots, resolvePrReviewerBots, settleState, updateRepoBots, updateRepoCheckAppBots } from './lib/follow-pacing.mjs';
+import { SETTLE_MAX_MS, TICK_MS, botKey, breaksSettle, expectedBots, isBareApprovalRemark, isEmptyPass, isPendingTerminalBackoffRetry, pacingDue, parseCodexReviewState, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from './lib/follow-pacing.mjs';
 import { attemptAutoMerge, hasBlockedAutoMergeAttempt, isPersistentAutoMergeIneligible, isSnapshotEligibleForAutoMerge, matchAutoMergePolicy, readAutoMergePolicy, revokePrAutoMergePolicy, shouldBypassProbeForAutoMerge } from './lib/auto-merge.mjs';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -980,7 +980,7 @@ export function fingerprintPayload(snap, lastKnownConflicting = null) {
         .sort(),
     },
     reviews: (snap.reviews ?? [])
-      .map((r) => `${r?.id ?? ''}:${r?.state ?? ''}:${r?.submittedAt ?? ''}`)
+      .map((r) => `${r?.id ?? ''}:${r?.state ?? ''}:${r?.submittedAt ?? ''}:${r?.updatedAt ?? ''}`)
       .sort(),
     comments: (snap.comments ?? [])
       .map((c) => `${c?.id ?? ''}:${c?.updatedAt ?? c?.createdAt ?? ''}`)
@@ -1022,27 +1022,171 @@ const isoAt = (ms) => new Date(ms).toISOString();
 
 /**
  * PR 上的全部留言:顶层评论、有内容或有结论的 review、review thread 里的评论。只有内容的
- * 「COMMENTED」空 review 不单列 —— 它的内容就是 thread 里的那几条评论。人的编辑算新留言;
- * 机器人编辑自己的评论不算(部署、覆盖率这类状态评论每次推送都会改写一遍)。
+ * 「COMMENTED」空 review 不单列 —— 它的内容就是 thread 里的那几条评论。
+ * - 人工编辑、行内 review thread 中任意作者的编辑、已提交 review 正文编辑都算新留言；
+ * - 已知审查机器人改写顶层评审评论且可见正文发生变化时也算新留言（Codex 无发现状态更新除外）；
+ * - 普通部署/覆盖率等非审查机器人改写顶层状态评论仍不唤起。
  */
-const remarkTime = (c) => (c?.authorIsBot ? c?.createdAt ?? c?.updatedAt : c?.updatedAt ?? c?.createdAt);
+const MAX_HISTORICAL_REMARKS = 500;
+const CODEX_BOT_KEY = 'chatgpt-codex-connector';
 
-export function remarksOf(snap) {
+function visibleBodyText(body) {
+  // 去掉渲染时看不见的部分:HTML 注释与 Markdown 链接定义行(机器人常用它们藏元数据)
+  return String(body ?? '')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/^\s*\[[^\]\n]+\]:[^\n]*$/gm, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function visibleBodyDigest(body) {
+  return createHash('sha256').update(visibleBodyText(body)).digest('hex').slice(0, 12);
+}
+
+function isCleanCodexSummaryComment(comment, head) {
+  if (!comment?.authorIsBot || botKey(comment?.author) !== CODEX_BOT_KEY) return false;
+  const state = parseCodexReviewState(comment.body);
+  if (!state) return false;
+  const tracks = Object.values(state).filter((t) => t && typeof t === 'object' && !Array.isArray(t) && (!head || !t.commit_sha || t.commit_sha === head));
+  return tracks.every((t) => t.has_any_findings !== true && t.has_unresolved_findings !== true);
+}
+
+function effectiveReviewerBotSet(snap, reviewerBots) {
+  const set = new Set(reviewerBotsOf(snap));
+  for (const bot of reviewerBots ?? []) {
+    const key = botKey(bot);
+    if (key) set.add(key);
+  }
+  for (const bot of snap?.requestedReviewerBots ?? []) {
+    const key = botKey(bot);
+    if (key) set.add(key);
+  }
+  return set;
+}
+
+export function remarksOf(snap, { reviewerBots } = {}) {
   const out = [];
+  const head = snap?.latestCommitOid ?? null;
+  const reviewerBotSet = effectiveReviewerBotSet(snap, reviewerBots);
   for (const c of snap?.comments ?? []) {
-    out.push({ id: c?.id, author: c?.author, authorIsBot: Boolean(c?.authorIsBot), at: remarkTime(c), body: c?.body ?? '', path: null, url: c?.url ?? null });
+    const authorIsBot = Boolean(c?.authorIsBot);
+    const isReviewerBot = authorIsBot && reviewerBotSet.has(botKey(c?.author));
+    const trackBotEdit = isReviewerBot && !isCleanCodexSummaryComment(c, head);
+    const at = !authorIsBot || trackBotEdit
+      ? (c?.updatedAt ?? c?.createdAt)
+      : (c?.createdAt ?? c?.updatedAt);
+    const body = c?.body ?? '';
+    out.push({
+      source: 'comment',
+      id: c?.id,
+      author: c?.author,
+      authorIsBot,
+      at,
+      body,
+      bodyDigest: visibleBodyDigest(body),
+      editRequiresBodyChange: trackBotEdit,
+      path: null,
+      url: c?.url ?? null,
+    });
   }
   for (const r of snap?.reviews ?? []) {
     const body = String(r?.body ?? '').trim();
     if (!body && ['COMMENTED', 'PENDING'].includes(r?.state)) continue;
-    out.push({ id: r?.id, author: r?.author, authorIsBot: Boolean(r?.authorIsBot), at: r?.submittedAt, body, state: r?.state ?? null, path: null, url: r?.url ?? null });
+    out.push({
+      source: 'review',
+      id: r?.id,
+      author: r?.author,
+      authorIsBot: Boolean(r?.authorIsBot),
+      at: r?.updatedAt ?? r?.submittedAt,
+      body,
+      bodyDigest: visibleBodyDigest(body),
+      state: r?.state ?? null,
+      commitOid: r?.commitOid ?? null,
+      path: null,
+      url: r?.url ?? null,
+    });
   }
   for (const t of snap?.reviewThreads?.nodes ?? []) {
     for (const c of t?.comments ?? []) {
-      out.push({ id: c?.id, author: c?.author, authorIsBot: Boolean(c?.authorIsBot), at: remarkTime(c), body: c?.body ?? '', path: t?.path ?? null, url: c?.url ?? null });
+      const body = c?.body ?? '';
+      out.push({
+        source: 'thread',
+        id: c?.id,
+        author: c?.author,
+        authorIsBot: Boolean(c?.authorIsBot),
+        at: c?.updatedAt ?? c?.createdAt,
+        body,
+        bodyDigest: visibleBodyDigest(body),
+        path: t?.path ?? null,
+        threadResolved: Boolean(t?.isResolved),
+        threadOutdated: Boolean(t?.isOutdated),
+        url: c?.url ?? null,
+      });
     }
   }
   return out.filter((r) => r.id && Number.isFinite(Date.parse(r.at ?? '')));
+}
+
+function buildNextSeenRemarks(prevSeen, allRemarks) {
+  // The snapshot bounds the current window. Evicting visible IDs makes them look like
+  // newly published backdated replies the next time the same snapshot is read.
+  const current = Object.fromEntries(allRemarks.map((r) => [
+    r.id,
+    r.source === 'comment' && r.authorIsBot && r.bodyDigest ? { at: r.at, digest: r.bodyDigest } : { at: r.at },
+  ]));
+  const historical = Object.entries(prevSeen ?? {}).filter(([id]) => !Object.hasOwn(current, id));
+  if (historical.length > MAX_HISTORICAL_REMARKS) {
+    historical.sort((a, b) => (Date.parse(b[1]?.at ?? '') || 0) - (Date.parse(a[1]?.at ?? '') || 0));
+  }
+  return { ...Object.fromEntries(historical.slice(0, MAX_HISTORICAL_REMARKS)), ...current };
+}
+
+function canDetectBackdatedRemark(r, snap) {
+  if (r.source === 'thread') return !snap?.reviewThreads?.truncated;
+  if (r.source === 'review') return (snap?.reviews?.length ?? 0) < 50;
+  if (r.source === 'comment') return !(Number(snap?.commentsOmitted) > 0);
+  return false;
+}
+
+/**
+ * 判断一轮新留言里是否包含「不得被自动合并/静默入队跳过」的实质反馈：
+ * - 任何非空批准的人类留言（顶层评论、评审正文、行内回复，含已解决/过时线程中的新回复）；
+ * - 任何新的行内 review thread 留言；
+ * - 任何非空批准的评审（CHANGES_REQUESTED、带正文的 COMMENTED、带可执行意见的 APPROVED）；
+ * - 审查机器人在当前 head 未批准时发表的非无发现顶层评论。
+ */
+export function hasBlockingAutoMergeRemarks(events, snap, reviewerBots = []) {
+  const head = snap?.latestCommitOid ?? null;
+  const reviewerBotSet = effectiveReviewerBotSet(snap, reviewerBots);
+  const approvedBotsOnHead = new Set(
+    (snap?.reviews ?? [])
+      .filter((r) => r?.authorIsBot && String(r?.state ?? '').toUpperCase() === 'APPROVED' && (!head || !r.commitOid || r.commitOid === head))
+      .map((r) => botKey(r.author))
+      .filter(Boolean),
+  );
+  for (const event of events ?? []) {
+    if (event.kind !== 'remarks') continue;
+    for (const r of event.remarks ?? []) {
+      if (!r.authorIsBot) {
+        if (!isBareApprovalRemark(r)) return true;
+        continue;
+      }
+      if (r.source === 'thread') return true;
+      if (r.source === 'review') {
+        if (isBareApprovalRemark(r)) continue;
+        const state = String(r.state ?? '').toUpperCase();
+        if (state === 'CHANGES_REQUESTED' || state === 'APPROVED') return true;
+        if (visibleBodyText(r.body).length > 0) return true;
+        continue;
+      }
+      if (r.source === 'comment' && reviewerBotSet.has(botKey(r.author))) {
+        if (approvedBotsOnHead.has(botKey(r.author))) continue;
+        if (isCleanCodexSummaryComment(r, head)) continue;
+        if (visibleBodyText(r.body).length > 0) return true;
+      }
+    }
+  }
+  return false;
 }
 
 const queueProblemsOf = (snap) =>
@@ -1076,7 +1220,7 @@ export function freshWatch(snap, now) {
  * 一致:每个 head 上新失败的检查(按名字)、必需检查全部通过(没有必需检查时看全部)、别人的新
  * 留言、开始冲突、新 head 迟迟没有检查;另加草稿转换与合并队列出问题。
  */
-export function evaluateWatch(watch, snap, now, lastKnownConflicting = null) {
+export function evaluateWatch(watch, snap, now, lastKnownConflicting = null, { reviewerBots } = {}) {
   const events = [];
   const headSha = snap?.latestCommitOid ?? null;
   const headMoved = headSha !== watch.headSha;
@@ -1167,19 +1311,32 @@ export function evaluateWatch(watch, snap, now, lastKnownConflicting = null) {
     }
   }
 
-  // 别人的新留言;自己账号(agent 就用它回复)的不算。时间戳只到秒,同一秒的按 id 区分。
+  // 别人的新留言;自己账号(agent 就用它回复)的不算。用 seenRemarks 按 id 追踪已见留言，
+  // 同时保留 remarksThrough/remarkIds 兼容旧状态：既捕获晚提交 pending review 的回溯行评，
+  // 也捕获人工、行内线程与审查机器人的正文编辑。
   const own = String(snap?.viewer ?? '').toLowerCase();
   const through = Date.parse(watch.remarksThrough) || 0;
-  const fresh = remarksOf(snap).filter((r) => {
+  const prevSeen = watch.seenRemarks && typeof watch.seenRemarks === 'object' ? watch.seenRemarks : null;
+  const allRemarks = remarksOf(snap, { reviewerBots });
+  const fresh = allRemarks.filter((r) => {
+    if (own && String(r.author ?? '').toLowerCase() === own) return false;
     const at = Date.parse(r.at);
-    return (at > through || (at === through && !(watch.remarkIds ?? []).includes(r.id)))
-      && !(own && String(r.author ?? '').toLowerCase() === own);
+    const prev = prevSeen ? prevSeen[r.id] : null;
+    if (prev) {
+      const prevAt = Date.parse(prev.at ?? '') || 0;
+      if (at <= prevAt) return false;
+      if (r.editRequiresBodyChange && prev.digest && r.bodyDigest === prev.digest) return false;
+      return true;
+    }
+    if (at > through || (at === through && !(watch.remarkIds ?? []).includes(r.id))) return true;
+    return prevSeen !== null && canDetectBackdatedRemark(r, snap);
   }).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   if (fresh.length > 0) events.push({ kind: 'remarks', remarks: fresh });
   const latest = Math.max(through, ...fresh.map((r) => Date.parse(r.at)));
   const atLatest = fresh.filter((r) => Date.parse(r.at) === latest);
   const remarksThrough = latest === through ? watch.remarksThrough : isoAt(latest);
   const remarkIds = [...(latest === through ? watch.remarkIds ?? [] : []), ...atLatest.map((r) => r.id)];
+  const seenRemarks = buildNextSeenRemarks(prevSeen, allRemarks);
 
   // 合并态未知(GitHub 还在算)时沿用上次的结论,只有明确的答案才清除冲突。
   const conflicting = normalizeConflicting(snap, lastKnownConflicting ?? Boolean(watch.conflicting));
@@ -1209,7 +1366,7 @@ export function evaluateWatch(watch, snap, now, lastKnownConflicting = null) {
     events,
     exhausted: commentsOnly && wakes >= COMMENT_WAKE_LIMIT,
     next: {
-      headSha, failedChecks, passed, passedChecks, owedChecks, failureCompletionOwed, remarksThrough, remarkIds,
+      headSha, failedChecks, passed, passedChecks, owedChecks, failureCompletionOwed, remarksThrough, remarkIds, seenRemarks,
       conflicting, isDraft, queueProblems, wakes, checksAwaitedSince, noChecksReminded, everHadChecks, baseSha,
       waitFacts: waitFacts(snap), inventoryRecoveryOwed,
     },
@@ -1224,9 +1381,7 @@ export function watchFromSnapshot(snap, now, lastKnownConflicting = null) {
 }
 
 function snippet(body) {
-  // 去掉渲染时看不见的部分:HTML 注释与 Markdown 链接定义行(机器人常用它们藏元数据)
-  const text = String(body ?? '').replace(/<!--[\s\S]*?-->/g, ' ').replace(/^\s*\[[^\]\n]+\]:[^\n]*$/gm, ' ')
-    .replace(/\s+/g, ' ').trim();
+  const text = visibleBodyText(body);
   return text.length <= SNIPPET_LENGTH ? text : `${text.slice(0, SNIPPET_LENGTH - 3)}...`;
 }
 
@@ -1381,6 +1536,26 @@ export function decide(input) {
   };
 }
 
+function resolveBaselineWatch(previous, snap, now, lastKnownConflicting) {
+  // 基线:新跟进从空白起;旧版 gate 留下的状态(只有指纹)从这次快照起,不补报旧事。
+  const legacy = !previous?.watch && Boolean(previous?.fingerprint || previous?.pendingFingerprint);
+  let baseline = previous?.watch
+    ?? (legacy ? watchFromSnapshot(snap, now, lastKnownConflicting) : freshWatch(snap, now));
+  // A takeover may retain only CI registration facts, not an acknowledged
+  // watch. Fill the missing baseline fields using the current snapshot.
+  if (previous?.watch && !previous.watch.remarksThrough) {
+    baseline = { ...freshWatch(snap, now), ...previous.watch };
+  }
+  const pendingWatch = previous?.pendingWatch ?? null;
+  // 规则故障提醒还没被确认就恢复了:待确认的那份记着「欠一次复核」,不能因为已确认的 watch
+  // 没有这个标记而丢掉。
+  if (pendingWatch?.inventoryRecoveryOwed === true && !baseline.inventoryRecoveryOwed
+      && pendingWatch.headSha === baseline.headSha) {
+    baseline = { ...baseline, inventoryRecoveryOwed: true };
+  }
+  return { baseline, legacy };
+}
+
 function decideFollowUp({
   snap,
   previous,
@@ -1392,6 +1567,7 @@ function decideFollowUp({
   settle = null,
   autoMergeEnqueued = false,
   autoMergeAttempt = null,
+  reviewerBots = null,
 }) {
   const lastKnownConflicting =
     typeof previous?.lastKnownConflicting === 'boolean' ? previous.lastKnownConflicting : null;
@@ -1407,22 +1583,8 @@ function decideFollowUp({
     ? ` (previous release was only ${formatDuration(now - lastPassAt)} ago and produced no real run; not counted)`
     : '';
 
-  // 基线:新跟进从空白起;旧版 gate 留下的状态(只有指纹)从这次快照起,不补报旧事。
-  const legacy = !previous?.watch && Boolean(previous?.fingerprint || previous?.pendingFingerprint);
-  let baseline = previous?.watch
-    ?? (legacy ? watchFromSnapshot(snap, now, lastKnownConflicting) : freshWatch(snap, now));
-  // A takeover may retain only CI registration facts, not an acknowledged
-  // watch. Fill the missing baseline fields using the current snapshot.
-  if (previous?.watch && !previous.watch.remarksThrough) {
-    baseline = { ...freshWatch(snap, now), ...previous.watch };
-  }
-  // 规则故障提醒还没被确认就恢复了:待确认的那份记着「欠一次复核」,不能因为已确认的 watch
-  // 没有这个标记而丢掉。
-  if (pendingWatch?.inventoryRecoveryOwed === true && !baseline.inventoryRecoveryOwed
-      && pendingWatch.headSha === baseline.headSha) {
-    baseline = { ...baseline, inventoryRecoveryOwed: true };
-  }
-  const result = evaluateWatch(baseline, snap, now, lastKnownConflicting);
+  const { baseline, legacy } = resolveBaselineWatch(previous, snap, now, lastKnownConflicting);
+  const result = evaluateWatch(baseline, snap, now, lastKnownConflicting, { reviewerBots });
   // If an agent finished a conflicting round with --resume without pushing a new commit,
   // verify on the next poll that headSha moved or mergeability cleared; never silently park
   // an unchanged conflicting head in SKIP unchanged/idle.
@@ -1644,9 +1806,10 @@ function decideFollowUp({
   if (legacy && previous?.pendingFingerprint) {
     return passPending('upgraded', 'the follow-up check was upgraded while an update was still unacknowledged; look at the PR once', '', 'upgraded', result.next);
   }
-  // 本轮零队列自动入队成功:只由检查通过/bot 评论构成的新事件不再额外唤起模型,推进基线并等待合并队列终态;
-  // 若同轮有人工留言、冲突或队列异常(breaksSettle),仍照常唤起。
-  if (autoMergeEnqueued && result.events.length > 0 && !pendingWatch && !breaksSettle(result.events)) {
+  // 本轮零队列自动入队成功:只由检查通过/无阻塞 bot 评论构成的新事件不再额外唤起模型,推进基线并等待合并队列终态;
+  // 若同轮有人工留言、实质审查意见、冲突或队列异常,仍照常唤起。
+  if (autoMergeEnqueued && result.events.length > 0 && !pendingWatch && !breaksSettle(result.events)
+    && !hasBlockingAutoMergeRemarks(result.events, snap, reviewerBots)) {
     return skip('auto-enqueued', 'enqueued in merge queue; waiting for queue completion', result.next);
   }
   // 推送后收齐再叫醒:新提交上要等的 bot reviewer 还没全部给出结果、也没超过收齐窗口时,
@@ -2558,9 +2721,23 @@ async function gateMain(args, ctx) {
   }
   let autoMergeAttempt = autoMergeAttempts[snap.latestCommitOid] ?? null;
   // 零队列直合/自动入队(显式授权时才启用,默认关闭):在进目标会话队列前、经完整全绿与实时规则复核后直合或入队远端 PR。
+  // 先对照已确认基线检查未处理留言，绝不越过人工评论/回复或机器人实质评审意见直接合并。
   let autoMergeDetail = null;
   let autoMergeEnqueued = false;
-  if (!diagnostic && autoMergePolicy && isSnapshotEligibleForAutoMerge(snap, settle)) {
+  const lastKnownConflictingForAutoMerge =
+    typeof previous?.lastKnownConflicting === 'boolean' ? previous.lastKnownConflicting : null;
+  const preAutoMergeBaseline = (!diagnostic && autoMergePolicy)
+    ? resolveBaselineWatch(previous, snap, now, lastKnownConflictingForAutoMerge).baseline
+    : null;
+  const preAutoMergeWatch = preAutoMergeBaseline
+    ? evaluateWatch(preAutoMergeBaseline, snap, now, lastKnownConflictingForAutoMerge, { reviewerBots: waitFor })
+    : null;
+  const hasBlockingRemarks = preAutoMergeWatch
+    ? hasBlockingAutoMergeRemarks(preAutoMergeWatch.events, snap, waitFor)
+    : false;
+  if (!diagnostic && autoMergePolicy && isSnapshotEligibleForAutoMerge(snap, settle, {
+    hasBlockingRemarks,
+  })) {
     const policyMatch = matchAutoMergePolicy(autoMergePolicy, {
       repo: args.repo,
       number: args.number,
@@ -2672,6 +2849,7 @@ async function gateMain(args, ctx) {
     settle,
     autoMergeEnqueued,
     autoMergeAttempt,
+    reviewerBots: waitFor,
   });
   if (autoMergeDetail) {
     if (autoMergeEnqueued && decision.exitCode === EXIT_SKIP) {

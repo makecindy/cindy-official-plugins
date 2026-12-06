@@ -21,6 +21,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { ghGraphQL, ghJson, splitHttpResponse } from './gh.mjs';
+import { codexHasUnresolvedFindings } from './follow-pacing.mjs';
 
 const exec = promisify(execFile);
 
@@ -156,14 +157,40 @@ export function matchAutoMergePolicy(policy, { repo, number, viewer, baseRefName
   return null;
 }
 
+/** A later decisive vote supersedes an earlier one by the same reviewer on this head. */
+function hasCurrentChangeRequest(snap) {
+  const latestVotes = new Map();
+  for (const review of snap.reviews ?? []) {
+    if (review?.commitOid !== snap.latestCommitOid) continue;
+    const state = String(review.state ?? '').toUpperCase();
+    if (state !== 'APPROVED' && state !== 'CHANGES_REQUESTED') continue;
+    const author = String(review.author ?? '').toLowerCase();
+    // Without an author we cannot establish that a later approval supersedes this vote.
+    if (!author) {
+      if (state === 'CHANGES_REQUESTED') return true;
+      continue;
+    }
+    const submittedAt = Date.parse(review.submittedAt ?? '') || 0;
+    const previous = latestVotes.get(author);
+    if (!previous || submittedAt >= previous.submittedAt) {
+      latestVotes.set(author, { state, submittedAt });
+    }
+  }
+  return [...latestVotes.values()].some(({ state }) => state === 'CHANGES_REQUESTED');
+}
+
 /**
  * Strict fail-closed eligibility gate on the full PR snapshot + settle window.
  * Every check must pass, all review threads (active AND outdated) must be zero,
- * required-check rules must be readable, and bot settling must be finished.
+ * required-check rules must be readable, bot settling must be finished, and no
+ * unhandled substantive review feedback may be pending.
  */
-export function isSnapshotEligibleForAutoMerge(snap, settle) {
+export function isSnapshotEligibleForAutoMerge(snap, settle, options = {}) {
   if (!snap || typeof snap !== 'object') return false;
   if (snap.state !== 'OPEN' || snap.merged === true || snap.closed === true || snap.isDraft === true) {
+    return false;
+  }
+  if (options?.hasBlockingRemarks === true) {
     return false;
   }
   if (snap.verdict !== 'READY') return false;
@@ -184,6 +211,9 @@ export function isSnapshotEligibleForAutoMerge(snap, settle) {
   }
   if (typeof threads.rawUnresolvedCount === 'number' && threads.rawUnresolvedCount > 0) return false;
   if (!SHA_RE.test(String(snap.latestCommitOid || ''))) return false;
+  if ((snap.requestedReviewerBots ?? []).length > 0) return false;
+  if (codexHasUnresolvedFindings(snap, snap.latestCommitOid)) return false;
+  if (hasCurrentChangeRequest(snap)) return false;
   if (snap.mergeable !== true || snap.mergeStateStatus !== 'CLEAN') return false;
   if (!snap.mergeQueue || !['NONE', 'SUPERSEDED'].includes(snap.mergeQueue.status)) return false;
   if (Array.isArray(snap.blockers) && snap.blockers.length > 0) return false;
