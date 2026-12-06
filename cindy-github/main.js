@@ -1761,6 +1761,13 @@ function observeRateLimit(meta, rateLimited, summary, now) {
 }
 
 function putEtagCache(key, entry) {
+  var existing = etagCache.get(key);
+  if (existing && existing.gen === entry.gen &&
+      existing.repoGen === entry.repoGen &&
+      typeof existing.seq === 'number' && typeof entry.seq === 'number' &&
+      existing.seq > entry.seq) {
+    return;
+  }
   etagCache.delete(key);
   while (etagCache.size >= ETAG_CACHE_MAX) {
     etagCache.delete(etagCache.keys().next().value);
@@ -1783,6 +1790,7 @@ function getLruTtlEntry(map, key, now) {
 function putLruTtlEntry(map, maxEntries, key, entry) {
   var existing = map.get(key);
   if (existing && existing.gen === entry.gen &&
+      existing.repoGen === entry.repoGen &&
       typeof existing.seq === 'number' && typeof entry.seq === 'number' &&
       existing.seq > entry.seq) {
     return;
@@ -1877,6 +1885,7 @@ async function api(opts) {
   var bypassEtagRead = opts.bypassEtagRead === true;
   var requestAuthGen = authCacheGen;
   var requestRepoGen = repoCacheGen;
+  var requestSeq = useEtag ? ++cacheSeq : 0;
   var cached = useEtag && !bypassEtagRead ? etagCache.get(opts.url) : null;
   var req = {
     url: opts.url,
@@ -1895,15 +1904,24 @@ async function api(opts) {
     req.body = JSON.stringify(opts.body);
   }
   var r = await cindy.fetch(req);
-  if (!r.ok) return { err: r.message };
+  var authStale = requestAuthGen !== authCacheGen;
+  if (!r.ok) return authStale ? { err: r.message, authStale: true } : { err: r.message };
   var now = Date.now();
   var fallbackBucket = opts.rateLimitBucket || (opts.url === API + '/graphql' ? 'graphql' : 'rest');
   var meta = parseRateLimitMeta(r.headers, fallbackBucket, now);
   if (useEtag && r.status === 304 && cached) {
-    if (requestAuthGen === authCacheGen && requestRepoGen === repoCacheGen) {
-      putEtagCache(opts.url, cached);
+    if (!authStale && requestRepoGen === repoCacheGen) {
+      putEtagCache(opts.url, {
+        etag: cached.etag,
+        data: cached.data,
+        gen: requestAuthGen,
+        repoGen: requestRepoGen,
+        seq: requestSeq,
+      });
     }
-    return { data: cached.data, status: 200, headers: r.headers || {}, notModified: true, rateLimitMeta: meta };
+    var notModOut = { data: cached.data, status: 200, headers: r.headers || {}, notModified: true, rateLimitMeta: meta };
+    if (authStale) notModOut.authStale = true;
+    return notModOut;
   }
   var data = null;
   if (r.body) {
@@ -1925,6 +1943,7 @@ async function api(opts) {
         rateLimited: false,
         rateLimitBucket: meta.bucket,
         retryAt: null,
+        authStale: true,
       };
     }
     var snippet = typeof r.body === 'string' ? r.body.slice(0, 300) : '';
@@ -1935,26 +1954,35 @@ async function api(opts) {
     }
     if (rateLimited && !meta.retryAt) meta.retryAt = now + DEFAULT_RL_BACKOFF_MS;
     observeRateLimit(meta, rateLimited, rateLimited ? classifyStatus(r.status, snippet) : null, now);
-    return {
+    var errOut = {
       err: classifyStatus(r.status, snippet),
       status: r.status,
       rateLimited: rateLimited,
       rateLimitBucket: meta.bucket,
       retryAt: meta.retryAt,
     };
+    if (authStale || requestAuthGen !== authCacheGen) errOut.authStale = true;
+    return errOut;
   }
   observeRateLimit(meta, false, null, now);
-  if (useEtag && requestAuthGen === authCacheGen && requestRepoGen === repoCacheGen) {
+  if (useEtag && !authStale && requestRepoGen === repoCacheGen) {
     var etag = headerValue(r.headers, 'etag');
     if (etag && data !== null && typeof data === 'object') {
-      putEtagCache(opts.url, { etag: etag, data: data });
+      putEtagCache(opts.url, {
+        etag: etag,
+        data: data,
+        gen: requestAuthGen,
+        repoGen: requestRepoGen,
+        seq: requestSeq,
+      });
     }
   }
-  if (opts.url === API + '/user' && requestAuthGen === authCacheGen && data && typeof data === 'object') {
+  if (opts.url === API + '/user' && !authStale && data && typeof data === 'object') {
     observeAuthViewer(data.node_id || null, data.login || null);
   }
   var partialSso = parseSamlSso(r.headers, null);
   var out = { data: data, status: r.status, headers: r.headers || {}, rateLimitMeta: meta };
+  if (authStale) out.authStale = true;
   if (partialSso && partialSso.kind === 'partial-results' && partialSso.organizations.length > 0) {
     out.ssoPartialOrgs = partialSso.organizations;
   }
@@ -1966,7 +1994,7 @@ async function gql(query, variables, callId) {
   var requestAuthGen = authCacheGen;
   var r = await api({ url: API + '/graphql', method: 'POST', body: { query: query, variables: variables || {} }, callId: callId, rateLimitBucket: 'graphql' });
   if (r.err) {
-    return {
+    var gqlErr = {
       err: r.err,
       status: r.status,
       retryable: isTransientPrRead(r.status),
@@ -1974,6 +2002,8 @@ async function gql(query, variables, callId) {
       rateLimitBucket: r.rateLimitBucket || 'graphql',
       retryAt: r.retryAt || null,
     };
+    if (r.authStale || requestAuthGen !== authCacheGen) gqlErr.authStale = true;
+    return gqlErr;
   }
   var d = r.data;
   if (d && Array.isArray(d.errors) && d.errors.length) {
@@ -2025,13 +2055,23 @@ async function gql(query, variables, callId) {
       retryAt: retryAt,
     };
     if (hasData) failure.data = d.data;
+    if (r.authStale || requestAuthGen !== authCacheGen) failure.authStale = true;
     return failure;
   }
-  if (!d || d.data === undefined) return { err: t('graphqlNoData') };
-  if (requestAuthGen === authCacheGen && d.data && d.data.viewer && typeof d.data.viewer === 'object') {
-    observeAuthViewer(d.data.viewer.id, d.data.viewer.login);
+  if (!d || d.data === undefined) {
+    return (r.authStale || requestAuthGen !== authCacheGen)
+      ? { err: t('graphqlNoData'), authStale: true }
+      : { err: t('graphqlNoData') };
   }
-  return { data: d.data };
+  var authStale = Boolean(r.authStale) || requestAuthGen !== authCacheGen;
+  var viewerSwitched = false;
+  if (!authStale && d.data && d.data.viewer && typeof d.data.viewer === 'object') {
+    viewerSwitched = observeAuthViewer(d.data.viewer.id, d.data.viewer.login);
+  }
+  var gqlOut = { data: d.data, effectiveAuthGen: authCacheGen };
+  if (authStale) gqlOut.authStale = true;
+  if (viewerSwitched) gqlOut.viewerSwitched = true;
+  return gqlOut;
 }
 
 /**
@@ -5075,10 +5115,20 @@ async function syncPendingAutoMergeDenial(card) {
   return result.ok;
 }
 
-async function fetchViewerLogin(callId) {
+async function fetchViewerLoginWithGen(callId) {
+  var startGen = authCacheGen;
   var res = await gql('query{viewer{login}}', {}, callId);
-  var login = res && !res.err && res.data && res.data.viewer && res.data.viewer.login;
-  return prNormalizeActor(login);
+  if (!res || res.err || res.authStale) return null;
+  var expectedGen = res.viewerSwitched ? res.effectiveAuthGen : startGen;
+  if (authCacheGen !== expectedGen) return null;
+  var login = prNormalizeActor(res.data && res.data.viewer && res.data.viewer.login);
+  if (!login) return null;
+  return { login: login, authGen: expectedGen };
+}
+
+async function fetchViewerLogin(callId) {
+  var r = await fetchViewerLoginWithGen(callId);
+  return r && authCacheGen === r.authGen ? r.login : null;
 }
 
 async function setPrAutoFollow(enabled) {
@@ -5256,6 +5306,7 @@ async function canBypassSingleUpdateRuleset(variables, id, callId, freshMergePol
     }
   }
   var startGen = authCacheGen;
+  var startRepoGen = repoCacheGen;
   var startSeq = ++cacheSeq;
   var flight = { gen: startGen, startSeq: startSeq, invalidated: false, promise: null };
   var run = (async function () {
@@ -5266,6 +5317,9 @@ async function canBypassSingleUpdateRuleset(variables, id, callId, freshMergePol
       bypassEtagRead: freshMergePolicy === true,
       rateLimitBucket: 'rest',
     });
+    if (res.authStale || startGen !== authCacheGen) {
+      return false;
+    }
     if (freshMergePolicy) {
       invalidateOlderInflight(prRulesetBypassInflight, cacheKey, startSeq);
     }
@@ -5276,10 +5330,11 @@ async function canBypassSingleUpdateRuleset(variables, id, callId, freshMergePol
     var rawBypass = res.data.current_user_can_bypass;
     var allowed = /^(always|pull_requests_only|exempt)$/.test(rawBypass);
     var definitivelyDenied = rawBypass === 'never';
-    if (!flight.invalidated && startGen === authCacheGen) {
+    if (!flight.invalidated && startGen === authCacheGen && startRepoGen === repoCacheGen) {
       if (allowed) {
         putLruTtlEntry(prRulesetBypassCache, PR_RULESET_BYPASS_CACHE_MAX, cacheKey, {
           gen: startGen,
+          repoGen: startRepoGen,
           seq: startSeq,
           bypass: true,
           expiresAt: Date.now() + PR_RULESET_BYPASS_TTL_MS,
@@ -5287,6 +5342,7 @@ async function canBypassSingleUpdateRuleset(variables, id, callId, freshMergePol
       } else if (definitivelyDenied) {
         putLruTtlEntry(prRulesetBypassCache, PR_RULESET_BYPASS_CACHE_MAX, cacheKey, {
           gen: startGen,
+          repoGen: startRepoGen,
           seq: startSeq,
           bypass: false,
           expiresAt: Date.now() + PR_RULESET_BYPASS_NEGATIVE_TTL_MS,
@@ -5340,24 +5396,28 @@ async function fetchPrStatusRest(repo, number, callId) {
   var owner = repo.slice(0, slash);
   var name = repo.slice(slash + 1);
   var url = API + '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(name) + '/pulls/' + number;
+  var beforeRestGen = authCacheGen;
   var res;
   try {
     res = await api({ url: url, callId: callId, etagCache: true, rateLimitBucket: 'rest' });
   } catch (err) {
-    return { err: String(err && err.message || err), retryable: true };
+    return { err: String(err && err.message || err), retryable: true, ...(authCacheGen !== beforeRestGen ? { authStale: true } : {}) };
   }
+  var restAuthStale = Boolean(res.authStale || authCacheGen !== beforeRestGen);
   if (res.err) {
-    return {
+    var restErr = {
       err: res.err, status: res.status, rateLimited: Boolean(res.rateLimited),
       retryAt: res.retryAt || null, retryable: isTransientPrRead(res.status),
     };
+    if (restAuthStale) restErr.authStale = true;
+    return restErr;
   }
   var pr = res.data;
   if (!pr || typeof pr !== 'object' || typeof pr.state !== 'string') {
-    return { err: t('status404') };
+    return restAuthStale ? { err: t('status404'), authStale: true } : { err: t('status404') };
   }
   var merged = Boolean(pr.merged || pr.merged_at);
-  return {
+  var restOut = {
     pr: {
       number: typeof pr.number === 'number' ? pr.number : number,
       title: typeof pr.title === 'string' ? pr.title : '',
@@ -5374,7 +5434,10 @@ async function fetchPrStatusRest(repo, number, callId) {
       mergeEligible: false,
       degraded: true,
     },
+    authGen: restAuthStale ? authCacheGen : beforeRestGen,
   };
+  if (restAuthStale) restOut.authStale = true;
+  return restOut;
 }
 
 function evaluatePrMergePolicyData(result, expectedBaseRefName) {
@@ -5506,18 +5569,24 @@ function buildPrMergeResult(policy, snapshot, livePr) {
 
 async function fetchPrMergePolicyLive(variables, snapshot, callId, freshMergePolicy, policyKey) {
   var startGen = authCacheGen;
+  var startRepoGen = repoCacheGen;
   var startSeq = ++cacheSeq;
   var flight = { gen: startGen, startSeq: startSeq, invalidated: false, promise: null };
   var run = (async function () {
     var result = await gql(PR_MERGE_QUERY, variables, callId);
+    var expectedGen = result && result.viewerSwitched ? result.effectiveAuthGen : startGen;
+    if ((result && result.authStale) || authCacheGen !== expectedGen) {
+      return { evaluated: { kind: 'error' }, leaderNumber: variables.number, authStale: true, authGen: authCacheGen };
+    }
     var evaluated = evaluatePrMergePolicyData(result, snapshot.baseRefName);
     if (freshMergePolicy) {
       invalidateOlderInflight(prMergePolicyInflight, policyKey, startSeq);
     }
-    if (!flight.invalidated && startGen === authCacheGen) {
+    if (!flight.invalidated && startGen === authCacheGen && startRepoGen === repoCacheGen) {
       if (evaluated.kind === 'eligible') {
         putLruTtlEntry(prMergePolicyCache, PR_MERGE_POLICY_CACHE_MAX, policyKey, {
           gen: startGen,
+          repoGen: startRepoGen,
           seq: startSeq,
           kind: 'eligible',
           policy: evaluated.policy,
@@ -5526,6 +5595,7 @@ async function fetchPrMergePolicyLive(variables, snapshot, callId, freshMergePol
       } else if (evaluated.kind === 'denied' && evaluated.cacheable) {
         putLruTtlEntry(prMergePolicyCache, PR_MERGE_POLICY_CACHE_MAX, policyKey, {
           gen: startGen,
+          repoGen: startRepoGen,
           seq: startSeq,
           kind: 'denied',
           expiresAt: Date.now() + PR_MERGE_POLICY_NEGATIVE_TTL_MS,
@@ -5536,7 +5606,7 @@ async function fetchPrMergePolicyLive(variables, snapshot, callId, freshMergePol
     } else if (freshMergePolicy && evaluated.kind !== 'eligible') {
       prMergePolicyCache.delete(policyKey);
     }
-    return { evaluated: evaluated, leaderNumber: variables.number };
+    return { evaluated: evaluated, leaderNumber: variables.number, authStale: false, authGen: expectedGen };
   })();
   flight.promise = run;
   if (!freshMergePolicy && prMergePolicyInflight.size < PR_MERGE_POLICY_CACHE_MAX) {
@@ -5552,30 +5622,37 @@ async function fetchPrMergePolicyLive(variables, snapshot, callId, freshMergePol
 }
 
 async function fetchPrMergeInfo(variables, snapshot, callId, options) {
-  var denied = { eligible: false, target: null };
+  var entryAuthGen = authCacheGen;
+  var deniedAt = function (gen) { return { eligible: false, target: null, authGen: gen }; };
+  var stale = function () { return { eligible: false, target: null, authStale: true, authGen: authCacheGen }; };
   var freshMergePolicy = Boolean(options && options.freshMergePolicy === true);
   if (snapshot.state !== 'OPEN' || snapshot.isDraft !== false || snapshot.merged ||
-      !/^[a-f0-9]{40}$/.test(snapshot.headRefOid)) return denied;
+      !/^[a-f0-9]{40}$/.test(snapshot.headRefOid)) return deniedAt(entryAuthGen);
   var baseRefName = typeof snapshot.baseRefName === 'string' && snapshot.baseRefName ? snapshot.baseRefName : '';
-  if (!baseRefName) return denied;
+  if (!baseRefName) return deniedAt(entryAuthGen);
   if (snapshot.mergeQueueEntry != null && !freshMergePolicy) {
     return {
       eligible: false,
       target: null,
       enqueued: true,
       ...(observedAuthActor.login ? { actorLogin: observedAuthActor.login } : {}),
+      authGen: entryAuthGen,
     };
   }
   var policyKey = String(variables.owner).toLowerCase() + '/' + String(variables.name).toLowerCase() + '\0' + baseRefName;
   if (!freshMergePolicy) {
     var cached = getLruTtlEntry(prMergePolicyCache, policyKey, Date.now());
     if (cached) {
-      if (cached.kind === 'denied') return denied;
+      if (cached.kind === 'denied') return deniedAt(cached.gen);
       if (cached.kind === 'eligible' && cached.policy) {
         var cachedResult = buildPrMergeResult(cached.policy, snapshot, null);
         if (cachedResult) {
-          if (!await canBypassUpdateRulesets(variables, cached.policy.updateRulesetIds, callId, { freshMergePolicy: false })) return denied;
-          return cachedResult;
+          var cachedPolicyGen = cached.gen;
+          if (!await canBypassUpdateRulesets(variables, cached.policy.updateRulesetIds, callId, { freshMergePolicy: false })) {
+            return authCacheGen !== cachedPolicyGen ? stale() : deniedAt(cachedPolicyGen);
+          }
+          if (authCacheGen !== cachedPolicyGen) return stale();
+          return Object.assign({}, cachedResult, { authGen: cachedPolicyGen });
         }
       }
     }
@@ -5589,28 +5666,35 @@ async function fetchPrMergeInfo(variables, snapshot, callId, options) {
   }
   if (!outcome) {
     outcome = await fetchPrMergePolicyLive(variables, snapshot, callId, freshMergePolicy, policyKey);
-  } else if (outcome.leaderNumber !== variables.number && outcome.evaluated.kind === 'pr-race') {
+  } else if (!outcome.authStale && authCacheGen === outcome.authGen && outcome.leaderNumber !== variables.number && outcome.evaluated.kind === 'pr-race') {
     outcome = await fetchPrMergePolicyLive(variables, snapshot, callId, freshMergePolicy, policyKey);
   }
+  if (outcome.authStale || authCacheGen !== outcome.authGen) return stale();
+  var effectiveGen = outcome.authGen;
   var evaluated = outcome.evaluated;
   if (evaluated.kind === 'pr-race') {
     return evaluated.enqueued
-      ? { eligible: false, target: null, enqueued: true, actorLogin: evaluated.actorLogin }
-      : denied;
+      ? { eligible: false, target: null, enqueued: true, actorLogin: evaluated.actorLogin, authGen: effectiveGen }
+      : deniedAt(effectiveGen);
   }
-  if (evaluated.kind !== 'eligible' || !evaluated.policy) return denied;
+  if (evaluated.kind !== 'eligible' || !evaluated.policy) return deniedAt(effectiveGen);
   var livePr = outcome.leaderNumber === variables.number ? evaluated.pr : null;
   var built = buildPrMergeResult(evaluated.policy, snapshot, livePr);
   if (!built) {
     // 兼容未在 PR_STATUS_QUERY 中返回 pullRequest.id 的旧夹具：回退到当前 PR 实查一次拿 id。
     var ownOutcome = await fetchPrMergePolicyLive(variables, snapshot, callId, true, policyKey);
-    if (ownOutcome.evaluated.kind !== 'eligible' || !ownOutcome.evaluated.policy) return denied;
+    if (ownOutcome.authStale || authCacheGen !== ownOutcome.authGen) return stale();
+    effectiveGen = ownOutcome.authGen;
+    if (ownOutcome.evaluated.kind !== 'eligible' || !ownOutcome.evaluated.policy) return deniedAt(effectiveGen);
     evaluated = ownOutcome.evaluated;
     built = buildPrMergeResult(evaluated.policy, snapshot, evaluated.pr);
-    if (!built) return denied;
+    if (!built) return deniedAt(effectiveGen);
   }
-  if (!await canBypassUpdateRulesets(variables, evaluated.policy.updateRulesetIds, callId, { freshMergePolicy: freshMergePolicy })) return denied;
-  return built;
+  if (!await canBypassUpdateRulesets(variables, evaluated.policy.updateRulesetIds, callId, { freshMergePolicy: freshMergePolicy })) {
+    return authCacheGen !== effectiveGen ? stale() : deniedAt(effectiveGen);
+  }
+  if (authCacheGen !== effectiveGen) return stale();
+  return Object.assign({}, built, { authGen: effectiveGen });
 }
 
 async function fetchPrStatus(repo, number, callId, options) {
@@ -5621,6 +5705,7 @@ async function fetchPrStatus(repo, number, callId, options) {
   var variables = { owner: repo.slice(0, slash), name: repo.slice(slash + 1), number: number };
   var now = Date.now();
   await syncSharedRateLimitFromDisk(now);
+  var statusBeforeAuthGen = authCacheGen;
   var gqlBackoffUntil = bypassBackoff ? 0 : activeBucketRateLimitUntil('graphql', now);
   var r;
   if (gqlBackoffUntil > now) {
@@ -5637,12 +5722,14 @@ async function fetchPrStatus(repo, number, callId, options) {
     });
   }
   if (r.err) {
+    var errAuthStale = Boolean(r.authStale || authCacheGen !== statusBeforeAuthGen);
     if (r.status === 401 || r.status === 404) {
-      return { err: r.err, status: r.status };
+      return { err: r.err, status: r.status, ...(errAuthStale ? { authStale: true } : {}) };
     }
     var restBackoffUntil = bypassBackoff ? 0 : activeBucketRateLimitUntil('rest', Date.now());
     if (restBackoffUntil <= Date.now()) {
       var rest = await fetchPrStatusRest(repo, number, callId);
+      var restAuthStale = Boolean(errAuthStale || rest.authStale || authCacheGen !== statusBeforeAuthGen);
       if (rest.pr) {
         return {
           pr: rest.pr,
@@ -5651,10 +5738,12 @@ async function fetchPrStatus(repo, number, callId, options) {
           retryAt: r.retryAt || null,
           retryable: r.retryable,
           degradedNote: r.rateLimited ? formatGraphqlDegradedNote(r.retryAt) : null,
+          authGen: authCacheGen,
+          ...(restAuthStale ? { authStale: true } : {}),
         };
       }
       if (rest.status === 401 || rest.status === 404) {
-        return { err: rest.err, status: rest.status };
+        return { err: rest.err, status: rest.status, ...(restAuthStale ? { authStale: true } : {}) };
       }
       var mergedRetryAt = Math.max(Number(r.retryAt) || 0, Number(rest.retryAt) || 0) || null;
       return {
@@ -5663,6 +5752,7 @@ async function fetchPrStatus(repo, number, callId, options) {
         rateLimited: Boolean(r.rateLimited || rest.rateLimited),
         retryAt: mergedRetryAt,
         retryable: r.retryable || rest.retryable,
+        ...(restAuthStale ? { authStale: true } : {}),
       };
     }
     return {
@@ -5670,6 +5760,7 @@ async function fetchPrStatus(repo, number, callId, options) {
       status: r.status,
       rateLimited: Boolean(r.rateLimited || restBackoffUntil > Date.now()),
       retryAt: Math.max(Number(r.retryAt) || 0, restBackoffUntil) || null,
+      ...(errAuthStale ? { authStale: true } : {}),
     };
   }
   var pr = r.data.repository && r.data.repository.pullRequest;
@@ -5679,6 +5770,7 @@ async function fetchPrStatus(repo, number, callId, options) {
   var threads = ((pr.reviewThreads && pr.reviewThreads.nodes) || []).slice();
   // More than 100 threads: read the rest, so unresolved ones on later pages are not counted as none.
   var page = pr.reviewThreads && pr.reviewThreads.pageInfo;
+  var threadsAuthStale = false;
   for (var pages = 1; page && page.hasNextPage && page.endCursor && pages < PR_THREAD_PAGES_MAX; pages++) {
     var more = await gql(PR_THREADS_QUERY, { owner: repo.slice(0, slash), name: repo.slice(slash + 1), number: number, after: page.endCursor }, callId);
     // A page that cannot be read leaves the count unknown, so the whole status is an error rather than a green zero.
@@ -5689,18 +5781,26 @@ async function fetchPrStatus(repo, number, callId, options) {
         rateLimited: Boolean(more.rateLimited),
         retryAt: more.retryAt || null,
         retryable: more.retryable,
+        ...((more.authStale || r.authStale || threadsAuthStale || authCacheGen !== statusBeforeAuthGen) ? { authStale: true } : {}),
       };
     }
+    if (more.authStale) threadsAuthStale = true;
     var next = more.data.repository && more.data.repository.pullRequest && more.data.repository.pullRequest.reviewThreads;
     if (!next) return { err: t('status404'), status: 404 };
     threads = threads.concat(next.nodes || []);
     page = next.pageInfo;
   }
   if (page && page.hasNextPage) return { err: t('prThreadsTruncated') };
-  var mergeInfo = isBucketQuotaLow('graphql', Date.now())
-    ? { eligible: false, target: null }
-    : await fetchPrMergeInfo(variables, pr, callId, { freshMergePolicy: freshMergePolicy }).catch(function () { return { eligible: false, target: null }; });
-  return {
+  var statusAuthStale = Boolean(r.authStale || threadsAuthStale || authCacheGen !== statusBeforeAuthGen);
+  var beforeMergeInfoGen = authCacheGen;
+  var mergeInfo = (statusAuthStale || isBucketQuotaLow('graphql', Date.now()))
+    ? { eligible: false, target: null, authGen: beforeMergeInfoGen, ...(statusAuthStale ? { authStale: true } : {}) }
+    : await fetchPrMergeInfo(variables, pr, callId, { freshMergePolicy: freshMergePolicy }).catch(function () {
+      return { eligible: false, target: null, authGen: beforeMergeInfoGen, ...(authCacheGen !== beforeMergeInfoGen ? { authStale: true } : {}) };
+    });
+  var mergeAuthGen = typeof mergeInfo.authGen === 'number' ? mergeInfo.authGen : beforeMergeInfoGen;
+  var totalAuthStale = Boolean(statusAuthStale || mergeInfo.authStale || authCacheGen !== mergeAuthGen);
+  var out = {
     pr: {
       number: pr.number,
       title: pr.title || '',
@@ -5713,12 +5813,15 @@ async function fetchPrStatus(repo, number, callId, options) {
       openThreads: threads.filter(function (n) { return n && n.isResolved === false; }).length,
       mergeState: pr.mergeStateStatus || null,
       review: pr.reviewDecision || null,
-      merge: mergeInfo.target,
-      mergeEligible: mergeInfo.eligible,
+      merge: totalAuthStale ? null : mergeInfo.target,
+      mergeEligible: totalAuthStale ? false : mergeInfo.eligible,
       mergeQueued: Boolean(pr.mergeQueueEntry != null || mergeInfo.enqueued === true),
-      ...(mergeInfo.actorLogin ? { mergeActorLogin: mergeInfo.actorLogin } : {}),
+      ...(!totalAuthStale && mergeInfo.actorLogin ? { mergeActorLogin: mergeInfo.actorLogin } : {}),
     },
+    authGen: totalAuthStale ? authCacheGen : mergeAuthGen,
   };
+  if (totalAuthStale) out.authStale = true;
+  return out;
 }
 
 /* ── 参数整理 ── */
@@ -6463,17 +6566,35 @@ function updatePrMergeStatus(card, status) {
 
 async function readPrMergeStatus(card) {
   var latest = await fetchPrStatus(card.repo, card.pr.number, null, { freshMergePolicy: true }).catch(function () { return {}; });
+  var latestGen = typeof latest.authGen === 'number' ? latest.authGen : null;
+  if (latest.authStale || (latestGen !== null && authCacheGen !== latestGen)) {
+    updatePrMergeStatus(card, {});
+    return { ok: false, authStale: true, authGen: authCacheGen };
+  }
   updatePrMergeStatus(card, latest);
   if (latest.pr) card.stage = latest.pr.state;
+  return {
+    ok: Boolean(latest.pr),
+    authStale: false,
+    authGen: latestGen !== null ? latestGen : authCacheGen,
+  };
 }
 
 /** 写入全局/仓库级自动合并授权前实时复核当前 GitHub 账号，绝不复用缓存中的旧 mergeActorLogin。 */
 async function resolveFreshMergeActor(card) {
   if (card && card.pr && card.repo && card.pr.number && card.stage === 'open' && !card.pr.draft) {
-    await readPrMergeStatus(card);
-    if (card.pr && card.pr.mergeActorLogin) return card.pr.mergeActorLogin;
+    var st = await readPrMergeStatus(card);
+    if (st.authStale || authCacheGen !== st.authGen) return null;
+    if (card.pr && card.pr.mergeActorLogin) {
+      return { actor: card.pr.mergeActorLogin, authGen: st.authGen };
+    }
+    var fallback = await fetchViewerLoginWithGen().catch(function () { return null; });
+    if (!fallback || authCacheGen !== fallback.authGen || (st.ok && authCacheGen !== st.authGen)) return null;
+    return { actor: fallback.login, authGen: fallback.authGen };
   }
-  return await fetchViewerLogin().catch(function () { return null; });
+  var viewer = await fetchViewerLoginWithGen().catch(function () { return null; });
+  if (!viewer || authCacheGen !== viewer.authGen) return null;
+  return { actor: viewer.login, authGen: viewer.authGen };
 }
 
 async function settleMergedCardSchedule(card) {
@@ -6583,8 +6704,9 @@ async function prMergeAction(card, settings, msg, action) {
   var confirmation = card.mergeConfirmation;
   var attempted = false;
   if (action === 'pr:merge' && !confirmation && (prMayMerge(card) || prMayMergeWhenClean(card))) {
-    await readPrMergeStatus(card);
-    if (prMayMerge(card)) {
+    var mergeBeforeAuthGen = authCacheGen;
+    var mergeCheck = await readPrMergeStatus(card);
+    if (!mergeCheck.authStale && authCacheGen === mergeBeforeAuthGen && authCacheGen === mergeCheck.authGen && prMayMerge(card)) {
       card.mergeRevision = (card.mergeRevision || 0) + 1;
       card.mergeConfirmation = { revision: card.mergeRevision, target: card.pr.merge };
       card.note = null;
@@ -6595,14 +6717,21 @@ async function prMergeAction(card, settings, msg, action) {
     card.mergeConfirmation = null;
   } else if (confirmation && prMayMerge(card) && action === 'pr:merge-confirm:' + confirmation.revision) {
     card.mergeConfirmation = null;
-    await readPrMergeStatus(card);
-    if (!prMayMerge(card) || !samePrMerge(confirmation.target, card.pr.merge)) {
+    var confirmBeforeAuthGen = authCacheGen;
+    var confirmCheck = await readPrMergeStatus(card);
+    if (confirmCheck.authStale || authCacheGen !== confirmBeforeAuthGen || authCacheGen !== confirmCheck.authGen || !prMayMerge(card) || !samePrMerge(confirmation.target, card.pr.merge)) {
       if (card.stage === 'open') card.note = t('prMergeChanged');
     } else {
       card.mergeUncertain = true;
       if (!await savePrCard(card)) {
         card.mergeUncertain = false;
         card.note = t('prSaveFailed');
+      } else if (authCacheGen !== confirmBeforeAuthGen) {
+        card.mergeUncertain = false;
+        card.pr.merge = null;
+        card.pr.mergeEligible = false;
+        delete card.pr.mergeActorLogin;
+        card.note = t('prMergeChanged');
       } else {
         attempted = true;
         if (confirmation.target.method === 'merge_queue') {
@@ -9221,11 +9350,16 @@ async function prCardTool(args, callId, fromLegacyStop) {
   if (card.pr && card.overrides && card.overrides.autoMerge && hasCardScheduler()) {
     var pendingAm = card.overrides.autoMerge;
     if (pendingAm.pendingPublish === true && pendingAm.enabled === true &&
-        status && !status.err && status.pr && needsFreshPublishPolicy &&
+        status && !status.err && !status.authStale && status.pr && needsFreshPublishPolicy &&
+        authCacheGen === status.authGen &&
         card.stage === 'open' && !card.pr.draft && (card.pr.mergeEligible === true || card.pr.merge) && card.pr.base) {
-      if (await verifiedAutoMergeFollow(card)) {
-        var promoteActor = (card.pr && card.pr.mergeActorLogin) || await fetchViewerLogin().catch(function () { return null; });
-        if (promoteActor) {
+      if (await verifiedAutoMergeFollow(card) && authCacheGen === status.authGen) {
+        var promoteActor = card.pr && card.pr.mergeActorLogin;
+        if (!promoteActor) {
+          var promoteFallback = await fetchViewerLoginWithGen().catch(function () { return null; });
+          if (promoteFallback && authCacheGen === promoteFallback.authGen) promoteActor = promoteFallback.login;
+        }
+        if (promoteActor && authCacheGen === status.authGen) {
           var promoteAuthAt = Number(pendingAm.authorizedAt) || Date.now();
           var promoteMethod = card.pr.merge && card.pr.merge.method && card.pr.merge.method !== 'merge_queue' ? card.pr.merge.method : undefined;
           var promoteRes = await syncCardAutoMergePolicy({
@@ -9693,11 +9827,12 @@ async function applyScopedReadyAction(card, settings, scope, targetVal, msg, opt
       return { settings: settings, ok: true };
     }
     card.confirmGlobalAutoMerge = false;
-    var globalActor = await resolveFreshMergeActor(card);
-    if (!globalActor) {
+    var globalResolved = await resolveFreshMergeActor(card);
+    if (!globalResolved || !globalResolved.actor || authCacheGen !== globalResolved.authGen) {
       card.note = t('prAutoMergeActorUnknown');
       return { settings: settings, ok: false };
     }
+    var globalActor = globalResolved.actor;
     var globalAuthAt = Date.now();
     var setGlobalRes = await syncCardAutoMergePolicy({ op: 'set-global', actor: globalActor, authorizedAt: globalAuthAt });
     if (!setGlobalRes.ok) {
@@ -9769,11 +9904,12 @@ async function applyScopedReadyAction(card, settings, scope, targetVal, msg, opt
         return { settings: settings, ok: false };
       }
     }
-    var repoActor = await resolveFreshMergeActor(card);
-    if (!repoActor) {
+    var repoResolved = await resolveFreshMergeActor(card);
+    if (!repoResolved || !repoResolved.actor || authCacheGen !== repoResolved.authGen) {
       card.note = t('prAutoMergeActorUnknown');
       return { settings: settings, ok: false };
     }
+    var repoActor = repoResolved.actor;
     var repoAuthAt = Date.now();
     var setRepoRes = await syncCardAutoMergePolicy({
       op: 'set-repo', repo: card.repo, actor: repoActor, authorizedAt: repoAuthAt,
@@ -9814,11 +9950,12 @@ async function applyScopedReadyAction(card, settings, scope, targetVal, msg, opt
       delete card.autoMerge;
       return { settings: settings, ok: true };
     }
-    var askActor = await fetchViewerLogin().catch(function () { return null; });
-    if (!askActor) {
+    var askResolved = await fetchViewerLoginWithGen().catch(function () { return null; });
+    if (!askResolved || !askResolved.login || authCacheGen !== askResolved.authGen) {
       card.note = t('prAutoMergeActorUnknown');
       return { settings: settings, ok: false };
     }
+    var askActor = askResolved.login;
     card.overrides = card.overrides || {};
     card.overrides.autoMerge = { enabled: true, readyAction: 'merge', pendingPublish: true, actor: askActor, authorizedAt: Date.now() };
     return { settings: settings, ok: true };
@@ -9908,9 +10045,17 @@ async function applyScopedReadyAction(card, settings, scope, targetVal, msg, opt
     card.note = t('prAutoMergeNeedsFollow');
     return { settings: settings, ok: false };
   }
-  await readPrMergeStatus(card);
-  var prActor = (card.pr && card.pr.mergeActorLogin) || await fetchViewerLogin().catch(function () { return null; });
-  if (card.stage !== 'open' || card.pr.draft || !(card.pr.mergeEligible === true || card.pr.merge) || !prActor || !card.pr.base) {
+  var prMergeCheck = await readPrMergeStatus(card);
+  if (prMergeCheck.authStale || authCacheGen !== prMergeCheck.authGen) {
+    card.note = t('prAutoMergeActorUnknown');
+    return { settings: settings, ok: false };
+  }
+  var prActor = card.pr && card.pr.mergeActorLogin;
+  if (!prActor) {
+    var prFallback = await fetchViewerLoginWithGen().catch(function () { return null; });
+    if (prFallback && authCacheGen === prFallback.authGen) prActor = prFallback.login;
+  }
+  if (card.stage !== 'open' || card.pr.draft || !(card.pr.mergeEligible === true || card.pr.merge) || !prActor || !card.pr.base || authCacheGen !== prMergeCheck.authGen) {
     card.note = t('prAutoMergeActorUnknown');
     return { settings: settings, ok: false };
   }
@@ -10582,8 +10727,9 @@ async function applySettingsPageUpdate(m) {
             return { ok: false, message: t('prSettingFailed') };
           }
         }
-        var gActor = await fetchViewerLogin().catch(function () { return null; });
-        if (!gActor) return { ok: false, message: t('prAutoMergeActorUnknown') };
+        var gResolved = await fetchViewerLoginWithGen().catch(function () { return null; });
+        if (!gResolved || !gResolved.login || authCacheGen !== gResolved.authGen) return { ok: false, message: t('prAutoMergeActorUnknown') };
+        var gActor = gResolved.login;
         var gAt = Date.now();
         var sgRes = await syncCardAutoMergePolicy({ op: 'set-global', actor: gActor, authorizedAt: gAt });
         if (!sgRes.ok) return { ok: false, message: t('prAutoMergeFailed') };
@@ -10656,8 +10802,9 @@ async function applySettingsPageUpdate(m) {
             return { ok: false, message: t('prSettingFailed') };
           }
         }
-        var rActor = await fetchViewerLogin().catch(function () { return null; });
-        if (!rActor) return { ok: false, message: t('prAutoMergeActorUnknown') };
+        var rResolved = await fetchViewerLoginWithGen().catch(function () { return null; });
+        if (!rResolved || !rResolved.login || authCacheGen !== rResolved.authGen) return { ok: false, message: t('prAutoMergeActorUnknown') };
+        var rActor = rResolved.login;
         var rAt = Date.now();
         var srRes = await syncCardAutoMergePolicy({ op: 'set-repo', repo: repo, actor: rActor, authorizedAt: rAt });
         if (!srRes.ok) return { ok: false, message: t('prAutoMergeFailed') };

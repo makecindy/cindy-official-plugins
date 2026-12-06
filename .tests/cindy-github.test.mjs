@@ -13533,3 +13533,514 @@ test('cache ordering guards prevent stale non-fresh responses from overwriting n
   await Promise.all(jobs);
   assert.equal(rt.context.prRulesetBypassInflight.size, 0);
 });
+
+test('in-flight auth invalidation fails closed on pr:merge-confirm and resolveFreshMergeActor without merging or persisting stale actor', async () => {
+  let now = 1_760_000_000_000;
+  let channel;
+  class TrackingChannel {
+    constructor() { channel = this; }
+    postMessage() {}
+  }
+
+  // Scenario A1: auth-changed arrives while pr:merge-confirm's PR_MERGE_QUERY is in flight -> MUST NOT issue PUT /merge.
+  {
+    const mergeWrites = [];
+    let mergeQueryCount = 0;
+    let releaseConfirmMerge;
+    const confirmMergeGate = new Promise((resolve) => { releaseConfirmMerge = resolve; });
+    let confirmMergeEntered;
+    const confirmMergeStarted = new Promise((resolve) => { confirmMergeEntered = resolve; });
+
+    const pr = {
+      id: 'PR_42', number: 42, title: 'Auth race merge', url: 'https://github.com/octo/repo/pull/42',
+      state: 'OPEN', isDraft: false, merged: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+      headRefOid: 'a'.repeat(40), baseRefName: 'main', headRefName: 'feat/auth-race',
+      mergeQueue: null, mergeQueueEntry: null, reviewDecision: 'APPROVED',
+      commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+      reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+    };
+
+    const rt = createPrRuntime({
+      now: () => now,
+      BroadcastChannel: TrackingChannel,
+      async github(request) {
+        if (request.method === 'PUT' && request.url.endsWith('/merge')) {
+          mergeWrites.push(JSON.parse(request.body));
+          return jsonResponse({ merged: true });
+        }
+        const { query } = JSON.parse(request.body);
+        if (query.includes('viewerDefaultMergeMethod')) {
+          mergeQueryCount += 1;
+          if (mergeQueryCount === 3) {
+            confirmMergeEntered();
+            await confirmMergeGate;
+          }
+          return jsonResponse({
+            data: {
+              viewer: { id: 'VIEWER_alice', login: 'alice' },
+              repository: {
+                id: 'REPO_octo', viewerPermission: 'ADMIN', viewerDefaultMergeMethod: 'SQUASH',
+                mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: false,
+                pullRequest: { ...pr, baseRef: { name: 'main', branchProtectionRule: null, rules: { pageInfo: { hasNextPage: false }, nodes: [] } } },
+              },
+            },
+          });
+        }
+        return jsonResponse({ data: { repository: { pullRequest: pr } } });
+      },
+    });
+
+    const cardId = (await rt.tool({ repo: 'octo/repo', pr: 42 })).reply.result.card_id; // mergeQuery #1
+    await rt.click(cardId, 'pr:merge'); // mergeQuery #2 -> opens confirmation #1
+    assert.match(rt.lastCard(cardId).html, /data-ghost-action="pr:merge-confirm:1"/);
+
+    // Click confirm -> enters mergeQuery #3 and pauses while in flight.
+    const confirmPromise = rt.click(cardId, 'pr:merge-confirm:1');
+    await confirmMergeStarted;
+    // Account changes to Bob via auth-changed before Alice's delayed response arrives!
+    channel.onmessage({ data: { type: 'auth-changed' } });
+    releaseConfirmMerge();
+    await confirmPromise;
+
+    assert.equal(mergeWrites.length, 0, 'stale Alice merge policy after auth-changed must never execute PUT /merge');
+    assert.ok(visibleText(rt.lastCard(cardId).html).includes(zhCopy.prMergeChanged));
+  }
+
+  // Scenario A2: auth-changed arrives while pr:merge-confirm's ruleset GET is in flight -> MUST NOT issue PUT /merge.
+  {
+    const mergeWrites = [];
+    let rulesetCount = 0;
+    let releaseConfirmRs;
+    const confirmRsGate = new Promise((resolve) => { releaseConfirmRs = resolve; });
+    let confirmRsEntered;
+    const confirmRsStarted = new Promise((resolve) => { confirmRsEntered = resolve; });
+
+    const pr = {
+      id: 'PR_42', number: 42, title: 'Auth race ruleset', url: 'https://github.com/octo/repo/pull/42',
+      state: 'OPEN', isDraft: false, merged: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+      headRefOid: 'a'.repeat(40), baseRefName: 'main', headRefName: 'feat/rs-race',
+      mergeQueue: null, mergeQueueEntry: null, reviewDecision: 'APPROVED',
+      commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+      reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+    };
+
+    const rt = createPrRuntime({
+      now: () => now,
+      BroadcastChannel: TrackingChannel,
+      async github(request) {
+        if (request.method === 'PUT' && request.url.endsWith('/merge')) {
+          mergeWrites.push(JSON.parse(request.body));
+          return jsonResponse({ merged: true });
+        }
+        if (request.url.endsWith('/rulesets/26112310')) {
+          rulesetCount += 1;
+          if (rulesetCount === 3) {
+            confirmRsEntered();
+            await confirmRsGate;
+          }
+          return { ok: true, status: 200, headers: { etag: '"rs-a"' }, body: JSON.stringify({ id: 26112310, current_user_can_bypass: 'always' }) };
+        }
+        const { query } = JSON.parse(request.body);
+        if (query.includes('viewerDefaultMergeMethod')) {
+          return jsonResponse({
+            data: {
+              viewer: { id: 'VIEWER_alice', login: 'alice' },
+              repository: {
+                id: 'REPO_octo', viewerPermission: 'ADMIN', viewerDefaultMergeMethod: 'SQUASH',
+                mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: false,
+                pullRequest: {
+                  ...pr,
+                  baseRef: { name: 'main', branchProtectionRule: null, rules: { pageInfo: { hasNextPage: false }, nodes: [{ type: 'UPDATE', repositoryRuleset: { databaseId: 26112310 } }] } },
+                },
+              },
+            },
+          });
+        }
+        return jsonResponse({ data: { repository: { pullRequest: pr } } });
+      },
+    });
+
+    const cardId = (await rt.tool({ repo: 'octo/repo', pr: 42 })).reply.result.card_id;
+    await rt.click(cardId, 'pr:merge');
+    const confirmPromise = rt.click(cardId, 'pr:merge-confirm:1');
+    await confirmRsStarted;
+    channel.onmessage({ data: { type: 'auth-changed' } });
+    releaseConfirmRs();
+    await confirmPromise;
+
+    assert.equal(mergeWrites.length, 0, 'stale Alice ruleset bypass after auth-changed must never execute PUT /merge');
+    assert.ok(visibleText(rt.lastCard(cardId).html).includes(zhCopy.prMergeChanged));
+  }
+
+  // Scenario B: auth-changed / /user switch arrives while resolveFreshMergeActor is in flight -> MUST NOT persist stale actor alice.
+  {
+    const syncCalls = [];
+    const { hostApi } = followScheduler();
+    const baseNodeRequest = hostApi.node.request;
+    hostApi.node.request = async (req) => {
+      if (req.method === 'syncAutoMergePolicy') {
+        syncCalls.push(req.params);
+        return { ok: true, result: { ok: true } };
+      }
+      return baseNodeRequest(req);
+    };
+
+    let mergeCalls = 0;
+    let releaseActorMerge;
+    const actorMergeGate = new Promise((resolve) => { releaseActorMerge = resolve; });
+    let actorMergeEntered;
+    const actorMergeStarted = new Promise((resolve) => { actorMergeEntered = resolve; });
+
+    const pr = {
+      id: 'PR_42', number: 42, title: 'Actor race', url: 'https://github.com/octo/repo/pull/42',
+      state: 'OPEN', isDraft: false, merged: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+      headRefOid: 'a'.repeat(40), baseRefName: 'main', headRefName: 'feat/actor-race',
+      mergeQueue: null, mergeQueueEntry: null, reviewDecision: 'APPROVED',
+      commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+      reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+    };
+
+    const rt = createPrRuntime({
+      now: () => now,
+      hostApi,
+      BroadcastChannel: TrackingChannel,
+      kv: { prCard: { autoFollow: true } },
+      async github(request) {
+        if (request.url === 'https://api.github.com/user') {
+          return jsonResponse({ node_id: 'VIEWER_bob', login: 'bob' });
+        }
+        const { query } = JSON.parse(request.body);
+        if (query.trim() === 'query{viewer{login}}') {
+          return jsonResponse({ data: { viewer: { login: 'alice' } } });
+        }
+        if (query.includes('viewerDefaultMergeMethod')) {
+          mergeCalls += 1;
+          if (mergeCalls === 2) {
+            actorMergeEntered();
+            await actorMergeGate;
+          }
+          return jsonResponse({
+            data: {
+              viewer: { id: 'VIEWER_alice', login: 'alice' },
+              repository: {
+                id: 'REPO_octo', viewerPermission: 'ADMIN', viewerDefaultMergeMethod: 'SQUASH',
+                mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: false,
+                pullRequest: { ...pr, baseRef: { name: 'main', branchProtectionRule: null, rules: { pageInfo: { hasNextPage: false }, nodes: [] } } },
+              },
+            },
+          });
+        }
+        return jsonResponse({ data: { repository: { pullRequest: pr } } });
+      },
+    });
+
+    const cardId = (await rt.tool({ repo: 'octo/repo', pr: 42, published: true })).reply.result.card_id;
+    await rt.click(cardId, 'prui:settings');
+    await rt.click(cardId, 'prset:scope:repo');
+
+    const enablePromise = rt.click(cardId, 'prset:readyAction:merge');
+    await actorMergeStarted;
+    // Concurrent /user call observes Bob (bumping authCacheGen) while Alice's PR_MERGE_QUERY is still in flight.
+    await rt.tool({ name: 'get_current_user', args: {} }, 'call_tool');
+    releaseActorMerge();
+    await enablePromise;
+
+    assert.equal(syncCalls.length, 0, 'in-flight auth switch during resolveFreshMergeActor must fail closed instead of writing actor: alice');
+    assert.ok(visibleText(rt.lastCard(cardId).html).includes(zhCopy.prAutoMergeActorUnknown));
+
+    // Scenario C: fetchViewerLogin fallback during draft/ask authorization also fails closed on in-flight auth-changed.
+    let releaseViewerLogin;
+    const viewerLoginGate = new Promise((resolve) => { releaseViewerLogin = resolve; });
+    let viewerLoginEntered;
+    const viewerLoginStarted = new Promise((resolve) => { viewerLoginEntered = resolve; });
+    rt.setGithub(async (request) => {
+      const { query } = JSON.parse(request.body);
+      if (query.trim() === 'query{viewer{login}}') {
+        viewerLoginEntered();
+        await viewerLoginGate;
+        return jsonResponse({ data: { viewer: { login: 'alice' } } });
+      }
+      return jsonResponse({ data: { repository: { pullRequest: pr } } });
+    });
+    const askRes = await rt.tool({ repo: 'octo/repo', head: 'feat/ask-race', base: 'main', session_context: { session_id: 's-ask-race' } });
+    const askId = askRes.reply.result.card_id;
+    await rt.click(askId, 'prui:settings', { sessionId: 's-ask-race' });
+    const askEnablePromise = rt.click(askId, 'prset:readyAction:merge', { sessionId: 's-ask-race' });
+    await viewerLoginStarted;
+    channel.onmessage({ data: { type: 'auth-changed' } });
+    releaseViewerLogin();
+    await askEnablePromise;
+    assert.equal(JSON.parse(rt.files.get(`pr-cards/${askId}.json`)).overrides?.autoMerge, undefined, 'in-flight auth-changed during fetchViewerLogin must fail closed');
+
+    // Scenario D: pendingPublish promotion fails closed if auth-changed fires while publish fetchPrStatus is in flight.
+    let promoteMergeCount = 0;
+    let releasePromoteMerge;
+    const promoteMergeGate = new Promise((resolve) => { releasePromoteMerge = resolve; });
+    let promoteMergeEntered;
+    const promoteMergeStarted = new Promise((resolve) => { promoteMergeEntered = resolve; });
+    rt.setGithub(async (request) => {
+      const { query } = JSON.parse(request.body);
+      if (query.trim() === 'query{viewer{login}}') {
+        return jsonResponse({ data: { viewer: { login: 'alice' } } });
+      }
+      if (query.includes('viewerDefaultMergeMethod')) {
+        promoteMergeCount += 1;
+        if (promoteMergeCount === 1) {
+          promoteMergeEntered();
+          await promoteMergeGate;
+        }
+        return jsonResponse({
+          data: {
+            viewer: { id: 'VIEWER_alice', login: 'alice' },
+            repository: {
+              id: 'REPO_octo', viewerPermission: 'ADMIN', viewerDefaultMergeMethod: 'SQUASH',
+              mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: false,
+              pullRequest: { ...pr, number: 43, id: 'PR_43', baseRef: { name: 'main', branchProtectionRule: null, rules: { pageInfo: { hasNextPage: false }, nodes: [] } } },
+            },
+          },
+        });
+      }
+      return jsonResponse({ data: { repository: { pullRequest: { ...pr, number: 43, id: 'PR_43' } } } });
+    });
+    await rt.click(askId, 'prset:readyAction:merge', { sessionId: 's-ask-race' });
+    assert.equal(JSON.parse(rt.files.get(`pr-cards/${askId}.json`)).overrides?.autoMerge?.pendingPublish, true);
+    const publishPromise = rt.tool({ card_id: askId, pr: 43, published: true, session_context: { session_id: 's-ask-race' } });
+    await promoteMergeStarted;
+    channel.onmessage({ data: { type: 'auth-changed' } });
+    releasePromoteMerge();
+    await publishPromise;
+    assert.equal(syncCalls.some((c) => c.op === 'set-pr' && c.number === 43), false, 'in-flight auth-changed during pendingPublish promotion must not persist set-pr');
+
+    // Scenario E: microtask-boundary auth-changed at every async hop between PR_MERGE_QUERY resolution and syncCardAutoMergePolicy.
+    let authChangedFired = false;
+    const origNodeReq = hostApi.node.request;
+    hostApi.node.request = async (req) => {
+      if (req.method === 'syncAutoMergePolicy' && authChangedFired) {
+        throw new Error('syncAutoMergePolicy invoked after auth-changed had already fired');
+      }
+      return origNodeReq(req);
+    };
+    let blockedHops = 0;
+    for (let hop = 0; hop <= 12; hop += 1) {
+      authChangedFired = false;
+      const beforeSync = syncCalls.length;
+      let mergeCallInHop = 0;
+      const fireAfterHops = (n) => {
+        if (n <= 0) {
+          authChangedFired = true;
+          channel.onmessage({ data: { type: 'auth-changed' } });
+          return;
+        }
+        Promise.resolve().then(() => fireAfterHops(n - 1));
+      };
+      rt.setGithub(async (request) => {
+        const { query } = JSON.parse(request.body);
+        if (query.trim() === 'query{viewer{login}}') {
+          return jsonResponse({ data: { viewer: { login: 'alice' } } });
+        }
+        if (query.includes('viewerDefaultMergeMethod')) {
+          mergeCallInHop += 1;
+          if (mergeCallInHop === 1) {
+            Promise.resolve().then(() => fireAfterHops(hop));
+          }
+          return jsonResponse({
+            data: {
+              viewer: { id: 'VIEWER_alice', login: 'alice' },
+              repository: {
+                id: 'REPO_octo', viewerPermission: 'ADMIN', viewerDefaultMergeMethod: 'SQUASH',
+                mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: false,
+                pullRequest: { ...pr, baseRef: { name: 'main', branchProtectionRule: null, rules: { pageInfo: { hasNextPage: false }, nodes: [] } } },
+              },
+            },
+          });
+        }
+        return jsonResponse({ data: { repository: { pullRequest: pr } } });
+      });
+      await rt.click(cardId, 'prset:readyAction:merge');
+      if (syncCalls.length === beforeSync) {
+        blockedHops += 1;
+      } else {
+        // Post-sync hop succeeded before auth-changed fired; reset back to notify for any remaining hops.
+        authChangedFired = false;
+        await rt.click(cardId, 'prset:readyAction:notify');
+      }
+    }
+    assert.ok(blockedHops >= 8, `expected auth-changed to fail closed across every intermediate async hop (blocked ${blockedHops})`);
+  }
+});
+
+test('freshMergePolicy respects repoCacheGen against concurrent merge 405 invalidation and etagCache enforces monotonic seq ordering', async () => {
+  let now = 1_760_000_000_000;
+
+  // 1) Concurrent pr:merge (freshMergePolicy) vs call_tool merge_pull_request 405 invalidation must not resurrect eligible cache.
+  {
+    let branchLocked = false;
+    let mergeQueryCount = 0;
+    let releaseFreshMerge;
+    const freshMergeGate = new Promise((resolve) => { releaseFreshMerge = resolve; });
+    let freshMergeEntered;
+    const freshMergeStarted = new Promise((resolve) => { freshMergeEntered = resolve; });
+
+    const pr = {
+      id: 'PR_42', number: 42, title: '405 race', url: 'https://github.com/octo/repo/pull/42',
+      state: 'OPEN', isDraft: false, merged: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+      headRefOid: 'a'.repeat(40), baseRefName: 'main', headRefName: 'feat/405',
+      mergeQueue: null, mergeQueueEntry: null, reviewDecision: 'APPROVED',
+      commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+      reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+    };
+
+    const rt = createPrRuntime({
+      now: () => now,
+      async github(request) {
+        if (request.method === 'PUT' && request.url.endsWith('/merge')) {
+          return jsonResponse({ message: 'Pull Request is not mergeable' }, 405);
+        }
+        const { query } = JSON.parse(request.body);
+        if (query.includes('viewerDefaultMergeMethod')) {
+          mergeQueryCount += 1;
+          if (mergeQueryCount === 2) {
+            freshMergeEntered();
+            await freshMergeGate;
+            // Delayed response from before the branch lock returns eligible!
+            return jsonResponse({
+              data: {
+                viewer: { id: 'VIEWER_alice', login: 'alice' },
+                repository: {
+                  id: 'REPO_octo', viewerPermission: 'ADMIN', viewerDefaultMergeMethod: 'SQUASH',
+                  mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: false,
+                  pullRequest: { ...pr, baseRef: { name: 'main', branchProtectionRule: null, rules: { pageInfo: { hasNextPage: false }, nodes: [] } } },
+                },
+              },
+            });
+          }
+          return jsonResponse({
+            data: {
+              viewer: { id: 'VIEWER_alice', login: 'alice' },
+              repository: {
+                id: 'REPO_octo', viewerPermission: 'ADMIN', viewerDefaultMergeMethod: 'SQUASH',
+                mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: false,
+                pullRequest: {
+                  ...pr,
+                  baseRef: {
+                    name: 'main',
+                    branchProtectionRule: branchLocked ? { restrictsPushes: false, lockBranch: true } : null,
+                    rules: { pageInfo: { hasNextPage: false }, nodes: [] },
+                  },
+                },
+              },
+            },
+          });
+        }
+        return jsonResponse({ data: { repository: { pullRequest: { ...pr, mergeStateStatus: branchLocked ? 'BLOCKED' : 'CLEAN' } } } });
+      },
+    });
+
+    const cardId = (await rt.tool({ repo: 'octo/repo', pr: 42 })).reply.result.card_id; // mergeQuery #1
+    const clickPromise = rt.click(cardId, 'pr:merge'); // mergeQuery #2 (freshMergePolicy: true)
+    await freshMergeStarted;
+
+    // Lock branch and trigger HTTP 405 via merge_pull_request -> invalidates repo merge caches & bumps repoCacheGen!
+    branchLocked = true;
+    await rt.tool({ name: 'merge_pull_request', args: { owner: 'octo', repo: 'repo', pr_number: 42 } }, 'call_tool');
+
+    // Release delayed pre-lock fresh response; it must NOT repopulate prMergePolicyCache with eligible!
+    releaseFreshMerge();
+    await clickPromise;
+    assert.equal(rt.context.prMergePolicyCache.has('octo/repo\0main'), false, 'freshMergePolicy started before 405 invalidation must not repopulate policy cache');
+
+    // Next passive pr_card must observe locked branch (not cached eligible).
+    await rt.tool({ card_id: cardId });
+    assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="pr:merge"/);
+    assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-pr-merge-ready=/);
+
+    // Same repoCacheGen guard holds for freshMergePolicy ruleset bypass lookups.
+    let releaseFreshRs;
+    const freshRsGate = new Promise((resolve) => { releaseFreshRs = resolve; });
+    let freshRsEntered;
+    const freshRsStarted = new Promise((resolve) => { freshRsEntered = resolve; });
+    rt.setGithub(async (request) => {
+      if (request.url.endsWith('/rulesets/99')) {
+        freshRsEntered();
+        await freshRsGate;
+        return { ok: true, status: 200, headers: { etag: '"rs-99"' }, body: JSON.stringify({ id: 99, current_user_can_bypass: 'always' }) };
+      }
+      return jsonResponse({}, 500);
+    });
+    const pFreshRs = rt.context.canBypassSingleUpdateRuleset({ owner: 'octo', name: 'repo' }, 99, 'rs-fresh', true);
+    await freshRsStarted;
+    rt.context.invalidateRepoMergeCaches('octo/repo');
+    releaseFreshRs();
+    await pFreshRs;
+    assert.equal(rt.context.prRulesetBypassCache.has('octo/repo\u000099'), false, 'fresh ruleset lookup started before repo invalidation must not repopulate bypass cache');
+  }
+
+  // 2) Delayed older ruleset response ('always') must not overwrite newer fresh etagCache ('never') and resurrect it on 304 after 61s.
+  {
+    let rulesetCalls = 0;
+    let releaseOldRs;
+    const oldRsGate = new Promise((resolve) => { releaseOldRs = resolve; });
+    let oldRsEntered;
+    const oldRsStarted = new Promise((resolve) => { oldRsEntered = resolve; });
+
+    const pr = {
+      id: 'PR_42', number: 42, title: 'ETag seq race', url: 'https://github.com/octo/repo/pull/42',
+      state: 'OPEN', isDraft: false, merged: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+      headRefOid: 'a'.repeat(40), baseRefName: 'main', headRefName: 'feat/etag-seq',
+      mergeQueue: null, mergeQueueEntry: null, reviewDecision: 'APPROVED',
+      commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+      reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+    };
+
+    const rt = createPrRuntime({
+      now: () => now,
+      async github(request) {
+        if (request.url === 'https://api.github.com/repos/octo/repo/rulesets/26112310') {
+          rulesetCalls += 1;
+          if (rulesetCalls === 1) {
+            oldRsEntered();
+            await oldRsGate;
+            return { ok: true, status: 200, headers: { etag: '"rs-old"' }, body: JSON.stringify({ id: 26112310, current_user_can_bypass: 'always' }) };
+          }
+          if (request.headers['If-None-Match'] === '"rs-new"') {
+            return { ok: true, status: 304, headers: { etag: '"rs-new"' }, body: '' };
+          }
+          return { ok: true, status: 200, headers: { etag: '"rs-new"' }, body: JSON.stringify({ id: 26112310, current_user_can_bypass: 'never' }) };
+        }
+        const { query } = JSON.parse(request.body);
+        if (query.includes('viewerDefaultMergeMethod')) {
+          return jsonResponse({
+            data: {
+              viewer: { id: 'VIEWER_alice', login: 'alice' },
+              repository: {
+                id: 'REPO_octo', viewerPermission: 'ADMIN', viewerDefaultMergeMethod: 'SQUASH',
+                mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: false,
+                pullRequest: {
+                  ...pr,
+                  baseRef: { name: 'main', branchProtectionRule: null, rules: { pageInfo: { hasNextPage: false }, nodes: [{ type: 'UPDATE', repositoryRuleset: { databaseId: 26112310 } }] } },
+                },
+              },
+            },
+          });
+        }
+        return jsonResponse({ data: { repository: { pullRequest: pr } } });
+      },
+    });
+
+    const pSlow = rt.context.fetchPrStatus('octo/repo', 42, 'slow-etag');
+    await oldRsStarted;
+    const freshRes = await rt.context.fetchPrStatus('octo/repo', 42, 'fresh-etag', { freshMergePolicy: true });
+    assert.equal(freshRes.pr.mergeEligible, false);
+
+    releaseOldRs();
+    await pSlow;
+    const cachedEtag = rt.context.etagCache.get('https://api.github.com/repos/octo/repo/rulesets/26112310');
+    assert.equal(cachedEtag?.etag, '"rs-new"', 'delayed older ruleset response must not overwrite newer etagCache entry');
+    assert.equal(cachedEtag?.data?.current_user_can_bypass, 'never');
+
+    // After 60s negative TTL expires, 304 revalidation must keep 'never' (never resurrect 'always').
+    now += 61_000;
+    const afterTtl = await rt.context.fetchPrStatus('octo/repo', 42, 'after-ttl');
+    assert.equal(afterTtl.pr.mergeEligible, false, '304 revalidation after 61s must not resurrect overwritten always body');
+  }
+});
