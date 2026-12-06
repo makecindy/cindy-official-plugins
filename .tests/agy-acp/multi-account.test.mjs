@@ -204,14 +204,16 @@ process.stdin.on('data', (chunk) => {
         send({ id, error: { code: -32603, message: 'Internal error: isolation check unavailable' } });
         continue;
       }
-      const tok = readToken();
-      if (!tok) {
-        send({ id, error: { code: -32000, message: 'Authentication required' } });
-      } else {
-        logSignedIn(tok);
-        send({ id, result: method === 'session/list' ? { sessions: [] }
-          : { _meta: { antigravity: { tier: { name: tok.tier_display_name || 'Google AI Pro' } } } } });
-      }
+      afterGate(process.env.FAKE_STATUS_GATE, () => {
+        const tok = readToken();
+        if (!tok) {
+          send({ id, error: { code: -32000, message: 'Authentication required' } });
+        } else {
+          logSignedIn(tok);
+          send({ id, result: method === 'session/list' ? { sessions: [] }
+            : { _meta: { antigravity: { tier: { name: tok.tier_display_name || 'Google AI Pro' } } } } });
+        }
+      });
     } else if (method === 'session/new') {
       const tok = readToken();
       if (process.env.FAKE_SESSION_NEW_ERROR) {
@@ -523,6 +525,58 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
       } finally { await worker.close(); }
     }
   });
+
+  for (const scenario of ['after usage deadline', 'late signed-in', 'late signed-out']) {
+    test('default status completes ' + scenario, async t => {
+      const fx = makeMultiFixture(t);
+      const gate = path.join(fx.dir, 'status-gate');
+      const clock = path.join(fx.dir, 'clock');
+      const preload = path.join(fx.dir, 'deadlines.cjs');
+      const start = Date.now();
+      fs.writeFileSync(clock, String(start));
+      fs.writeFileSync(preload, `const timer = global.setTimeout;
+        Date.now = () => Number(require('node:fs').readFileSync(process.env.TEST_CLOCK, 'utf8'));
+        global.setTimeout = (fn, ms, ...args) => {
+          if (require('node:fs').existsSync(process.env.FAKE_STATUS_GATE)) {
+            if (ms === 10000) ms = 200;
+            if (ms === 20000) ms = ${scenario === 'after usage deadline' ? 10000 : 1500};
+          }
+          return timer(fn, ms, ...args);
+        };`);
+      fs.writeFileSync(gate, '');
+      const signedIn = scenario !== 'late signed-out';
+      if (signedIn) fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ id_token_email: 'default@example.test' }));
+      const worker = startWorker({ ...fx.env, TEST_CLOCK: clock, FAKE_STATUS_GATE: gate,
+        NODE_OPTIONS: '--require "' + preload.split(path.sep).join('/') + '"' });
+      t.after(() => worker.close());
+      const status = () => worker.call('accountStatus', {}).then(reply => reply.result);
+      const usage = () => worker.call('usage', {}).then(reply => reply.result);
+      const pending = status();
+      assert.equal(await usage(), null);
+      await waitFor(() => fs.existsSync(gate + '.entered'));
+      assert.equal(fs.existsSync(fx.usageLog), false);
+      if (scenario === 'after usage deadline') {
+        fs.rmSync(gate);
+        assert.equal((await pending).state, 'signed-in');
+        assert.ok((await usage())?.windows.length, 'a slow status never starts quota backoff');
+        return;
+      }
+      assert.equal(await pending, null);
+      // The first minute of backoff expires while the original ACP request is still live.
+      fs.writeFileSync(clock, String(start + 60_001));
+      assert.equal(await status(), null);
+      assert.equal(fs.readFileSync(fx.launchLog, 'utf8').trim().split('\n').length, 1);
+      fs.rmSync(gate);
+      const retryFile = path.join(fx.env.XDG_CONFIG_HOME, 'cindy-antigravity-acp', 'status-retry.json');
+      await waitFor(() => signedIn ? !fs.existsSync(retryFile) : JSON.parse(fs.readFileSync(retryFile)).signedOut);
+      if (signedIn) {
+        assert.ok((await usage())?.windows.length);
+      } else {
+        assert.deepEqual(await status(), { state: 'signed-out' });
+        assert.equal(JSON.parse(fs.readFileSync(retryFile)).delay, 60_000, 'one failure per probe');
+      }
+    });
+  }
 
   test('standalone status retries after expiry and detects an external sign-in', async t => {
     const fx = makeMultiFixture(t);

@@ -221,9 +221,9 @@ function defaultAccountRetry(filename) {
   }
   return {
     current() { return retry && Date.now() < retry.until ? retry : null; },
-    fail(signedOut = false) {
-      const delay = Math.min(MAX_RETRY_MS, retry ? retry.delay * 2 : MIN_RETRY_MS);
+    fail(signedOut = false, delay = Math.min(MAX_RETRY_MS, retry ? retry.delay * 2 : MIN_RETRY_MS)) {
       save({ delay, until: Date.now() + delay, ...(signedOut ? { signedOut } : {}) });
+      return delay;
     },
     reset() { save(null); },
   };

@@ -241,12 +241,8 @@ const handlers = {
         if (!accountDir) {
           // The provider page can request status and usage concurrently. Share its silent ACP
           // check and leave time for the 12-second /usage within the host's request deadline.
-          const status = await withDeadline(handlers.accountStatus(params), 10000, undefined);
+          const status = await withDeadline(handlers.accountStatus(params), 10000, null);
           if (usageReads.get(key) !== read) return null;
-          if (status === undefined) {
-            defaultUsageRetry.fail();
-            return null;
-          }
           // A verification check already ran /usage for this status read.
           if (status?.state !== 'signed-in' || status.verification) return null;
         }
@@ -295,10 +291,9 @@ const handlers = {
         ...(fallbackPlan ? { fallbackPlan } : {}),
       };
       const probe = verificationUrls.has(key) ? probeVerification(key, accountDir) : null;
+      let timeoutDelay;
       const check = Promise.all([account.accountStatus(statusParams, options), probe])
-        .then(([result]) => result, () => null);
-      const bounded = accountDir ? check : withDeadline(check, ACCOUNT_STATUS_DEADLINE_MS, null);
-      read = bounded
+        .then(([result]) => result, () => null)
         .then((result) => {
           if (accountStatusReads.get(key) !== read) return null;
           if (accountDir) {
@@ -314,7 +309,7 @@ const handlers = {
             defaultStatusRetry.reset();
           } else {
             const signedOut = result?.state === 'signed-out';
-            defaultStatusRetry.fail(signedOut);
+            defaultStatusRetry.fail(signedOut, timeoutDelay);
             if (signedOut) rememberedPlans.delete('');
           }
           if (result && result.state === 'signed-out') verificationUrls.delete(key);
@@ -324,6 +319,13 @@ const handlers = {
         .finally(() => {
           if (accountStatusReads.get(key) === read) accountStatusReads.delete(key);
         });
+      // Keep the shared entry until ACP settles. The RPC can time out first,
+      // and a recycled worker still needs a retry delay for the unanswered probe.
+      read = accountDir ? check : withDeadline(check, ACCOUNT_STATUS_DEADLINE_MS, undefined).then(result => {
+        if (result !== undefined) return result;
+        if (accountStatusReads.get(key) === read) timeoutDelay = defaultStatusRetry.fail();
+        return null;
+      });
       accountStatusReads.set(key, read);
     }
     return accountDir ? withDeadline(read, ACCOUNT_STATUS_DEADLINE_MS, null) : read;
