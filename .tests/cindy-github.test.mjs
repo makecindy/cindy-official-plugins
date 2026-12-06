@@ -12185,3 +12185,27 @@ test('call_tool surfaces untruncated SAML SSO 403 guidance, partial-results noti
     assert.match(res.message, /No permission for this operation \(HTTP 403\)/);
   }
 });
+
+test('GraphQL partial data retains SAML SSO guidance without treating the operation as rejected', async () => {
+  const query = 'query { viewer { login } repository(owner: "acme-corp", name: "ios") { id } }';
+  const data = { viewer: { login: 'octocat' }, repository: null };
+  const rt = createRuntime({
+    locale: 'en',
+    github: async () => jsonResponse({
+      data,
+      errors: [{
+        type: 'FORBIDDEN',
+        message: "Resource protected by organization SAML enforcement. The 'acme-corp' organization has enabled or enforced SAML SSO.",
+      }],
+    }),
+  });
+
+  const response = await rt.tool('call_tool', { name: 'graphql', args: { query } });
+  assert.equal(response.ok, false);
+  assert.match(response.message, /SAML_SSO_REQUIRED/);
+  assert.match(response.message, /organization:"acme-corp"/);
+
+  const result = await rt.context.gql(query, {});
+  assert.equal(result.rejected, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.data)), data);
+});

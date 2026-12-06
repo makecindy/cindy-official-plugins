@@ -1832,7 +1832,7 @@ async function gql(query, variables, callId) {
       return kind === 'RATE_LIMITED' || kind === 'RATE_LIMIT' || code === 'graphql_rate_limit' ||
         /rate limit/i.test(String(e.message || ''));
     });
-    var samlGql = !hasData && d.errors.some(function (e) {
+    var samlGql = d.errors.some(function (e) {
       if (!e || typeof e !== 'object') return false;
       var msg = String(e.message || '');
       var kind = String(e.type || (e.extensions && e.extensions.code) || '').toUpperCase();
