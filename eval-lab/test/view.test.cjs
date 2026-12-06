@@ -5,7 +5,42 @@ const {chromium}=require(path.join(runtime,'node_modules/playwright-core'));
 test('real view: banks, model matrix, author calibration, history export, mobile themes',async()=>{
  const server=http.createServer(async(req,res)=>{const rel=req.url==='/'?'main-view.html':req.url.slice(1);try{res.setHeader('Content-Type',rel.endsWith('.js')?'text/javascript':rel.endsWith('.css')?'text/css':'text/html');res.end(await fs.readFile(path.join(ROOT,rel)));}catch{res.statusCode=404;res.end();}});await new Promise(r=>server.listen(0,'127.0.0.1',r));
  const browser=await chromium.launch({executablePath:path.join(runtime,'chromium_headless_shell-1228/chrome-headless-shell-mac-arm64/chrome-headless-shell'),headless:true});
- try{const page=await browser.newPage({viewport:{width:1100,height:980}}),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.addInitScript({path:path.join(ROOT,'dev/preview-fixture.js')});await page.goto('http://127.0.0.1:'+server.address().port);await page.waitForFunction(()=>modelsLoaded);assert.equal(await page.locator('#start').isDisabled(),true);assert.equal(await page.locator('#pick-root').isVisible(),false);
+ try{
+ for(const picker of ['page','host']){
+  const emptyPage=await browser.newPage();
+  await emptyPage.addInitScript({path:path.join(ROOT,'dev/preview-fixture.js')});
+  await emptyPage.goto('http://127.0.0.1:'+server.address().port);
+  await emptyPage.waitForFunction(()=>modelsLoaded&&!refreshing);
+  await emptyPage.evaluate(async()=>{__previewState.models=[];await refresh();});
+  const add=emptyPage.locator('[data-add-model]:visible');
+  assert.equal(await add.count(),0,'empty catalog without a picker');
+  await emptyPage.evaluate(async picker=>{
+   const model={model:'first-acp',label:'First ACP',harness:'acp',provider:'acp-plugin:fixture',efforts:['high'],defaultEffort:'high',custom:true};
+   const route={agentKind:model.harness,providerId:model.provider,model:model.model,effort:'high'};
+   window.__cancelPick=true;
+   const post=channel.postMessage.bind(channel);
+   channel.postMessage=message=>{
+    if(message.action!=='add_picked_model')return post(message);
+    const valid=picker==='host'?message.args.route===undefined:message.args.route?.model===model.model;
+    const result=window.__cancelPick?{cancelled:true}:{model,effort:'high',fast:false};
+    if(valid&&!result.cancelled)__previewState.models=[model];
+    channel.onmessage({data:{type:'response',id:message.id,ok:valid,result,message:'Unexpected picker route'}});
+   };
+   if(picker==='page')window.cindyUI={pickModel:async()=>window.__cancelPick?{ok:false,errorCode:'CANCELLED'}:{ok:true,route}};
+   else __previewState.canPickModel=true;
+   await refresh();
+  },picker);
+  assert.equal(await add.count(),1,picker+' picker with no catalog entries');
+  await add.click();
+  await emptyPage.waitForFunction(()=>!document.querySelector('[data-add-model][aria-busy=true]'));
+  assert.equal(await emptyPage.locator('.pick').count(),0,picker+' cancellation');
+  assert.equal(await add.count(),1);
+  await emptyPage.evaluate(()=>{window.__cancelPick=false;});
+  await add.click();
+  await emptyPage.locator('.pick').getByText('First ACP',{exact:true}).waitFor();
+  await emptyPage.close();
+ }
+ const page=await browser.newPage({viewport:{width:1100,height:980}}),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.addInitScript({path:path.join(ROOT,'dev/preview-fixture.js')});await page.goto('http://127.0.0.1:'+server.address().port);await page.waitForFunction(()=>modelsLoaded);assert.equal(await page.locator('#start').isDisabled(),true);assert.equal(await page.locator('#pick-root').isVisible(),false);
  await page.waitForFunction(()=>!refreshing);await page.evaluate(async()=>{__previewState.author={status:'failed',error:'invalid draft'};await refresh();});assert.match(await page.locator('#status').textContent(),/出题未完成.*invalid draft/);await page.evaluate(()=>{__previewState.author=null;});
  await page.evaluate(()=>{state.job={status:'running',phase:'permission',finished:0,total:7,message:'需要授权',items:[{question:'audio@v2',model:'Luna',effort:'high',status:'pending'}]};renderJob();});
  assert.match(await page.locator('#job-state').textContent(),/等待授权/);assert.equal(await page.locator('#allow-write').isVisible(),true);

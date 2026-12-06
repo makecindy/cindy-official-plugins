@@ -70,6 +70,7 @@ test('default bank display and export title follow locale without translating us
   const elements=new Map(),calls=[],$=id=>{if(!elements.has(id))elements.set(id,{});return elements.get(id);};let exportAction;
   const context={$,refreshing:false,state:{models:[]},bankId:'default',modelStamp:'[]',picks:new Map(),tr:t=>translate(locale,t),esc:String,summary(){},history(){},renderJob(){},message(){},renderModels(){},historyBankId:'default',standingsRows:[],standingsQuestions:[],scoreMode:'latest',bind:(id,fn)=>{exportAction=fn;},rpc:async(action,args)=>{calls.push({action,args});return action==='status'?{banks:[{id:'default',name:'Cindy 实战题库',questions:[]},{id:'imported:user',name:'Cindy 实战题库',questions:[]},{id:'custom',name:'私人题库',error:'私人题库清单损坏，请恢复题库清单或联系维护者；已有题目和成绩保留。',questions:[]}],models:[],drafts:[],runs:[]}:{saved:true};}};
   context.bank=()=>context.state.banks.find(b=>b.id===context.bankId);
+  context.modelPicker=()=> 'catalog';
   vm.runInNewContext(code.slice(code.indexOf('async function refresh(){'),code.indexOf('\nfunction bind(')),context);await context.refresh();
   const expected=locale==='zh-CN'?'Cindy 实战题库':'Cindy Practical Evaluation Bank';
   assert.equal(context.state.banks[0].name,expected);assert.equal(context.state.banks[1].name,'Cindy 实战题库');
@@ -88,6 +89,7 @@ test('pending Host locale keeps dynamic bank and export consistent with static p
   const $=id=>{if(!elements.has(id))elements.set(id,{});return elements.get(id);};
   const context={window:{},fetch:()=>new Promise((resolve,reject)=>{finish=()=>locale==='error'?reject(Error('offline')):resolve({json:async()=>({context:{locale}})});}),NodeFilter:{SHOW_TEXT:4},document:{documentElement:{lang:'zh-CN'},body:{},querySelectorAll:()=>[],createTreeWalker:()=>{let first=true;return {currentNode:label,nextNode(){if(!first)return false;first=false;return true;}};}},$,refreshing:false,state:{models:[]},bankId:'default',modelStamp:'[]',picks:new Map(),esc:String,summary(){},history(){},renderJob(){},message(){},renderModels(){},historyBankId:'default',standingsRows:[],standingsQuestions:[],scoreMode:'latest',bind:(id,fn)=>{exportAction=fn;},rpc:async(action,args)=>{calls.push({action,args});return action==='status'?{banks:[{id:'default',name:'Cindy 实战题库',questions:[]}],models:[],drafts:[],runs:[]}:{saved:true};}};
   vm.runInNewContext(i18n,context);context.tr=t=>context.window.evalTranslate(t);context.bank=()=>context.state.banks[0];
+  context.modelPicker=()=> 'catalog';
   vm.runInNewContext(view.slice(view.indexOf('async function refresh(){'),view.indexOf('\nfunction bind(')),context);
   vm.runInNewContext(view.match(/^bind\('#export'.*$/m)[0],context);
   for(let i=0;i<2;i++){await context.refresh();await exportAction();assert.equal(context.state.banks[0].name,'Cindy 实战题库');assert.equal(calls.at(-1).args.standings.title,'Cindy 实战题库');assert.equal(context.tr('开始测试'),label.textContent);}
@@ -112,6 +114,7 @@ test('refresh preserves the selected eligible draft and falls back when it disap
  let drafts=[{checkId:'first',id:'a',revision:'v1',passed:true},{checkId:'second',id:'b',revision:'v1',passed:true}];
  const context={$,refreshing:false,state:{models:[]},bankId:'default',modelStamp:'[]',picks:new Map(),tr:x=>x,esc:String,summary(){},history(){},renderJob(){},renderModels(){},message(){},rpc:async()=>({banks:[],models:[],drafts,runs:[]})};
  context.bank=()=>context.state.banks[0];
+ context.modelPicker=()=> 'catalog';
  vm.runInNewContext(code.slice(code.indexOf('async function refresh(){'),code.indexOf('\nfunction bind(')),context);
  await context.refresh();assert.equal($('#check-id').value,'first');$('#check-id').value='second';
  await context.refresh();assert.equal($('#check-id').value,'second');

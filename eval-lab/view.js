@@ -41,7 +41,7 @@ function pickRow(p,i){
  const badge=i===0?`<span class="badge" title="${esc(tr('评测主任务用这个模型协调，作答仍按各自配置。'))}">${esc(tr('主任务'))}</span>`:'';
  return `<li class="pick${m?'':' is-unavailable'}${m&&!validEfforts(p,m).length?' needs-effort':''}" data-key="${esc(key)}"><span class="pick-mark" aria-hidden="true">${esc(monogram(label))}</span><div class="pick-body"><div class="pick-title"><strong title="${esc(label)}">${esc(label)}</strong>${badge}</div><div class="pick-source">${source}</div>${options}</div><div class="pick-actions">${i>0?`<button type="button" class="icon-button promote" data-act="primary" data-i="${i}" data-k="${k('primary')}" title="${esc(tr('设为主任务模型'))}" aria-label="${esc(tr('设为主任务模型')+' · '+label)}">${ICON.top}</button>`:''}<button type="button" class="icon-button" data-act="remove" data-i="${i}" data-remove="${i}" data-k="${k('remove')}" title="${esc(tr('移除'))}" aria-label="${esc(tr('移除')+' '+label)}">${ICON.close}</button></div></li>`;
 }
-function emptyState(){const none=modelsLoaded&&!state.models.length;return `<li class="pick-empty"><span class="empty-mark">${ICON.compare}</span><strong>${esc(tr(none?'还没有可用的模型':'挑几个模型来比一比'))}</strong><p class="hint">${esc(tr(none?'暂无可用模型，请先在 Cindy 中连接模型来源。':'每个模型可以选多个思考强度，分别计分。'))}</p>${none?'':`<button type="button" class="primary small add-cta" data-add-model><span class="plus" aria-hidden="true">+</span><span>${esc(tr('添加模型'))}</span></button>`}</li>`;}
+function emptyState(){const none=modelsLoaded&&!state.models.length&&modelPicker()==='catalog';return `<li class="pick-empty"><span class="empty-mark">${ICON.compare}</span><strong>${esc(tr(none?'还没有可用的模型':'挑几个模型来比一比'))}</strong><p class="hint">${esc(tr(none?'暂无可用模型，请先在 Cindy 中连接模型来源。':'每个模型可以选多个思考强度，分别计分。'))}</p>${none?'':`<button type="button" class="primary small add-cta" data-add-model><span class="plus" aria-hidden="true">+</span><span>${esc(tr('添加模型'))}</span></button>`}</li>`;}
 function renderModels(){
  const focused=document.activeElement?.dataset?.k,addFocused=document.activeElement?.hasAttribute?.('data-add-model');
  $('#models').innerHTML=picks.length?picks.map(pickRow).join(''):emptyState();$('#add-model').hidden=!picks.length;
@@ -82,6 +82,7 @@ function setBulk(e){
  savePicks();renderModels();if(missed.length)notify(tr('{names} 不支持「{effort}」，保持原选择',{names:missed.join('、'),effort:effortLabel(null,e)}));
 }
 // Cindy's own picker answers with one route; the plugin maps it to a verified local source before listing it.
+function modelPicker(){return typeof window.cindyUI?.pickModel==='function'?'page':state.canPickModel?'host':'catalog';}
 async function addRoute(route){
  if(!route||typeof route!=='object')throw Error('未获取到有效模型配置');
  if(route.agentDeviceId)throw Error('评测工坊只能使用这台电脑上的模型，请选择本机来源。');
@@ -96,8 +97,9 @@ async function acceptPicked(r){
 }
 const nextFrame=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
 async function addModel(anchor){
- if(typeof window.cindyUI?.pickModel!=='function'){
-  if(!state.canPickModel){openBrowser();return;}
+ const picker=modelPicker();
+ if(picker==='catalog'){openBrowser();return;}
+ if(picker==='host'){
   const r=await rpc('add_picked_model');if(r?.cancelled)return;await acceptPicked(r);return;
  }
  // Cindy closes its picker when the page scrolls or the anchor is clipped, so settle the button in view first.
@@ -203,7 +205,7 @@ function renderJob(){
 
 async function refresh(){if(refreshing)return;refreshing=true;try{const s=await rpc('status');state={...state,...s};state.banks=(s.banks||[{id:'default',questions:s.bank?.questions||[]}]).map(b=>b.id==='default'?{...b,get name(){return tr('Cindy 实战题库');}}:b.id.startsWith('official:')?{...b,label:b.name,get name(){return tr(this.label);}}:b.id==='custom'&&b.error?{...b,get name(){return tr('私人题库');}}:b);if(!bank())bankId=state.banks[0]?.id||'default';renderBankSelector();$('#bank-description').textContent=bank()?.error?tr(bank().error):`${bank()?.questions.length||0} ${tr('道题')} · ${tr(bank()?.description||'自主查错，独立验收')}`;
  // New runs can change the recently tested shortcuts, so their count joins the catalog stamp.
- const stamp=JSON.stringify([state.models,state.permissionModes,state.runs?.length||0]);modelsLoaded=!state.modelError;if(stamp!==modelStamp){modelStamp=stamp;renderModels();}summary();history();renderJob();$('#model-note').textContent=tr(state.modelError||'模型来自 Cindy 已连接的来源，读取不产生模型费用。');
+ modelsLoaded=!state.modelError;const stamp=JSON.stringify([state.models,modelsLoaded,modelPicker(),state.permissionModes,state.runs?.length||0]);if(stamp!==modelStamp){modelStamp=stamp;renderModels();}summary();history();renderJob();$('#model-note').textContent=tr(state.modelError||'模型来自 Cindy 已连接的来源，读取不产生模型费用。');
  $('#setup-state').textContent=tr(s.automaticRoot?'资料保存在插件默认位置，无需选择目录。':'正在使用你选择的保存位置。');if(!$('#bank-url').value)$('#bank-url').value=s.indexUrl||'';
  const selectedCheckId=$('#check-id').value;$('#check-id').innerHTML=state.drafts.map(d=>`<option value="${esc(d.checkId)}" ${d.passed?'':'disabled'}>${esc(d.id)} · ${esc(d.revision)} ${d.passed?'✓':tr('校准未通过')}</option>`).join('');$('#freeze-section').hidden=!state.drafts.length;$('#freeze').disabled=!state.drafts.some(d=>d.passed);const passed=state.drafts.find(d=>d.passed&&d.checkId===selectedCheckId)||state.drafts.find(d=>d.passed);$('#check-id').value=passed?.checkId||'';
  $('#sync-state').textContent=tr('进度自动更新');
