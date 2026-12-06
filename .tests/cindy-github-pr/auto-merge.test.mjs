@@ -18,7 +18,7 @@ import {
   shouldBypassProbeForAutoMerge,
   verifyLivePrMergeTarget,
 } from '../../cindy-github/skills/pr/scripts/lib/auto-merge.mjs';
-import { AUTO_MERGE_QUIET_SETTLE_MS } from '../../cindy-github/skills/pr/scripts/lib/follow-pacing.mjs';
+import { AUTO_MERGE_QUIET_SETTLE_MS, CHECK_COMPLETION_GRACE_MS } from '../../cindy-github/skills/pr/scripts/lib/follow-pacing.mjs';
 import { runGate, stateFilePath } from '../../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs';
 
 const require = createRequire(import.meta.url);
@@ -1207,6 +1207,109 @@ test('3-way readyAction policy cascades pr > repo > global, stays fail-closed fo
   }
 });
 
+test('auto-merge blocks on unhandled human comments/replies, bot review bodies, Codex findings, and requested reviewer bots', async () => {
+  const dir = makeTempDir();
+  const fakeSnapPath = path.join(dir, 'fake-snap.mjs');
+  fs.writeFileSync(fakeSnapPath, '// placeholder\n', 'utf8');
+  try {
+    // 1) Unit eligibility checks: requestedReviewerBots, Codex unresolved findings, CHANGES_REQUESTED on head, hasBlockingRemarks.
+    const clean = makeReadySnapshot();
+    assert.equal(isSnapshotEligibleForAutoMerge(clean, { open: false, autoMergeOpen: false }), true);
+    assert.equal(isSnapshotEligibleForAutoMerge({ ...clean, requestedReviewerBots: ['copilot-pull-request-reviewer'] }, { open: false, autoMergeOpen: false }), false);
+    assert.equal(isSnapshotEligibleForAutoMerge({
+      ...clean,
+      reviews: [{ id: 'R1', author: 'alice', authorIsBot: false, state: 'CHANGES_REQUESTED', body: 'fix', commitOid: SHA_A, submittedAt: '2026-11-28T00:01:00Z' }],
+    }, { open: false, autoMergeOpen: false }), false);
+    assert.equal(isSnapshotEligibleForAutoMerge({
+      ...clean,
+      comments: [{
+        id: 'C1',
+        author: 'chatgpt-codex-connector',
+        authorIsBot: true,
+        createdAt: '2026-11-28T00:01:00Z',
+        updatedAt: '2026-11-28T00:01:00Z',
+        body: `<!-- codex-review-state:v1 {"code_review":{"commit_sha":"${SHA_A}","has_any_findings":true,"has_unresolved_findings":true,"status":"completed"}} -->`,
+      }],
+    }, { open: false, autoMergeOpen: false }), false);
+    assert.equal(isSnapshotEligibleForAutoMerge(clean, { open: false, autoMergeOpen: false }, { hasBlockingRemarks: true }), false);
+
+    // 2) Integration in runGate: human top-level comment, human reply in resolved thread, and bot COMMENTED review body
+    //    must all block auto-merge and wake the agent even when verdict === READY and open threads === 0.
+    followNode.updateAutoMergePolicyFile(
+      { op: 'set-repo', repo: 'octo/review-guard', actor: 'dash', authorizedAt: 1000 },
+      dir,
+    );
+    const T0 = Date.UTC(2026, 10, 28, 12, 0, 0);
+    const cases = [
+      ['human top-level comment', 1, {
+        comments: [{ id: 'HC1', author: 'teammate', authorIsBot: false, body: 'Hold on, please also guard the timeout path.', createdAt: new Date(T0 + 10_000).toISOString(), updatedAt: new Date(T0 + 10_000).toISOString(), url: 'https://gh/HC1' }],
+      }],
+      ['human reply inside already-resolved thread', 2, {
+        reviewThreads: {
+          totalCount: 1, activeUnresolvedCount: 0, outdatedUnresolvedCount: 0, rawUnresolvedCount: 0, truncated: false,
+          nodes: [{
+            id: 'T-res', isResolved: true, isOutdated: false, path: 'src/a.js',
+            comments: [{ id: 'HTC1', author: 'teammate', authorIsBot: false, body: 'Wait, this still reproduces on Windows!', createdAt: new Date(T0 + 10_000).toISOString(), updatedAt: new Date(T0 + 10_000).toISOString(), url: 'https://gh/HTC1' }],
+          }],
+        },
+      }],
+      ['bot COMMENTED review body without inline threads', 3, {
+        reviews: [{ id: 'BR1', author: 'coderabbitai', authorIsBot: true, state: 'COMMENTED', body: 'Potential null dereference in worker.js', commitOid: SHA_A, submittedAt: new Date(T0 + 10_000).toISOString(), updatedAt: new Date(T0 + 10_000).toISOString(), url: 'https://gh/BR1' }],
+      }],
+    ];
+    for (const [label, num, patch] of cases) {
+      const prUrl = `https://github.com/octo/review-guard/pull/${num}`;
+      let mergeCalls = 0;
+      let stdout = '';
+      const snap = makeReadySnapshot({ repo: 'octo/review-guard', number: num, url: prUrl, ...patch });
+      const code = await runGate([prUrl, '--snapshot', fakeSnapPath, '--state-dir', dir, '--no-pacing'], {
+        now: () => T0 + 20_000,
+        runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(snap), stderr: '' }),
+        runProbe: async () => ({ code: 0, stdout: '{}', stderr: '' }),
+        readTrigger: async () => null,
+        runAutoMerge: async () => { mergeCalls++; return { outcome: 'merged', sha: SHA_A, method: 'squash', scope: 'repo' }; },
+        out: (s) => { stdout += s; },
+        err: () => {},
+      });
+      assert.equal(mergeCalls, 0, `${label} must block auto-merge`);
+      assert.equal(code, 0, `${label} must wake the agent`);
+      assert.match(stdout, /events=\[.*remarks/, `${label} must report remarks`);
+    }
+
+    // 3) Clean Greptile APPROVED + greptile_summary comment on READY PR still auto-merges cleanly!
+    const cleanUrl = 'https://github.com/octo/review-guard/pull/4';
+    let cleanMergeCalls = 0;
+    const cleanGreptileSnap = makeReadySnapshot({
+      repo: 'octo/review-guard',
+      number: 4,
+      url: cleanUrl,
+      reviews: [{
+        id: 'GR1', author: 'greptile-apps', authorIsBot: true, state: 'APPROVED',
+        body: '<!-- greptile-auto-approve {"codeReviewId":"1"} -->',
+        commitOid: SHA_A, submittedAt: new Date(T0 + 10_000).toISOString(), updatedAt: new Date(T0 + 10_000).toISOString(),
+      }],
+      comments: [{
+        id: 'GC1', author: 'greptile-apps', authorIsBot: true,
+        body: '<!-- greptile_summary -->\nConfidence Score: 5/5',
+        createdAt: new Date(T0 + 9_000).toISOString(), updatedAt: new Date(T0 + 9_000).toISOString(),
+      }],
+    });
+    const cleanCode = await runGate([cleanUrl, '--snapshot', fakeSnapPath, '--state-dir', dir, '--no-pacing'], {
+      now: () => T0 + 20_000,
+      runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(cleanGreptileSnap), stderr: '' }),
+      runProbe: async () => ({ code: 0, stdout: '{}', stderr: '' }),
+      readTrigger: async () => null,
+      runAutoMerge: async () => { cleanMergeCalls++; return { outcome: 'merged', sha: SHA_A, method: 'squash', scope: 'repo' }; },
+      out: () => {},
+      err: () => {},
+    });
+    assert.equal(cleanMergeCalls, 1, 'clean Greptile APPROVED + summary still auto-merges');
+    assert.equal(cleanCode, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('runGate when_ready=silent absorbs pure readiness/approvals with zero model wakes while waking on failures, comments, cleanup, and terminal states', async () => {
   const dir = makeTempDir('cindy-pr-ready-silent-');
   const fakeSnapPath = path.join(dir, 'snap.mjs');
@@ -1543,6 +1646,128 @@ test('runGate when_ready=silent absorbs pure readiness/approvals with zero model
     assert.match(out11, /reason=ready-silent/);
     const st11After = JSON.parse(fs.readFileSync(st11Path, 'utf8'));
     assert.equal(st11After.watch.wakes, 0, 'new commit resets prior wakes even when absorbed as ready-silent');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('later approval clears only the same reviewer’s change request on the same head', () => {
+  const review = (author, state, second, commitOid = SHA_A) => ({
+    author, state, commitOid, submittedAt: new Date(Date.UTC(2026, 11, 6, 0, 0, second)).toISOString(),
+  });
+  const request = review('alice', 'CHANGES_REQUESTED', 1);
+  const approve = review('ALICE', 'APPROVED', 2);
+  const eligible = (reviews) => isSnapshotEligibleForAutoMerge(makeReadySnapshot({ reviews }), null);
+  assert.equal(eligible([request, approve]), true);
+  assert.equal(eligible([approve, request]), true, 'submission time, not array order');
+  assert.equal(eligible([request, review('alice', 'COMMENTED', 2)]), false);
+  assert.equal(eligible([request, review('bob', 'APPROVED', 2)]), false);
+  assert.equal(eligible([request, review('alice', 'APPROVED', 2, SHA_B)]), false);
+  assert.equal(eligible([request, approve, review('alice', 'CHANGES_REQUESTED', 3)]), false);
+});
+
+test('a first-time check-only reviewer holds auto-merge when its check just finished', async (t) => {
+  for (const observedRunning of [true, false]) {
+    await t.test(observedRunning ? 'running to completed' : 'first read already completed', async (t) => {
+      const dir = makeTempDir();
+      t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const fakeSnapPath = path.join(dir, 'fake-snap.mjs');
+      fs.writeFileSync(fakeSnapPath, '// placeholder\n');
+      followNode.updateAutoMergePolicyFile(
+        { op: 'set-repo', repo: 'octo/repo', actor: 'dash', authorizedAt: 1000 },
+        dir,
+      );
+      const completedAt = Date.UTC(2026, 10, 28, 12, 0, 0);
+      const iso = (ms) => new Date(ms).toISOString();
+      const check = {
+        name: 'Cursor Bugbot', appSlug: 'Cursor', appId: 123,
+        headSha: SHA_A, startedAt: iso(completedAt - 60_000),
+      };
+      let calls = 0;
+      const run = (snap, now) => runGate([
+        'https://github.com/octo/repo/pull/122', '--snapshot', fakeSnapPath, '--state-dir', dir, '--no-pacing',
+      ], {
+        now: () => now,
+        runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(snap), stderr: '' }),
+        readTrigger: async () => null,
+        runAutoMerge: async () => {
+          calls++;
+          return { outcome: 'merged', sha: SHA_A, method: 'squash', scope: 'repo' };
+        },
+        out: () => {}, err: () => {},
+      });
+      const base = { createdAt: iso(completedAt - (observedRunning ? 120_000 : 3_600_000)) };
+      if (observedRunning) {
+        const ready = makeReadySnapshot();
+        await run(makeReadySnapshot({
+          ...base, verdict: 'WAITING_CI',
+          checksSummary: { ...ready.checksSummary, pending: 1 },
+          reviewerChecks: [{ ...check, status: 'IN_PROGRESS' }],
+        }), completedAt - 20_000);
+        assert.equal(calls, 0);
+      }
+      const finished = makeReadySnapshot({
+        ...base, reviewerChecks: [{ ...check, status: 'COMPLETED', conclusion: 'NEUTRAL', completedAt: iso(completedAt) }],
+      });
+      await run(finished, completedAt + 5_000);
+      assert.equal(calls, 0, 'green check does not release merge before its comments can land');
+      await run(finished, completedAt + CHECK_COMPLETION_GRACE_MS);
+      assert.equal(calls, 1, 'clean check-only review can merge after the grace period');
+    });
+  }
+});
+
+test('when_ready=silent does not absorb checks-passed when Codex has unresolved findings or a reviewer requested changes on the current head', async () => {
+  const dir = makeTempDir('cindy-pr-silent-guard-');
+  const fakeSnapPath = path.join(dir, 'snap.mjs');
+  fs.writeFileSync(fakeSnapPath, '// dummy\n', 'utf8');
+  try {
+    followNode.updateAutoMergePolicyFile({ op: 'silent-repo', repo: 'octo/silent-guard', authorizedAt: 1000 }, dir);
+    const T0 = Date.UTC(2026, 10, 28, 12, 0, 0);
+    const cases = [
+      ['codex unresolved findings', 1, {
+        comments: [{
+          id: 'CX1',
+          author: 'chatgpt-codex-connector',
+          authorIsBot: true,
+          createdAt: new Date(T0 - 60_000).toISOString(),
+          updatedAt: new Date(T0 - 60_000).toISOString(),
+          body: `<!-- codex-review-state:v1 {"code_review":{"commit_sha":"${SHA_A}","has_any_findings":true,"has_unresolved_findings":true,"status":"completed"}} -->`,
+        }],
+      }],
+      ['current-head CHANGES_REQUESTED', 2, {
+        reviews: [{
+          id: 'CR1',
+          author: 'alice',
+          authorIsBot: false,
+          state: 'CHANGES_REQUESTED',
+          body: 'Please handle null case',
+          commitOid: SHA_A,
+          submittedAt: new Date(T0 - 60_000).toISOString(),
+          updatedAt: new Date(T0 - 60_000).toISOString(),
+        }],
+      }],
+    ];
+    for (const [label, num, patch] of cases) {
+      const prUrl = `https://github.com/octo/silent-guard/pull/${num}`;
+      const snap = makeReadySnapshot({
+        repo: 'octo/silent-guard',
+        number: num,
+        url: prUrl,
+        ...patch,
+      });
+      let out = '';
+      const code = await runGate([prUrl, '--snapshot', fakeSnapPath, '--state-dir', dir, '--no-pacing'], {
+        now: () => T0 + 10_000,
+        runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(snap), stderr: '' }),
+        runProbe: async () => ({ code: 0, stdout: '{}', stderr: '' }),
+        readTrigger: async () => null,
+        out: (s) => { out += s; },
+        err: () => {},
+      });
+      assert.equal(code, 0, `${label} must wake the agent instead of absorbing silently`);
+      assert.doesNotMatch(out, /reason=ready-silent/);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

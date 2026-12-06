@@ -1525,9 +1525,9 @@ async function setSettings(patch) {
  * 按 CHANNEL_RULE 的顺序逐个试；本机加密的应用数据不去解。
  */
 const CHANNEL_RULE =
-  '每个来源复用一条可用路径，失败才按顺序找替代，不重复扫描同一来源：' +
+  '同一平台复用一条可用路径，失败才按顺序找替代，不重复扫描同一平台；但不同平台彼此独立都要扫全（如飞书、微信、iMessage、Slack 都是独立的即时消息来源，扫完一个不能跳过其它）：' +
   '① 已安装的插件（ghost_info 查 tools）；② Cindy 自带工具；③ 本机命令行工具（gh、gog、lark-cli 等，先 which）；④ 本机能直接读的应用数据（只读，如 sqlite3 -readonly）。' +
-  '微信、Telegram、飞书桌面版等应用的本地库是加密的，不要尝试解密或读取进程内存。' +
+  '微信、Telegram、飞书桌面版等应用的本地库是加密的，不要尝试解密或读取进程内存；微信优先使用已安装的微信插件（如 cindy-wechat-groups）。' +
   '读不到时把原因写进 note：系统隐私保护拦住（authorization denied / Operation not permitted）写「需要给 Cindy 开完全磁盘访问」；' +
   '命令行工具在沙盒里读不到钥匙串（gh auth status 显示 (default) 且说 token invalid，或 gog 报 keyring 错误）写「任务沙盒读不到钥匙串」，这不是登录失效，不要让用户重新登录。';
 
@@ -1538,7 +1538,8 @@ const SOURCE_GUIDE = {
   calendar:
     '日历：日历插件（如 google_calendar 的 list_events）或 gog CLI（gog calendar events），time_min / time_max 用本时间段。参会人和会议主题记成往来，ref 填 event id。50 人以上的大会只记组织者。',
   im:
-    '即时消息：群聊和单聊要分别找，单聊优先。' +
+    '即时消息：所有可用平台都要逐个扫全（飞书、微信、iMessage、Slack 等彼此独立，飞书扫完不要漏掉微信或其它平台）；每个平台内群聊和单聊要分别找，单聊优先。' +
+    '微信：检查已安装的微信插件（如 cindy-wechat-groups，用 ghost_info 查 tools）。先调 wechat_list_chats（传 since / until 为本时间段，可按需带 includeDirectory: true 对照通讯录备注）枚举活跃单聊和群聊，再用 wechat_chat_history（将返回的 chatId 传给 chat，另传 from、to、includeSenderIds: true，limit 最多 50）逐个会话拉取记录；未装微信插件或未连接时跳过并在 note 说明，切勿解密微信本地加密库。入库用 platform: "wechat"，优先保存微信号/wxid 与备注名。' +
     '单聊（飞书）：im_list_chats 只列群，不含单聊；用 im_search_messages，query 传一个空格 " "、chat_type 传 "p2p_chat"，结果按时间倒序，翻页直到消息早于本时间段开始，收集出现过的单聊 chat_id 和对方。' +
     '群聊（飞书）：im_list_chats，sort_type=ByActiveTimeDesc，取本时间段内有活动的群。' +
     '然后用 im_read_messages（start_time / end_time 用本时间段，page_size 50）逐个会话读；has_more 为 true 就带 page_token 继续，单个会话最多读 200 条，读不完的那一段写进 coverage 的 gaps。' +
@@ -3275,6 +3276,7 @@ function startLegacyImportOnce() {
       }
       try {
         syncStatus.enabled = !!await getMeta('device_sync_enabled');
+        syncStatus.lastError = await getMeta(SYNC_LAST_ERROR_KEY);
         if (syncStatus.supported && syncStatus.enabled) await serial(syncCapture);
       } catch (e) { syncStatus.error = { code: e.code || 'SYNC_UNAVAILABLE', message: e.message }; }
       pendingImport = null;
@@ -3304,17 +3306,98 @@ const SYNC_TABLES = {
 // is respected per chunk.
 const SYNC_MAX = 96 * 1024 * 1024;
 const SYNC_CHUNK = 8000; // UTF-16; JSON escaping still checked against the Host's byte bound.
+const SYNC_CHUNK_GZIP = 36000; // ASCII base64; ~36 KB JSON packet, comfortably below Host's 64 KiB bound.
+const SYNC_TRANSFER_TTL = 300000;
+const SYNC_APPLY_JOB_TTL = 300000;
+const SYNC_APPLY_POLL_MS = 350;
+const SYNC_APPLY_WAIT_MS = 180000;
+const SYNC_BUSY_RETRIES = 3;
 // The Host rejects any single result row over 16 MiB, so the sync state is stored in parts.
 const SYNC_STATE_KEY = 'device_sync_state';
 const SYNC_PART_PREFIX = 'device_sync_state:';
+const SYNC_LAST_ERROR_KEY = 'device_sync_last_error';
 const SYNC_PART = 1000000; // UTF-16 units per stored part; ≤4 MB UTF-8 even before JSON escaping
-const syncStatus = { supported: typeof cindy.deviceSync === 'function', enabled: false, phase: 'off', lastAt: null, error: null, peers: [], progress: null };
+const syncStatus = { supported: typeof cindy.deviceSync === 'function', enabled: false, phase: 'off', lastAt: null, error: null, lastError: null, peers: [], progress: null };
 let syncBusy = false;
 let syncTimer = null;
 const syncTransfers = new Map();
+const syncApplyJobs = new Map();
 const syncCompare = (a, b) => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0);
 const syncKey = (table, row) => JSON.stringify(table === 'contact_group_members' ? [row.group_id, row.contact_id] : [row.id]);
-const syncClone = (v) => JSON.parse(JSON.stringify(v));
+const syncCloneStamp = (s) => [s[0], s[1], s[2]];
+const syncCloneEntry = (e) => {
+  const fields = {};
+  for (const [k, v] of Object.entries(e.fields)) fields[k] = syncCloneStamp(v);
+  const out = { alive: syncCloneStamp(e.alive), fields };
+  if (e.pruned) {
+    out.pruned = {};
+    for (const [k, v] of Object.entries(e.pruned)) out.pruned[k] = [v[0], v[1]];
+  }
+  return out;
+};
+const syncCanGzip = () =>
+  typeof CompressionStream === 'function' &&
+  typeof DecompressionStream === 'function' &&
+  typeof TextDecoder === 'function' &&
+  typeof Uint8Array === 'function' &&
+  typeof btoa === 'function' &&
+  typeof atob === 'function';
+const syncSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function syncTransformBytes(bytes, stream, maxOut = 0) {
+  const writer = stream.writable.getWriter();
+  const reader = stream.readable.getReader();
+  const parts = [];
+  let total = 0;
+  const reading = (async () => {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const u8 = value instanceof Uint8Array ? value : new Uint8Array(value);
+      total += u8.byteLength;
+      if (maxOut > 0 && total > maxOut) {
+        await reader.cancel().catch(() => {});
+        throw fail('SYNC_LIMIT', '通讯录同步数据超过当前上限，本机资料保留。');
+      }
+      parts.push(u8);
+    }
+  })();
+  const writing = (async () => {
+    try {
+      await writer.write(bytes);
+      await writer.close();
+    } catch (e) {
+      if (maxOut > 0 && total > maxOut) return;
+      throw e;
+    }
+  })();
+  await Promise.all([writing, reading]);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const p of parts) { out.set(p, offset); offset += p.byteLength; }
+  return out;
+}
+async function syncGzipEncode(text) {
+  const compressed = await syncTransformBytes(new TextEncoder().encode(text), new CompressionStream('gzip'));
+  let bin = '';
+  for (let i = 0; i < compressed.length; i += 0x8000) bin += String.fromCharCode.apply(null, compressed.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+async function syncGzipDecode(base64Text) {
+  let bin;
+  try { bin = atob(base64Text); } catch (_) { throw fail('SYNC_INVALID', '收到的压缩同步数据损坏，本机资料未更改。'); }
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  let raw;
+  try {
+    raw = await syncTransformBytes(bytes, new DecompressionStream('gzip'), SYNC_MAX * 3);
+  } catch (e) {
+    if (e?.code === 'SYNC_LIMIT') throw e;
+    throw fail('SYNC_INVALID', '收到的压缩同步数据无法解压，本机资料未更改。');
+  }
+  const text = new TextDecoder().decode(raw);
+  if (text.length > SYNC_MAX) throw fail('SYNC_LIMIT', '通讯录同步数据超过当前上限，本机资料保留。');
+  return text;
+}
 const syncEmpty = () => ({ version: 1, node: uuid(), clock: 0, seq: 0, received: {}, tables: {}, projection: {}, origins: {}, contactLinks: [] });
 /** Local change order for delta transfers: seq orders entries by when this device last changed them; src marks an entry exactly as received from that peer. */
 function syncTouch(s, entry, src) {
@@ -3507,24 +3590,24 @@ function syncPruneDeletedChildren(s) {
 }
 
 function syncMergeEntry(existing, incoming) {
-  if (!existing) return incoming.alive[2] ? syncClone(incoming) : { alive: syncClone(incoming.alive), fields: {} };
+  if (!existing) return incoming.alive[2] ? syncCloneEntry(incoming) : { alive: syncCloneStamp(incoming.alive), fields: {} };
   const order = syncCompare(incoming.alive, existing.alive);
   const winner = order > 0 ? incoming : existing;
-  if (!winner.alive[2]) return { alive: syncClone(winner.alive), fields: {} };
+  if (!winner.alive[2]) return { alive: syncCloneStamp(winner.alive), fields: {} };
   if (existing.pruned && incoming.pruned) {
-    if (order !== 0) return syncClone(winner);
+    if (order !== 0) return syncCloneEntry(winner);
     const pruned = Object.fromEntries(Object.keys(existing.pruned).map(c => [c, syncCompare(existing.pruned[c], incoming.pruned[c]) >= 0 ? existing.pruned[c] : incoming.pruned[c]]));
-    return syncClone({ alive: winner.alive, fields: {}, pruned });
+    return syncCloneEntry({ alive: winner.alive, fields: {}, pruned });
   }
   if (existing.pruned || incoming.pruned) {
     const pruned = existing.pruned ? existing : incoming, live = existing.pruned ? incoming : existing;
     const life = syncCompare(live.alive, pruned.alive);
     const reassigned = life === 0 && Object.entries(pruned.pruned).some(([c, version]) => syncCompare(live.fields[c], version) > 0);
     // A cleanup from an older lifecycle or ownership cannot erase a moved record.
-    return syncClone(life > 0 || reassigned ? live : pruned);
+    return syncCloneEntry(life > 0 || reassigned ? live : pruned);
   }
-  const result = syncClone(existing); result.alive = syncClone(winner.alive);
-  if (incoming.alive[2]) for (const [col, field] of Object.entries(incoming.fields)) if (!result.fields[col] || syncCompare(field, result.fields[col]) > 0) result.fields[col] = syncClone(field);
+  const result = syncCloneEntry(existing); result.alive = syncCloneStamp(winner.alive);
+  if (incoming.alive[2]) for (const [col, field] of Object.entries(incoming.fields)) if (!result.fields[col] || syncCompare(field, result.fields[col]) > 0) result.fields[col] = syncCloneStamp(field);
   return result;
 }
 
@@ -3684,11 +3767,31 @@ async function syncSnapshot() {
   return { text, digest: await syncDigest(text), node: s.node, seq: s.seq || 0, received: s.received || {} };
 }
 
+function syncPruneJobs(now = Date.now()) {
+  for (const [k, job] of syncApplyJobs) if (job.status !== 'running' && now - job.at > SYNC_APPLY_JOB_TTL) syncApplyJobs.delete(k);
+}
+
+function syncApplying() {
+  return Array.from(syncApplyJobs.values()).some(job => job.status === 'running');
+}
+
+async function syncPersistLastError(nextError) {
+  const same = (syncStatus.lastError?.code || null) === (nextError?.code || null) &&
+    (syncStatus.lastError?.message || null) === (nextError?.message || null);
+  if (same) return;
+  const value = nextError ? { code: nextError.code, message: nextError.message, at: nowIso() } : null;
+  syncStatus.lastError = value;
+  try { await batch([setMetaStmt(SYNC_LAST_ERROR_KEY, value)]); } catch (_) {}
+}
+
 async function syncIncoming(peer, data) {
   if (!await getMeta('device_sync_enabled')) return { disabled: true };
+  // A request that was already queued can also race with the final chunk.
+  if (syncApplying()) return { error: 'SYNC_BUSY' };
   if (!data || data.version !== 1) return { error: 'SYNC_VERSION' };
   const now = Date.now();
-  for (const [k, v] of syncTransfers) if (now - v.at > 120000) syncTransfers.delete(k);
+  for (const [k, v] of syncTransfers) if (now - v.at > SYNC_TRANSFER_TTL) syncTransfers.delete(k);
+  syncPruneJobs(now);
   if (data.kind === 'hello') {
     const current = await syncSnapshot();
     // Tell the sender how far we already have its changes, so it only sends what is new.
@@ -3702,36 +3805,97 @@ async function syncIncoming(peer, data) {
       have = data.seq;
     }
     const pending = syncTransfers.get(peer);
-    return { digest: current.digest, want: current.digest !== data.digest, have,
-      ...(pending ? { resume: { digest: pending.digest, total: pending.total, next: pending.chunks.length } } : {}) };
+    return {
+      digest: current.digest,
+      want: current.digest !== data.digest,
+      have,
+      gzip: syncCanGzip(),
+      asyncApply: true,
+      ...(pending ? { resume: { digest: pending.digest, wireDigest: pending.wireDigest, encoding: pending.encoding, total: pending.total, next: pending.chunks.length } } : {}),
+    };
   }
-  if (data.kind !== 'chunk' || typeof data.digest !== 'string' || !/^[a-f0-9]{64}$/.test(data.digest) || !Number.isInteger(data.total) || data.total < 1 || data.total > Math.ceil(SYNC_MAX / SYNC_CHUNK) || !Number.isInteger(data.index) || data.index < 0 || data.index >= data.total || typeof data.text !== 'string' || data.text.length > SYNC_CHUNK) return { error: 'SYNC_INVALID' };
+  const encoding = data.encoding === 'gzip' ? 'gzip' : 'raw';
+  if (data.encoding !== undefined && data.encoding !== 'raw' && data.encoding !== 'gzip') return { error: 'SYNC_INVALID' };
+  if (encoding === 'gzip' && !syncCanGzip()) return { error: 'SYNC_VERSION' };
+  const maxChunk = encoding === 'gzip' ? SYNC_CHUNK_GZIP : SYNC_CHUNK;
+  if (data.kind !== 'chunk' || typeof data.digest !== 'string' || !/^[a-f0-9]{64}$/.test(data.digest) || !Number.isInteger(data.total) || data.total < 1 || data.total > Math.ceil(SYNC_MAX / maxChunk) || !Number.isInteger(data.index) || data.index < 0 || data.index >= data.total || typeof data.text !== 'string' || data.text.length > maxChunk) return { error: 'SYNC_INVALID' };
+  const wireDigest = typeof data.wireDigest === 'string' && /^[a-f0-9]{64}$/.test(data.wireDigest) ? data.wireDigest : data.digest;
   let transfer = syncTransfers.get(peer);
-  if (!transfer || transfer.digest !== data.digest) {
+  if (!transfer || transfer.digest !== data.digest || transfer.encoding !== encoding || transfer.wireDigest !== wireDigest) {
     if (data.index !== 0 || (!transfer && syncTransfers.size >= 2)) return { error: 'SYNC_RESTART' };
-    transfer = { digest: data.digest, total: data.total, chunks: [], at: now };
+    transfer = { digest: data.digest, wireDigest, encoding, total: data.total, chunks: [], at: now };
     syncTransfers.set(peer, transfer);
   }
   if (transfer.total !== data.total || data.index > transfer.chunks.length) return { error: 'SYNC_RESTART' };
   transfer.chunks[data.index] = data.text; transfer.at = now;
   if (transfer.chunks.length < transfer.total) return { received: data.index };
-  const text = transfer.chunks.join('');
+  const wireText = transfer.chunks.join('');
+  let text = wireText;
+  if (transfer.encoding === 'gzip') {
+    try { text = await syncGzipDecode(wireText); }
+    catch (e) { syncTransfers.delete(peer); return { error: e?.code || 'SYNC_INVALID' }; }
+  }
   const digest = await syncDigest(text);
   if (text.length > SYNC_MAX || digest !== data.digest) { syncTransfers.delete(peer); return { error: 'SYNC_INVALID' }; }
+  let parsed;
   try {
-    await syncApply(JSON.parse(text), peer, { node: data.node, base: data.base, upTo: data.upTo });
-  } finally {
+    parsed = JSON.parse(text);
+    syncValidate(parsed);
+  } catch (e) {
     syncTransfers.delete(peer);
+    return { error: e?.code || 'SYNC_INVALID' };
   }
+  syncTransfers.delete(peer);
+  const mark = { node: data.node, base: data.base, upTo: data.upTo };
+  if (data.asyncApply === true) {
+    const job = { digest: data.digest, status: 'running', errorCode: null, at: Date.now() };
+    syncApplyJobs.set(peer, job);
+    setTimeout(() => {
+      serial(async () => {
+        // The sync switch runs on this same queue and clears cancelled jobs.
+        if (syncApplyJobs.get(peer) !== job) return;
+        try {
+          await syncApply(parsed, peer, mark);
+          job.status = 'applied';
+        } catch (e) {
+          job.status = 'error';
+          job.errorCode = e?.code || 'SYNC_INVALID';
+        } finally {
+          job.at = Date.now();
+        }
+      });
+    }, 0);
+    return { accepted: true, applying: true };
+  }
+  await syncApply(parsed, peer, mark);
   return { applied: true };
 }
 
-async function syncRequest(peer, data) {
-  const r = await cindy.deviceSync({ op: 'request', peer, data: { version: 1, ...data } });
-  if (!r?.ok) throw fail(r?.errorCode || 'SYNC_UNAVAILABLE', '设备同步暂时不可用，资料已保存在本机。');
-  if (r.data?.error) throw fail(r.data.error, r.data.error === 'SYNC_VERSION' ? '同步数据版本不兼容，请更新两台电脑上的通讯录插件。' : '对方尚未接收本次同步，资料已保存在本机。');
-  if (r.data?.disabled) throw fail('SYNC_PEER_DISABLED', '请在另一台电脑的通讯录设置中开启设备同步。');
-  return r.data;
+async function syncRequest(peer, data, deadline = Date.now() + SYNC_APPLY_WAIT_MS) {
+  for (let attempt = 0; ; attempt++) {
+    const r = await cindy.deviceSync({ op: 'request', peer, data: { version: 1, ...data } });
+    // The peer can be writing a bulk transaction. Keep the shorter retry limit
+    // for Host capacity errors. Only repeat an unknown result for a read-only poll.
+    const retry = r?.data?.error === 'SYNC_BUSY'
+      || (!r?.ok && r?.errorCode === 'SYNC_BUSY' && attempt < SYNC_BUSY_RETRIES)
+      || (!r?.ok && r?.errorCode === 'SYNC_RESULT_UNKNOWN' && data.kind === 'apply_status');
+    const delay = Math.min(400 * (attempt + 1), 2000);
+    if (retry && Date.now() + delay < deadline) {
+      await syncSleep(delay);
+      if (!syncStatus.enabled) throw fail('SYNC_DISABLED', '本机设备同步已关闭。');
+      if (Date.now() < deadline) continue;
+    }
+    if (!r?.ok) {
+      if (r?.errorCode === 'SYNC_KEY_MISMATCH') throw fail('SYNC_KEY_MISMATCH', '这台设备与对方设备的安全配对已变化，请重启或重新登录两台电脑的 Cindy 后重试。');
+      throw fail(r?.errorCode || 'SYNC_UNAVAILABLE', '设备同步暂时不可用，资料已保存在本机。');
+    }
+    if (r.data?.error) {
+      if (r.data.error === 'SYNC_KEY_MISMATCH') throw fail('SYNC_KEY_MISMATCH', '这台设备与对方设备的安全配对已变化，请重启或重新登录两台电脑的 Cindy 后重试。');
+      throw fail(r.data.error, r.data.error === 'SYNC_VERSION' ? '同步数据版本不兼容，请更新两台电脑上的通讯录插件。' : '对方尚未接收本次同步，资料已保存在本机。');
+    }
+    if (r.data?.disabled) throw fail('SYNC_PEER_DISABLED', '请在另一台电脑的通讯录设置中开启设备同步。');
+    return r.data;
+  }
 }
 
 async function syncNow() {
@@ -3759,24 +3923,67 @@ async function syncNow() {
       if (!syncStatus.enabled) break;
       peer.phase = 'syncing';
       try {
-        const hello = await syncRequest(peer.deviceId, { kind: 'hello', digest: snapshot.digest, node: snapshot.node, seq: snapshot.seq });
+        const hello = await syncRequest(peer.deviceId, { kind: 'hello', digest: snapshot.digest, node: snapshot.node, seq: snapshot.seq, gzip: syncCanGzip(), asyncApply: true });
         if (!hello || typeof hello.want !== 'boolean' || typeof hello.digest !== 'string' || !/^[a-f0-9]{64}$/.test(hello.digest)) throw fail('SYNC_INVALID', '对方返回的同步状态无效，资料已保存在本机。');
         if (hello.want) {
           // Older peers do not report what they have; they get everything, as before.
           const have = Number.isSafeInteger(hello.have) && hello.have > 0 ? hello.have : 0;
           const payload = await serial(() => syncPayload(peer.deviceId, have));
           if (payload.full || payload.count) {
-            const total = Math.ceil(payload.text.length / SYNC_CHUNK);
+            let wireText = payload.text;
+            let wireEncoding = 'raw';
+            let chunkSize = SYNC_CHUNK;
+            let wireDigest = payload.digest;
+            if (hello.gzip === true && syncCanGzip() && payload.text.length >= 1024) {
+              const compressed = await syncGzipEncode(payload.text);
+              if (compressed.length < payload.text.length && compressed.length <= SYNC_MAX) {
+                wireText = compressed;
+                wireEncoding = 'gzip';
+                chunkSize = SYNC_CHUNK_GZIP;
+                wireDigest = await syncDigest(wireText);
+              }
+            }
+            const total = Math.ceil(wireText.length / chunkSize);
             const resume = hello.resume;
-            const first = resume?.digest === payload.digest && resume.total === total &&
+            const first = resume?.digest === payload.digest &&
+              (resume.wireDigest ? resume.wireDigest === wireDigest : wireEncoding === 'raw') &&
+              (resume.encoding || 'raw') === wireEncoding &&
+              resume.total === total &&
               Number.isInteger(resume.next) && resume.next > 0 && resume.next < total ? resume.next : 0;
             syncStatus.progress = total > 1 ? { done: first, total } : null;
             broadcast({ kind: 'event', name: 'sync' });
             let lastProgress = Date.now();
             for (let index = first; index < total; index++) {
               if (!await getMeta('device_sync_enabled')) { syncStatus.phase = 'off'; syncStatus.progress = null; return syncStatus; }
-              const reply = await syncRequest(peer.deviceId, { kind: 'chunk', digest: payload.digest, index, total, text: payload.text.slice(index * SYNC_CHUNK, (index + 1) * SYNC_CHUNK), node: payload.node, base: payload.base, upTo: payload.upTo });
-              if (index === total - 1 && !reply?.applied) throw fail('SYNC_UNCONFIRMED', '对方尚未确认保存。');
+              const reply = await syncRequest(peer.deviceId, {
+                kind: 'chunk',
+                digest: payload.digest,
+                index,
+                total,
+                text: wireText.slice(index * chunkSize, (index + 1) * chunkSize),
+                node: payload.node,
+                base: payload.base,
+                upTo: payload.upTo,
+                ...(wireEncoding === 'gzip' ? { encoding: 'gzip', wireDigest } : {}),
+                ...(index === total - 1 && hello.asyncApply === true ? { asyncApply: true } : {}),
+              });
+              if (index === total - 1) {
+                if (reply?.applying && !reply?.applied) {
+                  const deadline = Date.now() + SYNC_APPLY_WAIT_MS;
+                  let confirmed = false;
+                  while (Date.now() < deadline) {
+                    await syncSleep(SYNC_APPLY_POLL_MS);
+                    if (!syncStatus.enabled) { syncStatus.phase = 'off'; syncStatus.progress = null; return syncStatus; }
+                    if (Date.now() >= deadline) break;
+                    const state = await syncRequest(peer.deviceId, { kind: 'apply_status', digest: payload.digest }, deadline);
+                    if (state?.applied) { confirmed = true; break; }
+                    if (!state?.applying) throw fail('SYNC_UNCONFIRMED', '对方尚未确认保存。');
+                  }
+                  if (!confirmed) throw fail('SYNC_UNCONFIRMED', '对方写入同步数据超时，请稍后重试。');
+                } else if (!reply?.applied) {
+                  throw fail('SYNC_UNCONFIRMED', '对方尚未确认保存。');
+                }
+              }
               if (syncStatus.progress) {
                 syncStatus.progress.done = index + 1;
                 if (Date.now() - lastProgress >= 1000) {
@@ -3802,9 +4009,18 @@ async function syncNow() {
     const confirmed = syncStatus.peers.filter(peer => peer.phase === 'synced').length;
     syncStatus.error = syncStatus.peers.find(peer => peer.error)?.error || null;
     syncStatus.phase = confirmed === syncStatus.peers.length ? 'synced' : confirmed ? 'partial' : syncStatus.error ? 'error' : 'confirming';
-    if (syncStatus.phase === 'synced') syncStatus.lastAt = nowIso();
+    if (syncStatus.phase === 'synced') {
+      syncStatus.lastAt = nowIso();
+      await syncPersistLastError(null);
+    } else if (syncStatus.error) {
+      await syncPersistLastError(syncStatus.error);
+    }
   } catch (e) {
-    if (syncStatus.enabled) { syncStatus.phase = 'error'; syncStatus.error = { code: e.code || 'SYNC_UNAVAILABLE', message: e.message }; }
+    if (syncStatus.enabled) {
+      syncStatus.phase = 'error';
+      syncStatus.error = { code: e.code || 'SYNC_UNAVAILABLE', message: e.message };
+      await syncPersistLastError(syncStatus.error);
+    }
   }
   finally { syncBusy = false; broadcast({ kind: 'event', name: 'sync' }); }
   return syncStatus;
@@ -3821,7 +4037,23 @@ cindy.onHostMessage(async (msg) => {
   let data;
   try {
     await ensureReady(); if (pendingImport) await pendingImport;
-    data = await serial(() => syncIncoming(msg.peer, msg.data));
+    syncPruneJobs();
+    if (msg.data?.kind === 'apply_status') {
+      if (msg.data.version !== 1 || typeof msg.data.digest !== 'string' || !/^[a-f0-9]{64}$/.test(msg.data.digest)) {
+        data = { error: 'SYNC_INVALID' };
+      } else {
+        const job = syncApplyJobs.get(msg.peer);
+        if (!job || job.digest !== msg.data.digest) data = { error: 'SYNC_RESTART' };
+        else if (job.status === 'running') data = { applying: true };
+        // Replies may be lost; keep the outcome until the normal job expiry.
+        else if (job.status === 'applied') data = { applied: true };
+        else data = { error: job.errorCode || 'SYNC_INVALID' };
+      }
+    } else if (syncApplying()) {
+      data = { error: 'SYNC_BUSY' };
+    } else {
+      data = await serial(() => syncIncoming(msg.peer, msg.data));
+    }
   } catch (e) { data = { error: e.code || 'SYNC_INVALID' }; }
   await cindy.deviceSync({ op: 'reply', requestId: msg.requestId, data }).catch(() => {});
 });
@@ -3832,7 +4064,7 @@ VIEW_METHODS.deviceSync = async (p) => {
     await batch([setMetaStmt('device_sync_enabled', p.enabled)]);
     syncStatus.enabled = p.enabled;
     if (!p.enabled) {
-      clearTimeout(syncTimer); syncTimer = null; syncTransfers.clear();
+      clearTimeout(syncTimer); syncTimer = null; syncTransfers.clear(); syncApplyJobs.clear();
       Object.assign(syncStatus, { phase: 'off', peers: [], error: null, progress: null });
     }
   }

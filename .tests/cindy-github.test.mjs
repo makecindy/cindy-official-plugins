@@ -1461,6 +1461,23 @@ test('card settings persist in /kv and become one-time todos once the PR exists'
   ]);
 });
 
+test('PR card only shows ready when checks pass and review threads are closed', async () => {
+  // CLEAN mergeState must not display green "Ready to merge" while optional checks (e.g. Bugbot) are pending or review threads are open.
+  for (const [label, opts] of [
+    ['pending optional check', { number: 8, mergeState: 'CLEAN', ci: 'PENDING', threads: [] }],
+    ['open review thread', { number: 9, mergeState: 'CLEAN', ci: 'SUCCESS', threads: [false, false] }],
+  ]) {
+    const rt = createPrRuntime({ github: prGraphql({ title: label, ...opts }) });
+    const res = await rt.tool({ repo: 'octo/repo', pr: String(opts.number), following: true });
+    const cardLines = visibleText(rt.lastCard(res.reply.result.card_id).html);
+    assert.equal(cardLines.includes(zhCopy.prMergeReady), false, `${label} must not show Ready to merge`);
+    assert.equal(cardLines.includes(zhCopy.prMergeWaiting), true, `${label} should show Waiting to merge`);
+  }
+  const greenRt = createPrRuntime({ github: prGraphql({ number: 10, title: 'All green', mergeState: 'CLEAN', ci: 'SUCCESS', threads: [] }) });
+  const greenRes = await greenRt.tool({ repo: 'octo/repo', pr: '10', following: true });
+  assert.equal(visibleText(greenRt.lastCard(greenRes.reply.result.card_id).html).includes(zhCopy.prMergeReady), true);
+});
+
 // Rule (2026-12-05): the PR card shares the Actions card layout: a status icon before the title (no tile),
 // the state area under the header, and a footer with the follow-up state on the left and at most one main
 // button on the right. Following and its stop stay in one open-only group, which the title-bar PR popover
@@ -12414,4 +12431,131 @@ test('settings page and BroadcastChannel manage 3-way readyAction (merge / notif
     assert.equal(syncCalls.at(-1).op, 'clear-repo');
     assert.equal(kv.prCard.repoOverrides, undefined);
   }
+});
+
+test('call_tool surfaces untruncated SAML SSO 403 guidance, partial-results notices, and GraphQL SAML errors', async () => {
+  const longRequest = 'A'.repeat(150);
+  const fullSsoUrl = `https://github.com/orgs/acme-corp/sso?authorization_request=${longRequest}`;
+  const samlBody = JSON.stringify({
+    message:
+      "Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization. The 'acme-corp' organization has enabled or enforced SAML SSO.\n" +
+      `To access this repository, visit ${fullSsoUrl} and try your request again.\n`,
+    documentation_url: 'https://docs.github.com/rest/repos/repos#get-a-repository',
+    status: '403',
+  });
+  assert.ok(samlBody.length > 350, 'fixture body must exceed the 300-char generic error snippet cap');
+
+  // 1) Older host without x-github-sso header still parses the full untruncated URL from the raw body.
+  for (const locale of ['zh-CN', 'en', 'ja', 'ko']) {
+    const rt = createRuntime({
+      locale,
+      github: async () => ({ ok: true, status: 403, headers: {}, body: samlBody }),
+    });
+    const res = await rt.tool('call_tool', { name: 'get_repo', args: { owner: 'acme-corp', repo: 'ios' } });
+    assert.equal(res.ok, false);
+    assert.ok(res.message.includes('SAML_SSO_REQUIRED'), `expected SAML_SSO_REQUIRED for ${locale}`);
+    assert.ok(res.message.includes(fullSsoUrl), `expected full untruncated SSO URL for ${locale}`);
+    assert.ok(res.message.includes('reauthorize:true'), `expected reauthorize guidance for ${locale}`);
+    assert.ok(res.message.includes('acme-corp'), `expected org name for ${locale}`);
+  }
+
+  // 2) Host forwarding x-github-sso header extracts org and full URL even if body is minimal.
+  {
+    const rt = createRuntime({
+      locale: 'en',
+      github: async () => ({
+        ok: true,
+        status: 403,
+        headers: { 'x-github-sso': `required; url=${fullSsoUrl}` },
+        body: '{"message":"Forbidden"}',
+      }),
+    });
+    const res = await rt.tool('call_tool', { name: 'get_repo', args: { owner: 'acme-corp', repo: 'ios' } });
+    assert.equal(res.ok, false);
+    assert.ok(res.message.includes('SAML_SSO_REQUIRED'));
+    assert.ok(res.message.includes(fullSsoUrl));
+  }
+
+  // 3) 200 OK with x-github-sso: partial-results attaches a non-breaking partial notice alongside data.
+  {
+    const rt = createRuntime({
+      locale: 'zh-CN',
+      github: async () => ({
+        ok: true,
+        status: 200,
+        headers: { 'x-github-sso': 'partial-results; organizations=11111,22222' },
+        body: JSON.stringify([{ full_name: 'acme-corp/web', private: true }]),
+      }),
+    });
+    const res = await rt.tool('call_tool', { name: 'list_org_repos', args: { org: 'acme-corp' } });
+    assert.equal(res.ok, true);
+    assert.deepEqual(JSON.parse(JSON.stringify(res.result.data)), [{ full_name: 'acme-corp/web', private: true }]);
+    assert.deepEqual(JSON.parse(JSON.stringify(res.result.saml_sso_partial_organizations)), ['11111', '22222']);
+    assert.match(res.result.saml_sso_partial_notice, /11111, 22222/);
+    assert.match(res.result.saml_sso_partial_notice, /reauthorize:true/);
+  }
+
+  // 4) GraphQL HTTP 200 SAML enforcement returns structured SAML guidance instead of truncated JSON.
+  {
+    const rt = createRuntime({
+      locale: 'en',
+      github: async () => ({
+        ok: true,
+        status: 200,
+        headers: {},
+        body: JSON.stringify({
+          data: { repository: null },
+          errors: [{
+            type: 'FORBIDDEN',
+            message: "Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization. The 'acme-corp' organization has enabled or enforced SAML SSO.",
+          }],
+        }),
+      }),
+    });
+    const res = await rt.tool('call_tool', { name: 'graphql', args: { query: 'query { viewer { login } }' } });
+    assert.equal(res.ok, false);
+    assert.ok(res.message.includes('SAML_SSO_REQUIRED'));
+    assert.ok(res.message.includes('acme-corp'));
+  }
+
+  // 5) Ordinary non-SAML 403 keeps generic status403 behavior.
+  {
+    const rt = createRuntime({
+      locale: 'en',
+      github: async () => ({
+        ok: true,
+        status: 403,
+        headers: {},
+        body: JSON.stringify({ message: 'Must have push access to repository' }),
+      }),
+    });
+    const res = await rt.tool('call_tool', { name: 'get_repo', args: { owner: 'o', repo: 'r' } });
+    assert.equal(res.ok, false);
+    assert.ok(!res.message.includes('SAML_SSO_REQUIRED'));
+    assert.match(res.message, /No permission for this operation \(HTTP 403\)/);
+  }
+});
+
+test('GraphQL partial data retains SAML SSO guidance without treating the operation as rejected', async () => {
+  const query = 'query { viewer { login } repository(owner: "acme-corp", name: "ios") { id } }';
+  const data = { viewer: { login: 'octocat' }, repository: null };
+  const rt = createRuntime({
+    locale: 'en',
+    github: async () => jsonResponse({
+      data,
+      errors: [{
+        type: 'FORBIDDEN',
+        message: "Resource protected by organization SAML enforcement. The 'acme-corp' organization has enabled or enforced SAML SSO.",
+      }],
+    }),
+  });
+
+  const response = await rt.tool('call_tool', { name: 'graphql', args: { query } });
+  assert.equal(response.ok, false);
+  assert.match(response.message, /SAML_SSO_REQUIRED/);
+  assert.match(response.message, /organization:"acme-corp"/);
+
+  const result = await rt.context.gql(query, {});
+  assert.equal(result.rejected, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.data)), data);
 });

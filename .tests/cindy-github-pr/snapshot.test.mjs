@@ -400,11 +400,51 @@ test('checks keep only the latest run per name, carry required flags, and the pr
   assert.equal(snap.checksSummary.failed, 1, 'the re-run replaced the cancelled verify');
 
   const probe = run({
-    isDraft: false, mergeable: 'MERGEABLE', comments: { totalCount: 2, nodes: [{ updatedAt: 'c2' }] },
-    reviews: { totalCount: 0, nodes: [] }, reviewThreads: { totalCount: 1 }, baseRef: { target: { oid: 'base-sha' } },
+    isDraft: false, mergeable: 'MERGEABLE', updatedAt: 'u1',
+    comments: { totalCount: 2, nodes: [{ updatedAt: 'c2' }] },
+    reviews: { totalCount: 0, nodes: [] }, reviewThreads: { totalCount: 1 },
+    reviewRequests: { totalCount: 1 },
+    baseRef: { target: { oid: 'base-sha' } },
     commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { checkRunCountsByState: [{ state: 'SUCCESS', count: 3 }, { state: 'QUEUED', count: 0 }] } } } }] },
   }, 'ahead', { args: ['--probe'] });
-  assert.deepEqual(probe, { status: 'OPEN false MERGEABLE head-sha  SUCCESS:3 ', remarks: '2 c2 0  1 0', base: 'base-sha' });
+  assert.deepEqual(probe, { status: 'OPEN false MERGEABLE head-sha  SUCCESS:3 ', remarks: '2 c2 0  1 0 u1 1', base: 'base-sha' });
+});
+
+test('snapshot preserves review updatedAt, extracts requestedReviewerBots, and probe detects updatedAt/reviewRequest changes', t => {
+  const run = fixture(t);
+  const pr = {
+    updatedAt: '2026-10-17T10:10:00Z',
+    reviews: {
+      totalCount: 1,
+      nodes: [{
+        id: 'R1',
+        author: { login: 'alice', __typename: 'User' },
+        state: 'COMMENTED',
+        body: 'Edited review body',
+        submittedAt: '2026-10-17T10:00:00Z',
+        updatedAt: '2026-10-17T10:05:00Z',
+        url: 'https://gh/R1',
+        commit: { oid: 'head-sha' },
+      }],
+    },
+    reviewRequests: {
+      totalCount: 3,
+      nodes: [
+        { requestedReviewer: { __typename: 'Bot', login: 'copilot-pull-request-reviewer' } },
+        { requestedReviewer: { __typename: 'User', login: 'coderabbitai[bot]' } },
+        { requestedReviewer: { __typename: 'User', login: 'bob' } },
+      ],
+    },
+    timelineItems: { nodes: [] },
+  };
+  const snap = run(pr, 'ahead', { rollup: [] });
+  assert.equal(snap.reviews[0].updatedAt, '2026-10-17T10:05:00Z');
+  assert.deepEqual(snap.requestedReviewerBots, ['coderabbitai', 'copilot-pull-request-reviewer']);
+  const p1 = run(pr, 'ahead', { args: ['--probe'] });
+  const p2 = run({ ...pr, updatedAt: '2026-10-17T10:12:00Z' }, 'ahead', { args: ['--probe'] });
+  const p3 = run({ ...pr, reviewRequests: { totalCount: 2, nodes: [] } }, 'ahead', { args: ['--probe'] });
+  assert.notEqual(p1.remarks, p2.remarks, 'editing an earlier comment or thread bumps PR updatedAt in probe');
+  assert.notEqual(p1.remarks, p3.remarks, 'changing reviewRequests bumps probe');
 });
 
 test('required inventory: missing checks wait, rules change, unknown stays unknown', t => {
