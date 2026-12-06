@@ -4,6 +4,12 @@
 
 # Plugin authoring and migration reference
 
+Before choosing manifest fields or sketching UI, read
+[Plugin Design Principles](plugin-design-principles.md) — give Cindy eyes
+(read tools), ears (silent `routineEvents`), and hands (safe write tools),
+rather than rebuilding standalone app UIs or pushing noisy messages directly
+into user conversations.
+
 This reference works with any coding Agent, editor, or human developer. Cindy
 Forge and a particular harness are not prerequisites. See the
 [README](../README.md#local-development) for the minimum layout, complete starter

@@ -4,6 +4,10 @@
 
 # 插件编写与迁移参考
 
+在选型 Manifest 字段或画界面之前，请先读[插件设计理念](plugin-design-principles.zh-CN.md)：
+优先给 Cindy 装上眼睛（只读工具）、耳朵（静默 `routineEvents`）和手（安全执行工具），
+而不是在聊天里再造一个带卡片和通知刷屏的独立软件。
+
 本文供任何 coding Agent、编辑器或人工开发者使用，不依赖 Cindy Forge 或特定 harness。
 最小目录、完整入门 Manifest 与包格式见 [README](../README.zh-CN.md#本地开发)；
 官方仓发布要求见 [贡献指南](../CONTRIBUTING.zh-CN.md)。本文补充迁移映射与常用运行时调用。
