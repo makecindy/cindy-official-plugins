@@ -3883,7 +3883,7 @@ function prAnchor(card) {
 
 async function savePrCard(card) {
   // The claim clock lives with the record, so no path that saves a claim can leave it untimed.
-  if (!prPendingTimed(card)) { delete card.claimedAt; delete card.claimKind; }
+  if (!prPendingTimed(card)) { delete card.claimedAt; delete card.claimKind; delete card.claimReported; }
   else if (typeof card.claimedAt !== 'number') card.claimedAt = Date.now();
   var path = prCardPath(card.id);
   delete prCardFileCache[path];
@@ -6787,6 +6787,7 @@ function isPreservedCreateError(card) {
 
 // Reconcile all ID-less legacy follow fields in one place, using only the
 // final read of a unique, same-PR schedule. No user configuration is changed.
+// Returns the source of the error this read found, or null.
 async function reconcileLegacyFollow(card, readError, fromStop, hadClaim, clearOnStop, prefetchedRows, confirmHandoff) {
   // A same-task custom check is a hook mismatch, not an ownership mismatch.
   function verifiesOwner(candidate) {
@@ -6831,7 +6832,8 @@ async function reconcileLegacyFollow(card, readError, fromStop, hadClaim, clearO
       }
     }
   } catch (err) {
-    unverified = hadClaim !== false;
+    // A handoff check keeps the claim instead, so the looser legacy path never takes over.
+    unverified = hadClaim !== false && !confirmHandoff;
     error = String(err && err.message || err).slice(0, 160);
     errorSource = 'read';
   }
@@ -6868,6 +6870,7 @@ async function reconcileLegacyFollow(card, readError, fromStop, hadClaim, clearO
     settleUnsourcedLegacyError(card);
   }
   card.note = deriveCardNote(card, showManualStop && row ? t('prManualStop', { id: row.id }) : null);
+  return errorSource;
 }
 
 function legacyCardFollowPrompt(card, dir) {
@@ -8043,8 +8046,8 @@ async function expirePrClaim(card, now) {
   if (card.stage === 'open' && card.pr) {
     if (!hasSchedulerQuery()) return null;
     var rows;
-    var rejectedHandoff = card.scheduleErrorSource === 'handoff-trigger';
-    try { rows = await schedulesForPr(card, rejectedHandoff); } catch (_) { return null; }
+    var reported = card.claimReported === true;
+    try { rows = await schedulesForPr(card, reported); } catch (_) { return null; }
     var mine = rows.filter(function (row) { return row.targetSessionId === card.sessionId; });
     if (mine.some(function (row) { return ownedFollowSchedule(row, card) && row.status === 'active'; })) {
       // Adopt it through the same verification as any unreported follow-up (ownership, the exact hook, the repair
@@ -8054,7 +8057,7 @@ async function expirePrClaim(card, now) {
       var probe = JSON.parse(JSON.stringify(card));
       probe.pending = null;
       delete probe.claimedAt;
-      await reconcileLegacyFollow(probe, null, false, undefined, false, rejectedHandoff ? rows : undefined, rejectedHandoff);
+      await reconcileLegacyFollow(probe, null, false, undefined, false, reported ? rows : undefined, reported);
       if (!prFollowActive(probe)) {
         var reason = probe.scheduleError || null;
         if (card.note === reason) return null;
@@ -8072,7 +8075,8 @@ async function expirePrClaim(card, now) {
   card.pending = null;
   delete card.claimedAt;
   delete card.claimKind;
-  if (card.scheduleErrorSource === 'handoff-trigger') clearCardScheduleError(card);
+  if (card.claimReported) clearCardScheduleError(card);
+  delete card.claimReported;
   card.note = t('prClaimExpired', prClaimMinutes());
   return 'released';
 }
@@ -8663,9 +8667,14 @@ async function prCardTool(args, callId, fromLegacyStop) {
       if (card.stage === 'open' && !status.err && currentSchedule && currentSchedule.status === 'active' && !card.scheduleError) {
         card.legacyHookRepair = await legacyFollowRepair(currentSchedule, card);
       } else if (confirmHandoff || legacyFollow || (retryScheduleError && !status.err)) {
-        await reconcileLegacyFollow(card, status.err, fromLegacyStop || legacyPendingStop,
+        var rejected = await reconcileLegacyFollow(card, status.err, fromLegacyStop || legacyPendingStop,
           legacyFollow || confirmHandoff, a.following === false, undefined, confirmHandoff);
-        if (confirmHandoff && card.scheduleErrorSource !== 'handoff-trigger') card.pending = null;
+        // Keep a reported claim until the strict check passes or finds nothing, so a
+        // read failure or a conflict never falls back to the looser legacy adoption.
+        if (confirmHandoff) {
+          if (rejected) card.claimReported = true;
+          else card.pending = null;
+        }
       }
     } catch (err) { return fail(t('prScheduleFailed', { detail: String(err.message || err) })); }
   }

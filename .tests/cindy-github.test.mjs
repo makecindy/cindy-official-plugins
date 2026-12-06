@@ -7645,8 +7645,10 @@ test('an assistant’s follow handoff receipt adopts only a verified schedule', 
     calls.length = 0;
     const receipt = (await runtime.tool({ card_id: id, following: true })).reply.result;
     const card = savedCard(runtime, id);
-    assert.equal(card.pending, wrongTrigger ? 'follow' : null);
-    if (wrongTrigger) assert.equal(card.claimedAt, claimedAt);
+    const kept = !['generated', 'missing'].includes(scenario);
+    assert.equal(card.pending, kept ? 'follow' : null);
+    assert.equal(card.claimReported, kept ? true : undefined);
+    if (kept) assert.equal(card.claimedAt, claimedAt);
     assert.ok(calls.includes('schedule_list'));
     assert.equal(calls.includes('schedule_get'), scenario !== 'missing');
     assert.ok(!calls.some(call => ['schedule_create', 'schedule_update', 'schedule_delete'].includes(call)));
@@ -7696,6 +7698,60 @@ test('an incorrect handoff trigger keeps its original claim, even at expiry, unt
     assert.equal(recovered.follow_state, recovery === 'removed' ? 'stopped' : 'active');
     assert.ok(!calls.some(call => ['schedule_create', 'schedule_update', 'schedule_delete'].includes(call)));
   });
+});
+
+test('a handoff receipt that cannot be read keeps the strict check until it passes', async t => {
+  for (const failing of ['failList', 'failGet']) await t.test(failing, async () => {
+    const options = {};
+    const { hostApi, rows, calls } = followScheduler(options);
+    const runtime = createPrRuntime({ github: prGraphql(), hostApi });
+    const id = await handedOff(runtime);
+    const row = taskSchedule('existing', 's1');
+    row.prTrigger.change = 'review';
+    rows.set(row.id, row);
+    options[failing] = true;
+    const receipt = (await runtime.tool({ card_id: id, following: true })).reply.result;
+    options[failing] = false;
+    assert.notEqual(receipt.follow_state, 'active');
+    let card = savedCard(runtime, id);
+    assert.equal(card.pending, 'follow');
+    assert.equal(card.claimReported, true);
+    assert.notEqual(card.scheduleStatus, 'unverified');
+    // Recovered reads never adopt the wrong trigger: not on a refresh, not at expiry, not on a new receipt.
+    assert.notEqual((await runtime.tool({ card_id: id })).reply.result.follow_state, 'active');
+    ageClaim(runtime, id);
+    assert.notEqual((await runtime.tool({ card_id: id })).reply.result.follow_state, 'active');
+    assert.equal(savedCard(runtime, id).pending, 'follow');
+    const again = (await runtime.tool({ card_id: id, following: true })).reply.result;
+    assert.equal(again.next, zhCopy.prNextFollowTrigger);
+    assert.equal(savedCard(runtime, id).pending, 'follow');
+    row.prTrigger.change = 'any';
+    const fixed = (await runtime.tool({ card_id: id, following: true })).reply.result;
+    assert.equal(fixed.follow_state, 'active');
+    card = savedCard(runtime, id);
+    assert.equal(card.scheduleId, row.id);
+    assert.equal(card.pending, null);
+    assert.equal(card.claimReported, undefined);
+    assert.ok(!calls.some(call => ['schedule_create', 'schedule_update', 'schedule_delete'].includes(call)));
+  });
+});
+
+test('an expired unreadable handoff is released only when no schedule remains', async () => {
+  const options = { failGet: true };
+  const { hostApi, rows } = followScheduler(options);
+  const runtime = createPrRuntime({ github: prGraphql(), hostApi });
+  const id = await handedOff(runtime);
+  rows.set('existing', taskSchedule('existing', 's1'));
+  await runtime.tool({ card_id: id, following: true });
+  options.failGet = false;
+  rows.delete('existing');
+  ageClaim(runtime, id);
+  const released = (await runtime.tool({ card_id: id })).reply.result;
+  const card = savedCard(runtime, id);
+  assert.equal(card.pending, null);
+  assert.equal(card.claimReported, undefined);
+  assert.equal(card.scheduleError, null);
+  assert.equal(released.follow_state, 'stopped');
 });
 
 test('legacy adoption without a handoff still accepts the previous trigger shape', async () => {
