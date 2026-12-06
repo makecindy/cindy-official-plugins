@@ -399,6 +399,8 @@ var MESSAGES = {
     prNextApply: '卡片设置要求发完后做 todo 里的事。做完还没做的，再用 card_id 调用 pr_card，带上 renamed / following。',
     prNextUpdated: '卡片已更新。',
     prNextClaimed: '已为本任务认领跟进，但后台跟进还没有开启（auto_follow 只是偏好）。现在按 pr 技能创建定时任务，确认运行后用 card_id 和 following=true 回报；决定不跟进时用 following=false 释放认领。回报或释放之前，认领一直保留，卡片显示正在开启跟进。',
+    prNextFollowMissing: '没有找到调度。按 follow_workflow 读取随包 pr 技能的 references/follow-up-setup.md。若未认领，先认领；去重后用 follow_schedule_setup 的 preRunHook 和 prTrigger 建原跟进。不要自写检查脚本或改触发条件（change 必须是 any）。schedule_get 回读核对后，再用 card_id 和 following=true 报告。',
+    prNextFollowTrigger: '找到了日程，但触发条件不对。先把它改成当前 PR 的链接、change=any，并使用下方随包检查命令；或删掉它后按下方标准配置重建。不要自写检查脚本，也不要重复建日程。schedule_get 回读核对后，再用 card_id 和 following=true 报告。',
     prClaimExpired: '认领后 {minutes} 分钟内没有开启跟进，已恢复为未跟进',
     prTodoRename: '根据「{title}」提炼简短主题，用 cindy_helper 的 set_current_session_title 把当前任务改名为「#编号 简短主题」；保留编号和核心含义，去掉 PR、跟进等流程前缀及冗余描述，不照搬完整 PR 标题',
     prTodoRenameTagGuard: '；改名前先用 cindy_helper 的 get_task_tags 检查当前任务，如果已被用户打过标签则跳过改名',
@@ -734,6 +736,8 @@ var MESSAGES = {
     prNextApply: 'The card settings ask for the todo items after opening. Do any not done yet, then call pr_card with card_id, renamed and following.',
     prNextUpdated: 'Card updated.',
     prNextClaimed: 'Follow-up is claimed for this task but not running yet (auto_follow is only a preference). Create the schedule with the pr skill now, confirm it is running, then report following=true with card_id; if you decide not to follow, release the claim with following=false. Until you report or release it, the claim stays and the card shows that following is starting.',
+    prNextFollowMissing: 'No schedule found. Use follow_workflow to read references/follow-up-setup.md in the bundled pr skill. Claim if needed and check for duplicates, then create the follow-up with preRunHook and prTrigger from follow_schedule_setup. Do not write a checker or change the trigger (keep change=any). Verify via schedule_get before reporting following=true with card_id.',
+    prNextFollowTrigger: 'The schedule was found, but its trigger is incorrect. Set it to this PR with change=any and use the bundled checker below, or delete it before recreating it with the setup below. Do not write a checker or create a duplicate. Verify via schedule_get before reporting following=true with card_id.',
     prClaimExpired: 'Follow-up was not started within {minutes} minutes of the claim, so the card is back to not following',
     prTodoRename: 'Condense "{title}" into "#number short topic" and rename the current task with cindy_helper set_current_session_title; preserve the number and core meaning, omit workflow prefixes such as PR or Follow and redundant wording, and do not copy the full PR title',
     prTodoRenameTagGuard: '; before renaming, check the current task with cindy_helper get_task_tags and skip renaming if the task already has any tag',
@@ -1069,6 +1073,8 @@ var MESSAGES = {
     prNextApply: 'カード設定により、作成後に todo の操作が必要です。未完了のものを済ませてから、card_id・renamed・following を付けて pr_card を呼んでください。',
     prNextUpdated: 'カードを更新しました。',
     prNextClaimed: 'このタスクでフォローを確保しましたが、バックグラウンドフォローはまだ開始していません（auto_follow は設定値にすぎません）。pr スキルでスケジュールを作成し、実行中であることを確認してから card_id と following=true で報告してください。フォローしない場合は following=false で確保を解除してください。報告または解除するまで確保は維持され、カードはフォロー開始中と表示されます。',
+    prNextFollowMissing: 'スケジュールが見つかりません。follow_workflow から同梱 pr スキルの references/follow-up-setup.md を読み、未確保なら確保し、重複を確認してから follow_schedule_setup の preRunHook と prTrigger で作成してください。独自のチェックを作ったりトリガーを変えたりせず change=any を維持し、schedule_get で確認してから card_id と following=true を報告してください。',
+    prNextFollowTrigger: 'スケジュールは見つかりましたが、トリガーが正しくありません。この PR のリンクと change=any を設定して下記の同梱チェックを使うか、削除してから下記の設定で作成し直してください。独自のチェックや重複するスケジュールは作らず、schedule_get で確認してから card_id と following=true を報告してください。',
     prClaimExpired: '確保から {minutes} 分以内にフォローが開始されなかったため、未フォローに戻しました',
     prTodoRename: '「{title}」から短いテーマをまとめ、cindy_helper の set_current_session_title で現在のタスク名を「#番号 短いテーマ」に変更する。番号と核心を保ち、PR・フォローなどの手順の接頭辞や冗長な説明を省き、PR タイトル全体をそのまま使わない',
     prTodoRenameTagGuard: '。改名前の確認として cindy_helper の get_task_tags で現在のタスクを確認し、既にタグが付いている場合は改名しない',
@@ -1404,6 +1410,8 @@ var MESSAGES = {
     prNextApply: '카드 설정에 따라 PR을 만든 뒤 todo 항목을 처리해야 합니다. 아직 하지 않은 항목을 마친 뒤 card_id, renamed, following으로 pr_card를 호출하세요.',
     prNextUpdated: '카드를 업데이트했습니다.',
     prNextClaimed: '이 작업에서 팔로우를 확보했지만 백그라운드 팔로우는 아직 시작되지 않았습니다(auto_follow는 설정값일 뿐입니다). pr 스킬로 예약 작업을 만들고 실행 중인지 확인한 뒤 card_id와 following=true로 보고하세요. 팔로우하지 않기로 했다면 following=false로 확보를 해제하세요. 보고하거나 해제할 때까지 확보가 유지되며 카드에는 팔로우 시작 중으로 표시됩니다.',
+    prNextFollowMissing: '예약 작업이 없습니다. follow_workflow로 번들 pr 스킬의 references/follow-up-setup.md를 읽으세요. 필요하면 먼저 팔로우를 확보하고 중복을 확인한 뒤 follow_schedule_setup의 preRunHook과 prTrigger로 만드세요. 검사 스크립트를 직접 쓰거나 트리거를 바꾸지 말고 change=any를 유지하세요. schedule_get으로 확인한 다음 card_id와 following=true로 보고하세요.',
+    prNextFollowTrigger: '예약 작업을 찾았지만 트리거가 올바르지 않습니다. 이 PR 링크와 change=any를 지정하고 아래 번들 검사를 사용하거나, 삭제한 뒤 아래 설정으로 다시 만드세요. 검사 스크립트를 직접 쓰거나 예약 작업을 중복 생성하지 말고, schedule_get으로 확인한 다음 card_id와 following=true로 보고하세요.',
     prClaimExpired: '확보 후 {minutes}분 안에 팔로우가 시작되지 않아 팔로우하지 않는 상태로 되돌렸습니다',
     prTodoRename: '"{title}"을 "#번호 짧은 주제"로 요약하고 cindy_helper의 set_current_session_title로 현재 작업 이름을 변경하세요. 번호와 핵심 의미를 유지하고 PR·팔로우 등의 절차 접두사와 중복 설명은 빼며 전체 PR 제목을 그대로 복사하지 마세요',
     prTodoRenameTagGuard: '. 이름을 바꾸기 전에 cindy_helper의 get_task_tags로 현재 작업을 확인하고 이미 태그가 붙어 있으면 이름 변경을 건너뛰세요',
@@ -6600,15 +6608,21 @@ function ownedFollowSchedule(row, card) {
   return !!row && row.targetSessionId === prFollowOwnerSessionId(card) && isFollowScheduleForUrl(row, followUrl(card));
 }
 
-async function schedulesForPrRef(repo, number) {
+function mentionsHandoffPr(row, card) {
+  var url = followUrl(card);
+  return mentionsPr(row, url) || (row.targetSessionId === prFollowOwnerSessionId(card) &&
+    mentionsPr({ prompt: row.prompt, preRunHook: row.preRunHook }, url));
+}
+
+async function schedulesForPrRef(repo, number, handoffCard) {
   var url = prFollowUrl(repo, number);
   var rows = await prSchedule('schedule_list', { query: url });
   if (!Array.isArray(rows)) throw new Error('schedule_list');
-  return rows.filter(function (row) { return mentionsPr(row, url); });
+  return rows.filter(function (row) { return handoffCard ? mentionsHandoffPr(row, handoffCard) : mentionsPr(row, url); });
 }
 
-async function schedulesForPr(card) {
-  return schedulesForPrRef(card.repo, card.pr.number);
+async function schedulesForPr(card, confirmHandoff) {
+  return schedulesForPrRef(card.repo, card.pr.number, confirmHandoff ? card : null);
 }
 
 function otherTaskFollowSchedule(rows, repo, number, sessionId) {
@@ -6773,15 +6787,22 @@ function isPreservedCreateError(card) {
 
 // Reconcile all ID-less legacy follow fields in one place, using only the
 // final read of a unique, same-PR schedule. No user configuration is changed.
-async function reconcileLegacyFollow(card, readError, fromStop, hadClaim, clearOnStop, prefetchedRows) {
+async function reconcileLegacyFollow(card, readError, fromStop, hadClaim, clearOnStop, prefetchedRows, confirmHandoff) {
+  // A same-task custom check is a hook mismatch, not an ownership mismatch.
+  function verifiesOwner(candidate) {
+    return confirmHandoff
+      ? candidate && candidate.recurring && candidate.targetSessionId === prFollowOwnerSessionId(card) &&
+        mentionsHandoffPr(candidate, card)
+      : ownedFollowSchedule(candidate, card);
+  }
   var row = null, hook = null, error = null, errorSource = null, unverified = false;
   var showManualStop = card.pending === 'stop' || fromStop === true || card.pendingStopNotice === true;
   try {
     if (readError) throw new Error(readError);
-    var rows = Array.isArray(prefetchedRows) ? prefetchedRows : await schedulesForPr(card);
+    var rows = Array.isArray(prefetchedRows) ? prefetchedRows : await schedulesForPr(card, confirmHandoff);
     if (rows.length) {
       var candidate = rows.length === 1 && rows[0];
-      if (!candidate || !candidate.id || !ownedFollowSchedule(candidate, card)) {
+      if (!candidate || !candidate.id || !verifiesOwner(candidate)) {
         error = t('prOwnershipUnknown');
         errorSource = 'verify';
       } else {
@@ -6790,9 +6811,13 @@ async function reconcileLegacyFollow(card, readError, fromStop, hadClaim, clearO
         var env = await cardFollowSkillEnv();
         var saved = await prSchedule('schedule_get', { id: candidate.id });
         if (saved) {
-          if (saved.id !== candidate.id || !ownedFollowSchedule(saved, card)) {
+          if (saved.id !== candidate.id || !verifiesOwner(saved)) {
             error = t('prOwnershipUnknown');
             errorSource = 'verify';
+          } else if (confirmHandoff && (!saved.prTrigger || saved.prTrigger.change !== 'any' ||
+              String(saved.prTrigger.url).toLowerCase() !== followUrl(card))) {
+            error = t('prNextFollowTrigger');
+            errorSource = 'handoff-trigger';
           } else {
             hook = exactFollowHook(saved, card, env);
             if (!hook) {
@@ -8018,7 +8043,8 @@ async function expirePrClaim(card, now) {
   if (card.stage === 'open' && card.pr) {
     if (!hasSchedulerQuery()) return null;
     var rows;
-    try { rows = await schedulesForPr(card); } catch (_) { return null; }
+    var rejectedHandoff = card.scheduleErrorSource === 'handoff-trigger';
+    try { rows = await schedulesForPr(card, rejectedHandoff); } catch (_) { return null; }
     var mine = rows.filter(function (row) { return row.targetSessionId === card.sessionId; });
     if (mine.some(function (row) { return ownedFollowSchedule(row, card) && row.status === 'active'; })) {
       // Adopt it through the same verification as any unreported follow-up (ownership, the exact hook, the repair
@@ -8028,7 +8054,7 @@ async function expirePrClaim(card, now) {
       var probe = JSON.parse(JSON.stringify(card));
       probe.pending = null;
       delete probe.claimedAt;
-      await reconcileLegacyFollow(probe, null);
+      await reconcileLegacyFollow(probe, null, false, undefined, false, rejectedHandoff ? rows : undefined, rejectedHandoff);
       if (!prFollowActive(probe)) {
         var reason = probe.scheduleError || null;
         if (card.note === reason) return null;
@@ -8046,6 +8072,7 @@ async function expirePrClaim(card, now) {
   card.pending = null;
   delete card.claimedAt;
   delete card.claimKind;
+  if (card.scheduleErrorSource === 'handoff-trigger') clearCardScheduleError(card);
   card.note = t('prClaimExpired', prClaimMinutes());
   return 'released';
 }
@@ -8588,7 +8615,11 @@ async function prCardTool(args, callId, fromLegacyStop) {
       });
     } catch (err) { return fail(t('prScheduleFailed', { detail: String(err.message || err) })); }
   }
-  var deferFollowing = hasCardScheduler() && status && (legacyFollow || retryScheduleError);
+  // A handoff receipt is not proof that a schedule exists. Treat it like a
+  // legacy adoption, without changing the old-host flow without a scheduler.
+  var confirmHandoff = hasCardScheduler() && updating && !!card.pr && a.following === true &&
+    !card.scheduleId && !card.scheduleAction && card.pending === 'follow';
+  var deferFollowing = confirmHandoff || (hasCardScheduler() && status && (legacyFollow || retryScheduleError));
   var wasPendingStop = card.pending === 'stop';
   var hadFollowedBefore = Boolean(card.followedEver || card.following);
   if (typeof a.following === 'boolean') {
@@ -8617,7 +8648,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
     card.scheduleAction = null;
     if (a.following) card.followDeclined = false;
     else if (wasPendingStop || hadFollowedBefore) card.followDeclined = true;
-    if (card.pending === 'follow' || card.pending === 'resume' || card.pending === 'pause' || card.pending === 'stop') card.pending = null;
+    if (!confirmHandoff && (card.pending === 'follow' || card.pending === 'resume' || card.pending === 'pause' || card.pending === 'stop')) card.pending = null;
   }
   card.legacyHookRepair = null;
   card.note = deriveCardNote(card, showManualStop ? t('prManualStop', { id: card.scheduleId }) : null);
@@ -8631,8 +8662,10 @@ async function prCardTool(args, callId, fromLegacyStop) {
     try {
       if (card.stage === 'open' && !status.err && currentSchedule && currentSchedule.status === 'active' && !card.scheduleError) {
         card.legacyHookRepair = await legacyFollowRepair(currentSchedule, card);
-      } else if (legacyFollow || (retryScheduleError && !status.err)) {
-        await reconcileLegacyFollow(card, status.err, fromLegacyStop || legacyPendingStop, legacyFollow, a.following === false);
+      } else if (confirmHandoff || legacyFollow || (retryScheduleError && !status.err)) {
+        await reconcileLegacyFollow(card, status.err, fromLegacyStop || legacyPendingStop,
+          legacyFollow || confirmHandoff, a.following === false, undefined, confirmHandoff);
+        if (confirmHandoff && card.scheduleErrorSource !== 'handoff-trigger') card.pending = null;
       }
     } catch (err) { return fail(t('prScheduleFailed', { detail: String(err.message || err) })); }
   }
@@ -8946,6 +8979,21 @@ async function prCardTool(args, callId, fromLegacyStop) {
     result.next = t('prNextApply');
   } else if (card.stage === 'unverified') {
     result.next = t('prNextUnverified');
+  } else if (confirmHandoff && card.stage === 'open' && !card.pr.draft && !card.scheduleId &&
+      (!card.scheduleError || card.scheduleErrorSource === 'handoff-trigger')) {
+    result.next = card.scheduleError ? t('prNextFollowTrigger') : t('prNextFollowMissing');
+    // Use the same command builder as native creation. The rule-aware version
+    // takes the saved preset as its third argument (default has no flag).
+    try {
+      var setupEnv = await cardFollowSkillEnv();
+      var setupUrl = followUrl(card);
+      result.follow_schedule_setup = {
+        preRunHook: { command: cardFollowCommand(setupEnv.dir, setupUrl, card.followRule), timeoutMs: 180000 },
+        prTrigger: { url: setupUrl, change: 'any' },
+      };
+    } catch (_) {} // The bundled workflow still describes how to locate the launcher.
+  } else if (confirmHandoff && card.scheduleError) {
+    result.next = card.scheduleError;
   } else if (!result.follow_state && prClaimWaiting(card)) {
     // Say plainly that the claim is not a running follow-up, and what finishes it.
     result.next = t('prNextClaimed', prClaimMinutes());

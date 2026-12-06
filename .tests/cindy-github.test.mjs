@@ -7627,6 +7627,89 @@ async function handedOff(runtime, session = 's1') {
   return viewed.callId;
 }
 
+test('an assistant’s follow handoff receipt adopts only a verified schedule', async t => {
+  for (const scenario of ['missing', 'generated', 'custom', 'review', 'merged', 'ci', 'wrong-url', 'no-trigger']) await t.test(scenario, async () => {
+    const { hostApi, calls, rows } = followScheduler();
+    const runtime = createPrRuntime({ github: prGraphql(), hostApi });
+    const id = await handedOff(runtime);
+    if (scenario !== 'missing') {
+      const hook = scenario === 'custom' ? { command: 'node /example/check.cjs', timeoutMs: 180000 } : undefined;
+      const row = taskSchedule('existing', 's1', hook);
+      if (['review', 'merged', 'ci'].includes(scenario)) row.prTrigger.change = scenario;
+      if (scenario === 'wrong-url') row.prTrigger.url = 'https://github.com/octo/repo/pull/43';
+      if (scenario === 'no-trigger') delete row.prTrigger;
+      rows.set('existing', row);
+    }
+    const wrongTrigger = ['review', 'merged', 'ci', 'wrong-url', 'no-trigger'].includes(scenario);
+    const claimedAt = savedCard(runtime, id).claimedAt;
+    calls.length = 0;
+    const receipt = (await runtime.tool({ card_id: id, following: true })).reply.result;
+    const card = savedCard(runtime, id);
+    assert.equal(card.pending, wrongTrigger ? 'follow' : null);
+    if (wrongTrigger) assert.equal(card.claimedAt, claimedAt);
+    assert.ok(calls.includes('schedule_list'));
+    assert.equal(calls.includes('schedule_get'), scenario !== 'missing');
+    assert.ok(!calls.some(call => ['schedule_create', 'schedule_update', 'schedule_delete'].includes(call)));
+    if (scenario === 'generated') {
+      assert.equal(receipt.follow_state, 'active');
+      assert.equal(card.scheduleId, 'existing');
+      assert.equal(card.following, true);
+    } else {
+      assert.notEqual(receipt.follow_state, 'active');
+      assert.equal(card.scheduleId, null);
+      assert.equal(card.following, false);
+      if (scenario === 'missing' || wrongTrigger) {
+        assert.equal(receipt.next, wrongTrigger ? zhCopy.prNextFollowTrigger : zhCopy.prNextFollowMissing);
+        assert.deepEqual(JSON.parse(JSON.stringify(receipt.follow_schedule_setup)), {
+          preRunHook: taskSchedule('example', 's1').preRunHook,
+          prTrigger: { url: PR42, change: 'any' },
+        });
+        assert.match(receipt.next, wrongTrigger ? /触发条件不对.*change=any.*不要自写检查脚本.*schedule_get/ :
+          /follow-up-setup\.md.*不要自写检查脚本.*schedule_get/);
+      } else {
+        assert.match(receipt.note, /无法确认这条调度仍使用插件生成的前置检查/);
+        assert.notEqual(receipt.next, zhCopy.prNextUpdated);
+        assert.equal(receipt.follow_schedule_setup, undefined);
+      }
+    }
+  });
+});
+
+test('an incorrect handoff trigger keeps its original claim, even at expiry, until fixed or removed', async t => {
+  for (const recovery of ['fixed-and-reported', 'fixed-at-expiry', 'removed']) await t.test(recovery, async () => {
+    const { hostApi, rows, calls } = followScheduler();
+    const runtime = createPrRuntime({ github: prGraphql(), hostApi });
+    const id = await handedOff(runtime);
+    const row = taskSchedule('existing', 's1');
+    row.prTrigger.change = 'review';
+    rows.set(row.id, row);
+    await runtime.tool({ card_id: id, following: true });
+    ageClaim(runtime, id);
+    const expired = (await runtime.tool({ card_id: id })).reply.result;
+    assert.notEqual(expired.follow_state, 'active');
+    assert.equal(savedCard(runtime, id).pending, 'follow');
+    if (recovery === 'removed') rows.delete(row.id);
+    else row.prTrigger.change = 'any';
+    const recovered = (await runtime.tool({ card_id: id, ...(recovery === 'fixed-and-reported' && { following: true }) })).reply.result;
+    assert.equal(savedCard(runtime, id).pending, null);
+    assert.equal(savedCard(runtime, id).scheduleError, null);
+    assert.equal(recovered.follow_state, recovery === 'removed' ? 'stopped' : 'active');
+    assert.ok(!calls.some(call => ['schedule_create', 'schedule_update', 'schedule_delete'].includes(call)));
+  });
+});
+
+test('legacy adoption without a handoff still accepts the previous trigger shape', async () => {
+  const { hostApi, rows } = followScheduler();
+  const runtime = createPrRuntime({ github: prGraphql(), hostApi });
+  const opened = await runtime.tool({ repo: 'octo/repo', pr: 42, session_context: { session_id: 's1' } });
+  runtime.files.set(`pr-cards/${opened.callId}.json`, JSON.stringify({ ...savedCard(runtime, opened.callId), following: true }));
+  const row = taskSchedule('existing', 's1');
+  row.prTrigger.change = 'review';
+  rows.set(row.id, row);
+  assert.equal((await runtime.tool({ card_id: opened.callId })).reply.result.follow_state, 'active');
+  assert.equal(savedCard(runtime, opened.callId).scheduleId, row.id);
+});
+
 test('a granted claim says what is missing and is never released by time, on any host', async () => {
   for (const host of ['task creates', 'card can list']) {
     const options = { github: prGraphql(), kv: { prCard: { autoFollow: true } } };
@@ -7648,9 +7731,9 @@ test('a granted claim says what is missing and is never released by time, on any
     assert.equal(savedCard(runtime, claimed.callId).pending, 'follow', host);
     const other = await runtime.tool({ repo: 'octo/repo', pr: 42, claim_follow: true, session_context: { session_id: 's2' } });
     assert.equal(other.reply.result.disposition, 'existing_task', host);
-    // Reporting the verified schedule ends the wait and clears the clock.
+    // A receipt ends the wait and clears the clock; a scheduler-capable host must actually verify the schedule.
     const following = await runtime.tool({ card_id: claimed.callId, following: true });
-    assert.equal(following.reply.result.next, zhCopy.prNextUpdated, host);
+    assert.equal(following.reply.result.next, host === 'card can list' ? zhCopy.prNextFollowMissing : zhCopy.prNextUpdated, host);
     assert.equal(runtime.lastCard(claimed.callId).state, 'done', host);
     assert.equal(savedCard(runtime, claimed.callId).claimedAt, undefined, host);
     assert.equal(savedCard(runtime, claimed.callId).claimKind, undefined, host);
