@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { AUTO_MERGE_QUIET_SETTLE_MS, CHECK_APP_NO_SHOW_MS, REVIEWER_BOTS_VERSION, botKey, botsAnswered, botsStarted, breaksSettle, expectedBots, pacingDue, parseCodexReviewState, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from '../../cindy-github/skills/pr/scripts/lib/follow-pacing.mjs';
+import { AUTO_MERGE_QUIET_SETTLE_MS, CHECK_APP_NO_SHOW_MS, CHECK_COMPLETION_GRACE_MS, REVIEWER_BOTS_VERSION, botKey, botsAnswered, botsStarted, breaksSettle, codexHasUnresolvedFindings, expectedBots, isBareApprovalRemark, pacingDue, parseCodexReviewState, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from '../../cindy-github/skills/pr/scripts/lib/follow-pacing.mjs';
 
 const T0 = Date.parse('2026-11-06T00:00:00Z');
 const MIN = 60_000;
@@ -515,4 +515,76 @@ test('settleState bounds quiet bots to AUTO_MERGE_QUIET_SETTLE_MS while active b
     const expired = settleState({ snap: snapCase, headSeenAt: T0, expected, now: T0 + 20 * MIN });
     assert.equal(expired.autoMergeOpen, false, `${label} expires at 20m`);
   }
+});
+
+test('generalized bot settle covers requested bots (Copilot), pending bot reviews, in-progress review checks (Bugbot), and check-to-review grace', () => {
+  const head = 'c'.repeat(40);
+  // 1) First-time PR with no repoBots cache yet: requested Copilot, PENDING review bot, and IN_PROGRESS Cursor Bugbot check
+  //    are all discovered in expectedBots and held as activeWaiting (while non-review CI/deploy checks are NOT).
+  const firstPrSnap = {
+    latestCommitOid: head,
+    requestedReviewerBots: ['copilot-pull-request-reviewer'],
+    reviews: [{ author: 'coderabbitai', authorIsBot: true, state: 'PENDING', commitOid: head, updatedAt: new Date(T0 + 10_000).toISOString() }],
+    reviewerChecks: [
+      { name: 'Cursor Bugbot', appSlug: 'Cursor', appId: 1210556, headSha: head, status: 'IN_PROGRESS', conclusion: null, startedAt: new Date(T0 + 10_000).toISOString() },
+      { name: 'Vercel', appSlug: 'vercel', appId: 8329, headSha: head, status: 'IN_PROGRESS', conclusion: null, startedAt: new Date(T0 + 10_000).toISOString() },
+    ],
+    reactions: [],
+    comments: [],
+    reviewThreads: { nodes: [] },
+  };
+  const exp = expectedBots({ snap: firstPrSnap, previous: null, repoBots: {} });
+  assert.deepEqual(exp, ['coderabbitai', 'copilot-pull-request-reviewer', 'cursor']);
+  // Requested/pending/in-progress bots do not pollute repoBots until they actually submit a review or reaction.
+  assert.deepEqual(updateRepoBots({}, firstPrSnap, T0 + MIN), {});
+  const activeSettle = settleState({ snap: firstPrSnap, headSeenAt: T0, expected: exp, now: T0 + 10 * MIN });
+  assert.equal(activeSettle.open, true);
+  assert.equal(activeSettle.autoMergeOpen, true);
+  assert.deepEqual(activeSettle.activeWaiting, ['coderabbitai', 'copilot-pull-request-reviewer', 'cursor']);
+
+  // 2) Case-insensitive appSlug + check-only completion grace for auto-merge:
+  //    When Cursor Bugbot check finishes NEUTRAL (e.g. found issues) seconds before inline review comments propagate,
+  //    autoMergeOpen holds for CHECK_COMPLETION_GRACE_MS (30s) unless a direct review already landed.
+  const completedAt = T0 + 2 * MIN;
+  const checkOnlySnap = {
+    latestCommitOid: head,
+    reviewerChecks: [{
+      name: 'Cursor Bugbot',
+      appSlug: 'Cursor',
+      appId: 1210556,
+      headSha: head,
+      status: 'COMPLETED',
+      conclusion: 'NEUTRAL',
+      startedAt: new Date(T0).toISOString(),
+      completedAt: new Date(completedAt).toISOString(),
+    }],
+    reviews: [],
+    reactions: [],
+    comments: [],
+  };
+  assert.deepEqual(botsAnswered(checkOnlySnap, ['cursor'], head, T0), ['cursor']);
+  const rightAfterCheck = settleState({ snap: checkOnlySnap, headSeenAt: T0, expected: ['cursor'], now: completedAt + 5_000 });
+  assert.equal(rightAfterCheck.open, false);
+  assert.equal(rightAfterCheck.autoMergeOpen, true, 'holds auto-merge during propagation grace after check-only completion');
+  const afterGrace = settleState({ snap: checkOnlySnap, headSeenAt: T0, expected: ['cursor'], now: completedAt + CHECK_COMPLETION_GRACE_MS });
+  assert.equal(afterGrace.autoMergeOpen, false, 'releases auto-merge once propagation grace elapses');
+  // Once a direct review lands, no grace delay is needed.
+  const withReview = {
+    ...checkOnlySnap,
+    reviews: [{ author: 'cursor', authorIsBot: true, state: 'COMMENTED', body: 'Found 2 issues', commitOid: head, submittedAt: new Date(completedAt + 2_000).toISOString() }],
+  };
+  assert.equal(settleState({ snap: withReview, headSeenAt: T0, expected: ['cursor'], now: completedAt + 5_000 }).autoMergeOpen, false);
+
+  // 3) HTML-comment-only approval bodies (e.g. Greptile auto-approve) count as bare approvals; Codex unresolved findings helper works.
+  assert.equal(isBareApprovalRemark({ state: 'APPROVED', body: '<!-- greptile-auto-approve {"codeReviewId":"1"} -->' }), true);
+  assert.equal(isBareApprovalRemark({ state: 'APPROVED', body: '<!-- meta --> Please also check edge case.' }), false);
+  assert.equal(codexHasUnresolvedFindings({
+    latestCommitOid: head,
+    comments: [{
+      author: 'chatgpt-codex-connector',
+      authorIsBot: true,
+      body: `<!-- codex-review-state:v1 {"code_review":{"commit_sha":"${head}","has_any_findings":true,"has_unresolved_findings":true,"status":"completed"}} -->`,
+      updatedAt: new Date(T0 + MIN).toISOString(),
+    }],
+  }), true);
 });

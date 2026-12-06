@@ -21,6 +21,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { ghGraphQL, ghJson, splitHttpResponse } from './gh.mjs';
+import { codexHasUnresolvedFindings } from './follow-pacing.mjs';
 
 const exec = promisify(execFile);
 
@@ -159,11 +160,15 @@ export function matchAutoMergePolicy(policy, { repo, number, viewer, baseRefName
 /**
  * Strict fail-closed eligibility gate on the full PR snapshot + settle window.
  * Every check must pass, all review threads (active AND outdated) must be zero,
- * required-check rules must be readable, and bot settling must be finished.
+ * required-check rules must be readable, bot settling must be finished, and no
+ * unhandled human/bot review feedback or unacknowledged wake may be pending.
  */
-export function isSnapshotEligibleForAutoMerge(snap, settle) {
+export function isSnapshotEligibleForAutoMerge(snap, settle, options = {}) {
   if (!snap || typeof snap !== 'object') return false;
   if (snap.state !== 'OPEN' || snap.merged === true || snap.closed === true || snap.isDraft === true) {
+    return false;
+  }
+  if (options?.hasBlockingRemarks === true) {
     return false;
   }
   if (snap.verdict !== 'READY') return false;
@@ -184,6 +189,11 @@ export function isSnapshotEligibleForAutoMerge(snap, settle) {
   }
   if (typeof threads.rawUnresolvedCount === 'number' && threads.rawUnresolvedCount > 0) return false;
   if (!SHA_RE.test(String(snap.latestCommitOid || ''))) return false;
+  if ((snap.requestedReviewerBots ?? []).length > 0) return false;
+  if (codexHasUnresolvedFindings(snap, snap.latestCommitOid)) return false;
+  if ((snap.reviews ?? []).some((r) => r?.commitOid === snap.latestCommitOid && String(r?.state ?? '').toUpperCase() === 'CHANGES_REQUESTED')) {
+    return false;
+  }
   if (snap.mergeable !== true || snap.mergeStateStatus !== 'CLEAN') return false;
   if (!snap.mergeQueue || !['NONE', 'SUPERSEDED'].includes(snap.mergeQueue.status)) return false;
   if (Array.isArray(snap.blockers) && snap.blockers.length > 0) return false;

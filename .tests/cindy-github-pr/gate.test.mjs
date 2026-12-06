@@ -735,6 +735,73 @@ test('机器人改写自己的状态评论不唤起,人改评论仍算新留言;
   assert.match(report, /vercel: "Deployment ready"/);
 });
 
+test('晚提交 pending review 的回溯行评、已提交 review 正文编辑、行内线程与审查机器人改写顶层评论均不遗漏', () => {
+  const t1 = '2026-10-20T09:01:00Z';
+  const t2 = '2026-10-20T09:05:00Z';
+  const t3 = '2026-10-20T09:10:00Z';
+  // 基线已有 t2 的评论(推动 remarksThrough=t2)、一条已提交 review、一条行内线程和一条审查 bot 的占位评论
+  const base = snap({
+    comments: [
+      comment('C-late', 'alice', t2, 'Looks mostly good'),
+      comment('B-summary', 'claude', t1, 'Claude is reviewing this PR...', { authorIsBot: true }),
+    ],
+    reviews: [
+      { id: 'R1', author: 'bob', authorIsBot: false, state: 'COMMENTED', body: 'Initial note', submittedAt: t1, updatedAt: t1, url: 'https://gh/R1' },
+    ],
+    reviewThreads: {
+      totalCount: 1,
+      nodes: [{
+        id: 'T1', path: 'src/a.ts', isResolved: false, isOutdated: false,
+        comments: [comment('TC1', 'cursor', t1, 'Initial bot finding', { authorIsBot: true })],
+      }],
+    },
+  });
+  const watch = evaluateWatch(seenWatch(base), base, T0).next;
+
+  // 1) Pending review 在 t3 提交，其行内评论 createdAt 仍是 t1 (< remarksThrough t2) -> 仍被 seenRemarks 捕获！
+  // 2) bob 编辑已提交 review 正文 (updatedAt=t3) -> 捕获！
+  // 3) cursor 编辑行内线程评论 (updatedAt=t3) -> 捕获！
+  // 4) claude (审查 bot) 改写占位顶层评论正文为真实评审结论 -> 捕获！
+  const next = snap({
+    comments: [
+      comment('C-late', 'alice', t2, 'Looks mostly good'),
+      comment('B-summary', 'claude', t1, 'Found 2 issues: race condition on timeout', { updatedAt: t3, authorIsBot: true }),
+    ],
+    reviews: [
+      { id: 'R1', author: 'bob', authorIsBot: false, state: 'COMMENTED', body: 'Updated: please handle null', submittedAt: t1, updatedAt: t3, url: 'https://gh/R1' },
+    ],
+    reviewThreads: {
+      totalCount: 2,
+      nodes: [
+        {
+          id: 'T1', path: 'src/a.ts', isResolved: false, isOutdated: false,
+          comments: [comment('TC1', 'cursor', t1, 'Updated bot finding details', { updatedAt: t3, authorIsBot: true })],
+        },
+        {
+          id: 'T-pending', path: 'src/b.ts', isResolved: false, isOutdated: false,
+          comments: [comment('TC-backdated', 'carol', t1, 'Drafted earlier in pending review')],
+        },
+      ],
+    },
+  });
+  const r = evaluateWatch(watch, next, T0 + 15 * MIN, null, { reviewerBots: ['claude', 'cursor'] });
+  assert.deepEqual(kinds(r), ['remarks']);
+  assert.deepEqual(
+    r.events[0].remarks.map((x) => x.id).sort(),
+    ['B-summary', 'R1', 'TC-backdated', 'TC1'],
+  );
+
+  // 审查 bot 仅改动不可见 HTML 注释(可见正文未变)不重复唤起
+  const metadataOnlyEdit = {
+    ...next,
+    comments: [
+      next.comments[0],
+      comment('B-summary', 'claude', t1, '<!-- meta:v2 -->\nFound 2 issues: race condition on timeout', { updatedAt: '2026-10-20T09:12:00Z', authorIsBot: true }),
+    ],
+  };
+  assert.deepEqual(kinds(evaluateWatch(r.next, metadataOnlyEdit, T0 + 18 * MIN, null, { reviewerBots: ['claude', 'cursor'] })), []);
+});
+
 test('连续 10 次只有评论的唤起后要求停止跟进;推送或检查消息清零', () => {
   let watch = seenWatch(snap());
   let r;
