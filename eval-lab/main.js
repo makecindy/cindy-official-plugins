@@ -14,7 +14,7 @@ async function settleWorkers(j,team){
    const w=matches[0];if(!w)continue;
    item.workerId=w.worker_id;item.taskId=w.session_id;
    const cfg=taskRoute(item.config);
-   if(!acceptedWorkerConfig(item,{model:w.model,agentKind:w.agent_kind,effort:w.effort||'default',providerId:w.providerId,fastMode:w.fastMode},w.working_dir)){
+   if(!acceptedWorkerConfig(item,{model:w.model,agentKind:w.agent_kind,effort:w.effort||'default',providerId:w.providerId,fastMode:w.fastMode,permissionMode:w.permissionMode},w.working_dir)){
     item.status='blocked';item.error='Worker 实际配置或目录不匹配，未计分';continue;
    }
    if(workerCompletedAt(w)&&w.status==='done'&&!workerPending(w)){
@@ -34,7 +34,7 @@ async function settleWorkers(j,team){
    if(j.status==='stopping'&&w?.status==='done'&&!item.result)continue;
    if(w&&(item.result||item.status==='blocked')&&!item.released&&w.worker_id===item.workerId&&w.session_id===item.taskId&&workerCompletedAt(w)&&!workerPending(w)){
     // Persist the failure and exact observed terminal before freeing its slot.
-    item.terminalReceipt={...item.telemetry,workerId:w.worker_id,sessionId:w.session_id,completedAt:workerCompletedAt(w),status:w.status,provenance:'host-team-observed',acceptedConfig:{model:w.model,agentKind:w.agent_kind,effort:w.effort||'default',providerId:w.providerId,fastMode:w.fastMode},workingDir:w.working_dir};
+    item.terminalReceipt={...item.telemetry,workerId:w.worker_id,sessionId:w.session_id,completedAt:workerCompletedAt(w),status:w.status,provenance:'host-team-observed',acceptedConfig:{model:w.model,agentKind:w.agent_kind,effort:w.effort||'default',providerId:w.providerId,fastMode:w.fastMode,permissionMode:w.permissionMode},workingDir:w.working_dir};
     if(!item.result){const result=await node('record_failure',{runId:item.runId,reason:item.error,receipt:item.terminalReceipt});if(['graded','environment_invalid'].includes(result.status))applyAssessment(item,result);else item.result=result;}
     await saveBatch(j);
     const release=await cindy.tasks.releaseWorker({taskId:j.coordinator.taskId,workerId:w.worker_id,completedAt:workerCompletedAt(w)});
@@ -48,7 +48,8 @@ function effortMatches(expected,actual){
  return norm(expected)===norm(actual);
 }
 function acceptedWorkerConfig(item,route,workingDir){
- const expected=taskRoute(item.config);return !!route&&Object.keys(expected).every(key=>key==='effort'?effortMatches(expected[key],route[key]):route[key]===expected[key])&&workingDir===item.prepared?.workspace;
+ // Batches pinned to a team Worker permission only score Workers that really ran with it.
+ const expected=taskRoute(item.config);return !!route&&Object.keys(expected).every(key=>key==='effort'?effortMatches(expected[key],route[key]):route[key]===expected[key])&&(!item.permissionMode||route.permissionMode===item.permissionMode)&&workingDir===item.prepared?.workspace;
 }
 const pendingWorkerRelease=(j,team)=>j.items.some(item=>item.terminalReceipt&&item.workerId&&!item.released&&team.workers.some(w=>w.worker_id===item.workerId));
 const workerLabel=runId=>'eval-'+runId.replaceAll('-','').slice(0,27);
@@ -87,11 +88,13 @@ async function advanceCoordinator(j){
    await saveBatch(j);
   }
   j.coordinator=await cindy.tasks.get({taskId:j.coordinator.taskId});
-  if(j.coordinator.permissionMode!=='auto'){j.phase='permission';j.message='启用 Auto 自动审批后，主任务和 Worker 将按此权限继续评测。';await saveBatch(j);return jobView(j);}
+  const wanted=batchPermission(j),granted=j.coordinator.permissionMode;
+  // Auto batches may keep a Full access coordinator: the team still pins its Workers to Auto.
+  if(!(granted===wanted||(wanted==='auto'&&j.permissionPinned&&granted==='bypassPermissions'))){j.phase='permission';j.message=wanted==='bypassPermissions'?'开启完全权限后，主任务和 Worker 不再逐项审批，直接继续评测。':j.permissionPinned?'启用 Auto 自动审批后，主任务和 Worker 将按此权限继续评测。':'启用 Auto 自动审批后，主任务按此权限继续评测；Worker 沿用 Cindy 的 Worker 默认权限。';await saveBatch(j);return jobView(j);}
   if(!j.coordinator.workingDir)throw Error('评测主任务目录不可用，请检查任务目录后重试；已有作答保留。');
   if(!j.team){
    j.phase='coordinating';await saveBatch(j);
-   const team=await cindy.tasks.startTeam({taskId:j.coordinator.taskId});
+   const team=await cindy.tasks.startTeam({taskId:j.coordinator.taskId,...(j.permissionPinned?{workerPermissionMode:batchPermission(j)}:{})});
    if(!team.ok)throw Error(team.message||'协同模式尚未就绪');
    j.team=team.teamId;await saveBatch(j);
   }
@@ -99,7 +102,7 @@ async function advanceCoordinator(j){
    await evaluationPreflight();
    j.phase='preparing';await saveBatch(j);
    for(const item of j.items.filter(x=>!doneItem(x))){
-    if(!item.prepared){try{item.prepared=await node('prepare',{question:item.question,...item.config,batchId:j.id,runId:item.runId,executionChannel:'Orca Worker',workspaceRoot:j.coordinator.workingDir});item.coordinatedWorkspace=true;delete item.error;item.status='pending';}catch(e){if(isTransientReadError(e))throw e;item.status='blocked';item.error='作答准备失败：'+e.message;}await saveBatch(j);}
+    if(!item.prepared){try{item.prepared=await node('prepare',{question:item.question,...item.config,...(item.permissionMode?{permissionMode:item.permissionMode}:{}),batchId:j.id,runId:item.runId,executionChannel:'Orca Worker',workspaceRoot:j.coordinator.workingDir});item.coordinatedWorkspace=true;delete item.error;item.status='pending';}catch(e){if(isTransientReadError(e))throw e;item.status='blocked';item.error='作答准备失败：'+e.message;}await saveBatch(j);}
    }
    if(!j.items.some(x=>!doneItem(x)&&x.prepared))throw Error('没有可开始的作答，请检查题包准备错误');
    j.plan=await node('coordinator_plan',{id:j.id,workspace:j.coordinator.workingDir,capacity:j.capacity,coordinatorUsage:j.coordinatorUsage,concurrency:j.concurrency??null,items:j.items.filter(x=>!doneItem(x)&&x.prepared).map(x=>({label:workerLabel(x.runId),runId:x.runId,config:x.config,workspace:x.prepared.workspace,prompt:x.prepared.prompt}))});
@@ -107,7 +110,7 @@ async function advanceCoordinator(j){
   }
   if(j.registeredPlan!==2){
    if(j.items.some(x=>x.prepared&&!x.prepared.authorizationScope))await evaluationPreflight();
-   for(const item of j.items.filter(x=>x.prepared&&!x.prepared.authorizationScope)){item.prepared=await node('prepare',{question:item.question,...item.config,batchId:j.id,runId:item.runId,executionChannel:'Orca Worker',...(item.coordinatedWorkspace?{workspaceRoot:j.coordinator.workingDir}:{})});}
+   for(const item of j.items.filter(x=>x.prepared&&!x.prepared.authorizationScope)){item.prepared=await node('prepare',{question:item.question,...item.config,...(item.permissionMode?{permissionMode:item.permissionMode}:{}),batchId:j.id,runId:item.runId,executionChannel:'Orca Worker',...(item.coordinatedWorkspace?{workspaceRoot:j.coordinator.workingDir}:{})});}
    if(!cindy.tasks.setTeamPlan)throw Error('请更新 Cindy 以使用带并发保护的评测');
    // Host admits plugin Workers only inside the coordinator's directory; batches
    // prepared by older versions kept answers in the data root and cannot register.
@@ -313,22 +316,28 @@ async function readModels(customModels){
  if(r.status===404)throw Error('当前 Cindy 版本不支持模型目录，请升级后重试。');
  if(!r.ok)throw Error('模型目录暂时不可用，请刷新重试。');
  const data=await r.json();if(!data.ok||!Array.isArray(data.models))throw Error('模型目录暂时不可用，请刷新重试。');
- const list=data.models.map(m=>({model:m.id,label:m.name,visible:m.visible!==false,harness:m.agent,provider:m.providerId,providerLabel:m.providerName,efforts:m.efforts.length?m.efforts:['default'],defaultEffort:m.defaultEffort}));
+ const list=data.models.map(m=>({model:m.id,label:m.name,visible:m.visible!==false,harness:m.agent,provider:m.providerId,providerLabel:m.providerName,efforts:m.efforts.length?m.efforts:['default'],defaultEffort:m.defaultEffort,...(m.supportsFastMode===true?{fast:true}:{}),...(typeof m.group==='string'&&m.group?{group:m.group}:{}),...(typeof m.description==='string'&&m.description?{description:m.description}:{})}));
  return mergeCustomModels(list,customModels);
 }
 function verifiedConfiguration(x,models){
  const row=models.find(m=>m.model===x.model&&m.harness===x.harness&&m.provider===x.provider&&m.efforts.includes(x.effort));
  if(!row)throw Error('模型目录已变化，请重新读取并选择');
- return {model:row.model,harness:row.harness,provider:row.provider,effort:x.effort};
+ if(x.fast===true&&row.fast!==true)throw Error('所选模型不支持 Fast，请关闭 Fast 后重试');
+ return {model:row.model,harness:row.harness,provider:row.provider,effort:x.effort,...(x.fast===true?{fast:true}:{})};
 }
 async function taskCapability(){
  if(!cindy.tasks?.create)throw Error('当前 Cindy 不支持普通任务接口，请使用配套开发版。');
  const cap=await cindy.tasks.capabilities();
  if(!cap.operations.includes('getRun'))throw Error('任务接口尚未就绪。');
 }
-function taskRoute(c){return {agentKind:c.harness==='claude-code'?'cc':c.harness,providerId:c.provider,model:c.model,effort:c.harness==='acp'&&c.effort==='default'?'':c.effort,fastMode:false};}
+let hostCapabilities=null;
+// Host capabilities are fixed for one plugin process; only a successful read is cached.
+async function hostCaps(){if(hostCapabilities)return hostCapabilities;if(typeof cindy.tasks?.capabilities!=='function')return {};try{hostCapabilities=await cindy.tasks.capabilities()||null;}catch{return {};}return hostCapabilities||{};}
+async function permissionModes(){const c=await hostCaps();return c.teamWorkerPermissions===true&&c.fullAccessWriteRequest===true?['auto','bypassPermissions']:['auto'];}
+const batchPermission=j=>j?.permissionMode==='bypassPermissions'?'bypassPermissions':'auto';
+function taskRoute(c){return {agentKind:c.harness==='claude-code'?'cc':c.harness,providerId:c.provider,model:c.model,effort:c.harness==='acp'&&c.effort==='default'?'':c.effort,fastMode:c.fast===true};}
 const doneItem=x=>['graded','failed','cancelled','environment_invalid'].includes(x.status);
-function jobView(j){if(!j)return null;return {id:j.id,capacity:j.capacity,coordinatorUsage:j.coordinatorUsage,concurrency:j.concurrency??null,coordinatorTaskId:j.coordinator?.taskId,currentRunId:j.currentRunId,status:j.status,phase:j.phase||'preparing',total:j.items.length,finished:j.items.filter(doneItem).length,message:j.message||'',items:j.items.map(x=>({question:x.question,model:x.config.model,effort:x.config.effort,harness:x.config.harness,provider:x.config.provider,status:x.status,taskId:x.task?.taskId||x.taskId,runId:x.runId,error:x.error,qualityReviewError:x.qualityReviewError,waitReason:x.waitReason,telemetry:x.telemetry,released:x.released}))};}
+function jobView(j){if(!j)return null;return {id:j.id,permissionMode:j.permissionMode||null,permissionPinned:!!j.permissionPinned,capacity:j.capacity,coordinatorUsage:j.coordinatorUsage,concurrency:j.concurrency??null,coordinatorTaskId:j.coordinator?.taskId,currentRunId:j.currentRunId,status:j.status,phase:j.phase||'preparing',total:j.items.length,finished:j.items.filter(doneItem).length,message:j.message||'',items:j.items.map(x=>({question:x.question,model:x.config.model,effort:x.config.effort,harness:x.config.harness,provider:x.config.provider,...(x.config.fast?{fast:true}:{}),status:x.status,taskId:x.task?.taskId||x.taskId,runId:x.runId,error:x.error,qualityReviewError:x.qualityReviewError,waitReason:x.waitReason,telemetry:x.telemetry,released:x.released}))};}
 async function saveBatch(j){let stopped=false;await updateConfig(c=>{if(c.batch?.id!==j.id)throw Error('评测批次已变化');if(c.batch.stopRequestedAt){j.stopRequestedAt=c.batch.stopRequestedAt;stopped=!['stopping','cancelled'].includes(j.status);}return {...c,batch:j};});channel.postMessage({type:'job-progress',job:jobView(j)});if(stopped)throw Error('EVAL_STOP_REQUESTED');}
 async function assessLegacyCompletion(j,item,run){
  if(run.taskId!==item.task.taskId)throw Error('执行回执与任务不匹配');
@@ -545,7 +554,7 @@ async function action(name,args={},callId){
  }
  if(launching&&['setup_root','setup_bank','save_source'].includes(name))throw Error('评测正在准备，完成后可更改设置');
  if(name==='setup_root'||name==='setup_bank'){if(name==='setup_root')await assertRootChangeAllowed(await config());const r=await checked(cindy.pick({mode:'directory',title:name==='setup_root'?'选择评测数据保存目录':'选择解压后的评测题包目录'}));if(r.cancelled)return {cancelled:true};if(name==='setup_root'){await checked(cindy.node.request({method:'validate_storage',params:{root:r.path},timeoutMs:30000}));await updateConfig(async c=>{await assertRootChangeAllowed(c);return {...c,root:r.path};});}else {await checked(cindy.node.request({method:'bank',params:{root:(await readyConfig()).root,bank:r.path},timeoutMs:30000}));await updateConfig(c=>({...c,importedBanks:[...(c.importedBanks||[]).filter(b=>b.path!==r.path),{id:crypto.randomUUID(),name:r.name||'导入题库',path:r.path}]}));}return {name:r.name};}
- if(name==='status'){await checkAuthor();let models=[],modelError=null;try{models=await readModels();}catch(e){modelError=e.message;}void advanceBatch().catch(()=>{});const c=await readyConfig();if(!modelError)models=mergeCustomModels(models,c.customModels);const job=jobView(c.batch);const bank=await questionCatalog();const defaults=bank.defaults,officialQuestions=bank.official.flatMap(b=>b.questions);const extra=bank.questions.filter(q=>!defaults.some(d=>q.key===d.key)&&!officialQuestions.some(d=>q.key===d.key));return {configured:true,models,modelError,modelsUpdatedAt:modelError?null:new Date().toISOString(),canPickModel:typeof cindy.pickModel==='function',automaticRoot:!c.root||c.automaticRoot,bank:{questions:[...defaults,...officialQuestions,...extra]},banks:[{id:'default',name:'Cindy 实战题库',error:bank.catalogError,questions:defaults},...bank.official,...(bank.errors||[]).filter(e=>e.id==='custom').map(e=>({id:e.id,name:'私人题库',error:e.message,questions:[]})),...(c.importedBanks||[]).map(b=>({id:'imported:'+b.id,name:b.name,error:bank.errors?.find(e=>e.id===b.id)?.message,questions:bank.questions.filter(q=>q.key.startsWith('imported:'+b.id+':'))})),...extra.filter(q=>!q.key.startsWith('imported:')).map(q=>({id:q.key,name:(c.draftNames||{})[q.key.split('@')[0].replace('custom:','')]||q.title,questions:[q]}))],runs:await node('runs'),drafts:await node('drafts'),author:c.author?{id:c.author.id,revision:c.author.revision,checkId:c.author.retryFrom||c.author.calibration?.checkId,canRetry:!!(c.author.retryFrom||c.author.calibration?.ok===false),canEnd:['failed','completed','calibrated'].includes(c.author.status),status:c.author.status,error:c.author.error,canResume:!!(c.author.status==='drafting'||c.author.pendingCreate||c.author.pendingSend)}:null,job:job||c.job||null,indexUrl:c.indexUrl||DEFAULT_INDEX};}
+ if(name==='status'){await checkAuthor();let models=[],modelError=null;try{models=await readModels();}catch(e){modelError=e.message;}void advanceBatch().catch(()=>{});const c=await readyConfig();if(!modelError)models=mergeCustomModels(models,c.customModels);const job=jobView(c.batch);const bank=await questionCatalog();const defaults=bank.defaults,officialQuestions=bank.official.flatMap(b=>b.questions);const extra=bank.questions.filter(q=>!defaults.some(d=>q.key===d.key)&&!officialQuestions.some(d=>q.key===d.key));return {configured:true,models,modelError,modelsUpdatedAt:modelError?null:new Date().toISOString(),canPickModel:typeof cindy.pickModel==='function',permissionModes:await permissionModes(),automaticRoot:!c.root||c.automaticRoot,bank:{questions:[...defaults,...officialQuestions,...extra]},banks:[{id:'default',name:'Cindy 实战题库',error:bank.catalogError,questions:defaults},...bank.official,...(bank.errors||[]).filter(e=>e.id==='custom').map(e=>({id:e.id,name:'私人题库',error:e.message,questions:[]})),...(c.importedBanks||[]).map(b=>({id:'imported:'+b.id,name:b.name,error:bank.errors?.find(e=>e.id===b.id)?.message,questions:bank.questions.filter(q=>q.key.startsWith('imported:'+b.id+':'))})),...extra.filter(q=>!q.key.startsWith('imported:')).map(q=>({id:q.key,name:(c.draftNames||{})[q.key.split('@')[0].replace('custom:','')]||q.title,questions:[q]}))],runs:await node('runs'),drafts:await node('drafts'),author:c.author?{id:c.author.id,revision:c.author.revision,checkId:c.author.retryFrom||c.author.calibration?.checkId,canRetry:!!(c.author.retryFrom||c.author.calibration?.ok===false),canEnd:['failed','completed','calibrated'].includes(c.author.status),status:c.author.status,error:c.author.error,canResume:!!(c.author.status==='drafting'||c.author.pendingCreate||c.author.pendingSend)}:null,job:job||c.job||null,indexUrl:c.indexUrl||DEFAULT_INDEX};}
  if(name==='save_source'){await updateConfig(c=>({...c,indexUrl:args.url}));return {ok:true};}
  if(name==='add_picked_model'){
   let route=args.route;
@@ -611,12 +620,14 @@ async function action(name,args={},callId){
    const chosen=[...new Map(configurations.map(x=>{const c=verifiedConfiguration(x,models);return [JSON.stringify(c),c];})).values()];
    const requested=[...new Set(args.questions)];if(requested.length*chosen.length>200)throw Error('单批最多 200 份作答，请分批运行');
    const concurrency=args.concurrency??null;if(concurrency!==null&&(!Number.isInteger(concurrency)||concurrency<1))throw Error('同时作答数必须为正整数');
+   const permissionMode=args.permissionMode??'auto';if(!(await permissionModes()).includes(permissionMode))throw Error('当前 Cindy 不支持所选权限，请更新 Cindy 或改用 Auto');
+   const permissionPinned=(await hostCaps()).teamWorkerPermissions===true;
    const expectedIndexId=typeof args.expectedIndexId==='string'&&args.expectedIndexId?args.expectedIndexId:undefined;
    const expectedIndexIds=args.expectedIndexIds&&typeof args.expectedIndexIds==='object'&&!Array.isArray(args.expectedIndexIds)?args.expectedIndexIds:undefined;
    const allowDownload=args.downloadConfirmed!==false;
    const questions=await resolveQuestions(requested,true,expectedIndexId,allowDownload,expectedIndexIds);
    if(launchCancelled)return {id:'preparation',status:'cancelled',phase:'cancelled',total:0,finished:0,items:[],message:'已停止准备。'};
-   const batch={concurrency,id:crypto.randomUUID(),mode:'coordinator',status:'running',createdAt:new Date().toISOString(),items:questions.flatMap(question=>chosen.map(config=>({runId:crypto.randomUUID(),question,config,status:'pending'})))};
+   const batch={concurrency,permissionMode,...(permissionPinned?{permissionPinned:true}:{}),id:crypto.randomUUID(),mode:'coordinator',status:'running',createdAt:new Date().toISOString(),items:questions.flatMap(question=>chosen.map(config=>({runId:crypto.randomUUID(),question,config,status:'pending',...(permissionPinned?{permissionMode}:{})})))};
    await updateConfig(c=>({...c,batch}));if(launchCancelled){batch.stopRequestedAt=Date.now();await updateConfig(c=>({...c,batch}));return stopBatch(batch);}progress('题库已就绪，正在创建独立任务…');return await advanceBatch();
   }finally{launching=false;}
  }
@@ -625,7 +636,7 @@ async function action(name,args={},callId){
   const j=(await config()).batch;
   if(j?.mode!=='coordinator'||j.status!=='running'||!j.coordinator)throw Error('当前批次已变化，请刷新');
   if(!cindy.tasks.requestWriteAccess)throw Error('请更新 Cindy 以使用页面内授权');
-  const result=await cindy.tasks.requestWriteAccess({taskId:j.coordinator.taskId,mode:'auto'});
+  const result=await cindy.tasks.requestWriteAccess({taskId:j.coordinator.taskId,mode:batchPermission(j)});
   if(!result.granted)return jobView(j);
   j.coordinator=result.task;j.phase='preparing';j.message='';await saveBatch(j);
   return advanceBatch();

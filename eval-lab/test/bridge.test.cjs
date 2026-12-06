@@ -367,6 +367,38 @@ test('permission refusal keeps batch; consent resumes same task exactly once',as
  await b.ui('again','allow_write');assert.equal(b.calls.filter(x=>x.send).length,1);
 });
 
+function fullAccessBridge(){
+ const b=bridge();b.cindy.tasks.capabilities=async()=>({operations:['create','send','getRun'],teamWorkerPermissions:true,fullAccessWriteRequest:true});
+ const task={taskId:'t',revision:1,workingDir:'/isolated/1',resolvedConfig:{agentKind:'codex',providerId:'own-account',model:'test-model',effort:'high',fastMode:false},permissionMode:'auto'};
+ b.cindy.tasks.create=async()=>({...task});b.cindy.tasks.get=async()=>({...task});
+ b.teams=[];b.cindy.tasks.startTeam=async x=>{b.teams.push(x);return {ok:true,teamId:'team'};};
+ b.cindy.tasks.requestWriteAccess=async request=>{b.requested=request.mode;task.permissionMode=request.mode;task.revision=2;return {granted:true,task:{...task}};};
+ return b;
+}
+test('Full access batches ask for Full access, pin team Workers and score only Workers that ran with it',async()=>{
+ for(const observed of ['auto','bypassPermissions']){
+  const b=fullAccessBridge();await b.ui('status','status');assert.deepEqual(JSON.parse(JSON.stringify(b.replies.find(r=>r.id==='status').result.permissionModes)),['auto','bypassPermissions']);
+  await b.ui('s','start',{...args,permissionMode:'bypassPermissions'});assert.equal(b.config.batch.phase,'permission');assert.equal(b.teams.length,0);
+  await b.ui('yes','allow_write');assert.equal(b.requested,'bypassPermissions');assert.deepEqual(JSON.parse(JSON.stringify(b.teams)),[{taskId:'t',workerPermissionMode:'bypassPermissions'}]);
+  assert.equal(b.calls.find(x=>x.method==='prepare').params.permissionMode,'bypassPermissions');
+  b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,workers:[worker(b,{permissionMode:observed})]});await b.ui('poll','query');
+  assert.equal(b.calls.filter(x=>x.method==='grade').length,observed==='bypassPermissions'?1:0,observed);
+  if(observed==='auto')assert.match(b.config.batch.items[0].error,/配置/);
+ }
+});
+test('Auto batches pin team Workers to Auto; hosts without the capability keep the old flow and refuse Full access',async()=>{
+ const b=fullAccessBridge();await b.ui('auto','start',args);assert.deepEqual(JSON.parse(JSON.stringify(b.teams)),[{taskId:'t',workerPermissionMode:'auto'}]);assert.equal(b.requested,undefined);assert.equal(b.calls.find(x=>x.method==='prepare').params.permissionMode,'auto');
+ const old=bridge();const teams=[];old.cindy.tasks.startTeam=async x=>{teams.push(x);return {ok:true,teamId:'team'};};
+ await old.ui('status','status');assert.deepEqual(JSON.parse(JSON.stringify(old.replies.find(r=>r.id==='status').result.permissionModes)),['auto']);
+ await old.ui('full','start',{...args,permissionMode:'bypassPermissions'});assert.equal(old.replies.find(r=>r.id==='full').ok,false);assert.equal(old.calls.filter(x=>x.create).length,0);
+ await old.ui('plain','start',args);assert.deepEqual(JSON.parse(JSON.stringify(teams)),[{taskId:'t1'}]);assert.equal('permissionMode' in old.calls.find(x=>x.method==='prepare').params,false);
+});
+test('Fast is requested only for catalog models that support it and becomes part of the route',async()=>{
+ const fastCatalog={ok:true,models:[{id:'test-model',name:'Model',agent:'codex',providerId:'own-account',providerName:'My account',efforts:['low','high'],defaultEffort:'low',supportsFastMode:true}]};
+ const b=bridge({root:'/selected'},fastCatalog);await b.ui('fast','start',{...args,configurations:[{...configuration,fast:true}]});
+ assert.equal(b.calls.find(x=>x.create).create.route.fastMode,true);assert.equal(b.calls.find(x=>x.method==='prepare').params.fast,true);assert.equal(b.calls.find(x=>x.setTeamPlan).setTeamPlan.plan.items[0].route.fastMode,true);
+ const plain=bridge();await plain.ui('nofast','start',{...args,configurations:[{...configuration,fast:true}]});assert.equal(plain.replies.find(r=>r.id==='nofast').ok,false);assert.equal(plain.calls.filter(x=>x.create).length,0);
+});
 test('one failed preparation does not block other samples or create another Lead',async()=>{
  const b=bridge(),original=b.cindy.node.request;let count=0;
  b.cindy.node.request=async x=>{if(x.method==='prepare'&&++count===1)throw Error('broken package');return original(x);};

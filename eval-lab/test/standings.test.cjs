@@ -1,5 +1,5 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {aggregate}=require('../standings.js');const report=require('../lib/standings-report.cjs');
+const {aggregate,configTags}=require('../standings.js');const report=require('../lib/standings-report.cjs');
 const q=id=>({questionId:id,title:id,revision:'v1',releaseHash:'release',distributionHash:'content'});
 const r=(id,score,at,extra={})=>({...q(id),runId:id+at,model:'Luna',harness:'codex',provider:'openai',effort:'medium',status:'graded',scoreExact:String(score),gradedAt:at,...extra});
 test('latest valid retest fills a bank across batches; blocked result never replaces valid',()=>{
@@ -25,4 +25,11 @@ test('shared standings uses report-local provider labels in totals and details',
   for(const n of [1,2])assert.equal(html.split(label+' '+n).length-1,2);
   assert.ok(!html.includes('private-account'));assert.match(html,/\$1.00/);assert.match(html,/\$2.00/);
  }
+});
+test('Fast and pinned permission rank as separate configurations; older records keep their own row',()=>{
+ const rows=[r('a','1','2026-01-01'),r('a','1/2','2026-01-02',{permissionMode:'auto'}),r('a','0','2026-01-03',{permissionMode:'bypassPermissions'}),r('a','1/4','2026-01-04',{permissionMode:'bypassPermissions',fast:true})];
+ const gs=aggregate(rows,[q('a')]);
+ assert.deepEqual(gs.map(g=>[g.permissionMode??null,g.fast===true,g.total]),[[null,false,1],['auto',false,0.5],['bypassPermissions',true,0.25],['bypassPermissions',false,0]]);
+ assert.deepEqual(configTags(gs[2]),['Fast','完全权限']);assert.deepEqual(configTags(gs[0]),[]);
+ const html=report(rows,{questions:[q('a')],mode:'latest',title:'T',locale:'en'});assert.match(html,/Full access/);assert.match(html,/Auto approval/);
 });

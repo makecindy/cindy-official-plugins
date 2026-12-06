@@ -289,6 +289,32 @@ Object.assign(english,{
  '正在准备题库':'Preparing question bank',
  '检测到题库需要下载或修复，请重试以确认下载体积。':'Question bank download or repair is required. Retry to confirm the download size.'
 });
+Object.assign(english,{
+ '待测模型':'Models to test',
+ '模型来自 Cindy 已连接的来源，读取不产生模型费用。':'Models come from sources connected in Cindy. Reading them costs nothing.',
+ '＋ 添加模型':'+ Add model',
+ '从模型列表添加':'Add from the model list',
+ '搜索模型或来源':'Search models or sources',
+ '包括隐藏模型':'Include hidden models',
+ '还没有待测模型。点「＋ 添加模型」挑选要比较的模型。':'No models to test yet. Choose “+ Add model” to pick the models you want to compare.',
+ '当前不可用，不会参与评测':'Unavailable now; not included in this run',
+ '最近测过':'Recently tested',
+ '已加入':'Added',
+ '已加入待测模型：{name}':'Added to models to test: {name}',
+ '这个模型暂时不能用于评测，请从列表中选择。':'This model cannot be evaluated right now. Choose one from the list.',
+ '没有匹配的模型':'No matching models',
+ '还有 {count} 个，输入关键词缩小范围':'{count} more. Type to narrow the list.',
+ '执行权限':'Run permission',
+ 'Auto 审批':'Auto approval',
+ '完全权限':'Full access',
+ '主任务和 Worker 的操作由 Cindy 自动审批，遇到需要确认的操作会暂停。成绩按权限分开记录。':'Cindy reviews coordinator and Worker actions automatically and pauses when something needs confirmation. Scores are recorded separately per permission.',
+ '主任务和 Worker 不再逐项审批，耗时通常更短；只在信任题库时使用。成绩按权限分开记录。':'The coordinator and Workers run without per-action approval, which is usually faster. Use only with banks you trust. Scores are recorded separately per permission.',
+ '开启完全权限并继续':'Enable Full access and continue',
+ '开启完全权限后，主任务和 Worker 不再逐项审批，直接继续评测。':'After Full access is enabled, the coordinator and Workers continue the evaluation without per-action approval.',
+ '启用 Auto 自动审批后，主任务按此权限继续评测；Worker 沿用 Cindy 的 Worker 默认权限。':'After Auto approval is enabled, the coordinator continues with it; Workers keep Cindy’s default Worker permission.',
+ '当前 Cindy 不支持所选权限，请更新 Cindy 或改用 Auto':'This Cindy version does not support the selected permission. Update Cindy or use Auto.',
+ '所选模型不支持 Fast，请关闭 Fast 后重试':'A selected model does not support Fast. Turn Fast off and retry.'
+});
 const runStatusLabels={prepared:'待交卷',failed:'未能评分',cancelled:'已停止',environment_invalid:'环境受阻，不计分'};
 function runStatus(locale,status){return translate(locale,Object.hasOwn(runStatusLabels,status)?runStatusLabels[status]:'未知');}
 if(typeof module==='object')module.exports={translate,runStatus};

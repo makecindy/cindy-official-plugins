@@ -16,3 +16,27 @@ summary{cursor:pointer;min-height:44px;padding:12px 0}footer{margin-top:32px;bor
 #active-tests{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin:16px 0}.active-answer{padding:16px;background:var(--paper);border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
 
 .standings-controls{display:flex;justify-content:space-between;align-items:center;gap:16px;margin:24px 0 12px}.standings-controls select{width:auto;max-width:50%}.score-modes{display:flex;border:1px solid var(--line);border-radius:24px;padding:3px}.score-modes button{border:0;background:transparent;border-radius:20px;min-height:36px;padding:6px 14px}.score-modes button[aria-pressed=true]{background:var(--hover);font-weight:600}.history-filters{display:flex;gap:16px;padding-bottom:12px}.history-filters label{flex:1;min-width:0;font-size:12px;color:var(--muted)}.history-filters select{display:block;width:100%;margin-top:6px}#history-advanced{margin:12px 0 20px;color:var(--muted);font-size:12px}.standing{border-top:1px solid var(--line)}.standing>summary{list-style:none;display:flex;align-items:center;gap:16px;padding:22px 0}.standing>summary::-webkit-details-marker{display:none}.standing .rank{width:20px;color:var(--muted)}.standing-model{flex:1;min-width:0;overflow-wrap:anywhere}.standing small{display:block;font-size:12px;color:var(--muted);font-weight:400;margin-top:5px}.standing-score{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}.standing-score strong{font-size:22px;font-weight:600}.standing-date{text-align:right;font-size:12px;color:var(--muted);min-width:95px}.standing-details{padding:4px 0 24px 36px}.question-scores{border-bottom:1px solid var(--line)}.question-scores>summary{display:flex;justify-content:space-between;gap:16px;font-size:13px;padding:14px 0}.question-scores>summary span:last-child{text-align:right;white-space:nowrap}.attempt{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:12px;color:var(--muted);padding-left:12px}.history-head .primary{white-space:nowrap}@media(max-width:560px){.standings-controls{align-items:stretch;flex-direction:column;gap:12px}.standings-controls select{max-width:100%;width:100%}.score-modes{align-self:flex-start}.standing>summary{gap:10px}.standing-score strong{font-size:19px}.standing-date{display:none}.standing-details{padding-left:0}.history-filters{flex-direction:column}.history-head .primary{padding:10px 14px}.question-scores>summary span:first-child{min-width:0;overflow-wrap:anywhere}}
+/* Configuration list: only chosen models are listed; the full catalog lives behind search. */
+.model-row .model-name{cursor:default}
+.model-row .efforts{margin-left:0}
+.remove-pick{min-width:44px;font-size:18px;line-height:1;color:var(--muted)}
+.effort.fast{margin-left:8px;border-color:var(--line)}
+.recent-models{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:12px 0 0}
+.recent-models .hint{margin:0 4px 0 0}
+.chip{min-height:36px;padding:5px 12px;font-size:12px;border-radius:18px;background:transparent}
+#model-browser{margin-top:8px}
+#model-browser>summary{font-size:12px;color:var(--muted);padding:10px 0}
+.browser-tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.browser-tools input[type=search]{flex:1;min-width:200px}
+.inline-check{display:flex;align-items:center;gap:6px;margin:0}
+.inline-check input{width:auto}
+.model-results{max-height:360px;overflow:auto;margin-top:8px;border-top:1px solid var(--line)}
+.result-group{padding:6px 0;border-bottom:1px solid var(--line)}
+.result-group>.hint{margin:6px 0}
+.model-option{display:flex;flex-direction:column;align-items:flex-start;width:100%;text-align:left;border-color:transparent;background:transparent;min-height:44px;padding:6px 10px}
+.model-option small{color:var(--muted);font-size:12px}
+.permission-section{margin-top:22px}
+.segmented{display:inline-flex;border:1px solid var(--line);border-radius:24px;padding:3px}
+.segmented button{border:0;background:transparent;border-radius:20px;min-height:36px;padding:6px 14px}
+.segmented button[aria-checked=true]{background:var(--hover);font-weight:600}
+@media(max-width:560px){.browser-tools input[type=search]{min-width:0;width:100%}.segmented{display:flex}.segmented button{flex:1}}

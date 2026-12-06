@@ -11,6 +11,10 @@ test('preparation recovery rejects a changed bank or version while retaining the
   await fs.writeFile(path.join(q,'candidate/TASK.md'),'changed scope');await publish();
   await assert.rejects(dispatch('prepare',p),/Run identity conflict/);assert.equal(await fs.readFile(path.join(first.workspace,'TASK.md'),'utf8'),'original scope');
   await fs.writeFile(path.join(q,'candidate/TASK.md'),'original scope');await publish();assert.deepEqual(await dispatch('prepare',p),JSON.parse(JSON.stringify(first)));
+  // A batch's Fast and pinned Worker permission are part of the run identity and of its public record.
+  await assert.rejects(dispatch('prepare',{...p,permissionMode:'auto'}),/Run identity conflict/);await assert.rejects(dispatch('prepare',{...p,fast:true}),/Run identity conflict/);await assert.rejects(dispatch('prepare',{...p,runId:'bad-permission',permissionMode:'ask'}),/Invalid permission mode/);
+  await dispatch('prepare',{...p,runId:'full-fast',fast:true,permissionMode:'bypassPermissions'});const listed=await dispatch('runs',{root});
+  assert.equal(listed.find(x=>x.runId==='full-fast').fast,true);assert.equal(listed.find(x=>x.runId==='full-fast').permissionMode,'bypassPermissions');assert.equal('permissionMode' in listed.find(x=>x.runId==='same-run'),false);
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
 test('missing or truncated author materials return a recoverable input result without touching evidence',async()=>{
