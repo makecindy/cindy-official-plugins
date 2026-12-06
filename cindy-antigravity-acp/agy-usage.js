@@ -184,58 +184,53 @@ async function readUsage(options) {
   return (await readUsageReport(options)).usage;
 }
 
-// The on-demand worker may be recycled before the next poll. Store only the
-// failure delay and its expiry, never the account or its usage report.
+// The worker may be recycled between polls. Persist only retry timing and
+// whether agy explicitly reported a signed-out account.
 const MIN_RETRY_MS = 60_000;
 const MAX_RETRY_MS = 15 * 60_000;
-function retryFile() {
-  const config = configFilePath();
-  return config && path.join(path.dirname(config), 'usage-retry.json');
-}
 
-function loadRetry() {
+function loadRetry(file) {
   try {
-    const file = retryFile();
     if (!file || fs.statSync(file).size > 256) return null;
-    const { delay, until } = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const { delay, until, signedOut } = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (Number.isSafeInteger(delay) && delay >= MIN_RETRY_MS && delay <= MAX_RETRY_MS &&
-        Number.isSafeInteger(until) && until <= Date.now() + MAX_RETRY_MS) return { delay, until };
+        Number.isSafeInteger(until) && until <= Date.now() + MAX_RETRY_MS) return { delay, until, signedOut: signedOut === true };
   } catch { /* Missing or invalid state starts a new retry sequence. */ }
   return null;
 }
 
-let retry = loadRetry();
-function setRetry(next) {
-  if (!next && !retry) return;
-  retry = next;
-  const file = retryFile();
-  if (!file) return;
-  try {
-    if (!next) {
-      fs.rmSync(file, { force: true });
-      return;
-    }
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const tmp = file + '.' + randomUUID() + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(next), { mode: 0o600, flag: 'wx' });
-    try { fs.renameSync(tmp, file); }
-    finally { fs.rmSync(tmp, { force: true }); }
-  } catch { /* Keep the in-memory cooldown if local storage is unavailable. */ }
-}
-
-function defaultUsageCoolingDown() {
-  return retry && Date.now() < retry.until;
-}
-
-function recordDefaultUsage(result) {
-  if (result) setRetry(null);
-  else {
-    const delay = Math.min(MAX_RETRY_MS, retry ? retry.delay * 2 : MIN_RETRY_MS);
-    setRetry({ delay, until: Date.now() + delay });
+function defaultAccountRetry(filename) {
+  const config = configFilePath();
+  const file = config && path.join(path.dirname(config), filename);
+  let retry = loadRetry(file);
+  function save(next) {
+    if (!next && !retry) return;
+    retry = next;
+    if (!file) return;
+    try {
+      if (!next) {
+        fs.rmSync(file, { force: true });
+        return;
+      }
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      const tmp = file + '.' + randomUUID() + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(next), { mode: 0o600, flag: 'wx' });
+      try { fs.renameSync(tmp, file); }
+      finally { fs.rmSync(tmp, { force: true }); }
+    } catch { /* Keep the in-memory cooldown if local storage is unavailable. */ }
   }
+  return {
+    current() { return retry && Date.now() < retry.until ? retry : null; },
+    fail(signedOut = false) {
+      const delay = Math.min(MAX_RETRY_MS, retry ? retry.delay * 2 : MIN_RETRY_MS);
+      save({ delay, until: Date.now() + delay, ...(signedOut ? { signedOut } : {}) });
+    },
+    reset() { save(null); },
+  };
 }
 
-function resetDefaultUsage() { setRetry(null); }
+const defaultUsageRetry = defaultAccountRetry('usage-retry.json');
+const defaultStatusRetry = defaultAccountRetry('status-retry.json');
 
 module.exports = { usageEnvironment, readUsage, readUsageReport, usageFromReport, verificationUrlFromReport, windowMinutesOf,
-  defaultUsageCoolingDown, recordDefaultUsage, resetDefaultUsage };
+  defaultUsageRetry, defaultStatusRetry };
