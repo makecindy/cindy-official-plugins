@@ -292,12 +292,17 @@ async function resolveQuestions(wanted,fromLaunch=false,expectedIndexId,allowDow
  return resolved;
 }
 function formatAcpProvider(providerId){const parts=String(providerId||'').split(':');return parts.length>=3?parts.slice(1).join(' / '):providerId;}
+// Cindy's picker returns one route. A smart route also names the source it picks right now; a batch pins that source.
+function pickedRoute(route){
+ if(!route||typeof route!=='object'||Array.isArray(route))throw Error('未获取到有效模型配置');
+ if(route.agentDeviceId)throw Error('评测工坊只能使用这台电脑上的模型，请选择本机来源。');
+ if(typeof route.providerId!=='string'||!route.providerId||typeof route.model!=='string'||!route.model.trim())throw Error('未获取到有效模型配置');
+ return route;
+}
 function normalizePickedAcpModel(route){
- if(!route||typeof route!=='object')throw Error('未获取到有效模型配置');
- if(route.agentDeviceId)throw Error('评测工坊仅支持本机模型，请勿选择远程或分享来源。');
- if(route.modelGroup)throw Error('评测工坊仅支持固定模型配置，请直接选择具体模型而非智能路由。');
+ pickedRoute(route);
  if(route.agentKind!=='acp')throw Error('内置模型已自动显示在列表中；此入口用于添加本机 ACP 插件执行引擎模型。');
- if(typeof route.providerId!=='string'||!route.providerId.startsWith('acp-plugin:')||typeof route.model!=='string'||!route.model.trim())throw Error('插件引擎模型配置无效，请重新选择。');
+ if(!route.providerId.startsWith('acp-plugin:'))throw Error('插件引擎模型配置无效，请重新选择。');
  const effort=typeof route.effort==='string'&&route.effort.trim()?route.effort.trim():'default';
  return {model:route.model.trim(),label:route.model.trim(),visible:true,harness:'acp',provider:route.providerId,providerLabel:formatAcpProvider(route.providerId),efforts:[effort],defaultEffort:effort,custom:true};
 }
@@ -311,12 +316,14 @@ function mergeCustomModels(list,saved){
  }
  return list;
 }
+// Display names only; efforts stay as catalog ids everywhere else.
+const effortNames=v=>{const o={};if(v&&typeof v==='object'&&!Array.isArray(v))for(const [k,n] of Object.entries(v))if(typeof n==='string'&&n.trim()&&n.length<=24)o[k]=n.trim();return Object.keys(o).length?{effortNames:o}:{};};
 async function readModels(customModels){
  const r=await fetch('agent-models');
  if(r.status===404)throw Error('当前 Cindy 版本不支持模型目录，请升级后重试。');
  if(!r.ok)throw Error('模型目录暂时不可用，请刷新重试。');
  const data=await r.json();if(!data.ok||!Array.isArray(data.models))throw Error('模型目录暂时不可用，请刷新重试。');
- const list=data.models.map(m=>({model:m.id,label:m.name,visible:m.visible!==false,harness:m.agent,provider:m.providerId,providerLabel:m.providerName,efforts:m.efforts.length?m.efforts:['default'],defaultEffort:m.defaultEffort,...(m.supportsFastMode===true?{fast:true}:{}),...(typeof m.group==='string'&&m.group?{group:m.group}:{}),...(typeof m.description==='string'&&m.description?{description:m.description}:{})}));
+ const list=data.models.map(m=>({model:m.id,label:m.name,visible:m.visible!==false,harness:m.agent,provider:m.providerId,providerLabel:m.providerName,efforts:m.efforts.length?m.efforts:['default'],defaultEffort:m.defaultEffort,...(m.supportsFastMode===true?{fast:true}:{}),...(typeof m.group==='string'&&m.group?{group:m.group}:{}),...(typeof m.description==='string'&&m.description?{description:m.description}:{}),...effortNames(m.effortDisplayNames)}));
  return mergeCustomModels(list,customModels);
 }
 function verifiedConfiguration(x,models){
@@ -565,15 +572,22 @@ async function action(name,args={},callId){
    if(!picked?.ok){if(picked?.errorCode==='CANCELLED')return {cancelled:true};throw Error(picked?.message||'未选择模型');}
    route=picked.route;
   }
-  const entry=normalizePickedAcpModel(route);
-  await updateConfig(c=>{
-   const prev=[...(c.customModels||[])];
-   const idx=prev.findIndex(x=>x.harness===entry.harness&&x.provider===entry.provider&&x.model===entry.model);
-   if(idx>=0){const merged=[...new Set([...(prev[idx].efforts||[]),...entry.efforts])];prev[idx]={...prev[idx],efforts:merged};}
-   else prev.push(entry);
-   return {...c,customModels:prev};
-  });
-  return {ok:true,model:entry};
+  pickedRoute(route);
+  const routed=typeof route.modelGroup==='string'&&!!route.modelGroup;
+  if(route.agentKind==='acp'){
+   const entry=normalizePickedAcpModel(route);
+   await updateConfig(c=>{
+    const prev=[...(c.customModels||[])];
+    const idx=prev.findIndex(x=>x.harness===entry.harness&&x.provider===entry.provider&&x.model===entry.model);
+    if(idx>=0){const merged=[...new Set([...(prev[idx].efforts||[]),...entry.efforts])];prev[idx]={...prev[idx],efforts:merged};}
+    else prev.push(entry);
+    return {...c,customModels:prev};
+   });
+   return {ok:true,model:entry,effort:entry.defaultEffort,fast:false,routed};
+  }
+  const harness=route.agentKind==='cc'?'claude-code':route.agentKind,model=(await readModels((await config()).customModels)).find(m=>m.harness===harness&&m.provider===route.providerId&&m.model===route.model.trim());
+  if(!model)throw Error('这个模型的来源暂时不能用于评测，请换一个来源。');
+  return {ok:true,model,effort:typeof route.effort==='string'&&model.efforts.includes(route.effort)?route.effort:null,fast:route.fastMode===true&&model.fast===true,routed};
  }
  if(name==='remove_custom_model'){
   await updateConfig(c=>({...c,customModels:(c.customModels||[]).filter(x=>!(x.harness===args.harness&&x.provider===args.provider&&x.model===args.model))}));

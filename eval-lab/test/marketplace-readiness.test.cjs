@@ -8,18 +8,30 @@ const standingsReport=require('../lib/standings-report.cjs');
 const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
 
 test('add-model uses the host picker for unlisted ACP models when the page picker is absent',async()=>{
- const view=await fs.readFile(path.join(__dirname,'../view.js'),'utf8'),selected=[],requests=[];
- const model={model:'acp-model',label:'ACP model',harness:'acp',provider:'acp-plugin:fixture',efforts:['default','high'],defaultEffort:'high'};
- let click,refreshes=0,browses=0,cancelled=false;
- const context={window:{},state:{canPickModel:true,models:[]},bind:(selector,handler)=>{assert.equal(selector,'#add-model');click=handler;},openBrowser:()=>{browses++;},
-  rpc:async(action,args={})=>{requests.push([action,Object.keys(args)]);return cancelled?{cancelled:true}:{ok:true,model};},
-  addPick:(entry,options)=>selected.push([entry,options.effort]),refresh:async()=>{refreshes++;},message(){},tr:text=>text};
- vm.runInNewContext(view.slice(view.indexOf("bind('#add-model'"),view.indexOf('let prepCancelled=')),context);
- await click();assert.deepEqual(requests,[['add_picked_model',[]]]);assert.deepEqual(selected,[[model,'high']]);assert.equal(refreshes,1);assert.equal(browses,0);
- cancelled=true;await click();assert.equal(selected.length,1);assert.equal(refreshes,1);assert.equal(browses,0);
- context.state.canPickModel=false;await click();assert.equal(browses,1);assert.equal(requests.length,2);
+ const view=await fs.readFile(path.join(__dirname,'../view.js'),'utf8'),selected=[],requests=[],notices=[];
+ const model={model:'acp-model',label:'ACP model',harness:'acp',provider:'acp-plugin:fixture',efforts:['default','high'],defaultEffort:'high',custom:true};
+ let refreshes=0,browses=0,cancelled=false,failure=null;
+ const same=(a,b)=>a.model===b.model&&a.provider===b.provider&&a.harness===b.harness;
+ const context={window:{},state:{canPickModel:true,models:[]},openBrowser:()=>{browses++;},
+  rpc:async(action,args={})=>{requests.push([action,Object.keys(args)]);if(failure)throw Error(failure);return cancelled?{cancelled:true}:{ok:true,model,effort:'high',fast:false};},
+  catalogRow:m=>context.state.models.find(x=>same(x,m)),addPick:(entry,options)=>{selected.push([entry,options.effort]);return {isNew:true,added:null};},
+  refresh:async()=>{refreshes++;},notify:(text,o={})=>notices.push([text,!!o.error]),tr:(text,p)=>text.replace(/\{(\w+)\}/g,(_,k)=>p?.[k]??''),
+  sourceText:m=>m.provider,effortLabel:(m,e)=>e,summary(){},document:{querySelectorAll:()=>[]},requestAnimationFrame:f=>f(),innerWidth:1000,innerHeight:800};
+ const start=view.indexOf("// Cindy's own picker answers with one route"),end=view.indexOf('function openBrowser(');assert.ok(start>0&&end>start);
+ vm.runInNewContext(view.slice(start,end),context);
+ const button={setAttribute(){},removeAttribute(){},getBoundingClientRect:()=>({x:10,y:10,top:10,left:10,right:90,bottom:40,width:80,height:30})};
+ await context.onAddModel(button);assert.deepEqual(requests,[['add_picked_model',[]]]);assert.deepEqual(selected,[[model,'high']]);assert.equal(refreshes,1);assert.equal(browses,0);assert.deepEqual(notices,[['已加入 ACP model · acp-plugin:fixture',false]]);
+ cancelled=true;await context.onAddModel(button);assert.equal(selected.length,1);assert.equal(refreshes,1);assert.equal(browses,0);assert.equal(notices.length,1);
+ // Failures surface inline next to the list, never as a silent no-op.
+ cancelled=false;failure='模型目录暂时不可用，请刷新重试。';await context.onAddModel(button);assert.deepEqual(notices.at(-1),[failure,true]);failure=null;
+ // Older Cindy without a picker falls back to the inline catalog.
+ context.state.canPickModel=false;requests.length=0;await context.onAddModel(button);assert.equal(browses,1);assert.equal(requests.length,0);context.state.canPickModel=true;
+ // The page picker forwards smart routes unchanged and refuses remote ones before asking the plugin.
+ const smart={agentKind:'codex',providerId:'openai',model:'gpt-6-astra',effort:'high',modelGroup:'smart:gpt-6'};let route=smart,anchors=[];
+ context.window.cindyUI={pickModel:async o=>{anchors.push(o);return {ok:true,route};}};
+ await context.onAddModel(button);assert.deepEqual(requests.at(-1),['add_picked_model',['route']]);assert.equal(anchors[0].allowRemote,false);assert.equal(anchors[0].anchor.width,80);
+ route={...smart,agentDeviceId:'other-mac'};const before=requests.length;await context.onAddModel(button);assert.equal(requests.length,before);assert.match(notices.at(-1)[0],/本机/);assert.equal(notices.at(-1)[1],true);
 });
-
 test('default official index enforces built-in SHA-256 pinning and rejects tampering',async()=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'eval-pin-'));
  try{
@@ -127,13 +139,13 @@ test('ACP plugin engines integrate via unified picker, respect fail-closed rules
   },
   onHostMessage:()=>{},send:async()=>{},
  };
- vm.runInNewContext(mainCode,{cindy,crypto,fetch:async u=>u==='agent-models'?{ok:true,status:200,json:async()=>({ok:true,models:[]})}:{ok:true,json:async()=>[{key:'audio@v2'},{key:'island@v2'}]},BroadcastChannel:class{constructor(){bc=this;}postMessage(x){replies.push(x);}},Map,Error,JSON,Date,Set});
+ let agentCatalog=[];
+ vm.runInNewContext(mainCode,{cindy,crypto,fetch:async u=>u==='agent-models'?{ok:true,status:200,json:async()=>({ok:true,models:agentCatalog})}:{ok:true,json:async()=>[{key:'audio@v2'},{key:'island@v2'}]},BroadcastChannel:class{constructor(){bc=this;}postMessage(x){replies.push(x);}},Map,Error,JSON,Date,Set});
  const ui=(id,action,args={})=>bc.onmessage({data:{type:'request',id,action,args}}).then(()=>replies.find(r=>r.id===id));
 
- // Reject remote, smart-routing, built-in and invalid ACP routes.
+ // Reject remote, unlisted built-in and invalid ACP routes.
  for(const bad of [
   {agentKind:'acp',providerId:'acp-plugin:antigravity:agy',model:'gemini-4-neon',effort:'high',fastMode:false,agentDeviceId:'dev-2'},
-  {agentKind:'acp',providerId:'acp-plugin:antigravity:agy',model:'gemini-4-neon',effort:'high',fastMode:false,modelGroup:'auto'},
   {agentKind:'codex',providerId:'openai',model:'gpt-6-astra',effort:'high',fastMode:false},
   {agentKind:'acp',providerId:'openai',model:'gemini-4-neon',effort:'high',fastMode:false},
  ]){
@@ -159,6 +171,18 @@ test('ACP plugin engines integrate via unified picker, respect fail-closed rules
  assert.equal(status.result.canPickModel,true);
  assert.equal(status.result.models.length,1);
  assert.deepEqual(Array.from(status.result.models[0].efforts),['xhigh','default']);
+ // Smart routes are pinned to the source they resolved to: ACP entries merge, catalog rows resolve with their effort and Fast.
+ const routedAcp=await ui('add-3','add_picked_model',{route:{agentKind:'acp',providerId:'acp-plugin:antigravity:agy',model:'gemini-4-neon',effort:'high',fastMode:false,modelGroup:'auto'}});
+ assert.equal(routedAcp.ok,true);assert.equal(routedAcp.result.routed,true);
+ assert.deepEqual(Array.from((await ui('st-2','status')).result.models[0].efforts),['xhigh','default','high']);
+ agentCatalog=[{id:'gpt-6-astra',name:'GPT-6 Astra',agent:'codex',providerId:'openai',providerName:'OpenAI',efforts:['medium','high'],defaultEffort:'medium',supportsFastMode:true,effortDisplayNames:{high:'High',medium:''}}];
+ const routedCodex=await ui('add-4','add_picked_model',{route:{agentKind:'codex',providerId:'openai',model:'gpt-6-astra',effort:'high',fastMode:true,modelGroup:'smart:gpt-6'}});
+ assert.equal(routedCodex.ok,true);assert.equal(routedCodex.result.model.provider,'openai');assert.equal(routedCodex.result.effort,'high');assert.equal(routedCodex.result.fast,true);assert.equal(routedCodex.result.routed,true);assert.deepEqual({...routedCodex.result.model.effortNames},{high:'High'});
+ const unknownEffort=await ui('add-5','add_picked_model',{route:{agentKind:'cc',providerId:'openai',model:'gpt-6-astra',effort:'ultra',fastMode:false}});
+ assert.equal(unknownEffort.ok,false);
+ const plainCodex=await ui('add-6','add_picked_model',{route:{agentKind:'codex',providerId:'openai',model:'gpt-6-astra',effort:'ultra',fastMode:true}});
+ assert.equal(plainCodex.result.effort,null);assert.equal(plainCodex.result.routed,false);
+ agentCatalog=[];
 
  // Preview download accurately detects only missing online questions.
  const preview=await ui('prev-1','preview_download',{questions:['audio@v2','island@v2']});

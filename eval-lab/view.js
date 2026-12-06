@@ -12,30 +12,120 @@ let permissionChoice='auto';try{if(localStorage.getItem(PERMISSION_KEY)==='bypas
 function savePicks(){try{localStorage.setItem(PICKS_KEY,JSON.stringify(picks.map(p=>({model:p.model,harness:p.harness,provider:p.provider,efforts:[...p.efforts],...(p.fast?{fast:true}:{})}))));}catch{}}
 const catalogRow=p=>state.models.find(m=>m.model===p.model&&m.harness===p.harness&&m.provider===p.provider);
 const defaultEffort=m=>m.defaultEffort&&m.efforts.includes(m.defaultEffort)?m.defaultEffort:m.efforts.includes('medium')?'medium':m.efforts[0];
-const validEfforts=(p,m)=>[...p.efforts].filter(e=>m.efforts.includes(e));
+const validEfforts=(p,m)=>m.efforts.filter(e=>p.efforts.has(e));
 function message(t){$('#status').textContent=tr(t);$('#launch-status').textContent='';}
 function bank(){return state.banks.find(b=>b.id===bankId);}
 function configs(){return picks.flatMap(p=>{const m=catalogRow(p);return m?validEfforts(p,m).map(effort=>({model:p.model,harness:p.harness,provider:p.provider,effort,...(p.fast&&m.fast?{fast:true}:{})})):[];});}
 const permissionModes=()=>Array.isArray(state.permissionModes)&&state.permissionModes.length?state.permissionModes:['auto'];
 const chosenPermission=()=>permissionModes().includes(permissionChoice)?permissionChoice:'auto';
 const permissionLabel=mode=>tr(mode==='bypassPermissions'?'完全权限':'Auto 审批');
-function summary(){const n=bank()?.questions.length||0,c=configs().length,missing=picks.some(p=>{const m=catalogRow(p);return m&&!validEfforts(p,m).length;});$('#summary').textContent=`${n} ${tr('道题')} × ${c} ${tr('组模型配置')} = ${n*c} ${tr('次作答')}`+(permissionModes().length>1?' · '+permissionLabel(chosenPermission()):'');$('#start').disabled=busy||['running','stopping'].includes(state.job?.status)||!n||!c||missing;$('#start').textContent=tr(['running','stopping'].includes(state.job?.status)?'评测进行中':busy?'正在准备…':'开始测试');$('#start').setAttribute('aria-busy',String(busy));$('#launch-hint').textContent=tr(!c?'请先选择模型和思考强度。':missing?'请为已选模型选择至少一个强度。':'');}
-function addPick(m,{effort,fast}={}){let p=picks.find(x=>pickKey(x)===pickKey(m));if(!p){p={model:m.model,harness:m.harness,provider:m.provider,efforts:new Set(),fast:false};picks.push(p);}p.efforts.add(effort&&m.efforts.includes(effort)?effort:defaultEffort(m));if(fast&&m.fast)p.fast=true;savePicks();renderModels();}
+function summary(){const n=bank()?.questions.length||0,c=configs().length,missing=picks.some(p=>{const m=catalogRow(p);return m&&!validEfforts(p,m).length;});$('#summary').innerHTML=`<b>${n*c}</b> ${esc(tr('次作答'))}<span class="summary-detail">${esc(`${n} ${tr('道题')} × ${c} ${tr('组配置')}`+(permissionModes().length>1?' · '+permissionLabel(chosenPermission()):''))}</span>`;$('#models-meta').textContent=picks.length?tr('{models} 个模型 · {configs} 组配置',{models:picks.length,configs:c}):'';$('#start').disabled=busy||['running','stopping'].includes(state.job?.status)||!n||!c||missing;$('#start').textContent=tr(['running','stopping'].includes(state.job?.status)?'评测进行中':busy?'正在准备…':'开始测试');$('#start').setAttribute('aria-busy',String(busy));$('#launch-hint').textContent=tr(!c?'请先选择模型和思考强度。':missing?'请为已选模型选择至少一个强度。':'');}
+// Display only: every stored or exported value keeps the catalog effort id.
+const ENGINE_LABELS={'claude-code':'Claude Code',codex:'Codex',pi:'Pi',acp:'插件引擎'},EFFORT_LABELS={default:'默认',minimal:'最低',low:'低',medium:'中',high:'高',xhigh:'超高',max:'最高',ultra:'极高'},EFFORT_ORDER=Object.keys(EFFORT_LABELS);
+const engineLabel=h=>tr(ENGINE_LABELS[h]||h||'');
+const effortLabel=(m,e)=>m?.effortNames?.[e]||(EFFORT_LABELS[e]?tr(EFFORT_LABELS[e]):e);
+const sourceText=m=>[m.providerLabel||m.provider,engineLabel(m.harness)].filter(Boolean).join(' · ');
+// First and last word initials keep same-family models apart (GPT-6 Astra → GA, Grok 4.7 → G4).
+const monogram=label=>{const w=String(label||'').split(/[\s\-_·/]+/).map(x=>x.match(/[\p{L}\p{N}]/u)?.[0]).filter(Boolean);return (w.length>1?w[0]+w[w.length-1]:w[0]||'?').toUpperCase();};
+const ICON={check:'<svg class="i-check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.4 6.6 11.4 12.5 4.8"/></svg>',bolt:'<svg class="i-bolt" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.2 1.6 3.6 9.1h4l-.8 5.3 5.6-7.5h-4z"/></svg>',close:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7m0-7-7 7"/></svg>',top:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.8h9M8 13.2V5.8M5.2 8.4 8 5.6l2.8 2.8"/></svg>',compare:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19.5h14M7.5 16V11M12 16V6M16.5 16v-3"/></svg>'};
+// The same model offered by other connected sources on this computer; switching keeps the pick's efforts where supported.
+const alternatives=m=>state.models.filter(x=>(x.model===m.model||String(x.label).toLowerCase()===String(m.label).toLowerCase())&&(x.visible!==false||pickKey(x)===pickKey(m)));
+function addPick(m,{effort,fast}={}){const key=pickKey(m);let p=picks.find(x=>pickKey(x)===key);const isNew=!p;if(!p){p={model:m.model,harness:m.harness,provider:m.provider,efforts:new Set(),fast:false};picks.push(p);}const e=effort&&m.efforts.includes(effort)?effort:isNew||!p.efforts.size?defaultEffort(m):null,added=e&&!p.efforts.has(e)?e:null;if(e)p.efforts.add(e);if(fast&&m.fast)p.fast=true;savePicks();highlightKey=key;renderModels();return {isNew,added};}
 // Recently tested configurations that are still connected, newest first.
 function recentConfigs(){const seen=new Set(),out=[];for(const r of [...state.runs].filter(r=>r.model).sort((a,b)=>EvalStandings.stamp(b)-EvalStandings.stamp(a))){const m=catalogRow(r);if(!m||!m.efforts.includes(r.effort))continue;const k=JSON.stringify([pickKey(r),r.effort,r.fast===true]);if(seen.has(k))continue;seen.add(k);const p=picks.find(x=>pickKey(x)===pickKey(m));if(p&&p.efforts.has(r.effort)&&(!r.fast||p.fast))continue;out.push({m,effort:r.effort,fast:r.fast===true&&m.fast===true});if(out.length>=5)break;}return out;}
-let recent=[];
-function renderModels(){
- $('#models').innerHTML=picks.length?picks.map((p,i)=>{const m=catalogRow(p);return `<div class="model-row"><div class="model-head"><span class="model-name"><span><b>${esc(m?.label||p.model)}</b><small>${esc(m?.providerLabel||p.provider)} · ${esc(p.harness)}${m?'':' · '+esc(tr(modelsLoaded?'当前不可用，不会参与评测':'正在读取已连接的模型…'))}</small></span></span><button class="quiet remove-pick" data-remove="${i}" type="button" aria-label="${esc(tr('移除')+' '+(m?.label||p.model))}">×</button></div>${m?`<div class="efforts">${m.efforts.map(e=>`<button class="effort" type="button" data-effort="${i}" data-value="${esc(e)}" aria-pressed="${p.efforts.has(e)}">${esc(e)}</button>`).join('')}${m.efforts.length>1?`<button class="quiet effort-all" type="button" data-all="${i}">${tr('全强度')}</button>`:''}${m.fast?`<button class="effort fast" type="button" data-fast="${i}" aria-pressed="${p.fast}">Fast</button>`:''}</div>`:''}</div>`;}).join(''):`<p class="empty">${tr(modelsLoaded&&!state.models.length?'暂无可用模型，请先在 Cindy 中连接模型来源。':'还没有待测模型。点「＋ 添加模型」挑选要比较的模型。')}</p>`;
- for(const b of document.querySelectorAll('[data-effort]'))b.onclick=()=>{const p=picks[Number(b.dataset.effort)],e=b.dataset.value;p.efforts.has(e)?p.efforts.delete(e):p.efforts.add(e);savePicks();renderModels();};
- for(const b of document.querySelectorAll('[data-all]'))b.onclick=()=>{const p=picks[Number(b.dataset.all)];p.efforts=new Set(catalogRow(p).efforts);savePicks();renderModels();};
- for(const b of document.querySelectorAll('[data-fast]'))b.onclick=()=>{const p=picks[Number(b.dataset.fast)];p.fast=!p.fast;savePicks();renderModels();};
- for(const b of document.querySelectorAll('[data-remove]'))b.onclick=async()=>{const p=picks[Number(b.dataset.remove)],m=catalogRow(p);picks=picks.filter(x=>x!==p);savePicks();renderModels();if(m?.custom){try{await rpc('remove_custom_model',{harness:m.harness,provider:m.provider,model:m.model});await refresh();}catch(e){message(e.message);}}};
- $('#clear-models').hidden=!picks.length;$('#bulk-row').hidden=!picks.length;
- recent=modelsLoaded?recentConfigs():[];$('#recent-models').hidden=!recent.length;$('#recent-models').innerHTML=recent.length?`<span class="hint">${tr('最近测过')}</span>`+recent.map((x,i)=>`<button class="chip" type="button" data-recent="${i}">＋ ${esc(x.m.label)} · ${esc(x.effort)}${x.fast?' · Fast':''}</button>`).join(''):'';
- for(const b of document.querySelectorAll('[data-recent]'))b.onclick=()=>{const x=recent[Number(b.dataset.recent)];if(x)addPick(x.m,{effort:x.effort,fast:x.fast});};
- if($('#model-browser').open)renderBrowser();
- renderPermission();summary();
+let recent=[],highlightKey=null,picking=false,noticeTimer=null,pendingRemoval=null;
+function pickRow(p,i){
+ const m=catalogRow(p),label=m?.label||p.model,key=pickKey(p),k=x=>esc(x+'|'+key),alts=m?alternatives(m):[];
+ const source=m?(alts.length>1?`<select class="source-select" data-act="source" data-i="${i}" data-k="${k('source')}" aria-label="${esc(tr('来源')+' · '+label)}">${alts.map(a=>`<option value="${esc(pickKey(a))}"${pickKey(a)===key?' selected':''}>${esc(sourceText(a))}</option>`).join('')}</select>`:`<span>${esc(sourceText(m))}</span>`):`<span${modelsLoaded?' class="warn"':''}>${esc([p.provider,engineLabel(p.harness)].join(' · '))} · ${esc(tr(modelsLoaded?'这个来源当前不可用，不会参与评测':'正在读取…'))}</span>`;
+ const options=m?`<div class="pick-options" role="group" aria-label="${esc(tr('思考强度')+' · '+label)}" data-empty="${esc(tr('至少选一个强度'))}">${m.efforts.map(e=>`<button type="button" class="toggle" data-act="effort" data-i="${i}" data-effort="${i}" data-value="${esc(e)}" data-k="${k('effort:'+e)}" aria-pressed="${p.efforts.has(e)}">${ICON.check}<span>${esc(effortLabel(m,e))}</span></button>`).join('')}${m.fast?`<span class="sep" aria-hidden="true"></span><button type="button" class="toggle fast" data-act="fast" data-i="${i}" data-fast="${i}" data-k="${k('fast')}" aria-pressed="${p.fast}" title="${esc(tr('Fast 单独计分'))}">${ICON.bolt}<span>Fast</span></button>`:''}</div>`:modelsLoaded?'':'<div class="pick-options skeleton" aria-hidden="true"><span></span><span></span><span></span></div>';
+ const badge=i===0?`<span class="badge" title="${esc(tr('评测主任务用这个模型协调，作答仍按各自配置。'))}">${esc(tr('主任务'))}</span>`:'';
+ return `<li class="pick${m?'':' is-unavailable'}${m&&!validEfforts(p,m).length?' needs-effort':''}" data-key="${esc(key)}"><span class="pick-mark" aria-hidden="true">${esc(monogram(label))}</span><div class="pick-body"><div class="pick-title"><strong title="${esc(label)}">${esc(label)}</strong>${badge}</div><div class="pick-source">${source}</div>${options}</div><div class="pick-actions">${i>0?`<button type="button" class="icon-button promote" data-act="primary" data-i="${i}" data-k="${k('primary')}" title="${esc(tr('设为主任务模型'))}" aria-label="${esc(tr('设为主任务模型')+' · '+label)}">${ICON.top}</button>`:''}<button type="button" class="icon-button" data-act="remove" data-i="${i}" data-remove="${i}" data-k="${k('remove')}" title="${esc(tr('移除'))}" aria-label="${esc(tr('移除')+' '+label)}">${ICON.close}</button></div></li>`;
 }
+function emptyState(){const none=modelsLoaded&&!state.models.length;return `<li class="pick-empty"><span class="empty-mark">${ICON.compare}</span><strong>${esc(tr(none?'还没有可用的模型':'挑几个模型来比一比'))}</strong><p class="hint">${esc(tr(none?'暂无可用模型，请先在 Cindy 中连接模型来源。':'每个模型可以选多个思考强度，分别计分。'))}</p>${none?'':`<button type="button" class="primary small add-cta" data-add-model><span class="plus" aria-hidden="true">+</span><span>${esc(tr('添加模型'))}</span></button>`}</li>`;}
+function renderModels(){
+ const focused=document.activeElement?.dataset?.k,addFocused=document.activeElement?.hasAttribute?.('data-add-model');
+ $('#models').innerHTML=picks.length?picks.map(pickRow).join(''):emptyState();$('#add-model').hidden=!picks.length;
+ if(highlightKey){const row=[...document.querySelectorAll('#models .pick')].find(r=>r.dataset.key===highlightKey);highlightKey=null;if(row){row.classList.add('is-new');row.addEventListener('animationend',e=>{if(e.animationName==='pick-glow')row.classList.remove('is-new');});if(!picking)row.scrollIntoView?.({block:'nearest'});}}
+ if(focused){const next=[...document.querySelectorAll('[data-k]')].find(x=>x.dataset.k===focused);(next||($('#models-notice-action').hidden?null:$('#models-notice-action')))?.focus();}else if(addFocused)document.querySelector('[data-add-model]:not([hidden])')?.focus();
+ renderBulk();renderRecent();if($('#model-browser').open)renderBrowser();renderPermission();summary();
+}
+function renderBulk(){
+ const rows=picks.map(catalogRow).filter(Boolean),show=rows.length>1;$('#bulk-row').hidden=!show;if(!show)return;
+ const ids=[...new Set(rows.flatMap(m=>m.efforts))].sort((a,b)=>(EFFORT_ORDER.indexOf(a)+1||99)-(EFFORT_ORDER.indexOf(b)+1||99));
+ const only=e=>picks.every(p=>{const m=catalogRow(p);return !m||!m.efforts.includes(e)||(p.efforts.size===1&&p.efforts.has(e));})&&rows.some(m=>m.efforts.includes(e)),all=picks.every(p=>{const m=catalogRow(p);return !m||m.efforts.every(e=>p.efforts.has(e));});
+ $('#bulk-chips').innerHTML=ids.map(e=>`<button type="button" class="toggle small" data-bulk="${esc(e)}" data-k="bulk|${esc(e)}" aria-pressed="${only(e)}">${ICON.check}<span>${esc(effortLabel(rows.find(m=>m.efforts.includes(e)),e))}</span></button>`).join('')+`<button type="button" class="toggle small" data-bulk="all" data-k="bulk|all" aria-pressed="${all}">${ICON.check}<span>${esc(tr('全部'))}</span></button>`;
+}
+function renderRecent(){recent=modelsLoaded?recentConfigs():[];$('#recent-models').hidden=!recent.length;$('#recent-models').innerHTML=recent.length?`<span class="hint">${esc(tr('最近测过'))}</span>`+recent.map((x,i)=>`<button class="chip" type="button" data-recent="${i}"><span class="plus" aria-hidden="true">+</span>${esc(x.m.label)} · ${esc(effortLabel(x.m,x.effort))}${x.fast?' · Fast':''}</button>`).join(''):'';}
+// One inline line under the list for every model-list outcome; removals stay undoable until it fades.
+function notify(text,{action,onAction,error}={}){
+ clearTimeout(noticeTimer);if(!action)commitRemoval();
+ const box=$('#models-notice'),b=$('#models-notice-action');$('#models-notice-text').textContent=text||'';box.hidden=!text;box.classList.toggle('is-error',!!error);b.hidden=!action;b.textContent=action||'';b.onclick=action?()=>{b.onclick=null;onAction();}:null;
+ if(text&&!error){const fade=()=>{if(picking){noticeTimer=setTimeout(fade,1000);return;}box.hidden=true;commitRemoval();};noticeTimer=setTimeout(fade,action?8000:4000);}
+}
+function removePicks(indices){
+ commitRemoval();const removed=indices.map(i=>({p:picks[i],index:i})).filter(x=>x.p);if(!removed.length)return;
+ picks=picks.filter((_,i)=>!indices.includes(i));savePicks();renderModels();pendingRemoval=removed;
+ const one=removed.length===1?catalogRow(removed[0].p)?.label||removed[0].p.model:null;
+ notify(one?tr('已移除 {name}',{name:one}):tr('已清空 {count} 个模型',{count:removed.length}),{action:tr('撤销'),onAction:()=>{const back=pendingRemoval||[];pendingRemoval=null;for(const {p,index} of back)if(!picks.some(x=>pickKey(x)===pickKey(p)))picks.splice(Math.min(index,picks.length),0,p);savePicks();highlightKey=back[0]&&pickKey(back[0].p);renderModels();notify(tr('已恢复'));}});
+}
+// Custom plugin-engine entries leave the saved catalog only once the undo window has passed.
+function commitRemoval(){const removed=pendingRemoval;pendingRemoval=null;const custom=(removed||[]).map(x=>catalogRow(x.p)).filter(m=>m?.custom&&!picks.some(p=>pickKey(p)===pickKey(m)));if(custom.length)(async()=>{for(const m of custom)await rpc('remove_custom_model',{harness:m.harness,provider:m.provider,model:m.model}).catch(()=>{});await refresh().catch(()=>{});})();}
+function changeSource(i,key){
+ const p=picks[i],to=state.models.find(m=>pickKey(m)===key);if(!p||!to||pickKey(p)===key)return;
+ const efforts=to.efforts.filter(e=>p.efforts.has(e)),existing=picks.find(x=>x!==p&&pickKey(x)===key);
+ if(existing){for(const e of efforts)existing.efforts.add(e);if(p.fast&&to.fast)existing.fast=true;picks.splice(i,1);}
+ else Object.assign(p,{model:to.model,harness:to.harness,provider:to.provider,efforts:new Set(efforts.length?efforts:[defaultEffort(to)]),fast:p.fast&&to.fast===true});
+ savePicks();highlightKey=key;renderModels();notify(tr('{name} 改用 {source}',{name:to.label,source:sourceText(to)}));
+}
+function setBulk(e){
+ const missed=[];for(const p of picks){const m=catalogRow(p);if(!m)continue;if(e==='all')p.efforts=new Set(m.efforts);else if(m.efforts.includes(e))p.efforts=new Set([e]);else missed.push(m.label);}
+ savePicks();renderModels();if(missed.length)notify(tr('{names} 不支持「{effort}」，保持原选择',{names:missed.join('、'),effort:effortLabel(null,e)}));
+}
+// Cindy's own picker answers with one route; the plugin maps it to a verified local source before listing it.
+async function addRoute(route){
+ if(!route||typeof route!=='object')throw Error('未获取到有效模型配置');
+ if(route.agentDeviceId)throw Error('评测工坊只能使用这台电脑上的模型，请选择本机来源。');
+ await acceptPicked(await rpc('add_picked_model',{route}));
+}
+async function acceptPicked(r){
+ if(!r?.model)throw Error('未获取到有效模型配置');
+ if(!catalogRow(r.model)){await refresh().catch(()=>{});if(!catalogRow(r.model)&&r.model.custom)state.models=[...state.models,r.model];}
+ const m=catalogRow(r.model);if(!m)throw Error('这个模型的来源暂时不能用于评测，请换一个来源。');
+ const res=addPick(m,{effort:r.effort,fast:r.fast});
+ notify(res.isNew?tr('已加入 {name} · {source}',{name:m.label,source:sourceText(m)}):res.added?tr('{name} 已在清单中，加上了「{effort}」',{name:m.label,effort:effortLabel(m,res.added)}):tr('{name} 已在清单中',{name:m.label}));
+}
+const nextFrame=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+async function addModel(anchor){
+ if(typeof window.cindyUI?.pickModel!=='function'){
+  if(!state.canPickModel){openBrowser();return;}
+  const r=await rpc('add_picked_model');if(r?.cancelled)return;await acceptPicked(r);return;
+ }
+ // Cindy closes its picker when the page scrolls or the anchor is clipped, so settle the button in view first.
+ let rect=anchor.getBoundingClientRect();if(rect.top<0||rect.left<0||rect.bottom>innerHeight||rect.right>innerWidth){anchor.scrollIntoView({block:'center'});await nextFrame();rect=anchor.getBoundingClientRect();}
+ const at={x:rect.x,y:rect.y,width:rect.width,height:rect.height};
+ let picked;picking=true;try{picked=await window.cindyUI.pickModel({anchor:at,allowRemote:false});if(!picked?.ok&&picked?.errorCode==='INVALID_REQUEST')picked=await window.cindyUI.pickModel({anchor:at});}finally{picking=false;}
+ if(!picked?.ok){if(picked?.errorCode!=='CANCELLED')throw Error(picked?.message||'未选择模型');return;}
+ await addRoute(picked.route);
+}
+async function onAddModel(button){
+ const buttons=[...document.querySelectorAll('[data-add-model]')];for(const b of buttons)b.disabled=true;button.setAttribute('aria-busy','true');
+ try{await addModel(button);}catch(e){notify(tr(e.message),{error:true});}finally{for(const b of document.querySelectorAll('[data-add-model]'))b.disabled=false;button.removeAttribute('aria-busy');summary();}
+}
+function openBrowser(){const d=$('#model-browser');d.hidden=false;d.open=true;renderBrowser();$('#model-search').focus();}
+$('#models-section').addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b||b.disabled)return;
+ if(b.hasAttribute('data-add-model')){onAddModel(b);return;}
+ if(b.id==='clear-models'){removePicks(picks.map((_,i)=>i));return;}
+ if(b.dataset.bulk){setBulk(b.dataset.bulk);return;}
+ if(b.dataset.recent){const x=recent[Number(b.dataset.recent)];if(x){const r=addPick(x.m,{effort:x.effort,fast:x.fast});notify(r.isNew?tr('已加入 {name} · {source}',{name:x.m.label,source:sourceText(x.m)}):tr('{name} 已在清单中，加上了「{effort}」',{name:x.m.label,effort:effortLabel(x.m,x.effort)}));}return;}
+ if(b.dataset.add){const m=state.models.find(m=>pickKey(m)===b.dataset.add);if(m){const r=addPick(m);notify(r.isNew?tr('已加入 {name} · {source}',{name:m.label,source:sourceText(m)}):tr('{name} 已在清单中',{name:m.label}));}return;}
+ const i=Number(b.dataset.i),p=picks[i];if(!p)return;
+ if(b.dataset.act==='effort'){const v=b.dataset.value;p.efforts.has(v)?p.efforts.delete(v):p.efforts.add(v);b.setAttribute('aria-pressed',String(p.efforts.has(v)));b.closest('.pick')?.classList.toggle('needs-effort',!p.efforts.size);savePicks();renderBulk();renderRecent();summary();}
+ else if(b.dataset.act==='fast'){p.fast=!p.fast;b.setAttribute('aria-pressed',String(p.fast));savePicks();renderRecent();summary();}
+ else if(b.dataset.act==='remove')removePicks([i]);
+ else if(b.dataset.act==='primary'){picks.splice(i,1);picks.unshift(p);savePicks();highlightKey=pickKey(p);renderModels();notify(tr('主任务改用 {name}',{name:catalogRow(p)?.label||p.model}));}
+});
+$('#models').addEventListener('change',e=>{const s=e.target.closest('select[data-act=source]');if(s)changeSource(Number(s.dataset.i),s.value);});
 const BROWSER_LIMIT=60;
 // Rendered only while open: the connected catalog can hold hundreds of model × source routes.
 function renderBrowser(){
@@ -43,7 +133,6 @@ function renderBrowser(){
  const rows=state.models.filter(m=>(withHidden||m.visible!==false)&&(!q||[m.label,m.model,m.providerLabel,m.harness,m.group].some(x=>String(x||'').toLowerCase().includes(q))));
  const groups=new Map();for(const m of rows.slice(0,BROWSER_LIMIT)){const g=m.providerLabel+' · '+m.harness;if(!groups.has(g))groups.set(g,[]);groups.get(g).push(m);}
  $('#model-results').innerHTML=rows.length?[...groups].map(([g,ms])=>`<div class="result-group"><p class="hint">${esc(g)}</p>${ms.map(m=>{const picked=picks.some(p=>pickKey(p)===pickKey(m));return `<button class="model-option" type="button" data-add="${esc(pickKey(m))}" aria-pressed="${picked}"><b>${esc(m.label)}</b><small>${esc(m.model)}${m.fast?' · Fast':''}${picked?' · '+esc(tr('已加入')):''}</small></button>`;}).join('')}</div>`).join('')+(rows.length>BROWSER_LIMIT?`<p class="hint">${esc(tr('还有 {count} 个，输入关键词缩小范围',{count:rows.length-BROWSER_LIMIT}))}</p>`:''):`<p class="empty">${tr(state.models.length?'没有匹配的模型':'暂无可用模型，请先在 Cindy 中连接模型来源。')}</p>`;
- for(const b of document.querySelectorAll('[data-add]'))b.onclick=()=>{const m=state.models.find(m=>pickKey(m)===b.dataset.add);if(m)addPick(m);};
 }
 function renderPermission(){
  const modes=permissionModes(),mode=chosenPermission();$('#permission-section').hidden=modes.length<2;
@@ -128,11 +217,9 @@ function tab(id){for(const b of document.querySelectorAll('[role=tab]')){const y
 for(const b of document.querySelectorAll('[role=tab]')){b.onclick=()=>tab(b.id);b.onkeydown=e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();const other=$('#'+(b.id==='tab-run'?'tab-history':'tab-run'));tab(other.id);other.focus();}};}tab('tab-run');
 for(const b of document.querySelectorAll('[data-close]'))b.onclick=()=>b.closest('dialog').close();
 $('#bank').onchange=()=>{if($('#bank').value==='create'){$('#bank').value=bankId;$('#author-dialog').showModal();return;}bankId=$('#bank').value;refresh().catch(e=>message(e.message));summary();};
-$('#clear-models').onclick=()=>{picks=[];savePicks();$('#effort-note').textContent=tr('每个模型可以选择多个强度，分别计分。');renderModels();};
 $('#model-browser').ontoggle=()=>{if($('#model-browser').open)renderBrowser();};
 $('#model-search').oninput=renderBrowser;$('#show-hidden').onchange=renderBrowser;
 for(const b of document.querySelectorAll('[data-permission]')){b.onclick=()=>{permissionChoice=b.dataset.permission;try{localStorage.setItem(PERMISSION_KEY,permissionChoice);}catch{}renderPermission();summary();};b.onkeydown=e=>{if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();const next=[...document.querySelectorAll('[data-permission]')].find(x=>x!==b);next.click();next.focus();}};}
-$('#bulk-effort').onchange=()=>{const e=$('#bulk-effort').value;if(!e)return;const missed=[];for(const p of picks){const m=catalogRow(p);if(!m)continue;if(e==='all')p.efforts=new Set(m.efforts);else if(m.efforts.includes(e))p.efforts=new Set([e]);else missed.push(m.label);}savePicks();$('#effort-note').textContent=missed.length?missed.join('、')+'：'+tr('不支持该强度，保留原选择。'):tr('每个模型可以选择多个强度，分别计分。');$('#bulk-effort').value='';renderModels();};
 $('#view-bank').onclick=()=>{$('#bank-title').textContent=bank()?.name||'';$('#bank-modal-note').textContent=tr(bank()?.note||'每题 1 分，按考核点完成度计分。');$('#bank-questions').innerHTML=(bank()?.questions||[]).map(q=>`<div class="question-item">${esc(q.title)} <span class="hint">${esc(q.revision)}</span></div>`).join('');$('#bank-dialog').showModal();};$('#confirm-bank').onclick=()=>$('#bank-dialog').close();$('#history-filter').onchange=()=>{historyBankId=$('#history-filter').value;historyQuestion='';historyBatch='';try{localStorage.setItem('eval-history-bank',historyBankId);}catch{}history();};
 $('#history-question').onchange=()=>{historyQuestion=$('#history-question').value;historyBatch='';history();};$('#history-batch').onchange=()=>{historyBatch=$('#history-batch').value;history();};
 for(const b of document.querySelectorAll('[data-score-mode]'))b.onclick=()=>{scoreMode=b.dataset.scoreMode;for(const x of document.querySelectorAll('[data-score-mode]'))x.setAttribute('aria-pressed',String(x===b));history();};
@@ -151,33 +238,6 @@ function confirmDownload(plan){
   dialog.showModal();
  });
 }
-// Cindy's own picker returns one route; map it back to the connected catalog so evaluation keeps verifying it.
-async function addRoute(route){
- if(!route||typeof route!=='object')throw Error('未获取到有效模型配置');
- if(route.agentDeviceId)throw Error('评测工坊仅支持本机模型，请勿选择远程或分享来源。');
- if(route.modelGroup)throw Error('评测工坊仅支持固定模型配置，请直接选择具体模型而非智能路由。');
- if(route.agentKind==='acp'){await rpc('add_picked_model',{route});await refresh();}
- const harness=route.agentKind==='cc'?'claude-code':route.agentKind,m=state.models.find(m=>m.harness===harness&&m.provider===route.providerId&&m.model===route.model);
- if(!m)throw Error('这个模型暂时不能用于评测，请从列表中选择。');
- addPick(m,{effort:route.effort||(harness==='acp'?'default':''),fast:!!route.fastMode});message(tr('已加入待测模型：{name}',{name:m.label}));
-}
-function openBrowser(){const d=$('#model-browser');d.open=true;renderBrowser();$('#model-search').focus();}
-bind('#add-model',async()=>{
- if(typeof window.cindyUI?.pickModel!=='function'){
-  if(!state.canPickModel){openBrowser();return;}
-  const picked=await rpc('add_picked_model');
-  if(picked.cancelled)return;
-  addPick(picked.model,{effort:picked.model.defaultEffort});
-  await refresh();
-  message(tr('已加入待测模型：{name}',{name:picked.model.label}));
-  return;
- }
- const {x,y,width,height}=$('#add-model').getBoundingClientRect();
- let picked=await window.cindyUI.pickModel({anchor:{x,y,width,height},allowRemote:false});
- if(!picked?.ok&&picked?.errorCode==='INVALID_REQUEST')picked=await window.cindyUI.pickModel({anchor:{x,y,width,height}});
- if(!picked?.ok){if(picked?.errorCode!=='CANCELLED')throw Error(picked?.message||'未选择模型');return;}
- await addRoute(picked.route);
-});
 let prepCancelled=false;
 bind('#start',async()=>{busy=true;prepCancelled=false;state.job=null;dismissedJobId=null;renderJob();message('正在检查题库与模型配置…');summary();try{const questions=(bank()?.questions||[]).map(q=>q.key),configurations=configs();const preview=await rpc('preview_download',{questions});if(prepCancelled){message('已停止准备。');return;}if(preview?.needsDownload){const ok=await confirmDownload(preview);if(!ok||prepCancelled){message(prepCancelled?'已停止准备。':'下载已取消');return;}}const r=await rpc('start',{questions,configurations,...(permissionModes().length>1?{permissionMode:chosenPermission()}:{}),concurrency:$('#concurrency').value===''?null:Number($('#concurrency').value),...(preview?.indexId?{expectedIndexId:preview.indexId}:{}),...(preview?.indexIds?{expectedIndexIds:preview.indexIds}:{}),downloadConfirmed:Boolean(preview?.needsDownload)});state.job=r;renderJob();message(r.items?'':r.message||'评测批次已创建，正在准备任务。');$('#execution').scrollIntoView({block:'nearest'});await refresh();}finally{busy=false;renderJob();}});
 bind('#allow-write',async()=>{state.job=await rpc('allow_write');renderJob();await refresh();});
