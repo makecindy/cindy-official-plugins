@@ -1575,10 +1575,26 @@ function formatSamlSsoError(saml) {
   return t('status403SamlSsoGeneric');
 }
 
-/* ── 限流感知、分桶共享退避与条件 ETag 缓存 ── */
+/* ── 限流感知、分桶共享退避、条件 ETag 与慢变合并策略 TTL 缓存 ── */
 
 var ETAG_CACHE_MAX = 200;
 var etagCache = new Map();
+var PR_MERGE_POLICY_TTL_MS = 5 * 60 * 1000;
+var PR_MERGE_POLICY_NEGATIVE_TTL_MS = 60 * 1000;
+var PR_MERGE_POLICY_CACHE_MAX = 128;
+var PR_RULESET_BYPASS_TTL_MS = 5 * 60 * 1000;
+var PR_RULESET_BYPASS_NEGATIVE_TTL_MS = 60 * 1000;
+var PR_RULESET_BYPASS_CACHE_MAX = 128;
+// 慢变仓库/目标分支合并策略与 UPDATE ruleset 豁免的有界短 TTL 内存缓存与 single-flight 去重表。
+// 所有合并确认/执行路径（readPrMergeStatus）显式传 freshMergePolicy: true 绕过本缓存。
+var prMergePolicyCache = new Map();
+var prMergePolicyInflight = new Map();
+var prRulesetBypassCache = new Map();
+var prRulesetBypassInflight = new Map();
+var authCacheGen = 0;
+var repoCacheGen = 0;
+var cacheSeq = 0;
+var observedAuthActor = { id: null, login: null };
 var SHARED_RL_CACHE_TTL_MS = 5000;
 var DEFAULT_RL_BACKOFF_MS = 60 * 1000;
 var MAX_RL_BACKOFF_MS = 2 * 60 * 60 * 1000;
@@ -1752,6 +1768,105 @@ function putEtagCache(key, entry) {
   etagCache.set(key, entry);
 }
 
+function getLruTtlEntry(map, key, now) {
+  var entry = map.get(key);
+  if (!entry) return null;
+  if (entry.gen !== authCacheGen || now >= entry.expiresAt) {
+    map.delete(key);
+    return null;
+  }
+  map.delete(key);
+  map.set(key, entry);
+  return entry;
+}
+
+function putLruTtlEntry(map, maxEntries, key, entry) {
+  var existing = map.get(key);
+  if (existing && existing.gen === entry.gen &&
+      typeof existing.seq === 'number' && typeof entry.seq === 'number' &&
+      existing.seq > entry.seq) {
+    return;
+  }
+  map.delete(key);
+  while (map.size >= maxEntries) {
+    map.delete(map.keys().next().value);
+  }
+  map.set(key, entry);
+}
+
+function invalidateOlderInflight(map, key, startSeq) {
+  var existing = map.get(key);
+  if (existing && existing.startSeq < startSeq) {
+    existing.invalidated = true;
+    map.delete(key);
+  }
+}
+
+/** 凭证变更、401/403/SAML 或检测到账号切换时，立即作废全部鉴权相关缓存并递增代次阻止在途旧结果回填。 */
+function invalidateAuthCaches() {
+  authCacheGen += 1;
+  repoCacheGen += 1;
+  observedAuthActor = { id: null, login: null };
+  etagCache.clear();
+  prMergePolicyCache.clear();
+  prRulesetBypassCache.clear();
+  prMergePolicyInflight.forEach(function (entry) { entry.invalidated = true; });
+  prMergePolicyInflight.clear();
+  prRulesetBypassInflight.forEach(function (entry) { entry.invalidated = true; });
+  prRulesetBypassInflight.clear();
+}
+
+/** 合并或入队被拒绝时，立即作废该仓库的合并策略、ruleset 豁免与 ruleset ETag 缓存。 */
+function invalidateRepoMergeCaches(repo) {
+  if (typeof repo !== 'string') return;
+  var trimmed = repo.trim();
+  var slash = trimmed.indexOf('/');
+  if (slash <= 0 || slash >= trimmed.length - 1) return;
+  repoCacheGen += 1;
+  var repoKey = trimmed.toLowerCase();
+  var prefix = repoKey + '\0';
+  Array.from(prMergePolicyCache.keys()).forEach(function (k) {
+    if (k.startsWith(prefix)) prMergePolicyCache.delete(k);
+  });
+  Array.from(prMergePolicyInflight.entries()).forEach(function (pair) {
+    if (pair[0].startsWith(prefix)) {
+      pair[1].invalidated = true;
+      prMergePolicyInflight.delete(pair[0]);
+    }
+  });
+  Array.from(prRulesetBypassCache.keys()).forEach(function (k) {
+    if (k.startsWith(prefix)) prRulesetBypassCache.delete(k);
+  });
+  Array.from(prRulesetBypassInflight.entries()).forEach(function (pair) {
+    if (pair[0].startsWith(prefix)) {
+      pair[1].invalidated = true;
+      prRulesetBypassInflight.delete(pair[0]);
+    }
+  });
+  var owner = trimmed.slice(0, slash);
+  var name = trimmed.slice(slash + 1);
+  var rulesetUrlPrefix = (API + '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(name) + '/rulesets/').toLowerCase();
+  Array.from(etagCache.keys()).forEach(function (url) {
+    if (typeof url === 'string' && url.toLowerCase().startsWith(rulesetUrlPrefix)) etagCache.delete(url);
+  });
+}
+
+function observeAuthViewer(rawId, rawLogin) {
+  var id = typeof rawId === 'string' && rawId.trim() ? rawId.trim() : null;
+  var login = typeof rawLogin === 'string' && rawLogin.trim() ? rawLogin.trim().toLowerCase() : null;
+  if (!id && !login) return false;
+  var changed = Boolean(
+    (id && observedAuthActor.id && observedAuthActor.id !== id) ||
+    (login && observedAuthActor.login && observedAuthActor.login !== login)
+  );
+  if (changed) {
+    invalidateAuthCaches();
+  }
+  if (id) observedAuthActor.id = id;
+  if (login) observedAuthActor.login = login;
+  return changed;
+}
+
 /**
  * 统一的 GitHub REST 调用。凭证由主机注入,这里只管 URL / 方法 / 体。
  * 成功 { data, status, headers, rateLimitMeta },失败 { err, status, rateLimited, rateLimitBucket, retryAt }。
@@ -1759,7 +1874,10 @@ function putEtagCache(key, entry) {
 async function api(opts) {
   var method = opts.method || 'GET';
   var useEtag = opts.etagCache === true && method === 'GET';
-  var cached = useEtag ? etagCache.get(opts.url) : null;
+  var bypassEtagRead = opts.bypassEtagRead === true;
+  var requestAuthGen = authCacheGen;
+  var requestRepoGen = repoCacheGen;
+  var cached = useEtag && !bypassEtagRead ? etagCache.get(opts.url) : null;
   var req = {
     url: opts.url,
     method: method,
@@ -1782,7 +1900,9 @@ async function api(opts) {
   var fallbackBucket = opts.rateLimitBucket || (opts.url === API + '/graphql' ? 'graphql' : 'rest');
   var meta = parseRateLimitMeta(r.headers, fallbackBucket, now);
   if (useEtag && r.status === 304 && cached) {
-    putEtagCache(opts.url, cached);
+    if (requestAuthGen === authCacheGen && requestRepoGen === repoCacheGen) {
+      putEtagCache(opts.url, cached);
+    }
     return { data: cached.data, status: 200, headers: r.headers || {}, notModified: true, rateLimitMeta: meta };
   }
   var data = null;
@@ -1796,6 +1916,7 @@ async function api(opts) {
   if (r.status < 200 || r.status >= 300) {
     var saml = r.status === 403 ? parseSamlSso(r.headers, typeof r.body === 'string' ? r.body : '') : null;
     if (saml && saml.kind === 'required') {
+      invalidateAuthCaches();
       observeRateLimit(meta, false, null, now);
       return {
         err: formatSamlSsoError(saml),
@@ -1809,6 +1930,9 @@ async function api(opts) {
     var snippet = typeof r.body === 'string' ? r.body.slice(0, 300) : '';
     var rateLimited = r.status === 429 ||
       (r.status === 403 && (/rate limit/i.test(snippet) || meta.remaining === 0 || Boolean(meta.retryAt)));
+    if (r.status === 401 || (r.status === 403 && !rateLimited)) {
+      invalidateAuthCaches();
+    }
     if (rateLimited && !meta.retryAt) meta.retryAt = now + DEFAULT_RL_BACKOFF_MS;
     observeRateLimit(meta, rateLimited, rateLimited ? classifyStatus(r.status, snippet) : null, now);
     return {
@@ -1820,11 +1944,14 @@ async function api(opts) {
     };
   }
   observeRateLimit(meta, false, null, now);
-  if (useEtag) {
+  if (useEtag && requestAuthGen === authCacheGen && requestRepoGen === repoCacheGen) {
     var etag = headerValue(r.headers, 'etag');
     if (etag && data !== null && typeof data === 'object') {
       putEtagCache(opts.url, { etag: etag, data: data });
     }
+  }
+  if (opts.url === API + '/user' && requestAuthGen === authCacheGen && data && typeof data === 'object') {
+    observeAuthViewer(data.node_id || null, data.login || null);
   }
   var partialSso = parseSamlSso(r.headers, null);
   var out = { data: data, status: r.status, headers: r.headers || {}, rateLimitMeta: meta };
@@ -1836,6 +1963,7 @@ async function api(opts) {
 
 /** GraphQL 调用(github.com 固定 /graphql;errors 非空视为失败)。 */
 async function gql(query, variables, callId) {
+  var requestAuthGen = authCacheGen;
   var r = await api({ url: API + '/graphql', method: 'POST', body: { query: query, variables: variables || {} }, callId: callId, rateLimitBucket: 'graphql' });
   if (r.err) {
     return {
@@ -1870,6 +1998,15 @@ async function gql(query, variables, callId) {
       var kind = String(e.type || (e.extensions && e.extensions.code) || '').toUpperCase();
       return (!kind || kind === 'FORBIDDEN') && /organization SAML enforcement|enabled or enforced SAML SSO/i.test(msg);
     }) ? parseSamlSso(r.headers, d.errors.map(function (e) { return e && e.message ? String(e.message) : ''; }).join('\n')) : null;
+    var isAuthError = Boolean(samlGql && samlGql.kind === 'required') ||
+      (!isGraphqlRateLimit && d.errors.some(function (e) {
+        if (!e || typeof e !== 'object') return false;
+        var kind = String(e.type || (e.extensions && e.extensions.code) || '').toUpperCase();
+        return kind === 'UNAUTHENTICATED' || kind === 'FORBIDDEN' || kind === 'INSUFFICIENT_SCOPES';
+      }));
+    if (isAuthError) {
+      invalidateAuthCaches();
+    }
     var errText = samlGql && samlGql.kind === 'required'
       ? formatSamlSsoError(samlGql)
       : t('graphqlError', { detail: JSON.stringify(d.errors).slice(0, 500) });
@@ -1891,6 +2028,9 @@ async function gql(query, variables, callId) {
     return failure;
   }
   if (!d || d.data === undefined) return { err: t('graphqlNoData') };
+  if (requestAuthGen === authCacheGen && d.data && d.data.viewer && typeof d.data.viewer === 'object') {
+    observeAuthViewer(d.data.viewer.id, d.data.viewer.login);
+  }
   return { data: d.data };
 }
 
@@ -2211,11 +2351,15 @@ op('merge_pull_request', 'pulls', '合并 PR(写操作,先给用户确认)',
   async function (a, c) {
     var r = repoBase(a); if (r.err) return r;
     if (!a.pr_number) return { err: need('pr_number') };
-    return api({
+    var res = await api({
       url: r.base + '/pulls/' + a.pr_number + '/merge', method: 'PUT',
       body: { commit_title: a.commit_title, commit_message: a.commit_message, sha: a.sha, merge_method: a.merge_method },
       callId: c,
     });
+    if ((res.data && res.data.merged === false) || (res.err && /^(400|401|403|404|405|409|422)$/.test(String(res.status || '')))) {
+      invalidateRepoMergeCaches(a.owner + '/' + a.repo);
+    }
+    return res;
   });
 
 op('update_pull_request', 'pulls', '改 PR(标题/正文/开关/base;写操作)',
@@ -5066,7 +5210,7 @@ async function savePrFollowModelForScope(card, settings, scope, route) {
 
 var PR_STATUS_QUERY =
   'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){' +
-  'number title url state isDraft merged mergeable mergeStateStatus headRefOid reviewDecision baseRefName headRefName ' +
+  'number id title url state isDraft merged mergeable mergeStateStatus headRefOid reviewDecision baseRefName headRefName ' +
   'mergeQueueEntry{id state} ' +
   'commits(last:1){nodes{commit{statusCheckRollup{state}}}} reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}';
 
@@ -5087,22 +5231,95 @@ var PR_ENQUEUE_MUTATION =
   'mutation($pullRequestId:ID!,$expectedHeadOid:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$pullRequestId,expectedHeadOid:$expectedHeadOid}){' +
   'mergeQueueEntry{id state position}}}';
 
-async function canBypassUpdateRulesets(variables, ruleNodes, callId) {
+function extractUpdateRulesetIds(ruleNodes) {
   var ids = [];
   for (var i = 0; i < ruleNodes.length; i++) {
     var rule = ruleNodes[i];
     if (!rule || rule.type !== 'UPDATE') continue;
     var id = rule.repositoryRuleset && rule.repositoryRuleset.databaseId;
-    if (!Number.isInteger(id) || id <= 0) return false;
+    if (!Number.isInteger(id) || id <= 0) return null;
     if (ids.indexOf(id) < 0) ids.push(id);
   }
-  for (var j = 0; j < ids.length; j++) {
+  return ids;
+}
+
+async function canBypassSingleUpdateRuleset(variables, id, callId, freshMergePolicy) {
+  var repoKey = String(variables.owner).toLowerCase() + '/' + String(variables.name).toLowerCase();
+  var cacheKey = repoKey + '\0' + id;
+  var now = Date.now();
+  if (!freshMergePolicy) {
+    var cached = getLruTtlEntry(prRulesetBypassCache, cacheKey, now);
+    if (cached) return cached.bypass === true;
+    var inflight = prRulesetBypassInflight.get(cacheKey);
+    if (inflight && !inflight.invalidated && inflight.gen === authCacheGen) {
+      return await inflight.promise;
+    }
+  }
+  var startGen = authCacheGen;
+  var startSeq = ++cacheSeq;
+  var flight = { gen: startGen, startSeq: startSeq, invalidated: false, promise: null };
+  var run = (async function () {
     var res = await api({
-      url: API + '/repos/' + encodeURIComponent(variables.owner) + '/' + encodeURIComponent(variables.name) + '/rulesets/' + ids[j],
+      url: API + '/repos/' + encodeURIComponent(variables.owner) + '/' + encodeURIComponent(variables.name) + '/rulesets/' + id,
       callId: callId,
       etagCache: true,
+      bypassEtagRead: freshMergePolicy === true,
+      rateLimitBucket: 'rest',
     });
-    if (res.err || !res.data || !/^(always|pull_requests_only|exempt)$/.test(res.data.current_user_can_bypass)) return false;
+    if (freshMergePolicy) {
+      invalidateOlderInflight(prRulesetBypassInflight, cacheKey, startSeq);
+    }
+    if (res.err || !res.data || typeof res.data !== 'object') {
+      if (freshMergePolicy) prRulesetBypassCache.delete(cacheKey);
+      return false;
+    }
+    var rawBypass = res.data.current_user_can_bypass;
+    var allowed = /^(always|pull_requests_only|exempt)$/.test(rawBypass);
+    var definitivelyDenied = rawBypass === 'never';
+    if (!flight.invalidated && startGen === authCacheGen) {
+      if (allowed) {
+        putLruTtlEntry(prRulesetBypassCache, PR_RULESET_BYPASS_CACHE_MAX, cacheKey, {
+          gen: startGen,
+          seq: startSeq,
+          bypass: true,
+          expiresAt: Date.now() + PR_RULESET_BYPASS_TTL_MS,
+        });
+      } else if (definitivelyDenied) {
+        putLruTtlEntry(prRulesetBypassCache, PR_RULESET_BYPASS_CACHE_MAX, cacheKey, {
+          gen: startGen,
+          seq: startSeq,
+          bypass: false,
+          expiresAt: Date.now() + PR_RULESET_BYPASS_NEGATIVE_TTL_MS,
+        });
+      } else {
+        prRulesetBypassCache.delete(cacheKey);
+      }
+    } else if (freshMergePolicy && !allowed) {
+      prRulesetBypassCache.delete(cacheKey);
+    }
+    return allowed;
+  })();
+  flight.promise = run;
+  if (!freshMergePolicy && prRulesetBypassInflight.size < PR_RULESET_BYPASS_CACHE_MAX) {
+    prRulesetBypassInflight.set(cacheKey, flight);
+  }
+  try {
+    return await run;
+  } finally {
+    if (!freshMergePolicy && prRulesetBypassInflight.get(cacheKey) === flight) {
+      prRulesetBypassInflight.delete(cacheKey);
+    }
+  }
+}
+
+async function canBypassUpdateRulesets(variables, ruleNodesOrIds, callId, options) {
+  var freshMergePolicy = Boolean(options && options.freshMergePolicy === true);
+  var ids = Array.isArray(ruleNodesOrIds) && ruleNodesOrIds.every(function (v) { return Number.isInteger(v) && v > 0; })
+    ? ruleNodesOrIds
+    : extractUpdateRulesetIds(ruleNodesOrIds);
+  if (!ids) return false;
+  for (var j = 0; j < ids.length; j++) {
+    if (!await canBypassSingleUpdateRuleset(variables, ids[j], callId, freshMergePolicy)) return false;
   }
   return true;
 }
@@ -5160,46 +5377,71 @@ async function fetchPrStatusRest(repo, number, callId) {
   };
 }
 
-async function fetchPrMergeInfo(variables, snapshot, callId) {
-  var denied = { eligible: false, target: null };
-  if (snapshot.state !== 'OPEN' || snapshot.isDraft !== false || snapshot.merged ||
-      !/^[a-f0-9]{40}$/.test(snapshot.headRefOid)) return denied;
-  var result = await gql(PR_MERGE_QUERY, variables, callId);
-  var data = result.data;
+function evaluatePrMergePolicyData(result, expectedBaseRefName) {
+  var data = result && result.data;
   var repository = data && data.repository;
   var viewer = data && data.viewer;
   var pr = repository && repository.pullRequest;
   var actorLogin = viewer && typeof viewer.login === 'string' && viewer.login.trim()
     ? viewer.login.trim().toLowerCase() : null;
-  if (result.err || !viewer || !viewer.id || !repository || !repository.id ||
-      !/^(WRITE|MAINTAIN|ADMIN)$/.test(repository.viewerPermission) || !pr || !pr.id ||
-      pr.state !== 'OPEN' || pr.isDraft !== false ||
-      !pr.baseRef || !pr.baseRef.name || pr.baseRef.name !== snapshot.baseRefName) return denied;
+  if (!result || result.err || !viewer || !viewer.id || !repository || !repository.id || !pr || !pr.id) {
+    return { kind: 'error' };
+  }
+  if (typeof repository.viewerPermission !== 'string' || !repository.viewerPermission) {
+    return { kind: 'denied', cacheable: false };
+  }
+  if (!/^(WRITE|MAINTAIN|ADMIN)$/.test(repository.viewerPermission)) {
+    return { kind: 'denied', cacheable: true };
+  }
+  if (pr.state !== 'OPEN' || pr.isDraft !== false || !pr.baseRef || !pr.baseRef.name || pr.baseRef.name !== expectedBaseRefName) {
+    return { kind: 'pr-race', enqueued: false, actorLogin: actorLogin };
+  }
   if (pr.mergeQueueEntry != null) {
-    return { eligible: false, target: null, enqueued: true, actorLogin: actorLogin };
+    return { kind: 'pr-race', enqueued: true, actorLogin: actorLogin };
   }
   if (pr.mergeQueue !== null && !(pr.mergeQueue && typeof pr.mergeQueue.id === 'string' && pr.mergeQueue.id)) {
-    return denied;
+    return { kind: 'denied', cacheable: false };
   }
   var protection = pr.baseRef.branchProtectionRule;
   var rules = pr.baseRef.rules;
-  if ((protection !== null && (!protection || protection.restrictsPushes !== false || protection.lockBranch !== false)) ||
-      !rules || !rules.pageInfo || rules.pageInfo.hasNextPage !== false || !Array.isArray(rules.nodes) ||
-      rules.nodes.some(function (rule) { return !rule || !rule.type || /^(LOCK_BRANCH|MERGE_QUEUE_LOCKED_REF)$/.test(rule.type); })) return denied;
-  if (!await canBypassUpdateRulesets(variables, rules.nodes, callId)) return denied;
+  if (protection !== null) {
+    if (!protection || typeof protection.restrictsPushes !== 'boolean' || typeof protection.lockBranch !== 'boolean') {
+      return { kind: 'denied', cacheable: false };
+    }
+    if (protection.restrictsPushes !== false || protection.lockBranch !== false) {
+      return { kind: 'denied', cacheable: true };
+    }
+  }
+  if (!rules || !rules.pageInfo || rules.pageInfo.hasNextPage !== false || !Array.isArray(rules.nodes)) {
+    return { kind: 'denied', cacheable: false };
+  }
+  if (rules.nodes.some(function (rule) { return !rule || !rule.type; })) {
+    return { kind: 'denied', cacheable: false };
+  }
+  if (rules.nodes.some(function (rule) { return /^(LOCK_BRANCH|MERGE_QUEUE_LOCKED_REF)$/.test(rule.type); })) {
+    return { kind: 'denied', cacheable: true };
+  }
+  var updateRulesetIds = extractUpdateRulesetIds(rules.nodes);
+  if (!updateRulesetIds) {
+    return { kind: 'denied', cacheable: false };
+  }
   var hasMergeQueueRule = rules.nodes.some(function (rule) { return rule.type === 'MERGE_QUEUE'; });
   var hasMergeQueue = Boolean(pr.mergeQueue && pr.mergeQueue.id);
-  if (hasMergeQueueRule && !hasMergeQueue) return denied;
-  var clean = snapshot.mergeable === 'MERGEABLE' && snapshot.mergeStateStatus === 'CLEAN' &&
-      /^[a-f0-9]{40}$/.test(snapshot.headRefOid) &&
-      pr.mergeable === 'MERGEABLE' && pr.mergeStateStatus === 'CLEAN' && pr.headRefOid === snapshot.headRefOid;
+  if (hasMergeQueueRule && !hasMergeQueue) {
+    return { kind: 'denied', cacheable: true };
+  }
   if (hasMergeQueue) {
     return {
-      eligible: true,
-      actorLogin: actorLogin,
-      target: clean ? {
-        id: repository.id + ':' + pr.id, prId: pr.id, actor: viewer.id, base: pr.baseRef.name, sha: pr.headRefOid, method: 'merge_queue',
-      } : null,
+      kind: 'eligible',
+      pr: pr,
+      policy: {
+        repositoryId: repository.id,
+        viewerId: viewer.id,
+        actorLogin: actorLogin,
+        hasMergeQueue: true,
+        method: 'merge_queue',
+        updateRulesetIds: updateRulesetIds,
+      },
     };
   }
   var methods = [
@@ -5214,19 +5456,167 @@ async function fetchPrMergeInfo(variables, snapshot, callId) {
     });
   });
   var method = methods.includes(repository.viewerDefaultMergeMethod) ? repository.viewerDefaultMergeMethod : methods[0];
-  if (!method) return denied;
+  if (!method) return { kind: 'denied', cacheable: true };
+  return {
+    kind: 'eligible',
+    pr: pr,
+    policy: {
+      repositoryId: repository.id,
+      viewerId: viewer.id,
+      actorLogin: actorLogin,
+      hasMergeQueue: false,
+      method: method.toLowerCase(),
+      updateRulesetIds: updateRulesetIds,
+    },
+  };
+}
+
+function buildPrMergeResult(policy, snapshot, livePr) {
+  var prId = (livePr && livePr.id) || (typeof snapshot.id === 'string' && snapshot.id ? snapshot.id : null);
+  var clean = snapshot.mergeable === 'MERGEABLE' && snapshot.mergeStateStatus === 'CLEAN' &&
+    /^[a-f0-9]{40}$/.test(snapshot.headRefOid) &&
+    (!livePr || (livePr.mergeable === 'MERGEABLE' && livePr.mergeStateStatus === 'CLEAN' && livePr.headRefOid === snapshot.headRefOid));
+  if (clean && !prId) return null;
+  if (policy.hasMergeQueue) {
+    return {
+      eligible: true,
+      actorLogin: policy.actorLogin,
+      target: clean ? {
+        id: policy.repositoryId + ':' + prId,
+        prId: prId,
+        actor: policy.viewerId,
+        base: snapshot.baseRefName,
+        sha: snapshot.headRefOid,
+        method: 'merge_queue',
+      } : null,
+    };
+  }
   return {
     eligible: true,
-    actorLogin: actorLogin,
+    actorLogin: policy.actorLogin,
     target: clean ? {
-      id: repository.id + ':' + pr.id, actor: viewer.id, base: pr.baseRef.name, sha: pr.headRefOid, method: method.toLowerCase(),
+      id: policy.repositoryId + ':' + prId,
+      actor: policy.viewerId,
+      base: snapshot.baseRefName,
+      sha: snapshot.headRefOid,
+      method: policy.method,
     } : null,
   };
+}
+
+async function fetchPrMergePolicyLive(variables, snapshot, callId, freshMergePolicy, policyKey) {
+  var startGen = authCacheGen;
+  var startSeq = ++cacheSeq;
+  var flight = { gen: startGen, startSeq: startSeq, invalidated: false, promise: null };
+  var run = (async function () {
+    var result = await gql(PR_MERGE_QUERY, variables, callId);
+    var evaluated = evaluatePrMergePolicyData(result, snapshot.baseRefName);
+    if (freshMergePolicy) {
+      invalidateOlderInflight(prMergePolicyInflight, policyKey, startSeq);
+    }
+    if (!flight.invalidated && startGen === authCacheGen) {
+      if (evaluated.kind === 'eligible') {
+        putLruTtlEntry(prMergePolicyCache, PR_MERGE_POLICY_CACHE_MAX, policyKey, {
+          gen: startGen,
+          seq: startSeq,
+          kind: 'eligible',
+          policy: evaluated.policy,
+          expiresAt: Date.now() + PR_MERGE_POLICY_TTL_MS,
+        });
+      } else if (evaluated.kind === 'denied' && evaluated.cacheable) {
+        putLruTtlEntry(prMergePolicyCache, PR_MERGE_POLICY_CACHE_MAX, policyKey, {
+          gen: startGen,
+          seq: startSeq,
+          kind: 'denied',
+          expiresAt: Date.now() + PR_MERGE_POLICY_NEGATIVE_TTL_MS,
+        });
+      } else if (freshMergePolicy) {
+        prMergePolicyCache.delete(policyKey);
+      }
+    } else if (freshMergePolicy && evaluated.kind !== 'eligible') {
+      prMergePolicyCache.delete(policyKey);
+    }
+    return { evaluated: evaluated, leaderNumber: variables.number };
+  })();
+  flight.promise = run;
+  if (!freshMergePolicy && prMergePolicyInflight.size < PR_MERGE_POLICY_CACHE_MAX) {
+    prMergePolicyInflight.set(policyKey, flight);
+  }
+  try {
+    return await run;
+  } finally {
+    if (!freshMergePolicy && prMergePolicyInflight.get(policyKey) === flight) {
+      prMergePolicyInflight.delete(policyKey);
+    }
+  }
+}
+
+async function fetchPrMergeInfo(variables, snapshot, callId, options) {
+  var denied = { eligible: false, target: null };
+  var freshMergePolicy = Boolean(options && options.freshMergePolicy === true);
+  if (snapshot.state !== 'OPEN' || snapshot.isDraft !== false || snapshot.merged ||
+      !/^[a-f0-9]{40}$/.test(snapshot.headRefOid)) return denied;
+  var baseRefName = typeof snapshot.baseRefName === 'string' && snapshot.baseRefName ? snapshot.baseRefName : '';
+  if (!baseRefName) return denied;
+  if (snapshot.mergeQueueEntry != null && !freshMergePolicy) {
+    return {
+      eligible: false,
+      target: null,
+      enqueued: true,
+      ...(observedAuthActor.login ? { actorLogin: observedAuthActor.login } : {}),
+    };
+  }
+  var policyKey = String(variables.owner).toLowerCase() + '/' + String(variables.name).toLowerCase() + '\0' + baseRefName;
+  if (!freshMergePolicy) {
+    var cached = getLruTtlEntry(prMergePolicyCache, policyKey, Date.now());
+    if (cached) {
+      if (cached.kind === 'denied') return denied;
+      if (cached.kind === 'eligible' && cached.policy) {
+        var cachedResult = buildPrMergeResult(cached.policy, snapshot, null);
+        if (cachedResult) {
+          if (!await canBypassUpdateRulesets(variables, cached.policy.updateRulesetIds, callId, { freshMergePolicy: false })) return denied;
+          return cachedResult;
+        }
+      }
+    }
+  }
+  var outcome = null;
+  if (!freshMergePolicy) {
+    var inflight = prMergePolicyInflight.get(policyKey);
+    if (inflight && !inflight.invalidated && inflight.gen === authCacheGen) {
+      outcome = await inflight.promise;
+    }
+  }
+  if (!outcome) {
+    outcome = await fetchPrMergePolicyLive(variables, snapshot, callId, freshMergePolicy, policyKey);
+  } else if (outcome.leaderNumber !== variables.number && outcome.evaluated.kind === 'pr-race') {
+    outcome = await fetchPrMergePolicyLive(variables, snapshot, callId, freshMergePolicy, policyKey);
+  }
+  var evaluated = outcome.evaluated;
+  if (evaluated.kind === 'pr-race') {
+    return evaluated.enqueued
+      ? { eligible: false, target: null, enqueued: true, actorLogin: evaluated.actorLogin }
+      : denied;
+  }
+  if (evaluated.kind !== 'eligible' || !evaluated.policy) return denied;
+  var livePr = outcome.leaderNumber === variables.number ? evaluated.pr : null;
+  var built = buildPrMergeResult(evaluated.policy, snapshot, livePr);
+  if (!built) {
+    // 兼容未在 PR_STATUS_QUERY 中返回 pullRequest.id 的旧夹具：回退到当前 PR 实查一次拿 id。
+    var ownOutcome = await fetchPrMergePolicyLive(variables, snapshot, callId, true, policyKey);
+    if (ownOutcome.evaluated.kind !== 'eligible' || !ownOutcome.evaluated.policy) return denied;
+    evaluated = ownOutcome.evaluated;
+    built = buildPrMergeResult(evaluated.policy, snapshot, evaluated.pr);
+    if (!built) return denied;
+  }
+  if (!await canBypassUpdateRulesets(variables, evaluated.policy.updateRulesetIds, callId, { freshMergePolicy: freshMergePolicy })) return denied;
+  return built;
 }
 
 async function fetchPrStatus(repo, number, callId, options) {
   var opts = options || {};
   var bypassBackoff = opts.bypassBackoff === true;
+  var freshMergePolicy = opts.freshMergePolicy === true;
   var slash = repo.indexOf('/');
   var variables = { owner: repo.slice(0, slash), name: repo.slice(slash + 1), number: number };
   var now = Date.now();
@@ -5309,7 +5699,7 @@ async function fetchPrStatus(repo, number, callId, options) {
   if (page && page.hasNextPage) return { err: t('prThreadsTruncated') };
   var mergeInfo = isBucketQuotaLow('graphql', Date.now())
     ? { eligible: false, target: null }
-    : await fetchPrMergeInfo(variables, pr, callId).catch(function () { return { eligible: false, target: null }; });
+    : await fetchPrMergeInfo(variables, pr, callId, { freshMergePolicy: freshMergePolicy }).catch(function () { return { eligible: false, target: null }; });
   return {
     pr: {
       number: pr.number,
@@ -6065,15 +6455,25 @@ function updatePrMergeStatus(card, status) {
   else if (card.pr) {
     card.pr.merge = null;
     card.pr.mergeEligible = false;
+    delete card.pr.mergeActorLogin;
   }
   if (card.mergeConfirmation && !samePrMerge(card.mergeConfirmation.target, card.pr.merge)) card.mergeConfirmation = null;
   if (status.pr && (status.pr.state !== 'open' || status.pr.mergeQueued === true)) card.mergeUncertain = false;
 }
 
 async function readPrMergeStatus(card) {
-  var latest = await fetchPrStatus(card.repo, card.pr.number).catch(function () { return {}; });
+  var latest = await fetchPrStatus(card.repo, card.pr.number, null, { freshMergePolicy: true }).catch(function () { return {}; });
   updatePrMergeStatus(card, latest);
   if (latest.pr) card.stage = latest.pr.state;
+}
+
+/** 写入全局/仓库级自动合并授权前实时复核当前 GitHub 账号，绝不复用缓存中的旧 mergeActorLogin。 */
+async function resolveFreshMergeActor(card) {
+  if (card && card.pr && card.repo && card.pr.number && card.stage === 'open' && !card.pr.draft) {
+    await readPrMergeStatus(card);
+    if (card.pr && card.pr.mergeActorLogin) return card.pr.mergeActorLogin;
+  }
+  return await fetchViewerLogin().catch(function () { return null; });
 }
 
 async function settleMergedCardSchedule(card) {
@@ -6218,6 +6618,7 @@ async function prMergeAction(card, settings, msg, action) {
             card.mergeUncertain = false;
             card.note = null;
           } else if (enqueueResult.rejected === true || /^(400|401|403|404|405|409|422|429)$/.test(enqueueResult.status)) {
+            invalidateRepoMergeCaches(card.repo);
             card.mergeUncertain = false;
             card.pr.merge = null;
             card.pr.mergeEligible = false;
@@ -6239,6 +6640,7 @@ async function prMergeAction(card, settings, msg, action) {
             card.note = null;
             await settleMergedCardSchedule(card);
           } else if ((result.data && result.data.merged === false) || /^(400|401|403|404|405|409|422|429)$/.test(result.status)) {
+            invalidateRepoMergeCaches(card.repo);
             card.mergeUncertain = false;
             card.pr.merge = null;
             card.pr.mergeEligible = false;
@@ -8194,7 +8596,7 @@ function armPrRefreshTimer(id, resetAt) {
 
 async function refreshDegradedPrCard(card, settings, click) {
   var fresh;
-  try { fresh = await fetchPrStatus(card.repo, card.pr.number, null, { bypassBackoff: Boolean(click) }); }
+  try { fresh = await fetchPrStatus(card.repo, card.pr.number, null, { bypassBackoff: Boolean(click), freshMergePolicy: Boolean(click) }); }
   catch (err) { fresh = { err: String(err && err.message || err), retryable: true }; }
   var handoffPlan = null;
   var policyNote = null;
@@ -8441,9 +8843,13 @@ async function prCardTool(args, callId, fromLegacyStop) {
     !card.pending && (Boolean(card.scheduleError) || (a.following === true && card.managedFollow));
   var wasDraft = Boolean(card.pr && card.pr.draft);
   var number = ref ? ref.number : card.pr ? card.pr.number : null;
+  var needsFreshPublishPolicy = Boolean(
+    card.overrides && card.overrides.autoMerge &&
+    card.overrides.autoMerge.pendingPublish === true && card.overrides.autoMerge.enabled === true
+  );
   if (number) {
     var status;
-    try { status = await fetchPrStatus(card.repo, number, callId); }
+    try { status = await fetchPrStatus(card.repo, number, callId, needsFreshPublishPolicy ? { freshMergePolicy: true } : undefined); }
     catch (err) { status = { err: String(err && err.message || err), retryable: true }; }
     if (status.err) {
       var isFatalLookup = status.status === 401 || status.status === 404;
@@ -8811,13 +9217,14 @@ async function prCardTool(args, callId, fromLegacyStop) {
     }
   }
   if (card.stage !== 'open') card.followNotice = null;
-  // 发布前选择开启自动合并时，验证跟进已启动后再写入授权。
+  // 发布前选择开启自动合并时，验证跟进已启动并经实时策略核验后再写入授权。
   if (card.pr && card.overrides && card.overrides.autoMerge && hasCardScheduler()) {
     var pendingAm = card.overrides.autoMerge;
     if (pendingAm.pendingPublish === true && pendingAm.enabled === true &&
+        status && !status.err && status.pr && needsFreshPublishPolicy &&
         card.stage === 'open' && !card.pr.draft && (card.pr.mergeEligible === true || card.pr.merge) && card.pr.base) {
       if (await verifiedAutoMergeFollow(card)) {
-        var promoteActor = (card.pr && card.pr.mergeActorLogin) || pendingAm.actor || await fetchViewerLogin().catch(function () { return null; });
+        var promoteActor = (card.pr && card.pr.mergeActorLogin) || await fetchViewerLogin().catch(function () { return null; });
         if (promoteActor) {
           var promoteAuthAt = Number(pendingAm.authorizedAt) || Date.now();
           var promoteMethod = card.pr.merge && card.pr.merge.method && card.pr.merge.method !== 'merge_queue' ? card.pr.merge.method : undefined;
@@ -9286,7 +9693,7 @@ async function applyScopedReadyAction(card, settings, scope, targetVal, msg, opt
       return { settings: settings, ok: true };
     }
     card.confirmGlobalAutoMerge = false;
-    var globalActor = (card.pr && card.pr.mergeActorLogin) || await fetchViewerLogin().catch(function () { return null; });
+    var globalActor = await resolveFreshMergeActor(card);
     if (!globalActor) {
       card.note = t('prAutoMergeActorUnknown');
       return { settings: settings, ok: false };
@@ -9362,7 +9769,7 @@ async function applyScopedReadyAction(card, settings, scope, targetVal, msg, opt
         return { settings: settings, ok: false };
       }
     }
-    var repoActor = (card.pr && card.pr.mergeActorLogin) || await fetchViewerLogin().catch(function () { return null; });
+    var repoActor = await resolveFreshMergeActor(card);
     if (!repoActor) {
       card.note = t('prAutoMergeActorUnknown');
       return { settings: settings, ok: false };
@@ -10483,6 +10890,10 @@ var seenTestReqs = {};
 
 bc.onmessage = function (ev) {
   var m = ev && ev.data;
+  if (m && m.type === 'auth-changed') {
+    invalidateAuthCaches();
+    return;
+  }
   if (m && m.type === 'pr-settings-ping') {
     bc.postMessage({ type: 'pr-settings-ready', reqId: m.reqId });
     return;
@@ -10561,6 +10972,7 @@ bc.onmessage = function (ev) {
   void (async function () {
     // 失败原因会回显到设置页并走系统提示,先对齐宿主当前语言。
     await ensureLocale();
+    invalidateAuthCaches();
     var r = await api({ url: API + '/user' });
     if (r.err) {
       bc.postMessage({ type: 'test-connection-result', reqId: m.reqId, ok: false, message: r.err });
