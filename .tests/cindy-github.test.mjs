@@ -12082,3 +12082,106 @@ test('autoRename skips rename todo when session_context.has_tags is true and fal
     ]);
   }
 });
+
+test('call_tool surfaces untruncated SAML SSO 403 guidance, partial-results notices, and GraphQL SAML errors', async () => {
+  const longRequest = 'A'.repeat(150);
+  const fullSsoUrl = `https://github.com/orgs/acme-corp/sso?authorization_request=${longRequest}`;
+  const samlBody = JSON.stringify({
+    message:
+      "Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization. The 'acme-corp' organization has enabled or enforced SAML SSO.\n" +
+      `To access this repository, visit ${fullSsoUrl} and try your request again.\n`,
+    documentation_url: 'https://docs.github.com/rest/repos/repos#get-a-repository',
+    status: '403',
+  });
+  assert.ok(samlBody.length > 350, 'fixture body must exceed the 300-char generic error snippet cap');
+
+  // 1) Older host without x-github-sso header still parses the full untruncated URL from the raw body.
+  for (const locale of ['zh-CN', 'en', 'ja', 'ko']) {
+    const rt = createRuntime({
+      locale,
+      github: async () => ({ ok: true, status: 403, headers: {}, body: samlBody }),
+    });
+    const res = await rt.tool('call_tool', { name: 'get_repo', args: { owner: 'acme-corp', repo: 'ios' } });
+    assert.equal(res.ok, false);
+    assert.ok(res.message.includes('SAML_SSO_REQUIRED'), `expected SAML_SSO_REQUIRED for ${locale}`);
+    assert.ok(res.message.includes(fullSsoUrl), `expected full untruncated SSO URL for ${locale}`);
+    assert.ok(res.message.includes('reauthorize:true'), `expected reauthorize guidance for ${locale}`);
+    assert.ok(res.message.includes('acme-corp'), `expected org name for ${locale}`);
+  }
+
+  // 2) Host forwarding x-github-sso header extracts org and full URL even if body is minimal.
+  {
+    const rt = createRuntime({
+      locale: 'en',
+      github: async () => ({
+        ok: true,
+        status: 403,
+        headers: { 'x-github-sso': `required; url=${fullSsoUrl}` },
+        body: '{"message":"Forbidden"}',
+      }),
+    });
+    const res = await rt.tool('call_tool', { name: 'get_repo', args: { owner: 'acme-corp', repo: 'ios' } });
+    assert.equal(res.ok, false);
+    assert.ok(res.message.includes('SAML_SSO_REQUIRED'));
+    assert.ok(res.message.includes(fullSsoUrl));
+  }
+
+  // 3) 200 OK with x-github-sso: partial-results attaches a non-breaking partial notice alongside data.
+  {
+    const rt = createRuntime({
+      locale: 'zh-CN',
+      github: async () => ({
+        ok: true,
+        status: 200,
+        headers: { 'x-github-sso': 'partial-results; organizations=11111,22222' },
+        body: JSON.stringify([{ full_name: 'acme-corp/web', private: true }]),
+      }),
+    });
+    const res = await rt.tool('call_tool', { name: 'list_org_repos', args: { org: 'acme-corp' } });
+    assert.equal(res.ok, true);
+    assert.deepEqual(JSON.parse(JSON.stringify(res.result.data)), [{ full_name: 'acme-corp/web', private: true }]);
+    assert.deepEqual(JSON.parse(JSON.stringify(res.result.saml_sso_partial_organizations)), ['11111', '22222']);
+    assert.match(res.result.saml_sso_partial_notice, /11111, 22222/);
+    assert.match(res.result.saml_sso_partial_notice, /reauthorize:true/);
+  }
+
+  // 4) GraphQL HTTP 200 SAML enforcement returns structured SAML guidance instead of truncated JSON.
+  {
+    const rt = createRuntime({
+      locale: 'en',
+      github: async () => ({
+        ok: true,
+        status: 200,
+        headers: {},
+        body: JSON.stringify({
+          data: { repository: null },
+          errors: [{
+            type: 'FORBIDDEN',
+            message: "Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization. The 'acme-corp' organization has enabled or enforced SAML SSO.",
+          }],
+        }),
+      }),
+    });
+    const res = await rt.tool('call_tool', { name: 'graphql', args: { query: 'query { viewer { login } }' } });
+    assert.equal(res.ok, false);
+    assert.ok(res.message.includes('SAML_SSO_REQUIRED'));
+    assert.ok(res.message.includes('acme-corp'));
+  }
+
+  // 5) Ordinary non-SAML 403 keeps generic status403 behavior.
+  {
+    const rt = createRuntime({
+      locale: 'en',
+      github: async () => ({
+        ok: true,
+        status: 403,
+        headers: {},
+        body: JSON.stringify({ message: 'Must have push access to repository' }),
+      }),
+    });
+    const res = await rt.tool('call_tool', { name: 'get_repo', args: { owner: 'o', repo: 'r' } });
+    assert.equal(res.ok, false);
+    assert.ok(!res.message.includes('SAML_SSO_REQUIRED'));
+    assert.match(res.message, /No permission for this operation \(HTTP 403\)/);
+  }
+});
