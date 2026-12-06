@@ -315,11 +315,19 @@ var MESSAGES = {
     prAutoMergeActive: '已设全绿自动合并',
     prAutoMergeRepoActive: '本仓库已开启全绿自动合并',
     prAutoMergeGlobalActive: '全局已开启全绿自动合并',
-    prAutoMergeTitle: '全绿后自动合并',
-    prAutoMergeHint: 'CI、评审与分支规则全部通过后自动合并',
+    prReadySilentActive: '已设可合并时静默等待',
+    prReadySilentRepoActive: '本仓库已设可合并时静默等待',
+    prReadySilentGlobalActive: '全局已设可合并时静默等待',
+    prReadyActionTitle: '可合并时',
+    prReadyActionMerge: '合并',
+    prReadyActionNotify: '通知',
+    prReadyActionSilent: '静默',
+    prReadyActionMergeHint: 'CI、评审与分支规则全部通过后自动合并',
+    prReadyActionNotifyHint: 'CI、评审与分支规则全部通过后发通知提醒合并',
+    prReadyActionSilentHint: 'CI、评审与分支规则全部通过后静默等待，不发合并提醒',
     prAutoMergeDraftHint: '草稿 PR 不可自动合并，转为正式后可用',
     prAutoMergeIneligibleHint: '当前账号无合并权限或受分支规则限制',
-    prAutoMergeGlobalConfirmText: '开启后，所有仓库中已启用后台跟进的 PR 均会在全绿后自动合并。',
+    prAutoMergeGlobalConfirmText: '设为「合并」后，所有仓库中已启用后台跟进的 PR 均会在可合并时自动合并。',
     prAutoMergeGlobalConfirmBtn: '确认开启',
     prAutoMergeGlobalCancelBtn: '取消',
     prScopeLabel: '生效范围',
@@ -642,11 +650,19 @@ var MESSAGES = {
     prAutoMergeActive: 'Auto-merge when green is on',
     prAutoMergeRepoActive: 'Repo auto-merge when green is on',
     prAutoMergeGlobalActive: 'Global auto-merge when green is on',
-    prAutoMergeTitle: 'Auto-merge when green',
-    prAutoMergeHint: 'Merge automatically once CI, reviews and rules pass',
+    prReadySilentActive: 'Silent when mergeable is on',
+    prReadySilentRepoActive: 'Repo silent when mergeable is on',
+    prReadySilentGlobalActive: 'Global silent when mergeable is on',
+    prReadyActionTitle: 'When mergeable',
+    prReadyActionMerge: 'Merge',
+    prReadyActionNotify: 'Notify',
+    prReadyActionSilent: 'Silent',
+    prReadyActionMergeHint: 'Merge automatically once CI, reviews and rules pass',
+    prReadyActionNotifyHint: 'Notify you to merge once CI, reviews and rules pass',
+    prReadyActionSilentHint: 'Stay silent once ready to merge; still fixes issues and alerts if stuck',
     prAutoMergeDraftHint: 'Unavailable for draft PRs; mark ready first',
     prAutoMergeIneligibleHint: 'Blocked by repo permissions or branch rules',
-    prAutoMergeGlobalConfirmText: 'When enabled, any followed PR in any repo will auto-merge once all checks, reviews and rules pass.',
+    prAutoMergeGlobalConfirmText: 'When set to Merge, any followed PR in any repo will auto-merge once all checks, reviews and rules pass.',
     prAutoMergeGlobalConfirmBtn: 'Confirm',
     prAutoMergeGlobalCancelBtn: 'Cancel',
     prScopeLabel: 'Scope',
@@ -969,11 +985,19 @@ var MESSAGES = {
     prAutoMergeActive: '全通過後の自動マージ有効',
     prAutoMergeRepoActive: 'リポジトリ自動マージ有効',
     prAutoMergeGlobalActive: '全体で自動マージ有効',
-    prAutoMergeTitle: '全通過後に自動マージ',
-    prAutoMergeHint: 'CI・レビュー・ルール通過後に自動マージ',
+    prReadySilentActive: 'マージ可能時はサイレント待機',
+    prReadySilentRepoActive: 'リポジトリでマージ可能時サイレント',
+    prReadySilentGlobalActive: '全体でマージ可能時サイレント',
+    prReadyActionTitle: 'マージ可能時',
+    prReadyActionMerge: 'マージ',
+    prReadyActionNotify: '通知',
+    prReadyActionSilent: 'サイレント',
+    prReadyActionMergeHint: 'CI・レビュー・ルール通過後に自動マージ',
+    prReadyActionNotifyHint: 'CI・レビュー・ルール通過後に通知してお知らせ',
+    prReadyActionSilentHint: 'マージ可能になっても通知せず静かに待機（修正や停滞時は通知）',
     prAutoMergeDraftHint: 'ドラフト PR では無効です。正式化後に使えます',
     prAutoMergeIneligibleHint: '権限またはブランチ規則により自動マージ不可',
-    prAutoMergeGlobalConfirmText: '有効にすると、すべてのリポジトリでフォロー中の PR が全通過後に自動マージされます。',
+    prAutoMergeGlobalConfirmText: '「マージ」にすると、すべてのリポジトリでフォロー中の PR がマージ可能時に自動マージされます。',
     prAutoMergeGlobalConfirmBtn: '有効にする',
     prAutoMergeGlobalCancelBtn: 'キャンセル',
     prScopeLabel: '適用範囲',
@@ -1296,11 +1320,19 @@ var MESSAGES = {
     prAutoMergeActive: '통과 시 자동 병합 켜짐',
     prAutoMergeRepoActive: '저장소 자동 병합 켜짐',
     prAutoMergeGlobalActive: '전역 자동 병합 켜짐',
-    prAutoMergeTitle: '통과 시 자동 병합',
-    prAutoMergeHint: 'CI·리뷰·규칙 통과 후 자동 병합',
+    prReadySilentActive: '병합 가능 시 무음 대기 켜짐',
+    prReadySilentRepoActive: '저장소 병합 가능 시 무음 대기 켜짐',
+    prReadySilentGlobalActive: '전역 병합 가능 시 무음 대기 켜짐',
+    prReadyActionTitle: '병합 가능 시',
+    prReadyActionMerge: '병합',
+    prReadyActionNotify: '알림',
+    prReadyActionSilent: '무음',
+    prReadyActionMergeHint: 'CI·리뷰·규칙 통과 후 자동 병합',
+    prReadyActionNotifyHint: 'CI·리뷰·규칙 통과 후 병합 알림 전송',
+    prReadyActionSilentHint: '병합 가능 상태가 되어도 알리지 않고 대기(수정·지연 시 알림)',
     prAutoMergeDraftHint: '초안 PR에서는 사용할 수 없으며 정식 전환 후 사용 가능합니다',
     prAutoMergeIneligibleHint: '권한 또는 브랜치 규칙으로 자동 병합 불가',
-    prAutoMergeGlobalConfirmText: '켜면 모든 저장소에서 백그라운드 추적 중인 PR이 통과 시 자동 병합됩니다.',
+    prAutoMergeGlobalConfirmText: "'병합'으로 설정하면 모든 저장소에서 추적 중인 PR이 병합 가능 시 자동 병합됩니다.",
     prAutoMergeGlobalConfirmBtn: '켜기 확인',
     prAutoMergeGlobalCancelBtn: '취소',
     prScopeLabel: '적용 범위',
@@ -4287,6 +4319,11 @@ function prFollowModelFrom(value) {
 
 var PR_ACTOR_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 var PR_BOOL_SETTING_KEYS = ['autoRename', 'autoFollow', 'autoArchive', 'independentFollow'];
+var PR_READY_ACTIONS = { merge: 1, notify: 1, silent: 1 };
+
+function prReadyActionFrom(value) {
+  return typeof value === 'string' && PR_READY_ACTIONS[value] ? value : 'notify';
+}
 
 function prNormalizeActor(value) {
   var actor = typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -4297,20 +4334,40 @@ function prAutoMergeGlobalFrom(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.enabled !== true) return null;
   var actor = prNormalizeActor(raw.actor);
   if (!actor) return null;
-  return { enabled: true, actor: actor, authorizedAt: Number(raw.authorizedAt) || 0 };
+  return { enabled: true, readyAction: 'merge', actor: actor, authorizedAt: Number(raw.authorizedAt) || 0 };
 }
 
 function prAutoMergeRepoEntryFrom(v) {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
   if (v.enabled === false) {
-    return { enabled: false, updatedAt: Number(v.updatedAt) || 0 };
+    var readyAction = v.readyAction === 'silent' ? 'silent' : 'notify';
+    var entry = { enabled: false, readyAction: readyAction, updatedAt: Number(v.updatedAt || v.authorizedAt) || 0 };
+    if (Number.isFinite(Number(v.authorizedAt)) && Number(v.authorizedAt) > 0) {
+      entry.authorizedAt = Number(v.authorizedAt);
+    }
+    return entry;
   }
   if (v.enabled === true) {
     var actor = prNormalizeActor(v.actor);
     if (!actor) return null;
-    return { enabled: true, actor: actor, authorizedAt: Number(v.authorizedAt) || 0 };
+    return { enabled: true, readyAction: 'merge', actor: actor, authorizedAt: Number(v.authorizedAt) || 0 };
   }
   return null;
+}
+
+function prRepoEntryReadyAction(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  if (entry.readyAction === 'silent') return 'silent';
+  if (entry.readyAction === 'notify') return 'notify';
+  if (entry.enabled === false) return 'notify';
+  if (entry.enabled === true && entry.actor) return 'merge';
+  return null;
+}
+
+function prGlobalReadyAction(settings) {
+  if (isGlobalAutoMergeEnabled(settings)) return 'merge';
+  if (settings && settings.readyAction === 'silent') return 'silent';
+  return 'notify';
 }
 
 function prAutoMergeReposFrom(raw) {
@@ -4411,6 +4468,15 @@ function isCardAutoMergeDenied(card) {
   return Boolean(entry && entry.enabled === false);
 }
 
+function prCardReadyActionOverride(card) {
+  if (isCardAutoMergeDenied(card)) {
+    var entry = card.overrides.autoMerge;
+    return entry.readyAction === 'silent' ? 'silent' : 'notify';
+  }
+  if (isCardAutoMergeEnabled(card)) return 'merge';
+  return null;
+}
+
 function sameFollowModel(a, b) {
   if (!a && !b) return true;
   if (!a || !b || !a.route || !b.route) return false;
@@ -4425,6 +4491,7 @@ function sameFollowModel(a, b) {
 
 function sameSettingValue(key, a, b) {
   if (key === 'followModel') return sameFollowModel(a, b);
+  if (key === 'readyAction') return prReadyActionFrom(a) === prReadyActionFrom(b);
   return Boolean(a) === Boolean(b);
 }
 
@@ -4437,9 +4504,21 @@ function prCardActiveScope(card) {
 }
 
 function resolvePrSetting(card, settings, viewScope, key) {
+  if (key === 'autoMerge') {
+    var ra = resolvePrSetting(card, settings, viewScope, 'readyAction');
+    var outAm = {
+      value: ra.value === 'merge',
+      source: ra.source,
+      overridden: ra.overridden,
+    };
+    if (Object.prototype.hasOwnProperty.call(ra, 'parentValue')) {
+      outAm.parentValue = ra.parentValue === 'merge';
+    }
+    return outAm;
+  }
   var s = settings || prSettingsFrom(null);
-  var globalVal = key === 'autoMerge'
-    ? isGlobalAutoMergeEnabled(s)
+  var globalVal = key === 'readyAction'
+    ? prGlobalReadyAction(s)
     : key === 'followModel'
       ? (s.followModel || null)
       : Boolean(s[key]);
@@ -4449,10 +4528,11 @@ function resolvePrSetting(card, settings, viewScope, key) {
   var hasRepoOv = false;
   var repoVal = globalVal;
   if (repoOv) {
-    if (key === 'autoMerge') {
-      if (repoOv.autoMerge && typeof repoOv.autoMerge.enabled === 'boolean') {
+    if (key === 'readyAction') {
+      var repoRa = prRepoEntryReadyAction(repoOv.autoMerge);
+      if (repoRa) {
         hasRepoOv = true;
-        repoVal = repoOv.autoMerge.enabled === true && Boolean(repoOv.autoMerge.actor);
+        repoVal = repoRa;
       }
     } else if (Object.prototype.hasOwnProperty.call(repoOv, key)) {
       hasRepoOv = true;
@@ -4463,13 +4543,11 @@ function resolvePrSetting(card, settings, viewScope, key) {
   var prOv = (card && card.overrides) || null;
   var hasPrOv = false;
   var prVal = repoVal;
-  if (key === 'autoMerge') {
-    if (isCardAutoMergeDenied(card)) {
+  if (key === 'readyAction') {
+    var cardRa = prCardReadyActionOverride(card);
+    if (cardRa) {
       hasPrOv = true;
-      prVal = false;
-    } else if (isCardAutoMergeEnabled(card)) {
-      hasPrOv = true;
-      prVal = true;
+      prVal = cardRa;
     }
   } else if (prOv && Object.prototype.hasOwnProperty.call(prOv, key)) {
     hasPrOv = true;
@@ -4492,7 +4570,7 @@ function resolvePrSetting(card, settings, viewScope, key) {
 
 function effectivePrSettings(card, settings) {
   var s = settings || prSettingsFrom(null);
-  var am = resolvePrSetting(card, s, 'pr', 'autoMerge');
+  var ra = resolvePrSetting(card, s, 'pr', 'readyAction');
   return {
     autoRename: resolvePrSetting(card, s, 'pr', 'autoRename').value,
     autoFollow: resolvePrSetting(card, s, 'pr', 'autoFollow').value,
@@ -4501,15 +4579,17 @@ function effectivePrSettings(card, settings) {
     independentFollow: resolvePrSetting(card, s, 'pr', 'independentFollow').value,
     followModel: resolvePrSetting(card, s, 'pr', 'followModel').value,
     lastFollowModel: s.lastFollowModel || null,
-    autoMerge: am.value,
-    autoMergeSource: am.source,
+    readyAction: ra.value,
+    readyActionSource: ra.source,
+    autoMerge: ra.value === 'merge',
+    autoMergeSource: ra.source,
     unreadable: Boolean(s.unreadable),
   };
 }
 
 function prScopeKeysForCard() {
   var all = ['autoFollow', 'independentFollow', 'autoRename', 'autoArchive'];
-  if (hasCardScheduler()) all.unshift('autoMerge');
+  if (hasCardScheduler()) all.unshift('readyAction');
   if (typeof cindy.pickModel === 'function') all.push('followModel');
   return all;
 }
@@ -4533,6 +4613,8 @@ function cleanPrCardOverrides(card) {
 function prSettingsFrom(kv) {
   var s = kv && kv.prCard && typeof kv.prCard === 'object' ? kv.prCard : {};
   var repoOverrides = prRepoOverridesFrom(s.repoOverrides, s.autoMergeRepos);
+  var autoMergeGlobal = prAutoMergeGlobalFrom(s.autoMergeGlobal);
+  var readyAction = autoMergeGlobal ? 'merge' : (s.readyAction === 'silent' ? 'silent' : 'notify');
   // lastFollowModel:切回「跟随当前任务」时记住上次指定的模型,再切回「指定模型」直接用它。
   return {
     autoRename: s.autoRename === true,
@@ -4540,7 +4622,8 @@ function prSettingsFrom(kv) {
     autoArchive: s.autoArchive === true,
     ciRetryRepush: s.ciRetryRepush === true,
     independentFollow: s.independentFollow === true,
-    autoMergeGlobal: prAutoMergeGlobalFrom(s.autoMergeGlobal),
+    readyAction: readyAction,
+    autoMergeGlobal: autoMergeGlobal,
     autoMergeRepos: syncLegacyAutoMergeRepos(repoOverrides),
     repoOverrides: repoOverrides,
     followModel: prFollowModelFrom(s.followModel),
@@ -4551,7 +4634,9 @@ function prSettingsFrom(kv) {
 /** 交给 Agent 的设置:跟进模型按定时任务参数的写法给出,没选就不带(沿用当前任务)。 */
 function prSettingsForAgent(settings, autoFollow) {
   if (settings.unreadable) return { unreadable: true };
+  var readyAction = prReadyActionFrom(settings.readyAction || (isGlobalAutoMergeEnabled(settings) ? 'merge' : 'notify'));
   var out = { auto_rename: settings.autoRename, auto_follow: autoFollow, ci_retry_repush: settings.ciRetryRepush };
+  if (readyAction !== 'notify') out.ready_action = readyAction;
   if (settings.independentFollow) out.independent_follow = true;
   var m = settings.followModel;
   if (m) {
@@ -4590,10 +4675,12 @@ async function writePrSettings(change) {
     next.repoOverrides = prRepoOverridesFrom(next.repoOverrides, null);
     next.autoMergeRepos = syncLegacyAutoMergeRepos(next.repoOverrides);
     next.autoMergeGlobal = prAutoMergeGlobalFrom(next.autoMergeGlobal);
+    next.readyAction = next.autoMergeGlobal ? 'merge' : (next.readyAction === 'silent' ? 'silent' : 'notify');
     kv.prCard = Object.assign({}, kv.prCard && typeof kv.prCard === 'object' ? kv.prCard : {}, { autoRename: next.autoRename, autoFollow: next.autoFollow });
     // Preserve unknown preferences; explicitly remove the optional values that were turned off.
     delete kv.prCard.autoArchive;
     delete kv.prCard.independentFollow;
+    delete kv.prCard.readyAction;
     delete kv.prCard.autoMergeGlobal;
     delete kv.prCard.autoMergeRepos;
     delete kv.prCard.repoOverrides;
@@ -4604,6 +4691,7 @@ async function writePrSettings(change) {
     if (next.autoArchive) kv.prCard.autoArchive = true;
     if (next.independentFollow) kv.prCard.independentFollow = true;
     if (next.autoMergeGlobal) kv.prCard.autoMergeGlobal = next.autoMergeGlobal;
+    else if (next.readyAction === 'silent') kv.prCard.readyAction = 'silent';
     if (Object.keys(next.autoMergeRepos).length > 0) {
       kv.prCard.autoMergeRepos = next.autoMergeRepos;
     }
@@ -4835,8 +4923,9 @@ async function syncCardAutoMergePolicy(params) {
 async function syncPendingAutoMergeDenial(card) {
   var override = card.overrides && card.overrides.autoMerge;
   if (!card.pr || card.stage !== 'open' || !override || override.enabled !== false || override.pendingSync !== true) return true;
+  var pendingOp = override.readyAction === 'silent' ? 'silent-pr' : 'deny-pr';
   var result = await syncCardAutoMergePolicy({
-    op: 'deny-pr', repo: card.repo, number: card.pr.number, authorizedAt: Number(override.authorizedAt) || Date.now(),
+    op: pendingOp, repo: card.repo, number: card.pr.number, authorizedAt: Number(override.authorizedAt) || Date.now(),
   });
   if (result.ok) delete override.pendingSync;
   return result.ok;
@@ -5700,19 +5789,59 @@ function prScopedFollowModeRow(scope, resolved, opts) {
   '</div>';
 }
 
+function prReadyActionHintText(action) {
+  if (action === 'merge') return t('prReadyActionMergeHint');
+  if (action === 'silent') return t('prReadyActionSilentHint');
+  return t('prReadyActionNotifyHint');
+}
+
+function prScopedReadyActionRow(scope, resolved, opts) {
+  var o = opts || {};
+  var val = prReadyActionFrom(resolved.value);
+  var allDisabled = o.allDisabled === true;
+  var mergeDisabled = allDisabled || o.mergeDisabled === true;
+  var hint = o.hint || prReadyActionHintText(val);
+  var badgeHtml = prScopeSourceBadge(scope, resolved, o.isAsk);
+  var resetBtn = scope !== 'global' && resolved.overridden
+    ? prResetIconButton('prset:reset:readyAction', t('prResetField', { name: t('prReadyActionTitle') }))
+    : '';
+  var seg = '<div style="display:inline-flex;flex:none;gap:2px;padding:2px;border-radius:9999px;background:var(--surface-chip)">' +
+    prSegment('prset:readyAction:merge', t('prReadyActionMerge'), val === 'merge', prEsc(t('prReadyActionMerge')), mergeDisabled ? ' disabled' : '') +
+    prSegment('prset:readyAction:notify', t('prReadyActionNotify'), val === 'notify', prEsc(t('prReadyActionNotify')), allDisabled ? ' disabled' : '') +
+    prSegment('prset:readyAction:silent', t('prReadyActionSilent'), val === 'silent', prEsc(t('prReadyActionSilent')), allDisabled ? ' disabled' : '') +
+    '</div>';
+  return '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:7px 6px">' +
+    '<div style="flex:1 1 120px;min-width:0">' +
+      '<div style="font-size:13px;line-height:18px;font-weight:500">' + prEsc(t('prReadyActionTitle')) + '</div>' +
+      (hint ? '<div style="font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(hint) + '</div>' : '') +
+    '</div>' +
+    '<div style="display:inline-flex;flex:none;align-items:center;gap:6px">' + badgeHtml + resetBtn + seg + '</div>' +
+  '</div>';
+}
+
 function prAutoMergeNotice(card, settings) {
   if (!card || !card.pr || card.stage !== 'open' || card.pr.draft) return '';
   var eff = effectivePrSettings(card, settings);
-  if (!eff.autoMerge) return '';
-  if (!prAutoMergeHasFollow(card)) {
-    return '<div style="margin-top:4px;color:var(--text-secondary)">' + prEsc(t('prAutoMergeNeedsFollow')) + '</div>';
+  if (eff.readyAction === 'merge') {
+    if (!prAutoMergeHasFollow(card)) {
+      return '<div style="margin-top:4px;color:var(--text-secondary)">' + prEsc(t('prAutoMergeNeedsFollow')) + '</div>';
+    }
+    var label = eff.readyActionSource === 'pr'
+      ? t('prAutoMergeActive')
+      : eff.readyActionSource === 'repo'
+        ? t('prAutoMergeRepoActive')
+        : t('prAutoMergeGlobalActive');
+    return '<div style="margin-top:4px;color:var(--text-secondary)">' + prEsc(label) + '</div>';
   }
-  var label = eff.autoMergeSource === 'pr'
-    ? t('prAutoMergeActive')
-    : eff.autoMergeSource === 'repo'
-      ? t('prAutoMergeRepoActive')
-      : t('prAutoMergeGlobalActive');
-  return '<div style="margin-top:4px;color:var(--text-secondary)">' + prEsc(label) + '</div>';
+  if (eff.readyAction === 'silent' && prAutoMergeHasFollow(card)) {
+    var silentLabel = eff.readyActionSource === 'pr'
+      ? t('prReadySilentActive')
+      : eff.readyActionSource === 'repo'
+        ? t('prReadySilentRepoActive')
+        : t('prReadySilentGlobalActive');
+    return '<div style="margin-top:4px;color:var(--text-secondary)">' + prEsc(silentLabel) + '</div>';
+  }
+  return '';
 }
 
 function prScopeTabDot(activeCount) {
@@ -5771,34 +5900,38 @@ function prSettingsPanel(settings, card) {
   var rows = '';
   var rowOpts = { isAsk: isAsk };
 
-  // 1) 全绿后自动合并
-  var showAutoMerge = hasCardScheduler();
-  if (showAutoMerge) {
-    var amResolved = resolvePrSetting(card, settings, scope, 'autoMerge');
-    var amDisabled = false;
-    var amHint = t('prAutoMergeHint');
+  // 1) 可合并时（合并 / 通知 / 静默）
+  var showReadyAction = hasCardScheduler();
+  if (showReadyAction) {
+    var raResolved = resolvePrSetting(card, settings, scope, 'readyAction');
+    var raAllDisabled = false;
+    var raMergeDisabled = false;
+    var raHint = '';
     if (scope === 'pr' && isPublished) {
       if (card.stage === 'merged' || card.stage === 'closed') {
-        amDisabled = true;
+        raAllDisabled = true;
+        raMergeDisabled = true;
       } else if (card.stage === 'unverified') {
-        if (!amResolved.value) {
-          amDisabled = true;
-          amHint = t('prAutoMergeIneligibleHint');
+        if (raResolved.value !== 'merge') {
+          raMergeDisabled = true;
+          raHint = t('prAutoMergeIneligibleHint');
         }
       } else if (card.pr && card.pr.draft) {
-        amHint = t('prAutoMergeDraftHint');
-        if (!amResolved.value) amDisabled = true;
-      } else if (card.pr && card.pr.mergeQueued && !amResolved.value) {
-        amDisabled = true;
-        amHint = t('prMergeQueued');
-      } else if (card.pr && !amResolved.value && (card.mergeUncertain || !(card.pr.mergeEligible === true || !!card.pr.merge))) {
-        amDisabled = true;
-        amHint = t('prAutoMergeIneligibleHint');
+        if (raResolved.value !== 'merge') {
+          raMergeDisabled = true;
+          raHint = t('prAutoMergeDraftHint');
+        }
+      } else if (card.pr && card.pr.mergeQueued && raResolved.value !== 'merge') {
+        raMergeDisabled = true;
+        raHint = t('prMergeQueued');
+      } else if (card.pr && raResolved.value !== 'merge' && (card.mergeUncertain || !(card.pr.mergeEligible === true || !!card.pr.merge))) {
+        raMergeDisabled = true;
+        raHint = t('prAutoMergeIneligibleHint');
       }
     }
-    rows += prScopedToggleRow('prset:autoMerge', 'autoMerge', t('prAutoMergeTitle'), amHint, scope, amResolved,
-      Object.assign({}, rowOpts, { disabled: amDisabled }));
-    if (scope === 'global' && card && card.confirmGlobalAutoMerge === true && !amResolved.value) {
+    rows += prScopedReadyActionRow(scope, raResolved,
+      Object.assign({}, rowOpts, { allDisabled: raAllDisabled, mergeDisabled: raMergeDisabled, hint: raHint }));
+    if (scope === 'global' && card && card.confirmGlobalAutoMerge === true && raResolved.value !== 'merge') {
       rows += '<div style="margin:4px 6px 8px;padding:10px 12px;border:1px solid var(--border-default);border-radius:10px;background:var(--surface-chip)">' +
         '<div style="font-size:12px;line-height:18px;color:var(--text-primary)">' + prEsc(t('prAutoMergeGlobalConfirmText')) + '</div>' +
         '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">' +
@@ -8694,7 +8827,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
           });
           if (promoteRes.ok) {
             var promotedEntry = {
-              enabled: true, actor: promoteActor, base: card.pr.base, repo: card.repo.toLowerCase(),
+              enabled: true, readyAction: 'merge', actor: promoteActor, base: card.pr.base, repo: card.repo.toLowerCase(),
               ...(promoteMethod ? { method: promoteMethod } : {}), authorizedAt: promoteAuthAt,
             };
             card.autoMerge = promotedEntry;
@@ -8855,14 +8988,14 @@ async function handOffPr(card, action, settings, msg, taskUrl) {
   else if (action === 'pr:resume') text = t('prClickResume', { url: url, id: card.scheduleId || '' });
   else if (action === 'pr:open-task') text = t('prClickOpenTask', { url: taskUrl });
   else text = t('prClickStop', { url: url });
+  var eff = effectivePrSettings(card, settings);
   var event = { card_id: card.id, action: action.slice(3), repo: card.repo };
-  if (action !== 'pr:open-task') event.settings = prSettingsForAgent(settings, settings.autoFollow && action === 'pr:publish');
+  if (action !== 'pr:open-task') event.settings = prSettingsForAgent(eff, eff.autoFollow && action === 'pr:publish');
   if (action === 'pr:publish' || action === 'pr:draft' || action === 'pr:follow') {
     event.follow_workflow = prFollowWorkflow();
   }
   if (action === 'pr:open-task') event.task_url = taskUrl;
   if (action === 'pr:resume' && card.scheduleId) event.schedule_id = card.scheduleId;
-  var eff = effectivePrSettings(card, settings);
   if (card.pr) {
     event.pr_number = card.pr.number;
     event.pr_url = url;
@@ -8874,7 +9007,6 @@ async function handOffPr(card, action, settings, msg, taskUrl) {
   } else {
     event.head = card.head;
     if (card.base) event.base = card.base;
-    event.settings = prSettingsForAgent(eff, eff.autoFollow && action === 'pr:publish');
   }
   var r;
   try {
@@ -9036,7 +9168,7 @@ async function notifyPrCardUnavailable(msg, status) {
 }
 
 var PR_BOOL_SETTING_KEY_SET = { autoRename: 1, autoFollow: 1, autoArchive: 1, independentFollow: 1 };
-var PR_RESETTABLE_KEYS = { autoMerge: 1, autoFollow: 1, independentFollow: 1, autoRename: 1, autoArchive: 1, followModel: 1 };
+var PR_RESETTABLE_KEYS = { readyAction: 1, autoMerge: 1, autoFollow: 1, independentFollow: 1, autoRename: 1, autoArchive: 1, followModel: 1 };
 
 async function applyScopedBoolSetting(card, settings, scope, key, value) {
   var nextVal = Boolean(value);
@@ -9076,27 +9208,78 @@ async function applyScopedModelTask(card, settings, scope) {
   return savedGlobal;
 }
 
-async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts) {
+function restoreGlobalReadyPolicy(prevSettings) {
+  if (isGlobalAutoMergeEnabled(prevSettings)) {
+    return syncCardAutoMergePolicy({
+      op: 'set-global',
+      actor: prevSettings.autoMergeGlobal.actor,
+      authorizedAt: Number(prevSettings.autoMergeGlobal.authorizedAt) || Date.now(),
+    });
+  }
+  if (prevSettings && prevSettings.readyAction === 'silent') {
+    return syncCardAutoMergePolicy({ op: 'silent-global', authorizedAt: Date.now() });
+  }
+  return syncCardAutoMergePolicy({ op: 'clear-global' });
+}
+
+function restoreRepoReadyPolicy(repo, prevSettings) {
+  var rk = String(repo || '').toLowerCase();
+  var prevEntry = prevSettings && prevSettings.repoOverrides && prevSettings.repoOverrides[rk] && prevSettings.repoOverrides[rk].autoMerge;
+  var prevAction = prRepoEntryReadyAction(prevEntry);
+  if (prevAction === 'merge' && prevEntry && prevEntry.actor) {
+    return syncCardAutoMergePolicy({
+      op: 'set-repo',
+      repo: repo,
+      actor: prevEntry.actor,
+      authorizedAt: Number(prevEntry.authorizedAt) || Date.now(),
+    });
+  }
+  if (prevAction === 'silent') {
+    return syncCardAutoMergePolicy({ op: 'silent-repo', repo: repo, authorizedAt: Number(prevEntry.updatedAt || prevEntry.authorizedAt) || Date.now() });
+  }
+  if (prevAction === 'notify') {
+    return syncCardAutoMergePolicy({ op: 'deny-repo', repo: repo, authorizedAt: Number(prevEntry.updatedAt || prevEntry.authorizedAt) || Date.now() });
+  }
+  return syncCardAutoMergePolicy({ op: 'clear-repo', repo: repo });
+}
+
+async function applyScopedReadyAction(card, settings, scope, targetVal, msg, opts) {
   var o = opts || {};
+  var targetAction = prReadyActionFrom(targetVal === true ? 'merge' : targetVal === false ? 'notify' : targetVal);
   if (!msg || !msg.userActionToken || !hasCardScheduler()) {
     card.note = t('prAutoMergeFailed');
     return { settings: settings, ok: false };
   }
+  if (settings && settings.unreadable) {
+    card.note = t('prSettingsReadFailed');
+    return { settings: settings, ok: false };
+  }
   if (scope === 'global') {
-    if (!targetVal) {
-      var clearGlobalRes = await syncCardAutoMergePolicy({ op: 'clear-global' });
-      if (!clearGlobalRes.ok) {
+    var curGlobal = prGlobalReadyAction(settings);
+    if (targetAction === 'notify' || targetAction === 'silent') {
+      card.confirmGlobalAutoMerge = false;
+      if (curGlobal === targetAction) return { settings: settings, ok: true };
+      var gSyncOp = targetAction === 'silent' ? { op: 'silent-global', authorizedAt: Date.now() } : { op: 'clear-global' };
+      var gSyncRes = await syncCardAutoMergePolicy(gSyncOp);
+      if (!gSyncRes.ok) {
         card.note = t('prAutoMergeFailed');
         return { settings: settings, ok: false };
       }
       try {
-        settings = await writePrSettings(function (next) { next.autoMergeGlobal = null; });
-        card.confirmGlobalAutoMerge = false;
+        settings = await writePrSettings(function (next) {
+          next.autoMergeGlobal = null;
+          next.readyAction = targetAction;
+        });
         return { settings: settings, ok: true };
       } catch (e) {
+        await restoreGlobalReadyPolicy(settings).catch(function () {});
         card.note = t('prSettingFailed');
         return { settings: settings, ok: false };
       }
+    }
+    if (curGlobal === 'merge') {
+      card.confirmGlobalAutoMerge = false;
+      return { settings: settings, ok: true };
     }
     if (!o.confirmed) {
       card.confirmGlobalAutoMerge = true;
@@ -9116,11 +9299,12 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
     }
     try {
       settings = await writePrSettings(function (next) {
-        next.autoMergeGlobal = { enabled: true, actor: globalActor, authorizedAt: globalAuthAt };
+        next.autoMergeGlobal = { enabled: true, readyAction: 'merge', actor: globalActor, authorizedAt: globalAuthAt };
+        next.readyAction = 'merge';
       });
       return { settings: settings, ok: true };
     } catch (e) {
-      await syncCardAutoMergePolicy({ op: 'clear-global' }).catch(function () {});
+      await restoreGlobalReadyPolicy(settings).catch(function () {});
       card.note = t('prSettingFailed');
       return { settings: settings, ok: false };
     }
@@ -9129,8 +9313,12 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
   if (scope === 'repo') {
     if (!card.repo) return { settings: settings, ok: false };
     var repoKey = String(card.repo).toLowerCase();
-    var globalOn = isGlobalAutoMergeEnabled(settings);
-    if (o.reset || Boolean(targetVal) === globalOn) {
+    var globalAction = prGlobalReadyAction(settings);
+    var curRepo = resolvePrSetting(card, settings, 'repo', 'readyAction');
+    if (o.reset || targetAction === globalAction) {
+      if (!o.reset && !curRepo.overridden && curRepo.value === targetAction) {
+        return { settings: settings, ok: true };
+      }
       var clearRepoRes = await syncCardAutoMergePolicy({ op: 'clear-repo', repo: card.repo });
       if (!clearRepoRes.ok) {
         card.note = t('prAutoMergeFailed');
@@ -9145,14 +9333,19 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
         });
         return { settings: settings, ok: true };
       } catch (e) {
+        await restoreRepoReadyPolicy(card.repo, settings).catch(function () {});
         card.note = t('prSettingFailed');
         return { settings: settings, ok: false };
       }
     }
-    if (!targetVal) {
-      var denyRepoAt = Date.now();
-      var denyRepoRes = await syncCardAutoMergePolicy({ op: 'deny-repo', repo: card.repo, authorizedAt: denyRepoAt });
-      if (!denyRepoRes.ok) {
+    if (curRepo.overridden && curRepo.value === targetAction) {
+      return { settings: settings, ok: true };
+    }
+    if (targetAction === 'notify' || targetAction === 'silent') {
+      var repoOffAt = Date.now();
+      var repoOffOp = targetAction === 'silent' ? 'silent-repo' : 'deny-repo';
+      var repoOffRes = await syncCardAutoMergePolicy({ op: repoOffOp, repo: card.repo, authorizedAt: repoOffAt });
+      if (!repoOffRes.ok) {
         card.note = t('prAutoMergeFailed');
         return { settings: settings, ok: false };
       }
@@ -9160,11 +9353,11 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
         settings = await writePrSettings(function (next) {
           next.repoOverrides = next.repoOverrides || {};
           next.repoOverrides[repoKey] = next.repoOverrides[repoKey] || {};
-          next.repoOverrides[repoKey].autoMerge = { enabled: false, authorizedAt: denyRepoAt };
+          next.repoOverrides[repoKey].autoMerge = { enabled: false, readyAction: targetAction, authorizedAt: repoOffAt, updatedAt: repoOffAt };
         });
         return { settings: settings, ok: true };
       } catch (e) {
-        await syncCardAutoMergePolicy({ op: 'clear-repo', repo: card.repo }).catch(function () {});
+        await restoreRepoReadyPolicy(card.repo, settings).catch(function () {});
         card.note = t('prSettingFailed');
         return { settings: settings, ok: false };
       }
@@ -9186,20 +9379,21 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
       settings = await writePrSettings(function (next) {
         next.repoOverrides = next.repoOverrides || {};
         next.repoOverrides[repoKey] = next.repoOverrides[repoKey] || {};
-        next.repoOverrides[repoKey].autoMerge = { enabled: true, actor: repoActor, authorizedAt: repoAuthAt };
+        next.repoOverrides[repoKey].autoMerge = { enabled: true, readyAction: 'merge', actor: repoActor, authorizedAt: repoAuthAt };
       });
       return { settings: settings, ok: true };
     } catch (e) {
-      await syncCardAutoMergePolicy({ op: 'clear-repo', repo: card.repo }).catch(function () {});
+      await restoreRepoReadyPolicy(card.repo, settings).catch(function () {});
       card.note = t('prSettingFailed');
       return { settings: settings, ok: false };
     }
   }
 
   // scope === 'pr'
-  var parentOn = resolvePrSetting(card, settings, 'repo', 'autoMerge').value;
+  var parentAction = resolvePrSetting(card, settings, 'repo', 'readyAction').value;
+  var curPr = resolvePrSetting(card, settings, 'pr', 'readyAction');
   if (card.stage === 'ask') {
-    if (o.reset || Boolean(targetVal) === parentOn) {
+    if (o.reset || targetAction === parentAction) {
       if (card.overrides) {
         delete card.overrides.autoMerge;
         cleanPrCardOverrides(card);
@@ -9207,9 +9401,9 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
       delete card.autoMerge;
       return { settings: settings, ok: true };
     }
-    if (!targetVal) {
+    if (targetAction === 'notify' || targetAction === 'silent') {
       card.overrides = card.overrides || {};
-      card.overrides.autoMerge = { enabled: false, pendingSync: true, authorizedAt: Date.now() };
+      card.overrides.autoMerge = { enabled: false, readyAction: targetAction, pendingSync: true, authorizedAt: Date.now() };
       delete card.autoMerge;
       return { settings: settings, ok: true };
     }
@@ -9219,12 +9413,15 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
       return { settings: settings, ok: false };
     }
     card.overrides = card.overrides || {};
-    card.overrides.autoMerge = { enabled: true, pendingPublish: true, actor: askActor, authorizedAt: Date.now() };
+    card.overrides.autoMerge = { enabled: true, readyAction: 'merge', pendingPublish: true, actor: askActor, authorizedAt: Date.now() };
     return { settings: settings, ok: true };
   }
 
   if (!card.pr) return { settings: settings, ok: false };
-  if (o.reset || (card.stage === 'open' || card.stage === 'unverified') && Boolean(targetVal) === parentOn) {
+  if (o.reset || (card.stage === 'open' || card.stage === 'unverified') && targetAction === parentAction) {
+    if (!o.reset && !curPr.overridden && curPr.value === targetAction) {
+      return { settings: settings, ok: true };
+    }
     var clearPrRes = await syncCardAutoMergePolicy({ op: 'clear-pr', repo: card.repo, number: card.pr.number });
     if (!clearPrRes.ok) {
       card.note = t('prAutoMergeFailed');
@@ -9238,20 +9435,27 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
     return { settings: settings, ok: true };
   }
   if (card.stage !== 'open' && card.stage !== 'unverified') return { settings: settings, ok: false };
-  if (!targetVal) {
-    var denyPrAt = Date.now();
-    var denyPrRes = await syncCardAutoMergePolicy({ op: 'deny-pr', repo: card.repo, number: card.pr.number, authorizedAt: denyPrAt });
-    if (!denyPrRes.ok) {
+  if (targetAction === 'notify' || targetAction === 'silent') {
+    if (curPr.overridden && curPr.value === targetAction) {
+      return { settings: settings, ok: true };
+    }
+    var prOffAt = Date.now();
+    var prOffOp = targetAction === 'silent' ? 'silent-pr' : 'deny-pr';
+    var prOffRes = await syncCardAutoMergePolicy({ op: prOffOp, repo: card.repo, number: card.pr.number, authorizedAt: prOffAt });
+    if (!prOffRes.ok) {
       card.note = t('prAutoMergeFailed');
       return { settings: settings, ok: false };
     }
     delete card.autoMerge;
     card.overrides = card.overrides || {};
-    card.overrides.autoMerge = { enabled: false, authorizedAt: denyPrAt };
+    card.overrides.autoMerge = { enabled: false, readyAction: targetAction, authorizedAt: prOffAt };
     return { settings: settings, ok: true };
   }
   if (card.stage !== 'open') return { settings: settings, ok: false };
-  // 本 PR 开启全绿后自动合并:若尚未跟进且本卡可原生拉起/恢复跟进,自动联动开启。
+  if (!o.noAutoStartFollow && curPr.overridden && curPr.value === 'merge' && isCardAutoMergeEnabled(card)) {
+    return { settings: settings, ok: true };
+  }
+  // 本 PR 设为可合并时自动合并:若尚未跟进且本卡可原生拉起/恢复跟进,自动联动开启。
   if (!o.noAutoStartFollow && !prAutoMergeHasFollow(card) && !card.pr.draft &&
       card.publishedHere && !card.pending && !card.scheduleAction && !boundFollowUnverified(card) && !settings.unreadable) {
     if (canResumePrFollow(card)) {
@@ -9314,7 +9518,7 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
     return { settings: settings, ok: false };
   }
   var prEntry = {
-    enabled: true, actor: prActor, base: card.pr.base, repo: card.repo.toLowerCase(),
+    enabled: true, readyAction: 'merge', actor: prActor, base: card.pr.base, repo: card.repo.toLowerCase(),
     ...(prMethod ? { method: prMethod } : {}), authorizedAt: prAuthAt,
   };
   card.autoMerge = prEntry;
@@ -9325,8 +9529,8 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
 
 async function applyScopedResetKey(card, settings, scope, key, msg) {
   if (scope === 'global' || !PR_RESETTABLE_KEYS[key]) return { settings: settings };
-  if (key === 'autoMerge') {
-    return applyScopedAutoMerge(card, settings, scope, false, msg, { reset: true });
+  if (key === 'readyAction' || key === 'autoMerge') {
+    return applyScopedReadyAction(card, settings, scope, 'notify', msg, { reset: true });
   }
   if (scope === 'pr') {
     if (card.overrides && Object.prototype.hasOwnProperty.call(card.overrides, key)) {
@@ -9358,16 +9562,17 @@ async function applyScopedResetAll(card, settings, scope, msg) {
   if (scope === 'global') return { settings: settings };
   var keys = prScopeKeysForCard(card, scope);
   if (scope === 'pr') {
-    var amOverridden = keys.indexOf('autoMerge') >= 0 && resolvePrSetting(card, settings, 'pr', 'autoMerge').overridden;
-    if (amOverridden) {
-      var amRes = await applyScopedAutoMerge(card, settings, 'pr', false, msg, { reset: true });
-      settings = amRes.settings;
-      if (!amRes.ok) return { settings: settings };
+    var raOverridden = (keys.indexOf('readyAction') >= 0 || keys.indexOf('autoMerge') >= 0) &&
+      resolvePrSetting(card, settings, 'pr', 'readyAction').overridden;
+    if (raOverridden) {
+      var raRes = await applyScopedReadyAction(card, settings, 'pr', 'notify', msg, { reset: true });
+      settings = raRes.settings;
+      if (!raRes.ok) return { settings: settings };
     }
     var hadModel = Boolean(card.overrides && Object.prototype.hasOwnProperty.call(card.overrides, 'followModel') && keys.indexOf('followModel') >= 0);
     if (card.overrides) {
       for (var i = 0; i < keys.length; i++) {
-        if (keys[i] !== 'autoMerge') delete card.overrides[keys[i]];
+        if (keys[i] !== 'readyAction' && keys[i] !== 'autoMerge') delete card.overrides[keys[i]];
       }
       cleanPrCardOverrides(card);
     }
@@ -9378,11 +9583,11 @@ async function applyScopedResetAll(card, settings, scope, msg) {
     var repoKey = String(card.repo).toLowerCase();
     var repoOv = settings.repoOverrides && settings.repoOverrides[repoKey];
     if (!repoOv) return { settings: settings };
-    var hadRepoAm = Boolean(repoOv.autoMerge && typeof repoOv.autoMerge.enabled === 'boolean');
-    if (hadRepoAm) {
-      var repoAmRes = await applyScopedAutoMerge(card, settings, 'repo', false, msg, { reset: true });
-      settings = repoAmRes.settings;
-      if (!repoAmRes.ok) return { settings: settings };
+    var hadRepoRa = Boolean(prRepoEntryReadyAction(repoOv.autoMerge));
+    if (hadRepoRa) {
+      var repoRaRes = await applyScopedReadyAction(card, settings, 'repo', 'notify', msg, { reset: true });
+      settings = repoRaRes.settings;
+      if (!repoRaRes.ok) return { settings: settings };
     }
     var hadRepoModel = Object.prototype.hasOwnProperty.call(repoOv, 'followModel');
     settings = await writePrSettings(function (next) {
@@ -9527,7 +9732,7 @@ async function prCardAction(msg) {
   }
   var hadManualStopNote = !!(showManualScheduleInfo(card) && card.note === manualStopPanelText(card));
   card.note = null;
-  if (action !== 'prset:autoMerge' && action !== 'prset:autoMergeConfirm') {
+  if (action !== 'prset:readyAction:merge' && action !== 'prset:autoMerge' && action !== 'prset:autoMergeConfirm') {
     card.confirmGlobalAutoMerge = false;
   }
   // Any click on a card stuck on an abandoned claim also settles it (the click itself then sees the real state).
@@ -9588,11 +9793,20 @@ async function prCardAction(msg) {
   } else if (action === 'prset:autoMergeCancel') {
     card.confirmGlobalAutoMerge = false;
   } else if (action === 'prset:autoMergeConfirm') {
-    var confirmRes = await applyScopedAutoMerge(card, settings, 'global', true, msg, { confirmed: true });
+    var confirmRes = await applyScopedReadyAction(card, settings, 'global', 'merge', msg, { confirmed: true });
     settings = confirmRes.settings;
+  } else if (action === 'prset:readyAction:merge' || action === 'prset:readyAction:notify' || action === 'prset:readyAction:silent') {
+    var nextReadyAction = action.slice('prset:readyAction:'.length);
+    var raRes = await applyScopedReadyAction(card, settings, scope, nextReadyAction, msg, {});
+    settings = raRes.settings;
+    if (raRes.handedOff) handedOff = true;
+    if (raRes.otherOwner) {
+      await deliverPrCard(card, settings, null, raRes.otherOwner);
+      return;
+    }
   } else if (action === 'prset:autoMerge') {
     var curAm = resolvePrSetting(card, settings, scope, 'autoMerge').value;
-    var amRes = await applyScopedAutoMerge(card, settings, scope, !curAm, msg, {});
+    var amRes = await applyScopedReadyAction(card, settings, scope, !curAm ? 'merge' : 'notify', msg, {});
     settings = amRes.settings;
     if (amRes.handedOff) handedOff = true;
     if (amRes.otherOwner) {
@@ -9601,15 +9815,15 @@ async function prCardAction(msg) {
     }
   } else if (action === 'prset:repo-auto-merge' && card.repo) {
     var legacyRepoCur = resolvePrSetting(card, settings, 'repo', 'autoMerge').value;
-    var legacyRepoRes = await applyScopedAutoMerge(card, settings, 'repo', !legacyRepoCur, msg, {});
+    var legacyRepoRes = await applyScopedReadyAction(card, settings, 'repo', !legacyRepoCur ? 'merge' : 'notify', msg, {});
     settings = legacyRepoRes.settings;
   } else if ((action === 'prset:pr-auto-merge' || action === 'pr:auto-merge-on' || action === 'pr:auto-merge-off') && card.pr && card.stage === 'open') {
     var legacyPrTarget = action === 'pr:auto-merge-on'
-      ? true
+      ? 'merge'
       : action === 'pr:auto-merge-off'
-        ? false
-        : !resolvePrSetting(card, settings, 'pr', 'autoMerge').value;
-    var legacyPrRes = await applyScopedAutoMerge(card, settings, 'pr', legacyPrTarget, msg, {
+        ? 'notify'
+        : (!resolvePrSetting(card, settings, 'pr', 'autoMerge').value ? 'merge' : 'notify');
+    var legacyPrRes = await applyScopedReadyAction(card, settings, 'pr', legacyPrTarget, msg, {
       noAutoStartFollow: action === 'pr:auto-merge-on',
     });
     settings = legacyPrRes.settings;
@@ -9897,9 +10111,15 @@ async function applySettingsPageUpdate(m) {
         var clr = await syncCardAutoMergePolicy({ op: 'clear-repo', repo: repo });
         if (!clr.ok) return { ok: false, message: t('prAutoMergeFailed') };
       }
-      var nextAfterReset = await writePrSettings(function (next) {
-        if (next.repoOverrides) delete next.repoOverrides[rk];
-      });
+      var nextAfterReset;
+      try {
+        nextAfterReset = await writePrSettings(function (next) {
+          if (next.repoOverrides) delete next.repoOverrides[rk];
+        });
+      } catch (e) {
+        if (hadAm) await restoreRepoReadyPolicy(repo, settings).catch(function () {});
+        return { ok: false, message: t('prSettingFailed') };
+      }
       if (hadRepoModelReset) await syncLiveFollowModelSchedules(null, nextAfterReset, { repo: rk });
       return { ok: true, settings: nextAfterReset };
     }
@@ -9907,31 +10127,53 @@ async function applySettingsPageUpdate(m) {
     if (op === 'reset-repo-key') {
       if (!PR_REPO_RE.test(repo) || !PR_RESETTABLE_KEYS[key]) return { ok: false, message: t('prSettingFailed') };
       var rk2 = repo.toLowerCase();
-      if (key === 'autoMerge') {
+      var storageKey = key === 'readyAction' ? 'autoMerge' : key;
+      if (storageKey === 'autoMerge') {
         if (!hasCardScheduler()) return { ok: false, message: t('prAutoMergeFailed') };
         var clrKey = await syncCardAutoMergePolicy({ op: 'clear-repo', repo: repo });
         if (!clrKey.ok) return { ok: false, message: t('prAutoMergeFailed') };
       }
-      var nextAfterKey = await writePrSettings(function (next) {
-        if (next.repoOverrides && next.repoOverrides[rk2]) {
-          delete next.repoOverrides[rk2][key];
-          if (Object.keys(next.repoOverrides[rk2]).length === 0) delete next.repoOverrides[rk2];
-        }
-      });
-      if (key === 'followModel') await syncLiveFollowModelSchedules(null, nextAfterKey, { repo: rk2 });
+      var nextAfterKey;
+      try {
+        nextAfterKey = await writePrSettings(function (next) {
+          if (next.repoOverrides && next.repoOverrides[rk2]) {
+            delete next.repoOverrides[rk2][storageKey];
+            if (Object.keys(next.repoOverrides[rk2]).length === 0) delete next.repoOverrides[rk2];
+          }
+        });
+      } catch (e) {
+        if (storageKey === 'autoMerge') await restoreRepoReadyPolicy(repo, settings).catch(function () {});
+        return { ok: false, message: t('prSettingFailed') };
+      }
+      if (storageKey === 'followModel') await syncLiveFollowModelSchedules(null, nextAfterKey, { repo: rk2 });
       return { ok: true, settings: nextAfterKey };
     }
 
     if (op !== 'set') return { ok: false, message: t('prSettingFailed') };
 
     if (scope === 'global') {
-      if (key === 'autoMerge') {
+      if (key === 'readyAction' || key === 'autoMerge') {
         if (!hasCardScheduler()) return { ok: false, message: t('prAutoMergeFailed') };
-        if (!m.value) {
-          var cg = await syncCardAutoMergePolicy({ op: 'clear-global' });
+        var targetGlobalAction = key === 'autoMerge'
+          ? (m.value ? 'merge' : 'notify')
+          : (typeof m.value === 'string' && PR_READY_ACTIONS[m.value] ? m.value : null);
+        if (!targetGlobalAction) return { ok: false, message: t('prSettingFailed') };
+        if (targetGlobalAction === 'notify' || targetGlobalAction === 'silent') {
+          var gSync = targetGlobalAction === 'silent'
+            ? { op: 'silent-global', authorizedAt: Date.now() }
+            : { op: 'clear-global' };
+          var cg = await syncCardAutoMergePolicy(gSync);
           if (!cg.ok) return { ok: false, message: t('prAutoMergeFailed') };
-          var sgOff = await writePrSettings(function (next) { next.autoMergeGlobal = null; });
-          return { ok: true, settings: sgOff };
+          try {
+            var sgOff = await writePrSettings(function (next) {
+              next.autoMergeGlobal = null;
+              next.readyAction = targetGlobalAction;
+            });
+            return { ok: true, settings: sgOff };
+          } catch (e) {
+            await restoreGlobalReadyPolicy(settings).catch(function () {});
+            return { ok: false, message: t('prSettingFailed') };
+          }
         }
         var gActor = await fetchViewerLogin().catch(function () { return null; });
         if (!gActor) return { ok: false, message: t('prAutoMergeActorUnknown') };
@@ -9940,11 +10182,12 @@ async function applySettingsPageUpdate(m) {
         if (!sgRes.ok) return { ok: false, message: t('prAutoMergeFailed') };
         try {
           var sgOn = await writePrSettings(function (next) {
-            next.autoMergeGlobal = { enabled: true, actor: gActor, authorizedAt: gAt };
+            next.autoMergeGlobal = { enabled: true, readyAction: 'merge', actor: gActor, authorizedAt: gAt };
+            next.readyAction = 'merge';
           });
           return { ok: true, settings: sgOn };
         } catch (e) {
-          await syncCardAutoMergePolicy({ op: 'clear-global' }).catch(function () {});
+          await restoreGlobalReadyPolicy(settings).catch(function () {});
           return { ok: false, message: t('prSettingFailed') };
         }
       }
@@ -9966,33 +10209,43 @@ async function applySettingsPageUpdate(m) {
     if (scope === 'repo') {
       if (!PR_REPO_RE.test(repo)) return { ok: false, message: t('prNeedRepo') };
       var rKey = repo.toLowerCase();
-      if (key === 'autoMerge') {
+      if (key === 'readyAction' || key === 'autoMerge') {
         if (!hasCardScheduler()) return { ok: false, message: t('prAutoMergeFailed') };
-        var gOn = isGlobalAutoMergeEnabled(settings);
-        if (Boolean(m.value) === gOn) {
+        var targetRepoAction = key === 'autoMerge'
+          ? (m.value ? 'merge' : 'notify')
+          : (typeof m.value === 'string' && PR_READY_ACTIONS[m.value] ? m.value : null);
+        if (!targetRepoAction) return { ok: false, message: t('prSettingFailed') };
+        var gAction = prGlobalReadyAction(settings);
+        if (targetRepoAction === gAction) {
           var cr = await syncCardAutoMergePolicy({ op: 'clear-repo', repo: repo });
           if (!cr.ok) return { ok: false, message: t('prAutoMergeFailed') };
-          var srClr = await writePrSettings(function (next) {
-            if (next.repoOverrides && next.repoOverrides[rKey]) {
-              delete next.repoOverrides[rKey].autoMerge;
-              if (Object.keys(next.repoOverrides[rKey]).length === 0) delete next.repoOverrides[rKey];
-            }
-          });
-          return { ok: true, settings: srClr };
+          try {
+            var srClr = await writePrSettings(function (next) {
+              if (next.repoOverrides && next.repoOverrides[rKey]) {
+                delete next.repoOverrides[rKey].autoMerge;
+                if (Object.keys(next.repoOverrides[rKey]).length === 0) delete next.repoOverrides[rKey];
+              }
+            });
+            return { ok: true, settings: srClr };
+          } catch (e) {
+            await restoreRepoReadyPolicy(repo, settings).catch(function () {});
+            return { ok: false, message: t('prSettingFailed') };
+          }
         }
-        if (!m.value) {
+        if (targetRepoAction === 'notify' || targetRepoAction === 'silent') {
           var drAt = Date.now();
-          var dr = await syncCardAutoMergePolicy({ op: 'deny-repo', repo: repo, authorizedAt: drAt });
+          var drOp = targetRepoAction === 'silent' ? 'silent-repo' : 'deny-repo';
+          var dr = await syncCardAutoMergePolicy({ op: drOp, repo: repo, authorizedAt: drAt });
           if (!dr.ok) return { ok: false, message: t('prAutoMergeFailed') };
           try {
             var srDeny = await writePrSettings(function (next) {
               next.repoOverrides = next.repoOverrides || {};
               next.repoOverrides[rKey] = next.repoOverrides[rKey] || {};
-              next.repoOverrides[rKey].autoMerge = { enabled: false, authorizedAt: drAt };
+              next.repoOverrides[rKey].autoMerge = { enabled: false, readyAction: targetRepoAction, authorizedAt: drAt, updatedAt: drAt };
             });
             return { ok: true, settings: srDeny };
           } catch (e) {
-            await syncCardAutoMergePolicy({ op: 'clear-repo', repo: repo }).catch(function () {});
+            await restoreRepoReadyPolicy(repo, settings).catch(function () {});
             return { ok: false, message: t('prSettingFailed') };
           }
         }
@@ -10005,11 +10258,11 @@ async function applySettingsPageUpdate(m) {
           var srOn = await writePrSettings(function (next) {
             next.repoOverrides = next.repoOverrides || {};
             next.repoOverrides[rKey] = next.repoOverrides[rKey] || {};
-            next.repoOverrides[rKey].autoMerge = { enabled: true, actor: rActor, authorizedAt: rAt };
+            next.repoOverrides[rKey].autoMerge = { enabled: true, readyAction: 'merge', actor: rActor, authorizedAt: rAt };
           });
           return { ok: true, settings: srOn };
         } catch (e) {
-          await syncCardAutoMergePolicy({ op: 'clear-repo', repo: repo }).catch(function () {});
+          await restoreRepoReadyPolicy(repo, settings).catch(function () {});
           return { ok: false, message: t('prSettingFailed') };
         }
       }

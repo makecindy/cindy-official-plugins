@@ -250,15 +250,19 @@
     </div>
     <p class="section-sub" data-i18n="globalSectionHint"></p>
     <div class="card">
-      <label class="row">
-        <span class="row-text">
-          <div class="row-title" data-i18n="autoMergeLabel"></div>
-          <div class="row-hint" data-i18n="autoMergeHint"></div>
-        </span>
-        <span class="row-ctrl">
-          <input type="checkbox" role="switch" id="global-auto-merge" disabled>
-        </span>
-      </label>
+      <div class="row">
+        <div class="row-text">
+          <div class="row-title" data-i18n="readyActionLabel"></div>
+          <div class="row-hint" id="global-ready-action-hint" data-i18n="readyActionNotifyHint"></div>
+        </div>
+        <div class="row-ctrl">
+          <div class="seg">
+            <button id="global-ready-merge" class="seg-btn" type="button" aria-pressed="false" data-i18n="readyActionMerge" disabled></button>
+            <button id="global-ready-notify" class="seg-btn active" type="button" aria-pressed="true" data-i18n="readyActionNotify" disabled></button>
+            <button id="global-ready-silent" class="seg-btn" type="button" aria-pressed="false" data-i18n="readyActionSilent" disabled></button>
+          </div>
+        </div>
+      </div>
       <div id="global-auto-merge-confirm" class="confirm-box" hidden>
         <div class="confirm-text" data-i18n="autoMergeConfirmText"></div>
         <div class="confirm-actions">

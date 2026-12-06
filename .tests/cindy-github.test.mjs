@@ -525,13 +525,13 @@ function assertParity(tables, label, { allowJaSameAsZh = new Set(), allowSameAsZ
 
 test('runtime, catalog and settings tables have identical keys and placeholders in all four locales', () => {
   const runtime = createRuntime().context;
-  // Effort names follow Cindy's own Japanese model picker, which shares the kanji with Chinese.
+  // Effort names and "通知" follow Cindy's own Japanese UI, which shares the kanji with Chinese.
   assertParity(runtime.MESSAGES, 'main.js MESSAGES', {
-    allowJaSameAsZh: new Set(['prEffortLow', 'prEffortMedium', 'prEffortHigh', 'prEffortXhigh', 'prEffortMax']),
+    allowJaSameAsZh: new Set(['prEffortLow', 'prEffortMedium', 'prEffortHigh', 'prEffortXhigh', 'prEffortMax', 'prReadyActionNotify']),
   });
   assertParity(runtime.PARAM_NOTES, 'main.js PARAM_NOTES');
   assertParity(createSettings().messages, 'settings.js', {
-    allowJaSameAsZh: new Set(['save', 'effortLow', 'effortMedium', 'effortHigh', 'effortXhigh', 'effortMax']),
+    allowJaSameAsZh: new Set(['save', 'effortLow', 'effortMedium', 'effortHigh', 'effortXhigh', 'effortMax', 'readyActionNotify']),
   });
 
   // Catalog descriptions: zh-CN stays next to each op() / in CATEGORIES; en/ja/ko are keyed by
@@ -819,7 +819,7 @@ for (const locale of hostLocales) {
     const m = page.messages[locale];
     assert.equal(page.fetchCalls[0].url, '/app-context', 'locale is resolved before any copy is rendered');
     assert.equal(page.document.documentElement.lang, locale);
-    assert.equal(page.copyNodes['data-i18n'].length, 41);
+    assert.equal(page.copyNodes['data-i18n'].length, 44);
     for (const node of page.copyNodes['data-i18n']) {
       const key = node.getAttribute('data-i18n');
       if (key !== 'save') assert.equal(node.textContent, m[key], key);
@@ -8376,15 +8376,16 @@ test('Scheme B auto-merge lives in 3-scope gear settings, keeps the main card cl
   // Start with a viewed (unfollowed, publishedHere=false) card; enabling PR auto-merge cannot auto-start follow-up until publishedHere or follow is started.
   const cardId = (await rt.tool({ repo: 'octo/repo', pr: 42 })).reply.result.card_id;
 
-  // 1) Main card face stays clean when auto-merge is off: no footer button and no unsolicited hint.
+  // 1) Main card face stays clean when readyAction is default (notify): no footer button and no unsolicited hint.
   assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-(?:on|off)"/);
-  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge"/);
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:/);
   assert.equal(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeNeedsFollow)), false);
 
-  // Opening gear settings exposes the unified prset:autoMerge toggle (off, inherited from global).
+  // Opening gear settings exposes the unified 3-way prset:readyAction:* control (notify selected, inherited from global).
   await rt.click(cardId, 'prui:settings');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
-  await rt.click(cardId, 'prset:autoMerge');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:notify"[^>]*data-ghost-selected/);
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:merge"[^>]*data-ghost-selected/);
+  await rt.click(cardId, 'prset:readyAction:merge');
   assert.equal(syncCalls.length, 0);
   assert.equal(savedCard(rt, cardId).autoMerge, undefined);
   assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeNeedsFollow)));
@@ -8396,16 +8397,16 @@ test('Scheme B auto-merge lives in 3-scope gear settings, keeps the main card cl
   await rt.click(cardId, 'pr:follow');
   assert.equal(rows.size, 1);
   assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-(?:on|off)"/);
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:notify"[^>]*data-ghost-selected/);
 
   // 2) Missing userActionToken is rejected with zero sync calls.
-  await rt.click(cardId, 'prset:autoMerge', { userActionToken: undefined });
+  await rt.click(cardId, 'prset:readyAction:merge', { userActionToken: undefined });
   assert.equal(syncCalls.length, 0);
   assert.equal(savedCard(rt, cardId).autoMerge, undefined);
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:notify"[^>]*data-ghost-selected/);
 
-  // 3) Explicit human click on the settings toggle enables per-PR auto-merge and syncs policy.
-  await rt.click(cardId, 'prset:autoMerge');
+  // 3) Explicit human click on the settings segment enables per-PR auto-merge and syncs policy.
+  await rt.click(cardId, 'prset:readyAction:merge');
   assert.equal(syncCalls.length, 1);
   assert.equal(syncCalls[0].op, 'set-pr');
   assert.equal(syncCalls[0].repo, 'octo/repo');
@@ -8413,25 +8414,25 @@ test('Scheme B auto-merge lives in 3-scope gear settings, keeps the main card cl
   assert.equal(syncCalls[0].actor, 'octocat');
   assert.equal(syncCalls[0].base, 'main');
   assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="pr:auto-merge-(?:on|off)"/);
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="on"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:merge"[^>]*data-ghost-selected/);
   assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeActive)));
 
-  // Turning off via settings fails closed when clear-pr fails, and clears cleanly once sync succeeds.
+  // Switching back to notify via settings fails closed when clear-pr fails, and clears cleanly once sync succeeds.
   failSync = true;
-  await rt.click(cardId, 'prset:autoMerge');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="on"/);
+  await rt.click(cardId, 'prset:readyAction:notify');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:merge"[^>]*data-ghost-selected/);
   assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeFailed)));
   failSync = false;
-  await rt.click(cardId, 'prset:autoMerge');
+  await rt.click(cardId, 'prset:readyAction:notify');
   assert.equal(syncCalls.at(-1).op, 'clear-pr');
   assert.equal(savedCard(rt, cardId).autoMerge, undefined);
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:notify"[^>]*data-ghost-selected/);
   assert.equal(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeActive)), false);
 
-  // Legacy pr:auto-merge-on / pr:auto-merge-off actions from pre-existing cards remain compatible.
+  // Legacy prset:autoMerge and pr:auto-merge-on / pr:auto-merge-off actions from pre-existing cards remain compatible.
   await rt.click(cardId, 'pr:auto-merge-on');
   assert.equal(syncCalls.at(-1).op, 'set-pr');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="on"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:merge"[^>]*data-ghost-selected/);
 
   // A stopped/paused live schedule invalidates a stale pr:auto-merge-on click without persisting policy.
   rows.get('sch-1').status = 'paused';
@@ -8445,7 +8446,7 @@ test('Scheme B auto-merge lives in 3-scope gear settings, keeps the main card cl
   failSync = true;
   await rt.tool({ card_id: cardId });
   assert.equal(savedCard(rt, cardId).autoMerge.revokePending, true);
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:notify"[^>]*data-ghost-selected/);
   rt.pr.baseRef.name = rt.pr.baseRefName = 'main';
   failSync = false;
   await rt.tool({ card_id: cardId });
@@ -8455,23 +8456,23 @@ test('Scheme B auto-merge lives in 3-scope gear settings, keeps the main card cl
   // 5) Per-repo toggle (via prset:scope:repo) requires userActionToken, rolls back on sync failure,
   //    propagates to this PR as inherited from repo, and applies strictly to this exact repo.
   await rt.click(cardId, 'prset:scope:repo');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:notify"[^>]*data-ghost-selected/);
   const syncCountBeforeNoToken = syncCalls.length;
-  await rt.click(cardId, 'prset:autoMerge', { userActionToken: undefined });
+  await rt.click(cardId, 'prset:readyAction:merge', { userActionToken: undefined });
   assert.equal(syncCalls.length, syncCountBeforeNoToken);
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:notify"[^>]*data-ghost-selected/);
 
   failSync = true;
-  await rt.click(cardId, 'prset:autoMerge');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
+  await rt.click(cardId, 'prset:readyAction:merge');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:notify"[^>]*data-ghost-selected/);
   assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeFailed)));
 
   failSync = false;
-  await rt.click(cardId, 'prset:autoMerge');
+  await rt.click(cardId, 'prset:readyAction:merge');
   assert.equal(syncCalls.at(-1).op, 'set-repo');
   assert.equal(syncCalls.at(-1).repo, 'octo/repo');
   assert.equal(syncCalls.at(-1).actor, 'octocat');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="on"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:merge"[^>]*data-ghost-selected/);
   assert.ok(visibleText(rt.lastCard(cardId).html).some((line) => line.includes(zhCopy.prAutoMergeRepoActive)));
 
   // Another repo sharing a KV with octo/repo enabled MUST NOT inherit octo/repo's auto-merge setting!
@@ -8485,32 +8486,36 @@ test('Scheme B auto-merge lives in 3-scope gear settings, keeps the main card cl
 
   // Per-PR explicit opt-out (deny-pr) overrides repo auto-merge ON cleanly, and reset restores repo inheritance!
   await rt.click(cardId, 'prset:scope:pr');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="on"/);
-  await rt.click(cardId, 'prset:autoMerge');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:merge"[^>]*data-ghost-selected/);
+  await rt.click(cardId, 'prset:readyAction:notify');
   assert.equal(syncCalls.at(-1).op, 'deny-pr');
   assert.equal(savedCard(rt, cardId).overrides.autoMerge.enabled, false);
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:reset:autoMerge"/);
-  await rt.click(cardId, 'prset:reset:autoMerge');
+  assert.equal(savedCard(rt, cardId).overrides.autoMerge.readyAction, 'notify');
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:notify"[^>]*data-ghost-selected/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:reset:readyAction"/);
+  await rt.click(cardId, 'prset:reset:readyAction');
   assert.equal(syncCalls.at(-1).op, 'clear-pr');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="on"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:merge"[^>]*data-ghost-selected/);
 
-  // Toggling repo off clears the repo policy.
+  // Toggling repo back to notify clears the repo policy (legacy prset:autoMerge still works too).
   await rt.click(cardId, 'prset:scope:repo');
   await rt.click(cardId, 'prset:autoMerge');
   assert.equal(syncCalls.at(-1).op, 'clear-repo');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:notify"[^>]*data-ghost-selected/);
 
-  // Draft cards disable turning auto-merge ON with draft hint; merged/closed cards keep auto-merge visible as disabled on This PR tab.
+  // Draft cards disable ONLY the Merge segment (notify/silent remain clickable); merged/closed cards disable all 3 segments.
   await rt.click(cardId, 'prset:scope:pr');
   rt.pr.isDraft = true;
   await rt.tool({ card_id: cardId });
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"[^>]*disabled/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:merge"[^>]*disabled/);
+  assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:silent"[^>]*disabled/);
   rt.pr.isDraft = false;
   rt.pr.state = 'MERGED';
   rt.pr.merged = true;
   await rt.tool({ card_id: cardId });
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"[^>]*disabled/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:merge"[^>]*disabled/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:notify"[^>]*disabled/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:silent"[^>]*disabled/);
 });
 
 test('GraphQL RATE_LIMITED falls back to REST with ETag 304, preserves auto-follow, and auto-recovers on reset timer', async () => {
@@ -8705,7 +8710,7 @@ test('rate-limited publication retains its explicit auto-merge opt-out and syncs
 
   denyAvailable = true;
   await rt.click(cardId, 'pr:refresh');
-  assert.deepEqual(savedCard(rt, cardId).overrides.autoMerge, { enabled: false, authorizedAt: pendingDenial.authorizedAt });
+  assert.deepEqual(savedCard(rt, cardId).overrides.autoMerge, { enabled: false, readyAction: 'notify', authorizedAt: pendingDenial.authorizedAt });
   assert.ok(calls.lastIndexOf('deny-pr') < calls.indexOf('schedule_create'));
   assert.equal(savedCard(rt, cardId).publishPending, undefined);
   assert.equal(savedCard(rt, cardId).following, true);
@@ -8948,7 +8953,9 @@ test('3-scope PR settings cascade pr > repo > global, support stage-aware rows, 
   let html = rt.lastCard(cardId).html;
   assert.match(html, /<div data-ghost-pr-settings="PR 设置"/);
   assert.match(html, /data-ghost-action="prset:scope:pr"[^>]*data-ghost-selected/);
-  assert.match(html, /data-ghost-action="prset:autoMerge"/);
+  assert.match(html, /data-ghost-action="prset:readyAction:merge"/);
+  assert.match(html, /data-ghost-action="prset:readyAction:notify"[^>]*data-ghost-selected/);
+  assert.match(html, /data-ghost-action="prset:readyAction:silent"/);
   assert.match(html, /data-ghost-action="prset:follow" data-ghost-toggle="on"/);
   assert.match(html, /data-ghost-action="prset:followMode:current"[^>]*data-ghost-selected/);
   assert.match(html, /data-ghost-action="prset:modelPick"/);
@@ -9138,35 +9145,36 @@ test('global auto-merge requires inline confirmation, supports deny-repo opt-out
 
   // 1) Enabling per-PR auto-merge on a publishedHere unfollowed PR auto-starts native follow-up and writes set-pr.
   await rt.click(cardId, 'prui:settings');
-  await rt.click(cardId, 'prset:autoMerge');
+  await rt.click(cardId, 'prset:readyAction:merge');
   assert.equal(rows.size, 1);
   assert.equal(syncCalls.at(-1).op, 'set-pr');
-  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="on"/);
+  assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:merge"[^>]*data-ghost-selected/);
 
   // Clear per-PR override before testing global scope.
-  await rt.click(cardId, 'prset:reset:autoMerge');
+  await rt.click(cardId, 'prset:reset:readyAction');
   assert.equal(syncCalls.at(-1).op, 'clear-pr');
 
   // 2) Turning global auto-merge ON opens inline confirm banner without writing policy; Cancel dismisses; Confirm writes set-global.
   await rt.click(cardId, 'prset:scope:global');
   const countBeforeGlobal = syncCalls.length;
-  await rt.click(cardId, 'prset:autoMerge');
+  await rt.click(cardId, 'prset:readyAction:merge');
   assert.equal(syncCalls.length, countBeforeGlobal);
   assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMergeConfirm"/);
   assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMergeCancel"/);
   await rt.click(cardId, 'prset:autoMergeCancel');
   assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMergeConfirm"/);
 
-  await rt.click(cardId, 'prset:autoMerge');
+  await rt.click(cardId, 'prset:readyAction:merge');
   await rt.click(cardId, 'prset:autoMergeConfirm');
   assert.equal(syncCalls.at(-1).op, 'set-global');
   assert.equal(rt.kv.prCard.autoMergeGlobal.enabled, true);
 
-  // 3) Switching to repo scope and turning OFF writes deny-repo (explicit opt-out of global).
+  // 3) Switching to repo scope and selecting notify writes deny-repo (explicit opt-out of global).
   await rt.click(cardId, 'prset:scope:repo');
-  await rt.click(cardId, 'prset:autoMerge');
+  await rt.click(cardId, 'prset:readyAction:notify');
   assert.equal(syncCalls.at(-1).op, 'deny-repo');
   assert.equal(rt.kv.prCard.repoOverrides['octo/repo'].autoMerge.enabled, false);
+  assert.equal(rt.kv.prCard.repoOverrides['octo/repo'].autoMerge.readyAction, 'notify');
 });
 
 test('prCardFileCache eliminates repeated pr-cards directory reads when opening and closing PR settings across 316 cards', async () => {
@@ -9374,13 +9382,16 @@ test('per-PR overrides on published draft, open, and unverified PRs take effect 
     const cardId = draft.callId;
     await rt.click(cardId, 'prui:settings');
     const draftHtml = rt.lastCard(cardId).html;
-    // Inherited autoMerge=on on draft is enabled so user can opt out.
-    assert.match(draftHtml, /data-ghost-action="prset:autoMerge" data-ghost-toggle="on"/);
-    assert.doesNotMatch(draftHtml, /data-ghost-action="prset:autoMerge"[^>]*disabled/);
-    await rt.click(cardId, 'prset:autoMerge');
+    // Inherited readyAction=merge on draft is enabled so user can opt out to notify or silent.
+    assert.match(draftHtml, /data-ghost-action="prset:readyAction:merge"[^>]*data-ghost-selected/);
+    assert.doesNotMatch(draftHtml, /data-ghost-action="prset:readyAction:notify"[^>]*disabled/);
+    await rt.click(cardId, 'prset:readyAction:notify');
     assert.equal(syncCalls.at(-1).op, 'deny-pr');
     assert.equal(savedCard(rt, cardId).overrides.autoMerge.enabled, false);
-    assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="off"[^>]*disabled/);
+    assert.equal(savedCard(rt, cardId).overrides.autoMerge.readyAction, 'notify');
+    assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:notify"[^>]*data-ghost-selected/);
+    assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:merge"[^>]*disabled/);
+    assert.doesNotMatch(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:silent"[^>]*disabled/);
 
     // Override independentFollow=true on "本 PR" before marking ready.
     await rt.click(cardId, 'prset:followMode:independent');
@@ -9486,14 +9497,15 @@ test('per-PR overrides on published draft, open, and unverified PRs take effect 
     assert.equal(unverified.reply.result.stage, 'unverified');
     await rt.click(cardId, 'prui:settings');
     const html = rt.lastCard(cardId).html;
-    assert.match(html, /data-ghost-action="prset:autoMerge" data-ghost-toggle="on"/);
+    assert.match(html, /data-ghost-action="prset:readyAction:merge"[^>]*data-ghost-selected/);
     assert.match(html, /data-ghost-action="prset:follow" data-ghost-toggle="on"/);
     assert.match(html, /data-ghost-action="prset:followMode:current"/);
     assert.match(html, /data-ghost-action="prset:rename"/);
     assert.match(html, /data-ghost-action="prset:archive"/);
-    await rt.click(cardId, 'prset:autoMerge');
+    await rt.click(cardId, 'prset:readyAction:notify');
     assert.equal(syncCalls.at(-1).op, 'deny-pr');
     assert.equal(savedCard(rt, cardId).overrides.autoMerge.enabled, false);
+    assert.equal(savedCard(rt, cardId).overrides.autoMerge.readyAction, 'notify');
   }
 });
 
@@ -12097,6 +12109,327 @@ test('autoRename skips rename todo when session_context.has_tags is true and fal
     assert.deepEqual(res.reply.result.todo, [
       fill(zhCopy.prTodoRename, { title: '#42 Built-in PR skill' }) + zhCopy.prTodoRenameTagGuard,
     ]);
+  }
+});
+
+test('3-way readyAction (merge / notify / silent) works across PR card scopes, ask-stage pre-publish sync, silent card notices, agent settings, and KV rollback', async () => {
+  const syncCalls = [];
+  let failKvWrite = false;
+  const { hostApi } = followScheduler();
+  const baseNodeRequest = hostApi.node.request;
+  hostApi.node.request = async (req) => {
+    if (req.method === 'syncAutoMergePolicy') {
+      syncCalls.push(req.params);
+      return { ok: true, result: { ok: true } };
+    }
+    return baseNodeRequest(req);
+  };
+
+  // 1) Open following PR: cycle global -> repo -> pr silent, check card notices, reset placement, and pr_card settings.ready_action.
+  {
+    const kv = { prCard: { autoFollow: true } };
+    const rt = mergeablePrRuntime({
+      hostApi,
+      kv,
+      preferences: async (url, init) => {
+        if (init?.method === 'PUT') {
+          if (failKvWrite) return { ok: false, status: 500, json: async () => ({}) };
+          Object.assign(kv, JSON.parse(init.body));
+          return { ok: true, status: 204 };
+        }
+        return { ok: true, status: 200, json: async () => structuredClone(kv) };
+      },
+    });
+    rt.viewer.login = 'octocat';
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    const cardId = opened.callId;
+    assert.equal(opened.reply.result.settings.ready_action, undefined, 'default notify omits ready_action');
+
+    // Global -> silent
+    await rt.click(cardId, 'prui:settings');
+    await rt.click(cardId, 'prset:scope:global');
+    await rt.click(cardId, 'prset:readyAction:silent');
+    assert.equal(syncCalls.at(-1).op, 'silent-global');
+    assert.equal(kv.prCard.readyAction, 'silent');
+    assert.equal(kv.prCard.autoMergeGlobal, undefined);
+    assert.ok(visibleText(rt.lastCard(cardId).html).some((l) => l.includes(zhCopy.prReadySilentGlobalActive)));
+    const refreshGlobalSilent = await rt.tool({ card_id: cardId });
+    assert.equal(refreshGlobalSilent.reply.result.settings.ready_action, 'silent');
+
+    // KV write failure when clearing global silent -> rolls back to silent-global!
+    failKvWrite = true;
+    await rt.click(cardId, 'prset:readyAction:notify');
+    assert.equal(syncCalls.at(-2).op, 'clear-global');
+    assert.equal(syncCalls.at(-1).op, 'silent-global');
+    assert.equal(kv.prCard.readyAction, 'silent');
+    failKvWrite = false;
+
+    // Reset global back to notify, then set repo silent -> shows prReadySilentRepoActive and reset button before control.
+    await rt.click(cardId, 'prset:readyAction:notify');
+    assert.equal(syncCalls.at(-1).op, 'clear-global');
+    assert.equal(kv.prCard.readyAction, undefined);
+
+    await rt.click(cardId, 'prset:scope:repo');
+    await rt.click(cardId, 'prset:readyAction:silent');
+    assert.equal(syncCalls.at(-1).op, 'silent-repo');
+    assert.equal(kv.prCard.repoOverrides['octo/repo'].autoMerge.enabled, false);
+    assert.equal(kv.prCard.repoOverrides['octo/repo'].autoMerge.readyAction, 'silent');
+    const repoSilentHtml = rt.lastCard(cardId).html;
+    assert.ok(visibleText(repoSilentHtml).some((l) => l.includes(zhCopy.prReadySilentRepoActive)));
+    assert.ok(
+      repoSilentHtml.indexOf('data-ghost-action="prset:reset:readyAction"') <
+      repoSilentHtml.indexOf('data-ghost-action="prset:readyAction:merge"'),
+      'reset button precedes readyAction segmented control',
+    );
+    assert.doesNotMatch(repoSilentHtml, /<button\b[^>]*>(?:(?!<\/button>).)*<button\b/s);
+
+    // KV write failure when clearing repo silent -> rolls back to silent-repo!
+    failKvWrite = true;
+    await rt.click(cardId, 'prset:reset:readyAction');
+    assert.equal(syncCalls.at(-2).op, 'clear-repo');
+    assert.equal(syncCalls.at(-1).op, 'silent-repo');
+    failKvWrite = false;
+
+    // Clear repo silent, set per-PR silent -> shows prReadySilentActive and omits autoMerge=true.
+    await rt.click(cardId, 'prset:reset:readyAction');
+    assert.equal(syncCalls.at(-1).op, 'clear-repo');
+    await rt.click(cardId, 'prset:scope:pr');
+    await rt.click(cardId, 'prset:readyAction:silent');
+    assert.equal(syncCalls.at(-1).op, 'silent-pr');
+    assert.equal(savedCard(rt, cardId).overrides.autoMerge.enabled, false);
+    assert.equal(savedCard(rt, cardId).overrides.autoMerge.readyAction, 'silent');
+    assert.ok(visibleText(rt.lastCard(cardId).html).some((l) => l.includes(zhCopy.prReadySilentActive)));
+    const refreshPrSilent = await rt.tool({ card_id: cardId });
+    assert.equal(refreshPrSilent.reply.result.settings.ready_action, 'silent');
+
+    // Unreadable /kv during a readyAction click fails closed with zero policy writes.
+    const countBeforeUnreadable = syncCalls.length;
+    const unreadableRt = mergeablePrRuntime({
+      hostApi,
+      kv: { prCard: { autoFollow: true, autoMergeGlobal: { enabled: true, actor: 'octocat', authorizedAt: 1 } } },
+      kvFails: true,
+    });
+    const unreadableOpened = await unreadableRt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    await unreadableRt.click(unreadableOpened.callId, 'prset:readyAction:notify');
+    assert.equal(syncCalls.length, countBeforeUnreadable, 'unreadable settings must not emit policy writes');
+    assert.ok(visibleText(unreadableRt.lastCard(unreadableOpened.callId).html).some((l) => l.includes(zhCopy.prSettingsReadFailed)));
+  }
+
+  // 1b) handOffPr forwards effective repo/PR ready_action='silent' on published PR follow handoffs.
+  {
+    const rt = createPrRuntime({
+      github: prGraphql({ owner: 'octo', repo: 'repo', number: 110, title: 'feat: handoff silent', ci: 'SUCCESS' }),
+      kv: {
+        prCard: {
+          autoFollow: false,
+          repoOverrides: {
+            'octo/repo': { autoMerge: { enabled: false, readyAction: 'silent', updatedAt: 100 } },
+          },
+        },
+      },
+    });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 110, published: true });
+    await rt.click(opened.callId, 'pr:follow');
+    assert.equal(rt.agentRuns.at(-1)?.event?.settings?.ready_action, 'silent');
+  }
+
+  // 2) Pre-publish (ask stage) per-PR silent sets pendingSync and dispatches silent-pr on publish before follow-up.
+  {
+    const { hostApi: askHostApi, calls } = followScheduler();
+    const origNode = askHostApi.node.request;
+    askHostApi.node.request = async (req) => {
+      if (req.method === 'syncAutoMergePolicy') {
+        calls.push(req.params.op);
+        return { ok: true, result: { ok: true } };
+      }
+      return origNode(req);
+    };
+    const rt = createPrRuntime({
+      hostApi: askHostApi,
+      kv: { prCard: { autoFollow: true } },
+      github: prGraphql({ owner: 'octo', repo: 'repo', number: 109, title: 'feat: silent on publish', ci: 'SUCCESS' }),
+    });
+    const { callId: cardId } = await rt.tool({ repo: 'octo/repo', head: 'feat/silent-ask', base: 'main' });
+    await rt.click(cardId, 'prui:settings');
+    await rt.click(cardId, 'prset:readyAction:silent');
+    assert.equal(savedCard(rt, cardId).overrides.autoMerge.readyAction, 'silent');
+    assert.equal(savedCard(rt, cardId).overrides.autoMerge.pendingSync, true);
+
+    const published = await rt.tool({ card_id: cardId, repo: 'octo/repo', pr: '109', published: true });
+    assert.equal(published.reply.ok, true);
+    assert.equal(published.reply.result.settings.ready_action, 'silent');
+    assert.equal(savedCard(rt, cardId).overrides.autoMerge.pendingSync, undefined);
+    assert.ok(calls.indexOf('silent-pr') >= 0 && calls.indexOf('silent-pr') < calls.indexOf('schedule_create'));
+  }
+});
+
+test('settings page and BroadcastChannel manage 3-way readyAction (merge / notify / silent) across global and repo overrides', async () => {
+  const findAll = (root, pred, out = []) => {
+    if (!root || typeof root !== 'object') return out;
+    if (pred(root)) out.push(root);
+    for (const child of root.children ?? []) findAll(child, pred, out);
+    return out;
+  };
+  const makeChannelClass = (posted, listeners) => class {
+    constructor() { this.onmessage = null; }
+    postMessage(msg) {
+      posted.push(msg);
+      if (msg?.type === 'pr-settings-ping') {
+        queueMicrotask(() => {
+          for (const fn of [...listeners]) fn({ data: { type: 'pr-settings-ready', reqId: msg.reqId } });
+        });
+      }
+    }
+    addEventListener(type, fn) { if (type === 'message') listeners.add(fn); }
+    removeEventListener(type, fn) { if (type === 'message') listeners.delete(fn); }
+  };
+
+  // 1) Settings page DOM interactions for global & per-repo 3-way readyAction.
+  {
+    const posted = [];
+    const listeners = new Set();
+    const replyUpdated = (reqId, settings) => {
+      for (const fn of [...listeners]) fn({ data: { type: 'pr-settings-updated', reqId, ok: true, settings } });
+    };
+    const { elements } = createSettings({
+      channel: makeChannelClass(posted, listeners),
+      kv: {
+        prCard: {
+          autoFollow: true,
+          repoOverrides: {
+            'octo/repo': { autoMerge: { enabled: false, readyAction: 'silent', updatedAt: 100 } },
+          },
+        },
+      },
+    });
+    await flushAsync();
+    await flushAsync();
+
+    // Global starts on notify; clicking Silent sends readyAction='silent' immediately; clicking Merge shows inline confirm banner.
+    assert.equal(elements.get('global-ready-notify').getAttribute('aria-pressed'), 'true');
+    assert.equal(elements.get('global-ready-action-hint').textContent, 'CI、评审与分支规则全部通过后发通知提醒合并');
+
+    elements.get('global-ready-silent').listeners.click();
+    await flushAsync();
+    await flushAsync();
+    const silentMsg = posted.find((m) => m.type === 'pr-settings-update' && m.key === 'readyAction');
+    assert.equal(silentMsg.scope, 'global');
+    assert.equal(silentMsg.value, 'silent');
+    replyUpdated(silentMsg.reqId, {
+      autoFollow: true,
+      readyAction: 'silent',
+      repoOverrides: { 'octo/repo': { autoMerge: { enabled: false, readyAction: 'silent', updatedAt: 100 } } },
+    });
+    await flushAsync();
+    assert.equal(elements.get('global-ready-silent').getAttribute('aria-pressed'), 'true');
+    assert.equal(elements.get('global-ready-action-hint').textContent, 'CI、评审与分支规则全部通过后静默等待，不发合并提醒');
+
+    posted.length = 0;
+    elements.get('global-ready-merge').listeners.click();
+    await flushAsync();
+    assert.equal(posted.length, 0, 'global merge waits for confirmation banner');
+    assert.equal(elements.get('global-auto-merge-confirm').hidden, false);
+    elements.get('global-auto-merge-confirm-btn').listeners.click();
+    await flushAsync();
+    await flushAsync();
+    const mergeMsg = posted.find((m) => m.type === 'pr-settings-update' && m.key === 'readyAction');
+    assert.equal(mergeMsg.scope, 'global');
+    assert.equal(mergeMsg.value, 'merge');
+    replyUpdated(mergeMsg.reqId, {
+      autoFollow: true,
+      readyAction: 'merge',
+      autoMergeGlobal: { enabled: true, readyAction: 'merge', actor: 'octocat', authorizedAt: 1 },
+      repoOverrides: { 'octo/repo': { autoMerge: { enabled: false, readyAction: 'silent', updatedAt: 100 } } },
+    });
+    await flushAsync();
+    assert.equal(elements.get('global-ready-merge').getAttribute('aria-pressed'), 'true');
+
+    // Repo card summary displays "可合并时: 静默" and clicking repo Merge sends scope='repo', key='readyAction', value='merge'.
+    const list = elements.get('repo-overrides-list');
+    const summaryTags = findAll(list, (n) => n.className === 'repo-tag').map((n) => n.textContent);
+    assert.ok(summaryTags.includes('可合并时: 静默'), `expected silent summary tag, got ${JSON.stringify(summaryTags)}`);
+    const segButtons = findAll(list, (n) => n.tagName === 'BUTTON' && n.textContent === '合并');
+    assert.ok(segButtons.length >= 1);
+    posted.length = 0;
+    segButtons[0].listeners.click();
+    await flushAsync();
+    await flushAsync();
+    const repoMergeMsg = posted.find((m) => m.type === 'pr-settings-update' && m.scope === 'repo' && m.key === 'readyAction');
+    assert.equal(repoMergeMsg.repo, 'octo/repo');
+    assert.equal(repoMergeMsg.value, 'merge');
+  }
+
+  // 2) BroadcastChannel applySettingsPageUpdate handles readyAction silent/merge/notify, reset-repo-key, and KV rollback.
+  {
+    const syncCalls = [];
+    let failKvPut = false;
+    const kv = { prCard: { autoFollow: false } };
+    const rt = createRuntime({
+      localFetch: async (url, init) => {
+        if (url === '/kv') {
+          if (init?.method === 'PUT') {
+            if (failKvPut) return { ok: false, status: 500, json: async () => ({}) };
+            Object.assign(kv, JSON.parse(init.body));
+          }
+          return { ok: true, json: async () => structuredClone(kv) };
+        }
+        return { ok: true, json: async () => ({}) };
+      },
+      github: async () => ({ ok: true, status: 200, body: JSON.stringify({ data: { viewer: { login: 'octocat' } } }), headers: {} }),
+    });
+    rt.context.cindy.host = { call: async () => ({ content: [{ type: 'text', text: '{"ok":true,"data":[]}' }] }) };
+    rt.context.cindy.node = {
+      request: async (req) => {
+        if (req.method === 'syncAutoMergePolicy') {
+          syncCalls.push(req.params);
+          return { ok: true, result: { ok: true } };
+        }
+        return { ok: false };
+      },
+    };
+    const sendUpdate = async (payload) => {
+      const reqId = `req-${Math.random()}`;
+      rt.channel.onmessage({ data: { type: 'pr-settings-update', reqId, ...payload } });
+      await flushAsync();
+      await flushAsync();
+      return rt.channel.posted.find((m) => m.type === 'pr-settings-updated' && m.reqId === reqId);
+    };
+
+    const g1 = await sendUpdate({ op: 'set', scope: 'global', key: 'readyAction', value: 'silent' });
+    assert.equal(g1.ok, true);
+    assert.equal(syncCalls.at(-1).op, 'silent-global');
+    assert.equal(kv.prCard.readyAction, 'silent');
+
+    const r1 = await sendUpdate({ op: 'set', scope: 'repo', repo: 'octo/repo', key: 'readyAction', value: 'notify' });
+    assert.equal(r1.ok, true);
+    assert.equal(syncCalls.at(-1).op, 'deny-repo');
+    assert.equal(kv.prCard.repoOverrides['octo/repo'].autoMerge.readyAction, 'notify');
+
+    const r2 = await sendUpdate({ op: 'set', scope: 'repo', repo: 'octo/repo', key: 'readyAction', value: 'silent' });
+    assert.equal(r2.ok, true);
+    assert.equal(syncCalls.at(-1).op, 'clear-repo', 'matching global silent clears redundant repo override');
+    assert.equal(kv.prCard.repoOverrides, undefined);
+
+    const g2 = await sendUpdate({ op: 'set', scope: 'global', key: 'readyAction', value: 'notify' });
+    assert.equal(g2.ok, true);
+    assert.equal(syncCalls.at(-1).op, 'clear-global');
+
+    const r3 = await sendUpdate({ op: 'set', scope: 'repo', repo: 'octo/repo', key: 'readyAction', value: 'silent' });
+    assert.equal(r3.ok, true);
+    assert.equal(syncCalls.at(-1).op, 'silent-repo');
+
+    // KV failure during reset-repo-key rolls back to silent-repo!
+    failKvPut = true;
+    const rFail = await sendUpdate({ op: 'reset-repo-key', repo: 'octo/repo', key: 'readyAction' });
+    assert.equal(rFail.ok, false);
+    assert.equal(syncCalls.at(-2).op, 'clear-repo');
+    assert.equal(syncCalls.at(-1).op, 'silent-repo');
+    failKvPut = false;
+
+    const rReset = await sendUpdate({ op: 'reset-repo-key', repo: 'octo/repo', key: 'readyAction' });
+    assert.equal(rReset.ok, true);
+    assert.equal(syncCalls.at(-1).op, 'clear-repo');
+    assert.equal(kv.prCard.repoOverrides, undefined);
   }
 });
 

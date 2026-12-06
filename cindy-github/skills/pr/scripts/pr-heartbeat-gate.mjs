@@ -84,8 +84,8 @@ import { createHash } from 'node:crypto';
 import rateLimitLock from './lib/rate-limit-lock.cjs';
 import { BACKOFF_STEPS_MIN, baseMovedWait, checkOutcome, handledFailure, inspectWait, isSettledBaselineWait, makeWait, setsAside, uncoveredFailedChecks, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
 import { mergeQueueFingerprint } from './lib/merge-queue.mjs';
-import { SETTLE_MAX_MS, TICK_MS, botKey, breaksSettle, expectedBots, isBareApprovalRemark, isEmptyPass, isPendingTerminalBackoffRetry, pacingDue, parseCodexReviewState, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from './lib/follow-pacing.mjs';
-import { attemptAutoMerge, hasBlockedAutoMergeAttempt, isPersistentAutoMergeIneligible, isSnapshotEligibleForAutoMerge, matchAutoMergePolicy, readAutoMergePolicy, revokePrAutoMergePolicy, shouldBypassProbeForAutoMerge } from './lib/auto-merge.mjs';
+import { SETTLE_MAX_MS, TICK_MS, botKey, breaksSettle, codexHasUnresolvedFindings, expectedBots, isBareApprovalRemark, isEmptyPass, isPendingTerminalBackoffRetry, pacingDue, parseCodexReviewState, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from './lib/follow-pacing.mjs';
+import { attemptAutoMerge, hasBlockedAutoMergeAttempt, hasCurrentChangeRequest, isPersistentAutoMergeIneligible, isSnapshotEligibleForAutoMerge, matchAutoMergePolicy, readAutoMergePolicy, resolveReadyActionPolicy, revokePrAutoMergePolicy, shouldBypassProbeForAutoMerge } from './lib/auto-merge.mjs';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { createCiRetryReceiptIO } from './lib/ci-retry-receipts.mjs';
@@ -240,6 +240,46 @@ export function waitingOnHumans(snap) {
   if (snap?.verdict !== 'BLOCKED_HUMAN') return false;
   const blockers = snap?.blockers ?? [];
   return blockers.length > 0 && blockers.every((b) => HUMAN_ONLY_BLOCKERS.has(b));
+}
+
+/**
+ * Whether `snap` is complete, healthy, and has zero agent-actionable failures/threads/conflicts,
+ * eligible for silent absorption under `readyAction === 'silent'`:
+ * - `READY` (mergeable now)
+ * - `BLOCKED_HUMAN` with only human-approval / branch-protection blockers (`waitingOnHumans`)
+ * - `WAITING_CI` with only `pending_checks` (required checks passed while optional checks still run)
+ */
+function isSilentReadyState(snap) {
+  if (!snap || typeof snap !== 'object') return false;
+  if (snap.merged || snap.closed || snap.isDraft) return false;
+  if (snap.gate?.truncated || snap.gate?.requiredChecksUnavailable) return false;
+  if (snap.checksSummary?.unavailable || snap.checksSummary?.truncated) return false;
+  if (snap.reviewThreads?.truncated) return false;
+  if ((Number(snap.checksSummary?.failed) || 0) > 0) return false;
+  if ((Number(snap.checksSummary?.actionRequired) || 0) > 0) return false;
+  const activeThreads = Number(snap.reviewThreads?.activeUnresolvedCount ?? snap.reviewThreads?.unresolvedCount) || 0;
+  if (activeThreads > 0) return false;
+  if (codexHasUnresolvedFindings(snap, snap.latestCommitOid)) return false;
+  if (hasCurrentChangeRequest(snap)) return false;
+  if (snap.verdict === 'READY' || waitingOnHumans(snap)) return true;
+  if (snap.verdict === 'WAITING_CI') {
+    const blockers = snap.blockers ?? [];
+    return blockers.length > 0 && blockers.every((b) => b === 'pending_checks' || HUMAN_ONLY_BLOCKERS.has(b));
+  }
+  return false;
+}
+
+/** Events that only signify readiness/approval (never substantive feedback or new work) under `readyAction === 'silent'`. */
+function isSilentReadyEvent(event, snap) {
+  if (!event || typeof event !== 'object') return false;
+  if (event.kind === 'checks-passed') return true;
+  if (event.kind === 'rules-recovered') return snap.verdict === 'READY';
+  if (event.kind === 'wait-changed') return snap.verdict === 'READY' || waitingOnHumans(snap);
+  if (event.kind === 'remarks') {
+    const list = event.remarks ?? [];
+    return list.length > 0 && list.every((remark) => isBareApprovalRemark(remark));
+  }
+  return false;
 }
 
 function humanOnlyReviewDetail(snap) {
@@ -1514,7 +1554,7 @@ export function decide(input) {
   // defer. Other work already released by the gate carries the same hint.
   const quietHumanWait = decision.reason === 'waiting' && decision.nextWait?.kind === 'human' &&
     !setsAside(decision.nextWait);
-  const quietIdle = ['idle', 'waiting-human', 'blocked-human'].includes(decision.reason) &&
+  const quietIdle = ['idle', 'waiting-human', 'blocked-human', 'ready-silent'].includes(decision.reason) &&
     (waitingOnHumans(snap) || isHumanOnlyReviewPending(snap) || !(snap.blockers ?? []).length);
   if (decision.exitCode !== EXIT_PASS && (settle?.open || (!quietHumanWait && !quietIdle))) return decision;
 
@@ -1567,6 +1607,7 @@ function decideFollowUp({
   settle = null,
   autoMergeEnqueued = false,
   autoMergeAttempt = null,
+  readyAction = 'notify',
   reviewerBots = null,
 }) {
   const lastKnownConflicting =
@@ -1854,6 +1895,22 @@ function decideFollowUp({
       result.next,
     );
   }
+  // 用户明确设为「可合并时：静默」时，纯就绪/纯批准事件不唤起模型也不发通知，直接吸收并继续观察；
+  // 任何失败、冲突、草稿切换、非纯批准评论或合并/关闭仍照常唤起。
+  // 注：result.events 始终基于已确认的 watch 计算，所以即使之前有未确认的 checks-failed/checks-passed，
+  // 只要当前已完全健康就绪且不存在任何未处理的非静默事件，也可以安全吸收并清掉过期的 pendingWatch。
+  if (readyAction === 'silent' && result.events.length > 0 && !hasAutoMergeNotice
+    && isSilentReadyState(snap)
+    && result.events.every((e) => isSilentReadyEvent(e, snap))) {
+    const clearedWait = snap.verdict === 'READY' || waitingOnHumans(snap);
+    const silentNext = { ...result.next, wakes: Math.min(Number(baseline.wakes) || 0, Number(result.next.wakes) || 0) };
+    return skip(
+      'ready-silent',
+      `verdict=${snap.verdict}; when_ready=silent, staying silent while awaiting merge`,
+      silentNext,
+      ...(clearedWait ? [{ nextWait: null }] : []),
+    );
+  }
   if (result.events.length > 0) {
     const kinds = [...new Set(result.events.map((e) => e.kind))];
     const reason = result.exhausted ? 'comment-limit'
@@ -1884,6 +1941,14 @@ function decideFollowUp({
     const wait = waiting.wait;
     const dueAt = waitDueAt(wait);
     if (waitIsDue(wait, now)) {
+      if (readyAction === 'silent' && (snap.verdict === 'READY' || waitingOnHumans(snap)) && isSilentReadyState(snap)) {
+        return skip(
+          'ready-silent',
+          `verdict=${snap.verdict}; when_ready=silent, wait cleared while awaiting merge`,
+          result.next,
+          { nextWait: null },
+        );
+      }
       // Unlike a fire-and-forget timer, keep this pending until an agent really acknowledges it.
       const age = setsAside(wait)
         ? `; set aside for a human ${formatDuration(now - (wait.since ?? wait.createdAt))} ago: recheck that it still holds before waiting again`
@@ -2838,6 +2903,15 @@ async function gateMain(args, ctx) {
     }
   }
 
+  const readyPolicy = autoMergePolicy
+    ? resolveReadyActionPolicy(autoMergePolicy, {
+        repo: args.repo,
+        number: args.number,
+        viewer: snap.viewer,
+        baseRefName: snap.baseRefName,
+      })
+    : { action: 'notify', scope: 'default', entry: null };
+
   const decision = decide({
     snap,
     previous,
@@ -2849,6 +2923,7 @@ async function gateMain(args, ctx) {
     settle,
     autoMergeEnqueued,
     autoMergeAttempt,
+    readyAction: readyPolicy.action,
     reviewerBots: waitFor,
   });
   if (autoMergeDetail) {
@@ -2859,6 +2934,16 @@ async function gateMain(args, ctx) {
     decision.report = decision.report ? `${decision.report}\n- ${autoMergeDetail}` : `- ${autoMergeDetail}`;
   }
   const passed = decision.exitCode === EXIT_PASS;
+  if (passed && !snap.merged && !snap.closed) {
+    if (readyPolicy.action === 'silent') {
+      decision.detail = decision.detail
+        ? `${decision.detail}; when_ready=silent (stay silent if PR is ready to merge with no user decision)`
+        : 'when_ready=silent (stay silent if PR is ready to merge with no user decision)';
+    } else if (readyPolicy.fallbackReason) {
+      const note = `when_ready=notify (merge grant skipped: ${readyPolicy.fallbackReason}; notify when ready instead of waiting for auto-merge)`;
+      decision.detail = decision.detail ? `${decision.detail}; ${note}` : note;
+    }
+  }
   if (passed && snap.gate?.requiredChecksUnavailable && snap.verdict === 'NOT_READY'
       && !snap.isDraft && decision.nextPendingWatch?.headSha === snap.latestCommitOid) {
     decision.nextPendingWatch = { ...decision.nextPendingWatch, inventoryRecoveryOwed: true };
@@ -2993,6 +3078,10 @@ async function gateMain(args, ctx) {
       ...(decision.report ? { report: decision.report } : {}),
       verdict: snap.verdict ?? null,
       blockers: snap.blockers ?? [],
+      headSha: snap.latestCommitOid ?? null,
+      baseRefName: snap.baseRefName ?? null,
+      readyAction: readyPolicy.action,
+      ...(readyPolicy.fallbackReason ? { readyActionFallback: readyPolicy.fallbackReason } : {}),
       checkedAt: now,
     },
     ...(previous?.lastAckAt ? { lastAckAt: previous.lastAckAt } : {}),
