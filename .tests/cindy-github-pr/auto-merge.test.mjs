@@ -503,6 +503,46 @@ test('runGate executes zero-queue auto-merge only when explicitly authorized, ne
   }
 });
 
+test('a ready PR with a merge grant for another GitHub account wakes with a notify receipt', async () => {
+  const dir = makeTempDir();
+  const snapshotPath = path.join(dir, 'fake-snap.mjs');
+  fs.writeFileSync(snapshotPath, '');
+  try {
+    const snapshot = makeReadySnapshot({ viewer: 'other' });
+    followNode.updateAutoMergePolicyFile({ op: 'silent-global', authorizedAt: 1000 }, dir);
+    followNode.updateAutoMergePolicyFile({
+      op: 'set-pr', repo: snapshot.repo, number: snapshot.number, actor: 'dash', base: 'main', authorizedAt: 2000,
+    }, dir);
+    const args = [snapshot.url, '--snapshot', snapshotPath, '--state-dir', dir];
+    const context = {
+      now: () => Date.UTC(2026, 10, 29),
+      runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(snapshot), stderr: '' }),
+      runProbe: async () => ({ code: 0, stdout: '{}', stderr: '' }),
+      readTrigger: async () => null,
+      runAutoMerge: async () => assert.fail('an account mismatch must not attempt a merge'),
+      out: () => {},
+      err: () => {},
+    };
+    assert.equal(await runGate([...args, '--no-pacing'], context), 0);
+    let output = '';
+    assert.equal(await runGate([...args, '--last-result', '--json'], {
+      ...context,
+      out: (chunk) => { output += chunk; },
+    }), 0);
+    const { lastResult } = JSON.parse(output);
+    assert.equal(lastResult.verdict, 'READY');
+    assert.equal(lastResult.headSha, snapshot.latestCommitOid);
+    assert.equal(lastResult.baseRefName, snapshot.baseRefName);
+    assert.equal(lastResult.readyAction, 'notify');
+    assert.equal(lastResult.readyActionFallback, 'actor-mismatch');
+    assert.match(lastResult.detail, /when_ready=notify/);
+    assert.match(lastResult.detail, /actor-mismatch/);
+    assert.doesNotMatch(lastResult.reason, /auto-merge/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('draft revocation survives a failed clear and blocks an old grant after PR becomes ready again', async () => {
   const dir = makeTempDir();
   const snapshotPath = path.join(dir, 'fake-snap.mjs');
@@ -1129,8 +1169,12 @@ test('3-way readyAction policy cascades pr > repo > global, stays fail-closed fo
     assert.equal(resolveReadyActionPolicy(policy, target).action, 'merge');
     assert.equal(shouldBypassProbeForAutoMerge(readyPrev, policy, { repo: 'octo/repo', number: 12 }), true);
     assert.equal(shouldBypassProbeForAutoMerge(readyPrev, policy, { repo: 'octo/repo', number: 13 }), false);
-    assert.equal(resolveReadyActionPolicy(policy, { ...target, viewer: 'other' }).action, 'notify');
-    assert.equal(resolveReadyActionPolicy(policy, { ...target, baseRefName: 'release' }).action, 'notify');
+    assert.deepEqual(resolveReadyActionPolicy(policy, { ...target, viewer: 'other' }), {
+      action: 'notify', scope: 'default', entry: null, fallbackReason: 'actor-mismatch',
+    });
+    assert.deepEqual(resolveReadyActionPolicy(policy, { ...target, baseRefName: 'release' }), {
+      action: 'notify', scope: 'default', entry: null, fallbackReason: 'base-mismatch',
+    });
     assert.equal(resolveReadyActionPolicy(policy, { ...target, number: 13 }).action, 'silent');
 
     // Malformed entries missing explicit enabled: true must fail closed in matchAutoMergePolicy & shouldBypassProbeForAutoMerge.

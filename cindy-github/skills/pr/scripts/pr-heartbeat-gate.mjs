@@ -2754,10 +2754,15 @@ async function gateMain(args, ctx) {
     decision.report = decision.report ? `${decision.report}\n- ${autoMergeDetail}` : `- ${autoMergeDetail}`;
   }
   const passed = decision.exitCode === EXIT_PASS;
-  if (passed && readyPolicy.action === 'silent' && !snap.merged && !snap.closed) {
-    decision.detail = decision.detail
-      ? `${decision.detail}; when_ready=silent (stay silent if PR is ready to merge with no user decision)`
-      : 'when_ready=silent (stay silent if PR is ready to merge with no user decision)';
+  if (passed && !snap.merged && !snap.closed) {
+    if (readyPolicy.action === 'silent') {
+      decision.detail = decision.detail
+        ? `${decision.detail}; when_ready=silent (stay silent if PR is ready to merge with no user decision)`
+        : 'when_ready=silent (stay silent if PR is ready to merge with no user decision)';
+    } else if (readyPolicy.fallbackReason) {
+      const note = `when_ready=notify (merge grant skipped: ${readyPolicy.fallbackReason}; notify when ready instead of waiting for auto-merge)`;
+      decision.detail = decision.detail ? `${decision.detail}; ${note}` : note;
+    }
   }
   if (passed && snap.gate?.requiredChecksUnavailable && snap.verdict === 'NOT_READY'
       && !snap.isDraft && decision.nextPendingWatch?.headSha === snap.latestCommitOid) {
@@ -2893,7 +2898,10 @@ async function gateMain(args, ctx) {
       ...(decision.report ? { report: decision.report } : {}),
       verdict: snap.verdict ?? null,
       blockers: snap.blockers ?? [],
+      headSha: snap.latestCommitOid ?? null,
+      baseRefName: snap.baseRefName ?? null,
       readyAction: readyPolicy.action,
+      ...(readyPolicy.fallbackReason ? { readyActionFallback: readyPolicy.fallbackReason } : {}),
       checkedAt: now,
     },
     ...(previous?.lastAckAt ? { lastAckAt: previous.lastAckAt } : {}),

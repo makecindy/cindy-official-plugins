@@ -146,16 +146,17 @@ export function resolveReadyActionPolicy(policy, { repo, number, viewer, baseRef
       if (prAction === 'silent' || prAction === 'notify') {
         return { action: prAction, scope: 'pr', entry: prEntry };
       }
-      if (
-        prAction === 'merge' &&
-        String(prEntry.repo || '').toLowerCase() === repoKey &&
-        Number(prEntry.number) === prNum &&
-        actorKey &&
-        String(prEntry.actor || '').toLowerCase() === actorKey &&
-        base &&
-        String(prEntry.base || '') === base
-      ) {
-        return { action: 'merge', scope: 'pr', entry: prEntry };
+      if (prAction === 'merge') {
+        const repoMatches =
+          String(prEntry.repo || '').toLowerCase() === repoKey &&
+          Number(prEntry.number) === prNum;
+        const actorMatches = Boolean(actorKey && String(prEntry.actor || '').toLowerCase() === actorKey);
+        const baseMatches = Boolean(base && String(prEntry.base || '') === base);
+        if (repoMatches && actorMatches && baseMatches) {
+          return { action: 'merge', scope: 'pr', entry: prEntry };
+        }
+        const fallbackReason = !repoMatches ? 'grant-invalid' : !actorMatches ? 'actor-mismatch' : 'base-mismatch';
+        return { action: 'notify', scope: 'default', entry: null, fallbackReason };
       }
       return { action: 'notify', scope: 'default', entry: null };
     }
@@ -169,13 +170,14 @@ export function resolveReadyActionPolicy(policy, { repo, number, viewer, baseRef
       if (repoAction === 'silent' || repoAction === 'notify') {
         return { action: repoAction, scope: 'repo', entry: repoEntry };
       }
-      if (
-        repoAction === 'merge' &&
-        String(repoEntry.repo || '').toLowerCase() === repoKey &&
-        actorKey &&
-        String(repoEntry.actor || '').toLowerCase() === actorKey
-      ) {
-        return { action: 'merge', scope: 'repo', entry: repoEntry };
+      if (repoAction === 'merge') {
+        const repoMatches = String(repoEntry.repo || '').toLowerCase() === repoKey;
+        const actorMatches = Boolean(actorKey && String(repoEntry.actor || '').toLowerCase() === actorKey);
+        if (repoMatches && actorMatches) {
+          return { action: 'merge', scope: 'repo', entry: repoEntry };
+        }
+        const fallbackReason = !repoMatches ? 'grant-invalid' : 'actor-mismatch';
+        return { action: 'notify', scope: 'default', entry: null, fallbackReason };
       }
       return { action: 'notify', scope: 'default', entry: null };
     }
@@ -186,12 +188,11 @@ export function resolveReadyActionPolicy(policy, { repo, number, viewer, baseRef
   if (globalAction === 'silent') {
     return { action: 'silent', scope: 'global', entry: globalEntry };
   }
-  if (
-    globalAction === 'merge' &&
-    actorKey &&
-    String(globalEntry.actor || '').toLowerCase() === actorKey
-  ) {
-    return { action: 'merge', scope: 'global', entry: globalEntry };
+  if (globalAction === 'merge') {
+    if (actorKey && String(globalEntry.actor || '').toLowerCase() === actorKey) {
+      return { action: 'merge', scope: 'global', entry: globalEntry };
+    }
+    return { action: 'notify', scope: 'default', entry: null, fallbackReason: 'actor-mismatch' };
   }
 
   return { action: 'notify', scope: 'default', entry: null };
