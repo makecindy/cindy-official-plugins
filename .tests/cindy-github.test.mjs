@@ -3334,8 +3334,8 @@ test('settings switch waits for a delivered save that is queued behind another P
   const page = createSettings({ channel: Channel, kv, setTimeout: (fn) => { timers.push(fn); return timers.length; } });
   await flushAsync();
   const control = page.elements.get('follow-after-open');
-  // Another PR action (for example an open model picker) holds the shared queue.
-  const held = runtime.context.enqueuePr(() => blocker);
+  // Another PR preference action (for example an open model picker) holds the settings queue.
+  const held = runtime.context.enqueuePrSettings(() => blocker);
   control.checked = true;
   await control.listeners.change();
   await flushAsync();
@@ -3548,6 +3548,326 @@ test('authorization reads wait for a pending disable and its uncertain readback'
       assert.equal(writes, 1, 'an uncertain mutation is never retried');
       assert.equal(runtime.agentRuns.length, 0);
     });
+  }
+});
+
+test('pr_follow_settings and set_pr_follow_settings do not block behind an in-flight pr_card GitHub fetch', async () => {
+  const fetchStarted = deferred(), releaseFetch = deferred();
+  const baseGithub = prGraphql({ number: 42, title: 'Slow PR' });
+  const runtime = createPrRuntime({
+    kv: { prCard: { autoRename: true, autoFollow: true, ciRetryRepush: true } },
+    github: async (request) => {
+      fetchStarted.resolve();
+      await releaseFetch.promise;
+      return baseGithub(request);
+    },
+  });
+  let readSettled = false;
+  let writeSettled = false;
+  const prCard = runtime.tool({ repo: 'octo/repo', pr: 42 });
+  try {
+    await fetchStarted.promise;
+    const read = runtime.tool({}, 'pr_follow_settings').then((value) => { readSettled = true; return value; });
+    await flushAsync();
+    assert.equal(readSettled, true, 'pr_follow_settings must not wait behind a slow pr_card network request');
+    assert.deepEqual((await read).reply.result.settings, { auto_rename: true, auto_follow: true, ci_retry_repush: true });
+
+    const setWrite = runtime.tool({ auto_follow: false }, 'set_pr_follow_settings').then((value) => { writeSettled = true; return value; });
+    await flushAsync();
+    assert.equal(writeSettled, true, 'set_pr_follow_settings must not wait behind a slow pr_card network request');
+    assert.equal((await setWrite).reply.result.settings.auto_follow, false);
+    assert.equal((await runtime.tool({}, 'pr_follow_settings')).reply.result.settings.auto_follow, false);
+  } finally {
+    releaseFetch.resolve();
+    await prCard;
+  }
+  const prReply = (await prCard).reply;
+  assert.equal(prReply.ok, true);
+  assert.equal(prReply.result.settings.auto_follow, false, 'pr_card reads the updated settings after its GitHub fetch completes');
+});
+
+test('in-flight pr_card does not block prset:ciRetry:off revocation, breaks no read ordering, and preserves card updates', async () => {
+  const fetchStarted = deferred(), releaseFetch = deferred();
+  const releasePut = deferred();
+  let kv = { untouched: 'keep', prCard: { ciRetryRepush: true } };
+  let writes = 0, putBegan = false, readSettled = false;
+  const runtime = createPrRuntime({
+    github: prGraphql({ number: 42, title: 'Initial PR Title' }),
+    preferences: async (_, init) => {
+      if (init.method === 'PUT') {
+        writes++;
+        putBegan = true;
+        await releasePut.promise;
+        kv = JSON.parse(init.body);
+        return { ok: true, status: 204 };
+      }
+      return { ok: true, json: async () => structuredClone(kv) };
+    },
+  });
+  const opened = await runtime.tool({ repo: 'octo/repo', pr: 42 });
+  const cardId = opened.reply.result.card_id;
+  await runtime.click(cardId, 'prui:settings');
+
+  const updatedGithub = prGraphql({ number: 42, title: 'Updated PR Title' });
+  runtime.setGithub(async (request) => {
+    fetchStarted.resolve();
+    await releaseFetch.promise;
+    return updatedGithub(request);
+  });
+
+  const refresh = runtime.tool({ card_id: cardId });
+  let disable, read;
+  try {
+    await fetchStarted.promise;
+    disable = runtime.click(cardId, 'prset:ciRetry:off');
+    await flushAsync();
+    assert.equal(putBegan, true, 'prset:ciRetry:off must start revoking /kv while pr_card is still in-flight');
+    read = runtime.tool({}, 'pr_follow_settings').then((value) => { readSettled = true; return value; });
+    await flushAsync();
+    assert.equal(readSettled, false, 'pr_follow_settings must wait until the earlier prset:ciRetry:off PUT settles');
+
+    releasePut.resolve();
+    await flushAsync();
+    assert.equal(readSettled, true, 'pr_follow_settings must settle immediately after revocation even while pr_card is still in-flight');
+    assert.equal((await read).reply.result.settings.ci_retry_repush, false);
+  } finally {
+    releasePut.resolve();
+    releaseFetch.resolve();
+    await Promise.all([refresh, disable, read].filter(Boolean));
+  }
+  assert.equal(writes, 1);
+  assert.equal(kv.untouched, 'keep');
+  assert.equal((await refresh).reply.result.settings.ci_retry_repush, false);
+  const savedCard = JSON.parse(runtime.files.get(`pr-cards/${cardId}.json`));
+  assert.equal(savedCard.pr.title, 'Updated PR Title', 'card redraw after prset:ciRetry:off must not clobber concurrent pr_card updates');
+  assert.match(runtime.lastCard(cardId).html, /Updated PR Title/);
+  assert.match(runtime.lastCard(cardId).html, /prset:ciRetry:on" data-ghost-toggle="off"/);
+});
+
+test('settings page updates stay unblocked by in-flight pr_card and serialize schedule model sync without deadlock', async () => {
+  const { hostApi, rows } = followScheduler();
+  let channel = null;
+  const posted = [];
+  class TestChannel {
+    constructor() { channel = this; }
+    postMessage(data) { posted.push(data); }
+  }
+  const fetchStarted = deferred(), releaseFetch = deferred();
+  const runtime = createPrRuntime({
+    github: prGraphql({ number: 42, title: 'Scheduled PR' }),
+    hostApi,
+    BroadcastChannel: TestChannel,
+    kv: { prCard: { autoFollow: true } },
+    agentModels: [{ id: 'fast-model', name: 'Fast Model', providerId: 'openai', providerName: 'OpenAI' }],
+  });
+  const opened = await runtime.tool({ repo: 'octo/repo', pr: 42, published: true });
+  const cardId = opened.reply.result.card_id;
+  assert.equal(rows.size, 1);
+
+  const refreshedGithub = prGraphql({ number: 42, title: 'Scheduled PR v2' });
+  runtime.setGithub(async (request) => {
+    fetchStarted.resolve();
+    await releaseFetch.promise;
+    return refreshedGithub(request);
+  });
+
+  const refresh = runtime.tool({ card_id: cardId });
+  const route = { agentKind: 'codex', providerId: 'openai', model: 'fast-model', effort: 'medium', fastMode: false };
+  try {
+    await fetchStarted.promise;
+    channel.onmessage({ data: { type: 'pr-settings-update', reqId: 'req-rename', op: 'set', scope: 'global', key: 'autoRename', value: true } });
+    await flushAsync();
+    const renameReply = posted.find((m) => m.type === 'pr-settings-updated' && m.reqId === 'req-rename');
+    assert.equal(renameReply?.ok, true, 'non-schedule settings page update completes while pr_card is in-flight');
+    assert.equal((await runtime.tool({}, 'pr_follow_settings')).reply.result.settings.auto_rename, true);
+
+    channel.onmessage({ data: { type: 'pr-settings-update', reqId: 'req-model', op: 'set', scope: 'global', key: 'followModel', value: route } });
+    await flushAsync();
+    const settingsWhileInFlight = (await runtime.tool({}, 'pr_follow_settings')).reply.result.settings;
+    assert.equal(settingsWhileInFlight.follow_model?.model, 'fast-model', 'followModel KV write settles for pr_follow_settings without waiting on pr_card');
+  } finally {
+    releaseFetch.resolve();
+    await refresh;
+  }
+  await flushAsync();
+  const modelReply = posted.find((m) => m.type === 'pr-settings-updated' && m.reqId === 'req-model');
+  assert.equal(modelReply?.ok, true);
+  assert.equal(rows.get('sch-1').model, 'fast-model');
+  assert.equal(JSON.parse(runtime.files.get(`pr-cards/${cardId}.json`)).pr.title, 'Scheduled PR v2');
+});
+
+test('cold-start set_pr_follow_settings and missing-alias prset:ciRetry:off still precede later pr_follow_settings', async () => {
+  // 1) Cold-start set_pr_follow_settings waits for locale inside the settings slot.
+  {
+    const requested = deferred(), releaseLocale = deferred();
+    let settled = false;
+    const runtime = createPrRuntime({
+      kv: { prCard: { autoFollow: false } },
+      requestContext: async () => {
+        requested.resolve();
+        await releaseLocale.promise;
+        return { ok: true, context: { locale: 'zh-CN' } };
+      },
+    });
+    const setWrite = runtime.tool({ auto_follow: true }, 'set_pr_follow_settings');
+    await requested.promise;
+    await runtime.contextChanged({ locale: 'en' });
+    const read = runtime.tool({}, 'pr_follow_settings').then((value) => { settled = true; return value; });
+    try {
+      await flushAsync();
+      assert.equal(settled, false, 'pr_follow_settings must not overtake an earlier cold-start set_pr_follow_settings');
+    } finally {
+      releaseLocale.resolve();
+      await Promise.all([setWrite, read]);
+    }
+    assert.equal((await read).reply.result.settings.auto_follow, true);
+  }
+
+  // 2) prset:ciRetry:off on a moved card whose alias file was pruned falls back to prQueue safely without losing ordering.
+  {
+    let kv = { prCard: { ciRetryRepush: true } }, writes = 0, settled = false;
+    const putStarted = deferred(), releasePut = deferred();
+    const runtime = createPrRuntime({
+      github: prGraphql({ number: 42, title: 'Moved PR' }),
+      preferences: async (_, init) => {
+        if (init.method === 'PUT') {
+          writes++;
+          putStarted.resolve();
+          await releasePut.promise;
+          kv = JSON.parse(init.body);
+          return { ok: true, status: 204 };
+        }
+        return { ok: true, json: async () => structuredClone(kv) };
+      },
+    });
+    const opened = await runtime.tool({ repo: 'octo/repo', pr: 42 });
+    const moved = await runtime.tool({ card_id: opened.reply.result.card_id, to_latest: true });
+    const anchorId = moved.callId;
+    assert.ok(runtime.files.has(`pr-cards/${anchorId}.json`));
+    // Simulate alias pruned on disk so lookupPrCardDirect hits NOT_FOUND and falls back to directory scan.
+    runtime.files.delete(`pr-cards/${anchorId}.json`);
+    const disable = runtime.click(anchorId, 'prset:ciRetry:off');
+    await putStarted.promise;
+    const read = runtime.tool({}, 'pr_follow_settings').then((value) => { settled = true; return value; });
+    try {
+      await flushAsync();
+      assert.equal(settled, false, 'fallback prset:ciRetry:off must still precede later pr_follow_settings');
+    } finally {
+      releasePut.resolve();
+      await Promise.all([disable, read]);
+    }
+    assert.equal(writes, 1);
+    assert.equal((await read).reply.result.settings.ci_retry_repush, false);
+    assert.ok(runtime.files.has(`pr-cards/${anchorId}.json`), 'missing anchor alias is repaired');
+  }
+});
+
+test('mixed card actions preserve click order across scope switches, settings toggles, and publish handoffs', async () => {
+  // 1) Immediate prset:scope:repo after prset:readyAction:merge cannot widen a per-PR grant to repo-wide.
+  {
+    const { hostApi, rows } = followScheduler();
+    const policyOps = [];
+    const baseNodeRequest = hostApi.node.request.bind(hostApi.node);
+    hostApi.node.request = async (req) => {
+      if (req.method === 'syncAutoMergePolicy') {
+        policyOps.push(req.params);
+        return { ok: true, result: { ok: true } };
+      }
+      return baseNodeRequest(req);
+    };
+    const runtime = mergeablePrRuntime({ hostApi, kv: { prCard: { autoFollow: true } } });
+    runtime.viewer.login = 'octocat';
+    const opened = await runtime.tool({ repo: 'octo/repo', pr: 42, published: true });
+    const cardId = opened.reply.result.card_id;
+    assert.equal(rows.size, 1);
+    await runtime.click(cardId, 'prui:settings');
+    await runtime.click(cardId, 'prset:scope:pr');
+
+    // Deliver prset:readyAction:merge and immediately prset:scope:repo without awaiting the first.
+    const mergeClick = runtime.click(cardId, 'prset:readyAction:merge');
+    const scopeClick = runtime.click(cardId, 'prset:scope:repo');
+    await Promise.all([mergeClick, scopeClick]);
+
+    assert.deepEqual(policyOps.map((p) => p.op), ['set-pr'], 'must authorize only this PR, never widen to set-repo');
+    assert.equal(runtime.kv.prCard?.repoOverrides?.['octo/repo']?.autoMerge, undefined);
+    const savedCard = JSON.parse(runtime.files.get(`pr-cards/${cardId}.json`));
+    assert.equal(savedCard.autoMerge?.enabled, true);
+    assert.equal(savedCard.settingsScope, 'repo');
+  }
+
+  // 2) Immediate pr:publish after prset:follow (global) waits for the preference write before handing off.
+  {
+    const runtime = createPrRuntime({ kv: { prCard: { autoFollow: true } } });
+    const entry = await runtime.tool({ repo: 'octo/repo', head: 'topic' });
+    await runtime.click(entry.callId, 'prui:settings');
+    await runtime.click(entry.callId, 'prset:scope:global');
+
+    const toggleFollow = runtime.click(entry.callId, 'prset:follow');
+    const publish = runtime.click(entry.callId, 'pr:publish');
+    await Promise.all([toggleFollow, publish]);
+
+    assert.equal(runtime.kv.prCard.autoFollow, false);
+    assert.equal(runtime.agentRuns.length, 1);
+    assert.equal(runtime.agentRuns[0].event.action, 'publish');
+    assert.equal(runtime.agentRuns[0].event.settings.auto_follow, false);
+  }
+});
+
+test('prset:ciRetry:off preserves unknown handoff notes across both queued and overlapping pr:publish flows', async () => {
+  // 1) prset:ciRetry:off PUT held -> pr:publish queued right after and loses its receipt.
+  {
+    let kv = { prCard: { ciRetryRepush: true } };
+    const putStarted = deferred(), releasePut = deferred();
+    const runtime = createPrRuntime({
+      preferences: async (_, init) => {
+        if (init.method === 'PUT') {
+          putStarted.resolve();
+          await releasePut.promise;
+          kv = JSON.parse(init.body);
+          return { ok: true, status: 204 };
+        }
+        return { ok: true, json: async () => structuredClone(kv) };
+      },
+      agentRun: async () => { throw new Error('receipt lost'); },
+    });
+    const entry = await runtime.tool({ repo: 'octo/repo', head: 'topic' });
+    const disable = runtime.click(entry.callId, 'prset:ciRetry:off');
+    await putStarted.promise;
+    const publish = runtime.click(entry.callId, 'pr:publish');
+    releasePut.resolve();
+    await Promise.all([disable, publish]);
+
+    assert.equal(kv.prCard.ciRetryRepush, undefined);
+    assert.equal(runtime.agentRuns.length, 1);
+    assert.equal(runtime.agentRuns[0].event.settings.ci_retry_repush, false);
+    const saved = JSON.parse(runtime.files.get(`pr-cards/${entry.callId}.json`));
+    assert.equal(saved.stage, 'publishing');
+    assert.equal(saved.note, zhCopy.prHandoffUnknown);
+  }
+
+  // 2) pr:publish already in-flight (agent.run throws unknown) while prset:ciRetry:off completes stage 1.
+  {
+    const handoffStarted = deferred(), releaseHandoff = deferred();
+    const runtime = createPrRuntime({
+      kv: { prCard: { ciRetryRepush: true } },
+      agentRun: async () => {
+        handoffStarted.resolve();
+        await releaseHandoff.promise;
+        throw new Error('receipt lost');
+      },
+    });
+    const entry = await runtime.tool({ repo: 'octo/repo', head: 'topic' });
+    const publish = runtime.click(entry.callId, 'pr:publish');
+    await handoffStarted.promise;
+    const disable = runtime.click(entry.callId, 'prset:ciRetry:off');
+    await flushAsync();
+    assert.equal((await runtime.tool({}, 'pr_follow_settings')).reply.result.settings.ci_retry_repush, false);
+    releaseHandoff.resolve();
+    await Promise.all([publish, disable]);
+
+    const saved = JSON.parse(runtime.files.get(`pr-cards/${entry.callId}.json`));
+    assert.equal(saved.stage, 'publishing');
+    assert.equal(saved.note, zhCopy.prHandoffUnknown);
   }
 });
 

@@ -3659,13 +3659,39 @@ var PR_FILES_KEPT = 50;
 var PR_TITLE_MAX = 120;
 var PR_TRIGGER = '[UI_ACTION_TRIGGER]';
 
-/* 卡片/偏好操作与实时授权读取共用队列,后到的读取不能越过先到的设置变更。 */
+/* 卡片文件与跟进生命周期队列(数据面)，可包含远端 GitHub 请求与目录扫描。 */
 var prQueue = Promise.resolve();
+/* 偏好读写与实时授权队列(控制面)，与慢网络 PR 卡片队列隔离，
+ * 同时保证先到的设置变更与后到的 pr_follow_settings 严格 FIFO 保序。
+ * 锁序严格单向(无环 DAG)：prCardAfterSettingsQueue -> prSettingsQueue -> prQueue -> kvQueue；
+ * prQueue 绝不反向等待 prSettingsQueue，非设置卡片操作也绝不占用 prSettingsQueue。 */
+var prSettingsQueue = Promise.resolve();
+var prCardAfterSettingsQueue = Promise.resolve();
+var prSettingsWriteSeq = 0;
 
 function enqueuePr(fn) {
   // Locale initialization must wait inside the reserved position too.
   var run = prQueue.then(ensureLocale).then(fn);
   prQueue = run.catch(function () {});
+  return run;
+}
+
+function enqueuePrSettings(fn) {
+  // Locale initialization must wait inside the reserved position too.
+  var run = prSettingsQueue.then(ensureLocale).then(fn);
+  prSettingsQueue = run.catch(function () {});
+  return run;
+}
+
+function enqueuePrCardAfterSettings(fn) {
+  // Snapshot the current tail of prSettingsQueue without chaining onto it so non-settings
+  // card clicks (e.g. pr:publish) stay ordered after earlier prset:* clicks without ever
+  // blocking prSettingsQueue or subsequent pr_follow_settings reads.
+  var priorSettings = prSettingsQueue;
+  var run = prCardAfterSettingsQueue
+    .then(function () { return priorSettings; })
+    .then(function () { return enqueuePr(fn); });
+  prCardAfterSettingsQueue = run.catch(function () {});
   return run;
 }
 
@@ -3833,6 +3859,32 @@ async function findPrCardByAnchor(anchorId) {
     }
   }
   return { card: null, status: scan.readFailed || scan.truncated ? 'error' : 'missing' };
+}
+
+/** Read-only direct card lookup (and single alias hop) without mutating prCardFileCache or scanning pr-cards/. */
+async function lookupPrCardDirect(id, viaAlias) {
+  var r;
+  try {
+    r = await cindy.send({ type: 'fs-request', root: 'data', op: 'read', path: prCardPath(id) });
+  } catch (e) {
+    return { card: null, status: 'error' };
+  }
+  if (!r || !r.ok) {
+    return { card: null, status: r && r.errorCode === 'NOT_FOUND' ? 'missing' : 'error' };
+  }
+  var card;
+  try {
+    card = JSON.parse(r.content);
+  } catch (e) {
+    return { card: null, status: 'error' };
+  }
+  if (!card || card.id !== id) return { card: null, status: 'error' };
+  if (card.alias) {
+    return !viaAlias && PR_CARD_ID_RE.test(card.alias)
+      ? lookupPrCardDirect(card.alias, true)
+      : { card: null, status: 'error' };
+  }
+  return { card: card, status: 'ok' };
 }
 
 async function lookupPrCard(id, viaAlias) {
@@ -4660,7 +4712,7 @@ function enqueueKv(fn) {
 
 async function readPrSettings() {
   try {
-    return prSettingsFrom(await readKv());
+    return prSettingsFrom(await enqueueKv(readKv));
   } catch (e) {
     // Unreadable is not the same as "everything off": callers that hand settings to the agent must not use these.
     return Object.assign(prSettingsFrom(null), { unreadable: true });
@@ -4700,6 +4752,7 @@ async function writePrSettings(change) {
     }
     if (next.followModel) kv.prCard.followModel = next.followModel;
     if (next.lastFollowModel) kv.prCard.lastFollowModel = next.lastFollowModel;
+    prSettingsWriteSeq++;
     var r = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
     if (!r || r.ok === false) throw new Error('kv write failed');
     return next;
@@ -4938,11 +4991,12 @@ async function fetchViewerLogin(callId) {
 }
 
 async function setPrAutoFollow(enabled) {
-  if (typeof enabled !== 'boolean') return fail(t('required', { fields: 'auto_follow (boolean)' }));
-  return enqueuePr(async function () {
+  return enqueuePrSettings(async function () {
+    if (typeof enabled !== 'boolean') return fail(t('required', { fields: 'auto_follow (boolean)' }));
     return enqueueKv(async function () {
       var kv = await readKv(true);
       kv.prCard = Object.assign({}, kv.prCard, { autoFollow: enabled });
+      prSettingsWriteSeq++;
       var response = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
       if (!response || response.ok === false) throw new Error('kv write failed');
       return { ok: true, result: { settings: prSettingsForAgent(prSettingsFrom(kv), enabled) } };
@@ -9600,6 +9654,67 @@ async function applyScopedResetAll(card, settings, scope, msg) {
   return { settings: settings };
 }
 
+/**
+ * Card actions that belong to the PR settings / scope / auto-merge control flow.
+ * Grouping all prset:* (including prset:scope:* and prset:autoMergeCancel) plus
+ * legacy pr:auto-merge-on/off on prSettingsQueue -> prQueue preserves strict FIFO
+ * ordering between scope switches and scope-dependent mutations.
+ */
+function isPrSettingsCardAction(actionId) {
+  var action = String(actionId || '');
+  return action.indexOf('prset:') === 0 ||
+    action === 'pr:auto-merge-on' ||
+    action === 'pr:auto-merge-off';
+}
+
+/**
+ * Revoke the computer-wide CI repush permission on the control-plane queue immediately
+ * (unblocked by in-flight pr_card network fetches), then serialize card-file redraw on prQueue
+ * so concurrent pr_card updates are never clobbered.
+ */
+async function prCiRetryOffAction(msg) {
+  var id = String(msg.callId || '');
+  if (!PR_CARD_ID_RE.test(id)) return;
+  var stage2 = null;
+  await enqueuePrSettings(async function () {
+    var direct = await lookupPrCardDirect(id);
+    if (!direct.card) {
+      // Missing alias, pruned card, or transient read race during concurrent save:
+      // fall back to full serialized lookup/revocation on prQueue (DAG: prSettingsQueue -> prQueue).
+      await enqueuePr(function () { return prCardAction(msg); });
+      return;
+    }
+    if (direct.card.sessionId && direct.card.sessionId !== msg.sessionId) return;
+    var prevNote = direct.card.note || null;
+    var writeFailed = false;
+    try { await writePrSettings(function (next) { next.ciRetryRepush = false; }); }
+    catch (e) { writeFailed = true; }
+    var settledSettings = await readPrSettings();
+    var settledSeq = prSettingsWriteSeq;
+    // Reserve the card-plane save/redraw BEFORE releasing prSettingsQueue so later
+    // card actions stay ordered after it, while letting pr_follow_settings proceed immediately.
+    stage2 = enqueuePr(async function () {
+      var freshLookup = await lookupPrCard(id);
+      var card = freshLookup.card;
+      if (!card) {
+        await notifyPrCardUnavailable(msg, freshLookup.status);
+        return;
+      }
+      if (card.sessionId && card.sessionId !== msg.sessionId) return;
+      if (freshLookup.missingAlias) await repairPrCardAlias(id, card.id);
+      if (writeFailed) {
+        card.note = t('prSettingFailed');
+      } else if ((card.note || null) === prevNote) {
+        card.note = null;
+      }
+      var renderSettings = prSettingsWriteSeq === settledSeq ? settledSettings : await readPrSettings();
+      await savePrCard(card);
+      await sendPrCard(card, renderSettings, null);
+    });
+  });
+  if (stage2) await stage2;
+}
+
 async function prCardAction(msg) {
   var id = String(msg.callId || '');
   if (!PR_CARD_ID_RE.test(id)) return;
@@ -10091,8 +10206,8 @@ async function prCardAction(msg) {
 }
 
 async function applySettingsPageUpdate(m) {
-  return enqueuePr(async function () {
-    await ensureLocale();
+  var scheduleSync = null;
+  var outcome = await enqueuePrSettings(async function () {
     var op = m.op || 'set';
     var scope = m.scope || 'global';
     var key = m.key;
@@ -10120,7 +10235,9 @@ async function applySettingsPageUpdate(m) {
         if (hadAm) await restoreRepoReadyPolicy(repo, settings).catch(function () {});
         return { ok: false, message: t('prSettingFailed') };
       }
-      if (hadRepoModelReset) await syncLiveFollowModelSchedules(null, nextAfterReset, { repo: rk });
+      if (hadRepoModelReset) {
+        scheduleSync = enqueuePr(function () { return syncLiveFollowModelSchedules(null, nextAfterReset, { repo: rk }); });
+      }
       return { ok: true, settings: nextAfterReset };
     }
 
@@ -10145,7 +10262,9 @@ async function applySettingsPageUpdate(m) {
         if (storageKey === 'autoMerge') await restoreRepoReadyPolicy(repo, settings).catch(function () {});
         return { ok: false, message: t('prSettingFailed') };
       }
-      if (storageKey === 'followModel') await syncLiveFollowModelSchedules(null, nextAfterKey, { repo: rk2 });
+      if (storageKey === 'followModel') {
+        scheduleSync = enqueuePr(function () { return syncLiveFollowModelSchedules(null, nextAfterKey, { repo: rk2 }); });
+      }
       return { ok: true, settings: nextAfterKey };
     }
 
@@ -10198,7 +10317,7 @@ async function applySettingsPageUpdate(m) {
           next.followModel = gm;
           if (gm) next.lastFollowModel = gm;
         });
-        await syncLiveFollowModelSchedules(null, savedGm);
+        scheduleSync = enqueuePr(function () { return syncLiveFollowModelSchedules(null, savedGm); });
         return { ok: true, settings: savedGm };
       }
       if (!PR_BOOL_SETTING_KEY_SET[key]) return { ok: false, message: t('prSettingFailed') };
@@ -10273,7 +10392,7 @@ async function applySettingsPageUpdate(m) {
           setRepoOverrideKey(next, rKey, 'followModel', rm);
           if (rm) next.lastFollowModel = rm;
         });
-        await syncLiveFollowModelSchedules(null, savedRm, { repo: rKey });
+        scheduleSync = enqueuePr(function () { return syncLiveFollowModelSchedules(null, savedRm, { repo: rKey }); });
         return { ok: true, settings: savedRm };
       }
       if (!PR_BOOL_SETTING_KEY_SET[key]) return { ok: false, message: t('prSettingFailed') };
@@ -10285,6 +10404,8 @@ async function applySettingsPageUpdate(m) {
 
     return { ok: false, message: t('prSettingFailed') };
   });
+  if (scheduleSync) await scheduleSync;
+  return outcome;
 }
 
 async function pickSettingsPageFollowModel(m) {
@@ -13100,11 +13221,18 @@ cindy.onHostMessage(async function (msg) {
   }
   if (msg && msg.type === 'event' && msg.name === 'card-action') {
     try {
-      if (String(msg.actionId).startsWith('actions:')) {
+      var cardActionId = String(msg.actionId || '');
+      if (cardActionId.startsWith('actions:')) {
         await ensureLocale();
         await enqueueActions(function () { return actionsCardAction(msg); });
+      } else if (cardActionId === 'prset:ciRetry:off') {
+        await prCiRetryOffAction(msg);
+      } else if (isPrSettingsCardAction(cardActionId)) {
+        await enqueuePrSettings(function () {
+          return enqueuePr(function () { return prCardAction(msg); });
+        });
       } else {
-        await enqueuePr(function () { return prCardAction(msg); });
+        await enqueuePrCardAfterSettings(function () { return prCardAction(msg); });
       }
     } catch (e) {
       // 点击没有回执通道;卡片保持上一版,宿主的「运行中」由超时兜底收口。
@@ -13113,7 +13241,7 @@ cindy.onHostMessage(async function (msg) {
   }
   if (!msg || msg.type !== 'tool-call') return;
   try {
-    if (msg.tool !== 'pr_follow_settings' && msg.tool !== 'pr_card') await ensureLocale();
+    if (msg.tool !== 'pr_follow_settings' && msg.tool !== 'set_pr_follow_settings' && msg.tool !== 'pr_card') await ensureLocale();
     var r;
     if (msg.tool === 'list_tools') {
       r = listTools(msg.args || {});
@@ -13122,7 +13250,7 @@ cindy.onHostMessage(async function (msg) {
     } else if (msg.tool === 'set_pr_follow_settings') {
       r = await setPrAutoFollow((msg.args || {}).auto_follow);
     } else if (msg.tool === 'pr_follow_settings') {
-      var settings = await enqueuePr(readPrSettings);
+      var settings = await enqueuePrSettings(readPrSettings);
       r = settings.unreadable
         ? fail(t('prSettingsReadFailed'))
         : { ok: true, result: { settings: prSettingsForAgent(settings, settings.autoFollow) } };
