@@ -26,16 +26,19 @@ async function prepareCopy({runDir,workspace,candidate,expectedHashes,record,rea
   }
  }
  await directories();
- for(const [name,hash]of Object.entries(hashes)){
-  if(actual[name]===hash)continue;
-  const target=await within(workspace,name);await fs.mkdir(path.dirname(target),{recursive:true});
-  const tmp=path.join(runDir,'candidate-'+crypto.randomUUID()+'.tmp');
-  try{
-   await fs.cp(path.join(candidate,name),tmp,{errorOnExist:true,force:false});
-   // Publishing a whole file keeps a killed copy out of the answer workspace.
-   try{await link(tmp,target);}catch(e){if(e.code!=='EEXIST')throw e;if((await files(workspace))[name]!==hash)throw Error('作答目录已有修改或未知文件，保留现场，不自动覆盖。');}
-  }finally{await fs.unlink(tmp).catch(()=>{});}
- }
+ let staging;
+ try{
+  for(const [name,hash]of Object.entries(hashes)){
+   if(actual[name]===hash)continue;
+   const target=await within(workspace,name);await fs.mkdir(path.dirname(target),{recursive:true});
+   staging??=await fs.mkdtemp(path.join(path.dirname(workspace),'.eval-candidate-'));
+   const tmp=path.join(staging,crypto.randomUUID());
+   try{
+    await fs.cp(path.join(candidate,name),tmp,{errorOnExist:true,force:false});
+    try{await link(tmp,target);}catch(e){if(e.code!=='EEXIST')throw e;if((await files(workspace))[name]!==hash)throw Error('作答目录已有修改或未知文件，保留现场，不自动覆盖。');}
+   }finally{await fs.unlink(tmp).catch(()=>{});}
+  }
+ }finally{if(staging)await fs.rm(staging,{recursive:true,force:true}).catch(()=>{});}
  if(JSON.stringify(await files(workspace))!==JSON.stringify(hashes))throw Error('作答目录已有修改或未知文件，保留现场，不自动覆盖。');
  try{await write(path.join(runDir,'run.json'),plan.record);}catch(e){if(e.code!=='EEXIST')throw e;let old;try{old=await read(path.join(runDir,'run.json'));}catch{throw e;}if(JSON.stringify(old)!==JSON.stringify(plan.record))throw e;}
  return plan.record;
