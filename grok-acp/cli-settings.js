@@ -20,6 +20,7 @@ window.createCliMaintenance = function (channel, refresh, refreshId, onBusyChang
     'zh-CN': {
       install: '从官方安装', check: '检测 CLI 版本和更新', update: '更新到 {version}', installing: '正在安装…',
       updating: '正在更新…', checking: '正在检查更新…', installed: '已安装 {version}',
+      reinstall: '从官方重装', reinstalling: '正在重装…',
       current: '已是最新版本', newer: '官方版本 {version} 可用', unknown: '官方版本 {version}，无法比较本机版本。',
       missing: '本机尚未安装。', source: '无法连接官方发布源，请稍后重试。',
       'package-too-large': '安装包超过 512 MiB 的下载上限。',
@@ -43,6 +44,7 @@ window.createCliMaintenance = function (channel, refresh, refreshId, onBusyChang
     en: {
       install: 'Install from official source', check: 'Check CLI version and updates', update: 'Update to {version}', installing: 'Installing…',
       updating: 'Updating…', checking: 'Checking for updates…', installed: 'Installed {version}',
+      reinstall: 'Reinstall from official source', reinstalling: 'Reinstalling…',
       current: 'Up to date', newer: 'Official version {version} is available', unknown: 'Official version: {version}. Could not compare the installed version.',
       missing: 'Not installed on this computer.', source: 'Could not reach the official release source. Try again.',
       'package-too-large': 'The package exceeds the 512 MiB download limit.',
@@ -66,6 +68,7 @@ window.createCliMaintenance = function (channel, refresh, refreshId, onBusyChang
     ja: {
       install: '公式からインストール', check: 'CLI のバージョンと更新を確認', update: '{version} に更新', installing: 'インストール中…',
       updating: '更新中…', checking: '更新を確認中…', installed: '{version} をインストールしました',
+      reinstall: '公式から再インストール', reinstalling: '再インストール中…',
       current: '最新バージョンです', newer: '公式バージョン {version} が利用可能です', unknown: '公式バージョン {version}。ローカル版と比較できませんでした。',
       missing: 'このコンピューターにはまだインストールされていません。', source: '公式リリース元に接続できませんでした。再試行してください。',
       'package-too-large': 'パッケージが 512 MiB の上限を超えています。',
@@ -89,6 +92,7 @@ window.createCliMaintenance = function (channel, refresh, refreshId, onBusyChang
     ko: {
       install: '공식 소스에서 설치', check: 'CLI 버전 및 업데이트 확인', update: '{version}(으)로 업데이트', installing: '설치 중…',
       updating: '업데이트 중…', checking: '업데이트 확인 중…', installed: '{version} 설치 완료',
+      reinstall: '공식 소스에서 재설치', reinstalling: '재설치 중…',
       current: '최신 버전입니다', newer: '공식 버전 {version} 사용 가능', unknown: '공식 버전 {version}. 설치된 버전과 비교할 수 없습니다.',
       missing: '이 컴퓨터에 아직 설치되지 않았습니다.', source: '공식 배포 소스에 연결할 수 없습니다. 다시 시도하세요.',
       'package-too-large': '패키지가 512 MiB 다운로드 한도를 초과합니다.',
@@ -110,6 +114,7 @@ window.createCliMaintenance = function (channel, refresh, refreshId, onBusyChang
       log: '설치 로그', logCount: '설치 로그({count}줄)', logRecent: '설치 로그(최근 {count}줄)',
     },
   };
+  const busyLabels = { install: 'installing', check: 'checking', update: 'updating', reinstall: 'reinstalling' };
 
   let local = null;
   let locale = 'en';
@@ -176,7 +181,7 @@ window.createCliMaintenance = function (channel, refresh, refreshId, onBusyChang
     if (live) {
       const elapsed = live.elapsedMs + (Date.now() - progressAt);
       const stepName = text.steps[live.step];
-      meter.step.textContent = !stepName ? text[{ install: 'installing', update: 'updating' }[live.action]] :
+      meter.step.textContent = !stepName ? text[busyLabels[live.action]] :
         live.index && live.count ? fill(text.stepOf, { index: live.index, count: live.count, step: stepName }) : stepName;
       const sized = live.loaded !== undefined && live.total > 0;
       const percent = sized ? Math.min(99, Math.floor((live.loaded / live.total) * 100)) : null;
@@ -215,9 +220,11 @@ window.createCliMaintenance = function (channel, refresh, refreshId, onBusyChang
     const isChosen = local?.source === 'chosen';
     const missing = !isChosen && (local?.reason === 'not-installed' || (!local && result?.state === 'missing'));
     const broken = !isChosen && local?.reason === 'not-runnable';
-    const next = (missing || broken) ? 'install' : !isChosen && ['newer', 'unknown'].includes(result?.state) ? 'update' : 'check';
-    const key = pending ? { install: 'installing', check: 'checking', update: 'updating' }[pending.action] :
-      result?.error || result?.state;
+    let next = 'check';
+    if (missing || broken) next = 'install';
+    else if (!isChosen && ['newer', 'unknown'].includes(result?.state)) next = 'update';
+    else if (!isChosen && local?.available) next = 'reinstall';
+    const key = pending ? busyLabels[pending.action] : result?.error || result?.state;
     const offer = !detecting && !pending && next !== 'check';
     const message = (pending ? text[key] : key === 'missing' || key === 'newer' || ((missing || broken) && !result?.error) ? '' : text[key] || '').replace('{version}', result?.version || '');
     action.dataset.action = next;

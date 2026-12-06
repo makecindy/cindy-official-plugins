@@ -138,6 +138,16 @@ test('cli-installer downloads gzipped official Grok CLI, verifies x-goog-hash MD
   assert.equal((await retention.installIds(managedRoot)).length, 2);
   await retention.pruneRetired(managedRoot, async () => '22222222-2222-4222-8222-222222222222');
   assert.equal((await retention.installIds(managedRoot)).length, 1);
+
+  assert.deepEqual(await maintain({ action: 'install' }), { version: '1.0.105', state: 'current' });
+  assert.deepEqual(await maintain({ action: 'reinstall' }), { version: '1.0.105', state: 'installed' });
+  const reinstalled = await resolveGrok.detectGrok({ env, platform: 'darwin' });
+  assert.equal(reinstalled.source, 'managed');
+  assert.equal(reinstalled.version, '1.0.105');
+  assert.notEqual(reinstalled.path, upgraded.path);
+  activeVersion = '1.0.104';
+  assert.deepEqual(await maintain({ action: 'reinstall' }), { version: '1.0.105', state: 'current' });
+  assert.equal((await resolveGrok.detectGrok({ env, platform: 'darwin' })).path, reinstalled.path);
 });
 
 test('cli-installer falls back to GCS mirror, rejects tampered MD5 or untrusted redirect, and respects custom path', async (t) => {
@@ -210,6 +220,7 @@ test('cli-installer falls back to GCS mirror, rejects tampered MD5 or untrusted 
   fs.writeFileSync(customBin, fakeScript('1.0.90'), { mode: 0o755 });
   assert.equal((await resolveGrok.chooseGrok(customBin, { env, platform: 'darwin' })).ok, true);
   assert.deepEqual(await maintain({ action: 'install' }), { error: 'custom-path' });
+  assert.deepEqual(await maintain({ action: 'reinstall' }), { error: 'custom-path' });
 });
 
 test('main.js auto-installs once when Grok CLI is missing and streams live progress to cli-settings.js', async (t) => {
@@ -366,4 +377,14 @@ test('main.js auto-installs once when Grok CLI is missing and streams live progr
   const readyPub = published.find((p) => p.harnesses?.[0]?.available === true);
   assert.deepEqual(readyPub.harnesses[0].hostModelRouting, { protocols: ['openai-responses'] });
   assert.equal(maintenanceCalls.length, 1);
+
+  const action = element('cli-action');
+  assert.equal(action.hidden, false);
+  assert.equal(action.textContent, '从官方重装');
+  action.click();
+  assert.equal(element('cli-status').textContent, '正在重装…');
+  await waitFor(() => maintenanceCalls[1]?.action === 'reinstall' && refreshes === 2, 'same-version reinstall');
+  assert.equal(element('cli-status').textContent, '已安装 1.0.104');
+  render({ available: true, source: 'chosen', path: '/custom/grok', version: '1.0.104' }, 'zh-CN', false);
+  assert.equal(action.hidden, true);
 });

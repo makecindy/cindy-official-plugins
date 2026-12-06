@@ -235,7 +235,7 @@ function createMaintenance({ latest, installed, install, plan = noSteps }) {
   let pending;
   return function maintain(params, send = () => {}) {
     const action = params?.action;
-    if (!['check', 'install', 'update'].includes(action)) return { error: 'unsupported' };
+    if (!['check', 'install', 'update', 'reinstall'].includes(action)) return { error: 'unsupported' };
     if (pending) return { error: 'busy' };
     const op = typeof params.op === 'string' ? params.op.slice(0, 64) : undefined;
     const report = createReporter(data => send('cli-progress', { op, ...data }));
@@ -247,6 +247,7 @@ function createMaintenance({ latest, installed, install, plan = noSteps }) {
         report.step('resolve');
       }
       const current = await installed();
+      if (action === 'reinstall' && current.customPathConfigured) fail('custom-path');
       const release = await latest();
       if (!versionPattern.test(release.version)) fail('source');
       const comparison = compareVersions(release.version, current.version);
@@ -256,7 +257,7 @@ function createMaintenance({ latest, installed, install, plan = noSteps }) {
       }
       report.note('versions', { latest: release.version, ...(current.version ? { current: current.version } : {}) });
       if (comparison !== null && comparison < 0) return { version: current.version, state: 'current' };
-      if (comparison === 0 && current.runnable) return { version: current.version, state: 'current' };
+      if (action !== 'reinstall' && comparison === 0 && current.runnable) return { version: current.version, state: 'current' };
       if (action === 'update' && params.version !== release.version) {
         return { version: release.version, state: comparison === null ? 'unknown' : 'newer' };
       }

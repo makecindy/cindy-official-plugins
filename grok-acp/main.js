@@ -19,7 +19,7 @@
  *   main -> { type: 'path-ack', reqId }
  *   main -> { type: 'path-result', reqId, result, snapshot? }
  *   page -> { type: 'cli-state-request' }
- *   page -> { type: 'cli-maintenance', reqId, action: 'check' | 'install' | 'update', version? }
+ *   page -> { type: 'cli-maintenance', reqId, action: 'check' | 'install' | 'update' | 'reinstall', version? }
  *   main -> { type: 'cli-state', active?, reqId?, action?, result?, progress? }
  */
 (function () {
@@ -327,7 +327,7 @@
     }
     if (!data || data.type !== 'cli-maintenance') return false;
     if (typeof data.reqId !== 'string' || data.reqId.length > 64 ||
-        ['check', 'install', 'update'].indexOf(data.action) === -1) {
+        ['check', 'install', 'update', 'reinstall'].indexOf(data.action) === -1) {
       return true;
     }
     var version = typeof data.version === 'string' ? data.version.slice(0, 64) : undefined;
