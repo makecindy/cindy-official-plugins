@@ -13,6 +13,7 @@ import {
   matchAutoMergePolicy,
   parseEnqueueGraphQLResponse,
   readAutoMergePolicy,
+  resolveReadyActionPolicy,
   revokePrAutoMergePolicy,
   shouldBypassProbeForAutoMerge,
   verifyLivePrMergeTarget,
@@ -1077,6 +1078,427 @@ test('runGate handles zero-token auto-enqueued, persistent auto-merge-ineligible
     assert.equal(settleMergeCalls, 1, 'auto-merges once quiet settle window elapses without waiting 20m');
     assert.equal(s2.code, 0);
     assert.match(s2.stdout, /auto-merged/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('3-way readyAction policy cascades pr > repo > global, stays fail-closed for merge, and persists silent ops', () => {
+  const dir = makeTempDir('cindy-pr-ready-policy-');
+  try {
+    const readyPrev = { verdict: 'READY', headOid: SHA_A };
+    const target = { repo: 'octo/repo', number: 12, viewer: 'dash', baseRefName: 'main' };
+
+    // Default when empty is notify.
+    assert.deepEqual(
+      resolveReadyActionPolicy(readAutoMergePolicy(dir), target),
+      { action: 'notify', scope: 'default', entry: null },
+    );
+
+    // silent-global persists with enabled=false so older readers fail closed and never auto-merge.
+    followNode.updateAutoMergePolicyFile({ op: 'silent-global', authorizedAt: 1000 }, dir);
+    let policy = readAutoMergePolicy(dir);
+    assert.equal(policy.global.enabled, false);
+    assert.equal(policy.global.readyAction, 'silent');
+    assert.equal(resolveReadyActionPolicy(policy, target).action, 'silent');
+    assert.equal(resolveReadyActionPolicy(policy, target).scope, 'global');
+    assert.equal(matchAutoMergePolicy(policy, target), null);
+    assert.equal(shouldBypassProbeForAutoMerge(readyPrev, policy, { repo: 'octo/repo', number: 12 }), false);
+
+    // Repo notify (deny-repo) overrides global silent.
+    followNode.updateAutoMergePolicyFile({ op: 'deny-repo', repo: 'octo/repo', authorizedAt: 2000 }, dir);
+    policy = readAutoMergePolicy(dir);
+    assert.equal(resolveReadyActionPolicy(policy, target).action, 'notify');
+    assert.equal(resolveReadyActionPolicy(policy, target).scope, 'repo');
+    assert.equal(resolveReadyActionPolicy(policy, { ...target, repo: 'octo/other' }).action, 'silent');
+
+    // Per-PR silent (silent-pr) overrides repo notify.
+    followNode.updateAutoMergePolicyFile({ op: 'silent-pr', repo: 'octo/repo', number: 12, authorizedAt: 3000 }, dir);
+    policy = readAutoMergePolicy(dir);
+    assert.equal(resolveReadyActionPolicy(policy, target).action, 'silent');
+    assert.equal(resolveReadyActionPolicy(policy, target).scope, 'pr');
+    assert.equal(resolveReadyActionPolicy(policy, { ...target, number: 13 }).action, 'notify');
+
+    // Explicit per-PR merge that fails actor or base check fails closed to notify (never falls through to inherited silent).
+    followNode.updateAutoMergePolicyFile({ op: 'silent-repo', repo: 'octo/repo', authorizedAt: 3500 }, dir);
+    followNode.updateAutoMergePolicyFile(
+      { op: 'set-pr', repo: 'octo/repo', number: 12, actor: 'dash', base: 'main', authorizedAt: 4000 },
+      dir,
+    );
+    policy = readAutoMergePolicy(dir);
+    assert.equal(resolveReadyActionPolicy(policy, target).action, 'merge');
+    assert.equal(shouldBypassProbeForAutoMerge(readyPrev, policy, { repo: 'octo/repo', number: 12 }), true);
+    assert.equal(shouldBypassProbeForAutoMerge(readyPrev, policy, { repo: 'octo/repo', number: 13 }), false);
+    assert.equal(resolveReadyActionPolicy(policy, { ...target, viewer: 'other' }).action, 'notify');
+    assert.equal(resolveReadyActionPolicy(policy, { ...target, baseRefName: 'release' }).action, 'notify');
+    assert.equal(resolveReadyActionPolicy(policy, { ...target, number: 13 }).action, 'silent');
+
+    // Malformed entries missing explicit enabled: true must fail closed in matchAutoMergePolicy & shouldBypassProbeForAutoMerge.
+    const malformedPolicy = {
+      version: 1,
+      prs: { 'octo/repo#12': { repo: 'octo/repo', number: 12, actor: 'dash', base: 'main' } },
+      repos: { 'octo/repo': { repo: 'octo/repo', actor: 'dash' } },
+    };
+    assert.equal(matchAutoMergePolicy(malformedPolicy, target), null);
+    assert.equal(shouldBypassProbeForAutoMerge(readyPrev, malformedPolicy, { repo: 'octo/repo', number: 12 }), false);
+
+    // Legacy policy entries without readyAction still resolve cleanly.
+    const legacyPolicy = {
+      version: 1,
+      global: { enabled: true, actor: 'dash', authorizedAt: 1 },
+      repos: { 'octo/optout': { repo: 'octo/optout', enabled: false } },
+      prs: { 'octo/repo#99': { repo: 'octo/repo', number: 99, enabled: false } },
+    };
+    assert.equal(resolveReadyActionPolicy(legacyPolicy, { ...target, number: 1 }).action, 'merge');
+    assert.equal(resolveReadyActionPolicy(legacyPolicy, { ...target, repo: 'octo/optout' }).action, 'notify');
+    assert.equal(resolveReadyActionPolicy(legacyPolicy, { ...target, number: 99 }).action, 'notify');
+
+    // Clearing all silent entries returns canonical empty shape.
+    followNode.updateAutoMergePolicyFile({ op: 'clear-pr', repo: 'octo/repo', number: 12 }, dir);
+    followNode.updateAutoMergePolicyFile({ op: 'clear-repo', repo: 'octo/repo' }, dir);
+    followNode.updateAutoMergePolicyFile({ op: 'clear-global' }, dir);
+    assert.deepEqual(readAutoMergePolicy(dir), { version: 1, prs: {}, repos: {} });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runGate when_ready=silent absorbs pure readiness/approvals with zero model wakes while waking on failures, comments, cleanup, and terminal states', async () => {
+  const dir = makeTempDir('cindy-pr-ready-silent-');
+  const fakeSnapPath = path.join(dir, 'snap.mjs');
+  fs.writeFileSync(fakeSnapPath, '// dummy\n', 'utf8');
+  try {
+    followNode.updateAutoMergePolicyFile({ op: 'silent-repo', repo: 'octo/silent-repo', authorizedAt: 1000 }, dir);
+    const prUrl = 'https://github.com/octo/silent-repo/pull/7';
+    const T0 = Date.UTC(2026, 10, 28, 12, 0, 0);
+    let currentSnap = makeReadySnapshot({
+      repo: 'octo/silent-repo',
+      number: 7,
+      url: prUrl,
+      createdAt: new Date(T0 - 60 * 60_000).toISOString(),
+    });
+    let mergeCalls = 0;
+    const invoke = (nowMs, extraArgs = []) => {
+      let stdout = '';
+      return runGate([prUrl, '--snapshot', fakeSnapPath, '--state-dir', dir, '--no-pacing', ...extraArgs], {
+        now: () => nowMs,
+        runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(currentSnap), stderr: '' }),
+        runProbe: async () => ({ code: 0, stdout: '{}', stderr: '' }),
+        readTrigger: async () => null,
+        runAutoMerge: async () => {
+          mergeCalls++;
+          return { outcome: 'merged', sha: SHA_A, method: 'squash', scope: 'repo' };
+        },
+        out: (s) => { stdout += s; },
+        err: () => {},
+      }).then((code) => ({ code, stdout }));
+    };
+
+    // 1. Initial READY PR with checks-passed is absorbed silently (exit 2, reason=ready-silent, zero auto-merge calls).
+    const r1 = await invoke(T0);
+    assert.equal(r1.code, 2);
+    assert.equal(mergeCalls, 0);
+    assert.match(r1.stdout, /reason=ready-silent/);
+    let st = JSON.parse(fs.readFileSync(stateFilePath(dir, 'octo/silent-repo', 7), 'utf8'));
+    assert.equal(st.watch.passed, true);
+    assert.equal(st.lastResult.readyAction, 'silent');
+
+    // 2. Bare approval review is absorbed silently and does not consume comment wake limit.
+    currentSnap = makeReadySnapshot({
+      ...currentSnap,
+      reviews: [
+        { id: 'rev-ok', author: 'alice', authorIsBot: false, state: 'APPROVED', body: '', commitOid: SHA_A, submittedAt: new Date(T0 + 60_000).toISOString() },
+      ],
+    });
+    const r2 = await invoke(T0 + 120_000);
+    assert.equal(r2.code, 2);
+    assert.match(r2.stdout, /reason=ready-silent/);
+    st = JSON.parse(fs.readFileSync(stateFilePath(dir, 'octo/silent-repo', 7), 'utf8'));
+    assert.equal(st.watch.wakes, 0);
+
+    // 3. Outdated unresolved review thread cleanup still wakes once (and carries when_ready=silent guidance).
+    currentSnap = makeReadySnapshot({
+      ...currentSnap,
+      reviewThreads: {
+        ...currentSnap.reviewThreads,
+        outdatedUnresolvedCount: 1,
+        rawUnresolvedCount: 1,
+      },
+      cleanup: {
+        outdatedUnresolvedThreads: [{ id: 'TH_OLD_1', path: 'src/a.js', lastAuthor: 'bot', url: 'https://github.com/octo/silent-repo/pull/7#discussion_r1' }],
+      },
+    });
+    const rCleanup = await invoke(T0 + 180_000);
+    assert.equal(rCleanup.code, 0);
+    assert.match(rCleanup.stdout, /reason=outdated-thread-cleanup/);
+    assert.match(rCleanup.stdout, /when_ready=silent/);
+
+    // 4. Substantive human comment wakes normally and carries when_ready=silent.
+    currentSnap = makeReadySnapshot({
+      ...currentSnap,
+      cleanup: { outdatedUnresolvedThreads: [] },
+      comments: [
+        { id: 'c-1', author: 'bob', authorIsBot: false, body: 'Please rename this variable before merging.', createdAt: new Date(T0 + 240_000).toISOString(), updatedAt: new Date(T0 + 240_000).toISOString() },
+      ],
+    });
+    const rComment = await invoke(T0 + 300_000);
+    assert.equal(rComment.code, 0);
+    assert.match(rComment.stdout, /events=\[remarks\]/);
+    assert.match(rComment.stdout, /when_ready=silent/);
+    await invoke(T0 + 305_000, ['--ack']);
+
+    // 5. Check failure on a new head wakes normally; --resume followed by recovery back to READY absorbs silently.
+    currentSnap = makeReadySnapshot({
+      repo: 'octo/silent-repo',
+      number: 7,
+      url: prUrl,
+      latestCommitOid: SHA_B,
+      verdict: 'NEEDS_WORK',
+      blockers: ['ci_failing'],
+      checksSummary: {
+        total: 2, totalCount: 2, passed: 1, pending: 0, failed: 1, actionRequired: 0,
+        unavailable: false, truncated: false, pendingRuns: [], failingRuns: ['test'], actionRequiredRuns: [],
+      },
+      checks: [
+        { name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS', required: true },
+        { name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', required: true },
+      ],
+    });
+    const rFail = await invoke(T0 + 360_000);
+    assert.equal(rFail.code, 0);
+    assert.match(rFail.stdout, /events=\[checks-failed\]/);
+    const rResume = await invoke(T0 + 365_000, ['--resume', 'reran flaky CI']);
+    assert.equal(rResume.code, 0);
+
+    // Back to green READY on SHA_B -> absorbed silently!
+    currentSnap = makeReadySnapshot({
+      repo: 'octo/silent-repo',
+      number: 7,
+      url: prUrl,
+      latestCommitOid: SHA_B,
+    });
+    const rRecovered = await invoke(T0 + 420_000);
+    assert.equal(rRecovered.code, 2);
+    assert.match(rRecovered.stdout, /reason=ready-silent/);
+
+    // 5b. Merge conflict and draft conversion still wake under readyAction=silent.
+    currentSnap = makeReadySnapshot({
+      ...currentSnap,
+      mergeable: false,
+      mergeStateStatus: 'DIRTY',
+      verdict: 'NEEDS_WORK',
+      blockers: ['merge_conflict'],
+    });
+    const rConflict = await invoke(T0 + 440_000);
+    assert.equal(rConflict.code, 0);
+    assert.match(rConflict.stdout, /events=\[conflicting\]/);
+    assert.match(rConflict.stdout, /when_ready=silent/);
+    await invoke(T0 + 445_000, ['--resume', 'resolved conflict']);
+    currentSnap = makeReadySnapshot({ ...currentSnap, mergeable: true, mergeStateStatus: 'CLEAN', verdict: 'READY', blockers: [] });
+    await invoke(T0 + 450_000);
+
+    currentSnap = makeReadySnapshot({ ...currentSnap, isDraft: true, verdict: 'DRAFT', blockers: ['draft'] });
+    const rDraft = await invoke(T0 + 460_000);
+    assert.equal(rDraft.code, 0);
+    assert.match(rDraft.stdout, /reason=draft-entered/);
+    await invoke(T0 + 465_000, ['--ack']);
+
+    // 6. Merged terminal state STILL wakes for cleanup (without non-terminal when_ready=silent hint).
+    currentSnap = makeReadySnapshot({
+      ...currentSnap,
+      isDraft: false,
+      state: 'MERGED',
+      merged: true,
+      closed: true,
+      verdict: 'MERGED',
+      blockers: [],
+    });
+    const rMerged = await invoke(T0 + 480_000);
+    assert.equal(rMerged.code, 0);
+    assert.match(rMerged.stdout, /reason=terminal \(merged/);
+    assert.doesNotMatch(rMerged.stdout, /when_ready=silent/);
+
+    // 6b. rules-recovered on READY and due wait on READY are absorbed as ready-silent (wait cleared).
+    const pr10Url = 'https://github.com/octo/silent-repo/pull/10';
+    let snap10 = makeReadySnapshot({
+      repo: 'octo/silent-repo',
+      number: 10,
+      url: pr10Url,
+      verdict: 'NOT_READY',
+      blockers: ['required_checks_unavailable'],
+      gate: { truncated: false, requiredChecksUnavailable: true },
+    });
+    const run10 = (nowMs, extra = []) => {
+      let stdout = '';
+      return runGate([pr10Url, '--snapshot', fakeSnapPath, '--state-dir', dir, '--no-pacing', ...extra], {
+        now: () => nowMs,
+        runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(snap10), stderr: '' }),
+        runProbe: async () => ({ code: 0, stdout: '{}', stderr: '' }),
+        readTrigger: async () => null,
+        out: (s) => { stdout += s; },
+        err: () => {},
+      }).then((code) => ({ code, stdout }));
+    };
+    const rOutage = await run10(T0 + 490_000);
+    assert.equal(rOutage.code, 0);
+    // Rules recover and PR is READY -> rules-recovered absorbed silently!
+    snap10 = makeReadySnapshot({ repo: 'octo/silent-repo', number: 10, url: pr10Url });
+    const rRulesBack = await run10(T0 + 495_000);
+    assert.equal(rRulesBack.code, 2);
+    assert.match(rRulesBack.stdout, /reason=ready-silent/);
+
+    // Due wait on a READY PR under silent is absorbed and cleared.
+    const st10Path = stateFilePath(dir, 'octo/silent-repo', 10);
+    const st10 = JSON.parse(fs.readFileSync(st10Path, 'utf8'));
+    st10.wait = {
+      kind: 'human',
+      reason: 'awaiting approval',
+      headSha: SHA_A,
+      createdAt: T0 + 495_000,
+      until: T0 + 496_000,
+      checks: [],
+      threads: [],
+      reviewDecision: null,
+      blockers: [],
+      threadStates: [],
+    };
+    fs.writeFileSync(st10Path, JSON.stringify(st10), 'utf8');
+    const rDueWait = await run10(T0 + 497_000);
+    assert.equal(rDueWait.code, 2);
+    assert.match(rDueWait.stdout, /reason=ready-silent/);
+    const st10After = JSON.parse(fs.readFileSync(st10Path, 'utf8'));
+    assert.equal(st10After.wait ?? null, null);
+
+    // 7. Per-PR notify override (deny-pr) breaks out of repo silent and wakes on checks-passed.
+    followNode.updateAutoMergePolicyFile({ op: 'deny-pr', repo: 'octo/silent-repo', number: 8, authorizedAt: 2000 }, dir);
+    const pr8Url = 'https://github.com/octo/silent-repo/pull/8';
+    const snap8 = makeReadySnapshot({ repo: 'octo/silent-repo', number: 8, url: pr8Url });
+    let out8 = '';
+    const code8 = await runGate([pr8Url, '--snapshot', fakeSnapPath, '--state-dir', dir, '--no-pacing'], {
+      now: () => T0 + 500_000,
+      runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(snap8), stderr: '' }),
+      runProbe: async () => ({ code: 0, stdout: '{}', stderr: '' }),
+      readTrigger: async () => null,
+      out: (s) => { out8 += s; },
+      err: () => {},
+    });
+    assert.equal(code8, 0);
+    assert.match(out8, /events=\[checks-passed\]/);
+    assert.doesNotMatch(out8, /when_ready=silent/);
+
+    // 8. Bot settling runs BEFORE ready-silent absorption on a new commit, then absorbs silently once bots finish.
+    const pr9Url = 'https://github.com/octo/silent-repo/pull/9';
+    const oldRevAt = new Date(T0 - 60 * 60_000).toISOString();
+    let snap9 = makeReadySnapshot({
+      repo: 'octo/silent-repo',
+      number: 9,
+      url: pr9Url,
+      latestCommitOid: SHA_A,
+      verdict: 'WAITING_CI',
+      blockers: ['pending_checks'],
+      checksSummary: {
+        total: 2, totalCount: 2, passed: 1, pending: 1, failed: 0, actionRequired: 0,
+        unavailable: false, truncated: false, pendingRuns: ['test'], failingRuns: [], actionRequiredRuns: [],
+      },
+      checks: [
+        { name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS', required: true },
+        { name: 'test', status: 'IN_PROGRESS', conclusion: null, required: true },
+      ],
+      reviews: [
+        { id: 'rev-bot', author: 'greptile-apps', authorIsBot: true, state: 'COMMENTED', body: 'ok', commitOid: SHA_A, submittedAt: oldRevAt },
+      ],
+    });
+    const run9 = (nowMs) => {
+      let stdout = '';
+      return runGate([pr9Url, '--snapshot', fakeSnapPath, '--state-dir', dir, '--no-pacing'], {
+        now: () => nowMs,
+        runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(snap9), stderr: '' }),
+        runProbe: async () => ({ code: 0, stdout: '{}', stderr: '' }),
+        readTrigger: async () => null,
+        out: (s) => { stdout += s; },
+        err: () => {},
+      }).then((code) => ({ code, stdout }));
+    };
+    await run9(T0 - 10 * 60_000);
+    snap9 = makeReadySnapshot({
+      repo: 'octo/silent-repo',
+      number: 9,
+      url: pr9Url,
+      latestCommitOid: SHA_B,
+      reviews: snap9.reviews,
+    });
+    const s9Wait = await run9(T0);
+    assert.equal(s9Wait.code, 2);
+    assert.match(s9Wait.stdout, /reason=settling/, 'bot settle window must hold before ready-silent absorbs');
+    // Once the bot answers with a bare approval on SHA_B, ready-silent absorbs it cleanly.
+    snap9 = makeReadySnapshot({
+      ...snap9,
+      reviews: [
+        ...snap9.reviews,
+        { id: 'rev-bot-b', author: 'greptile-apps', authorIsBot: true, state: 'APPROVED', body: '', commitOid: SHA_B, submittedAt: new Date(T0 + 60_000).toISOString() },
+      ],
+    });
+    const s9Silent = await run9(T0 + 120_000);
+    assert.equal(s9Silent.code, 2);
+    assert.match(s9Silent.stdout, /reason=ready-silent/);
+
+    // 9. WAITING_CI with mixed pending_checks + approval_required absorbs required checks-passed as ready-silent,
+    //    and a new commit resets prior comment wakes cleanly.
+    followNode.updateAutoMergePolicyFile({ op: 'silent-repo', repo: 'octo/silent-mixed-repo', authorizedAt: 2000 }, dir);
+    const pr11Url = 'https://github.com/octo/silent-mixed-repo/pull/11';
+    const snap11 = makeReadySnapshot({
+      repo: 'octo/silent-mixed-repo',
+      number: 11,
+      url: pr11Url,
+      latestCommitOid: SHA_B,
+      verdict: 'WAITING_CI',
+      blockers: ['pending_checks', 'approval_required'],
+      checksSummary: {
+        total: 2, totalCount: 2, passed: 1, pending: 1, failed: 0, actionRequired: 0,
+        unavailable: false, truncated: false, pendingRuns: ['optional-scan'], failingRuns: [], actionRequiredRuns: [],
+      },
+      checks: [
+        { name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS', required: true },
+        { name: 'optional-scan', status: 'IN_PROGRESS', conclusion: null, required: false },
+      ],
+    });
+    const st11Path = stateFilePath(dir, 'octo/silent-mixed-repo', 11);
+    fs.writeFileSync(st11Path, JSON.stringify({
+      version: 2,
+      headOid: SHA_A,
+      verdict: 'READY',
+      watch: {
+        headSha: SHA_A,
+        failedChecks: [],
+        passed: true,
+        passedChecks: ['build'],
+        owedChecks: [],
+        remarksThrough: new Date(T0).toISOString(),
+        remarkIds: [],
+        conflicting: false,
+        isDraft: false,
+        queueProblems: [],
+        wakes: 5,
+        checksAwaitedSince: null,
+        noChecksReminded: false,
+        everHadChecks: true,
+        baseSha: null,
+        inventoryRecoveryOwed: false,
+      },
+    }), 'utf8');
+    let out11 = '';
+    const code11 = await runGate([pr11Url, '--snapshot', fakeSnapPath, '--state-dir', dir, '--no-pacing'], {
+      now: () => T0 + 600_000,
+      runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(snap11), stderr: '' }),
+      runProbe: async () => ({ code: 0, stdout: '{}', stderr: '' }),
+      readTrigger: async () => null,
+      out: (s) => { out11 += s; },
+      err: () => {},
+    });
+    assert.equal(code11, 2);
+    assert.match(out11, /reason=ready-silent/);
+    const st11After = JSON.parse(fs.readFileSync(st11Path, 'utf8'));
+    assert.equal(st11After.watch.wakes, 0, 'new commit resets prior wakes even when absorbed as ready-silent');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

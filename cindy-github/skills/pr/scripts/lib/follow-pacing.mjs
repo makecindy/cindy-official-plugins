@@ -457,7 +457,7 @@ function isBareApprovalBody(body) {
 }
 
 /** An approval without actionable review feedback asks nothing of the agent; it joins the batch the bots complete. */
-const bareApproval = (remark) => String(remark.state ?? '').toUpperCase() === 'APPROVED'
+export const bareApproval = (remark) => String(remark.state ?? '').toUpperCase() === 'APPROVED'
   && isBareApprovalBody(remark.body);
 
 /** Events that wake the agent at once even while a round is settling. */

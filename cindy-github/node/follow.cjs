@@ -57,7 +57,12 @@ function readAutoMergePolicy(stateDir = defaultPrStateDir()) {
       prs: raw.prs && typeof raw.prs === 'object' && !Array.isArray(raw.prs) ? { ...raw.prs } : {},
       repos: raw.repos && typeof raw.repos === 'object' && !Array.isArray(raw.repos) ? { ...raw.repos } : {},
     };
-    if (raw.global && typeof raw.global === 'object' && !Array.isArray(raw.global) && raw.global.enabled === true) {
+    if (
+      raw.global &&
+      typeof raw.global === 'object' &&
+      !Array.isArray(raw.global) &&
+      (raw.global.enabled === true || raw.global.readyAction === 'silent')
+    ) {
       out.global = { ...raw.global };
     }
     return out;
@@ -101,7 +106,12 @@ function updateAutoMergePolicyFile(params, stateDir = defaultPrStateDir()) {
 
   if (op === 'set-global') {
     const actor = normalizeActor(params.actor);
-    policy.global = { enabled: true, actor, authorizedAt };
+    policy.global = { enabled: true, readyAction: 'merge', actor, authorizedAt };
+    writePolicyAtomic(autoMergePolicyPath(stateDir), policy);
+    return { ok: true, op };
+  }
+  if (op === 'silent-global') {
+    policy.global = { enabled: false, readyAction: 'silent', updatedAt: authorizedAt };
     writePolicyAtomic(autoMergePolicyPath(stateDir), policy);
     return { ok: true, op };
   }
@@ -125,6 +135,7 @@ function updateAutoMergePolicyFile(params, stateDir = defaultPrStateDir()) {
       repo,
       number,
       enabled: true,
+      readyAction: 'merge',
       actor,
       base,
       ...(method ? { method } : {}),
@@ -137,6 +148,17 @@ function updateAutoMergePolicyFile(params, stateDir = defaultPrStateDir()) {
       repo,
       number,
       enabled: false,
+      readyAction: 'notify',
+      updatedAt: authorizedAt,
+    };
+  } else if (op === 'silent-pr') {
+    const number = Number(params.number);
+    if (!Number.isInteger(number) || number <= 0) throw new Error('Invalid PR number');
+    policy.prs[`${repo}#${number}`] = {
+      repo,
+      number,
+      enabled: false,
+      readyAction: 'silent',
       updatedAt: authorizedAt,
     };
   } else if (op === 'clear-pr') {
@@ -145,9 +167,11 @@ function updateAutoMergePolicyFile(params, stateDir = defaultPrStateDir()) {
     delete policy.prs[`${repo}#${number}`];
   } else if (op === 'set-repo') {
     const actor = normalizeActor(params.actor);
-    policy.repos[repo] = { repo, enabled: true, actor, authorizedAt };
+    policy.repos[repo] = { repo, enabled: true, readyAction: 'merge', actor, authorizedAt };
   } else if (op === 'deny-repo') {
-    policy.repos[repo] = { repo, enabled: false, updatedAt: authorizedAt };
+    policy.repos[repo] = { repo, enabled: false, readyAction: 'notify', updatedAt: authorizedAt };
+  } else if (op === 'silent-repo') {
+    policy.repos[repo] = { repo, enabled: false, readyAction: 'silent', updatedAt: authorizedAt };
   } else if (op === 'clear-repo') {
     delete policy.repos[repo];
   } else {

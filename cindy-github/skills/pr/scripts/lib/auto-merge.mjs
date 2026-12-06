@@ -74,7 +74,12 @@ export function readAutoMergePolicy(stateDir) {
       prs: parsed.prs && typeof parsed.prs === 'object' && !Array.isArray(parsed.prs) ? parsed.prs : {},
       repos: parsed.repos && typeof parsed.repos === 'object' && !Array.isArray(parsed.repos) ? parsed.repos : {},
     };
-    if (parsed.global && typeof parsed.global === 'object' && !Array.isArray(parsed.global) && parsed.global.enabled === true) {
+    if (
+      parsed.global &&
+      typeof parsed.global === 'object' &&
+      !Array.isArray(parsed.global) &&
+      (parsed.global.enabled === true || parsed.global.readyAction === 'silent')
+    ) {
       out.global = parsed.global;
     }
     return out;
@@ -105,10 +110,97 @@ export function revokePrAutoMergePolicy(stateDir, { repo, number, authorizedAt, 
   return true;
 }
 
+function entryReadyAction(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+  if (entry.readyAction === 'silent') return 'silent';
+  if (entry.readyAction === 'notify') return 'notify';
+  if (entry.enabled === false) return 'notify';
+  if (entry.enabled === true) return 'merge';
+  return null;
+}
+
+/**
+ * Resolve the effective "when mergeable" action (`merge` | `notify` | `silent`)
+ * with 3-tier cascading priority: PR (`prs`) > Repo (`repos`) > Global (`global`) > `notify`.
+ * `merge` still requires matching verified GitHub viewer login (and base branch for per-PR);
+ * an explicit `merge` grant that fails verification fails closed to `notify` rather than
+ * falling back to an inherited `silent` policy.
+ */
+export function resolveReadyActionPolicy(policy, { repo, number, viewer, baseRefName }) {
+  if (!policy || typeof policy !== 'object') return { action: 'notify', scope: 'default', entry: null };
+  const repoKey = typeof repo === 'string' && REPO_RE.test(repo.trim()) ? repo.trim().toLowerCase() : '';
+  const actorKey = typeof viewer === 'string' ? viewer.trim().toLowerCase() : '';
+  const prNum = Number(number);
+  const base = typeof baseRefName === 'string' ? baseRefName.trim() : '';
+  if (!repoKey || !Number.isInteger(prNum) || prNum <= 0) {
+    return { action: 'notify', scope: 'default', entry: null };
+  }
+
+  const prEntry = policy.prs && policy.prs[`${repoKey}#${prNum}`];
+  const prAction = entryReadyAction(prEntry);
+  if (prAction) {
+    const samePr =
+      (!prEntry.repo || String(prEntry.repo).toLowerCase() === repoKey) &&
+      (prEntry.number === undefined || Number(prEntry.number) === prNum);
+    if (samePr) {
+      if (prAction === 'silent' || prAction === 'notify') {
+        return { action: prAction, scope: 'pr', entry: prEntry };
+      }
+      if (
+        prAction === 'merge' &&
+        String(prEntry.repo || '').toLowerCase() === repoKey &&
+        Number(prEntry.number) === prNum &&
+        actorKey &&
+        String(prEntry.actor || '').toLowerCase() === actorKey &&
+        base &&
+        String(prEntry.base || '') === base
+      ) {
+        return { action: 'merge', scope: 'pr', entry: prEntry };
+      }
+      return { action: 'notify', scope: 'default', entry: null };
+    }
+  }
+
+  const repoEntry = policy.repos && policy.repos[repoKey];
+  const repoAction = entryReadyAction(repoEntry);
+  if (repoAction) {
+    const sameRepo = !repoEntry.repo || String(repoEntry.repo).toLowerCase() === repoKey;
+    if (sameRepo) {
+      if (repoAction === 'silent' || repoAction === 'notify') {
+        return { action: repoAction, scope: 'repo', entry: repoEntry };
+      }
+      if (
+        repoAction === 'merge' &&
+        String(repoEntry.repo || '').toLowerCase() === repoKey &&
+        actorKey &&
+        String(repoEntry.actor || '').toLowerCase() === actorKey
+      ) {
+        return { action: 'merge', scope: 'repo', entry: repoEntry };
+      }
+      return { action: 'notify', scope: 'default', entry: null };
+    }
+  }
+
+  const globalEntry = policy.global;
+  const globalAction = entryReadyAction(globalEntry);
+  if (globalAction === 'silent') {
+    return { action: 'silent', scope: 'global', entry: globalEntry };
+  }
+  if (
+    globalAction === 'merge' &&
+    actorKey &&
+    String(globalEntry.actor || '').toLowerCase() === actorKey
+  ) {
+    return { action: 'merge', scope: 'global', entry: globalEntry };
+  }
+
+  return { action: 'notify', scope: 'default', entry: null };
+}
+
 /**
  * Match an explicit user auto-merge policy with 3-tier cascading priority:
  *   PR (`prs`) > Repo (`repos`) > Global (`global`).
- * Explicit `enabled: false` at a more specific tier blocks inherited tiers immediately.
+ * Explicit `enabled: false` (including `notify` and `silent`) at a more specific tier blocks inherited tiers immediately.
  * Requires matching verified GitHub viewer login; per-PR also binds the base branch.
  */
 export function matchAutoMergePolicy(policy, { repo, number, viewer, baseRefName }) {
@@ -121,8 +213,9 @@ export function matchAutoMergePolicy(policy, { repo, number, viewer, baseRefName
 
   const prEntry = policy.prs && policy.prs[`${repoKey}#${prNum}`];
   if (prEntry && typeof prEntry === 'object') {
-    if (prEntry.enabled === false) return null;
+    if (prEntry.enabled === false || prEntry.readyAction === 'silent' || prEntry.readyAction === 'notify') return null;
     if (
+      prEntry.enabled === true &&
       String(prEntry.repo || '').toLowerCase() === repoKey &&
       Number(prEntry.number) === prNum &&
       String(prEntry.actor || '').toLowerCase() === actorKey &&
@@ -134,8 +227,9 @@ export function matchAutoMergePolicy(policy, { repo, number, viewer, baseRefName
 
   const repoEntry = policy.repos && policy.repos[repoKey];
   if (repoEntry && typeof repoEntry === 'object') {
-    if (repoEntry.enabled === false) return null;
+    if (repoEntry.enabled === false || repoEntry.readyAction === 'silent' || repoEntry.readyAction === 'notify') return null;
     if (
+      repoEntry.enabled === true &&
       String(repoEntry.repo || '').toLowerCase() === repoKey &&
       String(repoEntry.actor || '').toLowerCase() === actorKey
     ) {
@@ -148,6 +242,8 @@ export function matchAutoMergePolicy(policy, { repo, number, viewer, baseRefName
     globalEntry &&
     typeof globalEntry === 'object' &&
     globalEntry.enabled === true &&
+    globalEntry.readyAction !== 'silent' &&
+    globalEntry.readyAction !== 'notify' &&
     String(globalEntry.actor || '').toLowerCase() === actorKey
   ) {
     return { scope: 'global', entry: globalEntry };
@@ -216,15 +312,20 @@ export function shouldBypassProbeForAutoMerge(previous, policy, { repo, number }
   const repoKey = String(repo || '').toLowerCase();
   const prEntry = policy?.prs && policy.prs[`${repoKey}#${number}`];
   if (prEntry && typeof prEntry === 'object') {
-    if (prEntry.enabled === false) return false;
-    return true;
+    if (prEntry.enabled === false || prEntry.readyAction === 'silent' || prEntry.readyAction === 'notify') return false;
+    return prEntry.enabled === true;
   }
   const repoEntry = policy?.repos && policy.repos[repoKey];
   if (repoEntry && typeof repoEntry === 'object') {
-    if (repoEntry.enabled === false) return false;
-    return true;
+    if (repoEntry.enabled === false || repoEntry.readyAction === 'silent' || repoEntry.readyAction === 'notify') return false;
+    return repoEntry.enabled === true;
   }
-  return Boolean(policy?.global && policy.global.enabled === true);
+  return Boolean(
+    policy?.global &&
+    policy.global.enabled === true &&
+    policy.global.readyAction !== 'silent' &&
+    policy.global.readyAction !== 'notify',
+  );
 }
 
 async function canBypassUpdateRulesets(owner, name, ruleNodes, runRestGet) {
