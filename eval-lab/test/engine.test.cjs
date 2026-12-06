@@ -201,3 +201,22 @@ test('run discovery ignores unrelated files and directories without changing the
   for(const name of ['.DS_Store','valid-file'])assert.equal(await fs.readFile(path.join(runs,name),'utf8'),'preserve');
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+test('coordinated answers are prepared inside the coordinator directory so Host can admit their Workers',async()=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'eval-coordinated-')),bank=path.join(root,'bank'),q=path.join(bank,'q'),lead=path.join(root,'lead'),{files}=require('../node/engine.cjs');
+ try{
+  await fs.mkdir(path.join(q,'candidate'),{recursive:true});await fs.writeFile(path.join(q,'candidate/TASK.md'),'scope');await fs.mkdir(lead);
+  await fs.writeFile(path.join(q,'question.json'),JSON.stringify({id:'fixture',revision:'v1',scoringVersion:'v1',title:'Fixture',groups:[{id:'core',weight:'1',mode:'all',items:['a']}]}));
+  await fs.writeFile(path.join(bank,'distribution.json'),JSON.stringify({format:'eval-lab-bank-v1',questions:[{key:'fixture@v1',path:'q',files:await files(q)}]}));
+  const p={root,bank,question:'fixture@v1',runId:'coordinated',model:'m',provider:'p',harness:'h',effort:'e',workspaceRoot:lead};
+  const first=await dispatch('prepare',p),realLead=await fs.realpath(lead);
+  assert.equal(first.workspace,path.join(realLead,'eval-runs','coordinated'));
+  assert.equal(await fs.readFile(path.join(first.workspace,'TASK.md'),'utf8'),'scope');
+  // The run record and grading state stay in the data root; only the answer copy moves.
+  assert.equal(JSON.parse(await fs.readFile(path.join(root,'eval-lab-data/runs/coordinated/run.json'),'utf8')).workspace,first.workspace);
+  assert.equal((await dispatch('prepare',p)).workspace,first.workspace);
+  await assert.rejects(dispatch('prepare',{...p,workspaceRoot:undefined}),/Run identity conflict/);
+  const alias=path.join(root,'alias');await fs.symlink(lead,alias);
+  await assert.rejects(dispatch('prepare',{...p,runId:'via-alias',workspaceRoot:alias}),/主任务目录/);
+  await assert.rejects(dispatch('prepare',{...p,runId:'relative',workspaceRoot:'lead'}),/主任务目录/);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});

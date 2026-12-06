@@ -99,7 +99,7 @@ async function advanceCoordinator(j){
    await evaluationPreflight();
    j.phase='preparing';await saveBatch(j);
    for(const item of j.items.filter(x=>!doneItem(x))){
-    if(!item.prepared){try{item.prepared=await node('prepare',{question:item.question,...item.config,batchId:j.id,runId:item.runId,executionChannel:'Orca Worker'});delete item.error;item.status='pending';}catch(e){if(isTransientReadError(e))throw e;item.status='blocked';item.error='作答准备失败：'+e.message;}await saveBatch(j);}
+    if(!item.prepared){try{item.prepared=await node('prepare',{question:item.question,...item.config,batchId:j.id,runId:item.runId,executionChannel:'Orca Worker',workspaceRoot:j.coordinator.workingDir});item.coordinatedWorkspace=true;delete item.error;item.status='pending';}catch(e){if(isTransientReadError(e))throw e;item.status='blocked';item.error='作答准备失败：'+e.message;}await saveBatch(j);}
    }
    if(!j.items.some(x=>!doneItem(x)&&x.prepared))throw Error('没有可开始的作答，请检查题包准备错误');
    j.plan=await node('coordinator_plan',{id:j.id,workspace:j.coordinator.workingDir,capacity:j.capacity,coordinatorUsage:j.coordinatorUsage,concurrency:j.concurrency??null,items:j.items.filter(x=>!doneItem(x)&&x.prepared).map(x=>({label:workerLabel(x.runId),runId:x.runId,config:x.config,workspace:x.prepared.workspace,prompt:x.prepared.prompt}))});
@@ -107,9 +107,12 @@ async function advanceCoordinator(j){
   }
   if(j.registeredPlan!==2){
    if(j.items.some(x=>x.prepared&&!x.prepared.authorizationScope))await evaluationPreflight();
-   for(const item of j.items.filter(x=>x.prepared&&!x.prepared.authorizationScope)){item.prepared=await node('prepare',{question:item.question,...item.config,batchId:j.id,runId:item.runId,executionChannel:'Orca Worker'});}
+   for(const item of j.items.filter(x=>x.prepared&&!x.prepared.authorizationScope)){item.prepared=await node('prepare',{question:item.question,...item.config,batchId:j.id,runId:item.runId,executionChannel:'Orca Worker',...(item.coordinatedWorkspace?{workspaceRoot:j.coordinator.workingDir}:{})});}
    if(!cindy.tasks.setTeamPlan)throw Error('请更新 Cindy 以使用带并发保护的评测');
-   await cindy.tasks.setTeamPlan({taskId:j.coordinator.taskId,plan:{concurrency:j.concurrency??null,task:j.plan.prompt,items:j.items.filter(x=>x.prepared&&(j.registeredPlan||!doneItem(x))).map(x=>({label:workerLabel(x.runId),workingDir:x.prepared.workspace,route:taskRoute(x.config),task:x.prepared.authorizationScope||x.prepared.prompt}))}});
+   // Host admits plugin Workers only inside the coordinator's directory; batches
+   // prepared by older versions kept answers in the data root and cannot register.
+   try{await cindy.tasks.setTeamPlan({taskId:j.coordinator.taskId,plan:{concurrency:j.concurrency??null,task:j.plan.prompt,items:j.items.filter(x=>x.prepared&&(j.registeredPlan||!doneItem(x))).map(x=>({label:workerLabel(x.runId),workingDir:x.prepared.workspace,route:taskRoute(x.config),task:x.prepared.authorizationScope||x.prepared.prompt}))}});}
+   catch(e){if(/outside the plugin task scope/.test(e?.message||''))throw Error('这批评测的作答目录不在评测主任务目录内（由旧版插件准备），Cindy 不允许派发。请停止本批后重新开始；本批尚未开始作答，已有成绩不受影响。');throw e;}
    j.registeredPlan=2;await saveBatch(j);
   }
   const team=await cindy.tasks.getTeam({taskId:j.coordinator.taskId});
