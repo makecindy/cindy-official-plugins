@@ -163,7 +163,15 @@ async function addRoute(route){
 }
 function openBrowser(){const d=$('#model-browser');d.open=true;renderBrowser();$('#model-search').focus();}
 bind('#add-model',async()=>{
- if(typeof window==='undefined'||typeof window.cindyUI?.pickModel!=='function'){openBrowser();return;}
+ if(typeof window.cindyUI?.pickModel!=='function'){
+  if(!state.canPickModel){openBrowser();return;}
+  const picked=await rpc('add_picked_model');
+  if(picked.cancelled)return;
+  addPick(picked.model,{effort:picked.model.defaultEffort});
+  await refresh();
+  message(tr('已加入待测模型：{name}',{name:picked.model.label}));
+  return;
+ }
  const {x,y,width,height}=$('#add-model').getBoundingClientRect();
  let picked=await window.cindyUI.pickModel({anchor:{x,y,width,height},allowRemote:false});
  if(!picked?.ok&&picked?.errorCode==='INVALID_REQUEST')picked=await window.cindyUI.pickModel({anchor:{x,y,width,height}});

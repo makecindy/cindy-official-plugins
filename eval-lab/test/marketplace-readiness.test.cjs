@@ -7,6 +7,19 @@ const standingsReport=require('../lib/standings-report.cjs');
 
 const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
 
+test('add-model uses the host picker for unlisted ACP models when the page picker is absent',async()=>{
+ const view=await fs.readFile(path.join(__dirname,'../view.js'),'utf8'),selected=[],requests=[];
+ const model={model:'acp-model',label:'ACP model',harness:'acp',provider:'acp-plugin:fixture',efforts:['default','high'],defaultEffort:'high'};
+ let click,refreshes=0,browses=0,cancelled=false;
+ const context={window:{},state:{canPickModel:true,models:[]},bind:(selector,handler)=>{assert.equal(selector,'#add-model');click=handler;},openBrowser:()=>{browses++;},
+  rpc:async(action,args={})=>{requests.push([action,Object.keys(args)]);return cancelled?{cancelled:true}:{ok:true,model};},
+  addPick:(entry,options)=>selected.push([entry,options.effort]),refresh:async()=>{refreshes++;},message(){},tr:text=>text};
+ vm.runInNewContext(view.slice(view.indexOf("bind('#add-model'"),view.indexOf('let prepCancelled=')),context);
+ await click();assert.deepEqual(requests,[['add_picked_model',[]]]);assert.deepEqual(selected,[[model,'high']]);assert.equal(refreshes,1);assert.equal(browses,0);
+ cancelled=true;await click();assert.equal(selected.length,1);assert.equal(refreshes,1);assert.equal(browses,0);
+ context.state.canPickModel=false;await click();assert.equal(browses,1);assert.equal(requests.length,2);
+});
+
 test('default official index enforces built-in SHA-256 pinning and rejects tampering',async()=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'eval-pin-'));
  try{

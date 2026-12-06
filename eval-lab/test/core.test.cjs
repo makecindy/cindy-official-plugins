@@ -8,6 +8,18 @@ test('draft calibration must run all controls and freeze preserves immutability'
 
 test('different release hashes and repeated samples never produce comparable totals',()=>{const {totals}=require('../lib/core.cjs');const r={questionId:'a',revision:'v1',releaseHash:'one',distributionHash:'one',model:'a',harness:'h',effort:'high',status:'graded',scoreExact:'1'};assert.equal(totals([r])[0].total,'1');assert.equal(totals([r,r])[0].complete,false);assert.ok(totals([r,{...r,model:'b',releaseHash:'two'}]).every(x=>!x.complete));});
 
+test('selected-run report keeps Fast and permission totals separate and labels each row',()=>{
+ const {totals}=require('../lib/core.cjs'),sample={questionId:'first',title:'First',revision:'v1',model:'Model',harness:'codex',effort:'high',provider:'private-account',status:'graded',scoreExact:'1'};
+ const second={...sample,questionId:'second',title:'Second'},auto={...sample,permissionMode:'auto'},full={...sample,permissionMode:'bypassPermissions'},fast={...auto,fast:true};
+ for(const rows of [[auto,{...second,permissionMode:'bypassPermissions'}],[auto,{...second,permissionMode:'auto',fast:true}],[auto,second]]){
+  assert.deepEqual(totals(rows).map(row=>row.complete),[false,false]);
+ }
+ const rows=[sample,auto,full,fast];
+ assert.deepEqual(totals(rows).map(row=>row.total),['1','1','1','1']);
+ const html=report(rows,'en'),[summary,details]=html.split('<tbody>');
+ for(const part of [summary,details]){assert.match(part,/Fast.*Auto approval/);assert.match(part,/Full access/);assert.doesNotMatch(part,/private-account/);}
+});
+
 test('shared prerequisite across groups preserves frozen weights without double-counting result fields',()=>{
  const spec={id:'q',revision:'v1',scoringVersion:'v1',title:'Prerequisites',groups:[{id:'core',mode:'all',weight:'1/2',items:['core']},{id:'edge',mode:'all',weight:'1/2',items:['core','edge']}]};
  assert.equal(score(spec,{core:true,edge:false}).exact,'1/2');
