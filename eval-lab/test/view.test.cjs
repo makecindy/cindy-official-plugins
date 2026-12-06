@@ -3,13 +3,28 @@ const ROOT=path.resolve(__dirname,'..'),runtime=process.env.EVAL_BROWSER_RUNTIME
 if(!runtime)throw Error('Set EVAL_BROWSER_RUNTIME');
 const {chromium}=require(path.join(runtime,'node_modules/playwright-core'));
 test('real view: banks, model matrix, author calibration, history export, mobile themes',async()=>{
- const server=http.createServer(async(req,res)=>{const rel=req.url==='/'?'main-view.html':req.url.slice(1);try{res.setHeader('Content-Type',rel.endsWith('.js')?'text/javascript':rel.endsWith('.css')?'text/css':'text/html');res.end(await fs.readFile(path.join(ROOT,rel)));}catch{res.statusCode=404;res.end();}});await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ const assets=new Map(await Promise.all([
+  ['/','main-view.html','text/html'],
+  ['/view.css','view.css','text/css'],
+  ['/i18n.js','i18n.js','text/javascript'],
+  ['/standings.js','standings.js','text/javascript'],
+  ['/view.js','view.js','text/javascript'],
+ ].map(async([url,file,type])=>[url,{type,body:await fs.readFile(path.join(ROOT,file))}])));
+ const server=http.createServer((req,res)=>{
+  const asset=req.method==='GET'?assets.get(req.url):null;
+  if(!asset){res.writeHead(404);res.end();return;}
+  res.writeHead(200,{'Content-Type':asset.type});res.end(asset.body);
+ });
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const origin='http://127.0.0.1:'+server.address().port;
  const browser=await chromium.launch({executablePath:path.join(runtime,'chromium_headless_shell-1228/chrome-headless-shell-mac-arm64/chrome-headless-shell'),headless:true});
  try{
+ assert.equal((await fetch(origin+'/README.md')).status,404);
+ assert.equal((await fetch(origin+'/',{method:'POST'})).status,404);
  for(const picker of ['page','host']){
   const emptyPage=await browser.newPage();
   await emptyPage.addInitScript({path:path.join(ROOT,'dev/preview-fixture.js')});
-  await emptyPage.goto('http://127.0.0.1:'+server.address().port);
+  await emptyPage.goto(origin);
   await emptyPage.waitForFunction(()=>modelsLoaded&&!refreshing);
   await emptyPage.evaluate(async()=>{__previewState.models=[];await refresh();});
   const add=emptyPage.locator('[data-add-model]:visible');
@@ -40,7 +55,7 @@ test('real view: banks, model matrix, author calibration, history export, mobile
   await emptyPage.locator('.pick').getByText('First ACP',{exact:true}).waitFor();
   await emptyPage.close();
  }
- const page=await browser.newPage({viewport:{width:1100,height:980}}),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.addInitScript({path:path.join(ROOT,'dev/preview-fixture.js')});await page.goto('http://127.0.0.1:'+server.address().port);await page.waitForFunction(()=>modelsLoaded);assert.equal(await page.locator('#start').isDisabled(),true);assert.equal(await page.locator('#pick-root').isVisible(),false);
+ const page=await browser.newPage({viewport:{width:1100,height:980}}),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.addInitScript({path:path.join(ROOT,'dev/preview-fixture.js')});await page.goto(origin);await page.waitForFunction(()=>modelsLoaded);assert.equal(await page.locator('#start').isDisabled(),true);assert.equal(await page.locator('#pick-root').isVisible(),false);
  await page.waitForFunction(()=>!refreshing);await page.evaluate(async()=>{__previewState.author={status:'failed',error:'invalid draft'};await refresh();});assert.match(await page.locator('#status').textContent(),/出题未完成.*invalid draft/);await page.evaluate(()=>{__previewState.author=null;});
  await page.evaluate(()=>{state.job={status:'running',phase:'permission',finished:0,total:7,message:'需要授权',items:[{question:'audio@v2',model:'Luna',effort:'high',status:'pending'}]};renderJob();});
  assert.match(await page.locator('#job-state').textContent(),/等待授权/);assert.equal(await page.locator('#allow-write').isVisible(),true);
