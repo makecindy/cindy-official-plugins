@@ -6,7 +6,8 @@
  * Shared by worker.js (availability detection) and grok-acp.js (the ACP entry), so
  * both always agree on which executable is used. Order:
  *   1. the grok binary the user chose in plugin settings (grok-path.json, see chooseGrok);
- *   2. the first runnable match in PATH and well-known install directories (candidateDirs).
+ *   2. the copy installed from the official xAI release source by this plugin (managedGrokRoot);
+ *   3. the first runnable match in PATH and well-known install directories (candidateDirs).
  * A chosen grok that stops working is reported explicitly; it never silently falls back.
  */
 
@@ -16,7 +17,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 
-const INSTALL_COMMAND = 'curl -fsSL https://grok.x.ai/install.sh | sh';
+const INSTALL_COMMAND = 'curl -fsSL https://x.ai/cli/install.sh | bash';
 const VERSION_TIMEOUT_MS = 10_000;
 const MAX_CAPTURE_BYTES = 64 * 1024;
 const WINDOWS_EXTENSIONS = ['.exe', '.cmd', '.bat'];
@@ -24,19 +25,20 @@ const MAX_NVM_VERSIONS = 16;
 const CHOSEN_FILE = 'grok-path.json';
 const MAX_CHOSEN_PATH = 1024;
 const MAX_CHOSEN_FILE_BYTES = 16 * 1024;
+const MANAGED_ID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 
 const MESSAGES = Object.freeze({
   'not-installed': Object.freeze({
-    'zh-CN': '未找到 Grok CLI。请先安装：curl -fsSL https://grok.x.ai/install.sh | sh',
-    en: 'Grok CLI was not found. Install it first: curl -fsSL https://grok.x.ai/install.sh | sh',
-    ja: 'Grok CLI が見つかりませんでした。まずインストールしてください: curl -fsSL https://grok.x.ai/install.sh | sh',
-    ko: 'Grok CLI를 찾을 수 없습니다. 먼저 설치하세요: curl -fsSL https://grok.x.ai/install.sh | sh',
+    'zh-CN': '未找到 Grok CLI。请在插件设置中自动安装，或运行：curl -fsSL https://x.ai/cli/install.sh | bash',
+    en: 'Grok CLI was not found. Install it from plugin settings or run: curl -fsSL https://x.ai/cli/install.sh | bash',
+    ja: 'Grok CLI が見つかりませんでした。プラグイン設定からインストールするか、次を実行してください: curl -fsSL https://x.ai/cli/install.sh | bash',
+    ko: 'Grok CLI를 찾을 수 없습니다. 플러그인 설정에서 설치하거나 다음을 실행하세요: curl -fsSL https://x.ai/cli/install.sh | bash',
   }),
   'not-runnable': Object.freeze({
-    'zh-CN': '找到了 Grok CLI，但无法运行。请检查权限或重新安装：curl -fsSL https://grok.x.ai/install.sh | sh',
-    en: 'Grok CLI was found but could not run. Check permissions or reinstall: curl -fsSL https://grok.x.ai/install.sh | sh',
-    ja: 'Grok CLI は見つかりましたが実行できませんでした。権限を確認するか再インストールしてください: curl -fsSL https://grok.x.ai/install.sh | sh',
-    ko: 'Grok CLI를 찾았지만 실행할 수 없습니다. 권한을 확인하거나 다시 설치하세요: curl -fsSL https://grok.x.ai/install.sh | sh',
+    'zh-CN': '找到了 Grok CLI，但无法运行。请在插件设置中重新安装，或运行：curl -fsSL https://x.ai/cli/install.sh | bash',
+    en: 'Grok CLI was found but could not run. Reinstall it from plugin settings or run: curl -fsSL https://x.ai/cli/install.sh | bash',
+    ja: 'Grok CLI は見つかりましたが実行できませんでした。プラグイン設定から再インストールするか、次を実行してください: curl -fsSL https://x.ai/cli/install.sh | bash',
+    ko: 'Grok CLI를 찾았지만 실행할 수 없습니다. 플러그인 설정에서 다시 설치하거나 다음을 실행하세요: curl -fsSL https://x.ai/cli/install.sh | bash',
   }),
   'chosen-unavailable': Object.freeze({
     'zh-CN': '你在插件设置里指定的 Grok CLI 现在无法使用。请在设置里重新指定，或恢复自动查找。',
@@ -126,6 +128,26 @@ function storeRoot(options) {
 function chosenGrokFile(options) {
   const ctx = context(options);
   return ctx.p.join(storeRoot(options), CHOSEN_FILE);
+}
+
+function managedGrokRoot(options) {
+  const ctx = context(options);
+  return ctx.p.join(storeRoot(options), 'cli');
+}
+
+function readManagedGrok(options) {
+  const ctx = context(options);
+  const root = managedGrokRoot(options);
+  try {
+    const marker = ctx.p.join(root, 'current.json');
+    if (fs.statSync(marker).size > MAX_CHOSEN_FILE_BYTES) return null;
+    const saved = JSON.parse(fs.readFileSync(marker, 'utf8'));
+    const id = saved && typeof saved.id === 'string' ? saved.id : '';
+    if (!MANAGED_ID_RE.test(id)) return null;
+    return ctx.p.join(root, id, ctx.win ? 'grok.exe' : 'grok');
+  } catch {
+    return null;
+  }
 }
 
 function readChosenGrok(options) {
@@ -277,12 +299,31 @@ async function resolveGrokChoice(options) {
     };
   }
 
+  const managed = readManagedGrok(options);
+  let managedFailure;
+  if (managed && isExecutable(managed, ctx.win)) {
+    const probe = await probeVersion(managed, options);
+    if (probe.ok) {
+      return { path: managed, source: 'managed', version: probe.version };
+    }
+    managedFailure = { path: managed, detail: probe.detail };
+  }
+
   const candidates = findGrokCandidates(options);
   if (candidates.length === 0) {
+    if (managedFailure) {
+      return {
+        path: null,
+        source: 'managed',
+        failedPath: managedFailure.path,
+        reason: 'not-runnable',
+        ...(managedFailure.detail ? { detail: managedFailure.detail } : {}),
+      };
+    }
     return { path: null, source: 'auto', reason: 'not-installed' };
   }
 
-  let lastDetail;
+  let lastDetail = managedFailure ? managedFailure.detail : undefined;
   for (const candidate of candidates) {
     const probe = await probeVersion(candidate, options);
     if (probe.ok) {
@@ -510,9 +551,11 @@ module.exports = {
   detectGrok,
   findGrokCandidates,
   killTree,
+  managedGrokRoot,
   parseGrokVersion,
   probeVersion,
   readChosenGrok,
+  readManagedGrok,
   resolveGrokChoice,
   spawnGrok,
 };

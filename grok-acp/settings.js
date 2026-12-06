@@ -13,17 +13,18 @@
       unavailable: 'Not available',
       labelVersion: 'Grok CLI',
       labelPath: 'Location',
-      recheck: 'Check again',
       unknown: '—',
       pathTitle: 'Grok CLI location',
       pathPlaceholder: 'Paste the full path from `which grok` or `where grok`',
       pathSave: 'Use this path',
       pathClear: 'Find automatically',
       pathAuto: 'Found automatically',
+      pathManaged: 'Installed by plugin',
       pathChosen: 'Custom path',
-      pathHelp: 'Optional. If a Grok CLI you installed yourself is not detected automatically, paste its executable path here. It is verified with `grok --version` before saving.',
+      pathHelp: 'Optional. By default, this plugin automatically installs and uses the official Grok CLI (or detects an existing installation). Paste an executable path here only if you want to override it; it is verified with `grok --version` before saving.',
       pathSaved: 'Saved. Using this Grok CLI.',
       pathCleared: 'Switched back to automatic search.',
+      errBusy: 'Wait for the CLI installation or update to finish before changing the path.',
       errInvalidPath: 'Enter an absolute path to the grok executable.',
       errNotGrok: 'That file does not look like the grok executable.',
       errNotFound: 'No file was found at that path.',
@@ -39,17 +40,18 @@
       unavailable: '不可用',
       labelVersion: 'Grok CLI',
       labelPath: '路径',
-      recheck: '重新检测',
       unknown: '—',
       pathTitle: 'Grok CLI 路径',
       pathPlaceholder: '粘贴终端 `which grok`（Windows 为 `where grok`）输出的完整路径',
       pathSave: '使用此路径',
       pathClear: '恢复自动查找',
       pathAuto: '自动查找',
+      pathManaged: '由插件自动安装',
       pathChosen: '已自定义路径',
-      pathHelp: '可选。如果你自行安装的 Grok CLI 未被自动发现，可在此粘贴可执行文件完整路径；保存前会通过 `grok --version` 校验。',
+      pathHelp: '可选。默认由插件从官方源自动安装并使用 Grok CLI（或复用本机已有安装）。仅需覆盖时在此粘贴可执行文件完整路径；保存前会通过 `grok --version` 校验。',
       pathSaved: '已保存，将使用该 Grok CLI。',
       pathCleared: '已恢复自动查找。',
+      errBusy: '请等 CLI 安装或更新完成后再修改路径。',
       errInvalidPath: '请输入 grok 可执行文件的完整绝对路径。',
       errNotGrok: '该文件名不是 grok 可执行文件。',
       errNotFound: '该路径下未找到文件。',
@@ -65,17 +67,18 @@
       unavailable: '利用不可',
       labelVersion: 'Grok CLI',
       labelPath: '場所',
-      recheck: '再確認',
       unknown: '—',
       pathTitle: 'Grok CLI の場所',
       pathPlaceholder: '`which grok` または `where grok` のフルパスを入力',
       pathSave: 'このパスを使用',
       pathClear: '自動検出に戻す',
       pathAuto: '自動検出',
+      pathManaged: 'プラグインで自動インストール済み',
       pathChosen: 'カスタムパス',
-      pathHelp: '任意。手動でインストールした Grok CLI が自動検出されない場合は、実行ファイルのフルパスを貼り付けてください。保存前に `grok --version` で検証します。',
+      pathHelp: '任意。通常はプラグインが公式 Grok CLI を自動インストールまたは自動検出します。別の実行ファイルを使いたい場合のみフルパスを貼り付けてください（保存前に `grok --version` で検証します）。',
       pathSaved: '保存しました。この Grok CLI を使用します。',
       pathCleared: '自動検出に戻しました。',
+      errBusy: 'CLI のインストールまたは更新が完了してからパスを変更してください。',
       errInvalidPath: 'grok 実行ファイルの絶対パスを入力してください。',
       errNotGrok: 'grok 実行ファイルではありません。',
       errNotFound: 'そのパスにファイルが見つかりません。',
@@ -91,17 +94,18 @@
       unavailable: '사용 불가',
       labelVersion: 'Grok CLI',
       labelPath: '위치',
-      recheck: '다시 확인',
       unknown: '—',
       pathTitle: 'Grok CLI 위치',
       pathPlaceholder: '`which grok` 또는 `where grok`의 전체 경로를 붙여넣으세요',
       pathSave: '이 경로 사용',
       pathClear: '자동 검색으로 되돌리기',
       pathAuto: '자동 검색',
+      pathManaged: '플러그인에서 자동 설치됨',
       pathChosen: '사용자 지정 경로',
-      pathHelp: '선택 사항. 직접 설치한 Grok CLI가 자동으로 감지되지 않으면 실행 파일의 전체 경로를 붙여넣으세요. 저장 전 `grok --version`으로 확인합니다.',
+      pathHelp: '선택 사항. 기본적으로 플러그인이 공식 Grok CLI를 자동 설치하거나 기존 설치를 감지합니다. 다른 실행 파일을 지정할 때만 전체 경로를 붙여넣으세요(저장 전 `grok --version`으로 확인).',
       pathSaved: '저장되었습니다. 이 Grok CLI를 사용합니다.',
       pathCleared: '자동 검색으로 전환했습니다.',
+      errBusy: 'CLI 설치 또는 업데이트가 끝난 뒤 경로를 변경하세요.',
       errInvalidPath: 'grok 실행 파일의 절대 경로를 입력하세요.',
       errNotGrok: 'grok 실행 파일이 아닙니다.',
       errNotFound: '해당 경로에서 파일을 찾을 수 없습니다.',
@@ -116,6 +120,8 @@
   var locale = 'en';
   var lastSnapshot = null;
   var busy = false;
+  var redetectRequested = false;
+  var cliBusy = false;
   var channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(CHANNEL_NAME) : null;
   var pending = {};
 
@@ -139,6 +145,13 @@
     foot: document.getElementById('foot'),
   };
 
+  var renderMaintenance = typeof window.createCliMaintenance === 'function'
+    ? window.createCliMaintenance(channel, runDetect, 'recheck', function (active) {
+      cliBusy = active;
+      syncPathControls();
+    })
+    : function () {};
+
   function t() {
     return COPY[locale] || COPY.en;
   }
@@ -152,12 +165,18 @@
     return Array.from(bytes, function (b) { return b.toString(16).padStart(2, '0'); }).join('');
   }
 
+  function syncPathControls() {
+    var locked = busy || cliBusy;
+    el.pathInput.disabled = locked;
+    el.pathSave.disabled = locked;
+    el.pathClear.disabled = locked;
+  }
+
   function applyCopy() {
     var c = t();
     document.documentElement.lang = locale;
     el.labelVersion.textContent = c.labelVersion;
     el.labelPath.textContent = c.labelPath;
-    el.recheck.textContent = c.recheck;
     el.pathTitle.textContent = c.pathTitle;
     el.pathInput.placeholder = c.pathPlaceholder;
     el.pathSave.textContent = c.pathSave;
@@ -169,9 +188,8 @@
 
   function setControlsDisabled(disabled) {
     busy = disabled;
-    el.recheck.disabled = disabled;
-    el.pathSave.disabled = disabled;
-    el.pathClear.disabled = disabled;
+    syncPathControls();
+    renderMaintenance(lastSnapshot && lastSnapshot.result ? lastSnapshot.result : null, locale, busy);
   }
 
   function showPathFeedback(text, isError) {
@@ -189,6 +207,8 @@
 
   function renderSnapshot(snap) {
     var c = t();
+    var res = snap && snap.result ? snap.result : null;
+    renderMaintenance(res, locale, busy);
     if (!snap) {
       el.badge.textContent = c.checking;
       el.badge.removeAttribute('data-tone');
@@ -200,7 +220,6 @@
       el.detail.hidden = true;
       return;
     }
-    var res = snap.result;
     if (res && res.available) {
       el.badge.textContent = c.ready;
       el.badge.setAttribute('data-tone', 'success');
@@ -226,7 +245,8 @@
     }
 
     var isChosen = !!(res && res.source === 'chosen');
-    el.pathStatus.textContent = isChosen ? c.pathChosen : c.pathAuto;
+    var isManaged = !!(res && res.source === 'managed');
+    el.pathStatus.textContent = isChosen ? c.pathChosen : isManaged ? c.pathManaged : c.pathAuto;
     el.pathClear.hidden = !isChosen;
     if (isChosen && res.path && document.activeElement !== el.pathInput) {
       el.pathInput.value = res.path;
@@ -290,7 +310,11 @@
   }
 
   function runDetect() {
-    if (busy) return;
+    if (busy) {
+      redetectRequested = true;
+      return;
+    }
+    redetectRequested = false;
     setControlsDisabled(true);
     el.badge.textContent = t().checking;
     el.badge.removeAttribute('data-tone');
@@ -302,12 +326,17 @@
       } else {
         renderSnapshot({ ok: false, result: null, error: t().errTimeout });
       }
+      if (redetectRequested) {
+        redetectRequested = false;
+        runDetect();
+      }
     });
   }
 
   function errorMessageFor(code, detail) {
     var c = t();
-    var base = code === 'invalid-path' ? c.errInvalidPath
+    var base = code === 'busy' ? c.errBusy
+      : code === 'invalid-path' ? c.errInvalidPath
       : code === 'not-grok' ? c.errNotGrok
       : code === 'not-found' ? c.errNotFound
       : code === 'not-executable' ? c.errNotExecutable
@@ -317,7 +346,7 @@
   }
 
   function submitPath(op, value) {
-    if (busy) return;
+    if (busy || cliBusy) return;
     setControlsDisabled(true);
     showPathFeedback('', false);
     sendChannelRequest(
@@ -344,7 +373,7 @@
   }
 
   if (channel) {
-    channel.onmessage = function (event) {
+    channel.addEventListener('message', function (event) {
       var data = event && event.data;
       if (!data || typeof data !== 'object') return;
       if (data.type === 'locale-changed') {
@@ -355,10 +384,9 @@
       if (!entry) return;
       if (data.type === entry.ackType) entry.onAck();
       else if (data.type === entry.resultType) entry.onResult(data);
-    };
+    });
   }
 
-  el.recheck.addEventListener('click', runDetect);
   el.pathForm.addEventListener('submit', function (event) {
     event.preventDefault();
     submitPath('set', el.pathInput.value.trim());
