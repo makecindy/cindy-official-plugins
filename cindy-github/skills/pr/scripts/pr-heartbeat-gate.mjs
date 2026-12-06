@@ -1027,7 +1027,7 @@ const isoAt = (ms) => new Date(ms).toISOString();
  * - 已知审查机器人改写顶层评审评论且可见正文发生变化时也算新留言（Codex 无发现状态更新除外）；
  * - 普通部署/覆盖率等非审查机器人改写顶层状态评论仍不唤起。
  */
-const MAX_SEEN_REMARKS = 500;
+const MAX_HISTORICAL_REMARKS = 500;
 const CODEX_BOT_KEY = 'chatgpt-codex-connector';
 
 function visibleBodyText(body) {
@@ -1128,23 +1128,17 @@ export function remarksOf(snap, { reviewerBots } = {}) {
 }
 
 function buildNextSeenRemarks(prevSeen, allRemarks) {
-  const merged = { ...(prevSeen && typeof prevSeen === 'object' ? prevSeen : {}) };
-  const currentIds = new Set();
-  for (const r of allRemarks) {
-    currentIds.add(r.id);
-    const entry = { at: r.at };
-    if (r.source === 'comment' && r.authorIsBot && r.bodyDigest) entry.digest = r.bodyDigest;
-    merged[r.id] = entry;
+  // The snapshot bounds the current window. Evicting visible IDs makes them look like
+  // newly published backdated replies the next time the same snapshot is read.
+  const current = Object.fromEntries(allRemarks.map((r) => [
+    r.id,
+    r.source === 'comment' && r.authorIsBot && r.bodyDigest ? { at: r.at, digest: r.bodyDigest } : { at: r.at },
+  ]));
+  const historical = Object.entries(prevSeen ?? {}).filter(([id]) => !Object.hasOwn(current, id));
+  if (historical.length > MAX_HISTORICAL_REMARKS) {
+    historical.sort((a, b) => (Date.parse(b[1]?.at ?? '') || 0) - (Date.parse(a[1]?.at ?? '') || 0));
   }
-  const entries = Object.entries(merged);
-  if (entries.length <= MAX_SEEN_REMARKS) return merged;
-  entries.sort((a, b) => {
-    const aCur = currentIds.has(a[0]) ? 1 : 0;
-    const bCur = currentIds.has(b[0]) ? 1 : 0;
-    if (aCur !== bCur) return bCur - aCur;
-    return (Date.parse(b[1]?.at ?? '') || 0) - (Date.parse(a[1]?.at ?? '') || 0);
-  });
-  return Object.fromEntries(entries.slice(0, MAX_SEEN_REMARKS));
+  return { ...Object.fromEntries(historical.slice(0, MAX_HISTORICAL_REMARKS)), ...current };
 }
 
 function canDetectBackdatedRemark(r, snap) {
@@ -2727,7 +2721,7 @@ async function gateMain(args, ctx) {
   }
   let autoMergeAttempt = autoMergeAttempts[snap.latestCommitOid] ?? null;
   // 零队列直合/自动入队(显式授权时才启用,默认关闭):在进目标会话队列前、经完整全绿与实时规则复核后直合或入队远端 PR。
-  // 先对照已确认基线检查未处理留言与未确认唤醒，绝不越过人工评论/回复或机器人实质评审意见直接合并。
+  // 先对照已确认基线检查未处理留言，绝不越过人工评论/回复或机器人实质评审意见直接合并。
   let autoMergeDetail = null;
   let autoMergeEnqueued = false;
   const lastKnownConflictingForAutoMerge =

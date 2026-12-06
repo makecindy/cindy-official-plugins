@@ -17,7 +17,7 @@ import {
   shouldBypassProbeForAutoMerge,
   verifyLivePrMergeTarget,
 } from '../../cindy-github/skills/pr/scripts/lib/auto-merge.mjs';
-import { AUTO_MERGE_QUIET_SETTLE_MS } from '../../cindy-github/skills/pr/scripts/lib/follow-pacing.mjs';
+import { AUTO_MERGE_QUIET_SETTLE_MS, CHECK_COMPLETION_GRACE_MS } from '../../cindy-github/skills/pr/scripts/lib/follow-pacing.mjs';
 import { runGate, stateFilePath } from '../../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs';
 
 const require = createRequire(import.meta.url);
@@ -1182,5 +1182,71 @@ test('auto-merge blocks on unhandled human comments/replies, bot review bodies, 
     assert.equal(cleanCode, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('later approval clears only the same reviewer’s change request on the same head', () => {
+  const review = (author, state, second, commitOid = SHA_A) => ({
+    author, state, commitOid, submittedAt: new Date(Date.UTC(2026, 11, 6, 0, 0, second)).toISOString(),
+  });
+  const request = review('alice', 'CHANGES_REQUESTED', 1);
+  const approve = review('ALICE', 'APPROVED', 2);
+  const eligible = (reviews) => isSnapshotEligibleForAutoMerge(makeReadySnapshot({ reviews }), null);
+  assert.equal(eligible([request, approve]), true);
+  assert.equal(eligible([approve, request]), true, 'submission time, not array order');
+  assert.equal(eligible([request, review('alice', 'COMMENTED', 2)]), false);
+  assert.equal(eligible([request, review('bob', 'APPROVED', 2)]), false);
+  assert.equal(eligible([request, review('alice', 'APPROVED', 2, SHA_B)]), false);
+  assert.equal(eligible([request, approve, review('alice', 'CHANGES_REQUESTED', 3)]), false);
+});
+
+test('a first-time check-only reviewer holds auto-merge when its check just finished', async (t) => {
+  for (const observedRunning of [true, false]) {
+    await t.test(observedRunning ? 'running to completed' : 'first read already completed', async (t) => {
+      const dir = makeTempDir();
+      t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const fakeSnapPath = path.join(dir, 'fake-snap.mjs');
+      fs.writeFileSync(fakeSnapPath, '// placeholder\n');
+      followNode.updateAutoMergePolicyFile(
+        { op: 'set-repo', repo: 'octo/repo', actor: 'dash', authorizedAt: 1000 },
+        dir,
+      );
+      const completedAt = Date.UTC(2026, 10, 28, 12, 0, 0);
+      const iso = (ms) => new Date(ms).toISOString();
+      const check = {
+        name: 'Cursor Bugbot', appSlug: 'Cursor', appId: 123,
+        headSha: SHA_A, startedAt: iso(completedAt - 60_000),
+      };
+      let calls = 0;
+      const run = (snap, now) => runGate([
+        'https://github.com/octo/repo/pull/122', '--snapshot', fakeSnapPath, '--state-dir', dir, '--no-pacing',
+      ], {
+        now: () => now,
+        runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(snap), stderr: '' }),
+        readTrigger: async () => null,
+        runAutoMerge: async () => {
+          calls++;
+          return { outcome: 'merged', sha: SHA_A, method: 'squash', scope: 'repo' };
+        },
+        out: () => {}, err: () => {},
+      });
+      const base = { createdAt: iso(completedAt - (observedRunning ? 120_000 : 3_600_000)) };
+      if (observedRunning) {
+        const ready = makeReadySnapshot();
+        await run(makeReadySnapshot({
+          ...base, verdict: 'WAITING_CI',
+          checksSummary: { ...ready.checksSummary, pending: 1 },
+          reviewerChecks: [{ ...check, status: 'IN_PROGRESS' }],
+        }), completedAt - 20_000);
+        assert.equal(calls, 0);
+      }
+      const finished = makeReadySnapshot({
+        ...base, reviewerChecks: [{ ...check, status: 'COMPLETED', conclusion: 'NEUTRAL', completedAt: iso(completedAt) }],
+      });
+      await run(finished, completedAt + 5_000);
+      assert.equal(calls, 0, 'green check does not release merge before its comments can land');
+      await run(finished, completedAt + CHECK_COMPLETION_GRACE_MS);
+      assert.equal(calls, 1, 'clean check-only review can merge after the grace period');
+    });
   }
 });

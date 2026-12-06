@@ -1459,20 +1459,22 @@ test('card settings persist in /kv and become one-time todos once the PR exists'
   assert.deepEqual(visibleText(runtime.lastCard(cardId).html).slice(0, 3), [
     '#7 Fix login', `octo/repo · ${zhCopy.prStateMerged}`, 'fix/login → main',
   ]);
+});
 
+test('PR card only shows ready when checks pass and review threads are closed', async () => {
   // CLEAN mergeState must not display green "Ready to merge" while optional checks (e.g. Bugbot) are pending or review threads are open.
   for (const [label, opts] of [
-    ['pending optional check', { number: 8, mergeStateStatus: 'CLEAN', ci: 'PENDING', openThreads: 0 }],
-    ['open review thread', { number: 9, mergeStateStatus: 'CLEAN', ci: 'SUCCESS', openThreads: 2 }],
+    ['pending optional check', { number: 8, mergeState: 'CLEAN', ci: 'PENDING', threads: [] }],
+    ['open review thread', { number: 9, mergeState: 'CLEAN', ci: 'SUCCESS', threads: [false, false] }],
   ]) {
-    const rt = await loadPlugin({ github: prGraphql({ title: label, ...opts }) });
-    const res = await rt.tool({ repo: 'octo/repo', pr: String(opts.number) });
+    const rt = createPrRuntime({ github: prGraphql({ title: label, ...opts }) });
+    const res = await rt.tool({ repo: 'octo/repo', pr: String(opts.number), following: true });
     const cardLines = visibleText(rt.lastCard(res.reply.result.card_id).html);
     assert.equal(cardLines.includes(zhCopy.prMergeReady), false, `${label} must not show Ready to merge`);
     assert.equal(cardLines.includes(zhCopy.prMergeWaiting), true, `${label} should show Waiting to merge`);
   }
-  const greenRt = await loadPlugin({ github: prGraphql({ number: 10, title: 'All green', mergeStateStatus: 'CLEAN', ci: 'SUCCESS', openThreads: 0 }) });
-  const greenRes = await greenRt.tool({ repo: 'octo/repo', pr: '10' });
+  const greenRt = createPrRuntime({ github: prGraphql({ number: 10, title: 'All green', mergeState: 'CLEAN', ci: 'SUCCESS', threads: [] }) });
+  const greenRes = await greenRt.tool({ repo: 'octo/repo', pr: '10', following: true });
   assert.equal(visibleText(greenRt.lastCard(greenRes.reply.result.card_id).html).includes(zhCopy.prMergeReady), true);
 });
 

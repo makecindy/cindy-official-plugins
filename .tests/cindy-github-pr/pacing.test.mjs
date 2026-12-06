@@ -578,6 +578,8 @@ test('generalized bot settle covers requested bots (Copilot), pending bot review
   // 3) HTML-comment-only approval bodies (e.g. Greptile auto-approve) count as bare approvals; Codex unresolved findings helper works.
   assert.equal(isBareApprovalRemark({ state: 'APPROVED', body: '<!-- greptile-auto-approve {"codeReviewId":"1"} -->' }), true);
   assert.equal(isBareApprovalRemark({ state: 'APPROVED', body: '<!-- meta --> Please also check edge case.' }), false);
+  assert.equal(isBareApprovalRemark({ state: 'APPROVED', body: '<!-- metadata --> Auto-approved by rule.' }), true);
+  assert.equal(isBareApprovalRemark({ state: 'APPROVED', body: 'Auto-approved by rule. fi<!-- metadata -->x the edge case.' }), false);
   assert.equal(codexHasUnresolvedFindings({
     latestCommitOid: head,
     comments: [{

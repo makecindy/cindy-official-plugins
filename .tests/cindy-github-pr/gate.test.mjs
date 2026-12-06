@@ -4453,3 +4453,26 @@ test('gate end-to-end: check-app reviewer bot remembered across commits stops ho
   assert.equal(released.code, 0);
   assert.match(released.json().detail, /events=\[checks-failed\]/);
 });
+
+test('large review snapshots remember every visible reply and still detect late submissions', () => {
+  const old = '2026-10-20T09:01:00Z';
+  const recent = '2026-10-20T09:05:00Z';
+  const nodes = Array.from({ length: 20 }, (_, t) => ({
+    id: `T${t}`,
+    path: 'src/a.ts',
+    comments: Array.from({ length: 26 }, (_, i) => comment(`C${t}-${i}`, 'alice', old, 'Old feedback')),
+  }));
+  const base = snap({
+    comments: [comment('top', 'alice', recent)],
+    reviewThreads: { totalCount: nodes.length, nodes },
+  });
+  const watch = seenWatch(base);
+  assert.deepEqual(kinds(evaluateWatch(watch, base, T0)), []);
+  const next = { ...base, reviewThreads: {
+    ...base.reviewThreads,
+    nodes: [{ ...nodes[0], comments: [...nodes[0].comments, comment('late', 'bob', old, 'Draft submitted now')] }, ...nodes.slice(1)],
+  } };
+  const result = evaluateWatch(watch, next, T0);
+  assert.deepEqual(result.events.flatMap(e => (e.remarks ?? []).map(r => r.id)), ['late']);
+  assert.deepEqual(kinds(evaluateWatch(result.next, next, T0 + MIN)), []);
+});

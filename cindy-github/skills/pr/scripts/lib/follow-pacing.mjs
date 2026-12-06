@@ -284,11 +284,13 @@ function pendingReviewerBotsOf(snap, head) {
   return bots;
 }
 
-function inProgressReviewCheckBotsOf(snap, head) {
+function currentReviewCheckBotsOf(snap, head) {
   const bots = new Set();
   if (!head || snap?.checksSummary?.unavailable || snap?.checksSummary?.truncated) return bots;
   for (const check of snap?.reviewerChecks ?? []) {
-    if (check?.headSha !== head || check.status === 'COMPLETED') continue;
+    if (check?.headSha !== head) continue;
+    // Keep successful review checks in the same round after they finish, including first reads.
+    if (check.status === 'COMPLETED' && !['SUCCESS', 'NEUTRAL'].includes(check.conclusion)) continue;
     if (!Number.isInteger(check.appId) || check.appId <= 0) continue;
     const slug = botKey(check.appSlug);
     if (!slug || slug === 'github-actions') continue;
@@ -304,7 +306,7 @@ export function expectedBots({ snap, previous, repoBots, viewer }) {
   for (const bot of Object.keys(repoBots ?? {})) bots.add(botKey(bot));
   for (const bot of requestedReviewerBotsOf(snap)) bots.add(bot);
   for (const bot of pendingReviewerBotsOf(snap, head)) bots.add(bot);
-  for (const bot of inProgressReviewCheckBotsOf(snap, head)) bots.add(bot);
+  for (const bot of currentReviewCheckBotsOf(snap, head)) bots.add(bot);
   if (viewer) bots.delete(botKey(viewer));
   bots.delete('');
   return [...bots].sort();
@@ -521,8 +523,12 @@ const AUTO_APPROVAL_RE = /^(?:auto[- ]?approved(?:\s+(?:by|via|for)\b|\s*[:(—�
 const ACTION_HINT_RE = /[?？]|\b(?:please|fix|rename|change|update|nit|todo|however|but)\b|请|修改|改成|注意|不过|但是/i;
 
 function isBareApprovalBody(body) {
-  const text = String(body ?? '').replace(/<!--[\s\S]*?-->/g, '').trim();
-  if (!text) return true;
+  // Classify metadata-only approvals without rewriting untrusted Markdown.
+  // Metadata between two pieces of visible text is not a bare approval.
+  const parts = String(body ?? '').split(/<!--[\s\S]*?-->/g).map(part => part.trim()).filter(Boolean);
+  if (parts.length === 0) return true;
+  if (parts.length !== 1) return false;
+  const [text] = parts;
   if (text.length > 320 || /[\r\n]/.test(text)) return false;
   return AUTO_APPROVAL_RE.test(text) && !ACTION_HINT_RE.test(text);
 }
@@ -585,7 +591,7 @@ function botStartedOnHead(snap, bot, head, since) {
  */
 export function settleState({ snap, headSeenAt, expected, now, checkAppBots = [] }) {
   const head = snap?.latestCommitOid ?? null;
-  if (!head || !Number.isFinite(headSeenAt) || expected.length === 0) {
+  if (!head || expected.length === 0) {
     return {
       open: false,
       waiting: [],
@@ -596,20 +602,21 @@ export function settleState({ snap, headSeenAt, expected, now, checkAppBots = []
       quietWaiting: [],
     };
   }
-  const since = headSeenAt - SETTLE_SLACK_MS;
-  const until = headSeenAt + SETTLE_MAX_MS;
-  const quietUntil = headSeenAt + AUTO_MERGE_QUIET_SETTLE_MS;
+  const hasWindow = Number.isFinite(headSeenAt);
+  const since = (hasWindow ? headSeenAt : now) - SETTLE_SLACK_MS;
+  const until = hasWindow ? headSeenAt + SETTLE_MAX_MS : null;
+  const quietUntil = hasWindow ? headSeenAt + AUTO_MERGE_QUIET_SETTLE_MS : null;
   const directAnswered = botsAnsweredDirectly(snap, expected, head, since);
   const checkCompletedAt = checkRunCompletionTimes(snap, expected, head);
   const answered = new Set([...directAnswered, ...checkCompletedAt.keys()]);
   const checkApps = new Set([...(checkAppBots ?? [])].map(botKey).filter(Boolean));
   const checksComplete = !snap?.checksSummary?.unavailable && !snap?.checksSummary?.truncated;
-  const noShowElapsed = checksComplete && now - headSeenAt >= CHECK_APP_NO_SHOW_MS;
-  const waiting = expected.filter((bot) => {
+  const noShowElapsed = hasWindow && checksComplete && now - headSeenAt >= CHECK_APP_NO_SHOW_MS;
+  const waiting = hasWindow ? expected.filter((bot) => {
     if (answered.has(bot)) return false;
     if (noShowElapsed && checkApps.has(bot) && !botStartedOnHead(snap, bot, head, since)) return false;
     return true;
-  });
+  }) : [];
   const started = waiting.length > 0 ? new Set(botsStarted(snap, waiting, head, since)) : new Set();
   const activeWaiting = waiting.filter((bot) => started.has(bot));
   const quietWaiting = waiting.filter((bot) => !started.has(bot));
@@ -618,7 +625,7 @@ export function settleState({ snap, headSeenAt, expected, now, checkAppBots = []
   let checkGraceUntil = null;
   for (const [bot, completedAt] of checkCompletedAt.entries()) {
     if (directAnswered.has(bot)) continue;
-    const graceEnd = Math.min(until, completedAt + CHECK_COMPLETION_GRACE_MS);
+    const graceEnd = completedAt + CHECK_COMPLETION_GRACE_MS;
     if (now < graceEnd && (checkGraceUntil === null || graceEnd > checkGraceUntil)) {
       checkGraceUntil = graceEnd;
     }
