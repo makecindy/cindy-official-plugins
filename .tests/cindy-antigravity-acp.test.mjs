@@ -5,3 +5,4 @@ import './agy-acp/remote-read-gate.test.mjs';
 import './agy-acp/account-errors.test.mjs';
 import './agy-acp/multi-account.test.mjs';
 import './agy-acp/request-usage.test.mjs';
+import './agy-acp/download.test.mjs';
