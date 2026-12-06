@@ -537,6 +537,7 @@ var MESSAGES = {
     try {
       var r = await fetch('/secrets/' + KEY, { method: 'PUT', body: JSON.stringify({ value: value }) });
       if (r.status !== 204) { showStatus(t('saveFailedStatus', { status: r.status }), true); return; }
+      if (bc && typeof bc.postMessage === 'function') bc.postMessage({ type: 'auth-changed' });
       input.value = '';
       syncEye();
       await load();
@@ -1607,6 +1608,7 @@ var MESSAGES = {
     try {
       var response = await fetch('/secrets/' + KEY, { method: 'DELETE' });
       if (response.status !== 204) throw new Error('clear-failed');
+      if (bc && typeof bc.postMessage === 'function') bc.postMessage({ type: 'auth-changed' });
       showStatus(t('cleared'));
     } catch (e) {
       showStatus(t('clearFailed'));
