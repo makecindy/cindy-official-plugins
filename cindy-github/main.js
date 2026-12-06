@@ -3666,7 +3666,9 @@ var prQueue = Promise.resolve();
  * 锁序严格单向(无环 DAG)：prCardAfterSettingsQueue -> prSettingsQueue -> prQueue -> kvQueue；
  * prQueue 绝不反向等待 prSettingsQueue，非设置卡片操作也绝不占用 prSettingsQueue。 */
 var prSettingsQueue = Promise.resolve();
+var prSettingsInFlight = 0;
 var prCardAfterSettingsQueue = Promise.resolve();
+var prCardAfterSettingsPending = 0;
 var prSettingsWriteSeq = 0;
 
 function enqueuePr(fn) {
@@ -3677,22 +3679,37 @@ function enqueuePr(fn) {
 }
 
 function enqueuePrSettings(fn) {
+  prSettingsInFlight++;
   // Locale initialization must wait inside the reserved position too.
   var run = prSettingsQueue.then(ensureLocale).then(fn);
-  prSettingsQueue = run.catch(function () {});
+  prSettingsQueue = run.then(
+    function () { prSettingsInFlight--; },
+    function () { prSettingsInFlight--; }
+  );
   return run;
 }
 
 function enqueuePrCardAfterSettings(fn) {
-  // Snapshot the current tail of prSettingsQueue without chaining onto it so non-settings
-  // card clicks (e.g. pr:publish) stay ordered after earlier prset:* clicks without ever
-  // blocking prSettingsQueue or subsequent pr_follow_settings reads.
+  // Fast path: when no settings work or prior ingress wait is pending, claim prQueue
+  // synchronously so queued card work stays ahead of any later prset:* clicks.
+  if (prSettingsInFlight === 0 && prCardAfterSettingsPending === 0) {
+    return enqueuePr(fn);
+  }
+  // Snapshot the current tail of prSettingsQueue without chaining onto it so card work
+  // (pr_card and non-settings card clicks) stays ordered after earlier prset:* / settings
+  // writes without blocking prSettingsQueue or subsequent pr_follow_settings reads.
+  // Release prCardAfterSettingsQueue once the prQueue slot is reserved ({ run }) so slow
+  // card execution never stalls subsequent card arrivals from claiming their slot in order.
   var priorSettings = prSettingsQueue;
-  var run = prCardAfterSettingsQueue
+  prCardAfterSettingsPending++;
+  var queued = prCardAfterSettingsQueue
     .then(function () { return priorSettings; })
-    .then(function () { return enqueuePr(fn); });
-  prCardAfterSettingsQueue = run.catch(function () {});
-  return run;
+    .then(function () {
+      prCardAfterSettingsPending--;
+      return { run: enqueuePr(fn) };
+    });
+  prCardAfterSettingsQueue = queued.then(function () {}, function () {});
+  return queued.then(function (slot) { return slot.run; });
 }
 
 function prEsc(value) {
@@ -8137,7 +8154,7 @@ function armPrClaimTimer(id, delay) {
   if (prClaimTimers[id]) clearTimeout(prClaimTimers[id]);
   prClaimTimers[id] = setTimeout(function () {
     delete prClaimTimers[id];
-    enqueuePr(async function () {
+    enqueuePrCardAfterSettings(async function () {
       await ensureLocale();
       var current = await readPrCard(id);
       if (current && current.id === id && prPendingTimed(current)) await settlePrClaim(current);
@@ -8230,7 +8247,7 @@ function armPrRefreshTimer(id, resetAt) {
   var delay = Math.max(PR_REFRESH_MIN_DELAY, Math.min(MAX_RL_BACKOFF_MS, target - Date.now() + PR_REFRESH_BUFFER_MS));
   var timer = setTimeout(function () {
     delete prRefreshTimers[id];
-    enqueuePr(async function () {
+    enqueuePrCardAfterSettings(async function () {
       await ensureLocale();
       var current = await readPrCard(id);
       if (!current || current.id !== id || !current.pr) return;
@@ -13257,7 +13274,7 @@ cindy.onHostMessage(async function (msg) {
     } else if (msg.tool === 'actions_card') {
       r = await enqueueActions(function () { return actionsCardTool(msg.args || {}, msg.callId); });
     } else if (msg.tool === 'pr_card') {
-      r = await enqueuePr(function () { return prCardTool(msg.args || {}, msg.callId); });
+      r = await enqueuePrCardAfterSettings(function () { return prCardTool(msg.args || {}, msg.callId); });
     } else {
       r = fail(t('unknownTool', { tool: msg.tool }));
     }

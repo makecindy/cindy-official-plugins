@@ -3871,6 +3871,172 @@ test('prset:ciRetry:off preserves unknown handoff notes across both queued and o
   }
 });
 
+test('pr_card waits for earlier settings changes across prset:*, set_pr_follow_settings, settings page, and missing-alias revocation', async () => {
+  // 1) prset:follow (disable autoFollow) followed immediately by pr_card(published=true) must not start a follow schedule.
+  {
+    const { hostApi, rows } = followScheduler();
+    const runtime = createPrRuntime({
+      github: prGraphql({ number: 42, title: 'No Auto Follow PR' }),
+      hostApi,
+      kv: { prCard: { autoFollow: true } },
+    });
+    const ask = await runtime.tool({ repo: 'octo/repo', head: 'topic' });
+    await runtime.click(ask.callId, 'prui:settings');
+    await runtime.click(ask.callId, 'prset:scope:global');
+
+    const disableFollow = runtime.click(ask.callId, 'prset:follow');
+    const published = runtime.tool({ card_id: ask.callId, pr: 42, published: true });
+    await Promise.all([disableFollow, published]);
+
+    assert.equal(runtime.kv.prCard.autoFollow, false);
+    assert.equal((await published).reply.ok, true);
+    assert.equal((await published).reply.result.settings.auto_follow, false);
+    assert.equal(rows.size, 0, 'pr_card must not overtake prset:follow and start a disabled follow schedule');
+  }
+
+  // 2) set_pr_follow_settings({ auto_follow: false }) followed immediately by pr_card(published=true) observes auto_follow=false.
+  {
+    const { hostApi, rows } = followScheduler();
+    const runtime = createPrRuntime({
+      github: prGraphql({ number: 42, title: 'Set Off PR' }),
+      hostApi,
+      kv: { prCard: { autoFollow: true } },
+    });
+    const setOff = runtime.tool({ auto_follow: false }, 'set_pr_follow_settings');
+    const published = runtime.tool({ repo: 'octo/repo', pr: 42, published: true });
+    await Promise.all([setOff, published]);
+
+    assert.equal((await published).reply.ok, true);
+    assert.equal((await published).reply.result.settings.auto_follow, false);
+    assert.equal(rows.size, 0, 'pr_card must not overtake set_pr_follow_settings');
+  }
+
+  // 3) Settings page pr-settings-update(autoFollow=false) followed immediately by pr_card(published=true) observes auto_follow=false.
+  {
+    const { hostApi, rows } = followScheduler();
+    let channel = null;
+    class TestChannel {
+      constructor() { channel = this; }
+      postMessage() {}
+    }
+    const runtime = createPrRuntime({
+      github: prGraphql({ number: 42, title: 'Settings Page Off PR' }),
+      hostApi,
+      BroadcastChannel: TestChannel,
+      kv: { prCard: { autoFollow: true } },
+    });
+    channel.onmessage({ data: { type: 'pr-settings-update', reqId: 'req-off', op: 'set', scope: 'global', key: 'autoFollow', value: false } });
+    const published = await runtime.tool({ repo: 'octo/repo', pr: 42, published: true });
+
+    assert.equal(published.reply.ok, true);
+    assert.equal(published.reply.result.settings.auto_follow, false);
+    assert.equal(rows.size, 0, 'pr_card must not overtake applySettingsPageUpdate');
+  }
+
+  // 4) Missing-alias prset:ciRetry:off followed immediately by pr_card returns ci_retry_repush=false.
+  {
+    const runtime = createPrRuntime({
+      github: prGraphql({ number: 42, title: 'Moved Revoke PR' }),
+      kv: { prCard: { ciRetryRepush: true } },
+    });
+    const opened = await runtime.tool({ repo: 'octo/repo', pr: 42 });
+    const cardId = opened.reply.result.card_id;
+    const moved = await runtime.tool({ card_id: cardId, to_latest: true });
+    const anchorId = moved.callId;
+    runtime.files.delete(`pr-cards/${anchorId}.json`);
+
+    const disable = runtime.click(anchorId, 'prset:ciRetry:off');
+    const refreshed = runtime.tool({ card_id: cardId });
+    await Promise.all([disable, refreshed]);
+
+    assert.equal((await refreshed).reply.result.settings.ci_retry_repush, false);
+    assert.ok(runtime.files.has(`pr-cards/${anchorId}.json`));
+  }
+});
+
+test('in-flight pr_card preserves arrival order for queued pr_card and clicks ahead of later prset:* without blocking pr_follow_settings', async () => {
+  // 1) pr_card #1 (slow) -> pr_card #2 -> prset:follow preserves pr_card #2 ahead of prset:follow while pr_follow_settings stays unblocked.
+  {
+    const fetch1Started = deferred(), releaseFetch1 = deferred();
+    const order = [];
+    const runtime = createPrRuntime({
+      kv: { prCard: { autoFollow: true } },
+      github: async (request) => {
+        const { variables } = JSON.parse(request.body);
+        if (variables.number === 42) {
+          order.push('pr_card#1');
+          fetch1Started.resolve();
+          await releaseFetch1.promise;
+          return prGraphql({ number: 42, title: 'First PR' })(request);
+        }
+        order.push('pr_card#2');
+        return prGraphql({ owner: 'octo', repo: 'other', number: 99, title: 'Second PR' })(request);
+      },
+    });
+    const ask = await runtime.tool({ repo: 'octo/repo', head: 'topic' });
+    await runtime.click(ask.callId, 'prset:scope:global');
+
+    const first = runtime.tool({ repo: 'octo/repo', pr: 42 });
+    let second, toggleFollow, readSettled = false;
+    try {
+      await fetch1Started.promise;
+      const read = runtime.tool({}, 'pr_follow_settings').then((v) => { readSettled = true; return v; });
+      await flushAsync();
+      assert.equal(readSettled, true, 'pr_follow_settings stays unblocked while pr_card #1 is in-flight');
+      assert.equal((await read).reply.result.settings.auto_follow, true);
+
+      second = runtime.tool({ repo: 'octo/other', pr: 99 });
+      toggleFollow = runtime.click(ask.callId, 'prset:follow').then(() => { order.push('prset:follow'); });
+    } finally {
+      releaseFetch1.resolve();
+      await Promise.all([first, second, toggleFollow].filter(Boolean));
+    }
+
+    assert.deepEqual(order, ['pr_card#1', 'pr_card#2', 'prset:follow']);
+    assert.equal((await second).reply.result.settings.auto_follow, true, 'pr_card #2 must run before the later prset:follow');
+    assert.equal(runtime.kv.prCard.autoFollow, false);
+  }
+
+  // 2) pr:refresh (slow) -> pr:publish -> prset:scope:repo runs in strict arrival order.
+  {
+    const refreshStarted = deferred(), releaseRefresh = deferred();
+    let scopeDuringPublish = 'not-run';
+    let runtime;
+    let askId = '';
+    runtime = createPrRuntime({
+      github: prGraphql({ number: 42, title: 'Refresh PR' }),
+      agentRun: async () => {
+        scopeDuringPublish = JSON.parse(runtime.files.get(`pr-cards/${askId}.json`)).settingsScope ?? null;
+        return { ok: true, sessionId: 's1', mode: 'continue', disposition: 'resumed' };
+      },
+    });
+    const existing = await runtime.tool({ repo: 'octo/repo', pr: 42 });
+    const ask = await runtime.tool({ repo: 'octo/other', head: 'topic' });
+    askId = ask.callId;
+    const baseGithub = prGraphql({ number: 42, title: 'Refresh PR' });
+    runtime.setGithub(async (request) => {
+      refreshStarted.resolve();
+      await releaseRefresh.promise;
+      return baseGithub(request);
+    });
+
+    const refresh = runtime.click(existing.reply.result.card_id, 'pr:refresh');
+    let publish, scope;
+    try {
+      await refreshStarted.promise;
+      publish = runtime.click(ask.callId, 'pr:publish');
+      scope = runtime.click(ask.callId, 'prset:scope:repo');
+    } finally {
+      releaseRefresh.resolve();
+      await Promise.all([refresh, publish, scope].filter(Boolean));
+    }
+    assert.equal(runtime.agentRuns.length, 1);
+    assert.equal(scopeDuringPublish, null, 'pr:publish must execute before the later prset:scope:repo');
+    assert.equal(JSON.parse(runtime.files.get(`pr-cards/${ask.callId}.json`)).settingsScope, 'repo');
+    assert.equal(JSON.parse(runtime.files.get(`pr-cards/${ask.callId}.json`)).stage, 'publishing');
+  }
+});
+
 test('stale CI card actions express their displayed target and never invert a fresh disable', async () => {
   const runtime = createPrRuntime({ kv: { prCard: { ciRetryRepush: true } } });
   const first = await runtime.tool({ repo: 'example/repo', head: 'feature' });
