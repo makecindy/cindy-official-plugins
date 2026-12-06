@@ -183,6 +183,10 @@ var MESSAGES = {
     actionsDeliveryUncertain: "无法确定是否送达；以下通知已停止自动重试。",
     status401: 'GitHub 授权未配置或已失效，请到「插件」→「GitHub」详情页重新连接账号，或更换备用 Token',
     status403RateLimit: 'GitHub 接口限流(HTTP 403 rate limit),请稍后重试',
+    status403SamlSso: '组织 {org} 要求 SAML SSO 授权(HTTP 403 SAML_SSO_REQUIRED)，当前 GitHub 登录凭证尚未授权给该组织。授权链接：{url}。请调用 connect_account({kind:"plugin", id:"cindy-github", reauthorize:true, organization:"{org}"}) 刷新授权（或在终端运行 gh auth refresh -h github.com），并在 GitHub 授权页点击 {org} 旁的 Authorize；切勿只访问裸 /orgs/{org}/sso 页面或 Authorized OAuth Apps 列表页（那里的已授权勾不代表当前 token 已通过 SAML SSO）。',
+    status403SamlSsoNoUrl: '组织 {org} 要求 SAML SSO 授权(HTTP 403 SAML_SSO_REQUIRED)，当前 GitHub 登录凭证尚未授权给该组织。请调用 connect_account({kind:"plugin", id:"cindy-github", reauthorize:true, organization:"{org}"}) 刷新授权（或在终端运行 gh auth refresh -h github.com），并在 GitHub 授权页点击 {org} 旁的 Authorize；切勿只访问裸 /orgs/{org}/sso 页面或 Authorized OAuth Apps 列表页。',
+    status403SamlSsoGeneric: '目标组织要求 SAML SSO 授权(HTTP 403 SAML_SSO_REQUIRED)，当前 GitHub 登录凭证尚未授权给该组织。请调用 connect_account({kind:"plugin", id:"cindy-github", reauthorize:true}) 刷新授权（或在终端运行 gh auth refresh -h github.com），并在 GitHub 授权页点击对应组织旁的 Authorize。',
+    samlPartialResults: 'GitHub 因 SAML SSO 限制隐藏了部分受保护组织的私有资源（X-GitHub-SSO partial-results: {orgs}）。若缺少预期私有仓库，请调用 connect_account({kind:"plugin", id:"cindy-github", reauthorize:true}) 刷新组织授权。',
     status403: '此操作没有权限(HTTP 403)，请检查仓库访问权及授权范围；账号的其他功能可能仍可使用：{detail}',
     status404: '对象不存在或无访问权(HTTP 404)',
     status422: 'GitHub 拒绝了请求参数(HTTP 422):{detail}',
@@ -506,6 +510,10 @@ var MESSAGES = {
     actionsDeliveryUncertain: "Delivery could not be confirmed; automatic retries have stopped for these notices.",
     status401: 'GitHub authorization is missing or expired. Open Plugins > GitHub details to reconnect your account, or replace the fallback token.',
     status403RateLimit: 'GitHub API rate limit hit (HTTP 403 rate limit). Try again later.',
+    status403SamlSso: 'Organization {org} enforces SAML SSO (HTTP 403 SAML_SSO_REQUIRED), and the current GitHub token is not authorized for this organization. Authorization URL: {url}. Call connect_account({kind:"plugin", id:"cindy-github", reauthorize:true, organization:"{org}"}) to refresh authorization (or run `gh auth refresh -h github.com`) and click Authorize next to {org} on the GitHub page. Do not just visit the bare /orgs/{org}/sso page or the Authorized OAuth Apps list (the app checkmark there does not authorize this token for SAML SSO).',
+    status403SamlSsoNoUrl: 'Organization {org} enforces SAML SSO (HTTP 403 SAML_SSO_REQUIRED), and the current GitHub token is not authorized for this organization. Call connect_account({kind:"plugin", id:"cindy-github", reauthorize:true, organization:"{org}"}) to refresh authorization (or run `gh auth refresh -h github.com`) and click Authorize next to {org} on the GitHub page. Do not just visit the bare /orgs/{org}/sso page or the Authorized OAuth Apps list.',
+    status403SamlSsoGeneric: 'The target organization enforces SAML SSO (HTTP 403 SAML_SSO_REQUIRED), and the current GitHub token is not authorized for it. Call connect_account({kind:"plugin", id:"cindy-github", reauthorize:true}) to refresh authorization (or run `gh auth refresh -h github.com`) and click Authorize next to that organization on the GitHub page.',
+    samlPartialResults: 'GitHub hid some private resources due to SAML SSO enforcement (X-GitHub-SSO partial-results: {orgs}). If an expected private repository is missing, call connect_account({kind:"plugin", id:"cindy-github", reauthorize:true}) to refresh organization authorization.',
     status403: 'No permission for this operation (HTTP 403). Check repository access and authorization scopes; other features of the account may still work: {detail}',
     status404: 'Not found or no access (HTTP 404)',
     status422: 'GitHub rejected the request parameters (HTTP 422): {detail}',
@@ -829,6 +837,10 @@ var MESSAGES = {
     actionsDeliveryUncertain: "以下の通知の配信を確認できなかったため、自動再試行を終了しました。",
     status401: 'GitHub の認証が未設定か期限切れです。「プラグイン」→「GitHub」の詳細ページでアカウントを再接続するか、予備トークンを差し替えてください。',
     status403RateLimit: 'GitHub API のレート制限に達しました(HTTP 403 rate limit)。しばらくしてから再試行してください。',
+    status403SamlSso: '組織 {org} は SAML SSO を必須としており(HTTP 403 SAML_SSO_REQUIRED)、現在の GitHub トークンはこの組織に認可されていません。認可 URL: {url}。connect_account({kind:"plugin", id:"cindy-github", reauthorize:true, organization:"{org}"}) で認可を更新するか `gh auth refresh -h github.com` を実行し、GitHub の画面で {org} の横にある Authorize をクリックしてください。/orgs/{org}/sso のみを開いたり Authorized OAuth Apps 一覧の確認だけではトークンの SAML SSO 認可は完了しません。',
+    status403SamlSsoNoUrl: '組織 {org} は SAML SSO を必須としており(HTTP 403 SAML_SSO_REQUIRED)、現在の GitHub トークンはこの組織に認可されていません。connect_account({kind:"plugin", id:"cindy-github", reauthorize:true, organization:"{org}"}) で認可を更新するか `gh auth refresh -h github.com` を実行し、GitHub の画面で {org} の横にある Authorize をクリックしてください。/orgs/{org}/sso のみを開いたり Authorized OAuth Apps 一覧の確認だけでは認可は完了しません。',
+    status403SamlSsoGeneric: '対象組織は SAML SSO を必須としており(HTTP 403 SAML_SSO_REQUIRED)、現在の GitHub トークンは認可されていません。connect_account({kind:"plugin", id:"cindy-github", reauthorize:true}) で認可を更新するか `gh auth refresh -h github.com` を実行し、GitHub の画面で対象組織の横にある Authorize をクリックしてください。',
+    samlPartialResults: 'SAML SSO 制限により一部のプライベートリソースが除外されています(X-GitHub-SSO partial-results: {orgs})。対象のプライベートリポジトリが見つからない場合は connect_account({kind:"plugin", id:"cindy-github", reauthorize:true}) で組織認可を更新してください。',
     status403: 'この操作の権限がありません(HTTP 403)。リポジトリへのアクセス権と認可スコープを確認してください。アカウントのほかの機能は引き続き使える場合があります: {detail}',
     status404: '対象が存在しないか、アクセス権がありません(HTTP 404)',
     status422: 'GitHub がリクエストのパラメータを拒否しました(HTTP 422): {detail}',
@@ -1152,6 +1164,10 @@ var MESSAGES = {
     actionsDeliveryUncertain: "다음 알림의 전송을 확인하지 못해 자동 재시도를 종료했습니다.",
     status401: 'GitHub 인증이 설정되지 않았거나 만료되었습니다. ‘플러그인’ > ‘GitHub’ 상세 페이지에서 계정을 다시 연결하거나 예비 토큰을 교체하세요.',
     status403RateLimit: 'GitHub API 요청 한도에 도달했습니다(HTTP 403 rate limit). 잠시 후 다시 시도하세요.',
+    status403SamlSso: '조직 {org}은(는) SAML SSO 인증을 요구하며(HTTP 403 SAML_SSO_REQUIRED), 현재 GitHub 토큰은 이 조직에 승인되지 않았습니다. 인증 URL: {url}. connect_account({kind:"plugin", id:"cindy-github", reauthorize:true, organization:"{org}"})로 인증을 갱신하거나 `gh auth refresh -h github.com`을 실행해 GitHub 화면에서 {org} 옆의 Authorize를 클릭하세요. 단순 /orgs/{org}/sso 접속이나 Authorized OAuth Apps 목록의 체크만으로는 현재 토큰의 SAML SSO 인증이 완료되지 않습니다.',
+    status403SamlSsoNoUrl: '조직 {org}은(는) SAML SSO 인증을 요구하며(HTTP 403 SAML_SSO_REQUIRED), 현재 GitHub 토큰은 이 조직에 승인되지 않았습니다. connect_account({kind:"plugin", id:"cindy-github", reauthorize:true, organization:"{org}"})로 인증을 갱신하거나 `gh auth refresh -h github.com`을 실행해 GitHub 화면에서 {org} 옆의 Authorize를 클릭하세요. 단순 /orgs/{org}/sso 접속이나 Authorized OAuth Apps 목록 확인만으로는 완료되지 않습니다.',
+    status403SamlSsoGeneric: '대상 조직은 SAML SSO 인증을 요구하며(HTTP 403 SAML_SSO_REQUIRED), 현재 GitHub 토큰은 승인되지 않았습니다. connect_account({kind:"plugin", id:"cindy-github", reauthorize:true})로 인증을 갱신하거나 `gh auth refresh -h github.com`을 실행해 GitHub 화면에서 해당 조직 옆의 Authorize를 클릭하세요.',
+    samlPartialResults: 'SAML SSO 제한으로 일부 비공개 리소스가 제외되었습니다(X-GitHub-SSO partial-results: {orgs}). 예상한 비공개 저장소가 보이지 않으면 connect_account({kind:"plugin", id:"cindy-github", reauthorize:true})로 조직 인증을 갱신하세요.',
     status403: '이 작업에 대한 권한이 없습니다(HTTP 403). 저장소 접근 권한과 인증 범위를 확인하세요. 계정의 다른 기능은 계속 사용할 수 있을 수 있습니다: {detail}',
     status404: '대상이 없거나 접근 권한이 없습니다(HTTP 404)',
     status422: 'GitHub가 요청 파라미터를 거부했습니다(HTTP 422): {detail}',
@@ -1437,6 +1453,96 @@ function classifyStatus(status, bodySnippet) {
   return t('statusOther', { status: status, detail: bodySnippet });
 }
 
+var SAML_ORG_LOGIN_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/;
+var SAML_BODY_URL_RE = /https:\/\/github\.com\/orgs\/([a-zA-Z0-9-]+)\/sso\?authorization_request=[A-Za-z0-9_=-]+/;
+var SAML_BODY_ORG_RE = /The ['"]([a-zA-Z0-9-]+)['"] organization has enabled or enforced SAML SSO/i;
+
+function safeSamlOrg(value) {
+  if (typeof value !== 'string') return '';
+  var s = value.trim();
+  return SAML_ORG_LOGIN_RE.test(s) ? s : '';
+}
+
+function parseSamlUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  var m = /^https:\/\/github\.com\/orgs\/([a-zA-Z0-9-]+)\/sso(?:\?authorization_request=[A-Za-z0-9_=-]+)?$/.exec(raw.trim());
+  if (!m) return null;
+  var org = safeSamlOrg(m[1]);
+  if (!org) return null;
+  return { org: org, url: m[0] };
+}
+
+/**
+ * 解析 GitHub SAML SSO 响应头（X-GitHub-SSO）与完整错误体（截断前），
+ * 确保 authorization_request 链接不被 300 字截断破坏，同时兼容尚未透传该头的旧宿主。
+ */
+function parseSamlSso(headers, rawBody) {
+  var header = headerValue(headers, 'x-github-sso');
+  var org = '';
+  var url = '';
+  var required = false;
+  if (header) {
+    var parts = String(header).split(';').map(function (p) { return p.trim(); }).filter(Boolean);
+    var kind = parts[0] ? parts[0].toLowerCase() : '';
+    if (kind === 'required') {
+      required = true;
+      for (var i = 1; i < parts.length; i++) {
+        var eq = parts[i].indexOf('=');
+        if (eq < 0) continue;
+        if (parts[i].slice(0, eq).trim().toLowerCase() === 'url') {
+          var parsedHeaderUrl = parseSamlUrl(parts[i].slice(eq + 1));
+          if (parsedHeaderUrl) {
+            org = parsedHeaderUrl.org;
+            url = parsedHeaderUrl.url;
+          }
+        }
+      }
+    } else if (kind === 'partial-results') {
+      var orgs = [];
+      for (var j = 1; j < parts.length; j++) {
+        var peq = parts[j].indexOf('=');
+        if (peq < 0) continue;
+        if (parts[j].slice(0, peq).trim().toLowerCase() === 'organizations') {
+          parts[j].slice(peq + 1).split(',').forEach(function (item) {
+            var clean = item.trim();
+            if (clean) orgs.push(clean);
+          });
+        }
+      }
+      if (orgs.length > 0) return { kind: 'partial-results', organizations: orgs };
+    }
+  }
+  if (typeof rawBody === 'string' && rawBody) {
+    var bodyHasSaml = /organization SAML enforcement|enabled or enforced SAML SSO/i.test(rawBody);
+    if (required || bodyHasSaml) {
+      required = true;
+      if (!url) {
+        var urlMatch = SAML_BODY_URL_RE.exec(rawBody);
+        if (urlMatch) {
+          url = urlMatch[0];
+          if (!org) org = safeSamlOrg(urlMatch[1]);
+        }
+      }
+      if (!org) {
+        var orgMatch = SAML_BODY_ORG_RE.exec(rawBody);
+        if (orgMatch) org = safeSamlOrg(orgMatch[1]);
+      }
+    }
+  }
+  if (!required) return null;
+  return { kind: 'required', org: org, url: url };
+}
+
+function formatSamlSsoError(saml) {
+  if (saml && saml.org && saml.url) {
+    return t('status403SamlSso', { org: saml.org, url: saml.url });
+  }
+  if (saml && saml.org) {
+    return t('status403SamlSsoNoUrl', { org: saml.org });
+  }
+  return t('status403SamlSsoGeneric');
+}
+
 /* ── 限流感知、分桶共享退避与条件 ETag 缓存 ── */
 
 var ETAG_CACHE_MAX = 200;
@@ -1656,6 +1762,18 @@ async function api(opts) {
     }
   }
   if (r.status < 200 || r.status >= 300) {
+    var saml = r.status === 403 ? parseSamlSso(r.headers, typeof r.body === 'string' ? r.body : '') : null;
+    if (saml && saml.kind === 'required') {
+      observeRateLimit(meta, false, null, now);
+      return {
+        err: formatSamlSsoError(saml),
+        status: r.status,
+        samlSso: saml,
+        rateLimited: false,
+        rateLimitBucket: meta.bucket,
+        retryAt: null,
+      };
+    }
     var snippet = typeof r.body === 'string' ? r.body.slice(0, 300) : '';
     var rateLimited = r.status === 429 ||
       (r.status === 403 && (/rate limit/i.test(snippet) || meta.remaining === 0 || Boolean(meta.retryAt)));
@@ -1676,7 +1794,12 @@ async function api(opts) {
       putEtagCache(opts.url, { etag: etag, data: data });
     }
   }
-  return { data: data, status: r.status, headers: r.headers || {}, rateLimitMeta: meta };
+  var partialSso = parseSamlSso(r.headers, null);
+  var out = { data: data, status: r.status, headers: r.headers || {}, rateLimitMeta: meta };
+  if (partialSso && partialSso.kind === 'partial-results' && partialSso.organizations.length > 0) {
+    out.ssoPartialOrgs = partialSso.organizations;
+  }
+  return out;
 }
 
 /** GraphQL 调用(github.com 固定 /graphql;errors 非空视为失败)。 */
@@ -1709,7 +1832,15 @@ async function gql(query, variables, callId) {
       return kind === 'RATE_LIMITED' || kind === 'RATE_LIMIT' || code === 'graphql_rate_limit' ||
         /rate limit/i.test(String(e.message || ''));
     });
-    var errText = t('graphqlError', { detail: JSON.stringify(d.errors).slice(0, 500) });
+    var samlGql = d.errors.some(function (e) {
+      if (!e || typeof e !== 'object') return false;
+      var msg = String(e.message || '');
+      var kind = String(e.type || (e.extensions && e.extensions.code) || '').toUpperCase();
+      return (!kind || kind === 'FORBIDDEN') && /organization SAML enforcement|enabled or enforced SAML SSO/i.test(msg);
+    }) ? parseSamlSso(r.headers, d.errors.map(function (e) { return e && e.message ? String(e.message) : ''; }).join('\n')) : null;
+    var errText = samlGql && samlGql.kind === 'required'
+      ? formatSamlSsoError(samlGql)
+      : t('graphqlError', { detail: JSON.stringify(d.errors).slice(0, 500) });
     var retryAt = null;
     if (isGraphqlRateLimit) {
       var now = Date.now();
@@ -1760,11 +1891,18 @@ function slim(value) {
  * 未传 out_file 且超长时不自动写工作目录(避免在只读查询时静默污染 Git 工作区),
  * 直接返回截断预览与分页/显式 out_file 提示。
  */
-async function deliver(data, raw, outFile, callId) {
+async function deliver(data, raw, outFile, callId, ssoPartialOrgs) {
   var payload = raw ? data : slim(data === undefined ? null : data);
   var text = JSON.stringify(payload === undefined ? null : payload);
   var targetFile = typeof outFile === 'string' && outFile.trim() ? outFile.trim() : null;
-  if (!targetFile && text.length <= RESULT_MAX_CHARS) return { ok: true, result: { data: payload } };
+  var withSsoNotice = function (res) {
+    if (Array.isArray(ssoPartialOrgs) && ssoPartialOrgs.length > 0) {
+      res.saml_sso_partial_organizations = ssoPartialOrgs;
+      res.saml_sso_partial_notice = t('samlPartialResults', { orgs: ssoPartialOrgs.join(', ') });
+    }
+    return { ok: true, result: res };
+  };
+  if (!targetFile && text.length <= RESULT_MAX_CHARS) return withSsoNotice({ data: payload });
   var spillNote = null;
   if (targetFile) {
     if (callId) {
@@ -1773,14 +1911,11 @@ async function deliver(data, raw, outFile, callId) {
         path: targetFile, content: text, callId: callId,
       });
       if (w && w.ok) {
-        return {
-          ok: true,
-          result: {
-            saved_to: w.path,
-            bytes: w.bytes,
-            hint: t('spillSaved'),
-          },
-        };
+        return withSsoNotice({
+          saved_to: w.path,
+          bytes: w.bytes,
+          hint: t('spillSaved'),
+        });
       }
       spillNote = w && w.message ? t('spillFailedWithReason', { reason: w.message }) : t('spillFailed');
     } else {
@@ -1789,17 +1924,14 @@ async function deliver(data, raw, outFile, callId) {
   }
   if (text.length <= RESULT_MAX_CHARS) {
     // 点名 out_file 但写盘被拒/失败,体量本身不超:内联交卷并如实附注。
-    return { ok: true, result: { data: payload, note: spillNote } };
+    return withSsoNotice({ data: payload, note: spillNote });
   }
-  return {
-    ok: true,
-    result: {
-      truncated: true,
-      total_chars: text.length,
-      hint: spillNote ? t('truncatedAfterNote', { note: spillNote }) : t('truncated'),
-      preview: text.slice(0, RESULT_MAX_CHARS),
-    },
-  };
+  return withSsoNotice({
+    truncated: true,
+    total_chars: text.length,
+    hint: spillNote ? t('truncatedAfterNote', { note: spillNote }) : t('truncated'),
+    preview: text.slice(0, RESULT_MAX_CHARS),
+  });
 }
 
 /** repo 级操作的 owner/repo 校验与 base 拼装。 */
@@ -1824,6 +1956,8 @@ async function downloadZip(url, a, callId, suggestedName) {
   });
   if (!r.ok) return { err: r.message };
   if (!r.file) {
+    var samlZip = r.status === 403 ? parseSamlSso(r.headers, typeof r.body === 'string' ? r.body : '') : null;
+    if (samlZip && samlZip.kind === 'required') return { err: formatSamlSsoError(samlZip) };
     var snippet = typeof r.body === 'string' ? r.body.slice(0, 300) : '';
     return { err: classifyStatus(r.status, snippet) };
   }
@@ -3460,7 +3594,7 @@ async function callTool(args, callId) {
   }
   if (out.result) return { ok: true, result: out.result };
   var outFile = typeof args.out_file === 'string' && args.out_file.trim() ? args.out_file.trim() : null;
-  return deliver(out.data, Boolean(args.raw), outFile, callId);
+  return deliver(out.data, Boolean(args.raw), outFile, callId, out.ssoPartialOrgs);
 }
 
 /* ── PR 卡片(pr_card)─────────────────────────────────────────────────
