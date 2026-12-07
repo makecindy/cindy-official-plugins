@@ -13463,6 +13463,7 @@ test('repo/global auto-merge authorization and pendingPublish promotion always v
   let permission = 'ADMIN';
   let bypassMode = 'always';
   let mergeState = 'CLEAN';
+  let failViewerLookup = false;
 
   const makePr = (number) => ({
     id: `PR_${number}`, number, title: `PR #${number}`, url: `https://github.com/octo/repo/pull/${number}`,
@@ -13488,6 +13489,7 @@ test('repo/global auto-merge authorization and pendingPublish promotion always v
       }
       const { query, variables } = JSON.parse(request.body);
       if (query.trim() === 'query{viewer{login}}') {
+        if (failViewerLookup) return jsonResponse({ message: 'Internal Server Error' }, 500);
         return jsonResponse({ data: { viewer: { login: viewer.login } } });
       }
       const pr = makePr(variables.number);
@@ -13564,19 +13566,109 @@ test('repo/global auto-merge authorization and pendingPublish promotion always v
     'pendingPublish promotion must not persist set-pr using cached bypass=always after bypass is revoked',
   );
 
-  // Restore bypass and switch account to dave before a fresh publish promotion -> must persist live actor dave (not stale ask actor bob).
+  // 3) Account switch before publish (bob -> dave) MUST NOT enable auto-merge for dave:
+  // stop writing set-pr, keep normal follow-up active, clear pendingPublish, and prompt to re-confirm.
   bypassMode = 'always';
+  mergeState = 'CLEAN';
   viewer = { id: 'VIEWER_bob', login: 'bob' };
   const ask2 = await rt.tool({ repo: 'octo/repo', head: 'feat/44', base: 'main', session_context: { session_id: 's44' } });
   const ask2Id = ask2.reply.result.card_id;
   await rt.click(ask2Id, 'prui:settings', { sessionId: 's44' });
   await rt.click(ask2Id, 'prset:readyAction:merge', { sessionId: 's44' });
   assert.equal(JSON.parse(rt.files.get(`pr-cards/${ask2Id}.json`)).overrides?.autoMerge?.pendingPublish, true);
+  assert.equal(JSON.parse(rt.files.get(`pr-cards/${ask2Id}.json`)).overrides?.autoMerge?.actor, 'bob');
+
   viewer = { id: 'VIEWER_dave', login: 'dave' };
-  await rt.tool({ card_id: ask2Id, pr: 44, published: true, session_context: { session_id: 's44' } });
-  const promoted = syncCalls.findLast((c) => c.op === 'set-pr' && c.number === 44);
-  assert.ok(promoted, 'eligible pendingPublish should promote to set-pr');
-  assert.equal(promoted.actor, 'dave', 'pendingPublish promotion must use live viewer rather than stale ask-stage actor');
+  const syncCountBeforeSwitchedPublish = syncCalls.length;
+  const pub44 = await rt.tool({ card_id: ask2Id, pr: 44, published: true, session_context: { session_id: 's44' } });
+  assert.equal(
+    syncCalls.slice(syncCountBeforeSwitchedPublish).some((c) => c.op === 'set-pr' && c.number === 44),
+    false,
+    'switching GitHub account from bob to dave before publish must not write set-pr auto-merge for dave',
+  );
+  assert.equal(pub44.reply.result.follow_state, 'active', 'normal PR follow-up must stay active when auto-merge promotion is rejected');
+  assert.ok(String(pub44.reply.result.note || '').includes(zhCopy.prAutoMergeReconfirm), 'tool receipt note must prompt re-confirmation with current account');
+  assert.ok(visibleText(rt.lastCard(ask2Id).html).includes(zhCopy.prAutoMergeReconfirm), 'PR card must prompt re-confirmation with current account');
+  const saved44 = JSON.parse(rt.files.get(`pr-cards/${ask2Id}.json`));
+  assert.equal(saved44.following, true);
+  assert.equal(saved44.autoMerge, undefined);
+  assert.equal(saved44.overrides?.autoMerge, undefined, 'rejected pendingPublish grant must be cleared so it cannot silently activate later');
+
+  // Even switching back to bob later must not silently activate auto-merge without explicit re-confirmation.
+  viewer = { id: 'VIEWER_bob', login: 'bob' };
+  await rt.tool({ card_id: ask2Id, session_context: { session_id: 's44' } });
+  assert.equal(
+    syncCalls.slice(syncCountBeforeSwitchedPublish).some((c) => c.op === 'set-pr' && c.number === 44),
+    false,
+    'switching back to original actor after mismatch must still require explicit re-confirmation',
+  );
+
+  // 4) Same account (case-insensitive match Bob -> bob) promotes pendingPublish to set-pr normally.
+  viewer = { id: 'VIEWER_bob', login: 'Bob' };
+  const ask3 = await rt.tool({ repo: 'octo/repo', head: 'feat/45', base: 'main', session_context: { session_id: 's45' } });
+  const ask3Id = ask3.reply.result.card_id;
+  await rt.click(ask3Id, 'prui:settings', { sessionId: 's45' });
+  await rt.click(ask3Id, 'prset:readyAction:merge', { sessionId: 's45' });
+  viewer = { id: 'VIEWER_bob', login: 'bob' };
+  const pub45 = await rt.tool({ card_id: ask3Id, pr: 45, published: true, session_context: { session_id: 's45' } });
+  const promoted45 = syncCalls.findLast((c) => c.op === 'set-pr' && c.number === 45);
+  assert.ok(promoted45, 'matching live actor should promote pendingPublish to set-pr');
+  assert.equal(promoted45.actor, 'bob');
+  assert.equal(pub45.reply.result.follow_state, 'active');
+  assert.equal(JSON.parse(rt.files.get(`pr-cards/${ask3Id}.json`)).overrides?.autoMerge?.pendingPublish, undefined);
+
+  // 5) Account switch where the switched account has READ-only permission (mergeEligible=false)
+  // still clears pendingPublish, keeps follow-up active, prompts re-confirmation, and never resurrects on switch-back.
+  viewer = { id: 'VIEWER_alice', login: 'alice' };
+  permission = 'ADMIN';
+  const ask4 = await rt.tool({ repo: 'octo/repo', head: 'feat/46', base: 'main', session_context: { session_id: 's46' } });
+  const ask4Id = ask4.reply.result.card_id;
+  await rt.click(ask4Id, 'prui:settings', { sessionId: 's46' });
+  await rt.click(ask4Id, 'prset:readyAction:merge', { sessionId: 's46' });
+  viewer = { id: 'VIEWER_carol', login: 'carol' };
+  permission = 'READ';
+  const syncCountBeforeReadOnlySwitch = syncCalls.length;
+  const pub46 = await rt.tool({ card_id: ask4Id, pr: 46, published: true, session_context: { session_id: 's46' } });
+  assert.equal(syncCalls.slice(syncCountBeforeReadOnlySwitch).some((c) => c.op === 'set-pr' && c.number === 46), false);
+  assert.equal(pub46.reply.result.follow_state, 'active');
+  assert.ok(visibleText(rt.lastCard(ask4Id).html).includes(zhCopy.prAutoMergeReconfirm));
+  assert.equal(JSON.parse(rt.files.get(`pr-cards/${ask4Id}.json`)).overrides?.autoMerge, undefined);
+  viewer = { id: 'VIEWER_alice', login: 'alice' };
+  permission = 'ADMIN';
+  await rt.tool({ card_id: ask4Id, session_context: { session_id: 's46' } });
+  assert.equal(syncCalls.slice(syncCountBeforeReadOnlySwitch).some((c) => c.op === 'set-pr' && c.number === 46), false);
+
+  // 6) Unable to verify actor match:
+  // 6a) Corrupted/missing pendingAm.actor fails closed with re-confirm prompt.
+  const ask5 = await rt.tool({ repo: 'octo/repo', head: 'feat/47', base: 'main', session_context: { session_id: 's47' } });
+  const ask5Id = ask5.reply.result.card_id;
+  await rt.click(ask5Id, 'prui:settings', { sessionId: 's47' });
+  await rt.click(ask5Id, 'prset:readyAction:merge', { sessionId: 's47' });
+  const savedAsk5 = JSON.parse(rt.files.get(`pr-cards/${ask5Id}.json`));
+  savedAsk5.overrides.autoMerge.actor = '';
+  rt.files.set(`pr-cards/${ask5Id}.json`, JSON.stringify(savedAsk5));
+  const syncCountBeforeMissingActor = syncCalls.length;
+  const pub47 = await rt.tool({ card_id: ask5Id, pr: 47, published: true, session_context: { session_id: 's47' } });
+  assert.equal(syncCalls.slice(syncCountBeforeMissingActor).some((c) => c.op === 'set-pr' && c.number === 47), false);
+  assert.equal(pub47.reply.result.follow_state, 'active');
+  assert.ok(visibleText(rt.lastCard(ask5Id).html).includes(zhCopy.prAutoMergeReconfirm));
+  assert.equal(JSON.parse(rt.files.get(`pr-cards/${ask5Id}.json`)).overrides?.autoMerge, undefined);
+
+  // 6b) Live viewer login absent in PR_MERGE_QUERY and fallback query{viewer{login}} fails -> fails closed.
+  viewer = { id: 'VIEWER_alice', login: 'alice' };
+  const ask6 = await rt.tool({ repo: 'octo/repo', head: 'feat/48', base: 'main', session_context: { session_id: 's48' } });
+  const ask6Id = ask6.reply.result.card_id;
+  await rt.click(ask6Id, 'prui:settings', { sessionId: 's48' });
+  await rt.click(ask6Id, 'prset:readyAction:merge', { sessionId: 's48' });
+  viewer = { id: 'VIEWER_alice', login: '' };
+  failViewerLookup = true;
+  const syncCountBeforeUnverifiedViewer = syncCalls.length;
+  const pub48 = await rt.tool({ card_id: ask6Id, pr: 48, published: true, session_context: { session_id: 's48' } });
+  failViewerLookup = false;
+  assert.equal(syncCalls.slice(syncCountBeforeUnverifiedViewer).some((c) => c.op === 'set-pr' && c.number === 48), false);
+  assert.equal(pub48.reply.result.follow_state, 'active');
+  assert.ok(visibleText(rt.lastCard(ask6Id).html).includes(zhCopy.prAutoMergeReconfirm));
+  assert.equal(JSON.parse(rt.files.get(`pr-cards/${ask6Id}.json`)).overrides?.autoMerge, undefined);
 });
 
 test('cache ordering guards prevent stale non-fresh responses from overwriting newer fresh verdicts or invalidated ETags, and cap in-flight maps', async () => {
@@ -13954,8 +14046,11 @@ test('in-flight auth invalidation fails closed on pr:merge-confirm and resolveFr
     await promoteMergeStarted;
     channel.onmessage({ data: { type: 'auth-changed' } });
     releasePromoteMerge();
-    await publishPromise;
+    const pub43 = await publishPromise;
     assert.equal(syncCalls.some((c) => c.op === 'set-pr' && c.number === 43), false, 'in-flight auth-changed during pendingPublish promotion must not persist set-pr');
+    assert.equal(pub43.reply.result.follow_state, 'active', 'normal follow-up must stay active when in-flight auth-changed blocks pendingPublish promotion');
+    assert.ok(visibleText(rt.lastCard(askId).html).includes(zhCopy.prAutoMergeReconfirm), 'in-flight auth-changed must prompt re-confirmation');
+    assert.equal(JSON.parse(rt.files.get(`pr-cards/${askId}.json`)).overrides?.autoMerge, undefined, 'in-flight auth-changed must clear stale pendingPublish grant');
 
     // Scenario E: microtask-boundary auth-changed at every async hop between PR_MERGE_QUERY resolution and syncCardAutoMergePolicy.
     let authChangedFired = false;
@@ -14369,4 +14464,525 @@ test('a partial PR reply window is surfaced separately from script errors', asyn
   assert.equal(opened.reply.result.follow_rule_issue, 'snapshot-truncated');
   assert.match(rt.lastCard(opened.callId).html, /部分行内回复读不到/);
   assert.doesNotMatch(rt.lastCard(opened.callId).html, /规则脚本未能完成检查/);
+});
+
+test('pr_follow_settings bypasses slow pr_card, queued pr_card, slow pr:refresh, and wake scan without HOL blocking', async () => {
+  const multiPrGithub = (onPrFetch) => async (request) => {
+    assert.equal(request.url, 'https://api.github.com/graphql');
+    const { variables } = JSON.parse(request.body);
+    const num = variables.number;
+    if (onPrFetch) await onPrFetch(num, request);
+    return jsonResponse({
+      data: {
+        repository: {
+          pullRequest: {
+            number: num,
+            title: `PR #${num}`,
+            url: `https://github.com/octo/repo/pull/${num}`,
+            state: 'OPEN',
+            isDraft: false,
+            merged: false,
+            mergeStateStatus: 'CLEAN',
+            reviewDecision: null,
+            baseRefName: 'main',
+            commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+            reviewThreads: { nodes: [] },
+          },
+        },
+      },
+    });
+  };
+
+  // A) Slow in-flight pr_card#1 + queued pr_card#2 must not HOL-block concurrent pr_follow_settings reads.
+  {
+    const card1Entered = deferred();
+    const releaseCard1 = deferred();
+    let card1Calls = 0;
+    const rt = createPrRuntime({
+      kv: { prCard: { autoFollow: false, autoRename: true } },
+      github: multiPrGithub(async (num) => {
+        if (num === 101 && ++card1Calls === 1) {
+          card1Entered.resolve();
+          await releaseCard1.promise;
+        }
+      }),
+    });
+
+    const pCard1 = rt.tool({ repo: 'octo/repo', pr: 101, session_context: { session_id: 's1' } });
+    await card1Entered.promise;
+    const pCard2 = rt.tool({ repo: 'octo/repo', pr: 102, session_context: { session_id: 's2' } });
+
+    let read1Settled = false;
+    let read2Settled = false;
+    const pRead1 = rt.tool({}, 'pr_follow_settings').then((v) => { read1Settled = true; return v; });
+    const pRead2 = rt.tool({}, 'pr_follow_settings').then((v) => { read2Settled = true; return v; });
+
+    try {
+      await flushAsync();
+      assert.equal(read1Settled, true, 'pr_follow_settings #1 must complete while pr_card #1/#2 are waiting on GitHub API');
+      assert.equal(read2Settled, true, 'pr_follow_settings #2 must complete concurrently without waiting on pr_card');
+      assert.equal((await pRead1).reply.result.settings.auto_rename, true);
+      assert.equal((await pRead2).reply.result.settings.auto_follow, false);
+    } finally {
+      releaseCard1.resolve();
+      await Promise.all([pCard1, pCard2, pRead1, pRead2]);
+    }
+  }
+
+  // B) Slow pr:refresh card action must not HOL-block pr_follow_settings.
+  {
+    const refreshEntered = deferred();
+    const releaseRefresh = deferred();
+    let fetchCount = 0;
+    const rt = createPrRuntime({
+      kv: { prCard: { autoFollow: true } },
+      github: multiPrGithub(async () => {
+        if (++fetchCount === 2) {
+          refreshEntered.resolve();
+          await releaseRefresh.promise;
+        }
+      }),
+    });
+
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 201 });
+    const pRefresh = rt.click(opened.callId, 'pr:refresh');
+    await refreshEntered.promise;
+
+    let readSettled = false;
+    const pRead = rt.tool({}, 'pr_follow_settings').then((v) => { readSettled = true; return v; });
+    try {
+      await flushAsync();
+      assert.equal(readSettled, true, 'pr_follow_settings must not block behind slow pr:refresh GitHub fetch');
+      assert.equal((await pRead).reply.result.settings.auto_follow, true);
+    } finally {
+      releaseRefresh.resolve();
+      await Promise.all([pRefresh, pRead]);
+    }
+  }
+
+  // C) Startup wake syncPrCardDir (fs list/read scan) must not HOL-block pr_follow_settings.
+  {
+    const wakeListEntered = deferred();
+    const releaseWakeList = deferred();
+    let handler = null;
+    const sent = [];
+    const cindy = {
+      async request() { return { ok: true, context: { locale: 'en' } }; },
+      onHostMessage(fn) { handler = fn; },
+      async send(message) {
+        sent.push(message);
+        if (message.type === 'fs-request' && message.op === 'list' && message.path === 'pr-cards') {
+          wakeListEntered.resolve();
+          await releaseWakeList.promise;
+          return { ok: true, op: 'list', entries: [] };
+        }
+        if (message.type === 'fs-request' && message.op === 'list') {
+          return { ok: true, op: 'list', entries: [] };
+        }
+        return { ok: true };
+      },
+      async fetch() { throw new Error('unexpected GitHub fetch'); },
+      agent: { async run() { return { ok: true }; } },
+    };
+    const context = createContext({
+      cindy,
+      BroadcastChannel: class { postMessage() {} },
+      fetch: async (url) => {
+        assert.equal(url, '/kv');
+        return { ok: true, status: 200, json: async () => ({ prCard: { autoFollow: true } }) };
+      },
+      setTimeout,
+      clearTimeout,
+      URL,
+      encodeURIComponent,
+    });
+    new Script(githubSource, { filename: 'cindy-github/main.js' }).runInContext(context);
+    await wakeListEntered.promise;
+
+    let readSettled = false;
+    const callId = '00000000-0000-4000-8000-000000009001';
+    const pRead = handler({ type: 'tool-call', tool: 'pr_follow_settings', callId, args: {} }).then(() => {
+      readSettled = true;
+    });
+    try {
+      await flushAsync();
+      assert.equal(readSettled, true, 'pr_follow_settings must not block behind startup wake syncPrCardDir');
+      const reply = sent.find((m) => m.type === 'tool-result' && m.callId === callId);
+      assert.equal(reply?.ok, true);
+      assert.equal(reply?.result?.settings?.auto_follow, true);
+    } finally {
+      releaseWakeList.resolve();
+      await pRead;
+      await flushAsync();
+    }
+  }
+});
+
+test('single FIFO sequencer prevents prset:follow, set_pr_follow_settings, and settings-page writes from overtaking queued pr_card behind in-flight pr_follow_settings', async () => {
+  const modes = ['prset-click', 'set-tool', 'settings-page'];
+  for (let round = 0; round < 20; round += 1) {
+    const mode = round < 14 ? 'prset-click' : modes[round % modes.length];
+    const releaseReadAfterCard1Starts = round % 2 === 0;
+    const scheduler = followScheduler();
+    let kv = { prCard: { autoFollow: false } };
+    let interceptNextGet = false;
+    let readEntered = deferred();
+    let releaseRead = deferred();
+    let card1FetchEntered = deferred();
+    let releaseCard1Fetch = deferred();
+    const pr1 = 300 + round * 2;
+    const pr2 = pr1 + 1;
+
+    let bcInstance = null;
+    class CaptureBroadcastChannel {
+      constructor() {
+        this.posted = [];
+        bcInstance = this;
+      }
+      postMessage(msg) { this.posted.push(msg); }
+    }
+
+    const rt = createPrRuntime({
+      hostApi: scheduler.hostApi,
+      BroadcastChannel: CaptureBroadcastChannel,
+      preferences: async (_, init) => {
+        if (init.method === 'PUT') {
+          kv = JSON.parse(init.body);
+          return { ok: true, status: 204 };
+        }
+        if (interceptNextGet) {
+          interceptNextGet = false;
+          readEntered.resolve();
+          await releaseRead.promise;
+        }
+        return { ok: true, status: 200, json: async () => structuredClone(kv) };
+      },
+      github: async (request) => {
+        const { variables } = JSON.parse(request.body);
+        const num = variables.number;
+        if (releaseReadAfterCard1Starts && num === pr1) {
+          card1FetchEntered.resolve();
+          await releaseCard1Fetch.promise;
+        }
+        return jsonResponse({
+          data: {
+            repository: {
+              pullRequest: {
+                number: num,
+                title: `PR #${num}`,
+                url: `https://github.com/octo/repo/pull/${num}`,
+                state: 'OPEN',
+                isDraft: false,
+                merged: false,
+                mergeStateStatus: 'CLEAN',
+                reviewDecision: null,
+                baseRefName: 'main',
+                commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+                reviewThreads: { nodes: [] },
+              },
+            },
+          },
+        });
+      },
+    });
+
+    // Warm settings card in global scope for prset:follow mode (before starting the race).
+    const settingsCard = await rt.tool({ repo: 'octo/other', head: `setup-${round}`, session_context: { session_id: 's-setup' } });
+    await rt.click(settingsCard.callId, 'prui:settings', { sessionId: 's-setup' });
+    await rt.click(settingsCard.callId, 'prset:scope:global', { sessionId: 's-setup' });
+
+    // Start in-flight pr_follow_settings and wait until its /kv GET is actually in flight.
+    interceptNextGet = true;
+    const pRead = rt.tool({}, 'pr_follow_settings');
+    await readEntered.promise;
+
+    // Fire pr_card#1 -> pr_card#2 -> settings write back-to-back with ZERO flushAsync between them!
+    const pCard1 = rt.tool({ repo: 'octo/repo', pr: pr1, published: true, session_context: { session_id: `s1-${round}` } });
+    const pCard2 = rt.tool({ repo: 'octo/repo', pr: pr2, published: true, session_context: { session_id: `s2-${round}` } });
+    let pWrite;
+    if (mode === 'prset-click') {
+      pWrite = rt.click(settingsCard.callId, 'prset:follow', { sessionId: 's-setup' });
+    } else if (mode === 'set-tool') {
+      pWrite = rt.tool({ auto_follow: true }, 'set_pr_follow_settings');
+    } else {
+      pWrite = new Promise((resolve) => {
+        const reqId = `req-${round}`;
+        const origPost = bcInstance.postMessage.bind(bcInstance);
+        bcInstance.postMessage = (m) => {
+          origPost(m);
+          if (m && m.type === 'pr-settings-updated' && m.reqId === reqId) resolve(m);
+        };
+        bcInstance.onmessage({ data: { type: 'pr-settings-update', reqId, op: 'set', scope: 'global', key: 'autoFollow', value: true } });
+      });
+    }
+
+    if (releaseReadAfterCard1Starts) {
+      await card1FetchEntered.promise;
+      releaseRead.resolve();
+      releaseCard1Fetch.resolve();
+    } else {
+      releaseRead.resolve();
+    }
+
+    const [readRes, card1Res, card2Res] = await Promise.all([pRead, pCard1, pCard2, pWrite]);
+    assert.equal(readRes.reply.result.settings.auto_follow, false, `round ${round} (${mode}): earlier in-flight read must observe false`);
+    assert.equal(card1Res.reply.result.follow_state, undefined, `round ${round} (${mode}): pr_card#1 must not auto-follow`);
+    assert.equal(JSON.parse(rt.files.get(`pr-cards/${card1Res.callId}.json`)).following, false, `round ${round} (${mode}): pr_card#1 saved card following must be false`);
+    assert.equal(card2Res.reply.result.follow_state, undefined, `round ${round} (${mode}): pr_card#2 must not auto-follow`);
+    assert.equal(JSON.parse(rt.files.get(`pr-cards/${card2Res.callId}.json`)).following, false, `round ${round} (${mode}): pr_card#2 saved card following must be false`);
+    assert.equal(card2Res.reply.result.settings.auto_follow, false, `round ${round} (${mode}): pr_card#2 must observe pre-write auto_follow=false`);
+    assert.equal(
+      scheduler.calls.filter((c) => c === 'schedule_create').length,
+      0,
+      `round ${round} (${mode}): later ${mode} must NEVER overtake queued pr_card#2 and create a schedule`,
+    );
+    assert.equal(scheduler.rows.size, 0, `round ${round} (${mode}): no active follow schedule may exist`);
+
+    // Verify the later settings write did commit after pr_card#2.
+    const afterRead = await rt.tool({}, 'pr_follow_settings');
+    assert.equal(afterRead.reply.result.settings.auto_follow, true, `round ${round} (${mode}): settings write must commit after pr_card#2`);
+  }
+});
+
+test('single FIFO sequencer preserves write barriers across prset:follow->pr_card, set->read, read->write->read, card->write->read, and ensureLocale delay', async () => {
+  // 1) Reverse order: prset:follow(on) -> pr_card(published: true) must observe auto_follow=true and create schedule.
+  {
+    const scheduler = followScheduler();
+    let kv = { prCard: { autoFollow: false } };
+    const putEntered = deferred();
+    const releasePut = deferred();
+    const rt = createPrRuntime({
+      hostApi: scheduler.hostApi,
+      github: prGraphql({ number: 401 }),
+      preferences: async (_, init) => {
+        if (init.method === 'PUT') {
+          putEntered.resolve();
+          await releasePut.promise;
+          kv = JSON.parse(init.body);
+          return { ok: true, status: 204 };
+        }
+        return { ok: true, status: 200, json: async () => structuredClone(kv) };
+      },
+    });
+    const settingsCard = await rt.tool({ repo: 'octo/other', head: 'rev-setup', session_context: { session_id: 's-setup' } });
+    await rt.click(settingsCard.callId, 'prui:settings', { sessionId: 's-setup' });
+    await rt.click(settingsCard.callId, 'prset:scope:global', { sessionId: 's-setup' });
+
+    const pEnable = rt.click(settingsCard.callId, 'prset:follow', { sessionId: 's-setup' });
+    await putEntered.promise;
+    const pCard = rt.tool({ repo: 'octo/repo', pr: 401, published: true, session_context: { session_id: 's-pub' } });
+    releasePut.resolve();
+    const [, cardRes] = await Promise.all([pEnable, pCard]);
+    assert.equal(cardRes.reply.result.follow_state, 'active');
+    assert.equal(cardRes.reply.result.settings.auto_follow, true);
+    assert.equal(scheduler.calls.filter((c) => c === 'schedule_create').length, 1);
+  }
+
+  // 2) set_pr_follow_settings -> pr_follow_settings waits for in-flight PUT.
+  {
+    let kv = { prCard: { autoFollow: false } };
+    const putEntered = deferred();
+    const releasePut = deferred();
+    const rt = createPrRuntime({
+      preferences: async (_, init) => {
+        if (init.method === 'PUT') {
+          putEntered.resolve();
+          await releasePut.promise;
+          kv = JSON.parse(init.body);
+          return { ok: true, status: 204 };
+        }
+        return { ok: true, status: 200, json: async () => structuredClone(kv) };
+      },
+    });
+    const pSet = rt.tool({ auto_follow: true }, 'set_pr_follow_settings');
+    await putEntered.promise;
+    let readSettled = false;
+    const pRead = rt.tool({}, 'pr_follow_settings').then((v) => { readSettled = true; return v; });
+    try {
+      await flushAsync();
+      assert.equal(readSettled, false, 'pr_follow_settings must wait for earlier in-flight set_pr_follow_settings');
+    } finally {
+      releasePut.resolve();
+      await Promise.all([pSet, pRead]);
+    }
+    assert.equal((await pRead).reply.result.settings.auto_follow, true);
+  }
+
+  // 3) read#1(in-flight) -> set_pr_follow_settings(true) -> read#2 enforces writer fairness & read-your-write.
+  {
+    let kv = { prCard: { autoFollow: false } };
+    let getCount = 0;
+    const read1Entered = deferred();
+    const releaseRead1 = deferred();
+    const rt = createPrRuntime({
+      preferences: async (_, init) => {
+        if (init.method === 'PUT') {
+          kv = JSON.parse(init.body);
+          return { ok: true, status: 204 };
+        }
+        if (++getCount === 1) {
+          read1Entered.resolve();
+          await releaseRead1.promise;
+        }
+        return { ok: true, status: 200, json: async () => structuredClone(kv) };
+      },
+    });
+    const pRead1 = rt.tool({}, 'pr_follow_settings');
+    await read1Entered.promise;
+    const pSet = rt.tool({ auto_follow: true }, 'set_pr_follow_settings');
+    let read2Settled = false;
+    const pRead2 = rt.tool({}, 'pr_follow_settings').then((v) => { read2Settled = true; return v; });
+    try {
+      await flushAsync();
+      assert.equal(read2Settled, false, 'read#2 must not jump ahead of queued set_pr_follow_settings');
+      assert.equal(kv.prCard.autoFollow, false, 'set_pr_follow_settings must wait for earlier in-flight read#1');
+    } finally {
+      releaseRead1.resolve();
+      await Promise.all([pRead1, pSet, pRead2]);
+    }
+    assert.equal((await pRead1).reply.result.settings.auto_follow, false);
+    assert.equal((await pRead2).reply.result.settings.auto_follow, true);
+  }
+
+  // 4) slow pr_card -> set_pr_follow_settings(true) -> pr_follow_settings keeps write after card and read after write.
+  {
+    const scheduler = followScheduler();
+    let kv = { prCard: { autoFollow: false } };
+    const cardEntered = deferred();
+    const releaseCard = deferred();
+    const rt = createPrRuntime({
+      hostApi: scheduler.hostApi,
+      preferences: async (_, init) => {
+        if (init.method === 'PUT') {
+          kv = JSON.parse(init.body);
+          return { ok: true, status: 204 };
+        }
+        return { ok: true, status: 200, json: async () => structuredClone(kv) };
+      },
+      github: async (request) => {
+        cardEntered.resolve();
+        await releaseCard.promise;
+        return prGraphql({ number: 402 })(request);
+      },
+    });
+    const pCard = rt.tool({ repo: 'octo/repo', pr: 402, published: true });
+    await cardEntered.promise;
+    const pSet = rt.tool({ auto_follow: true }, 'set_pr_follow_settings');
+    let readSettled = false;
+    const pRead = rt.tool({}, 'pr_follow_settings').then((v) => { readSettled = true; return v; });
+    try {
+      await flushAsync();
+      assert.equal(readSettled, false, 'pr_follow_settings after a queued set_pr_follow_settings must wait for the write barrier');
+      assert.equal(kv.prCard.autoFollow, false, 'set_pr_follow_settings must wait behind earlier in-flight pr_card');
+    } finally {
+      releaseCard.resolve();
+      await Promise.all([pCard, pSet, pRead]);
+    }
+    const cardOut = await pCard;
+    assert.equal(cardOut.reply.result.follow_state, undefined);
+    assert.equal(JSON.parse(rt.files.get(`pr-cards/${cardOut.callId}.json`)).following, false);
+    assert.equal(scheduler.calls.filter((c) => c === 'schedule_create').length, 0);
+    assert.equal(scheduler.rows.size, 0);
+    assert.equal((await pRead).reply.result.settings.auto_follow, true);
+  }
+
+  // 5) set_pr_follow_settings -> pr_follow_settings while ensureLocale is still pending must not allow read to overtake write.
+  {
+    let kv = { prCard: { autoFollow: false } };
+    const requested = deferred();
+    const releaseLocale = deferred();
+    const rt = createPrRuntime({
+      preferences: async (_, init) => {
+        if (init.method === 'PUT') {
+          kv = JSON.parse(init.body);
+          return { ok: true, status: 204 };
+        }
+        return { ok: true, status: 200, json: async () => structuredClone(kv) };
+      },
+      requestContext: async () => {
+        requested.resolve();
+        await releaseLocale.promise;
+        return { ok: true, context: { locale: 'zh-CN' } };
+      },
+    });
+    const pSet = rt.tool({ auto_follow: true }, 'set_pr_follow_settings');
+    await requested.promise;
+    await rt.contextChanged({ locale: 'en' });
+    let readSettled = false;
+    const pRead = rt.tool({}, 'pr_follow_settings').then((v) => { readSettled = true; return v; });
+    try {
+      await flushAsync();
+      assert.equal(readSettled, false, 'locale refresh cannot let pr_follow_settings overtake an earlier set_pr_follow_settings');
+    } finally {
+      releaseLocale.resolve();
+      await Promise.all([pSet, pRead]);
+    }
+    assert.equal((await pSet).reply.ok, true);
+    assert.equal((await pRead).reply.result.settings.auto_follow, true);
+  }
+});
+
+test('single FIFO sequencer isolates errors across settings-read, settings-write, card, and default enqueuePr tasks without poisoning the queue', async () => {
+  let kv = { prCard: { autoFollow: false } };
+  let failNextGet = false;
+  let failNextPut = false;
+  let failNextCard = false;
+  const rt = createPrRuntime({
+    preferences: async (_, init) => {
+      if (init.method === 'PUT') {
+        if (failNextPut) {
+          failNextPut = false;
+          return { ok: false, status: 500 };
+        }
+        kv = JSON.parse(init.body);
+        return { ok: true, status: 204 };
+      }
+      if (failNextGet) {
+        failNextGet = false;
+        return { ok: false, status: 500 };
+      }
+      return { ok: true, status: 200, json: async () => structuredClone(kv) };
+    },
+    github: async (request) => {
+      if (failNextCard) {
+        failNextCard = false;
+        throw new Error('simulated GitHub outage');
+      }
+      return prGraphql({ number: 501 })(request);
+    },
+  });
+
+  // 1) Failed settings-read does not wedge subsequent writes/reads.
+  failNextGet = true;
+  const badRead = await rt.tool({}, 'pr_follow_settings');
+  assert.equal(badRead.reply.ok, false);
+  assert.equal((await rt.tool({}, 'pr_follow_settings')).reply.result.settings.auto_follow, false);
+
+  // 2) Failed settings-write does not wedge subsequent reads/writes.
+  failNextPut = true;
+  const badWrite = await rt.tool({ auto_follow: true }, 'set_pr_follow_settings');
+  assert.equal(badWrite.reply.ok, false);
+  const goodWrite = await rt.tool({ auto_follow: true }, 'set_pr_follow_settings');
+  assert.equal(goodWrite.reply.ok, true);
+  assert.equal((await rt.tool({}, 'pr_follow_settings')).reply.result.settings.auto_follow, true);
+
+  // 3) Failed pr_card does not wedge subsequent cards/writes/reads.
+  failNextCard = true;
+  const badCard = await rt.tool({ repo: 'octo/repo', pr: 501 });
+  assert.equal(badCard.reply.ok, false);
+  const goodCard = await rt.tool({ repo: 'octo/repo', pr: 501 });
+  assert.equal(goodCard.reply.ok, true);
+
+  // 4) Direct sync throw and async rejection across every sequencer kind release active slots cleanly.
+  for (const kind of ['settings-read', 'card', 'settings-write', undefined]) {
+    await assert.rejects(
+      rt.context.enqueuePr(() => { throw new Error(`sync-${kind}`); }, kind),
+      new RegExp(`sync-${kind}`),
+    );
+    await assert.rejects(
+      rt.context.enqueuePr(async () => { throw new Error(`async-${kind}`); }, kind),
+      new RegExp(`async-${kind}`),
+    );
+  }
+  assert.equal((await rt.tool({}, 'pr_follow_settings')).reply.result.settings.auto_follow, true);
 });
