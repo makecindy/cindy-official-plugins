@@ -3855,14 +3855,104 @@ var PR_FILES_KEPT = 50;
 var PR_TITLE_MAX = 120;
 var PR_TRIGGER = '[UI_ACTION_TRIGGER]';
 
-/* 卡片/偏好操作与实时授权读取共用队列,后到的读取不能越过先到的设置变更。 */
-var prQueue = Promise.resolve();
+/*
+ * PR 域单一同步 FIFO 到达序列器：
+ * - card 与 settings-write 严格按同步到达总序互斥执行，后到设置变更绝不越过先到 pr_card/卡动作；
+ * - settings-read（pr_follow_settings）仅受早于自身到达或在途的 settings-write 约束，
+ *   不等待慢速 card 网络 I/O，彻底消除队头阻塞；
+ * - settings-write 等待全部先到在途/排队条目（含在途只读），保证先到读取看到写前状态且写不饥饿。
+ */
+var prSequencerQueue = [];
+var prSequencerActiveReads = 0;
+var prSequencerActiveCard = false;
+var prSequencerActiveWrite = false;
 
-function enqueuePr(fn) {
+function dispatchPrSequencerEntry(entry) {
+  if (entry.kind === 'settings-read') prSequencerActiveReads++;
+  else if (entry.kind === 'settings-write') prSequencerActiveWrite = true;
+  else prSequencerActiveCard = true;
+
+  var released = false;
+  function release() {
+    if (released) return;
+    released = true;
+    if (entry.kind === 'settings-read') prSequencerActiveReads--;
+    else if (entry.kind === 'settings-write') prSequencerActiveWrite = false;
+    else prSequencerActiveCard = false;
+    drainPrSequencer();
+  }
+
   // Locale initialization must wait inside the reserved position too.
-  var run = prQueue.then(ensureLocale).then(fn);
-  prQueue = run.catch(function () {});
-  return run;
+  Promise.resolve()
+    .then(ensureLocale)
+    .then(function () { return entry.fn(); })
+    .then(
+      function (val) {
+        release();
+        entry.resolve(val);
+      },
+      function (err) {
+        release();
+        entry.reject(err);
+      }
+    );
+}
+
+function drainPrSequencer() {
+  var blockedWrite = false;
+  var blockedCardOrWrite = false;
+  var i = 0;
+  while (i < prSequencerQueue.length) {
+    var entry = prSequencerQueue[i];
+    if (entry.kind === 'settings-read') {
+      if (!prSequencerActiveWrite && !blockedWrite) {
+        prSequencerQueue.splice(i, 1);
+        dispatchPrSequencerEntry(entry);
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (entry.kind === 'card') {
+      if (!prSequencerActiveCard && !prSequencerActiveWrite && !blockedCardOrWrite) {
+        prSequencerQueue.splice(i, 1);
+        dispatchPrSequencerEntry(entry);
+        continue;
+      }
+      blockedCardOrWrite = true;
+      i++;
+      continue;
+    }
+    if (
+      i === 0 &&
+      prSequencerActiveReads === 0 &&
+      !prSequencerActiveCard &&
+      !prSequencerActiveWrite
+    ) {
+      prSequencerQueue.splice(i, 1);
+      dispatchPrSequencerEntry(entry);
+      break;
+    }
+    blockedWrite = true;
+    blockedCardOrWrite = true;
+    i++;
+  }
+}
+
+function enqueuePr(fn, kind) {
+  var normalizedKind =
+    kind === 'settings-read' || kind === 'card' || kind === 'settings-write'
+      ? kind
+      : 'settings-write';
+  return new Promise(function (resolve, reject) {
+    prSequencerQueue.push({
+      kind: normalizedKind,
+      fn: fn,
+      resolve: resolve,
+      reject: reject,
+    });
+    drainPrSequencer();
+  });
 }
 
 function prEsc(value) {
@@ -5144,7 +5234,10 @@ async function fetchViewerLogin(callId) {
 }
 
 async function setPrAutoFollow(enabled) {
-  if (typeof enabled !== 'boolean') return fail(t('required', { fields: 'auto_follow (boolean)' }));
+  if (typeof enabled !== 'boolean') {
+    await ensureLocale();
+    return fail(t('required', { fields: 'auto_follow (boolean)' }));
+  }
   return enqueuePr(async function () {
     return enqueueKv(async function () {
       var kv = await readKv(true);
@@ -5153,7 +5246,7 @@ async function setPrAutoFollow(enabled) {
       if (!response || response.ok === false) throw new Error('kv write failed');
       return { ok: true, result: { settings: prSettingsForAgent(prSettingsFrom(kv), enabled) } };
     });
-  });
+  }, 'settings-write');
 }
 
 function setRepoOverrideKey(next, repoKey, key, value) {
@@ -8653,7 +8746,7 @@ function armPrClaimTimer(id, delay) {
       await ensureLocale();
       var current = await readPrCard(id);
       if (current && current.id === id && prPendingTimed(current)) await settlePrClaim(current);
-    }).catch(function () {});
+    }, 'card').catch(function () {});
   }, delay);
 }
 
@@ -8752,7 +8845,7 @@ function armPrRefreshTimer(id, resetAt) {
         return;
       }
       await refreshDegradedPrCard(current, await readPrSettings());
-    }).catch(function () {});
+    }, 'card').catch(function () {});
   }, delay);
   if (timer && typeof timer.unref === 'function') timer.unref();
   prRefreshTimers[id] = timer;
@@ -10921,7 +11014,7 @@ async function applySettingsPageUpdate(m) {
     }
 
     return { ok: false, message: t('prSettingFailed') };
-  });
+  }, 'settings-write');
 }
 
 async function pickSettingsPageFollowModel(m) {
@@ -13742,11 +13835,13 @@ cindy.onHostMessage(async function (msg) {
   }
   if (msg && msg.type === 'event' && msg.name === 'card-action') {
     try {
-      if (String(msg.actionId).startsWith('actions:')) {
+      var actionId = String(msg.actionId || '');
+      if (actionId.startsWith('actions:')) {
         await ensureLocale();
         await enqueueActions(function () { return actionsCardAction(msg); });
       } else {
-        await enqueuePr(function () { return prCardAction(msg); });
+        var prActionKind = actionId.indexOf('prset:') === 0 ? 'settings-write' : 'card';
+        await enqueuePr(function () { return prCardAction(msg); }, prActionKind);
       }
     } catch (e) {
       // 点击没有回执通道;卡片保持上一版,宿主的「运行中」由超时兜底收口。
@@ -13755,7 +13850,7 @@ cindy.onHostMessage(async function (msg) {
   }
   if (!msg || msg.type !== 'tool-call') return;
   try {
-    if (msg.tool !== 'pr_follow_settings' && msg.tool !== 'pr_card') await ensureLocale();
+    if (msg.tool !== 'pr_follow_settings' && msg.tool !== 'set_pr_follow_settings' && msg.tool !== 'pr_card') await ensureLocale();
     var r;
     if (msg.tool === 'list_tools') {
       r = listTools(msg.args || {});
@@ -13764,14 +13859,14 @@ cindy.onHostMessage(async function (msg) {
     } else if (msg.tool === 'set_pr_follow_settings') {
       r = await setPrAutoFollow((msg.args || {}).auto_follow);
     } else if (msg.tool === 'pr_follow_settings') {
-      var settings = await enqueuePr(readPrSettings);
+      var settings = await enqueuePr(readPrSettings, 'settings-read');
       r = settings.unreadable
         ? fail(t('prSettingsReadFailed'))
         : { ok: true, result: { settings: prSettingsForAgent(settings, settings.autoFollow) } };
     } else if (msg.tool === 'actions_card') {
       r = await enqueueActions(function () { return actionsCardTool(msg.args || {}, msg.callId); });
     } else if (msg.tool === 'pr_card') {
-      r = await enqueuePr(function () { return prCardTool(msg.args || {}, msg.callId); });
+      r = await enqueuePr(function () { return prCardTool(msg.args || {}, msg.callId); }, 'card');
     } else {
       r = fail(t('unknownTool', { tool: msg.tool }));
     }
@@ -13810,7 +13905,7 @@ void enqueuePr(async function () {
     }
     if (record && record.id === item.id) syncPrRefreshTimer(record);
   }
-}).catch(function () {});
+}, 'card').catch(function () {});
 
 
 // Restore only Actions lifecycle observers. No GitHub request or new schedule is
