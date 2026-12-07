@@ -8121,9 +8121,11 @@ async function syncCardSchedule(card, settings, mode, options) {
     var repair = null;
     if (action === 'start') {
       if (opts.prefetchedError) throw opts.prefetchedError;
+      var replacementRow = null;
+      var replacementDefaults = null;
       if (opts.replaceRule) {
-        // Save the in-flight action before touching the scheduler and retain
-        // its binding (including an existing dedicated task).
+        // A switch is still the same follow-up. Keep its schedule ID so the
+        // checker preserves registered waits and the host keeps its history.
         var replaceEnv = await cardFollowSkillEnv();
         var replacementRows = await schedulesForPr(card);
         var original = await prSchedule('schedule_get', { id: card.scheduleId });
@@ -8134,18 +8136,14 @@ async function syncCardSchedule(card, settings, mode, options) {
           card.pending = card.scheduleAction = null;
           throw new Error(t('prWakeRuleManual'));
         }
-        await prSchedule('schedule_delete', { id: original.id });
-        if (await prSchedule('schedule_get', { id: original.id })) throw new Error('schedule_delete');
-        card.scheduleId = null;
-        card.following = false;
-        card.scheduleStatus = null;
-        delete card.scheduleDefaults;
-        card.followRule = opts.replaceRule;
-        opts.prefetchedRows = null;
-        // A paused schedule stays paused rather than silently starting.
-        opts.keepPaused = original.status === 'paused';
+        await prSchedule('schedule_update', { id: original.id, preRunHook: {
+          command: cardFollowCommand(replaceEnv.dir, followUrl(card), opts.replaceRule),
+          timeoutMs: original.preRunHook.timeoutMs,
+        } });
+        replacementRow = original;
+        replacementDefaults = card.scheduleDefaults;
       }
-      var rows = Array.isArray(opts.prefetchedRows) ? opts.prefetchedRows : await schedulesForPr(card);
+      var rows = replacementRow ? [replacementRow] : Array.isArray(opts.prefetchedRows) ? opts.prefetchedRows : await schedulesForPr(card);
       var requestedModel = prSettingsForAgent(effectivePrSettings(card, settings), true).follow_model;
       var usedTaskModelFallback = false;
       var createdId = null;
@@ -8234,11 +8232,9 @@ async function syncCardSchedule(card, settings, mode, options) {
         errorSource = 'verify';
         throw new Error(t('prScheduleHookUnknown'));
       }
-      if (opts.keepPaused && saved.id === createdId && saved.status === 'active') {
-        await prSchedule('schedule_pause', { id: saved.id });
-        saved = await prSchedule('schedule_get', { id: saved.id });
-        if (!saved || saved.id !== createdId || saved.status !== 'paused' || !ownedFollowSchedule(saved, card) ||
-            !exactFollowHook(saved, card, env)) throw new Error('schedule_pause');
+      if (replacementRow && (hook.rule !== opts.replaceRule || hook.ruleFile)) {
+        errorSource = 'verify';
+        throw new Error(t('prWakeRuleManual'));
       }
       repair = saved.status === 'active' ? await resolveLegacyHookRepair(hook, saved) : null;
       card.scheduleId = row.id;
@@ -8251,7 +8247,8 @@ async function syncCardSchedule(card, settings, mode, options) {
         delete card.dedicatedFollowSource;
         committedTargetSessionId = true;
       }
-      applyCardStopProvenance(card, saved, env, createdId === saved.id ? createdDefaults : null);
+      if (replacementRow) card.followRule = opts.replaceRule;
+      applyCardStopProvenance(card, saved, env, replacementDefaults || (createdId === saved.id ? createdDefaults : null));
       adoptPrHookRule(card, hook);
       card.followedEver = true;
       card.following = saved.status === 'active';

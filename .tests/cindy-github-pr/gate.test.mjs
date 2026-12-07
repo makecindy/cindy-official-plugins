@@ -4536,6 +4536,28 @@ test('PR wake rules filter before delivery and keep explicitly requested waits a
   });
 });
 
+test('changing the preset on the same schedule preserves registered wait and defer deadlines', async (t) => {
+  const fx = createFixture(t);
+  const snapshot = snap({ author: 'contributor' });
+  fx.setSnapshot(snapshot);
+  fx.setTrigger({ firstScheduleId: 'same-schedule' });
+  await fx.run(['--rule', 'author_replies']);
+  const wait = waitPlan(snapshot, { checks: [], threads: [], afterMinutes: 5 });
+  assert.equal((await fx.run(['--wait', fx.writeWait(wait), '--json'])).json().reason, 'wait-set');
+  fx.advance(5);
+  assert.equal((await fx.run(['--rule', 'final', '--json'])).json().reason, 'wait-expired');
+  assert.equal(fx.readState().followStartId, 'same-schedule');
+
+  const deferred = createFixture(t);
+  deferred.setSnapshot(snapshot);
+  deferred.setTrigger({ firstScheduleId: 'deferred-schedule' });
+  await deferred.run(['--rule', 'final']);
+  assert.equal((await deferred.run(['--defer', '5'])).code, 0);
+  deferred.advance(5);
+  assert.equal((await deferred.run(['--json'])).json().reason, 'defer-expired');
+  assert.equal(deferred.readState().followStartId, 'deferred-schedule');
+});
+
 test('PR author edits are new events; same account and human-wait deadlines stay separate', async t => {
   const fx = createFixture(t), flags = ['--rule', 'author_replies', '--json'];
   const original = snap({ author: 'contributor', comments: [comment('reply', 'contributor', iso(T0), 'original')] });

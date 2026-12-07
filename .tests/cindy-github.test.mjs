@@ -14191,36 +14191,44 @@ test('freshMergePolicy respects repoCacheGen against concurrent merge 405 invali
   }
 });
 
-test('PR wake rule keeps the default old hook and replaces a verified card schedule at most once', async () => {
-  const { hostApi, calls, rows, createAttempts } = followScheduler();
+test('PR wake rule updates only the verified hook and keeps the schedule identity and status', async () => {
+  const { hostApi, calls, rows, createAttempts, updateAttempts } = followScheduler();
   const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
   const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
   const id = opened.reply.result.card_id;
   assert.equal(opened.reply.result.follow_state, 'active');
   assert.match(rows.get('sch-1').preRunHook.command, /\/pull\/42$/);
   const defaultCommand = rows.get('sch-1').preRunHook.command;
+  const original = JSON.parse(JSON.stringify(rows.get('sch-1')));
   const changed = await rt.tool({ card_id: id, follow_rule: 'author_replies' });
   assert.equal(changed.reply.result.follow_rule, 'author_replies');
   assert.equal(changed.reply.result.follow_state, 'active');
   assert.match(rt.lastCard(id).html, /作者回复或被 @/);
-  assert.ok(calls.lastIndexOf('schedule_delete') < calls.lastIndexOf('schedule_create'));
   assert.equal(rows.size, 1);
-  assert.match([...rows.values()][0].preRunHook.command, /--rule author_replies$/);
-  assert.equal([...rows.values()][0].prTrigger.change, 'any');
+  assert.deepEqual(JSON.parse(JSON.stringify(rows.get('sch-1'))), { ...original, updatedAt: original.updatedAt + 1, preRunHook: {
+    ...original.preRunHook, command: defaultCommand + ' --rule author_replies',
+  } });
   await rt.tool({ card_id: id, follow_rule: 'author_replies' });
-  assert.equal(createAttempts.length, 2);
-
+  assert.equal(updateAttempts.length, 1, 'same preset is a no-op');
+  rows.get('sch-1').status = 'paused';
+  const paused = await rt.tool({ card_id: id, follow_rule: 'final' });
+  assert.equal(paused.reply.result.follow_rule, 'final');
+  assert.equal(paused.reply.result.follow_state, 'paused');
+  assert.equal(rows.get('sch-1').status, 'paused');
   await rt.tool({ card_id: id, follow_rule: 'default' });
   assert.equal(rows.size, 1);
-  const [restored] = rows.values();
+  assert.equal(createAttempts.length, 1);
+  assert.equal(calls.includes('schedule_delete'), false);
+  const restored = rows.get('sch-1');
   assert.equal(restored.preRunHook.command, defaultCommand);
+  rows.get('sch-1').status = 'active';
 
   // Keep recognizing pre-upgrade explicit-default hooks without rewriting them.
-  restored.preRunHook.command += ' --rule default';
+  rows.get('sch-1').preRunHook.command += ' --rule default';
   const viewed = await rt.tool({ card_id: id });
   assert.equal(viewed.reply.result.follow_state, 'active');
   assert.equal(viewed.reply.result.follow_rule, 'default');
-  assert.match(restored.preRunHook.command, /--rule default$/);
+  assert.match(rows.get('sch-1').preRunHook.command, /--rule default$/);
 
   const fresh = followScheduler();
   const freshRt = createPrRuntime({ github: prGraphql(), hostApi: fresh.hostApi, kv: { prCard: { autoFollow: true } } });
