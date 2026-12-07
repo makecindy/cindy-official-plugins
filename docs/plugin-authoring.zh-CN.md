@@ -4,6 +4,10 @@
 
 # 插件编写与迁移参考
 
+在选型 Manifest 字段或画界面之前，请先读[插件设计理念](plugin-design-principles.zh-CN.md)：
+优先给 Cindy 装上眼睛（只读工具）、耳朵（静默 `routineEvents`）和手（安全执行工具），
+而不是在聊天里再造一个带卡片和通知刷屏的独立软件。
+
 本文供任何 coding Agent、编辑器或人工开发者使用，不依赖 Cindy Forge 或特定 harness。
 最小目录、完整入门 Manifest 与包格式见 [README](../README.zh-CN.md#本地开发)；
 官方仓发布要求见 [贡献指南](../CONTRIBUTING.zh-CN.md)。本文补充迁移映射与常用运行时调用。
@@ -482,3 +486,16 @@ Host 能力与官方仓发布要求分别维护；本文更新不改变本仓现
 通讯录通过每台设备上的显式开关使用此可选能力；其现有最低 Cindy 版本仍可
 使用本地资料。同步需要同账号的两台电脑同时在线且均包含新宿主接口，
 最终 Host/插件组合仍须在正式稳定版或 Beta 上完成双机验收。
+
+## ACP 插件执行引擎（`harnesses`）实操与上架核对清单
+
+凡提交或更新声明了 `harnesses`（`protocol: "acp"`）的官方执行引擎插件（例如
+`cindy-antigravity-acp`、`dsh-acp`），除遵循 Cindy Host 的 `plugin-harnesses.md` 契约外，
+上架与更新 PR 应逐项核对以下真实踩坑边界：
+
+1. **退出前刷空 stdout**：外部 CLI 退出时先等待 `agent.stdout` 完整排空再结束入口进程，避免丢失最后一条 JSON-RPC 响应或错误。
+2. **远程与跨账号隔离（`remoteWorkspace` / `guestWorkspace`）**：收到 `--cindy-remote-workspace` 时必须只针对本次启动关掉 CLI 自带文件／命令工具（不得改写用户全局配置），关不干净直接非零退出；同时收到 `--cindy-guest-workspace` 时必须隔离分享者的个人配置、技能、自定义命令、记忆、会话列表并关闭自带网页抓取工具。远程场景若外部 CLI 有短 MCP 预载超时，入口预热握手失败必须立即关闭半开流并传播断流。
+3. **不虚报协议扩展能力**：只有上游 CLI 真实支持时才在 `initialize` 顶层 `_meta` 声明 `steering`（`injected` / `queued` / `promptRequired`）或 `permissionGate`（每轮带 `turnId`，受限轮次每次工具调用均发 `session/request_permission`）；上游不支持时严禁由入口代为声明。
+4. **用量探测节流与探测取消**：实现主 worker `usage` 方法时，应对上游探测做活跃短 TTL + 空闲长冷却的持久化节流并合并在途请求，防止菜单栏、小组件与手机高频刷新打爆限流；模型／配置探测必须设置硬超时并响应桥接取消，升级 CLI 后回收旧安装目录。
+5. **多账号目录隔离**：声明 `accounts.methods` 后，收到 `--cindy-account-dir <目录>` 必须严格把登录凭据、写入配置与会话历史隔离在该目录内，失败时报错退出，绝不静默回落到原有登录。
+6. **不依赖终端 shell 环境**：入口运行在插件精简 Node 环境中，不继承用户 shell 代理或自定义路径变量；自定义 CLI 路径等设置须由插件设置页显式配置。

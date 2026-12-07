@@ -11,6 +11,13 @@ merging to `main` submits changed packages to Global Plugin Platform as
 **pending releases** (approval happens on Platform before users see them).
 合入 `main` 自动向海外 Plugin Platform 提交待审包，上架审核在 Platform 完成。
 
+When authoring new plugins or adding UI/push capabilities, align with
+[Plugin Design Principles](./docs/plugin-design-principles.md)
+([中文](./docs/plugin-design-principles.zh-CN.md)) first: prefer pure tools and
+silent `routineEvents` over custom cards, panels, or direct chat intrusion.
+写新插件或新增界面/推送能力前，先对齐[插件设计理念](./docs/plugin-design-principles.zh-CN.md)：
+优先提供纯工具与静默 `routineEvents`，避免默认自绘卡片或直接侵入用户会话。
+
 ## Automated review & circuit breaker / 自动审查与防熔断
 
 Authoritative contract: [`.greptile/rules.md`](./.greptile/rules.md),

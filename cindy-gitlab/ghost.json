@@ -119,7 +119,7 @@
     },
     {
       "name": "call_tool",
-      "description": "执行一个具体 GitLab 操作。name 来自 list_tools 的返回;args 按该操作的参数说明传 JSON 对象。project 级操作必须显式传 project_path(如 \"group/subgroup/project\",在 git 仓库里工作时可从 `git remote get-url origin` 推导后传入)。配了多个 GitLab 实例时在 args 里带 instance(连接 id 或实例地址)指定实例,省略走默认连接。响应默认剥掉头像与 _links 字段以控制体量,传 raw=true 拿原始 JSON;结果超 50KB 时自动写进会话工作目录只返回文件路径(out_file 可指定路径)。下载类操作(仓库归档)需要调用方把目标目录绝对路径放在 ghost_call 顶层 save_dir 参数;上传项目附件(upload_project_file)需要用户随消息发图并经 ghost_call 顶层 attachments 过户。",
+      "description": "执行一个具体 GitLab 操作。name 来自 list_tools 的返回;args 按该操作的参数说明传 JSON 对象。project 级操作必须显式传 project_path(如 \"group/subgroup/project\",在 git 仓库里工作时可从 `git remote get-url origin` 推导后传入)。配了多个 GitLab 实例时在 args 里带 instance(连接 id 或实例地址)指定实例,省略走默认连接。响应默认剥掉头像与 _links 字段以控制体量,传 raw=true 拿原始 JSON;结果超 50KB 时默认截断返回预览(不会自动写入会话工作目录),需完整结果落盘时请显式传 out_file。下载类操作(仓库归档)需要调用方把目标目录绝对路径放在 ghost_call 顶层 save_dir 参数;上传项目附件(upload_project_file)需要用户随消息发图并经 ghost_call 顶层 attachments 过户。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -137,7 +137,7 @@
           },
           "out_file": {
             "type": "string",
-            "description": "可选:把完整结果 JSON 写进会话工作目录的该相对路径(如 tmp/gl-result.json),只返回文件路径——结果大、要交给脚本处理时用。结果超 50KB 时即使不传也会自动落盘返回路径"
+            "description": "可选:显式把完整结果 JSON 写进会话工作目录的该相对路径(如 tmp/gl-result.json),只返回文件路径——结果大、要交给脚本处理时用。不传时不会自动写入工作目录"
           }
         },
         "required": [
@@ -245,7 +245,7 @@
     ]
   },
   "sessionContext": true,
-  "releaseNotes": "MR 卡片设置升级为「本 MR > 本项目 > 所有任务」三层作用域与继承覆盖模型（发完自动跟进、跟进模型、发完自动改名、合并后自动归档均支持分层覆盖与一键恢复继承），插件设置页同步支持全局默认与按项目单独配置管理；新增 mr-cards/ 目录 stat 缓存与并发批量读取并消除卡片点击重复扫描，显著加快卡片设置开关响应。延续 GitLab MR/Issue 自动化事件源、glab 自动复用及卡片内确认合并等能力。",
+  "releaseNotes": "MR 卡片发布后的自动改名会跳过用户已打标签的任务，避免覆盖已分类任务的标题。",
   "skill": {
     "items": [
       {

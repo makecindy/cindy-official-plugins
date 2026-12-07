@@ -16,9 +16,9 @@
  * - project 级操作必须显式传 project_path:沙箱无文件系统,不能像老 MCP 那样从
  *   会话 workdir 的 git remote 推导,由主 agent 自己推导后传入;
  * - 交卷护栏:默认递归剥掉响应里的 avatar_url 与 _links(GitLab 的 web_url 是
- *   人看的页面地址,保留);超 50KB(或调用方点名 out_file)时经 fs 槽把完整
- *   JSON 写进会话工作目录只交路径——老 MCP out_file 泄洪的等价回归(2026-07
- *   fs 槽上线后),写盘不可用(plan 模式 / SSH 远程工作区)才回落截断;
+ *   人看的页面地址,保留);仅在调用方显式传 out_file 时经 fs 槽把完整 JSON 写进
+ *   会话工作目录并返回路径,未传 out_file 且超 50KB 时直接截断并提示分页/缩小范围
+ *   或显式传 out_file,避免在只读查询时静默污染用户的 Git 工作区;
  *   call_tool 传 raw=true 拿原样 JSON(写盘内容与内联同口径,raw 决定剥不剥;
  *   list_project_variables 的 value 剥除是防泄密行为,raw 与落盘都不豁免);
  * - 仓库归档:老 MCP 只返 URL 让调用方自己带 token 下载,这里升级为真下载落盘
@@ -216,33 +216,37 @@ function slim(value) {
 }
 
 /**
- * 交卷:默认瘦身;超长(或调用方点名 out_file)时经 fs 槽把完整 JSON 写进会话
- * 工作目录,只交回文件路径——老 MCP out_file 泄洪的等价回归(agent 拿相对路径
- * 自己读/交给脚本)。写盘跟随会话权限模式(免批模式静默、逐条模式主机会弹
- * 确认卡),被拒/失败/远程工作区时回落截断 + 分页提示。
+ * 交卷:默认瘦身;仅在调用方显式传 out_file 时经 fs 槽把完整 JSON 写进会话
+ * 工作目录并返回文件路径(写盘跟随会话权限模式,被拒/失败/远程工作区时回落)。
+ * 未传 out_file 且超长时不自动写工作目录(避免在只读查询时静默污染 Git 工作区),
+ * 直接返回截断预览与分页/显式 out_file 提示。
  */
 async function deliver(data, raw, outFile, callId) {
   var payload = raw ? data : slim(data === undefined ? null : data);
   var text = JSON.stringify(payload === undefined ? null : payload);
-  if (!outFile && text.length <= RESULT_MAX_CHARS) return { ok: true, result: { data: payload } };
+  var targetFile = typeof outFile === 'string' && outFile.trim() ? outFile.trim() : null;
+  if (!targetFile && text.length <= RESULT_MAX_CHARS) return { ok: true, result: { data: payload } };
   var spillNote = null;
-  if (callId) {
-    var fileName = outFile || 'gitlab-result-' + String(callId).slice(0, 8) + '.json';
-    var w = await cindy.send({
-      type: 'fs-request', op: 'write', root: 'workdir',
-      path: fileName, content: text, callId: callId,
-    });
-    if (w && w.ok) {
-      return {
-        ok: true,
-        result: {
-          saved_to: w.path,
-          bytes: w.bytes,
-          hint: '完整结果已写入会话工作目录的该相对路径,用文件工具读取或交给脚本处理',
-        },
-      };
+  if (targetFile) {
+    if (callId) {
+      var w = await cindy.send({
+        type: 'fs-request', op: 'write', root: 'workdir',
+        path: targetFile, content: text, callId: callId,
+      });
+      if (w && w.ok) {
+        return {
+          ok: true,
+          result: {
+            saved_to: w.path,
+            bytes: w.bytes,
+            hint: '完整结果已写入会话工作目录的该相对路径,用文件工具读取或交给脚本处理',
+          },
+        };
+      }
+      spillNote = w && w.message ? '落盘未成功(' + w.message + ')' : '落盘未成功';
+    } else {
+      spillNote = '落盘未成功';
     }
-    spillNote = w && w.message ? '落盘未成功(' + w.message + ')' : '落盘未成功';
   }
   if (text.length <= RESULT_MAX_CHARS) {
     // 点名 out_file 但写盘被拒/失败,体量本身不超:内联交卷并如实附注。
@@ -252,9 +256,12 @@ async function deliver(data, raw, outFile, callId) {
     ok: true,
     result: {
       truncated: true,
+      total_chars: text.length,
       hint:
         (spillNote ? spillNote + ';' : '') +
-        '响应过大已截断——用 per_page / page 分页,或换更窄的操作(如 get 单条)',
+        (spillNote
+          ? '响应过大已截断——用 per_page / page 分页,或换更窄的操作(如 get 单条)'
+          : '响应过大已截断——用 per_page / page 分页、换更窄的操作(如 get 单条),或在需要落盘时显式传 out_file'),
       preview: text.slice(0, RESULT_MAX_CHARS),
     },
   };
@@ -1521,7 +1528,7 @@ async function callTool(args, callId) {
     return fail(out.err + '\n该操作参数:' + entry.params);
   }
   if (out.result) return { ok: true, result: out.result };
-  var outFile = typeof args.out_file === 'string' && args.out_file ? args.out_file : null;
+  var outFile = typeof args.out_file === 'string' && args.out_file.trim() ? args.out_file.trim() : null;
   return deliver(out.data, Boolean(args.raw), outFile, callId);
 }
 
@@ -1687,6 +1694,7 @@ var MESSAGES = {
     "prNextApply": "卡片设置要求发完后做 todo 里的事。做完还没做的，再用 card_id 调用 mr_card，带上 renamed / following。",
     "prNextUpdated": "卡片已更新。",
     "prTodoRename": "根据「{title}」提炼简短主题，用 cindy_helper 的 set_current_session_title 把当前任务改名为「!编号 简短主题」；保留编号和核心含义，去掉 MR、跟进等流程前缀及冗余描述，不照搬完整 MR 标题",
+    "prTodoRenameTagGuard": "；改名前先用 cindy_helper 的 get_task_tags 检查当前任务，如果已被用户打过标签则跳过改名",
     "prTodoFollow": "按 mr 技能开始后台跟进 {url}",
     "prClickPublish": "用户在 MR 卡片上点了「发 MR」。按 mr 技能现在提交、推送并创建这个 MR；创建后按事件里的 settings 处理改名和跟进，再用 card_id 调用 mr_card 更新卡片。",
     "prClickPublishDraft": "用户在 MR 卡片上点了「发成草稿」。按 mr 技能现在提交、推送并创建 draft MR；创建后按事件里的 settings 处理改名，再用 card_id 调用 mr_card 更新卡片。",
@@ -1811,6 +1819,7 @@ var MESSAGES = {
     "prNextApply": "The card settings ask for the todo items after opening. Do any not done yet, then call mr_card with card_id, renamed and following.",
     "prNextUpdated": "Card updated.",
     "prTodoRename": "Condense \"{title}\" into \"!number short topic\" and rename the current task with cindy_helper set_current_session_title; preserve the number and core meaning, omit workflow prefixes such as MR or Follow and redundant wording, and do not copy the full MR title",
+    "prTodoRenameTagGuard": "; before renaming, check the current task with cindy_helper get_task_tags and skip renaming if the task already has any tag",
     "prTodoFollow": "Start following {url} in the background with the mr workflow",
     "prClickPublish": "The user clicked \"Open MR\" on the MR card. Commit, push and open this merge request now with the mr workflow; afterwards handle renaming and following as the event settings say, then call mr_card with card_id to update the card.",
     "prClickPublishDraft": "The user clicked \"Open as draft\" on the MR card. Commit, push and open a draft merge request now with the mr workflow; afterwards handle renaming as the event settings say, then call mr_card with card_id to update the card.",
@@ -1935,6 +1944,7 @@ var MESSAGES = {
     "prNextApply": "カード設定により、作成後に todo の操作が必要です。未完了のものを済ませてから、card_id・renamed・following を付けて mr_card を呼んでください。",
     "prNextUpdated": "カードを更新しました。",
     "prTodoRename": "「{title}」から短いテーマをまとめ、cindy_helper の set_current_session_title で現在のタスク名を「!番号 短いテーマ」に変更する。番号と核心を保ち、MR・フォローなどの手順の接頭辞や冗長な説明を省き、MR タイトル全体をそのまま使わない",
+    "prTodoRenameTagGuard": "。改名前の確認として cindy_helper の get_task_tags で現在のタスクを確認し、既にタグが付いている場合は改名しない",
     "prTodoFollow": "MR ワークフローで {url} のバックグラウンドフォローを開始する",
     "prClickPublish": "ユーザーが MR カードの「MR を作成」を押しました。MR ワークフローに従って今すぐコミット・プッシュし、この MR をレビュー可能な状態で作成してください。作成後はイベントの settings に従って改名とフォローを処理し、card_id を付けて mr_card でカードを更新してください。",
     "prClickPublishDraft": "ユーザーが MR カードの「下書きで作成」を押しました。MR ワークフローに従って今すぐコミット・プッシュし、下書き MR を作成してください。作成後はイベントの settings に従って改名を処理し、card_id を付けて mr_card でカードを更新してください。",
@@ -2059,6 +2069,7 @@ var MESSAGES = {
     "prNextApply": "카드 설정에 따라 MR을 만든 뒤 todo 항목을 처리해야 합니다. 아직 하지 않은 항목을 마친 뒤 card_id, renamed, following으로 mr_card를 호출하세요.",
     "prNextUpdated": "카드를 업데이트했습니다.",
     "prTodoRename": "\"{title}\"을 \"!번호 짧은 주제\"로 요약하고 cindy_helper의 set_current_session_title로 현재 작업 이름을 변경하세요. 번호와 핵심 의미를 유지하고 MR·팔로우 등의 절차 접두사와 중복 설명은 빼며 전체 MR 제목을 그대로 복사하지 마세요",
+    "prTodoRenameTagGuard": ". 이름을 바꾸기 전에 cindy_helper의 get_task_tags로 현재 작업을 확인하고 이미 태그가 붙어 있으면 이름 변경을 건너뛰세요",
     "prTodoFollow": "MR 절차로 {url} 백그라운드 팔로우 시작",
     "prClickPublish": "사용자가 MR 카드에서 \"MR 만들기\"를 눌렀습니다. MR 절차에 따라 지금 커밋·푸시하고 이 MR을 리뷰 가능한 상태로 만드세요. 만든 뒤 이벤트의 settings에 따라 이름 변경과 팔로우를 처리하고, card_id로 mr_card를 호출해 카드를 업데이트하세요.",
     "prClickPublishDraft": "사용자가 MR 카드에서 \"초안으로 만들기\"를 눌렀습니다. MR 절차에 따라 지금 커밋·푸시하고 초안 MR을 만드세요. 만든 뒤 이벤트의 settings에 따라 이름 변경을 처리하고, card_id로 mr_card를 호출해 카드를 업데이트하세요.",
@@ -4199,9 +4210,10 @@ async function prCardTool(args, callId) {
     notes.push(t('prSettingsLater'));
   }
   var eff = effectivePrSettings(card, settings);
+  var hasTagsForPublish = Boolean(a.session_context && a.session_context.has_tags === true);
   if (applyPublishedSettings && prFresh && !settings.unreadable) {
     card.settingsApplied = true;
-    card.renameRequested = eff.autoRename;
+    card.renameRequested = eff.autoRename && !hasTagsForPublish;
     if (prShouldAutoFollow(card, settings) && !wasPendingStop) {
       card.pending = 'follow';
       nativeStart = hasCardScheduler();
@@ -4216,8 +4228,12 @@ async function prCardTool(args, callId) {
     }
   }
 
-  if (card.renameRequested && !card.renamed && card.stage === 'open' && !settings.unreadable && eff.autoRename) {
-    todo.push(t('prTodoRename', { title: prTaskTitle(card) }));
+  if (card.renameRequested && !card.renamed && !hasTagsForPublish && card.stage === 'open' && !settings.unreadable && eff.autoRename) {
+    var renameTodo = t('prTodoRename', { title: prTaskTitle(card) });
+    if (!(a.session_context && typeof a.session_context.has_tags === 'boolean')) {
+      renameTodo += t('prTodoRenameTagGuard');
+    }
+    todo.push(renameTodo);
   }
 
   if (stopSchedule) {

@@ -11,12 +11,14 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../cindy-antigravity-acp');
 const require = createRequire(import.meta.url);
-const { accountErrorRelay, classifyAccountErrorResponse } = require(path.join(root, 'agy-account-errors.js'));
+const { accountErrorRelay, classifyAccountErrorResponse, isSignInRequired } = require(path.join(root, 'agy-account-errors.js'));
 
 const NOW = Date.parse('2026-11-27T01:00:00.000Z');
 const QUOTA_MSG = 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h13m2s.';
+const THIRD_PARTY_QUOTA_MSG = 'Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h7m52s.';
 const NOT_FOUND_MSG = 'NOT_FOUND (code 404): Requested entity was not found.';
 const EXPECTED_RESET_MS = NOW + ((2 * 60 + 13) * 60 + 2) * 1000;
+const EXPECTED_THIRD_PARTY_RESET_MS = NOW + ((4 * 60 + 7) * 60 + 52) * 1000;
 
 function makeFakeAgyEnv(t, scriptBody) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-official-quota-err-'));
@@ -91,6 +93,13 @@ describe('cindy-antigravity-acp account-errors', () => {
     }, NOW);
     assert.deepEqual(individual.error.data._meta.cindy, { kind: 'usage-limit', resetsAt: EXPECTED_RESET_MS });
 
+    const thirdParty = classifyAccountErrorResponse({
+      jsonrpc: '2.0',
+      id: 11,
+      error: { code: -32603, message: THIRD_PARTY_QUOTA_MSG },
+    }, NOW);
+    assert.deepEqual(thirdParty.error.data._meta.cindy, { kind: 'usage-limit', resetsAt: EXPECTED_THIRD_PARTY_RESET_MS });
+
     const structured = classifyAccountErrorResponse({
       jsonrpc: '2.0',
       id: 2,
@@ -146,6 +155,25 @@ describe('cindy-antigravity-acp account-errors', () => {
     assert.equal(converted.error.code, -32603);
     assert.equal(converted.error.message, QUOTA_MSG);
     assert.deepEqual(converted.error.data._meta.cindy, { kind: 'usage-limit', resetsAt: EXPECTED_RESET_MS });
+
+    // Third-party quota warning chunk + end_turn must also convert with resetsAt.
+    relay.request({ jsonrpc: '2.0', id: 12, method: 'session/prompt', params: { sessionId: 's1', prompt: [] } });
+    assert.deepEqual(
+      relay.notification({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n⚠ ${THIRD_PARTY_QUOTA_MSG}\n` } } },
+      }),
+      { hold: true },
+    );
+    const convertedThirdParty = relay.response({ jsonrpc: '2.0', id: 12, result: { stopReason: 'end_turn' } });
+    assert.equal(convertedThirdParty.result, undefined);
+    assert.equal(convertedThirdParty.error.code, -32603);
+    assert.equal(convertedThirdParty.error.message, THIRD_PARTY_QUOTA_MSG);
+    assert.deepEqual(convertedThirdParty.error.data._meta.cindy, {
+      kind: 'usage-limit',
+      resetsAt: EXPECTED_THIRD_PARTY_RESET_MS,
+    });
   });
 
   test('accountErrorRelay flushes held warning if real content follows and never converts cancelled or replay chunks', () => {
@@ -707,4 +735,283 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       await bridge.closed;
     });
   }
+
+  test('accountErrorRelay turns model-catalog connectivity failures into network-error on session open and prompt', (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-official-proxy-err-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const taskLog = path.join(dir, 'session.log');
+    const proxyLogLine = 'W1204 00:48:31.903530 220 cache.go:269] Cache(availableModels): Singleflight refresh failed: failed to get load code assist response: Post "https://example.test/v1internal:loadCodeAssist": proxyconnect tcp: dial tcp 127.0.0.1:54620: connect: connection refused\n';
+    fs.writeFileSync(taskLog, proxyLogLine, 'utf8');
+
+    const relay = accountErrorRelay(() => NOW, { taskLog });
+
+    // 1. session/new without model catalog + proxy failure in taskLog -> structured network-error with ECONNREFUSED.
+    relay.request({ jsonrpc: '2.0', id: 60, method: 'session/new', params: { cwd: dir, mcpServers: [] } });
+    const newRes = relay.response({
+      jsonrpc: '2.0',
+      id: 60,
+      result: {
+        sessionId: 's-empty',
+        configOptions: [{ id: 'mode', category: 'mode', type: 'select', currentValue: 'default', options: [{ value: 'default', name: 'Default' }] }],
+      },
+    });
+    assert.equal(newRes.result, undefined);
+    assert.equal(newRes.error?.code, -32603);
+    assert.match(newRes.error?.message, /upstream unreachable via outbound proxy 127\.0\.0\.1:54620 \(connect ECONNREFUSED 127\.0\.0\.1:54620\)/);
+    assert.deepEqual(newRes.error?.data?._meta?.cindy, { kind: 'network-error', proxy: '127.0.0.1:54620' });
+
+    // 2. session/resume omitting configOptions passes through cleanly (older Cindy Hosts wrap resume errors
+    //    into AcpResumeUnavailableError), and the subsequent session/prompt error rewrites to network-error.
+    relay.request({ jsonrpc: '2.0', id: 61, method: 'session/resume', params: { sessionId: 's-old', cwd: dir, mcpServers: [] } });
+    const resumeOk = { jsonrpc: '2.0', id: 61, result: { sessionId: 's-old' } };
+    assert.equal(relay.response(resumeOk), resumeOk);
+
+    // 3. Explicit RPC prompt errors (`plan model not specified` and `unknown model key ... model not found`) rewrite when catalog fetch failed.
+    for (const [id, rawMsg] of [
+      [62, 'failed to construct executor: plan model not specified; you must specify a valid model'],
+      [63, 'failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found'],
+    ]) {
+      relay.request({ jsonrpc: '2.0', id, method: 'session/prompt', params: { sessionId: 's-old', prompt: [] } });
+      const promptErr = relay.response({ jsonrpc: '2.0', id, error: { code: -32603, message: rawMsg } });
+      assert.match(promptErr.error?.message, /ECONNREFUSED 127\.0\.0\.1:54620/);
+      assert.deepEqual(promptErr.error?.data?._meta?.cindy, { kind: 'network-error', proxy: '127.0.0.1:54620' });
+    }
+
+    // 3b. Pre-existing _meta.cindy or non-object error.data must never be clobbered by rewriteModelCatalogFailure.
+    relay.request({ jsonrpc: '2.0', id: 631, method: 'session/prompt', params: { sessionId: 's-old', prompt: [] } });
+    const preClassified = {
+      jsonrpc: '2.0',
+      id: 631,
+      error: { code: -32603, message: 'failed to construct executor: plan model not specified', data: { _meta: { cindy: { kind: 'overloaded' } } } },
+    };
+    assert.equal(relay.response(preClassified), preClassified);
+    relay.request({ jsonrpc: '2.0', id: 632, method: 'session/prompt', params: { sessionId: 's-old', prompt: [] } });
+    const scalarData = {
+      jsonrpc: '2.0',
+      id: 632,
+      error: { code: -32603, message: 'failed to construct executor: plan model not specified', data: 'opaque-string' },
+    };
+    assert.equal(relay.response(scalarData), scalarData);
+
+    // 4. Held warning chunk `⚠ plan model not specified...` confirmed in taskLog also rewrites to proxy error.
+    const update = (u) => ({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's-empty', update: u } });
+    relay.request({ jsonrpc: '2.0', id: 64, method: 'session/prompt', params: { sessionId: 's-empty', prompt: [] } });
+    fs.appendFileSync(taskLog, 'E1204 00:48:40.000001 220 errorreport.go:282] failed to construct executor: plan model not specified; you must specify a valid model\n', 'utf8');
+    assert.deepEqual(
+      relay.notification(update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n⚠ plan model not specified; you must specify a valid model\n' } })),
+      { hold: true },
+    );
+    const heldRewrite = relay.response({ jsonrpc: '2.0', id: 64, result: { stopReason: 'end_turn' } });
+    assert.match(heldRewrite.error?.message, /ECONNREFUSED 127\.0\.0\.1:54620/);
+    assert.deepEqual(heldRewrite.error?.data?._meta?.cindy, { kind: 'network-error', proxy: '127.0.0.1:54620' });
+
+    // 5. Once a session opens WITH a valid model catalog, stale startup logs and background poll failures
+    //    must not poison later prompts, while a fresh on-demand refresh failure during the prompt still rewrites.
+    relay.request({ jsonrpc: '2.0', id: 65, method: 'session/new', params: { cwd: dir, mcpServers: [] } });
+    const okOpen = {
+      jsonrpc: '2.0',
+      id: 65,
+      result: {
+        sessionId: 's-ok',
+        configOptions: [{ id: 'model', category: 'model', type: 'select', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }] }],
+      },
+    };
+    assert.equal(relay.response(okOpen), okOpen);
+    fs.appendFileSync(
+      taskLog,
+      'E1204 00:49:10.000001 220 errorreport.go:282] Failed to poll FetchAvailableModels: Post "https://example.test/v1internal:fetchAvailableModels": proxyconnect tcp: dial tcp 127.0.0.1:54620: connect: connection refused\n',
+      'utf8',
+    );
+    relay.request({ jsonrpc: '2.0', id: 66, method: 'session/prompt', params: { sessionId: 's-ok', prompt: [] } });
+    const laterErr = { jsonrpc: '2.0', id: 66, error: { code: -32603, message: 'failed to construct executor: unknown model key MODEL_RETIRED: model not found' } };
+    assert.equal(relay.response(laterErr), laterErr);
+
+    relay.request({ jsonrpc: '2.0', id: 661, method: 'session/prompt', params: { sessionId: 's-ok', prompt: [] } });
+    fs.appendFileSync(
+      taskLog,
+      'W1204 00:49:20.000001 220 cache.go:269] Cache(availableModels): Singleflight refresh failed: Post "https://example.test/v1internal:loadCodeAssist": proxyconnect tcp: dial tcp 127.0.0.1:54620: connect: connection refused\n',
+      'utf8',
+    );
+    const midSessionRewrite = relay.response({
+      jsonrpc: '2.0',
+      id: 661,
+      error: { code: -32603, message: 'failed to construct executor: plan model not specified; you must specify a valid model' },
+    });
+    assert.deepEqual(midSessionRewrite.error?.data?._meta?.cindy, { kind: 'network-error', proxy: '127.0.0.1:54620' });
+
+    // 5b. A standalone `⚠` chunk the model quotes stays ordinary text when this prompt's log only has a
+    //     background `Failed to poll FetchAvailableModels` network failure: the same classification
+    //     must not confirm it, because the turn itself completed normally.
+    const okUpdate = (u) => ({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's-ok', update: u } });
+    const quotedProxyText = 'Post "https://example.test/v1internal:fetchAvailableModels": proxyconnect tcp: dial tcp 127.0.0.1:54620: connect: connection refused';
+    const quotedProxyChunk = okUpdate({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: `\n⚠ ${quotedProxyText}\n` },
+    });
+    relay.request({ jsonrpc: '2.0', id: 662, method: 'session/prompt', params: { sessionId: 's-ok', prompt: [] } });
+    fs.appendFileSync(taskLog, `E1204 00:49:30.000001 220 errorreport.go:282] Failed to poll FetchAvailableModels: ${quotedProxyText}\n`, 'utf8');
+    assert.deepEqual(relay.notification(quotedProxyChunk), { hold: true });
+    const flushedQuoted = [];
+    const quotedOk = { jsonrpc: '2.0', id: 662, result: { stopReason: 'end_turn' } };
+    assert.equal(relay.response(quotedOk, (m) => flushedQuoted.push(m)), quotedOk);
+    assert.deepEqual(flushedQuoted, [quotedProxyChunk]);
+
+    // 5c. A real executor network failure still converts the same warning into network-error.
+    relay.request({ jsonrpc: '2.0', id: 663, method: 'session/prompt', params: { sessionId: 's-ok', prompt: [] } });
+    fs.appendFileSync(
+      taskLog,
+      `E1204 00:49:40.000001 220 errorreport.go:282] agent executor error: generating and executing: transport error: ${quotedProxyText}\n`,
+      'utf8',
+    );
+    assert.deepEqual(relay.notification(quotedProxyChunk), { hold: true });
+    const convertedProxy = relay.response({ jsonrpc: '2.0', id: 663, result: { stopReason: 'end_turn' } });
+    assert.deepEqual(convertedProxy.error?.data?._meta?.cindy, { kind: 'network-error', proxy: '127.0.0.1:54620' });
+
+    // 6. Auth-only availableModels failure (no network/proxy error) must NOT be misclassified as network-error.
+    const authLog = path.join(dir, 'auth-only.log');
+    fs.writeFileSync(
+      authLog,
+      'W1204 00:48:31.649967 68 cache.go:269] Cache(availableModels): Singleflight refresh failed: error getting token source: You are not logged into Antigravity.\n',
+      'utf8',
+    );
+    const authRelay = accountErrorRelay(() => NOW, { taskLog: authLog });
+    authRelay.request({ jsonrpc: '2.0', id: 67, method: 'session/new', params: { cwd: dir, mcpServers: [] } });
+    const authOpen = { jsonrpc: '2.0', id: 67, result: { sessionId: 's-auth', configOptions: [] } };
+    assert.equal(authRelay.response(authOpen), authOpen);
+
+    // 7. Direct (non-proxy) DNS and i/o timeout failures map to network-error without proxy field.
+    for (const [suffix, logLine, expectedRe] of [
+      [
+        'dns',
+        'E1204 00:48:31.903638 1 server.go:762] failed to get model config: Post "https://example.test/v1internal:loadCodeAssist": dial tcp: lookup example.test: no such host\n',
+        /upstream unreachable \(ENOTFOUND\)/,
+      ],
+      [
+        'timeout',
+        'E1204 00:48:32.000001 1 server.go:762] failed to get model config: Post "https://example.test/v1internal:loadCodeAssist": i/o timeout\n',
+        /upstream unreachable \(ETIMEDOUT\)/,
+      ],
+    ]) {
+      const logPath = path.join(dir, `${suffix}.log`);
+      fs.writeFileSync(logPath, logLine, 'utf8');
+      const netRelay = accountErrorRelay(() => NOW, { taskLog: logPath });
+      netRelay.request({ jsonrpc: '2.0', id: 68, method: 'session/new', params: { cwd: dir, mcpServers: [] } });
+      const netRes = netRelay.response({ jsonrpc: '2.0', id: 68, result: { sessionId: `s-${suffix}`, configOptions: [] } });
+      assert.match(netRes.error?.message, expectedRe);
+      assert.deepEqual(netRes.error?.data?._meta?.cindy, { kind: 'network-error' });
+    }
+
+    // 8. Direct proxyconnect / SOCKS5 RPC errors normalize messages, strip URL credentials, and win over AUTH_TEXT (HTTP 407 / SOCKS5 auth).
+    const directProxy = classifyAccountErrorResponse({
+      jsonrpc: '2.0',
+      id: 69,
+      error: { code: -32603, message: 'Post "http://alice:secret@127.0.0.1:54620": proxyconnect tcp: dial tcp 127.0.0.1:54620: connect: connection refused' },
+    }, NOW);
+    assert.deepEqual(directProxy.error.data._meta.cindy, { kind: 'network-error', proxy: '127.0.0.1:54620' });
+    assert.equal(directProxy.error.message, 'upstream unreachable via outbound proxy 127.0.0.1:54620 (connect ECONNREFUSED 127.0.0.1:54620)');
+    assert.doesNotMatch(directProxy.error.message, /alice|secret/);
+
+    const proxy407 = { code: -32603, message: 'Post "https://example.test": proxyconnect tcp: Proxy Authentication Required' };
+    assert.equal(isSignInRequired(proxy407), false);
+    const classified407 = classifyAccountErrorResponse({ jsonrpc: '2.0', id: 70, error: proxy407 }, NOW);
+    assert.deepEqual(classified407.error.data._meta.cindy, { kind: 'network-error' });
+    assert.equal(classified407.error.message, 'upstream unreachable via outbound proxy (proxy rejected connection (HTTP 407))');
+    assert.doesNotMatch(classified407.error.message, /authentication required/i);
+
+    const socksAuth = { code: -32603, message: 'Post "https://example.test": socks connect tcp 127.0.0.1:1080->142.250.80.46:443: authentication required' };
+    assert.equal(isSignInRequired(socksAuth), false);
+    const classifiedSocksAuth = classifyAccountErrorResponse({ jsonrpc: '2.0', id: 71, error: socksAuth }, NOW);
+    assert.deepEqual(classifiedSocksAuth.error.data._meta.cindy, { kind: 'network-error', proxy: '127.0.0.1:1080' });
+    assert.equal(classifiedSocksAuth.error.message, 'upstream unreachable via outbound proxy 127.0.0.1:1080 (proxy rejected connection (HTTP 407))');
+
+    const socksIpv6 = classifyAccountErrorResponse({
+      jsonrpc: '2.0',
+      id: 72,
+      error: { code: -32603, message: 'Post "https://example.test": socks connect tcp6 [::1]:1080->[2001:4860::1]:443: dial tcp6 [::1]:1080: connect: connection refused' },
+    }, NOW);
+    assert.deepEqual(socksIpv6.error.data._meta.cindy, { kind: 'network-error', proxy: '[::1]:1080' });
+    assert.equal(socksIpv6.error.message, 'upstream unreachable via outbound proxy [::1]:1080 (connect ECONNREFUSED [::1]:1080)');
+
+    const invalidProxyPort = classifyAccountErrorResponse({
+      jsonrpc: '2.0',
+      id: 73,
+      error: { code: -32603, message: 'proxyconnect tcp: dial tcp [:::]:0: connect: connection refused' },
+    }, NOW);
+    assert.deepEqual(invalidProxyPort.error.data._meta.cindy, { kind: 'network-error' });
+    assert.equal(invalidProxyPort.error.message, 'upstream unreachable via outbound proxy (ECONNREFUSED)');
+
+    // 9. Held direct proxy warning paired with an unclassified RPC error also normalizes error.message and strips credentials.
+    const noLogRelay = accountErrorRelay(() => NOW);
+    noLogRelay.request({ jsonrpc: '2.0', id: 74, method: 'session/prompt', params: { sessionId: 's-held', prompt: [] } });
+    assert.deepEqual(
+      noLogRelay.notification({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 's-held',
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: '\n⚠ Post "http://alice:secret@127.0.0.1:54620": proxyconnect tcp: dial tcp 127.0.0.1:54620: connect: connection refused\n' },
+          },
+        },
+      }),
+      { hold: true },
+    );
+    const heldRpcProxy = noLogRelay.response({ jsonrpc: '2.0', id: 74, error: { code: -32603, message: 'upstream step failed' } });
+    assert.deepEqual(heldRpcProxy.error.data._meta.cindy, { kind: 'network-error', proxy: '127.0.0.1:54620' });
+    assert.equal(heldRpcProxy.error.message, 'upstream unreachable via outbound proxy 127.0.0.1:54620 (connect ECONNREFUSED 127.0.0.1:54620)');
+    assert.doesNotMatch(heldRpcProxy.error.message, /alice|secret/);
+  });
+
+  test('local and remote bridges fail session/new with network-error when agy fails to load models over a dead proxy', async (t) => {
+    const fakeAgy = `'use strict';
+const fs = require('node:fs');
+const readline = require('node:readline');
+if (process.argv.includes('--version')) { console.log('1.5.19'); process.exit(0); }
+const logIdx = process.argv.indexOf('--log-file');
+const logFile = logIdx !== -1 ? process.argv[logIdx + 1] : null;
+const rl = readline.createInterface({ input: process.stdin });
+const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    if (logFile) {
+      fs.appendFileSync(
+        logFile,
+        'W1204 00:48:31.903530 220 cache.go:269] Cache(availableModels): Singleflight refresh failed: Post "https://example.test/v1internal:loadCodeAssist": proxyconnect tcp: dial tcp 127.0.0.1:54620: connect: connection refused\\n',
+        'utf8',
+      );
+    }
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.19' }, agentCapabilities: {} } });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-empty', configOptions: [] } });
+  }
+});
+`;
+    for (const args of [[], ['--cindy-remote-workspace']]) {
+      const env = makeFakeAgyEnv(t, fakeAgy);
+      const bridge = startRelay(env, args);
+      t.after(() => bridge.child.kill());
+
+      bridge.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } });
+      await waitFor(() => bridge.lines.find((m) => m.id === 1), 5_000, 'initialize');
+      bridge.send({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'session/new',
+        params: {
+          cwd: os.tmpdir(),
+          mcpServers: args.length ? [{ name: 'cindy_exec', type: 'http', url: 'http://127.0.0.1:9/mcp' }] : [],
+        },
+      });
+      const openRes = await waitFor(() => bridge.lines.find((m) => m.id === 2), 5_000, 'session/new');
+      assert.equal(openRes.result, undefined);
+      assert.equal(openRes.error?.code, -32603);
+      assert.match(openRes.error?.message, /upstream unreachable via outbound proxy 127\.0\.0\.1:54620 \(connect ECONNREFUSED 127\.0\.0\.1:54620\)/);
+      assert.deepEqual(openRes.error?.data?._meta?.cindy, { kind: 'network-error', proxy: '127.0.0.1:54620' });
+
+      bridge.child.stdin.end();
+      await bridge.closed;
+    }
+  });
 });

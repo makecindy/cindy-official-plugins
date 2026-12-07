@@ -1,13 +1,13 @@
 {
   "name": "GitHub",
   "description": "Cindy에서 GitHub 저장소, Issue, PR, Actions를 관리하세요. PR을 만들 때 대화형 카드로 제출을 돕고, 병합까지 CI와 리뷰를 자동으로 팔로우합니다. 이 컴퓨터의 GitHub 로그인을 사용하며 github.com을 지원합니다.",
-  "whenToUse": "github.com 저장소와 링크에서 이슈, PR, 리뷰, 브랜치, 커밋, 파일, Actions 및 릴리스를 조회하거나 관리합니다. PR을 제출하거나 팔로우할 때는 PR 카드를 사용하세요. 릴리스, 게시, 배포, CI/CD 파이프라인이 GitHub Actions에서 실행되면 직접 반복 조회하지 말고 Actions 카드에서 확인하거나 팔로우하세요. GitLab 프로젝트에는 GitLab을 사용하세요.",
+  "whenToUse": "github.com 저장소와 링크에서 이슈, PR, 리뷰, 브랜치, 커밋, 파일, Actions 및 릴리스를 조회하거나 관리합니다. PR을 제출하거나 팔로우할 때는 PR 카드를 사용하세요. 릴리스, 게시, 배포용 GitHub Actions 실행은 Actions 카드로 확인하거나 상태 알림을 켤 수 있습니다. GitLab 프로젝트에는 GitLab을 사용하세요.",
   "tools": {
     "list_tools": {
       "description": "issues, pulls, repo, commits, actions, releases, search, users, orgs, events, notifications, gists, git_data, reactions, meta를 포함한 117개 GitHub 작업을 나열합니다. category를 생략하면 카테고리 이름, 개수, 설명을 반환하고, category를 지정하면 해당 카테고리의 모든 작업과 설명 및 매개변수를 반환합니다."
     },
     "call_tool": {
-      "description": "list_tools가 반환한 GitHub 작업을 해당 매개변수 schema에 맞는 args로 실행합니다. 저장소 작업에는 owner와 repo를 명시해야 하며 Git 저장소에서 작업 중이면 git remote get-url origin으로 추론할 수 있습니다. 기본적으로 html_url을 제외한 API 링크 필드를 제거하고 raw=true이면 원본 JSON을 반환합니다. 결과가 50KB를 넘으면 세션 작업 디렉터리에 쓰고 파일 경로만 반환하며 out_file로 경로를 지정할 수 있습니다. Actions 산출물이나 로그 ZIP 다운로드에는 ghost_call 최상위 save_dir에 대상 폴더를 제공해야 합니다."
+      "description": "list_tools가 반환한 GitHub 작업을 해당 매개변수 schema에 맞는 args로 실행합니다. 저장소 작업에는 owner와 repo를 명시해야 하며 Git 저장소에서 작업 중이면 git remote get-url origin으로 추론할 수 있습니다. 기본적으로 html_url을 제외한 API 링크 필드를 제거하고 raw=true이면 원본 JSON을 반환합니다. 결과가 50KB를 넘으면 기본적으로 세션 작업 디렉터리에 자동 기록하지 않고 미리보기만 잘라 반환하며, 전체 JSON을 저장하려면 out_file을 명시적으로 전달하세요. Actions 산출물이나 로그 ZIP 다운로드에는 ghost_call 최상위 save_dir에 대상 폴더를 제공해야 합니다."
     },
     "pr_card": {
       "description": "PR 카드를 표시/갱신합니다. 게시 전 repo/head/base, 방금 게시한 작업만 published=true와 pr/card_id, 조회 시 published 생략. 지원 호스트는 비초안 자동 팔로우(following=false로 꺼지지 않음). 독립 팔로우·활성 /goal·세션 내 다른 활성 PR 일정이 있으면 follow_handoff와 todo를 반환해 격리 worktree 전용 PR 작업으로 인계 후 원본 카드 갱신(원본에 묶거나 이름 변경 금지). follow_state가 있으면 별도 일정 금지(active/paused/stopped/failed/unverified). unverified+legacy_hook_repair는 schedule_id와 전체 command를 그대로 안내해 자동화 설정에서 제한 시간 유지 후 명령만 교체(자동 수정 금지). 구형 호스트만 claim_follow/follow_claimed=true 확인 후 생성. existing_task는 이동 전용, renamed/following은 확인된 것만, to_latest는 알림용. ci_retry_repush는 기본 꺼짐·본 컴퓨터 전 PR 공용·비동기. 매 라운드와 amend/push 전 재조회, false/없음/불명은 재작성 금지. pr Skill 조건에서 전용 브랜치와 정확한 lease로 동일 장애 1회·PR 총2회 재푸시(한도 중지, 병합 권한 없음). 기록·전체 상위 디렉터리 동기화 필수(Windows 등 미지원 중지), 활성 hook(LFS/DCO 포함)은 소비/amend 전 중지. follow_workflow가 번들 Skill/검사기 경로(대체 스크립트 금지)."
@@ -19,7 +19,7 @@
       "description": "이 기기에서 PR 생성 후 자동 팔로우 기본값을 설정합니다. auto_follow는 불리언이며 이후 게시하는 초안이 아닌 PR에 적용됩니다."
     },
     "actions_card": {
-      "description": "실패한 실행을 포함하여 GitHub Actions 실행 하나를 기본 카드에 표시하거나 새로 고칩니다. run_url 또는 repo와 run_id를 쓰고, 새로 고칠 때는 card_id를 씁니다. 사용자가 특정 실행의 추적을 명시한 경우에만 follow=true를 씁니다. 예외 및 최종 결과, 최종 결과만, 로컬 규칙을 선택할 수 있습니다. follow_state=active일 때만 추적이 시작된 것입니다. 워크플로를 시작하거나 재실행하지 않습니다."
+      "description": "사용자가 GitHub Actions 실행 링크를 붙이거나 실행 확인 또는 상태 알림을 요청하면 성공과 실패 모두 기본 진행 카드를 표시하세요. 릴리스, 게시, 배포, 출시 실행은 사용자를 대신해 시작한 경우에도 필요에 따라 카드를 여세요. 테스트, lint, PR 검사 등은 사용자 요청이 없으면 카드를 열지 말고 PR 검사는 PR 카드로 확인하세요. 이번 턴에서 잠깐 기다릴 때는 직접 조회할 수 있습니다. 사용자를 대신해 릴리스나 배포를 시작했지만 명시적인 알림 요청이 없을 때는 triggered=true를 전달하고 follow를 생략해 사용자의 자동 알림 설정(기본 꺼짐)을 따르세요. 실행 한 건이 확인되고 사용자가 명시적으로 알림을 요청한 경우에만 follow=true를 사용하세요. 스크립트나 별도 예약을 만들지 마세요. card_disabled=true가 반환되면 요약과 링크만 간단한 텍스트로 알리고 actions_card를 다시 호출하지 마세요. run_url 또는 repo와 run_id로 열고 card_id로 새로고침하세요. follow_rule로 오류 및 결과, 최종 결과만, 또는 로컬 사용자 규칙을 선택할 수 있습니다. follow_state=active일 때만 알림이 켜졌다고 알리세요. 읽기 전용이며 실행이나 재실행은 하지 않습니다."
     }
   }
 }

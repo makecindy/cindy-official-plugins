@@ -1,13 +1,13 @@
 {
   "name": "GitHub",
   "description": "在 Cindy 中管理 GitHub 仓库、Issues、PR 和 Actions。提交 PR 时显示交互卡片，帮你发出 PR，并自动跟进 CI 和评审直到合并。默认使用本机 GitHub 登录，支持 github.com。",
-  "whenToUse": "用于 github.com 仓库和链接，可查看或管理 Issue、PR、评审、分支、提交、文件、Actions 和 Release。提交或跟进 PR 用 PR 卡；发版、发布、部署、CI/CD 或流水线对应 GitHub Actions 运行时，用 Actions 进度卡查看或跟进，不要自行轮询。GitLab 项目用 GitLab。",
+  "whenToUse": "用于 github.com 仓库和链接，可查看或管理 Issue、PR、评审、分支、提交、文件、Actions 和 Release。提交或跟进 PR 用 PR 卡；发版、发布、部署这类 GitHub Actions 运行用 Actions 进度卡查看或开启状态通知。GitLab 项目用 GitLab。",
   "tools": {
     "list_tools": {
       "description": "列出本插件 117 个 GitHub 操作，覆盖 issues、pulls、repo、commits、actions、releases、search、users、orgs、events、notifications、gists、git_data、reactions、meta。不传 category 时返回类目名称、数量和说明；传 category 时返回该类目下所有操作的名称、说明与参数。"
     },
     "call_tool": {
-      "description": "执行 list_tools 返回的具体 GitHub 操作，args 按其参数 schema 传入。仓库级操作必须显式传 owner 与 repo；在 Git 仓库中工作时可从 git remote get-url origin 推导。响应默认剥除 API 链接字段但保留 html_url；传 raw=true 获取原始 JSON。结果超过 50KB 时自动写入会话工作目录并只返回文件路径，out_file 可指定路径。下载 Actions 产物或日志 ZIP 时，必须在 ghost_call 顶层 save_dir 提供目标目录。"
+      "description": "执行 list_tools 返回的具体 GitHub 操作，args 按其参数 schema 传入。仓库级操作必须显式传 owner 与 repo；在 Git 仓库中工作时可从 git remote get-url origin 推导。响应默认剥除 API 链接字段但保留 html_url；传 raw=true 获取原始 JSON。结果超过 50KB 时默认截断返回预览，不会自动写入会话工作目录；需要完整结果落盘时可显式传 out_file。下载 Actions 产物或日志 ZIP 时，必须在 ghost_call 顶层 save_dir 提供目标目录。"
     },
     "pr_card": {
       "description": "在 Cindy 中展示 PR 卡片。发布前传 repo/head/base（可附 commits/files），本任务刚发布传 published=true、pr 和已有 card_id，查看已有 PR 省略 published。支持宿主在非草稿时自动跟进（following=false 不关闭自动跟进或解耦交接）；若开启独立跟进、/goal 活跃或本会话已有其他活跃 PR 调度，返回 follow_handoff 与 todo，按 pr 技能交接给带隔离 worktree 的独立 PR 任务后刷新原卡，勿绑回或改名原会话。返回 follow_state 时由卡片管理，勿另建任务（active/paused/stopped/failed/unverified）。unverified 且含 legacy_hook_repair 时原样告知 schedule_id 和完整 command，请用户在自动化设置中仅换命令、保留原超时，勿自动改写。旧宿主无 follow_state 时按 todo 交接，另建前须 claim_follow=true 且 follow_claimed=true。existing_task 仅导航；renamed/following 只报已核实操作；更新传 card_id，提醒传 to_latest。返回 ci_retry_repush：本机用户所有 PR 共用、默认关闭、不同步；开启仅按 pr Skill 改写独占分支 SHA 重推，同故障 1 次、每 PR 共 2 次，到限停止且不授权合并；每轮及重写/推送前重读，失败或缺失禁改写。回执须同步文件及完整父目录链；不支持即停止，包括 Windows。任何有效 hook（含标准 LFS/DCO）都在消耗次数、改写前停止。follow_workflow 提供随包 Skill/检查器入口；ghost_manual 无手册时沿此读取，勿自编脚本。"
@@ -19,7 +19,7 @@
       "description": "设置本机「发完自动跟进」默认值。auto_follow 必须是布尔值；只影响以后发布的非草稿 PR。"
     },
     "actions_card": {
-      "description": "显示或重看同一次 GitHub Actions 运行的原生进度卡，无论成功或失败都用本工具。用 run_url 或 repo 和 run_id 打开，用 card_id 刷新。只有用户明确要求跟进且运行唯一时传 follow=true；可用 follow_rule 选择异常和最终结果、只看最终结果或本地自定义规则。仅在 follow_state=active 时报告已开启。跟进只读，不会启动或重跑流水线。"
+      "description": "用户贴运行链接，或要求查看、开启状态通知时，调用本工具展示原生 Actions 进度卡，成功或失败都一样。发版、发布、部署或上线运行（含助手替用户触发的）可按需要开卡；测试、lint、PR 检查等检查类运行，除非用户要求，否则不开卡，PR 检查用 PR 卡。本轮内短暂等待可直接查询。助手替用户触发发版或部署、但用户未明确要求通知时，传 triggered=true 并省略 follow，由插件按用户「发版/部署时自动开启状态通知」设置（默认关闭）决定是否订阅；仅在用户明确要求后台通知时对唯一确认的运行传 follow=true；不要用自写脚本或另建定时任务轮询。若返回 card_disabled=true，说明用户已关闭进度卡，请直接用简短文字汇报状态与链接，不要再次调用。用 run_url 或 repo 和 run_id 打开，用 card_id 刷新。follow_rule 可选异常与结果、仅最终结果或本地自定义规则。仅在 follow_state=active 时报告已开启通知；状态通知只读，不启动或重跑工作流。"
     }
   }
 }

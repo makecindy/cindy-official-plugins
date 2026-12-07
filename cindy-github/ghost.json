@@ -4,9 +4,9 @@
   "id": "cindy-github",
   "name": "GitHub",
   "description": "在 Cindy 中管理 GitHub 仓库、Issues、PR 和 Actions。提交 PR 时显示交互卡片，帮你发出 PR，并自动跟进 CI 和评审直到合并。默认使用本机 GitHub 登录，支持 github.com。",
-  "whenToUse": "用于 github.com 仓库和链接，可查看或管理 Issue、PR、评审、分支、提交、文件、Actions 和 Release。提交或跟进 PR 用 PR 卡；发版、发布、部署、CI/CD 或流水线对应 GitHub Actions 运行时，用 Actions 进度卡查看或跟进，不要自行轮询。GitLab 项目用 GitLab。",
-  "version": "1.7.1",
-  "releaseNotes": "新增默认关闭、本机所有仓库/PR 共用的受限 CI 恢复授权，可随时关闭；引用卡也可撤权。仅确认临时故障且正常 rerun 明确被权限拒绝时，允许对独占功能分支受限改写 SHA：同一故障一次、每 PR/电脑累计两次，到上限停止；预留前核对本地写入边界、只读 GitHub HTTPS 接收端及有效 hooks，回执须同步文件与完整父目录链。同时包含同一次 GitHub Actions 运行已在其他任务中跟进时提供跳转入口、不再重复开启跟进的优化；延续 Node.js 18+ 下不再误报「跟进待修复」等特性。",
+  "whenToUse": "用于 github.com 仓库和链接，可查看或管理 Issue、PR、评审、分支、提交、文件、Actions 和 Release。提交或跟进 PR 用 PR 卡；发版、发布、部署这类 GitHub Actions 运行用 Actions 进度卡查看或开启状态通知。GitLab 项目用 GitLab。",
+  "version": "1.7.4",
+  "releaseNotes": "PR 卡片把后台跟进交给 Agent 后，会读回核对跟进是否真的建好、能被唤醒；没建成、检查不是插件生成的或触发条件不对时，不再显示「正在跟进」，并给出标准配置。",
   "locales": {
     "en": "locales/en.json",
     "zh-CN": "locales/zh-CN.json",
@@ -76,7 +76,7 @@
     },
     {
       "name": "call_tool",
-      "description": "执行一个具体 GitHub 操作。name 来自 list_tools 的返回;args 按该操作的参数说明传 JSON 对象。repo 级操作必须显式传 owner 与 repo(在 git 仓库里工作时可从 `git remote get-url origin` 推导后传入)。响应默认剥掉 API 链接类字段(保留 html_url)以控制体量,传 raw=true 拿原始 JSON;结果超 50KB 时自动写进会话工作目录只返回文件路径(out_file 可指定路径)。下载类操作(Actions 产物 / 日志 zip)需要调用方把目标目录绝对路径放在 ghost_call 顶层 save_dir 参数。",
+      "description": "执行一个具体 GitHub 操作。name 来自 list_tools 的返回;args 按该操作的参数说明传 JSON 对象。repo 级操作必须显式传 owner 与 repo(在 git 仓库里工作时可从 `git remote get-url origin` 推导后传入)。响应默认剥掉 API 链接类字段(保留 html_url)以控制体量,传 raw=true 拿原始 JSON;结果超 50KB 时默认截断返回预览(不会自动写入会话工作目录),需完整结果落盘时请显式传 out_file。下载类操作(Actions 产物 / 日志 zip)需要调用方把目标目录绝对路径放在 ghost_call 顶层 save_dir 参数。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -94,7 +94,7 @@
           },
           "out_file": {
             "type": "string",
-            "description": "可选:把完整结果 JSON 写进会话工作目录的该相对路径(如 tmp/gh-result.json),只返回文件路径——结果大、要交给脚本处理时用。结果超 50KB 时即使不传也会自动落盘返回路径"
+            "description": "可选:显式把完整结果 JSON 写进会话工作目录的该相对路径(如 tmp/gh-result.json),只返回文件路径——结果大、要交给脚本处理时用。不传时不会自动写入工作目录"
           }
         },
         "required": [
@@ -214,7 +214,7 @@
     },
     {
       "name": "actions_card",
-      "description": "显示或重看同一次 GitHub Actions 运行的原生进度卡，无论成功或失败都用本工具。用 run_url 或 repo 和 run_id 打开，用 card_id 刷新。只有用户明确要求跟进且运行唯一时传 follow=true；可用 follow_rule 选择异常和最终结果、只看最终结果或本地自定义规则。仅在 follow_state=active 时报告已开启。跟进只读，不会启动或重跑流水线。",
+      "description": "用户贴运行链接，或要求查看、开启状态通知时，调用本工具展示原生 Actions 进度卡，成功或失败都一样。发版、发布、部署或上线运行（含助手替用户触发的）可按需要开卡；测试、lint、PR 检查等检查类运行，除非用户要求，否则不开卡，PR 检查用 PR 卡。本轮内短暂等待可直接查询。助手替用户触发发版或部署、但用户未明确要求通知时，传 triggered=true 并省略 follow，由插件按用户「发版/部署时自动开启状态通知」设置（默认关闭）决定是否订阅；仅在用户明确要求后台通知时对唯一确认的运行传 follow=true；不要用自写脚本或另建定时任务轮询。若返回 card_disabled=true，说明用户已关闭进度卡，请直接用简短文字汇报状态与链接，不要再次调用。用 run_url 或 repo 和 run_id 打开，用 card_id 刷新。follow_rule 可选异常与结果、仅最终结果或本地自定义规则。仅在 follow_state=active 时报告已开启通知；状态通知只读，不启动或重跑工作流。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -234,9 +234,13 @@
             "type": "string",
             "description": "Optional exact full commit SHA to verify against this run."
           },
+          "triggered": {
+            "type": "boolean",
+            "description": "Set true when the assistant just triggered this release or deployment run without an explicit user notification request. Omit follow so the plugin respects the user's auto-notify setting (off by default)."
+          },
           "follow": {
             "type": "boolean",
-            "description": "Only pass true when the user explicitly asks to monitor one exact run. Only follow_state=active confirms monitoring."
+            "description": "Set true only when the user explicitly requests background status notifications for this exact run."
           },
           "follow_rule": {
             "type": "string",
@@ -245,7 +249,7 @@
               "final",
               "custom"
             ],
-            "description": "Only with follow=true. exceptions reports exceptions and the final result; final reports only the final result; custom uses a rule selected locally in automation settings."
+            "description": "Only with follow=true or triggered=true. exceptions reports exceptions and the final result; final reports only the final result; custom uses a rule selected locally in automation settings."
           },
           "card_id": {
             "type": "string",

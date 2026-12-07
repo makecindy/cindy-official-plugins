@@ -217,6 +217,84 @@ async function startWait(fx, s, extra = {}) {
 
 // ── 目标解析 ────────────────────────────────────────────────────────────────
 
+const outdatedCleanup = (...ids) => ({
+  outdatedUnresolvedThreads: ids.map(id => ({ id, path: 'example.js', lastAuthor: 'author' })),
+});
+
+test('outdated cleanup wakes once during a human wait and uses head plus unordered thread IDs', async t => {
+  const fx = createFixture(t);
+  const blocked = snap({
+    verdict: 'BLOCKED_HUMAN', mergeStateStatus: 'BLOCKED', blockers: ['branch_protection_blocked'],
+  });
+  await startWait(fx, blocked, { checks: [], threads: [] });
+  fx.advance(5);
+  assert.equal((await fx.run(['--json'])).json().reason, 'waiting');
+  fx.setSnapshot({ ...blocked, cleanup: outdatedCleanup('A', 'B') });
+  const first = await fx.run(['--json']);
+  assert.equal(first.code, 0);
+  assert.equal(first.json().reason, 'outdated-thread-cleanup');
+  assert.match(first.json().report, /A on example\.js.*last reply: author/);
+  assert.equal(first.json().verdict, blocked.verdict);
+  assert.deepEqual(fx.readState().blockers, blocked.blockers);
+  assert.equal(fx.readState().wait.kind, 'human');
+  assert.equal(fx.readState().pendingWatch, undefined, 'cleanup alone is never retried as unacknowledged work');
+  const key = fx.readState().outdatedCleanupKey;
+  fx.advance(5);
+  fx.setSnapshot({ ...blocked, cleanup: outdatedCleanup('B', 'A') });
+  assert.equal((await fx.run(['--json'])).code, 2);
+  assert.equal(fx.readState().outdatedCleanupKey, key);
+  fx.setSnapshot({ ...blocked, cleanup: outdatedCleanup('B') });
+  assert.equal((await fx.run(['--json'])).json().reason, 'outdated-thread-cleanup');
+  assert.notEqual(fx.readState().outdatedCleanupKey, key);
+  const changedKey = fx.readState().outdatedCleanupKey;
+  fx.setSnapshot({ ...blocked, latestCommitOid: 'bbb2222', cleanup: outdatedCleanup('B') });
+  const newHead = await fx.run(['--json']);
+  assert.equal(newHead.code, 0);
+  assert.match(newHead.json().report, /Outdated unresolved review threads/);
+  assert.notEqual(fx.readState().outdatedCleanupKey, changedKey);
+});
+
+test('outdated cleanup rides a normal release without changing its retry or adding a second wake', async t => {
+  const fx = createFixture(t);
+  const ready = snap();
+  fx.setSnapshot(ready);
+  assert.equal((await fx.run()).code, 0);
+  assert.equal((await fx.run(['--ack'])).code, 0);
+  fx.advance(5);
+  const review = { ...ready, comments: [comment('new', 'reviewer', iso(fx.now()))] };
+  fx.setSnapshot({ ...review, cleanup: outdatedCleanup('outdated') });
+  const run = await fx.run(['--json']);
+  assert.equal(run.json().reason, 'changed');
+  assert.match(run.json().report, /new comment/);
+  assert.match(run.json().report, /Outdated unresolved review threads/);
+  assert.ok(fx.readState().pendingWatch);
+  assert.equal((await fx.run(['--ack'])).code, 0);
+  fx.advance(5);
+  assert.equal((await fx.run(['--json'])).json().reason, 'idle');
+  assert.equal(fx.readState().verdict, 'READY');
+  assert.deepEqual(fx.readState().blockers, []);
+});
+
+test('outdated cleanup can wake an idle READY gate but does not bypass settling or a technical wait', () => {
+  const ready = snap();
+  const previous = { watch: seenWatch(ready) };
+  assert.equal(decide({ snap: ready, previous, now: T0 }).reason, 'idle');
+  const cleanup = outdatedCleanup('outdated');
+  assert.equal(decide({ snap: { ...ready, cleanup }, previous, now: T0 }).reason, 'outdated-thread-cleanup');
+  const settle = { open: true, waiting: ['reviewer'], until: T0 + MIN * 5 };
+  assert.equal(decide({ snap: { ...ready, cleanup }, previous, now: T0, settle }).reason, 'idle');
+  const remarks = [comment('reviewed', 'reviewer', iso(T0 + MIN), 'Reviewed', { authorIsBot: true })];
+  const held = decide({ snap: { ...ready, cleanup, comments: remarks }, previous, now: T0 + MIN, settle });
+  assert.equal(held.reason, 'settling');
+  assert.equal(held.nextOutdatedCleanupKey, undefined);
+  const red = snap({ verdict: 'NEEDS_WORK', blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true })] });
+  const wait = makeWait(waitPlan(red, { kind: 'baseline', checks: [{ name: 'build' }], threads: [] }), waitFacts(red), T0);
+  const waiting = decide({ snap: { ...red, cleanup }, previous: { watch: seenWatch(red), wait }, now: T0 + MIN });
+  assert.equal(waiting.reason, 'waiting');
+  assert.equal(waiting.nextOutdatedCleanupKey, undefined);
+});
+
 test('parseTarget 接受完整 URL,裸 PR 号要求 --repo(不从 cwd 猜仓库)', () => {
   assert.deepEqual(parseTarget(PR_URL), { repo: REPO, number: 42 });
   assert.deepEqual(parseTarget('42', REPO), { repo: REPO, number: 42 });
@@ -655,6 +733,73 @@ test('机器人改写自己的状态评论不唤起,人改评论仍算新留言;
   fresh.createdAt = edited;
   const report = eventReport(evaluateWatch(watch, snap({ comments: [fresh] }), T0 + 10 * MIN).events, snap());
   assert.match(report, /vercel: "Deployment ready"/);
+});
+
+test('晚提交 pending review 的回溯行评、已提交 review 正文编辑、行内线程与审查机器人改写顶层评论均不遗漏', () => {
+  const t1 = '2026-10-20T09:01:00Z';
+  const t2 = '2026-10-20T09:05:00Z';
+  const t3 = '2026-10-20T09:10:00Z';
+  // 基线已有 t2 的评论(推动 remarksThrough=t2)、一条已提交 review、一条行内线程和一条审查 bot 的占位评论
+  const base = snap({
+    comments: [
+      comment('C-late', 'alice', t2, 'Looks mostly good'),
+      comment('B-summary', 'claude', t1, 'Claude is reviewing this PR...', { authorIsBot: true }),
+    ],
+    reviews: [
+      { id: 'R1', author: 'bob', authorIsBot: false, state: 'COMMENTED', body: 'Initial note', submittedAt: t1, updatedAt: t1, url: 'https://gh/R1' },
+    ],
+    reviewThreads: {
+      totalCount: 1,
+      nodes: [{
+        id: 'T1', path: 'src/a.ts', isResolved: false, isOutdated: false,
+        comments: [comment('TC1', 'cursor', t1, 'Initial bot finding', { authorIsBot: true })],
+      }],
+    },
+  });
+  const watch = evaluateWatch(seenWatch(base), base, T0).next;
+
+  // 1) Pending review 在 t3 提交，其行内评论 createdAt 仍是 t1 (< remarksThrough t2) -> 仍被 seenRemarks 捕获！
+  // 2) bob 编辑已提交 review 正文 (updatedAt=t3) -> 捕获！
+  // 3) cursor 编辑行内线程评论 (updatedAt=t3) -> 捕获！
+  // 4) claude (审查 bot) 改写占位顶层评论正文为真实评审结论 -> 捕获！
+  const next = snap({
+    comments: [
+      comment('C-late', 'alice', t2, 'Looks mostly good'),
+      comment('B-summary', 'claude', t1, 'Found 2 issues: race condition on timeout', { updatedAt: t3, authorIsBot: true }),
+    ],
+    reviews: [
+      { id: 'R1', author: 'bob', authorIsBot: false, state: 'COMMENTED', body: 'Updated: please handle null', submittedAt: t1, updatedAt: t3, url: 'https://gh/R1' },
+    ],
+    reviewThreads: {
+      totalCount: 2,
+      nodes: [
+        {
+          id: 'T1', path: 'src/a.ts', isResolved: false, isOutdated: false,
+          comments: [comment('TC1', 'cursor', t1, 'Updated bot finding details', { updatedAt: t3, authorIsBot: true })],
+        },
+        {
+          id: 'T-pending', path: 'src/b.ts', isResolved: false, isOutdated: false,
+          comments: [comment('TC-backdated', 'carol', t1, 'Drafted earlier in pending review')],
+        },
+      ],
+    },
+  });
+  const r = evaluateWatch(watch, next, T0 + 15 * MIN, null, { reviewerBots: ['claude', 'cursor'] });
+  assert.deepEqual(kinds(r), ['remarks']);
+  assert.deepEqual(
+    r.events[0].remarks.map((x) => x.id).sort(),
+    ['B-summary', 'R1', 'TC-backdated', 'TC1'],
+  );
+
+  // 审查 bot 仅改动不可见 HTML 注释(可见正文未变)不重复唤起
+  const metadataOnlyEdit = {
+    ...next,
+    comments: [
+      next.comments[0],
+      comment('B-summary', 'claude', t1, '<!-- meta:v2 -->\nFound 2 issues: race condition on timeout', { updatedAt: '2026-10-20T09:12:00Z', authorIsBot: true }),
+    ],
+  };
+  assert.deepEqual(kinds(evaluateWatch(r.next, metadataOnlyEdit, T0 + 18 * MIN, null, { reviewerBots: ['claude', 'cursor'] })), []);
 });
 
 test('连续 10 次只有评论的唤起后要求停止跟进;推送或检查消息清零', () => {
@@ -3537,6 +3682,50 @@ test('replay: skips redundant probe when state already requires a full read', as
   assert.equal(mustFullReadBeforeProbe(quiet, T0 + 121 * MIN), false, '2h reread handled separately so legacy snapshots keep refreshing probe');
 });
 
+test('heartbeat rate-limit claim merges a Desktop update published while waiting for the lock', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-shared-rate-limit-lock-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const snapshot = path.join(dir, 'snapshot.mjs');
+  fs.writeFileSync(snapshot, '// placeholder\n');
+  const file = path.join(dir, '.rate-limit.json');
+  const lock = file + '.lock';
+  const resetAt = T0 + 40 * MIN;
+  let snapshotReturned;
+  const snapshotReady = new Promise((resolve) => { snapshotReturned = resolve; });
+  const pending = runGate([PR_URL, '--state-dir', dir, '--snapshot', snapshot, '--triggered'], {
+    now: () => T0,
+    readTrigger: async () => null,
+    runProbe: async () => ({ code: 1, stdout: '', stderr: '' }),
+    runSnapshot: async () => {
+      fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, startedAt: Date.now(), nonce: 'desktop' }), { flag: 'wx' });
+      snapshotReturned();
+      return {
+        code: 1,
+        stdout: '',
+        stderr: `[gh-rate-limit] retryAt=${resetAt}\n[gh] fatal on graphql: API rate limit already exceeded\n`,
+      };
+    },
+    out: () => {},
+    err: () => {},
+  });
+  await snapshotReady;
+  await new Promise(setImmediate);
+  let code;
+  try {
+    assert.equal(fs.existsSync(file), false, 'the heartbeat must wait for Desktop to finish its update');
+    fs.writeFileSync(file, JSON.stringify({ buckets: { rest: { remaining: 42, resetAt } } }));
+  } finally {
+    fs.unlinkSync(lock);
+    code = await pending;
+  }
+  assert.equal(code, 1);
+  const updated = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(updated.until, resetAt + 1_000);
+  assert.equal(updated.buckets.graphql.until, updated.until);
+  assert.equal(updated.buckets.rest.remaining, 42);
+  assert.equal(fs.existsSync(lock), false);
+});
+
 test('跨 PR 共享限流退避: 首条报警写 .rate-limit.json，后续与并发 PR 零额外调用且不重复 exit 1，重置后恢复', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-shared-rate-limit-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -4263,4 +4452,27 @@ test('gate end-to-end: check-app reviewer bot remembered across commits stops ho
   const released = await fx.run(['--json']);
   assert.equal(released.code, 0);
   assert.match(released.json().detail, /events=\[checks-failed\]/);
+});
+
+test('large review snapshots remember every visible reply and still detect late submissions', () => {
+  const old = '2026-10-20T09:01:00Z';
+  const recent = '2026-10-20T09:05:00Z';
+  const nodes = Array.from({ length: 20 }, (_, t) => ({
+    id: `T${t}`,
+    path: 'src/a.ts',
+    comments: Array.from({ length: 26 }, (_, i) => comment(`C${t}-${i}`, 'alice', old, 'Old feedback')),
+  }));
+  const base = snap({
+    comments: [comment('top', 'alice', recent)],
+    reviewThreads: { totalCount: nodes.length, nodes },
+  });
+  const watch = seenWatch(base);
+  assert.deepEqual(kinds(evaluateWatch(watch, base, T0)), []);
+  const next = { ...base, reviewThreads: {
+    ...base.reviewThreads,
+    nodes: [{ ...nodes[0], comments: [...nodes[0].comments, comment('late', 'bob', old, 'Draft submitted now')] }, ...nodes.slice(1)],
+  } };
+  const result = evaluateWatch(watch, next, T0);
+  assert.deepEqual(result.events.flatMap(e => (e.remarks ?? []).map(r => r.id)), ['late']);
+  assert.deepEqual(kinds(evaluateWatch(result.next, next, T0 + MIN)), []);
 });

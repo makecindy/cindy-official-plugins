@@ -12,11 +12,10 @@
  *   的渐进式外形一致,主 agent 零学习成本;改工具只更新意识、不发应用版本;
  * - repo 级操作必须显式传 owner/repo:沙箱无文件系统,不能像老 MCP 那样从会话
  *   workdir 的 git remote 推导,由主 agent 自己推导后传入;
- * - 交卷护栏:默认递归剥掉 GitHub 响应里的 API 链接字段(url / *_url,保留
- *   html_url)压体量;超 50KB(或调用方点名 out_file)时经 fs 槽把完整 JSON 写进
- *   会话工作目录只交路径——老 MCP out_file 泄洪的等价回归(2026-07 fs 槽上线后),
- *   写盘不可用(plan 模式 / SSH 远程工作区)才回落截断;call_tool 传 raw=true
- *   拿原样 JSON(写盘内容与内联同口径,raw 决定剥不剥);
+ * - 交卷护栏:默认递归剥掉 GitHub 响应里的 API 链接字段(保留 html_url)压体量;
+ *   仅在调用方显式传 out_file 时经 fs 槽把完整 JSON 写进会话工作目录并返回路径,
+ *   未传 out_file 且超 50KB 时直接截断并提示分页/缩小范围或显式传 out_file,避免
+ *   在只读查询时静默污染用户的 Git 工作区;call_tool 传 raw=true 拿原样 JSON;
  * - Actions 产物 / 日志 zip:老 MCP 只返回 302 签名地址,这里升级为真下载落盘
  *   (as:'file' + save_dir 票据;GitHub 的下载跳转域已进白名单)。
  */
@@ -82,15 +81,42 @@ var MESSAGES = {
   'zh-CN': {
     actionsInvalid: "Actions 目标或发布证据无效",
     actionsUnavailable: "暂时无法读取当前数据，可刷新重试",
-    actionsScheduleUnavailable: "无法核实跟进自动化，请在自动化中检查后重试",
-    actionsScheduleUnverified: "无法核实跟进自动化「{task}」；未开启新的跟进。",
-    actionsSameTask: "本会话已有另一张卡在跟进",
-    actionsOtherTask: "已展示只读 Actions 进度卡。跳转入口已在卡片内，不要在回复中重复显示 task_url；不要在当前会话启动跟进或操作原卡片。",
-    actionsSameTaskNext: "本会话的另一张卡已有跟进；不要启动第二条跟进或操作原卡片。",
+    actionsScheduleUnavailable: "无法核实状态通知调度，请在自动化中检查后重试",
+    actionsScheduleUnverified: "无法核实状态通知调度「{task}」；未开启新的通知。",
+    actionsSameTask: "本会话已有另一张卡开启通知",
+    actionsOtherTask: "已展示只读 Actions 进度卡。跳转入口已在卡片内，不要在回复中重复显示 task_url；不要在当前会话开启通知或操作原卡片。",
+    actionsSameTaskNext: "本会话的另一张卡已开启通知；不要重复开启或操作原卡片。",
     actionsFollowApprovalNotice: "默认权限下，后台轮次可能需要在当前会话批准 GitHub 插件的 Actions 进度检查。未获批准时，待确认消息会保留。",
+    actionsStateNotifying: "已开启通知",
+    actionsNotifyUnverified: "通知状态待核实",
+    actionsOtherTaskOwner: "其他任务已开启通知",
+    actionsNotifyPaused: "通知已暂停",
+    actionsSettings: "Actions 设置",
+    actionsHideSettings: "收起设置",
+    actionsSettingsUnknown: "暂时无法读取 Actions 设置，当前状态未知。请刷新后核对。",
+    actionsRefreshSettings: "刷新 Actions 设置",
+    actionsSettingsReadFailed: "无法读取 Actions 设置，请稍后重试；当前不能判断进度卡或自动通知是否开启。",
+    actionsScopeHintRepo: "仅覆盖 {repo} 仓库的 Actions 进度卡与通知设置",
+    actionsScopeHintGlobal: "作为所有仓库和任务的 Actions 默认设置",
+    actionsCardEnabledTitle: "启用 Actions 进度卡",
+    actionsCardEnabledHint: "关闭后不再主动展示进度卡或自动开启通知，改用简短文字回复",
+    actionsAutoNotifyTitle: "发版/部署时自动开启状态通知",
+    actionsAutoNotifyHint: "触发发版、发布或部署后自动订阅状态通知（只读，不修改运行）",
+    actionsNotifyRuleTitle: "通知时机",
+    actionsNotifyRuleHint: "选择哪些运行变化触发后台通知",
+    actionsNotifyRuleExceptions: "异常与结果",
+    actionsNotifyRuleFinal: "仅最终结果",
+    actionsNotifyModelShort: "通知模型",
+    actionsNotifyModelTaskShort: "跟随当前任务模型",
+    actionsViewList: "列表",
+    actionsViewDag: "依赖图",
+    actionsCardDisabledNext: "用户已关闭 Actions 进度卡，未展示卡片也未开启后台通知。请仅用简短文字汇报当前状态并附运行链接，不要再次调用 actions_card。",
     actionsAttempt: "第 {attempt} 次尝试",
     actionsStepProgress: "已结束 {finished}/{total} 个步骤",
     actionsStepUnknown: "步骤总数尚未核实",
+    actionsStepsHidden: "另有 {count} 个步骤未显示",
+    actionsJobsHidden: "另有 {count} 个作业未显示",
+    actionsFailedStep: "失败步骤：{step}",
     actionsObservedProgress: "已结束 {finished} / {total} 个作业",
     actionsProgressMayGrow: "运行期间，作业总数可能增加。",
     actionsRuleDecision: "最近一次规则判定：{result}",
@@ -129,8 +155,10 @@ var MESSAGES = {
     actionsLastChecked: "最后检查",
     actionsPending: "已发现，等待送达回执",
     actionsAck: "确认已收到",
-    actionsFollow: "开始跟进",
-    actionsStop: "暂停跟进",
+    actionsFollow: "开启通知",
+    actionsStop: "关闭通知",
+    actionsViewLog: "查看失败日志",
+    actionsApproveOnGitHub: "去 GitHub 审批",
     actionsState_queued: "排队中",
     actionsState_requested: "已请求",
     actionsState_waiting: "等待中",
@@ -149,12 +177,16 @@ var MESSAGES = {
     actionsState_blocked: "受阻",
     actionsState_unknown: "未知",
     actionsCancelledJob: "作业已取消：{job}",
-    actionsCheckpointFailed: "未能保存本机跟进记录，跟进未开启。",
+    actionsCheckpointFailed: "未能保存本机通知记录，状态通知未开启。",
     actionsGhAuth: "后台无法读取此运行。请在运行调度的电脑上检查 gh 登录和仓库访问权限；插件备用 Token 不用于后台。",
     actionsDeliveryRetry: "本轮未发出，等待重试",
     actionsDeliveryUncertain: "无法确定是否送达；以下通知已停止自动重试。",
     status401: 'GitHub 授权未配置或已失效，请到「插件」→「GitHub」详情页重新连接账号，或更换备用 Token',
     status403RateLimit: 'GitHub 接口限流(HTTP 403 rate limit),请稍后重试',
+    status403SamlSso: '组织 {org} 要求 SAML SSO 授权(HTTP 403 SAML_SSO_REQUIRED)，当前 GitHub 登录凭证尚未授权给该组织。授权链接：{url}。请调用 connect_account({kind:"plugin", id:"cindy-github", reauthorize:true, organization:"{org}"}) 刷新授权（或在终端运行 gh auth refresh -h github.com），并在 GitHub 授权页点击 {org} 旁的 Authorize；切勿只访问裸 /orgs/{org}/sso 页面或 Authorized OAuth Apps 列表页（那里的已授权勾不代表当前 token 已通过 SAML SSO）。',
+    status403SamlSsoNoUrl: '组织 {org} 要求 SAML SSO 授权(HTTP 403 SAML_SSO_REQUIRED)，当前 GitHub 登录凭证尚未授权给该组织。请调用 connect_account({kind:"plugin", id:"cindy-github", reauthorize:true, organization:"{org}"}) 刷新授权（或在终端运行 gh auth refresh -h github.com），并在 GitHub 授权页点击 {org} 旁的 Authorize；切勿只访问裸 /orgs/{org}/sso 页面或 Authorized OAuth Apps 列表页。',
+    status403SamlSsoGeneric: '目标组织要求 SAML SSO 授权(HTTP 403 SAML_SSO_REQUIRED)，当前 GitHub 登录凭证尚未授权给该组织。请调用 connect_account({kind:"plugin", id:"cindy-github", reauthorize:true}) 刷新授权（或在终端运行 gh auth refresh -h github.com），并在 GitHub 授权页点击对应组织旁的 Authorize。',
+    samlPartialResults: 'GitHub 因 SAML SSO 限制隐藏了部分受保护组织的私有资源（X-GitHub-SSO partial-results: {orgs}）。若缺少预期私有仓库，请调用 connect_account({kind:"plugin", id:"cindy-github", reauthorize:true}) 刷新组织授权。',
     status403: '此操作没有权限(HTTP 403)，请检查仓库访问权及授权范围；账号的其他功能可能仍可使用：{detail}',
     status404: '对象不存在或无访问权(HTTP 404)',
     status422: 'GitHub 拒绝了请求参数(HTTP 422):{detail}',
@@ -165,7 +197,7 @@ var MESSAGES = {
     spillSaved: '完整结果已写入会话工作目录的该相对路径,用文件工具读取或交给脚本处理',
     spillFailedWithReason: '落盘未成功({reason})',
     spillFailed: '落盘未成功',
-    truncated: '响应过大已截断——用 per_page / page 分页,或换更窄的操作(如 get 单条)',
+    truncated: '响应过大已截断——用 per_page / page 分页、换更窄的操作(如 get 单条),或在需要落盘时显式传 out_file',
     truncatedAfterNote: '{note};响应过大已截断——用 per_page / page 分页,或换更窄的操作(如 get 单条)',
     repoRequired: 'repo 级操作必须显式传 owner 与 repo(在 git 仓库里工作时,主 agent 可用 `git remote get-url origin` 推导后传入)',
     saveDirRequired: '下载需要落盘目录——请主 agent 调 ghost_call 时把目标目录绝对路径放在顶层 save_dir 参数',
@@ -283,11 +315,19 @@ var MESSAGES = {
     prAutoMergeActive: '已设全绿自动合并',
     prAutoMergeRepoActive: '本仓库已开启全绿自动合并',
     prAutoMergeGlobalActive: '全局已开启全绿自动合并',
-    prAutoMergeTitle: '全绿后自动合并',
-    prAutoMergeHint: 'CI、评审与分支规则全部通过后自动合并',
+    prReadySilentActive: '已设可合并时静默等待',
+    prReadySilentRepoActive: '本仓库已设可合并时静默等待',
+    prReadySilentGlobalActive: '全局已设可合并时静默等待',
+    prReadyActionTitle: '可合并时',
+    prReadyActionMerge: '合并',
+    prReadyActionNotify: '通知',
+    prReadyActionSilent: '静默',
+    prReadyActionMergeHint: 'CI、评审与分支规则全部通过后自动合并',
+    prReadyActionNotifyHint: 'CI、评审与分支规则全部通过后发通知提醒合并',
+    prReadyActionSilentHint: 'CI、评审与分支规则全部通过后静默等待，不发合并提醒',
     prAutoMergeDraftHint: '草稿 PR 不可自动合并，转为正式后可用',
     prAutoMergeIneligibleHint: '当前账号无合并权限或受分支规则限制',
-    prAutoMergeGlobalConfirmText: '开启后，所有仓库中已启用后台跟进的 PR 均会在全绿后自动合并。',
+    prAutoMergeGlobalConfirmText: '设为「合并」后，所有仓库中已启用后台跟进的 PR 均会在可合并时自动合并。',
     prAutoMergeGlobalConfirmBtn: '确认开启',
     prAutoMergeGlobalCancelBtn: '取消',
     prScopeLabel: '生效范围',
@@ -314,6 +354,7 @@ var MESSAGES = {
     prTodoDecoupleFollow: '为 {url} 新建独立跟进任务（避免与当前任务串行阻塞）：用 cindy_helper 的 send_to_session（use_worktree: true，标题「{title}」）交接给独立任务建立并核实后台跟进（按 pr 技能第 4 节），完成后再刷新当前任务卡片使其显示只读状态与跳转入口',
     prFollowPrompt: '使用 PR 技能跟进 {url}（后台轮次）。先阅读 {dir}/SKILL.md 并按第 5 节执行。PR 卡片：{cardId}。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。',
     prDedicatedFollowPrompt: '使用 PR 技能跟进 {url}（后台轮次）。先阅读 {dir}/SKILL.md 并按第 5 节执行。首次运行时用 pr_card 接管本 PR 卡片。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。',
+    prDedicatedPublishedFollowPrompt: '使用 PR 技能跟进 {url}（后台轮次）。先阅读 {dir}/SKILL.md 并按第 5 节执行。首次运行时用 pr_card 接管本 PR 卡片。本任务由原发布任务解耦而来，已继承对该 PR 分支常规修复与推送的授权（不含强推与合并）。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。',
     prArchiveTask: '归档任务',
     prTurnOn: '开启「{name}」',
     prFollowModelTask: '跟随当前任务',
@@ -358,8 +399,11 @@ var MESSAGES = {
     prNextApply: '卡片设置要求发完后做 todo 里的事。做完还没做的，再用 card_id 调用 pr_card，带上 renamed / following。',
     prNextUpdated: '卡片已更新。',
     prNextClaimed: '已为本任务认领跟进，但后台跟进还没有开启（auto_follow 只是偏好）。现在按 pr 技能创建定时任务，确认运行后用 card_id 和 following=true 回报；决定不跟进时用 following=false 释放认领。回报或释放之前，认领一直保留，卡片显示正在开启跟进。',
+    prNextFollowMissing: '没有找到调度。按 follow_workflow 读取随包 pr 技能的 references/follow-up-setup.md。若未认领，先认领；去重后用 follow_schedule_setup 的 preRunHook 和 prTrigger 建原跟进。不要自写检查脚本或改触发条件（change 必须是 any）。schedule_get 回读核对后，再用 card_id 和 following=true 报告。',
+    prNextFollowTrigger: '找到了日程，但触发条件不对。先把它改成当前 PR 的链接、change=any，并使用下方随包检查命令；或删掉它后按下方标准配置重建。不要自写检查脚本，也不要重复建日程。schedule_get 回读核对后，再用 card_id 和 following=true 报告。',
     prClaimExpired: '认领后 {minutes} 分钟内没有开启跟进，已恢复为未跟进',
     prTodoRename: '根据「{title}」提炼简短主题，用 cindy_helper 的 set_current_session_title 把当前任务改名为「#编号 简短主题」；保留编号和核心含义，去掉 PR、跟进等流程前缀及冗余描述，不照搬完整 PR 标题',
+    prTodoRenameTagGuard: '；改名前先用 cindy_helper 的 get_task_tags 检查当前任务，如果已被用户打过标签则跳过改名',
     prTodoFollow: '按 pr 技能开始后台跟进 {url}',
     prFollowWorkflowRead: 'entry 和 checker 是插件包内相对路径。从当前会话可用 Skills 中找到同一 namespace 的 cindy-github 插件 pr 技能，按列出的实际文件路径读取 SKILL.md；checker 位于该技能目录的 scripts/pr-heartbeat-gate.mjs。',
     prFollowWorkflowFallback: '若 ghost_manual 仅返回未声明手册，仍按上述入口读取随包技能和跟进检查器。不要在业务仓库搜索，不要另写、复制或内联实现跟进脚本。若技能入口不可用，报告具体缺口；本回执只提供读取入口，不代表已获跟进或合并授权。',
@@ -374,15 +418,42 @@ var MESSAGES = {
   en: {
     actionsInvalid: "Invalid Actions target or release evidence",
     actionsUnavailable: "Could not read the current data. Refresh to retry.",
-    actionsScheduleUnavailable: "Could not verify the follow-up automation. Check Automations and try again.",
-    actionsScheduleUnverified: "Could not verify the follow-up automation “{task}”; no new follow-up was started.",
-    actionsSameTask: "Already followed on another card in this conversation",
-    actionsOtherTask: "A read-only Actions card is shown. The task link is on the card; do not repeat task_url, start following here, or operate the original card.",
-    actionsSameTaskNext: "Another card in this conversation already owns follow-up. Do not start a second follow-up or operate the original card.",
+    actionsScheduleUnavailable: "Could not verify the status notification schedule. Check Automations and try again.",
+    actionsScheduleUnverified: "Could not verify the status notification schedule “{task}”; notifications were not enabled.",
+    actionsSameTask: "Notifications are already enabled on another card in this conversation",
+    actionsOtherTask: "A read-only Actions card is shown. The task link is on the card; do not repeat task_url, enable notifications here, or operate the original card.",
+    actionsSameTaskNext: "Another card in this conversation already has notifications enabled. Do not enable a second subscription or operate the original card.",
     actionsFollowApprovalNotice: "With default permissions, a background run may ask you to approve the GitHub plugin’s Actions check in this conversation. Pending notices are kept while approval is outstanding.",
+    actionsStateNotifying: "Notifications on",
+    actionsNotifyUnverified: "Notification status unverified",
+    actionsOtherTaskOwner: "Notifications enabled in another task",
+    actionsNotifyPaused: "Notifications paused",
+    actionsSettings: "Actions settings",
+    actionsHideSettings: "Hide settings",
+    actionsSettingsUnknown: "Could not read Actions settings; current state is unknown. Refresh to check.",
+    actionsRefreshSettings: "Refresh Actions settings",
+    actionsSettingsReadFailed: "Could not read Actions settings. Try again later; card and auto-notify state are unknown.",
+    actionsScopeHintRepo: "Overrides Actions card and notification defaults for {repo} only",
+    actionsScopeHintGlobal: "Default Actions card and notification settings across all repos and tasks",
+    actionsCardEnabledTitle: "Show Actions progress cards",
+    actionsCardEnabledHint: "When off, skip cards and auto-notifications for new runs and reply in plain text",
+    actionsAutoNotifyTitle: "Auto-notify on releases & deployments",
+    actionsAutoNotifyHint: "Automatically subscribe to read-only status notifications after triggering a release or deploy",
+    actionsNotifyRuleTitle: "Notify when",
+    actionsNotifyRuleHint: "Choose which run events trigger background notifications",
+    actionsNotifyRuleExceptions: "Errors & result",
+    actionsNotifyRuleFinal: "Final result only",
+    actionsNotifyModelShort: "Notification model",
+    actionsNotifyModelTaskShort: "Uses this task’s model",
+    actionsViewList: "List",
+    actionsViewDag: "Graph",
+    actionsCardDisabledNext: "Actions progress cards are turned off in user settings; no card was shown and notifications were not started. Reply concisely in plain text with the run link, and do not call actions_card again.",
     actionsAttempt: "Attempt {attempt}",
     actionsStepProgress: "{finished}/{total} steps finished",
     actionsStepUnknown: "Step total unavailable",
+    actionsStepsHidden: "{count} more steps not shown",
+    actionsJobsHidden: "{count} more jobs not shown",
+    actionsFailedStep: "Failed step: {step}",
     actionsObservedProgress: "{finished} of {total} jobs finished",
     actionsProgressMayGrow: "The total may increase while the run is in progress.",
     actionsRuleDecision: "Last rule decision: {result}",
@@ -421,8 +492,10 @@ var MESSAGES = {
     actionsLastChecked: "Last checked",
     actionsPending: "Found; waiting for a delivery receipt",
     actionsAck: "Confirm receipt",
-    actionsFollow: "Start following",
-    actionsStop: "Pause following",
+    actionsFollow: "Enable notifications",
+    actionsStop: "Turn off notifications",
+    actionsViewLog: "View failed log",
+    actionsApproveOnGitHub: "Review on GitHub",
     actionsState_queued: "Queued",
     actionsState_requested: "Requested",
     actionsState_waiting: "Waiting",
@@ -441,12 +514,16 @@ var MESSAGES = {
     actionsState_blocked: "Blocked",
     actionsState_unknown: "Unknown",
     actionsCancelledJob: "Job cancelled: {job}",
-    actionsCheckpointFailed: "Could not save the local tracking record. Following did not start.",
+    actionsCheckpointFailed: "Could not save the local notification record. Notifications were not enabled.",
     actionsGhAuth: "The background check could not read this run. Check gh sign-in and repository access on the scheduling computer; the plugin fallback token is not used.",
     actionsDeliveryRetry: "This round did not send; waiting to retry",
     actionsDeliveryUncertain: "Delivery could not be confirmed; automatic retries have stopped for these notices.",
     status401: 'GitHub authorization is missing or expired. Open Plugins > GitHub details to reconnect your account, or replace the fallback token.',
     status403RateLimit: 'GitHub API rate limit hit (HTTP 403 rate limit). Try again later.',
+    status403SamlSso: 'Organization {org} enforces SAML SSO (HTTP 403 SAML_SSO_REQUIRED), and the current GitHub token is not authorized for this organization. Authorization URL: {url}. Call connect_account({kind:"plugin", id:"cindy-github", reauthorize:true, organization:"{org}"}) to refresh authorization (or run `gh auth refresh -h github.com`) and click Authorize next to {org} on the GitHub page. Do not just visit the bare /orgs/{org}/sso page or the Authorized OAuth Apps list (the app checkmark there does not authorize this token for SAML SSO).',
+    status403SamlSsoNoUrl: 'Organization {org} enforces SAML SSO (HTTP 403 SAML_SSO_REQUIRED), and the current GitHub token is not authorized for this organization. Call connect_account({kind:"plugin", id:"cindy-github", reauthorize:true, organization:"{org}"}) to refresh authorization (or run `gh auth refresh -h github.com`) and click Authorize next to {org} on the GitHub page. Do not just visit the bare /orgs/{org}/sso page or the Authorized OAuth Apps list.',
+    status403SamlSsoGeneric: 'The target organization enforces SAML SSO (HTTP 403 SAML_SSO_REQUIRED), and the current GitHub token is not authorized for it. Call connect_account({kind:"plugin", id:"cindy-github", reauthorize:true}) to refresh authorization (or run `gh auth refresh -h github.com`) and click Authorize next to that organization on the GitHub page.',
+    samlPartialResults: 'GitHub hid some private resources due to SAML SSO enforcement (X-GitHub-SSO partial-results: {orgs}). If an expected private repository is missing, call connect_account({kind:"plugin", id:"cindy-github", reauthorize:true}) to refresh organization authorization.',
     status403: 'No permission for this operation (HTTP 403). Check repository access and authorization scopes; other features of the account may still work: {detail}',
     status404: 'Not found or no access (HTTP 404)',
     status422: 'GitHub rejected the request parameters (HTTP 422): {detail}',
@@ -457,7 +534,7 @@ var MESSAGES = {
     spillSaved: 'Full result written to this path relative to the session work directory; read it with a file tool or hand it to a script',
     spillFailedWithReason: 'Writing to disk failed ({reason})',
     spillFailed: 'Writing to disk failed',
-    truncated: 'Response too large and truncated. Paginate with per_page / page, or use a narrower operation (such as a single-item get)',
+    truncated: 'Response too large and truncated. Paginate with per_page / page, use a narrower operation (such as a single-item get), or pass out_file explicitly to save the full JSON',
     truncatedAfterNote: '{note}; response too large and truncated. Paginate with per_page / page, or use a narrower operation (such as a single-item get)',
     repoRequired: 'Repo-level operations require explicit owner and repo (when working in a git repository, the main agent can derive them from `git remote get-url origin` and pass them in)',
     saveDirRequired: 'Download needs a destination directory: the main agent must pass the absolute path of the target directory in the top-level save_dir parameter of ghost_call',
@@ -575,11 +652,19 @@ var MESSAGES = {
     prAutoMergeActive: 'Auto-merge when green is on',
     prAutoMergeRepoActive: 'Repo auto-merge when green is on',
     prAutoMergeGlobalActive: 'Global auto-merge when green is on',
-    prAutoMergeTitle: 'Auto-merge when green',
-    prAutoMergeHint: 'Merge automatically once CI, reviews and rules pass',
+    prReadySilentActive: 'Silent when mergeable is on',
+    prReadySilentRepoActive: 'Repo silent when mergeable is on',
+    prReadySilentGlobalActive: 'Global silent when mergeable is on',
+    prReadyActionTitle: 'When mergeable',
+    prReadyActionMerge: 'Merge',
+    prReadyActionNotify: 'Notify',
+    prReadyActionSilent: 'Silent',
+    prReadyActionMergeHint: 'Merge automatically once CI, reviews and rules pass',
+    prReadyActionNotifyHint: 'Notify you to merge once CI, reviews and rules pass',
+    prReadyActionSilentHint: 'Stay silent once ready to merge; still fixes issues and alerts if stuck',
     prAutoMergeDraftHint: 'Unavailable for draft PRs; mark ready first',
     prAutoMergeIneligibleHint: 'Blocked by repo permissions or branch rules',
-    prAutoMergeGlobalConfirmText: 'When enabled, any followed PR in any repo will auto-merge once all checks, reviews and rules pass.',
+    prAutoMergeGlobalConfirmText: 'When set to Merge, any followed PR in any repo will auto-merge once all checks, reviews and rules pass.',
     prAutoMergeGlobalConfirmBtn: 'Confirm',
     prAutoMergeGlobalCancelBtn: 'Cancel',
     prScopeLabel: 'Scope',
@@ -606,6 +691,7 @@ var MESSAGES = {
     prTodoDecoupleFollow: 'Hand off follow-up for {url} to a dedicated PR task (to avoid serial queue blocking): call cindy_helper send_to_session (use_worktree: true, title "{title}") to set up and verify background follow-up per section 4 of the pr Skill, then refresh this source card so it displays the read-only status and task link',
     prFollowPrompt: 'Follow {url} with the PR Skill (background round). Read {dir}/SKILL.md and follow section 5. PR card: {cardId}. Respect the user’s instructions in this task and keep replies and notifications in this task’s language.',
     prDedicatedFollowPrompt: 'Follow {url} with the PR Skill (background round). Read {dir}/SKILL.md and follow section 5. On the first round, call pr_card to adopt this PR card in this task. Respect the user’s instructions in this task and keep replies and notifications in this task’s language.',
+    prDedicatedPublishedFollowPrompt: 'Follow {url} with the PR Skill (background round). Read {dir}/SKILL.md and follow section 5. On the first round, call pr_card to adopt this PR card in this task. This task was decoupled from the publishing task and inherits authorization for ordinary (non-force-push) fix commits and pushes to this PR’s branch (not force-push or merge). Respect the user’s instructions in this task and keep replies and notifications in this task’s language.',
     prArchiveTask: 'Archive task',
     prTurnOn: 'Turn on "{name}"',
     prFollowModelTask: 'Follow this task',
@@ -650,8 +736,11 @@ var MESSAGES = {
     prNextApply: 'The card settings ask for the todo items after opening. Do any not done yet, then call pr_card with card_id, renamed and following.',
     prNextUpdated: 'Card updated.',
     prNextClaimed: 'Follow-up is claimed for this task but not running yet (auto_follow is only a preference). Create the schedule with the pr skill now, confirm it is running, then report following=true with card_id; if you decide not to follow, release the claim with following=false. Until you report or release it, the claim stays and the card shows that following is starting.',
+    prNextFollowMissing: 'No schedule found. Use follow_workflow to read references/follow-up-setup.md in the bundled pr skill. Claim if needed and check for duplicates, then create the follow-up with preRunHook and prTrigger from follow_schedule_setup. Do not write a checker or change the trigger (keep change=any). Verify via schedule_get before reporting following=true with card_id.',
+    prNextFollowTrigger: 'The schedule was found, but its trigger is incorrect. Set it to this PR with change=any and use the bundled checker below, or delete it before recreating it with the setup below. Do not write a checker or create a duplicate. Verify via schedule_get before reporting following=true with card_id.',
     prClaimExpired: 'Follow-up was not started within {minutes} minutes of the claim, so the card is back to not following',
     prTodoRename: 'Condense "{title}" into "#number short topic" and rename the current task with cindy_helper set_current_session_title; preserve the number and core meaning, omit workflow prefixes such as PR or Follow and redundant wording, and do not copy the full PR title',
+    prTodoRenameTagGuard: '; before renaming, check the current task with cindy_helper get_task_tags and skip renaming if the task already has any tag',
     prTodoFollow: 'Start following {url} in the background with the pr Skill',
     prFollowWorkflowRead: 'entry and checker are relative to the plugin package. Find the pr Skill of the cindy-github plugin with the same namespace in this session\'s available Skills and read SKILL.md at its listed file path; checker is scripts/pr-heartbeat-gate.mjs inside that Skill directory.',
     prFollowWorkflowFallback: 'If ghost_manual only reports that no manual is declared, use the bundled Skill and follow-up checker through the entry above. Do not search the business repository or write, copy or inline a replacement follow-up script. If the Skill entry is unavailable, report the specific gap. This receipt provides reading locations only, not authorization to follow or merge.',
@@ -666,15 +755,42 @@ var MESSAGES = {
   ja: {
     actionsInvalid: "Actions 対象またはリリースの証跡が無効です",
     actionsUnavailable: "現在のデータを読み取れません。再読み込みしてください",
-    actionsScheduleUnavailable: "自動化を確認できません。自動化の設定を確認してください",
-    actionsScheduleUnverified: "自動化「{task}」を確認できなかったため、新しいフォローは開始しませんでした。",
-    actionsSameTask: "この会話の別のカードでフォロー中",
-    actionsOtherTask: "読み取り専用の Actions カードを表示しました。タスクへのリンクはカード内にあります。返信で task_url を繰り返したり、ここでフォローを開始したり、元のカードを操作したりしないでください。",
-    actionsSameTaskNext: "この会話の別のカードでフォローしています。重複してフォローを開始したり、元のカードを操作したりしないでください。",
+    actionsScheduleUnavailable: "状態通知の自動化を確認できません。自動化の設定を確認して再試行してください",
+    actionsScheduleUnverified: "状態通知の自動化「{task}」を確認できなかったため、新しい通知はオンにしませんでした。",
+    actionsSameTask: "この会話の別のカードで通知がオンになっています",
+    actionsOtherTask: "読み取り専用の Actions カードを表示しました。タスクへのリンクはカード内にあります。返信で task_url を繰り返したり、ここで通知をオンにしたり、元のカードを操作したりしないでください。",
+    actionsSameTaskNext: "この会話の別のカードで通知がオンになっています。重複してオンにしたり、元のカードを操作したりしないでください。",
     actionsFollowApprovalNotice: "既定の権限では、バックグラウンド実行で GitHub プラグインの Actions 確認の承認をこの会話で求められる場合があります。承認待ちの間も未確認の通知は保持されます。",
+    actionsStateNotifying: "通知オン",
+    actionsNotifyUnverified: "通知状態は未確認",
+    actionsOtherTaskOwner: "別のタスクで通知オン",
+    actionsNotifyPaused: "通知を一時停止中",
+    actionsSettings: "Actions 設定",
+    actionsHideSettings: "設定を閉じる",
+    actionsSettingsUnknown: "Actions 設定を読み取れないため、現在の状態は不明です。更新して確認してください。",
+    actionsRefreshSettings: "Actions 設定を更新",
+    actionsSettingsReadFailed: "Actions 設定を読み取れません。しばらくしてから再試行してください。進捗カードと自動通知の状態は不明です。",
+    actionsScopeHintRepo: "{repo} リポジトリの Actions カードと通知の既定値のみ上書きします",
+    actionsScopeHintGlobal: "すべてのリポジトリとタスクの Actions 既定設定",
+    actionsCardEnabledTitle: "Actions 進捗カードを表示",
+    actionsCardEnabledHint: "オフにすると新しい実行のカード表示と自動通知を抑止し、簡潔なテキストで返信します",
+    actionsAutoNotifyTitle: "リリース・デプロイ時に自動で状態通知をオン",
+    actionsAutoNotifyHint: "リリース・公開・デプロイ開始後に読み取り専用の状態通知を自動でオンにします",
+    actionsNotifyRuleTitle: "通知タイミング",
+    actionsNotifyRuleHint: "バックグラウンド通知を送るイベントを選びます",
+    actionsNotifyRuleExceptions: "異常と結果",
+    actionsNotifyRuleFinal: "最終結果のみ",
+    actionsNotifyModelShort: "通知モデル",
+    actionsNotifyModelTaskShort: "現在のタスクのモデルを使用",
+    actionsViewList: "リスト",
+    actionsViewDag: "依存グラフ",
+    actionsCardDisabledNext: "ユーザー設定で Actions 進捗カードがオフのため、カードは表示せず通知も開始していません。実行リンクを添えて簡潔なテキストで報告し、actions_card を再呼び出ししないでください。",
     actionsAttempt: "試行 {attempt}",
     actionsStepProgress: "完了したステップ {finished}/{total}",
     actionsStepUnknown: "ステップ総数は未確認",
+    actionsStepsHidden: "ほかに {count} 件のステップ（非表示）",
+    actionsJobsHidden: "ほかに {count} 件のジョブ（非表示）",
+    actionsFailedStep: "失敗したステップ：{step}",
     actionsObservedProgress: "{total} 件中 {finished} 件のジョブが終了",
     actionsProgressMayGrow: "実行中はジョブの総数が増える場合があります。",
     actionsRuleDecision: "ルールの最終判定：{result}",
@@ -713,8 +829,10 @@ var MESSAGES = {
     actionsLastChecked: "最終確認",
     actionsPending: "このタスクで確認待ち",
     actionsAck: "受信を確認",
-    actionsFollow: "フォローを開始",
-    actionsStop: "フォローを一時停止",
+    actionsFollow: "通知をオン",
+    actionsStop: "通知をオフ",
+    actionsViewLog: "失敗したログを見る",
+    actionsApproveOnGitHub: "GitHub で承認",
     actionsState_queued: "キュー内",
     actionsState_requested: "要求済み",
     actionsState_waiting: "待機中",
@@ -733,12 +851,16 @@ var MESSAGES = {
     actionsState_blocked: "ブロック中",
     actionsState_unknown: "不明",
     actionsCancelledJob: "ジョブがキャンセルされました：{job}",
-    actionsCheckpointFailed: "ローカルの記録を保存できなかったため、フォローは開始されませんでした。",
+    actionsCheckpointFailed: "ローカルの通知記録を保存できなかったため、状態通知はオンになりませんでした。",
     actionsGhAuth: "バックグラウンドで実行を読み取れません。スケジュールを実行する端末の gh ログインとリポジトリ権限を確認してください。プラグインの予備トークンは使用されません。",
     actionsDeliveryRetry: "この回は未送信。再試行を待っています",
     actionsDeliveryUncertain: "以下の通知の配信を確認できなかったため、自動再試行を終了しました。",
     status401: 'GitHub の認証が未設定か期限切れです。「プラグイン」→「GitHub」の詳細ページでアカウントを再接続するか、予備トークンを差し替えてください。',
     status403RateLimit: 'GitHub API のレート制限に達しました(HTTP 403 rate limit)。しばらくしてから再試行してください。',
+    status403SamlSso: '組織 {org} は SAML SSO を必須としており(HTTP 403 SAML_SSO_REQUIRED)、現在の GitHub トークンはこの組織に認可されていません。認可 URL: {url}。connect_account({kind:"plugin", id:"cindy-github", reauthorize:true, organization:"{org}"}) で認可を更新するか `gh auth refresh -h github.com` を実行し、GitHub の画面で {org} の横にある Authorize をクリックしてください。/orgs/{org}/sso のみを開いたり Authorized OAuth Apps 一覧の確認だけではトークンの SAML SSO 認可は完了しません。',
+    status403SamlSsoNoUrl: '組織 {org} は SAML SSO を必須としており(HTTP 403 SAML_SSO_REQUIRED)、現在の GitHub トークンはこの組織に認可されていません。connect_account({kind:"plugin", id:"cindy-github", reauthorize:true, organization:"{org}"}) で認可を更新するか `gh auth refresh -h github.com` を実行し、GitHub の画面で {org} の横にある Authorize をクリックしてください。/orgs/{org}/sso のみを開いたり Authorized OAuth Apps 一覧の確認だけでは認可は完了しません。',
+    status403SamlSsoGeneric: '対象組織は SAML SSO を必須としており(HTTP 403 SAML_SSO_REQUIRED)、現在の GitHub トークンは認可されていません。connect_account({kind:"plugin", id:"cindy-github", reauthorize:true}) で認可を更新するか `gh auth refresh -h github.com` を実行し、GitHub の画面で対象組織の横にある Authorize をクリックしてください。',
+    samlPartialResults: 'SAML SSO 制限により一部のプライベートリソースが除外されています(X-GitHub-SSO partial-results: {orgs})。対象のプライベートリポジトリが見つからない場合は connect_account({kind:"plugin", id:"cindy-github", reauthorize:true}) で組織認可を更新してください。',
     status403: 'この操作の権限がありません(HTTP 403)。リポジトリへのアクセス権と認可スコープを確認してください。アカウントのほかの機能は引き続き使える場合があります: {detail}',
     status404: '対象が存在しないか、アクセス権がありません(HTTP 404)',
     status422: 'GitHub がリクエストのパラメータを拒否しました(HTTP 422): {detail}',
@@ -749,7 +871,7 @@ var MESSAGES = {
     spillSaved: '完全な結果をセッション作業ディレクトリのこの相対パスに書き込みました。ファイルツールで読むか、スクリプトに渡してください',
     spillFailedWithReason: 'ディスクへの書き込みに失敗しました({reason})',
     spillFailed: 'ディスクへの書き込みに失敗しました',
-    truncated: 'レスポンスが大きすぎるため切り詰めました。per_page / page でページングするか、より範囲の狭い操作(1 件だけの get など)を使ってください',
+    truncated: 'レスポンスが大きすぎるため切り詰めました。per_page / page でページングするか、より範囲の狭い操作(1 件だけの get など)を使うか、完全な JSON を保存したい場合は out_file を明示指定してください',
     truncatedAfterNote: '{note}。レスポンスが大きすぎるため切り詰めました。per_page / page でページングするか、より範囲の狭い操作(1 件だけの get など)を使ってください',
     repoRequired: 'リポジトリ単位の操作では owner と repo を明示的に渡す必要があります(git リポジトリ内で作業している場合、メイン agent は `git remote get-url origin` から導出して渡せます)',
     saveDirRequired: 'ダウンロードには保存先ディレクトリが必要です。メイン agent が ghost_call を呼ぶとき、保存先ディレクトリの絶対パスをトップレベルの save_dir パラメータに入れてください',
@@ -867,11 +989,19 @@ var MESSAGES = {
     prAutoMergeActive: '全通過後の自動マージ有効',
     prAutoMergeRepoActive: 'リポジトリ自動マージ有効',
     prAutoMergeGlobalActive: '全体で自動マージ有効',
-    prAutoMergeTitle: '全通過後に自動マージ',
-    prAutoMergeHint: 'CI・レビュー・ルール通過後に自動マージ',
+    prReadySilentActive: 'マージ可能時はサイレント待機',
+    prReadySilentRepoActive: 'リポジトリでマージ可能時サイレント',
+    prReadySilentGlobalActive: '全体でマージ可能時サイレント',
+    prReadyActionTitle: 'マージ可能時',
+    prReadyActionMerge: 'マージ',
+    prReadyActionNotify: '通知',
+    prReadyActionSilent: 'サイレント',
+    prReadyActionMergeHint: 'CI・レビュー・ルール通過後に自動マージ',
+    prReadyActionNotifyHint: 'CI・レビュー・ルール通過後に通知してお知らせ',
+    prReadyActionSilentHint: 'マージ可能になっても通知せず静かに待機（修正や停滞時は通知）',
     prAutoMergeDraftHint: 'ドラフト PR では無効です。正式化後に使えます',
     prAutoMergeIneligibleHint: '権限またはブランチ規則により自動マージ不可',
-    prAutoMergeGlobalConfirmText: '有効にすると、すべてのリポジトリでフォロー中の PR が全通過後に自動マージされます。',
+    prAutoMergeGlobalConfirmText: '「マージ」にすると、すべてのリポジトリでフォロー中の PR がマージ可能時に自動マージされます。',
     prAutoMergeGlobalConfirmBtn: '有効にする',
     prAutoMergeGlobalCancelBtn: 'キャンセル',
     prScopeLabel: '適用範囲',
@@ -898,6 +1028,7 @@ var MESSAGES = {
     prTodoDecoupleFollow: '{url} のフォローを専用タスクへ引き継ぐ（現在のセッションとの直列詰まりを防ぐため）：cindy_helper の send_to_session（use_worktree: true、タイトル「{title}」）で pr スキル第 4 節に沿ってフォローを作成・確認し、完了後にこの元カードを更新して読み取り専用リンクを表示する',
     prFollowPrompt: 'PR スキルで {url} をフォローします（バックグラウンドラウンド）。{dir}/SKILL.md を読み、セクション 5 に従って実行してください。PR カード：{cardId}。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。',
     prDedicatedFollowPrompt: 'PR スキルで {url} をフォローします（バックグラウンドラウンド）。{dir}/SKILL.md を読み、セクション 5 に従って実行してください。初回実行時は pr_card でこの PR カードを引き継いでください。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。',
+    prDedicatedPublishedFollowPrompt: 'PR スキルで {url} をフォローします（バックグラウンドラウンド）。{dir}/SKILL.md を読み、セクション 5 に従って実行してください。初回実行時は pr_card でこの PR カードを引き継いでください。このタスクは元の公開タスクから分離されており、この PR ブランチへの通常の修正コミットとプッシュの権限を引き継いでいます（強制プッシュとマージは除く）。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。',
     prArchiveTask: 'タスクをアーカイブ',
     prTurnOn: '「{name}」をオン',
     prFollowModelTask: 'タスクに合わせる',
@@ -942,8 +1073,11 @@ var MESSAGES = {
     prNextApply: 'カード設定により、作成後に todo の操作が必要です。未完了のものを済ませてから、card_id・renamed・following を付けて pr_card を呼んでください。',
     prNextUpdated: 'カードを更新しました。',
     prNextClaimed: 'このタスクでフォローを確保しましたが、バックグラウンドフォローはまだ開始していません（auto_follow は設定値にすぎません）。pr スキルでスケジュールを作成し、実行中であることを確認してから card_id と following=true で報告してください。フォローしない場合は following=false で確保を解除してください。報告または解除するまで確保は維持され、カードはフォロー開始中と表示されます。',
+    prNextFollowMissing: 'スケジュールが見つかりません。follow_workflow から同梱 pr スキルの references/follow-up-setup.md を読み、未確保なら確保し、重複を確認してから follow_schedule_setup の preRunHook と prTrigger で作成してください。独自のチェックを作ったりトリガーを変えたりせず change=any を維持し、schedule_get で確認してから card_id と following=true を報告してください。',
+    prNextFollowTrigger: 'スケジュールは見つかりましたが、トリガーが正しくありません。この PR のリンクと change=any を設定して下記の同梱チェックを使うか、削除してから下記の設定で作成し直してください。独自のチェックや重複するスケジュールは作らず、schedule_get で確認してから card_id と following=true を報告してください。',
     prClaimExpired: '確保から {minutes} 分以内にフォローが開始されなかったため、未フォローに戻しました',
     prTodoRename: '「{title}」から短いテーマをまとめ、cindy_helper の set_current_session_title で現在のタスク名を「#番号 短いテーマ」に変更する。番号と核心を保ち、PR・フォローなどの手順の接頭辞や冗長な説明を省き、PR タイトル全体をそのまま使わない',
+    prTodoRenameTagGuard: '。改名前の確認として cindy_helper の get_task_tags で現在のタスクを確認し、既にタグが付いている場合は改名しない',
     prTodoFollow: 'pr スキルで {url} のバックグラウンドフォローを開始する',
     prFollowWorkflowRead: 'entry と checker はプラグインパッケージ内の相対パスです。この会話の利用可能な Skills から同じ namespace の cindy-github プラグインの pr スキルを探し、表示された実際のファイルパスで SKILL.md を読んでください。checker はそのスキル内の scripts/pr-heartbeat-gate.mjs です。',
     prFollowWorkflowFallback: 'ghost_manual がマニュアル未宣言のみを返した場合も、上記の入口から同梱スキルとフォロー用チェックを読んでください。作業対象リポジトリを検索したり、代替フォロースクリプトを新規作成・コピー・インライン実装したりしないでください。スキル入口が利用できない場合は具体的な不足を報告してください。この応答は読み取り先だけを示し、フォローやマージの許可を意味しません。',
@@ -958,15 +1092,42 @@ var MESSAGES = {
   ko: {
     actionsInvalid: "Actions 대상 또는 릴리스 증거가 올바르지 않습니다",
     actionsUnavailable: "현재 데이터를 읽을 수 없습니다. 새로 고침하여 다시 시도하세요",
-    actionsScheduleUnavailable: "자동화를 확인할 수 없습니다. 자동화 설정을 확인하세요",
-    actionsScheduleUnverified: "자동화 ‘{task}’을 확인할 수 없어 새 팔로우를 시작하지 않았습니다.",
-    actionsSameTask: "이 대화의 다른 카드에서 팔로우 중",
-    actionsOtherTask: "읽기 전용 Actions 카드를 표시했습니다. 작업 링크는 카드에 있으므로 task_url을 답변에 다시 쓰거나, 여기서 팔로우를 시작하거나, 원래 카드를 조작하지 마세요.",
-    actionsSameTaskNext: "이 대화의 다른 카드에 이미 팔로우가 있습니다. 중복으로 시작하거나 원래 카드를 조작하지 마세요.",
+    actionsScheduleUnavailable: "상태 알림 자동화를 확인할 수 없습니다. 자동화 설정을 확인한 뒤 다시 시도하세요",
+    actionsScheduleUnverified: "상태 알림 자동화 ‘{task}’을 확인할 수 없어 새 알림을 켜지 않았습니다.",
+    actionsSameTask: "이 대화의 다른 카드에서 이미 알림이 켜져 있습니다",
+    actionsOtherTask: "읽기 전용 Actions 카드를 표시했습니다. 작업 링크는 카드에 있으므로 task_url을 답변에 다시 쓰거나, 여기서 알림을 켜거나, 원래 카드를 조작하지 마세요.",
+    actionsSameTaskNext: "이 대화의 다른 카드에 이미 알림이 켜져 있습니다. 중복으로 켜거나 원래 카드를 조작하지 마세요.",
     actionsFollowApprovalNotice: "기본 권한에서는 백그라운드 실행이 이 대화에서 GitHub 플러그인의 Actions 확인 승인을 요청할 수 있습니다. 승인 대기 중에도 미확인 알림은 보존됩니다.",
+    actionsStateNotifying: "알림 켜짐",
+    actionsNotifyUnverified: "알림 상태 미확인",
+    actionsOtherTaskOwner: "다른 작업에서 알림 켜짐",
+    actionsNotifyPaused: "알림 일시 중지됨",
+    actionsSettings: "Actions 설정",
+    actionsHideSettings: "설정 접기",
+    actionsSettingsUnknown: "Actions 설정을 읽을 수 없어 현재 상태를 알 수 없습니다. 새로고침해 확인하세요.",
+    actionsRefreshSettings: "Actions 설정 새로고침",
+    actionsSettingsReadFailed: "Actions 설정을 읽을 수 없습니다. 잠시 후 다시 시도하세요. 진행 카드와 자동 알림 상태를 알 수 없습니다.",
+    actionsScopeHintRepo: "{repo} 저장소의 Actions 카드 및 알림 기본값만 재정의합니다",
+    actionsScopeHintGlobal: "모든 저장소와 작업의 Actions 기본 설정",
+    actionsCardEnabledTitle: "Actions 진행 카드 표시",
+    actionsCardEnabledHint: "끄면 새 실행의 카드 표시와 자동 알림을 건너뛰고 간단한 텍스트로 답변합니다",
+    actionsAutoNotifyTitle: "릴리스·배포 시 자동으로 상태 알림 켜기",
+    actionsAutoNotifyHint: "릴리스·게시·배포를 시작한 뒤 읽기 전용 상태 알림을 자동으로 켭니다",
+    actionsNotifyRuleTitle: "알림 시점",
+    actionsNotifyRuleHint: "백그라운드 알림을 보낼 이벤트를 선택합니다",
+    actionsNotifyRuleExceptions: "오류 및 결과",
+    actionsNotifyRuleFinal: "최종 결과만",
+    actionsNotifyModelShort: "알림 모델",
+    actionsNotifyModelTaskShort: "현재 작업 모델 사용",
+    actionsViewList: "목록",
+    actionsViewDag: "의존성 그래프",
+    actionsCardDisabledNext: "사용자 설정에서 Actions 진행 카드가 꺼져 있어 카드를 표시하지 않았고 알림도 시작하지 않았습니다. 실행 링크와 함께 간단한 텍스트로만 보고하고 actions_card를 다시 호출하지 마세요.",
     actionsAttempt: "시도 {attempt}",
     actionsStepProgress: "완료된 단계 {finished}/{total}",
     actionsStepUnknown: "단계 수 미확인",
+    actionsStepsHidden: "표시되지 않은 단계 {count}개",
+    actionsJobsHidden: "표시되지 않은 작업 {count}개",
+    actionsFailedStep: "실패한 단계: {step}",
     actionsObservedProgress: "작업 {total}개 중 {finished}개 종료",
     actionsProgressMayGrow: "실행 중에는 전체 작업 수가 늘어날 수 있습니다.",
     actionsRuleDecision: "최근 규칙 결과: {result}",
@@ -1005,8 +1166,10 @@ var MESSAGES = {
     actionsLastChecked: "마지막 확인",
     actionsPending: "이 작업의 확인 대기 메시지",
     actionsAck: "수신 확인",
-    actionsFollow: "팔로우 시작",
-    actionsStop: "팔로우 일시 중지",
+    actionsFollow: "알림 켜기",
+    actionsStop: "알림 끄기",
+    actionsViewLog: "실패 로그 보기",
+    actionsApproveOnGitHub: "GitHub에서 승인",
     actionsState_queued: "대기열",
     actionsState_requested: "요청됨",
     actionsState_waiting: "대기 중",
@@ -1025,12 +1188,16 @@ var MESSAGES = {
     actionsState_blocked: "차단됨",
     actionsState_unknown: "알 수 없음",
     actionsCancelledJob: "작업 취소됨: {job}",
-    actionsCheckpointFailed: "로컬 추적 기록을 저장하지 못해 팔로우를 시작하지 않았습니다.",
+    actionsCheckpointFailed: "로컬 알림 기록을 저장하지 못해 상태 알림을 켜지 않았습니다.",
     actionsGhAuth: "백그라운드에서 실행을 읽지 못했습니다. 예약을 실행하는 컴퓨터의 gh 로그인과 저장소 권한을 확인하세요. 플러그인의 대체 토큰은 사용되지 않습니다.",
     actionsDeliveryRetry: "이번 회차 미전송: 다시 시도 대기 중",
     actionsDeliveryUncertain: "다음 알림의 전송을 확인하지 못해 자동 재시도를 종료했습니다.",
     status401: 'GitHub 인증이 설정되지 않았거나 만료되었습니다. ‘플러그인’ > ‘GitHub’ 상세 페이지에서 계정을 다시 연결하거나 예비 토큰을 교체하세요.',
     status403RateLimit: 'GitHub API 요청 한도에 도달했습니다(HTTP 403 rate limit). 잠시 후 다시 시도하세요.',
+    status403SamlSso: '조직 {org}은(는) SAML SSO 인증을 요구하며(HTTP 403 SAML_SSO_REQUIRED), 현재 GitHub 토큰은 이 조직에 승인되지 않았습니다. 인증 URL: {url}. connect_account({kind:"plugin", id:"cindy-github", reauthorize:true, organization:"{org}"})로 인증을 갱신하거나 `gh auth refresh -h github.com`을 실행해 GitHub 화면에서 {org} 옆의 Authorize를 클릭하세요. 단순 /orgs/{org}/sso 접속이나 Authorized OAuth Apps 목록의 체크만으로는 현재 토큰의 SAML SSO 인증이 완료되지 않습니다.',
+    status403SamlSsoNoUrl: '조직 {org}은(는) SAML SSO 인증을 요구하며(HTTP 403 SAML_SSO_REQUIRED), 현재 GitHub 토큰은 이 조직에 승인되지 않았습니다. connect_account({kind:"plugin", id:"cindy-github", reauthorize:true, organization:"{org}"})로 인증을 갱신하거나 `gh auth refresh -h github.com`을 실행해 GitHub 화면에서 {org} 옆의 Authorize를 클릭하세요. 단순 /orgs/{org}/sso 접속이나 Authorized OAuth Apps 목록 확인만으로는 완료되지 않습니다.',
+    status403SamlSsoGeneric: '대상 조직은 SAML SSO 인증을 요구하며(HTTP 403 SAML_SSO_REQUIRED), 현재 GitHub 토큰은 승인되지 않았습니다. connect_account({kind:"plugin", id:"cindy-github", reauthorize:true})로 인증을 갱신하거나 `gh auth refresh -h github.com`을 실행해 GitHub 화면에서 해당 조직 옆의 Authorize를 클릭하세요.',
+    samlPartialResults: 'SAML SSO 제한으로 일부 비공개 리소스가 제외되었습니다(X-GitHub-SSO partial-results: {orgs}). 예상한 비공개 저장소가 보이지 않으면 connect_account({kind:"plugin", id:"cindy-github", reauthorize:true})로 조직 인증을 갱신하세요.',
     status403: '이 작업에 대한 권한이 없습니다(HTTP 403). 저장소 접근 권한과 인증 범위를 확인하세요. 계정의 다른 기능은 계속 사용할 수 있을 수 있습니다: {detail}',
     status404: '대상이 없거나 접근 권한이 없습니다(HTTP 404)',
     status422: 'GitHub가 요청 파라미터를 거부했습니다(HTTP 422): {detail}',
@@ -1041,7 +1208,7 @@ var MESSAGES = {
     spillSaved: '전체 결과를 세션 작업 디렉터리의 이 상대 경로에 기록했습니다. 파일 도구로 읽거나 스크립트에 넘기세요',
     spillFailedWithReason: '디스크에 기록하지 못했습니다({reason})',
     spillFailed: '디스크에 기록하지 못했습니다',
-    truncated: '응답이 너무 커서 잘렸습니다. per_page / page로 페이지를 나누거나 범위가 더 좁은 작업(단건 get 등)을 사용하세요',
+    truncated: '응답이 너무 커서 잘렸습니다. per_page / page로 페이지를 나누거나 범위가 더 좁은 작업(단건 get 등)을 사용하거나, 전체 JSON을 저장하려면 out_file을 명시적으로 전달하세요',
     truncatedAfterNote: '{note}. 응답이 너무 커서 잘렸습니다. per_page / page로 페이지를 나누거나 범위가 더 좁은 작업(단건 get 등)을 사용하세요',
     repoRequired: '저장소 단위 작업에는 owner와 repo를 명시적으로 전달해야 합니다(git 저장소에서 작업 중이면 메인 agent가 `git remote get-url origin`으로 알아내 전달할 수 있음)',
     saveDirRequired: '다운로드하려면 저장할 디렉터리가 필요합니다. 메인 agent가 ghost_call을 호출할 때 대상 디렉터리의 절대 경로를 최상위 save_dir 파라미터에 넣어야 합니다',
@@ -1159,11 +1326,19 @@ var MESSAGES = {
     prAutoMergeActive: '통과 시 자동 병합 켜짐',
     prAutoMergeRepoActive: '저장소 자동 병합 켜짐',
     prAutoMergeGlobalActive: '전역 자동 병합 켜짐',
-    prAutoMergeTitle: '통과 시 자동 병합',
-    prAutoMergeHint: 'CI·리뷰·규칙 통과 후 자동 병합',
+    prReadySilentActive: '병합 가능 시 무음 대기 켜짐',
+    prReadySilentRepoActive: '저장소 병합 가능 시 무음 대기 켜짐',
+    prReadySilentGlobalActive: '전역 병합 가능 시 무음 대기 켜짐',
+    prReadyActionTitle: '병합 가능 시',
+    prReadyActionMerge: '병합',
+    prReadyActionNotify: '알림',
+    prReadyActionSilent: '무음',
+    prReadyActionMergeHint: 'CI·리뷰·규칙 통과 후 자동 병합',
+    prReadyActionNotifyHint: 'CI·리뷰·규칙 통과 후 병합 알림 전송',
+    prReadyActionSilentHint: '병합 가능 상태가 되어도 알리지 않고 대기(수정·지연 시 알림)',
     prAutoMergeDraftHint: '초안 PR에서는 사용할 수 없으며 정식 전환 후 사용 가능합니다',
     prAutoMergeIneligibleHint: '권한 또는 브랜치 규칙으로 자동 병합 불가',
-    prAutoMergeGlobalConfirmText: '켜면 모든 저장소에서 백그라운드 추적 중인 PR이 통과 시 자동 병합됩니다.',
+    prAutoMergeGlobalConfirmText: "'병합'으로 설정하면 모든 저장소에서 추적 중인 PR이 병합 가능 시 자동 병합됩니다.",
     prAutoMergeGlobalConfirmBtn: '켜기 확인',
     prAutoMergeGlobalCancelBtn: '취소',
     prScopeLabel: '적용 범위',
@@ -1190,6 +1365,7 @@ var MESSAGES = {
     prTodoDecoupleFollow: '{url} 팔로우를 전용 PR 작업으로 인계하세요(현재 작업의 직렬 대기열 차단 방지): cindy_helper send_to_session(use_worktree: true, 제목 "{title}")으로 pr 스킬 4절에 따라 팔로우를 설정·확인한 뒤 이 원본 카드를 새로 고쳐 읽기 전용 상태와 작업 링크를 표시하세요',
     prFollowPrompt: 'PR 스킬로 {url} 을(를) 추적합니다(백그라운드 라운드). {dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. PR 카드: {cardId}. 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.',
     prDedicatedFollowPrompt: 'PR 스킬로 {url} 을(를) 추적합니다(백그라운드 라운드). {dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. 첫 실행 시 pr_card로 이 PR 카드를 이 작업으로 인수하세요. 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.',
+    prDedicatedPublishedFollowPrompt: 'PR 스킬로 {url} 을(를) 추적합니다(백그라운드 라운드). {dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. 첫 실행 시 pr_card로 이 PR 카드를 이 작업으로 인수하세요. 이 작업은 원래 게시 작업에서 분리되었으며 이 PR 브랜치에 대한 일반 수정 커밋 및 푸시 권한을 상속합니다(강제 푸시 및 병합 제외). 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.',
     prArchiveTask: '작업 보관',
     prTurnOn: '"{name}" 켜기',
     prFollowModelTask: '현재 작업 따르기',
@@ -1234,8 +1410,11 @@ var MESSAGES = {
     prNextApply: '카드 설정에 따라 PR을 만든 뒤 todo 항목을 처리해야 합니다. 아직 하지 않은 항목을 마친 뒤 card_id, renamed, following으로 pr_card를 호출하세요.',
     prNextUpdated: '카드를 업데이트했습니다.',
     prNextClaimed: '이 작업에서 팔로우를 확보했지만 백그라운드 팔로우는 아직 시작되지 않았습니다(auto_follow는 설정값일 뿐입니다). pr 스킬로 예약 작업을 만들고 실행 중인지 확인한 뒤 card_id와 following=true로 보고하세요. 팔로우하지 않기로 했다면 following=false로 확보를 해제하세요. 보고하거나 해제할 때까지 확보가 유지되며 카드에는 팔로우 시작 중으로 표시됩니다.',
+    prNextFollowMissing: '예약 작업이 없습니다. follow_workflow로 번들 pr 스킬의 references/follow-up-setup.md를 읽으세요. 필요하면 먼저 팔로우를 확보하고 중복을 확인한 뒤 follow_schedule_setup의 preRunHook과 prTrigger로 만드세요. 검사 스크립트를 직접 쓰거나 트리거를 바꾸지 말고 change=any를 유지하세요. schedule_get으로 확인한 다음 card_id와 following=true로 보고하세요.',
+    prNextFollowTrigger: '예약 작업을 찾았지만 트리거가 올바르지 않습니다. 이 PR 링크와 change=any를 지정하고 아래 번들 검사를 사용하거나, 삭제한 뒤 아래 설정으로 다시 만드세요. 검사 스크립트를 직접 쓰거나 예약 작업을 중복 생성하지 말고, schedule_get으로 확인한 다음 card_id와 following=true로 보고하세요.',
     prClaimExpired: '확보 후 {minutes}분 안에 팔로우가 시작되지 않아 팔로우하지 않는 상태로 되돌렸습니다',
     prTodoRename: '"{title}"을 "#번호 짧은 주제"로 요약하고 cindy_helper의 set_current_session_title로 현재 작업 이름을 변경하세요. 번호와 핵심 의미를 유지하고 PR·팔로우 등의 절차 접두사와 중복 설명은 빼며 전체 PR 제목을 그대로 복사하지 마세요',
+    prTodoRenameTagGuard: '. 이름을 바꾸기 전에 cindy_helper의 get_task_tags로 현재 작업을 확인하고 이미 태그가 붙어 있으면 이름 변경을 건너뛰세요',
     prTodoFollow: 'pr 스킬로 {url} 백그라운드 팔로우 시작',
     prFollowWorkflowRead: 'entry와 checker는 플러그인 패키지 내 상대 경로입니다. 이 대화의 사용 가능한 Skills에서 같은 namespace의 cindy-github 플러그인 pr 스킬을 찾고, 표시된 실제 파일 경로에서 SKILL.md를 읽으세요. checker는 해당 스킬 디렉터리의 scripts/pr-heartbeat-gate.mjs입니다.',
     prFollowWorkflowFallback: 'ghost_manual이 매뉴얼 미선언만 보고해도 위 진입점에서 번들 스킬과 팔로우 검사기를 읽으세요. 작업 대상 저장소를 검색하거나 대체 팔로우 스크립트를 새로 작성·복사·인라인 구현하지 마세요. 스킬 진입점을 사용할 수 없으면 구체적인 부족 사항을 보고하세요. 이 응답은 읽기 위치만 제공하며 팔로우나 병합을 허가하지 않습니다.',
@@ -1314,10 +1493,116 @@ function classifyStatus(status, bodySnippet) {
   return t('statusOther', { status: status, detail: bodySnippet });
 }
 
-/* ── 限流感知、分桶共享退避与条件 ETag 缓存 ── */
+var SAML_ORG_LOGIN_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/;
+var SAML_BODY_URL_RE = /https:\/\/github\.com\/orgs\/([a-zA-Z0-9-]+)\/sso\?authorization_request=[A-Za-z0-9_=-]+/;
+var SAML_BODY_ORG_RE = /The ['"]([a-zA-Z0-9-]+)['"] organization has enabled or enforced SAML SSO/i;
+
+function safeSamlOrg(value) {
+  if (typeof value !== 'string') return '';
+  var s = value.trim();
+  return SAML_ORG_LOGIN_RE.test(s) ? s : '';
+}
+
+function parseSamlUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  var m = /^https:\/\/github\.com\/orgs\/([a-zA-Z0-9-]+)\/sso(?:\?authorization_request=[A-Za-z0-9_=-]+)?$/.exec(raw.trim());
+  if (!m) return null;
+  var org = safeSamlOrg(m[1]);
+  if (!org) return null;
+  return { org: org, url: m[0] };
+}
+
+/**
+ * 解析 GitHub SAML SSO 响应头（X-GitHub-SSO）与完整错误体（截断前），
+ * 确保 authorization_request 链接不被 300 字截断破坏，同时兼容尚未透传该头的旧宿主。
+ */
+function parseSamlSso(headers, rawBody) {
+  var header = headerValue(headers, 'x-github-sso');
+  var org = '';
+  var url = '';
+  var required = false;
+  if (header) {
+    var parts = String(header).split(';').map(function (p) { return p.trim(); }).filter(Boolean);
+    var kind = parts[0] ? parts[0].toLowerCase() : '';
+    if (kind === 'required') {
+      required = true;
+      for (var i = 1; i < parts.length; i++) {
+        var eq = parts[i].indexOf('=');
+        if (eq < 0) continue;
+        if (parts[i].slice(0, eq).trim().toLowerCase() === 'url') {
+          var parsedHeaderUrl = parseSamlUrl(parts[i].slice(eq + 1));
+          if (parsedHeaderUrl) {
+            org = parsedHeaderUrl.org;
+            url = parsedHeaderUrl.url;
+          }
+        }
+      }
+    } else if (kind === 'partial-results') {
+      var orgs = [];
+      for (var j = 1; j < parts.length; j++) {
+        var peq = parts[j].indexOf('=');
+        if (peq < 0) continue;
+        if (parts[j].slice(0, peq).trim().toLowerCase() === 'organizations') {
+          parts[j].slice(peq + 1).split(',').forEach(function (item) {
+            var clean = item.trim();
+            if (clean) orgs.push(clean);
+          });
+        }
+      }
+      if (orgs.length > 0) return { kind: 'partial-results', organizations: orgs };
+    }
+  }
+  if (typeof rawBody === 'string' && rawBody) {
+    var bodyHasSaml = /organization SAML enforcement|enabled or enforced SAML SSO/i.test(rawBody);
+    if (required || bodyHasSaml) {
+      required = true;
+      if (!url) {
+        var urlMatch = SAML_BODY_URL_RE.exec(rawBody);
+        if (urlMatch) {
+          url = urlMatch[0];
+          if (!org) org = safeSamlOrg(urlMatch[1]);
+        }
+      }
+      if (!org) {
+        var orgMatch = SAML_BODY_ORG_RE.exec(rawBody);
+        if (orgMatch) org = safeSamlOrg(orgMatch[1]);
+      }
+    }
+  }
+  if (!required) return null;
+  return { kind: 'required', org: org, url: url };
+}
+
+function formatSamlSsoError(saml) {
+  if (saml && saml.org && saml.url) {
+    return t('status403SamlSso', { org: saml.org, url: saml.url });
+  }
+  if (saml && saml.org) {
+    return t('status403SamlSsoNoUrl', { org: saml.org });
+  }
+  return t('status403SamlSsoGeneric');
+}
+
+/* ── 限流感知、分桶共享退避、条件 ETag 与慢变合并策略 TTL 缓存 ── */
 
 var ETAG_CACHE_MAX = 200;
 var etagCache = new Map();
+var PR_MERGE_POLICY_TTL_MS = 5 * 60 * 1000;
+var PR_MERGE_POLICY_NEGATIVE_TTL_MS = 60 * 1000;
+var PR_MERGE_POLICY_CACHE_MAX = 128;
+var PR_RULESET_BYPASS_TTL_MS = 5 * 60 * 1000;
+var PR_RULESET_BYPASS_NEGATIVE_TTL_MS = 60 * 1000;
+var PR_RULESET_BYPASS_CACHE_MAX = 128;
+// 慢变仓库/目标分支合并策略与 UPDATE ruleset 豁免的有界短 TTL 内存缓存与 single-flight 去重表。
+// 所有合并确认/执行路径（readPrMergeStatus）显式传 freshMergePolicy: true 绕过本缓存。
+var prMergePolicyCache = new Map();
+var prMergePolicyInflight = new Map();
+var prRulesetBypassCache = new Map();
+var prRulesetBypassInflight = new Map();
+var authCacheGen = 0;
+var repoCacheGen = 0;
+var cacheSeq = 0;
+var observedAuthActor = { id: null, login: null };
 var SHARED_RL_CACHE_TTL_MS = 5000;
 var DEFAULT_RL_BACKOFF_MS = 60 * 1000;
 var MAX_RL_BACKOFF_MS = 2 * 60 * 60 * 1000;
@@ -1484,11 +1769,118 @@ function observeRateLimit(meta, rateLimited, summary, now) {
 }
 
 function putEtagCache(key, entry) {
+  var existing = etagCache.get(key);
+  if (existing && existing.gen === entry.gen &&
+      existing.repoGen === entry.repoGen &&
+      typeof existing.seq === 'number' && typeof entry.seq === 'number' &&
+      existing.seq > entry.seq) {
+    return;
+  }
   etagCache.delete(key);
   while (etagCache.size >= ETAG_CACHE_MAX) {
     etagCache.delete(etagCache.keys().next().value);
   }
   etagCache.set(key, entry);
+}
+
+function getLruTtlEntry(map, key, now) {
+  var entry = map.get(key);
+  if (!entry) return null;
+  if (entry.gen !== authCacheGen || now >= entry.expiresAt) {
+    map.delete(key);
+    return null;
+  }
+  map.delete(key);
+  map.set(key, entry);
+  return entry;
+}
+
+function putLruTtlEntry(map, maxEntries, key, entry) {
+  var existing = map.get(key);
+  if (existing && existing.gen === entry.gen &&
+      existing.repoGen === entry.repoGen &&
+      typeof existing.seq === 'number' && typeof entry.seq === 'number' &&
+      existing.seq > entry.seq) {
+    return;
+  }
+  map.delete(key);
+  while (map.size >= maxEntries) {
+    map.delete(map.keys().next().value);
+  }
+  map.set(key, entry);
+}
+
+function invalidateOlderInflight(map, key, startSeq) {
+  var existing = map.get(key);
+  if (existing && existing.startSeq < startSeq) {
+    existing.invalidated = true;
+    map.delete(key);
+  }
+}
+
+/** 凭证变更、401/403/SAML 或检测到账号切换时，立即作废全部鉴权相关缓存并递增代次阻止在途旧结果回填。 */
+function invalidateAuthCaches() {
+  authCacheGen += 1;
+  repoCacheGen += 1;
+  observedAuthActor = { id: null, login: null };
+  etagCache.clear();
+  prMergePolicyCache.clear();
+  prRulesetBypassCache.clear();
+  prMergePolicyInflight.forEach(function (entry) { entry.invalidated = true; });
+  prMergePolicyInflight.clear();
+  prRulesetBypassInflight.forEach(function (entry) { entry.invalidated = true; });
+  prRulesetBypassInflight.clear();
+}
+
+/** 合并或入队被拒绝时，立即作废该仓库的合并策略、ruleset 豁免与 ruleset ETag 缓存。 */
+function invalidateRepoMergeCaches(repo) {
+  if (typeof repo !== 'string') return;
+  var trimmed = repo.trim();
+  var slash = trimmed.indexOf('/');
+  if (slash <= 0 || slash >= trimmed.length - 1) return;
+  repoCacheGen += 1;
+  var repoKey = trimmed.toLowerCase();
+  var prefix = repoKey + '\0';
+  Array.from(prMergePolicyCache.keys()).forEach(function (k) {
+    if (k.startsWith(prefix)) prMergePolicyCache.delete(k);
+  });
+  Array.from(prMergePolicyInflight.entries()).forEach(function (pair) {
+    if (pair[0].startsWith(prefix)) {
+      pair[1].invalidated = true;
+      prMergePolicyInflight.delete(pair[0]);
+    }
+  });
+  Array.from(prRulesetBypassCache.keys()).forEach(function (k) {
+    if (k.startsWith(prefix)) prRulesetBypassCache.delete(k);
+  });
+  Array.from(prRulesetBypassInflight.entries()).forEach(function (pair) {
+    if (pair[0].startsWith(prefix)) {
+      pair[1].invalidated = true;
+      prRulesetBypassInflight.delete(pair[0]);
+    }
+  });
+  var owner = trimmed.slice(0, slash);
+  var name = trimmed.slice(slash + 1);
+  var rulesetUrlPrefix = (API + '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(name) + '/rulesets/').toLowerCase();
+  Array.from(etagCache.keys()).forEach(function (url) {
+    if (typeof url === 'string' && url.toLowerCase().startsWith(rulesetUrlPrefix)) etagCache.delete(url);
+  });
+}
+
+function observeAuthViewer(rawId, rawLogin) {
+  var id = typeof rawId === 'string' && rawId.trim() ? rawId.trim() : null;
+  var login = typeof rawLogin === 'string' && rawLogin.trim() ? rawLogin.trim().toLowerCase() : null;
+  if (!id && !login) return false;
+  var changed = Boolean(
+    (id && observedAuthActor.id && observedAuthActor.id !== id) ||
+    (login && observedAuthActor.login && observedAuthActor.login !== login)
+  );
+  if (changed) {
+    invalidateAuthCaches();
+  }
+  if (id) observedAuthActor.id = id;
+  if (login) observedAuthActor.login = login;
+  return changed;
 }
 
 /**
@@ -1498,7 +1890,11 @@ function putEtagCache(key, entry) {
 async function api(opts) {
   var method = opts.method || 'GET';
   var useEtag = opts.etagCache === true && method === 'GET';
-  var cached = useEtag ? etagCache.get(opts.url) : null;
+  var bypassEtagRead = opts.bypassEtagRead === true;
+  var requestAuthGen = authCacheGen;
+  var requestRepoGen = repoCacheGen;
+  var requestSeq = useEtag ? ++cacheSeq : 0;
+  var cached = useEtag && !bypassEtagRead ? etagCache.get(opts.url) : null;
   var req = {
     url: opts.url,
     method: method,
@@ -1516,13 +1912,24 @@ async function api(opts) {
     req.body = JSON.stringify(opts.body);
   }
   var r = await cindy.fetch(req);
-  if (!r.ok) return { err: r.message };
+  var authStale = requestAuthGen !== authCacheGen;
+  if (!r.ok) return authStale ? { err: r.message, authStale: true } : { err: r.message };
   var now = Date.now();
   var fallbackBucket = opts.rateLimitBucket || (opts.url === API + '/graphql' ? 'graphql' : 'rest');
   var meta = parseRateLimitMeta(r.headers, fallbackBucket, now);
   if (useEtag && r.status === 304 && cached) {
-    putEtagCache(opts.url, cached);
-    return { data: cached.data, status: 200, headers: r.headers || {}, notModified: true, rateLimitMeta: meta };
+    if (!authStale && requestRepoGen === repoCacheGen) {
+      putEtagCache(opts.url, {
+        etag: cached.etag,
+        data: cached.data,
+        gen: requestAuthGen,
+        repoGen: requestRepoGen,
+        seq: requestSeq,
+      });
+    }
+    var notModOut = { data: cached.data, status: 200, headers: r.headers || {}, notModified: true, rateLimitMeta: meta };
+    if (authStale) notModOut.authStale = true;
+    return notModOut;
   }
   var data = null;
   if (r.body) {
@@ -1533,34 +1940,69 @@ async function api(opts) {
     }
   }
   if (r.status < 200 || r.status >= 300) {
+    var saml = r.status === 403 ? parseSamlSso(r.headers, typeof r.body === 'string' ? r.body : '') : null;
+    if (saml && saml.kind === 'required') {
+      invalidateAuthCaches();
+      observeRateLimit(meta, false, null, now);
+      return {
+        err: formatSamlSsoError(saml),
+        status: r.status,
+        samlSso: saml,
+        rateLimited: false,
+        rateLimitBucket: meta.bucket,
+        retryAt: null,
+        authStale: true,
+      };
+    }
     var snippet = typeof r.body === 'string' ? r.body.slice(0, 300) : '';
     var rateLimited = r.status === 429 ||
       (r.status === 403 && (/rate limit/i.test(snippet) || meta.remaining === 0 || Boolean(meta.retryAt)));
+    if (r.status === 401 || (r.status === 403 && !rateLimited)) {
+      invalidateAuthCaches();
+    }
     if (rateLimited && !meta.retryAt) meta.retryAt = now + DEFAULT_RL_BACKOFF_MS;
     observeRateLimit(meta, rateLimited, rateLimited ? classifyStatus(r.status, snippet) : null, now);
-    return {
+    var errOut = {
       err: classifyStatus(r.status, snippet),
       status: r.status,
       rateLimited: rateLimited,
       rateLimitBucket: meta.bucket,
       retryAt: meta.retryAt,
     };
+    if (authStale || requestAuthGen !== authCacheGen) errOut.authStale = true;
+    return errOut;
   }
   observeRateLimit(meta, false, null, now);
-  if (useEtag) {
+  if (useEtag && !authStale && requestRepoGen === repoCacheGen) {
     var etag = headerValue(r.headers, 'etag');
     if (etag && data !== null && typeof data === 'object') {
-      putEtagCache(opts.url, { etag: etag, data: data });
+      putEtagCache(opts.url, {
+        etag: etag,
+        data: data,
+        gen: requestAuthGen,
+        repoGen: requestRepoGen,
+        seq: requestSeq,
+      });
     }
   }
-  return { data: data, status: r.status, headers: r.headers || {}, rateLimitMeta: meta };
+  if (opts.url === API + '/user' && !authStale && data && typeof data === 'object') {
+    observeAuthViewer(data.node_id || null, data.login || null);
+  }
+  var partialSso = parseSamlSso(r.headers, null);
+  var out = { data: data, status: r.status, headers: r.headers || {}, rateLimitMeta: meta };
+  if (authStale) out.authStale = true;
+  if (partialSso && partialSso.kind === 'partial-results' && partialSso.organizations.length > 0) {
+    out.ssoPartialOrgs = partialSso.organizations;
+  }
+  return out;
 }
 
 /** GraphQL 调用(github.com 固定 /graphql;errors 非空视为失败)。 */
 async function gql(query, variables, callId) {
+  var requestAuthGen = authCacheGen;
   var r = await api({ url: API + '/graphql', method: 'POST', body: { query: query, variables: variables || {} }, callId: callId, rateLimitBucket: 'graphql' });
   if (r.err) {
-    return {
+    var gqlErr = {
       err: r.err,
       status: r.status,
       retryable: isTransientPrRead(r.status),
@@ -1568,6 +2010,8 @@ async function gql(query, variables, callId) {
       rateLimitBucket: r.rateLimitBucket || 'graphql',
       retryAt: r.retryAt || null,
     };
+    if (r.authStale || requestAuthGen !== authCacheGen) gqlErr.authStale = true;
+    return gqlErr;
   }
   var d = r.data;
   if (d && Array.isArray(d.errors) && d.errors.length) {
@@ -1586,7 +2030,24 @@ async function gql(query, variables, callId) {
       return kind === 'RATE_LIMITED' || kind === 'RATE_LIMIT' || code === 'graphql_rate_limit' ||
         /rate limit/i.test(String(e.message || ''));
     });
-    var errText = t('graphqlError', { detail: JSON.stringify(d.errors).slice(0, 500) });
+    var samlGql = d.errors.some(function (e) {
+      if (!e || typeof e !== 'object') return false;
+      var msg = String(e.message || '');
+      var kind = String(e.type || (e.extensions && e.extensions.code) || '').toUpperCase();
+      return (!kind || kind === 'FORBIDDEN') && /organization SAML enforcement|enabled or enforced SAML SSO/i.test(msg);
+    }) ? parseSamlSso(r.headers, d.errors.map(function (e) { return e && e.message ? String(e.message) : ''; }).join('\n')) : null;
+    var isAuthError = Boolean(samlGql && samlGql.kind === 'required') ||
+      (!isGraphqlRateLimit && d.errors.some(function (e) {
+        if (!e || typeof e !== 'object') return false;
+        var kind = String(e.type || (e.extensions && e.extensions.code) || '').toUpperCase();
+        return kind === 'UNAUTHENTICATED' || kind === 'FORBIDDEN' || kind === 'INSUFFICIENT_SCOPES';
+      }));
+    if (isAuthError) {
+      invalidateAuthCaches();
+    }
+    var errText = samlGql && samlGql.kind === 'required'
+      ? formatSamlSsoError(samlGql)
+      : t('graphqlError', { detail: JSON.stringify(d.errors).slice(0, 500) });
     var retryAt = null;
     if (isGraphqlRateLimit) {
       var now = Date.now();
@@ -1602,10 +2063,23 @@ async function gql(query, variables, callId) {
       retryAt: retryAt,
     };
     if (hasData) failure.data = d.data;
+    if (r.authStale || requestAuthGen !== authCacheGen) failure.authStale = true;
     return failure;
   }
-  if (!d || d.data === undefined) return { err: t('graphqlNoData') };
-  return { data: d.data };
+  if (!d || d.data === undefined) {
+    return (r.authStale || requestAuthGen !== authCacheGen)
+      ? { err: t('graphqlNoData'), authStale: true }
+      : { err: t('graphqlNoData') };
+  }
+  var authStale = Boolean(r.authStale) || requestAuthGen !== authCacheGen;
+  var viewerSwitched = false;
+  if (!authStale && d.data && d.data.viewer && typeof d.data.viewer === 'object') {
+    viewerSwitched = observeAuthViewer(d.data.viewer.id, d.data.viewer.login);
+  }
+  var gqlOut = { data: d.data, effectiveAuthGen: authCacheGen };
+  if (authStale) gqlOut.authStale = true;
+  if (viewerSwitched) gqlOut.viewerSwitched = true;
+  return gqlOut;
 }
 
 /**
@@ -1632,46 +2106,52 @@ function slim(value) {
 }
 
 /**
- * 交卷:默认瘦身;超长(或调用方点名 out_file)时经 fs 槽把完整 JSON 写进会话
- * 工作目录,只交回文件路径——老 MCP out_file 泄洪的等价回归(agent 拿相对路径
- * 自己读/交给脚本)。写盘跟随会话权限模式(免批模式静默、逐条模式主机会弹
- * 确认卡),被拒/失败/远程工作区时回落截断 + 分页提示。
+ * 交卷:默认瘦身;仅在调用方显式传 out_file 时经 fs 槽把完整 JSON 写进会话
+ * 工作目录并返回文件路径(写盘跟随会话权限模式,被拒/失败/远程工作区时回落)。
+ * 未传 out_file 且超长时不自动写工作目录(避免在只读查询时静默污染 Git 工作区),
+ * 直接返回截断预览与分页/显式 out_file 提示。
  */
-async function deliver(data, raw, outFile, callId) {
+async function deliver(data, raw, outFile, callId, ssoPartialOrgs) {
   var payload = raw ? data : slim(data === undefined ? null : data);
   var text = JSON.stringify(payload === undefined ? null : payload);
-  if (!outFile && text.length <= RESULT_MAX_CHARS) return { ok: true, result: { data: payload } };
+  var targetFile = typeof outFile === 'string' && outFile.trim() ? outFile.trim() : null;
+  var withSsoNotice = function (res) {
+    if (Array.isArray(ssoPartialOrgs) && ssoPartialOrgs.length > 0) {
+      res.saml_sso_partial_organizations = ssoPartialOrgs;
+      res.saml_sso_partial_notice = t('samlPartialResults', { orgs: ssoPartialOrgs.join(', ') });
+    }
+    return { ok: true, result: res };
+  };
+  if (!targetFile && text.length <= RESULT_MAX_CHARS) return withSsoNotice({ data: payload });
   var spillNote = null;
-  if (callId) {
-    var fileName = outFile || 'github-result-' + String(callId).slice(0, 8) + '.json';
-    var w = await cindy.send({
-      type: 'fs-request', op: 'write', root: 'workdir',
-      path: fileName, content: text, callId: callId,
-    });
-    if (w && w.ok) {
-      return {
-        ok: true,
-        result: {
+  if (targetFile) {
+    if (callId) {
+      var w = await cindy.send({
+        type: 'fs-request', op: 'write', root: 'workdir',
+        path: targetFile, content: text, callId: callId,
+      });
+      if (w && w.ok) {
+        return withSsoNotice({
           saved_to: w.path,
           bytes: w.bytes,
           hint: t('spillSaved'),
-        },
-      };
+        });
+      }
+      spillNote = w && w.message ? t('spillFailedWithReason', { reason: w.message }) : t('spillFailed');
+    } else {
+      spillNote = t('spillFailed');
     }
-    spillNote = w && w.message ? t('spillFailedWithReason', { reason: w.message }) : t('spillFailed');
   }
   if (text.length <= RESULT_MAX_CHARS) {
     // 点名 out_file 但写盘被拒/失败,体量本身不超:内联交卷并如实附注。
-    return { ok: true, result: { data: payload, note: spillNote } };
+    return withSsoNotice({ data: payload, note: spillNote });
   }
-  return {
-    ok: true,
-    result: {
-      truncated: true,
-      hint: spillNote ? t('truncatedAfterNote', { note: spillNote }) : t('truncated'),
-      preview: text.slice(0, RESULT_MAX_CHARS),
-    },
-  };
+  return withSsoNotice({
+    truncated: true,
+    total_chars: text.length,
+    hint: spillNote ? t('truncatedAfterNote', { note: spillNote }) : t('truncated'),
+    preview: text.slice(0, RESULT_MAX_CHARS),
+  });
 }
 
 /** repo 级操作的 owner/repo 校验与 base 拼装。 */
@@ -1696,6 +2176,8 @@ async function downloadZip(url, a, callId, suggestedName) {
   });
   if (!r.ok) return { err: r.message };
   if (!r.file) {
+    var samlZip = r.status === 403 ? parseSamlSso(r.headers, typeof r.body === 'string' ? r.body : '') : null;
+    if (samlZip && samlZip.kind === 'required') return { err: formatSamlSsoError(samlZip) };
     var snippet = typeof r.body === 'string' ? r.body.slice(0, 300) : '';
     return { err: classifyStatus(r.status, snippet) };
   }
@@ -1917,11 +2399,15 @@ op('merge_pull_request', 'pulls', '合并 PR(写操作,先给用户确认)',
   async function (a, c) {
     var r = repoBase(a); if (r.err) return r;
     if (!a.pr_number) return { err: need('pr_number') };
-    return api({
+    var res = await api({
       url: r.base + '/pulls/' + a.pr_number + '/merge', method: 'PUT',
       body: { commit_title: a.commit_title, commit_message: a.commit_message, sha: a.sha, merge_method: a.merge_method },
       callId: c,
     });
+    if ((res.data && res.data.merged === false) || (res.err && /^(400|401|403|404|405|409|422)$/.test(String(res.status || '')))) {
+      invalidateRepoMergeCaches(a.owner + '/' + a.repo);
+    }
+    return res;
   });
 
 op('update_pull_request', 'pulls', '改 PR(标题/正文/开关/base;写操作)',
@@ -3331,8 +3817,8 @@ async function callTool(args, callId) {
     return fail(t('withOperationParams', { error: out.err, params: opParams(name) }));
   }
   if (out.result) return { ok: true, result: out.result };
-  var outFile = typeof args.out_file === 'string' && args.out_file ? args.out_file : null;
-  return deliver(out.data, Boolean(args.raw), outFile, callId);
+  var outFile = typeof args.out_file === 'string' && args.out_file.trim() ? args.out_file.trim() : null;
+  return deliver(out.data, Boolean(args.raw), outFile, callId, out.ssoPartialOrgs);
 }
 
 /* ── PR 卡片(pr_card)─────────────────────────────────────────────────
@@ -3581,7 +4067,7 @@ function prAnchor(card) {
 
 async function savePrCard(card) {
   // The claim clock lives with the record, so no path that saves a claim can leave it untimed.
-  if (!prPendingTimed(card)) { delete card.claimedAt; delete card.claimKind; }
+  if (!prPendingTimed(card)) { delete card.claimedAt; delete card.claimKind; delete card.claimReported; }
   else if (typeof card.claimedAt !== 'number') card.claimedAt = Date.now();
   var path = prCardPath(card.id);
   delete prCardFileCache[path];
@@ -3792,6 +4278,57 @@ async function resolveLiveOtherTaskOwner(repo, number, sessionId, candidates, fa
   return buildOtherTaskOwner(live, peerCard, repo, number, base.pr, base.stage, base.head, base.base);
 }
 
+/**
+ * Verify a peer card's bound schedule against the live scheduler before letting
+ * it block the current task as `existing_task`. If the bound schedule was
+ * deleted, expired, retargeted to another PR, or rebound to another session
+ * (for example after the original follow-up task was deleted), clear the stale
+ * peer card or hand back the rebound schedule so the new owner can adopt it.
+ * Fails closed on scheduler read errors or failed persistence.
+ */
+async function reconcileStalePeerOwner(owner, sessionId, settings) {
+  if (!owner || !owner.sessionId || owner.sessionId === sessionId ||
+      owner.scheduleTargetSessionId === sessionId ||
+      !owner.scheduleId || owner.scheduleAction || !owner.pr || !owner.pr.number ||
+      !hasSchedulerQuery()) {
+    return null;
+  }
+  var live;
+  try {
+    live = await prSchedule('schedule_get', { id: owner.scheduleId });
+  } catch (_) {
+    return null;
+  }
+  if (live !== null) {
+    var unverified = { kind: 'unverified', owner: Object.assign({}, owner, { scheduleStatus: 'unverified' }) };
+    if (!live || live.id !== owner.scheduleId) return unverified;
+    if (live.status !== 'expired') {
+      if (live.status !== 'active' && live.status !== 'paused') return unverified;
+      var url = followUrl(owner);
+      var trigger = live.prTrigger && live.prTrigger.url;
+      var triggerPr = typeof trigger === 'string' ? parsePrRef(trigger.toLowerCase(), '') : null;
+      if (!triggerPr || prFollowUrl(triggerPr.repo, triggerPr.number) === url) {
+        if (!live.targetSessionId || !isFollowScheduleForUrl(live, url)) return unverified;
+        if (live.targetSessionId === prFollowOwnerSessionId(owner)) return null;
+        if (hasCardScheduler() && live.targetSessionId === sessionId) return { kind: 'rebound-to-self', live: live };
+      }
+    }
+  }
+  var hadPendingFollow = owner.pending === 'follow' || owner.pending === 'resume' ||
+    owner.pending === 'pause' || owner.pending === 'stop';
+  if (hadPendingFollow) {
+    owner.pending = null;
+    delete owner.claimedAt;
+    delete owner.claimKind;
+  }
+  owner.legacyHookRepair = null;
+  await reconcileBoundSchedule(owner, null);
+  owner.note = deriveCardNote(owner);
+  if (!(await savePrCard(owner))) return null;
+  await deliverPrCard(owner, settings || await readPrSettings(), null, null);
+  return { kind: 'cleared' };
+}
+
 async function prOtherTask(owner, callId, sessionId, localCard, toLatest, stateOp, prefetchedStatus) {
   var local = localCard && localCard.sessionId === sessionId ? localCard : newPrCard(callId, owner.repo);
   var updating = local.id !== callId;
@@ -3974,6 +4511,11 @@ function prFollowModelFrom(value) {
 
 var PR_ACTOR_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 var PR_BOOL_SETTING_KEYS = ['autoRename', 'autoFollow', 'autoArchive', 'independentFollow'];
+var PR_READY_ACTIONS = { merge: 1, notify: 1, silent: 1 };
+
+function prReadyActionFrom(value) {
+  return typeof value === 'string' && PR_READY_ACTIONS[value] ? value : 'notify';
+}
 
 function prNormalizeActor(value) {
   var actor = typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -3984,20 +4526,40 @@ function prAutoMergeGlobalFrom(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.enabled !== true) return null;
   var actor = prNormalizeActor(raw.actor);
   if (!actor) return null;
-  return { enabled: true, actor: actor, authorizedAt: Number(raw.authorizedAt) || 0 };
+  return { enabled: true, readyAction: 'merge', actor: actor, authorizedAt: Number(raw.authorizedAt) || 0 };
 }
 
 function prAutoMergeRepoEntryFrom(v) {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
   if (v.enabled === false) {
-    return { enabled: false, updatedAt: Number(v.updatedAt) || 0 };
+    var readyAction = v.readyAction === 'silent' ? 'silent' : 'notify';
+    var entry = { enabled: false, readyAction: readyAction, updatedAt: Number(v.updatedAt || v.authorizedAt) || 0 };
+    if (Number.isFinite(Number(v.authorizedAt)) && Number(v.authorizedAt) > 0) {
+      entry.authorizedAt = Number(v.authorizedAt);
+    }
+    return entry;
   }
   if (v.enabled === true) {
     var actor = prNormalizeActor(v.actor);
     if (!actor) return null;
-    return { enabled: true, actor: actor, authorizedAt: Number(v.authorizedAt) || 0 };
+    return { enabled: true, readyAction: 'merge', actor: actor, authorizedAt: Number(v.authorizedAt) || 0 };
   }
   return null;
+}
+
+function prRepoEntryReadyAction(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  if (entry.readyAction === 'silent') return 'silent';
+  if (entry.readyAction === 'notify') return 'notify';
+  if (entry.enabled === false) return 'notify';
+  if (entry.enabled === true && entry.actor) return 'merge';
+  return null;
+}
+
+function prGlobalReadyAction(settings) {
+  if (isGlobalAutoMergeEnabled(settings)) return 'merge';
+  if (settings && settings.readyAction === 'silent') return 'silent';
+  return 'notify';
 }
 
 function prAutoMergeReposFrom(raw) {
@@ -4098,6 +4660,15 @@ function isCardAutoMergeDenied(card) {
   return Boolean(entry && entry.enabled === false);
 }
 
+function prCardReadyActionOverride(card) {
+  if (isCardAutoMergeDenied(card)) {
+    var entry = card.overrides.autoMerge;
+    return entry.readyAction === 'silent' ? 'silent' : 'notify';
+  }
+  if (isCardAutoMergeEnabled(card)) return 'merge';
+  return null;
+}
+
 function sameFollowModel(a, b) {
   if (!a && !b) return true;
   if (!a || !b || !a.route || !b.route) return false;
@@ -4112,6 +4683,7 @@ function sameFollowModel(a, b) {
 
 function sameSettingValue(key, a, b) {
   if (key === 'followModel') return sameFollowModel(a, b);
+  if (key === 'readyAction') return prReadyActionFrom(a) === prReadyActionFrom(b);
   return Boolean(a) === Boolean(b);
 }
 
@@ -4124,9 +4696,21 @@ function prCardActiveScope(card) {
 }
 
 function resolvePrSetting(card, settings, viewScope, key) {
+  if (key === 'autoMerge') {
+    var ra = resolvePrSetting(card, settings, viewScope, 'readyAction');
+    var outAm = {
+      value: ra.value === 'merge',
+      source: ra.source,
+      overridden: ra.overridden,
+    };
+    if (Object.prototype.hasOwnProperty.call(ra, 'parentValue')) {
+      outAm.parentValue = ra.parentValue === 'merge';
+    }
+    return outAm;
+  }
   var s = settings || prSettingsFrom(null);
-  var globalVal = key === 'autoMerge'
-    ? isGlobalAutoMergeEnabled(s)
+  var globalVal = key === 'readyAction'
+    ? prGlobalReadyAction(s)
     : key === 'followModel'
       ? (s.followModel || null)
       : Boolean(s[key]);
@@ -4136,10 +4720,11 @@ function resolvePrSetting(card, settings, viewScope, key) {
   var hasRepoOv = false;
   var repoVal = globalVal;
   if (repoOv) {
-    if (key === 'autoMerge') {
-      if (repoOv.autoMerge && typeof repoOv.autoMerge.enabled === 'boolean') {
+    if (key === 'readyAction') {
+      var repoRa = prRepoEntryReadyAction(repoOv.autoMerge);
+      if (repoRa) {
         hasRepoOv = true;
-        repoVal = repoOv.autoMerge.enabled === true && Boolean(repoOv.autoMerge.actor);
+        repoVal = repoRa;
       }
     } else if (Object.prototype.hasOwnProperty.call(repoOv, key)) {
       hasRepoOv = true;
@@ -4150,13 +4735,11 @@ function resolvePrSetting(card, settings, viewScope, key) {
   var prOv = (card && card.overrides) || null;
   var hasPrOv = false;
   var prVal = repoVal;
-  if (key === 'autoMerge') {
-    if (isCardAutoMergeDenied(card)) {
+  if (key === 'readyAction') {
+    var cardRa = prCardReadyActionOverride(card);
+    if (cardRa) {
       hasPrOv = true;
-      prVal = false;
-    } else if (isCardAutoMergeEnabled(card)) {
-      hasPrOv = true;
-      prVal = true;
+      prVal = cardRa;
     }
   } else if (prOv && Object.prototype.hasOwnProperty.call(prOv, key)) {
     hasPrOv = true;
@@ -4179,7 +4762,7 @@ function resolvePrSetting(card, settings, viewScope, key) {
 
 function effectivePrSettings(card, settings) {
   var s = settings || prSettingsFrom(null);
-  var am = resolvePrSetting(card, s, 'pr', 'autoMerge');
+  var ra = resolvePrSetting(card, s, 'pr', 'readyAction');
   return {
     autoRename: resolvePrSetting(card, s, 'pr', 'autoRename').value,
     autoFollow: resolvePrSetting(card, s, 'pr', 'autoFollow').value,
@@ -4188,15 +4771,17 @@ function effectivePrSettings(card, settings) {
     independentFollow: resolvePrSetting(card, s, 'pr', 'independentFollow').value,
     followModel: resolvePrSetting(card, s, 'pr', 'followModel').value,
     lastFollowModel: s.lastFollowModel || null,
-    autoMerge: am.value,
-    autoMergeSource: am.source,
+    readyAction: ra.value,
+    readyActionSource: ra.source,
+    autoMerge: ra.value === 'merge',
+    autoMergeSource: ra.source,
     unreadable: Boolean(s.unreadable),
   };
 }
 
 function prScopeKeysForCard() {
   var all = ['autoFollow', 'independentFollow', 'autoRename', 'autoArchive'];
-  if (hasCardScheduler()) all.unshift('autoMerge');
+  if (hasCardScheduler()) all.unshift('readyAction');
   if (typeof cindy.pickModel === 'function') all.push('followModel');
   return all;
 }
@@ -4220,6 +4805,8 @@ function cleanPrCardOverrides(card) {
 function prSettingsFrom(kv) {
   var s = kv && kv.prCard && typeof kv.prCard === 'object' ? kv.prCard : {};
   var repoOverrides = prRepoOverridesFrom(s.repoOverrides, s.autoMergeRepos);
+  var autoMergeGlobal = prAutoMergeGlobalFrom(s.autoMergeGlobal);
+  var readyAction = autoMergeGlobal ? 'merge' : (s.readyAction === 'silent' ? 'silent' : 'notify');
   // lastFollowModel:切回「跟随当前任务」时记住上次指定的模型,再切回「指定模型」直接用它。
   return {
     autoRename: s.autoRename === true,
@@ -4227,7 +4814,8 @@ function prSettingsFrom(kv) {
     autoArchive: s.autoArchive === true,
     ciRetryRepush: s.ciRetryRepush === true,
     independentFollow: s.independentFollow === true,
-    autoMergeGlobal: prAutoMergeGlobalFrom(s.autoMergeGlobal),
+    readyAction: readyAction,
+    autoMergeGlobal: autoMergeGlobal,
     autoMergeRepos: syncLegacyAutoMergeRepos(repoOverrides),
     repoOverrides: repoOverrides,
     followModel: prFollowModelFrom(s.followModel),
@@ -4238,7 +4826,9 @@ function prSettingsFrom(kv) {
 /** 交给 Agent 的设置:跟进模型按定时任务参数的写法给出,没选就不带(沿用当前任务)。 */
 function prSettingsForAgent(settings, autoFollow) {
   if (settings.unreadable) return { unreadable: true };
+  var readyAction = prReadyActionFrom(settings.readyAction || (isGlobalAutoMergeEnabled(settings) ? 'merge' : 'notify'));
   var out = { auto_rename: settings.autoRename, auto_follow: autoFollow, ci_retry_repush: settings.ciRetryRepush };
+  if (readyAction !== 'notify') out.ready_action = readyAction;
   if (settings.independentFollow) out.independent_follow = true;
   var m = settings.followModel;
   if (m) {
@@ -4252,6 +4842,14 @@ function prSettingsForAgent(settings, autoFollow) {
   return out;
 }
 
+/* 串行化 /kv 的读改写，避免 PR 设置与 Actions 设置并发写互相覆盖；绝不包裹远端网络请求。 */
+var kvQueue = Promise.resolve();
+function enqueueKv(fn) {
+  var next = kvQueue.then(fn);
+  kvQueue = next.catch(function () {});
+  return next;
+}
+
 async function readPrSettings() {
   try {
     return prSettingsFrom(await readKv());
@@ -4262,37 +4860,243 @@ async function readPrSettings() {
 }
 
 async function writePrSettings(change) {
-  var kv = await readKv();
-  var next = prSettingsFrom(kv);
-  change(next);
-  next.repoOverrides = prRepoOverridesFrom(next.repoOverrides, null);
-  next.autoMergeRepos = syncLegacyAutoMergeRepos(next.repoOverrides);
-  next.autoMergeGlobal = prAutoMergeGlobalFrom(next.autoMergeGlobal);
-  kv.prCard = Object.assign({}, kv.prCard && typeof kv.prCard === 'object' ? kv.prCard : {}, { autoRename: next.autoRename, autoFollow: next.autoFollow });
-  // Preserve unknown preferences; explicitly remove the optional values that were turned off.
-  delete kv.prCard.autoArchive;
-  delete kv.prCard.independentFollow;
-  delete kv.prCard.autoMergeGlobal;
-  delete kv.prCard.autoMergeRepos;
-  delete kv.prCard.repoOverrides;
-  delete kv.prCard.followModel;
-  delete kv.prCard.lastFollowModel;
-  delete kv.prCard.ciRetryRepush;
-  if (next.ciRetryRepush) kv.prCard.ciRetryRepush = true;
-  if (next.autoArchive) kv.prCard.autoArchive = true;
-  if (next.independentFollow) kv.prCard.independentFollow = true;
-  if (next.autoMergeGlobal) kv.prCard.autoMergeGlobal = next.autoMergeGlobal;
-  if (Object.keys(next.autoMergeRepos).length > 0) {
-    kv.prCard.autoMergeRepos = next.autoMergeRepos;
+  return enqueueKv(async function () {
+    var kv = await readKv();
+    var next = prSettingsFrom(kv);
+    change(next);
+    next.repoOverrides = prRepoOverridesFrom(next.repoOverrides, null);
+    next.autoMergeRepos = syncLegacyAutoMergeRepos(next.repoOverrides);
+    next.autoMergeGlobal = prAutoMergeGlobalFrom(next.autoMergeGlobal);
+    next.readyAction = next.autoMergeGlobal ? 'merge' : (next.readyAction === 'silent' ? 'silent' : 'notify');
+    kv.prCard = Object.assign({}, kv.prCard && typeof kv.prCard === 'object' ? kv.prCard : {}, { autoRename: next.autoRename, autoFollow: next.autoFollow });
+    // Preserve unknown preferences; explicitly remove the optional values that were turned off.
+    delete kv.prCard.autoArchive;
+    delete kv.prCard.independentFollow;
+    delete kv.prCard.readyAction;
+    delete kv.prCard.autoMergeGlobal;
+    delete kv.prCard.autoMergeRepos;
+    delete kv.prCard.repoOverrides;
+    delete kv.prCard.followModel;
+    delete kv.prCard.lastFollowModel;
+    delete kv.prCard.ciRetryRepush;
+    if (next.ciRetryRepush) kv.prCard.ciRetryRepush = true;
+    if (next.autoArchive) kv.prCard.autoArchive = true;
+    if (next.independentFollow) kv.prCard.independentFollow = true;
+    if (next.autoMergeGlobal) kv.prCard.autoMergeGlobal = next.autoMergeGlobal;
+    else if (next.readyAction === 'silent') kv.prCard.readyAction = 'silent';
+    if (Object.keys(next.autoMergeRepos).length > 0) {
+      kv.prCard.autoMergeRepos = next.autoMergeRepos;
+    }
+    if (Object.keys(next.repoOverrides).length > 0) {
+      kv.prCard.repoOverrides = next.repoOverrides;
+    }
+    if (next.followModel) kv.prCard.followModel = next.followModel;
+    if (next.lastFollowModel) kv.prCard.lastFollowModel = next.lastFollowModel;
+    var r = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
+    if (!r || r.ok === false) throw new Error('kv write failed');
+    return next;
+  });
+}
+
+/* ── Actions 进度卡与通知偏好（/kv.actionsCard，两层生效范围：本仓库 > 所有任务） ── */
+
+var ACTIONS_NOTIFY_RULES = { exceptions: 1, final: 1 };
+var ACTIONS_SETTING_KEYS = ['cardEnabled', 'autoNotify', 'notifyRule', 'notifyModel'];
+
+function actionsNotifyRuleFrom(value) {
+  return typeof value === 'string' && ACTIONS_NOTIFY_RULES[value] ? value : 'exceptions';
+}
+
+function actionsRepoOverridesFrom(rawOverrides) {
+  var out = {};
+  if (!rawOverrides || typeof rawOverrides !== 'object' || Array.isArray(rawOverrides)) return out;
+  var keys = Object.keys(rawOverrides);
+  for (var i = 0; i < keys.length; i++) {
+    var repo = String(keys[i] || '').trim().toLowerCase();
+    var src = rawOverrides[keys[i]];
+    if (!PR_REPO_RE.test(repo) || !src || typeof src !== 'object' || Array.isArray(src)) continue;
+    var clean = {};
+    if (typeof src.cardEnabled === 'boolean') clean.cardEnabled = src.cardEnabled;
+    if (typeof src.autoNotify === 'boolean') clean.autoNotify = src.autoNotify;
+    if (typeof src.notifyRule === 'string' && ACTIONS_NOTIFY_RULES[src.notifyRule]) clean.notifyRule = src.notifyRule;
+    if (Object.prototype.hasOwnProperty.call(src, 'notifyModel')) {
+      if (src.notifyModel === null) clean.notifyModel = null;
+      else {
+        var nm = prFollowModelFrom(src.notifyModel);
+        if (nm) clean.notifyModel = nm;
+      }
+    }
+    if (Object.keys(clean).length > 0) out[repo] = clean;
   }
-  if (Object.keys(next.repoOverrides).length > 0) {
-    kv.prCard.repoOverrides = next.repoOverrides;
+  return out;
+}
+
+function actionsSettingsFrom(kv) {
+  var s = kv && kv.actionsCard && typeof kv.actionsCard === 'object' ? kv.actionsCard : {};
+  return {
+    cardEnabled: s.cardEnabled !== false,
+    autoNotify: s.autoNotify === true,
+    notifyRule: actionsNotifyRuleFrom(s.notifyRule),
+    notifyModel: prFollowModelFrom(s.notifyModel),
+    lastNotifyModel: prFollowModelFrom(s.lastNotifyModel),
+    repoOverrides: actionsRepoOverridesFrom(s.repoOverrides),
+  };
+}
+
+async function readActionsSettings() {
+  try {
+    return actionsSettingsFrom(await readKv());
+  } catch (e) {
+    return Object.assign(actionsSettingsFrom(null), { unreadable: true });
   }
-  if (next.followModel) kv.prCard.followModel = next.followModel;
-  if (next.lastFollowModel) kv.prCard.lastFollowModel = next.lastFollowModel;
-  var r = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
-  if (!r || r.ok === false) throw new Error('kv write failed');
-  return next;
+}
+
+async function writeActionsSettings(change) {
+  return enqueueKv(async function () {
+    var kv = await readKv();
+    var next = actionsSettingsFrom(kv);
+    change(next);
+    next.cardEnabled = next.cardEnabled !== false;
+    next.autoNotify = next.autoNotify === true;
+    next.notifyRule = actionsNotifyRuleFrom(next.notifyRule);
+    next.notifyModel = next.notifyModel ? prFollowModelFrom(next.notifyModel) : null;
+    next.lastNotifyModel = next.lastNotifyModel ? prFollowModelFrom(next.lastNotifyModel) : null;
+    next.repoOverrides = actionsRepoOverridesFrom(next.repoOverrides);
+    kv.actionsCard = Object.assign({}, kv.actionsCard && typeof kv.actionsCard === 'object' && !Array.isArray(kv.actionsCard) ? kv.actionsCard : {}, {
+      cardEnabled: next.cardEnabled,
+      autoNotify: next.autoNotify,
+      notifyRule: next.notifyRule,
+    });
+    delete kv.actionsCard.notifyModel;
+    delete kv.actionsCard.lastNotifyModel;
+    delete kv.actionsCard.repoOverrides;
+    if (next.notifyModel) kv.actionsCard.notifyModel = next.notifyModel;
+    if (next.lastNotifyModel) kv.actionsCard.lastNotifyModel = next.lastNotifyModel;
+    if (Object.keys(next.repoOverrides).length > 0) kv.actionsCard.repoOverrides = next.repoOverrides;
+    var r = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
+    if (!r || r.ok === false) throw new Error('kv write failed');
+    return next;
+  });
+}
+
+function sameActionsSettingValue(key, a, b) {
+  if (key === 'notifyModel') return sameFollowModel(a, b);
+  if (key === 'notifyRule') return actionsNotifyRuleFrom(a) === actionsNotifyRuleFrom(b);
+  return Boolean(a) === Boolean(b);
+}
+
+function actionsCardActiveScope(card) {
+  var scope = card && card.settingsScope;
+  if (scope === 'global') return 'global';
+  if (scope === 'repo' && card && card.repo) return 'repo';
+  return card && card.repo ? 'repo' : 'global';
+}
+
+function resolveActionsSetting(repo, settings, viewScope, key) {
+  var s = settings || actionsSettingsFrom(null);
+  var globalVal = key === 'notifyModel'
+    ? (s.notifyModel || null)
+    : key === 'notifyRule'
+      ? actionsNotifyRuleFrom(s.notifyRule)
+      : key === 'cardEnabled'
+        ? (s.cardEnabled !== false)
+        : (s.autoNotify === true);
+  if (viewScope === 'global') {
+    return { value: globalVal, source: 'global', overridden: false, parentValue: globalVal };
+  }
+  var repoKey = repo ? String(repo).toLowerCase() : '';
+  var repoOv = (repoKey && s.repoOverrides && s.repoOverrides[repoKey]) || null;
+  var hasRepoOv = Boolean(repoOv && Object.prototype.hasOwnProperty.call(repoOv, key));
+  var repoVal = hasRepoOv
+    ? (key === 'notifyModel' ? (repoOv.notifyModel || null)
+      : key === 'notifyRule' ? actionsNotifyRuleFrom(repoOv.notifyRule)
+        : Boolean(repoOv[key]))
+    : globalVal;
+  return {
+    value: repoVal,
+    source: hasRepoOv ? 'repo' : 'global',
+    overridden: hasRepoOv,
+    parentValue: globalVal,
+  };
+}
+
+function effectiveActionsSettings(repo, settings) {
+  var s = settings || actionsSettingsFrom(null);
+  if (s.unreadable) {
+    return {
+      cardEnabled: true,
+      autoNotify: false,
+      notifyRule: 'exceptions',
+      notifyModel: null,
+      unreadable: true,
+    };
+  }
+  return {
+    cardEnabled: resolveActionsSetting(repo, s, 'repo', 'cardEnabled').value,
+    autoNotify: resolveActionsSetting(repo, s, 'repo', 'autoNotify').value,
+    notifyRule: resolveActionsSetting(repo, s, 'repo', 'notifyRule').value,
+    notifyModel: resolveActionsSetting(repo, s, 'repo', 'notifyModel').value,
+    unreadable: false,
+  };
+}
+
+function countActionsScopeOverrides(repo, settings) {
+  var s = settings || actionsSettingsFrom(null);
+  var repoKey = repo ? String(repo).toLowerCase() : '';
+  var repoOv = (repoKey && s.repoOverrides && s.repoOverrides[repoKey]) || null;
+  if (!repoOv) return 0;
+  var count = 0;
+  for (var i = 0; i < ACTIONS_SETTING_KEYS.length; i++) {
+    if (Object.prototype.hasOwnProperty.call(repoOv, ACTIONS_SETTING_KEYS[i])) count++;
+  }
+  return count;
+}
+
+function setActionsRepoOverrideKey(next, repoKey, key, value) {
+  next.repoOverrides = next.repoOverrides || {};
+  var globalVal = key === 'notifyModel'
+    ? (next.notifyModel || null)
+    : key === 'notifyRule'
+      ? actionsNotifyRuleFrom(next.notifyRule)
+      : key === 'cardEnabled'
+        ? (next.cardEnabled !== false)
+        : (next.autoNotify === true);
+  if (sameActionsSettingValue(key, value, globalVal)) {
+    if (next.repoOverrides[repoKey]) {
+      delete next.repoOverrides[repoKey][key];
+      if (Object.keys(next.repoOverrides[repoKey]).length === 0) delete next.repoOverrides[repoKey];
+    }
+  } else {
+    next.repoOverrides[repoKey] = next.repoOverrides[repoKey] || {};
+    next.repoOverrides[repoKey][key] = value;
+  }
+}
+
+function actionsModelForSchedule(m) {
+  if (!m || !m.route) return null;
+  var out = {
+    model_agent_kind: m.route.agentKind === 'cc' ? 'claude-code' : m.route.agentKind,
+    provider_id: m.route.providerId,
+    model: m.route.model,
+    effort: m.route.effort,
+    fast_mode: m.route.fastMode,
+    label: m.label,
+  };
+  if (m.route.agentDeviceId) out.agent_device_id = m.route.agentDeviceId;
+  if (m.route.modelGroup) out.model_group = m.route.modelGroup;
+  return out;
+}
+
+function actionsSettingsForAgent(eff) {
+  if (!eff || eff.unreadable) return { unreadable: true };
+  var out = {
+    card_enabled: eff.cardEnabled !== false,
+    auto_notify: eff.autoNotify === true,
+    notify_rule: actionsNotifyRuleFrom(eff.notifyRule),
+  };
+  var m = actionsModelForSchedule(eff.notifyModel);
+  if (m) out.notify_model = m;
+  return out;
 }
 
 async function syncCardAutoMergePolicy(params) {
@@ -4311,27 +5115,40 @@ async function syncCardAutoMergePolicy(params) {
 async function syncPendingAutoMergeDenial(card) {
   var override = card.overrides && card.overrides.autoMerge;
   if (!card.pr || card.stage !== 'open' || !override || override.enabled !== false || override.pendingSync !== true) return true;
+  var pendingOp = override.readyAction === 'silent' ? 'silent-pr' : 'deny-pr';
   var result = await syncCardAutoMergePolicy({
-    op: 'deny-pr', repo: card.repo, number: card.pr.number, authorizedAt: Number(override.authorizedAt) || Date.now(),
+    op: pendingOp, repo: card.repo, number: card.pr.number, authorizedAt: Number(override.authorizedAt) || Date.now(),
   });
   if (result.ok) delete override.pendingSync;
   return result.ok;
 }
 
-async function fetchViewerLogin(callId) {
+async function fetchViewerLoginWithGen(callId) {
+  var startGen = authCacheGen;
   var res = await gql('query{viewer{login}}', {}, callId);
-  var login = res && !res.err && res.data && res.data.viewer && res.data.viewer.login;
-  return prNormalizeActor(login);
+  if (!res || res.err || res.authStale) return null;
+  var expectedGen = res.viewerSwitched ? res.effectiveAuthGen : startGen;
+  if (authCacheGen !== expectedGen) return null;
+  var login = prNormalizeActor(res.data && res.data.viewer && res.data.viewer.login);
+  if (!login) return null;
+  return { login: login, authGen: expectedGen };
+}
+
+async function fetchViewerLogin(callId) {
+  var r = await fetchViewerLoginWithGen(callId);
+  return r && authCacheGen === r.authGen ? r.login : null;
 }
 
 async function setPrAutoFollow(enabled) {
   if (typeof enabled !== 'boolean') return fail(t('required', { fields: 'auto_follow (boolean)' }));
   return enqueuePr(async function () {
-    var kv = await readKv(true);
-    kv.prCard = Object.assign({}, kv.prCard, { autoFollow: enabled });
-    var response = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
-    if (!response || response.ok === false) throw new Error('kv write failed');
-    return { ok: true, result: { settings: prSettingsForAgent(prSettingsFrom(kv), enabled) } };
+    return enqueueKv(async function () {
+      var kv = await readKv(true);
+      kv.prCard = Object.assign({}, kv.prCard, { autoFollow: enabled });
+      var response = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
+      if (!response || response.ok === false) throw new Error('kv write failed');
+      return { ok: true, result: { settings: prSettingsForAgent(prSettingsFrom(kv), enabled) } };
+    });
   });
 }
 
@@ -4451,7 +5268,7 @@ async function savePrFollowModelForScope(card, settings, scope, route) {
 
 var PR_STATUS_QUERY =
   'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){' +
-  'number title url state isDraft merged mergeable mergeStateStatus headRefOid reviewDecision baseRefName headRefName ' +
+  'number id title url state isDraft merged mergeable mergeStateStatus headRefOid reviewDecision baseRefName headRefName ' +
   'mergeQueueEntry{id state} ' +
   'commits(last:1){nodes{commit{statusCheckRollup{state}}}} reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}';
 
@@ -4472,22 +5289,101 @@ var PR_ENQUEUE_MUTATION =
   'mutation($pullRequestId:ID!,$expectedHeadOid:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$pullRequestId,expectedHeadOid:$expectedHeadOid}){' +
   'mergeQueueEntry{id state position}}}';
 
-async function canBypassUpdateRulesets(variables, ruleNodes, callId) {
+function extractUpdateRulesetIds(ruleNodes) {
   var ids = [];
   for (var i = 0; i < ruleNodes.length; i++) {
     var rule = ruleNodes[i];
     if (!rule || rule.type !== 'UPDATE') continue;
     var id = rule.repositoryRuleset && rule.repositoryRuleset.databaseId;
-    if (!Number.isInteger(id) || id <= 0) return false;
+    if (!Number.isInteger(id) || id <= 0) return null;
     if (ids.indexOf(id) < 0) ids.push(id);
   }
-  for (var j = 0; j < ids.length; j++) {
+  return ids;
+}
+
+async function canBypassSingleUpdateRuleset(variables, id, callId, freshMergePolicy) {
+  var repoKey = String(variables.owner).toLowerCase() + '/' + String(variables.name).toLowerCase();
+  var cacheKey = repoKey + '\0' + id;
+  var now = Date.now();
+  if (!freshMergePolicy) {
+    var cached = getLruTtlEntry(prRulesetBypassCache, cacheKey, now);
+    if (cached) return cached.bypass === true;
+    var inflight = prRulesetBypassInflight.get(cacheKey);
+    if (inflight && !inflight.invalidated && inflight.gen === authCacheGen) {
+      return await inflight.promise;
+    }
+  }
+  var startGen = authCacheGen;
+  var startRepoGen = repoCacheGen;
+  var startSeq = ++cacheSeq;
+  var flight = { gen: startGen, startSeq: startSeq, invalidated: false, promise: null };
+  var run = (async function () {
     var res = await api({
-      url: API + '/repos/' + encodeURIComponent(variables.owner) + '/' + encodeURIComponent(variables.name) + '/rulesets/' + ids[j],
+      url: API + '/repos/' + encodeURIComponent(variables.owner) + '/' + encodeURIComponent(variables.name) + '/rulesets/' + id,
       callId: callId,
       etagCache: true,
+      bypassEtagRead: freshMergePolicy === true,
+      rateLimitBucket: 'rest',
     });
-    if (res.err || !res.data || !/^(always|pull_requests_only|exempt)$/.test(res.data.current_user_can_bypass)) return false;
+    if (res.authStale || startGen !== authCacheGen) {
+      return false;
+    }
+    if (freshMergePolicy) {
+      invalidateOlderInflight(prRulesetBypassInflight, cacheKey, startSeq);
+    }
+    if (res.err || !res.data || typeof res.data !== 'object') {
+      if (freshMergePolicy) prRulesetBypassCache.delete(cacheKey);
+      return false;
+    }
+    var rawBypass = res.data.current_user_can_bypass;
+    var allowed = /^(always|pull_requests_only|exempt)$/.test(rawBypass);
+    var definitivelyDenied = rawBypass === 'never';
+    if (!flight.invalidated && startGen === authCacheGen && startRepoGen === repoCacheGen) {
+      if (allowed) {
+        putLruTtlEntry(prRulesetBypassCache, PR_RULESET_BYPASS_CACHE_MAX, cacheKey, {
+          gen: startGen,
+          repoGen: startRepoGen,
+          seq: startSeq,
+          bypass: true,
+          expiresAt: Date.now() + PR_RULESET_BYPASS_TTL_MS,
+        });
+      } else if (definitivelyDenied) {
+        putLruTtlEntry(prRulesetBypassCache, PR_RULESET_BYPASS_CACHE_MAX, cacheKey, {
+          gen: startGen,
+          repoGen: startRepoGen,
+          seq: startSeq,
+          bypass: false,
+          expiresAt: Date.now() + PR_RULESET_BYPASS_NEGATIVE_TTL_MS,
+        });
+      } else {
+        prRulesetBypassCache.delete(cacheKey);
+      }
+    } else if (freshMergePolicy && !allowed) {
+      prRulesetBypassCache.delete(cacheKey);
+    }
+    return allowed;
+  })();
+  flight.promise = run;
+  if (!freshMergePolicy && prRulesetBypassInflight.size < PR_RULESET_BYPASS_CACHE_MAX) {
+    prRulesetBypassInflight.set(cacheKey, flight);
+  }
+  try {
+    return await run;
+  } finally {
+    if (!freshMergePolicy && prRulesetBypassInflight.get(cacheKey) === flight) {
+      prRulesetBypassInflight.delete(cacheKey);
+    }
+  }
+}
+
+async function canBypassUpdateRulesets(variables, ruleNodesOrIds, callId, options) {
+  var freshMergePolicy = Boolean(options && options.freshMergePolicy === true);
+  var ids = Array.isArray(ruleNodesOrIds) && ruleNodesOrIds.every(function (v) { return Number.isInteger(v) && v > 0; })
+    ? ruleNodesOrIds
+    : extractUpdateRulesetIds(ruleNodesOrIds);
+  if (!ids) return false;
+  for (var j = 0; j < ids.length; j++) {
+    if (!await canBypassSingleUpdateRuleset(variables, ids[j], callId, freshMergePolicy)) return false;
   }
   return true;
 }
@@ -4508,24 +5404,28 @@ async function fetchPrStatusRest(repo, number, callId) {
   var owner = repo.slice(0, slash);
   var name = repo.slice(slash + 1);
   var url = API + '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(name) + '/pulls/' + number;
+  var beforeRestGen = authCacheGen;
   var res;
   try {
     res = await api({ url: url, callId: callId, etagCache: true, rateLimitBucket: 'rest' });
   } catch (err) {
-    return { err: String(err && err.message || err), retryable: true };
+    return { err: String(err && err.message || err), retryable: true, ...(authCacheGen !== beforeRestGen ? { authStale: true } : {}) };
   }
+  var restAuthStale = Boolean(res.authStale || authCacheGen !== beforeRestGen);
   if (res.err) {
-    return {
+    var restErr = {
       err: res.err, status: res.status, rateLimited: Boolean(res.rateLimited),
       retryAt: res.retryAt || null, retryable: isTransientPrRead(res.status),
     };
+    if (restAuthStale) restErr.authStale = true;
+    return restErr;
   }
   var pr = res.data;
   if (!pr || typeof pr !== 'object' || typeof pr.state !== 'string') {
-    return { err: t('status404') };
+    return restAuthStale ? { err: t('status404'), authStale: true } : { err: t('status404') };
   }
   var merged = Boolean(pr.merged || pr.merged_at);
-  return {
+  var restOut = {
     pr: {
       number: typeof pr.number === 'number' ? pr.number : number,
       title: typeof pr.title === 'string' ? pr.title : '',
@@ -4542,49 +5442,77 @@ async function fetchPrStatusRest(repo, number, callId) {
       mergeEligible: false,
       degraded: true,
     },
+    authGen: restAuthStale ? authCacheGen : beforeRestGen,
   };
+  if (restAuthStale) restOut.authStale = true;
+  return restOut;
 }
 
-async function fetchPrMergeInfo(variables, snapshot, callId) {
-  var denied = { eligible: false, target: null };
-  if (snapshot.state !== 'OPEN' || snapshot.isDraft !== false || snapshot.merged ||
-      !/^[a-f0-9]{40}$/.test(snapshot.headRefOid)) return denied;
-  var result = await gql(PR_MERGE_QUERY, variables, callId);
-  var data = result.data;
+function evaluatePrMergePolicyData(result, expectedBaseRefName) {
+  var data = result && result.data;
   var repository = data && data.repository;
   var viewer = data && data.viewer;
   var pr = repository && repository.pullRequest;
   var actorLogin = viewer && typeof viewer.login === 'string' && viewer.login.trim()
     ? viewer.login.trim().toLowerCase() : null;
-  if (result.err || !viewer || !viewer.id || !repository || !repository.id ||
-      !/^(WRITE|MAINTAIN|ADMIN)$/.test(repository.viewerPermission) || !pr || !pr.id ||
-      pr.state !== 'OPEN' || pr.isDraft !== false ||
-      !pr.baseRef || !pr.baseRef.name || pr.baseRef.name !== snapshot.baseRefName) return denied;
+  if (!result || result.err || !viewer || !viewer.id || !repository || !repository.id || !pr || !pr.id) {
+    return { kind: 'error' };
+  }
+  if (typeof repository.viewerPermission !== 'string' || !repository.viewerPermission) {
+    return { kind: 'denied', cacheable: false };
+  }
+  if (!/^(WRITE|MAINTAIN|ADMIN)$/.test(repository.viewerPermission)) {
+    return { kind: 'denied', cacheable: true };
+  }
+  if (pr.state !== 'OPEN' || pr.isDraft !== false || !pr.baseRef || !pr.baseRef.name || pr.baseRef.name !== expectedBaseRefName) {
+    return { kind: 'pr-race', enqueued: false, actorLogin: actorLogin };
+  }
   if (pr.mergeQueueEntry != null) {
-    return { eligible: false, target: null, enqueued: true, actorLogin: actorLogin };
+    return { kind: 'pr-race', enqueued: true, actorLogin: actorLogin };
   }
   if (pr.mergeQueue !== null && !(pr.mergeQueue && typeof pr.mergeQueue.id === 'string' && pr.mergeQueue.id)) {
-    return denied;
+    return { kind: 'denied', cacheable: false };
   }
   var protection = pr.baseRef.branchProtectionRule;
   var rules = pr.baseRef.rules;
-  if ((protection !== null && (!protection || protection.restrictsPushes !== false || protection.lockBranch !== false)) ||
-      !rules || !rules.pageInfo || rules.pageInfo.hasNextPage !== false || !Array.isArray(rules.nodes) ||
-      rules.nodes.some(function (rule) { return !rule || !rule.type || /^(LOCK_BRANCH|MERGE_QUEUE_LOCKED_REF)$/.test(rule.type); })) return denied;
-  if (!await canBypassUpdateRulesets(variables, rules.nodes, callId)) return denied;
+  if (protection !== null) {
+    if (!protection || typeof protection.restrictsPushes !== 'boolean' || typeof protection.lockBranch !== 'boolean') {
+      return { kind: 'denied', cacheable: false };
+    }
+    if (protection.restrictsPushes !== false || protection.lockBranch !== false) {
+      return { kind: 'denied', cacheable: true };
+    }
+  }
+  if (!rules || !rules.pageInfo || rules.pageInfo.hasNextPage !== false || !Array.isArray(rules.nodes)) {
+    return { kind: 'denied', cacheable: false };
+  }
+  if (rules.nodes.some(function (rule) { return !rule || !rule.type; })) {
+    return { kind: 'denied', cacheable: false };
+  }
+  if (rules.nodes.some(function (rule) { return /^(LOCK_BRANCH|MERGE_QUEUE_LOCKED_REF)$/.test(rule.type); })) {
+    return { kind: 'denied', cacheable: true };
+  }
+  var updateRulesetIds = extractUpdateRulesetIds(rules.nodes);
+  if (!updateRulesetIds) {
+    return { kind: 'denied', cacheable: false };
+  }
   var hasMergeQueueRule = rules.nodes.some(function (rule) { return rule.type === 'MERGE_QUEUE'; });
   var hasMergeQueue = Boolean(pr.mergeQueue && pr.mergeQueue.id);
-  if (hasMergeQueueRule && !hasMergeQueue) return denied;
-  var clean = snapshot.mergeable === 'MERGEABLE' && snapshot.mergeStateStatus === 'CLEAN' &&
-      /^[a-f0-9]{40}$/.test(snapshot.headRefOid) &&
-      pr.mergeable === 'MERGEABLE' && pr.mergeStateStatus === 'CLEAN' && pr.headRefOid === snapshot.headRefOid;
+  if (hasMergeQueueRule && !hasMergeQueue) {
+    return { kind: 'denied', cacheable: true };
+  }
   if (hasMergeQueue) {
     return {
-      eligible: true,
-      actorLogin: actorLogin,
-      target: clean ? {
-        id: repository.id + ':' + pr.id, prId: pr.id, actor: viewer.id, base: pr.baseRef.name, sha: pr.headRefOid, method: 'merge_queue',
-      } : null,
+      kind: 'eligible',
+      pr: pr,
+      policy: {
+        repositoryId: repository.id,
+        viewerId: viewer.id,
+        actorLogin: actorLogin,
+        hasMergeQueue: true,
+        method: 'merge_queue',
+        updateRulesetIds: updateRulesetIds,
+      },
     };
   }
   var methods = [
@@ -4599,23 +5527,193 @@ async function fetchPrMergeInfo(variables, snapshot, callId) {
     });
   });
   var method = methods.includes(repository.viewerDefaultMergeMethod) ? repository.viewerDefaultMergeMethod : methods[0];
-  if (!method) return denied;
+  if (!method) return { kind: 'denied', cacheable: true };
+  return {
+    kind: 'eligible',
+    pr: pr,
+    policy: {
+      repositoryId: repository.id,
+      viewerId: viewer.id,
+      actorLogin: actorLogin,
+      hasMergeQueue: false,
+      method: method.toLowerCase(),
+      updateRulesetIds: updateRulesetIds,
+    },
+  };
+}
+
+function buildPrMergeResult(policy, snapshot, livePr) {
+  var prId = (livePr && livePr.id) || (typeof snapshot.id === 'string' && snapshot.id ? snapshot.id : null);
+  var clean = snapshot.mergeable === 'MERGEABLE' && snapshot.mergeStateStatus === 'CLEAN' &&
+    /^[a-f0-9]{40}$/.test(snapshot.headRefOid) &&
+    (!livePr || (livePr.mergeable === 'MERGEABLE' && livePr.mergeStateStatus === 'CLEAN' && livePr.headRefOid === snapshot.headRefOid));
+  if (clean && !prId) return null;
+  if (policy.hasMergeQueue) {
+    return {
+      eligible: true,
+      actorLogin: policy.actorLogin,
+      target: clean ? {
+        id: policy.repositoryId + ':' + prId,
+        prId: prId,
+        actor: policy.viewerId,
+        base: snapshot.baseRefName,
+        sha: snapshot.headRefOid,
+        method: 'merge_queue',
+      } : null,
+    };
+  }
   return {
     eligible: true,
-    actorLogin: actorLogin,
+    actorLogin: policy.actorLogin,
     target: clean ? {
-      id: repository.id + ':' + pr.id, actor: viewer.id, base: pr.baseRef.name, sha: pr.headRefOid, method: method.toLowerCase(),
+      id: policy.repositoryId + ':' + prId,
+      actor: policy.viewerId,
+      base: snapshot.baseRefName,
+      sha: snapshot.headRefOid,
+      method: policy.method,
     } : null,
   };
+}
+
+async function fetchPrMergePolicyLive(variables, snapshot, callId, freshMergePolicy, policyKey) {
+  var startGen = authCacheGen;
+  var startRepoGen = repoCacheGen;
+  var startSeq = ++cacheSeq;
+  var flight = { gen: startGen, startSeq: startSeq, invalidated: false, promise: null };
+  var run = (async function () {
+    var result = await gql(PR_MERGE_QUERY, variables, callId);
+    var expectedGen = result && result.viewerSwitched ? result.effectiveAuthGen : startGen;
+    if ((result && result.authStale) || authCacheGen !== expectedGen) {
+      return { evaluated: { kind: 'error' }, leaderNumber: variables.number, authStale: true, authGen: authCacheGen };
+    }
+    var evaluated = evaluatePrMergePolicyData(result, snapshot.baseRefName);
+    if (freshMergePolicy) {
+      invalidateOlderInflight(prMergePolicyInflight, policyKey, startSeq);
+    }
+    if (!flight.invalidated && startGen === authCacheGen && startRepoGen === repoCacheGen) {
+      if (evaluated.kind === 'eligible') {
+        putLruTtlEntry(prMergePolicyCache, PR_MERGE_POLICY_CACHE_MAX, policyKey, {
+          gen: startGen,
+          repoGen: startRepoGen,
+          seq: startSeq,
+          kind: 'eligible',
+          policy: evaluated.policy,
+          expiresAt: Date.now() + PR_MERGE_POLICY_TTL_MS,
+        });
+      } else if (evaluated.kind === 'denied' && evaluated.cacheable) {
+        putLruTtlEntry(prMergePolicyCache, PR_MERGE_POLICY_CACHE_MAX, policyKey, {
+          gen: startGen,
+          repoGen: startRepoGen,
+          seq: startSeq,
+          kind: 'denied',
+          expiresAt: Date.now() + PR_MERGE_POLICY_NEGATIVE_TTL_MS,
+        });
+      } else if (freshMergePolicy) {
+        prMergePolicyCache.delete(policyKey);
+      }
+    } else if (freshMergePolicy && evaluated.kind !== 'eligible') {
+      prMergePolicyCache.delete(policyKey);
+    }
+    return { evaluated: evaluated, leaderNumber: variables.number, authStale: false, authGen: expectedGen };
+  })();
+  flight.promise = run;
+  if (!freshMergePolicy && prMergePolicyInflight.size < PR_MERGE_POLICY_CACHE_MAX) {
+    prMergePolicyInflight.set(policyKey, flight);
+  }
+  try {
+    return await run;
+  } finally {
+    if (!freshMergePolicy && prMergePolicyInflight.get(policyKey) === flight) {
+      prMergePolicyInflight.delete(policyKey);
+    }
+  }
+}
+
+async function fetchPrMergeInfo(variables, snapshot, callId, options) {
+  var entryAuthGen = authCacheGen;
+  var deniedAt = function (gen) { return { eligible: false, target: null, authGen: gen }; };
+  var stale = function () { return { eligible: false, target: null, authStale: true, authGen: authCacheGen }; };
+  var freshMergePolicy = Boolean(options && options.freshMergePolicy === true);
+  if (snapshot.state !== 'OPEN' || snapshot.isDraft !== false || snapshot.merged ||
+      !/^[a-f0-9]{40}$/.test(snapshot.headRefOid)) return deniedAt(entryAuthGen);
+  var baseRefName = typeof snapshot.baseRefName === 'string' && snapshot.baseRefName ? snapshot.baseRefName : '';
+  if (!baseRefName) return deniedAt(entryAuthGen);
+  if (snapshot.mergeQueueEntry != null && !freshMergePolicy) {
+    return {
+      eligible: false,
+      target: null,
+      enqueued: true,
+      ...(observedAuthActor.login ? { actorLogin: observedAuthActor.login } : {}),
+      authGen: entryAuthGen,
+    };
+  }
+  var policyKey = String(variables.owner).toLowerCase() + '/' + String(variables.name).toLowerCase() + '\0' + baseRefName;
+  if (!freshMergePolicy) {
+    var cached = getLruTtlEntry(prMergePolicyCache, policyKey, Date.now());
+    if (cached) {
+      if (cached.kind === 'denied') return deniedAt(cached.gen);
+      if (cached.kind === 'eligible' && cached.policy) {
+        var cachedResult = buildPrMergeResult(cached.policy, snapshot, null);
+        if (cachedResult) {
+          var cachedPolicyGen = cached.gen;
+          if (!await canBypassUpdateRulesets(variables, cached.policy.updateRulesetIds, callId, { freshMergePolicy: false })) {
+            return authCacheGen !== cachedPolicyGen ? stale() : deniedAt(cachedPolicyGen);
+          }
+          if (authCacheGen !== cachedPolicyGen) return stale();
+          return Object.assign({}, cachedResult, { authGen: cachedPolicyGen });
+        }
+      }
+    }
+  }
+  var outcome = null;
+  if (!freshMergePolicy) {
+    var inflight = prMergePolicyInflight.get(policyKey);
+    if (inflight && !inflight.invalidated && inflight.gen === authCacheGen) {
+      outcome = await inflight.promise;
+    }
+  }
+  if (!outcome) {
+    outcome = await fetchPrMergePolicyLive(variables, snapshot, callId, freshMergePolicy, policyKey);
+  } else if (!outcome.authStale && authCacheGen === outcome.authGen && outcome.leaderNumber !== variables.number && outcome.evaluated.kind === 'pr-race') {
+    outcome = await fetchPrMergePolicyLive(variables, snapshot, callId, freshMergePolicy, policyKey);
+  }
+  if (outcome.authStale || authCacheGen !== outcome.authGen) return stale();
+  var effectiveGen = outcome.authGen;
+  var evaluated = outcome.evaluated;
+  if (evaluated.kind === 'pr-race') {
+    return evaluated.enqueued
+      ? { eligible: false, target: null, enqueued: true, actorLogin: evaluated.actorLogin, authGen: effectiveGen }
+      : deniedAt(effectiveGen);
+  }
+  if (evaluated.kind !== 'eligible' || !evaluated.policy) return deniedAt(effectiveGen);
+  var livePr = outcome.leaderNumber === variables.number ? evaluated.pr : null;
+  var built = buildPrMergeResult(evaluated.policy, snapshot, livePr);
+  if (!built) {
+    // 兼容未在 PR_STATUS_QUERY 中返回 pullRequest.id 的旧夹具：回退到当前 PR 实查一次拿 id。
+    var ownOutcome = await fetchPrMergePolicyLive(variables, snapshot, callId, true, policyKey);
+    if (ownOutcome.authStale || authCacheGen !== ownOutcome.authGen) return stale();
+    effectiveGen = ownOutcome.authGen;
+    if (ownOutcome.evaluated.kind !== 'eligible' || !ownOutcome.evaluated.policy) return deniedAt(effectiveGen);
+    evaluated = ownOutcome.evaluated;
+    built = buildPrMergeResult(evaluated.policy, snapshot, evaluated.pr);
+    if (!built) return deniedAt(effectiveGen);
+  }
+  if (!await canBypassUpdateRulesets(variables, evaluated.policy.updateRulesetIds, callId, { freshMergePolicy: freshMergePolicy })) {
+    return authCacheGen !== effectiveGen ? stale() : deniedAt(effectiveGen);
+  }
+  if (authCacheGen !== effectiveGen) return stale();
+  return Object.assign({}, built, { authGen: effectiveGen });
 }
 
 async function fetchPrStatus(repo, number, callId, options) {
   var opts = options || {};
   var bypassBackoff = opts.bypassBackoff === true;
+  var freshMergePolicy = opts.freshMergePolicy === true;
   var slash = repo.indexOf('/');
   var variables = { owner: repo.slice(0, slash), name: repo.slice(slash + 1), number: number };
   var now = Date.now();
   await syncSharedRateLimitFromDisk(now);
+  var statusBeforeAuthGen = authCacheGen;
   var gqlBackoffUntil = bypassBackoff ? 0 : activeBucketRateLimitUntil('graphql', now);
   var r;
   if (gqlBackoffUntil > now) {
@@ -4632,12 +5730,14 @@ async function fetchPrStatus(repo, number, callId, options) {
     });
   }
   if (r.err) {
+    var errAuthStale = Boolean(r.authStale || authCacheGen !== statusBeforeAuthGen);
     if (r.status === 401 || r.status === 404) {
-      return { err: r.err, status: r.status };
+      return { err: r.err, status: r.status, ...(errAuthStale ? { authStale: true } : {}) };
     }
     var restBackoffUntil = bypassBackoff ? 0 : activeBucketRateLimitUntil('rest', Date.now());
     if (restBackoffUntil <= Date.now()) {
       var rest = await fetchPrStatusRest(repo, number, callId);
+      var restAuthStale = Boolean(errAuthStale || rest.authStale || authCacheGen !== statusBeforeAuthGen);
       if (rest.pr) {
         return {
           pr: rest.pr,
@@ -4646,10 +5746,12 @@ async function fetchPrStatus(repo, number, callId, options) {
           retryAt: r.retryAt || null,
           retryable: r.retryable,
           degradedNote: r.rateLimited ? formatGraphqlDegradedNote(r.retryAt) : null,
+          authGen: authCacheGen,
+          ...(restAuthStale ? { authStale: true } : {}),
         };
       }
       if (rest.status === 401 || rest.status === 404) {
-        return { err: rest.err, status: rest.status };
+        return { err: rest.err, status: rest.status, ...(restAuthStale ? { authStale: true } : {}) };
       }
       var mergedRetryAt = Math.max(Number(r.retryAt) || 0, Number(rest.retryAt) || 0) || null;
       return {
@@ -4658,6 +5760,7 @@ async function fetchPrStatus(repo, number, callId, options) {
         rateLimited: Boolean(r.rateLimited || rest.rateLimited),
         retryAt: mergedRetryAt,
         retryable: r.retryable || rest.retryable,
+        ...(restAuthStale ? { authStale: true } : {}),
       };
     }
     return {
@@ -4665,6 +5768,7 @@ async function fetchPrStatus(repo, number, callId, options) {
       status: r.status,
       rateLimited: Boolean(r.rateLimited || restBackoffUntil > Date.now()),
       retryAt: Math.max(Number(r.retryAt) || 0, restBackoffUntil) || null,
+      ...(errAuthStale ? { authStale: true } : {}),
     };
   }
   var pr = r.data.repository && r.data.repository.pullRequest;
@@ -4674,6 +5778,7 @@ async function fetchPrStatus(repo, number, callId, options) {
   var threads = ((pr.reviewThreads && pr.reviewThreads.nodes) || []).slice();
   // More than 100 threads: read the rest, so unresolved ones on later pages are not counted as none.
   var page = pr.reviewThreads && pr.reviewThreads.pageInfo;
+  var threadsAuthStale = false;
   for (var pages = 1; page && page.hasNextPage && page.endCursor && pages < PR_THREAD_PAGES_MAX; pages++) {
     var more = await gql(PR_THREADS_QUERY, { owner: repo.slice(0, slash), name: repo.slice(slash + 1), number: number, after: page.endCursor }, callId);
     // A page that cannot be read leaves the count unknown, so the whole status is an error rather than a green zero.
@@ -4684,18 +5789,26 @@ async function fetchPrStatus(repo, number, callId, options) {
         rateLimited: Boolean(more.rateLimited),
         retryAt: more.retryAt || null,
         retryable: more.retryable,
+        ...((more.authStale || r.authStale || threadsAuthStale || authCacheGen !== statusBeforeAuthGen) ? { authStale: true } : {}),
       };
     }
+    if (more.authStale) threadsAuthStale = true;
     var next = more.data.repository && more.data.repository.pullRequest && more.data.repository.pullRequest.reviewThreads;
     if (!next) return { err: t('status404'), status: 404 };
     threads = threads.concat(next.nodes || []);
     page = next.pageInfo;
   }
   if (page && page.hasNextPage) return { err: t('prThreadsTruncated') };
-  var mergeInfo = isBucketQuotaLow('graphql', Date.now())
-    ? { eligible: false, target: null }
-    : await fetchPrMergeInfo(variables, pr, callId).catch(function () { return { eligible: false, target: null }; });
-  return {
+  var statusAuthStale = Boolean(r.authStale || threadsAuthStale || authCacheGen !== statusBeforeAuthGen);
+  var beforeMergeInfoGen = authCacheGen;
+  var mergeInfo = (statusAuthStale || isBucketQuotaLow('graphql', Date.now()))
+    ? { eligible: false, target: null, authGen: beforeMergeInfoGen, ...(statusAuthStale ? { authStale: true } : {}) }
+    : await fetchPrMergeInfo(variables, pr, callId, { freshMergePolicy: freshMergePolicy }).catch(function () {
+      return { eligible: false, target: null, authGen: beforeMergeInfoGen, ...(authCacheGen !== beforeMergeInfoGen ? { authStale: true } : {}) };
+    });
+  var mergeAuthGen = typeof mergeInfo.authGen === 'number' ? mergeInfo.authGen : beforeMergeInfoGen;
+  var totalAuthStale = Boolean(statusAuthStale || mergeInfo.authStale || authCacheGen !== mergeAuthGen);
+  var out = {
     pr: {
       number: pr.number,
       title: pr.title || '',
@@ -4708,12 +5821,15 @@ async function fetchPrStatus(repo, number, callId, options) {
       openThreads: threads.filter(function (n) { return n && n.isResolved === false; }).length,
       mergeState: pr.mergeStateStatus || null,
       review: pr.reviewDecision || null,
-      merge: mergeInfo.target,
-      mergeEligible: mergeInfo.eligible,
+      merge: totalAuthStale ? null : mergeInfo.target,
+      mergeEligible: totalAuthStale ? false : mergeInfo.eligible,
       mergeQueued: Boolean(pr.mergeQueueEntry != null || mergeInfo.enqueued === true),
-      ...(mergeInfo.actorLogin ? { mergeActorLogin: mergeInfo.actorLogin } : {}),
+      ...(!totalAuthStale && mergeInfo.actorLogin ? { mergeActorLogin: mergeInfo.actorLogin } : {}),
     },
+    authGen: totalAuthStale ? authCacheGen : mergeAuthGen,
   };
+  if (totalAuthStale) out.authStale = true;
+  return out;
 }
 
 /* ── 参数整理 ── */
@@ -4779,12 +5895,12 @@ var PR_BASE_CSS =
   '-webkit-user-select:none;user-select:none;transition:background-color var(--motion-fast,120ms) var(--motion-ease-out,ease-out)}' +
   'button:hover:not(:disabled){background:var(--hover,var(--bg,transparent))}' +
   'button:disabled{cursor:default;opacity:.5}' +
-  'button:focus-visible{outline:2px solid var(--focus-ring,#417cdd);outline-offset:2px}';
+  'button:focus-visible{outline:2px solid var(--focus-ring,#417cdd);outline-offset:2px}' +
+  // 宿主在 PR 于卡片之外合并或关闭时按同一份状态重画头部图标并加底色；新外观的图标不带底色（引用卡同样适用）。
+  '[style*="--pr-ic"]{background:transparent!important}';
 var PR_CSS = '<style>' + PR_BASE_CSS +
   'button[data-ghost-action^="pr:"]::before,button[data-ghost-task-archive]::before{content:attr(aria-label)}' +
   'a{color:inherit;text-decoration:none}a:hover{text-decoration:underline;text-underline-offset:2px}' +
-  'button[data-ghost-action="pr:stop"]{opacity:0;visibility:hidden;transition:opacity var(--motion-fast,120ms) var(--motion-ease-out,ease-out),visibility 0s linear var(--motion-fast,120ms)}' +
-  'div:hover>div>button[data-ghost-action="pr:stop"],div:focus-within>div>button[data-ghost-action="pr:stop"]{opacity:1;visibility:visible;transition-delay:0s}' +
   'div[style*="flex-direction"]>div[style*="order:0"],div[style*="flex-direction"]>div[style*="order: 0"]{display:none}' +
   'div[data-ghost-width="full"]>div[style*="flex-direction"]>div[style*="order:0"],div[data-ghost-width="full"]>div[style*="flex-direction"]>div[style*="order: 0"]{display:block}' +
   '@keyframes prspin{to{transform:rotate(360deg)}}' +
@@ -4858,56 +5974,51 @@ function prMiniSpinner() {
     'border-top-color:transparent;border-radius:50%;animation:prspin var(--motion-spinner-cycle,900ms) linear infinite"></span>';
 }
 
+/** 头部的状态图标：开放绿色、已合并蓝色、草稿与关闭为次级色，与 Actions 卡的状态图标同一位置。 */
 function prTile(glyph, tone) {
-  var color = 'var(--text-secondary)';
-  var bg = 'var(--surface-chip)';
-  if (tone === 'open') {
-    color = PR_GREEN;
-    bg = 'color-mix(in srgb,' + PR_GREEN + ' 14%,transparent)';
-  } else if (tone === 'merged') {
-    color = PR_BLUE;
-    bg = 'color-mix(in srgb,' + PR_BLUE + ' 16%,transparent)';
-  } else if (tone === 'muted') {
-    color = 'var(--text-tertiary)';
-  }
-  return '<div style="display:grid;flex:none;place-items:center;width:36px;height:36px;border-radius:8px;color:' + color + ';background:' + bg + '">' +
+  var color = tone === 'open' ? PR_GREEN : tone === 'merged' ? PR_BLUE : tone === 'muted' ? 'var(--text-tertiary)' : 'var(--text-secondary)';
+  return '<div style="--pr-ic:1;display:grid;flex:none;place-items:center;width:20px;height:20px;margin-top:1px;color:' + color + '">' +
     prGlyph(glyph) + '</div>';
 }
 
 var PR_SEP = '<span style="color:var(--text-tertiary)"> · </span>';
 
-/** 上层:图标、标题、仓库或进度说明,设置按钮靠右。 */
-function prHeader(tile, titleHtml, metaParts, pr, gear) {
-  return '<div style="display:flex;align-items:center;gap:12px;padding:14px 12px 14px 16px">' +
+/** 头部：状态图标、标题（是链接时后面跟外链图标）和仓库一行，设置按钮靠右。与 Actions 卡同一套。 */
+function prHeader(tile, titleHtml, metaParts, pr, gear, linked) {
+  return '<div style="display:flex;align-items:flex-start;gap:10px;padding:14px 12px 0 16px">' +
     tile +
     '<div style="flex:1;min-width:0">' +
-    '<div style="display:flex;align-items:center;gap:2px">' +
-    '<span style="min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:14px;line-height:20px;font-weight:500">' + titleHtml + '</span>' +
+    '<div style="display:flex;align-items:center;gap:2px;min-width:0">' +
+    '<span style="min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:15px;line-height:22px;font-weight:600">' + titleHtml + '</span>' +
+    (linked ? '<span style="display:inline-flex;flex:none;margin:0 2px 0 4px;color:var(--text-tertiary)">' + actionsIconSlot('external-link', 13) + '</span>' : '') +
     prCopyButton(pr) + '</div>' +
-    '<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin-top:2px;font-size:12px;line-height:16px;color:var(--text-secondary)">' +
+    '<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;line-height:18px;color:var(--text-secondary)">' +
     metaParts.join(PR_SEP) + '</div>' +
     '</div>' + (gear || '') + '</div>';
 }
 
-/** 下层:左边分支或状态,右边按钮;窄的时候按钮换到下一行。 */
+/** 头部下面的状态区：分支与改动、实时检查状态、提示。 */
+function prStatusArea(html) {
+  return html ? '<div style="padding:8px 16px 0;font-size:12px;line-height:18px;color:var(--text-secondary)">' + html + '</div>' : '';
+}
+
+/**
+ * 底栏：左边是跟进状态（跟进中、正在开启…），右边是按钮，每张卡最多一个主按钮。
+ * 状态和按钮在同一个 open-only 组里(标题栏 PR 浮窗取的就是这一组,跟进中的状态点也在里面);
+ * 常驻入口和归档按钮不在组里,PR 在卡片之外合并后照常显示。
+ */
 function prFooter(leftHtml, actionsHtml, openOnly, archiveHtml, persistentHtml) {
-  if (!persistentHtml) {
-    return '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;min-height:52px;padding:10px 16px;border-top:1px solid var(--border-default)">' +
-      '<div style="flex:1 1 220px;min-width:0;font-size:12px;line-height:16px;color:var(--text-secondary)">' + leftHtml + '</div>' +
-      (actionsHtml ? '<div' + (openOnly || '') + ' style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto">' + actionsHtml + '</div>' : '') +
-      // 归档按钮不放进 open-only 的那一组:PR 在卡片之外合并后,那一组被藏起,这颗正好露出来。
-      (archiveHtml ? '<div style="display:flex;align-items:center;margin-left:auto">' + archiveHtml + '</div>' : '') +
-      '</div>';
-  }
-  return '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;min-height:52px;padding:10px 16px;border-top:1px solid var(--border-default)">' +
-    '<div style="flex:1 1 220px;min-width:0;font-size:12px;line-height:16px;color:var(--text-secondary)">' + leftHtml + '</div>' +
-    // Keep persistent manual-stop outside open-only so merging/closing the PR on
-    // GitHub never hides the only read-only entry while an old schedule remains.
-    '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto">' +
-    persistentHtml +
-    (actionsHtml ? '<div' + (openOnly || '') + ' style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto">' + actionsHtml + '</div>' : '') +
-    (archiveHtml || '') +
-    '</div></div>';
+  if (!leftHtml && !actionsHtml && !archiveHtml && !persistentHtml) return '<div style="height:14px"></div>';
+  var group = leftHtml || actionsHtml
+    // margin-left:auto: 标题栏浮窗在组里没有按钮时(需手动停止的跟进)靠它认出这一组。
+    ? '<div' + (openOnly || '') + ' style="display:flex;flex:1 1 auto;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;margin-left:auto">' +
+      leftHtml + '<span style="flex:1 1 0"></span>' + actionsHtml + '</div>'
+    : '';
+  var rest = (persistentHtml || '') + (archiveHtml || '');
+  return '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 16px 14px">' + group +
+    // 归档按钮不放进 open-only 的那一组:PR 在卡片之外合并后,那一组被藏起,这颗正好露出来。
+    (rest ? '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto">' + rest + '</div>' : '') +
+    '</div>';
 }
 
 /**
@@ -4962,9 +6073,8 @@ function prMergeButton(card, visible) {
     prEsc(t('prMerge')) + '" style="' + PR_PILL.replace('display:inline-flex;', 'display:none;') + PR_CTA_STYLE + '"></button>';
 }
 
-function prPillButton(action, label) {
-  return prButton(action, label, PR_PILL + 'border:1px solid var(--border-default);' +
-    '--bg:var(--surface-elevated);--hover:color-mix(in srgb,var(--surface-elevated),var(--text-primary) 8%)');
+function prPillButton(action, label, primary) {
+  return primary ? prCtaButton(action, label) : prButton(action, label, PR_PILL + ACTIONS_CHIP);
 }
 
 function prQuietButton(action, label, extra, inner) {
@@ -5019,7 +6129,7 @@ function prStatusStrip(pr) {
   if (pr.mergeQueued) items += prStatusItem('wait', t('prMergeQueued'));
   else if (pr.mergeState === 'DIRTY') items += prStatusItem('bad', t('prMergeConflict'));
   else if (pr.mergeState === 'BEHIND') items += prStatusItem('wait', t('prMergeBehind', { base: pr.base || 'base' }));
-  else if (pr.mergeState === 'CLEAN') items += prStatusItem('good', t('prMergeReady'));
+  else if (pr.mergeState === 'CLEAN' && !(pr.openThreads > 0) && (!pr.ci || pr.ci === 'SUCCESS')) items += prStatusItem('good', t('prMergeReady'));
   else if (pr.review === 'CHANGES_REQUESTED') items += prStatusItem('wait', t('prMergeChanges'));
   else if (pr.review === 'REVIEW_REQUIRED') items += prStatusItem('wait', t('prMergeApproval'));
   else if (pr.mergeState !== null || pr.review !== null || pr.ci !== null || typeof pr.openThreads === 'number') items += prStatusItem('wait', t('prMergeWaiting'));
@@ -5032,7 +6142,7 @@ function prContextLine(card) {
   var base = card.base || (card.pr && card.pr.base) || '';
   var parts = head ? [prEsc(head) + (base ? ' → ' + prEsc(base) : '')] : [];
   parts = parts.concat(prStatsParts(card));
-  return '<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">' + parts.join(PR_SEP) + '</div>';
+  return parts.length ? '<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">' + parts.join(PR_SEP) + '</div>' : '';
 }
 
 function prSettingRow(action, label, hint, on, scope) {
@@ -5180,19 +6290,59 @@ function prScopedFollowModeRow(scope, resolved, opts) {
   '</div>';
 }
 
+function prReadyActionHintText(action) {
+  if (action === 'merge') return t('prReadyActionMergeHint');
+  if (action === 'silent') return t('prReadyActionSilentHint');
+  return t('prReadyActionNotifyHint');
+}
+
+function prScopedReadyActionRow(scope, resolved, opts) {
+  var o = opts || {};
+  var val = prReadyActionFrom(resolved.value);
+  var allDisabled = o.allDisabled === true;
+  var mergeDisabled = allDisabled || o.mergeDisabled === true;
+  var hint = o.hint || prReadyActionHintText(val);
+  var badgeHtml = prScopeSourceBadge(scope, resolved, o.isAsk);
+  var resetBtn = scope !== 'global' && resolved.overridden
+    ? prResetIconButton('prset:reset:readyAction', t('prResetField', { name: t('prReadyActionTitle') }))
+    : '';
+  var seg = '<div style="display:inline-flex;flex:none;gap:2px;padding:2px;border-radius:9999px;background:var(--surface-chip)">' +
+    prSegment('prset:readyAction:merge', t('prReadyActionMerge'), val === 'merge', prEsc(t('prReadyActionMerge')), mergeDisabled ? ' disabled' : '') +
+    prSegment('prset:readyAction:notify', t('prReadyActionNotify'), val === 'notify', prEsc(t('prReadyActionNotify')), allDisabled ? ' disabled' : '') +
+    prSegment('prset:readyAction:silent', t('prReadyActionSilent'), val === 'silent', prEsc(t('prReadyActionSilent')), allDisabled ? ' disabled' : '') +
+    '</div>';
+  return '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:7px 6px">' +
+    '<div style="flex:1 1 120px;min-width:0">' +
+      '<div style="font-size:13px;line-height:18px;font-weight:500">' + prEsc(t('prReadyActionTitle')) + '</div>' +
+      (hint ? '<div style="font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(hint) + '</div>' : '') +
+    '</div>' +
+    '<div style="display:inline-flex;flex:none;align-items:center;gap:6px">' + badgeHtml + resetBtn + seg + '</div>' +
+  '</div>';
+}
+
 function prAutoMergeNotice(card, settings) {
   if (!card || !card.pr || card.stage !== 'open' || card.pr.draft) return '';
   var eff = effectivePrSettings(card, settings);
-  if (!eff.autoMerge) return '';
-  if (!prAutoMergeHasFollow(card)) {
-    return '<div style="margin-top:4px;color:var(--text-secondary)">' + prEsc(t('prAutoMergeNeedsFollow')) + '</div>';
+  if (eff.readyAction === 'merge') {
+    if (!prAutoMergeHasFollow(card)) {
+      return '<div style="margin-top:4px;color:var(--text-secondary)">' + prEsc(t('prAutoMergeNeedsFollow')) + '</div>';
+    }
+    var label = eff.readyActionSource === 'pr'
+      ? t('prAutoMergeActive')
+      : eff.readyActionSource === 'repo'
+        ? t('prAutoMergeRepoActive')
+        : t('prAutoMergeGlobalActive');
+    return '<div style="margin-top:4px;color:var(--text-secondary)">' + prEsc(label) + '</div>';
   }
-  var label = eff.autoMergeSource === 'pr'
-    ? t('prAutoMergeActive')
-    : eff.autoMergeSource === 'repo'
-      ? t('prAutoMergeRepoActive')
-      : t('prAutoMergeGlobalActive');
-  return '<div style="margin-top:4px;color:var(--text-secondary)">' + prEsc(label) + '</div>';
+  if (eff.readyAction === 'silent' && prAutoMergeHasFollow(card)) {
+    var silentLabel = eff.readyActionSource === 'pr'
+      ? t('prReadySilentActive')
+      : eff.readyActionSource === 'repo'
+        ? t('prReadySilentRepoActive')
+        : t('prReadySilentGlobalActive');
+    return '<div style="margin-top:4px;color:var(--text-secondary)">' + prEsc(silentLabel) + '</div>';
+  }
+  return '';
 }
 
 function prScopeTabDot(activeCount) {
@@ -5251,34 +6401,38 @@ function prSettingsPanel(settings, card) {
   var rows = '';
   var rowOpts = { isAsk: isAsk };
 
-  // 1) 全绿后自动合并
-  var showAutoMerge = hasCardScheduler();
-  if (showAutoMerge) {
-    var amResolved = resolvePrSetting(card, settings, scope, 'autoMerge');
-    var amDisabled = false;
-    var amHint = t('prAutoMergeHint');
+  // 1) 可合并时（合并 / 通知 / 静默）
+  var showReadyAction = hasCardScheduler();
+  if (showReadyAction) {
+    var raResolved = resolvePrSetting(card, settings, scope, 'readyAction');
+    var raAllDisabled = false;
+    var raMergeDisabled = false;
+    var raHint = '';
     if (scope === 'pr' && isPublished) {
       if (card.stage === 'merged' || card.stage === 'closed') {
-        amDisabled = true;
+        raAllDisabled = true;
+        raMergeDisabled = true;
       } else if (card.stage === 'unverified') {
-        if (!amResolved.value) {
-          amDisabled = true;
-          amHint = t('prAutoMergeIneligibleHint');
+        if (raResolved.value !== 'merge') {
+          raMergeDisabled = true;
+          raHint = t('prAutoMergeIneligibleHint');
         }
       } else if (card.pr && card.pr.draft) {
-        amHint = t('prAutoMergeDraftHint');
-        if (!amResolved.value) amDisabled = true;
-      } else if (card.pr && card.pr.mergeQueued && !amResolved.value) {
-        amDisabled = true;
-        amHint = t('prMergeQueued');
-      } else if (card.pr && !amResolved.value && (card.mergeUncertain || !(card.pr.mergeEligible === true || !!card.pr.merge))) {
-        amDisabled = true;
-        amHint = t('prAutoMergeIneligibleHint');
+        if (raResolved.value !== 'merge') {
+          raMergeDisabled = true;
+          raHint = t('prAutoMergeDraftHint');
+        }
+      } else if (card.pr && card.pr.mergeQueued && raResolved.value !== 'merge') {
+        raMergeDisabled = true;
+        raHint = t('prMergeQueued');
+      } else if (card.pr && raResolved.value !== 'merge' && (card.mergeUncertain || !(card.pr.mergeEligible === true || !!card.pr.merge))) {
+        raMergeDisabled = true;
+        raHint = t('prAutoMergeIneligibleHint');
       }
     }
-    rows += prScopedToggleRow('prset:autoMerge', 'autoMerge', t('prAutoMergeTitle'), amHint, scope, amResolved,
-      Object.assign({}, rowOpts, { disabled: amDisabled }));
-    if (scope === 'global' && card && card.confirmGlobalAutoMerge === true && !amResolved.value) {
+    rows += prScopedReadyActionRow(scope, raResolved,
+      Object.assign({}, rowOpts, { allDisabled: raAllDisabled, mergeDisabled: raMergeDisabled, hint: raHint }));
+    if (scope === 'global' && card && card.confirmGlobalAutoMerge === true && raResolved.value !== 'merge') {
       rows += '<div style="margin:4px 6px 8px;padding:10px 12px;border:1px solid var(--border-default);border-radius:10px;background:var(--surface-chip)">' +
         '<div style="font-size:12px;line-height:18px;color:var(--text-primary)">' + prEsc(t('prAutoMergeGlobalConfirmText')) + '</div>' +
         '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px">' +
@@ -5386,7 +6540,8 @@ function renderPrReference(card, owner, settings) {
   var taskLink = prOpenTaskButton(prFollowOwnerSessionId(owner));
   return '<style>' + PR_BASE_CSS + '</style><div data-ghost-width="full" style="overflow:hidden;border:1px solid var(--border-default);border-radius:12px;' +
     'background:var(--surface-elevated);color:var(--text-primary);font-family:Inter,system-ui,sans-serif;font-size:14px;line-height:1.5">' +
-    prHeader(tile, prEsc(title), [prEsc(card.repo), prEsc(owner.pending === 'follow' || owner.pending === 'resume' ? t('prOtherStarting') : owner.pending === 'stop' || owner.pending === 'pause' ? t('prOtherStopping') : t('prReadOnly'))], pr) + prFooter(status, taskLink, '', '') + prReferenceRetry(settings).html + '</div>';
+    prHeader(tile, prEsc(title), [prEsc(card.repo), prEsc(owner.scheduleStatus === 'unverified' ? t('prFollowUnverified') : owner.pending === 'follow' || owner.pending === 'resume' ? t('prOtherStarting') : owner.pending === 'stop' || owner.pending === 'pause' ? t('prOtherStopping') : t('prReadOnly'))], pr) +
+    prStatusArea(status) + prFooter('', taskLink, '', '') + prReferenceRetry(settings).html + '</div>';
 }
 
 function prHasSettings(card) {
@@ -5411,15 +6566,43 @@ function updatePrMergeStatus(card, status) {
   else if (card.pr) {
     card.pr.merge = null;
     card.pr.mergeEligible = false;
+    delete card.pr.mergeActorLogin;
   }
   if (card.mergeConfirmation && !samePrMerge(card.mergeConfirmation.target, card.pr.merge)) card.mergeConfirmation = null;
   if (status.pr && (status.pr.state !== 'open' || status.pr.mergeQueued === true)) card.mergeUncertain = false;
 }
 
 async function readPrMergeStatus(card) {
-  var latest = await fetchPrStatus(card.repo, card.pr.number).catch(function () { return {}; });
+  var latest = await fetchPrStatus(card.repo, card.pr.number, null, { freshMergePolicy: true }).catch(function () { return {}; });
+  var latestGen = typeof latest.authGen === 'number' ? latest.authGen : null;
+  if (latest.authStale || (latestGen !== null && authCacheGen !== latestGen)) {
+    updatePrMergeStatus(card, {});
+    return { ok: false, authStale: true, authGen: authCacheGen };
+  }
   updatePrMergeStatus(card, latest);
   if (latest.pr) card.stage = latest.pr.state;
+  return {
+    ok: Boolean(latest.pr),
+    authStale: false,
+    authGen: latestGen !== null ? latestGen : authCacheGen,
+  };
+}
+
+/** 写入全局/仓库级自动合并授权前实时复核当前 GitHub 账号，绝不复用缓存中的旧 mergeActorLogin。 */
+async function resolveFreshMergeActor(card) {
+  if (card && card.pr && card.repo && card.pr.number && card.stage === 'open' && !card.pr.draft) {
+    var st = await readPrMergeStatus(card);
+    if (st.authStale || authCacheGen !== st.authGen) return null;
+    if (card.pr && card.pr.mergeActorLogin) {
+      return { actor: card.pr.mergeActorLogin, authGen: st.authGen };
+    }
+    var fallback = await fetchViewerLoginWithGen().catch(function () { return null; });
+    if (!fallback || authCacheGen !== fallback.authGen || (st.ok && authCacheGen !== st.authGen)) return null;
+    return { actor: fallback.login, authGen: fallback.authGen };
+  }
+  var viewer = await fetchViewerLoginWithGen().catch(function () { return null; });
+  if (!viewer || authCacheGen !== viewer.authGen) return null;
+  return { actor: viewer.login, authGen: viewer.authGen };
 }
 
 async function settleMergedCardSchedule(card) {
@@ -5529,8 +6712,9 @@ async function prMergeAction(card, settings, msg, action) {
   var confirmation = card.mergeConfirmation;
   var attempted = false;
   if (action === 'pr:merge' && !confirmation && (prMayMerge(card) || prMayMergeWhenClean(card))) {
-    await readPrMergeStatus(card);
-    if (prMayMerge(card)) {
+    var mergeBeforeAuthGen = authCacheGen;
+    var mergeCheck = await readPrMergeStatus(card);
+    if (!mergeCheck.authStale && authCacheGen === mergeBeforeAuthGen && authCacheGen === mergeCheck.authGen && prMayMerge(card)) {
       card.mergeRevision = (card.mergeRevision || 0) + 1;
       card.mergeConfirmation = { revision: card.mergeRevision, target: card.pr.merge };
       card.note = null;
@@ -5541,14 +6725,21 @@ async function prMergeAction(card, settings, msg, action) {
     card.mergeConfirmation = null;
   } else if (confirmation && prMayMerge(card) && action === 'pr:merge-confirm:' + confirmation.revision) {
     card.mergeConfirmation = null;
-    await readPrMergeStatus(card);
-    if (!prMayMerge(card) || !samePrMerge(confirmation.target, card.pr.merge)) {
+    var confirmBeforeAuthGen = authCacheGen;
+    var confirmCheck = await readPrMergeStatus(card);
+    if (confirmCheck.authStale || authCacheGen !== confirmBeforeAuthGen || authCacheGen !== confirmCheck.authGen || !prMayMerge(card) || !samePrMerge(confirmation.target, card.pr.merge)) {
       if (card.stage === 'open') card.note = t('prMergeChanged');
     } else {
       card.mergeUncertain = true;
       if (!await savePrCard(card)) {
         card.mergeUncertain = false;
         card.note = t('prSaveFailed');
+      } else if (authCacheGen !== confirmBeforeAuthGen) {
+        card.mergeUncertain = false;
+        card.pr.merge = null;
+        card.pr.mergeEligible = false;
+        delete card.pr.mergeActorLogin;
+        card.note = t('prMergeChanged');
       } else {
         attempted = true;
         if (confirmation.target.method === 'merge_queue') {
@@ -5564,6 +6755,7 @@ async function prMergeAction(card, settings, msg, action) {
             card.mergeUncertain = false;
             card.note = null;
           } else if (enqueueResult.rejected === true || /^(400|401|403|404|405|409|422|429)$/.test(enqueueResult.status)) {
+            invalidateRepoMergeCaches(card.repo);
             card.mergeUncertain = false;
             card.pr.merge = null;
             card.pr.mergeEligible = false;
@@ -5585,6 +6777,7 @@ async function prMergeAction(card, settings, msg, action) {
             card.note = null;
             await settleMergedCardSchedule(card);
           } else if ((result.data && result.data.merged === false) || /^(400|401|403|404|405|409|422|429)$/.test(result.status)) {
+            invalidateRepoMergeCaches(card.repo);
             card.mergeUncertain = false;
             card.pr.merge = null;
             card.pr.mergeEligible = false;
@@ -5606,7 +6799,7 @@ async function prMergeAction(card, settings, msg, action) {
 }
 
 function renderPrCard(card, settings) {
-  var tile, title, meta, left, actions = '', persistentActions = '';
+  var tile, title, meta, left, footLeft = '', actions = '', persistentActions = '', linked = false;
   var gear = prHasSettings(card);
   if (card.stage === 'ask') {
     tile = prTile('branch');
@@ -5626,6 +6819,7 @@ function renderPrCard(card, settings) {
     // 标题即 PR 链接:宿主确认后用系统浏览器打开(需 card.externalLinks)。
     if (/^https:\/\/github\.com\//.test(pr.url)) {
       title = '<a href="' + prEsc(pr.url) + '">' + title + '</a>';
+      linked = true;
     }
     if (card.stage === 'open') {
       tile = pr.draft ? prTile('draft', 'muted') : prTile('pr', 'open');
@@ -5639,30 +6833,28 @@ function renderPrCard(card, settings) {
       left = followingLive
         ? '<div data-ghost-pr-status="' + prEsc(card.repo + '#' + pr.number) + '">' + prStatusStrip(pr) + '</div>'
         : prContextLine(card) + (pr.mergeQueued ? '<div style="margin-top:4px">' + prStatusItem('wait', t('prMergeQueued')) + '</div>' : '');
-      // 停止排在状态左边:悬停这一行才出现,出现时不推动「跟进中」。
-      // 草稿不提供自动跟进(还在改,Agent 后台推提交会撞车),主操作是转为正式。
-      actions = card.pending === 'follow'
-        ? prChip(t('prFollowStarting'), true)
-        : card.pending === 'resume'
-          ? prChip(t('prFollowResuming'), true)
-          : card.pending === 'pause'
-            ? prChip(t('prFollowPausing'), true)
-            : card.pending === 'stop'
-              ? prChip(t('prStopping'), true)
-              : card.pending === 'ready'
-                ? prChip(t('prMarkingReady'), true)
-                : unverifiedLegacyFollow(card)
-                  ? prChip(t('prFollowUnverified'), 'wait')
-                  : followingLive
-                    ? (manualFollowStop(card) ? '' : prQuietButton('pr:stop', t('prStop'))) + (card.legacyHookRepair ? prChip(t('prFollowNeedsRepair'), 'warn') : prFollowingPill())
-                    : card.scheduleId
-                      ? (manualFollowStop(card) || boundHookUnverified(card) ? '' : prQuietButton('pr:stop', t('prStop'))) +
-                        prChip(card.scheduleStatus === 'paused' ? t('prFollowPaused') : boundFollowUnverified(card) ? t('prFollowUnverified') : t('prFollowEnded'),
-                          card.scheduleStatus === 'paused' || boundFollowUnverified(card) ? 'wait' : undefined) +
-                        (canResumePrFollow(card) ? prPillButton('pr:resume', t('prResumeFollow')) : '')
-                      : pr.draft
-                        ? (card.readyUncertain ? '' : prCtaButton('pr:ready', t('prMarkReady')))
-                        : prPillButton('pr:follow', t('prFollow'));
+      // 跟进状态在底栏左边，按钮在右边；草稿不提供自动跟进(还在改,Agent 后台推提交会撞车),主操作是转为正式。
+      var pendingLabel = card.pending === 'follow' ? t('prFollowStarting') : card.pending === 'resume' ? t('prFollowResuming') :
+        card.pending === 'pause' ? t('prFollowPausing') : card.pending === 'stop' ? t('prStopping') : card.pending === 'ready' ? t('prMarkingReady') : '';
+      // 没有合并按钮时「自动跟进到合并」就是这张卡的主按钮。
+      var mergeOffered = card.mergeUncertain || prMayMerge(card) || prMayMergeWhenClean(card);
+      if (pendingLabel) {
+        footLeft = prChip(pendingLabel, true);
+      } else if (unverifiedLegacyFollow(card)) {
+        footLeft = prChip(t('prFollowUnverified'), 'wait');
+      } else if (followingLive) {
+        footLeft = card.legacyHookRepair ? prChip(t('prFollowNeedsRepair'), 'warn') : prFollowingPill();
+        actions = manualFollowStop(card) ? '' : prPillButton('pr:stop', t('prStop'));
+      } else if (card.scheduleId) {
+        footLeft = prChip(card.scheduleStatus === 'paused' ? t('prFollowPaused') : boundFollowUnverified(card) ? t('prFollowUnverified') : t('prFollowEnded'),
+          card.scheduleStatus === 'paused' || boundFollowUnverified(card) ? 'wait' : undefined);
+        actions = (manualFollowStop(card) || boundHookUnverified(card) ? '' : prPillButton('pr:stop', t('prStop'))) +
+          (canResumePrFollow(card) ? prPillButton('pr:resume', t('prResumeFollow'), !mergeOffered) : '');
+      } else if (pr.draft) {
+        actions = card.readyUncertain ? '' : prCtaButton('pr:ready', t('prMarkReady'));
+      } else {
+        actions = prPillButton('pr:follow', t('prFollow'), !mergeOffered);
+      }
       if (card.mergeUncertain) {
         left += '<div>' + prEsc(t('prMergeUnknown')) + '</div>';
         actions += prPillButton('pr:merge-recheck', t('prMergeRecheck'));
@@ -5724,7 +6916,7 @@ function renderPrCard(card, settings) {
         persistentActions = prQuietButton('pr:pause', t('prPauseFollow'));
       } else if (card.scheduleId && card.following && !boundFollowUnverified(card) &&
           !manualFollowStop(card) && hasCardScheduler() && !card.pending) {
-        persistentActions = prQuietButton('pr:stop', t('prStop'), ';opacity:1;visibility:visible');
+        persistentActions = prPillButton('pr:stop', t('prStop'));
       } else if (card.scheduleId && !card.pending &&
           ((card.following && manualFollowStop(card)) || boundHookUnverified(card) ||
             (boundFollowUnverified(card) && manualFollowStop(card)))) {
@@ -5742,8 +6934,8 @@ function renderPrCard(card, settings) {
     left += '<div style="margin-top:4px;color:var(--error-fg,#d93025)">' + prEsc(card.note) + '</div>';
   }
   var openOnly = card.stage === 'open' ? prOpenOnly(card) : '';
-  var body = prHeader(tile, title, meta, card.pr, gear ? prGearButton(card.settingsOpen, showManualScheduleInfo(card)) : '') +
-    prFooter(left, actions, openOnly, prArchiveButton(card, settings), persistentActions);
+  var body = prHeader(tile, title, meta, card.pr, gear ? prGearButton(card.settingsOpen, showManualScheduleInfo(card)) : '', linked) +
+    prStatusArea(left) + prFooter(footLeft, actions, openOnly, prArchiveButton(card, settings), persistentActions);
   // Host copy-link accepts only HTTP(S) URLs. Keep the repair guidance and
   // command together in one panel so ordinary card clicks (e.g. settings) never
   // wipe the explanation while leaving an orphaned command box.
@@ -5766,14 +6958,15 @@ function renderPrCard(card, settings) {
   // 排到本轮末尾、铺满消息列:宿主把卡放在「已更改 N 个文件」卡之后,与它同宽。
   return PR_CSS +
     '<div data-ghost-placement="turn-end" data-ghost-width="full" style="display:flex;flex-direction:column;justify-content:space-between;' +
-    'min-height:120px;overflow:hidden;border:1px solid var(--border-default);border-radius:12px;background:var(--surface-elevated);' +
+    'overflow:hidden;border:1px solid var(--border-default);border-radius:12px;background:var(--surface-elevated);' +
     'color:var(--text-primary);font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;font-size:14px;line-height:1.5">' +
     body + '</div>';
 }
 
 /** 声明高度宁低勿高:宿主按实际内容量高只会往上调,声明偏高会在卡片下方留白。 */
 function prCardHeight(card, settings, reference) {
-  var h = 120;
+  // 头部 54 + 底栏 58;已合并 / 关闭的卡可能没有底栏(只剩头部和底边距)。
+  var h = !reference && (card.stage === 'merged' || card.stage === 'closed') ? 68 : 112;
   if (card.note || (!reference && card.followNotice && card.stage === 'open' && card.following && !boundFollowUnverified(card))) h += 22;
   if (reference) h += prReferenceRetry(settings).height;
   if (!reference) {
@@ -5946,15 +7139,21 @@ function ownedFollowSchedule(row, card) {
   return !!row && row.targetSessionId === prFollowOwnerSessionId(card) && isFollowScheduleForUrl(row, followUrl(card));
 }
 
-async function schedulesForPrRef(repo, number) {
+function mentionsHandoffPr(row, card) {
+  var url = followUrl(card);
+  return mentionsPr(row, url) || (row.targetSessionId === prFollowOwnerSessionId(card) &&
+    mentionsPr({ prompt: row.prompt, preRunHook: row.preRunHook }, url));
+}
+
+async function schedulesForPrRef(repo, number, handoffCard) {
   var url = prFollowUrl(repo, number);
   var rows = await prSchedule('schedule_list', { query: url });
   if (!Array.isArray(rows)) throw new Error('schedule_list');
-  return rows.filter(function (row) { return mentionsPr(row, url); });
+  return rows.filter(function (row) { return handoffCard ? mentionsHandoffPr(row, handoffCard) : mentionsPr(row, url); });
 }
 
-async function schedulesForPr(card) {
-  return schedulesForPrRef(card.repo, card.pr.number);
+async function schedulesForPr(card, confirmHandoff) {
+  return schedulesForPrRef(card.repo, card.pr.number, confirmHandoff ? card : null);
 }
 
 function otherTaskFollowSchedule(rows, repo, number, sessionId) {
@@ -6119,15 +7318,23 @@ function isPreservedCreateError(card) {
 
 // Reconcile all ID-less legacy follow fields in one place, using only the
 // final read of a unique, same-PR schedule. No user configuration is changed.
-async function reconcileLegacyFollow(card, readError, fromStop, hadClaim, clearOnStop, prefetchedRows) {
+// Returns the source of the error this read found, or null.
+async function reconcileLegacyFollow(card, readError, fromStop, hadClaim, clearOnStop, prefetchedRows, confirmHandoff) {
+  // A same-task custom check is a hook mismatch, not an ownership mismatch.
+  function verifiesOwner(candidate) {
+    return confirmHandoff
+      ? candidate && candidate.recurring && candidate.targetSessionId === prFollowOwnerSessionId(card) &&
+        mentionsHandoffPr(candidate, card)
+      : ownedFollowSchedule(candidate, card);
+  }
   var row = null, hook = null, error = null, errorSource = null, unverified = false;
   var showManualStop = card.pending === 'stop' || fromStop === true || card.pendingStopNotice === true;
   try {
     if (readError) throw new Error(readError);
-    var rows = Array.isArray(prefetchedRows) ? prefetchedRows : await schedulesForPr(card);
+    var rows = Array.isArray(prefetchedRows) ? prefetchedRows : await schedulesForPr(card, confirmHandoff);
     if (rows.length) {
       var candidate = rows.length === 1 && rows[0];
-      if (!candidate || !candidate.id || !ownedFollowSchedule(candidate, card)) {
+      if (!candidate || !candidate.id || !verifiesOwner(candidate)) {
         error = t('prOwnershipUnknown');
         errorSource = 'verify';
       } else {
@@ -6136,9 +7343,13 @@ async function reconcileLegacyFollow(card, readError, fromStop, hadClaim, clearO
         var env = await cardFollowSkillEnv();
         var saved = await prSchedule('schedule_get', { id: candidate.id });
         if (saved) {
-          if (saved.id !== candidate.id || !ownedFollowSchedule(saved, card)) {
+          if (saved.id !== candidate.id || !verifiesOwner(saved)) {
             error = t('prOwnershipUnknown');
             errorSource = 'verify';
+          } else if (confirmHandoff && (!saved.prTrigger || saved.prTrigger.change !== 'any' ||
+              String(saved.prTrigger.url).toLowerCase() !== followUrl(card))) {
+            error = t('prNextFollowTrigger');
+            errorSource = 'handoff-trigger';
           } else {
             hook = exactFollowHook(saved, card, env);
             if (!hook) {
@@ -6152,7 +7363,8 @@ async function reconcileLegacyFollow(card, readError, fromStop, hadClaim, clearO
       }
     }
   } catch (err) {
-    unverified = hadClaim !== false;
+    // A handoff check keeps the claim instead, so the looser legacy path never takes over.
+    unverified = hadClaim !== false && !confirmHandoff;
     error = String(err && err.message || err).slice(0, 160);
     errorSource = 'read';
   }
@@ -6189,6 +7401,7 @@ async function reconcileLegacyFollow(card, readError, fromStop, hadClaim, clearO
     settleUnsourcedLegacyError(card);
   }
   card.note = deriveCardNote(card, showManualStop && row ? t('prManualStop', { id: row.id }) : null);
+  return errorSource;
 }
 
 function legacyCardFollowPrompt(card, dir) {
@@ -6206,6 +7419,11 @@ function cardDedicatedFollowPrompt(card, dir, locale) {
   return locale ? tForLocale(locale, 'prDedicatedFollowPrompt', vars) : t('prDedicatedFollowPrompt', vars);
 }
 
+function cardDedicatedPublishedFollowPrompt(card, dir, locale) {
+  var vars = { url: followUrl(card), dir: dir };
+  return locale ? tForLocale(locale, 'prDedicatedPublishedFollowPrompt', vars) : t('prDedicatedPublishedFollowPrompt', vars);
+}
+
 function isCardFollowPrompt(prompt, card, dir) {
   if (typeof prompt !== 'string' || !prompt) return false;
   if (prompt === legacyCardFollowPrompt(card, dir)) return true;
@@ -6213,6 +7431,7 @@ function isCardFollowPrompt(prompt, card, dir) {
   for (var i = 0; i < locales.length; i++) {
     if (prompt === cardFollowPrompt(card, dir, locales[i])) return true;
     if (prompt === cardDedicatedFollowPrompt(card, dir, locales[i])) return true;
+    if (prompt === cardDedicatedPublishedFollowPrompt(card, dir, locales[i])) return true;
   }
   return false;
 }
@@ -6373,7 +7592,9 @@ function buildCardScheduleInput(card, dir, model, dedicated) {
   var url = followUrl(card);
   var input = {
     name: 'PR #' + card.pr.number,
-    prompt: dedicated ? cardDedicatedFollowPrompt(card, dir) : cardFollowPrompt(card, dir),
+    prompt: dedicated
+      ? (card && card.publishFixAuth === true ? cardDedicatedPublishedFollowPrompt(card, dir) : cardDedicatedFollowPrompt(card, dir))
+      : cardFollowPrompt(card, dir),
     // The bound session supplies its live engine unless a model override is present.
     agentKind: model ? model.model_agent_kind : 'codex',
     recurring: true, cronExpr: '*/5 * * * *', intervalMs: 300000,
@@ -7356,7 +8577,8 @@ async function expirePrClaim(card, now) {
   if (card.stage === 'open' && card.pr) {
     if (!hasSchedulerQuery()) return null;
     var rows;
-    try { rows = await schedulesForPr(card); } catch (_) { return null; }
+    var reported = card.claimReported === true;
+    try { rows = await schedulesForPr(card, reported); } catch (_) { return null; }
     var mine = rows.filter(function (row) { return row.targetSessionId === card.sessionId; });
     if (mine.some(function (row) { return ownedFollowSchedule(row, card) && row.status === 'active'; })) {
       // Adopt it through the same verification as any unreported follow-up (ownership, the exact hook, the repair
@@ -7366,7 +8588,7 @@ async function expirePrClaim(card, now) {
       var probe = JSON.parse(JSON.stringify(card));
       probe.pending = null;
       delete probe.claimedAt;
-      await reconcileLegacyFollow(probe, null);
+      await reconcileLegacyFollow(probe, null, false, undefined, false, reported ? rows : undefined, reported);
       if (!prFollowActive(probe)) {
         var reason = probe.scheduleError || null;
         if (card.note === reason) return null;
@@ -7384,6 +8606,8 @@ async function expirePrClaim(card, now) {
   card.pending = null;
   delete card.claimedAt;
   delete card.claimKind;
+  if (card.claimReported) clearCardScheduleError(card);
+  delete card.claimReported;
   card.note = t('prClaimExpired', prClaimMinutes());
   return 'released';
 }
@@ -7532,7 +8756,7 @@ function armPrRefreshTimer(id, resetAt) {
 
 async function refreshDegradedPrCard(card, settings, click) {
   var fresh;
-  try { fresh = await fetchPrStatus(card.repo, card.pr.number, null, { bypassBackoff: Boolean(click) }); }
+  try { fresh = await fetchPrStatus(card.repo, card.pr.number, null, { bypassBackoff: Boolean(click), freshMergePolicy: Boolean(click) }); }
   catch (err) { fresh = { err: String(err && err.message || err), retryable: true }; }
   var handoffPlan = null;
   var policyNote = null;
@@ -7570,6 +8794,7 @@ async function refreshDegradedPrCard(card, settings, click) {
         delete card.publishGoalActive;
         card.settingsApplied = true;
         card.publishedHere = true;
+        card.publishFixAuth = true;
         if (wantsFollow) {
           var syncOpts = plan.reason ? Object.assign({}, plan, { dedicated: true }) : plan;
           var result = await syncCardSchedule(card, settings, 'start', syncOpts);
@@ -7663,6 +8888,32 @@ async function prCardTool(args, callId, fromLegacyStop) {
     candidates = targetRepo ? await listPrCardCandidates(targetRepo, targetNumber, targetHead) : [];
     owner = selectPrCardOwner(candidates, card && card.id, sessionId, false);
   }
+  // A peer card whose bound schedule was deleted, expired, or rebound away
+  // (e.g. after its original task was deleted) must not keep this task locked out.
+  var reboundFromPeer = null;
+  var reconciledPeerIds = Object.create(null);
+  while (owner && owner.sessionId && owner.sessionId !== sessionId &&
+         owner.scheduleTargetSessionId !== sessionId &&
+         owner.scheduleId && !owner.scheduleAction && !reconciledPeerIds[owner.id]) {
+    reconciledPeerIds[owner.id] = true;
+    var peerCheck = await reconcileStalePeerOwner(owner, sessionId, null);
+    if (!peerCheck) break;
+    if (peerCheck.kind === 'unverified') {
+      owner = peerCheck.owner;
+      break;
+    }
+    if (peerCheck.kind === 'rebound-to-self') {
+      reboundFromPeer = peerCheck;
+      break;
+    }
+    candidates = targetRepo ? await listPrCardCandidates(targetRepo, targetNumber, targetHead) : [];
+    owner = selectPrCardOwner(candidates, card && card.id, sessionId, false);
+    if (owner && owner.sessionId && owner.sessionId !== sessionId && prClaimWaiting(owner) &&
+        await settlePrClaim(owner) && !prFollowActive(owner)) {
+      candidates = targetRepo ? await listPrCardCandidates(targetRepo, targetNumber, targetHead) : [];
+      owner = selectPrCardOwner(candidates, card && card.id, sessionId, false);
+    }
+  }
   var hasPeerCard = candidates.some(function (c) { return c.sessionId && c.sessionId !== sessionId; });
   var checkedLiveOwner = false;
   if ((!owner || !prFollowActive(owner)) && targetRepo && targetNumber &&
@@ -7675,9 +8926,11 @@ async function prCardTool(args, callId, fromLegacyStop) {
   var adoptedFromProxy = null;
   if (owner) {
     if (!owner.sessionId && (!card || card.id !== owner.id)) return fail(t('prOwnershipUnknown'));
-    if (owner.sessionId && owner.sessionId !== sessionId && owner.scheduleTargetSessionId === sessionId) {
-      // Dedicated follow-up task waking up for the first time adopts the proxy card's
-      // bound schedule and preferences cleanly, turning the source card into a reference.
+    if (owner.sessionId && owner.sessionId !== sessionId && (owner.scheduleTargetSessionId === sessionId || reboundFromPeer)) {
+      // Dedicated follow-up task waking up for the first time (or a task taking over
+      // a rebound schedule) adopts the peer card's bound schedule and preferences
+      // cleanly, clearing the stale peer card after this task's card is saved.
+      var isProxyHandoff = owner.scheduleTargetSessionId === sessionId;
       adoptedFromProxy = owner;
       var localForAdopt = card || selectPrCardOwner(candidates, null, sessionId, true);
       card = localForAdopt || newPrCard(callId, targetRepo || owner.repo);
@@ -7689,18 +8942,26 @@ async function prCardTool(args, callId, fromLegacyStop) {
       if (owner.head) card.head = owner.head;
       if (owner.base) card.base = owner.base;
       card.settingsApplied = true;
-      card.publishedHere = true;
-      card.renamed = true;
-      card.scheduleId = owner.scheduleId;
-      card.scheduleStatus = owner.scheduleStatus || null;
-      card.following = Boolean(owner.following);
+      if (isProxyHandoff) {
+        card.publishedHere = true;
+        if (owner.publishFixAuth === true) card.publishFixAuth = true;
+        else delete card.publishFixAuth;
+        card.renamed = true;
+        card.scheduleId = owner.scheduleId;
+        card.scheduleStatus = owner.scheduleStatus || null;
+        card.following = Boolean(owner.following);
+      } else {
+        card.scheduleId = reboundFromPeer.live.id;
+        card.following = reboundFromPeer.live.status === 'active';
+        card.scheduleStatus = card.following ? null : reboundFromPeer.live.status;
+      }
       card.followedEver = true;
       card.managedFollow = Boolean(owner.managedFollow);
       card.manualStop = Boolean(owner.manualStop);
-      if (owner.scheduleDefaults) card.scheduleDefaults = Object.assign({}, owner.scheduleDefaults);
+      if (owner.scheduleDefaults && !card.scheduleDefaults) card.scheduleDefaults = Object.assign({}, owner.scheduleDefaults);
       if (owner.followNotice) card.followNotice = owner.followNotice;
-      if (owner.autoMerge) card.autoMerge = Object.assign({}, owner.autoMerge);
-      if (owner.overrides) card.overrides = JSON.parse(JSON.stringify(owner.overrides));
+      if (owner.autoMerge && !card.autoMerge) card.autoMerge = Object.assign({}, owner.autoMerge);
+      if (owner.overrides && !card.overrides) card.overrides = JSON.parse(JSON.stringify(owner.overrides));
       delete card.scheduleTargetSessionId;
       delete card.dedicatedFollowSource;
     } else if (owner.sessionId && owner.sessionId !== sessionId) {
@@ -7742,9 +9003,13 @@ async function prCardTool(args, callId, fromLegacyStop) {
     !card.pending && (Boolean(card.scheduleError) || (a.following === true && card.managedFollow));
   var wasDraft = Boolean(card.pr && card.pr.draft);
   var number = ref ? ref.number : card.pr ? card.pr.number : null;
+  var needsFreshPublishPolicy = Boolean(
+    card.overrides && card.overrides.autoMerge &&
+    card.overrides.autoMerge.pendingPublish === true && card.overrides.autoMerge.enabled === true
+  );
   if (number) {
     var status;
-    try { status = await fetchPrStatus(card.repo, number, callId); }
+    try { status = await fetchPrStatus(card.repo, number, callId, needsFreshPublishPolicy ? { freshMergePolicy: true } : undefined); }
     catch (err) { status = { err: String(err && err.message || err), retryable: true }; }
     if (status.err) {
       var isFatalLookup = status.status === 401 || status.status === 404;
@@ -7884,12 +9149,16 @@ async function prCardTool(args, callId, fromLegacyStop) {
         delete card.claimedAt;
       }
       await reconcileBoundSchedule(card, currentSchedule, {
-        verifyHook: terminalResume || pendingResume,
+        verifyHook: terminalResume || pendingResume || Boolean(reboundFromPeer),
         skipProvenance: legacyStop,
       });
     } catch (err) { return fail(t('prScheduleFailed', { detail: String(err.message || err) })); }
   }
-  var deferFollowing = hasCardScheduler() && status && (legacyFollow || retryScheduleError);
+  // A handoff receipt is not proof that a schedule exists. Treat it like a
+  // legacy adoption, without changing the old-host flow without a scheduler.
+  var confirmHandoff = hasCardScheduler() && updating && !!card.pr && a.following === true &&
+    !card.scheduleId && !card.scheduleAction && card.pending === 'follow';
+  var deferFollowing = confirmHandoff || (hasCardScheduler() && status && (legacyFollow || retryScheduleError));
   var wasPendingStop = card.pending === 'stop';
   var hadFollowedBefore = Boolean(card.followedEver || card.following);
   if (typeof a.following === 'boolean') {
@@ -7918,7 +9187,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
     card.scheduleAction = null;
     if (a.following) card.followDeclined = false;
     else if (wasPendingStop || hadFollowedBefore) card.followDeclined = true;
-    if (card.pending === 'follow' || card.pending === 'resume' || card.pending === 'pause' || card.pending === 'stop') card.pending = null;
+    if (!confirmHandoff && (card.pending === 'follow' || card.pending === 'resume' || card.pending === 'pause' || card.pending === 'stop')) card.pending = null;
   }
   card.legacyHookRepair = null;
   card.note = deriveCardNote(card, showManualStop ? t('prManualStop', { id: card.scheduleId }) : null);
@@ -7932,8 +9201,15 @@ async function prCardTool(args, callId, fromLegacyStop) {
     try {
       if (card.stage === 'open' && !status.err && currentSchedule && currentSchedule.status === 'active' && !card.scheduleError) {
         card.legacyHookRepair = await legacyFollowRepair(currentSchedule, card);
-      } else if (legacyFollow || (retryScheduleError && !status.err)) {
-        await reconcileLegacyFollow(card, status.err, fromLegacyStop || legacyPendingStop, legacyFollow, a.following === false);
+      } else if (confirmHandoff || legacyFollow || (retryScheduleError && !status.err)) {
+        var rejected = await reconcileLegacyFollow(card, status.err, fromLegacyStop || legacyPendingStop,
+          legacyFollow || confirmHandoff, a.following === false, undefined, confirmHandoff);
+        // Keep a reported claim until the strict check passes or finds nothing, so a
+        // read failure or a conflict never falls back to the looser legacy adoption.
+        if (confirmHandoff) {
+          if (rejected) card.claimReported = true;
+          else card.pending = null;
+        }
       }
     } catch (err) { return fail(t('prScheduleFailed', { detail: String(err.message || err) })); }
   }
@@ -7964,6 +9240,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
   var prefetchedListError = null;
   var settingsAppliedBefore = card.settingsApplied;
   var publishedHereBefore = card.publishedHere;
+  var publishFixAuthBefore = card.publishFixAuth;
   var publishPendingBefore = Boolean(card.publishPending);
   var readyFollowPendingBefore = Boolean(card.readyFollowPending);
   var readyAfterPublish = updating && prFresh && wasDraft &&
@@ -8005,6 +9282,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
     delete card.publishGoalActive;
     card.settingsApplied = true;
     card.publishedHere = true;
+    card.publishFixAuth = true;
     var wantsAutoFollow = !legacyFollow && effPublish.autoFollow && !wasPendingStop && canAutoFollowPublishedPr(card);
     var followPlan = wantsAutoFollow && publishIntent ? await planPublishedPrFollow(card, settings, goalActiveForPublish) : {};
     var decoupleReason = followPlan.reason;
@@ -8014,8 +9292,15 @@ async function prCardTool(args, callId, fromLegacyStop) {
     // 命中独立任务解耦（设置开启 / 活跃 Goal / 同会话已挂其它活跃 PR 跟进）时：
     // 不给来源会话改名，直接经 schedule_create({ dedicatedSession }) 原子建独立任务并绑定调度；
     // 旧宿主不支持 dedicatedSession 时平滑回落到 follow_handoff + todo。
-    if (!decoupleReason && effPublish.autoRename && !card.renamed) {
-      todo.push(t('prTodoRename', { title: prTaskTitle(card) }));
+    // 当前任务已被用户打过标签（session_context.has_tags === true）时同样跳过自动改名；
+    // 旧宿主未透出布尔值 has_tags 时，在 todo 中提醒 Agent 先查 get_task_tags 兜底。
+    var hasTagsForPublish = Boolean(a.session_context && a.session_context.has_tags === true);
+    if (!decoupleReason && !hasTagsForPublish && effPublish.autoRename && !card.renamed) {
+      var renameTodo = t('prTodoRename', { title: prTaskTitle(card) });
+      if (!(a.session_context && typeof a.session_context.has_tags === 'boolean')) {
+        renameTodo += t('prTodoRenameTagGuard');
+      }
+      todo.push(renameTodo);
     }
     if (wantsAutoFollow) {
       if (decoupleReason) {
@@ -8079,6 +9364,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
           : undefined);
       if (syncResult && syncResult.otherOwner) {
         if (publishedHereBefore === undefined) delete card.publishedHere; else card.publishedHere = publishedHereBefore;
+        if (publishFixAuthBefore === undefined) delete card.publishFixAuth; else card.publishFixAuth = publishFixAuthBefore;
         return prOtherTask(syncResult.otherOwner, callId, sessionId, updating ? card : null, a.to_latest === true, stateOp, status);
       }
       if (syncResult && syncResult.dedicatedUnsupported && decoupleFallbackPlan) {
@@ -8097,18 +9383,25 @@ async function prCardTool(args, callId, fromLegacyStop) {
       Array.isArray(prefetchedPrRows) ? { settings: settings, rows: prefetchedPrRows } : { settings: settings });
     if (openLiveOwner) {
       if (publishedHereBefore === undefined) delete card.publishedHere; else card.publishedHere = publishedHereBefore;
+      if (publishFixAuthBefore === undefined) delete card.publishFixAuth; else card.publishFixAuth = publishFixAuthBefore;
       return prOtherTask(openLiveOwner, callId, sessionId, updating ? card : null, a.to_latest === true, stateOp, status);
     }
   }
   if (card.stage !== 'open') card.followNotice = null;
-  // 发布前选择开启自动合并时，验证跟进已启动后再写入授权。
+  // 发布前选择开启自动合并时，验证跟进已启动并经实时策略核验后再写入授权。
   if (card.pr && card.overrides && card.overrides.autoMerge && hasCardScheduler()) {
     var pendingAm = card.overrides.autoMerge;
     if (pendingAm.pendingPublish === true && pendingAm.enabled === true &&
+        status && !status.err && !status.authStale && status.pr && needsFreshPublishPolicy &&
+        authCacheGen === status.authGen &&
         card.stage === 'open' && !card.pr.draft && (card.pr.mergeEligible === true || card.pr.merge) && card.pr.base) {
-      if (await verifiedAutoMergeFollow(card)) {
-        var promoteActor = (card.pr && card.pr.mergeActorLogin) || pendingAm.actor || await fetchViewerLogin().catch(function () { return null; });
-        if (promoteActor) {
+      if (await verifiedAutoMergeFollow(card) && authCacheGen === status.authGen) {
+        var promoteActor = card.pr && card.pr.mergeActorLogin;
+        if (!promoteActor) {
+          var promoteFallback = await fetchViewerLoginWithGen().catch(function () { return null; });
+          if (promoteFallback && authCacheGen === promoteFallback.authGen) promoteActor = promoteFallback.login;
+        }
+        if (promoteActor && authCacheGen === status.authGen) {
           var promoteAuthAt = Number(pendingAm.authorizedAt) || Date.now();
           var promoteMethod = card.pr.merge && card.pr.merge.method && card.pr.merge.method !== 'merge_queue' ? card.pr.merge.method : undefined;
           var promoteRes = await syncCardAutoMergePolicy({
@@ -8117,7 +9410,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
           });
           if (promoteRes.ok) {
             var promotedEntry = {
-              enabled: true, actor: promoteActor, base: card.pr.base, repo: card.repo.toLowerCase(),
+              enabled: true, readyAction: 'merge', actor: promoteActor, base: card.pr.base, repo: card.repo.toLowerCase(),
               ...(promoteMethod ? { method: promoteMethod } : {}), authorizedAt: promoteAuthAt,
             };
             card.autoMerge = promotedEntry;
@@ -8143,6 +9436,9 @@ async function prCardTool(args, callId, fromLegacyStop) {
     adoptedFromProxy.following = false;
     adoptedFromProxy.managedFollow = false;
     adoptedFromProxy.scheduleStatus = null;
+    adoptedFromProxy.pending = null;
+    delete adoptedFromProxy.claimedAt;
+    delete adoptedFromProxy.claimKind;
     adoptedFromProxy.manualStop = false;
     delete adoptedFromProxy.manualStopOpen;
     delete adoptedFromProxy.scheduleDefaults;
@@ -8180,9 +9476,11 @@ async function prCardTool(args, callId, fromLegacyStop) {
       else delete card.publishPending;
     }
     var publishedHereChanged = card.publishedHere !== publishedHereBefore;
-    if (card.settingsApplied !== settingsAppliedBefore || publishedHereChanged || publishPendingRestored || released || readyRestored) {
+    var publishFixAuthChanged = card.publishFixAuth !== publishFixAuthBefore;
+    if (card.settingsApplied !== settingsAppliedBefore || publishedHereChanged || publishFixAuthChanged || publishPendingRestored || released || readyRestored) {
       card.settingsApplied = settingsAppliedBefore;
       if (publishedHereBefore === undefined) delete card.publishedHere; else card.publishedHere = publishedHereBefore;
+      if (publishFixAuthBefore === undefined) delete card.publishFixAuth; else card.publishFixAuth = publishFixAuthBefore;
       await savePrCardRetry(card);
     }
     return fail(t('prCardNotDelivered'));
@@ -8231,6 +9529,21 @@ async function prCardTool(args, callId, fromLegacyStop) {
     result.next = t('prNextApply');
   } else if (card.stage === 'unverified') {
     result.next = t('prNextUnverified');
+  } else if (confirmHandoff && card.stage === 'open' && !card.pr.draft && !card.scheduleId &&
+      (!card.scheduleError || card.scheduleErrorSource === 'handoff-trigger')) {
+    result.next = card.scheduleError ? t('prNextFollowTrigger') : t('prNextFollowMissing');
+    // Use the same command builder as native creation. The rule-aware version
+    // takes the saved preset as its third argument (default has no flag).
+    try {
+      var setupEnv = await cardFollowSkillEnv();
+      var setupUrl = followUrl(card);
+      result.follow_schedule_setup = {
+        preRunHook: { command: cardFollowCommand(setupEnv.dir, setupUrl, card.followRule), timeoutMs: 180000 },
+        prTrigger: { url: setupUrl, change: 'any' },
+      };
+    } catch (_) {} // The bundled workflow still describes how to locate the launcher.
+  } else if (confirmHandoff && card.scheduleError) {
+    result.next = card.scheduleError;
   } else if (!result.follow_state && prClaimWaiting(card)) {
     // Say plainly that the claim is not a running follow-up, and what finishes it.
     result.next = t('prNextClaimed', prClaimMinutes());
@@ -8273,14 +9586,14 @@ async function handOffPr(card, action, settings, msg, taskUrl) {
   else if (action === 'pr:resume') text = t('prClickResume', { url: url, id: card.scheduleId || '' });
   else if (action === 'pr:open-task') text = t('prClickOpenTask', { url: taskUrl });
   else text = t('prClickStop', { url: url });
+  var eff = effectivePrSettings(card, settings);
   var event = { card_id: card.id, action: action.slice(3), repo: card.repo };
-  if (action !== 'pr:open-task') event.settings = prSettingsForAgent(settings, settings.autoFollow && action === 'pr:publish');
+  if (action !== 'pr:open-task') event.settings = prSettingsForAgent(eff, eff.autoFollow && action === 'pr:publish');
   if (action === 'pr:publish' || action === 'pr:draft' || action === 'pr:follow') {
     event.follow_workflow = prFollowWorkflow();
   }
   if (action === 'pr:open-task') event.task_url = taskUrl;
   if (action === 'pr:resume' && card.scheduleId) event.schedule_id = card.scheduleId;
-  var eff = effectivePrSettings(card, settings);
   if (card.pr) {
     event.pr_number = card.pr.number;
     event.pr_url = url;
@@ -8292,7 +9605,6 @@ async function handOffPr(card, action, settings, msg, taskUrl) {
   } else {
     event.head = card.head;
     if (card.base) event.base = card.base;
-    event.settings = prSettingsForAgent(eff, eff.autoFollow && action === 'pr:publish');
   }
   var r;
   try {
@@ -8454,7 +9766,7 @@ async function notifyPrCardUnavailable(msg, status) {
 }
 
 var PR_BOOL_SETTING_KEY_SET = { autoRename: 1, autoFollow: 1, autoArchive: 1, independentFollow: 1 };
-var PR_RESETTABLE_KEYS = { autoMerge: 1, autoFollow: 1, independentFollow: 1, autoRename: 1, autoArchive: 1, followModel: 1 };
+var PR_RESETTABLE_KEYS = { readyAction: 1, autoMerge: 1, autoFollow: 1, independentFollow: 1, autoRename: 1, autoArchive: 1, followModel: 1 };
 
 async function applyScopedBoolSetting(card, settings, scope, key, value) {
   var nextVal = Boolean(value);
@@ -8494,38 +9806,90 @@ async function applyScopedModelTask(card, settings, scope) {
   return savedGlobal;
 }
 
-async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts) {
+function restoreGlobalReadyPolicy(prevSettings) {
+  if (isGlobalAutoMergeEnabled(prevSettings)) {
+    return syncCardAutoMergePolicy({
+      op: 'set-global',
+      actor: prevSettings.autoMergeGlobal.actor,
+      authorizedAt: Number(prevSettings.autoMergeGlobal.authorizedAt) || Date.now(),
+    });
+  }
+  if (prevSettings && prevSettings.readyAction === 'silent') {
+    return syncCardAutoMergePolicy({ op: 'silent-global', authorizedAt: Date.now() });
+  }
+  return syncCardAutoMergePolicy({ op: 'clear-global' });
+}
+
+function restoreRepoReadyPolicy(repo, prevSettings) {
+  var rk = String(repo || '').toLowerCase();
+  var prevEntry = prevSettings && prevSettings.repoOverrides && prevSettings.repoOverrides[rk] && prevSettings.repoOverrides[rk].autoMerge;
+  var prevAction = prRepoEntryReadyAction(prevEntry);
+  if (prevAction === 'merge' && prevEntry && prevEntry.actor) {
+    return syncCardAutoMergePolicy({
+      op: 'set-repo',
+      repo: repo,
+      actor: prevEntry.actor,
+      authorizedAt: Number(prevEntry.authorizedAt) || Date.now(),
+    });
+  }
+  if (prevAction === 'silent') {
+    return syncCardAutoMergePolicy({ op: 'silent-repo', repo: repo, authorizedAt: Number(prevEntry.updatedAt || prevEntry.authorizedAt) || Date.now() });
+  }
+  if (prevAction === 'notify') {
+    return syncCardAutoMergePolicy({ op: 'deny-repo', repo: repo, authorizedAt: Number(prevEntry.updatedAt || prevEntry.authorizedAt) || Date.now() });
+  }
+  return syncCardAutoMergePolicy({ op: 'clear-repo', repo: repo });
+}
+
+async function applyScopedReadyAction(card, settings, scope, targetVal, msg, opts) {
   var o = opts || {};
+  var targetAction = prReadyActionFrom(targetVal === true ? 'merge' : targetVal === false ? 'notify' : targetVal);
   if (!msg || !msg.userActionToken || !hasCardScheduler()) {
     card.note = t('prAutoMergeFailed');
     return { settings: settings, ok: false };
   }
+  if (settings && settings.unreadable) {
+    card.note = t('prSettingsReadFailed');
+    return { settings: settings, ok: false };
+  }
   if (scope === 'global') {
-    if (!targetVal) {
-      var clearGlobalRes = await syncCardAutoMergePolicy({ op: 'clear-global' });
-      if (!clearGlobalRes.ok) {
+    var curGlobal = prGlobalReadyAction(settings);
+    if (targetAction === 'notify' || targetAction === 'silent') {
+      card.confirmGlobalAutoMerge = false;
+      if (curGlobal === targetAction) return { settings: settings, ok: true };
+      var gSyncOp = targetAction === 'silent' ? { op: 'silent-global', authorizedAt: Date.now() } : { op: 'clear-global' };
+      var gSyncRes = await syncCardAutoMergePolicy(gSyncOp);
+      if (!gSyncRes.ok) {
         card.note = t('prAutoMergeFailed');
         return { settings: settings, ok: false };
       }
       try {
-        settings = await writePrSettings(function (next) { next.autoMergeGlobal = null; });
-        card.confirmGlobalAutoMerge = false;
+        settings = await writePrSettings(function (next) {
+          next.autoMergeGlobal = null;
+          next.readyAction = targetAction;
+        });
         return { settings: settings, ok: true };
       } catch (e) {
+        await restoreGlobalReadyPolicy(settings).catch(function () {});
         card.note = t('prSettingFailed');
         return { settings: settings, ok: false };
       }
+    }
+    if (curGlobal === 'merge') {
+      card.confirmGlobalAutoMerge = false;
+      return { settings: settings, ok: true };
     }
     if (!o.confirmed) {
       card.confirmGlobalAutoMerge = true;
       return { settings: settings, ok: true };
     }
     card.confirmGlobalAutoMerge = false;
-    var globalActor = (card.pr && card.pr.mergeActorLogin) || await fetchViewerLogin().catch(function () { return null; });
-    if (!globalActor) {
+    var globalResolved = await resolveFreshMergeActor(card);
+    if (!globalResolved || !globalResolved.actor || authCacheGen !== globalResolved.authGen) {
       card.note = t('prAutoMergeActorUnknown');
       return { settings: settings, ok: false };
     }
+    var globalActor = globalResolved.actor;
     var globalAuthAt = Date.now();
     var setGlobalRes = await syncCardAutoMergePolicy({ op: 'set-global', actor: globalActor, authorizedAt: globalAuthAt });
     if (!setGlobalRes.ok) {
@@ -8534,11 +9898,12 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
     }
     try {
       settings = await writePrSettings(function (next) {
-        next.autoMergeGlobal = { enabled: true, actor: globalActor, authorizedAt: globalAuthAt };
+        next.autoMergeGlobal = { enabled: true, readyAction: 'merge', actor: globalActor, authorizedAt: globalAuthAt };
+        next.readyAction = 'merge';
       });
       return { settings: settings, ok: true };
     } catch (e) {
-      await syncCardAutoMergePolicy({ op: 'clear-global' }).catch(function () {});
+      await restoreGlobalReadyPolicy(settings).catch(function () {});
       card.note = t('prSettingFailed');
       return { settings: settings, ok: false };
     }
@@ -8547,8 +9912,12 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
   if (scope === 'repo') {
     if (!card.repo) return { settings: settings, ok: false };
     var repoKey = String(card.repo).toLowerCase();
-    var globalOn = isGlobalAutoMergeEnabled(settings);
-    if (o.reset || Boolean(targetVal) === globalOn) {
+    var globalAction = prGlobalReadyAction(settings);
+    var curRepo = resolvePrSetting(card, settings, 'repo', 'readyAction');
+    if (o.reset || targetAction === globalAction) {
+      if (!o.reset && !curRepo.overridden && curRepo.value === targetAction) {
+        return { settings: settings, ok: true };
+      }
       var clearRepoRes = await syncCardAutoMergePolicy({ op: 'clear-repo', repo: card.repo });
       if (!clearRepoRes.ok) {
         card.note = t('prAutoMergeFailed');
@@ -8563,14 +9932,19 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
         });
         return { settings: settings, ok: true };
       } catch (e) {
+        await restoreRepoReadyPolicy(card.repo, settings).catch(function () {});
         card.note = t('prSettingFailed');
         return { settings: settings, ok: false };
       }
     }
-    if (!targetVal) {
-      var denyRepoAt = Date.now();
-      var denyRepoRes = await syncCardAutoMergePolicy({ op: 'deny-repo', repo: card.repo, authorizedAt: denyRepoAt });
-      if (!denyRepoRes.ok) {
+    if (curRepo.overridden && curRepo.value === targetAction) {
+      return { settings: settings, ok: true };
+    }
+    if (targetAction === 'notify' || targetAction === 'silent') {
+      var repoOffAt = Date.now();
+      var repoOffOp = targetAction === 'silent' ? 'silent-repo' : 'deny-repo';
+      var repoOffRes = await syncCardAutoMergePolicy({ op: repoOffOp, repo: card.repo, authorizedAt: repoOffAt });
+      if (!repoOffRes.ok) {
         card.note = t('prAutoMergeFailed');
         return { settings: settings, ok: false };
       }
@@ -8578,20 +9952,21 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
         settings = await writePrSettings(function (next) {
           next.repoOverrides = next.repoOverrides || {};
           next.repoOverrides[repoKey] = next.repoOverrides[repoKey] || {};
-          next.repoOverrides[repoKey].autoMerge = { enabled: false, authorizedAt: denyRepoAt };
+          next.repoOverrides[repoKey].autoMerge = { enabled: false, readyAction: targetAction, authorizedAt: repoOffAt, updatedAt: repoOffAt };
         });
         return { settings: settings, ok: true };
       } catch (e) {
-        await syncCardAutoMergePolicy({ op: 'clear-repo', repo: card.repo }).catch(function () {});
+        await restoreRepoReadyPolicy(card.repo, settings).catch(function () {});
         card.note = t('prSettingFailed');
         return { settings: settings, ok: false };
       }
     }
-    var repoActor = (card.pr && card.pr.mergeActorLogin) || await fetchViewerLogin().catch(function () { return null; });
-    if (!repoActor) {
+    var repoResolved = await resolveFreshMergeActor(card);
+    if (!repoResolved || !repoResolved.actor || authCacheGen !== repoResolved.authGen) {
       card.note = t('prAutoMergeActorUnknown');
       return { settings: settings, ok: false };
     }
+    var repoActor = repoResolved.actor;
     var repoAuthAt = Date.now();
     var setRepoRes = await syncCardAutoMergePolicy({
       op: 'set-repo', repo: card.repo, actor: repoActor, authorizedAt: repoAuthAt,
@@ -8604,20 +9979,21 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
       settings = await writePrSettings(function (next) {
         next.repoOverrides = next.repoOverrides || {};
         next.repoOverrides[repoKey] = next.repoOverrides[repoKey] || {};
-        next.repoOverrides[repoKey].autoMerge = { enabled: true, actor: repoActor, authorizedAt: repoAuthAt };
+        next.repoOverrides[repoKey].autoMerge = { enabled: true, readyAction: 'merge', actor: repoActor, authorizedAt: repoAuthAt };
       });
       return { settings: settings, ok: true };
     } catch (e) {
-      await syncCardAutoMergePolicy({ op: 'clear-repo', repo: card.repo }).catch(function () {});
+      await restoreRepoReadyPolicy(card.repo, settings).catch(function () {});
       card.note = t('prSettingFailed');
       return { settings: settings, ok: false };
     }
   }
 
   // scope === 'pr'
-  var parentOn = resolvePrSetting(card, settings, 'repo', 'autoMerge').value;
+  var parentAction = resolvePrSetting(card, settings, 'repo', 'readyAction').value;
+  var curPr = resolvePrSetting(card, settings, 'pr', 'readyAction');
   if (card.stage === 'ask') {
-    if (o.reset || Boolean(targetVal) === parentOn) {
+    if (o.reset || targetAction === parentAction) {
       if (card.overrides) {
         delete card.overrides.autoMerge;
         cleanPrCardOverrides(card);
@@ -8625,24 +10001,28 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
       delete card.autoMerge;
       return { settings: settings, ok: true };
     }
-    if (!targetVal) {
+    if (targetAction === 'notify' || targetAction === 'silent') {
       card.overrides = card.overrides || {};
-      card.overrides.autoMerge = { enabled: false, pendingSync: true, authorizedAt: Date.now() };
+      card.overrides.autoMerge = { enabled: false, readyAction: targetAction, pendingSync: true, authorizedAt: Date.now() };
       delete card.autoMerge;
       return { settings: settings, ok: true };
     }
-    var askActor = await fetchViewerLogin().catch(function () { return null; });
-    if (!askActor) {
+    var askResolved = await fetchViewerLoginWithGen().catch(function () { return null; });
+    if (!askResolved || !askResolved.login || authCacheGen !== askResolved.authGen) {
       card.note = t('prAutoMergeActorUnknown');
       return { settings: settings, ok: false };
     }
+    var askActor = askResolved.login;
     card.overrides = card.overrides || {};
-    card.overrides.autoMerge = { enabled: true, pendingPublish: true, actor: askActor, authorizedAt: Date.now() };
+    card.overrides.autoMerge = { enabled: true, readyAction: 'merge', pendingPublish: true, actor: askActor, authorizedAt: Date.now() };
     return { settings: settings, ok: true };
   }
 
   if (!card.pr) return { settings: settings, ok: false };
-  if (o.reset || (card.stage === 'open' || card.stage === 'unverified') && Boolean(targetVal) === parentOn) {
+  if (o.reset || (card.stage === 'open' || card.stage === 'unverified') && targetAction === parentAction) {
+    if (!o.reset && !curPr.overridden && curPr.value === targetAction) {
+      return { settings: settings, ok: true };
+    }
     var clearPrRes = await syncCardAutoMergePolicy({ op: 'clear-pr', repo: card.repo, number: card.pr.number });
     if (!clearPrRes.ok) {
       card.note = t('prAutoMergeFailed');
@@ -8656,20 +10036,27 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
     return { settings: settings, ok: true };
   }
   if (card.stage !== 'open' && card.stage !== 'unverified') return { settings: settings, ok: false };
-  if (!targetVal) {
-    var denyPrAt = Date.now();
-    var denyPrRes = await syncCardAutoMergePolicy({ op: 'deny-pr', repo: card.repo, number: card.pr.number, authorizedAt: denyPrAt });
-    if (!denyPrRes.ok) {
+  if (targetAction === 'notify' || targetAction === 'silent') {
+    if (curPr.overridden && curPr.value === targetAction) {
+      return { settings: settings, ok: true };
+    }
+    var prOffAt = Date.now();
+    var prOffOp = targetAction === 'silent' ? 'silent-pr' : 'deny-pr';
+    var prOffRes = await syncCardAutoMergePolicy({ op: prOffOp, repo: card.repo, number: card.pr.number, authorizedAt: prOffAt });
+    if (!prOffRes.ok) {
       card.note = t('prAutoMergeFailed');
       return { settings: settings, ok: false };
     }
     delete card.autoMerge;
     card.overrides = card.overrides || {};
-    card.overrides.autoMerge = { enabled: false, authorizedAt: denyPrAt };
+    card.overrides.autoMerge = { enabled: false, readyAction: targetAction, authorizedAt: prOffAt };
     return { settings: settings, ok: true };
   }
   if (card.stage !== 'open') return { settings: settings, ok: false };
-  // 本 PR 开启全绿后自动合并:若尚未跟进且本卡可原生拉起/恢复跟进,自动联动开启。
+  if (!o.noAutoStartFollow && curPr.overridden && curPr.value === 'merge' && isCardAutoMergeEnabled(card)) {
+    return { settings: settings, ok: true };
+  }
+  // 本 PR 设为可合并时自动合并:若尚未跟进且本卡可原生拉起/恢复跟进,自动联动开启。
   if (!o.noAutoStartFollow && !prAutoMergeHasFollow(card) && !card.pr.draft &&
       card.publishedHere && !card.pending && !card.scheduleAction && !boundFollowUnverified(card) && !settings.unreadable) {
     if (canResumePrFollow(card)) {
@@ -8715,9 +10102,17 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
     card.note = t('prAutoMergeNeedsFollow');
     return { settings: settings, ok: false };
   }
-  await readPrMergeStatus(card);
-  var prActor = (card.pr && card.pr.mergeActorLogin) || await fetchViewerLogin().catch(function () { return null; });
-  if (card.stage !== 'open' || card.pr.draft || !(card.pr.mergeEligible === true || card.pr.merge) || !prActor || !card.pr.base) {
+  var prMergeCheck = await readPrMergeStatus(card);
+  if (prMergeCheck.authStale || authCacheGen !== prMergeCheck.authGen) {
+    card.note = t('prAutoMergeActorUnknown');
+    return { settings: settings, ok: false };
+  }
+  var prActor = card.pr && card.pr.mergeActorLogin;
+  if (!prActor) {
+    var prFallback = await fetchViewerLoginWithGen().catch(function () { return null; });
+    if (prFallback && authCacheGen === prFallback.authGen) prActor = prFallback.login;
+  }
+  if (card.stage !== 'open' || card.pr.draft || !(card.pr.mergeEligible === true || card.pr.merge) || !prActor || !card.pr.base || authCacheGen !== prMergeCheck.authGen) {
     card.note = t('prAutoMergeActorUnknown');
     return { settings: settings, ok: false };
   }
@@ -8732,7 +10127,7 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
     return { settings: settings, ok: false };
   }
   var prEntry = {
-    enabled: true, actor: prActor, base: card.pr.base, repo: card.repo.toLowerCase(),
+    enabled: true, readyAction: 'merge', actor: prActor, base: card.pr.base, repo: card.repo.toLowerCase(),
     ...(prMethod ? { method: prMethod } : {}), authorizedAt: prAuthAt,
   };
   card.autoMerge = prEntry;
@@ -8743,8 +10138,8 @@ async function applyScopedAutoMerge(card, settings, scope, targetVal, msg, opts)
 
 async function applyScopedResetKey(card, settings, scope, key, msg) {
   if (scope === 'global' || !PR_RESETTABLE_KEYS[key]) return { settings: settings };
-  if (key === 'autoMerge') {
-    return applyScopedAutoMerge(card, settings, scope, false, msg, { reset: true });
+  if (key === 'readyAction' || key === 'autoMerge') {
+    return applyScopedReadyAction(card, settings, scope, 'notify', msg, { reset: true });
   }
   if (scope === 'pr') {
     if (card.overrides && Object.prototype.hasOwnProperty.call(card.overrides, key)) {
@@ -8776,16 +10171,17 @@ async function applyScopedResetAll(card, settings, scope, msg) {
   if (scope === 'global') return { settings: settings };
   var keys = prScopeKeysForCard(card, scope);
   if (scope === 'pr') {
-    var amOverridden = keys.indexOf('autoMerge') >= 0 && resolvePrSetting(card, settings, 'pr', 'autoMerge').overridden;
-    if (amOverridden) {
-      var amRes = await applyScopedAutoMerge(card, settings, 'pr', false, msg, { reset: true });
-      settings = amRes.settings;
-      if (!amRes.ok) return { settings: settings };
+    var raOverridden = (keys.indexOf('readyAction') >= 0 || keys.indexOf('autoMerge') >= 0) &&
+      resolvePrSetting(card, settings, 'pr', 'readyAction').overridden;
+    if (raOverridden) {
+      var raRes = await applyScopedReadyAction(card, settings, 'pr', 'notify', msg, { reset: true });
+      settings = raRes.settings;
+      if (!raRes.ok) return { settings: settings };
     }
     var hadModel = Boolean(card.overrides && Object.prototype.hasOwnProperty.call(card.overrides, 'followModel') && keys.indexOf('followModel') >= 0);
     if (card.overrides) {
       for (var i = 0; i < keys.length; i++) {
-        if (keys[i] !== 'autoMerge') delete card.overrides[keys[i]];
+        if (keys[i] !== 'readyAction' && keys[i] !== 'autoMerge') delete card.overrides[keys[i]];
       }
       cleanPrCardOverrides(card);
     }
@@ -8796,11 +10192,11 @@ async function applyScopedResetAll(card, settings, scope, msg) {
     var repoKey = String(card.repo).toLowerCase();
     var repoOv = settings.repoOverrides && settings.repoOverrides[repoKey];
     if (!repoOv) return { settings: settings };
-    var hadRepoAm = Boolean(repoOv.autoMerge && typeof repoOv.autoMerge.enabled === 'boolean');
-    if (hadRepoAm) {
-      var repoAmRes = await applyScopedAutoMerge(card, settings, 'repo', false, msg, { reset: true });
-      settings = repoAmRes.settings;
-      if (!repoAmRes.ok) return { settings: settings };
+    var hadRepoRa = Boolean(prRepoEntryReadyAction(repoOv.autoMerge));
+    if (hadRepoRa) {
+      var repoRaRes = await applyScopedReadyAction(card, settings, 'repo', 'notify', msg, { reset: true });
+      settings = repoRaRes.settings;
+      if (!repoRaRes.ok) return { settings: settings };
     }
     var hadRepoModel = Object.prototype.hasOwnProperty.call(repoOv, 'followModel');
     settings = await writePrSettings(function (next) {
@@ -8841,6 +10237,53 @@ async function prCardAction(msg) {
   }
   var candidates = card.repo ? await listPrCardCandidates(card.repo, card.pr && card.pr.number, card.head) : [];
   var active = selectPrCardOwner(candidates, card.id, card.sessionId, false);
+  var reconciledActionPeers = Object.create(null);
+  while (active && active.sessionId && active.sessionId !== card.sessionId &&
+         active.scheduleTargetSessionId !== card.sessionId &&
+         active.scheduleId && !active.scheduleAction && !reconciledActionPeers[active.id]) {
+    reconciledActionPeers[active.id] = true;
+    var actionPeerCheck = await reconcileStalePeerOwner(active, card.sessionId, settings);
+    if (!actionPeerCheck) break;
+    if (actionPeerCheck.kind === 'unverified') {
+      active = actionPeerCheck.owner;
+      break;
+    }
+    if (actionPeerCheck.kind === 'rebound-to-self') {
+      var liveRebound = actionPeerCheck.live;
+      card.scheduleId = liveRebound.id;
+      card.following = liveRebound.status === 'active';
+      card.scheduleStatus = card.following ? null : liveRebound.status;
+      card.followedEver = true;
+      card.managedFollow = Boolean(active.managedFollow);
+      card.manualStop = Boolean(active.manualStop);
+      if (active.scheduleDefaults && !card.scheduleDefaults) card.scheduleDefaults = Object.assign({}, active.scheduleDefaults);
+      if (active.autoMerge && !card.autoMerge) card.autoMerge = Object.assign({}, active.autoMerge);
+      if (active.overrides && !card.overrides) card.overrides = JSON.parse(JSON.stringify(active.overrides));
+      card.pending = null;
+      card.scheduleAction = null;
+      clearCardScheduleError(card);
+      clearLegacyScheduleNotice(card);
+      await reconcileBoundSchedule(card, liveRebound, { verifyHook: true });
+      card.note = deriveCardNote(card);
+      if (await savePrCard(card)) {
+        active.pending = null;
+        delete active.claimedAt;
+        delete active.claimKind;
+        active.legacyHookRepair = null;
+        await reconcileBoundSchedule(active, null);
+        active.note = deriveCardNote(active);
+        if (await savePrCardRetry(active)) {
+          await deliverPrCard(active, settings, null, card);
+        }
+        syncPrRefreshTimer(card);
+        await deliverPrCard(card, settings, null, null);
+        return;
+      }
+      break;
+    }
+    candidates = card.repo ? await listPrCardCandidates(card.repo, card.pr && card.pr.number, card.head) : [];
+    active = selectPrCardOwner(candidates, card.id, card.sessionId, false);
+  }
   if ((!active || !prFollowActive(active)) && card.pr &&
       (action === 'pr:follow' || action === 'pr:open-task' || action === 'pr:ready')) {
     var liveOther = await resolveLiveOtherTaskOwner(card.repo, card.pr.number, card.sessionId, candidates, card, { settings: settings });
@@ -8898,7 +10341,7 @@ async function prCardAction(msg) {
   }
   var hadManualStopNote = !!(showManualScheduleInfo(card) && card.note === manualStopPanelText(card));
   card.note = null;
-  if (action !== 'prset:autoMerge' && action !== 'prset:autoMergeConfirm') {
+  if (action !== 'prset:readyAction:merge' && action !== 'prset:autoMerge' && action !== 'prset:autoMergeConfirm') {
     card.confirmGlobalAutoMerge = false;
   }
   // Any click on a card stuck on an abandoned claim also settles it (the click itself then sees the real state).
@@ -8959,11 +10402,20 @@ async function prCardAction(msg) {
   } else if (action === 'prset:autoMergeCancel') {
     card.confirmGlobalAutoMerge = false;
   } else if (action === 'prset:autoMergeConfirm') {
-    var confirmRes = await applyScopedAutoMerge(card, settings, 'global', true, msg, { confirmed: true });
+    var confirmRes = await applyScopedReadyAction(card, settings, 'global', 'merge', msg, { confirmed: true });
     settings = confirmRes.settings;
+  } else if (action === 'prset:readyAction:merge' || action === 'prset:readyAction:notify' || action === 'prset:readyAction:silent') {
+    var nextReadyAction = action.slice('prset:readyAction:'.length);
+    var raRes = await applyScopedReadyAction(card, settings, scope, nextReadyAction, msg, {});
+    settings = raRes.settings;
+    if (raRes.handedOff) handedOff = true;
+    if (raRes.otherOwner) {
+      await deliverPrCard(card, settings, null, raRes.otherOwner);
+      return;
+    }
   } else if (action === 'prset:autoMerge') {
     var curAm = resolvePrSetting(card, settings, scope, 'autoMerge').value;
-    var amRes = await applyScopedAutoMerge(card, settings, scope, !curAm, msg, {});
+    var amRes = await applyScopedReadyAction(card, settings, scope, !curAm ? 'merge' : 'notify', msg, {});
     settings = amRes.settings;
     if (amRes.handedOff) handedOff = true;
     if (amRes.otherOwner) {
@@ -8972,15 +10424,15 @@ async function prCardAction(msg) {
     }
   } else if (action === 'prset:repo-auto-merge' && card.repo) {
     var legacyRepoCur = resolvePrSetting(card, settings, 'repo', 'autoMerge').value;
-    var legacyRepoRes = await applyScopedAutoMerge(card, settings, 'repo', !legacyRepoCur, msg, {});
+    var legacyRepoRes = await applyScopedReadyAction(card, settings, 'repo', !legacyRepoCur ? 'merge' : 'notify', msg, {});
     settings = legacyRepoRes.settings;
   } else if ((action === 'prset:pr-auto-merge' || action === 'pr:auto-merge-on' || action === 'pr:auto-merge-off') && card.pr && card.stage === 'open') {
     var legacyPrTarget = action === 'pr:auto-merge-on'
-      ? true
+      ? 'merge'
       : action === 'pr:auto-merge-off'
-        ? false
-        : !resolvePrSetting(card, settings, 'pr', 'autoMerge').value;
-    var legacyPrRes = await applyScopedAutoMerge(card, settings, 'pr', legacyPrTarget, msg, {
+        ? 'notify'
+        : (!resolvePrSetting(card, settings, 'pr', 'autoMerge').value ? 'merge' : 'notify');
+    var legacyPrRes = await applyScopedReadyAction(card, settings, 'pr', legacyPrTarget, msg, {
       noAutoStartFollow: action === 'pr:auto-merge-on',
     });
     settings = legacyPrRes.settings;
@@ -9268,9 +10720,15 @@ async function applySettingsPageUpdate(m) {
         var clr = await syncCardAutoMergePolicy({ op: 'clear-repo', repo: repo });
         if (!clr.ok) return { ok: false, message: t('prAutoMergeFailed') };
       }
-      var nextAfterReset = await writePrSettings(function (next) {
-        if (next.repoOverrides) delete next.repoOverrides[rk];
-      });
+      var nextAfterReset;
+      try {
+        nextAfterReset = await writePrSettings(function (next) {
+          if (next.repoOverrides) delete next.repoOverrides[rk];
+        });
+      } catch (e) {
+        if (hadAm) await restoreRepoReadyPolicy(repo, settings).catch(function () {});
+        return { ok: false, message: t('prSettingFailed') };
+      }
       if (hadRepoModelReset) await syncLiveFollowModelSchedules(null, nextAfterReset, { repo: rk });
       return { ok: true, settings: nextAfterReset };
     }
@@ -9278,44 +10736,68 @@ async function applySettingsPageUpdate(m) {
     if (op === 'reset-repo-key') {
       if (!PR_REPO_RE.test(repo) || !PR_RESETTABLE_KEYS[key]) return { ok: false, message: t('prSettingFailed') };
       var rk2 = repo.toLowerCase();
-      if (key === 'autoMerge') {
+      var storageKey = key === 'readyAction' ? 'autoMerge' : key;
+      if (storageKey === 'autoMerge') {
         if (!hasCardScheduler()) return { ok: false, message: t('prAutoMergeFailed') };
         var clrKey = await syncCardAutoMergePolicy({ op: 'clear-repo', repo: repo });
         if (!clrKey.ok) return { ok: false, message: t('prAutoMergeFailed') };
       }
-      var nextAfterKey = await writePrSettings(function (next) {
-        if (next.repoOverrides && next.repoOverrides[rk2]) {
-          delete next.repoOverrides[rk2][key];
-          if (Object.keys(next.repoOverrides[rk2]).length === 0) delete next.repoOverrides[rk2];
-        }
-      });
-      if (key === 'followModel') await syncLiveFollowModelSchedules(null, nextAfterKey, { repo: rk2 });
+      var nextAfterKey;
+      try {
+        nextAfterKey = await writePrSettings(function (next) {
+          if (next.repoOverrides && next.repoOverrides[rk2]) {
+            delete next.repoOverrides[rk2][storageKey];
+            if (Object.keys(next.repoOverrides[rk2]).length === 0) delete next.repoOverrides[rk2];
+          }
+        });
+      } catch (e) {
+        if (storageKey === 'autoMerge') await restoreRepoReadyPolicy(repo, settings).catch(function () {});
+        return { ok: false, message: t('prSettingFailed') };
+      }
+      if (storageKey === 'followModel') await syncLiveFollowModelSchedules(null, nextAfterKey, { repo: rk2 });
       return { ok: true, settings: nextAfterKey };
     }
 
     if (op !== 'set') return { ok: false, message: t('prSettingFailed') };
 
     if (scope === 'global') {
-      if (key === 'autoMerge') {
+      if (key === 'readyAction' || key === 'autoMerge') {
         if (!hasCardScheduler()) return { ok: false, message: t('prAutoMergeFailed') };
-        if (!m.value) {
-          var cg = await syncCardAutoMergePolicy({ op: 'clear-global' });
+        var targetGlobalAction = key === 'autoMerge'
+          ? (m.value ? 'merge' : 'notify')
+          : (typeof m.value === 'string' && PR_READY_ACTIONS[m.value] ? m.value : null);
+        if (!targetGlobalAction) return { ok: false, message: t('prSettingFailed') };
+        if (targetGlobalAction === 'notify' || targetGlobalAction === 'silent') {
+          var gSync = targetGlobalAction === 'silent'
+            ? { op: 'silent-global', authorizedAt: Date.now() }
+            : { op: 'clear-global' };
+          var cg = await syncCardAutoMergePolicy(gSync);
           if (!cg.ok) return { ok: false, message: t('prAutoMergeFailed') };
-          var sgOff = await writePrSettings(function (next) { next.autoMergeGlobal = null; });
-          return { ok: true, settings: sgOff };
+          try {
+            var sgOff = await writePrSettings(function (next) {
+              next.autoMergeGlobal = null;
+              next.readyAction = targetGlobalAction;
+            });
+            return { ok: true, settings: sgOff };
+          } catch (e) {
+            await restoreGlobalReadyPolicy(settings).catch(function () {});
+            return { ok: false, message: t('prSettingFailed') };
+          }
         }
-        var gActor = await fetchViewerLogin().catch(function () { return null; });
-        if (!gActor) return { ok: false, message: t('prAutoMergeActorUnknown') };
+        var gResolved = await fetchViewerLoginWithGen().catch(function () { return null; });
+        if (!gResolved || !gResolved.login || authCacheGen !== gResolved.authGen) return { ok: false, message: t('prAutoMergeActorUnknown') };
+        var gActor = gResolved.login;
         var gAt = Date.now();
         var sgRes = await syncCardAutoMergePolicy({ op: 'set-global', actor: gActor, authorizedAt: gAt });
         if (!sgRes.ok) return { ok: false, message: t('prAutoMergeFailed') };
         try {
           var sgOn = await writePrSettings(function (next) {
-            next.autoMergeGlobal = { enabled: true, actor: gActor, authorizedAt: gAt };
+            next.autoMergeGlobal = { enabled: true, readyAction: 'merge', actor: gActor, authorizedAt: gAt };
+            next.readyAction = 'merge';
           });
           return { ok: true, settings: sgOn };
         } catch (e) {
-          await syncCardAutoMergePolicy({ op: 'clear-global' }).catch(function () {});
+          await restoreGlobalReadyPolicy(settings).catch(function () {});
           return { ok: false, message: t('prSettingFailed') };
         }
       }
@@ -9337,38 +10819,49 @@ async function applySettingsPageUpdate(m) {
     if (scope === 'repo') {
       if (!PR_REPO_RE.test(repo)) return { ok: false, message: t('prNeedRepo') };
       var rKey = repo.toLowerCase();
-      if (key === 'autoMerge') {
+      if (key === 'readyAction' || key === 'autoMerge') {
         if (!hasCardScheduler()) return { ok: false, message: t('prAutoMergeFailed') };
-        var gOn = isGlobalAutoMergeEnabled(settings);
-        if (Boolean(m.value) === gOn) {
+        var targetRepoAction = key === 'autoMerge'
+          ? (m.value ? 'merge' : 'notify')
+          : (typeof m.value === 'string' && PR_READY_ACTIONS[m.value] ? m.value : null);
+        if (!targetRepoAction) return { ok: false, message: t('prSettingFailed') };
+        var gAction = prGlobalReadyAction(settings);
+        if (targetRepoAction === gAction) {
           var cr = await syncCardAutoMergePolicy({ op: 'clear-repo', repo: repo });
           if (!cr.ok) return { ok: false, message: t('prAutoMergeFailed') };
-          var srClr = await writePrSettings(function (next) {
-            if (next.repoOverrides && next.repoOverrides[rKey]) {
-              delete next.repoOverrides[rKey].autoMerge;
-              if (Object.keys(next.repoOverrides[rKey]).length === 0) delete next.repoOverrides[rKey];
-            }
-          });
-          return { ok: true, settings: srClr };
+          try {
+            var srClr = await writePrSettings(function (next) {
+              if (next.repoOverrides && next.repoOverrides[rKey]) {
+                delete next.repoOverrides[rKey].autoMerge;
+                if (Object.keys(next.repoOverrides[rKey]).length === 0) delete next.repoOverrides[rKey];
+              }
+            });
+            return { ok: true, settings: srClr };
+          } catch (e) {
+            await restoreRepoReadyPolicy(repo, settings).catch(function () {});
+            return { ok: false, message: t('prSettingFailed') };
+          }
         }
-        if (!m.value) {
+        if (targetRepoAction === 'notify' || targetRepoAction === 'silent') {
           var drAt = Date.now();
-          var dr = await syncCardAutoMergePolicy({ op: 'deny-repo', repo: repo, authorizedAt: drAt });
+          var drOp = targetRepoAction === 'silent' ? 'silent-repo' : 'deny-repo';
+          var dr = await syncCardAutoMergePolicy({ op: drOp, repo: repo, authorizedAt: drAt });
           if (!dr.ok) return { ok: false, message: t('prAutoMergeFailed') };
           try {
             var srDeny = await writePrSettings(function (next) {
               next.repoOverrides = next.repoOverrides || {};
               next.repoOverrides[rKey] = next.repoOverrides[rKey] || {};
-              next.repoOverrides[rKey].autoMerge = { enabled: false, authorizedAt: drAt };
+              next.repoOverrides[rKey].autoMerge = { enabled: false, readyAction: targetRepoAction, authorizedAt: drAt, updatedAt: drAt };
             });
             return { ok: true, settings: srDeny };
           } catch (e) {
-            await syncCardAutoMergePolicy({ op: 'clear-repo', repo: repo }).catch(function () {});
+            await restoreRepoReadyPolicy(repo, settings).catch(function () {});
             return { ok: false, message: t('prSettingFailed') };
           }
         }
-        var rActor = await fetchViewerLogin().catch(function () { return null; });
-        if (!rActor) return { ok: false, message: t('prAutoMergeActorUnknown') };
+        var rResolved = await fetchViewerLoginWithGen().catch(function () { return null; });
+        if (!rResolved || !rResolved.login || authCacheGen !== rResolved.authGen) return { ok: false, message: t('prAutoMergeActorUnknown') };
+        var rActor = rResolved.login;
         var rAt = Date.now();
         var srRes = await syncCardAutoMergePolicy({ op: 'set-repo', repo: repo, actor: rActor, authorizedAt: rAt });
         if (!srRes.ok) return { ok: false, message: t('prAutoMergeFailed') };
@@ -9376,11 +10869,11 @@ async function applySettingsPageUpdate(m) {
           var srOn = await writePrSettings(function (next) {
             next.repoOverrides = next.repoOverrides || {};
             next.repoOverrides[rKey] = next.repoOverrides[rKey] || {};
-            next.repoOverrides[rKey].autoMerge = { enabled: true, actor: rActor, authorizedAt: rAt };
+            next.repoOverrides[rKey].autoMerge = { enabled: true, readyAction: 'merge', actor: rActor, authorizedAt: rAt };
           });
           return { ok: true, settings: srOn };
         } catch (e) {
-          await syncCardAutoMergePolicy({ op: 'clear-repo', repo: repo }).catch(function () {});
+          await restoreRepoReadyPolicy(repo, settings).catch(function () {});
           return { ok: false, message: t('prSettingFailed') };
         }
       }
@@ -9457,6 +10950,143 @@ async function pickSettingsPageFollowModel(m) {
   });
 }
 
+async function applyActionsSettingsPageUpdate(m) {
+  return enqueueActions(async function () {
+    await ensureLocale();
+    var op = m.op;
+    var scope = m.scope === 'repo' ? 'repo' : 'global';
+    var repo = typeof m.repo === 'string' ? m.repo.trim() : '';
+    var key = typeof m.key === 'string' ? m.key : '';
+    var settings = await readActionsSettings();
+    if (settings.unreadable) return { ok: false, message: t('actionsSettingsReadFailed') };
+
+    if (op === 'reset-repo') {
+      if (!PR_REPO_RE.test(repo)) return { ok: false, message: t('prNeedRepo') };
+      var rrKey = repo.toLowerCase();
+      var savedReset = await writeActionsSettings(function (next) {
+        if (next.repoOverrides) delete next.repoOverrides[rrKey];
+      });
+      await syncLiveActionsModelSchedules(null, savedReset, { repo: rrKey });
+      return { ok: true, settings: savedReset };
+    }
+
+    if (op === 'reset-repo-key') {
+      if (!PR_REPO_RE.test(repo)) return { ok: false, message: t('prNeedRepo') };
+      if (ACTIONS_SETTING_KEYS.indexOf(key) < 0) return { ok: false, message: t('prSettingFailed') };
+      var rkKey = repo.toLowerCase();
+      var savedRk = await writeActionsSettings(function (next) {
+        if (next.repoOverrides && next.repoOverrides[rkKey]) {
+          delete next.repoOverrides[rkKey][key];
+          if (Object.keys(next.repoOverrides[rkKey]).length === 0) delete next.repoOverrides[rkKey];
+        }
+      });
+      if (key === 'notifyModel') await syncLiveActionsModelSchedules(null, savedRk, { repo: rkKey });
+      return { ok: true, settings: savedRk };
+    }
+
+    if (op !== 'set') return { ok: false, message: t('prSettingFailed') };
+
+    if (scope === 'global') {
+      if (key === 'cardEnabled' || key === 'autoNotify') {
+        var savedGb = await writeActionsSettings(function (next) { next[key] = Boolean(m.value); });
+        return { ok: true, settings: savedGb };
+      }
+      if (key === 'notifyRule') {
+        if (typeof m.value !== 'string' || !ACTIONS_NOTIFY_RULES[m.value]) return { ok: false, message: t('prSettingFailed') };
+        var savedGr = await writeActionsSettings(function (next) { next.notifyRule = m.value; });
+        return { ok: true, settings: savedGr };
+      }
+      if (key === 'notifyModel') {
+        var gm = m.value === null ? null : (prFollowModelFrom(m.value) || await resolveFollowModelValue(m.value));
+        if (m.value !== null && !gm) return { ok: false, message: t('prSettingFailed') };
+        var savedGm = await writeActionsSettings(function (next) {
+          next.notifyModel = gm;
+          if (gm) next.lastNotifyModel = gm;
+        });
+        await syncLiveActionsModelSchedules(null, savedGm);
+        return { ok: true, settings: savedGm };
+      }
+      return { ok: false, message: t('prSettingFailed') };
+    }
+
+    if (scope === 'repo') {
+      if (!PR_REPO_RE.test(repo)) return { ok: false, message: t('prNeedRepo') };
+      var rKey = repo.toLowerCase();
+      if (key === 'cardEnabled' || key === 'autoNotify') {
+        var savedRb = await writeActionsSettings(function (next) {
+          setActionsRepoOverrideKey(next, rKey, key, Boolean(m.value));
+        });
+        return { ok: true, settings: savedRb };
+      }
+      if (key === 'notifyRule') {
+        if (typeof m.value !== 'string' || !ACTIONS_NOTIFY_RULES[m.value]) return { ok: false, message: t('prSettingFailed') };
+        var savedRr = await writeActionsSettings(function (next) {
+          setActionsRepoOverrideKey(next, rKey, 'notifyRule', m.value);
+        });
+        return { ok: true, settings: savedRr };
+      }
+      if (key === 'notifyModel') {
+        var rm = m.value === null ? null : (prFollowModelFrom(m.value) || await resolveFollowModelValue(m.value));
+        if (m.value !== null && !rm) return { ok: false, message: t('prSettingFailed') };
+        var savedRm = await writeActionsSettings(function (next) {
+          setActionsRepoOverrideKey(next, rKey, 'notifyModel', rm);
+          if (rm) next.lastNotifyModel = rm;
+        });
+        await syncLiveActionsModelSchedules(null, savedRm, { repo: rKey });
+        return { ok: true, settings: savedRm };
+      }
+      return { ok: false, message: t('prSettingFailed') };
+    }
+
+    return { ok: false, message: t('prSettingFailed') };
+  });
+}
+
+async function pickActionsSettingsPageModel(m) {
+  await ensureLocale();
+  var scope = m.scope === 'repo' ? 'repo' : 'global';
+  var repo = typeof m.repo === 'string' ? m.repo.trim() : '';
+  if (scope === 'repo' && !PR_REPO_RE.test(repo)) return { ok: false, message: t('prNeedRepo') };
+  if (typeof cindy.pickModel !== 'function') {
+    return { ok: false, message: t('prFollowModelFailed', { detail: 'UNAVAILABLE' }) };
+  }
+  var initialParsed = m.initial ? prFollowModelFrom({ route: m.initial }) : null;
+  var initial = initialParsed ? initialParsed.route : null;
+  if (!initial) {
+    var currentSettings = await readActionsSettings();
+    if (!currentSettings.unreadable) {
+      var currentModel = resolveActionsSetting(scope === 'repo' ? repo : '', currentSettings, scope, 'notifyModel').value;
+      initial = currentModel && currentModel.route ? currentModel.route : null;
+    }
+  }
+  var mobilePageId = typeof m.mobilePageId === 'string' && m.mobilePageId ? m.mobilePageId : '';
+  var reqOpts = Object.assign(
+    { allowRemote: true },
+    initial ? { initial: initial } : {},
+    mobilePageId ? { mobilePageId: mobilePageId } : {}
+  );
+  var picked = await cindy.pickModel(reqOpts);
+  if (picked && !picked.ok && picked.errorCode === 'INVALID_REQUEST' && !(initial && initial.agentDeviceId)) {
+    var legacyOpts = Object.assign(
+      initial ? { initial: initial } : {},
+      mobilePageId ? { mobilePageId: mobilePageId } : {}
+    );
+    picked = await cindy.pickModel(legacyOpts);
+  }
+  if (!picked || picked.ok !== true) {
+    if (picked && picked.errorCode === 'CANCELLED') return { ok: true, cancelled: true };
+    var detail = String((picked && (picked.message || picked.errorCode)) || 'UNAVAILABLE').slice(0, 120);
+    return { ok: false, message: t('prFollowModelFailed', { detail: detail }) };
+  }
+  return applyActionsSettingsPageUpdate({
+    op: 'set',
+    scope: scope,
+    repo: repo,
+    key: 'notifyModel',
+    value: picked.cleared === true ? null : picked.route,
+  });
+}
+
 /* ── 设置页测试连接(BroadcastChannel;settings.js 先 /wake 再广播) ── */
 
 var bc = new BroadcastChannel('cindy-github');
@@ -9464,6 +11094,10 @@ var seenTestReqs = {};
 
 bc.onmessage = function (ev) {
   var m = ev && ev.data;
+  if (m && m.type === 'auth-changed') {
+    invalidateAuthCaches();
+    return;
+  }
   if (m && m.type === 'pr-settings-ping') {
     bc.postMessage({ type: 'pr-settings-ready', reqId: m.reqId });
     return;
@@ -9505,6 +11139,35 @@ bc.onmessage = function (ev) {
     });
     return;
   }
+  if (m && m.type === 'actions-settings-update' && m.reqId) {
+    void applyActionsSettingsPageUpdate(m).then(function (r) {
+      bc.postMessage({
+        type: 'actions-settings-updated', reqId: m.reqId, ok: Boolean(r && r.ok),
+        settings: r && r.settings, message: r && r.message,
+      });
+    }, function (err) {
+      bc.postMessage({
+        type: 'actions-settings-updated', reqId: m.reqId, ok: false,
+        message: String(err && err.message || err),
+      });
+    });
+    return;
+  }
+  if (m && m.type === 'actions-settings-pick-model' && m.reqId) {
+    void pickActionsSettingsPageModel(m).then(function (r) {
+      bc.postMessage({
+        type: 'actions-settings-updated', reqId: m.reqId, ok: Boolean(r && r.ok),
+        cancelled: Boolean(r && r.cancelled),
+        settings: r && r.settings, message: r && r.message,
+      });
+    }, function (err) {
+      bc.postMessage({
+        type: 'actions-settings-updated', reqId: m.reqId, ok: false,
+        message: String(err && err.message || err),
+      });
+    });
+    return;
+  }
   if (!m || m.type !== 'test-connection' || !m.reqId) return;
   if (seenTestReqs[m.reqId]) return;
   // 去重表只为吸收 settings 页的重发风暴,超量直接清零重来(常驻期不泄漏)。
@@ -9513,6 +11176,7 @@ bc.onmessage = function (ev) {
   void (async function () {
     // 失败原因会回显到设置页并走系统提示,先对齐宿主当前语言。
     await ensureLocale();
+    invalidateAuthCaches();
     var r = await api({ url: API + '/user' });
     if (r.err) {
       bc.postMessage({ type: 'test-connection-result', reqId: m.reqId, ok: false, message: r.err });
@@ -9837,6 +11501,26 @@ async function actionsFirstAttemptCounts(run, callId) {
     ? {total:total, done:done} : null;
 }
 
+function actionsJobMatchesAttempt(job, run) {
+  return job && Number.isSafeInteger(job.id) &&
+    (job.run_id === undefined || job.run_id === run.id) &&
+    (job.run_attempt === undefined || job.run_attempt === run.run_attempt);
+}
+
+function actionsJobFromApi(job) {
+  var steps = Array.isArray(job.steps) ? job.steps.map(function (step) {
+    return Object.assign(actionsItem(step), { startedAt: Date.parse(step.started_at), completedAt: Date.parse(step.completed_at) });
+  }) : null;
+  var detailSteps = steps ? steps.slice(0, 25) : [];
+  var focus = steps && actionsJobStep({steps:steps});
+  if (focus && !detailSteps.includes(focus)) detailSteps = actionsStepWindow({steps:steps}, 25);
+  return Object.assign(actionsItem(job), { name: typeof job.name === 'string' ? job.name : '', id: job.id, environment: typeof job.environment === 'string' ? job.environment : job.environment && job.environment.name || null, failedStep: (Array.isArray(job.steps) && job.steps.find(function (step) { return actionsJobFailed(actionsResult(step)); }) || {}).name, startedAt: Date.parse(job.started_at), completedAt: Date.parse(job.completed_at),
+    stepTotal: steps ? steps.length : null,
+    stepsDone: steps ? job.steps.filter(function (step) { return step.status === 'completed'; }).length : null,
+    stepSegments: steps && steps.length > detailSteps.length ? actionsFitSegments(steps.map(function (step) { return actionsGhostStatus(step.state); })) : undefined,
+    steps: detailSteps });
+}
+
 async function actionsSnapshot(card, callId, loadGraph, startingFollow) {
   var run = await actionsReadRun(card, callId);
   var path = '/repos/' + card.repo + '/actions/runs/' + card.runId;
@@ -9852,9 +11536,17 @@ async function actionsSnapshot(card, callId, loadGraph, startingFollow) {
       try {
         var aggregate = await actionsFirstAttemptCounts(run, callId).catch(function () { return null; });
         if (aggregate) Object.assign(view, aggregate);
-        else {
+        if (!aggregate || aggregate.total === 1) {
           var counts = await actionsRead(attemptPath + '/jobs?per_page=1', callId);
-          if (Number.isSafeInteger(counts.total_count) && counts.total_count >= 0) view.total = counts.total_count;
+          if (Number.isSafeInteger(counts.total_count) && counts.total_count >= 0) {
+            if (counts.total_count !== view.total) delete view.done;
+            view.total = counts.total_count;
+          }
+          if (counts.total_count === 1 && Array.isArray(counts.jobs) && counts.jobs.length === 1 &&
+              actionsJobMatchesAttempt(counts.jobs[0], run)) {
+            view.job = actionsJobFromApi(counts.jobs[0]);
+            view.checkedAt = Date.now();
+          }
         }
       } catch (error) {
         if (error.retryAt) card.retryAt = error.retryAt;
@@ -9899,17 +11591,17 @@ async function actionsSnapshot(card, callId, loadGraph, startingFollow) {
     attempt: run.run_attempt, name: prText(run.name || run.display_title),
     branch: prText(run.head_branch).slice(0, 120), state: actionsResult(run), terminal: run.status === 'completed',
     approval: approval, complete: complete, reportedTotal: reportedTotal, checkedAt: Date.now(),
-    jobs: jobs.filter(function (job) { return job && Number.isSafeInteger(job.id) &&
-      (job.run_id === undefined || job.run_id === run.id) && (job.run_attempt === undefined || job.run_attempt === run.run_attempt); }).map(function (job) {
-      return Object.assign(actionsItem(job), { name: typeof job.name === 'string' ? job.name : '', id: job.id, environment: typeof job.environment === 'string' ? job.environment : job.environment && job.environment.name || null, failedStep: (Array.isArray(job.steps) && job.steps.find(function (step) { return actionsJobFailed(actionsResult(step)); }) || {}).name, startedAt: Date.parse(job.started_at), completedAt: Date.parse(job.completed_at),
-        stepTotal: Array.isArray(job.steps) ? job.steps.length : null,
-        stepsDone: Array.isArray(job.steps) ? job.steps.filter(function (step) { return step.status === 'completed'; }).length : null,
-        steps: Array.isArray(job.steps) ? job.steps.slice(0, 25).map(actionsItem) : [] });
-    }),
+    startedAt: Date.parse(run.run_started_at), updatedAt: Date.parse(run.updated_at),
+    jobs: jobs.filter(function (job) { return actionsJobMatchesAttempt(job, run); }).map(actionsJobFromApi),
   };
   if (new Set(card.snapshot.jobs.map(function (job) { return job.id; })).size !== jobs.length) card.snapshot.complete = false;
-  if (countView) card.countView.total = reportedTotal;
-  else await actionsLoadGraph(card, run, callId, loadGraph);
+  if (countView) {
+    card.countView.total = reportedTotal;
+    if (card.snapshot.complete && card.snapshot.jobs.length === 1) {
+      card.countView.job = card.snapshot.jobs[0];
+      card.countView.checkedAt = card.snapshot.checkedAt;
+    }
+  } else await actionsLoadGraph(card, run, callId, loadGraph);
 }
 
 function actionsDeliveryMarker(card, event) {
@@ -9986,6 +11678,70 @@ function actionsFollowPrompt(card) {
   return t('actionsFollowPrompt') + '\n[Actions card] ' + actionsUrl(card) + ' card=' + card.id;
 }
 
+// Repository events from the Cindy GitHub App ring the existing precheck early.
+// The timer remains: five minutes until this computer confirms App delivery,
+// then a 30-minute fallback for missed events and approval waits.
+var ACTIONS_PUSH_EVENTS = ['workflow_run.completed', 'check_run.completed'];
+var ACTIONS_POLL_MS = 300000;
+var ACTIONS_FALLBACK_MS = 1800000;
+
+function actionsCadence(ms) {
+  return { cronExpr: '*/' + Math.round(ms / 60000) + ' * * * *', intervalMs: ms };
+}
+
+function actionsPushTrigger(card) {
+  return { source: { preset: 'github-app', repositories: [card.repo] }, events: ACTIONS_PUSH_EVENTS.slice() };
+}
+
+function actionsHasPushTrigger(row, card) {
+  var source = row && row.webhookTrigger && row.webhookTrigger.source;
+  return Boolean(source && source.preset === 'github-app' && Array.isArray(source.repositories) &&
+    source.repositories.some(function (repo) { return String(repo).toLowerCase() === card.repo; }));
+}
+
+// Hosts before repository events reject the trigger during validation, before
+// anything is stored, so creating the timed schedule alone is safe there.
+function isUnsupportedActionsPushTrigger(err) {
+  if (hasUnrecognizedScheduleKey(err, 'webhookTrigger')) return true;
+  if (!err || (err.errorCode !== 'INVALID_ARGS' && err.errorCode !== 'INVALID_PARAMS')) return false;
+  var issues = Array.isArray(err.validationErrors) ? err.validationErrors : [];
+  return issues.some(function (issue) { return issue && Array.isArray(issue.path) && issue.path[0] === 'webhookTrigger'; }) ||
+    /webhook|github app/i.test(String(err.message || ''));
+}
+
+// Relax the timer only while the host reports App delivery for this schedule's
+// repository, a background check has succeeded (it reads GitHub with this
+// computer's gh sign-in, unlike the card) and no notice awaits a delivery retry.
+// Once the interval is seen edited in Automation, this card stops managing it.
+async function actionsSyncCadence(card, row) {
+  if (card.cadenceManual || !actionsHasPushTrigger(row, card)) return;
+  var pendingMs = card.cadencePendingMs;
+  if (pendingMs) delete card.cadencePendingMs;
+  if (row.intervalMs !== (card.cadenceMs || ACTIONS_POLL_MS)) {
+    // An update this card started can land without its reply (timeout or restart).
+    if (row.intervalMs === pendingMs) card.cadenceMs = pendingMs;
+    else card.cadenceManual = true;
+    await actionsCardFile(card.id, card);
+    if (card.cadenceManual) return;
+  } else if (pendingMs) {
+    await actionsCardFile(card.id, card);
+  }
+  var delivered = Boolean(row.webhookStatus && row.webhookStatus.connected === true);
+  var healthy = Boolean(card.ruleLastResult) && card.ruleLastResult.code !== 1;
+  var wanted = delivered && healthy && !(card.pending || []).length ? ACTIONS_FALLBACK_MS : ACTIONS_POLL_MS;
+  if (row.intervalMs === wanted) return;
+  card.cadencePendingMs = wanted;
+  await actionsCardFile(card.id, card);
+  try {
+    await prSchedule('schedule_update', Object.assign({ id: row.id }, actionsCadence(wanted)));
+  } catch (_) {
+    return; // The current timer keeps working; the next observation settles the outcome.
+  }
+  card.cadenceMs = wanted;
+  delete card.cadencePendingMs;
+  await actionsCardFile(card.id, card);
+}
+
 async function ownsActionsSchedule(row, card, id) {
   return Boolean(row && id && row.id === id && row.recurring && row.targetSessionId === card.sessionId &&
     row.preRunHook && typeof row.preRunHook.command === 'string' &&
@@ -10059,7 +11815,111 @@ async function actionsPause(card, id) {
   card.following = false;
 }
 
-async function actionsFollow(card, start) {
+function buildActionsScheduleInput(card, dir, model, withPush) {
+  var input = Object.assign({
+    name: 'Actions #' + card.runId, targetSessionId: card.sessionId,
+    prompt: actionsFollowPrompt(card), agentKind: model ? model.model_agent_kind : 'codex', recurring: true,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    silentWhenIdle: true, notify: { desktop: true, feishu: false },
+    preRunHook: { command: 'node "' + dir + '/scripts/pr-node.cjs" actions-heartbeat-gate.mjs ' + card.id + ' --subscription', timeoutMs: 45000 },
+  }, actionsCadence(ACTIONS_POLL_MS));
+  if (withPush) input.webhookTrigger = actionsPushTrigger(card);
+  if (model) {
+    input.modelAgentKind = model.model_agent_kind;
+    input.model = model.model;
+    input.providerId = model.provider_id;
+    input.modelAgentDeviceId = model.agent_device_id || '';
+    input.fastMode = model.fast_mode;
+    if (model.effort) input.effort = model.effort;
+    if (typeof model.model_group === 'string' && model.model_group && model.model_group.length <= 64) {
+      input.modelGroup = model.model_group;
+    }
+  }
+  return input;
+}
+
+async function createActionsSchedule(card, dir, model) {
+  var withPush = true;
+  var activeModel = model ? Object.assign({}, model) : null;
+  while (true) {
+    var input = buildActionsScheduleInput(card, dir, activeModel, withPush);
+    try {
+      return await prSchedule('schedule_create', input);
+    } catch (err) {
+      if (withPush && isUnsupportedActionsPushTrigger(err)) {
+        withPush = false;
+        continue;
+      }
+      if (activeModel && activeModel.model_group && isUnsupportedScheduleModelGroup(err)) {
+        delete activeModel.model_group;
+        continue;
+      }
+      if (activeModel && activeModel.model_agent_kind === 'acp' && isUnsupportedBoundPluginEngineOverride(err)) {
+        activeModel = null;
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+function actionsScheduleModelMatches(row, model) {
+  if (!row) return false;
+  if (!model) {
+    return !row.modelAgentKind && !row.model && !row.providerId && !row.modelGroup;
+  }
+  return row.modelAgentKind === model.model_agent_kind &&
+    row.model === model.model &&
+    row.providerId === model.provider_id &&
+    (row.modelAgentDeviceId || '') === (model.agent_device_id || '') &&
+    Boolean(row.fastMode === model.fast_mode) &&
+    (row.effort || '') === (model.effort || '') &&
+    (row.modelGroup || '') === (model.model_group || '');
+}
+
+async function syncLiveActionsModelSchedules(currentCard, settings, opts) {
+  if (!hasCardScheduler() || !settings || settings.unreadable) return;
+  var o = opts || {};
+  var filterRepo = typeof o.repo === 'string' && o.repo ? o.repo.toLowerCase() : '';
+  var candidates = [];
+  var seenIds = Object.create(null);
+  function addCandidate(c) {
+    if (!c || !c.id || !c.scheduleId || !c.repo || seenIds[c.scheduleId]) return;
+    if (filterRepo && String(c.repo).toLowerCase() !== filterRepo) return;
+    seenIds[c.scheduleId] = true;
+    candidates.push(c);
+  }
+  if (currentCard) addCandidate(currentCard);
+  try {
+    var listing = await cindy.send({ type: 'fs-request', root: 'data', op: 'list', path: 'actions-cards' });
+    if (listing && listing.ok && Array.isArray(listing.entries)) {
+      for (var i = 0; i < listing.entries.length; i++) {
+        var entry = listing.entries[i];
+        var match = /^actions-cards\/([\w-]+)\.json$/.exec(entry && entry.path || '');
+        if (!match) continue;
+        var id = match[1].replace(/_([uc])/g, function (_, code) { return code === 'u' ? '_' : ':'; });
+        if (!ACTIONS_CARD_ID.test(id) || actionsCardPath(id) !== entry.path) continue;
+        var saved = await actionsCardFile(id).catch(function () { return null; });
+        if (saved && saved.id === id) addCandidate(saved);
+      }
+    }
+  } catch (_) {}
+  for (var j = 0; j < candidates.length; j++) {
+    var cand = candidates[j];
+    try {
+      var row = await prSchedule('schedule_get', { id: cand.scheduleId });
+      if (!await ownsActionsSchedule(row, cand, cand.scheduleId) || !liveActionsSchedule(row)) continue;
+      var eff = effectiveActionsSettings(cand.repo, settings);
+      var model = actionsModelForSchedule(eff.notifyModel);
+      if (actionsScheduleModelMatches(row, model)) continue;
+      await updateCardScheduleModel(cand.scheduleId, model, row);
+    } catch (_) {
+      // Active/paused schedule keeps working with its existing model if host rejects the live patch.
+    }
+  }
+}
+
+async function actionsFollow(card, start, notifyModel) {
   if (!hasCardScheduler()) throw new Error(t('actionsScheduleUnavailable'));
   var row;
   var created = false;
@@ -10098,14 +11958,13 @@ async function actionsFollow(card, start) {
   }
   if (!row) {
     var dir = (await cardFollowSkillEnv()).dir;
-    row = await prSchedule('schedule_create', {
-      name: 'Actions #' + card.runId, targetSessionId: card.sessionId,
-      prompt: actionsFollowPrompt(card), agentKind: 'codex', recurring: true, cronExpr: '*/5 * * * *', intervalMs: 300000,
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-      silentWhenIdle: true, notify: { desktop: true, feishu: false },
-      preRunHook: { command: 'node "' + dir + '/scripts/pr-node.cjs" actions-heartbeat-gate.mjs ' + card.id + ' --subscription', timeoutMs:45000 },
-    });
+    row = await createActionsSchedule(card, dir, actionsModelForSchedule(notifyModel));
     created = true;
+    // A new schedule starts at five minutes and has no background check yet.
+    delete card.cadenceMs;
+    delete card.cadencePendingMs;
+    delete card.cadenceManual;
+    card.ruleLastResult = null;
   }
   var id = row && row.id;
   var latest = id && await prSchedule('schedule_get', {id:id});
@@ -10122,35 +11981,57 @@ async function actionsFollow(card, start) {
     throw Object.assign(new Error(t('actionsCheckpointFailed')), {followState:'checkpoint_failed'});
 
   }
-  if (latest.status === 'paused') await prSchedule('schedule_resume', {id:id});
+  if (latest.status === 'paused') {
+    if (notifyModel !== undefined) {
+      var desiredModel = actionsModelForSchedule(notifyModel);
+      if (!actionsScheduleModelMatches(latest, desiredModel)) {
+        await updateCardScheduleModel(id, desiredModel, latest).catch(function () {});
+      }
+    }
+    await prSchedule('schedule_resume', {id:id});
+  }
   var saved = await prSchedule('schedule_get', {id:id});
   if (!await ownsActionsSchedule(saved, card, id) || saved.status !== 'active') throw new Error(t('actionsScheduleUnavailable'));
 }
 
-function actionsTileFrame(glyphHtml, color, background) {
-  return '<div style="display:grid;flex:none;place-items:center;width:36px;height:36px;border-radius:8px;color:' + color +
-    ';background:' + background + '">' + glyphHtml + '</div>';
+/** 上层：状态图标、标题（运行页链接）与「仓库 · 分支」，设置按钮靠右。 */
+function actionsHeader(statusIcon, titleHtml, metaParts, gearHtml) {
+  return '<div style="display:flex;align-items:flex-start;gap:10px;padding:14px 12px 0 16px">' +
+    '<span style="display:flex;flex:none;margin-top:1px">' + statusIcon + '</span>' +
+    '<div style="flex:1;min-width:0">' +
+      '<div style="font-size:15px;line-height:22px;font-weight:600;overflow-wrap:anywhere">' + titleHtml + '</div>' +
+      (metaParts.length ? '<div style="font-size:12px;line-height:18px;color:var(--text-secondary)">' + metaParts.join(PR_SEP) + '</div>' : '') +
+    '</div>' + (gearHtml || '') + '</div>';
 }
 
-function actionsHeader(tile, titleHtml, statusHtml, metaParts) {
-  var titleRow = '<div style="display:flex;align-items:baseline;gap:2px 8px;flex-wrap:wrap;justify-content:space-between">' +
-    '<span style="flex:1;min-width:0;font-size:14px;line-height:20px;font-weight:500">' + titleHtml + '</span>' + statusHtml + '</div>';
-  var meta = metaParts.length ? '<div style="margin-top:2px;font-size:12px;line-height:16px;color:var(--text-secondary)">' +
-    metaParts.join(PR_SEP) + '</div>' : '';
-  return '<div style="display:flex;align-items:center;gap:12px;padding:14px 12px 14px 16px">' + tile +
-    '<div style="flex:1;min-width:0">' + titleRow + meta + '</div></div>';
+function actionsGearButton(open) {
+  return prButton('actions:settings', open ? t('actionsHideSettings') : t('actionsSettings'),
+    'display:grid;flex:none;align-self:flex-start;place-items:center;width:32px;height:32px;border-radius:9999px;' +
+    'color:' + (open ? 'var(--text-primary);--bg:' + PR_HOVER : 'var(--text-tertiary)') + ';--hover:' + PR_HOVER,
+    prGearGlyph(), ' data-ghost-disclosure="' + (open ? 'open' : 'closed') + '" aria-expanded="' + open + '"');
 }
 
+/** 已开启通知：与 PR 卡跟进中一致的安静状态（呼吸绿点 + 次级文案）。 */
+function actionsNotifyingPill() {
+  return '<div data-ghost-live-label="' + prEsc(t('actionsStateNotifying')) + '" style="display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 4px;font-size:13px;color:var(--text-secondary);white-space:nowrap">' +
+    '<span style="position:relative;flex:none;width:6px;height:6px">' +
+    '<span data-ghost-live style="position:absolute;inset:0;border-radius:50%;background:' + PR_GREEN + '"></span>' +
+    '<span style="position:absolute;inset:0;border-radius:50%;background:' + PR_GREEN + '"></span></span>' +
+    prEsc(t('actionsStateNotifying')) + '</div>';
+}
+
+/** 底部：左侧是刷新或通知状态，右侧最多一个主按钮；什么都没有时只留底部间距。 */
 function actionsFooter(leftHtml, actionsHtml) {
-    return '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;min-height:52px;padding:10px 16px;border-top:1px solid var(--border-default)">' +
-      '<div style="flex:1 1 145px;min-width:0;font-size:12px;line-height:16px;color:var(--text-secondary)">' + leftHtml + '</div>' +
-      (actionsHtml ? '<div' + '' + ' style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto">' + actionsHtml + '</div>' : '') +
-      '</div>';
+  if (!leftHtml && !actionsHtml) return '<div style="height:14px"></div>';
+  return '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px 14px">' +
+    '<div style="display:flex;align-items:center;gap:8px;min-width:0">' + leftHtml + '</div>' +
+    (actionsHtml ? '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;margin-left:auto">' + actionsHtml + '</div>' : '') +
+    '</div>';
 }
 
 function actionsFrame(body, extraStyle) {
   return '<div data-ghost-placement="turn-end" data-ghost-width="full" style="display:flex;flex-direction:column;justify-content:space-between;' +
-    'min-height:120px;overflow:hidden;border:1px solid var(--border-default);border-radius:12px;background:var(--surface-elevated);' +
+    'min-height:114px;overflow:hidden;border:1px solid var(--border-default);border-radius:12px;background:var(--surface-elevated);' +
     'color:var(--text-primary);font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;font-size:14px;line-height:1.5' +
     (extraStyle || '') + '">' + body + '</div>';
 }
@@ -10159,7 +12040,7 @@ function actionsProgressTitle() {
   return ' title="' + prEsc(t('actionsProgressMayGrow')) + '"';
 }
 
-function actionsCountSummary(view) {
+function actionsCountRows(view) {
   var rows = [view.total === null ? t('actionsCountUnknown') : (view.terminal ? t('actionsGraphJobs', {count:view.total}) : t('actionsCurrentCount', {count:view.total}))];
   if (Number.isSafeInteger(view.done)) rows[0] = t('actionsObservedProgress', {finished:view.done,total:view.total});
   var format = new Intl.DateTimeFormat(currentLocale(), {year:'numeric',month:'short',day:'numeric',
@@ -10168,61 +12049,452 @@ function actionsCountSummary(view) {
     var time = Date.parse(field[0]);
     if (Number.isFinite(time)) rows.push(field[1] + ' · ' + format.format(time));
   }
-  return rows.map(function (row, index) {
+  return rows;
+}
+
+function actionsCountSummary(view) {
+  return actionsCountRows(view).map(function (row, index) {
     return '<div' + (!index && !view.terminal && view.total !== null ? actionsProgressTitle() : '') + '>' + prEsc(row) + '</div>';
   }).join('');
 }
 
-function actionsRender(card) {
+function actionsSingleJob(card) {
+  if (card.countView) return card.countView.job;
+  var run = card.snapshot;
+  // A complete page can still be the leading edge of an in-flight workflow.
+  if (!run || !run.complete || run.jobs.length !== 1) return null;
+  if (!run.terminal && card.graph && (card.graph.nodes.length > 1 ||
+      card.graph.nodes.some(function (node) { return node.matrix; }))) return null;
+  return run.jobs[0];
+}
+
+/** 宿主通用的状态词（data-ghost-status / data-ghost-progress）：新版手机据此画原生状态图标和分段进度。 */
+function actionsGhostStatus(state) {
+  if (state === 'success' || state === 'neutral' || state === 'completed') return 'success';
+  if (state === 'cancelled') return 'cancelled';
+  if (state === 'skipped') return 'skipped';
+  if (actionsFailed(state)) return 'failure';
+  if (state === 'in_progress') return 'running';
+  if (state === 'waiting' || state === 'action_required') return 'waiting';
+  return 'queued';
+}
+
+var ACTIONS_MAX_SEGMENTS = 60;
+var ACTIONS_SEGMENT_ORDER = ['success', 'failure', 'cancelled', 'skipped', 'running', 'waiting', 'queued'];
+
+/** 进度条最多 60 段：作业更多时按状态比例压缩，出现过的状态至少留一段。 */
+function actionsFitSegments(list) {
+  if (list.length <= ACTIONS_MAX_SEGMENTS) return list;
+  var counts = {};
+  list.forEach(function (state) { counts[state] = (counts[state] || 0) + 1; });
+  var states = ACTIONS_SEGMENT_ORDER.filter(function (state) { return counts[state]; });
+  states.forEach(function (state) {
+    counts[state] = Math.max(1, Math.round(counts[state] * ACTIONS_MAX_SEGMENTS / list.length));
+  });
+  var total = function () { return states.reduce(function (sum, state) { return sum + counts[state]; }, 0); };
+  while (total() > ACTIONS_MAX_SEGMENTS) {
+    counts[states.reduce(function (a, b) { return counts[b] > counts[a] ? b : a; })] -= 1;
+  }
+  var out = [];
+  states.forEach(function (state) { for (var i = 0; i < counts[state]; i++) out.push(state); });
+  return out;
+}
+
+/** 一个作业画它的步骤，多个作业每段一个作业；计数视图只知道结束了几个，结束的画成中性。 */
+function actionsProgressSegments(card, single) {
+  var run = card.countView || card.snapshot;
+  if (!run) return null;
+  if (single) {
+    var total = Number.isInteger(single.stepTotal) ? single.stepTotal : single.steps.length;
+    if (single.stepSegments) return single.stepSegments;
+    if (!total || total > single.steps.length) return [actionsGhostStatus(single.state)];
+    return actionsFitSegments(single.steps.map(function (step) { return actionsGhostStatus(step.state); }));
+  }
+  if (card.countView) {
+    var view = card.countView;
+    if (view.terminal || !Number.isSafeInteger(view.total) || view.total < 1 || !Number.isSafeInteger(view.done)) {
+      return [actionsGhostStatus(view.state)];
+    }
+    var counted = [];
+    for (var j = 0; j < view.total; j++) counted.push(j < view.done ? 'skipped' : j === view.done ? 'running' : 'queued');
+    return actionsFitSegments(counted);
+  }
+  var jobs = actionsJobsInOrder(run).map(function (job) { return actionsGhostStatus(job.state); });
+  var expected = run.complete ? jobs.length : Math.max(jobs.length, Number.isSafeInteger(run.reportedTotal) ? run.reportedTotal : 0);
+  while (jobs.length < expected) jobs.push('queued');
+  return jobs.length ? actionsFitSegments(jobs) : [actionsGhostStatus(run.approval ? 'waiting' : run.state)];
+}
+
+function actionsSpan(start, end) {
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return '';
+  var seconds = Math.floor((end - start) / 1000);
+  return seconds >= 60 ? t('actionsGraphMinutes', { minutes: Math.floor(seconds / 60), seconds: seconds % 60 }) :
+    t('actionsGraphSeconds', { seconds: seconds });
+}
+
+function actionsStrong(text) {
+  return '<strong style="color:var(--text-primary);font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere">' + prEsc(text) + '</strong>';
+}
+
+/** 进度说明：首行是状态与计数，右侧是用时；运行中再补当前作业，未读全时提示。 */
+function actionsProgressInfo(card, single) {
+  var run = card.countView || card.snapshot;
+  if (!run) return null;
+  var info = { lines: [], end: '' };
+  if (single) {
+    var current = single.state === 'in_progress' && (single.steps.find(function (step) { return step.state === 'in_progress'; }) || {}).name;
+    info.lines.push({ html: actionsStrong(single.name) + PR_SEP + prEsc(actionsLabel(single.state)) + (current ? PR_SEP + prEsc(current) : '') });
+    info.end = [Number.isInteger(single.stepTotal) && Number.isInteger(single.stepsDone) ? actionsStepCount(single) : '',
+      actionsJobDuration(single, run.checkedAt)].filter(Boolean).join(' · ');
+    return info;
+  }
+  if (card.countView) {
+    var view = card.countView;
+    info.lines.push({ html: prEsc(actionsCountRows(view)[0]), title: !view.terminal && view.total !== null });
+    info.end = actionsSpan(Date.parse(view.startedAt), view.terminal ? Date.parse(view.updatedAt) : Number.isFinite(view.checkedAt) ? view.checkedAt : Date.now());
+    return info;
+  }
+  var failures = run.jobs.filter(function (job) { return actionsJobFailed(job.state); });
+  var cancelled = run.jobs.filter(function (job) { return job.state === 'cancelled'; }).length;
+  var skipped = run.jobs.filter(function (job) { return job.state === 'skipped'; }).length;
+  var finished = run.jobs.filter(function (job) {
+    return ['success','failure','cancelled','skipped','timed_out','startup_failure','stale','neutral','action_required'].includes(job.state);
+  }).length;
+  var running = run.jobs.filter(function (job) { return job.state === 'in_progress'; }).length;
+  var counts = [running && (actionsLabel('in_progress') + ' ' + running), failures.length && (actionsLabel('failure') + ' ' + failures.length),
+    cancelled && (actionsLabel('cancelled') + ' ' + cancelled), skipped && (actionsLabel('skipped') + ' ' + skipped)].filter(Boolean);
+  var total = run.complete ? run.jobs.length : run.reportedTotal;
+  var values = { finished: finished, total: Number.isSafeInteger(total) ? total : '?' };
+  var overview = run.complete && run.terminal ? t('actionsJobProgress', values) : t('actionsObservedProgress', values);
+  if (counts.length) overview += ' · ' + counts.join(' · ');
+  if (run.jobs.length === 1 && !failures.length) {
+    var onlyJob = run.jobs[0];
+    var onlyDur = actionsJobDuration(onlyJob, run.checkedAt);
+    overview += ' · ' + onlyJob.name + (onlyDur ? ' · ' + onlyDur : '');
+  }
+  if (run.approval) {
+    var gate = run.jobs.find(function (job) { return job.state === 'waiting' && job.environment; });
+    info.lines.push({ html: prEsc(t('actionsApproval') + (gate ? ' · ' + gate.environment : '')) });
+  }
+  info.lines.push({ html: prEsc(overview), title: !run.terminal });
+  var active = running && run.jobs.length > 1 && actionsJobsInOrder(run).find(function (job) { return job.state === 'in_progress'; });
+  if (active) {
+    var step = actionsJobStep(active);
+    info.lines.push({ html: actionsStrong(active.name) + (step && step.name ? PR_SEP + prEsc(step.name) : '') });
+  }
+  if (!run.complete) info.lines.push({ html: '<span style="color:var(--text-tertiary)">' + prEsc(t('actionsPartial')) + '</span>' });
+  info.end = actionsSpan(run.startedAt, run.terminal ? run.updatedAt : run.checkedAt);
+  return info;
+}
+
+/** 需要用户注意的一段说明：失败的作业与步骤，以及通知送达异常。 */
+function actionsCallout(card, single) {
+  var run = card.countView || card.snapshot;
+  var lines = [];
+  if (single && actionsJobFailed(single.state)) {
+    var failedStep = single.failedStep || (actionsJobStep(single) || {}).name;
+    if (failedStep) lines.push(t('actionsFailedStep', { step: failedStep }));
+  } else if (!single && run && !card.countView) {
+    var first = run.jobs.find(function (job) { return actionsJobFailed(job.state); });
+    if (first) {
+      var step = first.failedStep || (first.steps.find(function (item) { return actionsJobFailed(item.state); }) || {}).name;
+      lines.push(t('actionsFailedJobs', { jobs: first.name }) + (step ? ' · ' + step : ''));
+    }
+  }
+  var delivery = card.deliveryIssue === 'retry' ? t('actionsDeliveryRetry') : (card.uncertain || []).length ? t('actionsDeliveryUncertain') : '';
+  if (delivery) lines.push(delivery);
+  return lines;
+}
+
+var ACTIONS_SEGMENT_COLORS = {
+  success: 'light-dark(#2aae5b,#3fb950)', failure: 'light-dark(#d91f37,#ff6b78)', running: 'light-dark(#ea6b17,#f08a4b)',
+  waiting: 'light-dark(#13a99b,#3fd6c6)', cancelled: 'color-mix(in srgb,var(--text-tertiary) 70%,transparent)',
+  skipped: 'color-mix(in srgb,var(--text-tertiary) 70%,transparent)', queued: 'var(--surface-chip)',
+};
+
+function actionsDisclosureButton(open) {
+  return '<button data-ghost-action="actions:more" data-ghost-disclosure="' + (open ? 'open' : 'closed') + '" aria-expanded="' + open +
+    '" aria-label="' + prEsc(actionsDisclosureLabel(t('actionsMore'), open)) + '" style="position:absolute;inset:-6px -8px;display:flex;' +
+    'align-items:flex-start;justify-content:flex-end;padding:20px 10px 0;border-radius:8px;--hover:' + PR_HOVER + '">' +
+    actionsChevron(open) + '</button>';
+}
+
+/** 分段进度条和说明；有详情时整块就是展开按钮（按钮叠在上面，文字不进按钮，旧手机照样读得到）。 */
+function actionsProgressBlock(segments, info, disclosure) {
+  var bar = '<div aria-hidden="true" style="display:flex;gap:' + (segments.length > 24 ? 1 : 3) + 'px;height:4px">' +
+    segments.map(function (state) {
+      return '<span style="flex:1;min-width:0;border-radius:9999px;background:' + ACTIONS_SEGMENT_COLORS[state] + '"></span>';
+    }).join('') + '</div>';
+  var lines = (info && info.lines) || [];
+  var first = lines[0];
+  var caption = first || (info && info.end) ? '<div style="display:flex;align-items:baseline;gap:12px;' + (disclosure ? 'padding-right:18px;' : '') + '">' +
+    '<span style="flex:1;min-width:0"' + (first && first.title ? actionsProgressTitle() : '') + '>' + (first ? first.html : '') + '</span>' +
+    actionsRowEnd(info.end) + '</div>' : '';
+  var rest = lines.slice(1).map(function (line) {
+    return '<div' + (line.title ? actionsProgressTitle() : '') + '>' + line.html + '</div>';
+  }).join('');
+  return '<div style="position:relative;margin:12px 16px 0">' +
+    '<div data-ghost-progress="' + segments.join(',') + '" style="display:flex;flex-direction:column;gap:8px;font-size:12px;line-height:18px;color:var(--text-secondary)">' +
+    bar + caption + (rest ? '<div style="margin-top:-6px">' + rest + '</div>' : '') + '</div>' + (disclosure || '') + '</div>';
+}
+
+/** An open arc with an arrowhead for hosts that do not fill the refresh icon slot. */
+var ACTIONS_REFRESH_GLYPH = '<span style="position:relative;display:block;width:11px;height:11px;border:1.5px solid currentColor;border-top-color:transparent;border-radius:50%;transform:rotate(30deg)">' +
+  '<span style="position:absolute;top:-3px;right:-2px;border-left:4px solid currentColor;border-top:3px solid transparent;border-bottom:3px solid transparent;transform:rotate(-10deg)"></span></span>';
+
+/** Drawn with borders, not characters, so hosts without these icon slots show a small picture and no stray text. */
+var ACTIONS_BELL_GLYPH = '<span style="position:relative;display:block;width:9px;height:9px;margin-top:-2px;border:1.5px solid currentColor;border-bottom:none;border-radius:5px 5px 0 0">' +
+  '<span style="position:absolute;left:-3px;right:-3px;bottom:0;border-top:1.5px solid currentColor"></span>' +
+  '<span style="position:absolute;left:50%;bottom:-4px;width:3px;height:2px;margin-left:-1.5px;border-radius:0 0 2px 2px;background:currentColor"></span></span>';
+var ACTIONS_FILE_GLYPH = '<span style="display:flex;flex-direction:column;justify-content:center;gap:2px;width:10px;height:12px;padding:0 2px;border:1.5px solid currentColor;border-radius:2px;box-sizing:border-box">' +
+  '<span style="border-top:1.5px solid currentColor"></span><span style="border-top:1.5px solid currentColor"></span></span>';
+var ACTIONS_EXTERNAL_GLYPH = '<span style="position:relative;display:block;width:10px;height:10px">' +
+  '<span style="position:absolute;left:0;bottom:0;width:8px;height:8px;border:1.5px solid currentColor;border-radius:2px;box-sizing:border-box;clip-path:polygon(0 0,40% 0,40% 60%,100% 60%,100% 100%,0 100%)"></span>' +
+  '<span style="position:absolute;top:0;right:0;width:4.5px;height:4.5px;border-top:1.5px solid currentColor;border-right:1.5px solid currentColor;box-sizing:border-box"></span>' +
+  '<span style="position:absolute;left:3px;top:3.5px;width:7px;height:1.5px;background:currentColor;transform:rotate(-45deg)"></span></span>';
+var ACTIONS_GLYPHS = { bell: ACTIONS_BELL_GLYPH, 'file-text': ACTIONS_FILE_GLYPH, 'external-link': ACTIONS_EXTERNAL_GLYPH, 'refresh-cw': '' };
+
+var ACTIONS_CHIP = '--bg:var(--surface-chip);--hover:color-mix(in srgb,var(--surface-chip),var(--text-primary) 8%);color:var(--text-primary);';
+
+function actionsIconSlot(name, size, fallback) {
+  return '<span data-ghost-icon="' + name + '" aria-hidden="true" style="display:inline-flex;flex:none;align-items:center;justify-content:center;width:' +
+    size + 'px;height:' + size + 'px;font-size:' + size + 'px;line-height:1">' + (fallback || ACTIONS_GLYPHS[name] || '') + '</span>';
+}
+
+function actionsPillButton(action, label, primary, icon) {
+  return prButton(action, label, PR_PILL + 'gap:6px;' + (primary ? PR_CTA_STYLE : ACTIONS_CHIP),
+    (icon ? actionsIconSlot(icon, 14) : '') + prEsc(label), primary ? ' data-ghost-primary' : '');
+}
+
+function actionsLinkButton(url, label, icon, primary) {
+  var lead = icon !== 'external-link' ? actionsIconSlot(icon, 14) : '';
+  var trail = icon === 'external-link' ? actionsIconSlot(icon, 13) : '';
+  return '<button data-ghost-link="' + prEsc(url) + '" aria-label="' + prEsc(label) + '"' + (primary ? ' data-ghost-primary' : '') +
+    ' style="' + PR_PILL + 'gap:6px;' + (primary ? PR_CTA_STYLE : ACTIONS_CHIP) + '">' + lead + prEsc(label) + trail + '</button>';
+}
+
+function actionsIconButton(action, label, icon, fallback) {
+  return prButton(action, label, 'display:grid;flex:none;place-items:center;width:32px;height:32px;border-radius:9999px;' + ACTIONS_CHIP,
+    actionsIconSlot(icon, 16, fallback));
+}
+
+function actionsScopedToggleRow(action, resetKey, label, hint, scope, resolved) {
+  var on = Boolean(resolved.value);
+  var showReset = scope !== 'global' && resolved.overridden;
+  var badgeHtml = prScopeSourceBadge(scope, resolved, false);
+  var switchHtml = '<span style="position:relative;flex:none;width:36px;height:20px;border-radius:9999px;background:' +
+    (on ? PR_BLUE : 'light-dark(#808080,#787878)') + '">' +
+    '<span style="position:absolute;top:2px;left:' + (on ? 18 : 2) + 'px;width:16px;height:16px;border-radius:50%;background:#fcfcfc"></span></span>';
+  var resetSlot = showReset ? '<span style="flex:none;width:24px;height:24px"></span>' : '';
+  var toggleBtn = '<button data-ghost-action="' + action + '" data-ghost-toggle="' + (on ? 'on' : 'off') + '" aria-label="' +
+    prEsc(on ? t('prTurnOff', { name: label }) : t('prTurnOn', { name: label })) + '"' +
+    ' style="display:flex;flex:1;min-width:0;align-items:center;justify-content:space-between;gap:12px;padding:7px 6px;border-radius:8px;text-align:left;--hover:' + PR_HOVER + '">' +
+    '<div style="min-width:0">' +
+      '<div style="font-size:13px;line-height:18px;font-weight:500">' + prEsc(label) + '</div>' +
+      (hint ? '<div style="font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(hint) + '</div>' : '') +
+    '</div>' +
+    '<span style="display:inline-flex;flex:none;align-items:center;gap:6px">' + badgeHtml + resetSlot + switchHtml + '</span></button>';
+  var resetBtn = showReset
+    ? prResetIconButton('actions:set:reset:' + resetKey, t('prResetField', { name: label }),
+      'position:absolute;right:48px;top:50%;transform:translateY(-50%);z-index:1')
+    : '';
+  return '<div style="position:relative;display:flex;align-items:center">' + toggleBtn + resetBtn + '</div>';
+}
+
+function actionsScopedRuleRow(scope, resolved) {
+  var rule = actionsNotifyRuleFrom(resolved.value);
+  var badgeHtml = prScopeSourceBadge(scope, resolved, false);
+  var seg = '<div style="display:inline-flex;flex:none;gap:2px;padding:2px;border-radius:9999px;background:var(--surface-chip)">' +
+    prSegment('actions:set:rule:exceptions', t('actionsNotifyRuleExceptions'), rule === 'exceptions', prEsc(t('actionsNotifyRuleExceptions'))) +
+    prSegment('actions:set:rule:final', t('actionsNotifyRuleFinal'), rule === 'final', prEsc(t('actionsNotifyRuleFinal'))) +
+    '</div>';
+  var resetBtn = scope !== 'global' && resolved.overridden
+    ? prResetIconButton('actions:set:reset:notifyRule', t('prResetField', { name: t('actionsNotifyRuleTitle') }))
+    : '';
+  // The label sits right before its choices (newer phones pair them); the hint follows as its own line.
+  return '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px;padding:7px 6px">' +
+    '<div style="display:flex;align-items:center;gap:6px;flex:1 1 120px;min-width:0;font-size:13px;line-height:18px;font-weight:500">' +
+      prEsc(t('actionsNotifyRuleTitle')) + actionsInlineBadge(badgeHtml) + '</div>' +
+    '<div style="display:inline-flex;flex:none;align-items:center;gap:6px">' + seg + resetBtn + '</div>' +
+    actionsSettingCaption(t('actionsNotifyRuleHint')) +
+  '</div>';
+}
+
+/** A setting's explanation on its own line under the label and control. */
+function actionsSettingCaption(text) {
+  return text ? '<div style="flex-basis:100%;min-width:0;font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(text) + '</div>' : '';
+}
+
+function actionsScopedModelRow(scope, resolved) {
+  if (typeof cindy.pickModel !== 'function') return '';
+  var m = resolved.value;
+  var parts = m ? prSplitModelLabel(m.label) : null;
+  var subtitle = m ? (parts.secondary || '') : t('actionsNotifyModelTaskShort');
+  var displayTitle = m ? parts.primary : t('prFollowModelTask');
+  var ariaLabel = t('prFollowModelChangeTo', { name: m ? m.label : t('prFollowModelTask') });
+  var triggerAttrs = ' data-ghost-model-select="' + (m ? prEsc(JSON.stringify(m.route)) : '') + '"' +
+    ' data-ghost-model-clear-action="actions:set:modelTask" data-ghost-model-clear-label="' + prEsc(t('prFollowModelTask')) + '"';
+  var trigger = prButton('actions:set:modelPick', ariaLabel,
+    'display:inline-flex;align-items:center;min-width:0;max-width:220px;height:30px;padding:0 10px;border-radius:8px;font-size:12px;' +
+    'border:1px solid var(--border-default);--bg:var(--surface-elevated);--hover:color-mix(in srgb,var(--surface-elevated),var(--text-primary) 6%)',
+    '<span style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:500">' + prEsc(displayTitle) + '</span>' +
+    (m ? prRouteExtras(m.route).map(function (x) { return '<span style="flex:none;margin-left:6px;color:var(--text-secondary)">' + prEsc(x) + '</span>'; }).join('') : '') +
+    prChevron(), triggerAttrs);
+  var badgeHtml = prScopeSourceBadge(scope, resolved, false);
+  var resetBtn = '';
+  if (scope !== 'global' && resolved.overridden) {
+    resetBtn = prResetIconButton('actions:set:reset:notifyModel', t('prResetField', { name: t('actionsNotifyModelShort') }));
+  } else if (scope === 'global' && m) {
+    resetBtn = prResetIconButton('actions:set:modelTask', t('prResetModelTask'));
+  }
+  return '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px;padding:7px 6px">' +
+    '<div style="display:flex;align-items:center;gap:6px;flex:1 1 120px;min-width:0;font-size:13px;line-height:18px;font-weight:500">' +
+      prEsc(t('actionsNotifyModelShort')) + actionsInlineBadge(badgeHtml) + '</div>' +
+    '<div style="display:inline-flex;flex:none;align-items:center;gap:6px;max-width:100%">' + trigger + resetBtn + '</div>' +
+    actionsSettingCaption(subtitle) +
+  '</div>';
+}
+
+/** A scope badge beside a label; the hidden separator keeps the phone's text "label · badge". */
+function actionsInlineBadge(badgeHtml) {
+  return badgeHtml ? ACTIONS_HIDDEN_SEP + badgeHtml : '';
+}
+
+function actionsSettingsPanel(settings, card) {
+  if (!settings || settings.unreadable) {
+    return '<div role="region" aria-label="' + prEsc(t('actionsSettings')) + '" data-ghost-details style="margin-top:12px;padding:10px 10px 0;border-top:1px solid var(--border-default)">' +
+      '<div style="padding:4px 8px;font-size:12px;line-height:16px;font-weight:600;color:var(--text-tertiary)">' + prEsc(t('actionsSettings')) + '</div>' +
+      '<div role="status" style="padding:8px;color:var(--text-secondary)">' + prEsc(t('actionsSettingsUnknown')) + '</div>' +
+      prButton('actions:set:refresh', t('actionsRefreshSettings'),
+        PR_PILL + 'border:1px solid var(--border-default);--bg:var(--surface-elevated);--hover:color-mix(in srgb,var(--surface-elevated),var(--text-primary) 8%)',
+        prEsc(t('actionsRefreshSettings'))) + '</div>';
+  }
+  var hasRepo = Boolean(card && card.repo);
+  var scope = actionsCardActiveScope(card);
+  if (scope === 'repo' && !hasRepo) scope = 'global';
+  var repoCount = hasRepo ? countActionsScopeOverrides(card.repo, settings) : 0;
+  var tabs = (hasRepo ? prSegment('actions:set:scope:repo', t('prScopeRepo'), scope === 'repo', prEsc(t('prScopeRepo')) + prScopeTabDot(repoCount)) : '') +
+    prSegment('actions:set:scope:global', t('prScopeGlobal'), scope === 'global', prEsc(t('prScopeGlobal')));
+  var contextHint = scope === 'global'
+    ? t('actionsScopeHintGlobal')
+    : t('actionsScopeHintRepo', { repo: card.repo });
+  var resetAllBtn = scope === 'repo' && repoCount > 0
+    ? prButton('actions:set:resetAll', t('prResetAll', { count: repoCount }),
+      'display:inline-flex;align-items:center;flex:none;height:24px;padding:0 8px;border-radius:9999px;font-size:12px;font-weight:500;' +
+      'color:var(--text-secondary);--hover:' + PR_HOVER, prEsc(t('prResetAll', { count: repoCount })))
+    : '';
+  var scopeHeader =
+    '<div style="padding:2px 4px 10px;border-bottom:1px solid var(--border-default)">' +
+      '<div style="--actions-tabs:1;display:grid;grid-template-columns:repeat(' + (hasRepo ? 2 : 1) + ',1fr);gap:2px;padding:2px;border-radius:9999px;background:var(--surface-chip)">' + tabs + '</div>' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px">' +
+        '<div style="min-width:0;font-size:12px;line-height:16px;color:var(--text-secondary)">' + prEsc(contextHint) + '</div>' +
+        resetAllBtn +
+      '</div>' +
+    '</div>';
+
+  var rows = '';
+  rows += actionsScopedToggleRow('actions:set:toggle:cardEnabled', 'cardEnabled',
+    t('actionsCardEnabledTitle'), t('actionsCardEnabledHint'),
+    scope, resolveActionsSetting(card && card.repo, settings, scope, 'cardEnabled'));
+  rows += actionsScopedToggleRow('actions:set:toggle:autoNotify', 'autoNotify',
+    t('actionsAutoNotifyTitle'), t('actionsAutoNotifyHint'),
+    scope, resolveActionsSetting(card && card.repo, settings, scope, 'autoNotify'));
+  rows += '<div style="margin:2px 0 4px 12px;padding-left:10px;border-left:2px solid var(--border-default)">' +
+    actionsScopedRuleRow(scope, resolveActionsSetting(card && card.repo, settings, scope, 'notifyRule')) +
+    actionsScopedModelRow(scope, resolveActionsSetting(card && card.repo, settings, scope, 'notifyModel')) +
+  '</div>';
+
+  return '<div role="region" aria-label="' + prEsc(t('actionsSettings')) + '" data-ghost-details style="margin-top:12px;padding:10px 10px 0;border-top:1px solid var(--border-default)">' +
+    scopeHeader +
+    '<div style="padding-top:6px">' + rows + '</div>' +
+    '</div>';
+}
+
+function actionsRender(card, settings) {
   var run = card.countView || card.snapshot;
   var state = run && (run.approval ? 'waiting' : run.state);
   var heading = run && actionsShortTitle(run.name) || 'GitHub Actions';
   var source = run && /\s+[·–—]\s*([a-f0-9]{40})$/i.exec(run.name || '');
   if (source) heading = actionsShortTitle(run.name.slice(0, source.index));
-  var status = state ? actionsLabel(state) : '';
-  var subtitle = run && run.approval ? t('actionsApproval') : '';
-  var summary = card.countView ? actionsCountSummary(card.countView) : run ? actionsRunSummary(card) : '';
-  var details = card.more ? actionsDetails(card) : '';
-  var secondary = '';
-  if (card.runId && (!card.countView || card.scheduleId || card.deliveryIssue)) {
-    secondary += actionsButton('actions:more', t('actionsMore'), 'secondary', Boolean(card.more));
-
-  }
-  var refresh = actionsButton('actions:refresh', t('prRefresh'), 'secondary');
-  var primary = '';
-  var owner = card.followOwner;
-  if (owner) {
-    if (owner.sessionId !== card.sessionId) primary = prOpenTaskButton(owner.sessionId, 'actions:open-task');
-  } else {
-    if (card.runId && (card.following || card.followUnknown || (run && !actionsTargetFinished(card)))) {
-      primary = actionsButton(card.following ? 'actions:stop' : 'actions:follow',
-        card.following ? t('actionsStop') : t('actionsFollow'), card.following || card.followUnknown ? 'secondary' : 'primary');
-    }
-    if (card.following || card.followUnknown) {
-      primary = (card.followUnknown ? prChip(t('prFollowUnverified'), 'wait') : prFollowingPill()) + primary;
-    }
-  }
-
-  var tone = actionsTone(state);
-  var tile = actionsTileFrame(actionsPlayGlyph(), tone, 'color-mix(in srgb,' + tone + ' 14%,transparent)');
-  var statusHtml = status ? '<span style="font-size:12px;font-weight:500;color:' +
-    actionsTone(state === 'cancelled' ? null : state) + '">' + prEsc(status) + '</span>' : '';
-  var meta = [source && source[1].slice(0, 8), subtitle].filter(Boolean).map(prEsc);
-  var failedJobs = !card.countView && run ? run.jobs.filter(function (job) { return actionsJobFailed(job.state); }) : [];
+  var single = actionsSingleJob(card);
+  var canExpand = Boolean(card.runId && (single || !card.countView || card.scheduleId || card.deliveryIssue));
+  var drawer = card.settingsOpen
+    ? actionsSettingsPanel(settings, card)
+    : card.more ? actionsDetails(card, 0) : '';
+  var failedJobs = single ? (actionsJobFailed(single.state) ? [single] : []) :
+    !card.countView && run ? run.jobs.filter(function (job) { return actionsJobFailed(job.state); }) : [];
   var logJob = failedJobs.length === 1 && Number.isSafeInteger(failedJobs[0].id) ? failedJobs[0] : null;
   var title = prEsc(heading);
-  if (card.runId) {
-    var destination = actionsUrl(card) + (card.countView ? '/attempts/' + card.countView.attempt : '') + (logJob ? '/job/' + logJob.id : '');
-    title = '<a href="' + prEsc(destination) + '" style="text-decoration:underline;text-decoration-color:var(--border-default)">' + title + '</a>';
+  var finished = actionsTargetFinished(card);
+  var approve = card.runId && run && run.approval && !finished;
+  // The title opens the run; the failed log and the approval have their own buttons, so no two links lead to the same page.
+  if (card.runId && !approve) {
+    var destination = actionsUrl(card) + (card.countView ? '/attempts/' + card.countView.attempt : '');
+    title = '<a href="' + prEsc(destination) + '">' + title + '</a>' +
+      '<span style="display:inline-flex;margin-left:6px;vertical-align:-1px;color:var(--text-tertiary)">' + actionsIconSlot('external-link', 13) + '</span>';
   }
-  var content = actionsHeader(tile, title, statusHtml, meta);
+  var meta = [card.repo, run && run.branch, source && source[1].slice(0, 8)].filter(Boolean).map(prEsc);
+  // The icon is the picture; the state in words rides after the title for screen readers and older phones.
+  if (state) title += '<span data-ghost-status="' + actionsGhostStatus(state) + '" style="--ar-sep:1"> · ' +
+    prEsc(actionsLabel(state)) + '</span>';
+  var content = actionsHeader(actionsStatusIcon(state || 'queued', false, 20, true), title, meta, actionsGearButton(Boolean(card.settingsOpen)));
   var notice = card.note !== t('actionsFollowApprovalNotice') && card.note;
-  var ownerLabel = owner ? (owner.sessionId === card.sessionId ? t('actionsSameTask') : t('prReadOnly')) +
-    (owner.status === 'paused' ? ' · ' + t('prFollowPaused') : '') : '';
-  if (notice || summary || ownerLabel) content += '<div style="padding:0 16px 12px">' +
-    (ownerLabel ? '<div style="' + ACTIONS_SECONDARY + '">' + prEsc(ownerLabel) + '</div>' : '') +
-    (notice ? '<div style="' + ACTIONS_SECONDARY + '">' + prEsc(notice) + '</div>' : '') + summary + '</div>';
-  return ACTIONS_CARD_STYLE + actionsFrame(content + actionsFooter(secondary, refresh + primary) + details, ';overflow-wrap:anywhere');
+  var owner = card.followOwner;
+  var ownerLabel = owner ? (owner.sessionId === card.sessionId ? t('actionsSameTask') : t('actionsOtherTaskOwner')) +
+    (owner.status === 'paused' ? ' · ' + t('actionsNotifyPaused') : '') : '';
+  if (ownerLabel || notice) {
+    content += '<div style="padding:8px 16px 0;font-size:12px;line-height:18px;color:var(--text-secondary)">' +
+      (ownerLabel ? '<div>' + prEsc(ownerLabel) + '</div>' : '') + (notice ? '<div>' + prEsc(notice) + '</div>' : '') + '</div>';
+  }
+  var segments = actionsProgressSegments(card, single);
+  if (segments) content += actionsProgressBlock(segments, actionsProgressInfo(card, single), canExpand ? actionsDisclosureButton(Boolean(card.more)) : '');
+  var callout = actionsCallout(card, single);
+  if (callout.length) {
+    content += '<div style="padding:12px 16px 0"><div data-ghost-callout style="padding:9px 12px;border:1px solid var(--border-default);border-radius:8px;' +
+      'background:color-mix(in srgb,var(--surface-elevated),var(--text-primary) 4%);font-size:13px;line-height:18px">' +
+      callout.map(function (line, index) {
+        return '<div style="' + (index ? 'color:var(--text-secondary)' : 'font-weight:500') + ';white-space:pre-wrap;overflow-wrap:anywhere">' + prEsc(line) + '</div>';
+      }).join('') + '</div></div>';
+  }
+
+  var left = '';
+  var right = '';
+  // Open details carry their own refresh beside the last check.
+  if (card.runId && !card.more) left += actionsIconButton('actions:refresh', t('prRefresh'), 'refresh-cw', ACTIONS_REFRESH_GLYPH);
+  if (!segments && canExpand) left += actionsButton('actions:more', t('actionsMore'), 'secondary', Boolean(card.more));
+  if (owner) {
+    if (owner.sessionId !== card.sessionId) right += prOpenTaskButton(owner.sessionId, 'actions:open-task');
+  } else if (card.following || card.followUnknown) {
+    left += card.followUnknown ? prChip(t('actionsNotifyUnverified'), 'wait') : actionsNotifyingPill();
+  }
+  // One main step per card: approve the run, read the failed log, or turn notifications on.
+  var follow = !owner && card.runId && (card.following || card.followUnknown || (run && !finished));
+  if (follow) {
+    right += card.following
+      ? actionsPillButton('actions:stop', t('actionsStop'), false)
+      : actionsPillButton('actions:follow', t('actionsFollow'), !card.followUnknown && !approve && !logJob, 'bell');
+  }
+  if (logJob && card.runId) right += actionsLinkButton(actionsUrl(card) + '/job/' + logJob.id, t('actionsViewLog'), 'file-text', !approve);
+  if (approve) right += actionsLinkButton(actionsUrl(card), t('actionsApproveOnGitHub'), 'external-link', true);
+  function frame(details, footLeft) {
+    return ACTIONS_CARD_STYLE + actionsFrame(content + details + actionsFooter(footLeft === undefined ? left : footLeft, right), ';overflow-wrap:anywhere');
+  }
+  var html = frame(drawer);
+  if (card.settingsOpen || !card.more) return html;
+  // The host refuses cards over its size limit and the card would freeze. The dependency graph is offered
+  // only when its view fits the whole card (otherwise its toggle goes and the list shows).
+  var noDag = /data-ghost-action="actions:view:dag"/.test(html) &&
+    actionsApproxBytes(frame(actionsDetails(Object.assign({}, card, { viewMode: 'dag' }), 0))) > 30000;
+  if (noDag) html = frame(actionsDetails(card, 0, true));
+  // Then the details shrink step by step.
+  for (var level = 1; level < ACTIONS_DETAIL_LEVELS.length && actionsApproxBytes(html) > 30000; level++) {
+    html = frame(actionsDetails(card, level, noDag));
+  }
+  // Still too big: no details, but the refresh stays in the footer.
+  if (actionsApproxBytes(html) > 31500) {
+    html = frame('', (card.runId ? actionsIconButton('actions:refresh', t('prRefresh'), 'refresh-cw', ACTIONS_REFRESH_GLYPH) : '') + left);
+  }
+  return html;
 }
 
 var ACTIONS_SECONDARY = 'color:var(--text-secondary,#555);font-size:12px';
@@ -10249,19 +12521,29 @@ var ACTIONS_CARD_STYLE = '<style>' + PR_BASE_CSS +
   '@keyframes actionsRunSpin{to{transform:rotate(1turn)}}' +
   'span[style*="--actions-run-arc:1"]{animation:actionsRunSpin 1.2s linear infinite;transform-origin:center}' +
   '@media(prefers-reduced-motion:reduce){span[style*="--actions-run-arc:1"]{animation:none}}' +
+  'div[style*="--actions-tabs:1"]>button{justify-content:center}' +
+  // Row and icon pieces repeat for every job and step; their layout lives here so long runs stay within the card size limit.
+  '[style*="--ar-sep:1"]{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}' +
+  '[style*="--ar-end:1"]{flex:none;color:var(--text-tertiary);font-variant-numeric:tabular-nums;white-space:nowrap}' +
+  '[style*="--ar-body:1"]{flex:1;min-width:0}' +
+  '[style*="--ar-line:1"]{display:flex;align-items:baseline;gap:8px}' +
+  '[style*="--ar-name:1"]{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}' +
+  '[style*="--ar-detail:1"]{color:var(--text-secondary);overflow-wrap:anywhere}' +
+  '[style*="--ar-step:"]{display:flex;align-items:flex-start;gap:10px;padding:6px 0;font-size:13px;line-height:18px;color:var(--text-primary)}' +
+  '[style*="--ar-step:2"]{gap:8px;padding:3px 0;font-size:12px;color:var(--text-secondary)}' +
+  '[style*="--ar-ic:1"]{display:flex;margin-top:1px}' +
+  '[style*="--ar-step:2"]>[style*="--ar-ic:1"]{margin-top:2px}' +
+  '[style*="--ai-box:1"]{display:inline-grid;place-items:center;flex:none}' +
+  '[style*="--ai-ring:1"]{display:inline-grid;place-items:center;flex:none;width:16px;height:16px;background:var(--surface-elevated);border:1.5px solid currentColor;border-radius:50%}' +
+  '[style*="--ai-check:1"]{display:block;width:7px;height:4px;border-left:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:translateY(-1px) rotate(-45deg)}' +
   [3, 4, 5, 6].map(actionsNarrowGraphStyle).join('') +
   '</style>';
-
-function actionsPlayGlyph() {
-  return '<span aria-hidden="true" style="display:grid;place-items:center;width:16px;height:16px;border:1.6px solid currentColor;border-radius:50%">' +
-    '<span style="width:0;height:0;margin-left:1px;border-top:3px solid transparent;border-bottom:3px solid transparent;border-left:5px solid currentColor"></span></span>';
-}
 
 function actionsTone(state) {
   if (state === 'success') return 'light-dark(#247448,#6bc48d)';
   if (actionsFailed(state)) return 'light-dark(#ac302d,#ff8d85)';
-  if (state === 'waiting') return 'light-dark(#896311,#ecc26b)';
-  if (state === 'in_progress') return 'light-dark(#2660a5,#8ab8f3)';
+  if (state === 'waiting') return 'light-dark(#0f8a7f,#3fd6c6)';
+  if (state === 'in_progress') return 'light-dark(#c2560f,#f08a4b)';
   return 'var(--text-secondary,#555)';
 }
 
@@ -10289,12 +12571,10 @@ function actionsJobsInOrder(run) {
   return run.jobs.slice().sort(function (a, b) { return a.id - b.id; });
 }
 
-function actionsJobDuration(job) {
-  if (!job || !Number.isFinite(job.startedAt) || !Number.isFinite(job.completedAt) ||
-      job.completedAt < job.startedAt || job.state === 'skipped') return '';
-  var seconds = Math.floor((job.completedAt - job.startedAt) / 1000);
-  return seconds >= 60 ? t('actionsGraphMinutes', { minutes: Math.floor(seconds / 60), seconds: seconds % 60 }) :
-    t('actionsGraphSeconds', { seconds: seconds });
+function actionsJobDuration(job, checkedAt) {
+  if (!job || !Number.isFinite(job.startedAt) || job.state === 'skipped') return '';
+  var end = Number.isFinite(job.completedAt) ? job.completedAt : job.state === 'in_progress' ? checkedAt : null;
+  return actionsSpan(job.startedAt, end);
 }
 
 function actionsGraphState(node) {
@@ -10324,11 +12604,14 @@ function actionsChevron(expanded) {
 
 var ACTIONS_ROW = 'display:flex;align-items:baseline;gap:5px;width:100%;min-height:28px;text-align:start;padding:3px 0;color:var(--text-primary);';
 
-function actionsSteps(job) {
-  var count = Number.isInteger(job.stepTotal) && Number.isInteger(job.stepsDone)
+function actionsStepCount(job) {
+  return Number.isInteger(job.stepTotal) && Number.isInteger(job.stepsDone)
     ? t('actionsStepProgress', {finished:job.stepsDone, total:job.stepTotal})
     : t('actionsStepUnknown');
-  return '<div style="margin-inline-start:16px">' + prEsc(count) + '</div>';
+}
+
+function actionsSteps(job) {
+  return '<div style="margin-inline-start:16px">' + prEsc(actionsStepCount(job)) + '</div>';
 }
 
 function actionsJobRow(job, action, openId) {
@@ -10340,6 +12623,30 @@ function actionsJobRow(job, action, openId) {
     actionsChevron(open) + '<span>' + line + '</span>', ' aria-expanded="' + open + '"') + (open ? actionsSteps(job) : '');
 }
 
+function actionsStatusIcon(state, declaration, size, unmarked) {
+  var tone = actionsTone(state === 'cancelled' ? null : state);
+  var stroke = '<span style="width:8px;border-top:1.5px solid currentColor;transform:rotate(-45deg)"></span>';
+  var mark = state === 'skipped' || state === 'cancelled' ? stroke : '';
+  if (actionsJobFailed(state)) mark = '<span style="display:grid;place-items:center"><span style="grid-area:1/1;width:8px;border-top:1.5px solid;transform:rotate(45deg)"></span><span style="grid-area:1/1;width:8px;border-top:1.5px solid;transform:rotate(-45deg)"></span></span>';
+  var iconStyle = '--ai-ring:1;color:' + tone + ';';
+  if (state === 'success') mark = '<span style="--ai-check:1"></span>';
+  // Waiting on an approval or a deployment gate reads as paused, like the phone's icon.
+  if (state === 'waiting' || state === 'action_required') mark = '<span style="display:flex;gap:2px"><span style="width:1.5px;height:6px;background:currentColor"></span>' +
+    '<span style="width:1.5px;height:6px;background:currentColor"></span></span>';
+  if (state === 'in_progress' || declaration) mark = '';
+
+  if (declaration) iconStyle += 'border-style:dashed;';
+  var icon = '<span aria-hidden="true" style="' + iconStyle + '">' + mark + '</span>';
+  if (state === 'in_progress') {
+    icon = '<span aria-hidden="true" style="display:inline-grid;place-items:center;flex:none;width:16px;height:16px;background:var(--surface-elevated);color:' + tone + '">' +
+      '<span style="--actions-run-arc:1;display:block;width:16px;height:16px;border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%"></span></span>';
+  }
+  // data-ghost-status lets newer phones draw the same state with native icons.
+  var px = size || 16;
+  return '<span' + (unmarked ? '' : ' data-ghost-status="' + actionsGhostStatus(declaration ? 'queued' : state) + '"') + ' style="--ai-box:1;width:' +
+    px + 'px;height:' + px + 'px">' + (px === 16 ? icon : '<span style="display:inline-grid;transform:scale(' + (px / 16) + ')">' + icon + '</span>') + '</span>';
+}
+
 function actionsGraphNode(node, css, outgoing, expanded) {
   var job = node.jobs[0];
   var state = actionsGraphState(node);
@@ -10348,28 +12655,13 @@ function actionsGraphNode(node, css, outgoing, expanded) {
   node.jobs.forEach(function (item) { counts.set(item.state, (counts.get(item.state) || 0) + 1); });
   var detail = node.matrix ? Array.from(counts, function (entry) { return actionsLabel(entry[0]) + ' ' + entry[1]; }).join(' · ') :
     [actionsLabel(state), duration].filter(Boolean).join(' · ');
-  var tone = actionsTone(state === 'cancelled' ? null : state);
   var labelTone = state === 'skipped' ? 'var(--text-secondary)' : 'var(--text-primary)';
-  var stroke = '<span style="width:8px;border-top:1.5px solid currentColor;transform:rotate(-45deg)"></span>';
-  var mark = state === 'skipped' || state === 'cancelled' ? stroke : '';
-  if (actionsJobFailed(state)) mark = '<span style="display:grid;place-items:center"><span style="grid-area:1/1;width:8px;border-top:1.5px solid;transform:rotate(45deg)"></span><span style="grid-area:1/1;width:8px;border-top:1.5px solid;transform:rotate(-45deg)"></span></span>';
   if (node.declaration) detail = node.declaration;
   var caption = node.declaration ? (node.declaration === t('actionsGraphNotStarted') ? '' : node.declaration) : (node.matrix ? detail : state === 'success' ? duration : actionsLabel(state));
   var expandable = job && (node.jobs.length > 1 || job.steps.length);
   var title = '<span style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;' +
     (state === 'skipped' ? '' : 'font-weight:600') + '">' + (expandable ? actionsChevron(expanded) : '') + prEsc(node.name) + '</span>';
-  var iconStyle = 'display:inline-grid;place-items:center;flex:none;width:16px;height:16px;background:var(--surface-elevated);' +
-    'border:1.5px solid currentColor;border-radius:50%;color:' + tone + ';';
-  if (state === 'success') mark = '<span style="display:block;width:7px;height:4px;border-left:1.5px solid currentColor;' +
-    'border-bottom:1.5px solid currentColor;transform:translateY(-1px) rotate(-45deg)"></span>';
-  if (state === 'in_progress' || node.declaration) mark = '';
-
-  if (node.declaration) iconStyle += 'border-style:dashed;';
-  var icon = '<span aria-hidden="true" style="' + iconStyle + '">' + mark + '</span>';
-  if (state === 'in_progress') {
-    icon = '<span aria-hidden="true" style="display:inline-grid;place-items:center;flex:none;width:16px;height:16px;background:var(--surface-elevated);color:' + tone + '">' +
-      '<span style="--actions-run-arc:1;display:block;width:16px;height:16px;border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%"></span></span>';
-  }
+  var icon = actionsStatusIcon(state, node.declaration);
   var inner = '<span style="--actions-node-label:1;color:' + labelTone + '">' + icon + title +
     (caption ? '<span style="color:var(--text-secondary);font-size:11px;' + (duration ? 'white-space:nowrap' : '') + '">' +
       prEsc(caption) + '</span>' : '') + '</span>';
@@ -10490,29 +12782,22 @@ function actionsGraphWire(from, to) {
     piece('small', 'left:' + toX + '%;top:' + bend + 'px;height:' + (end - bend) + 'px;border-left:' + stroke);
 }
 
-function actionsRunSummary(card) {
-  var graph = actionsBindGraph(card);
-  var layout = graph.nodes.length && (!graph.partial || graph.nodes.length === 1) ? actionsGraphLayout(graph) : null;
-  var content;
-  if (layout) {
-    var columns = layout.layers.length;
-    var rows = Math.max(...layout.layers.map(function (layer) { return layer.length; }));
-    var wires = graph.edges.map(function (edge) {
-      return actionsGraphWire(layout.points.get(edge[0]), layout.points.get(edge[1]));
-    }).join('');
-    content = '<div style="--actions-graph:1;' + (columns > 2 ? '--actions-stacks:1;--actions-columns:' + columns + ';' : '') + '--wide-height:' +
-      (rows * 90) + 'px;--small-height:' + (columns * 104 - 8) + 'px">' + wires + graph.nodes.map(function (node) {
-      var point = layout.points.get(node.id);
-      return actionsGraphNode(node, '--wide-x:' + point.left + '%;--wide-y:' + (point.row * 90) +
-        'px;--wide-w:' + point.width + '%;--small-x:' + (point.row * 100 / point.count) + '%;--small-y:' +
-        (point.col * 104) + 'px;--small-w:' + (100 / point.count) + '%',
-      graph.edges.some(function (edge) { return edge[0] === node.id; }), card.graphSelection === node.id);
-    }).join('') + '</div>';
-  } else {
-    content = '';
-  }
+function actionsGraphView(card, graph, layout) {
+  var columns = layout.layers.length;
+  var rows = Math.max(...layout.layers.map(function (layer) { return layer.length; }));
+  var wires = graph.edges.map(function (edge) {
+    return actionsGraphWire(layout.points.get(edge[0]), layout.points.get(edge[1]));
+  }).join('');
+  var content = '<div style="--actions-graph:1;' + (columns > 2 ? '--actions-stacks:1;--actions-columns:' + columns + ';' : '') + '--wide-height:' +
+    (rows * 90) + 'px;--small-height:' + (columns * 104 - 8) + 'px">' + wires + graph.nodes.map(function (node) {
+    var point = layout.points.get(node.id);
+    return actionsGraphNode(node, '--wide-x:' + point.left + '%;--wide-y:' + (point.row * 90) +
+      'px;--wide-w:' + point.width + '%;--small-x:' + (point.row * 100 / point.count) + '%;--small-y:' +
+      (point.col * 104) + 'px;--small-w:' + (100 / point.count) + '%',
+    graph.edges.some(function (edge) { return edge[0] === node.id; }), card.graphSelection === node.id);
+  }).join('') + '</div>';
   var selected = graph.nodes.find(function (node) { return node.id === card.graphSelection; });
-  if (layout && selected && selected.jobs.length && (selected.jobs.length > 1 || selected.jobs[0].steps.length)) {
+  if (selected && selected.jobs.length && (selected.jobs.length > 1 || selected.jobs[0].steps.length)) {
     var first = selected.jobs[0];
     var header = '<strong style="white-space:pre-wrap">' + prEsc(selected.name) + '</strong>';
     var page = card.graphMemberPage || 0;
@@ -10523,56 +12808,139 @@ function actionsRunSummary(card) {
       }).join('')) + (page > 0 ? actionsButton('actions:member:' + (page - 1), t('actionsGraphPrev'), 'secondary') : '') +
       ((page + 1) * 12 < selected.jobs.length ? actionsButton('actions:member:' + (page + 1), t('actionsGraphNext'), 'secondary') : '') + '</div>';
   }
-  var run = card.snapshot;
-  var failures = run.jobs.filter(function (job) { return actionsJobFailed(job.state); });
-  var cancelled = run.jobs.filter(function (job) { return job.state === 'cancelled'; }).length;
-  var skipped = run.jobs.filter(function (job) { return job.state === 'skipped'; }).length;
-  var finished = run.jobs.filter(function (job) {
-    return ['success','failure','cancelled','skipped','timed_out','startup_failure','stale','neutral','action_required'].includes(job.state);
-  }).length;
-  var running = run.jobs.filter(function (job) { return job.state === 'in_progress'; }).length;
-  var counts = [running && (actionsLabel('in_progress') + ' ' + running), failures.length && (actionsLabel('failure') + ' ' + failures.length),
-    cancelled && (actionsLabel('cancelled') + ' ' + cancelled), skipped && (actionsLabel('skipped') + ' ' + skipped)].filter(Boolean);
-  var total = run.complete ? run.jobs.length : run.reportedTotal;
-  var overview = '';
-  if (!layout) {
-    // In-flight jobs can still register. A partial page is only a lower bound
-    // for completed jobs, even when GitHub has supplied a total.
-    var values = {finished:finished,total:Number.isSafeInteger(total) ? total : '?'};
-    overview = run.complete && run.terminal ? t('actionsJobProgress', values) : t('actionsObservedProgress', values);
-    if (counts.length) overview += ' · ' + counts.join(' · ');
-  } else if (failures.length || cancelled) {
-    overview = t('actionsGraphJobs', {count:run.jobs.length}) + ' · ' + counts.join(' · ');
-  } else if (!run.terminal && run.jobs.length) {
-    overview = t('actionsObservedProgress', {finished:finished,total:run.jobs.length});
-  }
-  var info = overview ? '<div style="' + ACTIONS_SECONDARY + '"' + (!run.terminal ? actionsProgressTitle() : '') +
-    '>' + prEsc(overview) + '</div>' : '';
-  failures.slice(0, 1).forEach(function (job) {
-    var step = job.failedStep || (job.steps.find(function (item) { return actionsJobFailed(item.state); }) || {}).name;
-    info += '<div style="white-space:pre-wrap">' + prEsc(t('actionsFailedJobs', {jobs:job.name}) + (step ? ' · ' + step : '')) + '</div>';
-  });
-  content = info + content;
-  return content + (!card.snapshot.complete ? '<div style="margin-top:6px;' + ACTIONS_SECONDARY + '">' +
-    prEsc(t('actionsPartial')) + '</div>' : '');
+  return content;
 }
 
-function actionsJobSelection(run, selection, page, openId) {
+function actionsClipLabel(text, max) {
+  var s = String(text || '');
+  return s.length > max ? s.slice(0, max - 1) + '…' : s;
+}
+
+function actionsApproxBytes(html) {
+  return html.replace(/[^\x00-\x7f]/g, '...').length;
+}
+
+/** Read only by screen readers and older phones, which show the row end in the same line ("Lint · 1 分"). */
+var ACTIONS_HIDDEN_SEP = '<span style="--ar-sep:1"> · </span>';
+
+function actionsRowEnd(text) {
+  return text ? '<span data-ghost-row-end style="--ar-end:1">' + ACTIONS_HIDDEN_SEP + prEsc(text) + '</span>' : '';
+}
+
+/** 行内容：第一行是名字和行尾文字，第二行是说明；名字和说明各自成行，手机上也分行显示。 */
+function actionsRowContent(name, detail, end, nameStyle) {
+  return '<div style="--ar-body:1"><div style="--ar-line:1"><span style="--ar-name:1;' + (nameStyle || '') + '">' + prEsc(name) + '</span>' + actionsRowEnd(end) + '</div>' +
+    (detail ? '<div style="--ar-detail:1">' + prEsc(detail) + '</div>' : '') + '</div>';
+}
+
+var ACTIONS_LIST_ROW = 'display:flex;align-items:flex-start;gap:10px;width:calc(100% + 16px);min-height:32px;margin:0 -8px;padding:7px 8px;' +
+  'border-radius:8px;text-align:start;font-size:13px;line-height:18px;color:var(--text-primary);';
+
+/**
+ * 显示哪几步：最多 limit 步，围绕失败或进行中的那一步（前面留两步）；都结束了就显示最后几步。
+ * 步骤再多，卡片也不会超过宿主的大小上限。
+ */
+function actionsStepWindow(job, limit) {
+  var steps = job.steps;
+  if (steps.length <= limit) return steps;
+  var focus = steps.indexOf(actionsJobStep(job));
+  if (focus < 0) focus = steps.findIndex(function (step) { return !Number.isFinite(step.completedAt) && step.state !== 'skipped'; });
+  if (focus < 0) focus = steps.length - 1;
+  var start = Math.max(0, Math.min(focus - 2, steps.length - limit));
+  return steps.slice(start, start + limit);
+}
+
+/** 步骤行：状态、名字和用时；当前步骤用主文字色。level 2 是作业下面缩进的一层。 */
+function actionsStepRows(job, checkedAt, level, limit) {
+  var nested = level === 2;
+  var shown = actionsStepWindow(job, limit || (nested ? 8 : 10));
+  var rows = shown.map(function (step) {
+    var duration = actionsJobDuration(step, checkedAt);
+    return '<div data-ghost-row="' + (nested ? '2' : '') + '" style="--ar-step:' + (nested ? '2' : '1') + ';' +
+      (nested && step.state === 'in_progress' ? 'color:var(--text-primary)' : '') + '">' +
+      '<span style="--ar-ic:1">' + actionsStatusIcon(step.state, false, nested ? 14 : 16) + '</span>' +
+      actionsRowContent(actionsClipLabel(step.name, 120), '', duration) + '</div>';
+  }).join('');
+  var hidden = Math.max(Number.isInteger(job.stepTotal) ? job.stepTotal : 0, job.steps.length) - shown.length;
+  var more = hidden > 0
+    ? '<div style="padding:3px 0;font-size:12px;line-height:18px;color:var(--text-tertiary)">' + prEsc(t('actionsStepsHidden', {count:hidden})) + '</div>' : '';
+  return nested
+    ? '<div style="margin:0 0 6px 7px;padding-left:16px;border-left:1px solid var(--border-default)">' + rows + more + '</div>'
+    : rows + more;
+}
+
+function actionsCompactJobRow(job, checkedAt, openId, stepLimit) {
+  var duration = actionsJobDuration(job, checkedAt);
+  var step = actionsJobStep(job);
+  var displayName = actionsClipLabel(job.name, 120);
+  var attention = actionsJobFailed(job.state) || job.state === 'in_progress' || job.state === 'waiting' || job.state === 'action_required';
+  var detail = attention ? [actionsLabel(job.state), step && step.name && actionsClipLabel(step.name, 120)].filter(Boolean).join(' · ') : '';
+  var end = duration || (attention ? '' : actionsLabel(job.state));
+  var rowBody = '<span style="display:flex;margin-top:1px">' + actionsStatusIcon(job.state) + '</span>' +
+    actionsRowContent(displayName, detail, end, 'font-weight:500');
+  if (!job.steps.length) return '<div data-ghost-row style="' + ACTIONS_LIST_ROW + '">' + rowBody + '</div>';
+  var open = openId === job.id;
+  var aria = actionsClipLabel(actionsDisclosureLabel(displayName + ' · ' + actionsLabel(job.state), open), 120);
+  return prButton('actions:detailsteps:' + job.id, aria, ACTIONS_LIST_ROW + '--hover:' + PR_HOVER,
+    rowBody + '<span style="display:flex;align-self:center">' + actionsChevron(open) + '</span>',
+    ' data-ghost-row data-ghost-disclosure="' + (open ? 'open' : 'closed') + '" aria-expanded="' + open + '"') +
+    (open ? actionsStepRows(job, checkedAt, 2, stepLimit) : '');
+}
+
+/** 工作流里声明了、但运行里还没出现的作业。 */
+function actionsDeclaredNodeRow(node) {
+  return '<div data-ghost-row style="' + ACTIONS_LIST_ROW + '"><span style="display:flex;margin-top:1px">' + actionsStatusIcon('unknown', node.declaration) + '</span>' +
+    actionsRowContent(actionsClipLabel(node.name, 120), node.declaration || '', '', 'font-weight:500') + '</div>';
+}
+
+function actionsBoundedCompactList(jobs, declaredNodes, checkedAt, openId, budget, stepLimit) {
+  var openJob = null;
+  for (var k = 0; k < jobs.length; k++) if (jobs[k].id === openId) openJob = jobs[k];
+  // The open job always stays and its steps are bounded on their own: opening a job never hides it or the rows before it.
+  var bytes = openJob ? actionsApproxBytes(actionsCompactJobRow(openJob, checkedAt, null)) : 0;
+  var out = '';
+  var hidden = 0;
+  for (var i = 0; i < jobs.length; i++) {
+    if (jobs[i] === openJob) { out += actionsCompactJobRow(jobs[i], checkedAt, openId, stepLimit); continue; }
+    var rowHtml = hidden ? '' : actionsCompactJobRow(jobs[i], checkedAt, openId);
+    if (!hidden) bytes += actionsApproxBytes(rowHtml);
+    // Even the leanest list keeps its first row.
+    if (hidden || (bytes > budget && out)) { hidden++; continue; }
+    out += rowHtml;
+  }
+  for (var j = 0; j < declaredNodes.length; j++) {
+    var nodeHtml = hidden ? '' : actionsDeclaredNodeRow(declaredNodes[j]);
+    if (!hidden) bytes += actionsApproxBytes(nodeHtml);
+    if (hidden || bytes > budget) { hidden++; continue; }
+    out += nodeHtml;
+  }
+  return out + (hidden ? '<div style="padding:3px 0;font-size:12px;line-height:18px;color:var(--text-tertiary)">' + prEsc(t('actionsJobsHidden', {count:hidden})) + '</div>' : '');
+}
+
+function actionsJobSelection(run, selection, page, openId, budget) {
   var jobs = actionsJobsInOrder(run);
   if (selection !== 'all' && selection !== 'more') {
     jobs = jobs.filter(function (job) { return String(job.id) === selection; });
   }
   var size = 12;
   var offset = Math.max(0, Math.min((page || 0) * size, Math.floor((jobs.length - 1) / size) * size));
-  var lines = jobs.slice(offset, offset + size).map(function (job) {
-    return actionsJobRow(job, 'actions:detailsteps:', openId);
-  }).join('');
+  var lines = '';
+  var bytes = 0;
+  var hidden = 0;
+  // The page shrinks with the card: rows past the budget are counted, the first row always shows.
+  jobs.slice(offset, offset + size).forEach(function (job) {
+    var row = hidden ? '' : actionsJobRow(job, 'actions:detailsteps:', openId);
+    if (!hidden) bytes += actionsApproxBytes(row);
+    if (hidden || (budget && bytes > budget && lines)) { hidden++; return; }
+    lines += row;
+  });
+  if (hidden) lines += '<div style="padding:3px 0;font-size:12px;line-height:18px;color:var(--text-tertiary)">' + prEsc(t('actionsJobsHidden', {count:hidden})) + '</div>';
   return lines + (jobs.length > size ? '<div>' + (offset + 1) + '–' + Math.min(offset + size, jobs.length) + '/' + jobs.length +
     (offset > 0 ? actionsButton('actions:jobpage:' + (offset / size - 1), '‹', 'secondary') : '') +
     (offset + size < jobs.length ? actionsButton('actions:jobpage:' + (offset / size + 1), '›', 'secondary') : '') + '</div>' : '');
 }
 
-function actionsDetailsJobs(run) {
+function actionsDetailsJobs(run, budget) {
   var groups = new Map();
   var attention = [];
   for (var job of run.jobs) {
@@ -10587,12 +12955,14 @@ function actionsDetailsJobs(run) {
   var bytes = 0;
   function appendLine(html) {
     bytes += html.replace(/[^\x00-\x7f]/g, '...').length;
-    if (bytes > 20000) return false;
+    if (bytes > budget) return false;
     lines += '<div style="padding:3px 0">' + html + '</div>';
     return true;
   }
   var partial = !run.complete;
-  for (var job of attention.sort(function (a, b) { return Number(actionsJobFailed(b.state)) - Number(actionsJobFailed(a.state)); })) {
+  var sortedAttention = attention.sort(function (a, b) { return Number(actionsJobFailed(b.state)) - Number(actionsJobFailed(a.state)); });
+  if (sortedAttention.length > 8) partial = true;
+  for (var job of sortedAttention.slice(0, 8)) {
     var steps = job.steps.filter(function (step) { return actionsJobFailed(step.state) || step.state === 'in_progress'; });
     var html = '<strong style="color:var(--text-primary)">' + prEsc(job.name) + '</strong> · ' + prEsc(actionsLabel(job.state));
     for (var step of steps.slice(0, 3)) html += '<div style="margin-inline-start:12px">' + prEsc(step.name) + ' · ' + prEsc(actionsLabel(step.state)) + '</div>';
@@ -10624,39 +12994,91 @@ function actionsRuleReason(reason) {
   return t('actionsRuleCheckFailed');
 }
 
-function actionsDetails(card) {
-  var run = card.snapshot;
-  var metadata = [card.repo, card.runId && '#' + card.runId, run && run.branch, card.sha && card.sha.slice(0, 8)];
+/**
+ * level：整张卡快超出宿主上限时逐级精简。先少显示几步，再减少作业列表的行数（展开的作业保留），
+ * 然后（lean）去掉步骤、展开的作业步骤，通知只留前几条；最后只留通知、确认和刷新。
+ */
+var ACTIONS_DETAIL_LEVELS = [
+  { list: 13500, steps: 10, nested: 8 },
+  { list: 13500, steps: 6, nested: 4 },
+  { list: 8000, steps: 6, nested: 4 },
+  { list: 4000, steps: 6, nested: 4 },
+  { list: 1500, lean: true },
+  // Minimal: only the notices (and their acknowledgement) and the refresh at the bottom.
+  { list: 0, lean: true, minimal: true },
+];
+function actionsDetails(card, level, noDag) {
+  var budget = ACTIONS_DETAIL_LEVELS[level || 0];
+  var lean = Boolean(budget.lean);
+  var run = card.countView || card.snapshot;
+  var single = actionsSingleJob(card);
   var lines = '';
+  if (single && single.steps.length && !lean) lines += actionsStepRows(single, run.checkedAt, 1, budget.steps);
+  if (card.countView) lines += actionsCountRows(card.countView).slice(1).map(function (row) { return '<div>' + prEsc(row) + '</div>'; }).join('');
   if (run && !card.countView) {
-    var graph = actionsBindGraph(card);
-    var showJobs = graph && graph.nodes.length && (!graph.partial || graph.nodes.length === 1) && actionsGraphLayout(graph);
     if (run.name && actionsShortTitle(run.name) !== run.name) {
       lines += '<div style="margin-bottom:8px">' + prEsc(t('actionsOriginalTitle')) + ' ' + prEsc(run.name) + '</div>';
     }
-    if (showJobs && run.jobs.length) lines += actionsButton('actions:jobs:all', t('actionsAllJobs'), 'secondary', card.jobSelection === 'all');
-    if (showJobs && card.jobSelection) lines += actionsJobSelection(run, card.jobSelection, card.jobPage, card.detailOpenJob);
-    else if (showJobs) lines += actionsDetailsJobs(run);
+    if (!single) {
+      var graph = actionsBindGraph(card);
+      var declaredNodes = graph.nodes.filter(function (node) { return node.declaration && !node.jobs.length; });
+      // Only offer DAG layout when at least 2 verified nodes exist (never a 1x1 graph void).
+      var dagLayout = graph.nodes.length >= 2 && !graph.partial ? actionsGraphLayout(graph) : null;
+      var dagHtml = dagLayout && !noDag ? actionsGraphView(card, graph, dagLayout) : '';
+      if (!dagHtml || actionsApproxBytes(dagHtml) > 14500) {
+        dagLayout = null;
+        dagHtml = '';
+      }
+      var isDag = Boolean(dagLayout && card.viewMode === 'dag');
+      var showAllJobs = !isDag && run.jobs.length > 12;
+      if (dagLayout || showAllJobs) {
+        lines += '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">' +
+          (dagLayout ? '<div style="display:inline-flex;flex:none;gap:2px;padding:2px;border-radius:9999px;background:var(--surface-chip)">' +
+            prSegment('actions:view:list', t('actionsViewList'), !isDag, prEsc(t('actionsViewList'))) +
+            prSegment('actions:view:dag', t('actionsViewDag'), isDag, prEsc(t('actionsViewDag'))) +
+          '</div>' : '') +
+          (showAllJobs ? actionsButton('actions:jobs:all', t('actionsAllJobs'), 'secondary', card.jobSelection === 'all') : '') +
+        '</div>';
+      }
+      if (isDag) {
+        lines += dagHtml;
+      } else if (card.jobSelection) {
+        lines += actionsJobSelection(run, card.jobSelection, card.jobPage, lean ? null : card.detailOpenJob, budget.list + 6500);
+      } else if (run.jobs.length > 12) {
+        lines += actionsDetailsJobs(run, budget.list + 6500);
+      } else if (run.jobs.length > 0 || declaredNodes.length > 0) {
+        lines += actionsBoundedCompactList(actionsJobsInOrder(run), declaredNodes, run.checkedAt, lean ? null : card.detailOpenJob, budget.list, budget.nested);
+      }
+    }
     if (run.attempt > 1 || card.previousAttempt) {
       var history = [t('actionsAttempt', { attempt: run.attempt }), actionsLabel(run.state)];
       if (card.previousAttempt) history.push(t('actionsAttempt', { attempt: card.previousAttempt.attempt }), actionsLabel(card.previousAttempt.state));
       lines += '<div style="margin-top:8px">' + prEsc(history.join(' · ')) + '</div>';
     }
   }
-  lines += '<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border-default)">' +
-    prEsc(metadata.filter(Boolean).join(' · ')) + '</div>';
-  if (run && run.checkedAt) lines += '<div>' + prEsc(t('actionsLastChecked')) + ' ' +
-    prEsc(new Date(run.checkedAt).toLocaleString(currentLocale(), { month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false })) + '</div>';
-  if (card.following || card.note === t('actionsFollowApprovalNotice')) lines += '<div>' + prEsc(t('actionsFollowApprovalNotice')) + '</div>';
+  if (budget.minimal) lines = '';
   if (card.ruleLastResult) lines += '<div>' + prEsc(t('actionsRuleDecision', {result:actionsRuleReason(card.ruleLastResult.reason)})) + '</div>';
+  // Lean details keep the first few notices, each to one or two lines.
+  var noticeLimit = lean ? 3 : 8;
+  function noticeText(event) { return lean ? actionsClipLabel(event.text, 120) : event.text; }
   var uncertain = card.uncertain || [];
   if (uncertain.length) lines += '<div style="margin-top:8px">' + prEsc(t('actionsDeliveryUncertain')) + '</div>' +
-    uncertain.slice(0, 8).map(function (event) { return '<div>' + prEsc(event.text) + '</div>'; }).join('');
+    uncertain.slice(0, noticeLimit).map(function (event) { return '<div>' + prEsc(noticeText(event)) + '</div>'; }).join('');
   var pending = card.pending || [];
   if (pending.length) lines += '<div style="margin-top:11px;color:var(--text-primary,#191919);font-weight:600">' + prEsc(card.deliveryIssue === 'retry' ? t('actionsDeliveryRetry') : t('actionsPending')) + '</div>' +
-    pending.slice(0, 8).map(function (event) { return '<div style="padding:3px 0">' + prEsc(event.text) + '</div>'; }).join('') +
+    pending.slice(0, noticeLimit).map(function (event) { return '<div style="padding:3px 0">' + prEsc(noticeText(event)) + '</div>'; }).join('') +
+    '<div style="margin-top:4px">' + prEsc(t('actionsFollowApprovalNotice')) + '</div>' +
     actionsButton('actions:ack', t('actionsAck'), 'secondary');
-  return '<div style="border-top:1px solid var(--border-default,#ddd);padding:12px 16px;' + ACTIONS_SECONDARY + '"><div style="max-height:320px;overflow:auto;overscroll-behavior:contain">' + lines + '</div></div>';
+  // Run number, commit and the last check sit with a refresh at the bottom of the details.
+  var metadata = [card.runId && '#' + card.runId, card.sha && card.sha.slice(0, 8), run && run.checkedAt && t('actionsLastChecked') + ' ' +
+    new Date(run.checkedAt).toLocaleString(currentLocale(), { month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false })].filter(Boolean);
+  var footer = '<div style="display:flex;align-items:center;gap:8px;margin-top:6px;padding:6px 0 0;border-top:1px solid var(--border-default)">' +
+    '<div style="flex:1;min-width:0;color:var(--text-tertiary)">' + prEsc(metadata.join(' · ')) + '</div>' +
+    prButton('actions:refresh', t('prRefresh'), 'display:inline-flex;flex:none;align-items:center;gap:5px;height:28px;padding:0 8px;border-radius:9999px;' +
+      'font-size:12px;font-weight:500;color:var(--text-primary);--hover:' + PR_HOVER, actionsIconSlot('refresh-cw', 13, ACTIONS_REFRESH_GLYPH) + prEsc(t('prRefresh'))) + '</div>';
+  return '<div data-ghost-details style="margin-top:12px;padding:8px 16px 0;border-top:1px solid var(--border-default,#ddd);' + ACTIONS_SECONDARY + ';line-height:18px">' +
+    // Rows reach 8px past each side for their hover background; the padding keeps them inside the scroll box.
+    '<div style="max-height:360px;margin:0 -8px;padding:0 8px;overflow:auto;overscroll-behavior:contain">' + lines + '</div>' + footer + '</div>';
 }
 
 function actionsButton(action, label, appearance, expanded) {
@@ -10666,16 +13088,35 @@ function actionsButton(action, label, appearance, expanded) {
   return prButton(action, attributes ? actionsDisclosureLabel(label, expanded) : label, 'display:inline-flex;align-items:center;height:32px;padding:0 7px;gap:4px;border-radius:9999px;font-size:12px;font-weight:500;color:var(--text-secondary);--hover:' + PR_HOVER, (attributes ? actionsChevron(expanded) : '') + inner, attributes);
 }
 
-async function actionsDraw(card, sourceCallId) {
+/** 声明高度宁低勿高，宿主按内容量高只会往上调，避免卡片底部留白。 */
+function actionsCardHeight(card, settings) {
+  var h = 118;
+  var hasBanner = Boolean(card.followOwner || (card.note && card.note !== t('actionsFollowApprovalNotice')) ||
+    card.deliveryIssue === 'retry' || (card.uncertain || []).length);
+  if (hasBanner) h += 26;
+  if (card.settingsOpen) {
+    h += (!settings || settings.unreadable) ? 120 : 280;
+  } else if (card.more) {
+    var hasDagView = card.viewMode === 'dag' && !actionsSingleJob(card) && card.snapshot && !card.countView;
+    h += hasDagView ? 240 : 180;
+  }
+  return Math.min(640, h);
+}
+
+async function actionsDraw(card, sourceCallId, settings) {
   await actionsCardFile(card.id, card);
   await actionsPublishCheckpoint(card).catch(function () {});
   actionsWatchDecision(card);
-  var html = actionsRender(card);
+  var activeSettings = settings;
+  if (!activeSettings && card.settingsOpen) {
+    activeSettings = await readActionsSettings();
+  }
+  var html = actionsRender(card, activeSettings);
   // Ghost v2 displays the compositor-safe animated document only while the
   // card is working. Terminal reads and pages without running icons stay static.
   var working = card.snapshot && !card.snapshot.terminal && html.includes('style="--actions-run-arc:1;');
   var msg = { type: 'card-update', callId: card.id, v: 2, state: working ? 'working' : 'done', html: html,
-    height: card.more ? 390 : card.snapshot ? 130 : 120 };
+    height: actionsCardHeight(card, activeSettings) };
   if (sourceCallId && sourceCallId !== card.id) msg.sourceCallId = sourceCallId;
   var receipt = await cindy.send(msg);
   if (receipt && receipt.ok === false) throw new Error(t('actionsUnavailable'));
@@ -10684,12 +13125,14 @@ async function actionsDraw(card, sourceCallId) {
 async function actionsRefresh(card, callId, loadGraph, startingFollow) {
   card.note = '';
   await actionsRefreshOwner(card);
+  var ownedSchedule = null;
   if (card.scheduleId) {
     try {
       var schedule = await prSchedule('schedule_get', { id: card.scheduleId });
       if (await ownsActionsSchedule(schedule, card, card.scheduleId)) {
         card.following = schedule.status === 'active';
         card.followUnknown = false;
+        ownedSchedule = schedule;
       } else {
         card.following = false;
         card.followUnknown = Boolean(schedule);
@@ -10716,6 +13159,7 @@ async function actionsRefresh(card, callId, loadGraph, startingFollow) {
     if (error.retryAt) card.retryAt = error.retryAt;
   }
   if (card.following && fresh) await actionsCollectNotices(card);
+  if (card.following && ownedSchedule) await actionsSyncCadence(card, ownedSchedule);
   return fresh;
 }
 
@@ -10756,15 +13200,15 @@ function actionsTargetFinished(card) {
   return Boolean((card.countView || card.snapshot || {}).terminal);
 }
 
-async function actionsStart(card, fresh) {
+async function actionsStart(card, fresh, eff) {
   if (card.following && !card.followUnknown) return 'active';
   if (card.followOwner) return 'existing_task';
   if (!fresh) return 'unverified';
   if (actionsTargetFinished(card)) return 'finished';
-  card.followRule = card.followRule || 'exceptions';
+  card.followRule = card.followRule || (eff && !eff.unreadable && eff.notifyRule) || 'exceptions';
   await actionsCardFile(card.id, card);
   try {
-    var owner = await actionsFollow(card, true);
+    var owner = await actionsFollow(card, true, eff && !eff.unreadable ? eff.notifyModel : undefined);
     card.followUnknown = false;
     if (owner) {
       card.followOwner = owner;
@@ -10772,7 +13216,6 @@ async function actionsStart(card, fresh) {
       return 'existing_task';
     }
     await actionsCollectNotices(card);
-    if (!card.note) card.note = t('actionsFollowApprovalNotice');
     return 'active';
   } catch (error) {
     card.following = false;
@@ -10807,10 +13250,14 @@ async function actionsFinishFollow(card, callId, fresh) {
 // Decisions can change without an Agent turn (filtered final, route
 // refusal, or exhausted delivery retries). Observe only local state on idle.
 var actionsRuleTimers = new Map();
+// App delivery can start or stop without any check running, so the idle watch
+// also rereads the schedule's delivery state, at most once per five minutes.
+var actionsCadenceChecks = new Map();
 function actionsWatchDecision(card) {
   if (!card.following || card.followUnknown || !card.scheduleId) {
     if (actionsRuleTimers.has(card.id)) clearTimeout(actionsRuleTimers.get(card.id));
     actionsRuleTimers.delete(card.id);
+    actionsCadenceChecks.delete(card.id);
     return;
   }
   if (actionsRuleTimers.has(card.id)) return;
@@ -10820,7 +13267,14 @@ function actionsWatchDecision(card) {
       var saved = await actionsCardFile(id);
       if (!saved || !saved.following || saved.scheduleId !== scheduleId || saved.sessionId !== sessionId) return null;
       var record = await actionsReadDecision(saved);
-      if (!record || !record.lastResult || record.lastResult.at === (saved.observedDecisionAt || 0)) return saved;
+      if (!record || !record.lastResult || record.lastResult.at === (saved.observedDecisionAt || 0)) {
+        if (Date.now() - (actionsCadenceChecks.get(id) || 0) >= ACTIONS_POLL_MS) {
+          actionsCadenceChecks.set(id, Date.now());
+          var current = await prSchedule('schedule_get', {id:scheduleId});
+          if (await ownsActionsSchedule(current,saved,scheduleId) && current.status === 'active') await actionsSyncCadence(saved,current);
+        }
+        return saved;
+      }
       var row = await prSchedule('schedule_get', {id:scheduleId});
       if (!await ownsActionsSchedule(row,saved,scheduleId) || row.status !== 'active') return null;
       var before = JSON.stringify([saved.pending,saved.uncertain,saved.ruleLastResult && saved.ruleLastResult.reason,saved.deliveryIssue]);
@@ -10834,6 +13288,9 @@ function actionsWatchDecision(card) {
         var fresh = await actionsRefresh(saved);
         if (fresh) await actionsFinishFollow(saved,undefined,true);
         if (!fresh || saved.following && shouldFinishActionsFollow(saved)) return saved;
+      } else {
+        // The refresh above already did this for a settling follow.
+        await actionsSyncCadence(saved,row);
       }
       saved.observedDecisionAt = record.lastResult.at;
       await actionsCardFile(id,saved);
@@ -10901,15 +13358,57 @@ function actionsWatchReceipts(card) {
   check(0);
 }
 
+function actionsPlainSummary(card) {
+  var run = card.countView || card.snapshot;
+  if (!run) return card.note || '';
+  var heading = actionsShortTitle(run.name) || 'GitHub Actions';
+  var stateText = actionsLabel(run.approval ? 'waiting' : run.state);
+  var parts = [heading, stateText];
+  if (run.approval) parts.push(t('actionsApproval'));
+  var single = actionsSingleJob(card);
+  if (single) {
+    var seg = [single.name, actionsLabel(single.state), actionsStepCount(single), actionsJobDuration(single, run.checkedAt)].filter(Boolean);
+    parts.push(seg.join(' · '));
+    if (actionsJobFailed(single.state)) {
+      var fStep = single.failedStep || (actionsJobStep(single) || {}).name;
+      if (fStep) parts.push(t('actionsFailedStep', { step: fStep }));
+    }
+  } else if (card.countView) {
+    if (Number.isSafeInteger(card.countView.done)) {
+      parts.push(t('actionsObservedProgress', { finished: card.countView.done, total: card.countView.total }));
+    } else if (card.countView.total !== null) {
+      parts.push(card.countView.terminal
+        ? t('actionsGraphJobs', { count: card.countView.total })
+        : t('actionsCurrentCount', { count: card.countView.total }));
+    }
+  } else if (Array.isArray(run.jobs)) {
+    var finished = run.jobs.filter(function (job) {
+      return ['success', 'failure', 'cancelled', 'skipped', 'timed_out', 'startup_failure', 'stale', 'neutral', 'action_required'].includes(job.state);
+    }).length;
+    var total = run.complete ? run.jobs.length : run.reportedTotal;
+    var vals = { finished: finished, total: Number.isSafeInteger(total) ? total : '?' };
+    parts.push(run.complete && run.terminal ? t('actionsJobProgress', vals) : t('actionsObservedProgress', vals));
+    var failed = run.jobs.filter(function (job) { return actionsJobFailed(job.state); });
+    if (failed.length) {
+      var step = failed[0].failedStep || (actionsJobStep(failed[0]) || {}).name;
+      parts.push(t('actionsFailedJobs', { jobs: failed[0].name }) + (step ? ' · ' + step : ''));
+    }
+  }
+  return parts.filter(Boolean).join(' · ');
+}
+
 async function actionsCardTool(args, callId) {
   var sessionId = args.session_context && args.session_context.session_id;
   if (!sessionId || typeof callId !== 'string' || !ACTIONS_CARD_ID.test(callId) ||
-      (args.follow !== undefined && typeof args.follow !== 'boolean')) return fail(t('actionsInvalid'));
+      (args.follow !== undefined && typeof args.follow !== 'boolean') ||
+      (args.triggered !== undefined && typeof args.triggered !== 'boolean')) return fail(t('actionsInvalid'));
   var card;
+  var existingCard = null;
   if (args.card_id) {
     card = await actionsCardFile(args.card_id);
     if (!card || card.sessionId !== sessionId || !card.runId ||
         args.run_url || args.repo || args.run_id || args.head_sha) return fail(t('actionsInvalid'));
+    existingCard = card;
   } else {
     var repo = actionsRepo(args.repo);
     var runId = args.run_id;
@@ -10922,17 +13421,51 @@ async function actionsCardTool(args, callId) {
     if (!repo || !Number.isSafeInteger(runId) || runId < 1 ||
         (args.head_sha && !ACTIONS_SHA.test(args.head_sha))) return fail(t('actionsInvalid'));
     card = { id: callId, sessionId: sessionId, repo: repo, runId: runId, sha: args.head_sha || '', following: false };
-    card = await actionsFindCard(card) || card;
+    existingCard = await actionsFindCard(card);
+    if (existingCard) card = existingCard;
   }
   if (args.follow_rule !== undefined) {
-    if (args.follow !== true || !['exceptions', 'final', 'custom'].includes(args.follow_rule)) return fail(t('actionsInvalid'));
-    if (card.scheduleId && card.followRule !== args.follow_rule) return fail(t('actionsInvalid'));
-    card.followRule = args.follow_rule;
+    if (args.follow === false || (args.follow !== true && args.triggered !== true) ||
+        !['exceptions', 'final', 'custom'].includes(args.follow_rule)) return fail(t('actionsInvalid'));
   }
-  var fresh = await actionsRefresh(card, callId, !args.card_id, args.follow === true);
-  var followState = args.follow === true ? await actionsStart(card, fresh) : null;
+  var settings = await readActionsSettings();
+  var eff = effectiveActionsSettings(card.repo, settings);
+  var hasOwnedSubscription = Boolean(existingCard && (existingCard.following || existingCard.followUnknown || existingCard.scheduleId));
+  if (!args.card_id && !hasOwnedSubscription && !settings.unreadable && eff.cardEnabled === false) {
+    var probeCard = { id: callId, sessionId: sessionId, repo: card.repo, runId: card.runId, sha: card.sha, following: false };
+    await actionsRefresh(probeCard, callId, false, false);
+    var disabledRun = probeCard.countView || probeCard.snapshot;
+    return {
+      ok: true,
+      result: {
+        card_disabled: true,
+        card_shown: false,
+        repo: probeCard.repo,
+        run_id: probeCard.runId,
+        url: actionsUrl(probeCard),
+        state: disabledRun ? disabledRun.state : undefined,
+        following: false,
+        follow_state: actionsTargetFinished(probeCard) ? 'finished' : 'inactive',
+        summary: actionsPlainSummary(probeCard),
+        settings: actionsSettingsForAgent(eff),
+        next: t('actionsCardDisabledNext'),
+        read_error: probeCard.note || undefined,
+      },
+    };
+  }
+  var wantNotify = args.follow === true || (args.triggered === true && args.follow !== false && !settings.unreadable && eff.autoNotify === true);
+  if (wantNotify) {
+    if (args.follow_rule !== undefined) {
+      if (card.scheduleId && card.followRule !== args.follow_rule) return fail(t('actionsInvalid'));
+      card.followRule = args.follow_rule;
+    } else if (!card.followRule && !settings.unreadable) {
+      card.followRule = eff.notifyRule || 'exceptions';
+    }
+  }
+  var fresh = await actionsRefresh(card, callId, !args.card_id, wantNotify);
+  var followState = wantNotify ? await actionsStart(card, fresh, eff) : null;
   await actionsFinishFollow(card, callId, fresh);
-  await actionsDraw(card, callId);
+  await actionsDraw(card, callId, settings);
   actionsWatchReceipts(card);
   var active = card.following && !card.followUnknown;
   var owner = card.followOwner;
@@ -10945,6 +13478,7 @@ async function actionsCardTool(args, callId) {
     task_url: otherTask ? 'cindy://session/' + encodeURIComponent(owner.sessionId) : undefined,
     next: owner ? (otherTask ? t('actionsOtherTask') : t('actionsSameTaskNext')) : undefined,
     state: (card.countView || card.snapshot || {}).state,
+    settings: actionsSettingsForAgent(eff),
     pending_notices: (card.pending || []).map(function (event) {
       return Object.assign({ marker: actionsDeliveryMarker(card, event) }, event);
     }),
@@ -10955,15 +13489,128 @@ async function actionsCardTool(args, callId) {
     read_error: card.note || undefined } };
 }
 
+async function saveActionsNotifyModelForScope(card, settings, scope, route) {
+  var resolved = route === null ? null : (prFollowModelFrom(route) || await resolveFollowModelValue(route));
+  if (route !== null && !resolved) return { settings: settings, error: t('prSettingFailed') };
+  var repoKey = card.repo ? String(card.repo).toLowerCase() : '';
+  var saved = await writeActionsSettings(function (next) {
+    if (scope === 'repo' && repoKey) {
+      setActionsRepoOverrideKey(next, repoKey, 'notifyModel', resolved);
+    } else {
+      next.notifyModel = resolved;
+    }
+    if (resolved) next.lastNotifyModel = resolved;
+  });
+  await syncLiveActionsModelSchedules(card, saved, scope === 'repo' && repoKey ? { repo: repoKey } : {});
+  return { settings: saved };
+}
+
+async function pickActionsNotifyModel(card, settings, scope, msg) {
+  var current = resolveActionsSetting(card.repo, settings, scope, 'notifyModel').value;
+  var initial = current && !current.route.agentDeviceId ? current.route : null;
+  var picked = await cindy.pickModel(Object.assign(
+    initial ? { initial: initial } : {},
+    msg.mobilePageId ? { mobilePageId: msg.mobilePageId } : {}
+  ));
+  if (!picked || picked.ok !== true) {
+    if (picked && picked.errorCode === 'CANCELLED') return { settings: settings };
+    return { settings: settings, error: (picked && (picked.message || picked.errorCode)) || 'UNAVAILABLE' };
+  }
+  return saveActionsNotifyModelForScope(card, settings, scope, picked.cleared === true ? null : picked.route);
+}
+
 async function actionsCardAction(msg) {
   if (!msg.sessionId || typeof msg.callId !== 'string' || !ACTIONS_CARD_ID.test(msg.callId)) return;
   var action = msg.actionId;
   var graphAction = /^actions:(graph:(\d+)|graphpage:(\d+)|member:(\d+))$/.exec(action);
   var jobAction = /^actions:(jobs:(all|more|[0-9]+)|jobpage:([0-9]+))$/.exec(action);
   var stepsAction = /^actions:(membersteps|detailsteps):([0-9]+)$/.exec(action);
-  if (!jobAction && !graphAction && !stepsAction && !['actions:ack', 'actions:more', 'actions:follow', 'actions:stop', 'actions:refresh', 'actions:open-task'].includes(action)) return;
+  var setAction = /^actions:set:(scope:(repo|global)|toggle:(cardEnabled|autoNotify)|rule:(exceptions|final)|reset:(cardEnabled|autoNotify|notifyRule|notifyModel)|resetAll|modelPick|modelTask|refresh)$/.exec(action);
+  var viewAction = /^actions:view:(list|dag)$/.exec(action);
+  if (!jobAction && !graphAction && !stepsAction && !setAction && !viewAction &&
+      !['actions:ack', 'actions:more', 'actions:settings', 'actions:follow', 'actions:stop', 'actions:refresh', 'actions:open-task'].includes(action)) return;
   var card = await actionsCardFile(msg.callId);
   if (!card || card.sessionId !== msg.sessionId || !card.runId) return;
+  if (action === 'actions:settings') {
+    card.settingsOpen = !card.settingsOpen;
+    if (card.settingsOpen) card.more = false;
+    var toggleSettings = card.settingsOpen ? await readActionsSettings() : null;
+    return actionsDraw(card, undefined, toggleSettings);
+  }
+  if (setAction) {
+    var curSettings = await readActionsSettings();
+    var scope = actionsCardActiveScope(card);
+    if (scope === 'repo' && !card.repo) scope = 'global';
+    var repoKey = card.repo ? String(card.repo).toLowerCase() : '';
+    card.note = '';
+    if (action === 'actions:set:refresh') {
+      return actionsDraw(card, undefined, curSettings);
+    }
+    if (setAction[2]) {
+      card.settingsScope = setAction[2] === 'repo' && card.repo ? 'repo' : 'global';
+      return actionsDraw(card, undefined, curSettings);
+    }
+    if (curSettings.unreadable) {
+      card.note = t('actionsSettingsReadFailed');
+      return actionsDraw(card, undefined, curSettings);
+    }
+    try {
+      if (setAction[3]) {
+        var toggleKey = setAction[3];
+        var curVal = resolveActionsSetting(card.repo, curSettings, scope, toggleKey).value;
+        curSettings = await writeActionsSettings(function (next) {
+          if (scope === 'repo' && repoKey) setActionsRepoOverrideKey(next, repoKey, toggleKey, !curVal);
+          else next[toggleKey] = !curVal;
+        });
+      } else if (setAction[4]) {
+        var nextRule = setAction[4];
+        curSettings = await writeActionsSettings(function (next) {
+          if (scope === 'repo' && repoKey) setActionsRepoOverrideKey(next, repoKey, 'notifyRule', nextRule);
+          else next.notifyRule = nextRule;
+        });
+      } else if (setAction[5]) {
+        var resetKey = setAction[5];
+        if (scope === 'repo' && repoKey) {
+          curSettings = await writeActionsSettings(function (next) {
+            if (next.repoOverrides && next.repoOverrides[repoKey]) {
+              delete next.repoOverrides[repoKey][resetKey];
+              if (Object.keys(next.repoOverrides[repoKey]).length === 0) delete next.repoOverrides[repoKey];
+            }
+          });
+          if (resetKey === 'notifyModel') await syncLiveActionsModelSchedules(card, curSettings, { repo: repoKey });
+        }
+      } else if (action === 'actions:set:resetAll') {
+        if (scope === 'repo' && repoKey) {
+          curSettings = await writeActionsSettings(function (next) {
+            if (next.repoOverrides) delete next.repoOverrides[repoKey];
+          });
+          await syncLiveActionsModelSchedules(card, curSettings, { repo: repoKey });
+        }
+      } else if (action === 'actions:set:modelTask') {
+        var cleared = await saveActionsNotifyModelForScope(card, curSettings, scope, null);
+        curSettings = cleared.settings;
+      } else if (action === 'actions:set:modelPick') {
+        if (msg.modelSelection) {
+          var chosen = await saveActionsNotifyModelForScope(card, curSettings, scope, msg.modelSelection);
+          curSettings = chosen.settings;
+          if (chosen.error) card.note = t('prFollowModelFailed', { detail: chosen.error });
+        } else if (typeof cindy.pickModel === 'function') {
+          var picked = await pickActionsNotifyModel(card, curSettings, scope, msg);
+          curSettings = picked.settings;
+          if (picked.error) card.note = t('prFollowModelFailed', { detail: String(picked.error).slice(0, 120) });
+        }
+      }
+    } catch (e) {
+      card.note = t('prSettingFailed');
+    }
+    return actionsDraw(card, undefined, curSettings);
+  }
+  if (viewAction) {
+    card.viewMode = viewAction[1];
+    card.more = true;
+    card.settingsOpen = false;
+    return actionsDraw(card);
+  }
   if (action === 'actions:open-task') {
     if (!card.followOwner || card.followOwner.sessionId === card.sessionId) return;
     card.note = '';
@@ -10986,7 +13633,7 @@ async function actionsCardAction(msg) {
       if (!parent || parent.jobs.length < 2) return;
       rows = parent.jobs;
       field = 'graphOpenJob';
-    } else if (!card.more || !card.jobSelection) return;
+    } else if (!card.more) return;
     if (!rows.some(function (job) { return job.id === id && job.steps.length; })) return;
     card[field] = card[field] === id ? null : id;
     return actionsDraw(card);
@@ -11024,6 +13671,7 @@ async function actionsCardAction(msg) {
     }
     delete card.detailOpenJob;
     card.more = true;
+    card.settingsOpen = false;
     return actionsDraw(card);
   }
   if (action === 'actions:ack') {
@@ -11031,6 +13679,7 @@ async function actionsCardAction(msg) {
     card.pending = [];
   } else if (action === 'actions:more') {
     card.more = !card.more;
+    if (card.more) card.settingsOpen = false;
     delete card.detailOpenJob;
     delete card.jobSelection;
     delete card.jobPage;
@@ -11047,10 +13696,15 @@ async function actionsCardAction(msg) {
       return actionsDraw(card);
     }
   }
+  var actionSettings = action === 'actions:follow' ? await readActionsSettings() : null;
+  var actionEff = actionSettings ? effectiveActionsSettings(card.repo, actionSettings) : null;
+  if (action === 'actions:follow' && actionSettings && !actionSettings.unreadable && !card.followRule) {
+    card.followRule = actionEff.notifyRule || 'exceptions';
+  }
   var fresh = await actionsRefresh(card, undefined, action === 'actions:refresh', action === 'actions:follow');
-  if (action === 'actions:follow') await actionsStart(card, fresh);
+  if (action === 'actions:follow') await actionsStart(card, fresh, actionEff);
   await actionsFinishFollow(card, undefined, fresh);
-  await actionsDraw(card);
+  await actionsDraw(card, undefined, actionSettings);
 }
 
 /* ── 派单 ──────────────────────────────────────────────────────────── */
