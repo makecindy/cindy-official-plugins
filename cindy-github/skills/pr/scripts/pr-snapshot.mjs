@@ -509,6 +509,7 @@ query($owner: String!, $name: String!, $number: Int!) {
     pullRequest(number: $number) {
       id
       number
+      author { login }
       state
       closed
       merged
@@ -920,6 +921,7 @@ async function main() {
     title: ghView.title,
     // The account the follow-up acts as: its own comments never wake it.
     viewer: gql.data?.viewer?.login ?? null,
+    author: pr.author?.login ?? null,
     state: pr.state,
     closed: Boolean(pr.closed),
     merged: Boolean(pr.merged),

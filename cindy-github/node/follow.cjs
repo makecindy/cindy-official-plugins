@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const readline = require('node:readline');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const ACTOR_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
@@ -293,6 +295,25 @@ async function recordRateLimitState(params, stateDir = defaultPrStateDir(), now 
   });
 }
 
+function readPrRuleIssue(params, stateDir = defaultPrStateDir()) {
+  const { repo, number, rule, scheduleId } = params ?? {};
+  if (typeof repo !== 'string' || !REPO_RE.test(repo) || !Number.isSafeInteger(number) || number <= 0) return null;
+  try {
+    const key = repo.includes('__') ? '~' + encodeURIComponent(repo) : repo.replace('/', '__');
+    const state = JSON.parse(fs.readFileSync(path.join(stateDir, key + '-' + number + '.json'), 'utf8'));
+    const issues = ['rule-failed', 'author-is-viewer', 'author-unverified', 'snapshot-truncated'];
+    return state.followRule === rule && state.followStartId === scheduleId && typeof scheduleId === 'string' && issues.includes(state.ruleIssue)
+      ? { issue: state.ruleIssue } : null;
+  } catch (_) { return null; }
+}
+
+async function prRuleViewer() {
+  const { stdout } = await promisify(execFile)('gh', ['api', '--hostname', 'github.com', 'user', '--jq', '.login'], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 16384, windowsHide: true,
+  }).catch(() => ({ stdout: '' }));
+  return { login: ACTOR_RE.test(stdout.trim()) ? stdout.trim() : null };
+}
+
 // Cindy loads this entry through its own bootstrap instead of running it as Node main.
 if (require.main === module || globalThis.__CINDY_NODE__) {
   readline.createInterface({ input: process.stdin }).on('line', async line => {
@@ -303,6 +324,10 @@ if (require.main === module || globalThis.__CINDY_NODE__) {
     try {
       if (req.method === 'followSkillDir') {
         reply.result = { dir: followSkillDir(path.resolve(__dirname, '..')), platform: process.platform };
+      } else if (req.method === 'prRuleViewer') {
+        reply.result = await prRuleViewer();
+      } else if (req.method === 'readPrRuleIssue') {
+        reply.result = readPrRuleIssue(req.params);
       } else if (req.method === 'syncAutoMergePolicy') {
         reply.result = updateAutoMergePolicyFile(req.params);
       } else if (req.method === 'readRateLimitState') {
