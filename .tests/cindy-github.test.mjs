@@ -7478,19 +7478,21 @@ test('repair guidance survives settings clicks and non-complete chips avoid chec
   assert.doesNotMatch(pausedHtml, CHECK_GLYPH_RE, 'paused chip must not render a checkmark');
 });
 
-test('ID-less pre-upgrade Stop deletes verified plugin schedules when the PR is already merged or closed', async () => {
+test('ID-less Stop and Pause handoffs delete verified plugin schedules when the PR is merged or closed', async () => {
   const url = 'https://github.com/octo/repo/pull/42';
-  for (const [label, prOpts, withFault, present] of [
-    ['merged-direct', { merged: true }, false, true],
-    ['closed-direct', { state: 'CLOSED' }, false, true],
-    ['merged-after-outage', { merged: true }, true, true],
-    ['closed-absent', { state: 'CLOSED' }, false, false],
+  for (const [label, prOpts, withFault, present, legacyStop] of [
+    ['merged-direct', { merged: true }, false, true, false],
+    ['closed-direct', { state: 'CLOSED' }, false, true, false],
+    ['merged-after-outage', { merged: true }, true, true, true],
+    ['closed-absent', { state: 'CLOSED' }, false, false, true],
   ]) {
     const old = createPrRuntime({ github: prGraphql() });
     const opened = await old.tool({ repo: 'octo/repo', pr: 42, following: true });
     await old.click(opened.callId, 'pr:stop');
     const key = `pr-cards/${opened.callId}.json`;
-    assert.equal(JSON.parse(old.files.get(key)).pending, 'stop', label);
+    const pending = JSON.parse(old.files.get(key));
+    assert.equal(pending.pending, 'pause', label);
+    if (legacyStop) old.files.set(key, JSON.stringify({ ...pending, pending: 'stop' }));
 
     const fault = { failList: withFault };
     const { hostApi, rows, calls } = followScheduler(fault);
