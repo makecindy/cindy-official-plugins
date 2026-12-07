@@ -447,11 +447,6 @@ function parseWhoamiOutput(stdout, stderr, exitCode) {
 }
 
 async function probeAuthStatus(kiroPath, options) {
-  const ctx = context(options);
-  const apiKey = envGet(ctx.env, 'KIRO_API_KEY', ctx.win);
-  if (apiKey && apiKey.trim()) {
-    return { state: 'signed-in', method: 'api-key' };
-  }
   const res = await runKiroCommand(kiroPath, ['whoami', '--format', 'json'], {
     ...options,
     timeoutMs: (options && options.authTimeoutMs) || AUTH_TIMEOUT_MS,
