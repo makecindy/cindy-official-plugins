@@ -13456,6 +13456,7 @@ test('repo/global auto-merge authorization and pendingPublish promotion always v
   let permission = 'ADMIN';
   let bypassMode = 'always';
   let mergeState = 'CLEAN';
+  let failViewerLookup = false;
 
   const makePr = (number) => ({
     id: `PR_${number}`, number, title: `PR #${number}`, url: `https://github.com/octo/repo/pull/${number}`,
@@ -13481,6 +13482,7 @@ test('repo/global auto-merge authorization and pendingPublish promotion always v
       }
       const { query, variables } = JSON.parse(request.body);
       if (query.trim() === 'query{viewer{login}}') {
+        if (failViewerLookup) return jsonResponse({ message: 'Internal Server Error' }, 500);
         return jsonResponse({ data: { viewer: { login: viewer.login } } });
       }
       const pr = makePr(variables.number);
@@ -13557,19 +13559,109 @@ test('repo/global auto-merge authorization and pendingPublish promotion always v
     'pendingPublish promotion must not persist set-pr using cached bypass=always after bypass is revoked',
   );
 
-  // Restore bypass and switch account to dave before a fresh publish promotion -> must persist live actor dave (not stale ask actor bob).
+  // 3) Account switch before publish (bob -> dave) MUST NOT enable auto-merge for dave:
+  // stop writing set-pr, keep normal follow-up active, clear pendingPublish, and prompt to re-confirm.
   bypassMode = 'always';
+  mergeState = 'CLEAN';
   viewer = { id: 'VIEWER_bob', login: 'bob' };
   const ask2 = await rt.tool({ repo: 'octo/repo', head: 'feat/44', base: 'main', session_context: { session_id: 's44' } });
   const ask2Id = ask2.reply.result.card_id;
   await rt.click(ask2Id, 'prui:settings', { sessionId: 's44' });
   await rt.click(ask2Id, 'prset:readyAction:merge', { sessionId: 's44' });
   assert.equal(JSON.parse(rt.files.get(`pr-cards/${ask2Id}.json`)).overrides?.autoMerge?.pendingPublish, true);
+  assert.equal(JSON.parse(rt.files.get(`pr-cards/${ask2Id}.json`)).overrides?.autoMerge?.actor, 'bob');
+
   viewer = { id: 'VIEWER_dave', login: 'dave' };
-  await rt.tool({ card_id: ask2Id, pr: 44, published: true, session_context: { session_id: 's44' } });
-  const promoted = syncCalls.findLast((c) => c.op === 'set-pr' && c.number === 44);
-  assert.ok(promoted, 'eligible pendingPublish should promote to set-pr');
-  assert.equal(promoted.actor, 'dave', 'pendingPublish promotion must use live viewer rather than stale ask-stage actor');
+  const syncCountBeforeSwitchedPublish = syncCalls.length;
+  const pub44 = await rt.tool({ card_id: ask2Id, pr: 44, published: true, session_context: { session_id: 's44' } });
+  assert.equal(
+    syncCalls.slice(syncCountBeforeSwitchedPublish).some((c) => c.op === 'set-pr' && c.number === 44),
+    false,
+    'switching GitHub account from bob to dave before publish must not write set-pr auto-merge for dave',
+  );
+  assert.equal(pub44.reply.result.follow_state, 'active', 'normal PR follow-up must stay active when auto-merge promotion is rejected');
+  assert.ok(String(pub44.reply.result.note || '').includes(zhCopy.prAutoMergeReconfirm), 'tool receipt note must prompt re-confirmation with current account');
+  assert.ok(visibleText(rt.lastCard(ask2Id).html).includes(zhCopy.prAutoMergeReconfirm), 'PR card must prompt re-confirmation with current account');
+  const saved44 = JSON.parse(rt.files.get(`pr-cards/${ask2Id}.json`));
+  assert.equal(saved44.following, true);
+  assert.equal(saved44.autoMerge, undefined);
+  assert.equal(saved44.overrides?.autoMerge, undefined, 'rejected pendingPublish grant must be cleared so it cannot silently activate later');
+
+  // Even switching back to bob later must not silently activate auto-merge without explicit re-confirmation.
+  viewer = { id: 'VIEWER_bob', login: 'bob' };
+  await rt.tool({ card_id: ask2Id, session_context: { session_id: 's44' } });
+  assert.equal(
+    syncCalls.slice(syncCountBeforeSwitchedPublish).some((c) => c.op === 'set-pr' && c.number === 44),
+    false,
+    'switching back to original actor after mismatch must still require explicit re-confirmation',
+  );
+
+  // 4) Same account (case-insensitive match Bob -> bob) promotes pendingPublish to set-pr normally.
+  viewer = { id: 'VIEWER_bob', login: 'Bob' };
+  const ask3 = await rt.tool({ repo: 'octo/repo', head: 'feat/45', base: 'main', session_context: { session_id: 's45' } });
+  const ask3Id = ask3.reply.result.card_id;
+  await rt.click(ask3Id, 'prui:settings', { sessionId: 's45' });
+  await rt.click(ask3Id, 'prset:readyAction:merge', { sessionId: 's45' });
+  viewer = { id: 'VIEWER_bob', login: 'bob' };
+  const pub45 = await rt.tool({ card_id: ask3Id, pr: 45, published: true, session_context: { session_id: 's45' } });
+  const promoted45 = syncCalls.findLast((c) => c.op === 'set-pr' && c.number === 45);
+  assert.ok(promoted45, 'matching live actor should promote pendingPublish to set-pr');
+  assert.equal(promoted45.actor, 'bob');
+  assert.equal(pub45.reply.result.follow_state, 'active');
+  assert.equal(JSON.parse(rt.files.get(`pr-cards/${ask3Id}.json`)).overrides?.autoMerge?.pendingPublish, undefined);
+
+  // 5) Account switch where the switched account has READ-only permission (mergeEligible=false)
+  // still clears pendingPublish, keeps follow-up active, prompts re-confirmation, and never resurrects on switch-back.
+  viewer = { id: 'VIEWER_alice', login: 'alice' };
+  permission = 'ADMIN';
+  const ask4 = await rt.tool({ repo: 'octo/repo', head: 'feat/46', base: 'main', session_context: { session_id: 's46' } });
+  const ask4Id = ask4.reply.result.card_id;
+  await rt.click(ask4Id, 'prui:settings', { sessionId: 's46' });
+  await rt.click(ask4Id, 'prset:readyAction:merge', { sessionId: 's46' });
+  viewer = { id: 'VIEWER_carol', login: 'carol' };
+  permission = 'READ';
+  const syncCountBeforeReadOnlySwitch = syncCalls.length;
+  const pub46 = await rt.tool({ card_id: ask4Id, pr: 46, published: true, session_context: { session_id: 's46' } });
+  assert.equal(syncCalls.slice(syncCountBeforeReadOnlySwitch).some((c) => c.op === 'set-pr' && c.number === 46), false);
+  assert.equal(pub46.reply.result.follow_state, 'active');
+  assert.ok(visibleText(rt.lastCard(ask4Id).html).includes(zhCopy.prAutoMergeReconfirm));
+  assert.equal(JSON.parse(rt.files.get(`pr-cards/${ask4Id}.json`)).overrides?.autoMerge, undefined);
+  viewer = { id: 'VIEWER_alice', login: 'alice' };
+  permission = 'ADMIN';
+  await rt.tool({ card_id: ask4Id, session_context: { session_id: 's46' } });
+  assert.equal(syncCalls.slice(syncCountBeforeReadOnlySwitch).some((c) => c.op === 'set-pr' && c.number === 46), false);
+
+  // 6) Unable to verify actor match:
+  // 6a) Corrupted/missing pendingAm.actor fails closed with re-confirm prompt.
+  const ask5 = await rt.tool({ repo: 'octo/repo', head: 'feat/47', base: 'main', session_context: { session_id: 's47' } });
+  const ask5Id = ask5.reply.result.card_id;
+  await rt.click(ask5Id, 'prui:settings', { sessionId: 's47' });
+  await rt.click(ask5Id, 'prset:readyAction:merge', { sessionId: 's47' });
+  const savedAsk5 = JSON.parse(rt.files.get(`pr-cards/${ask5Id}.json`));
+  savedAsk5.overrides.autoMerge.actor = '';
+  rt.files.set(`pr-cards/${ask5Id}.json`, JSON.stringify(savedAsk5));
+  const syncCountBeforeMissingActor = syncCalls.length;
+  const pub47 = await rt.tool({ card_id: ask5Id, pr: 47, published: true, session_context: { session_id: 's47' } });
+  assert.equal(syncCalls.slice(syncCountBeforeMissingActor).some((c) => c.op === 'set-pr' && c.number === 47), false);
+  assert.equal(pub47.reply.result.follow_state, 'active');
+  assert.ok(visibleText(rt.lastCard(ask5Id).html).includes(zhCopy.prAutoMergeReconfirm));
+  assert.equal(JSON.parse(rt.files.get(`pr-cards/${ask5Id}.json`)).overrides?.autoMerge, undefined);
+
+  // 6b) Live viewer login absent in PR_MERGE_QUERY and fallback query{viewer{login}} fails -> fails closed.
+  viewer = { id: 'VIEWER_alice', login: 'alice' };
+  const ask6 = await rt.tool({ repo: 'octo/repo', head: 'feat/48', base: 'main', session_context: { session_id: 's48' } });
+  const ask6Id = ask6.reply.result.card_id;
+  await rt.click(ask6Id, 'prui:settings', { sessionId: 's48' });
+  await rt.click(ask6Id, 'prset:readyAction:merge', { sessionId: 's48' });
+  viewer = { id: 'VIEWER_alice', login: '' };
+  failViewerLookup = true;
+  const syncCountBeforeUnverifiedViewer = syncCalls.length;
+  const pub48 = await rt.tool({ card_id: ask6Id, pr: 48, published: true, session_context: { session_id: 's48' } });
+  failViewerLookup = false;
+  assert.equal(syncCalls.slice(syncCountBeforeUnverifiedViewer).some((c) => c.op === 'set-pr' && c.number === 48), false);
+  assert.equal(pub48.reply.result.follow_state, 'active');
+  assert.ok(visibleText(rt.lastCard(ask6Id).html).includes(zhCopy.prAutoMergeReconfirm));
+  assert.equal(JSON.parse(rt.files.get(`pr-cards/${ask6Id}.json`)).overrides?.autoMerge, undefined);
 });
 
 test('cache ordering guards prevent stale non-fresh responses from overwriting newer fresh verdicts or invalidated ETags, and cap in-flight maps', async () => {
@@ -13947,8 +14039,11 @@ test('in-flight auth invalidation fails closed on pr:merge-confirm and resolveFr
     await promoteMergeStarted;
     channel.onmessage({ data: { type: 'auth-changed' } });
     releasePromoteMerge();
-    await publishPromise;
+    const pub43 = await publishPromise;
     assert.equal(syncCalls.some((c) => c.op === 'set-pr' && c.number === 43), false, 'in-flight auth-changed during pendingPublish promotion must not persist set-pr');
+    assert.equal(pub43.reply.result.follow_state, 'active', 'normal follow-up must stay active when in-flight auth-changed blocks pendingPublish promotion');
+    assert.ok(visibleText(rt.lastCard(askId).html).includes(zhCopy.prAutoMergeReconfirm), 'in-flight auth-changed must prompt re-confirmation');
+    assert.equal(JSON.parse(rt.files.get(`pr-cards/${askId}.json`)).overrides?.autoMerge, undefined, 'in-flight auth-changed must clear stale pendingPublish grant');
 
     // Scenario E: microtask-boundary auth-changed at every async hop between PR_MERGE_QUERY resolution and syncCardAutoMergePolicy.
     let authChangedFired = false;
