@@ -170,6 +170,10 @@
             "enum": ["default", "author_replies", "final", "custom"],
             "description": "仅在用户明确指定唤醒条件时传入；否则省略，即使是评审方或他人的 PR。default 沿用原行为；author_replies 作者回复；final 合并或关闭；这两种在 PR 作者或仓库成员 @你时也叫醒；custom 由用户在自动化中绑定脚本。所有规则保留终态和助手自设等待。"
           },
+          "paused_schedule_id": {
+            "type": "string",
+            "description": "仅用于旧宿主把卡片上的暂停点击交给 Agent 时：确认当前任务、PR 和插件检查命令对应的同一调度已暂停后，随 card_id 回报调度 ID，不传 following"
+          },
           "to_latest": {
             "type": "boolean",
             "description": "把卡片挪到这次调用的位置(本轮回复末尾)显示,原位置的卡片隐去(旧版 Cindy 留一行提示);只在要提醒用户看卡片时传(可以合并、等用户决定、已合并或关闭)"
