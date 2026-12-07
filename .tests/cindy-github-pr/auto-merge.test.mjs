@@ -1305,6 +1305,50 @@ test('auto-merge blocks on unhandled human comments/replies, bot review bodies, 
     });
     assert.equal(cleanMergeCalls, 1, 'clean Greptile APPROVED + summary still auto-merges');
     assert.equal(cleanCode, 0);
+
+    // 4. A non-default wake rule may filter a substantive remark, but the
+    // filtered remark remains a merge-safety blocker on the next check.
+    const filteredUrl = 'https://github.com/octo/review-guard/pull/5';
+    const filteredSnap = makeReadySnapshot({
+      repo: 'octo/review-guard',
+      number: 5,
+      url: filteredUrl,
+      author: 'pr-author',
+      viewer: 'dash',
+      comments: [{
+        id: 'FILTERED-HUMAN',
+        author: 'reviewer',
+        authorIsBot: false,
+        body: 'Please address this before merging.',
+        createdAt: new Date(T0 + 10_000).toISOString(),
+        updatedAt: new Date(T0 + 10_000).toISOString(),
+        url: 'https://gh/FILTERED-HUMAN',
+      }],
+    });
+    let filteredMergeCalls = 0;
+    const runFiltered = (nowMs) => runGate([
+      filteredUrl, '--rule', 'author_replies', '--snapshot', fakeSnapPath,
+      '--state-dir', dir, '--no-pacing',
+    ], {
+      now: () => nowMs,
+      runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(filteredSnap), stderr: '' }),
+      runProbe: async () => ({ code: 0, stdout: '{}', stderr: '' }),
+      readTrigger: async () => null,
+      runAutoMerge: async () => {
+        filteredMergeCalls++;
+        return { outcome: 'merged', sha: SHA_A, method: 'squash', scope: 'repo' };
+      },
+      out: () => {},
+      err: () => {},
+    });
+    const filteredFirst = await runFiltered(T0 + 30_000);
+    assert.equal(filteredFirst, 2);
+    assert.equal(filteredMergeCalls, 0, 'the first filtered remark is not auto-merged');
+    const filteredSecond = await runFiltered(T0 + 40_000);
+    assert.equal(filteredSecond, 2, 'the filtered remark remains a quiet rule result');
+    assert.equal(filteredMergeCalls, 0, 'a filtered substantive remark must block later auto-merge');
+    const filteredState = JSON.parse(fs.readFileSync(stateFilePath(dir, 'octo/review-guard', 5), 'utf8'));
+    assert.equal(filteredState.watch.autoMergeBlockedByFilteredRemarks, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

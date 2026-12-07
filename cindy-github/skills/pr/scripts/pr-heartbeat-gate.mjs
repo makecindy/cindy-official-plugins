@@ -1440,6 +1440,10 @@ export function evaluateWatch(watch, snap, now, lastKnownConflicting = null, { r
       headSha, failedChecks, passed, passedChecks, owedChecks, failureCompletionOwed, remarksThrough, remarkIds, seenRemarks,
       conflicting, isDraft, queueProblems, wakes, checksAwaitedSince, noChecksReminded, everHadChecks, baseSha,
       waitFacts: waitFacts(snap), inventoryRecoveryOwed,
+      // A filtered rule may hide substantive feedback from the model, but it
+      // must never erase the merge-safety waterline. Keep it until an explicit
+      // follow-up state transition handles the feedback.
+      ...(watch.autoMergeBlockedByFilteredRemarks ? { autoMergeBlockedByFilteredRemarks: true } : {}),
     },
   };
 }
@@ -1730,9 +1734,14 @@ function decideFollowUp({
       ? { events: [], issue: 'snapshot-truncated', retain: true, state: previous?.ruleState }
       : selectPrEvents(rule, ruleFile, snap, result.events, previous, now,
         Boolean(baseline.headSha && baseline.headSha !== result.next.headSha));
+    const filteredBlockingRemarks = Boolean(
+      result.events.some((event) => event.kind === 'remarks') &&
+      hasBlockingAutoMergeRemarks(result.events, snap, reviewerBots),
+    );
     result.events = ruleResult.events;
     if (ruleResult.retain) result.next = { ...baseline };
-    else {
+    if (filteredBlockingRemarks) result.next.autoMergeBlockedByFilteredRemarks = true;
+    if (!ruleResult.retain) {
       // Carry remarks that already woke on a mention through quiet rounds too.
       const mentionIds = ruleResult.mentionIds ?? baseline.mentionIds;
       if (mentionIds?.length) result.next = { ...result.next, mentionIds };
@@ -2980,7 +2989,8 @@ async function gateMain(args, ctx) {
     ? evaluateWatch(preAutoMergeBaseline, snap, now, lastKnownConflictingForAutoMerge, { reviewerBots: waitFor })
     : null;
   const hasBlockingRemarks = preAutoMergeWatch
-    ? hasBlockingAutoMergeRemarks(preAutoMergeWatch.events, snap, waitFor)
+    ? (Boolean(preAutoMergeWatch.next.autoMergeBlockedByFilteredRemarks) ||
+      hasBlockingAutoMergeRemarks(preAutoMergeWatch.events, snap, waitFor))
     : false;
   if (!diagnostic && autoMergePolicy && isSnapshotEligibleForAutoMerge(snap, settle, {
     hasBlockingRemarks,
