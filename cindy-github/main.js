@@ -4923,6 +4923,19 @@ function prSettingsForAgent(settings, autoFollow) {
   var readyAction = prReadyActionFrom(settings.readyAction || (isGlobalAutoMergeEnabled(settings) ? 'merge' : 'notify'));
   var out = { auto_rename: settings.autoRename, auto_follow: autoFollow, ci_retry_repush: settings.ciRetryRepush };
   if (readyAction !== 'notify') out.ready_action = readyAction;
+  if (settings.repoOverrides && typeof settings.repoOverrides === 'object') {
+    var repoReadyActions = {};
+    var repoKeys = Object.keys(settings.repoOverrides).sort();
+    for (var ri = 0; ri < repoKeys.length; ri++) {
+      var rk = repoKeys[ri];
+      var ov = settings.repoOverrides[rk];
+      if (ov && ov.autoMerge) {
+        var repoAction = prRepoEntryReadyAction(ov.autoMerge);
+        if (repoAction) repoReadyActions[rk] = repoAction;
+      }
+    }
+    if (Object.keys(repoReadyActions).length > 0) out.repo_ready_actions = repoReadyActions;
+  }
   if (settings.independentFollow) out.independent_follow = true;
   var m = settings.followModel;
   if (m) {
@@ -5246,6 +5259,107 @@ async function setPrAutoFollow(enabled) {
       if (!response || response.ok === false) throw new Error('kv write failed');
       return { ok: true, result: { settings: prSettingsForAgent(prSettingsFrom(kv), enabled) } };
     });
+  }, 'settings-write');
+}
+
+async function setPrFollowSettings(args) {
+  var a = args && typeof args === 'object' ? args : {};
+  var hasAutoFollow = Object.prototype.hasOwnProperty.call(a, 'auto_follow') && a.auto_follow !== undefined;
+  var hasReadyAction = Object.prototype.hasOwnProperty.call(a, 'ready_action') && a.ready_action !== undefined;
+  var hasRepo = Object.prototype.hasOwnProperty.call(a, 'repo') && a.repo !== undefined;
+  if (!hasAutoFollow && !hasReadyAction) {
+    await ensureLocale();
+    return fail(t('required', { fields: 'auto_follow (boolean) or ready_action ("notify"|"silent")' }));
+  }
+  if (hasAutoFollow && typeof a.auto_follow !== 'boolean') {
+    await ensureLocale();
+    return fail(t('required', { fields: 'auto_follow (boolean)' }));
+  }
+  if (hasReadyAction && a.ready_action !== 'notify' && a.ready_action !== 'silent') {
+    await ensureLocale();
+    return fail(t('required', { fields: 'ready_action ("notify" or "silent"; auto-merge can only be enabled in the UI)' }));
+  }
+  var repoKey = null;
+  if (hasRepo) {
+    if (!hasReadyAction) {
+      await ensureLocale();
+      return fail(t('required', { fields: 'ready_action ("notify"|"silent") when repo is specified' }));
+    }
+    var trimmedRepo = typeof a.repo === 'string' ? a.repo.trim().toLowerCase() : '';
+    if (!PR_REPO_RE.test(trimmedRepo)) {
+      await ensureLocale();
+      return fail(t('required', { fields: 'repo (owner/repo)' }));
+    }
+    repoKey = trimmedRepo;
+  }
+  if (!hasReadyAction) {
+    return setPrAutoFollow(a.auto_follow);
+  }
+  return enqueuePr(async function () {
+    var prevSettings = await readPrSettings();
+    if (prevSettings.unreadable) {
+      await ensureLocale();
+      return fail(t('prSettingsReadFailed'));
+    }
+    var now = Date.now();
+    var targetAction = a.ready_action;
+    var syncOp;
+    if (repoKey) {
+      syncOp = targetAction === 'silent'
+        ? { op: 'silent-repo', repo: repoKey, authorizedAt: now }
+        : { op: 'deny-repo', repo: repoKey, authorizedAt: now };
+    } else {
+      syncOp = targetAction === 'silent'
+        ? { op: 'silent-global', authorizedAt: now }
+        : { op: 'clear-global' };
+    }
+    var syncRes = await syncCardAutoMergePolicy(syncOp);
+    if (!syncRes.ok) {
+      await ensureLocale();
+      return fail(t('prAutoMergeFailed'));
+    }
+    try {
+      var saved = await enqueueKv(async function () {
+        var kv = await readKv(true);
+        var next = prSettingsFrom(kv);
+        if (hasAutoFollow) next.autoFollow = a.auto_follow;
+        if (repoKey) {
+          next.repoOverrides = next.repoOverrides || {};
+          next.repoOverrides[repoKey] = next.repoOverrides[repoKey] || {};
+          next.repoOverrides[repoKey].autoMerge = {
+            enabled: false, readyAction: targetAction, authorizedAt: now, updatedAt: now,
+          };
+        } else {
+          next.autoMergeGlobal = null;
+          next.readyAction = targetAction;
+        }
+        next.repoOverrides = prRepoOverridesFrom(next.repoOverrides, null);
+        next.autoMergeRepos = syncLegacyAutoMergeRepos(next.repoOverrides);
+        next.autoMergeGlobal = prAutoMergeGlobalFrom(next.autoMergeGlobal);
+        next.readyAction = next.autoMergeGlobal ? 'merge' : (next.readyAction === 'silent' ? 'silent' : 'notify');
+        kv.prCard = Object.assign({}, kv.prCard && typeof kv.prCard === 'object' ? kv.prCard : {}, {
+          autoRename: next.autoRename,
+          autoFollow: next.autoFollow,
+        });
+        delete kv.prCard.readyAction;
+        delete kv.prCard.autoMergeGlobal;
+        delete kv.prCard.autoMergeRepos;
+        delete kv.prCard.repoOverrides;
+        if (next.autoMergeGlobal) kv.prCard.autoMergeGlobal = next.autoMergeGlobal;
+        else if (next.readyAction === 'silent') kv.prCard.readyAction = 'silent';
+        if (Object.keys(next.autoMergeRepos).length > 0) kv.prCard.autoMergeRepos = next.autoMergeRepos;
+        if (Object.keys(next.repoOverrides).length > 0) kv.prCard.repoOverrides = next.repoOverrides;
+        var response = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
+        if (!response || response.ok === false) throw new Error('kv write failed');
+        return prSettingsFrom(kv);
+      });
+      return { ok: true, result: { settings: prSettingsForAgent(saved, saved.autoFollow) } };
+    } catch (e) {
+      if (repoKey) await restoreRepoReadyPolicy(repoKey, prevSettings).catch(function () {});
+      else await restoreGlobalReadyPolicy(prevSettings).catch(function () {});
+      await ensureLocale();
+      return fail(t('prSettingFailed'));
+    }
   }, 'settings-write');
 }
 
@@ -13857,7 +13971,7 @@ cindy.onHostMessage(async function (msg) {
     } else if (msg.tool === 'call_tool') {
       r = await callTool(msg.args || {}, msg.callId);
     } else if (msg.tool === 'set_pr_follow_settings') {
-      r = await setPrAutoFollow((msg.args || {}).auto_follow);
+      r = await setPrFollowSettings(msg.args || {});
     } else if (msg.tool === 'pr_follow_settings') {
       var settings = await enqueuePr(readPrSettings, 'settings-read');
       r = settings.unreadable
