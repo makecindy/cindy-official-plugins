@@ -1391,13 +1391,16 @@ test('to_latest moves the card to the current call and leaves one line where it 
   // A click on the new place finds the card through the alias and redraws it there.
   await runtime.click(moved.callId, 'pr:stop');
   assert.equal(runtime.agentRuns.at(-1).event.card_id, cardId);
+  assert.equal(runtime.agentRuns.at(-1).event.action, 'pause');
   assert.equal(runtime.cards(cardId).length, 2);
   assert.equal(runtime.lastCard(moved.callId).state, 'working');
 
   // A later refresh without to_latest updates the new place in place.
-  const refresh = await runtime.tool({ card_id: cardId, following: false });
+  const refresh = await runtime.tool({ card_id: cardId, paused_schedule_id: 'existing-schedule' });
+  assert.equal(refresh.reply.result.follow_state, 'paused');
   assert.equal(runtime.cards(refresh.callId).length, 0);
   assert.equal(runtime.lastCard(moved.callId).sourceCallId, refresh.callId);
+  assert.match(runtime.lastCard(moved.callId).html, /data-ghost-action="pr:resume"/);
 
   // The stub is left alone, and the new place's id also finds the card.
   assert.equal(runtime.cards(cardId).length, 2);
