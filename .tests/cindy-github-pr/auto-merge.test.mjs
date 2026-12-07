@@ -1348,7 +1348,42 @@ test('auto-merge blocks on unhandled human comments/replies, bot review bodies, 
     assert.equal(filteredSecond, 2, 'the filtered remark remains a quiet rule result');
     assert.equal(filteredMergeCalls, 0, 'a filtered substantive remark must block later auto-merge');
     const filteredState = JSON.parse(fs.readFileSync(stateFilePath(dir, 'octo/review-guard', 5), 'utf8'));
-    assert.equal(filteredState.watch.autoMergeBlockedByFilteredRemarks, true);
+    assert.deepEqual(filteredState.watch.autoMergeBlockedByFilteredRemarks, ['FILTERED-HUMAN']);
+
+    // An author reply is delivered by author_replies, so it must not create
+    // the hidden filtered-feedback marker.
+    const deliveredUrl = 'https://github.com/octo/review-guard/pull/6';
+    const deliveredSnap = makeReadySnapshot({
+      repo: 'octo/review-guard',
+      number: 6,
+      url: deliveredUrl,
+      author: 'pr-author',
+      viewer: 'dash',
+      comments: [{
+        id: 'DELIVERED-AUTHOR',
+        author: 'pr-author',
+        authorIsBot: false,
+        body: 'I addressed the feedback.',
+        createdAt: new Date(T0 + 10_000).toISOString(),
+        updatedAt: new Date(T0 + 10_000).toISOString(),
+        url: 'https://gh/DELIVERED-AUTHOR',
+      }],
+    });
+    const deliveredStateDir = dir;
+    await runGate([
+      deliveredUrl, '--rule', 'author_replies', '--snapshot', fakeSnapPath,
+      '--state-dir', deliveredStateDir, '--no-pacing',
+    ], {
+      now: () => T0 + 30_000,
+      runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(deliveredSnap), stderr: '' }),
+      runProbe: async () => ({ code: 1, stdout: '', stderr: '' }),
+      readTrigger: async () => null,
+      runAutoMerge: async () => ({ outcome: 'not-eligible', reason: 'fixture-only' }),
+      out: () => {},
+      err: () => {},
+    });
+    const deliveredState = JSON.parse(fs.readFileSync(stateFilePath(deliveredStateDir, 'octo/review-guard', 6), 'utf8'));
+    assert.equal(deliveredState.watch.autoMergeBlockedByFilteredRemarks, undefined);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

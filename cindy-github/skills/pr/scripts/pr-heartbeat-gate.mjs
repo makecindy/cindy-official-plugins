@@ -1443,7 +1443,8 @@ export function evaluateWatch(watch, snap, now, lastKnownConflicting = null, { r
       // A filtered rule may hide substantive feedback from the model, but it
       // must never erase the merge-safety waterline. Keep it until an explicit
       // follow-up state transition handles the feedback.
-      ...(watch.autoMergeBlockedByFilteredRemarks ? { autoMergeBlockedByFilteredRemarks: true } : {}),
+      ...(Array.isArray(watch.autoMergeBlockedByFilteredRemarks) && watch.autoMergeBlockedByFilteredRemarks.length
+        ? { autoMergeBlockedByFilteredRemarks: watch.autoMergeBlockedByFilteredRemarks } : {}),
     },
   };
 }
@@ -1734,13 +1735,22 @@ function decideFollowUp({
       ? { events: [], issue: 'snapshot-truncated', retain: true, state: previous?.ruleState }
       : selectPrEvents(rule, ruleFile, snap, result.events, previous, now,
         Boolean(baseline.headSha && baseline.headSha !== result.next.headSha));
-    const filteredBlockingRemarks = Boolean(
-      result.events.some((event) => event.kind === 'remarks') &&
-      hasBlockingAutoMergeRemarks(result.events, snap, reviewerBots),
-    );
+    const deliveredRemarkIds = new Set(ruleResult.events.flatMap((event) => event.kind === 'remarks'
+      ? event.remarks.map((remark) => remark.id) : []));
+    const filteredBlockingIds = result.events.flatMap((event) => event.kind === 'remarks'
+      ? event.remarks
+        .filter((remark) => !deliveredRemarkIds.has(remark.id))
+        .filter((remark) => hasBlockingAutoMergeRemarks([{ kind: 'remarks', remarks: [remark] }], snap, reviewerBots))
+        .map((remark) => remark.id)
+      : []);
     result.events = ruleResult.events;
     if (ruleResult.retain) result.next = { ...baseline };
-    if (filteredBlockingRemarks) result.next.autoMergeBlockedByFilteredRemarks = true;
+    const priorBlockingIds = Array.isArray(baseline.autoMergeBlockedByFilteredRemarks)
+      ? baseline.autoMergeBlockedByFilteredRemarks : [];
+    const remainingBlockingIds = priorBlockingIds.filter((id) => !deliveredRemarkIds.has(id));
+    const mergedBlockingIds = [...new Set([...remainingBlockingIds, ...filteredBlockingIds])];
+    if (mergedBlockingIds.length) result.next.autoMergeBlockedByFilteredRemarks = mergedBlockingIds;
+    else delete result.next.autoMergeBlockedByFilteredRemarks;
     if (!ruleResult.retain) {
       // Carry remarks that already woke on a mention through quiet rounds too.
       const mentionIds = ruleResult.mentionIds ?? baseline.mentionIds;
@@ -2989,7 +2999,8 @@ async function gateMain(args, ctx) {
     ? evaluateWatch(preAutoMergeBaseline, snap, now, lastKnownConflictingForAutoMerge, { reviewerBots: waitFor })
     : null;
   const hasBlockingRemarks = preAutoMergeWatch
-    ? (Boolean(preAutoMergeWatch.next.autoMergeBlockedByFilteredRemarks) ||
+    ? ((Array.isArray(preAutoMergeWatch.next.autoMergeBlockedByFilteredRemarks)
+        && preAutoMergeWatch.next.autoMergeBlockedByFilteredRemarks.length > 0) ||
       hasBlockingAutoMergeRemarks(preAutoMergeWatch.events, snap, waitFor))
     : false;
   if (!diagnostic && autoMergePolicy && isSnapshotEligibleForAutoMerge(snap, settle, {
