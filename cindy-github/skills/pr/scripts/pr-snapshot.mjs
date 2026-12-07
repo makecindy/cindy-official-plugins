@@ -431,6 +431,7 @@ function normalizeComment(c) {
     databaseId: c.databaseId || null,
     author: c.author?.login || null,
     authorIsBot: c.author?.__typename === 'Bot',
+    authorAssociation: c.authorAssociation || null,
     body: c.body || '',
     createdAt: c.createdAt || null,
     updatedAt: c.updatedAt || null,
@@ -461,6 +462,7 @@ function normalizeReview(r) {
     id: r.id || null,
     author: r.author?.login || null,
     authorIsBot: r.author?.__typename === 'Bot',
+    authorAssociation: r.authorAssociation || null,
     state: r.state || null,
     body: r.body || '',
     submittedAt: r.submittedAt || null,
@@ -495,6 +497,7 @@ function normalizeTopComment(c) {
     id: c.id || null,
     author: c.author?.login || null,
     authorIsBot: c.author?.__typename === 'Bot',
+    authorAssociation: c.authorAssociation || null,
     body: c.body || '',
     createdAt: c.createdAt || null,
     updatedAt: c.updatedAt || null,
@@ -565,6 +568,7 @@ query($owner: String!, $name: String!, $number: Int!) {
               id
               databaseId
               author { login __typename }
+              authorAssociation
               body
               createdAt
               updatedAt
@@ -577,6 +581,7 @@ query($owner: String!, $name: String!, $number: Int!) {
               id
               databaseId
               author { login __typename }
+              authorAssociation
               body
               createdAt
               updatedAt
@@ -610,6 +615,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         nodes {
           id
           author { login __typename }
+          authorAssociation
           state
           body
           submittedAt
@@ -627,6 +633,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         nodes {
           id
           author { login __typename }
+          authorAssociation
           body
           createdAt
           updatedAt

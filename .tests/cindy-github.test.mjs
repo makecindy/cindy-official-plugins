@@ -14202,7 +14202,7 @@ test('PR wake rule keeps the default old hook and replaces a verified card sched
   const changed = await rt.tool({ card_id: id, follow_rule: 'author_replies' });
   assert.equal(changed.reply.result.follow_rule, 'author_replies');
   assert.equal(changed.reply.result.follow_state, 'active');
-  assert.match(rt.lastCard(id).html, /仅作者回复/);
+  assert.match(rt.lastCard(id).html, /作者回复或被 @/);
   assert.ok(calls.lastIndexOf('schedule_delete') < calls.lastIndexOf('schedule_create'));
   assert.equal(rows.size, 1);
   assert.match([...rows.values()][0].preRunHook.command, /--rule author_replies$/);

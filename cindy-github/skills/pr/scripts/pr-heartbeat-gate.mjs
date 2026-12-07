@@ -339,7 +339,8 @@ const FIRST_CHECK_LOOKBACK_MS = 10 * 60_000;
 /** 低成本探测看不到 review thread 里的评论编辑,隔这么久无条件完整读一次(明显大于 30m waiting 节拍,避免每轮都跳过 --probe)。 */
 export const FULL_REREAD_MS = 2 * 60 * 60_000;
 const RULE_FULL_REREAD_MS = 30 * 60_000;
-const filtersReplies = (rule) => rule === 'author_replies' || rule === 'custom';
+// Every non-default rule reads replies: final and author_replies also wake on @-mentions.
+const filtersReplies = (rule) => rule === 'author_replies' || rule === 'final' || rule === 'custom';
 const LISTED_ITEMS = 10;
 const SNIPPET_LENGTH = 200;
 
@@ -1138,6 +1139,7 @@ export function remarksOf(snap, { reviewerBots } = {}) {
       id: c?.id,
       author: c?.author,
       authorIsBot,
+      authorAssociation: c?.authorAssociation ?? null,
       at,
       body,
       bodyDigest: visibleBodyDigest(body),
@@ -1154,6 +1156,7 @@ export function remarksOf(snap, { reviewerBots } = {}) {
       id: r?.id,
       author: r?.author,
       authorIsBot: Boolean(r?.authorIsBot),
+      authorAssociation: r?.authorAssociation ?? null,
       at: r?.updatedAt ?? r?.submittedAt,
       body,
       bodyDigest: visibleBodyDigest(body),
@@ -1171,6 +1174,7 @@ export function remarksOf(snap, { reviewerBots } = {}) {
         id: c?.id,
         author: c?.author,
         authorIsBot: Boolean(c?.authorIsBot),
+        authorAssociation: c?.authorAssociation ?? null,
         at: c?.updatedAt ?? c?.createdAt,
         body,
         bodyDigest: visibleBodyDigest(body),
@@ -1719,6 +1723,11 @@ function decideFollowUp({
         Boolean(baseline.headSha && baseline.headSha !== result.next.headSha));
     result.events = ruleResult.events;
     if (ruleResult.retain) result.next = { ...baseline };
+    else {
+      // Carry remarks that already woke on a mention through quiet rounds too.
+      const mentionIds = ruleResult.mentionIds ?? baseline.mentionIds;
+      if (mentionIds?.length) result.next = { ...result.next, mentionIds };
+    }
   }
   // Assistant-defined waits and terminal cleanup are independent of filtering.
   if (rule !== 'default' && waitEvent) result.events.push(waitEvent);

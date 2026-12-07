@@ -25,6 +25,7 @@ import {
   snapshotFailurePlan,
 } from '../../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs';
 import { classifyMergeQueue } from '../../cindy-github/skills/pr/scripts/lib/merge-queue.mjs';
+import { mentionsLogin } from '../../cindy-github/skills/pr/scripts/lib/pr-rule.mjs';
 import { pacingDue } from '../../cindy-github/skills/pr/scripts/lib/follow-pacing.mjs';
 import { makeWait, waitFacts } from '../../cindy-github/skills/pr/scripts/lib/follow-wait.mjs';
 
@@ -4556,6 +4557,117 @@ test('PR author edits are new events; same account and human-wait deadlines stay
   assert.equal((await fx.run(flags)).json().reason, 'terminal');
 });
 
+test('mention matching follows where GitHub renders a mention', () => {
+  const wakes = ['@me please look', 'cc @ME.', '(@me)', 'cc:@me', '[@me](https://example.com)', '```\ncode\n```\n@me',
+    'see `x`\n\n@me and `y`', 'one ` tick\n\n@me', '> quoted\n\n@me'];
+  const ignored = ['hi\n> @me said', '`@me`', '``a ` @me``', '```\n@me\n```', '~~~js\n@me\n~~~\n', '<!-- @me -->',
+    'https://github.com/@me', 'mail a@me.com', '\\@me', '@me-bot', '@me/team', '@me2', '@me_x', 'x@me', '@@me', 'no mention'];
+  for (const body of wakes) assert.equal(mentionsLogin(body, 'me'), true, body);
+  for (const body of ignored) assert.equal(mentionsLogin(body, 'me'), false, body);
+  assert.equal(mentionsLogin('@me', null), false);
+  assert.equal(mentionsLogin('@a.b', 'a.b'), false);
+});
+
+test('final and author replies also wake once when the PR author or a repository member mentions the viewer', async t => {
+  const at = iso(T0 + MIN);
+  const as = (association, extra = {}) => ({ authorAssociation: association, ...extra });
+  const mentions = snap({
+    author: 'contributor', checks: [],
+    comments: [
+      comment('member', 'maint', at, 'W-member @me please look', as('MEMBER')),
+      comment('owner', 'boss', at, 'W-owner ping @ME', as('OWNER')),
+      comment('collab', 'helper', at, 'W-collab cc @me', as('COLLABORATOR')),
+      comment('pr-author', 'contributor', at, 'W-author @me updated', as('NONE')),
+      comment('contributor', 'drive-by', at, 'B-contributor @me', as('CONTRIBUTOR')),
+      comment('none', 'stranger', at, 'B-none @me', as('NONE')),
+      comment('first-timer', 'newbie', at, 'B-first @me', as('FIRST_TIME_CONTRIBUTOR')),
+      comment('bot', 'helper-app', at, 'B-bot @me', as('MEMBER', { authorIsBot: true })),
+      comment('self', 'me', at, 'B-self @me', as('OWNER')),
+      comment('quoted', 'maint', at, '> @me asked\nB-quoted', as('MEMBER')),
+      comment('code', 'maint', at, 'B-code `@me`', as('MEMBER')),
+      comment('url', 'maint', at, 'B-url https://github.com/@me', as('MEMBER')),
+      comment('html', 'maint', at, 'B-html <!-- @me -->', as('MEMBER')),
+      comment('plain', 'maint', at, 'B-plain no mention', as('MEMBER')),
+    ],
+    reviews: [{ id: 'review', author: 'reviewer', authorAssociation: 'MEMBER', body: 'W-review @me', state: 'COMMENTED', submittedAt: at, updatedAt: at }],
+    reviewThreads: { nodes: [{ id: 'thread', path: 'a.js', comments: [comment('inline', 'maint', at, 'W-inline @me', as('COLLABORATOR'))] }] },
+  });
+  const woke = ['W-member', 'W-owner', 'W-collab', 'W-author', 'W-review', 'W-inline'];
+  const blocked = ['B-contributor', 'B-none', 'B-first', 'B-bot', 'B-self', 'B-quoted', 'B-code', 'B-url', 'B-html', 'B-plain'];
+  for (const rule of ['final', 'author_replies', 'default']) await t.test(rule, async st => {
+    const fx = createFixture(st);
+    const flags = ['--rule', rule, '--json'];
+    fx.setSnapshot(snap({ author: 'contributor', checks: [] }));
+    await fx.run(flags);
+    await fx.run(['--resume', 'handled fixture']);
+    fx.advance(1);
+    fx.setSnapshot(mentions);
+    const decision = (await fx.run(flags)).json();
+    assert.equal(decision.exitCode, 0);
+    if (rule !== 'default') for (const marker of woke) assert.match(decision.report, new RegExp(marker));
+    if (rule === 'default') {
+      // The default rule is unchanged: every remark except the viewer's own wakes.
+      assert.match(decision.report, /15 new comments/);
+      assert.match(decision.report, /B-contributor/);
+      assert.doesNotMatch(decision.report, /B-self/);
+      return;
+    }
+    for (const marker of blocked) assert.doesNotMatch(decision.report, new RegExp(marker));
+    assert.equal((await fx.run(['--resume', 'handled fixture'])).code, 0);
+    assert.ok(fx.readState().watch.mentionIds.includes('member'));
+    // Editing a remark that already woke the assistant does not wake it again.
+    fx.advance(1);
+    const edited = iso(T0 + 2 * MIN);
+    const editedSnap = { ...mentions, comments: mentions.comments.map(c => c.id === 'member'
+      ? { ...c, body: 'W-member @me please look (typo fixed)', updatedAt: edited } : c) };
+    fx.setSnapshot(editedSnap);
+    const quiet = (await fx.run(flags)).json();
+    assert.equal(quiet.exitCode, 2);
+    assert.equal(quiet.reason, 'rule-filtered');
+    // A quiet round keeps the list, so a second edit stays quiet as well.
+    assert.ok(fx.readState().watch.mentionIds.includes('member'));
+    fx.advance(1);
+    const editedAgain = { ...editedSnap, comments: editedSnap.comments.map(c => c.id === 'member'
+      ? { ...c, body: 'W-member @me please look (second edit)', updatedAt: iso(T0 + 2 * MIN + 30_000) } : c) };
+    fx.setSnapshot(editedAgain);
+    assert.equal((await fx.run(flags)).json().reason, 'rule-filtered');
+    // A new mention from a member still wakes.
+    fx.advance(1);
+    fx.setSnapshot({ ...editedAgain, comments: [...editedAgain.comments,
+      comment('again', 'maint', iso(T0 + 3 * MIN), 'W-again @me one more', as('MEMBER'))] });
+    const again = (await fx.run(flags)).json();
+    assert.equal(again.exitCode, 0);
+    assert.match(again.report, /W-again/);
+    assert.doesNotMatch(again.report, /typo fixed|second edit/);
+  });
+});
+
+test('mention wakes keep author replies, the author-is-viewer guard and terminal cleanup unchanged', async t => {
+  const fx = createFixture(t), flags = ['--rule', 'author_replies', '--json'];
+  const base = snap({ author: 'contributor', checks: [] });
+  fx.setSnapshot(base);
+  await fx.run(flags);
+  await fx.run(['--resume', 'handled fixture']);
+  fx.advance(1);
+  // The PR author's own edits keep waking under author_replies, mention or not.
+  const reply = comment('reply', 'contributor', iso(T0 + MIN), 'first @me', { authorAssociation: 'NONE' });
+  fx.setSnapshot({ ...base, comments: [reply] });
+  assert.match((await fx.run(flags)).json().report, /first @me/);
+  await fx.run(['--resume', 'handled fixture']);
+  fx.advance(1);
+  fx.setSnapshot({ ...base, comments: [{ ...reply, body: 'edited @me', updatedAt: iso(T0 + 2 * MIN) }] });
+  assert.match((await fx.run(flags)).json().report, /edited @me/);
+  await fx.run(['--resume', 'handled fixture']);
+  fx.advance(1);
+  // A viewer who is the PR author is still a misconfigured author_replies rule.
+  fx.setSnapshot({ ...base, viewer: 'contributor', comments: [
+    comment('member', 'maint', iso(T0 + 3 * MIN), '@contributor look', { authorAssociation: 'MEMBER' })] });
+  assert.equal((await fx.run(flags)).json().exitCode, 2);
+  assert.equal(fx.readState().ruleIssue, 'author-is-viewer');
+  fx.setSnapshot({ ...base, merged: true, closed: true, state: 'MERGED' });
+  assert.equal((await fx.run(flags)).json().reason, 'terminal');
+});
+
 test('PR custom wake rule validates the file and response, retries locally without losing events, and cannot block terminal', async t => {
   const fx = createFixture(t);
   const home = fs.realpathSync(fx.root);
@@ -4563,7 +4675,7 @@ test('PR custom wake rule validates the file and response, retries locally witho
   fs.mkdirSync(dir, { recursive: true });
   const script = path.join(dir, 'rule.cjs');
   const flags = ['--rule', 'custom', '--rule-file', script, '--json'];
-  const source = snap({ author: 'contributor', comments: [comment('first', 'contributor', iso(T0), 'keep this')] });
+  const source = snap({ author: 'contributor', comments: [comment('first', 'contributor', iso(T0), 'keep this', { authorAssociation: 'NONE' })] });
   // os.homedir checks HOME on POSIX and USERPROFILE on Windows. Override only
   // in this child, never on a real user rule directory or in the test runner.
   const { env } = process;
@@ -4603,11 +4715,13 @@ test('PR custom wake rule validates the file and response, retries locally witho
   assert.equal(cli().body.reason, 'rule-failed');
   assert.equal(read().ruleState.attempts, 3);
   retryNow();
-  fs.writeFileSync(script, `const d=JSON.parse(require('fs').readFileSync(0, 'utf8')); if(d.schemaVersion!==1||d.author!=='contributor'||d.viewer!=='me'||!d.events.some(e=>e.isPrAuthor&&e.kind==='comment')) process.exit(1); process.stdout.write(JSON.stringify({allow:d.events.filter(e=>e.isPrAuthor).map(e=>e.id)}));`);
-  fx.setSnapshot({ ...source, comments: [] });
+  fs.writeFileSync(script, `const d=JSON.parse(require('fs').readFileSync(0, 'utf8')); if(d.schemaVersion!==1||d.author!=='contributor'||d.viewer!=='me'||!d.events.some(e=>e.isPrAuthor&&e.kind==='comment'&&e.authorAssociation==='NONE'&&e.mentionsViewer===false)||!d.events.some(e=>!e.isPrAuthor&&e.authorAssociation==='MEMBER'&&e.mentionsViewer===true)) process.exit(1); process.stdout.write(JSON.stringify({allow:d.events.filter(e=>e.isPrAuthor).map(e=>e.id)}));`);
+  // A mention is only data for the script: it does not wake unless allowed.
+  fx.setSnapshot({ ...source, comments: [comment('ping', 'maintainer', current(), 'ping @me', { authorAssociation: 'MEMBER' })] });
   const recovered = cli();
   assert.equal(recovered.code, 0, recovered.err);
   assert.match(recovered.body.report, /keep this/);
+  assert.doesNotMatch(recovered.body.report, /ping @me/);
   assert.ok(read().ruleState.entries.some(x => candidatesBefore.includes(x.candidate.id)));
   assert.equal(cli(['--ack', '--json']).code, 0);
   fx.setSnapshot({ ...source, comments: [comment('later', 'contributor', current(), 'skip all')] });
@@ -4620,7 +4734,7 @@ test('PR custom wake rule validates the file and response, retries locally witho
   assert.equal(cli().body.reason, 'terminal');
 });
 
-test('partial PR threads keep the reply watermark and warn without waking; final and check truncation remain separate', async t => {
+test('partial PR threads keep the reply watermark and warn without waking; check truncation remains separate', async t => {
   const first = snap({ author: 'contributor', checks: [] });
   for (const rule of ['author_replies', 'custom', 'final', 'default']) await t.test(rule, async st => {
     const fx = createFixture(st);
@@ -4640,13 +4754,13 @@ test('partial PR threads keep the reply watermark and warn without waking; final
       gate: { truncated: true, reviewThreadsTruncated: true, checksTruncated: false } };
     fx.setSnapshot(partial);
     const result = (await fx.run(flags)).json();
-    if (rule === 'author_replies' || rule === 'custom') {
+    if (rule !== 'default') {
       assert.equal(result.exitCode, 2);
       assert.equal(fx.readState().ruleIssue, 'snapshot-truncated');
       assert.equal(fx.readState().watch.remarksThrough, original.remarksThrough);
       assert.equal(fx.readState().pendingWatch, undefined);
     } else {
-      assert.equal(result.reason, rule === 'default' ? 'truncated' : 'rule-filtered');
+      assert.equal(result.reason, 'truncated');
     }
     fx.advance(1);
     fx.setSnapshot({ ...partial,
@@ -4664,7 +4778,7 @@ test('partial PR threads keep the reply watermark and warn without waking; final
 });
 
 test('PR reply-sensitive rules honor unchanged probes and force a full read after 30 minutes', async t => {
-  for (const rule of ['author_replies', 'custom', 'default']) await t.test(rule, async st => {
+  for (const rule of ['author_replies', 'custom', 'final', 'default']) await t.test(rule, async st => {
     const fx = createFixture(st);
     const flags = ['--rule', rule, '--json'];
     const probe = { status: 'OPEN false MERGEABLE aaa1111 0', remarks: 'same' };

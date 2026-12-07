@@ -168,7 +168,7 @@
           "follow_rule": {
             "type": "string",
             "enum": ["default", "author_replies", "final", "custom"],
-            "description": "仅在用户明确指定唤醒条件时传入；否则省略，即使是评审方或他人的 PR。default 沿用原行为；author_replies 仅作者回复；final 仅合并或关闭；custom 由用户在自动化中绑定脚本。所有规则保留终态和助手自设等待。"
+            "description": "仅在用户明确指定唤醒条件时传入；否则省略，即使是评审方或他人的 PR。default 沿用原行为；author_replies 作者回复；final 合并或关闭；这两种在 PR 作者或仓库成员 @你时也叫醒；custom 由用户在自动化中绑定脚本。所有规则保留终态和助手自设等待。"
           },
           "to_latest": {
             "type": "boolean",
