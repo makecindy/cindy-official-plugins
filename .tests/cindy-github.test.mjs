@@ -3468,6 +3468,49 @@ test('inherited auto-follow writes preserve CI authorization and cannot grant it
   }
 });
 
+test('set_pr_follow_settings sets per-repo and global ready_action (notify/silent), syncs policy, and forbids merge', async () => {
+  const synced = [];
+  const runtime = createPrRuntime({
+    kv: { unrelated: 'keep', prCard: { autoArchive: true, ciRetryRepush: false, futureKey: 7 } },
+    hostApi: {
+      node: {
+        request: async (req) => {
+          if (req.method === 'syncAutoMergePolicy') {
+            synced.push(req.params);
+            return { ok: true };
+          }
+          return { ok: false };
+        },
+      },
+    },
+  });
+  const rRepo = await runtime.tool({ repo: 'MakeCindy/Cindy', ready_action: 'silent' }, 'set_pr_follow_settings');
+  assert.equal(rRepo.reply.ok, true);
+  assert.equal(rRepo.reply.result.settings.repo_ready_actions['makecindy/cindy'], 'silent');
+  assert.equal(synced.at(-1).op, 'silent-repo');
+  assert.equal(synced.at(-1).repo, 'makecindy/cindy');
+
+  const rGlobal = await runtime.tool({ auto_follow: true, ready_action: 'silent' }, 'set_pr_follow_settings');
+  assert.equal(rGlobal.reply.ok, true);
+  assert.equal(rGlobal.reply.result.settings.auto_follow, true);
+  assert.equal(rGlobal.reply.result.settings.ready_action, 'silent');
+  assert.equal(synced.at(-1).op, 'silent-global');
+
+  const readBack = await runtime.tool({}, 'pr_follow_settings');
+  assert.equal(readBack.reply.result.settings.ready_action, 'silent');
+  assert.equal(readBack.reply.result.settings.repo_ready_actions['makecindy/cindy'], 'silent');
+  assert.equal(runtime.kv.prCard.futureKey, 7);
+  assert.equal(runtime.kv.unrelated, 'keep');
+
+  // Auto-merge can NEVER be enabled via set_pr_follow_settings
+  const denied = await runtime.tool({ repo: 'makecindy/cindy', ready_action: 'merge' }, 'set_pr_follow_settings');
+  assert.equal(denied.reply.ok, false);
+  const badRepo = await runtime.tool({ repo: 'bad repo', ready_action: 'silent' }, 'set_pr_follow_settings');
+  assert.equal(badRepo.reply.ok, false);
+  const empty = await runtime.tool({}, 'set_pr_follow_settings');
+  assert.equal(empty.reply.ok, false);
+});
+
 test('authorization reads wait behind an earlier preference save and queued CI disable', async () => {
   let kv = { untouched: 'keep', prCard: { ciRetryRepush: true } }, writes = 0, settled = false;
   const blocked = deferred(), release = deferred();
