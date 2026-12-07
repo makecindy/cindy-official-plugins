@@ -1391,13 +1391,16 @@ test('to_latest moves the card to the current call and leaves one line where it 
   // A click on the new place finds the card through the alias and redraws it there.
   await runtime.click(moved.callId, 'pr:stop');
   assert.equal(runtime.agentRuns.at(-1).event.card_id, cardId);
+  assert.equal(runtime.agentRuns.at(-1).event.action, 'pause');
   assert.equal(runtime.cards(cardId).length, 2);
   assert.equal(runtime.lastCard(moved.callId).state, 'working');
 
   // A later refresh without to_latest updates the new place in place.
-  const refresh = await runtime.tool({ card_id: cardId, following: false });
+  const refresh = await runtime.tool({ card_id: cardId, paused_schedule_id: 'existing-schedule' });
+  assert.equal(refresh.reply.result.follow_state, 'paused');
   assert.equal(runtime.cards(refresh.callId).length, 0);
   assert.equal(runtime.lastCard(moved.callId).sourceCallId, refresh.callId);
+  assert.match(runtime.lastCard(moved.callId).html, /data-ghost-action="pr:resume"/);
 
   // The stub is left alone, and the new place's id also finds the card.
   assert.equal(runtime.cards(cardId).length, 2);
@@ -2138,36 +2141,40 @@ test('bound ACP follow-up falls back to the task model with a card notice when t
     assert.equal(refreshed.follow_model_fallback, true);
     assert.ok(refreshed.note?.includes(zhCopy.prFollowModelFallback));
 
-    // Stopping from the card works directly (fallback baseline matches created schedule) and clears the notice.
+    // Pausing from the open card preserves the schedule and clears the notice.
     await runtime.click(callId, 'pr:stop');
-    assert.equal(rows.size, 0);
+    assert.equal(rows.size, 1);
+    assert.equal(rows.get('sch-1').status, 'paused');
     assert.equal(visibleText(runtime.lastCard(callId).html).includes(zhCopy.prFollowModelFallback), false);
 
-    // Clicking Follow again re-runs fallback; merging PR clears the notice while keeping the terminal schedule intact.
-    await runtime.click(callId, 'pr:follow');
-    assert.equal(rows.size, 1);
-    assert.ok(visibleText(runtime.lastCard(callId).html).includes(zhCopy.prFollowModelFallback));
+    // Resuming reactivates the schedule; merging PR settles and deletes the terminal schedule while clearing the notice.
+    await runtime.click(callId, 'pr:resume');
+    assert.equal(rows.get('sch-1').status, 'active');
     prState = 'MERGED';
     const merged = (await runtime.tool({ card_id: callId })).reply.result;
     assert.equal(merged.stage, 'merged');
+    assert.equal(merged.follow_state, 'stopped');
+    assert.equal(rows.size, 0);
     assert.equal(merged.follow_model_fallback, undefined);
     assert.equal(visibleText(runtime.lastCard(callId).html).includes(zhCopy.prFollowModelFallback), false);
 
-    // Editing the fallback schedule in Automation to an explicit model locks manualStop and clears the notice on refresh.
+    // Reopening and starting fresh, then editing the fallback schedule in Automation to an explicit model clears
+    // scheduleDefaults + fallback notice; pausing on open PR preserves the edited model.
     prState = 'OPEN';
-    await runtime.tool({ card_id: callId });
-    rows.delete('sch-1');
     await runtime.tool({ card_id: callId });
     await runtime.click(callId, 'pr:follow');
     assert.ok(visibleText(runtime.lastCard(callId).html).includes(zhCopy.prFollowModelFallback));
-    rows.get('sch-1').modelAgentKind = 'codex';
-    rows.get('sch-1').model = 'gpt-5.6';
+    const freshId = savedCard(runtime, callId).scheduleId;
+    rows.get(freshId).modelAgentKind = 'codex';
+    rows.get(freshId).model = 'gpt-5.6';
     const afterOverride = (await runtime.tool({ card_id: callId })).reply.result;
     assert.equal(afterOverride.follow_model_fallback, undefined);
     assert.equal(visibleText(runtime.lastCard(callId).html).includes(zhCopy.prFollowModelFallback), false);
-    // Because the schedule diverged from its fallback creation baseline, card stop stays protected (no schedule_delete).
+    assert.equal(savedCard(runtime, callId).scheduleDefaults, undefined);
     await runtime.click(callId, 'pr:stop');
     assert.equal(rows.size, 1);
+    assert.equal(rows.get(freshId).status, 'paused');
+    assert.equal(rows.get(freshId).model, 'gpt-5.6');
   }
 });
 
@@ -2410,7 +2417,8 @@ test('card-managed scheduling forwards modelGroup, preserves stop authority, and
   assert.equal(modern.createAttempts[0].modelGroup, 'pr-follow');
   assert.equal(modern.rows.get('sch-1').modelGroup, 'pr-follow');
   await modernRuntime.click(modernCard.callId, 'pr:stop');
-  assert.equal(modern.rows.size, 0);
+  assert.equal(modern.rows.get('sch-1').status, 'paused');
+  assert.ok(savedCard(modernRuntime, modernCard.callId).scheduleDefaults);
 
   // Older host with strict schedule_create rejects unknown modelGroup: plugin retries once with concrete 6-field route.
   const legacy = followScheduler({
@@ -2434,7 +2442,8 @@ test('card-managed scheduling forwards modelGroup, preserves stop authority, and
   assert.equal(legacy.createAttempts[1].modelGroup, undefined);
   assert.equal(legacy.createAttempts[1].model, 'gpt-6.2-sol');
   await legacyRuntime.click(legacyCard.callId, 'pr:stop');
-  assert.equal(legacy.rows.size, 0);
+  assert.equal(legacy.rows.get('sch-1').status, 'paused');
+  assert.ok(savedCard(legacyRuntime, legacyCard.callId).scheduleDefaults);
 
   // modelGroup ids over schedule_create's 64-char limit still preserve the concrete route without failing validation.
   const overLimit = followScheduler();
@@ -2535,13 +2544,15 @@ test('changing or clearing global followModel syncs all unmodified live PR sched
   assert.equal(scheduler.rows.get('sch-2').model, 'auto');
   assert.equal(scheduler.rows.get('sch-2').providerId, 'xd');
 
-  // Stop authority stays intact on both #7 and #8 after repeated live model syncs.
+  // Pausing on open PR keeps scheduleDefaults intact across repeated live model syncs.
   await runtime.click(c7.callId, 'pr:stop', { sessionId: 's1' });
-  assert.equal(scheduler.rows.has('sch-1'), false);
+  assert.equal(scheduler.rows.get('sch-1').status, 'paused');
+  assert.ok(savedCard(runtime, c7.callId).scheduleDefaults);
   scheduler.rows.get('sch-2').status = 'active';
   await runtime.tool({ card_id: c8.callId, pr: 8, session_context: { session_id: 's2' } });
   await runtime.click(c8.callId, 'pr:stop', { sessionId: 's2' });
-  assert.equal(scheduler.rows.has('sch-2'), false);
+  assert.equal(scheduler.rows.get('sch-2').status, 'paused');
+  assert.ok(savedCard(runtime, c8.callId).scheduleDefaults);
 });
 
 test('live followModel sync clears modelGroup, degrades on older hosts, and falls back to task model when bound ACP is rejected', async () => {
@@ -2618,9 +2629,10 @@ test('live followModel sync clears modelGroup, degrades on older hosts, and fall
   assert.equal(scheduler.updateAttempts.length, beforeClearNotice);
   assert.ok(!visibleText(runtime.lastCard(c7.callId).html).includes(zhCopy.prFollowModelFallback));
 
-  // Stop authority still works after all retries and fallbacks.
+  // Pausing still works cleanly and preserves model-sync baseline after all retries and fallbacks.
   await runtime.click(c7.callId, 'pr:stop');
-  assert.equal(scheduler.rows.has('sch-1'), false);
+  assert.equal(scheduler.rows.get('sch-1').status, 'paused');
+  assert.ok(savedCard(runtime, c7.callId).scheduleDefaults);
 });
 
 test('live followModel sync discovers peer cards across localized prompts and falls back to schedule_get when schedule_list fails', async () => {
@@ -2778,7 +2790,7 @@ test('simultaneous clicks on previously idle cards hand off once and redraw the 
   assert.deepEqual([...runtime.lastCard(a.callId).html.matchAll(/data-ghost-action="([^"]+)"/g)].map(match => match[1]), ['pr:open-task']);
 });
 
-test('stopping retains the reservation; after confirmed stop the user can follow in a different task', async () => {
+test('pausing retains the reservation; after confirmed removal the user can follow in a different task', async () => {
   const runtime = createPrRuntime({ github: prGraphql() });
   const a = await runtime.tool({ repo: 'octo/repo', pr: 42, following: true });
   await runtime.click(a.callId, 'pr:stop');
@@ -2787,14 +2799,15 @@ test('stopping retains the reservation; after confirmed stop the user can follow
   const b = await runtime.tool({ repo: 'octo/repo', pr: 42, claim_follow: true, session_context: { session_id: 's2' } });
   assert.equal(b.reply.result.follow_claimed, false);
   assert.match(runtime.lastCard(b.callId).html, /其他任务正在停止跟进/);
-  // The agent reports false only after scheduler deletion has been confirmed.
+  const paused = await runtime.tool({ card_id: a.callId, paused_schedule_id: 'schedule-1' });
+  assert.equal(paused.reply.result.follow_state, 'paused');
   const stopped = await runtime.tool({ card_id: a.callId, following: false, claim_follow: true });
   assert.equal(stopped.reply.result.follow_claimed, false);
   const available = await runtime.tool({ card_id: b.callId, session_context: { session_id: 's2' } });
   assert.equal(available.reply.result.disposition, undefined);
   assert.match(runtime.lastCard(b.callId).html, /data-ghost-action="pr:follow"/);
   await runtime.click(b.callId, 'pr:follow', { sessionId: 's2' });
-  assert.equal(runtime.agentRuns.length, 2); // stop in A, start in B
+  assert.equal(runtime.agentRuns.length, 2);
   await runtime.tool({ card_id: b.callId, following: true, session_context: { session_id: 's2' } });
   const old = await runtime.tool({ card_id: a.callId });
   assert.equal(old.reply.result.task_url, 'cindy://session/s2');
@@ -4095,7 +4108,7 @@ function followScheduler(options = {}) {
   return { hostApi, calls, rows, runs, createAttempts, updateAttempts };
 }
 
-test('a merge from the PR card settles the bound follow-up immediately (delete unmodified, pause manualStop, keep custom hook)', async () => {
+test('a merge from the PR card settles the bound follow-up immediately (delete verified plugin schedules, keep custom hook)', async () => {
   for (const outcome of ['merged', 'unknown']) {
     const { hostApi, calls, rows } = followScheduler();
     const runtime = mergeablePrRuntime({ hostApi, kv: { prCard: { autoFollow: true } } });
@@ -4122,8 +4135,8 @@ test('a merge from the PR card settles the bound follow-up immediately (delete u
     assert.equal(refreshed.reply.result.follow_state, 'stopped', outcome);
   }
 
-  // User-edited / legacy schedule with verified plugin hook is paused (not deleted) on in-card merge.
-  {
+  // User-edited / legacy schedule (active or paused) with verified plugin hook is ALSO deleted on terminal merge.
+  for (const initialStatus of ['active', 'paused']) {
     const { hostApi, calls, rows } = followScheduler();
     const runtime = mergeablePrRuntime({ hostApi, kv: { prCard: { autoFollow: true } } });
     const opened = await runtime.tool({ repo: 'octo/repo', pr: 42, published: true });
@@ -4131,17 +4144,18 @@ test('a merge from the PR card settles the bound follow-up immediately (delete u
     rows.get('sch-1').model = 'custom-user-model';
     rows.get('sch-1').providerId = 'custom';
     rows.get('sch-1').modelAgentKind = 'claude-code';
+    rows.get('sch-1').status = initialStatus;
+    if (initialStatus === 'paused') await runtime.tool({ card_id: cardId });
     await runtime.click(cardId, 'pr:merge');
     await runtime.click(cardId, 'pr:merge-confirm:1');
-    assert.equal(calls.includes('schedule_delete'), false);
-    assert.equal(calls.includes('schedule_pause'), true);
-    assert.equal(rows.get('sch-1').status, 'paused');
-    assert.equal(rows.get('sch-1').model, 'custom-user-model');
+    assert.equal(calls.includes('schedule_delete'), true, initialStatus);
+    assert.equal(calls.includes('schedule_pause'), false, initialStatus);
+    assert.equal(rows.size, 0, initialStatus);
     const html = runtime.lastCard(cardId).html;
-    assert.doesNotMatch(html, /跟进中|跟进已暂停|暂停跟进|查看调度|手动停止/);
-    assert.match(visibleText(html)[1], /^octo\/repo · 已合并$/);
+    assert.doesNotMatch(html, /跟进中|跟进已暂停|暂停跟进|查看调度|手动停止/, initialStatus);
+    assert.match(visibleText(html)[1], /^octo\/repo · 已合并$/, initialStatus);
     const refreshed = await runtime.tool({ card_id: cardId });
-    assert.equal(refreshed.reply.result.follow_state, 'paused');
+    assert.equal(refreshed.reply.result.follow_state, 'stopped', initialStatus);
   }
 
   // Custom preRunHook schedule is left untouched on in-card merge and falls back to read-only View schedule.
@@ -4193,7 +4207,7 @@ test('follow-up model row stays hidden until PR settings are opened and sets the
   assert.doesNotMatch(openRuntime.lastCard(openCard.callId).html, /data-ghost-action="prset:model(?:Task|Pick)?"/);
 });
 
-test('publication starts exactly one verified follow-up without a model turn and stop removes it', async () => {
+test('publication starts exactly one verified follow-up without a model turn; open card pauses it and terminal PR deletes it', async () => {
   const { hostApi, calls, rows } = followScheduler();
   const runtime = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: {
     autoFollow: true, followModel: { route: { agentKind: 'cc', providerId: 'chosen', model: 'sonnet',
@@ -4216,29 +4230,31 @@ test('publication starts exactly one verified follow-up without a model turn and
   await runtime.tool({ card_id: callId, pr: 42, published: true });
   assert.equal(calls.filter(c => c === 'schedule_create').length, 1);
   await runtime.click(callId, 'pr:stop');
-  assert.equal(rows.size, 0);
-  await runtime.tool({ card_id: callId });
+  assert.equal(rows.size, 1);
+  assert.equal(rows.get('sch-1').status, 'paused');
+  assert.equal((await runtime.tool({ card_id: callId })).reply.result.follow_state, 'paused');
+  runtime.setGithub(prGraphql({ merged: true }));
+  assert.equal((await runtime.tool({ card_id: callId })).reply.result.follow_state, 'stopped');
   assert.equal(rows.size, 0);
   assert.equal(runtime.agentRuns.length, 0);
 });
 
-test('native Stop authority requires a successful matching create receipt, not an empty initial list', async () => {
+test('lost or mismatched create receipts do not record scheduleDefaults, while open pause still works uniformly', async () => {
   for (const options of [{ loseCreateReceipt: true }, { createRace: 'rejected' }, { createRace: 'different-receipt' }]) {
     const { hostApi, calls, rows } = followScheduler(options);
     const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
     const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
     assert.equal(opened.reply.result.follow_state, 'active');
     const row = [...rows.values()][0];
-    assert.equal(JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`)).scheduleId, row.id);
-    assert.doesNotMatch(opened.reply.result.note || '', /已有调度不会自动删除/);
-    assert.doesNotMatch(rt.lastCard(opened.callId).html, /已有调度不会自动删除/);
-    assert.doesNotMatch(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/);
-    assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/);
+    const saved = savedCard(rt, opened.callId);
+    assert.equal(saved.scheduleId, row.id);
+    assert.equal(saved.scheduleDefaults, undefined);
+    assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop" aria-label="暂停跟进"/);
     await rt.click(opened.callId, 'pr:stop');
     assert.equal(calls.includes('schedule_delete'), false);
+    assert.equal(calls.includes('schedule_pause'), true);
     assert.equal(rt.agentRuns.length, 0);
-    assert.deepEqual(rows.get(row.id), row);
-    assert.match(rt.lastCard(opened.callId).html, new RegExp(`已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：${row.id}）`));
+    assert.equal(rows.get(row.id).status, 'paused');
   }
 });
 
@@ -4740,9 +4756,11 @@ test('direct Stop on an upgraded unrefreshed old card verifies instead of handin
     const card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
     assert.equal(card.scheduleId, fault ? null : row.id);
     assert.equal(calls.includes('schedule_delete'), false);
+    assert.equal(calls.includes('schedule_pause'), false);
     assert.equal(rt.agentRuns.length, 0);
     assert.deepEqual(rows.get(row.id), row);
-    assert.doesNotMatch(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/);
+    if (fault) assert.doesNotMatch(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/);
+    else assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop" aria-label="暂停跟进"/);
   }
 });
 
@@ -4785,10 +4803,9 @@ test('temporary old-card list/get failures preserve the same reservation; stoppe
         rt.setGithub(prGraphql({ state: 'CLOSED' }));
         assert.equal((await rt.tool({ card_id: opened.callId })).reply.result.follow_state, 'unverified');
         fault[faultKey] = false;
-        assert.equal((await rt.tool({ card_id: opened.callId })).reply.result.follow_state, 'active');
-        assert.equal(rows.get('old').status, 'active');
-        rows.delete('old');
-        assert.equal((await rt.tool({ card_id: opened.callId, following: false })).reply.result.follow_state, 'stopped');
+        // Once recovered on a closed PR, terminal settlement deletes the verified plugin schedule automatically.
+        assert.equal((await rt.tool({ card_id: opened.callId })).reply.result.follow_state, 'stopped');
+        assert.equal(rows.size, 0);
         rt.setGithub(prGraphql());
       }
       fault[faultKey] = false;
@@ -4797,9 +4814,11 @@ test('temporary old-card list/get failures preserve the same reservation; stoppe
       if (end === 'recover') assert.equal(result.reply.result.legacy_hook_repair.schedule_id, 'old');
       else {
         assert.equal(result.reply.result.follow_state, 'stopped');
-        assert.equal(calls.length, count);
+        if (end === 'stop') assert.equal(calls.length, count);
+        else assert.equal(calls.slice(count).every(c => c === 'schedule_list'), true);
       }
-      assert.equal(calls.some(c => ['schedule_create', 'schedule_delete', 'schedule_update'].includes(c)), false);
+      if (end === 'closed') assert.equal(calls.includes('schedule_delete'), true);
+      else assert.equal(calls.some(c => ['schedule_create', 'schedule_delete', 'schedule_update'].includes(c)), false);
     }
   }
 });
@@ -4976,10 +4995,11 @@ test('a bound card whose Stop failed on a custom hook reports unverified consist
   }
 });
 
-test('a bound card whose schedule_delete is rejected keeps the stop error across refresh until deleted or retried', async () => {
+test('a bound card whose pause or terminal delete is rejected keeps the error across refresh until settled or retried', async () => {
   const url = 'https://github.com/octo/repo/pull/42';
-  for (const outcome of ['retry-stop', 'deleted-externally', 'mutated-to-custom']) {
-    const fault = { failDelete: true };
+  // Open PR: rejected schedule_pause keeps errorSource='stop' across refresh until retried, paused externally, or mutated to custom.
+  for (const outcome of ['retry-pause', 'paused-externally', 'deleted-externally', 'mutated-to-custom']) {
+    const fault = { failPause: true };
     const { hostApi, calls, rows } = followScheduler(fault);
     const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
     const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
@@ -4987,46 +5007,53 @@ test('a bound card whose schedule_delete is rejected keeps the stop error across
 
     await rt.click(opened.callId, 'pr:stop');
     assert.equal(rows.has('sch-1'), true, outcome);
+    assert.equal(rows.get('sch-1').status, 'active', outcome);
     let card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
     assert.equal(card.scheduleId, 'sch-1', outcome);
     assert.equal(card.following, false, outcome);
     assert.equal(card.scheduleStatus, 'unverified', outcome);
     assert.equal(card.scheduleErrorSource, 'stop', outcome);
-    assert.match(card.scheduleError, /cannot delete schedule/, outcome);
-    assert.match(rt.lastCard(opened.callId).html, /cannot delete schedule/, outcome);
+    assert.match(card.scheduleError, /pause unavailable/, outcome);
+    assert.match(rt.lastCard(opened.callId).html, /pause unavailable/, outcome);
     assert.match(rt.lastCard(opened.callId).html, /跟进待核实/, outcome);
-    assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/, outcome);
+    assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop" aria-label="暂停跟进"/, outcome);
     assert.doesNotMatch(rt.lastCard(opened.callId).html, /data-ghost-live-label=/, outcome);
 
-    // Ordinary refresh (and following: true) while the schedule still exists must preserve the stop error
-    // instead of clearing it merely because the hook is valid.
+    // Ordinary refresh (and following: true) while the schedule is still active must preserve the stop error.
     for (const refreshArgs of [{}, { following: true }]) {
       const refreshed = await rt.tool({ card_id: opened.callId, ...refreshArgs });
       card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
       assert.equal(refreshed.reply.result.follow_state, 'unverified', outcome);
-      assert.match(refreshed.reply.result.note, /cannot delete schedule/, outcome);
+      assert.match(refreshed.reply.result.note, /pause unavailable/, outcome);
       assert.equal(card.scheduleErrorSource, 'stop', outcome);
-      assert.match(card.scheduleError, /cannot delete schedule/, outcome);
       assert.equal(card.following, false, outcome);
       assert.equal(card.scheduleStatus, 'unverified', outcome);
-      assert.equal(rows.has('sch-1'), true, outcome);
       assert.match(rt.lastCard(opened.callId).html, /跟进待核实/, outcome);
-      assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/, outcome);
+      assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop" aria-label="暂停跟进"/, outcome);
       assert.doesNotMatch(rt.lastCard(opened.callId).html, /data-ghost-live-label=/, outcome);
     }
 
-    if (outcome === 'retry-stop') {
-      fault.failDelete = false;
+    if (outcome === 'retry-pause') {
+      fault.failPause = false;
       await rt.click(opened.callId, 'pr:stop');
-      assert.equal(rows.size, 0);
+      assert.equal(rows.get('sch-1').status, 'paused');
       card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
-      assert.equal(card.scheduleId, null);
+      assert.equal(card.scheduleId, 'sch-1');
+      assert.equal(card.scheduleStatus, 'paused');
       assert.equal(card.scheduleError, null);
       assert.equal(card.scheduleErrorSource, null);
       assert.equal(card.note, null);
-      const afterStop = await rt.tool({ card_id: opened.callId });
-      assert.equal(afterStop.reply.result.follow_state, 'stopped');
-      assert.equal(afterStop.reply.result.note, undefined);
+      const afterPause = await rt.tool({ card_id: opened.callId });
+      assert.equal(afterPause.reply.result.follow_state, 'paused');
+      assert.equal(afterPause.reply.result.note, undefined);
+    } else if (outcome === 'paused-externally') {
+      rows.get('sch-1').status = 'paused';
+      const afterPaused = await rt.tool({ card_id: opened.callId });
+      card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
+      assert.equal(afterPaused.reply.result.follow_state, 'paused');
+      assert.equal(afterPaused.reply.result.note, undefined);
+      assert.equal(card.scheduleError, null);
+      assert.equal(card.scheduleErrorSource, null);
     } else if (outcome === 'deleted-externally') {
       rows.delete('sch-1');
       const afterDelete = await rt.tool({ card_id: opened.callId });
@@ -5036,7 +5063,6 @@ test('a bound card whose schedule_delete is rejected keeps the stop error across
       assert.equal(card.scheduleId, null);
       assert.equal(card.scheduleError, null);
       assert.equal(card.scheduleErrorSource, null);
-      assert.equal(card.note, null);
     } else {
       const customHook = { command: 'node "/project/scripts/pr-heartbeat-gate.mjs" ' + url, timeoutMs: 180000 };
       rows.get('sch-1').preRunHook = customHook;
@@ -5046,12 +5072,35 @@ test('a bound card whose schedule_delete is rejected keeps the stop error across
       assert.equal(card.scheduleErrorSource, 'verify');
       assert.match(card.scheduleError, /无法确认这条调度仍使用插件生成的前置检查/);
       assert.doesNotMatch(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/);
-      fault.failDelete = false;
-      const deletesBefore = calls.filter(c => c === 'schedule_delete').length;
+      fault.failPause = false;
+      const pausesBefore = calls.filter(c => c === 'schedule_pause').length;
       await rt.click(opened.callId, 'pr:stop');
-      assert.equal(calls.filter(c => c === 'schedule_delete').length, deletesBefore);
+      assert.equal(calls.filter(c => c === 'schedule_pause').length, pausesBefore);
       assert.deepEqual(rows.get('sch-1').preRunHook, customHook);
     }
+  }
+
+  // Terminal PR: rejected schedule_delete keeps errorSource='stop' with retryable terminal Stop button until deleted.
+  {
+    const fault = { failDelete: true };
+    const { hostApi, calls, rows } = followScheduler(fault);
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    rt.setGithub(prGraphql({ merged: true }));
+    const failedMerge = await rt.tool({ card_id: opened.callId });
+    assert.equal(failedMerge.reply.result.stage, 'merged');
+    assert.equal(failedMerge.reply.result.follow_state, 'unverified');
+    assert.match(failedMerge.reply.result.note, /cannot delete schedule/);
+    assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop" aria-label="停止"/);
+    assert.equal(rows.has('sch-1'), true);
+
+    fault.failDelete = false;
+    await rt.click(opened.callId, 'pr:stop');
+    assert.equal(rows.size, 0);
+    assert.equal(calls.filter(c => c === 'schedule_delete').length, 2);
+    const afterStop = await rt.tool({ card_id: opened.callId });
+    assert.equal(afterStop.reply.result.follow_state, 'stopped');
+    assert.equal(afterStop.reply.result.note, undefined);
   }
 });
 
@@ -5079,6 +5128,7 @@ test('a bound card whose Stop fails transiently on read keeps Stop retryable and
 
     await rt.click(opened.callId, 'pr:stop');
     assert.equal(rows.has('sch-1'), true, scenario);
+    assert.equal(calls.includes('schedule_pause'), false, scenario);
     assert.equal(calls.includes('schedule_delete'), false, scenario);
     let card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
     assert.equal(card.scheduleId, 'sch-1', scenario);
@@ -5088,9 +5138,9 @@ test('a bound card whose Stop fails transiently on read keeps Stop retryable and
     assert.equal(card.scheduleAction, null, scenario);
     assert.equal(card.scheduleErrorSource, 'read', scenario);
     assert.match(rt.lastCard(opened.callId).html, /跟进待核实/, scenario);
-    assert.doesNotMatch(rt.lastCard(opened.callId).html, /正在停止/, scenario);
+    assert.doesNotMatch(rt.lastCard(opened.callId).html, /正在暂停/, scenario);
     assert.doesNotMatch(rt.lastCard(opened.callId).html, /data-ghost-live-label=/, scenario);
-    assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/, scenario);
+    assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop" aria-label="暂停跟进"/, scenario);
 
     // Recover reads without calling pr_card refresh, then retry Stop directly on the original card.
     fault.failGet = false;
@@ -5101,6 +5151,7 @@ test('a bound card whose Stop fails transiently on read keeps Stop retryable and
       const customHook = { command: 'node "/project/scripts/pr-heartbeat-gate.mjs" ' + url, timeoutMs: 180000 };
       rows.get('sch-1').preRunHook = customHook;
       await rt.click(opened.callId, 'pr:stop');
+      assert.equal(calls.includes('schedule_pause'), false, scenario);
       assert.equal(calls.includes('schedule_delete'), false, scenario);
       assert.deepEqual(rows.get('sch-1').preRunHook, customHook, scenario);
       card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
@@ -5108,10 +5159,11 @@ test('a bound card whose Stop fails transiently on read keeps Stop retryable and
       assert.match(card.scheduleError, /无法确认这条调度仍使用插件生成的前置检查/, scenario);
       assert.doesNotMatch(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/, scenario);
       await rt.click(opened.callId, 'pr:stop');
-      assert.equal(calls.includes('schedule_delete'), false, scenario);
+      assert.equal(calls.includes('schedule_pause'), false, scenario);
     } else if (scenario === 'mutated-ownership-before-retry') {
       rows.get('sch-1').targetSessionId = 'other-session';
       await rt.click(opened.callId, 'pr:stop');
+      assert.equal(calls.includes('schedule_pause'), false, scenario);
       assert.equal(calls.includes('schedule_delete'), false, scenario);
       assert.equal(rows.get('sch-1').targetSessionId, 'other-session', scenario);
       card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
@@ -5119,21 +5171,23 @@ test('a bound card whose Stop fails transiently on read keeps Stop retryable and
       assert.match(card.scheduleError, /无法确认 PR 卡片所属任务/, scenario);
       assert.doesNotMatch(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/, scenario);
       await rt.click(opened.callId, 'pr:stop');
-      assert.equal(calls.includes('schedule_delete'), false, scenario);
+      assert.equal(calls.includes('schedule_pause'), false, scenario);
     } else {
       await rt.click(opened.callId, 'pr:stop');
-      assert.equal(rows.size, 0, scenario);
-      assert.equal(calls.filter((c) => c === 'schedule_delete').length, 1, scenario);
+      assert.equal(rows.size, 1, scenario);
+      assert.equal(rows.get('sch-1').status, 'paused', scenario);
+      assert.equal(calls.filter((c) => c === 'schedule_pause').length, 1, scenario);
+      assert.equal(calls.includes('schedule_delete'), false, scenario);
       card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
-      assert.equal(card.scheduleId, null, scenario);
+      assert.equal(card.scheduleId, 'sch-1', scenario);
       assert.equal(card.following, false, scenario);
-      assert.equal(card.scheduleStatus, null, scenario);
+      assert.equal(card.scheduleStatus, 'paused', scenario);
       assert.equal(card.scheduleError, null, scenario);
       assert.equal(card.scheduleErrorSource, null, scenario);
       assert.equal(card.note, null, scenario);
-      const afterStop = await rt.tool({ card_id: opened.callId });
-      assert.equal(afterStop.reply.result.follow_state, 'stopped', scenario);
-      assert.equal(afterStop.reply.result.note, undefined, scenario);
+      const afterPause = await rt.tool({ card_id: opened.callId });
+      assert.equal(afterPause.reply.result.follow_state, 'paused', scenario);
+      assert.equal(afterPause.reply.result.note, undefined, scenario);
     }
   }
 });
@@ -5219,7 +5273,8 @@ test('a failed restart after an earlier successful follow survives passive refre
     const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
     assert.equal(opened.reply.result.follow_state, 'active');
 
-    await rt.click(opened.callId, 'pr:stop');
+    rows.delete('sch-1');
+    await rt.tool({ card_id: opened.callId });
     assert.equal(rows.size, 0);
     assert.equal(JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`)).followedEver, true);
 
@@ -5300,7 +5355,7 @@ test('legacy persisted errors recover after upgrade and locale switch while expl
   }
   // 2) Bound card with explicit scheduleErrorSource='stop' created in zh-CN still preserves the error after switching to en.
   {
-    const fault = { failDelete: true };
+    const fault = { failPause: true };
     const { hostApi } = followScheduler(fault);
     const zh = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } }, locale: 'zh-CN' });
     const opened = await zh.tool({ repo: 'octo/repo', pr: 42, published: true });
@@ -5313,7 +5368,7 @@ test('legacy persisted errors recover after upgrade and locale switch while expl
     const card = JSON.parse(en.files.get(key));
     assert.equal(refreshed.reply.result.follow_state, 'unverified');
     assert.equal(card.scheduleErrorSource, 'stop');
-    assert.match(card.scheduleError, /cannot delete schedule/);
+    assert.match(card.scheduleError, /pause unavailable/);
     assert.match(en.lastCard(opened.callId).html, /Follow-up unverified/);
     assert.match(en.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/);
   }
@@ -5360,7 +5415,8 @@ test('legacy persisted errors recover after upgrade and locale switch while expl
     let opened;
     if (afterEarlierFollow) {
       opened = await zh.tool({ repo: 'octo/repo', pr: 42, published: true });
-      await zh.click(opened.callId, 'pr:stop');
+      rows.delete('sch-1');
+      await zh.tool({ card_id: opened.callId });
       assert.equal(rows.size, 0);
       fault.reject = true;
       await zh.click(opened.callId, 'pr:follow');
@@ -5397,9 +5453,9 @@ test('legacy persisted errors recover after upgrade and locale switch while expl
     assert.equal(stopped.reply.result.note, undefined);
     assert.equal(JSON.parse(en.files.get(key)).legacyScheduleNotice, null);
   }
-  // 5) Pre-upgrade bound card whose Stop failed (transient schedule_get or rejected schedule_delete, no scheduleErrorSource)
-  // recovers live active state while preserving previous operation feedback until deleted or Stop succeeds.
-  for (const mode of ['failGet', 'failDelete']) {
+  // 5) Pre-upgrade bound card whose Pause failed (transient schedule_get or rejected schedule_pause, no scheduleErrorSource)
+  // recovers live active state while preserving previous operation feedback until pause succeeds.
+  for (const mode of ['failGet', 'failPause']) {
     const fault = {};
     const { hostApi, calls, rows } = followScheduler(fault);
     const zh = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } }, locale: 'zh-CN' });
@@ -5416,24 +5472,26 @@ test('legacy persisted errors recover after upgrade and locale switch while expl
 
     fault[mode] = false;
     const en = createPrRuntime({ github: prGraphql(), hostApi, files: zh.files, kv: { prCard: { autoFollow: true } }, locale: 'en' });
-    const deletesBeforeRefresh = calls.filter(c => c === 'schedule_delete').length;
+    const pausesBeforeRefresh = calls.filter(c => c === 'schedule_pause').length;
     for (let i = 0; i < 2; i++) {
       const recovered = await en.tool({ card_id: opened.callId });
       const card = JSON.parse(en.files.get(key));
       assert.equal(recovered.reply.result.follow_state, 'active', mode);
-      assert.match(recovered.reply.result.note, mode === 'failGet' ? /cannot verify/ : /cannot delete schedule/, mode);
+      assert.match(recovered.reply.result.note, mode === 'failGet' ? /cannot verify/ : /pause unavailable/, mode);
       assert.equal(card.scheduleError, null, mode);
       assert.equal(card.following, true, mode);
-      assert.match(card.legacyScheduleNotice, mode === 'failGet' ? /cannot verify/ : /cannot delete schedule/, mode);
+      assert.match(card.legacyScheduleNotice, mode === 'failGet' ? /cannot verify/ : /pause unavailable/, mode);
       assert.match(en.lastCard(opened.callId).html, /data-ghost-live-label="Following"/, mode);
       assert.match(en.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/, mode);
     }
-    assert.equal(calls.filter(c => c === 'schedule_delete').length, deletesBeforeRefresh, mode);
+    assert.equal(calls.filter(c => c === 'schedule_pause').length, pausesBeforeRefresh, mode);
 
-    // Retrying Stop clears the preserved legacy notice once deletion succeeds, and a later rejected restart keeps its create error.
+    // Retrying Stop pauses and clears the preserved legacy notice; after removal, a rejected restart keeps its create error.
     await en.click(opened.callId, 'pr:stop');
-    assert.equal(rows.size, 0, mode);
+    assert.equal(rows.get('sch-1').status, 'paused', mode);
     assert.equal(JSON.parse(en.files.get(key)).legacyScheduleNotice, null, mode);
+    rows.delete('sch-1');
+    await en.tool({ card_id: opened.callId });
     fault.reject = true;
     await en.click(opened.callId, 'pr:follow');
     const afterRestartFail = await en.tool({ card_id: opened.callId });
@@ -5584,12 +5642,14 @@ test('a draft published here starts auto-follow when refreshed as ready, while a
     assert.equal(rows.size, published ? 1 : 0, `published=${published}`);
     if (published) {
       assert.equal(ready.reply.result.follow_state, 'active');
-      // After user stops follow-up, refreshing the non-draft card does not restart it.
+      // After user pauses follow-up, refreshing the non-draft card does not resume or recreate it.
       await rt.click(opened.callId, 'pr:stop');
-      assert.equal(rows.size, 0);
-      const afterStop = await rt.tool({ card_id: opened.callId });
-      assert.equal(afterStop.reply.result.follow_state, 'stopped');
-      assert.equal(rows.size, 0);
+      assert.equal(rows.size, 1);
+      assert.equal(rows.get('sch-1').status, 'paused');
+      const afterPause = await rt.tool({ card_id: opened.callId });
+      assert.equal(afterPause.reply.result.follow_state, 'paused');
+      assert.equal(rows.size, 1);
+      assert.equal(rows.get('sch-1').status, 'paused');
     }
   }
 
@@ -5636,31 +5696,33 @@ test('a stopped follow-up stays stopped across draft and ready transitions (refr
     assert.equal(rows.size, 1);
 
     await rt.click(opened.callId, 'pr:stop');
-    assert.equal(rows.size, 0);
+    assert.equal(rows.size, 1);
+    assert.equal(rows.get('sch-1').status, 'paused');
 
     draft = true;
     const backToDraft = await rt.tool({ card_id: opened.callId });
     assert.equal(backToDraft.reply.result.stage, 'draft');
-    assert.equal(rows.size, 0);
+    assert.equal(rows.get('sch-1').status, 'paused');
 
     draft = false;
     const readyRefresh = await rt.tool({ card_id: opened.callId });
     assert.equal(readyRefresh.reply.result.stage, 'open');
-    assert.equal(readyRefresh.reply.result.follow_state, 'stopped');
-    assert.equal(rows.size, 0);
+    assert.equal(readyRefresh.reply.result.follow_state, 'paused');
+    assert.equal(rows.get('sch-1').status, 'paused');
 
     draft = true;
     await rt.tool({ card_id: opened.callId });
     await rt.click(opened.callId, 'pr:ready');
     assert.equal(draft, false);
-    assert.equal(rows.size, 0);
+    assert.equal(rows.size, 1);
+    assert.equal(rows.get('sch-1').status, 'paused');
     assert.equal(rt.agentRuns.length, 0);
     const afterCardReady = await rt.tool({ card_id: opened.callId });
-    assert.equal(afterCardReady.reply.result.follow_state, 'stopped');
-    assert.equal(rows.size, 0);
+    assert.equal(afterCardReady.reply.result.follow_state, 'paused');
+    assert.equal(rows.get('sch-1').status, 'paused');
   }
 
-  // Native host: draft published here -> ready auto-follows (1) -> stop (0) -> draft -> ready stays stopped (0).
+  // Native host: draft published here -> ready auto-follows (1) -> pause -> draft -> ready stays paused.
   {
     const { hostApi, rows } = followScheduler();
     const rt = createPrRuntime({ github: prGraphql({ draft: true }), hostApi, kv: { prCard: { autoFollow: true } } });
@@ -5671,13 +5733,14 @@ test('a stopped follow-up stays stopped across draft and ready transitions (refr
     assert.equal(ready.reply.result.follow_state, 'active');
     assert.equal(rows.size, 1);
     await rt.click(opened.callId, 'pr:stop');
-    assert.equal(rows.size, 0);
+    assert.equal(rows.get('sch-1').status, 'paused');
     rt.setGithub(prGraphql({ draft: true }));
     await rt.tool({ card_id: opened.callId });
     rt.setGithub(prGraphql({ draft: false }));
     const readyAgain = await rt.tool({ card_id: opened.callId });
-    assert.equal(readyAgain.reply.result.follow_state, 'stopped');
-    assert.equal(rows.size, 0);
+    assert.equal(readyAgain.reply.result.follow_state, 'paused');
+    assert.equal(rows.size, 1);
+    assert.equal(rows.get('sch-1').status, 'paused');
   }
 
   // Legacy host: publish -> following -> stop -> draft -> ready refresh and pr:ready stay stopped.
@@ -5903,12 +5966,15 @@ test('a follow-up published: true call still starts auto-follow after an earlier
     assert.equal(calls.filter((c) => c === 'schedule_create').length, 1);
     assert.equal(savedCard(rt, first.callId).publishedHere, true);
 
-    // Stopping follow-up and calling published: true again must NOT restart follow-up.
+    // Pausing follow-up and calling published: true again must NOT resume or duplicate follow-up.
     await rt.click(first.callId, 'pr:stop');
-    assert.equal(rows.size, 0);
+    assert.equal(rows.size, 1);
+    assert.equal(rows.get('sch-1').status, 'paused');
     const afterStop = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
     assert.equal(afterStop.reply.ok, true);
-    assert.equal(rows.size, 0);
+    assert.equal(afterStop.reply.result.follow_state, 'paused');
+    assert.equal(rows.size, 1);
+    assert.equal(rows.get('sch-1').status, 'paused');
   }
 
   // 2. An original published: true when autoFollow was off must NOT start later if autoFollow is turned on.
@@ -6162,7 +6228,7 @@ test('an externally stopped follow-up stays stopped after refresh', async () => 
   assert.equal(calls.filter(c => c === 'schedule_create').length, 1);
 });
 
-test('a persisted pre-upgrade Stop settles from a bound read without deleting the schedule', async () => {
+test('a persisted pre-upgrade Stop on an open PR settles from a bound read without deleting the schedule', async () => {
   for (const status of ['active', 'paused', 'absent']) {
     const fault = {};
     const { hostApi, rows, calls } = followScheduler(fault);
@@ -6186,7 +6252,8 @@ test('a persisted pre-upgrade Stop settles from a bound read without deleting th
     assert.doesNotMatch(rt.lastCard(opened.callId).html, /正在停止/);
     if (status !== 'absent') {
       assert.equal(rows.get('sch-1').status, status);
-      assert.match(rt.lastCard(opened.callId).html, /sch-1/);
+      if (status === 'active') assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop" aria-label="暂停跟进"/);
+      else assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:resume" aria-label="继续跟进"/);
       rows.clear();
       assert.equal((await rt.tool({ card_id: opened.callId })).reply.result.follow_state, 'stopped');
     }
@@ -6194,19 +6261,19 @@ test('a persisted pre-upgrade Stop settles from a bound read without deleting th
   }
 });
 
-test('an ID-less pre-upgrade Stop is reconciled by ordinary refresh without touching the scheduler', async () => {
+test('ID-less Stop and Pause handoffs are reconciled on upgrade without mutating the scheduler', async () => {
   const url = 'https://github.com/octo/repo/pull/42';
   for (const status of ['active', 'paused', 'absent', 'legacy-active']) {
-    // Exercise the old-host button handoff to persist the actual old format.
     const old = createPrRuntime({ github: prGraphql() });
     const opened = await old.tool({ repo: 'octo/repo', pr: 42, following: true });
     await old.click(opened.callId, 'pr:stop');
     const key = `pr-cards/${opened.callId}.json`;
     const saved = JSON.parse(old.files.get(key));
-    assert.equal(saved.pending, 'stop');
+    assert.equal(saved.pending, 'pause');
     assert.equal(saved.scheduleId || null, null);
     assert.equal(saved.scheduleAction || null, null);
     assert.equal(old.agentRuns.length, 1);
+    if (status === 'legacy-active') old.files.set(key, JSON.stringify({ ...saved, pending: 'stop' }));
 
     const fault = { failList: true };
     const { hostApi, rows, calls } = followScheduler(fault);
@@ -6229,9 +6296,10 @@ test('an ID-less pre-upgrade Stop is reconciled by ordinary refresh without touc
     assert.doesNotMatch(rt.lastCard(opened.callId).html, /正在停止/, status);
     if (status === 'absent') {
       assert.match(rt.lastCard(opened.callId).html, /data-ghost-action="pr:follow"/);
+    } else if (status === 'paused') {
+      assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:resume" aria-label="继续跟进"/);
     } else {
-      assert.match(rt.lastCard(opened.callId).html, /已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：old）/);
-      assert.doesNotMatch(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/);
+      assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop" aria-label="暂停跟进"/);
       if (status === 'legacy-active') assert.equal(result.reply.result.legacy_hook_repair.schedule_id, 'old');
     }
     assert.deepEqual([...rows.values()], before, status);
@@ -6240,7 +6308,66 @@ test('an ID-less pre-upgrade Stop is reconciled by ordinary refresh without touc
   }
 });
 
-test('terminal PR simplifies paused/stopped subtitle to merged/closed while exposing active lingering schedule', async () => {
+test('old-host Pause hands off non-destructively and resumes the same verified schedule', async () => {
+  const url = 'https://github.com/octo/repo/pull/42';
+  for (const locale of ['zh-CN', 'en', 'ja', 'ko']) {
+    const legacy = createPrRuntime({ github: prGraphql(), locale });
+    const opened = await legacy.tool({ repo: 'octo/repo', pr: 42, following: true });
+    const receipt = { card_id: opened.callId, paused_schedule_id: 'existing-schedule' };
+    assert.equal((await legacy.tool(receipt)).reply.ok, false);
+    await legacy.click(opened.callId, 'pr:stop');
+    await legacy.click(opened.callId, 'pr:pause');
+    assert.equal(legacy.agentRuns.length, 1);
+    const handoff = legacy.agentRuns[0];
+    assert.equal(handoff.event.action, 'pause');
+    assert.equal(handoff.event.pr_url, url);
+    assert.match(handoff.userMessage, /schedule_list.*schedule_get.*schedule_pause.*schedule_get.*paused_schedule_id/);
+    assert.doesNotMatch(handoff.userMessage, /schedule_delete|following=false/);
+    assert.equal((await legacy.tool({ ...receipt, session_context: { session_id: 'another-task' } })).reply.result.disposition, 'existing_task');
+    assert.equal((await legacy.tool({ ...receipt, following: false })).reply.ok, false);
+    assert.equal((await legacy.tool({ card_id: opened.callId, following: false })).reply.ok, false);
+    assert.equal((await legacy.tool(receipt)).reply.result.follow_state, 'paused');
+    assert.match(legacy.lastCard(opened.callId).html, /data-ghost-action="pr:resume"/);
+    await legacy.click(opened.callId, 'pr:resume');
+    assert.equal(legacy.agentRuns[1].event.schedule_id, receipt.paused_schedule_id);
+    assert.equal((await legacy.tool({ card_id: opened.callId, following: true })).reply.result.follow_state, 'active');
+    await legacy.click(opened.callId, 'pr:stop');
+    assert.equal(legacy.agentRuns[2].event.schedule_id, receipt.paused_schedule_id);
+    assert.equal((await legacy.tool({ ...receipt, paused_schedule_id: 'other-schedule' })).reply.ok, false);
+    assert.equal((await legacy.tool(receipt)).reply.result.follow_state, 'paused');
+  }
+});
+
+test('query-only Pause verifies the schedule, and an unanswered handoff keeps the reservation', async () => {
+  const url = 'https://github.com/octo/repo/pull/42';
+  const { hostApi, rows, calls } = followScheduler();
+  const legacy = createPrRuntime({ github: prGraphql(), hostApi: { host: hostApi.host } });
+  const opened = await legacy.tool({ repo: 'octo/repo', pr: 42, following: true });
+  await legacy.click(opened.callId, 'pr:pause');
+  const receipt = { card_id: opened.callId, paused_schedule_id: 'old' };
+  const row = { id: 'old', status: 'active', targetSessionId: 's1', recurring: true, preRunHook: oldFollowHook(url, 123456) };
+  rows.set(row.id, row);
+  assert.equal((await legacy.tool(receipt)).reply.ok, false);
+  row.status = 'paused';
+  row.targetSessionId = 'another-task';
+  assert.equal((await legacy.tool(receipt)).reply.ok, false);
+  row.targetSessionId = 's1';
+  assert.equal((await legacy.tool(receipt)).reply.result.follow_state, 'paused');
+  assert.equal(calls.some(call => call === 'schedule_pause' || call === 'schedule_delete'), false);
+
+  const offline = createPrRuntime({ github: prGraphql() });
+  const pending = await offline.tool({ repo: 'octo/repo', pr: 42, following: true });
+  await offline.click(pending.callId, 'pr:stop');
+  const key = `pr-cards/` + pending.callId + '.json';
+  const saved = JSON.parse(offline.files.get(key));
+  offline.files.set(key, JSON.stringify({ ...saved, claimedAt: Date.now() - 11 * 60_000 }));
+  assert.equal((await offline.tool({ card_id: pending.callId })).reply.result.follow_state, 'unverified');
+  assert.equal(JSON.parse(offline.files.get(key)).pending, null);
+  assert.equal((await offline.tool({ repo: 'octo/repo', pr: 42, claim_follow: true,
+    session_context: { session_id: 'another-task' } })).reply.result.follow_claimed, false);
+});
+
+test('terminal PR automatically deletes verified active or paused schedules and simplifies subtitle to merged/closed', async () => {
   for (const status of ['active', 'paused']) {
     const { hostApi, rows, calls } = followScheduler();
     const rt = createPrRuntime({ github: prGraphql(), hostApi });
@@ -6248,23 +6375,16 @@ test('terminal PR simplifies paused/stopped subtitle to merged/closed while expo
     rows.set('old', { id: 'old', targetSessionId: 's1', status, recurring: true,
       preRunHook: oldFollowHook('https://github.com/octo/repo/pull/42') });
     rt.setGithub(prGraphql({ state: 'CLOSED' }));
-    assert.equal((await rt.tool({ card_id: opened.callId })).reply.result.follow_state, status);
-    const html = rt.lastCard(opened.callId).html;
-    if (status === 'active') {
-      assert.match(html, /跟进中/);
-      assert.match(html, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/);
-    } else {
-      assert.equal(visibleText(html)[1], 'octo/repo · 已关闭');
-      assert.doesNotMatch(html, /跟进中|跟进已暂停|跟进已结束|<button[^>]*data-ghost-action="pr:(?:pause|stop|manual-stop)"/);
-    }
-    rows.delete('old');
     assert.equal((await rt.tool({ card_id: opened.callId })).reply.result.follow_state, 'stopped');
-    assert.equal(visibleText(rt.lastCard(opened.callId).html)[1], 'octo/repo · 已关闭');
-    assert.equal(calls.includes('schedule_delete'), false);
+    assert.equal(rows.size, 0);
+    assert.equal(calls.includes('schedule_delete'), true);
+    const html = rt.lastCard(opened.callId).html;
+    assert.equal(visibleText(html)[1], 'octo/repo · 已关闭');
+    assert.doesNotMatch(html, /跟进中|跟进已暂停|跟进已结束|<button[^>]*data-ghost-action="pr:(?:pause|stop|manual-stop)"/);
   }
 });
 
-test('paused follow-up refreshes, retains its reservation and shows terminal PR status', async () => {
+test('paused follow-up refreshes, retains its reservation while open, and deletes on terminal PR', async () => {
   const { hostApi, rows, calls } = followScheduler();
   const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
   const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
@@ -6279,9 +6399,11 @@ test('paused follow-up refreshes, retains its reservation and shows terminal PR 
   rt.setGithub(prGraphql({ merged: true }));
   const merged = await rt.tool({ card_id: opened.callId });
   assert.equal(merged.reply.result.stage, 'merged');
+  assert.equal(merged.reply.result.follow_state, 'stopped');
+  assert.equal(rows.size, 0);
 });
 
-test('paused PR card offers one-click resume for both card-created and adopted schedules', async () => {
+test('paused PR card offers one-click resume and unified pause button for both card-created and adopted schedules', async () => {
   for (const adopted of [false, true]) {
     const { hostApi, rows, calls } = followScheduler();
     const url = 'https://github.com/octo/repo/pull/42';
@@ -6305,8 +6427,7 @@ test('paused PR card offers one-click resume for both card-created and adopted s
     const pausedHtml = rt.lastCard(opened.callId).html;
     assert.match(visibleText(pausedHtml).join('\n'), /跟进已暂停/);
     assert.match(pausedHtml, /<button data-ghost-action="pr:resume" aria-label="继续跟进"/);
-    if (adopted) assert.doesNotMatch(pausedHtml, /<button data-ghost-action="pr:stop"/);
-    else assert.match(pausedHtml, /<button data-ghost-action="pr:stop"/);
+    assert.doesNotMatch(pausedHtml, /<button data-ghost-action="pr:(?:stop|pause)"/);
 
     // Without a userActionToken, resume must never execute.
     await rt.click(opened.callId, 'pr:resume', { userActionToken: undefined });
@@ -6322,15 +6443,17 @@ test('paused PR card offers one-click resume for both card-created and adopted s
     assert.equal(resumedCard.following, true);
     assert.equal(resumedCard.scheduleStatus, null);
     assert.equal(resumedCard.pending, null);
-    assert.equal(resumedCard.manualStop, adopted);
     const activeHtml = rt.lastCard(opened.callId).html;
     assert.match(activeHtml, /data-ghost-live-label="跟进中"/);
+    assert.match(activeHtml, /<button data-ghost-action="pr:stop" aria-label="暂停跟进"/);
     assert.doesNotMatch(activeHtml, /data-ghost-action="pr:resume"/);
+    // Clicking the unified button on an open PR pauses both card-created and adopted schedules (0 schedule_delete).
+    await rt.click(opened.callId, 'pr:stop');
+    assert.equal(rows.get(id).status, 'paused');
+    assert.equal(calls.includes('schedule_delete'), false);
     if (adopted) {
       assert.equal(rows.get(id).intervalMs, 600000);
       assert.equal(rows.get(id).preRunHook.timeoutMs, 98765);
-      await rt.click(opened.callId, 'pr:stop');
-      assert.equal(calls.includes('schedule_delete'), false);
     }
   }
 });
@@ -6390,7 +6513,13 @@ test('pr:resume validates ownership, hook, draft/terminal state and reconciles r
       }
       await rt.click(opened.callId, 'pr:resume');
       assert.equal(calls.includes('schedule_resume'), false);
-      assert.equal(rows.get('sch-1').status, 'paused');
+      if (prOpts.merged || prOpts.state === 'CLOSED') {
+        assert.equal(rows.size, 0);
+        assert.equal(calls.includes('schedule_delete'), true);
+      } else {
+        assert.equal(rows.get('sch-1').status, 'paused');
+        assert.equal(calls.includes('schedule_delete'), false);
+      }
       assert.doesNotMatch(rt.lastCard(opened.callId).html, /data-ghost-action="pr:resume"/);
       const saved = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
       if (prOpts.merged) assert.equal(saved.stage, 'merged');
@@ -6575,7 +6704,8 @@ test('pr:resume validates ownership, hook, draft/terminal state and reconciles r
     if (mergedBeforeRefresh) rt.setGithub(prGraphql({ merged: true }));
     const refreshed = await rt.tool({ card_id: opened.callId });
     assert.equal(calls.filter(c => c === 'schedule_resume').length, resumeCallsBefore);
-    assert.equal(refreshed.reply.result.follow_state, mergedBeforeRefresh ? 'paused' : 'active');
+    assert.equal(refreshed.reply.result.follow_state, mergedBeforeRefresh ? 'stopped' : 'active');
+    if (mergedBeforeRefresh) assert.equal(rows.size, 0);
     assert.equal(JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`)).scheduleAction, null);
   }
 
@@ -6790,170 +6920,77 @@ test('older host without card scheduler checks live PR state and instructs follo
   }
 });
 
-test('cards without a trusted creation baseline stay manualStop fail-closed, while baselined cards verify live config before Stop', async () => {
-  // Old cards lacking scheduleDefaults (pre-1.5.37 missing manualStop, or pre-1.5.49 with manualStop=false
-  // but no baseline snapshot) MUST keep manual stop and issue zero schedule_delete calls — even when a
-  // pre-migration user edit happens to match the current default model and timezone.
-  const currentDefaultModel = { route: { agentKind: 'cc', providerId: 'chosen', model: 'sonnet', effort: 'high', fastMode: 'ultrafast', agentDeviceId: 'remote' } };
-  for (const variant of ['missing-manualStop-and-defaults', 'manualStop-false-without-defaults', 'edited-before-migration-matches-current-default']) {
-    for (const flow of ['refresh-then-stop', 'direct-stop-active', 'direct-stop-paused']) {
-      const { hostApi, rows, calls } = followScheduler();
-      const rt = createPrRuntime({
-        github: prGraphql(),
-        hostApi,
-        kv: { prCard: { autoFollow: true, ...(variant === 'edited-before-migration-matches-current-default' ? { followModel: currentDefaultModel } : {}) } },
-      });
-      const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
-      const key = `pr-cards/${opened.callId}.json`;
-      const old = JSON.parse(rt.files.get(key));
-      delete old.scheduleDefaults;
-      if (variant === 'missing-manualStop-and-defaults') delete old.manualStop;
-      else old.manualStop = false;
-      if (flow === 'direct-stop-paused') {
-        old.following = false;
-        old.scheduleStatus = 'paused';
-        rows.get('sch-1').status = 'paused';
-      }
-      rt.files.set(key, JSON.stringify(old));
-      const before = structuredClone(rows.get('sch-1'));
-
-      if (flow === 'refresh-then-stop') {
-        const refreshed = await rt.tool({ card_id: opened.callId });
-        assert.equal(refreshed.reply.result.follow_state, 'active', `${variant}:${flow}`);
-        assert.equal(JSON.parse(rt.files.get(key)).manualStop, true, `${variant}:${flow}`);
-        const html = rt.lastCard(opened.callId).html;
-        assert.doesNotMatch(html, /<button data-ghost-action="pr:stop"/, `${variant}:${flow}`);
-        assert.match(html, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/, `${variant}:${flow}`);
-        assert.doesNotMatch(html, /已有调度不会自动删除/, `${variant}:${flow}`);
-      }
-      await rt.click(opened.callId, 'pr:stop');
-      assert.equal(calls.filter(c => c === 'schedule_delete').length, 0, `${variant}:${flow}`);
-      assert.equal(rows.size, 1, `${variant}:${flow}`);
-      assert.deepEqual(structuredClone(rows.get('sch-1')), before, `${variant}:${flow}`);
-      assert.equal(JSON.parse(rt.files.get(key)).manualStop, true, `${variant}:${flow}`);
-      const stopHtml = rt.lastCard(opened.callId).html;
-      assert.doesNotMatch(stopHtml, /<button data-ghost-action="pr:stop"/, `${variant}:${flow}`);
-      if (flow === 'direct-stop-paused') {
-        assert.doesNotMatch(stopHtml, /<button data-ghost-action="pr:(?:pause|manual-stop)"/, `${variant}:${flow}`);
-      } else {
-        assert.match(stopHtml, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/, `${variant}:${flow}`);
-      }
-      assert.match(stopHtml, /已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：sch-1）/, `${variant}:${flow}`);
-      if (flow === 'direct-stop-paused') {
-        assert.match(stopHtml, /<button data-ghost-action="pr:resume"/, `${variant}:${flow}`);
-        await rt.click(opened.callId, 'pr:resume');
-        assert.equal(rows.get('sch-1').status, 'active', `${variant}:${flow}`);
-        assert.equal(JSON.parse(rt.files.get(key)).manualStop, true, `${variant}:${flow}`);
-        assert.equal(calls.filter(c => c === 'schedule_delete').length, 0, `${variant}:${flow}`);
-      }
-    }
-  }
-
-  // Baselined card-created schedule edited in Automation locks to manualStop=true on refresh or direct Stop
-  // without deleting, while still allowing pr:resume when paused.
-  for (const mutation of [
-    'prompt', 'interval', 'timeout', 'name', 'silentWhenIdle',
-    'notify-desktop', 'notify-feishu', 'notify-extra',
-    'prTrigger-change', 'manual', 'useWorktree', 'persistentSession',
-    'workingDir', 'webhookTrigger', 'expireAt', 'executionMode',
-    'model', 'timezone', 'effort', 'fastMode', 'agentKind',
-  ]) {
-    for (const via of ['refresh', 'direct-stop']) {
-      const { hostApi, rows, calls } = followScheduler();
-      const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
-      const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
-      const key = `pr-cards/${opened.callId}.json`;
-      const row = rows.get('sch-1');
-      row.status = 'paused';
-      await rt.tool({ card_id: opened.callId });
-      assert.equal(JSON.parse(rt.files.get(key)).manualStop, false, `${mutation}:${via}`);
-
-      if (mutation === 'prompt') row.prompt = 'Custom user prompt for https://github.com/octo/repo/pull/42';
-      else if (mutation === 'interval') row.intervalMs = 600000;
-      else if (mutation === 'timeout') row.preRunHook = { ...row.preRunHook, timeoutMs: 90000 };
-      else if (mutation === 'name') row.name = 'Custom PR #42';
-      else if (mutation === 'silentWhenIdle') row.silentWhenIdle = false;
-      else if (mutation === 'notify-desktop') row.notify = { desktop: false, feishu: false };
-      else if (mutation === 'notify-feishu') row.notify = { desktop: true, feishu: true };
-      else if (mutation === 'notify-extra') row.notify = { desktop: true, feishu: false, wecomGroup: 'g1' };
-      else if (mutation === 'prTrigger-change') row.prTrigger = { ...row.prTrigger, change: 'ci' };
-      else if (mutation === 'manual') row.manual = true;
-      else if (mutation === 'useWorktree') row.useWorktree = true;
-      else if (mutation === 'persistentSession') row.persistentSession = true;
-      else if (mutation === 'workingDir') row.workingDir = '/tmp/custom';
-      else if (mutation === 'webhookTrigger') row.webhookTrigger = { source: { preset: 'custom' } };
-      else if (mutation === 'expireAt') row.expireAt = 9999999999999;
-      else if (mutation === 'executionMode') row.executionMode = 'script';
-      else if (mutation === 'model') { row.model = 'claude-opus-4-6'; row.providerId = 'anthropic'; row.modelAgentKind = 'claude-code'; }
-      else if (mutation === 'timezone') row.timezone = row.timezone === 'UTC' ? 'America/New_York' : 'UTC';
-      else if (mutation === 'effort') row.effort = 'high';
-      else if (mutation === 'fastMode') row.fastMode = true;
-      else row.agentKind = 'claude-code';
-      const before = structuredClone(row);
-
-      if (via === 'refresh') await rt.tool({ card_id: opened.callId });
-      else await rt.click(opened.callId, 'pr:stop');
-
-      assert.equal(rows.size, 1, `${mutation}:${via}`);
-      assert.equal(calls.includes('schedule_delete'), false, `${mutation}:${via}`);
-      assert.deepEqual(structuredClone(rows.get('sch-1')), before, `${mutation}:${via}`);
-      const after = JSON.parse(rt.files.get(key));
-      assert.equal(after.manualStop, true, `${mutation}:${via}`);
-      assert.equal(after.scheduleDefaults, undefined, `${mutation}:${via}`);
-      const html = rt.lastCard(opened.callId).html;
-      assert.doesNotMatch(html, /<button data-ghost-action="pr:stop"/, `${mutation}:${via}`);
-      assert.doesNotMatch(html, /<button data-ghost-action="pr:(?:pause|manual-stop)"/, `${mutation}:${via}`);
-      if (via === 'direct-stop') {
-        assert.equal((html.match(/已有调度不会自动删除/g) || []).length, 1, `${mutation}:${via}`);
-      } else {
-        assert.doesNotMatch(html, /已有调度不会自动删除/, `${mutation}:${via}`);
-      }
-      assert.match(html, /<button data-ghost-action="pr:resume"/, `${mutation}:${via}`);
-
-      // Resume still works and preserves user edits + manualStop=true.
-      await rt.click(opened.callId, 'pr:resume');
-      assert.equal(rows.get('sch-1').status, 'active', `${mutation}:${via}`);
-      assert.equal(JSON.parse(rt.files.get(key)).manualStop, true, `${mutation}:${via}`);
-    }
-  }
-
-  // Schedule created with followModel + fastMode (false, true, 'ultrafast') deletes when untouched,
-  // and preserves the schedule when model, timezone, or fastMode speed tier (true <-> 'ultrafast') changes.
-  for (const [initialFast, edit, editedFast] of [
-    [false, 'none', false],
-    [true, 'none', true],
-    ['ultrafast', 'none', 'ultrafast'],
-    [false, 'model', false],
-    [false, 'timezone', false],
-    [true, 'fastMode', 'ultrafast'],
-    ['ultrafast', 'fastMode', true],
-    [true, 'fastMode', false],
-  ]) {
-    const label = `${String(initialFast)}:${edit}:${String(editedFast)}`;
+test('open PRs always pause uniformly without deleting user edits, while scheduleDefaults still guards followModel sync', async () => {
+  // Old cards lacking scheduleDefaults and edited schedules alike pause uniformly on open PRs (zero schedule_delete)
+  // and drop scheduleDefaults when diverged so global followModel sync never overwrites user Automation edits.
+  for (const variant of ['missing-manualStop-and-defaults', 'manualStop-false-without-defaults']) {
     const { hostApi, rows, calls } = followScheduler();
-    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: {
-      autoFollow: true,
-      followModel: { route: { agentKind: 'cc', providerId: 'chosen', model: 'sonnet', effort: 'high', fastMode: initialFast, agentDeviceId: 'remote' } },
-    } } });
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
     const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
-    const row = rows.get('sch-1');
-    if (edit === 'model') row.model = 'opus';
-    else if (edit === 'timezone') row.timezone = row.timezone === 'UTC' ? 'Asia/Tokyo' : 'UTC';
-    else if (edit === 'fastMode') row.fastMode = editedFast;
-    const before = structuredClone(row);
+    const key = `pr-cards/${opened.callId}.json`;
+    const old = JSON.parse(rt.files.get(key));
+    delete old.scheduleDefaults;
+    if (variant === 'missing-manualStop-and-defaults') delete old.manualStop;
+    else old.manualStop = false;
+    rt.files.set(key, JSON.stringify(old));
+
+    const refreshed = await rt.tool({ card_id: opened.callId });
+    assert.equal(refreshed.reply.result.follow_state, 'active', variant);
+    const html = rt.lastCard(opened.callId).html;
+    assert.match(html, /<button data-ghost-action="pr:stop" aria-label="暂停跟进"/, variant);
+    assert.doesNotMatch(html, /data-ghost-action="pr:(?:pause|manual-stop)"/, variant);
+
     await rt.click(opened.callId, 'pr:stop');
-    if (edit === 'none') {
-      assert.equal(calls.includes('schedule_delete'), true, label);
-      assert.equal(rows.size, 0, label);
-    } else {
-      assert.equal(calls.includes('schedule_delete'), false, label);
-      assert.equal(rows.size, 1, label);
-      assert.deepEqual(structuredClone(rows.get('sch-1')), before, label);
-      assert.equal(JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`)).manualStop, true, label);
-    }
+    assert.equal(calls.filter(c => c === 'schedule_delete').length, 0, variant);
+    assert.equal(calls.filter(c => c === 'schedule_pause').length, 1, variant);
+    assert.equal(rows.size, 1, variant);
+    assert.equal(rows.get('sch-1').status, 'paused', variant);
+    const pausedHtml = rt.lastCard(opened.callId).html;
+    assert.match(pausedHtml, /<button data-ghost-action="pr:resume" aria-label="继续跟进"/, variant);
+    assert.doesNotMatch(pausedHtml, /<button data-ghost-action="pr:(?:stop|pause|manual-stop)"/, variant);
+
+    // Resume works cleanly.
+    await rt.click(opened.callId, 'pr:resume');
+    assert.equal(rows.get('sch-1').status, 'active', variant);
+    assert.equal(calls.filter(c => c === 'schedule_delete').length, 0, variant);
   }
 
-  // Transient failDir on a baselined card does not delete and does not permanently lock manualStop=true.
+  // Card-created schedules edited in Automation drop scheduleDefaults (preventing model-sync overwrite)
+  // while still pausing cleanly on open PRs and deleting cleanly once merged/closed.
+  for (const mutation of ['prompt', 'interval', 'timeout', 'model', 'timezone', 'effort', 'fastMode', 'notify-feishu']) {
+    const { hostApi, rows, calls } = followScheduler();
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    const key = `pr-cards/${opened.callId}.json`;
+    const row = rows.get('sch-1');
+    if (mutation === 'prompt') row.prompt = 'Custom user prompt for https://github.com/octo/repo/pull/42';
+    else if (mutation === 'interval') row.intervalMs = 600000;
+    else if (mutation === 'timeout') row.preRunHook = { ...row.preRunHook, timeoutMs: 90000 };
+    else if (mutation === 'notify-feishu') row.notify = { desktop: true, feishu: true };
+    else if (mutation === 'model') { row.model = 'claude-opus-4-6'; row.providerId = 'anthropic'; row.modelAgentKind = 'claude-code'; }
+    else if (mutation === 'timezone') row.timezone = row.timezone === 'UTC' ? 'America/New_York' : 'UTC';
+    else if (mutation === 'effort') row.effort = 'high';
+    else row.fastMode = true;
+
+    await rt.tool({ card_id: opened.callId });
+    assert.equal(JSON.parse(rt.files.get(key)).scheduleDefaults, undefined, mutation);
+
+    // Open PR click pauses and preserves every custom field.
+    await rt.click(opened.callId, 'pr:stop');
+    assert.equal(calls.includes('schedule_delete'), false, mutation);
+    assert.equal(rows.get('sch-1').status, 'paused', mutation);
+    if (mutation === 'prompt') assert.match(rows.get('sch-1').prompt, /^Custom user prompt/);
+    if (mutation === 'model') assert.equal(rows.get('sch-1').model, 'claude-opus-4-6');
+
+    // Terminal merge deletes the verified-hook schedule cleanly.
+    rt.setGithub(prGraphql({ merged: true }));
+    const merged = await rt.tool({ card_id: opened.callId });
+    assert.equal(merged.reply.result.follow_state, 'stopped', mutation);
+    assert.equal(rows.size, 0, mutation);
+    assert.equal(calls.includes('schedule_delete'), true, mutation);
+  }
+
+  // Transient failDir on a baselined card does not drop scheduleDefaults and keeps pause retryable.
   {
     const fault = { failDir: false };
     const { hostApi, rows, calls } = followScheduler(fault);
@@ -6962,123 +6999,25 @@ test('cards without a trusted creation baseline stay manualStop fail-closed, whi
     const key = `pr-cards/${opened.callId}.json`;
     fault.failDir = true;
     await rt.tool({ card_id: opened.callId });
-    assert.equal(JSON.parse(rt.files.get(key)).manualStop, false);
+    assert.ok(JSON.parse(rt.files.get(key)).scheduleDefaults);
     await rt.click(opened.callId, 'pr:stop');
-    assert.equal(rows.size, 1);
-    assert.equal(calls.includes('schedule_delete'), false);
-    assert.equal(JSON.parse(rt.files.get(key)).manualStop, false);
+    assert.equal(rows.get('sch-1').status, 'active');
+    assert.equal(calls.includes('schedule_pause'), false);
+    assert.ok(JSON.parse(rt.files.get(key)).scheduleDefaults);
     fault.failDir = false;
     const recovered = await rt.tool({ card_id: opened.callId });
     assert.equal(recovered.reply.result.follow_state, 'active');
-    assert.equal(JSON.parse(rt.files.get(key)).manualStop, false);
+    assert.ok(JSON.parse(rt.files.get(key)).scheduleDefaults);
     await rt.click(opened.callId, 'pr:stop');
-    assert.equal(rows.size, 0);
-    assert.equal(calls.includes('schedule_delete'), true);
+    assert.equal(rows.get('sch-1').status, 'paused');
+    assert.ok(JSON.parse(rt.files.get(key)).scheduleDefaults);
   }
 
-  // Edits made in Automation AFTER schedule_create succeeds but BEFORE the initial schedule_get
-  // read-back must NOT be recorded as scheduleDefaults: the card locks to manualStop=true immediately
-  // and Stop issues zero schedule_delete calls while preserving the edited schedule.
-  for (const earlyEdit of ['model', 'timezone', 'fastMode-true-to-ultrafast', 'prompt', 'notify', 'preRunPlugin']) {
-    let mutated = false;
-    const { hostApi, rows, calls } = followScheduler({
-      beforeGet(liveRows, id) {
-        if (mutated) return;
-        const row = liveRows.get(id);
-        if (!row) return;
-        mutated = true;
-        if (earlyEdit === 'model') { row.model = 'claude-opus-4-6'; row.providerId = 'anthropic'; row.modelAgentKind = 'claude-code'; }
-        else if (earlyEdit === 'timezone') row.timezone = row.timezone === 'UTC' ? 'America/New_York' : 'UTC';
-        else if (earlyEdit === 'fastMode-true-to-ultrafast') row.fastMode = 'ultrafast';
-        else if (earlyEdit === 'prompt') row.prompt = 'Edited before first read-back for https://github.com/octo/repo/pull/42';
-        else if (earlyEdit === 'notify') row.notify = { desktop: true, feishu: true };
-        else row.preRunPlugin = { pluginId: 'other-plugin', onFailure: 'block' };
-      },
-    });
-    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: {
-      autoFollow: true,
-      ...(earlyEdit === 'fastMode-true-to-ultrafast'
-        ? { followModel: { route: { agentKind: 'cc', providerId: 'chosen', model: 'sonnet', effort: 'high', fastMode: true, agentDeviceId: 'remote' } } }
-        : {}),
-    } } });
-    const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
-    assert.equal(opened.reply.result.follow_state, 'active', earlyEdit);
-    const key = `pr-cards/${opened.callId}.json`;
-    const createdCard = JSON.parse(rt.files.get(key));
-    assert.equal(createdCard.manualStop, true, earlyEdit);
-    assert.equal(createdCard.scheduleDefaults, undefined, earlyEdit);
-    const openHtml = rt.lastCard(opened.callId).html;
-    assert.doesNotMatch(openHtml, /<button data-ghost-action="pr:stop"/, earlyEdit);
-    assert.match(openHtml, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/, earlyEdit);
-
-    const beforeStop = structuredClone(rows.get('sch-1'));
-    await rt.click(opened.callId, 'pr:stop');
-    assert.equal(calls.filter(c => c === 'schedule_delete').length, 0, earlyEdit);
-    assert.equal(rows.size, 1, earlyEdit);
-    assert.deepEqual(structuredClone(rows.get('sch-1')), beforeStop, earlyEdit);
-    assert.match(rt.lastCard(opened.callId).html, /已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：sch-1）/, earlyEdit);
-  }
-
-  // Changing a card-created schedule's hook command to the legacy direct Node command still keeps
-  // legacy hook identification and repair hints, but revokes Stop deletion authority (0 schedule_delete).
-  for (const flow of ['direct-stop', 'refresh-then-stop', 'early-before-first-get']) {
-    const legacyHook = oldFollowHook('https://github.com/octo/repo/pull/42');
-    let earlyMutated = false;
-    const { hostApi, rows, calls } = followScheduler(flow === 'early-before-first-get' ? {
-      beforeGet(liveRows, id) {
-        if (earlyMutated) return;
-        const row = liveRows.get(id);
-        if (!row) return;
-        earlyMutated = true;
-        row.preRunHook = structuredClone(legacyHook);
-      },
-    } : {});
-    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
-    const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
-    const key = `pr-cards/${opened.callId}.json`;
-    if (flow !== 'early-before-first-get') {
-      rows.get('sch-1').preRunHook = structuredClone(legacyHook);
-    }
-    const beforeStop = structuredClone(rows.get('sch-1'));
-
-    if (flow === 'refresh-then-stop') {
-      const refreshed = await rt.tool({ card_id: opened.callId });
-      assert.equal(refreshed.reply.result.follow_state, 'unverified', flow);
-      assert.equal(refreshed.reply.result.legacy_hook_repair.schedule_id, 'sch-1', flow);
-      assert.equal(JSON.parse(rt.files.get(key)).manualStop, true, flow);
-      const html = rt.lastCard(opened.callId).html;
-      assert.match(visibleText(html).join('\n'), /跟进待修复/, flow);
-      assert.doesNotMatch(html, /<button data-ghost-action="pr:stop"/, flow);
-      assert.match(html, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/, flow);
-    } else if (flow === 'early-before-first-get') {
-      assert.equal(opened.reply.result.legacy_hook_repair.schedule_id, 'sch-1', flow);
-      assert.equal(JSON.parse(rt.files.get(key)).manualStop, true, flow);
-      assert.doesNotMatch(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/, flow);
-    }
-
-    await rt.click(opened.callId, 'pr:stop');
-    assert.equal(calls.filter(c => c === 'schedule_delete').length, 0, flow);
-    assert.equal(rows.size, 1, flow);
-    assert.deepEqual(structuredClone(rows.get('sch-1')), beforeStop, flow);
-    const afterStop = JSON.parse(rt.files.get(key));
-    assert.equal(afterStop.manualStop, true, flow);
-    assert.equal(afterStop.scheduleDefaults, undefined, flow);
-    const stopHtml = rt.lastCard(opened.callId).html;
-    assert.doesNotMatch(stopHtml, /<button data-ghost-action="pr:stop"/, flow);
-    assert.match(stopHtml, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/, flow);
-    assert.match(stopHtml, /已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：sch-1）/, flow);
-  }
-
-  // Legacy host without card scheduler stays fail-closed on cards without a trusted creation baseline.
+  // Legacy host without card scheduler never hands off bound schedules to agent deletion.
   {
     const { hostApi } = followScheduler();
     const modern = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
     const opened = await modern.tool({ repo: 'octo/repo', pr: 42, published: true });
-    const key = `pr-cards/${opened.callId}.json`;
-    const old = JSON.parse(modern.files.get(key));
-    delete old.manualStop;
-    delete old.scheduleDefaults;
-    modern.files.set(key, JSON.stringify(old));
     const legacy = createPrRuntime({ github: prGraphql(), files: new Map(modern.files) });
     await legacy.click(opened.callId, 'pr:stop');
     assert.equal(legacy.agentRuns.length, 0);
@@ -7252,7 +7191,7 @@ test('legacy hook keeps repair guidance whenever scheduler runs cannot confirm N
   }
 });
 
-test('refreshed legacy cards offer one-click pause when active, clean paused/terminal states, and read-only view-schedule for custom hooks', async () => {
+test('refreshed legacy and native cards share one pill pause button on open PRs, delete on terminal PRs, and keep view-schedule for custom hooks', async () => {
   const url = 'https://github.com/octo/repo/pull/42';
   const { hostApi, rows, runs, calls } = followScheduler();
   const rt = createPrRuntime({ github: prGraphql(), hostApi });
@@ -7261,22 +7200,22 @@ test('refreshed legacy cards offer one-click pause when active, clean paused/ter
   rows.set('old', structuredClone(old));
   runs.set('old', [verifiedNodeRun('old', { firedAt: 2000 })]);
 
-  // Active ordinary refresh: no permanent guidance line, no destructive pr:stop, HAS actionable pr:pause button
+  // Active ordinary refresh: unified pill pr:stop ("暂停跟进") inside open-only group, identical to native cards.
   const active = await rt.tool({ card_id: opened.callId });
   assert.equal(active.reply.result.follow_state, 'active');
   assert.equal(active.reply.result.note, undefined);
   const activeHtml = rt.lastCard(opened.callId).html;
-  assert.doesNotMatch(activeHtml, /已有调度不会自动删除/);
-  assert.doesNotMatch(activeHtml, /<button data-ghost-action="pr:stop"/);
-  assert.match(activeHtml, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/);
+  assert.match(activeHtml, /<button data-ghost-action="pr:stop" aria-label="暂停跟进"[^>]*--bg:var\(--surface-chip\)/);
+  assert.doesNotMatch(activeHtml, /data-ghost-action="pr:(?:pause|manual-stop)"/);
 
-  // Without userActionToken, pr:pause must never mutate the schedule
+  // Without userActionToken, neither pr:stop nor legacy pr:pause mutates the schedule.
+  await rt.click(opened.callId, 'pr:stop', { userActionToken: undefined });
   await rt.click(opened.callId, 'pr:pause', { userActionToken: undefined });
   assert.equal(calls.includes('schedule_pause'), false);
   assert.equal(rows.get('old').status, 'active');
 
-  // Clicking pr:pause pauses the schedule (0 schedule_delete), preserves user edits, and switches cleanly to paused + resume
-  await rt.click(opened.callId, 'pr:pause');
+  // Clicking pr:stop pauses the schedule (0 schedule_delete), preserves user edits, and switches cleanly to paused + resume.
+  await rt.click(opened.callId, 'pr:stop');
   assert.equal(calls.includes('schedule_delete'), false);
   assert.equal(calls.filter(c => c === 'schedule_pause').length, 1);
   assert.equal(rt.agentRuns.length, 0);
@@ -7287,40 +7226,27 @@ test('refreshed legacy cards offer one-click pause when active, clean paused/ter
   assert.match(pausedAfterClick, /<button data-ghost-action="pr:resume" aria-label="继续跟进"/);
   assert.doesNotMatch(pausedAfterClick, /<button data-ghost-action="pr:(?:pause|stop|manual-stop)"/);
 
-  // PR settings gear surfaces the paused schedule ID cleanly without duplicating it
-  await rt.click(opened.callId, 'prui:settings');
-  const withSettings = rt.lastCard(opened.callId).html;
-  assert.match(withSettings, /查看调度/);
-  assert.equal((withSettings.match(/该跟进调度已暂停并保留原有配置；如需删除请在自动化设置处理（ID：old）/g) || []).length, 1);
-  await rt.click(opened.callId, 'prui:settings');
-
-  // Resume brings it back to active with pr:pause available again
+  // Resume brings it back to active; backward-compatible pr:pause click on pre-upgrade card HTML also pauses cleanly.
   await rt.click(opened.callId, 'pr:resume');
   assert.equal(rows.get('old').status, 'active');
-  assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/);
-
-  // Stale pre-upgrade pr:stop click still shows non-destructive guidance once without deleting; ordinary refresh clears it
-  await rt.click(opened.callId, 'pr:stop');
-  assert.match(rt.lastCard(opened.callId).html, /已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：old）/);
-  await rt.tool({ card_id: opened.callId });
-  assert.doesNotMatch(rt.lastCard(opened.callId).html, /已有调度不会自动删除/);
-
-  // Terminal PR with lingering active legacy schedule exposes one-click pr:pause; clicking it yields clean "已合并" with no stop/pause button
-  rows.get('old').status = 'active';
-  rt.setGithub(prGraphql({ merged: true }));
-  await rt.tool({ card_id: opened.callId });
-  const mergedActiveHtml = rt.lastCard(opened.callId).html;
-  assert.match(mergedActiveHtml, /跟进中/);
-  assert.match(mergedActiveHtml, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/);
+  assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop" aria-label="暂停跟进"/);
   await rt.click(opened.callId, 'pr:pause');
   assert.equal(rows.get('old').status, 'paused');
-  const mergedPausedHtml = rt.lastCard(opened.callId).html;
-  assert.equal(visibleText(mergedPausedHtml)[1], 'octo/repo · 已合并');
-  assert.doesNotMatch(mergedPausedHtml, /跟进中|跟进已暂停|跟进已结束|<button[^>]*data-ghost-action="pr:(?:pause|stop|manual-stop)"/);
-  assert.equal(calls.includes('schedule_delete'), false);
+  await rt.click(opened.callId, 'pr:resume');
+  assert.equal(rows.get('old').status, 'active');
+
+  // Terminal PR refresh automatically deletes verified plugin schedules and renders clean "已合并".
+  rt.setGithub(prGraphql({ merged: true }));
+  const merged = await rt.tool({ card_id: opened.callId });
+  assert.equal(merged.reply.result.follow_state, 'stopped');
+  assert.equal(rows.size, 0);
+  assert.equal(calls.includes('schedule_delete'), true);
+  const mergedHtml = rt.lastCard(opened.callId).html;
+  assert.equal(visibleText(mergedHtml)[1], 'octo/repo · 已合并');
+  assert.doesNotMatch(mergedHtml, /跟进中|跟进已暂停|跟进已结束|<button[^>]*data-ghost-action="pr:(?:pause|stop|manual-stop)"/);
   assert.equal(rt.agentRuns.length, 0);
 
-  // Custom preRunHook falls back to read-only pr:manual-stop ("查看调度") and never calls schedule_pause or schedule_delete
+  // Custom preRunHook falls back to read-only pr:manual-stop ("查看调度") and never calls schedule_pause or schedule_delete.
   {
     const custom = followScheduler();
     const customRt = createPrRuntime({ github: prGraphql(), hostApi: custom.hostApi });
@@ -7328,20 +7254,19 @@ test('refreshed legacy cards offer one-click pause when active, clean paused/ter
     custom.rows.set('old', { id: 'old', targetSessionId: 's1', status: 'active', recurring: true, preRunHook: oldFollowHook(url) });
     custom.runs.set('old', [verifiedNodeRun('old', { firedAt: 2000 })]);
     await customRt.tool({ card_id: cOpen.callId });
-    // User replaces preRunHook with custom script before clicking pause
     custom.rows.get('old').preRunHook = { command: 'node /custom/my-check.mjs', timeoutMs: 30000 };
-    await customRt.click(cOpen.callId, 'pr:pause');
+    await customRt.click(cOpen.callId, 'pr:stop');
     assert.equal(custom.calls.includes('schedule_pause'), false);
     assert.equal(custom.calls.includes('schedule_delete'), false);
     assert.equal(custom.rows.get('old').status, 'active');
     const customHtml = customRt.lastCard(cOpen.callId).html;
-    assert.doesNotMatch(customHtml, /<button data-ghost-action="pr:pause"/);
+    assert.doesNotMatch(customHtml, /<button data-ghost-action="pr:(?:stop|pause)"/);
     assert.match(customHtml, /<button data-ghost-action="pr:manual-stop" aria-label="查看调度"/);
     await customRt.click(cOpen.callId, 'pr:manual-stop');
     assert.match(customRt.lastCard(cOpen.callId).html, /无法确认这条调度仍使用插件生成的前置检查，未自动暂停。如需停用请在自动化设置处理（ID：old）/);
   }
 
-  // Lost schedule_pause receipt reconciles cleanly to paused on read-back
+  // Lost schedule_pause receipt reconciles cleanly to paused on read-back.
   {
     const lost = followScheduler({ losePauseReceipt: true });
     const lostRt = createPrRuntime({ github: prGraphql(), hostApi: lost.hostApi });
@@ -7349,18 +7274,18 @@ test('refreshed legacy cards offer one-click pause when active, clean paused/ter
     lost.rows.set('old', { id: 'old', targetSessionId: 's1', status: 'active', recurring: true, preRunHook: oldFollowHook(url) });
     lost.runs.set('old', [verifiedNodeRun('old', { firedAt: 2000 })]);
     await lostRt.tool({ card_id: lOpen.callId });
-    await lostRt.click(lOpen.callId, 'pr:pause');
+    await lostRt.click(lOpen.callId, 'pr:stop');
     assert.equal(lost.rows.get('old').status, 'paused');
     assert.equal(savedCard(lostRt, lOpen.callId).scheduleStatus, 'paused');
     assert.equal(savedCard(lostRt, lOpen.callId).following, false);
     assert.equal(savedCard(lostRt, lOpen.callId).pending, null);
   }
 
-  // Native card-owned schedule renders pr:stop rather than pr:pause or pr:manual-stop
+  // Native card-created schedule renders the EXACT same pill pr:stop ("暂停跟进") as adopted schedules.
   const native = followScheduler();
   const nativeRt = createPrRuntime({ github: prGraphql(), hostApi: native.hostApi, kv: { prCard: { autoFollow: true } } });
   const created = await nativeRt.tool({ repo: 'octo/repo', pr: 42, published: true });
-  assert.match(nativeRt.lastCard(created.callId).html, /<button data-ghost-action="pr:stop"/);
+  assert.match(nativeRt.lastCard(created.callId).html, /<button data-ghost-action="pr:stop" aria-label="暂停跟进"[^>]*--bg:var\(--surface-chip\)/);
   assert.doesNotMatch(nativeRt.lastCard(created.callId).html, /data-ghost-action="pr:(?:pause|manual-stop)"/);
 });
 
@@ -7402,7 +7327,7 @@ function extractOpenOnlyActionsDiv(html) {
   return null;
 }
 
-test('pause button and schedule guidance work in both host PR summary popovers and open cards after GitHub merge/close', async () => {
+test('unified open pause button projects cleanly in host PR summary popovers and hides when open-only subtrees strip on merge', async () => {
   const url = 'https://github.com/octo/repo/pull/42';
   const { hostApi, rows, runs, calls } = followScheduler();
   const rt = createPrRuntime({ github: prGraphql(), hostApi });
@@ -7414,41 +7339,41 @@ test('pause button and schedule guidance work in both host PR summary popovers a
   await rt.tool({ card_id: opened.callId });
   const openHtml = rt.lastCard(opened.callId).html;
 
-  // Path 1: Host PR summary popover projection (projectPrCard)
-  // - Open-only actions row projects live follow state cleanly
-  // - Clicking gear (prui:settings, as openCardSettings does) projects schedule guidance + ID inside settingsPanel
+  // Host PR summary popover projection (projectPrCard) receives BOTH live label and pr:stop pill button in one open-only group.
   const projectedActions = extractOpenOnlyActionsDiv(openHtml);
   assert.ok(projectedActions, 'host projectPrCard must still find the open-only actions div');
   assert.match(projectedActions, /data-ghost-live-label="跟进中"/);
-  assert.doesNotMatch(projectedActions, /data-ghost-action="pr:(?:pause|manual-stop)"/);
+  assert.match(projectedActions, /<button data-ghost-action="pr:stop" aria-label="暂停跟进"/);
   assert.match(openHtml, /<button data-ghost-action="prui:settings"/);
-  assert.equal((openHtml.match(/data-ghost-action="pr:pause"/g) || []).length, 1, 'no duplicate mobile button');
+  assert.equal((openHtml.match(/data-ghost-action="pr:stop"/g) || []).length, 1, 'no duplicate mobile button');
 
   await rt.click(opened.callId, 'prui:settings');
   const settingsHtml = rt.lastCard(opened.callId).html;
   const panelStart = settingsHtml.indexOf('<div data-ghost-pr-settings="PR 设置"');
-  assert.ok(panelStart > 0, 'manualFollowStop settingsPanel must exist');
+  assert.ok(panelStart > 0, 'settingsPanel must exist');
   const settingsPanelHtml = settingsHtml.slice(panelStart);
-  assert.match(settingsPanelHtml, /查看调度/);
-  assert.match(settingsPanelHtml, /已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：old）/);
+  assert.doesNotMatch(settingsPanelHtml, /查看调度/);
   assert.match(settingsPanelHtml, /data-ghost-action="prset:scope:pr"[^>]*data-ghost-selected/);
   assert.match(settingsPanelHtml, /data-ghost-action="prset:archive"/);
-  assert.match(settingsHtml, /<button data-ghost-action="prui:settings" aria-label="PR 设置"/, 'gear aria-label stays PR 设置 so projectPrCard dialog title stays PR 设置');
+  assert.match(settingsHtml, /<button data-ghost-action="prui:settings" aria-label="收起 PR 设置"/);
   assert.deepEqual(rows.get('old'), old);
   await rt.click(opened.callId, 'prui:settings');
+  assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="prui:settings" aria-label="PR 设置"/);
 
-  // Path 2: PR merged/closed on GitHub BEFORE plugin card refresh (host applyOpenOnly / omitEndedPrOpenOnly)
-  // - Stripping every data-ghost-pr-open-only subtree still leaves pr:pause visible so the user can pause immediately
-  const mergedHostViewBeforeClick = stripOpenOnlySubtrees(rt.lastCard(opened.callId).html);
-  assert.doesNotMatch(mergedHostViewBeforeClick, /data-ghost-live-label="跟进中"/);
-  assert.match(mergedHostViewBeforeClick, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/);
+  // Stripping data-ghost-pr-open-only on external GitHub merge hides both "跟进中" and the open pause button cleanly.
+  const mergedHostView = stripOpenOnlySubtrees(rt.lastCard(opened.callId).html);
+  assert.doesNotMatch(mergedHostView, /data-ghost-live-label="跟进中"/);
+  assert.doesNotMatch(mergedHostView, /data-ghost-action="pr:(?:stop|pause)"/);
 
-  await rt.click(opened.callId, 'pr:pause');
-  const mergedHostViewAfterClick = stripOpenOnlySubtrees(rt.lastCard(opened.callId).html);
-  assert.doesNotMatch(mergedHostViewAfterClick, /data-ghost-action="pr:(?:pause|manual-stop)"/);
+  // Clicking pause on the open card pauses cleanly; refreshing after merge deletes the paused schedule.
+  await rt.click(opened.callId, 'pr:stop');
   assert.equal(rows.get('old').status, 'paused');
   assert.equal(calls.includes('schedule_pause'), true);
   assert.equal(calls.includes('schedule_delete'), false);
+  rt.setGithub(prGraphql({ merged: true }));
+  await rt.tool({ card_id: opened.callId });
+  assert.equal(rows.size, 0);
+  assert.equal(calls.includes('schedule_delete'), true);
   assert.equal(rt.agentRuns.length, 0);
 });
 
@@ -7517,8 +7442,13 @@ test('mobile settings projection exposes structured data-ghost-pr-settings block
     if (!expectModelLines.length) {
       assert.equal(projectedLines.includes('跟进模型'), false, `${label}: no model row without picker`);
     }
-    assert.ok(projectedLines.includes('查看调度'), `${label}: schedule info title present`);
-    assert.ok(projectedLines.some((line) => line.includes('已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：old）')), `${label}: schedule guidance with ID present`);
+    assert.equal(projectedLines.includes('查看调度'), false, `${label}: verified plugin schedule needs no manual-stop info`);
+    // When replaced by a custom non-plugin hook, pause verification sets boundHookUnverified and mobile settings projects read-only guidance with its ID.
+    rows.get('old').preRunHook = { command: 'node /custom/check.mjs', timeoutMs: 30000 };
+    await rt.click(opened.callId, 'pr:stop');
+    const customLines = projectMobileRichTextLines(rt.lastCard(opened.callId).html);
+    assert.ok(customLines.includes('查看调度'), `${label}: custom hook schedule info title present`);
+    assert.ok(customLines.some((line) => line.includes('无法确认这条调度仍使用插件生成的前置检查，未自动暂停。如需停用请在自动化设置处理（ID：old）')), `${label}: custom hook guidance with ID present`);
   }
 });
 
@@ -7551,19 +7481,21 @@ test('repair guidance survives settings clicks and non-complete chips avoid chec
   assert.doesNotMatch(pausedHtml, CHECK_GLYPH_RE, 'paused chip must not render a checkmark');
 });
 
-test('ID-less pre-upgrade Stop preserves manual-stop guidance when the PR is already merged or closed', async () => {
+test('ID-less Stop and Pause handoffs delete verified plugin schedules when the PR is merged or closed', async () => {
   const url = 'https://github.com/octo/repo/pull/42';
-  for (const [label, prOpts, withFault, present] of [
-    ['merged-direct', { merged: true }, false, true],
-    ['closed-direct', { state: 'CLOSED' }, false, true],
-    ['merged-after-outage', { merged: true }, true, true],
-    ['closed-absent', { state: 'CLOSED' }, false, false],
+  for (const [label, prOpts, withFault, present, legacyStop] of [
+    ['merged-direct', { merged: true }, false, true, false],
+    ['closed-direct', { state: 'CLOSED' }, false, true, false],
+    ['merged-after-outage', { merged: true }, true, true, true],
+    ['closed-absent', { state: 'CLOSED' }, false, false, true],
   ]) {
     const old = createPrRuntime({ github: prGraphql() });
     const opened = await old.tool({ repo: 'octo/repo', pr: 42, following: true });
     await old.click(opened.callId, 'pr:stop');
     const key = `pr-cards/${opened.callId}.json`;
-    assert.equal(JSON.parse(old.files.get(key)).pending, 'stop', label);
+    const pending = JSON.parse(old.files.get(key));
+    assert.equal(pending.pending, 'pause', label);
+    if (legacyStop) old.files.set(key, JSON.stringify({ ...pending, pending: 'stop' }));
 
     const fault = { failList: withFault };
     const { hostApi, rows, calls } = followScheduler(fault);
@@ -7576,30 +7508,17 @@ test('ID-less pre-upgrade Stop preserves manual-stop guidance when the PR is alr
     if (withFault) {
       const unreadable = await rt.tool({ card_id: opened.callId });
       assert.equal(unreadable.reply.result.follow_state, 'unverified', label);
-      assert.equal(JSON.parse(rt.files.get(key)).pendingStopNotice, true, label);
       fault.failList = false;
     }
     const settled = await rt.tool({ card_id: opened.callId });
     const saved = JSON.parse(rt.files.get(key));
     assert.equal(saved.pending, null, label);
-    assert.equal(saved.pendingStopNotice, undefined, label);
     assert.equal(settled.reply.result.stage, prOpts.merged ? 'merged' : 'closed', label);
-    if (present) {
-      assert.equal(settled.reply.result.follow_state, 'active', label);
-      assert.equal(saved.scheduleId, 'old', label);
-      assert.match(settled.reply.result.note || '', /已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：old）/, label);
-      assert.match(rt.lastCard(opened.callId).html, /已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：old）/, label);
-      // Next ordinary refresh clears the one-time stop notice while keeping the actionable pause button available.
-      const next = await rt.tool({ card_id: opened.callId });
-      assert.equal(next.reply.result.note, undefined, label);
-      assert.doesNotMatch(rt.lastCard(opened.callId).html, /已有调度不会自动删除/, label);
-      assert.match(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:pause" aria-label="暂停跟进"/, label);
-    } else {
-      assert.equal(settled.reply.result.follow_state, 'stopped', label);
-      assert.equal(settled.reply.result.note, undefined, label);
-      assert.doesNotMatch(rt.lastCard(opened.callId).html, /已有调度不会自动删除/, label);
-    }
-    assert.equal(calls.includes('schedule_delete'), false, label);
+    assert.equal(settled.reply.result.follow_state, 'stopped', label);
+    assert.equal(saved.scheduleId, null, label);
+    assert.equal(rows.size, 0, label);
+    assert.equal(calls.includes('schedule_delete'), present, label);
+    assert.equal(settled.reply.result.note, undefined, label);
     assert.equal(rt.agentRuns.length, 0, label);
   }
 });
@@ -7952,8 +7871,7 @@ test('an expired hand-off whose schedule is running is adopted with the existing
   assert.equal(saved.following, true);
   assert.equal(saved.pending, null);
   assert.equal(saved.scheduleId, 'agent-made');
-  // Adopted like any task-made schedule: it is paused (not deleted) from the card so user edits are never lost.
-  assert.equal(saved.manualStop, true);
+  assert.equal(saved.scheduleDefaults, undefined);
   assert.match(runtime.lastCard(id).html, new RegExp(zhCopy.prPauseFollow));
   assert.equal(calls.includes('schedule_create'), false);
 });
@@ -9781,10 +9699,11 @@ test('native dedicatedSession provisions independent follow-up for multi-PR sess
     assert.equal(rows.get('sch-2').model, 'gpt-5.4');
     assert.equal(rows.get('sch-3').model, 'gpt-5.4');
 
+    // Pausing PR #103 while open preserves its dedicated schedule & target session for one-click resume.
     await rt.click(pr3.callId, 'pr:stop');
-    assert.equal(rows.has('sch-3'), false);
-    assert.equal(savedCard(rt, pr3.callId).scheduleId, null);
-    assert.equal(savedCard(rt, pr3.callId).scheduleTargetSessionId, undefined);
+    assert.equal(rows.get('sch-3').status, 'paused');
+    assert.equal(savedCard(rt, pr3.callId).scheduleId, 'sch-3');
+    assert.equal(savedCard(rt, pr3.callId).scheduleTargetSessionId, 'dedicated-s-2');
 
     // 4) Round 1 inside dedicated-s-1 adopts the card and flips s1's card into a read-only reference card.
     const adopted = await rt.tool({
@@ -9800,7 +9719,7 @@ test('native dedicatedSession provisions independent follow-up for multi-PR sess
     assert.equal(adoptedCard.publishFixAuth, true);
     assert.equal(adoptedCard.scheduleId, 'sch-2');
     assert.equal(adoptedCard.scheduleTargetSessionId, undefined);
-    assert.equal(adoptedCard.manualStop, false);
+    assert.ok(adoptedCard.scheduleDefaults);
     assert.match(rt.lastCard(adopted.callId).html, /data-ghost-task-archive="octo\/repo#102"/);
 
     // Source card in s1 was stripped and re-delivered as a clean read-only reference card pointing to dedicated-s-1.
@@ -9810,14 +9729,19 @@ test('native dedicatedSession provisions independent follow-up for multi-PR sess
     assert.equal(sourceAfterAdopt.following, false);
     const sourceRefHtml = rt.lastCard(pr2.callId).html;
     assert.match(sourceRefHtml, /data-ghost-session-link="cindy:\/\/session\/dedicated-s-1"/);
-    assert.doesNotMatch(sourceRefHtml, /data-ghost-action="pr:pause"/);
+    assert.doesNotMatch(sourceRefHtml, /data-ghost-action="pr:(?:pause|stop)"/);
 
-    // Stop on adopted card in dedicated-s-1 deletes sch-2 natively (provenance preserved across adoption).
+    // Pausing on adopted open card in dedicated-s-1 pauses sch-2 natively; resuming reactivates it.
     await rt.click(adopted.callId, 'pr:stop', { sessionId: 'dedicated-s-1' });
-    assert.equal(rows.has('sch-2'), false);
-    assert.equal(savedCard(rt, adopted.callId).scheduleId, null);
+    assert.equal(rows.get('sch-2').status, 'paused');
+    assert.equal(savedCard(rt, adopted.callId).scheduleId, 'sch-2');
+    await rt.click(adopted.callId, 'pr:resume', { sessionId: 'dedicated-s-1' });
+    assert.equal(rows.get('sch-2').status, 'active');
 
-    // Restarting dedicated follow-up after stop on a published-here adopted card preserves inherited push authorization.
+    // Removing the schedule externally and restarting dedicated follow-up preserves inherited push authorization.
+    rows.delete('sch-2');
+    await rt.tool({ card_id: adopted.callId, session_context: { session_id: 'dedicated-s-1' } });
+    assert.equal(savedCard(rt, adopted.callId).scheduleId, null);
     await rt.click(adopted.callId, 'prui:settings', { sessionId: 'dedicated-s-1' });
     await rt.click(adopted.callId, 'prset:followMode:independent', { sessionId: 'dedicated-s-1' });
     await rt.click(adopted.callId, 'pr:follow', { sessionId: 'dedicated-s-1' });
@@ -9917,11 +9841,13 @@ test('native dedicatedSession provisions independent follow-up for multi-PR sess
     const adoptedCard = savedCard(rt, adopted.callId);
     assert.equal(adoptedCard.publishedHere, true);
     assert.equal(adoptedCard.publishFixAuth, undefined);
-    assert.equal(adoptedCard.manualStop, false);
+    assert.ok(adoptedCard.scheduleDefaults);
 
-    // Stopping and restarting dedicated follow-up on the adopted read-only card must NOT escalate to push authorization.
+    // Pausing on the open adopted read-only card pauses sch-1; after removal and restart it must NOT escalate to push authorization.
     await rt.click(adopted.callId, 'pr:stop', { sessionId: 'dedicated-s-1' });
-    assert.equal(rows.has('sch-1'), false);
+    assert.equal(rows.get('sch-1').status, 'paused');
+    rows.delete('sch-1');
+    await rt.tool({ card_id: adopted.callId, session_context: { session_id: 'dedicated-s-1' } });
     assert.equal(savedCard(rt, adopted.callId).scheduleId, null);
 
     await rt.click(adopted.callId, 'pr:follow', { sessionId: 'dedicated-s-1' });
@@ -9936,7 +9862,7 @@ test('native dedicatedSession provisions independent follow-up for multi-PR sess
       session_context: { session_id: 'dedicated-s-2' },
     });
     assert.equal(savedCard(rt, adoptedAgain.callId).publishFixAuth, undefined);
-    assert.equal(savedCard(rt, adoptedAgain.callId).manualStop, false);
+    assert.ok(savedCard(rt, adoptedAgain.callId).scheduleDefaults);
   }
 
   // 7) Rate-limit background timer recovery with independentFollow=true natively starts the dedicated session on timer.
@@ -9991,7 +9917,7 @@ test('native dedicatedSession provisions independent follow-up for multi-PR sess
 
   // 9) Pre-Round-1 Stop and Merge on a dedicated source card never re-expose source-task archive / auto-archive markers.
   {
-    // 9a) Pre-Round-1 Stop deletes scheduleTargetSessionId but preserves dedicatedFollowSource so archive stays hidden.
+    // 9a) Pre-Round-1 Pause on an open dedicated source card keeps scheduleTargetSessionId & dedicatedFollowSource so archive stays hidden.
     const stopSched = followScheduler({ supportsDedicatedSession: true });
     const stopRt = createPrRuntime({
       hostApi: stopSched.hostApi,
@@ -10002,9 +9928,10 @@ test('native dedicatedSession provisions independent follow-up for multi-PR sess
     assert.equal(savedCard(stopRt, stoppedPr.callId).scheduleTargetSessionId, 'dedicated-s-1');
     assert.doesNotMatch(stopRt.lastCard(stoppedPr.callId).html, /data-ghost-task-archive="|data-ghost-task-archive-auto/);
     await stopRt.click(stoppedPr.callId, 'pr:stop');
-    assert.equal(savedCard(stopRt, stoppedPr.callId).scheduleTargetSessionId, undefined);
+    assert.equal(savedCard(stopRt, stoppedPr.callId).scheduleTargetSessionId, 'dedicated-s-1');
     assert.equal(savedCard(stopRt, stoppedPr.callId).dedicatedFollowSource, true);
-    assert.equal(stopSched.rows.size, 0);
+    assert.equal(stopSched.rows.size, 1);
+    assert.equal(stopSched.rows.get('sch-1').status, 'paused');
     assert.doesNotMatch(stopRt.lastCard(stoppedPr.callId).html, /data-ghost-task-archive="|data-ghost-task-archive-auto/);
 
     // 9b) Pre-Round-1 Merge via source card settles the dedicated schedule without exposing archive/auto-archive on s1.
