@@ -126,13 +126,19 @@ async function paneRead(args) {
 }
 
 function herdrFailure(prefix, message) {
-  const unknown = /outcome_unknown|timeout|timed out/i.test(String(message ?? ''));
+  const text = String(message ?? '').trim();
+  // worker 在 socket 未连接（sent === false）超时时返回纯 "timeout"，此时未写入 Herdr，可安全重试。
+  const notSentTimeout = /^timeout$/i.test(text);
+  const unknown = !notSentTimeout && /outcome_unknown|timed out|timeout/i.test(text);
   return {
     ok: false,
     errorCode: unknown ? 'HERDR_OUTCOME_UNKNOWN' : 'HERDR_ERROR',
+    outcome: unknown ? 'unknown' : 'not_executed',
     message: unknown
       ? `${prefix}：已写入 Herdr 但没收到回包，结果未知。先读画面核对，不要直接重试。`
-      : `${prefix}：${message ?? 'herdr 调用失败'}`,
+      : notSentTimeout
+        ? `${prefix}：连接 Herdr 超时，指令未发出，可直接重试。`
+        : `${prefix}：${text || 'herdr 调用失败'}`,
   };
 }
 
@@ -233,6 +239,9 @@ async function dispatch(args) {
   const text = String(args.text ?? '').trim();
   if (!target || !text) return { ok: false, errorCode: 'INVALID_PARAMS', message: 'target 与 text 必填' };
   if (kind === 'herdr') {
+    if (args.requestKey !== undefined) {
+      return { ok: false, errorCode: 'INVALID_PARAMS', message: 'requestKey 仅支持 targetKind=cindy' };
+    }
     if (typeof cindy.node?.request !== 'function') return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: '本机没有 node worker' };
     // 宿主预算必须长于 worker 内部预算，让 worker 先给出 outcome_unknown。
     const r = await cindy.node.request({ method: 'herdr/prompt', params: { target, text }, timeoutMs: 30000 });
@@ -240,7 +249,11 @@ async function dispatch(args) {
     return { ok: true, targetKind: kind, target, result: r.result };
   }
   if (typeof cindy.targets?.send !== 'function') return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: '本机没有 targets.send' };
-  const requestKey = `kanban-${crypto.randomUUID()}`;
+  const rawKey = args.requestKey === undefined ? '' : (typeof args.requestKey === 'string' ? args.requestKey.trim() : null);
+  if (rawKey === null || (args.requestKey !== undefined && !rawKey)) {
+    return { ok: false, errorCode: 'INVALID_PARAMS', message: 'requestKey 必须是非空字符串' };
+  }
+  const requestKey = rawKey || `kanban-${crypto.randomUUID()}`;
   try {
     const sent = await cindy.targets.send({
       target: { kind: 'bot', id: target },
@@ -255,7 +268,7 @@ async function dispatch(args) {
       errorCode: 'DISPATCH_OUTCOME_UNKNOWN',
       outcome: 'unknown',
       requestKey,
-      message: `派活已发出但没收到回执，结果未知。先用 board_state 核对目标状态，不要重复派活（可用同一 requestKey 重试）：${String(e?.message ?? e)}`,
+      message: `派活已发出但没收到回执，结果未知。先用 board_state 核对目标状态，不要换新键重复派活（可用同一 requestKey 重试）：${String(e?.message ?? e)}`,
     };
   }
 }

@@ -51,6 +51,10 @@
           "text": {
             "type": "string",
             "description": "派给该 agent 的具体任务描述"
+          },
+          "requestKey": {
+            "type": "string",
+            "description": "可选幂等键；仅在 targetKind=cindy 丢回执重试时原样传入上次返回的 requestKey"
           }
         },
         "required": [
