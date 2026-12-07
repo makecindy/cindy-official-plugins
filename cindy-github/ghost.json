@@ -198,17 +198,27 @@
     },
     {
       "name": "set_pr_follow_settings",
-      "description": "设置本机「发完自动跟进」默认值。auto_follow 必须是布尔值；只影响以后发布的非草稿 PR。",
+      "description": "设置本机 PR 跟进偏好：支持「发完自动跟进」(auto_follow) 与「就绪时动作」(ready_action: notify 或 silent，可传 repo 限定单仓；不可通过工具开启自动合并)。",
       "parameters": {
         "type": "object",
         "properties": {
           "auto_follow": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "是否对以后发布的非草稿 PR 默认开启自动跟进"
+          },
+          "ready_action": {
+            "type": "string",
+            "enum": [
+              "notify",
+              "silent"
+            ],
+            "description": "PR 就绪时的通知动作：notify（提醒）或 silent（静默等待合并，0-token 吸收就绪与纯批准）。不传 repo 时作用于全局默认；自动合并仅能在界面手动开启。"
+          },
+          "repo": {
+            "type": "string",
+            "description": "可选：与 ready_action 搭配，限定生效的仓库（owner/repo）。"
           }
         },
-        "required": [
-          "auto_follow"
-        ],
         "additionalProperties": false
       }
     },

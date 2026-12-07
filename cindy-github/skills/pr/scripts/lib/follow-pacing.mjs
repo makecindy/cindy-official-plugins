@@ -20,7 +20,7 @@
  * draft changes are never held. Checks are not waited for: the agent looks at them again before it
  * pushes, so a failure that lands while it works joins the same round.
  */
-import { isSettledBaselineWait, waitIsDue } from './follow-wait.mjs';
+import { isPassiveRetryWait, isSettledBaselineWait, waitDueAt, waitIsDue } from './follow-wait.mjs';
 
 export const TICK_MS = 5 * 60_000;
 export const PACE_MS = {
@@ -31,6 +31,22 @@ export const PACE_MS = {
   waiting: 30 * 60_000,
   quiet: 60 * 60_000,
 };
+/**
+ * Ultra-long fallback polling intervals when the Cindy host reports a healthy live
+ * GitHub App webhook subscription (`CINDY_PR_WEBHOOK_HEALTHY=1` / stdin `webhookHealthy: true`).
+ * PR/CI/review events wake immediately via webhook, while bounded local timers (bot settling,
+ * auto-merge grace, no-checks, explicit waits/defers) emit exact one-shot `CINDY_NEXT_CHECK_AT`
+ * alarms so long fallback intervals never delay short windows.
+ */
+export const WEBHOOK_PACE_MS = {
+  fast: 0,
+  active: 60 * 60_000,
+  idle: 2 * 60 * 60_000,
+  backoff: 2 * 60 * 60_000,
+  waiting: 4 * 60 * 60_000,
+  quiet: 4 * 60 * 60_000,
+};
+const NO_CHECKS_DEADLINE_MS = 15 * 60_000;
 /** The cron fires every TICK_MS but never exactly on time; a look this much early still counts as due. */
 export const PACE_SLACK_MS = 60_000;
 export const ACTIVE_WINDOW_MS = 60 * 60_000;
@@ -74,6 +90,29 @@ const timeOf = (value) => {
 const NON_REVIEW_STATES = new Set(['APPROVED', 'DISMISSED', 'PENDING']);
 
 /**
+ * Non-reviewer check/compliance Apps and slow SAST/quality scanners (such as CodeQL,
+ * GitHub Code Quality, DCO, Dependabot, Renovate) are not rapid AI code reviewers and
+ * must never be auto-enrolled into the 20-minute post-push settling wait.
+ */
+export const NON_REVIEWER_CHECK_APP_SLUGS = new Set([
+  'github-actions',
+  'github-advanced-security',
+  'github-code-quality',
+  'dco',
+  'dependabot',
+  'renovate',
+]);
+
+const REVIEW_CHECK_NAME_RE = /(?:review|bugbot|coderabbit|greptile|copilot|sourcery|qodo|ellipsis|cubic|bito|devin|claude|codex)/i;
+
+function isReviewerCheckApp(check) {
+  const slug = botKey(check?.appSlug);
+  if (!slug || NON_REVIEWER_CHECK_APP_SLUGS.has(slug)) return false;
+  if (!Number.isInteger(check?.appId) || check.appId <= 0) return false;
+  return REVIEW_CHECK_NAME_RE.test(`${check?.name ?? ''} ${slug}`);
+}
+
+/**
  * Bots with concrete code-review activity on this snapshot (commented/requested-changes review,
  * inline thread comment, bot reaction, or a dedicated reviewer App check run). Used to decide
  * whether an APPROVED or DISMISSED review comes from a real reviewer bot rather than an
@@ -84,22 +123,24 @@ function corroboratedReviewerBots(snap) {
   for (const review of snap?.reviews ?? []) {
     if (!review?.authorIsBot || !review.author) continue;
     const state = String(review.state ?? '').toUpperCase();
-    if (!NON_REVIEW_STATES.has(state)) bots.add(botKey(review.author));
+    const key = botKey(review.author);
+    if (!NON_REVIEW_STATES.has(state) && !NON_REVIEWER_CHECK_APP_SLUGS.has(key)) bots.add(key);
   }
   for (const thread of snap?.reviewThreads?.nodes ?? []) {
     for (const comment of thread?.comments ?? []) {
-      if (comment?.authorIsBot && comment.author) bots.add(botKey(comment.author));
+      const key = botKey(comment?.author);
+      if (comment?.authorIsBot && key && !NON_REVIEWER_CHECK_APP_SLUGS.has(key)) bots.add(key);
     }
   }
   for (const reaction of snap?.reactions ?? []) {
-    if (/\[bot\]$/i.test(String(reaction?.author ?? ''))) bots.add(botKey(reaction.author));
+    const key = botKey(reaction?.author);
+    if (/\[bot\]$/i.test(String(reaction?.author ?? '')) && !NON_REVIEWER_CHECK_APP_SLUGS.has(key)) bots.add(key);
   }
-  // A dedicated reviewer GitHub App (e.g. Greptile, CodeQL) runs its own check suite on the PR;
-  // github-actions runs arbitrary workflows (including auto-approve actions) and does not corroborate.
+  // A dedicated rapid reviewer GitHub App (e.g. Greptile, Cursor Bugbot) runs its own review check suite;
+  // github-actions, DCO, and slow security/quality scanners (CodeQL / github-advanced-security) do not corroborate.
   for (const check of snap?.reviewerChecks ?? []) {
-    const slug = botKey(check?.appSlug);
-    if (slug && slug !== 'github-actions' && Number.isInteger(check.appId) && check.appId > 0) {
-      bots.add(slug);
+    if (isReviewerCheckApp(check)) {
+      bots.add(botKey(check.appSlug));
     }
   }
   bots.delete('');
@@ -108,9 +149,11 @@ function corroboratedReviewerBots(snap) {
 
 function isReviewerBotReview(review, corroborated) {
   if (!review?.authorIsBot || !review.author) return false;
+  const key = botKey(review.author);
+  if (NON_REVIEWER_CHECK_APP_SLUGS.has(key)) return false;
   const state = String(review.state ?? '').toUpperCase();
   if (state === 'PENDING') return false;
-  if (state === 'APPROVED' || state === 'DISMISSED') return corroborated.has(botKey(review.author));
+  if (state === 'APPROVED' || state === 'DISMISSED') return corroborated.has(key);
   return true;
 }
 
@@ -159,21 +202,23 @@ function reviewerBotActivity(snap) {
 export function updateRepoBots(record, snap, now) {
   const next = {};
   for (const [bot, at] of Object.entries(record && typeof record === 'object' ? record : {})) {
-    if (Number.isFinite(Number(at)) && now - Number(at) < REPO_BOT_TTL_MS) next[bot] = Number(at);
+    const key = botKey(bot);
+    if (!key || NON_REVIEWER_CHECK_APP_SLUGS.has(key)) continue;
+    if (Number.isFinite(Number(at)) && now - Number(at) < REPO_BOT_TTL_MS) next[key] = Number(at);
   }
   for (const [bot, at] of reviewerBotActivity(snap)) {
+    if (NON_REVIEWER_CHECK_APP_SLUGS.has(bot)) continue;
     if (now - at < REPO_BOT_TTL_MS && at > (next[bot] ?? 0)) next[bot] = at;
   }
   return next;
 }
 
-/** Reviewer GitHub Apps observed running dedicated check suites on this snapshot (excludes github-actions). */
+/** Reviewer GitHub Apps observed running dedicated review check suites on this snapshot (excludes github-actions, DCO, and slow security scanners). */
 export function reviewerCheckAppBotsOf(snap) {
   const bots = new Set();
   for (const check of snap?.reviewerChecks ?? []) {
-    const slug = botKey(check?.appSlug);
-    if (slug && slug !== 'github-actions' && Number.isInteger(check.appId) && check.appId > 0) {
-      bots.add(slug);
+    if (isReviewerCheckApp(check)) {
+      bots.add(botKey(check.appSlug));
     }
   }
   bots.delete('');
@@ -184,11 +229,13 @@ export function reviewerCheckAppBotsOf(snap) {
 export function updateRepoCheckAppBots(record, snap, now) {
   const next = {};
   for (const [bot, at] of Object.entries(record && typeof record === 'object' ? record : {})) {
-    if (Number.isFinite(Number(at)) && now - Number(at) < REPO_BOT_TTL_MS) next[bot] = Number(at);
+    const key = botKey(bot);
+    if (!key || NON_REVIEWER_CHECK_APP_SLUGS.has(key)) continue;
+    if (Number.isFinite(Number(at)) && now - Number(at) < REPO_BOT_TTL_MS) next[key] = Number(at);
   }
   for (const check of snap?.reviewerChecks ?? []) {
-    const slug = botKey(check?.appSlug);
-    if (!slug || slug === 'github-actions' || !Number.isInteger(check.appId) || check.appId <= 0) continue;
+    if (!isReviewerCheckApp(check)) continue;
+    const slug = botKey(check.appSlug);
     const at = timeOf(check.completedAt) ?? timeOf(check.startedAt) ?? now;
     if (now - at < REPO_BOT_TTL_MS && at > (next[slug] ?? 0)) next[slug] = at;
   }
@@ -198,7 +245,7 @@ export function updateRepoCheckAppBots(record, snap, now) {
 /** Carry forward known check-run-backed reviewer Apps on this PR. */
 export function resolvePrCheckAppBots(previous, snap) {
   const prevList = Array.isArray(previous?.reviewerCheckAppBots)
-    ? previous.reviewerCheckAppBots.map(botKey).filter(Boolean)
+    ? previous.reviewerCheckAppBots.map(botKey).filter((b) => b && !NON_REVIEWER_CHECK_APP_SLUGS.has(b))
     : [];
   return [...new Set([...prevList, ...reviewerCheckAppBotsOf(snap)])].sort();
 }
@@ -231,7 +278,9 @@ function hasCompleteBotHistory(snap) {
  */
 export function resolvePrReviewerBots(previous, snap) {
   const current = reviewerBotsOf(snap);
-  const prevList = Array.isArray(previous?.reviewerBots) ? previous.reviewerBots.map(botKey).filter(Boolean) : [];
+  const prevList = Array.isArray(previous?.reviewerBots)
+    ? previous.reviewerBots.map(botKey).filter((b) => b && !NON_REVIEWER_CHECK_APP_SLUGS.has(b))
+    : [];
   if (previous?.reviewerBotsVersion === REVIEWER_BOTS_VERSION || prevList.length === 0) {
     return { bots: [...new Set([...prevList, ...current])].sort(), version: REVIEWER_BOTS_VERSION };
   }
@@ -261,8 +310,6 @@ export function resolvePrReviewerBots(previous, snap) {
   };
 }
 
-const REVIEW_CHECK_NAME_RE = /(?:review|bugbot|coderabbit|greptile|copilot|sourcery|qodo|ellipsis|cubic|bito|devin|claude|codex|code-quality|codeql|sonar)/i;
-
 function requestedReviewerBotsOf(snap) {
   const bots = new Set();
   for (const login of snap?.requestedReviewerBots ?? []) {
@@ -291,10 +338,7 @@ function currentReviewCheckBotsOf(snap, head) {
     if (check?.headSha !== head) continue;
     // Keep successful review checks in the same round after they finish, including first reads.
     if (check.status === 'COMPLETED' && !['SUCCESS', 'NEUTRAL'].includes(check.conclusion)) continue;
-    if (!Number.isInteger(check.appId) || check.appId <= 0) continue;
-    const slug = botKey(check.appSlug);
-    if (!slug || slug === 'github-actions') continue;
-    if (REVIEW_CHECK_NAME_RE.test(`${check.name ?? ''} ${slug}`)) bots.add(slug);
+    if (isReviewerCheckApp(check)) bots.add(botKey(check.appSlug));
   }
   return bots;
 }
@@ -303,9 +347,16 @@ function currentReviewCheckBotsOf(snap, head) {
 export function expectedBots({ snap, previous, repoBots, viewer }) {
   const head = snap?.latestCommitOid ?? null;
   const bots = new Set(resolvePrReviewerBots(previous, snap).bots);
-  for (const bot of Object.keys(repoBots ?? {})) bots.add(botKey(bot));
-  for (const bot of requestedReviewerBotsOf(snap)) bots.add(bot);
-  for (const bot of pendingReviewerBotsOf(snap, head)) bots.add(bot);
+  for (const bot of Object.keys(repoBots ?? {})) {
+    const key = botKey(bot);
+    if (key && !NON_REVIEWER_CHECK_APP_SLUGS.has(key)) bots.add(key);
+  }
+  for (const bot of requestedReviewerBotsOf(snap)) {
+    if (!NON_REVIEWER_CHECK_APP_SLUGS.has(bot)) bots.add(bot);
+  }
+  for (const bot of pendingReviewerBotsOf(snap, head)) {
+    if (!NON_REVIEWER_CHECK_APP_SLUGS.has(bot)) bots.add(bot);
+  }
   for (const bot of currentReviewCheckBotsOf(snap, head)) bots.add(bot);
   if (viewer) bots.delete(botKey(viewer));
   bots.delete('');
@@ -649,9 +700,13 @@ export function settleState({ snap, headSeenAt, expected, now, checkAppBots = []
 }
 
 /**
- * A release too close to the previous one means the host deferred/dropped it (no real agent run).
+ * A release too close to the previous one means the host deferred/dropped it (no real agent run),
+ * ONLY when that prior release is still unacknowledged (`pendingWatch` is still set).
+ * Once the agent completes a real round via `--ack` / `--wait` / `--resume` (clearing `pendingWatch`),
+ * a subsequent genuine event arriving within `minPassSpacingMs` is NOT an empty pass.
  */
 export function isEmptyPass(previous, now, minPassSpacingMs = TICK_MS) {
+  if (!previous?.pendingWatch) return false;
   const lastPassAt = Number(previous?.lastPassAt) || 0;
   return minPassSpacingMs > 0 && lastPassAt > 0 && now - lastPassAt < minPassSpacingMs;
 }
@@ -667,11 +722,93 @@ export function isPendingTerminalBackoffRetry(previous, now, minPassSpacingMs = 
     && isEmptyPass(previous, now, minPassSpacingMs);
 }
 
+/** Earliest bounded future local timer deadline (> now) that does not produce a GitHub webhook. */
+export function earliestLocalDeadline(state, now, { settle = null, sharedRateLimitUntil = 0 } = {}) {
+  const candidates = [];
+  const add = (value) => {
+    const n = Number(value);
+    if (Number.isFinite(n) && n > now) candidates.push(n);
+  };
+  if (settle?.autoMergeOpen) add(settle.autoMergeUntil);
+  if (settle?.open) add(settle.until);
+  add(state?.settleUntil);
+  if (state?.wait) add(waitDueAt(state.wait));
+  add(state?.nextAllowAt);
+  add(state?.retryBackoffUntil);
+  add(state?.terminalBackoffUntil);
+  add(state?.resumedConflictBackoffUntil);
+  add(state?.snapshotFailureBackoffUntil);
+  add(sharedRateLimitUntil);
+  const awaited = timeOf(state?.watch?.checksAwaitedSince);
+  if (awaited !== null && !state?.watch?.passed) add(awaited + NO_CHECKS_DEADLINE_MS);
+  return candidates.length > 0 ? Math.min(...candidates) : null;
+}
+
+/** Classify the steady-state pacing stage for `previous` at `now`. */
+export function paceStageOf(previous, now) {
+  const watch = previous?.watch;
+  if (!watch) return 'active';
+  const recent = (value) => Number.isFinite(Number(value)) && Number(value) > 0 && now - Number(value) < ACTIVE_WINDOW_MS;
+  const humanWait = previous.wait?.kind === 'human';
+  const settledBaseline = isSettledBaselineWait(previous);
+  const passiveRetry = isPassiveRetryWait(previous);
+  const parkedBackoffWait = settledBaseline || passiveRetry;
+  const activeWait = Boolean(previous.wait) && !humanWait && !parkedBackoffWait;
+  const unhandledFailedChecks = !humanWait && !parkedBackoffWait && (watch.failedChecks ?? []).length > 0;
+  const activeConflict = !passiveRetry && watch.conflicting;
+  if (activeWait || previous.inFlight || unhandledFailedChecks || activeConflict
+    || (watch.queueProblems ?? []).length > 0
+    || (!parkedBackoffWait && (recent(previous.headSeenAt) || recent(previous.lastPassAt)))) {
+    return 'active';
+  }
+  if (parkedBackoffWait) return 'backoff';
+  if (humanWait || previous.humanOnlyPending || WAITING_VERDICTS.has(previous.verdict)) return 'waiting';
+  if (watch.isDraft || (Number(previous.lastChangeAt) > 0 && now - Number(previous.lastChangeAt) >= QUIET_AFTER_MS)) return 'quiet';
+  return 'idle';
+}
+
+/**
+ * Compute the next exact check timestamp (`CINDY_NEXT_CHECK_AT`) after a SKIP decision.
+ * Returns null when no deterministic future wake should override the host schedule.
+ */
+export function computeNextCheckAt(state, now, {
+  webhookHealthy = false,
+  settle = null,
+  sharedRateLimitUntil = 0,
+  fallbackNextAt = null,
+  reason = null,
+} = {}) {
+  const candidates = [];
+  const add = (value) => {
+    const n = Number(value);
+    if (Number.isFinite(n) && n > now) candidates.push(n);
+  };
+  if (state?.merged && state?.terminalSilenced) {
+    add(now + CLOSED_REOPEN_CHECK_MS);
+    return Math.ceil(Math.min(...candidates));
+  }
+  if (state?.closed && !state?.merged && state?.terminalSilenced) {
+    add((Number(state.lastFullReadAt) || now) + CLOSED_REOPEN_CHECK_MS);
+    return candidates.length > 0 ? Math.ceil(Math.min(...candidates)) : null;
+  }
+  const localDeadline = earliestLocalDeadline(state, now, { settle, sharedRateLimitUntil });
+  if (localDeadline !== null) add(localDeadline);
+  if (fallbackNextAt !== null) {
+    add(fallbackNextAt);
+  } else if (reason !== 'snapshot-failure-backoff' && reason !== 'retry-backoff' && reason !== 'terminal-backoff') {
+    const paceTable = webhookHealthy ? WEBHOOK_PACE_MS : PACE_MS;
+    const stage = paceStageOf(state, now);
+    const interval = paceTable[stage];
+    if (interval > 0) add(now + interval);
+  }
+  return candidates.length > 0 ? Math.ceil(Math.min(...candidates)) : null;
+}
+
 /**
  * Is a look due? Reads only the state written by the previous check, so a "not due" answer
  * costs no GitHub call.
  */
-export function pacingDue(previous, now, { triggered = false, minPassSpacingMs = TICK_MS } = {}) {
+export function pacingDue(previous, now, { triggered = false, minPassSpacingMs = TICK_MS, webhookHealthy = false } = {}) {
   if (triggered) return { due: true, pace: 'fast', reason: 'host-trigger' };
   if (!previous?.watch) return { due: true, pace: 'fast', reason: 'first-check' };
   if (previous.closed && !previous.merged && previous.terminalSilenced
@@ -702,42 +839,23 @@ export function pacingDue(previous, now, { triggered = false, minPassSpacingMs =
   const since = now - lastLook;
   const nextAllowAt = Number(previous.nextAllowAt) || 0;
   const awaited = timeOf(watch.checksAwaitedSince);
+  const settleUntil = Number(previous.settleUntil) || 0;
   const fast = previous.pendingWatch
     || (previous.resumedConflictHead && (Number(previous.resumedConflictBackoffUntil) || 0) <= now)
     || (nextAllowAt > 0 && now >= nextAllowAt)
     || waitIsDue(previous.wait, now)
-    || (awaited !== null && now - awaited >= 15 * 60_000)
-    || (Number(previous.settleUntil) || 0) > 0
+    || (awaited !== null && now - awaited >= NO_CHECKS_DEADLINE_MS)
+    || (settleUntil > 0 && (!webhookHealthy || now >= settleUntil))
     || (retryBackoffUntil > 0 && now >= retryBackoffUntil)
     || (terminalBackoffUntil > 0 && now >= terminalBackoffUntil);
   if (fast) return { due: true, pace: 'fast', reason: 'fast' };
-  const recent = (value) => Number.isFinite(Number(value)) && Number(value) > 0 && now - Number(value) < ACTIVE_WINDOW_MS;
-  let pace;
-  // Checks/retry waits (and unsettled baseline waits with running checks or threads) stay active (5m).
-  // A settled baseline wait (all failed checks finished, no named threads) waits on an external
-  // base fix with an explicit backoff deadline (`waitIsDue` is already in `fast`), so scheduled
-  // polls slow to `backoff` (15m) while host triggers still wake immediately.
-  // A human wait explicitly parks the PR on a human decision or merge, so once recent activity
-  // cools down it paces at `waiting` (30m).
-  const humanWait = previous.wait?.kind === 'human';
-  const settledBaseline = isSettledBaselineWait(previous);
-  const activeWait = Boolean(previous.wait) && !humanWait && !settledBaseline;
-  const unhandledFailedChecks = !humanWait && !settledBaseline && (watch.failedChecks ?? []).length > 0;
-  if (activeWait || previous.inFlight || unhandledFailedChecks || watch.conflicting
-    || (watch.queueProblems ?? []).length > 0
-    || (!settledBaseline && (recent(previous.headSeenAt) || recent(previous.lastPassAt)))) {
-    pace = 'active';
-  } else if (settledBaseline) {
-    pace = 'backoff';
-  } else if (humanWait || previous.humanOnlyPending || WAITING_VERDICTS.has(previous.verdict)) {
-    pace = 'waiting';
-  } else if (watch.isDraft || (Number(previous.lastChangeAt) > 0 && now - Number(previous.lastChangeAt) >= QUIET_AFTER_MS)) {
-    pace = 'quiet';
-  } else {
-    pace = 'idle';
-  }
-  const interval = PACE_MS[pace];
+  const pace = paceStageOf(previous, now);
+  const paceTable = webhookHealthy ? WEBHOOK_PACE_MS : PACE_MS;
+  const interval = paceTable[pace];
+  const intervalNextAt = lastLook + interval - PACE_SLACK_MS;
+  const localDeadline = earliestLocalDeadline(previous, now);
+  const nextAt = localDeadline !== null ? Math.min(intervalNextAt, localDeadline) : intervalNextAt;
   return since + PACE_SLACK_MS >= interval
     ? { due: true, pace, reason: pace }
-    : { due: false, pace, reason: pace, nextAt: lastLook + interval - PACE_SLACK_MS };
+    : { due: false, pace, reason: pace, nextAt };
 }
