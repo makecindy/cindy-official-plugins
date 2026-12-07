@@ -2787,7 +2787,7 @@ test('simultaneous clicks on previously idle cards hand off once and redraw the 
   assert.deepEqual([...runtime.lastCard(a.callId).html.matchAll(/data-ghost-action="([^"]+)"/g)].map(match => match[1]), ['pr:open-task']);
 });
 
-test('stopping retains the reservation; after confirmed stop the user can follow in a different task', async () => {
+test('pausing retains the reservation; after confirmed removal the user can follow in a different task', async () => {
   const runtime = createPrRuntime({ github: prGraphql() });
   const a = await runtime.tool({ repo: 'octo/repo', pr: 42, following: true });
   await runtime.click(a.callId, 'pr:stop');
@@ -2796,14 +2796,15 @@ test('stopping retains the reservation; after confirmed stop the user can follow
   const b = await runtime.tool({ repo: 'octo/repo', pr: 42, claim_follow: true, session_context: { session_id: 's2' } });
   assert.equal(b.reply.result.follow_claimed, false);
   assert.match(runtime.lastCard(b.callId).html, /其他任务正在停止跟进/);
-  // The agent reports false only after scheduler deletion has been confirmed.
+  const paused = await runtime.tool({ card_id: a.callId, paused_schedule_id: 'schedule-1' });
+  assert.equal(paused.reply.result.follow_state, 'paused');
   const stopped = await runtime.tool({ card_id: a.callId, following: false, claim_follow: true });
   assert.equal(stopped.reply.result.follow_claimed, false);
   const available = await runtime.tool({ card_id: b.callId, session_context: { session_id: 's2' } });
   assert.equal(available.reply.result.disposition, undefined);
   assert.match(runtime.lastCard(b.callId).html, /data-ghost-action="pr:follow"/);
   await runtime.click(b.callId, 'pr:follow', { sessionId: 's2' });
-  assert.equal(runtime.agentRuns.length, 2); // stop in A, start in B
+  assert.equal(runtime.agentRuns.length, 2);
   await runtime.tool({ card_id: b.callId, following: true, session_context: { session_id: 's2' } });
   const old = await runtime.tool({ card_id: a.callId });
   assert.equal(old.reply.result.task_url, 'cindy://session/s2');
@@ -6214,19 +6215,19 @@ test('a persisted pre-upgrade Stop on an open PR settles from a bound read witho
   }
 });
 
-test('an ID-less pre-upgrade Stop is reconciled by ordinary refresh without touching the scheduler', async () => {
+test('ID-less Stop and Pause handoffs are reconciled on upgrade without mutating the scheduler', async () => {
   const url = 'https://github.com/octo/repo/pull/42';
   for (const status of ['active', 'paused', 'absent', 'legacy-active']) {
-    // Exercise the old-host button handoff to persist the actual old format.
     const old = createPrRuntime({ github: prGraphql() });
     const opened = await old.tool({ repo: 'octo/repo', pr: 42, following: true });
     await old.click(opened.callId, 'pr:stop');
     const key = `pr-cards/${opened.callId}.json`;
     const saved = JSON.parse(old.files.get(key));
-    assert.equal(saved.pending, 'stop');
+    assert.equal(saved.pending, 'pause');
     assert.equal(saved.scheduleId || null, null);
     assert.equal(saved.scheduleAction || null, null);
     assert.equal(old.agentRuns.length, 1);
+    if (status === 'legacy-active') old.files.set(key, JSON.stringify({ ...saved, pending: 'stop' }));
 
     const fault = { failList: true };
     const { hostApi, rows, calls } = followScheduler(fault);
@@ -6259,6 +6260,65 @@ test('an ID-less pre-upgrade Stop is reconciled by ordinary refresh without touc
     assert.equal(calls.every(c => ['schedule_list', 'schedule_get', 'schedule_list_runs'].includes(c)), true, status);
     assert.equal(rt.agentRuns.length, 0, status);
   }
+});
+
+test('old-host Pause hands off non-destructively and resumes the same verified schedule', async () => {
+  const url = 'https://github.com/octo/repo/pull/42';
+  for (const locale of ['zh-CN', 'en', 'ja', 'ko']) {
+    const legacy = createPrRuntime({ github: prGraphql(), locale });
+    const opened = await legacy.tool({ repo: 'octo/repo', pr: 42, following: true });
+    const receipt = { card_id: opened.callId, paused_schedule_id: 'existing-schedule' };
+    assert.equal((await legacy.tool(receipt)).reply.ok, false);
+    await legacy.click(opened.callId, 'pr:stop');
+    await legacy.click(opened.callId, 'pr:pause');
+    assert.equal(legacy.agentRuns.length, 1);
+    const handoff = legacy.agentRuns[0];
+    assert.equal(handoff.event.action, 'pause');
+    assert.equal(handoff.event.pr_url, url);
+    assert.match(handoff.userMessage, /schedule_list.*schedule_get.*schedule_pause.*schedule_get.*paused_schedule_id/);
+    assert.doesNotMatch(handoff.userMessage, /schedule_delete|following=false/);
+    assert.equal((await legacy.tool({ ...receipt, session_context: { session_id: 'another-task' } })).reply.result.disposition, 'existing_task');
+    assert.equal((await legacy.tool({ ...receipt, following: false })).reply.ok, false);
+    assert.equal((await legacy.tool({ card_id: opened.callId, following: false })).reply.ok, false);
+    assert.equal((await legacy.tool(receipt)).reply.result.follow_state, 'paused');
+    assert.match(legacy.lastCard(opened.callId).html, /data-ghost-action="pr:resume"/);
+    await legacy.click(opened.callId, 'pr:resume');
+    assert.equal(legacy.agentRuns[1].event.schedule_id, receipt.paused_schedule_id);
+    assert.equal((await legacy.tool({ card_id: opened.callId, following: true })).reply.result.follow_state, 'active');
+    await legacy.click(opened.callId, 'pr:stop');
+    assert.equal(legacy.agentRuns[2].event.schedule_id, receipt.paused_schedule_id);
+    assert.equal((await legacy.tool({ ...receipt, paused_schedule_id: 'other-schedule' })).reply.ok, false);
+    assert.equal((await legacy.tool(receipt)).reply.result.follow_state, 'paused');
+  }
+});
+
+test('query-only Pause verifies the schedule, and an unanswered handoff keeps the reservation', async () => {
+  const url = 'https://github.com/octo/repo/pull/42';
+  const { hostApi, rows, calls } = followScheduler();
+  const legacy = createPrRuntime({ github: prGraphql(), hostApi: { host: hostApi.host } });
+  const opened = await legacy.tool({ repo: 'octo/repo', pr: 42, following: true });
+  await legacy.click(opened.callId, 'pr:pause');
+  const receipt = { card_id: opened.callId, paused_schedule_id: 'old' };
+  const row = { id: 'old', status: 'active', targetSessionId: 's1', recurring: true, preRunHook: oldFollowHook(url, 123456) };
+  rows.set(row.id, row);
+  assert.equal((await legacy.tool(receipt)).reply.ok, false);
+  row.status = 'paused';
+  row.targetSessionId = 'another-task';
+  assert.equal((await legacy.tool(receipt)).reply.ok, false);
+  row.targetSessionId = 's1';
+  assert.equal((await legacy.tool(receipt)).reply.result.follow_state, 'paused');
+  assert.equal(calls.some(call => call === 'schedule_pause' || call === 'schedule_delete'), false);
+
+  const offline = createPrRuntime({ github: prGraphql() });
+  const pending = await offline.tool({ repo: 'octo/repo', pr: 42, following: true });
+  await offline.click(pending.callId, 'pr:stop');
+  const key = `pr-cards/` + pending.callId + '.json';
+  const saved = JSON.parse(offline.files.get(key));
+  offline.files.set(key, JSON.stringify({ ...saved, claimedAt: Date.now() - 11 * 60_000 }));
+  assert.equal((await offline.tool({ card_id: pending.callId })).reply.result.follow_state, 'unverified');
+  assert.equal(JSON.parse(offline.files.get(key)).pending, null);
+  assert.equal((await offline.tool({ repo: 'octo/repo', pr: 42, claim_follow: true,
+    session_context: { session_id: 'another-task' } })).reply.result.follow_claimed, false);
 });
 
 test('terminal PR automatically deletes verified active or paused schedules and simplifies subtitle to merged/closed', async () => {

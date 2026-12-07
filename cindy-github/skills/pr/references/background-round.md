@@ -35,6 +35,8 @@ Before pausing or deleting a schedule, confirm its ID, PR, task and exact plugin
 - **Terminal PR (`merged` or `closed`)** with verified ownership and exact plugin-generated hook: delete it with `schedule_delete` (or if `pr_card` refresh already settled it to `follow_state: "stopped"`, confirm absence), verify absence with `schedule_get`, then refresh the card with `following: false` (add `to_latest: true` when notifying) if not already settled. Do not report deleted/stopped until the scheduler confirms absence.
 - **Custom hook (not the exact plugin-generated command) or unverified ownership**: leave the schedule intact (do not delete or pause) and guide the user once to review or stop it in Automation settings using the verified ID.
 
+On older hosts, a **Pause follow-up** click may hand this operation to the agent. After verifying the same schedule is paused, pass its ID as `paused_schedule_id` with `card_id`, omitting `following`. This lets the card resume the original schedule rather than start a new one.
+
 If pausing or deletion is uncertain, keep the reservation and resolve it. This order also applies to foreground cleanup and a user stop request (do not run the full background-round steps above for a foreground stop).
 
 ## Older schedules

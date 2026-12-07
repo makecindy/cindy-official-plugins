@@ -411,8 +411,8 @@ var MESSAGES = {
     prClickFollow: '用户在 PR 卡片上点了「自动跟进到合并」。按 pr 技能开始后台跟进 {url}（第 4 节），核实归属和调度后用 card_id 调用 pr_card，following=true。已有失败也必须接手：按第 4 节安排首次检查，由归属任务处理并汇报实际结果或具体阻塞，不要只创建调度等待 GitHub 新事件。',
     prReadyFollow: '用户在 PR 卡片上把草稿转成了正式 PR，卡片设置是发完自动跟进。按 pr 技能开始后台跟进 {url}（第 4 节），核实归属和调度后用 card_id 调用 pr_card，following=true。已有失败也必须接手：按第 4 节安排首次检查，由归属任务处理并汇报实际结果或具体阻塞，不要只创建调度等待 GitHub 新事件。',
     prClickOpenTask: "用户点击了旧版卡片的任务入口。请仅在当前回复中显示一个 Markdown 链接：[打开跟进任务]({url})。这是导航请求，不要启动、停止或转移跟进，不要改名、修改卡片或创建定时任务。",
-    prClickResume: '用户在 PR 卡片上点了「继续跟进」。恢复 {url} 的暂停定时任务（调度 ID：{id}），确认运行后再用 card_id 调用 pr_card，following=true。',
-    prClickStop: '用户在 PR 卡片上点了「停止」跟进。删除 {url} 的跟进定时任务，再用 card_id 调用 pr_card，following=false。',
+    prClickResume: '用户在 PR 卡片上点了「继续跟进」。核实调度 ID {id} 仍是当前任务中 {url} 的插件跟进调度（核对完整检查命令）且为 paused，再恢复并确认运行后用 card_id 调用 pr_card，following=true。无法核实时不要改动。',
+    prClickPause: '用户在 PR 卡片上点了「暂停跟进」。用 schedule_list 找到 {url} 在当前任务中唯一的插件跟进调度，再用 schedule_get 核对目标任务和完整插件检查命令。只调用 schedule_pause，不要删除或重建。再次用 schedule_get 确认同一调度为 paused 后，用 card_id 和 paused_schedule_id 调用 pr_card，不传 following。无法核实时不要改动调度或报告成功。',
   },
   en: {
     actionsInvalid: "Invalid Actions target or release evidence",
@@ -747,8 +747,8 @@ var MESSAGES = {
     prClickFollow: 'The user clicked "Auto-follow until merged" on the PR card. Start following {url} with section 4 of the pr Skill, verify ownership and the schedule, then call pr_card with card_id and following=true. Take over existing failures too: follow the initial-round rule in section 4 so the owning task handles and reports current results or the specific blocker; do not merely create a schedule and wait for a new GitHub event.',
     prReadyFollow: 'The user marked the draft ready for review on the PR card, and the card setting says to follow it automatically. Start following {url} with section 4 of the pr Skill, verify ownership and the schedule, then call pr_card with card_id and following=true. Take over existing failures too: follow the initial-round rule in section 4 so the owning task handles and reports current results or the specific blocker; do not merely create a schedule and wait for a new GitHub event.',
     prClickOpenTask: "The user clicked the legacy task entry. Reply only with one Markdown link: [Open follow-up task]({url}). This is navigation only: do not start, stop or transfer following, rename tasks, modify cards, or create schedules.",
-    prClickResume: 'The user clicked "Resume follow-up" on the PR card. Resume the paused follow-up schedule for {url} (schedule ID: {id}), verify it is active, then call pr_card with card_id and following=true.',
-    prClickStop: 'The user clicked "Stop" following on the PR card. Delete the follow-up schedule for {url}, then call pr_card with card_id and following=false.',
+    prClickResume: 'The user clicked "Resume follow-up" on the PR card. Verify schedule ID {id} is still the paused plugin follow-up for {url} in this task (check the exact check command). Then resume it and verify it is active before calling pr_card with card_id and following=true. Do not change it if verification fails.',
+    prClickPause: 'The user clicked "Pause follow-up" on the PR card. Use schedule_list to find the unique plugin follow-up schedule for {url} in this task, then verify the target task and exact plugin check command with schedule_get. Only call schedule_pause; do not delete or recreate it. Read the same schedule back with schedule_get and, only after confirming it is paused, call pr_card with card_id and paused_schedule_id, without following. If verification fails, do not change the schedule or report success.',
   },
   ja: {
     actionsInvalid: "Actions 対象またはリリースの証跡が無効です",
@@ -1083,8 +1083,8 @@ var MESSAGES = {
     prClickFollow: 'ユーザーが PR カードの「マージまで自動フォロー」を押しました。pr スキルの第 4 節に従い {url} のフォローを開始し、担当タスクとスケジュールを確認したうえで card_id と following=true を付けて pr_card を呼んでください。既存の失敗も引き継ぎ、第 4 節の初回確認に従って担当タスクで対応・報告するか、具体的な障害を説明してください。GitHub の新しいイベントを待つだけにしないでください。',
     prReadyFollow: 'ユーザーが PR カードで下書きを正式な PR にしました。カードの設定は作成後に自動フォローです。pr スキルの第 4 節に従い {url} のフォローを開始し、担当タスクとスケジュールを確認したうえで card_id と following=true を付けて pr_card を呼んでください。既存の失敗も引き継ぎ、第 4 節の初回確認に従って担当タスクで対応・報告するか、具体的な障害を説明してください。GitHub の新しいイベントを待つだけにしないでください。',
     prClickOpenTask: "旧版カードのタスク入口が押されました。返信には Markdown リンク [フォロー中のタスクを開く]({url}) を1つだけ表示してください。移動のみの要求です。フォローの開始・停止・移管、名前やカードの変更、スケジュールの作成はしないでください。",
-    prClickResume: 'ユーザーが PR カードの「フォローを再開」を押しました。{url} の一時停止中のフォロー用スケジュール（ID：{id}）を再開し、稼働を確認してから card_id と following=true を付けて pr_card を呼んでください。',
-    prClickStop: 'ユーザーが PR カードの「フォロー停止」を押しました。{url} のフォロー用スケジュールを削除し、card_id と following=false を付けて pr_card を呼んでください。',
+    prClickResume: 'ユーザーが PR カードの「フォローを再開」を押しました。ID {id} がこのタスクの {url} の一時停止中のフォロー用スケジュールであることと、プラグインのチェックコマンド全体を確認してください。再開後に稼働を確認し、card_id と following=true を付けて pr_card を呼び出してください。確認できない場合は変更しないでください。',
+    prClickPause: 'ユーザーが PR カードの「フォローを一時停止」を押しました。schedule_list でこのタスクの {url} のフォロー用スケジュールが一つだけあることを確認し、schedule_get で対象タスクとプラグインのチェックコマンド全体を照合してください。schedule_pause のみを実行し、削除や再作成はしないでください。同じスケジュールを schedule_get で再取得し、paused を確認してから card_id と paused_schedule_id を付けて pr_card を呼び出してください。following は渡さないでください。確認できない場合は、スケジュールを変更したり成功を報告したりしないでください。',
   },
   ko: {
     actionsInvalid: "Actions 대상 또는 릴리스 증거가 올바르지 않습니다",
@@ -1419,8 +1419,8 @@ var MESSAGES = {
     prClickFollow: '사용자가 PR 카드에서 "병합까지 자동 팔로우"를 눌렀습니다. pr 스킬의 4절에 따라 {url} 팔로우를 시작하고 담당 작업과 일정을 확인한 뒤 card_id와 following=true로 pr_card를 호출하세요. 기존 실패도 인계받아 4절의 첫 확인에 따라 담당 작업에서 처리·보고하거나 구체적인 장애물을 설명하세요. GitHub의 새 이벤트를 기다리기만 하지 마세요.',
     prReadyFollow: '사용자가 PR 카드에서 초안을 정식 PR로 전환했고, 카드 설정은 만든 뒤 자동 팔로우입니다. pr 스킬의 4절에 따라 {url} 팔로우를 시작하고 담당 작업과 일정을 확인한 뒤 card_id와 following=true로 pr_card를 호출하세요. 기존 실패도 인계받아 4절의 첫 확인에 따라 담당 작업에서 처리·보고하거나 구체적인 장애물을 설명하세요. GitHub의 새 이벤트를 기다리기만 하지 마세요.',
     prClickOpenTask: "사용자가 이전 버전 카드의 작업 진입점을 눌렀습니다. 답변에 Markdown 링크 [팔로우 작업 열기]({url}) 하나만 표시하세요. 이동 요청일 뿐이므로 팔로우 시작·중지·이전, 이름·카드 변경 또는 일정 생성을 하지 마세요.",
-    prClickResume: '사용자가 PR 카드에서 "팔로우 재개"를 눌렀습니다. {url}의 일시 중지된 팔로우 일정(ID: {id})을 재개하고 실행을 확인한 뒤 card_id와 following=true로 pr_card를 호출해 카드를 업데이트하세요.',
-    prClickStop: '사용자가 PR 카드에서 팔로우 "중지"를 눌렀습니다. {url}의 팔로우 일정을 삭제하고, card_id와 following=false로 pr_card를 호출하세요.',
+    prClickResume: '사용자가 PR 카드에서 "팔로우 재개"를 눌렀습니다. ID {id}가 현재 작업에서 일시 중지된 {url}의 플러그인 팔로우 일정인지 정확한 확인 명령과 함께 검증하세요. 재개 후 실행을 확인한 뒤 card_id와 following=true로 pr_card를 호출하세요. 확인할 수 없다면 변경하지 마세요.',
+    prClickPause: '사용자가 PR 카드에서 "팔로우 일시 중지"를 눌렀습니다. schedule_list로 현재 작업의 {url} 플러그인 팔로우 일정이 하나뿐인지 확인한 뒤 schedule_get으로 대상 작업과 정확한 플러그인 확인 명령을 대조하세요. schedule_pause만 호출하고 삭제하거나 다시 만들지 마세요. schedule_get으로 같은 일정이 paused인지 확인한 뒤 card_id와 paused_schedule_id를 사용해 pr_card를 호출하세요. following은 전달하지 마세요. 확인할 수 없다면 일정을 변경하거나 성공했다고 보고하지 마세요.',
   },
 };
 
@@ -4193,6 +4193,11 @@ function canPausePrFollow(card) {
     !boundHookUnverified(card);
 }
 
+function canHandoffPrPause(card) {
+  return !hasCardScheduler() && card.stage === 'open' && card.following &&
+    (!card.scheduleId || !card.managedFollow) && !card.pending && !boundFollowUnverified(card) && !unverifiedLegacyFollow(card);
+}
+
 function canDeleteBoundPrSchedule(card) {
   return hasCardScheduler() &&
     !!card.scheduleId &&
@@ -6917,7 +6922,7 @@ function renderPrCard(card, settings) {
         footLeft = prChip(t('prFollowUnverified'), 'wait');
       } else if (followingLive) {
         footLeft = card.legacyHookRepair ? prChip(t('prFollowNeedsRepair'), 'warn') : prFollowingPill();
-        actions = (canPausePrFollow(card) || (!hasCardScheduler() && !card.scheduleId))
+        actions = (canPausePrFollow(card) || canHandoffPrPause(card))
           ? prPillButton('pr:stop', t('prPauseFollow'))
           : '';
       } else if (card.scheduleId) {
@@ -7443,7 +7448,7 @@ async function reconcileLegacyFollow(card, readError, fromStop, hadClaim, clearO
   // The old agent handoff could persist Stop without a schedule ID. Its
   // intent is settled by this same read; an unavailable read still reserves
   // the follow-up through the unverified status, not a perpetual Stop spinner.
-  if (card.pending === 'stop') card.pending = null;
+  if (card.pending === 'stop' || card.pending === 'pause') card.pending = null;
   delete card.pendingStopNotice;
   card.managedFollow = true;
   if (hadClaim !== false || row) card.followedEver = true;
@@ -8516,8 +8521,12 @@ function prResumeWaiting(card) {
   return !!card && !card.alias && card.pending === 'resume' && !card.scheduleAction && !card.following && !!card.scheduleId;
 }
 
+function legacyPauseWaiting(card) {
+  return !!card && !card.alias && card.pending === 'pause' && !card.scheduleAction;
+}
+
 function prPendingTimed(card) {
-  return prClaimWaiting(card) || prResumeWaiting(card);
+  return prClaimWaiting(card) || prResumeWaiting(card) || legacyPauseWaiting(card);
 }
 
 /** Listing schedules needs only the host tool bridge (creating one also needs the node worker). */
@@ -8545,6 +8554,22 @@ function stampPrClaim(card) {
  * 'stamped' for a record saved before claims were timed; or null when nothing changed.
  */
 async function expirePrClaim(card, now) {
+  if (legacyPauseWaiting(card)) {
+    if (typeof card.claimedAt !== 'number') { card.claimedAt = now; return 'stamped'; }
+    if (now - card.claimedAt < PR_CLAIM_TTL) return null;
+    if (hasCardScheduler() && !card.scheduleId) {
+      await reconcileLegacyFollow(card, null, false, true, false);
+    } else {
+      card.pending = null;
+      card.following = false;
+      card.scheduleStatus = 'unverified';
+      card.managedFollow = true;
+      setCardScheduleError(card, t('prHandoffUnknown'), 'read');
+      card.note = deriveCardNote(card);
+    }
+    delete card.claimedAt;
+    return 'settled';
+  }
   if (prResumeWaiting(card)) {
     if (typeof card.claimedAt !== 'number') { card.claimedAt = now; return 'stamped'; }
     if (now - card.claimedAt < PR_CLAIM_TTL) return null;
@@ -8664,14 +8689,14 @@ function prClaimReleasable(card) {
 }
 
 function prClaimRearm(card) {
-  if (prResumeWaiting(card)) return true;
+  if (prResumeWaiting(card) || legacyPauseWaiting(card)) return true;
   return (prClaimReleasable(card) && hasSchedulerQuery()) || !prClaimExpired(card);
 }
 
 function prClaimDelay(card) {
   if (typeof card.claimedAt !== 'number') return 0;
   var remaining = card.claimedAt + PR_CLAIM_TTL - Date.now();
-  return remaining > 0 ? remaining : (prResumeWaiting(card) ? 0 : PR_CLAIM_RETRY);
+  return remaining > 0 ? remaining : ((prResumeWaiting(card) || legacyPauseWaiting(card)) ? 0 : PR_CLAIM_RETRY);
 }
 
 function armPrClaimTimer(id, delay) {
@@ -9031,8 +9056,13 @@ async function prCardTool(args, callId, fromLegacyStop) {
   // Before native card-managed schedules, following=true or a persisted Stop
   // intent was the whole saved follow record. Both permit read-only discovery.
   var legacyPendingStop = updating && !card.scheduleId && !card.scheduleAction && card.pending === 'stop';
+  var legacyPendingPause = updating && legacyPauseWaiting(card);
   var legacyFollow = updating && !card.scheduleId && !card.scheduleAction &&
-    (legacyPendingStop || (!card.pending && (card.following === true || unverifiedLegacyFollow(card))));
+    (legacyPendingStop || legacyPendingPause || (!card.pending && (card.following === true || unverifiedLegacyFollow(card))));
+  var pausedScheduleId = prText(a.paused_schedule_id);
+  if (a.paused_schedule_id !== undefined && (!pausedScheduleId || !legacyPendingPause ||
+      (card.scheduleId && card.scheduleId !== pausedScheduleId) ||
+      typeof a.following === 'boolean' || a.claim_follow === true)) return fail(t('prHandoffUnknown'));
   var retryScheduleError = updating && !legacyFollow && !card.scheduleId && !card.scheduleAction &&
     !card.pending && (Boolean(card.scheduleError) || (a.following === true && card.managedFollow));
   var wasDraft = Boolean(card.pr && card.pr.draft);
@@ -9146,6 +9176,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
   // user pause, deletion, or change of ownership during refresh is reflected
   // in the receipt and no stale hook is used for a repair suggestion.
   var settings = await readPrSettings();
+  if (legacyPendingPause && card.stage === 'open' && typeof a.following === 'boolean') return fail(t('prHandoffUnknown'));
   var staleOpenStop = card.scheduleAction === 'stop' && card.stage === 'open';
   var terminalResume = card.scheduleAction === 'resume' && (card.stage !== 'open' || (card.pr && card.pr.draft));
   var terminalPendingPause = card.scheduleAction === 'pause' && (card.stage === 'merged' || card.stage === 'closed');
@@ -9161,6 +9192,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
       if (!currentSchedule && a.following === true)
         return fail(t('prScheduleFailed', { detail: 'schedule_get' }));
       var pendingResume = card.pending === 'resume' && !card.scheduleAction;
+      var pendingLegacyPause = legacyPauseWaiting(card);
       if (staleOpenStop) {
         // A persisted pre-upgrade Stop on an open PR must not delete the schedule.
         // Converge through the ordinary bound read instead.
@@ -9173,15 +9205,30 @@ async function prCardTool(args, callId, fromLegacyStop) {
         card.pending = card.scheduleAction = null;
         card.managedFollow = true;
         clearCardScheduleError(card);
-      } else if (pendingResume) {
+      } else if (pendingResume || pendingLegacyPause) {
         card.pending = null;
         delete card.claimedAt;
       }
       await reconcileBoundSchedule(card, currentSchedule, {
-        verifyHook: terminalResume || terminalPendingPause || pendingResume || Boolean(reboundFromPeer),
+        verifyHook: terminalResume || terminalPendingPause || pendingResume || pendingLegacyPause || Boolean(reboundFromPeer),
         skipProvenance: staleOpenStop,
       });
     } catch (err) { return fail(t('prScheduleFailed', { detail: String(err.message || err) })); }
+  }
+  if (pausedScheduleId && !hasCardScheduler()) {
+    if (hasSchedulerQuery()) {
+      try {
+        var pausedSchedule = await prSchedule('schedule_get', { id: pausedScheduleId });
+        if (!pausedSchedule || pausedSchedule.id !== pausedScheduleId || pausedSchedule.status !== 'paused' ||
+            !ownedFollowSchedule(pausedSchedule, card)) return fail(t('prHandoffUnknown'));
+      } catch (err) { return fail(t('prScheduleFailed', { detail: String(err.message || err) })); }
+    }
+    card.pending = null;
+    card.following = false;
+    card.scheduleId = pausedScheduleId;
+    card.scheduleStatus = 'paused';
+    card.followNotice = null;
+    clearCardScheduleError(card);
   }
   // A handoff receipt is not proof that a schedule exists. Treat it like a
   // legacy adoption, without changing the old-host flow without a scheduler.
@@ -9618,13 +9665,8 @@ var PR_AGENT_ACTIONS = {
   'pr:draft': function (card) { return card.stage === 'ask'; },
   'pr:follow': function (card) { return card.stage === 'open' && !card.pr.draft && !card.following && !card.scheduleId && !card.pending && !unverifiedLegacyFollow(card); },
   'pr:resume': canResumePrFollow,
-  'pr:pause': canPausePrFollow,
-  'pr:stop': function (card) {
-    if (hasCardScheduler() && card.scheduleId) {
-      return canPausePrFollow(card) || canDeleteBoundPrSchedule(card);
-    }
-    return card.stage === 'open' && card.following && !card.scheduleId && !card.pending && !unverifiedLegacyFollow(card);
-  },
+  'pr:pause': canHandoffPrPause,
+  'pr:stop': canHandoffPrPause,
 };
 
 /**
@@ -9643,15 +9685,16 @@ async function handOffPr(card, action, settings, msg, taskUrl) {
   }
   else if (action === 'pr:resume') text = t('prClickResume', { url: url, id: card.scheduleId || '' });
   else if (action === 'pr:open-task') text = t('prClickOpenTask', { url: taskUrl });
-  else text = t('prClickStop', { url: url });
+  else if (action === 'pr:pause') text = t('prClickPause', { url: url });
+  else return { ok: false };
   var eff = effectivePrSettings(card, settings);
   var event = { card_id: card.id, action: action.slice(3), repo: card.repo };
   if (action !== 'pr:open-task') event.settings = prSettingsForAgent(eff, eff.autoFollow && action === 'pr:publish');
-  if (action === 'pr:publish' || action === 'pr:draft' || action === 'pr:follow') {
+  if (action === 'pr:publish' || action === 'pr:draft' || action === 'pr:follow' || action === 'pr:pause' || action === 'pr:resume') {
     event.follow_workflow = prFollowWorkflow();
   }
   if (action === 'pr:open-task') event.task_url = taskUrl;
-  if (action === 'pr:resume' && card.scheduleId) event.schedule_id = card.scheduleId;
+  if ((action === 'pr:pause' || action === 'pr:resume') && card.scheduleId) event.schedule_id = card.scheduleId;
   if (card.pr) {
     event.pr_number = card.pr.number;
     event.pr_url = url;
@@ -10700,7 +10743,7 @@ async function prCardAction(msg) {
         card.publishingDraft = action === 'pr:draft';
         card.settingsOpen = false;
       } else {
-        card.pending = action === 'pr:follow' ? 'follow' : 'stop';
+        card.pending = action === 'pr:follow' ? 'follow' : 'pause';
         stampPrClaim(card);
         // Handed to the task, no permission granted yet: the only kind of wait a deadline may release.
         if (card.pending === 'follow') card.claimKind = 'handoff';
@@ -10715,7 +10758,7 @@ async function prCardAction(msg) {
           // The host accepts one update per second on the same click.
           nextUpdateAt = Date.now() + 1000;
         }
-        var handoff = await handOffPr(card, action, settings, msg);
+        var handoff = await handOffPr(card, card.pending === 'pause' ? 'pr:pause' : action, settings, msg);
         // An unclear result (the call threw, or no verdict) may still have reached the agent: keep the in-progress
         // state with its note, so the same action cannot be sent twice. Only a clear refusal restores the buttons.
         handedOff = handoff.ok || handoff.unknown === true;
