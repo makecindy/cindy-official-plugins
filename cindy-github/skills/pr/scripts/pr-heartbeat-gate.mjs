@@ -1521,6 +1521,7 @@ export function eventReport(events, snap, exhausted = false) {
       lines.push(`- Merge queue problem: ${e.blockers.join(', ')}${e.reason ? ` (reason: ${e.reason})` : ''}.`);
     } else if (e.kind === 'auto-merge-notice') {
       lines.push(`- ${e.detail}`);
+      if (e.remarks?.length) lines.push(eventReport([{ kind: 'remarks', remarks: e.remarks }], snap));
     }
   }
   if (exhausted) {
@@ -1541,6 +1542,26 @@ function eventKey(events) {
     return e.kind;
   });
   return createHash('sha256').update(parts.sort().join('\n')).digest('hex').slice(0, 16);
+}
+
+function filteredRemarksNotice(snap, ids, pending, reviewerBots) {
+  const batch = new Set(pending?.filteredNoticeIds ?? ids);
+  // Never confirm comments that could not be shown (GitHub's bounded
+  // snapshot, or more comments than we can include in one report).
+  const remarks = remarksOf(snap, { reviewerBots })
+    .filter((remark) => batch.has(remark.id)).slice(0, LISTED_ITEMS);
+  const remarkIds = pending?.filteredNoticeIds ?? remarks.map((remark) => remark.id).sort();
+  const hash = createHash('sha256').update(JSON.stringify(remarkIds.length ? remarkIds : [...batch].sort())).digest('hex');
+  return {
+    kind: 'auto-merge-notice',
+    key: pending?.autoMergeNoticeKey ?? `auto-merge:filtered:${snap.latestCommitOid}:${hash}`,
+    reason: 'auto-merge-filtered-remarks',
+    detail: remarks.length
+      ? 'Auto-merge paused because of unhandled comments. Handle the feedback, then confirm with --ack or --resume.'
+      : 'Auto-merge paused because of unhandled comments. The comments are not in the current snapshot; review the PR on GitHub. This notice cannot clear feedback it did not show.',
+    remarks,
+    remarkIds,
+  };
 }
 
 function autoMergeNoticeFor(attempt) {
@@ -1645,6 +1666,7 @@ function decideFollowUp({
   settle = null,
   autoMergeEnqueued = false,
   autoMergeAttempt = null,
+  autoMergeFilteredNotice = null,
   readyAction = 'notify',
   reviewerBots = null,
   rule = 'default', ruleFile,
@@ -1720,13 +1742,17 @@ function decideFollowUp({
       .map((e) => (e.kind === 'checks-failed' ? { ...e, failed: e.failed.filter((c) => !handledFailure(waiting.wait, c)) } : e))
       .filter((e) => e.kind !== 'checks-failed' || e.failed.length > 0);
   }
-  const autoMergeNotice = !snap.isDraft && autoMergeAttempt?.sha === snap.latestCommitOid
+  const attemptNotice = !snap.isDraft && autoMergeAttempt?.sha === snap.latestCommitOid
     ? autoMergeNoticeFor(autoMergeAttempt) : null;
-  const hasAutoMergeNotice = autoMergeNotice && autoMergeNotice.key !== baseline.autoMergeNoticeKey;
+  // Only the earliest released observation can be acknowledged. Do not attach
+  // a filtered batch to an unrelated pending round.
+  const autoMergeNotice = [attemptNotice, autoMergeFilteredNotice].find((notice) =>
+    notice && notice.key !== baseline.autoMergeNoticeKey &&
+    (!notice.remarkIds || !pendingWatch || pendingWatch.autoMergeNoticeKey === notice.key));
+  const hasAutoMergeNotice = Boolean(autoMergeNotice);
   if (baseline.autoMergeNoticeKey) result.next.autoMergeNoticeKey = baseline.autoMergeNoticeKey;
   const waitEvent = waiting.changed.length ? { kind: 'wait-changed', changes: waiting.changed, signature: waiting.signature } : null;
   if (rule === 'default' && waitEvent) result.events.push(waitEvent);
-  if (hasAutoMergeNotice) result.events.push(autoMergeNotice);
   let ruleResult;
   if (rule !== 'default' && !snap.merged && !snap.closed) {
     // A partial reply window cannot establish an acknowledged watermark:
@@ -1757,6 +1783,8 @@ function decideFollowUp({
       if (mentionIds?.length) result.next = { ...result.next, mentionIds };
     }
   }
+  // Gate-owned auto-merge notices are not subject to wake-rule filtering.
+  if (hasAutoMergeNotice) result.events.push(autoMergeNotice);
   // Assistant-defined waits and terminal cleanup are independent of filtering.
   if (rule !== 'default' && waitEvent) result.events.push(waitEvent);
   // Absorbed base commits must not reset the comment-loop guard.
@@ -1816,7 +1844,14 @@ function decideFollowUp({
     };
   };
   const skip = (reason, detail, nextWatch, extra = {}) => ({
-    ...base, exitCode: EXIT_SKIP, reason, detail, nextWatch, nextPendingWatch: null, nextPendingKey: null, nextPendingCount: 0, ...extra,
+    ...base, exitCode: EXIT_SKIP, reason, detail,
+    // An auto-merge pause is a released batch, not a readiness signal that
+    // may be absorbed when checks change before the assistant confirms it.
+    ...(pendingWatch?.filteredNoticeIds
+      ? { nextWatch: baseline, nextPendingWatch: pendingWatch, nextPendingKey: pendingKey,
+          nextPendingCount: pendingCount, nextRetryBackoffUntil: previous.retryBackoffUntil }
+      : { nextWatch, nextPendingWatch: null, nextPendingKey: null, nextPendingCount: 0 }),
+    ...extra,
   });
 
   if (snap.merged || snap.closed) {
@@ -1931,7 +1966,7 @@ function decideFollowUp({
   // 推送后收齐再叫醒:新提交上要等的 bot reviewer 还没全部给出结果、也没超过收齐窗口时,
   // 只由 bot 与检查产生的新事件先压着(watch 不推进,下一轮连同新到的一起报);人的留言、
   // 合并队列问题和草稿变化不压。已放行未确认的更新照常走重试,不在这里压。
-  if (result.events.length > 0 && !pendingWatch && settle?.open && !(rule === 'default' && hasAutoMergeNotice) && !breaksSettle(result.events)) {
+  if (result.events.length > 0 && !pendingWatch && settle?.open && !hasAutoMergeNotice && !breaksSettle(result.events)) {
     const kinds = [...new Set(result.events.map((e) => e.kind))];
     return skip(
       'settling',
@@ -2002,9 +2037,12 @@ function decideFollowUp({
   if (result.events.length > 0) {
     const kinds = [...new Set(result.events.map((e) => e.kind))];
     const reason = result.exhausted ? 'comment-limit'
-      : result.events.includes(autoMergeNotice) ? autoMergeNotice.reason
+      : hasAutoMergeNotice ? autoMergeNotice.reason
         : kinds.length === 1 && kinds[0].startsWith('draft-') ? kinds[0] : 'changed';
-    if (result.events.includes(autoMergeNotice)) result.next.autoMergeNoticeKey = autoMergeNotice.key;
+    if (hasAutoMergeNotice) {
+      result.next.autoMergeNoticeKey = autoMergeNotice.key;
+      if (autoMergeNotice.remarkIds) result.next.filteredNoticeIds = autoMergeNotice.remarkIds;
+    }
     const delivery = passPending(
       reason,
       `events=[${kinds.join(',')}]; verdict=${snap.verdict}${hasAutoMergeNotice ? `; ${autoMergeNotice.reason}: ${autoMergeNotice.detail}` : ''}`,
@@ -2168,11 +2206,21 @@ export function passAdvisories(snap, roundCount, extras = {}) {
 }
 
 /** Confirm only the earliest released observation. Choosing the next action owns wait changes. */
-function promotePending(state, now) {
+function promotePending(state, now, confirmFilteredNotice) {
   const next = { ...state, lastAckAt: now };
   if (state.pendingWatch) {
-    const { decidedRuleIds, ...observed } = state.pendingWatch;
+    const { decidedRuleIds, filteredNoticeIds, ...observed } = state.pendingWatch;
     next.watch = observed;
+    if (filteredNoticeIds && confirmFilteredNotice) {
+      const cleared = new Set(filteredNoticeIds);
+      const remaining = (next.watch.autoMergeBlockedByFilteredRemarks ?? []).filter((id) => !cleared.has(id));
+      if (remaining.length) next.watch.autoMergeBlockedByFilteredRemarks = remaining;
+      else delete next.watch.autoMergeBlockedByFilteredRemarks;
+    } else if (filteredNoticeIds) {
+      // An unrelated wait/defer does not confirm the merge-safety notice.
+      if (state.watch?.autoMergeNoticeKey) next.watch.autoMergeNoticeKey = state.watch.autoMergeNoticeKey;
+      else delete next.watch.autoMergeNoticeKey;
+    }
     if (decidedRuleIds?.length && state.ruleState) {
       const ids = new Set(decidedRuleIds);
       const entries = state.ruleState.entries.filter(row => !ids.has(row.candidate.id));
@@ -2578,7 +2626,7 @@ async function gateMain(args, ctx) {
     // Validate against the earliest released observation BEFORE acknowledging anything.
     const wait = args.waitFile ? makeWait(JSON.parse(fs.readFileSync(args.waitFile, 'utf8')),
       facts, now, previous.wait) : null;
-    let next = promotePending(previous, now);
+    let next = promotePending(previous, now, args.ack || Boolean(args.resumeReason));
     const acknowledgedHead = next.watch?.headSha ?? facts?.headSha ?? previous.headOid ?? null;
     const conflictAtResume = Boolean(
       args.resumeReason && acknowledgedHead
@@ -2998,21 +3046,27 @@ async function gateMain(args, ctx) {
   const preAutoMergeWatch = preAutoMergeBaseline
     ? evaluateWatch(preAutoMergeBaseline, snap, now, lastKnownConflictingForAutoMerge, { reviewerBots: waitFor })
     : null;
-  const hasBlockingRemarks = preAutoMergeWatch
-    ? ((Array.isArray(preAutoMergeWatch.next.autoMergeBlockedByFilteredRemarks)
-        && preAutoMergeWatch.next.autoMergeBlockedByFilteredRemarks.length > 0) ||
-      hasBlockingAutoMergeRemarks(preAutoMergeWatch.events, snap, waitFor))
+  const hasNewBlockingRemarks = preAutoMergeWatch
+    ? hasBlockingAutoMergeRemarks(preAutoMergeWatch.events, snap, waitFor)
     : false;
-  if (!diagnostic && autoMergePolicy && isSnapshotEligibleForAutoMerge(snap, settle, {
-    hasBlockingRemarks,
-  })) {
+  const filteredBlockingIds = preAutoMergeWatch?.next.autoMergeBlockedByFilteredRemarks ?? [];
+  let autoMergeFilteredNotice = null;
+  if (!diagnostic && autoMergePolicy && isSnapshotEligibleForAutoMerge(snap, settle)
+      && !hasBlockedAutoMergeAttempt({ autoMergeAttempts }, snap.latestCommitOid)) {
     const policyMatch = matchAutoMergePolicy(autoMergePolicy, {
       repo: args.repo,
       number: args.number,
       viewer: snap.viewer,
       baseRefName: snap.baseRefName,
     });
-    if (policyMatch && !hasBlockedAutoMergeAttempt({ autoMergeAttempts }, snap.latestCommitOid)) {
+    if (policyMatch && filteredBlockingIds.length) {
+      const pending = previous?.pendingWatch;
+      // Retrying the first pending batch must not absorb a later comment.
+      if (pending?.filteredNoticeIds || (!pending && !hasNewBlockingRemarks)) {
+        autoMergeFilteredNotice = filteredRemarksNotice(snap, filteredBlockingIds, pending, waitFor);
+      }
+    }
+    if (policyMatch && !filteredBlockingIds.length && !hasNewBlockingRemarks) {
       const mergeRes = await ctx.runAutoMerge({
         repo: args.repo,
         number: args.number,
@@ -3126,6 +3180,7 @@ async function gateMain(args, ctx) {
     settle,
     autoMergeEnqueued,
     autoMergeAttempt,
+    autoMergeFilteredNotice,
     readyAction: readyPolicy.action,
     reviewerBots: waitFor,
     rule: args.rule,

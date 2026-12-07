@@ -1306,50 +1306,6 @@ test('auto-merge blocks on unhandled human comments/replies, bot review bodies, 
     assert.equal(cleanMergeCalls, 1, 'clean Greptile APPROVED + summary still auto-merges');
     assert.equal(cleanCode, 0);
 
-    // 4. A non-default wake rule may filter a substantive remark, but the
-    // filtered remark remains a merge-safety blocker on the next check.
-    const filteredUrl = 'https://github.com/octo/review-guard/pull/5';
-    const filteredSnap = makeReadySnapshot({
-      repo: 'octo/review-guard',
-      number: 5,
-      url: filteredUrl,
-      author: 'pr-author',
-      viewer: 'dash',
-      comments: [{
-        id: 'FILTERED-HUMAN',
-        author: 'reviewer',
-        authorIsBot: false,
-        body: 'Please address this before merging.',
-        createdAt: new Date(T0 + 10_000).toISOString(),
-        updatedAt: new Date(T0 + 10_000).toISOString(),
-        url: 'https://gh/FILTERED-HUMAN',
-      }],
-    });
-    let filteredMergeCalls = 0;
-    const runFiltered = (nowMs) => runGate([
-      filteredUrl, '--rule', 'author_replies', '--snapshot', fakeSnapPath,
-      '--state-dir', dir, '--no-pacing',
-    ], {
-      now: () => nowMs,
-      runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(filteredSnap), stderr: '' }),
-      runProbe: async () => ({ code: 0, stdout: '{}', stderr: '' }),
-      readTrigger: async () => null,
-      runAutoMerge: async () => {
-        filteredMergeCalls++;
-        return { outcome: 'merged', sha: SHA_A, method: 'squash', scope: 'repo' };
-      },
-      out: () => {},
-      err: () => {},
-    });
-    const filteredFirst = await runFiltered(T0 + 30_000);
-    assert.equal(filteredFirst, 2);
-    assert.equal(filteredMergeCalls, 0, 'the first filtered remark is not auto-merged');
-    const filteredSecond = await runFiltered(T0 + 40_000);
-    assert.equal(filteredSecond, 2, 'the filtered remark remains a quiet rule result');
-    assert.equal(filteredMergeCalls, 0, 'a filtered substantive remark must block later auto-merge');
-    const filteredState = JSON.parse(fs.readFileSync(stateFilePath(dir, 'octo/review-guard', 5), 'utf8'));
-    assert.deepEqual(filteredState.watch.autoMergeBlockedByFilteredRemarks, ['FILTERED-HUMAN']);
-
     // An author reply is delivered by author_replies, so it must not create
     // the hidden filtered-feedback marker.
     const deliveredUrl = 'https://github.com/octo/review-guard/pull/6';
@@ -1387,6 +1343,94 @@ test('auto-merge blocks on unhandled human comments/replies, bot review bodies, 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('wake rules preserve auto-merge safety notices and confirm only the released feedback', async (t) => {
+  const T0 = Date.UTC(2026, 10, 28, 12, 0, 0);
+  function fixture(st, rule) {
+    const dir = makeTempDir();
+    st.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const fake = path.join(dir, 'snapshot.mjs');
+    fs.writeFileSync(fake, '// fixture');
+    const clean = makeReadySnapshot({ author: 'pr-author' });
+    const stateFile = stateFilePath(dir, clean.repo, clean.number);
+    followNode.updateAutoMergePolicyFile({ op: 'set-repo', repo: clean.repo, actor: 'dash', authorizedAt: 1000 }, dir);
+    let now = T0, attempts = 0;
+    let outcome = { outcome: 'rejected', sha: SHA_A, method: 'squash', scope: 'repo', reason: 'fixture-rejected' };
+    const run = async (snap, ...args) => {
+      let stdout = '', stderr = '';
+      now += 60_000;
+      const code = await runGate([
+        clean.url, '--rule', rule, '--snapshot', fake, '--state-dir', dir, '--no-pacing', '--json', ...args,
+      ], {
+        now: () => now,
+        runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(snap), stderr: '' }),
+        runProbe: async () => ({ code: 1, stdout: '', stderr: '' }),
+        readTrigger: async () => null,
+        runAutoMerge: async () => { attempts++; return outcome; },
+        out: (value) => { stdout += value; },
+        err: (value) => { stderr += value; },
+      });
+      assert.equal(stderr, '');
+      return { code, ...JSON.parse(stdout) };
+    };
+    return { clean, run, attempts: () => attempts, state: () => JSON.parse(fs.readFileSync(stateFile, 'utf8')),
+      setOutcome: (value) => { outcome = value; } };
+  }
+  const remark = (id, body, offset = 1000) => ({
+    id, body, author: 'other-reviewer', authorIsBot: false, url: 'https://example.test/' + id,
+    createdAt: new Date(T0 + offset).toISOString(), updatedAt: new Date(T0 + offset).toISOString(),
+  });
+
+  for (const rule of ['final', 'author_replies']) await t.test(rule + ' delivers filtered feedback exactly once after confirmation', async st => {
+    const fx = fixture(st, rule);
+    const first = remark('first', 'Please hold the merge.');
+    const snap = { ...fx.clean, comments: [first] };
+    assert.equal((await fx.run(snap)).reason, 'rule-filtered');
+    assert.equal((await fx.run(snap, '--resume', 'Unrelated previous work')).reason, 'resumed');
+    assert.deepEqual(fx.state().watch.autoMergeBlockedByFilteredRemarks, ['first']);
+
+    const sent = await fx.run(snap);
+    assert.equal(sent.code, 0);
+    assert.equal(sent.reason, 'auto-merge-filtered-remarks');
+    assert.match(sent.report, /Please hold the merge[.]/);
+    assert.match(sent.report, /https:\/\/example[.]test\/first/);
+    assert.equal(fx.attempts(), 0);
+    assert.deepEqual(fx.state().pendingWatch.filteredNoticeIds, ['first']);
+    assert.deepEqual(fx.state().watch.autoMergeBlockedByFilteredRemarks, ['first']);
+
+    const later = { ...snap, comments: [first, remark('later', 'One more concern.', 180_000)] };
+    const retry = await fx.run(later);
+    assert.match(retry.report, /Please hold the merge[.]/);
+    assert.doesNotMatch(retry.report, /One more concern/);
+    assert.deepEqual(fx.state().pendingWatch.filteredNoticeIds, ['first']);
+    assert.equal((await fx.run(later, ...(rule === 'final' ? ['--resume', 'Reviewed first'] : ['--ack']))).code, 0);
+    assert.equal(fx.state().watch.autoMergeBlockedByFilteredRemarks, undefined);
+    assert.equal((await fx.run(later)).reason, 'rule-filtered');
+    assert.equal(fx.attempts(), 0);
+
+    const second = await fx.run(later);
+    assert.equal(second.reason, 'auto-merge-filtered-remarks');
+    assert.match(second.report, /One more concern[.]/);
+    assert.doesNotMatch(second.report, /Please hold the merge/);
+    assert.equal((await fx.run(later, '--ack')).reason, 'acked');
+    fx.setOutcome({ outcome: 'merged', sha: SHA_A, method: 'squash', scope: 'repo' });
+    assert.equal((await fx.run(later)).reason, 'terminal');
+    assert.equal(fx.attempts(), 1);
+  });
+
+  for (const rule of ['final', 'author_replies', 'custom', 'default']) await t.test(rule + ' delivers gate-owned rejection', async st => {
+    const fx = fixture(st, rule);
+    const first = await fx.run(fx.clean);
+    assert.equal(first.code, 0);
+    assert.equal(first.reason, 'auto-merge-rejected');
+    assert.match(first.report, /fixture-rejected/);
+    assert.equal(fx.attempts(), 1);
+    const finish = rule === 'custom' ? ['--resume', 'Reviewed rejection'] : ['--ack'];
+    assert.equal((await fx.run(fx.clean, ...finish)).code, 0);
+    assert.equal((await fx.run(fx.clean)).code, 2);
+    assert.equal(fx.attempts(), 1, 'the rejection is neither replayed nor retried after confirmation');
+  });
 });
 
 test('runGate when_ready=silent absorbs pure readiness/approvals with zero model wakes while waking on failures, comments, cleanup, and terminal states', async () => {
