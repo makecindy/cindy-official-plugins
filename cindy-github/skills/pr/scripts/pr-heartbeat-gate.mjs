@@ -85,9 +85,9 @@ import { PR_RULES, selectPrEvents } from './lib/pr-rule.mjs';
 import { appendTrace, scrub } from './lib/follow-trace.mjs';
 import { createHash } from 'node:crypto';
 import rateLimitLock from './lib/rate-limit-lock.cjs';
-import { BACKOFF_STEPS_MIN, baseMovedWait, checkOutcome, handledFailure, inspectWait, isSettledBaselineWait, makeWait, setsAside, uncoveredFailedChecks, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
+import { BACKOFF_STEPS_MIN, baseMovedWait, checkOutcome, extendOptionalChecksWait, handledFailure, inspectWait, isOptionalPendingChecksWait, isPassiveRetryWait, isSettledBaselineWait, makeWait, setsAside, uncoveredFailedChecks, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
 import { mergeQueueFingerprint } from './lib/merge-queue.mjs';
-import { SETTLE_MAX_MS, TICK_MS, botKey, breaksSettle, codexHasUnresolvedFindings, expectedBots, isBareApprovalRemark, isEmptyPass, isPendingTerminalBackoffRetry, pacingDue, parseCodexReviewState, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from './lib/follow-pacing.mjs';
+import { SETTLE_MAX_MS, TICK_MS, botKey, breaksSettle, codexHasUnresolvedFindings, computeNextCheckAt, expectedBots, isBareApprovalRemark, isEmptyPass, isPendingTerminalBackoffRetry, pacingDue, parseCodexReviewState, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from './lib/follow-pacing.mjs';
 import { attemptAutoMerge, hasBlockedAutoMergeAttempt, hasCurrentChangeRequest, isPersistentAutoMergeIneligible, isSnapshotEligibleForAutoMerge, matchAutoMergePolicy, readAutoMergePolicy, resolveReadyActionPolicy, revokePrAutoMergePolicy, shouldBypassProbeForAutoMerge } from './lib/auto-merge.mjs';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -341,6 +341,15 @@ export const FULL_REREAD_MS = 2 * 60 * 60_000;
 const RULE_FULL_REREAD_MS = 30 * 60_000;
 // Every non-default rule reads replies: final and author_replies also wake on @-mentions.
 const filtersReplies = (rule) => rule === 'author_replies' || rule === 'final' || rule === 'custom';
+
+// The probe cannot guarantee visibility into edits or existing threads.
+// A due custom-rule retry also needs a fresh terminal check.
+function ruleFullReadAt(state, rule, after = 0) {
+  if (!state || state.merged || state.closed || !filtersReplies(rule)) return Infinity;
+  const rereadAt = (Number(state.lastFullReadAt) || 0) + RULE_FULL_REREAD_MS;
+  const retryAt = rule === 'custom' ? Number(state.ruleState?.retryAt) : 0;
+  return Math.min(rereadAt > after ? rereadAt : Infinity, retryAt > after ? retryAt : Infinity);
+}
 const LISTED_ITEMS = 10;
 const SNIPPET_LENGTH = 200;
 
@@ -1942,6 +1951,19 @@ function decideFollowUp({
       result.next,
     );
   }
+  // CI 运行中（WAITING_CI）收到的无正文纯 APPROVED（例如仓库自动批准机器人或人在 CI 跑完前先点批准）
+  // 在所有模式下都不需要唤起大模型；直接并入基线跳过，等 CI 完成后按原策略（notify/merge/silent）处理。
+  if (!pendingWatch && !hasAutoMergeNotice && !snap.merged && !snap.closed && !snap.isDraft
+    && snap.verdict === 'WAITING_CI'
+    && result.events.length > 0
+    && result.events.every((e) => e.kind === 'remarks' && (e.remarks ?? []).length > 0 && e.remarks.every((r) => isBareApprovalRemark(r)))) {
+    const silentNext = { ...result.next, wakes: Math.min(Number(baseline.wakes) || 0, Number(result.next.wakes) || 0) };
+    return skip(
+      'bare-approval-waiting-ci',
+      'verdict=WAITING_CI; bare approval without actionable feedback absorbed while CI is running',
+      silentNext,
+    );
+  }
   // 用户明确设为「可合并时：静默」时，纯就绪/纯批准事件不唤起模型也不发通知，直接吸收并继续观察；
   // 任何失败、冲突、草稿切换、非纯批准评论或合并/关闭仍照常唤起。
   // 注：result.events 始终基于已确认的 watch 计算，所以即使之前有未确认的 checks-failed/checks-passed，
@@ -1994,6 +2016,17 @@ function decideFollowUp({
           `verdict=${snap.verdict}; when_ready=silent, wait cleared while awaiting merge`,
           result.next,
           { nextWait: null },
+        );
+      }
+      // 必需检查已全部通过且无失败/线程/冲突，仅非必需慢检查（如 CodeQL）仍在跑时，
+      // 到期自动延后等待时间而不是每 20 分钟空唤模型；一旦完成或失败，inspectWait 仍会即时唤醒。
+      if (isOptionalPendingChecksWait(wait, snap)) {
+        const extended = extendOptionalChecksWait(wait, now);
+        return skip(
+          'waiting',
+          `${wait.kind}: ${wait.reason}; optional check(s) still running, extended review to ${isoAt(extended.until)}${quietNote}`,
+          result.next,
+          { nextWait: extended },
         );
       }
       // Unlike a fire-and-forget timer, keep this pending until an agent really acknowledges it.
@@ -2341,9 +2374,72 @@ export function snapshotFailurePlan(run, previous, now, threshold = DEFAULT_MAX_
   return { diagnosis, failures, fingerprint, rateLimited, rateLimitBucket, block, until, watchRetryAt, reports: Object.fromEntries(Object.entries(reports).slice(-8)) };
 }
 
+const GC_INTERVAL_MS = 6 * 60 * 60_000;
+const GC_TERMINAL_MAX_AGE_MS = 30 * 24 * 60 * 60_000;
+const GC_MAX_SCAN = 200;
+const GC_COMPANION_SUFFIXES = ['.json.trace.jsonl', '.json.trace-seq', '.rest-cache.json', '.json.lock'];
+
+/**
+ * Opportunistic, throttled cache GC: at most once every 6 hours, prune terminal (merged/closed)
+ * PR state files and their companion traces older than 30 days so ~/.cache/cindy-pr does not grow unbounded.
+ * Never touches active PRs, dotfiles, repo/rules caches, actions caches, or `keepBase`.
+ */
+export function gcStalePrCache(stateDir, now, keepBase = '') {
+  if (!stateDir) return 0;
+  const stampFile = path.join(stateDir, '.gc-stamp');
+  try {
+    const stat = fs.statSync(stampFile);
+    if (now - stat.mtimeMs < GC_INTERVAL_MS) return 0;
+  } catch { /* stamp missing: run GC */ }
+  try {
+    fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(stampFile, `${now}\n`, { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    return 0;
+  }
+  let entries;
+  try {
+    entries = fs.readdirSync(stateDir);
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  let scanned = 0;
+  for (const name of entries) {
+    if (scanned >= GC_MAX_SCAN) break;
+    if (!name.endsWith('.json') || name.startsWith('.') || name.startsWith('actions-')) continue;
+    if (name.endsWith('.repo.json') || name.endsWith('.rules-cache.json') || name.endsWith('.rest-cache.json')) continue;
+    const base = name.slice(0, -5);
+    if (!base || base === keepBase) continue;
+    scanned += 1;
+    const full = path.join(stateDir, name);
+    try {
+      const st = fs.statSync(full);
+      if (now - st.mtimeMs < GC_TERMINAL_MAX_AGE_MS) continue;
+      const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
+      if (!parsed?.merged && !parsed?.closed) continue;
+      fs.unlinkSync(full);
+      removed += 1;
+      for (const suffix of GC_COMPANION_SUFFIXES) {
+        const companion = path.join(stateDir, `${base}${suffix}`);
+        try {
+          fs.unlinkSync(companion);
+          removed += 1;
+        } catch { /* companion absent */ }
+      }
+    } catch { /* skip unreadable or racing file */ }
+  }
+  return removed;
+}
+
 async function gateMain(args, ctx) {
   const { env, out, err, nodeMajor } = ctx;
   const emitPrecheckOk = () => out(`CINDY_PRECHECK_OK\nCINDY_PR_NODE=${nodeMajor}\n`);
+  const emitNextCheckAt = (nextAt, isDiagnostic) => {
+    if (!args.json && !isDiagnostic && Number.isFinite(nextAt) && nextAt > now) {
+      out(`CINDY_NEXT_CHECK_AT=${Math.ceil(nextAt)}\n`);
+    }
+  };
   if (args.help) {
     usage(err);
     return EXIT_PASS;
@@ -2596,12 +2692,18 @@ async function gateMain(args, ctx) {
     throw new Error(detail);
   }
   const watchRetryDue = Number.isFinite(previous?.snapshotWatchRetryAt) && previous.snapshotWatchRetryAt <= now;
+  const webhookHealthy = env?.CINDY_PR_WEBHOOK_HEALTHY === '1' || trigger?.webhookHealthy === true;
+  if (!diagnostic) {
+    gcStalePrCache(args.stateDir, now, path.basename(file, '.json'));
+  }
   const hookTrigger = backingOff && !watchRetryDue ? null : trigger;
   if (backingOff && hookTrigger?.source !== 'pr-status') {
     const detail = `nextProbeAt=${new Date(backoffUntil).toISOString()}`;
     const lastResult = { decision: 'skip', exitCode: EXIT_SKIP, reason: 'snapshot-failure-backoff', detail, checkedAt: now };
     persist(file, { ...previous, lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult });
-    emit(args, { ...lastResult, repo: args.repo, number: args.number }, out);
+    const nextCheckAt = computeNextCheckAt(previous, now, { webhookHealthy, fallbackNextAt: backoffUntil, reason: lastResult.reason });
+    emit(args, { ...lastResult, repo: args.repo, number: args.number, ...(nextCheckAt ? { nextCheckAt } : {}) }, out);
+    emitNextCheckAt(nextCheckAt, diagnostic);
     return EXIT_SKIP;
   }
   // 同一账号下任一 PR 触发 GitHub 限流后,其余 PR(含 pr-status 提前触发)在重置前直接静默跳过,
@@ -2611,12 +2713,15 @@ async function gateMain(args, ctx) {
     const detail = `shared GitHub rate limit; nextProbeAt=${isoAt(sharedRateLimit.until)}`;
     const lastResult = { decision: 'skip', exitCode: EXIT_SKIP, reason: 'snapshot-failure-backoff', detail, checkedAt: now };
     persist(file, { ...(previous ?? {}), lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult });
-    emit(args, { ...lastResult, repo: args.repo, number: args.number }, out);
+    const nextCheckAt = computeNextCheckAt(previous, now, { webhookHealthy, sharedRateLimitUntil: sharedRateLimit.until, reason: lastResult.reason });
+    emit(args, { ...lastResult, repo: args.repo, number: args.number, ...(nextCheckAt ? { nextCheckAt } : {}) }, out);
+    emitNextCheckAt(nextCheckAt, diagnostic);
     return EXIT_SKIP;
   }
   const isReconcileWatch = hookTrigger?.kind === 'watch' && hookTrigger?.reason === 'reconcile';
   const settledBaseline = isSettledBaselineWait(previous);
-  const targetedWait = Boolean(previous?.wait)
+  const passiveRetry = isPassiveRetryWait(previous);
+  const targetedWait = Boolean(previous?.wait) && !passiveRetry
     && ((previous.wait.threads?.length ?? 0) > 0
       || ((previous.wait.checks?.length ?? 0) > 0 && !settledBaseline));
   // 宿主看到这个 PR 的状态变了而提前触发的一轮:不看节奏;明确状态变化直接完整读取,
@@ -2632,22 +2737,31 @@ async function gateMain(args, ctx) {
   });
   // 按阶段决定这一轮要不要看:不到时间就直接跳过,不调用 GitHub,也不改状态。
   const scheduledRetryDue = backoffUntil > 0 && !backingOff;
-  // The lightweight fingerprint cannot spot edits in older comments/reviews
-  // or replies inside existing threads. Bound that gap without adding reads
-  // on quiet ticks. A due local-rule retry also needs a fresh terminal check.
-  const ruleFullReadDue = (filtersReplies(args.rule) && !previous?.merged && !previous?.closed &&
-    now - (Number(previous?.lastFullReadAt) || 0) >= RULE_FULL_REREAD_MS)
-    || (args.rule === 'custom' && Number(previous?.ruleState?.retryAt) > 0 && previous.ruleState.retryAt <= now);
+  const ruleFullReadDue = ruleFullReadAt(previous, args.rule) <= now;
+  // Keep the rule's full-read/retry deadline even if the host honors the
+  // longer webhook-aware sleep. GitHub failure and rate-limit backoff above
+  // intentionally take precedence over the rule deadline.
+  const nextCheckForRule = (state, options) => {
+    const next = computeNextCheckAt(state, now, { webhookHealthy, ...options });
+    const ruleAt = ruleFullReadAt(state, args.rule, now);
+    return Number.isFinite(ruleAt) ? Math.min(next ?? Infinity, ruleAt) : next;
+  };
   if (args.pacing && !scheduledRetryDue && !ruleFullReadDue && !autoMergeProbeBypass) {
-    const pace = pacingDue(previous, now, { triggered, minPassSpacingMs: args.minPassSpacingMs });
+    const pace = pacingDue(previous, now, { triggered, minPassSpacingMs: args.minPassSpacingMs, webhookHealthy });
     if (!pace.due) {
+      const nextCheckAt = nextCheckForRule(previous, {
+        fallbackNextAt: pace.nextAt ?? null,
+        reason: 'not-due',
+      });
       emit(args, {
         exitCode: EXIT_SKIP,
         repo: args.repo,
         number: args.number,
         reason: 'not-due',
         detail: pace.nextAt ? `pace=${pace.pace}; next look at ${isoAt(pace.nextAt)}` : `pace=${pace.pace}`,
+        ...(nextCheckAt ? { nextCheckAt } : {}),
       }, out);
+      emitNextCheckAt(nextCheckAt, diagnostic);
       if (!args.json && !recovering) emitPrecheckOk();
       return EXIT_SKIP;
     }
@@ -2671,8 +2785,11 @@ async function gateMain(args, ctx) {
   const probe = parseProbe(probeRun);
   if (!skipProbe && probeAllowsSkip(previous, probe, now, args.maxSilenceMs)) {
     const lastResult = { decision: 'skip', exitCode: EXIT_SKIP, reason: 'unchanged', detail: 'probe matches the last full read', checkedAt: now };
-    persist(file, { ...previous, lastProbeAt: now, lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult });
-    emit(args, { ...lastResult, repo: args.repo, number: args.number }, out);
+    const nextState = { ...previous, lastProbeAt: now, lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult };
+    persist(file, nextState);
+    const nextCheckAt = nextCheckForRule(nextState, { reason: lastResult.reason });
+    emit(args, { ...lastResult, repo: args.repo, number: args.number, ...(nextCheckAt ? { nextCheckAt } : {}) }, out);
+    emitNextCheckAt(nextCheckAt, diagnostic);
     if (!args.json) emitPrecheckOk();
     return EXIT_SKIP;
   }
@@ -2687,7 +2804,9 @@ async function gateMain(args, ctx) {
       const detail = `shared GitHub REST rate limit; nextProbeAt=${isoAt(sharedRestLimit.until)}`;
       const lastResult = { decision: 'skip', exitCode: EXIT_SKIP, reason: 'snapshot-failure-backoff', detail, checkedAt: now };
       persist(file, { ...(previous ?? {}), lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult });
-      emit(args, { ...lastResult, repo: args.repo, number: args.number }, out);
+      const nextCheckAt = computeNextCheckAt(previous, now, { webhookHealthy, sharedRateLimitUntil: sharedRestLimit.until, reason: lastResult.reason });
+      emit(args, { ...lastResult, repo: args.repo, number: args.number, ...(nextCheckAt ? { nextCheckAt } : {}) }, out);
+      emitNextCheckAt(nextCheckAt, diagnostic);
       return EXIT_SKIP;
     }
   }
@@ -3081,7 +3200,7 @@ async function gateMain(args, ctx) {
     : snapshotHasProbe
       ? snapProbe
       : probe;
-  persist(file, {
+  const persistedState = {
     // watch 只由 --ack / --defer 或「没有新事件」推进,放行时不推进
     watch: decision.nextWatch,
     ...(args.rule !== 'default' ? { followRule: args.rule, ruleIssue: decision.ruleIssue ?? null } : {}),
@@ -3188,7 +3307,17 @@ async function gateMain(args, ctx) {
       snap,
       typeof previous?.lastKnownConflicting === 'boolean' ? previous.lastKnownConflicting : null,
     ),
-  });
+  };
+  persist(file, persistedState);
+
+  const nextCheckAt = decision.exitCode === EXIT_SKIP
+    ? nextCheckForRule(persistedState, {
+        settle: readyPolicy.action === 'merge'
+          ? settle
+          : (settle?.open ? { open: true, until: settle.until } : null),
+        reason: decision.reason,
+      })
+    : null;
 
   emit(args, {
     exitCode: decision.exitCode,
@@ -3198,8 +3327,10 @@ async function gateMain(args, ctx) {
     detail: diagnostic ? `${decision.detail}; diagnostic only, follow-up state unchanged` : decision.detail,
     report: decision.report,
     verdict: snap.verdict ?? null,
+    ...(nextCheckAt ? { nextCheckAt } : {}),
     ...(passed ? { finish: FINISH_HINT } : {}),
   }, out);
+  emitNextCheckAt(nextCheckAt, diagnostic);
   // Optional host marker: healthy SKIP is recovery, backoff SKIP is not.
   if (!args.json && checkSucceeded) {
     emitPrecheckOk();
@@ -3252,13 +3383,17 @@ export async function readHookTrigger(stdin = process.stdin, timeoutMs = 500) {
   try {
     const payload = JSON.parse(text);
     const trigger = payload && typeof payload.trigger === 'object' ? payload.trigger : null;
+    const webhookHealthy = payload?.webhookHealthy === true;
     if (payload?.event === 'schedule-pre-run' &&
       (payload.scheduleId === 'test' || payload.scheduleId === 'self-test') && payload.runId === payload.scheduleId) {
       return { kind: 'diagnostic' };
     }
     if (payload?.event === 'schedule-pre-run' && typeof payload.scheduleId === 'string'
       && payload.scheduleId && payload.lastFinishedAt == null) {
-      return { ...trigger, firstScheduleId: payload.scheduleId };
+      return { ...trigger, firstScheduleId: payload.scheduleId, ...(webhookHealthy ? { webhookHealthy: true } : {}) };
+    }
+    if (webhookHealthy) {
+      return { ...(trigger ?? {}), webhookHealthy: true };
     }
     return trigger;
   } catch {
@@ -3347,6 +3482,9 @@ export async function runGate(argv, {
         }
         if (typeof event?.firstScheduleId === 'string' && event.firstScheduleId) {
           trigger = { ...trigger, firstScheduleId: event.firstScheduleId };
+        }
+        if (event?.webhookHealthy === true) {
+          trigger = { ...trigger, webhookHealthy: true };
         }
         if (record) record.trigger = trigger;
         return trigger;

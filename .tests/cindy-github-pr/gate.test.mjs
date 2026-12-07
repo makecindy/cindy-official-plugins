@@ -23,6 +23,7 @@ import {
   readSharedRateLimit,
   adoptLegacyStateFile,
   snapshotFailurePlan,
+  gcStalePrCache,
 } from '../../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs';
 import { classifyMergeQueue } from '../../cindy-github/skills/pr/scripts/lib/merge-queue.mjs';
 import { mentionsLogin } from '../../cindy-github/skills/pr/scripts/lib/pr-rule.mjs';
@@ -2985,14 +2986,15 @@ test('settle: following a PR opened minutes ago waits for the repository bots; a
 
   const late = createFixture(t);
   late.writeRepoState({ reviewerBots: { 'chatgpt-codex-connector': T0 - 60 * MIN } });
-  late.setSnapshot({ ...opened, createdAt: iso(T0 - 17 * MIN) });
+  const openedWithFailure = snap({ createdAt: iso(T0 - 17 * MIN), checks: [check('build', 'failed', { required: true })], verdict: 'NEEDS_WORK', blockers: ['ci_failing'] });
+  late.setSnapshot(openedWithFailure);
   assert.equal((await late.run(['--json'])).json().reason, 'settling');
   late.advance(4);
   assert.equal((await late.run(['--json'])).code, 0, 'the window ends 20 minutes after the PR was opened');
 
   const old = createFixture(t);
   old.writeRepoState({ reviewerBots: { 'chatgpt-codex-connector': T0 - 60 * MIN } });
-  old.setSnapshot({ ...opened, createdAt: iso(T0 - 3 * 60 * MIN) });
+  old.setSnapshot({ ...openedWithFailure, createdAt: iso(T0 - 3 * 60 * MIN) });
   assert.equal((await old.run(['--json'])).code, 0, 'taking over an existing PR does not wait');
 });
 
@@ -4722,6 +4724,10 @@ test('PR custom wake rule validates the file and response, retries locally witho
   fs.writeFileSync(outside, 'process.exit(2)');
   assert.equal(cli(['--rule', 'custom', '--rule-file', outside, '--json']).body.reason, 'rule-failed');
   assert.equal(read().ruleState.entries.some(x => x.candidate.body === 'keep this'), true);
+  const duringBackoff = cli();
+  assert.equal(duringBackoff.body.reason, 'rule-failed');
+  assert.equal(duringBackoff.body.nextCheckAt, read().ruleState.retryAt,
+    'the host should retry the local rule at its deadline, not the next normal check');
   retryNow();
   fs.writeFileSync(script, 'process.stdout.write(JSON.stringify({allow:["foreign-id"]}))');
   assert.equal(cli().body.reason, 'rule-failed');
@@ -4811,11 +4817,155 @@ test('PR reply-sensitive rules honor unchanged probes and force a full read afte
     // The custom rule starts unbound in this fixture; suppress only that
     // retry so the assertion measures the normal probe cadence.
     if (rule === 'custom') fx.writeState({ ruleState: null });
-    fx.advance(29);
-    assert.equal((await fx.run(flags)).json().reason, 'unchanged');
+    const healthy = { CINDY_PR_WEBHOOK_HEALTHY: '1' };
+    fx.advance(10);
+    const paced = (await fx.run([...flags, '--pacing'], healthy)).json();
+    assert.equal(paced.reason, 'not-due');
+    if (rule !== 'default') assert.equal(paced.nextCheckAt, T0 + 30 * MIN);
+    fx.advance(19);
+    const unchanged = (await fx.run(flags, healthy)).json();
+    assert.equal(unchanged.reason, 'unchanged');
+    if (rule !== 'default') assert.equal(unchanged.nextCheckAt, T0 + 30 * MIN);
     assert.equal(fx.snapshotRuns(), snapshots);
     fx.advance(1);
-    await fx.run(flags);
+    const due = (await fx.run([...flags, '--pacing'], healthy)).json();
+    if (rule !== 'default') assert.equal(due.nextCheckAt, T0 + 60 * MIN);
     assert.equal(fx.snapshotRuns(), snapshots + (rule === 'default' ? 0 : 1));
   });
+});
+
+test('WAITING_CI absorbs bare approvals in default notify mode without waking, while READY bare approvals and substantive comments still wake', () => {
+  const baseCi = snap({
+    verdict: 'WAITING_CI',
+    blockers: ['pending_checks'],
+    checks: [check('verify', 'pending', { required: true })],
+    reviews: [],
+  });
+  const watch = seenWatch(baseCi);
+  const bareApproval = { id: 'r1', author: 'DavidShenXD', authorIsBot: false, state: 'APPROVED', body: '', submittedAt: iso(T0 + MIN), commitOid: 'aaa1111' };
+  const ciWithBare = { ...baseCi, reviews: [bareApproval] };
+  const skipped = decide({ snap: ciWithBare, previous: { watch }, now: T0 + MIN, readyAction: 'notify' });
+  assert.equal(skipped.exitCode, 2);
+  assert.equal(skipped.reason, 'bare-approval-waiting-ci');
+
+  // Substantive review comment while WAITING_CI must still wake
+  const ciWithNote = { ...baseCi, reviews: [{ ...bareApproval, id: 'r2', body: 'Please guard null on line 12' }] };
+  const wokeNote = decide({ snap: ciWithNote, previous: { watch }, now: T0 + 2 * MIN, readyAction: 'notify' });
+  assert.equal(wokeNote.exitCode, 0);
+
+  // Bare approval once READY in default notify mode must still wake so user is notified
+  const readyWithBare = snap({ verdict: 'READY', blockers: [], reviews: [bareApproval] });
+  const wokeReady = decide({ snap: readyWithBare, previous: { watch: seenWatch(snap({ verdict: 'BLOCKED_HUMAN', blockers: ['approval_required'], reviews: [] })) }, now: T0 + 3 * MIN, readyAction: 'notify' });
+  assert.equal(wokeReady.exitCode, 0);
+});
+
+test('optional slow-check (CodeQL) checks wait auto-extends at expiry instead of waking agent, while completion/failure still wakes', async (t) => {
+  const fx = createFixture(t);
+  const codeqlPending = snap({
+    verdict: 'WAITING_CI',
+    blockers: ['pending_checks'],
+    checks: [
+      { name: 'verify', workflowName: 'client-ci', required: true, status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'Analyze (javascript-typescript)', workflowName: 'CodeQL', required: false, status: 'IN_PROGRESS', conclusion: null },
+    ],
+  });
+  fx.setSnapshot(codeqlPending);
+  assert.equal((await fx.run(['--json'])).code, 0);
+  const plan = waitPlan(codeqlPending, {
+    kind: 'checks',
+    afterMinutes: 20,
+    checks: [{ name: 'Analyze (javascript-typescript)', workflowName: 'CodeQL' }],
+    threads: [],
+  });
+  assert.equal((await fx.run(['--wait', fx.writeWait(plan), '--json'])).code, 0);
+
+  // At +20m, CodeQL is still pending and optional -> auto-extend instead of waking with wait-expired!
+  fx.advance(20);
+  const at20 = await fx.run(['--json']);
+  assert.equal(at20.code, 2);
+  assert.equal(at20.json().reason, 'waiting');
+  assert.match(at20.json().detail, /optional check\(s\) still running/);
+
+  // At +45m, CodeQL fails -> wakes immediately via wait-changed / checks-failed!
+  fx.advance(25);
+  fx.setSnapshot({
+    ...codeqlPending,
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [
+      { name: 'verify', workflowName: 'client-ci', required: true, status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'Analyze (javascript-typescript)', workflowName: 'CodeQL', required: false, status: 'COMPLETED', conclusion: 'FAILURE' },
+    ],
+  });
+  const failed = await fx.run(['--json']);
+  assert.equal(failed.code, 0);
+});
+
+test('gate emits CINDY_NEXT_CHECK_AT before CINDY_PRECHECK_OK on skips and honors CINDY_PR_WEBHOOK_HEALTHY=1 ultra-long fallback', async (t) => {
+  const fx = createFixture(t);
+  fx.setSnapshot(snap({ verdict: 'READY', blockers: [] }));
+  assert.equal((await fx.run()).code, 0);
+  assert.equal((await fx.run(['--ack'])).code, 0);
+
+  // Within the 30m active window after headSeenAt/lastPassAt: webhookHealthy active pace = 60m.
+  let outActive = '';
+  const codeActive = await runGate([PR_URL, '--state-dir', path.join(fx.root, 'state'), '--snapshot', path.join(fx.root, 'fake-pr-snapshot.mjs'), '--pacing'], {
+    env: { ...process.env, CINDY_PR_WEBHOOK_HEALTHY: '1' },
+    now: () => fx.now() + 10 * MIN,
+    readTrigger: async () => null,
+    out: (s) => { outActive += s; },
+    err: () => {},
+    nodeVersion: '22.14.0',
+  });
+  assert.equal(codeActive, 2);
+  assert.match(outActive, /CINDY_NEXT_CHECK_AT=\d+\nCINDY_PRECHECK_OK\nCINDY_PR_NODE=22\n$/);
+  const nextActive = Number(/CINDY_NEXT_CHECK_AT=(\d+)/.exec(outActive)[1]);
+  assert.ok(nextActive >= fx.now() + 55 * MIN && nextActive <= fx.now() + 61 * MIN,
+    `expected ~60m active webhook fallback, got ${(nextActive - fx.now()) / MIN}m`);
+
+  // Once outside the 60m ACTIVE_WINDOW_MS, READY waiting pace under healthy webhook expands to 4h.
+  let outWaiting = '';
+  const codeWaiting = await runGate([PR_URL, '--state-dir', path.join(fx.root, 'state'), '--snapshot', path.join(fx.root, 'fake-pr-snapshot.mjs'), '--pacing'], {
+    env: { ...process.env, CINDY_PR_WEBHOOK_HEALTHY: '1' },
+    now: () => fx.now() + 65 * MIN,
+    readTrigger: async () => null,
+    out: (s) => { outWaiting += s; },
+    err: () => {},
+    nodeVersion: '22.14.0',
+  });
+  assert.equal(codeWaiting, 2);
+  assert.match(outWaiting, /CINDY_NEXT_CHECK_AT=\d+\nCINDY_PRECHECK_OK\nCINDY_PR_NODE=22\n$/);
+  const nextWaiting = Number(/CINDY_NEXT_CHECK_AT=(\d+)/.exec(outWaiting)[1]);
+  assert.ok(nextWaiting >= fx.now() + 235 * MIN, `expected ~4h waiting webhook fallback, got ${(nextWaiting - fx.now()) / MIN}m`);
+});
+
+test('gcStalePrCache prunes terminal PR state + companion files older than 30 days while keeping active and policy files', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pr-gc-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const now = T0;
+  const oldTime = new Date(now - 35 * 24 * 60 * MIN);
+  const writeAged = (name, body, mtime) => {
+    const p = path.join(dir, name);
+    fs.writeFileSync(p, body, 'utf8');
+    if (mtime) fs.utimesSync(p, mtime, mtime);
+  };
+  writeAged('org__repo-1.json', JSON.stringify({ merged: true, closed: true }), oldTime);
+  writeAged('org__repo-1.json.trace.jsonl', '{"seq":1}\n', oldTime);
+  writeAged('org__repo-1.json.trace-seq', '1', oldTime);
+  writeAged('org__repo-1.rest-cache.json', '{}', oldTime);
+  writeAged('org__repo-2.json', JSON.stringify({ merged: false, closed: false }), oldTime);
+  writeAged('org__repo-3.json', JSON.stringify({ merged: true, closed: true }), new Date(now - 5 * 24 * 60 * MIN));
+  writeAged('.auto-merge-policy.json', '{}', oldTime);
+  writeAged('org__repo.repo.json', '{}', oldTime);
+
+  const removed = gcStalePrCache(dir, now, 'org__repo-keep');
+  assert.equal(removed, 4);
+  assert.equal(fs.existsSync(path.join(dir, 'org__repo-1.json')), false);
+  assert.equal(fs.existsSync(path.join(dir, 'org__repo-1.json.trace.jsonl')), false);
+  assert.equal(fs.existsSync(path.join(dir, 'org__repo-2.json')), true, 'open PR preserved');
+  assert.equal(fs.existsSync(path.join(dir, 'org__repo-3.json')), true, 'recent merged PR preserved');
+  assert.equal(fs.existsSync(path.join(dir, '.auto-merge-policy.json')), true, 'policy preserved');
+  assert.equal(fs.existsSync(path.join(dir, 'org__repo.repo.json')), true, 'repo cache preserved');
+  // Throttled for 6 hours
+  assert.equal(gcStalePrCache(dir, now + 60 * MIN, ''), 0);
 });
