@@ -350,6 +350,7 @@ var MESSAGES = {
     prFollowModelTaskShort: '使用任务当前模型',
     prAutoMergeFailed: '未能保存自动合并策略，请稍后再试',
     prAutoMergeActorUnknown: '无法确认当前 GitHub 账号或合并权限，未开启自动合并',
+    prAutoMergeReconfirm: 'GitHub 账号已变化或无法确认一致，未开启自动合并；普通跟进不受影响，请用当前账号重新确认',
     prAutoMergeNeedsFollow: '请先开启并确认 PR 后台跟进，再开启全绿自动合并',
     prTodoDecoupleFollow: '为 {url} 新建独立跟进任务（避免与当前任务串行阻塞）：用 cindy_helper 的 send_to_session（use_worktree: true，标题「{title}」）交接给独立任务建立并核实后台跟进（按 pr 技能第 4 节），完成后再刷新当前任务卡片使其显示只读状态与跳转入口',
     prFollowPrompt: '使用 PR 技能跟进 {url}（后台轮次）。先阅读 {dir}/SKILL.md 并按第 5 节执行。PR 卡片：{cardId}。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。',
@@ -687,6 +688,7 @@ var MESSAGES = {
     prFollowModelTaskShort: "Uses this task's current model",
     prAutoMergeFailed: 'Could not save the auto-merge policy. Try again later.',
     prAutoMergeActorUnknown: 'Could not verify your GitHub account or merge eligibility; auto-merge was not enabled.',
+    prAutoMergeReconfirm: 'GitHub account changed or could not be verified to match; auto-merge was not enabled (normal follow-up remains active). Re-confirm with the current account.',
     prAutoMergeNeedsFollow: 'Start and verify PR background follow-up before enabling auto-merge.',
     prTodoDecoupleFollow: 'Hand off follow-up for {url} to a dedicated PR task (to avoid serial queue blocking): call cindy_helper send_to_session (use_worktree: true, title "{title}") to set up and verify background follow-up per section 4 of the pr Skill, then refresh this source card so it displays the read-only status and task link',
     prFollowPrompt: 'Follow {url} with the PR Skill (background round). Read {dir}/SKILL.md and follow section 5. PR card: {cardId}. Respect the user’s instructions in this task and keep replies and notifications in this task’s language.',
@@ -1024,6 +1026,7 @@ var MESSAGES = {
     prFollowModelTaskShort: 'このタスクの現在のモデルを使用',
     prAutoMergeFailed: '自動マージ設定を保存できませんでした。しばらくしてから再試行してください',
     prAutoMergeActorUnknown: 'GitHub アカウントまたはマージ権限を確認できないため、自動マージを有効にしませんでした',
+    prAutoMergeReconfirm: 'GitHub アカウントが変更されたか一致を確認できないため、自動マージを有効にしませんでした（通常のフォローは継続します）。現在のアカウントで再確認してください',
     prAutoMergeNeedsFollow: '先に PR のバックグラウンドフォローを開始・確認してから自動マージを有効にしてください',
     prTodoDecoupleFollow: '{url} のフォローを専用タスクへ引き継ぐ（現在のセッションとの直列詰まりを防ぐため）：cindy_helper の send_to_session（use_worktree: true、タイトル「{title}」）で pr スキル第 4 節に沿ってフォローを作成・確認し、完了後にこの元カードを更新して読み取り専用リンクを表示する',
     prFollowPrompt: 'PR スキルで {url} をフォローします（バックグラウンドラウンド）。{dir}/SKILL.md を読み、セクション 5 に従って実行してください。PR カード：{cardId}。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。',
@@ -1361,6 +1364,7 @@ var MESSAGES = {
     prFollowModelTaskShort: '현재 작업의 모델 사용',
     prAutoMergeFailed: '자동 병합 정책을 저장하지 못했습니다. 잠시 후 다시 시도하세요',
     prAutoMergeActorUnknown: '현재 GitHub 계정이나 병합 권한을 확인할 수 없어 자동 병합을 켜지 않았습니다',
+    prAutoMergeReconfirm: 'GitHub 계정이 변경되었거나 일치를 확인할 수 없어 자동 병합을 켜지 않았습니다(일반 추적은 유지됩니다). 현재 계정으로 다시 확인하세요',
     prAutoMergeNeedsFollow: 'PR 백그라운드 추적을 시작하고 확인한 후 자동 병합을 켜세요',
     prTodoDecoupleFollow: '{url} 팔로우를 전용 PR 작업으로 인계하세요(현재 작업의 직렬 대기열 차단 방지): cindy_helper send_to_session(use_worktree: true, 제목 "{title}")으로 pr 스킬 4절에 따라 팔로우를 설정·확인한 뒤 이 원본 카드를 새로 고쳐 읽기 전용 상태와 작업 링크를 표시하세요',
     prFollowPrompt: 'PR 스킬로 {url} 을(를) 추적합니다(백그라운드 라운드). {dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. PR 카드: {cardId}. 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.',
@@ -9388,33 +9392,55 @@ async function prCardTool(args, callId, fromLegacyStop) {
     }
   }
   if (card.stage !== 'open') card.followNotice = null;
-  // 发布前选择开启自动合并时，验证跟进已启动并经实时策略核验后再写入授权。
+  // 发布前选择开启自动合并时，验证跟进已启动、当前 GitHub 账号与确认时一致，并经实时策略核验后再写入授权。
   if (card.pr && card.overrides && card.overrides.autoMerge && hasCardScheduler()) {
     var pendingAm = card.overrides.autoMerge;
     if (pendingAm.pendingPublish === true && pendingAm.enabled === true &&
-        status && !status.err && !status.authStale && status.pr && needsFreshPublishPolicy &&
-        authCacheGen === status.authGen &&
-        card.stage === 'open' && !card.pr.draft && (card.pr.mergeEligible === true || card.pr.merge) && card.pr.base) {
-      if (await verifiedAutoMergeFollow(card) && authCacheGen === status.authGen) {
-        var promoteActor = card.pr && card.pr.mergeActorLogin;
-        if (!promoteActor) {
-          var promoteFallback = await fetchViewerLoginWithGen().catch(function () { return null; });
-          if (promoteFallback && authCacheGen === promoteFallback.authGen) promoteActor = promoteFallback.login;
+        status && !status.err && status.pr && needsFreshPublishPolicy &&
+        card.stage === 'open' && !card.pr.draft) {
+      var pendingActor = prNormalizeActor(pendingAm.actor);
+      var liveMergeActor = prNormalizeActor(card.pr && card.pr.mergeActorLogin);
+      var rejectPendingAutoMerge = function () {
+        delete card.autoMerge;
+        if (card.overrides) {
+          delete card.overrides.autoMerge;
+          cleanPrCardOverrides(card);
         }
-        if (promoteActor && authCacheGen === status.authGen) {
-          var promoteAuthAt = Number(pendingAm.authorizedAt) || Date.now();
-          var promoteMethod = card.pr.merge && card.pr.merge.method && card.pr.merge.method !== 'merge_queue' ? card.pr.merge.method : undefined;
-          var promoteRes = await syncCardAutoMergePolicy({
-            op: 'set-pr', repo: card.repo, number: card.pr.number, actor: promoteActor, base: card.pr.base,
-            ...(promoteMethod ? { method: promoteMethod } : {}), authorizedAt: promoteAuthAt,
-          });
-          if (promoteRes.ok) {
-            var promotedEntry = {
-              enabled: true, readyAction: 'merge', actor: promoteActor, base: card.pr.base, repo: card.repo.toLowerCase(),
+        var reconfirmMsg = t('prAutoMergeReconfirm');
+        if (!card.note) card.note = reconfirmMsg;
+        else if (!notes.includes(reconfirmMsg)) notes.push(reconfirmMsg);
+      };
+      if (status.authStale || authCacheGen !== status.authGen || !pendingActor ||
+          (liveMergeActor && liveMergeActor !== pendingActor)) {
+        rejectPendingAutoMerge();
+      } else if (await verifiedAutoMergeFollow(card)) {
+        if (authCacheGen !== status.authGen) {
+          rejectPendingAutoMerge();
+        } else {
+          var promoteActor = liveMergeActor;
+          if (!promoteActor) {
+            var promoteFallback = await fetchViewerLoginWithGen().catch(function () { return null; });
+            if (promoteFallback && authCacheGen === promoteFallback.authGen) {
+              promoteActor = prNormalizeActor(promoteFallback.login);
+            }
+          }
+          if (!promoteActor || authCacheGen !== status.authGen || promoteActor !== pendingActor) {
+            rejectPendingAutoMerge();
+          } else if ((card.pr.mergeEligible === true || card.pr.merge) && card.pr.base) {
+            var promoteAuthAt = Number(pendingAm.authorizedAt) || Date.now();
+            var promoteMethod = card.pr.merge && card.pr.merge.method && card.pr.merge.method !== 'merge_queue' ? card.pr.merge.method : undefined;
+            var promoteRes = await syncCardAutoMergePolicy({
+              op: 'set-pr', repo: card.repo, number: card.pr.number, actor: promoteActor, base: card.pr.base,
               ...(promoteMethod ? { method: promoteMethod } : {}), authorizedAt: promoteAuthAt,
-            };
-            card.autoMerge = promotedEntry;
-            card.overrides.autoMerge = Object.assign({}, promotedEntry);
+            });
+            if (promoteRes.ok) {
+              var promotedEntry = {
+                enabled: true, readyAction: 'merge', actor: promoteActor, base: card.pr.base, repo: card.repo.toLowerCase(),
+                ...(promoteMethod ? { method: promoteMethod } : {}), authorizedAt: promoteAuthAt,
+              };
+              card.autoMerge = promotedEntry;
+              card.overrides.autoMerge = Object.assign({}, promotedEntry);
+            }
           }
         }
       }
