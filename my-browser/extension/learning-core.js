@@ -310,6 +310,30 @@
     const actual=dominantScript(cues);
     return !expected.length||!actual||expected.includes(actual);
   }
+  // Conservative check for whether webpage text is already written in the target language.
+  // Only skips unambiguous-script targets so sibling Latin/Cyrillic/Arabic languages are never
+  // falsely skipped; sibling languages still rely on the model prompt and equality check.
+  function textMatchesTarget(text,target,pageLang='') {
+    if(typeof text!=='string'||typeof target!=='string'||target.startsWith('custom:'))return false;
+    const targetLower=target.toLowerCase(),targetBase=targetLower.split(/[-_]/)[0];
+    const pageLower=String(pageLang||'').toLowerCase(),pageBase=pageLower.split(/[-_]/)[0];
+    const counts={};let total=0;
+    for(const [name,re] of SCRIPTS){const n=(text.match(re)||[]).length;counts[name]=n;total+=n;}
+    if(total<2)return false;
+    if(targetBase==='zh'){
+      // Keep Japanese pages (kanji headings lack kana) and explicit Simplified/Traditional conversion translatable.
+      if(pageBase==='ja')return false;
+      if(targetLower==='zh-cn'&&/^zh[-_](?:tw|hk|mo|hant)\b/.test(pageLower))return false;
+      if(targetLower==='zh-tw'&&/^zh[-_](?:cn|sg|hans)\b/.test(pageLower))return false;
+      const han=counts.han||0,other=total-han;
+      return !counts.kana&&!counts.hangul&&han>=2&&han*2>other;
+    }
+    if(targetBase==='ja'){const jp=(counts.kana||0)+(counts.han||0);return (counts.kana||0)>=2&&jp*2>(total-jp);}
+    if(targetBase==='ko'){const ko=counts.hangul||0;return ko>=2&&ko*2>(total-ko);}
+    const single={th:'thai',el:'greek',pa:'gurmukhi',ta:'tamil',te:'telugu',ml:'malayalam'}[targetBase];
+    if(single){if(pageBase&&pageBase!==targetBase)return false;const n=counts[single]||0;return n>=3&&n>(total-n);}
+    return false;
+  }
   function subtitleDocument(cues) {
     const paragraphs=[];let text=[],translation=[];
     const flush=()=>{if(text.length)paragraphs.push({text:joinWords(text.map(text=>({text}))),translation:joinWords(translation.map(text=>({text})))});text=[];translation=[];};
@@ -360,7 +384,7 @@
     return {...entry,interval:days,due:now+(days?days*86400000:600000),reviews:(entry.reviews||0)+1,updated:now};
   }
   function uuid(){if(globalThis.crypto.randomUUID)return globalThis.crypto.randomUUID();const bytes=globalThis.crypto.getRandomValues(new Uint8Array(16));bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;return Array.from(bytes,(v,i)=>([4,6,8,10].includes(i)?'-':'')+v.toString(16).padStart(2,'0')).join('');}
-  const api={pickCaptionTrack,captionsMatchLanguage,youtubeCaptionTrack,youtubeTranslationLanguage,backgroundSubtitleChunk,sameLanguage,learningTiming,progressTextMax,learningRequestTimeout,uuid,languages,commonLanguages,validTarget,languageName,validate,parseSubtitles,exportSubtitles,schedule,source,joinWords,youtubeSubtitles,subtitleWords,subtitleChunks,subtitleSegments,splitSubtitleChunk,cleanSubtitleText,subtitleTurns,alignSubtitleTurn,subtitleDocument,subtitleBuffer,pendingSubtitleChunks,subtitlePreparation};
+  const api={pickCaptionTrack,captionsMatchLanguage,textMatchesTarget,youtubeCaptionTrack,youtubeTranslationLanguage,backgroundSubtitleChunk,sameLanguage,learningTiming,progressTextMax,learningRequestTimeout,uuid,languages,commonLanguages,validTarget,languageName,validate,parseSubtitles,exportSubtitles,schedule,source,joinWords,youtubeSubtitles,subtitleWords,subtitleChunks,subtitleSegments,splitSubtitleChunk,cleanSubtitleText,subtitleTurns,alignSubtitleTurn,subtitleDocument,subtitleBuffer,pendingSubtitleChunks,subtitlePreparation};
   if(typeof module==='object'&&module.exports)module.exports=api;
   root.CindyLearning=api;
 })(globalThis);

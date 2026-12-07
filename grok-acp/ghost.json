@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 3,
+  "id": "grok-acp",
+  "name": "Grok Harness",
+  "description": "Run Cindy tasks with the official Grok CLI installed on this computer using your Cindy model providers.",
+  "version": "0.2.0",
+  "releaseNotes": "Automatically installs and updates the official Grok CLI from x.ai/cli (with GCS fallback, integrity checks, and live progress/logs in settings), and declares static hostModelRouting so pure harnesses stay out of Settings → Model Providers.",
+  "minCindyVersion": "0.1.143",
+  "icon": "icon.png",
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "entry": "main.js",
+  "launch": "resident",
+  "settingsHtml": "settings.html",
+  "node": {
+    "entry": "worker.js",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "on-demand",
+    "idleTimeoutSeconds": 30,
+    "entries": [
+      "grok-acp.js"
+    ]
+  },
+  "harnesses": [
+    {
+      "id": "grok",
+      "name": "Grok Harness",
+      "description": "Runs tasks with the official Grok CLI installed on this computer using your Cindy model providers.",
+      "protocol": "acp",
+      "entry": "grok-acp.js",
+      "hostModelRouting": {
+        "protocols": [
+          "openai-responses"
+        ]
+      },
+      "locales": {
+        "zh-CN": {
+          "name": "Grok Harness",
+          "description": "使用本机安装的官方 Grok CLI 与 Cindy 模型供应商运行任务。"
+        },
+        "ja": {
+          "name": "Grok Harness",
+          "description": "このコンピューターにインストールされた公式 Grok CLI と Cindy のモデルプロバイダーでタスクを実行します。"
+        },
+        "ko": {
+          "name": "Grok Harness",
+          "description": "이 컴퓨터에 설치된 공식 Grok CLI와 Cindy 모델 공급자로 작업을 실행합니다."
+        }
+      }
+    }
+  ],
+  "author": "Cindy",
+  "whenToUse": "Use when running Cindy tasks with the local Grok CLI harness paired with Cindy model providers."
+}

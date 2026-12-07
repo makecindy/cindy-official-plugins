@@ -6,8 +6,10 @@ const text = {
     orCustom:'Need another model? Ask Cindy to create it.',needXcode:'Needs full Xcode with an iOS runtime installed before a device can be created.',
     moreTitle:'What the live view can do',moreViewer:'Both platforms share touch, keyboard, rotation, shake and screenshots. Android adds Back. iOS advanced tools also offer location, motion, remote notification injection (may trigger app behavior), network, camera and recording; map search contacts OpenStreetMap. Use tools for Android state and logs. Copy/paste replaces the clipboard. Switching only selects a device. Devices and Apps keep running; nothing starts or transfers automatically. Start a stopped device explicitly.',
     moreStop:'Stop devices here before disabling the plugin. Closing the live view does not stop a device.',
-    checking:'Checking devices…',paused:'Starting simulators is disabled. AI cannot start a device.',running:(n)=>`${n} running`,stopped:'All devices are off.',working:'Working…',saved:'Saved.',failed:'Could not confirm. Refresh to see the actual state.',busy:'Another operation is running. Try again in a moment.',disabled:'Simulators are off. Turn them on above first.',timeout:'No response from the simulator service. Reopen this page.',partial:'Shutdown is not fully confirmed. Refresh the device status before continuing.',settingsUnreadable:'Settings cannot be read. Starting is blocked; stopping still works. Restore the settings file and refresh.',readFailed:'Could not read device status.',shutdownDone:'Device stopped.',previewNeedsSession:'Open a conversation first, then open the live view from there. Stopping still works here.',previewFailed:'The live view did not open. Refresh and try again.'},
+    checking:'Checking devices…',paused:'Starting simulators is disabled. AI cannot start a device.',running:(n)=>`${n} running`,stopped:'All devices are off.',working:'Working…',saved:'Saved.',failed:'Could not confirm. Refresh to see the actual state.',busy:'Another operation is running. Try again in a moment.',disabled:'Simulators are off. Turn them on above first.',timeout:'No response from the simulator service. Reopen this page.',partial:'Shutdown is not fully confirmed. Refresh the device status before continuing.',settingsUnreadable:'Settings cannot be read. Starting is blocked; stopping still works. Restore the settings file and refresh.',readFailed:'Could not read device status.',shutdownDone:'Device stopped.',previewNeedsSession:'Open a conversation first, then open the live view from there. Stopping still works here.',previewFailed:'The live view did not open. Refresh and try again.',
+    gpu:'Android graphics',gpuHint:'Auto prefers the computer GPU and falls back to software. Host forces the computer GPU; software always renders on the CPU and is slower.',gpuAuto:'Auto (recommended)',gpuHost:'Computer GPU',gpuSoftware:'Software (CPU)'},
   'zh-CN':{allow:'允许运行模拟器',allowHint:'关闭后会关掉所有设备，AI 也不能再启动。',idle:'闲置后自动关闭',idleHint:'画面开着、或有工具和脚本在操作时不会关闭。关闭时 App 退出，数据保留。',m15:'15 分钟后',m30:'30 分钟后',m60:'1 小时后',manual:'仅手动',
+    gpu:'安卓图形渲染',gpuHint:'自动会优先使用电脑 GPU，失败时回退软件渲染。也可以强制使用电脑 GPU，或始终用 CPU 软件渲染（较慢）。',gpuAuto:'自动（推荐）',gpuHost:'电脑 GPU',gpuSoftware:'软件（CPU）',
     devices:'设备',add:'添加设备',stopAll:'全部关闭',refresh:'刷新',boot:'启动',shutdown:'关闭',viewer:'打开画面',booted:'运行中',off:'已关闭',busyState:'处理中…',
     emptyTitle:'还没有模拟器',emptyBody:'创建一台，就能在这里运行和测试 iOS 和安卓 App。',createFirst:'创建设备',creating:'正在创建…',created:'已创建。需要时再启动它。',
     orCustom:'想要别的机型？直接让 Cindy 创建。',needXcode:'需要先安装完整的 Xcode 和一个 iOS 运行时，才能创建设备。',
@@ -45,8 +47,8 @@ function h(tag,attrs={},children=[]){const n=document.createElement(tag);for(con
 function render(){
   if(!state)return;
   const locked=busy||reading,enabled=state.settings.enabled&&!state.settingsError;
-  if(!busy){$('enabled').checked=state.settings.enabled;$('idle').value=String(state.settings.idleMinutes);}
-  $('enabled').disabled=locked||!!state.settingsError;$('idle').disabled=locked||!!state.settingsError;
+  if(!busy){$('enabled').checked=state.settings.enabled;$('idle').value=String(state.settings.idleMinutes);$('gpu').value=state.settings.androidGpuMode||'auto';}
+  $('enabled').disabled=locked||!!state.settingsError;$('idle').disabled=locked||!!state.settingsError;$('gpu').disabled=locked||!!state.settingsError;
   const running=state.devices.filter(d=>d.state!=='Shutdown').length;
   $('stop-all').hidden=!running;$('stop-all').disabled=locked;
   $('add').hidden=!state.devices.length;$('add').disabled=locked||!enabled;
@@ -76,7 +78,7 @@ async function refresh(){
 async function perform(action,params={}){
   if(busy)return;busy=true;render();message(T.working);
   if(action==='boot')params={...params,...globalThis.CindySimPages.memoryArgs(state?.devices?.find(d=>d.udid===params.udid))};
-  try{const result=await rpc(action,params);if(result.settings&&result.devices)state=result;if(!result.ok)throw Error(errorText(result));if(action==='boot')M.showMemoryNotice(result,document.documentElement.lang,params.memoryMode,state?.devices?.find(d=>d.udid===params.udid)?.name);message(action==='shutdown'||action==='stopAll'?T.shutdownDone:action==='create'?T.created:T.saved);}
+  try{const result=await rpc(action,params);if(result.settings&&result.devices)state=result;if(result.settings&&!result.devices)state={...state,settings:result.settings};if(!result.ok)throw Error(errorText(result));if(action==='boot')M.showMemoryNotice(result,document.documentElement.lang,params.memoryMode,state?.devices?.find(d=>d.udid===params.udid)?.name);message(action==='shutdown'||action==='stopAll'?T.shutdownDone:action==='create'?T.created:T.saved);}
   catch(e){message(e.message,true);}
   finally{busy=false;await refresh();render();}
 }
@@ -90,6 +92,7 @@ async function createDefault(){
 }
 $('enabled').onchange=()=>perform('save',{enabled:$('enabled').checked,idleMinutes:Number($('idle').value)});
 $('idle').onchange=()=>perform('save',{enabled:$('enabled').checked,idleMinutes:Number($('idle').value)});
+$('gpu').onchange=()=>perform('gpu',{mode:$('gpu').value});
 $('stop-all').onclick=()=>perform('stopAll');$('refresh').onclick=refresh;$('add').onclick=createDefault;
 $('android-setup').onclick=()=>globalThis.CindySimPages.setupAndroid(document.documentElement.lang);
 (async()=>{

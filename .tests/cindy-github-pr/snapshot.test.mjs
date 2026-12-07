@@ -87,6 +87,37 @@ exit 1
   };
 }
 
+test('outdated unresolved threads are cleanup hints, never verdict blockers', t => {
+  const run = fixture(t);
+  const thread = (id, isOutdated, isResolved, comments = []) => ({
+    id, isOutdated, isResolved, path: 'example.js', comments: { nodes: comments },
+  });
+  const abandoned = thread('outdated', true, false, [
+    { id: 'review', author: { login: 'bot', __typename: 'Bot' } },
+    { id: 'fix', author: { login: 'contributor', __typename: 'User' }, url: 'https://github.com/example/repo/pull/54#discussion_r1' },
+  ]);
+  for (const mergeStateStatus of ['BLOCKED', 'CLEAN']) {
+    const pr = { mergeStateStatus, reviewDecision: 'APPROVED', timelineItems: { nodes: [] } };
+    const baseline = run(pr);
+    const result = run({ ...pr, reviewThreads: { nodes: [abandoned, thread('closed', true, true)] } });
+    assert.equal(result.verdict, mergeStateStatus === 'BLOCKED' ? 'BLOCKED_HUMAN' : 'READY');
+    assert.equal(result.verdict, baseline.verdict);
+    assert.deepEqual(result.blockers, baseline.blockers);
+    assert.equal(result.reviewThreads.unresolvedCount, 0);
+    assert.equal(result.reviewThreads.outdatedUnresolvedCount, 1);
+    assert.deepEqual(result.cleanup.outdatedUnresolvedThreads, [
+      { id: 'outdated', path: 'example.js', lastAuthor: 'contributor', lastAuthorIsBot: false,
+        url: 'https://github.com/example/repo/pull/54#discussion_r1' },
+    ]);
+    assert.deepEqual(baseline.cleanup.outdatedUnresolvedThreads, []);
+  }
+  const active = run({ mergeStateStatus: 'BLOCKED', timelineItems: { nodes: [] },
+    reviewThreads: { nodes: [abandoned, thread('active', false, false)] } });
+  assert.equal(active.verdict, 'NEEDS_WORK');
+  assert.ok(active.blockers.includes('unresolved_review_threads'));
+  assert.deepEqual(active.cleanup.outdatedUnresolvedThreads.map(t => t.id), ['outdated']);
+});
+
 test('base movement uses the live ref in both probe and full snapshot despite a stale REST base', t => {
   const run = fixture(t);
   const pr = (base) => ({ timelineItems: { nodes: [] }, baseRef: base ? { target: { oid: base } } : null });
@@ -369,11 +400,51 @@ test('checks keep only the latest run per name, carry required flags, and the pr
   assert.equal(snap.checksSummary.failed, 1, 'the re-run replaced the cancelled verify');
 
   const probe = run({
-    isDraft: false, mergeable: 'MERGEABLE', comments: { totalCount: 2, nodes: [{ updatedAt: 'c2' }] },
-    reviews: { totalCount: 0, nodes: [] }, reviewThreads: { totalCount: 1 }, baseRef: { target: { oid: 'base-sha' } },
+    isDraft: false, mergeable: 'MERGEABLE', updatedAt: 'u1',
+    comments: { totalCount: 2, nodes: [{ updatedAt: 'c2' }] },
+    reviews: { totalCount: 0, nodes: [] }, reviewThreads: { totalCount: 1 },
+    reviewRequests: { totalCount: 1 },
+    baseRef: { target: { oid: 'base-sha' } },
     commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { checkRunCountsByState: [{ state: 'SUCCESS', count: 3 }, { state: 'QUEUED', count: 0 }] } } } }] },
   }, 'ahead', { args: ['--probe'] });
-  assert.deepEqual(probe, { status: 'OPEN false MERGEABLE head-sha  SUCCESS:3 ', remarks: '2 c2 0  1 0', base: 'base-sha' });
+  assert.deepEqual(probe, { status: 'OPEN false MERGEABLE head-sha  SUCCESS:3 ', remarks: '2 c2 0  1 0 u1 1', base: 'base-sha' });
+});
+
+test('snapshot preserves review updatedAt, extracts requestedReviewerBots, and probe detects updatedAt/reviewRequest changes', t => {
+  const run = fixture(t);
+  const pr = {
+    updatedAt: '2026-10-17T10:10:00Z',
+    reviews: {
+      totalCount: 1,
+      nodes: [{
+        id: 'R1',
+        author: { login: 'alice', __typename: 'User' },
+        state: 'COMMENTED',
+        body: 'Edited review body',
+        submittedAt: '2026-10-17T10:00:00Z',
+        updatedAt: '2026-10-17T10:05:00Z',
+        url: 'https://gh/R1',
+        commit: { oid: 'head-sha' },
+      }],
+    },
+    reviewRequests: {
+      totalCount: 3,
+      nodes: [
+        { requestedReviewer: { __typename: 'Bot', login: 'copilot-pull-request-reviewer' } },
+        { requestedReviewer: { __typename: 'User', login: 'coderabbitai[bot]' } },
+        { requestedReviewer: { __typename: 'User', login: 'bob' } },
+      ],
+    },
+    timelineItems: { nodes: [] },
+  };
+  const snap = run(pr, 'ahead', { rollup: [] });
+  assert.equal(snap.reviews[0].updatedAt, '2026-10-17T10:05:00Z');
+  assert.deepEqual(snap.requestedReviewerBots, ['coderabbitai', 'copilot-pull-request-reviewer']);
+  const p1 = run(pr, 'ahead', { args: ['--probe'] });
+  const p2 = run({ ...pr, updatedAt: '2026-10-17T10:12:00Z' }, 'ahead', { args: ['--probe'] });
+  const p3 = run({ ...pr, reviewRequests: { totalCount: 2, nodes: [] } }, 'ahead', { args: ['--probe'] });
+  assert.notEqual(p1.remarks, p2.remarks, 'editing an earlier comment or thread bumps PR updatedAt in probe');
+  assert.notEqual(p1.remarks, p3.remarks, 'changing reviewRequests bumps probe');
 });
 
 test('required inventory: missing checks wait, rules change, unknown stays unknown', t => {

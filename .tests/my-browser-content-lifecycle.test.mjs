@@ -391,3 +391,63 @@ test('tab titles mark ownership by default and restore on takeover or extension 
     await page.close();
   }
 });
+
+test('activity badge links to the active task without leaking clicks or triggering takeover',{
+  skip:!process.env.PLAYWRIGHT_CORE,timeout:30000,
+},async t=>{
+  const {createRequire}=await import('node:module');
+  const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE);
+  const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH});
+  t.after(()=>browser.close());
+  for(const [colorScheme,locale] of [['light','zh-CN'],['dark','en']]){
+    const page=await browser.newPage({colorScheme,viewport:{width:1280,height:720}});
+    await page.route('https://example.test/**',route=>route.fulfill({contentType:'text/html',body:'<title>Original</title><button id="top-bar" style="position:fixed;top:0;left:0;width:100%;height:48px">Top bar</button>'}));
+    await page.goto('https://example.test/');
+    await page.evaluate(loc=>{
+      globalThis.sent=[];
+      globalThis.topBarEvents=0;
+      document.getElementById('top-bar').addEventListener('click',()=>{globalThis.topBarEvents++;});
+      document.getElementById('top-bar').addEventListener('pointerdown',()=>{globalThis.topBarEvents++;});
+      globalThis.browser={runtime:{id:'fixture',getURL:()=>'',onMessage:{addListener(fn){globalThis.command=fn;},removeListener(){}},
+        async sendMessage(m){sent.push(m);return m.type==='cindy-learning'?{ok:true,locale:loc,features:[]}:{ok:true,opened:false};}},
+        storage:{local:{async get(){return {cindyReadingPreferences:{autoVideo:false}};}},onChanged:{addListener(){},removeListener(){}}}};
+    },locale);
+    for(const name of ['brand-icon','learning-core','subtitle-playback','ui','reading-ui','content'])
+      await page.addScriptTag({path:new URL('../my-browser/extension/'+name+'.js',import.meta.url).pathname});
+
+    // Without task:true (older Cindy host), clicks pass right through to the underlying page.
+    await page.evaluate(()=>new Promise(resolve=>command({type:'cindy-agent-mark',ms:20000},{id:'fixture'},resolve)));
+    await page.mouse.click(640,22);
+    assert.equal(await page.evaluate(()=>globalThis.topBarEvents>0),true,'non-task badge lets clicks reach the page');
+    assert.equal(await page.evaluate(()=>sent.some(m=>m.type==='cindy-open-agent-task')),false);
+
+    // With opened:true + task:true, clicking the badge asks to open the task without leaking to the page or taking over.
+    await page.evaluate(()=>{globalThis.topBarEvents=0;});
+    await page.evaluate(()=>new Promise(resolve=>command({type:'cindy-agent-mark',opened:true},{id:'fixture'},resolve)));
+    await page.evaluate(()=>new Promise(resolve=>command({type:'cindy-agent-mark',ms:20000,task:true},{id:'fixture'},resolve)));
+    assert.equal(await page.title(),'[Cindy] Original');
+
+    // Untrusted synthetic clicks on the host element must not open a task.
+    await page.evaluate(()=>{document.querySelector('[data-cindy-agent-mark]')?.dispatchEvent(new MouseEvent('click',{bubbles:true}));});
+    assert.equal(await page.evaluate(()=>sent.some(m=>m.type==='cindy-open-agent-task')),false);
+
+    // Real click on the pill sends cindy-open-agent-task, keeps [Cindy] title, and does not hit #top-bar.
+    await page.mouse.click(640,22);
+    await page.waitForFunction(()=>sent.filter(m=>m.type==='cindy-open-agent-task').length===1);
+    assert.equal(await page.evaluate(()=>globalThis.topBarEvents),0,'badge click never leaks to page controls behind it');
+    assert.equal(await page.evaluate(()=>sent.some(m=>m.type==='cindy-user-took-over')),false,'badge click never marks tab as user-claimed');
+    assert.equal(await page.title(),'[Cindy] Original');
+
+    // Coordinate hit-testing skips the Cindy mark host and reaches #top-bar underneath.
+    const hitId=await page.evaluate(()=>{
+      const node=document.elementsFromPoint(640,22).find(n=>!n.hasAttribute('data-cindy-agent-mark')&&!n.hasAttribute('data-cindy-agent-tab'));
+      return node?.id||null;
+    });
+    assert.equal(hitId,'top-bar');
+
+    // Clearing the mark removes the host after fade-out.
+    await page.evaluate(()=>new Promise(resolve=>command({type:'cindy-agent-mark',clear:true},{id:'fixture'},resolve)));
+    await page.waitForFunction(()=>!document.querySelector('[data-cindy-agent-mark]'));
+    await page.close();
+  }
+});

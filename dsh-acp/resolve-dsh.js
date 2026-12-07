@@ -4,16 +4,22 @@
  * Locate and launch the DeepSeek Harness CLI (`dsh`) installed on this computer.
  *
  * Shared by worker.js (availability detection) and dsh-acp.js (the ACP entry), so
- * both always agree on which executable is used: the first match in a fixed,
- * documented search order.
+ * both always agree on which executable is used. Order:
+ *   1. the dsh the user chose in the plugin settings (dsh-path.json, see chooseDsh);
+ *   2. the copy installed from the official source by the settings page (managedDsh);
+ *   3. the first match in a fixed, documented list of directories (candidateDirs).
+ * A chosen dsh that stops working is reported as such; it never silently falls back.
  *
- * Safety: the executable path comes only from the file system, every argument is a
- * constant from this package (checked against SAFE_ARG), and a shell is used only
- * where Windows requires it for `.cmd` / `.bat` shims.
+ * Safety: the executable path comes only from the file system or from the user's own
+ * entry in the settings page (checked to be an existing executable named dsh that
+ * answers `--version`), every argument is a constant from this package (checked
+ * against SAFE_ARG), and a shell is used only where Windows requires it for
+ * `.cmd` / `.bat` shims.
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 
 const INSTALL_COMMAND = 'npm i -g @deepseek-ai/dsh';
@@ -22,6 +28,11 @@ const MAX_CAPTURE_BYTES = 64 * 1024;
 const SAFE_ARG = /^[A-Za-z0-9._=-]+$/;
 const WINDOWS_EXTENSIONS = ['.exe', '.cmd', '.bat'];
 const MAX_NVM_VERSIONS = 16;
+const MAX_NODE_FALLBACKS = 4;
+/** Where the settings page keeps the user's choice, next to the official install's `cli` folder. */
+const CHOSEN_FILE = 'dsh-path.json';
+const MAX_CHOSEN_PATH = 1024;
+const MAX_CHOSEN_FILE_BYTES = 16 * 1024;
 
 const MESSAGES = Object.freeze({
   'not-installed': Object.freeze({
@@ -32,11 +43,19 @@ const MESSAGES = Object.freeze({
     'zh-CN': '找到了 DeepSeek Harness，但无法运行。请确认已安装 Node.js 24.9 或更高版本，然后重新安装：npm i -g @deepseek-ai/dsh',
     en: 'DeepSeek Harness was found but could not run. Make sure Node.js 24.9 or later is installed, then reinstall: npm i -g @deepseek-ai/dsh',
   }),
+  // Published with reason 'not-runnable': the dsh chosen in the settings page stopped working.
+  'chosen-unavailable': Object.freeze({
+    'zh-CN': '你在插件设置里指定的 DeepSeek Harness（dsh）现在无法使用。请在设置里重新指定，或恢复自动查找。',
+    en: 'The DeepSeek Harness (dsh) you chose in the plugin settings can’t be used right now. Choose it again in the settings, or switch back to finding it automatically.',
+    ja: 'プラグイン設定で指定した DeepSeek Harness（dsh）を現在使用できません。設定で指定し直すか、自動検出に戻してください。',
+    ko: '플러그인 설정에서 지정한 DeepSeek Harness(dsh)를 지금 사용할 수 없습니다. 설정에서 다시 지정하거나 자동 검색으로 되돌리세요.',
+  }),
 });
 
-/** Only zh-CN has its own text; every other host language uses English. */
-function pickLocale(locale) {
-  return locale === 'zh-CN' ? 'zh-CN' : 'en';
+/** zh-CN has its own text everywhere; ja / ko where a message provides them; English otherwise. */
+function pickLocale(locale, messages) {
+  if (locale === 'zh-CN') return 'zh-CN';
+  return messages && (locale === 'ja' || locale === 'ko') && typeof messages[locale] === 'string' ? locale : 'en';
 }
 
 function context(options) {
@@ -148,7 +167,7 @@ function nvmBinDirs(ctx, home) {
 }
 
 /** Well-known global-install locations that a GUI-launched Cindy may not have on PATH. */
-function extraDirs(ctx) {
+function classicDirs(ctx) {
   const home = homeDir(ctx);
   const dirs = [];
   const prefix = npmPrefixFromRc(ctx, home);
@@ -176,6 +195,97 @@ function extraDirs(ctx) {
     dirs.push(ctx.p.join(home, '.bun', 'bin'));
   }
   return dirs;
+}
+
+/** Folders named for a Node.js version (`v24.9.0` or `24.9.0`) in `parent`, newest first, plus `tail`. */
+function versionDirs(ctx, parent, tail) {
+  if (!parent) return [];
+  let names;
+  try {
+    names = fs.readdirSync(parent).filter((name) => /^v?\d+\.\d+\.\d+$/.test(name));
+  } catch {
+    return [];
+  }
+  return names
+    .sort(compareVersionNamesDesc)
+    .slice(0, MAX_NVM_VERSIONS)
+    .map((name) => ctx.p.join(parent, name, ...tail));
+}
+
+/** An absolute directory from the environment (Cindy may have been started from a terminal). */
+function envDir(ctx, name) {
+  const value = envGet(ctx.env, name, ctx.win);
+  return value && ctx.p.isAbsolute(value.trim()) ? value.trim() : undefined;
+}
+
+/**
+ * Where Node.js version managers, and npm settings normally made in shell start-up files, put
+ * npm's global executables (npm puts them beside the `node` that runs it: <prefix>/bin on POSIX,
+ * <prefix> itself on Windows). A GUI-launched Cindy never reads those start-up files, so dsh
+ * installed this way was not found before. Searched after every older location, so a dsh that
+ * was found before is still the one used. Layouts, from each project's own source and docs:
+ *   npm:   NPM_CONFIG_PREFIX (any case) → <prefix>/bin
+ *   fnm:   FNM_DIR, <data>/fnm, ~/.fnm, ~/Library/Application Support/fnm (macOS, fnm ≤ 1.36)
+ *          → aliases/default, node-versions/v<version>/installation (+ /bin on POSIX)
+ *          <data> = XDG_DATA_HOME or ~/.local/share (macOS too since fnm 1.37), %APPDATA% on Windows
+ *   mise:  MISE_INSTALLS_DIR, else (MISE_DATA_DIR, else XDG_DATA_HOME/mise, ~/.local/share/mise,
+ *          %LOCALAPPDATA%\mise)/installs → node/global, node/<version> (+ /bin on POSIX)
+ *   asdf:  ASDF_DATA_DIR, else ~/.asdf → installs/nodejs/<version>/bin (no Windows release)
+ *   n:     N_PREFIX, else ~/n (n-install's default) → bin
+ *   Volta: VOLTA_HOME/bin · pnpm: PNPM_HOME and <pnpm home>/bin (pnpm 11+) · Bun: BUN_INSTALL_BIN,
+ *          BUN_INSTALL/bin · nvm-windows: NVM_SYMLINK (C:\nvm4w\nodejs, or Program Files\nodejs
+ *          before 1.2), NVM_HOME\v<version>
+ * Version-manager shims are not searched: asdf 0.16+ shims need `asdf` on PATH, which Cindy
+ * started from the GUI does not have, and every shim points into the install folders above.
+ */
+function versionManagerDirs(ctx) {
+  const home = homeDir(ctx);
+  const j = (...parts) => (parts.every(Boolean) ? ctx.p.join(...parts) : undefined);
+  const bin = (dir) => (!dir ? undefined : ctx.win ? dir : ctx.p.join(dir, 'bin'));
+  const nodeTail = ctx.win ? [] : ['bin'];
+  const dirs = [];
+  dirs.push(bin(envDir(ctx, 'NPM_CONFIG_PREFIX') || envDir(ctx, 'npm_config_prefix')));
+
+  const xdgData = envDir(ctx, 'XDG_DATA_HOME');
+  const appData = ctx.win ? envDir(ctx, 'APPDATA') || j(home, 'AppData', 'Roaming') : undefined;
+  const localAppData = ctx.win ? envDir(ctx, 'LOCALAPPDATA') || j(home, 'AppData', 'Local') : undefined;
+
+  const fnmBases = ctx.win
+    ? [envDir(ctx, 'FNM_DIR'), j(appData, 'fnm'), j(home, '.fnm')]
+    : [envDir(ctx, 'FNM_DIR'), j(xdgData, 'fnm'), j(home, '.local', 'share', 'fnm'), j(home, '.fnm'),
+        j(home, 'Library', 'Application Support', 'fnm')];
+  for (const base of fnmBases.filter(Boolean)) {
+    dirs.push(bin(ctx.p.join(base, 'aliases', 'default')));
+    dirs.push(...versionDirs(ctx, ctx.p.join(base, 'node-versions'), ['installation', ...nodeTail]));
+  }
+
+  const miseData = envDir(ctx, 'MISE_DATA_DIR') || j(xdgData, 'mise') ||
+    (ctx.win ? j(localAppData, 'mise') : j(home, '.local', 'share', 'mise'));
+  const miseNode = j(envDir(ctx, 'MISE_INSTALLS_DIR') || j(miseData, 'installs'), 'node');
+  if (miseNode) {
+    dirs.push(ctx.p.join(miseNode, 'global', ...nodeTail));
+    dirs.push(...versionDirs(ctx, miseNode, nodeTail));
+  }
+
+  if (!ctx.win) {
+    dirs.push(...versionDirs(ctx, j(envDir(ctx, 'ASDF_DATA_DIR') || j(home, '.asdf'), 'installs', 'nodejs'), ['bin']));
+    dirs.push(bin(envDir(ctx, 'N_PREFIX')), j(home, 'n', 'bin'));
+  }
+
+  const pnpmHome = envDir(ctx, 'PNPM_HOME');
+  dirs.push(j(envDir(ctx, 'VOLTA_HOME'), 'bin'), pnpmHome, j(pnpmHome, 'bin'));
+  if (ctx.win) dirs.push(j(localAppData, 'pnpm', 'bin'));
+  else dirs.push(j(xdgData, 'pnpm'), j(xdgData, 'pnpm', 'bin'), j(home, 'Library', 'pnpm', 'bin'), j(home, '.local', 'share', 'pnpm', 'bin'));
+  dirs.push(envDir(ctx, 'BUN_INSTALL_BIN'), j(envDir(ctx, 'BUN_INSTALL'), 'bin'));
+  if (ctx.win) {
+    dirs.push(j(home, '.bun', 'bin'), envDir(ctx, 'NVM_SYMLINK'), 'C:\\nvm4w\\nodejs', j(envDir(ctx, 'ProgramFiles'), 'nodejs'));
+    dirs.push(...versionDirs(ctx, envDir(ctx, 'NVM_HOME'), []));
+  }
+  return dirs.filter(Boolean);
+}
+
+function extraDirs(ctx) {
+  return [...classicDirs(ctx), ...versionManagerDirs(ctx)];
 }
 
 function uniqueAbsolute(ctx, dirs) {
@@ -224,10 +334,14 @@ function windowsExtensions(ctx) {
   return ordered;
 }
 
+function dshNames(ctx) {
+  return ctx.win ? windowsExtensions(ctx).map((ext) => 'dsh' + ext) : ['dsh'];
+}
+
 /** All existing dsh executables in search order. */
 function findDshCandidates(options) {
   const ctx = context(options);
-  const names = ctx.win ? windowsExtensions(ctx).map((ext) => 'dsh' + ext) : ['dsh'];
+  const names = dshNames(ctx);
   const found = [];
   for (const dir of candidateDirs(options)) {
     for (const name of names) {
@@ -238,9 +352,42 @@ function findDshCandidates(options) {
   return found;
 }
 
-/** The dsh executable Cindy will use, or null when none is installed. */
+function chosenDshFile(options) {
+  const ctx = context(options);
+  return ctx.p.join(ctx.p.dirname(managedDshRoot(options)), CHOSEN_FILE);
+}
+
+/** The dsh path the user chose in the settings page, or null when dsh is found automatically. */
+function readChosenDsh(options) {
+  const ctx = context(options);
+  try {
+    const file = chosenDshFile(options);
+    if (fs.statSync(file).size > MAX_CHOSEN_FILE_BYTES) return null;
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const chosen = saved && typeof saved.path === 'string' ? saved.path : '';
+    return chosen && chosen.length <= MAX_CHOSEN_PATH && ctx.p.isAbsolute(chosen) ? chosen : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Which dsh Cindy uses and why: { path, source: 'chosen' | 'managed' | 'auto' }.
+ * A chosen dsh that is gone or no longer executable gives { path: null, source: 'chosen', chosen }.
+ */
+function resolveDshChoice(options) {
+  const ctx = context(options);
+  const chosen = readChosenDsh(options);
+  if (chosen) return isExecutable(chosen, ctx.win) ? { path: chosen, source: 'chosen' } : { path: null, source: 'chosen', chosen };
+  const managed = managedDsh(options);
+  if (managed) return { path: managed.entry, source: 'managed' };
+  const found = findDshCandidates(options)[0];
+  return found ? { path: found, source: 'auto' } : { path: null, source: 'auto' };
+}
+
+/** The dsh executable Cindy will use, or null when none is installed (or the chosen one is gone). */
 function resolveDsh(options) {
-  return managedDsh(options)?.entry || findDshCandidates(options)[0] || null;
+  return resolveDshChoice(options).path;
 }
 
 /**
@@ -263,6 +410,8 @@ function childEnv(dshPath, options) {
     const home = homeDir(ctx);
     const fallbacks = ['/usr/local/bin', '/opt/homebrew/bin'];
     if (home) fallbacks.push(ctx.p.join(home, '.volta', 'bin'), ...nvmBinDirs(ctx, home).slice(0, 1));
+    // dsh from a version manager or a custom npm prefix: that manager's own Node.js, newest first.
+    fallbacks.push(...versionManagerDirs(ctx).filter((dir) => isExecutable(ctx.p.join(dir, 'node'), false)).slice(0, MAX_NODE_FALLBACKS));
     parts.push(...fallbacks.filter(isDirectory));
   }
   out.PATH = uniqueAbsolute(ctx, parts).join(ctx.win ? ';' : ':');
@@ -410,23 +559,115 @@ function runVersion(dshPath, options) {
   });
 }
 
-function unavailable(reason, locale) {
-  const messages = MESSAGES[reason];
-  return { available: false, reason, message: messages[pickLocale(locale)], messages: { ...messages } };
+function unavailable(reason, locale, messageKey) {
+  const messages = MESSAGES[messageKey || reason];
+  return { available: false, reason, message: messages[pickLocale(locale, messages)], messages: { ...messages } };
 }
 
 /**
  * Detection result for the logic page:
- * { available, path?, version?, reason?: 'not-installed' | 'not-runnable',
- *   message?, messages?: { 'zh-CN', en }, detail? }
+ * { available, path?, version?, source: 'chosen' | 'managed' | 'auto',
+ *   reason?: 'not-installed' | 'not-runnable', message?, messages?: { 'zh-CN', en, ja?, ko? }, detail? }
+ * A chosen dsh that stopped working is 'not-runnable' (never 'not-installed'), so the settings
+ * page does not offer an official install that the user's choice would hide anyway.
  */
 async function detectDsh(options) {
   const locale = options && options.locale;
-  const dshPath = resolveDsh(options);
-  if (!dshPath) return unavailable('not-installed', locale);
-  const run = await runVersion(dshPath, options);
-  if (!run.ok) return { ...unavailable('not-runnable', locale), path: dshPath, detail: run.detail };
-  return { available: true, path: dshPath, ...(run.version ? { version: run.version } : {}) };
+  const choice = resolveDshChoice(options);
+  const chosen = choice.source === 'chosen';
+  if (chosen && !choice.path) {
+    return {
+      ...unavailable('not-runnable', locale, 'chosen-unavailable'),
+      source: 'chosen',
+      path: choice.chosen,
+      detail: isFile(choice.chosen) ? 'the file is not executable' : 'the file no longer exists',
+    };
+  }
+  if (!choice.path) return { ...unavailable('not-installed', locale), source: choice.source };
+  const run = await runVersion(choice.path, options);
+  if (!run.ok) {
+    return { ...unavailable('not-runnable', locale, chosen ? 'chosen-unavailable' : undefined), source: choice.source, path: choice.path, detail: run.detail };
+  }
+  return { available: true, path: choice.path, source: choice.source, ...(run.version ? { version: run.version } : {}) };
+}
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+
+/** The user's entry as an absolute path: quotes from a copied path removed, `~` expanded. */
+function parseChosenPath(input, ctx) {
+  if (typeof input !== 'string') return null;
+  let value = input.trim().replace(/^(["'])(.*)\1$/s, '$2').trim();
+  if (!value || value.length > MAX_CHOSEN_PATH || CONTROL_CHARS.test(value)) return null;
+  const home = homeDir(ctx);
+  if (home && (value === '~' || value.startsWith('~/') || (ctx.win && value.startsWith('~\\')))) value = home + value.slice(1);
+  // Windows: a drive path only (no UNC share or drive-relative path).
+  if (ctx.win ? !/^[A-Za-z]:[\\/]/.test(value) : !ctx.p.isAbsolute(value)) return null;
+  return ctx.p.normalize(value).replace(ctx.win ? /([^\\/:])[\\/]+$/ : /([^/])\/+$/, '$1');
+}
+
+/** The dsh file named by an entry: the file itself, or dsh inside a pasted folder. */
+function locateChosen(file, ctx) {
+  const names = dshNames(ctx);
+  if (isDirectory(file)) {
+    const inside = names.map((name) => ctx.p.join(file, name)).find(isFile);
+    return inside ? { path: inside } : { error: 'not-found' };
+  }
+  if (!isFile(file)) return { error: 'not-found' };
+  const base = ctx.p.basename(file);
+  if (names.some((name) => (ctx.win ? name.toLowerCase() === base.toLowerCase() : name === base))) return { path: file };
+  // `where dsh` on Windows also lists npm's sh script and PowerShell shim: use the .cmd beside them.
+  if (ctx.win && /^dsh(?:\.ps1)?$/i.test(base)) {
+    const sibling = names.map((name) => ctx.p.join(ctx.p.dirname(file), name)).find(isFile);
+    if (sibling) return { path: sibling };
+  }
+  return { error: 'not-dsh' };
+}
+
+function writeChosenDsh(dshPath, options) {
+  const ctx = context(options);
+  const file = chosenDshFile(options);
+  fs.mkdirSync(ctx.p.dirname(file), { recursive: true, mode: 0o700 });
+  const temp = `${file}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temp, JSON.stringify({ path: dshPath }) + '\n', { mode: 0o600, flag: 'wx' });
+    fs.renameSync(temp, file);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
+/**
+ * Use the dsh the user entered in the settings page. It is saved only after it proves to be an
+ * existing executable named dsh that answers `dsh --version` (the same constant-argument check
+ * as detection). Result: { ok: true, path, version? } | { ok: false, error, path?, detail? } with
+ * error 'invalid-path' | 'not-found' | 'not-dsh' | 'not-executable' | 'not-runnable' | 'store-failed'.
+ */
+async function chooseDsh(input, options) {
+  const ctx = context(options);
+  const requested = parseChosenPath(input, ctx);
+  if (!requested) return { ok: false, error: 'invalid-path' };
+  const located = locateChosen(requested, ctx);
+  if (located.error) return { ok: false, error: located.error, path: requested };
+  if (!isExecutable(located.path, ctx.win)) return { ok: false, error: 'not-executable', path: located.path };
+  const run = await runVersion(located.path, options);
+  if (!run.ok) return { ok: false, error: 'not-runnable', path: located.path, detail: run.detail };
+  try {
+    writeChosenDsh(located.path, options);
+  } catch (error) {
+    return { ok: false, error: 'store-failed', detail: cleanText(error.message, 200) };
+  }
+  return { ok: true, path: located.path, ...(run.version ? { version: run.version } : {}) };
+}
+
+/** Back to automatic: the official install first, then the directory search. */
+function clearChosenDsh(options) {
+  try {
+    fs.rmSync(chosenDshFile(options), { force: true });
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: 'store-failed', detail: cleanText(error.message, 200) };
+  }
 }
 
 module.exports = {
@@ -434,11 +675,16 @@ module.exports = {
   MESSAGES,
   candidateDirs,
   childEnv,
+  chooseDsh,
+  chosenDshFile,
+  clearChosenDsh,
   detectDsh,
   findDshCandidates,
   killTree,
   managedDshRoot,
   pickLocale,
+  readChosenDsh,
   resolveDsh,
+  resolveDshChoice,
   spawnDsh,
 };

@@ -1,7 +1,11 @@
 # Bundled Open Artifact runtime
 
-The runtime is the official npm package `@open-artifact/cli@0.16.1`
-from upstream commit `5757cdf5348d8e33da0ed31cc44d5bb8547869c8`.
+The runtime is the official npm package `@open-artifact/cli@0.19.2`
+from upstream commit `7990220978bcc07b83b37d803dba4fc2cc8bb4a0`.
+It includes the upstream snapshot cleanup fix
+[`e56b508`](https://github.com/JimLiu/open-artifact/commit/e56b508ecee4ba813677cc1b9f5dbf4286742993)
+and the export download fix for browsers on another device
+[`c54c37b`](https://github.com/JimLiu/open-artifact/commit/c54c37be744b).
 The repository packager uses `binary-dependencies.json` to download the CLI
 tarball, verify its SHA-256 and bundle it unchanged as
 `vendor/open-artifact-runtime/runtime.tgz`. For a local Forge build, download

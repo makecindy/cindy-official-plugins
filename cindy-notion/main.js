@@ -121,40 +121,44 @@ async function api(options) {
   };
 }
 
-async function deliver(payload, outFile, callId, prefix) {
+async function deliver(payload, outFile, callId, _prefix) {
   var text = JSON.stringify(payload === undefined ? null : payload, null, 2);
-  if (!outFile && text.length <= RESULT_MAX_CHARS) {
+  var targetFile = typeof outFile === 'string' && outFile.trim() ? outFile.trim() : null;
+  if (!targetFile && text.length <= RESULT_MAX_CHARS) {
     return { ok: true, result: payload };
   }
   var spillMessage = '';
-  if (callId) {
-    var path = outFile || (prefix || 'notion-result') + '-' + String(callId).slice(0, 8) + '.json';
-    var write = await cindy.send({
-      type: 'fs-request',
-      op: 'write',
-      root: 'workdir',
-      path: path,
-      content: text,
-      callId: callId,
-    });
-    if (write && write.ok) {
-      return {
-        ok: true,
-        result: {
-          saved_to: write.path,
-          bytes: write.bytes,
-          hint: '完整结果已写入当前会话工作目录，可用文件工具继续读取或处理',
-        },
-      };
+  if (targetFile) {
+    if (callId) {
+      var write = await cindy.send({
+        type: 'fs-request',
+        op: 'write',
+        root: 'workdir',
+        path: targetFile,
+        content: text,
+        callId: callId,
+      });
+      if (write && write.ok) {
+        return {
+          ok: true,
+          result: {
+            saved_to: write.path,
+            bytes: write.bytes,
+            hint: '完整结果已写入当前会话工作目录，可用文件工具继续读取或处理',
+          },
+        };
+      }
+      spillMessage = write && write.message ? String(write.message) : '当前会话不允许写文件';
+    } else {
+      spillMessage = '当前会话不允许写文件';
     }
-    spillMessage = write && write.message ? String(write.message) : '当前会话不允许写文件';
   }
   if (text.length <= RESULT_MAX_CHARS) {
     return {
       ok: true,
       result: {
         data: payload,
-        note: outFile ? '未能写入 out_file：' + spillMessage + '；已改为内联返回' : undefined,
+        note: targetFile ? '未能写入 out_file：' + spillMessage + '；已改为内联返回' : undefined,
       },
     };
   }
@@ -162,9 +166,10 @@ async function deliver(payload, outFile, callId, prefix) {
     ok: true,
     result: {
       truncated: true,
+      total_chars: text.length,
       preview: text.slice(0, RESULT_MAX_CHARS),
       hint: (spillMessage ? spillMessage + '；' : '') +
-        '结果过大已截断，请缩小 page_size、使用 cursor 分页，或在可写会话中传 out_file',
+        '结果过大已截断，请缩小 page_size、使用 cursor 分页，或在需要落盘时显式传 out_file',
     },
   };
 }
