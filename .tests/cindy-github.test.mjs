@@ -1331,7 +1331,8 @@ test('pr_card asks first, hands the click to the task agent, then updates the sa
   // Button labels live in aria-label, so the phone's text projection is just the question.
   assert.deepEqual(visibleText(askCard.html), [zhCopy.prAskTitle, 'octo/repo', 'feat/pr-card → main · 3 个提交 · 2 个文件']);
   // The primary marker lets the phone draw this one as the main button.
-  assert.match(askCard.html, /<button data-ghost-action="pr:publish" aria-label="发 PR" data-ghost-primary style="[^"]*"><\/button>/);
+  // The processing text lets a newer host keep the button busy until the plugin answers.
+  assert.match(askCard.html, /<button data-ghost-action="pr:publish" aria-label="发 PR" data-ghost-primary data-ghost-pending-label="提交中…" style="[^"]*"><\/button>/);
 
   await runtime.click(cardId, 'pr:publish');
   assert.deepEqual(runtime.agentRuns, [{
@@ -14852,4 +14853,40 @@ test('single FIFO sequencer isolates errors across settings-read, settings-write
     );
   }
   assert.equal((await rt.tool({}, 'pr_follow_settings')).reply.result.settings.auto_follow, true);
+});
+
+test('card clicks: acknowledge on a newer host, finish clicks that leave the card unchanged, and jump ahead of queued background refreshes', async () => {
+  const runtime = createPrRuntime({ github: prGraphql() });
+  const ask = await runtime.tool({ repo: 'octo/repo', head: 'feat/ack', base: 'main', commits: 1, files: [] });
+  const cardId = ask.reply.result.card_id;
+  const acks = () => runtime.sent.filter(m => m.type === 'card-action-ack').map(m => [m.clickId, m.status]);
+  assert.match(runtime.lastCard(cardId).html, /data-ghost-action="pr:draft" aria-label="发成草稿" data-ghost-pending-label="草稿提交中…"/);
+
+  // An older host sends no clickId: nothing new goes back.
+  const before = runtime.sent.length;
+  await runtime.click(cardId, 'pr:unknown-action');
+  assert.equal(runtime.sent.slice(before).some(m => m.type === 'card-action-ack'), false);
+
+  // Accepted first, then the card it draws is the answer: no extra reply.
+  await runtime.click(cardId, 'pr:publish', { clickId: 'click000001' });
+  assert.deepEqual(acks(), [['click000001', 'accepted']]);
+  const ackAt = runtime.sent.findIndex(m => m.type === 'card-action-ack');
+  assert.ok(runtime.sent.findIndex((m, i) => i > ackAt && m.type === 'card-update' && m.callId === cardId) > ackAt);
+
+  // Handled without drawing anything: the click is reported done so the button frees at once.
+  await runtime.click('00000000-0000-4000-8000-999999999999', 'pr:publish', { clickId: 'click000002' });
+  assert.deepEqual(acks().slice(1), [['click000002', 'accepted'], ['click000002', 'done']]);
+
+  // A click queued behind background work runs before it.
+  const order = [];
+  let releaseFirst;
+  const first = runtime.context.enqueuePr(() => new Promise(resolve => { releaseFirst = resolve; order.push('running'); }), 'card');
+  const tool = runtime.context.enqueuePr(async () => { order.push('tool'); }, 'card');
+  const background = runtime.context.enqueuePr(async () => { order.push('background'); }, 'card', { background: true });
+  const click = runtime.context.enqueuePr(async () => { order.push('click'); }, 'card', { userClick: true });
+  await flushAsync();
+  releaseFirst();
+  await Promise.all([first, tool, background, click]);
+  // Background refreshes wait; queued tool calls keep their place.
+  assert.deepEqual(order, ['running', 'tool', 'click', 'background']);
 });

@@ -232,6 +232,14 @@ var MESSAGES = {
     prFileMany: '{count} 个文件',
     prPublish: '发 PR',
     prPublishDraft: '发成草稿',
+    prBusyPublish: '提交中…',
+    prBusyDraft: '草稿提交中…',
+    prBusyFollow: '开启中…',
+    prBusyPause: '暂停中…',
+    prBusyStop: '停止中…',
+    prBusyReady: '转换中…',
+    prBusyResume: '恢复中…',
+    prBusyMerge: '合并中…',
     prPublishingTitle: '正在发 PR',
     prPublishingDraftTitle: '正在发草稿 PR',
     prPublishingMeta: '完成后会在这里显示 PR',
@@ -569,6 +577,14 @@ var MESSAGES = {
     prFileMany: '{count} files',
     prPublish: 'Open PR',
     prPublishDraft: 'Open as draft',
+    prBusyPublish: 'Opening…',
+    prBusyDraft: 'Opening draft…',
+    prBusyFollow: 'Starting…',
+    prBusyPause: 'Pausing…',
+    prBusyStop: 'Stopping…',
+    prBusyReady: 'Marking ready…',
+    prBusyResume: 'Resuming…',
+    prBusyMerge: 'Merging…',
     prPublishingTitle: 'Opening the pull request',
     prPublishingDraftTitle: 'Opening a draft pull request',
     prPublishingMeta: 'The pull request will appear here when it is ready.',
@@ -906,6 +922,14 @@ var MESSAGES = {
     prFileMany: '{count} 個のファイル',
     prPublish: 'PR を作成',
     prPublishDraft: '下書きで作成',
+    prBusyPublish: '作成中…',
+    prBusyDraft: '下書きを作成中…',
+    prBusyFollow: '開始中…',
+    prBusyPause: '一時停止中…',
+    prBusyStop: '停止しています…',
+    prBusyReady: '切り替え中…',
+    prBusyResume: '再開中…',
+    prBusyMerge: 'マージ中…',
     prPublishingTitle: 'PR を作成しています',
     prPublishingDraftTitle: '下書き PR を作成しています',
     prPublishingMeta: '作成が完了すると、ここに PR が表示されます',
@@ -1243,6 +1267,14 @@ var MESSAGES = {
     prFileMany: '파일 {count}개',
     prPublish: 'PR 만들기',
     prPublishDraft: '초안으로 만들기',
+    prBusyPublish: '만드는 중…',
+    prBusyDraft: '초안 만드는 중…',
+    prBusyFollow: '시작하는 중…',
+    prBusyPause: '일시 중지하는 중…',
+    prBusyStop: '중지하는 중…',
+    prBusyReady: '전환하는 중…',
+    prBusyResume: '다시 시작하는 중…',
+    prBusyMerge: '병합하는 중…',
     prPublishingTitle: 'PR을 만드는 중',
     prPublishingDraftTitle: '초안 PR을 만드는 중',
     prPublishingMeta: '생성이 완료되면 여기에 PR이 표시됩니다',
@@ -3935,20 +3967,66 @@ function drainPrSequencer() {
   }
 }
 
-function enqueuePr(fn, kind) {
+function enqueuePr(fn, kind, options) {
   var normalizedKind =
     kind === 'settings-read' || kind === 'card' || kind === 'settings-write'
       ? kind
       : 'settings-write';
+  var userClick = !!(options && options.userClick);
   return new Promise(function (resolve, reject) {
-    prSequencerQueue.push({
+    var entry = {
       kind: normalizedKind,
       fn: fn,
       resolve: resolve,
       reject: reject,
-    });
+      background: !!(options && options.background),
+    };
+    // A user's click goes ahead of background work queued at the end that has not started yet
+    // (timer refreshes, the wake-up scan), so on a slow network it does not wait for them. It never
+    // passes tool calls, settings writes or earlier clicks: their FIFO order is a write barrier.
+    var at = prSequencerQueue.length;
+    if (userClick) {
+      while (at > 0 && prSequencerQueue[at - 1].background) at--;
+    }
+    prSequencerQueue.splice(at, 0, entry);
     drainPrSequencer();
   });
+}
+
+/* ── 点击回执 ──
+ * 新版宿主在 card-action 里带 clickId,并在这一下得到答复前让按钮一直显示「处理中」。
+ * 开始处理时回 accepted(之后这张卡的任何更新都算答复);处理完却没有画卡时回 done;出错回 rejected。
+ * 旧版宿主不带 clickId,什么都不发。 */
+var cardUpdatesSent = 0;
+
+function noteCardUpdateSent() {
+  cardUpdatesSent++;
+}
+
+function ackCardClick(msg, status) {
+  if (!msg || typeof msg.clickId !== 'string' || !msg.clickId) return;
+  Promise.resolve()
+    .then(function () { return cindy.send({ type: 'card-action-ack', clickId: msg.clickId, status: status }); })
+    .catch(function () {});
+}
+
+async function runCardClick(msg, fn) {
+  var started = Date.now();
+  var updatesBefore = cardUpdatesSent;
+  ackCardClick(msg, 'accepted');
+  try {
+    var result = await fn();
+    if (cardUpdatesSent === updatesBefore) ackCardClick(msg, 'done');
+    return result;
+  } catch (err) {
+    ackCardClick(msg, 'rejected');
+    throw err;
+  } finally {
+    var spent = Date.now() - started;
+    if (spent >= 4000 && typeof console !== 'undefined' && console.info) {
+      console.info('[cindy-github] card action ' + String(msg.actionId || '') + ' took ' + spent + 'ms');
+    }
+  }
 }
 
 function prEsc(value) {
@@ -6270,8 +6348,29 @@ function prOpenOnly(card) {
 
 var PR_PILL = 'display:inline-flex;align-items:center;height:32px;padding:0 12px;border-radius:9999px;font-size:13px;font-weight:500;white-space:nowrap;';
 
+// 点击后按钮上显示的「处理中」文字:新版宿主据此转圈并一直保持到插件答复(新卡片或回执),
+// 旧版宿主忽略这个属性。只给会交给 Agent 或要等网络的按钮加。
+function prBusyLabel(action) {
+  switch (action) {
+    case 'pr:publish': return t('prBusyPublish');
+    case 'pr:draft': return t('prBusyDraft');
+    case 'pr:follow': return t('prBusyFollow');
+    case 'pr:pause': return t('prBusyPause');
+    case 'pr:stop': return t('prBusyStop');
+    case 'pr:ready': return t('prBusyReady');
+    case 'pr:resume': return t('prBusyResume');
+    case 'pr:merge': return t('prBusyMerge');
+    default: return action.indexOf('pr:merge-confirm:') === 0 ? t('prBusyMerge') : '';
+  }
+}
+
+function prBusyLabelAttr(action) {
+  var label = prBusyLabel(action);
+  return label ? ' data-ghost-pending-label="' + prEsc(label) + '"' : '';
+}
+
 function prButton(action, label, style, inner, extraAttrs) {
-  return '<button data-ghost-action="' + action + '" aria-label="' + prEsc(label) + '"' + (extraAttrs || '') + ' style="' + style + '">' + (inner || '') + '</button>';
+  return '<button data-ghost-action="' + action + '" aria-label="' + prEsc(label) + '"' + (extraAttrs || '') + prBusyLabelAttr(action) + ' style="' + style + '">' + (inner || '') + '</button>';
 }
 
 // data-ghost-primary:手机端把它画成主按钮(电脑端靠这里的样式)。
@@ -7208,6 +7307,7 @@ async function deliverPrCard(card, settings, sourceCallId, other) {
   // 后续工具调用改的是之前那张卡片:带上当前调用作凭证,宿主才会重开旧卡片。
   if (sourceCallId) msg.sourceCallId = sourceCallId;
   // Resolves true when the host took the update, false when it refused it (so the caller can say so).
+  noteCardUpdateSent();
   try { await cindy.send(msg); return true; } catch (e) { return false; }
 }
 
@@ -7238,6 +7338,7 @@ async function movePrCard(card, callId) {
 
 /** 收口旧位置(凭这次调用重开旧卡片):supersededBy 让认得它的 Cindy 整张藏起旧卡,旧版 Cindy 和手机显示这一行提示。 */
 function sendPrMovedStub(card, from, callId) {
+  noteCardUpdateSent();
   return Promise.resolve(cindy.send({
     type: 'card-update', callId: from, v: 2, state: 'done',
     html: renderPrMovedStub(card), height: 44, sourceCallId: callId, supersededBy: callId,
@@ -8925,7 +9026,7 @@ function armPrClaimTimer(id, delay) {
       await ensureLocale();
       var current = await readPrCard(id);
       if (current && current.id === id && prPendingTimed(current)) await settlePrClaim(current);
-    }, 'card').catch(function () {});
+    }, 'card', { background: true }).catch(function () {});
   }, delay);
 }
 
@@ -9024,7 +9125,7 @@ function armPrRefreshTimer(id, resetAt) {
         return;
       }
       await refreshDegradedPrCard(current, await readPrSettings());
-    }, 'card').catch(function () {});
+    }, 'card', { background: true }).catch(function () {});
   }, delay);
   if (timer && typeof timer.unref === 'function') timer.unref();
   prRefreshTimers[id] = timer;
@@ -13476,6 +13577,7 @@ async function actionsDraw(card, sourceCallId, settings) {
   var msg = { type: 'card-update', callId: card.id, v: 2, state: working ? 'working' : 'done', html: html,
     height: actionsCardHeight(card, activeSettings) };
   if (sourceCallId && sourceCallId !== card.id) msg.sourceCallId = sourceCallId;
+  noteCardUpdateSent();
   var receipt = await cindy.send(msg);
   if (receipt && receipt.ok === false) throw new Error(t('actionsUnavailable'));
 }
@@ -14077,13 +14179,13 @@ cindy.onHostMessage(async function (msg) {
       var actionId = String(msg.actionId || '');
       if (actionId.startsWith('actions:')) {
         await ensureLocale();
-        await enqueueActions(function () { return actionsCardAction(msg); });
+        await enqueueActions(function () { return runCardClick(msg, function () { return actionsCardAction(msg); }); });
       } else {
         var prActionKind = actionId.indexOf('prset:') === 0 ? 'settings-write' : 'card';
-        await enqueuePr(function () { return prCardAction(msg); }, prActionKind);
+        await enqueuePr(function () { return runCardClick(msg, function () { return prCardAction(msg); }); }, prActionKind, { userClick: true });
       }
     } catch (e) {
-      // 点击没有回执通道;卡片保持上一版,宿主的「运行中」由超时兜底收口。
+      // 出错时 runCardClick 已回 rejected(新版宿主提示这次没执行);旧版宿主由超时兜底收口。
     }
     return;
   }
@@ -14144,7 +14246,7 @@ void enqueuePr(async function () {
     }
     if (record && record.id === item.id) syncPrRefreshTimer(record);
   }
-}, 'card').catch(function () {});
+}, 'card', { background: true }).catch(function () {});
 
 
 // Restore only Actions lifecycle observers. No GitHub request or new schedule is
