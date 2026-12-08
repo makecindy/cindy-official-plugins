@@ -274,9 +274,7 @@ var MESSAGES = {
     prLegacyHookRepair: '旧版前置检查未自动修改。请在自动化设置中改用新版启动器，保留原超时。',
     prFollowNeedsRepair: '跟进待修复',
     prFollowUnverified: '跟进待核实',
-    prManualStop: '已有调度不会自动删除，避免丢失用户修改的配置；如需删除请在自动化设置处理（ID：{id}）。',
     prManualStopEntry: '查看调度',
-    prPausedScheduleInfo: '该跟进调度已暂停并保留原有配置；如需删除请在自动化设置处理（ID：{id}）。',
     prScheduleCustomGuidance: '无法确认这条调度仍使用插件生成的前置检查，未自动暂停。如需停用请在自动化设置处理（ID：{id}）。',
     prRepairSchedule: '调度 ID：{id}。选中复制下方完整命令：',
     prScheduleHookUnknown: '无法确认这条调度仍使用插件生成的前置检查，请在自动化设置中查看或停止它。',
@@ -350,6 +348,7 @@ var MESSAGES = {
     prFollowModelTaskShort: '使用任务当前模型',
     prAutoMergeFailed: '未能保存自动合并策略，请稍后再试',
     prAutoMergeActorUnknown: '无法确认当前 GitHub 账号或合并权限，未开启自动合并',
+    prAutoMergeReconfirm: 'GitHub 账号已变化或无法确认一致，未开启自动合并；普通跟进不受影响，请用当前账号重新确认',
     prAutoMergeNeedsFollow: '请先开启并确认 PR 后台跟进，再开启全绿自动合并',
     prTodoDecoupleFollow: '为 {url} 新建独立跟进任务（避免与当前任务串行阻塞）：用 cindy_helper 的 send_to_session（use_worktree: true，标题「{title}」）交接给独立任务建立并核实后台跟进（按 pr 技能第 4 节），完成后再刷新当前任务卡片使其显示只读状态与跳转入口',
     prFollowPrompt: '使用 PR 技能跟进 {url}（后台轮次）。先阅读 {dir}/SKILL.md 并按第 5 节执行。PR 卡片：{cardId}。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。',
@@ -412,8 +411,8 @@ var MESSAGES = {
     prClickFollow: '用户在 PR 卡片上点了「自动跟进到合并」。按 pr 技能开始后台跟进 {url}（第 4 节），核实归属和调度后用 card_id 调用 pr_card，following=true。已有失败也必须接手：按第 4 节安排首次检查，由归属任务处理并汇报实际结果或具体阻塞，不要只创建调度等待 GitHub 新事件。',
     prReadyFollow: '用户在 PR 卡片上把草稿转成了正式 PR，卡片设置是发完自动跟进。按 pr 技能开始后台跟进 {url}（第 4 节），核实归属和调度后用 card_id 调用 pr_card，following=true。已有失败也必须接手：按第 4 节安排首次检查，由归属任务处理并汇报实际结果或具体阻塞，不要只创建调度等待 GitHub 新事件。',
     prClickOpenTask: "用户点击了旧版卡片的任务入口。请仅在当前回复中显示一个 Markdown 链接：[打开跟进任务]({url})。这是导航请求，不要启动、停止或转移跟进，不要改名、修改卡片或创建定时任务。",
-    prClickResume: '用户在 PR 卡片上点了「继续跟进」。恢复 {url} 的暂停定时任务（调度 ID：{id}），确认运行后再用 card_id 调用 pr_card，following=true。',
-    prClickStop: '用户在 PR 卡片上点了「停止」跟进。删除 {url} 的跟进定时任务，再用 card_id 调用 pr_card，following=false。',
+    prClickResume: '用户在 PR 卡片上点了「继续跟进」。核实调度 ID {id} 仍是当前任务中 {url} 的插件跟进调度（核对完整检查命令）且为 paused，再恢复并确认运行后用 card_id 调用 pr_card，following=true。无法核实时不要改动。',
+    prClickPause: '用户在 PR 卡片上点了「暂停跟进」。用 schedule_list 找到 {url} 在当前任务中唯一的插件跟进调度，再用 schedule_get 核对目标任务和完整插件检查命令。只调用 schedule_pause，不要删除或重建。再次用 schedule_get 确认同一调度为 paused 后，用 card_id 和 paused_schedule_id 调用 pr_card，不传 following。无法核实时不要改动调度或报告成功。',
   },
   en: {
     actionsInvalid: "Invalid Actions target or release evidence",
@@ -611,9 +610,7 @@ var MESSAGES = {
     prLegacyHookRepair: 'The old pre-run hook was left unchanged. Switch to the new launcher in Automation settings, keeping the timeout.',
     prFollowNeedsRepair: 'Follow-up needs repair',
     prFollowUnverified: 'Follow-up unverified',
-    prManualStop: 'Existing schedules are not deleted automatically to preserve user edits. Manage or delete it in Automation settings (ID: {id}).',
     prManualStopEntry: 'View schedule',
-    prPausedScheduleInfo: 'Follow-up is paused with your saved settings preserved. Delete it in Automation settings if no longer needed (ID: {id}).',
     prScheduleCustomGuidance: 'Cannot confirm this schedule still uses the plugin-generated pre-run hook, so it was left untouched. Review or stop it in Automation settings (ID: {id}).',
     prRepairSchedule: 'Schedule ID: {id}. Select and copy the full command below:',
     prScheduleHookUnknown: 'Cannot confirm this schedule still uses the plugin-generated pre-run hook. View or stop it in Automation settings.',
@@ -687,6 +684,7 @@ var MESSAGES = {
     prFollowModelTaskShort: "Uses this task's current model",
     prAutoMergeFailed: 'Could not save the auto-merge policy. Try again later.',
     prAutoMergeActorUnknown: 'Could not verify your GitHub account or merge eligibility; auto-merge was not enabled.',
+    prAutoMergeReconfirm: 'GitHub account changed or could not be verified to match; auto-merge was not enabled (normal follow-up remains active). Re-confirm with the current account.',
     prAutoMergeNeedsFollow: 'Start and verify PR background follow-up before enabling auto-merge.',
     prTodoDecoupleFollow: 'Hand off follow-up for {url} to a dedicated PR task (to avoid serial queue blocking): call cindy_helper send_to_session (use_worktree: true, title "{title}") to set up and verify background follow-up per section 4 of the pr Skill, then refresh this source card so it displays the read-only status and task link',
     prFollowPrompt: 'Follow {url} with the PR Skill (background round). Read {dir}/SKILL.md and follow section 5. PR card: {cardId}. Respect the user’s instructions in this task and keep replies and notifications in this task’s language.',
@@ -749,8 +747,8 @@ var MESSAGES = {
     prClickFollow: 'The user clicked "Auto-follow until merged" on the PR card. Start following {url} with section 4 of the pr Skill, verify ownership and the schedule, then call pr_card with card_id and following=true. Take over existing failures too: follow the initial-round rule in section 4 so the owning task handles and reports current results or the specific blocker; do not merely create a schedule and wait for a new GitHub event.',
     prReadyFollow: 'The user marked the draft ready for review on the PR card, and the card setting says to follow it automatically. Start following {url} with section 4 of the pr Skill, verify ownership and the schedule, then call pr_card with card_id and following=true. Take over existing failures too: follow the initial-round rule in section 4 so the owning task handles and reports current results or the specific blocker; do not merely create a schedule and wait for a new GitHub event.',
     prClickOpenTask: "The user clicked the legacy task entry. Reply only with one Markdown link: [Open follow-up task]({url}). This is navigation only: do not start, stop or transfer following, rename tasks, modify cards, or create schedules.",
-    prClickResume: 'The user clicked "Resume follow-up" on the PR card. Resume the paused follow-up schedule for {url} (schedule ID: {id}), verify it is active, then call pr_card with card_id and following=true.',
-    prClickStop: 'The user clicked "Stop" following on the PR card. Delete the follow-up schedule for {url}, then call pr_card with card_id and following=false.',
+    prClickResume: 'The user clicked "Resume follow-up" on the PR card. Verify schedule ID {id} is still the paused plugin follow-up for {url} in this task (check the exact check command). Then resume it and verify it is active before calling pr_card with card_id and following=true. Do not change it if verification fails.',
+    prClickPause: 'The user clicked "Pause follow-up" on the PR card. Use schedule_list to find the unique plugin follow-up schedule for {url} in this task, then verify the target task and exact plugin check command with schedule_get. Only call schedule_pause; do not delete or recreate it. Read the same schedule back with schedule_get and, only after confirming it is paused, call pr_card with card_id and paused_schedule_id, without following. If verification fails, do not change the schedule or report success.',
   },
   ja: {
     actionsInvalid: "Actions 対象またはリリースの証跡が無効です",
@@ -948,9 +946,7 @@ var MESSAGES = {
     prLegacyHookRepair: '旧版の事前チェックは変更していません。自動化設定でタイムアウトを維持したまま新しいランチャーに切り替えてください。',
     prFollowNeedsRepair: 'フォローの修復が必要',
     prFollowUnverified: 'フォロー未確認',
-    prManualStop: 'ユーザー設定を守るため、既存スケジュールは自動削除しません。削除が必要な場合は自動化設定で操作してください（ID：{id}）。',
     prManualStopEntry: 'スケジュール確認',
-    prPausedScheduleInfo: '既存設定を保持したままフォローを一時停止しています。不要な場合は自動化設定から削除してください（ID：{id}）。',
     prScheduleCustomGuidance: 'プラグイン生成の事前チェックを使用しているか確認できないため自動停止していません。自動化設定で確認してください（ID：{id}）。',
     prRepairSchedule: 'スケジュール ID：{id}。下のコマンド全体を選択してコピーしてください：',
     prScheduleHookUnknown: 'このスケジュールがプラグインの事前チェックを使っているか確認できません。自動化設定で確認または停止してください。',
@@ -1024,6 +1020,7 @@ var MESSAGES = {
     prFollowModelTaskShort: 'このタスクの現在のモデルを使用',
     prAutoMergeFailed: '自動マージ設定を保存できませんでした。しばらくしてから再試行してください',
     prAutoMergeActorUnknown: 'GitHub アカウントまたはマージ権限を確認できないため、自動マージを有効にしませんでした',
+    prAutoMergeReconfirm: 'GitHub アカウントが変更されたか一致を確認できないため、自動マージを有効にしませんでした（通常のフォローは継続します）。現在のアカウントで再確認してください',
     prAutoMergeNeedsFollow: '先に PR のバックグラウンドフォローを開始・確認してから自動マージを有効にしてください',
     prTodoDecoupleFollow: '{url} のフォローを専用タスクへ引き継ぐ（現在のセッションとの直列詰まりを防ぐため）：cindy_helper の send_to_session（use_worktree: true、タイトル「{title}」）で pr スキル第 4 節に沿ってフォローを作成・確認し、完了後にこの元カードを更新して読み取り専用リンクを表示する',
     prFollowPrompt: 'PR スキルで {url} をフォローします（バックグラウンドラウンド）。{dir}/SKILL.md を読み、セクション 5 に従って実行してください。PR カード：{cardId}。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。',
@@ -1086,8 +1083,8 @@ var MESSAGES = {
     prClickFollow: 'ユーザーが PR カードの「マージまで自動フォロー」を押しました。pr スキルの第 4 節に従い {url} のフォローを開始し、担当タスクとスケジュールを確認したうえで card_id と following=true を付けて pr_card を呼んでください。既存の失敗も引き継ぎ、第 4 節の初回確認に従って担当タスクで対応・報告するか、具体的な障害を説明してください。GitHub の新しいイベントを待つだけにしないでください。',
     prReadyFollow: 'ユーザーが PR カードで下書きを正式な PR にしました。カードの設定は作成後に自動フォローです。pr スキルの第 4 節に従い {url} のフォローを開始し、担当タスクとスケジュールを確認したうえで card_id と following=true を付けて pr_card を呼んでください。既存の失敗も引き継ぎ、第 4 節の初回確認に従って担当タスクで対応・報告するか、具体的な障害を説明してください。GitHub の新しいイベントを待つだけにしないでください。',
     prClickOpenTask: "旧版カードのタスク入口が押されました。返信には Markdown リンク [フォロー中のタスクを開く]({url}) を1つだけ表示してください。移動のみの要求です。フォローの開始・停止・移管、名前やカードの変更、スケジュールの作成はしないでください。",
-    prClickResume: 'ユーザーが PR カードの「フォローを再開」を押しました。{url} の一時停止中のフォロー用スケジュール（ID：{id}）を再開し、稼働を確認してから card_id と following=true を付けて pr_card を呼んでください。',
-    prClickStop: 'ユーザーが PR カードの「フォロー停止」を押しました。{url} のフォロー用スケジュールを削除し、card_id と following=false を付けて pr_card を呼んでください。',
+    prClickResume: 'ユーザーが PR カードの「フォローを再開」を押しました。ID {id} がこのタスクの {url} の一時停止中のフォロー用スケジュールであることと、プラグインのチェックコマンド全体を確認してください。再開後に稼働を確認し、card_id と following=true を付けて pr_card を呼び出してください。確認できない場合は変更しないでください。',
+    prClickPause: 'ユーザーが PR カードの「フォローを一時停止」を押しました。schedule_list でこのタスクの {url} のフォロー用スケジュールが一つだけあることを確認し、schedule_get で対象タスクとプラグインのチェックコマンド全体を照合してください。schedule_pause のみを実行し、削除や再作成はしないでください。同じスケジュールを schedule_get で再取得し、paused を確認してから card_id と paused_schedule_id を付けて pr_card を呼び出してください。following は渡さないでください。確認できない場合は、スケジュールを変更したり成功を報告したりしないでください。',
   },
   ko: {
     actionsInvalid: "Actions 대상 또는 릴리스 증거가 올바르지 않습니다",
@@ -1285,9 +1282,7 @@ var MESSAGES = {
     prLegacyHookRepair: '이전 사전 실행 검사는 변경하지 않았습니다. 자동화 설정에서 제한 시간을 유지한 채 새 실행기로 변경하세요.',
     prFollowNeedsRepair: '팔로우 복구 필요',
     prFollowUnverified: '팔로우 미확인',
-    prManualStop: '사용자 설정을 보존하기 위해 기존 일정은 자동 삭제하지 않습니다. 삭제가 필요하면 자동화 설정에서 관리하세요 (ID: {id}).',
     prManualStopEntry: '일정 확인',
-    prPausedScheduleInfo: '기존 설정을 유지한 채 팔로우가 일시 중지되었습니다. 더 이상 필요 없으면 자동화 설정에서 삭제하세요 (ID: {id}).',
     prScheduleCustomGuidance: '플러그인이 생성한 사전 실행 검사를 사용 중인지 확인할 수 없어 자동 중지하지 않았습니다. 자동화 설정에서 확인하세요 (ID: {id}).',
     prRepairSchedule: '자동화 ID: {id}. 아래 전체 명령을 선택하여 복사하세요:',
     prScheduleHookUnknown: '이 자동화가 플러그인이 생성한 사전 실행 검사를 사용 중인지 확인할 수 없습니다. 자동화 설정에서 확인하거나 중지하세요.',
@@ -1361,6 +1356,7 @@ var MESSAGES = {
     prFollowModelTaskShort: '현재 작업의 모델 사용',
     prAutoMergeFailed: '자동 병합 정책을 저장하지 못했습니다. 잠시 후 다시 시도하세요',
     prAutoMergeActorUnknown: '현재 GitHub 계정이나 병합 권한을 확인할 수 없어 자동 병합을 켜지 않았습니다',
+    prAutoMergeReconfirm: 'GitHub 계정이 변경되었거나 일치를 확인할 수 없어 자동 병합을 켜지 않았습니다(일반 추적은 유지됩니다). 현재 계정으로 다시 확인하세요',
     prAutoMergeNeedsFollow: 'PR 백그라운드 추적을 시작하고 확인한 후 자동 병합을 켜세요',
     prTodoDecoupleFollow: '{url} 팔로우를 전용 PR 작업으로 인계하세요(현재 작업의 직렬 대기열 차단 방지): cindy_helper send_to_session(use_worktree: true, 제목 "{title}")으로 pr 스킬 4절에 따라 팔로우를 설정·확인한 뒤 이 원본 카드를 새로 고쳐 읽기 전용 상태와 작업 링크를 표시하세요',
     prFollowPrompt: 'PR 스킬로 {url} 을(를) 추적합니다(백그라운드 라운드). {dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. PR 카드: {cardId}. 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.',
@@ -1423,8 +1419,8 @@ var MESSAGES = {
     prClickFollow: '사용자가 PR 카드에서 "병합까지 자동 팔로우"를 눌렀습니다. pr 스킬의 4절에 따라 {url} 팔로우를 시작하고 담당 작업과 일정을 확인한 뒤 card_id와 following=true로 pr_card를 호출하세요. 기존 실패도 인계받아 4절의 첫 확인에 따라 담당 작업에서 처리·보고하거나 구체적인 장애물을 설명하세요. GitHub의 새 이벤트를 기다리기만 하지 마세요.',
     prReadyFollow: '사용자가 PR 카드에서 초안을 정식 PR로 전환했고, 카드 설정은 만든 뒤 자동 팔로우입니다. pr 스킬의 4절에 따라 {url} 팔로우를 시작하고 담당 작업과 일정을 확인한 뒤 card_id와 following=true로 pr_card를 호출하세요. 기존 실패도 인계받아 4절의 첫 확인에 따라 담당 작업에서 처리·보고하거나 구체적인 장애물을 설명하세요. GitHub의 새 이벤트를 기다리기만 하지 마세요.',
     prClickOpenTask: "사용자가 이전 버전 카드의 작업 진입점을 눌렀습니다. 답변에 Markdown 링크 [팔로우 작업 열기]({url}) 하나만 표시하세요. 이동 요청일 뿐이므로 팔로우 시작·중지·이전, 이름·카드 변경 또는 일정 생성을 하지 마세요.",
-    prClickResume: '사용자가 PR 카드에서 "팔로우 재개"를 눌렀습니다. {url}의 일시 중지된 팔로우 일정(ID: {id})을 재개하고 실행을 확인한 뒤 card_id와 following=true로 pr_card를 호출해 카드를 업데이트하세요.',
-    prClickStop: '사용자가 PR 카드에서 팔로우 "중지"를 눌렀습니다. {url}의 팔로우 일정을 삭제하고, card_id와 following=false로 pr_card를 호출하세요.',
+    prClickResume: '사용자가 PR 카드에서 "팔로우 재개"를 눌렀습니다. ID {id}가 현재 작업에서 일시 중지된 {url}의 플러그인 팔로우 일정인지 정확한 확인 명령과 함께 검증하세요. 재개 후 실행을 확인한 뒤 card_id와 following=true로 pr_card를 호출하세요. 확인할 수 없다면 변경하지 마세요.',
+    prClickPause: '사용자가 PR 카드에서 "팔로우 일시 중지"를 눌렀습니다. schedule_list로 현재 작업의 {url} 플러그인 팔로우 일정이 하나뿐인지 확인한 뒤 schedule_get으로 대상 작업과 정확한 플러그인 확인 명령을 대조하세요. schedule_pause만 호출하고 삭제하거나 다시 만들지 마세요. schedule_get으로 같은 일정이 paused인지 확인한 뒤 card_id와 paused_schedule_id를 사용해 pr_card를 호출하세요. following은 전달하지 마세요. 확인할 수 없다면 일정을 변경하거나 성공했다고 보고하지 마세요.',
   },
 };
 
@@ -3851,14 +3847,104 @@ var PR_FILES_KEPT = 50;
 var PR_TITLE_MAX = 120;
 var PR_TRIGGER = '[UI_ACTION_TRIGGER]';
 
-/* 卡片/偏好操作与实时授权读取共用队列,后到的读取不能越过先到的设置变更。 */
-var prQueue = Promise.resolve();
+/*
+ * PR 域单一同步 FIFO 到达序列器：
+ * - card 与 settings-write 严格按同步到达总序互斥执行，后到设置变更绝不越过先到 pr_card/卡动作；
+ * - settings-read（pr_follow_settings）仅受早于自身到达或在途的 settings-write 约束，
+ *   不等待慢速 card 网络 I/O，彻底消除队头阻塞；
+ * - settings-write 等待全部先到在途/排队条目（含在途只读），保证先到读取看到写前状态且写不饥饿。
+ */
+var prSequencerQueue = [];
+var prSequencerActiveReads = 0;
+var prSequencerActiveCard = false;
+var prSequencerActiveWrite = false;
 
-function enqueuePr(fn) {
+function dispatchPrSequencerEntry(entry) {
+  if (entry.kind === 'settings-read') prSequencerActiveReads++;
+  else if (entry.kind === 'settings-write') prSequencerActiveWrite = true;
+  else prSequencerActiveCard = true;
+
+  var released = false;
+  function release() {
+    if (released) return;
+    released = true;
+    if (entry.kind === 'settings-read') prSequencerActiveReads--;
+    else if (entry.kind === 'settings-write') prSequencerActiveWrite = false;
+    else prSequencerActiveCard = false;
+    drainPrSequencer();
+  }
+
   // Locale initialization must wait inside the reserved position too.
-  var run = prQueue.then(ensureLocale).then(fn);
-  prQueue = run.catch(function () {});
-  return run;
+  Promise.resolve()
+    .then(ensureLocale)
+    .then(function () { return entry.fn(); })
+    .then(
+      function (val) {
+        release();
+        entry.resolve(val);
+      },
+      function (err) {
+        release();
+        entry.reject(err);
+      }
+    );
+}
+
+function drainPrSequencer() {
+  var blockedWrite = false;
+  var blockedCardOrWrite = false;
+  var i = 0;
+  while (i < prSequencerQueue.length) {
+    var entry = prSequencerQueue[i];
+    if (entry.kind === 'settings-read') {
+      if (!prSequencerActiveWrite && !blockedWrite) {
+        prSequencerQueue.splice(i, 1);
+        dispatchPrSequencerEntry(entry);
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (entry.kind === 'card') {
+      if (!prSequencerActiveCard && !prSequencerActiveWrite && !blockedCardOrWrite) {
+        prSequencerQueue.splice(i, 1);
+        dispatchPrSequencerEntry(entry);
+        continue;
+      }
+      blockedCardOrWrite = true;
+      i++;
+      continue;
+    }
+    if (
+      i === 0 &&
+      prSequencerActiveReads === 0 &&
+      !prSequencerActiveCard &&
+      !prSequencerActiveWrite
+    ) {
+      prSequencerQueue.splice(i, 1);
+      dispatchPrSequencerEntry(entry);
+      break;
+    }
+    blockedWrite = true;
+    blockedCardOrWrite = true;
+    i++;
+  }
+}
+
+function enqueuePr(fn, kind) {
+  var normalizedKind =
+    kind === 'settings-read' || kind === 'card' || kind === 'settings-write'
+      ? kind
+      : 'settings-write';
+  return new Promise(function (resolve, reject) {
+    prSequencerQueue.push({
+      kind: normalizedKind,
+      fn: fn,
+      resolve: resolve,
+      reject: reject,
+    });
+    drainPrSequencer();
+  });
 }
 
 function prEsc(value) {
@@ -4096,29 +4182,38 @@ function unverifiedLegacyFollow(card) {
   return !card.scheduleId && card.scheduleStatus === 'unverified';
 }
 
-function manualFollowStop(card) {
-  return !!card.scheduleId && (card.manualStop !== false || !card.scheduleDefaults);
-}
-
 function canPausePrFollow(card) {
   return hasCardScheduler() &&
+    card.stage === 'open' &&
     !!card.scheduleId &&
-    card.following === true &&
-    manualFollowStop(card) &&
+    card.scheduleStatus !== 'expired' &&
+    (card.following === true || isBoundStopRetryableError(card)) &&
     !card.pending &&
     !unverifiedLegacyFollow(card) &&
-    !boundFollowUnverified(card);
+    !boundHookUnverified(card);
+}
+
+function canHandoffPrPause(card) {
+  return !hasCardScheduler() && card.stage === 'open' && card.following &&
+    (!card.scheduleId || !card.managedFollow) && !card.pending && !boundFollowUnverified(card) && !unverifiedLegacyFollow(card);
+}
+
+function canDeleteBoundPrSchedule(card) {
+  return hasCardScheduler() &&
+    !!card.scheduleId &&
+    (card.stage === 'merged' || card.stage === 'closed' || (card.stage === 'open' && card.scheduleStatus === 'expired')) &&
+    !card.pending &&
+    !unverifiedLegacyFollow(card) &&
+    !boundHookUnverified(card);
 }
 
 function showManualScheduleInfo(card) {
-  return !!card && !!card.scheduleId && (manualFollowStop(card) || boundHookUnverified(card));
+  return !!card && !!card.scheduleId && boundHookUnverified(card);
 }
 
 function manualStopPanelText(card) {
-  if (!card || !card.scheduleId) return '';
-  if (boundHookUnverified(card)) return t('prScheduleCustomGuidance', { id: card.scheduleId });
-  if (card.scheduleStatus === 'paused') return t('prPausedScheduleInfo', { id: card.scheduleId });
-  return t('prManualStop', { id: card.scheduleId });
+  if (!showManualScheduleInfo(card)) return '';
+  return t('prScheduleCustomGuidance', { id: card.scheduleId });
 }
 
 function canResumePrFollow(card) {
@@ -4829,6 +4924,19 @@ function prSettingsForAgent(settings, autoFollow) {
   var readyAction = prReadyActionFrom(settings.readyAction || (isGlobalAutoMergeEnabled(settings) ? 'merge' : 'notify'));
   var out = { auto_rename: settings.autoRename, auto_follow: autoFollow, ci_retry_repush: settings.ciRetryRepush };
   if (readyAction !== 'notify') out.ready_action = readyAction;
+  if (settings.repoOverrides && typeof settings.repoOverrides === 'object') {
+    var repoReadyActions = {};
+    var repoKeys = Object.keys(settings.repoOverrides).sort();
+    for (var ri = 0; ri < repoKeys.length; ri++) {
+      var rk = repoKeys[ri];
+      var ov = settings.repoOverrides[rk];
+      if (ov && ov.autoMerge) {
+        var repoAction = prRepoEntryReadyAction(ov.autoMerge);
+        if (repoAction) repoReadyActions[rk] = repoAction;
+      }
+    }
+    if (Object.keys(repoReadyActions).length > 0) out.repo_ready_actions = repoReadyActions;
+  }
   if (settings.independentFollow) out.independent_follow = true;
   var m = settings.followModel;
   if (m) {
@@ -5140,7 +5248,10 @@ async function fetchViewerLogin(callId) {
 }
 
 async function setPrAutoFollow(enabled) {
-  if (typeof enabled !== 'boolean') return fail(t('required', { fields: 'auto_follow (boolean)' }));
+  if (typeof enabled !== 'boolean') {
+    await ensureLocale();
+    return fail(t('required', { fields: 'auto_follow (boolean)' }));
+  }
   return enqueuePr(async function () {
     return enqueueKv(async function () {
       var kv = await readKv(true);
@@ -5149,7 +5260,108 @@ async function setPrAutoFollow(enabled) {
       if (!response || response.ok === false) throw new Error('kv write failed');
       return { ok: true, result: { settings: prSettingsForAgent(prSettingsFrom(kv), enabled) } };
     });
-  });
+  }, 'settings-write');
+}
+
+async function setPrFollowSettings(args) {
+  var a = args && typeof args === 'object' ? args : {};
+  var hasAutoFollow = Object.prototype.hasOwnProperty.call(a, 'auto_follow') && a.auto_follow !== undefined;
+  var hasReadyAction = Object.prototype.hasOwnProperty.call(a, 'ready_action') && a.ready_action !== undefined;
+  var hasRepo = Object.prototype.hasOwnProperty.call(a, 'repo') && a.repo !== undefined;
+  if (!hasAutoFollow && !hasReadyAction) {
+    await ensureLocale();
+    return fail(t('required', { fields: 'auto_follow (boolean) or ready_action ("notify"|"silent")' }));
+  }
+  if (hasAutoFollow && typeof a.auto_follow !== 'boolean') {
+    await ensureLocale();
+    return fail(t('required', { fields: 'auto_follow (boolean)' }));
+  }
+  if (hasReadyAction && a.ready_action !== 'notify' && a.ready_action !== 'silent') {
+    await ensureLocale();
+    return fail(t('required', { fields: 'ready_action ("notify" or "silent"; auto-merge can only be enabled in the UI)' }));
+  }
+  var repoKey = null;
+  if (hasRepo) {
+    if (!hasReadyAction) {
+      await ensureLocale();
+      return fail(t('required', { fields: 'ready_action ("notify"|"silent") when repo is specified' }));
+    }
+    var trimmedRepo = typeof a.repo === 'string' ? a.repo.trim().toLowerCase() : '';
+    if (!PR_REPO_RE.test(trimmedRepo)) {
+      await ensureLocale();
+      return fail(t('required', { fields: 'repo (owner/repo)' }));
+    }
+    repoKey = trimmedRepo;
+  }
+  if (!hasReadyAction) {
+    return setPrAutoFollow(a.auto_follow);
+  }
+  return enqueuePr(async function () {
+    var prevSettings = await readPrSettings();
+    if (prevSettings.unreadable) {
+      await ensureLocale();
+      return fail(t('prSettingsReadFailed'));
+    }
+    var now = Date.now();
+    var targetAction = a.ready_action;
+    var syncOp;
+    if (repoKey) {
+      syncOp = targetAction === 'silent'
+        ? { op: 'silent-repo', repo: repoKey, authorizedAt: now }
+        : { op: 'deny-repo', repo: repoKey, authorizedAt: now };
+    } else {
+      syncOp = targetAction === 'silent'
+        ? { op: 'silent-global', authorizedAt: now }
+        : { op: 'clear-global' };
+    }
+    var syncRes = await syncCardAutoMergePolicy(syncOp);
+    if (!syncRes.ok) {
+      await ensureLocale();
+      return fail(t('prAutoMergeFailed'));
+    }
+    try {
+      var saved = await enqueueKv(async function () {
+        var kv = await readKv(true);
+        var next = prSettingsFrom(kv);
+        if (hasAutoFollow) next.autoFollow = a.auto_follow;
+        if (repoKey) {
+          next.repoOverrides = next.repoOverrides || {};
+          next.repoOverrides[repoKey] = next.repoOverrides[repoKey] || {};
+          next.repoOverrides[repoKey].autoMerge = {
+            enabled: false, readyAction: targetAction, authorizedAt: now, updatedAt: now,
+          };
+        } else {
+          next.autoMergeGlobal = null;
+          next.readyAction = targetAction;
+        }
+        next.repoOverrides = prRepoOverridesFrom(next.repoOverrides, null);
+        next.autoMergeRepos = syncLegacyAutoMergeRepos(next.repoOverrides);
+        next.autoMergeGlobal = prAutoMergeGlobalFrom(next.autoMergeGlobal);
+        next.readyAction = next.autoMergeGlobal ? 'merge' : (next.readyAction === 'silent' ? 'silent' : 'notify');
+        kv.prCard = Object.assign({}, kv.prCard && typeof kv.prCard === 'object' ? kv.prCard : {}, {
+          autoRename: next.autoRename,
+          autoFollow: next.autoFollow,
+        });
+        delete kv.prCard.readyAction;
+        delete kv.prCard.autoMergeGlobal;
+        delete kv.prCard.autoMergeRepos;
+        delete kv.prCard.repoOverrides;
+        if (next.autoMergeGlobal) kv.prCard.autoMergeGlobal = next.autoMergeGlobal;
+        else if (next.readyAction === 'silent') kv.prCard.readyAction = 'silent';
+        if (Object.keys(next.autoMergeRepos).length > 0) kv.prCard.autoMergeRepos = next.autoMergeRepos;
+        if (Object.keys(next.repoOverrides).length > 0) kv.prCard.repoOverrides = next.repoOverrides;
+        var response = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
+        if (!response || response.ok === false) throw new Error('kv write failed');
+        return prSettingsFrom(kv);
+      });
+      return { ok: true, result: { settings: prSettingsForAgent(saved, saved.autoFollow) } };
+    } catch (e) {
+      if (repoKey) await restoreRepoReadyPolicy(repoKey, prevSettings).catch(function () {});
+      else await restoreGlobalReadyPolicy(prevSettings).catch(function () {});
+      await ensureLocale();
+      return fail(t('prSettingFailed'));
+    }
+  }, 'settings-write');
 }
 
 function setRepoOverrideKey(next, repoKey, key, value) {
@@ -6605,8 +6817,8 @@ async function resolveFreshMergeActor(card) {
   return { actor: viewer.login, authGen: viewer.authGen };
 }
 
-async function settleMergedCardSchedule(card) {
-  if (!card || card.stage !== 'merged') return;
+async function settleTerminalCardSchedule(card) {
+  if (!card || (card.stage !== 'merged' && card.stage !== 'closed')) return;
   var hasCardAm = Boolean(card.autoMerge || (card.overrides && card.overrides.autoMerge));
   if (hasCardAm && hasCardScheduler()) {
     try {
@@ -6621,13 +6833,14 @@ async function settleMergedCardSchedule(card) {
     } catch (_) {}
   }
   if (!hasCardScheduler() || !card.scheduleId || card.pending || card.scheduleAction || boundHookUnverified(card)) return;
+  var errorSource = 'read';
   try {
     var env = await cardFollowSkillEnv();
     var owned = await prSchedule('schedule_get', { id: card.scheduleId });
     if (!owned) {
       card.scheduleId = null;
       clearCardScheduleTarget(card, true);
-      card.manualStop = false;
+      delete card.manualStop;
       delete card.manualStopOpen;
       delete card.scheduleDefaults;
       card.scheduleStatus = null;
@@ -6654,57 +6867,36 @@ async function settleMergedCardSchedule(card) {
       card.note = card.scheduleError;
       return;
     }
-    if (!manualFollowStop(card) && applyCardStopProvenance(card, owned, env, card.scheduleDefaults)) {
-      await prSchedule('schedule_delete', { id: owned.id });
-      if (!(await prSchedule('schedule_get', { id: owned.id }))) {
-        card.scheduleId = null;
-        clearCardScheduleTarget(card, true);
-        card.manualStop = false;
-        delete card.manualStopOpen;
-        delete card.scheduleDefaults;
-        card.scheduleStatus = null;
-        card.following = false;
-        card.followNotice = null;
-        card.legacyHookRepair = null;
-        clearCardScheduleError(card);
-        clearLegacyScheduleNotice(card);
-      }
-      return;
-    }
-    if (owned.status === 'active') {
-      await prSchedule('schedule_pause', { id: owned.id });
-      var pausedRow = await prSchedule('schedule_get', { id: owned.id });
-      if (!pausedRow) {
-        card.scheduleId = null;
-        clearCardScheduleTarget(card, true);
-        card.manualStop = false;
-        delete card.manualStopOpen;
-        delete card.scheduleDefaults;
-        card.scheduleStatus = null;
-        card.following = false;
-        card.followNotice = null;
-        card.legacyHookRepair = null;
-        clearCardScheduleError(card);
-        clearLegacyScheduleNotice(card);
-      } else if (ownedFollowSchedule(pausedRow, card) && pausedRow.id === owned.id && pausedRow.status === 'paused') {
-        card.following = false;
-        card.scheduleStatus = 'paused';
-        card.followNotice = null;
-        card.legacyHookRepair = null;
-        delete card.manualStopOpen;
-        clearCardScheduleError(card);
-        clearLegacyScheduleNotice(card);
-      }
-    } else if (owned.status === 'paused') {
+    errorSource = 'stop';
+    await prSchedule('schedule_delete', { id: owned.id });
+    if (!(await prSchedule('schedule_get', { id: owned.id }))) {
+      card.scheduleId = null;
+      clearCardScheduleTarget(card, true);
+      delete card.manualStop;
+      delete card.manualStopOpen;
+      delete card.scheduleDefaults;
+      card.scheduleStatus = null;
       card.following = false;
-      card.scheduleStatus = 'paused';
       card.followNotice = null;
       card.legacyHookRepair = null;
-      delete card.manualStopOpen;
       clearCardScheduleError(card);
       clearLegacyScheduleNotice(card);
+    } else {
+      card.following = false;
+      card.legacyHookRepair = null;
+      card.scheduleStatus = 'unverified';
+      setCardScheduleError(card, 'schedule_delete', 'stop');
+      card.note = card.scheduleError;
     }
-  } catch (_) {}
+  } catch (err) {
+    if (card.scheduleId) {
+      card.following = false;
+      card.legacyHookRepair = null;
+      card.scheduleStatus = 'unverified';
+      setCardScheduleError(card, String(err && err.message || err).slice(0, 160), errorSource);
+      card.note = card.scheduleError;
+    }
+  }
 }
 
 async function prMergeAction(card, settings, msg, action) {
@@ -6762,7 +6954,7 @@ async function prMergeAction(card, settings, msg, action) {
             card.note = t('prMergeRejected');
           } else {
             await readPrMergeStatus(card);
-            if (card.stage === 'merged') await settleMergedCardSchedule(card);
+            if (card.stage === 'merged' || card.stage === 'closed') await settleTerminalCardSchedule(card);
           }
         } else {
           var result = await OPS.merge_pull_request.run({
@@ -6775,7 +6967,7 @@ async function prMergeAction(card, settings, msg, action) {
             card.pr.mergeEligible = false;
             card.mergeUncertain = false;
             card.note = null;
-            await settleMergedCardSchedule(card);
+            await settleTerminalCardSchedule(card);
           } else if ((result.data && result.data.merged === false) || /^(400|401|403|404|405|409|422|429)$/.test(result.status)) {
             invalidateRepoMergeCaches(card.repo);
             card.mergeUncertain = false;
@@ -6784,14 +6976,14 @@ async function prMergeAction(card, settings, msg, action) {
             card.note = t('prMergeRejected');
           } else {
             await readPrMergeStatus(card);
-            if (card.stage === 'merged') await settleMergedCardSchedule(card);
+            if (card.stage === 'merged' || card.stage === 'closed') await settleTerminalCardSchedule(card);
           }
         }
       }
     }
   } else if (action === 'pr:merge-recheck' && card.mergeUncertain) {
     await readPrMergeStatus(card);
-    if (card.stage === 'merged') await settleMergedCardSchedule(card);
+    if (card.stage === 'merged' || card.stage === 'closed') await settleTerminalCardSchedule(card);
   } else {
     return;
   }
@@ -6844,12 +7036,20 @@ function renderPrCard(card, settings) {
         footLeft = prChip(t('prFollowUnverified'), 'wait');
       } else if (followingLive) {
         footLeft = card.legacyHookRepair ? prChip(t('prFollowNeedsRepair'), 'warn') : prFollowingPill();
-        actions = manualFollowStop(card) ? '' : prPillButton('pr:stop', t('prStop'));
+        actions = (canPausePrFollow(card) || canHandoffPrPause(card))
+          ? prPillButton('pr:stop', t('prPauseFollow'))
+          : '';
       } else if (card.scheduleId) {
         footLeft = prChip(card.scheduleStatus === 'paused' ? t('prFollowPaused') : boundFollowUnverified(card) ? t('prFollowUnverified') : t('prFollowEnded'),
           card.scheduleStatus === 'paused' || boundFollowUnverified(card) ? 'wait' : undefined);
-        actions = (manualFollowStop(card) || boundHookUnverified(card) ? '' : prPillButton('pr:stop', t('prStop'))) +
-          (canResumePrFollow(card) ? prPillButton('pr:resume', t('prResumeFollow'), !mergeOffered) : '');
+        actions = (canPausePrFollow(card)
+          ? prPillButton('pr:stop', t('prPauseFollow'))
+          : canDeleteBoundPrSchedule(card) ? prPillButton('pr:stop', t('prStop')) : '') +
+          (canResumePrFollow(card)
+            ? prPillButton('pr:resume', t('prResumeFollow'), !mergeOffered)
+            : (pr.draft && card.scheduleStatus === 'paused' && !boundFollowUnverified(card) && !card.readyUncertain
+              ? prCtaButton('pr:ready', t('prMarkReady'))
+              : ''));
       } else if (pr.draft) {
         actions = card.readyUncertain ? '' : prCtaButton('pr:ready', t('prMarkReady'));
       } else {
@@ -6877,10 +7077,7 @@ function renderPrCard(card, settings) {
         actions += prMergeButton(card, false);
       }
       if (!card.mergeConfirmation) {
-        if (canPausePrFollow(card)) {
-          persistentActions = prQuietButton('pr:pause', t('prPauseFollow'));
-        } else if (!card.pending && !unverifiedLegacyFollow(card) &&
-            ((card.following && manualFollowStop(card)) || boundHookUnverified(card))) {
+        if (!card.pending && !unverifiedLegacyFollow(card) && boundHookUnverified(card)) {
           persistentActions = prQuietButton('pr:manual-stop', t('prManualStopEntry'));
         }
         if (card.scheduleTargetSessionId) {
@@ -6912,14 +7109,9 @@ function renderPrCard(card, settings) {
         persistentActions = prChip(t('prFollowPausing'), true);
       } else if (card.pending === 'stop') {
         persistentActions = prChip(t('prStopping'), true);
-      } else if (canPausePrFollow(card)) {
-        persistentActions = prQuietButton('pr:pause', t('prPauseFollow'));
-      } else if (card.scheduleId && card.following && !boundFollowUnverified(card) &&
-          !manualFollowStop(card) && hasCardScheduler() && !card.pending) {
+      } else if (canDeleteBoundPrSchedule(card)) {
         persistentActions = prPillButton('pr:stop', t('prStop'));
-      } else if (card.scheduleId && !card.pending &&
-          ((card.following && manualFollowStop(card)) || boundHookUnverified(card) ||
-            (boundFollowUnverified(card) && manualFollowStop(card)))) {
+      } else if (card.scheduleId && !card.pending && boundHookUnverified(card)) {
         persistentActions = prQuietButton('pr:manual-stop', t('prManualStopEntry'));
       }
       if (card.scheduleTargetSessionId) {
@@ -7308,8 +7500,8 @@ function settleUnsourcedLegacyError(card) {
   clearCardScheduleError(card);
 }
 
-function deriveCardNote(card, manualStopNote) {
-  return card.scheduleError || card.legacyScheduleNotice || manualStopNote || card.statusNote || null;
+function deriveCardNote(card) {
+  return card.scheduleError || card.legacyScheduleNotice || card.statusNote || null;
 }
 
 function isPreservedCreateError(card) {
@@ -7328,7 +7520,6 @@ async function reconcileLegacyFollow(card, readError, fromStop, hadClaim, clearO
       : ownedFollowSchedule(candidate, card);
   }
   var row = null, hook = null, error = null, errorSource = null, unverified = false;
-  var showManualStop = card.pending === 'stop' || fromStop === true || card.pendingStopNotice === true;
   try {
     if (readError) throw new Error(readError);
     var rows = Array.isArray(prefetchedRows) ? prefetchedRows : await schedulesForPr(card, confirmHandoff);
@@ -7371,18 +7562,14 @@ async function reconcileLegacyFollow(card, readError, fromStop, hadClaim, clearO
   // The old agent handoff could persist Stop without a schedule ID. Its
   // intent is settled by this same read; an unavailable read still reserves
   // the follow-up through the unverified status, not a perpetual Stop spinner.
-  if (card.pending === 'stop') card.pending = null;
-  if (unverified) {
-    if (showManualStop) card.pendingStopNotice = true;
-  } else {
-    delete card.pendingStopNotice;
-  }
+  if (card.pending === 'stop' || card.pending === 'pause') card.pending = null;
+  delete card.pendingStopNotice;
   card.managedFollow = true;
   if (hadClaim !== false || row) card.followedEver = true;
   card.scheduleId = row ? row.id : null;
-  card.manualStop = !!row;
+  delete card.manualStop;
+  delete card.manualStopOpen;
   delete card.scheduleDefaults;
-  if (!row) delete card.manualStopOpen;
   card.following = !!row && row.status === 'active';
   card.scheduleStatus = unverified ? 'unverified' : row && !card.following ? row.status : null;
   if (!card.following || (row && row.modelAgentKind)) card.followNotice = null;
@@ -7400,7 +7587,7 @@ async function reconcileLegacyFollow(card, readError, fromStop, hadClaim, clearO
   } else {
     settleUnsourcedLegacyError(card);
   }
-  card.note = deriveCardNote(card, showManualStop && row ? t('prManualStop', { id: row.id }) : null);
+  card.note = deriveCardNote(card);
   return errorSource;
 }
 
@@ -7516,14 +7703,16 @@ function isCardCreatedSchedule(row, card, skillEnv, expectedConfig) {
     (row.kind === undefined || row.kind === 'cron');
 }
 
-function applyCardStopProvenance(card, row, env, baseline) {
+// Keep the card-created baseline only while the live schedule still matches it,
+// so global follow-model sync updates card-managed schedules without overwriting
+// custom model or prompt edits made in Automation.
+function syncCardScheduleDefaults(card, row, env, baseline) {
+  delete card.manualStop;
+  delete card.manualStopOpen;
   if (baseline && isCardCreatedSchedule(row, card, env, baseline)) {
-    card.manualStop = false;
-    delete card.manualStopOpen;
     card.scheduleDefaults = baseline;
     return true;
   }
-  card.manualStop = true;
   delete card.scheduleDefaults;
   return false;
 }
@@ -7535,7 +7724,7 @@ async function reconcileBoundSchedule(card, row, options) {
   if (!row) {
     card.following = false;
     card.scheduleStatus = null;
-    card.manualStop = false;
+    delete card.manualStop;
     delete card.manualStopOpen;
     delete card.scheduleDefaults;
     clearCardScheduleTarget(card, true);
@@ -7556,14 +7745,14 @@ async function reconcileBoundSchedule(card, row, options) {
   var checkEnv = null;
   var checkErr = null;
   var needsHookCheck = !!(opts.verifyHook || card.scheduleError || card.scheduleStatus === 'unverified');
-  var needsProvenance = !opts.skipProvenance && card.manualStop !== true && !!card.scheduleDefaults;
-  if (needsHookCheck || needsProvenance) {
+  var needsModelBaseline = !opts.skipProvenance && !!card.scheduleDefaults;
+  if (needsHookCheck || needsModelBaseline) {
     try { checkEnv = await cardFollowSkillEnv(); }
     catch (err) { checkErr = err; }
   }
   var verifiedHook = checkEnv ? exactFollowHook(row, card, checkEnv) : null;
   if (needsHookCheck) {
-    if (verifiedHook && !isBoundStopError(card)) {
+    if (verifiedHook && (!isBoundStopError(card) || (card.stage === 'open' && row.status === 'paused'))) {
       settleUnsourcedLegacyError(card);
     } else if (checkEnv && !verifiedHook) {
       setCardScheduleError(card, t('prScheduleHookUnknown'), 'verify');
@@ -7579,12 +7768,10 @@ async function reconcileBoundSchedule(card, row, options) {
     card.scheduleStatus = card.following ? null : row.status;
   }
   if (!card.following || row.modelAgentKind) card.followNotice = null;
-  if (!opts.skipProvenance && card.manualStop !== true) {
-    if (!card.scheduleDefaults) {
-      card.manualStop = true;
-    } else if (checkEnv && (!needsHookCheck || verifiedHook)) {
-      applyCardStopProvenance(card, row, checkEnv, card.scheduleDefaults);
-    }
+  delete card.manualStop;
+  if (!boundHookUnverified(card)) delete card.manualStopOpen;
+  if (needsModelBaseline && checkEnv && (!needsHookCheck || verifiedHook)) {
+    syncCardScheduleDefaults(card, row, checkEnv, card.scheduleDefaults);
   }
 }
 
@@ -7850,7 +8037,7 @@ async function syncLiveFollowModelSchedules(currentCard, settings, opts) {
     if (filterRepo && String(targetCard.repo || '').toLowerCase() !== filterRepo) return;
     if (row.status !== 'active' && row.status !== 'paused') return;
     if (targetCard.stage !== 'open' || targetCard.scheduleId !== row.id) return;
-    if (boundFollowUnverified(targetCard) || targetCard.pending || targetCard.scheduleAction || manualFollowStop(targetCard)) return;
+    if (boundFollowUnverified(targetCard) || targetCard.pending || targetCard.scheduleAction || !targetCard.scheduleDefaults) return;
     seenScheduleIds[row.id] = true;
     seenCardIds[targetCard.id] = true;
     candidates.push({ card: targetCard, row: row });
@@ -7889,7 +8076,7 @@ async function syncLiveFollowModelSchedules(currentCard, settings, opts) {
       if (matchedCard) addCandidate(matchedCard, row);
     }
   } else if (currentCard && currentCard.scheduleId && !boundFollowUnverified(currentCard) &&
-      !currentCard.pending && !currentCard.scheduleAction && !manualFollowStop(currentCard)) {
+      !currentCard.pending && !currentCard.scheduleAction && currentCard.scheduleDefaults) {
     try {
       var singleRow = await prSchedule('schedule_get', { id: currentCard.scheduleId });
       if (singleRow) addCandidate(currentCard, singleRow);
@@ -7933,13 +8120,6 @@ async function syncLiveFollowModelSchedules(currentCard, settings, opts) {
 async function syncCardSchedule(card, settings, mode, options) {
   var opts = options || {};
   var action = mode === true ? 'start' : mode === false ? 'stop' : mode;
-  // Existing schedules are editable in Automation independently of the card.
-  // The host has no conditional delete; a stale read must not erase them.
-  if (action === 'stop' && manualFollowStop(card)) {
-    card.note = t('prManualStop', { id: card.scheduleId });
-    await savePrCardRetry(card);
-    return;
-  }
   var prevPending = card.pending;
   var prevAction = card.scheduleAction;
   var prevManaged = card.managedFollow;
@@ -8063,7 +8243,7 @@ async function syncCardSchedule(card, settings, mode, options) {
         delete card.dedicatedFollowSource;
         committedTargetSessionId = true;
       }
-      applyCardStopProvenance(card, saved, env, createdId === saved.id ? createdDefaults : null);
+      syncCardScheduleDefaults(card, saved, env, createdId === saved.id ? createdDefaults : null);
       card.followedEver = true;
       card.following = saved.status === 'active';
       card.scheduleStatus = card.following ? null : saved.status;
@@ -8078,7 +8258,7 @@ async function syncCardSchedule(card, settings, mode, options) {
       if (!ownedToResume) {
         card.scheduleId = null;
         clearCardScheduleTarget(card, true);
-        card.manualStop = false;
+        delete card.manualStop;
         delete card.manualStopOpen;
         delete card.scheduleDefaults;
         card.scheduleStatus = null;
@@ -8114,7 +8294,7 @@ async function syncCardSchedule(card, settings, mode, options) {
           if (!finalSchedule) {
             card.scheduleId = null;
             clearCardScheduleTarget(card, true);
-            card.manualStop = false;
+            delete card.manualStop;
             delete card.manualStopOpen;
             delete card.scheduleDefaults;
             card.scheduleStatus = null;
@@ -8154,7 +8334,7 @@ async function syncCardSchedule(card, settings, mode, options) {
             throw new Error(t('prScheduleHookUnknown'));
           }
           repair = await resolveLegacyHookRepair(finalHook, finalSchedule);
-          if (card.manualStop !== true) applyCardStopProvenance(card, finalSchedule, resumeEnv, card.scheduleDefaults);
+          if (card.scheduleDefaults) syncCardScheduleDefaults(card, finalSchedule, resumeEnv, card.scheduleDefaults);
           card.following = true;
           card.followDeclined = false;
           card.scheduleStatus = null;
@@ -8171,7 +8351,7 @@ async function syncCardSchedule(card, settings, mode, options) {
       if (!ownedToPause) {
         card.scheduleId = null;
         clearCardScheduleTarget(card, true);
-        card.manualStop = false;
+        delete card.manualStop;
         delete card.manualStopOpen;
         delete card.scheduleDefaults;
         card.scheduleStatus = null;
@@ -8197,14 +8377,14 @@ async function syncCardSchedule(card, settings, mode, options) {
         var finalPaused = ownedToPause;
         if (ownedToPause.status === 'active') {
           pauseSent = true;
-          errorSource = 'read';
+          errorSource = 'stop';
           await prSchedule('schedule_pause', { id: ownedToPause.id });
           finalPaused = await prSchedule('schedule_get', { id: ownedToPause.id });
           pauseReadBack = true;
           if (!finalPaused) {
             card.scheduleId = null;
             clearCardScheduleTarget(card, true);
-            card.manualStop = false;
+            delete card.manualStop;
             delete card.manualStopOpen;
             delete card.scheduleDefaults;
             card.scheduleStatus = null;
@@ -8218,11 +8398,11 @@ async function syncCardSchedule(card, settings, mode, options) {
             errorSource = 'verify';
             throw new Error(t('prOwnershipUnknown'));
           } else if (finalPaused.status !== 'paused') {
-            card.following = finalPaused.status === 'active';
+            card.following = false;
             card.legacyHookRepair = null;
-            card.scheduleStatus = card.following ? null : finalPaused.status;
+            card.scheduleStatus = 'unverified';
             card.pending = card.scheduleAction = null;
-            errorSource = 'read';
+            errorSource = 'stop';
             throw new Error('schedule_pause');
           }
         } else if (ownedToPause.status !== 'paused') {
@@ -8234,10 +8414,12 @@ async function syncCardSchedule(card, settings, mode, options) {
           throw new Error(ownedToPause.status || 'schedule_pause');
         }
         if (finalPaused) {
+          if (card.scheduleDefaults) syncCardScheduleDefaults(card, finalPaused, pauseEnv, card.scheduleDefaults);
           card.following = false;
           card.followDeclined = true;
           card.scheduleStatus = 'paused';
           card.followNotice = null;
+          delete card.manualStop;
           delete card.manualStopOpen;
         }
       }
@@ -8256,26 +8438,13 @@ async function syncCardSchedule(card, settings, mode, options) {
           errorSource = 'verify';
           throw new Error(t('prScheduleHookUnknown'));
         }
-        // Always re-verify the live schedule against the creation baseline before
-        // deleting: cards without a trusted baseline or edited in Automation stay
-        // protected with manual stop.
-        if (!applyCardStopProvenance(card, owned, stopEnv, card.scheduleDefaults)) {
-          card.following = owned.status === 'active';
-          card.scheduleStatus = card.following ? null : owned.status;
-          if (!card.following || owned.modelAgentKind) card.followNotice = null;
-          card.pending = card.scheduleAction = null;
-          clearCardScheduleError(card);
-          card.note = deriveCardNote(card, t('prManualStop', { id: card.scheduleId }));
-          await savePrCardRetry(card);
-          return;
-        }
         errorSource = 'stop';
         await prSchedule('schedule_delete', { id: owned.id });
         if (await prSchedule('schedule_get', { id: owned.id })) throw new Error('schedule_delete');
       }
       card.scheduleId = null;
       clearCardScheduleTarget(card, true);
-      card.manualStop = false;
+      delete card.manualStop;
       delete card.manualStopOpen;
       delete card.scheduleDefaults;
       card.scheduleStatus = null;
@@ -8296,14 +8465,13 @@ async function syncCardSchedule(card, settings, mode, options) {
     setCardScheduleError(card, String(err.message || err).slice(0, 160), errorSource);
     card.note = card.scheduleError;
     card.followNotice = null;
-    if (action === 'stop' && card.scheduleId) {
+    if ((action === 'stop' || action === 'pause') && card.scheduleId) {
       card.following = false;
       card.scheduleStatus = 'unverified';
     }
-    if (action === 'stop' && (errorSource === 'read' || errorSource === 'verify')) {
-      // Before schedule_delete runs (read/verify failure), no write went out: clear
-      // the in-flight Stop state even if schedulesForPr also fails transiently, so
-      // the card does not stay stuck on "stopping" and Stop remains retryable.
+    if ((action === 'stop' || action === 'pause') && (errorSource === 'read' || errorSource === 'verify')) {
+      // Before any write runs (read/verify failure), clear the in-flight state
+      // so the card does not stay stuck spinning and read errors remain retryable.
       card.pending = card.scheduleAction = null;
     } else {
       // A confirmed absence releases the reservation. An unreadable scheduler
@@ -8327,7 +8495,7 @@ async function syncCardSchedule(card, settings, mode, options) {
             if (!afterResume) {
               card.scheduleId = null;
               clearCardScheduleTarget(card, true);
-              card.manualStop = false;
+              delete card.manualStop;
               delete card.manualStopOpen;
               delete card.scheduleDefaults;
               card.scheduleStatus = null;
@@ -8360,7 +8528,7 @@ async function syncCardSchedule(card, settings, mode, options) {
                   clearCardScheduleError(card);
                   clearLegacyScheduleNotice(card);
                   card.legacyHookRepair = await resolveLegacyHookRepair(afterHook, afterResume);
-                  if (card.manualStop !== true) applyCardStopProvenance(card, afterResume, afterEnv, card.scheduleDefaults);
+                  if (card.scheduleDefaults) syncCardScheduleDefaults(card, afterResume, afterEnv, card.scheduleDefaults);
                   card.note = null;
                 }
               } else if (afterResume.status === 'paused') {
@@ -8385,30 +8553,12 @@ async function syncCardSchedule(card, settings, mode, options) {
             }
           }
         } else if (action === 'pause') {
-          if (!pauseSent) {
-            if (ownedToPause && ownedToPause.status === 'paused') {
-              card.following = false;
-              card.legacyHookRepair = null;
-              card.scheduleStatus = 'paused';
-              delete card.manualStopOpen;
-              clearCardScheduleError(card);
-              card.note = null;
-            } else if (errorSource !== 'verify' && (ownedToPause ? ownedToPause.status === 'active' : card.following)) {
-              card.following = true;
-              card.scheduleStatus = null;
-              clearCardScheduleError(card);
-            } else if (errorSource === 'verify') {
-              card.following = false;
-              card.legacyHookRepair = null;
-              card.scheduleStatus = 'unverified';
-            }
-            card.pending = card.scheduleAction = null;
-          } else if (!pauseReadBack) {
+          if (pauseSent && !pauseReadBack) {
             var afterPause = await prSchedule('schedule_get', { id: card.scheduleId });
             if (!afterPause) {
               card.scheduleId = null;
               clearCardScheduleTarget(card, true);
-              card.manualStop = false;
+              delete card.manualStop;
               delete card.manualStopOpen;
               delete card.scheduleDefaults;
               card.scheduleStatus = null;
@@ -8425,15 +8575,15 @@ async function syncCardSchedule(card, settings, mode, options) {
                 card.legacyHookRepair = null;
                 card.scheduleStatus = 'paused';
                 card.pending = card.scheduleAction = null;
+                delete card.manualStop;
                 delete card.manualStopOpen;
                 clearCardScheduleError(card);
                 clearLegacyScheduleNotice(card);
                 card.note = null;
               } else if (afterPause.status === 'active') {
-                card.following = true;
-                card.scheduleStatus = null;
+                card.following = false;
+                card.scheduleStatus = 'unverified';
                 card.pending = card.scheduleAction = null;
-                clearCardScheduleError(card);
               } else {
                 card.following = false;
                 card.legacyHookRepair = null;
@@ -8448,6 +8598,8 @@ async function syncCardSchedule(card, settings, mode, options) {
               setCardScheduleError(card, t('prOwnershipUnknown'), 'verify');
               card.note = card.scheduleError;
             }
+          } else {
+            card.pending = card.scheduleAction = null;
           }
         } else {
           var remaining = await schedulesForPr(card);
@@ -8483,8 +8635,12 @@ function prResumeWaiting(card) {
   return !!card && !card.alias && card.pending === 'resume' && !card.scheduleAction && !card.following && !!card.scheduleId;
 }
 
+function legacyPauseWaiting(card) {
+  return !!card && !card.alias && card.pending === 'pause' && !card.scheduleAction;
+}
+
 function prPendingTimed(card) {
-  return prClaimWaiting(card) || prResumeWaiting(card);
+  return prClaimWaiting(card) || prResumeWaiting(card) || legacyPauseWaiting(card);
 }
 
 /** Listing schedules needs only the host tool bridge (creating one also needs the node worker). */
@@ -8512,6 +8668,22 @@ function stampPrClaim(card) {
  * 'stamped' for a record saved before claims were timed; or null when nothing changed.
  */
 async function expirePrClaim(card, now) {
+  if (legacyPauseWaiting(card)) {
+    if (typeof card.claimedAt !== 'number') { card.claimedAt = now; return 'stamped'; }
+    if (now - card.claimedAt < PR_CLAIM_TTL) return null;
+    if (hasCardScheduler() && !card.scheduleId) {
+      await reconcileLegacyFollow(card, null, false, true, false);
+    } else {
+      card.pending = null;
+      card.following = false;
+      card.scheduleStatus = 'unverified';
+      card.managedFollow = true;
+      setCardScheduleError(card, t('prHandoffUnknown'), 'read');
+      card.note = deriveCardNote(card);
+    }
+    delete card.claimedAt;
+    return 'settled';
+  }
   if (prResumeWaiting(card)) {
     if (typeof card.claimedAt !== 'number') { card.claimedAt = now; return 'stamped'; }
     if (now - card.claimedAt < PR_CLAIM_TTL) return null;
@@ -8534,7 +8706,7 @@ async function expirePrClaim(card, now) {
           card.following = false;
           card.scheduleStatus = null;
           card.scheduleId = null;
-          card.manualStop = false;
+          delete card.manualStop;
           delete card.manualStopOpen;
           delete card.scheduleDefaults;
           clearCardScheduleError(card);
@@ -8631,14 +8803,14 @@ function prClaimReleasable(card) {
 }
 
 function prClaimRearm(card) {
-  if (prResumeWaiting(card)) return true;
+  if (prResumeWaiting(card) || legacyPauseWaiting(card)) return true;
   return (prClaimReleasable(card) && hasSchedulerQuery()) || !prClaimExpired(card);
 }
 
 function prClaimDelay(card) {
   if (typeof card.claimedAt !== 'number') return 0;
   var remaining = card.claimedAt + PR_CLAIM_TTL - Date.now();
-  return remaining > 0 ? remaining : (prResumeWaiting(card) ? 0 : PR_CLAIM_RETRY);
+  return remaining > 0 ? remaining : ((prResumeWaiting(card) || legacyPauseWaiting(card)) ? 0 : PR_CLAIM_RETRY);
 }
 
 function armPrClaimTimer(id, delay) {
@@ -8649,7 +8821,7 @@ function armPrClaimTimer(id, delay) {
       await ensureLocale();
       var current = await readPrCard(id);
       if (current && current.id === id && prPendingTimed(current)) await settlePrClaim(current);
-    }).catch(function () {});
+    }, 'card').catch(function () {});
   }, delay);
 }
 
@@ -8748,7 +8920,7 @@ function armPrRefreshTimer(id, resetAt) {
         return;
       }
       await refreshDegradedPrCard(current, await readPrSettings());
-    }).catch(function () {});
+    }, 'card').catch(function () {});
   }, delay);
   if (timer && typeof timer.unref === 'function') timer.unref();
   prRefreshTimers[id] = timer;
@@ -8776,7 +8948,7 @@ async function refreshDegradedPrCard(card, settings, click) {
       card.pending = null;
       delete card.publishPending;
       delete card.publishGoalActive;
-      if (card.stage === 'merged') await settleMergedCardSchedule(card);
+      if (card.stage === 'merged' || card.stage === 'closed') await settleTerminalCardSchedule(card);
     } else if (!(await syncPendingAutoMergeDenial(card))) {
       // Leave publication pending so a refresh can retry before following.
       policyNote = t('prAutoMergeFailed');
@@ -8957,7 +9129,8 @@ async function prCardTool(args, callId, fromLegacyStop) {
       }
       card.followedEver = true;
       card.managedFollow = Boolean(owner.managedFollow);
-      card.manualStop = Boolean(owner.manualStop);
+      delete card.manualStop;
+      delete card.manualStopOpen;
       if (owner.scheduleDefaults && !card.scheduleDefaults) card.scheduleDefaults = Object.assign({}, owner.scheduleDefaults);
       if (owner.followNotice) card.followNotice = owner.followNotice;
       if (owner.autoMerge && !card.autoMerge) card.autoMerge = Object.assign({}, owner.autoMerge);
@@ -8997,8 +9170,13 @@ async function prCardTool(args, callId, fromLegacyStop) {
   // Before native card-managed schedules, following=true or a persisted Stop
   // intent was the whole saved follow record. Both permit read-only discovery.
   var legacyPendingStop = updating && !card.scheduleId && !card.scheduleAction && card.pending === 'stop';
+  var legacyPendingPause = updating && legacyPauseWaiting(card);
   var legacyFollow = updating && !card.scheduleId && !card.scheduleAction &&
-    (legacyPendingStop || (!card.pending && (card.following === true || unverifiedLegacyFollow(card))));
+    (legacyPendingStop || legacyPendingPause || (!card.pending && (card.following === true || unverifiedLegacyFollow(card))));
+  var pausedScheduleId = prText(a.paused_schedule_id);
+  if (a.paused_schedule_id !== undefined && (!pausedScheduleId || !legacyPendingPause ||
+      (card.scheduleId && card.scheduleId !== pausedScheduleId) ||
+      typeof a.following === 'boolean' || a.claim_follow === true)) return fail(t('prHandoffUnknown'));
   var retryScheduleError = updating && !legacyFollow && !card.scheduleId && !card.scheduleAction &&
     !card.pending && (Boolean(card.scheduleError) || (a.following === true && card.managedFollow));
   var wasDraft = Boolean(card.pr && card.pr.draft);
@@ -9112,11 +9290,12 @@ async function prCardTool(args, callId, fromLegacyStop) {
   // user pause, deletion, or change of ownership during refresh is reflected
   // in the receipt and no stale hook is used for a repair suggestion.
   var settings = await readPrSettings();
-  var legacyStop = card.scheduleAction === 'stop' && manualFollowStop(card);
+  if (legacyPendingPause && card.stage === 'open' && typeof a.following === 'boolean') return fail(t('prHandoffUnknown'));
+  var staleOpenStop = card.scheduleAction === 'stop' && card.stage === 'open';
   var terminalResume = card.scheduleAction === 'resume' && (card.stage !== 'open' || (card.pr && card.pr.draft));
+  var terminalPendingPause = card.scheduleAction === 'pause' && (card.stage === 'merged' || card.stage === 'closed');
   var hadBoundSchedule = Boolean(card.scheduleId);
-  var showManualStop = false;
-  if (card.scheduleId && hasCardScheduler() && (!card.scheduleAction || legacyStop || terminalResume)) {
+  if (card.scheduleId && hasCardScheduler() && (!card.scheduleAction || staleOpenStop || terminalResume || terminalPendingPause)) {
     try {
       var currentSchedule = await prSchedule('schedule_get', { id: card.scheduleId });
       if (currentSchedule && (!ownedFollowSchedule(currentSchedule, card) || currentSchedule.id !== card.scheduleId))
@@ -9127,32 +9306,43 @@ async function prCardTool(args, callId, fromLegacyStop) {
       if (!currentSchedule && a.following === true)
         return fail(t('prScheduleFailed', { detail: 'schedule_get' }));
       var pendingResume = card.pending === 'resume' && !card.scheduleAction;
-      if (legacyStop) {
-        // A persisted pre-upgrade Stop cannot authorize a deletion. Converge
-        // through the ordinary bound read, not another write or stale intent.
+      var pendingLegacyPause = legacyPauseWaiting(card);
+      if (staleOpenStop) {
+        // A persisted pre-upgrade Stop on an open PR must not delete the schedule.
+        // Converge through the ordinary bound read instead.
         card.pending = card.scheduleAction = null;
         card.managedFollow = true;
         clearCardScheduleError(card);
         clearLegacyScheduleNotice(card);
-        if (currentSchedule) {
-          card.manualStop = true;
-          delete card.scheduleDefaults;
-          showManualStop = true;
-        }
-      } else if (terminalResume) {
-        // Never resume a schedule after the PR became merged, closed, or draft.
+      } else if (terminalResume || terminalPendingPause) {
+        // Never resume or pause a schedule after the PR became merged, closed, or draft.
         card.pending = card.scheduleAction = null;
         card.managedFollow = true;
         clearCardScheduleError(card);
-      } else if (pendingResume) {
+      } else if (pendingResume || pendingLegacyPause) {
         card.pending = null;
         delete card.claimedAt;
       }
       await reconcileBoundSchedule(card, currentSchedule, {
-        verifyHook: terminalResume || pendingResume || Boolean(reboundFromPeer),
-        skipProvenance: legacyStop,
+        verifyHook: terminalResume || terminalPendingPause || pendingResume || pendingLegacyPause || Boolean(reboundFromPeer),
+        skipProvenance: staleOpenStop,
       });
     } catch (err) { return fail(t('prScheduleFailed', { detail: String(err.message || err) })); }
+  }
+  if (pausedScheduleId && !hasCardScheduler()) {
+    if (hasSchedulerQuery()) {
+      try {
+        var pausedSchedule = await prSchedule('schedule_get', { id: pausedScheduleId });
+        if (!pausedSchedule || pausedSchedule.id !== pausedScheduleId || pausedSchedule.status !== 'paused' ||
+            !ownedFollowSchedule(pausedSchedule, card)) return fail(t('prHandoffUnknown'));
+      } catch (err) { return fail(t('prScheduleFailed', { detail: String(err.message || err) })); }
+    }
+    card.pending = null;
+    card.following = false;
+    card.scheduleId = pausedScheduleId;
+    card.scheduleStatus = 'paused';
+    card.followNotice = null;
+    clearCardScheduleError(card);
   }
   // A handoff receipt is not proof that a schedule exists. Treat it like a
   // legacy adoption, without changing the old-host flow without a scheduler.
@@ -9171,7 +9361,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
       card.scheduleId = card.scheduleStatus = null;
       clearCardScheduleTarget(card, true);
       card.followNotice = null;
-      card.manualStop = false;
+      delete card.manualStop;
       delete card.manualStopOpen;
       delete card.pendingStopNotice;
       delete card.scheduleDefaults;
@@ -9190,7 +9380,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
     if (!confirmHandoff && (card.pending === 'follow' || card.pending === 'resume' || card.pending === 'pause' || card.pending === 'stop')) card.pending = null;
   }
   card.legacyHookRepair = null;
-  card.note = deriveCardNote(card, showManualStop ? t('prManualStop', { id: card.scheduleId }) : null);
+  card.note = deriveCardNote(card);
   if (a.claim_follow !== true && typeof a.following !== 'boolean') await expirePrClaim(card, Date.now());
 
   // A blocked old Node cannot start the agent that would inspect its hook.
@@ -9217,6 +9407,12 @@ async function prCardTool(args, callId, fromLegacyStop) {
   // A claim is permission to create a schedule, not a report that one already exists.
   // Keep stop reservations until deletion is confirmed; contradictory requests never reacquire.
   var prFresh = Boolean(status && !status.err);
+  if (prFresh && (card.stage === 'merged' || card.stage === 'closed') && card.scheduleId &&
+      hasCardScheduler() && !card.pending && !card.scheduleAction && !boundHookUnverified(card) &&
+      a.following !== true) {
+    await settleTerminalCardSchedule(card);
+    card.note = deriveCardNote(card);
+  }
   // The scheduler reads the policy file directly, so install the deny before
   // starting follow-up or handing it off to another task.
   var publishPolicyReady = card.stage !== 'open' || !prFresh || await syncPendingAutoMergeDenial(card);
@@ -9225,7 +9421,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
   if (!legacyFollow && publishPolicyReady && prFresh && a.claim_follow === true && a.following !== false && card.stage === 'open' && card.pending !== 'stop' && !card.following && !card.scheduleId && !card.scheduleError) {
     card.pending = 'follow';
     clearLegacyScheduleNotice(card);
-    card.note = deriveCardNote(card, showManualStop ? t('prManualStop', { id: card.scheduleId }) : null);
+    card.note = deriveCardNote(card);
     stampPrClaim(card);
     // A granted permission: the task may call the generic scheduler at any time, so no deadline can revoke it.
     card.claimKind = 'granted';
@@ -9388,33 +9584,55 @@ async function prCardTool(args, callId, fromLegacyStop) {
     }
   }
   if (card.stage !== 'open') card.followNotice = null;
-  // 发布前选择开启自动合并时，验证跟进已启动并经实时策略核验后再写入授权。
+  // 发布前选择开启自动合并时，验证跟进已启动、当前 GitHub 账号与确认时一致，并经实时策略核验后再写入授权。
   if (card.pr && card.overrides && card.overrides.autoMerge && hasCardScheduler()) {
     var pendingAm = card.overrides.autoMerge;
     if (pendingAm.pendingPublish === true && pendingAm.enabled === true &&
-        status && !status.err && !status.authStale && status.pr && needsFreshPublishPolicy &&
-        authCacheGen === status.authGen &&
-        card.stage === 'open' && !card.pr.draft && (card.pr.mergeEligible === true || card.pr.merge) && card.pr.base) {
-      if (await verifiedAutoMergeFollow(card) && authCacheGen === status.authGen) {
-        var promoteActor = card.pr && card.pr.mergeActorLogin;
-        if (!promoteActor) {
-          var promoteFallback = await fetchViewerLoginWithGen().catch(function () { return null; });
-          if (promoteFallback && authCacheGen === promoteFallback.authGen) promoteActor = promoteFallback.login;
+        status && !status.err && status.pr && needsFreshPublishPolicy &&
+        card.stage === 'open' && !card.pr.draft) {
+      var pendingActor = prNormalizeActor(pendingAm.actor);
+      var liveMergeActor = prNormalizeActor(card.pr && card.pr.mergeActorLogin);
+      var rejectPendingAutoMerge = function () {
+        delete card.autoMerge;
+        if (card.overrides) {
+          delete card.overrides.autoMerge;
+          cleanPrCardOverrides(card);
         }
-        if (promoteActor && authCacheGen === status.authGen) {
-          var promoteAuthAt = Number(pendingAm.authorizedAt) || Date.now();
-          var promoteMethod = card.pr.merge && card.pr.merge.method && card.pr.merge.method !== 'merge_queue' ? card.pr.merge.method : undefined;
-          var promoteRes = await syncCardAutoMergePolicy({
-            op: 'set-pr', repo: card.repo, number: card.pr.number, actor: promoteActor, base: card.pr.base,
-            ...(promoteMethod ? { method: promoteMethod } : {}), authorizedAt: promoteAuthAt,
-          });
-          if (promoteRes.ok) {
-            var promotedEntry = {
-              enabled: true, readyAction: 'merge', actor: promoteActor, base: card.pr.base, repo: card.repo.toLowerCase(),
+        var reconfirmMsg = t('prAutoMergeReconfirm');
+        if (!card.note) card.note = reconfirmMsg;
+        else if (!notes.includes(reconfirmMsg)) notes.push(reconfirmMsg);
+      };
+      if (status.authStale || authCacheGen !== status.authGen || !pendingActor ||
+          (liveMergeActor && liveMergeActor !== pendingActor)) {
+        rejectPendingAutoMerge();
+      } else if (await verifiedAutoMergeFollow(card)) {
+        if (authCacheGen !== status.authGen) {
+          rejectPendingAutoMerge();
+        } else {
+          var promoteActor = liveMergeActor;
+          if (!promoteActor) {
+            var promoteFallback = await fetchViewerLoginWithGen().catch(function () { return null; });
+            if (promoteFallback && authCacheGen === promoteFallback.authGen) {
+              promoteActor = prNormalizeActor(promoteFallback.login);
+            }
+          }
+          if (!promoteActor || authCacheGen !== status.authGen || promoteActor !== pendingActor) {
+            rejectPendingAutoMerge();
+          } else if ((card.pr.mergeEligible === true || card.pr.merge) && card.pr.base) {
+            var promoteAuthAt = Number(pendingAm.authorizedAt) || Date.now();
+            var promoteMethod = card.pr.merge && card.pr.merge.method && card.pr.merge.method !== 'merge_queue' ? card.pr.merge.method : undefined;
+            var promoteRes = await syncCardAutoMergePolicy({
+              op: 'set-pr', repo: card.repo, number: card.pr.number, actor: promoteActor, base: card.pr.base,
               ...(promoteMethod ? { method: promoteMethod } : {}), authorizedAt: promoteAuthAt,
-            };
-            card.autoMerge = promotedEntry;
-            card.overrides.autoMerge = Object.assign({}, promotedEntry);
+            });
+            if (promoteRes.ok) {
+              var promotedEntry = {
+                enabled: true, readyAction: 'merge', actor: promoteActor, base: card.pr.base, repo: card.repo.toLowerCase(),
+                ...(promoteMethod ? { method: promoteMethod } : {}), authorizedAt: promoteAuthAt,
+              };
+              card.autoMerge = promotedEntry;
+              card.overrides.autoMerge = Object.assign({}, promotedEntry);
+            }
           }
         }
       }
@@ -9439,7 +9657,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
     adoptedFromProxy.pending = null;
     delete adoptedFromProxy.claimedAt;
     delete adoptedFromProxy.claimKind;
-    adoptedFromProxy.manualStop = false;
+    delete adoptedFromProxy.manualStop;
     delete adoptedFromProxy.manualStopOpen;
     delete adoptedFromProxy.scheduleDefaults;
     adoptedFromProxy.followNotice = null;
@@ -9561,12 +9779,8 @@ var PR_AGENT_ACTIONS = {
   'pr:draft': function (card) { return card.stage === 'ask'; },
   'pr:follow': function (card) { return card.stage === 'open' && !card.pr.draft && !card.following && !card.scheduleId && !card.pending && !unverifiedLegacyFollow(card); },
   'pr:resume': canResumePrFollow,
-  'pr:pause': canPausePrFollow,
-  'pr:stop': function (card) {
-    return ((card.stage === 'open' && (card.following || card.scheduleId)) ||
-      ((card.stage === 'merged' || card.stage === 'closed') && card.following && !!card.scheduleId)) &&
-      !card.pending && !unverifiedLegacyFollow(card) && !manualFollowStop(card) && !boundHookUnverified(card);
-  },
+  'pr:pause': canHandoffPrPause,
+  'pr:stop': canHandoffPrPause,
 };
 
 /**
@@ -9585,15 +9799,16 @@ async function handOffPr(card, action, settings, msg, taskUrl) {
   }
   else if (action === 'pr:resume') text = t('prClickResume', { url: url, id: card.scheduleId || '' });
   else if (action === 'pr:open-task') text = t('prClickOpenTask', { url: taskUrl });
-  else text = t('prClickStop', { url: url });
+  else if (action === 'pr:pause') text = t('prClickPause', { url: url });
+  else return { ok: false };
   var eff = effectivePrSettings(card, settings);
   var event = { card_id: card.id, action: action.slice(3), repo: card.repo };
   if (action !== 'pr:open-task') event.settings = prSettingsForAgent(eff, eff.autoFollow && action === 'pr:publish');
-  if (action === 'pr:publish' || action === 'pr:draft' || action === 'pr:follow') {
+  if (action === 'pr:publish' || action === 'pr:draft' || action === 'pr:follow' || action === 'pr:pause' || action === 'pr:resume') {
     event.follow_workflow = prFollowWorkflow();
   }
   if (action === 'pr:open-task') event.task_url = taskUrl;
-  if (action === 'pr:resume' && card.scheduleId) event.schedule_id = card.scheduleId;
+  if ((action === 'pr:pause' || action === 'pr:resume') && card.scheduleId) event.schedule_id = card.scheduleId;
   if (card.pr) {
     event.pr_number = card.pr.number;
     event.pr_url = url;
@@ -9693,6 +9908,8 @@ async function markPrReadyInner(card, settings, msg, progress) {
     card.note = uncertain
       ? t('prReadyUnknown')
       : t('prReadyFailed', { detail: String(err || fresh.err || '').slice(0, 160) });
+  } else if (card.stage === 'merged' || card.stage === 'closed') {
+    await settleTerminalCardSchedule(card);
   } else if (card.stage === 'open' && !card.followDeclined && !card.followedEver && (settings.unreadable || (eff.autoFollow && !fresh.pr))) {
     // Mutation only confirmed leaving draft; defer follow-up until fresh PR status confirms it is still open and non-draft.
     card.readyFollowPending = true;
@@ -10255,7 +10472,8 @@ async function prCardAction(msg) {
       card.scheduleStatus = card.following ? null : liveRebound.status;
       card.followedEver = true;
       card.managedFollow = Boolean(active.managedFollow);
-      card.manualStop = Boolean(active.manualStop);
+      delete card.manualStop;
+      delete card.manualStopOpen;
       if (active.scheduleDefaults && !card.scheduleDefaults) card.scheduleDefaults = Object.assign({}, active.scheduleDefaults);
       if (active.autoMerge && !card.autoMerge) card.autoMerge = Object.assign({}, active.autoMerge);
       if (active.overrides && !card.overrides) card.overrides = JSON.parse(JSON.stringify(active.overrides));
@@ -10481,7 +10699,8 @@ async function prCardAction(msg) {
       ((action === 'pr:follow' || action === 'pr:resume') && PR_AGENT_ACTIONS[action](card))) &&
       !(await syncPendingAutoMergeDenial(card))) {
     card.note = t('prAutoMergeFailed');
-  } else if (action === 'pr:ready' && card.stage === 'open' && card.pr.draft && !card.following && !card.pending && !card.readyUncertain && !unverifiedLegacyFollow(card) && !card.scheduleId) {
+  } else if (action === 'pr:ready' && card.stage === 'open' && card.pr.draft && !card.following && !card.pending && !card.readyUncertain && !unverifiedLegacyFollow(card) &&
+      (!card.scheduleId || (card.scheduleStatus === 'paused' && !boundFollowUnverified(card)))) {
     await markPrReady(card, settings, msg);
     return;
   } else if (action === 'pr:resume' && PR_AGENT_ACTIONS[action](card)) {
@@ -10498,7 +10717,12 @@ async function prCardAction(msg) {
       } else {
         card.pr = freshPr.pr;
         card.stage = card.pr.state === 'merged' ? 'merged' : card.pr.state === 'closed' ? 'closed' : 'open';
-        if (card.stage !== 'open' || card.pr.draft) {
+        if (card.stage === 'merged' || card.stage === 'closed') {
+          if (hasCardScheduler() && card.scheduleId) {
+            await settleTerminalCardSchedule(card);
+            card.note = deriveCardNote(card);
+          }
+        } else if (card.stage !== 'open' || card.pr.draft) {
           if (hasCardScheduler() && card.scheduleId) {
             try {
               var currentPaused = await prSchedule('schedule_get', { id: card.scheduleId });
@@ -10535,11 +10759,18 @@ async function prCardAction(msg) {
         }
       }
     }
-  } else if (action === 'pr:pause' && canPausePrFollow(card)) {
+  } else if ((action === 'pr:pause' || action === 'pr:stop') && hasCardScheduler() && card.scheduleId &&
+      (canPausePrFollow(card) || canDeleteBoundPrSchedule(card))) {
     if (!msg.userActionToken) {
       card.note = t('prHandoffFailed');
-    } else {
+    } else if (canPausePrFollow(card)) {
       await syncCardSchedule(card, settings, 'pause');
+    } else {
+      var stopSync = await syncCardSchedule(card, settings, 'stop');
+      if (stopSync && stopSync.otherOwner) {
+        await deliverPrCard(card, settings, null, stopSync.otherOwner);
+        return;
+      }
     }
   } else if (action === 'pr:manual-stop' && showManualScheduleInfo(card) && !card.pending) {
     if (card.settingsOpen && !card.manualStopOpen && !hadManualStopNote) {
@@ -10551,10 +10782,6 @@ async function prCardAction(msg) {
   } else if (action === 'pr:open-task' && card.scheduleTargetSessionId) {
     var proxyNav = await handOffPr(card, action, settings, msg, 'cindy://session/' + encodeURIComponent(card.scheduleTargetSessionId));
     card.note = proxyNav.unknown ? t('prHandoffUnknown') : proxyNav.ok ? null : t('prHandoffFailed');
-  } else if (action === 'pr:stop' && (card.stage === 'open' || card.stage === 'merged' || card.stage === 'closed') && manualFollowStop(card) && !card.pending) {
-    card.manualStop = true;
-    delete card.scheduleDefaults;
-    card.note = t('prManualStop', { id: card.scheduleId });
   } else if (action === 'pr:follow' && PR_AGENT_ACTIONS[action](card)) {
     if (settings.unreadable) {
       card.note = t('prSettingsUnreadable');
@@ -10614,12 +10841,6 @@ async function prCardAction(msg) {
         }
       }
     }
-  } else if (msg.userActionToken && hasCardScheduler() && action === 'pr:stop' && card.scheduleId && PR_AGENT_ACTIONS[action](card)) {
-    var stopSync = await syncCardSchedule(card, settings, 'stop');
-    if (stopSync && stopSync.otherOwner) {
-      await deliverPrCard(card, settings, null, stopSync.otherOwner);
-      return;
-    }
   } else if (PR_AGENT_ACTIONS[action] && PR_AGENT_ACTIONS[action](card)) {
     var publishing = action === 'pr:publish' || action === 'pr:draft';
     if ((publishing || action === 'pr:follow') && settings.unreadable) {
@@ -10636,7 +10857,7 @@ async function prCardAction(msg) {
         card.publishingDraft = action === 'pr:draft';
         card.settingsOpen = false;
       } else {
-        card.pending = action === 'pr:follow' ? 'follow' : 'stop';
+        card.pending = action === 'pr:follow' ? 'follow' : 'pause';
         stampPrClaim(card);
         // Handed to the task, no permission granted yet: the only kind of wait a deadline may release.
         if (card.pending === 'follow') card.claimKind = 'handoff';
@@ -10651,7 +10872,7 @@ async function prCardAction(msg) {
           // The host accepts one update per second on the same click.
           nextUpdateAt = Date.now() + 1000;
         }
-        var handoff = await handOffPr(card, action, settings, msg);
+        var handoff = await handOffPr(card, card.pending === 'pause' ? 'pr:pause' : action, settings, msg);
         // An unclear result (the call threw, or no verdict) may still have reached the agent: keep the in-progress
         // state with its note, so the same action cannot be sent twice. Only a clear refusal restores the buttons.
         handedOff = handoff.ok || handoff.unknown === true;
@@ -10895,7 +11116,7 @@ async function applySettingsPageUpdate(m) {
     }
 
     return { ok: false, message: t('prSettingFailed') };
-  });
+  }, 'settings-write');
 }
 
 async function pickSettingsPageFollowModel(m) {
@@ -13716,11 +13937,13 @@ cindy.onHostMessage(async function (msg) {
   }
   if (msg && msg.type === 'event' && msg.name === 'card-action') {
     try {
-      if (String(msg.actionId).startsWith('actions:')) {
+      var actionId = String(msg.actionId || '');
+      if (actionId.startsWith('actions:')) {
         await ensureLocale();
         await enqueueActions(function () { return actionsCardAction(msg); });
       } else {
-        await enqueuePr(function () { return prCardAction(msg); });
+        var prActionKind = actionId.indexOf('prset:') === 0 ? 'settings-write' : 'card';
+        await enqueuePr(function () { return prCardAction(msg); }, prActionKind);
       }
     } catch (e) {
       // 点击没有回执通道;卡片保持上一版,宿主的「运行中」由超时兜底收口。
@@ -13729,23 +13952,23 @@ cindy.onHostMessage(async function (msg) {
   }
   if (!msg || msg.type !== 'tool-call') return;
   try {
-    if (msg.tool !== 'pr_follow_settings' && msg.tool !== 'pr_card') await ensureLocale();
+    if (msg.tool !== 'pr_follow_settings' && msg.tool !== 'set_pr_follow_settings' && msg.tool !== 'pr_card') await ensureLocale();
     var r;
     if (msg.tool === 'list_tools') {
       r = listTools(msg.args || {});
     } else if (msg.tool === 'call_tool') {
       r = await callTool(msg.args || {}, msg.callId);
     } else if (msg.tool === 'set_pr_follow_settings') {
-      r = await setPrAutoFollow((msg.args || {}).auto_follow);
+      r = await setPrFollowSettings(msg.args || {});
     } else if (msg.tool === 'pr_follow_settings') {
-      var settings = await enqueuePr(readPrSettings);
+      var settings = await enqueuePr(readPrSettings, 'settings-read');
       r = settings.unreadable
         ? fail(t('prSettingsReadFailed'))
         : { ok: true, result: { settings: prSettingsForAgent(settings, settings.autoFollow) } };
     } else if (msg.tool === 'actions_card') {
       r = await enqueueActions(function () { return actionsCardTool(msg.args || {}, msg.callId); });
     } else if (msg.tool === 'pr_card') {
-      r = await enqueuePr(function () { return prCardTool(msg.args || {}, msg.callId); });
+      r = await enqueuePr(function () { return prCardTool(msg.args || {}, msg.callId); }, 'card');
     } else {
       r = fail(t('unknownTool', { tool: msg.tool }));
     }
@@ -13784,7 +14007,7 @@ void enqueuePr(async function () {
     }
     if (record && record.id === item.id) syncPrRefreshTimer(record);
   }
-}).catch(function () {});
+}, 'card').catch(function () {});
 
 
 // Restore only Actions lifecycle observers. No GitHub request or new schedule is

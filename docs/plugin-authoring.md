@@ -221,6 +221,8 @@ Establish stable/Beta release evidence before relying on the hidden card or sett
 
 ## Version and installation facts
 
+- A `schemaVersion: 3` manifest must declare `minCindyVersion`. It governs distribution and version selection, not runtime support.
+- For editor checks, use the public v3.0.0 [TypeScript declaration](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.0.0/ghost.d.ts) and [JSON Schema](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.0.0/ghost.schema.json). The schema checks structure only; packaging and installation also check package files, cross-field references, byte sizes, and Host approval.
 - Determine `minCindyVersion` from the package's manifest format, required Host
   interfaces, and stable or Beta release evidence. Keeping the old v2 value is not
   automatically correct; merged code is not proof of release. The README's
@@ -250,6 +252,13 @@ Establish stable/Beta release evidence before relying on the hidden card or sett
   Do not introduce an installation gate treating market summaries as the actual
   package's capability ceiling. Host support, credential boundaries, and existing
   runtime authorization govern actual use.
+
+### Install policy is not in the package
+
+- `defaultInstall`, `installAudience`, and `visibilityAudience` are server and platform policy fields, not `ghost.json` fields. If written into a manifest they are kept as unknown extensions, but they do not trigger default installation or change visibility.
+- A first release defaults to `defaultInstall=false`. Public-market default installation is configured by operators with `plugin.write`; organization plugins are configured by organization admins for members, departments, and other conditions. The package only supplies versions and capabilities and cannot decide whether it is installed by default.
+- The official repository's built-in audience is declared in the root `provisioning.json`. Add or update that entry with the plugin, as described in the README.
+- First installation lists the plugin's declared permissions for user confirmation. An update asks again only when permissions grow; market updates without new permissions may install silently. Local `.cindy` packages do not auto-update. Trusted `defaultInstall` delivery does not ask the first-install confirmation.
 
 ## Runtime interfaces: choose the execution boundary first
 
@@ -496,39 +505,42 @@ plugin packages, Host behavior, or CI restrictions.
 
 ### Current declarations and future synchronization
 
-The fields below reference [Host commit 33c1b7a7f8](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/packages/plugin-protocol/src/manifest.ts)
-(current main, 2026-12-02) and its runtime references. They help locate capabilities;
+The fields below reference [Host commit 2a2451a9c6](https://github.com/makecindy/cindy/blob/2a2451a9c597d63e103ba15025ddc2d1e80a471f/packages/plugin-protocol/src/manifest.ts)
+(current main, 2026-12-07) and its runtime references. They help locate capabilities;
 availability still depends on the target Host.
 
 | Capability | Declaration |
 | --- | --- |
 | Tool approval and startup exposure | `tools[].approval` (`auto / each-call`), `tools[].exposure: "startup"` |
 | Tasks and companions | `agent.tasks / hiddenTasks / targets / delegation / observe / companions` |
-| Host tool groups | `agent.hostTools`. See the [Host tool reference](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-tools.md) for supported groups and approval. |
+| Host tool groups | `agent.hostTools`. See the [Host tool reference](https://github.com/makecindy/cindy/blob/2a2451a9c597d63e103ba15025ddc2d1e80a471f/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-tools.md) for supported groups and approval. |
 | Views | `mainView.open / side / multiple`, `taskView`, `taskView.remote: true` (requires `liveScreen: true`), `mobile` |
 | Configuration and prerequisites | `showTaskPreferences`, `setup.requires[].anyOf` |
+| Settings page height | `settingsHeight` (optional, 160–800 px; requires `settingsHtml`) |
 | Introductions and mail | `readme`, `mail`, `mailReader` |
 | Models and Routine events | `models.types`, `cindy.models` (`decisions`, `rerank`, `media_request`), `routineEvents.events`. Direct media requests use the Host's existing model action approval. |
-| Plugin task engines | Manifest v3 `harnesses` declares engines. Each `entry` points to `node.entries`, and `PUT /harnesses` reports runtime availability. The Host runs `acp`. See the [engine reference](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-harnesses.md). |
-| Form dialogs | Manifest v3 `form: true` declares the form capability. The Host handles `form-request` and returns the user's response. See the [form reference](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-form-dialog.md). |
-| Event subscriptions | `subscribe.topics` values `turn`, `session`, `message`, `task-state`, `tool-execution`, `native-recovery` |
+| Plugin task engines | Manifest v3 `harnesses` declares engines. Each `entry` points to `node.entries`, and `PUT /harnesses` reports runtime availability. The Host runs `acp`. See the [engine reference](https://github.com/makecindy/cindy/blob/2a2451a9c597d63e103ba15025ddc2d1e80a471f/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-harnesses.md). |
+| Form dialogs | Manifest v3 `form: true` declares the form capability. The Host handles `form-request` and returns the user's response. See the [form reference](https://github.com/makecindy/cindy/blob/2a2451a9c597d63e103ba15025ddc2d1e80a471f/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-form-dialog.md). |
+| Event subscriptions | `subscribe.topics` values `turn`, `session`, `activity`, `message`, `task-state`, `tool-execution`, `native-recovery` |
 | Tool lifecycle hooks | `subscribe.hooks` values `will-tool-call`, `did-tool-result` |
 | Host preferences and UI | `agent.modelPreferences`, `mainView.preferredIcon`, `mcpApps.ui.resources[].hostFullscreenButton`, `mcpApps.ui.resources[].initialHeight`, `composer.header` contribution position |
-| File opening | Manifest v3 `fileOpener.extensions` declares file extensions and requires `node`. See the [file opening reference](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-file-opener.md). |
-| Working directory menu and status bar | `mcpApps.host.contributions` supports `workdir.menu` and optional status bar button `fontSize: 12 / 13 / 14`. See the [Host UI reference](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-ui.md). |
-| OAuth device code | `network.secrets[].oauth.deviceAuthorizationUrl` selects device-code login. Keep `authorizeUrl` for older Hosts. See the [network reference](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-network.md). |
+| File opening | Manifest v3 `fileOpener.extensions` declares file extensions and requires `node`. See the [file opening reference](https://github.com/makecindy/cindy/blob/2a2451a9c597d63e103ba15025ddc2d1e80a471f/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-file-opener.md). |
+| Working directory menu and status bar | `mcpApps.host.contributions` supports `workdir.menu` and optional status bar button `fontSize: 12 / 13 / 14`. See the [Host UI reference](https://github.com/makecindy/cindy/blob/2a2451a9c597d63e103ba15025ddc2d1e80a471f/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-ui.md). |
+| OAuth device code | `network.secrets[].oauth.deviceAuthorizationUrl` selects device-code login. Keep `authorizeUrl` for older Hosts. See the [network reference](https://github.com/makecindy/cindy/blob/2a2451a9c597d63e103ba15025ddc2d1e80a471f/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-network.md). |
 | IM integration | `imEntrance` requires `agent.tasks` and `agent.targets` when enabled |
 | Local updates | `githubRelease` selects a GitHub.com `owner/repository` for a local plugin with `settingsHtml` |
 | Static system prompt | `systemPrompt` (v3, `scope: "selected-task"`) |
 | Event hooks | `subscribe.hooks` values `will-start-turn`, `will-model-request`, `will-compose-context`, `will-search-memory` |
 | Credential checks | `network.secrets[].check` |
 | Desktop synchronization and device screens | `deviceSync`, `liveScreen` |
-| Source checks | `agent.checks: true`, optional `agent.checkSources` (1-16 short lowercase names; requires checks). Does not grant tool calls. See the [control-point reference](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-control-points.md). |
-| Node environment | `node.inheritEnv: true` inherits the host process environment; the default keeps only the base environment. See the [Node reference](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-node-worker.md). |
-| Connection source | `network.connections[].source` defaults to `user`; `glab-cli` falls back to the local glab login when that host was not added. See the [network reference](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-network.md). |
-| Agent-visible settings | Manifest v3 `agentSettings`: `key`, `scope` (`device` / `account`), `readTool`, optional `updateTool`. See the [manifest reference](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-manifest.md). |
-| Composer and task pages | `composerAction: "inline"`, `concurrency` (`queue` / `replace`), `visible`, `dynamicItems`, and task-view `readyWhen: "document-load"`. See the [Host UI reference](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-ui.md). |
+| Source checks | `agent.checks: true`, optional `agent.checkSources` (1-16 short lowercase names; requires checks). Does not grant tool calls. See the [control-point reference](https://github.com/makecindy/cindy/blob/2a2451a9c597d63e103ba15025ddc2d1e80a471f/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-control-points.md). |
+| Node environment | `node.inheritEnv: true` inherits the host process environment; the default keeps only the base environment. See the [Node reference](https://github.com/makecindy/cindy/blob/2a2451a9c597d63e103ba15025ddc2d1e80a471f/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-node-worker.md). |
+| Connection source | `network.connections[].source` defaults to `user`; `glab-cli` falls back to the local glab login when that host was not added. See the [network reference](https://github.com/makecindy/cindy/blob/2a2451a9c597d63e103ba15025ddc2d1e80a471f/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-network.md). |
+| Agent-visible settings | Manifest v3 `agentSettings`: `key`, `scope` (`device` / `account`), `readTool`, optional `updateTool`. See the [manifest reference](https://github.com/makecindy/cindy/blob/2a2451a9c597d63e103ba15025ddc2d1e80a471f/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-manifest.md). |
+| Composer and task pages | `composerAction: "inline"`, `concurrency` (`queue` / `replace`), `visible`, `dynamicItems`, and task-view `readyWhen: "document-load"`. See the [Host UI reference](https://github.com/makecindy/cindy/blob/2a2451a9c597d63e103ba15025ddc2d1e80a471f/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-ui.md). |
 
+- `subscribe.topics` adds `activity`. It carries only activity-boundary metadata, not reasoning, tool input, or file content. Server publish keeps it under the existing event-name rule and does not filter by name.
+- `subscribe.defaultOn: true` applies a plugin that declares only optimization hooks (`will-model-request`, `did-tool-result`) to every local task after install approval. The Host rejects other values or hooks on a new package. Server publish and the pinned validator still keep the field as an unknown extension and do not reject it. See the [event subscription reference](https://github.com/makecindy/cindy/blob/2a2451a9c597d63e103ba15025ddc2d1e80a471f/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-event-subscriptions.md).
 - `tools[].exposure: "startup"` is optional in Manifest v3. At local task
   startup, the Host exposes model-visible tools by name if their plugins are
   available in the working directory, enabled, and approved for installation.
@@ -536,13 +548,13 @@ availability still depends on the target Host.
   discovery. Market installation reads the original package manifest. Server
   normalization omits the field, so repository release preflight does not
   recognize a change to this field alone as changed runtime content. See the
-  [tool reference](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-tools.md).
+  [tool reference](https://github.com/makecindy/cindy/blob/2a2451a9c597d63e103ba15025ddc2d1e80a471f/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-tools.md).
 - `mcpApps.ui.resources[].initialHeight` is an optional initial height hint in
   CSS pixels. The Host's new local package validator requires a finite number.
   Server uploads and the pinned official repository validator preserve the field.
   Market packages and installed snapshots use their existing read paths. The Host
   ignores an invalid hint when rendering the page and clamps a valid hint to
-  80–720 CSS pixels. See the [page declaration reference](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-ui.md).
+  80–720 CSS pixels. See the [page declaration reference](https://github.com/makecindy/cindy/blob/2a2451a9c597d63e103ba15025ddc2d1e80a471f/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-ui.md).
 
 - The Host uses `fileOpener` after existing installation approval. It offers only local files the user opens from Cindy and falls back to the system default app when the plugin does not handle a file. The Host's new local package validator requires a Node worker. Server uploads and the pinned validator pass through the field. The Host ignores invalid declarations when reading historical snapshots.
 - The Host mounts the working directory menu in local tasks. Older Hosts ignore the new position. Server uploads and the pinned validator preserve `mcpApps.host`. The Host uses the default status bar button font size when a supported value is missing.
@@ -555,7 +567,7 @@ availability still depends on the target Host.
 - The Host new-package entry validates composer `composerAction`, `concurrency`, `visible`, `dynamicItems`, and task-view `readyWhen`. Server uploads and the pinned validator still preserve `mcpApps.host` whole and do not reject these fields.
 The server reserves `cindy-org-*` for platform-managed common plugins. Official
 repository submissions cannot create plugins with that prefix. Existing plugin
-identities continue to use their current IDs. See the [server publishing contract](https://github.com/xindong/cindy-server/blob/7c26366d7d/docs/plugin-server.md).
+identities continue to use their current IDs. See the [server publishing contract](https://github.com/xindong/cindy-server/blob/f7ee95769b9ada512a771887ca2e1bb86fae91c4/docs/plugin-server.md).
 
 Page resources remain under `mcpApps.ui`: `resources` and `tools` must not both be
 empty. A page opened only through a named entry may use empty `tools: {}`.
@@ -564,8 +576,8 @@ page resources. The pinned official-repository validator still caps top-level to
 
 The Host accepts exact HTTP(S)/WS(S) origins in `network.hosts`, including
 non-default ports. Domain patterns match HTTPS on the default port, and exact
-origins match scheme, host and port. The pinned repository validator still
-requires domain patterns. See the [Host network reference](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-network.md)
+origins match scheme, host and port. The four CSP lists under `mcpApps.ui.resources[].csp` (`connectDomains`, `resourceDomains`, `frameDomains`, `baseUriDomains`) use the same exact-origin rule; the pinned repository validator still accepts domain patterns only.
+The pinned repository validator still requires domain patterns. See the [Host network reference](https://github.com/makecindy/cindy/blob/2a2451a9c597d63e103ba15025ddc2d1e80a471f/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-network.md)
 for runtime request and credential rules.
 
 Host resource languages include `zh-CN / zh-TW / en / ja / ko / es / fr / de / pt-PT / pt-BR`.
