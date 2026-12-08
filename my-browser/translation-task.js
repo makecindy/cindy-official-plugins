@@ -162,6 +162,20 @@ export function createTranslationTask({tasks,load,save,locale=()=> 'en',interval
     }
     await clearPending(state);
   }
+  // A run whose stop the Host never confirms (e.g. left `reconciling` after the
+  // app quit mid-run) must not hold every other video hostage. Its task never
+  // receives another input: the binding is forgotten and the task archived, so a
+  // later visit to that video opens a fresh task. Only the receipt is dropped.
+  async function abandonPending(state){
+    const taskId=pendingTask(state);
+    for(const [k,e] of Object.entries(state.videos||{})){
+      if(e.taskId!==taskId)continue;
+      delete state.videos[k];state.recent=(state.recent||[]).filter(x=>x!==k);
+      for(const [s,v] of Object.entries(state.current||{}))if(v===k)delete state.current[s];
+      if(!pageChatKey(k))await archive(state,e);
+    }
+    await clearPending(state);
+  }
   async function output(state,entry,run){
     if(!run.outputMessageId)fail('TASK_OUTPUT_MISSING');
     let after=entry.messageCursor;
@@ -236,7 +250,15 @@ export function createTranslationTask({tasks,load,save,locale=()=> 'en',interval
       if(state.pending){
         const previous=state.pending;
         const switchedVideo=previous.scope===scope&&previous.url&&url&&previous.url!==url;
-        if(previous.cancelRequested||switchedVideo)await cancelPending(state,progress);
+        if(previous.cancelRequested||switchedVideo){
+          try{await cancelPending(state,progress);}
+          catch(e){
+            // The same task keeps waiting for its own run; another video's task
+            // stops blocking once its cancellation timed out without settling.
+            if(e?.code!=='TASK_STOPPING'||!key||pendingTask(state)===entry.taskId)throw e;
+            await abandonPending(state);
+          }
+        }
         else if(previous.identity!==identity){
           // An uncertain request belongs to the bound task. Wait for its
           // terminal instead of cancelling it merely to make room for prefetch.

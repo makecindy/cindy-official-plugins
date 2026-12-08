@@ -11,10 +11,16 @@
     "dsh-acp": {
       "audience": { "emails": [] }
     },
+    "kiro-acp": {
+      "audience": { "emails": [] }
+    },
     "grok-acp": {
       "audience": { "emails": [] }
     },
     "herdr": {
+      "audience": { "emails": [] }
+    },
+    "cindy-herdr": {
       "audience": { "emails": [] }
     },
     "cindy-academic-skills": {
@@ -119,6 +125,9 @@
       "tier": "builtin"
     },
     "ntfy": {
+      "audience": { "emails": [] }
+    },
+    "cloudflare-dns": {
       "audience": { "emails": [] }
     },
     "gitea": {

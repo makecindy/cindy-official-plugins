@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { AUTO_MERGE_QUIET_SETTLE_MS, CHECK_APP_NO_SHOW_MS, REVIEWER_BOTS_VERSION, botKey, botsAnswered, botsStarted, breaksSettle, expectedBots, pacingDue, parseCodexReviewState, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from '../../cindy-github/skills/pr/scripts/lib/follow-pacing.mjs';
+import { AUTO_MERGE_QUIET_SETTLE_MS, CHECK_APP_NO_SHOW_MS, CHECK_COMPLETION_GRACE_MS, REVIEWER_BOTS_VERSION, WEBHOOK_PACE_MS, botKey, botsAnswered, botsStarted, breaksSettle, codexHasUnresolvedFindings, computeNextCheckAt, expectedBots, isBareApprovalRemark, isEmptyPass, pacingDue, parseCodexReviewState, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from '../../cindy-github/skills/pr/scripts/lib/follow-pacing.mjs';
 
 const T0 = Date.parse('2026-11-06T00:00:00Z');
 const MIN = 60_000;
@@ -515,4 +515,161 @@ test('settleState bounds quiet bots to AUTO_MERGE_QUIET_SETTLE_MS while active b
     const expired = settleState({ snap: snapCase, headSeenAt: T0, expected, now: T0 + 20 * MIN });
     assert.equal(expired.autoMergeOpen, false, `${label} expires at 20m`);
   }
+});
+
+test('generalized bot settle covers requested bots (Copilot), pending bot reviews, in-progress review checks (Bugbot), and check-to-review grace', () => {
+  const head = 'c'.repeat(40);
+  // 1) First-time PR with no repoBots cache yet: requested Copilot, PENDING review bot, and IN_PROGRESS Cursor Bugbot check
+  //    are all discovered in expectedBots and held as activeWaiting (while non-review CI/deploy checks are NOT).
+  const firstPrSnap = {
+    latestCommitOid: head,
+    requestedReviewerBots: ['copilot-pull-request-reviewer'],
+    reviews: [{ author: 'coderabbitai', authorIsBot: true, state: 'PENDING', commitOid: head, updatedAt: new Date(T0 + 10_000).toISOString() }],
+    reviewerChecks: [
+      { name: 'Cursor Bugbot', appSlug: 'Cursor', appId: 1210556, headSha: head, status: 'IN_PROGRESS', conclusion: null, startedAt: new Date(T0 + 10_000).toISOString() },
+      { name: 'Vercel', appSlug: 'vercel', appId: 8329, headSha: head, status: 'IN_PROGRESS', conclusion: null, startedAt: new Date(T0 + 10_000).toISOString() },
+    ],
+    reactions: [],
+    comments: [],
+    reviewThreads: { nodes: [] },
+  };
+  const exp = expectedBots({ snap: firstPrSnap, previous: null, repoBots: {} });
+  assert.deepEqual(exp, ['coderabbitai', 'copilot-pull-request-reviewer', 'cursor']);
+  // Requested/pending/in-progress bots do not pollute repoBots until they actually submit a review or reaction.
+  assert.deepEqual(updateRepoBots({}, firstPrSnap, T0 + MIN), {});
+  const activeSettle = settleState({ snap: firstPrSnap, headSeenAt: T0, expected: exp, now: T0 + 10 * MIN });
+  assert.equal(activeSettle.open, true);
+  assert.equal(activeSettle.autoMergeOpen, true);
+  assert.deepEqual(activeSettle.activeWaiting, ['coderabbitai', 'copilot-pull-request-reviewer', 'cursor']);
+
+  // 2) Case-insensitive appSlug + check-only completion grace for auto-merge:
+  //    When Cursor Bugbot check finishes NEUTRAL (e.g. found issues) seconds before inline review comments propagate,
+  //    autoMergeOpen holds for CHECK_COMPLETION_GRACE_MS (30s) unless a direct review already landed.
+  const completedAt = T0 + 2 * MIN;
+  const checkOnlySnap = {
+    latestCommitOid: head,
+    reviewerChecks: [{
+      name: 'Cursor Bugbot',
+      appSlug: 'Cursor',
+      appId: 1210556,
+      headSha: head,
+      status: 'COMPLETED',
+      conclusion: 'NEUTRAL',
+      startedAt: new Date(T0).toISOString(),
+      completedAt: new Date(completedAt).toISOString(),
+    }],
+    reviews: [],
+    reactions: [],
+    comments: [],
+  };
+  assert.deepEqual(botsAnswered(checkOnlySnap, ['cursor'], head, T0), ['cursor']);
+  const rightAfterCheck = settleState({ snap: checkOnlySnap, headSeenAt: T0, expected: ['cursor'], now: completedAt + 5_000 });
+  assert.equal(rightAfterCheck.open, false);
+  assert.equal(rightAfterCheck.autoMergeOpen, true, 'holds auto-merge during propagation grace after check-only completion');
+  const afterGrace = settleState({ snap: checkOnlySnap, headSeenAt: T0, expected: ['cursor'], now: completedAt + CHECK_COMPLETION_GRACE_MS });
+  assert.equal(afterGrace.autoMergeOpen, false, 'releases auto-merge once propagation grace elapses');
+  // Once a direct review lands, no grace delay is needed.
+  const withReview = {
+    ...checkOnlySnap,
+    reviews: [{ author: 'cursor', authorIsBot: true, state: 'COMMENTED', body: 'Found 2 issues', commitOid: head, submittedAt: new Date(completedAt + 2_000).toISOString() }],
+  };
+  assert.equal(settleState({ snap: withReview, headSeenAt: T0, expected: ['cursor'], now: completedAt + 5_000 }).autoMergeOpen, false);
+
+  // 3) HTML-comment-only approval bodies (e.g. Greptile auto-approve) count as bare approvals; Codex unresolved findings helper works.
+  assert.equal(isBareApprovalRemark({ state: 'APPROVED', body: '<!-- greptile-auto-approve {"codeReviewId":"1"} -->' }), true);
+  assert.equal(isBareApprovalRemark({ state: 'APPROVED', body: '<!-- meta --> Please also check edge case.' }), false);
+  assert.equal(isBareApprovalRemark({ state: 'APPROVED', body: '<!-- metadata --> Auto-approved by rule.' }), true);
+  assert.equal(isBareApprovalRemark({ state: 'APPROVED', body: 'Auto-approved by rule. fi<!-- metadata -->x the edge case.' }), false);
+  assert.equal(codexHasUnresolvedFindings({
+    latestCommitOid: head,
+    comments: [{
+      author: 'chatgpt-codex-connector',
+      authorIsBot: true,
+      body: `<!-- codex-review-state:v1 {"code_review":{"commit_sha":"${head}","has_any_findings":true,"has_unresolved_findings":true,"status":"completed"}} -->`,
+      updatedAt: new Date(T0 + MIN).toISOString(),
+    }],
+  }), true);
+});
+
+test('slow security/compliance scanners (CodeQL, Code Quality, DCO) are excluded from reviewer bot discovery and scrubbed from cached state', () => {
+  const head = 'head-sast-1';
+  const at = new Date(T0 - 5 * MIN).toISOString();
+  const snap = {
+    latestCommitOid: head,
+    reviews: [
+      { author: 'greptile-apps', authorIsBot: true, state: 'COMMENTED', body: 'ok', commitOid: head, submittedAt: at },
+    ],
+    reviewerChecks: [
+      { name: 'Analyze (javascript-typescript)', appSlug: 'github-advanced-security', appId: 57789, headSha: head, status: 'IN_PROGRESS', conclusion: null, startedAt: at, completedAt: null },
+      { name: 'Code Quality', appSlug: 'github-code-quality', appId: 57790, headSha: head, status: 'IN_PROGRESS', conclusion: null, startedAt: at, completedAt: null },
+      { name: 'DCO', appSlug: 'dco', appId: 1861, headSha: head, status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: at, completedAt: at },
+      { name: 'Greptile Review', appSlug: 'greptile-apps', appId: 99, headSha: head, status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: at, completedAt: at },
+    ],
+  };
+  const pollutedRepoBots = { 'github-advanced-security': T0 - MIN, 'github-code-quality': T0 - MIN, 'greptile-apps': T0 - MIN };
+  const pollutedRepoApps = { 'github-advanced-security': T0 - MIN, dco: T0 - MIN, 'greptile-apps': T0 - MIN };
+  const pollutedPrev = {
+    reviewerBots: ['github-advanced-security', 'github-code-quality', 'greptile-apps'],
+    reviewerBotsVersion: REVIEWER_BOTS_VERSION,
+    reviewerCheckAppBots: ['github-advanced-security', 'dco', 'greptile-apps'],
+  };
+  assert.deepEqual(Object.keys(updateRepoBots(pollutedRepoBots, snap, T0)), ['greptile-apps']);
+  assert.deepEqual(Object.keys(updateRepoCheckAppBots(pollutedRepoApps, snap, T0)), ['greptile-apps']);
+  assert.deepEqual(resolvePrReviewerBots(pollutedPrev, snap), { bots: ['greptile-apps'], version: REVIEWER_BOTS_VERSION });
+  assert.deepEqual(resolvePrCheckAppBots(pollutedPrev, snap), ['greptile-apps']);
+  assert.deepEqual(expectedBots({ snap, previous: pollutedPrev, repoBots: pollutedRepoBots }), ['greptile-apps']);
+});
+
+test('isEmptyPass only treats rapid re-pass as empty while previous pendingWatch is still unacknowledged', () => {
+  assert.equal(isEmptyPass({ lastPassAt: T0 - 90_000, pendingWatch: null }, T0), false);
+  assert.equal(isEmptyPass({ lastPassAt: T0 - 90_000 }, T0), false);
+  assert.equal(isEmptyPass({ lastPassAt: T0 - 90_000, pendingWatch: { headSha: 'a' } }, T0), true);
+  assert.equal(isEmptyPass({ lastPassAt: T0 - 6 * MIN, pendingWatch: { headSha: 'a' } }, T0), false);
+});
+
+test('non-targeted retry wait paces at backoff and webhookHealthy stretches fallback intervals while preserving exact local short alarms', () => {
+  const retryWaitState = {
+    watch: { headSha: 'aaa', conflicting: true, failedChecks: [], queueProblems: [] },
+    verdict: 'NEEDS_WORK',
+    lastFullReadAt: T0,
+    lastPassAt: T0,
+    wait: {
+      kind: 'retry',
+      step: 2,
+      headSha: 'aaa',
+      reason: 'original worktree still holds branch',
+      createdAt: T0,
+      until: T0 + 4 * 60 * MIN,
+      checks: [],
+      threads: [{ id: 'T1', resolved: false, outdated: false }],
+    },
+  };
+  // Without webhook: non-targeted retry wait paces at backoff (15m), not active (5m)
+  const noHook5m = pacingDue(retryWaitState, T0 + 5 * MIN, { webhookHealthy: false });
+  assert.equal(noHook5m.due, false);
+  assert.equal(noHook5m.pace, 'backoff');
+  assert.equal(pacingDue(retryWaitState, T0 + 15 * MIN, { webhookHealthy: false }).due, true);
+
+  // With healthy webhook: backoff stretches to 2h, active to 60m, waiting to 4h
+  assert.equal(pacingDue(retryWaitState, T0 + 30 * MIN, { webhookHealthy: true }).due, false);
+  assert.equal(pacingDue(retryWaitState, T0 + 2 * 60 * MIN, { webhookHealthy: true }).due, true);
+
+  const readyState = {
+    watch: { headSha: 'aaa', failedChecks: [], queueProblems: [], passed: true },
+    verdict: 'READY',
+    lastFullReadAt: T0,
+  };
+  assert.equal(pacingDue(readyState, T0 + 60 * MIN, { webhookHealthy: true }).due, false);
+  assert.equal(pacingDue(readyState, T0 + 4 * 60 * MIN, { webhookHealthy: true }).due, true);
+  assert.equal(computeNextCheckAt(readyState, T0, { webhookHealthy: true }), T0 + WEBHOOK_PACE_MS.waiting);
+
+  // Bounded local short alarm (30s auto-merge grace) overrides 4h webhook fallback!
+  const graceEnd = T0 + CHECK_COMPLETION_GRACE_MS;
+  assert.equal(
+    computeNextCheckAt(readyState, T0, {
+      webhookHealthy: true,
+      settle: { open: false, until: null, autoMergeOpen: true, autoMergeUntil: graceEnd },
+    }),
+    graceEnd,
+  );
 });

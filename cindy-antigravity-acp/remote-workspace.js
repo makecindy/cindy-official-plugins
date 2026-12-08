@@ -54,16 +54,15 @@
  *    every subagent of it (whose own tool calls agy still does not report). When several hooks
  *    answer, `deny` wins over `allow`, so a hook of the user's own cannot let a tool through.
  *  - A hook that fails (non-zero exit, timeout, output that is not JSON) also stops the tool, but a
- *    hook that prints nothing lets it run. The hook therefore only prints a file of this launch
+ *    hook that prints nothing lets it run. The static deny hook prints a file of this launch
  *    whose content is fixed (`cat`, run in `.agents/`, where agy runs hooks on macOS and Linux);
  *    without the file `cat` fails and the tool is stopped. On Windows agy runs a hook with `cmd /c`,
  *    which has no `cat` or `:`, so the commands there are `type` and `type nul >` (checked on
- *    Windows 11 with agy 1.5.19: same output, exit code 1 for a missing file). No program of the
- *    plugin runs: in Cindy this entry runs inside Cindy's own process, which cannot run a script,
- *    and the computer may have no Node.
+ *    Windows 11 with agy 1.5.19: same output, exit code 1 for a missing file).
  *  - The hook's `matcher` is matched against the whole tool name. It is built to match every name
  *    except the tools of this task's MCP servers (`mcp_<server>_…`) and agy's own tools that touch
- *    no computer, so a tool agy adds later is stopped as well.
+ *    no computer. Separate checks handle offloaded reads and Lazy MCP dispatch: the latter only
+ *    passes calls to server names from the session request, with agy's usual permissions.
  *  - Rule text (`AGENTS.md`) would expand `@[label](path)` into a file of this computer, so the
  *    instructions come from a `SessionStart` hook instead, whose text agy does not expand. It runs
  *    at the first prompt of a new session (not on resume, where the text is already in the
@@ -106,11 +105,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {
+  LAZY_MCP_TOOLS,
   adaptAgyNativeToolUpdate,
   clientSupportsElicitationForm,
   completeInitializeResult,
   isObject,
   isSessionOpen,
+  lazyMcpServerName,
   mcpToolPrefixes,
   normalizedServerName,
   normalizeMcpToolCall,
@@ -151,6 +152,8 @@ const FULL_TOOLS = Object.freeze([
 const SUBAGENT_TOOL = 'invoke_subagent';
 /** First agy version the hooks were checked against; an older agy runs under the restricted agent. */
 const HOOKS_MIN_VERSION = Object.freeze([1, 5, 19]);
+/** agy defaults ACP-supplied MCP servers to lazy loading from this version. */
+const LAZY_MCP_MIN_VERSION = Object.freeze([1, 5, 26]);
 /** The built-in subagent type that keeps the session's MCP servers (checked against agy 1.5.19). */
 const HOOKS_SUBAGENT_TYPE = 'self';
 const HOOK_NAME = 'cindy-remote-workspace';
@@ -629,8 +632,8 @@ function hookCommands(platform = process.platform) {
  * The hooks of a session under the default agent (see the top of this file): `PreToolUse` prints a
  * fixed `deny` for every tool `hookMatcher` names (and a dedicated `deny` for `schedule` when
  * `cindy_scheduler` is mounted so a single turn cannot stay open and starve Cindy's queue),
- * `SessionStart` prints the instructions and leaves the marker. Both only print files written here,
- * from `.agents/`, where agy runs them.
+ * `SessionStart` prints the instructions and leaves the marker. The scoped checks use the per-launch
+ * loopback gate from `.agents/`, where agy runs the hooks.
  */
 function writeRemoteHooks(dir, serverNames, { instructions = '', platform = process.platform, readFileGate = null } = {}) {
   const agents = path.join(dir, '.agents');
@@ -649,18 +652,21 @@ function writeRemoteHooks(dir, serverNames, { instructions = '', platform = proc
   fs.writeFileSync(path.join(agents, HOOK_START_FILE), `${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: text } }] })}\n`, 'utf8');
   const commands = hookCommands(platform);
   const preToolUse = [{
-    matcher: hookMatcher(serverNames, hasReadGate ? { allowHookedTools: [READ_FILE_TOOL] } : undefined),
+    matcher: hookMatcher(serverNames, hasReadGate ? { allowHookedTools: [READ_FILE_TOOL, ...LAZY_MCP_TOOLS] } : undefined),
     hooks: [{ type: 'command', command: commands.preToolUse, timeout: HOOK_TIMEOUT_SECONDS }],
   }];
   if (hasReadGate) {
-    const readCommand = writeReadGateHookAssets(agents, {
+    const gateCommands = writeReadGateHookAssets(agents, {
       ...readFileGate,
       denyFile: HOOK_DENY_FILE,
       platform,
     });
     preToolUse.push({
       matcher: `^${READ_FILE_TOOL}$`,
-      hooks: [{ type: 'command', command: readCommand, timeout: HOOK_TIMEOUT_SECONDS }],
+      hooks: [{ type: 'command', command: gateCommands.readFile, timeout: HOOK_TIMEOUT_SECONDS }],
+    }, {
+      matcher: `^(?:${LAZY_MCP_TOOLS.join('|')})$`,
+      hooks: [{ type: 'command', command: gateCommands.lazyMcp, timeout: HOOK_TIMEOUT_SECONDS }],
     });
   }
   if (hasScheduler) {
@@ -725,7 +731,11 @@ function inspectToolCall(toolCall, seen, serverNames = [], seenSafeTools = null,
   if (subagent) return { type: 'local', tool: subagent };
   const id = typeof toolCall.toolCallId === 'string' ? toolCall.toolCallId : null;
   const name = typeof toolCall.name === 'string' ? toolCall.name : '';
-  if (REMOTE_SAFE_NATIVE_TOOLS.has(name)) {
+  const lazy = options.hooks && LAZY_MCP_TOOLS.includes(name);
+  if (lazy && !serverNames.includes(lazyMcpServerName(toolCall.rawInput ?? toolCall.args))) {
+    return { type: 'local', tool: name };
+  }
+  if (lazy || REMOTE_SAFE_NATIVE_TOOLS.has(name)) {
     if (id && seenSafeTools) {
       if (seenSafeTools.size >= 2_000 && !seenSafeTools.has(id)) {
         seenSafeTools.delete(seenSafeTools.values().next().value);
@@ -804,6 +814,7 @@ function startRemoteWorkspace(agyPath, host) {
     return warmupRelease || Promise.resolve();
   };
   const appDataDir = sourceAppDataDir(host);
+  let serverNames = [];
   let readGate = null;
   let readGateConfig = null;
   const releaseReadGate = () => {
@@ -819,11 +830,12 @@ function startRemoteWorkspace(agyPath, host) {
       readGate = createReadFileGate({
         getAppDataDir: () => appDataDir,
         getActiveSessionId: () => activeSessionId,
+        getServerNames: () => serverNames,
         denyReason: HOOK_DENY_REASON,
         runner: readGateRunner,
       });
     } else {
-      process.stderr.write('[agy-acp] No curl or node helper was found for scoped offloaded media reads; native read_file stays blocked.\n');
+      process.stderr.write('[agy-acp] No curl or node helper was found for the remote tool gate; Lazy MCP and native read_file stay blocked.\n');
     }
   }
   let finished = false;
@@ -835,7 +847,6 @@ function startRemoteWorkspace(agyPath, host) {
   const seenCalls = new Map();
   const seenSteps = new Map();
   const seenSafeTools = new Set();
-  let serverNames = [];
   const steering = createSteeringRelay();
   /** The session runs under the default agent and the hooks (instead of the restricted agent). */
   let hooked = false;
@@ -1141,7 +1152,15 @@ function startRemoteWorkspace(agyPath, host) {
       }
       phase = 'opening';
       serverNames = servers.map((server) => server.name);
-      sessionRequest = { ...request, params: { ...withoutSystemPrompt(request.params), mcpServers: servers } };
+      const params = { ...withoutSystemPrompt(request.params), mcpServers: servers };
+      if (hooked && versionAtLeast(host.agyVersion, LAZY_MCP_MIN_VERSION)) {
+        // Direct tools do not need to read schema files on the engine host. The scoped hook
+        // still checks the server name if agy uses a lazy dispatcher.
+        const meta = isObject(params._meta) ? params._meta : {};
+        const antigravity = isObject(meta.antigravity) ? meta.antigravity : {};
+        params._meta = { ...meta, antigravity: { ...antigravity, eagerMcpServers: serverNames } };
+      }
+      sessionRequest = { ...request, params };
       const current = agent;
       current.on('error', (error) => {
         if (phase === 'failed') return;
@@ -1185,7 +1204,7 @@ function startRemoteWorkspace(agyPath, host) {
         },
         (error) => {
           if (phase !== 'preparing') return;
-          process.stderr.write(`[agy-acp] Could not start loopback read_file gate (${describe(error)}); native read_file stays blocked.\n`);
+          process.stderr.write(`[agy-acp] Could not start the remote tool gate (${describe(error)}); Lazy MCP and native read_file stay blocked.\n`);
           releaseReadGate();
           startSessionAgent(null);
         },
@@ -1262,6 +1281,10 @@ function startRemoteWorkspace(agyPath, host) {
       }
       requestUsageRelay.response(message);
       const classified = errorRelay.response(message, (item) => toClient(item, agent.stdout));
+      if (isObject(classified?.error)) {
+        failOpen(classified.error);
+        return;
+      }
       if (classified !== message) toClient(classified, agent.stdout);
       else toClientLine(line, agent.stdout);
       sessionRequest = null;

@@ -27,7 +27,6 @@
   .facts dt { color: var(--text-secondary, #5c5c58); }
   .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
-  .version-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .note { margin: 12px 0 0; color: var(--text-secondary, #5c5c58); }
   .note[data-tone="error"] { color: var(--error-fg, #b42318); }
   .detail { margin: 8px 0 0; color: var(--text-tertiary, #8a8a86); font-size: 12px; overflow-wrap: anywhere; }
@@ -41,6 +40,30 @@
   button:hover:not(:disabled) { background: var(--surface-chip, #efefec); }
   button:disabled { opacity: 0.5; cursor: default; }
   button:focus-visible { outline: 2px solid var(--focus-ring, #4c8bf5); outline-offset: 2px; }
+  .cli-version-label { display: flex; align-items: center; align-self: start; min-height: 32px; }
+  dd.cli-version { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  button.cli-refresh { display: inline-grid; place-items: center; padding: 0; width: 32px; height: 32px; border: 0; border-radius: 999px; }
+  #cli-maintenance { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  #cli-status { color: var(--text-secondary, GrayText); }
+  .cli-progress, .cli-log { flex: 0 0 100%; min-width: 0; }
+  .cli-progress > *, .cli-log > * { max-width: 520px; }
+  .cli-progress { margin: 2px 0; }
+  .cli-progress-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .cli-progress-row > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cli-progress-head { font-size: 12px; color: var(--text-secondary, GrayText); }
+  .cli-progress-foot { margin-top: 2px; font-size: 11px; color: var(--text-tertiary, GrayText); }
+  .cli-num { flex: none; font-variant-numeric: tabular-nums; color: var(--text-tertiary, GrayText); }
+  .cli-progress-bar { height: 4px; margin: 6px 0 4px; border-radius: 999px; overflow: hidden; background: var(--surface-chip, rgba(128, 128, 128, 0.2)); }
+  .cli-progress-bar > div { width: 0; height: 100%; border-radius: inherit; background: var(--text-primary, CanvasText); transition: width 150ms var(--motion-ease-out, ease-out); }
+  .cli-log { margin: 2px 0; font-size: 12px; }
+  .cli-log summary { width: max-content; max-width: 100%; cursor: pointer; border-radius: 4px; color: var(--text-secondary, GrayText); }
+  .cli-log summary:focus-visible { outline: 2px solid var(--focus-ring, Highlight); outline-offset: 2px; }
+  .cli-log pre {
+    margin: 6px 0 0; max-height: 180px; overflow: auto; padding: 8px 10px; box-sizing: border-box;
+    border: 1px solid var(--border-default, GrayText); border-radius: 8px;
+    font: 11px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color: var(--text-secondary, GrayText); white-space: pre-wrap; overflow-wrap: anywhere;
+  }
   .section {
     margin: 20px 0 0; padding: 16px 0 0;
     border-top: 1px solid var(--border-default, #e4e4e0);
@@ -73,10 +96,25 @@
   </div>
 
   <dl class="facts">
-    <dt id="label-version"></dt>
-    <dd class="version-row">
+    <dt id="label-version" class="cli-version-label"></dt>
+    <dd class="cli-version">
       <span id="version"></span>
-      <button type="button" id="recheck"></button>
+      <button type="button" id="recheck" class="cli-refresh" disabled aria-label="Check CLI version and updates">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3a7 7 0 0 0 11.6-1"/></svg>
+      </button>
+      <div id="cli-maintenance" hidden>
+        <button type="button" id="cli-action"></button>
+        <span id="cli-status" role="status" aria-live="polite"></span>
+      </div>
+      <div id="cli-progress" class="cli-progress" hidden>
+        <div class="cli-progress-row cli-progress-head"><span id="cli-progress-step" aria-live="polite"></span><span id="cli-progress-percent" class="cli-num"></span></div>
+        <div id="cli-progress-bar" class="cli-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" hidden><div id="cli-progress-fill"></div></div>
+        <div class="cli-progress-row cli-progress-foot"><span id="cli-progress-detail"></span><span id="cli-progress-rate" class="cli-num"></span></div>
+      </div>
+      <details id="cli-log" class="cli-log" hidden>
+        <summary id="cli-log-title"></summary>
+        <pre id="cli-log-lines"></pre>
+      </details>
     </dd>
     <dt id="label-path"></dt>
     <dd id="path" class="mono"></dd>
@@ -100,6 +138,7 @@
   </section>
 
   <p class="foot" id="foot"></p>
+  <script src="cli-settings.js"></script>
   <script src="settings.js"></script>
 </body>
 </html>

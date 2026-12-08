@@ -121,6 +121,8 @@ const MESSAGES = {
     attachmentUnverifiable: '附件内容无法核对',
     attachmentSizeMismatch: '附件大小不一致',
     attachmentContentTooLarge: '附件内容超过大小上限',
+    gmailRateLimited: 'Gmail API 请求触发频率或配额限制，当前操作未执行。请稍后再试，不要短时间内重复请求。',
+    gmailRateLimitedUntil: 'Gmail API 请求触发频率或配额限制，当前操作未执行。请在 {retryAfter} 之后再试，期间不要重复请求。',
   },
   en: {
     draftNotSaved: 'Draft not saved; the message has not been sent. Check the attachments, the body and the account authorization in the Gmail plugin details, then try again.',
@@ -167,6 +169,8 @@ const MESSAGES = {
     attachmentUnverifiable: 'Could not verify the attachment content',
     attachmentSizeMismatch: 'Attachment size mismatch',
     attachmentContentTooLarge: 'Attachment content exceeds the size limit',
+    gmailRateLimited: 'Gmail API rate or quota limit reached; the operation was not executed. Wait before trying again and do not repeat requests rapidly.',
+    gmailRateLimitedUntil: 'Gmail API rate or quota limit reached; the operation was not executed. Try again after {retryAfter} and do not repeat requests until then.',
   },
   ja: {
     draftNotSaved: '下書きは保存されておらず、メールも送信されていません。添付ファイル、本文、Gmail プラグインの詳細ページにあるアカウントの認証を確認してから再試行してください。',
@@ -213,6 +217,8 @@ const MESSAGES = {
     attachmentUnverifiable: '添付ファイルの内容を確認できません',
     attachmentSizeMismatch: '添付ファイルのサイズが一致しません',
     attachmentContentTooLarge: '添付ファイルの内容がサイズ上限を超えています',
+    gmailRateLimited: 'Gmail API のレート制限またはクォータ上限に達したため、操作は実行されていません。しばらく待ってから再試行し、短時間に繰り返しリクエストしないでください。',
+    gmailRateLimitedUntil: 'Gmail API のレート制限またはクォータ上限に達したため、操作は実行されていません。{retryAfter} 以降に再試行し、それまでリクエストを繰り返さないでください。',
   },
   ko: {
     draftNotSaved: '초안이 저장되지 않았고 메일도 전송되지 않았습니다. 첨부 파일, 본문, Gmail 플러그인 상세 페이지의 계정 인증을 확인한 후 다시 시도하세요.',
@@ -259,11 +265,22 @@ const MESSAGES = {
     attachmentUnverifiable: '첨부 파일 내용을 확인할 수 없습니다',
     attachmentSizeMismatch: '첨부 파일 크기가 일치하지 않습니다',
     attachmentContentTooLarge: '첨부 파일 내용이 크기 제한을 초과합니다',
+    gmailRateLimited: 'Gmail API 요청 속도 또는 할당량 제한에 도달하여 작업이 실행되지 않았습니다. 잠시 후 다시 시도하고 짧은 시간에 요청을 반복하지 마세요.',
+    gmailRateLimitedUntil: 'Gmail API 요청 속도 또는 할당량 제한에 도달하여 작업이 실행되지 않았습니다. {retryAfter} 이후에 다시 시도하고 그때까지 요청을 반복하지 마세요.',
   },
 };
-function workerMessage(locale, key) {
+function workerMessage(locale, key, values) {
   const table = typeof locale === 'string' && Object.prototype.hasOwnProperty.call(MESSAGES, locale) ? MESSAGES[locale] : MESSAGES.en;
-  return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : MESSAGES.en[key];
+  const template = Object.prototype.hasOwnProperty.call(table, key) ? table[key] : MESSAGES.en[key];
+  if (!values) return template;
+  return template.replace(/\{(\w+)\}/g, (all, name) => (Object.prototype.hasOwnProperty.call(values, name) ? String(values[name]) : all));
+}
+function gmailRateLimitMessage(error, locale) {
+  if (!error?.rateLimited) return '';
+  if (typeof error.retryAfter === 'string' && error.retryAfter) {
+    return workerMessage(locale, 'gmailRateLimitedUntil', { retryAfter: error.retryAfter });
+  }
+  return workerMessage(locale, 'gmailRateLimited');
 }
 // Return only fixed, safe guidance across worker boundaries; never forward an
 // arbitrary decoder/provider exception (which may contain private input).
@@ -290,29 +307,150 @@ function imageType(data) {
   return '';
 }
 
-async function gmailJson(token, resource, init = {}, maxBytes = MAX_BYTES * 2, locale) {
-  const response = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/' + resource, {
-    ...init, redirect: 'error', signal: AbortSignal.timeout(60000),
-    headers: { Authorization: 'Bearer ' + token, ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
-  });
-  if (!response.ok) {
-    // A received rejection is authoritative even if discarding its body fails.
-    // Request timeout/client-close and server errors cannot exclude a write.
-    const execution = response.status >= 400 && response.status < 500 && ![408, 499].includes(response.status)
-      ? 'not_executed' : 'unknown';
-    try { await response.body?.cancel(); } catch (_) { /* Keep the HTTP receipt. */ }
-    throw Object.assign(new Error('Gmail HTTP ' + response.status), { execution, status: response.status });
+const ERROR_BODY_MAX_BYTES = 8 * 1024;
+const RATE_LIMIT_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'dailyLimitExceeded', 'quotaExceeded']);
+const DAILY_LIMIT_REASONS = new Set(['dailyLimitExceeded', 'quotaExceeded']);
+const RATE_LIMIT_MESSAGE_RE = /\b(?:rate[- ]?limit|quota|too many requests|daily limit)\b/i;
+const TRANSIENT_RETRY_DELAYS_MS = [1000, 3000];
+const MAX_TRANSIENT_RETRY_WAIT_MS = 10000;
+const retryTiming = {
+  sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+};
+
+function classifyGmailError(status, rawBody, retryAfterHeader = '', now = Date.now()) {
+  let reason = '';
+  let domain = '';
+  let apiStatus = '';
+  let message = '';
+  if (typeof rawBody === 'string' && rawBody.trim()) {
+    try {
+      const parsed = JSON.parse(rawBody);
+      const err = parsed && typeof parsed === 'object' ? parsed.error : null;
+      if (err && typeof err === 'object') {
+        const first = Array.isArray(err.errors) && err.errors[0] && typeof err.errors[0] === 'object' ? err.errors[0] : null;
+        if (typeof first?.reason === 'string') reason = first.reason;
+        if (typeof first?.domain === 'string') domain = first.domain;
+        if (typeof err.status === 'string') apiStatus = err.status;
+        if (typeof err.message === 'string') message = err.message;
+        else if (typeof first?.message === 'string') message = first.message;
+      }
+    } catch (_) { /* Keep only the HTTP status when the body cannot be parsed. */ }
   }
-  if (response.status === 204) return {};
+  const rateLimited = status === 429 || (
+    status === 403 && (
+      RATE_LIMIT_REASONS.has(reason)
+      || domain === 'usageLimits'
+      || apiStatus === 'RESOURCE_EXHAUSTED'
+      || RATE_LIMIT_MESSAGE_RE.test(message)
+    )
+  );
+  let retryAfter = '';
+  let retryAfterMs = 0;
+  if (rateLimited) {
+    const isoMatch = /\bretry\s+after\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2}))/i.exec(message);
+    if (isoMatch) {
+      const ts = Date.parse(isoMatch[1]);
+      if (Number.isFinite(ts)) {
+        retryAfter = new Date(ts).toISOString();
+        retryAfterMs = Math.max(0, ts - now);
+      }
+    }
+    if (!retryAfter && typeof retryAfterHeader === 'string' && retryAfterHeader.trim()) {
+      const trimmed = retryAfterHeader.trim();
+      if (/^\d{1,7}$/.test(trimmed)) {
+        const secs = Number(trimmed);
+        retryAfterMs = secs * 1000;
+        if (secs > 0) retryAfter = new Date(now + retryAfterMs).toISOString();
+      } else {
+        const ts = Date.parse(trimmed);
+        if (Number.isFinite(ts)) {
+          retryAfter = new Date(ts).toISOString();
+          retryAfterMs = Math.max(0, ts - now);
+        }
+      }
+    }
+  }
+  const daily = rateLimited && (DAILY_LIMIT_REASONS.has(reason) || retryAfterMs > MAX_TRANSIENT_RETRY_WAIT_MS);
+  return {
+    rateLimited,
+    daily,
+    reason: RATE_LIMIT_REASONS.has(reason) ? reason : '',
+    retryAfter,
+    retryAfterMs,
+  };
+}
+
+async function readErrorBody(response) {
   try {
-    const chunks = []; let size = 0;
-    for await (const chunk of response.body) { size += chunk.length; if (size > maxBytes) throw new Error(workerMessage(locale, 'messageTooLarge')); chunks.push(chunk); }
-    const raw = Buffer.concat(chunks).toString('utf8');
-    if (!raw.trim() && (init.method || 'GET').toUpperCase() === 'DELETE') return {};
-    return JSON.parse(raw);
-  } catch (error) {
-    // The successful status survives parse/size/stream failure of its receipt.
-    throw Object.assign(error, { execution: 'executed', status: response.status });
+    if (!response?.body) return '';
+    if (typeof response.body[Symbol.asyncIterator] === 'function') {
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of response.body) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        const remaining = ERROR_BODY_MAX_BYTES - size;
+        if (remaining > 0) {
+          chunks.push(buf.length > remaining ? buf.subarray(0, remaining) : buf);
+          size += Math.min(buf.length, remaining);
+        }
+        if (size >= ERROR_BODY_MAX_BYTES) break;
+      }
+      try { await response.body.cancel?.(); } catch (_) { /* Keep the HTTP receipt. */ }
+      return Buffer.concat(chunks).toString('utf8');
+    }
+    try { await response.body.cancel?.(); } catch (_) { /* Keep the HTTP receipt. */ }
+    return '';
+  } catch (_) {
+    try { await response.body?.cancel?.(); } catch (_) { /* Keep the HTTP receipt. */ }
+    return '';
+  }
+}
+
+async function gmailJson(token, resource, init = {}, maxBytes = MAX_BYTES * 2, locale) {
+  const method = (init.method || 'GET').toUpperCase();
+  const isReadOnly = method === 'GET';
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/' + resource, {
+      ...init, redirect: 'error', signal: AbortSignal.timeout(60000),
+      headers: { Authorization: 'Bearer ' + token, ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+    });
+    if (!response.ok) {
+      // A received rejection is authoritative even if reading or discarding its body fails.
+      // Request timeout/client-close and server errors cannot exclude a write.
+      const execution = response.status >= 400 && response.status < 500 && ![408, 499].includes(response.status)
+        ? 'not_executed' : 'unknown';
+      const rawBody = await readErrorBody(response);
+      const retryAfterHeader = typeof response.headers?.get === 'function' ? (response.headers.get('retry-after') || '') : '';
+      const info = classifyGmailError(response.status, rawBody, retryAfterHeader);
+      // Only retry read-only GETs on short-lived per-second/user rate limits;
+      // never replay mutations or hammer daily/long-cooldown quota bans.
+      if (isReadOnly && info.rateLimited && !info.daily && attempt < TRANSIENT_RETRY_DELAYS_MS.length) {
+        const delayMs = Math.min(Math.max(info.retryAfterMs || 0, TRANSIENT_RETRY_DELAYS_MS[attempt]), MAX_TRANSIENT_RETRY_WAIT_MS);
+        await retryTiming.sleep(delayMs);
+        continue;
+      }
+      throw Object.assign(new Error('Gmail HTTP ' + response.status), {
+        execution,
+        status: response.status,
+        ...(info.rateLimited ? {
+          rateLimited: true,
+          daily: info.daily,
+          ...(info.reason ? { rateLimitReason: info.reason } : {}),
+          ...(info.retryAfter ? { retryAfter: info.retryAfter } : {}),
+        } : {}),
+      });
+    }
+    if (response.status === 204) return {};
+    try {
+      const chunks = []; let size = 0;
+      for await (const chunk of response.body) { size += chunk.length; if (size > maxBytes) throw new Error(workerMessage(locale, 'messageTooLarge')); chunks.push(chunk); }
+      const raw = Buffer.concat(chunks).toString('utf8');
+      if (!raw.trim() && method === 'DELETE') return {};
+      return JSON.parse(raw);
+    } catch (error) {
+      // The successful status survives parse/size/stream failure of its receipt.
+      throw Object.assign(error, { execution: 'executed', status: response.status });
+    }
   }
 }
 
@@ -455,4 +593,4 @@ async function verifyDraftAttachmentBytes(token, saved, expected, locale) {
   const facts = files => JSON.stringify(files.map(f => [f.filename, f.mimeType, f.bytes, (f.contentId || '').replace(/^<|>$/g, ''), f.sha256]).sort());
   return facts(actual) === facts(expected);
 }
-module.exports = { MESSAGES, workerMessage, updateRichDraft, buildMime, keyFor, isAttachmentPart, referencedContentIds, gmailJson, decodeMimeBody, draftBodyErrorMessage, loadMessageBodies, verifyDraftAttachmentBytes, collectAttachments, imageType, header };
+module.exports = { MESSAGES, workerMessage, gmailRateLimitMessage, classifyGmailError, retryTiming, updateRichDraft, buildMime, keyFor, isAttachmentPart, referencedContentIds, gmailJson, decodeMimeBody, draftBodyErrorMessage, loadMessageBodies, verifyDraftAttachmentBytes, collectAttachments, imageType, header };

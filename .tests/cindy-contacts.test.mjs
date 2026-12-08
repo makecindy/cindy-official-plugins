@@ -136,7 +136,7 @@ function makeWorker(env, workerFile = path.join(pluginDir, 'node', 'worker.cjs')
   };
 }
 
-function boot({ libDir, legacyDb = '', systemFixture = '', locale = '', deviceSync = null, checks = null, controlPoints = null, timers = null, source = mainSource, rowBytes, backup }) {
+function boot({ libDir, legacyDb = '', systemFixture = '', locale = '', deviceSync = null, checks = null, controlPoints = null, timers = null, source = mainSource, rowBytes, backup, gzip = false }) {
   const library = makeLibrary(libDir, { rowBytes, backup });
   const worker = makeWorker({
     CINDY_CONTACTS_LEGACY_DB_FOR_TEST: legacyDb,
@@ -224,7 +224,8 @@ function boot({ libDir, legacyDb = '', systemFixture = '', locale = '', deviceSy
   };
   // 任务轮询用的计时器在测试里加速。
   const fastTimeout = (fn, ms) => unrefTimeout(fn, deviceSync && ms >= 2000 ? ms : Math.min(ms, 20));
-  const ctx = vm.createContext({ cindy, BroadcastChannel: Channel, crypto: globalThis.crypto, TextEncoder, console, setTimeout: timers?.setTimeout || fastTimeout, clearTimeout: timers?.clearTimeout || clearTimeout });
+  const gzipGlobals = gzip ? { CompressionStream, DecompressionStream, TextDecoder, btoa, atob } : {};
+  const ctx = vm.createContext({ cindy, BroadcastChannel: Channel, crypto: globalThis.crypto, TextEncoder, ...gzipGlobals, console, setTimeout: timers?.setTimeout || fastTimeout, clearTimeout: timers?.clearTimeout || clearTimeout });
   vm.runInContext(source, ctx, { filename: 'main.js' });
   let n = 0;
   const call = (tool, args = {}) =>
@@ -2372,4 +2373,196 @@ test('record uses the receipt account scope while legacy refs stay readable and 
     assert.equal((await record([item, { ...item, account: 'gmail:work@example.test' }])).duplicates, 2);
     assert.equal(ok(await a.call('get', { id: person.id })).interactions.length, 3);
   } finally { a.close(); }
+});
+
+test('device sync compresses large payloads and recovers a lost async apply receipt', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'contacts-gzip-'));
+  for (const name of ['a', 'b']) fs.mkdirSync(path.join(dir, name));
+  const apps = {}, pending = new Map();
+  let gzipChunks = 0, rawChunks = 0, statusPolls = 0;
+  let lostReceipt = false;
+  const transport = (name) => async (req) => {
+    if (req.op === 'status') return { ok: true, online: true, peers: [{ deviceId: name === 'a' ? 'b' : 'a' }] };
+    if (req.op === 'reply') { pending.get(req.requestId)?.(req.data); return { ok: true }; }
+    if (req.op === 'request') {
+      if (req.data.kind === 'chunk') {
+        if (req.data.encoding === 'gzip') gzipChunks++;
+        else rawChunks++;
+      }
+      if (req.data.kind === 'apply_status') statusPolls++;
+      const id = crypto.randomUUID();
+      let reply;
+      pending.set(id, (value) => { reply = structuredClone(value); });
+      await apps[req.peer].deliver({ type: 'device-sync-request', requestId: id, peer: name, data: structuredClone(req.data) });
+      pending.delete(id);
+      if (req.data.kind === 'apply_status' && reply?.applied && !lostReceipt) {
+        lostReceipt = true;
+        return { ok: false, errorCode: 'SYNC_RESULT_UNKNOWN' };
+      }
+      return { ok: true, data: reply };
+    }
+  };
+  apps.a = boot({ libDir: path.join(dir, 'a'), deviceSync: transport('a'), gzip: true });
+  apps.b = boot({ libDir: path.join(dir, 'b'), deviceSync: transport('b'), gzip: true });
+  t.after(() => { apps.a.close(); apps.b.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await apps.a.call('stats');
+  await apps.b.call('stats');
+  for (const app of Object.values(apps)) await vm.runInContext("serial(() => batch([setMetaStmt('device_sync_enabled', true)]))", app.ctx);
+  for (let i = 0; i < 40; i++) ok(await apps.a.call('save', { name: 'Gzip Person ' + i, narrative: 'Repetitive contact notes for compression test. '.repeat(40) }));
+
+  const firstSync = await vm.runInContext('syncNow()', apps.a.ctx);
+  assert.ok(gzipChunks >= 1, 'uses gzip chunks when both peers support compression');
+  assert.equal(rawChunks, 0);
+  assert.ok(gzipChunks <= 4, 'gzip shrinks repetitive payload to a few chunks');
+  assert.ok(lostReceipt);
+  assert.ok(statusPolls >= 2, 'polls again after losing the completion reply');
+  assert.equal(firstSync.phase, 'confirming');
+  assert.equal(firstSync.error, null);
+  assert.equal(ok(await apps.b.call('stats')).people, 40);
+
+  await vm.runInContext('syncNow()', apps.b.ctx);
+  await vm.runInContext('syncNow()', apps.a.ctx);
+  assert.equal(vm.runInContext('syncStatus.phase', apps.a.ctx), 'synced');
+  assert.equal(vm.runInContext('syncStatus.lastError', apps.a.ctx), null);
+});
+
+test('device sync discards a queued apply when the receiver turns sync off and back on', async (t) => {
+  let holdApply = false;
+  const queued = [];
+  const replies = [];
+  const sender = boot({ libDir: tmp() });
+  const receiver = boot({
+    libDir: tmp(),
+    deviceSync: async (req) => {
+      if (req.op === 'status') return { ok: true, online: true, peers: [] };
+      if (req.op === 'reply') replies.push(structuredClone(req.data));
+      return { ok: true };
+    },
+    timers: { setTimeout: (fn, ms) => {
+      if (holdApply && ms === 0) { queued.push(fn); return undefined; }
+      return setTimeout(fn, ms).unref();
+    } },
+  });
+  t.after(() => { sender.close(); receiver.close(); });
+  ok(await sender.call('save', { name: 'Pending contact' }));
+  const payload = await vm.runInContext("serial(() => syncPayload('receiver', 0))", sender.ctx);
+  ok(await receiver.view('deviceSync', { enabled: true }));
+  holdApply = true;
+  await receiver.deliver({ type: 'device-sync-request', requestId: 'chunk', peer: 'sender', data: {
+    version: 1, kind: 'chunk', digest: payload.digest, index: 0, total: 1, text: payload.text,
+    node: payload.node, base: payload.base, upTo: payload.upTo, asyncApply: true,
+  } });
+  holdApply = false;
+  assert.deepEqual(replies, [{ accepted: true, applying: true }]);
+  assert.equal(queued.length, 1);
+
+  ok(await receiver.view('deviceSync', { enabled: false }));
+  ok(await receiver.view('deviceSync', { enabled: true }));
+  queued[0]();
+  assert.equal(ok(await receiver.call('stats')).people, 0);
+});
+
+test('device sync falls back cleanly when interoperating with a legacy peer without gzip or asyncApply', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'contacts-legacy-peer-'));
+  for (const name of ['modern', 'legacy']) fs.mkdirSync(path.join(dir, name));
+  const apps = {}, pending = new Map();
+  let sawEncoding = null;
+  let sawAsyncFlag = false;
+  const transport = (name) => async (req) => {
+    if (req.op === 'status') return { ok: true, online: true, peers: [{ deviceId: name === 'modern' ? 'legacy' : 'modern' }] };
+    if (req.op === 'reply') { pending.get(req.requestId)?.(req.data); return { ok: true }; }
+    if (req.op === 'request') {
+      if (req.data.kind === 'chunk') {
+        sawEncoding = req.data.encoding || 'raw';
+        if (req.data.asyncApply) sawAsyncFlag = true;
+      }
+      const id = crypto.randomUUID();
+      let reply;
+      pending.set(id, (value) => { reply = structuredClone(value); });
+      await apps[req.peer].deliver({ type: 'device-sync-request', requestId: id, peer: name, data: structuredClone(req.data) });
+      pending.delete(id);
+      // Simulate an older receiver that does not advertise gzip or asyncApply in hello.
+      if (name === 'modern' && req.data.kind === 'hello' && reply) {
+        delete reply.gzip;
+        delete reply.asyncApply;
+      }
+      return { ok: true, data: reply };
+    }
+  };
+  apps.modern = boot({ libDir: path.join(dir, 'modern'), deviceSync: transport('modern'), gzip: true });
+  apps.legacy = boot({ libDir: path.join(dir, 'legacy'), deviceSync: transport('legacy'), gzip: false });
+  t.after(() => { apps.modern.close(); apps.legacy.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  await apps.modern.call('stats');
+  await apps.legacy.call('stats');
+  for (const app of Object.values(apps)) await vm.runInContext("serial(() => batch([setMetaStmt('device_sync_enabled', true)]))", app.ctx);
+  for (let i = 0; i < 10; i++) ok(await apps.modern.call('save', { name: 'Legacy Compat ' + i, narrative: 'Plain text '.repeat(30) }));
+
+  await vm.runInContext('syncNow()', apps.modern.ctx);
+  assert.equal(sawEncoding, 'raw');
+  assert.equal(sawAsyncFlag, false);
+  assert.equal(ok(await apps.legacy.call('stats')).people, 10);
+});
+
+test('device sync retries transient SYNC_BUSY, reports SYNC_KEY_MISMATCH clearly, and persists lastError', async (t) => {
+  const dir = tmp();
+  let mode = 'busy';
+  let helloAttempts = 0;
+  const makeSync = () => async (req) => {
+    if (req.op === 'status') return { ok: true, online: true, peers: [{ deviceId: 'peer-1' }] };
+    if (req.op === 'request') {
+      helloAttempts++;
+      if (mode === 'busy' && helloAttempts <= 4) return { ok: true, data: { error: 'SYNC_BUSY' } };
+      if (mode === 'busy') return { ok: true, data: { want: false, digest: req.data.digest } };
+      if (mode === 'mismatch') return { ok: false, errorCode: 'SYNC_KEY_MISMATCH' };
+    }
+  };
+  let app = boot({ libDir: dir, deviceSync: makeSync(), gzip: true });
+  try {
+    await app.call('stats');
+    await vm.runInContext("serial(() => batch([setMetaStmt('device_sync_enabled', true)]))", app.ctx);
+    const synced = await vm.runInContext('syncNow()', app.ctx);
+    assert.equal(synced.phase, 'synced');
+    assert.equal(helloAttempts, 5, 'waited past the short Host retry limit for the peer apply');
+
+    mode = 'mismatch';
+    const failed = await vm.runInContext('syncNow()', app.ctx);
+    assert.equal(failed.phase, 'error');
+    assert.equal(failed.error.code, 'SYNC_KEY_MISMATCH');
+    assert.match(failed.error.message, /安全配对/);
+    assert.equal(failed.lastError.code, 'SYNC_KEY_MISMATCH');
+
+    app.close();
+    app = boot({ libDir: dir, deviceSync: makeSync(), gzip: true });
+    await app.call('stats');
+    const state = ok(await app.view('state'));
+    assert.equal(state.deviceSync.lastError.code, 'SYNC_KEY_MISMATCH');
+  } finally { app.close(); }
+});
+
+test('maintenance begin includes multi-platform IM and WeChat plugin scanning guidance', async () => {
+  const dir = tmp();
+  const app = boot({ libDir: dir });
+  try {
+    const run = ok(await app.call('maintenance', { action: 'begin' }));
+    assert.match(run.channel_rule, /不同平台彼此独立/);
+    assert.match(run.channel_rule, /cindy-wechat-groups/);
+    const im = run.sources.find((s) => s.source === 'im');
+    assert.ok(im);
+    assert.match(im.how, /wechat_list_chats/);
+    assert.match(im.how, /wechat_chat_history（将返回的 chatId 传给 chat，/);
+    assert.match(im.how, /platform: "wechat"/);
+  } finally { app.close(); }
+});
+
+test('manifest exposes startup discovery for find/get and auto-approval only for read-only tools', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, 'ghost.json'), 'utf8'));
+  const byName = new Map(manifest.tools.map((tool) => [tool.name, tool]));
+  assert.equal(byName.get('find')?.exposure, 'startup');
+  assert.equal(byName.get('get')?.exposure, 'startup');
+  for (const ro of ['find', 'get', 'list', 'find_duplicates', 'stats']) {
+    assert.equal(byName.get(ro)?.approval, 'auto', `${ro} should be auto-approved`);
+  }
+  for (const rw of ['save', 'delete', 'merge', 'record', 'maintenance']) {
+    assert.notEqual(byName.get(rw)?.approval, 'auto', `${rw} must not be auto-approved`);
+  }
 });

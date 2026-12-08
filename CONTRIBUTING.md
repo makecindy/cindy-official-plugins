@@ -11,6 +11,11 @@ maintained in separate repositories and are outside the scope of this repository
 
 ## Before you start
 
+- Read [Plugin Design Principles](docs/plugin-design-principles.md) first:
+  design plugins primarily as Cindy's eyes (read tools), ears (silent
+  `routineEvents`), and hands (safe writes). Avoid default custom cards,
+  unnecessary UI panels, or direct session push intrusion — let Cindy and
+  the user's teammates decide when and how to present or batch interactions.
 - Read [`README.md`](README.md) first. It is the source of truth for the
   repository layout, the plugin list, the review standards, and the publish
   flow; this guide does not duplicate them.

@@ -5,8 +5,8 @@
   "name": "GitHub",
   "description": "在 Cindy 中管理 GitHub 仓库、Issues、PR 和 Actions。提交 PR 时显示交互卡片，帮你发出 PR，并自动跟进 CI 和评审直到合并。默认使用本机 GitHub 登录，支持 github.com。",
   "whenToUse": "用于 github.com 仓库和链接，可查看或管理 Issue、PR、评审、分支、提交、文件、Actions 和 Release。提交或跟进 PR 用 PR 卡；发版、发布、部署这类 GitHub Actions 运行用 Actions 进度卡查看或开启状态通知。GitLab 项目用 GitLab。",
-  "version": "1.7.2",
-  "releaseNotes": "Actions 进度卡改为紧凑双层布局，支持按仓库与全局关闭进度卡、配置发版/部署自动状态通知、通知时机与通知模型，并将多作业依赖图收纳进详情切换。",
+  "version": "1.7.4",
+  "releaseNotes": "PR 卡片把后台跟进交给 Agent 后，会读回核对跟进是否真的建好、能被唤醒；没建成、检查不是插件生成的或触发条件不对时，不再显示「正在跟进」，并给出标准配置。",
   "locales": {
     "en": "locales/en.json",
     "zh-CN": "locales/zh-CN.json",
@@ -76,7 +76,7 @@
     },
     {
       "name": "call_tool",
-      "description": "执行一个具体 GitHub 操作。name 来自 list_tools 的返回;args 按该操作的参数说明传 JSON 对象。repo 级操作必须显式传 owner 与 repo(在 git 仓库里工作时可从 `git remote get-url origin` 推导后传入)。响应默认剥掉 API 链接类字段(保留 html_url)以控制体量,传 raw=true 拿原始 JSON;结果超 50KB 时自动写进会话工作目录只返回文件路径(out_file 可指定路径)。下载类操作(Actions 产物 / 日志 zip)需要调用方把目标目录绝对路径放在 ghost_call 顶层 save_dir 参数。",
+      "description": "执行一个具体 GitHub 操作。name 来自 list_tools 的返回;args 按该操作的参数说明传 JSON 对象。repo 级操作必须显式传 owner 与 repo(在 git 仓库里工作时可从 `git remote get-url origin` 推导后传入)。响应默认剥掉 API 链接类字段(保留 html_url)以控制体量,传 raw=true 拿原始 JSON;结果超 50KB 时默认截断返回预览(不会自动写入会话工作目录),需完整结果落盘时请显式传 out_file。下载类操作(Actions 产物 / 日志 zip)需要调用方把目标目录绝对路径放在 ghost_call 顶层 save_dir 参数。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -94,7 +94,7 @@
           },
           "out_file": {
             "type": "string",
-            "description": "可选:把完整结果 JSON 写进会话工作目录的该相对路径(如 tmp/gh-result.json),只返回文件路径——结果大、要交给脚本处理时用。结果超 50KB 时即使不传也会自动落盘返回路径"
+            "description": "可选:显式把完整结果 JSON 写进会话工作目录的该相对路径(如 tmp/gh-result.json),只返回文件路径——结果大、要交给脚本处理时用。不传时不会自动写入工作目录"
           }
         },
         "required": [
@@ -165,6 +165,10 @@
             "type": "boolean",
             "description": "仅用于汇报已核实的跟进开启(true)或停止(false)；发 PR 时不传，不会屏蔽「发完自动跟进」或解耦交接"
           },
+          "paused_schedule_id": {
+            "type": "string",
+            "description": "仅用于旧宿主把卡片上的暂停点击交给 Agent 时：确认当前任务、PR 和插件检查命令对应的同一调度已暂停后，随 card_id 回报调度 ID，不传 following"
+          },
           "to_latest": {
             "type": "boolean",
             "description": "把卡片挪到这次调用的位置(本轮回复末尾)显示,原位置的卡片隐去(旧版 Cindy 留一行提示);只在要提醒用户看卡片时传(可以合并、等用户决定、已合并或关闭)"
@@ -198,17 +202,27 @@
     },
     {
       "name": "set_pr_follow_settings",
-      "description": "设置本机「发完自动跟进」默认值。auto_follow 必须是布尔值；只影响以后发布的非草稿 PR。",
+      "description": "设置本机 PR 跟进偏好：支持「发完自动跟进」(auto_follow) 与「就绪时动作」(ready_action: notify 或 silent，可传 repo 限定单仓；不可通过工具开启自动合并)。",
       "parameters": {
         "type": "object",
         "properties": {
           "auto_follow": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "是否对以后发布的非草稿 PR 默认开启自动跟进"
+          },
+          "ready_action": {
+            "type": "string",
+            "enum": [
+              "notify",
+              "silent"
+            ],
+            "description": "PR 就绪时的通知动作：notify（提醒）或 silent（静默等待合并，0-token 吸收就绪与纯批准）。不传 repo 时作用于全局默认；自动合并仅能在界面手动开启。"
+          },
+          "repo": {
+            "type": "string",
+            "description": "可选：与 ready_action 搭配，限定生效的仓库（owner/repo）。"
           }
         },
-        "required": [
-          "auto_follow"
-        ],
         "additionalProperties": false
       }
     },

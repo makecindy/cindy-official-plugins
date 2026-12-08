@@ -15,9 +15,14 @@ var MESSAGES = {
   'zh-CN': {
     globalSectionTitle: '所有任务（全局默认）',
     globalSectionHint: '对未单独设置的仓库与 PR 生效。',
-    autoMergeLabel: '全绿后自动合并',
-    autoMergeHint: 'CI、评审与分支规则全部通过后自动合并',
-    autoMergeConfirmText: '开启后，所有仓库中已启用后台跟进的 PR 均会在全绿后自动合并。',
+    readyActionLabel: '可合并时',
+    readyActionMerge: '合并',
+    readyActionNotify: '通知',
+    readyActionSilent: '静默',
+    readyActionMergeHint: 'CI、评审与分支规则全部通过后自动合并',
+    readyActionNotifyHint: 'CI、评审与分支规则全部通过后发通知提醒合并',
+    readyActionSilentHint: 'CI、评审与分支规则全部通过后静默等待，不发合并提醒',
+    autoMergeConfirmText: '设为「合并」后，所有仓库中已启用后台跟进的 PR 均会在可合并时自动合并。',
     autoMergeConfirmBtn: '确认开启',
     cancel: '取消',
     followLabel: '发完自动跟进',
@@ -102,9 +107,14 @@ var MESSAGES = {
   en: {
     globalSectionTitle: 'All tasks (global defaults)',
     globalSectionHint: 'Applies to all repos and PRs without overrides.',
-    autoMergeLabel: 'Auto-merge when green',
-    autoMergeHint: 'Merge automatically once CI, reviews and rules pass',
-    autoMergeConfirmText: 'When enabled, any followed PR in any repo will auto-merge once checks, reviews and rules pass.',
+    readyActionLabel: 'When mergeable',
+    readyActionMerge: 'Merge',
+    readyActionNotify: 'Notify',
+    readyActionSilent: 'Silent',
+    readyActionMergeHint: 'Merge automatically once CI, reviews and rules pass',
+    readyActionNotifyHint: 'Notify you to merge once CI, reviews and rules pass',
+    readyActionSilentHint: 'Stay silent once ready to merge; still fixes issues and alerts if stuck',
+    autoMergeConfirmText: 'When set to Merge, any followed PR in any repo will auto-merge once all checks, reviews and rules pass.',
     autoMergeConfirmBtn: 'Confirm',
     cancel: 'Cancel',
     followLabel: 'Follow after opening a PR',
@@ -189,9 +199,14 @@ var MESSAGES = {
   ja: {
     globalSectionTitle: 'すべてのタスク（既定値）',
     globalSectionHint: '個別設定のないリポジトリと PR に適用されます。',
-    autoMergeLabel: '全通過後に自動マージ',
-    autoMergeHint: 'CI・レビュー・ルール通過後に自動マージ',
-    autoMergeConfirmText: '有効にすると、すべてのリポジトリでフォロー中の PR が全通過後に自動マージされます。',
+    readyActionLabel: 'マージ可能時',
+    readyActionMerge: 'マージ',
+    readyActionNotify: '通知',
+    readyActionSilent: 'サイレント',
+    readyActionMergeHint: 'CI・レビュー・ルール通過後に自動マージ',
+    readyActionNotifyHint: 'CI・レビュー・ルール通過後に通知してお知らせ',
+    readyActionSilentHint: 'マージ可能になっても通知せず静かに待機（修正や停滞時は通知）',
+    autoMergeConfirmText: '「マージ」にすると、すべてのリポジトリでフォロー中の PR がマージ可能時に自動マージされます。',
     autoMergeConfirmBtn: '有効にする',
     cancel: 'キャンセル',
     followLabel: 'PR 作成後に自動フォロー',
@@ -276,9 +291,14 @@ var MESSAGES = {
   ko: {
     globalSectionTitle: '모든 작업(전역 기본값)',
     globalSectionHint: '개별 설정이 없는 저장소와 PR에 적용됩니다.',
-    autoMergeLabel: '통과 시 자동 병합',
-    autoMergeHint: 'CI·리뷰·규칙 통과 후 자동 병합',
-    autoMergeConfirmText: '켜면 모든 저장소에서 백그라운드 추적 중인 PR이 통과 시 자동 병합됩니다.',
+    readyActionLabel: '병합 가능 시',
+    readyActionMerge: '병합',
+    readyActionNotify: '알림',
+    readyActionSilent: '무음',
+    readyActionMergeHint: 'CI·리뷰·규칙 통과 후 자동 병합',
+    readyActionNotifyHint: 'CI·리뷰·규칙 통과 후 병합 알림 전송',
+    readyActionSilentHint: '병합 가능 상태가 되어도 알리지 않고 대기(수정·지연 시 알림)',
+    autoMergeConfirmText: "'병합'으로 설정하면 모든 저장소에서 추적 중인 PR이 병합 가능 시 자동 병합됩니다.",
     autoMergeConfirmBtn: '켜기 확인',
     cancel: '취소',
     followLabel: 'PR 생성 후 자동 팔로우',
@@ -517,6 +537,7 @@ var MESSAGES = {
     try {
       var r = await fetch('/secrets/' + KEY, { method: 'PUT', body: JSON.stringify({ value: value }) });
       if (r.status !== 204) { showStatus(t('saveFailedStatus', { status: r.status }), true); return; }
+      if (bc && typeof bc.postMessage === 'function') bc.postMessage({ type: 'auth-changed' });
       input.value = '';
       syncEye();
       await load();
@@ -531,6 +552,27 @@ var MESSAGES = {
   }
 
   /* ── PR 全局默认设置与按仓库单独配置 ──────────────────────────────── */
+
+  function readyActionFromEntry(entry) {
+    if (!entry || typeof entry !== 'object') return null;
+    if (entry.readyAction === 'silent') return 'silent';
+    if (entry.readyAction === 'notify') return 'notify';
+    if (entry.enabled === false) return 'notify';
+    if (entry.enabled === true && entry.actor) return 'merge';
+    return null;
+  }
+
+  function readyActionChoiceLabel(action) {
+    if (action === 'merge') return t('readyActionMerge');
+    if (action === 'silent') return t('readyActionSilent');
+    return t('readyActionNotify');
+  }
+
+  function readyActionHintText(action) {
+    if (action === 'merge') return t('readyActionMergeHint');
+    if (action === 'silent') return t('readyActionSilentHint');
+    return t('readyActionNotifyHint');
+  }
 
   function normalizePrSettingsFromKv(kv) {
     var s = kv && kv.prCard && typeof kv.prCard === 'object' ? kv.prCard : {};
@@ -553,12 +595,15 @@ var MESSAGES = {
         }
       }
     }
+    var autoMergeGlobal = s.autoMergeGlobal && s.autoMergeGlobal.enabled === true && s.autoMergeGlobal.actor ? s.autoMergeGlobal : null;
+    var readyAction = autoMergeGlobal ? 'merge' : (s.readyAction === 'silent' ? 'silent' : 'notify');
     return {
       autoRename: s.autoRename === true,
       autoFollow: s.autoFollow === true,
       autoArchive: s.autoArchive === true,
       independentFollow: s.independentFollow === true,
-      autoMergeGlobal: s.autoMergeGlobal && s.autoMergeGlobal.enabled === true && s.autoMergeGlobal.actor ? s.autoMergeGlobal : null,
+      readyAction: readyAction,
+      autoMergeGlobal: autoMergeGlobal,
       followModel: s.followModel && s.followModel.route ? s.followModel : null,
       repoOverrides: repoOverrides,
     };
@@ -699,7 +744,9 @@ var MESSAGES = {
   }
 
   function setGlobalControlsDisabled(disabled) {
-    $('global-auto-merge').disabled = disabled;
+    $('global-ready-merge').disabled = disabled;
+    $('global-ready-notify').disabled = disabled;
+    $('global-ready-silent').disabled = disabled;
     $('follow-after-open').disabled = disabled;
     $('global-mode-current').disabled = disabled;
     $('global-mode-independent').disabled = disabled;
@@ -716,9 +763,20 @@ var MESSAGES = {
   }
 
   function renderGlobalSettings(s) {
-    var globalAmOn = Boolean(s.autoMergeGlobal && s.autoMergeGlobal.enabled === true);
-    $('global-auto-merge').checked = globalAmOn;
-    if (globalAmOn) $('global-auto-merge-confirm').hidden = true;
+    var globalRa = s.readyAction || (s.autoMergeGlobal && s.autoMergeGlobal.enabled === true ? 'merge' : 'notify');
+    var globalRaIds = [
+      ['global-ready-merge', 'merge'],
+      ['global-ready-notify', 'notify'],
+      ['global-ready-silent', 'silent'],
+    ];
+    for (var gi = 0; gi < globalRaIds.length; gi++) {
+      var gBtn = $(globalRaIds[gi][0]);
+      var gActive = globalRa === globalRaIds[gi][1];
+      gBtn.classList.toggle('active', gActive);
+      gBtn.setAttribute('aria-pressed', gActive ? 'true' : 'false');
+    }
+    $('global-ready-action-hint').textContent = readyActionHintText(globalRa);
+    if (globalRa === 'merge') $('global-auto-merge-confirm').hidden = true;
     var followSwitch = $('follow-after-open');
     followSwitch.checked = s.autoFollow === true;
     followSwitch.indeterminate = false;
@@ -733,8 +791,9 @@ var MESSAGES = {
 
   function repoOverrideSummary(repoOv) {
     var tags = [];
-    if (repoOv.autoMerge && typeof repoOv.autoMerge.enabled === 'boolean') {
-      tags.push(t('autoMergeLabel') + ': ' + (repoOv.autoMerge.enabled ? t('stateOn') : t('stateOff')));
+    var repoRa = readyActionFromEntry(repoOv.autoMerge);
+    if (repoRa) {
+      tags.push(t('readyActionLabel') + ': ' + readyActionChoiceLabel(repoRa));
     }
     if (hasOwn.call(repoOv, 'autoFollow')) {
       tags.push(t('followLabel') + ': ' + (repoOv.autoFollow ? t('stateOn') : t('stateOff')));
@@ -823,7 +882,7 @@ var MESSAGES = {
       listEl.appendChild(empty);
       return;
     }
-    var globalAmOn = Boolean(s.autoMergeGlobal && s.autoMergeGlobal.enabled === true);
+    var globalRa = s.readyAction || (s.autoMergeGlobal && s.autoMergeGlobal.enabled === true ? 'merge' : 'notify');
     for (var i = 0; i < repos.length; i++) {
       (function (repo) {
         var repoOv = s.repoOverrides[repo] || {};
@@ -870,9 +929,53 @@ var MESSAGES = {
 
         var body = document.createElement('div');
         body.className = 'repo-body';
-        var hasAmOv = Boolean(repoOv.autoMerge && typeof repoOv.autoMerge.enabled === 'boolean');
-        var amVal = hasAmOv ? repoOv.autoMerge.enabled === true : globalAmOn;
-        body.appendChild(makeRepoToggleRow(repo, 'autoMerge', 'autoMergeLabel', 'autoMergeHint', amVal, hasAmOv));
+        var repoRaOv = readyActionFromEntry(repoOv.autoMerge);
+        var hasRaOv = Boolean(repoRaOv);
+        var raVal = hasRaOv ? repoRaOv : globalRa;
+        var raRow = document.createElement('div');
+        raRow.className = 'row';
+        var raText = document.createElement('div');
+        raText.className = 'row-text';
+        var raTitle = document.createElement('div');
+        raTitle.className = 'row-title';
+        raTitle.textContent = t('readyActionLabel');
+        var raHint = document.createElement('div');
+        raHint.className = 'row-hint';
+        raHint.textContent = readyActionHintText(raVal);
+        raText.appendChild(raTitle);
+        raText.appendChild(raHint);
+        var raCtrl = document.createElement('div');
+        raCtrl.className = 'row-ctrl';
+        var raBadge = makeRepoBadge(hasRaOv);
+        if (raBadge) raCtrl.appendChild(raBadge);
+        var raReset = makeRepoResetBtn(repo, 'readyAction', hasRaOv);
+        if (raReset) raCtrl.appendChild(raReset);
+        var raSeg = document.createElement('div');
+        raSeg.className = 'seg';
+        var raChoices = [
+          { val: 'merge', label: t('readyActionMerge') },
+          { val: 'notify', label: t('readyActionNotify') },
+          { val: 'silent', label: t('readyActionSilent') },
+        ];
+        for (var rc = 0; rc < raChoices.length; rc++) {
+          (function (choice) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'seg-btn' + (raVal === choice.val ? ' active' : '');
+            btn.setAttribute('aria-pressed', raVal === choice.val ? 'true' : 'false');
+            btn.textContent = choice.label;
+            btn.disabled = prSaving || pickingModel;
+            btn.addEventListener('click', function () {
+              if (raVal === choice.val) return;
+              void sendPrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: 'readyAction', value: choice.val });
+            });
+            raSeg.appendChild(btn);
+          })(raChoices[rc]);
+        }
+        raCtrl.appendChild(raSeg);
+        raRow.appendChild(raText);
+        raRow.appendChild(raCtrl);
+        body.appendChild(raRow);
 
         var hasFollowOv = hasOwn.call(repoOv, 'autoFollow');
         var followVal = hasFollowOv ? Boolean(repoOv.autoFollow) : s.autoFollow;
@@ -1398,21 +1501,29 @@ var MESSAGES = {
     });
   });
 
-  $('global-auto-merge').addEventListener('change', function () {
-    if ($('global-auto-merge').checked) {
-      $('global-auto-merge').checked = false;
-      $('global-auto-merge-confirm').hidden = false;
-    } else {
-      $('global-auto-merge-confirm').hidden = true;
-      void sendPrSettingsUpdate({ op: 'set', scope: 'global', key: 'autoMerge', value: false });
-    }
+  $('global-ready-merge').addEventListener('click', function () {
+    var cur = currentPrSettings ? currentPrSettings.readyAction : 'notify';
+    if (cur === 'merge') return;
+    $('global-auto-merge-confirm').hidden = false;
+  });
+  $('global-ready-notify').addEventListener('click', function () {
+    $('global-auto-merge-confirm').hidden = true;
+    var cur = currentPrSettings ? currentPrSettings.readyAction : 'notify';
+    if (cur === 'notify') return;
+    void sendPrSettingsUpdate({ op: 'set', scope: 'global', key: 'readyAction', value: 'notify' });
+  });
+  $('global-ready-silent').addEventListener('click', function () {
+    $('global-auto-merge-confirm').hidden = true;
+    var cur = currentPrSettings ? currentPrSettings.readyAction : 'notify';
+    if (cur === 'silent') return;
+    void sendPrSettingsUpdate({ op: 'set', scope: 'global', key: 'readyAction', value: 'silent' });
   });
   $('global-auto-merge-cancel').addEventListener('click', function () {
     $('global-auto-merge-confirm').hidden = true;
   });
   $('global-auto-merge-confirm-btn').addEventListener('click', function () {
     $('global-auto-merge-confirm').hidden = true;
-    void sendPrSettingsUpdate({ op: 'set', scope: 'global', key: 'autoMerge', value: true });
+    void sendPrSettingsUpdate({ op: 'set', scope: 'global', key: 'readyAction', value: 'merge' });
   });
   $('global-mode-current').addEventListener('click', function () {
     void sendPrSettingsUpdate({ op: 'set', scope: 'global', key: 'independentFollow', value: false });
@@ -1497,6 +1608,7 @@ var MESSAGES = {
     try {
       var response = await fetch('/secrets/' + KEY, { method: 'DELETE' });
       if (response.status !== 204) throw new Error('clear-failed');
+      if (bc && typeof bc.postMessage === 'function') bc.postMessage({ type: 'auth-changed' });
       showStatus(t('cleared'));
     } catch (e) {
       showStatus(t('clearFailed'));

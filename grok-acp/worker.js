@@ -7,9 +7,13 @@
  *   detect({ locale? }) -> { available, path?, version?, source, reason?, message?, messages?, detail? }
  *   setGrokPath({ path }) -> { ok: true, path, version? } | { ok: false, error, path?, detail? }
  *   clearGrokPath() -> { ok: true } | { ok: false, error, detail? }
+ *   cliMaintenance({ action, version?, op? }) -> { state, version } | { error }
+ *     Checks, installs or updates the official Grok CLI (see cli-installer.cjs). While installing
+ *     it sends `progress` keep-alives and `cli-progress` { op, events } notifications.
  */
 
 const readline = require('node:readline');
+const maintain = require('./cli-installer.cjs');
 const { chooseGrok, clearChosenGrok, detectGrok } = require('./resolve-grok.js');
 
 function reply(message) {
@@ -21,6 +25,9 @@ function replyError(id, code, message) {
 }
 
 const handlers = {
+  cliMaintenance(params) {
+    return maintain(params, (method, data) => reply({ jsonrpc: '2.0', method, ...(data ? { params: data } : {}) }));
+  },
   async detect(params) {
     const locale = params && typeof params.locale === 'string' ? params.locale : undefined;
     return detectGrok({ locale });
