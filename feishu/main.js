@@ -7693,7 +7693,7 @@ var DOC_READ_INLINE_OPS = { read_by_url: 1, search_and_read: 1, docx_read: 1, wi
 var DOC_READ_INLINE_MAX_CHARS = 400 * 1000;
 
 /* ── 组织飞书应用发现 ──
- * 主机把当前 Cindy 登录邮箱注入请求头(login-email 凭证,插件代码读不到邮箱本身),
+ * 主机把当前 Cindy 登录邮箱注入请求头(login-email 凭证;本插件不读取也不保存邮箱),
  * 服务端只回公开的组织标识;App ID / App Secret 始终留在服务端。未登录、无组织
  * 或服务不可用一律视为"没有组织应用",设置页回落到自填凭证。 */
 var ORG_DISCOVER_URL = 'https://feishu-hook.cindy.app/feishu/plugin/discover';
