@@ -918,6 +918,7 @@ function createPrRuntime(options = {}) {
     onHostMessage(fn) { handler = fn; },
     async send(message) {
       sent.push(message);
+      if (message.type === 'card-update' && options.refuseCards === 'receipt') return { ok: false };
       if (message.type === 'card-update' && options.refuseCards) throw new Error('card refused');
       if (message.type !== 'fs-request') return { ok: true };
       assert.equal(message.root, 'data');
@@ -1331,7 +1332,8 @@ test('pr_card asks first, hands the click to the task agent, then updates the sa
   // Button labels live in aria-label, so the phone's text projection is just the question.
   assert.deepEqual(visibleText(askCard.html), [zhCopy.prAskTitle, 'octo/repo', 'feat/pr-card → main · 3 个提交 · 2 个文件']);
   // The primary marker lets the phone draw this one as the main button.
-  assert.match(askCard.html, /<button data-ghost-action="pr:publish" aria-label="发 PR" data-ghost-primary style="[^"]*"><\/button>/);
+  // The processing text lets a newer host keep the button busy until the plugin answers.
+  assert.match(askCard.html, /<button data-ghost-action="pr:publish" aria-label="发 PR" data-ghost-primary data-ghost-pending-label="提交中…" style="[^"]*"><\/button>/);
 
   await runtime.click(cardId, 'pr:publish');
   assert.deepEqual(runtime.agentRuns, [{
@@ -14853,3 +14855,66 @@ test('single FIFO sequencer isolates errors across settings-read, settings-write
   }
   assert.equal((await rt.tool({}, 'pr_follow_settings')).reply.result.settings.auto_follow, true);
 });
+
+test('card clicks: acknowledge on a newer host and jump ahead of queued background refreshes', async () => {
+  const runtime = createPrRuntime({ github: prGraphql() });
+  const ask = await runtime.tool({ repo: 'octo/repo', head: 'feat/ack', base: 'main', commits: 1, files: [] });
+  const cardId = ask.reply.result.card_id;
+  const acks = () => runtime.sent.filter(m => m.type === 'card-action-ack').map(m => [m.clickId, m.status]);
+  assert.match(runtime.lastCard(cardId).html, /data-ghost-action="pr:draft" aria-label="发成草稿" data-ghost-pending-label="草稿提交中…"/);
+
+  // An older host sends no clickId: nothing new goes back.
+  const before = runtime.sent.length;
+  await runtime.click(cardId, 'pr:unknown-action');
+  assert.equal(runtime.sent.slice(before).some(m => m.type === 'card-action-ack'), false);
+
+  await runtime.click(cardId, 'pr:publish', { clickId: 'click000001' });
+  assert.deepEqual(acks(), [['click000001', 'accepted'], ['click000001', 'done']]);
+  const ackAt = runtime.sent.findIndex(m => m.type === 'card-action-ack');
+  assert.ok(runtime.sent.findIndex((m, i) => i > ackAt && m.type === 'card-update' && m.callId === cardId) > ackAt);
+
+  // Handled without drawing anything: the click is reported done so the button frees at once.
+  await runtime.click('00000000-0000-4000-8000-999999999999', 'pr:publish', { clickId: 'click000002' });
+  assert.deepEqual(acks().slice(2), [['click000002', 'accepted'], ['click000002', 'done']]);
+
+  // A click queued behind background work runs before it.
+  const order = [];
+  let releaseFirst;
+  const first = runtime.context.enqueuePr(() => new Promise(resolve => { releaseFirst = resolve; order.push('running'); }), 'card');
+  const tool = runtime.context.enqueuePr(async () => { order.push('tool'); }, 'card');
+  const background = runtime.context.enqueuePr(async () => { order.push('background'); }, 'card', { background: true });
+  const click = runtime.context.enqueuePr(async () => { order.push('click'); }, 'card', { userClick: true });
+  await flushAsync();
+  releaseFirst();
+  await Promise.all([first, tool, background, click]);
+  // Background refreshes wait; queued tool calls keep their place.
+  assert.deepEqual(order, ['running', 'tool', 'click', 'background']);
+});
+
+for (const refuseCards of ['receipt', 'throw']) {
+  test('card clicks: finish after PR redraw fails with ' + refuseCards, async () => {
+    const options = { github: prGraphql() };
+    const runtime = createPrRuntime(options);
+    const { reply } = await runtime.tool({ repo: 'octo/repo', head: 'feat/ack', base: 'main', commits: 1, files: [] });
+    options.refuseCards = refuseCards;
+
+    await runtime.click(reply.result.card_id, 'prset:follow', { clickId: 'click000001' });
+
+    assert.equal((await runtime.tool({}, 'pr_follow_settings')).reply.result.settings.auto_follow, false);
+    assert.deepEqual(runtime.sent.filter(m => m.type === 'card-action-ack').map(m => m.status), ['accepted', 'done']);
+  });
+
+  test('card clicks: finish after Actions redraw fails with ' + refuseCards, async () => {
+    const fixture = actionsFixture();
+    const options = { github: fixture.github, hostApi: fixture.hostApi };
+    const runtime = createPrRuntime(options);
+    const { reply } = await actionsTool(runtime, { repo: 'octo/repo', run_id: 6201 });
+    const cardId = reply.result.card_id;
+    options.refuseCards = refuseCards;
+
+    await runtime.click(cardId, 'actions:more', { clickId: 'click000001' });
+
+    assert.equal(JSON.parse(runtime.files.get(runtime.context.actionsCardPath(cardId))).more, true);
+    assert.deepEqual(runtime.sent.filter(m => m.type === 'card-action-ack').map(m => m.status), ['accepted', 'done']);
+  });
+}
