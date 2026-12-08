@@ -1,0 +1,19 @@
+Feishu plugin for Cindy bundles no third-party JavaScript library.
+Plugin source: repository Apache-2.0 LICENSE and NOTICE.
+
+The read-only passthrough operation list (tooling/gen-ops.js, assembled into
+dist/plugin.js) is generated from the Feishu OpenAPI definitions published in
+larksuite/lark-openapi-mcp v0.5.1. Only endpoint metadata (paths, methods,
+parameter descriptions) is derived; no executable code from that project is
+shipped.
+
+lark-openapi-mcp
+Source: https://github.com/larksuite/lark-openapi-mcp
+
+License: MIT. The upstream LICENSE file at the source above carries the
+copyright notice and full terms; reproduce it here verbatim before the first
+public release.
+
+The invitation form (ui/help.html) imports @modelcontextprotocol/ext-apps from
+the Cindy Host import map; the SDK is supplied by the Host and is not copied
+into this package. esbuild is a development-only tool and is not shipped.

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>飞书求助</title>
+<style>
+:root{color-scheme:light dark}*{box-sizing:border-box}body{margin:0;padding:18px;font:14px/1.55 var(--font-sans,system-ui);color:var(--color-text-primary,CanvasText);background:var(--color-background-primary,Canvas)}
+h1{font-size:22px;margin:0 0 5px}h2{font-size:16px;margin:20px 0 10px}p{margin:8px 0;overflow-wrap:anywhere}.muted{color:var(--color-text-secondary,GrayText)}
+label{display:block;margin:12px 0 5px}input,select,textarea,button{font:inherit;color:inherit;background:var(--color-background-secondary,Canvas);border:1px solid var(--color-border-primary,GrayText);border-radius:8px;max-width:100%;min-height:44px;padding:10px}input,select,textarea{width:100%}textarea{resize:vertical;min-height:88px}button{cursor:pointer}button:disabled{cursor:default;opacity:.5}fieldset{border:0;margin:0;padding:0;min-width:0}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.notice{padding:12px;border:1px solid var(--color-border-primary,GrayText);border-radius:8px}.check{display:flex;align-items:flex-start;gap:9px}.check input{width:20px;min-height:20px;flex:none;margin-top:2px}pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}a{color:var(--color-text-primary,LinkText);overflow-wrap:anywhere}#status{padding-top:10px}#preview{margin-top:20px}small{overflow-wrap:anywhere}[hidden]{display:none!important}
+</style>
+<h1>邀请同事协助</h1><p class="muted">加入当前会话，一起查看上下文并处理问题。</p>
+<section class="notice"><strong id="task-title">当前会话</strong><p id="context-summary"></p><small class="muted">问题、协助原因和目的由 Agent 根据当前会话整理，无需重复填写。</small></section>
+<p id="sharing" class="notice">正在读取共享状态…</p>
+<form id="form"><fieldset id="editor" disabled>
+<p id="sender-label" class="muted"></p>
+<div id="account-choice"><label for="account">发送账号</label><select id="account" required><option value="">先连接本人飞书账号</option></select></div>
+<small id="account-hint" class="muted">没有账号时，在 飞书插件插件设置中点击“连接账号”。</small>
+<label for="query">邀请谁</label><input id="query" placeholder="输入同事姓名或完整邮箱" maxlength="100">
+<div class="actions"><button id="search" type="button">搜索联系人</button><button id="more" type="button" hidden>下一页</button></div>
+<label for="recipient">选择准确联系人</label><select id="recipient"><option value="">请先搜索</option></select><small id="chosen" class="muted"></small>
+<label for="note">附加补充（可选）</label><textarea id="note" maxlength="1600" placeholder="有特别希望对方关注的内容，可以补充一句；留空也能邀请。"></textarea>
+<div class="actions"><button id="review" type="submit">预览邀请</button></div>
+</fieldset></form>
+<section id="preview" hidden><h2 id="preview-title">邀请预览</h2><div class="notice" id="message" style="white-space:pre-wrap"></div>
+<p id="preview-blocked" class="notice" hidden>共享链接尚未就绪，暂不能发送。草稿和联系人已保存；取得当前会话的共享邀请后才能发送。</p>
+<label id="scope-choice" class="check"><input type="checkbox" id="ack" disabled><span id="scope"></span></label>
+<div class="actions"><button id="send" type="button" disabled>确认发送邀请</button><button id="retry" type="button" hidden disabled>用原编号重试发送</button></div></section>
+<p id="status" role="status" aria-live="polite">正在连接…</p><small id="receipt" class="muted"></small>
+<section id="answer" hidden><h2>人工带回的答复</h2><p id="answer-text" class="notice" style="white-space:pre-wrap"></p></section>
+<div class="actions"><button id="refresh" type="button" disabled>重新读取原请求</button></div>
+<script type="module">/* PAGE_SCRIPT */</script>
+</html>

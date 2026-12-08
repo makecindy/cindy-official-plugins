@@ -1,0 +1,487 @@
+/**
+ * Feishu settings page script (CSP forbids inline scripts, so it is loaded externally).
+ * Data plane: the host /oauth channel (protocol-reserved paths) —
+ *   GET  /oauth                                 → [{ key, clientConfigured, clientCustom, accounts }]
+ *     (zero token bytes; account = { id, label, status, isDefault, avatarDataUrl })
+ *   PUT  /oauth/feishu_account/client           → { clientId, clientSecret } write-only (204)
+ *   POST /oauth/feishu_account/connect          → host runs the browser authorization
+ *   DELETE /oauth/feishu_account/accounts/<id>  → disconnect
+ *   POST /oauth/feishu_account/default          → { accountId }
+ *   GET  /app-context                           → { context: { locale } } (only language source)
+ * Copy follows the host locale only; anything but zh-CN falls back to English.
+ * "Test connection" goes through BroadcastChannel('feishu') to the plugin runtime.
+ */
+(function () {
+  'use strict';
+
+  var KEY = 'feishu_account';
+  var loadGeneration = 0;
+  var avatarCleanups = [];
+
+  var bc = new BroadcastChannel('feishu');
+
+  var REDIRECT_URI = 'http://127.0.0.1:53694/callback';
+  var MESSAGES = {
+    'zh-CN': {
+      title: '飞书账号',
+      intro: '使用你自己的飞书自建应用授权:先保存应用凭证,再连接飞书账号。App Secret 与令牌只保存在本机 Cindy 的加密存储里,插件代码读不到。',
+      appSection: '① 飞书应用凭证',
+      clientMissing: '尚未保存应用凭证。',
+      clientSaved: '应用凭证已保存。出于安全不回显;如需更换,重新填写两项后保存。',
+      saveClient: '保存凭证',
+      guideTitle: '如何创建飞书应用',
+      guide1: '打开飞书开放平台(open.feishu.cn/app),创建「企业自建应用」,在「凭证与基础信息」复制 App ID 和 App Secret。',
+      guide2: '在「安全设置 → 重定向 URL」添加下面的回调地址(必须完全一致)。',
+      guide3: '在「权限管理」开通下面的用户身份权限(可点「复制权限列表」后批量导入);只开通部分权限时,对应功能会提示缺少权限。',
+      guide4: '创建版本并发布;需要管理员审批的权限,等审批通过后再回来点「连接账号」。',
+      copyRedirect: '复制回调地址',
+      copyScopes: '复制权限列表',
+      copied: '已复制',
+      copyFailed: '复制失败,请手动选择复制',
+      accountSection: '② 飞书账号',
+      noAccount: '尚未连接账号',
+      connect: '连接账号',
+      test: '测试连接',
+      needBoth: '请同时填写 App ID 和 App Secret',
+      badAppId: 'App ID 格式不对,应以 cli_ 开头',
+      clientSaveOk: '应用凭证已保存,现在可以连接账号',
+      clientSaveFailed: '保存失败',
+      needClientFirst: '请先保存飞书应用的 App ID 和 App Secret',
+      accountFallback: '账号',
+      expired: '需重新授权',
+      isDefault: '默认',
+      makeDefault: '设为默认',
+      reauth: '重新授权',
+      disconnect: '断开',
+      disconnected: '已断开 ',
+      loadFailed: '状态加载失败,请稍后重试',
+      browserOpened: '已打开浏览器,请完成飞书授权…',
+      connectFailed: '连接失败',
+      retry: ',请重试',
+      connected: '已连接 ',
+      testing: '正在连接飞书验证…',
+      testTimeout: '测试超时——插件未响应,请稍后重试',
+      NO_CLIENT_CONFIG: '请先保存飞书应用的 App ID 和 App Secret',
+      TIMEOUT: '授权超时,请重试',
+      CANCELLED: '授权已取消',
+      CALLBACK_INVALID: '授权回调校验失败,请重试',
+      EXCHANGE_FAILED: '令牌交换失败,请检查 App ID / App Secret 与重定向 URL 是否与飞书应用一致',
+      NETWORK: '网络失败,请稍后重试',
+      ACCOUNT_LIMIT: '账号数量已达上限(8 个)',
+      VAULT_WRITE_FAILED: '本机加密存储不可用,保存失败',
+      LISTEN_FAILED: '本机 53694 端口被占用且无法自动释放,请手动关闭占用它的程序后重试',
+      INVALID_CONFIG: '授权配置不合法,请更新插件后重试'
+    },
+    en: {
+      title: 'Feishu account',
+      intro: 'Authorize with your own Feishu custom app: save the app credentials first, then connect a Feishu account. The App Secret and tokens stay in Cindy\'s encrypted local storage; plugin code cannot read them.',
+      appSection: '1. Feishu app credentials',
+      clientMissing: 'No app credentials saved yet.',
+      clientSaved: 'App credentials saved. They are never shown again; to replace them, fill in both fields and save.',
+      saveClient: 'Save credentials',
+      guideTitle: 'How to create a Feishu app',
+      guide1: 'Open the Feishu Open Platform (open.feishu.cn/app), create a custom app, and copy the App ID and App Secret from "Credentials & Basic Info".',
+      guide2: 'Under "Security Settings → Redirect URLs", add the callback address below (it must match exactly).',
+      guide3: 'Under "Permissions & Scopes", enable the user-identity scopes below (use "Copy scope list" for batch import). Features whose scopes are missing will report insufficient permission.',
+      guide4: 'Create a version and publish it. If some scopes need admin approval, come back and click "Connect account" once approved.',
+      copyRedirect: 'Copy callback URL',
+      copyScopes: 'Copy scope list',
+      copied: 'Copied',
+      copyFailed: 'Copy failed; select and copy manually',
+      accountSection: '2. Feishu account',
+      noAccount: 'No account connected',
+      connect: 'Connect account',
+      test: 'Test connection',
+      needBoth: 'Enter both the App ID and the App Secret',
+      badAppId: 'The App ID should start with cli_',
+      clientSaveOk: 'App credentials saved. You can connect an account now',
+      clientSaveFailed: 'Save failed',
+      needClientFirst: 'Save the App ID and App Secret of your Feishu app first',
+      accountFallback: 'Account',
+      expired: 'Reauthorization required',
+      isDefault: 'Default',
+      makeDefault: 'Set as default',
+      reauth: 'Reauthorize',
+      disconnect: 'Disconnect',
+      disconnected: 'Disconnected ',
+      loadFailed: 'Failed to load status; try again later',
+      browserOpened: 'Browser opened; finish the Feishu authorization…',
+      connectFailed: 'Connection failed',
+      retry: '; try again',
+      connected: 'Connected ',
+      testing: 'Verifying the Feishu connection…',
+      testTimeout: 'Test timed out: the plugin did not respond; try again later',
+      NO_CLIENT_CONFIG: 'Save the App ID and App Secret of your Feishu app first',
+      TIMEOUT: 'Authorization timed out; try again',
+      CANCELLED: 'Authorization cancelled',
+      CALLBACK_INVALID: 'Authorization callback validation failed; try again',
+      EXCHANGE_FAILED: 'Token exchange failed; check that the App ID, App Secret and redirect URL match your Feishu app',
+      NETWORK: 'Network error; try again later',
+      ACCOUNT_LIMIT: 'Account limit reached (8)',
+      VAULT_WRITE_FAILED: 'Local encrypted storage is unavailable; saving failed',
+      LISTEN_FAILED: 'Local port 53694 is in use and could not be released; close the program using it and try again',
+      INVALID_CONFIG: 'Invalid authorization configuration; update the plugin and try again'
+    }
+  };
+  var locale = 'en';
+  function t(key) { return (MESSAGES[locale] && MESSAGES[locale][key]) || MESSAGES.en[key] || key; }
+  function applyLocale() {
+    document.documentElement.lang = locale;
+    var nodes = document.querySelectorAll('[data-i18n]');
+    for (var i = 0; i < nodes.length; i++) nodes[i].textContent = t(nodes[i].getAttribute('data-i18n'));
+  }
+  async function resolveLocale() {
+    try {
+      var result = await (await fetch('/app-context')).json();
+      var requested = result && result.context && result.context.locale;
+      if (requested === 'zh-CN') locale = 'zh-CN';
+    } catch (e) { /* English fallback */ }
+    applyLocale();
+  }
+
+  function $(id) { return document.getElementById(id); }
+
+  var statusTimer = null;
+  function showStatus(text, sticky) {
+    $('status').textContent = text;
+    if (statusTimer) clearTimeout(statusTimer);
+    if (!sticky) statusTimer = setTimeout(function () { $('status').textContent = ''; }, 4000);
+  }
+
+  var CONNECT_ERRORS = ['NO_CLIENT_CONFIG', 'TIMEOUT', 'CANCELLED', 'CALLBACK_INVALID', 'EXCHANGE_FAILED', 'NETWORK', 'ACCOUNT_LIMIT', 'VAULT_WRITE_FAILED', 'LISTEN_FAILED', 'INVALID_CONFIG'];
+
+  /** 头像:有 data URL 用 <img>,没有回落姓名首字圆片(同尺寸,布局不跳)。 */
+  function renderAvatar(account) {
+    if (account.avatarDataUrl && typeof account.avatarDataUrl === 'string') {
+      var img = document.createElement('img');
+      img.className = 'avatar';
+      img.alt = '';
+      img.src = account.avatarDataUrl;
+      return img;
+    }
+    var fallback = document.createElement('span');
+    fallback.className = 'avatar-fallback';
+    fallback.textContent = account.label ? String(account.label).slice(0, 1) : 'F';
+    return fallback;
+  }
+
+  function renderAccounts(entry) {
+    var box = $('accounts');
+    box.textContent = '';
+    var accounts = (entry && entry.accounts) || [];
+    $('accounts-empty').hidden = accounts.length > 0;
+    accounts.forEach(function (a) {
+      var row = document.createElement('div');
+      row.className = 'account';
+      row.dataset.accountId = a.id;
+      row.appendChild(renderAvatar(a));
+      var who = document.createElement('span');
+      who.className = 'who';
+      who.textContent = a.label || t('accountFallback') + ' ' + a.id.slice(0, 8);
+      row.appendChild(who);
+      var tag = document.createElement('span');
+      if (a.status === 'expired') {
+        tag.className = 'tag expired';
+        tag.textContent = t('expired');
+      } else {
+        tag.className = 'tag';
+        tag.textContent = a.isDefault ? t('isDefault') : '';
+      }
+      row.appendChild(tag);
+      if (!a.isDefault && a.status !== 'expired') {
+        var mkDefault = document.createElement('button');
+        mkDefault.className = 'mini';
+        mkDefault.type = 'button';
+        mkDefault.textContent = t('makeDefault');
+        mkDefault.addEventListener('click', function () {
+          void fetch('/oauth/' + KEY + '/default', {
+            method: 'POST',
+            body: JSON.stringify({ accountId: a.id }),
+          }).then(function () { void load(); });
+        });
+        row.appendChild(mkDefault);
+      }
+      // 重新授权 = 再跑一次 connect:同身份(union_id)合并语义,主机只换
+      // 令牌、复活状态、顺带刷新姓名与头像,不会堆出新账号行。
+      var reauth = document.createElement('button');
+      reauth.className = 'mini';
+      reauth.type = 'button';
+      reauth.textContent = t('reauth');
+      reauth.addEventListener('click', function () { void connect(); });
+      row.appendChild(reauth);
+      var disconnect = document.createElement('button');
+      disconnect.className = 'mini';
+      disconnect.type = 'button';
+      disconnect.textContent = t('disconnect');
+      disconnect.addEventListener('click', function () {
+        void fetch('/oauth/' + KEY + '/accounts/' + encodeURIComponent(a.id), { method: 'DELETE' }).then(function () {
+          showStatus(t('disconnected') + (a.label || t('accountFallback')));
+          void load();
+        });
+      });
+      row.appendChild(disconnect);
+      box.appendChild(row);
+    });
+  }
+
+  async function load() {
+    var generation = ++loadGeneration;
+    avatarCleanups.forEach(function (cleanup) { cleanup(); });
+    avatarCleanups = [];
+    try {
+      var r = await fetch('/oauth');
+      var list = await r.json();
+      if (generation !== loadGeneration) return;
+      var entry = null;
+      for (var i = 0; i < list.length; i++) if (list[i] && list[i].key === KEY) entry = list[i];
+      renderAccounts(entry);
+      renderClientState(entry);
+      if (supportsHttpsAvatar()) {
+        ((entry && entry.accounts) || []).forEach(function (account) {
+          if (account.status === 'connected') void requestAvatar(account, generation);
+        });
+      }
+    } catch (e) {
+      showStatus(t('loadFailed'));
+    }
+  }
+
+  // Electron 默认 UA 带应用名/版本；未知、开发版或被覆盖的 UA 保留 Host 路径。
+  function supportsHttpsAvatar() {
+    var ua = typeof navigator === 'object' && navigator.userAgent;
+    var match = typeof ua === 'string' && /(?:^|\s)Cindy\/(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z.-]+)?(?:\s|$)/i.exec(ua);
+    if (!match) return false;
+    var major = Number(match[1]), minor = Number(match[2]), patch = Number(match[3]);
+    return major > 0 || minor > 1 || (minor === 1 && patch >= 74);
+  }
+
+  async function requestAvatar(account, generation) {
+    try { await fetch('/wake'); } catch (e) { return; }
+    if (generation !== loadGeneration) return;
+    var reqId = 'avatar-' + Date.now() + '-' + generation + '-' + account.id;
+    var timer;
+    var deadline;
+    var done = false;
+    function cleanup() {
+      done = true;
+      clearInterval(timer);
+      clearTimeout(deadline);
+      bc.removeEventListener('message', onMessage);
+    }
+    async function onMessage(ev) {
+      var m = ev && ev.data;
+      if (!m || m.type !== 'account-avatar-result' || m.reqId !== reqId || m.accountId !== account.id || done) return;
+      cleanup();
+      try {
+        var url = new URL(m.avatarUrl);
+        if (url.protocol !== 'https:' || url.username || url.password) return;
+        // 回读账号列表，避免账号已断开或过期后把旧结果贴回来。
+        var list = await (await fetch('/oauth')).json();
+        var entry = list.find(function (item) { return item.key === KEY; });
+        if (generation !== loadGeneration || !entry || !entry.accounts.some(function (a) { return a.id === account.id && a.status === 'connected'; })) return;
+        var rows = $('accounts').querySelectorAll('.account');
+        for (var i = 0; i < rows.length; i++) {
+          var row = rows[i];
+          if (row.dataset.accountId !== account.id) continue;
+          var fallback = row.firstChild;
+          var img = document.createElement('img');
+          img.className = 'avatar';
+          img.alt = '';
+          img.referrerPolicy = 'no-referrer';
+          img.addEventListener('error', function () {
+            if (img.parentNode === row) row.replaceChild(fallback, img);
+          });
+          img.src = url.href;
+          row.replaceChild(img, fallback);
+          break;
+        }
+      } catch (e) { /* 失败保留原有 Host 头像或首字。 */ }
+    }
+    avatarCleanups.push(cleanup);
+    bc.addEventListener('message', onMessage);
+    var send = function () { bc.postMessage({ type: 'account-avatar', reqId: reqId, accountId: account.id }); };
+    timer = setInterval(send, 400);
+    deadline = setTimeout(cleanup, 10000);
+    send();
+  }
+
+
+  var clientConfigured = false;
+  function renderClientState(entry) {
+    clientConfigured = !!(entry && entry.clientConfigured);
+    $('client-state').textContent = t(clientConfigured ? 'clientSaved' : 'clientMissing');
+  }
+
+  var savingClient = false;
+  async function saveClient() {
+    if (savingClient) return;
+    var clientId = $('app-id').value.trim();
+    var clientSecret = $('app-secret').value.trim();
+    if (!clientId || !clientSecret) { showStatus(t('needBoth'), true); return; }
+    if (!/^cli_[A-Za-z0-9]+$/.test(clientId)) { showStatus(t('badAppId'), true); return; }
+    savingClient = true;
+    $('save-client').disabled = true;
+    try {
+      var r = await fetch('/oauth/' + KEY + '/client', {
+        method: 'PUT',
+        body: JSON.stringify({ clientId: clientId, clientSecret: clientSecret }),
+      });
+      if (r.status === 204 || r.status === 200) {
+        $('app-secret').value = '';
+        showStatus(t('clientSaveOk'));
+      } else {
+        showStatus(t('clientSaveFailed') + ' (' + r.status + ')', true);
+      }
+    } catch (e) {
+      showStatus(t('clientSaveFailed'), true);
+    } finally {
+      savingClient = false;
+      $('save-client').disabled = false;
+      void load();
+    }
+  }
+
+  // Mirrors ghost.json oauth.scopes; .tests/feishu.test.mjs keeps the two in sync.
+  var SCOPES = [
+      "offline_access",
+      "docx:document",
+      "bitable:app",
+      "wiki:wiki",
+      "drive:drive",
+      "sheets:spreadsheet:read",
+      "sheets:spreadsheet:write_only",
+      "im:message",
+      "im:message.send_as_user",
+      "im:message:readonly",
+      "im:chat:readonly",
+      "im:resource",
+      "search:message",
+      "calendar:calendar",
+      "contact:user.base:readonly",
+      "contact:contact.base:readonly",
+      "contact:user.email:readonly",
+      "contact:user.department:readonly",
+      "contact:user.department_path:readonly",
+      "contact:department.base:readonly",
+      "contact:user:search",
+      "minutes:minutes:readonly",
+      "minutes:minutes.artifacts:read",
+      "minutes:minutes.search:read",
+      "vc:meeting.meetingevent:read",
+      "vc:meeting.meetingid:read",
+      "vc:record:readonly",
+      "vc:reserve:readonly",
+      "vc:room:readonly",
+      "task:task:read",
+      "task:tasklist:read",
+      "task:section:read",
+      "task:custom_field:read",
+      "task:comment:read",
+      "task:attachment:read",
+      "docs:document:import",
+      "docx:document.block:convert",
+      "im:message.reactions:read",
+      "im:message.reactions:write_only",
+      "approval:instance:read",
+      "approval:instance:write",
+      "approval:approval:read",
+      "approval:task:read",
+      "approval:task:write",
+      "vc:meeting.search:read"
+  ];
+  var scopeText = SCOPES.join(',');
+  function loadScopes() { $('scope-preview').textContent = scopeText; }
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      showStatus(t('copied'));
+    } catch (e) {
+      showStatus(t('copyFailed'), true);
+    }
+  }
+
+  var connecting = false;
+  async function connect() {
+    if (connecting) return;
+    if (!clientConfigured) { showStatus(t('needClientFirst'), true); return; }
+    connecting = true;
+    var btn = $('connect');
+    btn.disabled = true;
+    showStatus(t('browserOpened'), true);
+    try {
+      var r = await fetch('/oauth/' + KEY + '/connect', { method: 'POST' });
+      if (r.status !== 200) {
+        showStatus(t('connectFailed') + ' (' + r.status + ')' + t('retry'));
+        return;
+      }
+      var result = await r.json();
+      if (result.ok) {
+        showStatus(t('connected') + (result.account && result.account.label ? result.account.label : t('accountFallback')));
+      } else {
+        var text = CONNECT_ERRORS.indexOf(result.error) >= 0 ? t(result.error) : t('connectFailed') + ' (' + result.error + ')' + t('retry');
+        if (result.detail) text += ': ' + result.detail;
+        showStatus(text, true);
+      }
+    } catch (e) {
+      showStatus(t('connectFailed') + t('retry'));
+    } finally {
+      connecting = false;
+      btn.disabled = false;
+      void load();
+    }
+  }
+
+  var testSeq = 0;
+  async function test() {
+    var reqId = 'test-' + Date.now() + '-' + (++testSeq);
+    var btn = $('test');
+    btn.disabled = true;
+    showStatus(t('testing'), true);
+    try {
+      await fetch('/wake');
+    } catch (e) { /* 叫不醒也让重发兜底 */ }
+    var settled = false;
+    var timer = null;
+    var deadline = setTimeout(function () {
+      if (settled) return;
+      settled = true;
+      if (timer) clearInterval(timer);
+      btn.disabled = false;
+      showStatus(t('testTimeout'), true);
+      void load();
+    }, 15000);
+    bc.addEventListener('message', function onMsg(ev) {
+      var m = ev && ev.data;
+      if (!m || m.type !== 'test-connection-result' || m.reqId !== reqId) return;
+      if (settled) return;
+      settled = true;
+      bc.removeEventListener('message', onMsg);
+      clearTimeout(deadline);
+      if (timer) clearInterval(timer);
+      btn.disabled = false;
+      if (m.ok) {
+        // 成功由系统提示(notify)宣告,页内不重复挂灰字,只清掉「正在连接…」。
+        showStatus('');
+      } else {
+        // 失败保留页内:toast 几秒就消失,失败原因要留在页上照着修。
+        showStatus(m.message || t('connectFailed'), true);
+      }
+      void load();
+    });
+    var send = function () { bc.postMessage({ type: 'test-connection', reqId: reqId }); };
+    send();
+    timer = setInterval(function () {
+      if (settled) { clearInterval(timer); return; }
+      send();
+    }, 400);
+  }
+
+  $('connect').addEventListener('click', function () { void connect(); });
+  $('test').addEventListener('click', function () { void test(); });
+  $('save-client').addEventListener('click', function () { void saveClient(); });
+  $('copy-redirect').addEventListener('click', function () { void copyText(REDIRECT_URI); });
+  $('copy-scopes').addEventListener('click', function () { void copyText(scopeText); });
+  $('redirect-uri').textContent = REDIRECT_URI;
+  // Resolve the locale before any copy is shown: rows and status lines use it too.
+  void resolveLocale().then(function () { loadScopes(); void load(); });
+})();

@@ -1,0 +1,55 @@
+{
+  "name": "Feishu",
+  "description": "Feishu plugin: enter the App ID / App Secret of your own Feishu custom app on the plugin detail page and connect a Feishu account (OAuth). Then create, read and edit Docs, Wiki, Base (Bitable), Sheets, messages, contacts, calendars and meeting rooms, approvals, Minutes and more (122 curated operations plus 100+ read-only passthrough APIs in a two-level catalog). App credentials and tokens are held by the Cindy host, refreshed automatically, and injected only into Feishu Open Platform requests. Also supports inviting colleagues to help and follow-up cards that track message replies.",
+  "whenToUse": "Use me to read or write Feishu Docs (docx), Wiki, Base (bitable) or Sheets, create Drive folders, search or read Feishu messages, send messages or add reactions, look up contacts, query/create/update/delete calendar events, check colleagues' free/busy time to schedule meetings, find events by keyword, find meeting rooms by name, check room availability and book a room for an event, query or handle approvals, read meeting notes and Minutes, read content from a Feishu link, or upload/download Feishu files (first enter your Feishu app credentials and connect an account under sidebar \"Plugins\" → \"Feishu\"). Also use me to invite a colleague into the current session, or to keep watching for a reply after messaging someone for information or help and then continue the current task.",
+  "tools": {
+    "list_tools": {
+      "description": "List the Feishu operations this plugin offers (curated operations plus read-only passthrough APIs covering docx / wiki / bitable / sheet / im / contact / calendar / approval / minutes / misc / drive / vc / task). Without category it returns a category overview (name, count, description); with category it returns that category's recommended (curated) and more (read-only passthrough; filter with q, paginate with page) operation details, plus the usage rules for that category."
+    },
+    "call_tool": {
+      "description": "Run one specific Feishu operation. name comes from list_tools; args is a JSON object following that operation's parameter description (passthrough APIs always take path / params / data). Write operations (sending messages, editing documents or sheets, etc.) are normally confirmed with the user first. Collaborator permissions follow the drive-permission-edit rule: only adding or raising to full_access needs a second confirmation; downgrades and explicit single-person removals run directly. Link scope follows the drive-link-share-edit rule: tightening to closed runs directly; restoring tenant_readable needs a second confirmation. Operations that upload a local file need the caller to put the absolute file path in the top-level ghost_call dir parameter (single-file handoff); chat images use top-level attachments; download operations put the absolute target directory in top-level save_dir. Results over 50KB are written to the session working directory and only the file path is returned (out_file can set the path)."
+    },
+    "help_prepare": {
+      "description": "Prepare to invite a colleague into the current session. The Agent must fill in summary from the current task context: two to four sentences telling a recipient who has not read the session what the concrete problem is, the progress or blocker so far, why they are invited, the goal of the help and what they are expected to do; never just \"please help\". Write only known facts and state unknown causes honestly; do not ask the user to fill it in and do not use placeholders. Put a named person in recipientQuery and the real invitation receipt in sharing; nothing is sent automatically. Reuse requestId when updating an unsent draft so the user's additions are kept."
+    },
+    "help_attach_invitation": {
+      "description": "Attach the real receipt from cindy_helper.create_shared_task_invitation: map sessionId to sourceSessionId and pass sharedTaskId and invitationLink unchanged. sourceSessionId must equal the current task. Never invent a URL, read host-private data or call other plugins; a manual invitation is used only after the user explicitly chooses it."
+    },
+    "help_get": {
+      "description": "Reopen the original draft or receipt of the current task by help request id; use this tool first when resuming instead of creating a new request."
+    },
+    "help_record_answer": {
+      "description": "When the user has brought back a clear answer, record the conclusion under the original help request id. It does not read Feishu replies, continue the task or stop sharing."
+    },
+    "help_read_form": {
+      "description": "Read the saved form, the user's own account status and this request's recent contact cache in one call; it does not search Feishu again."
+    },
+    "help_list_accounts": {
+      "description": "Read the user's own authorized accounts in this plugin."
+    },
+    "help_search_people": {
+      "description": "Search recipients with the user's own account and return real candidates with selection ids."
+    },
+    "help_review": {
+      "description": "Check the invitee and the sending identity, save the optional note, and generate a preview of the invitation to join the current session; the user does not need to edit the Agent-written summary."
+    },
+    "help_send": {
+      "description": "Send the just-previewed content after the user clicks; when the outcome is unknown, only a manual retry of the original request within the dedup window is allowed."
+    },
+    "follow_card": {
+      "description": "Start or update a \"Feishu task follow-up\" card in the conversation. Right after you have asked a colleague or a group over Feishu for something and need their reply or help before the current task can continue (for example a repository URL, a permission, or a confirmed investigation result), call this tool proactively to watch for the reply: pass chat_id (or a direct-chat open_id, or a topic thread_id / message_id) and goal (what to continue once the reply arrives). Omitted optional parameters inherit this machine's defaults (follow-up on by default, at most 5 rounds, wait 3 days, continue the local task directly after a reply without small talk; do not hard-code defaults over the user's settings). When a reply wakes the task and provides what was needed, continue the original task immediately; when the goal is reached pass finish=true (optionally to_latest=true) to close it. Do not use it for small talk."
+    },
+    "follow_settings": {
+      "description": "Read-only query of this machine's saved Feishu follow-up defaults (auto_start / max_turns / duration_hours / auto_reply / pause_on_self_reply) and the follow-up cards that already exist for the current task."
+    },
+    "set_follow_settings": {
+      "description": "Change and persist this machine's Feishu follow-up defaults (used for all later conversations). Call only when the user explicitly asks to change the default behaviour (for example \"do not start follow-up automatically\", \"wait 7 days instead\", \"allow asking again when blocked\")."
+    },
+    "sheet_insert_cell_media": {
+      "description": "Insert a native image or an ordinary attachment (for example PDF or XLSX) into one empty cell of a regular Feishu spreadsheet. Confirm the spreadsheet, tab, cell and file with the user first. When calling ghost_call, hand over a single chat file or image through top-level attachments, and an authorized local single file through top-level dir as an absolute path. Inserting an image requires its original pixel width and height. Report success only when the receipt has inserted=true."
+    },
+    "bitable_upload_attachment": {
+      "description": "Append one chat image or file, or one authorized local file, to the attachment field of a given Base (bitable) record (up to 20 MiB). The legacy API reads, merges and writes back, which is not atomic; avoid several people editing the same cell at once (concurrent changes may be overwritten). Confirm the target and the file first. Chat files and images use top-level ghost_call attachments; local files use top-level dir. Only verified=true means an independent read-back confirmed it."
+    }
+  }
+}

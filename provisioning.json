@@ -147,6 +147,11 @@
       "audience": {
         "emails": []
       }
+    },
+    "feishu": {
+      "audience": {
+        "emails": []
+      }
     }
   }
 }

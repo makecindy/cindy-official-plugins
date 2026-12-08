@@ -1,0 +1,12 @@
+Feishu for Cindy
+
+Independently authored integration for the Feishu Open Platform.
+Feishu and Lark are trademarks of their respective owners. This plugin is not
+affiliated with, sponsored by, or endorsed by them.
+
+Authorization uses a Feishu custom app that the user creates and owns. The App
+Secret, refresh tokens and request credential injection are managed by the
+Cindy Host; plugin code never reads them. No Feishu SDK is bundled.
+
+Icon: assets/icon.png. The Feishu mark belongs to its owner; this notice grants
+no rights to it.
