@@ -2,7 +2,8 @@
 
 /**
  * Scoped, fail-closed `PreToolUse` gate for Antigravity's native `read_file` tool in
- * remote-workspace mode (`--cindy-remote-workspace`).
+ * remote-workspace mode (`--cindy-remote-workspace`). The same loopback gate checks the
+ * target server of agy's Lazy MCP dispatchers against the servers injected into the session.
  *
  * Why this exists:
  *  - When an MCP tool (such as `cindy_exec`'s `Read` on a PNG/MP4, or a screenshot from
@@ -36,6 +37,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
+const { LAZY_MCP_TOOLS, lazyMcpServerName } = require('./agy-mcp.js');
 
 const READ_FILE_TOOL = 'read_file';
 const READ_GATE_CURL_FILE = 'cindy-read-gate.curl';
@@ -345,7 +347,7 @@ process.stdin.on('end', () => {
     res.on('data', (c) => out.push(c));
     res.on('end', () => {
       if (res.statusCode !== 200 || Buffer.concat(out).toString() !== ${JSON.stringify(ALLOW_RESPONSE)}) process.exit(1);
-      process.stdout.write(${JSON.stringify(ALLOW_HOOK_JSON + '\n')});
+      if (process.argv[2] === '--allow') process.stdout.write(${JSON.stringify(ALLOW_HOOK_JSON + '\n')});
     });
   });
   req.on('timeout', () => { req.destroy(); process.exit(1); });
@@ -356,7 +358,8 @@ process.stdin.on('end', () => {
 
 /**
  * Writes the per-launch helper config (mode 0600, no secrets in `hooks.json` or `argv`) into
- * `<launchDir>/.agents/` and returns the fail-closed `PreToolUse` shell command for `^read_file$`.
+ * `<launchDir>/.agents/` and returns the fail-closed `PreToolUse` commands. A verified Lazy
+ * MCP call produces no output so agy's normal permission flow still runs.
  */
 function writeReadGateHookAssets(agentsDir, { url, token, runner, denyFile, platform = process.platform }) {
   const fallback = platform === 'win32' ? `type ${denyFile}` : `cat ${denyFile}`;
@@ -375,9 +378,11 @@ function writeReadGateHookAssets(agentsDir, { url, token, runner, denyFile, plat
     fs.writeFileSync(path.join(agentsDir, READ_GATE_CURL_FILE), curlConfig, { encoding: 'utf8', mode: 0o600 });
     const curl = `${runner.command} -q -K ${READ_GATE_CURL_FILE} --data-binary @-`;
     if (platform === 'win32') {
-      return `${curl} | "%SystemRoot%\\System32\\findstr.exe" /x /l /c:${ALLOW_TOKEN} >nul && echo ${ALLOW_HOOK_JSON} || ${fallback}`;
+      const check = `${curl} | "%SystemRoot%\\System32\\findstr.exe" /x /l /c:${ALLOW_TOKEN} >nul`;
+      return { readFile: `${check} && echo ${ALLOW_HOOK_JSON} || ${fallback}`, lazyMcp: `${check} && type nul || ${fallback}` };
     }
-    return `decision=$(${curl}) && [ "$decision" = "$(printf '${ALLOW_TOKEN}\\r')" ] && printf '%s\\n' '${ALLOW_HOOK_JSON}' || ${fallback}`;
+    const check = `decision=$(${curl}) && [ "$decision" = "$(printf '${ALLOW_TOKEN}\\r')" ]`;
+    return { readFile: `${check} && printf '%s\\n' '${ALLOW_HOOK_JSON}' || ${fallback}`, lazyMcp: `${check} || ${fallback}` };
   }
   if (runner.kind === 'node') {
     fs.writeFileSync(
@@ -391,7 +396,10 @@ function writeReadGateHookAssets(agentsDir, { url, token, runner, denyFile, plat
       { encoding: 'utf8', mode: 0o600 },
     );
     const bin = platform === 'win32' ? `"${runner.bin}"` : quotePosixSingle(runner.bin);
-    return `${bin} ${READ_GATE_SCRIPT_FILE} || ${fallback}`;
+    return {
+      readFile: `${bin} ${READ_GATE_SCRIPT_FILE} --allow || ${fallback}`,
+      lazyMcp: `${bin} ${READ_GATE_SCRIPT_FILE} || ${fallback}`,
+    };
   }
   throw new Error(`Unsupported read gate runner kind: ${runner?.kind}`);
 }
@@ -402,7 +410,7 @@ function writeReadGateHookAssets(agentsDir, { url, token, runner, denyFile, plat
  * during `initialize` and unlocks for the opened session once `session/new` or `session/resume`
  * completes. Always closes cleanly without keeping sockets alive on exit.
  */
-function createReadFileGate({ getAppDataDir, getActiveSessionId, denyReason, runner, platform = process.platform }) {
+function createReadFileGate({ getAppDataDir, getActiveSessionId, getServerNames = () => [], denyReason, runner, platform = process.platform }) {
   const token = crypto.randomBytes(32).toString('base64url');
   const denyBody = `${JSON.stringify({ decision: 'deny', reason: denyReason })}\n`;
   const sockets = new Set();
@@ -445,6 +453,12 @@ function createReadFileGate({ getAppDataDir, getActiveSessionId, denyReason, run
         parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       } catch {
         respond(res, 400, denyBody);
+        return;
+      }
+      if (parsed?.hookEventName === 'PreToolUse' && LAZY_MCP_TOOLS.includes(parsed.toolCall?.name)) {
+        const server = lazyMcpServerName(parsed.toolCall.args);
+        if (server && getServerNames().includes(server)) respond(res, 200, ALLOW_RESPONSE);
+        else respond(res, 403, denyBody);
         return;
       }
       const verdict = evaluateReadFileHookPayload(parsed, {

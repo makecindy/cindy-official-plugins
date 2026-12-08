@@ -1587,6 +1587,14 @@ var MESSAGES = {
     "prFileMany": "{count} 个文件",
     "prPublish": "发 MR",
     "prPublishDraft": "发成草稿",
+    "prBusyPublish": "提交中…",
+    "prBusyDraft": "草稿提交中…",
+    "prBusyFollow": "开启中…",
+    "prBusyPause": "暂停中…",
+    "prBusyStop": "停止中…",
+    "prBusyReady": "转换中…",
+    "prBusyResume": "恢复中…",
+    "prBusyMerge": "合并中…",
     "prPublishingTitle": "正在发 MR",
     "prPublishingDraftTitle": "正在发草稿 MR",
     "prPublishingMeta": "完成后会在这里显示 MR",
@@ -1712,6 +1720,14 @@ var MESSAGES = {
     "prFileMany": "{count} files",
     "prPublish": "Open MR",
     "prPublishDraft": "Open as draft",
+    "prBusyPublish": "Opening…",
+    "prBusyDraft": "Opening draft…",
+    "prBusyFollow": "Starting…",
+    "prBusyPause": "Pausing…",
+    "prBusyStop": "Stopping…",
+    "prBusyReady": "Marking ready…",
+    "prBusyResume": "Resuming…",
+    "prBusyMerge": "Merging…",
     "prPublishingTitle": "Opening the merge request",
     "prPublishingDraftTitle": "Opening a draft merge request",
     "prPublishingMeta": "The merge request will appear here when it is ready.",
@@ -1837,6 +1853,14 @@ var MESSAGES = {
     "prFileMany": "{count} 個のファイル",
     "prPublish": "MR を作成",
     "prPublishDraft": "下書きで作成",
+    "prBusyPublish": "作成中…",
+    "prBusyDraft": "下書きを作成中…",
+    "prBusyFollow": "開始中…",
+    "prBusyPause": "一時停止中…",
+    "prBusyStop": "停止しています…",
+    "prBusyReady": "切り替え中…",
+    "prBusyResume": "再開中…",
+    "prBusyMerge": "マージ中…",
     "prPublishingTitle": "MR を作成しています",
     "prPublishingDraftTitle": "下書き MR を作成しています",
     "prPublishingMeta": "作成が完了すると、ここに MR が表示されます",
@@ -1962,6 +1986,14 @@ var MESSAGES = {
     "prFileMany": "파일 {count}개",
     "prPublish": "MR 만들기",
     "prPublishDraft": "초안으로 만들기",
+    "prBusyPublish": "만드는 중…",
+    "prBusyDraft": "초안 만드는 중…",
+    "prBusyFollow": "시작하는 중…",
+    "prBusyPause": "일시 중지하는 중…",
+    "prBusyStop": "중지하는 중…",
+    "prBusyReady": "전환하는 중…",
+    "prBusyResume": "다시 시작하는 중…",
+    "prBusyMerge": "병합하는 중…",
     "prPublishingTitle": "MR을 만드는 중",
     "prPublishingDraftTitle": "초안 MR을 만드는 중",
     "prPublishingMeta": "생성이 완료되면 여기에 MR이 표시됩니다",
@@ -2104,6 +2136,35 @@ function enqueuePr(fn) {
   var run = prQueue.then(fn);
   prQueue = run.catch(function () {});
   return run;
+}
+
+/* ── 点击回执 ──
+ * 新版宿主在 card-action 里带 clickId,并在这一下得到答复前让按钮一直显示「处理中」。
+ * 开始处理时回 accepted;处理完回 done，即使卡片更新未送达;操作本身出错回 rejected。
+ * 旧版宿主不带 clickId,什么都不发。 */
+function ackCardClick(msg, status) {
+  if (!msg || typeof msg.clickId !== 'string' || !msg.clickId) return;
+  Promise.resolve()
+    .then(function () { return cindy.send({ type: 'card-action-ack', clickId: msg.clickId, status: status }); })
+    .catch(function () {});
+}
+
+async function runCardClick(msg, fn) {
+  var started = Date.now();
+  ackCardClick(msg, 'accepted');
+  try {
+    var result = await fn();
+    ackCardClick(msg, 'done');
+    return result;
+  } catch (err) {
+    ackCardClick(msg, 'rejected');
+    throw err;
+  } finally {
+    var spent = Date.now() - started;
+    if (spent >= 4000 && typeof console !== 'undefined' && console.info) {
+      console.info('[cindy-gitlab] card action ' + String(msg.actionId || '') + ' took ' + spent + 'ms');
+    }
+  }
 }
 
 function prEsc(value) {
@@ -2963,8 +3024,29 @@ function prOpenOnly(card) {
 
 var PR_PILL = 'display:inline-flex;align-items:center;height:32px;padding:0 12px;border-radius:9999px;font-size:13px;font-weight:500;white-space:nowrap;';
 
+// 点击后按钮上显示的「处理中」文字:新版宿主据此转圈并一直保持到插件答复(新卡片或回执),
+// 旧版宿主忽略这个属性。只给会交给 Agent 或要等网络的按钮加。
+function prBusyLabel(action) {
+  switch (action) {
+    case 'pr:publish': return t('prBusyPublish');
+    case 'pr:draft': return t('prBusyDraft');
+    case 'pr:follow': return t('prBusyFollow');
+    case 'pr:pause': return t('prBusyPause');
+    case 'pr:stop': return t('prBusyStop');
+    case 'pr:ready': return t('prBusyReady');
+    case 'pr:resume': return t('prBusyResume');
+    case 'pr:merge': return t('prBusyMerge');
+    default: return action.indexOf('pr:merge-confirm:') === 0 ? t('prBusyMerge') : '';
+  }
+}
+
+function prBusyLabelAttr(action) {
+  var label = prBusyLabel(action);
+  return label ? ' data-ghost-pending-label="' + prEsc(label) + '"' : '';
+}
+
 function prButton(action, label, style, inner, extraAttrs) {
-  return '<button data-ghost-action="' + action + '" aria-label="' + prEsc(label) + '"' + (extraAttrs || '') + ' style="' + style + '">' + (inner || '') + '</button>';
+  return '<button data-ghost-action="' + action + '" aria-label="' + prEsc(label) + '"' + (extraAttrs || '') + prBusyLabelAttr(action) + ' style="' + style + '">' + (inner || '') + '</button>';
 }
 
 // data-ghost-primary:手机端把它画成主按钮(电脑端靠这里的样式)。
@@ -3478,7 +3560,10 @@ async function deliverPrCard(card, settings, sourceCallId, other) {
   // 后续工具调用改的是之前那张卡片:带上当前调用作凭证,宿主才会重开旧卡片。
   if (sourceCallId) msg.sourceCallId = sourceCallId;
   // Resolves true when the host took the update, false when it refused it (so the caller can say so).
-  try { await cindy.send(msg); return true; } catch (e) { return false; }
+  try {
+    var receipt = await cindy.send(msg);
+    return !receipt || receipt.ok !== false;
+  } catch (e) { return false; }
 }
 
 /** 挪走后留在原处的一行:PR 号和标题,提示最新状态在下方。没有按钮,点击不会落到这里。 */
@@ -5765,9 +5850,9 @@ cindy.onHostMessage(async function (msg) {
   if (msg && msg.type === 'event' && msg.name === 'card-action') {
     try {
       await ensureLocale();
-      await enqueuePr(function () { return prCardAction(msg); });
+      await enqueuePr(function () { return runCardClick(msg, function () { return prCardAction(msg); }); });
     } catch (e) {
-      // 点击没有回执通道;卡片保持上一版,宿主的「运行中」由超时兜底收口。
+      // 出错时 runCardClick 已回 rejected(新版宿主提示这次没执行);旧版宿主由超时兜底收口。
     }
     return;
   }

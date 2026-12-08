@@ -918,6 +918,7 @@ function createPrRuntime(options = {}) {
     onHostMessage(fn) { handler = fn; },
     async send(message) {
       sent.push(message);
+      if (message.type === 'card-update' && options.refuseCards === 'receipt') return { ok: false };
       if (message.type === 'card-update' && options.refuseCards) throw new Error('card refused');
       if (message.type !== 'fs-request') return { ok: true };
       assert.equal(message.root, 'data');
@@ -1331,7 +1332,8 @@ test('pr_card asks first, hands the click to the task agent, then updates the sa
   // Button labels live in aria-label, so the phone's text projection is just the question.
   assert.deepEqual(visibleText(askCard.html), [zhCopy.prAskTitle, 'octo/repo', 'feat/pr-card → main · 3 个提交 · 2 个文件']);
   // The primary marker lets the phone draw this one as the main button.
-  assert.match(askCard.html, /<button data-ghost-action="pr:publish" aria-label="发 PR" data-ghost-primary style="[^"]*"><\/button>/);
+  // The processing text lets a newer host keep the button busy until the plugin answers.
+  assert.match(askCard.html, /<button data-ghost-action="pr:publish" aria-label="发 PR" data-ghost-primary data-ghost-pending-label="提交中…" style="[^"]*"><\/button>/);
 
   await runtime.click(cardId, 'pr:publish');
   assert.deepEqual(runtime.agentRuns, [{
@@ -3960,9 +3962,21 @@ function followScheduler(options = {}) {
   let dedicatedSeq = 0;
   const VALID_AGENTS = new Set(['codex', 'claude-code', 'pi', 'acp']);
   const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+  // Read-only lookups across the user's computers: groups as cindy_scheduler returns them for device "all".
+  const remoteLookups = [];
   const hostApi = {
     host: { async call(server, tool, args) {
       assert.equal(server, 'cindy_scheduler');
+      if (args.device === 'all') {
+        assert.equal(tool, 'schedule_list');
+        remoteLookups.push(JSON.parse(JSON.stringify(args)));
+        if (options.remoteLookup) return options.remoteLookup(args);
+        const groups = [
+          { deviceId: 'local', deviceName: 'This computer', local: true, available: true, ok: true, data: [...rows.values()] },
+          ...(options.remoteGroups ? options.remoteGroups() : []),
+        ];
+        return { content: [{ type: 'text', text: JSON.stringify({ ok: true, groups, partial: false }) }] };
+      }
       assert.equal(args.device, 'local');
       calls.push(tool);
       let data;
@@ -4107,7 +4121,7 @@ function followScheduler(options = {}) {
       return { ok: true, result: options.platform === undefined ? dir : { dir, platform: options.platform } };
     } },
   };
-  return { hostApi, calls, rows, runs, createAttempts, updateAttempts };
+  return { hostApi, calls, rows, runs, createAttempts, updateAttempts, remoteLookups };
 }
 
 test('a merge from the PR card settles the bound follow-up immediately (delete verified plugin schedules, keep custom hook)', async () => {
@@ -8195,6 +8209,78 @@ test('live follow-up schedule in another task renders read-only existing_task ev
       assert.equal(peerAfter.scheduleId, null, variant);
     }
     assert.equal(calls.includes('schedule_create'), false, variant);
+  }
+});
+
+// A task on computer A pushes to a PR whose follow-up runs on computer B (makecindy/cindy#16217):
+// card files and default schedule reads are per computer, so A kept offering "Auto-follow" twice.
+const remoteFollowGroup = (data) => ({ deviceId: 'studio', deviceName: 'Mac Studio', local: false, available: true, ok: true, data });
+const remoteFollowRow = (status = 'active') => ({ ...taskSchedule('sch-remote', 'studio::s-remote'), status });
+
+test('a follow-up running on another computer makes the card read-only, refuses claims and links to that computer', async () => {
+  let remote = [remoteFollowRow()];
+  let now = 1_800_000_000_000;
+  const { hostApi, calls, remoteLookups } = followScheduler({ remoteGroups: () => [remoteFollowGroup(remote)] });
+  const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } }, now: () => now });
+
+  const viewed = await rt.tool({ repo: 'octo/repo', pr: 42, session_context: { session_id: 's-orig' } });
+  assert.equal(viewed.reply.result.disposition, 'existing_task');
+  assert.equal(viewed.reply.result.follow_claimed, false);
+  assert.equal(viewed.reply.result.owner_session_id, 'studio::s-remote');
+  assert.equal(viewed.reply.result.owner_device_name, 'Mac Studio');
+  assert.equal(viewed.reply.result.task_url, 'cindy://session/s-remote?device=studio');
+  assert.deepEqual(remoteLookups[0], { device: 'all', status: 'active', query: PR42 });
+  const html = rt.lastCard(viewed.callId).html;
+  assert.match(html, /Mac Studio 上的任务正在跟进/);
+  assert.deepEqual(actionsOf(html), ['pr:open-task']);
+  // Hosts only navigate natively to local tasks; the click handoff carries the device-qualified link.
+  assert.doesNotMatch(html, /data-ghost-session-link/);
+
+  const claimed = await rt.tool({ repo: 'octo/repo', pr: 42, claim_follow: true, session_context: { session_id: 's-orig' } });
+  assert.equal(claimed.reply.result.disposition, 'existing_task');
+  assert.equal(claimed.reply.result.follow_claimed, false);
+
+  await rt.click(viewed.callId, 'pr:follow', { sessionId: 's-orig' });
+  assert.equal(rt.agentRuns.length, 0);
+  assert.match(rt.lastCard(viewed.callId).html, /Mac Studio 上的任务正在跟进/);
+  await rt.click(viewed.callId, 'pr:open-task', { sessionId: 's-orig' });
+  assert.equal(rt.agentRuns.length, 1);
+  assert.equal(rt.agentRuns[0].event.task_url, 'cindy://session/s-remote?device=studio');
+  assert.equal(calls.includes('schedule_create'), false);
+
+  // Once the follow-up there ends, this task's own card comes back (no stale read-only lock).
+  remote = [];
+  now += 61_000;
+  const lookupsBefore = remoteLookups.length;
+  await rt.click(viewed.callId, 'pr:open-task', { sessionId: 's-orig' });
+  assert.equal(remoteLookups.length, lookupsBefore + 1);
+  assert.equal(rt.agentRuns.length, 1);
+  assert.equal(savedCard(rt, viewed.callId).remoteFollowOwner, undefined);
+  assert.doesNotMatch(rt.lastCard(viewed.callId).html, /正在跟进/);
+  assert.ok(actionsOf(rt.lastCard(viewed.callId).html).includes('pr:follow'));
+});
+
+test('a paused, unreachable or slow follow-up lookup on other computers never blocks following here', async () => {
+  const variants = {
+    paused: { remoteGroups: () => [remoteFollowGroup([remoteFollowRow('paused')])] },
+    unreachable: { remoteGroups: () => [{ deviceId: 'studio', deviceName: 'Mac Studio', local: false, available: true, ok: false, code: 'REMOTE_UNAVAILABLE' }] },
+    'old host': { remoteLookup: () => { throw new Error('PERMISSION_DENIED'); } },
+    slow: { remoteLookup: () => new Promise(() => {}) },
+  };
+  for (const [label, scheduler] of Object.entries(variants)) {
+    const { hostApi, calls, remoteLookups } = followScheduler(scheduler);
+    const rt = createPrRuntime({
+      github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } },
+      // Fire only the lookup's wait budget now; other timers keep their usual test handling.
+      onTimer: (fn, delay) => (delay === 5000 ? (Promise.resolve().then(fn), 0) : delay >= 300_000 ? 0 : setTimeout(fn, delay)),
+    });
+    const viewed = await rt.tool({ repo: 'octo/repo', pr: 42, session_context: { session_id: 's-orig' } });
+    assert.equal(viewed.reply.result.disposition, undefined, label);
+    assert.ok(actionsOf(rt.lastCard(viewed.callId).html).includes('pr:follow'), label);
+    const claimed = await rt.tool({ card_id: viewed.callId, repo: 'octo/repo', pr: 42, claim_follow: true, session_context: { session_id: 's-orig' } });
+    assert.equal(claimed.reply.result.follow_claimed, true, label);
+    assert.equal(remoteLookups.length, 1, label + ': the claim reuses the lookup made seconds earlier');
+    assert.equal(calls.includes('schedule_create'), false, label);
   }
 });
 
@@ -14957,3 +15043,66 @@ test('single FIFO sequencer isolates errors across settings-read, settings-write
   }
   assert.equal((await rt.tool({}, 'pr_follow_settings')).reply.result.settings.auto_follow, true);
 });
+
+test('card clicks: acknowledge on a newer host and jump ahead of queued background refreshes', async () => {
+  const runtime = createPrRuntime({ github: prGraphql() });
+  const ask = await runtime.tool({ repo: 'octo/repo', head: 'feat/ack', base: 'main', commits: 1, files: [] });
+  const cardId = ask.reply.result.card_id;
+  const acks = () => runtime.sent.filter(m => m.type === 'card-action-ack').map(m => [m.clickId, m.status]);
+  assert.match(runtime.lastCard(cardId).html, /data-ghost-action="pr:draft" aria-label="发成草稿" data-ghost-pending-label="草稿提交中…"/);
+
+  // An older host sends no clickId: nothing new goes back.
+  const before = runtime.sent.length;
+  await runtime.click(cardId, 'pr:unknown-action');
+  assert.equal(runtime.sent.slice(before).some(m => m.type === 'card-action-ack'), false);
+
+  await runtime.click(cardId, 'pr:publish', { clickId: 'click000001' });
+  assert.deepEqual(acks(), [['click000001', 'accepted'], ['click000001', 'done']]);
+  const ackAt = runtime.sent.findIndex(m => m.type === 'card-action-ack');
+  assert.ok(runtime.sent.findIndex((m, i) => i > ackAt && m.type === 'card-update' && m.callId === cardId) > ackAt);
+
+  // Handled without drawing anything: the click is reported done so the button frees at once.
+  await runtime.click('00000000-0000-4000-8000-999999999999', 'pr:publish', { clickId: 'click000002' });
+  assert.deepEqual(acks().slice(2), [['click000002', 'accepted'], ['click000002', 'done']]);
+
+  // A click queued behind background work runs before it.
+  const order = [];
+  let releaseFirst;
+  const first = runtime.context.enqueuePr(() => new Promise(resolve => { releaseFirst = resolve; order.push('running'); }), 'card');
+  const tool = runtime.context.enqueuePr(async () => { order.push('tool'); }, 'card');
+  const background = runtime.context.enqueuePr(async () => { order.push('background'); }, 'card', { background: true });
+  const click = runtime.context.enqueuePr(async () => { order.push('click'); }, 'card', { userClick: true });
+  await flushAsync();
+  releaseFirst();
+  await Promise.all([first, tool, background, click]);
+  // Background refreshes wait; queued tool calls keep their place.
+  assert.deepEqual(order, ['running', 'tool', 'click', 'background']);
+});
+
+for (const refuseCards of ['receipt', 'throw']) {
+  test('card clicks: finish after PR redraw fails with ' + refuseCards, async () => {
+    const options = { github: prGraphql() };
+    const runtime = createPrRuntime(options);
+    const { reply } = await runtime.tool({ repo: 'octo/repo', head: 'feat/ack', base: 'main', commits: 1, files: [] });
+    options.refuseCards = refuseCards;
+
+    await runtime.click(reply.result.card_id, 'prset:follow', { clickId: 'click000001' });
+
+    assert.equal((await runtime.tool({}, 'pr_follow_settings')).reply.result.settings.auto_follow, false);
+    assert.deepEqual(runtime.sent.filter(m => m.type === 'card-action-ack').map(m => m.status), ['accepted', 'done']);
+  });
+
+  test('card clicks: finish after Actions redraw fails with ' + refuseCards, async () => {
+    const fixture = actionsFixture();
+    const options = { github: fixture.github, hostApi: fixture.hostApi };
+    const runtime = createPrRuntime(options);
+    const { reply } = await actionsTool(runtime, { repo: 'octo/repo', run_id: 6201 });
+    const cardId = reply.result.card_id;
+    options.refuseCards = refuseCards;
+
+    await runtime.click(cardId, 'actions:more', { clickId: 'click000001' });
+
+    assert.equal(JSON.parse(runtime.files.get(runtime.context.actionsCardPath(cardId))).more, true);
+    assert.deepEqual(runtime.sent.filter(m => m.type === 'card-action-ack').map(m => m.status), ['accepted', 'done']);
+  });
+}

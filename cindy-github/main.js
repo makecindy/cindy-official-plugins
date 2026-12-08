@@ -232,6 +232,14 @@ var MESSAGES = {
     prFileMany: '{count} 个文件',
     prPublish: '发 PR',
     prPublishDraft: '发成草稿',
+    prBusyPublish: '提交中…',
+    prBusyDraft: '草稿提交中…',
+    prBusyFollow: '开启中…',
+    prBusyPause: '暂停中…',
+    prBusyStop: '停止中…',
+    prBusyReady: '转换中…',
+    prBusyResume: '恢复中…',
+    prBusyMerge: '合并中…',
     prPublishingTitle: '正在发 PR',
     prPublishingDraftTitle: '正在发草稿 PR',
     prPublishingMeta: '完成后会在这里显示 PR',
@@ -298,6 +306,7 @@ var MESSAGES = {
     prOwnershipUnknown: '无法确认 PR 卡片所属任务，请先回原任务刷新已有卡片，不要新建自动跟进。',
     prOtherTask: '已展示只读 PR 状态卡片。跳转入口已在卡片内，不要在回复中重复显示 task_url；不要改名、操作原卡片或在当前任务启动自动跟进。',
     prReadOnly: '其他任务正在跟进',
+    prReadOnlyRemote: '{device} 上的任务正在跟进',
     prOtherStarting: '其他任务正在开启跟进',
     prOtherStopping: '其他任务正在停止跟进',
     prOpenTask: '打开跟进任务',
@@ -579,6 +588,14 @@ var MESSAGES = {
     prFileMany: '{count} files',
     prPublish: 'Open PR',
     prPublishDraft: 'Open as draft',
+    prBusyPublish: 'Opening…',
+    prBusyDraft: 'Opening draft…',
+    prBusyFollow: 'Starting…',
+    prBusyPause: 'Pausing…',
+    prBusyStop: 'Stopping…',
+    prBusyReady: 'Marking ready…',
+    prBusyResume: 'Resuming…',
+    prBusyMerge: 'Merging…',
     prPublishingTitle: 'Opening the pull request',
     prPublishingDraftTitle: 'Opening a draft pull request',
     prPublishingMeta: 'The pull request will appear here when it is ready.',
@@ -645,6 +662,7 @@ var MESSAGES = {
     prOwnershipUnknown: 'Cannot verify the PR card task. Refresh the existing card in its original task before starting any follow-up.',
     prOtherTask: 'A read-only PR status card is shown. The card contains the task link; do not repeat task_url in your reply; do not rename, operate the original card, or start following here.',
     prReadOnly: 'Following in another task',
+    prReadOnlyRemote: 'Following in a task on {device}',
     prOtherStarting: 'Starting follow-up in another task',
     prOtherStopping: 'Stopping follow-up in another task',
     prOpenTask: 'Open follow-up task',
@@ -926,6 +944,14 @@ var MESSAGES = {
     prFileMany: '{count} 個のファイル',
     prPublish: 'PR を作成',
     prPublishDraft: '下書きで作成',
+    prBusyPublish: '作成中…',
+    prBusyDraft: '下書きを作成中…',
+    prBusyFollow: '開始中…',
+    prBusyPause: '一時停止中…',
+    prBusyStop: '停止しています…',
+    prBusyReady: '切り替え中…',
+    prBusyResume: '再開中…',
+    prBusyMerge: 'マージ中…',
     prPublishingTitle: 'PR を作成しています',
     prPublishingDraftTitle: '下書き PR を作成しています',
     prPublishingMeta: '作成が完了すると、ここに PR が表示されます',
@@ -992,6 +1018,7 @@ var MESSAGES = {
     prOwnershipUnknown: 'PR カードの所属タスクを確認できません。元のタスクで既存カードを更新してからフォローしてください。',
     prOtherTask: '読み取り専用の PR 状態カードを表示しました。タスクへのリンクはカード内にあるため返信で task_url を繰り返さず、改名・元のカードの操作・ここでのフォローは行わないでください。',
     prReadOnly: '別のタスクでフォロー中',
+    prReadOnlyRemote: '{device} のタスクでフォロー中',
     prOtherStarting: '別のタスクでフォロー開始中',
     prOtherStopping: '別のタスクでフォロー停止中',
     prOpenTask: 'フォロー中のタスクを開く',
@@ -1273,6 +1300,14 @@ var MESSAGES = {
     prFileMany: '파일 {count}개',
     prPublish: 'PR 만들기',
     prPublishDraft: '초안으로 만들기',
+    prBusyPublish: '만드는 중…',
+    prBusyDraft: '초안 만드는 중…',
+    prBusyFollow: '시작하는 중…',
+    prBusyPause: '일시 중지하는 중…',
+    prBusyStop: '중지하는 중…',
+    prBusyReady: '전환하는 중…',
+    prBusyResume: '다시 시작하는 중…',
+    prBusyMerge: '병합하는 중…',
     prPublishingTitle: 'PR을 만드는 중',
     prPublishingDraftTitle: '초안 PR을 만드는 중',
     prPublishingMeta: '생성이 완료되면 여기에 PR이 표시됩니다',
@@ -1339,6 +1374,7 @@ var MESSAGES = {
     prOwnershipUnknown: 'PR 카드의 작업을 확인할 수 없습니다. 팔로우를 시작하기 전에 원래 작업에서 기존 카드를 새로 고치세요.',
     prOtherTask: '읽기 전용 PR 상태 카드가 표시되었습니다. 작업 링크는 카드 안에 있으므로 답변에 task_url을 반복하지 마세요. 이름 변경, 원래 카드 조작 또는 여기서 팔로우를 시작하지 마세요.',
     prReadOnly: '다른 작업에서 팔로우 중',
+    prReadOnlyRemote: '{device}의 작업에서 팔로우 중',
     prOtherStarting: '다른 작업에서 팔로우 시작 중',
     prOtherStopping: '다른 작업에서 팔로우 중지 중',
     prOpenTask: '팔로우 작업 열기',
@@ -3975,20 +4011,68 @@ function drainPrSequencer() {
   }
 }
 
-function enqueuePr(fn, kind) {
+function enqueuePr(fn, kind, options) {
   var normalizedKind =
     kind === 'settings-read' || kind === 'card' || kind === 'settings-write'
       ? kind
       : 'settings-write';
+  var userClick = !!(options && options.userClick);
   return new Promise(function (resolve, reject) {
-    prSequencerQueue.push({
+    var entry = {
       kind: normalizedKind,
       fn: fn,
       resolve: resolve,
       reject: reject,
-    });
+      background: !!(options && options.background),
+    };
+    // A user's click goes ahead of background work queued at the end that has not started yet
+    // (timer refreshes, the wake-up scan), so on a slow network it does not wait for them. It never
+    // passes tool calls, settings writes or earlier clicks: their FIFO order is a write barrier.
+    var at = prSequencerQueue.length;
+    if (userClick) {
+      while (at > 0 && prSequencerQueue[at - 1].background) at--;
+    }
+    prSequencerQueue.splice(at, 0, entry);
     drainPrSequencer();
   });
+}
+
+/* ── 点击回执 ──
+ * 新版宿主在 card-action 里带 clickId,并在这一下得到答复前让按钮一直显示「处理中」。
+ * 开始处理时回 accepted;处理完回 done，即使卡片更新未送达;操作本身出错回 rejected。
+ * 旧版宿主不带 clickId,什么都不发。 */
+class ActionsCardDeliveryError extends Error {}
+
+async function sendCardUpdate(msg) {
+  try {
+    var receipt = await cindy.send(msg);
+    return !receipt || receipt.ok !== false;
+  } catch (e) { return false; }
+}
+
+function ackCardClick(msg, status) {
+  if (!msg || typeof msg.clickId !== 'string' || !msg.clickId) return;
+  Promise.resolve()
+    .then(function () { return cindy.send({ type: 'card-action-ack', clickId: msg.clickId, status: status }); })
+    .catch(function () {});
+}
+
+async function runCardClick(msg, fn) {
+  var started = Date.now();
+  ackCardClick(msg, 'accepted');
+  try {
+    var result = await fn();
+    ackCardClick(msg, 'done');
+    return result;
+  } catch (err) {
+    ackCardClick(msg, err instanceof ActionsCardDeliveryError ? 'done' : 'rejected');
+    throw err;
+  } finally {
+    var spent = Date.now() - started;
+    if (spent >= 4000 && typeof console !== 'undefined' && console.info) {
+      console.info('[cindy-github] card action ' + String(msg.actionId || '') + ' took ' + spent + 'ms');
+    }
+  }
 }
 
 function prEsc(value) {
@@ -4501,6 +4585,7 @@ async function prOtherTask(owner, callId, sessionId, localCard, toLatest, stateO
   local.followNotice = null;
   clearCardScheduleError(local);
   clearLegacyScheduleNotice(local);
+  rememberRemoteFollowOwner(local, owner);
   // Never copy the other task's pending or following state into this task.
   var prNumber = local.pr ? local.pr.number : owner.prNumber || null;
   if (prNumber) {
@@ -4539,9 +4624,13 @@ async function prOtherTask(owner, callId, sessionId, localCard, toLatest, stateO
   var ownerSessionId = prFollowOwnerSessionId(owner);
   var other = {
     disposition: 'existing_task', card_id: local.id, owner_session_id: ownerSessionId,
-    task_url: 'cindy://session/' + encodeURIComponent(ownerSessionId), follow_claimed: false, todo: [], next: t('prOtherTask'),
+    task_url: prTaskUrl(ownerSessionId), follow_claimed: false, todo: [], next: t('prOtherTask'),
   };
   if (owner.id) other.owner_card_id = owner.id;
+  if (owner.remote) {
+    other.owner_device_id = owner.deviceId;
+    if (owner.deviceName) other.owner_device_name = owner.deviceName;
+  }
   if (!shown) { other.card_shown = false; other.note = t('prCardNotShown'); }
   return { ok: true, result: other };
 }
@@ -6325,8 +6414,29 @@ function prOpenOnly(card) {
 
 var PR_PILL = 'display:inline-flex;align-items:center;height:32px;padding:0 12px;border-radius:9999px;font-size:13px;font-weight:500;white-space:nowrap;';
 
+// 点击后按钮上显示的「处理中」文字:新版宿主据此转圈并一直保持到插件答复(新卡片或回执),
+// 旧版宿主忽略这个属性。只给会交给 Agent 或要等网络的按钮加。
+function prBusyLabel(action) {
+  switch (action) {
+    case 'pr:publish': return t('prBusyPublish');
+    case 'pr:draft': return t('prBusyDraft');
+    case 'pr:follow': return t('prBusyFollow');
+    case 'pr:pause': return t('prBusyPause');
+    case 'pr:stop': return t('prBusyStop');
+    case 'pr:ready': return t('prBusyReady');
+    case 'pr:resume': return t('prBusyResume');
+    case 'pr:merge': return t('prBusyMerge');
+    default: return action.indexOf('pr:merge-confirm:') === 0 ? t('prBusyMerge') : '';
+  }
+}
+
+function prBusyLabelAttr(action) {
+  var label = prBusyLabel(action);
+  return label ? ' data-ghost-pending-label="' + prEsc(label) + '"' : '';
+}
+
 function prButton(action, label, style, inner, extraAttrs) {
-  return '<button data-ghost-action="' + action + '" aria-label="' + prEsc(label) + '"' + (extraAttrs || '') + ' style="' + style + '">' + (inner || '') + '</button>';
+  return '<button data-ghost-action="' + action + '" aria-label="' + prEsc(label) + '"' + (extraAttrs || '') + prBusyLabelAttr(action) + ' style="' + style + '">' + (inner || '') + '</button>';
 }
 
 // data-ghost-primary:手机端把它画成主按钮(电脑端靠这里的样式)。
@@ -6797,8 +6907,11 @@ function prReferenceRetry(settings) {
 }
 
 function prOpenTaskButton(sessionId, action) {
-  return '<button data-ghost-action="' + (action || 'pr:open-task') + '" data-ghost-session-link="cindy://session/' + prEsc(encodeURIComponent(sessionId)) +
-    '" style="display:inline-flex;align-items:center;padding:5px 10px;border:1px solid var(--border-default);' +
+  // Hosts navigate natively only to tasks on this computer; another computer's task
+  // goes through the click handoff, which replies with its device-qualified link.
+  var nativeLink = remoteSessionRef(sessionId) ? '' : ' data-ghost-session-link="cindy://session/' + prEsc(encodeURIComponent(sessionId)) + '"';
+  return '<button data-ghost-action="' + (action || 'pr:open-task') + '"' + nativeLink +
+    ' style="display:inline-flex;align-items:center;padding:5px 10px;border:1px solid var(--border-default);' +
     'border-radius:9999px;background:transparent;color:var(--text-primary);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer">' +
     prEsc(t('prOpenTask')) + ' ↗</button>';
 }
@@ -6816,7 +6929,7 @@ function renderPrReference(card, owner, settings) {
   var taskLink = prOpenTaskButton(prFollowOwnerSessionId(owner));
   return '<style>' + PR_BASE_CSS + '</style><div data-ghost-width="full" style="overflow:hidden;border:1px solid var(--border-default);border-radius:12px;' +
     'background:var(--surface-elevated);color:var(--text-primary);font-family:Inter,system-ui,sans-serif;font-size:14px;line-height:1.5">' +
-    prHeader(tile, prEsc(title), [prEsc(card.repo), prEsc(owner.scheduleStatus === 'unverified' ? t('prFollowUnverified') : owner.pending === 'follow' || owner.pending === 'resume' ? t('prOtherStarting') : owner.pending === 'stop' || owner.pending === 'pause' ? t('prOtherStopping') : t('prReadOnly'))], pr) +
+    prHeader(tile, prEsc(title), [prEsc(card.repo), prEsc(owner.scheduleStatus === 'unverified' ? t('prFollowUnverified') : owner.pending === 'follow' || owner.pending === 'resume' ? t('prOtherStarting') : owner.pending === 'stop' || owner.pending === 'pause' ? t('prOtherStopping') : owner.remote && owner.deviceName ? t('prReadOnlyRemote', { device: owner.deviceName }) : t('prReadOnly'))], pr) +
     prStatusArea(status) + prFooter('', taskLink, '', '') + prReferenceRetry(settings).html + '</div>';
 }
 
@@ -7268,6 +7381,7 @@ function prCardHeight(card, settings, reference) {
 async function sendPrCard(card, settings, sourceCallId) {
   var active = await findPrCardOwner(card.repo, card.pr && card.pr.number, card.head, card.id, card.sessionId);
   var other = active && prFollowActive(active) && active.sessionId !== card.sessionId ? active : null;
+  if (!other) other = rememberedRemoteFollowOwner(card);
   return deliverPrCard(card, settings, sourceCallId, other);
 }
 
@@ -7282,7 +7396,7 @@ async function deliverPrCard(card, settings, sourceCallId, other) {
   // 后续工具调用改的是之前那张卡片:带上当前调用作凭证,宿主才会重开旧卡片。
   if (sourceCallId) msg.sourceCallId = sourceCallId;
   // Resolves true when the host took the update, false when it refused it (so the caller can say so).
-  try { await cindy.send(msg); return true; } catch (e) { return false; }
+  return sendCardUpdate(msg);
 }
 
 /** 挪走后留在原处的一行:PR 号和标题,提示最新状态在下方。没有按钮,点击不会落到这里。 */
@@ -7445,6 +7559,97 @@ function otherTaskFollowSchedule(rows, repo, number, sessionId) {
   if (row.status !== 'active' && row.status !== 'paused') return null;
   if (!isFollowScheduleForUrl(row, prFollowUrl(repo, number))) return null;
   return row;
+}
+
+// Card files and the default schedule reads only cover this computer. A follow-up
+// running on the user's other computer is found with one bounded, read-only lookup;
+// only a confirmed active schedule counts, so a slow or offline computer never blocks.
+var PR_REMOTE_OWNER_WAIT_MS = 5000;
+var PR_REMOTE_OWNER_VIEW_AGE_MS = 60 * 1000;
+var PR_REMOTE_OWNER_ACTION_AGE_MS = 10 * 1000;
+var prRemoteOwnerCache = Object.create(null);
+
+function remoteSessionRef(sessionId) {
+  var at = typeof sessionId === 'string' ? sessionId.indexOf('::') : -1;
+  return at > 0 && at + 2 < sessionId.length ? { deviceId: sessionId.slice(0, at), sessionId: sessionId.slice(at + 2) } : null;
+}
+
+/** Task links for another computer carry its device, the same form as Cindy's own task links. */
+function prTaskUrl(sessionId) {
+  var ref = remoteSessionRef(sessionId);
+  return ref
+    ? 'cindy://session/' + encodeURIComponent(ref.sessionId) + '?device=' + encodeURIComponent(ref.deviceId)
+    : 'cindy://session/' + encodeURIComponent(sessionId);
+}
+
+function remoteFollowOwnerFromRow(row, group, repo, number) {
+  var ref = remoteSessionRef(row.targetSessionId);
+  if (!ref || ref.deviceId !== group.deviceId) return null;
+  return {
+    id: null, remote: true, sessionId: row.targetSessionId, deviceId: group.deviceId,
+    deviceName: typeof group.deviceName === 'string' ? group.deviceName.slice(0, 80) : '',
+    repo: repo, prNumber: number, pr: null, stage: '', head: '', base: '',
+    pending: null, scheduleId: row.id, scheduleStatus: null,
+  };
+}
+
+async function findRemoteFollowOwner(repo, number, maxAgeMs) {
+  if (!repo || !number || !hasSchedulerQuery()) return null;
+  var url = prFollowUrl(repo, number);
+  var cached = prRemoteOwnerCache[url];
+  if (cached && Date.now() - cached.at < maxAgeMs) return cached.owner;
+  var timer = null;
+  var body = null;
+  try {
+    var result = await Promise.race([
+      cindy.host.call('cindy_scheduler', 'schedule_list', { device: 'all', status: 'active', query: url }),
+      new Promise(function (resolve) { timer = setTimeout(function () { resolve(null); }, PR_REMOTE_OWNER_WAIT_MS); }),
+    ]);
+    var block = result && !result.isError && Array.isArray(result.content) &&
+      result.content.find(function (item) { return item && item.type === 'text'; });
+    body = block ? JSON.parse(block.text) : null;
+  } catch (_) {
+    body = null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  var owner = null;
+  var groups = body && body.ok === true && Array.isArray(body.groups) ? body.groups : [];
+  for (var i = 0; i < groups.length && !owner; i++) {
+    var group = groups[i];
+    if (!group || group.local === true || group.ok !== true || typeof group.deviceId !== 'string' ||
+        !group.deviceId || group.deviceId === 'local' || !Array.isArray(group.data)) continue;
+    for (var j = 0; j < group.data.length && !owner; j++) {
+      var row = group.data[j];
+      if (row && row.id && row.status === 'active' && isFollowScheduleForUrl(row, url)) {
+        owner = remoteFollowOwnerFromRow(row, group, repo, number);
+      }
+    }
+  }
+  prRemoteOwnerCache[url] = { at: Date.now(), owner: owner };
+  return owner;
+}
+
+/** Keep the confirmed remote follower on this task's card so later renders stay read-only. */
+function rememberRemoteFollowOwner(card, owner) {
+  var next = owner && owner.remote
+    ? { sessionId: owner.sessionId, deviceId: owner.deviceId, deviceName: owner.deviceName || '', scheduleId: owner.scheduleId }
+    : null;
+  var before = card.remoteFollowOwner ? JSON.stringify(card.remoteFollowOwner) : '';
+  if (next) card.remoteFollowOwner = next;
+  else delete card.remoteFollowOwner;
+  return before !== (next ? JSON.stringify(next) : '');
+}
+
+function rememberedRemoteFollowOwner(card) {
+  var saved = card && card.remoteFollowOwner;
+  if (!saved || prFollowActive(card) || card.scheduleId || card.pending || card.stage !== 'open' ||
+      !remoteSessionRef(saved.sessionId)) return null;
+  return {
+    id: null, remote: true, sessionId: saved.sessionId, deviceId: saved.deviceId, deviceName: saved.deviceName || '',
+    repo: card.repo, prNumber: card.pr ? card.pr.number : null, pending: null,
+    scheduleId: saved.scheduleId, scheduleStatus: null,
+  };
 }
 
 async function cardFollowSkillEnv() {
@@ -9023,7 +9228,7 @@ function armPrClaimTimer(id, delay) {
       await ensureLocale();
       var current = await readPrCard(id);
       if (current && current.id === id && prPendingTimed(current)) await settlePrClaim(current);
-    }, 'card').catch(function () {});
+    }, 'card', { background: true }).catch(function () {});
   }, delay);
 }
 
@@ -9123,7 +9328,7 @@ function armPrRefreshTimer(id, resetAt) {
         return;
       }
       await refreshDegradedPrCard(current, await readPrSettings());
-    }, 'card').catch(function () {});
+    }, 'card', { background: true }).catch(function () {});
   }, delay);
   if (timer && typeof timer.unref === 'function') timer.unref();
   prRefreshTimers[id] = timer;
@@ -9298,6 +9503,12 @@ async function prCardTool(args, callId, fromLegacyStop) {
     checkedLiveOwner = true;
     var earlyLiveOwner = await resolveLiveOtherTaskOwner(targetRepo, targetNumber, sessionId, candidates, owner || card);
     if (earlyLiveOwner) owner = earlyLiveOwner;
+  }
+  // A claim must also respect a follow-up already running on another computer.
+  if (a.claim_follow === true && targetRepo && targetNumber && !(card && card.scheduleId) &&
+      (!owner || (owner.sessionId === sessionId && !prFollowActive(owner) && !owner.scheduleId))) {
+    var claimRemoteOwner = await findRemoteFollowOwner(targetRepo, targetNumber, PR_REMOTE_OWNER_ACTION_AGE_MS);
+    if (claimRemoteOwner) owner = claimRemoteOwner;
   }
   var adoptedFromProxy = null;
   if (owner) {
@@ -9807,6 +10018,19 @@ async function prCardTool(args, callId, fromLegacyStop) {
       if (publishFixAuthBefore === undefined) delete card.publishFixAuth; else card.publishFixAuth = publishFixAuthBefore;
       return prOtherTask(openLiveOwner, callId, sessionId, updating ? card : null, a.to_latest === true, stateOp, status);
     }
+  }
+  // Not followed on this computer: a follow-up on another computer shows the same read-only card.
+  // Publishing skips the lookup; a PR opened just now has no follower elsewhere yet.
+  if (!hadBoundSchedule && !legacyFollow && !retryScheduleError && a.published !== true && a.claim_follow !== true &&
+      typeof a.following !== 'boolean' && status && !status.err && card.stage === 'open' && card.pr && !card.pr.draft &&
+      !card.scheduleId && !prFollowActive(card) && !card.pending && !card.scheduleAction && !card.followDeclined) {
+    var openRemoteOwner = await findRemoteFollowOwner(card.repo, card.pr.number, PR_REMOTE_OWNER_VIEW_AGE_MS);
+    if (openRemoteOwner) {
+      if (publishedHereBefore === undefined) delete card.publishedHere; else card.publishedHere = publishedHereBefore;
+      if (publishFixAuthBefore === undefined) delete card.publishFixAuth; else card.publishFixAuth = publishFixAuthBefore;
+      return prOtherTask(openRemoteOwner, callId, sessionId, updating ? card : null, a.to_latest === true, stateOp, status);
+    }
+    rememberRemoteFollowOwner(card, null);
   }
   if (card.stage !== 'open') card.followNotice = null;
   // 发布前选择开启自动合并时，验证跟进已启动、当前 GitHub 账号与确认时一致，并经实时策略核验后再写入授权。
@@ -10738,12 +10962,26 @@ async function prCardAction(msg) {
     var liveOther = await resolveLiveOtherTaskOwner(card.repo, card.pr.number, card.sessionId, candidates, card, { settings: settings });
     if (liveOther) active = liveOther;
   }
+  // Re-check other computers at click time: a follow-up there keeps this card read-only,
+  // and one that has ended there must not keep the card read-only here.
+  if (card.pr && !card.scheduleId && !prFollowActive(card) &&
+      (action === 'pr:follow' || action === 'pr:open-task' || action === 'pr:ready') &&
+      !(active && (prFollowActive(active) || active.scheduleId) && active.sessionId && active.sessionId !== card.sessionId)) {
+    var remoteOther = await findRemoteFollowOwner(card.repo, card.pr.number, PR_REMOTE_OWNER_ACTION_AGE_MS);
+    if (remoteOther) {
+      active = remoteOther;
+    } else if (rememberRemoteFollowOwner(card, null) && action === 'pr:open-task') {
+      await savePrCard(card);
+      await sendPrCard(card, settings, null);
+      return;
+    }
+  }
   if (active && (prFollowActive(active) || active.scheduleId) && active.sessionId && active.sessionId !== card.sessionId) {
     if (action === 'prui:settingsRefresh') {
       await deliverPrCard(card, settings, null, active);
       return;
     }
-    var clearedLocalError = false;
+    var clearedLocalError = rememberRemoteFollowOwner(card, active);
     if (card.scheduleError || card.legacyScheduleNotice || card.followNotice || card.pending || card.scheduleAction || card.settingsOpen) {
       card.pending = null;
       card.scheduleAction = null;
@@ -10759,7 +10997,7 @@ async function prCardAction(msg) {
     // Re-resolve the active task at click time; never start/stop or transfer follow-up.
     var activeOwnerSessionId = prFollowOwnerSessionId(active);
     if (action === 'pr:open-task' && activeOwnerSessionId) {
-      var navigation = await handOffPr(card, action, settings, msg, 'cindy://session/' + encodeURIComponent(activeOwnerSessionId));
+      var navigation = await handOffPr(card, action, settings, msg, prTaskUrl(activeOwnerSessionId));
       card.note = navigation.unknown ? t('prHandoffUnknown') : navigation.ok ? null : t('prHandoffFailed');
       await savePrCard(card);
     } else if (clearedLocalError) {
@@ -13574,8 +13812,7 @@ async function actionsDraw(card, sourceCallId, settings) {
   var msg = { type: 'card-update', callId: card.id, v: 2, state: working ? 'working' : 'done', html: html,
     height: actionsCardHeight(card, activeSettings) };
   if (sourceCallId && sourceCallId !== card.id) msg.sourceCallId = sourceCallId;
-  var receipt = await cindy.send(msg);
-  if (receipt && receipt.ok === false) throw new Error(t('actionsUnavailable'));
+  if (!await sendCardUpdate(msg)) throw new ActionsCardDeliveryError(t('actionsUnavailable'));
 }
 
 async function actionsRefresh(card, callId, loadGraph, startingFollow) {
@@ -14175,13 +14412,13 @@ cindy.onHostMessage(async function (msg) {
       var actionId = String(msg.actionId || '');
       if (actionId.startsWith('actions:')) {
         await ensureLocale();
-        await enqueueActions(function () { return actionsCardAction(msg); });
+        await enqueueActions(function () { return runCardClick(msg, function () { return actionsCardAction(msg); }); });
       } else {
         var prActionKind = actionId.indexOf('prset:') === 0 ? 'settings-write' : 'card';
-        await enqueuePr(function () { return prCardAction(msg); }, prActionKind);
+        await enqueuePr(function () { return runCardClick(msg, function () { return prCardAction(msg); }); }, prActionKind, { userClick: true });
       }
     } catch (e) {
-      // 点击没有回执通道;卡片保持上一版,宿主的「运行中」由超时兜底收口。
+      // runCardClick 已发送结束回执;旧版宿主由超时兜底收口。
     }
     return;
   }
@@ -14242,7 +14479,7 @@ void enqueuePr(async function () {
     }
     if (record && record.id === item.id) syncPrRefreshTimer(record);
   }
-}, 'card').catch(function () {});
+}, 'card', { background: true }).catch(function () {});
 
 
 // Restore only Actions lifecycle observers. No GitHub request or new schedule is
