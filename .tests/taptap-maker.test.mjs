@@ -1335,6 +1335,7 @@ test('主工具只使用宿主注入的本地 workdir，并为长构建开启续
     harness.nodeRequests[1].params.arguments.target_dir,
     '/tmp/trusted-maker',
   );
+  assert.equal(harness.nodeRequests[1].params.arguments.build_trigger, 'explicit_remote_build');
   assert.deepEqual(JSON.parse(JSON.stringify(harness.previewRequests)), [{
     url: 'https://maker.taptap.cn/app/demo?localDev=1&hide_chat=1',
     sessionId: 'session-1',
@@ -2657,8 +2658,10 @@ test('真实 Maker Runtime 可经插件入口完成 initialize 与 roots-aware t
     '};',
     `require(${JSON.stringify(makerMcpEntry)});`,
   ].join('\n');
-  const child = childProcess.spawn(process.execPath, ['-e', bootstrap], {
+  const checkAutoOpen = 'require("node:assert/strict").equal(process.env.TAPTAP_MAKER_WORKBENCH_AUTO_OPEN, "0");';
+  const child = childProcess.spawn(process.execPath, ['-e', [bootstrap, checkAutoOpen].join('\n')], {
     stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, TAPTAP_MAKER_WORKBENCH_AUTO_OPEN: '1' },
   });
   const pending = new Map();
   let stdoutBuffer = '';
@@ -3177,6 +3180,67 @@ function makerBundleDeclaration(pattern) {
 function makerBundleFunction(name) {
   return makerBundleDeclaration(new RegExp('(?:async )?function ' + name + '[(]'));
 }
+
+test('Cindy 固定构建入口覆盖调用者参数，明确远端构建通过默认偏好门槛', async () => {
+  const harness = createMainHarness(async () => ({ ok: true, result: { content: [] } }));
+  const buildTool = manifest.tools.find((tool) => tool.name === 'maker_build');
+  assert.equal(buildTool.parameters.properties.build_trigger, undefined);
+  const build = await harness.call('maker_build', {
+    session_context: previewBuildSession,
+    target_dir: '/tmp/untrusted',
+    build_trigger: 'ambiguous_preview',
+  });
+  assert.equal(build.ok, true);
+  const { name, arguments: forwarded } = harness.nodeRequests[0].params;
+  assert.equal(name, 'maker_build_current_directory');
+  assert.equal(forwarded.target_dir, previewBuildSession.workdir);
+  assert.equal(forwarded.build_trigger, 'explicit_remote_build');
+
+  const context = createContext({
+    readWorkbenchSettings: () => ({
+      buildPreviewPreference: 'unset',
+      sources: { buildPreviewPreference: 'default' },
+    }),
+  });
+  new Script(makerBundleFunction('evaluateMakerBuildPreferenceGate')).runInContext(context);
+  const explicit = await context.evaluateMakerBuildPreferenceGate({ buildTrigger: forwarded.build_trigger });
+  assert.equal(explicit.allowed, true);
+  const ambiguous = await context.evaluateMakerBuildPreferenceGate({ buildTrigger: 'ambiguous_preview' });
+  assert.equal(ambiguous.allowed, false);
+  assert.equal(ambiguous.mode, 'preference_required');
+});
+
+test('Maker MCP 禁止自动打开工作台，显式打开仍可进入服务启动路径', async () => {
+  const openSource = makerBundleFunction('openWorkbench');
+  const serviceStart = new Error('workbench service start');
+  let existingSession;
+  let serviceAttempts = 0;
+  let browserAttempts = 0;
+  const context = createContext({
+    [openSource.match(/readWorkbenchSettings\((\w+)\.join/)[1]]: path,
+    process: { env: { TAPTAP_MAKER_WORKBENCH_AUTO_OPEN: '0' } },
+    home: () => '/tmp/test-maker',
+    readWorkbenchSettings: () => ({ autoOpenWorkbench: true }),
+    activeSession: async () => existingSession,
+    ensureSession: async () => { serviceAttempts++; throw serviceStart; },
+    openBrowser: async () => { browserAttempts++; },
+    MAKER_WORKBENCH_NAME: '制造工作台',
+    ConsoleError: class extends Error {},
+  });
+  new Script(['isWorkbenchAutoOpenEnvDisabled', 'isWorkbenchHostManaged'].map(makerBundleFunction)
+    .concat(openSource).join('\n')).runInContext(context);
+
+  for (existingSession of [undefined, { origin: 'http://127.0.0.1:12345' }]) {
+    const result = await context.openWorkbench({ auto: true });
+    assert.equal(result.action, 'auto_open_disabled');
+    assert.equal(result.opened, false);
+    assert.equal(result.service_running, Boolean(existingSession));
+  }
+  assert.equal(serviceAttempts, 0);
+  assert.equal(browserAttempts, 0);
+  await assert.rejects(context.openWorkbench({ noOpen: true }), (error) => error === serviceStart);
+  assert.equal(serviceAttempts, 1);
+});
 
 test('Runtime 分叉先提交再合并，合并冲突保留提交且不推送', async () => {
   for (const conflict of [false, true]) {
