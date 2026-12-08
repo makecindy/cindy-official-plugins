@@ -918,6 +918,7 @@ function createPrRuntime(options = {}) {
     onHostMessage(fn) { handler = fn; },
     async send(message) {
       sent.push(message);
+      if (message.type === 'card-update' && options.refuseCards === 'receipt') return { ok: false };
       if (message.type === 'card-update' && options.refuseCards) throw new Error('card refused');
       if (message.type !== 'fs-request') return { ok: true };
       assert.equal(message.root, 'data');
@@ -14855,7 +14856,7 @@ test('single FIFO sequencer isolates errors across settings-read, settings-write
   assert.equal((await rt.tool({}, 'pr_follow_settings')).reply.result.settings.auto_follow, true);
 });
 
-test('card clicks: acknowledge on a newer host, finish clicks that leave the card unchanged, and jump ahead of queued background refreshes', async () => {
+test('card clicks: acknowledge on a newer host and jump ahead of queued background refreshes', async () => {
   const runtime = createPrRuntime({ github: prGraphql() });
   const ask = await runtime.tool({ repo: 'octo/repo', head: 'feat/ack', base: 'main', commits: 1, files: [] });
   const cardId = ask.reply.result.card_id;
@@ -14867,15 +14868,14 @@ test('card clicks: acknowledge on a newer host, finish clicks that leave the car
   await runtime.click(cardId, 'pr:unknown-action');
   assert.equal(runtime.sent.slice(before).some(m => m.type === 'card-action-ack'), false);
 
-  // Accepted first, then the card it draws is the answer: no extra reply.
   await runtime.click(cardId, 'pr:publish', { clickId: 'click000001' });
-  assert.deepEqual(acks(), [['click000001', 'accepted']]);
+  assert.deepEqual(acks(), [['click000001', 'accepted'], ['click000001', 'done']]);
   const ackAt = runtime.sent.findIndex(m => m.type === 'card-action-ack');
   assert.ok(runtime.sent.findIndex((m, i) => i > ackAt && m.type === 'card-update' && m.callId === cardId) > ackAt);
 
   // Handled without drawing anything: the click is reported done so the button frees at once.
   await runtime.click('00000000-0000-4000-8000-999999999999', 'pr:publish', { clickId: 'click000002' });
-  assert.deepEqual(acks().slice(1), [['click000002', 'accepted'], ['click000002', 'done']]);
+  assert.deepEqual(acks().slice(2), [['click000002', 'accepted'], ['click000002', 'done']]);
 
   // A click queued behind background work runs before it.
   const order = [];
@@ -14890,3 +14890,31 @@ test('card clicks: acknowledge on a newer host, finish clicks that leave the car
   // Background refreshes wait; queued tool calls keep their place.
   assert.deepEqual(order, ['running', 'tool', 'click', 'background']);
 });
+
+for (const refuseCards of ['receipt', 'throw']) {
+  test('card clicks: finish after PR redraw fails with ' + refuseCards, async () => {
+    const options = { github: prGraphql() };
+    const runtime = createPrRuntime(options);
+    const { reply } = await runtime.tool({ repo: 'octo/repo', head: 'feat/ack', base: 'main', commits: 1, files: [] });
+    options.refuseCards = refuseCards;
+
+    await runtime.click(reply.result.card_id, 'prset:follow', { clickId: 'click000001' });
+
+    assert.equal((await runtime.tool({}, 'pr_follow_settings')).reply.result.settings.auto_follow, false);
+    assert.deepEqual(runtime.sent.filter(m => m.type === 'card-action-ack').map(m => m.status), ['accepted', 'done']);
+  });
+
+  test('card clicks: finish after Actions redraw fails with ' + refuseCards, async () => {
+    const fixture = actionsFixture();
+    const options = { github: fixture.github, hostApi: fixture.hostApi };
+    const runtime = createPrRuntime(options);
+    const { reply } = await actionsTool(runtime, { repo: 'octo/repo', run_id: 6201 });
+    const cardId = reply.result.card_id;
+    options.refuseCards = refuseCards;
+
+    await runtime.click(cardId, 'actions:more', { clickId: 'click000001' });
+
+    assert.equal(JSON.parse(runtime.files.get(runtime.context.actionsCardPath(cardId))).more, true);
+    assert.deepEqual(runtime.sent.filter(m => m.type === 'card-action-ack').map(m => m.status), ['accepted', 'done']);
+  });
+}

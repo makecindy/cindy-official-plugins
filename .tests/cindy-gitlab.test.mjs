@@ -86,7 +86,11 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
       async send(m) {
         if (m.type === 'card-action-ack') acks.push([m.clickId, m.status]);
         if (m.type === 'tool-result') result = m;
-        if (m.type === 'card-update') card = m;
+        if (m.type === 'card-update') {
+          if (failures.has('card-update-receipt')) return { ok: false };
+          if (failures.has('card-update-throw')) throw new Error('card refused');
+          card = m;
+        }
         if (m.type === 'fs-request') {
           if (m.op === 'list') return { ok: true, entries: [...files.keys()].map((path, mtime) => ({ path, mtime })) };
           if (m.op === 'read') return files.has(m.path)
@@ -1099,7 +1103,23 @@ test('card clicks are acknowledged on a newer host and the publish button declar
   const drawn = r.lastCard();
   await r.click(view.card_id, 'pr:follow', { clickId: 'click000001' });
   assert.notEqual(r.lastCard(), drawn);
-  assert.deepEqual(r.acks, [['click000001', 'accepted']]);
+  assert.deepEqual(r.acks, [['click000001', 'accepted'], ['click000001', 'done']]);
   await r.click('missing-card', 'pr:follow', { clickId: 'click000002' });
-  assert.deepEqual(r.acks.slice(1), [['click000002', 'accepted'], ['click000002', 'done']]);
+  assert.deepEqual(r.acks.slice(2), [['click000002', 'accepted'], ['click000002', 'done']]);
 });
+
+for (const failure of ['card-update-receipt', 'card-update-throw']) {
+  test('card clicks: finish after MR redraw fails with ' + failure, async () => {
+    const runtimeInstance = runtime();
+    const view = await runtimeInstance.show({ mr: url });
+    await runtimeInstance.click(view.card_id, 'prset:scope:global');
+    const previousCard = runtimeInstance.lastCard();
+    runtimeInstance.failures.add(failure);
+
+    await runtimeInstance.click(view.card_id, 'prset:follow', { clickId: 'click000001' });
+
+    assert.equal(runtimeInstance.getKv().prCard.autoFollow, false);
+    assert.equal(runtimeInstance.lastCard(), previousCard);
+    assert.deepEqual(runtimeInstance.acks, [['click000001', 'accepted'], ['click000001', 'done']]);
+  });
+}

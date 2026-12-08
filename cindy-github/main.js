@@ -3995,12 +3995,15 @@ function enqueuePr(fn, kind, options) {
 
 /* ── 点击回执 ──
  * 新版宿主在 card-action 里带 clickId,并在这一下得到答复前让按钮一直显示「处理中」。
- * 开始处理时回 accepted(之后这张卡的任何更新都算答复);处理完却没有画卡时回 done;出错回 rejected。
+ * 开始处理时回 accepted;处理完回 done，即使卡片更新未送达;操作本身出错回 rejected。
  * 旧版宿主不带 clickId,什么都不发。 */
-var cardUpdatesSent = 0;
+class ActionsCardDeliveryError extends Error {}
 
-function noteCardUpdateSent() {
-  cardUpdatesSent++;
+async function sendCardUpdate(msg) {
+  try {
+    var receipt = await cindy.send(msg);
+    return !receipt || receipt.ok !== false;
+  } catch (e) { return false; }
 }
 
 function ackCardClick(msg, status) {
@@ -4012,14 +4015,13 @@ function ackCardClick(msg, status) {
 
 async function runCardClick(msg, fn) {
   var started = Date.now();
-  var updatesBefore = cardUpdatesSent;
   ackCardClick(msg, 'accepted');
   try {
     var result = await fn();
-    if (cardUpdatesSent === updatesBefore) ackCardClick(msg, 'done');
+    ackCardClick(msg, 'done');
     return result;
   } catch (err) {
-    ackCardClick(msg, 'rejected');
+    ackCardClick(msg, err instanceof ActionsCardDeliveryError ? 'done' : 'rejected');
     throw err;
   } finally {
     var spent = Date.now() - started;
@@ -7307,8 +7309,7 @@ async function deliverPrCard(card, settings, sourceCallId, other) {
   // 后续工具调用改的是之前那张卡片:带上当前调用作凭证,宿主才会重开旧卡片。
   if (sourceCallId) msg.sourceCallId = sourceCallId;
   // Resolves true when the host took the update, false when it refused it (so the caller can say so).
-  noteCardUpdateSent();
-  try { await cindy.send(msg); return true; } catch (e) { return false; }
+  return sendCardUpdate(msg);
 }
 
 /** 挪走后留在原处的一行:PR 号和标题,提示最新状态在下方。没有按钮,点击不会落到这里。 */
@@ -7338,7 +7339,6 @@ async function movePrCard(card, callId) {
 
 /** 收口旧位置(凭这次调用重开旧卡片):supersededBy 让认得它的 Cindy 整张藏起旧卡,旧版 Cindy 和手机显示这一行提示。 */
 function sendPrMovedStub(card, from, callId) {
-  noteCardUpdateSent();
   return Promise.resolve(cindy.send({
     type: 'card-update', callId: from, v: 2, state: 'done',
     html: renderPrMovedStub(card), height: 44, sourceCallId: callId, supersededBy: callId,
@@ -13577,9 +13577,7 @@ async function actionsDraw(card, sourceCallId, settings) {
   var msg = { type: 'card-update', callId: card.id, v: 2, state: working ? 'working' : 'done', html: html,
     height: actionsCardHeight(card, activeSettings) };
   if (sourceCallId && sourceCallId !== card.id) msg.sourceCallId = sourceCallId;
-  noteCardUpdateSent();
-  var receipt = await cindy.send(msg);
-  if (receipt && receipt.ok === false) throw new Error(t('actionsUnavailable'));
+  if (!await sendCardUpdate(msg)) throw new ActionsCardDeliveryError(t('actionsUnavailable'));
 }
 
 async function actionsRefresh(card, callId, loadGraph, startingFollow) {
@@ -14185,7 +14183,7 @@ cindy.onHostMessage(async function (msg) {
         await enqueuePr(function () { return runCardClick(msg, function () { return prCardAction(msg); }); }, prActionKind, { userClick: true });
       }
     } catch (e) {
-      // 出错时 runCardClick 已回 rejected(新版宿主提示这次没执行);旧版宿主由超时兜底收口。
+      // runCardClick 已发送结束回执;旧版宿主由超时兜底收口。
     }
     return;
   }
