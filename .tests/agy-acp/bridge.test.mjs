@@ -99,7 +99,14 @@ if (JSON.stringify(args) === REMOTE_ARGS || HOOKED) {
     const output = process.platform === 'win32'
       ? childProcess.execFileSync('cmd.exe', ['/d', '/s', '/c', '"' + command + '"'], Object.assign({ windowsVerbatimArguments: true }, execOpts))
       : childProcess.execFileSync('/bin/sh', ['-c', command], execOpts);
-    return JSON.parse(output);
+    return output ? JSON.parse(output) : {};
+  };
+  const preToolUse = (name, args) => {
+    const rules = JSON.parse(fs.readFileSync('.agents/hooks.json', 'utf8'))['cindy-remote-workspace'].PreToolUse;
+    const input = JSON.stringify({ hookEventName: 'PreToolUse', conversationId: 'sess-1', toolCall: { name, args } });
+    return rules.filter(({ matcher }) => (matcher.startsWith('(?s)')
+      ? new RegExp(matcher.slice(4), 's') : new RegExp(matcher)).test(name))
+      .map(({ matcher }) => runHook('PreToolUse', { matcher, input }).decision ?? 'pass');
   };
   let opened = null;
   let sessionStarted = false;
@@ -142,6 +149,22 @@ if (JSON.stringify(args) === REMOTE_ARGS || HOOKED) {
         // Under the default agent (agy 1.5.19) a new session also names Cindy's tools \`mcp_<server>_<tool>\`.
         if (message.method === 'session/resume' || HOOKED) call = DIRECT_CALL;
         send({ id: message.id, result: { sessionId: 'sess-1', configOptions: [] } });
+      } else if (message.method === 'session/prompt' && process.env.FAKE_AGY_SCRIPT === 'hook-lazy-mcp') {
+        const cases = [
+          ['call_mcp_tool', { ServerName: 'cindy_exec', ToolName: 'Read', Arguments: { file_path: '/project/test.txt' } }],
+          ['call_mcp_tool', { serverName: 'cindy_helper', ToolName: 'list_tools' }],
+          ['list_resources', { ServerName: 'cindy_exec' }],
+          ['read_resource', { ServerName: 'cindy_helper', Uri: 'test://resource' }],
+          ['call_mcp_tool', { ServerName: 'host_local', ToolName: 'Read' }],
+          ['call_mcp_tool', { ServerName: 'CINDY_EXEC', ToolName: 'Read' }],
+          ['call_mcp_tool', { ServerName: 'cindy_exec', serverName: 'host_local', ToolName: 'Read' }],
+          ['call_mcp_tool', { Arguments: { ServerName: 'cindy_exec' }, ToolName: 'Read' }],
+          ['list_resources', { ServerName: 'host_local' }],
+          ['read_resource', { Uri: 'test://resource' }],
+          ['read_file', { ServerName: 'cindy_exec', Path: 'local.txt' }],
+          ['run_command', { ServerName: 'cindy_exec', CommandLine: 'ls' }],
+        ];
+        send({ id: message.id, result: { stopReason: 'end_turn', decisions: cases.map(([name, args]) => preToolUse(name, args)) } });
       } else if (message.method === 'session/prompt' && process.env.FAKE_AGY_SCRIPT === 'hook-denied') {
         // A tool of agy's own that its hook stopped: reported in progress, then failed (agy 1.5.19).
         const denied = runHook('PreToolUse');
@@ -1174,7 +1197,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     assert.ok(matcher.startsWith('(?s)'));
     const stopped = new RegExp(matcher.slice(4), 's');
     for (const name of ['view_file', 'run_command', 'write_to_file', 'define_subagent', 'run_workflow', 'swarm',
-      'list_resources', 'browser_click', 'call_mcp_tool', 'mcp_other_tool', 'mcp_cindy', 'search_webx', 'some_tool_agy_adds_later']) {
+      'browser_click', 'mcp_other_tool', 'mcp_cindy', 'search_webx', 'some_tool_agy_adds_later']) {
       assert.ok(stopped.test(name), `${name} is stopped`);
     }
     assert.equal(stopped.test('read_file'), false, 'read_file is routed to its dedicated scoped gate');
@@ -1209,6 +1232,20 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     assert.equal(fs.readFileSync(path.join(history, 'antigravity-oauth-token'), 'utf8'), 'file-token-placeholder',
       'removing the private directory leaves the file-based token intact');
     void server;
+  });
+
+  if (official) test('remote hooks allow Lazy MCP only for servers injected into a new session', async (t) => {
+    const session = hookedSession(t, { FAKE_AGY_SCRIPT: 'hook-lazy-mcp' });
+    await openHooked(session, 'session/new', { mcpServers: [session.server('cindy_exec'), session.server('cindy_helper')] });
+    assert.deepEqual((await session.reply(2, 'prompt answer')).result, {
+      stopReason: 'end_turn',
+      decisions: [
+        ['pass'], ['pass'], ['pass'], ['pass'],
+        ['deny'], ['deny'], ['deny'], ['deny'], ['deny'], ['deny'], ['deny'], ['deny'],
+      ],
+    });
+    session.bridge.child.stdin.end();
+    assert.equal((await session.bridge.closed).code, 0);
   });
 
   if (official) test('remote-workspace mode blocks built-in schedule when cindy_scheduler is mounted', async (t) => {
