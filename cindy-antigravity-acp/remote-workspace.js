@@ -152,6 +152,8 @@ const FULL_TOOLS = Object.freeze([
 const SUBAGENT_TOOL = 'invoke_subagent';
 /** First agy version the hooks were checked against; an older agy runs under the restricted agent. */
 const HOOKS_MIN_VERSION = Object.freeze([1, 5, 19]);
+/** agy defaults ACP-supplied MCP servers to lazy loading from this version. */
+const LAZY_MCP_MIN_VERSION = Object.freeze([1, 5, 26]);
 /** The built-in subagent type that keeps the session's MCP servers (checked against agy 1.5.19). */
 const HOOKS_SUBAGENT_TYPE = 'self';
 const HOOK_NAME = 'cindy-remote-workspace';
@@ -1150,7 +1152,15 @@ function startRemoteWorkspace(agyPath, host) {
       }
       phase = 'opening';
       serverNames = servers.map((server) => server.name);
-      sessionRequest = { ...request, params: { ...withoutSystemPrompt(request.params), mcpServers: servers } };
+      const params = { ...withoutSystemPrompt(request.params), mcpServers: servers };
+      if (hooked && versionAtLeast(host.agyVersion, LAZY_MCP_MIN_VERSION)) {
+        // Direct tools do not need to read schema files on the engine host. The scoped hook
+        // still checks the server name if agy uses a lazy dispatcher.
+        const meta = isObject(params._meta) ? params._meta : {};
+        const antigravity = isObject(meta.antigravity) ? meta.antigravity : {};
+        params._meta = { ...meta, antigravity: { ...antigravity, eagerMcpServers: serverNames } };
+      }
+      sessionRequest = { ...request, params };
       const current = agent;
       current.on('error', (error) => {
         if (phase === 'failed') return;

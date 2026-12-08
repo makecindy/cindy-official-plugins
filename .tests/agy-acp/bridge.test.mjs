@@ -143,7 +143,7 @@ if (JSON.stringify(args) === REMOTE_ARGS || HOOKED) {
         send({ id: message.id, error: { code: -32603, message: 'agy could not start' } });
       } else if (message.method === 'initialize') {
         send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, authMethods: [] } });
-      } else if (message.method === 'session/new' || message.method === 'session/resume') {
+      } else if (message.method === 'session/new' || message.method === 'session/resume' || message.method === 'session/load') {
         record({ method: message.method, session: message.params });
         opened = { method: message.method, params: message.params };
         // Under the default agent (agy 1.5.19) a new session also names Cindy's tools \`mcp_<server>_<tool>\`.
@@ -1191,6 +1191,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     );
     assert.doesNotMatch(launch.hooks + launch.start, /task-secret|127\.0\.0\.1/);
     assert.equal('systemPrompt' in launch.session, false, 'agy never gets the field');
+    assert.equal('_meta' in launch.session, false, 'agy 1.5.19 already loads ACP MCP servers eagerly');
 
     const { matcher } = preToolUse[0];
     // RE2's (?s) has the same effect as JavaScript's s flag; the rest of the pattern is common syntax.
@@ -1247,6 +1248,59 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     session.bridge.child.stdin.end();
     assert.equal((await session.bridge.closed).code, 0);
   });
+
+  if (official) for (const method of ['session/new', 'session/resume', 'session/load']) {
+    test(`remote agy 1.5.26 loads only registered MCP servers eagerly on ${method}`, async (t) => {
+      const session = hookedSession(t, { FAKE_AGY_VERSION: '1.5.26' });
+      session.bridge.child.stdin.write(INITIALIZE);
+      await session.reply(0, 'initialize answer');
+      session.send({ jsonrpc: '2.0', id: 1, method, params: {
+        cwd: '/shadow/p',
+        ...(method === 'session/new' ? {} : { sessionId: 'sess-1' }),
+        mcpServers: ['cindy_exec', 'my-tools.v1', 'my.tools-v1', 'not a name'].map(session.server),
+        _meta: { trace: 'keep', antigravity: { mcpMaxOutputBytes: 4096, eagerMcpServers: ['unregistered'] } },
+      } });
+      await session.reply(1, 'session open answer');
+      const launch = JSON.parse(fs.readFileSync(session.launchFile, 'utf8'));
+      assert.deepEqual(launch.session.mcpServers.map(({ name }) => name), ['cindy_exec', 'my-tools.v1']);
+      assert.deepEqual(launch.session._meta, {
+        trace: 'keep',
+        antigravity: { mcpMaxOutputBytes: 4096, eagerMcpServers: ['cindy_exec', 'my-tools.v1'] },
+      });
+      const [{ matcher }] = JSON.parse(launch.hooks)['cindy-remote-workspace'].PreToolUse;
+      const stopped = new RegExp(matcher.slice(4), 's');
+      assert.equal(stopped.test('mcp_cindy_exec_Bash'), false);
+      assert.equal(stopped.test('mcp_my-tools_v1_lookup'), false);
+      const lazyGate = JSON.parse(launch.hooks)['cindy-remote-workspace'].PreToolUse[2];
+      for (const name of ['call_mcp_tool', 'list_resources', 'read_resource']) {
+        assert.equal(stopped.test(name), false, `${name} must reach the parameter gate`);
+        assert.ok(new RegExp(lazyGate.matcher).test(name));
+      }
+      for (const name of ['mcp_unregistered_lookup',
+        'run_command', 'write_to_file', 'some_tool_agy_adds_later']) {
+        assert.equal(stopped.test(name), true, `${name} is stopped`);
+      }
+      session.bridge.child.stdin.end();
+      assert.equal((await session.bridge.closed).code, 0);
+    });
+  }
+
+  if (official) test('remote agy 1.5.26 keeps the scoped Lazy MCP fallback after requesting eager loading', async (t) => {
+    const session = hookedSession(t, { FAKE_AGY_SCRIPT: 'hook-lazy-mcp', FAKE_AGY_VERSION: '1.5.26' });
+    await openHooked(session, 'session/new', { mcpServers: [session.server('cindy_exec'), session.server('cindy_helper')] });
+    const launch = JSON.parse(fs.readFileSync(session.launchFile, 'utf8'));
+    assert.deepEqual(launch.session._meta.antigravity.eagerMcpServers, ['cindy_exec', 'cindy_helper']);
+    assert.deepEqual((await session.reply(2, 'prompt answer')).result, {
+      stopReason: 'end_turn',
+      decisions: [
+        ['pass'], ['pass'], ['pass'], ['pass'],
+        ['deny'], ['deny'], ['deny'], ['deny'], ['deny'], ['deny'], ['deny'], ['deny'],
+      ],
+    });
+    session.bridge.child.stdin.end();
+    assert.equal((await session.bridge.closed).code, 0);
+  });
+
 
   if (official) test('remote-workspace mode blocks built-in schedule when cindy_scheduler is mounted', async (t) => {
     const remote = (await import(pathToFileURL(path.join(root, 'remote-workspace.js')).href)).default;
