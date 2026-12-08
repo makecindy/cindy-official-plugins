@@ -2,9 +2,9 @@
   "schemaVersion": 3,
   "id": "cindy-antigravity-acp",
   "name": "Antigravity",
-  "description": "Run Cindy tasks with the Google Antigravity CLI (agy) installed on this computer.",
+  "description": "Run Cindy tasks with the Google Antigravity CLI (agy) installed on this computer. Remote and shared tasks use the Cindy tools provided for the task.",
   "version": "0.7.2",
-  "releaseNotes": "On macOS, Windows and Linux (agy 1.5.19 or later), remote and shared tasks now run under Antigravity's default agent for both the default account and added Google accounts, including file-based and SSH sign-ins, avoiding the custom agent's fourfold Gemini quota rate. Hooks and a private Gemini directory keep Antigravity's own tools and host global MCP/plugins off. Older agy versions keep the restricted custom agent.",
+  "releaseNotes": "Restores Cindy MCP tools in remote and shared tasks on agy 1.5.26 and later by requesting eager loading for the task's registered servers. Remote tool isolation stays in effect.",
   "minCindyVersion": "0.1.148",
   "icon": "icon.png",
   "locales": {
