@@ -90,19 +90,6 @@
           },
           "pkce": true
         }
-      },
-      {
-        "key": "cindy_login",
-        "label": "Cindy 登录邮箱",
-        "source": "login-email",
-        "hint": "仅用于查询你所在的组织是否已提供飞书应用",
-        "inject": {
-          "header": "X-Cindy-Login-Email",
-          "format": "{value}",
-          "hosts": [
-            "feishu-hook.cindy.app"
-          ]
-        }
       }
     ]
   },

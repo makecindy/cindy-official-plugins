@@ -34,6 +34,7 @@
       orgActive: '正在使用组织「{name}」的飞书应用。应用凭证保存在服务端,本机不保存。',
       orgFallbackName: '当前组织',
       useOrg: '使用组织的飞书应用',
+      orgHint: '在组织里使用?请组织管理员在 Cindy 组织后台的「IM 机器人与飞书授权」里开启「飞书插件授权」,之后以该组织身份登录 Cindy 就能直接授权,不用填写凭证。',
       orgApplyFailed: '切换失败',
       orgApplied: '已切换为组织的飞书应用,请点「连接账号」',
       switchReconnect: '切换应用后,原来连接的账号需要重新授权。',
@@ -92,6 +93,7 @@
       orgActive: 'Using the Feishu app of "{name}". The app credentials stay on the server and are not stored on this device.',
       orgFallbackName: 'your organization',
       useOrg: 'Use the organization\'s Feishu app',
+      orgHint: 'Using Cindy with your organization? Ask an organization admin to turn on "Feishu plugin authorization" under "IM bots & Feishu auth" in the Cindy organization console. Then sign in to Cindy as that organization to authorize without entering credentials.',
       orgApplyFailed: 'Switch failed',
       orgApplied: 'Switched to the organization\'s Feishu app. Click "Connect account"',
       switchReconnect: 'After switching apps, previously connected accounts must be reauthorized.',
@@ -331,6 +333,8 @@
   var clientConfigured = false;
   var lastEntry = null;
   var orgs = [];
+  // Set once discovery has answered, so the hint for organizations does not flash while it is still running.
+  var orgsResolved = false;
   var pref = { authMode: '', orgHandle: '', orgName: '' };
 
   async function readPref() {
@@ -362,6 +366,8 @@
     var usingOrg = clientConfigured && pref.authMode === 'org' && !!pref.orgHandle;
     var showOrg = orgs.length > 0 || usingOrg;
     $('org-panel').hidden = !showOrg;
+    var orgHint = $('org-hint');
+    if (orgHint) orgHint.hidden = showOrg || !orgsResolved;
     if (showOrg) {
       var select = $('org-select');
       select.textContent = '';
@@ -629,6 +635,7 @@
     await readPref();
     await load();
     orgs = await discoverOrgs();
+    orgsResolved = true;
     // First run with an organization app available: select it so the user only has to click "Connect account".
     if (orgs.length > 0 && !clientConfigured && !pref.authMode && await applyOrg(true)) {
       await load();

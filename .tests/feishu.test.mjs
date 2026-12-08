@@ -34,13 +34,15 @@ test('authorization is relayed by the Cindy server and ships no app credentials'
   assert.deepEqual(secret.inject.hosts, ['open.feishu.cn'], 'Feishu tokens go to Feishu only, never to the relay');
 });
 
-test('organization discovery sends only the login email, and only to the relay', () => {
-  const login = manifest.network.secrets.find((item) => item.key === 'cindy_login');
-  assert.equal(login.source, 'login-email');
-  assert.deepEqual(login.inject, { header: 'X-Cindy-Login-Email', format: '{value}', hosts: [HOOK] });
-  assert.equal(manifest.network.secrets.length, 2);
+test('organization discovery sends only the organization id from the host context, and only to the relay', () => {
+  // No identity secret is declared: the plugin never asks for the sign-in email.
+  assert.deepEqual(manifest.network.secrets.map((item) => item.key), ['feishu_account']);
+  assert.ok(!JSON.stringify(manifest).includes('login-email'));
   const main = read('main.js');
   assert.ok(main.includes(`var ORG_DISCOVER_URL = 'https://${HOOK}/feishu/plugin/discover';`));
+  assert.ok(main.includes("cindy.request({ kind: 'app-context' })"));
+  assert.ok(main.includes("headers: { 'X-Cindy-Org-Id': orgId }"));
+  assert.ok(!/login-?email/i.test(main), 'the runtime must not reference the sign-in email');
   assert.match(main, /m\.type === 'org-discover'/);
   assert.match(main, /type: 'org-discover-result'/);
 });

@@ -7820,15 +7820,30 @@ var DOC_READ_INLINE_OPS = { read_by_url: 1, search_and_read: 1, docx_read: 1, wi
 var DOC_READ_INLINE_MAX_CHARS = 400 * 1000;
 
 /* ── 组织飞书应用发现 ──
- * 主机把当前 Cindy 登录邮箱注入请求头(login-email 凭证;本插件不读取也不保存邮箱),
- * 服务端只回公开的组织标识;App ID / App Secret 始终留在服务端。未登录、无组织
- * 或服务不可用一律视为"没有组织应用",设置页回落到自填凭证。 */
+ * 以组织身份登录 Cindy 时,宿主上下文带当前组织的不透明标识(organization.id);本插件只把它
+ * 放进请求头去问服务端"这个组织有没有提供飞书应用",不读取也不发送邮箱、姓名等个人信息。
+ * 服务端只回公开的组织句柄;App ID / App Secret 始终留在服务端。个人身份、未登录、旧版宿主
+ * (没有该字段)或服务不可用一律视为"没有组织应用",设置页回落到自填凭证。 */
 var ORG_DISCOVER_URL = 'https://feishu-hook.cindy.app/feishu/plugin/discover';
 var ORG_HANDLE_RE = /^org_[A-Za-z0-9_-]{16,64}$/;
+var ORG_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+async function currentOrganizationId() {
+  try {
+    if (typeof cindy.request !== 'function') return '';
+    var r = await cindy.request({ kind: 'app-context' });
+    var id = r && r.ok && r.context && r.context.organization && r.context.organization.id;
+    return typeof id === 'string' && ORG_ID_RE.test(id) ? id : '';
+  } catch (e) {
+    return '';
+  }
+}
 
 async function discoverOrgApps() {
   try {
-    var r = await cindy.fetch({ url: ORG_DISCOVER_URL, method: 'GET', headers: {}, timeoutMs: 8000 });
+    var orgId = await currentOrganizationId();
+    if (!orgId) return [];
+    var r = await cindy.fetch({ url: ORG_DISCOVER_URL, method: 'GET', headers: { 'X-Cindy-Org-Id': orgId }, timeoutMs: 8000 });
     if (!r || !r.ok || r.status !== 200 || !r.body) return [];
     var d = JSON.parse(r.body);
     var list = d && Array.isArray(d.orgs) ? d.orgs : [];
