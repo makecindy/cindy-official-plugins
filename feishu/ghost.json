@@ -31,7 +31,7 @@
         "oauth": {
           "authorizeUrl": "https://accounts.feishu.cn/open-apis/authen/v1/authorize",
           "tokenUrl": "https://open.feishu.cn/open-apis/authen/v2/oauth/token",
-          "redirectPort": 53694,
+          "redirectPort": 53684,
           "scopes": [
             "offline_access",
             "docx:document",

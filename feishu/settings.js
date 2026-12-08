@@ -20,7 +20,7 @@
 
   var bc = new BroadcastChannel('feishu');
 
-  var REDIRECT_URI = 'http://127.0.0.1:53694/callback';
+  var REDIRECT_URI = 'http://127.0.0.1:53684/callback';
   var MESSAGES = {
     'zh-CN': {
       title: '飞书账号',
@@ -69,7 +69,7 @@
       NETWORK: '网络失败,请稍后重试',
       ACCOUNT_LIMIT: '账号数量已达上限(8 个)',
       VAULT_WRITE_FAILED: '本机加密存储不可用,保存失败',
-      LISTEN_FAILED: '本机 53694 端口被占用且无法自动释放,请手动关闭占用它的程序后重试',
+      LISTEN_FAILED: '本机 53684 端口被占用且无法自动释放,请手动关闭占用它的程序后重试',
       INVALID_CONFIG: '授权配置不合法,请更新插件后重试'
     },
     en: {
@@ -119,7 +119,7 @@
       NETWORK: 'Network error; try again later',
       ACCOUNT_LIMIT: 'Account limit reached (8)',
       VAULT_WRITE_FAILED: 'Local encrypted storage is unavailable; saving failed',
-      LISTEN_FAILED: 'Local port 53694 is in use and could not be released; close the program using it and try again',
+      LISTEN_FAILED: 'Local port 53684 is in use and could not be released; close the program using it and try again',
       INVALID_CONFIG: 'Invalid authorization configuration; update the plugin and try again'
     }
   };

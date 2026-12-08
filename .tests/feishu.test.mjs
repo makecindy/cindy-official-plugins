@@ -16,7 +16,7 @@ test('authorization uses a user-supplied Feishu app, never a bundled or brokered
   assert.equal(secret.oauth.tokenBroker, undefined, 'public releases are not eligible for the token broker');
   assert.equal(secret.oauth.clientId, undefined, 'no built-in App ID');
   assert.equal(secret.oauth.clientSecret, undefined, 'no built-in App Secret');
-  assert.equal(secret.oauth.redirectPort, 53694);
+  assert.equal(secret.oauth.redirectPort, 53684);
   assert.ok(secret.oauth.scopes.includes('offline_access'), 'refresh tokens require offline_access');
   assert.equal(manifest.settingsHtml, 'settings.html');
   for (const url of [secret.oauth.authorizeUrl, secret.oauth.tokenUrl, secret.oauth.identity.url]) {
