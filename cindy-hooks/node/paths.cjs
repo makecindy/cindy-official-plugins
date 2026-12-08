@@ -36,26 +36,24 @@ function context(options = {}) {
   const env = options.env ?? process.env;
   if (!['darwin', 'linux', 'win32'].includes(platform)) throw problem('UNSUPPORTED_PLATFORM');
   const windows = platform === 'win32';
-  const home = options.home ?? (windows ? env.USERPROFILE : env.HOME) ?? os.homedir();
+  const home = options.home ?? os.homedir();
   return { platform, env, home, paths: windows ? path.win32 : path.posix };
 }
 
-function appDirectory(state, { platform, env, home, paths }) {
+function stateDirectory({ platform, env, home, paths }) {
   if (platform === 'win32') {
-    const root = state ? env.LOCALAPPDATA : env.APPDATA;
-    const fallback = paths.join(home, 'AppData', state ? 'Local' : 'Roaming');
-    return paths.join(absolute(root || fallback, platform), 'Cindy-Hooks');
+    const root = env.LOCALAPPDATA || paths.join(home, 'AppData', 'Local');
+    return paths.join(absolute(root, platform), 'Cindy-Hooks');
   }
   if (platform === 'darwin') return paths.join(absolute(home, platform), 'Library', 'Application Support', 'Cindy-Hooks');
-  const xdg = state ? env.XDG_STATE_HOME : env.XDG_CONFIG_HOME;
-  const base = xdg && paths.isAbsolute(xdg) ? xdg : paths.join(home, state ? '.local/state' : '.config');
+  const xdg = env.XDG_STATE_HOME;
+  const base = xdg && paths.isAbsolute(xdg) ? xdg : paths.join(home, '.local', 'state');
   return paths.join(absolute(base, platform), 'cindy-hooks');
 }
 
 function resolveConfigPath(input, options) {
-  const ctx = context(options);
-  const { platform, paths, env, home } = ctx;
-  if (input == null || input === '') return paths.join(appDirectory(false, ctx), 'hooks.json');
+  const { platform, paths, env, home } = context(options);
+  if (input == null || input === '') return paths.join(absolute(home, platform), '.cindy-hooks', 'hooks.json');
   if (typeof input !== 'string' || input.length > 32767) throw problem('INVALID_PATH');
   const variables = platform === 'win32' ? /%([A-Za-z_][A-Za-z0-9_()]*)%/g : /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g;
   const expanded = input.replace(variables, (_, first, second) => {
@@ -217,7 +215,7 @@ async function localDirectory(dir) {
 }
 
 async function stateFilename(builtin, options) {
-  const dir = await localDirectory(appDirectory(true, context(options)));
+  const dir = await localDirectory(stateDirectory(context(options)));
   const file = path.join(dir, builtin ? 'state.json' : 'receiver-state.json');
   try {
     if (!(await fs.lstat(file)).isFile()) throw problem('LOCAL_PATH_REQUIRED');

@@ -10,9 +10,8 @@
 
 | 桌面系统 | 默认配置文件 |
 | --- | --- |
-| Windows | `%APPDATA%\Cindy-Hooks\hooks.json` |
-| macOS | `~/Library/Application Support/Cindy-Hooks/hooks.json` |
-| Linux | `$XDG_CONFIG_HOME/cindy-hooks/hooks.json` 或 `~/.config/cindy-hooks/hooks.json` |
+| Windows | `%USERPROFILE%\.cindy-hooks\hooks.json` |
+| macOS / Linux | `~/.cindy-hooks/hooks.json` |
 
 ## 记录一条事件
 

@@ -35,6 +35,19 @@ test('the panel follows host language changes without losing unsaved paths or hi
     vm.runInContext(fs.readFileSync(path.join(root, src[1]), 'utf8'), env);
   }
   await settle();
+  for (const [platform, defaultPath, customPath] of [
+    ['win32', 'C:\\Users\\Alan\\.cindy-hooks\\hooks.json', 'D:\\Hooks\\hooks.json'],
+    ['darwin', '/Users/alan/.cindy-hooks/hooks.json', '/Users/alan/My Hooks/hooks.json'],
+    ['linux', '/home/alan/.cindy-hooks/hooks.json', '/home/alan/My Hooks/hooks.json'],
+  ]) {
+    dispatch({ type: 'view', configPath: customPath, fileStatus: {
+      ok: true, platform, source: 'custom', configPath: customPath, defaultPath,
+    } });
+    assert.equal(nodes.get('path').placeholder, defaultPath);
+    assert.ok(nodes.get('path-hint').textContent.includes(defaultPath));
+    assert.equal(nodes.get('path').value, customPath);
+    assert.equal(nodes.get('resolved-path').textContent, customPath);
+  }
   dispatch({ type: 'view', configPath: '', fileStatus: { ok: false, readable: true, code: 'INVALID_JSON' },
     observed: 3, droppedObservations: 0, hostMissed: 2, lastEventName: 'did-turn-start',
     deliveryMessage: { key: 'snapshotFailed', values: { reason: 'HOOK_TIMEOUT' } } });

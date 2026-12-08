@@ -112,7 +112,7 @@ async function deliverPacket(configPath, packet, outcome) {
     return result;
   }
   if (packet.kind === 'observation') return dispatch(packet);
-  // The OS default can acquire an external hooks.json between notifications.
+  // A hooks.json may appear at the default path between notifications.
   // Journal it even while the bundled receiver is the only subscriber.
   const resolved = fileStatus?.configPath || configPath;
   const key = 'v1-foreground:' + (fileStatus?.platform === 'win32' ? resolved.toLowerCase() : resolved);

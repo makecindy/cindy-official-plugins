@@ -10,12 +10,13 @@ const win = { platform: 'win32', home: 'C:\\Users\\A', env: { APPDATA: 'D:\\漫�
 const mac = { platform: 'darwin', home: '/Users/A', env: {} };
 const linux = { platform: 'linux', home: '/home/a', env: { XDG_CONFIG_HOME: '/srv/config' } };
 
-test('OS defaults and HOME fallback use the actual execution platform', () => {
-  assert.equal(resolveConfigPath('', win), 'D:\\漫游 配置\\Cindy-Hooks\\hooks.json');
-  assert.equal(resolveConfigPath(null, { ...win, env: {} }), 'C:\\Users\\A\\AppData\\Roaming\\Cindy-Hooks\\hooks.json');
-  assert.equal(resolveConfigPath('', mac), '/Users/A/Library/Application Support/Cindy-Hooks/hooks.json');
-  assert.equal(resolveConfigPath('', linux), '/srv/config/cindy-hooks/hooks.json');
-  assert.equal(resolveConfigPath('', { ...linux, env: { XDG_CONFIG_HOME: './relative' } }), '/home/a/.config/cindy-hooks/hooks.json');
+test('all desktop platforms use .cindy-hooks in the user home for their default registration', () => {
+  assert.equal(resolveConfigPath(''), path.join(os.homedir(), '.cindy-hooks', 'hooks.json'));
+  assert.equal(resolveConfigPath('', win), 'C:\\Users\\A\\.cindy-hooks\\hooks.json');
+  assert.equal(resolveConfigPath(null, { ...win, env: {} }), 'C:\\Users\\A\\.cindy-hooks\\hooks.json');
+  assert.equal(resolveConfigPath(undefined, mac), '/Users/A/.cindy-hooks/hooks.json');
+  assert.equal(resolveConfigPath('', linux), '/home/a/.cindy-hooks/hooks.json');
+  assert.equal(resolveConfigPath('', { ...linux, env: {} }), '/home/a/.cindy-hooks/hooks.json');
 });
 
 test('custom paths expand available variables and home without invoking a shell', () => {
@@ -38,7 +39,7 @@ test('relative paths, missing environment, UNC paths and wrong filenames are rep
 async function fixture(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy paths '));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
-  const options = {home: dir, env: { APPDATA: dir, LOCALAPPDATA: dir, XDG_CONFIG_HOME: dir, XDG_STATE_HOME: dir }};
+  const options = {home: dir, env: { LOCALAPPDATA: dir, XDG_STATE_HOME: dir }};
   return { dir, options, file: resolveConfigPath('', options) };
 }
 
@@ -128,10 +129,11 @@ for (const platform of ['darwin', 'linux']) {
     });
     const mod = { exports: {} };
     vm.runInNewContext(source, {
-      module: mod, __dirname: '/package/node', process: {platform, env: {HOME: '/home/guest'}},
+      module: mod, __dirname: '/package/node', process: {platform, env: {}},
       require(name) {
         if (name === 'node:fs/promises') return mockFs;
         if (name === 'node:path') return path.posix;
+        if (name === 'node:os') return {homedir: () => '/home/guest'};
         if (name === 'node:child_process') return {execFile: mount};
         return require(name);
       },

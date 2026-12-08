@@ -10,9 +10,8 @@ To run your own commands, enter the path to a local `hooks.json` or choose its c
 
 | Desktop | Default configuration file |
 | --- | --- |
-| Windows | `%APPDATA%\Cindy-Hooks\hooks.json` |
-| macOS | `~/Library/Application Support/Cindy-Hooks/hooks.json` |
-| Linux | `$XDG_CONFIG_HOME/cindy-hooks/hooks.json` or `~/.config/cindy-hooks/hooks.json` |
+| Windows | `%USERPROFILE%\.cindy-hooks\hooks.json` |
+| macOS / Linux | `~/.cindy-hooks/hooks.json` |
 
 ## Log an event
 

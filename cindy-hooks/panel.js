@@ -32,7 +32,6 @@ async function refreshLanguage() {
   language = HookPanelI18n.locale(context);
   document.documentElement.lang = language;
   for (const node of document.querySelectorAll('[data-i18n]')) node.textContent = t(node.dataset.i18n);
-  pathInput.placeholder = t('pathPlaceholder');
   if (lastView) render(lastView);
   feedback(feedbackKey);
 }
@@ -77,9 +76,8 @@ function render(view) {
       file.source === 'custom' ? t('custom') : t('unknownSource'));
     text('file-health', builtin ? t('builtinStatus') :
       file.ok ? t('fileOK') : file.readable ? t('readableError', { detail: reason(file.code) }) : reason(file.code));
-    const sample = file.platform === 'win32' ? '%APPDATA%\\Cindy-Hooks\\hooks.json' : '~/my-hooks/hooks.json';
-    text('path-hint', t('pathHint', { sample }));
-    if (file.defaultPath) pathInput.placeholder = file.defaultPath;
+    pathInput.placeholder = file.defaultPath || '~/.cindy-hooks/hooks.json';
+    text('path-hint', t('pathHint', { defaultPath: pathInput.placeholder }));
   }
   if (!dirtySettings) {
     pathInput.value = view.configPath || '';

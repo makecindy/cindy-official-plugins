@@ -27,8 +27,8 @@
       <h2 id="settings-heading" data-i18n="settings">Local hook settings</h2>
       <form id="settings">
         <label for="path" data-i18n="pathLabel">Custom hooks.json path</label>
-        <input id="path" name="path" type="text" autocomplete="off" spellcheck="false" placeholder="Leave blank to use the system default" aria-describedby="path-hint" disabled>
-        <p class="hint" id="path-hint" data-i18n="pathIntro">Enter a local path or choose the folder containing hooks.json.</p>
+        <input id="path" name="path" type="text" autocomplete="off" spellcheck="false" placeholder="~/.cindy-hooks/hooks.json" aria-describedby="path-hint" disabled>
+        <p class="hint" id="path-hint" data-i18n="pathIntro">Leave blank to use the path shown. To use another hooks.json, enter its path or choose its folder.</p>
         <button type="button" id="browse" disabled data-i18n="browse">Choose folder…</button>
         <dl aria-live="polite">
           <dt data-i18n="location">Configuration path</dt><dd id="resolved-path" data-i18n="reading">Waiting to read the file</dd>

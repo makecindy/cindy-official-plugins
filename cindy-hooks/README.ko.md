@@ -10,9 +10,8 @@
 
 | 운영 체제 | 기본 설정 파일 |
 | --- | --- |
-| Windows | `%APPDATA%\Cindy-Hooks\hooks.json` |
-| macOS | `~/Library/Application Support/Cindy-Hooks/hooks.json` |
-| Linux | `$XDG_CONFIG_HOME/cindy-hooks/hooks.json` 또는 `~/.config/cindy-hooks/hooks.json` |
+| Windows | `%USERPROFILE%\.cindy-hooks\hooks.json` |
+| macOS / Linux | `~/.cindy-hooks/hooks.json` |
 
 ## 이벤트 기록하기
 

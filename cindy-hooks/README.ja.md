@@ -10,9 +10,8 @@
 
 | OS | 既定の設定ファイル |
 | --- | --- |
-| Windows | `%APPDATA%\Cindy-Hooks\hooks.json` |
-| macOS | `~/Library/Application Support/Cindy-Hooks/hooks.json` |
-| Linux | `$XDG_CONFIG_HOME/cindy-hooks/hooks.json` または `~/.config/cindy-hooks/hooks.json` |
+| Windows | `%USERPROFILE%\.cindy-hooks\hooks.json` |
+| macOS / Linux | `~/.cindy-hooks/hooks.json` |
 
 ## イベントをログに記録する
 
