@@ -176,11 +176,8 @@ test('所有动态工具共用 120 秒请求窗口并保留独立进度 token', 
 
 test('Runtime 转发远端进度以续期长请求，不生成假心跳', async () => {
   const sent = [];
-  const timeout = vendorMakerSource.match(/MAKER_TOOL_CALL_TIMEOUT_MS = ([^;]+);/);
-  assert.ok(timeout);
   const context = createContext({});
-  new Script('var MAKER_TOOL_CALL_TIMEOUT_MS = ' + timeout[1] + ';\n'
-    + makerBundleFunction('createRemoteProxyProgressHandler') + '\n'
+  new Script(makerBundleFunction('createRemoteProxyProgressHandler') + '\n'
     + makerBundleFunction('createRemoteProxyCallToolOptions')).runInContext(context);
   const extra = { sendNotification: async (value) => { sent.push(value); } };
   const options = context.createRemoteProxyCallToolOptions('request-a', extra);
@@ -659,7 +656,7 @@ test('account commands retain their existing output limit', async () => {
 test('manifest、手动安装策略和官方 Runtime 版本保持一致', () => {
   assert.equal(manifest.id, 'taptap-maker');
   assert.equal(manifest.author, 'Cindy');
-  assert.equal(manifest.version, '2.1.32');
+  assert.equal(manifest.version, '2.1.33');
   assert.equal(manifest.minCindyVersion, '0.1.64');
   assert.match(
     manifest.tools.find((tool) => tool.name === 'maker_build').description,
@@ -706,7 +703,7 @@ test('manifest、手动安装策略和官方 Runtime 版本保持一致', () => 
   assert.match(consoleTool.description, /不自动构建、提交或安装游戏运行环境/);
   assert.deepEqual(provisioning.ghosts['taptap-maker'], { audience: { emails: [] } });
   assert.equal(vendorPackage.name, '@taptap/maker');
-  assert.equal(vendorPackage.version, '0.0.42');
+  assert.equal(vendorPackage.version, '0.0.43');
   assert.match(makerMcpSource, /TAPTAP_MAKER_DISTRIBUTION = 'cindy_plugin'/);
   assert.match(makerChildSource, /TAPTAP_MAKER_DISTRIBUTION = 'cindy_plugin'/);
   const statusTool = manifest.tools.find((tool) => tool.name === 'maker_status');
@@ -798,13 +795,10 @@ test('maker_validate refuses readonly sessions before spawning a worker', async 
 });
 
 test('官方 Runtime 保留远端错误结果的 executed 执行态', () => {
-  const functionSource = vendorMakerSource.match(
-    /function normalizeRemoteProxyExecutionState\([^)]*\) \{[\s\S]*?\n\}/,
-  );
-  assert.ok(functionSource, 'Runtime must define normalizeRemoteProxyExecutionState');
+  const functionSource = makerBundleFunction('normalizeRemoteProxyExecutionState');
   const context = createContext({ normalized: null });
   new Script(
-    `${functionSource[0]}; normalized = normalizeRemoteProxyExecutionState('executed');`,
+    `${functionSource}; normalized = normalizeRemoteProxyExecutionState('executed');`,
   ).runInContext(context);
   assert.equal(context.normalized, 'executed');
 });
@@ -812,11 +806,7 @@ test('官方 Runtime 保留远端错误结果的 executed 执行态', () => {
 test('Runtime 错误包装保留执行三态并禁止自动重试', () => {
   const names = ['normalizeRemoteProxyExecutionState', 'getRemoteProxyExecutionState',
     'isTextContent', 'parseJsonObject', 'addRemoteProxyErrorExecutionState'];
-  const functions = names.map((name) => {
-    const match = vendorMakerSource.match(new RegExp('function ' + name + '\\([^]*?\n\\}'));
-    assert.ok(match, name);
-    return match[0];
-  });
+  const functions = names.map(makerBundleFunction);
   const context = createContext({ isRecord2: (value) => value !== null && typeof value === 'object' });
   new Script(functions.join('\n')).runInContext(context);
   for (const state of ['not_executed', 'executed', 'unknown']) {
@@ -845,11 +835,7 @@ test('Runtime 错误包装保留执行三态并禁止自动重试', () => {
 test('Runtime MAC 失效只重试明确未执行的请求一次', async () => {
   const names = ['callRemoteProxyTool', 'normalizeRemoteProxyExecutionState',
     'getRemoteProxyExecutionState', 'isTextContent', 'parseJsonObject', 'remoteProxyFailureState'];
-  const source = names.map((name) => {
-    const match = vendorMakerSource.match(new RegExp('(?:async )?function ' + name + '\\([^]*?\n\\}'));
-    assert.ok(match, name);
-    return match[0];
-  }).join('\n');
+  const source = names.map(makerBundleFunction).join('\n');
   class RemoteProxyToolCallError extends Error {
     constructor(name, state, error) {
       super(error.message);
@@ -893,8 +879,7 @@ test('Runtime MAC 失效只重试明确未执行的请求一次', async () => {
 });
 
 test('Runtime 账号检查仅在明确 BLACKLISTED 时阻止访问', async () => {
-  const match = vendorMakerSource.match(/async function resolveMakerMcpAccessState\([^]*?\n\}/);
-  assert.ok(match);
+  const source = makerBundleFunction('resolveMakerMcpAccessState');
   for (const code of [undefined, 'BLACKLISTED', 'UNAUTHORIZED', 'NETWORK_ERROR']) {
     const context = createContext({
       MAKER_MCP_BLACKLISTED_MESSAGE: 'Maker account restricted',
@@ -902,7 +887,7 @@ test('Runtime 账号检查仅在明确 BLACKLISTED 时阻止访问', async () =>
         if (code) throw Object.assign(new Error('example failure'), { responseCode: code });
       },
     });
-    new Script(match[0]).runInContext(context);
+    new Script(source).runInContext(context);
     const result = await context.resolveMakerMcpAccessState('prod');
     assert.equal(result.blocked, code === 'BLACKLISTED');
     if (result.blocked) assert.equal(result.message, 'Maker account restricted');
@@ -930,20 +915,21 @@ test('Runtime user-skills pull 拒绝写入根路径中的符号链接', () => {
 
 test('Runtime BLACKLISTED 列表短路和调用拦截均将未执行状态传给插件最终结果', async () => {
   function blockedBranch(schema, endMarker) {
-    const start = vendorMakerSource.indexOf('server.setRequestHandler(' + schema);
+    const server = makerBundleFunction('startMakerMcpServer');
+    const start = server.indexOf('server.setRequestHandler(' + schema);
     assert.ok(start >= 0);
-    const blockStart = vendorMakerSource.indexOf('    if (accessState.blocked)', start);
-    const blockEnd = vendorMakerSource.indexOf(endMarker, blockStart);
-    assert.ok(blockEnd > blockStart);
+    const blockStart = server.indexOf('if(accessState.blocked)', start);
+    const blockEnd = server.indexOf(endMarker, blockStart);
+    assert.ok(blockStart > start && blockEnd > blockStart);
     const context = createContext({
       tools: [{ name: 'maker_status_lite' }],
       accessState: { blocked: true, message: 'Maker account restricted' },
     });
-    return new Script('(function () {' + vendorMakerSource.slice(blockStart, blockEnd) + '})()')
+    return new Script('(function () {' + server.slice(blockStart, blockEnd) + '})()')
       .runInContext(context);
   }
-  const blockedList = blockedBranch('ListToolsRequestSchema', '    const contextPromise');
-  const blockedCall = blockedBranch('CallToolRequestSchema', '    const startedAt');
+  const blockedList = blockedBranch('ListToolsRequestSchema', 'let contextPromise');
+  const blockedCall = blockedBranch('CallToolRequestSchema', 'let startedAt');
   for (const name of ['create_video_task', 'confirm_character_voice']) {
     for (const listBlocked of [true, false]) {
       let restored = false;
@@ -979,14 +965,12 @@ test('Runtime BLACKLISTED 列表短路和调用拦截均将未执行状态传给
 });
 
 test('Runtime 落后时快进，覆盖冲突、非 main 或远端未知在提交前停止', async () => {
-  const match = vendorMakerSource.match(/async function pushMakerProject\([^]*?\n\}/);
-  assert.ok(match);
-  const failureMatch = vendorMakerSource.match(/function getBlockingRemoteSyncFailure\([^]*?\n\}/);
-  assert.ok(failureMatch);
+  const pushSource = makerBundleFunction('pushMakerProject');
+  const failureSource = makerBundleFunction('getBlockingRemoteSyncFailure');
   for (const status of ['needs_pull', 'conflict', 'branch_not_allowed', 'remote_unavailable']) {
     const calls = [];
     const context = createContext({
-      [match[0].match(/const requestedCwd = (path\d*)\.resolve/)[1]]: { resolve: (value) => value },
+      [pushSource.match(/requestedCwds*=s*(path\d*)\.resolve/)[1]]: { resolve: (value) => value },
       ensureGitAvailable() {},
       resolveUsableMakerGitWorkspace: (cwd) => ({ projectRoot: cwd }),
       loadProjectConfig: () => ({ project_id: 'example-project' }),
@@ -1005,7 +989,7 @@ test('Runtime 落后时快进，覆盖冲突、非 main 或远端未知在提交
       currentBranch: async () => 'main',
       readUnpushedCommitState: async () => ({ hasUnpushedCommits: false }),
     });
-    new Script(match[0] + '\n' + failureMatch[0]).runInContext(context);
+    new Script(pushSource + '\n' + failureSource).runInContext(context);
     const result = await context.pushMakerProject({ cwd: '/example-project' });
     assert.equal(result.committed, false);
     assert.equal(result.pushed, false);
@@ -1070,14 +1054,13 @@ test('设置页跟随宿主四语言并以英文回退', () => {
 });
 
 test('Cindy 控制台不会复用同版本的独立 Runtime 或其他插件入口', () => {
-  const match = vendorMakerSource.match(/function createConsoleLauncherIdentity\([^]*?\n\}/);
-  assert.ok(match);
+  const source = makerBundleFunction('createConsoleLauncherIdentity');
   const environment = {};
   const context = createContext({
-    [match[0].match(/return (createHash\d*)\(/)[1]]: createHash,
+    [source.match(/return (createHash\d*)\(/)[1]]: createHash,
     CONSOLE_PROTOCOL_VERSION: 3, process: { env: environment },
   });
-  new Script(match[0]).runInContext(context);
+  new Script(source).runInContext(context);
   const identity = (entry) => context.createConsoleLauncherIdentity('0.0.39', { entry, mtimeMs: 1 });
   const standalone = identity('/example/standalone/maker.js');
   environment.TAPTAP_MAKER_DISTRIBUTION = 'cindy_plugin';
@@ -1089,11 +1072,7 @@ test('Cindy 控制台不会复用同版本的独立 Runtime 或其他插件入�
 test('Cindy 识图固定 Server，服务不可用时报错且独立 Maker 不恢复已移除的回退', async () => {
   const names = ['emptyModelSettings', 'readModelSettings', 'configuredUiVisionModels',
     'resolvedUiVisionModels', 'resolvedModelSettingsForDisplay'];
-  const source = names.map((name) => {
-    const match = vendorMakerSource.match(new RegExp('(?:async )?function ' + name + '\\([^]*?\n\\}'));
-    assert.ok(match, name);
-    return match[0];
-  }).join('\n');
+  const source = names.map(makerBundleFunction).join('\n');
   const environment = { TAPTAP_MAKER_DISTRIBUTION: 'cindy_plugin' };
   let available = true;
   const context = createContext({
@@ -3067,8 +3046,7 @@ test('只在 Maker CLI 最终 JSON 到达后判定完成', () => {
 });
 
 test('新版 Runtime transport 能回收 Cindy 代理子进程', async () => {
-  const match = vendorMakerSource.match(/HiddenStdioClientTransport = class \{[^]*?\n    \};/);
-  assert.ok(match);
+  const source = makerBundleDeclaration(/HiddenStdioClientTransport\s*=\s*class\b/);
   const handle = fakeChildHandle();
   let kills = 0;
   handle.kill = () => {
@@ -3085,7 +3063,7 @@ test('新版 Runtime transport 能回收 Cindy 代理子进程', async () => {
     spawn: () => child, process: { platform: 'win32' },
     setTimeout: (callback) => setTimeout(callback, 5), clearTimeout,
   });
-  new Script(match[0]).runInContext(context);
+  new Script(source).runInContext(context);
   const transport = new context.HiddenStdioClientTransport({ command: 'node', stderr: 'pipe' });
   await transport.start();
   await transport.close();
@@ -3096,9 +3074,7 @@ test('新版 Runtime transport 能回收 Cindy 代理子进程', async () => {
 });
 
 test('Runtime PAT 保存从宿主虚拟 stdin 读取完整输入，不访问系统 fd 0', async (t) => {
-  const source = vendorMakerSource.match(/async function runPatSet\([^]*?\nasync function runMcpInstall/);
-  assert.ok(source);
-  const functions = source[0].slice(0, -'async function runMcpInstall'.length);
+  const functions = ['runPatSet', 'resolvePatSet'].map(makerBundleFunction).join('\n');
   const fixture = 'example-test-pat-凭证';
   for (const option of ['pat_stdin', 'pat_from_stdin']) {
     await t.test(option, async () => {
@@ -3176,11 +3152,30 @@ test('deferred child 会保留宿主答复前写入 stdin 的 PAT 字节', async
   assert.equal(Buffer.concat(received).toString('utf8'), 'pat-secret\n');
 });
 
+function makerBundleDeclaration(pattern) {
+  const match = pattern.exec(vendorMakerSource);
+  assert.ok(match, String(pattern));
+  const start = match.index;
+  // V8 locates the complete declaration without depending on bundle indentation.
+  const candidates = /}(?=[,;)}\n]|(?:async )?function |var |let |const |class |import |export )/g;
+  const limit = Math.min(vendorMakerSource.length, start + 250_000);
+  const text = vendorMakerSource.slice(start, limit);
+  candidates.lastIndex = match[0].length;
+  let end;
+  while ((end = candidates.exec(text))) {
+    const declaration = text.slice(0, end.index + 1);
+    try {
+      new Script(declaration);
+      return declaration;
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+  }
+  assert.fail('Missing complete declaration: ' + pattern);
+}
+
 function makerBundleFunction(name) {
-  const start = vendorMakerSource.search(new RegExp('(?:async )?function ' + name + '[(]'));
-  assert.ok(start >= 0, name);
-  const end = vendorMakerSource.indexOf(String.fromCharCode(10) + '}', start) + 2;
-  return vendorMakerSource.slice(start, end);
+  return makerBundleDeclaration(new RegExp('(?:async )?function ' + name + '[(]'));
 }
 
 test('Runtime 分叉先提交再合并，合并冲突保留提交且不推送', async () => {
@@ -3188,7 +3183,7 @@ test('Runtime 分叉先提交再合并，合并冲突保留提交且不推送', 
     const calls = [];
     const pushSource = makerBundleFunction('pushMakerProject');
     const context = createContext({
-      [pushSource.match(/const requestedCwd = (path\d*)[.]resolve/)[1]]: { resolve: value => value },
+      [pushSource.match(/requestedCwd\s*=\s*(path\d*)[.]resolve/)[1]]: { resolve: value => value },
       ensureGitAvailable() {},
       resolveUsableMakerGitWorkspace: cwd => ({ projectRoot: cwd }),
       loadProjectConfig: () => ({ project_id: 'example-project' }),
@@ -3280,7 +3275,7 @@ test('云端修复提交未知态贯通 Runtime 和插件，复查失败不重�
 });
 
 test('新旧云端工作区阻塞消息均进入同一 Runtime 恢复流程', () => {
-  const pattern = vendorMakerSource.match(/CLOUD_WORKSPACE_BLOCKED_PATTERN = ([^\n]+);/)[1];
+  const pattern = vendorMakerSource.match(/CLOUD_WORKSPACE_BLOCKED_PATTERN\s*=\s*(\/[^\n]+?\/i)[,;]/)[1];
   const context = createContext({ getMakerGitRetryDecision: () => ({ retry: false }) });
   new Script('var CLOUD_WORKSPACE_BLOCKED_PATTERN = ' + pattern + ';\n'
     + makerBundleFunction('isCloudWorkspaceBlockedMessage') + '\n'
@@ -3501,7 +3496,7 @@ test('云端提交成功后 merge 或 HEAD 异常保留已执行状态', async (
     let headReads = 0;
     const source = makerBundleFunction('pushMakerProject');
     const context = createContext({
-      [source.match(/const requestedCwd = (path\d*)[.]resolve/)[1]]: { resolve: value => value },
+      [source.match(/requestedCwd\s*=\s*(path\d*)[.]resolve/)[1]]: { resolve: value => value },
       ensureGitAvailable() {}, resolveUsableMakerGitWorkspace: cwd => ({ projectRoot: cwd }),
       loadProjectConfig: () => ({ project_id: 'example-project' }),
       ensureAuthenticatedOrigin: async () => {},
@@ -3595,7 +3590,7 @@ test('云端诊断指引不建议绕过插件执行 cloud-commit', async () => {
 });
 
 test('0.0.41 云端工作区阻塞同时识别上游中文和历史英文消息', () => {
-  const pattern = vendorMakerSource.match(/CLOUD_WORKSPACE_BLOCKED_PATTERN = ([^\n]+);/);
+  const pattern = vendorMakerSource.match(/CLOUD_WORKSPACE_BLOCKED_PATTERN\s*=\s*(\/[^\n]+?\/i)[,;]/);
   assert.ok(pattern);
   const context = createContext({});
   new Script('const CLOUD_WORKSPACE_BLOCKED_PATTERN = ' + pattern[1] + ';\n' +
