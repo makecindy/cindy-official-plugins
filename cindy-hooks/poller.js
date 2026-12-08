@@ -38,8 +38,8 @@
   }
 
   class HookPoller {
-    constructor({ call, onSample, onList, getInterval, getSelected, now = Date.now }) {
-      Object.assign(this, { call, onSample, onList, getInterval, getSelected, now });
+    constructor({ call, onSample, onList, getInterval, getSelected, getState, now = Date.now }) {
+      Object.assign(this, { call, onSample, onList, getInterval, getSelected, getState, now });
       this.devices = new Map();
       this.rows = new Map();
       this.busyTasks = new Set();
@@ -50,6 +50,7 @@
       this.epoch = 0;
       this.inFlight = null;
       this.currentProbe = null;
+      this.retiredSelection = null;
       this.running = false;
       this.stopped = false;
     }
@@ -180,9 +181,17 @@
         if (typeof id !== 'string' || !id || id.length > 512) continue;
         if (device.key === 'local' ? id.includes('::') : !id.startsWith(device.key + '::')) continue;
         if (item.status !== 'active' || item.hiddenAt) {
+          if (id === this.getSelected()) this.retiredSelection = id;
+          // Foreground probes can publish a state before discovery creates a row.
+          // An offline peer can also reconnect before its queued withdrawals drain.
+          if (this.getState(id) !== 'unknown' || this.rows.get(id)?.known || this.unavailableRows.has(id)) {
+            await this.onSample(id, unknown());
+            if (epoch !== this.epoch) return [];
+          }
           this.retire(id);
           continue;
         }
+        if (id === this.retiredSelection) this.retiredSelection = null;
         const row = this.rows.get(id) || {};
         this.rows.delete(id);
         Object.assign(row, { id, title: String(item.title || id).slice(0, 160), device: device.name, deviceId: device.key });
@@ -236,8 +245,9 @@
       await this.discover(epoch);
       if (epoch !== this.epoch) return;
       const sampled = new Set();
+      if (this.retiredSelection !== this.getSelected()) this.retiredSelection = null;
       const take = async id => {
-        if (!id || sampled.has(id) || epoch !== this.epoch) return;
+        if (!id || id === this.retiredSelection || sampled.has(id) || epoch !== this.epoch) return;
         sampled.add(id);
         await this.sample(id, epoch);
       };

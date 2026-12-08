@@ -93,20 +93,25 @@ function emit(packet) {
   void drain();
 }
 
-async function dispatch(configPath, event, audience) {
-  const response = await cindy.node.request({ method: 'dispatch', timeoutMs: 30000,
-    params: { configPath, event, audience } });
-  if (!response.ok || !response.result?.ok) {
-    throw new Error(response.result?.code ?? response.errorCode ?? 'HOOK_FAILED');
-  }
-  return response.result.delivered;
-}
-
 // A legacy receiver keeps its last selected ID when it cannot express a
 // withdrawal. Journal IDs at dispatch time: a queued switch may be discarded
 // by resync, and a partially failed switch may have reached only some commands.
-async function deliverPacket(configPath, packet) {
-  if (packet.kind === 'observation') return dispatch(configPath, packet);
+async function deliverPacket(configPath, packet, outcome) {
+  async function dispatch(event, audience) {
+    const response = await cindy.node.request({ method: 'dispatch', timeoutMs: 30000,
+      params: { configPath, event, audience } });
+    const result = response.result;
+    if (!response.ok || (!result?.ok && !(result?.failed > 0))) {
+      throw new Error(result?.code ?? response.errorCode ?? 'HOOK_FAILED');
+    }
+    if (result.failed) {
+      outcome.failed += result.failed;
+      outcome.reason ??= result.code;
+    }
+    outcome.delivered += result.delivered;
+    return result;
+  }
+  if (packet.kind === 'observation') return dispatch(packet);
   // The OS default can acquire an external hooks.json between notifications.
   // Journal it even while the bundled receiver is the only subscriber.
   const resolved = fileStatus?.configPath || configPath;
@@ -120,25 +125,24 @@ async function deliverPacket(configPath, packet) {
       previous.revision = packet.revision;
       saveCandidates();
     }
-    return dispatch(configPath, packet, previous?.withdrawn ? 'unheld' : undefined);
+    return dispatch(packet, previous?.withdrawn ? 'unheld' : undefined);
   }
 
   if (packet.selectionStatus) {
-    let count = await dispatch(configPath, packet); // Worker admits only opt-in selection hooks.
+    await dispatch(packet); // Worker admits only opt-in selection hooks.
     for (const [oldId, row] of candidates) {
       if (row.withdrawn) continue;
       // Equal-revision snapshots are ignored by the historical receiver.
       const revision = row.revision + 1;
       row.withdrawRevision = revision;
       saveCandidates(); // A timeout can lose the receipt after the child consumed its input.
-      const sent = await dispatch(configPath, { v: 1, hook_event_name: 'TaskStateChanged',
+      const receipt = await dispatch({ v: 1, hook_event_name: 'TaskStateChanged',
         kind: 'snapshot', session_id: oldId, revision, turnId: null, state: 'unknown' }, 'legacy-foreground');
-      count += sent;
       row.withdrawn = true;
-      if (!sent) delete row.withdrawRevision;
+      if (!receipt.delivered && !receipt.failed) delete row.withdrawRevision;
       saveCandidates();
     }
-    return count;
+    return;
   }
 
   function latest(oldId, row) {
@@ -157,24 +161,23 @@ async function deliverPacket(configPath, packet) {
     candidates.set(id, { revision: packet.revision, withdrawn: false });
     saveCandidates();
   }
-  let count = await dispatch(configPath, packet);
+  await dispatch(packet);
   if (selectedRepair?.bumped) {
     // The strict receiver just accepted this revision with its selection.
     // Synchronize independent task subscriptions before the next change.
-    count += await dispatch(configPath, selectedRepair.event, 'unheld');
+    await dispatch(selectedRepair.event, 'unheld');
   }
   for (const [oldId, row] of candidates) {
     if ((row.withdrawn || row.withdrawRevision) && oldId !== id) {
       // The new foreground has arrived. Reconcile the old task without
       // replaying its held actions, even when the new selection is empty.
       const repair = latest(oldId, row);
-      count += await dispatch(configPath, repair.event, repair.bumped ? undefined : 'legacy-foreground');
+      await dispatch(repair.event, repair.bumped ? undefined : 'legacy-foreground');
     }
   }
   candidates.clear();
   if (id !== null) candidates.set(id, { revision: packet.revision, withdrawn: false });
   saveCandidates();
-  return count;
 }
 
 async function drain() {
@@ -184,11 +187,15 @@ async function drain() {
     const packet = outbox.shift();
     const generation = configGeneration;
     try {
-      const count = await deliverPacket(config.configPath, packet);
+      const outcome = { delivered: 0, failed: 0 };
+      await deliverPacket(config.configPath, packet, outcome);
       if (generation === configGeneration) {
         retryDelay = 0;
-        if (count > 0) {
-          delivered++;
+        if (outcome.delivered > 0) delivered++;
+        if (outcome.failed) {
+          if (packet.kind === 'observation' && !outcome.delivered) droppedObservations++;
+          deliveryMessage = { key: 'commandFailed', values: { count: outcome.failed, reason: outcome.reason } };
+        } else if (outcome.delivered > 0) {
           deliveryMessage = { key: 'delivered', values: { count: delivered } };
         } else {
           deliveryMessage = { key: 'unmatched', values: { count: delivered } };
@@ -360,6 +367,7 @@ const ready = (async () => {
   if (Number.isInteger(saved.interval) && saved.interval >= 5 && saved.interval <= 120) config.interval = saved.interval;
   poller = new globalThis.HookPoller({
     call, getInterval: () => config.interval * 1000, getSelected: () => selected,
+    getState: id => cache.get(id)?.state ?? 'unknown',
     onSample(id, value) {
       if (id.includes('::')) {
         observedRemote++;

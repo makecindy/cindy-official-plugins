@@ -19,6 +19,7 @@ function harness(handler) {
     call: async (name, args) => { calls.push([name, args]); return handler(name, args, ctx); },
     onSample: (id, sample) => samples.push([id, sample]),
     onList: (list, status) => views.push({ list, status }),
+    getState: id => samples.findLast(([task]) => task === id)?.[1].state ?? 'unknown',
     getSelected: () => ctx.selected, getInterval: () => 15000, now: () => ctx.now
   });
   return { ctx, poller, samples, views, calls };
@@ -107,6 +108,104 @@ test('Offline inventory retracts previously observed state and excludes its cach
   await poller.refresh();
   assert.deepEqual(samples.at(-1), ['remote::B', {state:'unknown', turnId:null}]);
   assert.deepEqual(views.at(-1).list, []);
+});
+
+for (const [reason, retirement, phase, live] of [
+  ['archived', { status: 'archived' }, 'running', {}],
+  ['hidden', { hiddenAt: 1234 }, 'waiting_authorization', { phase: 'needs-interaction', interaction_kind: 'permission' }]
+]) {
+  test(`A remote task that becomes ${reason} withdraws its last known sample once, then leaves polling`, async () => {
+    const id = 'remote::task';
+    let retired = false;
+    const { poller, samples, views, calls } = harness((name, args) => {
+      if (name === 'list_history_devices') return { ok: true, devices: [remote] };
+      if (name === 'list_sessions') {
+        const data = page([id, 'remote::unknown']);
+        if (retired) {
+          data.sessions.push({ id: 'remote::never-seen' });
+          for (const item of data.sessions) Object.assign(item, { status: 'active' }, retirement);
+        }
+        return group(data);
+      }
+      if (args.session_id !== id) return { ok: false, errorCode: 'NOT_FOUND' };
+      return { ...runtime(id), ...live };
+    });
+    await poller.refresh();
+    assert.deepEqual(samples[0], [id, { state: phase, turnId: '4' }]);
+    retired = true;
+    await poller.refresh();
+    assert.deepEqual(samples.at(-1), [id, { state: 'unknown', turnId: null }]);
+    assert.deepEqual(views.at(-1).list, []);
+    const callCount = calls.length;
+    await poller.refresh();
+    assert.equal(calls.slice(callCount).some(([name]) => name === 'get_session_runtime'), false);
+    assert.deepEqual(samples.filter(([, value]) => value.state === 'unknown').map(([task]) => task),
+      ['remote::unknown', id]);
+  });
+}
+
+test('Retirement preserves an outstanding withdrawal after a peer reconnects', async () => {
+  const ids = Array.from({ length: 9 }, (_, index) => `remote::${index + 1}`);
+  let offset = 0;
+  const { ctx, poller, samples } = harness((name, args) => {
+    if (name === 'list_history_devices') return { ok: true, devices: [{ ...remote, available: ctx.now !== 60000 }] };
+    if (name === 'list_sessions') {
+      if (ctx.now === 0) {
+        const data = page(ids.slice(offset, offset + 3));
+        offset += 3;
+        return group(data);
+      }
+      return group({ ok: true, sessions: ids.slice(6).map(id => ({ id, status: 'archived' })) });
+    }
+    return runtime(args.session_id, 'completed');
+  });
+  for (let i = 0; i < 3; i++) await poller.refresh();
+  ctx.now = 60000;
+  await poller.refresh();
+  ctx.now = 120000;
+  await poller.refresh();
+  await poller.refresh();
+  assert.deepEqual(samples.filter(([, sample]) => sample.state === 'unknown').map(([id]) => id), ids);
+});
+
+test('A hidden foreground task stays withdrawn until the directory shows it active again', async () => {
+  const id = 'remote::selected';
+  let hidden = true;
+  const { ctx, poller, calls, samples } = harness((name, args) => {
+    if (name === 'list_history_devices') return { ok: true, devices: [remote] };
+    if (name === 'list_sessions') {
+      const data = page([id]);
+      if (hidden) data.sessions[0].hiddenAt = 1234;
+      return group(data);
+    }
+    return runtime(args.session_id);
+  });
+  ctx.selected = id;
+  await poller.refresh();
+  assert.deepEqual(samples.map(([, sample]) => sample.state), ['running', 'unknown']);
+  const callCount = calls.length;
+  await poller.refresh();
+  assert.deepEqual(calls.slice(callCount).map(([name]) => name), ['list_sessions']);
+  hidden = false;
+  await poller.refresh();
+  assert.deepEqual(samples.map(([, sample]) => sample.state), ['running', 'unknown', 'running']);
+});
+
+test('The directory can retire a previously selected task before it ever appeared on an active page', async () => {
+  const id = 'remote::former-selection';
+  let archived = false;
+  const { ctx, poller, samples } = harness((name, args) => {
+    if (name === 'list_history_devices') return { ok: true, devices: [remote] };
+    if (name === 'list_sessions') return group({ ok: true, sessions: archived ? [{ id, status: 'archived' }] : [] });
+    return runtime(args.session_id, 'completed');
+  });
+  ctx.selected = id;
+  await poller.refresh();
+  ctx.selected = null;
+  archived = true;
+  await poller.refresh();
+  await poller.refresh();
+  assert.deepEqual(samples.map(([, sample]) => sample.state), ['completed', 'unknown']);
 });
 
 test('Unverified task identity, missing turn identity and unspecific waiting never manufacture precise phases', async () => {

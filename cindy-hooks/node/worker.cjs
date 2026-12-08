@@ -50,13 +50,17 @@ async function dispatch({ configPath, event, audience }) {
   const commands = matchingCommands(config, event, audience);
   if (!commands.length) return { ok: true, delivered: 0 };
   const deadline = Date.now() + 16000;
-  let stateFile;
-  if (builtin || commands.some(hook => hook.args?.includes('${stateFile}'))) {
-    stateFile = await stateFilename(builtin);
-  }
+  let stateFilePromise;
   let delivered = 0;
+  let failed = 0;
+  let code;
   for (const { command, args = [] } of commands) {
     try {
+      let stateFile;
+      if (builtin || args.includes('${stateFile}')) {
+        stateFilePromise ??= stateFilename(builtin);
+        stateFile = await stateFilePromise;
+      }
       const remaining = deadline - Date.now();
       if (remaining <= 0) fail('HOOK_TIMEOUT');
       const start = () => {
@@ -67,10 +71,11 @@ async function dispatch({ configPath, event, audience }) {
       await deliver(start, builtin, input, Math.min(4000, remaining));
       delivered++;
     } catch (err) {
-      return { ok: false, code: err.hookCode || 'HOOK_FAILED', delivered };
+      failed++;
+      code ??= err.hookCode || 'HOOK_FAILED';
     }
   }
-  return { ok: true, delivered };
+  return failed ? { ok: false, code, failed, delivered } : { ok: true, delivered };
 }
 
 function reply(id, content) {
