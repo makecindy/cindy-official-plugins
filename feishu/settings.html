@@ -3,16 +3,19 @@
 <head>
 <meta charset="utf-8">
 <!-- Feishu settings page (plugin-drawn, cindy-ghost:// sandbox page).
-     Credential = source:'oauth' with a user-supplied client: the user saves the
-     App ID / App Secret of their own Feishu custom app through the host's
-     write-only PUT /oauth/<key>/client channel, then "Connect account" lets the
-     host run the browser authorization. Token exchange and refresh stay in the
-     host; this page and the plugin code never see secret or token bytes.
+     Credential = source:'oauth'. Two ways to authorize, one account list:
+     - organization app: the page stores only an opaque org handle as the client
+       id; the relay server holds the organization's App ID / App Secret;
+     - own app: the user saves the App ID / App Secret of their own Feishu custom
+       app through the host's write-only PUT /oauth/<key>/client channel.
+     "Connect account" then lets the host run the browser authorization. This
+     page and the plugin code never see secret or token bytes.
      "Test connection" is run by the plugin runtime: fetch('/wake'), then a
      BroadcastChannel round trip; the runtime calls user_info with the
      host-injected token and broadcasts the result back. -->
 <style>
   * { box-sizing: border-box; margin: 0; }
+  [hidden] { display: none !important; }
   body {
     padding: 2px 0 0;
     color: var(--text-primary, #1a1a1a);
@@ -69,6 +72,7 @@
     background: var(--surface-chip, #efefec); color: var(--text-secondary, #55554f);
   }
   details { margin-top: 10px; }
+  summary.section { font-size: 13px; color: var(--text-primary, #1a1a1a); }
   summary { cursor: pointer; font-size: 12px; color: var(--text-secondary, #55554f); padding-left: 2px; }
   .input-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
   .btn {
@@ -90,7 +94,17 @@
   </div>
   <p class="note" data-i18n="intro"></p>
 
-  <p class="section" data-i18n="appSection"></p>
+  <div id="org-panel" hidden>
+    <p class="section" data-i18n="orgSection"></p>
+    <p class="note" id="org-state"></p>
+    <div class="input-row" id="org-actions">
+      <select id="org-select" class="btn" hidden></select>
+      <button id="use-org" class="btn" type="button" data-i18n="useOrg"></button>
+    </div>
+  </div>
+
+  <details id="personal-panel" open>
+    <summary class="section" data-i18n="appSection"></summary>
   <p class="note" id="client-state"></p>
   <div class="field">
     <label for="app-id">App ID</label>
@@ -103,7 +117,7 @@
   <div class="input-row">
     <button id="save-client" class="btn" type="button" data-i18n="saveClient"></button>
   </div>
-  <details>
+  <details class="sub">
     <summary data-i18n="guideTitle"></summary>
     <ol class="steps">
       <li data-i18n="guide1"></li>
@@ -119,6 +133,7 @@
       <code id="scope-preview"></code>
       <button id="copy-scopes" class="btn" type="button" data-i18n="copyScopes"></button>
     </div>
+  </details>
   </details>
 
   <p class="section" data-i18n="accountSection"></p>

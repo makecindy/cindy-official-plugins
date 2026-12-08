@@ -1,7 +1,7 @@
 {
   "name": "Feishu",
-  "description": "본인의 Feishu 자체 구축 앱(App ID / App Secret)으로 OAuth 연결해 문서, 위키, Base, 스프레드시트, 메시지, 연락처, 캘린더와 회의실, 결재, 회의록을 읽고 씁니다. 자격 증명과 토큰은 Cindy 호스트가 보관하고 자동으로 갱신합니다. 동료 초대와 답장 후속 카드도 지원합니다.",
-  "whenToUse": "Feishu 문서, 위키, Base, 스프레드시트, 드라이브 파일, 메시지, 연락처, 일정, 회의실, 결재, 회의록을 다루거나 Feishu 링크 내용을 읽을 때 사용합니다. 동료를 현재 세션에 초대하거나 답장을 기다렸다가 작업을 이어갈 때도 사용합니다. 먼저 「플러그인」→「Feishu」에서 앱 자격 증명을 설정하세요.",
+  "description": "Feishu 계정을 연결해 문서, 위키, Base, 스프레드시트, 메시지, 연락처, 캘린더와 회의실, 결재, 회의록을 읽고 씁니다. 조직이 Feishu 앱을 제공하면 바로 인증하고, 아니면 본인의 자체 구축 앱 자격 증명을 사용합니다. 토큰은 Cindy 호스트가 보관하고 자동으로 갱신합니다. 동료 초대와 답장 후속 카드도 지원합니다.",
+  "whenToUse": "Feishu 문서, 위키, Base, 스프레드시트, 드라이브 파일, 메시지, 연락처, 일정, 회의실, 결재, 회의록을 다루거나 Feishu 링크 내용을 읽을 때 사용합니다. 동료를 현재 세션에 초대하거나 답장을 기다렸다가 작업을 이어갈 때도 사용합니다. 먼저 「플러그인」→「Feishu」에서 Feishu 계정을 연결하세요.",
   "tools": {
     "list_tools": {
       "description": "이 플러그인에서 사용할 수 있는 Feishu 작업(엄선한 작업 + 읽기 전용 패스스루 API. docx / wiki / bitable / sheet / im / contact / calendar / approval / minutes / misc / drive / vc / task 포함)을 나열합니다. category를 전달하지 않으면 카테고리 개요(이름·개수·설명)를 반환하고, category를 전달하면 해당 카테고리의 recommended(엄선)와 more(읽기 전용 패스스루, q로 필터링, page로 페이지 이동) 작업 상세와 사용 규칙을 반환합니다."

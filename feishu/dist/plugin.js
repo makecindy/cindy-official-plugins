@@ -7819,6 +7819,31 @@ async function callTool(args, callId) {
 var DOC_READ_INLINE_OPS = { read_by_url: 1, search_and_read: 1, docx_read: 1, wiki_read: 1, meeting_content: 1 };
 var DOC_READ_INLINE_MAX_CHARS = 400 * 1000;
 
+/* ── 组织飞书应用发现 ──
+ * 主机把当前 Cindy 登录邮箱注入请求头(login-email 凭证,插件代码读不到邮箱本身),
+ * 服务端只回公开的组织标识;App ID / App Secret 始终留在服务端。未登录、无组织
+ * 或服务不可用一律视为"没有组织应用",设置页回落到自填凭证。 */
+var ORG_DISCOVER_URL = 'https://feishu-hook.cindy.app/feishu/plugin/discover';
+var ORG_HANDLE_RE = /^org_[A-Za-z0-9_-]{16,64}$/;
+
+async function discoverOrgApps() {
+  try {
+    var r = await cindy.fetch({ url: ORG_DISCOVER_URL, method: 'GET', headers: {}, timeoutMs: 8000 });
+    if (!r || !r.ok || r.status !== 200 || !r.body) return [];
+    var d = JSON.parse(r.body);
+    var list = d && Array.isArray(d.orgs) ? d.orgs : [];
+    var out = [];
+    for (var i = 0; i < list.length && out.length < 5; i++) {
+      var o = list[i];
+      if (!o || typeof o.handle !== 'string' || !ORG_HANDLE_RE.test(o.handle)) continue;
+      out.push({ handle: o.handle, name: typeof o.name === 'string' ? o.name.slice(0, 80) : '' });
+    }
+    return out;
+  } catch (e) {
+    return [];
+  }
+}
+
 /* ── 设置页测试连接(BroadcastChannel;settings.js 先 /wake 再广播) ── */
 
 var bc = new BroadcastChannel('feishu');
@@ -7837,6 +7862,15 @@ bc.onmessage = function (ev) {
         if (!r.err) avatarUrl = connectedAccountFromUserInfo(r.data).avatar_url || '';
       } catch (e) { /* 头像失败保留旧显示，不弹连接通知。 */ }
       bc.postMessage({ type: 'account-avatar-result', reqId: m.reqId, accountId: m.accountId, avatarUrl: avatarUrl });
+    })();
+    return;
+  }
+  if (m && m.type === 'org-discover' && typeof m.reqId === 'string' && m.reqId) {
+    if (seenTestReqs[m.reqId]) return;
+    if (Object.keys(seenTestReqs).length > 200) seenTestReqs = {};
+    seenTestReqs[m.reqId] = 1;
+    void (async function () {
+      bc.postMessage({ type: 'org-discover-result', reqId: m.reqId, orgs: await discoverOrgApps() });
     })();
     return;
   }

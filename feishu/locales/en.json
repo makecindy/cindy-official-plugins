@@ -1,7 +1,7 @@
 {
   "name": "Feishu",
-  "description": "Connect Feishu with your own custom app (App ID / App Secret, OAuth) to read and edit Docs, Wiki, Base, Sheets, messages, contacts, calendars, rooms, approvals and Minutes. Credentials and tokens stay with the Cindy host. Includes colleague invitations and reply follow-up cards.",
-  "whenToUse": "Use for Feishu Docs, Wiki, Base, Sheets, Drive files, messages, contacts, calendar events, meeting rooms, approvals and Minutes, or to read a Feishu link. Also to invite a colleague into this session or watch for a reply before continuing. Set up app credentials under Plugins → Feishu first.",
+  "description": "Connect a Feishu account to read and edit Docs, Wiki, Base, Sheets, messages, contacts, calendars, rooms, approvals and Minutes. Authorize directly when your organization provides a Feishu app, or use your own custom app. Tokens stay with the Cindy host. Includes invitations and follow-up cards.",
+  "whenToUse": "Use for Feishu Docs, Wiki, Base, Sheets, Drive files, messages, contacts, calendar events, meeting rooms, approvals and Minutes, or to read a Feishu link. Also to invite a colleague into this session or watch for a reply before continuing. Connect a Feishu account under Plugins → Feishu first.",
   "tools": {
     "list_tools": {
       "description": "List the Feishu operations this plugin offers (curated operations plus read-only passthrough APIs covering docx / wiki / bitable / sheet / im / contact / calendar / approval / minutes / misc / drive / vc / task). Without category it returns a category overview (name, count, description); with category it returns that category's recommended (curated) and more (read-only passthrough; filter with q, paginate with page) operation details, plus the usage rules for that category."

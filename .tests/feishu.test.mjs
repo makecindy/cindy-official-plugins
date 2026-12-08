@@ -11,32 +11,51 @@ const read = (file) => fs.readFileSync(path.join(plugin, file), 'utf8');
 const manifest = JSON.parse(read('ghost.json'));
 const secret = manifest.network.secrets.find((item) => item.key === 'feishu_account');
 
-test('authorization uses a user-supplied Feishu app, never a bundled or brokered one', () => {
+const HOOK = 'feishu-hook.cindy.app';
+
+test('authorization is relayed by the Cindy server and ships no app credentials', () => {
   assert.equal(secret.source, 'oauth');
   assert.equal(secret.oauth.tokenBroker, undefined, 'public releases are not eligible for the token broker');
   assert.equal(secret.oauth.clientId, undefined, 'no built-in App ID');
   assert.equal(secret.oauth.clientSecret, undefined, 'no built-in App Secret');
   assert.equal(secret.oauth.redirectPort, 53684);
+  assert.equal(secret.oauth.pkce, true, 'the relay requires PKCE');
+  assert.equal(secret.oauth.authorizeUrl, `https://${HOOK}/feishu/plugin/oauth/authorize`);
+  assert.equal(secret.oauth.tokenUrl, `https://${HOOK}/feishu/plugin/oauth/token`);
   assert.ok(secret.oauth.scopes.includes('offline_access'), 'refresh tokens require offline_access');
   assert.equal(manifest.settingsHtml, 'settings.html');
   for (const url of [secret.oauth.authorizeUrl, secret.oauth.tokenUrl, secret.oauth.identity.url]) {
     assert.ok(manifest.network.hosts.includes(new URL(url).hostname), `${url} host must be declared`);
   }
-  assert.deepEqual(secret.inject.hosts, ['open.feishu.cn']);
+  assert.deepEqual(secret.inject.hosts, ['open.feishu.cn'], 'Feishu tokens go to Feishu only, never to the relay');
 });
 
-test('settings page collects the app credentials through the write-only host channel', () => {
+test('organization discovery sends only the login email, and only to the relay', () => {
+  const login = manifest.network.secrets.find((item) => item.key === 'cindy_login');
+  assert.equal(login.source, 'login-email');
+  assert.deepEqual(login.inject, { header: 'X-Cindy-Login-Email', format: '{value}', hosts: [HOOK] });
+  assert.equal(manifest.network.secrets.length, 2);
+  const main = read('main.js');
+  assert.ok(main.includes(`var ORG_DISCOVER_URL = 'https://${HOOK}/feishu/plugin/discover';`));
+  assert.match(main, /m\.type === 'org-discover'/);
+  assert.match(main, /type: 'org-discover-result'/);
+});
+
+test('settings page offers the organization app first and keeps own-app credentials write-only', () => {
   const html = read('settings.html');
   const js = read('settings.js');
-  for (const id of ['app-id', 'app-secret', 'save-client', 'connect', 'test', 'redirect-uri', 'copy-scopes']) {
+  for (const id of ['org-panel', 'org-state', 'org-select', 'use-org', 'personal-panel', 'app-id', 'app-secret',
+    'save-client', 'connect', 'test', 'redirect-uri', 'copy-scopes']) {
     assert.ok(html.includes(`id="${id}"`), `settings.html is missing #${id}`);
   }
   assert.match(html, /id="app-secret" type="password"/);
-  assert.match(js, /'\/oauth\/' \+ KEY \+ '\/client'/);
-  assert.match(js, /method: 'PUT'/);
+  assert.match(html, /\[hidden\] \{ display: none !important; \}/);
+  assert.match(js, /JSON\.stringify\(\{ clientId: chosen\.handle \}\)/, 'organization mode stores a handle and no secret');
+  assert.match(js, /JSON\.stringify\(\{ clientId: clientId, clientSecret: clientSecret \}\)/);
+  assert.match(js, /var ORG_HANDLE_RE = \/\^org_/);
   assert.ok(js.includes(`http://127.0.0.1:${secret.oauth.redirectPort}/callback`), 'callback URL must match redirectPort');
   assert.ok(js.includes(`LISTEN_FAILED: 'Local port ${secret.oauth.redirectPort} `));
-  assert.doesNotMatch(js, /localStorage|sessionStorage/, 'the App Secret must not be persisted by the page');
+  assert.doesNotMatch(js, /localStorage|sessionStorage/, 'credentials must not be persisted by the page');
   const scopes = JSON.parse(/var SCOPES = (\[[\s\S]*?\]);/.exec(js)[1]);
   assert.deepEqual(scopes, secret.oauth.scopes, 'settings scope guide must mirror ghost.json');
 });

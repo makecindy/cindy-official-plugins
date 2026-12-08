@@ -9,7 +9,11 @@
  *   POST /oauth/feishu_account/default          → { accountId }
  *   GET  /app-context                           → { context: { locale } } (only language source)
  * Copy follows the host locale only; anything but zh-CN falls back to English.
- * "Test connection" goes through BroadcastChannel('feishu') to the plugin runtime.
+ * "Test connection" and organization-app discovery go through BroadcastChannel('feishu')
+ * to the plugin runtime (the page itself has no network access).
+ * Organization mode stores only an opaque org handle as the OAuth client id; the
+ * App ID / App Secret of the organization app never reach this device.
+ *   GET/PUT /kv                                 → plugin key-value store ({ authMode, orgHandle, orgName })
  */
 (function () {
   'use strict';
@@ -24,10 +28,17 @@
   var MESSAGES = {
     'zh-CN': {
       title: '飞书账号',
-      intro: '使用你自己的飞书自建应用授权:先保存应用凭证,再连接飞书账号。App Secret 与令牌只保存在本机 Cindy 的加密存储里,插件代码读不到。',
-      appSection: '① 飞书应用凭证',
+      intro: '连接飞书账号后即可使用。组织已提供飞书应用时直接点「连接账号」;否则先填入你自己的飞书自建应用凭证。令牌保存在本机 Cindy 的加密存储里,插件代码读不到。',
+      orgSection: '组织的飞书应用',
+      orgAvailable: '你的组织「{name}」已提供飞书应用,无需填写任何凭证。',
+      orgActive: '正在使用组织「{name}」的飞书应用。应用凭证保存在服务端,本机不保存。',
+      orgFallbackName: '当前组织',
+      useOrg: '使用组织的飞书应用',
+      orgApplyFailed: '切换失败',
+      orgApplied: '已切换为组织的飞书应用,请点「连接账号」',
+      switchReconnect: '切换应用后,原来连接的账号需要重新授权。',
+      appSection: '使用自己的飞书应用',
       clientMissing: '尚未保存应用凭证。',
-      clientSaved: '应用凭证已保存。出于安全不回显;如需更换,重新填写两项后保存。',
       saveClient: '保存凭证',
       guideTitle: '如何创建飞书应用',
       guide1: '打开飞书开放平台(open.feishu.cn/app),创建「企业自建应用」,在「凭证与基础信息」复制 App ID 和 App Secret。',
@@ -38,7 +49,7 @@
       copyScopes: '复制权限列表',
       copied: '已复制',
       copyFailed: '复制失败,请手动选择复制',
-      accountSection: '② 飞书账号',
+      accountSection: '飞书账号',
       noAccount: '尚未连接账号',
       connect: '连接账号',
       test: '测试连接',
@@ -47,6 +58,7 @@
       clientSaveOk: '应用凭证已保存,现在可以连接账号',
       clientSaveFailed: '保存失败',
       needClientFirst: '请先保存飞书应用的 App ID 和 App Secret',
+      personalActive: '正在使用你自己的飞书应用。凭证不回显;如需更换,重新填写两项后保存。',
       accountFallback: '账号',
       expired: '需重新授权',
       isDefault: '默认',
@@ -65,7 +77,7 @@
       TIMEOUT: '授权超时,请重试',
       CANCELLED: '授权已取消',
       CALLBACK_INVALID: '授权回调校验失败,请重试',
-      EXCHANGE_FAILED: '令牌交换失败,请检查 App ID / App Secret 与重定向 URL 是否与飞书应用一致',
+      EXCHANGE_FAILED: '令牌交换失败:使用自己的应用时请检查 App ID / App Secret 与重定向 URL;使用组织应用时请联系组织管理员确认飞书应用配置',
       NETWORK: '网络失败,请稍后重试',
       ACCOUNT_LIMIT: '账号数量已达上限(8 个)',
       VAULT_WRITE_FAILED: '本机加密存储不可用,保存失败',
@@ -74,10 +86,17 @@
     },
     en: {
       title: 'Feishu account',
-      intro: 'Authorize with your own Feishu custom app: save the app credentials first, then connect a Feishu account. The App Secret and tokens stay in Cindy\'s encrypted local storage; plugin code cannot read them.',
-      appSection: '1. Feishu app credentials',
+      intro: 'Connect a Feishu account to get started. If your organization provides a Feishu app, just click "Connect account"; otherwise enter the credentials of your own Feishu custom app first. Tokens stay in Cindy\'s encrypted local storage; plugin code cannot read them.',
+      orgSection: 'Your organization\'s Feishu app',
+      orgAvailable: 'Your organization "{name}" provides a Feishu app. No credentials are needed.',
+      orgActive: 'Using the Feishu app of "{name}". The app credentials stay on the server and are not stored on this device.',
+      orgFallbackName: 'your organization',
+      useOrg: 'Use the organization\'s Feishu app',
+      orgApplyFailed: 'Switch failed',
+      orgApplied: 'Switched to the organization\'s Feishu app. Click "Connect account"',
+      switchReconnect: 'After switching apps, previously connected accounts must be reauthorized.',
+      appSection: 'Use your own Feishu app',
       clientMissing: 'No app credentials saved yet.',
-      clientSaved: 'App credentials saved. They are never shown again; to replace them, fill in both fields and save.',
       saveClient: 'Save credentials',
       guideTitle: 'How to create a Feishu app',
       guide1: 'Open the Feishu Open Platform (open.feishu.cn/app), create a custom app, and copy the App ID and App Secret from "Credentials & Basic Info".',
@@ -88,7 +107,7 @@
       copyScopes: 'Copy scope list',
       copied: 'Copied',
       copyFailed: 'Copy failed; select and copy manually',
-      accountSection: '2. Feishu account',
+      accountSection: 'Feishu account',
       noAccount: 'No account connected',
       connect: 'Connect account',
       test: 'Test connection',
@@ -97,6 +116,7 @@
       clientSaveOk: 'App credentials saved. You can connect an account now',
       clientSaveFailed: 'Save failed',
       needClientFirst: 'Save the App ID and App Secret of your Feishu app first',
+      personalActive: 'Using your own Feishu app. Credentials are never shown again; to replace them, fill in both fields and save.',
       accountFallback: 'Account',
       expired: 'Reauthorization required',
       isDefault: 'Default',
@@ -115,7 +135,7 @@
       TIMEOUT: 'Authorization timed out; try again',
       CANCELLED: 'Authorization cancelled',
       CALLBACK_INVALID: 'Authorization callback validation failed; try again',
-      EXCHANGE_FAILED: 'Token exchange failed; check that the App ID, App Secret and redirect URL match your Feishu app',
+      EXCHANGE_FAILED: 'Token exchange failed. With your own app, check the App ID, App Secret and redirect URL; with the organization app, ask your organization admin to check the Feishu app configuration',
       NETWORK: 'Network error; try again later',
       ACCOUNT_LIMIT: 'Account limit reached (8)',
       VAULT_WRITE_FAILED: 'Local encrypted storage is unavailable; saving failed',
@@ -306,10 +326,124 @@
   }
 
 
+  var ORG_HANDLE_RE = /^org_[A-Za-z0-9_-]{16,64}$/;
   var clientConfigured = false;
+  var orgs = [];
+  var pref = { authMode: '', orgHandle: '', orgName: '' };
+
+  async function readPref() {
+    try {
+      var kv = await (await fetch('/kv')).json();
+      if (kv && typeof kv === 'object') {
+        pref.authMode = kv.authMode === 'org' || kv.authMode === 'personal' ? kv.authMode : '';
+        pref.orgHandle = typeof kv.orgHandle === 'string' && ORG_HANDLE_RE.test(kv.orgHandle) ? kv.orgHandle : '';
+        pref.orgName = typeof kv.orgName === 'string' ? kv.orgName.slice(0, 80) : '';
+      }
+    } catch (e) { /* defaults */ }
+  }
+  async function writePref(next) {
+    var kv = {};
+    try {
+      var current = await (await fetch('/kv')).json();
+      if (current && typeof current === 'object') kv = current;
+    } catch (e) { /* start from empty */ }
+    kv.authMode = next.authMode;
+    kv.orgHandle = next.orgHandle || '';
+    kv.orgName = next.orgName || '';
+    await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
+    pref = { authMode: next.authMode, orgHandle: next.orgHandle || '', orgName: next.orgName || '' };
+  }
+
+  function orgLabel(name) { return name || t('orgFallbackName'); }
   function renderClientState(entry) {
     clientConfigured = !!(entry && entry.clientConfigured);
-    $('client-state').textContent = t(clientConfigured ? 'clientSaved' : 'clientMissing');
+    var usingOrg = clientConfigured && pref.authMode === 'org' && !!pref.orgHandle;
+    var showOrg = orgs.length > 0 || usingOrg;
+    $('org-panel').hidden = !showOrg;
+    if (showOrg) {
+      var select = $('org-select');
+      select.textContent = '';
+      orgs.forEach(function (org) {
+        var option = document.createElement('option');
+        option.value = org.handle;
+        option.textContent = orgLabel(org.name);
+        if (org.handle === pref.orgHandle) option.selected = true;
+        select.appendChild(option);
+      });
+      select.hidden = orgs.length < 2;
+      var selected = orgs.length ? (select.value || orgs[0].handle) : '';
+      var selectedName = '';
+      orgs.forEach(function (org) { if (org.handle === selected) selectedName = org.name; });
+      var activeHere = usingOrg && (!selected || selected === pref.orgHandle);
+      $('org-state').textContent = (activeHere ? t('orgActive') : t('orgAvailable'))
+        .replace('{name}', orgLabel(activeHere ? (pref.orgName || selectedName) : selectedName));
+      $('org-actions').hidden = orgs.length === 0 || (activeHere && orgs.length < 2);
+      $('use-org').hidden = activeHere;
+    }
+    $('personal-panel').open = !showOrg || (clientConfigured && !usingOrg);
+    $('client-state').textContent = usingOrg ? t('switchReconnect') : t(clientConfigured ? 'personalActive' : 'clientMissing');
+  }
+
+  var applyingOrg = false;
+  async function applyOrg(silent) {
+    if (applyingOrg || orgs.length === 0) return false;
+    var handle = $('org-select').value || orgs[0].handle;
+    var chosen = null;
+    orgs.forEach(function (org) { if (org.handle === handle) chosen = org; });
+    if (!chosen) return false;
+    applyingOrg = true;
+    $('use-org').disabled = true;
+    try {
+      // Client id = opaque org handle, no secret: the server holds the real app credentials.
+      var r = await fetch('/oauth/' + KEY + '/client', { method: 'PUT', body: JSON.stringify({ clientId: chosen.handle }) });
+      if (r.status !== 204 && r.status !== 200) {
+        if (!silent) showStatus(t('orgApplyFailed') + ' (' + r.status + ')', true);
+        return false;
+      }
+      await writePref({ authMode: 'org', orgHandle: chosen.handle, orgName: chosen.name });
+      if (!silent) showStatus(t('orgApplied'));
+      return true;
+    } catch (e) {
+      if (!silent) showStatus(t('orgApplyFailed'), true);
+      return false;
+    } finally {
+      applyingOrg = false;
+      $('use-org').disabled = false;
+    }
+  }
+
+  // Ask the plugin runtime which organizations provide a Feishu app for the signed-in Cindy account.
+  async function discoverOrgs() {
+    try { await fetch('/wake'); } catch (e) { /* resend loop covers a slow wake */ }
+    return new Promise(function (resolve) {
+      var reqId = 'org-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+      var timer = null;
+      var done = false;
+      function finish(list) {
+        if (done) return;
+        done = true;
+        clearInterval(timer);
+        clearTimeout(deadline);
+        bc.removeEventListener('message', onMessage);
+        resolve(list);
+      }
+      function onMessage(ev) {
+        var m = ev && ev.data;
+        if (!m || m.type !== 'org-discover-result' || m.reqId !== reqId) return;
+        var list = [];
+        (Array.isArray(m.orgs) ? m.orgs : []).forEach(function (org) {
+          if (org && typeof org.handle === 'string' && ORG_HANDLE_RE.test(org.handle)) {
+            list.push({ handle: org.handle, name: typeof org.name === 'string' ? org.name : '' });
+          }
+        });
+        finish(list);
+      }
+      var deadline = setTimeout(function () { finish([]); }, 12000);
+      bc.addEventListener('message', onMessage);
+      var send = function () { bc.postMessage({ type: 'org-discover', reqId: reqId }); };
+      timer = setInterval(send, 400);
+      send();
+    });
   }
 
   var savingClient = false;
@@ -328,6 +462,7 @@
       });
       if (r.status === 204 || r.status === 200) {
         $('app-secret').value = '';
+        await writePref({ authMode: 'personal', orgHandle: '', orgName: '' });
         showStatus(t('clientSaveOk'));
       } else {
         showStatus(t('clientSaveFailed') + ' (' + r.status + ')', true);
@@ -479,9 +614,19 @@
   $('connect').addEventListener('click', function () { void connect(); });
   $('test').addEventListener('click', function () { void test(); });
   $('save-client').addEventListener('click', function () { void saveClient(); });
+  $('use-org').addEventListener('click', function () { void applyOrg(false).then(function () { void load(); }); });
+  $('org-select').addEventListener('change', function () { void load(); });
   $('copy-redirect').addEventListener('click', function () { void copyText(REDIRECT_URI); });
   $('copy-scopes').addEventListener('click', function () { void copyText(scopeText); });
   $('redirect-uri').textContent = REDIRECT_URI;
   // Resolve the locale before any copy is shown: rows and status lines use it too.
-  void resolveLocale().then(function () { loadScopes(); void load(); });
+  void resolveLocale().then(async function () {
+    loadScopes();
+    await readPref();
+    await load();
+    orgs = await discoverOrgs();
+    // First run with an organization app available: select it so the user only has to click "Connect account".
+    if (orgs.length > 0 && !clientConfigured && !pref.authMode) await applyOrg(true);
+    await load();
+  });
 })();
