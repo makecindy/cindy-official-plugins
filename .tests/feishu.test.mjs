@@ -1,3 +1,7 @@
+// Invitation (help) module suites: plain node:test files, run with this entry in CI.
+import './feishu/help/flow.test.mjs';
+import './feishu/help/integration.test.mjs';
+
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';

@@ -254,6 +254,7 @@
       if (generation !== loadGeneration) return;
       var entry = null;
       for (var i = 0; i < list.length; i++) if (list[i] && list[i].key === KEY) entry = list[i];
+      lastEntry = entry;
       renderAccounts(entry);
       renderClientState(entry);
       if (supportsHttpsAvatar()) {
@@ -328,6 +329,7 @@
 
   var ORG_HANDLE_RE = /^org_[A-Za-z0-9_-]{16,64}$/;
   var clientConfigured = false;
+  var lastEntry = null;
   var orgs = [];
   var pref = { authMode: '', orgHandle: '', orgName: '' };
 
@@ -615,7 +617,7 @@
   $('test').addEventListener('click', function () { void test(); });
   $('save-client').addEventListener('click', function () { void saveClient(); });
   $('use-org').addEventListener('click', function () { void applyOrg(false).then(function () { void load(); }); });
-  $('org-select').addEventListener('change', function () { void load(); });
+  $('org-select').addEventListener('change', function () { renderClientState(lastEntry); });
   $('copy-redirect').addEventListener('click', function () { void copyText(REDIRECT_URI); });
   $('copy-scopes').addEventListener('click', function () { void copyText(scopeText); });
   $('redirect-uri').textContent = REDIRECT_URI;
@@ -626,7 +628,11 @@
     await load();
     orgs = await discoverOrgs();
     // First run with an organization app available: select it so the user only has to click "Connect account".
-    if (orgs.length > 0 && !clientConfigured && !pref.authMode) await applyOrg(true);
-    await load();
+    if (orgs.length > 0 && !clientConfigured && !pref.authMode && await applyOrg(true)) {
+      await load();
+      return;
+    }
+    // Discovery only changes which authorization option is shown; the account list stays as loaded.
+    renderClientState(lastEntry);
   });
 })();
