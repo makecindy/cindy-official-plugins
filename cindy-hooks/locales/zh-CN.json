@@ -1,0 +1,13 @@
+{
+  "name": "Cindy Hooks",
+  "description": "Cindy Hooks · 全局事件通知。Windows、macOS 和 Linux 桌面端的本地命令异步观察任务与引擎的生命周期（async / observe-only）。命令慢、超时或报错不会阻塞 Agent，任何输出都不会拦截或改写执行，退出码只表示投递结果。同步控制由引擎原生 Hook 或宿主策略处理。",
+  "whenToUse": "在 Windows、macOS 或 Linux 桌面端查看 Cindy Hooks 的异步通知、设备采样、hooks.json 生效路径与解析状态，或排查本地命令投递时使用。",
+  "mainView": {
+    "title": "Cindy Hooks · 全局事件通知"
+  },
+  "tools": {
+    "hooks_status": {
+      "description": "查看前台会话、设备采样、生命周期事件、hooks.json 路径与读取状态及命令投递情况。"
+    }
+  }
+}

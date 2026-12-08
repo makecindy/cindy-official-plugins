@@ -20,6 +20,9 @@
     "herdr": {
       "audience": { "emails": [] }
     },
+    "cindy-hooks": {
+      "audience": { "emails": [] }
+    },
     "cindy-herdr": {
       "audience": { "emails": [] }
     },

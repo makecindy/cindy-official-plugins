@@ -1,0 +1,94 @@
+'use strict';
+
+const readline = require('node:readline');
+const { loadConfig, configStatus, stateFilename } = require('./paths.cjs');
+const { startExternal, deliver } = require('./commands.cjs');
+
+const eventNames = new Set(['TaskStateChanged', 'SelectedSessionChanged', 'HarnessEvent']);
+let busy = false;
+
+function fail(code) {
+  throw Object.assign(new Error(code), { hookCode: code });
+}
+
+function matchingCommands(config, event, audience) {
+  const name = event.hook_event_name;
+  const groups = Object.hasOwn(config.hooks, name) ? config.hooks[name] : [];
+  const signature = hook => JSON.stringify([hook.command, hook.args ?? []]);
+  let strictSelections;
+  let separateCommands = false;
+  if (audience) {
+    const legacyCommands = groups => (groups ?? []).flatMap(group => group.hooks)
+      .filter(hook => hook.selectionWithdrawal !== true).map(signature);
+    strictSelections = new Set(legacyCommands(config.hooks.SelectedSessionChanged));
+    const taskCommands = new Set(legacyCommands(config.hooks.TaskStateChanged));
+    // Some integrations register different executables for selection and task
+    // events but share one display. If they cannot be paired, protect that display.
+    separateCommands = [...strictSelections].some(command => !taskCommands.has(command));
+  }
+  const withdrawal = name === 'SelectedSessionChanged' && event.selectionStatus != null;
+  const commands = [];
+  for (const group of groups) {
+    for (const hook of group.hooks) {
+      const enhanced = hook.selectionWithdrawal === true;
+      const followsV1 = separateCommands || strictSelections?.has(signature(hook));
+      if (withdrawal && !enhanced) continue;
+      if (audience === 'legacy-foreground' && (enhanced || !followsV1)) continue;
+      if (audience === 'unheld' && !enhanced && followsV1) continue;
+      commands.push(hook);
+    }
+  }
+  return commands;
+}
+
+async function dispatch({ configPath, event, audience }) {
+  if (event?.v !== 1 || !eventNames.has(event.hook_event_name)) fail('INVALID_EVENT');
+  const input = Buffer.from(JSON.stringify(event), 'utf8');
+  if (input.length > 16384) fail('EVENT_TOO_LARGE');
+  const { config, source, cwd } = await loadConfig(configPath);
+  const builtin = source === 'builtin';
+  const commands = matchingCommands(config, event, audience);
+  if (!commands.length) return { ok: true, delivered: 0 };
+  const deadline = Date.now() + 16000;
+  let stateFile;
+  if (builtin || commands.some(hook => hook.args?.includes('${stateFile}'))) {
+    stateFile = await stateFilename(builtin);
+  }
+  let delivered = 0;
+  for (const { command, args = [] } of commands) {
+    try {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) fail('HOOK_TIMEOUT');
+      const start = () => {
+        if (!builtin) return startExternal(command, args.map(arg => arg === '${stateFile}' ? stateFile : arg), cwd);
+        if (command !== 'cindy:receiver' || !globalThis.__CINDY_NODE__?.spawnEntry) fail('HOST_CHILD_UNAVAILABLE');
+        return globalThis.__CINDY_NODE__.spawnEntry('node/receive.cjs', [stateFile]);
+      };
+      await deliver(start, builtin, input, Math.min(4000, remaining));
+      delivered++;
+    } catch (err) {
+      return { ok: false, code: err.hookCode || 'HOOK_FAILED', delivered };
+    }
+  }
+  return { ok: true, delivered };
+}
+
+function reply(id, content) {
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...content }) + '\n');
+}
+
+readline.createInterface({ input: process.stdin }).on('line', async line => {
+  let request;
+  try { request = JSON.parse(line); }
+  catch { return reply(null, { error: { code: -32700, message: 'Parse error' } }); }
+  if (request?.method === 'config_status') {
+    const result = await configStatus(request.params?.configPath);
+    return reply(request.id, { result });
+  }
+  if (request?.method !== 'dispatch') return reply(request?.id, { error: { code: -32601, message: 'Method not found' } });
+  if (busy) return reply(request.id, { result: { ok: false, code: 'DISPATCH_BUSY', delivered: 0 } });
+  busy = true;
+  try { reply(request.id, { result: await dispatch(request.params ?? {}) }); }
+  catch (err) { reply(request.id, { result: { ok: false, code: err.hookCode || 'CONFIG_UNAVAILABLE', delivered: 0 } }); }
+  finally { busy = false; }
+});
