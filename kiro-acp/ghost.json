@@ -1,11 +1,11 @@
 {
   "schemaVersion": 3,
   "id": "kiro-acp",
-  "name": "Kiro Harness",
-  "description": "Run local Cindy tasks with the Kiro CLI (kiro-cli) installed and signed in on this computer.",
+  "name": "Kiro Harness for Cindy (Unofficial)",
+  "description": "Run local Cindy tasks with the Kiro CLI (kiro-cli) installed and signed in on this computer. This independent plugin is not endorsed by Kiro.",
   "whenToUse": "Use when running local Cindy tasks with Kiro through the local kiro-cli agent.",
-  "version": "0.1.2",
-  "releaseNotes": "Community preview for local macOS tasks. Uses the same runtime as the tested 0.1.1 candidate, including legacy ACP model selection. Includes a four-step quick start, verified versions and clearer guidance on approvals and cancellation.",
+  "version": "0.1.3",
+  "releaseNotes": "New original mobile-sized icon and unofficial marketplace branding. Login detection now relies on the Kiro CLI whoami result.",
   "minCindyVersion": "0.1.155",
   "icon": "assets/icon.png",
   "readme": {

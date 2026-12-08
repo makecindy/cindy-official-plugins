@@ -41,8 +41,11 @@ test('ghost.json conforms to Cindy Manifest v3 and ACP harness contract', () => 
   if (manifest.icon !== undefined) {
     const iconFile = path.join(root, manifest.icon);
     assert.ok(fs.existsSync(iconFile), 'declared icon must exist');
-    const iconBytes = fs.statSync(iconFile).size;
-    assert.ok(iconBytes > 0 && iconBytes <= 512 * 1024, `icon size (${iconBytes}) must be 1..524288 bytes`);
+    const png = fs.readFileSync(iconFile);
+    assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    for (const offset of [16, 20]) assert.ok(png.readUInt32BE(offset) <= 256);
+    const iconBytes = png.length;
+    assert.ok(iconBytes > 0 && iconBytes <= 180 * 1024, `icon size (${iconBytes}) must be 1..184320 bytes`);
   }
 });
 

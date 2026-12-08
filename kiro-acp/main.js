@@ -206,7 +206,7 @@
     if (!raw || typeof raw !== 'object') return undefined;
     var state = raw.state === 'signed-in' || raw.state === 'signed-out' ? raw.state : 'unknown';
     var out = { state: state };
-    if (raw.method === 'cli' || raw.method === 'api-key') out.method = raw.method;
+    if (raw.method === 'cli') out.method = raw.method;
     var identity = shortString(raw.identity, 120);
     if (identity) out.identity = identity;
     var detail = shortString(raw.detail, 200);
