@@ -1,6 +1,5 @@
 /**
- * 内置意识 feishu 的装配级冒烟(与 builtinMivoVideo.test.ts 同范式:
- * node vm 加载清单声明的运行文件 + 假 cindy 环境驱动)。
+ * 飞书插件的装配级冒烟(node vm 加载清单声明的运行文件 + 假 cindy 环境驱动)。
  *
  * 护住什么:精品 + 直通操作的注册完整性、两段式目录形态、
  * 空参/深参调用不出现装配级错误(is not defined / Cannot read)、gop 路径
