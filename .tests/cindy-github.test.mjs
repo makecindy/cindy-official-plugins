@@ -3960,9 +3960,21 @@ function followScheduler(options = {}) {
   let dedicatedSeq = 0;
   const VALID_AGENTS = new Set(['codex', 'claude-code', 'pi', 'acp']);
   const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+  // Read-only lookups across the user's computers: groups as cindy_scheduler returns them for device "all".
+  const remoteLookups = [];
   const hostApi = {
     host: { async call(server, tool, args) {
       assert.equal(server, 'cindy_scheduler');
+      if (args.device === 'all') {
+        assert.equal(tool, 'schedule_list');
+        remoteLookups.push(JSON.parse(JSON.stringify(args)));
+        if (options.remoteLookup) return options.remoteLookup(args);
+        const groups = [
+          { deviceId: 'local', deviceName: 'This computer', local: true, available: true, ok: true, data: [...rows.values()] },
+          ...(options.remoteGroups ? options.remoteGroups() : []),
+        ];
+        return { content: [{ type: 'text', text: JSON.stringify({ ok: true, groups, partial: false }) }] };
+      }
       assert.equal(args.device, 'local');
       calls.push(tool);
       let data;
@@ -4105,7 +4117,7 @@ function followScheduler(options = {}) {
       return { ok: true, result: options.platform === undefined ? dir : { dir, platform: options.platform } };
     } },
   };
-  return { hostApi, calls, rows, runs, createAttempts, updateAttempts };
+  return { hostApi, calls, rows, runs, createAttempts, updateAttempts, remoteLookups };
 }
 
 test('a merge from the PR card settles the bound follow-up immediately (delete verified plugin schedules, keep custom hook)', async () => {
@@ -8188,6 +8200,78 @@ test('live follow-up schedule in another task renders read-only existing_task ev
       assert.equal(peerAfter.scheduleId, null, variant);
     }
     assert.equal(calls.includes('schedule_create'), false, variant);
+  }
+});
+
+// A task on computer A pushes to a PR whose follow-up runs on computer B (makecindy/cindy#16217):
+// card files and default schedule reads are per computer, so A kept offering "Auto-follow" twice.
+const remoteFollowGroup = (data) => ({ deviceId: 'studio', deviceName: 'Mac Studio', local: false, available: true, ok: true, data });
+const remoteFollowRow = (status = 'active') => ({ ...taskSchedule('sch-remote', 'studio::s-remote'), status });
+
+test('a follow-up running on another computer makes the card read-only, refuses claims and links to that computer', async () => {
+  let remote = [remoteFollowRow()];
+  let now = 1_800_000_000_000;
+  const { hostApi, calls, remoteLookups } = followScheduler({ remoteGroups: () => [remoteFollowGroup(remote)] });
+  const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } }, now: () => now });
+
+  const viewed = await rt.tool({ repo: 'octo/repo', pr: 42, session_context: { session_id: 's-orig' } });
+  assert.equal(viewed.reply.result.disposition, 'existing_task');
+  assert.equal(viewed.reply.result.follow_claimed, false);
+  assert.equal(viewed.reply.result.owner_session_id, 'studio::s-remote');
+  assert.equal(viewed.reply.result.owner_device_name, 'Mac Studio');
+  assert.equal(viewed.reply.result.task_url, 'cindy://session/s-remote?device=studio');
+  assert.deepEqual(remoteLookups[0], { device: 'all', status: 'active', query: PR42 });
+  const html = rt.lastCard(viewed.callId).html;
+  assert.match(html, /Mac Studio 上的任务正在跟进/);
+  assert.deepEqual(actionsOf(html), ['pr:open-task']);
+  // Hosts only navigate natively to local tasks; the click handoff carries the device-qualified link.
+  assert.doesNotMatch(html, /data-ghost-session-link/);
+
+  const claimed = await rt.tool({ repo: 'octo/repo', pr: 42, claim_follow: true, session_context: { session_id: 's-orig' } });
+  assert.equal(claimed.reply.result.disposition, 'existing_task');
+  assert.equal(claimed.reply.result.follow_claimed, false);
+
+  await rt.click(viewed.callId, 'pr:follow', { sessionId: 's-orig' });
+  assert.equal(rt.agentRuns.length, 0);
+  assert.match(rt.lastCard(viewed.callId).html, /Mac Studio 上的任务正在跟进/);
+  await rt.click(viewed.callId, 'pr:open-task', { sessionId: 's-orig' });
+  assert.equal(rt.agentRuns.length, 1);
+  assert.equal(rt.agentRuns[0].event.task_url, 'cindy://session/s-remote?device=studio');
+  assert.equal(calls.includes('schedule_create'), false);
+
+  // Once the follow-up there ends, this task's own card comes back (no stale read-only lock).
+  remote = [];
+  now += 61_000;
+  const lookupsBefore = remoteLookups.length;
+  await rt.click(viewed.callId, 'pr:open-task', { sessionId: 's-orig' });
+  assert.equal(remoteLookups.length, lookupsBefore + 1);
+  assert.equal(rt.agentRuns.length, 1);
+  assert.equal(savedCard(rt, viewed.callId).remoteFollowOwner, undefined);
+  assert.doesNotMatch(rt.lastCard(viewed.callId).html, /正在跟进/);
+  assert.ok(actionsOf(rt.lastCard(viewed.callId).html).includes('pr:follow'));
+});
+
+test('a paused, unreachable or slow follow-up lookup on other computers never blocks following here', async () => {
+  const variants = {
+    paused: { remoteGroups: () => [remoteFollowGroup([remoteFollowRow('paused')])] },
+    unreachable: { remoteGroups: () => [{ deviceId: 'studio', deviceName: 'Mac Studio', local: false, available: true, ok: false, code: 'REMOTE_UNAVAILABLE' }] },
+    'old host': { remoteLookup: () => { throw new Error('PERMISSION_DENIED'); } },
+    slow: { remoteLookup: () => new Promise(() => {}) },
+  };
+  for (const [label, scheduler] of Object.entries(variants)) {
+    const { hostApi, calls, remoteLookups } = followScheduler(scheduler);
+    const rt = createPrRuntime({
+      github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } },
+      // Fire only the lookup's wait budget now; other timers keep their usual test handling.
+      onTimer: (fn, delay) => (delay === 5000 ? (Promise.resolve().then(fn), 0) : delay >= 300_000 ? 0 : setTimeout(fn, delay)),
+    });
+    const viewed = await rt.tool({ repo: 'octo/repo', pr: 42, session_context: { session_id: 's-orig' } });
+    assert.equal(viewed.reply.result.disposition, undefined, label);
+    assert.ok(actionsOf(rt.lastCard(viewed.callId).html).includes('pr:follow'), label);
+    const claimed = await rt.tool({ card_id: viewed.callId, repo: 'octo/repo', pr: 42, claim_follow: true, session_context: { session_id: 's-orig' } });
+    assert.equal(claimed.reply.result.follow_claimed, true, label);
+    assert.equal(remoteLookups.length, 1, label + ': the claim reuses the lookup made seconds earlier');
+    assert.equal(calls.includes('schedule_create'), false, label);
   }
 });
 
