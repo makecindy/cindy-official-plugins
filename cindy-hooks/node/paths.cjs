@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs/promises');
+const { createHash } = require('node:crypto');
 const { constants } = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -201,14 +202,43 @@ async function loadConfig(input, options) {
   }
 }
 
+// These are the LF-normalized files shipped in 18fa64b. A custom command may
+// use the same argument names but keep a different state format or private store.
+async function publishedV1Scope({ config, cwd, source }) {
+  if (source === 'builtin') return 'none';
+  const commands = ['TaskStateChanged', 'SelectedSessionChanged'].flatMap(name =>
+    (config.hooks[name] ?? []).flatMap(group => group.hooks));
+  const registered = commands.filter(({ command, args }) => /^node(?:\.exe)?$/i.test(path.basename(command)) &&
+    args?.length === 2 && args[1] === '${stateFile}' && args[0].replaceAll('\\', '/') === './example/receiver.mjs');
+  if (!registered.length) return 'none';
+  const hashes = {
+    'receiver.mjs': '6f5da3d9948b92385f4b51dea33fde3e25d8b501ac689855f7f4ad42d4d85ac3',
+    'events.mjs': '66aac8fe08db96442a28ac7fc2e93a5d119dd3354e35707252961ed70d6bbca0',
+  };
+  try {
+    for (const [name, digest] of Object.entries(hashes)) {
+      const filename = await fs.realpath(path.join(cwd, 'example', name));
+      await checkVolume(filename);
+      const stat = await fs.stat(filename);
+      if (!stat.isFile() || stat.size > 32768) return 'none';
+      const script = (await fs.readFile(filename, 'utf8')).replaceAll('\r\n', '\n');
+      if (createHash('sha256').update(script).digest('hex') !== digest) return 'none';
+    }
+  } catch { return 'none'; }
+  return registered.length === commands.length ? 'only' : 'mixed';
+}
+
 async function configStatus(input, options) {
   const status = { ok: false, platform: options?.platform ?? process.platform,
     source: input == null || input === '' ? 'default' : 'custom', configPath: null, defaultPath: null, readable: false, parsed: false };
   try { status.defaultPath = resolveConfigPath('', options); } catch { /* A custom path can still work. */ }
   try {
     status.configPath = resolveConfigPath(input, options);
-    const { source } = await loadConfig(input, options);
-    return { ...status, ok: true, source, readable: source !== 'builtin', parsed: source !== 'builtin' };
+    const registration = await loadConfig(input, options);
+    const { source } = registration;
+    const scope = await publishedV1Scope(registration);
+    return { ...status, ok: true, source, readable: source !== 'builtin', parsed: source !== 'builtin',
+      ...(scope === 'none' ? {} : { publishedV1: scope }) };
   } catch (error) {
     return { ...status, code: error.hookCode || 'CONFIG_UNREADABLE', readable: error.readable === true };
   }
@@ -237,4 +267,4 @@ async function stateFilename(builtin, options) {
   return file;
 }
 
-module.exports = { resolveConfigPath, loadConfig, configStatus, stateFilename };
+module.exports = { resolveConfigPath, loadConfig, configStatus, stateFilename, publishedV1Scope };

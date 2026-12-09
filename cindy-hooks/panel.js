@@ -87,7 +87,10 @@ function render(view) {
   text('events', t(view.lastEventName ? 'eventCountsLatest' : 'eventCounts', {
     received: view.observed, event: view.lastEventName, dropped: view.droppedObservations, missed: view.hostMissed
   }));
-  text('delivery', t(view.deliveryMessage?.key || 'awaitingDelivery', view.deliveryMessage?.values));
+  const delivery = t(view.deliveryMessage?.key || 'awaitingDelivery', view.deliveryMessage?.values);
+  const missingHistory = view.counterStatus?.warning === 'UNOBSERVED_CUSTOM_COUNTERS' &&
+    ['custom', 'default'].includes(view.fileStatus?.source);
+  text('delivery', missingHistory ? delivery + ' ' + t('customCounterHistory') : delivery);
 }
 
 function requestSetting(type, fields = {}) {

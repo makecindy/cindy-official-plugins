@@ -17,6 +17,28 @@ const snapshot = { ...selected, selectionSeq: 9, session_id: 'recovered', revisi
 const withdrawn = status => ({ v: 1, hook_event_name: 'SelectedSessionChanged', kind: 'snapshot',
   selectionSeq: 5, session_id: null, selectionStatus: status });
 
+function insideFixture(dir, filename) {
+  const root = fs.realpathSync.native(dir);
+  return fs.realpathSync.native(filename).startsWith(root + path.sep);
+}
+
+test('receipt path check accepts local aliases and rejects sibling and escaping paths', t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'receiver-boundary-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const root = path.join(base, 'home'), sibling = path.join(base, 'home-other');
+  for (const dir of [root, sibling]) {
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'state.json'), '{}');
+  }
+  const alias = path.join(base, 'alias'), escape = path.join(root, 'escape');
+  const type = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(root, alias, type);
+  fs.symlinkSync(sibling, escape, type);
+  assert.equal(insideFixture(alias, path.join(root, 'state.json')), true);
+  assert.equal(insideFixture(root, path.join(sibling, 'state.json')), false);
+  assert.equal(insideFixture(root, path.join(escape, 'state.json')), false);
+});
+
 // Only the desktop spawnEntry transport is substituted. Record the real receiver's exit
 // code before the worker maps child failures to a public dispatch receipt.
 function fixture(t) {
@@ -37,16 +59,24 @@ function fixture(t) {
   `);
   const env = { ...process.env, HOME: dir, USERPROFILE: dir, LOCALAPPDATA: dir,
     XDG_STATE_HOME: dir, PLUGIN_DIR: plugin, EXIT_TRACE: trace };
+  const opened = spawnSync(process.execPath, [path.join(plugin, 'node/worker.cjs')], {
+    env, encoding: 'utf8', windowsHide: true, timeout: 15000,
+    input: JSON.stringify({ id: 0, method: 'counter_open',
+      params: { revisionHigh: null, selectionSeq: null, configPath: '' } }) + '\n',
+  });
+  const counters = JSON.parse(opened.stdout).result;
+  assert.equal(counters.ok, true, counters.code);
   return event => {
     fs.rmSync(trace, {force:true});
     const child = spawnSync(process.execPath, ['-r', bridge, path.join(plugin, 'node/worker.cjs')], {
       env, encoding: 'utf8', windowsHide: true, timeout: 15000,
-      input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'dispatch', params: { event } }) + '\n',
+      input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'dispatch',
+        params: { event, producerId: counters.producerId } }) + '\n',
     });
     assert.ifError(child.error);
     assert.equal(child.status, 0, child.stderr);
     const receipt = JSON.parse(fs.readFileSync(trace));
-    assert.ok(path.resolve(receipt.file).startsWith(dir + path.sep));
+    assert.ok(insideFixture(dir, receipt.file));
     return { ...receipt, result: JSON.parse(child.stdout).result };
   };
 }

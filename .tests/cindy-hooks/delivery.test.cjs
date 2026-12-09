@@ -10,6 +10,50 @@ const { execFileSync } = require('node:child_process');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const plugin = path.resolve(__dirname, '../../cindy-hooks');
 
+function invokeWorker(dir, method, params) {
+  const stdout = execFileSync(process.execPath, [path.join(plugin, 'node/worker.cjs')], {
+    input: JSON.stringify({jsonrpc: '2.0', id: 1, method, params}) + '\n',
+    env: { ...process.env, HOME: dir, USERPROFILE: dir, LOCALAPPDATA: dir, XDG_STATE_HOME: dir },
+    encoding: 'utf8', windowsHide: true, timeout: 20000,
+  });
+  return JSON.parse(stdout).result;
+}
+
+test('reopening the worker resumes independent counters and prevents dispatch by a superseded producer', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-counts-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const { stateFilename } = require('../../cindy-hooks/node/paths.cjs');
+  const file = await stateFilename(true, {home: dir, env: {LOCALAPPDATA: dir, XDG_STATE_HOME: dir}});
+  const row = {revision: 75, state: 'completed', turnId: 'turn-a', needsSnapshot: false};
+  fs.writeFileSync(file, JSON.stringify({
+    selectionSeq: 33, selectionStatus: 'selected', selectedSessionId: 'A', view: row, sessions: [['A', row]],
+  }));
+  const configPath = path.join(dir, 'hooks.json');
+  const hook = {type: 'command', command: process.execPath, args: ['-e',
+    "require('node:fs').writeFileSync('received', require('node:fs').readFileSync(0))"]};
+  fs.writeFileSync(configPath, JSON.stringify({hooks: {SelectedSessionChanged: [{hooks: [hook]}]}}));
+  const open = (revisionHigh, selectionSeq) => invokeWorker(dir, 'counter_open', {configPath, revisionHigh, selectionSeq});
+  const first = open(4, 55);
+  assert.deepEqual([first.ok, first.revisionHigh, first.selectionSeq], [true, 75, 55]);
+  const next = open(null, null);
+  assert.deepEqual([next.ok, next.revisionHigh, next.selectionSeq], [true, 75, 55]);
+  assert.notEqual(first.producerId, next.producerId);
+  const event = {v: 1, kind: 'snapshot', hook_event_name: 'SelectedSessionChanged', session_id: 'B',
+    turnId: 'turn-b', state: 'running', revision: 76, selectionSeq: 56};
+  const send = producerId => invokeWorker(dir, 'dispatch', {producerId, event, configPath});
+  assert.equal(send(first.producerId).code, 'COUNTER_PRODUCER_STALE');
+  assert.equal(fs.existsSync(path.join(dir, 'received')), false);
+  assert.deepEqual(send(next.producerId), {ok: true, delivered: 1});
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'received'))), event);
+  const last = open(null, null);
+  assert.deepEqual([last.ok, last.revisionHigh, last.selectionSeq], [true, 76, 56]);
+  const ledger = path.join(path.dirname(file), 'producer-counters.json');
+  const damaged = '{"selectionSeq":';
+  fs.writeFileSync(ledger, damaged);
+  assert.equal(open(null, null).code, 'COUNTER_CORRUPT');
+  assert.equal(fs.readFileSync(ledger, 'utf8'), damaged);
+});
+
 test('omitted and null command arguments both dispatch without arguments', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-empty-args-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -20,11 +64,10 @@ test('omitted and null command arguments both dispatch without arguments', t => 
     // sort consumes stdin before exiting on both Windows and POSIX.
     const hook = { type: 'command', command: 'sort', ...optional };
     fs.writeFileSync(configPath, JSON.stringify({ hooks: { TaskStateChanged: [{ hooks: [hook] }] } }));
-    const request = { jsonrpc: '2.0', id: 1, method: 'dispatch', params: { configPath, event } };
-    const reply = execFileSync(process.execPath, [path.join(plugin, 'node/worker.cjs')], {
-      input: JSON.stringify(request) + '\n', encoding: 'utf8', windowsHide: true, timeout: 20000,
-    });
-    assert.deepEqual(JSON.parse(reply).result, { ok: true, delivered: 1 });
+    const open = invokeWorker(dir, 'counter_open', {configPath, revisionHigh: null, selectionSeq: null});
+    assert.equal(open.ok, true, open.code);
+    const result = invokeWorker(dir, 'dispatch', {configPath, event, producerId: open.producerId});
+    assert.deepEqual(result, { ok: true, delivered: 1 });
   }
 });
 
@@ -42,20 +85,16 @@ test('a failing task command leaves the next registered command eligible for the
   } }));
   const event = { v: 1, hook_event_name: 'TaskStateChanged', kind: 'snapshot',
     session_id: 'peer::work', turnId: '1', state: 'running', revision: 1 };
-  const request = { jsonrpc: '2.0', id: 1, method: 'dispatch', params: { configPath, event } };
-  const response = execFileSync(process.execPath, [path.join(plugin, 'node/worker.cjs')], {
-    input: JSON.stringify(request) + '\n', encoding: 'utf8', windowsHide: true, timeout: 20000,
-  });
-  const { result } = JSON.parse(response);
+  const counters = invokeWorker(dir, 'counter_open', {configPath, revisionHigh: null, selectionSeq: null});
+  assert.equal(counters.ok, true, counters.code);
+  const params = {configPath, event, producerId: counters.producerId};
+  const result = invokeWorker(dir, 'dispatch', params);
   assert.equal(result.code, 'HOOK_FAILED');
   assert.equal(result.delivered, 1);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'received'), 'utf8')), event);
   const selected = { ...event, hook_event_name: 'SelectedSessionChanged', selectionSeq: 1 };
-  const selectionResponse = execFileSync(process.execPath, [path.join(plugin, 'node/worker.cjs')], {
-    input: JSON.stringify({ ...request, params: { configPath, event: selected } }) + '\n',
-    encoding: 'utf8', windowsHide: true, timeout: 20000,
-  });
-  const { failedSelections, selectionCommands, ...selectionReceipt } = JSON.parse(selectionResponse).result;
+  const { failedSelections, selectionCommands, ...selectionReceipt } =
+    invokeWorker(dir, 'dispatch', { ...params, event: selected });
   assert.equal(failedSelections.length, 1);
   assert.equal(selectionCommands.length, 2);
   assert.ok(selectionCommands.includes(failedSelections[0]));
@@ -78,6 +117,9 @@ async function startPage(dispatch, hostCall) {
       } },
       node: { async request({ method, params }) {
         if (method === 'config_status') return { ok: true, result: { ok: true } };
+        if (method === 'counter_open') return { ok: true, result: {
+          ok: true, producerId: 'unit', revisionHigh: 0, selectionSeq: 0, receiverSessions: [], source: 'new',
+        } };
         return { ok: true, result: await dispatch(params.event, params.audience) };
       } },
     },

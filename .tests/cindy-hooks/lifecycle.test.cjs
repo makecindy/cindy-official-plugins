@@ -6,13 +6,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const vm = require('node:vm');
-const { execFileSync } = require('node:child_process');
-const { setImmediate: tick } = require('node:timers/promises');
+const { execFileSync, spawn } = require('node:child_process');
+const { createInterface } = require('node:readline');
+const { once } = require('node:events');
+const { setImmediate: tick, setTimeout: delay } = require('node:timers/promises');
 
 const plugin = path.resolve(__dirname, '../../cindy-hooks');
 const start = 100000;
 
-async function openPage({ storage = new Map(), dispatch, configPath = '', runtime = {}, ids = ['A'] } = {}) {
+async function openPage({ storage = new Map(), request, configPath = '', runtime = {}, ids = ['A'] } = {}) {
   let nextSeq = 0, receive, panel;
   const packets = [], timers = new Map();
   const api = (name, args) => {
@@ -27,9 +29,14 @@ async function openPage({ storage = new Map(), dispatch, configPath = '', runtim
       onHostMessage(fn) { receive = fn; }, send() {},
       host: { async call(_, name, args) { return { content: [{ type: 'text', text: JSON.stringify(api(name, args)) }] }; } },
       node: { async request({method, params}) {
+        if (method === 'dispatch') packets.push(params.event);
+        if (request) return {ok: true, result: await request(method, params)};
         if (method === 'config_status') return {ok: true, result: {ok: true, configPath}};
-        packets.push(params.event);
-        return {ok: true, result: dispatch ? dispatch(params) : {ok: true, delivered: 1}};
+        if (method === 'counter_open') return {ok: true, result: {
+          ok: true, producerId: 'unit', revisionHigh: Number(params.revisionHigh), selectionSeq: Number(params.selectionSeq),
+          receiverSessions: [],
+        }};
+        return {ok: true, result: {ok: true, delivered: 1}};
       } },
     },
     BroadcastChannel: class { constructor() { panel = this; } postMessage() {} },
@@ -44,23 +51,32 @@ async function openPage({ storage = new Map(), dispatch, configPath = '', runtim
   });
   vm.runInContext(fs.readFileSync(path.join(plugin, 'main.js'), 'utf8'), ctx);
   await receive({type: 'tool-call', tool: 'hooks_status'});
-  await tick();
+  async function settled() {
+    await tick();
+    if (!request) return;
+    const deadline = Date.now() + 30000;
+    while (!vm.runInContext('poller && !poller.inFlight && !sending && !outbox.length', ctx)) {
+      assert.ok(Date.now() < deadline, 'page did not finish polling and delivering');
+      await delay(10);
+    }
+  }
+  await settled();
   async function push(name, data) {
     await receive({type: 'event', seq: ++nextSeq, name, data});
-    await tick();
+    await settled();
   }
   const task = () => packets.filter(p => p.hook_event_name === 'TaskStateChanged' && p.session_id === 'A');
   return {
     select: sessionId => push('did-session-switched', {sessionId}),
     notify: (phase, changedAtMs, fields = {}, sessionId = 'A') => push('did-task-state-changed', {sessionId,
       state: {changedAtMs, activity: {phase, startedAtMs: start, turnGeneration: 4, ...fields}}}),
-    async sample(fields) { Object.assign(runtime, fields); await panel.onmessage({data: {type: 'refresh'}}); await tick(); },
+    async sample(fields) { Object.assign(runtime, fields); await panel.onmessage({data: {type: 'refresh'}}); await settled(); },
     task, changes: () => task().filter(p => p.kind === 'change').map(p => p.change),
     stopPolling: () => vm.runInContext('poller.stop()', ctx),
     async retry() {
       const next = [...timers.entries()].sort((a, b) => a[1].ms - b[1].ms)[0];
       assert.ok(next, 'a repair is scheduled');
-      timers.delete(next[0]); next[1].fn(); await tick();
+      timers.delete(next[0]); next[1].fn(); await settled();
     },
   };
 }
@@ -140,11 +156,8 @@ test('a failed foreground switch holds split background commands until the switc
   ]));
   const configPath = path.join(dir, 'hooks.json');
   fs.writeFileSync(configPath, JSON.stringify({hooks: routes}));
-  const dispatch = params => JSON.parse(execFileSync(process.execPath, [path.join(plugin, 'node/worker.cjs')], {
-    input: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'dispatch', params}) + '\n',
-    encoding: 'utf8', timeout: 20000, windowsHide: true,
-  })).result;
-  const page = await openPage({configPath, dispatch, ids: ['A', 'B']});
+  const worker = openWorker(t, dir);
+  const page = await openPage({configPath, request: worker.request, ids: ['A', 'B']});
   await page.select('A');
   page.stopPolling();
   await page.notify('needs-interaction', start + 1, {interactionKind: 'permission'}, 'B');
@@ -159,3 +172,131 @@ test('a failed foreground switch holds split background commands until the switc
   assert.ok(!trace.some(r => r.foreground === 'A' && r.id === 'A' && r.state === 'completed'));
   assert.deepEqual(trace.filter(r => r.id === 'A' && r.change === 'complete').map(r => r.foreground), ['B']);
 });
+function openWorker(t, dir) {
+  const bridge = path.join(dir, 'worker-bridge.cjs');
+  fs.writeFileSync(bridge, `
+    const {spawn} = require('node:child_process');
+    const path = require('node:path');
+    global.__CINDY_NODE__ = {spawnEntry(entry, args) {
+      return spawn(process.execPath, [path.join(process.env.PLUGIN_UNDER_TEST, entry), ...args], {windowsHide: true});
+    }};
+  `);
+  const worker = spawn(process.execPath, ['--require', bridge, path.join(plugin, 'node/worker.cjs')], {
+    windowsHide: true, env: { ...process.env, USERPROFILE: dir, HOME: dir, LOCALAPPDATA: dir, XDG_STATE_HOME: dir,
+      PLUGIN_UNDER_TEST: plugin, NODE_OPTIONS: fs.existsSync(path.join(dir, 'trace.cjs'))
+        ? '--require "' + path.join(dir, 'trace.cjs').replaceAll('\\', '/') + '"' : '' },
+  });
+  let id = 0;
+  const pending = new Map();
+  createInterface({input: worker.stdout}).on('line', line => {
+    const response = JSON.parse(line);
+    pending.get(response.id)?.resolve(response.result);
+    pending.delete(response.id);
+  });
+  const closed = once(worker, 'close').then(() => {
+    for (const {reject} of pending.values()) reject(new Error('worker exited before replying'));
+    pending.clear();
+  });
+  function stop() { worker.stdin.end(); return closed; }
+  t.after(stop);
+  return {stop, request(method, params) {
+    return new Promise((resolve, reject) => {
+      pending.set(++id, {resolve, reject});
+      worker.stdin.write(JSON.stringify({id, method, params}) + '\n');
+    });
+  }};
+}
+
+for (const legacy of [true, false]) {
+  for (const sampleFirst of [true, false]) {
+    test((legacy ? 'published v1' : 'bundled receiver') + ' resumes trusted counts and handles ' +
+      (sampleFirst ? 'snapshot-first' : 'notification-first') + ' starts', async t => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-upgrade-'));
+      t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+      const stateDir = process.platform === 'darwin' ? path.join(dir, 'Library', 'Application Support', 'Cindy-Hooks')
+        : path.join(dir, process.platform === 'win32' ? 'Cindy-Hooks' : 'cindy-hooks');
+      fs.mkdirSync(stateDir, {recursive: true});
+      const stateFile = path.join(stateDir, legacy ? 'receiver-state.json' : 'state.json');
+      let receiver = path.join(plugin, 'node/receive.cjs'), configPath = '';
+      if (legacy) {
+        fs.cpSync(path.join(__dirname, 'fixtures/published-v1'), path.join(dir, 'example'), {recursive: true});
+        receiver = path.join(dir, 'example/receiver.mjs');
+        const registration = [{hooks: [{type: 'command', command: process.execPath,
+          args: ['./example/receiver.mjs', '${stateFile}']}]}];
+        configPath = path.join(dir, 'hooks.json');
+        fs.writeFileSync(configPath, JSON.stringify({hooks: {
+          TaskStateChanged: registration, SelectedSessionChanged: registration,
+        }}));
+      }
+      const traceFile = path.join(dir, 'receipts.jsonl');
+      // Observe the v1 program's actual decision, including a deduplicated null action.
+      fs.writeFileSync(path.join(dir, 'trace.cjs'), `
+        if (require('node:path').basename(process.argv[1]) === 'receiver.mjs') {
+          const log = console.log;
+          console.log = line => {
+            require('node:fs').appendFileSync(${JSON.stringify(traceFile)}, line + '\\n');
+            log(line);
+          };
+        }
+      `);
+      const oldId = new Date(start).toISOString();
+      const seed = {v: 1, hook_event_name: 'SelectedSessionChanged', kind: 'snapshot',
+        session_id: 'A', revision: 80, selectionSeq: 40, turnId: oldId, state: 'running'};
+      const deliver = packet => execFileSync(process.execPath, [receiver, stateFile], {
+        input: JSON.stringify(packet), encoding: 'utf8', windowsHide: true,
+      });
+      deliver(seed);
+      const complete = { ...seed, hook_event_name: 'TaskStateChanged', kind: 'change',
+        revision: 81, state: 'completed', change: 'complete' };
+      delete complete.selectionSeq;
+      const before = deliver(complete);
+      if (legacy) assert.equal(JSON.parse(before).action, 'complete');
+      const view = () => {
+        const disk = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+        const row = new Map(disk.sessions).get('A');
+        return {revision: row.revision, selection: disk.selectionSeq, foreground: disk.selectedSessionId,
+          state: legacy ? row.view.state : row.state, turn: legacy ? row.view.turnId : row.turnId};
+      };
+      const actions = [];
+      const runtime = {started_at: undefined}; // Only generation 4 is known at upgrade time.
+      const storage = new Map([['local-turn-cursors-v1', JSON.stringify([['A', {
+        lastTurn: {id: '4', gen: 4, start: null}, confirmed: {id:'4', state:'running'}, highGen: 4,
+      }]])]]);
+      async function boot(web) {
+        const worker = openWorker(t, dir);
+        const page = await openPage({configPath, runtime, storage: web, request: async (method, params) => {
+          const result = await worker.request(method, params);
+          if (method === 'dispatch' && result.delivered && params.event.kind === 'change') actions.push(params.event.change);
+          return result;
+        }});
+        return {worker, page};
+      }
+      let {worker, page} = await boot(storage);
+      await page.select('A');
+      let current = view();
+      assert.deepEqual([current.state, current.turn], ['completed', oldId]);
+      assert.ok(current.revision > 81 && current.selection > 40);
+      await worker.stop();
+      ({worker, page} = await boot(new Map())); // New worker and empty WebView; only disk survives.
+      await page.select('A');
+      await page.sample({started_at: oldId});
+      await page.notify('completed', start + 100);
+      const restored = view();
+      assert.deepEqual([restored.state, restored.turn], ['completed', oldId]);
+      assert.ok(restored.revision > current.revision && restored.selection > current.selection);
+      assert.deepEqual(actions, []);
+      const newStart = start + 1000;
+      const next = {started_at: new Date(newStart).toISOString(), turn_generation: 5};
+      if (sampleFirst) await page.sample(next);
+      await page.notify('running', newStart + 10, {turnGeneration: 5, startedAtMs: newStart});
+      if (!sampleFirst) await page.sample(next);
+      assert.deepEqual(actions, ['start']);
+      assert.deepEqual([view().foreground, view().state], ['A', 'running']);
+      if (legacy) {
+        const receipts = fs.readFileSync(traceFile, 'utf8').trim().split('\n').map(JSON.parse);
+        assert.deepEqual(receipts.map(r => r.action).filter(Boolean), sampleFirst ? [] : ['start']);
+      }
+      await worker.stop();
+    });
+  }
+}
