@@ -8719,6 +8719,27 @@ test('Scheme B auto-merge lives in 3-scope gear settings, keeps the main card cl
   assert.match(rt.lastCard(cardId).html, /data-ghost-action="prset:readyAction:silent"[^>]*disabled/);
 });
 
+test('PR card status refresh uses the host-issued click ID instead of the original tool call ID', async () => {
+  const requests = [];
+  let title = 'Before refresh';
+  const rt = createPrRuntime({
+    github(request) {
+      requests.push(request);
+      return prGraphql({ title })(request);
+    },
+  });
+  const { callId } = await rt.tool({ repo: 'octo/repo', pr: '42' });
+  assert.equal(requests[0].callId, callId);
+
+  const spawnCallId = callId + '::refresh';
+  requests.length = 0;
+  title = 'After refresh';
+  await rt.click(callId, 'pr:refresh', { spawnCallId });
+  assert.ok(requests.length > 0);
+  for (const request of requests) assert.equal(request.callId, spawnCallId);
+  assert.match(rt.lastCard(callId).html, /After refresh/);
+});
+
 test('GraphQL RATE_LIMITED falls back to REST with ETag 304, preserves auto-follow, and auto-recovers on reset timer', async () => {
   const { hostApi, calls } = followScheduler();
   const requests = [];
@@ -8813,8 +8834,11 @@ test('GraphQL RATE_LIMITED falls back to REST with ETag 304, preserves auto-foll
   // Simulate quota reset + timer firing: GraphQL recovers, degraded note clears, full status renders.
   graphqlLimited = false;
   now = resetSec * 1000 + 2_000;
+  requests.length = 0;
   await timers.at(-1).fn();
   await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(requests.length > 0);
+  for (const request of requests) assert.equal(Object.hasOwn(request, 'callId'), false);
   const recoveredHtml = rt.lastCard(published.callId).html;
   assert.doesNotMatch(recoveredHtml, /已改用基础接口显示卡片/);
   assert.match(recoveredHtml, /1 条意见待处理/);

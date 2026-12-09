@@ -1978,8 +1978,8 @@ async function api(opts) {
       Accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
     },
-    callId: opts.callId,
   };
+  if (opts.callId != null) req.callId = opts.callId;
   if (cached && cached.etag) {
     req.headers['If-None-Match'] = cached.etag;
   }
@@ -9336,7 +9336,7 @@ function armPrRefreshTimer(id, resetAt) {
 
 async function refreshDegradedPrCard(card, settings, click) {
   var fresh;
-  try { fresh = await fetchPrStatus(card.repo, card.pr.number, null, { bypassBackoff: Boolean(click), freshMergePolicy: Boolean(click) }); }
+  try { fresh = await fetchPrStatus(card.repo, card.pr.number, click && click.spawnCallId, { bypassBackoff: Boolean(click), freshMergePolicy: Boolean(click) }); }
   catch (err) { fresh = { err: String(err && err.message || err), retryable: true }; }
   var handoffPlan = null;
   var policyNote = null;
