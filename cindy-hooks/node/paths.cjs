@@ -137,6 +137,27 @@ function validate(config) {
   }
 }
 
+// realpath reports ENOENT both for an absent path and for a broken link in
+// any component. Only the former permits a missing default to use the bundle.
+async function missingConfigCode(filename) {
+  let current = filename;
+  while (true) {
+    let entry;
+    try { entry = await fs.lstat(current); }
+    catch (error) {
+      const parent = path.dirname(current);
+      if (error.code !== 'ENOENT' || parent === current) return 'CONFIG_UNREADABLE';
+      current = parent;
+      continue;
+    }
+    if (entry.isSymbolicLink()) {
+      try { entry = await fs.stat(current); }
+      catch (error) { return error.code === 'ENOENT' ? 'CONFIG_DANGLING_LINK' : 'CONFIG_UNREADABLE'; }
+    }
+    return current !== filename && entry.isDirectory() ? 'CONFIG_NOT_FOUND' : 'CONFIG_UNREADABLE';
+  }
+}
+
 async function readConfig(filename) {
   try {
     if (process.platform === 'win32') await checkVolume(filename);
@@ -162,7 +183,7 @@ async function readConfig(filename) {
     } finally { await handle.close(); }
   } catch (error) {
     if (error.hookCode) throw error;
-    if (error.code === 'ENOENT') throw problem('CONFIG_NOT_FOUND');
+    if (error.code === 'ENOENT') throw problem(await missingConfigCode(filename));
     throw problem('CONFIG_UNREADABLE');
   }
 }
@@ -174,16 +195,9 @@ async function loadConfig(input, options) {
     return { path: file, source: custom ? 'custom' : 'default', config: await readConfig(file), cwd: path.dirname(file) };
   } catch (error) {
     if (custom || error.hookCode !== 'CONFIG_NOT_FOUND') throw error;
-    // A broken link counts as an invalid default, not permission to silently switch receivers.
-    try { await fs.lstat(file); }
-    catch (missing) {
-      if (missing.code !== 'ENOENT') throw problem('CONFIG_UNREADABLE');
-      // This file is part of the installed package. An update replaces the
-      // worker, while user registration files must be re-read each time.
-      bundledRegistration ??= await readConfig(builtInFile);
-      return { path: file, source: 'builtin', config: bundledRegistration, cwd: __dirname };
-    }
-    throw error;
+    // Installed updates replace the worker; user registrations are re-read.
+    bundledRegistration ??= await readConfig(builtInFile);
+    return { path: file, source: 'builtin', config: bundledRegistration, cwd: __dirname };
   }
 }
 

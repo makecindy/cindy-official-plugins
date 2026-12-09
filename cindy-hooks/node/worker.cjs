@@ -1,6 +1,7 @@
 'use strict';
 
 const readline = require('node:readline');
+const { createHash } = require('node:crypto');
 const { loadConfig, configStatus, stateFilename } = require('./paths.cjs');
 const { startExternal, deliver } = require('./commands.cjs');
 
@@ -11,10 +12,13 @@ function fail(code) {
   throw Object.assign(new Error(code), { hookCode: code });
 }
 
+const signature = hook => JSON.stringify([hook.command, hook.args ?? []]);
+// Only opaque registration identities cross the IPC boundary.
+const commandId = hook => createHash('sha256').update(signature(hook)).digest('hex');
+
 function matchingCommands(config, event, audience) {
   const name = event.hook_event_name;
   const groups = Object.hasOwn(config.hooks, name) ? config.hooks[name] : [];
-  const signature = hook => JSON.stringify([hook.command, hook.args ?? []]);
   let strictSelections;
   let separateCommands = false;
   if (audience) {
@@ -41,7 +45,7 @@ function matchingCommands(config, event, audience) {
   return commands;
 }
 
-async function dispatch({ configPath, event, audience }) {
+async function dispatch({ configPath, event, audience, eligibleCommands, onlyCommands }) {
   if (event?.v !== 1 || !eventNames.has(event.hook_event_name)) fail('INVALID_EVENT');
   const input = Buffer.from(JSON.stringify(event), 'utf8');
   if (input.length > 16384) fail('EVENT_TOO_LARGE');
@@ -53,8 +57,19 @@ async function dispatch({ configPath, event, audience }) {
   let stateFilePromise;
   let delivered = 0;
   let failed = 0;
+  const deferred = new Set();
+  const failedSelections = [];
+  let legacySelectionUncertain = false;
   let code;
-  for (const { command, args = [] } of commands) {
+  for (const hook of commands) {
+    const id = commandId(hook);
+    if (onlyCommands && !onlyCommands.includes(id)) continue;
+    if (eligibleCommands && !eligibleCommands.includes(id)) {
+      deferred.add(id);
+      continue;
+    }
+    const { command } = hook;
+    const args = hook.args ?? [];
     try {
       let stateFile;
       if (builtin || args.includes('${stateFile}')) {
@@ -72,10 +87,22 @@ async function dispatch({ configPath, event, audience }) {
       delivered++;
     } catch (err) {
       failed++;
+      if (event.hook_event_name === 'SelectedSessionChanged') failedSelections.push(hook);
+      if (event.hook_event_name === 'SelectedSessionChanged' && hook.selectionWithdrawal !== true &&
+          config.hooks.TaskStateChanged?.some(group => group.hooks.some(task => task.selectionWithdrawal !== true))) {
+        legacySelectionUncertain = true;
+      }
       code ??= err.hookCode || 'HOOK_FAILED';
     }
   }
-  return failed ? { ok: false, code, failed, delivered } : { ok: true, delivered };
+  const result = failed ? { ok: false, code, failed, delivered } : { ok: true, delivered };
+  if (deferred.size) result.deferredCommands = [...deferred];
+  if (failedSelections.length) {
+    result.failedSelections = failedSelections.map(commandId);
+    result.selectionCommands = commands.map(commandId);
+  }
+  if (legacySelectionUncertain) result.legacySelectionUncertain = true;
+  return result;
 }
 
 function reply(id, content) {

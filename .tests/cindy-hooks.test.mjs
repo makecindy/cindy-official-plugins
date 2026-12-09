@@ -1,6 +1,12 @@
 import './cindy-hooks/commands.test.cjs';
 import './cindy-hooks/delivery.test.cjs';
+import './cindy-hooks/lifecycle.test.cjs';
 import './cindy-hooks/harness.test.cjs';
 import './cindy-hooks/paths.test.cjs';
 import './cindy-hooks/poller.test.cjs';
 import './cindy-hooks/panel-locales.test.cjs';
+import './cindy-hooks/receiver-history.test.cjs';
+import './cindy-hooks/receiver-modern-corruption.test.cjs';
+import './cindy-hooks/receiver-process.test.cjs';
+import './cindy-hooks/receiver-recovery.test.cjs';
+import './cindy-hooks/remote-reconciliation.test.cjs';

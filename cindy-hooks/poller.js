@@ -38,8 +38,8 @@
   }
 
   class HookPoller {
-    constructor({ call, onSample, onList, getInterval, getSelected, getState, now = Date.now }) {
-      Object.assign(this, { call, onSample, onList, getInterval, getSelected, getState, now });
+    constructor({ call, onSample, onList, getInterval, getSelected, getState, getCachedIds, now = Date.now }) {
+      Object.assign(this, { call, onSample, onList, getInterval, getSelected, getState, getCachedIds, now });
       this.devices = new Map();
       this.rows = new Map();
       this.busyTasks = new Set();
@@ -91,14 +91,15 @@
     // Once a device is known to be unreachable, invalidate its bounded cached
     // snapshots. There is no follow-up request against the disconnected device.
     async unavailable(device, epoch) {
-      for (const [id, row] of this.rows) {
+      // A foreground probe can finish before (or without) a directory row.
+      // The bounded publisher cache is authoritative about visible peer states.
+      const ids = device.key !== 'local' && this.getCachedIds ? this.getCachedIds() : this.rows.keys();
+      for (const id of ids) {
         if (epoch !== this.epoch) return;
-        if (row.deviceId !== device.key) continue;
+        const owner = id.includes('::') ? id.split('::')[0] : 'local';
+        if (owner !== device.key) continue;
         this.busyTasks.delete(id);
-        if (row.known) {
-          row.known = false;
-          this.unavailableRows.add(id);
-        }
+        if (this.getState(id) !== 'unknown') this.unavailableRows.add(id);
       }
     }
     async discover(epoch) {
@@ -127,9 +128,12 @@
         const key = item.local ? 'local' : item.deviceId;
         const device = this.devices.get(key) || { key, cursor: null, pages: 0, failures: 0, retryAt: 0 };
         device.name = (item.deviceName || key).slice(0, 128);
-        if (item.available && !device.online) {
+        if (item.available === true && !device.online) {
           device.retryAt = 0;
           device.failures = 0;
+          device.runtimeDue = 0;
+          device.runtimeFailures = 0;
+          device.runtimeError = '';
         }
         device.online = item.available === true;
         this.devices.set(key, device);
@@ -184,7 +188,7 @@
           if (id === this.getSelected()) this.retiredSelection = id;
           // Foreground probes can publish a state before discovery creates a row.
           // An offline peer can also reconnect before its queued withdrawals drain.
-          if (this.getState(id) !== 'unknown' || this.rows.get(id)?.known || this.unavailableRows.has(id)) {
+          if (this.getState(id) !== 'unknown' || this.unavailableRows.has(id)) {
             await this.onSample(id, unknown());
             if (epoch !== this.epoch) return [];
           }
@@ -211,7 +215,7 @@
       const deviceKey = row?.deviceId || (id.includes('::') ? id.split('::')[0] : 'local');
       const device = this.devices.get(deviceKey);
       let snapshot = unknown();
-      let localTurn;
+      let sampledTurn;
       const probe = { id, invalid: false };
       this.currentProbe = probe;
       try {
@@ -219,8 +223,8 @@
           const result = await this.call('get_session_runtime', { session_id: id });
           if (!result?.ok) throw responseError(result);
           snapshot = project(result, id);
-          if (deviceKey === 'local' && snapshot.state !== 'unknown') {
-            localTurn = { generation: result.turn_generation,
+          if (snapshot.state !== 'unknown') {
+            sampledTurn = { generation: result.turn_generation,
               startedAtMs: typeof result.started_at === 'string' ? Date.parse(result.started_at) : null };
           }
           device.runtimeFailures = 0;
@@ -239,12 +243,12 @@
         if (this.currentProbe === probe) this.currentProbe = null;
       }
       if (epoch !== this.epoch || probe.invalid) return;
-      const busy = !!snapshot.coarseWaitTurn || ['running', 'waiting_answer', 'waiting_authorization'].includes(snapshot.state);
+      this.unavailableRows.delete(id);
+      await this.onSample(id, snapshot, sampledTurn);
+      const busy = !!snapshot.coarseWaitTurn
+        || ['running', 'waiting_answer', 'waiting_authorization'].includes(this.getState(id));
       if (busy) this.busyTasks.add(id);
       else this.busyTasks.delete(id);
-      if (row) row.known = snapshot.state !== 'unknown';
-      this.unavailableRows.delete(id);
-      await this.onSample(id, snapshot, localTurn);
     }
     async cycle(epoch) {
       await this.discover(epoch);

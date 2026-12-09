@@ -10,15 +10,36 @@ const { execFileSync } = require('node:child_process');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const plugin = path.resolve(__dirname, '../../cindy-hooks');
 
+test('omitted and null command arguments both dispatch without arguments', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-empty-args-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const configPath = path.join(dir, 'hooks.json');
+  const event = { v: 1, hook_event_name: 'TaskStateChanged', kind: 'snapshot',
+    session_id: 'task', revision: 1, turnId: '1', state: 'running' };
+  for (const optional of [{}, { args: null }]) {
+    // sort consumes stdin before exiting on both Windows and POSIX.
+    const hook = { type: 'command', command: 'sort', ...optional };
+    fs.writeFileSync(configPath, JSON.stringify({ hooks: { TaskStateChanged: [{ hooks: [hook] }] } }));
+    const request = { jsonrpc: '2.0', id: 1, method: 'dispatch', params: { configPath, event } };
+    const reply = execFileSync(process.execPath, [path.join(plugin, 'node/worker.cjs')], {
+      input: JSON.stringify(request) + '\n', encoding: 'utf8', windowsHide: true, timeout: 20000,
+    });
+    assert.deepEqual(JSON.parse(reply).result, { ok: true, delivered: 1 });
+  }
+});
+
 test('a failing task command leaves the next registered command eligible for the same packet', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-isolation-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const configPath = path.join(dir, 'hooks.json');
   const command = script => ({ type: 'command', command: process.execPath, args: ['-e', script] });
-  fs.writeFileSync(configPath, JSON.stringify({ hooks: { TaskStateChanged: [{ hooks: [
+  const registrations = [{ hooks: [
     command('process.exitCode = 1'),
     command("const fs = require('node:fs'); fs.writeFileSync('received', fs.readFileSync(0))"),
-  ] }] } }));
+  ] }];
+  fs.writeFileSync(configPath, JSON.stringify({ hooks: {
+    TaskStateChanged: registrations, SelectedSessionChanged: registrations,
+  } }));
   const event = { v: 1, hook_event_name: 'TaskStateChanged', kind: 'snapshot',
     session_id: 'peer::work', turnId: '1', state: 'running', revision: 1 };
   const request = { jsonrpc: '2.0', id: 1, method: 'dispatch', params: { configPath, event } };
@@ -29,10 +50,24 @@ test('a failing task command leaves the next registered command eligible for the
   assert.equal(result.code, 'HOOK_FAILED');
   assert.equal(result.delivered, 1);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'received'), 'utf8')), event);
+  const selected = { ...event, hook_event_name: 'SelectedSessionChanged', selectionSeq: 1 };
+  const selectionResponse = execFileSync(process.execPath, [path.join(plugin, 'node/worker.cjs')], {
+    input: JSON.stringify({ ...request, params: { configPath, event: selected } }) + '\n',
+    encoding: 'utf8', windowsHide: true, timeout: 20000,
+  });
+  const { failedSelections, selectionCommands, ...selectionReceipt } = JSON.parse(selectionResponse).result;
+  assert.equal(failedSelections.length, 1);
+  assert.equal(selectionCommands.length, 2);
+  assert.ok(selectionCommands.includes(failedSelections[0]));
+  assert.match(failedSelections[0], /^[a-f0-9]{64}$/);
+  assert.deepEqual(selectionReceipt, {
+    ok: false, code: 'HOOK_FAILED', failed: 1, delivered: 1, legacySelectionUncertain: true,
+  });
 });
 
 async function startPage(dispatch, hostCall) {
-  let inbox, status, channel;
+  let inbox, status, channel, sample;
+  const timers = new Set();
   const storage = new Map();
   const ctx = vm.createContext({
     cindy: {
@@ -43,17 +78,17 @@ async function startPage(dispatch, hostCall) {
       } },
       node: { async request({ method, params }) {
         if (method === 'config_status') return { ok: true, result: { ok: true } };
-        return { ok: true, result: await dispatch(params.event) };
+        return { ok: true, result: await dispatch(params.event, params.audience) };
       } },
     },
-    HookPoller: class { start() {} invalidate() {} refresh() {} },
+    HookPoller: class { constructor(options) { sample = options.onSample; } start() {} invalidate() {} refresh() {} },
     BroadcastChannel: class {
       constructor() { channel = this; }
       postMessage() {}
     },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     fetch: async () => ({ ok: true, json: async () => ({}) }),
-    setTimeout: () => 1, clearTimeout() {},
+    setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); },
     document: { createElement: () => ({}), head: { appendChild(script) {
       if (script.src !== '/poller.js' || hostCall) {
         vm.runInContext(fs.readFileSync(path.join(plugin, script.src.slice(1)), 'utf8'), ctx);
@@ -66,7 +101,10 @@ async function startPage(dispatch, hostCall) {
   const push = (seq, name, data) => inbox({ type: 'event', seq, name, data: { sessionId: 'A', ...data } });
   await read();
   const refresh = () => channel.onmessage({ data: { type: 'refresh' } });
-  return { read, push, storage, refresh };
+  return { read, push, storage, refresh, sample, fireTimer() {
+    const [fn] = timers;
+    if (fn) { timers.delete(fn); fn(); }
+  } };
 }
 
 test('repeated command failures preserve pending engine events and later task changes', async () => {
@@ -108,6 +146,83 @@ test('a failing selection command does not retain obsolete foreground IDs on eve
   }
   await nextTurn();
   assert.deepEqual(JSON.parse(storage.get('v1-foreground:')).map(([id]) => id), ['task-3']);
+});
+
+test('partial command failures reconcile both subscribers from current snapshots', async () => {
+  const selection = [null, null], taskA = [null, null], actions = [[], []];
+  let broken = false;
+  const page = await startPage(packet => {
+    const isSwitch = packet.hook_event_name === 'SelectedSessionChanged';
+    const isTask = packet.hook_event_name === 'TaskStateChanged' && packet.session_id === 'A';
+    const failed = broken && ((isSwitch && packet.session_id === 'B') || (isTask && packet.change === 'complete'));
+    for (let i = 0; i < (failed ? 1 : 2); i++) {
+      if (isSwitch) selection[i] = packet.session_id;
+      if (isTask) taskA[i] = packet.state;
+      if (packet.kind === 'change') actions[i].push(packet.change);
+    }
+    return failed ? { ok: false, code: 'HOOK_FAILED', delivered: 1, failed: 1 } : { ok: true, delivered: 2 };
+  });
+  const phase = (seq, value) => page.push(seq, 'did-task-state-changed', {
+    state: { changedAtMs: seq, activity: { phase: value, turnGeneration: 1 } },
+  });
+  await page.push(1, 'did-session-switched', { sessionId: 'A' });
+  await phase(2, 'running');
+  await nextTurn();
+  broken = true;
+  await page.push(3, 'did-session-switched', { sessionId: 'B' });
+  await phase(4, 'completed');
+  await nextTurn();
+  assert.deepEqual(selection, ['B', 'A']);
+  assert.deepEqual(taskA, ['completed', 'running']);
+  broken = false;
+  page.sample('A', { state: 'completed' }, { generation: 1 });
+  await nextTurn();
+  assert.deepEqual(selection, ['B', 'B']);
+  assert.deepEqual(taskA, ['completed', 'completed']);
+  assert.deepEqual(actions, [['complete'], []]);
+});
+
+test('lost action receipt repairs only the latest selection and task snapshots', async () => {
+  const packets = [];
+  const page = await startPage(packet => {
+    packets.push(packet);
+    if (packet.change === 'complete') throw Error('LOST_RECEIPT');
+    return { ok: true, delivered: 1 };
+  });
+  const phase = (seq, value) => page.push(seq, 'did-task-state-changed', {
+    state: { changedAtMs: seq, activity: { phase: value, turnGeneration: 1 } },
+  });
+  await phase(1, 'running');
+  await page.push(2, 'did-session-switched', { sessionId: 'A' });
+  await phase(3, 'completed');
+  await nextTurn();
+  const count = packets.length;
+  await page.push(4, 'did-session-switched', { sessionId: 'B' });
+  await page.push(5, 'did-session-switched', { sessionId: 'C' });
+  page.fireTimer();
+  await nextTurn();
+  const recovery = packets.slice(count);
+  assert.deepEqual(recovery.filter(p => p.hook_event_name === 'SelectedSessionChanged').map(p => p.session_id), ['C']);
+  assert.ok(recovery.some(p => p.session_id === 'A' && p.state === 'completed'));
+  assert.ok(recovery.every(p => p.kind === 'snapshot'));
+  assert.equal(packets.filter(p => p.change === 'complete').length, 1);
+});
+
+test('a native gap following a partially accepted legacy switch withdraws both possible foregrounds', async () => {
+  const retracted = [];
+  const page = await startPage((packet, audience) => {
+    if (packet.hook_event_name === 'SelectedSessionChanged' && packet.session_id === 'B') {
+      return { ok: false, code: 'HOOK_FAILED', delivered: 1, failed: 1, legacySelectionUncertain: true };
+    }
+    if (audience === 'legacy-foreground') retracted.push([packet.session_id, packet.state]);
+    return { ok: true, delivered: 1 };
+  });
+  await page.push(1, 'did-session-switched', { sessionId: 'A' });
+  await page.push(2, 'did-session-switched', { sessionId: 'B' });
+  await nextTurn();
+  await page.push(4, 'did-thinking-start', {});
+  await nextTurn();
+  assert.deepEqual(retracted, [['A', 'unknown'], ['B', 'unknown']]);
 });
 
 async function startSelectedTurn() {

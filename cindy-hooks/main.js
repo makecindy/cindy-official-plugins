@@ -3,6 +3,10 @@
 // All records passed to the worker are v1 Hook packets. Directory titles stay in the UI.
 const channel = new BroadcastChannel('cindy-hooks');
 const cache = new Map();
+// Restore ordering evidence only when this boot actually observes the task.
+const cursorKey = 'local-turn-cursors-v1';
+const localCursors = new Map(JSON.parse(localStorage.getItem(cursorKey) || '[]'));
+const terminalStates = new Set(['completed', 'cancelled', 'failed']);
 const unknown = Object.freeze({ state: 'unknown', turnId: null });
 const config = { configPath: '', interval: 15 };
 let selected = null;
@@ -32,6 +36,11 @@ let outbox = [];
 let sending = false;
 let retryDelay = 0;
 let retryTimer;
+let repairTimer;
+let selectionNeedsRepair = false;
+let lastSelectionDelivery;
+// Only commands explicitly skipped by the worker can receive the original change later.
+let heldChanges = [];
 let configGeneration = 0;
 let fileStatus = null;
 let lastFileCheck = 0;
@@ -61,7 +70,7 @@ function remember(id, value, minimumRevision = 1) {
     localStorage.setItem('revision-high', String(revision));
     high = revision;
   }
-  const row = { ...old, state: value.state, turnId: value.turnId, revision, time: old?.time ?? 0 };
+  const row = { ...old, state: value.state, turnId: value.turnId, revision, time: old?.time ?? null };
   cache.delete(id);
   cache.set(id, row);
   if (cache.size > 256) {
@@ -80,10 +89,46 @@ function selectionPacket() {
 }
 
 function resync() {
+  clearTimeout(repairTimer);
+  repairTimer = null;
+  selectionNeedsRepair = false;
   droppedObservations += outbox.filter(p => p.kind === 'observation').length;
   outbox = [];
+  heldChanges = [];
   outbox.push(selectionPacket());
-  for (const id of cache.keys()) outbox.push(snapshot(id));
+  for (const [id, row] of cache) {
+    delete row.needsDeliverySnapshot;
+    outbox.push(snapshot(id));
+  }
+}
+
+// A command can fail after consuming its stdin. Keep live traffic flowing to
+// other subscribers and reconcile the uncertain delivery with snapshots only.
+function scheduleRepair(packet) {
+  if (packet.kind === 'observation') return;
+  if (packet.hook_event_name === 'SelectedSessionChanged') selectionNeedsRepair = true;
+  else {
+    const row = cache.get(packet.session_id);
+    if (row) row.needsDeliverySnapshot = true;
+  }
+  repairTimer ??= setTimeout(repairSubscribers, 2000);
+}
+
+function repairSubscribers() {
+  if (!repairTimer || retryTimer) return;
+  clearTimeout(repairTimer);
+  repairTimer = null;
+  const repairs = [];
+  if (selectionNeedsRepair) repairs.push(selectionPacket());
+  selectionNeedsRepair = false;
+  for (const [id, row] of cache) {
+    if (!row.needsDeliverySnapshot) continue;
+    delete row.needsDeliverySnapshot;
+    repairs.push(snapshot(id));
+  }
+  if (outbox.length + repairs.length > 272) resync();
+  else outbox.push(...repairs);
+  void drain();
 }
 
 function emit(packet) {
@@ -97,9 +142,23 @@ function emit(packet) {
 // withdrawal. Journal IDs at dispatch time: a queued switch may be discarded
 // by resync, and a partially failed switch may have reached only some commands.
 async function deliverPacket(configPath, packet, outcome) {
-  async function dispatch(event, audience) {
+  const resolved = fileStatus?.configPath || configPath;
+  const key = 'v1-foreground:' + (fileStatus?.platform === 'win32' ? resolved.toLowerCase() : resolved);
+  function eligibleFor(event) {
+    const selection = lastSelectionDelivery;
+    if (event.hook_event_name !== 'TaskStateChanged' || selection?.key !== key ||
+        selection.id === event.session_id) return;
+    const unsafe = new Set();
+    for (const [command, ids] of selection.uncertain) {
+      if (!ids || ids.has(event.session_id)) unsafe.add(command);
+    }
+    // An unmatched task command might drive any of the failed selectors' displays.
+    // While that matters, only release commands with their own safe selection history.
+    if (unsafe.size) return selection.commands.filter(command => !unsafe.has(command));
+  }
+  async function dispatch(event, audience, onlyCommands) {
     const response = await cindy.node.request({ method: 'dispatch', timeoutMs: 30000,
-      params: { configPath, event, audience } });
+      params: { configPath, event, audience, onlyCommands, eligibleCommands: eligibleFor(event) } });
     const result = response.result;
     if (!response.ok || (!result?.ok && !(result?.failed > 0))) {
       throw new Error(result?.code ?? response.errorCode ?? 'HOOK_FAILED');
@@ -109,17 +168,66 @@ async function deliverPacket(configPath, packet, outcome) {
       outcome.reason ??= result.code;
     }
     outcome.delivered += result.delivered;
+    if (result.deferredCommands?.length) {
+      scheduleRepair(event);
+      if (event.kind === 'change') {
+        if (heldChanges.length === 272) heldChanges.shift();
+        heldChanges.push({ key, event, commands: result.deferredCommands });
+      }
+    }
     return result;
   }
   if (packet.kind === 'observation') return dispatch(packet);
   // A hooks.json may appear at the default path between notifications.
   // Journal it even while the bundled receiver is the only subscriber.
-  const resolved = fileStatus?.configPath || configPath;
-  const key = 'v1-foreground:' + (fileStatus?.platform === 'win32' ? resolved.toLowerCase() : resolved);
   const candidates = new Map(JSON.parse(localStorage.getItem(key) || '[]'));
   const saveCandidates = () => localStorage.setItem(key, JSON.stringify([...candidates]));
   const id = packet.session_id;
   const previous = candidates.get(id);
+  async function dispatchSelection() {
+    let result;
+    try {
+      result = await dispatch(packet);
+    } catch (error) {
+      // A missing selection receipt may cover several successful child writes.
+      lastSelectionDelivery = null;
+      throw error;
+    }
+    // A receiver that missed this switch can still treat an old foreground's
+    // next change as visible. Keep the barrier in the page across worker idles.
+    // Unknown/stale at startup can refer to a foreground we never observed.
+    const prior = lastSelectionDelivery?.key === key ? lastSelectionDelivery : null;
+    const uncertain = new Map();
+    for (const command of result.failedSelections ?? []) {
+      const older = prior?.uncertain.get(command);
+      if (packet.selectionStatus || older === null) {
+        uncertain.set(command, null);
+        continue;
+      }
+      const ids = new Set(!prior || prior.withdrawal ? candidates.keys() : older);
+      if (prior?.id != null) ids.add(prior.id);
+      ids.delete(id);
+      // A failed repeat of a confirmed B still leaves this subscriber on B.
+      if (ids.size) uncertain.set(command, ids.size > 256 ? null : ids);
+    }
+    lastSelectionDelivery = { key, id, withdrawal: Boolean(packet.selectionStatus), uncertain,
+      commands: result.selectionCommands ?? [] };
+    // Retry only explicitly unstarted commands, in arrival order, before repair snapshots.
+    // Remove their old receipts first: a new attempt can itself lose its acknowledgement.
+    const held = heldChanges;
+    heldChanges = [];
+    for (const item of held) {
+      if (item.key !== key || item.event.session_id === id || packet.selectionStatus) continue;
+      const eligible = eligibleFor(item.event);
+      if (eligible && !item.commands.some(command => eligible.includes(command))) {
+        heldChanges.push(item);
+        continue;
+      }
+      const receipt = await dispatch(item.event, undefined, item.commands);
+      if (receipt.failed) scheduleRepair(item.event);
+    }
+    return result;
+  }
   if (packet.hook_event_name === 'TaskStateChanged') {
     if (previous && !previous.withdrawn && packet.revision > previous.revision) {
       previous.revision = packet.revision;
@@ -129,16 +237,18 @@ async function deliverPacket(configPath, packet, outcome) {
   }
 
   if (packet.selectionStatus) {
-    await dispatch(packet); // Worker admits only opt-in selection hooks.
+    await dispatchSelection(); // Worker admits only opt-in selection hooks.
     for (const [oldId, row] of candidates) {
-      if (row.withdrawn) continue;
+      if (row.withdrawn && !row.withdrawalPending) continue;
       // Equal-revision snapshots are ignored by the historical receiver.
       const revision = row.revision + 1;
       row.withdrawRevision = revision;
+      row.withdrawalPending = true;
       saveCandidates(); // A timeout can lose the receipt after the child consumed its input.
       const receipt = await dispatch({ v: 1, hook_event_name: 'TaskStateChanged',
         kind: 'snapshot', session_id: oldId, revision, turnId: null, state: 'unknown' }, 'legacy-foreground');
       row.withdrawn = true;
+      row.withdrawalPending = Boolean(receipt.failed);
       if (!receipt.delivered && !receipt.failed) delete row.withdrawRevision;
       saveCandidates();
     }
@@ -158,21 +268,28 @@ async function deliverPacket(configPath, packet, outcome) {
   }
   if (id !== null) {
     // Record the potential recipient even if the IPC receipt is lost.
+    candidates.delete(id);
     candidates.set(id, { revision: packet.revision, withdrawn: false });
+    if (candidates.size > 256) candidates.delete(candidates.keys().next().value);
     saveCandidates();
   }
-  await dispatch(packet);
+  const selectionResult = await dispatchSelection();
   if (selectedRepair?.bumped) {
     // The strict receiver just accepted this revision with its selection.
     // Synchronize independent task subscriptions before the next change.
-    await dispatch(selectedRepair.event, 'unheld');
+    const receipt = await dispatch(selectedRepair.event, 'unheld');
+    if (receipt.failed) scheduleRepair(selectedRepair.event);
   }
+  // Legacy commands could still be displaying an earlier foreground. A gap
+  // or restart must withdraw each possibility before releasing held states.
+  if (lastSelectionDelivery.uncertain.size || selectionResult.legacySelectionUncertain) return;
   for (const [oldId, row] of candidates) {
     if ((row.withdrawn || row.withdrawRevision) && oldId !== id) {
       // The new foreground has arrived. Reconcile the old task without
       // replaying its held actions, even when the new selection is empty.
       const repair = latest(oldId, row);
-      await dispatch(repair.event, repair.bumped ? undefined : 'legacy-foreground');
+      const receipt = await dispatch(repair.event, repair.bumped ? undefined : 'legacy-foreground');
+      if (receipt.failed) scheduleRepair(repair.event);
     }
   }
   candidates.clear();
@@ -193,6 +310,7 @@ async function drain() {
         retryDelay = 0;
         if (outcome.delivered > 0) delivered++;
         if (outcome.failed) {
+          scheduleRepair(packet);
           if (packet.kind === 'observation' && !outcome.delivered) droppedObservations++;
           deliveryMessage = { key: 'commandFailed', values: { count: outcome.failed, reason: outcome.reason } };
         } else if (outcome.delivered > 0) {
@@ -210,9 +328,12 @@ async function drain() {
         continue;
       }
       deliveryMessage = { key: 'snapshotFailed', values: { reason } };
-      resync();
       retryDelay = Math.min(60000, retryDelay ? retryDelay * 2 : 2000);
-      retryTimer = setTimeout(() => { retryTimer = null; void drain(); }, retryDelay);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        resync(); // Include changes of state or selection during the outage.
+        void drain();
+      }, retryDelay);
       break;
     }
   }
@@ -223,6 +344,8 @@ async function drain() {
 function select(id, status) {
   poller?.invalidate(selected);
   poller?.invalidate(id);
+  // A large peer inventory can have withdrawals still awaiting the next page.
+  if (id?.includes('::') && poller?.unavailableRows?.has(id)) apply(id, unknown);
   selected = id;
   selectionStatus = status;
   emit(selectionPacket());
@@ -246,7 +369,7 @@ function compareTurns(prior, next) {
   const generations = prior.gen !== null && next.gen !== null;
   if (times && next.start !== prior.start) return next.start > prior.start ? 'new' : 'older';
   // Generation counters can reset when the agent is rebuilt.
-  if (generations && next.gen !== prior.gen) return 'new';
+  if (generations && next.gen !== prior.gen) return next.gen > prior.gen ? 'new' : 'older';
   return times || generations ? 'same' : 'unlinked';
 }
 
@@ -259,57 +382,122 @@ function transition(before, after, relation) {
   return changes[after] ?? null;
 }
 
-function apply(id, value, eventTime = null, canReportChange = false) {
+function saveCursor(id, row) {
+  if (id.includes('::') || !row.lastTurn) return;
+  const { lastTurn, lastTimedTurn, maxStart, rollbackGen, highGen, confirmed, time, eventCursor } = row;
+  const cursor = { lastTurn, lastTimedTurn, maxStart, rollbackGen, highGen, confirmed, time, eventCursor };
+  if (JSON.stringify(localCursors.get(id)) === JSON.stringify(cursor)) return;
+  localCursors.delete(id);
+  localCursors.set(id, cursor);
+  if (localCursors.size > 256) localCursors.delete(localCursors.keys().next().value);
+  // Persist before enqueueing a change: after a lost receipt a consumer may
+  // already have performed its action. Recovery uses snapshots.
+  localStorage.setItem(cursorKey, JSON.stringify([...localCursors]));
+}
+
+function apply(id, value, eventTime = null, canReportChange = false, eventSeq = null) {
   const prev = cache.get(id);
-  if (eventTime !== null && prev && prev.time > eventTime) return;
-  const prior = prev?.lastTurn;
+  const cursor = prev?.lastTurn ? prev : localCursors.get(id);
+  const prior = cursor?.lastTurn;
   const next = value.turn;
-  const highGen = prev?.highGen ?? -1;
-  const lastTimed = prev?.lastTimedTurn;
-  if (next && lastTimed && next.start !== null) {
-    if (next.start < lastTimed.start) return;
+  const highGen = cursor?.highGen ?? -1;
+  const lastTimed = cursor?.lastTimedTurn;
+  // Some local runtimes refresh startedAt when an interaction returns.
+  // The maximum start observed on a confirmed resume bounds older start
+  // readings of the same generation. A later start after its terminal can
+  // still identify a reused counter; a new generation is judged separately.
+  let latestResumeStart = prior?.latestResumeStart;
+  if (!id.includes('::') && prior?.start != null && next?.start != null && next.start !== prior.start &&
+      (next.gen === null || next.gen === prior.gen)) {
+    const before = prev?.lastTurn ? prev.state : cursor.confirmed?.state;
+    if (!prior.terminal && next.gen !== null && value.state === 'running' && next.start > prior.start &&
+        ['waiting_answer', 'waiting_authorization'].includes(before)) {
+      latestResumeStart = Math.max(latestResumeStart ?? next.start, next.start);
+    }
+    if (next.start === latestResumeStart ||
+        (next.gen !== null && next.start > prior.start && next.start <= latestResumeStart)) next.start = prior.start;
+  }
+  // A never-before-used increasing generation can establish a new clock
+  // baseline. A reused generation needs a start later than the old timeline.
+  const freshGeneration = prior && prior.gen !== null && next?.gen != null && next.gen > highGen;
+  let relation = compareTurns(prior, next);
+  const anchoredReset = prior?.start === null && next?.start != null && next.gen !== null &&
+    next.gen !== prior.gen && next.start > (cursor.maxStart ?? cursor.time ?? -Infinity);
+  if (freshGeneration || anchoredReset) relation = 'new';
+  if (relation === 'older') return;
+  if (next?.start != null && lastTimed && !freshGeneration) {
+    const fillingStart = prior.start === null && next.gen !== null && next.gen === prior.gen;
+    if (!fillingStart && next.start < lastTimed.start) return;
+    if (relation === 'new' && (next.gen === null || next.gen <= cursor.rollbackGen) &&
+        next.start <= cursor.maxStart && next.start !== prior.start) return;
     if (prior.start === null && next.start === lastTimed.start &&
         (next.gen === null || next.gen === lastTimed.gen)) return;
   }
-  if (next && next.start === null) {
-    if (eventTime !== null && lastTimed && eventTime < lastTimed.start) return;
-    // A generation from the previous counter cycle can arrive late. Wait for
-    // a start time to distinguish it from a reset or a later reused number.
-    if (next.gen !== prior?.gen && next.gen <= highGen) return;
-  }
-  const relation = compareTurns(prior, next);
-  if (relation === 'older') return;
+  if (next && next.start === null && next.gen !== prior?.gen && next.gen <= highGen) return;
+  if (eventTime !== null && relation !== 'new' && cursor?.time != null && eventTime < cursor.time) return;
   if (relation === 'same') {
     next.gen ??= prior.gen;
     next.start ??= prior.start;
     value.turnId = prior.id;
+    // A gap can correct which terminal outcome was reached. Accept that
+    // newly observed outcome as a baseline while keeping the turn closed.
+    const terminalCorrection = prev?.state === 'unknown' && !cursor.confirmed && terminalStates.has(value.state);
+    if (prior.terminal && value.state !== prior.terminal && !terminalCorrection) {
+      if (prev?.turnId === prior.id && prev.state === prior.terminal) return;
+      value.state = prior.terminal;
+      canReportChange = false;
+      eventTime = null;
+    }
   } else if (next && next.gen !== null && next.gen <= highGen) {
-    // Snapshot revisions already increase per session. Their separate ID
-    // namespace cannot collide with a host generation or an ISO start time.
-    value.turnId = 'turn-' + (prev.revision + 1);
+    value.turnId = 'turn-' + ((prev?.revision ?? high) + 1);
   }
+
+  // Sequence numbers may restart with the host. Only compare a sequence
+  // within the same identifiable turn and event timestamp.
+  const lastEvent = cursor?.eventCursor;
+  let replay = false;
+  if (canReportChange && lastEvent?.id === value.turnId && lastEvent.time === eventTime) {
+    if (eventTime !== null && eventSeq < lastEvent.seq) return;
+    replay = value.state === lastEvent.state && (eventTime !== null || eventSeq === lastEvent.seq);
+    if (replay) {
+      // While continuously observing, keep a newer sampled view. After a
+      // gap/restart this replay can align a stale baseline without an action.
+      if (prev?.nativeContinuous) return;
+      canReportChange = false;
+    }
+  }
+
   const sameView = prev?.turnId === value.turnId && prev.state === value.state;
-  // Keep the native transition cursor independent of the sampled view. Seed it
-  // with the first known snapshot; a gap or loss of identity breaks continuity.
-  const confirmed = relation === 'unlinked' ? null : prev?.confirmed;
-  const fromConfirmed = compareTurns(confirmed?.turn, value.turn);
-  if (canReportChange && fromConfirmed === 'same' && !sameView &&
-      (relation === 'new' || confirmed.state === value.state)) {
-    // The poll already advanced to another turn, or the host repeated the
-    // previous state while a new state of the same turn awaits confirmation.
-    return;
-  }
+  const confirmed = relation === 'unlinked' ? null : cursor?.confirmed;
+  // The public ID stays stable as a partial generation/start is filled in.
+  const fromConfirmed = !confirmed ? 'unlinked' : confirmed.id === value.turnId ? 'same' : 'new';
+  if (canReportChange && fromConfirmed === 'same' && !sameView && prev?.lastTurn &&
+      (relation === 'new' || confirmed.state === value.state)) return;
   const change = canReportChange && transition(confirmed?.state, value.state, fromConfirmed);
   const row = sameView && !change ? prev : remember(id, value);
+  if (cursor && !row.lastTurn) {
+    Object.assign(row, { lastTurn: prior, lastTimedTurn: lastTimed, highGen,
+      maxStart: cursor.maxStart, rollbackGen: cursor.rollbackGen, time: cursor.time, eventCursor: lastEvent });
+  }
   if (next) {
     row.lastTurn = { ...next, id: value.turnId };
+    if (relation === 'same' && latestResumeStart != null) row.lastTurn.latestResumeStart = latestResumeStart;
+    if (terminalStates.has(value.state)) row.lastTurn.terminal = value.state;
     if (next.gen !== null) row.highGen = Math.max(highGen, next.gen);
-    if (next.start !== null) row.lastTimedTurn = row.lastTurn;
+    if (next.start !== null) {
+      if (lastTimed && next.start < lastTimed.start) row.rollbackGen = highGen;
+      row.lastTimedTurn = row.lastTurn;
+      row.maxStart = Math.max(cursor?.maxStart ?? next.start, next.start);
+    }
   }
-  if (!value.turn) row.confirmed = null;
-  else if (canReportChange || !confirmed) row.confirmed = { state: value.state, turn: value.turn };
-  else if (fromConfirmed === 'same') confirmed.turn = value.turn;
-  if (eventTime !== null) row.time = eventTime;
+  if (!next) row.confirmed = null;
+  else if (canReportChange || replay || !confirmed) row.confirmed = { state: value.state, id: value.turnId };
+  else row.confirmed = confirmed;
+  if (!next) row.nativeContinuous = false;
+  else if (canReportChange || replay) row.nativeContinuous = true;
+  if (canReportChange && next) row.eventCursor = { id: value.turnId, state: value.state, seq: eventSeq, time: eventTime };
+  if (relation === 'new' || eventTime !== null) row.time = eventTime;
+  saveCursor(id, row);
   if (sameView && !change) return;
   const packet = snapshot(id);
   if (change) Object.assign(packet, { kind: 'change', change });
@@ -353,10 +541,10 @@ function handleEvent(msg) {
     localStorage.setItem('native-selection-observed', '1');
     select(id, 'selected');
     poller.refresh();
-  } else if (msg.name === 'did-task-state-changed' && typeof id === 'string' && id.length) {
+  } else if (msg.name === 'did-task-state-changed' && typeof id === 'string' && id.length && !id.includes('::')) {
     poller.invalidate(id);
     const time = msg.data.state?.changedAtMs;
-    apply(id, localValue(msg.data.state), Number.isFinite(time) ? time : null, !gap);
+    apply(id, localValue(msg.data.state), Number.isFinite(time) ? time : null, !gap, msg.seq);
   }
   const packet = globalThis.harnessPacket(msg);
   if (!packet) return;
@@ -424,12 +612,14 @@ const ready = (async () => {
   poller = new globalThis.HookPoller({
     call, getInterval: () => config.interval * 1000, getSelected: () => selected,
     getState: id => cache.get(id)?.state ?? 'unknown',
-    onSample(id, value, localTurn) {
+    getCachedIds: () => cache.keys(),
+    onSample(id, value, sampledTurn) {
       if (id.includes('::')) {
         observedRemote++;
         if (value.state !== 'unknown') lastRemoteSample = { state: value.state, at: Date.now() };
       }
-      apply(id, localTurn ? localTurnValue(value.state, localTurn.generation, localTurn.startedAtMs) : value);
+      apply(id, sampledTurn ? localTurnValue(value.state, sampledTurn.generation, sampledTurn.startedAtMs) : value);
+      repairSubscribers();
     },
     onList(items, status, counts) {
       rows = items;
