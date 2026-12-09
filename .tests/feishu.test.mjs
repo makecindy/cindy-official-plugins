@@ -20,7 +20,8 @@ const secret = manifest.network.secrets.find((item) => item.key === 'feishu_acco
 
 const HOOK = 'feishu-hook.cindy.app';
 
-// Mailbox scopes are optional for a Feishu app; they are requested after the 47 the other features need.
+// Mailbox scopes are requested after the 47 the other features need. An organization app may leave them off (the relay
+// then drops them from the request); a user's own app must enable them, because Feishu rejects unknown scopes (20027).
 const MAIL_SCOPES = [
   'mail:user_mailbox:readonly',
   'mail:user_mailbox',
@@ -131,14 +132,14 @@ test('the mailbox scopes are requested last and the scope string stays within wh
   assert.match(scopes.join(' '), /^[A-Za-z0-9_.: -]{1,4000}$/);
 });
 
-test('the setup guide lists every requested scope and says the mailbox ones are optional', async () => {
-  for (const [locale, optional] of [
-    ['zh-CN', /mail: 开头的邮箱权限是可选的,只在使用邮箱功能时需要。$/],
-    ['en', /The mail: scopes are optional and only needed for mailbox features\.$/],
+test('the setup guide for a user-owned app lists every requested scope and says all of them, mail included, must be enabled', async () => {
+  for (const [locale, required] of [
+    ['zh-CN', /开通下面全部用户身份权限.*20027.*mail: 开头的是邮箱功能用的权限,自己填写应用凭证时同样要开通。$/],
+    ['en', /enable all the user-identity scopes below.*20027.*The mail: scopes serve the mailbox features and are required too when you use your own app\.$/],
   ]) {
     const page = await openSettingsPage(locale);
     try {
-      assert.match(page.message('guide3'), optional, locale);
+      assert.match(page.message('guide3'), required, locale);
       assert.equal(page.text('scope-preview'), secret.oauth.scopes.join(','), locale);
       await page.click('copy-scopes');
       assert.deepEqual(page.copied, [secret.oauth.scopes.join(',')], locale);
