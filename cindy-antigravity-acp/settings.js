@@ -34,6 +34,10 @@
       timeout: '检测没有完成，请重新检测。',
       detectFailed: function (text) { return '无法完成检测' + (text ? '：' + text : '。'); },
       foot: '模型、思考深度与工作模式来自 Antigravity。订阅额度用完时不会使用付费的 Google AI 积分。',
+      autoEffortLabel: '按首轮工作量设置默认思考深度',
+      autoEffortHelp: '默认关闭。开启后仅根据首轮输入的长度和任务语义，建议当前模型支持的低 / 中 / 高思考深度；不会更换模型，你仍可在会话中覆盖。',
+      autoEffortSaved: '已保存。新任务的首轮生效。',
+      autoEffortFailed: '保存失败，请重试。',
       accountsTitle: '账号',
       accountsGuide: '账号在 Cindy 的「设置 → 模型供应商 → Antigravity」里添加和管理：可以登录多个 Google 账号，查看各自的用量，并设置任务怎样在账号之间分配。',
       accountsGuideSignedOut: '还没有已登录的账号。请到 Cindy 的「设置 → 模型供应商 → Antigravity」添加账号。',
@@ -77,6 +81,10 @@
       timeout: 'The check didn’t finish. Check again.',
       detectFailed: function (text) { return 'Couldn’t check' + (text ? ': ' + text : '.'); },
       foot: 'Models, reasoning levels and working modes come from Antigravity. Paid Google AI credits are never used when the subscription quota runs out.',
+      autoEffortLabel: 'Choose default effort from first-turn workload',
+      autoEffortHelp: 'Off by default. Uses only first-turn input length and task wording to suggest low / medium / high effort supported by the selected model. It never changes the model; you can override effort in the session.',
+      autoEffortSaved: 'Saved. Applies to the first turn of new tasks.',
+      autoEffortFailed: 'Could not save. Try again.',
       accountsTitle: 'Accounts',
       accountsGuide: 'Add and manage accounts in Cindy under Settings → Model Providers → Antigravity: sign in to several Google accounts, see each one’s usage, and choose how tasks are shared between them.',
       accountsGuideSignedOut: 'No account is signed in yet. Add one in Cindy under Settings → Model Providers → Antigravity.',
@@ -103,6 +111,19 @@
     },
   };
 
+  STRINGS.ja = Object.assign({}, STRINGS.en, {
+    autoEffortLabel: '最初のターンの作業量から思考の深さを設定',
+    autoEffortHelp: '初期設定では無効です。有効にすると、新規タスクの最初のターンで入力の長さとタスクの表現だけから低・中・高の思考の深さを提案し、選択中のモデルが対応するレベルに変換します。モデルは変更せず、セッション内で選んだレベルを優先します。',
+    autoEffortSaved: '保存しました。新規タスクの最初のターンに適用されます。',
+    autoEffortFailed: '保存できませんでした。再試行してください。',
+  });
+  STRINGS.ko = Object.assign({}, STRINGS.en, {
+    autoEffortLabel: '첫 턴 작업량에 따라 기본 추론 수준 선택',
+    autoEffortHelp: '기본적으로 꺼져 있습니다. 켜면 새 작업의 첫 턴에서 입력 길이와 작업 표현만으로 낮음/중간/높음 추론 수준을 제안하고 선택한 모델이 지원하는 수준으로 변환합니다. 모델은 변경하지 않으며 세션에서 선택한 수준이 우선합니다.',
+    autoEffortSaved: '저장했습니다. 새 작업의 첫 턴에 적용됩니다.',
+    autoEffortFailed: '저장하지 못했습니다. 다시 시도하세요.',
+  });
+
   var locale = 'en';
   var t = STRINGS.en;
   var channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(CHANNEL_NAME) : null;
@@ -117,6 +138,10 @@
   /** Cindy can open the engine's page in Model Providers for this page (see probeOpenProviders). */
   var canOpenProviders = false;
   var openProvidersFailed = false;
+  var autoEffortPending = false;
+  var autoEffortStateLoaded = false;
+  var autoEffortStateTimer = null;
+  var autoEffortStateAttempts = 0;
 
   function $(id) {
     return document.getElementById(id);
@@ -132,10 +157,12 @@
       .then(function (body) {
         var context = body && body.context;
         locale = context && (context.uiLocale || context.locale) === 'zh-CN' ? 'zh-CN' : 'en';
+        var hostLocale = context && (context.uiLocale || context.locale);
+        if (hostLocale === 'ja' || hostLocale === 'ko') locale = hostLocale;
       })
       .catch(function () { /* keep the current language */ })
       .then(function () {
-        t = STRINGS[locale];
+        t = Object.assign({}, STRINGS.en, STRINGS[locale]);
         document.documentElement.lang = locale;
         render();
       });
@@ -209,6 +236,9 @@
     show('note', Boolean(note));
 
     $('foot').textContent = t.foot;
+    $('auto-effort-label').textContent = t.autoEffortLabel;
+    $('auto-effort-help').textContent = t.autoEffortHelp;
+    $('auto-effort').disabled = autoEffortPending;
     renderCustomPath();
     renderAccountsGuide(signIn);
   }
@@ -398,6 +428,13 @@
     channel.onmessage = function (event) {
       var data = event && event.data;
       if (!data || typeof data !== 'object') return;
+      if (data.type === 'auto-effort-state' && data.reqId === 'initial' && !autoEffortPending) {
+        autoEffortStateLoaded = true;
+        clearInterval(autoEffortStateTimer);
+        autoEffortStateTimer = null;
+        $('auto-effort').checked = data.enabled === true;
+        return;
+      }
       if (data.type === 'detect-ack') {
         if (pending && data.reqId === pending.reqId) {
           pending.acked = true;
@@ -464,8 +501,57 @@
     requestCustomPath('');
   });
 
-  $('accounts-open').addEventListener('click', openProviders);
+  function setAutoEffort(enabled) {
+    if (autoEffortPending) return;
+    autoEffortPending = true;
+    $('auto-effort-note').hidden = true;
+    render();
+    var done = function (ok) {
+      autoEffortPending = false;
+      if (!ok) $('auto-effort').checked = !enabled;
+      $('auto-effort-note').textContent = ok ? t.autoEffortSaved : t.autoEffortFailed;
+      $('auto-effort-note').hidden = false;
+      render();
+    };
+    if (!channel) { done(false); return; }
+    var reqId = 'e' + Date.now().toString(36);
+    var timeout = setTimeout(function () { done(false); }, 6000);
+    var listener = function (event) {
+      var data = event.data;
+      if (!data || data.type !== 'auto-effort-result' || data.reqId !== reqId) return;
+      clearTimeout(timeout);
+      channel.removeEventListener('message', listener);
+      done(data.ok === true);
+    };
+    channel.addEventListener('message', listener);
+    wake().then(function (state) {
+      if (state === 'off' || state === 'fused') { clearTimeout(timeout); channel.removeEventListener('message', listener); done(false); }
+      else channel.postMessage({ type: 'auto-effort-request', reqId: reqId, enabled: enabled });
+    });
+  }
 
-  loadLocale().then(requestDetect);
+  function retryAutoEffortState() {
+    if (autoEffortPending || autoEffortStateLoaded || autoEffortStateTimer) return;
+    autoEffortStateTimer = setInterval(function () {
+      autoEffortStateAttempts += 1;
+      if (autoEffortStateAttempts > 10) {
+        clearInterval(autoEffortStateTimer);
+        autoEffortStateTimer = null;
+        return;
+      }
+      if (channel) channel.postMessage({ type: 'auto-effort-state-request', reqId: 'initial' });
+    }, 500);
+  }
+
+  $('accounts-open').addEventListener('click', openProviders);
+  $('auto-effort').addEventListener('change', function () { setAutoEffort($('auto-effort').checked); });
+
+  loadLocale().then(function () {
+    requestDetect();
+    wake().then(function () {
+      if (channel) channel.postMessage({ type: 'auto-effort-state-request', reqId: 'initial' });
+      retryAutoEffortState();
+    });
+  });
   probeOpenProviders();
 })();

@@ -4,7 +4,7 @@
   "name": "Antigravity",
   "description": "Run Cindy tasks with the Google Antigravity CLI (agy) installed on this computer. Remote and shared tasks use the Cindy tools provided for the task.",
   "version": "0.8.0",
-  "releaseNotes": "Requests eager loading for the session's registered MCP servers in local Antigravity tasks on agy 1.5.26 and later, matching remote and shared tasks so compacted Cindy tools stay directly callable instead of falling back to call_mcp_tool.",
+  "releaseNotes": "Adds an opt-in first-turn effort suggestion and eager MCP loading for local Antigravity tasks on agy 1.5.26 and later. Effort suggestions are off by default; unsupported models keep their existing behavior and session choices always take precedence.",
   "minCindyVersion": "0.1.148",
   "icon": "icon.png",
   "locales": {

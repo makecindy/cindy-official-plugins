@@ -119,7 +119,7 @@ const {
   versionAtLeast,
   withEagerMcpServers,
 } = require('./agy-mcp.js');
-const { createSteeringRelay } = require('./agy-steering.js');
+const { createSteeringRelay, createAutoEffort } = require('./agy-steering.js');
 const { APP_DATA_DIR_NAME, appDataDirOf } = require('./agy-account-dir.js');
 const { accountErrorRelay, classifyAccountErrorResponse, isolationViolationLine } = require('./agy-account-errors.js');
 const { createRequestUsageRelay } = require('./agy-request-usage.js');
@@ -929,6 +929,7 @@ function startRemoteWorkspace(agyPath, host) {
   const seenSteps = new Map();
   const seenSafeTools = new Set();
   const steering = createSteeringRelay();
+  const autoEffort = createAutoEffort(host.accountDir ? { accountDir: host.accountDir } : undefined);
   /** The session runs under the default agent and the hooks (instead of the restricted agent). */
   let hooked = false;
   let resumeInstructions = '';
@@ -987,6 +988,9 @@ function startRemoteWorkspace(agyPath, host) {
   const forwardClientLine = (line, parsed) => {
     const message = parsed === undefined ? parseLine(line) : parsed;
     if (message) {
+      autoEffort.request(message);
+      const auto = autoEffort.beforePrompt(message);
+      if (auto) toAgent(auto);
       if (message.method === 'session/prompt') promptSent = true;
       imageRelay.request(message);
       if (message.method === 'session/prompt' && resumeInstructions) {
@@ -1358,6 +1362,7 @@ function startRemoteWorkspace(agyPath, host) {
           }
         }
         const opened = { ...sessionRequest, params: { ...sessionRequest.params, mcpServers } };
+        autoEffort.request(opened);
         errorRelay.request(opened);
         requestUsageRelay.request(opened);
         toAgent(opened);
@@ -1375,6 +1380,7 @@ function startRemoteWorkspace(agyPath, host) {
         activeSessionId = message.result.sessionId;
       }
       requestUsageRelay.response(message);
+      autoEffort.response(message);
       const classified = errorRelay.response(message, (item) => toClient(item, agent.stdout));
       if (isObject(classified?.error)) {
         failOpen(classified.error);
@@ -1388,6 +1394,8 @@ function startRemoteWorkspace(agyPath, host) {
       return;
     }
     if (message.method === undefined && message.id !== undefined) {
+      if (autoEffort.isAutoEffortResponse(message)) return;
+      autoEffort.response(message);
       const flushHeld = (item) => toClient(item, agent.stdout);
       const handled = steering.handleAgentResponse(message);
       if (handled.action === 'drop') return;

@@ -2,6 +2,9 @@
 
 const { Transform } = require('node:stream');
 const { StringDecoder } = require('node:string_decoder');
+const path = require('node:path');
+const { effortOption, estimateWorkload, suggestEffort, readAutoEffort } = require('./agy-auto-effort.js');
+const { configFilePath } = require('./resolve-agy.js');
 const {
   LAZY_MCP_MIN_VERSION,
   adaptAgyNativeToolUpdate,
@@ -13,6 +16,67 @@ const {
   versionAtLeast,
   withEagerMcpServers,
 } = require('./agy-mcp.js');
+
+function createAutoEffort(options) {
+  const config = configFilePath(options);
+  const prefOptions = config ? { baseDir: path.dirname(config) } : {};
+  const sessions = new Map();
+  const pendingOptions = new Map();
+  const opening = new Map();
+  let nextId = 0;
+  return {
+    request(message) {
+      const params = message.params || {};
+      if (message.method === 'session/set_config_option' && params.sessionId) {
+        pendingOptions.set(message.id, { sessionId: params.sessionId, configId: params.configId, explicit: true });
+        const session = sessions.get(params.sessionId);
+        const option = effortOption(session?.configOptions);
+        if (option && params.configId === option.id && session) session.explicit = true;
+      }
+      if (message.method === 'session/new' || message.method === 'session/resume' || message.method === 'session/load') {
+        opening.set(message.id, message.method);
+      }
+    },
+    opened(message, method) {
+      const id = message.params?.sessionId || message.result?.sessionId;
+      if (typeof id !== 'string') return;
+      const previous = sessions.get(id);
+      sessions.set(id, { configOptions: message.result?.configOptions, explicit: previous?.explicit === true, eligible: method === 'session/new' });
+    },
+    response(message) {
+      const pending = pendingOptions.get(message.id);
+      if (pending) {
+        pendingOptions.delete(message.id);
+        const session = sessions.get(pending.sessionId);
+        if (session && Array.isArray(message.result?.configOptions)) session.configOptions = message.result.configOptions;
+      }
+      const method = opening.get(message.id);
+      if (method) {
+        opening.delete(message.id);
+        this.opened(message, method);
+      }
+    },
+    beforePrompt(message) {
+      if (message.method !== 'session/prompt') return null;
+      const session = sessions.get(message.params?.sessionId);
+      if (!session || !session.eligible || session.explicit || !readAutoEffort(prefOptions)) return null;
+      session.eligible = false;
+      const option = effortOption(session.configOptions);
+      const effort = suggestEffort(estimateWorkload(message.params?.prompt).size, session.configOptions);
+      if (!option || !effort) return null;
+      session.explicit = true;
+      const id = 'cindy-auto-effort-' + (++nextId);
+      pendingOptions.set(id, { sessionId: message.params.sessionId, configId: option.id, explicit: false });
+      return { jsonrpc: '2.0', id, method: 'session/set_config_option',
+        params: { sessionId: message.params.sessionId, configId: option.id, value: effort } };
+    },
+    isAutoEffortResponse(message) {
+      if (typeof message.id !== 'string' || !message.id.startsWith('cindy-auto-effort-')) return false;
+      pendingOptions.delete(message.id);
+      return true;
+    },
+  };
+}
 
 function lineTransform(handle) {
   const decoder = new StringDecoder('utf8');
@@ -139,11 +203,13 @@ function createSteeringRelay() {
 }
 
 /**
- * `createImageRelay(push)` (optional) makes the relay that passes generated images to Cindy
- * (agy-generated-images.js); `push` sends a message to Cindy in order with the relayed ones.
+ * `options` configures first-turn effort suggestions; `createImageRelay(push)` (optional) makes
+ * the relay that passes generated images to Cindy (agy-generated-images.js). `push` sends a
+ * message to Cindy in order with the relayed ones.
  */
-function attachSteering(input, output, child, stop, errorRelay, verification, requestUsageRelay, createImageRelay) {
+function attachSteering(input, output, child, stop, errorRelay, verification, requestUsageRelay, options, createImageRelay) {
   const steering = createSteeringRelay();
+  const autoEffort = createAutoEffort(options);
   const openingSessions = new Map();
   const mcpSessions = new Map();
   let initializeId;
@@ -213,6 +279,8 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
         return encode({ ...message, result });
       }
     }
+    if (autoEffort.isAutoEffortResponse(message)) return null;
+    autoEffort.response(message);
     const opening = openingSessions.get(message.id);
     if (opening) {
       openingSessions.delete(message.id);
@@ -256,6 +324,9 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
     }
     if (errorRelay) errorRelay.request(message);
     if (requestUsageRelay) requestUsageRelay.request(message);
+    autoEffort.request(message);
+    const auto = autoEffort.beforePrompt(message);
+    if (auto) toAgent.push(encode(auto));
     if (imageRelay) imageRelay.request(message);
     if (message.method === 'initialize') {
       initializeId = message.id;
@@ -298,4 +369,4 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
   };
 }
 
-module.exports = { attachSteering, createSteeringRelay, supportsSteering };
+module.exports = { attachSteering, createSteeringRelay, createAutoEffort, supportsSteering };

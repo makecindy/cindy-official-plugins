@@ -166,6 +166,7 @@ function run(agyPath, options) {
     }),
     verification,
     createRequestUsageRelay(options && options.accountDir ? { accountDir: options.accountDir } : undefined),
+    options,
     (push) => {
       const appDataDir = remoteWorkspace.sourceAppDataDir(options && options.accountDir ? { accountDir: options.accountDir } : undefined);
       return createGeneratedImageRelay({
