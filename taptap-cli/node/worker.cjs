@@ -546,7 +546,7 @@ const DESCRIPTION_OVERLAY = {
   doctor: '检查 CLI 配置、凭证与连通性',
   status: '检查 Capability API 可达性',
   config: '查看本地 CLI 配置与运行策略',
-  profile: '查看/切换服务器 profile',
+  profile: '查看/切换 TapTap 账号 profile',
   event: '消费与管理实时事件',
   version: '查看 CLI 版本',
   aliases: '列出友好快捷命令允许清单',
@@ -557,6 +557,9 @@ const DESCRIPTION_OVERLAY = {
   'upload-apk': '上传 APK 并创建包体记录',
   'upload-pc-package': '上传 Windows 包(不带槽位绑定)',
   'upload-h5-package': '上传 H5 zip 并创建 H5 版本',
+  development: '开发接入、性能、联机排查与构建检查',
+  'game-service': '游戏生态服务:排行榜、分享模板、广告配置与调试反馈',
+  rank: '查询中国区 TapTap 商店公开榜单',
   materials: '只读盘点本地目录/压缩包中的可上传物料(+inspect)',
   task: '查看/恢复长任务上传(+list / +get / +resume)',
   auth: '登录授权、登录态与凭证管理',
@@ -969,6 +972,11 @@ const SCOPE_FLAG = {
   app_id: 'app-id',
 };
 
+// Flags the CLI declares as repeatable. An array value becomes one flag per
+// item (for example `--os android --os ios`), not a JSON string or a joined
+// comma list. Keep this list to flags whose CLI contract is repeatable.
+const REPEATABLE_FLAGS = new Set(['app-id', 'board', 'os']);
+
 // The two heads the worker orchestrates itself (see login orchestration below),
 // so their risk is not discoverable from any `--help` output.
 const ORCHESTRATED_RISKS = new Map([
@@ -1002,6 +1010,24 @@ const IDENTIFIER_OPERAND_HEADS = new Set([
   // missing workdir would make the one command a blocked user needs the
   // hardest one to run.
   'auth', 'event', 'feedback', 'help', 'profile', 'schema', 'skills', 'task',
+]);
+
+// Development subcommands whose operand is a topic, capability, problem or
+// template name, not a local path. `build` and `troubleshoot debug-feedback`
+// still read the workspace, so they intentionally do not inherit this list.
+const NAME_OPERAND_PATHS = new Set([
+  'development docs',
+  'development integrate',
+  'development optimize',
+  'development template',
+  'development troubleshoot',
+]);
+
+// These development paths read or write the current project even when no
+// positional path is given, so they still need a usable session workdir.
+const WORKDIR_REQUIRED_PATHS = new Set([
+  'development build',
+  'development troubleshoot debug-feedback',
 ]);
 
 // The command a call actually names. Container commands (`materials`, `task`,
@@ -1044,7 +1070,15 @@ function needsLocalFiles(args) {
     })) return true;
   }
   if (typeof args.data === 'string' && args.data.startsWith('@')) return true;
-  for (const key of ['output', 'output_dir', 'output-dir']) {
+  for (const key of ['output', 'output_dir', 'output-dir', 'out']) {
+    if (typeof args[key] === 'string' && args[key]) return true;
+  }
+  return false;
+}
+
+function hasLocalFileFlags(args) {
+  if (typeof args.data === 'string' && args.data.startsWith('@')) return true;
+  for (const key of ['output', 'output_dir', 'output-dir', 'out']) {
     if (typeof args[key] === 'string' && args[key]) return true;
   }
   return false;
@@ -1079,6 +1113,12 @@ function buildArgv(tokens, args) {
       const flag = '--' + SCOPE_FLAG[key];
       if (seenFlags.has(flag)) return { error: '重复参数 ' + key + ',与 scope 字段冲突;请只传一个。' };
       seenFlags.add(flag);
+      if (Array.isArray(value) && flag === '--app-id') {
+        for (const item of value) {
+          if (item !== undefined && item !== null) argv.push(flag, String(item));
+        }
+        continue;
+      }
       argv.push(flag, String(value));
       continue;
     }
@@ -1094,6 +1134,15 @@ function buildArgv(tokens, args) {
     const flag = '--' + flagName;
     if (seenFlags.has(flag)) return { error: '重复 flag ' + flag + ';请只传一个。' };
     seenFlags.add(flag);
+    if (Array.isArray(value) && REPEATABLE_FLAGS.has(flagName)) {
+      for (const item of value) {
+        if (item === true) argv.push(flag);
+        else if (item !== false && item !== undefined && item !== null) {
+          argv.push(flag, typeof item === 'object' ? JSON.stringify(item) : String(item));
+        }
+      }
+      continue;
+    }
     if (value === true) argv.push(flag);
     else if (value !== false) argv.push(flag, typeof value === 'object' ? JSON.stringify(value) : String(value));
   }
@@ -1302,8 +1351,14 @@ async function callTool(params) {
   // and it has to be usable — a directory that was deleted or unmounted since
   // the session started is no root at all.
   const workdirUsable = Boolean(runOpts.cwd) && fs.existsSync(runOpts.cwd);
-  const noFileOperands = referenceOnly || IDENTIFIER_OPERAND_HEADS.has(tokens[0]);
-  if (!helpOnly && !noFileOperands && needsLocalFiles(args) && !workdirUsable) {
+  const operandPath = riskTokens.length > 1 ? riskTokens : tokens;
+  const nameOperandPath = NAME_OPERAND_PATHS.has(operandPath.slice(0, 2).join(' '));
+  const forcedWorkdir = WORKDIR_REQUIRED_PATHS.has(pathKey);
+  const noFileOperands = referenceOnly
+    || IDENTIFIER_OPERAND_HEADS.has(operandPath[0])
+    || (nameOperandPath && !hasLocalFileFlags(args) && !forcedWorkdir);
+  const workdirRequired = needsLocalFiles(args) || forcedWorkdir;
+  if (!helpOnly && !noFileOperands && workdirRequired && !workdirUsable) {
     return {
       ok: false,
       errorCode: 'WORKDIR_REQUIRED',

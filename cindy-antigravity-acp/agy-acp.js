@@ -20,6 +20,8 @@
  */
 
 const os = require('node:os');
+const path = require('node:path');
+const { createGeneratedImageRelay } = require('./agy-generated-images.js');
 const { createVerification } = require('./agy-verification.js');
 const { attachSteering } = require('./agy-steering.js');
 const { createRequestUsageRelay } = require('./agy-request-usage.js');
@@ -165,6 +167,18 @@ function run(agyPath, options) {
     verification,
     createRequestUsageRelay(options && options.accountDir ? { accountDir: options.accountDir } : undefined),
     options,
+    (push) => {
+      const appDataDir = remoteWorkspace.sourceAppDataDir(options && options.accountDir ? { accountDir: options.accountDir } : undefined);
+      return createGeneratedImageRelay({
+        conversationDir: (sessionId) => path.join(appDataDir, 'brain', sessionId),
+        push,
+        log: (text) => {
+          try {
+            process.stderr.write(`[agy-acp] ${text}\n`);
+          } catch { /* ignore */ }
+        },
+      });
+    },
   );
   child.stdin.on('error', () => {
     // EPIPE after agy exited; the exit handler takes care of shutting down.

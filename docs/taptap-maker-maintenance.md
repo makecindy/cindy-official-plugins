@@ -4,6 +4,10 @@
 
 ## Read first
 
+### 2.1.33: Runtime 0.0.43
+
+The independent recipe pins the official npm archive and vendor inventory. It retains V1–V13 and the three workflow-file patches. Bundle anchors follow the new compact release format. Recognition recovery keeps the original pending request and checks the stop state before either submission path. The preview installer continues verifying SHA-256 before opening the downloaded ZIP.
+
 ### 2.1.32: Runtime 0.0.42
 
 The official npm release uses an independent recipe pinned to its integrity and complete vendor inventory. Upstream provenance points to fffc0d70. The recipe retains V1–V12 and the three 0.0.41 workflow-file patches. V10 reuses the upstream canvas stop and local-result recovery paths while preserving paid-request recovery, pending IDs, and both recognition submission guards. V12 continues reading the Host-provided virtual stdin as a stream.

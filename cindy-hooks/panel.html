@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="title">Cindy Hooks · Global Event Notifications</title>
+  <link rel="stylesheet" href="./panel.css">
+  <script defer src="./panel-messages.js"></script>
+  <script defer src="./panel.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1 data-i18n="title">Cindy Hooks · Global Event Notifications</h1>
+      <p data-i18n="subtitle">Global lifecycle events (async / observe-only)</p>
+      <p data-i18n="boundary">On Windows, macOS and Linux, task and engine events can trigger lights, desktop notifications or logs. The agent continues while scripts run. Timeouts, errors and exit codes affect only delivery. Script output cannot block tools or change requests. Engine hooks and host policies handle synchronous control.</p>
+    </header>
+    <section aria-labelledby="task-heading">
+      <div class="heading-row">
+        <h2 id="task-heading" data-i18n="foreground">Foreground task on this device</h2>
+        <button type="button" id="refresh" data-i18n="refresh">Refresh status</button>
+      </div>
+      <p id="current" aria-live="polite"></p>
+      <p id="state" aria-live="polite"></p>
+    </section>
+    <section aria-labelledby="settings-heading">
+      <h2 id="settings-heading" data-i18n="settings">Local hook settings</h2>
+      <form id="settings">
+        <label for="path" data-i18n="pathLabel">Custom hooks.json path</label>
+        <input id="path" name="path" type="text" autocomplete="off" spellcheck="false" placeholder="~/.cindy-hooks/hooks.json" aria-describedby="path-hint" disabled>
+        <p class="hint" id="path-hint" data-i18n="pathIntro">Leave blank to use the path shown. To use another hooks.json, enter its path or choose its folder.</p>
+        <button type="button" id="browse" disabled data-i18n="browse">Choose folder…</button>
+        <dl aria-live="polite">
+          <dt data-i18n="location">Configuration path</dt><dd id="resolved-path" data-i18n="reading">Waiting to read the file</dd>
+          <dt data-i18n="source">Active source</dt><dd id="config-source" data-i18n="reading">Waiting to read the file</dd>
+          <dt data-i18n="health">File status</dt><dd id="file-health" data-i18n="reading">Waiting to read the file</dd>
+        </dl>
+        <label for="interval" data-i18n="interval">Sampling interval (seconds)</label>
+        <input id="interval" name="interval" type="number" min="5" max="120" step="1" value="15" required disabled>
+        <p class="hint" data-i18n="intervalHint">Choose 5–120 seconds. The default is 15 seconds.</p>
+        <button id="save" type="submit" disabled data-i18n="save">Save settings</button>
+        <button type="button" id="reload" disabled data-i18n="reload">Reload current configuration</button>
+        <output id="feedback" aria-live="polite"></output>
+      </form>
+    </section>
+    <section aria-labelledby="status-heading">
+      <h2 id="status-heading" data-i18n="runtime">Runtime status</h2>
+      <dl>
+        <dt data-i18n="sampling">Device sampling</dt><dd id="status" data-i18n="connecting">Waiting for connection</dd>
+        <dt data-i18n="events">Lifecycle events</dt><dd id="events" data-i18n="connecting">Waiting for connection</dd>
+        <dt data-i18n="delivery">Delivery</dt><dd id="delivery" data-i18n="connecting">Waiting for connection</dd>
+      </dl>
+    </section>
+  </main>
+</body>
+</html>

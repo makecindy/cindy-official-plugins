@@ -30,12 +30,14 @@ const FIXTURE_TREE = {
     ['app', 'app API operations'],
     ['asset-library', 'asset-library API operations'],
     ['dashboard-stats', 'dashboard-stats API operations'],
+    ['development', 'Development assistance'],
+    ['rank', 'Query public store rankings'],
     ['stats:get', 'Query dashboard stats metrics'],
     ['materials', 'Inspect local game materials'],
     ['task', 'List, inspect, resume, or cancel long-running upload tasks'],
     ['auth', 'Manage TapTap CLI login credentials'],
     ['help', 'Help about any command'],
-    ['profile', 'Manage TapTap server profiles'],
+    ['profile', 'Manage TapTap account profiles'],
     ['skills', 'List and read the manuals embedded in the CLI'],
     ['feedback', 'Report a CLI problem to the team'],
     ['overview', 'Summarize login, visible developers, and visible games'],
@@ -83,6 +85,21 @@ const FIXTURE_TREE = {
     ['get-dashboard-stats', 'Query dashboard stats metrics'],
     ['get-dashboard-position-options', 'List the positions a metric accepts'],
   ],
+  development: [
+    ['docs', 'Read development references'],
+    ['template', 'Render a client template'],
+    ['optimize', 'Plan a performance investigation'],
+    ['integrate', 'Plan a capability integration'],
+    ['troubleshoot', 'Diagnose a development problem'],
+    ['build', 'Inspect project build artifacts'],
+  ],
+  'development troubleshoot': [
+    ['debug-feedback', 'Browse or claim debug feedback'],
+  ],
+  rank: [
+    ['list-boards', 'List public store boards'],
+    ['app', 'Query public store rankings'],
+  ],
   materials: [['+inspect', 'Inspect a local directory or archive']],
   skills: [
     ['list', 'List the embedded manuals'],
@@ -117,6 +134,15 @@ const FIXTURE_RISK = {
   'materials +inspect': 'read',
   'task +list': 'read',
   'task +resume': 'write',
+  'development docs': 'read',
+  'development template': 'read',
+  'development optimize': 'read',
+  'development integrate': 'read',
+  'development troubleshoot': 'read',
+  'development build': 'read',
+  'development troubleshoot debug-feedback': 'write',
+  'rank list-boards': 'read',
+  'rank app': 'read',
   auth: 'write',
   'auth status': 'read',
   overview: 'read',
@@ -728,6 +754,59 @@ test('task resume continues an authorized upload but stays closed in a read-only
   assert.equal(readOnly.result.errorCode, 'SESSION_READ_ONLY');
 });
 
+test('repeatable rank flags expand from arrays instead of JSON strings', async () => {
+  // `rank app` accepts repeatable --app-id / --os / --board. The plugin must
+  // emit one flag per array item; a JSON string or comma-joined value is not a
+  // batch query and would silently query the wrong target.
+  const [reply] = await callWorker([
+    callTool('rank app', {
+      cli_path: fakeCli,
+      args: {
+        app_id: ['101', '202'],
+        os: ['android', 'ios'],
+        board: ['hot', 'management'],
+      },
+    }),
+  ]);
+  assert.equal(reply.result.ok, true);
+  assert.deepEqual(reply.result.data.envelope.data.echo, [
+    'rank', 'app',
+    '--app-id', '101', '--app-id', '202',
+    '--os', 'android', '--os', 'ios',
+    '--board', 'hot', '--board', 'management',
+  ]);
+});
+
+test('development topic names do not require a local workdir', async () => {
+  // These operands are names (topic, template, problem, capability), not local
+  // files. `development build` and `troubleshoot debug-feedback` still need the
+  // workspace and keep the ordinary workdir check.
+  const [docs, template] = await callWorker([
+    callTool('development docs', { cli_path: fakeCli, args: { _positional: ['multiplayer'] } }),
+    callTool('development template', { cli_path: fakeCli, args: { _positional: ['multiplayer-manager'] } }),
+  ]);
+  assert.equal(docs.result.ok, true);
+  assert.deepEqual(docs.result.data.envelope.data.echo, ['development', 'docs', 'multiplayer']);
+  assert.equal(template.result.ok, true);
+  assert.deepEqual(template.result.data.envelope.data.echo, ['development', 'template', 'multiplayer-manager']);
+});
+
+test('development template output and project reads still require a workdir', async () => {
+  // `--out` writes a file, and build/debug-feedback read or write the current
+  // project. They must not inherit the topic-name exemption.
+  const [templateOut, build, debugFeedback] = await callWorker([
+    callTool('development template', {
+      cli_path: fakeCli,
+      args: { _positional: ['multiplayer-manager'], out: 'manager.js' },
+    }),
+    callTool('development build', { cli_path: fakeCli, args: {} }),
+    callTool('development troubleshoot debug-feedback', { cli_path: fakeCli, args: {} }),
+  ]);
+  assert.equal(templateOut.result.errorCode, 'WORKDIR_REQUIRED');
+  assert.equal(build.result.errorCode, 'WORKDIR_REQUIRED');
+  assert.equal(debugFeedback.result.errorCode, 'WORKDIR_REQUIRED');
+});
+
 test('the orchestrated login is documented as an exception to the write gate', () => {
   // The two login heads are declared `write` (a read-only session refuses
   // them) but they are the login flow itself, so they do not go through the
@@ -891,6 +970,7 @@ test('forum data statistics route through the data manual, not the post manual',
   const manualRoot = path.join(root, 'taptap-cli', 'manual');
   const read = (relative) => fs.readFileSync(path.join(manualRoot, relative), 'utf8');
   const dashboard = read('taptap-suite/references/taptap-dashboard-stats/MANUAL.md');
+  const rankRef = read('taptap-suite/references/taptap-dashboard-stats/references/public-store-rank.md');
   const cheatsheet = read(
     'taptap-suite/references/taptap-dashboard-stats/references/forum-stats-cheatsheet.md',
   );
@@ -1143,7 +1223,7 @@ test('the 2026.11.4 sync keeps H5 creation, level upgrade and qualification boun
   // Qualification: the unavailable warning is not an all-clear, must-level is
   // derived from the saved identity, and small-game material is not filed here.
   assert.match(qualification, /H5、Spark、Tap 小游戏的隐私与 ICP/);
-  assert.match(qualification, /不能用 `qualification save-draft` 代替/);
+  assert.match(qualification, /创意工坊升级使用 app-edit 手册的升级隐私流程/);
   assert.match(qualDraft, /## 小游戏域材料边界/);
   assert.match(qualDraft, /## 创建类型声明与恢复/);
 
@@ -1181,7 +1261,7 @@ test('the 2026.11.4 sync keeps H5 creation, level upgrade and qualification boun
   assert.doesNotMatch(execRules, /未认证时按服务端 blocker 停止提审/);
 
   assert.match(shared, /## 面向用户的用语/);
-  assert.match(shared, /默认使用中文业务表达/);
+  assert.match(shared, /使用对方的语言/);
   assert.match(shared, /不得夹带字段名、状态码/);
   assert.doesNotMatch(uploadImage, /DC「权限管理/);
 });
@@ -1227,7 +1307,7 @@ test('the 2026.11.6 sync keeps material handoff, empty-matrix and draft idempote
   // through dedicated commands, and the returned facts decide the next step.
   assert.match(qualification, /material-handoff-resume\.md/, 'the domain manual must link the handoff reference');
   assert.match(handoff, /^# 全类型资料交接与接续/);
-  assert.match(handoff, /get-mini-app-privacy-progress/);
+  assert.match(handoff, /get-privacy-progress/);
   assert.match(handoff, /get-mini-app-filing-progress/);
   assert.match(handoff, /saved_editable_draft_required/);
   assert.match(handoff, /ICP_RECORD_UPDATE_UNSUPPORTED/);
@@ -1236,7 +1316,7 @@ test('the 2026.11.6 sync keeps material handoff, empty-matrix and draft idempote
   assert.match(qualDraft, /已确认可公开展示的非敏感图片材料/, 'private material never uses the public asset upload');
   assert.match(qualMaterials, /私密文件不得进入公开素材库/);
   assert.match(qualMaterials, /DOC\/DOCX 不在文件类型枚举中/);
-  assert.match(qualLifecycle, /## 小游戏隐私与备案/);
+  assert.match(qualLifecycle, /## H5、Spark 和 Tap 小游戏的隐私与备案/);
   assert.match(qualLifecycle, /独立隐私快照、备案快照和 assessment 快照互不替换/);
   assert.match(qualification, /完成后 CLI 查询确认/, 'a developer-site age-grade action is confirmed by a read');
 
@@ -1250,7 +1330,7 @@ test('the 2026.11.6 sync keeps material handoff, empty-matrix and draft idempote
   // The recovery is itself a write: the plugin rejects a call with neither
   // `dry_run` nor `yes` (CONFIRM_REQUIRED), so the example has to carry the
   // preview gate and the confirmed write on the same intent key.
-  const saveTypeExample = diagnostics.split('\n').find((line) => line.includes('save-qualification-draft"'));
+  const saveTypeExample = diagnostics.split('\n').find((line) => line.includes('save-draft"'));
   assert.ok(saveTypeExample, 'the empty-matrix branch must show the package-type save call');
   assert.ok(saveTypeExample.includes('dry_run:true'), 'the package-type save example must preview before writing');
   assert.ok(saveTypeExample.includes('yes:true'), 'the package-type save example must show the confirmed write');
@@ -2075,7 +2155,7 @@ test('the 2026.11.16 sync keeps recovery, image metadata and card plans on the p
   // State-class failures get one routing page instead of ad-hoc retries.
   assert.match(suite, /prerequisite-recovery\.md/, 'the suite entry must route to the recovery page');
   assert.match(identity, /prerequisite-recovery\.md/, 'identity must reach the recovery page');
-  for (const key of ['api/failed_precondition', 'QUALIFICATION_DOMAIN_UNSUPPORTED', '发布额度不足', '国内隐私维护资格']) {
+  for (const key of ['api/failed_precondition', 'QUALIFICATION_DOMAIN_UNSUPPORTED', '发布额度不足', '游戏暂时无法使用独立隐私声明']) {
     assert.match(prerequisite, new RegExp(key), `the recovery matrix must cover ${key}`);
   }
   assert.doesNotMatch(prerequisite, /taptap-cli (?!update\b)[a-z]/, 'the recovery page must stay on the call_tool path');
@@ -2114,7 +2194,7 @@ test('the 2026.11.16 sync keeps recovery, image metadata and card plans on the p
 
   // Qualification hides internal keys and needs explicit package types for AI.
   const analysis = read('taptap-suite/references/taptap-qualification/references/qualification-analysis.md');
-  assert.match(analysis, /## 缺口输出格式/, 'gap output maps subjects to Chinese names');
+  assert.match(analysis, /## 资质名称与审核进度/, 'gap output maps subjects to Chinese names');
   assert.match(analysis, /privacy-compliance/, 'the subject map must cover privacy');
   assert.match(qualification, /也必须在 `aigc_qualification.package_types` 声明适用包体/, 'AI declaration needs package types');
   assert.match(handoff, /回执里的 `h5VersionId`/, 'the privacy version id source is named');
@@ -2247,6 +2327,185 @@ test('the 2026.11.27 sync adds member management and the shortened review flow',
       /成员|member|メンバー|구성원/,
       `${locale} metadata must mention member management`,
     );
+  }
+});
+
+test('the 2026.12.1 sync adds readiness, account profiles and the privacy flow', () => {
+  // Upstream v2026.12.1 adds app +readiness, account profiles, a direct
+  // --dev-id/--app-id path for single-game queries, and an independent privacy
+  // declaration flow for H5/Spark/mini-games. Each changes what the agent must
+  // do before submitting or reporting status, so the bundled manual has to
+  // carry the contract instead of leaving the old analyze-status path.
+  const manualRoot = path.join(root, 'taptap-cli', 'manual');
+  const read = (relative) => fs.readFileSync(path.join(manualRoot, relative), 'utf8');
+  const suite = read('taptap-suite/MANUAL.md');
+  const shared = read('taptap-suite/references/shared-execution.md');
+  const identity = read('taptap-suite/references/taptap-identity/MANUAL.md');
+  const appEdit = read('taptap-suite/references/taptap-app-edit/MANUAL.md');
+  const audit = read('taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md');
+  const fields = read('taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md');
+  const qualification = read('taptap-suite/references/taptap-qualification/MANUAL.md');
+  const analysis = read('taptap-suite/references/taptap-qualification/references/qualification-analysis.md');
+  const draft = read('taptap-suite/references/taptap-qualification/references/qualification-draft.md');
+  const handoff = read('taptap-suite/references/taptap-qualification/references/material-handoff-resume.md');
+  const ingest = read('taptap-suite/references/taptap-materials/references/asset-library-ingest.md');
+
+  // Whole-listing readiness is a first-class call, not a collection of reads.
+  assert.match(suite, /app \+readiness/, 'the entry must route readiness checks');
+  assert.match(appEdit, /app \+readiness/, 'app-edit must name the readiness call');
+  assert.match(audit, /#### 查看整版准备情况/, 'readiness needs its own section');
+  assert.match(audit, /with_precheck/, 'the full precheck switch must be documented');
+  assert.match(audit, /submission\.can_submit/, 'null readiness must be explained');
+  assert.match(audit, /review\.preaudit/, 'preaudit is separate from qualification progress');
+
+  // Account profiles are user-visible and must not be switched autonomously.
+  assert.match(identity, /profile list/);
+  assert.match(identity, /profile use/);
+  assert.match(identity, /不要主动切换、删除或改写用户的默认 profile/);
+  assert.match(identity, /page_navigation/, 'missing public links fall back to a menu path');
+  assert.match(identity, /直接在查询命令上传 `developer_id` 和 `app_id`/);
+  assert.match(workerSource, /profile: '查看\/切换 TapTap 账号 profile'/);
+
+  // Qualification uses explicit JSON and the independent privacy flow.
+  assert.match(shared, /按\[资质手册\][^\n]*选择对应查询并显式传 `json:true`/);
+  assert.match(shared, /error\.hint` 提供英文恢复步骤/);
+  assert.match(qualification, /qualification get-privacy-progress/);
+  assert.match(qualification, /save-mini-app-no-processing-draft|不处理个人信息/);
+  assert.match(handoff, /## 隐私声明办理流程/);
+  assert.match(handoff, /review_state/);
+  assert.match(handoff, /effective_state/);
+  assert.match(handoff, /prepare-privacy-scan/);
+  assert.match(handoff, /submit-privacy-review/);
+  assert.match(analysis, /## 面向用户的回复/);
+  assert.match(draft, /qualification save-draft/);
+
+  // Text-field module selection and invalid field recovery are explicit.
+  assert.match(fields, /首页推荐语读 `profile-promotion`/);
+  assert.match(fields, /save-changes --dry-run/);
+  assert.match(ingest, /横版和方形宣传图都要展示完整游戏名/);
+});
+
+test('the 2026.12.7 sync adds store ranks, game services and development guides', () => {
+  // v2026.12.2–12.7 added two new domains and several existing-domain entry
+  // points. The bundled manual has to route them without turning tutorials into
+  // fake operations or treating public ranks as backend metrics.
+  const manualRoot = path.join(root, 'taptap-cli', 'manual');
+  const read = (relative) => fs.readFileSync(path.join(manualRoot, relative), 'utf8');
+  const suite = read('taptap-suite/MANUAL.md');
+  const routing = read('taptap-suite/references/business-routing.md');
+  const dashboard = read('taptap-suite/references/taptap-dashboard-stats/MANUAL.md');
+  const rankRef = read('taptap-suite/references/taptap-dashboard-stats/references/public-store-rank.md');
+  const community = read('taptap-suite/references/taptap-community-management/MANUAL.md');
+  const identity = read('taptap-suite/references/taptap-identity/MANUAL.md');
+  const packages = read('taptap-suite/references/taptap-package-management/MANUAL.md');
+  const materials = read('taptap-suite/references/taptap-materials/MANUAL.md');
+  const player = read('taptap-suite/references/taptap-player-feedback/MANUAL.md');
+  const qualification = read('taptap-suite/references/taptap-qualification/MANUAL.md');
+  const qualificationAnalysis = read('taptap-suite/references/taptap-qualification/references/qualification-analysis.md');
+  const audit = read('taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md');
+  const development = read('taptap-suite/references/taptap-development/MANUAL.md');
+  const gameService = read('taptap-suite/references/taptap-game-service/MANUAL.md');
+
+  // New domains are reachable and keep tutorials separate from resources.
+  assert.match(suite, /taptap-suite\/references\/taptap-development\/MANUAL\.md/);
+  assert.match(suite, /taptap-suite\/references\/taptap-game-service\/MANUAL\.md/);
+  assert.match(suite, /\| 游戏内玩家排行榜[^|]*\| `game-service`/);
+  assert.match(suite, /\| 接入、优化、排查或构建检查[^|]*\| `development`/);
+  assert.match(routing, /接入教程 ≠ 资源修改/);
+  assert.match(development, /教程不等于接口/);
+  assert.match(development, /联机静态检查通过不等于联机实测通过/);
+  assert.match(gameService, /部分成功/);
+  assert.match(gameService, /真实 ID/);
+
+  // Public store ranks are not backend metrics and not game-service boards.
+  assert.match(dashboard, /rank list-boards/);
+  assert.match(dashboard, /rank app/);
+  assert.match(dashboard, /public-store-rank\.md/);
+  assert.match(rankRef, /app_id:\[/, 'batch rank examples use repeatable arrays');
+  assert.match(dashboard, /instant-game-overviews\.md/);
+  assert.match(routing, /商店公开榜单 ≠ 后台排行指标 ≠ 游戏内排行榜配置/);
+
+  // Existing domains gained new entry points.
+  assert.match(community, /list-forum-contents/);
+  assert.match(community, /forum-feed\.md/);
+  assert.match(identity, /app \+bind-project/);
+  assert.match(identity, /project-binding\.md/);
+  assert.match(packages, /h5-directory-upload\.md/);
+  assert.match(materials, /archive_preflight\.failure/);
+  assert.match(materials, /`upload-h5-package` 也接受构建目录/);
+  assert.match(player, /review-actions\.md/);
+  assert.match(player, /like-review|点赞/);
+  assert.match(player, /reply-review|官方回复/);
+  assert.match(audit, /`banner_4` 是横版宣传图/);
+  assert.match(qualification, /安卓商店页附带小游戏试玩/);
+  assert.match(qualificationAnalysis, /preview-assessment/);
+  assert.match(qualificationAnalysis, /最新 H5 包/);
+
+  // Discovery metadata names the new domains.
+  for (const locale of ['zh-CN', 'en', 'ja', 'ko']) {
+    const resource = JSON.parse(
+      fs.readFileSync(path.join(root, 'taptap-cli', 'locales', `${locale}.json`), 'utf8'),
+    );
+    assert.match(resource.description + resource.whenToUse, /榜单|ranks|順位|순위/);
+    assert.match(resource.description + resource.whenToUse, /开发|dev guides|開発|개발/);
+  }
+  assert.match(workerSource, /development: '开发接入/);
+  assert.match(workerSource, /'game-service': '游戏生态服务/);
+  assert.match(workerSource, /rank: '查询中国区 TapTap 商店公开榜单'/);
+});
+
+test('the 2026.12.8 sync separates player tests from release status', () => {
+  // v2026.12.8 renames CBT/OBT to 小范围邀请测试 / 公开测试 and adds an explicit
+  // guard against using region_flag_* edits as a test. It also clarifies the
+  // two meanings of distribution value 4, rank flag errors and scan limits.
+  const manualRoot = path.join(root, 'taptap-cli', 'manual');
+  const read = (relative) => fs.readFileSync(path.join(manualRoot, relative), 'utf8');
+  const suite = read('taptap-suite/MANUAL.md');
+  const routing = read('taptap-suite/references/business-routing.md');
+  const testPlan = read('taptap-suite/references/taptap-test-plan/MANUAL.md');
+  const testCreation = read('taptap-suite/references/taptap-test-plan/references/test-plan-creation.md');
+  const testFaq = read('taptap-suite/references/taptap-test-plan/references/test-plan-faq.md');
+  const packages = read('taptap-suite/references/taptap-package-management/MANUAL.md');
+  const diagnostics = read('taptap-suite/references/taptap-package-management/references/package-management-diagnostics.md');
+  const fieldMap = read('taptap-suite/references/taptap-app-edit/references/app-edit-field-map.md');
+  const audit = read('taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md');
+  const qualification = read('taptap-suite/references/taptap-qualification/references/qualification-analysis.md');
+  const rank = read('taptap-suite/references/taptap-dashboard-stats/references/public-store-rank.md');
+  const metrics = read('taptap-suite/references/taptap-dashboard-stats/references/dashboard-metrics-cheatsheet.md');
+  const rules = read('taptap-suite/references/official-review-rules-v4.md');
+
+  // Player tests are a separate skill and never a region_flag edit.
+  assert.match(suite, /\| 管理玩家测试计划[^|]*\| `test-plan`/);
+  assert.match(routing, /发布状态 ≠ 玩家测试计划/);
+  assert.match(routing, /严禁改 `region_flag_\*`/);
+  assert.match(testPlan, /玩家测试计划与发布状态不同/);
+  assert.match(testPlan, /小范围邀请测试（CBT）/);
+  assert.match(testPlan, /公开测试（OBT）/);
+  assert.match(testPlan, /H5 \/ 关卡不能建玩家测试计划/);
+  assert.match(testCreation, /## 术语/);
+  assert.match(testCreation, /内部测试[^\n]*仅查询/);
+  assert.match(testCreation, /不得改 `region_flag_\*`/);
+  assert.match(testFaq, /H5 \/ 关卡能否进入玩家测试计划/);
+  assert.match(diagnostics, /自测二维码与玩家测试计划是两件事/);
+  assert.match(packages, /玩家测试计划资格\/激活码/);
+
+  // Distribution value 4 is still 正式上线, with a 测试 badge.
+  assert.match(fieldMap, /`4` 为无版号试玩形式，页面展示【测试】标签/);
+  assert.match(fieldMap, /0\/4 都是「正式上线」/);
+  assert.match(audit, /复述“敬请期待”“正式上线”/);
+  assert.match(qualification, /正式上线（试玩形式，底层值 4/);
+
+  // Rank hints and scan limits.
+  assert.match(rank, /## 常见报错与纠正/);
+  assert.match(rank, /部分失败/);
+  assert.match(metrics, /小范围邀请测试评价/);
+  assert.match(rules, /官方原文用「正式上线开放下载或开放试玩版」/);
+
+  for (const locale of ['zh-CN', 'en', 'ja', 'ko']) {
+    const resource = JSON.parse(
+      fs.readFileSync(path.join(root, 'taptap-cli', 'locales', `${locale}.json`), 'utf8'),
+    );
+    assert.match(resource.description + resource.whenToUse, /玩家测试计划|player tests|プレイヤーテスト計画|플레이어 테스트 플랜/);
   }
 });
 

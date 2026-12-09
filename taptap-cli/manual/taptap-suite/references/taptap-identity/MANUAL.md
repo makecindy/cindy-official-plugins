@@ -16,7 +16,7 @@ identity 是所有业务手册的前置定位能力。它只确认登录态、�
 
 查询厂商名册、核对指定成员的游戏权限、调整成员角色或查询变更历史,转[厂商成员与权限](taptap-suite/references/taptap-member/MANUAL.md)。
 
-身份发现中的页面入口优先使用本次 `app +list` / `overview` 每个游戏返回的 `page_url`;接口缺失时,可用本次已确认的 `developerId`、`appId` 和当前环境 `serverUrl` 推导规范资料页 `https://<current-server-host>/v3/<developerId>/app/<appId>/store/update`。推导入口必须标记为非服务端返回,不得使用 Capability API 域名 `api.tapapis.cn`。
+身份发现时优先使用游戏条目提供的公开开发者后台页面。若 `app +list` 返回菜单路径,按该路径引导用户。其他页面按 [shared execution](taptap-suite/references/shared-execution.md)「人工页面交接和链接输出」办理。
 
 ## 快速决策
 
@@ -24,6 +24,7 @@ identity 是所有业务手册的前置定位能力。它只确认登录态、�
 | --- | --- |
 | 一次查看登录态、厂商、游戏样例和下一步 | `call_tool(name:"overview", args:{dev_id})`(可选) |
 | 检查是否登录、是谁登录 | `call_tool(name:"auth status")`;未登录按上面的登录编排执行 |
+| 查看或切换 TapTap 账号 profile | `call_tool(name:"profile list")` 查看;用户明确要求切换时用 `call_tool(name:"profile use", args:{_positional:["<name>"]})`;单次命令可传 `profile:"<name>"` |
 | 查看自己有哪些厂商 | `call_tool(name:"developer +list")` |
 | 创建厂商、注册厂商、申请厂商或入驻开发者 | 首轮直接提供当前环境配置的开发者中心 `serverUrl`;环境未知时只用 `call_tool(name:"auth status", args:{offline:true})` 读取,不查厂商列表或网页 |
 | 用户指定厂商名但没给 ID | 先列 developer 候选;多候选让用户选 |
@@ -31,24 +32,27 @@ identity 是所有业务手册的前置定位能力。它只确认登录态、�
 | 按游戏名找 app | `call_tool(name:"app +list", args:{dev_id, kw:"<keyword>"})` |
 | 查看某厂商下所有 app | `call_tool(name:"app +list", args:{dev_id, page_all:true, page_size:50})` |
 | 用户说"切到某厂商/某游戏" | `developer +enter` / `app +select` 校验并保存 CLI scope;不要声称切换了网页状态 |
+| 当前目录固定到一个游戏项目 | `app +bind-project`;查看、核对与解除见 [project binding](taptap-suite/references/taptap-identity/references/project-binding.md) |
 | 权限不足、找不到厂商/游戏 | 先核对调用 scope 与目标参数，再按实际错误说明限制与下一步 |
 
 ## 执行规则
 
 - 候选列出名称、ID、服务端返回的状态和区分信息;超过 5 个时先按关键词收窄。
 - 当输出包含 `selection.required=true` 时,把它解释为"必须由用户确认目标",而不是"CLI 已经选中目标"。
-- `page_url_source=api_response` 表示入口来自服务端响应;`derived_from_developer_scope` 表示根据已确认 scope 推导的规范资料页,只能作为人工查看入口,不能声称是服务端返回的页面 URL。
+- `app +list` 的 `page_url_source` 标明入口来源。`api_response` 使用服务端返回的公开页面,`derived_from_developer_scope` 使用 CLI 根据厂商和游戏编号生成的公开资料页。`unavailable` 时向用户展示该条目的 `page_navigation` 菜单路径。
 - 用户泛问"当前账号能做什么 / 给我一个总览"时优先用 `overview`,不要手工串联 `auth status`、`developer +list`、`app +list` 和 `developer +suggest`。
 - `overview` 只返回各厂商的游戏样例和总数,不做自动翻页;不要先尝试通用连续分页参数。用户明确需要完整列表时,再按它返回的 developerId 分别调用 `app +list`(page_all:true, page_size:50)。
 - `app +list` 的标量查询条件必须使用 `kw`、`page`、`page_size`、`page_all`;不要把关键词和分页字段包进 `data`。`kw` 传纯数字且名称/标识无匹配时会按 app ID 兜底查找;结果里的 `id_lookup` 说明匹配页,`reason=app_id_no_match` 表示该 developer 下没有这个 ID。
 - `app +list` / `overview` 的游戏条目包含 `review_status_label` 和状态可用性;按服务端返回的标签原样回答状态,不自行改写,也不把多个游戏归为同一状态;缺失时按条目显示"未知"。需要版本、包体或更细的发布信息时转 app-edit 手册。
 - 显式传入 `dev_id` 时,CLI 会先确认该厂商属于当前账号可见范围;不可见的 DevID 直接报错,不再把权限 / scope 错误误报成"关键词无匹配"。
 - 常规身份发现统一使用 `app +list`,不要退回内部 tool 入口。
+- 账号 profile 只在用户明确要求时切换或删除;不要主动切换、删除或改写用户的默认 profile。单次命令需要指定账号时传 `profile:"<name>"`,不要为了单次查询改动全局选择。
+- 项目绑定把当前目录固定到一个真实厂商/应用;scope 优先级为显式参数 → 当前项目绑定 → profile 已选 scope。`+unbind-project` 只清项目绑定,不退出登录。
 - 多候选必须让用户选择,不自动取第一个,也不复用历史对话里的旧 ID。
 - `developer +list` / `overview` 明确返回零个开发者账号时,不要继续猜 DevID,也不要只返回空列表。原样使用本次 `developers.guidance.create_url` 和 `docs_url`:先说明页面用途,再将每个 URL 分别单独一行输出且各只展示一次;不要改写为生产域名、Markdown 链接或搜索结果。完成入驻后重新执行 `developer +list`。如果用户确认已有厂商,则改为检查当前登录账号或让管理员添加权限。完整恢复口径见 [前置条件与账号状态恢复](taptap-suite/references/prerequisite-recovery.md)。
 - 未执行 `developer +enter` / `app +select` 时,交给其它业务手册的下一条调用显式带 `dev_id` 和 `app_id`;已保存 CLI scope 时可省略,显式参数始终优先。
+- 只查询指定游戏时,直接在查询命令上传 `developer_id` 和 `app_id`,保留本机默认游戏。
 - "进入/切到某游戏"只保存当前 profile 的 CLI scope,不代表网页状态已切换。
-- 身份发现页面链接优先使用每个游戏本次返回的完整 `page_url`;缺失时使用 CLI 根据已确认 ID 推导的规范资料页,并按 `page_url_source` 说明来源。不改写服务端已返回的路径。
 - 官方号资格、制作人员认证、成员角色、权限配置等如果当前 CLI 无 tool,给页面入口或说明 CLI 暂不支持。
 - 用户要创建厂商、注册厂商、申请厂商或入驻开发者时,CLI 不代为提交主体资料和资质审核。无需检查 Token 或厂商列表,首轮直接使用当前环境配置的开发者中心 `serverUrl` 作为官方入口;若上下文中还不知道环境,只调用 `call_tool(name:"auth status", args:{offline:true})` 读取 `data.serverUrl`,不访问网络。不要自行拼接更深的注册路径。标准输出为:
 

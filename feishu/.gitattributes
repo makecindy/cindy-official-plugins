@@ -1,0 +1,6 @@
+.gitattributes export-ignore
+main.js export-ignore
+modules export-ignore
+scripts export-ignore
+tooling export-ignore
+dist/plugin.js text eol=lf linguist-generated=true

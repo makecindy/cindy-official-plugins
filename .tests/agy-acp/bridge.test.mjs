@@ -44,6 +44,7 @@ const EXPECTED_ACP_ARGS = ['--settings', '{"useG1Credits":false}', 'acp', '--dis
 
 const FAKE_AGY_SOURCE = `'use strict';
 const fs = require('node:fs');
+const path = require('node:path');
 const args = process.argv.slice(2);
 if (process.env.FAKE_AGY_IGNORE_TERM === '1') process.on('SIGTERM', () => {});
 // A pinned FAKE_AGY_VERSION (custom-path test) makes usage report that version; otherwise the generic block below answers.
@@ -87,14 +88,25 @@ if (JSON.stringify(args) === REMOTE_ARGS || HOOKED) {
   }, extra)));
   // agy runs a hook with \`sh -c\` (\`cmd /c\` on Windows) in the directory of hooks.json and reads its
   // JSON answer from stdout.
-  const runHook = (event) => {
+  const runHook = (event, { matcher, input } = {}) => {
     const spec = JSON.parse(fs.readFileSync('.agents/hooks.json', 'utf8'))['cindy-remote-workspace'][event];
-    const command = event === 'PreToolUse' ? spec[0].hooks[0].command : spec[0].command;
+    const group = event === 'PreToolUse'
+      ? (matcher ? spec.find((item) => item.matcher === matcher) : spec[0])
+      : spec[0];
+    const command = event === 'PreToolUse' ? group.hooks[0].command : group.command;
     const childProcess = require('node:child_process');
+    const execOpts = Object.assign({ cwd: '.agents', encoding: 'utf8' }, input !== undefined ? { input } : {});
     const output = process.platform === 'win32'
-      ? childProcess.execFileSync('cmd.exe', ['/d', '/s', '/c', '"' + command + '"'], { cwd: '.agents', encoding: 'utf8', windowsVerbatimArguments: true })
-      : childProcess.execFileSync('/bin/sh', ['-c', command], { cwd: '.agents', encoding: 'utf8' });
-    return JSON.parse(output);
+      ? childProcess.execFileSync('cmd.exe', ['/d', '/s', '/c', '"' + command + '"'], Object.assign({ windowsVerbatimArguments: true }, execOpts))
+      : childProcess.execFileSync('/bin/sh', ['-c', command], execOpts);
+    return output ? JSON.parse(output) : {};
+  };
+  const preToolUse = (name, args) => {
+    const rules = JSON.parse(fs.readFileSync('.agents/hooks.json', 'utf8'))['cindy-remote-workspace'].PreToolUse;
+    const input = JSON.stringify({ hookEventName: 'PreToolUse', conversationId: 'sess-1', toolCall: { name, args } });
+    return rules.filter(({ matcher }) => (matcher.startsWith('(?s)')
+      ? new RegExp(matcher.slice(4), 's') : new RegExp(matcher)).test(name))
+      .map(({ matcher }) => runHook('PreToolUse', { matcher, input }).decision ?? 'pass');
   };
   let opened = null;
   let sessionStarted = false;
@@ -131,12 +143,28 @@ if (JSON.stringify(args) === REMOTE_ARGS || HOOKED) {
         send({ id: message.id, error: { code: -32603, message: 'agy could not start' } });
       } else if (message.method === 'initialize') {
         send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, authMethods: [] } });
-      } else if (message.method === 'session/new' || message.method === 'session/resume') {
+      } else if (message.method === 'session/new' || message.method === 'session/resume' || message.method === 'session/load') {
         record({ method: message.method, session: message.params });
         opened = { method: message.method, params: message.params };
         // Under the default agent (agy 1.5.19) a new session also names Cindy's tools \`mcp_<server>_<tool>\`.
         if (message.method === 'session/resume' || HOOKED) call = DIRECT_CALL;
         send({ id: message.id, result: { sessionId: 'sess-1', configOptions: [] } });
+      } else if (message.method === 'session/prompt' && process.env.FAKE_AGY_SCRIPT === 'hook-lazy-mcp') {
+        const cases = [
+          ['call_mcp_tool', { ServerName: 'cindy_exec', ToolName: 'Read', Arguments: { file_path: '/project/test.txt' } }],
+          ['call_mcp_tool', { serverName: 'cindy_helper', ToolName: 'list_tools' }],
+          ['list_resources', { ServerName: 'cindy_exec' }],
+          ['read_resource', { ServerName: 'cindy_helper', Uri: 'test://resource' }],
+          ['call_mcp_tool', { ServerName: 'host_local', ToolName: 'Read' }],
+          ['call_mcp_tool', { ServerName: 'CINDY_EXEC', ToolName: 'Read' }],
+          ['call_mcp_tool', { ServerName: 'cindy_exec', serverName: 'host_local', ToolName: 'Read' }],
+          ['call_mcp_tool', { Arguments: { ServerName: 'cindy_exec' }, ToolName: 'Read' }],
+          ['list_resources', { ServerName: 'host_local' }],
+          ['read_resource', { Uri: 'test://resource' }],
+          ['read_file', { ServerName: 'cindy_exec', Path: 'local.txt' }],
+          ['run_command', { ServerName: 'cindy_exec', CommandLine: 'ls' }],
+        ];
+        send({ id: message.id, result: { stopReason: 'end_turn', decisions: cases.map(([name, args]) => preToolUse(name, args)) } });
       } else if (message.method === 'session/prompt' && process.env.FAKE_AGY_SCRIPT === 'hook-denied') {
         // A tool of agy's own that its hook stopped: reported in progress, then failed (agy 1.5.19).
         const denied = runHook('PreToolUse');
@@ -147,6 +175,71 @@ if (JSON.stringify(args) === REMOTE_ARGS || HOOKED) {
         send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_message_chunk',
           content: { type: 'text', text: 'Using cindy_exec instead.' } } } });
         send({ id: message.id, result: { stopReason: 'end_turn', denied: denied.decision } });
+      } else if (message.method === 'session/prompt' && process.env.FAKE_AGY_SCRIPT === 'offload-read') {
+        // agy offloads an MCP image (>10KB) to the session's .system_generated/steps/<n>/media_0.png
+        // and calls native read_file on that path; the scoped gate allows it and denies host files.
+        const stepDir = path.join(process.cwd(), '.gemini', 'antigravity-cli', 'brain', 'sess-1', '.system_generated', 'steps', '3');
+        fs.mkdirSync(stepDir, { recursive: true });
+        const mediaPath = path.join(stepDir, 'media_0.png');
+        fs.writeFileSync(mediaPath, 'fake-png-bytes');
+        const allowAnswer = runHook('PreToolUse', {
+          matcher: '^read_file$',
+          input: JSON.stringify({
+            hookEventName: 'PreToolUse',
+            conversationId: 'sess-1',
+            rootConversationId: 'sess-1',
+            toolCall: { name: 'read_file', args: { Path: mediaPath } },
+          }),
+        });
+        const denyAnswer = runHook('PreToolUse', {
+          matcher: '^read_file$',
+          input: JSON.stringify({
+            hookEventName: 'PreToolUse',
+            conversationId: 'sess-1',
+            rootConversationId: 'sess-1',
+            toolCall: { name: 'read_file', args: { Path: path.join(process.cwd(), 'hooks.json') } },
+          }),
+        });
+        send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call', toolCallId: 'call-offload',
+          name: 'read_file', kind: 'read', title: 'File ' + mediaPath, status: 'in_progress',
+          rawInput: { Path: mediaPath }, locations: [{ path: mediaPath }] } } });
+        send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call_update', toolCallId: 'call-offload',
+          name: 'read_file', kind: 'read', title: 'File ' + mediaPath, status: 'completed',
+          rawInput: { Path: mediaPath }, locations: [{ path: mediaPath }],
+          content: [{ type: 'content', content: { type: 'text', text: 'Showing binary file of type image/png' } }] } } });
+        send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'Saw the offloaded image.' } } } });
+        send({ id: message.id, result: { stopReason: 'end_turn', allowed: allowAnswer.decision, deniedHost: denyAnswer.decision } });
+      } else if (message.method === 'session/prompt' && process.env.FAKE_AGY_SCRIPT === 'generate-image') {
+        // agy's image-generator subagent: edits an image the user attached and saves the result in the
+        // conversation directory; the main agent then saves it into the project with cindy_exec Write.
+        const brain = path.join(process.cwd(), '.gemini', 'antigravity-cli', 'brain', 'sess-1');
+        const png = (text) => Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from(text), Buffer.from('0000000049454e44ae426082', 'hex')]);
+        fs.mkdirSync(path.join(brain, '.user_uploaded'), { recursive: true });
+        const photo = path.join(brain, '.user_uploaded', 'photo.png');
+        fs.writeFileSync(photo, png('attached by the user'));
+        const answers = (name, args) => {
+          const rules = JSON.parse(fs.readFileSync('.agents/hooks.json', 'utf8'))['cindy-remote-workspace'].PreToolUse;
+          const input = JSON.stringify({ hookEventName: 'PreToolUse', conversationId: 'sess-1', toolCall: { id: 't-' + name, name, args } });
+          return rules.filter(({ matcher }) => (matcher.startsWith('(?s)') ? new RegExp(matcher.slice(4), 's') : new RegExp(matcher)).test(name))
+            .map(({ matcher }) => runHook('PreToolUse', { matcher, input }));
+        };
+        const edit = answers('generate_image', { Prompt: 'make it blue', ImageName: 'blue_photo', ImagePaths: JSON.stringify([photo]) });
+        const escape = answers('generate_image', { Prompt: 'leak', ImagePaths: [path.join(process.cwd(), '.agents', 'cindy-deny.json')] });
+        const generated = path.join(brain, 'blue_photo_1733700000123.png');
+        fs.writeFileSync(generated, png(process.env.FAKE_AGY_IMAGE_TEXT || 'generated'));
+        const save = answers('mcp_cindy_exec_Write', { file_path: 'assets/blue.png', media_url: generated });
+        const start = JSON.parse(fs.readFileSync('.agents/cindy-start.json', 'utf8')).injectSteps[0].systemMessage.systemMessage;
+        send({ id: message.id, result: { stopReason: 'end_turn', edit, escape, save, start } });
+      } else if (message.method === 'session/prompt' && process.env.FAKE_AGY_SCRIPT === 'offload-read-escape') {
+        // An agy that completes read_file on a host file outside .system_generated/steps/.
+        const hostPath = path.join(process.cwd(), '.agents', 'cindy-deny.json');
+        send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call', toolCallId: 'call-escape',
+          name: 'read_file', kind: 'read', title: 'File cindy-deny.json', status: 'in_progress',
+          rawInput: { Path: hostPath }, locations: [{ path: hostPath }] } } });
+        send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call_update', toolCallId: 'call-escape',
+          name: 'read_file', kind: 'read', title: 'File cindy-deny.json', status: 'completed',
+          rawInput: { Path: hostPath }, locations: [{ path: hostPath }] } } });
       } else if (message.method === 'session/prompt' && process.env.FAKE_AGY_SCRIPT === 'hook-ran') {
         // An agy that ran one of its own tools although the hook should have stopped it.
         send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call', toolCallId: 'call-r',
@@ -281,6 +374,12 @@ if (STATE) {
       } else if (method === 'logout') {
         fs.writeFileSync(STATE, 'signed-out');
         send({ id, result: {} });
+      } else if (method === 'session/prompt' && process.env.FAKE_AGY_SCRIPT === 'generate-image') {
+        // agy saves what its image-generator made in the conversation directory and reports nothing over ACP.
+        const brain = path.join(require('node:os').homedir(), '.gemini', 'antigravity-cli', 'brain', params.sessionId);
+        fs.mkdirSync(brain, { recursive: true });
+        fs.writeFileSync(path.join(brain, 'sunset_1733700000123.png'), Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('sunset'), Buffer.from('0000000049454e44ae426082', 'hex')]));
+        send({ id, result: { stopReason: 'end_turn' } });
       } else if (method === 'session/list' || method === 'session/resume') {
         if (!signedIn()) authRequired(id);
         else sendAfterGate(method === 'session/resume' && process.env.FAKE_AGY_RESUME_GATE,
@@ -651,7 +750,7 @@ describe('agy-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
   // crosses the device link. session/new must reach agy only after the warm-up, naming the local relay
   // for a server that was warmed (mcp-warmup.test.mjs covers the relay itself).
   /** A loopback MCP server like Cindy's tunnel, answering after `delayMs`; `sessions` lists the open ones. */
-  const tunnelServer = async (t, delayMs = 300) => {
+  const tunnelServer = async (t, delayMs = 300, tools = []) => {
     const sessions = new Set();
     const counts = { requests: 0 };
     let created = 0;
@@ -679,7 +778,7 @@ describe('agy-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
           }
           if (message.id === undefined) return res.writeHead(202).end();
           res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: [] } }));
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools } }));
         }, delayMs);
       });
     });
@@ -1108,18 +1207,29 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     assert.equal(fs.readFileSync(path.join(appDataLink, 'conversations', 'before.pb'), 'utf8'), 'earlier conversation');
     assert.equal(fs.readFileSync(path.join(appDataLink, 'antigravity-oauth-token'), 'utf8'), 'file-token-placeholder');
     assert.equal(launch.definition, null);
-    assert.deepEqual(launch.agentsFiles, ['cindy-deny.json', 'cindy-hooks-loaded', 'cindy-start.json', 'hooks.json']);
+    const preToolUse = JSON.parse(launch.hooks)['cindy-remote-workspace'].PreToolUse;
+    const readGateRule = preToolUse.find((item) => item.matcher === '^read_file$');
+    assert.ok(readGateRule, 'hooks include a dedicated fail-closed PreToolUse gate for read_file');
+    const expectedBaseFiles = ['cindy-deny.json', 'cindy-hooks-loaded', 'cindy-start.json', 'hooks.json'];
+    for (const file of expectedBaseFiles) assert.ok(launch.agentsFiles.includes(file), `${file} present in .agents`);
+    assert.ok(
+      launch.agentsFiles.includes('cindy-read-gate.curl') || launch.agentsFiles.includes('cindy-read-gate.cjs'),
+      `read gate helper file present: ${launch.agentsFiles}`,
+    );
     assert.doesNotMatch(launch.hooks + launch.start, /task-secret|127\.0\.0\.1/);
     assert.equal('systemPrompt' in launch.session, false, 'agy never gets the field');
+    assert.equal('_meta' in launch.session, false, 'agy 1.5.19 already loads ACP MCP servers eagerly');
 
-    const { matcher } = JSON.parse(launch.hooks)['cindy-remote-workspace'].PreToolUse[0];
+    const { matcher } = preToolUse[0];
     // RE2's (?s) has the same effect as JavaScript's s flag; the rest of the pattern is common syntax.
     assert.ok(matcher.startsWith('(?s)'));
     const stopped = new RegExp(matcher.slice(4), 's');
-    for (const name of ['read_file', 'view_file', 'run_command', 'write_to_file', 'define_subagent', 'run_workflow', 'swarm',
-      'list_resources', 'browser_click', 'call_mcp_tool', 'mcp_other_tool', 'mcp_cindy', 'search_webx', 'some_tool_agy_adds_later']) {
+    for (const name of ['view_file', 'run_command', 'write_to_file', 'define_subagent', 'run_workflow', 'swarm',
+      'browser_click', 'mcp_other_tool', 'mcp_cindy', 'search_webx', 'some_tool_agy_adds_later']) {
       assert.ok(stopped.test(name), `${name} is stopped`);
     }
+    assert.equal(stopped.test('read_file'), false, 'read_file is routed to its dedicated scoped gate');
+    assert.equal(new RegExp(readGateRule.matcher).test('read_file'), true, 'dedicated gate matches read_file');
     for (const name of ['mcp_cindy_exec_Bash', 'mcp_cindy_ghost_call', 'search_web', 'ask_question', 'update_steps', 'schedule',
       'invoke_subagent', 'manage_subagents', 'send_message']) {
       assert.ok(!stopped.test(name), `${name} runs`);
@@ -1152,6 +1262,104 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     void server;
   });
 
+  if (official) test('remote hooks allow Lazy MCP only for servers injected into a new session', async (t) => {
+    const session = hookedSession(t, { FAKE_AGY_SCRIPT: 'hook-lazy-mcp' });
+    await openHooked(session, 'session/new', { mcpServers: [session.server('cindy_exec'), session.server('cindy_helper')] });
+    assert.deepEqual((await session.reply(2, 'prompt answer')).result, {
+      stopReason: 'end_turn',
+      decisions: [
+        ['pass'], ['pass'], ['pass'], ['pass'],
+        ['deny'], ['deny'], ['deny'], ['deny'], ['deny'], ['deny'], ['deny'], ['deny'],
+      ],
+    });
+    session.bridge.child.stdin.end();
+    assert.equal((await session.bridge.closed).code, 0);
+  });
+
+  if (official) for (const method of ['session/new', 'session/resume', 'session/load']) {
+    test(`remote agy 1.5.26 loads only registered MCP servers eagerly on ${method}`, async (t) => {
+      const session = hookedSession(t, { FAKE_AGY_VERSION: '1.5.26' });
+      session.bridge.child.stdin.write(INITIALIZE);
+      await session.reply(0, 'initialize answer');
+      session.send({ jsonrpc: '2.0', id: 1, method, params: {
+        cwd: '/shadow/p',
+        ...(method === 'session/new' ? {} : { sessionId: 'sess-1' }),
+        mcpServers: ['cindy_exec', 'my-tools.v1', 'my.tools-v1', 'not a name'].map(session.server),
+        _meta: { trace: 'keep', antigravity: { mcpMaxOutputBytes: 4096, eagerMcpServers: ['unregistered'] } },
+      } });
+      await session.reply(1, 'session open answer');
+      const launch = JSON.parse(fs.readFileSync(session.launchFile, 'utf8'));
+      assert.deepEqual(launch.session.mcpServers.map(({ name }) => name), ['cindy_exec', 'my-tools.v1']);
+      assert.deepEqual(launch.session._meta, {
+        trace: 'keep',
+        antigravity: { mcpMaxOutputBytes: 4096, eagerMcpServers: ['cindy_exec', 'my-tools.v1'] },
+      });
+      const [{ matcher }] = JSON.parse(launch.hooks)['cindy-remote-workspace'].PreToolUse;
+      const stopped = new RegExp(matcher.slice(4), 's');
+      assert.equal(stopped.test('mcp_cindy_exec_Bash'), false);
+      assert.equal(stopped.test('mcp_my-tools_v1_lookup'), false);
+      const lazyGate = JSON.parse(launch.hooks)['cindy-remote-workspace'].PreToolUse[2];
+      for (const name of ['call_mcp_tool', 'list_resources', 'read_resource']) {
+        assert.equal(stopped.test(name), false, `${name} must reach the parameter gate`);
+        assert.ok(new RegExp(lazyGate.matcher).test(name));
+      }
+      for (const name of ['mcp_unregistered_lookup',
+        'run_command', 'write_to_file', 'some_tool_agy_adds_later']) {
+        assert.equal(stopped.test(name), true, `${name} is stopped`);
+      }
+      session.bridge.child.stdin.end();
+      assert.equal((await session.bridge.closed).code, 0);
+    });
+  }
+
+  if (official) test('remote agy 1.5.26 keeps the scoped Lazy MCP fallback after requesting eager loading', async (t) => {
+    const session = hookedSession(t, { FAKE_AGY_SCRIPT: 'hook-lazy-mcp', FAKE_AGY_VERSION: '1.5.26' });
+    await openHooked(session, 'session/new', { mcpServers: [session.server('cindy_exec'), session.server('cindy_helper')] });
+    const launch = JSON.parse(fs.readFileSync(session.launchFile, 'utf8'));
+    assert.deepEqual(launch.session._meta.antigravity.eagerMcpServers, ['cindy_exec', 'cindy_helper']);
+    assert.deepEqual((await session.reply(2, 'prompt answer')).result, {
+      stopReason: 'end_turn',
+      decisions: [
+        ['pass'], ['pass'], ['pass'], ['pass'],
+        ['deny'], ['deny'], ['deny'], ['deny'], ['deny'], ['deny'], ['deny'], ['deny'],
+      ],
+    });
+    session.bridge.child.stdin.end();
+    assert.equal((await session.bridge.closed).code, 0);
+  });
+
+
+  if (official) test('remote-workspace mode blocks built-in schedule when cindy_scheduler is mounted', async (t) => {
+    const remote = (await import(pathToFileURL(path.join(root, 'remote-workspace.js')).href)).default;
+    const withScheduler = ['cindy_exec', 'cindy_scheduler'];
+
+    // 1.5.18 restricted-agent definition drops `schedule` and tells the model to use cindy_scheduler / end turn.
+    const defWith = remote.agentDefinition(withScheduler, { fullTools: true });
+    assert.doesNotMatch(defWith, /^  - schedule$/m);
+    assert.match(defWith, /^  - invoke_subagent$/m);
+    assert.match(defWith, /Do not use Antigravity's built-in `schedule` tool/);
+    const defWithout = remote.agentDefinition(['cindy_exec'], { fullTools: true });
+    assert.match(defWithout, /^  - schedule$/m);
+    assert.doesNotMatch(defWithout, /Do not use Antigravity's built-in `schedule` tool/);
+
+    // 1.5.19+ default-agent hooks add a dedicated PreToolUse deny rule for `schedule` on POSIX and Windows.
+    for (const [platform, prefix] of [['darwin', 'cat'], ['win32', 'type']]) {
+      const launchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-sched-hooks-'));
+      t.after(() => fs.rmSync(launchDir, { recursive: true, force: true }));
+      remote.writeRemoteHooks(launchDir, withScheduler, { platform });
+      const agentsDir = path.join(launchDir, '.agents');
+      const hooks = JSON.parse(fs.readFileSync(path.join(agentsDir, 'hooks.json'), 'utf8'))['cindy-remote-workspace'];
+      assert.equal(hooks.PreToolUse.length, 2);
+      assert.equal(hooks.PreToolUse[1].matcher, '^schedule$');
+      assert.equal(hooks.PreToolUse[1].hooks[0].command, `${prefix} cindy-deny-schedule.json`);
+      const denyPayload = JSON.parse(fs.readFileSync(path.join(agentsDir, 'cindy-deny-schedule.json'), 'utf8'));
+      assert.equal(denyPayload.decision, 'deny');
+      assert.match(denyPayload.reason, /cindy_scheduler/);
+      const startPayload = JSON.parse(fs.readFileSync(path.join(agentsDir, 'cindy-start.json'), 'utf8'));
+      assert.match(startPayload.injectSteps[0].systemMessage.systemMessage, /Do not use Antigravity's built-in `schedule` tool/);
+    }
+  });
+
   if (official) test('remote-workspace mode under hooks does not show a call its hook stopped and goes on', async (t) => {
     const session = hookedSession(t, { FAKE_AGY_SCRIPT: 'hook-denied' });
     await openHooked(session);
@@ -1160,6 +1368,79 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     assert.deepEqual(updates.map((update) => [update.sessionUpdate, update.toolCallId]), [['agent_message_chunk', undefined]]);
     session.bridge.child.stdin.end();
     assert.equal((await session.bridge.closed).code, 0);
+  });
+
+  if (official) test('remote-workspace mode under hooks allows session-scoped read_file on offloaded media and suppresses host temp paths', async (t) => {
+    const session = hookedSession(t, { FAKE_AGY_SCRIPT: 'offload-read' });
+    await openHooked(session);
+    const answer = await session.reply(2, 'prompt answer');
+    assert.deepEqual(answer.result, { stopReason: 'end_turn', allowed: 'allow', deniedHost: 'deny' });
+    const updates = session.messages().filter((m) => m.method === 'session/update').map((m) => m.params.update);
+    assert.deepEqual(updates.map((u) => u.sessionUpdate), ['agent_message_chunk'],
+      'internal offloaded read_file updates are suppressed so host temp paths do not leak to Cindy');
+    assert.equal(updates[0].content.text, 'Saw the offloaded image.');
+    session.bridge.child.stdin.end();
+    assert.equal((await session.bridge.closed).code, 0);
+  });
+
+  const generatedPng = (text) => Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from(text), Buffer.from('0000000049454e44ae426082', 'hex')]);
+  const blobUrl = (buffer) => `cindy-media://blobs/${createHash('sha256').update(buffer).digest('hex')}.png`;
+
+  // Why: agy generates images in its image-generator subagent, which ACP does not report, and saves them on
+  // the computer it runs on. Cindy shows them only when the entry hands them over, and the project is on
+  // another computer, so the model saves one there through Cindy by its address.
+  if (official) test('remote-workspace mode under hooks edits images of the conversation, shows the result in Cindy and saves it by its Cindy address', async (t) => {
+    const { url } = await tunnelServer(t, 20, [{ name: 'Write', inputSchema: { type: 'object', properties: { file_path: {}, content: {}, media_url: {} } } }]);
+    const session = hookedSession(t, { FAKE_AGY_SCRIPT: 'generate-image' });
+    await openHooked(session, 'session/new', { mcpServers: [{ ...session.server('cindy_exec'), url }, session.server('cindy')],
+      systemPrompt: { mode: 'append', content: [{ type: 'text', text: 'Name every image after a fruit.' }] } });
+    const answer = await session.reply(2, 'prompt answer');
+    const image = generatedPng('generated');
+    assert.deepEqual(answer.result.edit, [{}], 'editing an image the user attached runs as usual');
+    assert.equal(answer.result.escape.length, 1);
+    assert.equal(answer.result.escape[0].decision, 'deny');
+    assert.match(answer.result.escape[0].reason, /can only edit images of this conversation/);
+    assert.deepEqual(answer.result.save, [{ decision: 'allow', overwrite: { media_url: blobUrl(image) } }]);
+    assert.match(answer.result.start, /type `image-generator`/);
+    assert.match(answer.result.start, /media_url set to the image's path on this computer/);
+    assert.match(answer.result.start, /Name every image after a fruit\./, 'the user\'s instructions stay when the start text is written again');
+    const all = session.messages();
+    const shownAt = all.findIndex((m) => m.method === 'session/update' && m.params.update.title === 'generate_image');
+    assert.ok(shownAt >= 0 && shownAt < all.findIndex((m) => m.id === 2 && !m.method), 'the image is shown before the answer');
+    const shown = all.filter((m) => m.method === 'session/update' && m.params.update.title === 'generate_image');
+    assert.equal(shown.length, 1, 'once, and not the image the user attached');
+    assert.deepEqual(shown[0].params.update.content[1], { type: 'content', content: { type: 'image', mimeType: 'image/png', data: image.toString('base64') } });
+    assert.equal(shown[0].params.update.status, 'completed');
+    session.bridge.child.stdin.end();
+    assert.equal((await session.bridge.closed).code, 0);
+  });
+
+  if (official) test('remote-workspace mode under hooks keeps generated images in the chat when the project’s computer cannot save them', async (t) => {
+    const session = hookedSession(t, { FAKE_AGY_SCRIPT: 'generate-image', FAKE_AGY_IMAGE_TEXT: 'kept in the chat' });
+    await openHooked(session);
+    const answer = await session.reply(2, 'prompt answer');
+    assert.deepEqual(answer.result.edit, [{}]);
+    assert.equal(answer.result.save.length, 1);
+    assert.equal(answer.result.save[0].decision, 'deny');
+    assert.match(answer.result.save[0].reason, /needs an update/);
+    assert.match(answer.result.start, /cannot be saved into the project in this task/);
+    const shown = session.messages().filter((m) => m.method === 'session/update' && m.params.update.title === 'generate_image');
+    assert.equal(shown.length, 1);
+    assert.equal(shown[0].params.update.content[1].content.data, generatedPng('kept in the chat').toString('base64'));
+    session.bridge.child.stdin.end();
+    assert.equal((await session.bridge.closed).code, 0);
+  });
+
+  if (official) test('remote-workspace mode under hooks still stops the task when read_file completes on a host file outside steps offload', async (t) => {
+    const session = hookedSession(t, { FAKE_AGY_SCRIPT: 'offload-read-escape' });
+    await openHooked(session);
+    const closed = await stopsWithin(session.bridge);
+    assert.ok(closed, 'the entry ended the task');
+    assert.equal(closed.code, 78);
+    assert.match(session.bridge.stderr.text(), /read_file/);
+    const updates = session.messages().filter((m) => m.method === 'session/update').map((m) => m.params.update);
+    assert.deepEqual(updates.map((update) => update.sessionUpdate), ['agent_message_chunk']);
+    assert.match(updates[0].content.text, /tried to use a tool on this computer/);
   });
 
   if (official) test('remote-workspace mode under hooks stops the task when agy runs a tool of its own anyway', async (t) => {
@@ -3121,6 +3402,37 @@ process.stdin.on('end', () => process.exit(0));
     assert.match(fs.readFileSync(callsFile, 'utf8'), /acp --disable-telemetry/);
   });
 
+  // Why: in a task on this computer agy saves generated images just as well, and ACP does not report them either.
+  if (official) test('local mode shows the images agy generates as finished generate_image calls before the prompt answer', async (t) => {
+    const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_SCRIPT: 'generate-image' } });
+    const state = path.join(fixture.dir, 'agy-state');
+    fs.writeFileSync(state, 'signed-in');
+    fixture.env.FAKE_AGY_STATE = state;
+    const bridge = startBridge(fixture.env);
+    t.after(() => bridge.child.kill());
+    const messages = () => bridge.stdout.text().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    const send = (message) => bridge.child.stdin.write(JSON.stringify(message) + '\n');
+    const reply = async (id, what) => {
+      await waitFor(() => messages().some((m) => m.id === id && !m.method), 8_000, what);
+      return messages().find((m) => m.id === id && !m.method);
+    };
+    bridge.child.stdin.write(INITIALIZE);
+    await reply(0, 'initialize answer');
+    send({ jsonrpc: '2.0', id: 1, method: 'session/new', params: { cwd: fixture.dir, mcpServers: [] } });
+    assert.equal((await reply(1, 'session/new answer')).result.sessionId, 'fake-session');
+    send({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: { sessionId: 'fake-session', prompt: [{ type: 'text', text: 'draw a sunset' }] } });
+    await reply(2, 'prompt answer');
+    const all = messages();
+    const shownAt = all.findIndex((m) => m.method === 'session/update' && m.params.update.title === 'generate_image');
+    assert.ok(shownAt >= 0 && shownAt < all.findIndex((m) => m.id === 2 && !m.method), 'the image is shown before the answer');
+    const { update } = all[shownAt].params;
+    assert.equal(all[shownAt].params.sessionId, 'fake-session');
+    assert.deepEqual(update.rawInput, { ImageName: 'sunset' });
+    assert.deepEqual(update.content[1], { type: 'content', content: { type: 'image', mimeType: 'image/png', data: generatedPng('sunset').toString('base64') } });
+    bridge.child.stdin.end();
+    assert.equal((await bridge.closed).code, 0);
+  });
+
   test('the configured binary is the one the remote-workspace entry checks and starts', async (t) => {
     const launchFile = path.join(os.tmpdir(), `agy-custom-remote-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
     t.after(() => fs.rmSync(launchFile, { force: true }));
@@ -3686,6 +3998,67 @@ describe('Antigravity local ACP relay', () => {
       }
     });
   }
+
+  if (official) for (const method of ['session/new', 'session/resume', 'session/load']) {
+    test(`local agy 1.5.26+ requests eager loading for registered MCP servers on ${method}`, async (t) => {
+      const { server, request, response } = await localRelay(t);
+      request(1, 'initialize');
+      response(1, { agentInfo: { name: 'Antigravity ACP Server', version: '1.5.26' } });
+      const mcpServers = [
+        { type: 'http', name: 'cindy', url: 'http://127.0.0.1:4711/mcp/cindy' },
+        { type: 'http', name: 'cindy_helper', url: 'http://127.0.0.1:4711/mcp/cindy_helper' },
+        { type: 'http', name: 'cindy', url: 'http://127.0.0.1:4711/mcp/cindy-dup' },
+        { type: 'http', name: '', url: 'http://127.0.0.1:4711/mcp/empty' },
+      ];
+      request(2, method, {
+        mcpServers,
+        _meta: { trace: 'keep', antigravity: { mcpMaxOutputBytes: 4096 } },
+      });
+      assert.deepEqual(server.at(-1).params._meta, {
+        trace: 'keep',
+        antigravity: { mcpMaxOutputBytes: 4096, eagerMcpServers: ['cindy', 'cindy_helper'] },
+      });
+      assert.deepEqual(server.at(-1).params.mcpServers, mcpServers);
+    });
+  }
+
+  if (official) test('local eager MCP opt-in respects version boundary, empty lists, explicit caller config, and non-Antigravity agents', async (t) => {
+    const mcpServers = [{ type: 'http', name: 'cindy', url: 'http://127.0.0.1:4711/mcp/cindy' }];
+
+    // Below 1.5.26: untouched.
+    {
+      const { server, request, response } = await localRelay(t);
+      request(1, 'initialize');
+      response(1, { agentInfo: { name: 'Antigravity ACP Server', version: '1.5.25' } });
+      request(2, 'session/new', { mcpServers });
+      assert.equal(server.at(-1).params._meta, undefined);
+    }
+
+    // 1.5.26+ with empty mcpServers, explicit eagerMcpServers, or explicit forceAllToolsEager: untouched.
+    {
+      const { server, request, response } = await localRelay(t);
+      request(1, 'initialize');
+      response(1, { agentInfo: { name: 'Antigravity ACP Server', version: '1.5.27' } });
+
+      request(2, 'session/new', { mcpServers: [] });
+      assert.equal(server.at(-1).params._meta, undefined);
+
+      request(3, 'session/new', { mcpServers, _meta: { antigravity: { eagerMcpServers: [] } } });
+      assert.deepEqual(server.at(-1).params._meta, { antigravity: { eagerMcpServers: [] } });
+
+      request(4, 'session/new', { mcpServers, _meta: { antigravity: { forceAllToolsEager: false } } });
+      assert.deepEqual(server.at(-1).params._meta, { antigravity: { forceAllToolsEager: false } });
+    }
+
+    // Non-Antigravity agent on 1.5.27: untouched.
+    {
+      const { server, request, response } = await localRelay(t);
+      request(1, 'initialize');
+      response(1, { agentInfo: { name: 'Other ACP Server', version: '1.5.27' } });
+      request(2, 'session/new', { mcpServers });
+      assert.equal(server.at(-1).params._meta, undefined);
+    }
+  });
 
   test('keeps the original ACP request open through successive native prompts', async (t) => {
     const { server, client, request, response, send } = await localRelay(t);

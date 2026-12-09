@@ -1,0 +1,5 @@
+{
+  "name": "Kiro Harness",
+  "description": "このコンピューターにインストールされ、サインイン済みの Kiro CLI (kiro-cli) で Cindy のローカルタスクを実行します。",
+  "whenToUse": "ローカルの Kiro CLI (kiro-cli) を実行エンジンとして Cindy のローカルタスクを実行する場合に使用します。"
+}

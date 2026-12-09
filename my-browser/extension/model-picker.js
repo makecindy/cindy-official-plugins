@@ -66,7 +66,7 @@
   const configOf=c=>({providerId:c.providerId,modelId:c.modelId,agent:c.agent,...(c.effort?{effort:c.effort}:{}),...(c.fast?{fast:c.fast}:{})});
 
   function create({trigger,locale:getLocale,data,selected,select,favorite,memory,configure,status}){
-    let copy=COPY.en,host=null,panel=null,inner=null,list=null,rail=null,search=null,flyout=null,view='all',query='',rows=[],flash=null,closing=false;
+    let copy=COPY.en,host=null,panel=null,inner=null,list=null,rail=null,search=null,flyout=null,view='all',query='',rows=[],flash=null;
     const engineOf=(row,cfg)=>row.engines.find(e=>e.agent===cfg?.agent)||row.engines[0];
     // Effective configuration of a model row: the live selection, then the row's memory, then recommended.
     function rowConfig(row){
@@ -119,8 +119,9 @@
       const height=fit();
       Object.assign(host.style,{right:right+'px',bottom:bottom+'px'});
       if(!initial||matchMedia('(prefers-reduced-motion: reduce)').matches){Object.assign(panel.style,{width:width+'px',height:height+'px'});panel.classList.add('settled');settle();return;}
-      Object.assign(panel.style,{width:t.width+'px',height:t.height+'px',borderRadius:t.height/2+'px',transform:`translateY(${t.height+6}px)`});
-      requestAnimationFrame(()=>requestAnimationFrame(()=>{if(!panel)return;panel.classList.add('open');Object.assign(panel.style,{width:width+'px',height:height+'px',borderRadius:'12px',transform:'none'});setTimeout(()=>{panel?.classList.add('settled');settle();},220);}));
+      const p=panel;
+      Object.assign(p.style,{width:t.width+'px',height:t.height+'px',borderRadius:t.height/2+'px',transform:`translateY(${t.height+6}px)`});
+      requestAnimationFrame(()=>requestAnimationFrame(()=>{if(panel!==p)return;p.classList.add('open');Object.assign(p.style,{width:width+'px',height:height+'px',borderRadius:'12px',transform:'none'});setTimeout(()=>{if(panel!==p)return;p.classList.add('settled');settle();},220);}));
     }
     // Fit the list to its content (capped). Measured when the panel opens or the catalog first
     // arrives, not on view switches, so moving between Recent/Favorites/All does not jump.
@@ -131,11 +132,11 @@
     }
     function settle(){search?.focus({preventScroll:true});scrollToSelected();}
     function close(){
-      if(!host||closing)return;closeFlyout();closing=true;
+      if(!host)return;closeFlyout();hideTooltip();
       document.removeEventListener('pointerdown',outside,true);document.removeEventListener('keydown',keys,true);window.removeEventListener('resize',close);
       const h=host,p=panel,t=trigger.getBoundingClientRect();host=panel=null;
       p.classList.remove('settled');p.classList.add('closing');Object.assign(p.style,{width:t.width+'px',height:t.height+'px',borderRadius:t.height/2+'px',transform:`translateY(${t.height+6}px)`});
-      setTimeout(()=>{h.remove();closing=false;},matchMedia('(prefers-reduced-motion: reduce)').matches?0:240);
+      setTimeout(()=>{h.remove();},matchMedia('(prefers-reduced-motion: reduce)').matches?0:240);
       paintTrigger();
     }
     function outside(e){if(!host)return;if(host.contains(e.target)||trigger.contains(e.target)||flyout?.contains(e.target))return;close();}
@@ -148,16 +149,17 @@
 
     // ---- Rail ----
     function drawRail(){
-      rail.replaceChildren();
+      hideTooltip();rail.replaceChildren();
       const cell=(id,label,content)=>{const b=el('button','mp-cell');b.type='button';b.setAttribute('aria-label',label);b.setAttribute('aria-pressed',String(view===id&&!(query&&id!=='all')));if(query?id==='all':view===id)b.classList.add('active');b.append(content);b.onclick=()=>{view=id;if(query){query='';search.value='';}draw();};tooltip(b,label);rail.append(b);};
       cell('recent',copy.recent,lucide('history',16));cell('favorites',copy.favorites,lucide('star',16,{fill:view==='favorites'&&!query}));
       rail.append(el('div','mp-sep'));cell('all',copy.all,lucide('grid',16));
       const seen=new Set();for(const r of rows.filter(r=>r.visible)){if(seen.has(r.providerId))continue;seen.add(r.providerId);const box=el('span','mp-cell-mark');box.append(providerMark(r,13));cell('p:'+r.providerId,r.provider||r.providerId,box);}
     }
     let tip=null,tipTimer=0;
+    function hideTooltip(){clearTimeout(tipTimer);tip?.remove();tip=null;}
     function tooltip(target,text){
-      target.addEventListener('pointerenter',()=>{clearTimeout(tipTimer);tipTimer=setTimeout(()=>{tip?.remove();tip=el('div','mp-tooltip',text);document.body.append(tip);const r=target.getBoundingClientRect();tip.style.left=r.right+6+'px';tip.style.top=Math.max(4,r.top+r.height/2-tip.offsetHeight/2)+'px';},500);});
-      target.addEventListener('pointerleave',()=>{clearTimeout(tipTimer);tip?.remove();tip=null;});
+      target.addEventListener('pointerenter',()=>{clearTimeout(tipTimer);tipTimer=setTimeout(()=>{if(!host)return;tip?.remove();tip=el('div','mp-tooltip',text);document.body.append(tip);const r=target.getBoundingClientRect();tip.style.left=r.right+6+'px';tip.style.top=Math.max(4,r.top+r.height/2-tip.offsetHeight/2)+'px';},500);});
+      target.addEventListener('pointerleave',hideTooltip);
     }
 
     // ---- List ----
@@ -191,6 +193,7 @@
       if(effective==='all'&&!query.trim())list.append(defaultRow());
       for(const s of sections){list.append(el('div','mp-section',s.title));for(const item of s.items)list.append(rowEl(item,effective));}
       const hl=el('span','mp-glide');list.prepend(hl);glide=hl;
+      if(flyout?.anchor){flyout.row=[...list.querySelectorAll('.mp-row')].find(r=>r.dataset.anchor===flyout.anchor)||null;if(flyout.row)moveGlide(flyout.row);}
       list.onpointermove=e=>{const rs=[...list.querySelectorAll('.mp-row')];let best=null,dist=1e9;for(const r of rs){const b=r.getBoundingClientRect(),dd=e.clientY<b.top?b.top-e.clientY:e.clientY>b.bottom?e.clientY-b.bottom:0;if(dd<dist){dist=dd;best=r;}}moveGlide(best);};
       list.onpointerleave=()=>moveGlide(flyout?.row||null);
       list.onfocusin=e=>{const r=e.target.closest('.mp-row');if(r&&r.matches(':focus-visible'))moveGlide(r);};
@@ -221,11 +224,12 @@
       if(prefsOk){
         const flashing=flash===r.dataset.anchor,filled=!!saved||flashing;
         const star=el('button','mp-star'+(filled?' filled':'')+(kind==='model'||(kind==='recent'&&!filled)?' hover-only':''));star.type='button';star.title=filled&&!flashing?copy.unsave:copy.save;star.setAttribute('aria-label',star.title);star.append(lucide('star',14,{fill:filled}));
-        star.onclick=async e=>{e.stopPropagation();
+        star.onclick=async e=>{e.stopPropagation();if(star.disabled)return;star.disabled=true;
           try{
             if(saved){await favorite({kind:'remove',expected:(d.favorites||[]).find(f=>f.uid===saved.uid)});}
             else{await favorite({kind:'add',item:cfg});if(kind==='model'){flash=r.dataset.anchor;setTimeout(()=>{flash=null;draw();},700);}}
           }catch{status.error(copy.favoriteFailed);}
+          finally{star.disabled=false;}
           draw();};
         line.append(star);
       }
@@ -241,7 +245,7 @@
     function closeFlyout(){flyout?.remove();flyout=null;}
     function openFlyout(rowNode,item){
       closeFlyout();const {kind,row,uid}=item;let cfg={...item.cfg};
-      const card=el('div','mp-flyout');card.setAttribute('role','dialog');card.setAttribute('aria-label',row.name);card.row=rowNode;flyout=card;
+      const card=el('div','mp-flyout');card.setAttribute('role','dialog');card.setAttribute('aria-label',row.name);card.row=rowNode;card.anchor=rowNode.dataset.anchor;flyout=card;
       const apply=async next=>{
         const prev=cfg;cfg=configOf(next);
         if(kind==='favorite'){const d=data(),expected=(d.favorites||[]).find(f=>f.uid===uid);try{if(expected)await favorite({kind:'update',expected,item:cfg});}catch{cfg=prev;status.error(copy.favoriteFailed);}}
@@ -254,7 +258,7 @@
         card.replaceChildren();const engine=engineOf(row,cfg),d=data(),prefsOk=d.preferences==='ok';
         const head=el('div','mf-head');head.append(el('div','mf-name',row.name));
         if(prefsOk){const saved=kind==='favorite'||(d.favorites||[]).some(f=>sameConfig(configOf(f),cfg));const star=el('button','mp-star'+(saved?' filled':''));star.type='button';star.title=saved?copy.unsave:copy.save;star.setAttribute('aria-label',star.title);star.append(lucide('star',14,{fill:saved}));
-          star.onclick=async()=>{try{if(saved){const f=(d.favorites||[]).find(f=>kind==='favorite'?f.uid===uid:sameConfig(configOf(f),cfg));if(f)await favorite({kind:'remove',expected:f});if(kind==='favorite'){closeFlyout();draw();return;}}else await favorite({kind:'add',item:cfg});}catch{status.error(copy.favoriteFailed);}paint();draw();};head.append(star);}
+          star.onclick=async()=>{if(star.disabled)return;star.disabled=true;try{if(saved){const f=(d.favorites||[]).find(f=>kind==='favorite'?f.uid===uid:sameConfig(configOf(f),cfg));if(f)await favorite({kind:'remove',expected:f});if(kind==='favorite'){closeFlyout();draw();return;}}else await favorite({kind:'add',item:cfg});}catch{status.error(copy.favoriteFailed);}finally{star.disabled=false;}paint();draw();};head.append(star);}
         card.append(head);
         card.append(el('div','mf-meta',[row.provider,row.contextWindow?formatContext(row.contextWindow)+(getLocale()==='zh-CN'?' ':' ')+copy.context:''].filter(Boolean).join(' · ')));
         const controls=el('div','mf-controls');
@@ -265,7 +269,7 @@
         if(row.engines.length>1){const list=el('div','mf-engines');for(const e of row.engines){const b=el('button','mf-engine'+(e.agent===cfg.agent?' active':''));b.type='button';const m=el('span','mf-engine-mark');m.style.color=ENGINE[e.agent]?.color;m.append(engineMark(e.agent,12));b.append(m,el('span',undefined,ENGINE[e.agent]?.label||e.agent));if(e.agent===cfg.agent)b.append(lucide('check',12));b.onclick=()=>apply({...cfg,agent:e.agent,effort:undefined,fast:undefined});list.append(b);}card.append(list);}
         const bar=el('div','mf-status');
         const recommended=cfg.agent===row.engines[0].agent&&!cfg.effort&&!cfg.fast;
-        if(kind==='favorite'){bar.append(el('span',undefined,copy.savedSetup+' · '));const a=el('button','mp-link',copy.unsave);a.type='button';a.onclick=async()=>{const f=(data().favorites||[]).find(f=>f.uid===uid);try{if(f)await favorite({kind:'remove',expected:f});}catch{status.error(copy.favoriteFailed);}closeFlyout();draw();};bar.append(a);}
+        if(kind==='favorite'){bar.append(el('span',undefined,copy.savedSetup+' · '));const a=el('button','mp-link',copy.unsave);a.type='button';a.onclick=async()=>{if(a.disabled)return;a.disabled=true;const f=(data().favorites||[]).find(f=>f.uid===uid);try{if(f)await favorite({kind:'remove',expected:f});}catch{status.error(copy.favoriteFailed);}finally{a.disabled=false;}closeFlyout();draw();};bar.append(a);}
         else if(recommended)bar.append(el('span',undefined,copy.recommendedSetup));
         else{bar.append(el('span',undefined,copy.customized+' · '));const a=el('button','mp-link',copy.reset);a.type='button';a.onclick=()=>{memory.delete(row.key);apply({providerId:row.providerId,modelId:row.modelId,agent:row.engines[0].agent});memory.delete(row.key);};bar.append(a);}
         card.append(bar);

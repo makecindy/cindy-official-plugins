@@ -139,3 +139,22 @@ test('gog 启动前、启动后和成功返回保持未执行、不确定、已�
     assert.doesNotMatch(JSON.stringify(result), /request-token/);
   }
 });
+
+test('gog preserves host proxy routes and bypass lists without importing other environment settings', () => {
+  const routes = {
+    HTTP_PROXY: 'http://upper.example.test:8080', http_proxy: 'http://lower.example.test:8080',
+    HTTPS_PROXY: 'http://upper.example.test:443', https_proxy: 'http://lower.example.test:443',
+    NO_PROXY: 'upper.example.test', no_proxy: 'lower.example.test',
+  };
+  const ctx = createContext({ __dirname: '/fixture', require, process: { env: {
+    ...routes, ALL_PROXY: 'http://unused.example.test', all_proxy: 'http://unused.example.test',
+    GOG_ACCESS_TOKEN: 'inherited-placeholder', NODE_OPTIONS: '--inspect',
+  } } });
+  runInContext(source.split('const input = readline.createInterface')[0], ctx);
+  const env = ctx.environment('/fixture', 'request-placeholder');
+  for (const [key, value] of Object.entries(routes)) assert.equal(env[key], value);
+  for (const key of ['ALL_PROXY', 'all_proxy', 'NODE_OPTIONS']) assert.equal(env[key], undefined);
+  assert.equal(env.GOG_ACCESS_TOKEN, 'request-placeholder');
+  delete ctx.process.env.no_proxy;
+  assert.equal(ctx.environment('/fixture', '').no_proxy, undefined);
+});

@@ -25,6 +25,8 @@
 > | `taptap-official-message-push` | `taptap-suite/references/taptap-official-message-push/MANUAL.md` |
 > | `taptap-game-sign` | `taptap-suite/references/taptap-game-sign/MANUAL.md` |
 > | `taptap-member` | `taptap-suite/references/taptap-member/MANUAL.md` |
+> | `taptap-development` | `taptap-suite/references/taptap-development/MANUAL.md` |
+> | `taptap-game-service` | `taptap-suite/references/taptap-game-service/MANUAL.md` |
 >
 > **两层手册**:本插件的手册是**执行纪律层**——它规定怎么经 `call_tool` 调、写门禁怎么走、失败三态怎么读,冲突时一律以它为准。
 > 需要 CLI 自带的官方原文(安装 CLI 时内置,随 CLI 版本更新)作为**深入参考**时,用:
@@ -72,20 +74,25 @@
 | --- | --- | --- |
 | 查询能力、查看某域有哪些操作 | 本手册 | `list_tools()` 看顶层命令,再用 `list_tools(category:"<命令路径>")` 逐层下钻;不确定名字时传前缀搜索 |
 | 登录、当前身份、找 developerId/appId | `identity` | 已有适用的调用 scope 不重复查；先区分目标资源 ID，否则查候选 |
+| 查看或切换 TapTap 账号 profile | `identity` | 用户明确要求才切换;单次命令可传 `profile:"<name>"` |
 | 查厂商成员、核对某人的单游戏权限、调整角色或追溯权限变更 | `member` | 定位厂商和目标账号,按需导出、核权或预览变更 |
 | 创建新游戏、选择游戏类型或包体方向 | `app-edit`(新游戏创建一节) | 先收集并确认创建字段 |
 | 改资料、素材、主包体、整版提审/撤审/发布 | `app-edit` | 先 read-before-write |
+| 查整版能否提审、缺哪些资料或资质 | `app-edit`(整版准备情况) | 用 `app +readiness`;完整预检加 `with_precheck:true` |
 | 关卡游戏升级为独立游戏(创意工坊升级) | `app-edit`(level upgrade) | 先查升级条件，隐私声明与升级分别确认 |
 | 本地图片收录到素材库、准备资料视频或上传包体(单个文件或目录/zip 盘点) | `materials`(第一部分) | 先盘点和确认用途,再逐项上传和交接 |
 | 查资质缺口、补资质材料、资质增量提审/撤回 | `qualification` | 先确认发布意图,再分析 |
 | 检索、生成或收录游戏图片素材 | `materials`(第二部分) | 先本地素材后生图;上传执行在第一部分 |
 | 查包体库、线上/待处理包、自测入口 | `packages` | 先读 overview |
 | 查下载、PV、转化、订单、评分统计等数据 | `dashboard-stats` | 先确认指标、维度和时间范围 |
+| 列出 TapTap 商店公开榜单、查游戏所选榜单名次或采集排名日报 | `dashboard-stats`(public rank) | 用 `rank list-boards` 查可选榜,用 `rank app` 查名次;普通 TapTap 账号即可 |
+| 游戏内玩家排行榜、分享模板、广告配置、调试反馈 | `game-service` | 先读状态再确认写入 |
+| 接入、优化、排查或构建检查 | `development` | 先选场景,再按证据要求执行 |
 | 查论坛访问量、活跃用户、内容发布/删除/移动、区间回复新增等论坛数据 | `dashboard-stats`(forum stats) | 用 `get-forum-stats`,先确认 `type`、维度和时间范围 |
 | 查玩家评价正文、差评、官方回复 | `player-feedback` | 先确认时间范围和评分口径 |
 | 查论坛帖子、子版块、帖子正文、一级回复和子回复,或发帖/回帖 | `community-management` | 先确认帖子意图、子版块和时间范围;发帖先给预览再发布 |
 | 上传帖子配图或帖子视频(发帖用),或给一级回复配图 | `community-management`(帖子素材上传) | 帖子:图片 `+upload-image`、视频 `+upload-video`;一级回复只用图片 `+upload-image`;子回复只支持文字,回复都不支持视频;按帖子素材类型选择上传入口,别走素材库 `upload` / `upload-video` |
-| 管理测试计划、资格批次、用户资格、激活码 | `test-plan` | 先区分状态层级 |
+| 管理玩家测试计划（小范围邀请测试 CBT / 公开测试 OBT）、资格批次、用户资格、激活码 | `test-plan` | 先区分状态层级;不得改 `region_flag_*` |
 | 预约里程碑、预约档位奖励(含奖励图上传) | `reserve-milestone` | 按「快速决策」选当前场景;已生效档位不可改 |
 | 活动/公告位、置顶、排期、上下线、失效巡检 | `whats-new` | 先看容量与置顶占用 |
 | 推送额度、预览、创建/取消官方消息推送 | `push` | 创建前重读额度+预览 |
@@ -105,7 +112,7 @@
 - 判断请求是否属于 TapTap 开发者后台;不是就不要强行套插件。复杂流程和写操作先读 references 里的 shared execution。
 - 先区分调用 scope 与目标资源 ID；跨论坛列表的目标 App 使用 `args.data.forum_app_id`，`args.developer_id` / `args.app_id` 仍用已确认可用的厂商与游戏，详见 [社区管理](taptap-suite/references/taptap-community-management/MANUAL.md)。缺调用 scope 时转 `identity` 手册；多候选让用户选择，不猜 ID，也不复用可能过期的历史 ID。交接调用显式带 `developer_id` 和 `app_id`。
 - 发现命令:`list_tools()` 给顶层命令;`list_tools(category:"<命令路径>")` 下钻某个服务的操作(如 `"asset-library"`);传一个没有子命令的命令路径会返回它接受的 flag。不确定命令名时直接传前缀搜索(如 `category:"up"`)。
-- 参数不确定时先查目录:`list_tools` 下钻返回 schema 操作的参数 schema 与 use_when/avoid_when;也可以 `call_tool(name:"schema", args:{_positional:["<service>","<method>"]})` 查单个操作的完整输入输出,或对任意命令传 `args._help:true` 查看完整帮助。不猜字段或枚举。
+- 参数不确定时先查目录:`list_tools` 下钻返回 schema 操作的参数 schema 与 use_when/avoid_when;也可以 `call_tool(name:"schema", args:{_positional:["<service>","<method>"]})` 或带资源层级时 `["<service>","<resource>","<method>"]` 查完整输入输出,或对任意命令传 `args._help:true` 查看完整帮助。不猜字段或枚举。
 - 优先使用目录已列出的操作;当前能力缺失时说明 CLI 暂不支持,并给可执行替代路径。
 - 需要用户转到网页继续时,遵循 shared execution 的人工页面交接规范:已知可靠入口必须首轮提供,URL 单独占一行且只展示一次;不要使用 Markdown 链接包装、追加追踪参数或猜测页面路径。
 - 写操作先读取最新状态和 `expected`,再 dry-run 或展示影响;`CONFIRM_REQUIRED` 是确认门禁,不是普通失败。
@@ -123,7 +130,9 @@
 | Reference | 什么时候读 | 读取方式 |
 | --- | --- | --- |
 | shared execution | 复杂流程、写操作、确认门禁、错误处理和输出边界 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/shared-execution.md"})` |
-| 前置条件与账号状态恢复 | 无开发者账号、多开发者未指定 scope、包体类型未声明、发布额度不足、小游戏隐私配置未开通、资质材料域等「服务端状态拒绝」的分流与下一步 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/prerequisite-recovery.md"})` |
+| 前置条件与账号状态恢复 | 无开发者账号、多开发者未指定 scope、包体类型未声明、发布额度不足、独立隐私声明暂不可用、资质材料域等「服务端状态拒绝」的分流与下一步 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/prerequisite-recovery.md"})` |
+| development 手册 | 接入、性能、联机、构建与排障场景 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-development/MANUAL.md"})` |
+| game-service 手册 | 排行榜、分享模板、广告配置、调试反馈 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-game-service/MANUAL.md"})` |
 | CLI command patterns | 命令树、上传命令与快捷命令的具体形态 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/cli-command-patterns.md"})` |
 | feedback | CLI 问题反馈的触发条件、脱敏和回执话术 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/feedback.md"})` |
 | business routing | 请求横跨多个业务域或路由不确定 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/business-routing.md"})` |

@@ -23,6 +23,7 @@ export function waitFacts(snap) {
       && !snap.reviewThreads?.truncated,
     checks: (snap.checks ?? []).filter((c) => c.name).map((c) => ({
       name: c.name, workflowName: c.workflowName || '', outcome: checkOutcome(c),
+      ...(c.required === true ? { required: true } : c.required === false ? { required: false } : {}),
       ...(c.expected ? { expected: true } : {}),
       attempt: JSON.stringify([c.detailsUrl ?? '', c.startedAt ?? '', c.completedAt ?? '']),
     })),
@@ -84,6 +85,15 @@ export function waitIsDue(wait, now) {
   return at !== null && now >= at;
 }
 
+/** Currently failing checks on `facts` that are not accounted for by `checks`. */
+export function uncoveredFailedChecks(checks, facts) {
+  if (!facts?.complete) return [];
+  const listed = new Set((checks ?? []).filter((c) => c?.outcome === 'failed').map(checkKey));
+  return (facts.checks ?? []).filter((c) => c.outcome === 'failed' && !listed.has(checkKey(c)));
+}
+
+const formatWaitCheckLabel = (c) => (c.workflowName ? `${c.workflowName} / ${c.name}` : c.name);
+
 /** Whether `wait` accounts for every currently failing check on the same head in `watch`. */
 export function waitCoversFailedChecks(wait, watch) {
   if (!wait || !watch || !wait.headSha || wait.headSha !== watch.headSha) return false;
@@ -109,6 +119,60 @@ export function isSettledBaselineWait(previous) {
   if ((wait.threads ?? []).length > 0) return false;
   if ((wait.checks ?? []).some((c) => c.outcome === 'pending' || c.expected)) return false;
   return waitCoversFailedChecks(wait, watch);
+}
+
+/**
+ * A backed-off retry wait (`step >= 1`, i.e., 30m–12h exponential backoff) with no running/pending
+ * checks or merge-queue problems (for example, waiting hours on a local worktree lock or external
+ * dependency) slows scheduled polling to `backoff` and allows lightweight `--probe` checks between
+ * full rereads; webhook events and the explicit `wait.until` deadline still wake immediately.
+ */
+export function isPassiveRetryWait(previous) {
+  const wait = previous?.wait;
+  const watch = previous?.watch;
+  if (!wait || wait.kind !== 'retry' || !watch) return false;
+  if (!Number.isInteger(wait.step) || wait.step < 1) return false;
+  if (previous.inFlight || (watch.queueProblems ?? []).length > 0) return false;
+  if (watch.failureCompletionOwed || watch.inventoryRecoveryOwed) return false;
+  if ((wait.checks ?? []).some((c) => c.outcome === 'pending' || c.expected)) return false;
+  if ((wait.checks ?? []).length > 0) return waitCoversFailedChecks(wait, watch);
+  return (watch.failedChecks ?? []).length === 0;
+}
+
+/**
+ * Optional slow-check extension interval (60m -> 120m) when a timed `checks` wait expires
+ * while every awaited check is explicitly non-required (`required === false`) and still running,
+ * and all required checks have already passed with zero actionable failures/threads/conflicts.
+ */
+export const OPTIONAL_CHECKS_WAIT_EXTEND_STEPS_MS = [60 * 60_000, 120 * 60_000];
+
+export function isOptionalPendingChecksWait(wait, snap) {
+  if (!wait || wait.kind !== 'checks' || !Array.isArray(wait.checks) || wait.checks.length === 0) return false;
+  if (!snap || snap.merged || snap.closed || snap.isDraft) return false;
+  if (snap.gate?.truncated || snap.gate?.requiredChecksUnavailable) return false;
+  if (snap.checksSummary?.unavailable || snap.checksSummary?.truncated) return false;
+  if (snap.reviewThreads?.truncated) return false;
+  if ((Number(snap.checksSummary?.failed) || 0) > 0) return false;
+  if ((Number(snap.checksSummary?.actionRequired) || 0) > 0) return false;
+  const activeThreads = Number(snap.reviewThreads?.activeUnresolvedCount ?? snap.reviewThreads?.unresolvedCount) || 0;
+  if (activeThreads > 0) return false;
+  if (snap.mergeable === false || snap.mergeable === 'CONFLICTING' || snap.mergeStateStatus === 'DIRTY') return false;
+  const liveChecks = snap.checks ?? [];
+  if (liveChecks.some((c) => c.required === true && checkOutcome(c) !== 'passed')) return false;
+  return wait.checks.every((old) => {
+    const matches = liveChecks.filter((c) => checkKey({ name: c.name, workflowName: c.workflowName || '' }) === checkKey(old));
+    return matches.length > 0 && matches.every((c) => c.required === false && checkOutcome(c) === 'pending');
+  });
+}
+
+export function extendOptionalChecksWait(wait, now) {
+  const step = Math.min(Number(wait.optionalExtendStep) || 0, OPTIONAL_CHECKS_WAIT_EXTEND_STEPS_MS.length - 1);
+  const extendMs = OPTIONAL_CHECKS_WAIT_EXTEND_STEPS_MS[step];
+  return {
+    ...wait,
+    until: now + extendMs,
+    optionalExtendStep: Math.min(step + 1, OPTIONAL_CHECKS_WAIT_EXTEND_STEPS_MS.length - 1),
+  };
 }
 
 /**
@@ -163,7 +227,24 @@ export function makeWait(input, facts, now, prior = null) {
     if (!thread) throw new Error(`unknown wait thread: ${id}`);
     return thread;
   });
-  if (input.kind === 'baseline' && !checks.some((c) => c.outcome === 'failed')) throw new Error('a baseline wait must name a failing check');
+  if (input.kind === 'baseline') {
+    if (!checks.some((c) => c.outcome === 'failed')) throw new Error('a baseline wait must name a failing check');
+    const missing = uncoveredFailedChecks(checks, facts);
+    if (missing.length > 0) {
+      if (minutes === null) {
+        throw new Error(
+          `a program-paced baseline wait (afterMinutes: null) must cover every failing check on this head (missing: ${missing.map(formatWaitCheckLabel).join(', ')})`,
+        );
+      }
+      const listedWorkflows = new Set(checks.filter((c) => c.outcome === 'failed' && c.workflowName).map((c) => c.workflowName));
+      const sameWorkflowMissing = missing.filter((c) => c.workflowName && listedWorkflows.has(c.workflowName));
+      if (sameWorkflowMissing.length > 0) {
+        throw new Error(
+          `a baseline wait must include dependent failing check(s) in the same workflow (missing: ${sameWorkflowMissing.map(formatWaitCheckLabel).join(', ')})`,
+        );
+      }
+    }
+  }
   if (input.kind === 'checks' && checks.length === 0) throw new Error('a checks wait must name the checks being awaited');
   if (input.kind === 'human') {
     if (facts.blockers.some((b) => !HUMAN_BLOCKERS.has(b))) throw new Error('cannot wait only for a human while other blockers remain');

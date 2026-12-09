@@ -2,9 +2,9 @@
   "schemaVersion": 3,
   "id": "cindy-antigravity-acp",
   "name": "Antigravity",
-  "description": "Run Cindy tasks with the Google Antigravity CLI (agy) installed on this computer.",
+  "description": "Run Cindy tasks with the Google Antigravity CLI (agy) installed on this computer. Remote and shared tasks use the Cindy tools provided for the task.",
   "version": "0.8.0",
-  "releaseNotes": "Added an opt-in setting that suggests a default reasoning effort from the first turn’s size for the model you already selected. Off by default; unsupported models keep their existing behavior and session choices always take precedence.",
+  "releaseNotes": "Adds an opt-in first-turn effort suggestion and eager MCP loading for local Antigravity tasks on agy 1.5.26 and later. Effort suggestions are off by default; unsupported models keep their existing behavior and session choices always take precedence.",
   "minCindyVersion": "0.1.148",
   "icon": "icon.png",
   "locales": {

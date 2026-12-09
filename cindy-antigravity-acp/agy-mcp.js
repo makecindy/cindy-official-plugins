@@ -1,9 +1,45 @@
 'use strict';
 
 const MAX_TRACKED_CALLS = 2_000;
+const LAZY_MCP_TOOLS = Object.freeze(['call_mcp_tool', 'list_resources', 'read_resource']);
+/** agy defaults ACP-supplied MCP servers to lazy loading from this version. */
+const LAZY_MCP_MIN_VERSION = Object.freeze([1, 5, 26]);
 
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** `1.5.26`, `agy 1.6.0-beta.2`, … at or above `min`. Unreadable versions are not. */
+function versionAtLeast(version, min) {
+  const match = /(\d+)\.(\d+)\.(\d+)/.exec(typeof version === 'string' ? version : '');
+  if (!match) return false;
+  for (let index = 0; index < 3; index += 1) {
+    const part = Number(match[index + 1]);
+    if (part !== min[index]) return part > min[index];
+  }
+  return true;
+}
+
+/**
+ * Opts ACP session-open requests into eager loading for the session's registered MCP servers
+ * on agy 1.5.26+, where client-supplied MCP servers otherwise default to lazy `call_mcp_tool`.
+ * Preserves existing `_meta` / `_meta.antigravity` fields and respects an explicit caller
+ * `eagerMcpServers` / `forceAllToolsEager` setting unless `override` is true (used by remote
+ * workspace hooks so unregistered server names cannot be requested).
+ */
+function withEagerMcpServers(params, serverNames, { override = false } = {}) {
+  if (!isObject(params) || !Array.isArray(serverNames)) return params;
+  const uniqueNames = [...new Set(serverNames.filter((name) => typeof name === 'string' && name))];
+  if (!override && uniqueNames.length === 0) return params;
+  const meta = isObject(params._meta) ? params._meta : {};
+  const antigravity = isObject(meta.antigravity) ? meta.antigravity : {};
+  if (!override && (Array.isArray(antigravity.eagerMcpServers) || antigravity.forceAllToolsEager !== undefined)) {
+    return params;
+  }
+  return {
+    ...params,
+    _meta: { ...meta, antigravity: { ...antigravity, eagerMcpServers: uniqueNames } },
+  };
 }
 
 /** agy connects to HTTP MCP servers without declaring it; Cindy only passes them if it does. */
@@ -113,6 +149,15 @@ function normalizedServerName(server) {
   return server.replace(/[^A-Za-z0-9_]/g, '_');
 }
 
+/** agy uses ServerName in its dispatcher schemas. Reject ambiguous spellings. */
+function lazyMcpServerName(input) {
+  if (!isObject(input)) return null;
+  const keys = Object.keys(input).filter((key) => /^server_?name$/iu.test(key));
+  if (keys.length !== 1 || keys[0].toLowerCase() !== 'servername') return null;
+  const server = input[keys[0]];
+  return typeof server === 'string' && server ? server : null;
+}
+
 // agy 1.5.20 preserves hyphens in direct tool names. Older spellings use underscores.
 function mcpToolPrefixes(server) {
   if (typeof server !== 'string' || !server) return [];
@@ -147,9 +192,10 @@ function normalizeMcpToolCall(toolCall, seen, serverNames, { allowLegacyEnvelope
   const input = toolCall.rawInput;
   let known = id ? seen.get(id) : undefined;
   const name = allowLegacyEnvelope ? toolCall.name : toolCall.name ?? known?.sourceName;
-  const nested = isObject(input) && typeof input.ServerName === 'string' && typeof input.ToolName === 'string'
-    && (allowLegacyEnvelope || (name === 'call_mcp_tool' && serverNames.includes(input.ServerName)))
-    ? { server: input.ServerName, tool: input.ToolName }
+  const server = name === 'call_mcp_tool' ? lazyMcpServerName(input) : input?.ServerName;
+  const nested = isObject(input) && typeof server === 'string' && typeof input.ToolName === 'string'
+    && (name === 'call_mcp_tool' ? serverNames.includes(server) : allowLegacyEnvelope)
+    ? { server, tool: input.ToolName }
     : null;
   const direct = nested ? null : directMcpTool(name, serverNames);
   const call = nested || direct;
@@ -173,17 +219,22 @@ function normalizeMcpToolCall(toolCall, seen, serverNames, { allowLegacyEnvelope
     const { toolSummary: _summary, ...rest } = input;
     next.rawInput = rest;
   }
-  if (isObject(next.args) && (typeof next.args.ServerName === 'string' || direct)) delete next.args;
+  if (isObject(next.args) && (direct || typeof next.args.ServerName === 'string' || (nested && lazyMcpServerName(next.args)))) delete next.args;
   return next;
 }
 
 module.exports = {
+  LAZY_MCP_MIN_VERSION,
+  LAZY_MCP_TOOLS,
   adaptAgyNativeToolUpdate,
   clientSupportsElicitationForm,
   completeInitializeResult,
   isObject,
   isSessionOpen,
+  lazyMcpServerName,
   mcpToolPrefixes,
   normalizedServerName,
   normalizeMcpToolCall,
+  versionAtLeast,
+  withEagerMcpServers,
 };

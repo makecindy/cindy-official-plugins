@@ -68,8 +68,13 @@
   - 命令行工具在沙盒里读不到钥匙串：`gh auth status` 显示 `(default)` 并说 token invalid，或 `gog` 报 keyring 错误。写「任务沙盒读不到钥匙串」。这**不是登录失效**，不要让用户重新登录。
   - 插件发起的任务里，Cindy 对话的历史工具可能不可用：写「这个任务里用不了」，每天的自动整理会去读。
 
-### 消息类来源：群聊和单聊分别找全
+### 消息类来源：各聊天平台（飞书、微信、iMessage、Slack 等）都要覆盖，群聊和单聊分别找全
 
+- **不要因为飞书可用就跳过微信或其它已安装的聊天插件**：同一平台只复用一条读取路径（不重复扫插件和 CLI），但飞书、微信、iMessage、Slack 是彼此独立的聊天平台，本轮应为每个已连接的平台留出扫描预算；预算不够导致某平台未扫完时，明确写进 `gaps`。
+- **微信（`cindy-wechat-groups` 插件）**：不要尝试解密微信桌面版加密库，**但装了微信插件（`cindy-wechat-groups`）时一定要通过插件工具读取**：
+  - 先用 `wechat_list_chats({ since: from, until: to, includeSenderIds: true })` 列出本时间段内活跃的私聊与群聊（附带活跃发言人及微信 ID）；首次整理或回补时可再调 `wechat_list_chats({ kind: "direct", includeDirectory: true })` 补全已同步的微信好友备注名与昵称（用于与飞书/邮箱/手机通讯录消歧对齐）。
+  - 再对活跃会话用 `wechat_chat_history({ chat: chatId, from, to, includeSenderIds: true, limit: 50 })` 增量读取本时间段消息（旧版微信插件没有该工具时，群聊退回 `wechat_group_history`）。
+  - 写入身份用 `platform: "wechat"`、`value: senderId`（如 `wxid_...` 或微信号），`account` 填 `wechat:<accountId>`，往来按「同一会话、同一个人、同一天」聚合，`ref` 用 `wechat:<chatId>:<YYYY-MM-DD>`。优先根据微信备注名、共同群上下文与已有档案合并，拿不准的标 `pending`。
 - 单聊优先。飞书的 `im_list_chats` 只列群、不含单聊；单聊用 `im_search_messages`，`query` 传一个空格 `" "`、`chat_type` 传 `"p2p_chat"`，结果按时间倒序，翻页直到消息早于本时间段开始，收集出现过的单聊会话和对方。
 - 群聊用 `im_list_chats`（`sort_type=ByActiveTimeDesc`），取本时间段内有活动的群。
 - 然后逐个会话读（飞书 `im_read_messages`，`start_time` / `end_time` 用本时间段，`page_size` 50）；`has_more` 为 true 就带 `page_token` 继续。单个会话最多读 200 条，读不完的那一段写进 `gaps`。

@@ -33,7 +33,7 @@
 - **素材规格**：使用字段当次返回的 `image_spec` / `video_spec`。规格不可用时标记未知，不凭记忆给尺寸结论。
 - **字段**：`get-app-module` 当前使用 `data.result.fields.<field_id>`；只检查字段对象当次实际返回的 `current_value`、`visible`、`state` 和规格字段。
 - **包体**：候选必须来自同次 `list` 且 `status=ready`；槽位契约（`package_slots` 声明检查、`available`、`expected`）按 [fields and packages](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md)「包体槽位」执行，schema 未声明时停止绑定。字段缺失、空值、不可用或 stale 时标记“无法确认”并停止。
-- **分发状态**：只报告 `platform-status` 中实际可见的 `region_flag_*`，并使用当次 `options` / `value_labels`。
+- **分发状态**：只报告 `platform-status` 中实际可见的 `region_flag_*`，使用当次 `options` / `value_labels`，说明各平台当前向玩家展示的状态。
 - **发布设置**：以 `release-settings` 当前值为准；版本通常由平台按定时自动发布。若到点后仍为 `status="scheduled"`，仅在 `release_time <= 当前时间` 时可按生命周期流程确认后调用 `publish-scheduled-release`。
 - **资质与认证**：以 `taptap-qualification` 的当前结果为准。任何未完成或无法确认项都不能被 AI 文案判断覆盖。
 - **审核历史**：先从 `list-app-versions` 选择目标 `version`，再读取 `get-app-version.result.logs` 中实际返回的事件、时间和原因。当前版本详情契约不承诺 `detail.form_data`，不能把缺失的历史资料内容当空值或声称已完成历史字段对比；接口未提供时说明无法确认。历史数据不能作为当前 draft 写入的 `expected`，也不能把审核原文改写成官方规范。

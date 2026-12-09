@@ -1,0 +1,55 @@
+{
+  "name": "飞书",
+  "description": "飞书(Feishu)插件:连接飞书账号后读写云文档 / 知识库 / 多维表格 / 电子表格 / 消息 / 邮箱 / 通讯录 / 日历与会议室 / 审批 / 妙记等(189 个精品操作 + 100+ 只读直通接口)。邮箱可收发、定时发送并管理邮件、草稿、文件夹与规则(邮箱权限可选)。组织已提供飞书应用时直接授权,否则填入你自己的飞书自建应用凭证。令牌由 Cindy 主机托管并自动刷新。支持飞书邀请协助与授权卡片自动跟进消息回复。",
+  "whenToUse": "需要读写飞书云文档(docx)/ 知识库(wiki)/ 多维表格(bitable)/ 电子表格(sheet),创建云空间文件夹,搜索或阅读飞书消息、发消息或加表情回应,查看、搜索、管理飞书邮箱的邮件与草稿,发送、定时发送或撤回邮件,查通讯录联系人,查建改删日程、查同事忙闲约会议时间、按关键词找日程,按名字查会议室、看会议室忙闲并给日程订会议室,查询或处理审批,查会议纪要与妙记,按飞书链接读内容,或上传/下载飞书文件时找我(需先在主界面侧边栏「插件」→「飞书」详情页连接飞书账号)。邀请同事加入当前会话、或发消息向他人索要信息/求助后主动盯住回复并继续当前任务时也找我。",
+  "tools": {
+    "list_tools": {
+      "description": "列出本插件可用的飞书操作(精品操作 + 只读直通接口,覆盖 docx / wiki / bitable / sheet / im / mail / contact / calendar / approval / minutes / misc / drive / vc / task)。mail 类目覆盖官方 Mail v1 当前用户令牌能力,包括邮件、会话、草稿、模板、标签、文件夹、规则、联系人、附件、事件订阅、发送状态与撤回。不传 category 返回类目概览(类目名+数量+说明);传 category 返回该类目的 recommended(精品)与 more(只读直通,可用 q 过滤、page 分页)两组操作明细,并附该类目的使用规则。"
+    },
+    "call_tool": {
+      "description": "执行一个具体飞书操作。name 来自 list_tools;args 按该操作的参数说明传 JSON 对象(直通接口的参数固定为 path / params / data 三段)。写操作(发消息、改文档、改表格等)通常执行前先与用户确认;协作者权限按 drive-permission-edit 规则执行,仅新增或提升为 full_access 二次确认,降级和明确单人移除直接执行;链接范围按 drive-link-share-edit 规则执行,收紧为 closed 直接执行,恢复为 tenant_readable 二次确认。上传本地文件的操作需要调用方把文件绝对路径放在 ghost_call 顶层 dir 参数(单文件过户);上传聊天图片用顶层 attachments;下载类操作把目标目录绝对路径放在顶层 save_dir。结果超 50KB 时自动写进会话工作目录只返回文件路径(out_file 可指定路径)。"
+    },
+    "help_prepare": {
+      "description": "准备邀请同事加入当前会话。Agent 必须根据当前任务上下文自动填写 summary，用两到四句向尚未读过会话的收件人说明具体问题、已有进展或卡点、邀请原因、协助目标和希望对方做什么，不能只说请来帮忙。只写已知事实，未知原因如实说明；不要求用户手动填写，不填待补充占位。将已指定的人名放入 recipientQuery，真实邀请回执放入 sharing；不自动发送。更新未发送草稿沿用 requestId，保留用户补充。"
+    },
+    "help_attach_invitation": {
+      "description": "附入 cindy_helper.create_shared_task_invitation 的真实回执：将 sessionId 映射为 sourceSessionId，原样传 sharedTaskId 和 invitationLink。sourceSessionId 必须等于当前任务。不得自造 URL、读取宿主私有数据或调用其他插件；手工邀请仅在用户明确选择后使用。"
+    },
+    "help_get": {
+      "description": "按求助编号重新打开当前任务的原草稿或回执；恢复时先用此工具，不另建请求。"
+    },
+    "help_record_answer": {
+      "description": "用户已经带回明确答复时，按原求助编号记录结论。不会读取飞书回复、继续执行任务或停止共享。"
+    },
+    "help_read_form": {
+      "description": "一次读取已保存的表单、本人账号状态和本请求最近的联系人缓存；不重新搜索飞书。"
+    },
+    "help_list_accounts": {
+      "description": "读取本插件本人的已授权账号。"
+    },
+    "help_search_people": {
+      "description": "按本人账号搜索收件人，返回真实候选和选择标识。"
+    },
+    "help_review": {
+      "description": "核对邀请对象与发送身份，保存可选补充，生成加入当前原会话的邀请预览；不需要用户编辑 Agent 自动说明。"
+    },
+    "help_send": {
+      "description": "用户点击后发送刚预览的内容；结果未知时只允许在去重期限内手动重试原请求。"
+    },
+    "follow_card": {
+      "description": "在对话中发起或更新「飞书任务跟进」卡片。当你刚通过飞书向同事或群发出请求、需要对方回复信息或协助后才能继续当前任务（如索要仓库地址、申请权限、确认排查结果）时，主动调用本工具帮用户盯住对方回复：传 chat_id（或单聊 open_id，或话题 thread_id / message_id）和 goal（拿到回复后要继续推进的任务目标）。未传可选参数时自动继承本机默认设置（默认自动开启跟进、最多 5 轮、等待 3 天、收到回复后直接继续本地任务且不闲聊；勿硬填默认值覆盖用户设置）。对方回复唤醒当前任务并拿到所需信息后立刻继续推进原任务，达成目标传 finish=true（可附 to_latest=true）自动收尾；不要用于找对方闲聊。"
+    },
+    "follow_settings": {
+      "description": "只读查询本机固化的飞书任务跟进默认设置（auto_start / max_turns / duration_hours / auto_reply / pause_on_self_reply）以及当前任务已有的跟进卡片列表。"
+    },
+    "set_follow_settings": {
+      "description": "修改并固化本机飞书任务跟进的默认设置（持久化用于后续所有对话）。仅在用户明确要求调整默认行为时调用（如「不要默认自动开启跟进」「等待有效期改成 7 天」「推进受阻时允许直接追问」）。"
+    },
+    "sheet_insert_cell_media": {
+      "description": "在飞书普通电子表格的一个空白单元格中插入原生图片或普通附件（例如 PDF、XLSX）。请先与用户确认表、页签、单元格和文件。调用 ghost_call 时，聊天中的单个文件或图片用顶层 attachments 交接，已授权的本地单文件用顶层 dir 传绝对路径。插入图片必须提供原始像素宽高。仅当回执 inserted=true 时报告插入成功。"
+    },
+    "bitable_upload_attachment": {
+      "description": "将一个聊天图片或普通文件、或已授权本地单文件追加到多维表格指定记录的附件字段（最大 20 MiB）。旧版接口读取后合并写回，非原子，避免多人同时编辑同一格（可能覆盖并发改动）。先确认目标与文件。聊天文件和图片用 ghost_call 顶层 attachments，本地文件用顶层 dir。仅 verified=true 表示独立回读确认。"
+    }
+  }
+}

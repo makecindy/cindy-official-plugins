@@ -39,11 +39,11 @@
 
 ## 5. 资质（编辑资料时收集判断事实）
 
-先读 `get-assessment` 和当前包体绑定。`assessment.declared_app_features` 回显已保存的判断依据，字段缺失时保留为待确认。旧版接口只回显 `declared_internet_required` 时，用它核对联网声明。开预约时先核对开发者实名认证或豁免，测试和正式上线时再核对适用的材料。
+先读 `get-assessment` 和当前包体绑定。`assessment.declared_app_features` 回显已保存的判断依据，字段缺失时保留为待确认。旧版接口只回显 `declared_internet_required` 时，用它核对联网声明。开预约时先核对开发者实名认证或豁免，玩家测试和正式上线时再核对适用的材料。
 
 | 判断依据 | 草稿字段 | 怎样确认 |
 | --- | --- | --- |
-| 发布目标 | `release_intent` | 用户准备开放预约（`pre_registration`）、测试（`testing`）还是正式上线（`launch`）？仅咨询按本次目标分析。明确要求保存时，按[发布目标](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#发布目标)核对接口并保存。 |
+| 发布目标 | `release_intent` | 用户准备开放预约（`pre_registration`）、玩家测试（`testing`，小范围邀请测试 / 公开测试）还是正式上线（`launch`）？仅咨询按本次目标分析。明确要求保存时，按[发布目标](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#发布目标)核对接口并保存。 |
 | 运行形式 | `package_types` | 核对包体绑定和已保存的声明。支持 Android APK（`apk`）、Windows（`windows`）、TapTap 小游戏（`mini_app`）、H5（`h5`）、TapTap 制造（`spark`）。纠正其他事实时省略此字段。漏存包体声明时见[资质草稿](taptap-suite/references/taptap-qualification/references/qualification-draft.md)。 |
 | 需要联网服务 | `is_internet_required` | 游戏是否需要登录、联机、服务端配置等联网服务？包含排行榜、云存档等弱联网功能也算联网。按[包体联网检测](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#包体联网检测)核对扫描结果与声明。 |
 | 有应用内付费 | `has_in_app_purchase` | 游戏是否有充值、内购、订阅等应用内付费？ |
@@ -88,4 +88,4 @@
 - 本次读取确实缺图片素材时，先问是否有可用的本地素材或真实游戏截图；确认没有后再问是否为图标、宣传图或 Windows 素材生成本地候选，并转 materials 手册。**不得为缺失的游戏截图生成虚构画面，必须要求用户提供真实游戏截图。**
 - 资料/版本审核通过 ≠ 素材审核通过 ≠ 具备首页推荐资格。非必填项只说明官方文档明确的展示/分发条件，或当前状态能直接证明的影响；首页编辑推荐图缺失时只说明官方要求的专属栏目展示限制，**不得**断言会导致只能搜索/分享访问、降流或确定流量处罚。
 - 官方规则只引用 [游戏物料要求](taptap-suite/references/material-requirements.md) 列出的 TapTap 官方文档及对应章节；字段必填性、当前缺口和服务端阻断以本次 `get-app-module` / `prepare-review-snapshot` / `precheck-app-review` 的真实返回为准。
-- 面向用户报告旧值/新值、保存结果、版本状态、风险和下一步；不默认输出完整 raw JSON 或 schema。
+- 面向用户用业务名称说明修改前后的内容、保存结果、版本状态、风险和下一步；说明状态对当前操作的影响，不默认输出完整 raw JSON 或 schema。

@@ -6,12 +6,15 @@ const path = require('node:path');
 const { effortOption, estimateWorkload, suggestEffort, readAutoEffort } = require('./agy-auto-effort.js');
 const { configFilePath } = require('./resolve-agy.js');
 const {
+  LAZY_MCP_MIN_VERSION,
   adaptAgyNativeToolUpdate,
   clientSupportsElicitationForm,
   completeInitializeResult,
   isObject,
   isSessionOpen,
   normalizeMcpToolCall,
+  versionAtLeast,
+  withEagerMcpServers,
 } = require('./agy-mcp.js');
 
 function createAutoEffort(options) {
@@ -199,13 +202,19 @@ function createSteeringRelay() {
   };
 }
 
-function attachSteering(input, output, child, stop, errorRelay, verification, requestUsageRelay, options) {
+/**
+ * `options` configures first-turn effort suggestions; `createImageRelay(push)` (optional) makes
+ * the relay that passes generated images to Cindy (agy-generated-images.js). `push` sends a
+ * message to Cindy in order with the relayed ones.
+ */
+function attachSteering(input, output, child, stop, errorRelay, verification, requestUsageRelay, options, createImageRelay) {
   const steering = createSteeringRelay();
   const autoEffort = createAutoEffort(options);
   const openingSessions = new Map();
   const mcpSessions = new Map();
   let initializeId;
   let isAntigravity = false;
+  let defaultsToLazyMcp = false;
   let elicitationForm = false;
 
   function normalizeToolMessage(message) {
@@ -264,6 +273,7 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
       initializeId = undefined;
       const { agentInfo } = message.result ?? {};
       isAntigravity = agentInfo?.name === 'Antigravity ACP Server';
+      defaultsToLazyMcp = isAntigravity && versionAtLeast(agentInfo?.version, LAZY_MCP_MIN_VERSION);
       if (isAntigravity) {
         const result = steering.completeInitializeResult(completeInitializeResult(message.result));
         return encode({ ...message, result });
@@ -287,6 +297,7 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
     const handled = steering.handleAgentResponse(message);
     if (handled.action === 'drop') return null;
     const flushHeld = (item) => toClient.push(encode(item));
+    if (imageRelay) imageRelay.response(handled.action === 'reply' ? handled.message : message);
     if (handled.action === 'reply') {
       if (requestUsageRelay) requestUsageRelay.response(handled.message);
       const classified = errorRelay ? errorRelay.response(handled.message, flushHeld) : handled.message;
@@ -316,26 +327,46 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
     autoEffort.request(message);
     const auto = autoEffort.beforePrompt(message);
     if (auto) toAgent.push(encode(auto));
+    if (imageRelay) imageRelay.request(message);
     if (message.method === 'initialize') {
       initializeId = message.id;
+      defaultsToLazyMcp = false;
       elicitationForm = clientSupportsElicitationForm(params);
     }
     if (isAntigravity && isSessionOpen(message.method)) {
       const servers = Array.isArray(params?.mcpServers) ? params.mcpServers : [];
       const serverNames = servers.map((server) => server?.name).filter((name) => typeof name === 'string' && name);
       openingSessions.set(message.id, { sessionId: params?.sessionId, serverNames, seen: new Map(), seenSteps: new Map() });
+      if (defaultsToLazyMcp) {
+        // Cindy compacts its MCP catalog within agy's eager budget; requesting eager loading avoids
+        // falling back to agy's lazy call_mcp_tool dispatcher on agy 1.5.26+.
+        const nextParams = withEagerMcpServers(params, serverNames);
+        if (nextParams !== params) return encode({ ...message, params: nextParams });
+      }
     }
     const handled = steering.handleClientMessage(message);
     if (!handled) return line;
     if (handled.toClient) toClient.push(encode(handled.toClient));
     return handled.toAgent ? encode(handled.toAgent) : null;
   });
+  const imageRelay = typeof createImageRelay === 'function'
+    ? createImageRelay((item) => {
+      if (!toClient.destroyed && !toClient.readableEnded) toClient.push(encode(item));
+    })
+    : null;
   toAgent.on('error', stop);
   toClient.on('error', stop);
+  if (imageRelay) toClient.once('end', () => imageRelay.close());
   input.pipe(toAgent).pipe(child.stdin);
   child.stdout.pipe(toClient).pipe(output, { end: false });
   // `relay` ends once everything agy wrote has been handed to `output`.
-  return { detach: () => input.unpipe(toAgent), relay: toClient };
+  return {
+    detach: () => {
+      input.unpipe(toAgent);
+      if (imageRelay) imageRelay.close();
+    },
+    relay: toClient,
+  };
 }
 
 module.exports = { attachSteering, createSteeringRelay, createAutoEffort, supportsSteering };

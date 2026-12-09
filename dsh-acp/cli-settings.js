@@ -162,8 +162,12 @@ window.createCliMaintenance = function (channel, refresh, refreshId) {
     const next = missing ? 'install' : ['newer', 'unknown'].includes(result?.state) ? 'update' : 'check';
     const key = pending ? { install: 'installing', check: 'checking', update: 'updating' }[pending.action] :
       result?.error || result?.state;
-    const offer = !detecting && !pending && next !== 'check';
-    const message = (pending ? text[key] : key === 'missing' || key === 'newer' || (missing && !result?.error) ? '' : text[key] || '').replace('{version}', result?.version || '');
+    // A dsh the user chose keeps priority over an official install, so offering one would not
+    // change what runs: only say which official version exists.
+    const chosen = local?.source === 'chosen';
+    const offer = !detecting && !pending && next !== 'check' && !chosen;
+    const quiet = key === 'missing' || (key === 'newer' && !chosen) || (missing && !result?.error);
+    const message = (pending ? text[key] : quiet ? '' : text[key] || '').replace('{version}', result?.version || '');
     action.dataset.action = next;
     action.textContent = text[next].replace('{version}', result?.version || '');
     action.hidden = !offer;

@@ -8,10 +8,10 @@
 
 ## 适用场景
 
-本文件只用于构造 `qualification save-qualification-draft` 输入。最终字段和枚举始终以当前命令为准：
+本文件只用于构造 `qualification save-draft` 输入。最终字段和枚举始终以当前命令为准：
 
 ```text
-call_tool(name:"schema", args:{_positional:["qualification","save-qualification-draft"]})
+call_tool(name:"schema", args:{_positional:["qualification","save-draft"]})
 ```
 
 ## 资质类型
@@ -50,7 +50,7 @@ call_tool(name:"schema", args:{_positional:["qualification","save-qualification-
 }
 ```
 
-APK ICP 需要完整主体字段，单独 icp_number + icp_file 不代表可提审。本手册不收集或回显主体证件/联系人；请用户在同一环境的开发者后台填写并保存主体资料。完成后，CLI 查询 `get-qualification-assessment`，核对材料是否保存，再根据 `write_domain` 与 `submit_blockers` 确认能否继续提审；这些字段用于执行判断，不要求用户填写。小游戏 ICP 属于独立域，不用应用资质接口代办。
+APK ICP 需要完整主体字段，单独 icp_number + icp_file 不代表可提审。本手册不收集或回显主体证件/联系人；请用户在同一环境的开发者后台填写并保存主体资料。完成后，CLI 查询 `get-assessment`，核对材料是否保存，再根据 `write_domain` 与 `submit_blockers` 确认能否继续提审；这些字段用于执行判断，不要求用户填写。小游戏 ICP 属于独立域，不用应用资质接口代办。
 
 隐私合规：
 
@@ -126,13 +126,12 @@ IP 授权书：
 
 | 值 | 含义 |
 | --- | --- |
-| 0 | 未知 |
 | 1 | 未接入未成年人防沉迷服务 |
 | 2 | 已接入未成年人防沉迷服务（TapTap SDK） |
 | 3 | 已接入未成年人防沉迷服务（其他） |
 | 4 | 已接入未成年人防沉迷新规 |
 
-材料字段（字段较多且随游戏形态变化，最终以当前 `qualification save-qualification-draft` schema 为准）：
+材料字段（字段较多且随游戏形态变化，最终以当前 `qualification save-draft` schema 为准）：
 
 | 字段 | 含义 |
 | --- | --- |
@@ -148,7 +147,7 @@ IP 授权书：
 
 ## 材料编辑规则
 
-按 schema 构造材料输入。隐私托管模式 `use_general_privacy_policy:true` 的链接由服务端生成；环境配置不可用时，说明错误并引导用户前往对应环境的开发者后台。小游戏常规隐私配置在开发者后台办理。
+按 schema 构造材料输入。隐私托管模式 `use_general_privacy_policy:true` 的链接由服务端生成；环境配置不可用时，说明错误并引导用户前往对应环境的开发者后台。办理 H5、Spark 或 Tap 小游戏的独立隐私声明时，先按[隐私声明办理流程](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md#隐私声明办理流程)确认是否处理个人信息，涉及个人信息的明细由用户在开发者后台填写。
 
 AI 的 `proof_files` 会替换完整证明列表，每项格式为 `{ "package_type":"apk", "file":{"type":"img","url":"<https-url>"} }`。不同包体可以使用不同截图。删除某个包体的证明时，提交其余包体的完整列表；传 `[]` 表示全部清空，省略该字段表示保留。
 

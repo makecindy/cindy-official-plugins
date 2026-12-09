@@ -11,7 +11,7 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
   const withModelPicker = withModelPickerOrOpts === true || Boolean(extraOpts.pickModel);
   let handler, card, result, call = 0, channel = null;
   const files = new Map(), schedules = new Map(), requests = [], merges = [], createAttempts = [], updateAttempts = [];
-  const failures = new Set(), handoffs = [];
+  const failures = new Set(), handoffs = [], acks = [];
   const viewer = { id: 19 };
   let mergeOutcome = 'merged';
   let settingsReadable = true;
@@ -84,8 +84,13 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
         return { ok: true, status: 200, body: JSON.stringify(mr) };
       },
       async send(m) {
+        if (m.type === 'card-action-ack') acks.push([m.clickId, m.status]);
         if (m.type === 'tool-result') result = m;
-        if (m.type === 'card-update') card = m;
+        if (m.type === 'card-update') {
+          if (failures.has('card-update-receipt')) return { ok: false };
+          if (failures.has('card-update-throw')) throw new Error('card refused');
+          card = m;
+        }
         if (m.type === 'fs-request') {
           if (m.op === 'list') return { ok: true, entries: [...files.keys()].map((path, mtime) => ({ path, mtime })) };
           if (m.op === 'read') return files.has(m.path)
@@ -155,7 +160,7 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
     },
   });
   return {
-    files, schedules, mr, viewer, requests, failures, merges, handoffs, createAttempts, updateAttempts,
+    files, schedules, mr, viewer, requests, failures, merges, handoffs, createAttempts, updateAttempts, acks,
     get channel() { return channel; },
     setMergeOutcome(value) { mergeOutcome = value; },
     getKv: () => kv,
@@ -808,6 +813,29 @@ test('MR follow model preserves modelGroup, resolves group label, forwards to sc
   assert.equal(legacy.createAttempts[0].modelGroup, 'mr-follow');
   assert.equal(legacy.createAttempts[1].modelGroup, undefined);
   assert.equal(legacy.createAttempts[1].model, 'claude-opus-5-5');
+
+  // Older bundled hosts where Zod v4 emits message="Invalid input" with structured unrecognized_keys
+  // still trigger the modelGroup fallback cleanly.
+  const legacyBundled = runtime(false, { route: grouped, label: 'MR跟进' }, true, (args) => (
+    args.modelGroup
+      ? {
+          ok: false,
+          errorCode: 'INVALID_ARGS',
+          data: {
+            tool: 'schedule_create',
+            validation_errors: [
+              { code: 'unrecognized_keys', keys: ['modelGroup'], path: [], message: 'Invalid input' },
+            ],
+          },
+        }
+      : null
+  ));
+  const legacyBundledPub = await legacyBundled.show({ mr: url, published: true });
+  assert.equal(legacyBundledPub.follow_state, 'active');
+  assert.equal(legacyBundled.createAttempts.length, 2);
+  assert.equal(legacyBundled.createAttempts[0].modelGroup, 'mr-follow');
+  assert.equal(legacyBundled.createAttempts[1].modelGroup, undefined);
+  assert.equal(legacyBundled.createAttempts[1].model, 'claude-opus-5-5');
 });
 
 test('GitLab settings BroadcastChannel pr-settings-pick-model and syncLiveScheduleModel preserve modelGroup and nullable clears', async () => {
@@ -977,3 +1005,121 @@ test('MR follow model changes preserve manual routes and schedules without a ver
     assert.deepEqual(r.schedules.get('schedule'), schedule);
   }
 });
+
+test('call_tool truncates oversized responses without writing to workdir unless out_file is explicit', async () => {
+  const bigBody = 'y'.repeat(60000);
+  const workdirWrites = [];
+  let handler = null;
+  let result = null;
+  let writeOk = true;
+  runInNewContext(source, {
+    BroadcastChannel: class { postMessage() {} },
+    setTimeout, clearTimeout, URL, encodeURIComponent,
+    async fetch(path) {
+      if (path === '/connections') return { json: async () => [{ key: 'gitlab_conn', connections: [{ host: 'git.team.test', id: 'team', isDefault: true }] }] };
+      return { ok: true, json: async () => ({}) };
+    },
+    cindy: {
+      onHostMessage(fn) { handler = fn; },
+      request: async () => ({ ok: true, context: { locale: 'zh-CN' } }),
+      async fetch(req) {
+        if (req.url.endsWith('/issues/1')) return { ok: true, status: 200, body: JSON.stringify({ iid: 1, description: bigBody }) };
+        if (req.url.endsWith('/issues/2')) return { ok: true, status: 200, body: JSON.stringify({ iid: 2, description: 'small' }) };
+        throw new Error(`unexpected fetch: ${req.url}`);
+      },
+      async send(m) {
+        if (m.type === 'tool-result') result = m;
+        if (m.type === 'fs-request' && m.root === 'workdir' && m.op === 'write') {
+          workdirWrites.push(m);
+          return writeOk ? { ok: true, path: m.path, bytes: Buffer.byteLength(m.content) } : { ok: false, message: 'denied' };
+        }
+        return { ok: true };
+      },
+    },
+  });
+
+  // 1) Oversized response without out_file must never touch workdir.
+  await handler({ type: 'tool-call', callId: 'call-gl-1', tool: 'call_tool', args: { name: 'get_issue', args: { project_path: 'group/repo', iid: 1 } } });
+  assert.equal(result.ok, true);
+  assert.equal(result.result.truncated, true);
+  assert.ok(result.result.total_chars > 50000);
+  assert.equal(result.result.preview.length, 50000);
+  assert.match(result.result.hint, /out_file/);
+  assert.equal(workdirWrites.length, 0);
+
+  // 2) Whitespace-only out_file is treated as omitted and never writes to workdir.
+  await handler({ type: 'tool-call', callId: 'call-gl-2', tool: 'call_tool', args: { name: 'get_issue', args: { project_path: 'group/repo', iid: 1 }, out_file: '   ' } });
+  assert.equal(result.ok, true);
+  assert.equal(result.result.truncated, true);
+  assert.equal(workdirWrites.length, 0);
+
+  // 3) Explicit out_file writes full JSON to workdir.
+  await handler({ type: 'tool-call', callId: 'call-gl-3', tool: 'call_tool', args: { name: 'get_issue', args: { project_path: 'group/repo', iid: 1 }, out_file: 'tmp/gl-issue.json' } });
+  assert.equal(result.ok, true);
+  assert.equal(result.result.saved_to, 'tmp/gl-issue.json');
+  assert.equal(workdirWrites.length, 1);
+  assert.equal(workdirWrites[0].path, 'tmp/gl-issue.json');
+
+  // 4) Small response with explicit out_file falls back inline with note when write is denied.
+  writeOk = false;
+  await handler({ type: 'tool-call', callId: 'call-gl-4', tool: 'call_tool', args: { name: 'get_issue', args: { project_path: 'group/repo', iid: 2 }, out_file: 'tmp/small.json' } });
+  assert.equal(result.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.result.data)), { iid: 2, description: 'small' });
+  assert.match(result.result.note, /denied/);
+});
+
+test('MR autoRename skips rename todo when session_context.has_tags is true and falls back to tag guard when omitted', async () => {
+  // 1) Host reports has_tags: true -> no rename todo.
+  {
+    const r = runtime(false, null, true);
+    const published = await r.show({ mr: url, published: true, session_context: { session_id: 'task-1', has_tags: true } });
+    assert.equal(published.todo, undefined);
+  }
+  // 2) Host reports has_tags: false -> normal rename todo without tag-check guard.
+  {
+    const r = runtime(false, null, true);
+    const published = await r.show({ mr: url, published: true, session_context: { session_id: 'task-1', has_tags: false } });
+    assert.equal(published.todo?.length, 1);
+    assert.match(published.todo[0], /set_current_session_title/);
+    assert.doesNotMatch(published.todo[0], /get_task_tags/);
+  }
+  // 3) Older host omits has_tags -> append tag-check guard.
+  {
+    const r = runtime(false, null, true);
+    const published = await r.show({ mr: url, published: true, session_context: { session_id: 'task-1' } });
+    assert.equal(published.todo?.length, 1);
+    assert.match(published.todo[0], /set_current_session_title/);
+    assert.match(published.todo[0], /get_task_tags/);
+  }
+});
+
+test('card clicks are acknowledged on a newer host and the publish button declares its processing text', async () => {
+  const r = runtime();
+  const ask = await r.show({ project_path: 'group/sub/repo', instance: 'team', head: 'fix' });
+  assert.match(ask.html, /data-ghost-action="pr:publish" aria-label="[^"]*"[^>]*data-ghost-pending-label="Opening…"/);
+  await r.click(ask.card_id, 'pr:publish');
+  assert.deepEqual(r.acks, []);
+  const view = await r.show({ mr: url });
+  const drawn = r.lastCard();
+  await r.click(view.card_id, 'pr:follow', { clickId: 'click000001' });
+  assert.notEqual(r.lastCard(), drawn);
+  assert.deepEqual(r.acks, [['click000001', 'accepted'], ['click000001', 'done']]);
+  await r.click('missing-card', 'pr:follow', { clickId: 'click000002' });
+  assert.deepEqual(r.acks.slice(2), [['click000002', 'accepted'], ['click000002', 'done']]);
+});
+
+for (const failure of ['card-update-receipt', 'card-update-throw']) {
+  test('card clicks: finish after MR redraw fails with ' + failure, async () => {
+    const runtimeInstance = runtime();
+    const view = await runtimeInstance.show({ mr: url });
+    await runtimeInstance.click(view.card_id, 'prset:scope:global');
+    const previousCard = runtimeInstance.lastCard();
+    runtimeInstance.failures.add(failure);
+
+    await runtimeInstance.click(view.card_id, 'prset:follow', { clickId: 'click000001' });
+
+    assert.equal(runtimeInstance.getKv().prCard.autoFollow, false);
+    assert.equal(runtimeInstance.lastCard(), previousCard);
+    assert.deepEqual(runtimeInstance.acks, [['click000001', 'accepted'], ['click000001', 'done']]);
+  });
+}

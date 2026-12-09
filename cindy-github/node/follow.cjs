@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const readline = require('node:readline');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const ACTOR_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
@@ -57,7 +59,12 @@ function readAutoMergePolicy(stateDir = defaultPrStateDir()) {
       prs: raw.prs && typeof raw.prs === 'object' && !Array.isArray(raw.prs) ? { ...raw.prs } : {},
       repos: raw.repos && typeof raw.repos === 'object' && !Array.isArray(raw.repos) ? { ...raw.repos } : {},
     };
-    if (raw.global && typeof raw.global === 'object' && !Array.isArray(raw.global) && raw.global.enabled === true) {
+    if (
+      raw.global &&
+      typeof raw.global === 'object' &&
+      !Array.isArray(raw.global) &&
+      (raw.global.enabled === true || raw.global.readyAction === 'silent')
+    ) {
       out.global = { ...raw.global };
     }
     return out;
@@ -101,7 +108,12 @@ function updateAutoMergePolicyFile(params, stateDir = defaultPrStateDir()) {
 
   if (op === 'set-global') {
     const actor = normalizeActor(params.actor);
-    policy.global = { enabled: true, actor, authorizedAt };
+    policy.global = { enabled: true, readyAction: 'merge', actor, authorizedAt };
+    writePolicyAtomic(autoMergePolicyPath(stateDir), policy);
+    return { ok: true, op };
+  }
+  if (op === 'silent-global') {
+    policy.global = { enabled: false, readyAction: 'silent', updatedAt: authorizedAt };
     writePolicyAtomic(autoMergePolicyPath(stateDir), policy);
     return { ok: true, op };
   }
@@ -125,6 +137,7 @@ function updateAutoMergePolicyFile(params, stateDir = defaultPrStateDir()) {
       repo,
       number,
       enabled: true,
+      readyAction: 'merge',
       actor,
       base,
       ...(method ? { method } : {}),
@@ -137,6 +150,17 @@ function updateAutoMergePolicyFile(params, stateDir = defaultPrStateDir()) {
       repo,
       number,
       enabled: false,
+      readyAction: 'notify',
+      updatedAt: authorizedAt,
+    };
+  } else if (op === 'silent-pr') {
+    const number = Number(params.number);
+    if (!Number.isInteger(number) || number <= 0) throw new Error('Invalid PR number');
+    policy.prs[`${repo}#${number}`] = {
+      repo,
+      number,
+      enabled: false,
+      readyAction: 'silent',
       updatedAt: authorizedAt,
     };
   } else if (op === 'clear-pr') {
@@ -145,9 +169,11 @@ function updateAutoMergePolicyFile(params, stateDir = defaultPrStateDir()) {
     delete policy.prs[`${repo}#${number}`];
   } else if (op === 'set-repo') {
     const actor = normalizeActor(params.actor);
-    policy.repos[repo] = { repo, enabled: true, actor, authorizedAt };
+    policy.repos[repo] = { repo, enabled: true, readyAction: 'merge', actor, authorizedAt };
   } else if (op === 'deny-repo') {
-    policy.repos[repo] = { repo, enabled: false, updatedAt: authorizedAt };
+    policy.repos[repo] = { repo, enabled: false, readyAction: 'notify', updatedAt: authorizedAt };
+  } else if (op === 'silent-repo') {
+    policy.repos[repo] = { repo, enabled: false, readyAction: 'silent', updatedAt: authorizedAt };
   } else if (op === 'clear-repo') {
     delete policy.repos[repo];
   } else {
@@ -226,7 +252,7 @@ function readRateLimitState(stateDir = defaultPrStateDir(), now = Date.now()) {
   }
 }
 
-function recordRateLimitState(params, stateDir = defaultPrStateDir(), now = Date.now()) {
+async function recordRateLimitState(params, stateDir = defaultPrStateDir(), now = Date.now()) {
   if (!params || typeof params !== 'object' || Array.isArray(params)) {
     throw new Error('Invalid rate-limit update');
   }
@@ -234,40 +260,63 @@ function recordRateLimitState(params, stateDir = defaultPrStateDir(), now = Date
     throw new Error('Invalid rate-limit bucket');
   }
   const bucket = params.bucket || 'graphql';
-  const current = readRateLimitState(stateDir, now);
-  const prevBucket = current.buckets[bucket] || {};
-  const incomingUntil = clampRateLimitTime(params.until, now);
-  const prevUntil = Number(prevBucket.until) > now ? Number(prevBucket.until) : 0;
-  const mergedUntil = incomingUntil > now ? Math.max(prevUntil, incomingUntil) : prevUntil;
-  const nextBucket = sanitizeBucketEntry({
-    ...prevBucket,
-    ...params,
-    until: mergedUntil,
-    updatedAt: now,
-  }, now);
-  const buckets = { ...current.buckets, [bucket]: nextBucket };
-  // Keep top-level until synchronized with graphql exhaustion so legacy pr-heartbeat-gate readers stay protected.
-  const graphql = buckets.graphql;
-  const topUntil = graphql.until > now ? graphql.until : 0;
-  const nextDoc = {
-    version: 2,
-    until: topUntil,
-    ...(topUntil > 0 ? {
-      bucket: 'graphql',
-      reportedAt: graphql.reportedAt || now,
-      reportedBy: graphql.reportedBy || 'cindy-github',
-      summary: graphql.summary || 'GitHub API rate limit reached',
-    } : {}),
-    updatedAt: now,
-    buckets,
-  };
-  writePolicyAtomic(rateLimitStatePath(stateDir), nextDoc);
-  return { ok: true, version: 2, bucket, until: topUntil, buckets };
+  const { withRateLimitWriteLock } = require('../skills/pr/scripts/lib/rate-limit-lock.cjs');
+  const file = rateLimitStatePath(stateDir);
+  return withRateLimitWriteLock(file, () => {
+    const current = readRateLimitState(stateDir, now);
+    const prevBucket = current.buckets[bucket] || {};
+    const incomingUntil = clampRateLimitTime(params.until, now);
+    const prevUntil = Number(prevBucket.until) > now ? Number(prevBucket.until) : 0;
+    const mergedUntil = incomingUntil > now ? Math.max(prevUntil, incomingUntil) : prevUntil;
+    const nextBucket = sanitizeBucketEntry({
+      ...prevBucket,
+      ...params,
+      until: mergedUntil,
+      updatedAt: now,
+    }, now);
+    const buckets = { ...current.buckets, [bucket]: nextBucket };
+    // Keep top-level until synchronized with graphql exhaustion so legacy pr-heartbeat-gate readers stay protected.
+    const graphql = buckets.graphql;
+    const topUntil = graphql.until > now ? graphql.until : 0;
+    const nextDoc = {
+      version: 2,
+      until: topUntil,
+      ...(topUntil > 0 ? {
+        bucket: 'graphql',
+        reportedAt: graphql.reportedAt || now,
+        reportedBy: graphql.reportedBy || 'cindy-github',
+        summary: graphql.summary || 'GitHub API rate limit reached',
+      } : {}),
+      updatedAt: now,
+      buckets,
+    };
+    writePolicyAtomic(file, nextDoc);
+    return { ok: true, version: 2, bucket, until: topUntil, buckets };
+  });
+}
+
+function readPrRuleIssue(params, stateDir = defaultPrStateDir()) {
+  const { repo, number, rule, scheduleId } = params ?? {};
+  if (typeof repo !== 'string' || !REPO_RE.test(repo) || !Number.isSafeInteger(number) || number <= 0) return null;
+  try {
+    const key = repo.includes('__') ? '~' + encodeURIComponent(repo) : repo.replace('/', '__');
+    const state = JSON.parse(fs.readFileSync(path.join(stateDir, key + '-' + number + '.json'), 'utf8'));
+    const issues = ['rule-failed', 'author-is-viewer', 'author-unverified', 'snapshot-truncated'];
+    return state.followRule === rule && state.followStartId === scheduleId && typeof scheduleId === 'string' && issues.includes(state.ruleIssue)
+      ? { issue: state.ruleIssue } : null;
+  } catch (_) { return null; }
+}
+
+async function prRuleViewer() {
+  const { stdout } = await promisify(execFile)('gh', ['api', '--hostname', 'github.com', 'user', '--jq', '.login'], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 16384, windowsHide: true,
+  }).catch(() => ({ stdout: '' }));
+  return { login: ACTOR_RE.test(stdout.trim()) ? stdout.trim() : null };
 }
 
 // Cindy loads this entry through its own bootstrap instead of running it as Node main.
 if (require.main === module || globalThis.__CINDY_NODE__) {
-  readline.createInterface({ input: process.stdin }).on('line', line => {
+  readline.createInterface({ input: process.stdin }).on('line', async line => {
     let req;
     try { req = JSON.parse(line); } catch { return; }
     if (!req || req.id == null) return;
@@ -275,12 +324,27 @@ if (require.main === module || globalThis.__CINDY_NODE__) {
     try {
       if (req.method === 'followSkillDir') {
         reply.result = { dir: followSkillDir(path.resolve(__dirname, '..')), platform: process.platform };
+      } else if (req.method === 'prRuleViewer') {
+        reply.result = await prRuleViewer();
+      } else if (req.method === 'readPrRuleIssue') {
+        reply.result = readPrRuleIssue(req.params);
       } else if (req.method === 'syncAutoMergePolicy') {
         reply.result = updateAutoMergePolicyFile(req.params);
       } else if (req.method === 'readRateLimitState') {
         reply.result = readRateLimitState();
+      } else if (req.method === 'parseActionsWorkflow') {
+        reply.result = require('./actions-workflow.cjs').parseWorkflow(req.params.content);
+      } else if (req.method === 'readActionsDecision') {
+        reply.result = require('../skills/pr/scripts/lib/actions-gate-state.cjs')
+          .readDecision(defaultPrStateDir(), req.params.cardId, req.params.scheduleId);
+      } else if (req.method === 'actionsEvents') {
+        reply.result = require('../skills/pr/scripts/lib/actions-events.cjs')
+          .eventsForRun(req.params.run);
+      } else if (req.method === 'saveActionsGate') {
+        require('../skills/pr/scripts/lib/actions-gate-state.cjs').saveState(defaultPrStateDir(), req.params.cardId, req.params);
+        reply.result = { ok: true };
       } else if (req.method === 'recordRateLimitState') {
-        reply.result = recordRateLimitState(req.params);
+        reply.result = await recordRateLimitState(req.params);
       } else {
         throw new Error('Unsupported method');
       }

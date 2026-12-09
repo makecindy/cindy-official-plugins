@@ -1,0 +1,737 @@
+{
+  "schemaVersion": 3,
+  "id": "feishu",
+  "name": "飞书",
+  "description": "飞书(Feishu)插件:连接飞书账号后读写云文档 / 知识库 / 多维表格 / 电子表格 / 消息 / 邮箱 / 通讯录 / 日历与会议室 / 审批 / 妙记等(189 个精品操作 + 100+ 只读直通接口)。邮箱可收发、定时发送并管理邮件、草稿、文件夹与规则(邮箱权限可选)。组织已提供飞书应用时直接授权,否则填入你自己的飞书自建应用凭证。令牌由 Cindy 主机托管并自动刷新。支持飞书邀请协助与授权卡片自动跟进消息回复。",
+  "whenToUse": "需要读写飞书云文档(docx)/ 知识库(wiki)/ 多维表格(bitable)/ 电子表格(sheet),创建云空间文件夹,搜索或阅读飞书消息、发消息或加表情回应,查看、搜索、管理飞书邮箱的邮件与草稿,发送、定时发送或撤回邮件,查通讯录联系人,查建改删日程、查同事忙闲约会议时间、按关键词找日程,按名字查会议室、看会议室忙闲并给日程订会议室,查询或处理审批,查会议纪要与妙记,按飞书链接读内容,或上传/下载飞书文件时找我(需先在主界面侧边栏「插件」→「飞书」详情页连接飞书账号)。邀请同事加入当前会话、或发消息向他人索要信息/求助后主动盯住回复并继续当前任务时也找我。",
+  "version": "1.0.0",
+  "author": "Cindy plugin contributor",
+  "icon": "assets/icon.png",
+  "entry": "dist/plugin.js",
+  "settingsHtml": "settings.html",
+  "command": "feishu",
+  "network": {
+    "hosts": [
+      "open.feishu.cn",
+      "accounts.feishu.cn",
+      "feishu-hook.cindy.app"
+    ],
+    "secrets": [
+      {
+        "key": "feishu_account",
+        "label": "飞书账号",
+        "source": "oauth",
+        "hint": "到本插件详情页连接飞书账号:组织已提供飞书应用时直接点「连接账号」,否则先填入你自己飞书自建应用的 App ID / App Secret;令牌由 Cindy 主机托管并自动刷新",
+        "inject": {
+          "header": "Authorization",
+          "format": "Bearer {value}",
+          "hosts": [
+            "open.feishu.cn"
+          ]
+        },
+        "oauth": {
+          "authorizeUrl": "https://feishu-hook.cindy.app/feishu/plugin/oauth/authorize",
+          "tokenUrl": "https://feishu-hook.cindy.app/feishu/plugin/oauth/token",
+          "redirectPort": 53684,
+          "scopes": [
+            "offline_access",
+            "docx:document",
+            "bitable:app",
+            "wiki:wiki",
+            "drive:drive",
+            "sheets:spreadsheet:read",
+            "sheets:spreadsheet:write_only",
+            "im:message",
+            "im:message.send_as_user",
+            "im:message:readonly",
+            "im:message.group_msg:get_as_user",
+            "im:message.p2p_msg:get_as_user",
+            "im:chat:readonly",
+            "im:resource",
+            "search:message",
+            "calendar:calendar",
+            "contact:user.base:readonly",
+            "contact:contact.base:readonly",
+            "contact:user.email:readonly",
+            "contact:user.department:readonly",
+            "contact:user.department_path:readonly",
+            "contact:department.base:readonly",
+            "contact:user:search",
+            "minutes:minutes:readonly",
+            "minutes:minutes.artifacts:read",
+            "minutes:minutes.search:read",
+            "vc:meeting.meetingevent:read",
+            "vc:meeting.meetingid:read",
+            "vc:record:readonly",
+            "vc:reserve:readonly",
+            "vc:room:readonly",
+            "task:task:read",
+            "task:tasklist:read",
+            "task:section:read",
+            "task:custom_field:read",
+            "task:comment:read",
+            "task:attachment:read",
+            "docs:document:import",
+            "docx:document.block:convert",
+            "im:message.reactions:read",
+            "im:message.reactions:write_only",
+            "approval:instance:read",
+            "approval:instance:write",
+            "approval:approval:read",
+            "approval:task:read",
+            "approval:task:write",
+            "vc:meeting.search:read",
+            "mail:user_mailbox:readonly",
+            "mail:user_mailbox",
+            "mail:user_mailbox.message:readonly",
+            "mail:user_mailbox.message.address:read",
+            "mail:user_mailbox.message.body:read",
+            "mail:user_mailbox.message.subject:read",
+            "mail:user_mailbox.message:send",
+            "mail:user_mailbox.message:modify",
+            "mail:user_mailbox.folder:read",
+            "mail:user_mailbox.folder:write",
+            "mail:user_mailbox.rule:read",
+            "mail:user_mailbox.rule:write",
+            "mail:user_mailbox.mail_contact:read",
+            "mail:user_mailbox.mail_contact:write",
+            "mail:user_mailbox.mail_contact.mail_address:read",
+            "mail:user_mailbox.mail_contact.phone:read",
+            "mail:event",
+            "mail:public_mailbox:readonly"
+          ],
+          "identity": {
+            "url": "https://open.feishu.cn/open-apis/authen/v1/user_info",
+            "labelPath": "data.union_id",
+            "displayTemplate": "{data.name}",
+            "avatarPath": "data.avatar_thumb"
+          },
+          "pkce": true
+        }
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_tools",
+      "description": "列出本插件可用的飞书操作(精品操作 + 只读直通接口,覆盖 docx / wiki / bitable / sheet / im / mail / contact / calendar / approval / minutes / misc / drive / vc / task)。mail 类目覆盖官方 Mail v1 当前用户令牌能力,包括邮件、会话、草稿、模板、标签、文件夹、规则、联系人、附件、事件订阅、发送状态与撤回。不传 category 返回类目概览(类目名+数量+说明);传 category 返回该类目的 recommended(精品)与 more(只读直通,可用 q 过滤、page 分页)两组操作明细,并附该类目的使用规则。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": "string",
+            "description": "类目名,来自概览(如 docx / im / bitable);也接受飞书 OpenAPI project 同义词(sheets/base/docs 等)"
+          },
+          "q": {
+            "type": "string",
+            "description": "在该类目内按子串过滤 more(直通)组的名称/描述,用于大类目下钻"
+          },
+          "page": {
+            "type": "integer",
+            "description": "more 组分页页码,默认 1(每页 40 条)"
+          }
+        }
+      }
+    },
+    {
+      "name": "call_tool",
+      "description": "执行一个具体飞书操作。name 来自 list_tools;args 按该操作的参数说明传 JSON 对象(直通接口的参数固定为 path / params / data 三段)。写操作(发消息、改文档、改表格等)通常执行前先与用户确认;协作者权限按 drive-permission-edit 规则执行,仅新增或提升为 full_access 二次确认,降级和明确单人移除直接执行;链接范围按 drive-link-share-edit 规则执行,收紧为 closed 直接执行,恢复为 tenant_readable 二次确认。上传本地文件的操作需要调用方把文件绝对路径放在 ghost_call 顶层 dir 参数(单文件过户);上传聊天图片用顶层 attachments;下载类操作把目标目录绝对路径放在顶层 save_dir。结果超 50KB 时自动写进会话工作目录只返回文件路径(out_file 可指定路径)。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "操作名,来自 list_tools"
+          },
+          "args": {
+            "type": "object",
+            "description": "操作参数;不确定时可传 {} 触发错误反馈拿参数说明"
+          },
+          "raw": {
+            "type": "boolean",
+            "description": "true = 返回飞书原始 JSON(不做瘦身);默认 false"
+          },
+          "out_file": {
+            "type": "string",
+            "description": "可选:把完整结果 JSON 写进会话工作目录的该相对路径(如 tmp/feishu-result.json),只返回文件路径——结果大、要交给脚本处理时用。结果超 50KB 时即使不传也会自动落盘返回路径"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      }
+    },
+    {
+      "name": "help_prepare",
+      "description": "准备邀请同事加入当前会话。Agent 必须根据当前任务上下文自动填写 summary，用两到四句向尚未读过会话的收件人说明具体问题、已有进展或卡点、邀请原因、协助目标和希望对方做什么，不能只说请来帮忙。只写已知事实，未知原因如实说明；不要求用户手动填写，不填待补充占位。将已指定的人名放入 recipientQuery，真实邀请回执放入 sharing；不自动发送。更新未发送草稿沿用 requestId，保留用户补充。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "maxLength": 36
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "Agent 根据当前会话自动填写的简短主题，仅供邀请页识别；飞书消息标题固定为邀请协助"
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1600,
+            "description": "必填，由 Agent 自动总结当前任务上下文：正在解决什么具体问题、已知进展或卡点及邀请原因、目的和需要对方提供的具体帮助。用两到四句简短说明，正文用会话，不用原生会话；不复制完整历史，不泄露凭证或无关私密信息，不编造原因。上下文不足时说明已知目标和待确认点，不能省略或用泛泛的邀请替代。"
+          },
+          "recipientQuery": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "用户已指定的同事姓名或完整邮箱，也接受姓名（邮箱）格式，供页面自动搜索；含邮箱时按返回邮箱精确匹配，不退回姓名猜测"
+          },
+          "sharing": {
+            "type": "object",
+            "properties": {
+              "sourceSessionId": {
+                "type": "string",
+                "maxLength": 160
+              },
+              "sharedTaskId": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "invitationLink": {
+                "type": "string",
+                "maxLength": 4096
+              }
+            },
+            "required": [
+              "sourceSessionId",
+              "sharedTaskId",
+              "invitationLink"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "requestId",
+          "summary"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_attach_invitation",
+      "description": "附入 cindy_helper.create_shared_task_invitation 的真实回执：将 sessionId 映射为 sourceSessionId，原样传 sharedTaskId 和 invitationLink。sourceSessionId 必须等于当前任务。不得自造 URL、读取宿主私有数据或调用其他插件；手工邀请仅在用户明确选择后使用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "maxLength": 36
+          },
+          "sourceSessionId": {
+            "type": "string",
+            "maxLength": 160
+          },
+          "sharedTaskId": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "invitationLink": {
+            "type": "string",
+            "maxLength": 4096
+          }
+        },
+        "required": [
+          "requestId",
+          "sourceSessionId",
+          "sharedTaskId",
+          "invitationLink"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_get",
+      "description": "按求助编号重新打开当前任务的原草稿或回执；恢复时先用此工具，不另建请求。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "maxLength": 36
+          }
+        },
+        "required": [
+          "requestId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_record_answer",
+      "description": "用户已经带回明确答复时，按原求助编号记录结论。不会读取飞书回复、继续执行任务或停止共享。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "maxLength": 36
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 4000
+          }
+        },
+        "required": [
+          "requestId",
+          "summary"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_read_form",
+      "description": "一次读取已保存的表单、本人账号状态和本请求最近的联系人缓存；不重新搜索飞书。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "maxLength": 36
+          }
+        },
+        "required": [
+          "requestId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_list_accounts",
+      "description": "读取本插件本人的已授权账号。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_search_people",
+      "description": "按本人账号搜索收件人，返回真实候选和选择标识。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "maxLength": 36
+          },
+          "accountId": {
+            "type": "string",
+            "maxLength": 160
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "pageToken": {
+            "type": "string",
+            "maxLength": 4096
+          }
+        },
+        "required": [
+          "requestId",
+          "accountId",
+          "query"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_review",
+      "description": "核对邀请对象与发送身份，保存可选补充，生成加入当前原会话的邀请预览；不需要用户编辑 Agent 自动说明。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "maxLength": 36
+          },
+          "accountId": {
+            "type": "string",
+            "maxLength": 160
+          },
+          "selectionToken": {
+            "type": "string",
+            "maxLength": 36
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 1600
+          }
+        },
+        "required": [
+          "requestId",
+          "accountId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_send",
+      "description": "用户点击后发送刚预览的内容；结果未知时只允许在去重期限内手动重试原请求。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "maxLength": 36
+          },
+          "reviewToken": {
+            "type": "string",
+            "maxLength": 36
+          },
+          "shareAcknowledged": {
+            "type": "boolean"
+          },
+          "retrySameRequest": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "requestId",
+          "reviewToken",
+          "shareAcknowledged"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "follow_card",
+      "description": "在对话中发起或更新「飞书任务跟进」卡片。当你刚通过飞书向同事或群发出请求、需要对方回复信息或协助后才能继续当前任务（如索要仓库地址、申请权限、确认排查结果）时，主动调用本工具帮用户盯住对方回复：传 chat_id（或单聊 open_id，或话题 thread_id / message_id）和 goal（拿到回复后要继续推进的任务目标）。未传可选参数时自动继承本机默认设置（默认自动开启跟进、最多 5 轮、等待 3 天、收到回复后直接继续本地任务且不闲聊；勿硬填默认值覆盖用户设置）。对方回复唤醒当前任务并拿到所需信息后立刻继续推进原任务，达成目标传 finish=true（可附 to_latest=true）自动收尾；不要用于找对方闲聊。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "card_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "已有跟进卡片的 ID；用于刷新进展、开启/续跑或结束跟进"
+          },
+          "chat_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "要等待回复的飞书单聊或群聊 chat_id（oc_*）"
+          },
+          "open_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "单聊对方的 open_id（ou_*），未传 chat_id 时自动反查单聊会话"
+          },
+          "thread_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "可选：仅盯住指定飞书话题（omt_*）内的回复"
+          },
+          "message_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "可选：起始消息 ID（om_*），自动解析所属会话或话题"
+          },
+          "target_name": {
+            "type": "string",
+            "maxLength": 60,
+            "description": "展示给用户的对象名（同事姓名或群名）"
+          },
+          "goal": {
+            "type": "string",
+            "maxLength": 240,
+            "description": "一句话说明等待对方回复什么信息、拿到后继续推进什么任务（新建卡片必填）"
+          },
+          "auto_start": {
+            "type": "boolean",
+            "description": "可选：省略时沿用本机默认（默认自动开启）；传 false 强制停在待确认卡；传 true 立即开启"
+          },
+          "max_turns": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "可选：覆盖本次熔断轮次上限（1–50）；省略时沿用本机固化设置（默认 5）"
+          },
+          "duration_hours": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 168,
+            "description": "可选：覆盖本次等待有效期小时数（1–168）；省略时沿用本机固化设置（默认 72）"
+          },
+          "auto_reply": {
+            "type": "boolean",
+            "description": "可选：推进受阻时是否允许在目标范围内直接发飞书追问对方；省略时沿用本机固化设置（默认 false）"
+          },
+          "pause_on_self_reply": {
+            "type": "boolean",
+            "description": "可选：检测到用户在飞书里亲自回复该对话时是否自动暂停；省略时沿用本机固化设置（默认 false，由 AI 看到你的回复后自行判断）"
+          },
+          "status_note": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "可选：简短进展摘要，显示在卡片状态区"
+          },
+          "finish": {
+            "type": "boolean",
+            "description": "拿到所需结果或目标达成时传 true，自动停止后台等待并标记完成"
+          },
+          "to_latest": {
+            "type": "boolean",
+            "description": "把卡片挪到本轮回复末尾提醒用户查看（仅在需要提醒用户或完成收尾时传）"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "follow_settings",
+      "description": "只读查询本机固化的飞书任务跟进默认设置（auto_start / max_turns / duration_hours / auto_reply / pause_on_self_reply）以及当前任务已有的跟进卡片列表。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "set_follow_settings",
+      "description": "修改并固化本机飞书任务跟进的默认设置（持久化用于后续所有对话）。仅在用户明确要求调整默认行为时调用（如「不要默认自动开启跟进」「等待有效期改成 7 天」「推进受阻时允许直接追问」）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "auto_start": {
+            "type": "boolean",
+            "description": "AI 发起飞书请求后是否默认自动开始跟进（默认 true）"
+          },
+          "max_turns": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "默认熔断轮次上限（1–50，默认 5）"
+          },
+          "duration_hours": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 168,
+            "description": "默认等待有效期小时数（1–168，默认 72）"
+          },
+          "auto_reply": {
+            "type": "boolean",
+            "description": "推进受阻时默认是否允许在目标范围内直接发飞书追问（默认 false，不闲聊）"
+          },
+          "pause_on_self_reply": {
+            "type": "boolean",
+            "description": "默认检测到用户在飞书亲自回复时是否自动暂停（默认 false，关闭时你在飞书的回复也会同步给 AI 自行判断）"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sheet_insert_cell_media",
+      "description": "在飞书普通电子表格的一个空白单元格中插入原生图片或普通附件（例如 PDF、XLSX）。请先与用户确认表、页签、单元格和文件。调用 ghost_call 时，聊天中的单个文件或图片用顶层 attachments 交接，已授权的本地单文件用顶层 dir 传绝对路径。插入图片必须提供原始像素宽高。仅当回执 inserted=true 时报告插入成功。",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "spreadsheet",
+          "sheet",
+          "range",
+          "media_type"
+        ],
+        "properties": {
+          "spreadsheet": {
+            "type": "string",
+            "description": "目标电子表格的 URL 或 token"
+          },
+          "sheet": {
+            "type": "string",
+            "description": "明确指定普通页签 ID 或标题"
+          },
+          "range": {
+            "type": "string",
+            "description": "单个空白 A1 单元格，例如 D12"
+          },
+          "media_type": {
+            "type": "string",
+            "enum": [
+              "image",
+              "attachment"
+            ]
+          },
+          "file_name": {
+            "type": "string",
+            "description": "聊天图片的原文件名，含扩展名；本地文件和聊天附件使用宿主交接的文件名"
+          },
+          "image_width": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "图片原始像素宽，media_type=image 时必填"
+          },
+          "image_height": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "图片原始像素高，media_type=image 时必填"
+          },
+          "cindy_handoff_files": {
+            "type": "array",
+            "description": "由宿主从 ghost_call 顶层 attachments 注入，调用方无需填写"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "bitable_upload_attachment",
+      "description": "将一个聊天图片或普通文件、或已授权本地单文件追加到多维表格指定记录的附件字段（最大 20 MiB）。旧版接口读取后合并写回，非原子，避免多人同时编辑同一格（可能覆盖并发改动）。先确认目标与文件。聊天文件和图片用 ghost_call 顶层 attachments，本地文件用顶层 dir。仅 verified=true 表示独立回读确认。",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "app_token",
+          "table_id",
+          "record_id",
+          "field_id"
+        ],
+        "properties": {
+          "app_token": {
+            "type": "string"
+          },
+          "table_id": {
+            "type": "string"
+          },
+          "record_id": {
+            "type": "string"
+          },
+          "field_id": {
+            "type": "string"
+          },
+          "file_name": {
+            "type": "string"
+          },
+          "cindy_handoff_files": {
+            "type": "array",
+            "description": "由宿主注入，不由调用方填写"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  ],
+  "minCindyVersion": "0.1.122",
+  "notify": true,
+  "fs": true,
+  "sessionContext": true,
+  "card": {},
+  "agent": {
+    "hostTools": [
+      "scheduler"
+    ]
+  },
+  "routineEvents": {
+    "events": [
+      {
+        "type": "im.message.received",
+        "name": "收到飞书消息",
+        "fields": [
+          "chat_id",
+          "thread_id",
+          "message_id",
+          "sender_id",
+          "sender_name",
+          "from_self",
+          "from_plugin",
+          "msg_type"
+        ]
+      }
+    ]
+  },
+  "releaseNotes": "首个公开版本:组织已在后台提供飞书应用时可直接授权;也可使用你自己的飞书自建应用(App ID / App Secret)。",
+  "manual": {
+    "items": [
+      {
+        "dir": "manual/helping",
+        "name": "helping",
+        "description": "飞书求助、原任务共享、人工发送与回执恢复。"
+      },
+      {
+        "dir": "manual/follow-up",
+        "name": "follow-up",
+        "description": "飞书授权持续跟进卡片、后台唤醒边界与熔断收尾。"
+      },
+      {
+        "dir": "manual/bitable",
+        "name": "bitable",
+        "description": "多维表格附件、记录查询和唯一键写入、数据表及视图管理。"
+      }
+    ]
+  },
+  "mcpApps": {
+    "ui": {
+      "resources": [
+        {
+          "uri": "ui://feishu/help/v1",
+          "file": "ui/help.html",
+          "prefersBorder": true,
+          "csp": {
+            "connectDomains": [],
+            "resourceDomains": []
+          }
+        }
+      ],
+      "tools": {
+        "help_prepare": {
+          "resourceUri": "ui://feishu/help/v1",
+          "visibility": [
+            "model"
+          ]
+        },
+        "help_attach_invitation": {
+          "resourceUri": "ui://feishu/help/v1",
+          "visibility": [
+            "model"
+          ]
+        },
+        "help_get": {
+          "resourceUri": "ui://feishu/help/v1",
+          "visibility": [
+            "model"
+          ]
+        },
+        "help_read_form": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "help_list_accounts": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "help_search_people": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "help_review": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "help_send": {
+          "visibility": [
+            "app"
+          ]
+        }
+      }
+    }
+  },
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  }
+}

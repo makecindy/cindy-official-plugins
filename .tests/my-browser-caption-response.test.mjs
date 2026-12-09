@@ -157,3 +157,39 @@ test('captions in another language than the chosen track are never translated',a
   assert.equal((await captions({playerText:english})).result.ok,true);
 });
 
+test('YouTube SPA caption lookup ignores stale ytInitialPlayerResponse for a previous video',async()=>{
+  const start=source.indexOf("chrome.runtime.onMessage.addListener((m,sender,reply)=>{",source.indexOf('async function fetchYoutubeCaptions('));
+  const end=source.indexOf('// Resume only',start);
+  let handler,fetched=false,transcriptCalls=0;const pageURL='https://www.youtube.com/watch?v=newVideoId1';
+  const context={
+    URL,crypto,AbortSignal,TextDecoder,Uint8Array,CindyLearning:core,
+    CindyYoutubeTranscript:{read:()=>{transcriptCalls++;return {ok:false,error:'PAGE_CHANGED'};}},
+    fetch:async()=>{fetched=true;return new Response('');},
+    learningRequest:async()=>({ok:true}),
+    network:{document:async()=>'doc'},
+    chrome:{
+      runtime:{id:'fixture',onMessage:{addListener:f=>handler=f}},
+      tabs:{get:async()=>({id:7,url:pageURL})},
+      scripting:{executeScript:async({func})=>{
+        // Execute the actual injected player-response reader against a stale SPA global.
+        const pageCtx={
+          URL,
+          location:new URL(pageURL),
+          document:{querySelector:()=>null},
+          ytInitialPlayerResponse:{
+            videoDetails:{videoId:'oldVideoId0'},
+            captions:{playerCaptionsTracklistRenderer:{captionTracks:[{languageCode:'en',baseUrl:'https://www.youtube.com/api/timedtext?v=oldVideoId0'}]}},
+          },
+        };
+        return [{documentId:'doc',result:vm.runInNewContext('('+func.toString()+')()',pageCtx)}];
+      }},
+    },
+  };
+  vm.runInNewContext(helper+'\n'+source.slice(start,end),context);
+  const res=await new Promise(resolve=>handler({type:'cindy-captions',target:'zh-CN'},{id:'fixture',frameId:0,documentId:'doc',tab:{id:7},url:pageURL},resolve));
+  assert.equal(fetched,false,'stale track URL from the previous video is never fetched');
+  assert.equal(transcriptCalls,0,'stale player response retries via SUBTITLE_UNAVAILABLE without touching transcript DOM');
+  assert.equal(res.ok,false);
+  assert.equal(res.error,'SUBTITLE_UNAVAILABLE','stale ytInitialPlayerResponse from the previous video is ignored');
+});
+

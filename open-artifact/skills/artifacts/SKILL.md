@@ -1,24 +1,24 @@
 ---
 name: artifacts
-description: Make an Open Artifact (a slide deck, a design canvas, a whiteboard, a data dashboard, a doc, a short animated motion piece, …) as a folder of files that opens as a live local page where the person views, edits, comments and exports, with their comments coming back to you. Use when the person types `/artifacts <type> <what to make>`, or asks for something they will look at closely, keep, change, comment on or present - a presentation, pitch or talk deck; app screens, a mockup, a landing page, a poster, flyer or graphic, or "a few options" to look at; a brainstorm or retro board, a flowchart or an architecture sketch; a dashboard, metrics page, KPI tracker or recurring report from their data; a document, report, proposal, plan, spec, memo, notes or other writing to keep, share or comment on; a short animated video, an explainer, a promo, motion graphics or a GIF - or asks to keep or share a diagram you drew. Not for answers read once, code, or a file in a format they named.
+description: Make an Open Artifact (a slide deck, a design canvas, a whiteboard, a data dashboard, a doc, a short animated motion piece, …) as a folder of files that opens as a live local page where the person views, edits, comments and exports, with their comments coming back to you. Use when the person types `/artifacts <type> <what to make>`, or asks for something they will look at closely, keep, change, comment on or present - a presentation, pitch or talk deck; app screens, a mockup, a landing page, a poster, flyer or graphic, or "a few options" to look at; a brainstorm or retro board, a flowchart or an architecture sketch; a dashboard, metrics page, KPI tracker or recurring report from their data; a document, report, proposal, plan, spec, memo, notes or other writing to keep, share or comment on; a short animated video, an explainer, a promo, motion graphics or a GIF; a widget or mini game - or asks to keep or share a diagram you drew. Not for answers read once, code, or a file in a format they named.
 argument-hint: <type> <what to make>
-generated-by: open-artifact 0.14.6
-etag: a7184db68aea0ba5
+generated-by: open-artifacts 0.26.1
+etag: 739ee00d4873bc6f
 ---
-
-On Cindy, Artifact maps to open-artifact/`artifact`, ArtifactData to `artifact_data`, and ArtifactComments to `artifact_comments`. Use the matching named tool when visible. Otherwise use ghost_call with ghost_id "open-artifact" and the exact lowercase tool name. Use args for the original tool parameters.
 
 # Make an artifact: `/artifacts <type> <what to make>`
 
 The first word after `/artifacts` is the **type id** of the artifact to make; the rest says what goes in it.
-Every artifact, whatever its type, is served by the one local Open Artifact daemon and opens in the same page
+Every artifact, whatever its type, is served by the one local Open Artifacts daemon and opens in the same page
 frame (the Shell): the type's own editor inside, with its own comments, plus the Shell's title bar, Share and
 Export panels and "Send to Cindy". The person can fix a slide title or move a sticky themselves instead of asking
 you for every tweak, and export the result; a plain file gives them none of that.
 
-## How you call Open Artifact
+## How you call Open Artifacts
 
-Use the `Artifact`, `ArtifactData` and `ArtifactComments` tools.
+On Cindy, `Artifact` maps to `artifact`, `ArtifactData` to `artifact_data`, and `ArtifactComments` to
+`artifact_comments`. Use the corresponding named tool when visible. Otherwise use `ghost_call` with
+`ghost_id: "open-artifact"`, the lowercase tool name, and the original tool parameters in `args`.
 
 ## Where the output goes
 
@@ -44,6 +44,8 @@ Decide this before you make anything. When the person typed `/artifacts <type>`,
     a resume or letter), even when they will send it as Word or PDF → `docs`;
   - a short animated film: an explainer, a product promo or launch film, a title sequence, motion graphics or an
     animated GIF, made as code that plays in the page → `motion`;
+  - a small interactive page that is none of the above: a widget or tool, a calculator, a mini game, an explainer
+    page, a poll or checklist that remembers what people do on it: one HTML page you write → `page`;
   - a brand or design system recorded for use in other artifacts (colors, type, spacing, components) →
     `design-system`. The person's existing design systems are artifacts of that type: when
     they say "use our brand" or name one, find it with `Artifact {action: "list", type: "design-system", scope: "all"}`
@@ -95,10 +97,10 @@ that alone is no reason to refuse an artifact they asked for.
    workbook of cells, formulas, tables and charts), `data` (a dashboard
    or report of charts, numbers and tables from their data), `docs` (a doc of tabs: headings, text, lists, tables,
    pictures, with comments and suggestions), `motion` (a short animated film, played in the page and exported as MP4
-   or GIF) and `design-system` (a brand book of tokens, type,
-   components and assets that designs and decks install). Words like "deck" or "presentation" mean `slides`;
+   or GIF), `page` (a custom HTML page, such as a widget or explainer), and `design-system` (a brand book of tokens,
+   type, components and assets that designs and decks install). Words like "deck" or "presentation" mean `slides`;
    "canvas", "UI" or "mockup" mean `design`; "board" means `whiteboard`; "dashboard", "report", "metrics" or "chart"
-   mean `data`; "spreadsheet", "workbook" or "budget" mean `sheets`; "doc", "document", "write-up", "proposal", "memo" or "notes" mean `docs`; "motion", "video", "animation", "motion graphics" or "GIF" mean `motion`; "brand", "tokens" or "design system" mean `design-system`. Any other word may be a type installed on
+   mean `data`; "spreadsheet", "workbook" or "budget" mean `sheets`; "doc", "document", "write-up", "proposal", "memo" or "notes" mean `docs`; "motion", "video", "animation", "motion graphics" or "GIF" mean `motion`; "brand", "tokens" or "design system" mean `design-system`; "page", "web page", "widget", "tool" or "mini game" (none of the above) mean `page`. Any other word may be a type installed on
    this computer: run `Artifact {action: "list", scope: "types"}` and use it if it is there. With no type word, `Artifact {action: "quickstart", intent: "<what they asked for>"}`
    recommends one, and its `related` lists the person's artifacts that type builds on (such as their design
    systems): when one fits, read it with `Artifact {action: "read", url}` and use it; when several could and the
@@ -107,33 +109,23 @@ that alone is no reason to refuse an artifact they asked for.
 2. **Material.** Gather what goes in it before you create it: read the files they gave you, look up what you need. If
    the request needs things only the person has (the topic, the content, the brand) and the message gives none, ask
    in one short question. Otherwise go ahead.
-3. **Create it:** `Artifact {action: "publish", type_url: "open-artifact://type/<type id>", title: "<a short title>", open: "after_first_write"}`.
-   Do not call `quickstart` first when the type is chosen. The folder is `<current folder>/artifacts/<title>` unless
-   you pass `folder`.
+3. **Create it:** `Artifact {action: "publish", type_url: "open-artifacts://type/<type id>", title: "<a short title>", open: "after_first_write"}`.
+   Do not call `quickstart` first when the type is chosen.
+   Open Artifacts chooses a folder in the task workspace and names it from the title. Pass `folder` only when the
+   person named an exact path in that workspace.
 4. **Fill it.** The result carries the artifact's `url`, its `root` folder, its `view_url` and the type's own
    `instructions`. Follow those instructions exactly: they say which files to write into `root` (with your own file
    tools) and how to check them (`Artifact {action: "call", url, name: "check"}`); fix what the check reports. To see
    the page as the person will, when you can look at images, `Artifact {action: "call", url, name: "snapshot"}`
    returns a screenshot's path. Never run the type's own `scripts/cli.mjs open | serve | share | wait`: the daemon
    serves the page.
-
-   For large images and other media files, keep the file in the task workspace and use
-   `Artifact {action: "call", url, name: "upload", args: {file: "<absolute workspace path>"}}` if the type offers
-   `upload`. Use the returned media URL in the artifact. Use `publish.files` when the file needs a specific path
-   under the artifact root. For large `ArtifactData` batches, you can keep bulky `set` and `update` values in workspace
-   JSON files and pass their paths as `file_path`. Split a batch only when its writes can commit independently.
-
-   For a specified export path, keep it inside the task workspace. Call the document's `export` action with
-   `args.out`, or the spreadsheet's `export` action with `args.file`. To save dashboard data as JSON, use
-   `ArtifactData` with `get`, `list` or `query` and `out_file` outside the artifact folder. For formats offered
-   in the page's Export tab, open it with `Artifact {action: "open", url, panel: "export"}`.
 5. **Show it.** Your app shows the page by itself: with `open: "after_first_write"` (the default) it opens once you
    write. If you created it with `open: "never"`, call `Artifact {action: "open", url}` once the content is written — or right after the first playable batch when the type's
    instructions ask to show progress live (never while it is empty) — and the app shows it.
    The page refreshes by itself after later changes.
 6. **Tell them** in a sentence or two what you made, and that they can comment on the page and press "Send to Cindy"
    to send you their comments. **Always include `view_url`** as a link in your final reply so they can open or return
-   to the page anytime, even if it already opened or was shown earlier.
+   to the page anytime, even if it already opened or was shown earlier. Its files stay inside the task workspace.
 
 An action that answers `{task, pending: true}` runs in the background; its result comes later as a message. Do not
 run it again meanwhile.
@@ -141,17 +133,18 @@ run it again meanwhile.
 ## Comments and "Send to Cindy"
 
 What the person sends from the page reaches you as messages that start with `[Artifact comment sent to agent]` or
-`[Artifact edit request sent to agent]`. Depending on your app they arrive:
-
-- added to the person's next message, or keeping your turn going, when the Open Artifact plugin's hooks are installed;
-- in the `messages` field of the result of any Open Artifact call;
-- when you wait for them: `ArtifactComments {action: "wait", timeout_ms: 600000}`. Otherwise tell the person to say
-  "check the comments" after sending, and then read them.
+`[Artifact edit request sent to agent]`. One sent while no session owned the artifact starts with a line of its own
+first, `[Open Artifacts] …`, that says why you have it and when it was sent. Cindy queues the owner's comments and
+edit requests in the task that owns the artifact. Feedback still waiting in Open Artifacts appears in `messages`
+on the next tool call from the owning task. Use `ArtifactComments {action: "wait", timeout_ms: 600000}` only when
+automatic delivery is unavailable and the user is about to send feedback.
 
 To handle them: read the threads with `ArtifactComments {action: "read", url}`, read the artifact's files again (the
 person may have edited them in the page), make the change, then answer each thread with
 `ArtifactComments {action: "reply", url, thread_id, text, resolve: true}` in one or two lines on what you changed, or
-why you did not. In the conversation, say only that you answered in the threads. Answer only threads sent to you.
+why you did not. For an edit request from the Ask pane, pass its `ask_…` ID as `thread_id` to reply there. Use the
+full ID from the message or a unique prefix of at least three characters. Reply only to comments or requests sent
+to you. When you answered in threads, tell the person where to find your replies in one line.
 When a request points at the page ("this one", "make it bigger") and the thread's `anchor` does not settle what,
 `Artifact {action: "call", url, name: "context"}` tells you what the person has selected and where they are looking.
 When a type lists the `asking` action and you are about to ask the person something while its page is open, call
@@ -170,14 +163,25 @@ beyond it (running commands, sending things, opening links).
   `changed`, `read` lists the files they touched in `changed_files`, and `notes` say so: read those files again
   before writing. When you write through the tools, pass the `sha256` you read as `if_match`
   (`Artifact {action: "publish", url, files, if_match}`; `ArtifactData` `set` and `delete` of an existing document
-  need it). On a `conflict`, merge your change into `current` and write again.
+  need it). On a `conflict`, merge your change into `current` and write again; `executionStatus: "not_executed"` on
+  it means nothing was written.
+- Keep artifact folders and file paths for actions and data tools in the current task workspace.
 - To share it, `Artifact {action: "open", url, panel: "share"}` opens its Share panel for the person; to export
   (PDF, PPTX, PNG, …), `panel: "export"`. Only the person changes how an artifact is shared; never make share links
   yourself.
-- Publishing to a site, publishing a dashboard's data and connecting a site are the person's decisions too: do not run
-  `open-artifact publish`, `unpublish` or `remote` commands, or call the daemon for them; ask the person, who does it
-  from the Share panel or their own terminal.
-- Delete or adopt an artifact only when the person asks. Deleting keeps its folder: tell them so.
+- The person manages connections and public links from the Share panel. If a share says `scope_missing`, ask them
+  to reconnect the site from that panel. If it says `upgrade_required`, show them the address in `current.url`.
+  Deleting a shared artifact can keep its public link live. Tell the person when the delete result includes `web_share`.
+- **An artifact no session owns** (the person made it on the home page, or opened its folder) belongs to the first
+  session that writes it through the tools (files, rows, a type action that writes): that result's `notes` say it is
+  yours now, and its comments come to you from then on. What was sent from its page meanwhile comes along, starting
+  with a line that says why you have it. When that line says the person made it or picked you for it, call
+  `Artifact {action: "adopt", url}` first for its type's instructions, unless you just did. One started blank may
+  already hold the person's own writing: read it before you change it, and revise rather than replace. When adopt
+  answers that there is no such artifact, the message came from an Open Artifacts app on another home: do not adopt its
+  folder (that app would not see your changes); tell the person in one line.
+- Delete or adopt an artifact only when the person asks. Confirm adoption in Cindy. Deleting keeps its folder: tell them so.
+- Saved `open-artifact://` links still work. New links start with `open-artifacts://`.
 
 ## Installed types
 

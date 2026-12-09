@@ -87,6 +87,37 @@ exit 1
   };
 }
 
+test('outdated unresolved threads are cleanup hints, never verdict blockers', t => {
+  const run = fixture(t);
+  const thread = (id, isOutdated, isResolved, comments = []) => ({
+    id, isOutdated, isResolved, path: 'example.js', comments: { nodes: comments },
+  });
+  const abandoned = thread('outdated', true, false, [
+    { id: 'review', author: { login: 'bot', __typename: 'Bot' } },
+    { id: 'fix', author: { login: 'contributor', __typename: 'User' }, url: 'https://github.com/example/repo/pull/54#discussion_r1' },
+  ]);
+  for (const mergeStateStatus of ['BLOCKED', 'CLEAN']) {
+    const pr = { mergeStateStatus, reviewDecision: 'APPROVED', timelineItems: { nodes: [] } };
+    const baseline = run(pr);
+    const result = run({ ...pr, reviewThreads: { nodes: [abandoned, thread('closed', true, true)] } });
+    assert.equal(result.verdict, mergeStateStatus === 'BLOCKED' ? 'BLOCKED_HUMAN' : 'READY');
+    assert.equal(result.verdict, baseline.verdict);
+    assert.deepEqual(result.blockers, baseline.blockers);
+    assert.equal(result.reviewThreads.unresolvedCount, 0);
+    assert.equal(result.reviewThreads.outdatedUnresolvedCount, 1);
+    assert.deepEqual(result.cleanup.outdatedUnresolvedThreads, [
+      { id: 'outdated', path: 'example.js', lastAuthor: 'contributor', lastAuthorIsBot: false,
+        url: 'https://github.com/example/repo/pull/54#discussion_r1' },
+    ]);
+    assert.deepEqual(baseline.cleanup.outdatedUnresolvedThreads, []);
+  }
+  const active = run({ mergeStateStatus: 'BLOCKED', timelineItems: { nodes: [] },
+    reviewThreads: { nodes: [abandoned, thread('active', false, false)] } });
+  assert.equal(active.verdict, 'NEEDS_WORK');
+  assert.ok(active.blockers.includes('unresolved_review_threads'));
+  assert.deepEqual(active.cleanup.outdatedUnresolvedThreads.map(t => t.id), ['outdated']);
+});
+
 test('base movement uses the live ref in both probe and full snapshot despite a stale REST base', t => {
   const run = fixture(t);
   const pr = (base) => ({ timelineItems: { nodes: [] }, baseRef: base ? { target: { oid: base } } : null });
@@ -157,6 +188,23 @@ test('full snapshot: a long review thread keeps its first comment and says how m
   assert.equal(snap.reviewThreads.commentsOmitted, 14);
 });
 
+test('full snapshot: every remark keeps the repository role GitHub reports for its author', t => {
+  const run = fixture(t);
+  const at = '2026-11-03T00:00:00Z';
+  const remark = (id, authorAssociation) => ({ id, databaseId: 1, author: { login: id, __typename: 'User' }, authorAssociation, body: '@me', createdAt: at, updatedAt: at, url: '' });
+  const snap = run({
+    comments: { totalCount: 1, nodes: [remark('top', 'MEMBER')] },
+    reviews: { totalCount: 1, nodes: [{ ...remark('review', 'COLLABORATOR'), state: 'COMMENTED', submittedAt: at, commit: { oid: 'head-sha' } }] },
+    reviewThreads: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{
+      id: 'T1', isResolved: false, isOutdated: false, path: 'a.js', line: 1, originalLine: 1,
+      firstComment: { nodes: [remark('inline', 'OWNER')] }, comments: { totalCount: 2, nodes: [remark('inline', 'OWNER'), remark('reply', undefined)] },
+    }] },
+  });
+  assert.equal(snap.comments[0].authorAssociation, 'MEMBER');
+  assert.equal(snap.reviews[0].authorAssociation, 'COLLABORATOR');
+  assert.deepEqual(snap.reviewThreads.nodes[0].comments.map(c => c.authorAssociation), ['OWNER', null]);
+});
+
 test('full snapshot: terminal status wins over historical failure', t => {
   const run = fixture(t);
   assert.equal(run({ merged: true, closed: true }).verdict, 'MERGED_CLEANUP_READY');
@@ -225,6 +273,35 @@ process.exitCode = 1;
     });
     assert.equal(result.status, 1);
     assert.match(result.stderr, new RegExp(`\\[gh-rate-limit\\] retryAt=${retryAt * 1000}`));
+  }
+});
+
+test('anonymous GraphQL 403 is a sign-in failure, not a shared PR quota', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-anonymous-graphql-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/sh\nprintf "%s" "$GH_RESPONSE"\nprintf "%s" "$GH_ERROR" >&2\nexit 1\n', { mode: 0o755 });
+  const moduleUrl = new URL('../../cindy-github/skills/pr/scripts/lib/gh.mjs', import.meta.url).href;
+  const message = 'API rate limit exceeded. Authenticated requests get a higher rate limit.';
+  for (const [limit, detail, expected] of [
+    ['0', 'API rate limit exceeded', 'auth'],
+    [null, message, 'auth'],
+    ['5000', 'API rate limit exceeded', 'rate-limit'],
+  ]) {
+    const headers = ['HTTP/2.0 403 Forbidden', 'X-RateLimit-Remaining: 0'];
+    if (limit !== null) headers.push('X-RateLimit-Limit: ' + limit);
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e',
+      `import { ghGraphQL } from ${JSON.stringify(moduleUrl)}; await ghGraphQL('query{}', {}, { includeHeaders: true });`], {
+      encoding: 'utf8', env: {
+        ...process.env, PATH: dir + path.delimiter + process.env.PATH,
+        GH_RESPONSE: limit === null ? '' : headers.concat('', '{}').join('\r\n'),
+        GH_ERROR: 'gh: ' + detail + ' (HTTP 403)',
+      },
+    });
+    assert.equal(result.status, 1);
+    const plan = snapshotFailurePlan({ code: result.status, stderr: result.stderr }, null, Date.now());
+    assert.equal(plan.diagnosis.kind, expected, result.stderr);
+    assert.equal(plan.rateLimited, expected === 'rate-limit');
+    assert.equal(result.stderr.includes('[gh-rate-limit]'), expected === 'rate-limit');
   }
 });
 
@@ -369,11 +446,51 @@ test('checks keep only the latest run per name, carry required flags, and the pr
   assert.equal(snap.checksSummary.failed, 1, 'the re-run replaced the cancelled verify');
 
   const probe = run({
-    isDraft: false, mergeable: 'MERGEABLE', comments: { totalCount: 2, nodes: [{ updatedAt: 'c2' }] },
-    reviews: { totalCount: 0, nodes: [] }, reviewThreads: { totalCount: 1 }, baseRef: { target: { oid: 'base-sha' } },
+    isDraft: false, mergeable: 'MERGEABLE', updatedAt: 'u1',
+    comments: { totalCount: 2, nodes: [{ updatedAt: 'c2' }] },
+    reviews: { totalCount: 0, nodes: [] }, reviewThreads: { totalCount: 1 },
+    reviewRequests: { totalCount: 1 },
+    baseRef: { target: { oid: 'base-sha' } },
     commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { checkRunCountsByState: [{ state: 'SUCCESS', count: 3 }, { state: 'QUEUED', count: 0 }] } } } }] },
   }, 'ahead', { args: ['--probe'] });
-  assert.deepEqual(probe, { status: 'OPEN false MERGEABLE head-sha  SUCCESS:3 ', remarks: '2 c2 0  1 0', base: 'base-sha' });
+  assert.deepEqual(probe, { status: 'OPEN false MERGEABLE head-sha  SUCCESS:3 ', remarks: '2 c2 0  1 0 u1 1', base: 'base-sha' });
+});
+
+test('snapshot preserves review updatedAt, extracts requestedReviewerBots, and probe detects updatedAt/reviewRequest changes', t => {
+  const run = fixture(t);
+  const pr = {
+    updatedAt: '2026-10-17T10:10:00Z',
+    reviews: {
+      totalCount: 1,
+      nodes: [{
+        id: 'R1',
+        author: { login: 'alice', __typename: 'User' },
+        state: 'COMMENTED',
+        body: 'Edited review body',
+        submittedAt: '2026-10-17T10:00:00Z',
+        updatedAt: '2026-10-17T10:05:00Z',
+        url: 'https://gh/R1',
+        commit: { oid: 'head-sha' },
+      }],
+    },
+    reviewRequests: {
+      totalCount: 3,
+      nodes: [
+        { requestedReviewer: { __typename: 'Bot', login: 'copilot-pull-request-reviewer' } },
+        { requestedReviewer: { __typename: 'User', login: 'coderabbitai[bot]' } },
+        { requestedReviewer: { __typename: 'User', login: 'bob' } },
+      ],
+    },
+    timelineItems: { nodes: [] },
+  };
+  const snap = run(pr, 'ahead', { rollup: [] });
+  assert.equal(snap.reviews[0].updatedAt, '2026-10-17T10:05:00Z');
+  assert.deepEqual(snap.requestedReviewerBots, ['coderabbitai', 'copilot-pull-request-reviewer']);
+  const p1 = run(pr, 'ahead', { args: ['--probe'] });
+  const p2 = run({ ...pr, updatedAt: '2026-10-17T10:12:00Z' }, 'ahead', { args: ['--probe'] });
+  const p3 = run({ ...pr, reviewRequests: { totalCount: 2, nodes: [] } }, 'ahead', { args: ['--probe'] });
+  assert.notEqual(p1.remarks, p2.remarks, 'editing an earlier comment or thread bumps PR updatedAt in probe');
+  assert.notEqual(p1.remarks, p3.remarks, 'changing reviewRequests bumps probe');
 });
 
 test('required inventory: missing checks wait, rules change, unknown stays unknown', t => {
