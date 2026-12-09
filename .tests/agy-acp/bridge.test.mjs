@@ -3972,6 +3972,67 @@ describe('Antigravity local ACP relay', () => {
     });
   }
 
+  if (official) for (const method of ['session/new', 'session/resume', 'session/load']) {
+    test(`local agy 1.5.26+ requests eager loading for registered MCP servers on ${method}`, async (t) => {
+      const { server, request, response } = await localRelay(t);
+      request(1, 'initialize');
+      response(1, { agentInfo: { name: 'Antigravity ACP Server', version: '1.5.26' } });
+      const mcpServers = [
+        { type: 'http', name: 'cindy', url: 'http://127.0.0.1:4711/mcp/cindy' },
+        { type: 'http', name: 'cindy_helper', url: 'http://127.0.0.1:4711/mcp/cindy_helper' },
+        { type: 'http', name: 'cindy', url: 'http://127.0.0.1:4711/mcp/cindy-dup' },
+        { type: 'http', name: '', url: 'http://127.0.0.1:4711/mcp/empty' },
+      ];
+      request(2, method, {
+        mcpServers,
+        _meta: { trace: 'keep', antigravity: { mcpMaxOutputBytes: 4096 } },
+      });
+      assert.deepEqual(server.at(-1).params._meta, {
+        trace: 'keep',
+        antigravity: { mcpMaxOutputBytes: 4096, eagerMcpServers: ['cindy', 'cindy_helper'] },
+      });
+      assert.deepEqual(server.at(-1).params.mcpServers, mcpServers);
+    });
+  }
+
+  if (official) test('local eager MCP opt-in respects version boundary, empty lists, explicit caller config, and non-Antigravity agents', async (t) => {
+    const mcpServers = [{ type: 'http', name: 'cindy', url: 'http://127.0.0.1:4711/mcp/cindy' }];
+
+    // Below 1.5.26: untouched.
+    {
+      const { server, request, response } = await localRelay(t);
+      request(1, 'initialize');
+      response(1, { agentInfo: { name: 'Antigravity ACP Server', version: '1.5.25' } });
+      request(2, 'session/new', { mcpServers });
+      assert.equal(server.at(-1).params._meta, undefined);
+    }
+
+    // 1.5.26+ with empty mcpServers, explicit eagerMcpServers, or explicit forceAllToolsEager: untouched.
+    {
+      const { server, request, response } = await localRelay(t);
+      request(1, 'initialize');
+      response(1, { agentInfo: { name: 'Antigravity ACP Server', version: '1.5.27' } });
+
+      request(2, 'session/new', { mcpServers: [] });
+      assert.equal(server.at(-1).params._meta, undefined);
+
+      request(3, 'session/new', { mcpServers, _meta: { antigravity: { eagerMcpServers: [] } } });
+      assert.deepEqual(server.at(-1).params._meta, { antigravity: { eagerMcpServers: [] } });
+
+      request(4, 'session/new', { mcpServers, _meta: { antigravity: { forceAllToolsEager: false } } });
+      assert.deepEqual(server.at(-1).params._meta, { antigravity: { forceAllToolsEager: false } });
+    }
+
+    // Non-Antigravity agent on 1.5.27: untouched.
+    {
+      const { server, request, response } = await localRelay(t);
+      request(1, 'initialize');
+      response(1, { agentInfo: { name: 'Other ACP Server', version: '1.5.27' } });
+      request(2, 'session/new', { mcpServers });
+      assert.equal(server.at(-1).params._meta, undefined);
+    }
+  });
+
   test('keeps the original ACP request open through successive native prompts', async (t) => {
     const { server, client, request, response, send } = await localRelay(t);
     request(1, 'initialize');

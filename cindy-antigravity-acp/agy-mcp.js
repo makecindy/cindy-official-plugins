@@ -2,9 +2,44 @@
 
 const MAX_TRACKED_CALLS = 2_000;
 const LAZY_MCP_TOOLS = Object.freeze(['call_mcp_tool', 'list_resources', 'read_resource']);
+/** agy defaults ACP-supplied MCP servers to lazy loading from this version. */
+const LAZY_MCP_MIN_VERSION = Object.freeze([1, 5, 26]);
 
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** `1.5.26`, `agy 1.6.0-beta.2`, … at or above `min`. Unreadable versions are not. */
+function versionAtLeast(version, min) {
+  const match = /(\d+)\.(\d+)\.(\d+)/.exec(typeof version === 'string' ? version : '');
+  if (!match) return false;
+  for (let index = 0; index < 3; index += 1) {
+    const part = Number(match[index + 1]);
+    if (part !== min[index]) return part > min[index];
+  }
+  return true;
+}
+
+/**
+ * Opts ACP session-open requests into eager loading for the session's registered MCP servers
+ * on agy 1.5.26+, where client-supplied MCP servers otherwise default to lazy `call_mcp_tool`.
+ * Preserves existing `_meta` / `_meta.antigravity` fields and respects an explicit caller
+ * `eagerMcpServers` / `forceAllToolsEager` setting unless `override` is true (used by remote
+ * workspace hooks so unregistered server names cannot be requested).
+ */
+function withEagerMcpServers(params, serverNames, { override = false } = {}) {
+  if (!isObject(params) || !Array.isArray(serverNames)) return params;
+  const uniqueNames = [...new Set(serverNames.filter((name) => typeof name === 'string' && name))];
+  if (!override && uniqueNames.length === 0) return params;
+  const meta = isObject(params._meta) ? params._meta : {};
+  const antigravity = isObject(meta.antigravity) ? meta.antigravity : {};
+  if (!override && (Array.isArray(antigravity.eagerMcpServers) || antigravity.forceAllToolsEager !== undefined)) {
+    return params;
+  }
+  return {
+    ...params,
+    _meta: { ...meta, antigravity: { ...antigravity, eagerMcpServers: uniqueNames } },
+  };
 }
 
 /** agy connects to HTTP MCP servers without declaring it; Cindy only passes them if it does. */
@@ -189,6 +224,7 @@ function normalizeMcpToolCall(toolCall, seen, serverNames, { allowLegacyEnvelope
 }
 
 module.exports = {
+  LAZY_MCP_MIN_VERSION,
   LAZY_MCP_TOOLS,
   adaptAgyNativeToolUpdate,
   clientSupportsElicitationForm,
@@ -199,4 +235,6 @@ module.exports = {
   mcpToolPrefixes,
   normalizedServerName,
   normalizeMcpToolCall,
+  versionAtLeast,
+  withEagerMcpServers,
 };

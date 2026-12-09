@@ -105,6 +105,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {
+  LAZY_MCP_MIN_VERSION,
   LAZY_MCP_TOOLS,
   adaptAgyNativeToolUpdate,
   clientSupportsElicitationForm,
@@ -115,6 +116,8 @@ const {
   mcpToolPrefixes,
   normalizedServerName,
   normalizeMcpToolCall,
+  versionAtLeast,
+  withEagerMcpServers,
 } = require('./agy-mcp.js');
 const { createSteeringRelay } = require('./agy-steering.js');
 const { APP_DATA_DIR_NAME, appDataDirOf } = require('./agy-account-dir.js');
@@ -163,8 +166,6 @@ const FULL_TOOLS = Object.freeze([
 const SUBAGENT_TOOL = 'invoke_subagent';
 /** First agy version the hooks were checked against; an older agy runs under the restricted agent. */
 const HOOKS_MIN_VERSION = Object.freeze([1, 5, 19]);
-/** agy defaults ACP-supplied MCP servers to lazy loading from this version. */
-const LAZY_MCP_MIN_VERSION = Object.freeze([1, 5, 26]);
 /** The built-in subagent type that keeps the session's MCP servers (checked against agy 1.5.19). */
 const HOOKS_SUBAGENT_TYPE = 'self';
 const HOOK_NAME = 'cindy-remote-workspace';
@@ -235,17 +236,6 @@ function isGuestWorkspaceLaunch(argv) {
 
 function isRemoteWorkspaceLaunch(argv) {
   return Array.isArray(argv) && (argv.slice(2).includes(REMOTE_WORKSPACE_ARG) || argv.slice(2).includes(GUEST_WORKSPACE_ARG));
-}
-
-/** `1.5.13`, `agy 1.6.0-beta.2`, … at or above `min`. Unreadable versions are not. */
-function versionAtLeast(version, min) {
-  const match = /(\d+)\.(\d+)\.(\d+)/.exec(typeof version === 'string' ? version : '');
-  if (!match) return false;
-  for (let index = 0; index < 3; index += 1) {
-    const part = Number(match[index + 1]);
-    if (part !== min[index]) return part > min[index];
-  }
-  return true;
 }
 
 function versionSupported(version) {
@@ -1247,14 +1237,12 @@ function startRemoteWorkspace(agyPath, host) {
       }
       phase = 'opening';
       serverNames = servers.map((server) => server.name);
-      const params = { ...withoutSystemPrompt(request.params), mcpServers: servers };
-      if (hooked && versionAtLeast(host.agyVersion, LAZY_MCP_MIN_VERSION)) {
+      const baseParams = { ...withoutSystemPrompt(request.params), mcpServers: servers };
+      const params = hooked && versionAtLeast(host.agyVersion, LAZY_MCP_MIN_VERSION)
         // Direct tools do not need to read schema files on the engine host. The scoped hook
         // still checks the server name if agy uses a lazy dispatcher.
-        const meta = isObject(params._meta) ? params._meta : {};
-        const antigravity = isObject(meta.antigravity) ? meta.antigravity : {};
-        params._meta = { ...meta, antigravity: { ...antigravity, eagerMcpServers: serverNames } };
-      }
+        ? withEagerMcpServers(baseParams, serverNames, { override: true })
+        : baseParams;
       sessionRequest = { ...request, params };
       const current = agent;
       current.on('error', (error) => {
