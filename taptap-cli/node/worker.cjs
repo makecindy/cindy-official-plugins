@@ -1023,6 +1023,13 @@ const NAME_OPERAND_PATHS = new Set([
   'development troubleshoot',
 ]);
 
+// These development paths read or write the current project even when no
+// positional path is given, so they still need a usable session workdir.
+const WORKDIR_REQUIRED_PATHS = new Set([
+  'development build',
+  'development troubleshoot debug-feedback',
+]);
+
 // The command a call actually names. Container commands (`materials`, `task`,
 // `skills`) print no risk of their own — it lives on the subcommand — so a
 // leading positional that names one of the container's children belongs to the
@@ -1063,7 +1070,15 @@ function needsLocalFiles(args) {
     })) return true;
   }
   if (typeof args.data === 'string' && args.data.startsWith('@')) return true;
-  for (const key of ['output', 'output_dir', 'output-dir']) {
+  for (const key of ['output', 'output_dir', 'output-dir', 'out']) {
+    if (typeof args[key] === 'string' && args[key]) return true;
+  }
+  return false;
+}
+
+function hasLocalFileFlags(args) {
+  if (typeof args.data === 'string' && args.data.startsWith('@')) return true;
+  for (const key of ['output', 'output_dir', 'output-dir', 'out']) {
     if (typeof args[key] === 'string' && args[key]) return true;
   }
   return false;
@@ -1337,10 +1352,12 @@ async function callTool(params) {
   // the session started is no root at all.
   const workdirUsable = Boolean(runOpts.cwd) && fs.existsSync(runOpts.cwd);
   const operandPath = riskTokens.length > 1 ? riskTokens : tokens;
+  const nameOperandPath = NAME_OPERAND_PATHS.has(operandPath.slice(0, 2).join(' '));
   const noFileOperands = referenceOnly
     || IDENTIFIER_OPERAND_HEADS.has(operandPath[0])
-    || NAME_OPERAND_PATHS.has(operandPath.slice(0, 2).join(' '));
-  if (!helpOnly && !noFileOperands && needsLocalFiles(args) && !workdirUsable) {
+    || (nameOperandPath && !hasLocalFileFlags(args));
+  const workdirRequired = needsLocalFiles(args) || WORKDIR_REQUIRED_PATHS.has(pathKey);
+  if (!helpOnly && !noFileOperands && workdirRequired && !workdirUsable) {
     return {
       ok: false,
       errorCode: 'WORKDIR_REQUIRED',

@@ -787,6 +787,20 @@ test('development topic names do not require a local workdir', async () => {
   assert.deepEqual(template.result.data.envelope.data.echo, ['development', 'template', 'multiplayer-manager']);
 });
 
+test('development template output and project reads still require a workdir', async () => {
+  // `--out` writes a file, and build/debug-feedback read or write the current
+  // project. They must not inherit the topic-name exemption.
+  const [templateOut, build] = await callWorker([
+    callTool('development template', {
+      cli_path: fakeCli,
+      args: { _positional: ['multiplayer-manager'], out: 'manager.js' },
+    }),
+    callTool('development build', { cli_path: fakeCli, args: {} }),
+  ]);
+  assert.equal(templateOut.result.errorCode, 'WORKDIR_REQUIRED');
+  assert.equal(build.result.errorCode, 'WORKDIR_REQUIRED');
+});
+
 test('the orchestrated login is documented as an exception to the write gate', () => {
   // The two login heads are declared `write` (a read-only session refuses
   // them) but they are the login flow itself, so they do not go through the
