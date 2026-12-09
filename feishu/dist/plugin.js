@@ -10156,6 +10156,7 @@ var FeishuFollow = (function () {
   var sentLoadPromise = null;
   var cachedIdentity = null;
   var cachedIdentityAt = 0;
+  var cachedIdentityAccountId = '';
   var activeSubscriptions = [];
   var subscribedChatKeys = Object.create(null);
   var pollTimer = null;
@@ -10245,14 +10246,25 @@ var FeishuFollow = (function () {
     return { ok: false, message: 'fs unavailable' };
   }
 
+  // 只有文件不存在才算首次使用。读取失败或内容损坏时报错,不能当成空数据再写回去,
+  // 否则会覆盖已有的跟进索引、设置、游标与发送记录。
   async function readJson(path) {
     var r = await fsReq({ root: 'data', op: 'read', path: path });
-    if (!r || !r.ok || typeof r.content !== 'string') return null;
-    try {
-      return JSON.parse(r.content);
-    } catch (e) {
-      return null;
+    if (r && r.ok && typeof r.content === 'string') {
+      try {
+        return JSON.parse(r.content);
+      } catch (e) {
+        throw storeReadError(path, '内容已损坏');
+      }
     }
+    if (r && r.errorCode === 'NOT_FOUND') return null;
+    throw storeReadError(path, r && r.message ? r.message : '读取失败');
+  }
+
+  function storeReadError(path, reason) {
+    var err = new Error('读取跟进数据失败(' + path + '):' + reason);
+    err.errorCode = 'STORE_READ_FAILED';
+    return err;
   }
 
   async function writeJson(path, value) {
@@ -10273,14 +10285,32 @@ var FeishuFollow = (function () {
     };
   }
 
-  async function loadSettings() {
-    var saved = await readJson(SETTINGS_PATH);
-    return normalizeSettings(saved);
+  // 默认设置读不出来时的保守值:不自动开始跟进、不自动追问、本人回复即暂停,不会把
+  // 用户可能已关闭的行为打开;暂停、停止、完成与展示照常进行。保守值只用于读,不写回。
+  function unreadableSettings() {
+    var s = normalizeSettings({ autoStart: false, autoReply: false, pauseOnSelfReply: true });
+    s.unreadable = true;
+    return s;
   }
 
+  async function loadSettings() {
+    try {
+      return normalizeSettings(await readJson(SETTINGS_PATH));
+    } catch (e) {
+      return unreadableSettings();
+    }
+  }
+
+  // 写入前严格读取:文件损坏或读取失败时返回保存失败,不用任何默认值覆盖它;
+  // 调用方按原有的保存失败处理(提示并保持卡片与后台一致)。
   async function saveSettings(patch) {
     return withStoreLock('settings', async function () {
-      var current = await loadSettings();
+      var current;
+      try {
+        current = normalizeSettings(await readJson(SETTINGS_PATH));
+      } catch (e) {
+        return { ok: false, settings: unreadableSettings() };
+      }
       var next = normalizeSettings(Object.assign({}, current, patch || {}));
       var ok = await writeJson(SETTINGS_PATH, next);
       return { ok: ok, settings: ok ? next : current };
@@ -10288,13 +10318,15 @@ var FeishuFollow = (function () {
   }
 
   function settingsForAgent(s) {
-    return {
+    var out = {
       auto_start: !!s.autoStart,
       max_turns: s.maxTurns,
       duration_hours: s.durationHours,
       auto_reply: !!s.autoReply,
       pause_on_self_reply: s.pauseOnSelfReply === true,
     };
+    if (s.unreadable) out.settings_unreadable = '本机跟进默认设置读取失败，已按保守值处理：不自动开始跟进、不自动追问；需要跟进请让用户在卡片上确认。';
+    return out;
   }
 
   async function loadCard(id) {
@@ -10311,7 +10343,13 @@ var FeishuFollow = (function () {
     card.updatedAt = Date.now();
     var cardOk = await writeJson(cardPath(card.id), card);
     if (!cardOk) return false;
-    var indexOk = await upsertIndex(card);
+    var indexOk;
+    try {
+      indexOk = await upsertIndex(card);
+    } catch (e) {
+      // 索引读不出来时不写入,按保存失败走调用方原有的回滚。
+      return false;
+    }
     return !!indexOk;
   }
 
@@ -10558,8 +10596,16 @@ var FeishuFollow = (function () {
     return msg.slice(0, 180);
   }
 
+  // 本插件 ID 取 main.js 里 BroadcastChannel 的名字;宿主可能给事件源加命名空间前缀,
+  // 只按整段 ID 匹配,不把其他以同样字样结尾的飞书插件当成自己。
+  function ownGhostId() {
+    var value = typeof bc !== 'undefined' && bc && typeof bc.name === 'string' ? bc.name.trim() : '';
+    return /^[a-z][a-z0-9-]{0,31}$/.test(value) ? value : '';
+  }
+
   async function resolveOwnPluginId() {
-    var res = await callScheduler('schedule_list_event_sources', {});
+    var own = ownGhostId();
+    var res = own ? await callScheduler('schedule_list_event_sources', {}) : null;
     var sources = Array.isArray(res && res.sources) ? res.sources : [];
     for (var i = 0; i < sources.length; i++) {
       var s = sources[i];
@@ -10570,11 +10616,12 @@ var FeishuFollow = (function () {
         if (events[j] && events[j].type === EVENT_TYPE) { hasEvent = true; break; }
       }
       if (!hasEvent) continue;
-      if (s.plugin === 'feishu' || /(__|\/)feishu$/.test(s.plugin)) {
+      var at = s.plugin.length - own.length;
+      if (s.plugin === own || (at > 0 && s.plugin.slice(at) === own && /(__|\/)$/.test(s.plugin.slice(0, at)))) {
         return s.plugin;
       }
     }
-    var err = new Error('当前宿主尚未注册 飞书插件的消息事件源，请确认插件已启用并更新至支持插件事件的 Cindy 版本');
+    var err = new Error('当前宿主尚未注册本飞书插件的消息事件源，请确认插件已启用并更新至支持插件事件的 Cindy 版本');
     err.errorCode = 'EVENT_SOURCE_MISSING';
     throw err;
   }
@@ -11054,17 +11101,39 @@ var FeishuFollow = (function () {
 
   /* ── 游标基线 & 后台轮询监听(routineEvents) ── */
 
+  // 宿主本地账号列表里当前默认账号的 ID;读不到时返回空串,此时不复用身份缓存。
+  async function defaultAccountId() {
+    try {
+      if (typeof fetch !== 'function') return '';
+      var list = await (await fetch('/oauth')).json();
+      var entry = null;
+      for (var i = 0; Array.isArray(list) && i < list.length; i++) {
+        if (list[i] && list[i].key === 'feishu_account') entry = list[i];
+      }
+      var accounts = entry && Array.isArray(entry.accounts) ? entry.accounts : [];
+      for (var j = 0; j < accounts.length; j++) {
+        if (accounts[j] && accounts[j].isDefault && typeof accounts[j].id === 'string') return accounts[j].id;
+      }
+    } catch (e) {}
+    return '';
+  }
+
+  // 身份与本轮读消息绑定同一个账号:默认账号切换后缓存随之失效,轮询读消息也固定用
+  // 身份所属的账号,避免把新账号本人发的消息当成同事回复而误触发跟进。
   async function getIdentity(callId) {
     var now = Date.now();
-    if (cachedIdentity && now - cachedIdentityAt < IDENTITY_CACHE_TTL_MS) {
-      return { account: cachedIdentity };
+    var accountId = await defaultAccountId();
+    if (accountId && cachedIdentity && cachedIdentityAccountId === accountId
+      && now - cachedIdentityAt < IDENTITY_CACHE_TTL_MS) {
+      return { account: cachedIdentity, accountId: accountId };
     }
-    var res = await fetchConnectedAccount(callId);
+    var res = await fetchConnectedAccount(callId, accountId ? { authAccount: accountId } : undefined);
     if (!res.err && res.account && res.account.open_id) {
       cachedIdentity = res.account;
       cachedIdentityAt = now;
+      cachedIdentityAccountId = accountId;
     }
-    return res;
+    return Object.assign({}, res, { accountId: accountId });
   }
 
   function cursorKey(chatId, threadId) {
@@ -11137,6 +11206,7 @@ var FeishuFollow = (function () {
       return api({
         url: API + '/open-apis/im/v1/messages' + qs(baseParams),
         callId: callId,
+        authAccount: target.authAccount || undefined,
         requireEnvelope: true, noRetry: true,
       });
     }
@@ -11155,6 +11225,7 @@ var FeishuFollow = (function () {
       var res = await api({
         url: API + '/open-apis/im/v1/messages' + qs(params),
         callId: callId,
+        authAccount: target.authAccount || undefined,
         requireEnvelope: true, noRetry: true,
       });
       if (res.err) return res;
@@ -11666,6 +11737,7 @@ var FeishuFollow = (function () {
           return;
         }
         target.selfOpenId = identity.account.open_id;
+        target.authAccount = identity.accountId || '';
         var response = await fetchRecentMessages(target, cursor, undefined);
         if (response.err) {
           error = pollFailureReason(response);

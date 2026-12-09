@@ -14,6 +14,8 @@ interface HostHarnessOptions {
   files?: Map<string, string>;
   now?: () => number;
   initialSubscriptions?: Array<{ events?: string[]; filters?: Array<{ field: string; operator: string; value: string }> }>;
+  /** Host account list served at GET /oauth. */
+  oauthAccounts?: () => Array<{ id: string; isDefault: boolean }>;
 }
 
 function mcpOk(data: unknown) {
@@ -41,6 +43,13 @@ function createFollowHarness(opts: HostHarnessOptions = {}) {
     if (tool === 'schedule_list_event_sources') {
       return mcpOk({
         sources: [
+          // 其他飞书插件也发布同类事件:只能按本插件 ID(BroadcastChannel 名)整段匹配。
+          ...['_ns__other__org-feishu', '_ns__acme__my-feishu'].map((plugin) => ({
+            plugin,
+            name: 'Other Feishu',
+            state: 'unknown',
+            events: [{ type: 'im.message.received', name: '收到飞书消息', fields: ['chat_id', 'from_self'] }],
+          })),
           {
             plugin: '_ns__acme__feishu',
             name: '飞书',
@@ -217,11 +226,18 @@ function createFollowHarness(opts: HostHarnessOptions = {}) {
     Promise,
     URL,
     BroadcastChannel: class {
+      name: string;
+      constructor(name: string) { this.name = name; }
       postMessage() {}
       addEventListener() {}
       removeEventListener() {}
     },
-    fetch: async () => ({ ok: true, json: async () => ({}) }),
+    fetch: async (path: string) => ({
+      ok: true,
+      json: async () => (path === '/oauth' && opts.oauthAccounts
+        ? [{ key: 'feishu_account', accounts: opts.oauthAccounts() }]
+        : {}),
+    }),
   });
 
   new Script(runtime, { filename: 'feishu/' + ghostManifest.entry }).runInContext(context);
@@ -417,6 +433,100 @@ describe('feishu follow_card & routineEvents', () => {
       expect(finished.result).toMatchObject({ stage: 'done' });
       expect(h.schedules.size).toBe(0);
       expect(String(h.cards.at(-1)?.html)).toContain('跟进已完成');
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it('binds the self identity and message reads to the current default account after a switch', async () => {
+    const now = Date.now();
+    let defaultAccount = 'acc-a';
+    let reply = false;
+    const userInfoAccounts: string[] = [];
+    const messageReadAccounts: string[] = [];
+    const h = createFollowHarness({
+      files: new Map([['follow/cursors.json', JSON.stringify({ 'chat:oc_shared': { lastMs: now - 60_000, seen: [] } })]]),
+      oauthAccounts: () => [{ id: 'acc-a', isDefault: defaultAccount === 'acc-a' }, { id: 'acc-b', isDefault: defaultAccount === 'acc-b' }],
+      fetchHandler: (req) => {
+        const account = String((req as { authAccount?: string }).authAccount ?? '');
+        if (req.url.includes('/open-apis/authen/v1/user_info')) {
+          userInfoAccounts.push(account);
+          const openId = account === 'acc-b' ? 'ou_b' : 'ou_a';
+          return { ok: true, status: 200, headers: {}, body: JSON.stringify({ code: 0, data: { open_id: openId, union_id: 'on_' + openId, name: openId } }) };
+        }
+        if (req.url.includes('/open-apis/im/v1/messages') && (!req.method || req.method === 'GET')) {
+          messageReadAccounts.push(account);
+          const items = reply ? [{
+            message_id: 'om_b_own', chat_id: 'oc_shared', create_time: String(now), msg_type: 'text',
+            sender: { id: 'ou_b', sender_type: 'user' }, body: { content: JSON.stringify({ text: '我自己回一句' }) },
+          }] : [];
+          return { ok: true, status: 200, headers: {}, body: JSON.stringify({ code: 0, data: { items, has_more: false } }) };
+        }
+        return undefined;
+      },
+    });
+    try {
+      await h.pushSubscriptions([{ events: ['im.message.received'], filters: [{ field: 'chat_id', operator: 'equals', value: 'oc_shared' }] }]);
+      expect(userInfoAccounts).toEqual(['acc-a']);
+      // Switched within the identity cache window: account B's own message is still its own.
+      defaultAccount = 'acc-b';
+      reply = true;
+      messageReadAccounts.length = 0;
+      await h.context.FeishuFollow._pollOnce();
+      expect(userInfoAccounts).toEqual(['acc-a', 'acc-b']);
+      expect(new Set(messageReadAccounts)).toEqual(new Set(['acc-b']));
+      const published = h.routineCalls.filter((r) => r.action === 'publish');
+      expect(published.at(-1)?.event).toMatchObject({ data: { message_id: 'om_b_own', from_self: true } });
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it('stops and finishes follow-ups when the settings file is corrupt, without overwriting it', async () => {
+    const files = new Map<string, string>();
+    const h = createFollowHarness({ files });
+    try {
+      for (const [card, chat] of [['card-s1', 'oc_s1'], ['card-s2', 'oc_s2']]) {
+        const started = await h.callTool('follow_card', { chat_id: chat, goal: '跟进接口', auto_start: true }, card);
+        expect(started.ok).toBe(true);
+      }
+      expect(h.schedules.size).toBe(2);
+      files.set('follow/settings.json', '{broken');
+
+      // A new follow-up does not start on its own: the user may have turned automatic follow-up off.
+      const fresh = await h.callTool('follow_card', { chat_id: 'oc_s3', goal: '跟进接口' }, 'card-s3');
+      expect(fresh.ok).toBe(true);
+      expect(fresh.result).toMatchObject({ following: false, auto_started: false });
+      expect(String((fresh.result as { defaults?: { settings_unreadable?: string } }).defaults?.settings_unreadable)).toContain('读取失败');
+      expect(h.schedules.size).toBe(2);
+
+      // A card toggle keeps the card and its schedule in step even though defaults cannot be saved.
+      const updatesBefore = h.schedulerCalls.filter((c) => c.tool === 'schedule_update').length;
+      await h.clickCard('card-s1', 'flw:toggle:autoReply');
+      expect(h.schedulerCalls.filter((c) => c.tool === 'schedule_update').length).toBe(updatesBefore + 1);
+      expect(JSON.parse(files.get('follow/cards/card-s1.json') || '{}').autoReply).toBe(true);
+      expect(files.get('follow/settings.json')).toBe('{broken');
+
+      await h.clickCard('card-s1', 'flw:stop');
+      expect(h.schedules.size).toBe(1);
+      const finished = await h.callTool('follow_card', { card_id: 'card-s2', finish: true }, 'card-s2-fin');
+      expect(finished.ok).toBe(true);
+      expect(h.schedules.size).toBe(0);
+      const saved = await h.callTool('set_follow_settings', { max_turns: 5 }, 'set-broken');
+      expect(saved.ok).toBe(false);
+      expect(files.get('follow/settings.json')).toBe('{broken');
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it('refuses to overwrite a follow-up index that cannot be read', async () => {
+    const files = new Map([['follow/index.json', '{"cards":[{"id":"card-other"']]);
+    const h = createFollowHarness({ files });
+    try {
+      const res = await h.callTool('follow_card', { chat_id: 'oc_1', goal: '跟进接口' }, 'c-broken-index');
+      expect(res.ok).toBe(false);
+      expect(files.get('follow/index.json')).toBe('{"cards":[{"id":"card-other"');
     } finally {
       h.dispose();
     }

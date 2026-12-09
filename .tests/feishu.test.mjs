@@ -1,6 +1,7 @@
-// Invitation (help) module suites: plain node:test files, run with this entry in CI.
+// Invitation (help) and follow-up suites: plain node:test files, run with this entry in CI.
 import './feishu/help/flow.test.mjs';
 import './feishu/help/integration.test.mjs';
+import './feishu/follow-up-hardening.test.mjs';
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -96,7 +97,7 @@ test('plugin identity is consistent across manifest, runtime and event routing',
   assert.equal(manifest.entry, 'dist/plugin.js');
   assert.ok(read('main.js').includes("new BroadcastChannel('feishu')"));
   assert.ok(read('settings.js').includes("new BroadcastChannel('feishu')"));
-  assert.ok(read('modules/follow-up.js').includes("s.plugin === 'feishu'"));
+  // Event routing by plugin id is exercised in feishu/follow-up-hardening.test.mjs.
   for (const resource of manifest.mcpApps.ui.resources) assert.match(resource.uri, /^ui:\/\/feishu\//);
 });
 
