@@ -19,6 +19,7 @@ community-management 负责读取当前或指定 App 的论坛内容、上传帖
 | 用户意图 | Reference | 起手调用 |
 | --- | --- | --- |
 | 看帖子列表、排序,或按子版块 / 求助反馈筛选 | [read moments](taptap-suite/references/taptap-community-management/references/read-moments.md) | `call_tool(name:"community-management list-community-moments", args:{developer_id:"<developerId>", app_id:"<appId>", data:{page:1, page_size:20}})` |
+| 当前应用论坛 Feed | [forum feed](taptap-suite/references/taptap-community-management/references/forum-feed.md) | `call_tool(name:"community-management list-forum-contents", args:{developer_id:"<developerId>", app_id:"<appId>", data:{type:"feed", sort:"default", limit:10}})` |
 | 看帖子正文和图片 | [read moments](taptap-suite/references/taptap-community-management/references/read-moments.md) | `call_tool(name:"community-management get-community-moment", args:{developer_id:"<developerId>", app_id:"<appId>", data:{moment_id:"<momentId>"}})` |
 | 查有哪些子版块 / 取 `group_label_id` | [read moments](taptap-suite/references/taptap-community-management/references/read-moments.md) | `call_tool(name:"community-management list-community-group-labels", args:{developer_id:"<developerId>", app_id:"<appId>"})` |
 | 看帖子的一级回复 | [read replies](taptap-suite/references/taptap-community-management/references/read-replies.md) | `call_tool(name:"community-management list-community-moment-replies", args:{developer_id:"<developerId>", app_id:"<appId>", data:{moment_id:"<momentId>", page:1, page_size:20}})` |
@@ -31,6 +32,10 @@ community-management 负责读取当前或指定 App 的论坛内容、上传帖
 | 回帖(某条回复下的子回复) | [reply moment](taptap-suite/references/taptap-community-management/references/reply-moment.md) | `call_tool(name:"community-management create-community-moment-reply-child", args:{developer_id:"<developerId>", app_id:"<appId>", data:{moment_id:"<momentId>", parent_reply_id:"<commentId>", contents:"…"}, dry_run:true})` |
 | 要玩家评价或经营数据(评分、下载、曝光等) | 转 `taptap-player-feedback` / `taptap-dashboard-stats` 手册 | — |
 | 要置顶、加精、沉底、删除或处理内容 | 本域不承接;说明边界,不要承诺已处置 | — |
+
+## 论坛 Feed
+
+`list-forum-contents` 保留 type/sort/子版块筛选并使用 cursor 分页;组合、子版块要求和正文展示规则见 [forum feed](taptap-suite/references/taptap-community-management/references/forum-feed.md)。
 
 ## 常用调用
 

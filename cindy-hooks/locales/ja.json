@@ -1,0 +1,13 @@
+{
+  "name": "Cindy Hooks",
+  "description": "Cindy Hooks · グローバルイベント通知。Windows、macOS、Linux のローカルコマンドにタスクとエンジンのイベントを非同期で通知します（async / observe-only）。コマンドの遅延や失敗でエージェントが止まることはありません。終了コードは配信結果のみを示し、出力で実行内容が変わることもありません。",
+  "whenToUse": "Windows、macOS、Linux で、イベント通知、デバイスの状態取得、使用中の hooks.json のパスと解析結果を確認したいときや、コマンドへの配信失敗を調べたいときに使います。既定ではホームディレクトリの .cindy-hooks/hooks.json を読み込みます。パスはパネルで変更できます。",
+  "mainView": {
+    "title": "Cindy Hooks · グローバルイベント通知"
+  },
+  "tools": {
+    "hooks_status": {
+      "description": "前面のセッション、デバイスの状態取得、ライフサイクルイベント、hooks.json のパスと読み込み状況、コマンドへの配信結果を確認します。"
+    }
+  }
+}

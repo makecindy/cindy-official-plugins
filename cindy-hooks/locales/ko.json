@@ -1,0 +1,13 @@
+{
+  "name": "Cindy Hooks",
+  "description": "Cindy Hooks · 전역 이벤트 알림. Windows, macOS, Linux의 로컬 명령에 작업과 엔진의 이벤트를 비동기로 전달합니다(async / observe-only). 명령이 느리거나 실패해도 에이전트는 계속 실행됩니다. 종료 코드는 전달 결과만 나타내며 출력은 실행 흐름에 영향을 주지 않습니다.",
+  "whenToUse": "Windows, macOS, Linux에서 이벤트 알림과 기기 상태 수집 현황, 사용 중인 hooks.json 경로와 분석 결과를 확인하거나 로컬 명령으로 알림이 전달되지 않는 원인을 찾을 때 사용합니다. 기본 파일은 홈 디렉터리의 .cindy-hooks/hooks.json이며 패널에서 경로를 변경할 수 있습니다.",
+  "mainView": {
+    "title": "Cindy Hooks · 전역 이벤트 알림"
+  },
+  "tools": {
+    "hooks_status": {
+      "description": "포그라운드 세션, 기기 상태 수집 현황, 수명 주기 이벤트, hooks.json 경로와 읽기 상태, 로컬 명령으로의 전달 결과를 확인합니다."
+    }
+  }
+}

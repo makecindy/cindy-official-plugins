@@ -5,8 +5,8 @@
   "name": "GitHub",
   "description": "在 Cindy 中管理 GitHub 仓库、Issues、PR 和 Actions。提交 PR 时显示交互卡片，帮你发出 PR，并自动跟进 CI 和评审直到合并。默认使用本机 GitHub 登录，支持 github.com。",
   "whenToUse": "用于 github.com 仓库和链接，可查看或管理 Issue、PR、评审、分支、提交、文件、Actions 和 Release。提交或跟进 PR 用 PR 卡；发版、发布、部署这类 GitHub Actions 运行用 Actions 进度卡查看或开启状态通知。GitLab 项目用 GitLab。",
-  "version": "1.7.3",
-  "releaseNotes": "PR 跟进会单独提醒处理已过时但未解决的评审对话，同一批只提醒一次，不改变合并状态的判断。",
+  "version": "1.7.4",
+  "releaseNotes": "网络慢时，点「发 PR」「自动跟进」等按钮后会一直显示「正在发…」这类处理中状态，直到卡片真正更新，不再像没点成功一样变回原按钮（需新版 Cindy）。 PR 跟进可只在作者回复或最终结果时叫醒助手，也可使用本机规则；这两种规则下，仓库成员或 PR 作者在评论里 @你时同样会叫醒。卡片会显示当前规则，并区分任务归属与检查命令问题。",
   "locales": {
     "en": "locales/en.json",
     "zh-CN": "locales/zh-CN.json",
@@ -104,7 +104,7 @@
     },
     {
       "name": "pr_card",
-      "description": "在 Cindy 中展示 PR 卡片。发布前传 repo/head/base（可附 commits/files），本任务刚发布传 published=true、pr 和已有 card_id，查看已有 PR 省略 published。支持宿主在非草稿时自动跟进（following=false 不关闭自动跟进或解耦交接）；若开启独立跟进、/goal 活跃或本会话已有其他活跃 PR 调度，返回 follow_handoff 与 todo，按 pr 技能交接给带隔离 worktree 的独立 PR 任务后刷新原卡，勿绑回或改名原会话。返回 follow_state 时由卡片管理，勿另建任务（active/paused/stopped/failed/unverified）。unverified 且含 legacy_hook_repair 时原样告知 schedule_id 和完整 command，请用户在自动化设置中仅换命令、保留原超时，勿自动改写。旧宿主无 follow_state 时按 todo 交接，另建前须 claim_follow=true 且 follow_claimed=true。existing_task 仅导航；renamed/following 只报已核实操作；更新传 card_id，提醒传 to_latest。返回 ci_retry_repush：本机用户所有 PR 共用、默认关闭、不同步；开启仅按 pr Skill 改写独占分支 SHA 重推，同故障 1 次、每 PR 共 2 次，到限停止且不授权合并；每轮及重写/推送前重读，失败或缺失禁改写。回执须同步文件及完整父目录链；不支持即停止，包括 Windows。任何有效 hook（含标准 LFS/DCO）都在消耗次数、改写前停止。follow_workflow 提供随包 Skill/检查器入口；ghost_manual 无手册时沿此读取，勿自编脚本。",
+      "description": "在 Cindy 中展示 PR 卡片。发布前传 repo/head/base（可附 commits/files），本任务刚发布传 published=true、pr 和已有 card_id，查看已有 PR 省略 published。支持宿主在非草稿时自动跟进（following=false 不关闭自动跟进或解耦交接）；若开启独立跟进、/goal 活跃或本会话已有其他活跃 PR 调度，返回 follow_handoff 与 todo，按 pr 技能交接给带隔离 worktree 的独立 PR 任务后刷新原卡，勿绑回或改名原会话。返回 follow_state 时由卡片管理，勿另建任务（active/paused/stopped/failed/unverified）。unverified 且含 legacy_hook_repair 时原样告知 schedule_id 和完整 command，请用户在自动化设置中仅换命令、保留原超时，勿自动改写。旧宿主无 follow_state 时按 todo 交接，另建前须 claim_follow=true 且 follow_claimed=true。existing_task 仅导航；renamed/following 只报已核实操作；更新传 card_id，提醒传 to_latest。返回 ci_retry_repush：本机用户所有 PR 共用、默认关闭、不同步；开启仅按 pr Skill 改写独占分支 SHA 重推，同故障 1 次、每 PR 共 2 次，到限停止且不授权合并；每轮及重写/推送前重读，失败或缺失禁改写。回执须同步文件及完整父目录链；不支持即停止，包括 Windows。任何有效 hook（含标准 LFS/DCO）都在消耗次数、改写前停止。follow_workflow 提供随包 Skill/检查器入口；ghost_manual 无手册时沿此读取，勿自编脚本。 仅在用户明确指定唤醒条件时传 follow_rule；未说就省略，评审方或他人的 PR 也一样。custom 由用户在自动化设置中绑定本机脚本；勿替换检查脚本，prTrigger.change 保持 any。 custom 候选含本机 gh 账号自己的回复，和 default 不同，须由脚本自行排除。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -165,6 +165,15 @@
             "type": "boolean",
             "description": "仅用于汇报已核实的跟进开启(true)或停止(false)；发 PR 时不传，不会屏蔽「发完自动跟进」或解耦交接"
           },
+          "follow_rule": {
+            "type": "string",
+            "enum": ["default", "author_replies", "final", "custom"],
+            "description": "仅在用户明确指定唤醒条件时传入；否则省略，即使是评审方或他人的 PR。default 沿用原行为；author_replies 作者回复；final 合并或关闭；这两种在 PR 作者或仓库成员 @你时也叫醒；custom 由用户在自动化中绑定脚本。所有规则保留终态和助手自设等待。"
+          },
+          "paused_schedule_id": {
+            "type": "string",
+            "description": "仅用于旧宿主把卡片上的暂停点击交给 Agent 时：确认当前任务、PR 和插件检查命令对应的同一调度已暂停后，随 card_id 回报调度 ID，不传 following"
+          },
           "to_latest": {
             "type": "boolean",
             "description": "把卡片挪到这次调用的位置(本轮回复末尾)显示,原位置的卡片隐去(旧版 Cindy 留一行提示);只在要提醒用户看卡片时传(可以合并、等用户决定、已合并或关闭)"
@@ -198,17 +207,27 @@
     },
     {
       "name": "set_pr_follow_settings",
-      "description": "设置本机「发完自动跟进」默认值。auto_follow 必须是布尔值；只影响以后发布的非草稿 PR。",
+      "description": "设置本机 PR 跟进偏好：支持「发完自动跟进」(auto_follow) 与「就绪时动作」(ready_action: notify 或 silent，可传 repo 限定单仓；不可通过工具开启自动合并)。",
       "parameters": {
         "type": "object",
         "properties": {
           "auto_follow": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "是否对以后发布的非草稿 PR 默认开启自动跟进"
+          },
+          "ready_action": {
+            "type": "string",
+            "enum": [
+              "notify",
+              "silent"
+            ],
+            "description": "PR 就绪时的通知动作：notify（提醒）或 silent（静默等待合并，0-token 吸收就绪与纯批准）。不传 repo 时作用于全局默认；自动合并仅能在界面手动开启。"
+          },
+          "repo": {
+            "type": "string",
+            "description": "可选：与 ready_action 搭配，限定生效的仓库（owner/repo）。"
           }
         },
-        "required": [
-          "auto_follow"
-        ],
         "additionalProperties": false
       }
     },

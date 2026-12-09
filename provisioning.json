@@ -11,10 +11,19 @@
     "dsh-acp": {
       "audience": { "emails": [] }
     },
+    "kiro-acp": {
+      "audience": { "emails": [] }
+    },
     "grok-acp": {
       "audience": { "emails": [] }
     },
     "herdr": {
+      "audience": { "emails": [] }
+    },
+    "cindy-hooks": {
+      "audience": { "emails": [] }
+    },
+    "cindy-herdr": {
       "audience": { "emails": [] }
     },
     "cindy-academic-skills": {
@@ -121,6 +130,9 @@
     "ntfy": {
       "audience": { "emails": [] }
     },
+    "cloudflare-dns": {
+      "audience": { "emails": [] }
+    },
     "gitea": {
       "audience": { "emails": [] }
     },
@@ -135,6 +147,11 @@
       }
     },
     "agentcompass": {
+      "audience": {
+        "emails": []
+      }
+    },
+    "feishu": {
       "audience": {
         "emails": []
       }

@@ -4,7 +4,7 @@
   "id": "open-artifact",
   "name": "Open Artifact",
   "author": "GaoWeiLiuXD",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "icon": "assets/icon.png",
   "description": "Create, edit, and comment on Open Artifact work in the task sidebar.",
   "whenToUse": "Create or edit a deck, design, whiteboard, spreadsheet, dashboard, document, or animation as a live artifact.",
@@ -27,7 +27,7 @@
     "items": [
       {
         "name": "artifacts",
-        "description": "Make an Open Artifact (a slide deck, a design canvas, a whiteboard, a data dashboard, a doc, a short animated motion piece, …) as a folder of files that opens as a live local page where the person views, edits, comments and exports, with their comments coming back to you. Use when the person types `/artifacts <type> <what to make>`, or asks for something they will look at closely, keep, change, comment on or present - a presentation, pitch or talk deck; app screens, a mockup, a landing page, a poster, flyer or graphic, or \"a few options\" to look at; a brainstorm or retro board, a flowchart or an architecture sketch; a dashboard, metrics page, KPI tracker or recurring report from their data; a document, report, proposal, plan, spec, memo, notes or other writing to keep, share or comment on; a short animated video, an explainer, a promo, motion graphics or a GIF - or asks to keep or share a diagram you drew. Not for answers read once, code, or a file in a format they named.",
+        "description": "Make an Open Artifact (a slide deck, a design canvas, a whiteboard, a data dashboard, a doc, a short animated motion piece, …) as a folder of files that opens as a live local page where the person views, edits, comments and exports, with their comments coming back to you. Use when the person types `/artifacts <type> <what to make>`, or asks for something they will look at closely, keep, change, comment on or present - a presentation, pitch or talk deck; app screens, a mockup, a landing page, a poster, flyer or graphic, or \"a few options\" to look at; a brainstorm or retro board, a flowchart or an architecture sketch; a dashboard, metrics page, KPI tracker or recurring report from their data; a document, report, proposal, plan, spec, memo, notes or other writing to keep, share or comment on; a short animated video, an explainer, a promo, motion graphics or a GIF; a widget or mini game - or asks to keep or share a diagram you drew. Not for answers read once, code, or a file in a format they named.",
         "dir": "skills/artifacts"
       }
     ]
@@ -35,7 +35,7 @@
   "tools": [
     {
       "name": "artifact",
-      "description": "Create, inspect, update, or open a local Open Artifact. Start with quickstart to select a type and read its instructions. Use its open-artifact:// link for subsequent edits. Open shows the editable page in the Cindy task sidebar. See the bundled /artifacts skill for file-editing, sharing and export guidance.",
+      "description": "Create, inspect, update, or open a local Open Artifact. Use quickstart when you need help selecting a type. Use the returned artifact link for subsequent edits. Open shows the editable page in the Cindy task sidebar. See the bundled /artifacts skill for file editing, sharing and export.",
       "exposure": "startup",
       "parameters": {
         "type": "object",
@@ -57,7 +57,7 @@
           },
           "intent": {
             "type": "string",
-            "description": "quickstart: what is being made (design, design-system, slides, whiteboard, document, data, sheets, motion, other), or a few words about it."
+            "description": "quickstart: what is being made (design, design-system, slides, whiteboard, document, data, sheets, motion, page, other), or a few words about it."
           },
           "scope": {
             "type": "string",
@@ -66,11 +66,11 @@
               "mine",
               "all"
             ],
-            "description": "list: types (the installed types), mine (this session's and this workspace's artifacts; the default) or all (every artifact)."
+            "description": "list: types (the installed types), mine (this session's and this workspace's artifacts; the default) or all (every artifact in the task workspace)."
           },
           "type": {
             "type": "string",
-            "description": "list: only artifacts of this type (an id, or open-artifact://type/<id>). quickstart: the type already chosen (an id), to get its create call and steps without matching."
+            "description": "list: only artifacts of this type (an id, or open-artifacts://type/<id>). quickstart: the type already chosen (an id), to get its create call and steps without matching."
           },
           "query": {
             "type": "string",
@@ -78,15 +78,15 @@
           },
           "limit": {
             "type": "integer",
-            "description": "list: how many to return (default 50, at most 200)."
+            "description": "list: how many to return (default 50, at most 200). read (file list): how many files (default and at most 400)."
           },
           "cursor": {
             "type": "string",
-            "description": "list: the next_cursor of the previous page."
+            "description": "list / read (file list): the next_cursor of the previous page."
           },
           "type_url": {
             "type": "string",
-            "description": "publish without url: the type to create from (open-artifact://type/<id>, from quickstart). read without url: the type to describe."
+            "description": "publish without url: the type to create from (open-artifacts://type/<id>, from quickstart). read without url: the type to describe. Saved open-artifact:// type links also work."
           },
           "title": {
             "type": "string",
@@ -98,7 +98,7 @@
           },
           "url": {
             "type": "string",
-            "description": "An artifact: open-artifact://artifact/<id>, as publish returned it."
+            "description": "An artifact: open-artifacts://artifact/<id>, as publish returned it. Saved open-artifact:// links also work."
           },
           "files": {
             "type": "object",
@@ -121,7 +121,7 @@
               "now",
               "never"
             ],
-            "description": "publish without url: after_first_write (the default) opens the page in your app once your first write lands; now opens it at once; never leaves it closed. Where your app cannot show pages by itself the result says so: open view_url in your app's built-in browser, if you have one."
+            "description": "publish without url: after_first_write (the default) opens the page in the task sidebar once your first write lands; now opens it at once; never leaves it closed."
           },
           "related": {
             "type": "boolean",
@@ -129,7 +129,7 @@
           },
           "path": {
             "type": "string",
-            "description": "read: one file or folder under the root (omitted: the record and the file list)."
+            "description": "read: one file or folder under the root (omitted: the record and the file list). With type_url: one of the type's reference files (reference/<file>)."
           },
           "paths": {
             "type": "array",
@@ -157,7 +157,7 @@
           },
           "cloud": {
             "type": "string",
-            "description": "share: publish the artifact to this cloud remote (its name, as `open-artifact remote list` shows it). It works only on a remote the person set up and let agents publish to (agentMayPublish); otherwise the person publishes it, from the Share panel or with `open-artifact publish <id> --remote <name>`."
+            "description": "share: publish to a named cloud remote only if the person has set it up and allowed agent publishing there. Otherwise open the Share panel for them."
           }
         }
       }
@@ -185,7 +185,7 @@
           },
           "url": {
             "type": "string",
-            "description": "The artifact (open-artifact://artifact/<id>)."
+            "description": "The artifact (open-artifacts://artifact/<id>). Saved open-artifact:// links also work."
           },
           "collection": {
             "type": "string",
@@ -283,11 +283,11 @@
           },
           "url": {
             "type": "string",
-            "description": "The artifact (open-artifact://artifact/<id>). wait: optional."
+            "description": "The artifact (open-artifacts://artifact/<id>). wait: optional. Saved open-artifact:// links also work."
           },
           "thread_id": {
             "type": "string",
-            "description": "reply / resolve / reopen: the thread (after \";thread=\" in the message)."
+            "description": "read / reply / resolve / reopen: the full thread ID (after \";thread=\" in the message), a unique prefix of at least three characters, or a Request ID (\"ask_…\") for reply."
           },
           "text": {
             "type": "string",
@@ -339,5 +339,5 @@
     "en": "README.md",
     "zh-CN": "README.zh-CN.md"
   },
-  "releaseNotes": "随包使用 Open Artifact 0.16.1。重连时暂存的留言会在原任务的下一次工具调用中取回。"
+  "releaseNotes": "随包升级至 Open Artifacts 0.26.1，更新设计画布、白板等编辑器及作品类型的指引。\n保留已保存的作品链接，可从原任务继续打开、编辑和查看评论。"
 }

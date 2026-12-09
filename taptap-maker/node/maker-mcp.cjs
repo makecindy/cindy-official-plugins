@@ -1,6 +1,7 @@
 'use strict';
 
 process.env.TAPTAP_MAKER_DISTRIBUTION = 'cindy_plugin';
+process.env.TAPTAP_MAKER_WORKBENCH_AUTO_OPEN = '0';
 
 const path = require('node:path');
 const readline = require('node:readline');

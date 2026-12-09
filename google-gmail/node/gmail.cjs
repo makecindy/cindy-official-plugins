@@ -8,6 +8,7 @@ const readline = require('node:readline');
 const { TextDecoder } = require('node:util');
 const {
   workerMessage,
+  gmailRateLimitMessage,
   updateRichDraft,
   buildMime,
   keyFor,
@@ -393,7 +394,8 @@ function draftWriteFailure(error, execution, locale) {
     executed: 'draftSavedReceiptUnverified',
     unknown: 'draftSaveUnknown',
   }[outcome];
-  return failure(draftBodyErrorMessage(error, locale) || workerMessage(locale, key), outcome);
+  const rateLimit = outcome === 'not_executed' ? gmailRateLimitMessage(error, locale) : '';
+  return failure(draftBodyErrorMessage(error, locale) || rateLimit || workerMessage(locale, key), outcome);
 }
 function draftSendFailure(error, execution, locale) {
   const outcome = !execution.started ? 'not_executed'
@@ -403,7 +405,8 @@ function draftSendFailure(error, execution, locale) {
     executed: 'draftSendReceiptUnverified',
     unknown: 'draftSendUnknown',
   }[outcome];
-  return failure(workerMessage(locale, key), outcome);
+  const rateLimit = outcome === 'not_executed' ? gmailRateLimitMessage(error, locale) : '';
+  return failure(rateLimit || workerMessage(locale, key), outcome);
 }
 async function runBounded(items, limit, fn) {
   const results = new Array(items.length);
@@ -670,7 +673,7 @@ async function composeDraft(message, execution) {
   let before;
   try { before = await readDraftById(token, p.draftId, p.locale); }
   catch (error) {
-    const detail = draftBodyErrorMessage(error, p.locale);
+    const detail = draftBodyErrorMessage(error, p.locale) || gmailRateLimitMessage(error, p.locale);
     return failure(detail || text('composeReadFailed'));
   }
   if (p.fingerprint && before.fingerprint !== p.fingerprint) {
@@ -809,7 +812,7 @@ async function handleGmail(message, execution) {
     const items = Array.isArray(list.messages) ? list.messages : [];
     const format = includeBody ? 'full' : 'metadata';
     const metaHeaders = includeBody ? '' : '&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Subject&metadataHeaders=Date';
-    const messages = await runBounded(items, 8, async item => {
+    const messages = await runBounded(items, 4, async item => {
       const detail = await gmailJson(token, 'messages/' + encodeURIComponent(item.id) + '?format=' + format + metaHeaders, undefined, undefined, locale);
       if (includeBody) await loadMessageBodies(detail, token, locale);
       return formatMessagePayload(detail, accountEmail, includeBody, locale);
@@ -945,7 +948,7 @@ async function handleGmail(message, execution) {
     }
     const list = await gmailJson(token, 'drafts?' + qs.toString(), undefined, 4 * 1024 * 1024, locale);
     const items = Array.isArray(list.drafts) ? list.drafts : [];
-    const drafts = await runBounded(items, 8, async item => {
+    const drafts = await runBounded(items, 4, async item => {
       const detail = await gmailJson(token, 'drafts/' + encodeURIComponent(item.id) + '?format=metadata', undefined, undefined, locale);
       const msg = detail.message || {};
       const payload = msg.payload || {};
@@ -1080,7 +1083,7 @@ async function handleGmail(message, execution) {
     let checked;
     try { checked = await readDraftById(token, params.draft_id, locale); }
     catch (error) {
-      const detail = draftBodyErrorMessage(error, locale);
+      const detail = draftBodyErrorMessage(error, locale) || gmailRateLimitMessage(error, locale);
       return failure(detail || text('draftAttachmentsUnverified'));
     }
     const hasInline = checked.attachments.some(a => a.contentId || /^inline\b/i.test(a.disposition));
@@ -1152,6 +1155,10 @@ function rpcFailure(error, execution, locale) {
     : ['not_executed', 'executed', 'unknown'].includes(error?.execution) ? error.execution : 'unknown';
   const bodyDetail = draftBodyErrorMessage(error, locale);
   if (bodyDetail) return failure(bodyDetail, outcome);
+  if (outcome === 'not_executed') {
+    const rateLimit = gmailRateLimitMessage(error, locale);
+    if (rateLimit) return failure(rateLimit, outcome);
+  }
   if (!execution.started && error?.safe) return failure(error.message, 'not_executed');
   if (typeof error?.status === 'number') return failure('Gmail HTTP ' + error.status, outcome);
   return failure('Unable to complete Gmail request; check inputs, account authorization, and workspace paths.', outcome);

@@ -552,12 +552,12 @@ async function main() {
   } else if (choice.reason === 'not-runnable') {
     const detail = choice.detail ? ` (${choice.detail})` : '';
     exitAfterStderr(
-      `[grok-acp] Grok CLI was found at ${choice.failedPath} but could not run${detail}. Check permissions or reinstall with "curl -fsSL https://grok.x.ai/install.sh | sh", then start the task again.`,
+      `[grok-acp] Grok CLI was found at ${choice.failedPath} but could not run${detail}. Reinstall it from Grok Harness settings or run "curl -fsSL https://x.ai/cli/install.sh | bash", then start the task again.`,
       NOT_FOUND_EXIT_CODE,
     );
   } else {
     exitAfterStderr(
-      '[grok-acp] Grok CLI was not found on this computer. Install it with "curl -fsSL https://grok.x.ai/install.sh | sh", then start the task again.',
+      '[grok-acp] Grok CLI was not found on this computer. Install it from Grok Harness settings or run "curl -fsSL https://x.ai/cli/install.sh | bash", then start the task again.',
       NOT_FOUND_EXIT_CODE,
     );
   }

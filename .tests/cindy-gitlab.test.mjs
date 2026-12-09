@@ -11,7 +11,7 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
   const withModelPicker = withModelPickerOrOpts === true || Boolean(extraOpts.pickModel);
   let handler, card, result, call = 0, channel = null;
   const files = new Map(), schedules = new Map(), requests = [], merges = [], createAttempts = [], updateAttempts = [];
-  const failures = new Set(), handoffs = [];
+  const failures = new Set(), handoffs = [], acks = [];
   const viewer = { id: 19 };
   let mergeOutcome = 'merged';
   let settingsReadable = true;
@@ -84,8 +84,13 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
         return { ok: true, status: 200, body: JSON.stringify(mr) };
       },
       async send(m) {
+        if (m.type === 'card-action-ack') acks.push([m.clickId, m.status]);
         if (m.type === 'tool-result') result = m;
-        if (m.type === 'card-update') card = m;
+        if (m.type === 'card-update') {
+          if (failures.has('card-update-receipt')) return { ok: false };
+          if (failures.has('card-update-throw')) throw new Error('card refused');
+          card = m;
+        }
         if (m.type === 'fs-request') {
           if (m.op === 'list') return { ok: true, entries: [...files.keys()].map((path, mtime) => ({ path, mtime })) };
           if (m.op === 'read') return files.has(m.path)
@@ -155,7 +160,7 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
     },
   });
   return {
-    files, schedules, mr, viewer, requests, failures, merges, handoffs, createAttempts, updateAttempts,
+    files, schedules, mr, viewer, requests, failures, merges, handoffs, createAttempts, updateAttempts, acks,
     get channel() { return channel; },
     setMergeOutcome(value) { mergeOutcome = value; },
     getKv: () => kv,
@@ -1062,3 +1067,59 @@ test('call_tool truncates oversized responses without writing to workdir unless 
   assert.deepEqual(JSON.parse(JSON.stringify(result.result.data)), { iid: 2, description: 'small' });
   assert.match(result.result.note, /denied/);
 });
+
+test('MR autoRename skips rename todo when session_context.has_tags is true and falls back to tag guard when omitted', async () => {
+  // 1) Host reports has_tags: true -> no rename todo.
+  {
+    const r = runtime(false, null, true);
+    const published = await r.show({ mr: url, published: true, session_context: { session_id: 'task-1', has_tags: true } });
+    assert.equal(published.todo, undefined);
+  }
+  // 2) Host reports has_tags: false -> normal rename todo without tag-check guard.
+  {
+    const r = runtime(false, null, true);
+    const published = await r.show({ mr: url, published: true, session_context: { session_id: 'task-1', has_tags: false } });
+    assert.equal(published.todo?.length, 1);
+    assert.match(published.todo[0], /set_current_session_title/);
+    assert.doesNotMatch(published.todo[0], /get_task_tags/);
+  }
+  // 3) Older host omits has_tags -> append tag-check guard.
+  {
+    const r = runtime(false, null, true);
+    const published = await r.show({ mr: url, published: true, session_context: { session_id: 'task-1' } });
+    assert.equal(published.todo?.length, 1);
+    assert.match(published.todo[0], /set_current_session_title/);
+    assert.match(published.todo[0], /get_task_tags/);
+  }
+});
+
+test('card clicks are acknowledged on a newer host and the publish button declares its processing text', async () => {
+  const r = runtime();
+  const ask = await r.show({ project_path: 'group/sub/repo', instance: 'team', head: 'fix' });
+  assert.match(ask.html, /data-ghost-action="pr:publish" aria-label="[^"]*"[^>]*data-ghost-pending-label="Opening…"/);
+  await r.click(ask.card_id, 'pr:publish');
+  assert.deepEqual(r.acks, []);
+  const view = await r.show({ mr: url });
+  const drawn = r.lastCard();
+  await r.click(view.card_id, 'pr:follow', { clickId: 'click000001' });
+  assert.notEqual(r.lastCard(), drawn);
+  assert.deepEqual(r.acks, [['click000001', 'accepted'], ['click000001', 'done']]);
+  await r.click('missing-card', 'pr:follow', { clickId: 'click000002' });
+  assert.deepEqual(r.acks.slice(2), [['click000002', 'accepted'], ['click000002', 'done']]);
+});
+
+for (const failure of ['card-update-receipt', 'card-update-throw']) {
+  test('card clicks: finish after MR redraw fails with ' + failure, async () => {
+    const runtimeInstance = runtime();
+    const view = await runtimeInstance.show({ mr: url });
+    await runtimeInstance.click(view.card_id, 'prset:scope:global');
+    const previousCard = runtimeInstance.lastCard();
+    runtimeInstance.failures.add(failure);
+
+    await runtimeInstance.click(view.card_id, 'prset:follow', { clickId: 'click000001' });
+
+    assert.equal(runtimeInstance.getKv().prCard.autoFollow, false);
+    assert.equal(runtimeInstance.lastCard(), previousCard);
+    assert.deepEqual(runtimeInstance.acks, [['click000001', 'accepted'], ['click000001', 'done']]);
+  });
+}

@@ -10,6 +10,9 @@
 
 ## 开始之前
 
+- 先读[插件设计理念](docs/plugin-design-principles.zh-CN.md)：把插件定位成 Cindy 的
+  眼睛（只读工具）、耳朵（静默 `routineEvents`）和手（安全写操作），默认不做自绘
+  卡片、多余界面和直接会话推送，把呈现方式与打扰节奏交给 Cindy 和伙伴。
 - 先读 [README.zh-CN.md](README.zh-CN.md)：仓库结构、插件清单、审查标准和发布流程
   都以它为准，本指南不重复维护副本。
 - 本仓库的源码、校验与发布契约由 `README.zh-CN.md`、本指南、`.tests/contracts/` 中固定
