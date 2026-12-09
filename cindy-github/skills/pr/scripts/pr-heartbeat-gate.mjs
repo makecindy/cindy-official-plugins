@@ -2091,7 +2091,9 @@ function decideFollowUp({
         ? `; set aside for a human ${formatDuration(now - (wait.since ?? wait.createdAt))} ago: recheck that it still holds before waiting again`
         : wait.baseMovedAt
           ? `; the base moved ${formatDuration(now - wait.baseMovedAt)} ago: look for the fix there first`
-          : '';
+          : wait.kind === 'retry' && Number.isInteger(wait.step) && wait.step >= 3
+            ? '; if this blocker actually needs human action (such as push authorization or cleaning/handing off another worktree), switch to kind "human" and notify the user instead of continuing silent retry backoff'
+            : '';
       return passPending('wait-expired', `the ${wait.kind} wait is due: ${wait.reason}${age}`, '',
         `wait:${wait.createdAt}:${dueAt}`, result.next);
     }
@@ -2682,6 +2684,9 @@ async function gateMain(args, ctx) {
     if (wait && waitDueAt(wait) !== null) detail += `; review at ${isoAt(waitDueAt(wait))}`;
     if (wait && Number.isInteger(wait.step)) {
       detail += ` (backoff step ${wait.step + 1}/${BACKOFF_STEPS_MIN.length}; the same blocker on this head waits longer each renewal, up to ${BACKOFF_STEPS_MIN.at(-1) / 60} h)`;
+      if (wait.kind === 'retry' && wait.step >= 3) {
+        detail += '; if this blocker actually needs human action (such as push authorization or cleaning/handing off another worktree), use kind "human" and notify the user instead of continuing silent retry backoff';
+      }
     }
     if (uncovered.length > 0) {
       detail += `; warning: uncovered failing check(s) [${uncovered.join(', ')}] will still wake on base-branch moves`;

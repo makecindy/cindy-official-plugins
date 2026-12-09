@@ -15168,3 +15168,71 @@ for (const refuseCards of ['receipt', 'throw']) {
     assert.deepEqual(runtime.sent.filter(m => m.type === 'card-action-ack').map(m => m.status), ['accepted', 'done']);
   });
 }
+
+test('same-session published PR follow-up carries publishFixAuth in prompt and preserves card provenance without escalating viewed PRs', async () => {
+  // 1) Published PR in same session (independentFollow=false) gets prPublishedFollowPrompt across locales,
+  //    retains scheduleDefaults / card-id extraction, and supports native Pause/Resume + model sync.
+  for (const [locale, expectedAuth, expectedCardPrefix] of [
+    ['zh-CN', /本任务发布了该 PR，已有对该 PR 分支常规修复与推送的授权（不含强推与合并）/, 'PR 卡片：'],
+    ['en', /This task published this PR and holds authorization for ordinary \(non-force-push\) fix commits and pushes to this PR’s branch \(not force-push or merge\)/, 'PR card: '],
+  ]) {
+    const { hostApi, rows } = followScheduler();
+    const rt = createPrRuntime({
+      locale,
+      github: prGraphql({ number: 215 }),
+      hostApi,
+      kv: { prCard: { autoFollow: true, independentFollow: false } },
+    });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 215, published: true });
+    const card = savedCard(rt, opened.callId);
+    assert.equal(card.publishFixAuth, true, locale);
+    assert.equal(card.following, true, locale);
+    assert.ok(card.scheduleId, locale);
+    assert.ok(card.scheduleDefaults, `${locale}: card-created schedule provenance must be retained`);
+
+    const row = rows.get(card.scheduleId);
+    assert.match(row.prompt, expectedAuth, locale);
+    assert.ok(row.prompt.includes(expectedCardPrefix + opened.callId), `${locale}: prompt must embed card ID`);
+
+    // Refreshing and toggling stop/resume + model sync verifies isCardFollowPrompt accepts prPublishedFollowPrompt.
+    await rt.tool({ card_id: opened.callId });
+    assert.ok(savedCard(rt, opened.callId).scheduleDefaults, `${locale}: refresh must preserve card provenance`);
+    await rt.click(opened.callId, 'pr:stop');
+    assert.equal(rows.get(card.scheduleId).status, 'paused', locale);
+    await rt.click(opened.callId, 'pr:resume');
+    assert.equal(rows.get(card.scheduleId).status, 'active', locale);
+    assert.equal(rt.context.extractCardIdFromFollowPrompt(row.prompt), opened.callId, `${locale}: card ID must extract cleanly`);
+  }
+
+  // 2) An adopted read-only PR (originally viewed, not published here) restarting same-session follow-up
+  //    must use plain prFollowPrompt without escalating push authorization, while retaining provenance.
+  {
+    const { hostApi, rows } = followScheduler({ supportsDedicatedSession: true });
+    const rt = createPrRuntime({
+      locale: 'zh-CN',
+      github: prGraphql({ number: 216 }),
+      hostApi,
+      kv: { prCard: { autoFollow: false, independentFollow: false } },
+    });
+    const viewed = await rt.tool({ repo: 'octo/repo', pr: 216 });
+    assert.equal(savedCard(rt, viewed.callId).publishFixAuth, undefined);
+    await rt.click(viewed.callId, 'prui:settings');
+    await rt.click(viewed.callId, 'prset:followMode:independent');
+    await rt.click(viewed.callId, 'pr:follow');
+    const adopted = await rt.tool({ repo: 'octo/repo', pr: 216, session_context: { session_id: 'dedicated-s-1' } });
+    assert.equal(savedCard(rt, adopted.callId).publishFixAuth, undefined);
+
+    // Remove the dedicated schedule and restart same-session follow-up on the adopted read-only card.
+    rows.delete(savedCard(rt, adopted.callId).scheduleId);
+    await rt.tool({ card_id: adopted.callId, session_context: { session_id: 'dedicated-s-1' } });
+    await rt.click(adopted.callId, 'prui:settings', { sessionId: 'dedicated-s-1' });
+    await rt.click(adopted.callId, 'prset:followMode:current', { sessionId: 'dedicated-s-1' });
+    await rt.click(adopted.callId, 'pr:follow', { sessionId: 'dedicated-s-1' });
+    const card = savedCard(rt, adopted.callId);
+    assert.equal(card.following, true);
+    assert.ok(card.scheduleId);
+    assert.equal(card.publishFixAuth, undefined);
+    assert.doesNotMatch(rows.get(card.scheduleId).prompt, /已有对该 PR 分支常规修复与推送的授权/);
+    assert.ok(card.scheduleDefaults, 'plain prFollowPrompt still preserves card provenance');
+  }
+});
