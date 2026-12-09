@@ -25,7 +25,7 @@ H5、Spark 或 Tap 小游戏办理隐私声明时,首次声明先问“游戏或
 | 查整版资料或提审条件 | 用 `app +readiness` 查缺项;确认可编辑草稿能否提交时加 `with_precheck:true` |
 | 试算或纠正文字剧情模拟、联网、内购 | 只问影响时试算;确认要改时保存并回读该值及材料必需原因 |
 | 安卓商店页附带小游戏试玩 | 先报 APK 资质。类型试算无法指定试玩槽位,配置后再查新增材料 |
-| 设置发布目标、核对 Windows 试玩或免费测试条件 | 按预约、测试、正式上线目标核对;明确要求保存时更新目标 |
+| 设置发布目标、核对 Windows 正式上线（试玩形式）或免费玩家测试条件 | 按预约、玩家测试（小范围邀请测试 / 公开测试）、正式上线目标核对;明确要求保存时更新目标 |
 | 保存应用资质域的版号、备案、隐私、AI、软著等非敏感材料 | `qualification save-draft`,用本次 assessment 的 snapshot 作 expected_snapshot,先 dry_run |
 | 办理 H5、Spark 或 Tap 小游戏的隐私声明 | 用 `qualification get-privacy-progress` 查独立隐私进度。首次声明按是否处理个人信息分流,已保存草稿按用户意图接续 | [隐私声明办理流程](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md#隐私声明办理流程) |
 | 工具要求人工填写或涉及主体/证件/联系人 | 停止 CLI 写入并交接开发者后台资质页 |
@@ -91,6 +91,6 @@ call_tool(name:"schema", args:{_positional:["qualification","withdraw-age-grade-
 
 - 普通资料字段、主包体、整版提审和发布:转 app-edit 手册。
 - 厂商实名流程本身:敏感主体信息到开发者后台页面填写。
-- CBT/OBT 玩家资格、资格批次和激活码:转 test-plan 手册。
+- 小范围邀请测试（CBT）/ 公开测试（OBT）的玩家资格、资格批次和激活码:转 test-plan 手册。
 
 非关卡 H5 游戏不沿用关卡豁免;材料、签约、备案和升级资格分别判断,见 [analysis](taptap-suite/references/taptap-qualification/references/qualification-analysis.md)。

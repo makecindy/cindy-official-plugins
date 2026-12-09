@@ -124,7 +124,7 @@
 
 ## 发布目标
 
-读取 `assessment.declared_app_features.release_intent`。目标不明确时，询问用户准备开放预约、测试还是正式上线。咨询某个阶段时只说明该阶段的办理条件，不改草稿。实际目标为预约时，核对开发者认证或豁免；测试和正式上线时按完整适用清单检查。发布和提审仍按实际预检办理。
+读取 `assessment.declared_app_features.release_intent`。目标不明确时，询问用户准备开放预约、玩家测试（小范围邀请测试 / 公开测试）还是正式上线。咨询某个阶段时只说明该阶段的办理条件，不改草稿。实际目标为预约时，核对开发者认证或豁免；玩家测试和正式上线时按完整适用清单检查。发布和提审仍按实际预检办理。
 
 用户明确要求把发布目标保存为测试时，先检查 `schema qualification save-draft` 的 `app_features.release_intent`。支持时用同一游戏的最新快照预览以下变更，确认后按[纠正已填事实](#纠正已填事实)保存，再读 `declared_app_features.release_intent` 核对是否为 `testing`，说明本阶段的资质要求。预约和正式上线分别使用 `pre_registration` 和 `launch`。旧版接口缺少此字段时，说明当前只能按目标规划，跳过写入。
 
@@ -135,10 +135,10 @@
 }
 ```
 
-普通 Windows 游戏免费、离线且没有版号时，可先规划预约或心愿单（PC 页面显示“敬请期待”），再按实际准入开展免费限量测试。游戏仍是草稿时先读该版本、包体和可选分发状态。尚无可用测试包或准入未确认时，把开测列作后续计划。
+普通 Windows 游戏免费、离线且没有版号时，可先规划预约或心愿单（PC 页面显示“敬请期待”），再按实际准入开展免费小范围邀请测试。游戏仍是草稿时先读该版本、包体和可选分发状态。尚无可用测试包或准入未确认时，把开测列作后续计划。
 
-- 读 `platform-status` 的 `region_flag_pc` 可用选项。普通 Windows 游戏无已过审版号时，分发状态可选**开放试玩**，正式上线需要版号通过审核。只想展示游戏时，核对开发者认证或豁免、当前可选的“预约”或“敬请期待”，以及资料审核状态。个人开发者也按当前游戏的实际条件判断。[分发字段与门槛](taptap-suite/references/taptap-app-edit/references/app-edit-field-map.md#字段可见性与按平台--类型的条件渲染)
-- **免费封闭式或开放式测试**使用独立的测试计划。PC 免费测试不要求版号，仍要核对防沉迷、测试环境、版本和已有计划。限量封测先查 `get-test-plan-policy` 的准入、名额和时长，在发放资格时选择 Windows。不限量开放测试在创建计划时选择 Windows。付费测试另有版号和防沉迷要求。[测试计划流程](taptap-suite/references/taptap-test-plan/MANUAL.md) · [官方 PC 游戏上架指南](https://developer.taptap.cn/docs/pc-store/guide/document-guide/)
+- 读 `platform-status` 的 `region_flag_pc` 可用选项。普通 Windows 游戏无已过审版号时，分发状态可选**正式上线（试玩形式，底层值 4，页面展示【测试】标签）**；无版号不能选 0（直接正式上线），0 需要版号通过审核。只想展示游戏时，核对开发者认证或豁免、当前可选的“预约”或“敬请期待”，以及资料审核状态。个人开发者也按当前游戏的实际条件判断。[分发字段与门槛](taptap-suite/references/taptap-app-edit/references/app-edit-field-map.md#字段可见性与按平台--类型的条件渲染)
+- **免费小范围邀请测试或公开测试**使用独立的测试计划。PC 免费测试不要求版号，仍要核对防沉迷、测试环境、版本和已有计划。小范围邀请测试（CBT）先查 `get-test-plan-policy` 的准入、名额和时长，在发放资格时选择 Windows。公开测试（OBT）在创建计划时选择 Windows。付费测试另有版号和防沉迷要求。[测试计划流程](taptap-suite/references/taptap-test-plan/MANUAL.md) · [官方 PC 游戏上架指南](https://developer.taptap.cn/docs/pc-store/guide/document-guide/)
 
 ## H5 与创意工坊升级
 

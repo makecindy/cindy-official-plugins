@@ -4,7 +4,7 @@
 
 ## 第一部分:新游戏创建
 
-只负责"创建新游戏草稿"。创建成功后的资料字段、包体绑定、提审、测试计划走本手册第二部分或对应手册。
+只负责"创建新游戏草稿"。创建成功后的资料字段、包体绑定、提审、玩家测试计划走本手册第二部分或对应手册。
 
 **CRITICAL — 创建必须 plan-first。厂商角色(developer / author / publisher)、游戏名、游戏类型、包体方向和 developerId 都要有明确来源;缺字段先补齐,用户未明确确认前只能预览。**
 
@@ -101,9 +101,9 @@
 
 ### 资料维护执行规则
 
-完整细则(前置与路由、字段写入与并发凭证、图片与视频、包体两条路径、资质判断事实、提审三步与预检口径、SCE 协议、发布与生命周期、输出与后续检查)见 app-edit execution rules(`ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-execution-rules.md"})`)。要点:
+完整细则(前置与路由、字段写入与并发凭证、图片与视频、包体两条路径、资质事实、提审三步与预检口径、SCE 协议、发布与生命周期、输出与后续检查)见 app-edit execution rules(`ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-execution-rules.md"})`)。要点:
 
-- 编辑资料时先读取已保存的资质判断事实(`app_features`),只询问缺失或冲突内容;只读分析不自动保存,用户确认修改后再写入并重算。
+- 编辑资料时先读取已保存的资质事实(`app_features`),只询问缺失或冲突内容;只读分析不自动保存,用户确认修改后再写入并重算。
 - 缺 `developerId` / `appId` 时转 identity 手册;不知道字段所属模块先读 field map(`ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-field-map.md"})`)。引导用户打开资料编辑页时只使用 `https://<current-server-host>/v3/<developerId>/app/<appId>/store/update`,不要自行拼接 `/store`,也不要把 Maker 或包体管理页当成资料编辑入口。
 - 普通字段每批不超过 10 个 change。除显式 `force=true` 外,每条 change 必须携带 `expected`:取值是该字段读取时的严格 `current_value` 原样回填;`current_value` 为 `null`(首次写入)时传 `[]`。stale 时停止并重新读取,旧截图、旧对话、历史 `form_data` 和 iOS 的继承后 `platform_value.resolved_value` 都不能作为并发快照。严格取值见 fields and packages(`ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md"})`)「文字字段」。
 - 可选 iOS 覆盖字段是 `title_ios` / `description_ios` / `icon_ios` / `banner_4_ios` / `square_promo_image_ios` / `screenshots_ios`:空值表示继承 Android 主字段,清空即恢复继承,写入时的 `expected` 必须用该 `_ios` 字段自己的严格存储值。继承与清空口径见 field map。
@@ -139,4 +139,4 @@
 
 ## 不在本手册范围
 
-- 包体库和自测转 packages 手册;测试计划转 test-plan 手册;上架资质转 qualification 手册;图片素材库和本地模型生图转 materials 手册;厂商成员与权限转 member 手册。
+- 包体库和自测转 packages 手册;玩家测试计划转 test-plan 手册;上架资质转 qualification 手册;图片素材库和本地模型生图转 materials 手册;厂商成员与权限转 member 手册。

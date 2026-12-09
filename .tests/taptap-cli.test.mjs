@@ -2454,3 +2454,58 @@ test('the 2026.12.7 sync adds store ranks, game services and development guides'
   assert.match(workerSource, /rank: '查询中国区 TapTap 商店公开榜单'/);
 });
 
+test('the 2026.12.8 sync separates player tests from release status', () => {
+  // v2026.12.8 renames CBT/OBT to 小范围邀请测试 / 公开测试 and adds an explicit
+  // guard against using region_flag_* edits as a test. It also clarifies the
+  // two meanings of distribution value 4, rank flag errors and scan limits.
+  const manualRoot = path.join(root, 'taptap-cli', 'manual');
+  const read = (relative) => fs.readFileSync(path.join(manualRoot, relative), 'utf8');
+  const suite = read('taptap-suite/MANUAL.md');
+  const routing = read('taptap-suite/references/business-routing.md');
+  const testPlan = read('taptap-suite/references/taptap-test-plan/MANUAL.md');
+  const testCreation = read('taptap-suite/references/taptap-test-plan/references/test-plan-creation.md');
+  const testFaq = read('taptap-suite/references/taptap-test-plan/references/test-plan-faq.md');
+  const packages = read('taptap-suite/references/taptap-package-management/MANUAL.md');
+  const diagnostics = read('taptap-suite/references/taptap-package-management/references/package-management-diagnostics.md');
+  const fieldMap = read('taptap-suite/references/taptap-app-edit/references/app-edit-field-map.md');
+  const audit = read('taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md');
+  const qualification = read('taptap-suite/references/taptap-qualification/references/qualification-analysis.md');
+  const rank = read('taptap-suite/references/taptap-dashboard-stats/references/public-store-rank.md');
+  const metrics = read('taptap-suite/references/taptap-dashboard-stats/references/dashboard-metrics-cheatsheet.md');
+  const rules = read('taptap-suite/references/official-review-rules-v4.md');
+
+  // Player tests are a separate skill and never a region_flag edit.
+  assert.match(suite, /\| 管理玩家测试计划[^|]*\| `test-plan`/);
+  assert.match(routing, /发布状态 ≠ 玩家测试计划/);
+  assert.match(routing, /严禁改 `region_flag_\*`/);
+  assert.match(testPlan, /玩家测试计划与发布状态不同/);
+  assert.match(testPlan, /小范围邀请测试（CBT）/);
+  assert.match(testPlan, /公开测试（OBT）/);
+  assert.match(testPlan, /H5 \/ 关卡不能建玩家测试计划/);
+  assert.match(testCreation, /## 术语/);
+  assert.match(testCreation, /内部测试[^\n]*仅查询/);
+  assert.match(testCreation, /不得改 `region_flag_\*`/);
+  assert.match(testFaq, /H5 \/ 关卡能否进入玩家测试计划/);
+  assert.match(diagnostics, /自测二维码与玩家测试计划是两件事/);
+  assert.match(packages, /玩家测试计划资格\/激活码/);
+
+  // Distribution value 4 is still 正式上线, with a 测试 badge.
+  assert.match(fieldMap, /`4` 为无版号试玩形式，页面展示【测试】标签/);
+  assert.match(fieldMap, /0\/4 都是「正式上线」/);
+  assert.match(audit, /复述“敬请期待”“正式上线”/);
+  assert.match(qualification, /正式上线（试玩形式，底层值 4/);
+
+  // Rank hints and scan limits.
+  assert.match(rank, /## 常见报错与纠正/);
+  assert.match(rank, /部分失败/);
+  assert.match(metrics, /小范围邀请测试评价/);
+  assert.match(rules, /官方原文用「正式上线开放下载或开放试玩版」/);
+
+  for (const locale of ['zh-CN', 'en', 'ja', 'ko']) {
+    const resource = JSON.parse(
+      fs.readFileSync(path.join(root, 'taptap-cli', 'locales', `${locale}.json`), 'utf8'),
+    );
+    assert.match(resource.description + resource.whenToUse, /玩家测试计划|player tests|プレイヤーテスト計画|플레이어 테스트 플랜/);
+  }
+});
+

@@ -7,10 +7,11 @@
 - **成员权限与当前身份**：问当前登录账号可见哪些厂商或游戏，走 `taptap-identity`。问厂商有哪些成员、某人能否给指定游戏改资料或传包，以及添加、移除、改角色或查变更历史，走 [`taptap-member`](taptap-suite/references/taptap-member/MANUAL.md)。
 - **资料编辑 ≠ 创建游戏**：还没有 appId、只是要新建游戏时走 `taptap-publish-game`；已有 appId 后要改资料、换包体、提交审核或处理版本生命周期时走 `taptap-app-edit`
 - **准备上线与提交审核**：按用户请求推进当前准备阶段。用户明确要求提交游戏资料审核时，转 `taptap-app-edit` 处理提审
+- **发布状态 ≠ 玩家测试计划**：用户说「开公开测试 / 开放测试 / 小范围邀请测试 / 封闭测试 / 公测 / 封测 / 邀请测试 / 内测」时，一律走 `taptap-test-plan` 建玩家测试计划，**严禁改 `region_flag_*`**——把 `region_flag_*` 改成 `0`/`4` 只会让游戏直接以「正式上线」状态对玩家可见，不是测试。反过来，用户说「正式上线 / 开放试玩 / 提供游玩 / 开放下载」时才走 `taptap-app-edit` 的分发状态。H5 与关卡当前都不能建玩家测试计划，必须显式拦截并只给自测二维码
 - **包体管理 ≠ 资料草稿包体切换**：查"包体管理页 / 当前线上包 / Windows 或 H5 包列表 / 云玩或 TapPlay 用哪个包"走 `taptap-package-management`；改资料版本草稿绑定哪个包体走 `taptap-app-edit`
 - **包体管理以查询和上传入口为主**：包体管理状态查询走 `taptap-package-management`；唯一确认式写例外是小游戏包体库明确需要初始化 Tap 小游戏能力时，先询问用户并在确认后开通。H5 与小游戏互斥，H5 不通过该能力开通。上传走 CLI app-scope 上传命令；TapTap 制造 / Spark 包体由 TapTap 制造传入，已有 ready 版本的资料页主包绑定转 `taptap-app-edit`
-- **测试计划 ≠ 包体自测**：创建或管理测试计划、资格批次、激活码、报名用户走 `taptap-test-plan`；查看包体状态或生成可自测版本二维码走 `taptap-package-management`
-- **上架资质 ≠ 测试玩家资格**：版号、备案、隐私、防沉迷、AI/IP 等上架要求走 `taptap-qualification`；CBT 玩家资格、资格批次和激活码走 `taptap-test-plan`
+- **玩家测试计划 ≠ 包体自测**：创建或管理玩家测试计划（小范围邀请测试 CBT / 公开测试 OBT）、资格批次、激活码、报名用户走 `taptap-test-plan`；查看包体状态或生成可自测版本二维码走 `taptap-package-management`
+- **上架资质 ≠ 测试玩家资格**：版号、备案、隐私、防沉迷、AI/IP 等上架要求走 `taptap-qualification`；小范围邀请测试（CBT）/ 公开测试（OBT）的玩家资格、资格批次和激活码走 `taptap-test-plan`
 - **素材库收录 ≠ 资料字段写入**：找参考图、收录图片走 `taptap-asset-library`；把图片设为图标、宣传图或截图字段走 `taptap-app-edit`
 - **物料上传 ≠ 资料写入或包体绑定**：目录/zip 或多种本地物料走 `taptap-materials` 盘点和逐项上传；图片和视频再交给 `taptap-app-edit` 写入字段，包体先交给 `taptap-package-management` 查询状态，绑定由 `taptap-app-edit` 按包体槽位契约确认式完成
 - **敏感资质页面填写 ≠ CLI 已执行**：资质工具要求人工填写时，只给完整开发者后台链接并等待用户完成；不要调用前端卡片工具或声称已代填
