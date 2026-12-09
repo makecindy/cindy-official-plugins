@@ -7,7 +7,9 @@
  * manifest 与运行文件的一致性(secret source / 元工具名)。
  * 端点级行为对齐老 MCP 由移植时逐条核对保证,这里不重复断言。
  */
+import { Buffer } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
+import { webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createContext, Script } from 'node:vm';
@@ -22,6 +24,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 const ghostDir = new URL('../../feishu/', import.meta.url);
 const ghostManifest = JSON.parse(readFileSync(new URL('ghost.json', ghostDir), 'utf8')) as {
   entry: string;
+  id?: string;
   network?: { secrets?: Array<{ key?: string; oauth?: { scopes?: string[] } }> };
   tools?: Array<{ name?: string; description?: string; parameters?: { properties?: Record<string, unknown> } }>;
 };
@@ -63,6 +66,7 @@ function createHarness(
   const sent: SentMessage[] = [];
   const requests: FetchRequest[] = [];
   const scopeReports: ScopeReportRequest[] = [];
+  let kv: Record<string, unknown> = {};
   const cindy = {
     onHostMessage: (next: HostMessageHandler) => { handler = next; },
     send: vi.fn(async (message: SentMessage) => {
@@ -93,12 +97,22 @@ function createHarness(
     console,
     setTimeout, clearTimeout, setInterval, clearInterval,
     Intl, Date, JSON, Math, Promise, URL,
+    atob, btoa, TextDecoder, TextEncoder, Uint8Array, crypto: webcrypto,
     BroadcastChannel: class {
+      name: string;
+      constructor(name: string) { this.name = name; }
       postMessage() {}
       addEventListener() {}
       removeEventListener() {}
     },
     fetch: async (url: string, init?: { method?: string; body?: string }) => {
+      if (url === '/kv') {
+        if (init?.method === 'PUT' || init?.method === 'POST') {
+          kv = JSON.parse(init.body ?? '{}');
+          return { ok: true, status: 204, json: async () => ({}) };
+        }
+        return { ok: true, status: 200, json: async () => kv };
+      }
       const request = { url, method: init?.method, body: init?.body };
       scopeReports.push(request);
       const overridden = scopeReportOverride?.(request);
@@ -287,8 +301,8 @@ describe('builtin feishu ghost', () => {
   });
 
   it('两段式目录:精品 + 直通 操作注册完整,无重名', () => {
-    expect(allNames).toHaveLength(245);
-    expect(new Set(allNames).size).toBe(245);
+    expect(allNames).toHaveLength(312);
+    expect(new Set(allNames).size).toBe(312);
     // 精品面抽查(每类目至少一个老 MCP 同名工具在场)。
     for (const name of [
       'whoami', 'read_by_url', 'search_and_read', 'media_download', 'meeting_content',
@@ -306,6 +320,1065 @@ describe('builtin feishu ghost', () => {
       const r = await harness.call('call_tool', { name, args: {} });
       const message = String(r.message ?? '');
       expect(message, `${name}: ${message}`).not.toMatch(/is not defined|Cannot read|undefined is not/);
+    }
+  });
+
+  it('mail:OAuth scopes、工具元数据和使用规则完整', async () => {
+    const scopes = ghostManifest.network?.secrets?.find((secret) => secret.key === 'feishu_account')?.oauth?.scopes ?? [];
+    expect(scopes).toEqual(expect.arrayContaining([
+      'mail:user_mailbox.message:readonly',
+      'mail:user_mailbox.message.address:read',
+      'mail:user_mailbox.message.body:read',
+      'mail:user_mailbox.message.subject:read',
+      'mail:user_mailbox.message:send',
+      'mail:user_mailbox.message:modify',
+      'mail:user_mailbox.folder:read',
+      'mail:user_mailbox.folder:write',
+      'mail:user_mailbox.rule:read',
+      'mail:user_mailbox.rule:write',
+      'mail:user_mailbox.mail_contact:read',
+      'mail:user_mailbox.mail_contact:write',
+      'mail:event',
+      'mail:public_mailbox:readonly',
+    ]));
+
+    const listed = await harness.call('list_tools', { category: 'mail' });
+    expect(listed.ok).toBe(true);
+    const result = listed.result as {
+      recommended: Array<{ name: string; description: string; rules?: string[]; write?: boolean }>;
+      rules?: Record<string, string>;
+    };
+    const tool = (name: string) => result.recommended.find((entry) => entry.name === name);
+    expect(result.recommended.map((entry) => entry.name).slice(0, 7)).toEqual([
+      'mail_list_unread',
+      'mail_list_important',
+      'mail_get_message',
+      'mail_draft_preview',
+      'mail_send',
+      'mail_schedule_send',
+      'mail_send_scheduled',
+    ]);
+    expect(result.recommended).toHaveLength(67);
+    expect(result.recommended.filter((entry) => entry.name.startsWith('mail_api_'))).toHaveLength(60);
+    for (const name of ['mail_list_unread', 'mail_list_important', 'mail_get_message']) {
+      expect(tool(name)?.rules).toEqual(['read']);
+      expect(tool(name)?.write).toBeFalsy();
+    }
+    expect(tool('mail_draft_preview')?.write).toBeFalsy();
+    expect(tool('mail_draft_preview')?.description).toContain('不会写入飞书草稿箱');
+    expect(tool('mail_send')?.rules).toEqual(['mutation-confirm']);
+    expect(tool('mail_send')?.write).toBe(true);
+    expect(tool('mail_send')?.description).toContain('附件清单');
+    expect(tool('mail_schedule_send')?.rules).toEqual(['mail-schedule']);
+    expect(tool('mail_schedule_send')?.write).toBe(true);
+    expect(tool('mail_send_scheduled')?.rules).toEqual(['mail-schedule']);
+    expect(tool('mail_send_scheduled')?.write).toBe(true);
+    for (const name of ['mail_api_mailbox_search', 'mail_api_draft_get', 'mail_api_template_get']) {
+      expect(tool(name)?.rules).toEqual(['read']);
+      expect(tool(name)?.write).toBeFalsy();
+    }
+    for (const name of ['mail_api_draft_create', 'mail_api_template_update', 'mail_api_sent_recall']) {
+      expect(tool(name)?.rules).toEqual(['mutation-confirm']);
+      expect(tool(name)?.write).toBe(true);
+    }
+    expect(Object.keys(result.rules ?? {}).sort()).toEqual(['mail-schedule', 'mutation-confirm', 'read']);
+    expect(result.rules?.['mail-schedule']).toContain('schedule_create');
+    expect(result.rules?.['mail-schedule']).toContain('recurring=false');
+    expect(result.rules?.['mail-schedule']).toContain('不重复询问');
+    expect(result.rules?.['mail-schedule']).toContain('不得自动重发');
+  });
+
+  it('mail:未读与重要邮件固定当前账号和官方筛选参数', async () => {
+    const h = createHarness((req) => {
+      if (req.method === 'GET' && String(req.url).includes('/open-apis/mail/v1/user_mailboxes/me/messages')) {
+        return {
+          ok: true, status: 200, headers: {},
+          body: JSON.stringify({ code: 0, msg: 'ok', data: { items: [{ id: 'msg_1' }], has_more: false } }),
+        };
+      }
+      return undefined;
+    });
+
+    const unread = await h.call('call_tool', { name: 'mail_list_unread', args: { page_size: 7, page_token: 'next-u' } });
+    expect(unread.ok).toBe(true);
+    expect(h.requests[0].url).toContain('/open-apis/mail/v1/user_mailboxes/me/messages?');
+    expect(h.requests[0].url).toContain('page_size=7');
+    expect(h.requests[0].url).toContain('page_token=next-u');
+    expect(h.requests[0].url).toContain('only_unread=true');
+    expect(h.requests[0].url).toContain('folder_id=INBOX');
+    expect(h.requests[0].url).not.toContain('label_id=INBOX');
+
+    const important = await h.call('call_tool', { name: 'mail_list_important', args: { page_size: 3 } });
+    expect(important.ok).toBe(true);
+    expect(h.requests[1].url).toContain('page_size=3');
+    expect(h.requests[1].url).toContain('label_id=IMPORTANT');
+    expect(h.requests[1].url).not.toContain('only_unread=');
+
+    const invalid = await h.call('call_tool', { name: 'mail_list_unread', args: { page_size: 21 } });
+    expect(invalid.ok).toBe(false);
+    expect(String(invalid.message)).toContain('page_size 必须是 1 到 20 的整数');
+    expect(h.requests).toHaveLength(2);
+  });
+
+  it('mail_get_message:编码 message_id、校验 format 并解码 base64url 正文与摘要', async () => {
+    const h = createHarness((req) => {
+      if (req.method === 'GET' && String(req.url).includes('/open-apis/mail/v1/user_mailboxes/me/messages/')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            code: 0,
+            msg: 'ok',
+            data: {
+              message: {
+                message_id: 'msg_1',
+                body_plain_text: 'SGVsbG8g5LiW55WM',
+                body_html: 'PGI-SGVsbG88L2I-',
+                body_preview: '5pGY6KaB',
+                summary: '_w',
+              },
+            },
+          }),
+        };
+      }
+      return undefined;
+    });
+
+    const metadata = await h.call('call_tool', {
+      name: 'mail_get_message',
+      args: { message_id: 'msg/a b?' },
+    });
+    expect(metadata.ok).toBe(true);
+    expect(h.requests[0].url).toBe(
+      'https://open.feishu.cn/open-apis/mail/v1/user_mailboxes/me/messages/msg%2Fa%20b%3F?format=metadata',
+    );
+
+    const full = await h.call('call_tool', {
+      name: 'mail_get_message',
+      args: { message_id: 'msg_1', format: 'full' },
+    });
+    expect(full.ok).toBe(true);
+    expect(h.requests[1].url).toBe(
+      'https://open.feishu.cn/open-apis/mail/v1/user_mailboxes/me/messages/msg_1?format=full',
+    );
+    const message = (full.result as { data: { message: Record<string, unknown> } }).data.message;
+    expect(message).toMatchObject({
+      body_plain_text: 'SGVsbG8g5LiW55WM',
+      body_plain_text_decoded: 'Hello 世界',
+      body_html: 'PGI-SGVsbG88L2I-',
+      body_html_decoded: '<b>Hello</b>',
+      body_preview: '5pGY6KaB',
+      body_preview_decoded: '摘要',
+      summary: '_w',
+    });
+    expect(message).not.toHaveProperty('summary_decoded');
+
+    for (const args of [{ message_id: 'msg_1', format: 'raw' }, { message_id: '   ' }]) {
+      const before = h.requests.length;
+      const invalid = await h.call('call_tool', { name: 'mail_get_message', args });
+      expect(invalid.ok).toBe(false);
+      expect(h.requests).toHaveLength(before);
+    }
+  });
+
+  it('mail_draft_preview:本地归一化地址且不联网、不写飞书草稿箱', async () => {
+    const h = createHarness();
+    const preview = await h.call('call_tool', {
+      name: 'mail_draft_preview',
+      args: {
+        to: [' alice@example.test ', { mail_address: ' bob@example.test ', name: ' Bob ' }],
+        cc: ' cc@example.test ',
+        bcc: [{ mail_address: 'bcc@example.test' }],
+        subject: '周报',
+        body_plain_text: '正文',
+        sender_name: ' 发件人 ',
+        dedupe_key: ' preview-key ',
+        attachments: [{ body: 'SGVsbG8', filename: 'hello.txt' }],
+      },
+    });
+    expect(preview.ok).toBe(true);
+    expect(preview.result).toMatchObject({
+      persisted: false,
+      sent: false,
+      send_ready: true,
+      draft: {
+        subject: '周报',
+        to: [
+          { mail_address: 'alice@example.test' },
+          { mail_address: 'bob@example.test', name: 'Bob' },
+        ],
+        cc: [{ mail_address: 'cc@example.test' }],
+        bcc: [{ mail_address: 'bcc@example.test' }],
+        body_plain_text: '正文',
+        body_html: '',
+        sender_name: '发件人',
+        attachments: [{ body: 'SGVsbG8', filename: 'hello.txt' }],
+        dedupe_key: 'preview-key',
+      },
+    });
+    expect(String(preview.result?.note)).toContain('未写入飞书草稿箱');
+
+    const withoutKey = await h.call('call_tool', {
+      name: 'mail_draft_preview',
+      args: { to: 'to@example.test', body_plain_text: '无需幂等键的本地预览' },
+    });
+    expect(withoutKey.ok).toBe(true);
+    expect(withoutKey.result).toMatchObject({ send_ready: true });
+    expect(withoutKey.result?.draft as Record<string, unknown>).not.toHaveProperty('dedupe_key');
+    expect(h.requests).toHaveLength(0);
+  });
+
+  it('mail_draft_preview:空收件人、非法邮箱、空正文和非法附件均在本地拒绝', async () => {
+    const h = createHarness();
+    const cases = [
+      { args: { body_plain_text: '正文' }, message: '至少需要一个收件人' },
+      { args: { to: 'not-an-email', body_plain_text: '正文' }, message: '不是有效邮箱地址' },
+      { args: { to: 'to@example.test', body_plain_text: ' ', body_html: '' }, message: '至少需要一个非空正文' },
+      { args: { to: 'to@example.test', body_plain_text: '正文', attachments: ['file-token'] }, message: '必须包含字符串 body' },
+      { args: { to: 'to@example.test', body_plain_text: '正文', attachments: [{ body: 'x', filename: 'bad.bin' }] }, message: '必须是 base64url' },
+    ];
+    for (const testCase of cases) {
+      const invalid = await h.call('call_tool', { name: 'mail_draft_preview', args: testCase.args });
+      expect(invalid.ok).toBe(false);
+      expect(String(invalid.message)).toContain(testCase.message);
+    }
+    expect(h.requests).toHaveLength(0);
+  });
+
+  it('mail_api:默认 user_mailbox_id=me、编码资源 ID，并保留官方三段参数结构', async () => {
+    const h = createHarness(() => ({
+      ok: true, status: 200, headers: {}, body: JSON.stringify({ code: 0, msg: 'ok', data: {} }),
+    }));
+    const read = await h.call('call_tool', {
+      name: 'mail_api_thread_get',
+      args: { path: { thread_id: 'thread/a b' }, params: { format: 'full', include_spam_trash: true } },
+    });
+    expect(read.ok).toBe(true);
+    expect(h.requests[0].method).toBe('GET');
+    expect(h.requests[0].url).toBe('https://open.feishu.cn/open-apis/mail/v1/user_mailboxes/me/threads/thread%2Fa%20b?format=full&include_spam_trash=true');
+
+    const write = await h.call('call_tool', {
+      name: 'mail_api_draft_update',
+      args: { path: { draft_id: 'draft/1' }, data: { raw: 'RnJvbTogeA' } },
+    });
+    expect(write.ok).toBe(true);
+    expect(h.requests[1]).toMatchObject({
+      method: 'PUT',
+      url: 'https://open.feishu.cn/open-apis/mail/v1/user_mailboxes/me/drafts/draft%2F1',
+      body: JSON.stringify({ raw: 'RnJvbTogeA' }),
+    });
+
+    const before = h.requests.length;
+    const override = await h.call('call_tool', {
+      name: 'mail_api_mailbox_profile', args: { path: { user_mailbox_id: 'other@example.test' } },
+    });
+    expect(override.ok).toBe(false);
+    expect(String(override.message)).toContain('禁止在 path 覆盖');
+    expect(h.requests).toHaveLength(before);
+  });
+
+  it('mail_api:创建与发送类写接口缺少官方回执时返回 unknown', async () => {
+    const h = createHarness((req) => {
+      if (req.url.endsWith('/drafts') && req.method === 'POST') {
+        return { ok: true, status: 200, headers: {}, body: JSON.stringify({ code: 0, data: {} }) };
+      }
+      if (req.url.endsWith('/drafts/draft_1/send')) {
+        return { ok: true, status: 200, headers: {}, body: JSON.stringify({ code: 0, data: {} }) };
+      }
+      if (req.url.endsWith('/templates') && req.method === 'POST') {
+        return { ok: true, status: 200, headers: {}, body: JSON.stringify({ code: 0, data: {} }) };
+      }
+      return undefined;
+    });
+
+    const cases = [
+      { name: 'mail_api_draft_create', args: { data: { raw: 'RnJvbTogeA' } }, evidence: 'draft.id' },
+      { name: 'mail_api_draft_send', args: { path: { draft_id: 'draft_1' }, data: {} }, evidence: 'message_id' },
+      { name: 'mail_api_template_create', args: { data: { template: { name: '模板' } } }, evidence: 'template_id' },
+    ];
+    for (const testCase of cases) {
+      const result = await h.call('call_tool', testCase);
+      expect(result.ok).toBe(true);
+      expect(result.result).toMatchObject({ outcome: 'unknown', retry_prohibited: true });
+      expect(String(result.result?.warning)).toContain(testCase.evidence);
+    }
+  });
+
+  it('mail_api:创建与发送类写接口保留官方成功回执', async () => {
+    const responses = [
+      { draft: { id: 'draft_1' } },
+      { message_id: 'msg_1' },
+      { template_id: 'template_1' },
+    ];
+    const h = createHarness(() => ({
+      ok: true, status: 200, headers: {}, body: JSON.stringify({ code: 0, data: responses.shift() }),
+    }));
+
+    const created = await h.call('call_tool', {
+      name: 'mail_api_draft_create', args: { data: { raw: 'RnJvbTogeA' } },
+    });
+    const sent = await h.call('call_tool', {
+      name: 'mail_api_draft_send', args: { path: { draft_id: 'draft_1' }, data: {} },
+    });
+    const template = await h.call('call_tool', {
+      name: 'mail_api_template_create', args: { data: { template: { name: '模板' } } },
+    });
+    expect(created.result?.data).toEqual({ draft: { id: 'draft_1' } });
+    expect(sent.result?.data).toEqual({ message_id: 'msg_1' });
+    expect(template.result?.data).toEqual({ template_id: 'template_1' });
+  });
+
+  it('mail:公共邮箱先经 me 校验，再用服务端规范地址收信', async () => {
+    const h = createHarness((req) => {
+      if (req.url.endsWith('/open-apis/mail/v1/user_mailboxes/me/accessible_mailboxes')) {
+        return {
+          ok: true, status: 200, headers: {},
+          body: JSON.stringify({ code: 0, data: { accessible_mailboxes: [
+            { email_address: 'Public@Example.test', email_type: 'PUBLIC_MAILBOX' },
+          ] } }),
+        };
+      }
+      if (req.url.includes('/user_mailboxes/Public%40Example.test/messages?')) {
+        return {
+          ok: true, status: 200, headers: {},
+          body: JSON.stringify({ code: 0, data: { items: [{ id: 'msg_public' }] } }),
+        };
+      }
+      return undefined;
+    });
+
+    const result = await h.call('call_tool', {
+      name: 'mail_list_unread',
+      args: { mailbox_id: ' public@example.TEST ', page_size: 2 },
+    });
+    expect(result.ok).toBe(true);
+    expect(h.requests.map((req) => req.url)).toEqual([
+      'https://open.feishu.cn/open-apis/mail/v1/user_mailboxes/me/accessible_mailboxes',
+      expect.stringContaining('/open-apis/mail/v1/user_mailboxes/Public%40Example.test/messages?'),
+    ]);
+  });
+
+  it('mail:公共邮箱别名可用；非公共类型、零匹配、歧义和缺失列表均 fail closed', async () => {
+    const responses: unknown[] = [
+      { accessible_mailboxes: [{ email_address: 'alias@example.test', email_type: 'PUBLIC_MAILBOX_ALIAS' }] },
+      { accessible_mailboxes: [{ email_address: 'user@example.test', email_type: 'PRIMARY_MAILBOX' }] },
+      { accessible_mailboxes: [] },
+      { accessible_mailboxes: [
+        { email_address: 'dup@example.test', email_type: 'PUBLIC_MAILBOX' },
+        { email_address: 'DUP@example.test', email_type: 'PUBLIC_MAILBOX_ALIAS' },
+      ] },
+      { items: [] },
+    ];
+    const h = createHarness((req) => {
+      if (req.url.endsWith('/accessible_mailboxes')) {
+        return { ok: true, status: 200, headers: {}, body: JSON.stringify({ code: 0, data: responses.shift() }) };
+      }
+      return undefined;
+    });
+
+    const alias = await h.call('call_tool', {
+      name: 'mail_api_draft_create',
+      args: { mailbox_id: 'ALIAS@example.test', data: { raw: 'RnJvbTogeA' } },
+    });
+    expect(alias.ok).toBe(true);
+    expect(h.requests[1].url).toBe('https://open.feishu.cn/open-apis/mail/v1/user_mailboxes/alias%40example.test/drafts');
+
+    for (const mailbox_id of ['user@example.test', 'none@example.test', 'dup@example.test', 'missing@example.test']) {
+      const before = h.requests.length;
+      const rejected = await h.call('call_tool', {
+        name: 'mail_api_message_modify',
+        args: { mailbox_id, path: { message_id: 'msg_1' }, data: { add_label_ids: ['READ'] } },
+      });
+      expect(rejected.ok).toBe(false);
+      expect(h.requests).toHaveLength(before + 1);
+      expect(h.requests.at(-1)?.url).toContain('/user_mailboxes/me/accessible_mailboxes');
+    }
+  });
+
+  it('mail_api:公共邮箱支持邮件编辑和草稿更新，accessible_mailboxes 固定 me', async () => {
+    const h = createHarness((req) => {
+      if (req.url.endsWith('/accessible_mailboxes')) {
+        return {
+          ok: true, status: 200, headers: {},
+          body: JSON.stringify({ code: 0, data: { accessible_mailboxes: [
+            { email_address: 'team@example.test', email_type: 'PUBLIC_MAILBOX' },
+          ] } }),
+        };
+      }
+      return { ok: true, status: 200, headers: {}, body: JSON.stringify({ code: 0, data: {} }) };
+    });
+
+    const modified = await h.call('call_tool', {
+      name: 'mail_api_message_modify',
+      args: { mailbox_id: 'team@example.test', path: { message_id: 'msg/1' }, data: { add_label_ids: ['READ'] } },
+    });
+    expect(modified.ok).toBe(true);
+    expect(h.requests[1].url).toBe('https://open.feishu.cn/open-apis/mail/v1/user_mailboxes/team%40example.test/messages/msg%2F1/modify');
+
+    const draft = await h.call('call_tool', {
+      name: 'mail_api_draft_update',
+      args: { mailbox_id: 'team@example.test', path: { draft_id: 'draft/1' }, data: { raw: 'RnJvbTogeA' } },
+    });
+    expect(draft.ok).toBe(true);
+    expect(h.requests[3].url).toBe('https://open.feishu.cn/open-apis/mail/v1/user_mailboxes/team%40example.test/drafts/draft%2F1');
+
+    const before = h.requests.length;
+    const invalid = await h.call('call_tool', {
+      name: 'mail_api_accessible_mailboxes', args: { mailbox_id: 'team@example.test' },
+    });
+    expect(invalid.ok).toBe(false);
+    expect(String(invalid.message)).toContain('只能由主邮箱 me 调用');
+    expect(h.requests).toHaveLength(before);
+  });
+
+  it('mail_api:覆盖 62 个官方用户令牌端点的主要资源组', async () => {
+    const listed = await harness.call('list_tools', { category: 'mail' });
+    const names = (listed.result as { recommended: Array<{ name: string }> }).recommended.map((x) => x.name);
+    for (const name of [
+      'mail_get_message', 'mail_send', 'mail_api_mailbox_search', 'mail_api_recipient_search',
+      'mail_api_message_attachment_urls', 'mail_api_thread_list', 'mail_api_draft_create',
+      'mail_api_draft_cancel_scheduled', 'mail_api_template_attachment_urls', 'mail_api_label_list',
+      'mail_api_folder_list', 'mail_api_rule_reorder', 'mail_api_contact_create',
+      'mail_api_event_subscription', 'mail_api_setting_signatures', 'mail_api_setting_send_as',
+      'mail_api_sent_recall', 'mail_api_public_mailbox_list',
+    ]) expect(names).toContain(name);
+  });
+
+  it('mail_send:按官方字段发送、生成或透传幂等键，并以 message_id 为成功证据', async () => {
+    const h = createHarness((req) => {
+      if (req.method === 'POST' && req.url.endsWith('/open-apis/mail/v1/user_mailboxes/me/messages/send')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: {},
+          body: JSON.stringify({ code: 0, msg: 'ok', data: { message_id: 'msg_sent', thread_id: 'thread_1' } }),
+        };
+      }
+      return undefined;
+    });
+    const sent = await h.call('call_tool', {
+      name: 'mail_send',
+      args: {
+        to: [{ mail_address: 'to@example.test', name: '收件人' }],
+        cc: 'cc@example.test',
+        bcc: ['bcc@example.test'],
+        subject: '主题',
+        body_plain_text: '纯文本',
+        body_html: '<p>正文</p>',
+        sender_name: ' 发件人 ',
+        attachments: [{ body: 'SGVsbG8=', filename: ' hello.txt ', is_inline: false }],
+      },
+    });
+    expect(sent.ok).toBe(true);
+    expect(h.requests[0].url).toBe(
+      'https://open.feishu.cn/open-apis/mail/v1/user_mailboxes/me/messages/send',
+    );
+    expect(h.requests[0].method).toBe('POST');
+    const payload = JSON.parse(h.requests[0].body!);
+    expect(payload).toMatchObject({
+      subject: '主题',
+      to: [{ mail_address: 'to@example.test', name: '收件人' }],
+      cc: [{ mail_address: 'cc@example.test' }],
+      bcc: [{ mail_address: 'bcc@example.test' }],
+      body_plain_text: '纯文本',
+      body_html: '<p>正文</p>',
+      attachments: [{ body: 'SGVsbG8', filename: 'hello.txt', is_inline: false }],
+      head_from: { name: '发件人' },
+    });
+    expect(payload.dedupe_key).toEqual(expect.any(String));
+    expect(payload.dedupe_key.length).toBeGreaterThan(0);
+    expect(sent.result).toEqual({
+      sent: true,
+      outcome: 'confirmed',
+      message_id: 'msg_sent',
+      thread_id: 'thread_1',
+      dedupe_key: payload.dedupe_key,
+    });
+
+    const fixed = await h.call('call_tool', {
+      name: 'mail_send',
+      args: { to: 'to@example.test', body_plain_text: '正文', dedupe_key: 'fixed-key' },
+    });
+    expect(fixed.ok).toBe(true);
+    expect(JSON.parse(h.requests[1].body!).dedupe_key).toBe('fixed-key');
+    expect(fixed.result?.dedupe_key).toBe('fixed-key');
+  });
+
+  it('mail_send:公共邮箱权限校验成功后从公共邮箱地址发送', async () => {
+    const h = createHarness((req) => {
+      if (req.url.endsWith('/accessible_mailboxes')) {
+        return {
+          ok: true, status: 200, headers: {},
+          body: JSON.stringify({ code: 0, data: { accessible_mailboxes: [
+            { email_address: 'Support@Example.test', email_type: 'PUBLIC_MAILBOX' },
+          ] } }),
+        };
+      }
+      if (req.method === 'POST' && req.url.endsWith('/user_mailboxes/Support%40Example.test/messages/send')) {
+        return {
+          ok: true, status: 200, headers: {},
+          body: JSON.stringify({ code: 0, data: { message_id: 'msg_public_sent' } }),
+        };
+      }
+      return undefined;
+    });
+    const sent = await h.call('call_tool', {
+      name: 'mail_send',
+      args: { mailbox_id: 'support@example.test', to: 'to@example.test', body_plain_text: '公共邮箱正文' },
+    });
+    expect(sent.ok).toBe(true);
+    expect(sent.result).toMatchObject({ sent: true, message_id: 'msg_public_sent' });
+    expect(h.requests).toHaveLength(2);
+  });
+
+  it('mail_send:成功信封缺少 message_id 时返回 outcome unknown 且禁止自动重发', async () => {
+    const h = createHarness((req) => {
+      if (req.method === 'POST' && req.url.endsWith('/open-apis/mail/v1/user_mailboxes/me/messages/send')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: {},
+          body: JSON.stringify({ code: 0, msg: 'ok', data: { message_id: '   ', thread_id: 'thread_unknown' } }),
+        };
+      }
+      return undefined;
+    });
+    const unknown = await h.call('call_tool', {
+      name: 'mail_send',
+      args: { to: 'to@example.test', body_plain_text: '正文', dedupe_key: 'unknown-key' },
+    });
+    expect(unknown.ok).toBe(true);
+    expect(unknown.result).toMatchObject({
+      sent: null,
+      outcome: 'unknown',
+      retry_prohibited: true,
+      dedupe_key: 'unknown-key',
+      response: { thread_id: 'thread_unknown' },
+    });
+    expect(String(unknown.result?.warning)).toContain('禁止自动重发');
+    expect(h.requests).toHaveLength(1);
+  });
+
+  it('mail_send:网络错误也返回 outcome unknown，保留幂等键且禁止自动重发', async () => {
+    const h = createHarness((req) => {
+      if (req.method === 'POST' && req.url.endsWith('/open-apis/mail/v1/user_mailboxes/me/messages/send')) {
+        return { ok: false, status: 503, message: 'network unavailable' };
+      }
+      return undefined;
+    });
+    const unknown = await h.call('call_tool', {
+      name: 'mail_send',
+      args: { to: 'to@example.test', body_plain_text: '正文', dedupe_key: 'network-key' },
+    });
+    expect(unknown.ok).toBe(true);
+    expect(unknown.result).toMatchObject({
+      sent: null,
+      outcome: 'unknown',
+      retry_prohibited: true,
+      dedupe_key: 'network-key',
+      error: 'network unavailable',
+    });
+    expect(String(unknown.result?.warning)).toContain('禁止自动重发');
+    expect(h.requests).toHaveLength(1);
+  });
+
+  it('mail_send:cindy.fetch 抛错时仍返回 outcome unknown 与原幂等键', async () => {
+    const h = createHarness((req) => {
+      if (req.method === 'POST' && req.url.endsWith('/open-apis/mail/v1/user_mailboxes/me/messages/send')) {
+        throw new Error('transport rejected');
+      }
+      return undefined;
+    });
+    const unknown = await h.call('call_tool', {
+      name: 'mail_send',
+      args: { to: 'to@example.test', body_plain_text: '正文', dedupe_key: 'throw-key' },
+    });
+    expect(unknown.ok).toBe(true);
+    expect(unknown.result).toMatchObject({
+      sent: null,
+      outcome: 'unknown',
+      retry_prohibited: true,
+      dedupe_key: 'throw-key',
+      error: 'transport rejected',
+    });
+    expect(h.requests).toHaveLength(1);
+  });
+
+  it('mail_send:429 不自动重试，避免重试越过定时发送窗口', async () => {
+    const h = createHarness((req) => {
+      if (req.method === 'POST' && req.url.endsWith('/open-apis/mail/v1/user_mailboxes/me/messages/send')) {
+        return {
+          ok: true, status: 429, headers: {},
+          body: JSON.stringify({ code: 99991400, msg: 'rate limited' }),
+        };
+      }
+      return undefined;
+    });
+    const unknown = await h.call('call_tool', {
+      name: 'mail_send',
+      args: { to: 'to@example.test', body_plain_text: '正文', dedupe_key: 'rate-key' },
+    });
+    expect(unknown.ok).toBe(true);
+    expect(unknown.result).toMatchObject({
+      outcome: 'unknown',
+      retry_prohibited: true,
+      dedupe_key: 'rate-key',
+    });
+    expect(h.requests).toHaveLength(1);
+  });
+
+  it('mail_schedule_send:拒绝过去时间、无 offset 时间和非法 IANA 时区', async () => {
+    const h = createHarness();
+    const base = {
+      sender_identity: { open_id: 'ou_sender', union_id: 'on_sender' },
+      timezone: 'Asia/Shanghai',
+      agent_kind: 'codex',
+      notify_desktop: true,
+      notify_feishu: false,
+      to: 'to@example.test',
+      subject: '定时主题',
+      body_plain_text: '定时正文',
+    };
+    const cases = [
+      { args: { ...base, send_at: '2000-01-01T00:00:00Z' }, message: '必须晚于当前时间' },
+      { args: { ...base, send_at: '2099-01-02T03:04:00' }, message: '带 Z 或显式时区偏移' },
+      { args: { ...base, send_at: '2099-01-02T03:04:00+08:00', timezone: 'Mars/Olympus' }, message: '不是有效的 IANA 时区' },
+      { args: { ...base, send_at: '2099-02-30T03:04:00+08:00' }, message: '不是有效的 RFC3339 日历时间' },
+      { args: { ...base, send_at: '2099-01-02T03:04:00+08:00', notify_feishu: true }, message: 'notify_feishu 必须为 false' },
+      { args: { ...base, send_at: '2099-01-02T03:04:00+08:00', ghost_id: 'other-plugin' }, message: '自动绑定' },
+    ];
+    for (const testCase of cases) {
+      const invalid = await h.call('call_tool', { name: 'mail_schedule_send', args: testCase.args });
+      expect(invalid.ok).toBe(false);
+      expect(String(invalid.message)).toContain(testCase.message);
+    }
+    expect(h.requests).toHaveLength(0);
+  });
+
+  it('mail_schedule_send:绑定真实账号并生成最小化的一次性 Scheduler 信封', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2098-12-31T00:00:00.000Z'));
+    const h = createHarness((req) => {
+      if (req.url.endsWith('/open-apis/authen/v1/user_info')) {
+        return {
+          ok: true, status: 200, headers: {},
+          body: JSON.stringify({
+            code: 0,
+            msg: 'ok',
+            data: { name: '发送账号', open_id: 'ou_sender', union_id: 'on_sender' },
+          }),
+        };
+      }
+      return undefined;
+    });
+    const scheduled = await h.call('call_tool', {
+      name: 'mail_schedule_send',
+      args: {
+        sender_identity: { open_id: 'ou_sender', union_id: 'on_sender' },
+        send_at: '2099-01-01T16:04:00Z',
+        timezone: 'Asia/Shanghai',
+        agent_kind: 'codex',
+        notify_desktop: true,
+        notify_feishu: false,
+        to: 'to@example.test',
+        subject: '定时主题',
+        body_plain_text: '定时正文',
+      },
+    });
+    expect(scheduled.ok).toBe(true);
+    const result = scheduled.result as {
+      scheduled: boolean;
+      expected_fire_at: string;
+      latest_send_at: string;
+      expected_sender: { open_id?: string; union_id?: string };
+      dedupe_key: string;
+      scheduler_spec: {
+        service: string;
+        tool: string;
+        args: Record<string, any>;
+      };
+      next_action: string;
+    };
+    expect(result.scheduled).toBe(false);
+    expect(result.expected_fire_at).toBe('2099-01-01T16:04:00.000Z');
+    expect(result.latest_send_at).toBe('2099-01-01T16:14:00.000Z');
+    expect(result.expected_sender).toEqual({ union_id: 'on_sender' });
+    expect(result.dedupe_key).toEqual(expect.any(String));
+    expect(result.scheduler_spec).toMatchObject({
+      service: 'cindy_scheduler',
+      tool: 'schedule_create',
+      args: {
+        name: '定时邮件:定时主题',
+        cronExpr: '4 0 2 1 *',
+        timezone: 'Asia/Shanghai',
+        recurring: false,
+        expireAt: Date.parse('2099-01-01T16:14:00.000Z'),
+        agentKind: 'codex',
+        kind: 'cron',
+        useWorktree: false,
+        silentWhenIdle: false,
+        notify: { desktop: true, feishu: false },
+      },
+    });
+    expect(result.scheduler_spec.args).not.toHaveProperty('intervalMs');
+    expect(result.next_action).toContain('schedule_create');
+    expect(result.next_action).toContain('expected_fire_at');
+    const prompt = String(result.scheduler_spec.args.prompt);
+    expect(prompt).toContain('用户在创建计划时已明确授权');
+    expect(prompt).toContain('到点不要重复询问');
+    expect(prompt).toContain(`ghost_id=${ghostManifest.id}`);
+    expect(prompt).toContain('name 固定为 mail_send_scheduled');
+    expect(prompt).toContain('不得再次调用或自动重发');
+    expect(prompt).not.toContain('定时正文');
+    expect(prompt).not.toContain('to@example.test');
+    expect(prompt).not.toContain('on_sender');
+    const marker = 'CALL_ARGS_JSON:\n';
+    const callArgs = JSON.parse(prompt.slice(prompt.lastIndexOf(marker) + marker.length));
+    expect(Object.keys(callArgs)).toEqual(['envelope']);
+    expect(callArgs.envelope).toMatch(/^[A-Za-z0-9_-]+$/);
+    const envelope = JSON.parse(Buffer.from(callArgs.envelope, 'base64url').toString('utf8'));
+    expect(envelope).toMatchObject({
+      version: 1,
+      grant_id: expect.stringMatching(/^grant-[A-Za-z0-9_-]{32,160}$/),
+      ghost_id: ghostManifest.id,
+      not_before: '2099-01-01T16:04:00.000Z',
+      not_after: '2099-01-01T16:14:00.000Z',
+      sender_identity: { union_id: 'on_sender' },
+      send_args: {
+        subject: '定时主题',
+        to: [{ mail_address: 'to@example.test' }],
+        body_plain_text: '定时正文',
+        dedupe_key: result.dedupe_key,
+      },
+    });
+    expect(h.requests).toHaveLength(1);
+    expect(h.requests[0].url).toContain('/open-apis/authen/v1/user_info');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('mail_schedule_send:授权持久化后不足两分钟时撤销 grant 且不返回 Scheduler 参数', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2099-01-01T16:01:59.000Z'));
+      const h = createHarness((req) => {
+        if (req.url.endsWith('/open-apis/authen/v1/user_info')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: {},
+            body: JSON.stringify({ code: 0, data: { open_id: 'ou_sender' } }),
+          };
+        }
+        return undefined;
+      });
+      let kv: Record<string, unknown> = {};
+      const writes: Record<string, unknown>[] = [];
+      h.context.fetch = async (url: string, init?: { method?: string; body?: string }) => {
+        if (url !== '/kv') throw new Error('unexpected local fetch:' + url);
+        if (init?.method === 'PUT') {
+          kv = JSON.parse(init.body ?? '{}');
+          writes.push(kv);
+          if (writes.length === 1) vi.setSystemTime(new Date('2099-01-01T16:02:01.000Z'));
+          return { ok: true, status: 204, json: async () => ({}) };
+        }
+        return { ok: true, status: 200, json: async () => kv };
+      };
+
+      const rejected = await h.call('call_tool', {
+        name: 'mail_schedule_send',
+        args: {
+          sender_identity: { open_id: 'ou_sender' },
+          send_at: '2099-01-01T16:04:00Z',
+          timezone: 'UTC',
+          agent_kind: 'codex',
+          notify_desktop: false,
+          notify_feishu: false,
+          to: 'to@example.test',
+          body_plain_text: '正文',
+        },
+      });
+
+      expect(rejected.ok).toBe(false);
+      expect(String(rejected.message)).toContain('保存授权后距离 send_at 已不足 2 分钟');
+      expect(String(rejected.message)).toContain('已撤销');
+      expect(rejected.result).toBeUndefined();
+      expect(writes).toHaveLength(2);
+      expect(kv.mail_scheduled_grants_v1).toEqual({});
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('mail_schedule_send:拒绝伪造发件身份；无 union_id 时绑定 open_id', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2098-12-31T00:00:00.000Z'));
+    const identity = { open_id: 'ou_actual', union_id: 'on_actual' } as {
+      open_id: string;
+      union_id?: string;
+    };
+    const h = createHarness((req) => {
+      if (req.url.endsWith('/open-apis/authen/v1/user_info')) {
+        return {
+          ok: true, status: 200, headers: {},
+          body: JSON.stringify({ code: 0, msg: 'ok', data: { ...identity } }),
+        };
+      }
+      return undefined;
+    });
+    const base = {
+      send_at: '2099-01-01T16:04:00Z',
+      timezone: 'Asia/Shanghai',
+      agent_kind: 'codex',
+      notify_desktop: false,
+      notify_feishu: false,
+      to: 'to@example.test',
+      body_plain_text: '正文',
+    };
+    const mismatch = await h.call('call_tool', {
+      name: 'mail_schedule_send',
+      args: { ...base, sender_identity: { union_id: 'on_other' } },
+    });
+    expect(mismatch.ok).toBe(false);
+    expect(String(mismatch.message)).toContain('与当前连接账号不一致');
+
+    delete identity.union_id;
+    const fallback = await h.call('call_tool', {
+      name: 'mail_schedule_send',
+      args: { ...base, sender_identity: { open_id: 'ou_actual' } },
+    });
+    expect(fallback.ok).toBe(true);
+    expect(fallback.result).toMatchObject({ expected_sender: { open_id: 'ou_actual' } });
+    const schedulerArgs = (fallback.result as { scheduler_spec: { args: Record<string, unknown> } }).scheduler_spec.args;
+    expect(schedulerArgs.silentWhenIdle).toBe(true);
+    expect(h.requests).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('mail_schedule_send:拒绝会先在错误年份命中的 5 段 cron', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2098-01-01T00:00:00.000Z'));
+      const h = createHarness();
+      const invalid = await h.call('call_tool', {
+        name: 'mail_schedule_send',
+        args: {
+          sender_identity: { open_id: 'ou_sender' },
+          send_at: '2100-01-02T03:04:00Z',
+          timezone: 'UTC',
+          agent_kind: 'codex',
+          notify_desktop: false,
+          notify_feishu: false,
+          to: 'to@example.test',
+          body_plain_text: '正文',
+        },
+      });
+      expect(invalid.ok).toBe(false);
+      expect(String(invalid.message)).toContain('下一次命中');
+      expect(h.requests).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('mail_send_scheduled:同一次调用复核时间和账号后才发送', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2098-12-31T00:00:00.000Z'));
+      let unionId = 'on_sender';
+      const h = createHarness((req) => {
+        if (req.url.endsWith('/open-apis/authen/v1/user_info')) {
+          return {
+            ok: true, status: 200, headers: {},
+            body: JSON.stringify({
+              code: 0,
+              msg: 'ok',
+              data: { name: '发送账号', open_id: 'ou_sender', union_id: unionId },
+            }),
+          };
+        }
+        if (req.method === 'POST' && req.url.endsWith('/open-apis/mail/v1/user_mailboxes/me/messages/send')) {
+          return {
+            ok: true, status: 200, headers: {},
+            body: JSON.stringify({ code: 0, msg: 'ok', data: { message_id: 'msg_scheduled' } }),
+          };
+        }
+        return undefined;
+      });
+      const prepared = await h.call('call_tool', {
+        name: 'mail_schedule_send',
+        args: {
+          sender_identity: { union_id: 'on_sender' },
+          send_at: '2099-01-01T16:04:00Z',
+          timezone: 'Asia/Shanghai',
+          agent_kind: 'codex',
+          notify_desktop: false,
+          notify_feishu: false,
+          to: 'to@example.test',
+          body_plain_text: '定时正文',
+          dedupe_key: 'scheduled-key',
+        },
+      });
+      expect(prepared.ok).toBe(true);
+      const prompt = String((prepared.result as { scheduler_spec: { args: { prompt: string } } }).scheduler_spec.args.prompt);
+      const marker = 'CALL_ARGS_JSON:\n';
+      const callArgs = JSON.parse(prompt.slice(prompt.lastIndexOf(marker) + marker.length));
+
+      vi.setSystemTime(new Date('2099-01-01T16:03:00.000Z'));
+      const early = await h.call('call_tool', { name: 'mail_send_scheduled', args: callArgs });
+      expect(early.ok).toBe(false);
+      expect(String(early.message)).toContain('拒绝提前发送');
+
+      vi.setSystemTime(new Date('2099-01-01T16:04:00.000Z'));
+      unionId = 'on_other';
+      const wrongAccount = await h.call('call_tool', { name: 'mail_send_scheduled', args: callArgs });
+      expect(wrongAccount.ok).toBe(false);
+      expect(String(wrongAccount.message)).toContain('当前连接账号');
+
+      unionId = 'on_sender';
+      const sent = await h.call('call_tool', { name: 'mail_send_scheduled', args: callArgs });
+      expect(sent.ok).toBe(true);
+      expect(sent.result).toMatchObject({
+        sent: true,
+        outcome: 'confirmed',
+        message_id: 'msg_scheduled',
+        dedupe_key: 'scheduled-key',
+      });
+      expect(h.requests.filter((req) => req.method === 'POST')).toHaveLength(1);
+
+      const replay = await h.call('call_tool', { name: 'mail_send_scheduled', args: callArgs });
+      expect(replay.ok).toBe(false);
+      expect(String(replay.message)).toContain('已消费');
+      expect(h.requests.filter((req) => req.method === 'POST')).toHaveLength(1);
+
+      vi.setSystemTime(new Date('2099-01-01T16:14:00.001Z'));
+      const expired = await h.call('call_tool', { name: 'mail_send_scheduled', args: callArgs });
+      expect(expired.ok).toBe(false);
+      expect(String(expired.message)).toContain('拒绝过期发送');
+      expect(h.requests.filter((req) => req.method === 'POST')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('mail_send_scheduled:发送结果未知时保留执行状态并禁止重发', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2098-12-31T00:00:00.000Z'));
+      const h = createHarness((req) => {
+        if (req.url.endsWith('/open-apis/authen/v1/user_info')) {
+          return {
+            ok: true, status: 200, headers: {},
+            body: JSON.stringify({ code: 0, data: { open_id: 'ou_sender', union_id: 'on_sender' } }),
+          };
+        }
+        if (req.method === 'POST' && req.url.endsWith('/messages/send')) {
+          return { ok: false, message: '发送超时' };
+        }
+        return undefined;
+      });
+      const prepared = await h.call('call_tool', {
+        name: 'mail_schedule_send',
+        args: {
+          sender_identity: { union_id: 'on_sender' },
+          send_at: '2099-01-01T16:04:00Z',
+          timezone: 'Asia/Shanghai',
+          agent_kind: 'codex',
+          notify_desktop: false,
+          notify_feishu: false,
+          to: 'to@example.test',
+          body_plain_text: '定时正文',
+          dedupe_key: 'unknown-scheduled-key',
+        },
+      });
+      const prompt = String((prepared.result as { scheduler_spec: { args: { prompt: string } } }).scheduler_spec.args.prompt);
+      const callArgs = JSON.parse(prompt.slice(prompt.lastIndexOf('CALL_ARGS_JSON:\n') + 'CALL_ARGS_JSON:\n'.length));
+
+      vi.setSystemTime(new Date('2099-01-01T16:04:00.000Z'));
+      const first = await h.call('call_tool', { name: 'mail_send_scheduled', args: callArgs });
+      expect(first.result).toMatchObject({ outcome: 'unknown', retry_prohibited: true });
+      expect(h.requests.filter((req) => req.method === 'POST')).toHaveLength(1);
+
+      const replay = await h.call('call_tool', { name: 'mail_send_scheduled', args: callArgs });
+      expect(replay.ok).toBe(true);
+      expect(replay.result).toMatchObject({
+        sent: null,
+        outcome: 'unknown',
+        retry_prohibited: true,
+        dedupe_key: 'unknown-scheduled-key',
+      });
+      expect(String(replay.result?.warning)).toContain('上一次定时发送已进入执行状态');
+      expect(h.requests.filter((req) => req.method === 'POST')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('mail_schedule_send:公共邮箱写入信封并在到点发送前再次复核权限', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2098-12-31T00:00:00.000Z'));
+      let mailboxChecks = 0;
+      const h = createHarness((req) => {
+        if (req.url.endsWith('/open-apis/authen/v1/user_info')) {
+          return {
+            ok: true, status: 200, headers: {},
+            body: JSON.stringify({ code: 0, data: { open_id: 'ou_sender', union_id: 'on_sender' } }),
+          };
+        }
+        if (req.url.endsWith('/accessible_mailboxes')) {
+          mailboxChecks++;
+          return {
+            ok: true, status: 200, headers: {},
+            body: JSON.stringify({ code: 0, data: { accessible_mailboxes: [
+              { email_address: 'Public@Example.test', email_type: 'PUBLIC_MAILBOX' },
+            ] } }),
+          };
+        }
+        if (req.method === 'POST' && req.url.endsWith('/user_mailboxes/Public%40Example.test/messages/send')) {
+          return {
+            ok: true, status: 200, headers: {},
+            body: JSON.stringify({ code: 0, data: { message_id: 'msg_public_scheduled' } }),
+          };
+        }
+        return undefined;
+      });
+      const prepared = await h.call('call_tool', {
+        name: 'mail_schedule_send',
+        args: {
+          sender_identity: { union_id: 'on_sender' },
+          send_at: '2099-01-01T16:04:00Z',
+          timezone: 'Asia/Shanghai',
+          agent_kind: 'codex',
+          notify_desktop: false,
+          notify_feishu: false,
+          mailbox_id: 'public@example.test',
+          to: 'to@example.test',
+          body_plain_text: '公共邮箱定时正文',
+          dedupe_key: 'public-scheduled-key',
+        },
+      });
+      expect(prepared.ok).toBe(true);
+      expect(mailboxChecks).toBe(1);
+      const prompt = String((prepared.result as { scheduler_spec: { args: { prompt: string } } }).scheduler_spec.args.prompt);
+      const callArgs = JSON.parse(prompt.slice(prompt.lastIndexOf('CALL_ARGS_JSON:\n') + 'CALL_ARGS_JSON:\n'.length));
+      const envelope = JSON.parse(Buffer.from(callArgs.envelope, 'base64url').toString('utf8'));
+      expect(envelope.send_args.mailbox_id).toBe('Public@Example.test');
+
+      vi.setSystemTime(new Date('2099-01-01T16:04:00.000Z'));
+      const sent = await h.call('call_tool', { name: 'mail_send_scheduled', args: callArgs });
+      expect(sent.ok).toBe(true);
+      expect(sent.result).toMatchObject({ sent: true, message_id: 'msg_public_scheduled' });
+      expect(mailboxChecks).toBe(2);
+      expect(h.requests.at(-1)?.url).toContain('/user_mailboxes/Public%40Example.test/messages/send');
+    } finally {
+      vi.useRealTimers();
     }
   });
 
