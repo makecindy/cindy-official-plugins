@@ -1,7 +1,8 @@
-// Invitation (help) and follow-up suites: plain node:test files, run with this entry in CI.
+// Invitation (help), follow-up and mailbox suites: plain node:test files, run with this entry in CI.
 import './feishu/help/flow.test.mjs';
 import './feishu/help/integration.test.mjs';
 import './feishu/follow-up-hardening.test.mjs';
+import './feishu/mail.test.mjs';
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -9,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const plugin = path.join(root, 'feishu');
@@ -17,6 +19,89 @@ const manifest = JSON.parse(read('ghost.json'));
 const secret = manifest.network.secrets.find((item) => item.key === 'feishu_account');
 
 const HOOK = 'feishu-hook.cindy.app';
+
+// Mailbox scopes are optional for a Feishu app; they are requested after the 47 the other features need.
+const MAIL_SCOPES = [
+  'mail:user_mailbox:readonly',
+  'mail:user_mailbox',
+  'mail:user_mailbox.message:readonly',
+  'mail:user_mailbox.message.address:read',
+  'mail:user_mailbox.message.body:read',
+  'mail:user_mailbox.message.subject:read',
+  'mail:user_mailbox.message:send',
+  'mail:user_mailbox.message:modify',
+  'mail:user_mailbox.folder:read',
+  'mail:user_mailbox.folder:write',
+  'mail:user_mailbox.rule:read',
+  'mail:user_mailbox.rule:write',
+  'mail:user_mailbox.mail_contact:read',
+  'mail:user_mailbox.mail_contact:write',
+  'mail:user_mailbox.mail_contact.mail_address:read',
+  'mail:user_mailbox.mail_contact.phone:read',
+  'mail:event',
+  'mail:public_mailbox:readonly',
+];
+
+// Runs settings.js against the elements declared in settings.html, in the given host language.
+async function openSettingsPage(locale) {
+  const elements = [];
+  for (const [tag] of read('settings.html').matchAll(/<[a-z][a-z0-9]*\b[^>]*>/g)) {
+    const id = / id="([^"]+)"/.exec(tag)?.[1];
+    const message = / data-i18n="([^"]+)"/.exec(tag)?.[1];
+    if (!id && !message) continue;
+    const listeners = {};
+    elements.push({
+      id, message, textContent: '', value: '', hidden: false, disabled: false, open: false, listeners,
+      getAttribute: (name) => (name === 'data-i18n' ? message ?? null : null),
+      addEventListener: (type, fn) => { listeners[type] = fn; },
+      appendChild() {},
+      querySelectorAll: () => [],
+    });
+  }
+  const timers = [];
+  const copied = [];
+  let discovered;
+  const discovery = new Promise((resolve) => { discovered = resolve; });
+  const channelListeners = new Set();
+  const context = vm.createContext({
+    URL, Date, JSON, Promise, clearTimeout, clearInterval,
+    setTimeout: (fn, ms) => { const timer = setTimeout(fn, ms); timers.push(timer); return timer; },
+    setInterval: (fn, ms) => { const timer = setInterval(fn, ms); timers.push(timer); return timer; },
+    navigator: { userAgent: '', clipboard: { writeText: async (text) => { copied.push(text); } } },
+    document: {
+      documentElement: {},
+      getElementById: (id) => elements.find((el) => el.id === id) ?? null,
+      querySelectorAll: () => elements.filter((el) => el.message),
+      createElement: () => ({ appendChild() {}, addEventListener() {}, dataset: {} }),
+    },
+    fetch: async (url) => ({
+      status: 200,
+      json: async () => (url === '/app-context' ? { ok: true, context: { locale } } : url === '/oauth' ? [] : {}),
+    }),
+    BroadcastChannel: class {
+      postMessage(message) {
+        if (message?.type !== 'org-discover') return;
+        queueMicrotask(() => {
+          for (const fn of [...channelListeners]) fn({ data: { type: 'org-discover-result', reqId: message.reqId, orgs: [] } });
+          discovered();
+        });
+      }
+      addEventListener(_type, fn) { channelListeners.add(fn); }
+      removeEventListener(_type, fn) { channelListeners.delete(fn); }
+    },
+  });
+  vm.runInContext(read('settings.js'), context, { filename: 'feishu/settings.js' });
+  await discovery;
+  await new Promise((resolve) => setImmediate(resolve));
+  const byId = (id) => elements.find((el) => el.id === id);
+  return {
+    copied,
+    text: (id) => byId(id).textContent,
+    message: (key) => elements.find((el) => el.message === key).textContent,
+    click: (id) => byId(id).listeners.click(),
+    close: () => { timers.forEach((timer) => { clearTimeout(timer); clearInterval(timer); }); },
+  };
+}
 
 test('authorization is relayed by the Cindy server and ships no app credentials', () => {
   assert.equal(secret.source, 'oauth');
@@ -33,6 +118,34 @@ test('authorization is relayed by the Cindy server and ships no app credentials'
     assert.ok(manifest.network.hosts.includes(new URL(url).hostname), `${url} host must be declared`);
   }
   assert.deepEqual(secret.inject.hosts, ['open.feishu.cn'], 'Feishu tokens go to Feishu only, never to the relay');
+});
+
+test('the mailbox scopes are requested last and the scope string stays within what the relay accepts', () => {
+  const scopes = secret.oauth.scopes;
+  assert.equal(scopes.length, 65);
+  assert.equal(new Set(scopes).size, 65);
+  assert.equal(scopes[0], 'offline_access');
+  assert.deepEqual(scopes.slice(47), MAIL_SCOPES);
+  assert.equal(scopes.slice(0, 47).some((scope) => scope.startsWith('mail:')), false, 'the 47 required scopes come first');
+  // The authorization relay forwards the space-separated scope string only if it has this shape.
+  assert.match(scopes.join(' '), /^[A-Za-z0-9_.: -]{1,4000}$/);
+});
+
+test('the setup guide lists every requested scope and says the mailbox ones are optional', async () => {
+  for (const [locale, optional] of [
+    ['zh-CN', /mail: 开头的邮箱权限是可选的,只在使用邮箱功能时需要。$/],
+    ['en', /The mail: scopes are optional and only needed for mailbox features\.$/],
+  ]) {
+    const page = await openSettingsPage(locale);
+    try {
+      assert.match(page.message('guide3'), optional, locale);
+      assert.equal(page.text('scope-preview'), secret.oauth.scopes.join(','), locale);
+      await page.click('copy-scopes');
+      assert.deepEqual(page.copied, [secret.oauth.scopes.join(',')], locale);
+    } finally {
+      page.close();
+    }
+  }
 });
 
 test('organization discovery sends only the organization id from the host context, and only to the relay', () => {
