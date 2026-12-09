@@ -53,3 +53,10 @@ call_tool(name:"rank app", args:{app_id:["<appId>"], os:["android","ios"], board
 | `never_submitted` | 这款游戏还没有提交过审核。审核通过后，才有机会进入 TapTap 商店榜单。 |
 
 脚本遇到非零退出码时，先检查 stdout 是否仍有逐项结果，保留已取得的名次。
+
+## 常见报错与纠正
+
+- **`dev_id` / `page` 只配合 `app` 名称搜索。** 已经拿到 `app_id` 时不要再传这两个参数，否则会报 `invalid_argument`（提示里会明确说明可以改用哪种写法）。按名称搜索时才需要：`app:"<gameName>", developer_id:"<developerId>"`。
+- **`rank list-boards` 和 `rank app` 都必须先指定游戏。** 传 `app_id`（可重复，最多 20 个）或 `app:"<gameName>"`；它们不会在无游戏参数时列出全部榜单。只想看一款游戏的全部榜时用 `app_id:["<appId>"], all:true`。
+- **`app-id`/`dev-id` 报 unknown flag** 说明把快捷命令的参数用到了服务命令上。`store-rank` 服务操作只接受 `data` JSON（如 `data:{app_ids:"<appId>", os:["android"], board:"all"}`），日常查询请直接用 `rank app`。
+- **退出码非零但有逐项结果** 说明是部分失败：逐行读 `status`，`unavailable`/`not_found` 只影响对应行，保留同批成功名次，只重试不可用的榜，不要整批重发。
