@@ -892,13 +892,13 @@ function visibleText(html) {
     .filter(Boolean);
 }
 
-function prGraphql({ owner = 'octo', repo = 'repo', number = 42, title = 'Built-in PR skill', ci = 'SUCCESS', threads = [], mergeState = 'CLEAN', merged = false, draft = false, state = merged ? 'MERGED' : 'OPEN' } = {}) {
+function prGraphql({ owner = 'octo', repo = 'repo', number = 42, title = 'Built-in PR skill', ci = 'SUCCESS', threads = [], mergeState = 'CLEAN', merged = false, draft = false, state = merged ? 'MERGED' : 'OPEN', author = 'pr-author' } = {}) {
   return (request) => {
     assert.equal(request.url, 'https://api.github.com/graphql');
     assert.deepEqual(JSON.parse(request.body).variables, { owner, name: repo, number });
     return jsonResponse({ data: { repository: { pullRequest: {
       number, title, url: `https://github.com/${owner}/${repo}/pull/${number}`, state,
-      isDraft: draft, merged, mergeStateStatus: mergeState, reviewDecision: null, baseRefName: 'main',
+      author: { login: author }, isDraft: draft, merged, mergeStateStatus: mergeState, reviewDecision: null, baseRefName: 'main',
       commits: { nodes: [{ commit: { statusCheckRollup: ci ? { state: ci } : null } }] },
       reviewThreads: { nodes: threads.map((isResolved) => ({ isResolved })) },
     } } } });
@@ -4112,9 +4112,11 @@ function followScheduler(options = {}) {
       return { content: [{ type: 'text', text: JSON.stringify({ ok: true, data }) }] };
     } },
     node: { async request({ method }) {
+      if (method === 'prRuleViewer') return { ok: true, result: { login: options.viewer ?? 'reviewer' } };
+      if (method === 'readPrRuleIssue') return { ok: true, result: options.ruleIssue ? { issue: options.ruleIssue } : null };
       assert.equal(method, 'followSkillDir');
       if (options.beforeDir) options.beforeDir(rows);
-      if (options.failDir) throw new Error('skill directory temporarily unavailable');
+      if (typeof options.failDir === 'function' ? options.failDir() : options.failDir) throw new Error('skill directory temporarily unavailable');
       const dir = options.skillDir ?? '/approved skills/agent-skills/skills/_root__cindy-github--pr';
       return { ok: true, result: options.platform === undefined ? dir : { dir, platform: options.platform } };
     } },
@@ -4172,7 +4174,7 @@ test('a merge from the PR card settles the bound follow-up immediately (delete v
     assert.equal(refreshed.reply.result.follow_state, 'stopped', initialStatus);
   }
 
-  // Custom preRunHook schedule is left untouched on in-card merge and falls back to read-only View schedule.
+  // Custom preRunHook schedule is left untouched on in-card merge and shows the neutral note.
   {
     const { hostApi, calls, rows } = followScheduler();
     const runtime = mergeablePrRuntime({ hostApi, kv: { prCard: { autoFollow: true } } });
@@ -4184,7 +4186,7 @@ test('a merge from the PR card settles the bound follow-up immediately (delete v
     assert.equal(calls.includes('schedule_delete'), false);
     assert.equal(calls.includes('schedule_pause'), false);
     assert.equal(rows.get('sch-1').status, 'active');
-    assert.match(runtime.lastCard(cardId).html, /<button data-ghost-action="pr:manual-stop" aria-label="查看调度"/);
+    assert.match(runtime.lastCard(cardId).html, /var\(--text-secondary\)[^>]*>这条跟进使用自定义检查/);
   }
 });
 
@@ -4450,7 +4452,8 @@ test('same-name project script, custom shell command and terminal PR remain unto
     const custom = { command, timeoutMs: 1000 };
     rows.get('sch-1').preRunHook = custom;
     const result = await rt.tool({ card_id: opened.callId });
-    assert.equal(result.reply.result.follow_state, 'active');
+    assert.equal(result.reply.result.follow_state, 'unverified');
+    assert.match(rt.lastCard(opened.callId).html, /var\(--text-secondary\)[^>]*>这条跟进使用自定义检查/);
     assert.equal(result.reply.result.legacy_hook_repair, undefined);
     assert.deepEqual(rows.get('sch-1').preRunHook, custom);
   }
@@ -4513,7 +4516,7 @@ test('stabilized hook quoting follows the scheduler host platform (POSIX single 
         `node '/project/scripts/pr-node.cjs' pr-heartbeat-gate.mjs ${url}`,
       ]) {
         const rejectedRun = await runFreshAdoption({ skillDir, platform, command: bad });
-        assert.equal(rejectedRun.opened.reply.result.follow_state, 'failed', `expected rejection on ${platform} for: ${bad}`);
+        assert.equal(rejectedRun.opened.reply.result.follow_state, 'unverified', `expected rejection on ${platform} for: ${bad}`);
         assert.equal(rejectedRun.opened.reply.result.legacy_hook_repair, undefined);
         assert.equal(rejectedRun.calls.includes('schedule_create'), false);
       }
@@ -4558,7 +4561,7 @@ test('stabilized hook quoting follows the scheduler host platform (POSIX single 
   ]) {
     // First-adoption entry point must reject POSIX single-quoted commands on Windows instead of showing "跟进中".
     const winRejected = await runFreshAdoption({ skillDir: winSkillDir, platform: 'win32', command: rejectedWin });
-    assert.equal(winRejected.opened.reply.result.follow_state, 'failed', `expected win32 rejection for: ${rejectedWin}`);
+    assert.equal(winRejected.opened.reply.result.follow_state, 'unverified', `expected win32 rejection for: ${rejectedWin}`);
     assert.equal(winRejected.opened.reply.result.legacy_hook_repair, undefined);
     assert.equal(winRejected.calls.includes('schedule_create'), false);
     assert.doesNotMatch(winRejected.rt.lastCard(winRejected.opened.callId).html, /data-ghost-live-label="跟进中"/);
@@ -4572,7 +4575,7 @@ test('stabilized hook quoting follows the scheduler host platform (POSIX single 
       prompt: 'Follow ' + url, preRunHook: { command: rejectedWin, timeoutMs: 180000 },
     });
     const reconciled = await rt.tool({ card_id: preNative.callId });
-    assert.equal(reconciled.reply.result.follow_state, 'failed', `expected win32 reconcile rejection for: ${rejectedWin}`);
+    assert.equal(reconciled.reply.result.follow_state, 'unverified', `expected win32 reconcile rejection for: ${rejectedWin}`);
     assert.equal(reconciled.reply.result.legacy_hook_repair, undefined);
     assert.doesNotMatch(rt.lastCard(preNative.callId).html, /data-ghost-live-label="跟进中"/);
   }
@@ -4588,7 +4591,7 @@ test('stabilized hook quoting follows the scheduler host platform (POSIX single 
     skillDir: posixDir,
     command: `node ${posixSingle(`${posixDir}/scripts/pr-node.cjs`)} pr-heartbeat-gate.mjs ${url}`,
   });
-  assert.equal(unknownSingle.opened.reply.result.follow_state, 'failed');
+  assert.equal(unknownSingle.opened.reply.result.follow_state, 'unverified');
 });
 
 test('refresh of a pre-native following card discovers its sole active legacy hook and reports a manual repair', async () => {
@@ -4638,12 +4641,12 @@ test('discovery of an ID-less legacy card reports the final read after an active
     assert.equal(card.following, false);
     assert.equal(card.legacyHookRepair, null);
     if (action === 'rebind' || action === 'pause-and-custom') {
-      assert.equal(refreshed.reply.result.follow_state, 'failed');
+      assert.equal(refreshed.reply.result.follow_state, action === 'rebind' ? 'failed' : 'unverified');
       assert.equal(card.scheduleId, null);
       if (action === 'rebind') assert.equal(rows.get('old').targetSessionId, 's2');
       else {
         assert.equal(rows.get('old').status, 'paused');
-        assert.match(refreshed.reply.result.note, /无法确认这条调度仍使用插件生成的前置检查/);
+        assert.match(refreshed.reply.result.note, /使用自定义检查/);
         assert.equal(rows.get('old').preRunHook.timeoutMs, 98765);
         assert.equal(refreshed.reply.result.follow_claimed, false);
       }
@@ -4717,7 +4720,7 @@ test('ID-less discovery and native reuse accept the exact launcher, not a projec
       rows.set(row.id, row);
       const result = native ? await rt.tool({ repo: 'octo/repo', pr: 42, published: true }) : await rt.tool({ card_id: opened.callId });
       const cardId = result.reply.result.card_id;
-      assert.equal(result.reply.result.follow_state, custom ? 'failed' : 'active');
+      assert.equal(result.reply.result.follow_state, custom ? 'unverified' : 'active');
       assert.equal(JSON.parse(rt.files.get(`pr-cards/${cardId}.json`)).scheduleId || null, custom ? null : row.id);
       assert.deepEqual(rows.get(row.id), row);
       assert.equal(calls.some(c => ['schedule_update', 'schedule_create', 'schedule_delete'].includes(c)), false);
@@ -4881,7 +4884,7 @@ test('pre-native discovery never creates a schedule or changes an ambiguous, pau
     const card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
     assert.equal(card.following, label === 'stopping', label);
     assert.equal(card.scheduleId || null, ['paused','stopping'].includes(label) ? old.id : null, label);
-    if (label !== 'stopping') assert.equal(result.reply.result.follow_state, label === 'paused' ? 'paused' : label === 'absent' ? 'stopped' : 'failed', label);
+    if (label !== 'stopping') assert.equal(result.reply.result.follow_state, label === 'paused' ? 'paused' : label === 'absent' ? 'stopped' : label === 'custom' ? 'unverified' : 'failed', label);
     assert.deepEqual([...rows.values()], candidates, label);
     assert.equal(calls.some(c => ['schedule_create', 'schedule_update', 'schedule_delete'].includes(c)), false, label);
   }
@@ -4903,16 +4906,16 @@ test('a card stuck in schedule verification error recovers on ordinary refresh a
 
     // Initial refresh fails hook verification and persists scheduleError.
     const failed = await rt.tool({ card_id: opened.callId });
-    assert.equal(failed.reply.result.follow_state, 'failed', outcome);
-    assert.match(failed.reply.result.note, /无法确认这条调度仍使用插件生成的前置检查/, outcome);
+    assert.equal(failed.reply.result.follow_state, 'unverified', outcome);
+    assert.match(failed.reply.result.note, /这条跟进使用自定义检查，卡片不管理/, outcome);
 
-    // While the custom hook still exists, following: true must not render 跟进中 alongside the red error,
+    // While the custom hook still exists, following: true must not render 跟进中 alongside the custom-check notice,
     // and claim_follow must not grant a duplicate claim.
     const forged = await rt.tool({ card_id: opened.callId, following: true, claim_follow: true });
-    assert.equal(forged.reply.result.follow_state, 'failed', outcome);
+    assert.equal(forged.reply.result.follow_state, 'unverified', outcome);
     assert.equal(forged.reply.result.follow_claimed, false, outcome);
     assert.doesNotMatch(rt.lastCard(opened.callId).html, /data-ghost-live-label=/, outcome);
-    assert.match(rt.lastCard(opened.callId).html, /无法确认这条调度仍使用插件生成的前置检查/, outcome);
+    assert.match(rt.lastCard(opened.callId).html, /这条跟进使用自定义检查，卡片不管理/, outcome);
 
     // User fixes the hook or removes the schedule in Automation settings.
     if (outcome === 'repaired-launcher') rows.set(customRow.id, { ...customRow, preRunHook: launcherHook });
@@ -4922,7 +4925,7 @@ test('a card stuck in schedule verification error recovers on ordinary refresh a
     const recovered = await rt.tool({ card_id: opened.callId });
     const card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
     assert.equal(card.scheduleError, null, outcome);
-    assert.doesNotMatch(rt.lastCard(opened.callId).html, /无法确认这条调度仍使用插件生成的前置检查/, outcome);
+    assert.doesNotMatch(rt.lastCard(opened.callId).html, /这条跟进使用自定义检查，卡片不管理/, outcome);
     if (outcome === 'repaired-launcher') {
       assert.equal(recovered.reply.result.follow_state, 'active');
       assert.equal(card.scheduleId, customRow.id);
@@ -4960,9 +4963,9 @@ test('a bound card whose Stop failed on a custom hook reports unverified consist
     let card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
     assert.equal(card.following, false, outcome);
     assert.equal(card.scheduleStatus, 'unverified', outcome);
-    assert.equal(card.scheduleErrorSource, 'verify', outcome);
-    assert.match(card.scheduleError, /无法确认这条调度仍使用插件生成的前置检查/, outcome);
-    assert.match(rt.lastCard(opened.callId).html, /跟进待核实/, outcome);
+    assert.equal(card.scheduleErrorSource, 'custom-hook', outcome);
+    assert.match(card.scheduleError, /这条跟进使用自定义检查，卡片不管理/, outcome);
+    assert.match(rt.lastCard(opened.callId).html, /这条跟进使用自定义检查，卡片不管理/, outcome);
     assert.doesNotMatch(rt.lastCard(opened.callId).html, /data-ghost-live-label=/, outcome);
     assert.doesNotMatch(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/, outcome);
 
@@ -4972,11 +4975,11 @@ test('a bound card whose Stop failed on a custom hook reports unverified consist
       const stillCustom = await rt.tool({ card_id: opened.callId, ...refreshArgs });
       card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
       assert.equal(stillCustom.reply.result.follow_state, 'unverified', outcome);
-      assert.match(stillCustom.reply.result.note, /无法确认这条调度仍使用插件生成的前置检查/, outcome);
+      assert.match(stillCustom.reply.result.note, /这条跟进使用自定义检查，卡片不管理/, outcome);
       assert.equal(card.following, false, outcome);
       assert.equal(card.scheduleStatus, 'unverified', outcome);
-      assert.match(card.scheduleError, /无法确认这条调度仍使用插件生成的前置检查/, outcome);
-      assert.match(rt.lastCard(opened.callId).html, /跟进待核实/, outcome);
+      assert.match(card.scheduleError, /这条跟进使用自定义检查，卡片不管理/, outcome);
+      assert.match(rt.lastCard(opened.callId).html, /这条跟进使用自定义检查，卡片不管理/, outcome);
       assert.doesNotMatch(rt.lastCard(opened.callId).html, /data-ghost-live-label=/, outcome);
       assert.doesNotMatch(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/, outcome);
     }
@@ -5083,8 +5086,8 @@ test('a bound card whose pause or terminal delete is rejected keeps the error ac
       const mutated = await rt.tool({ card_id: opened.callId });
       card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
       assert.equal(mutated.reply.result.follow_state, 'unverified');
-      assert.equal(card.scheduleErrorSource, 'verify');
-      assert.match(card.scheduleError, /无法确认这条调度仍使用插件生成的前置检查/);
+      assert.equal(card.scheduleErrorSource, 'custom-hook');
+      assert.match(card.scheduleError, /这条跟进使用自定义检查，卡片不管理/);
       assert.doesNotMatch(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/);
       fault.failPause = false;
       const pausesBefore = calls.filter(c => c === 'schedule_pause').length;
@@ -5169,8 +5172,8 @@ test('a bound card whose Stop fails transiently on read keeps Stop retryable and
       assert.equal(calls.includes('schedule_delete'), false, scenario);
       assert.deepEqual(rows.get('sch-1').preRunHook, customHook, scenario);
       card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
-      assert.equal(card.scheduleErrorSource, 'verify', scenario);
-      assert.match(card.scheduleError, /无法确认这条调度仍使用插件生成的前置检查/, scenario);
+      assert.equal(card.scheduleErrorSource, 'custom-hook', scenario);
+      assert.match(card.scheduleError, /这条跟进使用自定义检查/, scenario);
       assert.doesNotMatch(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/, scenario);
       await rt.click(opened.callId, 'pr:stop');
       assert.equal(calls.includes('schedule_pause'), false, scenario);
@@ -5235,7 +5238,7 @@ test('bound Stop reads skill dir before the final schedule_get so edits during d
     assert.equal(card.scheduleStatus, 'unverified', edit);
     assert.equal(card.pending, null, edit);
     assert.equal(card.scheduleAction, null, edit);
-    assert.equal(card.scheduleErrorSource, 'verify', edit);
+    assert.equal(card.scheduleErrorSource, edit === 'hook' ? 'custom-hook' : 'verify', edit);
     assert.doesNotMatch(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/, edit);
   }
 });
@@ -5348,6 +5351,8 @@ test('legacy persisted errors recover after upgrade and locale switch while expl
     await zh.click(opened.callId, 'pr:stop');
     const key = `pr-cards/${opened.callId}.json`;
     const legacy = JSON.parse(zh.files.get(key));
+    legacy.scheduleError = zhCopy.prScheduleFailed.replace('{detail}', '无法确认这条调度仍使用插件生成的前置检查，请在自动化设置中查看或停止它。');
+    delete legacy.scheduleCustomId;
     delete legacy.scheduleErrorSource;
     zh.files.set(key, JSON.stringify(legacy));
 
@@ -5355,7 +5360,7 @@ test('legacy persisted errors recover after upgrade and locale switch while expl
     const en = createPrRuntime({ github: prGraphql(), hostApi, files: zh.files, kv: { prCard: { autoFollow: true } }, locale: 'en' });
     const stillCustom = await en.tool({ card_id: opened.callId });
     assert.equal(stillCustom.reply.result.follow_state, 'unverified');
-    assert.match(stillCustom.reply.result.note, /Cannot confirm this schedule still uses the plugin-generated pre-run hook/);
+    assert.match(stillCustom.reply.result.note, /This follow-up uses a custom check/);
     assert.doesNotMatch(en.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/);
 
     // Once repaired, refresh in English clears the error and returns active.
@@ -6559,13 +6564,12 @@ test('pr:resume validates ownership, hook, draft/terminal state and reconciles r
     const saved = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
     assert.equal(saved.following, false);
     assert.equal(saved.scheduleStatus, 'unverified');
-    assert.equal(saved.scheduleErrorSource, 'verify');
+    assert.equal(saved.scheduleErrorSource, 'custom-hook');
     const html = rt.lastCard(opened.callId).html;
     assert.doesNotMatch(html, /data-ghost-live-label="跟进中"/);
     assert.doesNotMatch(html, /data-ghost-action="pr:resume"/);
     assert.doesNotMatch(html, /<button data-ghost-action="pr:stop"/);
-    assert.match(visibleText(html).join('\n'), /跟进待核实/);
-    assert.match(html, /无法确认这条调度仍使用插件生成的前置检查/);
+    assert.match(visibleText(html).join('\n'), /这条跟进使用自定义检查，卡片不管理/);
     const refreshed = await rt.tool({ card_id: opened.callId });
     assert.equal(refreshed.reply.result.follow_state, 'unverified');
     assert.doesNotMatch(rt.lastCard(opened.callId).html, /data-ghost-live-label="跟进中"/);
@@ -6685,7 +6689,7 @@ test('pr:resume validates ownership, hook, draft/terminal state and reconciles r
       assert.equal(rows.get('sch-1').status, 'paused', afterRecovery);
       const blocked = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
       assert.equal(blocked.scheduleStatus, 'unverified', afterRecovery);
-      assert.equal(blocked.scheduleErrorSource, 'verify', afterRecovery);
+      assert.equal(blocked.scheduleErrorSource, afterRecovery === 'mutated-hook' ? 'custom-hook' : 'verify', afterRecovery);
       assert.doesNotMatch(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:resume"/, afterRecovery);
       assert.doesNotMatch(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/, afterRecovery);
     }
@@ -6766,12 +6770,13 @@ test('pr:resume validates ownership, hook, draft/terminal state and reconciles r
     assert.equal(saved.pending, null, mode);
     assert.equal(saved.scheduleAction, null, mode);
     const html = rt.lastCard(opened.callId).html;
-    assert.match(visibleText(html).join('\n'), /跟进待核实/, mode);
+    const notice = mode.includes('hook-change') ? /这条跟进使用自定义检查/ : /跟进待核实/;
+    assert.match(visibleText(html).join('\n'), notice, mode);
     assert.doesNotMatch(html, /data-ghost-live-label="跟进中"/, mode);
     assert.doesNotMatch(html, /data-ghost-action="pr:resume"/, mode);
     if (mode.includes('hook-change')) {
       assert.doesNotMatch(html, /<button data-ghost-action="pr:stop"/, mode);
-      assert.match(html, /无法确认这条调度仍使用插件生成的前置检查/, mode);
+      assert.match(html, /这条跟进使用自定义检查/, mode);
     } else {
       assert.equal(saved.scheduleErrorSource, 'read', mode);
       await rt.click(opened.callId, 'pr:stop');
@@ -6783,7 +6788,7 @@ test('pr:resume validates ownership, hook, draft/terminal state and reconciles r
     const stillUnverified = await rt.tool({ card_id: opened.callId });
     assert.equal(stillUnverified.reply.result.follow_state, 'unverified', mode);
     assert.doesNotMatch(rt.lastCard(opened.callId).html, /data-ghost-live-label="跟进中"/, mode);
-    assert.match(visibleText(rt.lastCard(opened.callId).html).join('\n'), /跟进待核实/, mode);
+    assert.match(visibleText(rt.lastCard(opened.callId).html).join('\n'), notice, mode);
 
     // Once the hook is restored / skill dir recovers, ordinary refresh cleanly recovers to active.
     fault.failDir = false;
@@ -7940,9 +7945,9 @@ test('a running schedule of this task that cannot be confirmed keeps the reserva
     await flushAsync();
     await new Promise((resolve) => setTimeout(resolve, 20));
     const reason = savedCard(runtime, id).note;
-    assert.match(reason, new RegExp(zhCopy.prScheduleFailed.split('{')[0]), label);
+    assert.match(reason, label === 'other directory' ? /这条跟进使用自定义检查，卡片不管理/ : new RegExp(zhCopy.prScheduleFailed.split('{')[0]), label);
     assert.ok(visibleText(runtime.lastCard(id).html).some((line) => line.includes(reason)), label);
-    assert.equal(savedCard(runtime, id).pending, 'follow', label);
+    assert.equal(savedCard(runtime, id).pending, label === 'other directory' ? null : 'follow', label);
     const other = await runtime.tool({ repo: 'octo/repo', pr: 42, claim_follow: true, session_context: { session_id: 's2' } });
     assert.equal(other.reply.result.disposition, 'existing_task', label);
     assert.equal(calls.some((c) => ['schedule_create', 'schedule_update', 'schedule_delete'].includes(c)), false, label);
@@ -8156,7 +8161,7 @@ test('live follow-up schedule in another task renders read-only existing_task ev
       peerCardId = peer.callId;
       rows.set('sch-b', taskSchedule('sch-b', 's-follow', customHook));
       const failed = await rt.tool({ card_id: peerCardId, session_context: { session_id: 's-follow' } });
-      assert.equal(failed.reply.result.follow_state, 'failed', variant);
+      assert.equal(failed.reply.result.follow_state, 'unverified', variant);
     } else {
       const row = taskSchedule('sch-b', 's-follow');
       if (variant === 'paused-other-task') row.status = 'paused';
@@ -8170,7 +8175,8 @@ test('live follow-up schedule in another task renders read-only existing_task ev
     assert.equal(viewed.reply.result.task_url, 'cindy://session/s-follow', variant);
     assert.equal(viewed.reply.result.owner_card_id, peerCardId || undefined, variant);
     assert.equal(viewed.reply.result.follow_claimed, false, variant);
-    assert.match(rt.lastCard(viewed.callId).html, /其他任务正在跟进/, variant);
+    assert.match(rt.lastCard(viewed.callId).html, variant === 'custom-hook-peer-card' ? /跟进待核实/ : /其他任务正在跟进/, variant);
+    assert.doesNotMatch(rt.lastCard(viewed.callId).html, /这条跟进使用自定义检查/, variant);
     assert.match(rt.lastCard(viewed.callId).html, /data-ghost-session-link="cindy:\/\/session\/s-follow"/, variant);
 
     // Legacy client fallback click on "Open follow-up task" resolves the live owner too.
@@ -8192,7 +8198,8 @@ test('live follow-up schedule in another task renders read-only existing_task ev
     rt.files.set(`pr-cards/${viewed.callId}.json`, JSON.stringify(idleCard));
     await rt.click(viewed.callId, 'pr:follow', { sessionId: 's-orig' });
     assert.equal(rt.agentRuns.length, 1, variant);
-    assert.match(rt.lastCard(viewed.callId).html, /其他任务正在跟进/, variant);
+    assert.match(rt.lastCard(viewed.callId).html, variant === 'custom-hook-peer-card' ? /跟进待核实/ : /其他任务正在跟进/, variant);
+    assert.doesNotMatch(rt.lastCard(viewed.callId).html, /这条跟进使用自定义检查/, variant);
     assert.doesNotMatch(rt.lastCard(viewed.callId).html, /无法确认 PR 卡片所属任务/, variant);
 
     if (variant === 'custom-hook-peer-card') {
@@ -14333,6 +14340,187 @@ test('freshMergePolicy respects repoCacheGen against concurrent merge 405 invali
     const afterTtl = await rt.context.fetchPrStatus('octo/repo', 42, 'after-ttl');
     assert.equal(afterTtl.pr.mergeEligible, false, '304 revalidation after 61s must not resurrect overwritten always body');
   }
+});
+
+test('PR wake rule updates only the verified hook and keeps the schedule identity and status', async () => {
+  const { hostApi, calls, rows, createAttempts, updateAttempts } = followScheduler();
+  const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+  const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+  const id = opened.reply.result.card_id;
+  assert.equal(opened.reply.result.follow_state, 'active');
+  assert.match(rows.get('sch-1').preRunHook.command, /\/pull\/42$/);
+  const defaultCommand = rows.get('sch-1').preRunHook.command;
+  const original = JSON.parse(JSON.stringify(rows.get('sch-1')));
+  const changed = await rt.tool({ card_id: id, follow_rule: 'author_replies' });
+  assert.equal(changed.reply.result.follow_rule, 'author_replies');
+  assert.equal(changed.reply.result.follow_state, 'active');
+  assert.match(rt.lastCard(id).html, /作者回复或被 @/);
+  assert.equal(rows.size, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(rows.get('sch-1'))), { ...original, updatedAt: original.updatedAt + 1, preRunHook: {
+    ...original.preRunHook, command: defaultCommand + ' --rule author_replies',
+  } });
+  await rt.tool({ card_id: id, follow_rule: 'author_replies' });
+  assert.equal(updateAttempts.length, 1, 'same preset is a no-op');
+  await rt.click(id, 'pr:stop');
+  assert.equal(rows.get('sch-1').status, 'paused', 'the open card pauses the rule-bearing schedule');
+  const paused = await rt.tool({ card_id: id, follow_rule: 'final' });
+  assert.equal(paused.reply.result.follow_rule, 'final');
+  assert.equal(paused.reply.result.follow_state, 'paused');
+  assert.equal(rows.get('sch-1').status, 'paused');
+  await rt.tool({ card_id: id, follow_rule: 'default' });
+  assert.equal(rows.size, 1);
+  assert.equal(createAttempts.length, 1);
+  assert.equal(calls.includes('schedule_delete'), false);
+  const restored = rows.get('sch-1');
+  assert.equal(restored.preRunHook.command, defaultCommand);
+  rows.get('sch-1').status = 'active';
+
+  // Keep recognizing pre-upgrade explicit-default hooks without rewriting them.
+  rows.get('sch-1').preRunHook.command += ' --rule default';
+  const viewed = await rt.tool({ card_id: id });
+  assert.equal(viewed.reply.result.follow_state, 'active');
+  assert.equal(viewed.reply.result.follow_rule, 'default');
+  assert.match(rows.get('sch-1').preRunHook.command, /--rule default$/);
+
+  const fresh = followScheduler();
+  const freshRt = createPrRuntime({ github: prGraphql(), hostApi: fresh.hostApi, kv: { prCard: { autoFollow: true } } });
+  await freshRt.tool({ repo: 'octo/repo', pr: 42, published: true, follow_rule: 'default' });
+  assert.equal(fresh.rows.get('sch-1').preRunHook.command, defaultCommand);
+});
+
+test('PR wake rule recognizes locally bound custom rules, but never replaces edited schedules', async () => {
+  const { hostApi, calls, rows } = followScheduler({ platform: 'darwin', ruleIssue: 'rule-failed' });
+  const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+  const start = await rt.tool({ repo: 'octo/repo', pr: 42, published: true, follow_rule: 'custom' });
+  const id = start.reply.result.card_id;
+  assert.equal(start.reply.result.follow_rule_issue, 'rule-failed');
+  assert.match(rt.lastCard(id).html, /规则脚本未能完成检查/);
+  rows.get('sch-1').preRunHook.command += ' --rule-file "/home/demo/.config/cindy/pr-rules/example rule.cjs"';
+  const verified = await rt.tool({ card_id: id });
+  assert.equal(verified.reply.result.follow_state, 'active');
+  assert.equal(verified.reply.result.follow_rule, 'custom');
+  const change = await rt.tool({ card_id: id, follow_rule: 'final' });
+  assert.match(change.reply.message, /自动化设置中修改规则/);
+  assert.equal(calls.includes('schedule_delete'), false);
+  assert.equal(rows.size, 1);
+});
+
+test('PR card refresh reads a custom hook failure from the gate’s default state directory', async t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'cindy-pr-default-state-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CINDY_PR_TRACE: '0' };
+  delete env.CINDY_PR_STATE_DIR;
+  const rule = join(home, '.config', 'cindy', 'pr-rules', 'failure.cjs');
+  mkdirSync(join(home, '.config', 'cindy', 'pr-rules'), { recursive: true });
+  writeFileSync(rule, 'process.exit(1);');
+  const snapshot = join(home, 'snapshot.mjs');
+  const now = new Date().toISOString();
+  writeFileSync(snapshot, 'console.log(' + JSON.stringify(JSON.stringify({
+    repo: 'octo/repo', number: 42, author: 'pr-author', viewer: 'reviewer', state: 'OPEN',
+    latestCommitOid: 'a'.repeat(40), verdict: 'READY', mergeable: true, mergeStateStatus: 'CLEAN',
+    checks: [], comments: [{ id: 'c1', author: 'pr-author', body: 'Reply', createdAt: now, updatedAt: now }],
+    reviews: [], reviewThreads: { nodes: [] }, gate: {}, blockers: [],
+  })) + ');');
+  const { hostApi, rows } = followScheduler({ platform: 'darwin' });
+  const mockRequest = hostApi.node.request;
+  hostApi.node.request = async request => {
+    if (request.method !== 'readPrRuleIssue') return mockRequest(request);
+    const worker = fileURLToPath(new URL('../cindy-github/node/follow.cjs', import.meta.url));
+    const proc = spawnSync(process.execPath, [worker], {
+      env, encoding: 'utf8', input: JSON.stringify({ id: 1, ...request }) + '\n',
+    });
+    assert.equal(proc.status, 0, proc.stderr || String(proc.error));
+    const receipt = JSON.parse(proc.stdout);
+    assert.equal(receipt.error, undefined);
+    return { ok: true, result: receipt.result };
+  };
+  const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+  const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true, follow_rule: 'custom' });
+  assert.equal(opened.reply.result.follow_state, 'active');
+  assert.equal(opened.reply.result.follow_rule_issue, undefined);
+  const [schedule] = rows.values();
+  const gate = fileURLToPath(new URL('../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs', import.meta.url));
+  const proc = spawnSync(process.execPath, [gate, PR42, '--snapshot', snapshot,
+    '--rule', 'custom', '--rule-file', rule, '--no-pacing', '--json'], {
+    env, encoding: 'utf8', input: JSON.stringify({ event: 'schedule-pre-run', scheduleId: schedule.id }),
+  });
+  assert.equal(proc.status, 2, proc.stderr || proc.stdout);
+  assert.equal(JSON.parse(proc.stdout).reason, 'rule-failed');
+  const state = JSON.parse(readFileSync(join(home, '.cache', 'cindy-pr', 'octo__repo-42.json'), 'utf8'));
+  assert.equal(state.followStartId, schedule.id);
+  assert.equal(state.ruleIssue, 'rule-failed');
+  const refreshed = await rt.tool({ card_id: opened.reply.result.card_id });
+  assert.equal(refreshed.reply.result.follow_rule_issue, 'rule-failed');
+  assert.match(rt.lastCard(opened.reply.result.card_id).html, /var\(--error-fg,#d93025\)[^>]*>规则脚本未能完成检查/);
+});
+
+test('PR wake rule distinguishes a custom hook from a different owning task', async () => {
+  const { hostApi, rows } = followScheduler();
+  const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+  const id = (await rt.tool({ repo: 'octo/repo', pr: 42, published: true })).reply.result.card_id;
+  const row = rows.get('sch-1');
+  row.preRunHook.command = 'node "/home/demo/repo/local.cjs" https://github.com/octo/repo/pull/42';
+  const broken = await rt.tool({ card_id: id });
+  assert.equal(broken.reply.result.follow_state, 'unverified');
+  assert.match(rt.lastCard(id).html, /var\(--text-secondary\)[^>]*>这条跟进使用自定义检查/);
+  assert.doesNotMatch(rt.lastCard(id).html, new RegExp(zhCopy.prOwnershipUnknown));
+  row.targetSessionId = 'other-task';
+  const foreign = await rt.tool({ card_id: id });
+  assert.equal(foreign.reply.result.follow_state, 'unverified');
+  assert.match(rt.lastCard(id).html, /var\(--error-fg,#d93025\)[^>]*>[^<]*无法确认 PR 卡片所属任务/);
+  assert.doesNotMatch(rt.lastCard(id).html, /使用自定义检查/);
+});
+
+test('PR wake rule refuses author-only when local gh is the PR author, and does not start a follow from a preference alone', async () => {
+  const me = followScheduler({ viewer: 'PR-AUTHOR' });
+  const rt = createPrRuntime({ github: prGraphql(), hostApi: me.hostApi });
+  const denied = await rt.tool({ repo: 'octo/repo', pr: 42, follow_rule: 'author_replies' });
+  assert.match(denied.reply.message, /gh 登录账号就是 PR 作者/);
+  const shown = await rt.tool({ repo: 'octo/repo', pr: 42, follow_rule: 'final' });
+  assert.equal(shown.reply.result.follow_rule, 'final');
+  assert.equal(me.rows.size, 0);
+  assert.equal(me.calls.includes('schedule_create'), false);
+});
+
+test('a default PR follow stays active on a routine refresh when the skill directory is temporarily unreadable', async () => {
+  let offline = false;
+  const { hostApi } = followScheduler({ failDir: () => offline });
+  const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+  const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+  offline = true;
+  const refreshed = await rt.tool({ card_id: opened.callId });
+  assert.equal(refreshed.reply.result.follow_state, 'active');
+  assert.doesNotMatch(rt.lastCard(opened.callId).html, /skill directory temporarily unavailable/);
+});
+
+test('a same-task custom PR check is shown neutrally, without claiming or starting another schedule', async () => {
+  const { hostApi, rows, calls } = followScheduler();
+  const url = 'https://github.com/octo/repo/pull/42';
+  const row = { id: 'external-check', recurring: true, targetSessionId: 's1', status: 'active',
+    prTrigger: { url, change: 'any' }, preRunHook: { command: 'node "/tmp/own-check.cjs"', timeoutMs: 1000 } };
+  rows.set(row.id, row);
+  const rt = createPrRuntime({ github: prGraphql(), hostApi });
+  const opened = await rt.tool({ repo: 'octo/repo', pr: 42 });
+  assert.equal(opened.reply.result.follow_state, 'unverified');
+  const card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
+  assert.equal(card.following, false);
+  assert.ok(!card.scheduleId, 'not claimed');
+  const html = rt.lastCard(opened.callId).html;
+  assert.match(html, /var\(--text-secondary\)[^>]*>这条跟进使用自定义检查[^<]*external-check/);
+  assert.doesNotMatch(html, /未能确认后台跟进状态|data-ghost-pr-status=|data-ghost-action="pr:follow"/);
+  for (const action of ['pr:follow', 'pr:stop']) await rt.click(opened.callId, action);
+  assert.equal(rt.agentRuns.length, 0);
+  assert.deepEqual(rows.get(row.id), row);
+  assert.ok(!calls.some(name => ['schedule_create', 'schedule_pause', 'schedule_delete'].includes(name)));
+});
+
+test('a partial PR reply window is surfaced separately from script errors', async () => {
+  const { hostApi } = followScheduler({ ruleIssue: 'snapshot-truncated' });
+  const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+  const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true, follow_rule: 'author_replies' });
+  assert.equal(opened.reply.result.follow_rule_issue, 'snapshot-truncated');
+  assert.match(rt.lastCard(opened.callId).html, /部分行内回复读不到/);
+  assert.doesNotMatch(rt.lastCard(opened.callId).html, /规则脚本未能完成检查/);
 });
 
 test('pr_follow_settings bypasses slow pr_card, queued pr_card, slow pr:refresh, and wake scan without HOL blocking', async () => {

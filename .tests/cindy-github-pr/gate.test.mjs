@@ -26,6 +26,7 @@ import {
   gcStalePrCache,
 } from '../../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs';
 import { classifyMergeQueue } from '../../cindy-github/skills/pr/scripts/lib/merge-queue.mjs';
+import { mentionsLogin } from '../../cindy-github/skills/pr/scripts/lib/pr-rule.mjs';
 import { pacingDue } from '../../cindy-github/skills/pr/scripts/lib/follow-pacing.mjs';
 import { makeWait, waitFacts } from '../../cindy-github/skills/pr/scripts/lib/follow-wait.mjs';
 
@@ -4477,6 +4478,360 @@ test('large review snapshots remember every visible reply and still detect late 
   const result = evaluateWatch(watch, next, T0);
   assert.deepEqual(result.events.flatMap(e => (e.remarks ?? []).map(r => r.id)), ['late']);
   assert.deepEqual(kinds(evaluateWatch(result.next, next, T0 + MIN)), []);
+});
+
+test('PR wake rules filter before delivery and keep explicitly requested waits and terminal cleanup', async (t) => {
+  const base = snap({ author: 'Contributor', checks: [], gate: { verdict: 'READY', truncated: false } });
+  const at = iso(T0 + MIN);
+  const commentEvents = [
+    comment('other', 'reviewer', at),
+    comment('author', 'CONTRIBUTOR', at, 'author comment'),
+    comment('bot', 'contributor', at, 'automation', { authorIsBot: true }),
+  ];
+  const updated = {
+    ...base, latestCommitOid: 'new-head', comments: commentEvents, mergeable: false,
+    mergeStateStatus: 'DIRTY', checks: [check('build', 'failed', { required: true })],
+    reviews: [{ id: 'empty', author: 'contributor', submittedAt: at, state: 'APPROVED' },
+      { id: 'review', author: 'contributor', body: 'review text', submittedAt: iso(T0 - MIN), updatedAt: at }],
+    reviewThreads: { nodes: [{id: 'thread', comments: [comment('inline', 'contributor', at, 'inline text')] }] },
+  };
+  for (const rule of ['default', 'author_replies', 'final']) await t.test(rule, async st => {
+    const fx = createFixture(st);
+    const flags = ['--rule', rule, '--json'];
+    fx.setSnapshot(base);
+    const defaultLegacy = rule === 'default' ? (await fx.run(['--json'])).json() : null;
+    const first = (await fx.run(flags)).json();
+    if (defaultLegacy) assert.deepEqual(first, defaultLegacy);
+    fx.advance(1);
+    fx.setSnapshot(updated);
+    const decision = (await fx.run(flags)).json();
+    if (rule === 'default') {
+      assert.equal(decision.exitCode, 0);
+      assert.match(decision.report, /reviewer/);
+    } else if (rule === 'author_replies') {
+      assert.equal(decision.exitCode, 0);
+      assert.match(decision.report, /author comment/);
+      assert.match(decision.report, /review text/);
+      assert.match(decision.report, /inline text/);
+      assert.doesNotMatch(decision.report, /automation|reviewer|build|approved/i);
+    } else {
+      assert.equal(decision.exitCode, 2);
+      assert.equal(fx.readState().watch.headSha, 'new-head');
+      assert.equal(fx.readState().pendingWatch, undefined);
+    }
+    assert.equal((await fx.run(['--resume', 'handled fixture'])).code, 0);
+    fx.advance(1);
+    fx.setSnapshot({ ...updated, latestCommitOid: 'another-head', comments: [
+      ...commentEvents, comment('someone', 'unrelated', iso(T0 + 2 * MIN), 'ignore me'),
+    ] });
+    const later = (await fx.run(flags)).json();
+    if (rule !== 'default') {
+      assert.equal(later.exitCode, 2);
+      assert.equal((await fx.run(flags)).json().exitCode, 2);
+      assert.equal(fx.readState().pendingWatch, undefined);
+    }
+    await fx.run(['--defer', '1']);
+    fx.advance(2);
+    assert.equal((await fx.run(flags)).json().reason, 'defer-expired');
+    fx.setSnapshot({ ...updated, merged: true, closed: true, state: 'MERGED', gate: { truncated: true } });
+    assert.equal((await fx.run(flags)).json().reason, 'terminal');
+  });
+});
+
+test('changing the preset on the same schedule preserves registered wait and defer deadlines', async (t) => {
+  const fx = createFixture(t);
+  const snapshot = snap({ author: 'contributor' });
+  fx.setSnapshot(snapshot);
+  fx.setTrigger({ firstScheduleId: 'same-schedule' });
+  await fx.run(['--rule', 'author_replies']);
+  const wait = waitPlan(snapshot, { checks: [], threads: [], afterMinutes: 5 });
+  assert.equal((await fx.run(['--wait', fx.writeWait(wait), '--json'])).json().reason, 'wait-set');
+  fx.advance(5);
+  assert.equal((await fx.run(['--rule', 'final', '--json'])).json().reason, 'wait-expired');
+  assert.equal(fx.readState().followStartId, 'same-schedule');
+
+  const deferred = createFixture(t);
+  deferred.setSnapshot(snapshot);
+  deferred.setTrigger({ firstScheduleId: 'deferred-schedule' });
+  await deferred.run(['--rule', 'final']);
+  assert.equal((await deferred.run(['--defer', '5'])).code, 0);
+  deferred.advance(5);
+  assert.equal((await deferred.run(['--json'])).json().reason, 'defer-expired');
+  assert.equal(deferred.readState().followStartId, 'deferred-schedule');
+});
+
+test('PR author edits are new events; same account and human-wait deadlines stay separate', async t => {
+  const fx = createFixture(t), flags = ['--rule', 'author_replies', '--json'];
+  const original = snap({ author: 'contributor', comments: [comment('reply', 'contributor', iso(T0), 'original')] });
+  fx.setSnapshot(original);
+  assert.equal((await fx.run(flags)).json().exitCode, 0);
+  await fx.run(['--ack']);
+  fx.advance(5);
+  const changed = { ...original, comments: [{ ...original.comments[0], body: 'edited', updatedAt: iso(fx.now()) }] };
+  fx.setSnapshot(changed);
+  assert.match((await fx.run(flags)).json().report, /edited/);
+  assert.equal((await fx.run(['--wait', fx.writeWait(waitPlan(changed, { checks: [], threads: [], afterMinutes: 5 })), '--json'])).json().reason, 'wait-set');
+  fx.advance(5);
+  assert.equal((await fx.run(flags)).json().reason, 'wait-expired');
+  fx.setSnapshot({ ...changed, viewer: 'CONTRIBUTOR', comments: [] });
+  await fx.run(['--ack']);
+  await fx.run(flags);
+  assert.equal(fx.readState().ruleIssue, 'author-is-viewer');
+  fx.setSnapshot({ ...changed, closed: true, state: 'CLOSED' });
+  assert.equal((await fx.run(flags)).json().reason, 'terminal');
+});
+
+test('mention matching follows where GitHub renders a mention', () => {
+  const wakes = ['@me please look', 'cc @ME.', '(@me)', 'cc:@me', '[@me](https://example.com)', '```\ncode\n```\n@me',
+    'see `x`\n\n@me and `y`', 'one ` tick\n\n@me', '> quoted\n\n@me'];
+  const ignored = ['hi\n> @me said', '`@me`', '``a ` @me``', '```\n@me\n```', '~~~js\n@me\n~~~\n', '<!-- @me -->',
+    'https://github.com/@me', 'mail a@me.com', '\\@me', '@me-bot', '@me/team', '@me2', '@me_x', 'x@me', '@@me', 'no mention'];
+  for (const body of wakes) assert.equal(mentionsLogin(body, 'me'), true, body);
+  for (const body of ignored) assert.equal(mentionsLogin(body, 'me'), false, body);
+  assert.equal(mentionsLogin('@me', null), false);
+  assert.equal(mentionsLogin('@a.b', 'a.b'), false);
+});
+
+test('final and author replies also wake once when the PR author or a repository member mentions the viewer', async t => {
+  const at = iso(T0 + MIN);
+  const as = (association, extra = {}) => ({ authorAssociation: association, ...extra });
+  const mentions = snap({
+    author: 'contributor', checks: [],
+    comments: [
+      comment('member', 'maint', at, 'W-member @me please look', as('MEMBER')),
+      comment('owner', 'boss', at, 'W-owner ping @ME', as('OWNER')),
+      comment('collab', 'helper', at, 'W-collab cc @me', as('COLLABORATOR')),
+      comment('pr-author', 'contributor', at, 'W-author @me updated', as('NONE')),
+      comment('contributor', 'drive-by', at, 'B-contributor @me', as('CONTRIBUTOR')),
+      comment('none', 'stranger', at, 'B-none @me', as('NONE')),
+      comment('first-timer', 'newbie', at, 'B-first @me', as('FIRST_TIME_CONTRIBUTOR')),
+      comment('bot', 'helper-app', at, 'B-bot @me', as('MEMBER', { authorIsBot: true })),
+      comment('self', 'me', at, 'B-self @me', as('OWNER')),
+      comment('quoted', 'maint', at, '> @me asked\nB-quoted', as('MEMBER')),
+      comment('code', 'maint', at, 'B-code `@me`', as('MEMBER')),
+      comment('url', 'maint', at, 'B-url https://github.com/@me', as('MEMBER')),
+      comment('html', 'maint', at, 'B-html <!-- @me -->', as('MEMBER')),
+      comment('plain', 'maint', at, 'B-plain no mention', as('MEMBER')),
+    ],
+    reviews: [{ id: 'review', author: 'reviewer', authorAssociation: 'MEMBER', body: 'W-review @me', state: 'COMMENTED', submittedAt: at, updatedAt: at }],
+    reviewThreads: { nodes: [{ id: 'thread', path: 'a.js', comments: [comment('inline', 'maint', at, 'W-inline @me', as('COLLABORATOR'))] }] },
+  });
+  const woke = ['W-member', 'W-owner', 'W-collab', 'W-author', 'W-review', 'W-inline'];
+  const blocked = ['B-contributor', 'B-none', 'B-first', 'B-bot', 'B-self', 'B-quoted', 'B-code', 'B-url', 'B-html', 'B-plain'];
+  for (const rule of ['final', 'author_replies', 'default']) await t.test(rule, async st => {
+    const fx = createFixture(st);
+    const flags = ['--rule', rule, '--json'];
+    fx.setSnapshot(snap({ author: 'contributor', checks: [] }));
+    await fx.run(flags);
+    await fx.run(['--resume', 'handled fixture']);
+    fx.advance(1);
+    fx.setSnapshot(mentions);
+    const decision = (await fx.run(flags)).json();
+    assert.equal(decision.exitCode, 0);
+    if (rule !== 'default') for (const marker of woke) assert.match(decision.report, new RegExp(marker));
+    if (rule === 'default') {
+      // The default rule is unchanged: every remark except the viewer's own wakes.
+      assert.match(decision.report, /15 new comments/);
+      assert.match(decision.report, /B-contributor/);
+      assert.doesNotMatch(decision.report, /B-self/);
+      return;
+    }
+    for (const marker of blocked) assert.doesNotMatch(decision.report, new RegExp(marker));
+    assert.equal((await fx.run(['--resume', 'handled fixture'])).code, 0);
+    assert.ok(fx.readState().watch.mentionIds.includes('member'));
+    // Editing a remark that already woke the assistant does not wake it again.
+    fx.advance(1);
+    const edited = iso(T0 + 2 * MIN);
+    const editedSnap = { ...mentions, comments: mentions.comments.map(c => c.id === 'member'
+      ? { ...c, body: 'W-member @me please look (typo fixed)', updatedAt: edited } : c) };
+    fx.setSnapshot(editedSnap);
+    const quiet = (await fx.run(flags)).json();
+    assert.equal(quiet.exitCode, 2);
+    assert.equal(quiet.reason, 'rule-filtered');
+    // A quiet round keeps the list, so a second edit stays quiet as well.
+    assert.ok(fx.readState().watch.mentionIds.includes('member'));
+    fx.advance(1);
+    const editedAgain = { ...editedSnap, comments: editedSnap.comments.map(c => c.id === 'member'
+      ? { ...c, body: 'W-member @me please look (second edit)', updatedAt: iso(T0 + 2 * MIN + 30_000) } : c) };
+    fx.setSnapshot(editedAgain);
+    assert.equal((await fx.run(flags)).json().reason, 'rule-filtered');
+    // A new mention from a member still wakes.
+    fx.advance(1);
+    fx.setSnapshot({ ...editedAgain, comments: [...editedAgain.comments,
+      comment('again', 'maint', iso(T0 + 3 * MIN), 'W-again @me one more', as('MEMBER'))] });
+    const again = (await fx.run(flags)).json();
+    assert.equal(again.exitCode, 0);
+    assert.match(again.report, /W-again/);
+    assert.doesNotMatch(again.report, /typo fixed|second edit/);
+  });
+});
+
+test('mention wakes keep author replies, the author-is-viewer guard and terminal cleanup unchanged', async t => {
+  const fx = createFixture(t), flags = ['--rule', 'author_replies', '--json'];
+  const base = snap({ author: 'contributor', checks: [] });
+  fx.setSnapshot(base);
+  await fx.run(flags);
+  await fx.run(['--resume', 'handled fixture']);
+  fx.advance(1);
+  // The PR author's own edits keep waking under author_replies, mention or not.
+  const reply = comment('reply', 'contributor', iso(T0 + MIN), 'first @me', { authorAssociation: 'NONE' });
+  fx.setSnapshot({ ...base, comments: [reply] });
+  assert.match((await fx.run(flags)).json().report, /first @me/);
+  await fx.run(['--resume', 'handled fixture']);
+  fx.advance(1);
+  fx.setSnapshot({ ...base, comments: [{ ...reply, body: 'edited @me', updatedAt: iso(T0 + 2 * MIN) }] });
+  assert.match((await fx.run(flags)).json().report, /edited @me/);
+  await fx.run(['--resume', 'handled fixture']);
+  fx.advance(1);
+  // A viewer who is the PR author is still a misconfigured author_replies rule.
+  fx.setSnapshot({ ...base, viewer: 'contributor', comments: [
+    comment('member', 'maint', iso(T0 + 3 * MIN), '@contributor look', { authorAssociation: 'MEMBER' })] });
+  assert.equal((await fx.run(flags)).json().exitCode, 2);
+  assert.equal(fx.readState().ruleIssue, 'author-is-viewer');
+  fx.setSnapshot({ ...base, merged: true, closed: true, state: 'MERGED' });
+  assert.equal((await fx.run(flags)).json().reason, 'terminal');
+});
+
+test('PR custom wake rule validates the file and response, retries locally without losing events, and cannot block terminal', async t => {
+  const fx = createFixture(t);
+  const home = fs.realpathSync(fx.root);
+  const dir = path.join(home, '.config', 'cindy', 'pr-rules');
+  fs.mkdirSync(dir, { recursive: true });
+  const script = path.join(dir, 'rule.cjs');
+  const flags = ['--rule', 'custom', '--rule-file', script, '--json'];
+  const source = snap({ author: 'contributor', comments: [comment('first', 'contributor', iso(T0), 'keep this', { authorAssociation: 'NONE' })] });
+  // os.homedir checks HOME on POSIX and USERPROFILE on Windows. Override only
+  // in this child, never on a real user rule directory or in the test runner.
+  const { env } = process;
+  const cli = (opts = flags) => {
+    const proc = spawnSync(process.execPath, [gatePath, PR_URL, '--snapshot', path.join(fx.root, 'fake-pr-snapshot.mjs'),
+      '--state-dir', path.join(fx.root, 'custom-state'), '--min-pass-spacing-minutes', '0', '--no-pacing', ...opts], {
+      env: { ...env, HOME: home, USERPROFILE: home, FAKE_SNAPSHOT_OUT: path.join(fx.root, 'snapshot.json') }, encoding: 'utf8',
+    });
+    return { code: proc.status, body: JSON.parse(proc.stdout), err: proc.stderr };
+  };
+  const current = () => new Date().toISOString();
+  fx.setSnapshot({ ...source, comments: [{ ...source.comments[0], createdAt: current(), updatedAt: current() }] });
+  const stateFile = stateFilePath(path.join(fx.root, 'custom-state'), REPO, NUMBER);
+  const read = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  const retryNow = () => {
+    const state = read();
+    state.ruleState.retryAt = Date.now() - 1;
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+  };
+
+  const outside = path.join(home, 'rule.cjs');
+  fs.writeFileSync(outside, 'process.exit(2)');
+  assert.equal(cli(['--rule', 'custom', '--rule-file', outside, '--json']).body.reason, 'rule-failed');
+  assert.equal(read().ruleState.entries.some(x => x.candidate.body === 'keep this'), true);
+  const duringBackoff = cli();
+  assert.equal(duringBackoff.body.reason, 'rule-failed');
+  assert.equal(duringBackoff.body.nextCheckAt, read().ruleState.retryAt,
+    'the host should retry the local rule at its deadline, not the next normal check');
+  retryNow();
+  fs.writeFileSync(script, 'process.stdout.write(JSON.stringify({allow:["foreign-id"]}))');
+  assert.equal(cli().body.reason, 'rule-failed');
+  const failed = read().ruleState;
+  assert.equal(failed.attempts, 2);
+  // Attempt during backoff cannot consume or execute the replacement script.
+  fs.writeFileSync(script, 'throw Error("not supposed to run during backoff")');
+  assert.equal(cli().body.reason, 'rule-failed');
+  assert.equal(read().ruleState.retryAt, failed.retryAt);
+  const candidatesBefore = read().ruleState.entries.map(x => x.candidate.id);
+  retryNow();
+  fs.writeFileSync(script, 'for (;;) {}');
+  assert.equal(cli().body.reason, 'rule-failed');
+  assert.equal(read().ruleState.attempts, 3);
+  retryNow();
+  fs.writeFileSync(script, `const d=JSON.parse(require('fs').readFileSync(0, 'utf8')); if(d.schemaVersion!==1||d.author!=='contributor'||d.viewer!=='me'||!d.events.some(e=>e.isPrAuthor&&e.kind==='comment'&&e.authorAssociation==='NONE'&&e.mentionsViewer===false)||!d.events.some(e=>!e.isPrAuthor&&e.authorAssociation==='MEMBER'&&e.mentionsViewer===true)) process.exit(1); process.stdout.write(JSON.stringify({allow:d.events.filter(e=>e.isPrAuthor).map(e=>e.id)}));`);
+  // A mention is only data for the script: it does not wake unless allowed.
+  fx.setSnapshot({ ...source, comments: [comment('ping', 'maintainer', current(), 'ping @me', { authorAssociation: 'MEMBER' })] });
+  const recovered = cli();
+  assert.equal(recovered.code, 0, recovered.err);
+  assert.match(recovered.body.report, /keep this/);
+  assert.doesNotMatch(recovered.body.report, /ping @me/);
+  assert.ok(read().ruleState.entries.some(x => candidatesBefore.includes(x.candidate.id)));
+  assert.equal(cli(['--ack', '--json']).code, 0);
+  fx.setSnapshot({ ...source, comments: [comment('later', 'contributor', current(), 'skip all')] });
+  fs.writeFileSync(script, 'process.exit(2)');
+  assert.equal(cli().body.reason, 'rule-filtered');
+  assert.equal(read().pendingWatch, undefined);
+  assert.equal(cli().body.reason, 'rule-filtered');
+  fs.writeFileSync(script, 'throw Error("must not run on terminal")');
+  fx.setSnapshot({ ...source, closed: true, state: 'CLOSED' });
+  assert.equal(cli().body.reason, 'terminal');
+});
+
+test('partial PR threads keep the reply watermark and warn without waking; check truncation remains separate', async t => {
+  const first = snap({ author: 'contributor', checks: [] });
+  for (const rule of ['author_replies', 'custom', 'final', 'default']) await t.test(rule, async st => {
+    const fx = createFixture(st);
+    const flags = ['--rule', rule, '--json'];
+    fx.setSnapshot(first);
+    if (rule === 'custom') {
+      // An earlier script failure with a pending candidate must survive a
+      // partial read; it must not be executed on incomplete input.
+      await fx.run(flags);
+    } else {
+      await fx.run(flags);
+    }
+    const original = fx.readState().watch;
+    fx.advance(1);
+    const partial = { ...first, comments: [comment('top', 'contributor', iso(T0 + MIN))],
+      reviewThreads: { nodes: [], truncated: true },
+      gate: { truncated: true, reviewThreadsTruncated: true, checksTruncated: false } };
+    fx.setSnapshot(partial);
+    const result = (await fx.run(flags)).json();
+    if (rule !== 'default') {
+      assert.equal(result.exitCode, 2);
+      assert.equal(fx.readState().ruleIssue, 'snapshot-truncated');
+      assert.equal(fx.readState().watch.remarksThrough, original.remarksThrough);
+      assert.equal(fx.readState().pendingWatch, undefined);
+    } else {
+      assert.equal(result.reason, 'truncated');
+    }
+    fx.advance(1);
+    fx.setSnapshot({ ...partial,
+      comments: [], reviewThreads: { nodes: [{ id: 'late-thread', comments: [
+        comment('previously-unread', 'contributor', iso(T0), 'hidden by the partial snapshot'),
+      ] }] },
+      gate: { truncated: true, checksTruncated: true } });
+    if (rule === 'author_replies') {
+      assert.match((await fx.run(flags)).json().report, /hidden by the partial snapshot/);
+      assert.equal(fx.readState().ruleIssue, null);
+    }
+    fx.setSnapshot({ ...partial, closed: true });
+    assert.equal((await fx.run(flags)).json().reason, 'terminal');
+  });
+});
+
+test('PR reply-sensitive rules honor unchanged probes and force a full read after 30 minutes', async t => {
+  for (const rule of ['author_replies', 'custom', 'final', 'default']) await t.test(rule, async st => {
+    const fx = createFixture(st);
+    const flags = ['--rule', rule, '--json'];
+    const probe = { status: 'OPEN false MERGEABLE aaa1111 0', remarks: 'same' };
+    fx.setProbe(probe);
+    fx.setSnapshot(snap({ author: 'contributor', checks: [], probe }));
+    await fx.run(flags);
+    const snapshots = fx.snapshotRuns();
+    // The custom rule starts unbound in this fixture; suppress only that
+    // retry so the assertion measures the normal probe cadence.
+    if (rule === 'custom') fx.writeState({ ruleState: null });
+    const healthy = { CINDY_PR_WEBHOOK_HEALTHY: '1' };
+    fx.advance(10);
+    const paced = (await fx.run([...flags, '--pacing'], healthy)).json();
+    assert.equal(paced.reason, 'not-due');
+    if (rule !== 'default') assert.equal(paced.nextCheckAt, T0 + 30 * MIN);
+    fx.advance(19);
+    const unchanged = (await fx.run(flags, healthy)).json();
+    assert.equal(unchanged.reason, 'unchanged');
+    if (rule !== 'default') assert.equal(unchanged.nextCheckAt, T0 + 30 * MIN);
+    assert.equal(fx.snapshotRuns(), snapshots);
+    fx.advance(1);
+    const due = (await fx.run([...flags, '--pacing'], healthy)).json();
+    if (rule !== 'default') assert.equal(due.nextCheckAt, T0 + 60 * MIN);
+    assert.equal(fx.snapshotRuns(), snapshots + (rule === 'default' ? 0 : 1));
+  });
 });
 
 test('WAITING_CI absorbs bare approvals in default notify mode without waking, while READY bare approvals and substantive comments still wake', () => {

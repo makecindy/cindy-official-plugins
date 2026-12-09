@@ -188,6 +188,23 @@ test('full snapshot: a long review thread keeps its first comment and says how m
   assert.equal(snap.reviewThreads.commentsOmitted, 14);
 });
 
+test('full snapshot: every remark keeps the repository role GitHub reports for its author', t => {
+  const run = fixture(t);
+  const at = '2026-11-03T00:00:00Z';
+  const remark = (id, authorAssociation) => ({ id, databaseId: 1, author: { login: id, __typename: 'User' }, authorAssociation, body: '@me', createdAt: at, updatedAt: at, url: '' });
+  const snap = run({
+    comments: { totalCount: 1, nodes: [remark('top', 'MEMBER')] },
+    reviews: { totalCount: 1, nodes: [{ ...remark('review', 'COLLABORATOR'), state: 'COMMENTED', submittedAt: at, commit: { oid: 'head-sha' } }] },
+    reviewThreads: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{
+      id: 'T1', isResolved: false, isOutdated: false, path: 'a.js', line: 1, originalLine: 1,
+      firstComment: { nodes: [remark('inline', 'OWNER')] }, comments: { totalCount: 2, nodes: [remark('inline', 'OWNER'), remark('reply', undefined)] },
+    }] },
+  });
+  assert.equal(snap.comments[0].authorAssociation, 'MEMBER');
+  assert.equal(snap.reviews[0].authorAssociation, 'COLLABORATOR');
+  assert.deepEqual(snap.reviewThreads.nodes[0].comments.map(c => c.authorAssociation), ['OWNER', null]);
+});
+
 test('full snapshot: terminal status wins over historical failure', t => {
   const run = fixture(t);
   assert.equal(run({ merged: true, closed: true }).verdict, 'MERGED_CLEANUP_READY');
