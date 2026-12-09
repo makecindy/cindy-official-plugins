@@ -6052,6 +6052,23 @@ wop(
   },
 );
 
+/**
+ * 发送 / 回复的请求已发出却没有拿到 message_id:消息可能已经送达,再调一次就是第二条。
+ * 调用方带了 uuid 时原样交回——飞书 1 小时内按 uuid 去重,重发只能沿用它。
+ */
+OPS.im_send_message.unknownOutcome = function (a) {
+  var details = {
+    sent: null,
+    warning: '发送请求已发出,但没有取得 message_id,消息可能已经发出;为避免重复发送,禁止自动重发。请先用 im_read_messages 核对' +
+      (a.message_id ? '原消息所在会话或话题' : '目标会话') + '最近的消息,再由用户决定是否重发。',
+  };
+  if (a.uuid) {
+    details.uuid = a.uuid;
+    details.warning += '如用户决定重发,沿用同一 uuid(飞书 1 小时内按 uuid 去重)。';
+  }
+  return details;
+};
+
 wop(
   'im_reaction_add',
   'im',
@@ -7838,15 +7855,16 @@ function listTools(args) {
 /**
  * 写请求已发出但结果未知时的交卷体(与 mail_send 同形:outcome / retry_prohibited)。
  * error 保留原始失败说明;操作自己已核对出结论并正常交卷的,不走这里。
+ * 操作可用 unknownOutcome(args) 补充或改写字段,给出该操作该去哪里核对。
  */
-function unknownWriteResult(name, error) {
-  return {
+function unknownWriteResult(name, error, details) {
+  return Object.assign({
     outcome: 'unknown',
     retry_prohibited: true,
     operation: name,
     error: error,
     warning: '写请求已发出,但没有取得飞书的完整确认,操作可能已经生效;为避免重复执行,禁止自动重试。请先读取远端当前状态核对,再由用户决定后续动作。',
-  };
+  }, details);
 }
 
 async function callTool(args, callId) {
@@ -7885,7 +7903,9 @@ async function callTool(args, callId) {
   }
   if (out.err) {
     // 写请求结果未知:不带参数说明,不提示改参重试,先核对远端状态。
-    if (call && call.unknownWrite) return { ok: true, result: unknownWriteResult(name, out.err) };
+    if (call && call.unknownWrite) {
+      return { ok: true, result: unknownWriteResult(name, out.err, entry.unknownOutcome ? entry.unknownOutcome(inner) : null) };
+    }
     // 失败带上参数说明,供 AI 自纠重试(两段式约定)。
     return fail(out.err + '\n该操作参数:' + entry.params);
   }

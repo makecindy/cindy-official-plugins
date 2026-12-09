@@ -103,7 +103,9 @@ const WRITES = [
   },
 ];
 
-function assertUnknown(reply, operation, label) {
+const CHECK_REMOTE_FIRST = /可能已经生效[\s\S]*禁止自动重试[\s\S]*先读取远端当前状态核对/;
+
+function assertUnknown(reply, operation, label, warning = CHECK_REMOTE_FIRST) {
   assert.equal(reply.ok, true, label);
   assert.equal(reply.message, undefined, label + ': no parameter help that invites a corrected retry');
   assert.equal(reply.result.outcome, 'unknown', label);
@@ -111,7 +113,7 @@ function assertUnknown(reply, operation, label) {
   assert.equal(reply.result.operation, operation, label);
   assert.equal(typeof reply.result.error, 'string', label);
   assert.ok(reply.result.error.length > 0, label + ': the original failure is kept');
-  assert.match(reply.result.warning, /可能已经生效[\s\S]*禁止自动重试[\s\S]*先读取远端当前状态核对/, label);
+  assert.match(reply.result.warning, warning, label);
   assert.equal(reply.result.data, undefined, label + ': nothing is reported as done');
 }
 
@@ -203,4 +205,76 @@ test('a read is never reported as an uncertain write', async () => {
   assert.equal(lookup.ok, false);
   assert.equal(lookup.result, undefined);
   assert.match(lookup.message, /请求失败:请求超时/);
+});
+
+const IM_SENDS = [
+  {
+    label: 'a new message',
+    args: { receive_id: 'oc_synthetic', receive_id_type: 'chat_id', content: '你好' },
+    url: 'https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id',
+    body: { receive_id: 'oc_synthetic', msg_type: 'text', content: '{"text":"你好"}' },
+    check: /请先用 im_read_messages 核对目标会话最近的消息/,
+  },
+  {
+    label: 'a reply',
+    args: { message_id: 'om_parent', content: '收到' },
+    url: 'https://open.feishu.cn/open-apis/im/v1/messages/om_parent/reply',
+    body: { msg_type: 'text', content: '{"text":"收到"}', reply_in_thread: true },
+    check: /请先用 im_read_messages 核对原消息所在会话或话题最近的消息/,
+  },
+];
+const MAY_HAVE_BEEN_SENT = /没有取得 message_id,消息可能已经发出[\s\S]*禁止自动重发/;
+
+test('a message whose answer is lost is reported as unknown, points at the chat and is not sent twice', async () => {
+  for (const send of IM_SENDS) {
+    for (const [label, reply] of UNCONFIRMED) {
+      const host = createHost(reply);
+      const unknown = await host.call('im_send_message', send.args);
+      const where = send.label + ' after ' + label;
+      assertUnknown(unknown, 'im_send_message', where, MAY_HAVE_BEEN_SENT);
+      assert.equal(unknown.result.sent, null, where);
+      assert.match(unknown.result.warning, send.check, where);
+      assert.equal('uuid' in unknown.result, false, where);
+      assert.deepEqual(host.requests.map((req) => req.method + ' ' + req.url), ['POST ' + send.url], where + ': one attempt');
+      assert.deepEqual(JSON.parse(host.requests[0].body), send.body, where);
+    }
+
+    // A caller-supplied idempotency key is passed through and handed back; the outcome is unknown all the same.
+    const keyed = createHost(() => ({ ok: false, errorCode: 'NETWORK_TIMEOUT', message: '请求失败:请求超时(30000ms)' }));
+    const unknown = await keyed.call('im_send_message', { ...send.args, uuid: 'synthetic-uuid-1' });
+    assertUnknown(unknown, 'im_send_message', send.label + ' with a uuid', MAY_HAVE_BEEN_SENT);
+    assert.equal(unknown.result.error, '请求失败:请求超时(30000ms)');
+    assert.equal(unknown.result.uuid, 'synthetic-uuid-1');
+    assert.match(unknown.result.warning, /沿用同一 uuid/);
+    assert.equal(keyed.requests.length, 1);
+    assert.deepEqual(JSON.parse(keyed.requests[0].body), { ...send.body, uuid: 'synthetic-uuid-1' });
+  }
+});
+
+test('a message Feishu or the host refused is an ordinary failure, and a delivered one reports its receipt', async () => {
+  const refusals = [
+    ...REFUSED,
+    ['a chat the account cannot post to', () => feishuError(400, 230002, 'Bot/User can NOT be out of the chat.'), /^飞书 API 返回错误\(code 230002\):/],
+  ];
+  for (const send of IM_SENDS) {
+    for (const [label, reply, message] of refusals) {
+      const host = createHost(reply);
+      assertRefused(await host.call('im_send_message', send.args), message, send.label + ' after ' + label);
+      assert.equal(host.requests.length, 1, send.label + ' after ' + label);
+    }
+
+    const receipt = { message_id: 'om_sent', chat_id: 'oc_synthetic', msg_type: 'text' };
+    const host = createHost(() => feishuOk(receipt));
+    const sent = await host.call('im_send_message', send.args);
+    assert.equal(sent.ok, true, send.label);
+    assert.deepEqual(sent.result, { data: receipt }, send.label);
+    assert.deepEqual(host.requests.map((req) => req.method + ' ' + req.url), ['POST ' + send.url], send.label);
+  }
+
+  // Arguments the plugin rejects never reach Feishu and keep the parameter help.
+  const host = createHost(() => feishuOk({}));
+  const invalid = await host.call('im_send_message', { content: '你好' });
+  assert.equal(invalid.ok, false);
+  assert.match(invalid.message, /必须传 receive_id[\s\S]*\n该操作参数:/);
+  assert.equal(host.requests.length, 0);
 });
