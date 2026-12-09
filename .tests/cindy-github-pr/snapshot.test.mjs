@@ -276,6 +276,35 @@ process.exitCode = 1;
   }
 });
 
+test('anonymous GraphQL 403 is a sign-in failure, not a shared PR quota', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-anonymous-graphql-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/sh\nprintf "%s" "$GH_RESPONSE"\nprintf "%s" "$GH_ERROR" >&2\nexit 1\n', { mode: 0o755 });
+  const moduleUrl = new URL('../../cindy-github/skills/pr/scripts/lib/gh.mjs', import.meta.url).href;
+  const message = 'API rate limit exceeded. Authenticated requests get a higher rate limit.';
+  for (const [limit, detail, expected] of [
+    ['0', 'API rate limit exceeded', 'auth'],
+    [null, message, 'auth'],
+    ['5000', 'API rate limit exceeded', 'rate-limit'],
+  ]) {
+    const headers = ['HTTP/2.0 403 Forbidden', 'X-RateLimit-Remaining: 0'];
+    if (limit !== null) headers.push('X-RateLimit-Limit: ' + limit);
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e',
+      `import { ghGraphQL } from ${JSON.stringify(moduleUrl)}; await ghGraphQL('query{}', {}, { includeHeaders: true });`], {
+      encoding: 'utf8', env: {
+        ...process.env, PATH: dir + path.delimiter + process.env.PATH,
+        GH_RESPONSE: limit === null ? '' : headers.concat('', '{}').join('\r\n'),
+        GH_ERROR: 'gh: ' + detail + ' (HTTP 403)',
+      },
+    });
+    assert.equal(result.status, 1);
+    const plan = snapshotFailurePlan({ code: result.status, stderr: result.stderr }, null, Date.now());
+    assert.equal(plan.diagnosis.kind, expected, result.stderr);
+    assert.equal(plan.rateLimited, expected === 'rate-limit');
+    assert.equal(result.stderr.includes('[gh-rate-limit]'), expected === 'rate-limit');
+  }
+});
+
 nodeTest('ghGraphQL preserves retryAt header when GitHub returns HTTP 200 with RATE_LIMITED errors', { skip: process.platform === 'win32' ? 'POSIX-only: fake gh shim / symlink' : false }, (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-graphql-200-rate-limit-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

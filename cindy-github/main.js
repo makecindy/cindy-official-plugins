@@ -2031,6 +2031,11 @@ async function api(opts) {
       };
     }
     var snippet = typeof r.body === 'string' ? r.body.slice(0, 300) : '';
+    if (r.status === 403 && opts.url === API + '/graphql' && (meta.limit === 0 ||
+        (meta.limit === null && /authenticated requests get a higher rate limit/i.test(snippet)))) {
+      invalidateAuthCaches();
+      return { err: t('status401'), status: r.status, rateLimited: false, rateLimitBucket: meta.bucket, retryAt: null, authStale: true };
+    }
     var rateLimited = r.status === 429 ||
       (r.status === 403 && (/rate limit/i.test(snippet) || meta.remaining === 0 || Boolean(meta.retryAt)));
     if (r.status === 401 || (r.status === 403 && !rateLimited)) {
