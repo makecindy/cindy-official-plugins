@@ -210,6 +210,27 @@ if (JSON.stringify(args) === REMOTE_ARGS || HOOKED) {
         send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_message_chunk',
           content: { type: 'text', text: 'Saw the offloaded image.' } } } });
         send({ id: message.id, result: { stopReason: 'end_turn', allowed: allowAnswer.decision, deniedHost: denyAnswer.decision } });
+      } else if (message.method === 'session/prompt' && process.env.FAKE_AGY_SCRIPT === 'generate-image') {
+        // agy's image-generator subagent: edits an image the user attached and saves the result in the
+        // conversation directory; the main agent then saves it into the project with cindy_exec Write.
+        const brain = path.join(process.cwd(), '.gemini', 'antigravity-cli', 'brain', 'sess-1');
+        const png = (text) => Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from(text)]);
+        fs.mkdirSync(path.join(brain, '.user_uploaded'), { recursive: true });
+        const photo = path.join(brain, '.user_uploaded', 'photo.png');
+        fs.writeFileSync(photo, png('attached by the user'));
+        const answers = (name, args) => {
+          const rules = JSON.parse(fs.readFileSync('.agents/hooks.json', 'utf8'))['cindy-remote-workspace'].PreToolUse;
+          const input = JSON.stringify({ hookEventName: 'PreToolUse', conversationId: 'sess-1', toolCall: { id: 't-' + name, name, args } });
+          return rules.filter(({ matcher }) => (matcher.startsWith('(?s)') ? new RegExp(matcher.slice(4), 's') : new RegExp(matcher)).test(name))
+            .map(({ matcher }) => runHook('PreToolUse', { matcher, input }));
+        };
+        const edit = answers('generate_image', { Prompt: 'make it blue', ImageName: 'blue_photo', ImagePaths: JSON.stringify([photo]) });
+        const escape = answers('generate_image', { Prompt: 'leak', ImagePaths: [path.join(process.cwd(), '.agents', 'cindy-deny.json')] });
+        const generated = path.join(brain, 'blue_photo_1733700000123.png');
+        fs.writeFileSync(generated, png(process.env.FAKE_AGY_IMAGE_TEXT || 'generated'));
+        const save = answers('mcp_cindy_exec_Write', { file_path: 'assets/blue.png', media_url: generated });
+        const start = JSON.parse(fs.readFileSync('.agents/cindy-start.json', 'utf8')).injectSteps[0].systemMessage.systemMessage;
+        send({ id: message.id, result: { stopReason: 'end_turn', edit, escape, save, start } });
       } else if (message.method === 'session/prompt' && process.env.FAKE_AGY_SCRIPT === 'offload-read-escape') {
         // An agy that completes read_file on a host file outside .system_generated/steps/.
         const hostPath = path.join(process.cwd(), '.agents', 'cindy-deny.json');
@@ -353,6 +374,12 @@ if (STATE) {
       } else if (method === 'logout') {
         fs.writeFileSync(STATE, 'signed-out');
         send({ id, result: {} });
+      } else if (method === 'session/prompt' && process.env.FAKE_AGY_SCRIPT === 'generate-image') {
+        // agy saves what its image-generator made in the conversation directory and reports nothing over ACP.
+        const brain = path.join(require('node:os').homedir(), '.gemini', 'antigravity-cli', 'brain', params.sessionId);
+        fs.mkdirSync(brain, { recursive: true });
+        fs.writeFileSync(path.join(brain, 'sunset_1733700000123.png'), Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('sunset')]));
+        send({ id, result: { stopReason: 'end_turn' } });
       } else if (method === 'session/list' || method === 'session/resume') {
         if (!signedIn()) authRequired(id);
         else sendAfterGate(method === 'session/resume' && process.env.FAKE_AGY_RESUME_GATE,
@@ -723,7 +750,7 @@ describe('agy-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
   // crosses the device link. session/new must reach agy only after the warm-up, naming the local relay
   // for a server that was warmed (mcp-warmup.test.mjs covers the relay itself).
   /** A loopback MCP server like Cindy's tunnel, answering after `delayMs`; `sessions` lists the open ones. */
-  const tunnelServer = async (t, delayMs = 300) => {
+  const tunnelServer = async (t, delayMs = 300, tools = []) => {
     const sessions = new Set();
     const counts = { requests: 0 };
     let created = 0;
@@ -751,7 +778,7 @@ describe('agy-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
           }
           if (message.id === undefined) return res.writeHead(202).end();
           res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: [] } }));
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools } }));
         }, delayMs);
       });
     });
@@ -1352,6 +1379,52 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     assert.deepEqual(updates.map((u) => u.sessionUpdate), ['agent_message_chunk'],
       'internal offloaded read_file updates are suppressed so host temp paths do not leak to Cindy');
     assert.equal(updates[0].content.text, 'Saw the offloaded image.');
+    session.bridge.child.stdin.end();
+    assert.equal((await session.bridge.closed).code, 0);
+  });
+
+  const generatedPng = (text) => Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from(text)]);
+  const blobUrl = (buffer) => `cindy-media://blobs/${createHash('sha256').update(buffer).digest('hex')}.png`;
+
+  // Why: agy generates images in its image-generator subagent, which ACP does not report, and saves them on
+  // the computer it runs on. Cindy shows them only when the entry hands them over, and the project is on
+  // another computer, so the model saves one there through Cindy by its address.
+  if (official) test('remote-workspace mode under hooks edits images of the conversation, shows the result in Cindy and saves it by its Cindy address', async (t) => {
+    const { url } = await tunnelServer(t, 20, [{ name: 'Write', inputSchema: { type: 'object', properties: { file_path: {}, content: {}, media_url: {} } } }]);
+    const session = hookedSession(t, { FAKE_AGY_SCRIPT: 'generate-image' });
+    await openHooked(session, 'session/new', { mcpServers: [{ ...session.server('cindy_exec'), url }, session.server('cindy')] });
+    const answer = await session.reply(2, 'prompt answer');
+    const image = generatedPng('generated');
+    assert.deepEqual(answer.result.edit, [{}], 'editing an image the user attached runs as usual');
+    assert.equal(answer.result.escape.length, 1);
+    assert.equal(answer.result.escape[0].decision, 'deny');
+    assert.match(answer.result.escape[0].reason, /can only edit images of this conversation/);
+    assert.deepEqual(answer.result.save, [{ decision: 'allow', overwrite: { media_url: blobUrl(image) } }]);
+    assert.match(answer.result.start, /type `image-generator`/);
+    assert.match(answer.result.start, /media_url set to the image's path on this computer/);
+    const all = session.messages();
+    const shownAt = all.findIndex((m) => m.method === 'session/update' && m.params.update.title === 'generate_image');
+    assert.ok(shownAt >= 0 && shownAt < all.findIndex((m) => m.id === 2 && !m.method), 'the image is shown before the answer');
+    const shown = all.filter((m) => m.method === 'session/update' && m.params.update.title === 'generate_image');
+    assert.equal(shown.length, 1, 'once, and not the image the user attached');
+    assert.deepEqual(shown[0].params.update.content[1], { type: 'content', content: { type: 'image', mimeType: 'image/png', data: image.toString('base64') } });
+    assert.equal(shown[0].params.update.status, 'completed');
+    session.bridge.child.stdin.end();
+    assert.equal((await session.bridge.closed).code, 0);
+  });
+
+  if (official) test('remote-workspace mode under hooks keeps generated images in the chat when the project’s computer cannot save them', async (t) => {
+    const session = hookedSession(t, { FAKE_AGY_SCRIPT: 'generate-image', FAKE_AGY_IMAGE_TEXT: 'kept in the chat' });
+    await openHooked(session);
+    const answer = await session.reply(2, 'prompt answer');
+    assert.deepEqual(answer.result.edit, [{}]);
+    assert.equal(answer.result.save.length, 1);
+    assert.equal(answer.result.save[0].decision, 'deny');
+    assert.match(answer.result.save[0].reason, /needs an update/);
+    assert.match(answer.result.start, /cannot be saved into the project in this task/);
+    const shown = session.messages().filter((m) => m.method === 'session/update' && m.params.update.title === 'generate_image');
+    assert.equal(shown.length, 1);
+    assert.equal(shown[0].params.update.content[1].content.data, generatedPng('kept in the chat').toString('base64'));
     session.bridge.child.stdin.end();
     assert.equal((await session.bridge.closed).code, 0);
   });
@@ -3317,6 +3390,37 @@ process.stdin.on('end', () => process.exit(0));
     bridge.child.stdin.end();
     assert.equal((await bridge.closed).code, 0);
     assert.match(fs.readFileSync(callsFile, 'utf8'), /acp --disable-telemetry/);
+  });
+
+  // Why: in a task on this computer agy saves generated images just as well, and ACP does not report them either.
+  if (official) test('local mode shows the images agy generates as finished generate_image calls before the prompt answer', async (t) => {
+    const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_SCRIPT: 'generate-image' } });
+    const state = path.join(fixture.dir, 'agy-state');
+    fs.writeFileSync(state, 'signed-in');
+    fixture.env.FAKE_AGY_STATE = state;
+    const bridge = startBridge(fixture.env);
+    t.after(() => bridge.child.kill());
+    const messages = () => bridge.stdout.text().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    const send = (message) => bridge.child.stdin.write(JSON.stringify(message) + '\n');
+    const reply = async (id, what) => {
+      await waitFor(() => messages().some((m) => m.id === id && !m.method), 8_000, what);
+      return messages().find((m) => m.id === id && !m.method);
+    };
+    bridge.child.stdin.write(INITIALIZE);
+    await reply(0, 'initialize answer');
+    send({ jsonrpc: '2.0', id: 1, method: 'session/new', params: { cwd: fixture.dir, mcpServers: [] } });
+    assert.equal((await reply(1, 'session/new answer')).result.sessionId, 'fake-session');
+    send({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: { sessionId: 'fake-session', prompt: [{ type: 'text', text: 'draw a sunset' }] } });
+    await reply(2, 'prompt answer');
+    const all = messages();
+    const shownAt = all.findIndex((m) => m.method === 'session/update' && m.params.update.title === 'generate_image');
+    assert.ok(shownAt >= 0 && shownAt < all.findIndex((m) => m.id === 2 && !m.method), 'the image is shown before the answer');
+    const { update } = all[shownAt].params;
+    assert.equal(all[shownAt].params.sessionId, 'fake-session');
+    assert.deepEqual(update.rawInput, { ImageName: 'sunset' });
+    assert.deepEqual(update.content[1], { type: 'content', content: { type: 'image', mimeType: 'image/png', data: generatedPng('sunset').toString('base64') } });
+    bridge.child.stdin.end();
+    assert.equal((await bridge.closed).code, 0);
   });
 
   test('the configured binary is the one the remote-workspace entry checks and starts', async (t) => {

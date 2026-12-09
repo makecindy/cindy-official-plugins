@@ -135,7 +135,11 @@ function createSteeringRelay() {
   };
 }
 
-function attachSteering(input, output, child, stop, errorRelay, verification, requestUsageRelay) {
+/**
+ * `createImageRelay(push)` (optional) makes the relay that passes generated images to Cindy
+ * (agy-generated-images.js); `push` sends a message to Cindy in order with the relayed ones.
+ */
+function attachSteering(input, output, child, stop, errorRelay, verification, requestUsageRelay, createImageRelay) {
   const steering = createSteeringRelay();
   const openingSessions = new Map();
   const mcpSessions = new Map();
@@ -220,6 +224,7 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
     const handled = steering.handleAgentResponse(message);
     if (handled.action === 'drop') return null;
     const flushHeld = (item) => toClient.push(encode(item));
+    if (imageRelay) imageRelay.response(handled.action === 'reply' ? handled.message : message);
     if (handled.action === 'reply') {
       if (requestUsageRelay) requestUsageRelay.response(handled.message);
       const classified = errorRelay ? errorRelay.response(handled.message, flushHeld) : handled.message;
@@ -246,6 +251,7 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
     }
     if (errorRelay) errorRelay.request(message);
     if (requestUsageRelay) requestUsageRelay.request(message);
+    if (imageRelay) imageRelay.request(message);
     if (message.method === 'initialize') {
       initializeId = message.id;
       elicitationForm = clientSupportsElicitationForm(params);
@@ -260,12 +266,24 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
     if (handled.toClient) toClient.push(encode(handled.toClient));
     return handled.toAgent ? encode(handled.toAgent) : null;
   });
+  const imageRelay = typeof createImageRelay === 'function'
+    ? createImageRelay((item) => {
+      if (!toClient.destroyed && !toClient.readableEnded) toClient.push(encode(item));
+    })
+    : null;
   toAgent.on('error', stop);
   toClient.on('error', stop);
+  if (imageRelay) toClient.once('end', () => imageRelay.close());
   input.pipe(toAgent).pipe(child.stdin);
   child.stdout.pipe(toClient).pipe(output, { end: false });
   // `relay` ends once everything agy wrote has been handed to `output`.
-  return { detach: () => input.unpipe(toAgent), relay: toClient };
+  return {
+    detach: () => {
+      input.unpipe(toAgent);
+      if (imageRelay) imageRelay.close();
+    },
+    relay: toClient,
+  };
 }
 
 module.exports = { attachSteering, createSteeringRelay, supportsSteering };
