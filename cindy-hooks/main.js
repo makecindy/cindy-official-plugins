@@ -61,7 +61,7 @@ function remember(id, value, minimumRevision = 1) {
     localStorage.setItem('revision-high', String(revision));
     high = revision;
   }
-  const row = { state: value.state, turnId: value.turnId, revision, time: old?.time ?? 0 };
+  const row = { ...old, state: value.state, turnId: value.turnId, revision, time: old?.time ?? 0 };
   cache.delete(id);
   cache.set(id, row);
   if (cache.size > 256) {
@@ -229,27 +229,89 @@ function select(id, status) {
   view();
 }
 
+// A local runtime sample may be the only record that links a generation to a
+// start time. Keep that evidence with the cached session, outside v1 packets.
+function localTurnValue(state, generation, startedAtMs) {
+  if (!state || state === 'unknown') return unknown;
+  const gen = Number.isSafeInteger(generation) && generation >= 0 ? generation : null;
+  const date = Number.isFinite(startedAtMs) ? new Date(startedAtMs) : null;
+  const start = date && Number.isFinite(date.getTime()) ? date.getTime() : null;
+  if (gen === null && start === null) return unknown;
+  return { state, turnId: gen === null ? date.toISOString() : String(gen), turn: { gen, start } };
+}
+
+function compareTurns(prior, next) {
+  if (!prior || !next) return 'unlinked';
+  const times = prior.start !== null && next.start !== null;
+  const generations = prior.gen !== null && next.gen !== null;
+  if (times && next.start !== prior.start) return next.start > prior.start ? 'new' : 'older';
+  // Generation counters can reset when the agent is rebuilt.
+  if (generations && next.gen !== prior.gen) return 'new';
+  return times || generations ? 'same' : 'unlinked';
+}
+
+function transition(before, after, relation) {
+  if (relation === 'new' && after === 'running') return 'start';
+  if (relation !== 'same' || before === after) return null;
+  if (after === 'running' && ['waiting_answer', 'waiting_authorization'].includes(before)) return 'resume';
+  const changes = { waiting_answer: 'wait_answer', waiting_authorization: 'wait_authorization',
+    completed: 'complete', cancelled: 'cancel', failed: 'fail' };
+  return changes[after] ?? null;
+}
+
 function apply(id, value, eventTime = null, canReportChange = false) {
   const prev = cache.get(id);
   if (eventTime !== null && prev && prev.time > eventTime) return;
-  if (prev?.turnId === value.turnId && prev?.state === value.state) {
-    if (eventTime !== null) prev.time = eventTime;
+  const prior = prev?.lastTurn;
+  const next = value.turn;
+  const highGen = prev?.highGen ?? -1;
+  const lastTimed = prev?.lastTimedTurn;
+  if (next && lastTimed && next.start !== null) {
+    if (next.start < lastTimed.start) return;
+    if (prior.start === null && next.start === lastTimed.start &&
+        (next.gen === null || next.gen === lastTimed.gen)) return;
+  }
+  if (next && next.start === null) {
+    if (eventTime !== null && lastTimed && eventTime < lastTimed.start) return;
+    // A generation from the previous counter cycle can arrive late. Wait for
+    // a start time to distinguish it from a reset or a later reused number.
+    if (next.gen !== prior?.gen && next.gen <= highGen) return;
+  }
+  const relation = compareTurns(prior, next);
+  if (relation === 'older') return;
+  if (relation === 'same') {
+    next.gen ??= prior.gen;
+    next.start ??= prior.start;
+    value.turnId = prior.id;
+  } else if (next && next.gen !== null && next.gen <= highGen) {
+    // Snapshot revisions already increase per session. Their separate ID
+    // namespace cannot collide with a host generation or an ISO start time.
+    value.turnId = 'turn-' + (prev.revision + 1);
+  }
+  const sameView = prev?.turnId === value.turnId && prev.state === value.state;
+  // Keep the native transition cursor independent of the sampled view. Seed it
+  // with the first known snapshot; a gap or loss of identity breaks continuity.
+  const confirmed = relation === 'unlinked' ? null : prev?.confirmed;
+  const fromConfirmed = compareTurns(confirmed?.turn, value.turn);
+  if (canReportChange && fromConfirmed === 'same' && !sameView &&
+      (relation === 'new' || confirmed.state === value.state)) {
+    // The poll already advanced to another turn, or the host repeated the
+    // previous state while a new state of the same turn awaits confirmation.
     return;
   }
-  const row = remember(id, value);
-  if (eventTime !== null) row.time = eventTime;
-  const packet = snapshot(id);
-  let change;
-  if (canReportChange && prev && prev.state !== 'unknown' && value.state !== 'unknown') {
-    if (prev.turnId !== value.turnId) {
-      if (value.state === 'running') change = 'start';
-    } else {
-      const changes = { waiting_answer: 'wait_answer', waiting_authorization: 'wait_authorization',
-        completed: 'complete', cancelled: 'cancel', failed: 'fail' };
-      change = changes[value.state];
-      if (value.state === 'running' && ['waiting_answer','waiting_authorization'].includes(prev.state)) change = 'resume';
-    }
+  const change = canReportChange && transition(confirmed?.state, value.state, fromConfirmed);
+  const row = sameView && !change ? prev : remember(id, value);
+  if (next) {
+    row.lastTurn = { ...next, id: value.turnId };
+    if (next.gen !== null) row.highGen = Math.max(highGen, next.gen);
+    if (next.start !== null) row.lastTimedTurn = row.lastTurn;
   }
+  if (!value.turn) row.confirmed = null;
+  else if (canReportChange || !confirmed) row.confirmed = { state: value.state, turn: value.turn };
+  else if (fromConfirmed === 'same') confirmed.turn = value.turn;
+  if (eventTime !== null) row.time = eventTime;
+  if (sameView && !change) return;
+  const packet = snapshot(id);
   if (change) Object.assign(packet, { kind: 'change', change });
   emit(packet);
   if (id === selected) view();
@@ -259,19 +321,13 @@ function localValue(raw) {
   const a = raw?.activity;
   if (!a || ['archived','deleted'].includes(raw.status) ||
       ['archived','deleted'].includes(a.recordStatus)) return unknown;
-  let turnId = Number.isSafeInteger(a.turnGeneration) && a.turnGeneration >= 0 ? String(a.turnGeneration) : null;
-  if (!turnId && Number.isFinite(a.startedAtMs)) {
-    const started = new Date(a.startedAtMs);
-    if (Number.isFinite(started.getTime())) turnId = started.toISOString();
-  }
-  if (!turnId) return unknown;
   const phase = a.phase;
   let state = { running: 'running', completed: 'completed', error: 'failed', cancelled: 'cancelled' }[phase];
   if (phase === 'running' && a.currentTurnActive === false) state = null;
   if (phase === 'needs-interaction') state = {
     ask_user_question: 'waiting_answer', permission: 'waiting_authorization'
   }[a.interactionKind];
-  return state ? { state, turnId } : unknown;
+  return localTurnValue(state, a.turnGeneration, a.startedAtMs);
 }
 
 function handleEvent(msg) {
@@ -368,12 +424,12 @@ const ready = (async () => {
   poller = new globalThis.HookPoller({
     call, getInterval: () => config.interval * 1000, getSelected: () => selected,
     getState: id => cache.get(id)?.state ?? 'unknown',
-    onSample(id, value) {
+    onSample(id, value, localTurn) {
       if (id.includes('::')) {
         observedRemote++;
         if (value.state !== 'unknown') lastRemoteSample = { state: value.state, at: Date.now() };
       }
-      apply(id, value);
+      apply(id, localTurn ? localTurnValue(value.state, localTurn.generation, localTurn.startedAtMs) : value);
     },
     onList(items, status, counts) {
       rows = items;
