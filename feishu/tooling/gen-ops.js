@@ -1,4 +1,4 @@
-// 由 .tooling/gen-feishu-ghost-ops.mts 生成（直通面 123 条），请勿手改。
+// 直通面 123 条：由飞书官方接口定义烘焙生成（生成器不在本仓库），请勿手改。
 gop('base.v2.appRole.list', 'bitable', 'GET', '/open-apis/base/v2/apps/:app_token/roles', 'Docs-Base-Advanced Permission-Role-List roles-Get all roles according to app_token', 'path{app_token*} params?{page_size?:num,page_token?}');
 gop('bitable.v1.appDashboard.list', 'bitable', 'GET', '/open-apis/bitable/v1/apps/:app_token/dashboards', 'Docs-Base-Dashboards-List dashboards-According to app_token, get all dashboards under app', 'path{app_token*} params?{page_size?:num,page_token?}');
 gop('bitable.v1.app.get', 'bitable', 'GET', '/open-apis/bitable/v1/apps/:app_token', 'Docs-Base-App-Get App Info-Get App information through app_token', 'path{app_token*}');

@@ -12,9 +12,10 @@
  *   元工具,66 个精品操作 + 100+ 只读直通接口按类目放在本文件的 OPS 表里——与老
  *   lizi_feishu MCP 的渐进式外形一致(recommended / more 两组),主 agent 零学习
  *   成本;改工具只更新意识、不发应用版本;
- * - 直通面(GEN_OPS)由 .tooling/gen-feishu-ghost-ops.mts 从 lizi-mcps vendored
- *   的官方定义烘焙(过滤策略同老 MCP:只读 GET + 协作域 + user token),调用
- *   形状固定 args = { path, params, data } 三段;
+ * - 直通面(GEN_OPS)的操作表在 tooling/gen-ops.js,由飞书官方接口定义(见
+ *   THIRD-PARTY-LICENSES.txt)烘焙后随仓库提交,生成器不在本仓库(过滤策略:
+ *   只读 GET + 协作域 + user token);scripts/assemble.mjs 把它拼进
+ *   dist/plugin.js,调用形状固定 args = { path, params, data } 三段;
  * - 本地文件语义全部走过户票据:上传本地文件 = ghost_call 顶层 dir(单文件过户,
  *   uploadDir.fileField)、上传聊天图片 = 顶层 attachments(总仓指纹 upload)、
  *   下载落盘 = 顶层 save_dir(as:'file');文档/消息里的图片经 as:'media' 落
@@ -751,7 +752,7 @@ function validateGeneratedArgs(args, constraints) {
   return null;
 }
 
-/** 直通操作注册(由 .tooling/gen-feishu-ghost-ops.mts 生成的表驱动)。 */
+/** 直通操作注册(tooling/gen-ops.js 里的生成表逐行调用)。 */
 function gop(name, cat, method, path, desc, spec, constraints) {
   OPS[name] = {
     cat: cat,
@@ -1197,7 +1198,7 @@ function mnAssign(target, extra) {
   return target;
 }
 
-// 智能纪要标题形如「智能纪要:06-18 | 小镇周会 2026年6月18日」;
+// 智能纪要标题形如「智能纪要:06-18 | 项目周会 2026年6月18日」;
 // 「MM-DD |」前缀时有时无,分隔符 | / ｜、冒号半角/全角都可能。
 var MN_TITLE_RE = /^智能纪要[:：]\s*(?:\d{1,2}-\d{1,2}\s*[|｜]\s*)?(.+?)\s*(\d{4})年(\d{1,2})月(\d{1,2})日\s*$/;
 
@@ -5486,7 +5487,7 @@ function imNormalizeContent(msgType, content) {
 op(
   'im_list_chats',
   'im',
-  '列出或搜索当前用户可见的飞书群组/对话。搜群优先传核心关键词(如「小镇工程师群」先搜「小镇工程师」或「工程师」——群名常带前缀/符号,核心词更易命中);结果太多再换窄词或加 exact_name:true 精确后过滤;群名含 - 会自动整串加引号。不带任何搜索参数时走列表模式,sort_type=ByActiveTimeDesc 可取「最近活跃会话」。',
+  '列出或搜索当前用户可见的飞书群组/对话。搜群优先传核心关键词(如「研发交流群」先搜「研发交流」或「研发」——群名常带前缀/符号,核心词更易命中);结果太多再换窄词或加 exact_name:true 精确后过滤;群名含 - 会自动整串加引号。不带任何搜索参数时走列表模式,sort_type=ByActiveTimeDesc 可取「最近活跃会话」。',
   'query?:string(群名核心关键词,≤64 字,传入即走服务端群搜索), search_types?:string[](private/external/public_joined/public_not_joined), chat_modes?:string[](group=普通群/topic=话题群), member_ids?:string[](成员 open_id,≤50), is_manager?:bool(只看我管理的群), disable_search_by_user?:bool(禁按成员名搜), sort?:create_time|update_time|member_count(搜索排序,固定倒序), exact_name?:bool(按完整群名精确后过滤), sort_type?:ByCreateTimeAsc|ByActiveTimeDesc(仅列表模式), page_size?:int(默认 20,搜索模式 1-100), page_token?:string',
   async function (a, c) {
     var pageSize = Number(a.page_size) >= 1 ? Math.floor(Number(a.page_size)) : 20;
@@ -6896,7 +6897,7 @@ wop(
 /* ═══ 直通操作(烘焙自 lark-openapi-mcp vendored 定义) ═══════════════ */
 
 
-// 由 .tooling/gen-feishu-ghost-ops.mts 生成（直通面 123 条），请勿手改。
+// 直通面 123 条：由飞书官方接口定义烘焙生成（生成器不在本仓库），请勿手改。
 gop('base.v2.appRole.list', 'bitable', 'GET', '/open-apis/base/v2/apps/:app_token/roles', 'Docs-Base-Advanced Permission-Role-List roles-Get all roles according to app_token', 'path{app_token*} params?{page_size?:num,page_token?}');
 gop('bitable.v1.appDashboard.list', 'bitable', 'GET', '/open-apis/bitable/v1/apps/:app_token/dashboards', 'Docs-Base-Dashboards-List dashboards-According to app_token, get all dashboards under app', 'path{app_token*} params?{page_size?:num,page_token?}');
 gop('bitable.v1.app.get', 'bitable', 'GET', '/open-apis/bitable/v1/apps/:app_token', 'Docs-Base-App-Get App Info-Get App information through app_token', 'path{app_token*}');
@@ -7219,7 +7220,7 @@ var RULE_READ = [
   '3. **每个 section 的条目数必须和 📊 总览里的数字一一对应**;任一对不上',
   '   就是 bug,**重新写**',
   '',
-  '为什么这么严:策划同学要根据这些链接继续查文档子内容,**漏一条就等于',
+  '为什么这么严:用户要根据这些链接继续查文档子内容,**漏一条就等于',
   '让他们查文档查不全**——这是上游用户报的 issue 原始 bug,不可重蹈。',
   '',
   '#### 首选执行步骤',
@@ -7307,7 +7308,7 @@ var RULE_READ = [
   '',
   '> @ou_abc123 负责跟进 → @张三(ou_abc123) 负责跟进',
   '',
-  '**为什么要保留 open_id**:用户(通常是策划)看到回复后,可能想直接联系',
+  '**为什么要保留 open_id**:用户看到回复后,可能想直接联系',
   '那个人——保留 open_id 让用户能一键复制去搜人 / 联系,不用',
   '再回头去通讯录查一遍。**只给姓名不给 id = 又得查一次**。',
   '',
@@ -8440,7 +8441,7 @@ var CR_FREEBUSY_MAX_ROOMS = 50;
 var CR_FREEBUSY_CONCURRENCY = 5;
 var CR_WINDOW_MAX_SECONDS = 90 * 24 * 3600;
 var CR_ROOM_ID = /^omm_\S+$/;
-var CR_AMBIGUOUS_NAMES_NOTE = '有同名会议室,名称里看不出楼栋/楼层;先问用户是哪栋楼,再用「楼栋 编号」(如「A3 202」)重新搜,不要自行挑一间';
+var CR_AMBIGUOUS_NAMES_NOTE = '有同名会议室,名称里看不出楼栋/楼层;先问用户是哪栋楼,再用「楼栋 编号」(如「1号楼 301」)重新搜,不要自行挑一间';
 var CR_SEARCH_NEXT_NOTE = '搜索尚未读完。请保留原查询条件，传入返回的 page_token 和 matched_by 续查。';
 var CR_STATUS_TEXT = {
   accept: '预订成功',
@@ -8525,7 +8526,7 @@ async function crSearchPage(keyword, a, pageToken, callId) {
 }
 
 /**
- * 按关键词搜会议室。精确关键词无结果且含多段(如「A3 202」实际名为「A3 2F-202」)时,
+ * 按关键词搜会议室。精确关键词无结果且含多段(如「1号楼 301」实际名为「1号楼 3F-301」)时,
  * 用最长片段搜索,只保留名称同时包含全部片段的会议室。
  * page_token 和 matched_by 一起标识续页,避免把片段搜索的标记交给精确搜索。
  */
@@ -8756,7 +8757,7 @@ function crRoomAttendees(ids, approvalReason) {
 op(
   'calendar_room_search',
   'calendar',
-  '按名字搜索飞书会议室,拿到 room_id(omm_)、容量、设施和是否启用——查忙闲、给日程订会议室前的第一步。keyword 可以是会议室名、编号或楼层/楼栋等层级名(默认连层级名一起搜,如「A3」可列出 A3 下的会议室)。精确关键词无结果且含多段时自动按片段兜底。',
+  '按名字搜索飞书会议室,拿到 room_id(omm_)、容量、设施和是否启用——查忙闲、给日程订会议室前的第一步。keyword 可以是会议室名、编号或楼层/楼栋等层级名(默认连层级名一起搜,如「1号楼」可列出 1号楼 下的会议室)。精确关键词无结果且含多段时自动按片段兜底。',
   'keyword*:string, room_level_id?:string(omb_ 层级 ID,限定在该层级下搜), search_level_name?:bool(默认 true,同时匹配层级名), page_size?:int(1-100,默认 20), page_token?:string, matched_by?:keyword|token_fallback(续页时沿用上次返回值)',
   async function (a, c) {
     if (!a.keyword || !String(a.keyword).trim()) return { err: '需要 keyword(会议室名称、编号或楼栋/楼层名)' };
@@ -8886,7 +8887,7 @@ RULES['calendar-room'] = [
   '### 会议室查询与预订',
   '',
   '- 流程:calendar_room_search 按名字拿 room_id → calendar_room_freebusy 查目标时段忙闲 → 用户确认后 calendar_attendees_add 传 room_ids 加到已有日程(新日程用 calendar_create_event 的 room_ids)→ 以工具回读的 booking_state 汇报。',
-  '- 用户说的名字和飞书里的不一定一致(如「A3 202」实际是「A3 2F-202」);搜到多间相近的会议室时把候选列给用户选,不要自行挑一间去订。会议室名可能只是编号(如「202」)、不含楼栋:按楼栋名搜到的结果可以用用户说的楼栋称呼;ambiguous_names=true 时先问清楼栋再搜。',
+  '- 用户说的名字和飞书里的不一定一致(如「1号楼 301」实际是「1号楼 3F-301」);搜到多间相近的会议室时把候选列给用户选,不要自行挑一间去订。会议室名可能只是编号(如「202」)、不含楼栋:按楼栋名搜到的结果可以用用户说的楼栋称呼;ambiguous_names=true 时先问清楼栋再搜。',
   '- 忙闲 status=unknown 的会议室不能说成空闲;只说「查询失败」。',
   '- 搜索或按关键词查忙闲时,只要 has_more=true 就还有下一页,即使本页为空。原条件、page_token 和 matched_by 一起续查。确认只有一个匹配项前先读完各页,用 room_id 区分同名会议室。',
   '- 订会议室会占用公共资源,也会更新日程(need_notification 默认 true 会通知参与人):执行前按 mutation-confirm 确认日程、会议室、时段和是否通知参与人。用户只问有没有空时只查不订。',

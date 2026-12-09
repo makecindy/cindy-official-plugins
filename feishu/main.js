@@ -10,9 +10,10 @@
  *   元工具,66 个精品操作 + 100+ 只读直通接口按类目放在本文件的 OPS 表里——与老
  *   lizi_feishu MCP 的渐进式外形一致(recommended / more 两组),主 agent 零学习
  *   成本;改工具只更新意识、不发应用版本;
- * - 直通面(GEN_OPS)由 .tooling/gen-feishu-ghost-ops.mts 从 lizi-mcps vendored
- *   的官方定义烘焙(过滤策略同老 MCP:只读 GET + 协作域 + user token),调用
- *   形状固定 args = { path, params, data } 三段;
+ * - 直通面(GEN_OPS)的操作表在 tooling/gen-ops.js,由飞书官方接口定义(见
+ *   THIRD-PARTY-LICENSES.txt)烘焙后随仓库提交,生成器不在本仓库(过滤策略:
+ *   只读 GET + 协作域 + user token);scripts/assemble.mjs 把它拼进
+ *   dist/plugin.js,调用形状固定 args = { path, params, data } 三段;
  * - 本地文件语义全部走过户票据:上传本地文件 = ghost_call 顶层 dir(单文件过户,
  *   uploadDir.fileField)、上传聊天图片 = 顶层 attachments(总仓指纹 upload)、
  *   下载落盘 = 顶层 save_dir(as:'file');文档/消息里的图片经 as:'media' 落
@@ -749,7 +750,7 @@ function validateGeneratedArgs(args, constraints) {
   return null;
 }
 
-/** 直通操作注册(由 .tooling/gen-feishu-ghost-ops.mts 生成的表驱动)。 */
+/** 直通操作注册(tooling/gen-ops.js 里的生成表逐行调用)。 */
 function gop(name, cat, method, path, desc, spec, constraints) {
   OPS[name] = {
     cat: cat,
@@ -1195,7 +1196,7 @@ function mnAssign(target, extra) {
   return target;
 }
 
-// 智能纪要标题形如「智能纪要:06-18 | 小镇周会 2026年6月18日」;
+// 智能纪要标题形如「智能纪要:06-18 | 项目周会 2026年6月18日」;
 // 「MM-DD |」前缀时有时无,分隔符 | / ｜、冒号半角/全角都可能。
 var MN_TITLE_RE = /^智能纪要[:：]\s*(?:\d{1,2}-\d{1,2}\s*[|｜]\s*)?(.+?)\s*(\d{4})年(\d{1,2})月(\d{1,2})日\s*$/;
 
@@ -5484,7 +5485,7 @@ function imNormalizeContent(msgType, content) {
 op(
   'im_list_chats',
   'im',
-  '列出或搜索当前用户可见的飞书群组/对话。搜群优先传核心关键词(如「小镇工程师群」先搜「小镇工程师」或「工程师」——群名常带前缀/符号,核心词更易命中);结果太多再换窄词或加 exact_name:true 精确后过滤;群名含 - 会自动整串加引号。不带任何搜索参数时走列表模式,sort_type=ByActiveTimeDesc 可取「最近活跃会话」。',
+  '列出或搜索当前用户可见的飞书群组/对话。搜群优先传核心关键词(如「研发交流群」先搜「研发交流」或「研发」——群名常带前缀/符号,核心词更易命中);结果太多再换窄词或加 exact_name:true 精确后过滤;群名含 - 会自动整串加引号。不带任何搜索参数时走列表模式,sort_type=ByActiveTimeDesc 可取「最近活跃会话」。',
   'query?:string(群名核心关键词,≤64 字,传入即走服务端群搜索), search_types?:string[](private/external/public_joined/public_not_joined), chat_modes?:string[](group=普通群/topic=话题群), member_ids?:string[](成员 open_id,≤50), is_manager?:bool(只看我管理的群), disable_search_by_user?:bool(禁按成员名搜), sort?:create_time|update_time|member_count(搜索排序,固定倒序), exact_name?:bool(按完整群名精确后过滤), sort_type?:ByCreateTimeAsc|ByActiveTimeDesc(仅列表模式), page_size?:int(默认 20,搜索模式 1-100), page_token?:string',
   async function (a, c) {
     var pageSize = Number(a.page_size) >= 1 ? Math.floor(Number(a.page_size)) : 20;
@@ -7092,7 +7093,7 @@ var RULE_READ = [
   '3. **每个 section 的条目数必须和 📊 总览里的数字一一对应**;任一对不上',
   '   就是 bug,**重新写**',
   '',
-  '为什么这么严:策划同学要根据这些链接继续查文档子内容,**漏一条就等于',
+  '为什么这么严:用户要根据这些链接继续查文档子内容,**漏一条就等于',
   '让他们查文档查不全**——这是上游用户报的 issue 原始 bug,不可重蹈。',
   '',
   '#### 首选执行步骤',
@@ -7180,7 +7181,7 @@ var RULE_READ = [
   '',
   '> @ou_abc123 负责跟进 → @张三(ou_abc123) 负责跟进',
   '',
-  '**为什么要保留 open_id**:用户(通常是策划)看到回复后,可能想直接联系',
+  '**为什么要保留 open_id**:用户看到回复后,可能想直接联系',
   '那个人——保留 open_id 让用户能一键复制去搜人 / 联系,不用',
   '再回头去通讯录查一遍。**只给姓名不给 id = 又得查一次**。',
   '',

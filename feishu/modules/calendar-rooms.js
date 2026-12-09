@@ -13,7 +13,7 @@ var CR_FREEBUSY_MAX_ROOMS = 50;
 var CR_FREEBUSY_CONCURRENCY = 5;
 var CR_WINDOW_MAX_SECONDS = 90 * 24 * 3600;
 var CR_ROOM_ID = /^omm_\S+$/;
-var CR_AMBIGUOUS_NAMES_NOTE = '有同名会议室,名称里看不出楼栋/楼层;先问用户是哪栋楼,再用「楼栋 编号」(如「A3 202」)重新搜,不要自行挑一间';
+var CR_AMBIGUOUS_NAMES_NOTE = '有同名会议室,名称里看不出楼栋/楼层;先问用户是哪栋楼,再用「楼栋 编号」(如「1号楼 301」)重新搜,不要自行挑一间';
 var CR_SEARCH_NEXT_NOTE = '搜索尚未读完。请保留原查询条件，传入返回的 page_token 和 matched_by 续查。';
 var CR_STATUS_TEXT = {
   accept: '预订成功',
@@ -98,7 +98,7 @@ async function crSearchPage(keyword, a, pageToken, callId) {
 }
 
 /**
- * 按关键词搜会议室。精确关键词无结果且含多段(如「A3 202」实际名为「A3 2F-202」)时,
+ * 按关键词搜会议室。精确关键词无结果且含多段(如「1号楼 301」实际名为「1号楼 3F-301」)时,
  * 用最长片段搜索,只保留名称同时包含全部片段的会议室。
  * page_token 和 matched_by 一起标识续页,避免把片段搜索的标记交给精确搜索。
  */
@@ -329,7 +329,7 @@ function crRoomAttendees(ids, approvalReason) {
 op(
   'calendar_room_search',
   'calendar',
-  '按名字搜索飞书会议室,拿到 room_id(omm_)、容量、设施和是否启用——查忙闲、给日程订会议室前的第一步。keyword 可以是会议室名、编号或楼层/楼栋等层级名(默认连层级名一起搜,如「A3」可列出 A3 下的会议室)。精确关键词无结果且含多段时自动按片段兜底。',
+  '按名字搜索飞书会议室,拿到 room_id(omm_)、容量、设施和是否启用——查忙闲、给日程订会议室前的第一步。keyword 可以是会议室名、编号或楼层/楼栋等层级名(默认连层级名一起搜,如「1号楼」可列出 1号楼 下的会议室)。精确关键词无结果且含多段时自动按片段兜底。',
   'keyword*:string, room_level_id?:string(omb_ 层级 ID,限定在该层级下搜), search_level_name?:bool(默认 true,同时匹配层级名), page_size?:int(1-100,默认 20), page_token?:string, matched_by?:keyword|token_fallback(续页时沿用上次返回值)',
   async function (a, c) {
     if (!a.keyword || !String(a.keyword).trim()) return { err: '需要 keyword(会议室名称、编号或楼栋/楼层名)' };
@@ -459,7 +459,7 @@ RULES['calendar-room'] = [
   '### 会议室查询与预订',
   '',
   '- 流程:calendar_room_search 按名字拿 room_id → calendar_room_freebusy 查目标时段忙闲 → 用户确认后 calendar_attendees_add 传 room_ids 加到已有日程(新日程用 calendar_create_event 的 room_ids)→ 以工具回读的 booking_state 汇报。',
-  '- 用户说的名字和飞书里的不一定一致(如「A3 202」实际是「A3 2F-202」);搜到多间相近的会议室时把候选列给用户选,不要自行挑一间去订。会议室名可能只是编号(如「202」)、不含楼栋:按楼栋名搜到的结果可以用用户说的楼栋称呼;ambiguous_names=true 时先问清楼栋再搜。',
+  '- 用户说的名字和飞书里的不一定一致(如「1号楼 301」实际是「1号楼 3F-301」);搜到多间相近的会议室时把候选列给用户选,不要自行挑一间去订。会议室名可能只是编号(如「202」)、不含楼栋:按楼栋名搜到的结果可以用用户说的楼栋称呼;ambiguous_names=true 时先问清楼栋再搜。',
   '- 忙闲 status=unknown 的会议室不能说成空闲;只说「查询失败」。',
   '- 搜索或按关键词查忙闲时,只要 has_more=true 就还有下一页,即使本页为空。原条件、page_token 和 matched_by 一起续查。确认只有一个匹配项前先读完各页,用 room_id 区分同名会议室。',
   '- 订会议室会占用公共资源,也会更新日程(need_notification 默认 true 会通知参与人):执行前按 mutation-confirm 确认日程、会议室、时段和是否通知参与人。用户只问有没有空时只查不订。',
