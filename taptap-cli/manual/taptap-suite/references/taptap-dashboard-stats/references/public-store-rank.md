@@ -32,14 +32,14 @@
 
 下面的名称和 ID 均为占位符。同端多榜可重复传 `--board`。双端共有的榜直接传标识；限定某端时传 `android:<key>` 或 `ios:<key>`。以下依次为按名称开始、选定厂商后继续、固定日报四项，以及安卓热门和独家加 iOS 热门三项。
 
-```bash
-taptap-cli rank list-boards --app "<gameName>"
-taptap-cli rank list-boards --app "<gameName>" --dev-id <developerId>
-taptap-cli rank app --app-id <appId> --os android --os ios --board hot --board management
-taptap-cli rank app --app-id <appId> --os android --os ios --board hot --board android:exclusive
+```text
+call_tool(name:"rank list-boards", args:{app:"<gameName>"})
+call_tool(name:"rank list-boards", args:{app:"<gameName>", developer_id:"<developerId>"})
+call_tool(name:"rank app", args:{app_id:["<appId>"], os:["android","ios"], board:["hot","management"]})
+call_tool(name:"rank app", args:{app_id:["<appId>"], os:["android","ios"], board:["hot","android:exclusive"]})
 ```
 
-多款游戏可重复传 `--app-id`，单批最多 20 个。每个账号对每个排名接口每秒最多 2 次、每分钟最多 20 次，批量计一次。收到 429 时按 `Retry-After` 等待。
+插件会把 `app_id` / `os` / `board` 的数组展开成重复 flag;多款游戏可传 `app_id:["<id1>","<id2>"]`,单批最多 20 个。每个账号对每个排名接口每秒最多 2 次、每分钟最多 20 次,批量计一次。收到 429 时按 `Retry-After` 等待。
 
 向用户直接给出每个游戏、平台和榜单的结果。单款游戏的标题可以写游戏名和共用的榜名，表格只列「平台、结果」；多榜时补上「榜单」列。把名次、榜外范围或无法给出名次的原因写在同一个结果里，省去单独的状态列。用户明确索要原始响应或调试信息时可展示接口状态码。记录 `observed_at` 作为实际采集时间，榜源提供更新时间时另有 `snapshot_time`。
 

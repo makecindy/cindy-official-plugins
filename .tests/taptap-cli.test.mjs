@@ -30,12 +30,14 @@ const FIXTURE_TREE = {
     ['app', 'app API operations'],
     ['asset-library', 'asset-library API operations'],
     ['dashboard-stats', 'dashboard-stats API operations'],
+    ['development', 'Development assistance'],
+    ['rank', 'Query public store rankings'],
     ['stats:get', 'Query dashboard stats metrics'],
     ['materials', 'Inspect local game materials'],
     ['task', 'List, inspect, resume, or cancel long-running upload tasks'],
     ['auth', 'Manage TapTap CLI login credentials'],
     ['help', 'Help about any command'],
-    ['profile', 'Manage TapTap server profiles'],
+    ['profile', 'Manage TapTap account profiles'],
     ['skills', 'List and read the manuals embedded in the CLI'],
     ['feedback', 'Report a CLI problem to the team'],
     ['overview', 'Summarize login, visible developers, and visible games'],
@@ -83,6 +85,18 @@ const FIXTURE_TREE = {
     ['get-dashboard-stats', 'Query dashboard stats metrics'],
     ['get-dashboard-position-options', 'List the positions a metric accepts'],
   ],
+  development: [
+    ['docs', 'Read development references'],
+    ['template', 'Render a client template'],
+    ['optimize', 'Plan a performance investigation'],
+    ['integrate', 'Plan a capability integration'],
+    ['troubleshoot', 'Diagnose a development problem'],
+    ['build', 'Inspect project build artifacts'],
+  ],
+  rank: [
+    ['list-boards', 'List public store boards'],
+    ['app', 'Query public store rankings'],
+  ],
   materials: [['+inspect', 'Inspect a local directory or archive']],
   skills: [
     ['list', 'List the embedded manuals'],
@@ -117,6 +131,14 @@ const FIXTURE_RISK = {
   'materials +inspect': 'read',
   'task +list': 'read',
   'task +resume': 'write',
+  'development docs': 'read',
+  'development template': 'read',
+  'development optimize': 'read',
+  'development integrate': 'read',
+  'development troubleshoot': 'read',
+  'development build': 'read',
+  'rank list-boards': 'read',
+  'rank app': 'read',
   auth: 'write',
   'auth status': 'read',
   overview: 'read',
@@ -728,6 +750,43 @@ test('task resume continues an authorized upload but stays closed in a read-only
   assert.equal(readOnly.result.errorCode, 'SESSION_READ_ONLY');
 });
 
+test('repeatable rank flags expand from arrays instead of JSON strings', async () => {
+  // `rank app` accepts repeatable --app-id / --os / --board. The plugin must
+  // emit one flag per array item; a JSON string or comma-joined value is not a
+  // batch query and would silently query the wrong target.
+  const [reply] = await callWorker([
+    callTool('rank app', {
+      cli_path: fakeCli,
+      args: {
+        app_id: ['101', '202'],
+        os: ['android', 'ios'],
+        board: ['hot', 'management'],
+      },
+    }),
+  ]);
+  assert.equal(reply.result.ok, true);
+  assert.deepEqual(reply.result.data.envelope.data.echo, [
+    'rank', 'app',
+    '--app-id', '101', '--app-id', '202',
+    '--os', 'android', '--os', 'ios',
+    '--board', 'hot', '--board', 'management',
+  ]);
+});
+
+test('development topic names do not require a local workdir', async () => {
+  // These operands are names (topic, template, problem, capability), not local
+  // files. `development build` and `troubleshoot debug-feedback` still need the
+  // workspace and keep the ordinary workdir check.
+  const [docs, template] = await callWorker([
+    callTool('development docs', { cli_path: fakeCli, args: { _positional: ['multiplayer'] } }),
+    callTool('development template', { cli_path: fakeCli, args: { _positional: ['multiplayer-manager'] } }),
+  ]);
+  assert.equal(docs.result.ok, true);
+  assert.deepEqual(docs.result.data.envelope.data.echo, ['development', 'docs', 'multiplayer']);
+  assert.equal(template.result.ok, true);
+  assert.deepEqual(template.result.data.envelope.data.echo, ['development', 'template', 'multiplayer-manager']);
+});
+
 test('the orchestrated login is documented as an exception to the write gate', () => {
   // The two login heads are declared `write` (a read-only session refuses
   // them) but they are the login flow itself, so they do not go through the
@@ -891,6 +950,7 @@ test('forum data statistics route through the data manual, not the post manual',
   const manualRoot = path.join(root, 'taptap-cli', 'manual');
   const read = (relative) => fs.readFileSync(path.join(manualRoot, relative), 'utf8');
   const dashboard = read('taptap-suite/references/taptap-dashboard-stats/MANUAL.md');
+  const rankRef = read('taptap-suite/references/taptap-dashboard-stats/references/public-store-rank.md');
   const cheatsheet = read(
     'taptap-suite/references/taptap-dashboard-stats/references/forum-stats-cheatsheet.md',
   );
@@ -2314,6 +2374,7 @@ test('the 2026.12.7 sync adds store ranks, game services and development guides'
   const suite = read('taptap-suite/MANUAL.md');
   const routing = read('taptap-suite/references/business-routing.md');
   const dashboard = read('taptap-suite/references/taptap-dashboard-stats/MANUAL.md');
+  const rankRef = read('taptap-suite/references/taptap-dashboard-stats/references/public-store-rank.md');
   const community = read('taptap-suite/references/taptap-community-management/MANUAL.md');
   const identity = read('taptap-suite/references/taptap-identity/MANUAL.md');
   const packages = read('taptap-suite/references/taptap-package-management/MANUAL.md');
@@ -2340,6 +2401,7 @@ test('the 2026.12.7 sync adds store ranks, game services and development guides'
   assert.match(dashboard, /rank list-boards/);
   assert.match(dashboard, /rank app/);
   assert.match(dashboard, /public-store-rank\.md/);
+  assert.match(rankRef, /app_id:\[/, 'batch rank examples use repeatable arrays');
   assert.match(dashboard, /instant-game-overviews\.md/);
   assert.match(routing, /商店公开榜单 ≠ 后台排行指标 ≠ 游戏内排行榜配置/);
 

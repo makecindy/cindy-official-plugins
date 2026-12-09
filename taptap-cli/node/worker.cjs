@@ -972,6 +972,11 @@ const SCOPE_FLAG = {
   app_id: 'app-id',
 };
 
+// Flags the CLI declares as repeatable. An array value becomes one flag per
+// item (for example `--os android --os ios`), not a JSON string or a joined
+// comma list. Keep this list to flags whose CLI contract is repeatable.
+const REPEATABLE_FLAGS = new Set(['app-id', 'board', 'os']);
+
 // The two heads the worker orchestrates itself (see login orchestration below),
 // so their risk is not discoverable from any `--help` output.
 const ORCHESTRATED_RISKS = new Map([
@@ -1005,6 +1010,17 @@ const IDENTIFIER_OPERAND_HEADS = new Set([
   // missing workdir would make the one command a blocked user needs the
   // hardest one to run.
   'auth', 'event', 'feedback', 'help', 'profile', 'schema', 'skills', 'task',
+]);
+
+// Development subcommands whose operand is a topic, capability, problem or
+// template name, not a local path. `build` and `troubleshoot debug-feedback`
+// still read the workspace, so they intentionally do not inherit this list.
+const NAME_OPERAND_PATHS = new Set([
+  'development docs',
+  'development integrate',
+  'development optimize',
+  'development template',
+  'development troubleshoot',
 ]);
 
 // The command a call actually names. Container commands (`materials`, `task`,
@@ -1082,6 +1098,12 @@ function buildArgv(tokens, args) {
       const flag = '--' + SCOPE_FLAG[key];
       if (seenFlags.has(flag)) return { error: '重复参数 ' + key + ',与 scope 字段冲突;请只传一个。' };
       seenFlags.add(flag);
+      if (Array.isArray(value) && flag === '--app-id') {
+        for (const item of value) {
+          if (item !== undefined && item !== null) argv.push(flag, String(item));
+        }
+        continue;
+      }
       argv.push(flag, String(value));
       continue;
     }
@@ -1097,6 +1119,15 @@ function buildArgv(tokens, args) {
     const flag = '--' + flagName;
     if (seenFlags.has(flag)) return { error: '重复 flag ' + flag + ';请只传一个。' };
     seenFlags.add(flag);
+    if (Array.isArray(value) && REPEATABLE_FLAGS.has(flagName)) {
+      for (const item of value) {
+        if (item === true) argv.push(flag);
+        else if (item !== false && item !== undefined && item !== null) {
+          argv.push(flag, typeof item === 'object' ? JSON.stringify(item) : String(item));
+        }
+      }
+      continue;
+    }
     if (value === true) argv.push(flag);
     else if (value !== false) argv.push(flag, typeof value === 'object' ? JSON.stringify(value) : String(value));
   }
@@ -1305,7 +1336,10 @@ async function callTool(params) {
   // and it has to be usable — a directory that was deleted or unmounted since
   // the session started is no root at all.
   const workdirUsable = Boolean(runOpts.cwd) && fs.existsSync(runOpts.cwd);
-  const noFileOperands = referenceOnly || IDENTIFIER_OPERAND_HEADS.has(tokens[0]);
+  const operandPath = riskTokens.length > 1 ? riskTokens : tokens;
+  const noFileOperands = referenceOnly
+    || IDENTIFIER_OPERAND_HEADS.has(operandPath[0])
+    || NAME_OPERAND_PATHS.has(operandPath.slice(0, 2).join(' '));
   if (!helpOnly && !noFileOperands && needsLocalFiles(args) && !workdirUsable) {
     return {
       ok: false,
