@@ -1353,10 +1353,11 @@ async function callTool(params) {
   const workdirUsable = Boolean(runOpts.cwd) && fs.existsSync(runOpts.cwd);
   const operandPath = riskTokens.length > 1 ? riskTokens : tokens;
   const nameOperandPath = NAME_OPERAND_PATHS.has(operandPath.slice(0, 2).join(' '));
+  const forcedWorkdir = WORKDIR_REQUIRED_PATHS.has(pathKey);
   const noFileOperands = referenceOnly
     || IDENTIFIER_OPERAND_HEADS.has(operandPath[0])
-    || (nameOperandPath && !hasLocalFileFlags(args));
-  const workdirRequired = needsLocalFiles(args) || WORKDIR_REQUIRED_PATHS.has(pathKey);
+    || (nameOperandPath && !hasLocalFileFlags(args) && !forcedWorkdir);
+  const workdirRequired = needsLocalFiles(args) || forcedWorkdir;
   if (!helpOnly && !noFileOperands && workdirRequired && !workdirUsable) {
     return {
       ok: false,

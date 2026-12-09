@@ -93,6 +93,9 @@ const FIXTURE_TREE = {
     ['troubleshoot', 'Diagnose a development problem'],
     ['build', 'Inspect project build artifacts'],
   ],
+  'development troubleshoot': [
+    ['debug-feedback', 'Browse or claim debug feedback'],
+  ],
   rank: [
     ['list-boards', 'List public store boards'],
     ['app', 'Query public store rankings'],
@@ -137,6 +140,7 @@ const FIXTURE_RISK = {
   'development integrate': 'read',
   'development troubleshoot': 'read',
   'development build': 'read',
+  'development troubleshoot debug-feedback': 'write',
   'rank list-boards': 'read',
   'rank app': 'read',
   auth: 'write',
@@ -790,15 +794,17 @@ test('development topic names do not require a local workdir', async () => {
 test('development template output and project reads still require a workdir', async () => {
   // `--out` writes a file, and build/debug-feedback read or write the current
   // project. They must not inherit the topic-name exemption.
-  const [templateOut, build] = await callWorker([
+  const [templateOut, build, debugFeedback] = await callWorker([
     callTool('development template', {
       cli_path: fakeCli,
       args: { _positional: ['multiplayer-manager'], out: 'manager.js' },
     }),
     callTool('development build', { cli_path: fakeCli, args: {} }),
+    callTool('development troubleshoot debug-feedback', { cli_path: fakeCli, args: {} }),
   ]);
   assert.equal(templateOut.result.errorCode, 'WORKDIR_REQUIRED');
   assert.equal(build.result.errorCode, 'WORKDIR_REQUIRED');
+  assert.equal(debugFeedback.result.errorCode, 'WORKDIR_REQUIRED');
 });
 
 test('the orchestrated login is documented as an exception to the write gate', () => {
