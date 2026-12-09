@@ -137,6 +137,13 @@ failing checks or threads starts again at 15 minutes. `afterMinutes` may only br
 the step. Use `human` only when a person must act on this PR itself (a decision, approval or
 permission); a CI failure caused by shared tooling is `baseline`, not `human`.
 
+For a local worktree handoff, set `"worktree": true` on the `human` plan and choose a finite
+`afterMinutes` (default to 60 for the first recheck, then 1440 if the same blocker persists).
+This deadline remains active even if the PR becomes ready under the silent preference, and an
+authorized auto-merge defers while the worktree wait remains on that head. Cleaning up a local
+checkout does not generate a GitHub event. Notify on entry even when the wait has no
+GitHub-side targets and the receipt has no `notice`. Leave approval-only and merge-only waits unmarked.
+
 Durations are 5–1440 minutes. `null` means relevant events only for `human` and the program's
 backoff for `baseline`/`retry`; `checks` needs a number. Setting a failure, thread, merge conflict, or behind-base requirement aside for a
 human is a verdict that can go stale, so it is reviewed daily: confirm the reason still holds (the

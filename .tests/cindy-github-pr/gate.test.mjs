@@ -2502,6 +2502,36 @@ test('replay: a plain approval wait stays events-only and silent; a shorter revi
   assert.equal(timed.notice, 'entered');
 });
 
+test('replay: a local worktree wait survives silent approval and wakes without a GitHub change', () => {
+  const blocked = snap({
+    verdict: 'BLOCKED_HUMAN', blockers: ['approval_required'], reviewDecision: 'REVIEW_REQUIRED',
+    comments: [comment('top-level-feedback', 'reviewer', iso(T0 - MIN))],
+  });
+  const plan = waitPlan(blocked, {
+    reason: 'Recheck the local worktree before applying the top-level feedback.',
+    afterMinutes: 60, checks: [], threads: [], worktree: true,
+  });
+  const facts = waitFacts(blocked);
+  assert.throws(() => makeWait({ ...plan, afterMinutes: null }, facts, T0), /worktree.*timed human wait/);
+  assert.throws(() => makeWait({ ...plan, kind: 'retry' }, facts, T0), /worktree.*timed human wait/);
+  const wait = makeWait(plan, facts, T0);
+  assert.equal(wait.until, T0 + 60 * MIN);
+
+  const ready = snap({ comments: blocked.comments });
+  const approval = decide({ snap: ready, previous: { watch: seenWatch(blocked), wait }, now: T0 + MIN, readyAction: 'silent' });
+  assert.equal(approval.reason, 'ready-silent');
+  assert.deepEqual(approval.nextWait, wait);
+
+  for (const snapshot of [blocked, ready]) {
+    const previous = { watch: seenWatch(snapshot), wait: { ...wait, reviewDecision: snapshot.reviewDecision } };
+    const early = decide({ snap: snapshot, previous, now: T0 + 59 * MIN, readyAction: 'silent' });
+    assert.equal(early.reason, 'waiting');
+    const due = decide({ snap: snapshot, previous, now: T0 + 60 * MIN, readyAction: 'silent' });
+    assert.equal(due.reason, 'wait-expired');
+    assert.match(due.detail, /Recheck the local worktree/);
+  }
+});
+
 test('replay: baseline CI failure batches main updates until the paced time, then runs once', async (t) => {
   const fx = createFixture(t);
   const s = snap({ checks: [check('build', 'failed')], baseCommitOid: 'base-0', verdict: 'NEEDS_WORK', blockers: ['ci_failing'] });

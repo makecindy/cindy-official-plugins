@@ -199,9 +199,9 @@ const HUMAN_BLOCKERS = new Set(['required_checks_unavailable', 'ci_failing', 'un
 
 /** Validate before ack or any state write. Missing/ambiguous targets fail rather than widening scope. */
 export function makeWait(input, facts, now, prior = null) {
-  const schemaHint = 'allowed keys: kind ("human"|"baseline"|"checks"|"retry"), headSha, reason, afterMinutes (5..1440 or null), checks ([{name, workflowName?}]), threads ([threadId])';
+  const schemaHint = 'allowed keys: kind ("human"|"baseline"|"checks"|"retry"), headSha, reason, afterMinutes (5..1440 or null), checks ([{name, workflowName?}]), threads ([threadId]), worktree (true for a timed human wait)';
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error(`--wait expects a JSON object (${schemaHint})`);
-  const fields = new Set(['kind', 'headSha', 'reason', 'afterMinutes', 'checks', 'threads']);
+  const fields = new Set(['kind', 'headSha', 'reason', 'afterMinutes', 'checks', 'threads', 'worktree']);
   for (const key of Object.keys(input)) if (!fields.has(key)) throw new Error(`unknown wait field: ${key} (${schemaHint})`);
   if (!KINDS.has(input.kind)) throw new Error(`wait kind must be human, baseline, checks or retry (${schemaHint})`);
   if (!facts?.complete || !facts.headSha) throw new Error('wait needs a complete gate observation; run the gate and read --last-result first');
@@ -211,6 +211,9 @@ export function makeWait(input, facts, now, prior = null) {
   if (!(minutes === null && (input.kind === 'human' || BACKOFF_KINDS.has(input.kind)))
     && !(typeof minutes === 'number' && Number.isFinite(minutes) && minutes >= 5 && minutes <= 1440)) {
     throw new Error('afterMinutes must be 5–1440; null means events only for a human wait and the program pace for baseline/retry');
+  }
+  if (input.worktree !== undefined && (input.worktree !== true || input.kind !== 'human' || minutes === null)) {
+    throw new Error('worktree: true requires a timed human wait');
   }
   if (!Array.isArray(input.checks) || !Array.isArray(input.threads)) throw new Error('wait checks and threads must be arrays (use [] when empty)');
   const checks = input.checks.map((target) => {
@@ -261,6 +264,7 @@ export function makeWait(input, facts, now, prior = null) {
     kind: input.kind, headSha: facts.headSha, reason: input.reason.trim(),
     createdAt: now, until: minutes === null ? null : now + minutes * 60_000,
     checks, threads, reviewDecision: facts.reviewDecision, blockers: facts.blockers,
+    ...(input.worktree === true ? { worktree: true } : {}),
     // Every thread as first seen, so a resolved one that is reopened later still wakes the loop.
     threadStates: facts.threads,
   };
