@@ -52,6 +52,7 @@
 - 参数不确定时先 `call_tool(name:"schema", args:{_positional:["app","create-app"]})`;用户明确确认后首个真实创建调用使用预览时完全相同的 `data`,并同时传稳定的 `idempotency_key` 和 `yes:true`。不要先省略 `yes` 触发 `confirmation_required` 再重复同一调用。
 - 创建成功后给 appId、资料页入口和首批物料状态;此时才说明系统默认图标仅用于完成游戏创建,不代表已通过素材审核,并建议替换为符合要求的正式图标。
 - 创建成功拿到 appId 后,按[游戏物料要求](`ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/material-requirements.md"})`)在同一轮报告当前字段、动态规格和缺失项,并主动提示用户完善素材;不要让用户再次追问尺寸。
+- 创建后读回资料时,从 `analyze-status` 的 `missing_required_fields_summary` 取必填缺项;名称缺失时查当前草稿的字段标签。
 - 如果当前缺失项包含图片素材,紧接着询问用户是否有可用的本地素材或真实游戏截图;用户确认没有后,再询问是否需要生成本地候选图,并转 materials 手册。游戏截图只能使用真实游戏画面。
 - 不要说"已经可以上线"。统一说明:已创建游戏草稿;发布版本不会自动改变分发入口状态。仍显示"敬请期待"的入口,如需开放下载或游玩,请在提审前先调整对应分发状态,随版本一起审核生效。
 

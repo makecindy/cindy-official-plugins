@@ -32,6 +32,7 @@ identity 是所有业务手册的前置定位能力。它只确认登录态、�
 | 按游戏名找 app | `call_tool(name:"app +list", args:{dev_id, kw:"<keyword>"})` |
 | 查看某厂商下所有 app | `call_tool(name:"app +list", args:{dev_id, page_all:true, page_size:50})` |
 | 用户说"切到某厂商/某游戏" | `developer +enter` / `app +select` 校验并保存 CLI scope;不要声称切换了网页状态 |
+| 当前目录固定到一个游戏项目 | `app +bind-project`;查看、核对与解除见 [project binding](taptap-suite/references/taptap-identity/references/project-binding.md) |
 | 权限不足、找不到厂商/游戏 | 先核对调用 scope 与目标参数，再按实际错误说明限制与下一步 |
 
 ## 执行规则
@@ -46,6 +47,7 @@ identity 是所有业务手册的前置定位能力。它只确认登录态、�
 - 显式传入 `dev_id` 时,CLI 会先确认该厂商属于当前账号可见范围;不可见的 DevID 直接报错,不再把权限 / scope 错误误报成"关键词无匹配"。
 - 常规身份发现统一使用 `app +list`,不要退回内部 tool 入口。
 - 账号 profile 只在用户明确要求时切换或删除;不要主动切换、删除或改写用户的默认 profile。单次命令需要指定账号时传 `profile:"<name>"`,不要为了单次查询改动全局选择。
+- 项目绑定把当前目录固定到一个真实厂商/应用;scope 优先级为显式参数 → 当前项目绑定 → profile 已选 scope。`+unbind-project` 只清项目绑定,不退出登录。
 - 多候选必须让用户选择,不自动取第一个,也不复用历史对话里的旧 ID。
 - `developer +list` / `overview` 明确返回零个开发者账号时,不要继续猜 DevID,也不要只返回空列表。原样使用本次 `developers.guidance.create_url` 和 `docs_url`:先说明页面用途,再将每个 URL 分别单独一行输出且各只展示一次;不要改写为生产域名、Markdown 链接或搜索结果。完成入驻后重新执行 `developer +list`。如果用户确认已有厂商,则改为检查当前登录账号或让管理员添加权限。完整恢复口径见 [前置条件与账号状态恢复](taptap-suite/references/prerequisite-recovery.md)。
 - 未执行 `developer +enter` / `app +select` 时,交给其它业务手册的下一条调用显式带 `dev_id` 和 `app_id`;已保存 CLI scope 时可省略,显式参数始终优先。
