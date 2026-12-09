@@ -21,8 +21,10 @@ H5、Spark 或 Tap 小游戏办理隐私声明时,首次声明先问“游戏或
 | 用户意图 | 首选调用 / 流程 |
 | --- | --- |
 | 缺 `developerId` / `appId` | 转 identity 手册查候选,不猜 ID |
-| 查询还缺哪些资质、能否满足预约/测试/上线目标 | 先走 app-edit 手册的 `app analyze-app-status`(资料问题),再 `qualification get-assessment`(完整材料与分域状态) |
+| 查资质缺项或进度 | 每款游戏查一次 `qualification get-assessment`。已保存包体类型即可在首包前查询;多包体按评估分域说明 |
+| 查整版资料或提审条件 | 用 `app +readiness` 查缺项;确认可编辑草稿能否提交时加 `with_precheck:true` |
 | 试算或纠正文字剧情模拟、联网、内购 | 只问影响时试算;确认要改时保存并回读该值及材料必需原因 |
+| 安卓商店页附带小游戏试玩 | 先报 APK 资质。类型试算无法指定试玩槽位,配置后再查新增材料 |
 | 设置发布目标、核对 Windows 试玩或免费测试条件 | 按预约、测试、正式上线目标核对;明确要求保存时更新目标 |
 | 保存应用资质域的版号、备案、隐私、AI、软著等非敏感材料 | `qualification save-draft`,用本次 assessment 的 snapshot 作 expected_snapshot,先 dry_run |
 | 办理 H5、Spark 或 Tap 小游戏的隐私声明 | 用 `qualification get-privacy-progress` 查独立隐私进度。首次声明按是否处理个人信息分流,已保存草稿按用户意图接续 | [隐私声明办理流程](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md#隐私声明办理流程) |
@@ -35,7 +37,7 @@ H5、Spark 或 Tap 小游戏办理隐私声明时,首次声明先问“游戏或
 ## 常用调用
 
 ```text
-# 读取当前已绑定槽位(只读事实)
+# 仅在核对当前已绑定槽位时读取(只读事实)
 call_tool(name:"app list-packages", args:{developer_id:"<developerId>", app_id:"<appId>"})
 
 # 读取完整资质评估(只接受 scope,不接受资质事实输入)
@@ -67,7 +69,7 @@ call_tool(name:"schema", args:{_positional:["qualification","withdraw-age-grade-
 - **提审前资质确认**:读取 assessment、资料分析与预检,分别报告完整资质、本次发布目标待办和阻止提交的问题。预约规划当前确认认证/豁免,后续材料留在完整清单;测试/上线检查完整适用项。规划不豁免实际服务端门禁。资格 blocked/unknown 不承诺可提交,建议性材料缺口不自行升级为硬阻断;用户确认后仍执行正式预检/提交。
 - 缺 `developerId` 或 `appId` 时转 identity 手册;不要猜 ID。
 - 不确定输入字段、资质类型、枚举或副作用时,先 `call_tool(name:"schema", args:{_positional:["qualification","<method>"]})`;reference 中的字段示例不是服务端实时 schema。
-- 分析前先调用 `app list-packages`,使用 `data.result.current_bindings` 确认当前已绑定槽位;`slot=windows` 表示已绑定 Windows 包体。该字段只用于资质分析的只读事实核对,不能作为包体写入快照。
+- 仅在核对绑定时查 `app list-packages` 的 `data.result.current_bindings`。查询失败仍报告已知资质,绑定标为待确认。写包体另取快照。
 - 遍历 `assessment.requirements`。状态 `pending_upload`=材料待补、`uploaded`=已保存、`reviewing`=审核中、`rejected`=驳回、`approved`=通过;`read_state=unknown` 时状态省略,不猜状态。驳回读 `reason` / `field_reject_reasons`,提交范围读 `submitted_fields`,适龄同样按这些字段处理。
 - 按 `requirements[].requirement` 分层,解释审核状态、`effective_approved`、已保存材料和动作阻塞;不要仅凭单一状态阻止 approved/rejected 后的合法修改重提。
 - `assessment.submission_eligibility` 以服务端资格判据为准,eligible 可含白名单/关卡豁免,不等于所有材料通过。开发者主体办理转开发者后台;不得自行否定已生效认证。

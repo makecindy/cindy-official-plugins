@@ -20,6 +20,8 @@ Windows 资料页另有必填配置时，分别列出预检查到的缺项和资
 
 回答“能不能提审”时，若 `submission.can_submit` 为 `null`，用 `submission.unconfirmed_reason.message` 解释本次缺少的检查，并给出 `next_actions` 中对应的操作。例如只做过快速检查的草稿，可在原调用上加 `with_precheck:true`。完整预检已返回且没有提交阻塞时，即使宣传图预审未通过，也可发起审核，仍应转述具体修改意见。
 
+宣传图的预审意见对应具体素材，`banner_4` 是横版宣传图，`square_promo_image` 是方形宣传图。隐私声明的 `effective_state=no_processing` 表示当前生效的声明为“不处理个人信息”；本次申请的审核结果以 `review_state` 为准。
+
 逐条按 `submission.advisories[].category` 说明提醒来自哪里，保留原意见和涉及的字段。默认图标归素材，宣传图的本轮预审意见归内容预审，历史版本驳回意见归版本审核。资质提醒和厂商提审资格分别展示。遇到其他类别时转述原文。面向用户使用中文类别和材料名称。`review.mode` 汇总必填资质的进度，内容预审结果另见 `review.preaudit`。
 
 脚本可使用 `json:true`、`fail_on_blocker:true`、`blocker_exit_code:12`。确认存在整版提交阻塞时，标准输出给出完整报告，进程退出码为 12。参数错误退出码为 2，原因在标准错误。旧脚本单用 `fail_on_blocker:true` 时，资料阻塞仍返回 2，可检查标准输出的 `ok` 和 `data.submission.blockers`。只有预审提醒、版本已在审核或资料查询不完整时，按实际状态报告。

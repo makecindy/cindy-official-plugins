@@ -55,6 +55,10 @@ call_tool(name:"schema", args:{_positional:["package-management","get-test-qr-co
 
 上表除 TapTap 制造(Maker)一处外,其余"不能做"事项——各类型的资料页主包体绑定、资料字段、提审、发布——一律转 app-edit 手册。上传本身一律转 materials 手册。
 
+## H5 目录与方向
+
+`upload-h5-package` 也接受构建目录;目录上传必须显式指定真实方向,CLI 会生成确定性 ZIP。排除项、方向和版本细则见 [H5 目录上传](taptap-suite/references/taptap-package-management/references/h5-directory-upload.md)。
+
 ## 执行规则
 
 - 先调 `package-management get-available-package-types` 拿 `available_package_types`;只用其中实际返回的类型,不要补充不可见类型。矩阵为空时不要重试同一命令,按 `empty_reason` 分流,见 [diagnostics](taptap-suite/references/taptap-package-management/references/package-management-diagnostics.md)「查包体库状态」。

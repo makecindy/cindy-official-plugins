@@ -25,6 +25,8 @@
 > | `taptap-official-message-push` | `taptap-suite/references/taptap-official-message-push/MANUAL.md` |
 > | `taptap-game-sign` | `taptap-suite/references/taptap-game-sign/MANUAL.md` |
 > | `taptap-member` | `taptap-suite/references/taptap-member/MANUAL.md` |
+> | `taptap-development` | `taptap-suite/references/taptap-development/MANUAL.md` |
+> | `taptap-game-service` | `taptap-suite/references/taptap-game-service/MANUAL.md` |
 >
 > **两层手册**:本插件的手册是**执行纪律层**——它规定怎么经 `call_tool` 调、写门禁怎么走、失败三态怎么读,冲突时一律以它为准。
 > 需要 CLI 自带的官方原文(安装 CLI 时内置,随 CLI 版本更新)作为**深入参考**时,用:
@@ -83,6 +85,9 @@
 | 检索、生成或收录游戏图片素材 | `materials`(第二部分) | 先本地素材后生图;上传执行在第一部分 |
 | 查包体库、线上/待处理包、自测入口 | `packages` | 先读 overview |
 | 查下载、PV、转化、订单、评分统计等数据 | `dashboard-stats` | 先确认指标、维度和时间范围 |
+| 列出 TapTap 商店公开榜单、查游戏所选榜单名次或采集排名日报 | `dashboard-stats`(public rank) | 用 `rank list-boards` 查可选榜,用 `rank app` 查名次;普通 TapTap 账号即可 |
+| 游戏内玩家排行榜、分享模板、广告配置、调试反馈 | `game-service` | 先读状态再确认写入 |
+| 接入、优化、排查或构建检查 | `development` | 先选场景,再按证据要求执行 |
 | 查论坛访问量、活跃用户、内容发布/删除/移动、区间回复新增等论坛数据 | `dashboard-stats`(forum stats) | 用 `get-forum-stats`,先确认 `type`、维度和时间范围 |
 | 查玩家评价正文、差评、官方回复 | `player-feedback` | 先确认时间范围和评分口径 |
 | 查论坛帖子、子版块、帖子正文、一级回复和子回复,或发帖/回帖 | `community-management` | 先确认帖子意图、子版块和时间范围;发帖先给预览再发布 |
@@ -107,7 +112,7 @@
 - 判断请求是否属于 TapTap 开发者后台;不是就不要强行套插件。复杂流程和写操作先读 references 里的 shared execution。
 - 先区分调用 scope 与目标资源 ID；跨论坛列表的目标 App 使用 `args.data.forum_app_id`，`args.developer_id` / `args.app_id` 仍用已确认可用的厂商与游戏，详见 [社区管理](taptap-suite/references/taptap-community-management/MANUAL.md)。缺调用 scope 时转 `identity` 手册；多候选让用户选择，不猜 ID，也不复用可能过期的历史 ID。交接调用显式带 `developer_id` 和 `app_id`。
 - 发现命令:`list_tools()` 给顶层命令;`list_tools(category:"<命令路径>")` 下钻某个服务的操作(如 `"asset-library"`);传一个没有子命令的命令路径会返回它接受的 flag。不确定命令名时直接传前缀搜索(如 `category:"up"`)。
-- 参数不确定时先查目录:`list_tools` 下钻返回 schema 操作的参数 schema 与 use_when/avoid_when;也可以 `call_tool(name:"schema", args:{_positional:["<service>","<method>"]})` 查单个操作的完整输入输出,或对任意命令传 `args._help:true` 查看完整帮助。不猜字段或枚举。
+- 参数不确定时先查目录:`list_tools` 下钻返回 schema 操作的参数 schema 与 use_when/avoid_when;也可以 `call_tool(name:"schema", args:{_positional:["<service>","<method>"]})` 或带资源层级时 `["<service>","<resource>","<method>"]` 查完整输入输出,或对任意命令传 `args._help:true` 查看完整帮助。不猜字段或枚举。
 - 优先使用目录已列出的操作;当前能力缺失时说明 CLI 暂不支持,并给可执行替代路径。
 - 需要用户转到网页继续时,遵循 shared execution 的人工页面交接规范:已知可靠入口必须首轮提供,URL 单独占一行且只展示一次;不要使用 Markdown 链接包装、追加追踪参数或猜测页面路径。
 - 写操作先读取最新状态和 `expected`,再 dry-run 或展示影响;`CONFIRM_REQUIRED` 是确认门禁,不是普通失败。
@@ -126,6 +131,8 @@
 | --- | --- | --- |
 | shared execution | 复杂流程、写操作、确认门禁、错误处理和输出边界 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/shared-execution.md"})` |
 | 前置条件与账号状态恢复 | 无开发者账号、多开发者未指定 scope、包体类型未声明、发布额度不足、独立隐私声明暂不可用、资质材料域等「服务端状态拒绝」的分流与下一步 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/prerequisite-recovery.md"})` |
+| development 手册 | 接入、性能、联机、构建与排障场景 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-development/MANUAL.md"})` |
+| game-service 手册 | 排行榜、分享模板、广告配置、调试反馈 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-game-service/MANUAL.md"})` |
 | CLI command patterns | 命令树、上传命令与快捷命令的具体形态 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/cli-command-patterns.md"})` |
 | feedback | CLI 问题反馈的触发条件、脱敏和回执话术 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/feedback.md"})` |
 | business routing | 请求横跨多个业务域或路由不确定 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/business-routing.md"})` |

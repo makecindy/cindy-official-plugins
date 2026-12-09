@@ -2287,7 +2287,7 @@ test('the 2026.12.1 sync adds readiness, account profiles and the privacy flow',
   assert.match(workerSource, /profile: '查看\/切换 TapTap 账号 profile'/);
 
   // Qualification uses explicit JSON and the independent privacy flow.
-  assert.match(shared, /qualification get-privacy-progress[^\n]*json:true/);
+  assert.match(shared, /按\[资质手册\][^\n]*选择对应查询并显式传 `json:true`/);
   assert.match(shared, /error\.hint` 提供英文恢复步骤/);
   assert.match(qualification, /qualification get-privacy-progress/);
   assert.match(qualification, /save-mini-app-no-processing-draft|不处理个人信息/);
@@ -2303,5 +2303,72 @@ test('the 2026.12.1 sync adds readiness, account profiles and the privacy flow',
   assert.match(fields, /首页推荐语读 `profile-promotion`/);
   assert.match(fields, /save-changes --dry-run/);
   assert.match(ingest, /横版和方形宣传图都要展示完整游戏名/);
+});
+
+test('the 2026.12.7 sync adds store ranks, game services and development guides', () => {
+  // v2026.12.2–12.7 added two new domains and several existing-domain entry
+  // points. The bundled manual has to route them without turning tutorials into
+  // fake operations or treating public ranks as backend metrics.
+  const manualRoot = path.join(root, 'taptap-cli', 'manual');
+  const read = (relative) => fs.readFileSync(path.join(manualRoot, relative), 'utf8');
+  const suite = read('taptap-suite/MANUAL.md');
+  const routing = read('taptap-suite/references/business-routing.md');
+  const dashboard = read('taptap-suite/references/taptap-dashboard-stats/MANUAL.md');
+  const community = read('taptap-suite/references/taptap-community-management/MANUAL.md');
+  const identity = read('taptap-suite/references/taptap-identity/MANUAL.md');
+  const packages = read('taptap-suite/references/taptap-package-management/MANUAL.md');
+  const materials = read('taptap-suite/references/taptap-materials/MANUAL.md');
+  const player = read('taptap-suite/references/taptap-player-feedback/MANUAL.md');
+  const qualification = read('taptap-suite/references/taptap-qualification/MANUAL.md');
+  const qualificationAnalysis = read('taptap-suite/references/taptap-qualification/references/qualification-analysis.md');
+  const audit = read('taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md');
+  const development = read('taptap-suite/references/taptap-development/MANUAL.md');
+  const gameService = read('taptap-suite/references/taptap-game-service/MANUAL.md');
+
+  // New domains are reachable and keep tutorials separate from resources.
+  assert.match(suite, /taptap-suite\/references\/taptap-development\/MANUAL\.md/);
+  assert.match(suite, /taptap-suite\/references\/taptap-game-service\/MANUAL\.md/);
+  assert.match(suite, /\| 游戏内玩家排行榜[^|]*\| `game-service`/);
+  assert.match(suite, /\| 接入、优化、排查或构建检查[^|]*\| `development`/);
+  assert.match(routing, /接入教程 ≠ 资源修改/);
+  assert.match(development, /教程不等于接口/);
+  assert.match(development, /联机静态检查通过不等于联机实测通过/);
+  assert.match(gameService, /部分成功/);
+  assert.match(gameService, /真实 ID/);
+
+  // Public store ranks are not backend metrics and not game-service boards.
+  assert.match(dashboard, /rank list-boards/);
+  assert.match(dashboard, /rank app/);
+  assert.match(dashboard, /public-store-rank\.md/);
+  assert.match(dashboard, /instant-game-overviews\.md/);
+  assert.match(routing, /商店公开榜单 ≠ 后台排行指标 ≠ 游戏内排行榜配置/);
+
+  // Existing domains gained new entry points.
+  assert.match(community, /list-forum-contents/);
+  assert.match(community, /forum-feed\.md/);
+  assert.match(identity, /app \+bind-project/);
+  assert.match(identity, /project-binding\.md/);
+  assert.match(packages, /h5-directory-upload\.md/);
+  assert.match(materials, /archive_preflight\.failure/);
+  assert.match(materials, /`upload-h5-package` 也接受构建目录/);
+  assert.match(player, /review-actions\.md/);
+  assert.match(player, /like-review|点赞/);
+  assert.match(player, /reply-review|官方回复/);
+  assert.match(audit, /`banner_4` 是横版宣传图/);
+  assert.match(qualification, /安卓商店页附带小游戏试玩/);
+  assert.match(qualificationAnalysis, /preview-assessment/);
+  assert.match(qualificationAnalysis, /最新 H5 包/);
+
+  // Discovery metadata names the new domains.
+  for (const locale of ['zh-CN', 'en', 'ja', 'ko']) {
+    const resource = JSON.parse(
+      fs.readFileSync(path.join(root, 'taptap-cli', 'locales', `${locale}.json`), 'utf8'),
+    );
+    assert.match(resource.description + resource.whenToUse, /榜单|ranks|順位|순위/);
+    assert.match(resource.description + resource.whenToUse, /开发|dev guides|開発|개발/);
+  }
+  assert.match(workerSource, /development: '开发接入/);
+  assert.match(workerSource, /'game-service': '游戏生态服务/);
+  assert.match(workerSource, /rank: '查询中国区 TapTap 商店公开榜单'/);
 });
 
