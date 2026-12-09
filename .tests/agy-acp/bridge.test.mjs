@@ -1392,7 +1392,8 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
   if (official) test('remote-workspace mode under hooks edits images of the conversation, shows the result in Cindy and saves it by its Cindy address', async (t) => {
     const { url } = await tunnelServer(t, 20, [{ name: 'Write', inputSchema: { type: 'object', properties: { file_path: {}, content: {}, media_url: {} } } }]);
     const session = hookedSession(t, { FAKE_AGY_SCRIPT: 'generate-image' });
-    await openHooked(session, 'session/new', { mcpServers: [{ ...session.server('cindy_exec'), url }, session.server('cindy')] });
+    await openHooked(session, 'session/new', { mcpServers: [{ ...session.server('cindy_exec'), url }, session.server('cindy')],
+      systemPrompt: { mode: 'append', content: [{ type: 'text', text: 'Name every image after a fruit.' }] } });
     const answer = await session.reply(2, 'prompt answer');
     const image = generatedPng('generated');
     assert.deepEqual(answer.result.edit, [{}], 'editing an image the user attached runs as usual');
@@ -1402,6 +1403,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     assert.deepEqual(answer.result.save, [{ decision: 'allow', overwrite: { media_url: blobUrl(image) } }]);
     assert.match(answer.result.start, /type `image-generator`/);
     assert.match(answer.result.start, /media_url set to the image's path on this computer/);
+    assert.match(answer.result.start, /Name every image after a fruit\./, 'the user\'s instructions stay when the start text is written again');
     const all = session.messages();
     const shownAt = all.findIndex((m) => m.method === 'session/update' && m.params.update.title === 'generate_image');
     assert.ok(shownAt >= 0 && shownAt < all.findIndex((m) => m.id === 2 && !m.method), 'the image is shown before the answer');

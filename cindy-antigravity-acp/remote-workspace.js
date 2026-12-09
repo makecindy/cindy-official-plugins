@@ -942,6 +942,8 @@ function startRemoteWorkspace(agyPath, host) {
   /** The session runs under the default agent and the hooks (instead of the restricted agent). */
   let hooked = false;
   let resumeInstructions = '';
+  /** The user's instructions of the session being opened; `sessionRequest` no longer carries them. */
+  let startInstructions = '';
   /** Under hooks: the marker the `SessionStart` hook leaves; checked once in a new session. */
   let hookMarker = null;
   let promptSent = false;
@@ -1205,6 +1207,7 @@ function startRemoteWorkspace(agyPath, host) {
       try {
         const names = servers.map((server) => server.name);
         if (hooked) {
+          startInstructions = instructions.text || '';
           const marker = writeRemoteHooks(dir, names, {
             instructions: instructions.text,
             readFileGate: readGateConfig,
@@ -1358,7 +1361,7 @@ function startRemoteWorkspace(agyPath, host) {
         if (hooked && readGateConfig && mediaWrite) {
           try {
             writeRemoteStartInstructions(dir, serverNames, {
-              instructions: clientSystemPrompt(sessionRequest.params).text || '',
+              instructions: startInstructions,
               readFileGate: readGateConfig,
               mediaWrite,
             });
