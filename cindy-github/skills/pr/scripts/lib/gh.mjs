@@ -178,6 +178,15 @@ function hasGraphQLRateLimitError(parsed) {
   });
 }
 
+function isAnonymousGraphQLForbidden(error) {
+  const { statusCode, headers, body } = splitHttpResponse(String(error.stdout ?? ''));
+  const stderr = String(error.stderr ?? '');
+  const forbidden = statusCode === null ? /\bHTTP 403\b/i.test(stderr) : statusCode === 403;
+  if (!forbidden) return false;
+  const limit = extractHeader(headers, 'x-ratelimit-limit');
+  return limit === '0' || (limit === null && /authenticated requests get a higher rate limit/i.test(stderr + '\n' + body));
+}
+
 // `gh api graphql -f query=...` returning parsed JSON.
 export async function ghGraphQL(query, variables = {}, { retries = 1, includeHeaders = false } = {}) {
   const args = ['api', 'graphql', ...(includeHeaders ? ['--include'] : []), '-f', `query=${query}`];
@@ -208,6 +217,10 @@ export async function ghGraphQL(query, variables = {}, { retries = 1, includeHea
       return parsed;
     } catch (e) {
       lastErr = e;
+      if (isAnonymousGraphQLForbidden(e)) {
+        process.stderr.write('[gh] fatal on graphql: GitHub GraphQL requires authentication (HTTP 403)\n');
+        process.exit(1);
+      }
       const errStr = String(e.stderr || '') + String(e.message || '');
       if (looksFatal(errStr)) {
         if (includeHeaders) reportRateLimit(e, 'graphql');

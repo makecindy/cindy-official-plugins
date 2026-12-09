@@ -2860,12 +2860,9 @@ async function gateMain(args, ctx) {
     if (!args.json) emitPrecheckOk();
     return EXIT_SKIP;
   }
-  // An explicit GitHub rate limit on the probe must enter the existing backoff path immediately
-  // without issuing a second (full snapshot) set of API calls while already rate-limited.
-  const probeRateLimited = Boolean(
-    probeRun && probeRun.code !== 0 && snapshotDiagnosis(String(probeRun.stderr ?? '')).kind === 'rate-limit',
-  );
-  if (!mergedLocalBypass && !probeRateLimited && !diagnostic) {
+  const probeFailureKind = probeRun && probeRun.code !== 0 ? snapshotDiagnosis(probeRun.stderr).kind : null;
+  const useProbeFailure = probeFailureKind === 'rate-limit' || probeFailureKind === 'auth';
+  if (!mergedLocalBypass && !useProbeFailure && !diagnostic) {
     const sharedRestLimit = readSharedRateLimit(args.stateDir, now, 'rest');
     if (sharedRestLimit) {
       const detail = `shared GitHub REST rate limit; nextProbeAt=${isoAt(sharedRestLimit.until)}`;
@@ -2910,7 +2907,7 @@ async function gateMain(args, ctx) {
     : null;
   const run = mergedLocalBypass
     ? { code: 0, stdout: '', stderr: '' }
-    : probeRateLimited
+    : useProbeFailure
       ? { code: probeRun.code, stdout: '', stderr: String(probeRun.stderr ?? '') }
       : await ctx.runSnapshot(args.snapshot, args.repo, args.number, {
           stateDir: diagnostic ? null : args.stateDir,

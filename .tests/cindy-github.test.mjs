@@ -9049,6 +9049,44 @@ test('a published card bounds transient refreshes and stops on a permanent looku
   }
 });
 
+test('anonymous GraphQL 403 does not overwrite shared or in-memory authenticated quota', async () => {
+  const now = Date.now();
+  const reset = Math.floor(now / 1000) + 3600;
+  const message = 'API rate limit exceeded. Authenticated requests get a higher rate limit.';
+  for (const [endpoint, limit, detail, anonymous] of [
+    ['graphql', '0', 'API rate limit exceeded', true],
+    ['graphql', undefined, message, true],
+    ['graphql', '5000', 'API rate limit exceeded', false],
+    ['user', '60', message, false],
+  ]) {
+    const writes = [];
+    const { context } = createPrRuntime({
+      now: () => now,
+      hostApi: { node: { async request(req) { writes.push(req); return { ok: true }; } } },
+      github: () => ({ ok: true, status: 403, headers: {
+        'x-ratelimit-limit': limit, 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(reset),
+      }, body: JSON.stringify({ message: detail }) }),
+    });
+    const bucket = endpoint === 'graphql' ? 'graphql' : 'rest';
+    const quota = context.bucketRateLimit[bucket];
+    Object.assign(quota, { limit: 5000, remaining: 4900, resetAt: now + 60000 });
+    const before = { ...quota };
+    const result = await context.api({ url: 'https://api.github.com/' + endpoint });
+    assert.equal(result.status, 403);
+    assert.equal(result.rateLimited, !anonymous);
+    if (anonymous) {
+      assert.equal(result.authStale, true);
+      assert.equal(result.err, context.t('status401'));
+      assert.equal(result.retryAt, null);
+      assert.deepEqual({ ...quota }, before);
+      assert.equal(writes.length, 0);
+    } else {
+      assert.equal(result.retryAt, reset * 1000);
+      assert.ok(writes.some(req => req.method === 'recordRateLimitState' && req.params.bucket === bucket));
+    }
+  }
+});
+
 test('rulesets use ETag 304 caching, low GraphQL quota skips merge query, and shared rate-limit state syncs with node worker', async () => {
   let now = 1_760_000_000_000;
   const rulesetRequests = [];

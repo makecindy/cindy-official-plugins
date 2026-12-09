@@ -131,6 +131,7 @@ function createFixture(t) {
         },
         runProbe: async () => {
           probeRuns += 1;
+          if (env.FAKE_PROBE_STDERR) return { code: 1, stdout: '', stderr: env.FAKE_PROBE_STDERR };
           return probe ? { code: 0, stdout: JSON.stringify(probe), stderr: '' } : { code: 1, stdout: '', stderr: '' };
         },
         readTrigger: async () => trigger,
@@ -1440,6 +1441,23 @@ test('超过 24 小时的人工等待在探测一致时跳过完整快照；首�
     1,
   );
   assert.equal(badCredsPlan.diagnosis.kind, 'auth');
+});
+
+test('an anonymous GraphQL probe reports auth without blocking other PRs', async (t) => {
+  const fx = createFixture(t);
+  fx.setProbe({ status: 'OPEN false MERGEABLE aaa1111  SUCCESS:2', remarks: '0  0  0' });
+  fx.setSnapshot(snap({ verdict: 'READY' }));
+  await fx.run();
+  await fx.run(['--ack']);
+  fx.advance(5);
+  const reads = fx.snapshotRuns();
+  const result = await fx.run(['--max-snapshot-failures', '1'], {
+    FAKE_PROBE_STDERR: '[gh] fatal on graphql: GitHub GraphQL requires authentication (HTTP 403)',
+  });
+  assert.equal(result.code, 1);
+  assert.match(result.stdout, /CINDY_PR_CHECK_DIAGNOSIS .*"kind":"auth"/);
+  assert.equal(fx.snapshotRuns(), reads);
+  assert.equal(fs.existsSync(path.join(path.dirname(fx.stateFile()), '.rate-limit.json')), false);
 });
 
 test('探针收到明确限流时直接进入退避、保留 retryAt，且零次调用完整快照', async (t) => {
