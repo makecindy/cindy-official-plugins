@@ -156,7 +156,9 @@ async function openProducer(params) {
     const previous = await readLedger(file);
     const bytes = await readFile(receiverFile, false);
     const receiver = bytes !== null ? decodeState(bytes) : null;
-    if (bytes !== null && !receiver) fail('COUNTER_RECEIVER_CORRUPT');
+    // A validated ledger preserves the counters while the receiver waits for
+    // a snapshot to back up and replace its damaged state.
+    if (bytes !== null && !receiver && !previous) fail('COUNTER_RECEIVER_CORRUPT');
     // Invalid configuration must still be editable in the settings panel.
     const registration = await loadConfig(params.configPath).catch(() => null);
     const scope = registration ? await publishedV1Scope(registration) : 'none';

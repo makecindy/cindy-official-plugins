@@ -35,6 +35,8 @@ test('reopening the worker resumes independent counters and prevents dispatch by
   const open = (revisionHigh, selectionSeq) => invokeWorker(dir, 'counter_open', {configPath, revisionHigh, selectionSeq});
   const first = open(4, 55);
   assert.deepEqual([first.ok, first.revisionHigh, first.selectionSeq], [true, 75, 55]);
+  const damagedReceiver = Buffer.from('{"sessions":');
+  fs.writeFileSync(file, damagedReceiver);
   const next = open(null, null);
   assert.deepEqual([next.ok, next.revisionHigh, next.selectionSeq], [true, 75, 55]);
   assert.notEqual(first.producerId, next.producerId);
@@ -47,11 +49,16 @@ test('reopening the worker resumes independent counters and prevents dispatch by
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'received'))), event);
   const last = open(null, null);
   assert.deepEqual([last.ok, last.revisionHigh, last.selectionSeq], [true, 76, 56]);
+  assert.deepEqual(fs.readFileSync(file), damagedReceiver, 'independent commands leave built-in state for snapshot repair');
   const ledger = path.join(path.dirname(file), 'producer-counters.json');
   const damaged = '{"selectionSeq":';
   fs.writeFileSync(ledger, damaged);
   assert.equal(open(null, null).code, 'COUNTER_CORRUPT');
   assert.equal(fs.readFileSync(ledger, 'utf8'), damaged);
+  fs.unlinkSync(ledger);
+  assert.equal(open(null, null).code, 'COUNTER_RECEIVER_CORRUPT');
+  assert.equal(fs.existsSync(ledger), false);
+  assert.deepEqual(fs.readFileSync(file), damagedReceiver);
 });
 
 test('omitted and null command arguments both dispatch without arguments', t => {

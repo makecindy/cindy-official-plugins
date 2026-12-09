@@ -59,26 +59,35 @@ function fixture(t) {
   `);
   const env = { ...process.env, HOME: dir, USERPROFILE: dir, LOCALAPPDATA: dir,
     XDG_STATE_HOME: dir, PLUGIN_DIR: plugin, EXIT_TRACE: trace };
-  const opened = spawnSync(process.execPath, [path.join(plugin, 'node/worker.cjs')], {
-    env, encoding: 'utf8', windowsHide: true, timeout: 15000,
-    input: JSON.stringify({ id: 0, method: 'counter_open',
-      params: { revisionHigh: null, selectionSeq: null, configPath: '' } }) + '\n',
-  });
-  const counters = JSON.parse(opened.stdout).result;
-  assert.equal(counters.ok, true, counters.code);
-  return event => {
+  let producerId;
+  function open() {
+    const opened = spawnSync(process.execPath, [path.join(plugin, 'node/worker.cjs')], {
+      env, encoding: 'utf8', windowsHide: true, timeout: 15000,
+      input: JSON.stringify({ id: 0, method: 'counter_open',
+        params: { revisionHigh: null, selectionSeq: null, configPath: '' } }) + '\n',
+    });
+    assert.ifError(opened.error);
+    assert.equal(opened.status, 0, opened.stderr);
+    const counters = JSON.parse(opened.stdout).result;
+    assert.equal(counters.ok, true, counters.code);
+    producerId = counters.producerId;
+    return counters;
+  }
+  function dispatch(event) {
     fs.rmSync(trace, {force:true});
     const child = spawnSync(process.execPath, ['-r', bridge, path.join(plugin, 'node/worker.cjs')], {
       env, encoding: 'utf8', windowsHide: true, timeout: 15000,
       input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'dispatch',
-        params: { event, producerId: counters.producerId } }) + '\n',
+        params: { event, producerId } }) + '\n',
     });
     assert.ifError(child.error);
     assert.equal(child.status, 0, child.stderr);
     const receipt = JSON.parse(fs.readFileSync(trace));
     assert.ok(insideFixture(dir, receipt.file));
     return { ...receipt, result: JSON.parse(child.stdout).result };
-  };
+  }
+  open();
+  return { open, dispatch };
 }
 
 function backupBytes(file) {
@@ -95,7 +104,7 @@ for (const [label, initial, damage] of [
   ['non-boolean view needsSnapshot', selected, state => { state.view.needsSnapshot = 'false'; }],
 ]) {
   test('real worker preserves damaged state: ' + label, t => {
-    const dispatch = fixture(t);
+    const { open, dispatch } = fixture(t);
     const seed = dispatch(initial);
     assert.equal(seed.exit, 0);
     assert.deepEqual(seed.result, ok);
@@ -107,6 +116,11 @@ for (const [label, initial, damage] of [
     const before = Buffer.from(JSON.stringify(state));
     fs.writeFileSync(file, before);
 
+    const resumed = open();
+    assert.equal(resumed.selectionSeq, initial.selectionSeq);
+    assert.equal(resumed.revisionHigh, initial.revision ?? 0);
+    assert.deepEqual(resumed.receiverSessions, []);
+    assert.deepEqual(fs.readFileSync(file), before);
     const observed = dispatch(observation);
     const after = fs.readFileSync(file);
     assert.equal(observed.exit, 1);
@@ -127,6 +141,9 @@ for (const [label, initial, damage] of [
     assert.deepEqual(next.view, { revision: snapshot.revision, turnId: snapshot.turnId,
       state: snapshot.state, needsSnapshot: false });
     assert.deepEqual(next.sessions, [[snapshot.session_id, next.view]]);
+    const latest = open();
+    assert.equal(latest.selectionSeq, snapshot.selectionSeq);
+    assert.equal(latest.revisionHigh, snapshot.revision);
     const ordinary = dispatch(observation);
     assert.equal(ordinary.exit, 0);
     assert.deepEqual(ordinary.result, ok);
