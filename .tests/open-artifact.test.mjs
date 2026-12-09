@@ -356,7 +356,9 @@ async function startWorker(t, adapter) {
     await copyFile(new URL(file, plugin), join(fixture, file));
   }
   await writeFile(join(fixture, 'vendor', 'runtime-integrity.json'), '{}');
-  await writeFile(join(fixture, 'vendor', 'adapter.mjs'), adapter);
+  const bundledAdapter = new URL('vendor/adapter.mjs', plugin);
+  await writeFile(join(fixture, 'vendor', 'adapter.mjs'),
+    `export { artifactIdOf } from ${JSON.stringify(bundledAdapter.href)};\n${adapter}`);
   const worker = spawn(process.execPath, [join(fixture, 'node', 'worker.cjs')], {
     env: { ...process.env, HOME: fixture, USERPROFILE: fixture },
     stdio: ['pipe', 'pipe', 'inherit'],
@@ -388,7 +390,7 @@ test('the worker returns pending comments immediately and waits only when none a
       return {
         async call(tool, args, caller) {
           if (tool === 'Artifact') {
-            const artifact = { url: 'open-artifact://artifact/art_test', root: caller.workspace };
+            const artifact = { url: 'open-artifacts://artifact/art_0123456789', root: caller.workspace };
             if (caller.session === 'reconnect') reconnectInbox = [{ text: 'Comment parked on reattach' }];
             if (caller.session !== 'lookup') return { artifacts: [artifact] };
             return args.cursor
@@ -417,7 +419,7 @@ test('the worker returns pending comments immediately and waits only when none a
     return frame.result;
   }
   const wait = (session, url) => request(session, 'ArtifactComments', { action: 'wait', url });
-  const url = 'open-artifact://artifact/art_test';
+  const url = 'open-artifacts://artifact/art_0123456789';
   assert.deepEqual(await wait('lookup', url), { messages: ['First page comment', 'Second page comment', 'Attached comment'] });
   assert.deepEqual(await wait('attach'), { messages: ['Attached comment'] });
   assert.deepEqual(await wait('empty', url), { messages: [], timedOut: true });
@@ -433,7 +435,7 @@ test('the worker applies only complete transfers from the issuing session and co
     export function createHarness() {
       return {
         async call(tool, args, caller) {
-          if (args.action === 'list') return { artifacts: [{ url: 'open-artifact://artifact/art_test', root: caller.workspace }] };
+          if (args.action === 'list') return { artifacts: [{ url: 'open-artifacts://artifact/art_0123456789', root: caller.workspace }] };
           return { tool, args };
         },
         async attach() { return { inbox: [] }; },
@@ -443,7 +445,7 @@ test('the worker applies only complete transfers from the issuing session and co
   `);
   const transfer = '00000000-0000-4000-8000-000000000001';
   const session = 'task-a';
-  const args = { action: 'batch', url: 'open-artifact://artifact/art_test', writes: [
+  const args = { action: 'batch', url: 'open-artifacts://artifact/art_0123456789', writes: [
     { op: 'set', path: 'items/one', data: { value: '😃中文' } },
   ] };
   const json = JSON.stringify(args);
@@ -459,6 +461,56 @@ test('the worker applies only complete transfers from the issuing session and co
   assert.equal((await rpc('artifact/call', { ...call, session: 'task-b' })).error.data.executionStatus, 'not_executed');
   assert.deepEqual((await rpc('artifact/call', call)).result, { tool: 'ArtifactData', args });
   assert.equal((await rpc('artifact/call', call)).error.data.executionStatus, 'not_executed');
+});
+
+test('the worker can read an existing artifact by its saved link after the upstream rename', { timeout: 5000 }, async t => {
+  const { rpc, scope, fixture } = await startWorker(t, `
+    export function createHarness() {
+      return {
+        async call(tool, args, caller) {
+          if (args.action === 'list') return { artifacts: [{ url: 'open-artifacts://artifact/art_0123456789', root: caller.workspace }] };
+          return { tool, args };
+        },
+        async attach() { return { inbox: [] }; },
+        close() {},
+      };
+    }
+  `);
+  const args = { action: 'read', url: 'open-artifact://artifact/art_0123456789' };
+  const frame = await rpc('artifact/call', { scope, session: 'task-a', workspace: fixture, tool: 'ArtifactComments', args });
+  assert.deepEqual(frame.result, { tool: 'ArtifactComments', args });
+});
+
+test('the worker keeps new upstream web import and library placement outside Cindy tools', { timeout: 5000 }, async t => {
+  const { rpc, scope, fixture } = await startWorker(t, `
+    export function createHarness() { throw new Error('This action must not start the runtime'); }
+  `);
+  for (const args of [
+    { action: 'import', source: 'https://example.test/a/art_0123456789/copy' },
+    { action: 'publish', location: 'home' },
+    { action: 'publish', library_folder: 'fld_example' },
+  ]) {
+    const frame = await rpc('artifact/call', {
+      scope, session: 'task-a', workspace: fixture, tool: 'Artifact', args, statusField: 'executionStatus',
+    });
+    assert.equal(frame.error?.code, -32602);
+    assert.equal(frame.error?.data.executionStatus, 'not_executed');
+  }
+});
+
+test('the worker forwards existing page capabilities to upstream validation', { timeout: 5000 }, async t => {
+  const { rpc, scope, fixture } = await startWorker(t, `
+    export function createHarness() {
+      return {
+        async call(tool, args) { return { tool, args }; },
+        async attach() { return { inbox: [] }; },
+        close() {},
+      };
+    }
+  `);
+  const args = { action: 'publish', type_url: 'open-artifacts://type/page', capabilities: { db: true } };
+  const frame = await rpc('artifact/call', { scope, session: 'task-a', workspace: fixture, tool: 'Artifact', args });
+  assert.deepEqual(frame.result, { tool: 'Artifact', args });
 });
 
 test('workspace paths resolve to authorized local files, including through symlinks', async () => {

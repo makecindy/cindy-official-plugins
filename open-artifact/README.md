@@ -8,6 +8,6 @@ To adopt a folder or move an existing work to another task, run `adopt` in the d
 
 The plugin starts its bundled Open Artifact runtime on first use. No Node installation, runtime download, external account, or automatic cloud publishing is needed. The plugin needs approval for its local Node worker, localhost previews and task delivery. Disabling it stops the worker and its daemon.
 
-Artifact folders and tool-supplied import and export paths must resolve inside the task workspace. The editor remains bound to the workspace registered for the work as long as the page is open. The plugin checks the extracted runtime against the bundled integrity inventory before reuse.
+Artifact folders and tool-supplied import and export paths must resolve inside the task workspace. The editor remains bound to the workspace registered for the work as long as the page is open. Earlier `open-artifact://` links still open the same work. New links use `open-artifacts://`.
 
-Based on [Open Artifact](https://github.com/JimLiu/open-artifact) and the [original Cindy integration](https://github.com/makecindy/cindy/pull/12226). The plugin bundles the official Open Artifact 0.19.2 runtime with its workspace confinement enabled. See [vendor/BUILD.md](vendor/BUILD.md) and `THIRD-PARTY-LICENSES.txt`.
+The plugin bundles the official Open Artifacts 0.26.1 runtime and verifies its files before use. See [build and provenance](vendor/BUILD.md), [third-party licenses](THIRD-PARTY-LICENSES.txt), [Open Artifacts](https://github.com/openartifactsai/open-artifacts), and the [original Cindy integration](https://github.com/makecindy/cindy/pull/12226).
