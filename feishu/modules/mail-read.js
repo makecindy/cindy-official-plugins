@@ -765,6 +765,16 @@ async function mailSendScheduled(args, callId) {
     grant.started_at = new Date(now).toISOString();
     var marked = await mailWriteKv(stored.value);
     if (marked.err) return marked;
+    // 保存期间电脑可能休眠:发送前最后再核对一次窗口,已过期就撤销授权,不发送。
+    now = Date.now();
+    if (now < checked.value.not_before || now > checked.value.not_after) {
+      delete grants[checked.value.grant_id];
+      var revoked = await mailWriteKv(stored.value);
+      return {
+        err: '保存发送状态后已超出 envelope 允许发送窗口，拒绝发送，邮件未发出；' +
+          (revoked.err ? '撤销一次性授权失败，该授权仍停留在不会再发送的状态:' + revoked.err : '已撤销该一次性授权'),
+      };
+    }
     return { value: { mailbox_id: mailbox.value } };
   });
   if (authorized.err) return authorized;

@@ -683,6 +683,55 @@ test('a scheduled send with an unknown outcome is never sent again', async () =>
   assert.equal(host.posts().length, 1, 'the message is not posted a second time');
 });
 
+test('a scheduled send whose window closes while its state is being saved is not sent, then or later', async () => {
+  const schedule = async (wakeAt) => {
+    const host = createMailHost({
+      now: '2098-12-31T00:00:00.000Z',
+      feishu: (req) => {
+        if (req.url === USER_INFO) return senderInfo();
+        if (req.method === 'POST' && req.url.endsWith('/messages/send')) return feishuOk({ message_id: 'msg_after_save' });
+        return undefined;
+      },
+      // The first write stores the grant; the second marks it as sending. The computer sleeps during that
+      // second write and wakes at `wakeAt`.
+      onKvWrite: (count, h) => { if (count === 2) h.setNow(wakeAt); },
+    });
+    const prepared = await host.call('mail_schedule_send', {
+      ...SCHEDULE, sender_identity: { union_id: 'on_sender' }, dedupe_key: 'window-key',
+    });
+    assert.equal(prepared.ok, true);
+    host.setNow('2099-01-01T16:13:59.000Z');
+    return { host, callArgs: scheduledCallArgs(prepared) };
+  };
+
+  const { host, callArgs } = await schedule('2099-01-01T16:14:00.001Z');
+  const late = await host.call('mail_send_scheduled', callArgs);
+  assert.equal(late.ok, false);
+  assert.equal(late.result, undefined, 'nothing was dispatched, so this is a definite failure and not an unknown outcome');
+  assert.match(late.message, /保存发送状态后已超出 envelope 允许发送窗口，拒绝发送，邮件未发出；已撤销该一次性授权/);
+  assert.equal(host.posts().length, 0, 'the message is not sent after not_after');
+  assert.equal(host.kvWrites(), 3, 'the grant is stored, marked as sending and then revoked');
+  assert.deepEqual(host.kv().mail_scheduled_grants_v1, {});
+
+  const afterwards = await host.call('mail_send_scheduled', callArgs);
+  assert.equal(afterwards.ok, false);
+  assert.match(afterwards.message, /拒绝过期发送/);
+
+  // Even with the clock set back inside the window, the revoked grant sends nothing.
+  host.setNow('2099-01-01T16:05:00.000Z');
+  const replay = await host.call('mail_send_scheduled', callArgs);
+  assert.equal(replay.ok, false);
+  assert.match(replay.message, /授权不存在、已消费/);
+  assert.equal(host.posts().length, 0);
+
+  // A save that finishes at the last permitted instant still sends.
+  const onTime = await schedule('2099-01-01T16:14:00.000Z');
+  const sent = await onTime.host.call('mail_send_scheduled', onTime.callArgs);
+  assert.equal(sent.ok, true);
+  assert.equal(sent.result.outcome, 'confirmed');
+  assert.equal(onTime.host.posts().length, 1);
+});
+
 test('without the optional mail scopes, mail operations report the missing permission and the rest keeps working', async () => {
   const mailScopes = oauth.scopes.filter((scope) => scope.startsWith('mail:'));
   const host = createMailHost({
