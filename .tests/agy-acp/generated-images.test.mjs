@@ -1,7 +1,8 @@
 // Tests for cindy-antigravity-acp/agy-generated-images.js and the image parts of remote-workspace.js:
 // - The relay hands each image agy's image-generator saves in the conversation directory to Cindy as a
 //   finished `generate_image` tool call with the image, once, before the prompt's answer, and never the
-//   images that were there before the prompt, half-written files, oversized files or non-images.
+//   images that were there before the prompt, half-written files, oversized files or non-images; an image
+//   still being written when the prompt ends follows once it is whole.
 // - In a task whose files are on another computer, `generate_image` may only edit images of this
 //   conversation; a `media_url` path of a generated image becomes its `cindy-media://` address.
 // - The hooks of such a task route generate_image and cindy_exec Write through the loopback gate.
@@ -20,8 +21,9 @@ const images = require('../../cindy-antigravity-acp/agy-generated-images.js');
 const remote = require('../../cindy-antigravity-acp/remote-workspace.js');
 const gate = require('../../cindy-antigravity-acp/remote-read-gate.js');
 
-const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), crypto.randomBytes(64)]);
-const JPEG = Buffer.concat([Buffer.from('ffd8ffe0', 'hex'), crypto.randomBytes(64)]);
+const PNG_END = Buffer.from('0000000049454e44ae426082', 'hex');
+const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), crypto.randomBytes(64), PNG_END]);
+const JPEG = Buffer.concat([Buffer.from('ffd8ffe0', 'hex'), crypto.randomBytes(64), Buffer.from('ffd9', 'hex')]);
 const SESSION = 'f7b0b5a8-0d57-4a1b-9f39-2a6e9c1d0e11';
 const DENY_REASON = 'Blocked by remote workspace policy.';
 
@@ -114,6 +116,50 @@ test('while a prompt runs an image is handed on once its size has settled', asyn
   assert.equal(pushed[0].params.update.content[1].content.data, PNG.toString('base64'), 'the whole image, not the half written one');
   relay.response(answer(1));
   assert.equal(pushed.length, 1);
+});
+
+test('an image counts as whole only when it ends the way its type ends', () => {
+  assert.equal(images.imageComplete(PNG, 'image/png'), true);
+  assert.equal(images.imageComplete(PNG.subarray(0, PNG.length - 4), 'image/png'), false);
+  assert.equal(images.imageComplete(JPEG, 'image/jpeg'), true);
+  assert.equal(images.imageComplete(Buffer.concat([JPEG, Buffer.alloc(3)]), 'image/jpeg'), true, 'zero padding after the end marker');
+  assert.equal(images.imageComplete(JPEG.subarray(0, JPEG.length - 1), 'image/jpeg'), false);
+  assert.equal(images.imageComplete(Buffer.from('GIF89a......;'), 'image/gif'), true);
+  assert.equal(images.imageComplete(Buffer.from('GIF89a......'), 'image/gif'), false);
+  const webp = Buffer.from('RIFF\0\0\0\0WEBPVP8 ....');
+  webp.writeUInt32LE(webp.length - 8, 4);
+  assert.equal(images.imageComplete(webp, 'image/webp'), true);
+  assert.equal(images.imageComplete(webp.subarray(0, webp.length - 2), 'image/webp'), false);
+});
+
+test('an image still being written when the prompt ends is not shown broken, and follows in the next prompt once whole', async (t) => {
+  const { conversation } = fixture(t);
+  const { relay, pushed } = relayFor(t, () => conversation);
+  relay.request(prompt(1));
+  const file = path.join(conversation, 'cut_short_1733700000555.png');
+  fs.writeFileSync(file, PNG.subarray(0, 40));
+  await sleep(80);
+  assert.equal(pushed.length, 0, 'a settled but unfinished file is not shown while the prompt runs');
+  relay.response(answer(1));
+  assert.equal(pushed.length, 0, 'nor with the answer');
+  assert.equal(relay.deliveredImage(file), null);
+  fs.appendFileSync(file, PNG.subarray(40));
+  relay.request(prompt(2));
+  await waitFor(() => pushed.length === 1, 2_000, 'the finished image');
+  assert.equal(pushed[0].params.update.content[1].content.data, PNG.toString('base64'));
+  relay.response(answer(2));
+  assert.equal(pushed.length, 1);
+});
+
+test('the answer to a prompt hands on every new image, beyond what one poll passes on', async (t) => {
+  const { conversation } = fixture(t);
+  const { relay, pushed } = relayFor(t, () => conversation, { intervalMs: 60_000 });
+  relay.request(prompt(1));
+  for (let index = 0; index < 20; index += 1) {
+    fs.writeFileSync(path.join(conversation, `batch_${index}_17337000${String(index).padStart(5, '0')}.png`), PNG);
+  }
+  relay.response(answer(1));
+  assert.equal(pushed.length, 20);
 });
 
 test('the relay ignores other sessions, unsafe session ids, oversized images and stops polling between prompts', async (t) => {

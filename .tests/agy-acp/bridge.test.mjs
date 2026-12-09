@@ -214,7 +214,7 @@ if (JSON.stringify(args) === REMOTE_ARGS || HOOKED) {
         // agy's image-generator subagent: edits an image the user attached and saves the result in the
         // conversation directory; the main agent then saves it into the project with cindy_exec Write.
         const brain = path.join(process.cwd(), '.gemini', 'antigravity-cli', 'brain', 'sess-1');
-        const png = (text) => Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from(text)]);
+        const png = (text) => Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from(text), Buffer.from('0000000049454e44ae426082', 'hex')]);
         fs.mkdirSync(path.join(brain, '.user_uploaded'), { recursive: true });
         const photo = path.join(brain, '.user_uploaded', 'photo.png');
         fs.writeFileSync(photo, png('attached by the user'));
@@ -378,7 +378,7 @@ if (STATE) {
         // agy saves what its image-generator made in the conversation directory and reports nothing over ACP.
         const brain = path.join(require('node:os').homedir(), '.gemini', 'antigravity-cli', 'brain', params.sessionId);
         fs.mkdirSync(brain, { recursive: true });
-        fs.writeFileSync(path.join(brain, 'sunset_1733700000123.png'), Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('sunset')]));
+        fs.writeFileSync(path.join(brain, 'sunset_1733700000123.png'), Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('sunset'), Buffer.from('0000000049454e44ae426082', 'hex')]));
         send({ id, result: { stopReason: 'end_turn' } });
       } else if (method === 'session/list' || method === 'session/resume') {
         if (!signedIn()) authRequired(id);
@@ -1383,7 +1383,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     assert.equal((await session.bridge.closed).code, 0);
   });
 
-  const generatedPng = (text) => Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from(text)]);
+  const generatedPng = (text) => Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from(text), Buffer.from('0000000049454e44ae426082', 'hex')]);
   const blobUrl = (buffer) => `cindy-media://blobs/${createHash('sha256').update(buffer).digest('hex')}.png`;
 
   // Why: agy generates images in its image-generator subagent, which ACP does not report, and saves them on

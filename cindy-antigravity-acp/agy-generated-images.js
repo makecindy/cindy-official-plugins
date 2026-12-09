@@ -57,6 +57,27 @@ function sniffImageMime(buffer) {
   return null;
 }
 
+const PNG_END = Buffer.from('0000000049454e44ae426082', 'hex');
+
+/** Whether the bytes end the way a whole image of this type ends; a file agy is still writing does not. */
+function imageComplete(buffer, mimeType) {
+  switch (mimeType) {
+    case 'image/png':
+      return buffer.length >= 8 + PNG_END.length && buffer.subarray(buffer.length - PNG_END.length).equals(PNG_END);
+    case 'image/jpeg': {
+      let end = buffer.length;
+      while (end > 3 && buffer[end - 1] === 0) end -= 1;
+      return end >= 5 && buffer[end - 2] === 0xff && buffer[end - 1] === 0xd9;
+    }
+    case 'image/gif':
+      return buffer.length > 6 && buffer[buffer.length - 1] === 0x3b;
+    case 'image/webp':
+      return buffer.length >= 12 && buffer.readUInt32LE(4) + 8 <= buffer.length;
+    default:
+      return false;
+  }
+}
+
 /** The address Cindy gives these bytes once it has stored them. */
 function cindyMediaUrl(buffer, mimeType) {
   const ext = EXT_BY_MIME[mimeType];
@@ -268,7 +289,8 @@ function createGeneratedImageRelay({
     if (!found) return;
     let passed = 0;
     for (const entry of found.entries) {
-      if (passed >= MAX_IMAGES_PER_SCAN) break;
+      // The last scan before the prompt's answer hands on every image; polling stops after it.
+      if (!final && passed >= MAX_IMAGES_PER_SCAN) break;
       if (session.known.has(entry.name)) continue;
       const file = path.join(found.dir, entry.name);
       let stat;
@@ -285,19 +307,26 @@ function createGeneratedImageRelay({
       }
       const key = `${sessionId}\0${entry.name}`;
       const previous = observed.get(key);
-      if (!final && (!previous || previous.size !== stat.size || previous.mtimeMs !== stat.mtimeMs)) {
+      const unchanged = Boolean(previous) && previous.size === stat.size && previous.mtimeMs === stat.mtimeMs;
+      if (unchanged && previous.incomplete) continue;
+      if (!final && !unchanged) {
         observed.set(key, { size: stat.size, mtimeMs: stat.mtimeMs });
         continue;
       }
-      observed.delete(key);
       let buffer;
       try {
         buffer = fsImpl.readFileSync(file);
       } catch {
         continue;
       }
-      session.known.add(entry.name);
       const mimeType = sniffImageMime(buffer);
+      if (mimeType && !imageComplete(buffer, mimeType)) {
+        // Still being written (or cut off): read again once it changes, at the latest in the next prompt.
+        observed.set(key, { size: stat.size, mtimeMs: stat.mtimeMs, incomplete: true });
+        continue;
+      }
+      observed.delete(key);
+      session.known.add(entry.name);
       const url = mimeType ? cindyMediaUrl(buffer, mimeType) : null;
       if (!url) continue;
       remember(file, { url, mimeType, fileName: entry.name });
@@ -398,6 +427,7 @@ module.exports = {
   createGeneratedImageRelay,
   evaluateGenerateImageHookPayload,
   generatedImageUpdate,
+  imageComplete,
   isEditableImagePath,
   sniffImageMime,
 };
