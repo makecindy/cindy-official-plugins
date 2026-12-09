@@ -1,8 +1,8 @@
 'use strict';
 
-const fs = require('node:fs/promises');
-const { randomUUID } = require('node:crypto');
-const { text } = require('node:stream/consumers');
+const { buffer } = require('node:stream/consumers');
+const { withStateLock } = require('./receiver-lock.cjs');
+const { readState, writeState } = require('./receiver-state.cjs');
 
 function applyEvent(state, sessions, event) {
   const { session_id: id, revision, turnId, kind } = event;
@@ -34,28 +34,22 @@ function applyEvent(state, sessions, event) {
 
 async function receive() {
   const filename = process.argv[2];
-  const event = JSON.parse(await text(process.stdin));
-  let state = { selectionSeq: 0, selectedSessionId: null, selectionStatus: 'unknown', sessions: [] };
-  try {
-    state = JSON.parse(await fs.readFile(filename, 'utf8'));
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
+  const event = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await buffer(process.stdin)));
+  await withStateLock(filename, () => updateState(filename, event));
+}
+
+async function updateState(filename, event) {
+  const state = await readState(filename, event);
   const sessions = new Map(state.sessions);
   if (event.hook_event_name === 'HarnessEvent') state.lastHarnessEvent = event;
   else applyEvent(state, sessions, event);
   state.sessions = [...sessions];
   state.view = state.selectionStatus === 'cleared' ? null :
     (sessions.get(state.selectedSessionId) ?? { state: 'unknown', turnId: null });
-  // Readers either see the previous complete snapshot or this one.
-  const tmp = filename + '.' + randomUUID() + '.tmp';
-  try {
-    await fs.writeFile(tmp, JSON.stringify(state), { flag: 'wx' });
-    await fs.rename(tmp, filename);
-  } finally {
-    await fs.rm(tmp, { force: true });
-  }
+  await writeState(filename, state);
 }
 
 // The Cindy utility process retains its parent port after stdin reaches EOF.
-receive().then(() => process.exit(0), () => process.exit(1));
+receive().then(() => process.exit(0), error => {
+  process.stderr.write(error.message + '\n', () => process.exit(1));
+});

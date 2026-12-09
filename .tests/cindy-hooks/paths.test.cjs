@@ -104,7 +104,8 @@ test('dangling default symlinks are reported as invalid paths, without fallback'
   const result = await configStatus('', options);
   assert.equal(result.source, 'default');
   assert.equal(result.ok, false);
-  assert.equal(result.code, 'CONFIG_NOT_FOUND');
+  assert.equal(result.code, 'CONFIG_DANGLING_LINK');
+  await assert.rejects(loadConfig('', options), {hookCode: 'CONFIG_DANGLING_LINK'});
 });
 
 for (const platform of ['darwin', 'linux']) {
@@ -142,3 +143,25 @@ for (const platform of ['darwin', 'linux']) {
     assert.deepEqual(writes, []);
   });
 }
+
+test('explicit absent registration reports CONFIG_NOT_FOUND', async t => {
+  const {file, options} = await fixture(t);
+  await fs.mkdir(path.dirname(file), {recursive: true});
+  const result = await configStatus(file, options);
+  assert.equal(result.source, 'custom');
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'CONFIG_NOT_FOUND');
+  await assert.rejects(loadConfig(file, options), {hookCode: 'CONFIG_NOT_FOUND'});
+});
+
+test('dangling registration parent reports CONFIG_DANGLING_LINK', {skip: process.platform === 'win32'}, async t => {
+  const {file, options} = await fixture(t);
+  await fs.symlink('missing-directory', path.dirname(file));
+  for (const [input, source] of [['', 'default'], [file, 'custom']]) {
+    const result = await configStatus(input, options);
+    assert.equal(result.source, source);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'CONFIG_DANGLING_LINK');
+    await assert.rejects(loadConfig(input, options), {hookCode: 'CONFIG_DANGLING_LINK'});
+  }
+});

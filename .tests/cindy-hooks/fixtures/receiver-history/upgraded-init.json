@@ -1,0 +1,1 @@
+{"selectionSeq":0,"selectedSessionId":null,"sessions":[["A",{"revision":3,"turnId":"turn-a","state":"running","needsSnapshot":false}]],"view":{"state":"unknown","turnId":null},"lastHarnessEvent":{"v":1,"hook_event_name":"HarnessEvent","kind":"observation","session_id":"A","seq":1,"hostEvent":"did-task-state-changed","event":"state"}}

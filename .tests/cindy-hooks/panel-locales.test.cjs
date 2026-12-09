@@ -36,9 +36,9 @@ test('the panel follows host language changes without losing unsaved paths or hi
   }
   await settle();
   for (const [platform, defaultPath, customPath] of [
-    ['win32', 'C:\\Users\\Alan\\.cindy-hooks\\hooks.json', 'D:\\Hooks\\hooks.json'],
-    ['darwin', '/Users/alan/.cindy-hooks/hooks.json', '/Users/alan/My Hooks/hooks.json'],
-    ['linux', '/home/alan/.cindy-hooks/hooks.json', '/home/alan/My Hooks/hooks.json'],
+    ['win32', 'C:\\Users\\Example\\.cindy-hooks\\hooks.json', 'D:\\Hooks\\hooks.json'],
+    ['darwin', '/Users/example/.cindy-hooks/hooks.json', '/Users/example/My Hooks/hooks.json'],
+    ['linux', '/home/example/.cindy-hooks/hooks.json', '/home/example/My Hooks/hooks.json'],
   ]) {
     dispatch({ type: 'view', configPath: customPath, fileStatus: {
       ok: true, platform, source: 'custom', configPath: customPath, defaultPath,
