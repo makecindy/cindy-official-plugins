@@ -5,8 +5,8 @@
   "name": "Cindy Hooks",
   "author": "Alan Z",
   "icon": "assets/icon.png",
-  "version": "0.3.0",
-  "releaseNotes": "可在 Windows、macOS 和 Linux 上将任务和引擎的生命周期事件异步投递给本地命令。\n在面板中选择 hooks.json 所在目录或输入路径，即可查看当前配置来源与读取状态。",
+  "version": "0.3.1",
+  "releaseNotes": "修复本机任务等待回答或授权后恢复时轮次标识跳变、误报新轮的问题。采样先到时，后续宿主通知仍可准确报告一次变化。",
   "locales": {
     "zh-CN": "locales/zh-CN.json",
     "en": "locales/en.json",

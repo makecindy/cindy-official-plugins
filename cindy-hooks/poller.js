@@ -211,6 +211,7 @@
       const deviceKey = row?.deviceId || (id.includes('::') ? id.split('::')[0] : 'local');
       const device = this.devices.get(deviceKey);
       let snapshot = unknown();
+      let localTurn;
       const probe = { id, invalid: false };
       this.currentProbe = probe;
       try {
@@ -218,6 +219,10 @@
           const result = await this.call('get_session_runtime', { session_id: id });
           if (!result?.ok) throw responseError(result);
           snapshot = project(result, id);
+          if (deviceKey === 'local' && snapshot.state !== 'unknown') {
+            localTurn = { generation: result.turn_generation,
+              startedAtMs: typeof result.started_at === 'string' ? Date.parse(result.started_at) : null };
+          }
           device.runtimeFailures = 0;
           device.runtimeError = '';
         }
@@ -239,7 +244,7 @@
       else this.busyTasks.delete(id);
       if (row) row.known = snapshot.state !== 'unknown';
       this.unavailableRows.delete(id);
-      await this.onSample(id, snapshot);
+      await this.onSample(id, snapshot, localTurn);
     }
     async cycle(epoch) {
       await this.discover(epoch);
