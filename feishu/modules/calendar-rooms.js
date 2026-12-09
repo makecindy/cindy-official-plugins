@@ -85,6 +85,7 @@ async function crSearchPage(keyword, a, pageToken, callId) {
   var result = await calendarReadList({
     url: API + '/open-apis/vc/v1/rooms/search' + qs({ user_id_type: 'open_id' }),
     method: 'POST',
+    readOnly: true,
     body: body,
     callId: callId,
   }, 'rooms', '会议室搜索结果');
@@ -198,6 +199,7 @@ async function crFreebusy(target, st, et, timeZone, callId) {
   var r = await api({
     url: API + '/open-apis/calendar/v4/freebusy/list' + (target.user_id ? qs({ user_id_type: 'open_id' }) : ''),
     method: 'POST',
+    readOnly: true,
     body: body,
     callId: callId,
     requireEnvelope: true,

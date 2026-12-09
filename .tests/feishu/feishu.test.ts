@@ -2139,9 +2139,15 @@ describe('builtin feishu ghost', () => {
         const result = await h.call('call_tool', { name: 'calendar_create_event', args: {
           summary: 's', start_time: '2026-12-07 14:00', end_time: '2026-12-07 15:00', ...invitees,
         } });
-        expect(result.ok).toBe(false);
-        expect(result.message).toContain('日程创建结果未知');
-        expect(result.message).toContain('先按日历、标题和时段核对');
+        // 回执本身不完整:按"写入结果未知"交卷;信封完整但缺 event_id:仍由操作自己报告。
+        const incomplete = response === truncatedCalendarResponse;
+        expect(result.ok).toBe(incomplete);
+        if (incomplete) {
+          expect(result.result).toMatchObject({ outcome: 'unknown', retry_prohibited: true, operation: 'calendar_create_event' });
+        }
+        const text = incomplete ? String((result.result as { error?: unknown }).error) : result.message;
+        expect(text).toContain('日程创建结果未知');
+        expect(text).toContain('先按日历、标题和时段核对');
         expect(h.requests).toHaveLength(1);
       }
     }

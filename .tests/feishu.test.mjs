@@ -1,8 +1,9 @@
-// Invitation (help), follow-up and mailbox suites: plain node:test files, run with this entry in CI.
+// Invitation (help), follow-up, mailbox and write-outcome suites: plain node:test files, run with this entry in CI.
 import './feishu/help/flow.test.mjs';
 import './feishu/help/integration.test.mjs';
 import './feishu/follow-up-hardening.test.mjs';
 import './feishu/mail.test.mjs';
+import './feishu/write-outcome.test.mjs';
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';

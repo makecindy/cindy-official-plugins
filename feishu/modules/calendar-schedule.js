@@ -125,6 +125,7 @@ op(
       url: API + '/open-apis/calendar/v4/calendars/' + encodeURIComponent(calId) + '/events/search' +
         qs({ user_id_type: 'open_id', page_size: a.page_size, page_token: a.page_token }),
       method: 'POST',
+      readOnly: true,
       body: body,
       callId: c,
     }, 'items', '日程搜索结果');

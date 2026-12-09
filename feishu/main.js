@@ -230,6 +230,39 @@ function rateLimitJitterMs(waitMs) {
   return Math.floor(Math.random() * span);
 }
 
+/* ── 写请求的结果判定 ──────────────────────────────────────────────────
+ * 写请求 = 非 GET、调用处没有标 readOnly(只读的 POST 搜索 / 批量查询),且所在操作
+ * 在目录里登记为写操作(wop);不经 call_tool 的调用没有目录信息,只按前两条判断。
+ * 写请求一旦可能已到达飞书,却没有拿到完整的成功或拒绝回执,就标 resultUnknown:
+ * 调用方不得把它当成普通失败去改参重试,call_tool 也据此交回"结果未知"。
+ */
+/** 进行中的 call_tool:callId → { write: 目录登记为写操作, unknownWrite: 出现过结果未知的写请求 }。 */
+var toolCalls = Object.create(null);
+
+/** 主机明确表示请求没有发出的失败码:域名解析失败、连接被拒,或发送前就被主机拒绝。 */
+var FETCH_NOT_SENT_CODES = {
+  DNS_FAILED: 1,
+  CONNECTION_REFUSED: 1,
+  PERMISSION_DENIED: 1,
+  NETWORK_INVALID_REQUEST: 1,
+  NETWORK_INSECURE_ORIGIN: 1,
+  NETWORK_CREDENTIAL_UNAVAILABLE: 1,
+};
+
+/**
+ * 主机没有完成请求时,能否确定请求没有发出。只认明确的信号:上面的失败码,或
+ * 凭证未就绪(主机在发请求前注入凭证,文案以「凭证「」开头)。其余一律按可能已发出处理。
+ */
+function fetchNotSent(r) {
+  return Boolean(r) && (FETCH_NOT_SENT_CODES[r.errorCode] === 1 || /^凭证「/.test(String(r.message || '')));
+}
+
+function unknownWrite(call, result) {
+  result.resultUnknown = true;
+  if (call) call.unknownWrite = true;
+  return result;
+}
+
 /**
  * 统一的飞书 OpenAPI 调用。凭证由主机注入,这里只管 URL / 方法 / 体。
  * 飞书信封 { code, msg, data }:HTTP 2xx 且 code===0 才算成功,成功返回
@@ -237,11 +270,15 @@ function rateLimitJitterMs(waitMs) {
  * (不低于本次的指数退避下限)并加抖动,最多重试 2 次;发请求前等待共享
  * 暂停窗口,醒来后复查——同一次 api 调用的所有尝试共用等待预算,超出即报限流。
  * noRetry 的调用方自管退避,不等待共享窗口,但其限流结果仍会登记给同接口的其它请求。
+ * 写请求必须拿到完整信封:传输失败、响应缺失 / 截断 / 无法解析或 HTTP 5xx 都返回
+ * resultUnknown;HTTP 4xx、带业务码的拒绝和限流仍是确定的失败。
  */
 async function api(opts) {
   var attempt = 0;
   var waitedMs = 0;
   var method = opts.method || 'GET';
+  var call = opts.callId ? toolCalls[opts.callId] : null;
+  var isWrite = method !== 'GET' && !opts.readOnly && (!call || call.write);
   var limitKey = rateLimitRouteKey(method, opts.url, opts.authAccount);
   for (;;) {
     if (!opts.noRetry) {
@@ -269,14 +306,29 @@ async function api(opts) {
       req.headers['Content-Type'] = 'application/json';
       req.body = JSON.stringify(opts.body);
     }
-    var r = await cindy.fetch(req);
-    if (!r.ok) return { err: r.message };
+    var r;
+    if (isWrite) {
+      try {
+        r = await cindy.fetch(req);
+      } catch (e) {
+        r = { ok: false, message: e && e.message ? e.message : String(e) };
+      }
+      if (!r || !r.ok) {
+        if (fetchNotSent(r)) return { err: r.message || '请求没有发出' };
+        return unknownWrite(call, { err: (r && r.message) || '请求没有取得响应' });
+      }
+    } else {
+      r = await cindy.fetch(req);
+      if (!r.ok) return { err: r.message };
+    }
     var d = null;
     if (r.body) {
       try { d = JSON.parse(r.body); } catch (e) { d = null; }
     }
     var bizCode = d && typeof d.code === 'number' ? d.code : null;
-    var incompleteEnvelope = opts.requireEnvelope && (r.truncated || !Number.isInteger(r.status) || !d || !Number.isInteger(bizCode));
+    // 写请求默认要求完整信封;HTTP 4xx 本身就是明确拒绝,没有信封也按确定失败处理。
+    var needsEnvelope = opts.requireEnvelope || (isWrite && !(r.status >= 400 && r.status < 500));
+    var incompleteEnvelope = needsEnvelope && (r.truncated || !Number.isInteger(r.status) || !d || !Number.isInteger(bizCode));
     var isRateLimited = r.status === 429 || (!incompleteEnvelope && bizCode === 99991400);
     if (isRateLimited) {
       var now = Date.now();
@@ -287,7 +339,8 @@ async function api(opts) {
       var exceedsBudget = waitedMs + retryWaitMs > RATE_LIMIT_MAX_WAIT_MS;
     }
     if (incompleteEnvelope) {
-      return { err: 'Incomplete Feishu response', resultUnknown: true };
+      var incomplete = { err: 'Incomplete Feishu response', resultUnknown: true };
+      return isWrite ? unknownWrite(call, incomplete) : incomplete;
     }
     var failed = r.status < 200 || r.status >= 300 || (bizCode !== null && bizCode !== 0);
     if (!failed) {
@@ -306,7 +359,9 @@ async function api(opts) {
     var errText = isRateLimited && exceedsBudget
       ? rateLimitedMessage(retryWaitMs)
       : classifyFeishu(r.status, bizCode, msg, d && d.error);
-    return { err: errText, status: r.status, bizCode: bizCode };
+    var failure = { err: errText, status: r.status, bizCode: bizCode };
+    // 服务端错误不能证明写入没有生效。
+    return isWrite && r.status >= 500 ? unknownWrite(call, failure) : failure;
   }
 }
 
@@ -795,6 +850,7 @@ async function miscSearchDocs(query, docsTypes, count, callId) {
   return api({
     url: API + '/open-apis/suite/docs-api/search/object',
     method: 'POST',
+    readOnly: true,
     body: { search_key: query, count: count, docs_types: docsTypes },
     callId: callId,
   });
@@ -1389,6 +1445,7 @@ async function mnMinutesSearchByWindow(startRfc, endRfc, query, pageSize, callId
   var r = await api({
     url: API + '/open-apis/minutes/v1/minutes/search' + qs({ page_size: pageSize }),
     method: 'POST',
+    readOnly: true,
     body: body,
     callId: callId,
   });
@@ -1456,6 +1513,7 @@ async function mnVcSearchPage(a, callId) {
   return api({
     url: API + '/open-apis/vc/v1/meetings/search' + qs({ page_size: a.page_size || 15, page_token: a.page_token }),
     method: 'POST',
+    readOnly: true,
     body: body,
     callId: callId,
   });
@@ -1478,6 +1536,7 @@ async function mnMinutesSearchPage(a, callId) {
   return api({
     url: API + '/open-apis/minutes/v1/minutes/search' + qs({ page_size: a.page_size || 15, page_token: a.page_token }),
     method: 'POST',
+    readOnly: true,
     body: body,
     callId: callId,
   });
@@ -2446,6 +2505,7 @@ op(
     var r = await api({
       url: API + '/open-apis/approval/v4/approvals/search_launchable',
       method: 'POST',
+      readOnly: true,
       // search_launchable 的分页与筛选都走 body(官方 dry-run 核对),不同于本文件其余分页端点的 qs。
       body: {
         keyword: a.keyword,
@@ -3305,6 +3365,7 @@ async function fetchEmbedAndMentionTitles(embedded, mentionedDocs, callId) {
     var r = await api({
       url: API + '/open-apis/drive/v1/metas/batch_query' + qs({ user_id_type: 'open_id' }),
       method: 'POST',
+      readOnly: true,
       body: { request_docs: batch, with_url: true },
       callId: callId,
     });
@@ -3772,6 +3833,7 @@ op(
     var r = await api({
       url: API + '/open-apis/docx/v1/documents/blocks/convert',
       method: 'POST',
+      readOnly: true,
       body: { content_type: a.content_type, content: String(a.content) },
       callId: c,
     });
@@ -4816,6 +4878,7 @@ async function shAiReadCellRangesOnce(token, sheetId, range, callId, cellLimit, 
   var r = await api({
     url: API + '/open-apis/sheet_ai/v2/spreadsheets/' + encodeURIComponent(token) + '/tools/invoke_read',
     method: 'POST',
+    readOnly: true,
     body: {
       tool_name: 'get_cell_ranges',
       // Sheet AI expects input as a JSON-encoded string, not an object.
@@ -5428,6 +5491,7 @@ async function imResolveP2pChatId(openId, callId) {
   var r = await api({
     url: API + '/open-apis/im/v1/chat_p2p/batch_query' + qs({ chatter_id_type: 'open_id' }),
     method: 'POST',
+    readOnly: true,
     body: { chatter_ids: [openId] },
     callId: callId,
   });
@@ -5523,6 +5587,7 @@ op(
       var r = await api({
         url: API + '/open-apis/im/v2/chats/search' + qs({ page_size: applied, page_token: a.page_token }),
         method: 'POST',
+        readOnly: true,
         body: body,
         callId: c,
       });
@@ -5824,6 +5889,7 @@ op(
         page_token: a.page_token,
       }),
       method: 'POST',
+      readOnly: true,
       body: body,
       callId: c,
     });
@@ -6191,6 +6257,7 @@ async function resolveEmailToOpenId(email, callId) {
   var r = await api({
     url: API + '/open-apis/contact/v3/users/search' + qs({ page_size: 30 }),
     method: 'POST',
+    readOnly: true,
     body: { query: normalized },
     callId: callId,
   });
@@ -7641,6 +7708,20 @@ function listTools(args) {
   return { ok: true, result: result };
 }
 
+/**
+ * 写请求已发出但结果未知时的交卷体(与 mail_send 同形:outcome / retry_prohibited)。
+ * error 保留原始失败说明;操作自己已核对出结论并正常交卷的,不走这里。
+ */
+function unknownWriteResult(name, error) {
+  return {
+    outcome: 'unknown',
+    retry_prohibited: true,
+    operation: name,
+    error: error,
+    warning: '写请求已发出,但没有取得飞书的完整确认,操作可能已经生效;为避免重复执行,禁止自动重试。请先读取远端当前状态核对,再由用户决定后续动作。',
+  };
+}
+
 async function callTool(args, callId) {
   var name = args && args.name ? String(args.name) : '';
   if (!name) return fail('需要 name(list_tools 可查)');
@@ -7665,8 +7746,19 @@ async function callTool(args, callId) {
   if (args.dir_deposit) inner.dir_deposit = args.dir_deposit;
   if (args.attachments && inner.attachments === undefined) inner.attachments = args.attachments;
   if (name === 'sheet_insert_cell_media' || name === 'bitable_upload_attachment') inner.cindy_handoff_files = args.cindy_handoff_files;
-  var out = await entry.run(inner, callId);
+  var call = callId ? (toolCalls[callId] = { write: Boolean(entry.write), unknownWrite: false }) : null;
+  var out;
+  try {
+    out = await entry.run(inner, callId);
+  } catch (e) {
+    if (!call || !call.unknownWrite) throw e;
+    out = { err: e && e.message ? e.message : String(e) };
+  } finally {
+    if (call) delete toolCalls[callId];
+  }
   if (out.err) {
+    // 写请求结果未知:不带参数说明,不提示改参重试,先核对远端状态。
+    if (call && call.unknownWrite) return { ok: true, result: unknownWriteResult(name, out.err) };
     // 失败带上参数说明,供 AI 自纠重试(两段式约定)。
     return fail(out.err + '\n该操作参数:' + entry.params);
   }
