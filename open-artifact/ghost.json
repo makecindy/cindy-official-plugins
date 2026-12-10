@@ -4,7 +4,7 @@
   "id": "open-artifact",
   "name": "Open Artifact",
   "author": "GaoWeiLiuXD",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "icon": "assets/icon.png",
   "description": "Create, edit, and comment on Open Artifact work in the task sidebar.",
   "whenToUse": "Create or edit a deck, design, whiteboard, spreadsheet, dashboard, document, or animation as a live artifact.",
@@ -339,5 +339,5 @@
     "en": "README.md",
     "zh-CN": "README.zh-CN.md"
   },
-  "releaseNotes": "随包升级至 Open Artifacts 0.26.1，更新设计画布、白板等编辑器及作品类型的指引。\n保留已保存的作品链接，可从原任务继续打开、编辑和查看评论。"
+  "releaseNotes": "随包升级至 Open Artifacts 0.26.3，修复评论卡片「⋯」菜单中编辑和删除线程无法点击的问题。\n白板导出 PNG 时会显示进度，由运行时保存时会提示文件路径。"
 }

@@ -1,5 +1,5 @@
 {
   "name": "Antigravity",
-  "description": "このコンピューターの Google Antigravity CLI（agy）で Cindy のタスクを実行します。リモートタスクと共有タスクでは、そのタスクに提供される Cindy ツールを使います。",
+  "description": "このコンピューターの Google Antigravity CLI（agy）で Cindy のタスクを実行します。Google アカウントに加え、Cindy の Gemini API プロバイダーとも組み合わせて利用できます。リモートタスクと共有タスクでは、そのタスクに提供される Cindy ツールを使います。",
   "whenToUse": "Antigravity の CLI（agy）で Cindy のタスクを実行するときに使用します。"
 }

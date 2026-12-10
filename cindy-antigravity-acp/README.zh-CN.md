@@ -6,6 +6,8 @@
 
 从 agy 1.5.26 起，ACP 服务器默认采用懒加载。本机任务以及远程和分享任务都会请求直接加载该任务登记的 MCP 服务器，让已按预算压缩的 Cindy 工具保持直连调用，避免退回 `call_mcp_tool`。在远程和分享任务中，如果 agy 仍走懒加载入口，hook 会校验目标服务器是否在该任务中登记。
 
+在支持 `google-generative-ai` 宿主模型路由的 Cindy 版本上，Antigravity 还会作为执行引擎出现在兼容的 Cindy Gemini API 模型供应商（如 Google Gemini API 或自定义 `google-generative-ai` 端点）下。这类本机任务会以 `modelProvider: "gemini"` 启动 `agy`，经 Cindy 单会话环回代理和短时口令转发推理请求，并使用独立的会话数据目录（`antigravity-cli-host-routed`），真实 API Key 不会进入插件，也不影响已有的 Google 账号订阅池。
+
 Antigravity 生成的图片一保存就会显示在 Cindy 里，本机任务和远程、分享任务都一样。远程和分享任务（agy 1.5.19 及以上，hooks 模式）里，Antigravity 可以生成图片，也可以编辑同一会话里的图片：用户附上的图片、通过 `cindy_exec` `Read` 读到的图片和它之前生成的图片。fail-closed 的 `PreToolUse` 校验会拒绝 agy 所在电脑上的其他任何文件。任务所在电脑上的 Cindy 支持时，模型用 `cindy_exec` `Write` 加 `media_url` 把生成的图片存进项目：插件把图片路径换成它在 Cindy 里的地址，由 Cindy 写入它已为该任务保存的图片；不支持时图片只留在聊天里。
 
 ## Windows 11 上其他应用也开始卡顿

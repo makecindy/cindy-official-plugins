@@ -1,5 +1,5 @@
 {
   "name": "Antigravity",
-  "description": "把本机安装的 Google Antigravity 命令行（agy）作为执行引擎，在 Cindy 里运行任务。远程和分享任务使用该任务提供的 Cindy 工具。",
+  "description": "把本机安装的 Google Antigravity 命令行（agy）作为执行引擎，在 Cindy 里运行任务；既支持 Google 账号登录，也支持搭配 Cindy 的 Gemini API 供应商。远程和分享任务使用该任务提供的 Cindy 工具。",
   "whenToUse": "需要通过本机 agy 使用 Antigravity 执行 Cindy 任务时使用。"
 }
