@@ -150,6 +150,10 @@ process.stdin.on('data', (chunk) => {
         });
       }
     } else if (msg.method === 'session/set_config_option') {
+      if (process.env.FAKE_MODEL_SET_ERROR === '1' && msg.params?.configId === 'model') {
+        send({ jsonrpc: '2.0', id: msg.id, error: { code: -32001, message: 'model template rejected' } });
+        continue;
+      }
       if (msg.params?.configId === 'model') {
         currentModel = msg.params.value;
       }
@@ -402,6 +406,31 @@ describe('cindy-antigravity-acp host model routing', () => {
     assert.equal(launch.requests[3].params.value, 'gemini-4-neon');
     assert.equal(launch.requests[4].params.configId, 'thought_level');
     assert.equal(launch.requests[4].params.value, 'xhigh');
+  });
+
+  test('agy-acp returns template model alignment errors for the original session request', async (t) => {
+    const fx = makeFakeAgy(t);
+    const proc = startEntry({
+      PATH: fx.binDir + path.delimiter + process.env.PATH,
+      HOME: fx.homeDir,
+      FAKE_AGY_RECORD: fx.recordFile,
+      FAKE_MODEL_SET_ERROR: '1',
+      [HOST_PROXY_URL_ENV]: 'http://127.0.0.1:43210',
+      [HOST_PROXY_TOKEN_ENV]: 'ephemeral-tok',
+      [HOST_PROXY_PROTOCOL_ENV]: 'google-generative-ai',
+      [HOST_PROXY_MODEL_ENV]: 'gemini-4-custom',
+    });
+
+    await proc.rpc('initialize', { protocolVersion: 1, clientCapabilities: {} });
+    const session = await proc.rpc('session/new', { cwd: fx.dir, mcpServers: [] });
+    assert.deepEqual(session, {
+      jsonrpc: '2.0',
+      id: 2,
+      error: { code: -32001, message: 'model template rejected' },
+    });
+
+    const exited = await proc.close();
+    assert.equal(exited.code, 0);
   });
 
   test('agy-acp surfaces host-routed API key errors as plain -32603 without OAuth auth-required metadata', async (t) => {

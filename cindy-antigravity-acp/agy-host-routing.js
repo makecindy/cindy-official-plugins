@@ -339,8 +339,14 @@ function createHostRoutingRelay(hostModelRoute) {
       if (align) {
         pendingModelAligns.delete(message.id);
         const state = sessions.get(align.sessionId);
+        if (message.error) {
+          return {
+            action: 'reply',
+            message: { ...message, id: align.openMessage.id },
+          };
+        }
         let merged = align.openMessage;
-        if (!message.error && isObject(message.result) && Array.isArray(message.result.configOptions)) {
+        if (isObject(message.result) && Array.isArray(message.result.configOptions)) {
           if (state) {
             state.currentTemplate = align.templateModel;
             state.configOptions = message.result.configOptions;
