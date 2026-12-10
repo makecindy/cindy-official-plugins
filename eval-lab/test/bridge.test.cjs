@@ -1450,3 +1450,116 @@ test('claude-code agent_kind matches cc route, clears stale error when running, 
  assert.equal(b.config.batch.items[1].status,'running');
  assert.equal(b.config.batch.items[1].error,undefined);
 });
+test('timing-sensitive perf questions defer grading until CPU is idle while freeing slots and grading deterministic questions immediately',async()=>{
+ const b=bridge({root:'/selected'});
+ const origNode=b.cindy.node.request;
+ const gradedCalls=[],stateCalls=[];
+ let teamWorkers=[];
+ b.cindy.tasks.capabilities=async()=>({operations:['create','send','getRun','readMessages']});
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,waitingForUser:false,capacity:{hardLimit:4,remainingSlots:2},workers:teamWorkers});
+ b.cindy.node.request=async x=>{
+  if(x.method==='bank')return {ok:true,result:{questions:[{key:'online:fixture:perf-jsonl-hotpaths@v2'},{key:'online:fixture:perf-github-api-budget@v2'},{key:'online:fixture:opt-cshare-compression@v2'}]}};
+  if(['online_inspect','online_cached'].includes(x.method))return {ok:true,result:{indexId:'fixture',questions:[{key:'perf-jsonl-hotpaths@v2',installedKey:'online:fixture:perf-jsonl-hotpaths@v2'},{key:'perf-github-api-budget@v2',installedKey:'online:fixture:perf-github-api-budget@v2'},{key:'opt-cshare-compression@v2',installedKey:'online:fixture:opt-cshare-compression@v2'}]}};
+  if(x.method==='coordinator_state'){stateCalls.push(x.params);return origNode(x);}
+  if(x.method==='grade'||x.method==='reconcile_result'){if(x.method==='grade')gradedCalls.push(x.params.runId);return {ok:true,result:{status:'graded',score:0.9,scoreExact:'9/10',durationSeconds:25,totalTokens:12000}};}
+  return origNode(x);
+ };
+ await b.ui('start-perf','start',{questions:['online:fixture:perf-jsonl-hotpaths@v2','online:fixture:perf-github-api-budget@v2','online:fixture:opt-cshare-compression@v2'],configurations:[configuration]});
+ const [itPerf,itBudget,itOpt]=b.config.batch.items;
+ const lbl=x=>'eval-'+x.runId.replaceAll('-','').slice(0,27);
+ // Timing-sensitive perf-jsonl-hotpaths AND deterministic perf-github-api-budget finish while opt-cshare-compression is still running.
+ teamWorkers=[
+  {worker_id:'w-perf',session_id:'s-perf',label:lbl(itPerf),status:'done',is_working:false,queued_count:0,model:configuration.model,agent_kind:'codex',effort:configuration.effort,providerId:configuration.provider,fastMode:false,working_dir:itPerf.prepared.workspace,lastTurnEndedAt:1700000010000},
+  {worker_id:'w-budget',session_id:'s-budget',label:lbl(itBudget),status:'done',is_working:false,queued_count:0,model:configuration.model,agent_kind:'codex',effort:configuration.effort,providerId:configuration.provider,fastMode:false,working_dir:itBudget.prepared.workspace,lastTurnEndedAt:1700000011000},
+  {worker_id:'w-opt',session_id:'s-opt',label:lbl(itOpt),status:'running',is_working:true,queued_count:0,model:configuration.model,agent_kind:'codex',effort:configuration.effort,providerId:configuration.provider,fastMode:false,working_dir:itOpt.prepared.workspace},
+ ];
+ await b.ui('tick-busy','query');
+ const busyJob=b.replies.find(r=>r.id==='tick-busy').result;
+ // Deterministic perf-github-api-budget graded immediately; timing-sensitive perf-jsonl-hotpaths deferred + slot released immediately.
+ assert.deepEqual(gradedCalls,[itBudget.runId]);
+ assert.equal(b.config.batch.items[0].status,'completed');
+ assert.equal(b.config.batch.items[0].deferredTimingGrade,true);
+ assert.equal(b.config.batch.items[0].released,true);
+ assert.equal(busyJob.items[0].deferredTimingGrade,true);
+ assert.equal(b.config.batch.items[1].status,'graded');
+ assert.ok(b.calls.some(c=>c.releaseWorker?.workerId==='w-perf'));
+ // Deferred item is recorded in coordinator_state.settled so the coordinator never re-dispatches it.
+ assert.ok(stateCalls.at(-1).settled.some(s=>s.label===lbl(itPerf)));
+ // Once opt-cshare-compression finishes (totalActive === 0), both opt and deferred perf grade serially on an idle CPU!
+ teamWorkers=[
+  {worker_id:'w-opt',session_id:'s-opt',label:lbl(itOpt),status:'done',is_working:false,queued_count:0,model:configuration.model,agent_kind:'codex',effort:configuration.effort,providerId:configuration.provider,fastMode:false,working_dir:itOpt.prepared.workspace,lastTurnEndedAt:1700000020000},
+ ];
+ await b.ui('tick-idle','query');
+ const doneJob=b.replies.find(r=>r.id==='tick-idle').result;
+ assert.deepEqual(gradedCalls,[itBudget.runId,itOpt.runId,itPerf.runId]);
+ assert.equal(doneJob.status,'completed');
+ assert.equal(doneJob.items.every(x=>x.status==='graded'),true);
+ assert.equal(b.config.batch.items[0].deferredTimingGrade,undefined);
+ assert.equal(b.config.batch.items[0].waitReason,undefined);
+});
+test('ACP observed effort, app-exit interruption scan, zero-token defense, stale customModels cleanup, and multi-wave coordinator routing',async()=>{
+ const acpCatalog={ok:true,models:[
+  {id:'gemini-4-neon',name:'Gemini 4 Neon',agent:'acp',providerId:'acp-plugin:antigravity:agy',providerName:'Antigravity',harnessName:'Antigravity',efforts:['default','high'],defaultEffort:'default'},
+  {id:'model-b',name:'Model B',agent:'codex',providerId:'own-account',providerName:'My account',efforts:['high'],defaultEffort:'high'},
+ ]};
+ const b=bridge({root:'/selected',customModels:[
+  {model:'gemini-4-neon',label:'gemini-4-neon',harness:'acp',provider:'acp-plugin:antigravity:agy',providerLabel:'_root__antigravity / agy',efforts:['default'],defaultEffort:'default',custom:true},
+  {model:'unlisted-acp',label:'Unlisted ACP',harness:'acp',provider:'acp-plugin:other:cli',providerLabel:'other / cli',efforts:['default'],defaultEffort:'default',custom:true},
+ ]},acpCatalog);
+ const opened=[],gradeReceipts=[];
+ const teams=new Map(),origCreate=b.cindy.tasks.create,origSend=b.cindy.tasks.send,origNode=b.cindy.node.request;
+ b.cindy.tasks.capabilities=async()=>({operations:['create','send','getRun','setHidden','open','readMessages'],hiddenTasks:true,createPermissionMode:true});
+ b.cindy.tasks.open=async x=>{opened.push(x);return {opened:true,taskId:x.taskId};};
+ b.cindy.tasks.create=async x=>{const t=await origCreate(x);teams.set(t.taskId,{leadWorking:false,waitingForUser:false,capacity:{hardLimit:4,remainingSlots:4},coordinatorUsage:{tokens:0,costUSD:null},workers:[]});return t;};
+ b.cindy.tasks.send=async x=>{const r=await origSend(x);r.status='completed';return r;};
+ b.cindy.tasks.getTeam=async x=>({ok:true,...(teams.get(x.taskId)||{leadWorking:false,waitingForUser:false,workers:[]})});
+ b.cindy.tasks.readMessages=async x=>{
+  if(x.taskId==='s-acp-1')return {items:[
+   {id:'u1',role:'user',content:'Start task',createdAt:1700000000000},
+   {id:'a1',role:'assistant',content:'Working...',createdAt:1700000010000},
+   {id:'u2',role:'user',content:'[UI_ACTION_TRIGGER] The previous turn was interrupted because the app exited mid-run. Continue.',createdAt:1700000310000},
+  ]};
+  return {items:[]};
+ };
+ b.cindy.node.request=async x=>{
+  if(x.method==='bank')return {ok:true,result:{questions:[{key:'online:fixture:opt-demo@v1'}]}};
+  if(['online_inspect','online_cached'].includes(x.method))return {ok:true,result:{indexId:'fixture',questions:[{key:'opt-demo@v1',installedKey:'online:fixture:opt-demo@v1'}]}};
+  if(x.method==='grade'){
+   gradeReceipts.push(x.params.receipt);
+   return {ok:true,result:{status:'graded',score:0.8,scoreExact:'4/5',durationSeconds:350,totalTokens:null,executedEffort:x.params.receipt.acceptedConfig?.effort,interrupted:!!x.params.receipt.interruptions?.count,interruptionCount:x.params.receipt.interruptions?.count,interruptedGapSeconds:x.params.receipt.interruptions?.gapSeconds}};
+  }
+  if(x.method==='reconcile_result'){
+   return {ok:true,result:{status:'graded',score:0.8,scoreExact:'4/5',durationSeconds:350,totalTokens:null,executedEffort:x.params.receipt?.acceptedConfig?.effort,interrupted:!!x.params.receipt?.interruptions?.count,interruptionCount:x.params.receipt?.interruptions?.count,interruptedGapSeconds:x.params.receipt?.interruptions?.gapSeconds}};
+  }
+  return origNode(x);
+ };
+ // Status self-heals stale customModels now covered by official catalog while preserving unlisted custom models.
+ await b.ui('st-prune','status');
+ await new Promise(r=>setTimeout(r,20));
+ assert.deepEqual((b.config.customModels||[]).map(x=>x.model),['unlisted-acp']);
+ const acpCfg={model:'gemini-4-neon',harness:'acp',provider:'acp-plugin:antigravity:agy',effort:'default'};
+ const cfgB={model:'model-b',harness:'codex',provider:'own-account',effort:'high'};
+ await b.ui('start-acp2','start',{questions:['online:fixture:opt-demo@v1'],configurations:[acpCfg]});
+ const t1=b.config.batch.coordinator.taskId,item1=b.config.batch.items[0],lbl1='eval-'+item1.runId.replaceAll('-','').slice(0,27);
+ // Add Wave 2 while Wave 1 is running -> exposes coordinators[] for both waves and opens Wave 2 explicitly by taskId.
+ teams.get(t1).workers=[{worker_id:'w1',session_id:'s-acp-1',label:lbl1,status:'running',is_working:true,queued_count:0,model:acpCfg.model,agent_kind:'acp',effort:'high',providerId:acpCfg.provider,fastMode:false,working_dir:item1.prepared.workspace}];
+ await b.ui('add-w2','batch_add_models',{configurations:[cfgB]});
+ const t2=b.config.batch.waves[0].coordinator.taskId;
+ const addJob=b.replies.find(r=>r.id==='add-w2').result.job;
+ assert.equal(addJob.coordinators.length,2);
+ assert.deepEqual(plain(addJob.coordinators.map(c=>c.taskId)),[t1,t2]);
+ assert.equal(addJob.coordinatorUsage.tokens,null);
+ await b.ui('open-w2','coordinator_open',{taskId:t2});
+ assert.deepEqual(opened.map(x=>x.taskId),[t2]);
+ // Wave 1 worker finishes with observed effort 'high', tokens: 0, and app-exit interruption.
+ teams.get(t1).workers=[{worker_id:'w1',session_id:'s-acp-1',label:lbl1,status:'done',is_working:false,queued_count:0,model:acpCfg.model,agent_kind:'acp',effort:'high',providerId:acpCfg.provider,fastMode:false,working_dir:item1.prepared.workspace,startedAt:1700000000000,lastTurnEndedAt:1700000350000,usage:{tokens:0,costUSD:null}}];
+ await b.ui('poll-acp','query');
+ const pollJob=b.replies.find(r=>r.id==='poll-acp').result;
+ assert.equal(gradeReceipts.length,1);
+ assert.equal(gradeReceipts[0].acceptedConfig.effort,'high');
+ assert.deepEqual(plain(gradeReceipts[0].interruptions),{count:1,gapSeconds:300});
+ assert.equal(pollJob.items[0].executedEffort,'high');
+ assert.equal(pollJob.items[0].interrupted,true);
+ assert.equal(pollJob.items[0].interruptedGapSeconds,300);
+ assert.equal(pollJob.items[0].totalTokens,undefined);
+});
