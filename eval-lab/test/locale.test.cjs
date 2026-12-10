@@ -152,7 +152,7 @@ test('frozen manifest budget diagnostic keeps all locale fallbacks',()=>{const m
 test('damaged run and assessment diagnostics retain locale fallback',()=>{for(const message of ['评分诊断损坏，请恢复诊断文件后重试费用复核；原成绩保留。','评测记录损坏，请恢复该记录文件后刷新；原文件保留，未计分。']){assert.equal(translate('zh-CN',message),message);for(const locale of ['en','ja','ko'])assert.doesNotMatch(translate(locale,message),/[\u3400-\u9fff]/);}});
 test('default and official bank names, descriptions and scoring notes have English text',()=>{
  const banks=JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname,'../bank/official.json'),'utf8'));
- for(const text of ['Cindy 实战题库','跨平台，数值优化与根因修复，独立验收','每题 1 分：数值题从现行基线到目标连续计分，其中真实负载优化题的目标是测得的物理或信息下限；根因题按考核点完成度计分；正确性门禁不过记 0 分。','更换位置不搬移或删除旧数据。Cindy 实战题库跨平台，需要 Node.js 20 以上和 Python 3。']){
+ for(const text of ['Cindy 实战题库','跨平台，数值优化与根因修复，独立验收','每题 1 分：数值题从现行基线到目标连续计分，其中真实负载优化题的目标是测得的物理或信息下限；根因题按考核点完成度计分；正确性门禁不过记 0 分。','更换位置不搬移或删除旧数据。Cindy 实战题库跨平台，需要 Node.js 20 以上和 Python 3。','当前 Cindy 版本不支持共享或远程模型来源，请升级 Cindy 后重试，或选择本机来源。','所选模型不支持 Ultrafast，请调整 Fast 模式后重试','共享','共享来源','远程电脑','Ultrafast 单独计分']){
   assert.equal(translate('zh-CN',text),text);assert.doesNotMatch(translate('en',text),/[㐀-鿿]/,text);
  }
  for(const b of banks)for(const text of [b.name,b.description,b.note]){assert.equal(translate('zh-CN',text),text);assert.doesNotMatch(translate('en',text),/[㐀-鿿]/,text);}

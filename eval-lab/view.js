@@ -6,16 +6,16 @@ const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 let state={banks:[],models:[],runs:[],drafts:[]},bankId='default',busy=false,refreshing=false,modelStamp='',onlineIndex=null,dismissedJobId=null,modelsLoaded=false;
 // Configurations to test, kept across visits on this device. Catalog rows are matched by identity, never by list position.
 const PICKS_KEY='eval-picks-v1',PERMISSION_KEY='eval-permission';
-const pickKey=x=>JSON.stringify([x.provider,x.harness,x.model]);
-let picks=[];try{picks=(JSON.parse(localStorage.getItem(PICKS_KEY)||'[]')||[]).filter(x=>x&&['model','harness','provider'].every(k=>typeof x[k]==='string')).map(x=>({model:x.model,harness:x.harness,provider:x.provider,efforts:new Set((Array.isArray(x.efforts)?x.efforts:[]).filter(e=>typeof e==='string')),fast:x.fast===true}));}catch{picks=[];}
+const pickKey=x=>JSON.stringify([x.provider,x.harness,x.model,x.agentDeviceId||'']);
+let picks=[];try{picks=(JSON.parse(localStorage.getItem(PICKS_KEY)||'[]')||[]).filter(x=>x&&['model','harness','provider'].every(k=>typeof x[k]==='string')).map(x=>({model:x.model,harness:x.harness,provider:x.provider,...(typeof x.agentDeviceId==='string'&&x.agentDeviceId?{agentDeviceId:x.agentDeviceId}:{}),efforts:new Set((Array.isArray(x.efforts)?x.efforts:[]).filter(e=>typeof e==='string')),fast:x.fast==='ultrafast'?'ultrafast':x.fast===true}));}catch{picks=[];}
 let permissionChoice='auto';try{if(localStorage.getItem(PERMISSION_KEY)==='bypassPermissions')permissionChoice='bypassPermissions';}catch{}
-function savePicks(){try{localStorage.setItem(PICKS_KEY,JSON.stringify(picks.map(p=>({model:p.model,harness:p.harness,provider:p.provider,efforts:[...p.efforts],...(p.fast?{fast:true}:{})}))));}catch{}}
-const catalogRow=p=>state.models.find(m=>m.model===p.model&&m.harness===p.harness&&m.provider===p.provider);
+function savePicks(){try{localStorage.setItem(PICKS_KEY,JSON.stringify(picks.map(p=>({model:p.model,harness:p.harness,provider:p.provider,...(p.agentDeviceId?{agentDeviceId:p.agentDeviceId}:{}),efforts:[...p.efforts],...(p.fast==='ultrafast'?{fast:'ultrafast'}:p.fast===true?{fast:true}:{})}))))}catch{}}
+const catalogRow=p=>state.models.find(m=>m.model===p.model&&m.harness===p.harness&&m.provider===p.provider&&(m.agentDeviceId||'')===(p.agentDeviceId||''));
 const defaultEffort=m=>m.defaultEffort&&m.efforts.includes(m.defaultEffort)?m.defaultEffort:m.efforts.includes('medium')?'medium':m.efforts[0];
 const validEfforts=(p,m)=>m.efforts.filter(e=>p.efforts.has(e));
 function message(t){$('#status').textContent=tr(t);$('#launch-status').textContent='';}
 function bank(){return state.banks.find(b=>b.id===bankId);}
-function configs(){return picks.flatMap(p=>{const m=catalogRow(p);return m?validEfforts(p,m).map(effort=>({model:p.model,harness:p.harness,provider:p.provider,effort,...(p.fast&&m.fast?{fast:true}:{})})):[];});}
+function configs(){return picks.flatMap(p=>{const m=catalogRow(p);if(!m)return [];const fast=p.fast==='ultrafast'&&m.ultrafast?'ultrafast':p.fast===true&&m.fast?true:false;return validEfforts(p,m).map(effort=>({model:p.model,harness:p.harness,provider:p.provider,effort,...(p.agentDeviceId?{agentDeviceId:p.agentDeviceId}:{}),...(fast?{fast}:{})}));});}
 const permissionModes=()=>Array.isArray(state.permissionModes)&&state.permissionModes.length?state.permissionModes:['auto'];
 const chosenPermission=()=>permissionModes().includes(permissionChoice)?permissionChoice:'auto';
 const permissionLabel=mode=>tr(mode==='bypassPermissions'?'完全权限':'Auto 审批');
@@ -24,20 +24,23 @@ function summary(){const n=bank()?.questions.length||0,c=configs().length,missin
 const ENGINE_LABELS={'claude-code':'Claude Code',codex:'Codex',pi:'Pi',acp:'插件引擎'},EFFORT_LABELS={default:'默认',minimal:'最低',low:'低',medium:'中',high:'高',xhigh:'超高',max:'最高',ultra:'极高'},EFFORT_ORDER=Object.keys(EFFORT_LABELS);
 const engineLabel=h=>tr(ENGINE_LABELS[h]||h||'');
 const effortLabel=(m,e)=>EFFORT_LABELS[e]?tr(EFFORT_LABELS[e]):(m?.effortNames?.[e]||e);
-const sourceText=m=>[m.providerLabel||m.provider,engineLabel(m.harness)].filter(Boolean).join(' · ');
+const locationLabel=m=>!m?.agentDeviceId?'':m.locationName?tr(m.locationName):tr(m.agentDeviceId.startsWith('share:')?'共享来源':'远程电脑');
+function sourceText(m){const prov=m.providerLabel||m.provider,parts=[];if(m.agentDeviceId){const loc=locationLabel(m);if(m.agentDeviceId.startsWith('share:')){parts.push(tr('共享'));if(loc&&prov&&loc.toLowerCase().startsWith(prov.toLowerCase()))parts.push(loc);else{if(loc&&loc!==tr('共享来源'))parts.push(loc);if(prov)parts.push(prov);}}else{if(loc)parts.push(loc);if(prov)parts.push(prov);}}else if(prov)parts.push(prov);const eng=engineLabel(m.harness);if(eng)parts.push(eng);return parts.join(' · ');}
 // First and last word initials keep same-family models apart (GPT-6 Astra → GA, Grok 4.7 → G4).
 const monogram=label=>{const w=String(label||'').split(/[\s\-_·/]+/).map(x=>x.match(/[\p{L}\p{N}]/u)?.[0]).filter(Boolean);return (w.length>1?w[0]+w[w.length-1]:w[0]||'?').toUpperCase();};
 const ICON={check:'<svg class="i-check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.4 6.6 11.4 12.5 4.8"/></svg>',bolt:'<svg class="i-bolt" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.2 1.6 3.6 9.1h4l-.8 5.3 5.6-7.5h-4z"/></svg>',close:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7m0-7-7 7"/></svg>',top:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.8h9M8 13.2V5.8M5.2 8.4 8 5.6l2.8 2.8"/></svg>',compare:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19.5h14M7.5 16V11M12 16V6M16.5 16v-3"/></svg>'};
-// The same model offered by other connected sources on this computer; switching keeps the pick's efforts where supported.
+// The same model offered by other connected sources (local, shared, or remote); switching keeps the pick's efforts where supported.
 const alternatives=m=>state.models.filter(x=>(x.model===m.model||String(x.label).toLowerCase()===String(m.label).toLowerCase())&&(x.visible!==false||pickKey(x)===pickKey(m)));
-function addPick(m,{effort,fast}={}){const key=pickKey(m);let p=picks.find(x=>pickKey(x)===key);const isNew=!p;if(!p){p={model:m.model,harness:m.harness,provider:m.provider,efforts:new Set(),fast:false};picks.push(p);}const e=effort&&m.efforts.includes(effort)?effort:isNew||!p.efforts.size?defaultEffort(m):null,added=e&&!p.efforts.has(e)?e:null;if(e)p.efforts.add(e);if(fast&&m.fast)p.fast=true;savePicks();highlightKey=key;renderModels();return {isNew,added};}
+function addPick(m,{effort,fast}={}){const key=pickKey(m);let p=picks.find(x=>pickKey(x)===key);const isNew=!p;if(!p){p={model:m.model,harness:m.harness,provider:m.provider,...(m.agentDeviceId?{agentDeviceId:m.agentDeviceId}:{}),efforts:new Set(),fast:false};picks.push(p);}const e=effort&&m.efforts.includes(effort)?effort:isNew||!p.efforts.size?defaultEffort(m):null,added=e&&!p.efforts.has(e)?e:null;if(e)p.efforts.add(e);if(fast==='ultrafast'&&m.ultrafast)p.fast='ultrafast';else if(fast===true&&m.fast)p.fast=true;savePicks();highlightKey=key;renderModels();return {isNew,added};}
 // Recently tested configurations that are still connected, newest first.
-function recentConfigs(){const seen=new Set(),out=[];for(const r of [...state.runs].filter(r=>r.model).sort((a,b)=>EvalStandings.stamp(b)-EvalStandings.stamp(a))){const m=catalogRow(r);if(!m||!m.efforts.includes(r.effort))continue;const k=JSON.stringify([pickKey(r),r.effort,r.fast===true]);if(seen.has(k))continue;seen.add(k);const p=picks.find(x=>pickKey(x)===pickKey(m));if(p&&p.efforts.has(r.effort)&&(!r.fast||p.fast))continue;out.push({m,effort:r.effort,fast:r.fast===true&&m.fast===true});if(out.length>=5)break;}return out;}
+function recentConfigs(){const seen=new Set(),out=[];for(const r of [...state.runs].filter(r=>r.model).sort((a,b)=>EvalStandings.stamp(b)-EvalStandings.stamp(a))){const m=catalogRow(r);if(!m||!m.efforts.includes(r.effort))continue;const fast=r.fast==='ultrafast'&&m.ultrafast?'ultrafast':r.fast===true&&m.fast?true:false;const k=JSON.stringify([pickKey(r),r.effort,fast]);if(seen.has(k))continue;seen.add(k);const p=picks.find(x=>pickKey(x)===pickKey(m));if(p&&p.efforts.has(r.effort)&&(!fast||p.fast===fast))continue;out.push({m,effort:r.effort,fast});if(out.length>=5)break;}return out;}
 let recent=[],highlightKey=null,picking=false,noticeTimer=null,pendingRemoval=null;
 function pickRow(p,i){
  const m=catalogRow(p),label=m?.label||p.model,key=pickKey(p),k=x=>esc(x+'|'+key),alts=m?alternatives(m):[];
- const source=m?(alts.length>1?`<select class="source-select" data-act="source" data-i="${i}" data-k="${k('source')}" aria-label="${esc(tr('来源')+' · '+label)}">${alts.map(a=>`<option value="${esc(pickKey(a))}"${pickKey(a)===key?' selected':''}>${esc(sourceText(a))}</option>`).join('')}</select>`:`<span>${esc(sourceText(m))}</span>`):`<span${modelsLoaded?' class="warn"':''}>${esc([p.provider,engineLabel(p.harness)].join(' · '))} · ${esc(tr(modelsLoaded?'这个来源当前不可用，不会参与评测':'正在读取…'))}</span>`;
- const options=m?`<div class="pick-options" role="group" aria-label="${esc(tr('思考强度')+' · '+label)}" data-empty="${esc(tr('至少选一个强度'))}">${m.efforts.map(e=>`<button type="button" class="toggle" data-act="effort" data-i="${i}" data-effort="${i}" data-value="${esc(e)}" data-k="${k('effort:'+e)}" aria-pressed="${p.efforts.has(e)}">${ICON.check}<span>${esc(effortLabel(m,e))}</span></button>`).join('')}${m.fast?`<span class="sep" aria-hidden="true"></span><button type="button" class="toggle fast" data-act="fast" data-i="${i}" data-fast="${i}" data-k="${k('fast')}" aria-pressed="${p.fast}" title="${esc(tr('Fast 单独计分'))}">${ICON.bolt}<span>Fast</span></button>`:''}</div>`:modelsLoaded?'':'<div class="pick-options skeleton" aria-hidden="true"><span></span><span></span><span></span></div>';
+ const missingSrc=[...(p.agentDeviceId?[tr(p.agentDeviceId.startsWith('share:')?'共享来源':'远程电脑')]:[]),p.provider,engineLabel(p.harness)].filter(Boolean).join(' · ');
+ const source=m?(alts.length>1?`<select class="source-select" data-act="source" data-i="${i}" data-k="${k('source')}" aria-label="${esc(tr('来源')+' · '+label)}">${alts.map(a=>`<option value="${esc(pickKey(a))}"${pickKey(a)===key?' selected':''}>${esc(sourceText(a))}</option>`).join('')}</select>`:`<span>${esc(sourceText(m))}</span>`):`<span${modelsLoaded?' class="warn"':''}>${esc(missingSrc)} · ${esc(tr(modelsLoaded?'这个来源当前不可用，不会参与评测':'正在读取…'))}</span>`;
+ const fastHtml=m&&(m.fast||m.ultrafast)?`<span class="sep" aria-hidden="true"></span>${m.fast?`<button type="button" class="toggle fast" data-act="fast" data-i="${i}" data-fast="${i}" data-k="${k('fast')}" aria-pressed="${p.fast===true}" title="${esc(tr('Fast 单独计分'))}">${ICON.bolt}<span>Fast</span></button>`:''}${m.ultrafast?`<button type="button" class="toggle fast" data-act="ultrafast" data-i="${i}" data-ultrafast="${i}" data-k="${k('ultrafast')}" aria-pressed="${p.fast==='ultrafast'}" title="${esc(tr('Ultrafast 单独计分'))}">${ICON.bolt}<span>Ultrafast</span></button>`:''}`:'';
+ const options=m?`<div class="pick-options" role="group" aria-label="${esc(tr('思考强度')+' · '+label)}" data-empty="${esc(tr('至少选一个强度'))}">${m.efforts.map(e=>`<button type="button" class="toggle" data-act="effort" data-i="${i}" data-effort="${i}" data-value="${esc(e)}" data-k="${k('effort:'+e)}" aria-pressed="${p.efforts.has(e)}">${ICON.check}<span>${esc(effortLabel(m,e))}</span></button>`).join('')}${fastHtml}</div>`:modelsLoaded?'':'<div class="pick-options skeleton" aria-hidden="true"><span></span><span></span><span></span></div>';
  const badge=i===0?`<span class="badge" title="${esc(tr('评测主任务用这个模型协调，作答仍按各自配置。'))}">${esc(tr('主任务'))}</span>`:'';
  return `<li class="pick${m?'':' is-unavailable'}${m&&!validEfforts(p,m).length?' needs-effort':''}" data-key="${esc(key)}"><span class="pick-mark" aria-hidden="true">${esc(monogram(label))}</span><div class="pick-body"><div class="pick-title"><strong title="${esc(label)}">${esc(label)}</strong>${badge}</div><div class="pick-source">${source}</div>${options}</div><div class="pick-actions">${i>0?`<button type="button" class="icon-button promote" data-act="primary" data-i="${i}" data-k="${k('primary')}" title="${esc(tr('设为主任务模型'))}" aria-label="${esc(tr('设为主任务模型')+' · '+label)}">${ICON.top}</button>`:''}<button type="button" class="icon-button" data-act="remove" data-i="${i}" data-remove="${i}" data-k="${k('remove')}" title="${esc(tr('移除'))}" aria-label="${esc(tr('移除')+' '+label)}">${ICON.close}</button></div></li>`;
 }
@@ -55,7 +58,7 @@ function renderBulk(){
  const only=e=>picks.every(p=>{const m=catalogRow(p);return !m||!m.efforts.includes(e)||(p.efforts.size===1&&p.efforts.has(e));})&&rows.some(m=>m.efforts.includes(e)),all=picks.every(p=>{const m=catalogRow(p);return !m||m.efforts.every(e=>p.efforts.has(e));});
  $('#bulk-chips').innerHTML=ids.map(e=>`<button type="button" class="toggle small" data-bulk="${esc(e)}" data-k="bulk|${esc(e)}" aria-pressed="${only(e)}">${ICON.check}<span>${esc(effortLabel(rows.find(m=>m.efforts.includes(e)),e))}</span></button>`).join('')+`<button type="button" class="toggle small" data-bulk="all" data-k="bulk|all" aria-pressed="${all}">${ICON.check}<span>${esc(tr('全部'))}</span></button>`;
 }
-function renderRecent(){recent=modelsLoaded?recentConfigs():[];$('#recent-models').hidden=!recent.length;$('#recent-models').innerHTML=recent.length?`<span class="hint">${esc(tr('最近测过'))}</span>`+recent.map((x,i)=>`<button class="chip" type="button" data-recent="${i}"><span class="plus" aria-hidden="true">+</span>${esc(x.m.label)} · ${esc(effortLabel(x.m,x.effort))}${x.fast?' · Fast':''}</button>`).join(''):'';}
+function renderRecent(){recent=modelsLoaded?recentConfigs():[];$('#recent-models').hidden=!recent.length;$('#recent-models').innerHTML=recent.length?`<span class="hint">${esc(tr('最近测过'))}</span>`+recent.map((x,i)=>`<button class="chip" type="button" data-recent="${i}"><span class="plus" aria-hidden="true">+</span>${esc(x.m.label)} · ${esc(effortLabel(x.m,x.effort))}${x.fast==='ultrafast'?' · Ultrafast':x.fast===true?' · Fast':''}</button>`).join(''):'';}
 // One inline line under the list for every model-list outcome; removals stay undoable until it fades.
 function notify(text,{action,onAction,error}={}){
  clearTimeout(noticeTimer);if(!action)commitRemoval();
@@ -69,23 +72,25 @@ function removePicks(indices){
  notify(one?tr('已移除 {name}',{name:one}):tr('已清空 {count} 个模型',{count:removed.length}),{action:tr('撤销'),onAction:()=>{const back=pendingRemoval||[];pendingRemoval=null;for(const {p,index} of back)if(!picks.some(x=>pickKey(x)===pickKey(p)))picks.splice(Math.min(index,picks.length),0,p);savePicks();highlightKey=back[0]&&pickKey(back[0].p);renderModels();notify(tr('已恢复'));}});
 }
 // Custom plugin-engine entries leave the saved catalog only once the undo window has passed.
-function commitRemoval(){const removed=pendingRemoval;pendingRemoval=null;const custom=(removed||[]).map(x=>catalogRow(x.p)).filter(m=>m?.custom&&!picks.some(p=>pickKey(p)===pickKey(m)));if(custom.length)(async()=>{for(const m of custom)await rpc('remove_custom_model',{harness:m.harness,provider:m.provider,model:m.model}).catch(()=>{});await refresh().catch(()=>{});})();}
+function commitRemoval(){const removed=pendingRemoval;pendingRemoval=null;const custom=(removed||[]).map(x=>catalogRow(x.p)).filter(m=>m?.custom&&!picks.some(p=>pickKey(p)===pickKey(m)));if(custom.length)(async()=>{for(const m of custom)await rpc('remove_custom_model',{harness:m.harness,provider:m.provider,model:m.model,...(m.agentDeviceId?{agentDeviceId:m.agentDeviceId}:{})}).catch(()=>{});await refresh().catch(()=>{});})();}
 function changeSource(i,key){
  const p=picks[i],to=state.models.find(m=>pickKey(m)===key);if(!p||!to||pickKey(p)===key)return;
  const efforts=to.efforts.filter(e=>p.efforts.has(e)),existing=picks.find(x=>x!==p&&pickKey(x)===key);
- if(existing){for(const e of efforts)existing.efforts.add(e);if(p.fast&&to.fast)existing.fast=true;picks.splice(i,1);}
- else Object.assign(p,{model:to.model,harness:to.harness,provider:to.provider,efforts:new Set(efforts.length?efforts:[defaultEffort(to)]),fast:p.fast&&to.fast===true});
+ const nextFast=p.fast==='ultrafast'?(to.ultrafast?'ultrafast':to.fast?true:false):p.fast===true&&to.fast===true;
+ if(existing){for(const e of efforts)existing.efforts.add(e);if(nextFast)existing.fast=nextFast;picks.splice(i,1);}
+ else{Object.assign(p,{model:to.model,harness:to.harness,provider:to.provider,efforts:new Set(efforts.length?efforts:[defaultEffort(to)]),fast:nextFast});if(to.agentDeviceId)p.agentDeviceId=to.agentDeviceId;else delete p.agentDeviceId;}
  savePicks();highlightKey=key;renderModels();notify(tr('{name} 改用 {source}',{name:to.label,source:sourceText(to)}));
 }
 function setBulk(e){
  const missed=[];for(const p of picks){const m=catalogRow(p);if(!m)continue;if(e==='all')p.efforts=new Set(m.efforts);else if(m.efforts.includes(e))p.efforts=new Set([e]);else missed.push(m.label);}
  savePicks();renderModels();if(missed.length)notify(tr('{names} 不支持「{effort}」，保持原选择',{names:missed.join('、'),effort:effortLabel(null,e)}));
 }
-// Cindy's own picker answers with one route; the plugin maps it to a verified local source before listing it.
+// Cindy's own picker answers with one route; the plugin maps it to a verified source (local, shared, remote or ACP) before listing it.
 function modelPicker(){return typeof window.cindyUI?.pickModel==='function'?'page':state.canPickModel?'host':'catalog';}
+function allowRemoteRoutes(){return state.canUseRemoteRoutes===true;}
 async function addRoute(route){
  if(!route||typeof route!=='object')throw Error('未获取到有效模型配置');
- if(route.agentDeviceId)throw Error('评测工坊只能使用这台电脑上的模型，请选择本机来源。');
+ if(route.agentDeviceId&&!allowRemoteRoutes())throw Error('当前 Cindy 版本不支持共享或远程模型来源，请升级 Cindy 后重试，或选择本机来源。');
  await acceptPicked(await rpc('add_picked_model',{route}));
 }
 async function acceptPicked(r){
@@ -105,7 +110,7 @@ async function addModel(anchor){
  // Cindy closes its picker when the page scrolls or the anchor is clipped, so settle the button in view first.
  let rect=anchor.getBoundingClientRect();if(rect.top<0||rect.left<0||rect.bottom>innerHeight||rect.right>innerWidth){anchor.scrollIntoView({block:'center'});await nextFrame();rect=anchor.getBoundingClientRect();}
  const at={x:rect.x,y:rect.y,width:rect.width,height:rect.height};
- let picked;picking=true;try{picked=await window.cindyUI.pickModel({anchor:at,allowRemote:false});if(!picked?.ok&&picked?.errorCode==='INVALID_REQUEST')picked=await window.cindyUI.pickModel({anchor:at});}finally{picking=false;}
+ let picked;picking=true;try{picked=await window.cindyUI.pickModel({anchor:at,allowRemote:allowRemoteRoutes()});if(!picked?.ok&&picked?.errorCode==='INVALID_REQUEST')picked=await window.cindyUI.pickModel({anchor:at});}finally{picking=false;}
  if(!picked?.ok){if(picked?.errorCode!=='CANCELLED')throw Error(picked?.message||'未选择模型');return;}
  await addRoute(picked.route);
 }
@@ -123,7 +128,7 @@ $('#models-section').addEventListener('click',e=>{
  if(b.dataset.add){const m=state.models.find(m=>pickKey(m)===b.dataset.add);if(m){const r=addPick(m);notify(r.isNew?tr('已加入 {name} · {source}',{name:m.label,source:sourceText(m)}):tr('{name} 已在清单中',{name:m.label}));}return;}
  const i=Number(b.dataset.i),p=picks[i];if(!p)return;
  if(b.dataset.act==='effort'){const v=b.dataset.value;p.efforts.has(v)?p.efforts.delete(v):p.efforts.add(v);b.setAttribute('aria-pressed',String(p.efforts.has(v)));b.closest('.pick')?.classList.toggle('needs-effort',!p.efforts.size);savePicks();renderBulk();renderRecent();summary();}
- else if(b.dataset.act==='fast'){p.fast=!p.fast;b.setAttribute('aria-pressed',String(p.fast));savePicks();renderRecent();summary();}
+ else if(b.dataset.act==='fast'||b.dataset.act==='ultrafast'){const next=b.dataset.act==='ultrafast'?'ultrafast':true;p.fast=p.fast===next?false:next;const row=b.closest('.pick');row?.querySelector('[data-act=fast]')?.setAttribute('aria-pressed',String(p.fast===true));row?.querySelector('[data-act=ultrafast]')?.setAttribute('aria-pressed',String(p.fast==='ultrafast'));savePicks();renderRecent();summary();}
  else if(b.dataset.act==='remove')removePicks([i]);
  else if(b.dataset.act==='primary'){picks.splice(i,1);picks.unshift(p);savePicks();highlightKey=pickKey(p);renderModels();notify(tr('主任务改用 {name}',{name:catalogRow(p)?.label||p.model}));}
 });
@@ -132,9 +137,9 @@ const BROWSER_LIMIT=60;
 // Rendered only while open: the connected catalog can hold hundreds of model × source routes.
 function renderBrowser(){
  const q=$('#model-search').value.trim().toLowerCase(),withHidden=$('#show-hidden').checked;
- const rows=state.models.filter(m=>(withHidden||m.visible!==false)&&(!q||[m.label,m.model,m.providerLabel,m.harness,m.group].some(x=>String(x||'').toLowerCase().includes(q))));
- const groups=new Map();for(const m of rows.slice(0,BROWSER_LIMIT)){const g=m.providerLabel+' · '+m.harness;if(!groups.has(g))groups.set(g,[]);groups.get(g).push(m);}
- $('#model-results').innerHTML=rows.length?[...groups].map(([g,ms])=>`<div class="result-group"><p class="hint">${esc(g)}</p>${ms.map(m=>{const picked=picks.some(p=>pickKey(p)===pickKey(m));return `<button class="model-option" type="button" data-add="${esc(pickKey(m))}" aria-pressed="${picked}"><b>${esc(m.label)}</b><small>${esc(m.model)}${m.fast?' · Fast':''}${picked?' · '+esc(tr('已加入')):''}</small></button>`;}).join('')}</div>`).join('')+(rows.length>BROWSER_LIMIT?`<p class="hint">${esc(tr('还有 {count} 个，输入关键词缩小范围',{count:rows.length-BROWSER_LIMIT}))}</p>`:''):`<p class="empty">${tr(state.models.length?'没有匹配的模型':'暂无可用模型，请先在 Cindy 中连接模型来源。')}</p>`;
+ const rows=state.models.filter(m=>(withHidden||m.visible!==false)&&(!q||[m.label,m.model,m.providerLabel,m.locationName,m.harness,m.group].some(x=>String(x||'').toLowerCase().includes(q))));
+ const groups=new Map();for(const m of rows.slice(0,BROWSER_LIMIT)){const g=sourceText(m);if(!groups.has(g))groups.set(g,[]);groups.get(g).push(m);}
+ $('#model-results').innerHTML=rows.length?[...groups].map(([g,ms])=>`<div class="result-group"><p class="hint">${esc(g)}</p>${ms.map(m=>{const picked=picks.some(p=>pickKey(p)===pickKey(m));return `<button class="model-option" type="button" data-add="${esc(pickKey(m))}" aria-pressed="${picked}"><b>${esc(m.label)}</b><small>${esc(m.model)}${m.ultrafast?' · Fast / Ultrafast':m.fast?' · Fast':''}${picked?' · '+esc(tr('已加入')):''}</small></button>`;}).join('')}</div>`).join('')+(rows.length>BROWSER_LIMIT?`<p class="hint">${esc(tr('还有 {count} 个，输入关键词缩小范围',{count:rows.length-BROWSER_LIMIT}))}</p>`:''):`<p class="empty">${tr(state.models.length?'没有匹配的模型':'暂无可用模型，请先在 Cindy 中连接模型来源。')}</p>`;
 }
 function renderPermission(){
  const modes=permissionModes(),mode=chosenPermission();$('#permission-section').hidden=modes.length<2;
@@ -148,8 +153,8 @@ const dateText=at=>at?new Date(at).toLocaleDateString(window.evalLocale==='zh-CN
 const scoreTone=n=>n==null?'tone-neutral':n>=0.8?'tone-high':n>=0.4?'tone-mid':'tone-low';
 const fmtDuration=s=>{if(!Number.isFinite(s)||s<0)return tr('未知');const r=Math.round(s);if(r<60)return r+' s';const m=Math.floor(r/60),sec=r%60;if(m<60)return `${m}m ${sec}s`;return `${Math.floor(m/60)}h ${m%60}m`;};
 const questionMatches=(q,key)=>!!q&&!!key&&(q.key===key||q.installedKey===key||(!String(q.key||'').includes(':')&&String(key).endsWith(':'+q.key)));
-function modelDisplayName(r){const m=state.models.find(x=>x.model===r.model&&(!r.provider||x.provider===r.provider)&&(!r.harness||x.harness===r.harness));return m?.label||r.model;}
-function providerDisplayName(r){return state.models.find(x=>x.provider===r.provider)?.providerLabel||r.provider||'';}
+function modelDisplayName(r){const m=state.models.find(x=>x.model===r.model&&(!r.provider||x.provider===r.provider)&&(!r.harness||x.harness===r.harness)&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.model===r.model&&(!r.provider||x.provider===r.provider)&&(!r.harness||x.harness===r.harness));return m?.label||r.model;}
+function providerDisplayName(r){const m=state.models.find(x=>x.provider===r.provider&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.provider===r.provider);if(r.agentDeviceId){const loc=m?.locationName?tr(m.locationName):tr(r.agentDeviceId.startsWith('share:')?'共享来源':'远程电脑');const prov=m?.providerLabel||r.provider||'';if(r.agentDeviceId.startsWith('share:'))return [tr('共享'),loc&&prov&&loc.toLowerCase().startsWith(prov.toLowerCase())?loc:[loc!==tr('共享来源')?loc:'',prov].filter(Boolean).join(' · ')].filter(Boolean).join(' · ');return [loc,prov].filter(Boolean).join(' · ');}return m?.providerLabel||r.provider||'';}
 function openRunDetail(r){
  if(!r)return;
  const val=EvalStandings.value(r),tone=scoreTone(val);
@@ -176,8 +181,8 @@ function renderHistoryMatrix(rows,questions){
 function history(){
  const toneOf=n=>n==null?'tone-neutral':n>=0.8?'tone-high':n>=0.4?'tone-mid':'tone-low';
  const fmtDur=s=>{if(!Number.isFinite(s)||s<0)return tr('未知');const r=Math.round(s);if(r<60)return r+' s';const m=Math.floor(r/60),sec=r%60;if(m<60)return `${m}m ${sec}s`;return `${Math.floor(m/60)}h ${m%60}m`;};
- const modelName=r=>state.models.find(x=>x.model===r.model&&(!r.provider||x.provider===r.provider)&&(!r.harness||x.harness===r.harness))?.label||r.model;
- const provName=r=>state.models.find(x=>x.provider===r.provider)?.providerLabel||r.provider||'';
+ const modelName=r=>(state.models.find(x=>x.model===r.model&&(!r.provider||x.provider===r.provider)&&(!r.harness||x.harness===r.harness)&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.model===r.model&&(!r.provider||x.provider===r.provider)&&(!r.harness||x.harness===r.harness)))?.label||r.model;
+ const provName=r=>{const m=state.models.find(x=>x.provider===r.provider&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.provider===r.provider);if(r.agentDeviceId){const loc=m?.locationName?tr(m.locationName):tr(r.agentDeviceId.startsWith('share:')?'共享来源':'远程电脑');const prov=m?.providerLabel||r.provider||'';if(r.agentDeviceId.startsWith('share:'))return [tr('共享'),loc&&prov&&loc.toLowerCase().startsWith(prov.toLowerCase())?loc:[loc!==tr('共享来源')?loc:'',prov].filter(Boolean).join(' · ')].filter(Boolean).join(' · ');return [loc,prov].filter(Boolean).join(' · ');}return m?.providerLabel||r.provider||'';};
  const effLbl=e=>typeof effortLabel==='function'?effortLabel(null,e):e;
  const engLbl=h=>typeof engineLabel==='function'?engineLabel(h):h||'';
  const open=new Set([...document.querySelectorAll('[data-standing][open]')].map(e=>e.dataset.standing));const openQuestions=new Set([...document.querySelectorAll('[data-question-score][open]')].map(e=>e.dataset.questionScore));
@@ -230,7 +235,7 @@ function history(){
 }
 const settledStatus=s=>['graded','failed','cancelled','environment_invalid'].includes(s);
 function questionTitle(key){const q=state.banks.flatMap(b=>b.questions||[]).find(q=>questionMatches(q,key));if(q)return q.title;const id=key?.split(':').pop()?.split('@')[0];return tr(({audio:'音频重采样',island:'灵动岛交互',recovery:'自动恢复',composer:'输入框发送','mobile-stream-order':'手机消息顺序','remote-files-bughunt':'远程文件','task-switch-cache':'消息缓存'})[id]||key?.split(':').pop()||'正在准备题目');}
-function modelTitle(item){const model=state.models.find(m=>m.model===item.model&&(!item.harness||m.harness===item.harness)&&(!item.provider||m.provider===item.provider));return [model?.label||item.model,item.effort?effortLabel(model,item.effort):'',...EvalStandings.configTags(item,tr),engineLabel(item.harness||model?.harness),model?.providerLabel||item.provider].filter(Boolean).join(' · ');}
+function modelTitle(item){const model=state.models.find(m=>m.model===item.model&&(!item.harness||m.harness===item.harness)&&(!item.provider||m.provider===item.provider)&&(m.agentDeviceId||'')===(item.agentDeviceId||''))||state.models.find(m=>m.model===item.model&&(!item.harness||m.harness===item.harness)&&(!item.provider||m.provider===item.provider));return [model?.label||item.model,item.effort?effortLabel(model,item.effort):'',...EvalStandings.configTags(item,tr),engineLabel(item.harness||model?.harness),providerDisplayName(item)].filter(Boolean).join(' · ');}
 function duration(s){return Number.isFinite(s)?Math.round(s)+' s':tr('未知');}
 function elapsed(at){return typeof at==='number'&&at>0?duration(Math.max(0,(Date.now()-at)/1000)):tr('等待开始');}
 function renderJob(){
@@ -243,7 +248,7 @@ function renderJob(){
  const total=j.total??j.items.length,finished=j.finished??j.items.filter(x=>settledStatus(x.status)).length;
  $('#job-state').textContent=j.phase==='answering'?tr('评测进行中'):stage;$('#job-count').textContent=`${finished} / ${total}`;$('#job-meter').max=Math.max(1,total);$('#job-meter').value=finished;
  const matchQ=(q,key)=>!!q&&!!key&&(q.key===key||q.installedKey===key||(!String(q.key||'').includes(':')&&String(key).endsWith(':'+q.key)));
- const banks=(state.banks||[]).filter(b=>j.items.some(i=>b.questions?.some(q=>matchQ(q,i.question)))).map(b=>b.name),configCount=new Set(j.items.map(i=>JSON.stringify([i.model,i.effort,i.harness,i.provider,i.fast===true]))).size;
+ const banks=(state.banks||[]).filter(b=>j.items.some(i=>b.questions?.some(q=>matchQ(q,i.question)))).map(b=>b.name),configCount=new Set(j.items.map(i=>JSON.stringify([i.model,i.effort,i.harness,i.provider,i.agentDeviceId||'',i.fast||false]))).size;
  const permText=mode=>tr(mode==='bypassPermissions'?'完全权限':'Auto 审批');
  $('#job-config').textContent=([...new Set(banks)].join('、')||tr('本次评测'))+` · ${new Set(j.items.map(i=>i.question)).size} ${tr('道题')} × ${configCount} ${tr('组模型配置')}`+(j.permissionPinned&&j.permissionMode?' · '+permText(j.permissionMode):'');
  const fmtTok=n=>!Number.isFinite(n)||n<0?tr('未知'):n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e3?(n/1e3).toFixed(1)+'K':String(Math.round(n));
@@ -256,7 +261,7 @@ function renderJob(){
  // Live per-configuration scoreboard (updates in real time as each item grades).
  const cfgGroups=new Map();
  for(const item of j.items){
-  const ck=JSON.stringify([item.model,item.effort,item.harness,item.provider,item.fast===true]);
+  const ck=JSON.stringify([item.model,item.effort,item.harness,item.provider,item.agentDeviceId||'',item.fast||false]);
   if(!cfgGroups.has(ck))cfgGroups.set(ck,{item,total:0,graded:0,earned:0,durSum:0,durAll:true,tokSum:0,tokAll:true,costSum:0,costAll:true});
   const g=cfgGroups.get(ck),info=resolvedItem(item);
   g.total++;
@@ -314,7 +319,7 @@ function renderJob(){
 
 async function refresh(){if(refreshing)return;refreshing=true;try{const s=await rpc('status');state={...state,...s};state.banks=(s.banks||[{id:'default',questions:s.bank?.questions||[]}]).map(b=>b.id==='default'?{...b,get name(){return tr('Cindy 实战题库');}}:b.id.startsWith('official:')?{...b,label:b.name,get name(){return tr(this.label);}}:b.id==='custom'&&b.error?{...b,get name(){return tr('私人题库');}}:b);if(!bank())bankId=state.banks[0]?.id||'default';renderBankSelector();$('#bank-description').textContent=bank()?.error?tr(bank().error):`${bank()?.questions.length||0} ${tr('道题')} · ${tr(bank()?.description||'自主查错，独立验收')}`;
  // New runs can change the recently tested shortcuts, so their count joins the catalog stamp.
- modelsLoaded=!state.modelError;const stamp=JSON.stringify([state.models,modelsLoaded,modelPicker(),state.permissionModes,state.runs?.length||0]);if(stamp!==modelStamp){modelStamp=stamp;renderModels();}summary();history();renderJob();$('#model-note').textContent=tr(state.modelError||'模型来自 Cindy 已连接的来源，读取不产生模型费用。');
+ modelsLoaded=!state.modelError;const stamp=JSON.stringify([state.models,modelsLoaded,modelPicker(),state.canUseRemoteRoutes===true,state.permissionModes,state.runs?.length||0]);if(stamp!==modelStamp){modelStamp=stamp;renderModels();}summary();history();renderJob();$('#model-note').textContent=tr(state.modelError||'模型来自 Cindy 已连接的来源，读取不产生模型费用。');
  $('#setup-state').textContent=tr(s.automaticRoot?'资料保存在插件默认位置，无需选择目录。':'正在使用你选择的保存位置。');if(!$('#bank-url').value)$('#bank-url').value=s.indexUrl||'';
  const selectedCheckId=$('#check-id').value;$('#check-id').innerHTML=state.drafts.map(d=>`<option value="${esc(d.checkId)}" ${d.passed?'':'disabled'}>${esc(d.id)} · ${esc(d.revision)} ${d.passed?'✓':tr('校准未通过')}</option>`).join('');$('#freeze-section').hidden=!state.drafts.length;$('#freeze').disabled=!state.drafts.some(d=>d.passed);const passed=state.drafts.find(d=>d.passed&&d.checkId===selectedCheckId)||state.drafts.find(d=>d.passed);$('#check-id').value=passed?.checkId||'';
  $('#sync-state').textContent=tr('进度自动更新');

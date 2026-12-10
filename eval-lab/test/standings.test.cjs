@@ -33,3 +33,28 @@ test('Fast and pinned permission rank as separate configurations; older records 
  assert.deepEqual(configTags(gs[2]),['Fast','完全权限']);assert.deepEqual(configTags(gs[0]),[]);
  const html=report(rows,{questions:[q('a')],mode:'latest',title:'T',locale:'en'});assert.match(html,/Full access/);assert.match(html,/Auto approval/);
 });
+test('shared/remote sources and Ultrafast rank separately and exports never leak raw agentDeviceId',()=>{
+ const rows=[
+  r('a','1','2026-01-01',{provider:'anthropic'}),
+  r('a','3/4','2026-01-02',{provider:'anthropic',agentDeviceId:'share:secret-share-99'}),
+  r('a','1/2','2026-01-03',{provider:'anthropic',agentDeviceId:'dev-remote-42',fast:'ultrafast'}),
+ ];
+ const gs=aggregate(rows,[q('a')]);
+ assert.equal(gs.length,3);
+ assert.equal(gs[1].agentDeviceId,'share:secret-share-99');
+ assert.equal(gs[2].fast,'ultrafast');
+ assert.deepEqual(configTags(gs[2]),['Ultrafast']);
+ const {report:detailReport}=require('../lib/core.cjs');
+ for(const html of [
+  report(rows,{questions:[q('a')],mode:'latest',title:'Bank',locale:'zh-CN'}),
+  report(rows,{questions:[q('a')],mode:'latest',title:'Bank',locale:'en'}),
+  detailReport(rows,'zh-CN'),
+  detailReport(rows,'en'),
+ ]){
+  assert.doesNotMatch(html,/secret-share-99|dev-remote-42|share:/);
+  assert.match(html,/Ultrafast/);
+  assert.match(html,/来源 1|Source 1/);
+  assert.match(html,/来源 2|Source 2/);
+  assert.match(html,/来源 3|Source 3/);
+ }
+});
