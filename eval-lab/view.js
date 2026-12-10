@@ -23,7 +23,7 @@ function summary(){const n=bank()?.questions.length||0,c=configs().length,missin
 // Display only: every stored or exported value keeps the catalog effort id.
 const ENGINE_LABELS={'claude-code':'Claude Code',codex:'Codex',pi:'Pi',acp:'插件引擎'},EFFORT_LABELS={default:'默认',minimal:'最低',low:'低',medium:'中',high:'高',xhigh:'超高',max:'最高',ultra:'极高'},EFFORT_ORDER=Object.keys(EFFORT_LABELS);
 const engineLabel=h=>tr(ENGINE_LABELS[h]||h||'');
-const effortLabel=(m,e)=>m?.effortNames?.[e]||(EFFORT_LABELS[e]?tr(EFFORT_LABELS[e]):e);
+const effortLabel=(m,e)=>EFFORT_LABELS[e]?tr(EFFORT_LABELS[e]):(m?.effortNames?.[e]||e);
 const sourceText=m=>[m.providerLabel||m.provider,engineLabel(m.harness)].filter(Boolean).join(' · ');
 // First and last word initials keep same-family models apart (GPT-6 Astra → GA, Grok 4.7 → G4).
 const monogram=label=>{const w=String(label||'').split(/[\s\-_·/]+/).map(x=>x.match(/[\p{L}\p{N}]/u)?.[0]).filter(Boolean);return (w.length>1?w[0]+w[w.length-1]:w[0]||'?').toUpperCase();};

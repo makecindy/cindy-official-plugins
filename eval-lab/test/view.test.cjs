@@ -77,6 +77,16 @@ test('real view: banks, model matrix, author calibration, history export, mobile
  await page.locator('#show-hidden').check();assert.equal(await page.locator('[data-add]').count(),5);await page.locator('#model-search').fill('astra');assert.equal(await page.locator('[data-add]').count(),1);await page.locator('#model-search').fill('');
  for(let i=0;i<5;i++)await page.locator('[data-add]').nth(i).click();assert.equal(await page.locator('.pick').count(),5);assert.match(await page.locator('#summary').textContent(),/35 次/);assert.match(await page.locator('#models-meta').textContent(),/5 个模型/);
  assert.equal(await page.locator('#add-model').isVisible(),true);assert.equal(await page.locator('.pick').first().locator('.badge').textContent(),'主任务');assert.equal(await page.locator('.badge').count(),1);
+ // Standard efforts stay localized even when host effortNames carry English labels (e.g. xhigh: "Extra High").
+ assert.equal(await page.locator('.pick:first-child [data-act=effort][data-value=xhigh]').textContent(),'超高');
+ // Coordinator badge must stay legible even when Cindy injects a dark/light solid --accent-soft equal to --text-primary.
+ for(const vars of [':root{--panel-bg:#f8f8f6;--surface-elevated:#fff;--surface-chip:#e9e9e6;--text-primary:#262626;--accent-soft:#262626}',':root{--panel-bg:#1f1f1e;--surface-elevated:#2c2c2a;--surface-chip:#383836;--text-primary:#ffffff;--accent-soft:#ffffff}']){
+  const tag=await page.addStyleTag({content:vars});
+  const style=await page.locator('.pick').first().locator('.badge').evaluate(el=>({bg:getComputedStyle(el).backgroundColor,fg:getComputedStyle(el).color}));
+  assert.notEqual(style.bg,style.fg,'badge contrast with host --accent-soft');
+  await tag.evaluate(e=>e.remove());
+ }
+ assert.equal(await page.locator('#bank').evaluate(el=>getComputedStyle(el).appearance),'none');
  // Selected strength reads as selected: pressed and unpressed toggles must not look alike.
  const looks=await page.evaluate(()=>[...document.querySelectorAll('.pick:first-child [data-act=effort]')].map(b=>[b.getAttribute('aria-pressed'),getComputedStyle(b).backgroundColor]));assert.ok(looks.some(x=>x[0]==='true')&&looks.some(x=>x[0]==='false'));assert.notEqual(looks.find(x=>x[0]==='true')[1],looks.find(x=>x[0]==='false')[1]);
  assert.equal(await page.locator('[data-fast]').count(),1);await page.locator('[data-fast]').click();assert.equal(await page.locator('[data-fast]').getAttribute('aria-pressed'),'true');
