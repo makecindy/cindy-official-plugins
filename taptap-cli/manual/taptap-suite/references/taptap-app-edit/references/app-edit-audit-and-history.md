@@ -76,7 +76,7 @@ H5 开通 PC 分发入口时按两阶段执行：
 
 进入步骤 ① 前，先按 [review risk checklist](taptap-suite/references/taptap-app-edit/references/review-risk-checklist.md) 输出本地风险清单，分开列出官方规则、当前事实、历史审核、测试证据和无法验证项；其中**资质确认**转 qualification 手册（见其「提审前资质确认」执行规则）。该清单不替代服务端 blocker，也不能把历史拒审写成官方规则。
 
-然后确定本次上线方式，只允许 `{"kind":"immediate"}` 或 `{"kind":"scheduled_exact","release_time":<Unix秒>}`。沿用草稿设置时可省略。需要传入时，把该值放入 `review-release.json` 的 `release_schedule` 字段，从步骤 ② 开始使用该文件。
+读取 `release-settings` 的可用选项，再确定本次上线方式。立即用 `{"kind":"immediate"}`，精确定时用 `{"kind":"scheduled_exact","release_time":<Unix秒>}`，手动用 `{"kind":"manual"}`，取得发布资格后由开发者确认上线。沿用草稿设置时可省略。需要传入时，把该值放入 `review-release.json` 的 `release_schedule` 字段，从步骤 ② 开始使用该文件。
 
 - 用 `prepare-review-snapshot` 返回的 `changes` 和 `warnings` 向用户复核资料、包体、资质和风险提示；未填写与不适用要明确区分。
 - 合并展示本地风险清单与服务端结果时保留来源；服务端结果优先，不能静默删除其 blocker 或 warning。
@@ -125,12 +125,12 @@ HTTP 200 只表示 HTTP 请求成功。以顶层 `ok` 判断预检是否执行�
 参数：
 
 - 已执行步骤 ② 时复用其中的 `release_schedule`。跳过预检时按用户确认的上线方式填写，沿用草稿设置时可省略。精确定时的 `release_time` 必须是 Unix 秒。`version_id` 与第一步不一致时回到步骤 ①。
-- 精确定时上线时间必须 **≥ 当前时间 + 6 小时**（这是 taptap-cli 与 tds-dc 共同遵循的**前端校验**约定，不是后端硬约束；BFF 在 `submit-core` 自校验后再调后端）。
+- 提审选择精确定时时，时间须晚于当前时间 6 小时。OpenAPI 在预检和提交时校验此条件。
 - `submit-review` 的业务输入只有 `release_schedule`。若复核返回风险数据不可用且仍要求额外确认，展示尚无法核实的风险。当前 schema 缺少服务端要求的确认输入时，说明无法完成该确认并停止提交。`--yes` 只确认执行动作，不补造 flag、风险确认字段或协议凭证。
 
-询问上线方式："立即上线"还是"精确定时上线"。**草稿已有受支持的上线方式设置时优先沿用，不要重复询问**（从 `release-settings` 模块读取当前 `release_schedule`）。
+按模块返回的可用选项询问上线方式。**草稿已有受支持的上线方式设置时优先沿用，不要重复询问**（从 `release-settings` 模块读取当前 `release_schedule`）。
 
-**用户说"今晚 10 点发布 / 帮我定到明早 9 点 / X 时间上线"**——把换算后的 `release_schedule={"kind":"scheduled_exact","release_time":<Unix秒>}` 从步骤 ② 开始传入两步，不要先提审通过再去单独设时间。用户说"2026 年 Q4 / 暑期 / 春节前后"这类非精确档期时，说明当前链路只支持精确时间或立即上线，要求补充具体时间或选择立即上线。
+**用户说"今晚 10 点发布 / 帮我定到明早 9 点 / X 时间上线"**——把换算后的 `release_schedule={"kind":"scheduled_exact","release_time":<Unix秒>}` 从步骤 ② 开始传入两步，不要先提审通过再去单独设时间。用户说"2026 年 Q4 / 暑期 / 春节前后"这类非精确档期时，请补充具体时间，或从当前可用的其他上线方式中选择。
 
 **相对时间表达必须先取精确时间再换算**：当用户说"5 小时后 / N 小时后 / 明早 9 点 / 今晚 10 点"等相对时间或仅含时分的表达时，使用本地系统时间（Asia/Shanghai）换算成 Unix 秒传给 `submit-review`；如果无法可靠取得当前时分秒，就要求用户给绝对时间。不要凭空估算时分。
 

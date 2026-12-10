@@ -2531,6 +2531,8 @@ test('the 2026.12.10 sync adds manual publication and release-settings actions',
   assert.match(audit, /publish-now/);
   assert.match(analysis, /## Agent 读取发布安排/);
   assert.match(analysis, /schedule_context/);
+  assert.match(audit, /手动用 `\{"kind":"manual"\}`/);
+  assert.doesNotMatch(audit, /只允许 `\{"kind":"immediate"\}` 或/);
   assert.match(appEdit, /改发布设置、待发上线或取消、撤审、重置草稿/);
   assert.match(appEdit, /publish-now/);
 });
