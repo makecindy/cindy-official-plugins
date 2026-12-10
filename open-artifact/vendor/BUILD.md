@@ -1,16 +1,16 @@
 # Bundled Open Artifacts runtime
 
 The runtime, Harness Kit and Protocol are the official `@openartifactsai` npm
-packages at `0.26.1`. Their npm `gitHead` resolves to the same commit as the
-[upstream v0.26.1 tag](https://github.com/openartifactsai/open-artifacts/releases/tag/v0.26.1),
-`f8540f94fe8ace03f28d8ce2962c285ce61f7acb`. npm verified the registry signatures
+packages at `0.26.3`. Their npm `gitHead` resolves to the same commit as the
+[upstream v0.26.3 tag](https://github.com/openartifactsai/open-artifacts/releases/tag/v0.26.3),
+`d1bcf6a9bbd1498fe7dfeeb567f11e59b1acb954`. npm verified the registry signatures
 and provenance attestations for all three packages.
 
 | Package | npm SHA-512 integrity |
 | --- | --- |
-| `@openartifactsai/cli@0.26.1` | `sha512-xaPpXYACHaHCf6nJO5v15Hqx5qJLzityxT1tN2fCIL9rtOFCEmwECQ3MLBv9eUnDbAlAETY9OZ5sg3yMW6fsVg==` |
-| `@openartifactsai/harness-kit@0.26.1` | `sha512-o8ozAiZnUqQJdk1a0yCkKlGmS40ffxchXNkSRF6xtrZ4tt3opvUKbSucpPPrSZb6RlTU9YtsWMOJnp99gYP0tA==` |
-| `@openartifactsai/protocol@0.26.1` | `sha512-NDtc1sTSRDKy7mv2QBmLc9m5C8WuZsz5qLXSPUnT5Y8Wm5m8Tc9Tr2HZV5dnflQfWtgikmKCItSzFxE1+DOYTg==` |
+| `@openartifactsai/cli@0.26.3` | `sha512-i5li6LSUg789ZNYwLE6V3uBgJM7mLT/LMUsxeT65GhxOHuZ7gvfQpY1Q4wQ8Yi8l5QAknT/RQQUdNAGSm1nuaw==` |
+| `@openartifactsai/harness-kit@0.26.3` | `sha512-BC42s4BLlZeZqTl2MIJS5dUeBZIUiTIiswYW1g1J5xismeMvMBHUzYSmSZngw5xrHYay6ZrmwLDJcmMGGOPDsw==` |
+| `@openartifactsai/protocol@0.26.3` | `sha512-bOCyExdM8Htjscwhp8a9EcBiHUz6Y/ZYZH6ntWxVEn4ZS/FBjyCCHm9tL2ydVI/wby/z3eZNycjYiAW20C5lIQ==` |
 
 The repository packager uses `binary-dependencies.json` to download the CLI
 tarball, verify its SHA-256 and bundle it unchanged as
@@ -28,6 +28,13 @@ The three tool schemas use the upstream workspace arguments. The worker passes
 existing page capabilities to the runtime for validation. The workspace tools
 exclude standalone URL import and library placement. The daemon keeps runtime
 updates off and publishing in manual mode.
+
+The [0.26.1 to 0.26.3 comparison](https://github.com/openartifactsai/open-artifacts/compare/v0.26.1...v0.26.3)
+includes the comment menu pointer-event fix ([#141](https://github.com/openartifactsai/open-artifacts/issues/141))
+and whiteboard export notices ([#142](https://github.com/openartifactsai/open-artifacts/issues/142)).
+Cindy opens the upstream Shell at its loopback URL. The whiteboard shows
+progress while it makes the PNG. When the upstream type server saves the file,
+the editor displays the full path from its save response.
 
 To regenerate `adapter.mjs`, copy `adapter.entry.mjs` to a dependency build
 directory containing the pinned Harness Kit and Protocol packages, plus tar

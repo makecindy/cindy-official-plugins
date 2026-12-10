@@ -10,4 +10,4 @@ The plugin starts its bundled Open Artifact runtime on first use. No Node instal
 
 Artifact folders and tool-supplied import and export paths must resolve inside the task workspace. The editor remains bound to the workspace registered for the work as long as the page is open. Earlier `open-artifact://` links still open the same work. New links use `open-artifacts://`.
 
-The plugin bundles the official Open Artifacts 0.26.1 runtime and verifies its files before use. See [build and provenance](vendor/BUILD.md), [third-party licenses](THIRD-PARTY-LICENSES.txt), [Open Artifacts](https://github.com/openartifactsai/open-artifacts), and the [original Cindy integration](https://github.com/makecindy/cindy/pull/12226).
+The plugin bundles the official Open Artifacts 0.26.3 runtime and verifies its files before use. See [build and provenance](vendor/BUILD.md), [third-party licenses](THIRD-PARTY-LICENSES.txt), [Open Artifacts](https://github.com/openartifactsai/open-artifacts), and the [original Cindy integration](https://github.com/makecindy/cindy/pull/12226).

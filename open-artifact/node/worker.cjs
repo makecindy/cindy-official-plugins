@@ -9,7 +9,7 @@ const runtimeInventory = require('../vendor/runtime-integrity.json');
 
 const runtimeDirectory = `runtime-${version}`;
 const runtimeArchive = path.join(__dirname, '../vendor/open-artifact-runtime/runtime.tgz');
-const pinnedIntegrity = 'xaPpXYACHaHCf6nJO5v15Hqx5qJLzityxT1tN2fCIL9rtOFCEmwECQ3MLBv9eUnDbAlAETY9OZ5sg3yMW6fsVg==';
+const pinnedIntegrity = 'i5li6LSUg789ZNYwLE6V3uBgJM7mLT/LMUsxeT65GhxOHuZ7gvfQpY1Q4wQ8Yi8l5QAknT/RQQUdNAGSm1nuaw==';
 const allowedTools = new Set(['Artifact', 'ArtifactData', 'ArtifactComments']);
 const sessions = new Map();
 const hostRequests = new Map();
