@@ -2509,3 +2509,31 @@ test('the 2026.12.8 sync separates player tests from release status', () => {
   }
 });
 
+test('the 2026.12.10 sync adds manual publication and release-settings actions', () => {
+  // v2026.12.10 adds status 6 (manual_ready), publish-now, release setting
+  // changes during review, and cancellation of either manual or scheduled
+  // pending releases. These must not fall back to the old scheduled-only path.
+  const manualRoot = path.join(root, 'taptap-cli', 'manual');
+  const read = (relative) => fs.readFileSync(path.join(manualRoot, relative), 'utf8');
+  const appEdit = read('taptap-suite/references/taptap-app-edit/MANUAL.md');
+  const analysis = read('taptap-suite/references/taptap-app-edit/references/app-edit-analysis.md');
+  const audit = read('taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md');
+  const lifecycle = read('taptap-suite/references/taptap-app-edit/references/app-edit-version-lifecycle.md');
+
+  assert.match(lifecycle, /manual_ready/);
+  assert.match(lifecycle, /publish-now/);
+  assert.match(lifecycle, /update-release-settings/);
+  assert.match(lifecycle, /cancel-pending-release/);
+  assert.match(lifecycle, /待手动发布/);
+  assert.match(audit, /#### G-2\. 取消待发/);
+  assert.match(audit, /#### G-3\. 修改发布设置/);
+  assert.match(audit, /#### G-4\. 确认上线/);
+  assert.match(audit, /publish-now/);
+  assert.match(analysis, /## Agent 读取发布安排/);
+  assert.match(analysis, /schedule_context/);
+  assert.match(audit, /手动用 `\{"kind":"manual"\}`/);
+  assert.doesNotMatch(audit, /只允许 `\{"kind":"immediate"\}` 或/);
+  assert.match(appEdit, /改发布设置、待发上线或取消、撤审、重置草稿/);
+  assert.match(appEdit, /publish-now/);
+});
+
