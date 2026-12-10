@@ -370,6 +370,39 @@ test('attemptAutoMerge persists pending before write and separates merged / reje
   assert.equal(hasBlockedAutoMergeAttempt({ autoMergeAttempt: { sha: SHA_A, status: 'unknown' } }, SHA_B), false);
 });
 
+test('runGate defers authorized auto-merge until local worktree follow-up resumes', async (t) => {
+  const dir = makeTempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const snap = makeReadySnapshot();
+  const snapshotPath = path.join(dir, 'fake-snap.mjs');
+  fs.writeFileSync(snapshotPath, '');
+  const planPath = path.join(dir, 'wait.json');
+  fs.writeFileSync(planPath, JSON.stringify({
+    kind: 'human', headSha: SHA_A, reason: 'Recheck the local worktree.',
+    afterMinutes: 60, checks: [], threads: [], worktree: true,
+  }));
+  let mergeCalls = 0;
+  const run = (now, ...args) => runGate([snap.url, '--snapshot', snapshotPath, '--state-dir', dir, '--no-pacing', ...args], {
+    now: () => now,
+    runSnapshot: async () => ({ code: 0, stdout: JSON.stringify(snap), stderr: '' }),
+    readTrigger: async () => null,
+    runAutoMerge: async () => { mergeCalls++; return { outcome: 'merged', sha: SHA_A, method: 'squash', scope: 'pr' }; },
+    out: () => {},
+    err: () => {},
+  });
+
+  assert.equal(await run(10_000), 0);
+  assert.equal(await run(10_100, '--wait', planPath), 0);
+  followNode.updateAutoMergePolicyFile(
+    { op: 'set-pr', repo: snap.repo, number: snap.number, actor: snap.viewer, base: 'main', method: 'squash', authorizedAt: 10_200 }, dir,
+  );
+  assert.equal(await run(10_300), 2);
+  assert.equal(mergeCalls, 0);
+  assert.equal(await run(10_400, '--resume', 'Local follow-up completed'), 0);
+  assert.equal(await run(10_500), 0);
+  assert.equal(mergeCalls, 1);
+});
+
 test('runGate executes zero-queue auto-merge only when explicitly authorized, never in diagnostic or unknown retry', async () => {
   const dir = makeTempDir();
   const fakeSnapPath = path.join(dir, 'fake-snap.mjs');
