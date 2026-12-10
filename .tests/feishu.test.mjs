@@ -5,6 +5,7 @@ import './feishu/follow-up-hardening.test.mjs';
 import './feishu/mail.test.mjs';
 import './feishu/write-outcome.test.mjs';
 import './feishu/message-context.test.mjs';
+import './feishu/message-resources.test.mjs';
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';

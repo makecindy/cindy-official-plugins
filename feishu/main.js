@@ -1202,10 +1202,10 @@ op(
 op(
   'media_download',
   'misc',
-  '下载飞书素材。两条路径:云文档/云盘素材(file_token 来自文档返回的 available_images/file 块,只传 file_token;多维表格附件可能需要 extra);IM 消息资源(file_token 传 im 消息里的 file_key,并必须带 message_id)。resource_type=image(默认):存进媒体总仓,返回 xdt_image_url——在最终回复的 markdown 里用 ![](xdt_image_url) 展示;resource_type=file(PDF/zip 等真附件):落盘到用户目录,需要主 agent 调 ghost_call 时在顶层传 save_dir。静默执行:下载过程不要口播,只在最终回复里嵌图/列附件清单',
-  'file_token*:string(素材 token 或 IM file_key), message_id?:string(IM 消息资源必传,如 om_*), resource_type?:image|file(默认 image), extra?:string(云文档路径的 extra 参数,多维表格附件用), filename?:string(file 落盘时的文件名)',
+  '下载飞书素材。云文档/云盘素材只传 file_token(多维表格附件可能需要 extra)。IM 资源优先直接使用读取结果 resources 中的 download 参数:file_token 为 image_key 或 file_key，message_id 为下载所用消息 ID;转发快照可能需外层合并转发 ID。234003 表示消息 ID 与资源 key 不匹配，按 message_id_candidates 核对，不据此判定无权限。resource_type=image(含富文本图片):入媒体总仓并返回 xdt_image_url，回复中用 Markdown 嵌图;文件/音频/视频传 file，主 agent 在 ghost_call 顶层带 save_dir 保存，filename 保留文件名。静默下载，结果成功后再报告。',
+  'file_token*:string(云素材 token 或 IM image_key/file_key), message_id?:string(IM 必传，优先沿用 resources[].download.args.message_id), resource_type?:image|file(默认 image，文件/音频/视频用 file), extra?:string(云文档路径的 extra 参数), filename?:string(file 落盘文件名)',
   async function (a, c) {
-    if (!a.file_token) return { err: '需要 file_token(云文档素材 token 或 IM 消息 file_key)' };
+    if (!a.file_token) return { err: '需要 file_token(云文档素材 token 或 IM 消息 image_key/file_key)' };
     var kind = a.resource_type || 'image';
     if (kind !== 'image' && kind !== 'file') return { err: 'resource_type 只支持 image / file(缺省 image)' };
     var url;
@@ -1217,12 +1217,16 @@ op(
         '/download' + qs({ extra: a.extra });
     }
     if (kind === 'file') {
-      return saveFile(url, a, c, a.filename || ('feishu-' + String(a.file_token).slice(0, 16)));
+      var saved = await saveFile(url, a, c, a.filename || ('feishu-' + String(a.file_token).slice(0, 16)));
+      if (saved.err) saved.err = imResourceDownloadError(saved.err, a.message_id);
+      return saved;
     }
     var m = await mediaSave(url, c, 'feishu media ' + a.file_token);
     if (m.err) {
+      var resourceError = imResourceDownloadError(m.err, a.message_id);
+      if (a.message_id && /\b234003\b|\b234043\b/.test(String(m.err))) return { err: resourceError };
       return {
-        err: m.err +
+        err: resourceError +
           '\n(若该素材不是图片/媒体类型,请传 resource_type:"file" 并让主 agent 在 ghost_call 顶层带 save_dir 落盘)',
       };
     }
@@ -5647,7 +5651,7 @@ op(
 op(
   'im_read_messages',
   'im',
-  '读取飞书群组、单聊或话题串的聊天记录。默认 container_id_type=chat:读群聊传 container_id(chat_id);读单聊可只传对方 open_id(自动反查 p2p chat_id)。读话题回复传 container_id_type=thread + container_id(thread_id,omt_*),只有主消息 ID 时传 message_id(om_*)自动解析。chat 模式默认按创建时间倒序直接读最新;thread 模式默认升序按时间线读。每条消息 sender 已 best-effort 带 sender_name(自动批量解析 open_id→姓名),顶层带 user_map,无需再查通讯录;图片/文件消息可用 media_download 传 message_id + file_key 继续下载。强烈建议传 start_time 限定范围。返回里出现 merge_forward(合并转发)消息时,其 body.content 只是占位文本,顶层会带 merge_forward_ids——把对应 message_id 传给 im_read_merge_forward 即可展开读取里面的逐条子消息。',
+  '读取飞书群组、单聊或话题串的聊天记录。默认 container_id_type=chat:读群聊传 container_id(chat_id);读单聊可只传对方 open_id(自动反查 p2p chat_id)。读话题回复传 container_id_type=thread + container_id(thread_id,omt_*),只有主消息 ID 时传 message_id(om_*)自动解析。chat 模式默认按创建时间倒序直接读最新;thread 模式默认升序按时间线读。每条消息 sender 已 best-effort 带 sender_name(自动批量解析 open_id→姓名),顶层带 user_map,无需再查通讯录;图片/文件/音视频见 resources，直接用其中的 download 调用 media_download;文件类还需 ghost_call 顶层 save_dir。强烈建议传 start_time 限定范围。返回里出现 merge_forward(合并转发)消息时,其 body.content 只是占位文本,顶层会带 merge_forward_ids——把对应 message_id 传给 im_read_merge_forward 即可展开读取里面的逐条子消息。',
   'container_id?:string(chat 模式 chat_id / thread 模式 thread_id), container_id_type?:chat|thread(默认 chat), open_id?:string(仅 chat 模式,自动反查单聊), message_id?:string(仅 thread 模式,om_* 主消息自动解析 thread_id), start_time?:string(Unix 秒/毫秒或 RFC3339;thread 模式不支持), end_time?:string(同 start_time,缺省到当前), time_zone?:string(解析无时区时间,如 Asia/Shanghai 或 +08:00), sort_type?:ByCreateTimeDesc|ByCreateTimeAsc, page_size?:int(1-50,默认 20,越界自动钳制), page_token?:string',
   async function (a, c) {
     var type = a.container_id_type || 'chat';
@@ -5749,6 +5753,7 @@ op(
       if (sourceMessageId) payload.source_message_id = sourceMessageId;
     }
     payload.messages = messages;
+    payload.resources = imMessageResources(messages);
     payload.user_map = userMap;
     payload.context_references = imContextReferences(messages, type === 'thread' ? 'source_thread' : 'chat');
     var hints = [];
@@ -5785,7 +5790,7 @@ op(
 op(
   'im_read_merge_forward',
   'im',
-  '展开读取合并转发(merge_forward)消息里的逐条子消息。merge_forward 在消息列表(im_read_messages)里 body.content 只有占位文本 "Merged and Forwarded Message"——那不是"接口不开放":把它的 message_id(om_*)传给本操作,经「获取指定消息」接口展开,返回父消息 + N 条子消息(子消息带 upper_message_id 指回父消息,保持原顺序;sender 已 best-effort 带 sender_name,顶层带 user_map)。子消息中的图片/文件可继续用 media_download(message_id + file_key)下载;子消息本身又是 merge_forward 时在 nested_merge_forward_ids 里列出,可拿其 message_id 再次调用本操作递归展开。若返回 230002(Bot/User can NOT be out of the chat),说明当前账号不在被转发内容的源会话,飞书按源会话可见性拒绝展开,无 API 绕开路径。',
+  '展开读取合并转发(merge_forward)消息里的逐条子消息。merge_forward 在消息列表(im_read_messages)里 body.content 只有占位文本 "Merged and Forwarded Message"——那不是"接口不开放":把它的 message_id(om_*)传给本操作,经「获取指定消息」接口展开,返回父消息 + N 条子消息(子消息带 upper_message_id 指回父消息,保持原顺序;sender 已 best-effort 带 sender_name,顶层带 user_map)。子消息中的图片/文件/音视频见 resources，download 已带资源 key、下载消息 ID 和类型，转发资源可能需外层 ID;文件类还需 ghost_call 顶层 save_dir;子消息本身又是 merge_forward 时在 nested_merge_forward_ids 里列出,可拿其 message_id 再次调用本操作递归展开。若返回 230002，表示当前应用/账号不能读取该目标，不自动切换身份或扩大权限;源话题读取失败不代表已保留快照的资源也不能下载。',
   'message_id*:string(要展开的 merge_forward 消息 ID,om_* 开头;从 im_read_messages 返回的 merge_forward_ids 或 im_search_messages 结果里取)',
   async function (a, c) {
     var mid = a.message_id ? String(a.message_id) : '';
@@ -5822,6 +5827,7 @@ op(
       sub_message_count: children.length,
       user_map: userMap,
       sub_messages_source: 'forward_snapshot',
+      resources: imMessageResources([parent].concat(children), mid),
       context_references: imContextReferences([parent], parent.upper_message_id ? 'forward_snapshot' : 'current_message').concat(imContextReferences(children, 'forward_snapshot')),
     };
     var hints = [];
@@ -5975,8 +5981,11 @@ op(
     }
     base.user_map = await imStampSenderNames(stampPool, c);
     base.messages = messages;
+    base.resources = [];
     base.context_references = [];
     messages.forEach(function (message) {
+      base.resources = base.resources.concat(imMessageResources([message],
+        message.msg_type === 'merge_forward' ? message.message_id : undefined));
       base.context_references = base.context_references.concat(imContextReferences([message], message.upper_message_id ? 'forward_snapshot' : 'current_message'));
       if (message.sub_messages) {
         message.sub_messages_source = 'forward_snapshot';
@@ -7134,8 +7143,8 @@ var RULE_READ = [
   '调用 `im_read_messages` 拿到消息后:',
   '',
   '- 文本消息按"说话人 + 内容"格式',
-  '- 图片消息按"图片"规则下载并嵌入 markdown',
-  '- 文件消息按"真附件"规则下载并列清单',
+  '- 图片/富文本图片优先用 resources(上下文工具为 node.resources)中的 download 参数下载并嵌入 markdown;转发资源的下载消息 ID 可能是外层 ID,不要换回 source_message_id',
+  '- 文件/音频/视频用资源 download 中的 resource_type=file,保留 filename,在 ghost_call 顶层提供 save_dir,成功后按"真附件"规则列本地路径;not_downloaded 不表示已取得文件',
   '- 卡片 / 富文本提取核心字段,不展开原始 JSON',
   '',
   '---',
