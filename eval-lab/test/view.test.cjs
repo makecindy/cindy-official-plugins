@@ -107,6 +107,13 @@ test('real view: banks, model matrix, author calibration, history export, mobile
  // Shared and remote routes are accepted when the host supports remoteRoutes, with allowRemote:true passed to the picker.
  await page.evaluate(()=>{window.__lastPickOpts=null;window.cindyUI={pickModel:async o=>{window.__lastPickOpts=o;return {ok:true,route:{agentKind:'cc',providerId:'anthropic',model:'claude-opus-5-5',effort:'high',agentDeviceId:'share:alice',modelGroup:'merged:anthropic'}};}};});await page.locator('#add-model').click();await page.waitForFunction(()=>document.querySelectorAll('.pick').length===3);
  assert.equal(await page.evaluate(()=>window.__lastPickOpts.allowRemote),true);assert.match(await page.locator('#models-notice-text').textContent(),/已加入 claude-opus-5-5 · 共享/);assert.match(await page.locator('.pick').nth(2).textContent(),/共享 · Anthropic · 示例分享 · Claude Code/);
+ // Remote plugin engine (acp) displays its real model name, harness name (without raw internal prefix), and full effort chips.
+ await page.evaluate(()=>{window.cindyUI={pickModel:async()=>({ok:true,route:{agentKind:'acp',providerId:'acp-plugin:_root__cindy-antigravity-acp:agy',model:'gemini-4-neon',effort:'',fastMode:false,agentDeviceId:'mac-mini'}})};});await page.locator('#add-model').click();await page.waitForFunction(()=>document.querySelectorAll('.pick').length===4);
+ assert.match(await page.locator('.pick').nth(3).textContent(),/Gemini 4 Neon/);
+ assert.match(await page.locator('.pick').nth(3).textContent(),/Mac mini · Antigravity/);
+ assert.doesNotMatch(await page.locator('.pick').nth(3).textContent(),/_root__|插件引擎/);
+ assert.deepEqual(await page.locator('.pick').nth(3).locator('[data-act=effort]').allTextContents(),['低','中','高','超高']);
+ await page.locator('[data-remove="3"]').click();assert.equal(await page.locator('.pick').count(),3);
  // On older hosts without remoteRoutes, remote routes are refused inline with allowRemote:false.
  await page.evaluate(async()=>{__previewState.canUseRemoteRoutes=false;await refresh();window.__lastPickOpts=null;window.cindyUI={pickModel:async o=>{window.__lastPickOpts=o;return {ok:true,route:{agentKind:'pi',providerId:'example-xai',model:'grok-4.7',effort:'high',agentDeviceId:'other-mac'}};}};});await page.locator('#add-model').click();await page.waitForFunction(()=>document.querySelector('#models-notice-text').textContent.includes('不支持共享或远程'));assert.equal(await page.evaluate(()=>window.__lastPickOpts.allowRemote),false);assert.equal(await page.locator('#models-notice').evaluate(n=>n.classList.contains('is-error')),true);assert.equal(await page.locator('.pick').count(),3);
  await page.evaluate(async()=>{__previewState.canUseRemoteRoutes=true;await refresh();});

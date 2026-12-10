@@ -311,16 +311,29 @@ test('shared providers, remote computers, merged routes, remote ACP engines, and
  assert.equal(ultraPick.ok,true);
  assert.equal(ultraPick.result.fast,'ultrafast');
 
- // Shared ACP plugin engine coexists cleanly with local ACP and removes independently.
- const localAcp=await ui('acp-local','add_picked_model',{route:{agentKind:'acp',providerId:'acp-plugin:antigravity:agy',model:'gemini-4-neon',effort:'high',fastMode:false}});
- const sharedAcp=await ui('acp-share','add_picked_model',{route:{agentKind:'acp',providerId:'acp-plugin:antigravity:agy',model:'gemini-4-neon',effort:'high',fastMode:false,agentDeviceId:'share:alice'}});
+ // Shared ACP plugin engine coexists cleanly with local ACP and removes independently (old Host fallback strips internal _root__ prefix).
+ const localAcp=await ui('acp-local','add_picked_model',{route:{agentKind:'acp',providerId:'acp-plugin:_root__cindy-antigravity-acp:agy',model:'gemini-4-neon',effort:'high',fastMode:false}});
+ const sharedAcp=await ui('acp-share','add_picked_model',{route:{agentKind:'acp',providerId:'acp-plugin:_root__cindy-antigravity-acp:agy',model:'gemini-4-neon',effort:'high',fastMode:false,agentDeviceId:'share:alice'}});
  assert.equal(localAcp.ok,true);assert.equal(sharedAcp.ok,true);
+ assert.equal(localAcp.result.model.providerLabel,'cindy-antigravity-acp / agy');
  assert.equal(sharedAcp.result.model.agentDeviceId,'share:alice');
  assert.equal(sharedAcp.result.model.locationName,'Anthropic · Alice');
  assert.equal(cfg.customModels.length,2);
- await ui('rm-share-acp','remove_custom_model',{harness:'acp',provider:'acp-plugin:antigravity:agy',model:'gemini-4-neon',agentDeviceId:'share:alice'});
+ await ui('rm-share-acp','remove_custom_model',{harness:'acp',provider:'acp-plugin:_root__cindy-antigravity-acp:agy',model:'gemini-4-neon',agentDeviceId:'share:alice'});
  assert.equal(cfg.customModels.length,1);
  assert.equal(cfg.customModels[0].agentDeviceId,undefined);
+
+ // New Host /agent-models with agent:'acp' supplies real displayName, harnessName, and full efforts (superseding customModels fallback).
+ catalogs['agent-models?agent_device_id=mac-mini'].models.push({id:'gemini-4-neon',name:'Gemini 4 Neon',agent:'acp',providerId:'acp-plugin:_root__cindy-antigravity-acp:agy',providerName:'Antigravity',harnessName:'Antigravity',efforts:['low','medium','high','xhigh'],defaultEffort:'medium',supportsFastMode:false});
+ const remoteAcp=await ui('acp-mac-mini','add_picked_model',{route:{agentKind:'acp',providerId:'acp-plugin:_root__cindy-antigravity-acp:agy',model:'gemini-4-neon',effort:'',fastMode:false,agentDeviceId:'mac-mini'}});
+ assert.equal(remoteAcp.ok,true);
+ assert.equal(remoteAcp.result.model.label,'Gemini 4 Neon');
+ assert.equal(remoteAcp.result.model.providerLabel,'Antigravity');
+ assert.equal(remoteAcp.result.model.harnessName,'Antigravity');
+ assert.equal(remoteAcp.result.model.locationName,'Mac mini');
+ assert.deepEqual(JSON.parse(JSON.stringify(remoteAcp.result.model.efforts)),['low','medium','high','xhigh']);
+ assert.equal(remoteAcp.result.model.custom,undefined);
+ assert.equal(cfg.customModels.length,1);
 
  // Reject bogus agentDeviceId='local' and unsupported Ultrafast.
  assert.equal((await ui('bad-local','add_picked_model',{route:{agentKind:'cc',providerId:'anthropic',model:'claude-opus-5-5',effort:'high',fastMode:false,agentDeviceId:'local'}})).ok,false);

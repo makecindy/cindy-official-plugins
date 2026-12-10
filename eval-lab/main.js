@@ -414,7 +414,8 @@ async function resolveQuestions(wanted,fromLaunch=false,expectedIndexId,allowDow
  }
  return resolved;
 }
-function formatAcpProvider(providerId){const parts=String(providerId||'').split(':');return parts.length>=3?parts.slice(1).join(' / '):providerId;}
+const stripAcpPrefix=s=>typeof s==='string'?s.replace(/^(?:_root__|_ns__[^_]+__)/,''):s;
+function formatAcpProvider(providerId){const parts=String(providerId||'').split(':');if(parts.length<3)return providerId;const plugin=stripAcpPrefix(parts[1]),engine=parts.slice(2).join(':');return plugin?plugin+' / '+engine:engine;}
 const validAgentDeviceId=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,128}$/.test(v)&&v!=='local';
 const defaultLocationLabel=id=>typeof id==='string'&&id.startsWith('share:')?'共享来源':'远程电脑';
 const sameModelIdentity=(a,b)=>a.harness===b.harness&&a.provider===b.provider&&a.model===b.model&&(a.agentDeviceId||null)===(b.agentDeviceId||null);
@@ -443,15 +444,15 @@ function mergeCustomModels(list,saved,allowRemote=false,locationMap=null){
   const efforts=Array.isArray(item.efforts)&&item.efforts.length?[...new Set(item.efforts)]:['default'];
   const locName=dev?(locationMap?.get(dev)||item.locationName||defaultLocationLabel(dev)):undefined;
   const existing=list.find(m=>sameModelIdentity(m,{harness:item.harness,provider:item.provider,model:item.model,agentDeviceId:dev}));
-  if(existing){for(const e of efforts)if(!existing.efforts.includes(e))existing.efforts.push(e);if(locName)existing.locationName=locName;}
-  else list.push({model:item.model,label:item.label||item.model,visible:true,harness:'acp',provider:item.provider,providerLabel:item.providerLabel||formatAcpProvider(item.provider),efforts,defaultEffort:item.defaultEffort||efforts[0],custom:true,...(dev?{agentDeviceId:dev,locationName:locName}:{})});
+  if(existing){if(locName&&!existing.locationName)existing.locationName=locName;continue;}
+  list.push({model:item.model,label:item.label||item.model,visible:true,harness:'acp',provider:item.provider,providerLabel:stripAcpPrefix(item.providerLabel)||formatAcpProvider(item.provider),...(typeof item.harnessName==='string'&&item.harnessName.trim()?{harnessName:item.harnessName.trim()}:{}),efforts,defaultEffort:item.defaultEffort||efforts[0],custom:true,...(dev?{agentDeviceId:dev,locationName:locName}:{})});
  }
  return list;
 }
 // Display names only; efforts stay as catalog ids everywhere else.
 const effortNames=v=>{const o={};if(v&&typeof v==='object'&&!Array.isArray(v))for(const [k,n] of Object.entries(v))if(typeof n==='string'&&n.trim()&&n.length<=24)o[k]=n.trim();return Object.keys(o).length?{effortNames:o}:{};};
 function projectAgentModel(m,agentDeviceId,locationName){
- return {model:m.id,label:m.name,visible:m.visible!==false,harness:m.agent,provider:m.providerId,providerLabel:m.providerName,efforts:m.efforts.length?m.efforts:['default'],defaultEffort:m.defaultEffort,...(m.supportsFastMode===true?{fast:true}:{}),...(m.supportsUltrafastMode===true?{ultrafast:true}:{}),...(typeof m.group==='string'&&m.group?{group:m.group}:{}),...(typeof m.description==='string'&&m.description?{description:m.description}:{}),...effortNames(m.effortDisplayNames),...(agentDeviceId?{agentDeviceId,locationName:locationName||defaultLocationLabel(agentDeviceId)}:{})};
+ return {model:m.id,label:m.name,visible:m.visible!==false,harness:m.agent,provider:m.providerId,providerLabel:m.providerName,...(typeof m.harnessName==='string'&&m.harnessName.trim()?{harnessName:m.harnessName.trim()}:{}),efforts:m.efforts.length?m.efforts:['default'],defaultEffort:m.defaultEffort,...(m.supportsFastMode===true?{fast:true}:{}),...(m.supportsUltrafastMode===true?{ultrafast:true}:{}),...(typeof m.group==='string'&&m.group?{group:m.group}:{}),...(typeof m.description==='string'&&m.description?{description:m.description}:{}),...effortNames(m.effortDisplayNames),...(agentDeviceId?{agentDeviceId,locationName:locationName||defaultLocationLabel(agentDeviceId)}:{})};
 }
 async function readCatalog(customModels,{allowRemote=false,extraDeviceIds=[]}={}){
  const r=await fetch('agent-models');
@@ -845,20 +846,29 @@ async function action(name,args={},callId,mobilePageId){
   }
   pickedRoute(route,allowRemote);
   const routed=typeof route.modelGroup==='string'&&!!route.modelGroup;
+  const harness=route.agentKind==='cc'?'claude-code':route.agentKind;
   if(route.agentKind==='acp'){
-   let locName=null;
-   if(route.agentDeviceId){try{locName=(await readCatalog(undefined,{allowRemote})).locationMap.get(route.agentDeviceId)||null;}catch{}}
+   const currentCfg=await config();
+   let catalog=null;
+   try{catalog=await readCatalog(currentCfg.customModels,{allowRemote,extraDeviceIds:route.agentDeviceId?[route.agentDeviceId]:[]});}catch{}
+   const matched=catalog?.models.find(m=>sameModelIdentity(m,{harness:'acp',provider:route.providerId,model:route.model.trim(),agentDeviceId:route.agentDeviceId}));
+   if(matched&&!matched.custom){
+    if((currentCfg.customModels||[]).some(x=>sameModelIdentity(x,matched))){
+     await updateConfig(c=>({...c,customModels:(c.customModels||[]).filter(x=>!sameModelIdentity(x,matched))})).catch(()=>{});
+    }
+    return {ok:true,model:matched,effort:typeof route.effort==='string'&&matched.efforts.includes(route.effort)?route.effort:null,fast:false,routed};
+   }
+   const locName=route.agentDeviceId?(catalog?.locationMap?.get(route.agentDeviceId)||null):null;
    const entry=normalizePickedAcpModel(route,allowRemote,locName);
    await updateConfig(c=>{
     const prev=[...(c.customModels||[])];
     const idx=prev.findIndex(x=>sameModelIdentity(x,entry));
-    if(idx>=0){const merged=[...new Set([...(prev[idx].efforts||[]),...entry.efforts])];prev[idx]={...prev[idx],efforts:merged,...(entry.locationName?{locationName:entry.locationName}:{})};}
+    if(idx>=0){const merged=[...new Set([...(prev[idx].efforts||[]),...entry.efforts])];prev[idx]={...prev[idx],providerLabel:entry.providerLabel,efforts:merged,...(entry.locationName?{locationName:entry.locationName}:{})};}
     else prev.push(entry);
     return {...c,customModels:prev};
    });
    return {ok:true,model:entry,effort:entry.defaultEffort,fast:false,routed};
   }
-  const harness=route.agentKind==='cc'?'claude-code':route.agentKind;
   const models=await readModels((await config()).customModels,{allowRemote,extraDeviceIds:route.agentDeviceId?[route.agentDeviceId]:[]});
   const model=models.find(m=>sameModelIdentity(m,{harness,provider:route.providerId,model:route.model.trim(),agentDeviceId:route.agentDeviceId}));
   if(!model)throw Error('这个模型的来源暂时不能用于评测，请换一个来源。');
