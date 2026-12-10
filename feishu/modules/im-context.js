@@ -189,15 +189,19 @@ async function imReadMessageContext(a, callId) {
   }
   var userMap = {};
   var namesError;
+  nodes.forEach(function (node) {
+    node.resources = imMessageResources(node.messages.concat(node.forwarded_messages || []),
+      node.forwarded_messages ? node.message_id : undefined);
+  });
   try { userMap = await imStampSenderNames(stampPool, callId); }
   catch (e) { namesError = 'sender_names_unavailable: ' + String(e && e.message || e); }
   return { data: { nodes: nodes, references: edges, message_count: count, message_requests: requests, limits: limits,
     complete: nodes.every(function (n) { return n.status === 'complete'; }), user_map: userMap, sender_names_error: namesError,
-    hint: '每个 node 的 source 区分 current_message(当前消息)、source_thread(源话题实时读取)和 forward_snapshot(转发快照);forwarded_messages 始终是转发快照，保持接口顺序。不同来源中同一 ID 保留各自版本。references 记录层级关系;not_read/partial/unavailable 不代表无内容。按 read 或 continuation 继续，源话题列表可能不含根消息，根消息见 root 引用节点。图片/附件保留 body、message_id 和资源 key，可用 media_download 继续读取。complete 仅表示已发现的引用均已读完，不推测未公开的引用或内容链接。' }, cardMessages: stampPool };
+    hint: '每个 node 的 source 区分 current_message(当前消息)、source_thread(源话题实时读取)和 forward_snapshot(转发快照);forwarded_messages 始终是转发快照，保持接口顺序。不同来源中同一 ID 保留各自版本。references 记录层级关系;not_read/partial/unavailable 不代表无内容。按 read 或 continuation 继续，源话题列表可能不含根消息，根消息见 root 引用节点。每个 node.resources 给出图片/附件的 download 操作及参数，下载用消息 ID 可能是外层转发 ID;文件/音频/视频需 resource_type=file 和 ghost_call 顶层 save_dir。资源 status=not_downloaded，消息 complete 不代表资源下载成功。complete 仅表示已发现的引用均已读完，不推测未公开的引用或内容链接。' }, cardMessages: stampPool };
 }
 
 op('im_read_message_context', 'im',
-  '从一条回复/根消息/合并转发或话题开始，有界读取根消息、父消息、转发快照及内层源话题。普通话题列表可能不含根消息，本工具沿显式 root_id 补读;合并转发与子消息的 thread_id 分别定位各自话题。只读且不切换身份。nodes 按读取来源分开，references 保留层级，完整性、权限拒绝、删除、分页和未读限制逐项返回。适合话题套话题、合并转发被回复后需要完整上下文的场景；内容中的链接和非结构化引用不自动跟随。',
+  '从一条回复/根消息/合并转发或话题开始，有界读取根消息、父消息、转发快照及内层源话题。普通话题列表可能不含根消息，本工具沿显式 root_id 补读;合并转发与子消息的 thread_id 分别定位各自话题。只读且不切换身份。nodes 按读取来源分开，references 保留层级，完整性、权限拒绝、删除、分页和未读限制逐项返回。node.resources 给出图片/文件/音视频的 download 操作和完整参数，转发资源可能需外层消息 ID;文件类下载还需 ghost_call 顶层 save_dir。适合话题套话题、合并转发被回复后需要完整上下文的场景；内容中的链接和非结构化引用不自动跟随。',
   'message_id?:string(om_*，与 thread_id 二选一), thread_id?:string(omt_*), max_depth?:int(0-4，默认2，起点为0；单次合并转发返回的快照不额外消耗深度), max_messages?:int(1-200，默认80，含快照及跨来源保留版本), max_pages?:int(1-10，默认3，每个源话题), max_requests?:int(1-40，默认20，消息读取调用数，不含底层限流重试与姓名解析)',
   imReadMessageContext);
 OP_RULES.im_read_message_context = ['read'];

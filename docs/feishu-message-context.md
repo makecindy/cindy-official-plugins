@@ -23,8 +23,45 @@ Each node's `source` distinguishes `current_message`, `forward_snapshot` and
 `source_thread`. `forwarded_messages` are always snapshots, in API order with
 their original hierarchy and timestamps. Source threads are read separately in
 ascending time order. Different sources may retain different versions of the
-same message ID. Images and attachments keep their message IDs and resource keys
-for `media_download`; card text and sender names use existing best-effort logic.
+same message ID. Card text and sender names use existing best-effort logic.
+
+## Images, files, audio and video
+
+Message lists, merged-forward expansion and hydrated search return `resources`.
+The context reader returns `resources` on each node. Each resource's `download`
+can be passed directly to `call_tool`, for example:
+
+```json
+{"name":"media_download","args":{"message_id":"om_example_forward","file_token":"img_example","resource_type":"image"}}
+```
+
+`source_message_id` identifies the original message, while
+`download.args.message_id` may identify the enclosing merged forward.
+`forward_message_ids` retains the explicit ancestry. `message_id_candidates`
+lists candidates for the same resource, preferring a successfully read enclosing
+forward, then outer ancestors through the original message. Ordinary messages
+use their own ID. No IDs are inferred from text or links. Feishu permissions and
+message-type restrictions still apply; not every forward or card is downloadable.
+
+- Standalone images, rich-text images and video previews use `resource_type=image`.
+  Display the successful response's `xdt_image_url` with Markdown image syntax.
+- Files, audio and video use `resource_type=file`. `requires_save_dir=true` means
+  the Agent must supply **top-level** `save_dir` on `ghost_call`. When a filename
+  is available, the download includes its basename as `filename`; `file_name`
+  retains the original display name. Report the actual saved location on success.
+- Duplicate images in `content` and `content_v2` are deduplicated per message.
+  Deleted, malformed or unsupported content does not produce guessed download
+  parameters; the original message content remains available.
+- Resource `status=not_downloaded` means discovery only. Message `complete` does
+  not mean its resources downloaded successfully. A denied source-thread read
+  does not establish that its forwarded snapshot's resources are unavailable.
+
+`234003` means the message ID and resource key do not match. Check the `download`
+parameters and explicit candidates while keeping the resource key and type;
+do not guess a different resource type, switch accounts or bypass restrictions.
+`234043` means Feishu rejected resource download for that message type; report
+the actual failure. The downloader executes only the supplied parameters and
+does not automatically retry candidates.
 
 Nodes report `complete`, `partial`, `unavailable` or `not_read`. Errors, deleted
 messages, missing roots, malformed responses and pagination limits remain visible.
@@ -45,5 +82,6 @@ pagination tokens stop safely. The reader uses the existing account, OAuth scope
 and GET message APIs without sending messages, switching identity or widening access.
 
 API contracts: [get a message](https://open.feishu.cn/document/server-docs/im-v1/message/get.md)
-and [list messages](https://open.feishu.cn/document/server-docs/im-v1/message/list.md).
+and [list messages](https://open.feishu.cn/document/server-docs/im-v1/message/list.md),
+plus [download message resources](https://open.feishu.cn/document/server-docs/im-v1/message/get-2.md).
 Behavior is covered by synthetic Node tests imported by `.tests/feishu.test.mjs`.
