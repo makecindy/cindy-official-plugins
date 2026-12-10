@@ -22,7 +22,7 @@ async function settleWorkers(j,team,wave){
   const items=wave?wave.items:j.items,coordTaskId=(wave?wave.state:j).coordinator.taskId;
   let unavailable;
   for(const item of items.filter(x=>x.released&&x.status==='blocked'&&x.terminalReceipt?.status==='done'&&acceptedWorkerConfig(x,x.terminalReceipt.acceptedConfig,x.terminalReceipt.workingDir))){
-   try{applyAssessment(item,await node('grade',{runId:item.runId,receipt:{...item.terminalReceipt,channel:'Orca Worker'}}));}
+   try{applyAssessment(item,await node('grade',{runId:item.runId,receipt:{...item.terminalReceipt,channel:'Orca Worker'}}));delete item.qualityReviewError;await saveBatch(j);}
    catch(e){if(isTransientReadError(e))throw e;item.error='评分受阻：'+e.message;}
   }
   for(const item of items){const w=team.workers.find(w=>w.label===workerLabel(item.runId));if(w)item.telemetry={acceptedAt:w.acceptedAt,startedAt:w.startedAt,completedAt:workerCompletedAt(w),timingBasis:w.timingBasis,usage:w.usage};}
@@ -53,7 +53,7 @@ async function settleWorkers(j,team,wave){
     try{applyAssessment(item,await node('grade',{runId:item.runId,receipt:{channel:'Orca Worker',sessionId:w.session_id,workerId:w.worker_id,...item.telemetry,completedAt:item.telemetry.completedAt,acceptedConfig:cfg,provenance:'host-team-observed'}}));}
     catch(e){if(isTransientReadError(e))throw e;item.status='blocked';item.error='评分受阻：'+e.message;}
    }else if(w.status==='error'){item.status='blocked';item.error='Worker 异常结束，保留作答，未计分';}
-   else {item.status=w.waitingForUser?'awaiting_confirmation':w.queue_paused?'queue_paused':w.is_working?'running':w.queued_count?'queued':'pending';item.waitReason=w.waitingForUser?'等待自动审批或用户确认':w.queue_paused?'队列已暂停':w.is_working?'模型正在执行':w.queued_count?'宿主排队中':'等待终态核对';}
+   else {delete item.error;item.status=w.waitingForUser?'awaiting_confirmation':w.queue_paused?'queue_paused':w.is_working?'running':w.queued_count?'queued':'pending';item.waitReason=w.waitingForUser?'等待自动审批或用户确认':w.queue_paused?'队列已暂停':w.is_working?'模型正在执行':w.queued_count?'宿主排队中':'等待终态核对';}
   }
   delete j.currentRunId;
   // Reconcile historical assessments before releasing their sessions; never delete raw grades.
@@ -76,9 +76,10 @@ async function settleWorkers(j,team,wave){
   }
   if(unavailable)throw unavailable;
 }
+const normAgentKind=v=>v==='claude-code'?'cc':v;
 function effortMatches(expected,actual,agentKind){
  const norm=v=>v==null||v===''||v==='default'?'default':v;
- if(agentKind==='acp'&&norm(expected)==='default')return true;
+ if(normAgentKind(agentKind)==='acp'&&norm(expected)==='default')return true;
  return norm(expected)===norm(actual);
 }
 function routeMatches(expected,actual){
@@ -86,7 +87,7 @@ function routeMatches(expected,actual){
  const expectedDevice=expected.agentDeviceId||null;
  // Current Cindy Host getTeam() may omit agentDeviceId; enforce strictly whenever present.
  if(actual.agentDeviceId!==undefined&&(actual.agentDeviceId||null)!==expectedDevice)return false;
- return Object.keys(expected).every(key=>key==='agentDeviceId'?true:key==='effort'?effortMatches(expected[key],actual[key],expected.agentKind):actual[key]===expected[key]);
+ return Object.keys(expected).every(key=>key==='agentDeviceId'?true:key==='agentKind'?normAgentKind(expected[key])===normAgentKind(actual[key]):key==='effort'?effortMatches(expected[key],actual[key],expected.agentKind):actual[key]===expected[key]);
 }
 function acceptedWorkerConfig(item,route,workingDir){
  // Batches pinned to a team Worker permission only score Workers that really ran with it.
@@ -618,7 +619,10 @@ function withBatchMutation(fn){
 function advanceBatch(){if(advancing)return advancing;advancing=advanceBatchOnce().finally(()=>{advancing=null;});return advancing;}
 async function advanceBatchOnce(){
  if(mutatingBatch)await batchMutation.catch(()=>{});
- const j=(await config()).batch;if(!j||(!['running','stopping'].includes(j.status)&&!(j.mode==='coordinator'&&j.status==='completed'&&!j.qualityVersion)))return jobView(j);
+ const j=(await config()).batch;
+ const recoverableBlocked=j?.mode==='coordinator'&&j.status==='needs_attention'&&j.items?.some(x=>x.released&&x.status==='blocked'&&x.terminalReceipt?.status==='done'&&acceptedWorkerConfig(x,x.terminalReceipt.acceptedConfig,x.terminalReceipt.workingDir));
+ if(recoverableBlocked){j.status='running';j.phase='coordinating';await saveBatch(j);}
+ if(!j||(!['running','stopping'].includes(j.status)&&!(j.mode==='coordinator'&&j.status==='completed'&&!j.qualityVersion)))return jobView(j);
  if(j.mode==='coordinator'){
   if(j.phase==='recovering'&&j.status!=='stopping'&&Date.now()<(j.retryAt||0))return jobView(j);
   if(j.phase==='blocked'&&j.status!=='stopping')return jobView(j);

@@ -1384,3 +1384,27 @@ test('coordinator_open calls cindy.tasks.open, inspect hides tool_result JSON, A
  assert.equal(b.config.batch.items[1].qualityReviewError,undefined);
  assert.deepEqual(reconciled,[item1.runId]);
 });
+test('claude-code agent_kind matches cc route, clears stale error when running, and auto-recovers needs_attention batches',async()=>{
+ const ccCatalog={ok:true,models:[{id:'claude-opus-5-5',name:'Opus 5.5',agent:'claude-code',providerId:'anthropic',providerName:'Anthropic',efforts:['medium','high'],defaultEffort:'medium'}]};
+ const cfg={model:'claude-opus-5-5',harness:'claude-code',provider:'anthropic',effort:'medium'};
+ const b=bridge({root:'/selected',batch:{id:'recover-cc',mode:'coordinator',status:'needs_attention',phase:'blocked',permissionMode:'bypassPermissions',permissionPinned:true,coordinator:{taskId:'t-cc',workingDir:'/coord',revision:1,status:'active',permissionMode:'bypassPermissions'},team:'team-cc',plan:{path:'/coord/plan.json',prompt:'go'},registeredPlan:2,controlRun:{runId:'run-1',taskId:'t-cc'},schedulerVersion:2,items:[
+  {runId:'r-done',question:'q1@v1',config:cfg,permissionMode:'bypassPermissions',prepared:{workspace:'/coord/eval-runs/r-done',prompt:'p'},status:'blocked',error:'Worker 实际配置或目录不匹配，未计分',qualityReviewError:'ENOENT',released:true,workerId:'w1',taskId:'s1',terminalReceipt:{workerId:'w1',sessionId:'s1',completedAt:1700000010000,status:'done',acceptedConfig:{model:'claude-opus-5-5',agentKind:'claude-code',effort:'medium',providerId:'anthropic',fastMode:false,permissionMode:'bypassPermissions'},workingDir:'/coord/eval-runs/r-done'}},
+  {runId:'r-live',question:'q2@v1',config:cfg,permissionMode:'bypassPermissions',prepared:{workspace:'/coord/eval-runs/r-live',prompt:'p'},status:'blocked',error:'Worker 实际配置或目录不匹配，未计分',workerId:'w2',taskId:'s2'},
+ ]}},ccCatalog);
+ b.cindy.tasks.get=async()=>({taskId:'t-cc',workingDir:'/coord',revision:1,status:'active',permissionMode:'bypassPermissions'});
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,waitingForUser:false,capacity:{hardLimit:4,remainingSlots:3},workers:[
+  {worker_id:'w2',session_id:'s2',label:'eval-rlive',status:'running',is_working:true,queued_count:0,model:'claude-opus-5-5',agent_kind:'claude-code',effort:'medium',providerId:'anthropic',fastMode:false,permissionMode:'bypassPermissions',working_dir:'/coord/eval-runs/r-live'},
+ ]});
+ const origNode=b.cindy.node.request;
+ b.cindy.node.request=async x=>{
+  if(x.method==='grade'||x.method==='reconcile_result')return {ok:true,result:{status:'graded',score:0.95,scoreExact:'19/20',durationSeconds:30}};
+  return origNode(x);
+ };
+ await b.ui('recover','query');
+ assert.equal(b.config.batch.status,'running');
+ assert.equal(b.config.batch.items[0].status,'graded');
+ assert.equal(b.config.batch.items[0].error,undefined);
+ assert.equal(b.config.batch.items[0].qualityReviewError,undefined);
+ assert.equal(b.config.batch.items[1].status,'running');
+ assert.equal(b.config.batch.items[1].error,undefined);
+});
