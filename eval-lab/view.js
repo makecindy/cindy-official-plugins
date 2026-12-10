@@ -6,16 +6,16 @@ const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 let state={banks:[],models:[],runs:[],drafts:[]},bankId='default',busy=false,refreshing=false,modelStamp='',onlineIndex=null,dismissedJobId=null,modelsLoaded=false;
 // Configurations to test, kept across visits on this device. Catalog rows are matched by identity, never by list position.
 const PICKS_KEY='eval-picks-v1',PERMISSION_KEY='eval-permission';
-const pickKey=x=>JSON.stringify([x.provider,x.harness,x.model]);
-let picks=[];try{picks=(JSON.parse(localStorage.getItem(PICKS_KEY)||'[]')||[]).filter(x=>x&&['model','harness','provider'].every(k=>typeof x[k]==='string')).map(x=>({model:x.model,harness:x.harness,provider:x.provider,efforts:new Set((Array.isArray(x.efforts)?x.efforts:[]).filter(e=>typeof e==='string')),fast:x.fast===true}));}catch{picks=[];}
+const pickKey=x=>JSON.stringify([x.provider,x.harness,x.model,x.agentDeviceId||'']);
+let picks=[];try{picks=(JSON.parse(localStorage.getItem(PICKS_KEY)||'[]')||[]).filter(x=>x&&['model','harness','provider'].every(k=>typeof x[k]==='string')).map(x=>({model:x.model,harness:x.harness,provider:x.provider,...(typeof x.agentDeviceId==='string'&&x.agentDeviceId?{agentDeviceId:x.agentDeviceId}:{}),efforts:new Set((Array.isArray(x.efforts)?x.efforts:[]).filter(e=>typeof e==='string')),fast:x.fast==='ultrafast'?'ultrafast':x.fast===true}));}catch{picks=[];}
 let permissionChoice='auto';try{if(localStorage.getItem(PERMISSION_KEY)==='bypassPermissions')permissionChoice='bypassPermissions';}catch{}
-function savePicks(){try{localStorage.setItem(PICKS_KEY,JSON.stringify(picks.map(p=>({model:p.model,harness:p.harness,provider:p.provider,efforts:[...p.efforts],...(p.fast?{fast:true}:{})}))));}catch{}}
-const catalogRow=p=>state.models.find(m=>m.model===p.model&&m.harness===p.harness&&m.provider===p.provider);
+function savePicks(){try{localStorage.setItem(PICKS_KEY,JSON.stringify(picks.map(p=>({model:p.model,harness:p.harness,provider:p.provider,...(p.agentDeviceId?{agentDeviceId:p.agentDeviceId}:{}),efforts:[...p.efforts],...(p.fast==='ultrafast'?{fast:'ultrafast'}:p.fast===true?{fast:true}:{})}))))}catch{}}
+const catalogRow=p=>state.models.find(m=>m.model===p.model&&m.harness===p.harness&&m.provider===p.provider&&(m.agentDeviceId||'')===(p.agentDeviceId||''));
 const defaultEffort=m=>m.defaultEffort&&m.efforts.includes(m.defaultEffort)?m.defaultEffort:m.efforts.includes('medium')?'medium':m.efforts[0];
 const validEfforts=(p,m)=>m.efforts.filter(e=>p.efforts.has(e));
 function message(t){$('#status').textContent=tr(t);$('#launch-status').textContent='';}
 function bank(){return state.banks.find(b=>b.id===bankId);}
-function configs(){return picks.flatMap(p=>{const m=catalogRow(p);return m?validEfforts(p,m).map(effort=>({model:p.model,harness:p.harness,provider:p.provider,effort,...(p.fast&&m.fast?{fast:true}:{})})):[];});}
+function configs(){return picks.flatMap(p=>{const m=catalogRow(p);if(!m)return [];const fast=p.fast==='ultrafast'&&m.ultrafast?'ultrafast':p.fast===true&&m.fast?true:false;return validEfforts(p,m).map(effort=>({model:p.model,harness:p.harness,provider:p.provider,effort,...(p.agentDeviceId?{agentDeviceId:p.agentDeviceId}:{}),...(fast?{fast}:{})}));});}
 const permissionModes=()=>Array.isArray(state.permissionModes)&&state.permissionModes.length?state.permissionModes:['auto'];
 const chosenPermission=()=>permissionModes().includes(permissionChoice)?permissionChoice:'auto';
 const permissionLabel=mode=>tr(mode==='bypassPermissions'?'完全权限':'Auto 审批');
@@ -23,26 +23,32 @@ function summary(){const n=bank()?.questions.length||0,c=configs().length,missin
 // Display only: every stored or exported value keeps the catalog effort id.
 const ENGINE_LABELS={'claude-code':'Claude Code',codex:'Codex',pi:'Pi',acp:'插件引擎'},EFFORT_LABELS={default:'默认',minimal:'最低',low:'低',medium:'中',high:'高',xhigh:'超高',max:'最高',ultra:'极高'},EFFORT_ORDER=Object.keys(EFFORT_LABELS);
 const engineLabel=h=>tr(ENGINE_LABELS[h]||h||'');
-const effortLabel=(m,e)=>m?.effortNames?.[e]||(EFFORT_LABELS[e]?tr(EFFORT_LABELS[e]):e);
-const sourceText=m=>[m.providerLabel||m.provider,engineLabel(m.harness)].filter(Boolean).join(' · ');
+const harnessLabel=m=>m?.harness==='acp'&&m?.harnessName?m.harnessName:engineLabel(m?.harness);
+const cleanProviderId=p=>{if(!p||!String(p).startsWith('acp-plugin:'))return p||'';const parts=String(p).split(':');if(parts.length<3)return p;const pl=parts[1].replace(/^(?:_root__|_ns__[^_]+__)/,''),en=parts.slice(2).join(':');return pl?pl+' / '+en:en;};
+const effortLabel=(m,e)=>EFFORT_LABELS[e]?tr(EFFORT_LABELS[e]):(m?.effortNames?.[e]||e);
+const locationLabel=m=>!m?.agentDeviceId?'':m.locationName?tr(m.locationName):tr(m.agentDeviceId.startsWith('share:')?'共享来源':'远程电脑');
+function sourceText(m){const prov=m.providerLabel||m.provider,parts=[];if(m.agentDeviceId){const loc=locationLabel(m);if(m.agentDeviceId.startsWith('share:')){parts.push(tr('共享'));if(loc&&prov&&loc.toLowerCase().startsWith(prov.toLowerCase()))parts.push(loc);else{if(loc&&loc!==tr('共享来源'))parts.push(loc);if(prov)parts.push(prov);}}else{if(loc)parts.push(loc);if(prov)parts.push(prov);}}else if(prov)parts.push(prov);const eng=harnessLabel(m);const redundantAcp=m.harness==='acp'&&m.harnessName&&parts.some(p=>p.toLowerCase()===eng.toLowerCase()||p.toLowerCase().startsWith(eng.toLowerCase()+' '));if(eng&&!redundantAcp)parts.push(eng);return parts.join(' · ');}
 // First and last word initials keep same-family models apart (GPT-6 Astra → GA, Grok 4.7 → G4).
 const monogram=label=>{const w=String(label||'').split(/[\s\-_·/]+/).map(x=>x.match(/[\p{L}\p{N}]/u)?.[0]).filter(Boolean);return (w.length>1?w[0]+w[w.length-1]:w[0]||'?').toUpperCase();};
 const ICON={check:'<svg class="i-check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.4 6.6 11.4 12.5 4.8"/></svg>',bolt:'<svg class="i-bolt" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.2 1.6 3.6 9.1h4l-.8 5.3 5.6-7.5h-4z"/></svg>',close:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7m0-7-7 7"/></svg>',top:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.8h9M8 13.2V5.8M5.2 8.4 8 5.6l2.8 2.8"/></svg>',compare:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19.5h14M7.5 16V11M12 16V6M16.5 16v-3"/></svg>'};
-// The same model offered by other connected sources on this computer; switching keeps the pick's efforts where supported.
+// The same model offered by other connected sources (local, shared, or remote); switching keeps the pick's efforts where supported.
 const alternatives=m=>state.models.filter(x=>(x.model===m.model||String(x.label).toLowerCase()===String(m.label).toLowerCase())&&(x.visible!==false||pickKey(x)===pickKey(m)));
-function addPick(m,{effort,fast}={}){const key=pickKey(m);let p=picks.find(x=>pickKey(x)===key);const isNew=!p;if(!p){p={model:m.model,harness:m.harness,provider:m.provider,efforts:new Set(),fast:false};picks.push(p);}const e=effort&&m.efforts.includes(effort)?effort:isNew||!p.efforts.size?defaultEffort(m):null,added=e&&!p.efforts.has(e)?e:null;if(e)p.efforts.add(e);if(fast&&m.fast)p.fast=true;savePicks();highlightKey=key;renderModels();return {isNew,added};}
+function addPick(m,{effort,fast}={}){const key=pickKey(m);let p=picks.find(x=>pickKey(x)===key);const isNew=!p;if(!p){p={model:m.model,harness:m.harness,provider:m.provider,...(m.agentDeviceId?{agentDeviceId:m.agentDeviceId}:{}),efforts:new Set(),fast:false};picks.push(p);}const e=effort&&m.efforts.includes(effort)?effort:isNew||!p.efforts.size?defaultEffort(m):null,added=e&&!p.efforts.has(e)?e:null;if(e)p.efforts.add(e);if(fast==='ultrafast'&&m.ultrafast)p.fast='ultrafast';else if(fast===true&&m.fast)p.fast=true;savePicks();highlightKey=key;renderModels();return {isNew,added};}
 // Recently tested configurations that are still connected, newest first.
-function recentConfigs(){const seen=new Set(),out=[];for(const r of [...state.runs].filter(r=>r.model).sort((a,b)=>EvalStandings.stamp(b)-EvalStandings.stamp(a))){const m=catalogRow(r);if(!m||!m.efforts.includes(r.effort))continue;const k=JSON.stringify([pickKey(r),r.effort,r.fast===true]);if(seen.has(k))continue;seen.add(k);const p=picks.find(x=>pickKey(x)===pickKey(m));if(p&&p.efforts.has(r.effort)&&(!r.fast||p.fast))continue;out.push({m,effort:r.effort,fast:r.fast===true&&m.fast===true});if(out.length>=5)break;}return out;}
+function recentConfigs(){const seen=new Set(),out=[];for(const r of [...state.runs].filter(r=>r.model).sort((a,b)=>EvalStandings.stamp(b)-EvalStandings.stamp(a))){const m=catalogRow(r);if(!m||!m.efforts.includes(r.effort))continue;const fast=r.fast==='ultrafast'&&m.ultrafast?'ultrafast':r.fast===true&&m.fast?true:false;const k=JSON.stringify([pickKey(r),r.effort,fast]);if(seen.has(k))continue;seen.add(k);const p=picks.find(x=>pickKey(x)===pickKey(m));if(p&&p.efforts.has(r.effort)&&(!fast||p.fast===fast))continue;out.push({m,effort:r.effort,fast});if(out.length>=5)break;}return out;}
 let recent=[],highlightKey=null,picking=false,noticeTimer=null,pendingRemoval=null;
 function pickRow(p,i){
  const m=catalogRow(p),label=m?.label||p.model,key=pickKey(p),k=x=>esc(x+'|'+key),alts=m?alternatives(m):[];
- const source=m?(alts.length>1?`<select class="source-select" data-act="source" data-i="${i}" data-k="${k('source')}" aria-label="${esc(tr('来源')+' · '+label)}">${alts.map(a=>`<option value="${esc(pickKey(a))}"${pickKey(a)===key?' selected':''}>${esc(sourceText(a))}</option>`).join('')}</select>`:`<span>${esc(sourceText(m))}</span>`):`<span${modelsLoaded?' class="warn"':''}>${esc([p.provider,engineLabel(p.harness)].join(' · '))} · ${esc(tr(modelsLoaded?'这个来源当前不可用，不会参与评测':'正在读取…'))}</span>`;
- const options=m?`<div class="pick-options" role="group" aria-label="${esc(tr('思考强度')+' · '+label)}" data-empty="${esc(tr('至少选一个强度'))}">${m.efforts.map(e=>`<button type="button" class="toggle" data-act="effort" data-i="${i}" data-effort="${i}" data-value="${esc(e)}" data-k="${k('effort:'+e)}" aria-pressed="${p.efforts.has(e)}">${ICON.check}<span>${esc(effortLabel(m,e))}</span></button>`).join('')}${m.fast?`<span class="sep" aria-hidden="true"></span><button type="button" class="toggle fast" data-act="fast" data-i="${i}" data-fast="${i}" data-k="${k('fast')}" aria-pressed="${p.fast}" title="${esc(tr('Fast 单独计分'))}">${ICON.bolt}<span>Fast</span></button>`:''}</div>`:modelsLoaded?'':'<div class="pick-options skeleton" aria-hidden="true"><span></span><span></span><span></span></div>';
+ const missingSrc=[...(p.agentDeviceId?[tr(p.agentDeviceId.startsWith('share:')?'共享来源':'远程电脑')]:[]),cleanProviderId(p.provider),engineLabel(p.harness)].filter(Boolean).join(' · ');
+ const source=m?(alts.length>1?`<select class="source-select" data-act="source" data-i="${i}" data-k="${k('source')}" aria-label="${esc(tr('来源')+' · '+label)}">${alts.map(a=>`<option value="${esc(pickKey(a))}"${pickKey(a)===key?' selected':''}>${esc(sourceText(a))}</option>`).join('')}</select>`:`<span>${esc(sourceText(m))}</span>`):`<span${modelsLoaded?' class="warn"':''}>${esc(missingSrc)} · ${esc(tr(modelsLoaded?'这个来源当前不可用，不会参与评测':'正在读取…'))}</span>`;
+ const fastHtml=m&&(m.fast||m.ultrafast)?`<span class="sep" aria-hidden="true"></span>${m.fast?`<button type="button" class="toggle fast" data-act="fast" data-i="${i}" data-fast="${i}" data-k="${k('fast')}" aria-pressed="${p.fast===true}" title="${esc(tr('Fast 单独计分'))}">${ICON.bolt}<span>Fast</span></button>`:''}${m.ultrafast?`<button type="button" class="toggle fast" data-act="ultrafast" data-i="${i}" data-ultrafast="${i}" data-k="${k('ultrafast')}" aria-pressed="${p.fast==='ultrafast'}" title="${esc(tr('Ultrafast 单独计分'))}">${ICON.bolt}<span>Ultrafast</span></button>`:''}`:'';
+ const options=m?`<div class="pick-options" role="group" aria-label="${esc(tr('思考强度')+' · '+label)}" data-empty="${esc(tr('至少选一个强度'))}">${m.efforts.map(e=>`<button type="button" class="toggle" data-act="effort" data-i="${i}" data-effort="${i}" data-value="${esc(e)}" data-k="${k('effort:'+e)}" aria-pressed="${p.efforts.has(e)}">${ICON.check}<span>${esc(effortLabel(m,e))}</span></button>`).join('')}${fastHtml}</div>`:modelsLoaded?'':'<div class="pick-options skeleton" aria-hidden="true"><span></span><span></span><span></span></div>';
  const badge=i===0?`<span class="badge" title="${esc(tr('评测主任务用这个模型协调，作答仍按各自配置。'))}">${esc(tr('主任务'))}</span>`:'';
  return `<li class="pick${m?'':' is-unavailable'}${m&&!validEfforts(p,m).length?' needs-effort':''}" data-key="${esc(key)}"><span class="pick-mark" aria-hidden="true">${esc(monogram(label))}</span><div class="pick-body"><div class="pick-title"><strong title="${esc(label)}">${esc(label)}</strong>${badge}</div><div class="pick-source">${source}</div>${options}</div><div class="pick-actions">${i>0?`<button type="button" class="icon-button promote" data-act="primary" data-i="${i}" data-k="${k('primary')}" title="${esc(tr('设为主任务模型'))}" aria-label="${esc(tr('设为主任务模型')+' · '+label)}">${ICON.top}</button>`:''}<button type="button" class="icon-button" data-act="remove" data-i="${i}" data-remove="${i}" data-k="${k('remove')}" title="${esc(tr('移除'))}" aria-label="${esc(tr('移除')+' '+label)}">${ICON.close}</button></div></li>`;
 }
 function emptyState(){const none=modelsLoaded&&!state.models.length&&modelPicker()==='catalog';return `<li class="pick-empty"><span class="empty-mark">${ICON.compare}</span><strong>${esc(tr(none?'还没有可用的模型':'挑几个模型来比一比'))}</strong><p class="hint">${esc(tr(none?'暂无可用模型，请先在 Cindy 中连接模型来源。':'每个模型可以选多个思考强度，分别计分。'))}</p>${none?'':`<button type="button" class="primary small add-cta" data-add-model><span class="plus" aria-hidden="true">+</span><span>${esc(tr('添加模型'))}</span></button>`}</li>`;}
 function renderModels(){
+ let migrated=false;for(const p of picks){const m=catalogRow(p);if(m&&p.efforts.size===1&&p.efforts.has('default')&&!m.efforts.includes('default')){p.efforts=new Set([defaultEffort(m)]);migrated=true;}}if(migrated)savePicks();
  const focused=document.activeElement?.dataset?.k,addFocused=document.activeElement?.hasAttribute?.('data-add-model');
  $('#models').innerHTML=picks.length?picks.map(pickRow).join(''):emptyState();$('#add-model').hidden=!picks.length;
  if(highlightKey){const row=[...document.querySelectorAll('#models .pick')].find(r=>r.dataset.key===highlightKey);highlightKey=null;if(row){row.classList.add('is-new');row.addEventListener('animationend',e=>{if(e.animationName==='pick-glow')row.classList.remove('is-new');});if(!picking)row.scrollIntoView?.({block:'nearest'});}}
@@ -55,7 +61,7 @@ function renderBulk(){
  const only=e=>picks.every(p=>{const m=catalogRow(p);return !m||!m.efforts.includes(e)||(p.efforts.size===1&&p.efforts.has(e));})&&rows.some(m=>m.efforts.includes(e)),all=picks.every(p=>{const m=catalogRow(p);return !m||m.efforts.every(e=>p.efforts.has(e));});
  $('#bulk-chips').innerHTML=ids.map(e=>`<button type="button" class="toggle small" data-bulk="${esc(e)}" data-k="bulk|${esc(e)}" aria-pressed="${only(e)}">${ICON.check}<span>${esc(effortLabel(rows.find(m=>m.efforts.includes(e)),e))}</span></button>`).join('')+`<button type="button" class="toggle small" data-bulk="all" data-k="bulk|all" aria-pressed="${all}">${ICON.check}<span>${esc(tr('全部'))}</span></button>`;
 }
-function renderRecent(){recent=modelsLoaded?recentConfigs():[];$('#recent-models').hidden=!recent.length;$('#recent-models').innerHTML=recent.length?`<span class="hint">${esc(tr('最近测过'))}</span>`+recent.map((x,i)=>`<button class="chip" type="button" data-recent="${i}"><span class="plus" aria-hidden="true">+</span>${esc(x.m.label)} · ${esc(effortLabel(x.m,x.effort))}${x.fast?' · Fast':''}</button>`).join(''):'';}
+function renderRecent(){recent=modelsLoaded?recentConfigs():[];$('#recent-models').hidden=!recent.length;$('#recent-models').innerHTML=recent.length?`<span class="hint">${esc(tr('最近测过'))}</span>`+recent.map((x,i)=>`<button class="chip" type="button" data-recent="${i}"><span class="plus" aria-hidden="true">+</span>${esc(x.m.label)} · ${esc(effortLabel(x.m,x.effort))}${x.fast==='ultrafast'?' · Ultrafast':x.fast===true?' · Fast':''}</button>`).join(''):'';}
 // One inline line under the list for every model-list outcome; removals stay undoable until it fades.
 function notify(text,{action,onAction,error}={}){
  clearTimeout(noticeTimer);if(!action)commitRemoval();
@@ -69,29 +75,36 @@ function removePicks(indices){
  notify(one?tr('已移除 {name}',{name:one}):tr('已清空 {count} 个模型',{count:removed.length}),{action:tr('撤销'),onAction:()=>{const back=pendingRemoval||[];pendingRemoval=null;for(const {p,index} of back)if(!picks.some(x=>pickKey(x)===pickKey(p)))picks.splice(Math.min(index,picks.length),0,p);savePicks();highlightKey=back[0]&&pickKey(back[0].p);renderModels();notify(tr('已恢复'));}});
 }
 // Custom plugin-engine entries leave the saved catalog only once the undo window has passed.
-function commitRemoval(){const removed=pendingRemoval;pendingRemoval=null;const custom=(removed||[]).map(x=>catalogRow(x.p)).filter(m=>m?.custom&&!picks.some(p=>pickKey(p)===pickKey(m)));if(custom.length)(async()=>{for(const m of custom)await rpc('remove_custom_model',{harness:m.harness,provider:m.provider,model:m.model}).catch(()=>{});await refresh().catch(()=>{});})();}
+function commitRemoval(){const removed=pendingRemoval;pendingRemoval=null;const custom=(removed||[]).map(x=>catalogRow(x.p)).filter(m=>m?.custom&&!picks.some(p=>pickKey(p)===pickKey(m)));if(custom.length)(async()=>{for(const m of custom)await rpc('remove_custom_model',{harness:m.harness,provider:m.provider,model:m.model,...(m.agentDeviceId?{agentDeviceId:m.agentDeviceId}:{})}).catch(()=>{});await refresh().catch(()=>{});})();}
 function changeSource(i,key){
  const p=picks[i],to=state.models.find(m=>pickKey(m)===key);if(!p||!to||pickKey(p)===key)return;
  const efforts=to.efforts.filter(e=>p.efforts.has(e)),existing=picks.find(x=>x!==p&&pickKey(x)===key);
- if(existing){for(const e of efforts)existing.efforts.add(e);if(p.fast&&to.fast)existing.fast=true;picks.splice(i,1);}
- else Object.assign(p,{model:to.model,harness:to.harness,provider:to.provider,efforts:new Set(efforts.length?efforts:[defaultEffort(to)]),fast:p.fast&&to.fast===true});
+ const nextFast=p.fast==='ultrafast'?(to.ultrafast?'ultrafast':to.fast?true:false):p.fast===true&&to.fast===true;
+ if(existing){for(const e of efforts)existing.efforts.add(e);if(nextFast)existing.fast=nextFast;picks.splice(i,1);}
+ else{Object.assign(p,{model:to.model,harness:to.harness,provider:to.provider,efforts:new Set(efforts.length?efforts:[defaultEffort(to)]),fast:nextFast});if(to.agentDeviceId)p.agentDeviceId=to.agentDeviceId;else delete p.agentDeviceId;}
  savePicks();highlightKey=key;renderModels();notify(tr('{name} 改用 {source}',{name:to.label,source:sourceText(to)}));
 }
 function setBulk(e){
  const missed=[];for(const p of picks){const m=catalogRow(p);if(!m)continue;if(e==='all')p.efforts=new Set(m.efforts);else if(m.efforts.includes(e))p.efforts=new Set([e]);else missed.push(m.label);}
  savePicks();renderModels();if(missed.length)notify(tr('{names} 不支持「{effort}」，保持原选择',{names:missed.join('、'),effort:effortLabel(null,e)}));
 }
-// Cindy's own picker answers with one route; the plugin maps it to a verified local source before listing it.
+// Cindy's own picker answers with one route; the plugin maps it to a verified source (local, shared, remote or ACP) before listing it.
 function modelPicker(){return typeof window.cindyUI?.pickModel==='function'?'page':state.canPickModel?'host':'catalog';}
+function allowRemoteRoutes(){return state.canUseRemoteRoutes===true;}
 async function addRoute(route){
  if(!route||typeof route!=='object')throw Error('未获取到有效模型配置');
- if(route.agentDeviceId)throw Error('评测工坊只能使用这台电脑上的模型，请选择本机来源。');
+ if(route.agentDeviceId&&!allowRemoteRoutes())throw Error('当前 Cindy 版本不支持共享或远程模型来源，请升级 Cindy 后重试，或选择本机来源。');
  await acceptPicked(await rpc('add_picked_model',{route}));
 }
+async function resolvePickedModel(model){
+ if(!model)throw Error('未获取到有效模型配置');
+ const cur=catalogRow(model);
+ if(!cur||(cur.custom&&!model.custom)){await refresh().catch(()=>{});const after=catalogRow(model);if(!after)state.models=[...state.models,model];else if(after.custom&&!model.custom)state.models=state.models.map(x=>pickKey(x)===pickKey(model)?model:x);}
+ const resolved=catalogRow(model);if(!resolved)throw Error('这个模型的来源暂时不能用于评测，请换一个来源。');
+ return resolved;
+}
 async function acceptPicked(r){
- if(!r?.model)throw Error('未获取到有效模型配置');
- if(!catalogRow(r.model)){await refresh().catch(()=>{});if(!catalogRow(r.model)&&r.model.custom)state.models=[...state.models,r.model];}
- const m=catalogRow(r.model);if(!m)throw Error('这个模型的来源暂时不能用于评测，请换一个来源。');
+ const m=await resolvePickedModel(r?.model);
  const res=addPick(m,{effort:r.effort,fast:r.fast});
  notify(res.isNew?tr('已加入 {name} · {source}',{name:m.label,source:sourceText(m)}):res.added?tr('{name} 已在清单中，加上了「{effort}」',{name:m.label,effort:effortLabel(m,res.added)}):tr('{name} 已在清单中',{name:m.label}));
 }
@@ -105,7 +118,7 @@ async function addModel(anchor){
  // Cindy closes its picker when the page scrolls or the anchor is clipped, so settle the button in view first.
  let rect=anchor.getBoundingClientRect();if(rect.top<0||rect.left<0||rect.bottom>innerHeight||rect.right>innerWidth){anchor.scrollIntoView({block:'center'});await nextFrame();rect=anchor.getBoundingClientRect();}
  const at={x:rect.x,y:rect.y,width:rect.width,height:rect.height};
- let picked;picking=true;try{picked=await window.cindyUI.pickModel({anchor:at,allowRemote:false});if(!picked?.ok&&picked?.errorCode==='INVALID_REQUEST')picked=await window.cindyUI.pickModel({anchor:at});}finally{picking=false;}
+ let picked;picking=true;try{picked=await window.cindyUI.pickModel({anchor:at,allowRemote:allowRemoteRoutes()});if(!picked?.ok&&picked?.errorCode==='INVALID_REQUEST')picked=await window.cindyUI.pickModel({anchor:at});}finally{picking=false;}
  if(!picked?.ok){if(picked?.errorCode!=='CANCELLED')throw Error(picked?.message||'未选择模型');return;}
  await addRoute(picked.route);
 }
@@ -123,7 +136,7 @@ $('#models-section').addEventListener('click',e=>{
  if(b.dataset.add){const m=state.models.find(m=>pickKey(m)===b.dataset.add);if(m){const r=addPick(m);notify(r.isNew?tr('已加入 {name} · {source}',{name:m.label,source:sourceText(m)}):tr('{name} 已在清单中',{name:m.label}));}return;}
  const i=Number(b.dataset.i),p=picks[i];if(!p)return;
  if(b.dataset.act==='effort'){const v=b.dataset.value;p.efforts.has(v)?p.efforts.delete(v):p.efforts.add(v);b.setAttribute('aria-pressed',String(p.efforts.has(v)));b.closest('.pick')?.classList.toggle('needs-effort',!p.efforts.size);savePicks();renderBulk();renderRecent();summary();}
- else if(b.dataset.act==='fast'){p.fast=!p.fast;b.setAttribute('aria-pressed',String(p.fast));savePicks();renderRecent();summary();}
+ else if(b.dataset.act==='fast'||b.dataset.act==='ultrafast'){const next=b.dataset.act==='ultrafast'?'ultrafast':true;p.fast=p.fast===next?false:next;const row=b.closest('.pick');row?.querySelector('[data-act=fast]')?.setAttribute('aria-pressed',String(p.fast===true));row?.querySelector('[data-act=ultrafast]')?.setAttribute('aria-pressed',String(p.fast==='ultrafast'));savePicks();renderRecent();summary();}
  else if(b.dataset.act==='remove')removePicks([i]);
  else if(b.dataset.act==='primary'){picks.splice(i,1);picks.unshift(p);savePicks();highlightKey=pickKey(p);renderModels();notify(tr('主任务改用 {name}',{name:catalogRow(p)?.label||p.model}));}
 });
@@ -132,9 +145,9 @@ const BROWSER_LIMIT=60;
 // Rendered only while open: the connected catalog can hold hundreds of model × source routes.
 function renderBrowser(){
  const q=$('#model-search').value.trim().toLowerCase(),withHidden=$('#show-hidden').checked;
- const rows=state.models.filter(m=>(withHidden||m.visible!==false)&&(!q||[m.label,m.model,m.providerLabel,m.harness,m.group].some(x=>String(x||'').toLowerCase().includes(q))));
- const groups=new Map();for(const m of rows.slice(0,BROWSER_LIMIT)){const g=m.providerLabel+' · '+m.harness;if(!groups.has(g))groups.set(g,[]);groups.get(g).push(m);}
- $('#model-results').innerHTML=rows.length?[...groups].map(([g,ms])=>`<div class="result-group"><p class="hint">${esc(g)}</p>${ms.map(m=>{const picked=picks.some(p=>pickKey(p)===pickKey(m));return `<button class="model-option" type="button" data-add="${esc(pickKey(m))}" aria-pressed="${picked}"><b>${esc(m.label)}</b><small>${esc(m.model)}${m.fast?' · Fast':''}${picked?' · '+esc(tr('已加入')):''}</small></button>`;}).join('')}</div>`).join('')+(rows.length>BROWSER_LIMIT?`<p class="hint">${esc(tr('还有 {count} 个，输入关键词缩小范围',{count:rows.length-BROWSER_LIMIT}))}</p>`:''):`<p class="empty">${tr(state.models.length?'没有匹配的模型':'暂无可用模型，请先在 Cindy 中连接模型来源。')}</p>`;
+ const rows=state.models.filter(m=>(withHidden||m.visible!==false)&&(!q||[m.label,m.model,m.providerLabel,m.harnessName,m.locationName,m.harness,m.group].some(x=>String(x||'').toLowerCase().includes(q))));
+ const groups=new Map();for(const m of rows.slice(0,BROWSER_LIMIT)){const g=sourceText(m);if(!groups.has(g))groups.set(g,[]);groups.get(g).push(m);}
+ $('#model-results').innerHTML=rows.length?[...groups].map(([g,ms])=>`<div class="result-group"><p class="hint">${esc(g)}</p>${ms.map(m=>{const picked=picks.some(p=>pickKey(p)===pickKey(m));return `<button class="model-option" type="button" data-add="${esc(pickKey(m))}" aria-pressed="${picked}"><b>${esc(m.label)}</b><small>${esc(m.model)}${m.ultrafast?' · Fast / Ultrafast':m.fast?' · Fast':''}${picked?' · '+esc(tr('已加入')):''}</small></button>`;}).join('')}</div>`).join('')+(rows.length>BROWSER_LIMIT?`<p class="hint">${esc(tr('还有 {count} 个，输入关键词缩小范围',{count:rows.length-BROWSER_LIMIT}))}</p>`:''):`<p class="empty">${tr(state.models.length?'没有匹配的模型':'暂无可用模型，请先在 Cindy 中连接模型来源。')}</p>`;
 }
 function renderPermission(){
  const modes=permissionModes(),mode=chosenPermission();$('#permission-section').hidden=modes.length<2;
@@ -145,7 +158,41 @@ let historyBankId=null,scoreMode='latest',historyQuestion='',historyBatch='',sta
 try{historyBankId=localStorage.getItem('eval-history-bank');}catch{}
 const scoreText=n=>Number(n).toFixed(2);
 const dateText=at=>at?new Date(at).toLocaleDateString(window.evalLocale==='zh-CN'?'zh-CN':'en'):tr('时间未知');
+const scoreTone=n=>n==null?'tone-neutral':n>=0.8?'tone-high':n>=0.4?'tone-mid':'tone-low';
+const fmtDuration=s=>{if(!Number.isFinite(s)||s<0)return tr('未知');const r=Math.round(s);if(r<60)return r+' s';const m=Math.floor(r/60),sec=r%60;if(m<60)return `${m}m ${sec}s`;return `${Math.floor(m/60)}h ${m%60}m`;};
+const questionMatches=(q,key)=>!!q&&!!key&&(q.key===key||q.installedKey===key||(!String(q.key||'').includes(':')&&String(key).endsWith(':'+q.key)));
+function modelDisplayName(r){const m=state.models.find(x=>x.model===r.model&&(!r.provider||x.provider===r.provider)&&(!r.harness||x.harness===r.harness)&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.model===r.model&&(!r.provider||x.provider===r.provider)&&(!r.harness||x.harness===r.harness));return m?.label||r.model;}
+function providerDisplayName(r){const m=state.models.find(x=>x.provider===r.provider&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.provider===r.provider);if(r.agentDeviceId){const loc=m?.locationName?tr(m.locationName):tr(r.agentDeviceId.startsWith('share:')?'共享来源':'远程电脑');const prov=m?.providerLabel||cleanProviderId(r.provider)||'';if(r.agentDeviceId.startsWith('share:'))return [tr('共享'),loc&&prov&&loc.toLowerCase().startsWith(prov.toLowerCase())?loc:[loc!==tr('共享来源')?loc:'',prov].filter(Boolean).join(' · ')].filter(Boolean).join(' · ');return [loc,prov].filter(Boolean).join(' · ');}return m?.providerLabel||cleanProviderId(r.provider)||'';}
+function openRunDetail(r){
+ if(!r)return;
+ const val=EvalStandings.value(r),tone=scoreTone(val);
+ $('#detail-title').textContent=(r.question||questionTitle(r.questionKey||''))+(r.revision?' · '+r.revision:'');
+ $('#detail-note').textContent=modelTitle(r);
+ const scoreDisplay=r.status==='graded'&&val!=null?`${scoreText(val)} / 1`:window.evalRunStatus(r.status);
+ const exactNote=r.scoreExact!=null&&r.scoreExact!==scoreText(val)?` (${r.scoreExact})`:'';
+ const metricsHtml=r.metrics?.length?`<div class="detail-metrics">${r.metrics.map(m=>{const gate=m.gatePassed===false?`<span class="pill tone-low">${esc(tr('未过门禁'))}</span>`:m.beatTarget?`<span class="pill tone-high">${esc(tr('达标'))} ★</span>`:`<span class="pill tone-high">${esc(tr('门禁通过'))}</span>`;return `<div class="detail-metric-row"><span>${esc(EvalStandings.formatMetric(m,tr('未过门禁')))}</span>${gate}</div>`;}).join('')}</div>`:'';
+ $('#detail-items').innerHTML=`<div class="detail-hero"><div><span class="hint">${esc(tr('得分'))}</span><div class="detail-hero-score">${esc(scoreDisplay)}<span class="hint">${esc(exactNote)}</span></div></div><span class="score-pill ${tone}">${esc(r.scoreExact??tr('未能评分'))}</span></div>${metricsHtml}<div class="detail-grid"><div class="detail-stat"><span>${esc(tr('耗时'))}</span><strong>${esc(duration(r.durationSeconds))}</strong></div><div class="detail-stat"><span>${esc(tr('排队'))}</span><strong>${esc(duration(r.queueSeconds))}</strong></div><div class="detail-stat"><span>${esc(tr('评分'))}</span><strong>${esc(duration(r.gradingSeconds))}</strong></div><div class="detail-stat"><span>Tokens</span><strong>${esc(r.totalTokens==null?tr('未知'):EvalStandings.formatTokens(r.totalTokens))}</strong></div><div class="detail-stat"><span>USD</span><strong>${esc(r.costUSD==null?tr('未知'):'$'+Number(r.costUSD).toFixed(2))}</strong></div><div class="detail-stat"><span>${esc(tr('日期'))}</span><strong>${esc(dateText(EvalStandings.stamp(r)))}</strong></div></div>${r.reason?`<p class="detail-reason">${esc(tr(r.reason))}</p>`:''}`;
+ $('#detail-dialog').showModal();
+}
+function renderHistoryMatrix(rows,questions){
+ const box=$('#history-matrix');
+ if(!rows.length||!questions.length){box.hidden=true;box.innerHTML='';return;}
+ box.hidden=false;
+ if(rows.length===1){
+  const r=rows[0];
+  box.innerHTML=`<div class="matrix-head"><h3>${esc(tr('逐题成绩总览'))}</h3><span class="hint">${esc(tr('点击任意题目查看完整实测指标与耗时明细'))}</span></div><div class="matrix-card"><div class="matrix-scroll"><table class="matrix-table"><thead><tr><th class="matrix-q-idx">#</th><th>${esc(tr('题目'))}</th><th>${esc(tr('得分'))}</th><th>${esc(tr('实测指标'))}</th><th style="text-align:right">${esc(tr('耗时'))}</th><th style="text-align:right">Tokens</th></tr></thead><tbody>${r.details.map((d,idx)=>{const pct=d.score==null?0:Math.round(d.score*100),tone=scoreTone(d.score),run=d.selected[0]||d.records[0],tok=d.selected.length&&d.selected.every(x=>Number.isFinite(x.totalTokens))?EvalStandings.formatTokens(d.selected.reduce((n,x)=>n+x.totalTokens,0)/d.selected.length):null;const scoreCell=d.score==null?`<span class="score-pill tone-neutral">${esc(tr(d.recentBlocked?'环境受阻':'待补测'))}</span>`:`<div class="scorecard-score-wrap"><span class="score-pill ${tone}">${scoreText(d.score)}</span><div class="score-bar"><div class="score-fill ${tone}" style="width:${pct}%"></div></div></div>`;const metricCell=d.metrics?.length?d.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join('<br>'):'<span class="hint">—</span>';return `<tr${run?` data-run-detail="${esc(run.runId)}" style="cursor:pointer"`:''}><td class="matrix-q-idx">${idx+1}</td><td class="matrix-q-title">${esc(d.question.title||d.question.questionId)}<small>${esc(d.question.revision||'')}${d.records.length>1?' · '+d.records.length+' '+esc(tr('份记录')):''}</small></td><td class="scorecard-score-cell">${scoreCell}</td><td class="scorecard-metrics">${metricCell}</td><td class="scorecard-num">${esc(d.durationSeconds==null?'—':fmtDuration(d.durationSeconds))}</td><td class="scorecard-num">${esc(tok||'—')}</td></tr>`;}).join('')}</tbody></table></div></div>`;
+  return;
+ }
+ const bestByQ=questions.map((_,qi)=>{const scores=rows.map(r=>r.details[qi]?.score).filter(s=>s!=null);return scores.length?Math.max(...scores):null;});
+ box.innerHTML=`<div class="matrix-head"><h3>${esc(tr('多模型逐题对比'))}</h3><span class="hint">${esc(tr('点击任意成绩格查看完整实测指标与耗时明细'))}</span></div><div class="matrix-card"><div class="matrix-scroll"><table class="matrix-table"><thead><tr><th class="matrix-q-idx">#</th><th>${esc(tr('题目'))}</th>${rows.map((r,ri)=>`<th class="matrix-col-head"><strong>${r.complete?'#'+(ri+1)+' ':''}${esc(modelDisplayName(r))}</strong><span class="matrix-col-sub">${esc([effortLabel(null,r.effort),...EvalStandings.configTags(r,tr)].join(' · '))}</span><span class="matrix-col-total">${scoreText(r.total)} / ${r.required}</span></th>`).join('')}</tr></thead><tbody>${questions.map((q,qi)=>`<tr><td class="matrix-q-idx">${qi+1}</td><td class="matrix-q-title">${esc(q.title||q.questionId)}<small>${esc(q.revision||'')}</small></td>${rows.map(r=>{const d=r.details[qi],run=d?.selected?.[0]||d?.records?.[0],s=d?.score,tone=scoreTone(s),isBest=s!=null&&bestByQ[qi]!=null&&s===bestByQ[qi]&&s>0,firstMetric=d?.metrics?.[0]?EvalStandings.formatMetric(d.metrics[0],tr('未过门禁')):'';const inner=`<span class="score-pill ${tone}">${s==null?esc(tr(d?.recentBlocked?'受阻':'—')):scoreText(s)}</span>${firstMetric?`<span class="matrix-cell-metric" title="${esc(firstMetric)}">${esc(firstMetric)}</span>`:''}`;return `<td class="matrix-cell">${run?`<button type="button" class="matrix-cell-btn${isBest?' is-best':''}" data-run-detail="${esc(run.runId)}">${inner}</button>`:`<span class="hint">—</span>`}</td>`;}).join('')}</tr>`).join('')}</tbody></table></div></div>`;
+}
 function history(){
+ const toneOf=n=>n==null?'tone-neutral':n>=0.8?'tone-high':n>=0.4?'tone-mid':'tone-low';
+ const fmtDur=s=>{if(!Number.isFinite(s)||s<0)return tr('未知');const r=Math.round(s);if(r<60)return r+' s';const m=Math.floor(r/60),sec=r%60;if(m<60)return `${m}m ${sec}s`;return `${Math.floor(m/60)}h ${m%60}m`;};
+ const modelName=r=>(state.models.find(x=>x.model===r.model&&(!r.provider||x.provider===r.provider)&&(!r.harness||x.harness===r.harness)&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.model===r.model&&(!r.provider||x.provider===r.provider)&&(!r.harness||x.harness===r.harness)))?.label||r.model;
+ const provName=r=>{const m=state.models.find(x=>x.provider===r.provider&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.provider===r.provider);const fallback=typeof cleanProviderId==='function'?cleanProviderId(r.provider):r.provider||'';if(r.agentDeviceId){const loc=m?.locationName?tr(m.locationName):tr(r.agentDeviceId.startsWith('share:')?'共享来源':'远程电脑');const prov=m?.providerLabel||fallback;if(r.agentDeviceId.startsWith('share:'))return [tr('共享'),loc&&prov&&loc.toLowerCase().startsWith(prov.toLowerCase())?loc:[loc!==tr('共享来源')?loc:'',prov].filter(Boolean).join(' · ')].filter(Boolean).join(' · ');return [loc,prov].filter(Boolean).join(' · ');}return m?.providerLabel||fallback;};
+ const effLbl=e=>typeof effortLabel==='function'?effortLabel(null,e):e;
+ const engLbl=r=>{const m=state.models.find(x=>x.provider===r.provider&&x.harness===r.harness&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.provider===r.provider&&x.harness===r.harness);if(r.harness==='acp'&&m?.harnessName)return m.harnessName;return typeof engineLabel==='function'?engineLabel(r.harness):r.harness||'';};
  const open=new Set([...document.querySelectorAll('[data-standing][open]')].map(e=>e.dataset.standing));const openQuestions=new Set([...document.querySelectorAll('[data-question-score][open]')].map(e=>e.dataset.questionScore));
  const banks=[...state.banks],knownSources=new Set(banks.flatMap(b=>(b.questions||[]).flatMap(q=>q.sourceKeys||[q.sourceKey])).filter(Boolean)),unlinked=new Map();
  for(const r of state.runs)if(r.sourceKey&&!knownSources.has(r.sourceKey)){if(!unlinked.has(r.sourceKey))unlinked.set(r.sourceKey,new Map());unlinked.get(r.sourceKey).set(EvalStandings.questionKey(r),{questionId:r.questionId,title:r.question,revision:r.revision,releaseHash:r.releaseHash,distributionHash:r.distributionHash,sourceKey:r.sourceKey});}
@@ -169,14 +216,35 @@ function history(){
  if(!batches.has(historyBatch))historyBatch='';$('#history-batch').value=historyBatch;
  const rows=historyBatch?batches.get(historyBatch):eligible;standingsRows=EvalStandings.aggregate(rows,standingsQuestions,scoreMode);
  $('#history-count').textContent=standingsRows.length||'';
+ if($('#history-subtitle'))$('#history-subtitle').textContent=selectedBank?`${selectedBank.name} · ${standingsQuestions.length} ${tr('道题')}${selectedBank.description?' · '+tr(selectedBank.description):''}`:tr('选一个题库，看看谁更适合你的工作。');
  $('#standings-note').textContent=state.runs.filter(r=>r.recordError).map(r=>r.runId+': '+tr(r.recordError)).join(' ')+' '+(selectedBank?.historicalOnly?tr('题库已不在当前目录；旧成绩按原来源单独保留，请选择题目版本查看，不与新题库合并。')+' ':'')+(current.some(q=>q.cached)?tr('按最近核验的题库版本显示；开始评测时检查在线更新。')+' ':'')+(current.some(q=>q.unresolved)?tr('无法核对现行题库版本；可在高级筛选中查看已安装版本，版本之间不混算。')+' ':'')+standingsQuestions.length+' '+tr('道题')+' · '+tr(scoreMode==='latest'?'每题取最近一次有效成绩，补测自动合并。':'每题先取有效作答平均分，再合计；重复测试不增加题目权重。');
- $('#history').innerHTML=standingsRows.map((r,i)=>`<details class="standing" data-standing="${esc(r.key)}" ${open.has(r.key)?'open':''}><summary><span class="rank">${r.complete?i+1:'—'}</span><span class="standing-model"><strong>${esc(state.models.find(m=>m.model===r.model&&m.provider===r.provider&&m.harness===r.harness)?.label||r.model)} <span class="hint">${esc([r.effort,...EvalStandings.configTags(r,tr)].join(' · '))}</span></strong><small>${esc(r.harness)} · ${esc(state.models.find(m=>m.provider===r.provider)?.providerLabel||r.provider)}</small></span><span class="standing-score"><strong>${scoreText(r.total)}${r.complete?' / '+r.required:''}</strong><small>${r.complete?tr('已测齐'):tr('已得分')+' · '+tr('已测')+' '+r.answered+' / '+r.required}</small></span><span class="standing-date">${esc(dateText(r.updatedAt))}<small>${r.attempts} ${tr('份记录')}</small></span><span aria-hidden="true">⌄</span></summary><div class="standing-details"><p class="hint">${tr('Token 用量')}：${r.totalTokens==null?tr('未知'):esc(EvalStandings.formatTokens(r.totalTokens))} · ${tr('费用 USD')}：${r.costUSD==null?tr('未知'):'$'+r.costUSD.toFixed(2)} · ${tr('未知费用不记零；完整成绩与未测齐成绩分开排序。')}</p>${r.details.map(d=>`<details class="question-scores" data-question-score="${esc(r.key+EvalStandings.questionKey(d.question))}" ${openQuestions.has(r.key+EvalStandings.questionKey(d.question))?'open':''}><summary><span>${esc(d.question.title||d.question.questionId)}${d.metrics?`<small>${d.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join(' · ')}</small>`:''}</span><span>${d.score==null?tr('待补测'):scoreText(d.score)+' / 1'}${d.recentBlocked?' · '+tr('最近一次环境受阻'):''}<small>${d.records.length} ${tr('份记录')}</small></span></summary>${d.records.length?d.records.map(x=>`<div class="attempt"><span>${esc(dateText(EvalStandings.stamp(x)))} · ${x.status==='graded'?scoreText(EvalStandings.value(x))+' / 1':esc(window.evalRunStatus(x.status))}${d.selected.includes(x)?' · '+tr('已计入'):''}${x.metrics?`<small>${x.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join(' · ')}</small>`:''}</span><button class="quiet" data-detail="${esc(x.runId)}">${tr('详情')}</button></div>`).join(''):`<p class="hint">${tr('尚无此版本的有效成绩')}</p>`}</details>`).join('')}</div></details>`).join('')||`<p class="empty">${tr('这个题库还没有成绩。开始评测后，模型总成绩会显示在这里。')}</p>`;
- for(const b of document.querySelectorAll('[data-detail]'))b.onclick=()=>{const r=state.runs.find(x=>x.runId===b.dataset.detail);$('#detail-title').textContent=r.question+' · '+r.revision;$('#detail-note').textContent=modelTitle(r);const metricText=r.metrics?.length?` · ${tr('实测指标')}：${r.metrics.map(m=>EvalStandings.formatMetric(m,tr('未过门禁'))).join(' ; ')}`:'';$('#detail-items').textContent=`${tr('得分')}：${r.scoreExact??tr('未能评分')}${metricText} · ${tr('耗时')}：${duration(r.durationSeconds)} · Tokens：${r.totalTokens==null?tr('未知'):EvalStandings.formatTokens(r.totalTokens)} · USD：${r.costUSD==null?tr('未知'):r.costUSD} · ${tr('排队')}：${duration(r.queueSeconds)} · ${tr('评分')}：${duration(r.gradingSeconds)} · ${tr(r.reason||'')}`;$('#detail-dialog').showModal();};
+ const kpiBox=$('#history-kpis');
+ if(kpiBox){
+  if(!standingsRows.length){kpiBox.hidden=true;kpiBox.innerHTML='';}
+  else{
+   const top=standingsRows[0],topPct=top.required?(top.total/top.required*100).toFixed(1)+'%':'0%',completeCount=standingsRows.filter(x=>x.complete).length;
+   kpiBox.hidden=false;
+   kpiBox.innerHTML=`<div class="kpi-card"><div class="kpi-label">${esc(tr('当前最高分'))}</div><div class="kpi-value">${scoreText(top.total)} <span class="hint">/ ${top.required} · ${topPct}</span></div><div class="kpi-sub">${esc(modelName(top))} · ${esc(effLbl(top.effort))}</div></div><div class="kpi-card"><div class="kpi-label">${esc(tr('参评配置'))}</div><div class="kpi-value">${standingsRows.length}</div><div class="kpi-sub">${esc(completeCount?tr('{count} 组已测齐',{count:completeCount}):tr('尚无完整测齐配置'))}</div></div><div class="kpi-card"><div class="kpi-label">${esc(tr('题库规模'))}</div><div class="kpi-value">${standingsQuestions.length} ${esc(tr('道题'))}</div><div class="kpi-sub">${esc(tr(scoreMode==='latest'?'最新成绩':'历次平均'))}</div></div><div class="kpi-card"><div class="kpi-label">${esc(tr('最高分耗时 / 费用'))}</div><div class="kpi-value">${esc(top.totalDurationSeconds==null?tr('未知'):fmtDur(top.totalDurationSeconds))}</div><div class="kpi-sub">${esc(top.totalTokens==null?tr('未知'):EvalStandings.formatTokens(top.totalTokens)+' tokens')} · ${esc(top.costUSD==null?tr('未知'):'$'+top.costUSD.toFixed(2))}</div></div>`;
+  }
+ }
+ $('#history').innerHTML=standingsRows.map((r,i)=>{
+  const pct=r.required?Math.min(100,Math.max(0,r.total/r.required*100)):0,ratio=r.required?r.total/r.required:0,tone=toneOf(r.answered?ratio:null),rankText=r.complete?String(i+1):'—';
+  const tags=[effLbl(r.effort),...EvalStandings.configTags(r,tr)].filter(Boolean).map(t=>`<span class="pill subtle">${esc(t)}</span>`).join('');
+  const miniStrip=r.details.length>1?`<div class="mini-strip" aria-hidden="true">${r.details.map(d=>`<span class="mini-cell ${toneOf(d.score)}" title="${esc((d.question.title||d.question.questionId)+' · '+(d.score==null?tr('待补测'):scoreText(d.score)+' / 1'))}"></span>`).join('')}</div>`:'';
+  const statLines=[r.totalDurationSeconds==null?null:`${tr('耗时')} ${fmtDur(r.totalDurationSeconds)}`,r.totalTokens==null?null:`${EvalStandings.formatTokens(r.totalTokens)} tok`,r.costUSD==null?null:`$${r.costUSD.toFixed(2)}`].filter(Boolean);
+  const subEngine=engLbl(r),subProv=provName(r),showSubEngine=subEngine&&!(r.harness==='acp'&&subProv.toLowerCase().includes(subEngine.toLowerCase()));
+  return `<details class="standing" data-standing="${esc(r.key)}" ${open.has(r.key)?'open':''}><summary><span class="rank${r.complete&&i===0?' rank-1':''}">${rankText}</span><span class="standing-model"><span class="standing-head-row"><strong>${esc(modelName(r))}</strong>${tags}</span><span class="standing-sub">${[showSubEngine?esc(subEngine):'',esc(subProv),esc(dateText(r.updatedAt)),`${r.attempts} ${esc(tr('份记录'))}`].filter(Boolean).join(' · ')}</span>${miniStrip}</span><span class="standing-stats">${statLines.length?statLines.map(l=>`<span>${esc(l)}</span>`).join(''):`<span>${esc(tr('费用未知'))}</span>`}</span><span class="standing-score standing-score-col"><span class="standing-score-line"><strong>${scoreText(r.total)}</strong><span class="score-denom">/ ${r.required}</span><span class="pill ${tone}">${pct.toFixed(0)}%</span></span><span class="score-bar"><span class="score-fill ${tone}" style="width:${pct.toFixed(1)}%"></span></span><small>${r.complete?tr('已测齐'):tr('已得分')+' · '+tr('已测')+' '+r.answered+' / '+r.required}</small></span><span class="standing-chevron" aria-hidden="true">⌄</span></summary><div class="standing-details"><p class="hint">${tr('耗时')}：${r.totalDurationSeconds==null?tr('未知'):esc(fmtDur(r.totalDurationSeconds))} · ${tr('Token 用量')}：${r.totalTokens==null?tr('未知'):esc(EvalStandings.formatTokens(r.totalTokens))} · ${tr('费用 USD')}：${r.costUSD==null?tr('未知'):'$'+r.costUSD.toFixed(2)} · ${tr('未知费用不记零；完整成绩与未测齐成绩分开排序。')}</p>${r.details.map(d=>`<details class="question-scores" data-question-score="${esc(r.key+EvalStandings.questionKey(d.question))}" ${openQuestions.has(r.key+EvalStandings.questionKey(d.question))?'open':''}><summary><span>${esc(d.question.title||d.question.questionId)}${d.metrics?`<small>${d.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join(' · ')}</small>`:''}</span><span>${d.score==null?tr('待补测'):scoreText(d.score)+' / 1'}${d.recentBlocked?' · '+tr('最近一次环境受阻'):''}<small>${d.records.length} ${tr('份记录')}</small></span></summary>${d.records.length?d.records.map(x=>`<div class="attempt"><span>${esc(dateText(EvalStandings.stamp(x)))} · ${x.status==='graded'?scoreText(EvalStandings.value(x))+' / 1':esc(window.evalRunStatus(x.status))}${d.selected.includes(x)?' · '+tr('已计入'):''}${x.metrics?`<small>${x.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join(' · ')}</small>`:''}</span><button class="quiet" data-detail="${esc(x.runId)}">${tr('详情')}</button></div>`).join(''):`<p class="hint">${tr('尚无此版本的有效成绩')}</p>`}</details>`).join('')}</div></details>`;
+ }).join('')||`<p class="empty">${tr('这个题库还没有成绩。开始评测后，模型总成绩会显示在这里。')}</p>`;
+ if(typeof renderHistoryMatrix==='function')renderHistoryMatrix(standingsRows,standingsQuestions);
+ if(typeof openRunDetail==='function'){
+  for(const b of document.querySelectorAll('[data-detail]'))b.onclick=()=>openRunDetail(state.runs.find(x=>x.runId===b.dataset.detail));
+  for(const b of document.querySelectorAll('[data-run-detail]'))b.onclick=()=>openRunDetail(state.runs.find(x=>x.runId===b.dataset.runDetail));
+ }
  $('#export').disabled=!standingsRows.some(r=>r.attempts);
 }
 const settledStatus=s=>['graded','failed','cancelled','environment_invalid'].includes(s);
-function questionTitle(key){const q=state.banks.flatMap(b=>b.questions||[]).find(q=>q.key===key);if(q)return q.title;const id=key?.split(':').pop()?.split('@')[0];return tr(({audio:'音频重采样',island:'灵动岛交互',recovery:'自动恢复',composer:'输入框发送','mobile-stream-order':'手机消息顺序','remote-files-bughunt':'远程文件','task-switch-cache':'消息缓存'})[id]||key?.split(':').pop()||'正在准备题目');}
-function modelTitle(item){const model=state.models.find(m=>m.model===item.model&&(!item.harness||m.harness===item.harness)&&(!item.provider||m.provider===item.provider));return [model?.label||item.model,item.effort,...EvalStandings.configTags(item,tr),item.harness||model?.harness,model?.providerLabel||item.provider].filter(Boolean).join(' · ');}
+function questionTitle(key){const q=state.banks.flatMap(b=>b.questions||[]).find(q=>questionMatches(q,key));if(q)return q.title;const id=key?.split(':').pop()?.split('@')[0];return tr(({audio:'音频重采样',island:'灵动岛交互',recovery:'自动恢复',composer:'输入框发送','mobile-stream-order':'手机消息顺序','remote-files-bughunt':'远程文件','task-switch-cache':'消息缓存'})[id]||key?.split(':').pop()||'正在准备题目');}
+function modelTitle(item){const model=state.models.find(m=>m.model===item.model&&(!item.harness||m.harness===item.harness)&&(!item.provider||m.provider===item.provider)&&(m.agentDeviceId||'')===(item.agentDeviceId||''))||state.models.find(m=>m.model===item.model&&(!item.harness||m.harness===item.harness)&&(!item.provider||m.provider===item.provider));const eng=(item.harness||model?.harness)==='acp'&&model?.harnessName?model.harnessName:engineLabel(item.harness||model?.harness),prov=providerDisplayName(item),showEng=eng&&!((item.harness||model?.harness)==='acp'&&model?.harnessName&&prov.toLowerCase().includes(eng.toLowerCase()));return [model?.label||item.model,item.effort?effortLabel(model,item.effort):'',...EvalStandings.configTags(item,tr),showEng?eng:'',prov].filter(Boolean).join(' · ');}
 function duration(s){return Number.isFinite(s)?Math.round(s)+' s':tr('未知');}
 function elapsed(at){return typeof at==='number'&&at>0?duration(Math.max(0,(Date.now()-at)/1000)):tr('等待开始');}
 function renderJob(){
@@ -186,26 +254,101 @@ function renderJob(){
  $('#download-panel').hidden=true;
  const terminal=['completed','cancelled'].includes(j.status),labels={recovering:'正在自动恢复',awaiting_confirmation:'等待主任务确认',stopping:'正在停止评测',coordinating:'主任务正在协调',permission:'等待授权',preparing:'正在准备作答目录',queued:'等待模型开始',answering:'模型正在作答',grading:'正在独立评分',reconciling:'正在核对执行状态',blocked:'评测暂停，需要处理'};
  const stage=tr(j.status==='completed'?'评测已结束':j.status==='cancelled'?'已停止评测':labels[j.phase]||'正在准备评测');
- const total=j.total??j.items.length,finished=j.finished??j.items.filter(x=>settledStatus(x.status)).length;
+ const cfgKey=item=>JSON.stringify([item.model,item.harness,item.provider,item.effort,item.agentDeviceId||'',item.fast==='ultrafast'?'ultrafast':item.fast===true?'fast':'']);
+ const activeItems=j.items.filter(x=>!(x.status==='cancelled'&&x.removedByUser));
+ const displayItems=activeItems.length?activeItems:j.items;
+ const total=j.total??displayItems.length,finished=j.finished??displayItems.filter(x=>settledStatus(x.status)).length;
  $('#job-state').textContent=j.phase==='answering'?tr('评测进行中'):stage;$('#job-count').textContent=`${finished} / ${total}`;$('#job-meter').max=Math.max(1,total);$('#job-meter').value=finished;
- const banks=state.banks.filter(b=>j.items.some(i=>b.questions?.some(q=>q.key===i.question))).map(b=>b.name),configCount=new Set(j.items.map(i=>JSON.stringify([i.model,i.effort,i.harness,i.provider,i.fast===true]))).size;
- $('#job-config').textContent=([...new Set(banks)].join('、')||tr('本次评测'))+` · ${new Set(j.items.map(i=>i.question)).size} ${tr('道题')} × ${configCount} ${tr('组模型配置')}`+(j.permissionPinned&&j.permissionMode?' · '+permissionLabel(j.permissionMode):'');
- const running=j.items.filter(x=>['running','grading','awaiting_confirmation'].includes(x.status));
- const active=j.items.find(x=>x.runId&&x.runId===j.currentRunId)||j.items.find(x=>['running','grading'].includes(x.status))||j.items.find(x=>!settledStatus(x.status)&&x.status!=='blocked');
+ const matchQ=(q,key)=>!!q&&!!key&&(q.key===key||q.installedKey===key||(!String(q.key||'').includes(':')&&String(key).endsWith(':'+q.key)));
+ const banks=(state.banks||[]).filter(b=>displayItems.some(i=>b.questions?.some(q=>matchQ(q,i.question)))).map(b=>b.name),configCount=new Set(displayItems.map(cfgKey)).size;
+ const permText=mode=>tr(mode==='bypassPermissions'?'完全权限':'Auto 审批');
+ $('#job-config').textContent=([...new Set(banks)].join('、')||tr('本次评测'))+` · ${new Set(displayItems.map(i=>i.question)).size} ${tr('道题')} × ${configCount} ${tr('组模型配置')}`+(j.permissionPinned&&j.permissionMode?' · '+permText(j.permissionMode):'');
+ const fmtTok=n=>!Number.isFinite(n)||n<0?tr('未知'):n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e3?(n/1e3).toFixed(1)+'K':String(Math.round(n));
+ const fmtDur=s=>{if(!Number.isFinite(s)||s<0)return null;const r=Math.round(s);return r<60?r+' s':`${Math.floor(r/60)}m ${r%60}s`;};
+ const parseScore=x=>{if(x==null)return null;if(typeof x==='number'&&Number.isFinite(x)&&x>=0&&x<=1)return x;const p=String(x).split('/').map(Number);const n=p.length===2?p[0]/p[1]:p[0];return Number.isFinite(n)&&n>=0&&n<=1?n:null;};
+ const toneOf=n=>n==null?'tone-neutral':n>=0.8?'tone-high':n>=0.4?'tone-mid':'tone-low';
+ const runsById=new Map((state.runs||[]).filter(r=>r?.runId).map(r=>[r.runId,r]));
+ const resolvedItem=item=>{const r=item.runId?runsById.get(item.runId):null;const scoreVal=item.status==='graded'?parseScore(item.scoreExact??item.score??r?.scoreExact??r?.score):null;const metrics=Array.isArray(item.metrics)&&item.metrics.length?item.metrics:Array.isArray(r?.metrics)&&r.metrics.length?r.metrics:null;const durationSeconds=Number.isFinite(item.durationSeconds)?item.durationSeconds:Number.isFinite(r?.durationSeconds)?r.durationSeconds:null;const totalTokens=Number.isFinite(item.totalTokens)?item.totalTokens:Number.isFinite(r?.totalTokens)?r.totalTokens:null;const costUSD=Number.isFinite(item.costUSD)?item.costUSD:Number.isFinite(r?.costUSD)?r.costUSD:null;return {run:r,scoreVal,metrics,durationSeconds,totalTokens,costUSD};};
+ const formatMetrics=ms=>ms&&typeof EvalStandings!=='undefined'?ms.map(m=>EvalStandings.formatMetric(m,tr('未过门禁'))).filter(Boolean).join(' · '):'';
+ // Live per-configuration scoreboard (updates in real time as each item grades).
+ const cfgGroups=new Map();
+ for(const item of j.items){
+  const ck=cfgKey(item);
+  if(!cfgGroups.has(ck))cfgGroups.set(ck,{key:ck,item,activeTotal:0,allTotal:0,graded:0,earned:0,unsettled:0,stopping:0,cancelledRemoved:0,durSum:0,durAll:true,tokSum:0,tokAll:true,costSum:0,costAll:true});
+  const g=cfgGroups.get(ck),info=resolvedItem(item);
+  g.allTotal++;
+  if(item.status==='cancelled'&&item.removedByUser){g.cancelledRemoved++;}
+  else{
+   g.activeTotal++;
+   if(item.cancelRequested&&!settledStatus(item.status))g.stopping++;
+   else if(!settledStatus(item.status))g.unsettled++;
+  }
+  if(info.scoreVal!=null){
+   g.graded++;g.earned+=info.scoreVal;
+   if(info.durationSeconds!=null)g.durSum+=info.durationSeconds;else g.durAll=false;
+   if(info.totalTokens!=null)g.tokSum+=info.totalTokens;else g.tokAll=false;
+   if(info.costUSD!=null)g.costSum+=info.costUSD;else g.costAll=false;
+  }
+ }
+ const boardRows=[...cfgGroups.values()].filter(g=>g.activeTotal>0||!activeItems.length).map(g=>({...g,total:g.activeTotal>0?g.activeTotal:g.allTotal,removed:g.unsettled===0&&g.stopping===0&&g.cancelledRemoved>0})).sort((a,b)=>(a.removed===b.removed?0:a.removed?1:-1)||b.earned-a.earned||b.graded-a.graded);
+ const canMod=j.canModifyModels===true&&!terminal;
+ const modelsHead=$('#job-models-head'),modelsMeta=$('#job-models-meta'),addBtn=$('#job-add-model');
+ if(modelsHead)modelsHead.hidden=!boardRows.length&&!canMod;
+ if(modelsMeta){const activeCfgCount=boardRows.filter(g=>!g.removed).length;modelsMeta.textContent=boardRows.length?tr('{count} 组配置',{count:activeCfgCount||boardRows.length}):'';}
+ if(addBtn)addBtn.hidden=!canMod;
+ const boardEl=$('#job-scoreboard');
+ if(boardEl){
+  boardEl.hidden=!boardRows.length;
+  let activeRank=0;
+  boardEl.innerHTML=boardRows.map(g=>{
+   if(!g.removed)activeRank++;
+   const earnedPct=g.total?Math.min(100,g.earned/g.total*100):0,gradedPct=g.total?Math.min(100,g.graded/g.total*100):0,avg=g.graded?g.earned/g.graded:null,tone=toneOf(g.graded?(terminal||g.removed?g.earned/g.total:avg):null);
+   const meta=[`${tr('已评')} ${g.graded} / ${g.total}`,avg!=null&&!terminal&&!g.removed?`${tr('当前均分')} ${avg.toFixed(2)}`:null,g.graded&&g.durAll?`${tr('耗时')} ${fmtDur(g.durSum)}`:null,g.graded&&g.tokAll?`${fmtTok(g.tokSum)} tokens`:null,g.graded&&g.costAll?`$${g.costSum.toFixed(2)}`:null].filter(Boolean);
+   const valueHtml=g.graded?`<b>${g.earned.toFixed(2)}</b><span class="score-denom">/ ${g.total}</span><span class="pill live-score-pct ${tone}">${earnedPct.toFixed(0)}%</span>`:`<b>—</b><span class="score-denom">/ ${g.total}</span>`;
+   const statusBadge=g.stopping>0?`<span class="pill tone-mid">${esc(tr('正在移除…'))}</span>`:g.removed?`<span class="pill subtle">${esc(tr(g.graded?'已移除 · 保留已评':'已移除'))}</span>`:'';
+   const removeBtn=canMod&&g.unsettled>0?`<button type="button" class="quiet live-remove-btn" data-job-remove="${esc(g.key)}" aria-label="${esc(tr('移除')+' '+modelTitle(g.item))}">${esc(tr('移除'))}</button>`:'';
+   return `<article class="live-score-card${g.removed?' is-removed':''}"><div class="live-score-top"><div class="live-score-model">${boardRows.length>1&&!g.removed?`<span class="pill subtle">#${activeRank}</span>`:''}<strong>${esc(modelTitle(g.item))}</strong>${statusBadge}</div><div class="live-score-value">${valueHtml}</div></div><div class="score-bar"><div class="score-graded" style="width:${gradedPct.toFixed(1)}%"></div><div class="score-fill ${tone}" style="width:${earnedPct.toFixed(1)}%"></div></div><div class="live-score-foot"><div class="live-score-meta">${meta.map(x=>`<span>${esc(x)}</span>`).join('')||`<span>${esc(tr('等待首题评分'))}</span>`}</div>${removeBtn}</div></article>`;
+  }).join('');
+ }
+ if(typeof document!=='undefined'&&typeof removeJobConfig==='function'){for(const b of document.querySelectorAll('[data-job-remove]'))b.onclick=()=>removeJobConfig(b.dataset.jobRemove,b);}
+ // Live coordinator status strip (always visible when coordinator or usage info exists).
+ const coord=j.coordinator,hasCoord=!!(j.coordinatorTaskId||coord||j.capacity||j.coordinatorUsage);
+ const coordBar=$('#coordinator-bar');
+ if(coordBar){
+  coordBar.hidden=!hasCoord;
+  const dot=$('#coordinator-dot'),st=$('#coordinator-status-text'),vis=$('#coordinator-visibility'),btn=$('#inspect-coordinator'),visBtn=$('#toggle-coordinator-hidden');
+  const coordWorking=!terminal&&(coord?.leadWorking||['preparing','coordinating','answering','grading','stopping','recovering'].includes(j.phase));
+  const coordWarn=j.phase==='awaiting_confirmation'||j.phase==='permission'||j.phase==='blocked'||coord?.waitingForUser;
+  if(dot)dot.className='status-dot '+(coordWarn?'dot-warn is-pulse':coordWorking?'dot-running is-pulse':j.status==='completed'?'dot-done':'dot-idle');
+  const coordLabel=j.status==='completed'?'主控任务 · 已完成':j.status==='cancelled'?'主控任务 · 已停止':coordWarn?'主控任务 · 等待处理':coordWorking?'主控任务 · 运行中':'主控任务 · 待命';
+  if(st)st.textContent=tr(coordLabel);
+  if(vis){vis.hidden=!coord;if(coord)vis.textContent=tr(coord.hidden?'后台隐藏':'侧栏可见');}
+  if(visBtn){visBtn.hidden=!(coord&&state.canToggleHidden===true);if(coord)visBtn.textContent=tr(coord.hidden?'显示到侧栏':'隐藏回后台');}
+  if(btn){btn.hidden=!j.coordinatorTaskId;btn.textContent=state.canOpenTask?tr('打开主控任务')+' ↗':tr('查看主控任务');}
+ }
+ const usage=j.coordinatorUsage;$('#job-usage').textContent=(j.capacity?`${tr('并发上限')} ${j.capacity.hardLimit} · `:'')+`${tr('协调 Token')}：${fmtTok(usage?.tokens)} · ${tr('协调费用 USD')}：${usage?.costUSD==null?tr('未知'):(usage.approximate?tr('约')+' ':'')+'$'+usage.costUSD} (${tr('单列，不计入模型作答费用')})`;
+ const running=j.items.filter(x=>!x.cancelRequested&&['running','grading','awaiting_confirmation'].includes(x.status));
+ const active=j.items.find(x=>!x.cancelRequested&&x.runId&&x.runId===j.currentRunId)||j.items.find(x=>!x.cancelRequested&&['running','grading'].includes(x.status))||j.items.find(x=>!x.cancelRequested&&!settledStatus(x.status)&&x.status!=='blocked');
  $('#current-test').hidden=terminal||!active;$('#current-stage').textContent=stage+(running.length?' · '+tr('{count} 份同时作答',{count:running.length}):'');$('#current-question').textContent=active?questionTitle(active.question):'';$('#current-model').textContent=active?modelTitle(active):'';
  $('#current-test').hidden=terminal||!active||running.length>1;
  $('#active-tests').innerHTML=terminal||running.length<2?'':running.map(i=>`<article class="active-answer"><strong>${esc(questionTitle(i.question))}</strong><p class="hint">${esc(modelTitle(i))}</p><p class="hint">${esc(tr(i.waitReason||'模型正在执行'))} · ${esc(elapsed(i.telemetry?.startedAt))}</p></article>`).join('');
- const usage=j.coordinatorUsage,fmtTok=n=>!Number.isFinite(n)||n<0?tr('未知'):n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e3?(n/1e3).toFixed(1)+'K':String(Math.round(n));$('#job-usage').textContent=(j.capacity?`${tr('并发上限')} ${j.capacity.hardLimit} · `:'')+`${tr('协调 Token')}：${fmtTok(usage?.tokens)} · ${tr('协调费用 USD')}：${usage?.costUSD==null?tr('未知'):(usage.approximate?tr('约')+' ':'')+'$'+usage.costUSD} (${tr('单列，不计入模型作答费用')})`;
  $('#job-note').textContent=tr(j.message)|| (terminal?tr('成绩已保存，可随时查看与分享。'):'');
  const statuses={graded:'已评分',failed:'未能评分',cancelled:'已停止',environment_invalid:'环境受阻',awaiting_confirmation:'等待审批',queue_paused:'队列暂停',blocked:'需要处理',running:'正在作答',queued:'等待开始',pending:'等待开始',completed:'等待评分',grading:'正在评分'};
- $('#job-items').innerHTML=j.items.map((item,i)=>{const current=!terminal&&(item===active||running.includes(item));return `<li ${current?'aria-current="step"':''}><span class="item-number">${item.status==='graded'?'✓':['failed','cancelled'].includes(item.status)?'—':i+1}</span><div><strong>${esc(questionTitle(item.question))}</strong><p class="hint">${esc(modelTitle(item))}</p>${item.error?`<p class="hint">${esc(tr(item.error))}</p>`:''}${item.qualityReviewError?`<p class="hint">${esc(tr(item.qualityReviewError))}</p>`:''}${!settledStatus(item.status)&&item.waitReason?`<p class="hint">${esc(tr(item.waitReason))} · ${esc(elapsed(item.telemetry?.startedAt))}</p>`:''}</div><span class="item-status">${esc(tr(current&&j.phase==='grading'?'正在评分':statuses[item.status]||'等待开始'))}</span></li>`;}).join('');
+ $('#job-items').innerHTML=displayItems.map((item,i)=>{
+  const current=!terminal&&!item.cancelRequested&&(item===active||running.includes(item)),info=resolvedItem(item),tone=toneOf(info.scoreVal);
+  const metricText=formatMetrics(info.metrics),extraParts=[metricText||null,info.durationSeconds!=null?`${tr('耗时')} ${fmtDur(info.durationSeconds)}`:null,info.totalTokens!=null?`${fmtTok(info.totalTokens)} tokens`:null].filter(Boolean);
+  const statusPill=info.scoreVal!=null?`<span class="score-pill ${tone}">${info.scoreVal.toFixed(2)} / 1</span>`:item.cancelRequested&&!settledStatus(item.status)?`<span class="pill tone-mid">${esc(tr('正在移除'))}</span>`:`<span class="item-status">${esc(tr(current&&j.phase==='grading'?'正在评分':statuses[item.status]||'等待开始'))}</span>`;
+  const detailBtn=info.run?`<button type="button" class="quiet item-detail-btn" data-job-detail="${esc(item.runId)}">${esc(tr('详情'))}</button>`:'';
+  return `<li ${current?'aria-current="step"':''}><span class="item-number">${item.status==='graded'?'✓':['failed','cancelled'].includes(item.status)?'—':i+1}</span><div><strong>${esc(questionTitle(item.question))}</strong><p class="hint">${esc(modelTitle(item))}</p>${extraParts.length?`<p class="item-metrics">${esc(extraParts.join(' · '))}</p>`:''}${item.error?`<p class="hint">${esc(tr(item.error))}</p>`:''}${item.qualityReviewError?`<p class="hint">${esc(tr(item.qualityReviewError))}</p>`:''}${!settledStatus(item.status)&&item.waitReason?`<p class="hint">${esc(tr(item.waitReason))} · ${esc(elapsed(item.telemetry?.startedAt))}</p>`:''}</div><div class="item-right">${statusPill}${detailBtn}</div></li>`;
+ }).join('');
+ if(typeof document!=='undefined'&&typeof openRunDetail==='function'){for(const b of document.querySelectorAll('[data-job-detail]'))b.onclick=()=>openRunDetail(runsById.get(b.dataset.jobDetail));}
  $('#allow-write').hidden=j.status!=='running'||j.phase!=='permission';$('#allow-write').textContent=tr(!j.coordinatorTaskId?'允许修改并继续':j.permissionMode==='bypassPermissions'?'开启完全权限并继续':'启用 Auto 并继续');
  $('#job').hidden=!(['running','needs_attention'].includes(j.status)&&j.phase==='blocked');$('#cancel').hidden=terminal;$('#cancel').disabled=j.status==='stopping';$('#view-results').hidden=finished===0;$('#new-run').hidden=!terminal;
 }
 
 async function refresh(){if(refreshing)return;refreshing=true;try{const s=await rpc('status');state={...state,...s};state.banks=(s.banks||[{id:'default',questions:s.bank?.questions||[]}]).map(b=>b.id==='default'?{...b,get name(){return tr('Cindy 实战题库');}}:b.id.startsWith('official:')?{...b,label:b.name,get name(){return tr(this.label);}}:b.id==='custom'&&b.error?{...b,get name(){return tr('私人题库');}}:b);if(!bank())bankId=state.banks[0]?.id||'default';renderBankSelector();$('#bank-description').textContent=bank()?.error?tr(bank().error):`${bank()?.questions.length||0} ${tr('道题')} · ${tr(bank()?.description||'自主查错，独立验收')}`;
  // New runs can change the recently tested shortcuts, so their count joins the catalog stamp.
- modelsLoaded=!state.modelError;const stamp=JSON.stringify([state.models,modelsLoaded,modelPicker(),state.permissionModes,state.runs?.length||0]);if(stamp!==modelStamp){modelStamp=stamp;renderModels();}summary();history();renderJob();$('#model-note').textContent=tr(state.modelError||'模型来自 Cindy 已连接的来源，读取不产生模型费用。');
+ modelsLoaded=!state.modelError;const stamp=JSON.stringify([state.models,modelsLoaded,modelPicker(),state.canUseRemoteRoutes===true,state.permissionModes,state.runs?.length||0]);if(stamp!==modelStamp){modelStamp=stamp;renderModels();}summary();history();renderJob();$('#model-note').textContent=tr(state.modelError||'模型来自 Cindy 已连接的来源，读取不产生模型费用。');
  $('#setup-state').textContent=tr(s.automaticRoot?'资料保存在插件默认位置，无需选择目录。':'正在使用你选择的保存位置。');if(!$('#bank-url').value)$('#bank-url').value=s.indexUrl||'';
  const selectedCheckId=$('#check-id').value;$('#check-id').innerHTML=state.drafts.map(d=>`<option value="${esc(d.checkId)}" ${d.passed?'':'disabled'}>${esc(d.id)} · ${esc(d.revision)} ${d.passed?'✓':tr('校准未通过')}</option>`).join('');$('#freeze-section').hidden=!state.drafts.length;$('#freeze').disabled=!state.drafts.some(d=>d.passed);const passed=state.drafts.find(d=>d.passed&&d.checkId===selectedCheckId)||state.drafts.find(d=>d.passed);$('#check-id').value=passed?.checkId||'';
  $('#sync-state').textContent=tr('进度自动更新');
@@ -225,8 +368,173 @@ for(const b of document.querySelectorAll('[data-permission]')){b.onclick=()=>{pe
 $('#view-bank').onclick=()=>{$('#bank-title').textContent=bank()?.name||'';$('#bank-modal-note').textContent=tr(bank()?.note||'每题 1 分，按考核点完成度计分。');$('#bank-questions').innerHTML=(bank()?.questions||[]).map(q=>`<div class="question-item">${esc(q.title)} <span class="hint">${esc(q.revision)}</span></div>`).join('');$('#bank-dialog').showModal();};$('#confirm-bank').onclick=()=>$('#bank-dialog').close();$('#history-filter').onchange=()=>{historyBankId=$('#history-filter').value;historyQuestion='';historyBatch='';try{localStorage.setItem('eval-history-bank',historyBankId);}catch{}history();};
 $('#history-question').onchange=()=>{historyQuestion=$('#history-question').value;historyBatch='';history();};$('#history-batch').onchange=()=>{historyBatch=$('#history-batch').value;history();};
 for(const b of document.querySelectorAll('[data-score-mode]'))b.onclick=()=>{scoreMode=b.dataset.scoreMode;for(const x of document.querySelectorAll('[data-score-mode]'))x.setAttribute('aria-pressed',String(x===b));history();};
-$('#view-results').onclick=()=>tab('tab-history');
+$('#view-results').onclick=()=>{const jb=state.job&&state.banks.find(b=>state.job.items?.some(i=>b.questions?.some(q=>questionMatches(q,i.question))));if(jb){historyBankId=jb.id;historyQuestion='';historyBatch='';try{localStorage.setItem('eval-history-bank',historyBankId);}catch{}history();}tab('tab-history');};
+let coordinatorInfo=null;
+function renderCoordinatorDialog(info){
+ coordinatorInfo=info;
+ $('#coordinator-dialog-title').textContent=info.title||tr('评测主任务');
+ const modelLine=info.model?modelTitle(info):'';
+ $('#coordinator-dialog-sub').textContent=modelLine||(info.permissionMode?permissionLabel(info.permissionMode):'');
+ const stateBadge=info.waitingForUser?`<span class="pill tone-mid">${esc(tr('等待确认'))}</span>`:info.leadWorking?`<span class="pill tone-info">${esc(tr('运行中'))}</span>`:(info.hasActiveWorkers||info.batchStatus==='running')?`<span class="pill tone-info">${esc(tr('等待作答'))}</span>`:info.status==='archived'?`<span class="pill subtle">${esc(tr('已归档'))}</span>`:`<span class="pill tone-high">${esc(tr('已完成'))}</span>`;
+ const visBadge=`<span class="pill subtle">${esc(tr(info.hidden?'后台隐藏':'侧栏可见'))}</span>`;
+ $('#coordinator-dialog-badges').innerHTML=stateBadge+visBadge;
+ const openBtn=$('#coordinator-open-btn'),toggleBtn=$('#coordinator-toggle-hidden');
+ if(openBtn)openBtn.hidden=!info.canOpenTask;
+ if(toggleBtn){toggleBtn.hidden=!info.canToggleHidden;toggleBtn.textContent=tr(info.hidden?'显示到侧栏':'隐藏回后台');}
+ const workerLabels={running:'正在作答',queued:'排队中',awaiting_confirmation:'等待确认',queue_paused:'队列暂停',done:'已完成',error:'异常',idle:'空闲'};
+ const roleLabels={user:'指令',assistant:'主任务',tool_result:'工具回执',system:'系统'};
+ const fmtTime=ts=>ts?new Date(ts).toLocaleTimeString(window.evalLocale==='zh-CN'?'zh-CN':'en',{hour:'2-digit',minute:'2-digit',second:'2-digit'}):'';
+ const workersHtml=info.workers?.length?`<div class="coord-section"><h3>${esc(tr('Worker 状态'))} (${info.workers.length})</h3><div class="coord-workers">${info.workers.map(w=>`<div class="coord-worker"><div class="coord-worker-top"><strong title="${esc(w.question?questionTitle(w.question):w.label)}">${esc(w.question?questionTitle(w.question):w.label)}</strong><span class="pill ${w.status==='done'?'tone-high':w.status==='error'?'tone-low':w.status==='running'?'tone-info':'subtle'}">${esc(tr(workerLabels[w.status]||w.status))}</span></div><div class="hint">${esc([w.model,w.effort?effortLabel(null,w.effort):''].filter(Boolean).join(' · '))}</div></div>`).join('')}</div></div>`:'';
+ const msgsHtml=`<div class="coord-section"><h3>${esc(tr('主控任务动态'))}</h3>${info.messages?.length?`<div class="coord-messages">${[...info.messages].reverse().map(m=>`<div class="coord-msg"><div class="coord-msg-head"><span>${esc(tr(roleLabels[m.role]||m.role))}</span><span>${esc(fmtTime(m.createdAt))}</span></div><pre>${esc(m.text)}</pre></div>`).join('')}</div>`:`<p class="hint">${esc(tr('暂无主控任务消息记录。'))}</p>`}</div>`;
+ $('#coordinator-dialog-body').innerHTML=workersHtml+msgsHtml;
+}
+async function loadCoordinatorDialog(){
+ $('#coordinator-dialog-status').textContent=tr('正在读取主控任务状态…');
+ const info=await rpc('coordinator_inspect');
+ renderCoordinatorDialog(info);
+ $('#coordinator-dialog-status').textContent='';
+}
+bind('#inspect-coordinator',async()=>{
+ if(state.canOpenTask){
+  const r=await rpc('coordinator_open');
+  if(r?.opened)return;
+ }
+ $('#coordinator-dialog').showModal();
+ await loadCoordinatorDialog();
+});
+bind('#toggle-coordinator-hidden',async()=>{
+ const coord=state.job?.coordinator;if(!coord)return;
+ const r=await rpc('coordinator_set_hidden',{hidden:!coord.hidden});
+ if(r.job){state.job=r.job;renderJob();}
+ message(r.hidden?'主控任务已重新隐藏到后台。':'主控任务已显示到侧栏任务列表。');
+});
+bind('#coordinator-refresh',async()=>{await loadCoordinatorDialog();});
+bind('#coordinator-toggle-hidden',async()=>{
+ if(!coordinatorInfo)return;
+ const nextHidden=!coordinatorInfo.hidden;
+ const r=await rpc('coordinator_set_hidden',{hidden:nextHidden});
+ if(r.job){state.job=r.job;renderJob();}
+ await loadCoordinatorDialog();
+ $('#coordinator-dialog-status').textContent=tr(r.hidden?'主控任务已重新隐藏到后台。':'主控任务已显示到侧栏任务列表。');
+});
+bind('#coordinator-open-btn',async()=>{
+ const r=await rpc('coordinator_open');
+ if(r?.opened)$('#coordinator-dialog').close();
+ else $('#coordinator-dialog-status').textContent=tr('当前版本暂不支持直接跳转；请点击「显示到侧栏」或在插件详情「后台任务」中打开。');
+});
 $('#new-run').onclick=()=>{dismissedJobId=state.job?.id;renderJob();summary();$('#bank').focus();};
+const jobConfigKey=item=>JSON.stringify([item.model,item.harness,item.provider,item.effort,item.agentDeviceId||'',item.fast==='ultrafast'?'ultrafast':item.fast===true?'fast':'']);
+function activeJobConfigKeys(){return new Set((state.job?.items||[]).filter(x=>x.status!=='cancelled'&&!x.cancelRequested).map(jobConfigKey));}
+let jobNoticeTimer=null;
+function notifyJobModels(text,{error}={}){
+ clearTimeout(jobNoticeTimer);
+ const box=$('#job-models-notice'),span=$('#job-models-notice-text');
+ if(!box||!span)return;
+ span.textContent=text||'';box.hidden=!text;box.classList.toggle('is-error',!!error);
+ if(text&&!error)jobNoticeTimer=setTimeout(()=>{box.hidden=true;},6000);
+}
+async function removeJobConfig(configKey,btn){
+ if(!configKey)return;
+ if(btn){btn.disabled=true;btn.setAttribute('aria-busy','true');}
+ try{
+  const sample=(state.job?.items||[]).find(x=>jobConfigKey(x)===configKey);
+  const name=sample?modelTitle(sample):tr('该模型配置');
+  const r=await rpc('batch_remove_config',{configKey});
+  if(r?.job){state.job=r.job;renderJob();}
+  if(r?.alreadySettled)notifyJobModels(tr('该配置已全部评分完成，已保留成绩。'));
+  else if(r?.stopping>0&&r?.cancelled>0)notifyJobModels(tr('已移除 {name}（取消 {cancelled} 份未开始作答，正在停止 {stopping} 份运行中作答；已评分成绩保留）',{name,cancelled:r.cancelled,stopping:r.stopping}));
+  else if(r?.stopping>0)notifyJobModels(tr('已请求移除 {name}（正在停止 {stopping} 份运行中作答；已评分成绩保留）',{name,stopping:r.stopping}));
+  else notifyJobModels(tr('已移除 {name}（取消 {cancelled} 份未开始作答；已评分成绩保留）',{name,cancelled:r?.cancelled||0}));
+  await refresh().catch(()=>{});
+ }catch(e){notifyJobModels(tr(e.message),{error:true});}
+ finally{if(btn){btn.disabled=false;btn.removeAttribute('aria-busy');}}
+}
+let jobAddState={selectedKey:null,efforts:new Set(),fast:false};
+function selectJobAddModel(m){
+ jobAddState.selectedKey=m?pickKey(m):null;
+ jobAddState.efforts=new Set();
+ jobAddState.fast=false;
+ if(m){
+  const active=activeJobConfigKeys();
+  const unused=m.efforts.find(e=>!active.has(jobConfigKey({model:m.model,harness:m.harness,provider:m.provider,effort:e,agentDeviceId:m.agentDeviceId||''})));
+  jobAddState.efforts.add(unused||defaultEffort(m));
+ }
+ renderJobAddDialog();
+}
+function renderJobAddDialog(){
+ const list=$('#job-add-list'),opts=$('#job-add-options'),q=($('#job-add-search')?.value||'').trim().toLowerCase();
+ if(!list||!opts)return;
+ const active=activeJobConfigKeys();
+ const rows=state.models.filter(m=>(m.visible!==false||pickKey(m)===jobAddState.selectedKey)&&(!q||[m.label,m.model,m.providerLabel,m.locationName,m.harness,m.group].some(x=>String(x||'').toLowerCase().includes(q))));
+ const groups=new Map();for(const m of rows.slice(0,BROWSER_LIMIT)){const g=sourceText(m);if(!groups.has(g))groups.set(g,[]);groups.get(g).push(m);}
+ list.innerHTML=rows.length?[...groups].map(([g,ms])=>`<div class="result-group"><p class="hint">${esc(g)}</p>${ms.map(m=>{const k=pickKey(m),sel=k===jobAddState.selectedKey,inRun=m.efforts.some(e=>active.has(jobConfigKey({model:m.model,harness:m.harness,provider:m.provider,effort:e,agentDeviceId:m.agentDeviceId||''}))||(m.fast&&active.has(jobConfigKey({model:m.model,harness:m.harness,provider:m.provider,effort:e,agentDeviceId:m.agentDeviceId||'',fast:true})))||(m.ultrafast&&active.has(jobConfigKey({model:m.model,harness:m.harness,provider:m.provider,effort:e,agentDeviceId:m.agentDeviceId||'',fast:'ultrafast'}))));return `<button type="button" class="model-option job-add-item${sel?' is-selected':''}" role="option" aria-selected="${sel}" data-job-add-pick="${esc(k)}"><b>${esc(m.label)}</b><small>${esc(m.model)}${m.ultrafast?' · Fast / Ultrafast':m.fast?' · Fast':''}${inRun?' · '+esc(tr('已参评')):''}</small></button>`;}).join('')}</div>`).join('')+(rows.length>BROWSER_LIMIT?`<p class="hint">${esc(tr('还有 {count} 个，输入关键词缩小范围',{count:rows.length-BROWSER_LIMIT}))}</p>`:''):`<p class="empty">${tr(state.models.length?'没有匹配的模型':'暂无可用模型，请先在 Cindy 中连接模型来源。')}</p>`;
+ const selModel=jobAddState.selectedKey?state.models.find(m=>pickKey(m)===jobAddState.selectedKey):null;
+ if(!selModel){opts.hidden=true;opts.innerHTML='';$('#job-add-confirm').disabled=true;return;}
+ opts.hidden=false;
+ const fastMode=jobAddState.fast;
+ const fastHtml=selModel.fast||selModel.ultrafast?`<span class="sep" aria-hidden="true"></span>${selModel.fast?`<button type="button" class="toggle fast" data-job-add-fast="fast" aria-pressed="${fastMode===true}" title="${esc(tr('Fast 单独计分'))}">${ICON.bolt}<span>Fast</span></button>`:''}${selModel.ultrafast?`<button type="button" class="toggle fast" data-job-add-fast="ultrafast" aria-pressed="${fastMode==='ultrafast'}" title="${esc(tr('Ultrafast 单独计分'))}">${ICON.bolt}<span>Ultrafast</span></button>`:''}`:'';
+ opts.innerHTML=`<div class="job-add-opts-head"><strong>${esc(selModel.label)}</strong><span class="hint">${esc(sourceText(selModel))}</span></div><div class="pick-options" role="group" aria-label="${esc(tr('思考强度')+' · '+selModel.label)}">${selModel.efforts.map(e=>{const exists=active.has(jobConfigKey({model:selModel.model,harness:selModel.harness,provider:selModel.provider,effort:e,agentDeviceId:selModel.agentDeviceId||'',fast:fastMode}));return `<button type="button" class="toggle" data-job-add-effort="${esc(e)}" aria-pressed="${jobAddState.efforts.has(e)}">${ICON.check}<span>${esc(effortLabel(selModel,e))}${exists?' · '+esc(tr('已参评')):''}</span></button>`;}).join('')}${fastHtml}</div>`;
+ const selectedConfigs=[...jobAddState.efforts].filter(e=>selModel.efforts.includes(e)).map(e=>({model:selModel.model,harness:selModel.harness,provider:selModel.provider,effort:e,...(selModel.agentDeviceId?{agentDeviceId:selModel.agentDeviceId}:{}),...(fastMode?{fast:fastMode}:{})}));
+ $('#job-add-confirm').disabled=!selectedConfigs.some(c=>!active.has(jobConfigKey(c)));
+}
+function openJobAddDialog(preselectModel,hint){
+ const dlg=$('#job-add-dialog');if(!dlg)return;
+ $('#job-add-search').value='';
+ const err=$('#job-add-error');err.textContent=hint||'';err.classList.toggle('is-hint',!!hint);
+ selectJobAddModel(preselectModel||null);
+ if(!dlg.open)dlg.showModal();
+ $('#job-add-search').focus();
+}
+async function submitJobAddConfigs(configurations){
+ const res=await rpc('batch_add_models',{configurations});
+ if(res?.job){state.job=res.job;renderJob();}
+ const label=configurations.length===1?modelTitle(configurations[0]):tr('{count} 组模型配置',{count:configurations.length});
+ notifyJobModels(tr('已加入 {name}（追加 {count} 份作答）',{name:label,count:res.added}));
+ await refresh().catch(()=>{});
+}
+async function onJobAddModel(button){
+ button.disabled=true;button.setAttribute('aria-busy','true');
+ try{
+  const picker=modelPicker();
+  if(picker==='catalog'){openJobAddDialog();return;}
+  let r;
+  if(picker==='host'){
+   r=await rpc('add_picked_model');if(r?.cancelled)return;
+  }else{
+   let rect=button.getBoundingClientRect();if(rect.top<0||rect.left<0||rect.bottom>innerHeight||rect.right>innerWidth){button.scrollIntoView({block:'center'});await nextFrame();rect=button.getBoundingClientRect();}
+   const at={x:rect.x,y:rect.y,width:rect.width,height:rect.height};
+   let picked;picking=true;try{picked=await window.cindyUI.pickModel({anchor:at,allowRemote:allowRemoteRoutes()});if(!picked?.ok&&picked?.errorCode==='INVALID_REQUEST')picked=await window.cindyUI.pickModel({anchor:at});}finally{picking=false;}
+   if(!picked?.ok){if(picked?.errorCode!=='CANCELLED')throw Error(picked?.message||'未选择模型');return;}
+   if(picked.route?.agentDeviceId&&!allowRemoteRoutes())throw Error('当前 Cindy 版本不支持共享或远程模型来源，请升级 Cindy 后重试，或选择本机来源。');
+   r=await rpc('add_picked_model',{route:picked.route});
+  }
+  const m=await resolvePickedModel(r?.model);
+  const effort=r.effort&&m.efforts.includes(r.effort)?r.effort:defaultEffort(m);
+  const fast=r.fast==='ultrafast'&&m.ultrafast?'ultrafast':r.fast===true&&m.fast?true:false;
+  const cfg={model:m.model,harness:m.harness,provider:m.provider,effort,...(m.agentDeviceId?{agentDeviceId:m.agentDeviceId}:{}),...(fast?{fast}:{})};
+  if(activeJobConfigKeys().has(jobConfigKey(cfg))){openJobAddDialog(m,tr('已按该模型打开强度选择，可勾选其他强度加入当前评测。'));return;}
+  await submitJobAddConfigs([cfg]);
+ }catch(e){notifyJobModels(tr(e.message),{error:true});}
+ finally{button.disabled=false;button.removeAttribute('aria-busy');}
+}
+if($('#job-add-model'))$('#job-add-model').onclick=()=>onJobAddModel($('#job-add-model'));
+if($('#job-add-search'))$('#job-add-search').oninput=renderJobAddDialog;
+if($('#job-add-list'))$('#job-add-list').addEventListener('click',e=>{const b=e.target.closest('[data-job-add-pick]');if(!b)return;const m=state.models.find(x=>pickKey(x)===b.dataset.jobAddPick);if(m){$('#job-add-error').textContent='';selectJobAddModel(m);}});
+if($('#job-add-options'))$('#job-add-options').addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b)return;
+ if(b.dataset.jobAddEffort){const v=b.dataset.jobAddEffort;jobAddState.efforts.has(v)?jobAddState.efforts.delete(v):jobAddState.efforts.add(v);$('#job-add-error').textContent='';renderJobAddDialog();}
+ else if(b.dataset.jobAddFast){const next=b.dataset.jobAddFast==='ultrafast'?'ultrafast':true;jobAddState.fast=jobAddState.fast===next?false:next;$('#job-add-error').textContent='';renderJobAddDialog();}
+});
+bind('#job-add-confirm',async()=>{
+ $('#job-add-error').classList.remove('is-hint');
+ const m=jobAddState.selectedKey?state.models.find(x=>pickKey(x)===jobAddState.selectedKey):null;
+ const active=activeJobConfigKeys();
+ const fast=jobAddState.fast==='ultrafast'&&m?.ultrafast?'ultrafast':jobAddState.fast===true&&m?.fast?true:false;
+ const configurations=m?[...jobAddState.efforts].filter(e=>m.efforts.includes(e)).map(effort=>({model:m.model,harness:m.harness,provider:m.provider,effort,...(m.agentDeviceId?{agentDeviceId:m.agentDeviceId}:{}),...(fast?{fast}:{})})).filter(c=>!active.has(jobConfigKey(c))):[];
+ if(!configurations.length)throw Error('请先选择要追加的模型和思考强度。');
+ await submitJobAddConfigs(configurations);
+ $('#job-add-dialog').close();
+});
 function formatBytes(bytes){if(!Number.isFinite(bytes)||bytes<=0)return '0 MiB';return bytes>=1073741824?(bytes/1073741824).toFixed(2)+' GiB':(bytes/1048576).toFixed(1)+' MiB';}
 function confirmDownload(plan){
  const dialog=$('#download-confirm-dialog');if(!dialog||typeof dialog.showModal!=='function')return Promise.resolve(true);

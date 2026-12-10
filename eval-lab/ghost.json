@@ -1,6 +1,6 @@
 {
   "schemaVersion": 3,
-  "minCindyVersion": "0.1.95",
+  "minCindyVersion": "0.1.110",
   "id": "eval-lab",
   "name": "评测工坊",
   "description": "运行真实项目评测，从自己的任务记录创建题目，导出可分享成绩。",
@@ -223,7 +223,8 @@
   "library": true,
   "pick": true,
   "agent": {
-    "tasks": true
+    "tasks": true,
+    "hiddenTasks": true
   },
   "manual": {
     "items": [

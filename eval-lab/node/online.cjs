@@ -7,10 +7,10 @@ const readMetadata=require('./read-metadata.cjs');
 const python=require('./python-runtime.cjs');
 const digest=b=>crypto.createHash('sha256').update(b).digest('hex');
 const safe=p=>typeof p==='string'&&p.length>0&&!p.includes('\\')&&!p.includes('\0')&&!p.split('/').some(x=>!x||x==='.'||x==='..')&&!path.isAbsolute(p);
-const DEFAULT_INDEX_URL='https://github.com/makecindy/eval-bank/releases/download/eval-bank-20260925/index.json';
+const DEFAULT_INDEX_URL='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json';
 const PINNED_INDICES=Object.freeze({
- [DEFAULT_INDEX_URL]:'caab1c03ae2cc0fcce39c5bba73b4d7f61456e604047d6effa08504959d7a894',
- 'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json':'89ec352ffc5594d149ec1f3f2b359871a4c640604dda4cb2646b541afb7cb6b4',
+ [DEFAULT_INDEX_URL]:'89ec352ffc5594d149ec1f3f2b359871a4c640604dda4cb2646b541afb7cb6b4',
+ 'https://github.com/makecindy/eval-bank/releases/download/eval-bank-20260925/index.json':'caab1c03ae2cc0fcce39c5bba73b4d7f61456e604047d6effa08504959d7a894',
 });
 function source(url){if(typeof url!=='string')throw Error('请使用 makecindy GitHub Release 的 HTTPS 附件地址');const u=new URL(url);if(url!==u.href||/%/.test(u.pathname)||u.protocol!=='https:'||u.username||u.password||u.port||u.search||u.hash||u.hostname!=='github.com'||!/^\/makecindy\/[\w.-]+\/releases\/download\/[^/]+\/[^/]+$/.test(u.pathname))throw Error('请使用 makecindy GitHub Release 的 HTTPS 附件地址');return u;}
 function pinnedSha256(url,expected){

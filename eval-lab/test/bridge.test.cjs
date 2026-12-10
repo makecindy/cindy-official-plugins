@@ -919,7 +919,7 @@ test('default history sources use exact index URL or current installed key, not 
  await b.ui('sources','status');const defaults=b.replies.at(-1).result.banks[0];assert.deepEqual(Array.from(defaults.questions[0].sourceKeys),['old','current']);
 });
 
-test('installed current default stays available as an explicit offline bank',async()=>{
+test('installed online default does not pollute bank selector and still works offline by installedKey',async()=>{
  const b=bridge(),request=b.cindy.node.request,key='online:current:audio@v2';let inspected=0;
  b.cindy.node.request=async x=>{
   if(x.method==='bank')return {ok:true,result:{questions:[{key,title:'Audio installed',questionId:'audio',distributionHash:'current'}]}};
@@ -927,8 +927,10 @@ test('installed current default stays available as an explicit offline bank',asy
   if(x.method==='online_inspect'){inspected++;throw Error('offline');}
   return request(x);
  };
- await b.ui('catalog','status');const bank=b.replies.find(r=>r.id==='catalog').result.banks.find(b=>b.id===key);assert.ok(bank);
- await b.ui('start','start',{...args,questions:bank.questions.map(q=>q.key)});assert.equal(b.replies.find(r=>r.id==='start').ok,true);assert.equal(inspected,0);assert.equal(b.config.batch.items[0].question,key);
+ await b.ui('catalog','status');const banks=b.replies.find(r=>r.id==='catalog').result.banks;
+ assert.equal(banks.some(x=>x.id===key),false,'installed online question must not appear as a separate bank');
+ assert.equal(banks[0].id,'default');assert.equal(banks[0].questions[0].installedKey,key);
+ await b.ui('start','start',{...args,questions:[banks[0].questions[0].installedKey]});assert.equal(b.replies.find(r=>r.id==='start').ok,true);assert.equal(inspected,0);assert.equal(b.config.batch.items[0].question,key);
 });
 
 test('invalid draft identifiers never persist a pending author or reach Node',async()=>{
@@ -1056,7 +1058,7 @@ test('status exposes damaged custom bank as an actionable row and keeps history'
 
 const plain=x=>JSON.parse(JSON.stringify(x));
 const OFFICIAL_URL='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-x/index.json';
-const DEFAULT_URL='https://github.com/makecindy/eval-bank/releases/download/eval-bank-20260925/index.json';
+const DEFAULT_URL='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json';
 const officialBanks=[{id:'cindy-eval-v2-x',name:'Cindy 实战题库 v2（跨平台）',description:'跨平台，数值优化与根因修复，独立验收',indexUrl:OFFICIAL_URL,questions:[{key:'perf-a@v1',title:'Perf A',revision:'v1'}]}];
 function officialBridge(){
  const b=bridge({root:'/selected'},undefined,officialBanks),request=b.cindy.node.request,inspected=[];let installed=false;
@@ -1107,4 +1109,344 @@ test('malformed official bank lists are ignored instead of hiding the default ba
   await b.ui('catalog','status');const banks=b.replies.find(r=>r.id==='catalog').result.banks;
   assert.equal(banks[0].id,'default');assert.equal(banks.some(x=>x.id.startsWith('official:')),false);
  }
+});
+test('coordinator starts hidden when host supports hiddenTasks, stays visible on older hosts, and auto-reveals on confirmation',async()=>{
+ // Older host without hiddenTasks omits hidden on create.
+ const old=bridge();
+ await old.ui('start-old','start',args);
+ assert.equal(old.calls.find(x=>x.create).create.hidden,undefined);
+
+ // Host with hiddenTasks starts coordinator hidden and auto-reveals when waitingForUser.
+ const b=bridge(),hiddenCalls=[];let hiddenState=false,waiting=false;
+ b.cindy.tasks.capabilities=async()=>({operations:['create','send','getRun','setHidden'],hiddenTasks:true});
+ const origCreate=b.cindy.tasks.create,origGet=b.cindy.tasks.get;
+ b.cindy.tasks.create=async x=>{hiddenState=x.hidden===true;const t=await origCreate(x);t.hidden=hiddenState;return t;};
+ b.cindy.tasks.get=async x=>{const t=await origGet(x);return t?{...t,hidden:hiddenState}:t;};
+ b.cindy.tasks.setHidden=async x=>{hiddenCalls.push(x);hiddenState=x.hidden;return {ok:true};};
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:!waiting,waitingForUser:waiting,workers:[]});
+ await b.ui('start-bg','start',args);
+ assert.equal(b.calls.find(x=>x.create).create.hidden,true);
+ assert.equal(b.replies.find(r=>r.id==='start-bg').result.coordinator.hidden,true);
+ assert.equal(hiddenCalls.length,0);
+ waiting=true;
+ await b.ui('poll-wait','query');
+ assert.equal(hiddenCalls.length,1);assert.equal(hiddenCalls[0].hidden,false);
+ assert.equal(b.replies.find(r=>r.id==='poll-wait').result.coordinator.hidden,false);
+});
+test('coordinator_inspect, coordinator_set_hidden, and live jobView scores work end to end',async()=>{
+ const b=bridge();let hiddenState=true;
+ b.cindy.tasks.capabilities=async()=>({operations:['create','send','getRun','setHidden','readMessages'],hiddenTasks:true});
+ const origCreate=b.cindy.tasks.create,origGet=b.cindy.tasks.get,origNode=b.cindy.node.request;
+ b.cindy.tasks.create=async x=>{hiddenState=x.hidden===true;const t=await origCreate(x);t.hidden=hiddenState;return t;};
+ b.cindy.tasks.get=async x=>{const t=await origGet(x);return t?{...t,hidden:hiddenState}:t;};
+ b.cindy.tasks.setHidden=async x=>{hiddenState=x.hidden;return {ok:true};};
+ b.cindy.tasks.readMessages=async()=>({items:[{id:'m1',role:'assistant',content:'Dispatched worker for audio@v2.',createdAt:1700000000000}]});
+ let teamWorkers=[];
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,waitingForUser:false,capacity:{hardLimit:4},coordinatorUsage:{tokens:4200,costUSD:0.01},workers:teamWorkers});
+ b.cindy.node.request=async x=>{
+  if(x.method==='grade'||x.method==='reconcile_result')return {ok:true,result:{status:'graded',score:0.85,scoreExact:'17/20',durationSeconds:34,totalTokens:85000,costUSD:0.25,metrics:[{id:'speedup',label:'Speedup',value:3.4,baseline:1,target:4,unit:'×',direction:'higher',gatePassed:true}]}};
+  return origNode(x);
+ };
+ await b.ui('start-live','start',args);
+ const item=b.config.batch.items[0];
+ const label='eval-'+item.runId.replaceAll('-','').slice(0,27);
+ teamWorkers=[{worker_id:'w1',session_id:'s1',label,status:'done',is_working:false,queued_count:0,model:configuration.model,agent_kind:'codex',effort:configuration.effort,providerId:configuration.provider,fastMode:false,working_dir:item.prepared.workspace,lastTurnEndedAt:1700000034000}];
+ await b.ui('grade-poll','query');
+ const job=b.replies.find(r=>r.id==='grade-poll').result;
+ assert.equal(job.items[0].status,'graded');
+ assert.equal(job.items[0].scoreExact,'17/20');
+ assert.equal(job.items[0].score,0.85);
+ assert.equal(job.items[0].durationSeconds,34);
+ assert.equal(job.items[0].metrics[0].id,'speedup');
+ await b.ui('inspect','coordinator_inspect');
+ const insp=b.replies.find(r=>r.id==='inspect').result;
+ assert.equal(insp.hidden,true);assert.equal(insp.canToggleHidden,true);
+ assert.equal(insp.workers.length,1);assert.equal(insp.messages.length,1);assert.match(insp.messages[0].text,/Dispatched worker/);
+ await b.ui('reveal','coordinator_set_hidden',{hidden:false});
+ const rev=b.replies.find(r=>r.id==='reveal').result;
+ assert.equal(rev.ok,true);assert.equal(rev.hidden,false);assert.equal(rev.job.coordinator.hidden,false);
+});
+test('mid-run add creates an independent hidden wave sharing concurrency and stops cleanly across all waves',async()=>{
+ const twoModels={ok:true,models:[{id:'test-model',name:'Model A',agent:'codex',providerId:'own-account',providerName:'My account',efforts:['low','high'],defaultEffort:'high'},{id:'model-b',name:'Model B',agent:'codex',providerId:'own-account',providerName:'My account',efforts:['low','high'],defaultEffort:'high'}]};
+ const b=bridge({root:'/selected'},twoModels);
+ const origNode=b.cindy.node.request,origCreate=b.cindy.tasks.create,origGet=b.cindy.tasks.get,origSend=b.cindy.tasks.send;
+ const plansRegistered=new Set(),hiddenByTask=new Map(),teams=new Map(),hiddenCalls=[],stateCalls=[];
+ b.cindy.tasks.capabilities=async()=>({operations:['create','send','getRun','setHidden','readMessages'],hiddenTasks:true,createPermissionMode:true,teamWorkerPermissions:true,fullAccessWriteRequest:true});
+ b.cindy.tasks.create=async x=>{const t=await origCreate(x);t.hidden=x.hidden===true;if(x.permissionMode)t.permissionMode=x.permissionMode;hiddenByTask.set(t.taskId,t.hidden);teams.set(t.taskId,{leadWorking:false,waitingForUser:false,capacity:{hardLimit:4,remainingSlots:4},coordinatorUsage:{tokens:1000,costUSD:0.01},workers:[]});return t;};
+ b.cindy.tasks.get=async x=>{const t=await origGet(x);return t?{...t,hidden:hiddenByTask.get(t.taskId)===true}:t;};
+ b.cindy.tasks.setHidden=async x=>{hiddenCalls.push(x);hiddenByTask.set(x.taskId,x.hidden);return {ok:true};};
+ b.cindy.tasks.setTeamPlan=async x=>{if(plansRegistered.has(x.taskId))throw Error('IDEMPOTENCY_CONFLICT: Team plan is immutable');plansRegistered.add(x.taskId);b.calls.push({setTeamPlan:x});return {ok:true};};
+ b.cindy.tasks.getTeam=async x=>({ok:true,...(teams.get(x.taskId)||{leadWorking:false,workers:[]})});
+ b.cindy.tasks.send=async x=>{const run=await origSend(x);run.status='completed';return run;};
+ b.cindy.node.request=async x=>{
+  if(x.method==='bank')return {ok:true,result:{questions:[{key:'online:fixture:q1@v1'},{key:'online:fixture:q2@v1'}]}};
+  if(['online_inspect','online_cached'].includes(x.method))return {ok:true,result:{indexId:'fixture',questions:[{key:'q1@v1',installedKey:'online:fixture:q1@v1'},{key:'q2@v1',installedKey:'online:fixture:q2@v1'}]}};
+  if(x.method==='coordinator_state')stateCalls.push(x.params);
+  return origNode(x);
+ };
+ const cfgA={model:'test-model',harness:'codex',provider:'own-account',effort:'high'};
+ const cfgB={model:'model-b',harness:'codex',provider:'own-account',effort:'high'};
+ await b.ui('start','start',{questions:['online:fixture:q1@v1','online:fixture:q2@v1'],configurations:[cfgA],concurrency:2});
+ assert.equal(b.replies.find(r=>r.id==='start').ok,true);
+ const t1=b.config.batch.coordinator.taskId;
+ const item0=b.config.batch.items[0],lbl0='eval-'+item0.runId.replaceAll('-','').slice(0,27);
+ // Wave 0 has 1 active worker (so 1 slot left in batch concurrency limit 2).
+ teams.get(t1).workers=[{worker_id:'w0',session_id:'s0',label:lbl0,status:'running',is_working:true,queued_count:0,model:cfgA.model,agent_kind:'codex',effort:cfgA.effort,providerId:cfgA.provider,fastMode:false,permissionMode:'auto',working_dir:item0.prepared.workspace}];
+ teams.get(t1).capacity={hardLimit:4,remainingSlots:3};
+ stateCalls.length=0;
+ // Add Model B mid-run.
+ await b.ui('add-b','batch_add_models',{configurations:[cfgB]});
+ const added=b.replies.find(r=>r.id==='add-b');
+ assert.equal(added.ok,true,added.message);
+ assert.equal(added.result.added,2);
+ assert.equal(added.result.job.wavesCount,2);
+ assert.equal(added.result.job.total,4);
+ assert.equal(b.config.batch.waves.length,1);
+ const t2=b.config.batch.waves[0].coordinator.taskId;
+ assert.notEqual(t2,t1);
+ const create2=b.calls.filter(c=>c.create)[1].create;
+ assert.equal(create2.hidden,true);
+ assert.equal(create2.permissionMode,'auto');
+ // Wave 1 coordinator uses Wave 0's active primary model (Model A).
+ assert.equal(create2.route.model,cfgA.model);
+ // Wave 0's frozen plan was never re-registered; Wave 1 got its own immutable plan.
+ assert.deepEqual(b.calls.filter(c=>c.setTeamPlan).map(c=>c.setTeamPlan.taskId),[t1,t2]);
+ // Shared batch concurrency (limit=2, 1 active => at most 1 new assignment total across both waves).
+ assert.ok(stateCalls.reduce((n,s)=>n+s.assignments.length,0)<=1);
+ // Inspector aggregates workers and coordinator usage across both waves.
+ await b.ui('insp','coordinator_inspect');
+ const insp=b.replies.find(r=>r.id==='insp').result;
+ assert.equal(insp.wavesCount,2);assert.equal(insp.workers.length,1);assert.equal(insp.coordinatorUsage.tokens,2000);assert.equal(insp.coordinatorUsage.costUSD,0.02);
+ // Toggling hidden updates both wave coordinators.
+ await b.ui('unhide','coordinator_set_hidden',{hidden:false});
+ assert.deepEqual(hiddenCalls.map(x=>[x.taskId,x.hidden]),[[t1,false],[t2,false]]);
+ // Cancelling stops both waves cleanly once their workers end.
+ await b.ui('stop','cancel');
+ await b.ui('stop-tick','query');
+ const stopSends=b.calls.filter(c=>c.send&&String(c.send.requestKey).endsWith(':stop')).map(c=>c.send.taskId);
+ assert.deepEqual(stopSends,[t1,t2]);
+ assert.equal(b.config.batch.status,'stopping');
+ teams.get(t1).workers=[];
+ await b.ui('stop-done','query');
+ assert.equal(b.config.batch.status,'cancelled');
+});
+test('concurrent removals and polling share the batch queue without blocking stop',{timeout:2000},async()=>{
+ const b=bridge(),low={...configuration,effort:'low'};
+ await b.ui('start','start',{...args,configurations:[configuration,low]});
+ assert.equal(b.replies.find(r=>r.id==='start').ok,true);
+ const writeStarted=Promise.withResolvers(),releaseWrite=Promise.withResolvers(),library=b.cindy.library;
+ b.cindy.library=async x=>{
+  if(x.op==='write'){b.cindy.library=library;writeStarted.resolve();await releaseWrite.promise;}
+  return library(x);
+ };
+ const first=b.ui('remove-first','batch_remove_config',configuration);
+ await writeStarted.promise;
+ const second=b.ui('remove-second','batch_remove_config',low),poll=b.ui('poll','query');
+ await new Promise(resolve=>setImmediate(resolve));
+ releaseWrite.resolve();
+ await Promise.all([first,second,poll]);
+ for(const id of ['remove-first','remove-second','poll'])assert.equal(b.replies.find(r=>r.id===id)?.ok,true,id);
+ assert.equal(b.config.batch.items.filter(x=>x.status==='cancelled'&&x.removedByUser).length,2);
+ await b.ui('stop','cancel');
+ await b.ui('stop-poll','query');
+ assert.ok(b.calls.some(c=>c.send?.requestKey?.endsWith(':stop')));
+});
+for(const pause of ['confirmation','authorization','permission'])test('paused wave still counts its live Worker: '+pause,async()=>{
+ const b=bridge(),low={...configuration,effort:'low'};
+ await b.ui('start','start',{...args,concurrency:1});
+ assert.equal(b.replies.find(r=>r.id==='start').ok,true);
+ const {coordinator,items}=b.config.batch,taskId=coordinator.taskId;
+ const worker={worker_id:'active',session_id:'answer',label:'eval-'+items[0].runId.replaceAll('-','').slice(0,27),status:'running',is_working:true};
+ const get=b.cindy.tasks.get;
+ if(pause==='permission')b.cindy.tasks.get=async x=>({...await get(x),...(x.taskId===taskId?{permissionMode:'default'}:{})});
+ if(pause==='authorization')b.cindy.tasks.readMessages=async x=>({items:x.taskId===taskId?[{role:'tool_result',createdAt:Date.now(),content:'<tool_use_error>user rejected MCP tool call</tool_use_error>'}]:[]});
+ let workers=[worker];
+ b.cindy.tasks.getTeam=async x=>({ok:true,leadWorking:false,waitingForUser:x.taskId===taskId&&pause==='confirmation',capacity:{hardLimit:4,remainingSlots:4},workers:x.taskId===taskId?workers:[]});
+ const appendedSchedules=()=>b.calls.filter(c=>c.method==='coordinator_state'&&c.params.id.endsWith('-w1'));
+ await b.ui('add','batch_add_models',{configurations:[low]});
+ assert.equal(b.replies.find(r=>r.id==='add').ok,true);
+ assert.equal(appendedSchedules().at(-1)?.params.assignments.length,0);
+ if(pause!=='authorization'){
+  workers=[];
+  await b.ui('released','query');
+  assert.equal(appendedSchedules().at(-1)?.params.assignments.length,1);
+ }
+});
+test('mid-run add before Wave 0 freezes its plan appends directly to Wave 0',async()=>{
+ const twoModels={ok:true,models:[{id:'test-model',name:'Model A',agent:'codex',providerId:'own-account',providerName:'My account',efforts:['low','high'],defaultEffort:'high'},{id:'model-b',name:'Model B',agent:'codex',providerId:'own-account',providerName:'My account',efforts:['low','high'],defaultEffort:'high'}]};
+ const b=bridge({root:'/selected'},twoModels);
+ const origCreate=b.cindy.tasks.create;
+ b.cindy.tasks.create=async x=>{const t=await origCreate(x);t.permissionMode='readonly';return t;};
+ const cfgA={model:'test-model',harness:'codex',provider:'own-account',effort:'high'};
+ const cfgB={model:'model-b',harness:'codex',provider:'own-account',effort:'high'};
+ await b.ui('start','start',{questions:['audio@v2'],configurations:[cfgA]});
+ assert.equal(b.config.batch.phase,'permission');
+ await b.ui('add-early','batch_add_models',{configurations:[cfgB]});
+ const res=b.replies.find(r=>r.id==='add-early');
+ assert.equal(res.ok,true,res.message);
+ assert.equal(b.config.batch.waves,undefined);
+ assert.equal(b.config.batch.items.length,2);
+ assert.equal(b.calls.filter(c=>c.create).length,1);
+ // Removing both while still in permission phase cleanly cancels the batch.
+ for(const cfg of [cfgA,cfgB]){
+  const key=JSON.stringify([cfg.model,cfg.harness,cfg.provider,cfg.effort,'','']);
+  await b.ui('rm-'+cfg.model,'batch_remove_config',{configKey:key});
+ }
+ assert.equal(b.config.batch.status,'cancelled');
+ assert.match(b.config.batch.message,/已移除全部待测模型/);
+});
+test('mid-run remove preserves graded scores, stops running workers without grading, and re-add only runs missing questions',async()=>{
+ const twoModels={ok:true,models:[{id:'test-model',name:'Model A',agent:'codex',providerId:'own-account',providerName:'My account',efforts:['low','high'],defaultEffort:'high'},{id:'model-b',name:'Model B',agent:'codex',providerId:'own-account',providerName:'My account',efforts:['low','high'],defaultEffort:'high'}]};
+ const b=bridge({root:'/selected'},twoModels);
+ const origNode=b.cindy.node.request,origSend=b.cindy.tasks.send;
+ const workersByTask=new Map(),gradedRuns=[];let sendBusyOnce=true;
+ b.cindy.tasks.capabilities=async()=>({operations:['create','send','getRun'],createPermissionMode:true});
+ b.cindy.tasks.getTeam=async x=>({ok:true,leadWorking:false,waitingForUser:false,capacity:{hardLimit:4,remainingSlots:4},workers:workersByTask.get(x.taskId)||[]});
+ b.cindy.tasks.send=async x=>{
+  if(String(x.requestKey).includes(':cancel-models-')&&sendBusyOnce){sendBusyOnce=false;const e=Error('busy');e.code='TASK_BUSY';throw e;}
+  const r=await origSend(x);r.status='completed';return r;
+ };
+ b.cindy.node.request=async x=>{
+  if(x.method==='bank')return {ok:true,result:{questions:[{key:'online:fixture:q1@v1'},{key:'online:fixture:q2@v1'},{key:'online:fixture:q3@v1'}]}};
+  if(['online_inspect','online_cached'].includes(x.method))return {ok:true,result:{indexId:'fixture',questions:[{key:'q1@v1',installedKey:'online:fixture:q1@v1'},{key:'q2@v1',installedKey:'online:fixture:q2@v1'},{key:'q3@v1',installedKey:'online:fixture:q3@v1'}]}};
+  if(x.method==='grade'){gradedRuns.push(x.params.runId);return {ok:true,result:{status:'graded',score:0.9,scoreExact:'9/10'}};}
+  return origNode(x);
+ };
+ const cfgA={model:'test-model',harness:'codex',provider:'own-account',effort:'high'};
+ const cfgB={model:'model-b',harness:'codex',provider:'own-account',effort:'high'};
+ const keyB=JSON.stringify([cfgB.model,cfgB.harness,cfgB.provider,cfgB.effort,'','']);
+ await b.ui('start','start',{questions:['online:fixture:q1@v1','online:fixture:q2@v1','online:fixture:q3@v1'],configurations:[cfgA,cfgB]});
+ const t1=b.config.batch.coordinator.taskId;
+ const bItems=b.config.batch.items.filter(x=>x.config.model==='model-b');
+ const lbl=(it)=>'eval-'+it.runId.replaceAll('-','').slice(0,27);
+ // Mark q1 for Model B as done (to be graded) and q2 for Model B as running; q3 stays pending.
+ workersByTask.set(t1,[
+  {worker_id:'wb1',session_id:'sb1',label:lbl(bItems[0]),status:'done',is_working:false,queued_count:0,model:cfgB.model,agent_kind:'codex',effort:cfgB.effort,providerId:cfgB.provider,fastMode:false,working_dir:bItems[0].prepared.workspace,lastTurnEndedAt:1700000010000},
+  {worker_id:'wb2',session_id:'sb2',label:lbl(bItems[1]),status:'running',is_working:true,queued_count:0,model:cfgB.model,agent_kind:'codex',effort:cfgB.effort,providerId:cfgB.provider,fastMode:false,working_dir:bItems[1].prepared.workspace},
+ ]);
+ await b.ui('tick1','query');
+ assert.equal(b.config.batch.items.find(x=>x.runId===bItems[0].runId).status,'graded');
+ assert.equal(b.config.batch.items.find(x=>x.runId===bItems[1].runId).status,'running');
+ // Remove Model B mid-run (first send hits TASK_BUSY, handled without blocking; next poll delivers cancel-models-1 once).
+ await b.ui('rm-b','batch_remove_config',{configKey:keyB});
+ const rm=b.replies.find(r=>r.id==='rm-b');
+ assert.equal(rm.ok,true,rm.message);
+ assert.equal(rm.result.cancelled,1);
+ assert.equal(rm.result.stopping,1);
+ // Graded q1 preserved; pending q3 cancelled immediately; running q2 marked cancelRequested.
+ assert.equal(b.config.batch.items.find(x=>x.runId===bItems[0].runId).status,'graded');
+ assert.equal(b.config.batch.items.find(x=>x.runId===bItems[1].runId).cancelRequested,true);
+ assert.equal(b.config.batch.items.find(x=>x.runId===bItems[2].runId).status,'cancelled');
+ assert.equal(b.config.batch.phase,'answering');
+ // Next poll delivers exactly one cancel-models-1 stop instruction for q2 only.
+ await b.ui('tick2','query');
+ await b.ui('tick3','query');
+ const cancelSends=b.calls.filter(c=>c.send&&String(c.send.requestKey).includes(':cancel-models-'));
+ assert.equal(cancelSends.length,1);
+ assert.ok(cancelSends[0].send.text.includes(lbl(bItems[1])));
+ // Worker wb2 stops (even with status:'done') -> settled as cancelled, NOT graded, slot released.
+ workersByTask.set(t1,[{worker_id:'wb2',session_id:'sb2',label:lbl(bItems[1]),status:'done',is_working:false,queued_count:0,model:cfgB.model,agent_kind:'codex',effort:cfgB.effort,providerId:cfgB.provider,fastMode:false,working_dir:bItems[1].prepared.workspace,lastTurnEndedAt:1700000020000}]);
+ await b.ui('tick4','query');
+ assert.equal(b.config.batch.items.find(x=>x.runId===bItems[1].runId).status,'cancelled');
+ assert.equal(gradedRuns.includes(bItems[1].runId),false);
+ assert.ok(b.calls.some(c=>c.releaseWorker?.workerId==='wb2'));
+ // Re-adding Model B only adds the 2 missing questions (q2, q3), skipping already-graded q1!
+ await b.ui('readd-b','batch_add_models',{configurations:[cfgB]});
+ const readd=b.replies.find(r=>r.id==='readd-b');
+ assert.equal(readd.ok,true,readd.message);
+ assert.equal(readd.result.added,2);
+ const wave1Items=b.config.batch.items.filter(x=>x.waveId);
+ assert.deepEqual(wave1Items.map(x=>x.question).sort(),['online:fixture:q2@v1','online:fixture:q3@v1']);
+ // Adding an already-active configuration is rejected cleanly.
+ await b.ui('dup-b','batch_add_models',{configurations:[cfgB]});
+ assert.equal(b.replies.find(r=>r.id==='dup-b').ok,false);
+ assert.match(b.replies.find(r=>r.id==='dup-b').message,/均已在当前评测中/);
+});
+test('mid-run add/remove reject non-running batches and enforce the 200-answer cap',async()=>{
+ const twoModels={ok:true,models:[{id:'test-model',name:'Model A',agent:'codex',providerId:'own-account',providerName:'My account',efforts:['low','high'],defaultEffort:'high'},{id:'model-b',name:'Model B',agent:'codex',providerId:'own-account',providerName:'My account',efforts:['low','high'],defaultEffort:'high'}]};
+ const cfgA={model:'test-model',harness:'codex',provider:'own-account',effort:'high'};
+ const cfgB={model:'model-b',harness:'codex',provider:'own-account',effort:'high'};
+ const doneBatch=bridge({root:'/selected',batch:{id:'done',mode:'coordinator',status:'completed',items:[{runId:'r1',question:'audio@v2',config:cfgA,status:'graded'}]}},twoModels);
+ await doneBatch.ui('add-done','batch_add_models',{configurations:[cfgB]});
+ assert.equal(doneBatch.replies.find(r=>r.id==='add-done').ok,false);
+ await doneBatch.ui('rm-done','batch_remove_config',{configKey:JSON.stringify([cfgA.model,cfgA.harness,cfgA.provider,cfgA.effort,'',''])});
+ assert.equal(doneBatch.replies.find(r=>r.id==='rm-done').ok,false);
+ // 200-item cap: 150 active questions + adding a second model (150 more = 300 > 200) must reject.
+ const items150=Array.from({length:150},(_,i)=>({runId:'r'+i,question:'q'+i+'@v1',config:cfgA,status:'pending'}));
+ const capBatch=bridge({root:'/selected',batch:{id:'big',mode:'coordinator',status:'running',items:items150}},twoModels);
+ await capBatch.ui('add-cap','batch_add_models',{configurations:[cfgB]});
+ assert.equal(capBatch.replies.find(r=>r.id==='add-cap').ok,false);
+ assert.match(capBatch.replies.find(r=>r.id==='add-cap').message,/200/);
+});
+test('coordinator_open calls cindy.tasks.open, inspect hides tool_result JSON, ACP default effort matches resolved effort, and failed runs skip reconcile_result',async()=>{
+ const acpCatalog={ok:true,models:[{id:'gemini-4-neon',name:'Gemini 4 Neon',agent:'acp',providerId:'acp-plugin:antigravity:agy',providerName:'Antigravity',harnessName:'Antigravity',efforts:['default'],defaultEffort:'default'}]};
+ const b=bridge({root:'/selected'},acpCatalog);
+ const opened=[],reconciled=[];
+ b.cindy.tasks.capabilities=async()=>({operations:['create','send','getRun','setHidden','open','readMessages'],hiddenTasks:true});
+ b.cindy.tasks.open=async x=>{opened.push(x);return {opened:true,taskId:x.taskId};};
+ b.cindy.tasks.readMessages=async()=>({items:[{id:'m0',role:'tool_result',content:'{"assignments":[],"active":[{"label":"eval-1"}]}',createdAt:1700000001000},{id:'m1',role:'assistant',content:'Dispatched ACP worker.',createdAt:1700000002000}]});
+ let teamWorkers=[];
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,waitingForUser:false,capacity:{hardLimit:4},coordinatorUsage:{tokens:100,costUSD:null},workers:teamWorkers});
+ const origNode=b.cindy.node.request;
+ b.cindy.node.request=async x=>{
+  if(x.method==='bank')return {ok:true,result:{questions:[{key:'online:fixture:q1@v1'},{key:'online:fixture:q2@v1'}]}};
+  if(['online_inspect','online_cached'].includes(x.method))return {ok:true,result:{indexId:'fixture',questions:[{key:'q1@v1',installedKey:'online:fixture:q1@v1'},{key:'q2@v1',installedKey:'online:fixture:q2@v1'}]}};
+  if(x.method==='grade')return {ok:true,result:{status:'graded',score:0.9,scoreExact:'9/10',durationSeconds:20}};
+  if(x.method==='record_failure')return {ok:true,result:{status:'failed',reason:x.params.reason}};
+  if(x.method==='reconcile_result'){reconciled.push(x.params.runId);return {ok:true,result:{status:'graded',score:0.9,scoreExact:'9/10'}};}
+  return origNode(x);
+ };
+ await b.ui('st','status');
+ assert.equal(b.replies.find(r=>r.id==='st').result.canOpenTask,true);
+ const acpCfg={model:'gemini-4-neon',harness:'acp',provider:'acp-plugin:antigravity:agy',effort:'default'};
+ await b.ui('start-acp','start',{questions:['online:fixture:q1@v1','online:fixture:q2@v1'],configurations:[acpCfg]});
+ const [item1,item2]=b.config.batch.items;
+ const lbl=x=>'eval-'+x.runId.replaceAll('-','').slice(0,27);
+ // Worker 1 is still running; inspector must report hasActiveWorkers=true and filter raw tool_result JSON.
+ teamWorkers=[{worker_id:'w1',session_id:'s1',label:lbl(item1),status:'running',is_working:true,queued_count:0,model:acpCfg.model,agent_kind:'acp',effort:'high',providerId:acpCfg.provider,fastMode:false,working_dir:item1.prepared.workspace}];
+ await b.ui('insp-acp','coordinator_inspect');
+ const insp=b.replies.find(r=>r.id==='insp-acp').result;
+ assert.equal(insp.hasActiveWorkers,true);
+ assert.equal(insp.canOpenTask,true);
+ assert.deepEqual(Array.from(insp.messages,m=>m.id),['m1']);
+ // coordinator_open navigates directly to the coordinator task via cindy.tasks.open.
+ await b.ui('open-coord','coordinator_open');
+ assert.equal(b.replies.find(r=>r.id==='open-coord').result.opened,true);
+ assert.deepEqual(opened.map(x=>x.taskId),[b.config.batch.coordinator.taskId]);
+ // Worker 1 finishes with engine-resolved effort 'high' -> accepted for ACP 'default' effort and graded!
+ // Worker 2 finishes with mismatched working_dir -> blocked + record_failure -> must NOT invoke reconcile_result (no result.json ENOENT).
+ teamWorkers=[
+  {worker_id:'w1',session_id:'s1',label:lbl(item1),status:'done',is_working:false,queued_count:0,model:acpCfg.model,agent_kind:'acp',effort:'high',providerId:acpCfg.provider,fastMode:false,working_dir:item1.prepared.workspace,lastTurnEndedAt:1700000010000},
+  {worker_id:'w2',session_id:'s2',label:lbl(item2),status:'done',is_working:false,queued_count:0,model:acpCfg.model,agent_kind:'acp',effort:'high',providerId:acpCfg.provider,fastMode:false,working_dir:'/wrong/dir',lastTurnEndedAt:1700000011000},
+ ];
+ await b.ui('poll-1','query');
+ await b.ui('poll-2','query');
+ assert.equal(b.config.batch.items[0].status,'graded');
+ assert.equal(b.config.batch.items[1].status,'blocked');
+ assert.equal(b.config.batch.items[1].qualityReviewError,undefined);
+ assert.deepEqual(reconciled,[item1.runId]);
+});
+test('claude-code agent_kind matches cc route, clears stale error when running, and auto-recovers needs_attention batches',async()=>{
+ const ccCatalog={ok:true,models:[{id:'claude-opus-5-5',name:'Opus 5.5',agent:'claude-code',providerId:'anthropic',providerName:'Anthropic',efforts:['medium','high'],defaultEffort:'medium'}]};
+ const cfg={model:'claude-opus-5-5',harness:'claude-code',provider:'anthropic',effort:'medium'};
+ const b=bridge({root:'/selected',batch:{id:'recover-cc',mode:'coordinator',status:'needs_attention',phase:'blocked',permissionMode:'bypassPermissions',permissionPinned:true,coordinator:{taskId:'t-cc',workingDir:'/coord',revision:1,status:'active',permissionMode:'bypassPermissions'},team:'team-cc',plan:{path:'/coord/plan.json',prompt:'go'},registeredPlan:2,controlRun:{runId:'run-1',taskId:'t-cc'},schedulerVersion:2,items:[
+  {runId:'r-done',question:'q1@v1',config:cfg,permissionMode:'bypassPermissions',prepared:{workspace:'/coord/eval-runs/r-done',prompt:'p'},status:'blocked',error:'Worker 实际配置或目录不匹配，未计分',qualityReviewError:'ENOENT',released:true,workerId:'w1',taskId:'s1',terminalReceipt:{workerId:'w1',sessionId:'s1',completedAt:1700000010000,status:'done',acceptedConfig:{model:'claude-opus-5-5',agentKind:'claude-code',effort:'medium',providerId:'anthropic',fastMode:false,permissionMode:'bypassPermissions'},workingDir:'/coord/eval-runs/r-done'}},
+  {runId:'r-live',question:'q2@v1',config:cfg,permissionMode:'bypassPermissions',prepared:{workspace:'/coord/eval-runs/r-live',prompt:'p'},status:'blocked',error:'Worker 实际配置或目录不匹配，未计分',workerId:'w2',taskId:'s2'},
+ ]}},ccCatalog);
+ b.cindy.tasks.get=async()=>({taskId:'t-cc',workingDir:'/coord',revision:1,status:'active',permissionMode:'bypassPermissions'});
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,waitingForUser:false,capacity:{hardLimit:4,remainingSlots:3},workers:[
+  {worker_id:'w2',session_id:'s2',label:'eval-rlive',status:'running',is_working:true,queued_count:0,model:'claude-opus-5-5',agent_kind:'claude-code',effort:'medium',providerId:'anthropic',fastMode:false,permissionMode:'bypassPermissions',working_dir:'/coord/eval-runs/r-live'},
+ ]});
+ const origNode=b.cindy.node.request;
+ b.cindy.node.request=async x=>{
+  if(x.method==='grade'||x.method==='reconcile_result')return {ok:true,result:{status:'graded',score:0.95,scoreExact:'19/20',durationSeconds:30}};
+  return origNode(x);
+ };
+ await b.ui('recover','query');
+ assert.equal(b.config.batch.status,'running');
+ assert.equal(b.config.batch.items[0].status,'graded');
+ assert.equal(b.config.batch.items[0].error,undefined);
+ assert.equal(b.config.batch.items[0].qualityReviewError,undefined);
+ assert.equal(b.config.batch.items[1].status,'running');
+ assert.equal(b.config.batch.items[1].error,undefined);
 });

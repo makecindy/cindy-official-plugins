@@ -26,11 +26,15 @@ test('add-model uses the host picker for unlisted ACP models when the page picke
  cancelled=false;failure='模型目录暂时不可用，请刷新重试。';await context.onAddModel(button);assert.deepEqual(notices.at(-1),[failure,true]);failure=null;
  // Older Cindy without a picker falls back to the inline catalog.
  context.state.canPickModel=false;requests.length=0;await context.onAddModel(button);assert.equal(browses,1);assert.equal(requests.length,0);context.state.canPickModel=true;
- // The page picker forwards smart routes unchanged and refuses remote ones before asking the plugin.
+ // Without remoteRoutes, the page picker passes allowRemote:false and refuses remote routes before asking the plugin.
  const smart={agentKind:'codex',providerId:'openai',model:'gpt-6-astra',effort:'high',modelGroup:'smart:gpt-6'};let route=smart,anchors=[];
  context.window.cindyUI={pickModel:async o=>{anchors.push(o);return {ok:true,route};}};
  await context.onAddModel(button);assert.deepEqual(requests.at(-1),['add_picked_model',['route']]);assert.equal(anchors[0].allowRemote,false);assert.equal(anchors[0].anchor.width,80);
- route={...smart,agentDeviceId:'other-mac'};const before=requests.length;await context.onAddModel(button);assert.equal(requests.length,before);assert.match(notices.at(-1)[0],/本机/);assert.equal(notices.at(-1)[1],true);
+ route={...smart,agentDeviceId:'other-mac'};const before=requests.length;await context.onAddModel(button);assert.equal(requests.length,before);assert.match(notices.at(-1)[0],/升级 Cindy|本机/);assert.equal(notices.at(-1)[1],true);
+ // With remoteRoutes enabled, the page picker passes allowRemote:true and forwards shared/remote routes cleanly.
+ context.state.canUseRemoteRoutes=true;
+ route={agentKind:'cc',providerId:'anthropic',model:'claude-opus-5-5',effort:'high',agentDeviceId:'share:alice',modelGroup:'merged:anthropic'};
+ await context.onAddModel(button);assert.equal(anchors.at(-1).allowRemote,true);assert.deepEqual(requests.at(-1),['add_picked_model',['route']]);
 });
 test('default official index enforces built-in SHA-256 pinning and rejects tampering',async()=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'eval-pin-'));
@@ -58,12 +62,12 @@ test('default official index enforces built-in SHA-256 pinning and rejects tampe
 
   // Unnormalized URL variants cannot bypass source() or PINNED_INDICES.
   for(const sneaky of [
-   'https://GITHUB.COM/makecindy/eval-bank/releases/download/eval-bank-20260925/index.json',
-   'https://github.com:443/makecindy/eval-bank/releases/download/eval-bank-20260925/index.json',
-   'https://github.com/makecindy/eval-bank/releases/download/eval-bank-20260925/./index.json',
-   'https://github.com/makecindy/eval-bank/releases/download/x/../eval-bank-20260925/index.json',
-   'https://github.com/makecindy/eval-bank/releases/download/eval-bank-20260925/index%2ejson',
-   'https://github.com/makecindy/eval-bank/releases/download/eval-bank-20260925/%69ndex.json',
+   'https://GITHUB.COM/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json',
+   'https://github.com:443/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json',
+   'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/./index.json',
+   'https://github.com/makecindy/eval-bank/releases/download/x/../cindy-eval-v2-20261206/index.json',
+   'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index%2ejson',
+   'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/%69ndex.json',
   ]){
    await assert.rejects(svc.inspect({root,url:sneaky}),/makecindy GitHub Release/);
   }
@@ -233,6 +237,143 @@ test('ACP plugin engines integrate via unified picker, respect fail-closed rules
  assert.equal(cfg.customModels.length,0);
 });
 
+test('shared providers, remote computers, merged routes, remote ACP engines, and Ultrafast work end to end',async()=>{
+ let bc,cfg={root:'/selected'};const calls=[],replies=[],tasks=new Map(),pickOpts=[];let seq=0;
+ const mainCode=await fs.readFile(path.join(__dirname,'../main.js'),'utf8');
+ let teamWorkers=[];
+ const cindy={
+  pickModel:async opts=>{pickOpts.push(opts);return {ok:true,route:{agentKind:'cc',providerId:'anthropic',model:'claude-opus-5-5',effort:'high',fastMode:false,agentDeviceId:'share:alice',modelGroup:'merged:anthropic'}};},
+  downloads:{start:async()=>({ok:true,token:'tok'})},
+  library:async x=>{if(x.op==='write'){cfg=JSON.parse(x.content);return {ok:true};}return {ok:true,content:JSON.stringify(cfg)};},
+  node:{request:async x=>{
+   calls.push(x);
+   if(x.method==='bank')return {ok:true,result:{questions:[{key:'online:fixture:audio@v2'}]}};
+   if(x.method==='online_inspect'||x.method==='online_cached')return {ok:true,result:{indexId:'a'.repeat(64),pinned:true,questions:[{key:'audio@v2',title:'Audio',installedKey:'online:fixture:audio@v2',bytes:100,expandedBytes:300}]}};
+   if(x.method==='online_begin')return {ok:true,result:{operationId:'op1'}};
+   if(x.method==='online_step')return {ok:true,result:{done:true,result:{bank:'/bank/fixture',key:'audio@v2'}}};
+   if(x.method==='prepare')return {ok:true,result:{runId:x.params.runId,workspace:'/answers/'+x.params.runId,prompt:'Solve',authorizationScope:'Solve'}};
+   if(x.method==='coordinator_plan')return {ok:true,result:{workspace:x.params.workspace,path:x.params.workspace+'/plan.json',prompt:'Coord'}};
+   if(x.method==='coordinator_state')return {ok:true,result:{path:'/state.json'}};
+   if(x.method==='grade'||x.method==='reconcile_result')return {ok:true,result:{status:'graded',scoreExact:'1',totalTokens:42000}};
+   if(x.method==='record_failure')return {ok:true,result:{status:'failed',score:null,reason:x.params.reason}};
+   if(['runs','drafts'].includes(x.method))return {ok:true,result:[]};
+   return {ok:true,result:{ok:true}};
+  }},
+  tasks:{
+   capabilities:async()=>({operations:['create','send','getRun'],remoteRoutes:true}),
+   create:async x=>{calls.push({create:x});const t={taskId:'t'+(++seq),revision:1,resolvedConfig:x.route,workingDir:'/iso/'+seq,permissionMode:'auto'};tasks.set(t.taskId,t);return t;},
+   get:async x=>tasks.get(x.taskId),
+   startTeam:async()=>({ok:true,teamId:'team-1'}),
+   setTeamPlan:async x=>{calls.push({setTeamPlan:x});return {ok:true};},
+   getTeam:async()=>({ok:true,leadWorking:false,workers:teamWorkers}),
+   send:async x=>{calls.push({send:x});return {runId:'r1',taskId:x.taskId,status:'running'};},
+   releaseWorker:async()=>({ok:true}),
+  },
+  onHostMessage:()=>{},send:async()=>{},
+ };
+ const catalogs={
+  'agent-models':{ok:true,supportsRemoteRoutes:true,models:[{id:'gpt-6-luna',name:'GPT-6 Luna',agent:'codex',providerId:'openai',providerName:'OpenAI',efforts:['medium','high'],defaultEffort:'medium',supportsFastMode:true}],locations:[{agentDeviceId:'share:alice',name:'Anthropic · Alice'},{agentDeviceId:'mac-mini',name:'Mac mini'},{agentDeviceId:'offline-mac',name:'Offline'}]},
+  'agent-models?agent_device_id=share%3Aalice':{ok:true,agentDeviceId:'share:alice',models:[{id:'claude-opus-5-5',name:'Opus 5.5',agent:'claude-code',providerId:'anthropic',providerName:'Anthropic',efforts:['medium','high','max'],defaultEffort:'high',supportsFastMode:false}]},
+  'agent-models?agent_device_id=mac-mini':{ok:true,agentDeviceId:'mac-mini',models:[{id:'gpt-6-luna',name:'GPT-6 Luna',agent:'codex',providerId:'openai',providerName:'OpenAI',efforts:['medium','high','xhigh'],defaultEffort:'high',supportsFastMode:true,supportsUltrafastMode:true}]},
+  'agent-models?agent_device_id=share%3Afresh':{ok:true,agentDeviceId:'share:fresh',models:[{id:'claude-sonnet-5-5',name:'Sonnet 5.5',agent:'claude-code',providerId:'anthropic',providerName:'Anthropic',efforts:['medium','high'],defaultEffort:'medium',supportsFastMode:false}]},
+ };
+ vm.runInNewContext(mainCode,{cindy,crypto,fetch:async u=>{
+  if(u==='agent-models?agent_device_id=offline-mac')return {ok:false,status:503,json:async()=>({ok:false,errorCode:'NOT_AVAILABLE'})};
+  if(Object.hasOwn(catalogs,u))return {ok:true,status:200,json:async()=>catalogs[u]};
+  if(u==='bank/official.json')return {ok:true,json:async()=>[]};
+  return {ok:true,json:async()=>[{key:'audio@v2'}]};
+ },BroadcastChannel:class{constructor(){bc=this;}postMessage(x){replies.push(x);}},Map,Error,JSON,Date,Set});
+ const ui=(id,action,args={},extra={})=>bc.onmessage({data:{type:'request',id,action,args,...extra}}).then(()=>replies.find(r=>r.id===id));
+
+ // Status exposes canUseRemoteRoutes and merges local + online shared + online remote catalogs while ignoring offline 503.
+ const st=await ui('st-remote','status');
+ assert.equal(st.ok,true);
+ assert.equal(st.result.canUseRemoteRoutes,true);
+ assert.equal(st.result.models.length,3);
+ assert.ok(st.result.models.some(m=>m.model==='claude-opus-5-5'&&m.agentDeviceId==='share:alice'&&m.locationName==='Anthropic · Alice'));
+ assert.ok(st.result.models.some(m=>m.model==='gpt-6-luna'&&m.agentDeviceId==='mac-mini'&&m.ultrafast===true));
+
+ // Host picker forwards allowRemote:true and mobilePageId; merged route resolving to a shared provider succeeds.
+ const pickedHost=await ui('pick-host','add_picked_model',{},{mobilePageId:'11111111-1111-1111-1111-111111111111'});
+ assert.equal(pickedHost.ok,true);
+ assert.deepEqual(JSON.parse(JSON.stringify(pickOpts[0])),{allowRemote:true,mobilePageId:'11111111-1111-1111-1111-111111111111'});
+ assert.equal(pickedHost.result.routed,true);
+ assert.equal(pickedHost.result.model.agentDeviceId,'share:alice');
+ assert.equal(pickedHost.result.model.locationName,'Anthropic · Alice');
+
+ // Direct fetch fallback finds a newly shared location not yet in cached locations.
+ const freshShare=await ui('pick-fresh','add_picked_model',{route:{agentKind:'cc',providerId:'anthropic',model:'claude-sonnet-5-5',effort:'high',fastMode:false,agentDeviceId:'share:fresh'}});
+ assert.equal(freshShare.ok,true);
+ assert.equal(freshShare.result.model.agentDeviceId,'share:fresh');
+
+ // Ultrafast on a remote model is preserved; Ultrafast on a non-ultrafast local model is rejected on start.
+ const ultraPick=await ui('pick-ultra','add_picked_model',{route:{agentKind:'codex',providerId:'openai',model:'gpt-6-luna',effort:'xhigh',fastMode:'ultrafast',agentDeviceId:'mac-mini'}});
+ assert.equal(ultraPick.ok,true);
+ assert.equal(ultraPick.result.fast,'ultrafast');
+
+ // Shared ACP plugin engine coexists cleanly with local ACP and removes independently (old Host fallback strips internal _root__ prefix).
+ const localAcp=await ui('acp-local','add_picked_model',{route:{agentKind:'acp',providerId:'acp-plugin:_root__cindy-antigravity-acp:agy',model:'gemini-4-neon',effort:'high',fastMode:false}});
+ const sharedAcp=await ui('acp-share','add_picked_model',{route:{agentKind:'acp',providerId:'acp-plugin:_root__cindy-antigravity-acp:agy',model:'gemini-4-neon',effort:'high',fastMode:false,agentDeviceId:'share:alice'}});
+ assert.equal(localAcp.ok,true);assert.equal(sharedAcp.ok,true);
+ assert.equal(localAcp.result.model.providerLabel,'cindy-antigravity-acp / agy');
+ assert.equal(sharedAcp.result.model.agentDeviceId,'share:alice');
+ assert.equal(sharedAcp.result.model.locationName,'Anthropic · Alice');
+ assert.equal(cfg.customModels.length,2);
+ await ui('rm-share-acp','remove_custom_model',{harness:'acp',provider:'acp-plugin:_root__cindy-antigravity-acp:agy',model:'gemini-4-neon',agentDeviceId:'share:alice'});
+ assert.equal(cfg.customModels.length,1);
+ assert.equal(cfg.customModels[0].agentDeviceId,undefined);
+
+ // New Host /agent-models with agent:'acp' supplies real displayName, harnessName, and full efforts (superseding customModels fallback).
+ catalogs['agent-models?agent_device_id=mac-mini'].models.push({id:'gemini-4-neon',name:'Gemini 4 Neon',agent:'acp',providerId:'acp-plugin:_root__cindy-antigravity-acp:agy',providerName:'Antigravity',harnessName:'Antigravity',efforts:['low','medium','high','xhigh'],defaultEffort:'medium',supportsFastMode:false});
+ const remoteAcp=await ui('acp-mac-mini','add_picked_model',{route:{agentKind:'acp',providerId:'acp-plugin:_root__cindy-antigravity-acp:agy',model:'gemini-4-neon',effort:'',fastMode:false,agentDeviceId:'mac-mini'}});
+ assert.equal(remoteAcp.ok,true);
+ assert.equal(remoteAcp.result.model.label,'Gemini 4 Neon');
+ assert.equal(remoteAcp.result.model.providerLabel,'Antigravity');
+ assert.equal(remoteAcp.result.model.harnessName,'Antigravity');
+ assert.equal(remoteAcp.result.model.locationName,'Mac mini');
+ assert.deepEqual(JSON.parse(JSON.stringify(remoteAcp.result.model.efforts)),['low','medium','high','xhigh']);
+ assert.equal(remoteAcp.result.model.custom,undefined);
+ assert.equal(cfg.customModels.length,1);
+
+ // Reject bogus agentDeviceId='local' and unsupported Ultrafast.
+ assert.equal((await ui('bad-local','add_picked_model',{route:{agentKind:'cc',providerId:'anthropic',model:'claude-opus-5-5',effort:'high',fastMode:false,agentDeviceId:'local'}})).ok,false);
+ assert.equal((await ui('bad-ultra','start',{questions:['audio@v2'],configurations:[{model:'gpt-6-luna',harness:'codex',provider:'openai',effort:'high',fast:'ultrafast'}]})).ok,false);
+
+ // Start mixed batch: shared coordinator + local worker + remote Ultrafast worker.
+ const started=await ui('go-mixed','start',{questions:['audio@v2'],configurations:[
+  {model:'claude-opus-5-5',harness:'claude-code',provider:'anthropic',effort:'high',agentDeviceId:'share:alice'},
+  {model:'gpt-6-luna',harness:'codex',provider:'openai',effort:'high'},
+  {model:'gpt-6-luna',harness:'codex',provider:'openai',effort:'xhigh',agentDeviceId:'mac-mini',fast:'ultrafast'},
+ ]});
+ assert.equal(started.ok,true);
+ const createCall=calls.find(c=>c.create);
+ assert.deepEqual(JSON.parse(JSON.stringify(createCall.create.route)),{agentKind:'cc',providerId:'anthropic',model:'claude-opus-5-5',effort:'high',fastMode:false,agentDeviceId:'share:alice'});
+ const planCall=calls.find(c=>c.setTeamPlan);
+ assert.deepEqual(JSON.parse(JSON.stringify(planCall.setTeamPlan.plan.items.map(i=>i.route))),[
+  {agentKind:'cc',providerId:'anthropic',model:'claude-opus-5-5',effort:'high',fastMode:false,agentDeviceId:'share:alice'},
+  {agentKind:'codex',providerId:'openai',model:'gpt-6-luna',effort:'high',fastMode:false},
+  {agentKind:'codex',providerId:'openai',model:'gpt-6-luna',effort:'xhigh',fastMode:'ultrafast',agentDeviceId:'mac-mini'},
+ ]);
+
+ // Verify settlement:
+ // 1. Shared worker when Host getTeam omits agentDeviceId -> accepted and graded!
+ // 2. Local worker when Host getTeam reports matching agentDeviceId:null -> accepted and graded!
+ // 3. Remote worker when Host getTeam reports mismatched agentDeviceId:'share:wrong' -> blocked (not scored)!
+ const [it0,it1,it2]=cfg.batch.items;
+ const lbl=r=>'eval-'+r.replaceAll('-','').slice(0,27);
+ teamWorkers=[
+  {label:lbl(it0.runId),worker_id:'w0',session_id:'s0',model:'claude-opus-5-5',agent_kind:'cc',effort:'high',providerId:'anthropic',fastMode:false,working_dir:'/answers/'+it0.runId,status:'done',completedAt:5000},
+  {label:lbl(it1.runId),worker_id:'w1',session_id:'s1',model:'gpt-6-luna',agent_kind:'codex',effort:'high',providerId:'openai',fastMode:false,agentDeviceId:null,working_dir:'/answers/'+it1.runId,status:'done',completedAt:5000},
+  {label:lbl(it2.runId),worker_id:'w2',session_id:'s2',model:'gpt-6-luna',agent_kind:'codex',effort:'xhigh',providerId:'openai',fastMode:'ultrafast',agentDeviceId:'share:wrong',working_dir:'/answers/'+it2.runId,status:'done',completedAt:5000},
+ ];
+ const settled=await ui('q-mixed','query');
+ assert.equal(settled.ok,true);
+ assert.equal(cfg.batch.items[0].status,'graded');
+ assert.equal(cfg.batch.items[1].status,'graded');
+ assert.equal(cfg.batch.items[2].status,'blocked');
+ assert.match(cfg.batch.items[2].error,/不匹配/);
+});
+
 test('totalTokens aggregates truthfully and exports strip secrets, paths and raw provider IDs',()=>{
  const q1={questionId:'q1',title:'Q1',revision:'v1',releaseHash:'r1',distributionHash:'d1'};
  const q2={questionId:'q2',title:'Q2',revision:'v1',releaseHash:'r2',distributionHash:'d2'};
@@ -383,12 +524,19 @@ test('metric calibration allows frontier headroom above human reference while en
  const tied=await runCase('h-tie',{ok:true,heap_kb:31.6,speedup:31.6},{ok:true,heap_kb:31.6,speedup:31.6});
  assert.equal(tied.ok,false);
 });
-test('every official bank is pinned and its questions are unique across banks',async()=>{
+test('default and official banks are pinned and every question key is unique across banks',async()=>{
  const fsSync=require('node:fs'),p=require('node:path');
  const official=JSON.parse(fsSync.readFileSync(p.join(__dirname,'../bank/official.json'),'utf8'));
  const defaults=JSON.parse(fsSync.readFileSync(p.join(__dirname,'../bank/catalog.json'),'utf8'));
- assert.ok(Array.isArray(official)&&official.length>0);
- const ids=new Set(),keys=new Set(defaults.map(q=>q.key));
+ assert.match(PINNED_INDICES[DEFAULT_INDEX_URL]||'',/^[a-f0-9]{64}$/,DEFAULT_INDEX_URL+' must be pinned');
+ assert.ok(Array.isArray(defaults)&&defaults.length===10);
+ assert.ok(Array.isArray(official));
+ const ids=new Set(),keys=new Set();
+ for(const q of defaults){
+  assert.match(q.key,/^[a-z0-9][\w.-]*@[\w.-]+$/);assert.equal(q.key.split('@')[1],q.revision);
+  assert.equal(keys.has(q.key),false,q.key+' appears more than once in catalog');keys.add(q.key);
+  assert.equal(typeof q.title,'string');
+ }
  for(const b of official){
   assert.match(b.id,/^[\w.-]{1,64}$/);assert.equal(ids.has(b.id),false);ids.add(b.id);
   assert.equal(typeof b.name,'string');assert.equal(typeof b.description,'string');assert.equal(typeof b.note,'string');
