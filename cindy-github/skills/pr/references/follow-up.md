@@ -14,16 +14,18 @@ Each real scheduled check saves its decision, reason, detail and list as `lastRe
 
 Before any GitHub call the check asks whether a look is due, from what its last look saw (`lib/follow-pacing.mjs`). A firing that is not due ends with `not-due`: no API call, no state change.
 
-| Stage | Looks |
-|---|---|
-| Fast: an unacknowledged update (outside retry backoff), a due model wait or defer or no-checks deadline, an open settle window | every firing |
-| Retry backoff: an unacknowledged update waiting for its next 30-minute retry window | skipped with zero API calls until `retryBackoffUntil` (a host status trigger still inspects immediately) |
-| Explicit active wait (`checks`, `retry`, or an unsettled `baseline` wait with running checks or named threads) | every 5 minutes to detect new work; this does not call the model |
-| Active: checks running, a failure, a conflict or merge-queue problem, a new commit or an agent round in the last hour | every firing of the 5-minute schedule |
-| Idle | about every 10 minutes |
-| Backoff: a settled `baseline` wait (all failed checks finished, no named threads or unhandled failures/conflicts) | about every 15 minutes (deadline wakes immediately via Fast; host triggers still inspect immediately) |
-| Waiting: only a human approval or the merge is left (`READY`, `BLOCKED_HUMAN`, or an explicit `human` wait after recent activity cools down) | about every 30 minutes |
-| Quiet: a draft, or nothing changed for 6 hours | about every hour |
+| Stage | Looks (no webhook / degraded) | Looks (healthy GitHub App webhook) |
+|---|---|---|
+| Fast: an unacknowledged update (outside retry backoff), a due model wait or defer or no-checks deadline, an open settle window | every firing | exact `CINDY_NEXT_CHECK_AT` one-shot alarm (webhook still wakes immediately) |
+| Retry backoff: an unacknowledged update waiting for its next 30-minute retry window | skipped until `retryBackoffUntil` | skipped until `retryBackoffUntil` (`CINDY_NEXT_CHECK_AT`) |
+| Explicit active wait (`checks`, targeted `retry`, or an unsettled `baseline` wait with running checks or named threads) | every 5 minutes to detect new work | about every 60 minutes (or earlier `waitDueAt` via `CINDY_NEXT_CHECK_AT`; webhook wakes immediately) |
+| Active: checks running, a failure, a conflict or merge-queue problem, a new commit or an agent round in the last hour | every firing of the 5-minute schedule | about every 60 minutes (plus exact short alarms for settle / auto-merge grace / no-checks) |
+| Idle | about every 10 minutes | about every 2 hours |
+| Backoff: a settled `baseline` wait or non-targeted `retry` wait (no pending checks or named threads) | about every 15 minutes (deadline wakes immediately via Fast) | about every 2 hours (or earlier `waitDueAt` via `CINDY_NEXT_CHECK_AT`) |
+| Waiting: only a human approval or the merge is left (`READY`, `BLOCKED_HUMAN`, or an explicit `human` wait after recent activity cools down) | about every 30 minutes | about every 4 hours |
+| Quiet: a draft, or nothing changed for 6 hours | about every hour | about every 4 hours |
+
+On every skip (`exit 2`), the gate emits a standalone `CINDY_NEXT_CHECK_AT=<epochMs>` line (before `CINDY_PRECHECK_OK`) pointing to the earliest bounded local timer (30s auto-merge check grace, 4m quiet-bot auto-merge settle, 20m push settle cap, 15m no-checks deadline, explicit wait/defer/backoff) or the stage's fallback interval. Supported Cindy hosts advance `nextFireAt` directly to that timestamp instead of spawning Node every 5 minutes, while live webhook events wake immediately and automatically fall back to 5-minute pacing if webhook delivery degrades. Opportunistic cache GC runs at most once every 6 hours and prunes terminal (`merged`/`closed`) PR state and companion trace files older than 30 days.
 
 **Cindy fires it early.** When the title-bar PR status (refreshed about every 90 seconds while someone looks at Cindy) shows a change for this PR, Cindy runs the schedule at once and tells the check through the hook's stdin (`trigger: { kind: 'watch', … }`). Such a run skips pacing; explicit status changes also skip the probe and read the PR in full, while reconcile sweeps (`reason: 'reconcile'`, emitted after webhook overflow or reconnect) still run the lightweight probe first and skip the full snapshot when nothing changed. For ordinary checks, `--triggered` simulates a change and `--no-pacing` disables stage pacing.
 
@@ -33,7 +35,7 @@ After repeated DNS or connection timeouts, scheduled checks wait 30 minutes. A s
 
 After a new commit (one first seen while following, or the commit of a PR opened less than 20 minutes before following started; not an older commit already there), news that only bots and checks produced is held (`settling`) until every expected bot has answered on that commit, or 20 minutes after the commit was first seen:
 
-- **Expected bots:** bots that reviewed or reacted on this PR, bots that reviewed or reacted on other PRs of this repository in the last 14 days (`<owner>__<repo>.repo.json` in the state directory), plus bots currently requested as reviewers (`reviewRequests`, such as Copilot), bots with a `PENDING` review on the current commit, and bots with dedicated non-Actions review checks running or successfully completed on the current commit (such as Cursor Bugbot, Greptile, or CodeRabbit). Plain deploy/status bots are not waited for; neither is the agent's own account.
+- **Expected bots:** bots that reviewed or reacted on this PR, bots that reviewed or reacted on other PRs of this repository in the last 14 days (`<owner>__<repo>.repo.json` in the state directory), plus bots currently requested as reviewers (`reviewRequests`, such as Copilot), bots with a `PENDING` review on the current commit, and bots with dedicated rapid review checks running or successfully completed on the current commit (such as Cursor Bugbot, Greptile, or CodeRabbit). Slow SAST/compliance checks (CodeQL / `github-advanced-security`, `github-code-quality`, `dco`, `dependabot`, `renovate`) and plain deploy/status bots are excluded and never hold the 20-minute settle window; neither is the agent's own account.
 - **Answered:** a submitted review on the new commit, a 👍 from that bot since the commit was first seen (5 minutes of slack), a completed reviewer App check run on the new commit, or Codex's machine-structured `codex-review-state:v1` completion payload matching the exact new commit SHA. A review naming an older commit never counts. When a bot answers solely via a just-completed check run (no submitted review or 👍 yet), irreversible auto-merge holds briefly (`CHECK_COMPLETION_GRACE_MS`, 30 seconds) so inline review comments have time to land. This grace also applies when the first read already shows a completed check or the gate did not observe the head change.
 - **Not held:** comments or reviews from people (an approval without a comment asks nothing of the agent and is held with the batch), new conflicts, changes to named wait conditions, merge-queue problems, draft changes, merged or closed, and an update already released but not acknowledged.
 - **Checks are not waited for.** A failure that arrives while the agent works is folded in before its push.
@@ -69,7 +71,7 @@ The check keeps a `watch`: what the agent has already been told about. On the fi
 - **No checks:** 15 minutes after a new commit, no check has reported, although this PR ran checks before.
 - **Draft:** the PR became a draft (`draft-entered`) or left draft (`draft-exited`).
 - **Merge queue:** the merge queue removed the PR, its group's checks failed, or the group cannot merge. Waiting in the queue does not wake.
-- **Merged or closed:** wakes immediately for up to 3 cleanup rounds (`maxPassAttempts`, ignoring host-deferred empty passes) so the agent can delete an unmodified schedule or pause a reused/user-edited schedule. If the schedule is still running after those passes (for example a custom hook that could not be stopped automatically), the gate waits 30 minutes and sends **one** final reminder, then stops waking the model. A merged PR stays silent with zero scheduled API calls. A closed, unmerged PR gets one full status read per day so a missed host event cannot hide a later reopen; it stays silent if still closed. The reminder count and silent state survive `--ack` and clear automatically if a closed PR reopens or a new follow-up starts.
+- **Merged or closed:** wakes immediately for up to 3 cleanup rounds (`maxPassAttempts`, ignoring host-deferred empty passes) so the agent or card refresh can delete the verified follow-up schedule. If the schedule is still running after those passes (for example a custom hook that could not be stopped automatically), the gate waits 30 minutes and sends **one** final reminder, then stops waking the model. A merged PR stays silent with zero scheduled API calls. A closed, unmerged PR gets one full status read per day so a missed host event cannot hide a later reopen; it stays silent if still closed. The reminder count and silent state survive `--ack` and clear automatically if a closed PR reopens or a new follow-up starts.
 - **When mergeable (`merge` / `notify` / `silent`; default `notify`):** controlled in PR card settings or plugin settings across three cascading tiers (`PR > Repo > Global`, stored in `.auto-merge-policy.json`):
   - **`merge` (explicitly authorized auto-merge):** only when the user explicitly selected `Merge` (bound to the verified GitHub account and never enabled by agent prompts), and the full snapshot confirms `verdict === 'READY'`, auto-merge bot settling (`settle.autoMergeOpen`) has finished, all checks pass with zero pending/failed/action-required runs, both active and outdated unresolved review threads are zero, required-check rules are readable, and live GraphQL/ruleset re-verification confirms `MERGEABLE` + `CLEAN` + unchanged 40-char head SHA, the pre-run check either merges the PR remotely (`sha` matching) or enqueues it into the target branch's GitHub Merge Queue (`enqueuePullRequest` with `expectedHeadOid`, 0 tokens, no local worktree touch). A pending marker is persisted before the write; an explicit rejection, enqueued entry, or unknown outcome is recorded for that SHA and never auto-retried. When the PR is enqueued (`auto-enqueued`), the gate advances silently and keeps watching until the queue merges or evicts it; when live branch rules or permissions persistently disallow auto-merge (`auto-merge-ineligible`), the gate wakes once per head/reason so the user is notified instead of silently skipping forever. Once merged, the round flows into the normal `merged` terminal cleanup path.
   - **`notify` (default):** wakes the agent normally when checks pass or the PR becomes ready so the user can be notified.
@@ -121,7 +123,7 @@ checks, merge permissions, thread resolution or the PR's verdict.
 
 | Kind | When to use | Next review |
 |---|---|---|
-| `human` | All remaining failures/threads have been investigated and need a human action | Only approval or the merge left: `null`, relevant events only. A failing check or open thread set aside: at most one day (`null` means one day) |
+| `human` | All remaining failures/threads/conflicts have been investigated and genuinely need a human action (decision, approval, push authorization, or a dirty/unpushed local worktree holding the PR branch) | Only approval or the merge left: `null`, relevant events only. A failing check, open thread, `merge_conflict`, or `branch_behind_base` set aside: at most one day (`null` means one day) |
 | `baseline` | A named failed check is not caused by this PR and needs a fix on the base: it also fails there, or it is shared CI tooling, dependency install or infrastructure (even when base CI passes intermittently) | `null`: the program's backoff (below). A base commit brings the review forward to within an hour |
 | `checks` | Named CI checks are running; there is no work to do before a result | Choose a time, often 10–20 minutes; successful results are batched until all named checks finish |
 | `retry` | An external temporary dependency needs another attempt | `null`: the program's backoff (below) |
@@ -135,10 +137,17 @@ failing checks or threads starts again at 15 minutes. `afterMinutes` may only br
 the step. Use `human` only when a person must act on this PR itself (a decision, approval or
 permission); a CI failure caused by shared tooling is `baseline`, not `human`.
 
+For a local worktree handoff, set `"worktree": true` on the `human` plan and choose a finite
+`afterMinutes` (default to 60 for the first recheck, then 1440 if the same blocker persists).
+This deadline remains active even if the PR becomes ready under the silent preference, and an
+authorized auto-merge defers while the worktree wait remains on that head. Cleaning up a local
+checkout does not generate a GitHub event. Notify on entry even when the wait has no
+GitHub-side targets and the receipt has no `notice`. Leave approval-only and merge-only waits unmarked.
+
 Durations are 5–1440 minutes. `null` means relevant events only for `human` and the program's
-backoff for `baseline`/`retry`; `checks` needs a number. Setting a failure or thread aside for a
+backoff for `baseline`/`retry`; `checks` needs a number. Setting a failure, thread, merge conflict, or behind-base requirement aside for a
 human is a verdict that can go stale, so it is reviewed daily: confirm the reason still holds (the
-base may have fixed or dismissed it), then wait again or resume. Repeated baseline failures get longer
+base may have fixed or dismissed it, or the other worktree may now be clean and synced), then wait again or resume. Repeated baseline failures get longer
 waits through the backoff, not a five-minute timer or repeated reruns. New work is never delayed
 until that timer. After a push use `--resume` and the existing bot settle window; do not extend
 bot batching with successive model waits. A baseline fix must be merged and pushed, not just rerun
@@ -173,7 +182,12 @@ Safety and resumption:
 - Base movement alone cannot wake when all remaining failures are the exact handled attempts. This
   applies to ordinary polls and host-triggered polls. A baseline wait brings its deadline forward to
   at most one hour after the first such commit; `retry` and `human` waits keep theirs. A human wait
-  gets its daily review only when it sets a failure or thread aside.
+  gets its daily review when it sets a failure, thread, `merge_conflict`, or `branch_behind_base`
+  aside, and wakes immediately if that conflict or behind-base blocker clears (ignoring transient
+  `mergeability_pending` recomputations) or if a new conflict appears.
+- `retry` is strictly for external temporary dependencies (not human decisions, push authorization, or
+  worktree handoffs); after prolonged backoff (`step >= 3`), the gate reminds the agent to switch to
+  `human` and notify the user if a person is actually what is blocking.
 - Expiry uses the same pending/ack/retry mechanism as other events. If the model fails to start or
   crashes, the deadline is retried with backoff, not silently consumed. Replace the wait with
   `--wait`, or clear it with `--resume` after handling the work. Plain `--ack` and legacy `--defer`

@@ -9,7 +9,7 @@ const runtimeInventory = require('../vendor/runtime-integrity.json');
 
 const runtimeDirectory = `runtime-${version}`;
 const runtimeArchive = path.join(__dirname, '../vendor/open-artifact-runtime/runtime.tgz');
-const pinnedIntegrity = 'jWfxBehY8BGLtT2dzPDqw8hnsa/qW5X5liU7jJoX/z2UQ7Oo2j4srx4DhNRAu0eKrlsCreQ34MpEZvYsRMzREw==';
+const pinnedIntegrity = 'xaPpXYACHaHCf6nJO5v15Hqx5qJLzityxT1tN2fCIL9rtOFCEmwECQ3MLBv9eUnDbAlAETY9OZ5sg3yMW6fsVg==';
 const allowedTools = new Set(['Artifact', 'ArtifactData', 'ArtifactComments']);
 const sessions = new Map();
 const hostRequests = new Map();
@@ -127,7 +127,7 @@ async function connect(scope) {
       caps: { tools: 'native', wake: { resume: true } },
       embed: { origins: [], mode: 'view', remote: 'deny' },
       daemon: {
-        bin: path.join(dir, 'scripts', 'open-artifact.mjs'),
+        bin: path.join(dir, 'scripts', 'open-artifacts.mjs'),
         spawn: async () => {
           await verifyRuntime(dir, runtimeInventory);
           return globalThis.__CINDY_NODE__.spawnEntry('node/daemon.cjs', [home]);
@@ -155,8 +155,11 @@ async function* artifactPages(call) {
 }
 
 async function workspaceArtifact(call, url, caller) {
+  const { artifactIdOf } = await adapter;
+  const id = artifactIdOf(url);
+  if (!id) throw new Error('Invalid artifact link');
   for await (const items of artifactPages(call)) {
-    const artifact = items.find(item => item.url === url);
+    const artifact = items.find(item => artifactIdOf(item.url) === id);
     if (artifact) return { ...artifact, root: await resolveWorkspacePath(caller.workspace, artifact.root) };
   }
   throw new Error('Artifact is unavailable in the task workspace');
@@ -271,6 +274,12 @@ async function run({ method, params, id }) {
       }
     } else {
       args = params.args;
+    }
+    // Keep new upstream web import and library placement outside the workspace tools.
+    if (params.tool === 'Artifact' && (args?.action === 'import' || args?.location === 'home' ||
+        Object.hasOwn(args ?? {}, 'library_folder'))) {
+      fail(-32602, 'This Open Artifact option is unavailable in Cindy workspace tools.');
+      return;
     }
     try {
       args = await workspaceArguments(params.tool, args, caller.workspace);

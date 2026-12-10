@@ -1,0 +1,124 @@
+const {test}=require('node:test'),assert=require('node:assert/strict'),http=require('node:http'),fs=require('node:fs/promises'),path=require('node:path');
+const ROOT=path.resolve(__dirname,'..'),runtime=process.env.EVAL_BROWSER_RUNTIME;
+if(!runtime)throw Error('Set EVAL_BROWSER_RUNTIME');
+const {chromium}=require(path.join(runtime,'node_modules/playwright-core'));
+test('real view: banks, model matrix, author calibration, history export, mobile themes',async()=>{
+ const assets=new Map(await Promise.all([
+  ['/','main-view.html','text/html'],
+  ['/view.css','view.css','text/css'],
+  ['/i18n.js','i18n.js','text/javascript'],
+  ['/standings.js','standings.js','text/javascript'],
+  ['/view.js','view.js','text/javascript'],
+ ].map(async([url,file,type])=>[url,{type,body:await fs.readFile(path.join(ROOT,file))}])));
+ const server=http.createServer((req,res)=>{
+  const asset=req.method==='GET'?assets.get(req.url):null;
+  if(!asset){res.writeHead(404);res.end();return;}
+  res.writeHead(200,{'Content-Type':asset.type});res.end(asset.body);
+ });
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const origin='http://127.0.0.1:'+server.address().port;
+ const browser=await chromium.launch({executablePath:path.join(runtime,'chromium_headless_shell-1228/chrome-headless-shell-mac-arm64/chrome-headless-shell'),headless:true});
+ try{
+ assert.equal((await fetch(origin+'/README.md')).status,404);
+ assert.equal((await fetch(origin+'/',{method:'POST'})).status,404);
+ for(const picker of ['page','host']){
+  const emptyPage=await browser.newPage();
+  await emptyPage.addInitScript({path:path.join(ROOT,'dev/preview-fixture.js')});
+  await emptyPage.goto(origin);
+  await emptyPage.waitForFunction(()=>modelsLoaded&&!refreshing);
+  await emptyPage.evaluate(async()=>{__previewState.models=[];await refresh();});
+  const add=emptyPage.locator('[data-add-model]:visible');
+  assert.equal(await add.count(),0,'empty catalog without a picker');
+  await emptyPage.evaluate(async picker=>{
+   const model={model:'first-acp',label:'First ACP',harness:'acp',provider:'acp-plugin:fixture',efforts:['high'],defaultEffort:'high',custom:true};
+   const route={agentKind:model.harness,providerId:model.provider,model:model.model,effort:'high'};
+   window.__cancelPick=true;
+   const post=channel.postMessage.bind(channel);
+   channel.postMessage=message=>{
+    if(message.action!=='add_picked_model')return post(message);
+    const valid=picker==='host'?message.args.route===undefined:message.args.route?.model===model.model;
+    const result=window.__cancelPick?{cancelled:true}:{model,effort:'high',fast:false};
+    if(valid&&!result.cancelled)__previewState.models=[model];
+    channel.onmessage({data:{type:'response',id:message.id,ok:valid,result,message:'Unexpected picker route'}});
+   };
+   if(picker==='page')window.cindyUI={pickModel:async()=>window.__cancelPick?{ok:false,errorCode:'CANCELLED'}:{ok:true,route}};
+   else __previewState.canPickModel=true;
+   await refresh();
+  },picker);
+  assert.equal(await add.count(),1,picker+' picker with no catalog entries');
+  await add.click();
+  await emptyPage.waitForFunction(()=>!document.querySelector('[data-add-model][aria-busy=true]'));
+  assert.equal(await emptyPage.locator('.pick').count(),0,picker+' cancellation');
+  assert.equal(await add.count(),1);
+  await emptyPage.evaluate(()=>{window.__cancelPick=false;});
+  await add.click();
+  await emptyPage.locator('.pick').getByText('First ACP',{exact:true}).waitFor();
+  await emptyPage.close();
+ }
+ const page=await browser.newPage({viewport:{width:1100,height:980}}),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.addInitScript({path:path.join(ROOT,'dev/preview-fixture.js')});await page.goto(origin);await page.waitForFunction(()=>modelsLoaded);assert.equal(await page.locator('#start').isDisabled(),true);assert.equal(await page.locator('#pick-root').isVisible(),false);
+ await page.waitForFunction(()=>!refreshing);await page.evaluate(async()=>{__previewState.author={status:'failed',error:'invalid draft'};await refresh();});assert.match(await page.locator('#status').textContent(),/出题未完成.*invalid draft/);await page.evaluate(()=>{__previewState.author=null;});
+ await page.evaluate(()=>{state.job={status:'running',phase:'permission',finished:0,total:7,message:'需要授权',items:[{question:'audio@v2',model:'Luna',effort:'high',status:'pending'}]};renderJob();});
+ assert.match(await page.locator('#job-state').textContent(),/等待授权/);assert.equal(await page.locator('#allow-write').isVisible(),true);
+ for(const cost of [null,0,1.25]){
+  await page.evaluate(cost=>{window.__zhTranslate??=window.evalTranslate;window.evalTranslate=(t,p)=>translate('en',t,p);state.job.capacity={hardLimit:4};state.job.coordinatorUsage={costUSD:cost,approximate:cost!==0};renderJob();},cost);
+  const usage=await page.locator('#job-usage').textContent();assert.match(usage,/Concurrency limit 4.*Coordinator cost USD/);assert.doesNotMatch(usage,/[\u3400-\u9fff]/);
+  assert.match(usage,cost===null?/Unknown/:cost===0?/\$0/:/Approx\. \$1\.25/);
+ }
+ await page.evaluate(()=>{window.evalTranslate=window.__zhTranslate;renderJob();});
+ await page.evaluate(()=>{state.job.phase='grading';renderJob();});assert.match(await page.locator('#job-state').textContent(),/独立评分/);assert.equal(await page.locator('#allow-write').isVisible(),false);
+ for(const phase of ['recovering','preparing','coordinating','answering','queued','grading','reconciling','permission','awaiting_confirmation']){await page.evaluate(phase=>{state.job.status='running';state.job.phase=phase;renderJob();},phase);assert.equal(await page.locator('#job').isVisible(),false,phase);}
+ await page.evaluate(()=>{state.job.phase='blocked';renderJob();});assert.equal(await page.locator('#job').isVisible(),true);assert.equal(await page.locator('#job').textContent(),'恢复评测');
+ for(const status of ['stopping','completed','cancelled']){await page.evaluate(status=>{state.job.status=status;renderJob();},status);assert.equal(await page.locator('#job').isVisible(),false,status);}
+ await page.evaluate(()=>{state.job=null;renderJob();});
+ // Only chosen configurations are listed; the empty state offers one clear way to add a model.
+ assert.equal(await page.locator('.pick').count(),0);assert.equal(await page.locator('.pick-empty').isVisible(),true);assert.equal(await page.locator('#add-model').isVisible(),false);assert.equal(await page.locator('#model-browser').isVisible(),false);assert.equal(await page.locator('#permission-section').isVisible(),false);
+ // Without Cindy's picker the connected catalog opens inline as the fallback.
+ await page.locator('[data-add-model]:visible').first().click();assert.equal(await page.locator('#model-browser').evaluate(d=>!d.hidden&&d.open),true);assert.equal(await page.locator('[data-add]').count(),4);
+ await page.locator('#show-hidden').check();assert.equal(await page.locator('[data-add]').count(),5);await page.locator('#model-search').fill('astra');assert.equal(await page.locator('[data-add]').count(),1);await page.locator('#model-search').fill('');
+ for(let i=0;i<5;i++)await page.locator('[data-add]').nth(i).click();assert.equal(await page.locator('.pick').count(),5);assert.match(await page.locator('#summary').textContent(),/35 次/);assert.match(await page.locator('#models-meta').textContent(),/5 个模型/);
+ assert.equal(await page.locator('#add-model').isVisible(),true);assert.equal(await page.locator('.pick').first().locator('.badge').textContent(),'主任务');assert.equal(await page.locator('.badge').count(),1);
+ // Selected strength reads as selected: pressed and unpressed toggles must not look alike.
+ const looks=await page.evaluate(()=>[...document.querySelectorAll('.pick:first-child [data-act=effort]')].map(b=>[b.getAttribute('aria-pressed'),getComputedStyle(b).backgroundColor]));assert.ok(looks.some(x=>x[0]==='true')&&looks.some(x=>x[0]==='false'));assert.notEqual(looks.find(x=>x[0]==='true')[1],looks.find(x=>x[0]==='false')[1]);
+ assert.equal(await page.locator('[data-fast]').count(),1);await page.locator('[data-fast]').click();assert.equal(await page.locator('[data-fast]').getAttribute('aria-pressed'),'true');
+ await page.reload();await page.waitForFunction(()=>modelsLoaded);assert.equal(await page.locator('.pick').count(),5);assert.equal(await page.locator('[data-fast]').getAttribute('aria-pressed'),'true');assert.equal(await page.locator('#model-browser').isVisible(),false);
+ assert.equal(await page.locator('#bulk-row').isVisible(),true);await page.locator('[data-bulk="all"]').click();assert.match(await page.locator('#summary').textContent(),/126 次/);assert.equal(await page.locator('[data-bulk="all"]').getAttribute('aria-pressed'),'true');
+ await page.locator('[data-bulk="high"]').click();assert.match(await page.locator('#models-notice-text').textContent(),/MiMo/);
+ // Clearing and removing are undoable from the inline notice.
+ await page.locator('#clear-models').click();assert.equal(await page.locator('.pick').count(),0);assert.match(await page.locator('#models-notice-text').textContent(),/已清空 5 个模型/);await page.locator('#models-notice-action').click();assert.equal(await page.locator('.pick').count(),5);assert.match(await page.locator('#models-notice-text').textContent(),/已恢复/);
+ await page.locator('[data-remove="1"]').click();assert.equal(await page.locator('.pick').count(),4);assert.match(await page.locator('#models-notice-text').textContent(),/已移除 GPT-6 Astra/);await page.locator('#models-notice-action').click();assert.equal(await page.locator('.pick').count(),5);assert.match(await page.locator('.pick').nth(1).textContent(),/GPT-6 Astra/);
+ await page.locator('#clear-models').click();assert.equal(await page.locator('.pick').count(),0);assert.equal(await page.locator('#start').isDisabled(),true);
+ // Cindy's own picker: the chosen route maps back to the connected catalog with its effort.
+ await page.evaluate(()=>{window.cindyUI={pickModel:async()=>({ok:true,route:{agentKind:'codex',providerId:'example-openai',model:'gpt-6-astra',effort:'xhigh',fastMode:true}})};});await page.locator('[data-add-model]:visible').first().click();await page.waitForFunction(()=>document.querySelectorAll('.pick').length===1);
+ assert.equal(await page.locator('[data-effort="0"][data-value="xhigh"]').getAttribute('aria-pressed'),'true');assert.equal(await page.locator('[data-fast="0"]').getAttribute('aria-pressed'),'true');assert.match(await page.locator('#models-notice-text').textContent(),/已加入 GPT-6 Astra/);
+ // Smart routes (several sources behind one entry) are accepted and pinned to the source they resolved to.
+ await page.evaluate(()=>{window.cindyUI={pickModel:async()=>({ok:true,route:{agentKind:'codex',providerId:'example-team',model:'gpt-6-luna',effort:'high',modelGroup:'route:gpt-6-luna'}})};});await page.locator('#add-model').click();await page.waitForFunction(()=>document.querySelectorAll('.pick').length===2);
+ assert.match(await page.locator('#models-notice-text').textContent(),/已加入 GPT-6 Luna · 示例团队账号/);assert.equal(await page.locator('[data-effort="1"][data-value="high"]').getAttribute('aria-pressed'),'true');
+ // Remote routes are refused inline without touching the list.
+ await page.evaluate(()=>{window.cindyUI={pickModel:async()=>({ok:true,route:{agentKind:'pi',providerId:'example-xai',model:'grok-4.7',effort:'high',agentDeviceId:'other-mac'}})};});await page.locator('#add-model').click();await page.waitForFunction(()=>document.querySelector('#models-notice-text').textContent.includes('本机'));assert.equal(await page.locator('#models-notice').evaluate(n=>n.classList.contains('is-error')),true);assert.equal(await page.locator('.pick').count(),2);
+ // The same model from another connected source is one select away, and any pick can become the coordinator.
+ await page.locator('.pick').nth(1).locator('select[data-act=source]').selectOption({label:'示例 OpenAI 账号 · Codex'});assert.match(await page.locator('#models-notice-text').textContent(),/GPT-6 Luna 改用 示例 OpenAI 账号/);assert.equal(await page.locator('[data-effort="1"][data-value="high"]').getAttribute('aria-pressed'),'true');
+ await page.locator('.pick').nth(1).locator('[data-act=primary]').click();assert.match(await page.locator('.pick').first().textContent(),/GPT-6 Luna.*主任务/);assert.match(await page.locator('#models-notice-text').textContent(),/主任务改用 GPT-6 Luna/);
+ await page.evaluate(()=>{delete window.cindyUI;});await page.locator('#clear-models').click();assert.equal(await page.locator('.pick').count(),0);
+ // Permission choice appears only when Cindy can pin team Workers; it is sent with the batch.
+ await page.evaluate(async()=>{__previewState.permissionModes=['auto','bypassPermissions'];await refresh();});assert.equal(await page.locator('#permission-section').isVisible(),true);await page.locator('[data-permission="bypassPermissions"]').click();assert.match(await page.locator('#summary').textContent(),/完全权限/);
+ await page.locator('[data-add-model]:visible').first().click();await page.locator('[data-add]').first().click();await page.locator('[data-effort="0"][data-value="high"]').click();await page.locator('#model-browser summary').click();
+ await page.screenshot({path:path.join(ROOT,'../eval-lab-verification/picker-desktop.png'),fullPage:true}).catch(async()=>{await fs.mkdir(path.join(ROOT,'../eval-lab-verification'),{recursive:true});await page.screenshot({path:path.join(ROOT,'../eval-lab-verification/picker-desktop.png'),fullPage:true});});
+ await page.evaluate(()=>window.__startError='题库暂时无法获取：HTTP 404');await page.locator('#start').click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('HTTP 404'));assert.equal(await page.locator('#start').isDisabled(),false);assert.ok(await page.locator('#status').isVisible());await page.evaluate(()=>{delete window.__startError;window.__holdStart=true;});await page.locator('#start').click();
+ assert.equal(await page.locator('#cancel-preparation').isVisible(),true);assert.equal(await page.locator('#cancel-preparation').isEnabled(),true);assert.equal(await page.locator('#setup').isVisible(),false);
+ await page.locator('#cancel-preparation').click();await page.waitForFunction(()=>state.job?.status==='cancelled');await page.evaluate(()=>{delete window.__holdStart;window.__releaseStart();});await page.waitForFunction(()=>!busy&&!refreshing);assert.equal(await page.locator('#new-run').isVisible(),true);await page.locator('#new-run').click();assert.equal(await page.locator('#setup').isVisible(),true);
+ await page.locator('#start').click();await page.waitForFunction(()=>document.querySelector('#job-state').textContent.includes('评测进行中'));const start=await page.evaluate(()=>__previewCalls.find(x=>x.action==='start'));assert.equal(start.args.questions.length,7);assert.deepEqual(start.args.configurations.map(x=>x.effort),['medium','high']);assert.equal(start.args.permissionMode,'bypassPermissions');assert.equal(start.args.configurations[0].provider,'example-openai');
+ assert.equal(await page.locator('#setup').isVisible(),false);assert.equal(await page.locator('#bank').isDisabled(),true);assert.equal(await page.locator('#advanced').isVisible(),false);assert.equal(await page.locator('#job').isVisible(),false);assert.equal(await page.getByRole('button',{name:'刷新进度',exact:true}).count(),0);assert.match(await page.locator('#current-question').textContent(),/音频重采样/);assert.match(await page.locator('#current-model').textContent(),/GPT-6 Luna/);
+ await page.waitForFunction(()=>!busy&&!refreshing);await page.evaluate(()=>{state.job.items[1].status='running';state.job.items[1].waitReason='执行测试';renderJob();});assert.equal(await page.locator('#active-tests article').count(),2);assert.equal(await page.locator('#current-test').isVisible(),false);await page.evaluate(()=>{state.job.items[1].status='pending';renderJob();});
+ const progressOut=path.join(ROOT,'../eval-lab-verification');await fs.mkdir(progressOut,{recursive:true});await page.screenshot({path:progressOut+'/progress-desktop.png',fullPage:true});await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.screenshot({path:progressOut+'/progress-mobile-light.png',fullPage:true});const dark=await page.addStyleTag({content:':root{color-scheme:dark;--panel-bg:#1f1f1e;--surface:#1f1f1e;--surface-card:#2c2c2a;--text-primary:#eee;--text-secondary:#aaa;--border-default:#444;--surface-hover:#383836}'});await page.screenshot({path:progressOut+'/progress-mobile-dark.png',fullPage:true});await dark.evaluate(e=>e.remove());await page.setViewportSize({width:1100,height:980});
+ await page.evaluate(()=>{window.__statusError='offline';window.dispatchEvent(new Event('online'));});await page.waitForFunction(()=>document.querySelector('#sync-state').textContent.includes('自动重连'));assert.equal(await page.locator('#setup').isVisible(),false);assert.match(await page.locator('#current-question').textContent(),/音频重采样/);await page.evaluate(()=>{delete window.__statusError;window.dispatchEvent(new Event('online'));});await page.waitForFunction(()=>document.querySelector('#sync-state').textContent==='进度自动更新');
+ await page.evaluate(()=>{const j=__previewState.job;j.finished=j.total;j.status='completed';j.phase='completed';j.items.forEach(i=>i.status='graded');});
+ // No refresh click: the automatic status loop must reveal completion.
+ await page.waitForFunction(()=>document.querySelector('#job-state').textContent.includes('评测已结束'),{},{timeout:9000});assert.equal(await page.locator('#current-test').isVisible(),false);assert.equal(await page.locator('#new-run').isVisible(),true);assert.equal(await page.locator('#setup').isVisible(),false);await page.locator('#new-run').click();assert.equal(await page.locator('#setup').isVisible(),true);await page.evaluate(()=>refresh());assert.equal(await page.locator('#setup').isVisible(),true);
+
+ await page.locator('#bank').selectOption('create');await page.locator('#bank-name').fill('我的题库');await page.locator('#source').fill('选定的真实排查材料');await page.locator('#create-bank').click();await page.locator('#author-dialog').waitFor({state:'hidden'});await page.evaluate(()=>refresh());await page.locator('#freeze').click();await page.waitForFunction(()=>document.querySelector('#bank option:checked').textContent==='我的题库');assert.match(await page.locator('#summary').textContent(),/1 道题/);
+ await page.locator('#tab-history').click();await page.locator('#history-filter').selectOption('default');assert.match(await page.locator('#history').textContent(),/0.75/);assert.match(await page.locator('#history').textContent(),/1 \/ 7/);await page.locator('.standing>summary').click();await page.locator('.question-scores>summary').first().click();await page.locator('[data-detail]').click();assert.match(await page.locator('#detail-items').textContent(),/3\/4/);await page.locator('#detail-dialog [data-close]').click();assert.equal(await page.locator('[name=result]').count(),0);await page.locator('#export').click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('网页已导出'));assert.deepEqual(await page.evaluate(()=>__previewCalls.find(x=>x.action==='export').args.runIds),['example1']);assert.equal(await page.evaluate(()=>__previewCalls.find(x=>x.action==='export').args.standings.questions.length),7);await page.locator('[data-score-mode=average]').click();assert.equal(await page.locator('[data-score-mode=average]').getAttribute('aria-pressed'),'true');await page.evaluate(()=>refresh());assert.equal(await page.locator('.standing').getAttribute('open'),'');const shot=path.join(ROOT,'../eval-lab-verification');await page.screenshot({path:shot+'/standings-desktop.png',fullPage:true});await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.screenshot({path:shot+'/standings-mobile-light.png',fullPage:true});const shade=await page.addStyleTag({content:':root{color-scheme:dark;--panel-bg:#1f1f1e;--surface-card:#2c2c2a;--text-primary:#eee;--text-secondary:#aaa;--border-default:#444;--surface-hover:#383836}'});await page.screenshot({path:shot+'/standings-mobile-dark.png',fullPage:true});await shade.evaluate(e=>e.remove());await page.setViewportSize({width:1100,height:980});
+ await page.locator('#tab-run').click();await page.locator('#import').click();await page.waitForFunction(()=>[...document.querySelectorAll('#bank option')].some(x=>x.textContent==='示例导入题库'));
+ await page.locator('#advanced summary').click();await page.locator('#bank-url').fill('https://github.com/makecindy/eval-bank/releases/download/test/index.json');await page.locator('#online-check').click();await page.locator('[name=online-question]').check();await page.locator('#online-download').click();await page.locator('#confirm-download-run').click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('可离线运行'));await page.locator('#advanced summary').click();
+ const out=path.join(ROOT,'../eval-lab-verification');await fs.mkdir(out,{recursive:true});await page.screenshot({path:out+'/implemented-desktop.png',fullPage:true});await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.screenshot({path:out+'/implemented-mobile-light.png',fullPage:true});await page.addStyleTag({content:':root{color-scheme:dark;--panel-bg:#1f1f1e;--surface:#1f1f1e;--surface-card:#2c2c2a;--text-primary:#eee;--text-secondary:#aaa;--border-default:#444;--surface-hover:#383836}'});await page.screenshot({path:out+'/implemented-mobile-dark.png',fullPage:true});assert.deepEqual(errors,[]);
+ }finally{await browser.close();await new Promise(r=>server.close(r));}
+});

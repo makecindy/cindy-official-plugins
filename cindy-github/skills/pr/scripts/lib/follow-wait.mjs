@@ -23,6 +23,7 @@ export function waitFacts(snap) {
       && !snap.reviewThreads?.truncated,
     checks: (snap.checks ?? []).filter((c) => c.name).map((c) => ({
       name: c.name, workflowName: c.workflowName || '', outcome: checkOutcome(c),
+      ...(c.required === true ? { required: true } : c.required === false ? { required: false } : {}),
       ...(c.expected ? { expected: true } : {}),
       attempt: JSON.stringify([c.detailsUrl ?? '', c.startedAt ?? '', c.completedAt ?? '']),
     })),
@@ -61,10 +62,13 @@ export function baseMovedWait(wait, now) {
   const until = Math.min(wait.until, now + BASE_RECHECK_MS);
   return { ...wait, until, baseMovedAt: wait.baseMovedAt ?? now };
 }
-/** A verdict about a failure or an open thread goes stale; a plain pending approval does not. */
+/** A verdict about a failure, conflict, behind-base requirement, or open thread goes stale; a plain pending approval does not. */
 export const HUMAN_REVIEW_MS = 24 * 3_600_000;
+const HUMAN_SET_ASIDE_BLOCKERS = new Set(['merge_conflict', 'branch_behind_base']);
 export const setsAside = (wait) => wait.kind === 'human'
-  && (wait.checks.some((c) => c.outcome === 'failed') || wait.threads.some((t) => !t.resolved));
+  && (wait.checks.some((c) => c.outcome === 'failed')
+    || wait.threads.some((t) => !t.resolved)
+    || (wait.blockers ?? []).some((b) => HUMAN_SET_ASIDE_BLOCKERS.has(b)));
 
 /** When the model must look again; null = relevant events only (a plain approval or merge wait).
  * Waits recorded before the daily review stored `until: null` for set-aside failures too. */
@@ -121,6 +125,60 @@ export function isSettledBaselineWait(previous) {
 }
 
 /**
+ * A backed-off retry wait (`step >= 1`, i.e., 30m–12h exponential backoff) with no running/pending
+ * checks or merge-queue problems (for example, waiting hours on a local worktree lock or external
+ * dependency) slows scheduled polling to `backoff` and allows lightweight `--probe` checks between
+ * full rereads; webhook events and the explicit `wait.until` deadline still wake immediately.
+ */
+export function isPassiveRetryWait(previous) {
+  const wait = previous?.wait;
+  const watch = previous?.watch;
+  if (!wait || wait.kind !== 'retry' || !watch) return false;
+  if (!Number.isInteger(wait.step) || wait.step < 1) return false;
+  if (previous.inFlight || (watch.queueProblems ?? []).length > 0) return false;
+  if (watch.failureCompletionOwed || watch.inventoryRecoveryOwed) return false;
+  if ((wait.checks ?? []).some((c) => c.outcome === 'pending' || c.expected)) return false;
+  if ((wait.checks ?? []).length > 0) return waitCoversFailedChecks(wait, watch);
+  return (watch.failedChecks ?? []).length === 0;
+}
+
+/**
+ * Optional slow-check extension interval (60m -> 120m) when a timed `checks` wait expires
+ * while every awaited check is explicitly non-required (`required === false`) and still running,
+ * and all required checks have already passed with zero actionable failures/threads/conflicts.
+ */
+export const OPTIONAL_CHECKS_WAIT_EXTEND_STEPS_MS = [60 * 60_000, 120 * 60_000];
+
+export function isOptionalPendingChecksWait(wait, snap) {
+  if (!wait || wait.kind !== 'checks' || !Array.isArray(wait.checks) || wait.checks.length === 0) return false;
+  if (!snap || snap.merged || snap.closed || snap.isDraft) return false;
+  if (snap.gate?.truncated || snap.gate?.requiredChecksUnavailable) return false;
+  if (snap.checksSummary?.unavailable || snap.checksSummary?.truncated) return false;
+  if (snap.reviewThreads?.truncated) return false;
+  if ((Number(snap.checksSummary?.failed) || 0) > 0) return false;
+  if ((Number(snap.checksSummary?.actionRequired) || 0) > 0) return false;
+  const activeThreads = Number(snap.reviewThreads?.activeUnresolvedCount ?? snap.reviewThreads?.unresolvedCount) || 0;
+  if (activeThreads > 0) return false;
+  if (snap.mergeable === false || snap.mergeable === 'CONFLICTING' || snap.mergeStateStatus === 'DIRTY') return false;
+  const liveChecks = snap.checks ?? [];
+  if (liveChecks.some((c) => c.required === true && checkOutcome(c) !== 'passed')) return false;
+  return wait.checks.every((old) => {
+    const matches = liveChecks.filter((c) => checkKey({ name: c.name, workflowName: c.workflowName || '' }) === checkKey(old));
+    return matches.length > 0 && matches.every((c) => c.required === false && checkOutcome(c) === 'pending');
+  });
+}
+
+export function extendOptionalChecksWait(wait, now) {
+  const step = Math.min(Number(wait.optionalExtendStep) || 0, OPTIONAL_CHECKS_WAIT_EXTEND_STEPS_MS.length - 1);
+  const extendMs = OPTIONAL_CHECKS_WAIT_EXTEND_STEPS_MS[step];
+  return {
+    ...wait,
+    until: now + extendMs,
+    optionalExtendStep: Math.min(step + 1, OPTIONAL_CHECKS_WAIT_EXTEND_STEPS_MS.length - 1),
+  };
+}
+
+/**
  * Whether a base-branch commit alone would be absorbed as a no-op under the current wait.
  * A baseline wait still lets the first base commit through so `baseMovedAt` is recorded and the
  * review deadline is pulled within an hour; subsequent base commits on that wait are absorbed.
@@ -137,13 +195,13 @@ export function waitNotice(wait, now) {
   if (!wait || wait.toldAt !== now) return null;
   return wait.told === 1 ? 'entered' : 'reminder';
 }
-const HUMAN_BLOCKERS = new Set(['required_checks_unavailable','ci_failing', 'unresolved_review_threads', 'branch_protection_blocked', 'approval_required', 'check_action_required', 'changes_requested_waiting_re_review', 'merge_state_unstable']);
+const HUMAN_BLOCKERS = new Set(['required_checks_unavailable', 'ci_failing', 'unresolved_review_threads', 'merge_conflict', 'branch_behind_base', 'branch_protection_blocked', 'approval_required', 'check_action_required', 'changes_requested_waiting_re_review', 'merge_state_unstable']);
 
 /** Validate before ack or any state write. Missing/ambiguous targets fail rather than widening scope. */
 export function makeWait(input, facts, now, prior = null) {
-  const schemaHint = 'allowed keys: kind ("human"|"baseline"|"checks"|"retry"), headSha, reason, afterMinutes (5..1440 or null), checks ([{name, workflowName?}]), threads ([threadId])';
+  const schemaHint = 'allowed keys: kind ("human"|"baseline"|"checks"|"retry"), headSha, reason, afterMinutes (5..1440 or null), checks ([{name, workflowName?}]), threads ([threadId]), worktree (true for a timed human wait)';
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error(`--wait expects a JSON object (${schemaHint})`);
-  const fields = new Set(['kind', 'headSha', 'reason', 'afterMinutes', 'checks', 'threads']);
+  const fields = new Set(['kind', 'headSha', 'reason', 'afterMinutes', 'checks', 'threads', 'worktree']);
   for (const key of Object.keys(input)) if (!fields.has(key)) throw new Error(`unknown wait field: ${key} (${schemaHint})`);
   if (!KINDS.has(input.kind)) throw new Error(`wait kind must be human, baseline, checks or retry (${schemaHint})`);
   if (!facts?.complete || !facts.headSha) throw new Error('wait needs a complete gate observation; run the gate and read --last-result first');
@@ -153,6 +211,9 @@ export function makeWait(input, facts, now, prior = null) {
   if (!(minutes === null && (input.kind === 'human' || BACKOFF_KINDS.has(input.kind)))
     && !(typeof minutes === 'number' && Number.isFinite(minutes) && minutes >= 5 && minutes <= 1440)) {
     throw new Error('afterMinutes must be 5–1440; null means events only for a human wait and the program pace for baseline/retry');
+  }
+  if (input.worktree !== undefined && (input.worktree !== true || input.kind !== 'human' || minutes === null)) {
+    throw new Error('worktree: true requires a timed human wait');
   }
   if (!Array.isArray(input.checks) || !Array.isArray(input.threads)) throw new Error('wait checks and threads must be arrays (use [] when empty)');
   const checks = input.checks.map((target) => {
@@ -203,6 +264,7 @@ export function makeWait(input, facts, now, prior = null) {
     kind: input.kind, headSha: facts.headSha, reason: input.reason.trim(),
     createdAt: now, until: minutes === null ? null : now + minutes * 60_000,
     checks, threads, reviewDecision: facts.reviewDecision, blockers: facts.blockers,
+    ...(input.worktree === true ? { worktree: true } : {}),
     // Every thread as first seen, so a resolved one that is reopened later still wakes the loop.
     threadStates: facts.threads,
   };
@@ -270,14 +332,22 @@ export function inspectWait(wait, snap) {
       reopened.push(thread);
     }
   }
-  if (current.blockers.includes('branch_behind_base') && !wait.blockers.includes('branch_behind_base')) changed.push('branch requires an updated base');
+  const mergeabilityKnown = !current.blockers.includes('mergeability_pending');
+  const waitHadBehind = (wait.blockers ?? []).includes('branch_behind_base');
+  const waitHadConflict = (wait.blockers ?? []).includes('merge_conflict');
+  const currentBehind = current.blockers.includes('branch_behind_base') || (!mergeabilityKnown && waitHadBehind);
+  const currentConflict = current.blockers.includes('merge_conflict') || (!mergeabilityKnown && waitHadConflict);
+  if (currentBehind && !waitHadBehind) changed.push('branch requires an updated base');
+  else if (!currentBehind && waitHadBehind) changed.push('branch no longer behind base');
+  if (currentConflict && !waitHadConflict) changed.push('merge conflict');
+  else if (!currentConflict && waitHadConflict) changed.push('merge conflict cleared');
   if (current.reviewDecision !== wait.reviewDecision) changed.push('review decision');
   const ignoreBase = current.checks.filter((c) => c.outcome === 'failed').every((c) =>
     wait.checks.some((old) => checkKey(old) === checkKey(c) && old.attempt === c.attempt && old.outcome === c.outcome));
   const signature = JSON.stringify([
     wait.checks.map((old) => waitCheck(old, current.checks) ?? null),
     wait.threads.map((old) => current.threads.find((t) => t.id === old.id) ?? null),
-    reopened, current.reviewDecision, current.blockers.includes('branch_behind_base'),
+    reopened, current.reviewDecision, currentBehind, currentConflict,
   ]);
   return { wait, changed, ignoreBase, signature, checksPending };
 }

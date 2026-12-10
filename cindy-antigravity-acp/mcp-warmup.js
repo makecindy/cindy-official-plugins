@@ -480,6 +480,15 @@ function warmMcpServers(servers, { deadlineMs = WARMUP_DEADLINE_MS, log = () => 
   return {
     ready,
     /**
+     * The tools the warm-up's `tools/list` found on the server named `name`, or null when that
+     * server was not warmed (call after `ready`).
+     */
+    listedTools(name) {
+      const state = states.find((item) => item.server && item.server.name === name);
+      const listed = state && state.warm ? firstResponse(state.warm.tools) : null;
+      return isObject(listed) && isObject(listed.result) && Array.isArray(listed.result.tools) ? listed.result.tools : null;
+    },
+    /**
      * Stops the relay and ends every warmed session agy did not take over (it never sent the kept
      * initialize): the task failed to start, was cancelled, or agy left before connecting. Resolves
      * once those DELETEs, and the ones of handshakes it interrupted, are answered.

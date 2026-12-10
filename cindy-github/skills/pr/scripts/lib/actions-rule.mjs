@@ -8,12 +8,17 @@ import { spawnSync } from 'node:child_process';
 export function selectEvents(rule, file, input) {
   if (rule === 'exceptions') return input.events.map(event => event.id);
   if (rule === 'final') return input.events.filter(event => event.final).map(event => event.id);
-  if (rule !== 'custom' || !file || !path.isAbsolute(file) || !file.endsWith('.cjs')) {
+  if (rule !== 'custom') throw new Error('Custom rule requires an absolute .cjs file in the automation hook');
+  return runLocalRule(file, input, 'actions-rules');
+}
+
+export function runLocalRule(file, input, directoryName) {
+  if (!file || !path.isAbsolute(file) || !file.endsWith('.cjs')) {
     throw new Error('Custom rule requires an absolute .cjs file in the automation hook');
   }
-  const directory = path.join(os.homedir(), '.config', 'cindy', 'actions-rules');
-  if (path.dirname(file) !== directory || fs.realpathSync(file) !== path.join(fs.realpathSync(os.homedir()), '.config', 'cindy', 'actions-rules', path.basename(file)) || !fs.statSync(file).isFile()) {
-    throw new Error('Choose a local rule in ~/.config/cindy/actions-rules');
+  const directory = path.join(os.homedir(), '.config', 'cindy', directoryName);
+  if (path.dirname(file) !== directory || fs.realpathSync(file) !== path.join(fs.realpathSync(os.homedir()), '.config', 'cindy', directoryName, path.basename(file)) || !fs.statSync(file).isFile()) {
+    throw new Error('Choose a local rule in ~/.config/cindy/' + directoryName);
   }
   if (!input.events.length) return [];
   const child = spawnSync(process.execPath, [file], {

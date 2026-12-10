@@ -39,11 +39,11 @@
 
 ## 5. 资质（编辑资料时收集判断事实）
 
-先读 `get-assessment` 和当前包体绑定。`assessment.declared_app_features` 回显已保存的判断依据，字段缺失时保留为待确认。旧版接口只回显 `declared_internet_required` 时，用它核对联网声明。开预约时先核对开发者实名认证或豁免，测试和正式上线时再核对适用的材料。
+先读 `get-assessment` 和当前包体绑定。`assessment.declared_app_features` 回显已保存的判断依据，字段缺失时保留为待确认。旧版接口只回显 `declared_internet_required` 时，用它核对联网声明。开预约时先核对开发者实名认证或豁免，玩家测试和正式上线时再核对适用的材料。
 
 | 判断依据 | 草稿字段 | 怎样确认 |
 | --- | --- | --- |
-| 发布目标 | `release_intent` | 用户准备开放预约（`pre_registration`）、测试（`testing`）还是正式上线（`launch`）？仅咨询按本次目标分析。明确要求保存时，按[发布目标](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#发布目标)核对接口并保存。 |
+| 发布目标 | `release_intent` | 用户准备开放预约（`pre_registration`）、玩家测试（`testing`，小范围邀请测试 / 公开测试）还是正式上线（`launch`）？仅咨询按本次目标分析。明确要求保存时，按[发布目标](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#发布目标)核对接口并保存。 |
 | 运行形式 | `package_types` | 核对包体绑定和已保存的声明。支持 Android APK（`apk`）、Windows（`windows`）、TapTap 小游戏（`mini_app`）、H5（`h5`）、TapTap 制造（`spark`）。纠正其他事实时省略此字段。漏存包体声明时见[资质草稿](taptap-suite/references/taptap-qualification/references/qualification-draft.md)。 |
 | 需要联网服务 | `is_internet_required` | 游戏是否需要登录、联机、服务端配置等联网服务？包含排行榜、云存档等弱联网功能也算联网。按[包体联网检测](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#包体联网检测)核对扫描结果与声明。 |
 | 有应用内付费 | `has_in_app_purchase` | 游戏是否有充值、内购、订阅等应用内付费？ |

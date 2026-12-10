@@ -40,6 +40,8 @@
 | <img src="./dsh-acp/icon.png" width="22" alt=""> | DeepSeek Harness | [`dsh-acp`](./dsh-acp) | 通过本机 dsh 执行 Cindy 任务，需自备 DeepSeek API Key。 |
 | <img src="./grok-acp/icon.png" width="22" alt=""> | Grok Harness | [`grok-acp`](./grok-acp) | 通过本机官方 Grok CLI 执行 Cindy 任务，直接复用 Cindy 模型供应商与账号池。 |
 | <img src="./kiro-acp/assets/icon.png" width="22" alt=""> | Kiro Harness | [`kiro-acp`](./kiro-acp) | 在 macOS 上用本机 Kiro CLI 执行 Cindy 任务，需自备 Kiro 账号。 |
+| <img src="./cindy-hooks/assets/icon.png" width="22" alt=""> | Cindy Hooks · 全局事件通知 | [`cindy-hooks`](./cindy-hooks) | 在 Windows、macOS 和 Linux 上向本地命令异步投递生命周期事件，用于桌面通知、外设和日志。自选安装。 |
+| <img src="./cindy-herdr/assets/icon.png" width="22" alt=""> | Herdr 控制台 | [`cindy-herdr`](./cindy-herdr) | 本机 Herdr 与 tmux 的终端控制台：查看 agent 状态、读取画面、发送输入，并把 blocked/done 事件接成 Cindy 通知与自动化；本机没装 Herdr 也能直接操作 tmux。面向本机终端——管理远程 SSH 机器和工作区用 herdr-bridge；自选安装 |
 | <img src="./cindy-art/assets/icon.png" width="22" alt=""> | Art | [`cindy-art`](./cindy-art) | 图片 / 短视频生成，支持基于已生成图片的改图与风格化 |
 | <img src="./opendesign-trial/assets/icon.png" width="22" alt=""> | OpenDesign | [`opendesign-trial`](./opendesign-trial) | 复用 Cindy 会话模型的 HTML 设计稿、固定会话预览、元素批注和手动编辑 |
 | <img src="./cindy-github/assets/icon.png" width="22" alt=""> | GitHub | [`cindy-github`](./cindy-github) | GitHub issue / PR / code review / Actions / release 全流程操作 |
@@ -66,6 +68,7 @@
 | <img src="./ntfy/assets/icon.png" width="22" alt=""> | ntfy | [`ntfy`](./ntfy) | 通过你自己的 ntfy 服务器向手机或电脑发送推送通知；访问令牌由 Cindy 保管，只发送给对应服务器；自选安装 |
 | <img src="./decision-gate/assets/icon.png" width="22" alt=""> | 决策闸门 | [`decision-gate`](./decision-gate) | 按你写的规则开新任务时选模型，并在自动化和例行任务运行前判断要不要跑 |
 | <img src="./agentcompass/assets/icon.png" width="22" alt=""> | AgentCompass | [`agentcompass`](./agentcompass) | 把独立工作交给最合适的模型：通过 Cindy 的 quick-text 通道由模型为任务做画像（需要 Cindy 账号），内置 AgentCompass 引擎在这台 Cindy 能运行的模型中选出 harness、模型与档位（仅按能力匹配，不做额度经济，也没有 fast 模式），在父项目目录以 `bypassPermissions`（Claude）/ `full-access`（Codex、Pi）启动普通 Cindy 任务并取回确切结果；自选安装 |
+| — | 评测工坊 | [`eval-lab`](./eval-lab) | 用真实项目题目、隔离 Orca Worker 与独立 Python 评分器横向评测本机模型（支持内置模型与本机 ACP 插件引擎），支持从选定任务片段出题、三组校准并导出脱敏单文件 HTML 成绩；自选安装 |
 
 GitHub 的[可选 CI 恢复](docs/github-ci-retry.zh-CN.md)默认关闭，可在贡献者无权重跑
 Actions 时，为已确认的临时故障提供有限恢复途径。
@@ -346,7 +349,7 @@ unzip -Z1 /tmp/my-plugin-1.0.0.cindy
 宿主能力接入，不再作为常规更新的合并硬门禁。
 
 `taptap-maker/vendor/taptap-maker/` 固定随插件分发官方
-`@taptap/maker@0.0.42`。升级时应整体替换 npm 包发布内容并同步更新插件版本，
+`@taptap/maker@0.0.43`。升级时应整体替换 npm 包发布内容并同步更新插件版本，
 在官方包包含等价修复前，保留以下经审查的 Cindy 兼容补丁：
 
 - `normalizeRemoteProxyExecutionState` 接受 `executed`，保留确定已执行状态

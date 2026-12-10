@@ -60,6 +60,8 @@
  *   --defer <分钟>             **隐含 --ack**,并约定到点再唤起一次(期间有新事件照常唤起)。
  *                              兼容旧计时器；不能替换已有的具体等待。
  *   --wait <path>              隐含 --ack；JSON 指定具体等待项与复查时间，见 references/follow-up.md。
+ *   --rule <preset>           default | author_replies | final | custom
+ *   --rule-file <path>         user-bound local CommonJS file for custom only
  *   --snapshot <path>          pr-snapshot.mjs 路径(默认见 DEFAULT_SNAPSHOT)
  *   --state-dir <dir>          状态目录(默认 ~/.cache/cindy-pr,或 CINDY_PR_STATE_DIR)
  *   --max-snapshot-failures N  连续快照失败容忍轮数,超过则 fail-closed(默认 3)
@@ -79,12 +81,13 @@
  *   --draft-reminder-hours N、--max-work-pending-passes N
  */
 
+import { PR_RULES, selectPrEvents } from './lib/pr-rule.mjs';
 import { appendTrace, scrub } from './lib/follow-trace.mjs';
 import { createHash } from 'node:crypto';
 import rateLimitLock from './lib/rate-limit-lock.cjs';
-import { BACKOFF_STEPS_MIN, baseMovedWait, checkOutcome, handledFailure, inspectWait, isSettledBaselineWait, makeWait, setsAside, uncoveredFailedChecks, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
+import { BACKOFF_STEPS_MIN, baseMovedWait, checkOutcome, extendOptionalChecksWait, handledFailure, inspectWait, isOptionalPendingChecksWait, isPassiveRetryWait, isSettledBaselineWait, makeWait, setsAside, uncoveredFailedChecks, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
 import { mergeQueueFingerprint } from './lib/merge-queue.mjs';
-import { SETTLE_MAX_MS, TICK_MS, botKey, breaksSettle, codexHasUnresolvedFindings, expectedBots, isBareApprovalRemark, isEmptyPass, isPendingTerminalBackoffRetry, pacingDue, parseCodexReviewState, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from './lib/follow-pacing.mjs';
+import { SETTLE_MAX_MS, TICK_MS, botKey, breaksSettle, codexHasUnresolvedFindings, computeNextCheckAt, expectedBots, isBareApprovalRemark, isEmptyPass, isPendingTerminalBackoffRetry, pacingDue, parseCodexReviewState, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from './lib/follow-pacing.mjs';
 import { attemptAutoMerge, hasBlockedAutoMergeAttempt, hasCurrentChangeRequest, isPersistentAutoMergeIneligible, isSnapshotEligibleForAutoMerge, matchAutoMergePolicy, readAutoMergePolicy, resolveReadyActionPolicy, revokePrAutoMergePolicy, shouldBypassProbeForAutoMerge } from './lib/auto-merge.mjs';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -335,6 +338,18 @@ const COMMENT_WAKE_LIMIT = 10;
 const FIRST_CHECK_LOOKBACK_MS = 10 * 60_000;
 /** 低成本探测看不到 review thread 里的评论编辑,隔这么久无条件完整读一次(明显大于 30m waiting 节拍,避免每轮都跳过 --probe)。 */
 export const FULL_REREAD_MS = 2 * 60 * 60_000;
+const RULE_FULL_REREAD_MS = 30 * 60_000;
+// Every non-default rule reads replies: final and author_replies also wake on @-mentions.
+const filtersReplies = (rule) => rule === 'author_replies' || rule === 'final' || rule === 'custom';
+
+// The probe cannot guarantee visibility into edits or existing threads.
+// A due custom-rule retry also needs a fresh terminal check.
+function ruleFullReadAt(state, rule, after = 0) {
+  if (!state || state.merged || state.closed || !filtersReplies(rule)) return Infinity;
+  const rereadAt = (Number(state.lastFullReadAt) || 0) + RULE_FULL_REREAD_MS;
+  const retryAt = rule === 'custom' ? Number(state.ruleState?.retryAt) : 0;
+  return Math.min(rereadAt > after ? rereadAt : Infinity, retryAt > after ? retryAt : Infinity);
+}
 const LISTED_ITEMS = 10;
 const SNIPPET_LENGTH = 200;
 
@@ -390,6 +405,8 @@ export function parseArgs(argv, env = process.env) {
   let json = false;
   let triggered = false;
   let pacing = true;
+  let rule;
+  let ruleFile;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -450,6 +467,14 @@ export function parseArgs(argv, env = process.env) {
     }
     if (arg === '--repo') {
       repo = argv[++i];
+      continue;
+    }
+    if (arg === '--rule' || arg === '--rule-file') {
+      const value = nextIsOption ? '' : (argv[++i] ?? '');
+      if (!value || (arg === '--rule' ? rule !== undefined : ruleFile !== undefined))
+        throw new Error(`Invalid or repeated ${arg}`);
+      if (arg === '--rule') rule = value;
+      else ruleFile = value;
       continue;
     }
     if (arg === '--snapshot') {
@@ -525,6 +550,8 @@ export function parseArgs(argv, env = process.env) {
     throw new Error(`unexpected extra argument: ${arg}`);
   }
 
+  rule ??= 'default';
+  if (!PR_RULES.includes(rule) || (ruleFile && rule !== 'custom')) throw new Error('Invalid PR follow rule');
   if (!spec) throw new Error('missing PR url or number');
   const target = parseTarget(spec, repo);
   const ciRetryRequested = ciRetryStatus || reserveCiRetry !== undefined || ciRetryId !== undefined || ciRetryFailure !== undefined;
@@ -559,7 +586,7 @@ export function parseArgs(argv, env = process.env) {
     maxSilenceMs: Math.round(maxSilenceHours * 3_600_000),
     json,
     triggered,
-    pacing,
+    pacing, rule, ruleFile,
   };
 }
 
@@ -1121,6 +1148,7 @@ export function remarksOf(snap, { reviewerBots } = {}) {
       id: c?.id,
       author: c?.author,
       authorIsBot,
+      authorAssociation: c?.authorAssociation ?? null,
       at,
       body,
       bodyDigest: visibleBodyDigest(body),
@@ -1137,6 +1165,7 @@ export function remarksOf(snap, { reviewerBots } = {}) {
       id: r?.id,
       author: r?.author,
       authorIsBot: Boolean(r?.authorIsBot),
+      authorAssociation: r?.authorAssociation ?? null,
       at: r?.updatedAt ?? r?.submittedAt,
       body,
       bodyDigest: visibleBodyDigest(body),
@@ -1154,6 +1183,7 @@ export function remarksOf(snap, { reviewerBots } = {}) {
         id: c?.id,
         author: c?.author,
         authorIsBot: Boolean(c?.authorIsBot),
+        authorAssociation: c?.authorAssociation ?? null,
         at: c?.updatedAt ?? c?.createdAt,
         body,
         bodyDigest: visibleBodyDigest(body),
@@ -1260,7 +1290,7 @@ export function freshWatch(snap, now) {
  * 一致:每个 head 上新失败的检查(按名字)、必需检查全部通过(没有必需检查时看全部)、别人的新
  * 留言、开始冲突、新 head 迟迟没有检查;另加草稿转换与合并队列出问题。
  */
-export function evaluateWatch(watch, snap, now, lastKnownConflicting = null, { reviewerBots } = {}) {
+export function evaluateWatch(watch, snap, now, lastKnownConflicting = null, { reviewerBots, rule = 'default' } = {}) {
   const events = [];
   const headSha = snap?.latestCommitOid ?? null;
   const headMoved = headSha !== watch.headSha;
@@ -1359,7 +1389,8 @@ export function evaluateWatch(watch, snap, now, lastKnownConflicting = null, { r
   const prevSeen = watch.seenRemarks && typeof watch.seenRemarks === 'object' ? watch.seenRemarks : null;
   const allRemarks = remarksOf(snap, { reviewerBots });
   const fresh = allRemarks.filter((r) => {
-    if (own && String(r.author ?? '').toLowerCase() === own) return false;
+    // custom 规则把本机账号自己的回复也交给脚本判断。
+    if (rule === 'default' && own && String(r.author ?? '').toLowerCase() === own) return false;
     const at = Date.parse(r.at);
     const prev = prevSeen ? prevSeen[r.id] : null;
     if (prev) {
@@ -1409,6 +1440,11 @@ export function evaluateWatch(watch, snap, now, lastKnownConflicting = null, { r
       headSha, failedChecks, passed, passedChecks, owedChecks, failureCompletionOwed, remarksThrough, remarkIds, seenRemarks,
       conflicting, isDraft, queueProblems, wakes, checksAwaitedSince, noChecksReminded, everHadChecks, baseSha,
       waitFacts: waitFacts(snap), inventoryRecoveryOwed,
+      // A filtered rule may hide substantive feedback from the model, but it
+      // must never erase the merge-safety waterline. Keep it until an explicit
+      // follow-up state transition handles the feedback.
+      ...(Array.isArray(watch.autoMergeBlockedByFilteredRemarks) && watch.autoMergeBlockedByFilteredRemarks.length
+        ? { autoMergeBlockedByFilteredRemarks: watch.autoMergeBlockedByFilteredRemarks } : {}),
     },
   };
 }
@@ -1474,6 +1510,8 @@ export function eventReport(events, snap, exhausted = false) {
       lines.push('- The PR left draft and is ready for review.');
     } else if (e.kind === 'wait-changed') {
       lines.push(`- The wait condition changed: ${e.changes.join(', ')}. Reassess what can proceed.`);
+    } else if (e.kind === 'head-changed') {
+      lines.push(`- New commit ${String(e.sha).slice(0, 7)}.`);
     } else if (e.kind === 'base-moved') {
       const uncoveredNote = e.uncovered?.length
         ? ` Active baseline wait does not cover failing check(s): ${e.uncovered.join(', ')} — include all baseline failures in --wait checks to absorb unrelated ${base} commits.`
@@ -1483,6 +1521,7 @@ export function eventReport(events, snap, exhausted = false) {
       lines.push(`- Merge queue problem: ${e.blockers.join(', ')}${e.reason ? ` (reason: ${e.reason})` : ''}.`);
     } else if (e.kind === 'auto-merge-notice') {
       lines.push(`- ${e.detail}`);
+      if (e.remarks?.length) lines.push(eventReport([{ kind: 'remarks', remarks: e.remarks }], snap));
     }
   }
   if (exhausted) {
@@ -1503,6 +1542,26 @@ function eventKey(events) {
     return e.kind;
   });
   return createHash('sha256').update(parts.sort().join('\n')).digest('hex').slice(0, 16);
+}
+
+function filteredRemarksNotice(snap, ids, pending, reviewerBots) {
+  const batch = new Set(pending?.filteredNoticeIds ?? ids);
+  // Never confirm comments that could not be shown (GitHub's bounded
+  // snapshot, or more comments than we can include in one report).
+  const remarks = remarksOf(snap, { reviewerBots })
+    .filter((remark) => batch.has(remark.id)).slice(0, LISTED_ITEMS);
+  const remarkIds = pending?.filteredNoticeIds ?? remarks.map((remark) => remark.id).sort();
+  const hash = createHash('sha256').update(JSON.stringify(remarkIds.length ? remarkIds : [...batch].sort())).digest('hex');
+  return {
+    kind: 'auto-merge-notice',
+    key: pending?.autoMergeNoticeKey ?? `auto-merge:filtered:${snap.latestCommitOid}:${hash}`,
+    reason: 'auto-merge-filtered-remarks',
+    detail: remarks.length
+      ? 'Auto-merge paused because of unhandled comments. Handle the feedback, then confirm with --ack or --resume.'
+      : 'Auto-merge paused because of unhandled comments. The comments are not in the current snapshot; review the PR on GitHub. This notice cannot clear feedback it did not show.',
+    remarks,
+    remarkIds,
+  };
 }
 
 function autoMergeNoticeFor(attempt) {
@@ -1542,7 +1601,7 @@ export function decide(input) {
   const { snap, previous, settle } = input;
   const decision = decideFollowUp(input);
   const threads = snap.cleanup?.outdatedUnresolvedThreads;
-  if (!snap.latestCommitOid || snap.merged || snap.closed || snap.isDraft ||
+  if ((input.rule && input.rule !== 'default') || !snap.latestCommitOid || snap.merged || snap.closed || snap.isDraft ||
       snap.gate?.truncated || !threads?.length) return decision;
 
   const ids = [...new Set(threads.map(thread => thread.id).filter(Boolean))].sort();
@@ -1607,8 +1666,10 @@ function decideFollowUp({
   settle = null,
   autoMergeEnqueued = false,
   autoMergeAttempt = null,
+  autoMergeFilteredNotice = null,
   readyAction = 'notify',
   reviewerBots = null,
+  rule = 'default', ruleFile,
 }) {
   const lastKnownConflicting =
     typeof previous?.lastKnownConflicting === 'boolean' ? previous.lastKnownConflicting : null;
@@ -1625,7 +1686,7 @@ function decideFollowUp({
     : '';
 
   const { baseline, legacy } = resolveBaselineWatch(previous, snap, now, lastKnownConflicting);
-  const result = evaluateWatch(baseline, snap, now, lastKnownConflicting, { reviewerBots });
+  const result = evaluateWatch(baseline, snap, now, lastKnownConflicting, { reviewerBots, rule });
   // If an agent finished a conflicting round with --resume without pushing a new commit,
   // verify on the next poll that headSha moved or mergeability cleared; never silently park
   // an unchanged conflicting head in SKIP unchanged/idle.
@@ -1659,6 +1720,7 @@ function decideFollowUp({
     }
   }
   const waiting = inspectWait(previous?.wait, snap);
+  const waitingOnWorktree = waiting.wait?.worktree === true;
   // A wait was installed only after ack; base noise must not defeat retries of its deadline.
   if (waiting.wait && waiting.ignoreBase) {
     // A baseline wait exists to catch the base's fix: absorb the commit but look within the hour.
@@ -1681,12 +1743,51 @@ function decideFollowUp({
       .map((e) => (e.kind === 'checks-failed' ? { ...e, failed: e.failed.filter((c) => !handledFailure(waiting.wait, c)) } : e))
       .filter((e) => e.kind !== 'checks-failed' || e.failed.length > 0);
   }
-  if (waiting.changed.length > 0) result.events.push({ kind: 'wait-changed', changes: waiting.changed, signature: waiting.signature });
-  const autoMergeNotice = !snap.isDraft && autoMergeAttempt?.sha === snap.latestCommitOid
+  const attemptNotice = !snap.isDraft && autoMergeAttempt?.sha === snap.latestCommitOid
     ? autoMergeNoticeFor(autoMergeAttempt) : null;
-  const hasAutoMergeNotice = autoMergeNotice && autoMergeNotice.key !== baseline.autoMergeNoticeKey;
+  // Only the earliest released observation can be acknowledged. Do not attach
+  // a filtered batch to an unrelated pending round.
+  const autoMergeNotice = [attemptNotice, autoMergeFilteredNotice].find((notice) =>
+    notice && notice.key !== baseline.autoMergeNoticeKey &&
+    (!notice.remarkIds || !pendingWatch || pendingWatch.autoMergeNoticeKey === notice.key));
+  const hasAutoMergeNotice = Boolean(autoMergeNotice);
   if (baseline.autoMergeNoticeKey) result.next.autoMergeNoticeKey = baseline.autoMergeNoticeKey;
+  const waitEvent = waiting.changed.length ? { kind: 'wait-changed', changes: waiting.changed, signature: waiting.signature } : null;
+  if (rule === 'default' && waitEvent) result.events.push(waitEvent);
+  let ruleResult;
+  if (rule !== 'default' && !snap.merged && !snap.closed) {
+    // A partial reply window cannot establish an acknowledged watermark:
+    // unseen threads may contain an older author reply than the newest visible one.
+    ruleResult = filtersReplies(rule) && (snap.gate?.reviewThreadsTruncated || snap.reviewThreads?.truncated)
+      ? { events: [], issue: 'snapshot-truncated', retain: true, state: previous?.ruleState }
+      : selectPrEvents(rule, ruleFile, snap, result.events, previous, now,
+        Boolean(baseline.headSha && baseline.headSha !== result.next.headSha));
+    const deliveredRemarkIds = new Set(ruleResult.events.flatMap((event) => event.kind === 'remarks'
+      ? event.remarks.map((remark) => remark.id) : []));
+    const filteredBlockingIds = result.events.flatMap((event) => event.kind === 'remarks'
+      ? event.remarks
+        .filter((remark) => !deliveredRemarkIds.has(remark.id))
+        .filter((remark) => hasBlockingAutoMergeRemarks([{ kind: 'remarks', remarks: [remark] }], snap, reviewerBots))
+        .map((remark) => remark.id)
+      : []);
+    result.events = ruleResult.events;
+    if (ruleResult.retain) result.next = { ...baseline };
+    const priorBlockingIds = Array.isArray(baseline.autoMergeBlockedByFilteredRemarks)
+      ? baseline.autoMergeBlockedByFilteredRemarks : [];
+    const remainingBlockingIds = priorBlockingIds.filter((id) => !deliveredRemarkIds.has(id));
+    const mergedBlockingIds = [...new Set([...remainingBlockingIds, ...filteredBlockingIds])];
+    if (mergedBlockingIds.length) result.next.autoMergeBlockedByFilteredRemarks = mergedBlockingIds;
+    else delete result.next.autoMergeBlockedByFilteredRemarks;
+    if (!ruleResult.retain) {
+      // Carry remarks that already woke on a mention through quiet rounds too.
+      const mentionIds = ruleResult.mentionIds ?? baseline.mentionIds;
+      if (mentionIds?.length) result.next = { ...result.next, mentionIds };
+    }
+  }
+  // Gate-owned auto-merge notices are not subject to wake-rule filtering.
   if (hasAutoMergeNotice) result.events.push(autoMergeNotice);
+  // Assistant-defined waits and terminal cleanup are independent of filtering.
+  if (rule !== 'default' && waitEvent) result.events.push(waitEvent);
   // Absorbed base commits must not reset the comment-loop guard.
   const commentsOnly = result.events.length > 0 && result.events.every((e) => e.kind === 'remarks');
   const progress = baseline.headSha !== result.next.headSha || (result.events.length > 0 && !commentsOnly);
@@ -1695,6 +1796,8 @@ function decideFollowUp({
   const base = {
     fingerprint: current,
     nextWait: waiting.wait,
+    ...(ruleResult?.issue ? { ruleIssue: ruleResult.issue } : {}),
+    ...(ruleResult?.state ? { nextRuleState: ruleResult.state } : {}),
     ...(nextResumedConflict ? { nextResumedConflict } : {}),
   };
 
@@ -1704,7 +1807,8 @@ function decideFollowUp({
    * pendingWatch 只记**最早一份**:慢 agent 随后的 --ack 只能确认它确实被告知过的状态。
    */
   const passPending = (reason, detail, report, key, nextWatch) => {
-    const nextPendingWatch = pendingWatch ?? nextWatch;
+    const decidedRuleIds = ruleResult?.state?.entries.filter(row => row.allow !== undefined).map(row => row.candidate.id);
+    const nextPendingWatch = pendingWatch ?? (decidedRuleIds?.length ? { ...nextWatch, decidedRuleIds } : nextWatch);
     const attempt = pendingKey === key ? Math.max(1, emptyPass ? pendingCount : pendingCount + 1) : 1;
     const pending = { ...base, report, nextWatch: baseline, nextPendingWatch, nextPendingKey: key };
     if (attempt > maxPassAttempts) {
@@ -1741,7 +1845,14 @@ function decideFollowUp({
     };
   };
   const skip = (reason, detail, nextWatch, extra = {}) => ({
-    ...base, exitCode: EXIT_SKIP, reason, detail, nextWatch, nextPendingWatch: null, nextPendingKey: null, nextPendingCount: 0, ...extra,
+    ...base, exitCode: EXIT_SKIP, reason, detail,
+    // An auto-merge pause is a released batch, not a readiness signal that
+    // may be absorbed when checks change before the assistant confirms it.
+    ...(pendingWatch?.filteredNoticeIds
+      ? { nextWatch: baseline, nextPendingWatch: pendingWatch, nextPendingKey: pendingKey,
+          nextPendingCount: pendingCount, nextRetryBackoffUntil: previous.retryBackoffUntil }
+      : { nextWatch, nextPendingWatch: null, nextPendingKey: null, nextPendingCount: 0 }),
+    ...extra,
   });
 
   if (snap.merged || snap.closed) {
@@ -1827,7 +1938,7 @@ function decideFollowUp({
       nextTerminalPassCount: attempt,
     };
   }
-  if (snap.gate?.requiredChecksUnavailable) {
+  if (rule === 'default' && snap.gate?.requiredChecksUnavailable) {
     const sustained = (previous?.inventoryFailures ?? 0) + 1 >= 2;
     const due = sustained && (!previous?.inventoryNoticeAt || now - previous.inventoryNoticeAt >= 24 * 3_600_000);
     // The observation failure is independent of a model's resume/ack. Keep checking real news.
@@ -1837,14 +1948,14 @@ function decideFollowUp({
       }
     }
   }
-  if (waiting.wait && !result.next.waitFacts.complete && !snap.gate?.truncated) {
+  if (waiting.wait && !(ruleResult?.retain ? waitFacts(snap) : result.next.waitFacts).complete && !snap.gate?.truncated) {
     return passPending('wait-unavailable', 'cannot verify the wait condition: snapshot is incomplete', '', 'wait-unavailable', baseline);
   }
-  if (snap.gate?.truncated) {
+  if ((rule === 'default' || waiting.wait) && snap.gate?.truncated) {
     // 数据不全:不推进基线(确认后仍从原基线算,不会越过可能漏掉的留言)
     return passPending('truncated', 'snapshot truncated', '', 'truncated', baseline);
   }
-  if (legacy && previous?.pendingFingerprint) {
+  if (rule === 'default' && legacy && previous?.pendingFingerprint) {
     return passPending('upgraded', 'the follow-up check was upgraded while an update was still unacknowledged; look at the PR once', '', 'upgraded', result.next);
   }
   // 本轮零队列自动入队成功:只由检查通过/无阻塞 bot 评论构成的新事件不再额外唤起模型,推进基线并等待合并队列终态;
@@ -1895,6 +2006,19 @@ function decideFollowUp({
       result.next,
     );
   }
+  // CI 运行中（WAITING_CI）收到的无正文纯 APPROVED（例如仓库自动批准机器人或人在 CI 跑完前先点批准）
+  // 在所有模式下都不需要唤起大模型；直接并入基线跳过，等 CI 完成后按原策略（notify/merge/silent）处理。
+  if (!pendingWatch && !hasAutoMergeNotice && !snap.merged && !snap.closed && !snap.isDraft
+    && snap.verdict === 'WAITING_CI'
+    && result.events.length > 0
+    && result.events.every((e) => e.kind === 'remarks' && (e.remarks ?? []).length > 0 && e.remarks.every((r) => isBareApprovalRemark(r)))) {
+    const silentNext = { ...result.next, wakes: Math.min(Number(baseline.wakes) || 0, Number(result.next.wakes) || 0) };
+    return skip(
+      'bare-approval-waiting-ci',
+      'verdict=WAITING_CI; bare approval without actionable feedback absorbed while CI is running',
+      silentNext,
+    );
+  }
   // 用户明确设为「可合并时：静默」时，纯就绪/纯批准事件不唤起模型也不发通知，直接吸收并继续观察；
   // 任何失败、冲突、草稿切换、非纯批准评论或合并/关闭仍照常唤起。
   // 注：result.events 始终基于已确认的 watch 计算，所以即使之前有未确认的 checks-failed/checks-passed，
@@ -1902,7 +2026,7 @@ function decideFollowUp({
   if (readyAction === 'silent' && result.events.length > 0 && !hasAutoMergeNotice
     && isSilentReadyState(snap)
     && result.events.every((e) => isSilentReadyEvent(e, snap))) {
-    const clearedWait = snap.verdict === 'READY' || waitingOnHumans(snap);
+    const clearedWait = !waitingOnWorktree && (snap.verdict === 'READY' || waitingOnHumans(snap));
     const silentNext = { ...result.next, wakes: Math.min(Number(baseline.wakes) || 0, Number(result.next.wakes) || 0) };
     return skip(
       'ready-silent',
@@ -1916,7 +2040,10 @@ function decideFollowUp({
     const reason = result.exhausted ? 'comment-limit'
       : hasAutoMergeNotice ? autoMergeNotice.reason
         : kinds.length === 1 && kinds[0].startsWith('draft-') ? kinds[0] : 'changed';
-    if (hasAutoMergeNotice) result.next.autoMergeNoticeKey = autoMergeNotice.key;
+    if (hasAutoMergeNotice) {
+      result.next.autoMergeNoticeKey = autoMergeNotice.key;
+      if (autoMergeNotice.remarkIds) result.next.filteredNoticeIds = autoMergeNotice.remarkIds;
+    }
     const delivery = passPending(
       reason,
       `events=[${kinds.join(',')}]; verdict=${snap.verdict}${hasAutoMergeNotice ? `; ${autoMergeNotice.reason}: ${autoMergeNotice.detail}` : ''}`,
@@ -1930,7 +2057,7 @@ function decideFollowUp({
     }
     return delivery;
   }
-  if (resumedConflictBackoffSkip) {
+  if (rule === 'default' && resumedConflictBackoffSkip) {
     return skip('retry-backoff', resumedConflictBackoffSkip, result.next);
   }
 
@@ -1941,7 +2068,8 @@ function decideFollowUp({
     const wait = waiting.wait;
     const dueAt = waitDueAt(wait);
     if (waitIsDue(wait, now)) {
-      if (readyAction === 'silent' && (snap.verdict === 'READY' || waitingOnHumans(snap)) && isSilentReadyState(snap)) {
+      if (!waitingOnWorktree && readyAction === 'silent'
+        && (snap.verdict === 'READY' || waitingOnHumans(snap)) && isSilentReadyState(snap)) {
         return skip(
           'ready-silent',
           `verdict=${snap.verdict}; when_ready=silent, wait cleared while awaiting merge`,
@@ -1949,12 +2077,25 @@ function decideFollowUp({
           { nextWait: null },
         );
       }
+      // 必需检查已全部通过且无失败/线程/冲突，仅非必需慢检查（如 CodeQL）仍在跑时，
+      // 到期自动延后等待时间而不是每 20 分钟空唤模型；一旦完成或失败，inspectWait 仍会即时唤醒。
+      if (isOptionalPendingChecksWait(wait, snap)) {
+        const extended = extendOptionalChecksWait(wait, now);
+        return skip(
+          'waiting',
+          `${wait.kind}: ${wait.reason}; optional check(s) still running, extended review to ${isoAt(extended.until)}${quietNote}`,
+          result.next,
+          { nextWait: extended },
+        );
+      }
       // Unlike a fire-and-forget timer, keep this pending until an agent really acknowledges it.
       const age = setsAside(wait)
         ? `; set aside for a human ${formatDuration(now - (wait.since ?? wait.createdAt))} ago: recheck that it still holds before waiting again`
         : wait.baseMovedAt
           ? `; the base moved ${formatDuration(now - wait.baseMovedAt)} ago: look for the fix there first`
-          : '';
+          : wait.kind === 'retry' && Number.isInteger(wait.step) && wait.step >= 3
+            ? '; if this blocker actually needs human action (such as push authorization or cleaning/handing off another worktree), switch to kind "human" and notify the user instead of continuing silent retry backoff'
+            : '';
       return passPending('wait-expired', `the ${wait.kind} wait is due: ${wait.reason}${age}`, '',
         `wait:${wait.createdAt}:${dueAt}`, result.next);
     }
@@ -1977,6 +2118,7 @@ function decideFollowUp({
       nextPendingCount: 0,
     };
   }
+  if (rule !== 'default') return skip(ruleResult?.issue ?? 'rule-filtered', `rule=${rule}; verdict=${snap.verdict}`, result.next);
   // 只等人审批或合并时保底巡检也不叫醒 agent:它没有可做的事,有变化时检查自己会报。
   if (isHumanOnlyReviewPending(snap)) return skip('blocked-human', humanOnlyReviewDetail(snap), result.next);
   // 保底巡检:太久没有真正放行过 —— 指纹看不到的东西,以及 gate 自身的静默失效,让 AI 看一眼。
@@ -2068,9 +2210,28 @@ export function passAdvisories(snap, roundCount, extras = {}) {
 }
 
 /** Confirm only the earliest released observation. Choosing the next action owns wait changes. */
-function promotePending(state, now) {
+function promotePending(state, now, confirmFilteredNotice) {
   const next = { ...state, lastAckAt: now };
-  if (state.pendingWatch) next.watch = state.pendingWatch;
+  if (state.pendingWatch) {
+    const { decidedRuleIds, filteredNoticeIds, ...observed } = state.pendingWatch;
+    next.watch = observed;
+    if (filteredNoticeIds && confirmFilteredNotice) {
+      const cleared = new Set(filteredNoticeIds);
+      const remaining = (next.watch.autoMergeBlockedByFilteredRemarks ?? []).filter((id) => !cleared.has(id));
+      if (remaining.length) next.watch.autoMergeBlockedByFilteredRemarks = remaining;
+      else delete next.watch.autoMergeBlockedByFilteredRemarks;
+    } else if (filteredNoticeIds) {
+      // An unrelated wait/defer does not confirm the merge-safety notice.
+      if (state.watch?.autoMergeNoticeKey) next.watch.autoMergeNoticeKey = state.watch.autoMergeNoticeKey;
+      else delete next.watch.autoMergeNoticeKey;
+    }
+    if (decidedRuleIds?.length && state.ruleState) {
+      const ids = new Set(decidedRuleIds);
+      const entries = state.ruleState.entries.filter(row => !ids.has(row.candidate.id));
+      if (entries.length || state.ruleState.attempts) next.ruleState = { ...state.ruleState, entries };
+      else delete next.ruleState;
+    }
+  }
   // 旧版 gate 留下的未确认指纹:确认后照旧前进,下一轮按新规则从快照建立基线
   if (state.pendingFingerprint) next.fingerprint = state.pendingFingerprint;
   for (const key of ['pendingWatch', 'pendingKey', 'pendingFingerprint', 'pendingPassCount', 'retryBackoffUntil']) delete next[key];
@@ -2284,9 +2445,72 @@ export function snapshotFailurePlan(run, previous, now, threshold = DEFAULT_MAX_
   return { diagnosis, failures, fingerprint, rateLimited, rateLimitBucket, block, until, watchRetryAt, reports: Object.fromEntries(Object.entries(reports).slice(-8)) };
 }
 
+const GC_INTERVAL_MS = 6 * 60 * 60_000;
+const GC_TERMINAL_MAX_AGE_MS = 30 * 24 * 60 * 60_000;
+const GC_MAX_SCAN = 200;
+const GC_COMPANION_SUFFIXES = ['.json.trace.jsonl', '.json.trace-seq', '.rest-cache.json', '.json.lock'];
+
+/**
+ * Opportunistic, throttled cache GC: at most once every 6 hours, prune terminal (merged/closed)
+ * PR state files and their companion traces older than 30 days so ~/.cache/cindy-pr does not grow unbounded.
+ * Never touches active PRs, dotfiles, repo/rules caches, actions caches, or `keepBase`.
+ */
+export function gcStalePrCache(stateDir, now, keepBase = '') {
+  if (!stateDir) return 0;
+  const stampFile = path.join(stateDir, '.gc-stamp');
+  try {
+    const stat = fs.statSync(stampFile);
+    if (now - stat.mtimeMs < GC_INTERVAL_MS) return 0;
+  } catch { /* stamp missing: run GC */ }
+  try {
+    fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(stampFile, `${now}\n`, { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    return 0;
+  }
+  let entries;
+  try {
+    entries = fs.readdirSync(stateDir);
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  let scanned = 0;
+  for (const name of entries) {
+    if (scanned >= GC_MAX_SCAN) break;
+    if (!name.endsWith('.json') || name.startsWith('.') || name.startsWith('actions-')) continue;
+    if (name.endsWith('.repo.json') || name.endsWith('.rules-cache.json') || name.endsWith('.rest-cache.json')) continue;
+    const base = name.slice(0, -5);
+    if (!base || base === keepBase) continue;
+    scanned += 1;
+    const full = path.join(stateDir, name);
+    try {
+      const st = fs.statSync(full);
+      if (now - st.mtimeMs < GC_TERMINAL_MAX_AGE_MS) continue;
+      const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
+      if (!parsed?.merged && !parsed?.closed) continue;
+      fs.unlinkSync(full);
+      removed += 1;
+      for (const suffix of GC_COMPANION_SUFFIXES) {
+        const companion = path.join(stateDir, `${base}${suffix}`);
+        try {
+          fs.unlinkSync(companion);
+          removed += 1;
+        } catch { /* companion absent */ }
+      }
+    } catch { /* skip unreadable or racing file */ }
+  }
+  return removed;
+}
+
 async function gateMain(args, ctx) {
   const { env, out, err, nodeMajor } = ctx;
   const emitPrecheckOk = () => out(`CINDY_PRECHECK_OK\nCINDY_PR_NODE=${nodeMajor}\n`);
+  const emitNextCheckAt = (nextAt, isDiagnostic) => {
+    if (!args.json && !isDiagnostic && Number.isFinite(nextAt) && nextAt > now) {
+      out(`CINDY_NEXT_CHECK_AT=${Math.ceil(nextAt)}\n`);
+    }
+  };
   if (args.help) {
     usage(err);
     return EXIT_PASS;
@@ -2406,7 +2630,7 @@ async function gateMain(args, ctx) {
     // Validate against the earliest released observation BEFORE acknowledging anything.
     const wait = args.waitFile ? makeWait(JSON.parse(fs.readFileSync(args.waitFile, 'utf8')),
       facts, now, previous.wait) : null;
-    let next = promotePending(previous, now);
+    let next = promotePending(previous, now, args.ack || Boolean(args.resumeReason));
     const acknowledgedHead = next.watch?.headSha ?? facts?.headSha ?? previous.headOid ?? null;
     const conflictAtResume = Boolean(
       args.resumeReason && acknowledgedHead
@@ -2462,6 +2686,9 @@ async function gateMain(args, ctx) {
     if (wait && waitDueAt(wait) !== null) detail += `; review at ${isoAt(waitDueAt(wait))}`;
     if (wait && Number.isInteger(wait.step)) {
       detail += ` (backoff step ${wait.step + 1}/${BACKOFF_STEPS_MIN.length}; the same blocker on this head waits longer each renewal, up to ${BACKOFF_STEPS_MIN.at(-1) / 60} h)`;
+      if (wait.kind === 'retry' && wait.step >= 3) {
+        detail += '; if this blocker actually needs human action (such as push authorization or cleaning/handing off another worktree), use kind "human" and notify the user instead of continuing silent retry backoff';
+      }
     }
     if (uncovered.length > 0) {
       detail += `; warning: uncovered failing check(s) [${uncovered.join(', ')}] will still wake on base-branch moves`;
@@ -2539,12 +2766,18 @@ async function gateMain(args, ctx) {
     throw new Error(detail);
   }
   const watchRetryDue = Number.isFinite(previous?.snapshotWatchRetryAt) && previous.snapshotWatchRetryAt <= now;
+  const webhookHealthy = env?.CINDY_PR_WEBHOOK_HEALTHY === '1' || trigger?.webhookHealthy === true;
+  if (!diagnostic) {
+    gcStalePrCache(args.stateDir, now, path.basename(file, '.json'));
+  }
   const hookTrigger = backingOff && !watchRetryDue ? null : trigger;
   if (backingOff && hookTrigger?.source !== 'pr-status') {
     const detail = `nextProbeAt=${new Date(backoffUntil).toISOString()}`;
     const lastResult = { decision: 'skip', exitCode: EXIT_SKIP, reason: 'snapshot-failure-backoff', detail, checkedAt: now };
     persist(file, { ...previous, lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult });
-    emit(args, { ...lastResult, repo: args.repo, number: args.number }, out);
+    const nextCheckAt = computeNextCheckAt(previous, now, { webhookHealthy, fallbackNextAt: backoffUntil, reason: lastResult.reason });
+    emit(args, { ...lastResult, repo: args.repo, number: args.number, ...(nextCheckAt ? { nextCheckAt } : {}) }, out);
+    emitNextCheckAt(nextCheckAt, diagnostic);
     return EXIT_SKIP;
   }
   // 同一账号下任一 PR 触发 GitHub 限流后,其余 PR(含 pr-status 提前触发)在重置前直接静默跳过,
@@ -2554,12 +2787,15 @@ async function gateMain(args, ctx) {
     const detail = `shared GitHub rate limit; nextProbeAt=${isoAt(sharedRateLimit.until)}`;
     const lastResult = { decision: 'skip', exitCode: EXIT_SKIP, reason: 'snapshot-failure-backoff', detail, checkedAt: now };
     persist(file, { ...(previous ?? {}), lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult });
-    emit(args, { ...lastResult, repo: args.repo, number: args.number }, out);
+    const nextCheckAt = computeNextCheckAt(previous, now, { webhookHealthy, sharedRateLimitUntil: sharedRateLimit.until, reason: lastResult.reason });
+    emit(args, { ...lastResult, repo: args.repo, number: args.number, ...(nextCheckAt ? { nextCheckAt } : {}) }, out);
+    emitNextCheckAt(nextCheckAt, diagnostic);
     return EXIT_SKIP;
   }
   const isReconcileWatch = hookTrigger?.kind === 'watch' && hookTrigger?.reason === 'reconcile';
   const settledBaseline = isSettledBaselineWait(previous);
-  const targetedWait = Boolean(previous?.wait)
+  const passiveRetry = isPassiveRetryWait(previous);
+  const targetedWait = Boolean(previous?.wait) && !passiveRetry
     && ((previous.wait.threads?.length ?? 0) > 0
       || ((previous.wait.checks?.length ?? 0) > 0 && !settledBaseline));
   // 宿主看到这个 PR 的状态变了而提前触发的一轮:不看节奏;明确状态变化直接完整读取,
@@ -2575,16 +2811,31 @@ async function gateMain(args, ctx) {
   });
   // 按阶段决定这一轮要不要看:不到时间就直接跳过,不调用 GitHub,也不改状态。
   const scheduledRetryDue = backoffUntil > 0 && !backingOff;
-  if (args.pacing && !scheduledRetryDue && !autoMergeProbeBypass) {
-    const pace = pacingDue(previous, now, { triggered, minPassSpacingMs: args.minPassSpacingMs });
+  const ruleFullReadDue = ruleFullReadAt(previous, args.rule) <= now;
+  // Keep the rule's full-read/retry deadline even if the host honors the
+  // longer webhook-aware sleep. GitHub failure and rate-limit backoff above
+  // intentionally take precedence over the rule deadline.
+  const nextCheckForRule = (state, options) => {
+    const next = computeNextCheckAt(state, now, { webhookHealthy, ...options });
+    const ruleAt = ruleFullReadAt(state, args.rule, now);
+    return Number.isFinite(ruleAt) ? Math.min(next ?? Infinity, ruleAt) : next;
+  };
+  if (args.pacing && !scheduledRetryDue && !ruleFullReadDue && !autoMergeProbeBypass) {
+    const pace = pacingDue(previous, now, { triggered, minPassSpacingMs: args.minPassSpacingMs, webhookHealthy });
     if (!pace.due) {
+      const nextCheckAt = nextCheckForRule(previous, {
+        fallbackNextAt: pace.nextAt ?? null,
+        reason: 'not-due',
+      });
       emit(args, {
         exitCode: EXIT_SKIP,
         repo: args.repo,
         number: args.number,
         reason: 'not-due',
         detail: pace.nextAt ? `pace=${pace.pace}; next look at ${isoAt(pace.nextAt)}` : `pace=${pace.pace}`,
+        ...(nextCheckAt ? { nextCheckAt } : {}),
       }, out);
+      emitNextCheckAt(nextCheckAt, diagnostic);
       if (!args.json && !recovering) emitPrecheckOk();
       return EXIT_SKIP;
     }
@@ -2599,7 +2850,7 @@ async function gateMain(args, ctx) {
   // A merged PR on GitHub is irreversible: once merged is already persisted, evaluate the
   // terminal cleanup / backoff / silence state machine locally with zero GitHub API calls.
   const mergedLocalBypass = Boolean(previous?.merged === true && !diagnostic && !newFollow && !recovering);
-  const skipProbe = mergedLocalBypass || args.triggered || newFollow || diagnostic || autoMergeProbeBypass
+  const skipProbe = mergedLocalBypass || ruleFullReadDue || args.triggered || newFollow || diagnostic || autoMergeProbeBypass
     || (hookTrigger?.kind === 'watch' && !isReconcileWatch)
     || targetedWait || recovering
     || mustFullReadBeforeProbe(previous, now, args.maxSilenceMs)
@@ -2608,23 +2859,25 @@ async function gateMain(args, ctx) {
   const probe = parseProbe(probeRun);
   if (!skipProbe && probeAllowsSkip(previous, probe, now, args.maxSilenceMs)) {
     const lastResult = { decision: 'skip', exitCode: EXIT_SKIP, reason: 'unchanged', detail: 'probe matches the last full read', checkedAt: now };
-    persist(file, { ...previous, lastProbeAt: now, lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult });
-    emit(args, { ...lastResult, repo: args.repo, number: args.number }, out);
+    const nextState = { ...previous, lastProbeAt: now, lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult };
+    persist(file, nextState);
+    const nextCheckAt = nextCheckForRule(nextState, { reason: lastResult.reason });
+    emit(args, { ...lastResult, repo: args.repo, number: args.number, ...(nextCheckAt ? { nextCheckAt } : {}) }, out);
+    emitNextCheckAt(nextCheckAt, diagnostic);
     if (!args.json) emitPrecheckOk();
     return EXIT_SKIP;
   }
-  // An explicit GitHub rate limit on the probe must enter the existing backoff path immediately
-  // without issuing a second (full snapshot) set of API calls while already rate-limited.
-  const probeRateLimited = Boolean(
-    probeRun && probeRun.code !== 0 && snapshotDiagnosis(String(probeRun.stderr ?? '')).kind === 'rate-limit',
-  );
-  if (!mergedLocalBypass && !probeRateLimited && !diagnostic) {
+  const probeFailureKind = probeRun && probeRun.code !== 0 ? snapshotDiagnosis(probeRun.stderr).kind : null;
+  const useProbeFailure = probeFailureKind === 'rate-limit' || probeFailureKind === 'auth';
+  if (!mergedLocalBypass && !useProbeFailure && !diagnostic) {
     const sharedRestLimit = readSharedRateLimit(args.stateDir, now, 'rest');
     if (sharedRestLimit) {
       const detail = `shared GitHub REST rate limit; nextProbeAt=${isoAt(sharedRestLimit.until)}`;
       const lastResult = { decision: 'skip', exitCode: EXIT_SKIP, reason: 'snapshot-failure-backoff', detail, checkedAt: now };
       persist(file, { ...(previous ?? {}), lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult });
-      emit(args, { ...lastResult, repo: args.repo, number: args.number }, out);
+      const nextCheckAt = computeNextCheckAt(previous, now, { webhookHealthy, sharedRateLimitUntil: sharedRestLimit.until, reason: lastResult.reason });
+      emit(args, { ...lastResult, repo: args.repo, number: args.number, ...(nextCheckAt ? { nextCheckAt } : {}) }, out);
+      emitNextCheckAt(nextCheckAt, diagnostic);
       return EXIT_SKIP;
     }
   }
@@ -2661,7 +2914,7 @@ async function gateMain(args, ctx) {
     : null;
   const run = mergedLocalBypass
     ? { code: 0, stdout: '', stderr: '' }
-    : probeRateLimited
+    : useProbeFailure
       ? { code: probeRun.code, stdout: '', stderr: String(probeRun.stderr ?? '') }
       : await ctx.runSnapshot(args.snapshot, args.repo, args.number, {
           stateDir: diagnostic ? null : args.stateDir,
@@ -2797,19 +3050,28 @@ async function gateMain(args, ctx) {
   const preAutoMergeWatch = preAutoMergeBaseline
     ? evaluateWatch(preAutoMergeBaseline, snap, now, lastKnownConflictingForAutoMerge, { reviewerBots: waitFor })
     : null;
-  const hasBlockingRemarks = preAutoMergeWatch
+  const hasNewBlockingRemarks = preAutoMergeWatch
     ? hasBlockingAutoMergeRemarks(preAutoMergeWatch.events, snap, waitFor)
     : false;
-  if (!diagnostic && autoMergePolicy && isSnapshotEligibleForAutoMerge(snap, settle, {
-    hasBlockingRemarks,
-  })) {
+  const filteredBlockingIds = preAutoMergeWatch?.next.autoMergeBlockedByFilteredRemarks ?? [];
+  const waitingOnWorktree = previous?.wait?.worktree === true && previous.wait.headSha === snap.latestCommitOid;
+  let autoMergeFilteredNotice = null;
+  if (!diagnostic && autoMergePolicy && !waitingOnWorktree && isSnapshotEligibleForAutoMerge(snap, settle)
+      && !hasBlockedAutoMergeAttempt({ autoMergeAttempts }, snap.latestCommitOid)) {
     const policyMatch = matchAutoMergePolicy(autoMergePolicy, {
       repo: args.repo,
       number: args.number,
       viewer: snap.viewer,
       baseRefName: snap.baseRefName,
     });
-    if (policyMatch && !hasBlockedAutoMergeAttempt({ autoMergeAttempts }, snap.latestCommitOid)) {
+    if (policyMatch && filteredBlockingIds.length) {
+      const pending = previous?.pendingWatch;
+      // Retrying the first pending batch must not absorb a later comment.
+      if (pending?.filteredNoticeIds || (!pending && !hasNewBlockingRemarks)) {
+        autoMergeFilteredNotice = filteredRemarksNotice(snap, filteredBlockingIds, pending, waitFor);
+      }
+    }
+    if (policyMatch && !filteredBlockingIds.length && !hasNewBlockingRemarks) {
       const mergeRes = await ctx.runAutoMerge({
         repo: args.repo,
         number: args.number,
@@ -2923,8 +3185,11 @@ async function gateMain(args, ctx) {
     settle,
     autoMergeEnqueued,
     autoMergeAttempt,
+    autoMergeFilteredNotice,
     readyAction: readyPolicy.action,
     reviewerBots: waitFor,
+    rule: args.rule,
+    ruleFile: args.ruleFile,
   });
   if (autoMergeDetail) {
     if (autoMergeEnqueued && decision.exitCode === EXIT_SKIP) {
@@ -3016,9 +3281,12 @@ async function gateMain(args, ctx) {
     : snapshotHasProbe
       ? snapProbe
       : probe;
-  persist(file, {
+  const persistedState = {
     // watch 只由 --ack / --defer 或「没有新事件」推进,放行时不推进
     watch: decision.nextWatch,
+    ...(args.rule !== 'default' ? { followRule: args.rule, ruleIssue: decision.ruleIssue ?? null } : {}),
+    ...(decision.nextRuleState && (decision.ruleIssue || decision.nextPendingWatch || decision.reason === 'settling')
+      ? { ruleState: decision.nextRuleState } : {}),
     ...((decision.nextOutdatedCleanupKey || previous?.outdatedCleanupKey)
       ? { outdatedCleanupKey: decision.nextOutdatedCleanupKey || previous.outdatedCleanupKey } : {}),
     ...(previous?.followStartId ? { followStartId: previous.followStartId } : {}),
@@ -3120,7 +3388,17 @@ async function gateMain(args, ctx) {
       snap,
       typeof previous?.lastKnownConflicting === 'boolean' ? previous.lastKnownConflicting : null,
     ),
-  });
+  };
+  persist(file, persistedState);
+
+  const nextCheckAt = decision.exitCode === EXIT_SKIP
+    ? nextCheckForRule(persistedState, {
+        settle: readyPolicy.action === 'merge'
+          ? settle
+          : (settle?.open ? { open: true, until: settle.until } : null),
+        reason: decision.reason,
+      })
+    : null;
 
   emit(args, {
     exitCode: decision.exitCode,
@@ -3130,8 +3408,10 @@ async function gateMain(args, ctx) {
     detail: diagnostic ? `${decision.detail}; diagnostic only, follow-up state unchanged` : decision.detail,
     report: decision.report,
     verdict: snap.verdict ?? null,
+    ...(nextCheckAt ? { nextCheckAt } : {}),
     ...(passed ? { finish: FINISH_HINT } : {}),
   }, out);
+  emitNextCheckAt(nextCheckAt, diagnostic);
   // Optional host marker: healthy SKIP is recovery, backoff SKIP is not.
   if (!args.json && checkSucceeded) {
     emitPrecheckOk();
@@ -3184,13 +3464,17 @@ export async function readHookTrigger(stdin = process.stdin, timeoutMs = 500) {
   try {
     const payload = JSON.parse(text);
     const trigger = payload && typeof payload.trigger === 'object' ? payload.trigger : null;
+    const webhookHealthy = payload?.webhookHealthy === true;
     if (payload?.event === 'schedule-pre-run' &&
       (payload.scheduleId === 'test' || payload.scheduleId === 'self-test') && payload.runId === payload.scheduleId) {
       return { kind: 'diagnostic' };
     }
     if (payload?.event === 'schedule-pre-run' && typeof payload.scheduleId === 'string'
       && payload.scheduleId && payload.lastFinishedAt == null) {
-      return { ...trigger, firstScheduleId: payload.scheduleId };
+      return { ...trigger, firstScheduleId: payload.scheduleId, ...(webhookHealthy ? { webhookHealthy: true } : {}) };
+    }
+    if (webhookHealthy) {
+      return { ...(trigger ?? {}), webhookHealthy: true };
     }
     return trigger;
   } catch {
@@ -3233,9 +3517,9 @@ export async function runGate(argv, {
     if (!args.help && !args.lastResult && !args.suggest && !args.ciRetryRequested && env.CINDY_PR_TRACE !== '0') {
       const file = stateFilePath(args.stateDir, args.repo, args.number);
       traceFile = file + '.trace.jsonl';
-      record = { schema: 1, at, replayable: true, repo: args.repo, number: args.number,
-        argv: argv.filter((v,i) => !['--state-dir','--snapshot','--wait'].includes(v)
-          && !['--state-dir','--snapshot','--wait'].includes(argv[i-1])),
+      record = { schema: 1, at, replayable: args.rule !== 'custom', repo: args.repo, number: args.number,
+        argv: argv.filter((v,i) => !['--state-dir','--snapshot','--wait','--rule-file'].includes(v)
+          && !['--state-dir','--snapshot','--wait','--rule-file'].includes(argv[i-1])),
         before: scrub(readState(file), HUMAN_APPROVAL_LANGUAGE),
         repoBefore: scrub(readState(repoStateFilePath(args.stateDir,args.repo)), HUMAN_APPROVAL_LANGUAGE),
         ...(args.waitFile ? {waitPlan:{...scrub(JSON.parse(fs.readFileSync(args.waitFile,'utf8')),HUMAN_APPROVAL_LANGUAGE),reason:'recorded wait'}} : {}) };
@@ -3279,6 +3563,9 @@ export async function runGate(argv, {
         }
         if (typeof event?.firstScheduleId === 'string' && event.firstScheduleId) {
           trigger = { ...trigger, firstScheduleId: event.firstScheduleId };
+        }
+        if (event?.webhookHealthy === true) {
+          trigger = { ...trigger, webhookHealthy: true };
         }
         if (record) record.trigger = trigger;
         return trigger;

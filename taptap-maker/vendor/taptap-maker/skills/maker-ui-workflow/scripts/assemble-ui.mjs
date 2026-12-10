@@ -2129,8 +2129,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-var digest = (value) => createHash("sha256").update(value).digest("hex");
-var layoutDigest = (layout) => digest(JSON.stringify(layout));
+
+// skills/maker-ui-workflow/scripts/assemble-ui-core.mjs
 var responsiveLengths = [
   "left",
   "right",
@@ -2177,15 +2177,15 @@ var responsiveEnums = {
   backgroundFit: ["fill", "contain", "cover", "sliced"],
   overflow: ["visible", "hidden", "scroll"]
 };
-function adaptLayout(ui, layout) {
+function adaptLayout(assert2, ui, layout) {
   const config = layout.adaptation;
   if (config === void 0) return null;
-  assert(config && ["screen", "component"].includes(config.mode), "Invalid adaptation mode");
+  assert2(config && ["screen", "component"].includes(config.mode), "Invalid adaptation mode");
   const shortSide = Math.min(layout.design.width, layout.design.height);
   const logicalShortSide = config.logicalShortSide ?? shortSide;
-  assert(Number.isFinite(logicalShortSide) && logicalShortSide > 0, "Invalid logicalShortSide");
+  assert2(Number.isFinite(logicalShortSide) && logicalShortSide > 0, "Invalid logicalShortSide");
   for (const key of ["safeArea", "nativeMenuInset"])
-    assert(
+    assert2(
       config[key] === void 0 || typeof config[key] === "boolean",
       "Invalid adaptation " + key
     );
@@ -2200,22 +2200,22 @@ function adaptLayout(ui, layout) {
   };
   visit(ui);
   const overrides = config.nodes ?? {};
-  assert(
+  assert2(
     overrides && typeof overrides === "object" && !Array.isArray(overrides),
     "Invalid adaptation nodes"
   );
   for (const [id, props] of Object.entries(overrides)) {
-    assert(
+    assert2(
       nodes.has(id) && props && typeof props === "object" && !Array.isArray(props),
       "Unknown adaptation node: " + id
     );
     for (const [key, value] of Object.entries(props)) {
       const length = responsiveLengths.includes(key);
       const numeric = ["aspectRatio", "flexGrow", "flexShrink"].includes(key);
-      const values = Object.hasOwn(responsiveEnums, key) ? responsiveEnums[key] : void 0;
-      assert(length || numeric || values, "Unsupported adaptation property: " + key);
+      const values = Object.prototype.hasOwnProperty.call(responsiveEnums, key) ? responsiveEnums[key] : void 0;
+      assert2(length || numeric || values, "Unsupported adaptation property: " + key);
       if (value === null) continue;
-      assert(
+      assert2(
         length ? typeof value === "number" && Number.isFinite(value) || typeof value === "string" && /^(auto|-?\d+(?:\.\d+)?%)$/.test(value) : numeric ? Number.isFinite(value) && value >= (key === "aspectRatio" ? 1e-6 : 0) : values.includes(value),
         "Invalid adaptation property: " + id + "." + key
       );
@@ -2257,12 +2257,12 @@ function adaptLayout(ui, layout) {
         continue;
       }
       const explicit = overrides[node.id] || {};
-      const inferX = !["left", "right"].some((key) => Object.hasOwn(explicit, key));
-      const inferY = !["top", "bottom"].some((key) => Object.hasOwn(explicit, key));
+      const inferX = !["left", "right"].some((key) => Object.prototype.hasOwnProperty.call(explicit, key));
+      const inferY = !["top", "bottom"].some((key) => Object.prototype.hasOwnProperty.call(explicit, key));
       if (inferX) anchor(node, "left", "right", "width", reference.width);
       if (inferY) anchor(node, "top", "bottom", "height", reference.height);
       if (overrides[node.id] && ["width", "height", "aspectRatio", "maxWidth", "maxHeight"].some(
-        (key) => Object.hasOwn(overrides[node.id], key)
+        (key) => Object.prototype.hasOwnProperty.call(overrides[node.id], key)
       ))
         proportionalChildren(node, node.width, node.height);
       if (inferX || inferY)
@@ -2324,22 +2324,22 @@ var geometryFields = [
   "backgroundImage",
   "pressedBackgroundImage"
 ];
-function rect(value, label) {
-  assert(
+function rect(assert2, value, label) {
+  assert2(
     Array.isArray(value) && value.length === 4 && value.every(Number.isFinite),
     label + ": invalid rect"
   );
-  assert(value[2] > 0 && value[3] > 0, label + ": non-positive size");
+  assert2(value[2] > 0 && value[3] > 0, label + ": non-positive size");
 }
-function unique(items, label) {
-  assert(Array.isArray(items), label + ": expected array");
+function unique(assert2, items, label) {
+  assert2(Array.isArray(items), label + ": expected array");
   const result = /* @__PURE__ */ new Map();
   for (const item of items) {
-    assert(
+    assert2(
       typeof item.id === "string" && /^[A-Za-z][A-Za-z0-9_-]*$/.test(item.id),
       label + ": invalid ID"
     );
-    assert(!result.has(item.id), label + ": duplicate ID " + item.id);
+    assert2(!result.has(item.id), label + ": duplicate ID " + item.id);
     result.set(item.id, item);
   }
   return result;
@@ -2387,134 +2387,113 @@ function labelFontSize(text, box) {
   );
   return Math.max(1, Math.floor(Math.min(byHeight, box[2] / advance)));
 }
-function readAsset(project, relative) {
-  assert(
-    typeof relative === "string" && relative.startsWith("assets/") && !relative.includes(String.fromCharCode(92)),
-    "Expected assets/ path"
-  );
-  assert(
-    !relative.split("/").some((part) => part === ".." || part === "." || !part),
-    "Unsafe asset path"
-  );
-  const root = fs.realpathSync(project), file = fs.realpathSync(path.join(root, relative));
-  const rel = path.relative(root, file);
-  assert(rel && !rel.startsWith("..") && !path.isAbsolute(rel), "Asset escapes project");
-  return fs.readFileSync(file);
-}
-function verifyImage(project, item) {
-  const bytes = readAsset(project, item.path);
-  assert.equal(digest(bytes), item.sha256, "Image changed: " + item.path);
-  const png = import_pngjs.PNG.sync.read(bytes);
-  assert.equal(png.width, item.width, "Image width changed: " + item.path);
-  assert.equal(png.height, item.height, "Image height changed: " + item.path);
-}
-function assemble(layout, correction = null) {
-  assert.equal(layout.version, 1, "Unsupported layout version");
-  assert.equal(layout.coordinateSpace, "design-pixels", "Expected design-pixels");
-  assert.equal(layout.rectBasis, "asset-canvas", "Rects must describe the full placed PNG");
-  assert(layout.design && /^[a-f0-9]{64}$/.test(layout.design.sha256), "Missing source image hash");
-  assert(
+function* assemble(assert2, layout, correction = null) {
+  assert2.equal(layout.version, 1, "Unsupported layout version");
+  assert2.equal(layout.coordinateSpace, "design-pixels", "Expected design-pixels");
+  assert2.equal(layout.rectBasis, "asset-canvas", "Rects must describe the full placed PNG");
+  assert2(layout.design && /^[a-f0-9]{64}$/.test(layout.design.sha256), "Missing source image hash");
+  assert2(
     Number.isInteger(layout.design.width) && layout.design.width > 0 && Number.isInteger(layout.design.height) && layout.design.height > 0,
     "Invalid design size"
   );
-  assert(
+  assert2(
     ["recognition", "reconstruction-backfill"].includes(layout.provenance),
     "Missing coordinate provenance"
   );
-  const elements = unique(layout.elements, "elements"), assets = unique(layout.assets, "assets");
-  assert(elements.size > 0 && elements.size <= 5e3 && assets.size <= 5e3, "Invalid layout size");
+  const elements = unique(assert2, layout.elements, "elements"), assets = unique(assert2, layout.assets, "assets");
+  assert2(elements.size > 0 && elements.size <= 5e3 && assets.size <= 5e3, "Invalid layout size");
   const roots = layout.elements.filter((item) => item.parentId === null);
-  assert.equal(roots.length, 1, "Expected exactly one root");
+  assert2.equal(roots.length, 1, "Expected exactly one root");
   const root = roots[0];
-  assert.deepEqual(
+  assert2.deepEqual(
     root.rect,
     [0, 0, layout.design.width, layout.design.height],
     "Root must match design"
   );
   const used = /* @__PURE__ */ new Set(), counts = /* @__PURE__ */ new Map(), changes = /* @__PURE__ */ new Map(), byParent = /* @__PURE__ */ new Map();
   for (const item of layout.elements) {
-    rect(item.rect, item.id);
-    assert(
+    rect(assert2, item.rect, item.id);
+    assert2(
       ["Panel", "Button", "Label", "Image"].includes(item.type),
       "Unsupported element type: " + item.id
     );
-    assert(["container", "image", "text"].includes(item.render), "Missing render role: " + item.id);
-    if (item.render === "image") assert(item.assetId, "Unresolved image binding: " + item.id);
+    assert2(["container", "image", "text"].includes(item.render), "Missing render role: " + item.id);
+    if (item.render === "image") assert2(item.assetId, "Unresolved image binding: " + item.id);
     else
-      assert(
+      assert2(
         item.assetId === void 0 && item.pressedAssetId === void 0,
         "Unexpected image binding: " + item.id
       );
-    if (item.type === "Button" || item.type === "Image") assert.equal(item.render, "image");
-    if (item.type === "Label") assert.equal(item.render, "text");
-    if (item.render === "text") assert.equal(item.type, "Label");
-    assert(
+    if (item.type === "Button" || item.type === "Image") assert2.equal(item.render, "image");
+    if (item.type === "Label") assert2.equal(item.render, "text");
+    if (item.render === "text") assert2.equal(item.type, "Label");
+    assert2(
       item.props && typeof item.props === "object" && !Array.isArray(item.props),
       "Missing props: " + item.id
     );
-    assert(
-      !geometryFields.some((key) => Object.hasOwn(item.props, key)),
+    assert2(
+      !geometryFields.some((key) => Object.prototype.hasOwnProperty.call(item.props, key)),
       "Geometry or image in props: " + item.id
     );
-    assert(
+    assert2(
       !["rotate", "scale", "translateX", "translateY", "transformOrigin"].some(
-        (key) => Object.hasOwn(item.props, key)
+        (key) => Object.prototype.hasOwnProperty.call(item.props, key)
       ),
       "Transformed coordinates require explicit conversion: " + item.id
     );
-    if (item !== root) assert(elements.has(item.parentId), "Missing parent: " + item.id);
+    if (item !== root) assert2(elements.has(item.parentId), "Missing parent: " + item.id);
     const siblings = byParent.get(item.parentId) || [];
     siblings.push(item);
     byParent.set(item.parentId, siblings);
     const refs = [item.assetId, item.pressedAssetId].filter((id) => id !== void 0);
     if (item.pressedAssetId !== void 0)
-      assert(item.type === "Button" && item.assetId, "State requires button base: " + item.id);
+      assert2(item.type === "Button" && item.assetId, "State requires button base: " + item.id);
     for (const id of refs) {
-      assert(assets.has(id), "Missing explicit asset binding: " + item.id + " -> " + id);
-      assert(assets.get(id).role === "bound", "Reserve asset cannot be placed: " + id);
+      assert2(assets.has(id), "Missing explicit asset binding: " + item.id + " -> " + id);
+      assert2(assets.get(id).role === "bound", "Reserve asset cannot be placed: " + id);
       used.add(id);
       if (!counts.has(id)) counts.set(id, /* @__PURE__ */ new Set());
       counts.get(id).add(item.id);
     }
   }
   for (const asset of assets.values()) {
-    assert(["bound", "reserve"].includes(asset.role), "Invalid asset role: " + asset.id);
-    assert(
+    assert2(["bound", "reserve"].includes(asset.role), "Invalid asset role: " + asset.id);
+    assert2(
       typeof asset.path === "string" && asset.path.startsWith("assets/") && !asset.path.includes(String.fromCharCode(92)) && !asset.path.split("/").some((part) => !part || part === "." || part === ".."),
       "Invalid asset path: " + asset.id
     );
-    assert(/^[a-f0-9]{64}$/.test(asset.sha256), "Missing asset hash: " + asset.id);
-    assert(
+    assert2(/^[a-f0-9]{64}$/.test(asset.sha256), "Missing asset hash: " + asset.id);
+    assert2(
       Number.isInteger(asset.width) && asset.width > 0 && Number.isInteger(asset.height) && asset.height > 0,
       "Invalid asset size"
     );
     if (asset.role === "bound")
-      assert(used.has(asset.id), "Unused asset must be reserve: " + asset.id);
+      assert2(used.has(asset.id), "Unused asset must be reserve: " + asset.id);
   }
   if (correction) {
-    assert.equal(correction.version, 1);
-    assert.equal(
+    assert2.equal(correction.version, 1);
+    assert2.equal(
       correction.layoutSha256,
-      layoutDigest(layout),
+      yield JSON.stringify(layout),
       "Correction belongs to another layout revision"
     );
-    assert(
+    assert2(
       correction.review && correction.review.designSha256 === layout.design.sha256 && typeof correction.review.evidence === "string" && correction.review.evidence.trim(),
       "Missing visual review evidence"
     );
-    unique(correction.adjustments, "adjustments");
+    unique(assert2, correction.adjustments, "adjustments");
     for (const change of correction.adjustments) {
-      assert(
+      assert2(
         elements.has(change.id) && change.id !== root.id,
         "Unknown/root correction: " + change.id
       );
-      assert.deepEqual(
+      assert2.deepEqual(
         change.before,
         elements.get(change.id).rect,
         "Stale correction: " + change.id
       );
-      rect(change.after, change.id);
-      assert(
+      rect(assert2, change.after, change.id);
+      assert2(
         typeof change.reason === "string" && change.reason.trim(),
         "Missing correction reason"
       );
@@ -2523,7 +2502,7 @@ function assemble(layout, correction = null) {
   }
   const visited = /* @__PURE__ */ new Set(), placements = [];
   function build(item, parent, parentRect, depth) {
-    assert(depth < 100 && !visited.has(item.id), "Cyclic or excessively deep layout");
+    assert2(depth < 100 && !visited.has(item.id), "Cyclic or excessively deep layout");
     visited.add(item.id);
     const base = item.rect, shiftX = parent ? parentRect[0] - parent.rect[0] : 0;
     const shiftY = parent ? parentRect[1] - parent.rect[1] : 0;
@@ -2562,13 +2541,13 @@ function assemble(layout, correction = null) {
     return node;
   }
   const ui = build(root, null, null, 0);
-  assert.equal(visited.size, elements.size, "Disconnected or cyclic elements");
-  const adaptation = adaptLayout(ui, layout);
+  assert2.equal(visited.size, elements.size, "Disconnected or cyclic elements");
+  const adaptation = adaptLayout(assert2, ui, layout);
   return {
     ui,
     report: {
       version: 1,
-      layoutSha256: layoutDigest(layout),
+      layoutSha256: yield JSON.stringify(layout),
       provenance: layout.provenance,
       visualReview: correction ? correction.review : null,
       reserveAssets: layout.assets.filter((asset) => asset.role === "reserve").map((asset) => asset.id),
@@ -2581,44 +2560,44 @@ function assemble(layout, correction = null) {
     }
   };
 }
-function layoutFromBbox(input) {
+function* layoutFromBbox(assert2, input) {
   const bbox = input.bbox;
   if (input.ui) {
-    assert(
+    assert2(
       typeof input.ui.id === "string" && input.ui.id.length > 0,
       "Missing UI archive identity"
     );
-    assert.equal(
+    assert2.equal(
       input.ui.bboxSha256,
-      digest(JSON.stringify(bbox)),
+      yield JSON.stringify(bbox),
       "Bbox does not match this UI resource bundle"
     );
   }
-  assert(
+  assert2(
     bbox && bbox.version === 1 && bbox.coordinateSpace === "design-pixels" && bbox.bboxFormat === "xywh",
     "Expected version=1 design-pixels xywh Bbox JSON"
   );
-  assert(
+  assert2(
     bbox.design && bbox.cutSource && Array.isArray(bbox.elements) && bbox.elements.length > 0 && bbox.elements.length <= 500 && Array.isArray(bbox.texts) && bbox.texts.length <= 1e3,
     "Missing Bbox sources or two-pass results"
   );
   for (const image of [bbox.design, bbox.cutSource]) {
-    assert(
+    assert2(
       typeof image.path === "string" && /^[a-f0-9]{64}$/.test(image.sha256) && Number.isInteger(image.width) && image.width > 0 && Number.isInteger(image.height) && image.height > 0,
       "Invalid Bbox source identity"
     );
   }
-  const elements = unique(bbox.elements, "bbox.elements");
-  const texts = unique(bbox.texts, "bbox.texts");
+  const elements = unique(assert2, bbox.elements, "bbox.elements");
+  const texts = unique(assert2, bbox.texts, "bbox.texts");
   const bindings = /* @__PURE__ */ new Map();
-  assert(input.confirmed !== false, "UI asset bindings are not confirmed");
-  assert(
+  assert2(input.confirmed !== false, "UI asset bindings are not confirmed");
+  assert2(
     Array.isArray(input.bindings) && Array.isArray(input.assets),
     "Explicit assets and bindings are required"
   );
   for (const binding of input.bindings) {
-    assert(binding.review !== "unreviewed", "Unreviewed UI binding: " + binding.elementId);
-    assert(
+    assert2(binding.review !== "unreviewed", "Unreviewed UI binding: " + binding.elementId);
+    assert2(
       elements.has(binding.elementId) && !bindings.has(binding.elementId) && typeof binding.assetId === "string",
       "Unknown or duplicate Bbox binding"
     );
@@ -2626,21 +2605,21 @@ function layoutFromBbox(input) {
   }
   const artTextBindings = /* @__PURE__ */ new Map();
   for (const binding of input.artTextBindings || []) {
-    assert(
+    assert2(
       binding && typeof binding.textId === "string" && !artTextBindings.has(binding.textId) && typeof binding.assetId === "string" && texts.has(binding.textId),
       "Unknown or duplicate art text binding"
     );
     artTextBindings.set(binding.textId, binding);
   }
   for (const binding of artTextBindings.values()) {
-    assert(
+    assert2(
       input.assets.some((asset) => asset.id === binding.assetId && asset.role === "bound"),
       "Missing explicit art text asset binding: " + binding.textId
     );
   }
   const checkRect = (value, id) => {
-    rect(value, id);
-    assert(
+    rect(assert2, value, id);
+    assert2(
       value[0] >= 0 && value[1] >= 0 && value[0] + value[2] <= bbox.design.width && value[1] + value[3] <= bbox.design.height,
       "Bbox outside design: " + id
     );
@@ -2654,13 +2633,13 @@ function layoutFromBbox(input) {
     props: {}
   };
   const images = bbox.elements.map((element) => {
-    assert(
+    assert2(
       /^E[0-9]{3,}$/.test(element.id) && ["icon", "frame", "panel", "button", "tab", "title"].includes(element.type) && (element.parent === null || elements.has(element.parent)),
       "Invalid Bbox element"
     );
     checkRect(element.bbox, element.id);
     const binding = bindings.get(element.id);
-    assert(binding, "Missing explicit PNG binding: " + element.id);
+    assert2(binding, "Missing explicit PNG binding: " + element.id);
     return {
       id: element.id,
       parentId: element.parent || "root",
@@ -2673,7 +2652,7 @@ function layoutFromBbox(input) {
     };
   });
   const labels = bbox.texts.map((text) => {
-    assert(
+    assert2(
       /^T[0-9]{3,}$/.test(text.id) && !elements.has(text.id) && typeof text.text === "string" && text.text.trim() && text.cutout === false && (text.parentId === null || elements.has(text.parentId)) && ["left", "center", "right"].includes(text.align) && /^#[a-f0-9]{6}$/i.test(text.color) && typeof text.bold === "boolean",
       "Invalid Bbox text"
     );
@@ -2712,7 +2691,7 @@ function layoutFromBbox(input) {
       }
     };
   });
-  assert.equal(texts.size, labels.length);
+  assert2.equal(texts.size, labels.length);
   return {
     version: 1,
     coordinateSpace: "design-pixels",
@@ -2739,6 +2718,42 @@ function layoutFromBbox(input) {
       ...labels
     ]
   };
+}
+
+// skills/maker-ui-workflow/scripts/assemble-ui-lib.mjs
+var digest = (value) => createHash("sha256").update(value).digest("hex");
+var layoutDigest = (layout) => digest(JSON.stringify(layout));
+function readAsset(project, relative) {
+  assert(
+    typeof relative === "string" && relative.startsWith("assets/") && !relative.includes(String.fromCharCode(92)),
+    "Expected assets/ path"
+  );
+  assert(
+    !relative.split("/").some((part) => part === ".." || part === "." || !part),
+    "Unsafe asset path"
+  );
+  const root = fs.realpathSync(project), file = fs.realpathSync(path.join(root, relative));
+  const rel = path.relative(root, file);
+  assert(rel && !rel.startsWith("..") && !path.isAbsolute(rel), "Asset escapes project");
+  return fs.readFileSync(file);
+}
+function verifyImage(project, item) {
+  const bytes = readAsset(project, item.path);
+  assert.equal(digest(bytes), item.sha256, "Image changed: " + item.path);
+  const png = import_pngjs.PNG.sync.read(bytes);
+  assert.equal(png.width, item.width, "Image width changed: " + item.path);
+  assert.equal(png.height, item.height, "Image height changed: " + item.path);
+}
+function runWithDigest(steps, hash) {
+  let step = steps.next();
+  while (!step.done) step = steps.next(hash(step.value));
+  return step.value;
+}
+function assemble2(layout, correction = null) {
+  return runWithDigest(assemble(assert, layout, correction), digest);
+}
+function layoutFromBbox2(input) {
+  return runWithDigest(layoutFromBbox(assert, input), digest);
 }
 function run(project, layoutFile, outputDirectory, correctionFile) {
   return assembleUiInput(
@@ -2801,9 +2816,9 @@ function assembleUiInput(project, input, outputDirectory, correction = null) {
       delete asset.contentRect;
     }
   }
-  const layout = input.bbox ? layoutFromBbox(input) : input;
+  const layout = input.bbox ? layoutFromBbox2(input) : input;
   if (input.bbox) verifyImage(project, input.bbox.cutSource);
-  const result = assemble(layout, correction);
+  const result = assemble2(layout, correction);
   result.ui.name = screen.name.trim();
   result.report.screen = { name: screen.name.trim(), key: screen.key };
   for (const item of [layout.design, ...layout.assets])
@@ -2851,12 +2866,12 @@ if (process.argv[1] && fs2.realpathSync(process.argv[1]) === fileURLToPath(impor
   }
 }
 export {
-  assemble,
+  assemble2 as assemble,
   assembleUiInput,
   digest,
   labelFontSize,
   layoutDigest,
-  layoutFromBbox,
+  layoutFromBbox2 as layoutFromBbox,
   readAsset,
   run
 };
