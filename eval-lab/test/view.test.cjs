@@ -176,15 +176,27 @@ test('real view: banks, model matrix, author calibration, history export, mobile
  assert.match(await page.locator('#job-models-notice-text').textContent(),/已加入 Grok 4\.7.*追加 10 份作答/);
  assert.match(await page.locator('#job-config').textContent(),/3 组模型配置/);
  // 2) Unified picker 1-click add: pick GPT-6 Astra high -> adds immediately; picking it again opens effort picker dialog.
- await page.evaluate(()=>{window.cindyUI={pickModel:async()=>({ok:true,route:{agentKind:'codex',providerId:'example-openai',model:'gpt-6-astra',effort:'high',fastMode:false}})};});
+ await page.evaluate(()=>{
+  const model={...__previewState.models.find(m=>m.model==='gpt-6-astra'),agentDeviceId:'share:fixture',custom:false};
+  const route={agentKind:model.harness,providerId:model.provider,model:model.model,agentDeviceId:model.agentDeviceId,effort:'high',fastMode:false};
+  window.cindyUI={pickModel:async()=>({ok:true,route})};
+  const post=channel.postMessage.bind(channel);
+  channel.postMessage=message=>{
+   if(message.action!=='add_picked_model')return post(message);
+   const ok=message.args.route?.agentDeviceId===model.agentDeviceId;
+   channel.onmessage({data:{type:'response',id:message.id,ok,result:{model,effort:'high',fast:false}}});
+  };
+  window.__restoreModelPicker=()=>{channel.postMessage=post;delete window.cindyUI;};
+ });
  await page.locator('#job-add-model').click();
  await page.waitForFunction(()=>document.querySelectorAll('.live-score-card').length===4);
  assert.match(await page.locator('#job-models-notice-text').textContent(),/已加入 GPT-6 Astra/);
+ assert.equal(await page.evaluate(()=>__previewState.job.items.some(item=>item.model==='gpt-6-astra'&&item.agentDeviceId==='share:fixture')),true);
  await page.locator('#job-add-model').click();
  await page.locator('#job-add-dialog').waitFor({state:'visible'});
  assert.match(await page.locator('#job-add-error').textContent(),/勾选其他强度/);
  await page.locator('#job-add-dialog [data-close]').first().click();
- await page.evaluate(()=>{delete window.cindyUI;});
+ await page.evaluate(()=>window.__restoreModelPicker());
  // 3) Remove GPT-6 Astra and Grok 4.7 mid-run -> scoreboard returns cleanly to the original 2 configurations.
  await page.locator('[data-job-remove]').last().click();
  await page.waitForFunction(()=>document.querySelectorAll('.live-score-card').length===3);

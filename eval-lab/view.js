@@ -96,11 +96,15 @@ async function addRoute(route){
  if(route.agentDeviceId&&!allowRemoteRoutes())throw Error('当前 Cindy 版本不支持共享或远程模型来源，请升级 Cindy 后重试，或选择本机来源。');
  await acceptPicked(await rpc('add_picked_model',{route}));
 }
+async function resolvePickedModel(model){
+ if(!model)throw Error('未获取到有效模型配置');
+ const cur=catalogRow(model);
+ if(!cur||(cur.custom&&!model.custom)){await refresh().catch(()=>{});const after=catalogRow(model);if(!after)state.models=[...state.models,model];else if(after.custom&&!model.custom)state.models=state.models.map(x=>pickKey(x)===pickKey(model)?model:x);}
+ const resolved=catalogRow(model);if(!resolved)throw Error('这个模型的来源暂时不能用于评测，请换一个来源。');
+ return resolved;
+}
 async function acceptPicked(r){
- if(!r?.model)throw Error('未获取到有效模型配置');
- const cur=catalogRow(r.model);
- if(!cur||(cur.custom&&!r.model.custom)){await refresh().catch(()=>{});const after=catalogRow(r.model);if(!after)state.models=[...state.models,r.model];else if(after.custom&&!r.model.custom)state.models=state.models.map(x=>pickKey(x)===pickKey(r.model)?r.model:x);}
- const m=catalogRow(r.model);if(!m)throw Error('这个模型的来源暂时不能用于评测，请换一个来源。');
+ const m=await resolvePickedModel(r?.model);
  const res=addPick(m,{effort:r.effort,fast:r.fast});
  notify(res.isNew?tr('已加入 {name} · {source}',{name:m.label,source:sourceText(m)}):res.added?tr('{name} 已在清单中，加上了「{effort}」',{name:m.label,effort:effortLabel(m,res.added)}):tr('{name} 已在清单中',{name:m.label}));
 }
@@ -504,9 +508,7 @@ async function onJobAddModel(button){
    if(picked.route?.agentDeviceId&&!allowRemoteRoutes())throw Error('当前 Cindy 版本不支持共享或远程模型来源，请升级 Cindy 后重试，或选择本机来源。');
    r=await rpc('add_picked_model',{route:picked.route});
   }
-  if(!r?.model)throw Error('未获取到有效模型配置');
-  if(!catalogRow(r.model)){await refresh().catch(()=>{});if(!catalogRow(r.model)&&r.model.custom)state.models=[...state.models,r.model];}
-  const m=catalogRow(r.model);if(!m)throw Error('这个模型的来源暂时不能用于评测，请换一个来源。');
+  const m=await resolvePickedModel(r?.model);
   const effort=r.effort&&m.efforts.includes(r.effort)?r.effort:defaultEffort(m);
   const fast=r.fast==='ultrafast'&&m.ultrafast?'ultrafast':r.fast===true&&m.fast?true:false;
   const cfg={model:m.model,harness:m.harness,provider:m.provider,effort,...(m.agentDeviceId?{agentDeviceId:m.agentDeviceId}:{}),...(fast?{fast}:{})};

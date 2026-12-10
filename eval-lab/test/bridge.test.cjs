@@ -1230,6 +1230,48 @@ test('mid-run add creates an independent hidden wave sharing concurrency and sto
  await b.ui('stop-done','query');
  assert.equal(b.config.batch.status,'cancelled');
 });
+test('concurrent removals and polling share the batch queue without blocking stop',{timeout:2000},async()=>{
+ const b=bridge(),low={...configuration,effort:'low'};
+ await b.ui('start','start',{...args,configurations:[configuration,low]});
+ assert.equal(b.replies.find(r=>r.id==='start').ok,true);
+ const writeStarted=Promise.withResolvers(),releaseWrite=Promise.withResolvers(),library=b.cindy.library;
+ b.cindy.library=async x=>{
+  if(x.op==='write'){b.cindy.library=library;writeStarted.resolve();await releaseWrite.promise;}
+  return library(x);
+ };
+ const first=b.ui('remove-first','batch_remove_config',configuration);
+ await writeStarted.promise;
+ const second=b.ui('remove-second','batch_remove_config',low),poll=b.ui('poll','query');
+ await new Promise(resolve=>setImmediate(resolve));
+ releaseWrite.resolve();
+ await Promise.all([first,second,poll]);
+ for(const id of ['remove-first','remove-second','poll'])assert.equal(b.replies.find(r=>r.id===id)?.ok,true,id);
+ assert.equal(b.config.batch.items.filter(x=>x.status==='cancelled'&&x.removedByUser).length,2);
+ await b.ui('stop','cancel');
+ await b.ui('stop-poll','query');
+ assert.ok(b.calls.some(c=>c.send?.requestKey?.endsWith(':stop')));
+});
+for(const pause of ['confirmation','authorization','permission'])test('paused wave still counts its live Worker: '+pause,async()=>{
+ const b=bridge(),low={...configuration,effort:'low'};
+ await b.ui('start','start',{...args,concurrency:1});
+ assert.equal(b.replies.find(r=>r.id==='start').ok,true);
+ const {coordinator,items}=b.config.batch,taskId=coordinator.taskId;
+ const worker={worker_id:'active',session_id:'answer',label:'eval-'+items[0].runId.replaceAll('-','').slice(0,27),status:'running',is_working:true};
+ const get=b.cindy.tasks.get;
+ if(pause==='permission')b.cindy.tasks.get=async x=>({...await get(x),...(x.taskId===taskId?{permissionMode:'default'}:{})});
+ if(pause==='authorization')b.cindy.tasks.readMessages=async x=>({items:x.taskId===taskId?[{role:'tool_result',createdAt:Date.now(),content:'<tool_use_error>user rejected MCP tool call</tool_use_error>'}]:[]});
+ let workers=[worker];
+ b.cindy.tasks.getTeam=async x=>({ok:true,leadWorking:false,waitingForUser:x.taskId===taskId&&pause==='confirmation',capacity:{hardLimit:4,remainingSlots:4},workers:x.taskId===taskId?workers:[]});
+ const appendedSchedules=()=>b.calls.filter(c=>c.method==='coordinator_state'&&c.params.id.endsWith('-w1'));
+ await b.ui('add','batch_add_models',{configurations:[low]});
+ assert.equal(b.replies.find(r=>r.id==='add').ok,true);
+ assert.equal(appendedSchedules().at(-1)?.params.assignments.length,0);
+ if(pause!=='authorization'){
+  workers=[];
+  await b.ui('released','query');
+  assert.equal(appendedSchedules().at(-1)?.params.assignments.length,1);
+ }
+});
 test('mid-run add before Wave 0 freezes its plan appends directly to Wave 0',async()=>{
  const twoModels={ok:true,models:[{id:'test-model',name:'Model A',agent:'codex',providerId:'own-account',providerName:'My account',efforts:['low','high'],defaultEffort:'high'},{id:'model-b',name:'Model B',agent:'codex',providerId:'own-account',providerName:'My account',efforts:['low','high'],defaultEffort:'high'}]};
  const b=bridge({root:'/selected'},twoModels);

@@ -192,28 +192,29 @@ async function advanceCoordinator(j){
    readyWaves.push(wave);
   }
   const observed=[];
-  for(const wave of readyWaves){
+  for(const wave of [...readyWaves,...permissionWaves.filter(w=>w.state.team)]){
    const st=wave.state,team=await cindy.tasks.getTeam({taskId:st.coordinator.taskId});
    if(!team.ok)throw Error('无法核对协同状态');
    st.capacity=team.capacity;st.coordinatorUsage=team.coordinatorUsage;st.leadWorking=!!team.leadWorking;st.waitingForUser=!!team.waitingForUser;
+   const activeWorkers=team.workers.filter(workerPending);
+   if(permissionWaves.includes(wave)){observed.push({wave,team,blocked:true,activeWorkers});continue;}
    if(team.waitingForUser){
     await revealCoordinator(j,wave);
     if(waves.length===1){j.phase='awaiting_confirmation';j.message='评测主任务正在等待你的确认。请在侧栏打开评测主任务处理确认；插件不会代替你批准或自动催办。';await saveBatch(j);return jobView(j);}
-    observed.push({wave,team,waiting:true,activeWorkers:[],pending:[],cancelActive:[],teamRemaining:0});continue;
+    observed.push({wave,team,waiting:true,activeWorkers});continue;
    }
    if(j.status!=='stopping'&&await coordinatorApprovalBlocked(j,wave)){
     if(waves.length===1)return jobView(j);
-    observed.push({wave,team,blocked:true,activeWorkers:[],pending:[],cancelActive:[],teamRemaining:0});continue;
+    observed.push({wave,team,blocked:true,activeWorkers});continue;
    }
    await settleWorkers(j,team,wave);
-   const activeWorkers=team.workers.filter(workerPending);
    const pending=wave.items.filter(x=>!doneItem(x)&&!x.cancelRequested&&x.prepared&&x.status!=='blocked'&&!team.workers.some(w=>w.label===workerLabel(x.runId)));
    const cancelActive=wave.items.filter(x=>x.cancelRequested&&!doneItem(x)).map(x=>team.workers.find(w=>w.label===workerLabel(x.runId))).filter(w=>w&&workerPending(w)).map(w=>w.label);
    const teamRemaining=Math.max(0,(team.capacity?.remainingSlots??1)+wave.items.filter(x=>x.released&&team.workers.some(w=>w.worker_id===x.workerId)).length);
    observed.push({wave,team,activeWorkers,pending,cancelActive,teamRemaining,quota:0});
   }
   const runnable=observed.filter(o=>!o.waiting&&!o.blocked);
-  const totalActive=runnable.reduce((n,o)=>n+o.activeWorkers.length,0);
+  const totalActive=observed.reduce((n,o)=>n+o.activeWorkers.length,0);
   const hardLimits=runnable.map(o=>o.team.capacity?.hardLimit).filter(n=>Number.isFinite(n)&&n>0);
   const limit=j.concurrency??(hardLimits.length?Math.min(...hardLimits):1);
   let globalBudget=Math.max(0,limit-totalActive),progressed=true;
@@ -606,19 +607,21 @@ async function stopBatch(j){
  else j.message='等待主任务停止回执；未确认前不会开始新批次。';
  await saveBatch(j);return jobView(j);
 }
-let advancing=null,batchMutation=Promise.resolve(),mutatingBatch=false;
-function withBatchMutation(fn){
- const work=batchMutation.then(async()=>{
-  mutatingBatch=true;
-  try{while(advancing)await advancing.catch(()=>{});return await fn();}
-  finally{mutatingBatch=false;}
- });
- batchMutation=work.catch(()=>{});
+let advancing=null,batchWork=Promise.resolve();
+function withBatchWork(fn){
+ const work=batchWork.then(fn,fn);
+ batchWork=work;
  return work;
 }
-function advanceBatch(){if(advancing)return advancing;advancing=advanceBatchOnce().finally(()=>{advancing=null;});return advancing;}
+function advanceBatch({afterCurrent=false}={}){
+ if(!afterCurrent&&advancing&&advancing===batchWork)return advancing;
+ const work=withBatchWork(advanceBatchOnce);
+ advancing=work;
+ const clear=()=>{if(advancing===work)advancing=null;};
+ work.then(clear,clear);
+ return work;
+}
 async function advanceBatchOnce(){
- if(mutatingBatch)await batchMutation.catch(()=>{});
  const j=(await config()).batch;
  const recoverableBlocked=j?.mode==='coordinator'&&j.status==='needs_attention'&&j.items?.some(x=>x.released&&x.status==='blocked'&&x.terminalReceipt?.status==='done'&&acceptedWorkerConfig(x,x.terminalReceipt.acceptedConfig,x.terminalReceipt.workingDir));
  if(recoverableBlocked){j.status='running';j.phase='coordinating';await saveBatch(j);}
@@ -955,7 +958,7 @@ async function action(name,args={},callId,mobilePageId){
   const extraDeviceIds=configurations.map(x=>x?.agentDeviceId).filter(validAgentDeviceId);
   const models=await readModels(current.customModels,{allowRemote,extraDeviceIds});
   const chosen=[...new Map(configurations.map(x=>{const c=verifiedConfiguration(x,models,allowRemote);return [configIdentity(c),c];})).values()];
-  const result=await withBatchMutation(async()=>{
+  const result=await withBatchWork(async()=>{
    const j=(await config()).batch;
    if(j?.mode!=='coordinator'||j.status!=='running'||j.stopRequestedAt)throw Error('当前没有正在进行的评测，无法追加模型。');
    const questions=[...new Set(j.items.map(x=>x.question))];
@@ -990,7 +993,7 @@ async function action(name,args={},callId,mobilePageId){
  }
  if(name==='batch_remove_config'){
   const targetKey=typeof args.configKey==='string'&&args.configKey?args.configKey:configIdentity(args);
-  const outcome=await withBatchMutation(async()=>{
+  const outcome=await withBatchWork(async()=>{
    const j=(await config()).batch;
    if(j?.mode!=='coordinator'||j.status!=='running'||j.stopRequestedAt)throw Error('当前没有正在进行的评测，无法移除模型。');
    const targets=j.items.filter(x=>configIdentity(x.config)===targetKey);
@@ -1046,7 +1049,7 @@ async function action(name,args={},callId,mobilePageId){
   if(!current||!['running','stopping','needs_attention'].includes(current.status)){await cancelPreparation();return launching?{id:'preparation',status:'cancelled',phase:'cancelled',total:0,finished:0,items:[],message:'已停止准备。'}:jobView(current);}
   const saved=await updateConfig(c=>{if(c.batch?.id!==current.id)throw Error('评测批次已变化');return {...c,batch:{...c.batch,stopRequestedAt:Date.now(),status:'stopping',phase:'stopping',message:'已收到停止请求，正在结束当前操作；不再准备后续题目。'}};});
   const job=jobView(saved.batch);channel.postMessage({type:'job-progress',job});
-  try{await cancelPreparation();}finally{if(!advancing)void advanceBatch().catch(e=>progress('停止未完成：'+e.message));}return job;
+  try{await cancelPreparation();}finally{void advanceBatch({afterCurrent:true}).catch(e=>progress('停止未完成：'+e.message));}return job;
  }
  if(name==='cancel_download'){await cancelPreparation();return {ok:true};}
  if(name==='online_install')return installQuestion(args);
