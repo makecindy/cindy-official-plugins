@@ -1056,7 +1056,7 @@ test('status exposes damaged custom bank as an actionable row and keeps history'
 
 const plain=x=>JSON.parse(JSON.stringify(x));
 const OFFICIAL_URL='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-x/index.json';
-const DEFAULT_URL='https://github.com/makecindy/eval-bank/releases/download/eval-bank-20260925/index.json';
+const DEFAULT_URL='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json';
 const officialBanks=[{id:'cindy-eval-v2-x',name:'Cindy 实战题库 v2（跨平台）',description:'跨平台，数值优化与根因修复，独立验收',indexUrl:OFFICIAL_URL,questions:[{key:'perf-a@v1',title:'Perf A',revision:'v1'}]}];
 function officialBridge(){
  const b=bridge({root:'/selected'},undefined,officialBanks),request=b.cindy.node.request,inspected=[];let installed=false;

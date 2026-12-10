@@ -58,12 +58,12 @@ test('default official index enforces built-in SHA-256 pinning and rejects tampe
 
   // Unnormalized URL variants cannot bypass source() or PINNED_INDICES.
   for(const sneaky of [
-   'https://GITHUB.COM/makecindy/eval-bank/releases/download/eval-bank-20260925/index.json',
-   'https://github.com:443/makecindy/eval-bank/releases/download/eval-bank-20260925/index.json',
-   'https://github.com/makecindy/eval-bank/releases/download/eval-bank-20260925/./index.json',
-   'https://github.com/makecindy/eval-bank/releases/download/x/../eval-bank-20260925/index.json',
-   'https://github.com/makecindy/eval-bank/releases/download/eval-bank-20260925/index%2ejson',
-   'https://github.com/makecindy/eval-bank/releases/download/eval-bank-20260925/%69ndex.json',
+   'https://GITHUB.COM/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json',
+   'https://github.com:443/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json',
+   'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/./index.json',
+   'https://github.com/makecindy/eval-bank/releases/download/x/../cindy-eval-v2-20261206/index.json',
+   'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index%2ejson',
+   'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/%69ndex.json',
   ]){
    await assert.rejects(svc.inspect({root,url:sneaky}),/makecindy GitHub Release/);
   }
@@ -383,12 +383,19 @@ test('metric calibration allows frontier headroom above human reference while en
  const tied=await runCase('h-tie',{ok:true,heap_kb:31.6,speedup:31.6},{ok:true,heap_kb:31.6,speedup:31.6});
  assert.equal(tied.ok,false);
 });
-test('every official bank is pinned and its questions are unique across banks',async()=>{
+test('default and official banks are pinned and every question key is unique across banks',async()=>{
  const fsSync=require('node:fs'),p=require('node:path');
  const official=JSON.parse(fsSync.readFileSync(p.join(__dirname,'../bank/official.json'),'utf8'));
  const defaults=JSON.parse(fsSync.readFileSync(p.join(__dirname,'../bank/catalog.json'),'utf8'));
- assert.ok(Array.isArray(official)&&official.length>0);
- const ids=new Set(),keys=new Set(defaults.map(q=>q.key));
+ assert.match(PINNED_INDICES[DEFAULT_INDEX_URL]||'',/^[a-f0-9]{64}$/,DEFAULT_INDEX_URL+' must be pinned');
+ assert.ok(Array.isArray(defaults)&&defaults.length===10);
+ assert.ok(Array.isArray(official));
+ const ids=new Set(),keys=new Set();
+ for(const q of defaults){
+  assert.match(q.key,/^[a-z0-9][\w.-]*@[\w.-]+$/);assert.equal(q.key.split('@')[1],q.revision);
+  assert.equal(keys.has(q.key),false,q.key+' appears more than once in catalog');keys.add(q.key);
+  assert.equal(typeof q.title,'string');
+ }
  for(const b of official){
   assert.match(b.id,/^[\w.-]{1,64}$/);assert.equal(ids.has(b.id),false);ids.add(b.id);
   assert.equal(typeof b.name,'string');assert.equal(typeof b.description,'string');assert.equal(typeof b.note,'string');
