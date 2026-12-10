@@ -95,19 +95,25 @@ async function grade(p){
  if(execution.code!==0||execution.timedOut)raw={status:'environment_invalid',reason:'Grader process failed or timed out'};
  let calculated=null;if(raw?.status==='graded'){try{calculated=score(spec,raw.items,raw.metrics);}catch(e){raw={status:'environment_invalid',reason:e.message};}}
  const receipt=context.receipt;
- const result={...r,environmentDiagnostic,status:raw?.status==='graded'?'graded':'environment_invalid',score:calculated?.value??null,scoreExact:calculated?.exact??null,...(calculated?.metrics?{metrics:calculated.metrics}:{}),receipt:{...receipt,provenance:receipt.channel==='Cindy task'?'host-api-observed':receipt.provenance==='host-team-observed'?'host-team-observed':'coordinator-reported'},gradedAt:new Date().toISOString(),...timing(receipt,context.gradingStartedAt,Date.now()),reason:raw?.reason??null};
+ const executedEffort=observedExecutedEffort(r.effort,receipt);
+ const result={...r,environmentDiagnostic,status:raw?.status==='graded'?'graded':'environment_invalid',score:calculated?.value??null,scoreExact:calculated?.exact??null,...(calculated?.metrics?{metrics:calculated.metrics}:{}),...(executedEffort?{executedEffort}:{}),receipt:{...receipt,provenance:receipt.channel==='Cindy task'?'host-api-observed':receipt.provenance==='host-team-observed'?'host-team-observed':'coordinator-reported'},gradedAt:new Date().toISOString(),...timing(receipt,context.gradingStartedAt,Date.now()),reason:raw?.reason??null};
  try{await write(completionPath,result);}catch(e){if(e.code!=='EEXIST')throw e;return publish(await read(completionPath));}
  return publish(result);
 }
+function observedExecutedEffort(configured,receipt){
+ const raw=typeof receipt?.acceptedConfig?.effort==='string'?receipt.acceptedConfig.effort.trim():'';
+ if(!raw||raw==='default'||raw===configured)return null;
+ return raw;
+}
 // Review sidecars may add timing and diagnostics, never overwrite independent scores.
-function reviewMetadata(review){const out={};if(!review||typeof review!=='object'||Array.isArray(review))return out;for(const k of ['qualityVersion','environmentDiagnostic','durationSeconds','queueSeconds','gradingSeconds','timingBasis','totalTokens','costUSD','costBasis'])if(review[k]!==undefined)out[k]=review[k];return out;}
+function reviewMetadata(review){const out={};if(!review||typeof review!=='object'||Array.isArray(review))return out;for(const k of ['qualityVersion','environmentDiagnostic','durationSeconds','queueSeconds','gradingSeconds','timingBasis','totalTokens','costUSD','costBasis','executedEffort','interrupted','interruptionCount','interruptedGapSeconds'])if(review[k]!==undefined)out[k]=review[k];return out;}
 async function readReview(file){try{const review=await readMetadata(file);return review&&typeof review==='object'&&!Array.isArray(review)?review:null;}catch(e){if(e.code==='ENOENT')return {};if(e.code==='PACKAGE_INVALID'||e instanceof SyntaxError)return null;throw e;}}
 async function effectiveResult(dir){const result=await read(path.join(dir,'result.json'));return {...result,...reviewMetadata(await readReview(path.join(dir,'assessment-review.json')))};}
 async function reconcileResult(p){
  const {dir,r}=await loadRun(p),old=await effectiveResult(dir),prior=await readReview(path.join(dir,'assessment-review.json'));if(prior===null)throw Error('评分诊断损坏，请恢复诊断文件后重试费用复核；原成绩保留。');const bank=await bankInfo(r.bank),questionDir=await within(bank.root,bank.manifest.questions.find(q=>q.key===r.question).path);
  const environmentDiagnostic=await environmentEvidence(r.workspace,path.join(questionDir,'candidate'));
  const updates={qualityVersion:2,environmentDiagnostic};
- if(p.receipt){const t=timing(p.receipt);for(const [k,v] of Object.entries(t))if(v!=null&&v!=='unavailable'&&v!=='unknown')updates[k]=v;}
+ if(p.receipt){const t=timing(p.receipt);for(const [k,v] of Object.entries(t))if(v!=null&&v!=='unavailable'&&v!=='unknown')updates[k]=v;const eff=observedExecutedEffort(r.effort,p.receipt);if(eff)updates.executedEffort=eff;}
  const target=path.join(dir,'assessment-review.json'),tmp=target+'.'+crypto.randomUUID()+'.tmp';
  // Keep old review records for audit, but retire their untrusted score overrides.
  if(prior.qualityVersion===1)await fs.copyFile(target,path.join(dir,'assessment-review-v1.json'),require('node:fs').constants.COPYFILE_EXCL).catch(e=>{if(e.code!=='EEXIST')throw e;});

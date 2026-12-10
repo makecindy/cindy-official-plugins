@@ -148,6 +148,15 @@ test('bank manifest and redirect diagnostics use English fallback',()=>{
 });
 
 test('frozen manifest budget diagnostic keeps all locale fallbacks',()=>{const message='题库清单超过16 MiB，请减少题库元数据后重试；已有题目与材料保留。';assert.equal(translate('zh-CN',message),message);for(const locale of ['en','ja','ko'])assert.doesNotMatch(translate(locale,message),/[\u3400-\u9fff]/);});
+test('deferred timing grading, multi-wave labels and interruption notices translate cleanly',()=>{
+ for(const text of ['已交卷，等待本机空闲后独立计时评分','等待空闲计时','含重启中断','含应用重启中断','本次作答期间发生应用重启中断，耗时仅供参考。']){
+  assert.equal(translate('zh-CN',text),text);
+  for(const locale of ['en','ja','ko'])assert.doesNotMatch(translate(locale,text),/[\u3400-\u9fff]/,text);
+ }
+ assert.equal(translate('en','主控 #{n}',{n:1}),'Coordinator #1');
+ assert.equal(translate('en','追加 #{n}',{n:2}),'Wave #2');
+ assert.match(translate('en','本次作答期间发生应用重启中断（停机约 {gap}），耗时仅供参考。',{gap:'5m 0s'}),/5m 0s/);
+});
 
 test('damaged run and assessment diagnostics retain locale fallback',()=>{for(const message of ['评分诊断损坏，请恢复诊断文件后重试费用复核；原成绩保留。','评测记录损坏，请恢复该记录文件后刷新；原文件保留，未计分。']){assert.equal(translate('zh-CN',message),message);for(const locale of ['en','ja','ko'])assert.doesNotMatch(translate(locale,message),/[\u3400-\u9fff]/);}});
 test('default and official bank names, descriptions and scoring notes have English text',()=>{

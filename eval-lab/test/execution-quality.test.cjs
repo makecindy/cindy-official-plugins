@@ -14,7 +14,9 @@ test('numeric timestamps and missing actual prices remain truthful',()=>{
  assert.equal(timing({completedAt:5000}).durationSeconds,null);
  assert.equal(timing({usage:{costUSD:0.25,approximate:true,tokens:1543210.4}}).costBasis,'host-session-estimate');
  assert.equal(timing({usage:{tokens:1543210.4}}).totalTokens,1543210);
+ assert.equal(timing({usage:{tokens:0}}).totalTokens,null);
  assert.equal(timing({usage:{tokens:-5}}).totalTokens,null);
+ assert.deepEqual(timing({startedAt:1000,completedAt:301000,interruptions:{count:2,gapSeconds:240.6}}),{durationSeconds:300,queueSeconds:null,gradingSeconds:null,timingBasis:'unavailable',totalTokens:null,costUSD:null,costBasis:'unknown',interrupted:true,interruptionCount:2,interruptedGapSeconds:241});
 });
 
 test('optional diagnostics cannot throw on malformed directories or disappearing receipts',async()=>{

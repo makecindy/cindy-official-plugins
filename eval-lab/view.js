@@ -26,6 +26,13 @@ const engineLabel=h=>tr(ENGINE_LABELS[h]||h||'');
 const harnessLabel=m=>m?.harness==='acp'&&m?.harnessName?m.harnessName:engineLabel(m?.harness);
 const cleanProviderId=p=>{if(!p||!String(p).startsWith('acp-plugin:'))return p||'';const parts=String(p).split(':');if(parts.length<3)return p;const pl=parts[1].replace(/^(?:_root__|_ns__[^_]+__)/,''),en=parts.slice(2).join(':');return pl?pl+' / '+en:en;};
 const effortLabel=(m,e)=>EFFORT_LABELS[e]?tr(EFFORT_LABELS[e]):(m?.effortNames?.[e]||e);
+function displayEffort(m,effort,executed){
+ const base=effort?effortLabel(m,effort):'';
+ if(!base)return '';
+ const list=Array.isArray(executed)?executed:executed?[executed]:[];
+ const extra=[...new Set(list.filter(x=>typeof x==='string'&&x&&x!=='default'&&x!==effort))];
+ return extra.length?`${base} → ${extra.map(x=>effortLabel(m,x)).join('/')}`:base;
+}
 const locationLabel=m=>!m?.agentDeviceId?'':m.locationName?tr(m.locationName):tr(m.agentDeviceId.startsWith('share:')?'共享来源':'远程电脑');
 function sourceText(m){const prov=m.providerLabel||m.provider,parts=[];if(m.agentDeviceId){const loc=locationLabel(m);if(m.agentDeviceId.startsWith('share:')){parts.push(tr('共享'));if(loc&&prov&&loc.toLowerCase().startsWith(prov.toLowerCase()))parts.push(loc);else{if(loc&&loc!==tr('共享来源'))parts.push(loc);if(prov)parts.push(prov);}}else{if(loc)parts.push(loc);if(prov)parts.push(prov);}}else if(prov)parts.push(prov);const eng=harnessLabel(m);const redundantAcp=m.harness==='acp'&&m.harnessName&&parts.some(p=>p.toLowerCase()===eng.toLowerCase()||p.toLowerCase().startsWith(eng.toLowerCase()+' '));if(eng&&!redundantAcp)parts.push(eng);return parts.join(' · ');}
 // First and last word initials keep same-family models apart (GPT-6 Astra → GA, Grok 4.7 → G4).
@@ -171,7 +178,8 @@ function openRunDetail(r){
  const scoreDisplay=r.status==='graded'&&val!=null?`${scoreText(val)} / 1`:window.evalRunStatus(r.status);
  const exactNote=r.scoreExact!=null&&r.scoreExact!==scoreText(val)?` (${r.scoreExact})`:'';
  const metricsHtml=r.metrics?.length?`<div class="detail-metrics">${r.metrics.map(m=>{const gate=m.gatePassed===false?`<span class="pill tone-low">${esc(tr('未过门禁'))}</span>`:m.beatTarget?`<span class="pill tone-high">${esc(tr('达标'))} ★</span>`:`<span class="pill tone-high">${esc(tr('门禁通过'))}</span>`;return `<div class="detail-metric-row"><span>${esc(EvalStandings.formatMetric(m,tr('未过门禁')))}</span>${gate}</div>`;}).join('')}</div>`:'';
- $('#detail-items').innerHTML=`<div class="detail-hero"><div><span class="hint">${esc(tr('得分'))}</span><div class="detail-hero-score">${esc(scoreDisplay)}<span class="hint">${esc(exactNote)}</span></div></div><span class="score-pill ${tone}">${esc(r.scoreExact??tr('未能评分'))}</span></div>${metricsHtml}<div class="detail-grid"><div class="detail-stat"><span>${esc(tr('耗时'))}</span><strong>${esc(duration(r.durationSeconds))}</strong></div><div class="detail-stat"><span>${esc(tr('排队'))}</span><strong>${esc(duration(r.queueSeconds))}</strong></div><div class="detail-stat"><span>${esc(tr('评分'))}</span><strong>${esc(duration(r.gradingSeconds))}</strong></div><div class="detail-stat"><span>Tokens</span><strong>${esc(r.totalTokens==null?tr('未知'):EvalStandings.formatTokens(r.totalTokens))}</strong></div><div class="detail-stat"><span>USD</span><strong>${esc(r.costUSD==null?tr('未知'):'$'+Number(r.costUSD).toFixed(2))}</strong></div><div class="detail-stat"><span>${esc(tr('日期'))}</span><strong>${esc(dateText(EvalStandings.stamp(r)))}</strong></div></div>${r.reason?`<p class="detail-reason">${esc(tr(r.reason))}</p>`:''}`;
+ const intrHtml=r.interrupted?`<p class="detail-warning">${esc(r.interruptedGapSeconds>0?tr('本次作答期间发生应用重启中断（停机约 {gap}），耗时仅供参考。',{gap:fmtDuration(r.interruptedGapSeconds)}):tr('本次作答期间发生应用重启中断，耗时仅供参考。'))}</p>`:'';
+ $('#detail-items').innerHTML=`<div class="detail-hero"><div><span class="hint">${esc(tr('得分'))}</span><div class="detail-hero-score">${esc(scoreDisplay)}<span class="hint">${esc(exactNote)}</span></div></div><span class="score-pill ${tone}">${esc(r.scoreExact??tr('未能评分'))}</span></div>${metricsHtml}<div class="detail-grid"><div class="detail-stat"><span>${esc(tr('耗时'))}</span><strong>${esc(duration(r.durationSeconds))}</strong></div><div class="detail-stat"><span>${esc(tr('排队'))}</span><strong>${esc(duration(r.queueSeconds))}</strong></div><div class="detail-stat"><span>${esc(tr('评分'))}</span><strong>${esc(duration(r.gradingSeconds))}</strong></div><div class="detail-stat"><span>Tokens</span><strong>${esc(r.totalTokens==null||r.totalTokens<=0?tr('未知'):EvalStandings.formatTokens(r.totalTokens))}</strong></div><div class="detail-stat"><span>USD</span><strong>${esc(r.costUSD==null?tr('未知'):'$'+Number(r.costUSD).toFixed(2))}</strong></div><div class="detail-stat"><span>${esc(tr('日期'))}</span><strong>${esc(dateText(EvalStandings.stamp(r)))}</strong></div></div>${intrHtml}${r.reason?`<p class="detail-reason">${esc(tr(r.reason))}</p>`:''}`;
  $('#detail-dialog').showModal();
 }
 function renderHistoryMatrix(rows,questions){
@@ -180,18 +188,18 @@ function renderHistoryMatrix(rows,questions){
  box.hidden=false;
  if(rows.length===1){
   const r=rows[0];
-  box.innerHTML=`<div class="matrix-head"><h3>${esc(tr('逐题成绩总览'))}</h3><span class="hint">${esc(tr('点击任意题目查看完整实测指标与耗时明细'))}</span></div><div class="matrix-card"><div class="matrix-scroll"><table class="matrix-table"><thead><tr><th class="matrix-q-idx">#</th><th>${esc(tr('题目'))}</th><th>${esc(tr('得分'))}</th><th>${esc(tr('实测指标'))}</th><th style="text-align:right">${esc(tr('耗时'))}</th><th style="text-align:right">Tokens</th></tr></thead><tbody>${r.details.map((d,idx)=>{const pct=d.score==null?0:Math.round(d.score*100),tone=scoreTone(d.score),run=d.selected[0]||d.records[0],tok=d.selected.length&&d.selected.every(x=>Number.isFinite(x.totalTokens))?EvalStandings.formatTokens(d.selected.reduce((n,x)=>n+x.totalTokens,0)/d.selected.length):null;const scoreCell=d.score==null?`<span class="score-pill tone-neutral">${esc(tr(d.recentBlocked?'环境受阻':'待补测'))}</span>`:`<div class="scorecard-score-wrap"><span class="score-pill ${tone}">${scoreText(d.score)}</span><div class="score-bar"><div class="score-fill ${tone}" style="width:${pct}%"></div></div></div>`;const metricCell=d.metrics?.length?d.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join('<br>'):'<span class="hint">—</span>';return `<tr${run?` data-run-detail="${esc(run.runId)}" style="cursor:pointer"`:''}><td class="matrix-q-idx">${idx+1}</td><td class="matrix-q-title">${esc(d.question.title||d.question.questionId)}<small>${esc(d.question.revision||'')}${d.records.length>1?' · '+d.records.length+' '+esc(tr('份记录')):''}</small></td><td class="scorecard-score-cell">${scoreCell}</td><td class="scorecard-metrics">${metricCell}</td><td class="scorecard-num">${esc(d.durationSeconds==null?'—':fmtDuration(d.durationSeconds))}</td><td class="scorecard-num">${esc(tok||'—')}</td></tr>`;}).join('')}</tbody></table></div></div>`;
+  box.innerHTML=`<div class="matrix-head"><h3>${esc(tr('逐题成绩总览'))}</h3><span class="hint">${esc(tr('点击任意题目查看完整实测指标与耗时明细'))}</span></div><div class="matrix-card"><div class="matrix-scroll"><table class="matrix-table"><thead><tr><th class="matrix-q-idx">#</th><th>${esc(tr('题目'))}</th><th>${esc(tr('得分'))}</th><th>${esc(tr('实测指标'))}</th><th style="text-align:right">${esc(tr('耗时'))}</th><th style="text-align:right">Tokens</th></tr></thead><tbody>${r.details.map((d,idx)=>{const pct=d.score==null?0:Math.round(d.score*100),tone=scoreTone(d.score),run=d.selected[0]||d.records[0],tok=d.selected.length&&d.selected.every(x=>Number.isFinite(x.totalTokens)&&x.totalTokens>0)?EvalStandings.formatTokens(d.selected.reduce((n,x)=>n+x.totalTokens,0)/d.selected.length):null;const scoreCell=d.score==null?`<span class="score-pill tone-neutral">${esc(tr(d.recentBlocked?'环境受阻':'待补测'))}</span>`:`<div class="scorecard-score-wrap"><span class="score-pill ${tone}">${scoreText(d.score)}</span><div class="score-bar"><div class="score-fill ${tone}" style="width:${pct}%"></div></div></div>`;const metricCell=d.metrics?.length?d.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join('<br>'):'<span class="hint">—</span>';const durCell=d.durationSeconds==null?'—':esc(fmtDuration(d.durationSeconds))+(d.interrupted?` <span class="pill tone-mid" title="${esc(tr('含应用重启中断'))}">${esc(tr('含重启中断'))}</span>`:'');return `<tr${run?` data-run-detail="${esc(run.runId)}" style="cursor:pointer"`:''}><td class="matrix-q-idx">${idx+1}</td><td class="matrix-q-title">${esc(d.question.title||d.question.questionId)}<small>${esc(d.question.revision||'')}${d.records.length>1?' · '+d.records.length+' '+esc(tr('份记录')):''}</small></td><td class="scorecard-score-cell">${scoreCell}</td><td class="scorecard-metrics">${metricCell}</td><td class="scorecard-num">${durCell}</td><td class="scorecard-num">${esc(tok||'—')}</td></tr>`;}).join('')}</tbody></table></div></div>`;
   return;
  }
  const bestByQ=questions.map((_,qi)=>{const scores=rows.map(r=>r.details[qi]?.score).filter(s=>s!=null);return scores.length?Math.max(...scores):null;});
- box.innerHTML=`<div class="matrix-head"><h3>${esc(tr('多模型逐题对比'))}</h3><span class="hint">${esc(tr('点击任意成绩格查看完整实测指标与耗时明细'))}</span></div><div class="matrix-card"><div class="matrix-scroll"><table class="matrix-table"><thead><tr><th class="matrix-q-idx">#</th><th>${esc(tr('题目'))}</th>${rows.map((r,ri)=>`<th class="matrix-col-head"><strong>${r.complete?'#'+(ri+1)+' ':''}${esc(modelDisplayName(r))}</strong><span class="matrix-col-sub">${esc([effortLabel(null,r.effort),...EvalStandings.configTags(r,tr)].join(' · '))}</span><span class="matrix-col-total">${scoreText(r.total)} / ${r.required}</span></th>`).join('')}</tr></thead><tbody>${questions.map((q,qi)=>`<tr><td class="matrix-q-idx">${qi+1}</td><td class="matrix-q-title">${esc(q.title||q.questionId)}<small>${esc(q.revision||'')}</small></td>${rows.map(r=>{const d=r.details[qi],run=d?.selected?.[0]||d?.records?.[0],s=d?.score,tone=scoreTone(s),isBest=s!=null&&bestByQ[qi]!=null&&s===bestByQ[qi]&&s>0,firstMetric=d?.metrics?.[0]?EvalStandings.formatMetric(d.metrics[0],tr('未过门禁')):'';const inner=`<span class="score-pill ${tone}">${s==null?esc(tr(d?.recentBlocked?'受阻':'—')):scoreText(s)}</span>${firstMetric?`<span class="matrix-cell-metric" title="${esc(firstMetric)}">${esc(firstMetric)}</span>`:''}`;return `<td class="matrix-cell">${run?`<button type="button" class="matrix-cell-btn${isBest?' is-best':''}" data-run-detail="${esc(run.runId)}">${inner}</button>`:`<span class="hint">—</span>`}</td>`;}).join('')}</tr>`).join('')}</tbody></table></div></div>`;
+ box.innerHTML=`<div class="matrix-head"><h3>${esc(tr('多模型逐题对比'))}</h3><span class="hint">${esc(tr('点击任意成绩格查看完整实测指标与耗时明细'))}</span></div><div class="matrix-card"><div class="matrix-scroll"><table class="matrix-table"><thead><tr><th class="matrix-q-idx">#</th><th>${esc(tr('题目'))}</th>${rows.map((r,ri)=>`<th class="matrix-col-head"><strong>${r.complete?'#'+(ri+1)+' ':''}${esc(modelDisplayName(r))}</strong><span class="matrix-col-sub">${esc([displayEffort(null,r.effort,r.executedEfforts),...EvalStandings.configTags(r,tr)].join(' · '))}</span><span class="matrix-col-total">${scoreText(r.total)} / ${r.required}</span></th>`).join('')}</tr></thead><tbody>${questions.map((q,qi)=>`<tr><td class="matrix-q-idx">${qi+1}</td><td class="matrix-q-title">${esc(q.title||q.questionId)}<small>${esc(q.revision||'')}</small></td>${rows.map(r=>{const d=r.details[qi],run=d?.selected?.[0]||d?.records?.[0],s=d?.score,tone=scoreTone(s),isBest=s!=null&&bestByQ[qi]!=null&&s===bestByQ[qi]&&s>0,firstMetric=d?.metrics?.[0]?EvalStandings.formatMetric(d.metrics[0],tr('未过门禁')):'';const inner=`<span class="score-pill ${tone}">${s==null?esc(tr(d?.recentBlocked?'受阻':'—')):scoreText(s)}</span>${firstMetric?`<span class="matrix-cell-metric" title="${esc(firstMetric)}">${esc(firstMetric)}</span>`:''}`;return `<td class="matrix-cell">${run?`<button type="button" class="matrix-cell-btn${isBest?' is-best':''}" data-run-detail="${esc(run.runId)}">${inner}</button>`:`<span class="hint">—</span>`}</td>`;}).join('')}</tr>`).join('')}</tbody></table></div></div>`;
 }
 function history(){
  const toneOf=n=>n==null?'tone-neutral':n>=0.8?'tone-high':n>=0.4?'tone-mid':'tone-low';
  const fmtDur=s=>{if(!Number.isFinite(s)||s<0)return tr('未知');const r=Math.round(s);if(r<60)return r+' s';const m=Math.floor(r/60),sec=r%60;if(m<60)return `${m}m ${sec}s`;return `${Math.floor(m/60)}h ${m%60}m`;};
  const modelName=r=>(state.models.find(x=>x.model===r.model&&(!r.provider||x.provider===r.provider)&&(!r.harness||x.harness===r.harness)&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.model===r.model&&(!r.provider||x.provider===r.provider)&&(!r.harness||x.harness===r.harness)))?.label||r.model;
  const provName=r=>{const m=state.models.find(x=>x.provider===r.provider&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.provider===r.provider);const fallback=typeof cleanProviderId==='function'?cleanProviderId(r.provider):r.provider||'';if(r.agentDeviceId){const loc=m?.locationName?tr(m.locationName):tr(r.agentDeviceId.startsWith('share:')?'共享来源':'远程电脑');const prov=m?.providerLabel||fallback;if(r.agentDeviceId.startsWith('share:'))return [tr('共享'),loc&&prov&&loc.toLowerCase().startsWith(prov.toLowerCase())?loc:[loc!==tr('共享来源')?loc:'',prov].filter(Boolean).join(' · ')].filter(Boolean).join(' · ');return [loc,prov].filter(Boolean).join(' · ');}return m?.providerLabel||fallback;};
- const effLbl=e=>typeof effortLabel==='function'?effortLabel(null,e):e;
+ const effLbl=(e,exec)=>typeof displayEffort==='function'?displayEffort(null,e,exec):(typeof effortLabel==='function'?effortLabel(null,e):e);
  const engLbl=r=>{const m=state.models.find(x=>x.provider===r.provider&&x.harness===r.harness&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.provider===r.provider&&x.harness===r.harness);if(r.harness==='acp'&&m?.harnessName)return m.harnessName;return typeof engineLabel==='function'?engineLabel(r.harness):r.harness||'';};
  const open=new Set([...document.querySelectorAll('[data-standing][open]')].map(e=>e.dataset.standing));const openQuestions=new Set([...document.querySelectorAll('[data-question-score][open]')].map(e=>e.dataset.questionScore));
  const banks=[...state.banks],knownSources=new Set(banks.flatMap(b=>(b.questions||[]).flatMap(q=>q.sourceKeys||[q.sourceKey])).filter(Boolean)),unlinked=new Map();
@@ -224,16 +232,16 @@ function history(){
   else{
    const top=standingsRows[0],topPct=top.required?(top.total/top.required*100).toFixed(1)+'%':'0%',completeCount=standingsRows.filter(x=>x.complete).length;
    kpiBox.hidden=false;
-   kpiBox.innerHTML=`<div class="kpi-card"><div class="kpi-label">${esc(tr('当前最高分'))}</div><div class="kpi-value">${scoreText(top.total)} <span class="hint">/ ${top.required} · ${topPct}</span></div><div class="kpi-sub">${esc(modelName(top))} · ${esc(effLbl(top.effort))}</div></div><div class="kpi-card"><div class="kpi-label">${esc(tr('参评配置'))}</div><div class="kpi-value">${standingsRows.length}</div><div class="kpi-sub">${esc(completeCount?tr('{count} 组已测齐',{count:completeCount}):tr('尚无完整测齐配置'))}</div></div><div class="kpi-card"><div class="kpi-label">${esc(tr('题库规模'))}</div><div class="kpi-value">${standingsQuestions.length} ${esc(tr('道题'))}</div><div class="kpi-sub">${esc(tr(scoreMode==='latest'?'最新成绩':'历次平均'))}</div></div><div class="kpi-card"><div class="kpi-label">${esc(tr('最高分耗时 / 费用'))}</div><div class="kpi-value">${esc(top.totalDurationSeconds==null?tr('未知'):fmtDur(top.totalDurationSeconds))}</div><div class="kpi-sub">${esc(top.totalTokens==null?tr('未知'):EvalStandings.formatTokens(top.totalTokens)+' tokens')} · ${esc(top.costUSD==null?tr('未知'):'$'+top.costUSD.toFixed(2))}</div></div>`;
+   kpiBox.innerHTML=`<div class="kpi-card"><div class="kpi-label">${esc(tr('当前最高分'))}</div><div class="kpi-value">${scoreText(top.total)} <span class="hint">/ ${top.required} · ${topPct}</span></div><div class="kpi-sub">${esc(modelName(top))} · ${esc(effLbl(top.effort,top.executedEfforts))}</div></div><div class="kpi-card"><div class="kpi-label">${esc(tr('参评配置'))}</div><div class="kpi-value">${standingsRows.length}</div><div class="kpi-sub">${esc(completeCount?tr('{count} 组已测齐',{count:completeCount}):tr('尚无完整测齐配置'))}</div></div><div class="kpi-card"><div class="kpi-label">${esc(tr('题库规模'))}</div><div class="kpi-value">${standingsQuestions.length} ${esc(tr('道题'))}</div><div class="kpi-sub">${esc(tr(scoreMode==='latest'?'最新成绩':'历次平均'))}</div></div><div class="kpi-card"><div class="kpi-label">${esc(tr('最高分耗时 / 费用'))}</div><div class="kpi-value">${esc(top.totalDurationSeconds==null?tr('未知'):fmtDur(top.totalDurationSeconds))}</div><div class="kpi-sub">${esc(top.totalTokens==null?tr('未知'):EvalStandings.formatTokens(top.totalTokens)+' tokens')} · ${esc(top.costUSD==null?tr('未知'):'$'+top.costUSD.toFixed(2))}</div></div>`;
   }
  }
  $('#history').innerHTML=standingsRows.map((r,i)=>{
   const pct=r.required?Math.min(100,Math.max(0,r.total/r.required*100)):0,ratio=r.required?r.total/r.required:0,tone=toneOf(r.answered?ratio:null),rankText=r.complete?String(i+1):'—';
-  const tags=[effLbl(r.effort),...EvalStandings.configTags(r,tr)].filter(Boolean).map(t=>`<span class="pill subtle">${esc(t)}</span>`).join('');
+  const tags=[effLbl(r.effort,r.executedEfforts),...EvalStandings.configTags(r,tr)].filter(Boolean).map(t=>`<span class="pill subtle">${esc(t)}</span>`).join('')+(r.interruptedCount?`<span class="pill tone-mid" title="${esc(r.interruptedGapSeconds>0?tr('含应用重启中断（停机约 {gap}）',{gap:fmtDur(r.interruptedGapSeconds)}):tr('含应用重启中断'))}">${esc(tr('含重启中断'))}</span>`:'');
   const miniStrip=r.details.length>1?`<div class="mini-strip" aria-hidden="true">${r.details.map(d=>`<span class="mini-cell ${toneOf(d.score)}" title="${esc((d.question.title||d.question.questionId)+' · '+(d.score==null?tr('待补测'):scoreText(d.score)+' / 1'))}"></span>`).join('')}</div>`:'';
   const statLines=[r.totalDurationSeconds==null?null:`${tr('耗时')} ${fmtDur(r.totalDurationSeconds)}`,r.totalTokens==null?null:`${EvalStandings.formatTokens(r.totalTokens)} tok`,r.costUSD==null?null:`$${r.costUSD.toFixed(2)}`].filter(Boolean);
   const subEngine=engLbl(r),subProv=provName(r),showSubEngine=subEngine&&!(r.harness==='acp'&&subProv.toLowerCase().includes(subEngine.toLowerCase()));
-  return `<details class="standing" data-standing="${esc(r.key)}" ${open.has(r.key)?'open':''}><summary><span class="rank${r.complete&&i===0?' rank-1':''}">${rankText}</span><span class="standing-model"><span class="standing-head-row"><strong>${esc(modelName(r))}</strong>${tags}</span><span class="standing-sub">${[showSubEngine?esc(subEngine):'',esc(subProv),esc(dateText(r.updatedAt)),`${r.attempts} ${esc(tr('份记录'))}`].filter(Boolean).join(' · ')}</span>${miniStrip}</span><span class="standing-stats">${statLines.length?statLines.map(l=>`<span>${esc(l)}</span>`).join(''):`<span>${esc(tr('费用未知'))}</span>`}</span><span class="standing-score standing-score-col"><span class="standing-score-line"><strong>${scoreText(r.total)}</strong><span class="score-denom">/ ${r.required}</span><span class="pill ${tone}">${pct.toFixed(0)}%</span></span><span class="score-bar"><span class="score-fill ${tone}" style="width:${pct.toFixed(1)}%"></span></span><small>${r.complete?tr('已测齐'):tr('已得分')+' · '+tr('已测')+' '+r.answered+' / '+r.required}</small></span><span class="standing-chevron" aria-hidden="true">⌄</span></summary><div class="standing-details"><p class="hint">${tr('耗时')}：${r.totalDurationSeconds==null?tr('未知'):esc(fmtDur(r.totalDurationSeconds))} · ${tr('Token 用量')}：${r.totalTokens==null?tr('未知'):esc(EvalStandings.formatTokens(r.totalTokens))} · ${tr('费用 USD')}：${r.costUSD==null?tr('未知'):'$'+r.costUSD.toFixed(2)} · ${tr('未知费用不记零；完整成绩与未测齐成绩分开排序。')}</p>${r.details.map(d=>`<details class="question-scores" data-question-score="${esc(r.key+EvalStandings.questionKey(d.question))}" ${openQuestions.has(r.key+EvalStandings.questionKey(d.question))?'open':''}><summary><span>${esc(d.question.title||d.question.questionId)}${d.metrics?`<small>${d.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join(' · ')}</small>`:''}</span><span>${d.score==null?tr('待补测'):scoreText(d.score)+' / 1'}${d.recentBlocked?' · '+tr('最近一次环境受阻'):''}<small>${d.records.length} ${tr('份记录')}</small></span></summary>${d.records.length?d.records.map(x=>`<div class="attempt"><span>${esc(dateText(EvalStandings.stamp(x)))} · ${x.status==='graded'?scoreText(EvalStandings.value(x))+' / 1':esc(window.evalRunStatus(x.status))}${d.selected.includes(x)?' · '+tr('已计入'):''}${x.metrics?`<small>${x.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join(' · ')}</small>`:''}</span><button class="quiet" data-detail="${esc(x.runId)}">${tr('详情')}</button></div>`).join(''):`<p class="hint">${tr('尚无此版本的有效成绩')}</p>`}</details>`).join('')}</div></details>`;
+  return `<details class="standing" data-standing="${esc(r.key)}" ${open.has(r.key)?'open':''}><summary><span class="rank${r.complete&&i===0?' rank-1':''}">${rankText}</span><span class="standing-model"><span class="standing-head-row"><strong>${esc(modelName(r))}</strong>${tags}</span><span class="standing-sub">${[showSubEngine?esc(subEngine):'',esc(subProv),esc(dateText(r.updatedAt)),`${r.attempts} ${esc(tr('份记录'))}`].filter(Boolean).join(' · ')}</span>${miniStrip}</span><span class="standing-stats">${statLines.length?statLines.map(l=>`<span>${esc(l)}</span>`).join(''):`<span>${esc(tr('费用未知'))}</span>`}</span><span class="standing-score standing-score-col"><span class="standing-score-line"><strong>${scoreText(r.total)}</strong><span class="score-denom">/ ${r.required}</span><span class="pill ${tone}">${pct.toFixed(0)}%</span></span><span class="score-bar"><span class="score-fill ${tone}" style="width:${pct.toFixed(1)}%"></span></span><small>${r.complete?tr('已测齐'):tr('已得分')+' · '+tr('已测')+' '+r.answered+' / '+r.required}</small></span><span class="standing-chevron" aria-hidden="true">⌄</span></summary><div class="standing-details"><p class="hint">${tr('耗时')}：${r.totalDurationSeconds==null?tr('未知'):esc(fmtDur(r.totalDurationSeconds))} · ${tr('Token 用量')}：${r.totalTokens==null?tr('未知'):esc(EvalStandings.formatTokens(r.totalTokens))} · ${tr('费用 USD')}：${r.costUSD==null?tr('未知'):'$'+r.costUSD.toFixed(2)} · ${tr('未知费用不记零；完整成绩与未测齐成绩分开排序。')}</p>${r.details.map(d=>`<details class="question-scores" data-question-score="${esc(r.key+EvalStandings.questionKey(d.question))}" ${openQuestions.has(r.key+EvalStandings.questionKey(d.question))?'open':''}><summary><span>${esc(d.question.title||d.question.questionId)}${d.metrics?`<small>${d.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join(' · ')}</small>`:''}</span><span>${d.score==null?tr('待补测'):scoreText(d.score)+' / 1'}${d.recentBlocked?' · '+tr('最近一次环境受阻'):''}<small>${d.records.length} ${tr('份记录')}</small></span></summary>${d.records.length?d.records.map(x=>`<div class="attempt"><span>${esc(dateText(EvalStandings.stamp(x)))} · ${x.status==='graded'?scoreText(EvalStandings.value(x))+' / 1':esc(window.evalRunStatus(x.status))}${d.selected.includes(x)?' · '+tr('已计入'):''}${x.interrupted?' · '+esc(tr('含重启中断')):''}${x.metrics?`<small>${x.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join(' · ')}</small>`:''}</span><button class="quiet" data-detail="${esc(x.runId)}">${tr('详情')}</button></div>`).join(''):`<p class="hint">${tr('尚无此版本的有效成绩')}</p>`}</details>`).join('')}</div></details>`;
  }).join('')||`<p class="empty">${tr('这个题库还没有成绩。开始评测后，模型总成绩会显示在这里。')}</p>`;
  if(typeof renderHistoryMatrix==='function')renderHistoryMatrix(standingsRows,standingsQuestions);
  if(typeof openRunDetail==='function'){
@@ -244,7 +252,7 @@ function history(){
 }
 const settledStatus=s=>['graded','failed','cancelled','environment_invalid'].includes(s);
 function questionTitle(key){const q=state.banks.flatMap(b=>b.questions||[]).find(q=>questionMatches(q,key));if(q)return q.title;const id=key?.split(':').pop()?.split('@')[0];return tr(({audio:'音频重采样',island:'灵动岛交互',recovery:'自动恢复',composer:'输入框发送','mobile-stream-order':'手机消息顺序','remote-files-bughunt':'远程文件','task-switch-cache':'消息缓存'})[id]||key?.split(':').pop()||'正在准备题目');}
-function modelTitle(item){const model=state.models.find(m=>m.model===item.model&&(!item.harness||m.harness===item.harness)&&(!item.provider||m.provider===item.provider)&&(m.agentDeviceId||'')===(item.agentDeviceId||''))||state.models.find(m=>m.model===item.model&&(!item.harness||m.harness===item.harness)&&(!item.provider||m.provider===item.provider));const eng=(item.harness||model?.harness)==='acp'&&model?.harnessName?model.harnessName:engineLabel(item.harness||model?.harness),prov=providerDisplayName(item),showEng=eng&&!((item.harness||model?.harness)==='acp'&&model?.harnessName&&prov.toLowerCase().includes(eng.toLowerCase()));return [model?.label||item.model,item.effort?effortLabel(model,item.effort):'',...EvalStandings.configTags(item,tr),showEng?eng:'',prov].filter(Boolean).join(' · ');}
+function modelTitle(item){const model=state.models.find(m=>m.model===item.model&&(!item.harness||m.harness===item.harness)&&(!item.provider||m.provider===item.provider)&&(m.agentDeviceId||'')===(item.agentDeviceId||''))||state.models.find(m=>m.model===item.model&&(!item.harness||m.harness===item.harness)&&(!item.provider||m.provider===item.provider));const eng=(item.harness||model?.harness)==='acp'&&model?.harnessName?model.harnessName:engineLabel(item.harness||model?.harness),prov=providerDisplayName(item),showEng=eng&&!((item.harness||model?.harness)==='acp'&&model?.harnessName&&prov.toLowerCase().includes(eng.toLowerCase()));return [model?.label||item.model,item.effort?displayEffort(model,item.effort,item.executedEfforts?.length?item.executedEfforts:item.executedEffort):'',...EvalStandings.configTags(item,tr),showEng?eng:'',prov].filter(Boolean).join(' · ');}
 function duration(s){return Number.isFinite(s)?Math.round(s)+' s':tr('未知');}
 function elapsed(at){return typeof at==='number'&&at>0?duration(Math.max(0,(Date.now()-at)/1000)):tr('等待开始');}
 function renderJob(){
@@ -263,19 +271,20 @@ function renderJob(){
  const banks=(state.banks||[]).filter(b=>displayItems.some(i=>b.questions?.some(q=>matchQ(q,i.question)))).map(b=>b.name),configCount=new Set(displayItems.map(cfgKey)).size;
  const permText=mode=>tr(mode==='bypassPermissions'?'完全权限':'Auto 审批');
  $('#job-config').textContent=([...new Set(banks)].join('、')||tr('本次评测'))+` · ${new Set(displayItems.map(i=>i.question)).size} ${tr('道题')} × ${configCount} ${tr('组模型配置')}`+(j.permissionPinned&&j.permissionMode?' · '+permText(j.permissionMode):'');
- const fmtTok=n=>!Number.isFinite(n)||n<0?tr('未知'):n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e3?(n/1e3).toFixed(1)+'K':String(Math.round(n));
+ const fmtTok=n=>!Number.isFinite(n)||n<=0?tr('未知'):n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e3?(n/1e3).toFixed(1)+'K':String(Math.round(n));
  const fmtDur=s=>{if(!Number.isFinite(s)||s<0)return null;const r=Math.round(s);return r<60?r+' s':`${Math.floor(r/60)}m ${r%60}s`;};
  const parseScore=x=>{if(x==null)return null;if(typeof x==='number'&&Number.isFinite(x)&&x>=0&&x<=1)return x;const p=String(x).split('/').map(Number);const n=p.length===2?p[0]/p[1]:p[0];return Number.isFinite(n)&&n>=0&&n<=1?n:null;};
  const toneOf=n=>n==null?'tone-neutral':n>=0.8?'tone-high':n>=0.4?'tone-mid':'tone-low';
  const runsById=new Map((state.runs||[]).filter(r=>r?.runId).map(r=>[r.runId,r]));
- const resolvedItem=item=>{const r=item.runId?runsById.get(item.runId):null;const scoreVal=item.status==='graded'?parseScore(item.scoreExact??item.score??r?.scoreExact??r?.score):null;const metrics=Array.isArray(item.metrics)&&item.metrics.length?item.metrics:Array.isArray(r?.metrics)&&r.metrics.length?r.metrics:null;const durationSeconds=Number.isFinite(item.durationSeconds)?item.durationSeconds:Number.isFinite(r?.durationSeconds)?r.durationSeconds:null;const totalTokens=Number.isFinite(item.totalTokens)?item.totalTokens:Number.isFinite(r?.totalTokens)?r.totalTokens:null;const costUSD=Number.isFinite(item.costUSD)?item.costUSD:Number.isFinite(r?.costUSD)?r.costUSD:null;return {run:r,scoreVal,metrics,durationSeconds,totalTokens,costUSD};};
+ const resolvedItem=item=>{const r=item.runId?runsById.get(item.runId):null;const scoreVal=item.status==='graded'?parseScore(item.scoreExact??item.score??r?.scoreExact??r?.score):null;const metrics=Array.isArray(item.metrics)&&item.metrics.length?item.metrics:Array.isArray(r?.metrics)&&r.metrics.length?r.metrics:null;const durationSeconds=Number.isFinite(item.durationSeconds)?item.durationSeconds:Number.isFinite(r?.durationSeconds)?r.durationSeconds:null;const totalTokens=Number.isFinite(item.totalTokens)&&item.totalTokens>0?item.totalTokens:Number.isFinite(r?.totalTokens)&&r.totalTokens>0?r.totalTokens:null;const costUSD=Number.isFinite(item.costUSD)?item.costUSD:Number.isFinite(r?.costUSD)?r.costUSD:null;const executedEffort=item.executedEffort||r?.executedEffort||null;const interrupted=item.interrupted===true||r?.interrupted===true;const interruptedGapSeconds=Number.isFinite(item.interruptedGapSeconds)?item.interruptedGapSeconds:Number.isFinite(r?.interruptedGapSeconds)?r.interruptedGapSeconds:null;return {run:r,scoreVal,metrics,durationSeconds,totalTokens,costUSD,executedEffort,interrupted,interruptedGapSeconds};};
  const formatMetrics=ms=>ms&&typeof EvalStandings!=='undefined'?ms.map(m=>EvalStandings.formatMetric(m,tr('未过门禁'))).filter(Boolean).join(' · '):'';
  // Live per-configuration scoreboard (updates in real time as each item grades).
  const cfgGroups=new Map();
  for(const item of j.items){
   const ck=cfgKey(item);
-  if(!cfgGroups.has(ck))cfgGroups.set(ck,{key:ck,item,activeTotal:0,allTotal:0,graded:0,earned:0,unsettled:0,stopping:0,cancelledRemoved:0,durSum:0,durAll:true,tokSum:0,tokAll:true,costSum:0,costAll:true});
+  if(!cfgGroups.has(ck))cfgGroups.set(ck,{key:ck,item,executedEfforts:new Set(),activeTotal:0,allTotal:0,graded:0,earned:0,unsettled:0,stopping:0,cancelledRemoved:0,durSum:0,durAll:true,tokSum:0,tokAll:true,costSum:0,costAll:true});
   const g=cfgGroups.get(ck),info=resolvedItem(item);
+  if(info.executedEffort&&info.executedEffort!=='default'&&info.executedEffort!==item.effort)g.executedEfforts.add(info.executedEffort);
   g.allTotal++;
   if(item.status==='cancelled'&&item.removedByUser){g.cancelledRemoved++;}
   else{
@@ -302,12 +311,13 @@ function renderJob(){
   let activeRank=0;
   boardEl.innerHTML=boardRows.map(g=>{
    if(!g.removed)activeRank++;
+   const itemForTitle=g.executedEfforts.size?{...g.item,executedEfforts:[...g.executedEfforts]}:g.item;
    const earnedPct=g.total?Math.min(100,g.earned/g.total*100):0,gradedPct=g.total?Math.min(100,g.graded/g.total*100):0,avg=g.graded?g.earned/g.graded:null,tone=toneOf(g.graded?(terminal||g.removed?g.earned/g.total:avg):null);
    const meta=[`${tr('已评')} ${g.graded} / ${g.total}`,avg!=null&&!terminal&&!g.removed?`${tr('当前均分')} ${avg.toFixed(2)}`:null,g.graded&&g.durAll?`${tr('耗时')} ${fmtDur(g.durSum)}`:null,g.graded&&g.tokAll?`${fmtTok(g.tokSum)} tokens`:null,g.graded&&g.costAll?`$${g.costSum.toFixed(2)}`:null].filter(Boolean);
    const valueHtml=g.graded?`<b>${g.earned.toFixed(2)}</b><span class="score-denom">/ ${g.total}</span><span class="pill live-score-pct ${tone}">${earnedPct.toFixed(0)}%</span>`:`<b>—</b><span class="score-denom">/ ${g.total}</span>`;
    const statusBadge=g.stopping>0?`<span class="pill tone-mid">${esc(tr('正在移除…'))}</span>`:g.removed?`<span class="pill subtle">${esc(tr(g.graded?'已移除 · 保留已评':'已移除'))}</span>`:'';
-   const removeBtn=canMod&&g.unsettled>0?`<button type="button" class="quiet live-remove-btn" data-job-remove="${esc(g.key)}" aria-label="${esc(tr('移除')+' '+modelTitle(g.item))}">${esc(tr('移除'))}</button>`:'';
-   return `<article class="live-score-card${g.removed?' is-removed':''}"><div class="live-score-top"><div class="live-score-model">${boardRows.length>1&&!g.removed?`<span class="pill subtle">#${activeRank}</span>`:''}<strong>${esc(modelTitle(g.item))}</strong>${statusBadge}</div><div class="live-score-value">${valueHtml}</div></div><div class="score-bar"><div class="score-graded" style="width:${gradedPct.toFixed(1)}%"></div><div class="score-fill ${tone}" style="width:${earnedPct.toFixed(1)}%"></div></div><div class="live-score-foot"><div class="live-score-meta">${meta.map(x=>`<span>${esc(x)}</span>`).join('')||`<span>${esc(tr('等待首题评分'))}</span>`}</div>${removeBtn}</div></article>`;
+   const removeBtn=canMod&&g.unsettled>0?`<button type="button" class="quiet live-remove-btn" data-job-remove="${esc(g.key)}" aria-label="${esc(tr('移除')+' '+modelTitle(itemForTitle))}">${esc(tr('移除'))}</button>`:'';
+   return `<article class="live-score-card${g.removed?' is-removed':''}"><div class="live-score-top"><div class="live-score-model">${boardRows.length>1&&!g.removed?`<span class="pill subtle">#${activeRank}</span>`:''}<strong>${esc(modelTitle(itemForTitle))}</strong>${statusBadge}</div><div class="live-score-value">${valueHtml}</div></div><div class="score-bar"><div class="score-graded" style="width:${gradedPct.toFixed(1)}%"></div><div class="score-fill ${tone}" style="width:${earnedPct.toFixed(1)}%"></div></div><div class="live-score-foot"><div class="live-score-meta">${meta.map(x=>`<span>${esc(x)}</span>`).join('')||`<span>${esc(tr('等待首题评分'))}</span>`}</div>${removeBtn}</div></article>`;
   }).join('');
  }
  if(typeof document!=='undefined'&&typeof removeJobConfig==='function'){for(const b of document.querySelectorAll('[data-job-remove]'))b.onclick=()=>removeJobConfig(b.dataset.jobRemove,b);}
@@ -316,7 +326,7 @@ function renderJob(){
  const coordBar=$('#coordinator-bar');
  if(coordBar){
   coordBar.hidden=!hasCoord;
-  const dot=$('#coordinator-dot'),st=$('#coordinator-status-text'),vis=$('#coordinator-visibility'),btn=$('#inspect-coordinator'),visBtn=$('#toggle-coordinator-hidden');
+  const dot=$('#coordinator-dot'),st=$('#coordinator-status-text'),vis=$('#coordinator-visibility'),btn=$('#inspect-coordinator'),visBtn=$('#toggle-coordinator-hidden'),wavesEl=$('#coordinator-waves');
   const coordWorking=!terminal&&(coord?.leadWorking||['preparing','coordinating','answering','grading','stopping','recovering'].includes(j.phase));
   const coordWarn=j.phase==='awaiting_confirmation'||j.phase==='permission'||j.phase==='blocked'||coord?.waitingForUser;
   if(dot)dot.className='status-dot '+(coordWarn?'dot-warn is-pulse':coordWorking?'dot-running is-pulse':j.status==='completed'?'dot-done':'dot-idle');
@@ -325,6 +335,12 @@ function renderJob(){
   if(vis){vis.hidden=!coord;if(coord)vis.textContent=tr(coord.hidden?'后台隐藏':'侧栏可见');}
   if(visBtn){visBtn.hidden=!(coord&&state.canToggleHidden===true);if(coord)visBtn.textContent=tr(coord.hidden?'显示到侧栏':'隐藏回后台');}
   if(btn){btn.hidden=!j.coordinatorTaskId;btn.textContent=state.canOpenTask?tr('打开主控任务')+' ↗':tr('查看主控任务');}
+  const coords=Array.isArray(j.coordinators)?j.coordinators:[];
+  if(wavesEl){
+   wavesEl.hidden=coords.length<2;
+   wavesEl.innerHTML=coords.length>1?coords.map(c=>`<button type="button" class="coord-wave-btn" data-open-coordinator="${esc(c.taskId)}">${esc(c.waveIndex===0?tr('主控 #{n}',{n:1}):tr('追加 #{n}',{n:c.waveIndex+1}))}${c.activeCount?` (${c.activeCount}/${c.totalCount})`:''}${state.canOpenTask?' ↗':''}</button>`).join(''):'';
+   if(typeof document!=='undefined'&&typeof openOrInspectCoordinator==='function'){for(const wb of document.querySelectorAll('[data-open-coordinator]'))wb.onclick=()=>openOrInspectCoordinator(wb.dataset.openCoordinator);}
+  }
  }
  const usage=j.coordinatorUsage;$('#job-usage').textContent=(j.capacity?`${tr('并发上限')} ${j.capacity.hardLimit} · `:'')+`${tr('协调 Token')}：${fmtTok(usage?.tokens)} · ${tr('协调费用 USD')}：${usage?.costUSD==null?tr('未知'):(usage.approximate?tr('约')+' ':'')+'$'+usage.costUSD} (${tr('单列，不计入模型作答费用')})`;
  const running=j.items.filter(x=>!x.cancelRequested&&['running','grading','awaiting_confirmation'].includes(x.status));
@@ -336,10 +352,11 @@ function renderJob(){
  const statuses={graded:'已评分',failed:'未能评分',cancelled:'已停止',environment_invalid:'环境受阻',awaiting_confirmation:'等待审批',queue_paused:'队列暂停',blocked:'需要处理',running:'正在作答',queued:'等待开始',pending:'等待开始',completed:'等待评分',grading:'正在评分'};
  $('#job-items').innerHTML=displayItems.map((item,i)=>{
   const current=!terminal&&!item.cancelRequested&&(item===active||running.includes(item)),info=resolvedItem(item),tone=toneOf(info.scoreVal);
-  const metricText=formatMetrics(info.metrics),extraParts=[metricText||null,info.durationSeconds!=null?`${tr('耗时')} ${fmtDur(info.durationSeconds)}`:null,info.totalTokens!=null?`${fmtTok(info.totalTokens)} tokens`:null].filter(Boolean);
-  const statusPill=info.scoreVal!=null?`<span class="score-pill ${tone}">${info.scoreVal.toFixed(2)} / 1</span>`:item.cancelRequested&&!settledStatus(item.status)?`<span class="pill tone-mid">${esc(tr('正在移除'))}</span>`:`<span class="item-status">${esc(tr(current&&j.phase==='grading'?'正在评分':statuses[item.status]||'等待开始'))}</span>`;
+  const itemForTitle=info.executedEffort&&!item.executedEffort?{...item,executedEffort:info.executedEffort}:item;
+  const metricText=formatMetrics(info.metrics),extraParts=[metricText||null,info.durationSeconds!=null?`${tr('耗时')} ${fmtDur(info.durationSeconds)}`:null,info.totalTokens!=null?`${fmtTok(info.totalTokens)} tokens`:null,info.interrupted?tr('含重启中断'):null].filter(Boolean);
+  const statusPill=info.scoreVal!=null?`<span class="score-pill ${tone}">${info.scoreVal.toFixed(2)} / 1</span>`:item.cancelRequested&&!settledStatus(item.status)?`<span class="pill tone-mid">${esc(tr('正在移除'))}</span>`:item.deferredTimingGrade&&item.status!=='blocked'&&!settledStatus(item.status)?`<span class="pill tone-info">${esc(tr('等待空闲计时'))}</span>`:`<span class="item-status">${esc(tr(current&&j.phase==='grading'?'正在评分':statuses[item.status]||'等待开始'))}</span>`;
   const detailBtn=info.run?`<button type="button" class="quiet item-detail-btn" data-job-detail="${esc(item.runId)}">${esc(tr('详情'))}</button>`:'';
-  return `<li ${current?'aria-current="step"':''}><span class="item-number">${item.status==='graded'?'✓':['failed','cancelled'].includes(item.status)?'—':i+1}</span><div><strong>${esc(questionTitle(item.question))}</strong><p class="hint">${esc(modelTitle(item))}</p>${extraParts.length?`<p class="item-metrics">${esc(extraParts.join(' · '))}</p>`:''}${item.error?`<p class="hint">${esc(tr(item.error))}</p>`:''}${item.qualityReviewError?`<p class="hint">${esc(tr(item.qualityReviewError))}</p>`:''}${!settledStatus(item.status)&&item.waitReason?`<p class="hint">${esc(tr(item.waitReason))} · ${esc(elapsed(item.telemetry?.startedAt))}</p>`:''}</div><div class="item-right">${statusPill}${detailBtn}</div></li>`;
+  return `<li ${current?'aria-current="step"':''}><span class="item-number">${item.status==='graded'?'✓':['failed','cancelled'].includes(item.status)?'—':i+1}</span><div><strong>${esc(questionTitle(item.question))}</strong><p class="hint">${esc(modelTitle(itemForTitle))}</p>${extraParts.length?`<p class="item-metrics">${esc(extraParts.join(' · '))}</p>`:''}${item.error?`<p class="hint">${esc(tr(item.error))}</p>`:''}${item.qualityReviewError?`<p class="hint">${esc(tr(item.qualityReviewError))}</p>`:''}${!settledStatus(item.status)&&item.waitReason?`<p class="hint">${esc(tr(item.waitReason))}${item.deferredTimingGrade?'':' · '+esc(elapsed(item.telemetry?.startedAt))}</p>`:''}</div><div class="item-right">${statusPill}${detailBtn}</div></li>`;
  }).join('');
  if(typeof document!=='undefined'&&typeof openRunDetail==='function'){for(const b of document.querySelectorAll('[data-job-detail]'))b.onclick=()=>openRunDetail(runsById.get(b.dataset.jobDetail));}
  $('#allow-write').hidden=j.status!=='running'||j.phase!=='permission';$('#allow-write').textContent=tr(!j.coordinatorTaskId?'允许修改并继续':j.permissionMode==='bypassPermissions'?'开启完全权限并继续':'启用 Auto 并继续');
@@ -378,6 +395,12 @@ function renderCoordinatorDialog(info){
  const stateBadge=info.waitingForUser?`<span class="pill tone-mid">${esc(tr('等待确认'))}</span>`:info.leadWorking?`<span class="pill tone-info">${esc(tr('运行中'))}</span>`:(info.hasActiveWorkers||info.batchStatus==='running')?`<span class="pill tone-info">${esc(tr('等待作答'))}</span>`:info.status==='archived'?`<span class="pill subtle">${esc(tr('已归档'))}</span>`:`<span class="pill tone-high">${esc(tr('已完成'))}</span>`;
  const visBadge=`<span class="pill subtle">${esc(tr(info.hidden?'后台隐藏':'侧栏可见'))}</span>`;
  $('#coordinator-dialog-badges').innerHTML=stateBadge+visBadge;
+ const dlgWaves=$('#coordinator-dialog-waves'),coords=Array.isArray(info.coordinators)?info.coordinators:[];
+ if(dlgWaves){
+  dlgWaves.hidden=coords.length<2;
+  dlgWaves.innerHTML=coords.length>1?coords.map(c=>`<button type="button" class="coord-wave-btn" data-switch-coordinator="${esc(c.taskId)}" aria-pressed="${c.taskId===info.taskId}">${esc(c.waveIndex===0?tr('主控 #{n}',{n:1}):tr('追加 #{n}',{n:c.waveIndex+1}))}</button>`).join(''):'';
+  for(const sb of dlgWaves.querySelectorAll('[data-switch-coordinator]'))sb.onclick=()=>loadCoordinatorDialog(sb.dataset.switchCoordinator).catch(e=>{$('#coordinator-dialog-status').textContent=tr(e.message);});
+ }
  const openBtn=$('#coordinator-open-btn'),toggleBtn=$('#coordinator-toggle-hidden');
  if(openBtn)openBtn.hidden=!info.canOpenTask;
  if(toggleBtn){toggleBtn.hidden=!info.canToggleHidden;toggleBtn.textContent=tr(info.hidden?'显示到侧栏':'隐藏回后台');}
@@ -388,37 +411,44 @@ function renderCoordinatorDialog(info){
  const msgsHtml=`<div class="coord-section"><h3>${esc(tr('主控任务动态'))}</h3>${info.messages?.length?`<div class="coord-messages">${[...info.messages].reverse().map(m=>`<div class="coord-msg"><div class="coord-msg-head"><span>${esc(tr(roleLabels[m.role]||m.role))}</span><span>${esc(fmtTime(m.createdAt))}</span></div><pre>${esc(m.text)}</pre></div>`).join('')}</div>`:`<p class="hint">${esc(tr('暂无主控任务消息记录。'))}</p>`}</div>`;
  $('#coordinator-dialog-body').innerHTML=workersHtml+msgsHtml;
 }
-async function loadCoordinatorDialog(){
+async function loadCoordinatorDialog(taskId){
  $('#coordinator-dialog-status').textContent=tr('正在读取主控任务状态…');
- const info=await rpc('coordinator_inspect');
+ const info=await rpc('coordinator_inspect',taskId?{taskId}:{});
  renderCoordinatorDialog(info);
  $('#coordinator-dialog-status').textContent='';
 }
-bind('#inspect-coordinator',async()=>{
- if(state.canOpenTask){
-  const r=await rpc('coordinator_open');
-  if(r?.opened)return;
+async function openOrInspectCoordinator(taskId){
+ const dialog=$('#coordinator-dialog');
+ try{
+  if(state.canOpenTask){
+   const r=await rpc('coordinator_open',taskId?{taskId}:{});
+   if(r?.opened)return;
+  }
+  dialog.showModal();
+  await loadCoordinatorDialog(taskId);
+ }catch(e){
+  message(e.message);
+  if(dialog.open)$('#coordinator-dialog-status').textContent=tr(e.message);
  }
- $('#coordinator-dialog').showModal();
- await loadCoordinatorDialog();
-});
+}
+bind('#inspect-coordinator',async()=>{await openOrInspectCoordinator();});
 bind('#toggle-coordinator-hidden',async()=>{
  const coord=state.job?.coordinator;if(!coord)return;
  const r=await rpc('coordinator_set_hidden',{hidden:!coord.hidden});
  if(r.job){state.job=r.job;renderJob();}
  message(r.hidden?'主控任务已重新隐藏到后台。':'主控任务已显示到侧栏任务列表。');
 });
-bind('#coordinator-refresh',async()=>{await loadCoordinatorDialog();});
+bind('#coordinator-refresh',async()=>{await loadCoordinatorDialog(coordinatorInfo?.taskId);});
 bind('#coordinator-toggle-hidden',async()=>{
  if(!coordinatorInfo)return;
  const nextHidden=!coordinatorInfo.hidden;
  const r=await rpc('coordinator_set_hidden',{hidden:nextHidden});
  if(r.job){state.job=r.job;renderJob();}
- await loadCoordinatorDialog();
+ await loadCoordinatorDialog(coordinatorInfo?.taskId);
  $('#coordinator-dialog-status').textContent=tr(r.hidden?'主控任务已重新隐藏到后台。':'主控任务已显示到侧栏任务列表。');
 });
 bind('#coordinator-open-btn',async()=>{
- const r=await rpc('coordinator_open');
+ const r=await rpc('coordinator_open',coordinatorInfo?.taskId?{taskId:coordinatorInfo.taskId}:{});
  if(r?.opened)$('#coordinator-dialog').close();
  else $('#coordinator-dialog-status').textContent=tr('当前版本暂不支持直接跳转；请点击「显示到侧栏」或在插件详情「后台任务」中打开。');
 });

@@ -58,3 +58,32 @@ test('shared/remote sources and Ultrafast rank separately and exports never leak
   assert.match(html,/来源 3|Source 3/);
  }
 });
+test('zero tokens remain unknown, executedEffort displays without splitting configKey, and app-restart interruptions surface in exports',()=>{
+ const {publicResult,formatTokens,report:detailReport}=require('../lib/core.cjs');
+ assert.equal(formatTokens(0),null);
+ assert.equal(publicResult({...r('a','1','2026-01-01'),totalTokens:0,executedEffort:'high',interrupted:true,interruptionCount:1,interruptedGapSeconds:420}).totalTokens,null);
+ const rows=[
+  publicResult({...r('a','1','2026-01-01'),harness:'acp',effort:'default',executedEffort:'high',totalTokens:0,interrupted:true,interruptionCount:1,interruptedGapSeconds:420,durationSeconds:600}),
+  publicResult({...r('b','1/2','2026-01-02'),harness:'acp',effort:'default',executedEffort:'high',totalTokens:12000,durationSeconds:90}),
+ ];
+ const gs=aggregate(rows,[q('a'),q('b')]);
+ assert.equal(gs.length,1);
+ assert.equal(gs[0].effort,'default');
+ assert.deepEqual(gs[0].executedEfforts,['high']);
+ assert.equal(gs[0].executedEffort,'high');
+ assert.equal(gs[0].totalTokens,null);
+ assert.equal(gs[0].interruptedCount,1);
+ assert.equal(gs[0].interruptedGapSeconds,420);
+ assert.equal(gs[0].details[0].interrupted,true);
+ assert.equal(gs[0].details[1].interrupted,false);
+ for(const locale of ['zh-CN','en','ja']){
+  const html=report(rows,{questions:[q('a'),q('b')],mode:'latest',title:'Bank',locale});
+  const det=detailReport(rows,locale);
+  assert.match(html,/default → high/);
+  assert.match(det,/default → high/);
+  assert.match(html,locale==='zh-CN'?/含应用重启中断/:/Includes app-restart downtime/);
+  assert.match(det,locale==='zh-CN'?/含应用重启中断/:/Includes app-restart downtime/);
+  assert.doesNotMatch(html,/>0</);
+  if(locale!=='zh-CN'){assert.doesNotMatch(html,/[\u3400-\u9fff]/);assert.doesNotMatch(det,/[\u3400-\u9fff]/);}
+ }
+});
