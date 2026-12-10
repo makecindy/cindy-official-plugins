@@ -49,7 +49,7 @@
       copyRedirect: '复制回调地址',
       copyScopes: '复制权限列表',
       copied: '已复制',
-      copyFailed: '复制失败,请手动选择复制',
+      copyFailed: '未能复制，请用系统复制快捷键复制选中的文字。',
       accountSection: '飞书账号',
       noAccount: '尚未连接账号',
       connect: '连接账号',
@@ -108,7 +108,7 @@
       copyRedirect: 'Copy callback URL',
       copyScopes: 'Copy scope list',
       copied: 'Copied',
-      copyFailed: 'Copy failed; select and copy manually',
+      copyFailed: 'Could not copy. Use your system copy shortcut to copy the selected text.',
       accountSection: 'Feishu account',
       noAccount: 'No account connected',
       connect: 'Connect account',
@@ -554,13 +554,35 @@
   ];
   var scopeText = SCOPES.join(',');
   function loadScopes() { $('scope-preview').textContent = scopeText; }
-  async function copyText(text) {
+  async function copyText(source, status) {
+    if (!source.textContent) return;
+    status.textContent = '';
+    var selection = window.getSelection();
+    var range = document.createRange();
+    range.selectNodeContents(source);
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    // Use the normal selection copy command during the click. Cindy's settings
+    // sandbox can deny the asynchronous Clipboard API.
+    var copied = false;
     try {
-      await navigator.clipboard.writeText(text);
-      showStatus(t('copied'));
-    } catch (e) {
-      showStatus(t('copyFailed'), true);
+      copied = document.execCommand('copy');
+    } catch (_) {
+      // Some hosts do not implement the editing command.
     }
+    if (!copied) {
+      try {
+        await navigator.clipboard.writeText(source.textContent);
+        copied = true;
+      } catch (_) {
+        // Leave the full text selected for keyboard copy.
+      }
+    }
+    if (copied && selection.rangeCount === 1 && selection.getRangeAt(0) === range) {
+      selection.removeAllRanges();
+    }
+    status.textContent = t(copied ? 'copied' : 'copyFailed');
   }
 
   var connecting = false;
@@ -644,8 +666,8 @@
   $('save-client').addEventListener('click', function () { void saveClient(); });
   $('use-org').addEventListener('click', function () { void applyOrg(false).then(function () { void load(); }); });
   $('org-select').addEventListener('change', function () { renderClientState(lastEntry); });
-  $('copy-redirect').addEventListener('click', function () { void copyText(REDIRECT_URI); });
-  $('copy-scopes').addEventListener('click', function () { void copyText(scopeText); });
+  $('copy-redirect').addEventListener('click', function () { return copyText($('redirect-uri'), $('copy-redirect-status')); });
+  $('copy-scopes').addEventListener('click', function () { return copyText($('scope-preview'), $('copy-scopes-status')); });
   $('redirect-uri').textContent = REDIRECT_URI;
   // Resolve the locale before any copy is shown: rows and status lines use it too.
   void resolveLocale().then(async function () {
