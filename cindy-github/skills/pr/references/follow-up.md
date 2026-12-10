@@ -123,7 +123,7 @@ checks, merge permissions, thread resolution or the PR's verdict.
 
 | Kind | When to use | Next review |
 |---|---|---|
-| `human` | All remaining failures/threads have been investigated and need a human action | Only approval or the merge left: `null`, relevant events only. A failing check or open thread set aside: at most one day (`null` means one day) |
+| `human` | All remaining failures/threads/conflicts have been investigated and genuinely need a human action (decision, approval, push authorization, or a dirty/unpushed local worktree holding the PR branch) | Only approval or the merge left: `null`, relevant events only. A failing check, open thread, `merge_conflict`, or `branch_behind_base` set aside: at most one day (`null` means one day) |
 | `baseline` | A named failed check is not caused by this PR and needs a fix on the base: it also fails there, or it is shared CI tooling, dependency install or infrastructure (even when base CI passes intermittently) | `null`: the program's backoff (below). A base commit brings the review forward to within an hour |
 | `checks` | Named CI checks are running; there is no work to do before a result | Choose a time, often 10–20 minutes; successful results are batched until all named checks finish |
 | `retry` | An external temporary dependency needs another attempt | `null`: the program's backoff (below) |
@@ -137,10 +137,17 @@ failing checks or threads starts again at 15 minutes. `afterMinutes` may only br
 the step. Use `human` only when a person must act on this PR itself (a decision, approval or
 permission); a CI failure caused by shared tooling is `baseline`, not `human`.
 
+For a local worktree handoff, set `"worktree": true` on the `human` plan and choose a finite
+`afterMinutes` (default to 60 for the first recheck, then 1440 if the same blocker persists).
+This deadline remains active even if the PR becomes ready under the silent preference, and an
+authorized auto-merge defers while the worktree wait remains on that head. Cleaning up a local
+checkout does not generate a GitHub event. Notify on entry even when the wait has no
+GitHub-side targets and the receipt has no `notice`. Leave approval-only and merge-only waits unmarked.
+
 Durations are 5–1440 minutes. `null` means relevant events only for `human` and the program's
-backoff for `baseline`/`retry`; `checks` needs a number. Setting a failure or thread aside for a
+backoff for `baseline`/`retry`; `checks` needs a number. Setting a failure, thread, merge conflict, or behind-base requirement aside for a
 human is a verdict that can go stale, so it is reviewed daily: confirm the reason still holds (the
-base may have fixed or dismissed it), then wait again or resume. Repeated baseline failures get longer
+base may have fixed or dismissed it, or the other worktree may now be clean and synced), then wait again or resume. Repeated baseline failures get longer
 waits through the backoff, not a five-minute timer or repeated reruns. New work is never delayed
 until that timer. After a push use `--resume` and the existing bot settle window; do not extend
 bot batching with successive model waits. A baseline fix must be merged and pushed, not just rerun
@@ -175,7 +182,12 @@ Safety and resumption:
 - Base movement alone cannot wake when all remaining failures are the exact handled attempts. This
   applies to ordinary polls and host-triggered polls. A baseline wait brings its deadline forward to
   at most one hour after the first such commit; `retry` and `human` waits keep theirs. A human wait
-  gets its daily review only when it sets a failure or thread aside.
+  gets its daily review when it sets a failure, thread, `merge_conflict`, or `branch_behind_base`
+  aside, and wakes immediately if that conflict or behind-base blocker clears (ignoring transient
+  `mergeability_pending` recomputations) or if a new conflict appears.
+- `retry` is strictly for external temporary dependencies (not human decisions, push authorization, or
+  worktree handoffs); after prolonged backoff (`step >= 3`), the gate reminds the agent to switch to
+  `human` and notify the user if a person is actually what is blocking.
 - Expiry uses the same pending/ack/retry mechanism as other events. If the model fails to start or
   crashes, the deadline is retried with backoff, not silently consumed. Replace the wait with
   `--wait`, or clear it with `--resume` after handling the work. Plain `--ack` and legacy `--defer`

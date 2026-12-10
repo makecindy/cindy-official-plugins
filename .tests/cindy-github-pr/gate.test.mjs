@@ -2502,6 +2502,36 @@ test('replay: a plain approval wait stays events-only and silent; a shorter revi
   assert.equal(timed.notice, 'entered');
 });
 
+test('replay: a local worktree wait survives silent approval and wakes without a GitHub change', () => {
+  const blocked = snap({
+    verdict: 'BLOCKED_HUMAN', blockers: ['approval_required'], reviewDecision: 'REVIEW_REQUIRED',
+    comments: [comment('top-level-feedback', 'reviewer', iso(T0 - MIN))],
+  });
+  const plan = waitPlan(blocked, {
+    reason: 'Recheck the local worktree before applying the top-level feedback.',
+    afterMinutes: 60, checks: [], threads: [], worktree: true,
+  });
+  const facts = waitFacts(blocked);
+  assert.throws(() => makeWait({ ...plan, afterMinutes: null }, facts, T0), /worktree.*timed human wait/);
+  assert.throws(() => makeWait({ ...plan, kind: 'retry' }, facts, T0), /worktree.*timed human wait/);
+  const wait = makeWait(plan, facts, T0);
+  assert.equal(wait.until, T0 + 60 * MIN);
+
+  const ready = snap({ comments: blocked.comments });
+  const approval = decide({ snap: ready, previous: { watch: seenWatch(blocked), wait }, now: T0 + MIN, readyAction: 'silent' });
+  assert.equal(approval.reason, 'ready-silent');
+  assert.deepEqual(approval.nextWait, wait);
+
+  for (const snapshot of [blocked, ready]) {
+    const previous = { watch: seenWatch(snapshot), wait: { ...wait, reviewDecision: snapshot.reviewDecision } };
+    const early = decide({ snap: snapshot, previous, now: T0 + 59 * MIN, readyAction: 'silent' });
+    assert.equal(early.reason, 'waiting');
+    const due = decide({ snap: snapshot, previous, now: T0 + 60 * MIN, readyAction: 'silent' });
+    assert.equal(due.reason, 'wait-expired');
+    assert.match(due.detail, /Recheck the local worktree/);
+  }
+});
+
 test('replay: baseline CI failure batches main updates until the paced time, then runs once', async (t) => {
   const fx = createFixture(t);
   const s = snap({ checks: [check('build', 'failed')], baseCommitOid: 'base-0', verdict: 'NEEDS_WORK', blockers: ['ci_failing'] });
@@ -4986,4 +5016,150 @@ test('gcStalePrCache prunes terminal PR state + companion files older than 30 da
   assert.equal(fs.existsSync(path.join(dir, 'org__repo.repo.json')), true, 'repo cache preserved');
   // Throttled for 6 hours
   assert.equal(gcStalePrCache(dir, now + 60 * MIN, ''), 0);
+});
+
+test('human wait accepts merge_conflict and branch_behind_base as set-aside blockers, ignores transient UNKNOWN mergeability, and wakes when cleared', async (t) => {
+  // 1) Pure merge_conflict (e.g. dirty/unpushed other worktree holding PR branch): human wait succeeds with entered/reminder notices and 24h cap.
+  const fx = createFixture(t);
+  const conflicting = snap({
+    latestCommitOid: 'ccc1111',
+    mergeable: 'CONFLICTING',
+    mergeStateStatus: 'DIRTY',
+    verdict: 'NEEDS_WORK',
+    blockers: ['merge_conflict'],
+  });
+  fx.setSnapshot(conflicting);
+  assert.equal((await fx.run(['--json'])).code, 0);
+
+  const entered = await fx.run(['--wait', fx.writeWait({
+    kind: 'human',
+    headSha: conflicting.latestCommitOid,
+    reason: 'Another local worktree holds the PR branch with uncommitted changes; awaiting user handoff.',
+    afterMinutes: null,
+    checks: [],
+    threads: [],
+  }), '--json']);
+  assert.equal(entered.code, 0, entered.stderr);
+  assert.equal(entered.json().reason, 'wait-set');
+  assert.equal(entered.json().notice, 'entered');
+  assert.match(entered.json().detail, /schedule_notify_current_run/);
+  assert.equal(entered.json().wait.until, T0 + 24 * 60 * MIN, 'set-aside conflict must be capped to 24h daily review');
+
+  // Transient UNKNOWN mergeability (mergeability_pending) while base moves must NOT falsely clear merge_conflict or wake.
+  fx.advance(10);
+  fx.setSnapshot(snap({
+    latestCommitOid: 'ccc1111',
+    mergeable: null,
+    mergeStateStatus: 'UNKNOWN',
+    verdict: 'WAITING_CI',
+    blockers: ['mergeability_pending'],
+  }));
+  const transient = await fx.run(['--triggered', '--json']);
+  assert.equal(transient.code, 2, 'transient mergeability_pending must not spuriously wake a human conflict wait');
+
+  // Restoring CONFLICTING and advancing 24h wakes on daily review; renewal emits reminder notice.
+  fx.setSnapshot(conflicting);
+  fx.advance(24 * 60);
+  const expired = await fx.run(['--json']);
+  assert.equal(expired.code, 0);
+  assert.equal(expired.json().reason, 'wait-expired');
+  const renewed = await fx.run(['--wait', fx.writeWait({
+    kind: 'human',
+    headSha: conflicting.latestCommitOid,
+    reason: 'Other worktree still dirty; awaiting user handoff.',
+    afterMinutes: null,
+    checks: [],
+    threads: [],
+  }), '--json']);
+  assert.equal(renewed.code, 0, renewed.stderr);
+  assert.equal(renewed.json().notice, 'reminder');
+
+  // Once merge_conflict genuinely clears on the same head (MERGEABLE/CLEAN), the wait wakes immediately.
+  fx.advance(5);
+  fx.setSnapshot(snap({
+    latestCommitOid: 'ccc1111',
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'CLEAN',
+    verdict: 'READY',
+    blockers: [],
+  }));
+  const cleared = await fx.run(['--triggered', '--json']);
+  assert.equal(cleared.code, 0, 'clearing merge_conflict must wake immediately');
+  assert.match(cleared.json().report, /merge conflict cleared/);
+
+  // 2) branch_behind_base alone is also accepted as a set-aside human wait and wakes when cleared.
+  const fx2 = createFixture(t);
+  const behind = snap({
+    latestCommitOid: 'ddd2222',
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'BEHIND',
+    verdict: 'NEEDS_WORK',
+    blockers: ['branch_behind_base'],
+  });
+  fx2.setSnapshot(behind);
+  assert.equal((await fx2.run(['--json'])).code, 0);
+  const behindSet = await fx2.run(['--wait', fx2.writeWait({
+    kind: 'human',
+    headSha: behind.latestCommitOid,
+    reason: 'Awaiting push authorization before updating behind branch.',
+    afterMinutes: null,
+    checks: [],
+    threads: [],
+  }), '--json']);
+  assert.equal(behindSet.code, 0, behindSet.stderr);
+  assert.equal(behindSet.json().notice, 'entered');
+  assert.equal(behindSet.json().wait.until, T0 + 24 * 60 * MIN);
+
+  fx2.advance(5);
+  fx2.setSnapshot(snap({
+    latestCommitOid: 'ddd2222',
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'CLEAN',
+    verdict: 'READY',
+    blockers: [],
+  }));
+  const behindCleared = await fx2.run(['--triggered', '--json']);
+  assert.equal(behindCleared.code, 0);
+  assert.match(behindCleared.json().report, /branch no longer behind base/);
+});
+
+test('prolonged retry backoff (step >= 3) gently reminds agent to switch to human wait if a person is blocking, without rejecting legitimate retries', async (t) => {
+  const fx = createFixture(t);
+  const s = snap({ latestCommitOid: 'eee3333' });
+  fx.setSnapshot(s);
+  assert.equal((await fx.run(['--json'])).code, 0);
+
+  const plan = () => fx.writeWait({
+    kind: 'retry',
+    headSha: s.latestCommitOid,
+    reason: 'Temporary external resource contention.',
+    afterMinutes: null,
+    checks: [],
+    threads: [],
+  });
+
+  // Steps 0, 1, 2 (15m, 30m, 60m): stay quiet without the human-escalation reminder.
+  for (const [step, waitMin] of [[0, 15], [1, 30], [2, 60]]) {
+    const res = await fx.run(['--wait', plan(), '--json']);
+    assert.equal(res.code, 0, res.stderr);
+    assert.equal(res.json().wait.step, step);
+    assert.doesNotMatch(res.json().detail, /switch to kind "human"|use kind "human"/);
+    fx.advance(waitMin + 1);
+    const wake = await fx.run(['--json']);
+    assert.equal(wake.code, 0);
+    assert.equal(wake.json().reason, 'wait-expired');
+    assert.doesNotMatch(wake.json().detail, /switch to kind "human"/);
+  }
+
+  // Step 3 (2h, 4th consecutive renewal on same head): still accepted, and emits the gentle human-wait reminder on set and expiry.
+  const step3 = await fx.run(['--wait', plan(), '--json']);
+  assert.equal(step3.code, 0, step3.stderr);
+  assert.equal(step3.json().wait.step, 3);
+  assert.match(step3.json().detail, /use kind "human" and notify the user/);
+
+  fx.advance(121);
+  const step3Wake = await fx.run(['--json']);
+  assert.equal(step3Wake.code, 0);
+  assert.equal(step3Wake.json().reason, 'wait-expired');
+  assert.match(step3Wake.json().detail, /switch to kind "human" and notify the user/);
 });

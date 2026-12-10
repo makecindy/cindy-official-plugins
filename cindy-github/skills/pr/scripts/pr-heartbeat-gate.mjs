@@ -1720,6 +1720,7 @@ function decideFollowUp({
     }
   }
   const waiting = inspectWait(previous?.wait, snap);
+  const waitingOnWorktree = waiting.wait?.worktree === true;
   // A wait was installed only after ack; base noise must not defeat retries of its deadline.
   if (waiting.wait && waiting.ignoreBase) {
     // A baseline wait exists to catch the base's fix: absorb the commit but look within the hour.
@@ -2025,7 +2026,7 @@ function decideFollowUp({
   if (readyAction === 'silent' && result.events.length > 0 && !hasAutoMergeNotice
     && isSilentReadyState(snap)
     && result.events.every((e) => isSilentReadyEvent(e, snap))) {
-    const clearedWait = snap.verdict === 'READY' || waitingOnHumans(snap);
+    const clearedWait = !waitingOnWorktree && (snap.verdict === 'READY' || waitingOnHumans(snap));
     const silentNext = { ...result.next, wakes: Math.min(Number(baseline.wakes) || 0, Number(result.next.wakes) || 0) };
     return skip(
       'ready-silent',
@@ -2067,7 +2068,8 @@ function decideFollowUp({
     const wait = waiting.wait;
     const dueAt = waitDueAt(wait);
     if (waitIsDue(wait, now)) {
-      if (readyAction === 'silent' && (snap.verdict === 'READY' || waitingOnHumans(snap)) && isSilentReadyState(snap)) {
+      if (!waitingOnWorktree && readyAction === 'silent'
+        && (snap.verdict === 'READY' || waitingOnHumans(snap)) && isSilentReadyState(snap)) {
         return skip(
           'ready-silent',
           `verdict=${snap.verdict}; when_ready=silent, wait cleared while awaiting merge`,
@@ -2091,7 +2093,9 @@ function decideFollowUp({
         ? `; set aside for a human ${formatDuration(now - (wait.since ?? wait.createdAt))} ago: recheck that it still holds before waiting again`
         : wait.baseMovedAt
           ? `; the base moved ${formatDuration(now - wait.baseMovedAt)} ago: look for the fix there first`
-          : '';
+          : wait.kind === 'retry' && Number.isInteger(wait.step) && wait.step >= 3
+            ? '; if this blocker actually needs human action (such as push authorization or cleaning/handing off another worktree), switch to kind "human" and notify the user instead of continuing silent retry backoff'
+            : '';
       return passPending('wait-expired', `the ${wait.kind} wait is due: ${wait.reason}${age}`, '',
         `wait:${wait.createdAt}:${dueAt}`, result.next);
     }
@@ -2682,6 +2686,9 @@ async function gateMain(args, ctx) {
     if (wait && waitDueAt(wait) !== null) detail += `; review at ${isoAt(waitDueAt(wait))}`;
     if (wait && Number.isInteger(wait.step)) {
       detail += ` (backoff step ${wait.step + 1}/${BACKOFF_STEPS_MIN.length}; the same blocker on this head waits longer each renewal, up to ${BACKOFF_STEPS_MIN.at(-1) / 60} h)`;
+      if (wait.kind === 'retry' && wait.step >= 3) {
+        detail += '; if this blocker actually needs human action (such as push authorization or cleaning/handing off another worktree), use kind "human" and notify the user instead of continuing silent retry backoff';
+      }
     }
     if (uncovered.length > 0) {
       detail += `; warning: uncovered failing check(s) [${uncovered.join(', ')}] will still wake on base-branch moves`;
@@ -3047,8 +3054,9 @@ async function gateMain(args, ctx) {
     ? hasBlockingAutoMergeRemarks(preAutoMergeWatch.events, snap, waitFor)
     : false;
   const filteredBlockingIds = preAutoMergeWatch?.next.autoMergeBlockedByFilteredRemarks ?? [];
+  const waitingOnWorktree = previous?.wait?.worktree === true && previous.wait.headSha === snap.latestCommitOid;
   let autoMergeFilteredNotice = null;
-  if (!diagnostic && autoMergePolicy && isSnapshotEligibleForAutoMerge(snap, settle)
+  if (!diagnostic && autoMergePolicy && !waitingOnWorktree && isSnapshotEligibleForAutoMerge(snap, settle)
       && !hasBlockedAutoMergeAttempt({ autoMergeAttempts }, snap.latestCommitOid)) {
     const policyMatch = matchAutoMergePolicy(autoMergePolicy, {
       repo: args.repo,
