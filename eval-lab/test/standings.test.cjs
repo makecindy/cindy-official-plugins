@@ -3,8 +3,8 @@ const {aggregate,configTags}=require('../standings.js');const report=require('..
 const q=id=>({questionId:id,title:id,revision:'v1',releaseHash:'release',distributionHash:'content'});
 const r=(id,score,at,extra={})=>({...q(id),runId:id+at,model:'Luna',harness:'codex',provider:'openai',effort:'medium',status:'graded',scoreExact:String(score),gradedAt:at,...extra});
 test('latest valid retest fills a bank across batches; blocked result never replaces valid',()=>{
- const rows=[r('a','1/2','2026-01-01'),r('a','1','2026-01-02'),r('a',null,'2026-01-03',{status:'environment_invalid'}),r('b','1/4','2026-01-04')];
- const [g]=aggregate(rows,[q('a'),q('b')]);assert.equal(g.total,1.25);assert.equal(g.complete,true);assert.equal(g.details[0].recentBlocked,true);assert.equal(g.runIds.length,2);
+ const rows=[r('a','1/2','2026-01-01',{durationSeconds:12}),r('a','1','2026-01-02',{durationSeconds:20}),r('a',null,'2026-01-03',{status:'environment_invalid'}),r('b','1/4','2026-01-04',{durationSeconds:30})];
+ const [g]=aggregate(rows,[q('a'),q('b')]);assert.equal(g.total,1.25);assert.equal(g.complete,true);assert.equal(g.details[0].recentBlocked,true);assert.equal(g.runIds.length,2);assert.equal(g.totalDurationSeconds,50);assert.equal(g.details[0].durationSeconds,20);assert.equal(g.details[1].durationSeconds,30);
 });
 test('average uses question means, not attempt-weighted average; exact versions and configurations isolated',()=>{
  const rows=[r('a','0','2026-01-01'),r('a','1','2026-01-02'),r('b','1','2026-01-03'),r('a','1','2026-01-04',{distributionHash:'other'}),r('a','1','2026-01-05',{effort:'high'})];

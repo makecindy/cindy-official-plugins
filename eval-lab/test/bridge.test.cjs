@@ -919,7 +919,7 @@ test('default history sources use exact index URL or current installed key, not 
  await b.ui('sources','status');const defaults=b.replies.at(-1).result.banks[0];assert.deepEqual(Array.from(defaults.questions[0].sourceKeys),['old','current']);
 });
 
-test('installed current default stays available as an explicit offline bank',async()=>{
+test('installed online default does not pollute bank selector and still works offline by installedKey',async()=>{
  const b=bridge(),request=b.cindy.node.request,key='online:current:audio@v2';let inspected=0;
  b.cindy.node.request=async x=>{
   if(x.method==='bank')return {ok:true,result:{questions:[{key,title:'Audio installed',questionId:'audio',distributionHash:'current'}]}};
@@ -927,8 +927,10 @@ test('installed current default stays available as an explicit offline bank',asy
   if(x.method==='online_inspect'){inspected++;throw Error('offline');}
   return request(x);
  };
- await b.ui('catalog','status');const bank=b.replies.find(r=>r.id==='catalog').result.banks.find(b=>b.id===key);assert.ok(bank);
- await b.ui('start','start',{...args,questions:bank.questions.map(q=>q.key)});assert.equal(b.replies.find(r=>r.id==='start').ok,true);assert.equal(inspected,0);assert.equal(b.config.batch.items[0].question,key);
+ await b.ui('catalog','status');const banks=b.replies.find(r=>r.id==='catalog').result.banks;
+ assert.equal(banks.some(x=>x.id===key),false,'installed online question must not appear as a separate bank');
+ assert.equal(banks[0].id,'default');assert.equal(banks[0].questions[0].installedKey,key);
+ await b.ui('start','start',{...args,questions:[banks[0].questions[0].installedKey]});assert.equal(b.replies.find(r=>r.id==='start').ok,true);assert.equal(inspected,0);assert.equal(b.config.batch.items[0].question,key);
 });
 
 test('invalid draft identifiers never persist a pending author or reach Node',async()=>{
@@ -1107,4 +1109,60 @@ test('malformed official bank lists are ignored instead of hiding the default ba
   await b.ui('catalog','status');const banks=b.replies.find(r=>r.id==='catalog').result.banks;
   assert.equal(banks[0].id,'default');assert.equal(banks.some(x=>x.id.startsWith('official:')),false);
  }
+});
+test('coordinator starts hidden when host supports hiddenTasks, stays visible on older hosts, and auto-reveals on confirmation',async()=>{
+ // Older host without hiddenTasks omits hidden on create.
+ const old=bridge();
+ await old.ui('start-old','start',args);
+ assert.equal(old.calls.find(x=>x.create).create.hidden,undefined);
+
+ // Host with hiddenTasks starts coordinator hidden and auto-reveals when waitingForUser.
+ const b=bridge(),hiddenCalls=[];let hiddenState=false,waiting=false;
+ b.cindy.tasks.capabilities=async()=>({operations:['create','send','getRun','setHidden'],hiddenTasks:true});
+ const origCreate=b.cindy.tasks.create,origGet=b.cindy.tasks.get;
+ b.cindy.tasks.create=async x=>{hiddenState=x.hidden===true;const t=await origCreate(x);t.hidden=hiddenState;return t;};
+ b.cindy.tasks.get=async x=>{const t=await origGet(x);return t?{...t,hidden:hiddenState}:t;};
+ b.cindy.tasks.setHidden=async x=>{hiddenCalls.push(x);hiddenState=x.hidden;return {ok:true};};
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:!waiting,waitingForUser:waiting,workers:[]});
+ await b.ui('start-bg','start',args);
+ assert.equal(b.calls.find(x=>x.create).create.hidden,true);
+ assert.equal(b.replies.find(r=>r.id==='start-bg').result.coordinator.hidden,true);
+ assert.equal(hiddenCalls.length,0);
+ waiting=true;
+ await b.ui('poll-wait','query');
+ assert.equal(hiddenCalls.length,1);assert.equal(hiddenCalls[0].hidden,false);
+ assert.equal(b.replies.find(r=>r.id==='poll-wait').result.coordinator.hidden,false);
+});
+test('coordinator_inspect, coordinator_set_hidden, and live jobView scores work end to end',async()=>{
+ const b=bridge();let hiddenState=true;
+ b.cindy.tasks.capabilities=async()=>({operations:['create','send','getRun','setHidden','readMessages'],hiddenTasks:true});
+ const origCreate=b.cindy.tasks.create,origGet=b.cindy.tasks.get,origNode=b.cindy.node.request;
+ b.cindy.tasks.create=async x=>{hiddenState=x.hidden===true;const t=await origCreate(x);t.hidden=hiddenState;return t;};
+ b.cindy.tasks.get=async x=>{const t=await origGet(x);return t?{...t,hidden:hiddenState}:t;};
+ b.cindy.tasks.setHidden=async x=>{hiddenState=x.hidden;return {ok:true};};
+ b.cindy.tasks.readMessages=async()=>({items:[{id:'m1',role:'assistant',content:'Dispatched worker for audio@v2.',createdAt:1700000000000}]});
+ let teamWorkers=[];
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,waitingForUser:false,capacity:{hardLimit:4},coordinatorUsage:{tokens:4200,costUSD:0.01},workers:teamWorkers});
+ b.cindy.node.request=async x=>{
+  if(x.method==='grade'||x.method==='reconcile_result')return {ok:true,result:{status:'graded',score:0.85,scoreExact:'17/20',durationSeconds:34,totalTokens:85000,costUSD:0.25,metrics:[{id:'speedup',label:'Speedup',value:3.4,baseline:1,target:4,unit:'×',direction:'higher',gatePassed:true}]}};
+  return origNode(x);
+ };
+ await b.ui('start-live','start',args);
+ const item=b.config.batch.items[0];
+ const label='eval-'+item.runId.replaceAll('-','').slice(0,27);
+ teamWorkers=[{worker_id:'w1',session_id:'s1',label,status:'done',is_working:false,queued_count:0,model:configuration.model,agent_kind:'codex',effort:configuration.effort,providerId:configuration.provider,fastMode:false,working_dir:item.prepared.workspace,lastTurnEndedAt:1700000034000}];
+ await b.ui('grade-poll','query');
+ const job=b.replies.find(r=>r.id==='grade-poll').result;
+ assert.equal(job.items[0].status,'graded');
+ assert.equal(job.items[0].scoreExact,'17/20');
+ assert.equal(job.items[0].score,0.85);
+ assert.equal(job.items[0].durationSeconds,34);
+ assert.equal(job.items[0].metrics[0].id,'speedup');
+ await b.ui('inspect','coordinator_inspect');
+ const insp=b.replies.find(r=>r.id==='inspect').result;
+ assert.equal(insp.hidden,true);assert.equal(insp.canToggleHidden,true);
+ assert.equal(insp.workers.length,1);assert.equal(insp.messages.length,1);assert.match(insp.messages[0].text,/Dispatched worker/);
+ await b.ui('reveal','coordinator_set_hidden',{hidden:false});
+ const rev=b.replies.find(r=>r.id==='reveal').result;
+ assert.equal(rev.ok,true);assert.equal(rev.hidden,false);assert.equal(rev.job.coordinator.hidden,false);
 });

@@ -63,6 +63,11 @@ async function coordinatorMessage(j,text,key){
  const run=await cindy.tasks.send({taskId:task.taskId,expectedRevision:task.revision,requestKey:j.id+':'+key,text});
  j.controlRun=run;await saveBatch(j);return run;
 }
+async function revealCoordinator(j){
+ if(!j?.coordinator?.taskId||!j.coordinator.hidden||typeof cindy.tasks?.setHidden!=='function')return;
+ const caps=await hostCaps();if(caps.hiddenTasks!==true)return;
+ try{await cindy.tasks.setHidden({taskId:j.coordinator.taskId,hidden:false});j.coordinator={...j.coordinator,hidden:false};}catch{}
+}
 // Approval refusal/timeout is a pause condition, never a retry signal.
 async function coordinatorApprovalBlocked(j){
  if(!cindy.tasks.readMessages)return false;
@@ -75,7 +80,7 @@ async function coordinatorApprovalBlocked(j){
   if(!result.nextCursor)break;
   after=result.nextCursor;j.messageCursor=after;
  }
- if(blocked){j.phase='blocked';j.message='主任务的工具授权未完成或已拒绝，自动催办已暂停。请打开评测主任务处理授权，再继续协调；已有成绩保留。';await saveBatch(j);}
+ if(blocked){await revealCoordinator(j);j.phase='blocked';j.message='主任务的工具授权未完成或已拒绝，自动催办已暂停。请打开评测主任务处理授权，再继续协调；已有成绩保留。';await saveBatch(j);}
  return blocked;
 }
 async function advanceCoordinator(j){
@@ -84,7 +89,8 @@ async function advanceCoordinator(j){
   if(!cindy.tasks.startTeam||!cindy.tasks.getTeam)throw Error('请更新 Cindy 以使用主任务协调评测');
   if(!j.coordinator){
    await evaluationPreflight();
-   j.coordinator=await cindy.tasks.create({requestKey:j.id+':coordinator',title:'评测主任务 · '+j.items.length+' 份作答',route:taskRoute(j.items[0].config),isolatedWorkspace:true});
+   const caps=await hostCaps();
+   j.coordinator=await cindy.tasks.create({requestKey:j.id+':coordinator',title:'评测主任务 · '+j.items.length+' 份作答',route:taskRoute(j.items[0].config),isolatedWorkspace:true,...(caps.hiddenTasks===true?{hidden:true}:{})});
    await saveBatch(j);
   }
   j.coordinator=await cindy.tasks.get({taskId:j.coordinator.taskId});
@@ -120,8 +126,8 @@ async function advanceCoordinator(j){
   }
   const team=await cindy.tasks.getTeam({taskId:j.coordinator.taskId});
   if(!team.ok)throw Error('无法核对协同状态');
-  j.capacity=team.capacity;j.coordinatorUsage=team.coordinatorUsage;
-  if(team.waitingForUser){j.phase='awaiting_confirmation';j.message='评测主任务正在等待你的确认。请在侧栏打开评测主任务处理确认；插件不会代替你批准或自动催办。';await saveBatch(j);return jobView(j);}
+  j.capacity=team.capacity;j.coordinatorUsage=team.coordinatorUsage;j.leadWorking=!!team.leadWorking;j.waitingForUser=!!team.waitingForUser;
+  if(team.waitingForUser){await revealCoordinator(j);j.phase='awaiting_confirmation';j.message='评测主任务正在等待你的确认。请在侧栏打开评测主任务处理确认；插件不会代替你批准或自动催办。';await saveBatch(j);return jobView(j);}
   if(j.status!=='stopping'&&await coordinatorApprovalBlocked(j))return jobView(j);
   await settleWorkers(j,team);
   const activeWorkers=team.workers.filter(workerPending);
@@ -346,7 +352,28 @@ async function permissionModes(){const c=await hostCaps();return c.teamWorkerPer
 const batchPermission=j=>j?.permissionMode==='bypassPermissions'?'bypassPermissions':'auto';
 function taskRoute(c){return {agentKind:c.harness==='claude-code'?'cc':c.harness,providerId:c.provider,model:c.model,effort:c.harness==='acp'&&c.effort==='default'?'':c.effort,fastMode:c.fast===true};}
 const doneItem=x=>['graded','failed','cancelled','environment_invalid'].includes(x.status);
-function jobView(j){if(!j)return null;return {id:j.id,permissionMode:j.permissionMode||null,permissionPinned:!!j.permissionPinned,capacity:j.capacity,coordinatorUsage:j.coordinatorUsage,concurrency:j.concurrency??null,coordinatorTaskId:j.coordinator?.taskId,currentRunId:j.currentRunId,status:j.status,phase:j.phase||'preparing',total:j.items.length,finished:j.items.filter(doneItem).length,message:j.message||'',items:j.items.map(x=>({question:x.question,model:x.config.model,effort:x.config.effort,harness:x.config.harness,provider:x.config.provider,...(x.config.fast?{fast:true}:{}),status:x.status,taskId:x.task?.taskId||x.taskId,runId:x.runId,error:x.error,qualityReviewError:x.qualityReviewError,waitReason:x.waitReason,telemetry:x.telemetry,released:x.released}))};}
+function jobView(j){if(!j)return null;const lead=j.items[0]?.config;return {id:j.id,permissionMode:j.permissionMode||null,permissionPinned:!!j.permissionPinned,capacity:j.capacity,coordinatorUsage:j.coordinatorUsage,concurrency:j.concurrency??null,coordinatorTaskId:j.coordinator?.taskId,coordinator:j.coordinator?{taskId:j.coordinator.taskId,title:j.coordinator.title||('评测主任务 · '+j.items.length+' 份作答'),hidden:j.coordinator.hidden===true,status:j.coordinator.status||'active',permissionMode:j.coordinator.permissionMode||null,leadWorking:j.leadWorking===true,waitingForUser:j.waitingForUser===true,model:lead?.model||null,effort:lead?.effort||null,harness:lead?.harness||null,provider:lead?.provider||null,fast:lead?.fast===true}:null,currentRunId:j.currentRunId,status:j.status,phase:j.phase||'preparing',total:j.items.length,finished:j.items.filter(doneItem).length,message:j.message||'',items:j.items.map(x=>({question:x.question,model:x.config.model,effort:x.config.effort,harness:x.config.harness,provider:x.config.provider,...(x.config.fast?{fast:true}:{}),status:x.status,taskId:x.task?.taskId||x.taskId,runId:x.runId,error:x.error,qualityReviewError:x.qualityReviewError,waitReason:x.waitReason,telemetry:x.telemetry,released:x.released,...(x.result?{score:x.result.score??null,scoreExact:x.result.scoreExact??null,...(Array.isArray(x.result.metrics)?{metrics:x.result.metrics}:{}),...(Number.isFinite(x.result.durationSeconds)?{durationSeconds:x.result.durationSeconds}:{}),...(Number.isFinite(x.result.totalTokens)?{totalTokens:x.result.totalTokens}:{}),...(Number.isFinite(x.result.costUSD)?{costUSD:x.result.costUSD}:{}),...(x.result.reason?{reason:x.result.reason}:{})}:{})}))};}
+function formatMessageContent(content){
+ if(typeof content==='string')return content.trim();
+ if(Array.isArray(content))return content.map(b=>typeof b==='string'?b:b?.text||b?.content||(b?.name?`[${b.name}]`:'')).filter(Boolean).join('\n').trim();
+ if(content&&typeof content==='object'&&typeof content.text==='string')return content.text.trim();
+ return '';
+}
+async function readRecentCoordinatorMessages(taskId,maxItems=24){
+ if(typeof cindy.tasks?.readMessages!=='function')return [];
+ let after;const all=[];
+ for(let page=0;page<4;page++){
+  const res=await cindy.tasks.readMessages({taskId,limit:100,...(after?{after}:{})});
+  for(const m of res?.items||[]){
+   const text=formatMessageContent(m.content);
+   if(!text)continue;
+   all.push({id:m.id||null,role:m.role||'assistant',text:text.length>600?text.slice(0,600)+'…':text,createdAt:m.createdAt||null});
+  }
+  if(!res?.nextCursor)break;
+  after=res.nextCursor;
+ }
+ return all.slice(-maxItems);
+}
 async function saveBatch(j){let stopped=false;await updateConfig(c=>{if(c.batch?.id!==j.id)throw Error('评测批次已变化');if(c.batch.stopRequestedAt){j.stopRequestedAt=c.batch.stopRequestedAt;stopped=!['stopping','cancelled'].includes(j.status);}return {...c,batch:j};});channel.postMessage({type:'job-progress',job:jobView(j)});if(stopped)throw Error('EVAL_STOP_REQUESTED');}
 async function assessLegacyCompletion(j,item,run){
  if(run.taskId!==item.task.taskId)throw Error('执行回执与任务不匹配');
@@ -563,7 +590,42 @@ async function action(name,args={},callId){
  }
  if(launching&&['setup_root','setup_bank','save_source'].includes(name))throw Error('评测正在准备，完成后可更改设置');
  if(name==='setup_root'||name==='setup_bank'){if(name==='setup_root')await assertRootChangeAllowed(await config());const r=await checked(cindy.pick({mode:'directory',title:name==='setup_root'?'选择评测数据保存目录':'选择解压后的评测题包目录'}));if(r.cancelled)return {cancelled:true};if(name==='setup_root'){await checked(cindy.node.request({method:'validate_storage',params:{root:r.path},timeoutMs:30000}));await updateConfig(async c=>{await assertRootChangeAllowed(c);return {...c,root:r.path};});}else {await checked(cindy.node.request({method:'bank',params:{root:(await readyConfig()).root,bank:r.path},timeoutMs:30000}));await updateConfig(c=>({...c,importedBanks:[...(c.importedBanks||[]).filter(b=>b.path!==r.path),{id:crypto.randomUUID(),name:r.name||'导入题库',path:r.path}]}));}return {name:r.name};}
- if(name==='status'){await checkAuthor();let models=[],modelError=null;try{models=await readModels();}catch(e){modelError=e.message;}void advanceBatch().catch(()=>{});const c=await readyConfig();if(!modelError)models=mergeCustomModels(models,c.customModels);const job=jobView(c.batch);const bank=await questionCatalog();const defaults=bank.defaults,officialQuestions=bank.official.flatMap(b=>b.questions);const extra=bank.questions.filter(q=>!defaults.some(d=>q.key===d.key)&&!officialQuestions.some(d=>q.key===d.key));return {configured:true,models,modelError,modelsUpdatedAt:modelError?null:new Date().toISOString(),canPickModel:typeof cindy.pickModel==='function',permissionModes:await permissionModes(),automaticRoot:!c.root||c.automaticRoot,bank:{questions:[...defaults,...officialQuestions,...extra]},banks:[{id:'default',name:'Cindy 实战题库',description:DEFAULT_BANK_DESCRIPTION,note:DEFAULT_BANK_NOTE,error:bank.catalogError,questions:defaults},...bank.official,...(bank.errors||[]).filter(e=>e.id==='custom').map(e=>({id:e.id,name:'私人题库',error:e.message,questions:[]})),...(c.importedBanks||[]).map(b=>({id:'imported:'+b.id,name:b.name,error:bank.errors?.find(e=>e.id===b.id)?.message,questions:bank.questions.filter(q=>q.key.startsWith('imported:'+b.id+':'))})),...extra.filter(q=>!q.key.startsWith('imported:')).map(q=>({id:q.key,name:(c.draftNames||{})[q.key.split('@')[0].replace('custom:','')]||q.title,questions:[q]}))],runs:await node('runs'),drafts:await node('drafts'),author:c.author?{id:c.author.id,revision:c.author.revision,checkId:c.author.retryFrom||c.author.calibration?.checkId,canRetry:!!(c.author.retryFrom||c.author.calibration?.ok===false),canEnd:['failed','completed','calibrated'].includes(c.author.status),status:c.author.status,error:c.author.error,canResume:!!(c.author.status==='drafting'||c.author.pendingCreate||c.author.pendingSend)}:null,job:job||c.job||null,indexUrl:c.indexUrl||DEFAULT_INDEX};}
+ if(name==='status'){await checkAuthor();let models=[],modelError=null;try{models=await readModels();}catch(e){modelError=e.message;}void advanceBatch().catch(()=>{});const c=await readyConfig();if(!modelError)models=mergeCustomModels(models,c.customModels);const caps=await hostCaps();const job=jobView(c.batch);const bank=await questionCatalog();const defaults=bank.defaults,officialQuestions=bank.official.flatMap(b=>b.questions);const extra=bank.questions.filter(q=>!defaults.some(d=>q.key===d.key)&&!officialQuestions.some(d=>q.key===d.key));return {configured:true,models,modelError,modelsUpdatedAt:modelError?null:new Date().toISOString(),canPickModel:typeof cindy.pickModel==='function',canToggleHidden:caps.hiddenTasks===true&&typeof cindy.tasks?.setHidden==='function',canOpenTask:typeof cindy.tasks?.open==='function',permissionModes:await permissionModes(),automaticRoot:!c.root||c.automaticRoot,bank:{questions:[...defaults,...officialQuestions,...extra]},banks:[{id:'default',name:'Cindy 实战题库',description:DEFAULT_BANK_DESCRIPTION,note:DEFAULT_BANK_NOTE,error:bank.catalogError,questions:defaults},...bank.official,...(bank.errors||[]).filter(e=>e.id==='custom').map(e=>({id:e.id,name:'私人题库',error:e.message,questions:[]})),...(c.importedBanks||[]).map(b=>({id:'imported:'+b.id,name:b.name,error:bank.errors?.find(e=>e.id===b.id)?.message,questions:bank.questions.filter(q=>q.key.startsWith('imported:'+b.id+':'))})),...extra.filter(q=>!q.key.startsWith('imported:')&&!q.key.startsWith('online:')).map(q=>({id:q.key,name:(c.draftNames||{})[q.key.split('@')[0].replace('custom:','')]||q.title,questions:[q]}))],runs:await node('runs'),drafts:await node('drafts'),author:c.author?{id:c.author.id,revision:c.author.revision,checkId:c.author.retryFrom||c.author.calibration?.checkId,canRetry:!!(c.author.retryFrom||c.author.calibration?.ok===false),canEnd:['failed','completed','calibrated'].includes(c.author.status),status:c.author.status,error:c.author.error,canResume:!!(c.author.status==='drafting'||c.author.pendingCreate||c.author.pendingSend)}:null,job:job||c.job||null,indexUrl:c.indexUrl||DEFAULT_INDEX};}
+ if(name==='coordinator_inspect'){
+  const current=await config(),j=current.batch;
+  if(!j?.coordinator?.taskId)throw Error('当前没有可查看的主控任务');
+  const taskId=j.coordinator.taskId,caps=await hostCaps();
+  let task=j.coordinator;try{if(typeof cindy.tasks?.get==='function')task=await cindy.tasks.get({taskId})||task;}catch{}
+  let team=null;try{if(typeof cindy.tasks?.getTeam==='function'){const t=await cindy.tasks.getTeam({taskId});if(t?.ok)team=t;}}catch{}
+  let messages=[];try{messages=await readRecentCoordinatorMessages(taskId,24);}catch{}
+  const hidden=task.hidden===true;
+  if(j.coordinator.hidden!==hidden||j.coordinator.status!==task.status){
+   await updateConfig(c=>c.batch?.id===j.id?{...c,batch:{...c.batch,coordinator:{...c.batch.coordinator,hidden,status:task.status||c.batch.coordinator.status,permissionMode:task.permissionMode||c.batch.coordinator.permissionMode},...(team?{leadWorking:!!team.leadWorking,waitingForUser:!!team.waitingForUser,capacity:team.capacity??c.batch.capacity,coordinatorUsage:team.coordinatorUsage??c.batch.coordinatorUsage}:{})}}:c).catch(()=>{});
+  }
+  const byLabel=new Map(j.items.map(x=>[workerLabel(x.runId),x]));
+  const workers=(team?.workers||[]).map(w=>{const item=byLabel.get(w.label);return {workerId:w.worker_id,label:w.label,question:item?.question||null,model:w.model||item?.config?.model||null,effort:w.effort||item?.config?.effort||null,status:w.waitingForUser?'awaiting_confirmation':w.queue_paused?'queue_paused':w.is_working?'running':w.queued_count?'queued':w.status||'idle',startedAt:w.startedAt||null,completedAt:workerCompletedAt(w)||null};});
+  const lead=j.items[0]?.config;
+  return {taskId,title:task.title||j.coordinator.title||('评测主任务 · '+j.items.length+' 份作答'),hidden,status:task.status||'active',permissionMode:task.permissionMode||j.permissionMode||null,leadWorking:team?!!team.leadWorking:j.leadWorking===true,waitingForUser:team?!!team.waitingForUser:j.waitingForUser===true,capacity:team?.capacity??j.capacity??null,coordinatorUsage:team?.coordinatorUsage??j.coordinatorUsage??null,model:lead?.model||null,effort:lead?.effort||null,harness:lead?.harness||null,provider:lead?.provider||null,fast:lead?.fast===true,workers,messages,canToggleHidden:caps.hiddenTasks===true&&typeof cindy.tasks?.setHidden==='function',canOpenTask:typeof cindy.tasks?.open==='function'};
+ }
+ if(name==='coordinator_set_hidden'){
+  const current=await config(),j=current.batch;
+  if(!j?.coordinator?.taskId)throw Error('当前没有可操作的主控任务');
+  if(typeof args.hidden!=='boolean')throw Error('无效的显示状态');
+  const caps=await hostCaps();
+  if(caps.hiddenTasks!==true||typeof cindy.tasks?.setHidden!=='function')throw Error('当前 Cindy 版本不支持切换主控任务隐藏状态，请升级后重试。');
+  await cindy.tasks.setHidden({taskId:j.coordinator.taskId,hidden:args.hidden});
+  let task={...j.coordinator,hidden:args.hidden};try{if(typeof cindy.tasks?.get==='function')task=await cindy.tasks.get({taskId:j.coordinator.taskId})||task;}catch{}
+  const saved=await updateConfig(c=>c.batch?.id===j.id?{...c,batch:{...c.batch,coordinator:{...c.batch.coordinator,...task,hidden:task.hidden===true}}}:c);
+  const job=jobView(saved.batch);channel.postMessage({type:'job-progress',job});
+  return {ok:true,hidden:task.hidden===true,job};
+ }
+ if(name==='coordinator_open'){
+  const current=await config(),j=current.batch;
+  if(!j?.coordinator?.taskId)throw Error('当前没有可打开的主控任务');
+  if(typeof cindy.tasks?.open!=='function')return {opened:false,unsupported:true};
+  await cindy.tasks.open({taskId:j.coordinator.taskId});
+  return {opened:true};
+ }
  if(name==='save_source'){await updateConfig(c=>({...c,indexUrl:args.url}));return {ok:true};}
  if(name==='add_picked_model'){
   let route=args.route;
