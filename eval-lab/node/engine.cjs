@@ -59,8 +59,8 @@ async function recordFailure(p){
 async function grade(p){
  const {dir,r}=await loadRun(p);
  if(!['Orca Worker','Cindy task'].includes(p.receipt?.channel)||!p.receipt.sessionId||!p.receipt.completedAt)throw Error('Terminal receipt required');
- const effortOk=(a,b)=>(a==null||a===''||a==='default'?'default':a)===(b==null||b===''||b==='default'?'default':b);
- if(p.receipt.channel==='Cindy task'&&(!p.receipt.runId||!p.receipt.execution||p.receipt.acceptedConfig?.model!==r.model||p.receipt.acceptedConfig?.providerId!==r.provider||!effortOk(p.receipt.acceptedConfig?.effort,r.effort)||(p.receipt.acceptedConfig?.agentDeviceId!==undefined&&(p.receipt.acceptedConfig.agentDeviceId||null)!==(r.agentDeviceId||null))))throw Error('Host execution receipt mismatch');
+ const effortOk=(a,b,h)=>(h==='acp'&&(b==null||b===''||b==='default'))||(a==null||a===''||a==='default'?'default':a)===(b==null||b===''||b==='default'?'default':b);
+ if(p.receipt.channel==='Cindy task'&&(!p.receipt.runId||!p.receipt.execution||p.receipt.acceptedConfig?.model!==r.model||p.receipt.acceptedConfig?.providerId!==r.provider||!effortOk(p.receipt.acceptedConfig?.effort,r.effort,r.harness)||(p.receipt.acceptedConfig?.agentDeviceId!==undefined&&(p.receipt.acceptedConfig.agentDeviceId||null)!==(r.agentDeviceId||null))))throw Error('Host execution receipt mismatch');
  try{return publicResult(await effectiveResult(dir));}catch(e){if(e.code!=='ENOENT')throw e;}
  const resultPath=path.join(dir,'result.json'),completionPath=path.join(dir,'grading-completion.json');
  async function publish(result){

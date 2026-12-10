@@ -133,15 +133,29 @@ test('real view: banks, model matrix, author calibration, history export, mobile
  await page.locator('#start').click();await page.waitForFunction(()=>document.querySelector('#job-state').textContent.includes('评测进行中'));const start=await page.evaluate(()=>__previewCalls.find(x=>x.action==='start'));assert.equal(start.args.questions.length,10);assert.deepEqual(start.args.configurations.map(x=>x.effort),['medium','high']);assert.equal(start.args.permissionMode,'bypassPermissions');assert.equal(start.args.configurations[0].provider,'example-openai');
  assert.equal(await page.locator('#setup').isVisible(),false);assert.equal(await page.locator('#bank').isDisabled(),true);assert.equal(await page.locator('#advanced').isVisible(),false);assert.equal(await page.locator('#job').isVisible(),false);assert.equal(await page.getByRole('button',{name:'刷新进度',exact:true}).count(),0);assert.match(await page.locator('#current-question').textContent(),/大帧 JSONL 分帧/);assert.match(await page.locator('#current-model').textContent(),/GPT-6 Luna/);
  assert.match(await page.locator('#job-config').textContent(),/^Cindy 实战题库 · 10 道题 × 2 组模型配置/);
- // Coordinator status bar shows hidden background state and opens inspector with visibility toggle.
+ // Coordinator status bar shows hidden background state, toggles visibility inline, opens fallback inspector when canOpenTask=false (never showing Idle/Done while workers run), and jumps directly to the task when canOpenTask=true.
  assert.equal(await page.locator('#coordinator-bar').isVisible(),true);
  assert.equal(await page.locator('#coordinator-visibility').textContent(),'后台隐藏');
+ assert.equal(await page.locator('#toggle-coordinator-hidden').isVisible(),true);
+ assert.equal(await page.locator('#toggle-coordinator-hidden').textContent(),'显示到侧栏');
+ await page.evaluate(()=>{state.job.coordinator.leadWorking=false;__previewState.job=structuredClone(state.job);renderJob();});
  await page.locator('#inspect-coordinator').click();
  await page.locator('#coordinator-dialog').waitFor({state:'visible'});
  await page.waitForFunction(()=>document.querySelector('#coordinator-dialog-body').textContent.includes('已按并发上限派发'));
+ assert.match(await page.locator('#coordinator-dialog-badges').textContent(),/等待作答/);
+ assert.doesNotMatch(await page.locator('#coordinator-dialog-badges').textContent(),/空闲/);
  await page.locator('#coordinator-toggle-hidden').click();
  await page.waitForFunction(()=>document.querySelector('#coordinator-visibility').textContent==='侧栏可见');
  await page.locator('#coordinator-dialog [data-close]').click();
+ await page.locator('#toggle-coordinator-hidden').click();
+ await page.waitForFunction(()=>document.querySelector('#coordinator-visibility').textContent==='后台隐藏');
+ // When Host supports cindy.tasks.open (canOpenTask=true), clicking #inspect-coordinator jumps straight to the task without opening a modal.
+ await page.evaluate(async()=>{__previewState.canOpenTask=true;await refresh();});
+ assert.match(await page.locator('#inspect-coordinator').textContent(),/打开主控任务/);
+ await page.locator('#inspect-coordinator').click();
+ await page.waitForFunction(()=>__previewCalls.some(x=>x.action==='coordinator_open'));
+ assert.equal(await page.locator('#coordinator-dialog').evaluate(d=>d.open),false);
+ await page.evaluate(async()=>{__previewState.canOpenTask=false;await refresh();});
  // Live scoreboard updates mid-run as items finish grading (while keeping items[0] running for concurrency check below).
  await page.evaluate(()=>{state.job.items[2].status='graded';state.job.items[2].scoreExact='19/20';state.job.items[2].score=0.95;state.job.items[2].durationSeconds=42;state.job.items[2].metrics=[{id:'speedup',label:'吞吐加速比',value:3.9,baseline:1,target:4,unit:'×',direction:'higher',gatePassed:true}];state.job.items[4].status='graded';state.job.items[4].scoreExact='4/5';state.job.items[4].score=0.8;state.job.items[4].durationSeconds=35;state.job.finished=2;__previewState.job=structuredClone(state.job);renderJob();});
  assert.equal(await page.locator('#job-scoreboard').isVisible(),true);

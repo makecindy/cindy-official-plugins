@@ -58,7 +58,8 @@ async function settleWorkers(j,team,wave){
   delete j.currentRunId;
   // Reconcile historical assessments before releasing their sessions; never delete raw grades.
   for(const item of items.filter(x=>doneItem(x)||x.status==='blocked')){
-   if(item.result&&!item.qualityReviewed){try{applyAssessment(item,await node('reconcile_result',{runId:item.runId,receipt:item.telemetry}),item.status);item.qualityReviewed=true;delete item.qualityReviewError;}catch(e){item.qualityReviewError='诊断复核暂未完成：'+e.message;}await saveBatch(j);}
+   if(item.result&&['graded','environment_invalid'].includes(item.result.status)&&!item.qualityReviewed){try{applyAssessment(item,await node('reconcile_result',{runId:item.runId,receipt:item.telemetry}),item.status);item.qualityReviewed=true;delete item.qualityReviewError;}catch(e){item.qualityReviewError='诊断复核暂未完成：'+e.message;}await saveBatch(j);}
+   else if(item.result?.status==='failed'&&item.qualityReviewError){delete item.qualityReviewError;await saveBatch(j);}
    const matches=team.workers.filter(w=>w.label===workerLabel(item.runId));
    const w=matches.length===1?matches[0]:null;
    if(j.status==='stopping'&&w?.status==='done'&&!item.result)continue;
@@ -75,8 +76,9 @@ async function settleWorkers(j,team,wave){
   }
   if(unavailable)throw unavailable;
 }
-function effortMatches(expected,actual){
+function effortMatches(expected,actual,agentKind){
  const norm=v=>v==null||v===''||v==='default'?'default':v;
+ if(agentKind==='acp'&&norm(expected)==='default')return true;
  return norm(expected)===norm(actual);
 }
 function routeMatches(expected,actual){
@@ -84,7 +86,7 @@ function routeMatches(expected,actual){
  const expectedDevice=expected.agentDeviceId||null;
  // Current Cindy Host getTeam() may omit agentDeviceId; enforce strictly whenever present.
  if(actual.agentDeviceId!==undefined&&(actual.agentDeviceId||null)!==expectedDevice)return false;
- return Object.keys(expected).every(key=>key==='agentDeviceId'?true:key==='effort'?effortMatches(expected[key],actual[key]):actual[key]===expected[key]);
+ return Object.keys(expected).every(key=>key==='agentDeviceId'?true:key==='effort'?effortMatches(expected[key],actual[key],expected.agentKind):actual[key]===expected[key]);
 }
 function acceptedWorkerConfig(item,route,workingDir){
  // Batches pinned to a team Worker permission only score Workers that really ran with it.
@@ -502,6 +504,7 @@ async function taskCapability(){
 let hostCapabilities=null;
 // Host capabilities are fixed for one plugin process; only a successful read is cached.
 async function hostCaps(){if(hostCapabilities)return hostCapabilities;if(typeof cindy.tasks?.capabilities!=='function')return {};try{hostCapabilities=await cindy.tasks.capabilities()||null;}catch{return {};}return hostCapabilities||{};}
+const hostSupportsOpenTask=caps=>typeof cindy.tasks?.open==='function'&&(!Array.isArray(caps?.operations)||caps.operations.includes('open'));
 async function permissionModes(){const c=await hostCaps();return c.teamWorkerPermissions===true&&c.fullAccessWriteRequest===true?['auto','bypassPermissions']:['auto'];}
 const batchPermission=j=>j?.permissionMode==='bypassPermissions'?'bypassPermissions':'auto';
 function taskRoute(c){return {agentKind:c.harness==='claude-code'?'cc':c.harness,providerId:c.provider,model:c.model,effort:c.harness==='acp'&&c.effort==='default'?'':c.effort,fastMode:c.fast==='ultrafast'?'ultrafast':c.fast===true,...(c.agentDeviceId?{agentDeviceId:c.agentDeviceId}:{})};}
@@ -519,6 +522,7 @@ async function readRecentCoordinatorMessages(taskId,maxItems=24){
  for(let page=0;page<4;page++){
   const res=await cindy.tasks.readMessages({taskId,limit:100,...(after?{after}:{})});
   for(const m of res?.items||[]){
+   if(m.role==='tool_result')continue;
    const text=formatMessageContent(m.content);
    if(!text)continue;
    all.push({id:m.id||null,role:m.role||'assistant',text:text.length>600?text.slice(0,600)+'…':text,createdAt:m.createdAt||null});
@@ -768,7 +772,7 @@ async function action(name,args={},callId,mobilePageId){
  }
  if(launching&&['setup_root','setup_bank','save_source'].includes(name))throw Error('评测正在准备，完成后可更改设置');
  if(name==='setup_root'||name==='setup_bank'){if(name==='setup_root')await assertRootChangeAllowed(await config());const r=await checked(cindy.pick({mode:'directory',title:name==='setup_root'?'选择评测数据保存目录':'选择解压后的评测题包目录'}));if(r.cancelled)return {cancelled:true};if(name==='setup_root'){await checked(cindy.node.request({method:'validate_storage',params:{root:r.path},timeoutMs:30000}));await updateConfig(async c=>{await assertRootChangeAllowed(c);return {...c,root:r.path};});}else {await checked(cindy.node.request({method:'bank',params:{root:(await readyConfig()).root,bank:r.path},timeoutMs:30000}));await updateConfig(c=>({...c,importedBanks:[...(c.importedBanks||[]).filter(b=>b.path!==r.path),{id:crypto.randomUUID(),name:r.name||'导入题库',path:r.path}]}));}return {name:r.name};}
- if(name==='status'){await checkAuthor();const caps=await hostCaps(),canUseRemoteRoutes=caps.remoteRoutes===true;let models=[],locationMap=null,modelError=null;try{const cat=await readCatalog(undefined,{allowRemote:canUseRemoteRoutes});models=cat.models;locationMap=cat.locationMap;}catch(e){modelError=e.message;}void advanceBatch().catch(()=>{});const c=await readyConfig();if(!modelError)models=mergeCustomModels(models,c.customModels,canUseRemoteRoutes,locationMap);const job=jobView(c.batch);const bank=await questionCatalog();const defaults=bank.defaults,officialQuestions=bank.official.flatMap(b=>b.questions);const extra=bank.questions.filter(q=>!defaults.some(d=>q.key===d.key)&&!officialQuestions.some(d=>q.key===d.key));return {configured:true,models,modelError,modelsUpdatedAt:modelError?null:new Date().toISOString(),canPickModel:typeof cindy.pickModel==='function',canUseRemoteRoutes,canToggleHidden:caps.hiddenTasks===true&&typeof cindy.tasks?.setHidden==='function',canOpenTask:typeof cindy.tasks?.open==='function',permissionModes:await permissionModes(),automaticRoot:!c.root||c.automaticRoot,bank:{questions:[...defaults,...officialQuestions,...extra]},banks:[{id:'default',name:'Cindy 实战题库',description:DEFAULT_BANK_DESCRIPTION,note:DEFAULT_BANK_NOTE,error:bank.catalogError,questions:defaults},...bank.official,...(bank.errors||[]).filter(e=>e.id==='custom').map(e=>({id:e.id,name:'私人题库',error:e.message,questions:[]})),...(c.importedBanks||[]).map(b=>({id:'imported:'+b.id,name:b.name,error:bank.errors?.find(e=>e.id===b.id)?.message,questions:bank.questions.filter(q=>q.key.startsWith('imported:'+b.id+':'))})),...extra.filter(q=>!q.key.startsWith('imported:')&&!q.key.startsWith('online:')).map(q=>({id:q.key,name:(c.draftNames||{})[q.key.split('@')[0].replace('custom:','')]||q.title,questions:[q]}))],runs:await node('runs'),drafts:await node('drafts'),author:c.author?{id:c.author.id,revision:c.author.revision,checkId:c.author.retryFrom||c.author.calibration?.checkId,canRetry:!!(c.author.retryFrom||c.author.calibration?.ok===false),canEnd:['failed','completed','calibrated'].includes(c.author.status),status:c.author.status,error:c.author.error,canResume:!!(c.author.status==='drafting'||c.author.pendingCreate||c.author.pendingSend)}:null,job:job||c.job||null,indexUrl:c.indexUrl||DEFAULT_INDEX};}
+ if(name==='status'){await checkAuthor();const caps=await hostCaps(),canUseRemoteRoutes=caps.remoteRoutes===true;let models=[],locationMap=null,modelError=null;try{const cat=await readCatalog(undefined,{allowRemote:canUseRemoteRoutes});models=cat.models;locationMap=cat.locationMap;}catch(e){modelError=e.message;}void advanceBatch().catch(()=>{});const c=await readyConfig();if(!modelError)models=mergeCustomModels(models,c.customModels,canUseRemoteRoutes,locationMap);const job=jobView(c.batch);const bank=await questionCatalog();const defaults=bank.defaults,officialQuestions=bank.official.flatMap(b=>b.questions);const extra=bank.questions.filter(q=>!defaults.some(d=>q.key===d.key)&&!officialQuestions.some(d=>q.key===d.key));return {configured:true,models,modelError,modelsUpdatedAt:modelError?null:new Date().toISOString(),canPickModel:typeof cindy.pickModel==='function',canUseRemoteRoutes,canToggleHidden:caps.hiddenTasks===true&&typeof cindy.tasks?.setHidden==='function',canOpenTask:hostSupportsOpenTask(caps),permissionModes:await permissionModes(),automaticRoot:!c.root||c.automaticRoot,bank:{questions:[...defaults,...officialQuestions,...extra]},banks:[{id:'default',name:'Cindy 实战题库',description:DEFAULT_BANK_DESCRIPTION,note:DEFAULT_BANK_NOTE,error:bank.catalogError,questions:defaults},...bank.official,...(bank.errors||[]).filter(e=>e.id==='custom').map(e=>({id:e.id,name:'私人题库',error:e.message,questions:[]})),...(c.importedBanks||[]).map(b=>({id:'imported:'+b.id,name:b.name,error:bank.errors?.find(e=>e.id===b.id)?.message,questions:bank.questions.filter(q=>q.key.startsWith('imported:'+b.id+':'))})),...extra.filter(q=>!q.key.startsWith('imported:')&&!q.key.startsWith('online:')).map(q=>({id:q.key,name:(c.draftNames||{})[q.key.split('@')[0].replace('custom:','')]||q.title,questions:[q]}))],runs:await node('runs'),drafts:await node('drafts'),author:c.author?{id:c.author.id,revision:c.author.revision,checkId:c.author.retryFrom||c.author.calibration?.checkId,canRetry:!!(c.author.retryFrom||c.author.calibration?.ok===false),canEnd:['failed','completed','calibrated'].includes(c.author.status),status:c.author.status,error:c.author.error,canResume:!!(c.author.status==='drafting'||c.author.pendingCreate||c.author.pendingSend)}:null,job:job||c.job||null,indexUrl:c.indexUrl||DEFAULT_INDEX};}
  if(name==='coordinator_inspect'){
   const current=await config(),j=current.batch;
   const waves=j?batchWaves(j).filter(w=>w.state.coordinator?.taskId):[];
@@ -800,7 +804,8 @@ async function action(name,args={},callId,mobilePageId){
   const lead=(selected.items[0]||j.items[0])?.config;
   const anyLeadWorking=waves.some(w=>teamsByWave.get(w.state.coordinator.taskId)?.leadWorking??w.state.leadWorking===true);
   const anyWaiting=waves.some(w=>teamsByWave.get(w.state.coordinator.taskId)?.waitingForUser??w.state.waitingForUser===true);
-  return {taskId,title:task.title||selected.state.coordinator.title||('评测主任务 · '+selected.items.length+' 份作答'),hidden,status:task.status||'active',permissionMode:task.permissionMode||j.permissionMode||null,leadWorking:anyLeadWorking,waitingForUser:anyWaiting,capacity:team?.capacity??j.capacity??null,coordinatorUsage:waves.length>1?sumCoordinatorUsage(waves):(team?.coordinatorUsage??j.coordinatorUsage??null),model:lead?.model||null,effort:lead?.effort||null,harness:lead?.harness||null,provider:lead?.provider||null,...(lead?.agentDeviceId?{agentDeviceId:lead.agentDeviceId}:{}),fast:lead?.fast==='ultrafast'?'ultrafast':lead?.fast===true,workers,messages,wavesCount:waves.length,canToggleHidden:caps.hiddenTasks===true&&typeof cindy.tasks?.setHidden==='function',canOpenTask:typeof cindy.tasks?.open==='function'};
+  const hasActiveWorkers=workers.some(w=>['running','queued','awaiting_confirmation','queue_paused'].includes(w.status));
+  return {taskId,title:task.title||selected.state.coordinator.title||('评测主任务 · '+selected.items.length+' 份作答'),hidden,status:task.status||'active',batchStatus:j.status,hasActiveWorkers,permissionMode:task.permissionMode||j.permissionMode||null,leadWorking:anyLeadWorking,waitingForUser:anyWaiting,capacity:team?.capacity??j.capacity??null,coordinatorUsage:waves.length>1?sumCoordinatorUsage(waves):(team?.coordinatorUsage??j.coordinatorUsage??null),model:lead?.model||null,effort:lead?.effort||null,harness:lead?.harness||null,provider:lead?.provider||null,...(lead?.agentDeviceId?{agentDeviceId:lead.agentDeviceId}:{}),fast:lead?.fast==='ultrafast'?'ultrafast':lead?.fast===true,workers,messages,wavesCount:waves.length,canToggleHidden:caps.hiddenTasks===true&&typeof cindy.tasks?.setHidden==='function',canOpenTask:hostSupportsOpenTask(caps)};
  }
  if(name==='coordinator_set_hidden'){
   const current=await config(),j=current.batch;
@@ -826,11 +831,14 @@ async function action(name,args={},callId,mobilePageId){
  }
  if(name==='coordinator_open'){
   const current=await config(),j=current.batch;
-  const targetId=args.taskId||j?.coordinator?.taskId;
+  const waves=j?batchWaves(j).filter(w=>w.state.coordinator?.taskId):[];
+  const activeWave=waves.find(w=>w.items.some(x=>!doneItem(x)&&!x.cancelRequested))||waves.at(-1);
+  const targetId=args.taskId||activeWave?.state.coordinator?.taskId||j?.coordinator?.taskId;
   if(!targetId)throw Error('当前没有可打开的主控任务');
-  if(typeof cindy.tasks?.open!=='function')return {opened:false,unsupported:true};
-  await cindy.tasks.open({taskId:targetId});
-  return {opened:true};
+  const caps=await hostCaps();
+  if(!hostSupportsOpenTask(caps))return {opened:false,unsupported:true};
+  await cindy.tasks.open({taskId:targetId,...(mobilePageId?{mobilePageId}:{})});
+  return {opened:true,taskId:targetId};
  }
  if(name==='save_source'){await updateConfig(c=>({...c,indexUrl:args.url}));return {ok:true};}
  if(name==='add_picked_model'){

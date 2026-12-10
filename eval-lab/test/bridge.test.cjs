@@ -1336,3 +1336,51 @@ test('mid-run add/remove reject non-running batches and enforce the 200-answer c
  assert.equal(capBatch.replies.find(r=>r.id==='add-cap').ok,false);
  assert.match(capBatch.replies.find(r=>r.id==='add-cap').message,/200/);
 });
+test('coordinator_open calls cindy.tasks.open, inspect hides tool_result JSON, ACP default effort matches resolved effort, and failed runs skip reconcile_result',async()=>{
+ const acpCatalog={ok:true,models:[{id:'gemini-4-neon',name:'Gemini 4 Neon',agent:'acp',providerId:'acp-plugin:antigravity:agy',providerName:'Antigravity',harnessName:'Antigravity',efforts:['default'],defaultEffort:'default'}]};
+ const b=bridge({root:'/selected'},acpCatalog);
+ const opened=[],reconciled=[];
+ b.cindy.tasks.capabilities=async()=>({operations:['create','send','getRun','setHidden','open','readMessages'],hiddenTasks:true});
+ b.cindy.tasks.open=async x=>{opened.push(x);return {opened:true,taskId:x.taskId};};
+ b.cindy.tasks.readMessages=async()=>({items:[{id:'m0',role:'tool_result',content:'{"assignments":[],"active":[{"label":"eval-1"}]}',createdAt:1700000001000},{id:'m1',role:'assistant',content:'Dispatched ACP worker.',createdAt:1700000002000}]});
+ let teamWorkers=[];
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,waitingForUser:false,capacity:{hardLimit:4},coordinatorUsage:{tokens:100,costUSD:null},workers:teamWorkers});
+ const origNode=b.cindy.node.request;
+ b.cindy.node.request=async x=>{
+  if(x.method==='bank')return {ok:true,result:{questions:[{key:'online:fixture:q1@v1'},{key:'online:fixture:q2@v1'}]}};
+  if(['online_inspect','online_cached'].includes(x.method))return {ok:true,result:{indexId:'fixture',questions:[{key:'q1@v1',installedKey:'online:fixture:q1@v1'},{key:'q2@v1',installedKey:'online:fixture:q2@v1'}]}};
+  if(x.method==='grade')return {ok:true,result:{status:'graded',score:0.9,scoreExact:'9/10',durationSeconds:20}};
+  if(x.method==='record_failure')return {ok:true,result:{status:'failed',reason:x.params.reason}};
+  if(x.method==='reconcile_result'){reconciled.push(x.params.runId);return {ok:true,result:{status:'graded',score:0.9,scoreExact:'9/10'}};}
+  return origNode(x);
+ };
+ await b.ui('st','status');
+ assert.equal(b.replies.find(r=>r.id==='st').result.canOpenTask,true);
+ const acpCfg={model:'gemini-4-neon',harness:'acp',provider:'acp-plugin:antigravity:agy',effort:'default'};
+ await b.ui('start-acp','start',{questions:['online:fixture:q1@v1','online:fixture:q2@v1'],configurations:[acpCfg]});
+ const [item1,item2]=b.config.batch.items;
+ const lbl=x=>'eval-'+x.runId.replaceAll('-','').slice(0,27);
+ // Worker 1 is still running; inspector must report hasActiveWorkers=true and filter raw tool_result JSON.
+ teamWorkers=[{worker_id:'w1',session_id:'s1',label:lbl(item1),status:'running',is_working:true,queued_count:0,model:acpCfg.model,agent_kind:'acp',effort:'high',providerId:acpCfg.provider,fastMode:false,working_dir:item1.prepared.workspace}];
+ await b.ui('insp-acp','coordinator_inspect');
+ const insp=b.replies.find(r=>r.id==='insp-acp').result;
+ assert.equal(insp.hasActiveWorkers,true);
+ assert.equal(insp.canOpenTask,true);
+ assert.deepEqual(Array.from(insp.messages,m=>m.id),['m1']);
+ // coordinator_open navigates directly to the coordinator task via cindy.tasks.open.
+ await b.ui('open-coord','coordinator_open');
+ assert.equal(b.replies.find(r=>r.id==='open-coord').result.opened,true);
+ assert.deepEqual(opened.map(x=>x.taskId),[b.config.batch.coordinator.taskId]);
+ // Worker 1 finishes with engine-resolved effort 'high' -> accepted for ACP 'default' effort and graded!
+ // Worker 2 finishes with mismatched working_dir -> blocked + record_failure -> must NOT invoke reconcile_result (no result.json ENOENT).
+ teamWorkers=[
+  {worker_id:'w1',session_id:'s1',label:lbl(item1),status:'done',is_working:false,queued_count:0,model:acpCfg.model,agent_kind:'acp',effort:'high',providerId:acpCfg.provider,fastMode:false,working_dir:item1.prepared.workspace,lastTurnEndedAt:1700000010000},
+  {worker_id:'w2',session_id:'s2',label:lbl(item2),status:'done',is_working:false,queued_count:0,model:acpCfg.model,agent_kind:'acp',effort:'high',providerId:acpCfg.provider,fastMode:false,working_dir:'/wrong/dir',lastTurnEndedAt:1700000011000},
+ ];
+ await b.ui('poll-1','query');
+ await b.ui('poll-2','query');
+ assert.equal(b.config.batch.items[0].status,'graded');
+ assert.equal(b.config.batch.items[1].status,'blocked');
+ assert.equal(b.config.batch.items[1].qualityReviewError,undefined);
+ assert.deepEqual(reconciled,[item1.runId]);
+});

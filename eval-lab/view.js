@@ -312,14 +312,15 @@ function renderJob(){
  const coordBar=$('#coordinator-bar');
  if(coordBar){
   coordBar.hidden=!hasCoord;
-  const dot=$('#coordinator-dot'),st=$('#coordinator-status-text'),vis=$('#coordinator-visibility'),btn=$('#inspect-coordinator');
+  const dot=$('#coordinator-dot'),st=$('#coordinator-status-text'),vis=$('#coordinator-visibility'),btn=$('#inspect-coordinator'),visBtn=$('#toggle-coordinator-hidden');
   const coordWorking=!terminal&&(coord?.leadWorking||['preparing','coordinating','answering','grading','stopping','recovering'].includes(j.phase));
   const coordWarn=j.phase==='awaiting_confirmation'||j.phase==='permission'||j.phase==='blocked'||coord?.waitingForUser;
   if(dot)dot.className='status-dot '+(coordWarn?'dot-warn is-pulse':coordWorking?'dot-running is-pulse':j.status==='completed'?'dot-done':'dot-idle');
   const coordLabel=j.status==='completed'?'主控任务 · 已完成':j.status==='cancelled'?'主控任务 · 已停止':coordWarn?'主控任务 · 等待处理':coordWorking?'主控任务 · 运行中':'主控任务 · 待命';
   if(st)st.textContent=tr(coordLabel);
   if(vis){vis.hidden=!coord;if(coord)vis.textContent=tr(coord.hidden?'后台隐藏':'侧栏可见');}
-  if(btn)btn.hidden=!j.coordinatorTaskId;
+  if(visBtn){visBtn.hidden=!(coord&&state.canToggleHidden===true);if(coord)visBtn.textContent=tr(coord.hidden?'显示到侧栏':'隐藏回后台');}
+  if(btn){btn.hidden=!j.coordinatorTaskId;btn.textContent=state.canOpenTask?tr('打开主控任务')+' ↗':tr('查看主控任务');}
  }
  const usage=j.coordinatorUsage;$('#job-usage').textContent=(j.capacity?`${tr('并发上限')} ${j.capacity.hardLimit} · `:'')+`${tr('协调 Token')}：${fmtTok(usage?.tokens)} · ${tr('协调费用 USD')}：${usage?.costUSD==null?tr('未知'):(usage.approximate?tr('约')+' ':'')+'$'+usage.costUSD} (${tr('单列，不计入模型作答费用')})`;
  const running=j.items.filter(x=>!x.cancelRequested&&['running','grading','awaiting_confirmation'].includes(x.status));
@@ -370,7 +371,7 @@ function renderCoordinatorDialog(info){
  $('#coordinator-dialog-title').textContent=info.title||tr('评测主任务');
  const modelLine=info.model?modelTitle(info):'';
  $('#coordinator-dialog-sub').textContent=modelLine||(info.permissionMode?permissionLabel(info.permissionMode):'');
- const stateBadge=info.waitingForUser?`<span class="pill tone-mid">${esc(tr('等待确认'))}</span>`:info.leadWorking?`<span class="pill tone-info">${esc(tr('运行中'))}</span>`:info.status==='archived'?`<span class="pill subtle">${esc(tr('已归档'))}</span>`:`<span class="pill tone-high">${esc(tr('空闲 / 已完成'))}</span>`;
+ const stateBadge=info.waitingForUser?`<span class="pill tone-mid">${esc(tr('等待确认'))}</span>`:info.leadWorking?`<span class="pill tone-info">${esc(tr('运行中'))}</span>`:(info.hasActiveWorkers||info.batchStatus==='running')?`<span class="pill tone-info">${esc(tr('等待作答'))}</span>`:info.status==='archived'?`<span class="pill subtle">${esc(tr('已归档'))}</span>`:`<span class="pill tone-high">${esc(tr('已完成'))}</span>`;
  const visBadge=`<span class="pill subtle">${esc(tr(info.hidden?'后台隐藏':'侧栏可见'))}</span>`;
  $('#coordinator-dialog-badges').innerHTML=stateBadge+visBadge;
  const openBtn=$('#coordinator-open-btn'),toggleBtn=$('#coordinator-toggle-hidden');
@@ -390,8 +391,18 @@ async function loadCoordinatorDialog(){
  $('#coordinator-dialog-status').textContent='';
 }
 bind('#inspect-coordinator',async()=>{
+ if(state.canOpenTask){
+  const r=await rpc('coordinator_open');
+  if(r?.opened)return;
+ }
  $('#coordinator-dialog').showModal();
  await loadCoordinatorDialog();
+});
+bind('#toggle-coordinator-hidden',async()=>{
+ const coord=state.job?.coordinator;if(!coord)return;
+ const r=await rpc('coordinator_set_hidden',{hidden:!coord.hidden});
+ if(r.job){state.job=r.job;renderJob();}
+ message(r.hidden?'主控任务已重新隐藏到后台。':'主控任务已显示到侧栏任务列表。');
 });
 bind('#coordinator-refresh',async()=>{await loadCoordinatorDialog();});
 bind('#coordinator-toggle-hidden',async()=>{
