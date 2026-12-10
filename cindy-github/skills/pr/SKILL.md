@@ -5,9 +5,9 @@ description: Carry a GitHub pull request from start to merge in any Git reposito
 
 # PR
 
-Take a change from its first edit to a merged pull request without the user having to supervise. The goal is a mergeable PR, not answering every comment: before each round ask "what still stands between this PR and mergeable?"
+Take a change from its first edit to a merged pull request without the user having to supervise. The goal is a mergeable PR, not answering every comment: before each round ask "what still stands between this PR and mergeable?" Ready to merge is a milestone, not the end of follow-up: keep watching until the PR is merged or closed, subject to the stop rules in section 5.
 
-Reply in the user's language (also in background rounds; do not switch to English). Read references only when needed.
+Reply in the user's language, including background rounds. Read references as needed.
 
 **PR card:** `ghost_call` `cindy-github` / `pr_card` (in Claude Code `mcp__cindy__ghost_call`; load it with ToolSearch if deferred). It comes with the same GitHub plugin as this Skill, so it is unavailable only when that call fails; never ask in text instead. When the card you need is far up the conversation, bring it down instead of telling the user to scroll up to it: update it with `card_id` and `to_latest: true`, which moves it under this reply and removes it from where it was. A card that is still in view can stay where it is.
 
@@ -53,7 +53,7 @@ Follow `references/publish.md` §2 to explain the change, run `pr-node.cjs pr-pr
 **Mandatory publish exit checklist (never skip before replying):**
 
 1. Read back the published PR body after `gh pr create`.
-2. **Before calling `pr_card` with `published: true`**, check follow-up ownership first:
+2. **Before `pr_card(published: true)`**, check follow-up ownership:
    - **Group chat or unrelated source task:** only when actually handing off to a dedicated task in this turn, show the source card with `published: false`, hand off follow-up, then refresh the card. A task that already owns this PR's worktree (even from a Slack/IM hook) IS the owning task: call `pr_card(published: true)`; never pass `published: false` without handing off.
    - **Do not suppress auto-follow at publish time:** when the user enabled "Follow after opening", newly published non-draft PRs (and drafts published here that turn ready) follow automatically — omit `following` on publish and never pass `following: false` to block auto-follow or avoid multi-PR session conflicts (let `follow_handoff` or `published: false` hand off to a dedicated task instead). Only the user opts out or stops follow-up (via draft PR, card setting, or the Stop button).
    - **X and other IM:** always show the card in the Cindy task. Use text for the external reply. Only read `pr_follow_settings` if the card call returned no preferences. Task origin alone does not determine the current channel or follow-up owner.

@@ -3,12 +3,15 @@
 const { Transform } = require('node:stream');
 const { StringDecoder } = require('node:string_decoder');
 const {
+  LAZY_MCP_MIN_VERSION,
   adaptAgyNativeToolUpdate,
   clientSupportsElicitationForm,
   completeInitializeResult,
   isObject,
   isSessionOpen,
   normalizeMcpToolCall,
+  versionAtLeast,
+  withEagerMcpServers,
 } = require('./agy-mcp.js');
 
 function lineTransform(handle) {
@@ -145,6 +148,7 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
   const mcpSessions = new Map();
   let initializeId;
   let isAntigravity = false;
+  let defaultsToLazyMcp = false;
   let elicitationForm = false;
 
   function normalizeToolMessage(message) {
@@ -203,6 +207,7 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
       initializeId = undefined;
       const { agentInfo } = message.result ?? {};
       isAntigravity = agentInfo?.name === 'Antigravity ACP Server';
+      defaultsToLazyMcp = isAntigravity && versionAtLeast(agentInfo?.version, LAZY_MCP_MIN_VERSION);
       if (isAntigravity) {
         const result = steering.completeInitializeResult(completeInitializeResult(message.result));
         return encode({ ...message, result });
@@ -254,12 +259,19 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
     if (imageRelay) imageRelay.request(message);
     if (message.method === 'initialize') {
       initializeId = message.id;
+      defaultsToLazyMcp = false;
       elicitationForm = clientSupportsElicitationForm(params);
     }
     if (isAntigravity && isSessionOpen(message.method)) {
       const servers = Array.isArray(params?.mcpServers) ? params.mcpServers : [];
       const serverNames = servers.map((server) => server?.name).filter((name) => typeof name === 'string' && name);
       openingSessions.set(message.id, { sessionId: params?.sessionId, serverNames, seen: new Map(), seenSteps: new Map() });
+      if (defaultsToLazyMcp) {
+        // Cindy compacts its MCP catalog within agy's eager budget; requesting eager loading avoids
+        // falling back to agy's lazy call_mcp_tool dispatcher on agy 1.5.26+.
+        const nextParams = withEagerMcpServers(params, serverNames);
+        if (nextParams !== params) return encode({ ...message, params: nextParams });
+      }
     }
     const handled = steering.handleClientMessage(message);
     if (!handled) return line;
