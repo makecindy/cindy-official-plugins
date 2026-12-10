@@ -252,7 +252,7 @@ function history(){
 }
 const settledStatus=s=>['graded','failed','cancelled','environment_invalid'].includes(s);
 function questionTitle(key){const q=state.banks.flatMap(b=>b.questions||[]).find(q=>questionMatches(q,key));if(q)return q.title;const id=key?.split(':').pop()?.split('@')[0];return tr(({audio:'音频重采样',island:'灵动岛交互',recovery:'自动恢复',composer:'输入框发送','mobile-stream-order':'手机消息顺序','remote-files-bughunt':'远程文件','task-switch-cache':'消息缓存'})[id]||key?.split(':').pop()||'正在准备题目');}
-function modelTitle(item){const model=state.models.find(m=>m.model===item.model&&(!item.harness||m.harness===item.harness)&&(!item.provider||m.provider===item.provider)&&(m.agentDeviceId||'')===(item.agentDeviceId||''))||state.models.find(m=>m.model===item.model&&(!item.harness||m.harness===item.harness)&&(!item.provider||m.provider===item.provider));const eng=(item.harness||model?.harness)==='acp'&&model?.harnessName?model.harnessName:engineLabel(item.harness||model?.harness),prov=providerDisplayName(item),showEng=eng&&!((item.harness||model?.harness)==='acp'&&model?.harnessName&&prov.toLowerCase().includes(eng.toLowerCase()));return [model?.label||item.model,item.effort?displayEffort(model,item.effort,item.executedEffort||item.executedEfforts):'',...EvalStandings.configTags(item,tr),showEng?eng:'',prov].filter(Boolean).join(' · ');}
+function modelTitle(item){const model=state.models.find(m=>m.model===item.model&&(!item.harness||m.harness===item.harness)&&(!item.provider||m.provider===item.provider)&&(m.agentDeviceId||'')===(item.agentDeviceId||''))||state.models.find(m=>m.model===item.model&&(!item.harness||m.harness===item.harness)&&(!item.provider||m.provider===item.provider));const eng=(item.harness||model?.harness)==='acp'&&model?.harnessName?model.harnessName:engineLabel(item.harness||model?.harness),prov=providerDisplayName(item),showEng=eng&&!((item.harness||model?.harness)==='acp'&&model?.harnessName&&prov.toLowerCase().includes(eng.toLowerCase()));return [model?.label||item.model,item.effort?displayEffort(model,item.effort,item.executedEfforts?.length?item.executedEfforts:item.executedEffort):'',...EvalStandings.configTags(item,tr),showEng?eng:'',prov].filter(Boolean).join(' · ');}
 function duration(s){return Number.isFinite(s)?Math.round(s)+' s':tr('未知');}
 function elapsed(at){return typeof at==='number'&&at>0?duration(Math.max(0,(Date.now()-at)/1000)):tr('等待开始');}
 function renderJob(){
@@ -354,7 +354,7 @@ function renderJob(){
   const current=!terminal&&!item.cancelRequested&&(item===active||running.includes(item)),info=resolvedItem(item),tone=toneOf(info.scoreVal);
   const itemForTitle=info.executedEffort&&!item.executedEffort?{...item,executedEffort:info.executedEffort}:item;
   const metricText=formatMetrics(info.metrics),extraParts=[metricText||null,info.durationSeconds!=null?`${tr('耗时')} ${fmtDur(info.durationSeconds)}`:null,info.totalTokens!=null?`${fmtTok(info.totalTokens)} tokens`:null,info.interrupted?tr('含重启中断'):null].filter(Boolean);
-  const statusPill=info.scoreVal!=null?`<span class="score-pill ${tone}">${info.scoreVal.toFixed(2)} / 1</span>`:item.cancelRequested&&!settledStatus(item.status)?`<span class="pill tone-mid">${esc(tr('正在移除'))}</span>`:item.deferredTimingGrade&&!settledStatus(item.status)?`<span class="pill tone-info">${esc(tr('等待空闲计时'))}</span>`:`<span class="item-status">${esc(tr(current&&j.phase==='grading'?'正在评分':statuses[item.status]||'等待开始'))}</span>`;
+  const statusPill=info.scoreVal!=null?`<span class="score-pill ${tone}">${info.scoreVal.toFixed(2)} / 1</span>`:item.cancelRequested&&!settledStatus(item.status)?`<span class="pill tone-mid">${esc(tr('正在移除'))}</span>`:item.deferredTimingGrade&&item.status!=='blocked'&&!settledStatus(item.status)?`<span class="pill tone-info">${esc(tr('等待空闲计时'))}</span>`:`<span class="item-status">${esc(tr(current&&j.phase==='grading'?'正在评分':statuses[item.status]||'等待开始'))}</span>`;
   const detailBtn=info.run?`<button type="button" class="quiet item-detail-btn" data-job-detail="${esc(item.runId)}">${esc(tr('详情'))}</button>`:'';
   return `<li ${current?'aria-current="step"':''}><span class="item-number">${item.status==='graded'?'✓':['failed','cancelled'].includes(item.status)?'—':i+1}</span><div><strong>${esc(questionTitle(item.question))}</strong><p class="hint">${esc(modelTitle(itemForTitle))}</p>${extraParts.length?`<p class="item-metrics">${esc(extraParts.join(' · '))}</p>`:''}${item.error?`<p class="hint">${esc(tr(item.error))}</p>`:''}${item.qualityReviewError?`<p class="hint">${esc(tr(item.qualityReviewError))}</p>`:''}${!settledStatus(item.status)&&item.waitReason?`<p class="hint">${esc(tr(item.waitReason))}${item.deferredTimingGrade?'':' · '+esc(elapsed(item.telemetry?.startedAt))}</p>`:''}</div><div class="item-right">${statusPill}${detailBtn}</div></li>`;
  }).join('');
@@ -418,12 +418,18 @@ async function loadCoordinatorDialog(taskId){
  $('#coordinator-dialog-status').textContent='';
 }
 async function openOrInspectCoordinator(taskId){
- if(state.canOpenTask){
-  const r=await rpc('coordinator_open',taskId?{taskId}:{});
-  if(r?.opened)return;
+ const dialog=$('#coordinator-dialog');
+ try{
+  if(state.canOpenTask){
+   const r=await rpc('coordinator_open',taskId?{taskId}:{});
+   if(r?.opened)return;
+  }
+  dialog.showModal();
+  await loadCoordinatorDialog(taskId);
+ }catch(e){
+  message(e.message);
+  if(dialog.open)$('#coordinator-dialog-status').textContent=tr(e.message);
  }
- $('#coordinator-dialog').showModal();
- await loadCoordinatorDialog(taskId);
 }
 bind('#inspect-coordinator',async()=>{await openOrInspectCoordinator();});
 bind('#toggle-coordinator-hidden',async()=>{

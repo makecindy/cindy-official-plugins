@@ -1454,14 +1454,26 @@ test('timing-sensitive perf questions defer grading until CPU is idle while free
  const b=bridge({root:'/selected'});
  const origNode=b.cindy.node.request;
  const gradedCalls=[],stateCalls=[];
+ let messageReads=0;
  let teamWorkers=[];
  b.cindy.tasks.capabilities=async()=>({operations:['create','send','getRun','readMessages']});
+ b.cindy.tasks.readMessages=async({taskId})=>{
+  if(taskId!=='s-perf')return {items:[]};
+  if(++messageReads===1)throw Error('temporary read failure');
+  return {items:[{role:'assistant',createdAt:1700000000000,content:'started'},{role:'user',createdAt:1700000009000,content:'The previous turn was interrupted because the app exited mid-run'}]};
+ };
  b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,waitingForUser:false,capacity:{hardLimit:4,remainingSlots:2},workers:teamWorkers});
  b.cindy.node.request=async x=>{
   if(x.method==='bank')return {ok:true,result:{questions:[{key:'online:fixture:perf-jsonl-hotpaths@v2'},{key:'online:fixture:perf-github-api-budget@v2'},{key:'online:fixture:opt-cshare-compression@v2'}]}};
   if(['online_inspect','online_cached'].includes(x.method))return {ok:true,result:{indexId:'fixture',questions:[{key:'perf-jsonl-hotpaths@v2',installedKey:'online:fixture:perf-jsonl-hotpaths@v2'},{key:'perf-github-api-budget@v2',installedKey:'online:fixture:perf-github-api-budget@v2'},{key:'opt-cshare-compression@v2',installedKey:'online:fixture:opt-cshare-compression@v2'}]}};
   if(x.method==='coordinator_state'){stateCalls.push(x.params);return origNode(x);}
-  if(x.method==='grade'||x.method==='reconcile_result'){if(x.method==='grade')gradedCalls.push(x.params.runId);return {ok:true,result:{status:'graded',score:0.9,scoreExact:'9/10',durationSeconds:25,totalTokens:12000}};}
+  if(x.method==='grade'||x.method==='reconcile_result'){
+   if(x.method==='grade'){
+    gradedCalls.push(x.params.runId);
+    if(x.params.receipt.sessionId==='s-perf')assert.deepEqual(plain(x.params.receipt.interruptions),{count:1,gapSeconds:9});
+   }
+   return {ok:true,result:{status:'graded',score:0.9,scoreExact:'9/10',durationSeconds:25,totalTokens:12000}};
+  }
   return origNode(x);
  };
  await b.ui('start-perf','start',{questions:['online:fixture:perf-jsonl-hotpaths@v2','online:fixture:perf-github-api-budget@v2','online:fixture:opt-cshare-compression@v2'],configurations:[configuration]});
@@ -1480,6 +1492,7 @@ test('timing-sensitive perf questions defer grading until CPU is idle while free
  assert.equal(b.config.batch.items[0].status,'completed');
  assert.equal(b.config.batch.items[0].deferredTimingGrade,true);
  assert.equal(b.config.batch.items[0].released,true);
+ assert.equal(b.config.batch.items[0].interruptionsChecked,undefined);
  assert.equal(busyJob.items[0].deferredTimingGrade,true);
  assert.equal(b.config.batch.items[1].status,'graded');
  assert.ok(b.calls.some(c=>c.releaseWorker?.workerId==='w-perf'));
@@ -1492,10 +1505,55 @@ test('timing-sensitive perf questions defer grading until CPU is idle while free
  await b.ui('tick-idle','query');
  const doneJob=b.replies.find(r=>r.id==='tick-idle').result;
  assert.deepEqual(gradedCalls,[itBudget.runId,itOpt.runId,itPerf.runId]);
+ assert.equal(messageReads,2);
+ assert.equal(b.config.batch.items[0].interruptionsChecked,true);
  assert.equal(doneJob.status,'completed');
  assert.equal(doneJob.items.every(x=>x.status==='graded'),true);
  assert.equal(b.config.batch.items[0].deferredTimingGrade,undefined);
  assert.equal(b.config.batch.items[0].waitReason,undefined);
+});
+for(const mode of ['stop','remove'])test('released timing submission survives '+mode+' and can still be graded',async()=>{
+ const question='online:fixture:perf-jsonl-hotpaths@v2';
+ const workspace='/coord/eval-runs/submitted';
+ const b=bridge({root:'/selected',batch:{id:'retained',mode:'coordinator',status:'running',phase:'answering',permissionMode:'auto',...(mode==='stop'?{status:'stopping',stopRequestedAt:1}:{}),
+  coordinator:{taskId:'coord',workingDir:'/coord',revision:1,permissionMode:'auto'},team:'team',plan:{path:'/coord/plan.json',prompt:'go'},registeredPlan:2,schedulerVersion:2,controlRun:{runId:'control',taskId:'coord'},
+  items:[{runId:'submitted',question,config:configuration,status:'completed',released:true,deferredTimingGrade:true,workerId:'worker',taskId:'answer',prepared:{workspace,prompt:'go'},
+   terminalReceipt:{status:'done',sessionId:'answer',workerId:'worker',completedAt:1700000010000,workingDir:workspace,acceptedConfig:{model:configuration.model,agentKind:configuration.harness,providerId:configuration.provider,effort:configuration.effort,fastMode:false}}},
+   {runId:'unstarted',question:'audio@v2',config:configuration,status:'pending'}]}});
+ const receipt=plain(b.config.batch.items[0].terminalReceipt),request=b.cindy.node.request;
+ let gradeCalls=0;
+ b.cindy.tasks.get=async()=>({taskId:'coord',workingDir:'/coord',revision:1,status:'active',permissionMode:'auto'});
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,workers:[],capacity:{hardLimit:4,remainingSlots:4}});
+ b.cindy.tasks.send=async()=>({runId:'stop-run',taskId:'coord',status:'completed'});
+ b.cindy.tasks.getRun=async()=>({runId:'stop-run',taskId:'coord',status:'completed'});
+ b.cindy.node.request=async x=>{
+  if(x.method==='grade'){
+   assert.equal(x.params.runId,'submitted');
+   if(++gradeCalls===1)throw Error('临时评分失败');
+   return {ok:true,result:{status:'graded',score:1}};
+  }
+  if(x.method==='reconcile_result')return {ok:true,result:{status:'graded',score:1}};
+  return request(x);
+ };
+ await b.ui('change',mode==='stop'?'query':'batch_remove_config',mode==='stop'?{}:configuration);
+ const reply=b.replies.find(r=>r.id==='change');
+ assert.equal(reply.ok,true,reply.message);
+ if(mode==='remove')assert.equal(reply.result.cancelled,1);
+ assert.equal(b.config.batch.items[0].status,'blocked');
+ assert.equal(b.config.batch.items[0].deferredTimingGrade,true);
+ assert.deepEqual(b.config.batch.items[0].terminalReceipt,receipt);
+ assert.equal(gradeCalls,1);
+ if(mode==='stop'){
+  assert.equal(b.config.batch.status,'stopping');
+  assert.equal(b.config.batch.phase,'blocked');
+ }
+ await b.ui('retry','query');
+ assert.equal(gradeCalls,2);
+ assert.equal(b.config.batch.items[0].status,'graded');
+ assert.equal(b.config.batch.items[0].deferredTimingGrade,undefined);
+ assert.equal(b.config.batch.items[0].removedByUser,undefined);
+ assert.equal(b.config.batch.items[1].status,'cancelled');
+ assert.equal(b.config.batch.status,mode==='stop'?'cancelled':'completed');
 });
 test('ACP observed effort, app-exit interruption scan, zero-token defense, stale customModels cleanup, and multi-wave coordinator routing',async()=>{
  const acpCatalog={ok:true,models:[

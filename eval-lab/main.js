@@ -9,7 +9,8 @@ async function inspectWorkerInterruptions(sessionId,coordTaskId){
   let after;const items=[];
   for(let page=0;page<2;page++){
    const res=await cindy.tasks.readMessages({taskId:sessionId,limit:100,...(after?{after}:{})});
-   if(Array.isArray(res?.items))items.push(...res.items);
+   if(!Array.isArray(res?.items))return undefined;
+   items.push(...res.items);
    if(!res?.nextCursor)break;
    after=res.nextCursor;
   }
@@ -23,7 +24,14 @@ async function inspectWorkerInterruptions(sessionId,coordTaskId){
    if(Number.isFinite(curTs)&&(!Number.isFinite(prevTs)||curTs>prevTs))prevTs=curTs;
   }
   return count>0?{count,gapSeconds:Math.round(gapMs/1000)}:null;
- }catch{return null;}
+ }catch{return undefined;}
+}
+async function refreshWorkerInterruptions(item,sessionId,coordTaskId){
+ if(item.interruptionsChecked)return;
+ const interruptions=await inspectWorkerInterruptions(sessionId,coordTaskId);
+ if(interruptions===undefined)return;
+ item.interruptions=interruptions;item.interruptionsChecked=true;
+ if(interruptions&&item.terminalReceipt)item.terminalReceipt.interruptions=interruptions;
 }
 function batchWaves(j){
  const waves=[{id:null,index:0,state:j,items:j.items.filter(x=>!x.waveId),requestPrefix:j.id,planId:j.id}];
@@ -51,12 +59,15 @@ function clearTerminalResidue(j,waves){
  for(const w of waves){w.state.leadWorking=false;w.state.waitingForUser=false;}
  for(const item of j.items)if(doneItem(item)){delete item.waitReason;delete item.deferredTimingGrade;}
 }
+const hasUngradedSubmission=item=>!doneItem(item)&&item.terminalReceipt?.status==='done'&&acceptedWorkerConfig(item,item.terminalReceipt.acceptedConfig,item.terminalReceipt.workingDir);
 async function gradeDeferredTimingItems(j){
- const deferred=j.items.filter(x=>x.deferredTimingGrade&&!doneItem(x)&&!x.cancelRequested&&x.terminalReceipt?.status==='done'&&acceptedWorkerConfig(x,x.terminalReceipt.acceptedConfig,x.terminalReceipt.workingDir));
+ const deferred=j.items.filter(x=>x.deferredTimingGrade&&!x.cancelRequested&&hasUngradedSubmission(x));
  if(!deferred.length)return;
+ const waveById=new Map(batchWaves(j).map(w=>[w.id,w]));
  let unavailable;
  for(const item of deferred){
   try{if(unavailable)throw unavailable;await evaluationPreflight();}catch(e){unavailable=e;item.status='completed';continue;}
+  await refreshWorkerInterruptions(item,item.terminalReceipt.sessionId,waveById.get(item.waveId||null)?.state.coordinator?.taskId);
   j.phase='grading';j.currentRunId=item.runId;await saveBatch(j);channel.postMessage({type:'job-progress',job:jobView(j)});
   try{
    applyAssessment(item,await node('grade',{runId:item.runId,receipt:{...item.terminalReceipt,channel:'Orca Worker'}}));
@@ -68,7 +79,7 @@ async function gradeDeferredTimingItems(j){
    await saveBatch(j);
   }catch(e){
    if(isTransientReadError(e))throw e;
-   item.status='blocked';delete item.deferredTimingGrade;delete item.waitReason;item.error='评分受阻：'+e.message;await saveBatch(j);
+   item.status='blocked';delete item.waitReason;item.error='评分受阻：'+e.message;await saveBatch(j);
   }
  }
  delete j.currentRunId;
@@ -77,8 +88,9 @@ async function gradeDeferredTimingItems(j){
 async function settleWorkers(j,team,wave,{otherActiveWorkers=0}={}){
   const items=wave?wave.items:j.items,coordTaskId=(wave?wave.state:j).coordinator.taskId;
   let unavailable;
-  for(const item of items.filter(x=>x.released&&x.status==='blocked'&&x.terminalReceipt?.status==='done'&&acceptedWorkerConfig(x,x.terminalReceipt.acceptedConfig,x.terminalReceipt.workingDir))){
+  for(const item of items.filter(x=>x.released&&x.status==='blocked'&&!x.deferredTimingGrade&&hasUngradedSubmission(x))){
    if(isTimingSensitiveQuestion(item)&&otherActiveWorkers>0)continue;
+   await refreshWorkerInterruptions(item,item.terminalReceipt.sessionId,coordTaskId);
    try{applyAssessment(item,await node('grade',{runId:item.runId,receipt:{...item.terminalReceipt,channel:'Orca Worker'}}));delete item.qualityReviewError;await saveBatch(j);}
    catch(e){if(isTransientReadError(e))throw e;item.error='评分受阻：'+e.message;}
   }
@@ -104,7 +116,7 @@ async function settleWorkers(j,team,wave,{otherActiveWorkers=0}={}){
     item.status='blocked';item.error='Worker 实际配置或目录不匹配，未计分';continue;
    }
    if(workerCompletedAt(w)&&w.status==='done'&&!workerPending(w)){
-    if(!item.interruptionsChecked){item.interruptions=await inspectWorkerInterruptions(w.session_id,coordTaskId);item.interruptionsChecked=true;}
+    await refreshWorkerInterruptions(item,w.session_id,coordTaskId);
     const receipt={channel:'Orca Worker',sessionId:w.session_id,workerId:w.worker_id,...item.telemetry,completedAt:item.telemetry.completedAt,acceptedConfig:observedConfig,provenance:'host-team-observed',...(item.interruptions?{interruptions:item.interruptions}:{})};
     if(isTimingSensitiveQuestion(item)&&otherActiveWorkers>0){
      item.terminalReceipt={...receipt,status:'done',workingDir:w.working_dir};
@@ -123,6 +135,8 @@ async function settleWorkers(j,team,wave,{otherActiveWorkers=0}={}){
   // Reconcile historical assessments before releasing their sessions; never delete raw grades.
   for(const item of items.filter(x=>doneItem(x)||x.status==='blocked'||x.deferredTimingGrade)){
    if(item.result&&['graded','environment_invalid'].includes(item.result.status)&&!item.qualityReviewed){
+    const sessionId=item.terminalReceipt?.sessionId||team.workers.find(w=>w.worker_id===item.workerId&&w.session_id===item.taskId)?.session_id;
+    if(sessionId)await refreshWorkerInterruptions(item,sessionId,coordTaskId);
     const reconcileReceipt={...item.telemetry,...(item.observedEffort?{acceptedConfig:{effort:item.observedEffort}}:{}),...(item.interruptions?{interruptions:item.interruptions}:{})};
     try{applyAssessment(item,await node('reconcile_result',{runId:item.runId,receipt:reconcileReceipt}),item.status);item.qualityReviewed=true;delete item.qualityReviewError;}catch(e){item.qualityReviewError='诊断复核暂未完成：'+e.message;}await saveBatch(j);
    }
@@ -701,7 +715,7 @@ async function stopBatch(j){
  }
  if(!anyActiveWorkers)await gradeDeferredTimingItems(j);
  const anyDeferredPending=j.items.some(item=>item.deferredTimingGrade&&!doneItem(item)&&!item.cancelRequested);
- if(anyUngraded){j.phase='blocked';j.message='已停止派发，已交卷作答的评分尚未完成；文件保留，请处理评分错误后重试。';await saveBatch(j);return jobView(j);}
+ if(anyUngraded||j.items.some(item=>!item.cancelRequested&&hasUngradedSubmission(item)&&(!item.deferredTimingGrade||item.status==='blocked'))){j.phase='blocked';j.message='已停止派发，已交卷作答的评分尚未完成；文件保留，请处理评分错误后重试。';await saveBatch(j);return jobView(j);}
  if(allEnded&&!anyPendingRelease&&!anyLeadWorking&&!anyWaiting&&!anyActiveWorkers&&!anyDeferredPending){j.status='cancelled';j.phase='cancelled';j.message='评测已停止，已完成成绩保留。';for(const item of j.items.filter(x=>!doneItem(x)))item.status='cancelled';clearTerminalResidue(j,waves);}
  else j.message='等待主任务停止回执；未确认前不会开始新批次。';
  await saveBatch(j);return jobView(j);
@@ -722,7 +736,7 @@ function advanceBatch({afterCurrent=false}={}){
 }
 async function advanceBatchOnce(){
  const j=(await config()).batch;
- const recoverableBlocked=j?.mode==='coordinator'&&j.status==='needs_attention'&&j.items?.some(x=>(x.released&&x.status==='blocked'||x.deferredTimingGrade&&!doneItem(x))&&x.terminalReceipt?.status==='done'&&acceptedWorkerConfig(x,x.terminalReceipt.acceptedConfig,x.terminalReceipt.workingDir));
+ const recoverableBlocked=j?.mode==='coordinator'&&j.status==='needs_attention'&&j.items?.some(x=>(x.released&&x.status==='blocked'||x.deferredTimingGrade)&&hasUngradedSubmission(x));
  if(recoverableBlocked){j.status='running';j.phase='coordinating';await saveBatch(j);}
  if(!j||(!['running','stopping'].includes(j.status)&&!(j.mode==='coordinator'&&j.status==='completed'&&!j.qualityVersion)))return jobView(j);
  if(j.mode==='coordinator'){
@@ -1103,7 +1117,7 @@ async function action(name,args={},callId,mobilePageId){
    const waveById=new Map(batchWaves(j).map(w=>[w.id,w]));
    let cancelled=0,stopping=0;
    for(const item of targets){
-    if(doneItem(item))continue;
+    if(doneItem(item)||hasUngradedSubmission(item))continue;
     if(item.cancelRequested){stopping++;continue;}
     const w=waveById.get(item.waveId||null);
     const hasWorker=!!(item.workerId||item.taskId)&&!!w?.state?.controlRun&&!item.released&&!item.deferredTimingGrade;

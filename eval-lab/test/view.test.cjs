@@ -181,6 +181,16 @@ test('real view: banks, model matrix, author calibration, history export, mobile
  await page.evaluate(async()=>{__previewState.canOpenTask=true;await refresh();});
  await page.locator('[data-open-coordinator]').nth(1).click();
  await page.waitForFunction(()=>__previewCalls.some(x=>x.action==='coordinator_open'&&x.args?.taskId==='preview-coord-2'));
+ await page.evaluate(()=>{
+  const post=channel.postMessage.bind(channel);
+  channel.postMessage=request=>request.action==='coordinator_open'
+   ?channel.onmessage({data:{type:'response',id:request.id,ok:false,message:'主控打开失败'}})
+   :post(request);
+  window.__restoreCoordinatorPost=()=>{channel.postMessage=post;};
+ });
+ await page.locator('[data-open-coordinator]').nth(1).click();
+ await page.waitForFunction(()=>document.querySelector('#status').textContent==='主控打开失败');
+ await page.evaluate(()=>{__restoreCoordinatorPost();delete window.__restoreCoordinatorPost;});
  await page.evaluate(async()=>{__previewState.canOpenTask=false;await refresh();});
  // Deferred timing status pill, executedEffort display, zero-token unknown fallback, and interruption indicator render cleanly.
  await page.evaluate(()=>{
@@ -191,6 +201,14 @@ test('real view: banks, model matrix, author calibration, history export, mobile
  assert.match(await page.locator('#job-items').textContent(),/等待空闲计时/);
  assert.match(await page.locator('#job-items').textContent(),/含重启中断/);
  assert.doesNotMatch(await page.locator('#job-items').textContent(),/\b0 tokens\b/);
+ const groupTitle=await page.evaluate(()=>{
+  const job=state.job;
+  state.job={...job,items:[{...job.items[2],effort:'default',executedEffort:'high'},{...job.items[2],runId:'second-effort',effort:'default',executedEffort:'xhigh'}]};
+  renderJob();
+  const title=document.querySelector('.live-score-model strong').textContent;
+  state.job=job;renderJob();return title;
+ });
+ assert.match(groupTitle,/默认 → 高\/超高/);
  await page.evaluate(()=>{delete state.job.items[3].deferredTimingGrade;delete state.job.items[3].waitReason;state.job.items[3].status='pending';delete state.job.items[2].executedEffort;delete state.job.items[2].totalTokens;delete state.job.items[2].interrupted;delete state.job.items[2].interruptedGapSeconds;renderJob();});
  // 2) Unified picker 1-click add: pick GPT-6 Astra high -> adds immediately; picking it again opens effort picker dialog.
  await page.evaluate(()=>{
