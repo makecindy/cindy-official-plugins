@@ -506,13 +506,14 @@ function readPid(file) {
   return text ? Number(text) : null;
 }
 
-function startWorker(env) {
+function startWorker(env, onNotification) {
   const child = spawn(process.execPath, [path.join(root, 'worker.js')], { env, cwd: os.tmpdir(), stdio: 'pipe' });
   const stderr = collect(child.stderr);
   const closed = waitClose(child);
   const waiting = new Map();
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
     const message = JSON.parse(line);
+    if (message.method && message.id === undefined) onNotification?.(message);
     const next = waiting.get(message.id);
     waiting.delete(message.id);
     if (next) next(message);
@@ -3700,6 +3701,49 @@ if (official) test('usage polling scopes both quota periods to the account’s a
     assert.deepEqual(scopes, [...expected, undefined, undefined]);
     assert.deepEqual(result.windows.map(window => window.remainingPercent), [84, 88, 0, 50, 100, 100]);
   }
+});
+
+if (official) test('returns quota before model scopes, identifies the usage deadline and permits an immediate retry', async t => {
+  const { dir, env } = makeFixture(t);
+  const mode = path.join(dir, 'quota-mode');
+  const state = path.join(dir, 'state');
+  const preload = path.join(dir, 'quota-timing.cjs');
+  fs.writeFileSync(state, 'signed-in');
+  fs.writeFileSync(mode, 'slow');
+  fs.writeFileSync(preload, `
+    if (process.argv[1]?.endsWith('worker.js')) {
+      const timer = setTimeout;
+      global.setTimeout = (fn, ms, ...args) => timer(fn, ms === 12000 ? 100 : ms === 30000 ? 1200 : ms, ...args);
+    }
+  `);
+  fs.writeFileSync(path.join(dir, 'fake-agy.js'), `
+    if (process.argv.includes('/usage')) {
+      const mode = require('node:fs').readFileSync(process.env.QUOTA_MODE, 'utf8');
+      if (mode === 'timeout') { setInterval(() => {}, 1000); return; }
+      if (mode === 'slow') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+    }
+    ${FAKE_AGY_SOURCE}
+  `);
+  const notifications = [];
+  const worker = startWorker({ ...env, FAKE_AGY_STATE: state, QUOTA_MODE: mode,
+    FAKE_USAGE_GROUPS: JSON.stringify([{ name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: 0.6 }] }]),
+    FAKE_MODEL_CATALOG: JSON.stringify([{ value: 'gemini-test', name: 'Gemini Test' }]),
+    NODE_OPTIONS: '--require "' + preload.split(path.sep).join('/') + '"' }, msg => notifications.push(msg));
+  t.after(() => worker.close());
+  const poll = (id, retry = false) => worker.call({ jsonrpc: '2.0', id, method: 'usage', params: {},
+    cindy: { usagePreview: true, retryTimedOutUsage: retry } });
+  const first = await poll('slow-read');
+  const preview = notifications.find(msg => msg.method === 'cindy/harness-usage-preview')?.params;
+  assert.equal(preview.requestId, 'slow-read');
+  assert.deepEqual(preview.usage.windows[0].models, []);
+  assert.equal(preview.usage.windows[0].remainingPercent, 60);
+  assert.deepEqual(first.result.windows[0].models, ['gemini-test']);
+  assert.equal(first.result.updatedAt, preview.usage.updatedAt);
+  fs.writeFileSync(mode, 'timeout');
+  assert.deepEqual((await poll('timeout')).error.data, { reason: 'usage-timeout' });
+  fs.writeFileSync(mode, 'ok');
+  assert.deepEqual((await poll('cooldown')).error.data, { reason: 'usage-timeout' });
+  assert.equal((await poll('retry', true)).result.windows[0].remainingPercent, 60);
 });
 
 if (official) test('quota failures back off across worker restarts and a successful probe resets the delay', async t => {
