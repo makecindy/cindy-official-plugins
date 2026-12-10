@@ -299,6 +299,7 @@ function createBridge(options = {}) {
     if (method === 'status') return {ok:true,version:manifest.version,protocol:PROTOCOL,port,extension_connected:connected().length>0,extension_id:primaryId,extension_dir:path.resolve(__dirname,'../extension'),policy,pending:jobs.size,clients:[...clients.values()].filter(live).map(publicClient)};
     if (method !== 'act') return failure('UNKNOWN_METHOD','Choose a supported bridge method.');
     const payload = P.validate(params.action,params.payload || {}), gate = P.check(policy,params.action,payload.url);
+    if (payload.taskOwner) return failure('INVALID_ARGS','Task tab ownership operations require the browser host.');
     if (!gate.ok) return gate;
     const until = Date.now()+(options.connectWait ?? 6000);
     while (!connected().length && Date.now()<until) await new Promise(r => setTimeout(r,100));
