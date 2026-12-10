@@ -301,8 +301,8 @@ describe('builtin feishu ghost', () => {
   });
 
   it('两段式目录:精品 + 直通 操作注册完整,无重名', () => {
-    expect(allNames).toHaveLength(312);
-    expect(new Set(allNames).size).toBe(312);
+    expect(allNames).toHaveLength(313);
+    expect(new Set(allNames).size).toBe(313);
     // 精品面抽查(每类目至少一个老 MCP 同名工具在场)。
     for (const name of [
       'whoami', 'read_by_url', 'search_and_read', 'media_download', 'meeting_content',
@@ -7780,7 +7780,7 @@ describe('飞书限流退避与只读逐条补水并发', () => {
       if (i === 3) {
         return {
           ...stamped({ ...textMessage('om_3', 'ou_s0'), msg_type: 'merge_forward' }),
-          sub_messages: subs.map(stamped), sub_message_count: 2,
+          sub_messages: subs.map(stamped), sub_message_count: 2, sub_messages_source: 'forward_snapshot',
         };
       }
       if (i === 5) return { message_id: id, fetch_error: expect.stringContaining('no p2p message permission') };

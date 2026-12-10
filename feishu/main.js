@@ -5297,11 +5297,12 @@ function imMessageMentionsOpenId(message, openId) {
 // 飞书 list/get 的公开参数：interactive 返回发送时的卡片 JSON。
 var IM_CARD_CONTENT_TYPE = 'user_card_content';
 
-function imGetMessageContent(messageId, callId) {
+function imGetMessageContent(messageId, callId, requireEnvelope) {
   return api({
     url: API + '/open-apis/im/v1/messages/' + encodeURIComponent(messageId) +
       qs({ card_msg_content_type: IM_CARD_CONTENT_TYPE }),
     callId: callId,
+    requireEnvelope: requireEnvelope === true,
   });
 }
 
@@ -5461,12 +5462,10 @@ function imAddCardText(messages) {
 }
 
 /**
- * thread_id 解析:omt_* 原样;om_* 经 GET messages/:id 取 items[0].thread_id;
+ * thread_id 解析:omt_* 原样;om_* 经 GET messages/:id 取匹配消息的 thread_id;
  * 其它前缀直接报参数错——与老 MCP resolveImThreadId 同语义。
- * 只看 items[0]:该接口对 merge_forward 会额外返回 N 条子消息(带源话题的
- * thread_id),扫全表会把合并转发错误"解析"到源群话题上,随后读源群话题
- * 报 230002,误导成"转发内容读不到"。merge_forward 本身不属于任何话题,
- * 给它明确的指路错误。
+ * 只认 message_id 匹配的父消息：merge_forward 也可能自身属于话题。
+ * 不能拿附带子消息的源 thread_id 替代父消息所属话题。
  */
 async function imResolveThreadId(threadOrMessageId, callId) {
   var s = String(threadOrMessageId || '');
@@ -5477,9 +5476,9 @@ async function imResolveThreadId(threadOrMessageId, callId) {
   var r = await api({ url: API + '/open-apis/im/v1/messages/' + encodeURIComponent(s), callId: callId });
   if (r.err) return { err: r.err };
   var items = (r.data && r.data.items) || [];
-  var first = items[0];
-  if (first && first.msg_type === 'merge_forward') {
-    return { err: '该消息是合并转发(merge_forward),本身不属于任何话题;展开读取它打包的逐条子消息请用 im_read_merge_forward(message_id=' + s + ')。' };
+  var first = items.find(function (m) { return m && m.message_id === s; });
+  if (first && first.msg_type === 'merge_forward' && !first.thread_id) {
+    return { err: '该合并转发(merge_forward)未返回自身的 thread_id;展开读取它打包的逐条子消息请用 im_read_merge_forward(message_id=' + s + ')，或用 im_read_message_context 读取多层上下文。' };
   }
   var threadId = first && first.thread_id ? first.thread_id : null;
   if (!threadId) return { err: '未能从该 message_id(' + s + ')解析到 thread_id。' };
@@ -5751,7 +5750,9 @@ op(
     }
     payload.messages = messages;
     payload.user_map = userMap;
+    payload.context_references = imContextReferences(messages, type === 'thread' ? 'source_thread' : 'chat');
     var hints = [];
+    if (type === 'thread') hints.push('话题列表可能不含根消息;context_references 给出 root/parent/thread 引用，需补读上下文时使用 im_read_message_context。');
     // merge_forward 在列表接口里只有占位文本,显式指路展开工具——
     // 防止模型看到占位符就误判"合并转发内容接口不开放"。
     var mfIds = [];
@@ -5820,8 +5821,13 @@ op(
       sub_messages: children,
       sub_message_count: children.length,
       user_map: userMap,
+      sub_messages_source: 'forward_snapshot',
+      context_references: imContextReferences([parent], parent.upper_message_id ? 'forward_snapshot' : 'current_message').concat(imContextReferences(children, 'forward_snapshot')),
     };
     var hints = [];
+    if (payload.context_references.some(function (ref) { return ref.kind === 'thread'; })) {
+      hints.push('context_references 中的 thread 引用可用 im_read_message_context 继续读源话题;本次 sub_messages 只是转发快照，不代表源话题已读完整，源话题可能单独拒绝访问。');
+    }
     if (nestedIds.length) {
       payload.nested_merge_forward_ids = nestedIds;
       hints.push('其中 ' + nestedIds.length + ' 条子消息本身也是合并转发(message_id 见 nested_merge_forward_ids),需要继续展开时对其再次调用本操作。');
@@ -5969,6 +5975,14 @@ op(
     }
     base.user_map = await imStampSenderNames(stampPool, c);
     base.messages = messages;
+    base.context_references = [];
+    messages.forEach(function (message) {
+      base.context_references = base.context_references.concat(imContextReferences([message], message.upper_message_id ? 'forward_snapshot' : 'current_message'));
+      if (message.sub_messages) {
+        message.sub_messages_source = 'forward_snapshot';
+        base.context_references = base.context_references.concat(imContextReferences(message.sub_messages, 'forward_snapshot'));
+      }
+    });
     if (atMe) {
       base.count = messages.length;
       base.connected_account = { name: connectedAccount.name, open_id: connectedAccount.open_id };
