@@ -14,6 +14,8 @@ import './cindy-github-pr/ci-retry.test.mjs';
 import './cindy-github-pr/receipts.test.mjs';
 import './cindy-github-pr/gate.test.mjs';
 import './cindy-github-pr/preflight.test.mjs';
+import './cindy-github-pr/follow-up-guidance.test.mjs';
+
 import './cindy-github-pr/pacing.test.mjs';
 import './cindy-github-pr/trace.test.mjs';
 import './cindy-github-pr/snapshot.test.mjs';
