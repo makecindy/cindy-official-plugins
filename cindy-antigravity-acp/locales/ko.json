@@ -1,5 +1,5 @@
 {
   "name": "Antigravity",
-  "description": "이 컴퓨터에 설치된 Google Antigravity CLI(agy)로 Cindy 작업을 실행합니다. 원격 및 공유 작업에서는 해당 작업에 제공된 Cindy 도구를 사용합니다.",
+  "description": "이 컴퓨터에 설치된 Google Antigravity CLI(agy)로 Cindy 작업을 실행합니다. Google 계정 로그인뿐만 아니라 Cindy의 Gemini API 공급자와도 함께 사용할 수 있습니다. 원격 및 공유 작업에서는 해당 작업에 제공된 Cindy 도구를 사용합니다.",
   "whenToUse": "Antigravity CLI(agy)로 Cindy 작업을 실행할 때 사용합니다."
 }
