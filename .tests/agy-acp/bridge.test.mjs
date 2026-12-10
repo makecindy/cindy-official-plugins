@@ -1888,6 +1888,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
       await waitFor(() => calls('listModels').length === 1 && puts.length >= 1, 3_000, 'initial publish and probe');
       await new Promise((resolve) => setTimeout(resolve, 40));
       assert.deepEqual(puts.at(-1), { harnesses: [{ id: 'agy', available: true, reportsUsage: true,
+        hostModelRouting: { protocols: ['google-generative-ai'] },
         accounts: { methods: [{ id: 'oauth-personal', label: 'Google account', kind: 'browser' }] }, version: '1.5.12' }] });
     } else {
       // Start-up: agy is installed but refuses a session: unavailable with the sign-in hint.
@@ -1904,7 +1905,10 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     page.postMessage({ type: 'detect-request', reqId: 'r1' });
     await waitFor(() => puts.some((body) => body.harnesses[0].modes), 3_000, 'models and modes published');
     assert.deepEqual(puts.at(-1), { harnesses: [{ id: 'agy', available: true, reportsUsage: true,
-      ...(official ? { accounts: { methods: [{ id: 'oauth-personal', label: 'Google account', kind: 'browser' }] } } : {}), version: '1.5.12',
+      ...(official ? {
+        hostModelRouting: { protocols: ['google-generative-ai'] },
+        accounts: { methods: [{ id: 'oauth-personal', label: 'Google account', kind: 'browser' }] },
+      } : {}), version: '1.5.12',
       models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' }],
       modes: ['default', 'acceptEdits', 'auto', 'plan'], defaultMode: 'default' }] });
     assert.equal(calls('listModels').length, 2);

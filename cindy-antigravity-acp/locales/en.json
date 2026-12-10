@@ -1,5 +1,5 @@
 {
   "name": "Antigravity",
-  "description": "Run Cindy tasks with the Google Antigravity CLI (agy) installed on this computer. Remote and shared tasks use the Cindy tools provided for the task.",
+  "description": "Run Cindy tasks with the Google Antigravity CLI (agy) installed on this computer, either signed in with your Google account or paired with Cindy's Gemini API providers. Remote and shared tasks use the Cindy tools provided for the task.",
   "whenToUse": "Use when running Cindy tasks with Antigravity through the local agy CLI."
 }

@@ -10,4 +10,4 @@
 
 作品目录和工具指定的导入、导出路径必须解析到当前任务工作目录内。页面保持打开时，编辑器沿用作品登记的工作目录。已保存的 `open-artifact://` 链接仍可打开原作品，新链接使用 `open-artifacts://`。
 
-插件随包提供 Open Artifacts 官方 0.26.1 运行时，使用前会校验运行时文件。参见[构建与来源](vendor/BUILD.md)、[第三方许可](THIRD-PARTY-LICENSES.txt)、[Open Artifacts](https://github.com/openartifactsai/open-artifacts)和[原 Cindy 接入](https://github.com/makecindy/cindy/pull/12226)。
+插件随包提供 Open Artifacts 官方 0.26.3 运行时，使用前会校验运行时文件。参见[构建与来源](vendor/BUILD.md)、[第三方许可](THIRD-PARTY-LICENSES.txt)、[Open Artifacts](https://github.com/openartifactsai/open-artifacts)和[原 Cindy 接入](https://github.com/makecindy/cindy/pull/12226)。

@@ -3,12 +3,12 @@
   "dependencies": [
     {
       "name": "open-artifact-runtime",
-      "version": "0.26.1",
+      "version": "0.26.3",
       "license": "vendor/OPEN-ARTIFACT-LICENSE",
       "assets": [
         {
-          "url": "https://registry.npmjs.org/@openartifactsai/cli/-/cli-0.26.1.tgz",
-          "sha256": "c87d94be6828a4c5aece33381c0a0067537cd49845aab4db3fb76c5dbbce2bf8",
+          "url": "https://registry.npmjs.org/@openartifactsai/cli/-/cli-0.26.3.tgz",
+          "sha256": "1f8c7fdd7283e7c0e2f09b62f2b256512b13b90ca04d22380193ff7d26d09dbf",
           "format": "file",
           "files": [
             {
