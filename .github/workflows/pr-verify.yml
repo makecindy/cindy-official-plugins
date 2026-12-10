@@ -61,6 +61,13 @@ jobs:
       - name: Validate binary dependency packaging
         run: node --test .tests/binary-dependencies.test.mjs
 
+      - name: Block updates to frozen plugins
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD^2)" = "${HEAD_SHA}"
+          node .github/scripts/check-frozen-plugins.mjs "$(git rev-parse HEAD^1)"
+
   changed-plugins:
     name: Test and dry-run packaging for changed plugins
     runs-on: ubuntu-latest
