@@ -71,6 +71,8 @@
     padding: 4px 8px; border-radius: 6px; font-size: 11px;
     background: var(--surface-chip, #efefec); color: var(--text-secondary, #55554f);
   }
+  .copy-status { margin: 4px 0 0; font-size: 11px; color: var(--text-secondary, #55554f); }
+  .copy-status:empty { margin: 0; }
   details { margin-top: 10px; }
   summary.section { font-size: 13px; color: var(--text-primary, #1a1a1a); }
   summary { cursor: pointer; font-size: 12px; color: var(--text-secondary, #55554f); padding-left: 2px; }
@@ -131,10 +133,12 @@
       <code id="redirect-uri">http://127.0.0.1:53684/callback</code>
       <button id="copy-redirect" class="btn" type="button" data-i18n="copyRedirect"></button>
     </div>
+    <p id="copy-redirect-status" class="copy-status" role="status"></p>
     <div class="copy-row">
       <code id="scope-preview"></code>
       <button id="copy-scopes" class="btn" type="button" data-i18n="copyScopes"></button>
     </div>
+    <p id="copy-scopes-status" class="copy-status" role="status"></p>
   </details>
   </details>
 

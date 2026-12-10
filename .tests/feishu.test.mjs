@@ -47,7 +47,7 @@ const MAIL_SCOPES = [
 ];
 
 // Runs settings.js against the elements declared in settings.html, in the given host language.
-async function openSettingsPage(locale) {
+async function openSettingsPage(locale, { selectionCopy = false, clipboardAllowed = true } = {}) {
   const elements = [];
   for (const [tag] of read('settings.html').matchAll(/<[a-z][a-z0-9]*\b[^>]*>/g)) {
     const id = / id="([^"]+)"/.exec(tag)?.[1];
@@ -64,6 +64,13 @@ async function openSettingsPage(locale) {
   }
   const timers = [];
   const copied = [];
+  let selectedRange;
+  const selection = {
+    get rangeCount() { return selectedRange ? 1 : 0; },
+    getRangeAt: () => selectedRange,
+    removeAllRanges: () => { selectedRange = undefined; },
+    addRange: (range) => { selectedRange = range; },
+  };
   let discovered;
   const discovery = new Promise((resolve) => { discovered = resolve; });
   const channelListeners = new Set();
@@ -71,8 +78,18 @@ async function openSettingsPage(locale) {
     URL, Date, JSON, Promise, clearTimeout, clearInterval,
     setTimeout: (fn, ms) => { const timer = setTimeout(fn, ms); timers.push(timer); return timer; },
     setInterval: (fn, ms) => { const timer = setInterval(fn, ms); timers.push(timer); return timer; },
-    navigator: { userAgent: '', clipboard: { writeText: async (text) => { copied.push(text); } } },
+    window: { getSelection: () => selection },
+    navigator: { userAgent: '', clipboard: { writeText: async (text) => {
+      if (!clipboardAllowed) throw new Error('Clipboard permission denied');
+      copied.push(text);
+    } } },
     document: {
+      createRange: () => ({ selectNodeContents(node) { this.node = node; } }),
+      execCommand: (command) => {
+        assert.equal(command, 'copy');
+        if (selectionCopy) copied.push(selectedRange?.node.textContent);
+        return selectionCopy;
+      },
       documentElement: {},
       getElementById: (id) => elements.find((el) => el.id === id) ?? null,
       querySelectorAll: () => elements.filter((el) => el.message),
@@ -100,6 +117,7 @@ async function openSettingsPage(locale) {
   const byId = (id) => elements.find((el) => el.id === id);
   return {
     copied,
+    selectedText: () => selectedRange?.node.textContent,
     text: (id) => byId(id).textContent,
     message: (key) => elements.find((el) => el.message === key).textContent,
     click: (id) => byId(id).listeners.click(),
@@ -149,6 +167,36 @@ test('the setup guide for a user-owned app lists every requested scope and says 
     } finally {
       page.close();
     }
+  }
+});
+
+test('both setup buttons copy the full selection when the async clipboard is blocked', async () => {
+  const page = await openSettingsPage('zh-CN', { selectionCopy: true, clipboardAllowed: false });
+  try {
+    await page.click('copy-redirect');
+    await page.click('copy-scopes');
+    assert.deepEqual(page.copied, [
+      `http://127.0.0.1:${secret.oauth.redirectPort}/callback`,
+      secret.oauth.scopes.join(','),
+    ]);
+    assert.equal(page.text('copy-redirect-status'), '已复制');
+    assert.equal(page.text('copy-scopes-status'), '已复制');
+    assert.equal(page.selectedText(), undefined);
+  } finally {
+    page.close();
+  }
+});
+
+test('a blocked scope copy explains the fallback next to the button and leaves the full list selected', async () => {
+  const page = await openSettingsPage('en', { clipboardAllowed: false });
+  try {
+    await page.click('copy-scopes');
+    assert.deepEqual(page.copied, []);
+    assert.equal(page.selectedText(), secret.oauth.scopes.join(','));
+    assert.match(page.text('copy-scopes-status'), /system copy shortcut/);
+    assert.equal(page.text('copy-redirect-status'), '');
+  } finally {
+    page.close();
   }
 });
 
