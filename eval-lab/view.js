@@ -245,12 +245,15 @@ function renderJob(){
  $('#download-panel').hidden=true;
  const terminal=['completed','cancelled'].includes(j.status),labels={recovering:'正在自动恢复',awaiting_confirmation:'等待主任务确认',stopping:'正在停止评测',coordinating:'主任务正在协调',permission:'等待授权',preparing:'正在准备作答目录',queued:'等待模型开始',answering:'模型正在作答',grading:'正在独立评分',reconciling:'正在核对执行状态',blocked:'评测暂停，需要处理'};
  const stage=tr(j.status==='completed'?'评测已结束':j.status==='cancelled'?'已停止评测':labels[j.phase]||'正在准备评测');
- const total=j.total??j.items.length,finished=j.finished??j.items.filter(x=>settledStatus(x.status)).length;
+ const cfgKey=item=>JSON.stringify([item.model,item.harness,item.provider,item.effort,item.agentDeviceId||'',item.fast==='ultrafast'?'ultrafast':item.fast===true?'fast':'']);
+ const activeItems=j.items.filter(x=>!(x.status==='cancelled'&&x.removedByUser));
+ const displayItems=activeItems.length?activeItems:j.items;
+ const total=j.total??displayItems.length,finished=j.finished??displayItems.filter(x=>settledStatus(x.status)).length;
  $('#job-state').textContent=j.phase==='answering'?tr('评测进行中'):stage;$('#job-count').textContent=`${finished} / ${total}`;$('#job-meter').max=Math.max(1,total);$('#job-meter').value=finished;
  const matchQ=(q,key)=>!!q&&!!key&&(q.key===key||q.installedKey===key||(!String(q.key||'').includes(':')&&String(key).endsWith(':'+q.key)));
- const banks=(state.banks||[]).filter(b=>j.items.some(i=>b.questions?.some(q=>matchQ(q,i.question)))).map(b=>b.name),configCount=new Set(j.items.map(i=>JSON.stringify([i.model,i.effort,i.harness,i.provider,i.agentDeviceId||'',i.fast||false]))).size;
+ const banks=(state.banks||[]).filter(b=>displayItems.some(i=>b.questions?.some(q=>matchQ(q,i.question)))).map(b=>b.name),configCount=new Set(displayItems.map(cfgKey)).size;
  const permText=mode=>tr(mode==='bypassPermissions'?'完全权限':'Auto 审批');
- $('#job-config').textContent=([...new Set(banks)].join('、')||tr('本次评测'))+` · ${new Set(j.items.map(i=>i.question)).size} ${tr('道题')} × ${configCount} ${tr('组模型配置')}`+(j.permissionPinned&&j.permissionMode?' · '+permText(j.permissionMode):'');
+ $('#job-config').textContent=([...new Set(banks)].join('、')||tr('本次评测'))+` · ${new Set(displayItems.map(i=>i.question)).size} ${tr('道题')} × ${configCount} ${tr('组模型配置')}`+(j.permissionPinned&&j.permissionMode?' · '+permText(j.permissionMode):'');
  const fmtTok=n=>!Number.isFinite(n)||n<0?tr('未知'):n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e3?(n/1e3).toFixed(1)+'K':String(Math.round(n));
  const fmtDur=s=>{if(!Number.isFinite(s)||s<0)return null;const r=Math.round(s);return r<60?r+' s':`${Math.floor(r/60)}m ${r%60}s`;};
  const parseScore=x=>{if(x==null)return null;if(typeof x==='number'&&Number.isFinite(x)&&x>=0&&x<=1)return x;const p=String(x).split('/').map(Number);const n=p.length===2?p[0]/p[1]:p[0];return Number.isFinite(n)&&n>=0&&n<=1?n:null;};
@@ -261,10 +264,16 @@ function renderJob(){
  // Live per-configuration scoreboard (updates in real time as each item grades).
  const cfgGroups=new Map();
  for(const item of j.items){
-  const ck=JSON.stringify([item.model,item.effort,item.harness,item.provider,item.agentDeviceId||'',item.fast||false]);
-  if(!cfgGroups.has(ck))cfgGroups.set(ck,{item,total:0,graded:0,earned:0,durSum:0,durAll:true,tokSum:0,tokAll:true,costSum:0,costAll:true});
+  const ck=cfgKey(item);
+  if(!cfgGroups.has(ck))cfgGroups.set(ck,{key:ck,item,activeTotal:0,allTotal:0,graded:0,earned:0,unsettled:0,stopping:0,cancelledRemoved:0,durSum:0,durAll:true,tokSum:0,tokAll:true,costSum:0,costAll:true});
   const g=cfgGroups.get(ck),info=resolvedItem(item);
-  g.total++;
+  g.allTotal++;
+  if(item.status==='cancelled'&&item.removedByUser){g.cancelledRemoved++;}
+  else{
+   g.activeTotal++;
+   if(item.cancelRequested&&!settledStatus(item.status))g.stopping++;
+   else if(!settledStatus(item.status))g.unsettled++;
+  }
   if(info.scoreVal!=null){
    g.graded++;g.earned+=info.scoreVal;
    if(info.durationSeconds!=null)g.durSum+=info.durationSeconds;else g.durAll=false;
@@ -272,17 +281,27 @@ function renderJob(){
    if(info.costUSD!=null)g.costSum+=info.costUSD;else g.costAll=false;
   }
  }
- const boardRows=[...cfgGroups.values()].sort((a,b)=>b.earned-a.earned||b.graded-a.graded);
+ const boardRows=[...cfgGroups.values()].filter(g=>g.activeTotal>0||!activeItems.length).map(g=>({...g,total:g.activeTotal>0?g.activeTotal:g.allTotal,removed:g.unsettled===0&&g.stopping===0&&g.cancelledRemoved>0})).sort((a,b)=>(a.removed===b.removed?0:a.removed?1:-1)||b.earned-a.earned||b.graded-a.graded);
+ const canMod=j.canModifyModels===true&&!terminal;
+ const modelsHead=$('#job-models-head'),modelsMeta=$('#job-models-meta'),addBtn=$('#job-add-model');
+ if(modelsHead)modelsHead.hidden=!boardRows.length&&!canMod;
+ if(modelsMeta){const activeCfgCount=boardRows.filter(g=>!g.removed).length;modelsMeta.textContent=boardRows.length?tr('{count} 组配置',{count:activeCfgCount||boardRows.length}):'';}
+ if(addBtn)addBtn.hidden=!canMod;
  const boardEl=$('#job-scoreboard');
  if(boardEl){
   boardEl.hidden=!boardRows.length;
-  boardEl.innerHTML=boardRows.map((g,idx)=>{
-   const earnedPct=g.total?Math.min(100,g.earned/g.total*100):0,gradedPct=g.total?Math.min(100,g.graded/g.total*100):0,avg=g.graded?g.earned/g.graded:null,tone=toneOf(g.graded?(terminal?g.earned/g.total:avg):null);
-   const meta=[`${tr('已评')} ${g.graded} / ${g.total}`,avg!=null&&!terminal?`${tr('当前均分')} ${avg.toFixed(2)}`:null,g.graded&&g.durAll?`${tr('耗时')} ${fmtDur(g.durSum)}`:null,g.graded&&g.tokAll?`${fmtTok(g.tokSum)} tokens`:null,g.graded&&g.costAll?`$${g.costSum.toFixed(2)}`:null].filter(Boolean);
+  let activeRank=0;
+  boardEl.innerHTML=boardRows.map(g=>{
+   if(!g.removed)activeRank++;
+   const earnedPct=g.total?Math.min(100,g.earned/g.total*100):0,gradedPct=g.total?Math.min(100,g.graded/g.total*100):0,avg=g.graded?g.earned/g.graded:null,tone=toneOf(g.graded?(terminal||g.removed?g.earned/g.total:avg):null);
+   const meta=[`${tr('已评')} ${g.graded} / ${g.total}`,avg!=null&&!terminal&&!g.removed?`${tr('当前均分')} ${avg.toFixed(2)}`:null,g.graded&&g.durAll?`${tr('耗时')} ${fmtDur(g.durSum)}`:null,g.graded&&g.tokAll?`${fmtTok(g.tokSum)} tokens`:null,g.graded&&g.costAll?`$${g.costSum.toFixed(2)}`:null].filter(Boolean);
    const valueHtml=g.graded?`<b>${g.earned.toFixed(2)}</b><span class="score-denom">/ ${g.total}</span><span class="pill live-score-pct ${tone}">${earnedPct.toFixed(0)}%</span>`:`<b>—</b><span class="score-denom">/ ${g.total}</span>`;
-   return `<article class="live-score-card"><div class="live-score-top"><div class="live-score-model">${boardRows.length>1?`<span class="pill subtle">#${idx+1}</span>`:''}<strong>${esc(modelTitle(g.item))}</strong></div><div class="live-score-value">${valueHtml}</div></div><div class="score-bar"><div class="score-graded" style="width:${gradedPct.toFixed(1)}%"></div><div class="score-fill ${tone}" style="width:${earnedPct.toFixed(1)}%"></div></div><div class="live-score-meta">${meta.map(x=>`<span>${esc(x)}</span>`).join('')||`<span>${esc(tr('等待首题评分'))}</span>`}</div></article>`;
+   const statusBadge=g.stopping>0?`<span class="pill tone-mid">${esc(tr('正在移除…'))}</span>`:g.removed?`<span class="pill subtle">${esc(tr(g.graded?'已移除 · 保留已评':'已移除'))}</span>`:'';
+   const removeBtn=canMod&&g.unsettled>0?`<button type="button" class="quiet live-remove-btn" data-job-remove="${esc(g.key)}" aria-label="${esc(tr('移除')+' '+modelTitle(g.item))}">${esc(tr('移除'))}</button>`:'';
+   return `<article class="live-score-card${g.removed?' is-removed':''}"><div class="live-score-top"><div class="live-score-model">${boardRows.length>1&&!g.removed?`<span class="pill subtle">#${activeRank}</span>`:''}<strong>${esc(modelTitle(g.item))}</strong>${statusBadge}</div><div class="live-score-value">${valueHtml}</div></div><div class="score-bar"><div class="score-graded" style="width:${gradedPct.toFixed(1)}%"></div><div class="score-fill ${tone}" style="width:${earnedPct.toFixed(1)}%"></div></div><div class="live-score-foot"><div class="live-score-meta">${meta.map(x=>`<span>${esc(x)}</span>`).join('')||`<span>${esc(tr('等待首题评分'))}</span>`}</div>${removeBtn}</div></article>`;
   }).join('');
  }
+ if(typeof document!=='undefined'&&typeof removeJobConfig==='function'){for(const b of document.querySelectorAll('[data-job-remove]'))b.onclick=()=>removeJobConfig(b.dataset.jobRemove,b);}
  // Live coordinator status strip (always visible when coordinator or usage info exists).
  const coord=j.coordinator,hasCoord=!!(j.coordinatorTaskId||coord||j.capacity||j.coordinatorUsage);
  const coordBar=$('#coordinator-bar');
@@ -298,17 +317,17 @@ function renderJob(){
   if(btn)btn.hidden=!j.coordinatorTaskId;
  }
  const usage=j.coordinatorUsage;$('#job-usage').textContent=(j.capacity?`${tr('并发上限')} ${j.capacity.hardLimit} · `:'')+`${tr('协调 Token')}：${fmtTok(usage?.tokens)} · ${tr('协调费用 USD')}：${usage?.costUSD==null?tr('未知'):(usage.approximate?tr('约')+' ':'')+'$'+usage.costUSD} (${tr('单列，不计入模型作答费用')})`;
- const running=j.items.filter(x=>['running','grading','awaiting_confirmation'].includes(x.status));
- const active=j.items.find(x=>x.runId&&x.runId===j.currentRunId)||j.items.find(x=>['running','grading'].includes(x.status))||j.items.find(x=>!settledStatus(x.status)&&x.status!=='blocked');
+ const running=j.items.filter(x=>!x.cancelRequested&&['running','grading','awaiting_confirmation'].includes(x.status));
+ const active=j.items.find(x=>!x.cancelRequested&&x.runId&&x.runId===j.currentRunId)||j.items.find(x=>!x.cancelRequested&&['running','grading'].includes(x.status))||j.items.find(x=>!x.cancelRequested&&!settledStatus(x.status)&&x.status!=='blocked');
  $('#current-test').hidden=terminal||!active;$('#current-stage').textContent=stage+(running.length?' · '+tr('{count} 份同时作答',{count:running.length}):'');$('#current-question').textContent=active?questionTitle(active.question):'';$('#current-model').textContent=active?modelTitle(active):'';
  $('#current-test').hidden=terminal||!active||running.length>1;
  $('#active-tests').innerHTML=terminal||running.length<2?'':running.map(i=>`<article class="active-answer"><strong>${esc(questionTitle(i.question))}</strong><p class="hint">${esc(modelTitle(i))}</p><p class="hint">${esc(tr(i.waitReason||'模型正在执行'))} · ${esc(elapsed(i.telemetry?.startedAt))}</p></article>`).join('');
  $('#job-note').textContent=tr(j.message)|| (terminal?tr('成绩已保存，可随时查看与分享。'):'');
  const statuses={graded:'已评分',failed:'未能评分',cancelled:'已停止',environment_invalid:'环境受阻',awaiting_confirmation:'等待审批',queue_paused:'队列暂停',blocked:'需要处理',running:'正在作答',queued:'等待开始',pending:'等待开始',completed:'等待评分',grading:'正在评分'};
- $('#job-items').innerHTML=j.items.map((item,i)=>{
-  const current=!terminal&&(item===active||running.includes(item)),info=resolvedItem(item),tone=toneOf(info.scoreVal);
+ $('#job-items').innerHTML=displayItems.map((item,i)=>{
+  const current=!terminal&&!item.cancelRequested&&(item===active||running.includes(item)),info=resolvedItem(item),tone=toneOf(info.scoreVal);
   const metricText=formatMetrics(info.metrics),extraParts=[metricText||null,info.durationSeconds!=null?`${tr('耗时')} ${fmtDur(info.durationSeconds)}`:null,info.totalTokens!=null?`${fmtTok(info.totalTokens)} tokens`:null].filter(Boolean);
-  const statusPill=info.scoreVal!=null?`<span class="score-pill ${tone}">${info.scoreVal.toFixed(2)} / 1</span>`:`<span class="item-status">${esc(tr(current&&j.phase==='grading'?'正在评分':statuses[item.status]||'等待开始'))}</span>`;
+  const statusPill=info.scoreVal!=null?`<span class="score-pill ${tone}">${info.scoreVal.toFixed(2)} / 1</span>`:item.cancelRequested&&!settledStatus(item.status)?`<span class="pill tone-mid">${esc(tr('正在移除'))}</span>`:`<span class="item-status">${esc(tr(current&&j.phase==='grading'?'正在评分':statuses[item.status]||'等待开始'))}</span>`;
   const detailBtn=info.run?`<button type="button" class="quiet item-detail-btn" data-job-detail="${esc(item.runId)}">${esc(tr('详情'))}</button>`:'';
   return `<li ${current?'aria-current="step"':''}><span class="item-number">${item.status==='graded'?'✓':['failed','cancelled'].includes(item.status)?'—':i+1}</span><div><strong>${esc(questionTitle(item.question))}</strong><p class="hint">${esc(modelTitle(item))}</p>${extraParts.length?`<p class="item-metrics">${esc(extraParts.join(' · '))}</p>`:''}${item.error?`<p class="hint">${esc(tr(item.error))}</p>`:''}${item.qualityReviewError?`<p class="hint">${esc(tr(item.qualityReviewError))}</p>`:''}${!settledStatus(item.status)&&item.waitReason?`<p class="hint">${esc(tr(item.waitReason))} · ${esc(elapsed(item.telemetry?.startedAt))}</p>`:''}</div><div class="item-right">${statusPill}${detailBtn}</div></li>`;
  }).join('');
@@ -384,6 +403,120 @@ bind('#coordinator-open-btn',async()=>{
  else $('#coordinator-dialog-status').textContent=tr('当前版本暂不支持直接跳转；请点击「显示到侧栏」或在插件详情「后台任务」中打开。');
 });
 $('#new-run').onclick=()=>{dismissedJobId=state.job?.id;renderJob();summary();$('#bank').focus();};
+const jobConfigKey=item=>JSON.stringify([item.model,item.harness,item.provider,item.effort,item.agentDeviceId||'',item.fast==='ultrafast'?'ultrafast':item.fast===true?'fast':'']);
+function activeJobConfigKeys(){return new Set((state.job?.items||[]).filter(x=>x.status!=='cancelled'&&!x.cancelRequested).map(jobConfigKey));}
+let jobNoticeTimer=null;
+function notifyJobModels(text,{error}={}){
+ clearTimeout(jobNoticeTimer);
+ const box=$('#job-models-notice'),span=$('#job-models-notice-text');
+ if(!box||!span)return;
+ span.textContent=text||'';box.hidden=!text;box.classList.toggle('is-error',!!error);
+ if(text&&!error)jobNoticeTimer=setTimeout(()=>{box.hidden=true;},6000);
+}
+async function removeJobConfig(configKey,btn){
+ if(!configKey)return;
+ if(btn){btn.disabled=true;btn.setAttribute('aria-busy','true');}
+ try{
+  const sample=(state.job?.items||[]).find(x=>jobConfigKey(x)===configKey);
+  const name=sample?modelTitle(sample):tr('该模型配置');
+  const r=await rpc('batch_remove_config',{configKey});
+  if(r?.job){state.job=r.job;renderJob();}
+  if(r?.alreadySettled)notifyJobModels(tr('该配置已全部评分完成，已保留成绩。'));
+  else if(r?.stopping>0&&r?.cancelled>0)notifyJobModels(tr('已移除 {name}（取消 {cancelled} 份未开始作答，正在停止 {stopping} 份运行中作答；已评分成绩保留）',{name,cancelled:r.cancelled,stopping:r.stopping}));
+  else if(r?.stopping>0)notifyJobModels(tr('已请求移除 {name}（正在停止 {stopping} 份运行中作答；已评分成绩保留）',{name,stopping:r.stopping}));
+  else notifyJobModels(tr('已移除 {name}（取消 {cancelled} 份未开始作答；已评分成绩保留）',{name,cancelled:r?.cancelled||0}));
+  await refresh().catch(()=>{});
+ }catch(e){notifyJobModels(tr(e.message),{error:true});}
+ finally{if(btn){btn.disabled=false;btn.removeAttribute('aria-busy');}}
+}
+let jobAddState={selectedKey:null,efforts:new Set(),fast:false};
+function selectJobAddModel(m){
+ jobAddState.selectedKey=m?pickKey(m):null;
+ jobAddState.efforts=new Set();
+ jobAddState.fast=false;
+ if(m){
+  const active=activeJobConfigKeys();
+  const unused=m.efforts.find(e=>!active.has(jobConfigKey({model:m.model,harness:m.harness,provider:m.provider,effort:e,agentDeviceId:m.agentDeviceId||''})));
+  jobAddState.efforts.add(unused||defaultEffort(m));
+ }
+ renderJobAddDialog();
+}
+function renderJobAddDialog(){
+ const list=$('#job-add-list'),opts=$('#job-add-options'),q=($('#job-add-search')?.value||'').trim().toLowerCase();
+ if(!list||!opts)return;
+ const active=activeJobConfigKeys();
+ const rows=state.models.filter(m=>(m.visible!==false||pickKey(m)===jobAddState.selectedKey)&&(!q||[m.label,m.model,m.providerLabel,m.locationName,m.harness,m.group].some(x=>String(x||'').toLowerCase().includes(q))));
+ const groups=new Map();for(const m of rows.slice(0,BROWSER_LIMIT)){const g=sourceText(m);if(!groups.has(g))groups.set(g,[]);groups.get(g).push(m);}
+ list.innerHTML=rows.length?[...groups].map(([g,ms])=>`<div class="result-group"><p class="hint">${esc(g)}</p>${ms.map(m=>{const k=pickKey(m),sel=k===jobAddState.selectedKey,inRun=m.efforts.some(e=>active.has(jobConfigKey({model:m.model,harness:m.harness,provider:m.provider,effort:e,agentDeviceId:m.agentDeviceId||''}))||(m.fast&&active.has(jobConfigKey({model:m.model,harness:m.harness,provider:m.provider,effort:e,agentDeviceId:m.agentDeviceId||'',fast:true})))||(m.ultrafast&&active.has(jobConfigKey({model:m.model,harness:m.harness,provider:m.provider,effort:e,agentDeviceId:m.agentDeviceId||'',fast:'ultrafast'}))));return `<button type="button" class="model-option job-add-item${sel?' is-selected':''}" role="option" aria-selected="${sel}" data-job-add-pick="${esc(k)}"><b>${esc(m.label)}</b><small>${esc(m.model)}${m.ultrafast?' · Fast / Ultrafast':m.fast?' · Fast':''}${inRun?' · '+esc(tr('已参评')):''}</small></button>`;}).join('')}</div>`).join('')+(rows.length>BROWSER_LIMIT?`<p class="hint">${esc(tr('还有 {count} 个，输入关键词缩小范围',{count:rows.length-BROWSER_LIMIT}))}</p>`:''):`<p class="empty">${tr(state.models.length?'没有匹配的模型':'暂无可用模型，请先在 Cindy 中连接模型来源。')}</p>`;
+ const selModel=jobAddState.selectedKey?state.models.find(m=>pickKey(m)===jobAddState.selectedKey):null;
+ if(!selModel){opts.hidden=true;opts.innerHTML='';$('#job-add-confirm').disabled=true;return;}
+ opts.hidden=false;
+ const fastMode=jobAddState.fast;
+ const fastHtml=selModel.fast||selModel.ultrafast?`<span class="sep" aria-hidden="true"></span>${selModel.fast?`<button type="button" class="toggle fast" data-job-add-fast="fast" aria-pressed="${fastMode===true}" title="${esc(tr('Fast 单独计分'))}">${ICON.bolt}<span>Fast</span></button>`:''}${selModel.ultrafast?`<button type="button" class="toggle fast" data-job-add-fast="ultrafast" aria-pressed="${fastMode==='ultrafast'}" title="${esc(tr('Ultrafast 单独计分'))}">${ICON.bolt}<span>Ultrafast</span></button>`:''}`:'';
+ opts.innerHTML=`<div class="job-add-opts-head"><strong>${esc(selModel.label)}</strong><span class="hint">${esc(sourceText(selModel))}</span></div><div class="pick-options" role="group" aria-label="${esc(tr('思考强度')+' · '+selModel.label)}">${selModel.efforts.map(e=>{const exists=active.has(jobConfigKey({model:selModel.model,harness:selModel.harness,provider:selModel.provider,effort:e,agentDeviceId:selModel.agentDeviceId||'',fast:fastMode}));return `<button type="button" class="toggle" data-job-add-effort="${esc(e)}" aria-pressed="${jobAddState.efforts.has(e)}">${ICON.check}<span>${esc(effortLabel(selModel,e))}${exists?' · '+esc(tr('已参评')):''}</span></button>`;}).join('')}${fastHtml}</div>`;
+ const selectedConfigs=[...jobAddState.efforts].filter(e=>selModel.efforts.includes(e)).map(e=>({model:selModel.model,harness:selModel.harness,provider:selModel.provider,effort:e,...(selModel.agentDeviceId?{agentDeviceId:selModel.agentDeviceId}:{}),...(fastMode?{fast:fastMode}:{})}));
+ $('#job-add-confirm').disabled=!selectedConfigs.some(c=>!active.has(jobConfigKey(c)));
+}
+function openJobAddDialog(preselectModel,hint){
+ const dlg=$('#job-add-dialog');if(!dlg)return;
+ $('#job-add-search').value='';
+ const err=$('#job-add-error');err.textContent=hint||'';err.classList.toggle('is-hint',!!hint);
+ selectJobAddModel(preselectModel||null);
+ if(!dlg.open)dlg.showModal();
+ $('#job-add-search').focus();
+}
+async function submitJobAddConfigs(configurations){
+ const res=await rpc('batch_add_models',{configurations});
+ if(res?.job){state.job=res.job;renderJob();}
+ const label=configurations.length===1?modelTitle(configurations[0]):tr('{count} 组模型配置',{count:configurations.length});
+ notifyJobModels(tr('已加入 {name}（追加 {count} 份作答）',{name:label,count:res.added}));
+ await refresh().catch(()=>{});
+}
+async function onJobAddModel(button){
+ button.disabled=true;button.setAttribute('aria-busy','true');
+ try{
+  const picker=modelPicker();
+  if(picker==='catalog'){openJobAddDialog();return;}
+  let r;
+  if(picker==='host'){
+   r=await rpc('add_picked_model');if(r?.cancelled)return;
+  }else{
+   let rect=button.getBoundingClientRect();if(rect.top<0||rect.left<0||rect.bottom>innerHeight||rect.right>innerWidth){button.scrollIntoView({block:'center'});await nextFrame();rect=button.getBoundingClientRect();}
+   const at={x:rect.x,y:rect.y,width:rect.width,height:rect.height};
+   let picked;picking=true;try{picked=await window.cindyUI.pickModel({anchor:at,allowRemote:allowRemoteRoutes()});if(!picked?.ok&&picked?.errorCode==='INVALID_REQUEST')picked=await window.cindyUI.pickModel({anchor:at});}finally{picking=false;}
+   if(!picked?.ok){if(picked?.errorCode!=='CANCELLED')throw Error(picked?.message||'未选择模型');return;}
+   if(picked.route?.agentDeviceId&&!allowRemoteRoutes())throw Error('当前 Cindy 版本不支持共享或远程模型来源，请升级 Cindy 后重试，或选择本机来源。');
+   r=await rpc('add_picked_model',{route:picked.route});
+  }
+  if(!r?.model)throw Error('未获取到有效模型配置');
+  if(!catalogRow(r.model)){await refresh().catch(()=>{});if(!catalogRow(r.model)&&r.model.custom)state.models=[...state.models,r.model];}
+  const m=catalogRow(r.model);if(!m)throw Error('这个模型的来源暂时不能用于评测，请换一个来源。');
+  const effort=r.effort&&m.efforts.includes(r.effort)?r.effort:defaultEffort(m);
+  const fast=r.fast==='ultrafast'&&m.ultrafast?'ultrafast':r.fast===true&&m.fast?true:false;
+  const cfg={model:m.model,harness:m.harness,provider:m.provider,effort,...(m.agentDeviceId?{agentDeviceId:m.agentDeviceId}:{}),...(fast?{fast}:{})};
+  if(activeJobConfigKeys().has(jobConfigKey(cfg))){openJobAddDialog(m,tr('已按该模型打开强度选择，可勾选其他强度加入当前评测。'));return;}
+  await submitJobAddConfigs([cfg]);
+ }catch(e){notifyJobModels(tr(e.message),{error:true});}
+ finally{button.disabled=false;button.removeAttribute('aria-busy');}
+}
+if($('#job-add-model'))$('#job-add-model').onclick=()=>onJobAddModel($('#job-add-model'));
+if($('#job-add-search'))$('#job-add-search').oninput=renderJobAddDialog;
+if($('#job-add-list'))$('#job-add-list').addEventListener('click',e=>{const b=e.target.closest('[data-job-add-pick]');if(!b)return;const m=state.models.find(x=>pickKey(x)===b.dataset.jobAddPick);if(m){$('#job-add-error').textContent='';selectJobAddModel(m);}});
+if($('#job-add-options'))$('#job-add-options').addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b)return;
+ if(b.dataset.jobAddEffort){const v=b.dataset.jobAddEffort;jobAddState.efforts.has(v)?jobAddState.efforts.delete(v):jobAddState.efforts.add(v);$('#job-add-error').textContent='';renderJobAddDialog();}
+ else if(b.dataset.jobAddFast){const next=b.dataset.jobAddFast==='ultrafast'?'ultrafast':true;jobAddState.fast=jobAddState.fast===next?false:next;$('#job-add-error').textContent='';renderJobAddDialog();}
+});
+bind('#job-add-confirm',async()=>{
+ $('#job-add-error').classList.remove('is-hint');
+ const m=jobAddState.selectedKey?state.models.find(x=>pickKey(x)===jobAddState.selectedKey):null;
+ const active=activeJobConfigKeys();
+ const fast=jobAddState.fast==='ultrafast'&&m?.ultrafast?'ultrafast':jobAddState.fast===true&&m?.fast?true:false;
+ const configurations=m?[...jobAddState.efforts].filter(e=>m.efforts.includes(e)).map(effort=>({model:m.model,harness:m.harness,provider:m.provider,effort,...(m.agentDeviceId?{agentDeviceId:m.agentDeviceId}:{}),...(fast?{fast}:{})})).filter(c=>!active.has(jobConfigKey(c))):[];
+ if(!configurations.length)throw Error('请先选择要追加的模型和思考强度。');
+ await submitJobAddConfigs(configurations);
+ $('#job-add-dialog').close();
+});
 function formatBytes(bytes){if(!Number.isFinite(bytes)||bytes<=0)return '0 MiB';return bytes>=1073741824?(bytes/1073741824).toFixed(2)+' GiB':(bytes/1048576).toFixed(1)+' MiB';}
 function confirmDownload(plan){
  const dialog=$('#download-confirm-dialog');if(!dialog||typeof dialog.showModal!=='function')return Promise.resolve(true);

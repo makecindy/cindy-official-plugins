@@ -136,11 +136,41 @@ test('real view: banks, model matrix, author calibration, history export, mobile
  await page.waitForFunction(()=>document.querySelector('#coordinator-visibility').textContent==='侧栏可见');
  await page.locator('#coordinator-dialog [data-close]').click();
  // Live scoreboard updates mid-run as items finish grading (while keeping items[0] running for concurrency check below).
- await page.evaluate(()=>{state.job.items[2].status='graded';state.job.items[2].scoreExact='19/20';state.job.items[2].score=0.95;state.job.items[2].durationSeconds=42;state.job.items[2].metrics=[{id:'speedup',label:'吞吐加速比',value:3.9,baseline:1,target:4,unit:'×',direction:'higher',gatePassed:true}];state.job.items[4].status='graded';state.job.items[4].scoreExact='4/5';state.job.items[4].score=0.8;state.job.items[4].durationSeconds=35;state.job.finished=2;renderJob();});
+ await page.evaluate(()=>{state.job.items[2].status='graded';state.job.items[2].scoreExact='19/20';state.job.items[2].score=0.95;state.job.items[2].durationSeconds=42;state.job.items[2].metrics=[{id:'speedup',label:'吞吐加速比',value:3.9,baseline:1,target:4,unit:'×',direction:'higher',gatePassed:true}];state.job.items[4].status='graded';state.job.items[4].scoreExact='4/5';state.job.items[4].score=0.8;state.job.items[4].durationSeconds=35;state.job.finished=2;__previewState.job=structuredClone(state.job);renderJob();});
  assert.equal(await page.locator('#job-scoreboard').isVisible(),true);
  assert.match(await page.locator('#job-scoreboard').textContent(),/1\.75/);
  assert.match(await page.locator('#job-items').textContent(),/0\.95 \/ 1/);
  assert.match(await page.locator('#job-items').textContent(),/吞吐加速比/);
+ // Mid-run add & remove models directly from the live scoreboard (both catalog dialog and unified picker).
+ assert.equal(await page.locator('#job-add-model').isVisible(),true);
+ assert.equal(await page.locator('[data-job-remove]').count(),2);
+ // 1) Catalog fallback dialog: add Grok 4.7 mid-run.
+ await page.locator('#job-add-model').click();
+ await page.locator('#job-add-dialog').waitFor({state:'visible'});
+ await page.locator('#job-add-search').fill('Grok');
+ await page.locator('[data-job-add-pick]').first().click();
+ await page.locator('#job-add-confirm').click();
+ await page.locator('#job-add-dialog').waitFor({state:'hidden'});
+ await page.waitForFunction(()=>document.querySelectorAll('.live-score-card').length===3);
+ assert.match(await page.locator('#job-models-notice-text').textContent(),/已加入 Grok 4\.7.*追加 10 份作答/);
+ assert.match(await page.locator('#job-config').textContent(),/3 组模型配置/);
+ // 2) Unified picker 1-click add: pick GPT-6 Astra high -> adds immediately; picking it again opens effort picker dialog.
+ await page.evaluate(()=>{window.cindyUI={pickModel:async()=>({ok:true,route:{agentKind:'codex',providerId:'example-openai',model:'gpt-6-astra',effort:'high',fastMode:false}})};});
+ await page.locator('#job-add-model').click();
+ await page.waitForFunction(()=>document.querySelectorAll('.live-score-card').length===4);
+ assert.match(await page.locator('#job-models-notice-text').textContent(),/已加入 GPT-6 Astra/);
+ await page.locator('#job-add-model').click();
+ await page.locator('#job-add-dialog').waitFor({state:'visible'});
+ assert.match(await page.locator('#job-add-error').textContent(),/勾选其他强度/);
+ await page.locator('#job-add-dialog [data-close]').first().click();
+ await page.evaluate(()=>{delete window.cindyUI;});
+ // 3) Remove GPT-6 Astra and Grok 4.7 mid-run -> scoreboard returns cleanly to the original 2 configurations.
+ await page.locator('[data-job-remove]').last().click();
+ await page.waitForFunction(()=>document.querySelectorAll('.live-score-card').length===3);
+ assert.match(await page.locator('#job-models-notice-text').textContent(),/已移除/);
+ await page.locator('[data-job-remove]').last().click();
+ await page.waitForFunction(()=>document.querySelectorAll('.live-score-card').length===2);
+ assert.match(await page.locator('#job-config').textContent(),/2 组模型配置/);
  await page.waitForFunction(()=>!busy&&!refreshing);await page.evaluate(()=>{state.job.items[1].status='running';state.job.items[1].waitReason='执行测试';renderJob();});assert.equal(await page.locator('#active-tests article').count(),2);assert.equal(await page.locator('#current-test').isVisible(),false);await page.evaluate(()=>{state.job.items[1].status='pending';renderJob();});
  const progressOut=path.join(ROOT,'../eval-lab-verification');await fs.mkdir(progressOut,{recursive:true});await page.screenshot({path:progressOut+'/progress-desktop.png',fullPage:true});await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.screenshot({path:progressOut+'/progress-mobile-light.png',fullPage:true});const dark=await page.addStyleTag({content:':root{color-scheme:dark;--panel-bg:#1f1f1e;--surface:#1f1f1e;--surface-card:#2c2c2a;--text-primary:#eee;--text-secondary:#aaa;--border-default:#444;--surface-hover:#383836}'});await page.screenshot({path:progressOut+'/progress-mobile-dark.png',fullPage:true});await dark.evaluate(e=>e.remove());await page.setViewportSize({width:1100,height:980});
  await page.evaluate(()=>{window.__statusError='offline';window.dispatchEvent(new Event('online'));});await page.waitForFunction(()=>document.querySelector('#sync-state').textContent.includes('自动重连'));assert.equal(await page.locator('#setup').isVisible(),false);assert.match(await page.locator('#current-question').textContent(),/大帧 JSONL 分帧/);await page.evaluate(()=>{delete window.__statusError;window.dispatchEvent(new Event('online'));});await page.waitForFunction(()=>document.querySelector('#sync-state').textContent==='进度自动更新');
