@@ -1,10 +1,10 @@
-Open Artifacts CLI 0.26.1
-https://github.com/openartifactsai/open-artifacts/tree/f8540f94fe8ace03f28d8ce2962c285ce61f7acb
+Open Artifacts CLI 0.26.3
+https://github.com/openartifactsai/open-artifacts/tree/d1bcf6a9bbd1498fe7dfeeb567f11e59b1acb954
 Apache-2.0; see vendor/OPEN-ARTIFACT-LICENSE and vendor/OPEN-ARTIFACT-NOTICE.
 The CLI archive also carries its original vendor notices and licenses.
 
-Open Artifacts Harness Kit and Protocol 0.26.1 (bundled adapter and generated skill)
-https://github.com/openartifactsai/open-artifacts/tree/f8540f94fe8ace03f28d8ce2962c285ce61f7acb
+Open Artifacts Harness Kit and Protocol 0.26.3 (bundled adapter and generated skill)
+https://github.com/openartifactsai/open-artifacts/tree/d1bcf6a9bbd1498fe7dfeeb567f11e59b1acb954
 Apache-2.0; see vendor/OPEN-ARTIFACT-LICENSE and vendor/OPEN-ARTIFACT-NOTICE.
 The plugin icon is the unmodified PNG shipped by Open Artifact 0.14.6.
 https://github.com/openartifactsai/open-artifacts/blob/132c038529e4527d1bc30561a855ffd958aa7302/plugins/claude-code/assets/icon.png
