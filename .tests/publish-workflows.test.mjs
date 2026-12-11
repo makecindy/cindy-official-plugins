@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -864,7 +864,7 @@ test('contributor guidance posts bilingual freeze notice when PR updates a froze
   assert.doesNotMatch(missingConfig.posted, /Plugin update temporarily frozen/);
 });
 
-test('eval-bank sync workflow stays least-privilege, pinned, runs tests before pushing, and recovers missing PRs', () => {
+test('eval-bank sync workflow stays least-privilege, pinned, validates auth before push, supports zero-secret handoff, and recovers missing PRs', (t) => {
   const syncWorkflow = readFileSync(new URL('sync-eval-bank.yml', workflowRoot), 'utf8');
   const checkoutRef = '3d3c42e5aac5ba805825da76410c181273ba90b1';
   assert.match(syncWorkflow, new RegExp(`actions/checkout@${checkoutRef}`));
@@ -874,23 +874,194 @@ test('eval-bank sync workflow stays least-privilege, pinned, runs tests before p
   assert.match(syncWorkflow, /eval-bank-release/);
   assert.match(syncWorkflow, /schedule:/);
   assert.match(syncWorkflow, /workflow_dispatch:/);
-  assert.match(syncWorkflow, /git diff --quiet "refs\/remotes\/origin\/\$\{branch\}" -- eval-lab\//);
+  assert.match(syncWorkflow, /pull-requests:\s*read/);
+  assert.doesNotMatch(syncWorkflow, /pull-requests:\s*write/);
+  assert.match(syncWorkflow, /git -c "http\.https:\/\/github\.com\/\.extraheader=\$\{auth_header\}" diff --quiet "refs\/remotes\/origin\/\$\{branch\}" -- eval-lab\/|git diff --quiet "refs\/remotes\/origin\/\$\{branch\}" -- eval-lab\//);
   assert.match(syncWorkflow, /node \.github\/scripts\/sync-eval-bank\.mjs/);
   assert.match(syncWorkflow, /\.github\/scripts\/package-plugin\.sh eval-lab/);
   assert.ok(
     syncWorkflow.indexOf('node .github/scripts/check-frozen-plugins.mjs') < syncWorkflow.indexOf('push --force-with-lease'),
     'sync workflow must verify repository gates before pushing',
   );
-  // Skipping duplicate commit/push must still fall through to gh pr list / gh pr create
-  // when a previous run pushed the branch but failed before creating the PR.
-  assert.match(syncWorkflow, /need_push=false/);
-  assert.match(syncWorkflow, /if \[\[ "\$\{need_push\}" == "false" && -n "\$\{existing_pr\}" \]\]; then/);
   assert.match(syncWorkflow, /BASE_SHA="\$\{base_sha\}" HEAD_SHA="\$\(git rev-parse HEAD\)" node --test \.tests\/plugin-contract\.test\.mjs/);
-  assert.ok(
-    syncWorkflow.indexOf('need_push=false') < syncWorkflow.indexOf('gh pr list -R')
-      && syncWorkflow.indexOf('gh pr list -R') < syncWorkflow.indexOf('gh pr create -R'),
-    'sync workflow must check and create missing PRs even when skipping push',
-  );
+
+  // Extract the `Commit, verify, and open PR or emit handoff` bash step and execute its
+  // real shell logic against a local bare git remote and stub gh/node shims.
+  const stepScript = syncWorkflow
+    .split('      - name: Commit, verify, and open PR or emit handoff\n')[1]
+    .split('        run: |\n')[1]
+    .replace(/^ {10}/gm, '');
+
+  const runSyncStep = ({ customToken, repoPushPerm = 'true', openPrNumber = '', branchExists = false, dirtyMatchRemote = false, failPrCreate = false } = {}) => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'cindy-sync-workflow-step-'));
+    t.after(() => rmSync(tmp, { recursive: true, force: true }));
+    const remoteDir = path.join(tmp, 'origin.git');
+    const repoDir = path.join(tmp, 'repo');
+    const binDir = path.join(tmp, 'bin');
+    const runnerTemp = path.join(tmp, 'runner-temp');
+    const summaryFile = path.join(tmp, 'step-summary.md');
+    const ghLog = path.join(tmp, 'gh.log');
+    mkdirSync(remoteDir, { recursive: true });
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(runnerTemp, { recursive: true });
+    writeFileSync(summaryFile, '', 'utf8');
+    writeFileSync(ghLog, '', 'utf8');
+
+    execFileSync('git', ['init', '--bare', '-q', remoteDir]);
+    execFileSync('git', ['clone', '-q', remoteDir, repoDir]);
+    const git = (...args) => execFileSync('git', args, { cwd: repoDir, encoding: 'utf8' }).trim();
+    git('config', 'user.name', 'Fixture');
+    git('config', 'user.email', 'fixture@example.test');
+    const writeRepoFile = (rel, content) => {
+      const target = path.join(repoDir, rel);
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, content, 'utf8');
+    };
+    writeRepoFile('eval-lab/bank/catalog.json', '[]\n');
+    writeRepoFile('eval-lab/test/core.test.cjs', '// stub\n');
+    writeRepoFile('.tests/plugin-contract.test.mjs', '// stub\n');
+    writeRepoFile('.tests/localization.test.mjs', '// stub\n');
+    writeRepoFile('.tests/provisioning.test.mjs', '// stub\n');
+    writeRepoFile('.tests/publish-workflows.test.mjs', '// stub\n');
+    writeRepoFile('.github/scripts/check-source-size.mjs', '// stub\n');
+    writeRepoFile('.github/scripts/check-frozen-plugins.mjs', '// stub\n');
+    writeRepoFile('.github/scripts/package-plugin.sh', '#!/usr/bin/env bash\nexit 0\n');
+    chmodSync(path.join(repoDir, '.github/scripts/package-plugin.sh'), 0o755);
+    git('add', '.');
+    git('-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'init');
+    git('branch', '-M', 'main');
+    git('push', '-q', '-u', 'origin', 'main');
+
+    const syncTag = 'cindy-eval-v99-20261231';
+    const branch = `chore/sync-eval-bank-${syncTag}`;
+    if (branchExists) {
+      git('checkout', '-qb', branch);
+      writeRepoFile('eval-lab/bank/catalog.json', '[{"key":"q@v1"}]\n');
+      git('add', 'eval-lab/');
+      git('-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'prior sync');
+      git('push', '-q', 'origin', branch);
+      git('checkout', '-q', 'main');
+      git('branch', '-D', branch);
+    }
+    if (dirtyMatchRemote || !branchExists) {
+      writeRepoFile('eval-lab/bank/catalog.json', dirtyMatchRemote ? '[{"key":"q@v1"}]\n' : '[{"key":"q@v2"}]\n');
+    }
+
+    const ghShim = path.join(binDir, 'gh');
+    writeFileSync(ghShim, `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const token = process.env.GH_TOKEN || '';
+fs.appendFileSync(${JSON.stringify(ghLog)}, JSON.stringify({ token, args }) + '\\n');
+if (args[0] === 'api' && args[1]?.startsWith('repos/')) {
+  if (token === 'invalid-token') { process.stderr.write('401 Unauthorized\\n'); process.exit(1); }
+  console.log(${JSON.stringify(repoPushPerm)});
+  process.exit(0);
+}
+if (args[0] === 'pr' && args[1] === 'list') {
+  if (token === 'no-pr-perm') { process.stderr.write('403 Forbidden\\n'); process.exit(1); }
+  console.log(${JSON.stringify(openPrNumber)});
+  process.exit(0);
+}
+if (args[0] === 'pr' && args[1] === 'create') {
+  if (${failPrCreate ? 'true' : 'false'}) { process.stderr.write('502 Bad Gateway\\n'); process.exit(1); }
+  console.log('https://github.com/makecindy/cindy-official-plugins/pull/999');
+  process.exit(0);
+}
+if (args[0] === 'pr' && args[1] === 'edit') {
+  process.exit(0);
+}
+process.exit(1);
+`, 'utf8');
+    chmodSync(ghShim, 0o755);
+
+    const nodeShim = path.join(binDir, 'node');
+    writeFileSync(nodeShim, `#!${process.execPath}
+const { execFileSync } = require('node:child_process');
+const args = process.argv.slice(2);
+if (args[0] === '-e') {
+  execFileSync(${JSON.stringify(process.execPath)}, args, { stdio: 'inherit' });
+  process.exit(0);
+}
+if (args.includes('.tests/plugin-contract.test.mjs')) {
+  if (!/^[0-9a-f]{40}$/i.test(process.env.BASE_SHA || '') || !/^[0-9a-f]{40}$/i.test(process.env.HEAD_SHA || '')) {
+    process.stderr.write('Missing BASE_SHA or HEAD_SHA\\n');
+    process.exit(1);
+  }
+}
+process.exit(0);
+`, 'utf8');
+    chmodSync(nodeShim, 0o755);
+
+    const res = spawnSync('bash', ['-c', stepScript], {
+      cwd: repoDir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_STEP_SUMMARY: summaryFile,
+        CUSTOM_PR_TOKEN: customToken ?? '',
+        BUILTIN_TOKEN: 'builtin-gh-token',
+        GITHUB_REPOSITORY: 'makecindy/cindy-official-plugins',
+        SYNC_TAG: syncTag,
+        PREV_TAG: 'cindy-eval-v4-20261212',
+        INDEX_URL: `https://github.com/makecindy/eval-bank/releases/download/${syncTag}/index.json`,
+        INDEX_SHA256: 'a'.repeat(64),
+        SUMMARY_JSON: JSON.stringify({
+          changed: true,
+          previousTag: 'cindy-eval-v4-20261212',
+          tag: syncTag,
+          indexUrl: `https://github.com/makecindy/eval-bank/releases/download/${syncTag}/index.json`,
+          indexSha256: 'a'.repeat(64),
+          questionCount: 1,
+          addedQuestions: ['q@v1'],
+          removedQuestions: [],
+          updatedQuestions: [],
+        }),
+      },
+    });
+    const ghCalls = readFileSync(ghLog, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const remoteHeads = execFileSync('git', ['ls-remote', '--heads', remoteDir, branch], { encoding: 'utf8' }).trim();
+    return { res, ghCalls, remoteHeads, summary: readFileSync(summaryFile, 'utf8') };
+  };
+
+  // 1) Invalid EVAL_BANK_SYNC_TOKEN fails before pushing.
+  const invalidToken = runSyncStep({ customToken: 'invalid-token' });
+  assert.equal(invalidToken.res.status, 1);
+  assert.match(invalidToken.res.stdout, /EVAL_BANK_SYNC_TOKEN cannot access/);
+  assert.equal(invalidToken.remoteHeads, '', 'invalid token must abort before pushing branch');
+
+  // 2) Read-only Contents PAT fails before pushing.
+  const readOnlyToken = runSyncStep({ customToken: 'ro-token', repoPushPerm: 'false' });
+  assert.equal(readOnlyToken.res.status, 1);
+  assert.match(readOnlyToken.res.stdout, /lacks Contents write permission/);
+  assert.equal(readOnlyToken.remoteHeads, '', 'read-only token must abort before pushing branch');
+
+  // 3) Zero-secret mode warns before pushing, pushes verified branch, never calls gh pr create, and emits executable handoff.
+  const zeroSecret = runSyncStep({ customToken: '' });
+  assert.equal(zeroSecret.res.status, 0, zeroSecret.res.stderr);
+  assert.match(zeroSecret.res.stdout, /::warning::secrets\.EVAL_BANK_SYNC_TOKEN is not configured/);
+  assert.match(zeroSecret.res.stdout, /::notice title=Eval Bank Sync Handoff/);
+  assert.ok(zeroSecret.remoteHeads.includes('refs/heads/chore/sync-eval-bank-cindy-eval-v99-20261231'));
+  assert.equal(zeroSecret.ghCalls.some((c) => c.args[0] === 'pr' && (c.args[1] === 'create' || c.args[1] === 'edit')), false);
+  assert.match(zeroSecret.summary, /https:\/\/github\.com\/makecindy\/cindy-official-plugins\/compare\/main\.\.\.chore\/sync-eval-bank-cindy-eval-v99-20261231\?expand=1/);
+  assert.match(zeroSecret.summary, /gh pr create -R makecindy\/cindy-official-plugins/);
+  assert.match(zeroSecret.summary, /EVAL_BANK_SYNC_TOKEN/);
+
+  // 4) Zero-secret mode when an open PR already exists and branch matches exits cleanly with no noisy warning.
+  const zeroSecretExistingPr = runSyncStep({ customToken: '', branchExists: true, dirtyMatchRemote: true, openPrNumber: '777' });
+  assert.equal(zeroSecretExistingPr.res.status, 0, zeroSecretExistingPr.res.stderr);
+  assert.doesNotMatch(zeroSecretExistingPr.res.stdout, /::warning::/);
+  assert.match(zeroSecretExistingPr.res.stdout, /Open PR #777/);
+
+  // 5) Token mode recovers missing PR when previous run pushed the branch but failed before gh pr create.
+  const recoverPr = runSyncStep({ customToken: 'valid-sync-token', branchExists: true, dirtyMatchRemote: true, openPrNumber: '' });
+  assert.equal(recoverPr.res.status, 0, recoverPr.res.stderr);
+  assert.match(recoverPr.res.stdout, /skipping commit and push/);
+  const createCall = recoverPr.ghCalls.find((c) => c.args[0] === 'pr' && c.args[1] === 'create');
+  assert.ok(createCall, 'token mode must create missing PR even when commit/push was skipped');
+  assert.equal(createCall.token, 'valid-sync-token');
 });
 
 test('sync-eval-bank.mjs updates default bank, preview fixture across upgrades, preserves old pins, is idempotent, and fails closed on repin', async (t) => {
