@@ -463,7 +463,7 @@
     return true;
   }
 
-  var ENV_ERRORS = ['invalid', 'missing-equals', 'invalid-name', 'reserved-name', 'invalid-value', 'too-many', 'write-failed'];
+  var ENV_ERRORS = ['invalid', 'missing-equals', 'invalid-name', 'reserved-name', 'invalid-value', 'too-many', 'too-large', 'write-failed'];
   var MAX_ENV_TEXT = 64 * 1024;
 
   /**

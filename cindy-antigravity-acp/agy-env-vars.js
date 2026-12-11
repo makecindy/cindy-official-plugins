@@ -74,9 +74,16 @@ function entryProblem(name, value) {
   return null;
 }
 
-/** Renders stored variables back into the text the settings page shows. */
+/**
+ * Renders stored variables back into the text the settings page shows. A value that parsing would
+ * change (surrounding whitespace or quotes) is wrapped in double quotes so saving again keeps it.
+ */
 function formatEnvText(env) {
-  return Object.entries(env || {}).map(([name, value]) => name + '=' + value).join('\n');
+  return Object.entries(env || {}).map(([name, value]) => name + '=' + formatValue(value)).join('\n');
+}
+
+function formatValue(value) {
+  return value.trim() === value && stripQuotes(value) === value ? value : '"' + value + '"';
 }
 
 function envFilePath(configFile) {
@@ -121,7 +128,8 @@ function readUserEnv(configFile) {
 
 /**
  * Validates and atomically saves the settings-page text, or removes the file when it holds no
- * variables. Returns `{ ok: true, env }` or the parse error / `{ ok: false, error: 'write-failed' }`.
+ * variables. Returns `{ ok: true, env }`, the parse error, `{ ok: false, error: 'too-large' }` when the
+ * file would exceed what readEnvConfig() accepts, or `{ ok: false, error: 'write-failed' }`.
  */
 function writeEnvText(configFile, text) {
   const parsed = parseEnvText(text);
@@ -136,10 +144,12 @@ function writeEnvText(configFile, text) {
     }
     return { ok: true, env: {} };
   }
+  const payload = JSON.stringify({ env: parsed.env }, null, 2) + '\n';
+  if (Buffer.byteLength(payload, 'utf8') > MAX_ENV_FILE_BYTES) return { ok: false, error: 'too-large' };
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(tmp, JSON.stringify({ env: parsed.env }, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+    fs.writeFileSync(tmp, payload, { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmp, file);
     return { ok: true, env: parsed.env };
   } catch {

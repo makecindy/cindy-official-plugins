@@ -139,6 +139,25 @@ describe('saving and reading the variables', () => {
     assert.deepEqual(envVars.writeEnvText(path.join(blocker, 'config.json'), 'A=1'), { ok: false, error: 'write-failed' });
     assert.deepEqual(fs.readdirSync(home), ['cindy-antigravity-acp']);
   });
+
+  test('values with surrounding whitespace or quotes survive being shown and saved again', (t) => {
+    const configFile = configFileIn(tempConfigHome(t));
+    const env = { A: ' x ', B: '"quoted"', C: "'single'", D: '"', E: 'plain "inner" quotes', F: '' };
+    const first = envVars.writeEnvText(configFile, envVars.formatEnvText(env));
+    assert.deepEqual(first, { ok: true, env });
+    const shown = envVars.formatEnvText(envVars.readUserEnv(configFile));
+    assert.deepEqual(envVars.writeEnvText(configFile, shown + '\nG=added'), { ok: true, env: { ...env, G: 'added' } });
+    assert.equal(envVars.formatEnvText({ HTTPS_PROXY: 'http://127.0.0.1:7890' }), 'HTTPS_PROXY=http://127.0.0.1:7890');
+  });
+
+  test('content whose saved file would be too large to read back is rejected and keeps the previous variables', (t) => {
+    const configFile = configFileIn(tempConfigHome(t));
+    envVars.writeEnvText(configFile, 'A=1');
+    const text = Array.from({ length: 8 }, (_, i) => `V${i}=${'环'.repeat(3000)}`).join('\n');
+    assert.ok(text.length < 64 * 1024, 'passes the character limits on its own');
+    assert.deepEqual(envVars.writeEnvText(configFile, text), { ok: false, error: 'too-large' });
+    assert.deepEqual(envVars.readUserEnv(configFile), { A: '1' });
+  });
 });
 
 describe('childEnv merges the variables into every agy environment', () => {
