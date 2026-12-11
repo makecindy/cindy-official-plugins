@@ -597,3 +597,251 @@ test('Routine events emit reliably on single-wave permission, confirmation, appr
  await onHostMessage({type:'routine-subscriptions',subscriptions:[]});
  assert.ok(timers.every(t=>t.cleared));
 });
+
+test('Download confirmation binds caller-confirmed index hashes across inspect_question, create_question_draft and start_evaluation',async()=>{
+ const mainCode=await fs.readFile(path.join(__dirname,'../main.js'),'utf8');
+ const URL_DEFAULT='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/index.json';
+ const URL_OFFICIAL='https://github.com/makecindy/eval-bank/releases/download/eval-bank-extra/index.json';
+ const HASH_A='1'.repeat(64);
+ const HASH_B='2'.repeat(64);
+ const HASH_C='3'.repeat(64);
+ const HASH_O1='4'.repeat(64);
+ const HASH_O2='5'.repeat(64);
+
+ let cfg={root:'/selected'};
+ let onHostMessage;
+ const toolResults=[],tasks=new Map(),inspectLog=[];
+ let seq=0,downloadsStarted=0;
+ const installed=new Set();
+ const liveHashes={[URL_DEFAULT]:HASH_A,[URL_OFFICIAL]:HASH_O1};
+ let flipDefaultAfterPreview=null;
+
+ const cindy={
+  request:async()=>({context:{locale:'zh-CN'}}),
+  downloads:{start:async()=>{downloadsStarted++;return {ok:true,token:'tok-'+downloadsStarted};}},
+  library:async x=>{
+   if(x.op==='write'){if(x.path==='settings.json')cfg=JSON.parse(x.content);return {ok:true};}
+   return {ok:true,content:JSON.stringify(cfg)};
+  },
+  node:{
+   request:async x=>{
+    const m=x.method,p=x.params||{};
+    if(m==='preflight')return {ok:true,result:{ok:true}};
+    if(m==='bank'){
+     const qs=[];
+     if(installed.has('audio@v2'))qs.push({key:'online:bank1:audio@v2',questionId:'audio',title:'Audio',revision:'v2',releaseHash:'r1',distributionHash:'d1'});
+     if(installed.has('extra@v1'))qs.push({key:'online:bank2:extra@v1',questionId:'extra',title:'Extra',revision:'v1',releaseHash:'r2',distributionHash:'d2'});
+     return {ok:true,result:{questions:qs}};
+    }
+    if(m==='online_cached')return {ok:true,result:{questions:[]}};
+    if(m==='online_inspect'){
+     const url=p.url;
+     let currentHash=liveHashes[url];
+     inspectLog.push({url,expectedSha256:p.expectedSha256??null,observedHash:currentHash});
+     if(p.expectedSha256&&p.expectedSha256!==currentHash){
+      return {ok:false,message:'题库索引哈希校验失败，可能已被修改，已拒绝使用。'};
+     }
+     // Optional hook to simulate a TOCTOU mutation right after preview_download inspects.
+     if(!p.expectedSha256&&url===URL_DEFAULT&&flipDefaultAfterPreview){
+      liveHashes[URL_DEFAULT]=flipDefaultAfterPreview;
+      flipDefaultAfterPreview=null;
+     }
+     if(url===URL_DEFAULT){
+      return {ok:true,result:{indexId:currentHash,pinned:false,questions:[{key:'audio@v2',title:'Audio',revision:'v2',questionId:'audio',releaseHash:'r1',distributionHash:'d1',installedKey:'online:bank1:audio@v2',bytes:4096,expandedBytes:16384}]}};
+     }
+     return {ok:true,result:{indexId:currentHash,pinned:false,questions:[{key:'extra@v1',title:'Extra',revision:'v1',questionId:'extra',releaseHash:'r2',distributionHash:'d2',installedKey:'online:bank2:extra@v1',bytes:2048,expandedBytes:8192}]}};
+    }
+    if(m==='online_begin')return {ok:true,result:{operationId:'op-'+(++seq)}};
+    if(m==='online_plan')return {ok:true,result:{artifacts:[{url:'https://github.com/makecindy/eval-bank/releases/download/t/a.zip',sha256:'b'.repeat(64),bytes:4096}]}};
+    if(m==='online_step'){
+     const q=p.question;
+     if(!x.downloadTokens){
+      if(installed.has(q))return {ok:true,result:{done:true,result:{bank:q==='extra@v1'?'/bank/bank2':'/bank/bank1',key:q}}};
+      return {ok:true,result:{done:false,phase:'copy'}};
+     }
+     installed.add(q);
+     return {ok:true,result:{done:true,result:{bank:q==='extra@v1'?'/bank/bank2':'/bank/bank1',key:q}}};
+    }
+    if(m==='online_cancel')return {ok:true,result:{ok:true}};
+    if(m==='inspect_question')return {ok:true,result:{kind:'question',key:p.question,spec:{id:'audio',revision:'v2'}}};
+    if(m==='draft')return {ok:true,result:{directory:'/drafts/'+p.id+'/'+p.revision,status:'draft',forkedFrom:p.forkFromQuestion}};
+    if(m==='prepare')return {ok:true,result:{runId:p.runId,workspace:'/iso/1/eval-runs/'+p.runId,prompt:'Solve',authorizationScope:'Solve'}};
+    if(m==='coordinator_plan')return {ok:true,result:{workspace:p.workspace,path:p.workspace+'/plan.json',prompt:'Coord'}};
+    if(m==='coordinator_state')return {ok:true,result:{path:'/iso/1/state.json'}};
+    return {ok:true,result:{ok:true}};
+   },
+  },
+  tasks:{
+   capabilities:async()=>({operations:['create','send','getRun','open'],hiddenTasks:true,teamWorkerPermissions:true,fullAccessWriteRequest:true}),
+   create:async x=>{const t={taskId:'task-'+(++seq),revision:1,title:x.title,hidden:!!x.hidden,resolvedConfig:x.route,workingDir:'/iso/'+seq,permissionMode:'auto'};tasks.set(t.taskId,t);return t;},
+   get:async x=>tasks.get(x.taskId),
+   startTeam:async()=>({ok:true,teamId:'team-1'}),
+   setTeamPlan:async()=>({ok:true}),
+   getTeam:async()=>({ok:true,leadWorking:false,waitingForUser:false,capacity:{hardLimit:4,remainingSlots:4},workers:[]}),
+   send:async x=>({runId:'run-'+(++seq),taskId:x.taskId,status:'completed'}),
+   getRun:async x=>({runId:x.runId,status:'completed'}),
+   listRuns:async()=>({items:[{status:'completed'}]}),
+   readMessages:async()=>({items:[]}),
+  },
+  onHostMessage:fn=>{onHostMessage=fn;},
+  send:async msg=>{if(msg.type==='tool-result')toolResults.push(msg);},
+ };
+
+ const fetchMock=async url=>{
+  if(url==='agent-models')return {ok:true,status:200,json:async()=>({ok:true,models:[{id:'gpt-6.2-astra',name:'GPT-6.2 Astra',agent:'codex',providerId:'openai',providerName:'OpenAI',efforts:['high'],defaultEffort:'high'}]})};
+  if(url==='bank/catalog.json')return {ok:true,json:async()=>[{key:'audio@v2',title:'Audio',revision:'v2'}]};
+  if(url==='bank/official.json')return {ok:true,json:async()=>[{id:'extra',name:'Extra Official',indexUrl:URL_OFFICIAL,questions:[{key:'extra@v1',title:'Extra',revision:'v1'}]}]};
+  return {ok:false,status:404,json:async()=>({})};
+ };
+
+ vm.runInNewContext(mainCode,{
+  cindy,crypto,fetch:fetchMock,
+  BroadcastChannel:class{postMessage(){}},
+  setInterval:()=>({cleared:false}),
+  clearInterval:()=>{},
+  Map,Set,Error,JSON,Date,Promise,Object,Array,Number,String,Boolean,Math,
+ });
+ await new Promise(r=>setImmediate(r));
+
+ const callTool=async(tool,args={})=>{
+  const callId='c-'+crypto.randomUUID();
+  await onHostMessage({type:'tool-call',tool,args,callId});
+  return toolResults.find(r=>r.callId===callId);
+ };
+ const oneCfg=[{model:'gpt-6.2-astra',harness:'codex',effort:'high',provider:'openai'}];
+
+ // A. inspect_question: bare downloadConfirmed:true without expectedIndexId returns download_required; stale hash A after mutation to B returns new preview B; TOCTOU B->C rejects with INDEX_PIN_MISMATCH!
+ const i1=await callTool('inspect_question',{key:'audio@v2'});
+ assert.equal(i1.ok,true);
+ assert.equal(i1.result.status,'download_required');
+ assert.equal(i1.result.reason,'confirmation_required');
+ assert.equal(i1.result.indexId,HASH_A);
+ assert.equal(downloadsStarted,0);
+
+ const iNoHash=await callTool('inspect_question',{key:'audio@v2',downloadConfirmed:true});
+ assert.equal(iNoHash.ok,true);
+ assert.equal(iNoHash.result.status,'download_required');
+ assert.equal(iNoHash.result.reason,'missing_index_confirmation');
+ assert.equal(downloadsStarted,0);
+
+ liveHashes[URL_DEFAULT]=HASH_B;
+ const iStale=await callTool('inspect_question',{key:'audio@v2',downloadConfirmed:true,expectedIndexId:HASH_A});
+ assert.equal(iStale.ok,true);
+ assert.equal(iStale.result.status,'download_required');
+ assert.equal(iStale.result.reason,'index_changed');
+ assert.equal(iStale.result.indexId,HASH_B);
+ assert.equal(downloadsStarted,0);
+
+ // TOCTOU: preview sees HASH_B, then remote mutates to HASH_C before resolveQuestions inspects.
+ flipDefaultAfterPreview=HASH_C;
+ inspectLog.length=0;
+ const iToctou=await callTool('inspect_question',{key:'audio@v2',downloadConfirmed:true,expectedIndexId:HASH_B});
+ assert.equal(iToctou.ok,false);
+ assert.match(iToctou.message,/索引哈希校验失败/);
+ assert.equal(inspectLog.at(-1).expectedSha256,HASH_B);
+ assert.equal(downloadsStarted,0);
+
+ // B. create_question_draft(forkFromQuestion) enforces the same confirmation binding!
+ liveHashes[URL_DEFAULT]=HASH_B;
+ const dStale=await callTool('create_question_draft',{id:'audio',revision:'v3',forkFromQuestion:'audio@v2',downloadConfirmed:true,expectedIndexId:HASH_A});
+ assert.equal(dStale.ok,true);
+ assert.equal(dStale.result.status,'download_required');
+ assert.equal(dStale.result.reason,'index_changed');
+ assert.equal(dStale.result.indexId,HASH_B);
+ assert.equal(downloadsStarted,0);
+
+ const dNoHash=await callTool('create_question_draft',{id:'audio',revision:'v3',forkFromQuestion:'audio@v2',downloadConfirmed:true});
+ assert.equal(dNoHash.ok,true);
+ assert.equal(dNoHash.result.status,'download_required');
+ assert.equal(dNoHash.result.reason,'missing_index_confirmation');
+ assert.equal(downloadsStarted,0);
+
+ // C. start_evaluation (single-source): bare downloadConfirmed:true rejected with preview; stale expectedIndexId rejected with updated preview; TOCTOU rejected with INDEX_PIN_MISMATCH!
+ const sNoHash=await callTool('start_evaluation',{bankId:'default',configurations:oneCfg,downloadConfirmed:true});
+ assert.equal(sNoHash.ok,true);
+ assert.equal(sNoHash.result.status,'download_required');
+ assert.equal(sNoHash.result.reason,'missing_index_confirmation');
+ assert.equal(downloadsStarted,0);
+ assert.equal(tasks.size,0);
+
+ const sStale=await callTool('start_evaluation',{bankId:'default',configurations:oneCfg,downloadConfirmed:true,expectedIndexId:HASH_A});
+ assert.equal(sStale.ok,true);
+ assert.equal(sStale.result.status,'download_required');
+ assert.equal(sStale.result.reason,'index_changed');
+ assert.equal(sStale.result.indexId,HASH_B);
+ assert.equal(downloadsStarted,0);
+ assert.equal(tasks.size,0);
+
+ flipDefaultAfterPreview=HASH_C;
+ inspectLog.length=0;
+ const sToctou=await callTool('start_evaluation',{bankId:'default',configurations:oneCfg,downloadConfirmed:true,expectedIndexId:HASH_B});
+ assert.equal(sToctou.ok,false);
+ assert.match(sToctou.message,/索引哈希校验失败/);
+ assert.equal(inspectLog.at(-1).expectedSha256,HASH_B);
+ assert.equal(downloadsStarted,0);
+ assert.equal(tasks.size,0);
+
+ // D. start_evaluation (multi-source): requires expectedIndexIds covering every source; stale second source returns preview; matching map downloads and starts!
+ liveHashes[URL_DEFAULT]=HASH_B;
+ liveHashes[URL_OFFICIAL]=HASH_O1;
+ const mPrev=await callTool('start_evaluation',{questions:['audio@v2','extra@v1'],configurations:oneCfg});
+ assert.equal(mPrev.ok,true);
+ assert.equal(mPrev.result.status,'download_required');
+ assert.equal(mPrev.result.indexId,undefined);
+ assert.deepEqual(plain(mPrev.result.indexIds),{[URL_DEFAULT]:HASH_B,[URL_OFFICIAL]:HASH_O1});
+
+ const mSingleOnly=await callTool('start_evaluation',{questions:['audio@v2','extra@v1'],configurations:oneCfg,downloadConfirmed:true,expectedIndexId:HASH_B});
+ assert.equal(mSingleOnly.ok,true);
+ assert.equal(mSingleOnly.result.status,'download_required');
+ assert.equal(mSingleOnly.result.reason,'missing_index_confirmation');
+ assert.equal(downloadsStarted,0);
+
+ const mPartialMap=await callTool('start_evaluation',{questions:['audio@v2','extra@v1'],configurations:oneCfg,downloadConfirmed:true,expectedIndexIds:{[URL_DEFAULT]:HASH_B}});
+ assert.equal(mPartialMap.ok,true);
+ assert.equal(mPartialMap.result.status,'download_required');
+ assert.equal(mPartialMap.result.reason,'missing_index_confirmation');
+ assert.equal(downloadsStarted,0);
+
+ liveHashes[URL_OFFICIAL]=HASH_O2;
+ const mStaleSecond=await callTool('start_evaluation',{questions:['audio@v2','extra@v1'],configurations:oneCfg,downloadConfirmed:true,expectedIndexIds:{[URL_DEFAULT]:HASH_B,[URL_OFFICIAL]:HASH_O1}});
+ assert.equal(mStaleSecond.ok,true);
+ assert.equal(mStaleSecond.result.status,'download_required');
+ assert.equal(mStaleSecond.result.reason,'index_changed');
+ assert.equal(mStaleSecond.result.indexIds[URL_OFFICIAL],HASH_O2);
+ assert.equal(downloadsStarted,0);
+
+ inspectLog.length=0;
+ const mOk=await callTool('start_evaluation',{questions:['audio@v2','extra@v1'],configurations:oneCfg,downloadConfirmed:true,expectedIndexIds:{[URL_DEFAULT]:HASH_B,[URL_OFFICIAL]:HASH_O2}});
+ assert.equal(mOk.ok,true);
+ assert.equal(mOk.result.status,'started');
+ assert.equal(downloadsStarted,2);
+ assert.ok(inspectLog.some(e=>e.url===URL_DEFAULT&&e.expectedSha256===HASH_B));
+ assert.ok(inspectLog.some(e=>e.url===URL_OFFICIAL&&e.expectedSha256===HASH_O2));
+
+ // E. Matching single-source confirmation also works on create_question_draft when uninstalled, and cached-to-missing TOCTOU fails closed without downloading!
+ cfg.batch=null;
+ installed.delete('audio@v2');
+ downloadsStarted=0;
+ const dOk=await callTool('create_question_draft',{id:'audio',revision:'v3',forkFromQuestion:'audio@v2',downloadConfirmed:true,expectedIndexId:HASH_B});
+ assert.equal(dOk.ok,true);
+ assert.equal(dOk.result.forkedFrom,'online:bank1:audio@v2');
+ assert.equal(downloadsStarted,1);
+
+ // If preview sees cached (needsDownload:false), allowDownload must stay false: vanishing cache right before install fails closed without downloading!
+ downloadsStarted=0;
+ const origReq=cindy.node.request;
+ let stepCount=0;
+ cindy.node.request=async x=>{
+  if(x.method==='online_step'&&!x.downloadTokens){
+   stepCount++;
+   if(stepCount===1)return {ok:true,result:{done:true,result:{bank:'/bank/bank1',key:'audio@v2'}}};
+   return {ok:true,result:{done:false,phase:'copy'}};
+  }
+  return origReq(x);
+ };
+ const vanishRes=await callTool('start_evaluation',{bankId:'default',configurations:oneCfg});
+ assert.equal(vanishRes.ok,false);
+ assert.match(vanishRes.message,/需要下载或修复/);
+ assert.equal(downloadsStarted,0);
+ assert.equal(tasks.size,1); // no new task created beyond mOk
+});

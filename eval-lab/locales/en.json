@@ -22,7 +22,7 @@
       "description": "Advance and inspect the active or latest evaluation batch, returning phase, completion counts, live per-configuration scoreboard, item states, coordinator and Worker status, and nextActionHint."
     },
     "start_evaluation": {
-      "description": "Launch a trusted evaluation batch using a background coordinator and isolated Orca Workers with automatic independent Python grading. Supports whole banks, subsets and missingOnly supplements. When official downloads are needed and downloadConfirmed is not true, returns a size and SHA-256 preview without starting."
+      "description": "Launch a trusted evaluation batch using a background coordinator and isolated Orca Workers with automatic independent Python grading. Supports whole banks, subsets and missingOnly supplements. When official downloads are needed without a matching confirmed index SHA-256 (downloadConfirmed: true with expectedIndexId/expectedIndexIds), returns a size and SHA-256 preview without starting."
     },
     "update_evaluation_models": {
       "description": "Dynamically add or remove model configurations while an evaluation batch is running without interrupting other models or graded scores. Added models run in a new wave sharing the concurrency cap; removed models cancel pending items and stop active Workers."

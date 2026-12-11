@@ -22,7 +22,7 @@
       "description": "実行中または最新の評価バッチを同期・確認し、フェーズ、完了数、設定別ライブスコアボード、各問題の進捗、メインタスクと Worker の状態および次の推奨手順を返します。"
     },
     "start_evaluation": {
-      "description": "信頼済みバックグラウンドメインタスクと隔離 Orca Worker による正式一括評価を開始します（独立 Python 採点）。問題集全体・部分選択・missingOnly 補完に対応。公式問題のダウンロードが必要な場合、downloadConfirmed: true 未指定時はサイズと SHA-256 プレビューのみ返します。"
+      "description": "信頼済みバックグラウンドメインタスクと隔離 Orca Worker による正式一括評価を開始します（独立 Python 採点）。問題集全体・部分選択・missingOnly 補完に対応。公式問題のダウンロードが必要な場合、downloadConfirmed: true と一致する expectedIndexId/expectedIndexIds がない限りサイズと SHA-256 プレビューのみ返します。"
     },
     "update_evaluation_models": {
       "description": "評価実行中にモデル設定を動的に追加（add）または削除（remove）します。完了済み成績や他モデルを中断せず、追加分は新ウェーブで同時実行上限を共有、削除分は未開始を取消し稼働中 Worker を停止します。"

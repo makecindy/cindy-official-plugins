@@ -13,7 +13,7 @@
       "description": "列出默认实战题库、附加官方题库、已导入题库、个人冻结题目、当前出题状态及待冻结校准草稿，不启动模型。传入 configurations 时额外计算精确缺测覆盖率与 missingQuestions，便于规划补测。"
     },
     "inspect_question": {
-      "description": "只读查看任意题目的公开题面（TASK.md）、question.json 评分规则（考核点、数值指标基线/目标/门禁）、文件列表，或查看草稿的校准历史。正在评测该题时禁止 includeAuthor: true。官方题未下载时先返回下载预览，用户确认后传 downloadConfirmed: true 再下载。"
+      "description": "只读查看任意题目的公开题面（TASK.md）、question.json 评分规则（考核点、数值指标基线/目标/门禁）、文件列表，或查看草稿的校准历史。正在评测该题时禁止 includeAuthor: true。官方题未下载时先返回下载预览，用户确认后须同时传 downloadConfirmed: true 与 expectedIndexId 再下载。"
     },
     "get_standings": {
       "description": "按题库、单题或批次汇总结构化排行榜，返回总分排名、KPI、单题 USD 费用与耗时、帕累托最优前沿推荐（最低价/均衡性价比/最高分）以及逐题得分与实测指标明细。"
@@ -22,7 +22,7 @@
       "description": "推进并查询当前或最近一次评测批次的实时状态，返回阶段、完成度、各配置实时得分看板、单题进度、主控任务及 Worker 状态与下一步建议（nextActionHint）。"
     },
     "start_evaluation": {
-      "description": "通过可信后台主任务与隔离 Orca Worker 发起正式批量评测（自动独立评分，不接受自报分数）。支持整库、题目子集与 missingOnly 仅补测缺失。若需下载官方题包且未传 downloadConfirmed: true，先返回下载体积与 SHA-256 预览而不开始；经用户确认后传 downloadConfirmed: true 启动。"
+      "description": "通过可信后台主任务与隔离 Orca Worker 发起正式批量评测（自动独立评分，不接受自报分数）。支持整库、题目子集与 missingOnly 仅补测缺失。若需下载官方题包且未提供匹配的确认哈希，先返回下载体积与 SHA-256 预览而不开始；经用户确认后须同时传 downloadConfirmed: true 与 expectedIndexId/expectedIndexIds 启动。"
     },
     "update_evaluation_models": {
       "description": "在评测运行期间动态追加（add）或移除（remove）模型配置，不中断其余模型与已完成成绩。追加配置会以独立协调波次并入并共享并发上限；移除配置会取消未开始作答并停止其运行中 Worker。"

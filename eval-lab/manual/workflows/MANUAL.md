@@ -12,7 +12,7 @@
    调用 `list_questions`（可传 `bankId` 与步骤 1 选定的 `configurations`），查看所有题库（`default` 默认实战题库、`official:*`、`imported:*`、`custom:*`）以及精确的 `coverage.missingQuestions`。
 3. **启动评测（安全两段式下载确认）**：
    调用 `start_evaluation`（传 `configurations`；可选 `bankId` 或 `questions`、`missingOnly: true`、`permissionMode: "auto" | "bypassPermissions"`、`concurrency`）：
-   - 首次调用不传 `downloadConfirmed`（默认 `false`）。若返回 `status: "download_required"`，向用户清晰说明 `items`、`totalDownloadBytes`、`totalExpandedBytes`、索引 `pinned` / `indexId` 校验状态及「评分与校准会以本机用户权限执行题包 Python 代码」，待用户确认后再传 `downloadConfirmed: true` 与 `expectedIndexId` / `expectedIndexIds` 启动。
+   - 首次调用不传 `downloadConfirmed`（默认 `false`）。若返回 `status: "download_required"`，向用户清晰说明 `items`、`totalDownloadBytes`、`totalExpandedBytes`、索引 `pinned` / `indexId` 校验状态及「评分与校准会以本机用户权限执行题包 Python 代码」，待用户确认后**必须同时**传 `downloadConfirmed: true` 与预览返回的 `expectedIndexId`（单源）或 `expectedIndexIds`（多源）启动；缺少哈希或索引发生变化时插件会中止下载并返回最新预览要求重新确认。
    - 若 `missingOnly: true` 返回 `status: "already_complete"`，直接向用户回报所有配置均已测齐，无需重复花钱。
    - 若返回 `status: "started"`，插件已创建默认后台隐藏的评测主任务与隔离 Orca Worker，自动按调度清单并行作答并由独立 Python 评分器计分（**严禁**要求或接受作答模型自报分数）。
 4. **追踪进度与动态调配**：
@@ -66,7 +66,7 @@
 1. **审题与诊断**：
    先调用 `inspect_question({ key, includeAuthor: true })` 查看原题的 `TASK.md`、`question.json`（基线/目标/门禁/权重）、`author/editable.json` 与 `author/grade.py`。
    - **反作弊红线**：若该题当前正在某评测批次中作答，`includeAuthor: true` 与 `forkFromQuestion` 会被插件直接拒绝；不要在读过作者评分器后于同一会话代模型作答。
-   - 若官方题尚未下载，工具会先返回下载预览，经用户确认后传 `downloadConfirmed: true` 继续。
+   - 若官方题尚未下载，工具会先返回下载预览，经用户确认后须同时传 `downloadConfirmed: true` 与 `expectedIndexId` 继续（哈希变化时会返回最新预览）。
 2. **派生新版本草稿**：
    调用 `create_question_draft({ id, revision, forkFromQuestion: key, changeNote, name? })`。
    插件会自动复制原题的 `candidate/`、`author/`、`question.json`（更新为新 `id` / `revision` / `changeNote`），以及存在的 `reference/` 和 `controls/incomplete/`（若官方运行包未随附 `reference/` 或 `controls/incomplete/`，会基于 `candidate/` 自动初始化并在 `initializedFromCandidate` 中明确提示）。

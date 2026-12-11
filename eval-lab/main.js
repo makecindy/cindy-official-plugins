@@ -941,6 +941,54 @@ function isQuestionActiveInBatch(j,key){
  const targetBase=questionBaseId(key);
  return j.items.some(item=>!doneItem(item)&&!item.cancelRequested&&(item.question===key||questionBaseId(item.question)===targetBase));
 }
+const isIndexSha256=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+function verifyDownloadConfirmation(preview,opts={}){
+ if(!preview?.needsDownload){
+  const hasCallerMap=opts.expectedIndexIds&&typeof opts.expectedIndexIds==='object'&&!Array.isArray(opts.expectedIndexIds)&&Object.keys(opts.expectedIndexIds).length>0;
+  const hasCallerSingle=typeof opts.expectedIndexId==='string'&&opts.expectedIndexId.trim().length>0;
+  return {
+   ok:true,
+   allowDownload:false,
+   expectedIndexId:hasCallerSingle?opts.expectedIndexId.trim():(hasCallerMap?undefined:preview?.indexId),
+   expectedIndexIds:hasCallerMap?opts.expectedIndexIds:(hasCallerSingle?undefined:preview?.indexIds),
+  };
+ }
+ if(opts.downloadConfirmed!==true)return {ok:false,reason:'confirmation_required'};
+ const sources=Array.isArray(preview.sources)?preview.sources:[];
+ if(!sources.length)return {ok:false,reason:'confirmation_required'};
+ const rawMap=opts.expectedIndexIds&&typeof opts.expectedIndexIds==='object'&&!Array.isArray(opts.expectedIndexIds)?opts.expectedIndexIds:null;
+ const rawSingle=typeof opts.expectedIndexId==='string'?opts.expectedIndexId.trim():'';
+ const verifiedIds={};
+ for(const src of sources){
+  const fromMap=rawMap&&Object.hasOwn(rawMap,src.url)&&typeof rawMap[src.url]==='string'?rawMap[src.url].trim():'';
+  const fromSingle=sources.length===1?rawSingle:'';
+  if(fromMap&&fromSingle&&fromMap!==fromSingle)return {ok:false,reason:'index_changed'};
+  const confirmed=fromMap||fromSingle;
+  if(!isIndexSha256(confirmed))return {ok:false,reason:'missing_index_confirmation'};
+  if(confirmed!==src.indexId)return {ok:false,reason:'index_changed'};
+  verifiedIds[src.url]=confirmed;
+ }
+ return {
+  ok:true,
+  allowDownload:true,
+  expectedIndexId:sources.length===1?verifiedIds[sources[0].url]:undefined,
+  expectedIndexIds:verifiedIds,
+ };
+}
+function downloadConfirmationMessage(reason,preview,kind){
+ const multi=(preview?.sources?.length||0)>1;
+ const pinHint=multi?'downloadConfirmed: true 与预览返回的 expectedIndexIds':'downloadConfirmed: true 与预览返回的 expectedIndexId';
+ if(reason==='index_changed'){
+  return `题库索引哈希已发生变化（与用户先前确认的哈希不一致），已中止下载并返回最新预览。请向用户重新确认下载体积、展开空间与最新索引 SHA-256 后，传入 ${pinHint} 重新调用。`;
+ }
+ if(reason==='missing_index_confirmation'){
+  return `缺少可校验的索引哈希确认。请先展示最新下载预览并由用户确认，再同时传入 ${pinHint} 重新调用。`;
+ }
+ if(kind==='batch'){
+  return `需下载或修复在线题包。请先向用户告知下载体积、展开空间、索引 SHA-256 校验状态与本地 Python 评分执行风险，确认后传入 ${pinHint} 重新调用。`;
+ }
+ return `该官方题目尚未下载到本地或需要修复。请向用户确认下载体积、展开空间与索引 SHA-256 校验信息后，传入 ${pinHint} 重新调用。`;
+}
 async function resolveInstalledQuestionOrPreview(key,opts={},callId){
  const rawKey=typeof key==='string'?key.trim():'';
  if(!rawKey)throw Error('请提供有效的题目 key（来自 list_questions）。');
@@ -955,12 +1003,11 @@ async function resolveInstalledQuestionOrPreview(key,opts={},callId){
  const catalogMatch=[...cat.defaults,...cat.official.flatMap(b=>b.questions)].find(q=>q.key===rawKey&&q.installedKey);
  if(catalogMatch&&bank.questions.some(q=>q.key===catalogMatch.installedKey))return {installedKey:catalogMatch.installedKey};
  const preview=await action('preview_download',{questions:[rawKey]},callId);
- if(preview.needsDownload&&opts.downloadConfirmed!==true){
-  return {downloadRequired:{status:'download_required',...preview,message:'该官方题目尚未下载到本地或需要修复。请向用户确认下载体积、展开空间与索引 SHA-256 校验信息后，传入 downloadConfirmed: true 重新调用。'}};
+ const conf=verifyDownloadConfirmation(preview,opts);
+ if(!conf.ok){
+  return {downloadRequired:{status:'download_required',reason:conf.reason,...preview,message:downloadConfirmationMessage(conf.reason,preview,'single')}};
  }
- const expectedId=typeof opts.expectedIndexId==='string'&&opts.expectedIndexId?opts.expectedIndexId:preview.indexId;
- const expectedIds=opts.expectedIndexIds&&typeof opts.expectedIndexIds==='object'&&!Array.isArray(opts.expectedIndexIds)?opts.expectedIndexIds:preview.indexIds;
- const resolved=await resolveQuestions([rawKey],false,expectedId,opts.downloadConfirmed===true||!preview.needsDownload,expectedIds);
+ const resolved=await resolveQuestions([rawKey],false,conf.expectedIndexId,conf.allowDownload,conf.expectedIndexIds);
  return {installedKey:resolved[0]};
 }
 function buildLiveScoreboard(j){
@@ -1503,8 +1550,9 @@ async function action(name,args={},callId,mobilePageId){
   }
   const plannedRuns=plannedIndexes?plannedIndexes.reduce((n,list)=>n+list.length,0):plannedQuestions.length*uniqueConfigs.length;
   const preview=await action('preview_download',{questions:plannedQuestions},callId);
-  if(preview.needsDownload&&args.downloadConfirmed!==true){
-   return {status:'download_required',...preview,plannedRuns,missingOnly:args.missingOnly===true,message:'需下载或修复在线题包。请先向用户告知下载体积、展开空间、索引 SHA-256 校验状态与本地 Python 评分执行风险，确认后传入 downloadConfirmed: true 重新调用。'};
+  const conf=verifyDownloadConfirmation(preview,args);
+  if(!conf.ok){
+   return {status:'download_required',reason:conf.reason,...preview,plannedRuns,missingOnly:args.missingOnly===true,message:downloadConfirmationMessage(conf.reason,preview,'batch')};
   }
   const job=await action('start',{
    questions:plannedQuestions,
@@ -1512,9 +1560,9 @@ async function action(name,args={},callId,mobilePageId){
    ...(plannedIndexes?{configurationIndexes:plannedIndexes}:{}),
    concurrency:args.concurrency??null,
    permissionMode,
-   downloadConfirmed:args.downloadConfirmed===true||!preview.needsDownload,
-   expectedIndexId:typeof args.expectedIndexId==='string'&&args.expectedIndexId?args.expectedIndexId:preview.indexId,
-   expectedIndexIds:args.expectedIndexIds&&typeof args.expectedIndexIds==='object'&&!Array.isArray(args.expectedIndexIds)?args.expectedIndexIds:preview.indexIds,
+   downloadConfirmed:conf.allowDownload,
+   ...(conf.expectedIndexId?{expectedIndexId:conf.expectedIndexId}:{}),
+   ...(conf.expectedIndexIds?{expectedIndexIds:conf.expectedIndexIds}:{}),
   },callId);
   return {status:'started',batchId:job.id,plannedRuns,missingOnly:args.missingOnly===true,job};
  }

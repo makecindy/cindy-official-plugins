@@ -22,7 +22,7 @@
       "description": "진행 중이거나 최근 평가 배치를 동기화·조회하여 단계, 완료 현황, 구성별 실시간 점수판, 문항별 상태, 메인 작업·Worker 상태 및 다음 권장 조치(nextActionHint)를 반환합니다."
     },
     "start_evaluation": {
-      "description": "신뢰된 백그라운드 메인 작업과 격리 Orca Worker로 정식 일괄 평가를 시작합니다(독립 Python 채점). 전체 문제집, 부분 선택, missingOnly 보충 평가를 지원합니다. 공식 문제 다운로드가 필요하고 downloadConfirmed: true가 없으면 크기와 SHA-256 미리보기만 반환합니다."
+      "description": "신뢰된 백그라운드 메인 작업과 격리 Orca Worker로 정식 일괄 평가를 시작합니다(독립 Python 채점). 전체 문제집, 부분 선택, missingOnly 보충 평가를 지원합니다. 공식 문제 다운로드가 필요한 경우 downloadConfirmed: true와 일치하는 expectedIndexId/expectedIndexIds가 없으면 크기와 SHA-256 미리보기만 반환합니다."
     },
     "update_evaluation_models": {
       "description": "평가 진행 중 다른 모델과 완료된 점수를 중단하지 않고 모델 구성을 동적으로 추가(add) 또는 제거(remove)합니다. 추가 모델은 동시성 상한을 공유하는 새 웨이브로 합류하며, 제거 모델은 미시작 항목을 취소하고 실행 중 Worker를 중지합니다."
