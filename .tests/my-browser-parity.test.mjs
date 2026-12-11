@@ -17,17 +17,19 @@ function harness(local={clientId:'fixture'},shared,options={}) {
   const tabs=shared?.tabs||new Map(),windows=shared?.windows||new Map([[1,{id:1,state:'normal'}]]),data={},calls=[];let next=10,nextWindow=500;
   const state={closeOnCreate:false};
   const messageListeners=[];
+  const event={addListener(){},removeListener(){}};
   const chrome={permissions:{contains:async()=>false},action:{onClicked:{addListener(){}},setBadgeText:async()=>{},setBadgeBackgroundColor:async()=>{}},runtime:{id:'fixture',getURL:path=> 'chrome-extension://fixture/'+(path||''),getManifest:()=>({version:'0.4.74'}),onStartup:{addListener(){}},onInstalled:{addListener(){}},onMessage:{addListener:fn=>messageListeners.push(fn)}},
     storage:{local:{get:async key=>({[key]:structuredClone(local[key])}),set:async value=>Object.assign(local,structuredClone(value)),remove:async keys=>{for(const k of [].concat(keys))delete local[k];}},session:{get:async key=>({[key]:structuredClone(data[key])}),set:async value=>Object.assign(data,structuredClone(value))}},
-    tabs:{...(options.updates?{onUpdated:{addListener:fn=>options.updates.push(fn),removeListener(){}}}:{}),get:async id=>{if(!tabs.has(id))throw new Error('No tab');return {...tabs.get(id)};},query:async q=>[...tabs.values()].filter(t=>!q?.windowId || t.windowId===q.windowId).map(t=>({...t})),
+    tabs:{onUpdated:options.updates?{addListener:fn=>options.updates.push(fn),removeListener(){}}:event,get:async id=>{if(!tabs.has(id))throw new Error('No tab');return {...tabs.get(id)};},query:async q=>[...tabs.values()].filter(t=>!q?.windowId || t.windowId===q.windowId).map(t=>({...t})),
       create:async({url,windowId=1,active=false})=>{const t={id:next++,url,windowId,status:'complete',active};if(state.closeOnCreate)queueMicrotask(()=>tabs.delete(t.id));if(active)for(const o of tabs.values())if(o.windowId===windowId)o.active=false;tabs.set(t.id,t);calls.push(['tabs.create',{url,windowId,active}]);return {...t};},
       update:async(id,props)=>{calls.push(['tabs.update',id,props]);const t=tabs.get(id);if(props.active)for(const o of tabs.values())if(o.windowId===t.windowId)o.active=false;Object.assign(t,props);return {...t};},
       remove:async id=>{tabs.delete(id);calls.push(['tabs.remove',id]);},
       captureVisibleTab:async(windowId,options)=>{calls.push(['capture',windowId,options]);return 'data:image/'+options.format+';base64,AAAA';},
-      onActivated:{addListener(){}},onRemoved:{addListener(){}}},alarms:{create(){},onAlarm:{addListener(){}}},
+      onActivated:event,onRemoved:event,onDetached:event,onReplaced:event},alarms:{create(){},onAlarm:{addListener(){}}},
+    webNavigation:{onCommitted:event,getFrame:async({tabId})=>({url:tabs.get(tabId)?.url,documentId:'doc-'+tabId})},
     windows:{create:async options=>{calls.push(['windows.create',options]);const w={id:nextWindow++,state:'normal'};windows.set(w.id,w);const t=await chrome.tabs.create({url:options.url,windowId:w.id,active:true});return {id:w.id,tabs:[t]};},
       get:async id=>{if(!windows.has(id))throw new Error('No window');return {...windows.get(id)};},getLastFocused:async()=>({id:1}),getAll:async()=>[...windows.values()].map(w=>({...w,focused:w.id===1})),update:async(id,props)=>{calls.push(['windows.update',id,props]);Object.assign(windows.get(id),props);return {};}}};
-  const context={chrome,MyBrowserPolicy:P,MyBrowserNetwork:{create:()=>({assertSupported,isReady:async()=>true,document:async()=> 'doc'})},fetch:async()=>({ok:true,json:async()=>({policy:P.defaults()})}),navigator:{userAgent:'Chrome/140'},URL,crypto:globalThis.crypto,TextEncoder,btoa,AbortController,
+  const context={chrome,MyBrowserPolicy:P,MyBrowserNetwork:{create:()=>({assertSupported,isReady:async()=>true,document:async()=> 'doc'})},fetch:async()=>({ok:true,json:async()=>({ok:true,policy:P.defaults()})}),navigator:{userAgent:'Chrome/140'},URL,crypto:globalThis.crypto,TextEncoder,btoa,AbortController,
     // Timers fire at once by default; 'never' keeps idle timers and deadlines from firing.
     // 'manual' queues them in options.queue for the test to fire.
     setTimeout(fn,ms){if(options.timers==='manual'){const t={fn,ms};options.queue.push(t);return t;}if(options.timers==='keep-long'){if(ms>=1500){const t={fn,ms};options.queue?.push(t);return t;}queueMicrotask(fn);return 0;}if(options.timers!=='never')queueMicrotask(fn);return 0;},
@@ -268,7 +270,7 @@ test('"Opened by Cindy" comes back on each page its tab loads',async()=>{
 
 // Review 2026-10-29: a failed capture left Cindy's activity mark hidden for the rest of the operation.
 test('a failed screenshot shows Cindy\'s mark again',async()=>{
-  const h=harness();const marks=[];
+  const h=harness(undefined,undefined,{timers:'keep-long'});const marks=[];
   h.chrome.tabs.sendMessage=async(tabId,message)=>{marks.push(message.hidden?'hidden':'shown');};
   h.chrome.tabs.captureVisibleTab=async()=>{throw new Error('Cannot capture this page');};
   const shot=await h.run('screenshot',{url:'https://example.test/user',tabId:1});
@@ -401,7 +403,7 @@ test('screenshot survives service worker restart on minimized Cindy window and t
   stuck.chrome.tabs.captureVisibleTab=()=>new Promise(()=>{});
   const pending=stuck.run('screenshot',{url:'https://example.test/agent',tabId:10});
   await new Promise(r=>setImmediate(r));
-  const timeoutTimer=queue.find(t=>t.ms===12000);
+  const timeoutTimer=queue.find(t=>t.ms>11000 && t.ms<=12000);
   assert.ok(timeoutTimer,'captureVisibleTab installs a 12s deadline');
   timeoutTimer.fn();
   const failed=await pending;

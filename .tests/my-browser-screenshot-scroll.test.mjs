@@ -11,12 +11,18 @@ const {assertSupported}=require('../my-browser/extension/network-guard.js');
 const source=fs.readFileSync(new URL('../my-browser/extension/background.js',import.meta.url),'utf8');
 const plain=value=>JSON.parse(JSON.stringify(value));
 
+function eventFixture() {
+  const listeners=new Set();
+  return {addListener:listener=>listeners.add(listener),removeListener:listener=>listeners.delete(listener),emit:(...args)=>{for(const listener of listeners)listener(...args);},listeners};
+}
+
 // Cindy's own window (500) is minimized and holds the agent's tab 10; the user's window 1 holds tab 1.
 function harness() {
   const local={clientId:'fixture',agentWindow:500};
   const tabs=new Map([[1,{id:1,url:'https://example.test/user',windowId:1,status:'complete',active:true}],[10,{id:10,url:'https://example.test/agent',windowId:500,status:'complete',active:true}]]);
   const windows=new Map([[1,{id:1,state:'normal'}],[500,{id:500,state:'minimized'}]]);
-  const calls=[],marks=[],timers=[],clock={now:null};
+  const calls=[],marks=[],timers=[],clock={now:null},authorizations=[];
+  const documents=new Map([[1,'user-doc'],[10,'agent-doc']]);
   const chrome={permissions:{contains:async()=>false},action:{onClicked:{addListener(){}},setBadgeText:async()=>{},setBadgeBackgroundColor:async()=>{}},
     runtime:{id:'fixture',getURL:path=>'chrome-extension://fixture/'+(path||''),getManifest:()=>({version:'0.4.76'}),onStartup:{addListener(){}},onInstalled:{addListener(){}},onMessage:{addListener(){}}},
     storage:{local:{get:async key=>({[key]:structuredClone(local[key])}),set:async value=>Object.assign(local,structuredClone(value)),remove:async()=>{}},session:{get:async()=>({}),set:async()=>{}}},
@@ -25,11 +31,15 @@ function harness() {
       remove:async id=>{calls.push(['tabs.remove',id]);tabs.delete(id);},
       sendMessage:async(_id,m)=>{if('hidden' in m || 'ms' in m)marks.push(m.hidden?'hidden':'shown');},
       captureVisibleTab:async(windowId,options)=>{calls.push(['capture',windowId,windows.get(windowId).state]);return 'data:image/'+options.format+';base64,AAAA';},
-      onActivated:{addListener(){}},onRemoved:{addListener(){}}},
+      onActivated:eventFixture(),onRemoved:eventFixture(),onDetached:eventFixture(),onReplaced:eventFixture(),onUpdated:eventFixture()},
+    webNavigation:{onCommitted:eventFixture(),getFrame:async({tabId})=>({url:tabs.get(tabId)?.url,documentId:documents.get(tabId)})},
     alarms:{create(){},onAlarm:{addListener(){}}},
     windows:{get:async id=>{if(!windows.has(id))throw new Error('No window with id: '+id+'.');return {...windows.get(id)};},getLastFocused:async()=>({id:1}),getAll:async()=>[...windows.values()].map(w=>({...w,focused:w.id===1})),
       update:async(id,props)=>{calls.push(['windows.update',id,props]);Object.assign(windows.get(id),props);return {};}}};
-  const context={chrome,MyBrowserPolicy:P,MyBrowserNetwork:{create:()=>({assertSupported,isReady:async()=>true,document:async()=>'doc'})},fetch:async()=>({ok:true,json:async()=>({policy:P.defaults()})}),
+  const context={chrome,MyBrowserPolicy:P,MyBrowserNetwork:{create:()=>({assertSupported,isReady:async()=>true,document:async()=>'doc'})},fetch:async(url,options)=>{
+    if(url.endsWith('/authorize'))authorizations.push(JSON.parse(options.body));
+    return {ok:true,json:async()=>({ok:true,policy:P.defaults()})};
+  },
     navigator:{userAgent:'Chrome/140'},URL,crypto:globalThis.crypto,TextEncoder,btoa,AbortController,
     // A clock the test can move forward; real time otherwise.
     Date:class extends Date{static now(){return clock.now ?? Date.now();}},
@@ -37,7 +47,7 @@ function harness() {
     setTimeout(fn,ms){timers.push(ms);if(ms<1500)queueMicrotask(fn);return 0;},clearTimeout(){}};
   vm.runInNewContext(source.replace(/\nchain\(\);\s*$/,'')+'\nglobalThis.tabTest={handle};',context);
   const run=(action,payload)=>context.tabTest.handle({id:'job',action,payload},P.defaults(),{base:'http://fixture',session:'fixture'});
-  return {run,tabs,windows,calls,marks,timers,clock,chrome,context};
+  return {run,tabs,windows,calls,marks,timers,clock,chrome,context,documents,authorizations};
 }
 const captures=h=>h.calls.filter(c=>c[0]==='capture');
 
@@ -47,6 +57,7 @@ test('a capture that finds no painted frame right after restoring Cindy\'s windo
   const shot=await h.run('screenshot',{url:'https://example.test/agent',tabId:10});
   assert.equal(shot.ok,true,JSON.stringify(shot));assert.equal(shot.data,'AAAA');
   assert.equal(captures(h).length,2);
+  assert.deepEqual(h.authorizations,Array.from({length:3},()=>({id:'job',url:'https://example.test/agent'})));
   assert.ok(h.timers.includes(500),'waits for the window to paint before the second try');
   // Shown unfocused for the capture only, minimized again afterwards, Cindy's mark back on the page.
   assert.deepEqual(plain(h.calls.find(c=>c[0]==='windows.update')),['windows.update',500,{state:'normal',focused:false}]);
@@ -96,6 +107,76 @@ test('the per-second capture limit still waits for the next slot',async()=>{
   assert.equal(shot.ok,true,JSON.stringify(shot));assert.equal(captures(h).length,3);
   assert.equal(h.timers.filter(ms=>ms===550).length,2);
 });
+
+function assertWithheld(h,shot,error='SCREENSHOT_TARGET_CHANGED') {
+  assert.equal(shot.ok,false);
+  assert.equal(shot.error,error);
+  assert.equal(shot.retryable,false);
+  assert.equal(shot.execution,'not_executed');
+  assert.equal('data' in shot,false);
+  assert.doesNotMatch(JSON.stringify(shot),/example.test|private-image/);
+  assert.equal(h.windows.get(500).state,'minimized');
+  assert.equal(h.marks.at(-1),'shown');
+  assert.equal(h.chrome.webNavigation.onCommitted.listeners.size,0);
+  assert.equal(h.chrome.tabs.onActivated.listeners.size,1);
+}
+
+for (const [scenario,change,message] of [
+  ['switches tabs',h=>{h.tabs.get(10).active=false;},'Failed to capture tab: unknown error'],
+  ['reloads the same URL',h=>h.documents.set(10,'different-doc'),'Failed to capture tab: unknown error'],
+  ['closes the tab',h=>h.tabs.delete(10),'This request exceeds the MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND quota.'],
+  ['changes URL',h=>{h.tabs.get(10).url='https://example.test/another-page';},'Failed to capture tab: unknown error'],
+]) {
+  test('screenshot does not retry when the target '+scenario+' during the wait',async()=>{
+    const h=harness();
+    const schedule=h.context.setTimeout;
+    h.context.setTimeout=(fn,ms)=>schedule(()=>{if(ms===500 || ms===550)change(h);fn();},ms);
+    h.chrome.tabs.captureVisibleTab=async windowId=>{h.calls.push(['capture',windowId]);throw new Error(message);};
+    const shot=await h.run('screenshot',{url:'https://example.test/agent',tabId:10});
+    assertWithheld(h,shot);
+    assert.equal(captures(h).length,1);
+    assert.equal(h.authorizations.length,1);
+  });
+}
+
+test('screenshot withholds an image if the active tab changes and returns before capture settles',async()=>{
+  const h=harness();
+  h.chrome.tabs.captureVisibleTab=async windowId=>{
+    h.chrome.tabs.onActivated.emit({windowId,tabId:11});
+    h.chrome.tabs.onActivated.emit({windowId,tabId:10});
+    return 'data:image/png;base64,private-image';
+  };
+  assertWithheld(h,await h.run('screenshot',{url:'https://example.test/agent',tabId:10}));
+  assert.equal(h.authorizations.length,1);
+});
+
+test('screenshot rechecks the active tab even if it changes while authorization is in flight',async()=>{
+  const h=harness();
+  const fetch=h.context.fetch;
+  h.context.fetch=async(url,options)=>{
+    const response=await fetch(url,options);
+    if(url.endsWith('/authorize'))h.tabs.get(10).active=false;
+    return response;
+  };
+  assertWithheld(h,await h.run('screenshot',{url:'https://example.test/agent',tabId:10}));
+  assert.equal(captures(h).length,0);
+});
+
+for (const afterCapture of [false,true]) {
+  test('screenshot fails closed if authorization ends '+(afterCapture?'before image release':'before retry'),async()=>{
+    const h=harness();
+    const fetch=h.context.fetch;
+    h.context.fetch=async(url,options)=>h.authorizations.length === 1
+      ? {ok:false,json:async()=>({error:'JOB_EXPIRED'})} : fetch(url,options);
+    h.chrome.tabs.captureVisibleTab=async windowId=>{
+      h.calls.push(['capture',windowId]);
+      if(!afterCapture)throw new Error('Failed to capture tab: unknown error');
+      return 'data:image/png;base64,private-image';
+    };
+    assertWithheld(h,await h.run('screenshot',{url:'https://example.test/agent',tabId:10}),'SCREENSHOT_AUTH_UNVERIFIED');
+    assert.equal(captures(h).length,1);
+  });
+}
 
 test('Chrome errors map to fixed causes; our own codes pass through; other actions keep their own wording',async()=>{
   const h=harness();const cause=h.context.chromeErrorCause;

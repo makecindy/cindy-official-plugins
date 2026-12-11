@@ -1390,7 +1390,39 @@ function sanitizeResult(result) {
 }
 // Tab-level actions: no page script. Returns null for actions that run inside the page.
 const MAIN_WORLD_ACTIONS = new Set(['evaluate','console','requests','responseBody','dialog']);
-async function tabAction(job,tab,policy) {
+function watchScreenshotTarget(tab) {
+  let changed = false, documentId;
+  const invalidate = id => { if (id === tab.id) changed = true; };
+  const listeners = [
+    [chrome.tabs.onActivated, ({tabId,windowId}) => { if (windowId === tab.windowId && tabId !== tab.id) changed = true; }],
+    [chrome.tabs.onRemoved, invalidate],
+    [chrome.tabs.onDetached, invalidate],
+    [chrome.tabs.onReplaced, (_added,removed) => invalidate(removed)],
+    [chrome.tabs.onUpdated, (id,update) => { if (update.url !== undefined && update.url !== tab.url) invalidate(id); }],
+    [chrome.webNavigation.onCommitted, details => {
+      if (details.frameId === 0 && (details.documentId !== documentId || details.url !== tab.url)) invalidate(details.tabId);
+    }],
+  ];
+  for (const [event,listener] of listeners) event.addListener(listener);
+  const assertUnchanged = () => { if (changed) throw Error('SCREENSHOT_TARGET_CHANGED'); };
+  return {
+    assertUnchanged,
+    async verify(requireActive,timeout = 2000) {
+      assertUnchanged();
+      const [current,frame] = await withDeadline(Promise.all([
+        chrome.tabs.get(tab.id).catch(() => null),
+        chrome.webNavigation.getFrame({tabId:tab.id,frameId:0}).catch(() => null),
+      ]),timeout,Error('SCREENSHOT_TARGET_CHANGED'));
+      assertUnchanged();
+      if (current?.windowId !== tab.windowId || current.url !== tab.url || current.pendingUrl ||
+          (requireActive && !current.active) || !frame?.documentId || frame.errorOccurred || frame.url !== tab.url ||
+          (documentId && documentId !== frame.documentId)) throw Error('SCREENSHOT_TARGET_CHANGED');
+      documentId = frame.documentId;
+    },
+    stop() { for (const [event,listener] of listeners) event.removeListener(listener); },
+  };
+}
+async function tabAction(job,tab,target) {
   const a = job.payload;
   if (job.action === 'focus') {
     // Nothing the agent does may change what the user is looking at: no tab switch in the user's
@@ -1426,46 +1458,67 @@ async function tabAction(job,tab,policy) {
     const jobTaskId = normalizeJobTaskId(job.taskId) ?? undefined;
     const allowed = (a.fullPage || a.ref || a.selector || userWindowBackground || hiddenInCindyWindow) && await debuggerAllowed();
     if (allowed) return debuggerScreenshot(tab,a,jobTaskId);
-    // Chrome captures the visible tab of a window. Tabs in Cindy's own window are brought to the front
-    // there; a background tab in one of the user's windows is not, because that would change their view.
-    if (!tab.active) {
-      if (userWindowBackground) return fail('TAB_NOT_VISIBLE',"This tab is behind another tab in a window the user is using. Capturing it would switch the user's view. Open the page with open (it goes to Cindy's own window).");
-      await chrome.tabs.update(tab.id,{active:true}); await sleep(300);
-    }
-    const win = await chrome.windows.get(tab.windowId);
-    // Without the debugger, Chrome can only capture a shown window: Cindy's minimized window is shown
-    // unfocused just for the capture and minimized again right after.
-    let reminimize = false;
-    if (win.state === 'minimized') {
-      if (!inCindyWindow) return fail('TAB_NOT_VISIBLE','The window is minimized. Restore it first if the user agrees.');
-      await chrome.windows.update(tab.windowId,{state:'normal',focused:false}); await sleep(300); reminimize = true;
-    }
+    if (userWindowBackground) return fail('TAB_NOT_VISIBLE',"This tab is behind another tab in a window the user is using. Capturing it would switch the user's view. Open the page with open (it goes to Cindy's own window).");
+    network.assertSupported(tab.url,PAGE_ACCESS);
+    const observed = watchScreenshotTarget(tab);
     const format = a.type === 'jpeg' ? 'jpeg' : 'png';
-    // Chrome allows two captures per second; a quick follow-up waits for the next slot instead of failing.
-    // Cindy's own activity mark is hidden for the capture so the agent sees the page as it is.
-    await markAgentTab(tab.id,'hidden');
-    let dataUrl;
+    let reminimize = false, markHidden = false, dataUrl;
     try {
+      await observed.verify(false);
+      if (!tab.active) { await chrome.tabs.update(tab.id,{active:true}); await sleep(300); }
+      const win = await chrome.windows.get(tab.windowId);
+      // Without the debugger, Chrome can only capture a shown window: Cindy's minimized window is shown
+      // unfocused just for the capture and minimized again right after.
+      if (win.state === 'minimized') {
+        if (!inCindyWindow) return fail('TAB_NOT_VISIBLE','The window is minimized. Restore it first if the user agrees.');
+        await chrome.windows.update(tab.windowId,{state:'normal',focused:false}); reminimize = true;
+        await sleep(300);
+      }
+      markHidden = true;
+      await markAgentTab(tab.id,'hidden');
       // A window just restored from minimized (or a tab just brought to the front) often has no composited
       // frame yet, and Chrome fails the capture at once instead of waiting (2026-12: 8 of 9 recent failures
       // came 0.5–2.4 s into a capture of Cindy's restored window). Such a failure gets one more try after
       // the window has had time to paint; refusals and closed tabs fail straight away.
       const startedAt = Date.now();
+      const remaining = () => SCREENSHOT_DEADLINE_MS - (Date.now() - startedAt);
+      const budget = () => {
+        const ms = remaining();
+        if (ms <= 0) throw Error('SCREENSHOT_TIMEOUT');
+        return ms;
+      };
+      const verify = () => observed.verify(true,Math.min(2000,budget()));
+      const authorize = async () => {
+        const timeout = Math.min(4000,budget());
+        const authorization = await fetchJSON(target.base,'/authorize',target.session,{id:job.id,url:tab.url.slice(0,PAGE_URL_MAX)},timeout).catch(() => null);
+        if (authorization?.ok !== true) throw Error('SCREENSHOT_AUTH_UNVERIFIED');
+      };
       let settled = false;
       for (let attempt = 0; ; attempt++) {
-        // The second try shares the first one's deadline rather than starting a fresh 12 s.
-        const limit = settled ? SCREENSHOT_DEADLINE_MS - (Date.now() - startedAt) : SCREENSHOT_DEADLINE_MS;
-        try { dataUrl = await withDeadline(chrome.tabs.captureVisibleTab(tab.windowId,{format,...(format === 'jpeg' ? {quality:85} : {})}),limit,Error('SCREENSHOT_TIMEOUT')); break; }
+        await verify();
+        await authorize();
+        await verify();
+        const limit = budget();
+        let image;
+        try { image = await withDeadline(chrome.tabs.captureVisibleTab(tab.windowId,{format,...(format === 'jpeg' ? {quality:85} : {})}),limit,Error('SCREENSHOT_TIMEOUT')); }
         catch (e) {
+          observed.assertUnchanged();
           const cause = chromeErrorCause(e);
-          if (cause === 'CAPTURE_RATE_LIMITED' && attempt < 3) { await sleep(550); continue; }
-          if (cause === 'FRAME_NOT_READY' && !settled && Date.now() - startedAt + CAPTURE_SETTLE_MS + 1000 < SCREENSHOT_DEADLINE_MS) { settled = true; await sleep(CAPTURE_SETTLE_MS); continue; }
+          if (cause === 'CAPTURE_RATE_LIMITED' && attempt < 3 && remaining() > 550) { await sleep(550); continue; }
+          if (cause === 'FRAME_NOT_READY' && !settled && remaining() > CAPTURE_SETTLE_MS + 1000) { settled = true; await sleep(CAPTURE_SETTLE_MS); continue; }
           throw e;
         }
+        observed.assertUnchanged();
+        await authorize();
+        await verify();
+        budget();
+        dataUrl = image;
+        break;
       }
     } finally {
+      observed.stop();
       if (reminimize) await chrome.windows.update(tab.windowId,{state:'minimized'}).catch(() => {});
-      markAgentTab(tab.id,undefined,jobTaskId);
+      if (markHidden) markAgentTab(tab.id,undefined,jobTaskId);
     }
     const data = dataUrl.slice(dataUrl.indexOf(',')+1);
     const partial = a.fullPage || a.ref || a.selector;
@@ -1696,7 +1749,7 @@ async function handle(job,policy,target) {
     const actual = await chrome.tabs.get(tab.id);
     if (!['close','screenshot','pdf'].includes(job.action)) markAgentTab(actual.id,undefined,jobTaskId);
     // Tab-level actions need no page script: answer them before injecting anything.
-    const direct = await tabAction(job,actual,policy);
+    const direct = await tabAction(job,actual,target);
     if (direct) return direct;
     // Paths need the debugger; files that do not fit one job arrive in pieces (see chunkedUpload).
     if (job.action === 'upload' && job.payload.paths?.length) {
@@ -1739,6 +1792,8 @@ async function handle(job,policy,target) {
     if (debuggerError) return debuggerError;
     const messages = {SCREENSHOT_TIMEOUT:'Chrome did not render a frame for this window in time (it may be occluded or on another desktop space). Retry or use a DOM read.',BROWSER_PAGE_RESTRICTED:'Chrome protects this Web Store domain from extension access, including the legacy developer console. Store-installed extensions have the same restriction. Refreshing or granting site access will not help; no page content was read or modified.',ADDRESS_UNVERIFIED:'The browser could not identify an accessible current document. See reason for the document or local-URL restriction. No page content was read. Inspect the retained tab; do not open replacements or retry in a loop.',PAGE_NOT_OPEN:'This action has no open target. Inspect browser_tabs once; do not repeatedly open the URL to repair a stale action.',PAGE_CHANGED:'The existing tab navigated. No new tab was opened. Inspect browser_tabs once and use the actual URL; do not retry the old URL or invent URL variants.',TAB_ACCESS_FAILED:'The existing tab is still present but inaccessible. No replacement was opened. Check browser permissions.',PAGE_LOAD_TIMEOUT:'Loading timed out; the same tab was retained. Inspect its state once. Do not loop retries, change query strings, or open duplicate URLs.',REDIRECT_BLOCKED:'The existing tab redirected to a site that is not allowed. No replacement will be opened. Review its permissions; do not bypass the denial.'};
     const code = String(e?.message ?? '');
+    if (code === 'SCREENSHOT_TARGET_CHANGED') return {...fail(code,'The screenshot target changed or could not be verified. No image was returned. Inspect browser_tabs before taking another screenshot.'),retryable:false};
+    if (code === 'SCREENSHOT_AUTH_UNVERIFIED') return {...fail(code,'The screenshot authorization could not be verified. No image was returned.'),retryable:false};
     if (Object.hasOwn(messages,code)) return {...fail(code,messages[code],failureState()),...(code==='ADDRESS_UNVERIFIED' ? {reason:e.reason || 'UNKNOWN'} : {}),...(code==='PAGE_LOAD_TIMEOUT'?{tabId:e.tabId,status:e.tabStatus}:{}),retryable:false};
     // Anything else keeps the CHROME_OPERATION_FAILED code older hosts know, plus a fixed cause and a
     // matching next step. Chrome's raw text is not passed on (see chromeErrorCause).
