@@ -138,11 +138,11 @@ function renderOnlineFile(src, newUrl, newSha, pins) {
   }
   const updatedUrl = src.replace(
     /const DEFAULT_INDEX_URL='[^']+';/,
-    `const DEFAULT_INDEX_URL='${newUrl}';`,
+    () => `const DEFAULT_INDEX_URL='${newUrl}';`,
   );
   return updatedUrl.replace(
     /const PINNED_INDICES=Object\.freeze\(\{[\s\S]*?\n\}\);/,
-    `const PINNED_INDICES=Object.freeze({\n${lines.join('\n')}\n});`,
+    () => `const PINNED_INDICES=Object.freeze({\n${lines.join('\n')}\n});`,
   );
 }
 
@@ -154,10 +154,10 @@ function updateReadme(text, oldTag, oldSha, newTag, newSha, isZh) {
     out = out.replaceAll(`（\`${oldTag}\`）`, `（\`${newTag}\`）`);
     if (isZh) {
       if (!out.includes(`（同时保留 \`${oldTag}\``) && out.includes('（同时保留 `')) {
-        out = out.replace('（同时保留 `', `（同时保留 \`${oldTag}\`、\``);
+        out = out.replace('（同时保留 `', () => `（同时保留 \`${oldTag}\`、\``);
       }
     } else if (!out.includes(`(older \`${oldTag}\``) && out.includes('(older `')) {
-      out = out.replace('(older `', `(older \`${oldTag}\`, \``);
+      out = out.replace('(older `', () => `(older \`${oldTag}\`, \``);
     }
   }
   if (oldSha && oldSha !== newSha) {
@@ -166,20 +166,27 @@ function updateReadme(text, oldTag, oldSha, newTag, newSha, isZh) {
   return out;
 }
 
-function updatePreviewFixture(text, catalog) {
+const JS_STRING_LITERAL_PATTERN = `(?:'(?:\\\\.|[^'\\\\])*'|"(?:\\\\.|[^"\\\\])*")`;
+
+export function updatePreviewFixture(text, catalog) {
   const minimal = catalog.map(({ key, title, revision }) => ({ key, title, revision }));
   const nextQuestionsLine = `const questions=${JSON.stringify(minimal)}.map(q=>({...q,sourceKey:'preview-default'}));`;
-  let out = text.replace(
-    /^const questions=\[.*\];$/m,
-    nextQuestionsLine,
-  );
+  const questionsRe = /^const questions=\[[^\n]*\](?:\.map\([^\n]*\))?;$/m;
+  if (!questionsRe.test(text)) {
+    throw new Error('Could not locate questions array in eval-lab/dev/preview-fixture.js');
+  }
+  let out = text.replace(questionsRe, () => nextQuestionsLine);
   if (minimal.length > 0) {
     const first = minimal[0];
     const qid = first.key.split('@')[0];
-    out = out.replace(
-      /runs:\[\{sourceKey:'preview-default',runId:'example1',question:'[^']*',questionId:'[^']*',revision:'[^']*'/,
-      `runs:[{sourceKey:'preview-default',runId:'example1',question:${JSON.stringify(first.title)},questionId:${JSON.stringify(qid)},revision:${JSON.stringify(first.revision)}`,
+    const runRe = new RegExp(
+      `runs:\\[\\{sourceKey:'preview-default',runId:'example1',question:${JS_STRING_LITERAL_PATTERN},questionId:${JS_STRING_LITERAL_PATTERN},revision:${JS_STRING_LITERAL_PATTERN}`,
     );
+    if (!runRe.test(out)) {
+      throw new Error('Could not locate preview example1 run in eval-lab/dev/preview-fixture.js');
+    }
+    const nextRunPrefix = `runs:[{sourceKey:'preview-default',runId:'example1',question:${JSON.stringify(first.title)},questionId:${JSON.stringify(qid)},revision:${JSON.stringify(first.revision)}`;
+    out = out.replace(runRe, () => nextRunPrefix);
   }
   return out;
 }
@@ -284,7 +291,7 @@ export async function syncEvalBank(opts) {
   }
   const nextMainSrc = mainSrc.replace(
     /const DEFAULT_INDEX='[^']+';/,
-    `const DEFAULT_INDEX='${indexUrl}';`,
+    () => `const DEFAULT_INDEX='${indexUrl}';`,
   );
 
   fs.writeFileSync(onlinePath, nextOnlineSrc, 'utf8');

@@ -864,7 +864,7 @@ test('contributor guidance posts bilingual freeze notice when PR updates a froze
   assert.doesNotMatch(missingConfig.posted, /Plugin update temporarily frozen/);
 });
 
-test('eval-bank sync workflow stays least-privilege, pinned, and runs tests before pushing', () => {
+test('eval-bank sync workflow stays least-privilege, pinned, runs tests before pushing, and recovers missing PRs', () => {
   const syncWorkflow = readFileSync(new URL('sync-eval-bank.yml', workflowRoot), 'utf8');
   const checkoutRef = '3d3c42e5aac5ba805825da76410c181273ba90b1';
   assert.match(syncWorkflow, new RegExp(`actions/checkout@${checkoutRef}`));
@@ -881,9 +881,19 @@ test('eval-bank sync workflow stays least-privilege, pinned, and runs tests befo
     syncWorkflow.indexOf('node .github/scripts/check-frozen-plugins.mjs') < syncWorkflow.indexOf('push --force-with-lease'),
     'sync workflow must verify repository gates before pushing',
   );
+  // Skipping duplicate commit/push must still fall through to gh pr list / gh pr create
+  // when a previous run pushed the branch but failed before creating the PR.
+  assert.match(syncWorkflow, /need_push=false/);
+  assert.match(syncWorkflow, /if \[\[ "\$\{need_push\}" == "false" && -n "\$\{existing_pr\}" \]\]; then/);
+  assert.match(syncWorkflow, /BASE_SHA="\$\{base_sha\}" HEAD_SHA="\$\(git rev-parse HEAD\)" node --test \.tests\/plugin-contract\.test\.mjs/);
+  assert.ok(
+    syncWorkflow.indexOf('need_push=false') < syncWorkflow.indexOf('gh pr list -R')
+      && syncWorkflow.indexOf('gh pr list -R') < syncWorkflow.indexOf('gh pr create -R'),
+    'sync workflow must check and create missing PRs even when skipping push',
+  );
 });
 
-test('sync-eval-bank.mjs updates default bank, preserves old pins, is idempotent, and fails closed on repin', async (t) => {
+test('sync-eval-bank.mjs updates default bank, preview fixture across upgrades, preserves old pins, is idempotent, and fails closed on repin', async (t) => {
   const { syncEvalBank } = await import('../.github/scripts/sync-eval-bank.mjs');
   const fixture = mkdtempSync(path.join(os.tmpdir(), 'cindy-sync-eval-bank-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
@@ -949,21 +959,105 @@ test('sync-eval-bank.mjs updates default bank, preserves old pins, is idempotent
   assert.ok(readmeEn.includes(`(older \`${oldTag}\`, `));
   assert.doesNotMatch(readmeEn, /folder `cindy-eval-/);
 
+  const preview1 = readFileSync(path.join(fixture, 'eval-lab/dev/preview-fixture.js'), 'utf8');
+  assert.match(preview1, /const questions=\[\{"key":"sample-opt@v1","title":"Sample Optimization Question","revision":"v1"\}\]\.map\(q=>\(\{\.\.\.q,sourceKey:'preview-default'\}\)\);/);
+  assert.doesNotMatch(preview1, /opt-orca-dag-scheduler/);
+  assert.ok(preview1.includes('runs:[{sourceKey:\'preview-default\',runId:\'example1\',question:"Sample Optimization Question",questionId:"sample-opt",revision:"v1"'));
+
+  // Second consecutive upgrade updates both the question list and double-quoted example run
+  // (including embedded quotes, apostrophes, and $ tokens) and stays valid JS.
+  const nextTag2 = 'cindy-eval-v100-20270105';
+  const artName2 = `${'e'.repeat(64)}.zip`;
+  const title2 = 'Second "Quoted" & O\'Reilly $1 Question';
+  const fakeIndex2 = {
+    format: 'eval-lab-online-v1',
+    platform: 'any',
+    suite: nextTag2,
+    questions: [
+      {
+        key: 'second-opt@v2',
+        title: title2,
+        revision: 'v2',
+        environment: 'any',
+        path: 'questions/second-opt/v2',
+        sourceManifestSha256: 'f'.repeat(64),
+        files: { 'question.json': '0'.repeat(64) },
+        layers: [{ artifact: artName2, mount: '' }],
+      },
+      {
+        key: 'third-opt@v1',
+        title: 'Third Question',
+        revision: 'v1',
+        environment: 'any',
+        path: 'questions/third-opt/v1',
+        sourceManifestSha256: '1'.repeat(64),
+        files: { 'question.json': '2'.repeat(64) },
+        layers: [{ artifact: artName2, mount: '' }],
+      },
+    ],
+    artifacts: {
+      [artName2]: {
+        url: `https://github.com/makecindy/eval-bank/releases/download/${nextTag2}/${artName2}`,
+        sha256: '3'.repeat(64),
+        bytes: 2345,
+        expandedBytes: 5678,
+      },
+    },
+  };
+  const indexFile2 = path.join(fixture, 'next-index-2.json');
+  const rawIndex2 = JSON.stringify(fakeIndex2);
+  writeFileSync(indexFile2, rawIndex2, 'utf8');
+  const wantSha2 = createHash('sha256').update(rawIndex2, 'utf8').digest('hex');
+
+  const resUpgrade2 = await syncEvalBank({ tag: nextTag2, indexFile: indexFile2, repoRoot: fixture });
+  assert.equal(resUpgrade2.changed, true);
+  assert.equal(resUpgrade2.previousTag, nextTag);
+  assert.equal(resUpgrade2.tag, nextTag2);
+
+  const online2 = readFileSync(path.join(fixture, 'eval-lab/node/online.cjs'), 'utf8');
+  assert.ok(online2.includes(`[DEFAULT_INDEX_URL]:'${wantSha2}'`));
+  assert.ok(online2.includes(`'https://github.com/makecindy/eval-bank/releases/download/${nextTag}/index.json':'${wantSha}'`));
+  assert.ok(online2.includes(`'${oldDefaultUrl}':'${oldDefaultSha}'`));
+
+  const preview2 = readFileSync(path.join(fixture, 'eval-lab/dev/preview-fixture.js'), 'utf8');
+  assert.doesNotMatch(preview2, /sample-opt@v1/);
+  assert.ok(preview2.includes(`runs:[{sourceKey:'preview-default',runId:'example1',question:${JSON.stringify(title2)},questionId:"second-opt",revision:"v2"`));
+  const previewWindow = {};
+  new Function('window', preview2)(previewWindow);
+  assert.deepEqual(
+    previewWindow.__previewState.banks[0].questions.map((q) => q.key),
+    ['second-opt@v2', 'third-opt@v1'],
+  );
+  assert.equal(previewWindow.__previewState.runs[0].question, title2);
+  assert.equal(previewWindow.__previewState.runs[0].questionId, 'second-opt');
+  assert.equal(previewWindow.__previewState.runs[0].revision, 'v2');
+
   // Re-running with the same index is a no-op.
-  const res2 = await syncEvalBank({ tag: nextTag, indexFile, repoRoot: fixture });
+  const res2 = await syncEvalBank({ tag: nextTag2, indexFile: indexFile2, repoRoot: fixture });
   assert.equal(res2.changed, false);
 
   // Downgrading to an older tag without --allow-downgrade is skipped.
-  const resDown = await syncEvalBank({ tag: oldTag, indexFile, repoRoot: fixture });
+  const resDown = await syncEvalBank({ tag: nextTag, indexFile, repoRoot: fixture });
   assert.equal(resDown.changed, false);
   assert.match(resDown.skippedReason, /older than current/);
 
   // Attempting to silently repin an already-pinned immutable release fails closed.
   const tamperedFile = path.join(fixture, 'tampered-index.json');
-  writeFileSync(tamperedFile, JSON.stringify({ ...fakeIndex, suite: `${nextTag}-tampered` }), 'utf8');
+  writeFileSync(tamperedFile, JSON.stringify({ ...fakeIndex2, suite: `${nextTag2}-tampered` }), 'utf8');
   await assert.rejects(
-    syncEvalBank({ tag: nextTag, indexFile: tamperedFile, repoRoot: fixture }),
+    syncEvalBank({ tag: nextTag2, indexFile: tamperedFile, repoRoot: fixture }),
     /Refusing to overwrite pinned SHA-256/,
+  );
+
+  // Unrecognized preview-fixture.js structure fails closed rather than leaving stale questions/runs.
+  const { updatePreviewFixture } = await import('../.github/scripts/sync-eval-bank.mjs');
+  assert.throws(
+    () => updatePreviewFixture('const other=[];', [{ key: 'a@v1', title: 'A', revision: 'v1' }]),
+    /Could not locate questions array/,
+  );
+  assert.throws(
+    () => updatePreviewFixture('const questions=[];', [{ key: 'a@v1', title: 'A', revision: 'v1' }]),
+    /Could not locate preview example1 run/,
   );
 });
 

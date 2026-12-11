@@ -76,40 +76,57 @@ jobs:
           branch="chore/sync-eval-bank-${SYNC_TAG}"
           base_sha="$(git rev-parse HEAD)"
 
-          # If an open sync branch already has the exact same eval-lab/ content, skip pushing
-          # so scheduled checks never re-push or spam CI while a sync PR awaits review.
-          if git ls-remote --exit-code --heads origin "${branch}" >/dev/null 2>&1; then
+          need_push=true
+          # If a sync branch already has the exact same eval-lab/ content, skip committing
+          # and pushing so scheduled checks never re-push or spam CI while a sync PR awaits
+          # review, while still checking and creating a missing PR if needed.
+          set +e
+          git ls-remote --exit-code --heads origin "${branch}" >/dev/null 2>&1
+          ls_status=$?
+          set -e
+          if [[ ${ls_status} -eq 0 ]]; then
             git fetch origin "${branch}:refs/remotes/origin/${branch}"
             if git diff --quiet "refs/remotes/origin/${branch}" -- eval-lab/; then
-              echo "Remote branch ${branch} already contains identical eval-lab/ sync for ${SYNC_TAG}; nothing to push."
-              exit 0
+              echo "Remote branch ${branch} already contains identical eval-lab/ sync for ${SYNC_TAG}; skipping commit and push."
+              need_push=false
             fi
+          elif [[ ${ls_status} -ne 2 ]]; then
+            echo "::error::Failed to query remote branch ${branch} (git ls-remote exit ${ls_status})"
+            exit "${ls_status}"
           fi
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [[ "${need_push}" == "true" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git checkout -B "${branch}"
-          git add eval-lab/
-          git commit -s -m "chore(eval-lab): 同步默认题库至 ${SYNC_TAG}" \
-            -m "Index URL: ${INDEX_URL}" \
-            -m "Index SHA-256: ${INDEX_SHA256}"
+            git checkout -B "${branch}"
+            git add eval-lab/
+            git commit -s -m "chore(eval-lab): 同步默认题库至 ${SYNC_TAG}" \
+              -m "Index URL: ${INDEX_URL}" \
+              -m "Index SHA-256: ${INDEX_SHA256}"
 
-          eval_tests=()
-          for f in eval-lab/test/*.test.cjs; do
-            [[ "$(basename "${f}")" == "view.test.cjs" ]] && continue
-            eval_tests+=("${f}")
-          done
-          node --test "${eval_tests[@]}"
-          BASE_SHA="${base_sha}" node --test .tests/plugin-contract.test.mjs
-          node --test .tests/localization.test.mjs .tests/provisioning.test.mjs .tests/publish-workflows.test.mjs
-          node .github/scripts/check-source-size.mjs "${base_sha}"
-          node .github/scripts/check-frozen-plugins.mjs "${base_sha}"
-          .github/scripts/package-plugin.sh eval-lab "${RUNNER_TEMP}/eval-lab.cindy"
+            eval_tests=()
+            for f in eval-lab/test/*.test.cjs; do
+              [[ "$(basename "${f}")" == "view.test.cjs" ]] && continue
+              eval_tests+=("${f}")
+            done
+            node --test "${eval_tests[@]}"
+            BASE_SHA="${base_sha}" HEAD_SHA="$(git rev-parse HEAD)" node --test .tests/plugin-contract.test.mjs
+            node --test .tests/localization.test.mjs .tests/provisioning.test.mjs .tests/publish-workflows.test.mjs
+            node .github/scripts/check-source-size.mjs "${base_sha}"
+            node .github/scripts/check-frozen-plugins.mjs "${base_sha}"
+            .github/scripts/package-plugin.sh eval-lab "${RUNNER_TEMP}/eval-lab.cindy"
 
-          # Push using explicit per-call header so credentials are not persisted in .git/config.
-          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${PR_TOKEN}" | base64 | tr -d '\n')"
-          git -c "http.https://github.com/.extraheader=${auth_header}" push --force-with-lease origin "${branch}"
+            # Push using explicit per-call header so credentials are not persisted in .git/config.
+            auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${PR_TOKEN}" | base64 | tr -d '\n')"
+            git -c "http.https://github.com/.extraheader=${auth_header}" push --force-with-lease origin "${branch}"
+          fi
+
+          existing_pr="$(GH_TOKEN="${PR_TOKEN}" gh pr list -R "${GITHUB_REPOSITORY}" --head "${branch}" --state open --json number --jq '.[0].number // empty')"
+          if [[ "${need_push}" == "false" && -n "${existing_pr}" ]]; then
+            echo "Open PR #${existing_pr} already exists for ${branch}; nothing to update."
+            exit 0
+          fi
 
           body_file="${RUNNER_TEMP}/pr-body.md"
           node -e '
@@ -141,7 +158,6 @@ jobs:
             fs.writeFileSync(process.argv[1], lines.join("\n"), "utf8");
           ' "${body_file}"
 
-          existing_pr="$(GH_TOKEN="${PR_TOKEN}" gh pr list -R "${GITHUB_REPOSITORY}" --head "${branch}" --state open --json number --jq '.[0].number // empty')"
           if [[ -n "${existing_pr}" ]]; then
             GH_TOKEN="${PR_TOKEN}" gh pr edit "${existing_pr}" -R "${GITHUB_REPOSITORY}" \
               --title "chore(eval-lab): 同步默认题库至 ${SYNC_TAG}" \
