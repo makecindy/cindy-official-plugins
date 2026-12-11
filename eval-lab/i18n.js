@@ -152,6 +152,7 @@ Object.assign(english,{
  "派发尚未确认，已暂停自动催办；现有作答保留。": "Dispatch is not confirmed. Automatic follow-up is paused; existing answers are preserved.",
  "本批已结束；环境受阻的作答不计入正式总分。": "This batch has ended. Environment-blocked answers are excluded from the official total.",
  "部分作答受阻，已有成绩已保存。": "Some answers are blocked. Existing results are saved.",
+ "部分失败 Worker 无法自动释放槽位，已暂停派发；请升级 Cindy 或移除该模型后继续，已有成绩已保存。": "Some failed Workers could not release their slots automatically; dispatch is paused. Upgrade Cindy or remove that model to continue; existing results are saved.",
  "主任务按调度清单并行派发，交卷后独立评分并释放槽位。": "The coordinator dispatches answers in parallel from the plan. Submitted answers are graded independently and release their slots.",
  "进度读取暂时冲突，正在自动恢复；已有作答和成绩保留。": "Progress retrieval conflicted. Recovering automatically; existing answers and results are preserved.",
  "等待任务停止回执；已完成成绩保留。": "Waiting for task stop confirmation; completed results are preserved.",
