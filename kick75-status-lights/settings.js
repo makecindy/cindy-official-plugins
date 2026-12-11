@@ -16,7 +16,7 @@ const STRINGS = {
     saved: '已保存，立即生效',
     saveFailed: '保存失败',
     testSent: '已发送试灯请求',
-    hint: '灯效：等待确认=闪烁，运行中=呼吸，完成=常亮，出错=常亮。需要 USB 有线连接，并退出 NuPhyIO。'
+    hint: '灯效：等待确认=青色常亮，运行中=橙色闪烁，完成=绿色慢呼吸，出错=常亮。需要 USB 有线连接，并退出 NuPhyIO。'
   },
   en: {
     enable: 'Enable keyboard light alerts',
@@ -33,7 +33,7 @@ const STRINGS = {
     saved: 'Saved and applied',
     saveFailed: 'Save failed',
     testSent: 'Test requested',
-    hint: 'Effects: waiting = blink, running = breathe, done = solid, error = solid. Requires a USB data connection and NuPhyIO closed.'
+    hint: 'Effects: waiting = solid cyan, running = orange blink, done = slow green breathing, error = solid. Requires a USB data connection and NuPhyIO closed.'
   },
   ja: {
     enable: 'キーボードライト通知を有効にする',
@@ -50,7 +50,7 @@ const STRINGS = {
     saved: '保存して反映しました',
     saveFailed: '保存に失敗しました',
     testSent: 'テストを送信しました',
-    hint: '効果：確認待ち＝点滅、実行中＝呼吸、完了＝点灯、エラー＝点灯。USB データ接続が必要で、NuPhyIO は終了してください。'
+    hint: '効果：確認待ち＝水色で点灯、実行中＝オレンジの点滅、完了＝緑のゆっくりした呼吸、エラー＝点灯。USB データ接続が必要で、NuPhyIO は終了してください。'
   },
   ko: {
     enable: '키보드 조명 알림 사용',
@@ -67,15 +67,15 @@ const STRINGS = {
     saved: '저장되어 적용되었습니다',
     saveFailed: '저장 실패',
     testSent: '테스트를 요청했습니다',
-    hint: '효과: 확인 대기=점멸, 실행 중=호흡, 완료=점등, 오류=점등. USB 데이터 연결이 필요하며 NuPhyIO를 종료하세요.'
+    hint: '효과: 확인 대기=청록색 점등, 실행 중=주황색 점멸, 완료=초록색 느린 호흡, 오류=점등. USB 데이터 연결이 필요하며 NuPhyIO를 종료하세요.'
   }
 };
 
 const DEFAULTS = {
   enabled: true,
-  waiting: '#ff8c00',
-  running: '#ff8c00',
-  done: '#00ff00',
+  waiting: '#24aad3',
+  running: '#e27513',
+  done: '#44ae57',
   error: '#ff0000',
   holdSeconds: 10,
   brightness: 100

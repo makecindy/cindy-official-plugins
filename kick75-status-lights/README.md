@@ -4,9 +4,9 @@ Show Cindy task states on the five side lights of a NuPhy Kick75 IO keyboard, so
 
 | State | Default effect |
 | --- | --- |
-| Waiting for you (permission request, question) | Agent color blinking |
-| Running | Agent color breathing |
-| Done | Solid green, then the original effect |
+| Waiting for you (permission request, question) | Solid cyan |
+| Running | Orange blink |
+| Done | Slow green breathing, then the original effect |
 | Error | Solid red |
 | Idle | Restores the side-light effect captured before takeover |
 

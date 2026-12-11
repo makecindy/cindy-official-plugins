@@ -226,9 +226,9 @@ class Keyboard:
 
 
 COLORS = {
-    'waiting': (255, 140, 0),
-    'running': (255, 140, 0),
-    'done': (0, 255, 0),
+    'waiting': (36, 170, 211),
+    'running': (226, 117, 19),
+    'done': (68, 174, 87),
     'error': (255, 0, 0),
 }
 BACKUP_DIR = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'Kick75StatusLights'
@@ -251,6 +251,7 @@ class Lights:
         self.max_brightness = 100
         self.blink = False
         self.blink_on = True
+        self.blink_period = 0.8
         self.last_blink = 0.0
         self.running = True
         self.thread = None
@@ -339,7 +340,7 @@ class Lights:
             if self.effect == 'blink':
                 # Blink is the only software animation: one write per 0.8s phase.
                 now = time.time()
-                if now - self.last_blink >= 0.8:
+                if now - self.last_blink >= self.blink_period:
                     self.last_blink = now
                     self.blink_on = not self.blink_on
                     try:
@@ -365,7 +366,7 @@ class Lights:
                 # Static (0x02) or firmware breathing (0x03): no periodic writes.
                 time.sleep(.5)
 
-    def set_state(self, state, color=None, effect=None, brightness=None):
+    def set_state(self, state, color=None, effect=None, brightness=None, blink_ms=None):
         if state not in COLORS and state != 'idle':
             raise ValueError('Unsupported state: ' + state)
         self.ensure_thread()
@@ -382,6 +383,11 @@ class Lights:
             self.max_brightness = max(0, min(100, int(brightness))) if brightness is not None else 100
             self.blink = self.effect == 'blink'
             self.blink_on = True
+            if blink_ms is not None:
+                try:
+                    self.blink_period = max(0.15, min(3.0, float(blink_ms) / 1000.0))
+                except (TypeError, ValueError):
+                    self.blink_period = 0.8
             self.last_blink = time.time()
             mode = 3 if self.effect == 'breathe' else 2
             value = 0 if self.effect == 'off' else self.max_brightness
@@ -473,7 +479,8 @@ def main():
                     str(command.get('state') or 'idle'),
                     color=command.get('color'),
                     effect=command.get('effect'),
-                    brightness=command.get('brightness')), request_id)
+                    brightness=command.get('brightness'),
+                    blink_ms=command.get('blinkMs')), request_id)
             elif name == 'test':
                 reply(lights.test(), request_id)
             elif name == 'stop':

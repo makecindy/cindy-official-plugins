@@ -216,6 +216,7 @@ rl.on('line', async function (line) {
       if (Array.isArray(params.color) && params.color.length === 3) command.color = params.color;
       if (typeof params.effect === 'string') command.effect = params.effect;
       if (Number.isFinite(params.brightness)) command.brightness = params.brightness;
+      if (Number.isFinite(params.blinkMs)) command.blinkMs = params.blinkMs;
       const result = await sendCommand(command, 12000);
       if (result && result.ok) reply({ jsonrpc: '2.0', id, result: { state, mode: result.mode } });
       else {

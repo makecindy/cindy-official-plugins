@@ -5,14 +5,19 @@
 
 const DEFAULTS = {
   enabled: true,
-  waiting: '#ff8c00',
-  running: '#ff8c00',
-  done: '#00ff00',
+  waiting: '#24aad3',
+  running: '#e27513',
+  done: '#44ae57',
   error: '#ff0000',
   holdSeconds: 10,
   brightness: 100
 };
-const EFFECTS = { waiting: 'blink', running: 'breathe', done: 'solid', error: 'solid' };
+const EFFECTS = {
+  waiting: { effect: 'solid' },
+  running: { effect: 'blink', blinkMs: 500 },
+  done: { effect: 'breathe' },
+  error: { effect: 'solid' }
+};
 
 const sessions = new Map(); // sessionId -> { phase, changedAtMs }
 const channel = new BroadcastChannel('kick75-status-lights');
@@ -73,10 +78,12 @@ function computeState() {
 
 function statePayload(state) {
   if (state === 'idle') return { state: 'idle' };
+  const effect = EFFECTS[state] || { effect: 'solid' };
   return {
     state,
     color: parseColor(config[state], DEFAULTS[state]),
-    effect: EFFECTS[state] || 'solid',
+    effect: effect.effect,
+    blinkMs: effect.blinkMs,
     brightness: Number(config.brightness) || 100
   };
 }
