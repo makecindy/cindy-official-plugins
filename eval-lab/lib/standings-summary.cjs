@@ -28,8 +28,21 @@ function compactParetoPoint(pt){
 
 function summarizePareto(entries,axis){
  const xOf=axis==='cost'?(e=>e.avgCostUSD):(e=>e.avgDurationSeconds);
- const valid=entries.filter(e=>Number.isFinite(xOf(e))&&xOf(e)>0);
- if(valid.length<2)return {axis,available:false,frontier:[],frontierKeys:new Set(),picks:{},missingCount:entries.length-valid.length};
+ const valid=[],missing=[];
+ for(const e of entries){
+  const x=xOf(e);
+  if(Number.isFinite(x)&&x>0)valid.push(e);
+  else missing.push(e);
+ }
+ const missingModels=missing.map(e=>({
+  model:e.row?.model||e.name,
+  effort:e.row?.effort||null,
+  scorePct:roundNum(e.scorePct,2),
+  answered:e.answered,
+  required:e.required,
+  ...(axis==='cost'&&Number.isInteger(e.row?.costKnownCount)?{costKnownCount:e.row.costKnownCount}:{}),
+ }));
+ if(valid.length<2)return {axis,available:false,frontier:[],frontierKeys:new Set(),picks:{},missingCount:missing.length,missingModels};
  const pts=valid.map(e=>({...e,x:xOf(e),y:e.scorePct}));
  const res=EvalCharts.computePareto(pts);
  return {
@@ -42,7 +55,8 @@ function summarizePareto(entries,axis){
    balanced:compactParetoPoint(res.picks?.balanced),
    top:compactParetoPoint(res.picks?.top),
   },
-  missingCount:entries.length-valid.length,
+  missingCount:missing.length,
+  missingModels,
  };
 }
 
@@ -93,6 +107,7 @@ function summarizeStandings(rawRuns,questions,options={}){
    totalDurationSeconds:roundNum(g.totalDurationSeconds,2),
    avgCostUSD:roundNum(e?.avgCostUSD,4),
    costUSD:roundNum(g.costUSD,4),
+   ...(g.costUSD==null&&g.costKnownCount>0?{costKnownCount:g.costKnownCount}:{}),
    ...(g.costApproximate?{costApproximate:true}:{}),
    avgTokens:e?.avgTokens!=null?Math.round(e.avgTokens):null,
    totalTokens:g.totalTokens,
@@ -146,8 +161,8 @@ function summarizeStandings(rawRuns,questions,options={}){
    fastestTime:compactParetoPoint(fastest),
   },
   pareto:{
-   cost:{available:costPareto.available,frontier:costPareto.frontier,picks:costPareto.picks,missingCount:costPareto.missingCount},
-   time:{available:timePareto.available,frontier:timePareto.frontier,picks:timePareto.picks,missingCount:timePareto.missingCount},
+   cost:{available:costPareto.available,frontier:costPareto.frontier,picks:costPareto.picks,missingCount:costPareto.missingCount,...(costPareto.missingModels.length?{missingModels:costPareto.missingModels}:{})},
+   time:{available:timePareto.available,frontier:timePareto.frontier,picks:timePareto.picks,missingCount:timePareto.missingCount,...(timePareto.missingModels.length?{missingModels:timePareto.missingModels}:{})},
   },
   standings,
   runSummary:statusCounts,

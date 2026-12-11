@@ -227,6 +227,7 @@
   ];
   if(e.avgDurationSeconds!=null)parts.push(`${t('单题耗时')}: ${fmtDurationShort(e.avgDurationSeconds)} (${t('总耗时')} ${fmtDurationShort(e.totalDurationSeconds)})`);
   if(e.avgCostUSD!=null)parts.push(`${t('单题费用')}: ${fmtCostShort(e.avgCostUSD)} (${t('总费用')} ${fmtCostTotal(e.costUSD)})${e.costApproximate?' · '+t('含官方牌价折算'):''}`);
+  else if((e.row?.costKnownCount||0)>0&&e.answered>0)parts.push(`${t('单题费用')}: ${t('未知')} (${t('已记录 {known}/{total} 题费用',{known:e.row.costKnownCount,total:e.answered})})`);
   if(e.avgTokens!=null)parts.push(`${t('单题 Token')}: ${fmtTokensShort(e.avgTokens)} (${t('总计')} ${fmtTokensShort(e.totalTokens)})`);
   return parts.join('\n');
  }
@@ -297,7 +298,9 @@
   const validAll=(entries||[]).filter(spec.isValid);
   const missing=entries.length-validAll.length;
   if(!validAll.length){
-   return `<p class="aa-empty">${esc(t(spec.empty))}</p>`;
+   const actions=metric==='cost'&&opts.costActionsHtml?`<div class="aa-empty-actions">${opts.costActionsHtml}</div>`:'';
+   const note=metric==='cost'&&opts.costNotice?`<p class="aa-missing-note">${esc(opts.costNotice)}</p>`:'';
+   return `<div class="aa-empty"><p>${esc(t(spec.empty))}</p>${actions}${note}</div>`;
   }
   const collapse=!!opts.collapseEfforts;
   const expandedSet=opts.expandedGroups instanceof Set?opts.expandedGroups:new Set(opts.expandedGroups||[]);
@@ -360,7 +363,10 @@
   if(metric==='cost'&&validAll.some(e=>e.costApproximate))footParts.push(t('订阅与插件账号按官方公开 API 牌价折算等价 USD'));
   if(hasIncomplete)footParts.push(t('斜纹柱表示尚未测齐全部题目'));
   if(missing>0)footParts.push(metric==='cost'?t('另 {count} 组费用未知（不记零），未计入',{count:missing}):t('另 {count} 组耗时未知，未计入',{count:missing}));
-  return `<div class="aa-hbar-list">${rowsHtml}${axisHtml}</div>${footParts.length?`<p class="aa-foot">${esc(footParts.join(' · '))}</p>`:''}`;
+  const costNote=metric==='cost'&&opts.costNotice?`<p class="aa-missing-note">${esc(opts.costNotice)}</p>`:'';
+  const missingCostStrip=metric==='cost'&&missing>0&&(opts.costActionsHtml||costNote)?`<div class="aa-missing-strip"><div class="aa-missing-head"><span class="aa-missing-title">${esc(t('另 {count} 组费用未知（不记零），未计入',{count:missing}))}</span>${opts.costActionsHtml?`<div class="aa-missing-actions">${opts.costActionsHtml}</div>`:''}</div>${costNote}</div>`:'';
+  const filteredFoot=missingCostStrip?footParts.filter(p=>p!==t('另 {count} 组费用未知（不记零），未计入',{count:missing})):footParts;
+  return `<div class="aa-hbar-list">${rowsHtml}${axisHtml}</div>${missingCostStrip}${filteredFoot.length?`<p class="aa-foot">${esc(filteredFoot.join(' · '))}</p>`:''}`;
  }
  function renderHorizontalComparisonHTML(entries,opts={}){
   const t=opts.t||defaultT;
@@ -384,7 +390,7 @@
   const sp=BAR_SPECS[activeMetric];
   const tabsHtml=`<div class="aa-axis-tabs" role="group" aria-label="${esc(t('切换比较方式'))}">${metrics.map(m=>`<button type="button" data-bar-metric="${m}" aria-pressed="${activeMetric===m}">${esc(t(BAR_SPECS[m].tab))}</button>`).join('')}</div>`;
   const collapseBtn=hasMulti?`<button type="button" class="aa-collapse-btn" data-toggle-collapse aria-pressed="${collapse}" title="${esc(t('模型较多时，同一模型仅展示成绩最佳的思考强度，点击可展开'))}">${esc(collapse?t('仅看最佳强度 · 展开全部 ({count})',{count:entries.length}):t('合并同模型强度'))}</button>`:'';
-  const body=renderHorizontalPanelHTML(entries,activeMetric,{t,collapseEfforts:collapse,expandedGroups,interactive:opts.interactive});
+  const body=renderHorizontalPanelHTML(entries,activeMetric,{t,collapseEfforts:collapse,expandedGroups,interactive:opts.interactive,costActionsHtml:opts.costActionsHtml,costNotice:opts.costNotice});
   return `<article class="aa-card aa-hbar-card"><div class="aa-hbar-head"><div class="aa-card-head" style="margin:0"><span class="aa-dot" style="background:${esc(sp.dot)}" aria-hidden="true"></span><div><h3>${esc(t(sp.title))}</h3><p class="aa-sub">${esc(t(sp.sub))}</p></div></div><div class="aa-hbar-controls">${tabsHtml}${collapseBtn}</div></div>${body}</article>`;
  }
  // Legacy alias kept for tests/callers expecting a single call.
@@ -457,9 +463,14 @@
    cost:{xOf:e=>e.avgCostUSD,fmtX:fmtCostShort,axisLabel:t('单题平均费用 (USD，对数刻度)'),title:t('成绩与费用性价比前沿')},
    time:{xOf:e=>e.avgDurationSeconds,fmtX:fmtDurationShort,axisLabel:t('单题平均耗时（对数刻度）'),title:t('成绩与速度效率前沿')},
   }[axis];
-  if(!spec)return {svg:'',frontier:[],frontierKeys:new Set(),picks:{},count:0,missing:entries.length};
-  const pts=entries.map(e=>({...e,x:spec.xOf(e),y:e.scorePct})).filter(p=>Number.isFinite(p.x)&&p.x>0);
-  if(pts.length<2)return {svg:'',frontier:[],frontierKeys:new Set(),picks:{},count:pts.length,missing:entries.length-pts.length};
+  if(!spec)return {svg:'',points:[],missingEntries:[...(entries||[])],frontier:[],frontierKeys:new Set(),picks:{},count:0,missing:(entries||[]).length};
+  const pts=[],missingEntries=[];
+  for(const e of entries||[]){
+   const x=spec.xOf(e);
+   if(Number.isFinite(x)&&x>0)pts.push({...e,x,y:e.scorePct});
+   else missingEntries.push(e);
+  }
+  if(pts.length<2)return {svg:'',points:pts,missingEntries,frontier:[],frontierKeys:new Set(),picks:{},count:pts.length,missing:missingEntries.length};
   const {frontier,frontierKeys,picks}=computePareto(pts);
   const w=860,h=404,padL=58,padR=34,padT=30,padB=52;
   const plotW=w-padL-padR,plotH=h-padT-padB;
@@ -502,7 +513,26 @@
    return `<g${clickAttr}><title>${esc(buildTooltip(n,t))}</title>${leader}${halo}${circle}<text x="${lb.tx.toFixed(1)}" y="${lb.ty.toFixed(1)}" text-anchor="${lb.anchor}" class="aa-pt-lbl${n.isFrontier?' is-frontier':''}">${esc(lb.lbl)}</text></g>`;
   }).join('');
   const svg=`<svg class="aa-svg aa-scatter-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(spec.title)}"><rect x="${padL}" y="${padT}" width="${quadW}" height="${quadH}" class="aa-quad"/>${gridY}${gridX}<line x1="${padL}" y1="${padT+plotH}" x2="${w-padR}" y2="${padT+plotH}" class="aa-axis"/><line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT+plotH}" class="aa-axis"/>${paretoLine}${dots}<text x="${(padL+plotW/2).toFixed(1)}" y="${h-10}" text-anchor="middle" class="aa-axis-title">${esc(spec.axisLabel)}</text><text transform="translate(16,${(padT+plotH/2).toFixed(1)}) rotate(-90)" text-anchor="middle" class="aa-axis-title">${esc(t('综合得分 (%)'))}</text></svg>`;
-  return {svg,frontier,frontierKeys,picks,count:pts.length,missing:entries.length-pts.length};
+  return {svg,points:pts,missingEntries,frontier,frontierKeys,picks,count:pts.length,missing:missingEntries.length};
+ }
+ function renderMissingEntriesStrip(missingEntries,axis,opts={}){
+  if(!missingEntries?.length)return '';
+  const t=opts.t||defaultT;
+  const sorted=[...missingEntries].sort(compareBestScore);
+  const maxShow=6;
+  const pills=sorted.slice(0,maxShow).map(e=>{
+   const partialCost=axis==='cost'&&(e.row?.costKnownCount||0)>0&&e.answered>0?` (${e.row.costKnownCount}/${e.answered})`:'';
+   const label=`${e.shortLabel} · ${e.scorePct.toFixed(1)}%${partialCost}`;
+   const clickAttr=opts.interactive?` data-chart-key="${esc(e.key)}" class="aa-miss-pill is-clickable"`:' class="aa-miss-pill"';
+   return `<span${clickAttr} title="${esc(buildTooltip(e,t))}"><i class="aa-leg-dot" style="background:${esc(e.family.color)}"></i>${esc(label)}</span>`;
+  }).join('');
+  const extra=sorted.length>maxShow?`<span class="aa-miss-pill is-more">${esc(t('+{count} 组',{count:sorted.length-maxShow}))}</span>`:'';
+  const heading=axis==='cost'
+   ?t('未入图（{count} 组费用未知，不记零）',{count:sorted.length})
+   :t('未入图（{count} 组耗时未知）',{count:sorted.length});
+  const actions=opts.missingActionsHtml?`<div class="aa-missing-actions">${opts.missingActionsHtml}</div>`:'';
+  const notice=opts.missingNotice?`<p class="aa-missing-note">${esc(opts.missingNotice)}</p>`:'';
+  return `<div class="aa-missing-strip"><div class="aa-missing-head"><span class="aa-missing-title">${esc(heading)}</span>${actions}</div><div class="aa-missing-list">${pills}${extra}</div>${notice}</div>`;
  }
  function renderFamilyLegend(entries,t){
   const seen=new Map();
@@ -535,10 +565,10 @@
   if(!titles)return {...res,html:''};
   const footParts=[];
   if(opts.collapsedHiddenCount>0)footParts.push(t('已折叠同模型其余 {count} 档思考强度（仅显示每模型最高分强度）',{count:opts.collapsedHiddenCount}));
-  if(axis==='cost'&&entries.some(e=>e.avgCostUSD!=null&&e.costApproximate))footParts.push(t('订阅与插件账号按官方公开 API 牌价折算等价 USD'));
-  if(res.missing>0)footParts.push(axis==='cost'?t('仅展示含已知 USD 费用的 {shown} 组配置；另 {missing} 组费用未知（不记零）未入图',{shown:res.count,missing:res.missing}):t('仅展示含耗时记录的 {shown} 组配置；另 {missing} 组耗时未知未入图',{shown:res.count,missing:res.missing}));
+  if(axis==='cost'&&res.points.some(e=>e.costApproximate))footParts.push(t('订阅与插件账号按官方公开 API 牌价折算等价 USD'));
+  const missingStrip=renderMissingEntriesStrip(res.missingEntries,axis,{t,interactive:opts.interactive,missingActionsHtml:opts.missingActionsHtml,missingNotice:opts.missingNotice});
   const note=footParts.length?`<p class="aa-foot">${esc(footParts.join(' · '))}</p>`:'';
-  const html=`<article class="aa-card aa-pareto-card"><div class="aa-pareto-head"><div><h3>${esc(titles.title)}</h3><p class="aa-sub">${esc(titles.sub)}</p></div>${opts.controlsHtml||''}</div>${renderFamilyLegend(entries,t)}${res.svg}${renderFrontierPicks(res.picks,axis,t)}${note}</article>`;
+  const html=`<article class="aa-card aa-pareto-card"><div class="aa-pareto-head"><div><h3>${esc(titles.title)}</h3><p class="aa-sub">${esc(titles.sub)}</p></div>${opts.controlsHtml||''}</div>${renderFamilyLegend(res.points,t)}${res.svg}${renderFrontierPicks(res.picks,axis,t)}${missingStrip}${note}</article>`;
   return {...res,html};
  }
  const SHARED_CSS=`
@@ -550,7 +580,22 @@
 .aa-dot{width:11px;height:11px;border-radius:3px;flex:none;margin-top:4px}
 .aa-sub{font-size:12px;color:var(--muted,#737373);margin:2px 0 0;line-height:1.4}
 .aa-foot{font-size:11px;color:var(--muted,#737373);margin:10px 0 0;line-height:1.45}
-.aa-empty{font-size:12px;color:var(--muted,#737373);padding:40px 12px;text-align:center;margin:0}
+.aa-empty{font-size:12px;color:var(--muted,#737373);padding:32px 12px;text-align:center;margin:0}
+.aa-empty p{margin:0}
+.aa-empty-actions{display:flex;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:12px}
+.aa-missing-strip{margin-top:12px;padding:10px 12px;border-radius:10px;border:1px dashed var(--line,#d7d7d4);background:color-mix(in srgb,var(--hover,#e9e9e6) 34%,transparent)}
+.aa-missing-head{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}
+.aa-missing-title{font-size:11.5px;font-weight:600;color:var(--muted,#737373)}
+.aa-missing-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.aa-missing-btn{border:1px solid var(--line,#d7d7d4);background:var(--paper,#fff);border-radius:999px;min-height:28px;padding:3px 11px;font-size:11.5px;font-weight:500;color:var(--text,#262626);cursor:pointer;white-space:nowrap}
+.aa-missing-btn:hover:not(:disabled){background:var(--hover,#e9e9e6)}
+.aa-missing-btn:disabled{opacity:.55;cursor:default}
+.aa-missing-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.aa-miss-pill{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;padding:2px 9px;border-radius:999px;background:var(--paper,#fff);border:1px solid var(--line,#d7d7d4);color:var(--text,#262626);font-variant-numeric:tabular-nums;max-width:100%}
+.aa-miss-pill.is-clickable{cursor:pointer}
+.aa-miss-pill.is-clickable:hover{border-color:var(--text,#262626)}
+.aa-miss-pill.is-more{color:var(--muted,#737373);background:transparent}
+.aa-missing-note{font-size:11.5px;color:var(--muted,#737373);margin:8px 0 0;line-height:1.45}
 .aa-hbar-card{margin:0 0 16px}
 .aa-hbar-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
 .aa-hbar-head h3{font-size:16px;font-weight:650;margin:0;line-height:1.3}

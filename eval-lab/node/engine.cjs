@@ -132,10 +132,28 @@ function reviewMetadata(review){const out={};if(!review||typeof review!=='object
 async function readReview(file){try{const review=await readMetadata(file);return review&&typeof review==='object'&&!Array.isArray(review)?review:null;}catch(e){if(e.code==='ENOENT')return {};if(e.code==='PACKAGE_INVALID'||e instanceof SyntaxError)return null;throw e;}}
 async function effectiveResult(dir){const result=await read(path.join(dir,'result.json'));return {...result,...reviewMetadata(await readReview(path.join(dir,'assessment-review.json')))};}
 async function reconcileResult(p){
- const {dir,r}=await loadRun(p),old=await effectiveResult(dir),prior=await readReview(path.join(dir,'assessment-review.json'));if(prior===null)throw Error('评分诊断损坏，请恢复诊断文件后重试费用复核；原成绩保留。');const bank=await bankInfo(r.bank),questionDir=await within(bank.root,bank.manifest.questions.find(q=>q.key===r.question).path);
- const environmentDiagnostic=await environmentEvidence(r.workspace,path.join(questionDir,'candidate'));
- const updates={qualityVersion:2,environmentDiagnostic};
- if(p.receipt){const t=timing(p.receipt);for(const [k,v] of Object.entries(t))if(v!=null&&v!=='unavailable'&&v!=='unknown')updates[k]=v;const eff=observedExecutedEffort(r.effort,p.receipt);if(eff)updates.executedEffort=eff;}
+ const {dir,r}=await loadRun(p),old=await effectiveResult(dir),prior=await readReview(path.join(dir,'assessment-review.json'));if(prior===null)throw Error('评分诊断损坏，请恢复诊断文件后重试费用复核；原成绩保留。');
+ let updates;
+ if(p.usageOnly===true){
+  updates={qualityVersion:2};
+  let changed=false;
+  if(p.receipt){
+   const t=timing(p.receipt);
+   if(old.costUSD==null&&t.costUSD!=null){updates.costUSD=t.costUSD;if(t.costBasis&&t.costBasis!=='unknown')updates.costBasis=t.costBasis;changed=true;}
+   for(const k of ['totalTokens','durationSeconds','queueSeconds','timingBasis']){
+    const v=t[k];
+    if((old[k]==null||old[k]==='unavailable'||old[k]==='unknown')&&v!=null&&v!=='unavailable'&&v!=='unknown'){updates[k]=v;changed=true;}
+   }
+   const eff=observedExecutedEffort(r.effort,p.receipt);
+   if(!old.executedEffort&&eff){updates.executedEffort=eff;changed=true;}
+  }
+  if(!changed)return {...publicResult(old),runId:r.runId};
+ }else{
+  const bank=await bankInfo(r.bank),questionDir=await within(bank.root,bank.manifest.questions.find(q=>q.key===r.question).path);
+  const environmentDiagnostic=await environmentEvidence(r.workspace,path.join(questionDir,'candidate'));
+  updates={qualityVersion:2,environmentDiagnostic};
+  if(p.receipt){const t=timing(p.receipt);for(const [k,v] of Object.entries(t))if(v!=null&&v!=='unavailable'&&v!=='unknown')updates[k]=v;const eff=observedExecutedEffort(r.effort,p.receipt);if(eff)updates.executedEffort=eff;}
+ }
  const target=path.join(dir,'assessment-review.json'),tmp=target+'.'+crypto.randomUUID()+'.tmp';
  // Keep old review records for audit, but retire their untrusted score overrides.
  if(prior.qualityVersion===1)await fs.copyFile(target,path.join(dir,'assessment-review-v1.json'),require('node:fs').constants.COPYFILE_EXCL).catch(e=>{if(e.code!=='EEXIST')throw e;});
