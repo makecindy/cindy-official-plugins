@@ -8,6 +8,22 @@ const {translate}=require('../i18n.js');
 const q=id=>({questionId:id,title:'Q '+id,revision:'v1',releaseHash:'rel',distributionHash:'dist'});
 const run=(qid,model,score,extra={})=>({...q(qid),runId:`${model}-${qid}-${extra.effort||'high'}`,model,harness:'codex',provider:'prov-'+model,effort:extra.effort||'high',status:'graded',scoreExact:String(score),gradedAt:'2026-12-10T00:00:00Z',...extra});
 
+test('historical averages weight each answered question equally and preserve actual totals',()=>{
+ const rows=[
+  run('a','model',1,{runId:'first',costUSD:1,durationSeconds:60,totalTokens:100}),
+  run('a','model',1,{runId:'second',costUSD:3,durationSeconds:120,totalTokens:300}),
+  run('b','model',1,{costUSD:4,durationSeconds:150,totalTokens:400}),
+ ];
+ const questions=[q('a'),q('b'),q('unanswered')];
+ const [entry]=EvalCharts.enrichRows(aggregate(rows,questions,'average'));
+ assert.deepEqual([entry.avgCostUSD,entry.avgDurationSeconds,entry.avgTokens],[3,120,300]);
+ assert.deepEqual([entry.costUSD,entry.totalDurationSeconds,entry.totalTokens],[8,330,800]);
+ rows[0].costUSD=null;
+ const [unknown]=EvalCharts.enrichRows(aggregate(rows,questions,'average'));
+ assert.equal(unknown.avgCostUSD,null);
+ assert.equal(unknown.avgDurationSeconds,120);
+});
+
 test('computePareto finds exact upper-left frontier and identifies efficient, balanced, and top picks',()=>{
  const pts=[
   {key:'cheap-ok',shortLabel:'Cheap',x:0.10,y:45,complete:true},

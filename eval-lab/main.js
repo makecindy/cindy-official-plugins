@@ -1055,8 +1055,15 @@ async function action(name,args={},callId,mobilePageId){
    if(!Array.isArray(configurations)||!configurations.length)throw Error('请选择模型和强度');
    const extraDeviceIds=configurations.map(x=>x?.agentDeviceId).filter(validAgentDeviceId);
    const models=await readModels(current.customModels,{allowRemote,extraDeviceIds});
-   const chosen=[...new Map(configurations.map(x=>{const c=verifiedConfiguration(x,models,allowRemote);return [JSON.stringify(c),c];})).values()];
-   const requested=[...new Set(args.questions)];if(requested.length*chosen.length>200)throw Error('单批最多 200 份作答，请分批运行');
+   const verified=configurations.map(x=>verifiedConfiguration(x,models,allowRemote));
+   const unique=configs=>[...new Map(configs.map(cfg=>[configIdentity(cfg),cfg])).values()];
+   const chosen=unique(verified),requested=[...new Set(args.questions)],indexes=args.configurationIndexes;
+   let questionConfigs=requested.map(()=>chosen);
+   if(indexes!==undefined){
+    if(!Array.isArray(indexes)||indexes.length!==requested.length||requested.length!==args.questions.length||indexes.some(list=>!Array.isArray(list)||!list.length||list.some(index=>!Number.isInteger(index)||index<0||index>=verified.length)))throw Error('补测配置无效，请重新选择题目和模型。');
+    questionConfigs=indexes.map(list=>unique(list.map(index=>verified[index])));
+   }
+   if(questionConfigs.reduce((sum,list)=>sum+list.length,0)>200)throw Error('单批最多 200 份作答，请分批运行');
    const concurrency=args.concurrency??null;if(concurrency!==null&&(!Number.isInteger(concurrency)||concurrency<1))throw Error('同时作答数必须为正整数');
    const permissionMode=args.permissionMode??'auto';if(!(await permissionModes()).includes(permissionMode))throw Error('当前 Cindy 不支持所选权限，请更新 Cindy 或改用 Auto');
    const permissionPinned=(await hostCaps()).teamWorkerPermissions===true;
@@ -1065,7 +1072,7 @@ async function action(name,args={},callId,mobilePageId){
    const allowDownload=args.downloadConfirmed!==false;
    const questions=await resolveQuestions(requested,true,expectedIndexId,allowDownload,expectedIndexIds);
    if(launchCancelled)return {id:'preparation',status:'cancelled',phase:'cancelled',total:0,finished:0,items:[],message:'已停止准备。'};
-   const batch={concurrency,permissionMode,...(permissionPinned?{permissionPinned:true}:{}),id:crypto.randomUUID(),mode:'coordinator',status:'running',createdAt:new Date().toISOString(),items:questions.flatMap(question=>chosen.map(config=>({runId:crypto.randomUUID(),question,config,status:'pending',...(permissionPinned?{permissionMode}:{})})))};
+   const batch={concurrency,permissionMode,...(permissionPinned?{permissionPinned:true}:{}),id:crypto.randomUUID(),mode:'coordinator',status:'running',createdAt:new Date().toISOString(),items:questions.flatMap((question,index)=>questionConfigs[index].map(config=>({runId:crypto.randomUUID(),question,config,status:'pending',...(permissionPinned?{permissionMode}:{})})))};
    await updateConfig(c=>({...c,batch}));if(launchCancelled){batch.stopRequestedAt=Date.now();await updateConfig(c=>({...c,batch}));return stopBatch(batch);}progress('题库已就绪，正在创建独立任务…');return await advanceBatch();
   }finally{launching=false;}
  }

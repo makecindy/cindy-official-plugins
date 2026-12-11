@@ -56,6 +56,20 @@
  function modelGroupKey(r){
   return JSON.stringify([r.model||'',r.harness||'',r.provider||'',r.agentDeviceId||'',r.permissionMode||'']);
  }
+ function perQuestionAverage(questions,metric,allowZero=true){
+  if(!questions.length)return null;
+  let sum=0;
+  for(const {selected} of questions){
+   let total=0;
+   for(const attempt of selected){
+    const value=attempt[metric];
+    if(!Number.isFinite(value)||value<0||(!allowZero&&value===0))return null;
+    total+=value;
+   }
+   sum+=total/selected.length;
+  }
+  return sum>0?sum/questions.length:null;
+ }
  function enrichRows(rows,opts={}){
   const list=(rows||[]).filter(r=>(Number(r?.answered)||0)>0);
   const permSet=new Set(list.map(r=>r.permissionMode||null));
@@ -72,9 +86,10 @@
    const answered=Number(r.answered)||0,required=Number(r.required)||0;
    const scorePct=required>0?(r.total/required)*100:0;
    const avgScorePct=answered>0?(r.total/answered)*100:0;
-   const avgDurationSeconds=answered>0&&Number.isFinite(r.totalDurationSeconds)&&r.totalDurationSeconds>0?r.totalDurationSeconds/answered:null;
-   const avgCostUSD=answered>0&&Number.isFinite(r.costUSD)&&r.costUSD>0?r.costUSD/answered:null;
-   const avgTokens=answered>0&&Number.isFinite(r.totalTokens)&&r.totalTokens>0?r.totalTokens/answered:null;
+   const questions=r.details.filter(d=>d.selected.length);
+   const avgDurationSeconds=perQuestionAverage(questions,'durationSeconds');
+   const avgCostUSD=perQuestionAverage(questions,'costUSD');
+   const avgTokens=perQuestionAverage(questions,'totalTokens',false);
    const fam=inferFamily(r.model);
    const effortText=getEffort(r);
    const tags=getTags(r,mixedPerm).filter(Boolean);

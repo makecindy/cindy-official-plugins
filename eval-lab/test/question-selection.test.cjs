@@ -28,7 +28,7 @@ function loadSelectionHelpers(initial){
   chosenPermission:()=>initial.permission||'bypassPermissions',
   permissionLabel:m=>m==='bypassPermissions'?'完全权限':'Auto 审批',
  };
- vm.runInNewContext(snippet+';this.__sel=selectedQuestionsByBank;',ctx);
+ vm.runInNewContext(snippet+';this.__sel=selectedQuestionsByBank;this.__missingOnly=missingOnly;',ctx);
  return {ctx,elements,$};
 }
 
@@ -49,8 +49,8 @@ test('questionCoverage detects unchanged v2 scores on v3 bank and computes exact
  });
  const cov=ctx.questionCoverage();
  assert.deepEqual(Array.from(cov.missingKeys),['perf-jsonl-hotpaths@v2','opt-routing-cost-sim@v1']);
- assert.deepEqual({...cov.byKey.get('opt-cshare-compression@v2')},{graded:1,total:1,missing:0});
- assert.deepEqual({...cov.byKey.get('perf-jsonl-hotpaths@v2')},{graded:0,total:1,missing:1});
+ assert.equal(cov.byKey.get('opt-cshare-compression@v2').missing,0);
+ assert.equal(cov.byKey.get('perf-jsonl-hotpaths@v2').missing,1);
 
  ctx.summary();
  assert.equal($('#missing-only').hidden,false);
@@ -58,7 +58,7 @@ test('questionCoverage detects unchanged v2 scores on v3 bank and computes exact
  assert.match($('#missing-only').innerHTML,/仅补测缺失 \(2\)/);
  assert.equal($('#bank-description').textContent,'3 道题 · 跨平台');
 
- ctx.__sel.set('default',new Set(cov.missingKeys));
+ ctx.__sel.set('default',ctx.__missingOnly);
  ctx.summary();
  assert.equal(ctx.selectedBankQuestions().length,2);
  assert.equal($('#missing-only').getAttribute('aria-pressed'),'true');
@@ -74,6 +74,29 @@ test('questionCoverage detects unchanged v2 scores on v3 bank and computes exact
  });
  autoCtx.summary();
  assert.equal($auto('#missing-only').hidden,true);
+});
+
+test('missing-only schedules configuration × question gaps even when every question is partially covered',()=>{
+ const qs=['a','b'].map(questionId=>({key:questionId+'@v1',questionId,title:questionId,revision:'v1',sourceKey:'source'}));
+ const first={model:'m',harness:'codex',effort:'high',provider:'p'};
+ const second={...first,effort:'low'};
+ const runs=[{...qs[0],...first,runId:'a',status:'graded',scoreExact:'0',permissionMode:'auto'}, {...qs[1],...second,runId:'b',status:'graded',scoreExact:'1',permissionMode:'auto'}];
+ const {ctx,$}=loadSelectionHelpers({state:{banks:[{id:'default',questions:qs}],runs},configs:[first,second],permission:'auto'});
+ ctx.summary();
+ assert.equal($('#missing-only').hidden,false);
+ ctx.__sel.set('default',ctx.__missingOnly);
+ const selection=ctx.launchSelection();
+ assert.deepEqual(Array.from(selection.questions),['a@v1','b@v1']);
+ assert.deepEqual(Array.from(selection.configurationIndexes,indexes=>Array.from(indexes)),[[1],[0]]);
+ ctx.summary();
+ assert.match($('#summary').innerHTML,/<b>2<\/b>/);
+ runs.push({...runs[0],...second,runId:'c'}, {...runs[1],...first,runId:'d'});
+ ctx.summary();
+ assert.equal($('#start').disabled,true);
+ ctx.__sel.set('default',new Set(['a@v1']));
+ ctx.summary();
+ assert.equal(ctx.launchSelection().configurationIndexes,null);
+ assert.equal($('#start').disabled,false);
 });
 
 test('question selection English translations leave no Chinese characters',()=>{

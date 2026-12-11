@@ -158,6 +158,20 @@ test('legacy completed receipts preserve environment-invalid grades across recov
   assert.equal(recovered.config.batch.items[0].status,status);
  }
 });
+test('start dispatches only the requested configuration indexes for each question',async()=>{
+ const b=bridge(),questions=['online:fixture:q1@v1','online:fixture:q2@v1'];
+ const request=b.cindy.node.request;
+ b.cindy.node.request=async x=>x.method==='bank'?{ok:true,result:{questions:questions.map(key=>({key}))}}:request(x);
+ const parameters={questions,configurations:[configuration,{...configuration,effort:'low'}]};
+ for(const configurationIndexes of [[[1]],[[2],[0]],[[1],[]]]){
+  await b.ui(crypto.randomUUID(),'start',{...parameters,configurationIndexes});
+  assert.equal(b.replies.at(-1).ok,false);
+  assert.equal(b.config.batch,undefined);
+ }
+ await b.ui('missing','start',{...parameters,configurationIndexes:[[1,1],[0]]});
+ assert.equal(b.replies.at(-1).ok,true);
+ assert.deepEqual(b.config.batch.items.map(item=>[item.question,item.config.effort]),[[questions[0],'low'],[questions[1],'high']]);
+});
 test('oversized batches fail before any question download or installation',async()=>{
  const b=bridge();await b.ui('large','start',{questions:Array.from({length:201},(_,i)=>'question-'+i),configurations:[configuration]});
  assert.equal(b.replies.find(x=>x.id==='large').ok,false);
