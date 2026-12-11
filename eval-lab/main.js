@@ -218,7 +218,7 @@ async function advanceCoordinator(j){
   const waves=batchWaves(j),wanted=batchPermission(j);
   const permMessage=wanted==='bypassPermissions'?'开启完全权限后，主任务和 Worker 不再逐项审批，直接继续评测。':j.permissionPinned?'启用 Auto 自动审批后，主任务和 Worker 将按此权限继续评测。':'启用 Auto 自动审批后，主任务按此权限继续评测；Worker 沿用 Cindy 的 Worker 默认权限。';
   if(j.items.every(doneItem)&&waves.every(w=>!w.state.controlRun&&!w.state.plan)){
-   j.status=j.items.some(x=>x.status==='graded')?'completed':'cancelled';j.phase=j.status;j.message=j.status==='cancelled'?'已移除全部待测模型，评测已停止。':'';clearTerminalResidue(j,waves);await saveBatch(j);return jobView(j);
+   j.status=j.items.some(x=>x.status==='graded')?'completed':'cancelled';j.phase=j.status;j.message=j.status==='cancelled'?'已移除全部待测模型，评测已停止。':'';clearTerminalResidue(j,waves);await saveBatch(j);return finishBatchView(j);
   }
   const permissionWaves=[],readyWaves=[];
   for(const wave of waves){
@@ -239,7 +239,7 @@ async function advanceCoordinator(j){
    // Auto batches may keep a Full access coordinator: the team still pins its Workers to Auto.
    if(!(granted===wanted||(wanted==='auto'&&j.permissionPinned&&granted==='bypassPermissions'))){
     permissionWaves.push(wave);
-    if(waves.length===1){j.phase='permission';j.message=permMessage;await saveBatch(j);return jobView(j);}
+    if(waves.length===1){j.phase='permission';j.message=permMessage;await saveBatch(j);return finishBatchView(j);}
     continue;
    }
    if(!st.coordinator.workingDir)throw Error('评测主任务目录不可用，请检查任务目录后重试；已有作答保留。');
@@ -283,11 +283,11 @@ async function advanceCoordinator(j){
    if(permissionWaves.includes(wave)){preObserved.push({wave,team,blocked:true,activeWorkers});continue;}
    if(team.waitingForUser){
     await revealCoordinator(j,wave);
-    if(waves.length===1){j.phase='awaiting_confirmation';j.message='评测主任务正在等待你的确认。请在侧栏打开评测主任务处理确认；插件不会代替你批准或自动催办。';await saveBatch(j);return jobView(j);}
+    if(waves.length===1){j.phase='awaiting_confirmation';j.message='评测主任务正在等待你的确认。请在侧栏打开评测主任务处理确认；插件不会代替你批准或自动催办。';await saveBatch(j);return finishBatchView(j);}
     preObserved.push({wave,team,waiting:true,activeWorkers});continue;
    }
    if(j.status!=='stopping'&&await coordinatorApprovalBlocked(j,wave)){
-    if(waves.length===1)return jobView(j);
+    if(waves.length===1)return finishBatchView(j);
     preObserved.push({wave,team,blocked:true,activeWorkers});continue;
    }
    preObserved.push({wave,team,activeWorkers,runnable:true});
@@ -341,7 +341,7 @@ async function advanceCoordinator(j){
    }else if(!team.leadWorking&&assignments.length){
     const signature=JSON.stringify(assignments.map(x=>x.label));
     if(signature!==st.scheduleSignature||Date.now()-(st.lastCheckAt||0)>120000){
-     if(signature===st.scheduleSignature&&(st.checks||0)>=3){stalled=true;if(waves.length===1){j.phase='blocked';j.message='派发尚未确认，已暂停自动催办；现有作答保留。';await saveBatch(j);return jobView(j);}continue;}
+     if(signature===st.scheduleSignature&&(st.checks||0)>=3){stalled=true;if(waves.length===1){j.phase='blocked';j.message='派发尚未确认，已暂停自动催办；现有作答保留。';await saveBatch(j);return finishBatchView(j);}continue;}
      st.checks=signature===st.scheduleSignature?(st.checks||0)+1:0;st.scheduleSignature=signature;st.lastCheckAt=Date.now();st.checkSequence=(st.checkSequence||0)+1;
      await coordinatorMessage(j,'读取最新调度清单 '+JSON.stringify(schedule.path)+'，核对现有 label 后只派发 assignments。容量不足等待回报；不要重发 active/settled。','schedule-'+st.checkSequence,wave);
     }
@@ -366,9 +366,8 @@ async function advanceCoordinator(j){
   }
   else {j.phase=totalActive?'answering':'coordinating';j.message='主任务按调度清单并行派发，交卷后独立评分并释放槽位。';}
   delete j.retryAt;delete j.readRetryCount;await saveBatch(j);
-  notifyBatchRoutineEvents(j);
- }catch(e){if(e.message==='EVAL_STOP_REQUESTED')return stopBatch(j);await recordBatchError(j,e);notifyBatchRoutineEvents(j);}
- return jobView(j);
+ }catch(e){if(e.message==='EVAL_STOP_REQUESTED')return stopBatch(j);await recordBatchError(j,e);}
+ return finishBatchView(j);
 }
 
 const channel=new BroadcastChannel('eval-lab');
@@ -395,8 +394,12 @@ function notifyBatchRoutineEvents(j){
   void emitRoutineEvent('eval.batch.completed','batch-completed:'+j.id,j.status==='completed'?`评测批次已完成（${gradedCount}/${base.length} 已评分）`:'评测批次已停止',{batchId:j.id,status:j.status,total:base.length,finished:base.filter(doneItem).length,gradedCount,failedCount,invalidCount});
  }else if(['blocked','awaiting_confirmation','permission'].includes(j.phase)||j.status==='needs_attention'){
   const doneCount=base.filter(doneItem).length;
-  void emitRoutineEvent('eval.batch.blocked',`batch-blocked:${j.id}:${j.phase}:${doneCount}`,`评测批次需要关注（${j.phase}）`,{batchId:j.id,phase:j.phase,status:j.status,message:String(j.message||'').slice(0,500)});
+  void emitRoutineEvent('eval.batch.blocked',`batch-blocked:${j.id}:${j.status}:${j.phase}:${doneCount}`,`评测批次需要关注（${j.phase}）`,{batchId:j.id,phase:j.phase,status:j.status,message:String(j.message||'').slice(0,500)});
  }
+}
+function finishBatchView(j){
+ notifyBatchRoutineEvents(j);
+ return jobView(j);
 }
 function notifyCalibrationRoutineEvent(idVal,revision,result){
  if(!result?.checkId||typeof cindy.routines?.request!=='function')return;
@@ -720,7 +723,7 @@ async function stopBatch(j){
    if(item.hostRun){const run=await cindy.tasks.cancel({runId:item.hostRun.runId,requestKey:j.id+':stop:'+item.runId});if(!terminalRun(run)){pending=true;continue;}if(run.status==='completed'){await assessLegacyCompletion(j,item,run);continue;}}
    item.status='cancelled';
   }
-  j.status=pending?'stopping':'cancelled';j.phase=j.status;j.message=pending?'等待任务停止回执；已完成成绩保留。':'评测已停止，已完成成绩保留。';await saveBatch(j);return jobView(j);
+  j.status=pending?'stopping':'cancelled';j.phase=j.status;j.message=pending?'等待任务停止回执；已完成成绩保留。':'评测已停止，已完成成绩保留。';await saveBatch(j);return finishBatchView(j);
  }
  const waves=batchWaves(j),startedWaves=[];
  for(const wave of waves){
@@ -734,7 +737,7 @@ async function stopBatch(j){
   }
   if(!unstarted&&st.coordinator?.taskId)startedWaves.push(wave);
  }
- if(!startedWaves.length){j.status='cancelled';j.phase='cancelled';j.message='已停止准备，没有派发新的作答。';for(const i of j.items.filter(x=>!doneItem(x)))i.status='cancelled';await saveBatch(j);return jobView(j);}
+ if(!startedWaves.length){j.status='cancelled';j.phase='cancelled';j.message='已停止准备，没有派发新的作答。';for(const i of j.items.filter(x=>!doneItem(x)))i.status='cancelled';await saveBatch(j);return finishBatchView(j);}
  j.status='stopping';j.phase='stopping';j.message='正在停止评测，已完成的作答和成绩保留。';await saveBatch(j);
  let allEnded=true,anyPendingRelease=false,anyLeadWorking=false,anyWaiting=false,anyActiveWorkers=false,anyUngraded=false;
  const stopObserved=[];
@@ -768,10 +771,10 @@ async function stopBatch(j){
  }
  if(!anyActiveWorkers)await gradeDeferredTimingItems(j);
  const anyDeferredPending=j.items.some(item=>item.deferredTimingGrade&&!doneItem(item)&&!item.cancelRequested);
- if(anyUngraded||j.items.some(item=>!item.cancelRequested&&hasUngradedSubmission(item)&&(!item.deferredTimingGrade||item.status==='blocked'))){j.phase='blocked';j.message='已停止派发，已交卷作答的评分尚未完成；文件保留，请处理评分错误后重试。';await saveBatch(j);return jobView(j);}
+ if(anyUngraded||j.items.some(item=>!item.cancelRequested&&hasUngradedSubmission(item)&&(!item.deferredTimingGrade||item.status==='blocked'))){j.phase='blocked';j.message='已停止派发，已交卷作答的评分尚未完成；文件保留，请处理评分错误后重试。';await saveBatch(j);return finishBatchView(j);}
  if(allEnded&&!anyPendingRelease&&!anyLeadWorking&&!anyWaiting&&!anyActiveWorkers&&!anyDeferredPending){j.status='cancelled';j.phase='cancelled';j.message='评测已停止，已完成成绩保留。';for(const item of j.items.filter(x=>!doneItem(x)))item.status='cancelled';clearTerminalResidue(j,waves);}
  else j.message='等待主任务停止回执；未确认前不会开始新批次。';
- await saveBatch(j);return jobView(j);
+ await saveBatch(j);return finishBatchView(j);
 }
 let advancing=null,batchWork=Promise.resolve();
 function withBatchWork(fn){
@@ -799,7 +802,7 @@ async function advanceBatchOnce(){
  }
  if(j.stopRequestedAt)return stopBatch(j);
  if(j.phase==='recovering'&&Date.now()<(j.retryAt||0))return jobView(j);
- const item=j.items.find(x=>!doneItem(x));if(!item){j.status='completed';await saveBatch(j);return jobView(j);}
+ const item=j.items.find(x=>!doneItem(x));if(!item){j.status='completed';await saveBatch(j);return finishBatchView(j);}
  try{
   // Unpublished single-task batches may settle existing work, but never dispatch more.
   await recoverLegacyRun(j,item);
@@ -816,7 +819,7 @@ async function advanceBatchOnce(){
   if(j.items.every(doneItem))j.status='completed';
   delete j.retryAt;delete j.readRetryCount;await saveBatch(j);
  }catch(e){if(e.message==='EVAL_STOP_REQUESTED')return stopBatch(j);await recordBatchError(j,e);}
- return jobView(j);
+ return finishBatchView(j);
 }
 let authorChecking=false;
 // Catalog entries of one index, resolved against its most recently verified cached version.
@@ -1557,6 +1560,8 @@ async function action(name,args={},callId,mobilePageId){
  if(name==='export_report'){
   const format=args.format==='poster_svg'?'poster_svg':'html';
   const hasScope=!!(args.bankId||args.questionKey||args.standings);
+  const hasRunIds=Array.isArray(args.runIds)&&args.runIds.length>0;
+  if(!hasScope&&!hasRunIds)throw Error('请提供 bankId、questionKey 或 runIds 以导出报告。');
   let exportParams={...args,format};
   if(hasScope&&!args.standings){
    const c=await readyConfig(),bank=await questionCatalog(),banks=buildBanksList(bank,c);
@@ -1565,7 +1570,6 @@ async function action(name,args={},callId,mobilePageId){
    const title=scope.isDefault&&locale!=='zh-CN'?'Cindy Practical Evaluation Bank':scope.title;
    exportParams.standings={title,mode:args.mode==='average'?'average':'latest',questions:scope.questions};
   }
-  if(format==='poster_svg'&&!exportParams.standings)throw Error('导出 poster_svg 分享海报需要提供 bankId 或 questionKey。');
   const result=await node('export',exportParams,callId);
   if(args.saveToLibrary===true){
    const ext=format==='poster_svg'?'share.svg':'report.html';

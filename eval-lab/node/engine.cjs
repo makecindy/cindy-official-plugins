@@ -155,11 +155,25 @@ async function loadSelectedRuns(p){
  }
  throw Error('Select results');
 }
+function deriveStandingsFromRuns(runs,p){
+ const {questionKey}=require('../standings.js');
+ const byKey=new Map();
+ for(const r of runs){
+  const qid=r?.questionId||String(r?.key||'').split(':').pop().split('@')[0];
+  if(!qid)continue;
+  const q={key:`${qid}@${r.revision||'v1'}`,questionId:qid,title:r.title||r.question||qid,revision:r.revision||'',releaseHash:r.releaseHash||'',distributionHash:r.distributionHash||''};
+  const k=questionKey(q);
+  if(!byKey.has(k))byKey.set(k,q);
+ }
+ const questions=[...byKey.values()];
+ const defaultTitle=questions.length===1?(questions[0].title||questions[0].questionId):(p.locale==='zh-CN'?'评测成绩':'Evaluation Standings');
+ return {title:typeof p.title==='string'&&p.title.trim()?p.title.trim():defaultTitle,mode:p.mode==='average'?'average':'latest',questions};
+}
 async function exportReport(p){
  const selected=await loadSelectedRuns(p);
  if(p.format==='poster_svg'){
-  if(!p.standings)throw Error('Standings options are required for poster_svg export');
-  return require('../lib/standings-summary.cjs').exportPosterSvg(selected,{...p.standings,locale:p.locale,theme:p.theme,collapseEfforts:p.collapseEfforts,maxRows:p.maxRows});
+  const standingsOpts=p.standings||deriveStandingsFromRuns(selected,p);
+  return require('../lib/standings-summary.cjs').exportPosterSvg(selected,{...standingsOpts,locale:p.locale,theme:p.theme,collapseEfforts:p.collapseEfforts,maxRows:p.maxRows});
  }
  return {format:'html',html:p.standings?require('../lib/standings-report.cjs')(selected.map(publicResult),{...p.standings,locale:p.locale}):report(selected,p.locale),name:'evaluation-'+new Date().toISOString().slice(0,10)+'.html'};
 }
@@ -187,21 +201,22 @@ async function draft(p){
    const old=await read(source);
    if(JSON.stringify(old)!==JSON.stringify(forkRecords))throw Error('Draft source conflict; existing records preserved');
   }
-  const copiedEntries=[],initializedFromCandidate=[];
+  const hasSrcRef=await existsDir(path.join(srcDir,'reference'));
+  const hasSrcInc=await existsDir(path.join(srcDir,'controls/incomplete'));
+  const copiedEntries=['candidate','author',...(hasSrcRef?['reference']:[]),...(hasSrcInc?['controls/incomplete']:[])];
+  const initializedFromCandidate=[...(hasSrcRef?[]:['reference']),...(hasSrcInc?[]:['controls/incomplete'])];
   for(const sub of ['candidate','author']){
    const destSub=await within(dir,sub);
-   if(!(await existsDir(destSub))){await fs.cp(await within(srcDir,sub),destSub,{recursive:true,errorOnExist:true,force:false});copiedEntries.push(sub);}
+   if(!(await existsDir(destSub)))await fs.cp(await within(srcDir,sub),destSub,{recursive:true,errorOnExist:true,force:false});
   }
   const refDest=await within(dir,'reference');
   if(!(await existsDir(refDest))){
-   if(await existsDir(path.join(srcDir,'reference'))){await fs.cp(await within(srcDir,'reference'),refDest,{recursive:true,errorOnExist:true,force:false});copiedEntries.push('reference');}
-   else{await fs.cp(await within(srcDir,'candidate'),refDest,{recursive:true,errorOnExist:true,force:false});initializedFromCandidate.push('reference');}
+   await fs.cp(await within(srcDir,hasSrcRef?'reference':'candidate'),refDest,{recursive:true,errorOnExist:true,force:false});
   }
   const incDest=await within(dir,'controls/incomplete');
   if(!(await existsDir(incDest))){
    await fs.mkdir(path.dirname(incDest),{recursive:true});
-   if(await existsDir(path.join(srcDir,'controls/incomplete'))){await fs.cp(await within(srcDir,'controls/incomplete'),incDest,{recursive:true,errorOnExist:true,force:false});copiedEntries.push('controls/incomplete');}
-   else{await fs.cp(await within(srcDir,'candidate'),incDest,{recursive:true,errorOnExist:true,force:false});initializedFromCandidate.push('controls/incomplete');}
+   await fs.cp(await within(srcDir,hasSrcInc?'controls/incomplete':'candidate'),incDest,{recursive:true,errorOnExist:true,force:false});
   }
   const nextSpec={...srcSpec,id:p.id,revision:p.revision,...(changeNote?{changeNote}:{})};
   validateSpec(nextSpec);

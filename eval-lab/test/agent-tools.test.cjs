@@ -103,16 +103,52 @@ test('Node inspect_question separates public and author views, and forkFromQuest
    /Frozen version already exists/,
   );
 
-  // Forking a runtime-only package (missing reference & controls/incomplete) scaffolds them cleanly from candidate.
+  // Forking a runtime-only package (missing reference & controls/incomplete) scaffolds them cleanly from candidate,
+  // and repeating the exact same fork call is idempotent (no Draft prompt conflict on retry).
   const runtimeRoot=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'eval-agent-runtime-')));
   try{
    const runtimeFixture=await makeQuestionBank(runtimeRoot,{withControls:false,id:'runtime-q',revision:'v1'});
-   const scaffolded=await dispatch('draft',{root:runtimeRoot,importedBanks:runtimeFixture.importedBanks,id:'runtime-q',revision:'v2',forkFromQuestion:runtimeFixture.key});
+   const forkParams={root:runtimeRoot,importedBanks:runtimeFixture.importedBanks,id:'runtime-q',revision:'v2',forkFromQuestion:runtimeFixture.key,changeNote:'Add stricter test'};
+   const scaffolded=await dispatch('draft',forkParams);
+   assert.deepEqual(scaffolded.copiedEntries,['candidate','author']);
    assert.deepEqual(scaffolded.initializedFromCandidate,['reference','controls/incomplete']);
+   const retried=await dispatch('draft',forkParams);
+   assert.equal(retried.directory,scaffolded.directory);
+   assert.equal(retried.prompt,scaffolded.prompt);
+   assert.deepEqual(retried.copiedEntries,scaffolded.copiedEntries);
+   assert.deepEqual(retried.initializedFromCandidate,['reference','controls/incomplete']);
+   await assert.rejects(
+    dispatch('draft',{...forkParams,changeNote:'Different goal'}),
+    /Draft source conflict/,
+   );
    // Before editing reference, calibration fails because reference still matches candidate (score 0).
    const failCal=await dispatch('calibrate',{root:runtimeRoot,id:'runtime-q',revision:'v2'});
    assert.equal(failCal.ok,false);
   }finally{await fs.rm(runtimeRoot,{recursive:true,force:true});}
+
+  // Exporting poster_svg by explicit runIds works directly in Node engine without standings/bankId.
+  const run1Dir=path.join(root,'eval-lab-data/runs/run-poster-1');
+  const run2Dir=path.join(root,'eval-lab-data/runs/run-poster-2');
+  await fs.mkdir(run1Dir,{recursive:true});
+  await fs.mkdir(run2Dir,{recursive:true});
+  const baseRun1={runId:'run-poster-1',batchId:'b-exp',questionId:'q1',title:'Task One',revision:'v1',releaseHash:'r1',distributionHash:'d1',model:'gpt-6.2-astra',harness:'codex',effort:'high',provider:'openai',status:'graded',score:0.9,scoreExact:'9/10',durationSeconds:80,totalTokens:90000,costUSD:0.7,gradedAt:'2026-12-10T01:00:00Z'};
+  const baseRun2={runId:'run-poster-2',batchId:'b-exp',questionId:'q2',title:'Task Two',revision:'v1',releaseHash:'r2',distributionHash:'d2',model:'claude-opus-5-5',harness:'claude-code',effort:'high',provider:'anthropic',status:'graded',score:0.85,scoreExact:'17/20',durationSeconds:70,totalTokens:85000,costUSD:0.55,gradedAt:'2026-12-10T02:00:00Z'};
+  await fs.writeFile(path.join(run1Dir,'run.json'),JSON.stringify(baseRun1));
+  await fs.writeFile(path.join(run1Dir,'result.json'),JSON.stringify(baseRun1));
+  await fs.writeFile(path.join(run2Dir,'run.json'),JSON.stringify(baseRun2));
+  await fs.writeFile(path.join(run2Dir,'result.json'),JSON.stringify(baseRun2));
+  const singlePoster=await dispatch('export',{root,runIds:['run-poster-1'],format:'poster_svg',locale:'en',theme:'light'});
+  assert.equal(singlePoster.format,'poster_svg');
+  assert.equal(singlePoster.summary.questionCount,1);
+  assert.equal(singlePoster.summary.title,'Task One');
+  assert.match(singlePoster.svg,/^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+  const multiPosterZh=await dispatch('export',{root,runIds:['run-poster-1','run-poster-2'],format:'poster_svg',locale:'zh-CN',theme:'dark'});
+  assert.equal(multiPosterZh.format,'poster_svg');
+  assert.equal(multiPosterZh.summary.questionCount,2);
+  assert.equal(multiPosterZh.summary.title,'评测成绩');
+  assert.match(multiPosterZh.svg,/CINDY \/\/ EVAL LAB/);
+  const multiPosterEn=await dispatch('export',{root,runIds:['run-poster-1','run-poster-2'],format:'poster_svg',locale:'en',theme:'light'});
+  assert.equal(multiPosterEn.summary.title,'Evaluation Standings');
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
 
@@ -220,7 +256,11 @@ test('Agent-first tool calls drive full eval, anti-cheat, fork/freeze, export an
     if(m==='missing_coverage')return {ok:true,result:computeMissingCoverage(localRuns,p.questions,p.configurations,p.permissionMode)};
     if(m==='standings')return {ok:true,result:summarizeStandings(localRuns,p.questions,p)};
     if(m==='export'){
-     if(p.format==='poster_svg')return {ok:true,result:exportPosterSvg(localRuns,{...p.standings,locale:p.locale,theme:p.theme})};
+     if(p.format==='poster_svg'){
+      const chosen=Array.isArray(p.runIds)&&p.runIds.length?localRuns.filter(r=>p.runIds.includes(r.runId)):localRuns;
+      const standingsOpts=p.standings||{title:chosen.length===1?chosen[0].title:'评测成绩',mode:p.mode==='average'?'average':'latest',questions:chosen.map(r=>({key:`${r.questionId}@${r.revision}`,questionId:r.questionId,title:r.title,revision:r.revision,releaseHash:r.releaseHash,distributionHash:r.distributionHash}))};
+      return {ok:true,result:exportPosterSvg(chosen,{...standingsOpts,locale:p.locale,theme:p.theme})};
+     }
      return {ok:true,result:{format:'html',html:'<!doctype html><html>standings</html>',name:'evaluation.html'}};
     }
     if(m==='prepare')return {ok:true,result:{runId:p.runId,workspace:'/iso/1/eval-runs/'+p.runId,prompt:'Solve',authorizationScope:'Solve'}};
@@ -421,7 +461,139 @@ test('Agent-first tool calls drive full eval, anti-cheat, fork/freeze, export an
  assert.match(posterRes.result.libraryPath,/^exports\/\d+-share\.svg$/);
  assert.equal(libraryWrites.length,1);
 
+ // export_report(format:'poster_svg') also works with explicit runIds (no bankId/questionKey), and rejects empty scope.
+ const runPosterRes=await callTool('export_report',{runIds:['run-old'],format:'poster_svg',theme:'light'});
+ assert.equal(runPosterRes.ok,true);
+ assert.equal(runPosterRes.result.format,'poster_svg');
+ assert.equal(runPosterRes.result.summary.questionCount,1);
+ assert.match(runPosterRes.result.svg,/^<svg /);
+ const emptyExportRes=await callTool('export_report',{format:'poster_svg'});
+ assert.equal(emptyExportRes.ok,false);
+
  // Stop routine timer cleanly before test exits.
+ await onHostMessage({type:'routine-subscriptions',subscriptions:[]});
+ assert.ok(timers.every(t=>t.cleared));
+});
+
+test('Routine events emit reliably on single-wave permission, confirmation, approval-blocked, stalled, and stop paths',async()=>{
+ const mainCode=await fs.readFile(path.join(__dirname,'../main.js'),'utf8');
+ let cfg={root:'/selected'};
+ let onHostMessage;
+ const toolResults=[],routineCalls=[],tasks=new Map();
+ let seq=0,waitingForUser=false,messages=[];
+
+ const cindy={
+  request:async()=>({context:{locale:'zh-CN'}}),
+  routines:{request:async x=>{routineCalls.push(x);if(x.action==='subscriptions')return {ok:true,subscriptions:[{events:['eval.batch.completed','eval.batch.blocked']}]};return {ok:true,accepted:1};}},
+  library:async x=>{
+   if(x.op==='write'){if(x.path==='settings.json')cfg=JSON.parse(x.content);return {ok:true};}
+   return {ok:true,content:JSON.stringify(cfg)};
+  },
+  node:{
+   request:async x=>{
+    const m=x.method,p=x.params||{};
+    if(m==='preflight')return {ok:true,result:{ok:true}};
+    if(m==='bank')return {ok:true,result:{questions:[{key:'online:fixture:audio@v2',questionId:'audio',title:'Audio',revision:'v2',releaseHash:'r1',distributionHash:'d1'}]}};
+    if(m==='online_inspect'||m==='online_cached')return {ok:true,result:{indexId:'a'.repeat(64),pinned:true,questions:[{key:'audio@v2',title:'Audio',revision:'v2',questionId:'audio',releaseHash:'r1',distributionHash:'d1',installedKey:'online:fixture:audio@v2'}]}};
+    if(m==='online_begin')return {ok:true,result:{operationId:'op-1'}};
+    if(m==='online_step')return {ok:true,result:{done:true,result:{bank:'/bank/fixture',key:'audio@v2'}}};
+    if(m==='online_cancel')return {ok:true,result:{ok:true}};
+    if(m==='prepare')return {ok:true,result:{runId:p.runId,workspace:'/iso/1/eval-runs/'+p.runId,prompt:'Solve',authorizationScope:'Solve'}};
+    if(m==='coordinator_plan')return {ok:true,result:{workspace:p.workspace,path:p.workspace+'/plan.json',prompt:'Coord'}};
+    if(m==='coordinator_state')return {ok:true,result:{path:'/iso/1/state.json'}};
+    return {ok:true,result:{ok:true}};
+   },
+  },
+  tasks:{
+   capabilities:async()=>({operations:['create','send','getRun','open'],hiddenTasks:true,teamWorkerPermissions:true,fullAccessWriteRequest:true}),
+   create:async x=>{const t={taskId:'task-'+(++seq),revision:1,title:x.title,hidden:!!x.hidden,resolvedConfig:x.route,workingDir:'/iso/'+seq,permissionMode:'plan'};tasks.set(t.taskId,t);return t;},
+   get:async x=>tasks.get(x.taskId),
+   setHidden:async x=>{const t=tasks.get(x.taskId);t.hidden=x.hidden;return {ok:true};},
+   requestWriteAccess:async x=>{const t=tasks.get(x.taskId);t.permissionMode=x.mode;return {granted:true,task:t};},
+   startTeam:async()=>({ok:true,teamId:'team-1'}),
+   setTeamPlan:async()=>({ok:true}),
+   getTeam:async()=>({ok:true,leadWorking:false,waitingForUser,capacity:{hardLimit:4,remainingSlots:4},workers:[]}),
+   send:async x=>({runId:'run-'+(++seq),taskId:x.taskId,status:'completed'}),
+   getRun:async x=>({runId:x.runId,status:'completed'}),
+   listRuns:async()=>({items:[{status:'completed'}]}),
+   readMessages:async()=>({items:messages}),
+  },
+  onHostMessage:fn=>{onHostMessage=fn;},
+  send:async msg=>{if(msg.type==='tool-result')toolResults.push(msg);},
+ };
+
+ const fetchMock=async url=>{
+  if(url==='agent-models')return {ok:true,status:200,json:async()=>({ok:true,models:[{id:'gpt-6.2-astra',name:'GPT-6.2 Astra',agent:'codex',providerId:'openai',providerName:'OpenAI',efforts:['high'],defaultEffort:'high'}]})};
+  if(url==='bank/catalog.json')return {ok:true,json:async()=>[{key:'audio@v2',title:'Audio',revision:'v2'}]};
+  if(url==='bank/official.json')return {ok:true,json:async()=>[]};
+  return {ok:false,status:404,json:async()=>({})};
+ };
+
+ const timers=[];
+ vm.runInNewContext(mainCode,{
+  cindy,crypto,fetch:fetchMock,
+  BroadcastChannel:class{postMessage(){}},
+  setInterval:(fn,ms)=>{const id={fn,ms,cleared:false};timers.push(id);return id;},
+  clearInterval:id=>{if(id)id.cleared=true;},
+  Map,Set,Error,JSON,Date,Promise,Object,Array,Number,String,Boolean,Math,
+ });
+ await new Promise(r=>setImmediate(r));
+
+ const callTool=async(tool,args={})=>{
+  const callId='c-'+crypto.randomUUID();
+  await onHostMessage({type:'tool-call',tool,args,callId});
+  return toolResults.find(r=>r.callId===callId);
+ };
+ const publishedEvents=()=>routineCalls.filter(c=>c.action==='publish').map(c=>c.event);
+
+ // 1. Single-wave permission early return emits eval.batch.blocked (phase: permission).
+ const started=await callTool('start_evaluation',{
+  bankId:'default',downloadConfirmed:true,
+  configurations:[{model:'gpt-6.2-astra',harness:'codex',effort:'high',provider:'openai'}],
+ });
+ assert.equal(started.ok,true);
+ assert.equal(started.result.job.phase,'permission');
+ const batchId=started.result.batchId;
+ assert.ok(publishedEvents().some(e=>e.type==='eval.batch.blocked'&&e.data.batchId===batchId&&e.data.phase==='permission'));
+
+ // 2. Single-wave awaiting_confirmation early return emits eval.batch.blocked (phase: awaiting_confirmation).
+ waitingForUser=true;
+ const granted=await callTool('control_evaluation',{action:'allow_write'});
+ assert.equal(granted.ok,true);
+ assert.equal(granted.result.phase,'awaiting_confirmation');
+ assert.ok(publishedEvents().some(e=>e.type==='eval.batch.blocked'&&e.data.batchId===batchId&&e.data.phase==='awaiting_confirmation'));
+
+ // 3. Single-wave approval-rejected early return emits eval.batch.blocked (phase: blocked).
+ waitingForUser=false;
+ messages=[{role:'tool_result',createdAt:Date.now()+1000,content:'<tool_use_error>user rejected MCP tool call</tool_use_error>'}];
+ const blocked=await callTool('get_evaluation_status');
+ assert.equal(blocked.ok,true);
+ assert.equal(blocked.result.batch.phase,'blocked');
+ assert.ok(publishedEvents().some(e=>e.type==='eval.batch.blocked'&&e.data.batchId===batchId&&e.data.phase==='blocked'));
+
+ // 4. Stopping the batch emits eval.batch.completed (status: cancelled) once stopBatch finishes.
+ const stopped=await callTool('control_evaluation',{action:'stop'});
+ assert.equal(stopped.ok,true);
+ const settledStop=await callTool('get_evaluation_status');
+ assert.equal(settledStop.ok,true);
+ assert.equal(settledStop.result.batch.status,'cancelled');
+ assert.ok(publishedEvents().some(e=>e.type==='eval.batch.completed'&&e.data.batchId===batchId&&e.data.status==='cancelled'));
+
+ // 5. Single-wave stalled dispatch (checks >= 3) emits eval.batch.blocked (phase: blocked).
+ messages=[];
+ const started2=await callTool('start_evaluation',{
+  bankId:'default',downloadConfirmed:true,
+  configurations:[{model:'gpt-6.2-astra',harness:'codex',effort:'high',provider:'openai'}],
+ });
+ const batchId2=started2.result.batchId;
+ await callTool('control_evaluation',{action:'allow_write'});
+ cfg.batch.checks=3;
+ cfg.batch.lastCheckAt=0;
+ const stalled=await callTool('get_evaluation_status');
+ assert.equal(stalled.ok,true);
+ assert.equal(stalled.result.batch.phase,'blocked');
+ assert.ok(publishedEvents().some(e=>e.type==='eval.batch.blocked'&&e.data.batchId===batchId2&&e.data.phase==='blocked'));
+
  await onHostMessage({type:'routine-subscriptions',subscriptions:[]});
  assert.ok(timers.every(t=>t.cleared));
 });
