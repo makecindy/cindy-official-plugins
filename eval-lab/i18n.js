@@ -449,7 +449,22 @@ Object.assign(english,{
  '真实工程任务 · 独立自动化验收 · 客观分值评测':'Real engineering tasks · Independent automated grading · Objective scores',
  '由 Cindy 评测工坊本地实测并生成':'Evaluated & shared with Cindy Eval Lab',
  '按公开 API 牌价折算等价 USD · 不含源码与账号':'Equivalent USD via public API rates · No code or credentials',
- '客观自动化验收 · 不含源码与账号':'Objective automated grading · No code or credentials'
+ '客观自动化验收 · 不含源码与账号':'Objective automated grading · No code or credentials',
+ '另 {count} 组费用未知（不记零）未入图':'{count} more with unknown cost excluded (never $0)',
+ '另 {count} 组耗时未知未入图':'{count} more with unknown duration excluded',
+ '另 {count} 组费用未知（不记零）未入图：{names}':'{count} excluded (unknown cost, never $0): {names}',
+ '另 {count} 组耗时未知未入图：{names}':'{count} excluded (unknown duration): {names}',
+ '未入图（{count} 组费用未知，不记零）':'Excluded from plot ({count} with unknown cost, never $0)',
+ '未入图（{count} 组耗时未知）':'Excluded from plot ({count} with unknown duration)',
+ '+{count} 组':'+{count} more',
+ '已记录 {known}/{total} 题费用':'cost recorded for {known}/{total} tasks',
+ '重新同步费用':'Sync missing costs',
+ '正在同步费用…':'Syncing costs…',
+ '改看耗时前沿':'View speed frontier',
+ '已补齐 {count} 条历史作答的 USD 费用。':'Backfilled USD costs for {count} historical runs.',
+ '未找到可查询的历史主控任务记录，无法自动补齐。':'No tracked coordinator tasks found for historical cost backfill.',
+ '暂未获取到新的 USD 费用（订阅与插件账号需升级 Cindy 至含官方牌价折算的版本后重试）。':'No new USD costs available yet (update Cindy to a build with official API reference pricing and retry).',
+ '费用同步失败，请稍后重试。':'Cost sync failed. Please try again later.'
 });
 if(typeof window!=='undefined'){
  // Match the source HTML until Host locale resolves; rejection still selects English.

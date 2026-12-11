@@ -231,3 +231,67 @@ test('EvalShareCard builds sanitized social poster model with Cindy branding, co
  assert.throws(()=>EvalShareCard.pngDataUrlToBase64('data:image/jpeg;base64,abc'));
  assert.match(EvalShareCard.buildShareFilename('Cindy 实战题库 v3','dark'),/^cindy-eval-.*-dark\.png$/);
 });
+
+test('Pareto legend lists only plotted families, excluded models show names & partial-cost counts, and all locales stay leak-free',()=>{
+ const qs=[q('a'),q('b')];
+ const rows=[
+  run('a','gpt-6.2-astra','0.90',{effort:'xhigh',provider:'secret-openai',durationSeconds:300,costUSD:1.20,costBasis:'host-session-estimate'}),
+  run('b','gpt-6.2-astra','0.88',{effort:'xhigh',provider:'secret-openai',durationSeconds:320,costUSD:1.40,costBasis:'host-session-estimate'}),
+  run('a','claude-opus-5-5','0.86',{effort:'medium',harness:'claude-code',provider:'secret-anthropic',durationSeconds:480,costUSD:2.00,costBasis:'host-session-estimate'}),
+  run('b','claude-opus-5-5','0.86',{effort:'medium',harness:'claude-code',provider:'secret-anthropic',durationSeconds:500,costUSD:2.20,costBasis:'host-session-estimate'}),
+  // Excluded from cost Pareto: 0/2 priced (Google) + 1/2 partial-cost (xAI) + 0/2 priced (DeepSeek)
+  run('a','gemini-4-neon','0.96',{effort:'xhigh',harness:'acp',provider:'secret-google',durationSeconds:600,costUSD:null}),
+  run('b','gemini-4-neon','0.94',{effort:'xhigh',harness:'acp',provider:'secret-google',durationSeconds:620,costUSD:null}),
+  run('a','grok-4.7','0.84',{effort:'xhigh',harness:'pi',provider:'secret-xai',durationSeconds:400,costUSD:0.90}),
+  run('b','grok-4.7','0.82',{effort:'xhigh',harness:'pi',provider:'secret-xai',durationSeconds:420,costUSD:null}),
+  run('a','deepseek-v4','0.78',{effort:'high',harness:'pi',provider:'secret-deepseek',durationSeconds:350,costUSD:null}),
+  run('b','deepseek-v4','0.76',{effort:'high',harness:'pi',provider:'secret-deepseek',durationSeconds:370,costUSD:null}),
+ ];
+ const agg=aggregate(rows,qs,'latest');
+ const grokAgg=agg.find(r=>r.model==='grok-4.7');
+ assert.equal(grokAgg.costUSD,null,'partial cost must remain null, never $0 or distorted');
+ assert.equal(grokAgg.costKnownCount,1,'partial cost coverage is tracked honestly');
+ assert.equal(agg.find(r=>r.model==='gemini-4-neon').costKnownCount,0);
+ assert.equal(agg.find(r=>r.model==='gpt-6.2-astra').costKnownCount,2);
+
+ const entries=EvalCharts.enrichRows(agg);
+ const tZh=(s,p)=>translate('zh-CN',s,p);
+ const pareto=EvalCharts.renderParetoSectionHTML(entries,'cost',{t:tZh,interactive:true});
+ assert.equal(pareto.points.length,2);
+ assert.equal(pareto.missingEntries.length,3);
+ // Legend contains ONLY plotted families (OpenAI & Anthropic), NEVER phantom Google/xAI/DeepSeek dots!
+ const legendMatch=pareto.html.match(/<div class="aa-legend">[\s\S]*?<\/div>/);
+ assert.ok(legendMatch,'legend rendered');
+ assert.match(legendMatch[0],/OpenAI/);
+ assert.match(legendMatch[0],/Anthropic/);
+ assert.doesNotMatch(legendMatch[0],/Google|xAI|DeepSeek/);
+ // Excluded models strip lists exact excluded models sorted by score descending, with partial-cost ratio for Grok!
+ const stripMatch=pareto.html.match(/<div class="aa-missing-strip">[\s\S]*?<\/div><\/div>/);
+ assert.ok(stripMatch,'excluded strip rendered');
+ assert.match(pareto.html,/未入图（3 组费用未知，不记零）/);
+ assert.match(pareto.html,/gemini-4-neon \(xhigh\) · 95\.0%/);
+ assert.match(pareto.html,/grok-4\.7 \(xhigh\) · 83\.0% \(1\/2\)/);
+ assert.match(pareto.html,/deepseek-v4 \(high\) · 77\.0%/);
+ assert.ok(pareto.html.indexOf('gemini-4-neon') < pareto.html.indexOf('grok-4.7'),'highest-scoring excluded model appears first');
+
+ // Exported HTML and ShareCard SVG localize cleanly across all 4 locales without leaking Chinese or secrets.
+ for(const locale of ['zh-CN','en','ja','ko']){
+  const html=report(rows,{title:'Missing Cost Test',mode:'latest',questions:qs,locale});
+  assert.doesNotMatch(html,/secret-openai|secret-anthropic|secret-google|secret-xai|secret-deepseek/);
+  assert.match(html,/class="aa-missing-strip"/);
+  assert.match(html,/gemini-4-neon/);
+  if(locale!=='zh-CN')assert.doesNotMatch(html,/[\u3400-\u9fff]/,`Chinese leaked in ${locale} report with missing costs`);
+
+  const t=(s,p)=>translate(locale,s,p);
+  const model=EvalShareCard.buildShareCardModel(agg,{t,title:'Missing Cost Test',mode:'latest',questionCount:2,collapseEfforts:false,date:'2026-12-12'});
+  assert.equal(model.pareto.missing,3);
+  assert.deepEqual(model.pareto.missingLabels,['gemini-4-neon (xhigh)','grok-4.7 (xhigh)','deepseek-v4 (high)']);
+  const rendered=EvalShareCard.renderShareCardSVG(model,{t,theme:'dark'});
+  assert.doesNotMatch(rendered.svg,/secret-openai|secret-google|secret-xai/);
+  assert.match(rendered.svg,/gemini-4-neon/);
+  if(locale!=='zh-CN'){
+   const textOnly=rendered.svg.replace(/<[^>]+>/g,' ');
+   assert.doesNotMatch(textOnly,/[\u3400-\u9fff]/,`Chinese leaked in ${locale} SVG poster with missing costs`);
+  }
+ }
+});

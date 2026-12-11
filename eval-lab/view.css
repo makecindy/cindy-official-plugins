@@ -277,7 +277,22 @@ button.small{min-height:36px;padding:6px 16px 6px 13px;font-size:13px}
 .aa-dot{width:11px;height:11px;border-radius:3px;flex:none;margin-top:4px}
 .aa-sub{font-size:12px;color:var(--muted);margin:2px 0 0;line-height:1.4}
 .aa-foot{font-size:11px;color:var(--muted);margin:10px 0 0;line-height:1.45}
-.aa-empty{font-size:12px;color:var(--muted);padding:40px 12px;text-align:center;margin:0}
+.aa-empty{font-size:12px;color:var(--muted);padding:32px 12px;text-align:center;margin:0}
+.aa-empty p{margin:0}
+.aa-empty-actions{display:flex;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:12px}
+.aa-missing-strip{margin-top:12px;padding:10px 12px;border-radius:10px;border:1px dashed var(--line);background:color-mix(in srgb,var(--hover) 34%,transparent)}
+.aa-missing-head{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}
+.aa-missing-title{font-size:11.5px;font-weight:600;color:var(--muted)}
+.aa-missing-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.aa-missing-btn{border:1px solid var(--line);background:var(--paper);border-radius:999px;min-height:28px;padding:3px 11px;font-size:11.5px;font-weight:500;color:var(--text);cursor:pointer;white-space:nowrap}
+.aa-missing-btn:hover:not(:disabled){background:var(--hover)}
+.aa-missing-btn:disabled{opacity:.55;cursor:default}
+.aa-missing-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.aa-miss-pill{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;padding:2px 9px;border-radius:999px;background:var(--paper);border:1px solid var(--line);color:var(--text);font-variant-numeric:tabular-nums;max-width:100%}
+.aa-miss-pill.is-clickable{cursor:pointer}
+.aa-miss-pill.is-clickable:hover{border-color:var(--text)}
+.aa-miss-pill.is-more{color:var(--muted);background:transparent}
+.aa-missing-note{font-size:11.5px;color:var(--muted);margin:8px 0 0;line-height:1.45}
 .aa-hbar-card{margin:0 0 16px}
 .aa-hbar-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
 .aa-hbar-head h3{font-size:16px;font-weight:650;margin:0;line-height:1.3}

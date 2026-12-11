@@ -192,9 +192,11 @@
   if(paretoAxis){
    const xOf=paretoAxis==='cost'?(e=>e.avgCostUSD):(e=>e.avgDurationSeconds);
    const visValid=displayEntries.filter(e=>Number.isFinite(xOf(e))&&xOf(e)>0);
+   const basePool=visValid.length>=2?displayEntries:entries;
    const pool=visValid.length>=2?visValid:entries.filter(e=>Number.isFinite(xOf(e))&&xOf(e)>0);
    if(pool.length>=2){
     const pts=pool.map(e=>({...e,x:xOf(e),y:e.scorePct}));
+    const missingEntries=basePool.filter(e=>!(Number.isFinite(xOf(e))&&xOf(e)>0)).sort((a,b)=>Number(b.complete)-Number(a.complete)||b.scorePct-a.scorePct||b.total-a.total);
     const res=EvalCharts.computePareto(pts);
     frontierKeys=res.frontierKeys;
     pareto={
@@ -206,7 +208,8 @@
      frontier:res.frontier,
      frontierKeys:res.frontierKeys,
      picks:res.picks,
-     missing:Math.max(0,(visValid.length>=2?displayEntries.length:entries.length)-pool.length),
+     missing:missingEntries.length,
+     missingLabels:missingEntries.slice(0,3).map(e=>e.shortLabel),
     };
    }
   }
@@ -1121,7 +1124,12 @@
    const pNotes=[];
    if(model.collapseEfforts&&model.hiddenEffortsTotal>0)pNotes.push(t('已折叠同模型其余 {count} 档思考强度（仅显示每模型最高分强度）',{count:model.hiddenEffortsTotal}));
    if(p.axis==='cost'&&model.hasApproxCost)pNotes.push(t('订阅与插件账号按官方公开 API 牌价折算等价 USD'));
-   if(p.missing>0)pNotes.push(p.axis==='cost'?t('另 {count} 组费用未知（不记零）未入图',{count:p.missing}):t('另 {count} 组耗时未知未入图',{count:p.missing}));
+   if(p.missing>0){
+    const names=Array.isArray(p.missingLabels)&&p.missingLabels.length?`${p.missingLabels.join(' / ')}${p.missing>p.missingLabels.length?' …':''}`:'';
+    pNotes.push(p.axis==='cost'
+     ?(names?t('另 {count} 组费用未知（不记零）未入图：{names}',{count:p.missing,names}):t('另 {count} 组费用未知（不记零）未入图',{count:p.missing}))
+     :(names?t('另 {count} 组耗时未知未入图：{names}',{count:p.missing,names}):t('另 {count} 组耗时未知未入图',{count:p.missing})));
+   }
    if(pNotes.length){
     ctx.font=fontSpec(450,11.5);ctx.fillStyle=theme.subtle;ctx.textAlign='left';ctx.textBaseline='top';
     ctx.fillText(fitText(ctx,pNotes.join(' · '),pw-48),px+24,chipY+2);
@@ -1541,7 +1549,12 @@
    const pNotes=[];
    if(model.collapseEfforts&&model.hiddenEffortsTotal>0)pNotes.push(t('已折叠同模型其余 {count} 档思考强度（仅显示每模型最高分强度）',{count:model.hiddenEffortsTotal}));
    if(p.axis==='cost'&&model.hasApproxCost)pNotes.push(t('订阅与插件账号按官方公开 API 牌价折算等价 USD'));
-   if(p.missing>0)pNotes.push(p.axis==='cost'?t('另 {count} 组费用未知（不记零）未入图',{count:p.missing}):t('另 {count} 组耗时未知未入图',{count:p.missing}));
+   if(p.missing>0){
+    const names=Array.isArray(p.missingLabels)&&p.missingLabels.length?`${p.missingLabels.join(' / ')}${p.missing>p.missingLabels.length?' …':''}`:'';
+    pNotes.push(p.axis==='cost'
+     ?(names?t('另 {count} 组费用未知（不记零）未入图：{names}',{count:p.missing,names}):t('另 {count} 组费用未知（不记零）未入图',{count:p.missing}))
+     :(names?t('另 {count} 组耗时未知未入图：{names}',{count:p.missing,names}):t('另 {count} 组耗时未知未入图',{count:p.missing})));
+   }
    if(pNotes.length)out.push(`<text x="${px+24}" y="${chipY+13}" ${fontAttr(400,11.5)} fill="${escXml(theme.subtle)}">${escXml(fitTextSvg(pNotes.join(' · '),pw-48,11.5))}</text>`);
   }
 
