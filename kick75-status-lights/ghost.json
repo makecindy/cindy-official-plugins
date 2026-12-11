@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 3,
+  "minCindyVersion": "0.1.174",
+  "id": "kick75-status-lights",
+  "name": "Kick75 状态灯",
+  "description": "把 Cindy 会话状态（运行中 / 等你确认 / 完成 / 出错）映射到 NuPhy Kick75 IO 的 5 颗侧灯，不用盯着屏幕。仅支持 Windows + USB 有线连接。",
+  "whenToUse": "当用户希望用 NuPhy Kick75 键盘侧灯提示 Cindy 智能体状态（运行中、等待确认、完成、出错），或提到键盘灯效提醒、侧灯状态灯时使用。仅支持 Windows 与 USB 有线连接。",
+  "version": "0.2.0",
+  "releaseNotes": "新增设置页：可分别自定义等待确认、运行中、完成、出错四种状态的颜色，调整亮度与完成保持时长，并支持试灯。",
+  "kind": "chip",
+  "entry": "main.js",
+  "launch": "resident",
+  "settingsHtml": "settings.html",
+  "readme": {
+    "en": "README.md",
+    "zh-CN": "README.zh-CN.md"
+  },
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "subscribe": {
+    "topics": [
+      "task-state"
+    ]
+  },
+  "tools": [
+    {
+      "name": "kick75_led_test",
+      "description": "让 NuPhy Kick75 IO 的 5 颗侧灯亮绿色 5 秒再恢复原灯效，用于验证键盘灯控是否可用。键盘需用 USB 数据线连接，并先退出 NuPhyIO。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    }
+  ],
+  "node": {
+    "entry": "node/worker.cjs",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "resident"
+  }
+}

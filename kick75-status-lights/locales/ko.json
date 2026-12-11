@@ -1,0 +1,10 @@
+{
+  "name": "Kick75 상태 표시등",
+  "description": "Cindy 작업 상태(실행 중 / 확인 대기 / 완료 / 오류)를 NuPhy Kick75 IO의 측면 조명 5개에 표시합니다. 화면을 계속 보지 않아도 상태를 알 수 있습니다. Windows 및 USB 유선 연결만 지원합니다.",
+  "whenToUse": "NuPhy Kick75 측면 조명으로 Cindy 에이전트 상태(실행 중, 확인 대기, 완료, 오류)를 알리고 싶을 때, 또는 키보드 조명 알림이나 측면 상태 표시에 대해 언급할 때 사용합니다. Windows 및 USB 유선 연결만 지원합니다.",
+  "tools": {
+    "kick75_led_test": {
+      "description": "NuPhy Kick75 IO의 측면 조명 5개를 5초 동안 초록색으로 켰다가 원래 효과로 되돌립니다. 키보드 조명 제어가 가능한지 확인할 때 사용합니다. USB 데이터 연결이 필요하며 NuPhyIO를 종료해야 합니다."
+    }
+  }
+}

@@ -160,6 +160,11 @@
       "audience": {
         "emails": []
       }
+    },
+    "kick75-status-lights": {
+      "audience": {
+        "emails": []
+      }
     }
   }
 }

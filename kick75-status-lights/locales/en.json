@@ -1,0 +1,10 @@
+{
+  "name": "Kick75 Status Lights",
+  "description": "Map Cindy task states (running, waiting for you, done, error) onto the five side lights of a NuPhy Kick75 IO, so you can see them without watching the screen. Windows only, USB wired connection required.",
+  "whenToUse": "Use when the user wants the NuPhy Kick75 side lights to signal Cindy agent states (running, waiting for confirmation, done, error), or mentions keyboard light alerts or side-light status indicators. Windows and a USB wired connection only.",
+  "tools": {
+    "kick75_led_test": {
+      "description": "Light the five side lights of the NuPhy Kick75 IO green for five seconds and restore the original effect, to verify keyboard light control. Requires a USB data connection and NuPhyIO closed."
+    }
+  }
+}

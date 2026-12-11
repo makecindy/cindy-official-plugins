@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"></head>
+<body style="margin:0;padding:12px;font-size:13px">
+  <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
+    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+      <input id="enabled" type="checkbox"> <span data-i18n="enable"></span>
+    </label>
+  </div>
+
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:12px">
+    <label><span data-i18n="waiting"></span> <input id="waiting" type="color" style="width:100%;height:32px;border:1px solid var(--border-default,#e4e4e0);border-radius:6px;background:transparent"></label>
+    <label><span data-i18n="running"></span> <input id="running" type="color" style="width:100%;height:32px;border:1px solid var(--border-default,#e4e4e0);border-radius:6px;background:transparent"></label>
+    <label><span data-i18n="done"></span> <input id="done" type="color" style="width:100%;height:32px;border:1px solid var(--border-default,#e4e4e0);border-radius:6px;background:transparent"></label>
+    <label><span data-i18n="error"></span> <input id="error" type="color" style="width:100%;height:32px;border:1px solid var(--border-default,#e4e4e0);border-radius:6px;background:transparent"></label>
+  </div>
+
+  <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-bottom:12px">
+    <label style="display:flex;align-items:center;gap:6px"><span data-i18n="hold"></span>
+      <input id="holdSeconds" type="number" min="3" max="60" step="1" style="width:64px;background:var(--surface,#fff);color:inherit;border:1px solid var(--border-default,#e4e4e0);border-radius:6px;padding:4px 6px">
+      <span data-i18n="seconds"></span>
+    </label>
+    <label style="display:flex;align-items:center;gap:6px"><span data-i18n="brightness"></span>
+      <input id="brightness" type="range" min="10" max="100" step="5" style="width:140px">
+      <span id="brightnessValue">100%</span>
+    </label>
+  </div>
+
+  <div style="display:flex;gap:8px;align-items:center">
+    <button id="save" style="padding:6px 14px;border-radius:6px;border:1px solid var(--border-default,#e4e4e0);background:var(--surface,#fff);color:inherit;cursor:pointer" data-i18n="save"></button>
+    <button id="test" style="padding:6px 14px;border-radius:6px;border:1px solid var(--border-default,#e4e4e0);background:var(--surface,#fff);color:inherit;cursor:pointer" data-i18n="test"></button>
+    <span id="status" style="opacity:.6"></span>
+  </div>
+
+  <p style="opacity:.55;margin:10px 0 0;line-height:1.6" data-i18n="hint"></p>
+  <script src="/settings.js"></script>
+</body>
+</html>
