@@ -7,9 +7,10 @@ const readMetadata=require('./read-metadata.cjs');
 const python=require('./python-runtime.cjs');
 const digest=b=>crypto.createHash('sha256').update(b).digest('hex');
 const safe=p=>typeof p==='string'&&p.length>0&&!p.includes('\\')&&!p.includes('\0')&&!p.split('/').some(x=>!x||x==='.'||x==='..')&&!path.isAbsolute(p);
-const DEFAULT_INDEX_URL='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/index.json';
+const DEFAULT_INDEX_URL='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v4-20261212/index.json';
 const PINNED_INDICES=Object.freeze({
- [DEFAULT_INDEX_URL]:'5073dab36c544129bb57fe3e0c3b48eaa6103ead15d98ce47b0f55addd4a2e30',
+ [DEFAULT_INDEX_URL]:'dde6da9ae9136fd6aa39f9cc23181ead6b19864b214481a4bd153bc0f2ff00cb',
+ 'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/index.json':'5073dab36c544129bb57fe3e0c3b48eaa6103ead15d98ce47b0f55addd4a2e30',
  'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json':'89ec352ffc5594d149ec1f3f2b359871a4c640604dda4cb2646b541afb7cb6b4',
  'https://github.com/makecindy/eval-bank/releases/download/eval-bank-20260925/index.json':'caab1c03ae2cc0fcce39c5bba73b4d7f61456e604047d6effa08504959d7a894',
 });

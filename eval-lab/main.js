@@ -512,7 +512,7 @@ async function node(method,args={},callId,downloadTokens){
   return request('calibrate_finish',{checkId});
  }
  return request(method,args);}
-const DEFAULT_INDEX='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/index.json';
+const DEFAULT_INDEX='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v4-20261212/index.json';
 const DEFAULT_BANK_DESCRIPTION='跨平台，数值优化与根因修复，独立验收';
 const DEFAULT_BANK_NOTE='每题 1 分：数值题从现行基线到目标连续计分，其中真实负载优化题的目标是测得的物理或信息下限；根因题按考核点完成度计分；正确性门禁不过记 0 分。';
 const defaultCatalog=fetch('bank/catalog.json').then(r=>{if(!r.ok)throw Error('Default catalog unavailable');return r.json();});

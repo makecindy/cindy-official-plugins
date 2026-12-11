@@ -600,7 +600,7 @@ test('Routine events emit reliably on single-wave permission, confirmation, appr
 
 test('Download confirmation binds caller-confirmed index hashes across inspect_question, create_question_draft and start_evaluation',async()=>{
  const mainCode=await fs.readFile(path.join(__dirname,'../main.js'),'utf8');
- const URL_DEFAULT='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/index.json';
+ const {DEFAULT_INDEX_URL:URL_DEFAULT}=require('../node/online.cjs');
  const URL_OFFICIAL='https://github.com/makecindy/eval-bank/releases/download/eval-bank-extra/index.json';
  const HASH_A='1'.repeat(64);
  const HASH_B='2'.repeat(64);

@@ -864,3 +864,106 @@ test('contributor guidance posts bilingual freeze notice when PR updates a froze
   assert.doesNotMatch(missingConfig.posted, /Plugin update temporarily frozen/);
 });
 
+test('eval-bank sync workflow stays least-privilege, pinned, and runs tests before pushing', () => {
+  const syncWorkflow = readFileSync(new URL('sync-eval-bank.yml', workflowRoot), 'utf8');
+  const checkoutRef = '3d3c42e5aac5ba805825da76410c181273ba90b1';
+  assert.match(syncWorkflow, new RegExp(`actions/checkout@${checkoutRef}`));
+  assert.doesNotMatch(syncWorkflow, /actions\/checkout@v\d+/);
+  assert.doesNotMatch(syncWorkflow, /pull_request_target|id-token: write|CINDY_PLUGIN_(?:PLATFORM|SERVER)_URL_CN/);
+  assert.match(syncWorkflow, /repository_dispatch:/);
+  assert.match(syncWorkflow, /eval-bank-release/);
+  assert.match(syncWorkflow, /schedule:/);
+  assert.match(syncWorkflow, /workflow_dispatch:/);
+  assert.match(syncWorkflow, /git diff --quiet "refs\/remotes\/origin\/\$\{branch\}" -- eval-lab\//);
+  assert.match(syncWorkflow, /node \.github\/scripts\/sync-eval-bank\.mjs/);
+  assert.match(syncWorkflow, /\.github\/scripts\/package-plugin\.sh eval-lab/);
+  assert.ok(
+    syncWorkflow.indexOf('node .github/scripts/check-frozen-plugins.mjs') < syncWorkflow.indexOf('push --force-with-lease'),
+    'sync workflow must verify repository gates before pushing',
+  );
+});
+
+test('sync-eval-bank.mjs updates default bank, preserves old pins, is idempotent, and fails closed on repin', async (t) => {
+  const { syncEvalBank } = await import('../.github/scripts/sync-eval-bank.mjs');
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'cindy-sync-eval-bank-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  cpSync(new URL('../eval-lab', import.meta.url), path.join(fixture, 'eval-lab'), { recursive: true });
+
+  const oldOnline = readFileSync(path.join(fixture, 'eval-lab/node/online.cjs'), 'utf8');
+  const oldDefaultUrl = oldOnline.match(/const DEFAULT_INDEX_URL='([^']+)';/)[1];
+  const oldDefaultSha = oldOnline.match(/\[DEFAULT_INDEX_URL\]:'([a-f0-9]{64})'/)[1];
+  const oldTag = oldDefaultUrl.split('/').slice(-2, -1)[0];
+
+  const nextTag = 'cindy-eval-v99-20261231';
+  const artName = `${'a'.repeat(64)}.zip`;
+  const fakeIndex = {
+    format: 'eval-lab-online-v1',
+    platform: 'any',
+    suite: nextTag,
+    questions: [
+      {
+        key: 'sample-opt@v1',
+        title: 'Sample Optimization Question',
+        revision: 'v1',
+        environment: 'any',
+        path: 'questions/sample-opt/v1',
+        sourceManifestSha256: 'b'.repeat(64),
+        files: { 'question.json': 'c'.repeat(64) },
+        layers: [{ artifact: artName, mount: '' }],
+      },
+    ],
+    artifacts: {
+      [artName]: {
+        url: `https://github.com/makecindy/eval-bank/releases/download/${nextTag}/${artName}`,
+        sha256: 'd'.repeat(64),
+        bytes: 1234,
+        expandedBytes: 4567,
+      },
+    },
+  };
+  const indexFile = path.join(fixture, 'next-index.json');
+  const rawIndex = JSON.stringify(fakeIndex);
+  writeFileSync(indexFile, rawIndex, 'utf8');
+  const wantSha = createHash('sha256').update(rawIndex, 'utf8').digest('hex');
+
+  const res1 = await syncEvalBank({ tag: nextTag, indexFile, repoRoot: fixture });
+  assert.equal(res1.changed, true);
+  assert.equal(res1.previousTag, oldTag);
+  assert.equal(res1.tag, nextTag);
+  assert.equal(res1.indexSha256, wantSha);
+
+  const newOnline = readFileSync(path.join(fixture, 'eval-lab/node/online.cjs'), 'utf8');
+  assert.ok(newOnline.includes(`const DEFAULT_INDEX_URL='https://github.com/makecindy/eval-bank/releases/download/${nextTag}/index.json';`));
+  assert.ok(newOnline.includes(`[DEFAULT_INDEX_URL]:'${wantSha}'`));
+  assert.ok(newOnline.includes(`'${oldDefaultUrl}':'${oldDefaultSha}'`), 'previous default pin must be preserved');
+  assert.ok(readFileSync(path.join(fixture, 'eval-lab/main.js'), 'utf8').includes(`const DEFAULT_INDEX='https://github.com/makecindy/eval-bank/releases/download/${nextTag}/index.json';`));
+
+  const catalog = JSON.parse(readFileSync(path.join(fixture, 'eval-lab/bank/catalog.json'), 'utf8'));
+  assert.equal(catalog.length, 1);
+  assert.equal(catalog[0].key, 'sample-opt@v1');
+  assert.equal(catalog[0].releaseHash, 'b'.repeat(64));
+
+  const readmeEn = readFileSync(path.join(fixture, 'eval-lab/README.md'), 'utf8');
+  assert.ok(readmeEn.includes(`/releases/tag/${nextTag}`));
+  assert.ok(readmeEn.includes(wantSha));
+  assert.ok(readmeEn.includes(`(older \`${oldTag}\`, `));
+  assert.doesNotMatch(readmeEn, /folder `cindy-eval-/);
+
+  // Re-running with the same index is a no-op.
+  const res2 = await syncEvalBank({ tag: nextTag, indexFile, repoRoot: fixture });
+  assert.equal(res2.changed, false);
+
+  // Downgrading to an older tag without --allow-downgrade is skipped.
+  const resDown = await syncEvalBank({ tag: oldTag, indexFile, repoRoot: fixture });
+  assert.equal(resDown.changed, false);
+  assert.match(resDown.skippedReason, /older than current/);
+
+  // Attempting to silently repin an already-pinned immutable release fails closed.
+  const tamperedFile = path.join(fixture, 'tampered-index.json');
+  writeFileSync(tamperedFile, JSON.stringify({ ...fakeIndex, suite: `${nextTag}-tampered` }), 'utf8');
+  await assert.rejects(
+    syncEvalBank({ tag: nextTag, indexFile: tamperedFile, repoRoot: fixture }),
+    /Refusing to overwrite pinned SHA-256/,
+  );
+});
+
