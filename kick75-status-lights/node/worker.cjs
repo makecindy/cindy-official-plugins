@@ -23,6 +23,28 @@ function log(message) {
 }
 
 let conflictCache = { at: 0, value: false };
+let idleRetryTimer = null;
+
+function clearIdleRetry() {
+  if (idleRetryTimer) {
+    clearTimeout(idleRetryTimer);
+    idleRetryTimer = null;
+  }
+}
+
+function scheduleIdleRetry() {
+  if (idleRetryTimer) return;
+  idleRetryTimer = setTimeout(function () {
+    idleRetryTimer = null;
+    sendCommand({ cmd: 'state', state: 'idle' }, 8000)
+      .then(function (result) {
+        if (!result || !result.ok) scheduleIdleRetry();
+      })
+      .catch(function () {
+        scheduleIdleRetry();
+      });
+  }, 3000);
+}
 
 function nuphyioRunning() {
   const now = Date.now();
@@ -177,19 +199,35 @@ rl.on('line', async function (line) {
   const id = request.id;
   try {
     if (request.method === 'led/state') {
-      if (await nuphyioRunning()) {
-        reply({ jsonrpc: '2.0', id, error: { code: -32000, message: CONFLICT_HINT } });
-        return;
-      }
       const params = request.params || {};
       const state = String(params.state || 'idle');
+      if (state !== 'idle') {
+        clearIdleRetry();
+        if (await nuphyioRunning()) {
+          // Stop the current animation even though the device cannot be written.
+          sendCommand({ cmd: 'stop' }, 3000).catch(function () {});
+          reply({ jsonrpc: '2.0', id, error: { code: -32000, message: CONFLICT_HINT } });
+          return;
+        }
+      } else {
+        clearIdleRetry();
+      }
       const command = { cmd: 'state', state };
       if (Array.isArray(params.color) && params.color.length === 3) command.color = params.color;
       if (typeof params.effect === 'string') command.effect = params.effect;
       if (Number.isFinite(params.brightness)) command.brightness = params.brightness;
-      const result = await sendCommand(command, 6000);
+      const result = await sendCommand(command, 12000);
       if (result && result.ok) reply({ jsonrpc: '2.0', id, result: { state, mode: result.mode } });
-      else reply({ jsonrpc: '2.0', id, error: { code: -32000, message: String(result && result.error || 'HID write failed') } });
+      else {
+        if (state === 'idle') scheduleIdleRetry();
+        reply({ jsonrpc: '2.0', id, error: { code: -32000, message: String(result && result.error || 'HID write failed') } });
+      }
+      return;
+    }
+    if (request.method === 'led/status') {
+      const result = await sendCommand({ cmd: 'status' }, 5000);
+      if (result && result.ok) reply({ jsonrpc: '2.0', id, result });
+      else reply({ jsonrpc: '2.0', id, error: { code: -32000, message: String(result && result.error || 'status failed') } });
       return;
     }
     if (request.method === 'led/test') {

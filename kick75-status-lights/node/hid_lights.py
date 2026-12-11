@@ -377,6 +377,16 @@ class Lights:
         self.attempt(action)
         return {'ok': True, 'mode': self.mode}
 
+    def stop(self):
+        # Stop the animation without touching HID; used when another program
+        # (NuPhyIO) holds the keyboard and a normal restore cannot be written.
+        with self.lock:
+            self.state = 'idle'
+
+    def status(self):
+        with self.lock:
+            return {'ok': True, 'mode': self.mode, 'state': self.state}
+
     def test(self, seconds=5):
         previous = (self.state, self.color, self.effect, self.max_brightness)
 
@@ -452,6 +462,11 @@ def main():
                     brightness=command.get('brightness')), request_id)
             elif name == 'test':
                 reply(lights.test(), request_id)
+            elif name == 'stop':
+                lights.stop()
+                reply({'ok': True}, request_id)
+            elif name == 'status':
+                reply(lights.status(), request_id)
             elif name == 'exit':
                 lights.shutdown()
                 reply({'ok': True}, request_id)
