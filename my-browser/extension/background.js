@@ -583,10 +583,40 @@ async function withDebugger(tabId,fn,effects = false) {
   finally { await debuggerDetach(tabId); }
 }
 function debuggerFailure(e) {
+  if (!e) return null;
   if (e.message === 'DEBUGGER_ATTACH_FAILED') return fail('DEBUGGER_ATTACH_FAILED','Chrome refused to attach the debugger to this tab (DevTools or another debugger may be attached): '+String(e.detail || '').slice(0,300));
   if (e.message === 'DEBUGGER_UNAVAILABLE') return fail('DEBUGGER_UNAVAILABLE',e.detail);
   if (e.message === 'DEBUGGER_COMMAND_FAILED') return e.execution === 'unknown' ? fail('DEBUGGER_COMMAND_FAILED','Chrome could not confirm this through the debugger, so it may have run. Check the page before repeating it: '+String(e.detail || '').slice(0,300),'unknown') : fail('DEBUGGER_COMMAND_FAILED','Chrome could not complete this through the debugger: '+String(e.detail || '').slice(0,300));
   return null;
+}
+// Chrome's own error text can carry the page URL, a title or a local path ("Cannot access contents of url
+// …"), so it never reaches the agent or logs. It is reduced to one fixed cause, which says what failed and
+// what to do next instead of a bare "Browser access failed". Our own codes (ALL_CAPS) pass as they are.
+const SCREENSHOT_DEADLINE_MS = 12000, CAPTURE_SETTLE_MS = 500;
+const CHROME_ERROR_CAUSES = [
+  ['CAPTURE_RATE_LIMITED',/MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND/],
+  ['BROWSER_BUSY',/tabs cannot be edited right now|user may be dragging/i],
+  ['TAB_OR_WINDOW_GONE',/no tab with id|no window with id|no frame with id|no current window|tab was closed|frame (was|has been) removed|no tab for|invalid tab id/i],
+  ['SCRIPT_CONNECTION_LOST',/extension context invalidated|message port closed|receiving end does not exist/i],
+  ['PERMISSION_DENIED',/permission|cannot access|cannot be scripted|extensions gallery|webstore|chrome:\/\/|chrome-extension:\/\/|devtools:\/\/|not allowed|access (is )?denied|blocked by/i],
+  ['PAGE_UNAVAILABLE',/error page|showing error|prerender|back.?forward cache|bfcache|document (is )?not (active|ready|fully)|frame is not/i],
+  ['FRAME_NOT_READY',/failed to capture tab|unknown error|readback|view is invisible|no active web contents|not (yet )?(ready|visible|rendered)|no (visible )?(surface|frame|compositor)|copy ?output|empty (image|bitmap)/i],
+];
+const CHROME_ERROR_HINTS = {
+  CAPTURE_RATE_LIMITED:'Chrome allows only two captures per second. Wait a moment before another screenshot.',
+  BROWSER_BUSY:'Chrome was busy with the tab strip (the user may be dragging a tab). Wait a moment and check the page before repeating.',
+  TAB_OR_WINDOW_GONE:'The tab or window closed or changed while Chrome handled this. Inspect browser_tabs once; do not open a replacement automatically.',
+  SCRIPT_CONNECTION_LOST:'The extension lost its connection to the page (the page reloaded or the extension restarted). Check the page before repeating an interaction.',
+  PERMISSION_DENIED:'Chrome refused the extension access to this tab or page. Check the extension\'s site access; do not open a replacement or bypass it.',
+  PAGE_UNAVAILABLE:'The tab shows an error page or a document Chrome does not let extensions use right now. Inspect it once before acting again.',
+  FRAME_NOT_READY:'Chrome had no rendered frame for this window (it was just restored, is still painting, or is hidden); a capture is retried once automatically. Use snapshot or read for the page content instead of looping screenshots.',
+  UNKNOWN:'Browser access failed. Inspect the existing page and extension permissions; do not automatically open a replacement.',
+};
+function chromeErrorCause(e) {
+  const text = String(e?.message ?? e ?? '');
+  if (/^[A-Z][A-Z0-9_]{2,40}$/.test(text)) return text;
+  for (const [cause,pattern] of CHROME_ERROR_CAUSES) if (pattern.test(text)) return cause;
+  return 'UNKNOWN';
 }
 // evaluate on a page whose Content Security Policy blocks Cindy's scripts: the debugger is not subject to it.
 async function debuggerEvaluate(tabId,a) {
@@ -1229,7 +1259,37 @@ async function pageOperation(job) {
       return {ok:true,execution:'executed',url:location.href,kind:'drag',note:'Synthetic pointer and drag events; sites that require trusted input may ignore them.'};
     }
     if (action === 'scroll') {
-      started = true; (el || window).scrollBy(0,600);
+      // Explicit deltas win; otherwise a direction with a distance (600 px by default). With neither,
+      // this is the old fixed step 600 px down, so hosts that send no amount see no change.
+      const step = typeof a.pixels === 'number' ? Math.round(a.pixels) : 600;
+      let dx = 0, dy = 600;
+      if (typeof a.deltaX === 'number' || typeof a.deltaY === 'number') { dx = Math.round(a.deltaX || 0); dy = Math.round(a.deltaY || 0); }
+      else if (a.direction) { dx = a.direction === 'left' ? -step : a.direction === 'right' ? step : 0; dy = a.direction === 'up' ? -step : a.direction === 'down' ? step : 0; }
+      else dy = step;
+      if (a.selector && (!el || !el.isConnected)) return fail('ELEMENT_NOT_FOUND','No element matches this selector. Read the page again and choose the scrolling region; nothing was scrolled.');
+      // A ref often points at an item inside a feed rather than at the scrolling box itself (2026-12: X's
+      // timeline), so the nearest ancestor that can actually scroll on the requested axis is used, across
+      // shadow roots and into the slot a light-DOM item is shown in. Without one, the page itself scrolls.
+      const canScroll = (node,vertical) => {
+        const style = getComputedStyle(node), overflow = vertical ? style.overflowY : style.overflowX;
+        return /(auto|scroll|overlay)/.test(overflow) && (vertical ? node.scrollHeight > node.clientHeight : node.scrollWidth > node.clientWidth);
+      };
+      let box = null;
+      for (let node = el; node && node.nodeType === 1 && node !== document.body && node !== document.documentElement; node = node.assignedSlot || node.parentElement || node.getRootNode?.()?.host || null) {
+        if ((dy && canScroll(node,true)) || (dx && canScroll(node,false))) { box = node; break; }
+      }
+      const page = document.scrollingElement || document.documentElement;
+      const position = () => box ? {x:box.scrollLeft,y:box.scrollTop} : {x:window.scrollX,y:window.scrollY};
+      const before = position();
+      started = true;
+      // 'instant' so a page with scroll-behavior:smooth has arrived before the position below is read.
+      (box || window).scrollBy({left:dx,top:dy,behavior:'instant'});
+      const after = position(), view = box || page;
+      const maxX = Math.max(0,Math.round(view.scrollWidth - view.clientWidth)), maxY = Math.max(0,Math.round(view.scrollHeight - view.clientHeight));
+      const x = Math.round(after.x), y = Math.round(after.y);
+      return {ok:true,execution:'executed',url:location.href,kind:'scroll',target:box ? 'element' : 'page',
+        scroll:{x,y,maxX,maxY,movedX:Math.round(after.x - before.x),movedY:Math.round(after.y - before.y),atTop:y <= 1,atBottom:y >= maxY - 1,atLeft:x <= 1,atRight:x >= maxX - 1},
+        note:'Scroll positions are CSS pixels. atBottom on a feed can change once the page loads more; read the page again before concluding there is nothing more.'};
     } else {
       if (action === 'press' && !el) el = document.activeElement;
       if (!el || !el.isConnected || !visible(el)) return fail('ELEMENT_NOT_FOUND','Read the page again and choose a visible element.');
@@ -1386,9 +1446,22 @@ async function tabAction(job,tab,policy) {
     await markAgentTab(tab.id,'hidden');
     let dataUrl;
     try {
+      // A window just restored from minimized (or a tab just brought to the front) often has no composited
+      // frame yet, and Chrome fails the capture at once instead of waiting (2026-12: 8 of 9 recent failures
+      // came 0.5–2.4 s into a capture of Cindy's restored window). Such a failure gets one more try after
+      // the window has had time to paint; refusals and closed tabs fail straight away.
+      const startedAt = Date.now();
+      let settled = false;
       for (let attempt = 0; ; attempt++) {
-        try { dataUrl = await withDeadline(chrome.tabs.captureVisibleTab(tab.windowId,{format,...(format === 'jpeg' ? {quality:85} : {})}),12000,Error('SCREENSHOT_TIMEOUT')); break; }
-        catch (e) { if (attempt >= 3 || !/MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND/.test(e.message)) throw e; await sleep(550); }
+        // The second try shares the first one's deadline rather than starting a fresh 12 s.
+        const limit = settled ? SCREENSHOT_DEADLINE_MS - (Date.now() - startedAt) : SCREENSHOT_DEADLINE_MS;
+        try { dataUrl = await withDeadline(chrome.tabs.captureVisibleTab(tab.windowId,{format,...(format === 'jpeg' ? {quality:85} : {})}),limit,Error('SCREENSHOT_TIMEOUT')); break; }
+        catch (e) {
+          const cause = chromeErrorCause(e);
+          if (cause === 'CAPTURE_RATE_LIMITED' && attempt < 3) { await sleep(550); continue; }
+          if (cause === 'FRAME_NOT_READY' && !settled && Date.now() - startedAt + CAPTURE_SETTLE_MS + 1000 < SCREENSHOT_DEADLINE_MS) { settled = true; await sleep(CAPTURE_SETTLE_MS); continue; }
+          throw e;
+        }
       }
     } finally {
       if (reminimize) await chrome.windows.update(tab.windowId,{state:'minimized'}).catch(() => {});
@@ -1665,7 +1738,14 @@ async function handle(job,policy,target) {
     const debuggerError = debuggerFailure(e);
     if (debuggerError) return debuggerError;
     const messages = {SCREENSHOT_TIMEOUT:'Chrome did not render a frame for this window in time (it may be occluded or on another desktop space). Retry or use a DOM read.',BROWSER_PAGE_RESTRICTED:'Chrome protects this Web Store domain from extension access, including the legacy developer console. Store-installed extensions have the same restriction. Refreshing or granting site access will not help; no page content was read or modified.',ADDRESS_UNVERIFIED:'The browser could not identify an accessible current document. See reason for the document or local-URL restriction. No page content was read. Inspect the retained tab; do not open replacements or retry in a loop.',PAGE_NOT_OPEN:'This action has no open target. Inspect browser_tabs once; do not repeatedly open the URL to repair a stale action.',PAGE_CHANGED:'The existing tab navigated. No new tab was opened. Inspect browser_tabs once and use the actual URL; do not retry the old URL or invent URL variants.',TAB_ACCESS_FAILED:'The existing tab is still present but inaccessible. No replacement was opened. Check browser permissions.',PAGE_LOAD_TIMEOUT:'Loading timed out; the same tab was retained. Inspect its state once. Do not loop retries, change query strings, or open duplicate URLs.',REDIRECT_BLOCKED:'The existing tab redirected to a site that is not allowed. No replacement will be opened. Review its permissions; do not bypass the denial.'};
-    return {...fail(e.message in messages ? e.message : 'CHROME_OPERATION_FAILED',messages[e.message] || 'Browser access failed. Inspect the existing page and extension permissions; do not automatically open a replacement.',failureState()),...(e.message==='ADDRESS_UNVERIFIED' ? {reason:e.reason || 'UNKNOWN'} : {}),...(e.message==='PAGE_LOAD_TIMEOUT'?{tabId:e.tabId,status:e.tabStatus}:{}),retryable:false};
+    const code = String(e?.message ?? '');
+    if (Object.hasOwn(messages,code)) return {...fail(code,messages[code],failureState()),...(code==='ADDRESS_UNVERIFIED' ? {reason:e.reason || 'UNKNOWN'} : {}),...(code==='PAGE_LOAD_TIMEOUT'?{tabId:e.tabId,status:e.tabStatus}:{}),retryable:false};
+    // Anything else keeps the CHROME_OPERATION_FAILED code older hosts know, plus a fixed cause and a
+    // matching next step. Chrome's raw text is not passed on (see chromeErrorCause).
+    let cause = chromeErrorCause(e);
+    if (cause === 'FRAME_NOT_READY' && job.action !== 'screenshot') cause = 'UNKNOWN';
+    const hint = CHROME_ERROR_HINTS[cause] || CHROME_ERROR_HINTS.UNKNOWN;
+    return {...fail('CHROME_OPERATION_FAILED','Chrome reported '+cause+'. '+hint,failureState()),cause,retryable:false};
   }
 }
 // Persistent WebSocket keepalive + instant job wakeup (ws-v1 capability).

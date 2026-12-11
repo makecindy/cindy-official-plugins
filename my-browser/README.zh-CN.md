@@ -652,6 +652,14 @@ Cindy 打开的网页默认在标题前显示 `[Cindy]`，无需额外授权。�
 
 验证：新增节点单测覆盖任务归属标记、截图恢复保留、按任务作用域 `unmark`、`/open-task` 鉴权调用、深链回退与拒绝不绕过；隔离无头 Chromium 实测真实内容脚本在浅色／深色与中英文下的渲染、点击隔离、防误接手及坐标穿透。
 
+## 0.4.76 后台截图更稳、Chrome 报错可读、滚动支持方向（宿主插件包 0.4.98）
+
+- **Cindy 后台窗口截图：** Cindy 的最小化窗口为截图临时展开（或在该窗口里切到目标标签）后，Chrome 常常还没画出画面就直接让截图失败。现在这类失败会在 500 毫秒后再试一次，仍在原有 12 秒截图时限内；无权访问、标签已关闭和超时不重试。窗口仍以不抢焦点的方式展开、结束后重新最小化，无论截图成败都会恢复页面上的 Cindy 标记。
+- **报错说清原因且不泄露页面数据：** 以前只显示 `CHROME_OPERATION_FAILED: Browser access failed` 的错误，保留原错误码，同时附带固定的 `cause`（`FRAME_NOT_READY`、`PERMISSION_DENIED`、`TAB_OR_WINDOW_GONE`、`PAGE_UNAVAILABLE`、`CAPTURE_RATE_LIMITED`、`BROWSER_BUSY`、`SCRIPT_CONNECTION_LOST` 或 `UNKNOWN`）和对应的下一步建议，例如改用 `snapshot` 或读取页面，而不是反复截图。Chrome 自身的报错原文可能包含网址，一律不传出。
+- **滚动支持方向和距离：** `scroll` 接受 `direction`（`up`/`down`/`left`/`right`）加 `pixels`（默认 600），或精确的 `deltaX`/`deltaY`（±20000）。带 `ref` 或 `selector` 时，滚动该元素外层最近的可滚动区域（可穿过 shadow root），否则滚动整页。结果返回滚动位置、最大值、实际移动距离以及 `atTop`/`atBottom`/`atLeft`/`atRight`，便于判断列表是否已到底。不传距离时仍像以前一样向下 600 像素。滚动在扩展的隔离环境中执行，因此在内容安全策略拦截 `evaluate` 的页面（例如 X）上也能用。`selector` 匹配不到元素时，现在直接失败且不滚动，而不是改为滚动整页。
+
+验证：新增节点单测覆盖画面未就绪时重试并恢复最小化与页面标记、无权访问不重试、只返回固定原因而不带 Chrome 原文、滚动参数校验、按方向与按增量滚动、最近可滚动祖先，以及默认步长不变。
+
 
 
 ## 网页侧边栏聊天
