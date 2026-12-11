@@ -10,6 +10,7 @@
   "kind": "chip",
   "entry": "main.js",
   "launch": "resident",
+  "icon": "assets/icon.png",
   "settingsHtml": "settings.html",
   "readme": {
     "en": "README.md",
