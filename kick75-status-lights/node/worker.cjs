@@ -4,7 +4,7 @@
 // main.js 的状态指令转发过去。Python 用 Windows SetupAPI/HID 直接写侧灯。
 
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
 
 const SCRIPT = path.join(__dirname, 'hid_lights.py');
 let child = null;
@@ -19,6 +19,23 @@ function reply(message) {
 function log(message) {
   process.stderr.write('[kick75] ' + message + '\n');
 }
+
+let conflictCache = { at: 0, value: false };
+
+function nuphyioRunning() {
+  const now = Date.now();
+  if (now - conflictCache.at < 3000) return Promise.resolve(conflictCache.value);
+  return new Promise(function (resolve) {
+    execFile('tasklist', ['/FI', 'IMAGENAME eq NuPhyIO.exe', '/NH'], { windowsHide: true, timeout: 4000 },
+      function (error, stdout) {
+        const value = !error && /NuPhyIO\.exe/i.test(String(stdout || ''));
+        conflictCache = { at: Date.now(), value };
+        resolve(value);
+      });
+  });
+}
+
+const CONFLICT_HINT = 'NuPhyIO 正在运行并占用键盘灯控，请先退出 NuPhyIO 再试。';
 
 function pythonCandidates() {
   const list = [];
@@ -149,6 +166,10 @@ rl.on('line', async function (line) {
   const id = request.id;
   try {
     if (request.method === 'led/state') {
+      if (await nuphyioRunning()) {
+        reply({ jsonrpc: '2.0', id, error: { code: -32000, message: CONFLICT_HINT } });
+        return;
+      }
       const params = request.params || {};
       const state = String(params.state || 'idle');
       const command = { cmd: 'state', state };
@@ -161,6 +182,10 @@ rl.on('line', async function (line) {
       return;
     }
     if (request.method === 'led/test') {
+      if (await nuphyioRunning()) {
+        reply({ jsonrpc: '2.0', id, error: { code: -32000, message: CONFLICT_HINT } });
+        return;
+      }
       const result = await sendCommand({ cmd: 'test' }, 20000);
       if (result && result.ok) reply({ jsonrpc: '2.0', id, result: { ok: true } });
       else reply({ jsonrpc: '2.0', id, error: { code: -32000, message: String(result && result.error || 'LED test failed') } });

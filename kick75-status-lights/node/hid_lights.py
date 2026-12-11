@@ -248,6 +248,7 @@ class Lights:
         self.running = True
         self.thread = None
         self.error = None
+        self.failures = 0
         self.connect()
 
     def connect(self):
@@ -269,6 +270,32 @@ class Lights:
             backup.write_text(json.dumps({'side': original.hex(), 'mode': self.mode,
                                           'time': time.time()}, indent=2), encoding='utf-8')
         self.original = original
+
+    def reconnect(self):
+        try:
+            if self.keyboard:
+                self.keyboard.close()
+        except Exception:
+            pass
+        self.keyboard = None
+        self.connect()
+
+    def attempt(self, action):
+        last = None
+        for attempt in range(3):
+            try:
+                if self.keyboard is None:
+                    self.connect()
+                with self.lock:
+                    return action()
+            except Exception as exc:
+                last = exc
+                try:
+                    self.reconnect()
+                except Exception as rexc:
+                    last = rexc
+                time.sleep(0.5)
+        raise last
 
     def ensure_thread(self):
         if self.thread and self.thread.is_alive():
@@ -305,8 +332,16 @@ class Lights:
                     except Exception:
                         pass
                 self.error = None
+                self.failures = 0
             except Exception as exc:  # keyboard unplugged or NuPhyIO holds the device
                 self.error = str(exc)
+                self.failures += 1
+                if self.failures >= 3:
+                    self.failures = 0
+                    try:
+                        self.reconnect()
+                    except Exception:
+                        pass
                 time.sleep(1.0)
             time.sleep(.1 - (time.time() - elapsed) % .1)
 
@@ -314,26 +349,33 @@ class Lights:
         if state not in COLORS and state != 'idle':
             raise ValueError('Unsupported state: ' + state)
         self.ensure_thread()
-        with self.lock:
+
+        def action():
             if state == 'idle':
                 self.state = 'idle'
                 self.keyboard.set_side_verified(self.original, None)
-                return {'ok': True, 'mode': self.mode}
+                return
             self.state = state
             self.color = tuple(color) if isinstance(color, (list, tuple)) and len(color) == 3 else COLORS[state]
             self.effect = effect if effect in ('blink', 'breathe', 'solid', 'off') else 'solid'
             self.max_brightness = max(0, min(100, int(brightness))) if brightness is not None else 100
             self.keyboard.set_side_verified(
                 side_bytes(self.color, self.max_brightness * self.factor(0.0)), None)
+
+        self.attempt(action)
         return {'ok': True, 'mode': self.mode}
 
     def test(self, seconds=5):
-        with self.lock:
+        def green():
             self.state = 'idle'
             self.keyboard.set_side_verified(side_bytes((0, 255, 0), 100), None)
-        time.sleep(seconds)
-        with self.lock:
+
+        def restore():
             self.keyboard.set_side_verified(self.original, None)
+
+        self.attempt(green)
+        time.sleep(seconds)
+        self.attempt(restore)
         return {'ok': True, 'mode': self.mode}
 
     def shutdown(self):
