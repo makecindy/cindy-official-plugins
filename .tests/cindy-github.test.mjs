@@ -3101,6 +3101,185 @@ test('a newly shown ask or merged card is never immediately evicted by its own p
   assert.equal(runtime.notices().length, 0);
 });
 
+test('newer ask cards survive subsequent prunes from other tasks when old idle open cards saturate PR_CARD_MAX', async () => {
+  const fileMtimes = new Map();
+  const baseTime = 1_796_000_000_000;
+  const files = new Map();
+  for (let i = 0; i < 999; i++) {
+    const p = `pr-cards/old-open-${i}.json`;
+    files.set(p, JSON.stringify({ id: `old-open-${i}`, repo: 'o/r', stage: 'open', pr: { number: i + 1, draft: false } }));
+    fileMtimes.set(p, baseTime + i * 1000);
+  }
+  const runtime = createPrRuntime({
+    github: (request) => {
+      const { variables } = JSON.parse(request.body);
+      return prGraphql({ owner: variables?.owner || 'other', repo: variables?.name || 'repo', number: variables?.number || 42 })(request);
+    },
+    files,
+    realStatMeta: true,
+    fileMtimes,
+  });
+
+  const ask = await runtime.tool({ repo: 'octo/repo', head: 'feat/jolly-edison', base: 'main', session_context: { session_id: 's-ask' } });
+  assert.equal(ask.reply.ok, true);
+  fileMtimes.set(`pr-cards/${ask.callId}.json`, baseTime + 2_000_000);
+
+  // Subsequent PR card writes from unrelated tasks must evict the oldest idle open cards, never the newer ask card.
+  for (let i = 0; i < 5; i++) {
+    const other = await runtime.tool({ repo: 'other/repo', pr: 2000 + i, session_context: { session_id: `s-other-${i}` } });
+    assert.equal(other.reply.ok, true);
+    fileMtimes.set(`pr-cards/${other.callId}.json`, baseTime + 2_100_000 + i * 1000);
+  }
+
+  assert.ok(runtime.files.size <= 1000);
+  assert.ok(runtime.files.has(`pr-cards/${ask.callId}.json`), 'recent ask card must survive newer writes from other tasks');
+  assert.equal(runtime.files.has('pr-cards/old-open-0.json'), false, 'oldest idle open cards must be evicted first');
+
+  await runtime.click(ask.callId, 'pr:publish', { sessionId: 's-ask' });
+  assert.equal(runtime.notices().length, 0);
+  assert.equal(runtime.agentRuns.at(-1).event.card_id, ask.callId);
+});
+
+test('prune evicts finished and stale open cards whose schedules were deleted while keeping live schedules and failing closed on list errors', async () => {
+  const sched = followScheduler();
+  sched.rows.set('sch-live-merged', { id: 'sch-live-merged', status: 'paused', targetSessionId: 's-live-m' });
+  sched.rows.set('sch-live-open', { id: 'sch-live-open', status: 'active', targetSessionId: 's-live-o' });
+  const runtime = createPrRuntime({ github: prGraphql(), hostApi: sched.hostApi });
+
+  // 120 merged cards whose paused/active schedules no longer exist in the scheduler (with live anchor aliases).
+  for (let i = 0; i < 120; i++) {
+    const id = `stale-merged-${i}`;
+    const anchor = `stale-merged-anchor-${i}`;
+    runtime.files.set(`pr-cards/${id}.json`, JSON.stringify({
+      id,
+      repo: 'o/r',
+      stage: 'merged',
+      following: i % 5 === 0,
+      scheduleId: `sch-gone-m-${i}`,
+      scheduleStatus: i % 5 === 0 ? null : 'paused',
+      anchor,
+    }));
+    runtime.files.set(`pr-cards/${anchor}.json`, JSON.stringify({ id: anchor, alias: id }));
+  }
+  runtime.files.set('pr-cards/live-merged.json', JSON.stringify({
+    id: 'live-merged',
+    repo: 'o/r',
+    stage: 'merged',
+    following: false,
+    scheduleId: 'sch-live-merged',
+    scheduleStatus: 'paused',
+  }));
+  runtime.files.set('pr-cards/live-open.json', JSON.stringify({
+    id: 'live-open',
+    repo: 'o/r',
+    stage: 'open',
+    following: true,
+    scheduleId: 'sch-live-open',
+  }));
+  runtime.files.set('pr-cards/stale-custom-merged.json', JSON.stringify({
+    id: 'stale-custom-merged',
+    repo: 'o/r',
+    stage: 'merged',
+    following: false,
+    scheduleId: null,
+    scheduleStatus: 'unverified',
+    scheduleCustomId: 'sch-custom-gone',
+  }));
+
+  await runtime.tool({ repo: 'other/repo', head: 'trigger-clean', session_context: { session_id: 's-clean' } });
+  assert.ok(runtime.files.size <= 200, `dead merged schedules should prune down to PR_CARD_KEEP, got ${runtime.files.size}`);
+  assert.ok(runtime.files.has('pr-cards/live-merged.json'), 'merged card whose leftover schedule still exists stays protected');
+  assert.ok(runtime.files.has('pr-cards/live-open.json'), 'open card with live schedule stays protected');
+  assert.equal(runtime.files.has('pr-cards/stale-merged-0.json'), false);
+  assert.equal(runtime.files.has('pr-cards/stale-merged-anchor-0.json'), false);
+
+  // Under PR_CARD_MAX overflow, stale open cards with deleted schedules are evictable while live open cards survive.
+  for (let i = 0; i < 1010; i++) {
+    runtime.files.set(`pr-cards/stale-open-${i}.json`, JSON.stringify({
+      id: `stale-open-${i}`,
+      repo: 'o/r',
+      stage: 'open',
+      following: true,
+      scheduleId: `sch-gone-o-${i}`,
+      pr: { number: i + 1, draft: false },
+    }));
+  }
+  await runtime.tool({ repo: 'other/repo', head: 'trigger-open-overflow', session_context: { session_id: 's-over' } });
+  assert.ok(runtime.files.size <= 1000);
+  assert.ok(runtime.files.has('pr-cards/live-open.json'));
+  assert.ok(runtime.files.has('pr-cards/live-merged.json'));
+  assert.equal(runtime.files.has('pr-cards/stale-open-0.json'), false);
+
+  // Transient schedule_list error fails closed so schedule-bound cards are never evicted on a glitch.
+  const failSched = followScheduler({ failList: true });
+  const failRuntime = createPrRuntime({ github: prGraphql(), hostApi: failSched.hostApi });
+  for (let i = 0; i < 210; i++) {
+    failRuntime.files.set(`pr-cards/maybe-live-${i}.json`, JSON.stringify({
+      id: `maybe-live-${i}`,
+      repo: 'o/r',
+      stage: 'merged',
+      following: false,
+      scheduleId: `sch-${i}`,
+      scheduleStatus: 'paused',
+    }));
+  }
+  await failRuntime.tool({ repo: 'other/repo', head: 'trigger-fail-closed', session_context: { session_id: 's-fc' } });
+  assert.ok(failRuntime.files.has('pr-cards/maybe-live-0.json'), 'transient schedule_list failure must fail closed');
+});
+
+test('prune falls back from compact schedule_list on INVALID_ARGS and cleans legacy host paused merged cards', async () => {
+  const baseSched = followScheduler();
+  let sawCompact = false;
+  let sawPlain = false;
+  const compatHostApi = {
+    ...baseSched.hostApi,
+    host: {
+      async call(server, tool, args) {
+        if (tool === 'schedule_list' && args.compact) {
+          sawCompact = true;
+          return {
+            isError: true,
+            content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS', message: 'unrecognized key compact' }) }],
+          };
+        }
+        if (tool === 'schedule_list' && !args.compact) sawPlain = true;
+        return baseSched.hostApi.host.call(server, tool, args);
+      },
+    },
+  };
+  const compatRuntime = createPrRuntime({ github: prGraphql(), hostApi: compatHostApi });
+  for (let i = 0; i < 210; i++) {
+    compatRuntime.files.set(`pr-cards/old-m-${i}.json`, JSON.stringify({
+      id: `old-m-${i}`,
+      repo: 'o/r',
+      stage: 'merged',
+      following: false,
+      scheduleId: `gone-${i}`,
+      scheduleStatus: 'paused',
+    }));
+  }
+  await compatRuntime.tool({ repo: 'other/repo', head: 'compat-prune', session_context: { session_id: 's-compat' } });
+  assert.equal(sawCompact, true);
+  assert.equal(sawPlain, true);
+  assert.ok(compatRuntime.files.size <= 200);
+
+  // Legacy host without cindy_scheduler still prunes historical paused/expired merged cards.
+  const legacyRuntime = createPrRuntime({ github: prGraphql() });
+  for (let i = 0; i < 210; i++) {
+    legacyRuntime.files.set(`pr-cards/legacy-m-${i}.json`, JSON.stringify({
+      id: `legacy-m-${i}`,
+      repo: 'o/r',
+      stage: 'merged',
+      following: false,
+      scheduleId: `legacy-sch-${i}`,
+      scheduleStatus: 'paused',
+    }));
+  }
+  await legacyRuntime.tool({ repo: 'other/repo', head: 'legacy-prune', session_context: { session_id: 's-legacy' } });
+  assert.ok(legacyRuntime.files.size <= 200);
+  assert.equal(legacyRuntime.files.has('pr-cards/legacy-m-0.json'), false);
+});
+
 test('recent merged cards stay available for settings clicks while under the hard ceiling', async () => {
   const runtime = createPrRuntime({ github: prGraphql() });
   for (let i = 0; i < 210; i++) {
