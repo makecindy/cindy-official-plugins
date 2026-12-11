@@ -1,0 +1,45 @@
+{
+  "name": "Slack",
+  "description": "Connect one or more Slack workspaces independently: open Slack links, search messages and files, read channels, DMs and threads, view images, download or upload files, post messages, and add reactions across computers without affecting Slack IM bot binding.",
+  "whenToUse": "Use to open Slack links, search messages and files, read channel or DM history, look up users, view images, download or upload files, post messages, or add reactions. Independent of the Slack IM bot; connect under Plugins -> Slack.",
+  "network": {
+    "secrets": {
+      "slack_account": {
+        "label": "Slack account",
+        "hint": "Connect one or more Slack workspaces through Cindy's official Slack authorization across computers without affecting Slack IM bot binding."
+      }
+    }
+  },
+  "tools": {
+    "slack_accounts": {
+      "description": "List connected Slack workspaces (id, workspace and user label, status, default). Call this first when multiple workspaces are connected to choose an account id; pass verify=true to check live connectivity with auth.test."
+    },
+    "slack_open_url": {
+      "description": "Parse and read a Slack message or thread URL (https://<workspace>.slack.com/archives/<channel_id>/p<ts>?thread_ts=...) directly, returning the target message, channel info, thread replies, and resolved author names in one call."
+    },
+    "slack_search": {
+      "description": "Search Slack messages or files in a connected workspace. Supports native Slack search modifiers such as in:#channel, from:@user, after:YYYY-MM-DD, before:YYYY-MM-DD, has:link, and is:thread."
+    },
+    "slack_channels": {
+      "description": "List accessible Slack channels and DMs (optionally filtered by query), or pass channel_id to inspect a single conversation and optionally its member IDs."
+    },
+    "slack_history": {
+      "description": "Read recent messages from a Slack channel or DM, or pass thread_ts to read all replies in a thread. Supports oldest/latest bounds, cursor pagination, and automatic author name resolution."
+    },
+    "slack_users": {
+      "description": "Look up Slack workspace members by exact user_id, by email, or by searching/listing workspace users with optional pagination."
+    },
+    "slack_files": {
+      "description": "Inspect or transfer Slack files: list files, get file info, view_image to deposit an image into Cindy media storage and return a managed media URL, or download any attachment to a local directory (pass the target directory via ghost_call top-level save_dir)."
+    },
+    "slack_send_message": {
+      "description": "Send, edit, or delete a Slack message as the authorized user (action=send/update/delete). Requires explicit user intent. For DMs, pass user_ids to open or locate the DM automatically. Returns strict three-state execution (executed / not_executed / unknown); never retry blindly on unknown—inspect slack_history first."
+    },
+    "slack_react": {
+      "description": "Read, add, or remove emoji reactions on a Slack message (action=get/add/remove). Write actions require explicit user intent and return strict three-state execution (executed / not_executed / unknown); inspect with action=get before retrying on unknown."
+    },
+    "slack_upload_file": {
+      "description": "Upload and share a single local file to a Slack channel, DM, or thread. Deliver the local file via ghost_call top-level dir parameter. Requires explicit user intent and returns strict three-state execution (executed / not_executed / unknown); inspect slack_history or slack_files before retrying on unknown."
+    }
+  }
+}
