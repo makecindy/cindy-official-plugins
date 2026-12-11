@@ -20,6 +20,7 @@ const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { APP_DATA_DIR_NAME, accountDirProblem, geminiDirOf } = require('./agy-account-dir.js');
 const { HOST_PROXY_ENV_NAMES, HOST_ROUTED_APP_DATA_DIR_NAME } = require('./agy-host-routing.js');
+const { mergeUserEnv, readUserEnv } = require('./agy-env-vars.js');
 
 const INSTALL_PAGE = 'https://antigravity.google';
 const VERSION_TIMEOUT_MS = 10_000;
@@ -466,6 +467,8 @@ function childEnv(agyPath, options) {
     if (accountHome && (upper === 'HOME' || (ctx.win && upper === 'USERPROFILE'))) continue;
     out[key] = value;
   }
+  const userEnv = options && options.userEnv ? options.userEnv : readUserEnv(configFilePath(options));
+  mergeUserEnv(out, userEnv, ctx.win);
   if (hostModelRoute) {
     out.GEMINI_API_KEY = hostModelRoute.proxyToken;
     out.GOOGLE_GEMINI_BASE_URL = hostModelRoute.proxyUrl;
