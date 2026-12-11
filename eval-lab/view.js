@@ -763,15 +763,20 @@ bind('#confirm-end-author',async()=>{await rpc('end_author',endingAuthor);$('#en
 bind('#create-bank',async()=>{if(!$('#bank-name').value.trim()||!$('#source').value.trim())throw Error('请填写名称与选定的任务记录');await rpc('author',{name:$('#bank-name').value.trim(),records:[{sessionId:'user-selected-excerpts',text:'题库名称：'+$('#bank-name').value+'\n'+$('#source').value}]});$('#author-dialog').close();message('正在整理题目，完成后会出现在待加入列表。');});
 bind('#freeze',async()=>{const r=await rpc('freeze',{checkId:$('#check-id').value});bankId=r.key;await refresh();message('新版本已加入本地题库。');});
 bind('#export',async()=>{const runIds=[...new Set(standingsRows.flatMap(r=>r.details.flatMap(d=>d.records.map(x=>x.runId))))];const r=await rpc('export',{runIds,standings:{title:state.banks.find(b=>b.id===historyBankId)?.name||(historySourceNumber?tr('未关联题库')+' '+historySourceNumber:tr('模型成绩')),mode:scoreMode,questions:standingsQuestions}});const msg=r.saved?'网页已导出。':'已取消另存，报告仍保留在本地作品库。';message(msg);if(typeof $==='function'&&$('#share-status'))$('#share-status').textContent=tr(msg);});
-let shareTheme='light',shareCollapse=true,shareIncludePareto=true,shareModel=null;
+let shareTheme='light',shareCollapse=true,shareIncludePareto=true,shareModel=null,shareCharImg=null,shareRenderSeq=0;
 function shareTitleAndSub(){
  const b=state.banks.find(x=>x.id===historyBankId);
  const title=b?.name||(historySourceNumber?tr('未关联题库')+' '+historySourceNumber:tr('模型成绩'));
  const subtitle=b?.description?tr(b.description):tr('真实工程任务 · 独立自动化验收 · 客观分值评测');
  return {title,subtitle};
 }
-function renderSharePreview(){
+async function renderSharePreview(){
  if(typeof EvalShareCard==='undefined'||!$('#share-canvas'))return null;
+ const seq=++shareRenderSeq;
+ if(!shareCharImg&&typeof EvalShareCard.loadBrandCharacter==='function'){
+  shareCharImg=await EvalShareCard.loadBrandCharacter().catch(()=>null);
+ }
+ if(seq!==shareRenderSeq)return shareModel;
  const {title,subtitle}=shareTitleAndSub();
  const gradedRows=standingsRows.filter(r=>(Number(r?.answered)||0)>0);
  shareModel=EvalShareCard.buildShareCardModel(gradedRows.length?gradedRows:standingsRows,{
@@ -788,7 +793,7 @@ function renderSharePreview(){
  const entriesAll=EvalCharts.enrichRows(gradedRows.length?gradedRows:standingsRows);
  const canPareto=entriesAll.filter(e=>e.avgCostUSD!=null).length>=2||entriesAll.filter(e=>e.avgDurationSeconds!=null).length>=2;
  if(parBtn){parBtn.hidden=!canPareto;parBtn.setAttribute('aria-pressed',String(shareIncludePareto));}
- EvalShareCard.renderShareCardToCanvas($('#share-canvas'),shareModel,{t:tr,theme:shareTheme,scale:2});
+ EvalShareCard.renderShareCardToCanvas($('#share-canvas'),shareModel,{t:tr,theme:shareTheme,scale:2,characterImg:shareCharImg});
  const canAct=shareModel.rows.length>0;
  if($('#share-save'))$('#share-save').disabled=!canAct;
  if($('#share-copy'))$('#share-copy').disabled=!canAct;
@@ -802,15 +807,15 @@ if($('#share-card'))$('#share-card').onclick=()=>{
  shareCollapse=collapseEfforts==='auto'?(typeof EvalCharts!=='undefined'?EvalCharts.shouldAutoCollapseEfforts(entries):true):collapseEfforts===true;
  shareIncludePareto=true;
  if($('#share-status'))$('#share-status').textContent='';
- renderSharePreview();
  if(!dlg.open)dlg.showModal();
+ void renderSharePreview();
 };
-for(const btn of document.querySelectorAll('[data-share-theme]'))btn.onclick=()=>{shareTheme=btn.dataset.shareTheme==='dark'?'dark':'light';if($('#share-status'))$('#share-status').textContent='';renderSharePreview();};
-if($('#share-collapse'))$('#share-collapse').onclick=()=>{shareCollapse=!shareCollapse;if($('#share-status'))$('#share-status').textContent='';renderSharePreview();};
-if($('#share-pareto'))$('#share-pareto').onclick=()=>{shareIncludePareto=!shareIncludePareto;if($('#share-status'))$('#share-status').textContent='';renderSharePreview();};
+for(const btn of document.querySelectorAll('[data-share-theme]'))btn.onclick=()=>{shareTheme=btn.dataset.shareTheme==='dark'?'dark':'light';if($('#share-status'))$('#share-status').textContent='';void renderSharePreview();};
+if($('#share-collapse'))$('#share-collapse').onclick=()=>{shareCollapse=!shareCollapse;if($('#share-status'))$('#share-status').textContent='';void renderSharePreview();};
+if($('#share-pareto'))$('#share-pareto').onclick=()=>{shareIncludePareto=!shareIncludePareto;if($('#share-status'))$('#share-status').textContent='';void renderSharePreview();};
 async function captureSharePng(){
  const canvas=$('#share-canvas');if(!canvas)throw Error('分享图片尚未生成');
- if(!shareModel)renderSharePreview();
+ if(!shareModel||!shareCharImg)await renderSharePreview();
  const dataUrl=canvas.toDataURL('image/png');
  return {dataUrl,pngBase64:EvalShareCard.pngDataUrlToBase64(dataUrl),name:EvalShareCard.buildShareFilename(shareModel?.title,shareTheme)};
 }
