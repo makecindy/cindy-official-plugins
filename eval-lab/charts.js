@@ -36,6 +36,12 @@
   if(usd<100)return '$'+usd.toFixed(1);
   return '$'+Math.round(usd);
  }
+ function fmtCostTotal(usd){
+  if(!Number.isFinite(usd)||usd<0)return '—';
+  if(usd>0&&usd<0.01)return '$'+usd.toFixed(4);
+  if(usd>0&&usd<0.1)return '$'+usd.toFixed(3);
+  return '$'+usd.toFixed(2);
+ }
  function fmtTokensShort(n){
   if(!Number.isFinite(n)||n<=0)return '—';
   if(n>=1e6)return (n/1e6).toFixed(n>=10e6?1:2)+'M';
@@ -81,6 +87,7 @@
     avgDurationSeconds,
     costUSD:Number.isFinite(r.costUSD)&&r.costUSD>0?r.costUSD:null,
     avgCostUSD,
+    costApproximate:!!r.costApproximate,
     totalTokens:Number.isFinite(r.totalTokens)&&r.totalTokens>0?r.totalTokens:null,
     avgTokens,
    };
@@ -186,16 +193,13 @@
    `${t('得分')}: ${e.total.toFixed(2)} / ${e.required} (${e.scorePct.toFixed(1)}%)`+(e.complete?'':` · ${t('已测')} ${e.answered}/${e.required}`),
   ];
   if(e.avgDurationSeconds!=null)parts.push(`${t('单题耗时')}: ${fmtDurationShort(e.avgDurationSeconds)} (${t('总耗时')} ${fmtDurationShort(e.totalDurationSeconds)})`);
-  if(e.avgCostUSD!=null)parts.push(`${t('单题费用')}: ${fmtCostShort(e.avgCostUSD)} (${t('总费用')} ${fmtCostShort(e.costUSD)})`);
+  if(e.avgCostUSD!=null)parts.push(`${t('单题费用')}: ${fmtCostShort(e.avgCostUSD)} (${t('总费用')} ${fmtCostTotal(e.costUSD)})${e.costApproximate?' · '+t('含官方牌价折算'):''}`);
   if(e.avgTokens!=null)parts.push(`${t('单题 Token')}: ${fmtTokensShort(e.avgTokens)} (${t('总计')} ${fmtTokensShort(e.totalTokens)})`);
   return parts.join('\n');
  }
  function renderBarTrioHTML(entries,opts={}){
   const t=opts.t||(x=>x);
   if(!entries.length)return '';
-  const hasCost=entries.some(e=>e.avgCostUSD!=null);
-  const hasTokens=entries.some(e=>e.avgTokens!=null);
-  const thirdMode=opts.thirdMode==='tokens'&&hasTokens?'tokens':hasCost?'cost':hasTokens?'tokens':'cost';
   const uidPrefix=opts.uid||'trio';
   const cards=[];
   // Card 1: Score (higher is better)
@@ -220,28 +224,19 @@
    svg:timeValid.length?barCardSVG(timeValid.map(e=>({...e,val:e.avgDurationSeconds,valText:fmtDurationShort(e.avgDurationSeconds),tooltip:buildTooltip(e,t)})),{t,uid:uidPrefix+'-time',title:t('单题平均耗时'),interactive:opts.interactive}):`<p class="aa-empty">${esc(t('暂无可用耗时数据'))}</p>`,
    foot:timeMissing>0?t('另 {count} 组耗时未知，未计入',{count:timeMissing}):'',
   });
-  // Card 3: Cost per task (lower is better) or Tokens per task fallback
-  if(thirdMode==='cost'){
-   const costValid=entries.filter(e=>e.avgCostUSD!=null).sort((a,b)=>a.avgCostUSD-b.avgCostUSD||b.scorePct-a.scorePct);
-   const costMissing=entries.length-costValid.length;
-   cards.push({
-    dot:'#f97316',
-    title:t('单题平均费用'),
-    sub:t('每题平均花费 (USD) · 越低越好'),
-    svg:costValid.length?barCardSVG(costValid.map(e=>({...e,val:e.avgCostUSD,valText:fmtCostShort(e.avgCostUSD),tooltip:buildTooltip(e,t)})),{t,uid:uidPrefix+'-cost',title:t('单题平均费用'),interactive:opts.interactive}):`<p class="aa-empty">${esc(t('当前记录暂无 USD 费用数据（订阅账号不记零）'))}</p>`,
-    foot:costValid.length&&costMissing>0?t('另 {count} 组费用未知（不记零），未计入',{count:costMissing}):'',
-   });
-  }else{
-   const tokValid=entries.filter(e=>e.avgTokens!=null).sort((a,b)=>a.avgTokens-b.avgTokens||b.scorePct-a.scorePct);
-   const tokMissing=entries.length-tokValid.length;
-   cards.push({
-    dot:'#2563eb',
-    title:t('单题平均 Token'),
-    sub:t('每题平均消耗 · 越少越好'),
-    svg:tokValid.length?barCardSVG(tokValid.map(e=>({...e,val:e.avgTokens,valText:fmtTokensShort(e.avgTokens),tooltip:buildTooltip(e,t)})),{t,uid:uidPrefix+'-tok',title:t('单题平均 Token'),interactive:opts.interactive}):`<p class="aa-empty">${esc(t('暂无可用 Token 数据'))}</p>`,
-    foot:hasCost?(tokMissing>0?t('另 {count} 组 Token 未知，未计入',{count:tokMissing}):''):t('当前记录暂无 USD 费用数据，自动展示单题 Token 消耗')+(tokMissing>0?' · '+t('另 {count} 组未知',{count:tokMissing}):''),
-   });
-  }
+  // Card 3: Cost per task (USD, lower is better)
+  const costValid=entries.filter(e=>e.avgCostUSD!=null).sort((a,b)=>a.avgCostUSD-b.avgCostUSD||b.scorePct-a.scorePct);
+  const costMissing=entries.length-costValid.length;
+  const costFootParts=[];
+  if(costValid.some(e=>e.costApproximate))costFootParts.push(t('订阅与插件账号按官方公开 API 牌价折算等价 USD'));
+  if(costValid.length&&costMissing>0)costFootParts.push(t('另 {count} 组费用未知（不记零），未计入',{count:costMissing}));
+  cards.push({
+   dot:'#f97316',
+   title:t('单题平均费用'),
+   sub:t('每题平均花费 (USD) · 越低越好'),
+   svg:costValid.length?barCardSVG(costValid.map(e=>({...e,val:e.avgCostUSD,valText:fmtCostShort(e.avgCostUSD),tooltip:buildTooltip(e,t)})),{t,uid:uidPrefix+'-cost',title:t('单题平均费用'),interactive:opts.interactive}):`<p class="aa-empty">${esc(t('当前记录暂无 USD 费用数据（升级 Cindy 后将自动按官方牌价折算等价 USD）'))}</p>`,
+   foot:costFootParts.join(' · '),
+  });
   return `<div class="aa-trio">${cards.map(c=>`<article class="aa-card"><div class="aa-card-head"><span class="aa-dot" style="background:${esc(c.dot)}" aria-hidden="true"></span><div><h3>${esc(c.title)}</h3><p class="aa-sub">${esc(c.sub)}</p></div></div>${c.svg}${c.foot?`<p class="aa-foot">${esc(c.foot)}</p>`:''}</article>`).join('')}</div>`;
  }
  function placeLabels(nodes,box,frontierSegs=[]){
@@ -249,8 +244,8 @@
   const overlap=(a,b)=>!(a.x2<b.x1||a.x1>b.x2||a.y2<b.y1||a.y1>b.y2);
   const outOfBounds=r=>r.x1<box.x1||r.x2>box.x2||r.y1<box.y1||r.y2>box.y2;
   const segHitsRect=(s,r)=>{
-   for(let k=1;k<=7;k++){
-    const f=k/8,px=s.x1+(s.x2-s.x1)*f,py=s.y1+(s.y2-s.y1)*f;
+   for(let k=1;k<=19;k++){
+    const f=k/20,px=s.x1+(s.x2-s.x1)*f,py=s.y1+(s.y2-s.y1)*f;
     if(px>=r.x1&&px<=r.x2&&py>=r.y1&&py<=r.y2)return true;
    }
    return false;
@@ -309,8 +304,8 @@
   const spec={
    cost:{xOf:e=>e.avgCostUSD,fmtX:fmtCostShort,axisLabel:t('单题平均费用 (USD，对数刻度)'),title:t('成绩与费用性价比前沿')},
    time:{xOf:e=>e.avgDurationSeconds,fmtX:fmtDurationShort,axisLabel:t('单题平均耗时（对数刻度）'),title:t('成绩与速度效率前沿')},
-   tokens:{xOf:e=>e.avgTokens,fmtX:fmtTokensShort,axisLabel:t('单题平均 Token（对数刻度）'),title:t('成绩与 Token 效率前沿')},
   }[axis];
+  if(!spec)return {svg:'',frontier:[],frontierKeys:new Set(),picks:{},count:0,missing:entries.length};
   const pts=entries.map(e=>({...e,x:spec.xOf(e),y:e.scorePct})).filter(p=>Number.isFinite(p.x)&&p.x>0);
   if(pts.length<2)return {svg:'',frontier:[],frontierKeys:new Set(),picks:{},count:pts.length,missing:entries.length-pts.length};
   const {frontier,frontierKeys,picks}=computePareto(pts);
@@ -366,14 +361,14 @@
   return `<div class="aa-legend"><span class="aa-leg-item"><i class="aa-leg-quad"></i>${esc(t('最具性价比区间'))}</span><span class="aa-leg-item"><i class="aa-leg-line"></i>${esc(t('帕累托最优线'))}</span>${incomplete}${fams}</div>`;
  }
  function renderFrontierPicks(picks,axis,t){
-  const fmtX=axis==='cost'?fmtCostShort:axis==='time'?fmtDurationShort:fmtTokensShort;
+  const fmtX=axis==='cost'?fmtCostShort:fmtDurationShort;
   const cards=[];
   const seen=new Set();
   const push=(tag,p,tone)=>{
    if(!p||seen.has(p.key))return;seen.add(p.key);
    cards.push(`<div class="aa-pick-chip ${tone}"><span class="aa-pick-tag">${esc(tag)}</span><strong>${esc(p.shortLabel)}</strong><span class="aa-pick-meta">${p.scorePct.toFixed(1)}% · ${esc(fmtX(p.x))}</span></div>`);
   };
-  push(axis==='cost'?t('最低价前沿'):axis==='time'?t('最快速前沿'):t('最省 Token 前沿'),picks.efficient,'is-fast');
+  push(axis==='cost'?t('最低价前沿'):t('最快速前沿'),picks.efficient,'is-fast');
   push(t('均衡性价比推荐'),picks.balanced,'is-sweet');
   push(t('最高成绩前沿'),picks.top,'is-top');
   return cards.length?`<div class="aa-picks">${cards.join('')}</div>`:'';
@@ -385,9 +380,12 @@
   const titles={
    cost:{title:t('不同价格下的最优模型（帕累托前沿）'),sub:t('越靠近左上角越优：同等单题费用下得分最高，或同等得分下最省钱')},
    time:{title:t('不同耗时下的最优模型（速度帕累托前沿）'),sub:t('越靠近左上角越优：同等单题耗时下得分最高，或同等得分下最快')},
-   tokens:{title:t('不同 Token 预算下的最优模型（效率帕累托前沿）'),sub:t('越靠近左上角越优：同等单题 Token 消耗下得分最高')},
   }[axis];
-  const note=res.missing>0?`<p class="aa-foot">${esc(axis==='cost'?t('仅展示含已知 USD 费用的 {shown} 组配置；另 {missing} 组费用未知（不记零）未入图',{shown:res.count,missing:res.missing}):axis==='time'?t('仅展示含耗时记录的 {shown} 组配置；另 {missing} 组耗时未知未入图',{shown:res.count,missing:res.missing}):t('仅展示含 Token 记录的 {shown} 组配置；另 {missing} 组未知未入图',{shown:res.count,missing:res.missing}))}</p>`:'';
+  if(!titles)return {...res,html:''};
+  const footParts=[];
+  if(axis==='cost'&&entries.some(e=>e.avgCostUSD!=null&&e.costApproximate))footParts.push(t('订阅与插件账号按官方公开 API 牌价折算等价 USD'));
+  if(res.missing>0)footParts.push(axis==='cost'?t('仅展示含已知 USD 费用的 {shown} 组配置；另 {missing} 组费用未知（不记零）未入图',{shown:res.count,missing:res.missing}):t('仅展示含耗时记录的 {shown} 组配置；另 {missing} 组耗时未知未入图',{shown:res.count,missing:res.missing}));
+  const note=footParts.length?`<p class="aa-foot">${esc(footParts.join(' · '))}</p>`:'';
   const html=`<article class="aa-card aa-pareto-card"><div class="aa-pareto-head"><div><h3>${esc(titles.title)}</h3><p class="aa-sub">${esc(titles.sub)}</p></div>${opts.controlsHtml||''}</div>${renderFamilyLegend(entries,t)}${res.svg}${renderFrontierPicks(res.picks,axis,t)}${note}</article>`;
   return {...res,html};
  }
@@ -441,5 +439,5 @@
 @media(prefers-color-scheme:dark){.aa-bar-val.is-in{fill:#fff}}
 @media(max-width:860px){.aa-trio{grid-template-columns:1fr}}
 `;
- return {inferFamily,fmtDurationShort,fmtCostShort,fmtTokensShort,enrichRows,computePareto,renderBarTrioHTML,renderParetoSVG,renderParetoSectionHTML,SHARED_CSS};
+ return {inferFamily,fmtDurationShort,fmtCostShort,fmtCostTotal,fmtTokensShort,enrichRows,computePareto,renderBarTrioHTML,renderParetoSVG,renderParetoSectionHTML,SHARED_CSS};
 });
