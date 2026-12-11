@@ -94,15 +94,23 @@ async function settleWorkers(j,team,wave,{otherActiveWorkers=0}={}){
    try{applyAssessment(item,await node('grade',{runId:item.runId,receipt:{...item.terminalReceipt,channel:'Orca Worker'}}));delete item.qualityReviewError;await saveBatch(j);}
    catch(e){if(isTransientReadError(e))throw e;item.error='评分受阻：'+e.message;}
   }
-  for(const item of items){const w=team.workers.find(w=>w.label===workerLabel(item.runId));if(w){item.telemetry={acceptedAt:w.acceptedAt,startedAt:w.startedAt,completedAt:workerCompletedAt(w),timingBasis:w.timingBasis,usage:w.usage};if(typeof w.effort==='string'&&w.effort.trim())item.observedEffort=w.effort.trim();}}
+  for(const item of items){const w=team.workers.find(w=>w.label===workerLabel(item.runId));if(w){item.telemetry={acceptedAt:w.acceptedAt,startedAt:w.startedAt,completedAt:workerTerminalAt(w),timingBasis:w.timingBasis,usage:w.usage};if(typeof w.effort==='string'&&w.effort.trim())item.observedEffort=w.effort.trim();}}
   // Settle items explicitly removed by the user mid-run without grading or polluting results.
-  for(const item of items.filter(x=>(x.cancelRequested&&!doneItem(x))||(x.status==='cancelled'&&x.removedByUser&&!x.result))){
+  for(const item of items.filter(x=>(x.cancelRequested&&!doneItem(x))||(x.status==='cancelled'&&x.removedByUser&&!['graded','environment_invalid'].includes(x.result?.status)))){
    const matches=team.workers.filter(w=>w.label===workerLabel(item.runId));
-   if(!matches.length){if(item.cancelRequested){item.status='cancelled';delete item.cancelRequested;delete item.deferredTimingGrade;delete item.waitReason;delete item.error;}continue;}
+   if(!matches.length){
+    if(item.cancelRequested){item.status='cancelled';delete item.cancelRequested;delete item.deferredTimingGrade;delete item.waitReason;delete item.error;}
+    if(item.releaseRejectedAt){delete item.releaseReason;delete item.releaseRejectedAt;}
+    continue;
+   }
    const w=matches[0];item.workerId=w.worker_id;item.taskId=w.session_id;
    if(!workerPending(w)){
     item.status='cancelled';delete item.cancelRequested;delete item.deferredTimingGrade;delete item.waitReason;delete item.error;
-    if(workerCompletedAt(w)&&!item.released){try{const release=await cindy.tasks.releaseWorker({taskId:coordTaskId,workerId:w.worker_id,completedAt:workerCompletedAt(w)});if(release?.ok)item.released=true;}catch{}}
+    const releaseAt=workerTerminalAt(w);
+    if(releaseAt&&!item.released&&item.releaseRejectedAt!==releaseAt){
+     try{const release=await cindy.tasks.releaseWorker({taskId:coordTaskId,workerId:w.worker_id,completedAt:releaseAt});if(release?.ok){item.released=true;delete item.releaseReason;delete item.releaseRejectedAt;}}
+     catch(e){if(e?.code==='PERMISSION_DENIED'||isTransientReadError(e))throw e;if(isUnreleasableTerminalError(w,e))item.releaseRejectedAt=releaseAt;}
+    }
    }else{item.cancelRequested=true;if(item.status==='cancelled')item.status='running';item.waitReason='正在停止该作答';}
   }
   for(const item of items.filter(x=>!doneItem(x)&&!x.released&&!x.cancelRequested&&!x.deferredTimingGrade)){
@@ -144,17 +152,28 @@ async function settleWorkers(j,team,wave,{otherActiveWorkers=0}={}){
    const matches=team.workers.filter(w=>w.label===workerLabel(item.runId));
    const w=matches.length===1?matches[0]:null;
    if(j.status==='stopping'&&w?.status==='done'&&!item.result&&!item.deferredTimingGrade)continue;
-   if(item.status==='cancelled'&&item.removedByUser&&!item.result)continue;
-   if(w&&(item.result||item.status==='blocked'||item.deferredTimingGrade)&&!item.released&&w.worker_id===item.workerId&&w.session_id===item.taskId&&workerCompletedAt(w)&&!workerPending(w)){
+   if(item.status==='cancelled'&&item.removedByUser&&!['graded','environment_invalid'].includes(item.result?.status))continue;
+   const releaseAt=w?workerTerminalAt(w):null;
+   if(w&&(item.result||item.status==='blocked'||item.deferredTimingGrade)&&!item.released&&w.worker_id===item.workerId&&w.session_id===item.taskId&&releaseAt&&!workerPending(w)){
     // Persist the failure and exact observed terminal before freeing its slot.
     const terminalDevice=w.agentDeviceId!==undefined?w.agentDeviceId:w.agent_device_id;
     if(!item.deferredTimingGrade||!item.terminalReceipt){
-     item.terminalReceipt={...item.telemetry,workerId:w.worker_id,sessionId:w.session_id,completedAt:workerCompletedAt(w),status:w.status,provenance:'host-team-observed',acceptedConfig:{model:w.model,agentKind:w.agent_kind,effort:w.effort||'default',providerId:w.providerId,fastMode:w.fastMode,permissionMode:w.permissionMode,...(terminalDevice!==undefined?{agentDeviceId:terminalDevice||null}:{})},workingDir:w.working_dir,...(item.interruptions?{interruptions:item.interruptions}:{})};
+     item.terminalReceipt={...item.telemetry,workerId:w.worker_id,sessionId:w.session_id,completedAt:releaseAt,status:w.status,provenance:'host-team-observed',acceptedConfig:{model:w.model,agentKind:w.agent_kind,effort:w.effort||'default',providerId:w.providerId,fastMode:w.fastMode,permissionMode:w.permissionMode,...(terminalDevice!==undefined?{agentDeviceId:terminalDevice||null}:{})},workingDir:w.working_dir,...(item.interruptions?{interruptions:item.interruptions}:{})};
     }
     if(!item.result&&!item.deferredTimingGrade){const result=await node('record_failure',{runId:item.runId,reason:item.error,receipt:item.terminalReceipt});if(['graded','environment_invalid'].includes(result.status))applyAssessment(item,result);else item.result=result;}
     await saveBatch(j);
-    const release=await cindy.tasks.releaseWorker({taskId:coordTaskId,workerId:w.worker_id,completedAt:workerCompletedAt(w)});
-    if(release.ok){item.released=true;await saveBatch(j);}else item.releaseReason=release.message;
+    if(item.releaseRejectedAt!==releaseAt){
+     try{
+      const release=await cindy.tasks.releaseWorker({taskId:coordTaskId,workerId:w.worker_id,completedAt:releaseAt});
+      if(release?.ok){item.released=true;delete item.releaseReason;delete item.releaseRejectedAt;await saveBatch(j);}
+      else {item.releaseReason=release?.message||'Worker could not be released';await saveBatch(j);}
+     }catch(e){
+      if(e?.code==='PERMISSION_DENIED'||isTransientReadError(e))throw e;
+      item.releaseReason=e?.message||'Worker could not be released';
+      if(isUnreleasableTerminalError(w,e))item.releaseRejectedAt=releaseAt;
+      await saveBatch(j);
+     }
+    }
    }
   }
   if(unavailable)throw unavailable;
@@ -176,10 +195,20 @@ function acceptedWorkerConfig(item,route,workingDir){
  // Batches pinned to a team Worker permission only score Workers that really ran with it.
  return routeMatches(taskRoute(item.config),route)&&(!item.permissionMode||route.permissionMode===item.permissionMode)&&workingDir===item.prepared?.workspace;
 }
-const pendingWorkerRelease=(j,team)=>j.items.some(item=>item.terminalReceipt&&item.workerId&&!item.released&&team.workers.some(w=>w.worker_id===item.workerId));
+const workerCompletedAt=w=>w.status==='done'?(w.lastTurnEndedAt||w.completedAt||null):null;
+const workerTerminalAt=w=>w.status==='done'?(w.lastTurnEndedAt||w.completedAt||null):(w.failedAt||w.lastTurnEndedAt||w.completedAt||null);
+const UNRELEASABLE_SLOTS_MSG='部分失败 Worker 无法自动释放槽位，已暂停派发；请升级 Cindy 或移除该模型后继续，已有成绩已保存。';
+const isUnreleasableTerminalError=(w,e)=>w.status!=='done'&&(e?.code==='STALE_REVISION'||/Worker has no matching (?:successful|terminal) completion/i.test(e?.message||''));
+const pendingWorkerRelease=(j,team)=>j.items.some(item=>{
+ if(!item.terminalReceipt||!item.workerId||item.released)return false;
+ if(item.status==='cancelled'&&item.removedByUser&&!['graded','environment_invalid'].includes(item.result?.status))return false;
+ const w=team.workers.find(x=>x.worker_id===item.workerId);
+ if(!w)return false;
+ const releaseAt=workerTerminalAt(w);
+ return !(item.releaseRejectedAt&&releaseAt&&item.releaseRejectedAt===releaseAt);
+});
 const workerLabel=runId=>'eval-'+runId.replaceAll('-','').slice(0,27);
 const workerPending=w=>!!(w.is_working||w.queued_count||w.queue_paused||w.waitingForUser);
-const workerCompletedAt=w=>w.lastTurnEndedAt||w.completedAt;
 const terminalRun=r=>['completed','failed','cancelled','interrupted'].includes(r.status);
 // Coordinator owns Orca dispatch. The plugin only prepares, observes and grades.
 async function coordinatorMessage(j,text,key,wave){
@@ -300,8 +329,11 @@ async function advanceCoordinator(j){
    await settleWorkers(j,team,wave,{otherActiveWorkers:totalActive});
    const pending=wave.items.filter(x=>!doneItem(x)&&!x.cancelRequested&&!x.deferredTimingGrade&&x.prepared&&x.status!=='blocked'&&!team.workers.some(w=>w.label===workerLabel(x.runId)));
    const cancelActive=wave.items.filter(x=>x.cancelRequested&&!doneItem(x)).map(x=>team.workers.find(w=>w.label===workerLabel(x.runId))).filter(w=>w&&workerPending(w)).map(w=>w.label);
+   const archiveRejected=wave.items.filter(x=>x.removedByUser&&x.status==='cancelled'&&!x.released&&x.releaseRejectedAt)
+    .filter(x=>team.workers.some(w=>w.worker_id===x.workerId&&w.session_id===x.taskId&&w.label===workerLabel(x.runId)&&workerTerminalAt(w)===x.releaseRejectedAt))
+    .map(x=>x.workerId);
    const teamRemaining=Math.max(0,(team.capacity?.remainingSlots??1)+wave.items.filter(x=>x.released&&team.workers.some(w=>w.worker_id===x.workerId)).length);
-   observed.push({wave,team,activeWorkers,pending,cancelActive,teamRemaining,quota:0});
+   observed.push({wave,team,activeWorkers,pending,cancelActive:[...cancelActive,...archiveRejected],archiveRejected,teamRemaining,quota:0});
   }
   if(totalActive===0)await gradeDeferredTimingItems(j);
   const runnable=observed.filter(o=>!o.waiting&&!o.blocked);
@@ -349,12 +381,13 @@ async function advanceCoordinator(j){
   }
   const anyWaiting=observed.some(o=>o.waiting),anyBlocked=observed.some(o=>o.blocked);
   const anyLeadWorking=observed.some(o=>o.team.leadWorking),anyPendingRelease=runnable.some(o=>pendingWorkerRelease({items:o.wave.items},o.team));
+  const waitingForArchive=runnable.some(o=>o.archiveRejected.length&&o.pending.length&&o.teamRemaining===0);
   j.leadWorking=anyLeadWorking;j.waitingForUser=anyWaiting;
   if(permissionWaves.length){j.phase='permission';j.message=permMessage;}
   else if(anyWaiting){j.phase='awaiting_confirmation';j.message='评测主任务正在等待你的确认。请在侧栏打开评测主任务处理确认；插件不会代替你批准或自动催办。';}
   else if(anyBlocked){j.phase='blocked';}
   else if(stalled){j.phase='blocked';j.message='派发尚未确认，已暂停自动催办；现有作答保留。';}
-  else if(anyPendingRelease){j.phase='coordinating';j.message='正在确认 Worker 槽位释放，已有成绩已保存。';}
+  else if(anyPendingRelease||(!totalActive&&runnable.every(o=>o.quota===0)&&waitingForArchive)){j.phase='coordinating';j.message='正在确认 Worker 槽位释放，已有成绩已保存。';}
   else if(j.items.every(doneItem)&&!totalActive&&!anyLeadWorking){
    if(j.items.every(x=>x.status==='cancelled'&&x.removedByUser)){j.status='cancelled';j.phase='cancelled';j.message='已移除全部待测模型，评测已停止。';}
    else{j.status='completed';j.phase='completed';j.qualityVersion=1;j.message=j.items.some(x=>x.status==='environment_invalid')?'本批已结束；环境受阻的作答不计入正式总分。':'';}
@@ -363,6 +396,9 @@ async function advanceCoordinator(j){
   else if(j.items.every(x=>doneItem(x)||x.status==='blocked')&&!totalActive&&!anyLeadWorking){
    if(j.items.every(x=>doneItem(x)||!x.prepared)){j.status='completed';j.phase='completed';j.qualityVersion=1;j.message='本批已结束，未准备的作答未运行、未计分。修复准备错误后可对遗漏题目开始新评测；已有成绩保留。';clearTerminalResidue(j,waves);}
    else {j.status='needs_attention';j.phase='blocked';j.message='部分作答受阻，已有成绩已保存。';}
+  }
+  else if(!totalActive&&!anyLeadWorking&&runnable.every(o=>o.quota===0)&&j.items.some(x=>x.releaseRejectedAt&&!x.released)&&j.items.some(x=>!doneItem(x)&&!x.cancelRequested&&x.status!=='blocked')){
+   j.phase='blocked';j.message=UNRELEASABLE_SLOTS_MSG;
   }
   else {j.phase=totalActive?'answering':'coordinating';j.message='主任务按调度清单并行派发，交卷后独立评分并释放槽位。';}
   delete j.retryAt;delete j.readRetryCount;await saveBatch(j);
@@ -911,7 +947,7 @@ async function action(name,args={},callId,mobilePageId){
    if(t)teamsByWave.set(wv.state.coordinator.taskId,t);
    for(const w of t?.workers||[]){
     const item=byLabel.get(w.label);
-    workers.push({workerId:w.worker_id,label:w.label,question:item?.question||null,model:w.model||item?.config?.model||null,effort:w.effort||item?.config?.effort||null,status:w.waitingForUser?'awaiting_confirmation':w.queue_paused?'queue_paused':w.is_working?'running':w.queued_count?'queued':w.status||'idle',startedAt:w.startedAt||null,completedAt:workerCompletedAt(w)||null});
+    workers.push({workerId:w.worker_id,label:w.label,question:item?.question||null,model:w.model||item?.config?.model||null,effort:w.effort||item?.config?.effort||null,status:w.waitingForUser?'awaiting_confirmation':w.queue_paused?'queue_paused':w.is_working?'running':w.queued_count?'queued':w.status||'idle',startedAt:w.startedAt||null,completedAt:workerTerminalAt(w)||null});
    }
   }
   const team=teamsByWave.get(taskId)||null;
@@ -1136,6 +1172,7 @@ async function action(name,args={},callId,mobilePageId){
     else{item.status='cancelled';item.removedByUser=true;delete item.deferredTimingGrade;delete item.waitReason;delete item.error;cancelled++;}
    }
    if(cancelled===0&&stopping===0)return {alreadySettled:true,cancelled:0,stopping:0,job:jobView(j)};
+   if(j.phase==='blocked'&&(j.message===UNRELEASABLE_SLOTS_MSG||/Worker has no matching (?:successful|terminal) completion/i.test(j.message||''))){j.phase='coordinating';j.message='';}
    delete j.retryAt;
    await saveBatch(j);
    return {alreadySettled:false,cancelled,stopping};
@@ -1167,7 +1204,11 @@ async function action(name,args={},callId,mobilePageId){
  if(name==='resume_coordination'){
   const j=(await config()).batch;if(j?.mode!=='coordinator')return advanceBatch();
   if(batchWaves(j).some(w=>w.state.plan&&w.items.some(x=>!doneItem(x)&&!x.cancelRequested&&!x.prepared)))throw Error('旧批次的计划已冻结，无法补入未准备的作答。请先停止本批，再为遗漏题目开始新评测；已有成绩保留。');
-  for(const w of batchWaves(j)){w.state.checks=0;w.state.lastCheckAt=0;w.state.approvalAcknowledgedAt=Date.now();}
+  for(const w of batchWaves(j)){
+   w.state.checks=0;w.state.lastCheckAt=0;w.state.approvalAcknowledgedAt=Date.now();
+   if(w.items.some(x=>x.removedByUser&&x.status==='cancelled'&&x.releaseRejectedAt&&!x.released))delete w.state.cancelNoticeSignature;
+  }
+  for(const item of j.items||[]){if(!item.released){delete item.releaseRejectedAt;delete item.releaseReason;}}
   j.phase='coordinating';j.status='running';await saveBatch(j);return advanceBatch();
  }
  if(name==='cancel'){

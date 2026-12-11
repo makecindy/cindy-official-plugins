@@ -1696,3 +1696,158 @@ test('save_share_image and copy_share_image validate PNG bytes, sanitize filenam
  assert.equal(unsupReply.result.copied,false);
  assert.equal(unsupReply.result.unsupported,true);
 });
+
+test('error worker releases via failedAt on new hosts and never pauses other waves when old hosts reject releaseWorker',async()=>{
+ const b=bridge(),low={...configuration,effort:'low'};
+ await b.ui('start','start',{questions:['audio@v2'],configurations:[configuration]});
+ await b.ui('add','batch_add_models',{configurations:[low]});
+ const w0Item=b.config.batch.items[0],w1Item=b.config.batch.items[1];
+ const t0=b.config.batch.coordinator.taskId,t1=b.config.batch.waves[0].coordinator.taskId;
+ const makeW=(item,overrides)=>({label:'eval-'+item.runId.replaceAll('-','').slice(0,27),worker_id:'w-'+item.runId.slice(0,6),session_id:'s-'+item.runId.slice(0,6),model:item.config.model,agent_kind:'codex',effort:item.config.effort,providerId:'own-account',fastMode:false,working_dir:item.prepared.workspace,status:'done',is_working:false,queued_count:0,completedAt:2000,...overrides});
+ // Simulate older Cindy Host: error worker has completedAt=null, lastTurnEndedAt=2500, and releaseWorker rejects with STALE_REVISION.
+ let rejectErrorRelease=true,releaseAttempts=0;
+ const teams=new Map([
+  [t0,{ok:true,leadWorking:false,capacity:{hardLimit:4,remainingSlots:3},workers:[makeW(w0Item,{status:'error',completedAt:null,failedAt:undefined,lastTurnEndedAt:2500})]}],
+  [t1,{ok:true,leadWorking:false,capacity:{hardLimit:4,remainingSlots:4},workers:[]}],
+ ]);
+ b.cindy.tasks.getTeam=async x=>teams.get(x.taskId);
+ b.cindy.tasks.releaseWorker=async x=>{
+  releaseAttempts++;
+  b.calls.push({releaseWorker:x});
+  if(rejectErrorRelease&&x.workerId==='w-'+w0Item.runId.slice(0,6)){
+   throw Object.assign(new Error('Worker has no matching successful completion'),{code:'STALE_REVISION',retryable:false});
+  }
+  return {ok:true};
+ };
+ // Poll 1: Wave 0 error worker hits STALE_REVISION on releaseWorker; must NOT pause the whole batch and must still dispatch Wave 1.
+ await b.ui('poll-old-host','query');
+ assert.notEqual(b.config.batch.phase,'blocked');
+ assert.equal(b.config.batch.items[0].status,'blocked');
+ assert.equal(b.config.batch.items[0].result?.status,'failed');
+ assert.equal(b.config.batch.items[0].released,undefined);
+ assert.equal(b.config.batch.items[0].releaseRejectedAt,2500);
+ assert.equal(releaseAttempts,1);
+ assert.equal(b.calls.filter(c=>c.method==='coordinator_state'&&c.params.id.endsWith('-w1')).at(-1)?.params.assignments.length,1);
+ // Poll 2: Wave 1 completes while Wave 0 error worker stays unreleasable on old Host; Wave 1 grades and releases, no redundant release spam on Wave 0, batch finishes into needs_attention.
+ teams.set(t1,{ok:true,leadWorking:false,capacity:{hardLimit:4,remainingSlots:3},workers:[makeW(w1Item,{status:'done',completedAt:3000,lastTurnEndedAt:3000})]});
+ await b.ui('poll-w1-done','query');
+ assert.equal(b.config.batch.items[1].status,'graded');
+ assert.equal(b.config.batch.items[1].released,true);
+ assert.equal(b.config.batch.status,'needs_attention');
+ assert.equal(b.config.batch.phase,'blocked');
+ assert.equal(b.config.batch.message,'部分作答受阻，已有成绩已保存。');
+ assert.equal(releaseAttempts,2);
+ // Now simulate upgraded Cindy Host exposing failedAt and accepting releaseWorker; resume_coordination clears releaseRejectedAt and releases Wave 0.
+ rejectErrorRelease=false;
+ teams.set(t0,{ok:true,leadWorking:false,capacity:{hardLimit:4,remainingSlots:3},workers:[makeW(w0Item,{status:'error',completedAt:null,failedAt:2500,lastTurnEndedAt:2500})]});
+ await b.ui('resume-after-upgrade','resume_coordination');
+ assert.equal(b.config.batch.items[0].released,true);
+ assert.equal(b.config.batch.items[0].releaseRejectedAt,undefined);
+ assert.equal(b.calls.filter(c=>c.releaseWorker).at(-1)?.releaseWorker?.completedAt,2500);
+});
+
+test('removing or stopping a model with already-failed unreleasable workers completes cleanly on older hosts',async()=>{
+ for(const mode of ['remove','stop']){
+  const b=bridge(),low={...configuration,effort:'low'};
+  await b.ui('start','start',{questions:['audio@v2'],configurations:[configuration]});
+  await b.ui('add','batch_add_models',{configurations:[low]});
+  const w0Item=b.config.batch.items[0],w1Item=b.config.batch.items[1];
+  const t0=b.config.batch.coordinator.taskId,t1=b.config.batch.waves[0].coordinator.taskId;
+  const errWorker={label:'eval-'+w0Item.runId.replaceAll('-','').slice(0,27),worker_id:'w-err',session_id:'s-err',model:w0Item.config.model,agent_kind:'codex',effort:w0Item.config.effort,providerId:'own-account',fastMode:false,working_dir:w0Item.prepared.workspace,status:'error',is_working:false,queued_count:0,completedAt:null,lastTurnEndedAt:2500};
+  b.cindy.tasks.getTeam=async x=>({ok:true,leadWorking:false,capacity:{hardLimit:1,remainingSlots:x.taskId===t0?0:1},workers:x.taskId===t0?[errWorker]:[]});
+  b.cindy.tasks.releaseWorker=async()=>{throw Object.assign(new Error('Worker has no matching successful completion'),{code:'STALE_REVISION',retryable:false});};
+  await b.ui('poll-fail','query');
+  assert.equal(b.config.batch.items[0].result?.status,'failed');
+  if(mode==='remove'){
+   // Simulate batch stuck on the legacy error message before removing the failed model.
+   b.config.batch.phase='blocked';b.config.batch.message='Worker has no matching successful completion';
+   await b.ui('remove-failed','batch_remove_config',configuration);
+   assert.equal(b.replies.find(r=>r.id==='remove-failed')?.ok,true);
+   assert.equal(b.config.batch.items[0].status,'cancelled');
+   assert.notEqual(b.config.batch.phase,'blocked');
+   assert.equal(b.calls.filter(c=>c.method==='coordinator_state'&&c.params.id.endsWith('-w1')).at(-1)?.params.assignments.length,1);
+   assert.equal(w1Item.status,'pending');
+  }else{
+   b.cindy.tasks.getRun=async()=>({status:'completed'});
+   await b.ui('stop','cancel');
+   await b.ui('stop-poll','query');
+   assert.equal(b.config.batch.status,'cancelled');
+   assert.equal(b.config.batch.phase,'cancelled');
+  }
+ }
+});
+
+test('removing an unreleasable failed worker resumes the same wave after the host reports a free slot',async()=>{
+ const b=bridge(),low={...configuration,effort:'low'};
+ let workers=[],releaseAttempts=0,archiveBusy=true,remainingSlots=1;
+ const send=b.cindy.tasks.send;
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,capacity:{hardLimit:1,remainingSlots},workers});
+ b.cindy.tasks.send=async request=>{
+  if(request.requestKey.includes(':cancel-models-')&&archiveBusy){
+   archiveBusy=false;
+   throw Object.assign(new Error('busy'),{code:'TASK_BUSY'});
+  }
+  return send(request);
+ };
+ b.cindy.tasks.releaseWorker=async()=>{
+  releaseAttempts++;
+  throw Object.assign(new Error('Worker has no matching successful completion'),{code:'STALE_REVISION'});
+ };
+ const assignments=()=>plain(b.calls.filter(c=>c.method==='coordinator_state').at(-1).params.assignments.map(x=>x.runId));
+ const archiveSends=()=>b.calls.filter(c=>c.send?.requestKey.includes(':cancel-models-'));
+ await b.ui('start','start',{questions:['audio@v2'],configurations:[configuration,low]});
+ const [failed,pending]=b.config.batch.items;
+ const failedWorker=worker(b,{worker_id:'legacy-failed-worker',status:'error',completedAt:null,lastTurnEndedAt:2500});
+ assert.deepEqual(assignments(),[failed.runId]);
+ workers=[failedWorker];remainingSlots=0;
+ await b.ui('poll-failed','query');
+ assert.equal(b.config.batch.phase,'blocked');
+ assert.equal(b.config.batch.items[0].result.status,'failed');
+ assert.equal(archiveSends().length,0);
+
+ await b.ui('remove-failed','batch_remove_config',configuration);
+ assert.equal(b.replies.find(r=>r.id==='remove-failed').ok,true);
+ assert.equal(b.config.batch.items[0].status,'cancelled');
+ assert.equal(b.config.batch.phase,'coordinating');
+ assert.deepEqual(assignments(),[]);
+
+ await b.ui('archive','query');
+ await b.ui('wait-for-capacity','query');
+ assert.equal(archiveSends().length,1);
+ assert.ok(archiveSends()[0].send.text.includes(failedWorker.worker_id));
+ assert.equal(b.config.batch.phase,'coordinating');
+ assert.deepEqual(assignments(),[]);
+ assert.equal(releaseAttempts,1);
+
+ workers=[];
+ await b.ui('poll-archived','query');
+ assert.deepEqual(assignments(),[]);
+ assert.equal(b.config.batch.items[0].releaseRejectedAt,undefined);
+
+ remainingSlots=1;
+ await b.ui('poll-free-slot','query');
+ assert.deepEqual(assignments(),[pending.runId]);
+ assert.ok(b.calls.some(c=>c.send?.requestKey.includes(':schedule-')));
+ assert.equal(b.config.batch.items[0].result.status,'failed');
+});
+
+test('transient thrown releaseWorker errors on completed workers remain retryable without pausing the batch',async()=>{
+ const b=bridge();
+ await b.ui('start','start',args);
+ let attempts=0;
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,workers:[worker(b)]});
+ b.cindy.tasks.releaseWorker=async()=>{
+  attempts++;
+  if(attempts===1)throw Object.assign(new Error('Worker has active or queued input'),{code:'TASK_BUSY',retryable:true});
+  return {ok:true};
+ };
+ await b.ui('first','query');
+ assert.equal(b.config.batch.phase,'coordinating');
+ assert.equal(b.config.batch.items[0].status,'graded');
+ assert.equal(b.config.batch.items[0].released,undefined);
+ assert.equal(b.config.batch.items[0].releaseRejectedAt,undefined);
+ await b.ui('second','query');
+ assert.equal(attempts,2);
+ assert.equal(b.config.batch.items[0].released,true);
+ assert.equal(b.config.batch.status,'completed');
+});
