@@ -132,7 +132,12 @@ channel.onmessage = function (event) {
   if (type === 'settings-changed') {
     loadConfig();
   } else if (type === 'test') {
-    cindy.node.request({ method: 'led/test', params: {}, timeoutMs: 20000 }).catch(function () {});
+    cindy.node.request({ method: 'led/test', params: {}, timeoutMs: 20000 })
+      .catch(function () {})
+      .then(function () {
+        appliedState = null;
+        scheduleApply();
+      });
   }
 };
 
@@ -203,6 +208,11 @@ async function handleTestCall(msg) {
       errorCode: 'LED_TEST_FAILED',
       message: String(error && error.message ? error.message : error)
     });
+  } finally {
+    // The test temporarily leaves the live effect; re-apply the aggregated
+    // task state so a still-waiting task keeps blinking.
+    appliedState = null;
+    scheduleApply();
   }
 }
 

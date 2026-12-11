@@ -159,6 +159,9 @@ class Keyboard:
         if report[1] not in (0xEE, 0xA0, 0xD5, 0xD6):
             raise ValueError('Unsupported command')
         report[3] = sum(report[4:]) & 255
+        # Drop acknowledgements left over from earlier animation frames so the
+        # reply we read next belongs to this command.
+        hid.HidD_FlushQueue(self.handle)
         output = (C.c_ubyte * 65)(0, *report)
         if self.io(output, True) != 65:
             raise RuntimeError('Incomplete HID write')
@@ -256,8 +259,12 @@ class Lights:
         self.mode = self.keyboard.mode
         snapshot = self.keyboard.read()
         backup = BACKUP_DIR / ('original-mode%d.json' % self.mode)
+        flag = BACKUP_DIR / ('active-mode%d.flag' % self.mode)
         original = None
-        if backup.exists():
+        # Only reuse a saved snapshot when the previous process crashed while
+        # still controlling the lights (flag present). After a clean release the
+        # current effect belongs to the user and must be treated as the baseline.
+        if flag.exists():
             try:
                 saved = json.loads(backup.read_text(encoding='utf-8'))
                 if saved.get('mode') == self.mode and isinstance(saved.get('side'), str) and len(saved['side']) == 16:
@@ -266,10 +273,20 @@ class Lights:
                 original = None
         if original is None:
             original = snapshot[9:]
-            BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-            backup.write_text(json.dumps({'side': original.hex(), 'mode': self.mode,
-                                          'time': time.time()}, indent=2), encoding='utf-8')
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        backup.write_text(json.dumps({'side': original.hex(), 'mode': self.mode,
+                                      'time': time.time()}, indent=2), encoding='utf-8')
         self.original = original
+
+    def mark_active(self):
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        (BACKUP_DIR / ('active-mode%d.flag' % self.mode)).write_text('1', encoding='utf-8')
+
+    def release(self):
+        try:
+            (BACKUP_DIR / ('active-mode%d.flag' % self.mode)).unlink()
+        except FileNotFoundError:
+            pass
 
     def reconnect(self):
         try:
@@ -324,13 +341,6 @@ class Lights:
             try:
                 with self.lock:
                     self.keyboard.set_side(side_bytes(self.color, brightness))
-                    # Drain this write's acknowledgement so the input queue does
-                    # not fill with stale replies during long animations.
-                    try:
-                        ack = (C.c_ubyte * 65)()
-                        self.keyboard.io(ack, timeout=400)
-                    except Exception:
-                        pass
                 self.error = None
                 self.failures = 0
             except Exception as exc:  # keyboard unplugged or NuPhyIO holds the device
@@ -354,6 +364,7 @@ class Lights:
             if state == 'idle':
                 self.state = 'idle'
                 self.keyboard.set_side_verified(self.original, None)
+                self.release()
                 return
             self.state = state
             self.color = tuple(color) if isinstance(color, (list, tuple)) and len(color) == 3 else COLORS[state]
@@ -361,11 +372,14 @@ class Lights:
             self.max_brightness = max(0, min(100, int(brightness))) if brightness is not None else 100
             self.keyboard.set_side_verified(
                 side_bytes(self.color, self.max_brightness * self.factor(0.0)), None)
+            self.mark_active()
 
         self.attempt(action)
         return {'ok': True, 'mode': self.mode}
 
     def test(self, seconds=5):
+        previous = (self.state, self.color, self.effect, self.max_brightness)
+
         def green():
             self.state = 'idle'
             self.keyboard.set_side_verified(side_bytes((0, 255, 0), 100), None)
@@ -373,10 +387,24 @@ class Lights:
         def restore():
             self.keyboard.set_side_verified(self.original, None)
 
-        self.attempt(green)
-        time.sleep(seconds)
-        self.attempt(restore)
-        return {'ok': True, 'mode': self.mode}
+        try:
+            self.attempt(green)
+            time.sleep(seconds)
+        finally:
+            try:
+                self.attempt(restore)
+            finally:
+                if previous[0] != 'idle':
+                    # A task may still be waiting/running; resume its live effect
+                    # instead of leaving the keyboard at the captured baseline.
+                    self.state, self.color, self.effect, self.max_brightness = previous
+                    self.attempt(lambda: self.keyboard.set_side_verified(
+                        side_bytes(self.color, self.max_brightness * self.factor(0.0)), None))
+                    self.mark_active()
+                else:
+                    self.state = 'idle'
+                    self.release()
+        return {'ok': True, 'mode': self.mode, 'state': self.state}
 
     def shutdown(self):
         self.running = False
@@ -385,13 +413,17 @@ class Lights:
                 self.state = 'idle'
                 if self.keyboard and self.original is not None:
                     self.keyboard.set_side_verified(self.original, None)
+                    self.release()
         except Exception:
             pass
         if self.keyboard:
             self.keyboard.close()
 
 
-def reply(payload):
+def reply(payload, request_id=None):
+    if request_id is not None:
+        payload = dict(payload)
+        payload['id'] = request_id
     sys.stdout.write(json.dumps(payload) + '\n')
     sys.stdout.flush()
 
@@ -408,6 +440,7 @@ def main():
             reply({'ok': False, 'error': 'invalid json'})
             continue
         name = command.get('cmd')
+        request_id = command.get('id')
         try:
             if lights is None:
                 lights = Lights()
@@ -416,17 +449,17 @@ def main():
                     str(command.get('state') or 'idle'),
                     color=command.get('color'),
                     effect=command.get('effect'),
-                    brightness=command.get('brightness')))
+                    brightness=command.get('brightness')), request_id)
             elif name == 'test':
-                reply(lights.test())
+                reply(lights.test(), request_id)
             elif name == 'exit':
                 lights.shutdown()
-                reply({'ok': True})
+                reply({'ok': True}, request_id)
                 return
             else:
-                reply({'ok': False, 'error': 'unknown command'})
+                reply({'ok': False, 'error': 'unknown command'}, request_id)
         except Exception as exc:
-            reply({'ok': False, 'error': str(exc)})
+            reply({'ok': False, 'error': str(exc)}, request_id)
     if lights is not None:
         lights.shutdown()
 

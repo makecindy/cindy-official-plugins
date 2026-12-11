@@ -9,7 +9,9 @@ const { spawn, execFile } = require('node:child_process');
 const SCRIPT = path.join(__dirname, 'hid_lights.py');
 let child = null;
 let buf = '';
-let pending = []; // { resolve, reject, timer }
+let pending = new Map(); // request id -> { resolve, reject, timer }
+let stale = new Set(); // ids whose caller already timed out
+let nextRequestId = 1;
 let pythonCommand = null;
 
 function reply(message) {
@@ -70,11 +72,17 @@ function startPython() {
         log('unexpected python output: ' + line.slice(0, 300));
         continue;
       }
-      const entry = pending.shift();
-      if (entry) {
-        clearTimeout(entry.timer);
-        entry.resolve(message);
+      const id = message && message.id;
+      if (id === undefined || id === null) continue;
+      if (stale.has(id)) {
+        stale.delete(id);
+        continue;
       }
+      const entry = pending.get(id);
+      if (!entry) continue;
+      pending.delete(id);
+      clearTimeout(entry.timer);
+      entry.resolve(message);
     }
   });
   proc.stderr.setEncoding('utf8');
@@ -84,8 +92,9 @@ function startPython() {
   proc.on('exit', function (code) {
     log('python exited: ' + code);
     child = null;
-    const waiting = pending;
-    pending = [];
+    const waiting = Array.from(pending.values());
+    pending.clear();
+    stale.clear();
     for (const entry of waiting) {
       clearTimeout(entry.timer);
       entry.reject(new Error('Python HID helper exited (code ' + code + ')'));
@@ -99,6 +108,8 @@ function startPython() {
 }
 
 function sendCommand(command, timeoutMs) {
+  const id = nextRequestId++;
+  const payload = Object.assign({}, command, { id });
   return new Promise(function (resolve, reject) {
     let proc;
     try {
@@ -115,13 +126,13 @@ function sendCommand(command, timeoutMs) {
       resolve,
       reject,
       timer: setTimeout(function () {
-        const index = pending.indexOf(entry);
-        if (index >= 0) pending.splice(index, 1);
+        if (pending.get(id) === entry) pending.delete(id);
+        stale.add(id);
         reject(new Error('HID helper timeout'));
       }, timeoutMs || 6000)
     };
-    pending.push(entry);
-    proc.stdin.write(JSON.stringify(command) + '\n');
+    pending.set(id, entry);
+    proc.stdin.write(JSON.stringify(payload) + '\n');
   });
 }
 
