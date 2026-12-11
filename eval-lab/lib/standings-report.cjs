@@ -13,6 +13,7 @@ module.exports=function(rows,options){
  const fmtDur=s=>{if(!Number.isFinite(s)||s<0)return t('未知');const r=Math.round(s);if(r<60)return r+' s';const m=Math.floor(r/60),sec=r%60;if(m<60)return `${m}m ${sec}s`;return `${Math.floor(m/60)}h ${m%60}m`;};
  const toneOf=n=>n==null?'tone-neutral':n>=0.8?'tone-high':n>=0.4?'tone-mid':'tone-low';
  const entries=EvalCharts.enrichRows(groups,{label:g=>g.model,effort:eff,tags:(g,mixedPerm)=>[...(g.fast==='ultrafast'?['Ultrafast']:g.fast===true?['Fast']:[]),...(mixedPerm&&g.permissionMode?[t(g.permissionMode==='bypassPermissions'?'完全权限':'Auto 审批')]:[])]});
+ const entriesByKey=new Map(entries.map(entry=>[entry.key,entry]));
  const completeEntries=entries.filter(e=>e.complete);
  const autoCollapse=EvalCharts.shouldAutoCollapseEfforts(entries);
  const scatterBase=EvalCharts.visibleEntriesForScatter(entries,autoCollapse,[]);
@@ -43,9 +44,8 @@ module.exports=function(rows,options){
   const pct=g.required?Math.min(100,Math.max(0,g.total/g.required*100)):0,ratio=g.required?g.total/g.required:0,tone=toneOf(g.answered?ratio:null);
   const rankBadge=g.complete?`<span class="rank${i===0?' rank-1':''}">${i+1}</span>`:`<span class="rank">—</span>`;
   const fBadge=costPareto.frontierKeys.has(g.key)?`<span class="pill tone-high">★ ${esc(t('性价比前沿'))}</span>`:timePareto.frontierKeys.has(g.key)?`<span class="pill tone-info">★ ${esc(t('速度前沿'))}</span>`:'';
-  const avgDur=g.answered&&g.totalDurationSeconds!=null?g.totalDurationSeconds/g.answered:null;
-  const avgCost=g.answered&&g.costUSD!=null&&g.costUSD>0?g.costUSD/g.answered:null;
-  const timeCell=avgDur==null?t('未知'):`<strong>${esc(EvalCharts.fmtDurationShort(avgDur))}/${esc(t('题'))}</strong><small>${esc(fmtDur(g.totalDurationSeconds))}</small>`;
+  const {avgDurationSeconds:avgDur,avgCostUSD:avgCost}=entriesByKey.get(g.key)||{};
+  const timeCell=avgDur==null?(g.totalDurationSeconds==null?t('未知'):esc(fmtDur(g.totalDurationSeconds))):`<strong>${esc(EvalCharts.fmtDurationShort(avgDur))}/${esc(t('题'))}</strong><small>${esc(fmtDur(g.totalDurationSeconds))}</small>`;
   const costCell=g.costUSD==null?t('未知'):(avgCost!=null?`<strong>${esc(EvalCharts.fmtCostShort(avgCost))}/${esc(t('题'))}</strong><small>${esc(EvalCharts.fmtCostTotal(g.costUSD))}</small>`:esc(EvalCharts.fmtCostTotal(g.costUSD)));
   return `<tr><td class="col-rank">${rankBadge}</td><td><div class="model-cell"><strong>${esc(g.model)}</strong> · ${esc([eff(g),...configTags(g,t)].join(' · '))} ${fBadge}</div><small>${esc(g.harness)} · ${esc(source(g))}${g.interruptedCount?' · '+esc(t('含应用重启中断')):''}</small></td><td class="col-score"><div class="score-inline"><strong>${g.total.toFixed(2)}${g.complete?' / '+g.required:''}</strong><span class="pill ${tone}">${pct.toFixed(0)}%</span></div><div class="score-bar"><span class="score-fill ${tone}" style="width:${pct.toFixed(1)}%"></span></div>${g.complete?'':'<small>'+esc(t('已得分 · 待补测'))+'</small>'}</td><td class="num">${g.answered} / ${g.required}</td><td class="num">${timeCell}</td><td class="num">${g.totalTokens==null?t('未知'):esc(formatTokens(g.totalTokens))}</td><td class="num">${costCell}</td></tr>`;
  }).join('');

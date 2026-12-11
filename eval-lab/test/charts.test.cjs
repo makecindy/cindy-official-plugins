@@ -24,6 +24,22 @@ test('historical averages weight each answered question equally and preserve act
  assert.equal(unknown.avgDurationSeconds,120);
 });
 
+test('exported leaderboard uses the same per-question metrics as the charts',()=>{
+ const rows=[
+  run('a','known',1,{runId:'first',costUSD:1,durationSeconds:60}),
+  run('a','known',1,{runId:'second',costUSD:3,durationSeconds:120}),
+  run('b','known',1,{costUSD:4,durationSeconds:150}),
+  run('a','unknown',1,{costUSD:null,durationSeconds:null}),
+  run('a','zero',1,{costUSD:0,durationSeconds:0}),
+ ];
+ const html=report(rows,{title:'Test Bank',mode:'average',questions:[q('a'),q('b')]});
+ const leaderboardRow=model=>[...html.matchAll(/<tr>(.*?)<\/tr>/g)].find(([,row])=>row.includes('<div class="model-cell"><strong>'+model+'</strong>'))?.[1];
+ assert.match(leaderboardRow('known'),/<strong>2\.0m\/题<\/strong><small>5m 30s<\/small>/);
+ assert.match(leaderboardRow('known'),/<strong>\$3\.00\/题<\/strong><small>\$8\.00<\/small>/);
+ assert.match(leaderboardRow('unknown'),/<td class="num">未知<\/td><td class="num">未知<\/td><td class="num">未知<\/td>/);
+ assert.match(leaderboardRow('zero'),/<td class="num">0 s<\/td><td class="num">未知<\/td><td class="num">\$0\.00<\/td>/);
+});
+
 test('computePareto finds exact upper-left frontier and identifies efficient, balanced, and top picks',()=>{
  const pts=[
   {key:'cheap-ok',shortLabel:'Cheap',x:0.10,y:45,complete:true},
