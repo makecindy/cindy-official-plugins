@@ -1,0 +1,12 @@
+{
+  "$comment": "Plugins temporarily frozen from PR merges and automated marketplace publishing due to external blockers. Remove an entry here in a dedicated PR once the blocker is resolved.",
+  "plugins": {
+    "google-gmail": {
+      "issue": "https://github.com/makecindy/cindy-official-plugins/issues/446",
+      "reasonZh": "google-gmail 插件新增的 Google OAuth 权限尚未通过 Google 官方审核，目前无法向插件市场发布新版本（详见 #446）。",
+      "reasonEn": "The google-gmail plugin added new Google OAuth scopes that have not yet passed Google verification, so new versions cannot be published to the marketplace yet (see #446).",
+      "guidanceZh": "你仍可继续在该 PR / 分支上推进功能开发、代码审查与自动化测试（单元测试和试打包仍会正常运行）。待相关 Google 权限申请通过后，维护侧将解除 CI 阻断，并自动重新 open / 恢复推进相关 PR 协助合并。",
+      "guidanceEn": "You can still continue feature development, code review, and automated verification (unit tests and dry-run packaging still run as usual) on this PR. Once the pending Google OAuth scope verification is approved, maintainers will lift this CI block and automatically reopen / resume affected PRs to assist with merging."
+    }
+  }
+}

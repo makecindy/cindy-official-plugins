@@ -418,9 +418,11 @@ function runGuidance(t, overrides = {}) {
     'check-runs.json': { check_runs: [] },
     'runs.json': { workflow_runs: [] },
     'comments.json': [],
+    'frozen-plugins.json': { plugins: {} },
     ...overrides,
   };
   for (const [name, value] of Object.entries(files)) {
+    if (value === null) continue;
     writeFileSync(path.join(data, name), typeof value === 'string' ? value : JSON.stringify(value));
   }
   writeFileSync(path.join(bin, 'gh'), `#!/usr/bin/env node
@@ -445,6 +447,20 @@ if (method === 'PATCH' || method === 'POST') {
   const src = bodyArg && bodyArg.startsWith('body=@') ? bodyArg.slice(6) : null;
   if (src) fs.copyFileSync(src, dest);
   else fs.writeFileSync(dest, '');
+  process.exit(0);
+}
+if (endpoint.includes('/contents/.github/frozen-plugins.json')) {
+  const target = path.join(fixture, 'frozen-plugins.json');
+  if (!fs.existsSync(target)) {
+    process.exit(1);
+  }
+  const raw = fs.readFileSync(target, 'utf8');
+  const json = JSON.stringify({ content: Buffer.from(raw, 'utf8').toString('base64') });
+  if (filter) {
+    process.stdout.write(execFileSync('jq', ['-r', filter], { input: json, encoding: 'utf8' }));
+  } else {
+    process.stdout.write(json + '\\n');
+  }
   process.exit(0);
 }
 let file = 'pull.json';
@@ -646,5 +662,205 @@ test('contributor guidance treats verification equally and recomputes DCO each r
   });
   assert.equal(afterApproval.result.status, 0, afterApproval.result.stderr);
   assert.doesNotMatch(afterApproval.posted, /waiting for a maintainer to approve/);
+});
+
+const FROZEN_PLUGIN_FIXTURE = {
+  plugins: {
+    'google-gmail': {
+      issue: 'https://example.test/issues/446',
+      reasonZh: 'google-gmail 插件新增的 Google OAuth 权限尚未通过 Google 官方审核，当前无法向插件市场发布新版本。',
+      reasonEn: 'The google-gmail plugin added new Google OAuth scopes that have not yet passed Google verification.',
+      guidanceZh: '你仍可继续在该 PR / 分支上推进功能开发，待相关 Google 权限申请通过后将自动重新 open 相关 PR 协助合并。',
+      guidanceEn: 'You can still continue feature development; affected PRs will be automatically reopened once approved.',
+    },
+  },
+};
+
+test('frozen-plugin CI gate blocks updates, prevents same-PR bypass, and preserves feature feedback', (t) => {
+  const freezeStep = prWorkflow.split('      - name: Block updates to frozen plugins\n')[1]?.split('\n  changed-plugins:')[0];
+  assert.ok(freezeStep, 'pr-verify.yml gate job must contain Block updates to frozen plugins');
+  assert.match(freezeStep, /test "\$\(git rev-parse HEAD\^2\)" = "\$\{HEAD_SHA\}"/);
+  assert.match(freezeStep, /node \.github\/scripts\/check-frozen-plugins\.mjs "\$\(git rev-parse HEAD\^1\)"/);
+
+  // Validate only the schema of the live config so clearing `plugins` to `{}`
+  // in a future unfreeze PR always passes Repository-wide gates.
+  const repoFrozen = JSON.parse(
+    readFileSync(new URL('../.github/frozen-plugins.json', import.meta.url), 'utf8'),
+  );
+  assert.ok(
+    repoFrozen && typeof repoFrozen === 'object' && !Array.isArray(repoFrozen)
+    && repoFrozen.plugins && typeof repoFrozen.plugins === 'object' && !Array.isArray(repoFrozen.plugins),
+    '.github/frozen-plugins.json must contain a "plugins" object',
+  );
+
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'cindy-frozen-plugin-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const scriptPath = path.resolve(import.meta.dirname, '../.github/scripts/check-frozen-plugins.mjs');
+  const git = (...args) => execFileSync('git', args, { cwd: fixture, encoding: 'utf8' }).trim();
+  const write = (file, content) => {
+    const target = path.join(fixture, file);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, content);
+  };
+  const commit = (message = 'fixture') => {
+    git('add', '-A');
+    git('-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-qm', message);
+    return git('rev-parse', 'HEAD');
+  };
+  const runCheck = (baseSha, summaryPath) => spawnSync(
+    process.execPath,
+    [scriptPath, baseSha],
+    {
+      cwd: fixture,
+      encoding: 'utf8',
+      env: summaryPath ? { ...process.env, GITHUB_STEP_SUMMARY: summaryPath } : { ...process.env, GITHUB_STEP_SUMMARY: '' },
+    },
+  );
+
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.test');
+  write('google-gmail/ghost.json', JSON.stringify({ id: 'google-gmail' }));
+  write('google-gmail/main.js', '// v1\n');
+  write('qq-mail/ghost.json', JSON.stringify({ id: 'qq-mail' }));
+  write('qq-mail/main.js', '// v1\n');
+  write('LICENSE', 'license\n');
+  const initialBase = commit('initial');
+
+  // Bootstrap PR adding .github/frozen-plugins.json without touching google-gmail passes.
+  git('checkout', '-qb', 'add-freeze', initialBase);
+  write('.github/frozen-plugins.json', JSON.stringify(FROZEN_PLUGIN_FIXTURE, null, 2));
+  commit('add freeze');
+  const bootstrap = runCheck(initialBase);
+  assert.equal(bootstrap.status, 0, bootstrap.stderr);
+
+  // Merge freeze into main.
+  git('checkout', '-q', 'main');
+  git('-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'merge', '--no-ff', '-qm', 'merge freeze', 'add-freeze');
+  const frozenBase = git('rev-parse', 'HEAD');
+
+  // Updating another plugin or root LICENSE passes.
+  git('checkout', '-qb', 'other-plugin', frozenBase);
+  write('qq-mail/main.js', '// v2\n');
+  write('LICENSE', 'updated license\n');
+  commit('update qq-mail');
+  assert.equal(runCheck(frozenBase).status, 0);
+
+  // Modifying google-gmail is blocked with clear bilingual output and summary.
+  git('checkout', '-qb', 'gmail-update', frozenBase);
+  write('google-gmail/main.js', '// v2\n');
+  commit('update gmail');
+  const summaryPath = path.join(fixture, 'summary.md');
+  const blocked = runCheck(frozenBase, summaryPath);
+  assert.equal(blocked.status, 1, 'updating a frozen plugin must fail CI');
+  assert.match(blocked.stderr, /::error title=Frozen plugin update blocked \(google-gmail\)::/);
+  assert.match(blocked.stderr, /google-gmail\/main\.js/);
+  assert.match(blocked.stderr, /Google OAuth/);
+  assert.match(blocked.stderr, /推进功能/);
+  assert.match(blocked.stderr, /reopen/i);
+  const summary = readFileSync(summaryPath, 'utf8');
+  assert.match(summary, /google-gmail/);
+  assert.match(summary, /Google OAuth/);
+
+  // Attempting to delete .github/frozen-plugins.json in the same PR cannot bypass the gate.
+  rmSync(path.join(fixture, '.github/frozen-plugins.json'));
+  commit('attempt bypass');
+  const bypass = runCheck(frozenBase);
+  assert.equal(bypass.status, 1, 'deleting frozen-plugins.json in a gmail PR must not bypass');
+
+  // Dedicated unfreeze PR that only removes google-gmail from frozen-plugins.json passes.
+  git('checkout', '-qb', 'unfreeze-gmail', frozenBase);
+  write('.github/frozen-plugins.json', JSON.stringify({ plugins: {} }, null, 2));
+  commit('unfreeze gmail');
+  assert.equal(runCheck(frozenBase).status, 0, 'dedicated unfreeze PR must pass');
+
+  // Malformed .github/frozen-plugins.json fails validation.
+  git('checkout', '-qb', 'malformed-freeze', frozenBase);
+  write('.github/frozen-plugins.json', JSON.stringify({ plugins: { 'google-gmail': { reasonZh: '' } } }));
+  commit('malformed freeze');
+  const malformed = runCheck(frozenBase);
+  assert.notEqual(malformed.status, 0, 'malformed frozen-plugins.json must fail');
+});
+
+test('Global publisher skips frozen plugins on push and manual workflow_dispatch', (t) => {
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'cindy-frozen-publish-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: fixture, encoding: 'utf8' }).trim();
+  const write = (file, content) => {
+    const target = path.join(fixture, file);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, content);
+  };
+  const commit = () => {
+    git('add', '-A');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false',
+      '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'fixture');
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q');
+  write('google-gmail/ghost.json', JSON.stringify({ id: 'google-gmail' }));
+  write('qq-mail/ghost.json', JSON.stringify({ id: 'qq-mail' }));
+  write('LICENSE', 'v1');
+  write('.github/frozen-plugins.json', JSON.stringify(FROZEN_PLUGIN_FIXTURE, null, 2));
+  const base = commit();
+  write('google-gmail/main.js', '// change');
+  const gmailChanged = commit();
+  write('LICENSE', 'v2');
+  const sharedChanged = commit();
+  write('.github/frozen-plugins.json', JSON.stringify({ plugins: {} }, null, 2));
+  const unfrozen = commit();
+  write('google-gmail/main.js', '// resumed');
+  const gmailResumed = commit();
+
+  const script = globalWorkflow.split('      - name: Build plugin matrix')[1]
+    .split('          script: |\n')[1].split('\n  package:')[0];
+  const detect = (event, before, after) => JSON.parse(execFileSync(process.execPath, [
+    '-e', `const core = { info() {}, warning() {} }; console.log(JSON.stringify((() => {
+${script}
+})()));`,
+  ], { cwd: fixture, encoding: 'utf8', env: { ...process.env, EVENT_NAME: event, BEFORE_SHA: before, AFTER_SHA: after } }))
+    .map(({ directory }) => directory);
+
+  assert.deepEqual(detect('push', base, gmailChanged), []);
+  assert.deepEqual(detect('push', gmailChanged, sharedChanged), ['qq-mail']);
+  assert.deepEqual(detect('workflow_dispatch', base, sharedChanged), ['qq-mail']);
+  assert.deepEqual(detect('push', unfrozen, gmailResumed), ['google-gmail']);
+  assert.deepEqual(detect('workflow_dispatch', unfrozen, gmailResumed), ['google-gmail', 'qq-mail']);
+});
+
+test('contributor guidance posts bilingual freeze notice when PR updates a frozen plugin', (t) => {
+  const frozenPr = runGuidance(t, {
+    'frozen-plugins.json': FROZEN_PLUGIN_FIXTURE,
+    'files.json': `${JSON.stringify([{ status: 'modified', filename: 'README.md' }])}\n${JSON.stringify([{ status: 'modified', filename: 'google-gmail/main.js' }])}\n`,
+  });
+  assert.equal(frozenPr.result.status, 0, frozenPr.result.stderr);
+  assert.match(frozenPr.posted, /Plugin update temporarily frozen \/ 插件更新暂已冻结：`google-gmail`/);
+  assert.match(frozenPr.posted, /Google OAuth/);
+  assert.match(frozenPr.posted, /推进功能/);
+  assert.match(frozenPr.posted, /自动重新 open/);
+  assert.match(frozenPr.posted, /Repository-wide gates/);
+  assert.doesNotMatch(frozenPr.posted, /No DCO or fork-run action detected/);
+
+  const renamedPr = runGuidance(t, {
+    'frozen-plugins.json': FROZEN_PLUGIN_FIXTURE,
+    'files.json': [{ status: 'renamed', previous_filename: 'google-gmail/old.js', filename: 'docs/moved.js' }],
+  });
+  assert.equal(renamedPr.result.status, 0, renamedPr.result.stderr);
+  assert.match(renamedPr.posted, /Plugin update temporarily frozen \/ 插件更新暂已冻结：`google-gmail`/);
+
+  const unrelatedPr = runGuidance(t, {
+    'frozen-plugins.json': FROZEN_PLUGIN_FIXTURE,
+    'files.json': [{ status: 'modified', filename: 'qq-mail/main.js' }],
+  });
+  assert.equal(unrelatedPr.result.status, 0, unrelatedPr.result.stderr);
+  assert.doesNotMatch(unrelatedPr.posted, /Plugin update temporarily frozen/);
+  assert.match(unrelatedPr.posted, /No DCO or fork-run action detected/);
+
+  const missingConfig = runGuidance(t, {
+    'frozen-plugins.json': null,
+    'files.json': [{ status: 'modified', filename: 'google-gmail/main.js' }],
+  });
+  assert.equal(missingConfig.result.status, 0, missingConfig.result.stderr);
+  assert.doesNotMatch(missingConfig.posted, /Plugin update temporarily frozen/);
 });
 
