@@ -1176,6 +1176,25 @@ async function action(name,args={},callId,mobilePageId){
  if(name==='online_inspect')return inspectQuestions(args,callId);
  if(name==='query')return advanceBatch();
  if(name==='export'){const r=await node('export',args,callId);const rel='exports/'+Date.now()+'-report.html';await checked(cindy.library({op:'write',path:rel,content:r.html}));const saved=await checked(cindy.library({op:'saveAs',path:rel,name:r.name}));return {saved:!saved.cancelled,path:rel};}
+ if(name==='save_share_image'){
+  const b64=typeof args?.pngBase64==='string'?args.pngBase64.trim():'';
+  if(!b64.startsWith('iVBORw0KGgo')||b64.length>16*1024*1024)throw Error('分享图片数据无效或过大，请重新生成后重试。');
+  const rawName=typeof args?.name==='string'?args.name.trim():'';
+  const safeBase=(rawName.replace(/\.png$/i,'').replace(/[^a-zA-Z0-9\u4e00-\u9fff_-]+/g,'-').replace(/^-+|-+$/g,'')||'cindy-eval-standings').slice(0,80);
+  const fileName=safeBase+'.png';
+  const rel='exports/'+Date.now()+'-share.png';
+  await checked(cindy.library({op:'write',path:rel,content:b64,encoding:'base64'}));
+  const saved=await checked(cindy.library({op:'saveAs',path:rel,name:fileName}));
+  return {saved:!saved.cancelled,path:rel,name:fileName};
+ }
+ if(name==='copy_share_image'){
+  const b64=typeof args?.pngBase64==='string'?args.pngBase64.trim():'';
+  if(!b64.startsWith('iVBORw0KGgo')||b64.length>16*1024*1024)throw Error('分享图片数据无效或过大，请重新生成后重试。');
+  const res=await cindy.library({op:'clipboardWrite',content:b64,encoding:'base64'});
+  if(res?.ok)return {copied:true,bytes:res.bytes};
+  const unsupported=res?.errorCode==='UNSUPPORTED'||res?.reason==='IMPLEMENTATION_UNSUPPORTED';
+  return {copied:false,unsupported,message:res?.message||''};
+ }
  if(name==='author'){
   if(authorStarting||authorChecking)throw Error('已有出题任务正在启动，请等待完成。');
   authorStarting=true;

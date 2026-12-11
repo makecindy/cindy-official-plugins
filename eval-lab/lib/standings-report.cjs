@@ -1,5 +1,6 @@
 const {aggregate,configTags,formatTokens,formatMetric}=require('../standings.js');
 const EvalCharts=require('../charts.js');
+const EvalShareCard=require('../share-card.js');
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 module.exports=function(rows,options){
  if(!Array.isArray(options.questions)||options.questions.length>1000||!['latest','average'].includes(options.mode))throw Error('Invalid standings options');
@@ -95,8 +96,16 @@ tbody tr:last-child td{border-bottom:0}
 .details-card summary{cursor:pointer;font-weight:600;font-size:13px}
 ul{margin:10px 0 2px;padding-left:20px}li{margin:6px 0;font-size:13px}
 .foot-note{margin-top:24px;font-size:12px;line-height:1.6}
+.brand-kicker{display:flex;align-items:center;gap:10px;margin-bottom:12px;color:var(--text)}
+.brand-kicker .cindy-wordmark{display:block;flex:none}
+.brand-sep{width:1px;height:16px;background:var(--line)}
+.brand-mod{font-size:13px;font-weight:600;color:var(--muted)}
+.brand-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:26px;padding-top:16px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
+.brand-foot-left{display:inline-flex;align-items:center;gap:10px;color:var(--text);font-weight:600}
 @media(max-width:860px){.kpi-strip{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:560px){main{padding:24px 14px 40px}.kpi-strip{grid-template-columns:1fr}}
 ${EvalCharts.SHARED_CSS}`;
- return `<!doctype html><html lang="${locale==='zh-CN'?'zh-CN':'en'}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${esc(options.title)} · ${esc(t('模型成绩'))}</title><style>${css}</style><main><header><h1>${esc(options.title)}</h1><p>${esc(mode)} · ${esc(t('每题 1 分'))} · ${options.questions.length} ${esc(t('道题'))}</p><p>${esc(options.mode==='average'?t('每题先取有效作答平均分，再合计。'):t('每题取最近一次有效成绩，补测自动合并。'))} ${esc(t('环境失败不计分；不同题目版本不混算。未测齐的配置单独排列。'))}</p></header>${kpiHtml}${barTrioHtml}${costPareto.html}${timePareto.html}<section class="sec"><h2>${esc(t('综合排行榜'))}</h2><div class="card scroll"><table><thead><tr><th class="col-rank">#</th><th>${esc(t('模型 / 强度'))}</th><th>${esc(t('总成绩'))}</th><th class="num">${esc(t('已测题数'))}</th><th class="num">${esc(t('单题 / 总耗时'))}</th><th class="num">${esc(t('Token 用量'))}</th><th class="num">${esc(t('费用 USD'))}</th></tr></thead><tbody>${tableRows}</tbody></table></div></section>${matrixHtml}${detailsHtml}<p class="foot-note">${esc(t('按量账号计实际账单，订阅与插件账号按官方公开 API 牌价折算等价 USD；任一费用缺失则显示未知，不记零。结果来自本地评测，非第三方认证。报告不包含聊天、源码、文件路径或账号凭证。'))}</p></main></html>`;
+ const wordmarkHead=EvalShareCard.renderCindyWordmarkSVG({height:20,fill:'currentColor'});
+ const wordmarkFoot=EvalShareCard.renderCindyWordmarkSVG({height:15,fill:'currentColor'});
+ return `<!doctype html><html lang="${locale==='zh-CN'?'zh-CN':'en'}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${esc(options.title)} · ${esc(t('模型成绩'))}</title><style>${css}</style><main><header><div class="brand-kicker">${wordmarkHead}<span class="brand-sep" aria-hidden="true"></span><span class="brand-mod">${esc(t('评测工坊'))}</span></div><h1>${esc(options.title)}</h1><p>${esc(mode)} · ${esc(t('每题 1 分'))} · ${options.questions.length} ${esc(t('道题'))}</p><p>${esc(options.mode==='average'?t('每题先取有效作答平均分，再合计。'):t('每题取最近一次有效成绩，补测自动合并。'))} ${esc(t('环境失败不计分；不同题目版本不混算。未测齐的配置单独排列。'))}</p></header>${kpiHtml}${barTrioHtml}${costPareto.html}${timePareto.html}<section class="sec"><h2>${esc(t('综合排行榜'))}</h2><div class="card scroll"><table><thead><tr><th class="col-rank">#</th><th>${esc(t('模型 / 强度'))}</th><th>${esc(t('总成绩'))}</th><th class="num">${esc(t('已测题数'))}</th><th class="num">${esc(t('单题 / 总耗时'))}</th><th class="num">${esc(t('Token 用量'))}</th><th class="num">${esc(t('费用 USD'))}</th></tr></thead><tbody>${tableRows}</tbody></table></div></section>${matrixHtml}${detailsHtml}<footer class="brand-foot"><span class="brand-foot-left">${wordmarkFoot}<span>· ${esc(t('由 Cindy 评测工坊本地实测并生成'))}</span></span><span>${esc(t('按量账号计实际账单，订阅与插件账号按官方公开 API 牌价折算等价 USD；任一费用缺失则显示未知，不记零。结果来自本地评测，非第三方认证。报告不包含聊天、源码、文件路径或账号凭证。'))}</span></footer></main></html>`;
 };

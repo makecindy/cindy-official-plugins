@@ -362,5 +362,16 @@ button.small{min-height:36px;padding:6px 16px 6px 13px;font-size:13px}
 .detail-reason{margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--hover);font-size:12px;color:var(--muted)}
 .detail-warning{margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--warn-bg);font-size:12px;color:var(--warn-fg)}
 
+/* Social share poster dialog */
+.share-dialog{width:min(760px,calc(100vw - 24px));max-height:min(92vh,880px);padding:20px 22px}
+.share-dialog[open]{display:flex;flex-direction:column;gap:12px}
+.share-dialog .dialog-head h2{margin:0 0 2px}
+.share-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.share-preview-wrap{flex:1;min-height:180px;max-height:58vh;overflow:auto;border-radius:14px;border:1px solid var(--line);background:var(--bg);padding:14px;display:flex;justify-content:center;align-items:flex-start}
+#share-canvas{display:block;width:100%;max-width:640px;height:auto;border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.12)}
+.share-status{margin:0;min-height:18px}
+.share-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--line)}
+.share-actions-primary{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
 @media(max-width:720px){.kpi-strip{grid-template-columns:repeat(2,minmax(0,1fr))}.standing-stats{display:none}.standing-score-col{min-width:110px}.standing-score-col .score-bar{width:96px}}
-@media(max-width:560px){.coordinator-bar{flex-direction:column;align-items:stretch}.coordinator-actions{justify-content:flex-end}.detail-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.job-scoreboard{grid-template-columns:1fr}.standing{padding:0 12px}}
+@media(max-width:560px){.coordinator-bar{flex-direction:column;align-items:stretch}.coordinator-actions{justify-content:flex-end}.detail-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.job-scoreboard{grid-template-columns:1fr}.standing{padding:0 12px}.share-dialog{padding:16px}.share-actions{flex-direction:column-reverse;align-items:stretch}.share-actions-primary{justify-content:flex-end}}

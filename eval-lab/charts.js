@@ -391,7 +391,7 @@
   const out=new Map();
   for(const n of order){
    const lbl=truncate(n.shortLabel,26);
-   const estW=Math.max(44,lbl.length*6.8+10),estH=15;
+   const estW=Math.max(44,[...lbl].reduce((w,ch)=>w+(/[\u3000-\u9fff\uff00-\uffef]/.test(ch)?12.5:6.8),12)),estH=15;
    const cands=n.isFrontier?[
     {dx:0,dy:-13,anchor:'middle'},
     {dx:-8,dy:-12,anchor:'end'},
@@ -633,6 +633,6 @@
  return {
   inferFamily,fmtDurationShort,fmtCostShort,fmtCostTotal,fmtTokensShort,
   enrichRows,modelGroupKey,groupEntriesByModel,hasMultiEffortModels,shouldAutoCollapseEfforts,visibleEntriesForScatter,
-  computePareto,renderHorizontalComparisonHTML,renderBarTrioHTML,renderParetoSVG,renderParetoSectionHTML,SHARED_CSS,
+  computePareto,logTicks,placeLabels,renderHorizontalComparisonHTML,renderBarTrioHTML,renderParetoSVG,renderParetoSectionHTML,SHARED_CSS,
  };
 });

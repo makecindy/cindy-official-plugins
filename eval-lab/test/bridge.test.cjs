@@ -1641,3 +1641,44 @@ test('pinned default catalog resolves unchanged installed questions before onlin
  const cqs=custom.replies.find(r=>r.id==='custom-no-pin').result.banks[0].questions;
  assert.equal(cqs[0].unresolved,true);assert.equal(cqs[0].releaseHash,undefined);assert.equal(cqs[0].installedKey,undefined);assert.deepEqual(plain(cqs[0].sourceKeys),[]);
 });
+
+test('save_share_image and copy_share_image validate PNG bytes, sanitize filenames, and handle clipboard support cleanly',async()=>{
+ const b=bridge({root:'/selected'});
+ const libOps=[];
+ const origLib=b.cindy.library;
+ b.cindy.library=async x=>{
+  libOps.push(x);
+  if(x.op==='write'&&String(x.path).endsWith('.png'))return {ok:true,path:x.path,bytes:128};
+  if(x.op==='saveAs')return {ok:true,cancelled:false,path:x.path,bytes:128};
+  if(x.op==='clipboardWrite')return {ok:true,bytes:128};
+  return origLib(x);
+ };
+ const samplePng='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+ // Reject non-PNG payloads
+ await b.ui('bad-save','save_share_image',{pngBase64:'not-a-png',name:'evil.png'});
+ assert.equal(b.replies.find(r=>r.id==='bad-save').ok,false);
+ await b.ui('bad-copy','copy_share_image',{pngBase64:'not-a-png'});
+ assert.equal(b.replies.find(r=>r.id==='bad-copy').ok,false);
+ // Valid save sanitizes filename and writes base64 PNG + saveAs
+ await b.ui('good-save','save_share_image',{pngBase64:samplePng,name:'../Cindy 实战题库 / v3.png'});
+ const saveReply=b.replies.find(r=>r.id==='good-save');
+ assert.equal(saveReply.ok,true);
+ assert.equal(saveReply.result.saved,true);
+ assert.doesNotMatch(saveReply.result.name,/\.\.|\/|\\/);
+ assert.match(saveReply.result.name,/\.png$/);
+ const writeOp=libOps.find(x=>x.op==='write'&&String(x.path).endsWith('.png'));
+ assert.equal(writeOp.encoding,'base64');
+ assert.equal(writeOp.content,samplePng);
+ // Valid clipboard copy delegates to library clipboardWrite
+ await b.ui('good-copy','copy_share_image',{pngBase64:samplePng});
+ const copyReply=b.replies.find(r=>r.id==='good-copy');
+ assert.equal(copyReply.ok,true);
+ assert.equal(copyReply.result.copied,true);
+ // Unsupported clipboardWrite returns structured fallback signal without throwing
+ b.cindy.library=async x=>x.op==='clipboardWrite'?{ok:false,errorCode:'UNSUPPORTED',reason:'IMPLEMENTATION_UNSUPPORTED',message:'unsupported'}:origLib(x);
+ await b.ui('unsup-copy','copy_share_image',{pngBase64:samplePng});
+ const unsupReply=b.replies.find(r=>r.id==='unsup-copy');
+ assert.equal(unsupReply.ok,true);
+ assert.equal(unsupReply.result.copied,false);
+ assert.equal(unsupReply.result.unsupported,true);
+});

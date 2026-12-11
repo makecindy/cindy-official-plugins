@@ -1,5 +1,6 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const EvalCharts=require('../charts.js');
+const EvalShareCard=require('../share-card.js');
 const {aggregate}=require('../standings.js');
 const report=require('../lib/standings-report.cjs');
 const {translate}=require('../i18n.js');
@@ -145,7 +146,56 @@ test('shared standings HTML includes horizontal tabbed comparison, zero-JS detai
   assert.match(html,/\$1\.80/);
   assert.match(html,/\$5\.40/);
   assert.match(html,/\$8\.20/);
+  assert.match(html,/class="cindy-wordmark"/,'exported HTML includes official Cindy vector wordmark');
+  assert.match(html,locale==='zh-CN'?/由 Cindy 评测工坊本地实测并生成/:/Evaluated &amp; shared with Cindy Eval Lab/);
   assert.match(html,locale==='zh-CN'?/官方公开 API 牌价折算等价 USD/:/official public API rates/);
   if(locale!=='zh-CN')assert.doesNotMatch(html,/[\u3400-\u9fff]/,`Chinese leaked in ${locale} report`);
  }
+});
+
+test('EvalShareCard builds sanitized social poster model with Cindy branding, collapsed KPIs, and clean localization',()=>{
+ const qs=[q('a'),q('b')];
+ const rows=[
+  run('a','gpt-6.2-astra','0.92',{effort:'xhigh',provider:'secret-openai-key',durationSeconds:340,costUSD:1.40,costBasis:'host-session-estimate'}),
+  run('b','gpt-6.2-astra','0.90',{effort:'xhigh',provider:'secret-openai-key',durationSeconds:360,costUSD:1.50,costBasis:'host-session-estimate'}),
+  run('a','claude-opus-5-5','0.88',{effort:'medium',harness:'claude-code',provider:'secret-anthropic',durationSeconds:500,costUSD:3.20,costBasis:'host-session-estimate'}),
+  run('b','claude-opus-5-5','0.86',{effort:'medium',harness:'claude-code',provider:'secret-anthropic',durationSeconds:520,costUSD:3.40,costBasis:'host-session-estimate'}),
+  run('a','gpt-6-luna','0.70',{effort:'max',provider:'secret-openai-key',durationSeconds:420,costUSD:0.75,costBasis:'host-session-estimate'}),
+  run('b','gpt-6-luna','0.68',{effort:'max',provider:'secret-openai-key',durationSeconds:440,costUSD:0.79,costBasis:'host-session-estimate'}),
+  run('a','gpt-6-luna','0.40',{effort:'medium',provider:'secret-openai-key',durationSeconds:150,costUSD:0.28,costBasis:'host-session-estimate'}),
+  run('b','gpt-6-luna','0.40',{effort:'medium',provider:'secret-openai-key',durationSeconds:170,costUSD:0.30,costBasis:'host-session-estimate'}),
+  run('a','gpt-6-luna','0.05',{effort:'low',provider:'secret-openai-key',durationSeconds:25,costUSD:0.10,costBasis:'host-session-estimate'}),
+  run('b','gpt-6-luna','0.05',{effort:'low',provider:'secret-openai-key',durationSeconds:25,costUSD:0.10,costBasis:'host-session-estimate'}),
+  run('a','gemini-4-neon','0.80',{effort:'default',harness:'acp',provider:'secret-google',durationSeconds:900,costUSD:4.00,costBasis:'host-session-estimate'}),
+ ];
+ const agg=aggregate(rows,qs,'latest');
+ for(const locale of ['zh-CN','en','ja','ko']){
+  const t=(s,p)=>translate(locale,s,p);
+  const model=EvalShareCard.buildShareCardModel(agg,{t,title:'Cindy Bank v3',mode:'latest',questionCount:2,collapseEfforts:true,date:'2026-12-11'});
+  assert.equal(model.rows.length,4,'auto-collapses 3 gpt-6-luna efforts into 1 representative row');
+  assert.equal(model.hiddenEffortsTotal,2);
+  const luna=model.rows.find(r=>r.entry.row.model==='gpt-6-luna');
+  assert.equal(luna.entry.row.effort,'max');
+  assert.equal(luna.siblingCount,2);
+  // KPIs reflect collapsed pool so ultra-low-scoring 5% low-effort attempt does not hijack Fastest/Lowest Cost!
+  assert.equal(model.kpis.length,3);
+  const kpiStr=JSON.stringify(model.kpis);
+  assert.doesNotMatch(kpiStr,/25s|\$0\.10/);
+  assert.doesNotMatch(JSON.stringify(model.kpis)+model.title+model.subtitle+model.brandTagline+model.trustNote,/secret-openai-key|secret-anthropic|secret-google/);
+  assert.match(model.brandTagline,locale==='zh-CN'?/Cindy 评测工坊/:/Cindy Eval Lab/);
+  if(locale!=='zh-CN'){
+   const texts=[model.subtitle,model.modeLabel,model.brandTagline,model.brandModule,model.trustNote,model.pareto?.title||'',model.pareto?.sub||'',model.pareto?.axisLabel||'',...model.kpis.flatMap(k=>[k.label,k.unit,k.sub])].join(' ');
+   assert.doesNotMatch(texts,/[\u3400-\u9fff]/,`Chinese leaked in ${locale} share card model`);
+  }
+  const layout=EvalShareCard.computePosterLayout(model);
+  assert.equal(layout.W,1080);
+  assert.ok(layout.H>700&&layout.H<2200);
+ }
+ // Official Cindy vector wordmark + PNG helpers
+ const svg=EvalShareCard.renderCindyWordmarkSVG({height:24});
+ assert.match(svg,/<svg[^>]+viewBox="0 0 6828 2332"/);
+ assert.match(svg,/#F70121/);
+ assert.equal(EvalShareCard.pngDataUrlToBase64('data:image/png;base64,iVBORw0KGgoAAA=='),'iVBORw0KGgoAAA==');
+ assert.throws(()=>EvalShareCard.pngDataUrlToBase64('data:image/jpeg;base64,abc'));
+ assert.match(EvalShareCard.buildShareFilename('Cindy 实战题库 v3','dark'),/^cindy-eval-.*-dark\.png$/);
 });

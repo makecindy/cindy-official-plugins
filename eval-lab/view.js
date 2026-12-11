@@ -364,7 +364,9 @@ function history(){
   for(const b of document.querySelectorAll('[data-detail]'))b.onclick=()=>openRunDetail(state.runs.find(x=>x.runId===b.dataset.detail));
   for(const b of document.querySelectorAll('[data-run-detail]'))b.onclick=()=>openRunDetail(state.runs.find(x=>x.runId===b.dataset.runDetail));
  }
- $('#export').disabled=!standingsRows.some(r=>r.attempts);
+ const canShare=standingsRows.some(r=>r.attempts);
+ $('#export').disabled=!canShare;
+ if($('#share-card'))$('#share-card').disabled=!canShare;
 }
 const settledStatus=s=>['graded','failed','cancelled','environment_invalid'].includes(s);
 function questionTitle(key){const q=state.banks.flatMap(b=>b.questions||[]).find(q=>questionMatches(q,key));if(q)return q.title;const id=key?.split(':').pop()?.split('@')[0];return tr(({audio:'音频重采样',island:'灵动岛交互',recovery:'自动恢复',composer:'输入框发送','mobile-stream-order':'手机消息顺序','remote-files-bughunt':'远程文件','task-switch-cache':'消息缓存'})[id]||key?.split(':').pop()||'正在准备题目');}
@@ -760,7 +762,81 @@ bind('#end-author',async()=>{endingAuthor={id:state.author.id,revision:state.aut
 bind('#confirm-end-author',async()=>{await rpc('end_author',endingAuthor);$('#end-author-dialog').close();await refresh();});
 bind('#create-bank',async()=>{if(!$('#bank-name').value.trim()||!$('#source').value.trim())throw Error('请填写名称与选定的任务记录');await rpc('author',{name:$('#bank-name').value.trim(),records:[{sessionId:'user-selected-excerpts',text:'题库名称：'+$('#bank-name').value+'\n'+$('#source').value}]});$('#author-dialog').close();message('正在整理题目，完成后会出现在待加入列表。');});
 bind('#freeze',async()=>{const r=await rpc('freeze',{checkId:$('#check-id').value});bankId=r.key;await refresh();message('新版本已加入本地题库。');});
-bind('#export',async()=>{const runIds=[...new Set(standingsRows.flatMap(r=>r.details.flatMap(d=>d.records.map(x=>x.runId))))];const r=await rpc('export',{runIds,standings:{title:state.banks.find(b=>b.id===historyBankId)?.name||(historySourceNumber?tr('未关联题库')+' '+historySourceNumber:tr('模型成绩')),mode:scoreMode,questions:standingsQuestions}});message(r.saved?'网页已导出。':'已取消另存，报告仍保留在本地作品库。');});
+bind('#export',async()=>{const runIds=[...new Set(standingsRows.flatMap(r=>r.details.flatMap(d=>d.records.map(x=>x.runId))))];const r=await rpc('export',{runIds,standings:{title:state.banks.find(b=>b.id===historyBankId)?.name||(historySourceNumber?tr('未关联题库')+' '+historySourceNumber:tr('模型成绩')),mode:scoreMode,questions:standingsQuestions}});const msg=r.saved?'网页已导出。':'已取消另存，报告仍保留在本地作品库。';message(msg);if(typeof $==='function'&&$('#share-status'))$('#share-status').textContent=tr(msg);});
+let shareTheme='light',shareCollapse=true,shareIncludePareto=true,shareModel=null;
+function shareTitleAndSub(){
+ const b=state.banks.find(x=>x.id===historyBankId);
+ const title=b?.name||(historySourceNumber?tr('未关联题库')+' '+historySourceNumber:tr('模型成绩'));
+ const subtitle=b?.description?tr(b.description):tr('真实工程任务 · 独立自动化验收 · 客观分值评测');
+ return {title,subtitle};
+}
+function renderSharePreview(){
+ if(typeof EvalShareCard==='undefined'||!$('#share-canvas'))return null;
+ const {title,subtitle}=shareTitleAndSub();
+ const gradedRows=standingsRows.filter(r=>(Number(r?.answered)||0)>0);
+ shareModel=EvalShareCard.buildShareCardModel(gradedRows.length?gradedRows:standingsRows,{
+  t:tr,title,subtitle,mode:scoreMode,questionCount:standingsQuestions.length,
+  collapseEfforts:shareCollapse,includePareto:shareIncludePareto,
+  label:r=>modelDisplayName(r),
+  effort:r=>displayEffort(null,r.effort,r.executedEfforts),
+  tags:(r,mixedPerm)=>[...(r.fast==='ultrafast'?['Ultrafast']:r.fast===true?['Fast']:[]),...(mixedPerm&&r.permissionMode?[tr(r.permissionMode==='bypassPermissions'?'完全权限':'Auto 审批')]:[])],
+ });
+ for(const btn of document.querySelectorAll('[data-share-theme]'))btn.setAttribute('aria-pressed',String(btn.dataset.shareTheme===shareTheme));
+ const colBtn=$('#share-collapse');
+ if(colBtn){colBtn.hidden=!shareModel.hasMulti;colBtn.setAttribute('aria-pressed',String(shareCollapse));}
+ const parBtn=$('#share-pareto');
+ const entriesAll=EvalCharts.enrichRows(gradedRows.length?gradedRows:standingsRows);
+ const canPareto=entriesAll.filter(e=>e.avgCostUSD!=null).length>=2||entriesAll.filter(e=>e.avgDurationSeconds!=null).length>=2;
+ if(parBtn){parBtn.hidden=!canPareto;parBtn.setAttribute('aria-pressed',String(shareIncludePareto));}
+ EvalShareCard.renderShareCardToCanvas($('#share-canvas'),shareModel,{t:tr,theme:shareTheme,scale:2});
+ const canAct=shareModel.rows.length>0;
+ if($('#share-save'))$('#share-save').disabled=!canAct;
+ if($('#share-copy'))$('#share-copy').disabled=!canAct;
+ return shareModel;
+}
+if($('#share-card'))$('#share-card').onclick=()=>{
+ const dlg=$('#share-dialog');if(!dlg||typeof EvalShareCard==='undefined')return;
+ const prefersDark=typeof window.matchMedia==='function'&&window.matchMedia('(prefers-color-scheme: dark)').matches;
+ shareTheme=prefersDark?'dark':'light';
+ const entries=typeof EvalCharts!=='undefined'?EvalCharts.enrichRows(standingsRows):[];
+ shareCollapse=collapseEfforts==='auto'?(typeof EvalCharts!=='undefined'?EvalCharts.shouldAutoCollapseEfforts(entries):true):collapseEfforts===true;
+ shareIncludePareto=true;
+ if($('#share-status'))$('#share-status').textContent='';
+ renderSharePreview();
+ if(!dlg.open)dlg.showModal();
+};
+for(const btn of document.querySelectorAll('[data-share-theme]'))btn.onclick=()=>{shareTheme=btn.dataset.shareTheme==='dark'?'dark':'light';if($('#share-status'))$('#share-status').textContent='';renderSharePreview();};
+if($('#share-collapse'))$('#share-collapse').onclick=()=>{shareCollapse=!shareCollapse;if($('#share-status'))$('#share-status').textContent='';renderSharePreview();};
+if($('#share-pareto'))$('#share-pareto').onclick=()=>{shareIncludePareto=!shareIncludePareto;if($('#share-status'))$('#share-status').textContent='';renderSharePreview();};
+async function captureSharePng(){
+ const canvas=$('#share-canvas');if(!canvas)throw Error('分享图片尚未生成');
+ if(!shareModel)renderSharePreview();
+ const dataUrl=canvas.toDataURL('image/png');
+ return {dataUrl,pngBase64:EvalShareCard.pngDataUrlToBase64(dataUrl),name:EvalShareCard.buildShareFilename(shareModel?.title,shareTheme)};
+}
+if($('#share-save'))bind('#share-save',async()=>{
+ const {pngBase64,name}=await captureSharePng();
+ const r=await rpc('save_share_image',{pngBase64,name});
+ const msg=r.saved?'分享图片已保存。':'已取消另存，分享图片仍保留在本地作品库。';
+ message(msg);if($('#share-status'))$('#share-status').textContent=tr(msg);
+});
+if($('#share-copy'))bind('#share-copy',async()=>{
+ const {pngBase64}=await captureSharePng();
+ const r=await rpc('copy_share_image',{pngBase64});
+ if(r?.copied){
+  const msg='已复制高清分享图到剪贴板，可直接粘贴到社交平台。';
+  message(msg);if($('#share-status'))$('#share-status').textContent=tr(msg);return;
+ }
+ if(typeof navigator!=='undefined'&&navigator.clipboard?.write&&typeof ClipboardItem==='function'){
+  const blob=await new Promise(resolve=>$('#share-canvas').toBlob(resolve,'image/png'));
+  if(blob){
+   await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);
+   const msg='已复制高清分享图到剪贴板，可直接粘贴到社交平台。';
+   message(msg);if($('#share-status'))$('#share-status').textContent=tr(msg);return;
+  }
+ }
+ throw Error(r?.message||'当前版本暂不支持直接复制图片，请点击「保存图片 (.png)」保存后发送。');
+});
 bind('#pick-root',async()=>{await rpc('setup_root');await refresh();});bind('#pick-bank',async()=>{await rpc('setup_bank');await refresh();});bind('#import',async()=>{await rpc('setup_bank');await refresh();message('题库已载入。');});
 let onlineQuestionsMeta=[],onlinePinned=false;
 bind('#online-check',async()=>{const url=$('#bank-url').value.trim(),r=await rpc('online_inspect',{url});await rpc('save_source',{url});onlineIndex=r.indexId;onlinePinned=!!r.pinned;onlineQuestionsMeta=r.questions||[];$('#online-questions').innerHTML=onlineQuestionsMeta.map(q=>`<label class="question-item"><input name="online-question" type="checkbox" value="${esc(q.key)}"> ${esc(q.title)} · ${formatBytes(q.bytes)}${q.expandedBytes?' / '+tr('展开约')+' '+formatBytes(q.expandedBytes):''}</label>`).join('');message(r.pinned?'题库索引已通过内置 SHA-256 校验。':tr('自定义发布源未内置钉死，请核对索引 SHA-256：{sha}',{sha:r.indexId||''}));});
