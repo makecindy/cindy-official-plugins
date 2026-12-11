@@ -62,12 +62,12 @@ test('default official index enforces built-in SHA-256 pinning and rejects tampe
 
   // Unnormalized URL variants cannot bypass source() or PINNED_INDICES.
   for(const sneaky of [
-   'https://GITHUB.COM/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json',
-   'https://github.com:443/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json',
-   'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/./index.json',
-   'https://github.com/makecindy/eval-bank/releases/download/x/../cindy-eval-v2-20261206/index.json',
-   'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index%2ejson',
-   'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/%69ndex.json',
+   'https://GITHUB.COM/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/index.json',
+   'https://github.com:443/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/index.json',
+   'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/./index.json',
+   'https://github.com/makecindy/eval-bank/releases/download/x/../cindy-eval-v3-20261210/index.json',
+   'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/index%2ejson',
+   'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/%69ndex.json',
   ]){
    await assert.rejects(svc.inspect({root,url:sneaky}),/makecindy GitHub Release/);
   }
@@ -529,6 +529,7 @@ test('default and official banks are pinned and every question key is unique acr
  const official=JSON.parse(fsSync.readFileSync(p.join(__dirname,'../bank/official.json'),'utf8'));
  const defaults=JSON.parse(fsSync.readFileSync(p.join(__dirname,'../bank/catalog.json'),'utf8'));
  assert.match(PINNED_INDICES[DEFAULT_INDEX_URL]||'',/^[a-f0-9]{64}$/,DEFAULT_INDEX_URL+' must be pinned');
+ assert.match(PINNED_INDICES['https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json']||'',/^[a-f0-9]{64}$/,'v2 index pin must remain built in');
  assert.ok(Array.isArray(defaults)&&defaults.length===10);
  assert.ok(Array.isArray(official));
  const ids=new Set(),keys=new Set();
@@ -536,6 +537,9 @@ test('default and official banks are pinned and every question key is unique acr
   assert.match(q.key,/^[a-z0-9][\w.-]*@[\w.-]+$/);assert.equal(q.key.split('@')[1],q.revision);
   assert.equal(keys.has(q.key),false,q.key+' appears more than once in catalog');keys.add(q.key);
   assert.equal(typeof q.title,'string');
+  assert.match(q.releaseHash||'',/^[a-f0-9]{64}$/,q.key+' releaseHash must be pinned');
+  assert.match(q.distributionHash||'',/^[a-f0-9]{64}$/,q.key+' distributionHash must be pinned');
+  assert.match(q.installedKey||'',new RegExp('^online:[a-f0-9]{64}:'+q.key.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'$'),q.key+' installedKey must match online:<sha256>:<key>');
  }
  for(const b of official){
   assert.match(b.id,/^[\w.-]{1,64}$/);assert.equal(ids.has(b.id),false);ids.add(b.id);

@@ -117,7 +117,7 @@ test('author draft identity survives a lost reply before any task is created',as
  await b.ui('retry','author');assert.equal(b.replies.find(x=>x.id==='retry').ok,true);
  assert.equal(ids.length,2);assert.equal(ids[0],ids[1]);
 });
-function bridge(initial={root:'/selected'},catalog={ok:true,models:[{id:'test-model',name:'Model',agent:'codex',providerId:'own-account',providerName:'My account',efforts:['low','high'],defaultEffort:'low'}]},official=[]){
+function bridge(initial={root:'/selected'},catalog={ok:true,models:[{id:'test-model',name:'Model',agent:'codex',providerId:'own-account',providerName:'My account',efforts:['low','high'],defaultEffort:'low'}]},official=[],defaultEntries=[{key:'audio@v2'}]){
  let onMessage,bc,cfg=structuredClone(initial);const calls=[],replies=[],runs=new Map(),tasks=new Map();let sequence=0;
  const cindy={downloads:{start:async()=>({ok:true,token:'fixture'})},library:async x=>{if(x.op==='write'){cfg=JSON.parse(x.content);return {ok:true};}return {ok:true,content:JSON.stringify(cfg)};},node:{request:async x=>{calls.push(x);let result={ok:true};if(x.method==='author_stage')result={directory:x.params.workspace+'/author'};if(x.method==='defaults')result={root:'/automatic'};if(x.method==='bank')result={questions:[{key:'online:fixture:audio@v2'}]};if(['online_inspect','online_cached'].includes(x.method))result={indexId:'fixture',questions:[{key:'audio@v2',installedKey:'online:fixture:audio@v2'}]};if(x.method==='online_plan')result={artifacts:[]};if(x.method==='online_begin')result={operationId:'install-fixture'};if(x.method==='online_step')result={done:true,result:{bank:'/bank/fixture',key:'audio@v2'}};if(x.method==='grade'||x.method==='reconcile_result')result={status:'graded',scoreExact:'1'};if(x.method==='record_failure')result={status:'failed',score:null,reason:x.params.reason};if(x.method==='coordinator_state')result={path:'/state.json'};if(x.method==='coordinator_plan')result={workspace:x.params.workspace,path:x.params.workspace+'/plan.json',prompt:'Coordinate the plan.'};if(['runs','drafts'].includes(x.method))result=[];if(x.method==='prepare')result={runId:x.params.runId,workspace:x.params.workspace||(x.params.workspaceRoot?x.params.workspaceRoot+'/eval-runs/'+x.params.runId:'/answers/'+x.params.runId),prompt:'Read TASK.md and verify.'};return {ok:true,result};}},tasks:{
  capabilities:async()=>({operations:['create','send','getRun']}),
@@ -127,7 +127,7 @@ function bridge(initial={root:'/selected'},catalog={ok:true,models:[{id:'test-mo
  send:async x=>{calls.push({send:x});const route=tasks.get(x.taskId)?.resolvedConfig;const run={runId:'r'+sequence,taskId:x.taskId,status:'running',acceptedConfig:route,acceptedAt:1,execution:{instanceId:'native',generation:1}};runs.set(run.runId,run);return run;},
  getRun:async x=>runs.get(x.runId),cancel:async x=>{calls.push({cancel:x});return {status:'cancelled'};}
  },onHostMessage:fn=>onMessage=fn,send:async x=>calls.push(x)};
- vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname,'../main.js'),'utf8'),{cindy,crypto,fetch:async url=>url==='agent-models'?{ok:catalog.ok,status:catalog.status||200,json:async()=>catalog}:url==='bank/official.json'?{ok:true,json:async()=>official}:{ok:true,json:async()=>[{key:'audio@v2'}]},BroadcastChannel:class{constructor(){bc=this;}postMessage(x){replies.push(x);}},Map,Error,JSON,Date,Set});
+ vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname,'../main.js'),'utf8'),{cindy,crypto,fetch:async url=>url==='agent-models'?{ok:catalog.ok,status:catalog.status||200,json:async()=>catalog}:url==='bank/official.json'?{ok:true,json:async()=>official}:{ok:true,json:async()=>defaultEntries},BroadcastChannel:class{constructor(){bc=this;}postMessage(x){replies.push(x);}},Map,Error,JSON,Date,Set});
  return {calls,replies,runs,get config(){return cfg;},tool:m=>onMessage(m),ui:(id,action,args={})=>bc.onmessage({data:{type:'request',id,action,args}}),cindy};
 }
 const args={questions:['audio@v2'],configurations:[configuration]};
@@ -1058,7 +1058,7 @@ test('status exposes damaged custom bank as an actionable row and keeps history'
 
 const plain=x=>JSON.parse(JSON.stringify(x));
 const OFFICIAL_URL='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-x/index.json';
-const DEFAULT_URL='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json';
+const DEFAULT_URL='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/index.json';
 const officialBanks=[{id:'cindy-eval-v2-x',name:'Cindy 实战题库 v2（跨平台）',description:'跨平台，数值优化与根因修复，独立验收',indexUrl:OFFICIAL_URL,questions:[{key:'perf-a@v1',title:'Perf A',revision:'v1'}]}];
 function officialBridge(){
  const b=bridge({root:'/selected'},undefined,officialBanks),request=b.cindy.node.request,inspected=[];let installed=false;
@@ -1620,4 +1620,24 @@ test('ACP observed effort, app-exit interruption scan, zero-token defense, stale
  assert.equal(pollJob.items[0].interrupted,true);
  assert.equal(pollJob.items[0].interruptedGapSeconds,300);
  assert.equal(pollJob.items[0].totalTokens,undefined);
+});
+
+test('pinned default catalog resolves unchanged installed questions before online_cached exists and never leaks to custom indexUrl',async()=>{
+ const pinnedEntries=[
+  {key:'same@v1',title:'Same',revision:'v1',releaseHash:'h-same',distributionHash:'h-same',installedKey:'online:samehash:same@v1'},
+  {key:'fresh@v2',title:'Fresh',revision:'v2',releaseHash:'h-fresh',distributionHash:'h-fresh',installedKey:'online:freshhash:fresh@v2'},
+ ];
+ const installedFromV2=[{key:'online:samehash:same@v1',questionId:'same',revision:'v1',releaseHash:'h-same',distributionHash:'h-same',sourceKey:'src-same',sourceIndexUrl:'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json'}];
+ const b=bridge({root:'/selected'},undefined,[],pinnedEntries),orig=b.cindy.node.request;
+ b.cindy.node.request=async x=>x.method==='bank'?{ok:true,result:{questions:installedFromV2}}:x.method==='online_cached'?{ok:true,result:{questions:[]}}:orig(x);
+ await b.ui('default-pin','status');
+ const qs=b.replies.find(r=>r.id==='default-pin').result.banks[0].questions;
+ assert.equal(qs[0].unresolved,false);assert.equal(qs[0].cached,false);assert.equal(qs[0].installedKey,'online:samehash:same@v1');assert.deepEqual(plain(qs[0].sourceKeys),['src-same']);
+ assert.equal(qs[1].unresolved,false);assert.equal(qs[1].cached,false);assert.equal(qs[1].installedKey,undefined);assert.deepEqual(plain(qs[1].sourceKeys),[]);
+ // Custom indexUrl must NOT inherit built-in default pins when uncached.
+ const custom=bridge({root:'/selected',indexUrl:'https://github.com/makecindy/eval-bank/releases/download/custom-v9/index.json'},undefined,[],pinnedEntries),orig2=custom.cindy.node.request;
+ custom.cindy.node.request=async x=>x.method==='bank'?{ok:true,result:{questions:installedFromV2}}:x.method==='online_cached'?{ok:true,result:{questions:[]}}:orig2(x);
+ await custom.ui('custom-no-pin','status');
+ const cqs=custom.replies.find(r=>r.id==='custom-no-pin').result.banks[0].questions;
+ assert.equal(cqs[0].unresolved,true);assert.equal(cqs[0].releaseHash,undefined);assert.equal(cqs[0].installedKey,undefined);assert.deepEqual(plain(cqs[0].sourceKeys),[]);
 });

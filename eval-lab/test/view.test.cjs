@@ -126,6 +126,16 @@ test('real view: banks, model matrix, author calibration, history export, mobile
  // Permission choice appears only when Cindy can pin team Workers; it is sent with the batch.
  await page.evaluate(async()=>{__previewState.permissionModes=['auto','bypassPermissions'];await refresh();});assert.equal(await page.locator('#permission-section').isVisible(),true);await page.locator('[data-permission="bypassPermissions"]').click();assert.match(await page.locator('#summary').textContent(),/完全权限/);
  await page.locator('[data-add-model]:visible').first().click();await page.locator('[data-add]').first().click();await page.locator('[data-effort="0"][data-value="high"]').click();await page.locator('#model-browser summary').click();
+ // Per-question selection dialog and one-click missing-only toggle work cleanly.
+ await page.locator('#view-bank').click();await page.locator('#bank-dialog').waitFor({state:'visible'});
+ assert.equal(await page.locator('#bank-questions [data-q-pick]').count(),10);
+ await page.locator('#bank-questions [data-q-pick]').nth(0).uncheck();
+ assert.match(await page.locator('#bank-pick-count').textContent(),/已选 9 \/ 10 道题/);
+ await page.locator('#confirm-bank').click();
+ assert.match(await page.locator('#bank-description').textContent(),/已选 9 \/ 10 道题/);
+ assert.match(await page.locator('#summary').textContent(),/18 次/);
+ await page.locator('#view-bank').click();await page.locator('#bank-pick-all').click();await page.locator('#confirm-bank').click();
+ assert.match(await page.locator('#bank-description').textContent(),/10 道题 · 跨平台/);
  await page.screenshot({path:path.join(ROOT,'../eval-lab-verification/picker-desktop.png'),fullPage:true}).catch(async()=>{await fs.mkdir(path.join(ROOT,'../eval-lab-verification'),{recursive:true});await page.screenshot({path:path.join(ROOT,'../eval-lab-verification/picker-desktop.png'),fullPage:true});});
  await page.evaluate(()=>window.__startError='题库暂时无法获取：HTTP 404');await page.locator('#start').click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('HTTP 404'));assert.equal(await page.locator('#start').isDisabled(),false);assert.ok(await page.locator('#status').isVisible());await page.evaluate(()=>{delete window.__startError;window.__holdStart=true;});await page.locator('#start').click();
  assert.equal(await page.locator('#cancel-preparation').isVisible(),true);assert.equal(await page.locator('#cancel-preparation').isEnabled(),true);assert.equal(await page.locator('#setup').isVisible(),false);

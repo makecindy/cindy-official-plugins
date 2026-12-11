@@ -329,7 +329,17 @@ Object.assign(english,{
  '含应用重启中断':'Includes app-restart downtime',
  '含应用重启中断（停机约 {gap}）':'Includes app-restart downtime (~{gap})',
  '本次作答期间发生应用重启中断，耗时仅供参考。':'The app exited and resumed during this run; duration is for reference only.',
- '本次作答期间发生应用重启中断（停机约 {gap}），耗时仅供参考。':'The app exited and resumed during this run (~{gap} offline); duration is for reference only.'
+ '本次作答期间发生应用重启中断（停机约 {gap}），耗时仅供参考。':'The app exited and resumed during this run (~{gap} offline); duration is for reference only.',
+ '选择题目 ↗':'Select questions ↗',
+ '选择题目 ({selected}/{total}) ↗':'Select questions ({selected}/{total}) ↗',
+ '已选 {selected} / {total} 道题':'Selected {selected} / {total} questions',
+ '仅补测缺失 ({count})':'Missing only ({count})',
+ '只选当前待测配置尚未有有效成绩的题目':'Select only questions without a valid score for the chosen configurations',
+ '全选':'Select all',
+ '仅选待补测':'Missing only',
+ '仅选待补测 ({count})':'Missing only ({count})',
+ '请至少选择 1 道题':'Select at least 1 question',
+ '缺 {missing}/{total}':'Missing {missing}/{total}'
 });
 if(typeof window!=='undefined'){
  // Match the source HTML until Host locale resolves; rejection still selects English.

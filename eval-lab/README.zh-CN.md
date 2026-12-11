@@ -25,10 +25,12 @@
 
 ## 题库与本地执行
 
-默认来源为 [makecindy/eval-bank](https://github.com/makecindy/eval-bank) 的[固定 Release](https://github.com/makecindy/eval-bank/releases/tag/cindy-eval-v2-20261206)，其 `index.json` 的 SHA-256（`89ec352ffc5594d149ec1f3f2b359871a4c640604dda4cb2646b541afb7cb6b4`）已内置钉死在插件中，拉取或读缓存时若哈希不符直接拒绝。自定义题库源仍严格限制为 `https://github.com/makecindy/<repo>/releases/download/<tag>/<file>` 公开 HTTPS 附件，下载前展示完整 64 位索引 SHA-256 与磁盘占用并经用户确认。默认内置的 **Cindy 实战题库**（`cindy-eval-v2-20261206`）包含 10 道来自 `makecindy/cindy` 的跨平台题目（纯 Node.js 20 以上加 Python 3，`platform: "any"`）：
+默认来源为 [makecindy/eval-bank](https://github.com/makecindy/eval-bank) 的[固定 Release](https://github.com/makecindy/eval-bank/releases/tag/cindy-eval-v3-20261210)，其 `index.json` 的 SHA-256（`5073dab36c544129bb57fe3e0c3b48eaa6103ead15d98ce47b0f55addd4a2e30`）已内置钉死在插件中，拉取或读缓存时若哈希不符直接拒绝（同时保留 `cindy-eval-v2-20261206` 与 `eval-bank-20260925` 历史钉死记录，未改动题目的缓存与成绩自动复用）。自定义题库源仍严格限制为 `https://github.com/makecindy/<repo>/releases/download/<tag>/<file>` 公开 HTTPS 附件，下载前展示完整 64 位索引 SHA-256 与磁盘占用并经用户确认。默认内置的 **Cindy 实战题库**（`cindy-eval-v3-20261210`）包含 10 道来自 `makecindy/cindy` 的跨平台题目（纯 Node.js 20 以上加 Python 3，`platform: "any"`）：
 
-- 4 道连续数值优化题（`mode: "metric"`，支持前置正确性门禁、线性/对数连续计分与内存/加速比/配额等原始物理指标展示）和 3 道复杂根因修复题，均来自已合并的真实修复。
-- 3 道真实负载优化题：会话归档无损压缩、跨设备同步、弱网中继调度。数据来自实机真实负载（已脱敏的真实任务导出、手机会话录制、实测中继链路）。现行方案记 0 分，达到测得的物理或信息下限记满分，模型越强分数越高。
+- 4 道连续数值优化题（`mode: "metric"`，支持前置正确性门禁、线性/对数连续计分与内存/加速比/配额等原始物理指标展示）和 2 道复杂根因修复题，均来自已合并的真实修复。
+- 4 道真实负载优化题：会话归档无损压缩、跨设备同步、弱网中继调度与 14 天多账号配额及 Prompt Cache 省钱路由仿真。现行方案记 0 分，达到测得的物理或信息下限记满分，模型越强分数越高。
+
+开始评测前支持点「选择题目」自选任意子集，或一键点「仅补测缺失」只跑当前待测配置尚未有有效成绩的题目（未改动题目自动沿用已有成绩与缓存）。
 
 每题 1 分：数值题从现行基线到目标连续计分；根因题按考核点完成度计分；正确性门禁不过记 0 分。未测齐与环境无效单列。若后续增设其他官方题库，仍可通过 `bank/official.json`（并在 `node/online.cjs` 内置钉死值）扩展；旧题库的历史成绩在历史页按原来源单独保留，不与新题库混算。
 
