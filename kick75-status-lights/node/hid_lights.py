@@ -9,7 +9,6 @@ touched.
 import ctypes as C
 from ctypes import wintypes as W
 import json
-import math
 import os
 from pathlib import Path
 import sys
@@ -88,6 +87,7 @@ class Keyboard:
     def __init__(self):
         self.handle = None
         self.candidates = []
+        self.side_writes = 0
         for path in device_paths():
             handle = kernel.CreateFileW(path, 0xC0000000, 3, None, 3, 0x40000000, None)
             if handle == C.c_void_p(-1).value:
@@ -200,6 +200,7 @@ class Keyboard:
     def set_side(self, side):
         if len(side) != 8:
             raise ValueError('Side state must have 8 bytes')
+        self.side_writes += 1
         self.frame(0xD6, 9, 8, side)
 
     def wait_state(self, side, main=None, attempts=8):
@@ -233,8 +234,8 @@ COLORS = {
 BACKUP_DIR = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'Kick75StatusLights'
 
 
-def side_bytes(color, brightness):
-    return bytes([2, max(0, min(100, int(brightness))), 1, 0, 0,
+def side_bytes(color, brightness, mode=2):
+    return bytes([mode, max(0, min(100, int(brightness))), 1, 0, 0,
                   color[0] & 255, color[1] & 255, color[2] & 255])
 
 
@@ -248,6 +249,9 @@ class Lights:
         self.effect = 'solid'
         self.color = COLORS['running']
         self.max_brightness = 100
+        self.blink = False
+        self.blink_on = True
+        self.last_blink = 0.0
         self.running = True
         self.thread = None
         self.error = None
@@ -320,40 +324,46 @@ class Lights:
         self.thread = threading.Thread(target=self.loop, daemon=True)
         self.thread.start()
 
-    def factor(self, elapsed):
+    def write_current(self):
+        mode = 3 if self.effect == 'breathe' else 2
+        brightness = 0 if self.effect == 'off' else self.max_brightness
         if self.effect == 'blink':
-            return 1.0 if (elapsed % 1.2) < 0.6 else 0.0
-        if self.effect == 'breathe':
-            return 0.3 + 0.7 * (0.5 + 0.5 * math.sin(elapsed * 2 * math.pi / 2.4))
-        if self.effect == 'off':
-            return 0.0
-        return 1.0
+            brightness = self.max_brightness if self.blink_on else 0
+        self.keyboard.set_side_verified(side_bytes(self.color, brightness, mode), None)
 
     def loop(self):
-        start = time.time()
         while self.running:
-            state = self.state
-            if state == 'idle':
-                time.sleep(.2)
+            if self.state == 'idle':
+                time.sleep(.3)
                 continue
-            elapsed = time.time() - start
-            brightness = self.max_brightness * self.factor(elapsed)
-            try:
-                with self.lock:
-                    self.keyboard.set_side(side_bytes(self.color, brightness))
-                self.error = None
-                self.failures = 0
-            except Exception as exc:  # keyboard unplugged or NuPhyIO holds the device
-                self.error = str(exc)
-                self.failures += 1
-                if self.failures >= 3:
-                    self.failures = 0
+            if self.effect == 'blink':
+                # Blink is the only software animation: one write per 0.8s phase.
+                now = time.time()
+                if now - self.last_blink >= 0.8:
+                    self.last_blink = now
+                    self.blink_on = not self.blink_on
                     try:
-                        self.reconnect()
-                    except Exception:
-                        pass
-                time.sleep(1.0)
-            time.sleep(.1 - (time.time() - elapsed) % .1)
+                        with self.lock:
+                            self.keyboard.set_side(side_bytes(
+                                self.color, self.max_brightness if self.blink_on else 0, 2))
+                        self.error = None
+                        self.failures = 0
+                    except Exception as exc:
+                        self.error = str(exc)
+                        self.failures += 1
+                        if self.failures >= 3:
+                            self.failures = 0
+                            try:
+                                self.reconnect()
+                                with self.lock:
+                                    self.write_current()
+                            except Exception:
+                                pass
+                        time.sleep(1.0)
+                time.sleep(.1)
+            else:
+                # Static (0x02) or firmware breathing (0x03): no periodic writes.
+                time.sleep(.5)
 
     def set_state(self, state, color=None, effect=None, brightness=None):
         if state not in COLORS and state != 'idle':
@@ -370,8 +380,12 @@ class Lights:
             self.color = tuple(color) if isinstance(color, (list, tuple)) and len(color) == 3 else COLORS[state]
             self.effect = effect if effect in ('blink', 'breathe', 'solid', 'off') else 'solid'
             self.max_brightness = max(0, min(100, int(brightness))) if brightness is not None else 100
-            self.keyboard.set_side_verified(
-                side_bytes(self.color, self.max_brightness * self.factor(0.0)), None)
+            self.blink = self.effect == 'blink'
+            self.blink_on = True
+            self.last_blink = time.time()
+            mode = 3 if self.effect == 'breathe' else 2
+            value = 0 if self.effect == 'off' else self.max_brightness
+            self.keyboard.set_side_verified(side_bytes(self.color, value, mode), None)
             self.mark_active()
 
         self.attempt(action)
@@ -385,7 +399,8 @@ class Lights:
 
     def status(self):
         with self.lock:
-            return {'ok': True, 'mode': self.mode, 'state': self.state}
+            return {'ok': True, 'mode': self.mode, 'state': self.state,
+                    'writes': getattr(self.keyboard, 'side_writes', 0)}
 
     def test(self, seconds=5):
         previous = (self.state, self.color, self.effect, self.max_brightness)
@@ -408,8 +423,7 @@ class Lights:
                     # A task may still be waiting/running; resume its live effect
                     # instead of leaving the keyboard at the captured baseline.
                     self.state, self.color, self.effect, self.max_brightness = previous
-                    self.attempt(lambda: self.keyboard.set_side_verified(
-                        side_bytes(self.color, self.max_brightness * self.factor(0.0)), None))
+                    self.attempt(self.write_current)
                     self.mark_active()
                 else:
                     self.state = 'idle'
