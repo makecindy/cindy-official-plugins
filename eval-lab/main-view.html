@@ -39,6 +39,7 @@
 <div class="standings-controls"><select id="history-filter" aria-label="筛选历史题库"></select><div class="score-modes" role="group" aria-label="成绩统计方式"><button data-score-mode="latest" aria-pressed="true">最新成绩</button><button data-score-mode="average" aria-pressed="false">历次平均</button></div></div>
 <p id="standings-note" class="hint"></p><details id="history-advanced"><summary>高级筛选</summary><div class="history-filters"><label>题目与版本<select id="history-question"><option value="">全部现行题目</option></select></label><label>测试批次<select id="history-batch"><option value="">全部测试</option></select></label></div><p class="hint">旧版题目单独查看，不与现行题库混算。</p></details>
 <div id="history-kpis" class="kpi-strip" hidden aria-label="成绩概览"></div>
+<section id="history-charts" class="charts-section" hidden aria-label="成绩与性价比图表"></section>
 <div id="history"></div>
 <section id="history-matrix" class="matrix-section" hidden aria-label="逐题成绩对比"></section>
 <p class="hint history-footnote">分享当前榜单，自动汇总有效成绩；不附聊天、源码与本机路径。</p></section>
@@ -50,4 +51,4 @@
 <dialog id="download-confirm-dialog" aria-labelledby="download-confirm-title"><div class="dialog-head"><h2 id="download-confirm-title">确认下载题库并运行本地评分</h2><button class="quiet" data-close aria-label="关闭">×</button></div><p id="download-confirm-summary"></p><p id="download-confirm-trust" class="hint"></p><p class="hint">独立评分与校准会以当前系统用户权限在评测目录内执行题包提供的本地 Python 评分代码。单题下载上限 8 GiB、展开上限 32 GiB，仅安装你信任的题库。</p><div class="dialog-actions"><button data-close type="button">取消</button><button id="confirm-download-run" class="primary" type="button">确认下载并继续</button></div></dialog>
 <dialog id="job-add-dialog" class="job-add-dialog" aria-labelledby="job-add-title"><div class="dialog-head"><h2 id="job-add-title">追加待测模型</h2><button class="quiet" data-close aria-label="关闭">×</button></div><p class="hint" id="job-add-subtitle">选择模型与思考强度后，立即加入当前正在进行的评测，已有成绩不受影响。</p><div class="job-add-search-wrap"><input id="job-add-search" type="search" placeholder="搜索模型或来源" aria-label="搜索模型或来源"></div><div id="job-add-list" class="job-add-list" role="listbox" aria-label="可选模型列表"></div><div id="job-add-options" class="job-add-options" hidden></div><p class="hint" id="job-add-error" role="status"></p><div class="dialog-actions"><button type="button" data-close>取消</button><button id="job-add-confirm" class="primary" type="button">加入当前评测</button></div></dialog>
 
-<script src="i18n.js"></script><script src="standings.js"></script><script src="view.js"></script></body></html>
+<script src="i18n.js"></script><script src="standings.js"></script><script src="charts.js"></script><script src="view.js"></script></body></html>
