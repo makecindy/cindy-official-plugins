@@ -8,7 +8,17 @@
 
 首次发布候选版本保持 **1.0.0**。依赖配套 Cindy 的模型目录、下载、任务/团队、后台隐藏任务（`agent.hiddenTasks`）及委派 Auto 上下文接口。manifest 最低版本设为 `0.1.110`（首个支持 `agent.hiddenTasks` 的稳定版）。**选定版本不代表已确认接口支持或完成实机验证。** 合入前仍须在包含所需宿主接口的正式/Beta 发布版完成真实安装包验收。初始 provisioning 为定向空受众，不自动安装给任何用户。接口缺失时显示升级/错误提示，不退回付费模型探测。
 
-## 使用
+## Agent 对话原生使用（不依赖主页面）
+
+除主页面可视化操作外，插件完整暴露 16 个面向 Agent 的工具与 3 类静默 `routineEvents`，用户可直接在 Cindy 对话中让 Agent 完成全流程：
+
+- **查模型与查题**：`list_models` 读取本机、共享来源、同账号远程电脑及 ACP 插件引擎目录（零成本、无凭证）；`list_questions` 分组返回所有题库、待冻结草稿与精确缺测覆盖率；`inspect_question` 只读查看题面与评分规则（正在评测该题时拒绝暴露作者评分器）。
+- **跑评测与动态调配**：`start_evaluation` 复用可信后台主任务 + 隔离 Orca Worker + 独立 Python 评分管线，支持整库、题目子集、`missingOnly` 仅补测缺失与两段式下载确认；`get_evaluation_status` 实时同步并汇报各配置得分看板与 Worker 状态；`update_evaluation_models` 运行中动态增减模型；`control_evaluation` 停止、恢复、授权或切换主控任务可见性。
+- **看榜与出图分享**：`get_standings` 返回结构化排名、KPI、单题 USD 费用/耗时与成本/速度帕累托前沿推荐；`export_report` 支持按 `bankId` / `questionKey` 或 `runIds` 生成脱敏单文件 HTML，或生成 Cindy 品牌风格矢量社交分享海报（`format: "poster_svg"`，可选直存 Cindy Library）。
+- **出新题与优化已有题**：`create_question_draft` 同时支持从用户选定任务片段（`records`）新建题目，以及通过 `forkFromQuestion` 从已有题目派生新 `revision` 草稿进行优化（不修改旧冻结版本）；编辑后经 `calibrate_question` / `retry_calibration` 三组校准，向用户汇报后调用 `freeze_question` 冻结到私人题库。
+- **静默事件联动（`routineEvents`）**：支持 `eval.batch.completed`、`eval.batch.blocked` 与 `eval.calibration.completed`，供 Cindy 自动化按需订阅（无订阅时不常驻）。
+
+## 主页面使用
 
 1. 打开主页面。自动分配保存位置，无需先选择目录。
 2. 选择题库，用「＋ 添加模型」把要比较的模型加入待测列表，再为每个模型选择思考强度（可多选，支持的模型可开 Fast / Ultrafast），开始测试。支持统一模型选择器与远程来源的宿主直接弹出 Cindy 自己的模型选择器，支持全部可用模型来源：本机模型、共享供应商（`share:<id>`）、同账号远程电脑、智能路由 / 合并路由（自动锁定其解析到的具体来源，确保评测可复现）以及本机或共享/远程 ACP 插件执行引擎（如 Antigravity、DeepSeek Harness）；也可展开「从模型列表添加」搜索已连接的模型，或一键加入最近测过的配置。待测列表保存在本机，下次打开仍在。

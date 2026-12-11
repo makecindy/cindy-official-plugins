@@ -1,34 +1,58 @@
 {
   "name": "评测工坊",
-  "description": "运行真实项目评测，从选定任务记录出题，导出可分享成绩。",
-  "whenToUse": "运行真实项目评测，从选定任务记录出题，导出可分享成绩。",
+  "description": "运行真实项目评测，查看多模型排行榜与性价比前沿，生成成绩分享海报，从选定任务记录创建或优化私人题目。",
+  "whenToUse": "对模型跑实战代码评测、查看多模型排行榜与性价比分析、生成成绩分享海报或报告、基于任务记录创建新评测题，或优化已有评测题的新版本时找我。",
   "mainView": {
     "title": "评测工坊"
   },
   "tools": {
+    "list_models": {
+      "description": "读取 Cindy 实时可用模型目录（含本机、共享来源、同账号远程电脑及 ACP 插件引擎），返回 model、harness、provider、efforts、fast/ultrafast、agentDeviceId、permissionModes，不创建任务、不收费、不含凭证。发起评测或补测前先调用此工具获取真实配置。"
+    },
     "list_questions": {
-      "description": "列出默认题目、已导入题库及个人冻结题目，不启动模型。"
+      "description": "列出默认实战题库、附加官方题库、已导入题库、个人冻结题目、当前出题状态及待冻结校准草稿，不启动模型。传入 configurations 时额外计算精确缺测覆盖率与 missingQuestions，便于规划补测。"
+    },
+    "inspect_question": {
+      "description": "只读查看任意题目的公开题面（TASK.md）、question.json 评分规则（考核点、数值指标基线/目标/门禁）、文件列表，或查看草稿的校准历史。正在评测该题时禁止 includeAuthor: true。官方题未下载时先返回下载预览，用户确认后须同时传 downloadConfirmed: true 与 expectedIndexId 再下载。"
+    },
+    "get_standings": {
+      "description": "按题库、单题或批次汇总结构化排行榜，返回总分排名、KPI、单题 USD 费用与耗时、帕累托最优前沿推荐（最低价/均衡性价比/最高分）以及逐题得分与实测指标明细。"
+    },
+    "get_evaluation_status": {
+      "description": "推进并查询当前或最近一次评测批次的实时状态，返回阶段、完成度、各配置实时得分看板、单题进度、主控任务及 Worker 状态与下一步建议（nextActionHint）。"
+    },
+    "start_evaluation": {
+      "description": "通过可信后台主任务与隔离 Orca Worker 发起正式批量评测（自动独立评分，不接受自报分数）。支持整库、题目子集与 missingOnly 仅补测缺失。若需下载官方题包且未提供匹配的确认哈希，先返回下载体积与 SHA-256 预览而不开始；经用户确认后须同时传 downloadConfirmed: true 与 expectedIndexId/expectedIndexIds 启动。"
+    },
+    "update_evaluation_models": {
+      "description": "在评测运行期间动态追加（add）或移除（remove）模型配置，不中断其余模型与已完成成绩。追加配置会以独立协调波次并入并共享并发上限；移除配置会取消未开始作答并停止其运行中 Worker。"
+    },
+    "control_evaluation": {
+      "description": "控制当前评测批次的运行状态：停止批次（stop）、恢复受阻协调（resume）、请求/授予写权限（allow_write）、在侧栏显示或隐藏主控任务（reveal_coordinator / hide_coordinator）或直接打开主控任务（open_coordinator）。"
     },
     "prepare_run": {
-      "description": "为已核验配置创建独立作答目录，不启动模型。默认题目按需下载并校验；带完整版本的已安装 key 可离线准备。返回 runId、workspace、作答 prompt、authorizationScope 和题目版本元数据；将返回的目录和指令交给执行者继续作答，准备本身不运行模型。"
+      "description": "低级单题准备工具：为已核验配置创建独立作答目录，不启动模型。日常批量评测请优先使用 start_evaluation。默认题目按需下载并校验；带完整版本的已安装 key 可离线准备。返回 runId、workspace、作答 prompt、authorizationScope 和题目版本元数据。"
     },
     "list_runs": {
-      "description": "读取本地运行状态与正式评分结果。"
+      "description": "读取本地运行记录与正式评分结果。支持按题库、题目、批次、状态、模型名与条数筛选；做排行分析时优先使用 get_standings。"
     },
     "export_report": {
-      "description": "为用户选定结果生成自包含 HTML，不含聊天、源码、路径。返回 HTML，供保存。"
+      "description": "导出脱敏成绩报告（不含聊天、源码、路径或真实账号标识）。支持按 bankId/questionKey 或显式 runIds 生成完整交互网页（format: html），或生成 Cindy 品牌风格矢量社交分享海报（format: poster_svg），可选同时存入 Cindy Library。"
     },
     "create_question_draft": {
-      "description": "仅根据用户明确选定的任务记录建立私人草稿，返回出题目录与规则，不自动运行模型。"
+      "description": "创建私人题目草稿，支持两种来源（二选一）：(1) 传入用户明确选定的任务片段 records 创建全新题目；(2) 传入 forkFromQuestion 从已有题目派生新 revision 草稿，用于优化评分器、收紧目标或修复歧义而不修改旧冻结版本。返回可写目录与规则，不自动启动模型。"
     },
     "calibrate_question": {
-      "description": "执行原版、参考与不完整修复三组校准；页面出题须先确认任务完成并核验导回材料，可重试未完成的交接。返回编号，待用户在主页面冻结。执行题包提供的本地评分程序；仅使用可信题包。"
+      "description": "执行原版、参考与不完整修复三组本地校准；页面出题须先确认任务完成并核验导回材料，可重试未完成的交接。返回 checkId、是否通过、三组得分/指标及未通过考核点明细；通过后可经用户确认调用 freeze_question 冻结。执行可信题包的本地评分代码。"
     },
     "retry_calibration": {
       "description": "以当前系统用户权限执行可信题包的本地评分代码，对原始、参考和不完整控制组重新校准。明确重试最新已结束且未通过的校准，保留旧报告；同一报告重复请求恢复同一次重试，未知执行不得重跑。"
     },
     "end_author": {
       "description": "明确结束当前出题，保留旧任务、材料与报告；仅在运行和校准均已结束且无未知派发时允许创建新题。"
+    },
+    "freeze_question": {
+      "description": "将已通过三组校准的草稿冻结发布到用户私人题库（custom:<id>@<revision>），固定文件哈希且不覆盖旧版本。调用前须先向用户汇报校准得分并获确认（除非用户已提前指示校准通过即冻结）。"
     }
   }
 }

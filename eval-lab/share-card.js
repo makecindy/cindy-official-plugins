@@ -1163,15 +1163,407 @@
   return s.slice(idx+7);
  }
 
- function buildShareFilename(title,theme){
+ function buildShareFilename(title,theme,ext='png'){
   const slug=String(title||'standings').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/gi,'-').replace(/^-+|-+$/g,'').slice(0,32)||'standings';
   const date=new Date().toISOString().slice(0,10);
-  return `cindy-eval-${slug}-${date}${theme==='dark'?'-dark':''}.png`;
+  const cleanExt=ext==='svg'?'svg':'png';
+  return `cindy-eval-${slug}-${date}${theme==='dark'?'-dark':''}.${cleanExt}`;
+ }
+
+ // ---- Self-Contained Vector SVG Poster Renderer (1:1 visual parity with Canvas2D, zero browser needed) ----
+ const escXml=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const isWideChar=cp=>(cp>=0x1100&&cp<=0x115f)||(cp>=0x2e80&&cp<=0xa4cf&&cp!==0x303f)||(cp>=0xac00&&cp<=0xd7a3)||(cp>=0xf900&&cp<=0xfaff)||(cp>=0xfe10&&cp<=0xfe19)||(cp>=0xfe30&&cp<=0xfe6f)||(cp>=0xff00&&cp<=0xff60)||(cp>=0xffe0&&cp<=0xffe6);
+ function approxTextWidth(str,size,mono=false){
+  let w=0;
+  for(const ch of String(str??'')){
+   const cp=ch.codePointAt(0)||0;
+   if(isWideChar(cp))w+=size*(mono?1.04:1.02);
+   else if(mono)w+=size*0.62;
+   else if(ch===' ')w+=size*0.28;
+   else if(/[.,:;!|'`·]/.test(ch))w+=size*0.30;
+   else if(/[ilI1]/.test(ch))w+=size*0.38;
+   else if(/[mwMW@%]/.test(ch))w+=size*0.82;
+   else if(/[A-Z]/.test(ch))w+=size*0.66;
+   else w+=size*0.56;
+  }
+  return w;
+ }
+ function fitTextSvg(str,maxW,size,mono=false){
+  const s=String(str??'');
+  if(!s||approxTextWidth(s,size,mono)<=maxW)return s;
+  let lo=0,hi=s.length;
+  while(lo<hi){
+   const mid=(lo+hi+1)>>1;
+   if(approxTextWidth(s.slice(0,mid)+'…',size,mono)<=maxW)lo=mid;
+   else hi=mid-1;
+  }
+  return s.slice(0,Math.max(1,lo))+'…';
+ }
+ function chamferPoints(x,y,w,h,tl,tr,br,bl){
+  const pts=[[x+tl,y],[x+w-tr,y]];
+  if(tr)pts.push([x+w,y+tr]);
+  pts.push([x+w,y+h-br]);
+  if(br)pts.push([x+w-br,y+h]);
+  pts.push([x+bl,y+h]);
+  if(bl)pts.push([x,y+h-bl]);
+  pts.push([x,y+tl]);
+  return pts.map(([px,py])=>`${Math.round(px*10)/10},${Math.round(py*10)/10}`).join(' ');
+ }
+ function svgWordmarkGroup(x,y,targetH,letterColor,opts={}){
+  const scale=(targetH/WORDMARK_H)*0.1;
+  const width=targetH*(WORDMARK_W/WORDMARK_H);
+  const xf=`translate(${x.toFixed(1)},${(y+targetH).toFixed(1)}) scale(${scale.toFixed(6)},${(-scale).toFixed(6)})`;
+  let body;
+  if(opts.strokeOnly){
+   const sw=opts.strokeWidth||140;
+   body=`<g fill="none" stroke="${escXml(letterColor)}" stroke-width="${sw}">${[...CINDY_LETTER_PATHS,...CINDY_MARK_PATHS].map(d=>`<path d="${d}"/>`).join('')}</g>`;
+  }else{
+   body=`<g fill="${escXml(letterColor)}">${CINDY_LETTER_PATHS.map(d=>`<path d="${d}"/>`).join('')}</g><g fill="${escXml(opts.redColor||CINDY_RED)}">${CINDY_MARK_PATHS.map(d=>`<path d="${d}"/>`).join('')}</g>`;
+  }
+  return {svg:`<g transform="${xf}">${body}</g>`,width};
+ }
+ function svgTag(x,y,text,opts={}){
+  const padX=opts.padX??7,h=opts.height??19,fs=opts.fontSize??11,weight=opts.weight??600,rad=opts.radius??3,mono=!!opts.mono;
+  const tw=approxTextWidth(text,fs,mono);
+  const w=Math.ceil(tw+padX*2);
+  const fillAttr=opts.bg?`fill="${escXml(opts.bg)}"`:'fill="none"';
+  const strokeAttr=opts.border?` stroke="${escXml(opts.border)}" stroke-width="1"${opts.dashed?' stroke-dasharray="3 2"':''}`:'';
+  const fam=mono?MONO_STACK:FONT_STACK;
+  const svg=`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w}" height="${h}" rx="${rad}" ${fillAttr}${strokeAttr}/><text x="${(x+padX).toFixed(1)}" y="${(y+h/2+fs*0.36).toFixed(1)}" font-family='${escXml(fam)}' font-size="${fs}" font-weight="${weight}" fill="${escXml(opts.color||'#333')}">${escXml(text)}</text>`;
+  return {svg,w};
+ }
+ function renderShareCardSVG(model,opts={}){
+  const t=opts.t||defaultT;
+  const theme=THEMES[opts.theme==='dark'?'dark':'light'];
+  const L=computePosterLayout(model);
+  const charUri=opts.includeCharacter===false?null:(EvalBrandArt?.CINDY_CHARACTER_DATA_URI||null);
+  const out=[];
+  const fontAttr=(weight,size,mono=false)=>`font-family='${escXml(mono?MONO_STACK:FONT_STACK)}' font-size="${size}" font-weight="${weight}"`;
+
+  // SVG Header & Reusable Defs
+  out.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${L.W}" height="${L.H}" viewBox="0 0 ${L.W} ${L.H}" role="img" aria-label="${escXml(model.title)}">`);
+  const portSize=234,portX=L.W-L.PAD-portSize-16,portY=32;
+  out.push('<defs>');
+  out.push(`<pattern id="eval-hero-grid" width="44" height="44" patternUnits="userSpaceOnUse"><path d="M 44 0 L 0 0 0 44" fill="none" stroke="rgba(243,237,226,0.038)" stroke-width="1"/></pattern>`);
+  if(theme.id==='light'){
+   out.push(`<pattern id="eval-body-tex" width="28" height="28" patternUnits="userSpaceOnUse"><rect x="20" y="18" width="1.6" height="1.6" fill="${escXml(theme.dotColor)}"/></pattern>`);
+  }else{
+   out.push(`<pattern id="eval-body-tex" width="44" height="44" patternUnits="userSpaceOnUse"><path d="M 44 0 L 0 0 0 44" fill="none" stroke="${escXml(theme.gridColor)}" stroke-width="1"/></pattern>`);
+  }
+  out.push(`<pattern id="eval-hatch" width="11" height="11" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="11" stroke="${escXml(theme.hatch)}" stroke-width="4"/></pattern>`);
+  out.push(`<radialGradient id="eval-hero-glow" cx="845" cy="154" r="360" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="${CINDY_UI_RED}" stop-opacity="0.32"/><stop offset="55%" stop-color="#6F0D13" stop-opacity="0.16"/><stop offset="100%" stop-color="${CINDY_VOID}" stop-opacity="0"/></radialGradient>`);
+  if(theme.id==='dark'){
+   out.push(`<radialGradient id="eval-body-glow" cx="${(L.W*0.85).toFixed(1)}" cy="${(L.H-L.footerH-120).toFixed(1)}" r="420" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="${CINDY_UI_RED}" stop-opacity="0.09"/><stop offset="100%" stop-color="${CINDY_UI_RED}" stop-opacity="0"/></radialGradient>`);
+  }
+  out.push(`<linearGradient id="eval-port-vig" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${CINDY_VOID}" stop-opacity="0"/><stop offset="100%" stop-color="${CINDY_VOID}" stop-opacity="0.48"/></linearGradient>`);
+  out.push(`<clipPath id="eval-hero-clip"><rect x="0" y="0" width="${L.W}" height="${L.heroH}"/></clipPath>`);
+  out.push(`<clipPath id="eval-port-clip"><polygon points="${chamferPoints(portX,portY,portSize,portSize,18,0,18,0)}"/></clipPath>`);
+  out.push(`<filter id="eval-card-shadow" x="-3%" y="-3%" width="106%" height="110%"><feDropShadow dx="0" dy="5" stdDeviation="7" flood-color="${theme.id==='dark'?'#000000':'#0F0E15'}" flood-opacity="${theme.id==='dark'?'0.32':'0.06'}"/></filter>`);
+  out.push('</defs>');
+
+  // 1. FULL-BLEED BODY BACKGROUND
+  const bodyTop=L.heroH+L.tickerH,bodyH=L.H-L.footerH-bodyTop;
+  out.push(`<rect x="0" y="0" width="${L.W}" height="${L.H}" fill="${escXml(theme.bg)}"/>`);
+  out.push(`<rect x="0" y="${bodyTop}" width="${L.W}" height="${bodyH}" fill="url(#eval-body-tex)"/>`);
+  if(theme.id==='dark')out.push(`<rect x="0" y="${bodyTop}" width="${L.W}" height="${bodyH}" fill="url(#eval-body-glow)"/>`);
+
+  // 2. VOID OBSIDIAN HERO BANNER
+  out.push(`<g clip-path="url(#eval-hero-clip)">`);
+  out.push(`<rect x="0" y="0" width="${L.W}" height="${L.heroH}" fill="${CINDY_VOID}"/>`);
+  out.push(`<rect x="0" y="0" width="${L.W}" height="${L.heroH}" fill="url(#eval-hero-grid)"/>`);
+  out.push(`<rect x="0" y="0" width="${L.W}" height="${L.heroH}" fill="url(#eval-hero-glow)"/>`);
+  out.push(svgWordmarkGroup(140,-18,220,'rgba(244,61,63,0.08)',{strokeOnly:true,strokeWidth:110}).svg);
+  out.push(`<rect x="0" y="0" width="${L.W}" height="4" fill="${CINDY_UI_RED}"/>`);
+  // Crosshairs
+  out.push(`<path d="M656,44 H672 M664,36 V52" stroke="rgba(243,237,226,0.36)" stroke-width="1.2"/>`);
+  out.push(`<path d="M678,264 H690 M684,258 V270" stroke="rgba(244,61,63,0.55)" stroke-width="1.2"/>`);
+  // Left hero editorial stack
+  const hx=L.PAD+4;
+  out.push(`<rect x="${hx}" y="36" width="24" height="2" fill="${CINDY_UI_RED}"/>`);
+  out.push(`<text x="${hx+34}" y="41" ${fontAttr(700,12,true)} fill="${CINDY_UI_RED}">CINDY // EVAL LAB</text>`);
+  out.push(svgWordmarkGroup(hx,58,44,CINDY_CREAM,{redColor:CINDY_RED}).svg);
+  const titleMaxW=612;
+  const fittedTitle=fitTextSvg(model.title,titleMaxW-18,35,false);
+  const titleW=approxTextWidth(fittedTitle,35,false);
+  out.push(`<text x="${hx}" y="150" ${fontAttr(800,35)} fill="${CINDY_CREAM}">${escXml(fittedTitle)}</text>`);
+  out.push(`<rect x="${Math.min(hx+titleMaxW-10,hx+titleW+8).toFixed(1)}" y="143" width="8" height="8" fill="${CINDY_UI_RED}"/>`);
+  out.push(`<text x="${hx}" y="180" ${fontAttr(500,14.5)} fill="${CINDY_SLATE}">${escXml(fitTextSvg(model.subtitle,titleMaxW,14.5))}</text>`);
+  // Chamfered meta strip
+  const metaParts=[model.dateStr,model.questionCount?t('{count} 道题',{count:model.questionCount}):'',model.modeLabel].filter(Boolean).join('  ·  ');
+  const metaW=Math.min(480,Math.ceil(approxTextWidth(metaParts,12.5,true)+36));
+  const metaX=hx,metaY=218,metaH=34;
+  out.push(`<polygon points="${chamferPoints(metaX,metaY,metaW,metaH,0,0,10,0)}" fill="rgba(243,237,226,0.07)" stroke="rgba(243,237,226,0.16)" stroke-width="1"/>`);
+  out.push(`<rect x="${metaX}" y="${metaY}" width="3.5" height="${metaH}" fill="${CINDY_UI_RED}"/>`);
+  out.push(`<text x="${metaX+16}" y="${metaY+metaH/2+4.5}" ${fontAttr(600,12.5,true)} fill="${CINDY_CREAM}">${escXml(metaParts)}</text>`);
+  const cfgBadge=t('{count} 组实测配置',{count:model.totalConfigs});
+  const cfgW=Math.ceil(approxTextWidth(cfgBadge,11.5,true)+24);
+  const cfgX=metaX+metaW+12;
+  if(cfgX+cfgW<670){
+   out.push(`<polygon points="${chamferPoints(cfgX,metaY,cfgW,metaH,0,8,0,0)}" fill="none" stroke="rgba(244,61,63,0.45)" stroke-width="1"/>`);
+   out.push(`<text x="${(cfgX+cfgW/2).toFixed(1)}" y="${metaY+metaH/2+4}" text-anchor="middle" ${fontAttr(600,11.5,true)} fill="#FF7A7C">${escXml(cfgBadge)}</text>`);
+  }
+  // Right character portrait
+  out.push(`<polygon points="${chamferPoints(portX+10,portY+10,portSize,portSize,18,0,18,0)}" fill="${CINDY_UI_RED}"/>`);
+  out.push(`<g clip-path="url(#eval-port-clip)"><rect x="${portX}" y="${portY}" width="${portSize}" height="${portSize}" fill="${CINDY_DEEP_RED}"/>`);
+  if(charUri){
+   out.push(`<image href="${charUri}" x="${portX}" y="${portY}" width="${portSize}" height="${portSize}" preserveAspectRatio="xMidYMid slice"/>`);
+   out.push(`<rect x="${portX}" y="${(portY+portSize*0.62).toFixed(1)}" width="${portSize}" height="${(portSize*0.38).toFixed(1)}" fill="url(#eval-port-vig)"/>`);
+  }else{
+   out.push(svgWordmarkGroup(portX+24,portY+86,60,CINDY_CREAM,{redColor:CINDY_VOID}).svg);
+  }
+  out.push('</g>');
+  out.push(`<polygon points="${chamferPoints(portX,portY,portSize,portSize,18,0,18,0)}" fill="none" stroke="rgba(243,237,226,0.34)" stroke-width="1.5"/>`);
+  out.push(`<line x1="${portX+portSize-36}" y1="${portY+portSize+18}" x2="${portX+portSize+22}" y2="${portY+portSize-40}" stroke="rgba(244,61,63,0.72)" stroke-width="2.2"/>`);
+  // Tactical nameplate
+  const plateTxt=`CINDY // ${model.brandModule}`;
+  const plateW=Math.ceil(approxTextWidth(plateTxt,11.5,true)+26);
+  const plateX=portX-24,plateY=portY+portSize-32,plateH=26;
+  out.push(`<rect x="${plateX}" y="${plateY}" width="${plateW}" height="${plateH}" fill="rgba(15,14,21,0.92)" stroke="rgba(243,237,226,0.25)" stroke-width="1"/>`);
+  out.push(`<rect x="${plateX}" y="${plateY}" width="3" height="${plateH}" fill="${CINDY_UI_RED}"/>`);
+  out.push(`<text x="${plateX+13}" y="${plateY+plateH/2+4}" ${fontAttr(700,11.5,true)} fill="${CINDY_CREAM}">${escXml(plateTxt)}</text>`);
+  out.push(`<text x="0" y="0" transform="translate(${L.W-18},${L.heroH/2}) rotate(90)" text-anchor="middle" ${fontAttr(600,9.5,true)} fill="rgba(243,237,226,0.34)">PROJECT CINDY  ·  EVAL_LAB</text>`);
+  out.push('</g>');
+
+  // 3. ELECTRIC CRIMSON TICKER RIBBON
+  const tickY=L.heroH;
+  out.push(`<rect x="0" y="${tickY}" width="${L.W}" height="${L.tickerH}" fill="${CINDY_UI_RED}"/>`);
+  out.push(`<rect x="0" y="${tickY}" width="${L.W}" height="1.5" fill="${CINDY_VOID}"/>`);
+  out.push(`<rect x="0" y="${tickY+L.tickerH-1.5}" width="${L.W}" height="1.5" fill="${CINDY_VOID}"/>`);
+  out.push(`<text x="${L.W/2}" y="${tickY+L.tickerH/2+4.5}" text-anchor="middle" ${fontAttr(700,12,true)} fill="${CINDY_CREAM}">${escXml(fitTextSvg(model.tickerText,L.W-48,12,true))}</text>`);
+
+  let y=L.heroH+L.tickerH+L.topBodyGap;
+
+  // 4. 3 ARCHITECTURAL KPI CARDS
+  if(model.kpis.length){
+   const gap=16,cols=model.kpis.length,cw=(L.INNER-gap*(cols-1))/cols;
+   model.kpis.forEach((k,i)=>{
+    const kx=L.PAD+i*(cw+gap),isChamp=k.tone==='champion',isSweet=k.tone==='sweet';
+    const accent=isChamp?CINDY_UI_RED:isSweet?theme.sweetText:theme.cardAccent2;
+    out.push(`<rect x="${kx.toFixed(1)}" y="${y}" width="${cw.toFixed(1)}" height="${L.kpiH}" rx="4" fill="${escXml(isSweet?theme.kpiSweetBg:theme.card)}" stroke="${escXml(isSweet?theme.kpiSweetBorder:theme.cardBorder)}" stroke-width="1" filter="url(#eval-card-shadow)"/>`);
+    out.push(`<rect x="${kx.toFixed(1)}" y="${y}" width="${cw.toFixed(1)}" height="3" fill="${escXml(accent)}"/>`);
+    out.push(`<text x="${(kx+18).toFixed(1)}" y="${y+25}" ${fontAttr(700,11,true)} fill="${escXml(isSweet?theme.sweetText:CINDY_UI_RED)}">${escXml(k.idx||`0${i+1}`)}</text>`);
+    out.push(`<text x="${(kx+38).toFixed(1)}" y="${y+25}" ${fontAttr(600,12)} fill="${escXml(theme.muted)}">·  ${escXml(k.label)}</text>`);
+    const valStr=String(k.value);
+    const valFill=isChamp?theme.heroScoreAccent:theme.text;
+    out.push(`<text x="${(kx+18).toFixed(1)}" y="${y+64}" ${fontAttr(800,31)} fill="${escXml(valFill)}">${escXml(valStr)}${k.unit?`<tspan dx="6" ${fontAttr(600,13,true)} fill="${escXml(theme.muted)}">${escXml(k.unit)}</tspan>`:''}</text>`);
+    out.push(`<text x="${(kx+18).toFixed(1)}" y="${y+90}" ${fontAttr(500,12.5)} fill="${escXml(theme.muted)}">${escXml(fitTextSvg(k.sub,cw-36,12.5))}</text>`);
+   });
+   y+=L.kpiH+L.kpiGap;
+  }
+
+  // 5. SECTION // 01 HORIZONTAL SCORE LEADERBOARD
+  const lbX=L.PAD,lbY=y,lbW=L.INNER;
+  out.push(`<rect x="${lbX}" y="${lbY}" width="${lbW}" height="${L.lbCardH}" rx="4" fill="${escXml(theme.card)}" stroke="${escXml(theme.cardBorder)}" stroke-width="1" filter="url(#eval-card-shadow)"/>`);
+  out.push(`<rect x="${lbX}" y="${lbY}" width="${lbW}" height="3" fill="${escXml(theme.cardAccent1)}"/>`);
+  out.push(`<text x="${lbX+lbW-20}" y="${lbY+78}" text-anchor="end" ${fontAttr(900,88)} fill="none" stroke="${escXml(theme.ghostNum)}" stroke-width="1.8">01</text>`);
+  let cy=lbY+22;
+  out.push(`<rect x="${lbX+24}" y="${cy+2}" width="7" height="7" fill="${CINDY_UI_RED}"/>`);
+  out.push(`<text x="${lbX+38}" y="${cy+10}" ${fontAttr(700,11.5,true)} fill="${CINDY_UI_RED}">// 01  SCORE LEADERBOARD</text>`);
+  out.push(`<text x="${lbX+24}" y="${cy+36}" ${fontAttr(800,20)} fill="${escXml(theme.text)}">${escXml(t('综合成绩排行'))}</text>`);
+  out.push(`<text x="${lbX+24}" y="${cy+56}" ${fontAttr(400,12.5)} fill="${escXml(theme.muted)}">${escXml(t('百分制总分 · 越高越好 · 右侧同步列出单题费用与耗时'))}</text>`);
+  if(model.collapseEfforts&&model.hiddenEffortsTotal>0){
+   const badgeTxt=t('同模型展示最佳强度 · 覆盖 {count} 组配置',{count:model.totalConfigs});
+   const bw=Math.ceil(approxTextWidth(badgeTxt,11,true)+20),bx=lbX+lbW-132-bw;
+   out.push(`<rect x="${bx}" y="${cy+41}" width="${bw}" height="22" rx="3" fill="${escXml(theme.pillBg)}" stroke="${escXml(theme.pillBorder)}" stroke-width="1"/>`);
+   out.push(`<text x="${(bx+bw/2).toFixed(1)}" y="${cy+56}" text-anchor="middle" ${fontAttr(600,11,true)} fill="${escXml(theme.muted)}">${escXml(badgeTxt)}</text>`);
+  }
+  cy+=74;
+  const colRankX=lbX+24,colRankW=30,colLblX=colRankX+colRankW+14,colLblW=272,colTrackX=colLblX+colLblW+16,colTrackW=414,colValR=lbX+lbW-24;
+  model.rows.forEach((row,idx)=>{
+   const ry=cy+idx*(L.rowH+L.rowGap),e=row.entry;
+   if(row.isFirst){
+    out.push(`<rect x="${lbX+14}" y="${ry}" width="${lbW-28}" height="${L.rowH}" rx="4" fill="${escXml(theme.rowTopBg)}"/>`);
+    out.push(`<rect x="${lbX+14}" y="${ry+8}" width="3" height="${L.rowH-16}" fill="${CINDY_UI_RED}"/>`);
+   }else if(idx%2===1){
+    out.push(`<rect x="${lbX+14}" y="${ry}" width="${lbW-28}" height="${L.rowH}" rx="4" fill="${escXml(theme.rowAlt)}"/>`);
+   }
+   const rankSize=28,rbx=colRankX,rby=ry+(L.rowH-rankSize)/2;
+   out.push(`<polygon points="${chamferPoints(rbx,rby,rankSize,rankSize,0,0,7,0)}" fill="${escXml(row.isFirst?theme.rank1Bg:e.complete?theme.rankBg:theme.rankPartialBg)}"/>`);
+   out.push(`<text x="${(rbx+rankSize/2).toFixed(1)}" y="${(ry+L.rowH/2+4.5).toFixed(1)}" text-anchor="middle" ${fontAttr(800,13,true)} fill="${escXml(row.isFirst?theme.rank1Text:e.complete?theme.rankText:theme.rankPartialText)}">${escXml(row.rankLabel)}</text>`);
+   const effText=e.variantLabel||'';
+   const effW=effText?Math.ceil(approxTextWidth(effText,11)+14):0;
+   const nameMaxW=colLblW-(effW?effW+8:0);
+   const fittedName=fitTextSvg(e.name,Math.max(80,nameMaxW),15);
+   out.push(`<text x="${colLblX}" y="${ry+25}" ${fontAttr(700,15)} fill="${escXml(theme.text)}">${escXml(fittedName)}</text>`);
+   if(effText){
+    const nw=approxTextWidth(fittedName,15);
+    out.push(svgTag(Math.min(colLblX+colLblW-effW,colLblX+nw+7),ry+9,effText,{bg:theme.pillBg,border:theme.pillBorder,color:theme.pillText,height:20,fontSize:11,weight:600,padX:7,radius:3}).svg);
+   }
+   let tagX=colLblX;const tagY=ry+36,barColor=familyColor(e,theme);
+   out.push(`<rect x="${tagX}" y="${tagY+4}" width="7" height="7" fill="${escXml(barColor)}"/>`);
+   const famLbl=e.family.id==='other'?t('其他'):e.family.label;
+   out.push(`<text x="${tagX+12}" y="${tagY+11.5}" ${fontAttr(500,11,true)} fill="${escXml(theme.muted)}">${escXml(famLbl)}</text>`);
+   tagX+=12+approxTextWidth(famLbl,11,true)+8;
+   if(!e.complete){
+    const tg=svgTag(tagX,tagY-1,`${e.answered}/${e.required}`,{border:theme.pillBorder,dashed:true,color:theme.muted,height:17,fontSize:10.5,weight:600,padX:6,mono:true});
+    out.push(tg.svg);tagX+=tg.w+6;
+   }
+   if(row.siblingCount>0&&tagX<colLblX+colLblW-60){
+    const tg=svgTag(tagX,tagY-1,t('+{count} 档',{count:row.siblingCount}),{bg:theme.card,border:theme.pillBorder,color:theme.muted,height:17,fontSize:10.5,weight:600,padX:6});
+    out.push(tg.svg);tagX+=tg.w+6;
+   }
+   if(row.isFrontier&&tagX<colLblX+colLblW-72){
+    const fLbl=row.frontierKind==='cost'?'★ '+t('性价比前沿'):'★ '+t('速度前沿');
+    out.push(svgTag(tagX,tagY-1,fLbl,{bg:theme.frontierPillBg,color:theme.frontierPillText,height:17,fontSize:10.5,weight:700,padX:6}).svg);
+   }
+   const trackH=22,trackY=ry+(L.rowH-trackH)/2;
+   out.push(`<rect x="${colTrackX}" y="${trackY}" width="${colTrackW}" height="${trackH}" rx="3" fill="${escXml(theme.track)}"/>`);
+   for(const frac of [0.25,0.5,0.75]){
+    const gx=(colTrackX+colTrackW*frac).toFixed(1);
+    out.push(`<line x1="${gx}" y1="${trackY}" x2="${gx}" y2="${trackY+trackH}" stroke="${escXml(theme.grid)}" stroke-width="1"/>`);
+   }
+   const fillW=Math.max(e.scorePct>0?6:0,Math.min(colTrackW,(e.scorePct/100)*colTrackW));
+   if(fillW>0){
+    out.push(`<rect x="${colTrackX}" y="${trackY}" width="${fillW.toFixed(1)}" height="${trackH}" rx="3" fill="${escXml(barColor)}"/>`);
+    if(row.isFirst)out.push(`<rect x="${(colTrackX+Math.max(0,fillW-5)).toFixed(1)}" y="${trackY}" width="${Math.min(5,fillW).toFixed(1)}" height="${trackH}" fill="${CINDY_UI_RED}"/>`);
+    if(!e.complete)out.push(`<rect x="${colTrackX}" y="${trackY}" width="${fillW.toFixed(1)}" height="${trackH}" rx="3" fill="url(#eval-hatch)"/>`);
+   }
+   const pctStr=e.scorePct>=99.95?'100%':e.scorePct.toFixed(1)+'%',rawStr=`${e.total.toFixed(2)}/${e.required}`;
+   out.push(`<text x="${colValR}" y="${ry+27}" text-anchor="end" ${fontAttr(800,18.5)} fill="${escXml(row.isFirst?theme.heroScoreAccent:theme.text)}">${escXml(pctStr)}<tspan dx="6" ${fontAttr(500,11.5,true)} fill="${escXml(theme.muted)}">${escXml(rawStr)}</tspan></text>`);
+   const subMetrics=[];
+   if(e.avgCostUSD!=null)subMetrics.push(`${EvalCharts.fmtCostShort(e.avgCostUSD)}/${t('题')}`);
+   if(e.avgDurationSeconds!=null)subMetrics.push(`${EvalCharts.fmtDurationShort(e.avgDurationSeconds)}/${t('题')}`);
+   if(!subMetrics.length)subMetrics.push(e.complete?t('已测齐'):t('已测 {a}/{r}',{a:e.answered,r:e.required}));
+   out.push(`<text x="${colValR}" y="${ry+49}" text-anchor="end" ${fontAttr(500,11.5,true)} fill="${escXml(theme.muted)}">${escXml(subMetrics.join(' · '))}</text>`);
+  });
+  const axisY=cy+model.rows.length*(L.rowH+L.rowGap)+14;
+  for(const tk of [{txt:'0%',x:colTrackX,a:'start'},{txt:'25%',x:colTrackX+colTrackW*0.25,a:'middle'},{txt:'50%',x:colTrackX+colTrackW*0.5,a:'middle'},{txt:'75%',x:colTrackX+colTrackW*0.75,a:'middle'},{txt:'100%',x:colTrackX+colTrackW,a:'end'}]){
+   out.push(`<text x="${tk.x.toFixed(1)}" y="${axisY}" text-anchor="${tk.a}" ${fontAttr(500,10.5,true)} fill="${escXml(theme.subtle)}">${tk.txt}</text>`);
+  }
+  const lbNotes=[];
+  if(model.truncatedRows>0)lbNotes.push(t('另有 {count} 组排名靠后配置未展开',{count:model.truncatedRows}));
+  if(model.collapseEfforts&&model.hiddenEffortsTotal>0)lbNotes.push(t('其余 {count} 档同模型思考强度已折叠，仅保留最高分档',{count:model.hiddenEffortsTotal}));
+  if(model.hasIncomplete)lbNotes.push(t('斜纹柱表示尚未测齐全部题目'));
+  if(lbNotes.length)out.push(`<text x="${lbX+24}" y="${axisY+22}" ${fontAttr(400,11.5)} fill="${escXml(theme.subtle)}">${escXml(lbNotes.join(' · '))}</text>`);
+  y+=L.lbCardH+L.paretoGap;
+
+  // 6. SECTION // 02 PARETO FRONTIER CARD
+  if(model.pareto&&L.paretoCardH>0){
+   const p=model.pareto,px=L.PAD,py=y,pw=L.INNER;
+   out.push(`<rect x="${px}" y="${py}" width="${pw}" height="${L.paretoCardH}" rx="4" fill="${escXml(theme.card)}" stroke="${escXml(theme.cardBorder)}" stroke-width="1" filter="url(#eval-card-shadow)"/>`);
+   out.push(`<rect x="${px}" y="${py}" width="${pw}" height="3" fill="${escXml(theme.cardAccent2)}"/>`);
+   out.push(`<text x="${px+pw-20}" y="${py+78}" text-anchor="end" ${fontAttr(900,88)} fill="none" stroke="${escXml(theme.ghostNum)}" stroke-width="1.8">02</text>`);
+   let scy=py+22;
+   out.push(`<rect x="${px+24}" y="${scy+2}" width="7" height="7" fill="${CINDY_UI_RED}"/>`);
+   out.push(`<text x="${px+38}" y="${scy+10}" ${fontAttr(700,11.5,true)} fill="${CINDY_UI_RED}">${p.axis==='cost'?'// 02  COST-EFFICIENCY PARETO FRONTIER':'// 02  SPEED-EFFICIENCY PARETO FRONTIER'}</text>`);
+   out.push(`<text x="${px+24}" y="${scy+36}" ${fontAttr(800,20)} fill="${escXml(theme.text)}">${escXml(p.title)}</text>`);
+   out.push(`<text x="${px+24}" y="${scy+56}" ${fontAttr(400,12.5)} fill="${escXml(theme.muted)}">${escXml(p.sub)}</text>`);
+   scy+=70;
+   // Legend row
+   let lx=px+24;const ly=scy+8;
+   out.push(`<rect x="${lx}" y="${ly-6}" width="12" height="12" rx="2" fill="${escXml(theme.quad)}" stroke="rgba(34,197,94,0.45)" stroke-width="1"/>`);
+   const qLbl=t('最具性价比区间');
+   out.push(`<text x="${lx+17}" y="${ly+4}" ${fontAttr(500,11.5)} fill="${escXml(theme.muted)}">${escXml(qLbl)}</text>`);
+   lx+=17+approxTextWidth(qLbl,11.5)+16;
+   out.push(`<line x1="${lx.toFixed(1)}" y1="${ly}" x2="${(lx+18).toFixed(1)}" y2="${ly}" stroke="${escXml(theme.pareto)}" stroke-width="2.2" stroke-dasharray="3 4"/>`);
+   const pLbl=t('帕累托最优线');
+   out.push(`<text x="${(lx+24).toFixed(1)}" y="${ly+4}" ${fontAttr(500,11.5)} fill="${escXml(theme.muted)}">${escXml(pLbl)}</text>`);
+   lx+=24+approxTextWidth(pLbl,11.5)+16;
+   if(p.points.some(pt=>!pt.complete)){
+    out.push(`<circle cx="${(lx+5).toFixed(1)}" cy="${ly}" r="4.5" fill="none" stroke="${escXml(theme.muted)}" stroke-width="1.8" stroke-dasharray="2 1.5"/>`);
+    const incLbl=t('空心：未测齐');
+    out.push(`<text x="${(lx+15).toFixed(1)}" y="${ly+4}" ${fontAttr(500,11.5)} fill="${escXml(theme.muted)}">${escXml(incLbl)}</text>`);
+    lx+=15+approxTextWidth(incLbl,11.5)+16;
+   }
+   const seenFam=new Map();
+   for(const pt of p.points)if(!seenFam.has(pt.family.id))seenFam.set(pt.family.id,pt);
+   for(const pt of seenFam.values()){
+    if(lx>px+pw-90)break;
+    out.push(`<rect x="${lx.toFixed(1)}" y="${ly-4}" width="8" height="8" fill="${escXml(familyColor(pt,theme))}"/>`);
+    const fl=pt.family.id==='other'?t('其他'):pt.family.label;
+    out.push(`<text x="${(lx+13).toFixed(1)}" y="${ly+4}" ${fontAttr(500,11.5)} fill="${escXml(theme.muted)}">${escXml(fl)}</text>`);
+    lx+=13+approxTextWidth(fl,11.5)+14;
+   }
+   scy+=26;
+   const plotBoxX=px+24,plotBoxY=scy,plotBoxW=pw-48,plotBoxH=L.paretoPlotH;
+   const padL=66,padR=28,padT=24,padB=48,plotX=plotBoxX+padL,plotY=plotBoxY+padT,plotW=plotBoxW-padL-padR,plotH=plotBoxH-padT-padB;
+   const xs=p.points.map(pt=>pt.x),ys=p.points.map(pt=>pt.y);
+   let minX=Math.min(...xs),maxX=Math.max(...xs);
+   if(maxX/minX<1.35){minX*=0.72;maxX*=1.38;}else{minX*=0.82;maxX*=1.28;}
+   const logMin=Math.log10(minX),logMax=Math.log10(maxX),logSpan=Math.max(1e-6,logMax-logMin);
+   const minYRaw=Math.min(...ys),yMin=minYRaw>=40?Math.max(0,Math.floor((minYRaw-10)/10)*10):0,yMax=100,ySpan=Math.max(10,yMax-yMin);
+   const xPx=v=>plotX+((Math.log10(v)-logMin)/logSpan)*plotW,yPx=v=>plotY+((yMax-v)/ySpan)*plotH;
+   out.push(`<rect x="${plotX}" y="${plotY}" width="${(plotW*0.52).toFixed(1)}" height="${(plotH*0.5).toFixed(1)}" fill="${escXml(theme.quad)}"/>`);
+   const yStep=ySpan<=40?10:20,yTicks=[];for(let v=yMin;v<=yMax;v+=yStep)yTicks.push(v);if(yTicks[yTicks.length-1]!==yMax)yTicks.push(yMax);
+   for(const v of yTicks){
+    const gy=yPx(v).toFixed(1);
+    out.push(`<line x1="${plotX}" y1="${gy}" x2="${plotX+plotW}" y2="${gy}" stroke="${escXml(theme.grid)}" stroke-width="1" stroke-dasharray="2.5 3.5"/>`);
+    out.push(`<text x="${plotX-10}" y="${(Number(gy)+3.5).toFixed(1)}" text-anchor="end" ${fontAttr(500,11,true)} fill="${escXml(theme.muted)}">${v}%</text>`);
+   }
+   const xTicks=EvalCharts.logTicks(minX,maxX,p.axis).filter(v=>v>=minX&&v<=maxX),fmtX=p.axis==='cost'?EvalCharts.fmtCostShort:EvalCharts.fmtDurationShort;
+   for(const v of xTicks){
+    const gx=xPx(v).toFixed(1);
+    out.push(`<line x1="${gx}" y1="${plotY}" x2="${gx}" y2="${plotY+plotH}" stroke="${escXml(theme.grid)}" stroke-width="1"/>`);
+    out.push(`<text x="${gx}" y="${plotY+plotH+19}" text-anchor="middle" ${fontAttr(500,11,true)} fill="${escXml(theme.muted)}">${escXml(fmtX(v))}</text>`);
+   }
+   out.push(`<path d="M${plotX},${plotY} V${plotY+plotH} H${plotX+plotW}" fill="none" stroke="${escXml(theme.axis)}" stroke-width="1.2"/>`);
+   out.push(`<text x="${(plotX+plotW/2).toFixed(1)}" y="${plotY+plotH+40}" text-anchor="middle" ${fontAttr(500,12)} fill="${escXml(theme.muted)}">${escXml(p.axisLabel)}</text>`);
+   out.push(`<text x="0" y="0" transform="translate(${plotBoxX+14},${(plotY+plotH/2).toFixed(1)}) rotate(-90)" text-anchor="middle" ${fontAttr(500,12)} fill="${escXml(theme.muted)}">${escXml(t('综合得分 (%)'))}</text>`);
+   if(p.frontier.length>=2){
+    const pts=p.frontier.map(fp=>`${xPx(fp.x).toFixed(1)},${yPx(fp.y).toFixed(1)}`).join(' ');
+    out.push(`<polyline points="${pts}" fill="none" stroke="${escXml(theme.pareto)}" stroke-width="2.2" stroke-dasharray="3.5 5" stroke-linecap="round"/>`);
+   }
+   const nodes=p.points.map(pt=>({...pt,xPx:xPx(pt.x),yPx:yPx(pt.y),yVal:pt.y,isFrontier:p.frontierKeys.has(pt.key)}));
+   const segs=[];for(let i=0;i<p.frontier.length-1;i++)segs.push({x1:xPx(p.frontier[i].x),y1:yPx(p.frontier[i].y),x2:xPx(p.frontier[i+1].x),y2:yPx(p.frontier[i+1].y)});
+   const labels=EvalCharts.placeLabels(nodes,{x1:plotX+4,y1:plotY+4,x2:plotX+plotW-4,y2:plotY+plotH-4},segs);
+   for(const n of nodes){
+    const lb=labels.get(n.key),col=familyColor(n,theme),r=n.isFrontier?7:5.8;
+    if(lb?.leader)out.push(`<line x1="${n.xPx.toFixed(1)}" y1="${n.yPx.toFixed(1)}" x2="${lb.tx.toFixed(1)}" y2="${(lb.ty-3).toFixed(1)}" stroke="${escXml(theme.axis)}" stroke-width="1"/>`);
+    if(n.isFrontier)out.push(`<circle cx="${n.xPx.toFixed(1)}" cy="${n.yPx.toFixed(1)}" r="12" fill="${CINDY_UI_RED}" fill-opacity="${theme.haloAlpha}"/>`);
+    if(n.complete){
+     out.push(`<circle cx="${n.xPx.toFixed(1)}" cy="${n.yPx.toFixed(1)}" r="${r}" fill="${escXml(col)}" stroke="${escXml(n.isFrontier?CINDY_UI_RED:theme.card)}" stroke-width="2"/>`);
+    }else{
+     out.push(`<circle cx="${n.xPx.toFixed(1)}" cy="${n.yPx.toFixed(1)}" r="${r}" fill="${escXml(theme.card)}" stroke="${escXml(col)}" stroke-width="2.4" stroke-dasharray="2.5 2"/>`);
+    }
+    if(lb){
+     const anc=lb.anchor==='end'?'end':lb.anchor==='middle'?'middle':'start';
+     out.push(`<text x="${lb.tx.toFixed(1)}" y="${lb.ty.toFixed(1)}" text-anchor="${anc}" ${fontAttr(n.isFrontier?700:500,12)} fill="${escXml(theme.text)}">${escXml(lb.lbl)}</text>`);
+    }
+   }
+   let chipY=plotBoxY+plotBoxH+4;
+   const pickEntries=[],seenPick=new Set();
+   const pushPick=(tag,pt,kind)=>{if(!pt||seenPick.has(pt.key))return;seenPick.add(pt.key);pickEntries.push({tag,pt,kind});};
+   pushPick(p.axis==='cost'?t('最低价前沿'):t('最快速前沿'),p.picks?.efficient,'fast');
+   pushPick(t('均衡性价比推荐'),p.picks?.balanced,'sweet');
+   pushPick(t('最高成绩前沿'),p.picks?.top,'top');
+   if(pickEntries.length){
+    const cGap=12,cw=(pw-48-cGap*(pickEntries.length-1))/pickEntries.length;
+    pickEntries.forEach((pk,i)=>{
+     const cx=px+24+i*(cw+cGap),isSweet=pk.kind==='sweet',isTop=pk.kind==='top';
+     out.push(`<rect x="${cx.toFixed(1)}" y="${chipY}" width="${cw.toFixed(1)}" height="66" rx="3" fill="${escXml(isSweet?theme.kpiSweetBg:theme.chipBg)}" stroke="${escXml(isSweet?theme.kpiSweetBorder:theme.cardBorder)}" stroke-width="1"/>`);
+     out.push(`<rect x="${cx.toFixed(1)}" y="${chipY}" width="${cw.toFixed(1)}" height="2.5" fill="${escXml(isTop?CINDY_UI_RED:isSweet?theme.sweetText:theme.cardAccent2)}"/>`);
+     out.push(`<text x="${(cx+14).toFixed(1)}" y="${chipY+20}" ${fontAttr(600,11)} fill="${escXml(isTop?theme.heroScoreAccent:isSweet?theme.sweetText:theme.muted)}">${escXml(pk.tag)}</text>`);
+     out.push(`<text x="${(cx+14).toFixed(1)}" y="${chipY+39}" ${fontAttr(700,13.5)} fill="${escXml(theme.text)}">${escXml(fitTextSvg(pk.pt.shortLabel,cw-28,13.5))}</text>`);
+     out.push(`<text x="${(cx+14).toFixed(1)}" y="${chipY+57}" ${fontAttr(500,11.5,true)} fill="${escXml(theme.muted)}">${escXml(`${pk.pt.scorePct.toFixed(1)}% · ${fmtX(pk.pt.x)}`)}</text>`);
+    });
+    chipY+=76;
+   }
+   const pNotes=[];
+   if(model.collapseEfforts&&model.hiddenEffortsTotal>0)pNotes.push(t('已折叠同模型其余 {count} 档思考强度（仅显示每模型最高分强度）',{count:model.hiddenEffortsTotal}));
+   if(p.axis==='cost'&&model.hasApproxCost)pNotes.push(t('订阅与插件账号按官方公开 API 牌价折算等价 USD'));
+   if(p.missing>0)pNotes.push(p.axis==='cost'?t('另 {count} 组费用未知（不记零）未入图',{count:p.missing}):t('另 {count} 组耗时未知未入图',{count:p.missing}));
+   if(pNotes.length)out.push(`<text x="${px+24}" y="${chipY+13}" ${fontAttr(400,11.5)} fill="${escXml(theme.subtle)}">${escXml(fitTextSvg(pNotes.join(' · '),pw-48,11.5))}</text>`);
+  }
+
+  // 7. VOID OBSIDIAN BRAND FOOTER
+  const fy=L.H-L.footerH,fCenter=fy+L.footerH/2,fwmH=19;
+  out.push(`<rect x="0" y="${fy}" width="${L.W}" height="${L.footerH}" fill="${CINDY_VOID}"/>`);
+  out.push(`<rect x="0" y="${fy}" width="${L.W}" height="1" fill="#2B293A"/>`);
+  out.push(`<rect x="0" y="${fy}" width="180" height="2.5" fill="${CINDY_UI_RED}"/>`);
+  const fwm=svgWordmarkGroup(L.PAD,fCenter-fwmH/2,fwmH,CINDY_CREAM,{redColor:CINDY_RED});
+  out.push(fwm.svg);
+  out.push(`<text x="${(L.PAD+fwm.width+14).toFixed(1)}" y="${(fCenter+4.5).toFixed(1)}" ${fontAttr(700,13,true)} fill="${CINDY_UI_RED}">//</text>`);
+  out.push(`<text x="${(L.PAD+fwm.width+36).toFixed(1)}" y="${(fCenter+4.5).toFixed(1)}" ${fontAttr(600,13.5)} fill="${CINDY_CREAM}">${escXml(model.brandTagline)}</text>`);
+  out.push(`<rect x="${L.W-L.PAD-7}" y="${(fCenter-3.5).toFixed(1)}" width="7" height="7" fill="${CINDY_UI_RED}"/>`);
+  out.push(`<text x="${L.W-L.PAD-16}" y="${(fCenter+4.5).toFixed(1)}" text-anchor="end" ${fontAttr(400,12)} fill="${CINDY_SLATE}">${escXml(fitTextSvg(model.trustNote,420,12))}</text>`);
+  out.push('</svg>');
+
+  return {svg:out.join('\n'),width:L.W,height:L.H};
  }
 
  return {
   WORDMARK_W,WORDMARK_H,CINDY_RED,CINDY_UI_RED,CINDY_VOID,CINDY_CREAM,CINDY_LETTER_PATHS,CINDY_MARK_PATHS,THEMES,
-  renderCindyWordmarkSVG,loadBrandCharacter,buildShareCardModel,computePosterLayout,renderShareCardToCanvas,
+  renderCindyWordmarkSVG,loadBrandCharacter,buildShareCardModel,computePosterLayout,renderShareCardToCanvas,renderShareCardSVG,
   pngDataUrlToBase64,buildShareFilename,
  };
 });

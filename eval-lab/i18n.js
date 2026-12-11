@@ -421,6 +421,7 @@ Object.assign(english,{
  '经典红黑':'Classic Crimson',
  '暗夜红黑':'Midnight Crimson',
  '{count} 组实测配置':'{count} configs tested',
+ '{count} 道题':'{count} tasks',
  'CINDY 评测工坊  ◆  真实工程任务  ◆  独立自动化验收  ◆  客观分值评测  ◆  CONSIDER IT DONE':'CINDY EVAL LAB  ◆  REAL ENGINEERING TASKS  ◆  OBJECTIVE SCORING  ◆  CONSIDER IT DONE',
  '仅展示每模型最佳强度':'Best effort per model',
  '含性价比前沿图':'Include Pareto frontier',
