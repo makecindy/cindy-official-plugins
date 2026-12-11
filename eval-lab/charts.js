@@ -1,6 +1,7 @@
-/* Shared benchmark charts & Pareto frontier engine for the History page and standalone shared HTML reports. Zero external dependencies, CSP-safe pure SVG. */
+/* Shared benchmark horizontal comparison & Pareto frontier engine for the History page and standalone shared HTML reports. Zero external dependencies, CSP-safe pure HTML/CSS + SVG. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.EvalCharts=api;})(globalThis,()=>{
  const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const defaultT=(s,p)=>p?String(s).replace(/\{(\w+)\}/g,(_,k)=>p[k]??''):String(s);
  const FAMILIES=[
   {id:'anthropic',label:'Anthropic',color:'#b86443',re:/claude|opus|sonnet|haiku|fable/i},
   {id:'openai',label:'OpenAI',color:'var(--chart-openai,#262626)',solid:'#262626',re:/\bgpt|codex|\bo[134](?:[-.\s]|$)|chatgpt/i},
@@ -52,14 +53,18 @@
   const s=String(str||'');
   return s.length>max?s.slice(0,Math.max(1,max-1))+'…':s;
  }
+ function modelGroupKey(r){
+  return JSON.stringify([r.model||'',r.harness||'',r.provider||'',r.agentDeviceId||'',r.permissionMode||'']);
+ }
  function enrichRows(rows,opts={}){
-  const list=rows||[];
+  const list=(rows||[]).filter(r=>(Number(r?.answered)||0)>0);
   const permSet=new Set(list.map(r=>r.permissionMode||null));
   const mixedPerm=permSet.size>1;
   const getLabel=opts.label||(r=>r.model);
+  const getEffort=opts.effort||(r=>r.executedEfforts?.length?r.effort+'→'+r.executedEfforts.join('/'):r.effort||'');
+  const getTags=opts.tags||((r,mp)=>[...(r.fast==='ultrafast'?['Ultrafast']:r.fast===true?['Fast']:[]),...(mp&&r.permissionMode?[r.permissionMode]:[])]);
   const getShortLabel=opts.shortLabel||(r=>{
-   const name=getLabel(r),eff=opts.effort?opts.effort(r):(r.executedEfforts?.length?r.effort+'→'+r.executedEfforts.join('/'):r.effort||'');
-   const rawTags=opts.tags?opts.tags(r,mixedPerm):[];
+   const name=getLabel(r),eff=getEffort(r),rawTags=getTags(r,mixedPerm);
    const extra=[eff,...rawTags].filter(Boolean).join(' · ');
    return extra?`${name} (${extra})`:name;
   });
@@ -71,10 +76,17 @@
    const avgCostUSD=answered>0&&Number.isFinite(r.costUSD)&&r.costUSD>0?r.costUSD/answered:null;
    const avgTokens=answered>0&&Number.isFinite(r.totalTokens)&&r.totalTokens>0?r.totalTokens/answered:null;
    const fam=inferFamily(r.model);
+   const effortText=getEffort(r);
+   const tags=getTags(r,mixedPerm).filter(Boolean);
+   const variantLabel=[effortText,...tags].filter(Boolean).join(' · ');
    return {
     row:r,
     key:r.key||`${r.model}|${r.effort}|${r.harness}`,
+    groupKey:modelGroupKey(r),
     name:getLabel(r),
+    effortText,
+    tags,
+    variantLabel,
     shortLabel:getShortLabel(r),
     family:fam,
     complete:!!r.complete,
@@ -93,7 +105,44 @@
    };
   });
  }
- // Upper-left Pareto frontier: lower x (cost/time/tokens) and higher y (score) is better.
+ const compareBestScore=(a,b)=>
+  Number(b.complete)-Number(a.complete)||
+  b.scorePct-a.scorePct||
+  b.total-a.total||
+  (a.avgCostUSD??Infinity)-(b.avgCostUSD??Infinity)||
+  (a.avgDurationSeconds??Infinity)-(b.avgDurationSeconds??Infinity);
+
+ function groupEntriesByModel(entries){
+  const map=new Map();
+  for(const e of entries||[]){
+   if(!map.has(e.groupKey))map.set(e.groupKey,[]);
+   map.get(e.groupKey).push(e);
+  }
+  const groups=[];
+  for(const [groupKey,members]of map){
+   const sorted=[...members].sort(compareBestScore);
+   groups.push({groupKey,best:sorted[0],siblings:sorted.slice(1),members:sorted});
+  }
+  return groups;
+ }
+ function hasMultiEffortModels(entries){
+  return groupEntriesByModel(entries).some(g=>g.members.length>1);
+ }
+ function shouldAutoCollapseEfforts(entries,threshold=5){
+  return (entries?.length||0)>threshold&&hasMultiEffortModels(entries);
+ }
+ function visibleEntriesForScatter(entries,collapse,expandedGroups){
+  if(!collapse)return entries||[];
+  const groups=groupEntriesByModel(entries);
+  const exp=expandedGroups instanceof Set?expandedGroups:new Set(expandedGroups||[]);
+  const out=[];
+  for(const g of groups){
+   out.push(g.best);
+   if(exp.has(g.groupKey))for(const s of g.siblings)out.push(s);
+  }
+  return out;
+ }
+ // Upper-left Pareto frontier: lower x (cost/time) and higher y (score) is better.
  function computePareto(points){
   const valid=points.filter(p=>Number.isFinite(p.x)&&p.x>0&&Number.isFinite(p.y));
   if(!valid.length)return {frontier:[],frontierKeys:new Set(),picks:{}};
@@ -156,37 +205,6 @@
   for(let e=minExp;e<=maxExp;e++)dec.push(Math.pow(10,e));
   return dec.length>=2?dec:[minVal,Math.sqrt(minVal*maxVal),maxVal];
  }
- function barCardSVG(items,cfg){
-  const t=cfg.t||(x=>x);
-  const uid=cfg.uid||'c';
-  const maxBars=cfg.maxBars||12;
-  const shown=items.slice(0,maxBars);
-  const w=380,h=264,padL=56,padR=14,padT=24,padB=94;
-  const plotW=w-padL-padR,plotH=h-padT-padB;
-  const maxVal=cfg.maxVal||Math.max(1e-9,...shown.map(d=>d.val));
-  const step=plotW/Math.max(1,shown.length);
-  const barW=Math.max(14,Math.min(36,step*0.64));
-  const gridLines=[0.25,0.5,0.75,1].map(f=>{
-   const y=(padT+plotH*(1-f)).toFixed(1);
-   return `<line x1="${padL}" y1="${y}" x2="${w-padR}" y2="${y}" class="aa-grid"/>`;
-  }).join('');
-  const hasIncomplete=shown.some(d=>!d.complete);
-  const defs=hasIncomplete?`<defs><pattern id="aa-hatch-${esc(uid)}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="rgba(255,255,255,0.22)"/><line x1="0" y1="0" x2="0" y2="6" stroke="rgba(255,255,255,0.48)" stroke-width="2.5"/></pattern></defs>`:'';
-  const bars=shown.map((d,i)=>{
-   const cx=padL+step*(i+0.5);
-   const bh=Math.max(4,Math.min(plotH,(d.val/maxVal)*plotH));
-   const x=(cx-barW/2).toFixed(1),y=(padT+plotH-bh).toFixed(1);
-   const inside=bh>=30&&barW>=28&&d.valText.length<=5;
-   const valY=inside?(padT+plotH-bh/2+4).toFixed(1):(padT+plotH-bh-5).toFixed(1);
-   const valCls=inside?'aa-bar-val is-in':'aa-bar-val is-out';
-   const lbl=truncate(d.shortLabel,20);
-   const fill=d.family.color;
-   const hatch=!d.complete?`<rect x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="5" fill="url(#aa-hatch-${esc(uid)})" pointer-events="none"/>`:'';
-   const clickAttr=cfg.interactive?` data-chart-key="${esc(d.key)}" class="aa-bar-group is-clickable"`:' class="aa-bar-group"';
-   return `<g${clickAttr}><title>${esc(d.tooltip)}</title><rect x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="5" fill="${esc(fill)}"/>${hatch}<text x="${cx.toFixed(1)}" y="${valY}" text-anchor="middle" class="${valCls}">${esc(d.valText)}</text><text transform="translate(${(cx+2).toFixed(1)},${(padT+plotH+10).toFixed(1)}) rotate(-38)" text-anchor="end" class="aa-bar-lbl">${esc(lbl)}</text></g>`;
-  }).join('');
-  return `<svg class="aa-svg aa-bar-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(cfg.title)}">${defs}${gridLines}<line x1="${padL}" y1="${padT+plotH}" x2="${w-padR}" y2="${padT+plotH}" class="aa-axis"/>${bars}</svg>`;
- }
  function buildTooltip(e,t){
   const parts=[
    e.shortLabel,
@@ -197,47 +215,166 @@
   if(e.avgTokens!=null)parts.push(`${t('单题 Token')}: ${fmtTokensShort(e.avgTokens)} (${t('总计')} ${fmtTokensShort(e.totalTokens)})`);
   return parts.join('\n');
  }
- function renderBarTrioHTML(entries,opts={}){
-  const t=opts.t||(x=>x);
-  if(!entries.length)return '';
-  const uidPrefix=opts.uid||'trio';
-  const cards=[];
-  // Card 1: Score (higher is better)
-  const scoreItems=[...entries].sort((a,b)=>Number(b.complete)-Number(a.complete)||b.scorePct-a.scorePct||b.total-a.total).map(e=>({
-   ...e,val:e.scorePct,valText:e.scorePct>=99.95?'100':e.scorePct.toFixed(1),tooltip:buildTooltip(e,t),
-  }));
-  const hasIncomplete=entries.some(e=>!e.complete);
-  cards.push({
+ const BAR_SPECS={
+  score:{
    dot:'#7c3aed',
-   title:t('综合成绩'),
-   sub:t('百分制总分 · 越高越好'),
-   svg:barCardSVG(scoreItems,{t,uid:uidPrefix+'-score',maxVal:100,title:t('综合成绩'),interactive:opts.interactive}),
-   foot:hasIncomplete?t('斜纹柱表示尚未测齐全部题目'):'',
-  });
-  // Card 2: Time per task (lower is better, fastest on left)
-  const timeValid=entries.filter(e=>e.avgDurationSeconds!=null).sort((a,b)=>a.avgDurationSeconds-b.avgDurationSeconds||b.scorePct-a.scorePct);
-  const timeMissing=entries.length-timeValid.length;
-  cards.push({
-   dot:'#eab308',
-   title:t('单题平均耗时'),
-   sub:t('每题平均用时 · 越短越好'),
-   svg:timeValid.length?barCardSVG(timeValid.map(e=>({...e,val:e.avgDurationSeconds,valText:fmtDurationShort(e.avgDurationSeconds),tooltip:buildTooltip(e,t)})),{t,uid:uidPrefix+'-time',title:t('单题平均耗时'),interactive:opts.interactive}):`<p class="aa-empty">${esc(t('暂无可用耗时数据'))}</p>`,
-   foot:timeMissing>0?t('另 {count} 组耗时未知，未计入',{count:timeMissing}):'',
-  });
-  // Card 3: Cost per task (USD, lower is better)
-  const costValid=entries.filter(e=>e.avgCostUSD!=null).sort((a,b)=>a.avgCostUSD-b.avgCostUSD||b.scorePct-a.scorePct);
-  const costMissing=entries.length-costValid.length;
-  const costFootParts=[];
-  if(costValid.some(e=>e.costApproximate))costFootParts.push(t('订阅与插件账号按官方公开 API 牌价折算等价 USD'));
-  if(costValid.length&&costMissing>0)costFootParts.push(t('另 {count} 组费用未知（不记零），未计入',{count:costMissing}));
-  cards.push({
+   tab:'综合成绩',
+   title:'综合成绩',
+   sub:'百分制总分 · 越高越好',
+   valOf:e=>e.scorePct,
+   isValid:e=>Number.isFinite(e.scorePct),
+   fmtPrimary:e=>e.scorePct>=99.95?'100%':e.scorePct.toFixed(1)+'%',
+   fmtSecondary:(e,t)=>`${e.total.toFixed(2)} / ${e.required}`+(e.complete?'':` · ${t('已测')} ${e.answered}/${e.required}`),
+   sort:(a,b)=>compareBestScore(a,b),
+   fixedMax:100,
+   ticks:()=>['0%','25%','50%','75%','100%'],
+   empty:'暂无可用成绩数据',
+  },
+  cost:{
    dot:'#f97316',
-   title:t('单题平均费用'),
-   sub:t('每题平均花费 (USD) · 越低越好'),
-   svg:costValid.length?barCardSVG(costValid.map(e=>({...e,val:e.avgCostUSD,valText:fmtCostShort(e.avgCostUSD),tooltip:buildTooltip(e,t)})),{t,uid:uidPrefix+'-cost',title:t('单题平均费用'),interactive:opts.interactive}):`<p class="aa-empty">${esc(t('当前记录暂无 USD 费用数据（升级 Cindy 后将自动按官方牌价折算等价 USD）'))}</p>`,
-   foot:costFootParts.join(' · '),
-  });
-  return `<div class="aa-trio">${cards.map(c=>`<article class="aa-card"><div class="aa-card-head"><span class="aa-dot" style="background:${esc(c.dot)}" aria-hidden="true"></span><div><h3>${esc(c.title)}</h3><p class="aa-sub">${esc(c.sub)}</p></div></div>${c.svg}${c.foot?`<p class="aa-foot">${esc(c.foot)}</p>`:''}</article>`).join('')}</div>`;
+   tab:'单题费用 (USD)',
+   title:'单题平均费用',
+   sub:'每题平均花费 (USD) · 越低越好',
+   valOf:e=>e.avgCostUSD,
+   isValid:e=>e.avgCostUSD!=null&&e.avgCostUSD>0,
+   fmtPrimary:(e,t)=>`${fmtCostShort(e.avgCostUSD)}/${t('题')}`,
+   fmtSecondary:(e,t)=>`${t('总计')} ${fmtCostTotal(e.costUSD)} · ${e.scorePct.toFixed(1)}%`,
+   sort:(a,b)=>a.avgCostUSD-b.avgCostUSD||compareBestScore(a,b),
+   fixedMax:null,
+   ticks:(max)=>['$0',fmtCostShort(max*0.25),fmtCostShort(max*0.5),fmtCostShort(max*0.75),fmtCostShort(max)],
+   empty:'当前记录暂无 USD 费用数据（升级 Cindy 后将自动按官方牌价折算等价 USD）',
+  },
+  time:{
+   dot:'#eab308',
+   tab:'单题耗时',
+   title:'单题平均耗时',
+   sub:'每题平均用时 · 越短越好',
+   valOf:e=>e.avgDurationSeconds,
+   isValid:e=>e.avgDurationSeconds!=null&&e.avgDurationSeconds>0,
+   fmtPrimary:(e,t)=>`${fmtDurationShort(e.avgDurationSeconds)}/${t('题')}`,
+   fmtSecondary:(e,t)=>`${t('总计')} ${fmtDurationShort(e.totalDurationSeconds)} · ${e.scorePct.toFixed(1)}%`,
+   sort:(a,b)=>a.avgDurationSeconds-b.avgDurationSeconds||compareBestScore(a,b),
+   fixedMax:null,
+   ticks:(max)=>['0s',fmtDurationShort(max*0.25),fmtDurationShort(max*0.5),fmtDurationShort(max*0.75),fmtDurationShort(max)],
+   empty:'暂无可用耗时数据',
+  },
+ };
+ function renderHBarRowInner(e,rankLabel,spec,maxVal,opts){
+  const t=opts.t,isSub=!!opts.isSub,expandChip=opts.expandChip||'';
+  const val=spec.valOf(e);
+  const rawPct=maxVal>0?(val/maxVal)*100:0;
+  const barPct=Math.max(val>0?2.5:0,Math.min(100,rawPct)).toFixed(2);
+  const variantBadge=e.variantLabel?`<span class="aa-hbar-eff">${esc(e.variantLabel)}</span>`:'';
+  const partialBadge=!e.complete?`<span class="aa-hbar-part">${esc(e.answered+'/'+e.required)}</span>`:'';
+  const nameHtml=isSub
+   ?`<span class="aa-hbar-sub-indent" aria-hidden="true">↳</span>${variantBadge||`<span class="aa-hbar-name">${esc(e.name)}</span>`}${partialBadge}`
+   :`<span class="aa-hbar-name">${esc(e.name)}</span>${variantBadge}${partialBadge}${expandChip}`;
+  const fillStyle=`width:${barPct}%;background-color:${esc(e.family.color)}`;
+  const hatchCls=e.complete?'':' is-incomplete';
+  const rankHtml=isSub
+   ?`<span class="aa-hbar-rank is-sub" aria-hidden="true"></span>`
+   :`<span class="aa-hbar-rank${rankLabel==='1'?' is-first':''}">${esc(rankLabel)}</span>`;
+  return `${rankHtml}<div class="aa-hbar-label">${nameHtml}</div><div class="aa-hbar-track" aria-hidden="true"><div class="aa-hbar-bar${hatchCls}" style="${fillStyle}"></div></div><div class="aa-hbar-val"><strong>${esc(spec.fmtPrimary(e,t))}</strong><small>${esc(spec.fmtSecondary(e,t))}</small></div>`;
+ }
+ function renderHorizontalPanelHTML(entries,metric,opts={}){
+  const t=opts.t||defaultT;
+  const spec=BAR_SPECS[metric]||BAR_SPECS.score;
+  const validAll=(entries||[]).filter(spec.isValid);
+  const missing=entries.length-validAll.length;
+  if(!validAll.length){
+   return `<p class="aa-empty">${esc(t(spec.empty))}</p>`;
+  }
+  const collapse=!!opts.collapseEfforts;
+  const expandedSet=opts.expandedGroups instanceof Set?opts.expandedGroups:new Set(opts.expandedGroups||[]);
+  const staticMode=!!opts.staticDetails;
+  const interactive=!!opts.interactive;
+  const maxVal=spec.fixedMax||Math.max(1e-9,...validAll.map(spec.valOf));
+  let rowsHtml='';
+  let shownGroupsCount=0;
+  let hiddenEffortsCount=0;
+  let hasIncomplete=false;
+  if(collapse){
+   // Group all valid entries by model; representative is always the highest-scoring effort (matching "仅展示成绩最好的那个思考强度").
+   const groups=groupEntriesByModel(validAll);
+   groups.sort((a,b)=>spec.sort(a.best,b.best));
+   shownGroupsCount=groups.length;
+   let rank=0;
+   rowsHtml=groups.map(g=>{
+    const e=g.best;
+    const hasSibs=g.siblings.length>0;
+    const isOpen=expandedSet.has(g.groupKey);
+    if(hasSibs&&!isOpen)hiddenEffortsCount+=g.siblings.length;
+    if(!e.complete||g.siblings.some(s=>!s.complete))hasIncomplete=true;
+    const rankLbl=(metric!=='score'||e.complete)?String(++rank):'—';
+    const sortedSibs=[...g.siblings].sort(spec.sort);
+    const tip=buildTooltip(e,t);
+    if(!hasSibs){
+     const clickAttr=interactive?` data-chart-key="${esc(e.key)}" class="aa-hbar-row is-clickable"`:' class="aa-hbar-row"';
+     return `<div${clickAttr} title="${esc(tip)}">${renderHBarRowInner(e,rankLbl,spec,maxVal,{t})}</div>`;
+    }
+    if(staticMode){
+     const chip=`<span class="aa-expand-chip"><span class="aa-expand-closed">${esc(t('+{count} 档强度 ▾',{count:g.siblings.length}))}</span><span class="aa-expand-open">${esc(t('收起 ▴'))}</span></span>`;
+     const children=sortedSibs.map(s=>`<div class="aa-hbar-row is-sub" title="${esc(buildTooltip(s,t))}">${renderHBarRowInner(s,'',spec,maxVal,{t,isSub:true})}</div>`).join('');
+     return `<details class="aa-hbar-group"${isOpen?' open':''}><summary class="aa-hbar-row is-expandable" title="${esc(tip)}">${renderHBarRowInner(e,rankLbl,spec,maxVal,{t,expandChip:chip})}</summary><div class="aa-hbar-children">${children}</div></details>`;
+    }
+    const chipLabel=isOpen?t('收起 ▴'):t('+{count} 档强度 ▾',{count:g.siblings.length});
+    const chip=`<span class="aa-expand-chip${isOpen?' is-open':''}">${esc(chipLabel)}</span>`;
+    const headRow=`<button type="button" class="aa-hbar-row is-expandable${isOpen?' is-open':''}" data-expand-group="${esc(g.groupKey)}" aria-expanded="${isOpen}" title="${esc(tip)}">${renderHBarRowInner(e,rankLbl,spec,maxVal,{t,expandChip:chip})}</button>`;
+    const childrenHtml=isOpen?`<div class="aa-hbar-children">${sortedSibs.map(s=>{
+     const subAttr=interactive?` data-chart-key="${esc(s.key)}" class="aa-hbar-row is-sub is-clickable"`:' class="aa-hbar-row is-sub"';
+     return `<div${subAttr} title="${esc(buildTooltip(s,t))}">${renderHBarRowInner(s,'',spec,maxVal,{t,isSub:true})}</div>`;
+    }).join('')}</div>`:'';
+    return `<div class="aa-hbar-group${isOpen?' is-open':''}">${headRow}${childrenHtml}</div>`;
+   }).join('');
+  }else{
+   const sorted=[...validAll].sort(spec.sort);
+   shownGroupsCount=sorted.length;
+   let rank=0;
+   rowsHtml=sorted.map(e=>{
+    if(!e.complete)hasIncomplete=true;
+    const rankLbl=(metric!=='score'||e.complete)?String(++rank):'—';
+    const clickAttr=interactive?` data-chart-key="${esc(e.key)}" class="aa-hbar-row is-clickable"`:' class="aa-hbar-row"';
+    return `<div${clickAttr} title="${esc(buildTooltip(e,t))}">${renderHBarRowInner(e,rankLbl,spec,maxVal,{t})}</div>`;
+   }).join('');
+  }
+  const ticks=spec.ticks(maxVal);
+  const tickPos=['left:0','left:25%;transform:translateX(-50%)','left:50%;transform:translateX(-50%)','left:75%;transform:translateX(-50%)','right:0'];
+  const axisHtml=`<div class="aa-hbar-axis"><span></span><span></span><div class="aa-hbar-ticks">${ticks.map((lb,i)=>`<span style="${tickPos[i]||''}">${esc(lb)}</span>`).join('')}</div><span></span></div>`;
+  const footParts=[];
+  if(collapse&&hiddenEffortsCount>0)footParts.push(t('同模型仅展示成绩最佳的思考强度，点击「+N 档强度」可展开对比其余 {count} 项',{count:hiddenEffortsCount}));
+  if(metric==='cost'&&validAll.some(e=>e.costApproximate))footParts.push(t('订阅与插件账号按官方公开 API 牌价折算等价 USD'));
+  if(hasIncomplete)footParts.push(t('斜纹柱表示尚未测齐全部题目'));
+  if(missing>0)footParts.push(metric==='cost'?t('另 {count} 组费用未知（不记零），未计入',{count:missing}):t('另 {count} 组耗时未知，未计入',{count:missing}));
+  return `<div class="aa-hbar-list">${rowsHtml}${axisHtml}</div>${footParts.length?`<p class="aa-foot">${esc(footParts.join(' · '))}</p>`:''}`;
+ }
+ function renderHorizontalComparisonHTML(entries,opts={}){
+  const t=opts.t||defaultT;
+  if(!entries?.length)return '';
+  const hasMulti=hasMultiEffortModels(entries);
+  const collapse=opts.collapseEfforts!==undefined?!!opts.collapseEfforts:shouldAutoCollapseEfforts(entries);
+  const expandedGroups=opts.expandedGroups instanceof Set?opts.expandedGroups:new Set(opts.expandedGroups||[]);
+  const metrics=['score','cost','time'];
+  if(opts.staticTabs){
+   const uid=opts.uid||'hbar';
+   const radios=metrics.map((m,idx)=>`<input type="radio" class="aa-tab-radio" name="${esc(uid)}-tab" id="${esc(uid)}-${m}"${idx===0?' checked':''}>`).join('');
+   const labels=metrics.map(m=>`<label class="aa-tab-lbl" for="${esc(uid)}-${m}">${esc(t(BAR_SPECS[m].tab))}</label>`).join('');
+   const panels=metrics.map(m=>{
+    const sp=BAR_SPECS[m];
+    const body=renderHorizontalPanelHTML(entries,m,{t,collapseEfforts:collapse,expandedGroups,staticDetails:true});
+    return `<div class="aa-tab-panel aa-panel-${m}"><div class="aa-hbar-subline"><span class="aa-dot" style="background:${esc(sp.dot)}" aria-hidden="true"></span><span>${esc(t(sp.title))} · ${esc(t(sp.sub))}</span></div>${body}</div>`;
+   }).join('');
+   return `<article class="aa-card aa-hbar-card aa-static-tabs">${radios}<div class="aa-hbar-head"><div><h3>${esc(t('模型横向对比'))}</h3><p class="aa-sub">${esc(t('切换页签对比成绩、费用与耗时'))}</p></div><div class="aa-axis-tabs aa-static-tab-bar" role="tablist">${labels}</div></div>${panels}</article>`;
+  }
+  const activeMetric=BAR_SPECS[opts.metric]?opts.metric:'score';
+  const sp=BAR_SPECS[activeMetric];
+  const tabsHtml=`<div class="aa-axis-tabs" role="group" aria-label="${esc(t('切换比较方式'))}">${metrics.map(m=>`<button type="button" data-bar-metric="${m}" aria-pressed="${activeMetric===m}">${esc(t(BAR_SPECS[m].tab))}</button>`).join('')}</div>`;
+  const collapseBtn=hasMulti?`<button type="button" class="aa-collapse-btn" data-toggle-collapse aria-pressed="${collapse}" title="${esc(t('模型较多时，同一模型仅展示成绩最佳的思考强度，点击可展开'))}">${esc(collapse?t('仅看最佳强度 · 展开全部 ({count})',{count:entries.length}):t('合并同模型强度'))}</button>`:'';
+  const body=renderHorizontalPanelHTML(entries,activeMetric,{t,collapseEfforts:collapse,expandedGroups,interactive:opts.interactive});
+  return `<article class="aa-card aa-hbar-card"><div class="aa-hbar-head"><div class="aa-card-head" style="margin:0"><span class="aa-dot" style="background:${esc(sp.dot)}" aria-hidden="true"></span><div><h3>${esc(t(sp.title))}</h3><p class="aa-sub">${esc(t(sp.sub))}</p></div></div><div class="aa-hbar-controls">${tabsHtml}${collapseBtn}</div></div>${body}</article>`;
+ }
+ // Legacy alias kept for tests/callers expecting a single call.
+ function renderBarTrioHTML(entries,opts={}){
+  return renderHorizontalComparisonHTML(entries,opts);
  }
  function placeLabels(nodes,box,frontierSegs=[]){
   const placed=[];
@@ -300,7 +437,7 @@
   return out;
  }
  function renderParetoSVG(entries,axis,opts={}){
-  const t=opts.t||(x=>x);
+  const t=opts.t||defaultT;
   const spec={
    cost:{xOf:e=>e.avgCostUSD,fmtX:fmtCostShort,axisLabel:t('单题平均费用 (USD，对数刻度)'),title:t('成绩与费用性价比前沿')},
    time:{xOf:e=>e.avgDurationSeconds,fmtX:fmtDurationShort,axisLabel:t('单题平均耗时（对数刻度）'),title:t('成绩与速度效率前沿')},
@@ -320,7 +457,6 @@
   const yMax=100,ySpan=Math.max(10,yMax-yMin);
   const xPx=v=>padL+((Math.log10(v)-logMin)/logSpan)*plotW;
   const yPx=v=>padT+((yMax-v)/ySpan)*plotH;
-  // Attractive quadrant (upper-left): top half of Y range x left half of log-X range.
   const quadW=(plotW*0.52).toFixed(1),quadH=(plotH*0.5).toFixed(1);
   const yStep=ySpan<=40?10:20;
   const yTicks=[];for(let v=yMin;v<=yMax;v+=yStep)yTicks.push(v);
@@ -374,7 +510,7 @@
   return cards.length?`<div class="aa-picks">${cards.join('')}</div>`:'';
  }
  function renderParetoSectionHTML(entries,axis,opts={}){
-  const t=opts.t||(x=>x);
+  const t=opts.t||defaultT;
   const res=renderParetoSVG(entries,axis,opts);
   if(!res.svg)return {...res,html:''};
   const titles={
@@ -383,6 +519,7 @@
   }[axis];
   if(!titles)return {...res,html:''};
   const footParts=[];
+  if(opts.collapsedHiddenCount>0)footParts.push(t('已折叠同模型其余 {count} 档思考强度（仅显示每模型最高分强度）',{count:opts.collapsedHiddenCount}));
   if(axis==='cost'&&entries.some(e=>e.avgCostUSD!=null&&e.costApproximate))footParts.push(t('订阅与插件账号按官方公开 API 牌价折算等价 USD'));
   if(res.missing>0)footParts.push(axis==='cost'?t('仅展示含已知 USD 费用的 {shown} 组配置；另 {missing} 组费用未知（不记零）未入图',{shown:res.count,missing:res.missing}):t('仅展示含耗时记录的 {shown} 组配置；另 {missing} 组耗时未知未入图',{shown:res.count,missing:res.missing}));
   const note=footParts.length?`<p class="aa-foot">${esc(footParts.join(' · '))}</p>`:'';
@@ -390,39 +527,88 @@
   return {...res,html};
  }
  const SHARED_CSS=`
-:root{--chart-openai:#262626;--chart-grid:rgba(0,0,0,.09);--chart-axis:rgba(0,0,0,.22);--chart-quad:rgba(34,197,94,.085);--chart-pareto:#525252}
-@media(prefers-color-scheme:dark){:root{--chart-openai:#52525b;--chart-grid:rgba(255,255,255,.11);--chart-axis:rgba(255,255,255,.26);--chart-quad:rgba(74,222,128,.11);--chart-pareto:#a3a3a3}}
-.aa-trio{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 14px}
-.aa-card{background:var(--paper,#fff);border:1px solid var(--line,#d7d7d4);border-radius:14px;padding:16px 18px;min-width:0}
+:root{--chart-openai:#262626;--chart-grid:rgba(0,0,0,.09);--chart-axis:rgba(0,0,0,.22);--chart-quad:rgba(34,197,94,.085);--chart-pareto:#525252;--chart-track:rgba(0,0,0,.055)}
+@media(prefers-color-scheme:dark){:root{--chart-openai:#64646e;--chart-grid:rgba(255,255,255,.11);--chart-axis:rgba(255,255,255,.26);--chart-quad:rgba(74,222,128,.11);--chart-pareto:#a3a3a3;--chart-track:rgba(255,255,255,.07)}}
+.aa-card{background:var(--paper,#fff);border:1px solid var(--line,#d7d7d4);border-radius:14px;padding:18px 20px;min-width:0}
 .aa-card-head{display:flex;align-items:flex-start;gap:10px;margin-bottom:8px}
-.aa-card-head h3{font-size:15px;font-weight:650;margin:0;line-height:1.3}
+.aa-card-head h3{font-size:16px;font-weight:650;margin:0;line-height:1.3}
 .aa-dot{width:11px;height:11px;border-radius:3px;flex:none;margin-top:4px}
 .aa-sub{font-size:12px;color:var(--muted,#737373);margin:2px 0 0;line-height:1.4}
-.aa-foot{font-size:11px;color:var(--muted,#737373);margin:8px 0 0;line-height:1.45}
-.aa-empty{font-size:12px;color:var(--muted,#737373);padding:46px 12px;text-align:center;margin:0}
+.aa-foot{font-size:11px;color:var(--muted,#737373);margin:10px 0 0;line-height:1.45}
+.aa-empty{font-size:12px;color:var(--muted,#737373);padding:40px 12px;text-align:center;margin:0}
+.aa-hbar-card{margin:0 0 16px}
+.aa-hbar-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.aa-hbar-head h3{font-size:16px;font-weight:650;margin:0;line-height:1.3}
+.aa-hbar-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.aa-collapse-btn{border:1px solid var(--line,#d7d7d4);background:transparent;border-radius:999px;min-height:32px;padding:4px 12px;font-size:12px;color:var(--text,#262626);cursor:pointer;white-space:nowrap}
+.aa-collapse-btn:hover{background:var(--hover,#e9e9e6)}
+.aa-collapse-btn[aria-pressed=true]{background:color-mix(in srgb,var(--hover,#e9e9e6) 70%,transparent);font-weight:600}
+.aa-hbar-subline{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted,#737373);margin:0 0 10px}
+.aa-hbar-subline .aa-dot{margin-top:0;width:9px;height:9px}
+.aa-hbar-list{display:flex;flex-direction:column;gap:4px;--hbar-cols:28px clamp(190px,28%,275px) minmax(140px,1fr) 128px}
+.aa-hbar-group{border-radius:10px}
+.aa-hbar-group.is-open,.aa-hbar-group[open]{background:color-mix(in srgb,var(--hover,#e9e9e6) 24%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--line,#d7d7d4) 65%,transparent);padding-bottom:6px}
+.aa-hbar-group>summary{list-style:none}
+.aa-hbar-group>summary::-webkit-details-marker{display:none}
+.aa-hbar-row{display:grid;grid-template-columns:var(--hbar-cols);align-items:center;gap:12px;padding:7px 10px;border-radius:10px;width:100%;border:0;background:transparent;color:inherit;font:inherit;text-align:left}
+.aa-hbar-row.is-clickable,.aa-hbar-row.is-expandable{cursor:pointer}
+.aa-hbar-row.is-clickable:hover,.aa-hbar-row.is-expandable:hover{background:color-mix(in srgb,var(--hover,#e9e9e6) 55%,transparent)}
+.aa-hbar-row.is-sub{padding:5px 10px;opacity:.92}
+.aa-hbar-rank{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:7px;background:var(--hover,#e9e9e6);color:var(--muted,#737373);font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums}
+.aa-hbar-rank.is-first{background:var(--text,#262626);color:var(--bg,#f8f8f6)}
+.aa-hbar-rank.is-sub{background:transparent;width:24px;height:18px}
+.aa-hbar-label{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap;line-height:1.3}
+.aa-hbar-name{font-size:13px;font-weight:650;color:var(--text,#262626);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.aa-hbar-eff{font-size:11px;padding:1px 7px;border-radius:999px;background:var(--hover,#e9e9e6);color:var(--text,#262626);font-weight:500;white-space:nowrap}
+.aa-hbar-part{font-size:10.5px;padding:1px 6px;border-radius:999px;border:1px dashed var(--line,#d7d7d4);color:var(--muted,#737373);white-space:nowrap}
+.aa-expand-chip{font-size:11px;padding:1px 8px;border-radius:999px;border:1px solid var(--line,#d7d7d4);background:var(--paper,#fff);color:var(--muted,#737373);font-weight:600;white-space:nowrap}
+.aa-hbar-row.is-expandable:hover .aa-expand-chip,.aa-expand-chip.is-open{border-color:var(--text,#262626);color:var(--text,#262626)}
+.aa-hbar-group>summary .aa-expand-open{display:none}
+.aa-hbar-group[open]>summary .aa-expand-closed{display:none}
+.aa-hbar-group[open]>summary .aa-expand-open{display:inline}
+.aa-hbar-sub-indent{color:var(--muted,#737373);font-size:12px;margin-left:4px;flex:none}
+.aa-hbar-children{position:relative;display:flex;flex-direction:column;gap:2px}
+.aa-hbar-children::before{content:"";position:absolute;left:21px;top:4px;bottom:8px;width:2px;border-radius:2px;background:var(--line,#d7d7d4);pointer-events:none}
+.aa-hbar-track{position:relative;height:22px;border-radius:6px;background:var(--chart-track);overflow:hidden;background-image:linear-gradient(to right,transparent calc(25% - 1px),var(--chart-grid) 25%,transparent calc(25% + 1px),transparent calc(50% - 1px),var(--chart-grid) 50%,transparent calc(50% + 1px),transparent calc(75% - 1px),var(--chart-grid) 75%,transparent calc(75% + 1px))}
+.aa-hbar-row.is-sub .aa-hbar-track{height:16px}
+.aa-hbar-bar{height:100%;border-radius:6px;min-width:4px;transition:width .2s ease}
+.aa-hbar-bar.is-incomplete{background-image:repeating-linear-gradient(45deg,rgba(255,255,255,.28) 0,rgba(255,255,255,.28) 4px,transparent 4px,transparent 8px)}
+.aa-hbar-val{display:flex;flex-direction:column;align-items:flex-end;line-height:1.25;font-variant-numeric:tabular-nums;white-space:nowrap}
+.aa-hbar-val strong{font-size:13.5px;font-weight:700;color:var(--text,#262626)}
+.aa-hbar-row.is-sub .aa-hbar-val strong{font-size:12.5px;font-weight:600}
+.aa-hbar-val small{font-size:11px;color:var(--muted,#737373);margin:0}
+.aa-hbar-axis{display:grid;grid-template-columns:var(--hbar-cols);gap:12px;padding:4px 10px 0}
+.aa-hbar-ticks{position:relative;height:16px;font-size:10.5px;color:var(--muted,#737373);font-variant-numeric:tabular-nums}
+.aa-hbar-ticks span{position:absolute;top:0;white-space:nowrap}
+.aa-tab-radio{position:absolute;opacity:0;pointer-events:none;width:1px;height:1px}
+.aa-static-tabs{position:relative}
+.aa-static-tab-bar label.aa-tab-lbl{display:inline-flex;align-items:center;border-radius:999px;min-height:30px;padding:4px 12px;font-size:12px;color:var(--muted,#737373);cursor:pointer;user-select:none}
+.aa-static-tabs .aa-tab-panel{display:none}
+.aa-static-tabs input[id$="-score"]:checked ~ .aa-panel-score,
+.aa-static-tabs input[id$="-cost"]:checked ~ .aa-panel-cost,
+.aa-static-tabs input[id$="-time"]:checked ~ .aa-panel-time{display:block}
+.aa-static-tabs input[id$="-score"]:checked ~ .aa-hbar-head label[for$="-score"],
+.aa-static-tabs input[id$="-cost"]:checked ~ .aa-hbar-head label[for$="-cost"],
+.aa-static-tabs input[id$="-time"]:checked ~ .aa-hbar-head label[for$="-time"]{background:var(--hover,#e9e9e6);color:var(--text,#262626);font-weight:600}
 .aa-svg{display:block;width:100%;height:auto;overflow:visible}
 .aa-grid{stroke:var(--chart-grid);stroke-dasharray:2 3;stroke-width:1}
 .aa-grid-v{stroke:var(--chart-grid);stroke-width:1}
 .aa-axis{stroke:var(--chart-axis);stroke-width:1}
 .aa-quad{fill:var(--chart-quad)}
 .aa-pareto-line{stroke:var(--chart-pareto);stroke-width:1.8;stroke-dasharray:2.5 4.5;stroke-linecap:round}
-.aa-bar-val{font-size:10.5px;font-weight:650;font-variant-numeric:tabular-nums}
-.aa-bar-val.is-in{fill:#fff}
-.aa-bar-val.is-out{fill:var(--text,#262626)}
-.aa-bar-lbl{font-size:10.5px;fill:var(--muted,#737373)}
 .aa-tick{font-size:11px;fill:var(--muted,#737373);font-variant-numeric:tabular-nums}
 .aa-axis-title{font-size:11.5px;fill:var(--muted,#737373);font-weight:500}
 .aa-pt-stroke{stroke:var(--paper,#fff);stroke-width:1.8}
 .aa-pt-lbl{font-size:11.5px;fill:var(--text,#262626);font-weight:500}
 .aa-pt-lbl.is-frontier{font-weight:700}
 .aa-leader{stroke:var(--chart-axis);stroke-width:1}
-.aa-bar-group.is-clickable,.aa-pt-group.is-clickable{cursor:pointer}
-.aa-bar-group.is-clickable:hover rect,.aa-pt-group.is-clickable:hover circle{opacity:.82}
+.aa-pt-group.is-clickable{cursor:pointer}
+.aa-pt-group.is-clickable:hover circle{opacity:.82}
 .aa-pareto-card{margin:0 0 18px}
 .aa-pareto-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px}
 .aa-pareto-head h3{font-size:16px;font-weight:650;margin:0}
 .aa-axis-tabs{display:inline-flex;border:1px solid var(--line,#d7d7d4);border-radius:999px;padding:3px;gap:2px;flex-wrap:wrap}
-.aa-axis-tabs button{border:0;background:transparent;border-radius:999px;min-height:30px;padding:4px 12px;font-size:12px;color:var(--muted,#737373)}
+.aa-axis-tabs button{border:0;background:transparent;border-radius:999px;min-height:30px;padding:4px 12px;font-size:12px;color:var(--muted,#737373);cursor:pointer}
 .aa-axis-tabs button[aria-pressed=true]{background:var(--hover,#e9e9e6);color:var(--text,#262626);font-weight:600}
 .aa-legend{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:12px;color:var(--muted,#737373);margin:0 0 10px}
 .aa-leg-item{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
@@ -436,8 +622,17 @@
 .aa-pick-tag{font-size:11px;font-weight:600;color:var(--muted,#737373)}
 .aa-pick-chip strong{font-size:13px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .aa-pick-meta{font-size:12px;color:var(--muted,#737373);font-variant-numeric:tabular-nums}
-@media(prefers-color-scheme:dark){.aa-bar-val.is-in{fill:#fff}}
-@media(max-width:860px){.aa-trio{grid-template-columns:1fr}}
+@media(max-width:720px){
+ .aa-hbar-row{grid-template-columns:24px 1fr auto;gap:6px 10px;padding:8px}
+ .aa-hbar-track{grid-column:2 / -1;grid-row:2;height:16px}
+ .aa-hbar-val{grid-column:3;grid-row:1}
+ .aa-hbar-axis{display:none}
+ .aa-hbar-children::before{left:19px}
+}
 `;
- return {inferFamily,fmtDurationShort,fmtCostShort,fmtCostTotal,fmtTokensShort,enrichRows,computePareto,renderBarTrioHTML,renderParetoSVG,renderParetoSectionHTML,SHARED_CSS};
+ return {
+  inferFamily,fmtDurationShort,fmtCostShort,fmtCostTotal,fmtTokensShort,
+  enrichRows,modelGroupKey,groupEntriesByModel,hasMultiEffortModels,shouldAutoCollapseEfforts,visibleEntriesForScatter,
+  computePareto,renderHorizontalComparisonHTML,renderBarTrioHTML,renderParetoSVG,renderParetoSectionHTML,SHARED_CSS,
+ };
 });

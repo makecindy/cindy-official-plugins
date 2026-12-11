@@ -398,7 +398,19 @@ Object.assign(english,{
  '综合排行榜':'Leaderboard',
  '单题 / 总耗时':'Time (avg / total)',
  '单题 / 总费用 (USD)':'Cost USD (avg / total)',
- '各配置逐题明细':'Per-configuration details'
+ '各配置逐题明细':'Per-configuration details',
+ '模型横向对比':'Model comparison',
+ '切换页签对比成绩、费用与耗时':'Switch tabs to compare score, cost, and time',
+ '切换比较方式':'Switch comparison metric',
+ '单题费用 (USD)':'Cost per task (USD)',
+ '暂无可用成绩数据':'No score data available yet',
+ '+{count} 档强度 ▾':'+{count} efforts ▾',
+ '收起 ▴':'Collapse ▴',
+ '同模型仅展示成绩最佳的思考强度，点击「+N 档强度」可展开对比其余 {count} 项':'Showing the best-scoring effort per model; click "+N efforts" to expand {count} more',
+ '已折叠同模型其余 {count} 档思考强度（仅显示每模型最高分强度）':'{count} additional effort variants collapsed (showing highest-scoring effort per model)',
+ '仅看最佳强度 · 展开全部 ({count})':'Best effort only · Show all ({count})',
+ '合并同模型强度':'Collapse by model',
+ '模型较多时，同一模型仅展示成绩最佳的思考强度，点击可展开':'When many configurations exist, show only the highest-scoring effort per model and expand on click'
 });
 if(typeof window!=='undefined'){
  // Match the source HTML until Host locale resolves; rejection still selects English.

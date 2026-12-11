@@ -26,9 +26,9 @@ test('computePareto finds exact upper-left frontier and identifies efficient, ba
  assert.equal(res.picks.top.key,'top-model');
 });
 
-test('renderBarTrioHTML and renderParetoSectionHTML produce valid CSP-safe SVG without NaN and always keep Cost USD (never token Pareto)',()=>{
+test('renderHorizontalComparisonHTML renders full-width horizontal bars with tabs, filters 0-answered configs, and keeps Cost USD (never token Pareto)',()=>{
  const qs=[q('a'),q('b')];
- // When USD cost is absent, 3rd bar card stays Cost per task (USD) with empty state, and Token Pareto is never rendered.
+ // Include an ungraded/0-answered config alongside graded configs; 0-answered must be filtered from charts.
  const subRows=[
   run('a','gpt-6-luna','0.4',{effort:'medium',durationSeconds:120,totalTokens:600000,costUSD:null}),
   run('b','gpt-6-luna','0.5',{effort:'medium',durationSeconds:180,totalTokens:680000,costUSD:null}),
@@ -36,32 +36,88 @@ test('renderBarTrioHTML and renderParetoSectionHTML produce valid CSP-safe SVG w
   run('b','gpt-6.2-astra','0.94',{effort:'xhigh',durationSeconds:400,totalTokens:1120000,costUSD:null}),
   run('a','gemini-4-neon','0.95',{effort:'default',harness:'acp',durationSeconds:960,totalTokens:null,costUSD:null}),
   run('b','gemini-4-neon','0.95',{effort:'default',harness:'acp',durationSeconds:1200,totalTokens:null,costUSD:null}),
+  {...q('a'),runId:'neon-zero',model:'gemini-4-neon',harness:'acp',provider:'prov-gemini-4-neon',effort:'high',status:'failed',gradedAt:'2026-12-10T00:00:00Z'},
  ];
  const subAgg=aggregate(subRows,qs,'latest');
  const subEntries=EvalCharts.enrichRows(subAgg);
- const trio=EvalCharts.renderBarTrioHTML(subEntries,{t:x=>translate('zh-CN',x)});
- assert.match(trio,/综合成绩/);
- assert.match(trio,/单题平均耗时/);
- assert.match(trio,/单题平均费用/);
- assert.doesNotMatch(trio,/单题平均 Token/);
- assert.doesNotMatch(trio,/NaN|Infinity|undefined|<script/i);
+ assert.equal(subEntries.length,3,'ungraded 0-answered config must not pollute charts');
+ const t=(x,p)=>translate('zh-CN',x,p);
+ const scoreCard=EvalCharts.renderHorizontalComparisonHTML(subEntries,{t,metric:'score',interactive:true});
+ assert.match(scoreCard,/aa-hbar-card/);
+ assert.match(scoreCard,/综合成绩/);
+ assert.match(scoreCard,/data-bar-metric="cost"/);
+ assert.match(scoreCard,/data-bar-metric="time"/);
+ assert.doesNotMatch(scoreCard,/单题平均 Token/);
+ assert.doesNotMatch(scoreCard,/NaN|Infinity|undefined|<script/i);
 
- const costPareto=EvalCharts.renderParetoSectionHTML(subEntries,'cost',{t:x=>translate('zh-CN',x)});
+ const costCard=EvalCharts.renderHorizontalComparisonHTML(subEntries,{t,metric:'cost',interactive:true});
+ assert.match(costCard,/当前记录暂无 USD 费用数据/);
+ const timeCard=EvalCharts.renderHorizontalComparisonHTML(subEntries,{t,metric:'time',interactive:true});
+ assert.match(timeCard,/单题平均耗时/);
+ assert.match(timeCard,/2\.5m\/题/);
+
+ const costPareto=EvalCharts.renderParetoSectionHTML(subEntries,'cost',{t});
  assert.equal(costPareto.html,'','cost Pareto must not plot missing/null costs');
- const tokPareto=EvalCharts.renderParetoSectionHTML(subEntries,'tokens',{t:x=>translate('zh-CN',x)});
+ const tokPareto=EvalCharts.renderParetoSectionHTML(subEntries,'tokens',{t});
  assert.equal(tokPareto.html,'','token Pareto must not be rendered');
- const timePareto=EvalCharts.renderParetoSectionHTML(subEntries,'time',{t:x=>translate('zh-CN',x)});
+ const timePareto=EvalCharts.renderParetoSectionHTML(subEntries,'time',{t});
  assert.match(timePareto.html,/<polyline[^>]+aa-pareto-line/);
  assert.match(timePareto.html,/最具性价比区间/);
  assert.doesNotMatch(timePareto.html,/NaN|Infinity|undefined|<script/i);
  assert.deepEqual(timePareto.frontier.map(p=>p.row.model),['gpt-6-luna','gpt-6.2-astra','gemini-4-neon']);
 });
 
-test('shared standings HTML includes trio bars, cost & time Pareto charts, reference-price note, matrix, and clean localization without leaks',()=>{
+test('multi-effort models auto-collapse to highest-scoring effort when >5 configs and expand siblings on click',()=>{
  const qs=[q('a'),q('b')];
  const rows=[
+  run('a','gpt-6.2-astra','0.92',{effort:'xhigh',durationSeconds:320,costUSD:1.20}),
+  run('b','gpt-6.2-astra','0.90',{effort:'xhigh',durationSeconds:340,costUSD:1.30}),
+  run('a','claude-opus-5-5','0.88',{effort:'medium',harness:'claude-code',durationSeconds:480,costUSD:2.00}),
+  run('b','claude-opus-5-5','0.86',{effort:'medium',harness:'claude-code',durationSeconds:500,costUSD:2.10}),
+  // 4 efforts of the same model gpt-6-luna: max (0.70) > xhigh (0.50) > medium (0.40) > low (0.10)
+  run('a','gpt-6-luna','0.70',{effort:'max',durationSeconds:400,costUSD:0.60}),
+  run('b','gpt-6-luna','0.70',{effort:'max',durationSeconds:420,costUSD:0.64}),
+  run('a','gpt-6-luna','0.50',{effort:'xhigh',durationSeconds:240,costUSD:0.35}),
+  run('b','gpt-6-luna','0.50',{effort:'xhigh',durationSeconds:260,costUSD:0.39}),
+  run('a','gpt-6-luna','0.40',{effort:'medium',durationSeconds:150,costUSD:0.20}),
+  run('b','gpt-6-luna','0.40',{effort:'medium',durationSeconds:170,costUSD:0.22}),
+  run('a','gpt-6-luna','0.10',{effort:'low',durationSeconds:30,costUSD:0.05}),
+  run('b','gpt-6-luna','0.10',{effort:'low',durationSeconds:30,costUSD:0.05}),
+ ];
+ const entries=EvalCharts.enrichRows(aggregate(rows,qs,'latest'));
+ assert.equal(entries.length,6);
+ assert.equal(EvalCharts.shouldAutoCollapseEfforts(entries),true);
+ const groups=EvalCharts.groupEntriesByModel(entries);
+ const lunaGroup=groups.find(g=>g.best.row.model==='gpt-6-luna');
+ assert.equal(lunaGroup.best.row.effort,'max','representative must be highest-scoring effort');
+ assert.equal(lunaGroup.siblings.length,3);
+
+ const t=(x,p)=>translate('zh-CN',x,p);
+ const collapsed=EvalCharts.renderHorizontalComparisonHTML(entries,{t,metric:'score',interactive:true});
+ assert.match(collapsed,/data-expand-group=/);
+ assert.match(collapsed,/\+3 档强度/);
+ assert.doesNotMatch(collapsed,/aa-hbar-children/,'siblings stay hidden until clicked');
+ assert.match(collapsed,/仅看最佳强度 · 展开全部 \(6\)/);
+
+ const expanded=EvalCharts.renderHorizontalComparisonHTML(entries,{t,metric:'score',interactive:true,expandedGroups:new Set([lunaGroup.groupKey])});
+ assert.match(expanded,/aa-hbar-children/);
+ assert.match(expanded,/收起 ▴/);
+ assert.equal((expanded.match(/aa-hbar-row is-sub/g)||[]).length,3,'all 3 sibling efforts shown inline when expanded');
+
+ // Scatter respects collapse + expand
+ assert.equal(EvalCharts.visibleEntriesForScatter(entries,true,[]).length,3);
+ assert.equal(EvalCharts.visibleEntriesForScatter(entries,true,[lunaGroup.groupKey]).length,6);
+});
+
+test('shared standings HTML includes horizontal tabbed comparison, zero-JS details expand, cost & time Pareto charts, and clean localization without leaks',()=>{
+ const qs=[q('a'),q('b')];
+ const rows=[
+  run('a','gpt-6-luna','0.70',{effort:'max',provider:'secret-openai',durationSeconds:380,totalTokens:900000,costUSD:0.20,costBasis:'host-session-estimate'}),
+  run('b','gpt-6-luna','0.72',{effort:'max',provider:'secret-openai',durationSeconds:400,totalTokens:950000,costUSD:0.22,costBasis:'host-session-estimate'}),
   run('a','gpt-6-luna','0.45',{effort:'medium',provider:'secret-openai',durationSeconds:120,totalTokens:500000,costUSD:0.014,costBasis:'host-session-estimate'}),
   run('b','gpt-6-luna','0.55',{effort:'medium',provider:'secret-openai',durationSeconds:160,totalTokens:600000,costUSD:0.016,costBasis:'host-session-estimate'}),
+  run('a','gpt-6-luna','0.20',{effort:'low',provider:'secret-openai',durationSeconds:40,totalTokens:200000,costUSD:0.005,costBasis:'host-session-estimate'}),
+  run('b','gpt-6-luna','0.20',{effort:'low',provider:'secret-openai',durationSeconds:40,totalTokens:200000,costUSD:0.005,costBasis:'host-session-estimate'}),
   run('a','gpt-6.2-astra','0.90',{effort:'xhigh',provider:'secret-openai',durationSeconds:320,totalTokens:1100000,costUSD:0.80,costBasis:'host-session-estimate'}),
   run('b','gpt-6.2-astra','0.94',{effort:'xhigh',provider:'secret-openai',durationSeconds:360,totalTokens:1200000,costUSD:1.00,costBasis:'host-session-estimate'}),
   run('a','claude-opus-5-5','0.88',{effort:'medium',provider:'secret-anthropic',harness:'claude-code',durationSeconds:560,totalTokens:1400000,costUSD:2.50,costBasis:'host-session-estimate'}),
@@ -75,8 +131,12 @@ test('shared standings HTML includes trio bars, cost & time Pareto charts, refer
   assert.ok(!html.includes('<script'));
   assert.doesNotMatch(html,/secret-openai|secret-anthropic|secret-google/);
   assert.doesNotMatch(html,/NaN|Infinity/);
-  // Trio bar cards + both Cost Pareto and Time Pareto SVGs + comparison matrix present; no Token Pareto.
-  assert.match(html,/class="aa-trio"/);
+  // Full-width horizontal tabbed chart + zero-JS radio tabs + native <details> expand + both Cost & Time Pareto SVGs + comparison matrix; no Token Pareto.
+  assert.match(html,/class="aa-card aa-hbar-card aa-static-tabs"/);
+  assert.match(html,/class="aa-tab-panel aa-panel-score"/);
+  assert.match(html,/class="aa-tab-panel aa-panel-cost"/);
+  assert.match(html,/class="aa-tab-panel aa-panel-time"/);
+  assert.match(html,/<details class="aa-hbar-group">/,'multi-effort models auto-collapse into native zero-JS <details>');
   assert.equal((html.match(/class="aa-svg aa-scatter-svg"/g)||[]).length,2,'both cost and time Pareto scatter charts rendered');
   assert.doesNotMatch(html,/Token 预算|token budget/i);
   assert.match(html,/class="aa-pareto-line"/);

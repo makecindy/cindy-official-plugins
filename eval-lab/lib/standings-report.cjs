@@ -13,11 +13,15 @@ module.exports=function(rows,options){
  const toneOf=n=>n==null?'tone-neutral':n>=0.8?'tone-high':n>=0.4?'tone-mid':'tone-low';
  const entries=EvalCharts.enrichRows(groups,{label:g=>g.model,effort:eff,tags:(g,mixedPerm)=>[...(g.fast==='ultrafast'?['Ultrafast']:g.fast===true?['Fast']:[]),...(mixedPerm&&g.permissionMode?[t(g.permissionMode==='bypassPermissions'?'完全权限':'Auto 审批')]:[])]});
  const completeEntries=entries.filter(e=>e.complete);
+ const autoCollapse=EvalCharts.shouldAutoCollapseEfforts(entries);
+ const scatterBase=EvalCharts.visibleEntriesForScatter(entries,autoCollapse,[]);
+ const costScatter=scatterBase.filter(e=>e.avgCostUSD!=null).length>=2?scatterBase:entries;
+ const timeScatter=scatterBase.filter(e=>e.avgDurationSeconds!=null).length>=2?scatterBase:entries;
  const hasCostPareto=entries.filter(e=>e.avgCostUSD!=null).length>=2;
  const hasTimePareto=entries.filter(e=>e.avgDurationSeconds!=null).length>=2;
- const costPareto=hasCostPareto?EvalCharts.renderParetoSectionHTML(entries,'cost',{t}):{html:'',frontierKeys:new Set()};
- const timePareto=hasTimePareto?EvalCharts.renderParetoSectionHTML(entries,'time',{t}):{html:'',frontierKeys:new Set()};
- const barTrioHtml=entries.length?EvalCharts.renderBarTrioHTML(entries,{t,uid:'exp'}):'';
+ const costPareto=hasCostPareto?EvalCharts.renderParetoSectionHTML(costScatter,'cost',{t,collapsedHiddenCount:Math.max(0,entries.length-costScatter.length)}):{html:'',frontierKeys:new Set()};
+ const timePareto=hasTimePareto?EvalCharts.renderParetoSectionHTML(timeScatter,'time',{t,collapsedHiddenCount:Math.max(0,entries.length-timeScatter.length)}):{html:'',frontierKeys:new Set()};
+ const barTrioHtml=entries.length?EvalCharts.renderHorizontalComparisonHTML(entries,{t,uid:'exp',staticTabs:true,collapseEfforts:autoCollapse}):'';
  // KPI strip
  let kpiHtml='';
  if(groups.length){
@@ -87,8 +91,8 @@ tbody tr:last-child td{border-bottom:0}
 .matrix .mcol{text-align:center;min-width:128px}.matrix .mcol strong{display:block;color:var(--text)}.matrix .mtot{display:block;margin-top:3px;color:var(--text);font-weight:700;font-variant-numeric:tabular-nums}
 .matrix .mcell{text-align:center}.matrix .mcell.is-best{background:var(--good-bg)}.matrix .mmetric{font-size:11px;margin-top:4px;max-width:155px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-left:auto;margin-right:auto}
 .details-card{padding:0 18px}
-details{border-bottom:1px solid var(--line);padding:14px 0}details:last-child{border-bottom:0}
-summary{cursor:pointer;font-weight:600;font-size:13px}
+.details-card details{border-bottom:1px solid var(--line);padding:14px 0}.details-card details:last-child{border-bottom:0}
+.details-card summary{cursor:pointer;font-weight:600;font-size:13px}
 ul{margin:10px 0 2px;padding-left:20px}li{margin:6px 0;font-size:13px}
 .foot-note{margin-top:24px;font-size:12px;line-height:1.6}
 @media(max-width:860px){.kpi-strip{grid-template-columns:repeat(2,minmax(0,1fr))}}

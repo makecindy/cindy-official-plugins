@@ -203,7 +203,7 @@ function renderPermission(){
  for(const b of document.querySelectorAll('[data-permission]')){b.setAttribute('aria-checked',String(b.dataset.permission===mode));b.tabIndex=b.dataset.permission===mode?0:-1;}
  $('#permission-note').textContent=tr(mode==='bypassPermissions'?'主任务和 Worker 不再逐项审批，耗时通常更短；只在信任题库时使用。成绩按权限分开记录。':'主任务和 Worker 的操作由 Cindy 自动审批，遇到需要确认的操作会暂停。成绩按权限分开记录。');
 }
-let historyBankId=null,scoreMode='latest',historyQuestion='',historyBatch='',standingsRows=[],standingsQuestions=[],historySourceNumber=null,paretoAxis='auto';
+let historyBankId=null,scoreMode='latest',historyQuestion='',historyBatch='',standingsRows=[],standingsQuestions=[],historySourceNumber=null,paretoAxis='auto',barMetric='score',collapseEfforts='auto',expandedModelGroups=new Set();
 try{historyBankId=localStorage.getItem('eval-history-bank');}catch{}
 const scoreText=n=>Number(n).toFixed(2);
 const dateText=at=>at?new Date(at).toLocaleDateString(window.evalLocale==='zh-CN'?'zh-CN':'en'):tr('时间未知');
@@ -228,30 +228,45 @@ function openRunDetail(r){
 }
 function renderHistoryCharts(rows){
  const box=$('#history-charts');
- if(!box||typeof EvalCharts==='undefined'||!rows.length){if(box){box.hidden=true;box.innerHTML='';}return {costFrontier:new Set(),timeFrontier:new Set()};}
+ if(!box||typeof EvalCharts==='undefined'||!rows.length){if(box){box.hidden=true;box.innerHTML='';}return {costFrontier:new Set(),timeFrontier:new Set(),entries:[]};}
  const entries=EvalCharts.enrichRows(rows,{
   label:r=>modelDisplayName(r),
   effort:r=>displayEffort(null,r.effort,r.executedEfforts),
   tags:(r,mixedPerm)=>[...(r.fast==='ultrafast'?['Ultrafast']:r.fast===true?['Fast']:[]),...(mixedPerm&&r.permissionMode?[tr(r.permissionMode==='bypassPermissions'?'完全权限':'Auto 审批')]:[])],
  });
- const costCount=entries.filter(e=>e.avgCostUSD!=null).length;
- const timeCount=entries.filter(e=>e.avgDurationSeconds!=null).length;
- const hasCost=costCount>=2,hasTime=timeCount>=2;
+ if(!entries.length){box.hidden=true;box.innerHTML='';return {costFrontier:new Set(),timeFrontier:new Set(),entries:[]};}
+ const isCollapsed=collapseEfforts==='auto'?EvalCharts.shouldAutoCollapseEfforts(entries):collapseEfforts===true;
+ const barHtml=EvalCharts.renderHorizontalComparisonHTML(entries,{t:tr,metric:barMetric,collapseEfforts:isCollapsed,expandedGroups:expandedModelGroups,interactive:true,uid:'live'});
+ const scatterPool=EvalCharts.visibleEntriesForScatter(entries,isCollapsed,expandedModelGroups);
+ const costPoolAll=entries.filter(e=>e.avgCostUSD!=null);
+ const timePoolAll=entries.filter(e=>e.avgDurationSeconds!=null);
+ const costScatter=scatterPool.filter(e=>e.avgCostUSD!=null).length>=2?scatterPool:entries;
+ const timeScatter=scatterPool.filter(e=>e.avgDurationSeconds!=null).length>=2?scatterPool:entries;
+ const hasCost=costPoolAll.length>=2,hasTime=timePoolAll.length>=2;
  const activeAxis=(paretoAxis==='cost'&&hasCost)?'cost':(paretoAxis==='time'&&hasTime)?'time':(hasCost?'cost':hasTime?'time':null);
- const trioHtml=EvalCharts.renderBarTrioHTML(entries,{t:tr,interactive:true,uid:'live'});
  let paretoHtml='';
- const costFrontier=hasCost?EvalCharts.computePareto(entries.filter(e=>e.avgCostUSD!=null).map(e=>({...e,x:e.avgCostUSD,y:e.scorePct}))).frontierKeys:new Set();
- const timeFrontier=hasTime?EvalCharts.computePareto(entries.filter(e=>e.avgDurationSeconds!=null).map(e=>({...e,x:e.avgDurationSeconds,y:e.scorePct}))).frontierKeys:new Set();
+ const costFrontier=hasCost?EvalCharts.computePareto(costPoolAll.map(e=>({...e,x:e.avgCostUSD,y:e.scorePct}))).frontierKeys:new Set();
+ const timeFrontier=hasTime?EvalCharts.computePareto(timePoolAll.map(e=>({...e,x:e.avgDurationSeconds,y:e.scorePct}))).frontierKeys:new Set();
  if(activeAxis){
   const tabs=[
    {id:'cost',label:tr('费用性价比 (USD)'),ok:hasCost,tip:tr('需至少 2 组含已知 USD 费用的配置')},
    {id:'time',label:tr('速度效率 (耗时)'),ok:hasTime,tip:tr('需至少 2 组含耗时记录的配置')},
   ];
   const controlsHtml=`<div class="aa-axis-tabs" role="group" aria-label="${esc(tr('切换图表横轴'))}">${tabs.map(tb=>`<button type="button" data-pareto-axis="${tb.id}" aria-pressed="${activeAxis===tb.id}"${tb.ok?'':' disabled title="'+esc(tb.tip)+'"'}>${esc(tb.label)}</button>`).join('')}</div>`;
-  paretoHtml=EvalCharts.renderParetoSectionHTML(entries,activeAxis,{t:tr,interactive:true,controlsHtml}).html;
+  const activePool=activeAxis==='cost'?costScatter:timeScatter;
+  const hiddenCount=Math.max(0,entries.length-activePool.length);
+  paretoHtml=EvalCharts.renderParetoSectionHTML(activePool,activeAxis,{t:tr,interactive:true,controlsHtml,collapsedHiddenCount:hiddenCount}).html;
  }
  box.hidden=false;
- box.innerHTML=trioHtml+paretoHtml;
+ box.innerHTML=barHtml+paretoHtml;
+ for(const btn of box.querySelectorAll('[data-bar-metric]'))btn.onclick=()=>{barMetric=btn.dataset.barMetric;history();};
+ const toggleBtn=box.querySelector('[data-toggle-collapse]');
+ if(toggleBtn)toggleBtn.onclick=()=>{collapseEfforts=!isCollapsed;if(!collapseEfforts)expandedModelGroups.clear();history();};
+ for(const btn of box.querySelectorAll('[data-expand-group]'))btn.onclick=()=>{
+  const gk=btn.dataset.expandGroup;
+  if(expandedModelGroups.has(gk))expandedModelGroups.delete(gk);else expandedModelGroups.add(gk);
+  history();
+ };
  for(const btn of box.querySelectorAll('[data-pareto-axis]'))btn.onclick=()=>{paretoAxis=btn.dataset.paretoAxis;history();};
  for(const g of box.querySelectorAll('[data-chart-key]'))g.onclick=()=>{
   const target=[...document.querySelectorAll('[data-standing]')].find(el=>el.dataset.standing===g.dataset.chartKey);
@@ -476,8 +491,8 @@ async function refresh(){if(refreshing)return;refreshing=true;try{const s=await 
  }finally{refreshing=false;}}
 function renderBankSelector(){$('#bank').innerHTML=state.banks.map(b=>`<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')+`<option value="create">＋ ${tr('创建自己的题库')}</option>`;$('#bank').value=bankId;}
 function bind(selector,fn){$(selector).onclick=async()=>{const b=$(selector);b.disabled=true;try{await fn();}catch(e){message(e.message);const dialog=b.closest('dialog');if(dialog)dialog.querySelector('[role=status]')?.replaceChildren(document.createTextNode(tr(e.message)));}finally{b.disabled=false;summary();if(selector==='#export')b.disabled=!standingsRows.some(r=>r.attempts);}};}
-function tab(id){for(const b of document.querySelectorAll('[role=tab]')){const yes=b.id===id;b.setAttribute('aria-selected',yes);b.tabIndex=yes?0:-1;$('#'+b.getAttribute('aria-controls')).hidden=!yes;}}
-for(const b of document.querySelectorAll('[role=tab]')){b.onclick=()=>tab(b.id);b.onkeydown=e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();const other=$('#'+(b.id==='tab-run'?'tab-history':'tab-run'));tab(other.id);other.focus();}};}tab('tab-run');
+function tab(id){for(const b of document.querySelectorAll('nav [role=tab]')){const yes=b.id===id;b.setAttribute('aria-selected',yes);b.tabIndex=yes?0:-1;const ctrl=b.getAttribute('aria-controls');if(ctrl&&$('#'+ctrl))$('#'+ctrl).hidden=!yes;}}
+for(const b of document.querySelectorAll('nav [role=tab]')){b.onclick=()=>tab(b.id);b.onkeydown=e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();const other=$('#'+(b.id==='tab-run'?'tab-history':'tab-run'));tab(other.id);other.focus();}};}tab('tab-run');
 for(const b of document.querySelectorAll('[data-close]'))b.onclick=()=>b.closest('dialog').close();
 $('#bank').onchange=()=>{if($('#bank').value==='create'){$('#bank').value=bankId;$('#author-dialog').showModal();return;}bankId=$('#bank').value;refresh().catch(e=>message(e.message));summary();};
 $('#model-browser').ontoggle=()=>{if($('#model-browser').open)renderBrowser();};
@@ -536,7 +551,7 @@ $('#confirm-bank').onclick=()=>{
  }
  $('#bank-dialog').close();
 };
-$('#history-filter').onchange=()=>{historyBankId=$('#history-filter').value;historyQuestion='';historyBatch='';try{localStorage.setItem('eval-history-bank',historyBankId);}catch{}history();};
+$('#history-filter').onchange=()=>{historyBankId=$('#history-filter').value;historyQuestion='';historyBatch='';expandedModelGroups.clear();collapseEfforts='auto';try{localStorage.setItem('eval-history-bank',historyBankId);}catch{}history();};
 $('#history-question').onchange=()=>{historyQuestion=$('#history-question').value;historyBatch='';history();};$('#history-batch').onchange=()=>{historyBatch=$('#history-batch').value;history();};
 for(const b of document.querySelectorAll('[data-score-mode]'))b.onclick=()=>{scoreMode=b.dataset.scoreMode;for(const x of document.querySelectorAll('[data-score-mode]'))x.setAttribute('aria-pressed',String(x===b));history();};
 $('#view-results').onclick=()=>{const jb=state.job&&state.banks.find(b=>state.job.items?.some(i=>b.questions?.some(q=>questionMatches(q,i.question))));if(jb){historyBankId=jb.id;historyQuestion='';historyBatch='';try{localStorage.setItem('eval-history-bank',historyBankId);}catch{}history();}tab('tab-history');};
