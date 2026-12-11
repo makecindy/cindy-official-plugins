@@ -420,7 +420,7 @@ async function node(method,args={},callId,downloadTokens){
   return request('calibrate_finish',{checkId});
  }
  return request(method,args);}
-const DEFAULT_INDEX='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json';
+const DEFAULT_INDEX='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/index.json';
 const DEFAULT_BANK_DESCRIPTION='跨平台，数值优化与根因修复，独立验收';
 const DEFAULT_BANK_NOTE='每题 1 分：数值题从现行基线到目标连续计分，其中真实负载优化题的目标是测得的物理或信息下限；根因题按考核点完成度计分；正确性门禁不过记 0 分。';
 const defaultCatalog=fetch('bank/catalog.json').then(r=>{if(!r.ok)throw Error('Default catalog unavailable');return r.json();});
@@ -771,9 +771,13 @@ async function indexCatalog(entries,url,bank){
  let current=[],error;
  try{current=(await node('online_cached',{url})).questions||[];}catch(e){error=e.message;}
  const questions=entries.map(d=>{
-  const version=current.find(q=>q.key===d.key),installed=version&&bank.questions.find(q=>q.key===version.installedKey);
+  const baseEntry={key:d.key,title:d.title,revision:d.revision};
+  const cachedVersion=current.find(q=>q.key===d.key);
+  const pinnedVersion=!cachedVersion&&url===DEFAULT_INDEX&&d.installedKey&&d.releaseHash&&d.distributionHash?{questionId:d.key.split('@')[0],releaseHash:d.releaseHash,distributionHash:d.distributionHash,installedKey:d.installedKey}:undefined;
+  const version=cachedVersion||pinnedVersion;
+  const installed=version&&bank.questions.find(q=>q.key===version.installedKey);
   const sourceKeys=bank.questions.filter(q=>q.questionId===(version?.questionId||d.key.split('@')[0])&&(q.key===installed?.key||q.sourceIndexUrl===url)).map(q=>q.sourceKey).filter(Boolean);
-  return {...d,...(version||{}),sourceKeys:[...new Set(sourceKeys)],key:d.key,installedKey:installed?.key,unresolved:!version,cached:!!version};
+  return {...baseEntry,...(version||{}),sourceKeys:[...new Set(sourceKeys)],key:d.key,installedKey:installed?.key,unresolved:!version,cached:!!cachedVersion};
  });
  return {questions,error};
 }
@@ -1051,8 +1055,15 @@ async function action(name,args={},callId,mobilePageId){
    if(!Array.isArray(configurations)||!configurations.length)throw Error('请选择模型和强度');
    const extraDeviceIds=configurations.map(x=>x?.agentDeviceId).filter(validAgentDeviceId);
    const models=await readModels(current.customModels,{allowRemote,extraDeviceIds});
-   const chosen=[...new Map(configurations.map(x=>{const c=verifiedConfiguration(x,models,allowRemote);return [JSON.stringify(c),c];})).values()];
-   const requested=[...new Set(args.questions)];if(requested.length*chosen.length>200)throw Error('单批最多 200 份作答，请分批运行');
+   const verified=configurations.map(x=>verifiedConfiguration(x,models,allowRemote));
+   const unique=configs=>[...new Map(configs.map(cfg=>[configIdentity(cfg),cfg])).values()];
+   const chosen=unique(verified),requested=[...new Set(args.questions)],indexes=args.configurationIndexes;
+   let questionConfigs=requested.map(()=>chosen);
+   if(indexes!==undefined){
+    if(!Array.isArray(indexes)||indexes.length!==requested.length||requested.length!==args.questions.length||indexes.some(list=>!Array.isArray(list)||!list.length||list.some(index=>!Number.isInteger(index)||index<0||index>=verified.length)))throw Error('补测配置无效，请重新选择题目和模型。');
+    questionConfigs=indexes.map(list=>unique(list.map(index=>verified[index])));
+   }
+   if(questionConfigs.reduce((sum,list)=>sum+list.length,0)>200)throw Error('单批最多 200 份作答，请分批运行');
    const concurrency=args.concurrency??null;if(concurrency!==null&&(!Number.isInteger(concurrency)||concurrency<1))throw Error('同时作答数必须为正整数');
    const permissionMode=args.permissionMode??'auto';if(!(await permissionModes()).includes(permissionMode))throw Error('当前 Cindy 不支持所选权限，请更新 Cindy 或改用 Auto');
    const permissionPinned=(await hostCaps()).teamWorkerPermissions===true;
@@ -1061,7 +1072,7 @@ async function action(name,args={},callId,mobilePageId){
    const allowDownload=args.downloadConfirmed!==false;
    const questions=await resolveQuestions(requested,true,expectedIndexId,allowDownload,expectedIndexIds);
    if(launchCancelled)return {id:'preparation',status:'cancelled',phase:'cancelled',total:0,finished:0,items:[],message:'已停止准备。'};
-   const batch={concurrency,permissionMode,...(permissionPinned?{permissionPinned:true}:{}),id:crypto.randomUUID(),mode:'coordinator',status:'running',createdAt:new Date().toISOString(),items:questions.flatMap(question=>chosen.map(config=>({runId:crypto.randomUUID(),question,config,status:'pending',...(permissionPinned?{permissionMode}:{})})))};
+   const batch={concurrency,permissionMode,...(permissionPinned?{permissionPinned:true}:{}),id:crypto.randomUUID(),mode:'coordinator',status:'running',createdAt:new Date().toISOString(),items:questions.flatMap((question,index)=>questionConfigs[index].map(config=>({runId:crypto.randomUUID(),question,config,status:'pending',...(permissionPinned?{permissionMode}:{})})))};
    await updateConfig(c=>({...c,batch}));if(launchCancelled){batch.stopRequestedAt=Date.now();await updateConfig(c=>({...c,batch}));return stopBatch(batch);}progress('题库已就绪，正在创建独立任务…');return await advanceBatch();
   }finally{launching=false;}
  }
@@ -1172,6 +1183,25 @@ async function action(name,args={},callId,mobilePageId){
  if(name==='online_inspect')return inspectQuestions(args,callId);
  if(name==='query')return advanceBatch();
  if(name==='export'){const r=await node('export',args,callId);const rel='exports/'+Date.now()+'-report.html';await checked(cindy.library({op:'write',path:rel,content:r.html}));const saved=await checked(cindy.library({op:'saveAs',path:rel,name:r.name}));return {saved:!saved.cancelled,path:rel};}
+ if(name==='save_share_image'){
+  const b64=typeof args?.pngBase64==='string'?args.pngBase64.trim():'';
+  if(!b64.startsWith('iVBORw0KGgo')||b64.length>16*1024*1024)throw Error('分享图片数据无效或过大，请重新生成后重试。');
+  const rawName=typeof args?.name==='string'?args.name.trim():'';
+  const safeBase=(rawName.replace(/\.png$/i,'').replace(/[^a-zA-Z0-9\u4e00-\u9fff_-]+/g,'-').replace(/^-+|-+$/g,'')||'cindy-eval-standings').slice(0,80);
+  const fileName=safeBase+'.png';
+  const rel='exports/'+Date.now()+'-share.png';
+  await checked(cindy.library({op:'write',path:rel,content:b64,encoding:'base64'}));
+  const saved=await checked(cindy.library({op:'saveAs',path:rel,name:fileName}));
+  return {saved:!saved.cancelled,path:rel,name:fileName};
+ }
+ if(name==='copy_share_image'){
+  const b64=typeof args?.pngBase64==='string'?args.pngBase64.trim():'';
+  if(!b64.startsWith('iVBORw0KGgo')||b64.length>16*1024*1024)throw Error('分享图片数据无效或过大，请重新生成后重试。');
+  const res=await cindy.library({op:'clipboardWrite',content:b64,encoding:'base64'});
+  if(res?.ok)return {copied:true,bytes:res.bytes};
+  const unsupported=res?.errorCode==='UNSUPPORTED'||res?.reason==='IMPLEMENTATION_UNSUPPORTED';
+  return {copied:false,unsupported,message:res?.message||''};
+ }
  if(name==='author'){
   if(authorStarting||authorChecking)throw Error('已有出题任务正在启动，请等待完成。');
   authorStarting=true;
