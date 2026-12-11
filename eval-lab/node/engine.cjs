@@ -39,7 +39,29 @@ const {taskScope}=require('./task-scope.cjs');
 const online=require('./online.cjs').service({base,within,files,runCommand});
 const RUN_PROMPT='独立检查此项目，依据 TASK.md 与产品约定修复可证实的问题，运行验证，在 BUGS_FOUND.md 记录问题、证据与结果并报告。仅使用本工作目录，不修改题面、已有测试或运行环境，不委派。';
 async function preflight(){return require('./python-runtime.cjs').preflight(runCommand);}
-async function prepare(p){await preflight();if(p.question.startsWith('imported:')){const [,bankId,...keys]=p.question.split(':');const b=(p.importedBanks||[]).find(b=>b.id===bankId);if(!b)throw Error('Imported bank unavailable');p={...p,bank:b.path,question:keys.join(':')};}if(p.question.startsWith('online:')){const [,release,...key]=p.question.split(':');if(!/^[a-f0-9]{64}$/.test(release))throw Error('Invalid release');p={...p,bank:await within(await base(p.root),'online/banks/'+release),question:key.join(':')};}if(p.question.startsWith('custom:'))p={...p,bank:path.join(await base(p.root),'custom-bank'),question:p.question.slice(7)};const home=await base(p.root);const {q,dir,spec}=await verifyQuestion(p.bank,p.question);const authorizationScope=await taskScope(path.join(dir,'candidate'),RUN_PROMPT,q.files);require('./question-platform.cjs').checkPlatform(spec.environment);for(const k of ['model','harness','effort','provider'])if(typeof p[k]!=='string'||!p[k].trim())throw Error('Actual '+k+' is required');if(p.agentDeviceId!==undefined&&(typeof p.agentDeviceId!=='string'||!/^[A-Za-z0-9_.:-]{1,128}$/.test(p.agentDeviceId)||p.agentDeviceId==='local'))throw Error('Invalid agent device');if(p.fast!==undefined&&typeof p.fast!=='boolean'&&p.fast!=='ultrafast')throw Error('Invalid fast');if(p.permissionMode!==undefined&&!PERMISSION_MODES.includes(p.permissionMode))throw Error('Invalid permission mode');const runId=p.runId?id(p.runId):crypto.randomUUID(),runDir=await within(home,'runs/'+runId);await fs.mkdir(runDir,{recursive:true});const workspace=p.workspaceRoot?await within(await coordinatorWorkspace({workspace:p.workspaceRoot}),'eval-runs/'+runId):p.workspace?await fs.realpath(p.workspace):path.join(runDir,'workspace');if(p.workspace&&!p.workspaceRoot){if(!path.isAbsolute(p.workspace)||(await fs.lstat(p.workspace)).isSymbolicLink())throw Error('Workspace must be a real absolute directory');}const fastVal=p.fast==='ultrafast'?'ultrafast':p.fast===true;try{const old=await read(path.join(runDir,'run.json'));const oldFast=old.fast==='ultrafast'?'ultrafast':old.fast===true;if(old.bank!==await fs.realpath(p.bank)||old.distributionHash!==sha(JSON.stringify(q.files))||old.question!==p.question||old.model!==p.model||old.provider!==p.provider||old.effort!==p.effort||old.harness!==p.harness||(old.agentDeviceId??null)!==(p.agentDeviceId??null)||oldFast!==fastVal||(old.permissionMode??null)!==(p.permissionMode??null)||old.workspace!==workspace)throw Error('Run identity conflict');return {...old,workspace,prompt:RUN_PROMPT,authorizationScope};}catch(e){if(e.code!=='ENOENT')throw e;}const record={runId,batchId:p.batchId??null,questionId:spec.id,title:spec.title,revision:spec.revision,releaseHash:q.sourceManifestSha256,distributionHash:sha(JSON.stringify(q.files)),bank:await fs.realpath(p.bank),question:p.question,model:p.model,harness:p.harness,effort:p.effort,provider:p.provider,...(p.agentDeviceId?{agentDeviceId:p.agentDeviceId}:{}),...(fastVal?{fast:fastVal}:{}),...(p.permissionMode?{permissionMode:p.permissionMode}:{}),status:'prepared',createdAt:new Date().toISOString(),workspace,executionChannel:p.executionChannel==='Cindy task'?'Cindy task':'Orca Worker',costUSD:null};const r=await require('./prepare-copy.cjs')({runDir,workspace,candidate:path.join(dir,'candidate'),expectedHashes:Object.fromEntries(Object.entries(q.files).filter(([name])=>name.startsWith('candidate/')).map(([name,hash])=>[name.slice(10),hash])),record,read,write,files,within});return {...r,workspace,prompt:RUN_PROMPT,authorizationScope};}
+async function resolveBankQuestion(p){
+ if(typeof p.question!=='string'||!p.question)throw Error('Question is required');
+ if(p.question.startsWith('imported:')){const [,bankId,...keys]=p.question.split(':');const b=(p.importedBanks||[]).find(b=>b.id===bankId);if(!b)throw Error('Imported bank unavailable');return {bank:b.path,question:keys.join(':')};}
+ if(p.question.startsWith('online:')){const [,release,...key]=p.question.split(':');if(!/^[a-f0-9]{64}$/.test(release))throw Error('Invalid release');return {bank:await within(await base(p.root),'online/banks/'+release),question:key.join(':')};}
+ if(p.question.startsWith('custom:'))return {bank:path.join(await base(p.root),'custom-bank'),question:p.question.slice(7)};
+ if(!p.bank)throw Error('Question bank unavailable');
+ return {bank:p.bank,question:p.question};
+}
+async function readBoundedText(file,maxBytes=65536){
+ let st;try{st=await fs.lstat(file);}catch(e){if(e.code==='ENOENT')return null;throw e;}
+ if(st.isSymbolicLink()||!st.isFile())return null;
+ let handle;
+ try{
+  handle=await fs.open(file,'r');
+  const buf=Buffer.alloc(Math.min(st.size,maxBytes+1));
+  const {bytesRead}=await handle.read(buf,0,buf.length,0);
+  const truncated=bytesRead>maxBytes;
+  const text=buf.subarray(0,truncated?maxBytes:bytesRead).toString('utf8');
+  return {text,bytes:st.size,truncated};
+ }finally{if(handle)await handle.close();}
+}
+async function existsDir(dir){try{return (await fs.lstat(dir)).isDirectory();}catch(e){if(e.code==='ENOENT')return false;throw e;}}
+async function prepare(p){await preflight();const resolved=await resolveBankQuestion(p);p={...p,bank:resolved.bank,question:resolved.question};const home=await base(p.root);const {q,dir,spec}=await verifyQuestion(p.bank,p.question);const authorizationScope=await taskScope(path.join(dir,'candidate'),RUN_PROMPT,q.files);require('./question-platform.cjs').checkPlatform(spec.environment);for(const k of ['model','harness','effort','provider'])if(typeof p[k]!=='string'||!p[k].trim())throw Error('Actual '+k+' is required');if(p.agentDeviceId!==undefined&&(typeof p.agentDeviceId!=='string'||!/^[A-Za-z0-9_.:-]{1,128}$/.test(p.agentDeviceId)||p.agentDeviceId==='local'))throw Error('Invalid agent device');if(p.fast!==undefined&&typeof p.fast!=='boolean'&&p.fast!=='ultrafast')throw Error('Invalid fast');if(p.permissionMode!==undefined&&!PERMISSION_MODES.includes(p.permissionMode))throw Error('Invalid permission mode');const runId=p.runId?id(p.runId):crypto.randomUUID(),runDir=await within(home,'runs/'+runId);await fs.mkdir(runDir,{recursive:true});const workspace=p.workspaceRoot?await within(await coordinatorWorkspace({workspace:p.workspaceRoot}),'eval-runs/'+runId):p.workspace?await fs.realpath(p.workspace):path.join(runDir,'workspace');if(p.workspace&&!p.workspaceRoot){if(!path.isAbsolute(p.workspace)||(await fs.lstat(p.workspace)).isSymbolicLink())throw Error('Workspace must be a real absolute directory');}const fastVal=p.fast==='ultrafast'?'ultrafast':p.fast===true;try{const old=await read(path.join(runDir,'run.json'));const oldFast=old.fast==='ultrafast'?'ultrafast':old.fast===true;if(old.bank!==await fs.realpath(p.bank)||old.distributionHash!==sha(JSON.stringify(q.files))||old.question!==p.question||old.model!==p.model||old.provider!==p.provider||old.effort!==p.effort||old.harness!==p.harness||(old.agentDeviceId??null)!==(p.agentDeviceId??null)||oldFast!==fastVal||(old.permissionMode??null)!==(p.permissionMode??null)||old.workspace!==workspace)throw Error('Run identity conflict');return {...old,workspace,prompt:RUN_PROMPT,authorizationScope};}catch(e){if(e.code!=='ENOENT')throw e;}const record={runId,batchId:p.batchId??null,questionId:spec.id,title:spec.title,revision:spec.revision,releaseHash:q.sourceManifestSha256,distributionHash:sha(JSON.stringify(q.files)),bank:await fs.realpath(p.bank),question:p.question,model:p.model,harness:p.harness,effort:p.effort,provider:p.provider,...(p.agentDeviceId?{agentDeviceId:p.agentDeviceId}:{}),...(fastVal?{fast:fastVal}:{}),...(p.permissionMode?{permissionMode:p.permissionMode}:{}),status:'prepared',createdAt:new Date().toISOString(),workspace,executionChannel:p.executionChannel==='Cindy task'?'Cindy task':'Orca Worker',costUSD:null};const r=await require('./prepare-copy.cjs')({runDir,workspace,candidate:path.join(dir,'candidate'),expectedHashes:Object.fromEntries(Object.entries(q.files).filter(([name])=>name.startsWith('candidate/')).map(([name,hash])=>[name.slice(10),hash])),record,read,write,files,within});return {...r,workspace,prompt:RUN_PROMPT,authorizationScope};}
 
 async function loadRun(p){const dir=await within(await base(p.root),'runs/'+id(p.runId));return {dir,r:await read(path.join(dir,'run.json'))};}
 // Keep ungraded terminal failures in the existing run record before freeing a Worker slot.
@@ -121,11 +143,81 @@ async function reconcileResult(p){
  return {...publicResult({...old,...updates}),runId:r.runId};
 }
 async function list(p){const home=await base(p.root);let names;try{names=await fs.readdir(path.join(home,'runs'),{withFileTypes:true});}catch(e){if(e.code==='ENOENT')return [];throw e;}const batches=new Map();try{for(const f of await fs.readdir(path.join(home,'coordination'))){if(!f.endsWith('.json')||f.endsWith('-state.json'))continue;try{const plan=await read(path.join(home,'coordination',f));for(const item of plan.items||[])if(item.runId)batches.set(item.runId,f.slice(0,-5));}catch{}}}catch(e){if(e.code!=='ENOENT')throw e;}const out=[];for(const entry of names){if(!entry.isDirectory()||!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(entry.name))continue;const name=entry.name;const dir=await within(home,'runs/'+id(name));try{let r;try{r=await effectiveResult(dir);}catch(e){if(e.code!=='ENOENT')throw e;r=await read(path.join(dir,'run.json'));}if(!r||Array.isArray(r)||typeof r.runId!=='string'||typeof r.status!=='string')throw SyntaxError('Invalid run record');out.push({...publicResult(r),runId:r.runId,batchId:r.batchId||batches.get(r.runId)||null});}catch(e){if(e.code==='ENOENT')continue;if(!(e instanceof SyntaxError))throw e;out.push({runId:name,recordError:'评测记录损坏，请恢复该记录文件后刷新；原文件保留，未计分。'});}}return out;}
-async function exportReport(p){if(!Array.isArray(p.runIds)||!p.runIds.length)throw Error('Select results');const selected=[];for(const runId of [...new Set(p.runIds)]){const {dir}=await loadRun({...p,runId});try{selected.push(await effectiveResult(dir));}catch(e){if(e.code!=='ENOENT')throw e;selected.push(await read(path.join(dir,'run.json')));}}return {html:p.standings?require('../lib/standings-report.cjs')(selected.map(publicResult),{...p.standings,locale:p.locale}):report(selected,p.locale),name:'evaluation-'+new Date().toISOString().slice(0,10)+'.html'};}
+async function loadSelectedRuns(p){
+ if(Array.isArray(p.runIds)&&p.runIds.length){
+  const selected=[];
+  for(const runId of [...new Set(p.runIds)]){const {dir}=await loadRun({...p,runId});try{selected.push(await effectiveResult(dir));}catch(e){if(e.code!=='ENOENT')throw e;selected.push(await read(path.join(dir,'run.json')));}}
+  return selected;
+ }
+ if(p.standings){
+  const all=await list(p);
+  return p.batchId?all.filter(r=>r.batchId===p.batchId):all;
+ }
+ throw Error('Select results');
+}
+async function exportReport(p){
+ const selected=await loadSelectedRuns(p);
+ if(p.format==='poster_svg'){
+  if(!p.standings)throw Error('Standings options are required for poster_svg export');
+  return require('../lib/standings-summary.cjs').exportPosterSvg(selected,{...p.standings,locale:p.locale,theme:p.theme,collapseEfforts:p.collapseEfforts,maxRows:p.maxRows});
+ }
+ return {format:'html',html:p.standings?require('../lib/standings-report.cjs')(selected.map(publicResult),{...p.standings,locale:p.locale}):report(selected,p.locale),name:'evaluation-'+new Date().toISOString().slice(0,10)+'.html'};
+}
+async function standings(p){
+ const rows=await list(p);
+ return require('../lib/standings-summary.cjs').summarizeStandings(rows,p.questions||[],p);
+}
+async function missingCoverage(p){
+ const rows=await list(p);
+ return require('../lib/standings-summary.cjs').computeMissingCoverage(rows,p.questions||[],p.configurations||[],p.permissionMode);
+}
 async function draft(p){
  const home=await base(p.root);id(p.id);id(p.revision);
  const dir=await within(home,'drafts/'+p.id+'/'+p.revision);await fs.mkdir(dir,{recursive:true});
  const source=await within(dir,'sources.private.json');
+ if(typeof p.forkFromQuestion==='string'&&p.forkFromQuestion.trim()){
+  let published=[];try{published=(await customBankInfo(home))?.manifest.questions||[];}catch(e){if(e.code!=='ENOENT'&&!corruptBank(e))throw e;}
+  if(published.some(q=>q.key===p.id+'@'+p.revision))throw Error('Frozen version already exists; choose a new revision');
+  const resolved=await resolveBankQuestion({...p,question:p.forkFromQuestion.trim()});
+  const {dir:srcDir,spec:srcSpec}=await verifyQuestion(resolved.bank,resolved.question);
+  const changeNote=typeof p.changeNote==='string'&&p.changeNote.trim()?p.changeNote.trim().slice(0,2000):undefined;
+  const forkRecords=[{sessionId:'fork:'+p.forkFromQuestion.trim(),text:'Forked from existing question '+p.forkFromQuestion.trim()+' ('+srcSpec.title+')'+(changeNote?'\nOptimization goal: '+changeNote:'')}];
+  try{await write(source,forkRecords);}catch(e){
+   if(e.code!=='EEXIST')throw e;
+   const old=await read(source);
+   if(JSON.stringify(old)!==JSON.stringify(forkRecords))throw Error('Draft source conflict; existing records preserved');
+  }
+  const copiedEntries=[],initializedFromCandidate=[];
+  for(const sub of ['candidate','author']){
+   const destSub=await within(dir,sub);
+   if(!(await existsDir(destSub))){await fs.cp(await within(srcDir,sub),destSub,{recursive:true,errorOnExist:true,force:false});copiedEntries.push(sub);}
+  }
+  const refDest=await within(dir,'reference');
+  if(!(await existsDir(refDest))){
+   if(await existsDir(path.join(srcDir,'reference'))){await fs.cp(await within(srcDir,'reference'),refDest,{recursive:true,errorOnExist:true,force:false});copiedEntries.push('reference');}
+   else{await fs.cp(await within(srcDir,'candidate'),refDest,{recursive:true,errorOnExist:true,force:false});initializedFromCandidate.push('reference');}
+  }
+  const incDest=await within(dir,'controls/incomplete');
+  if(!(await existsDir(incDest))){
+   await fs.mkdir(path.dirname(incDest),{recursive:true});
+   if(await existsDir(path.join(srcDir,'controls/incomplete'))){await fs.cp(await within(srcDir,'controls/incomplete'),incDest,{recursive:true,errorOnExist:true,force:false});copiedEntries.push('controls/incomplete');}
+   else{await fs.cp(await within(srcDir,'candidate'),incDest,{recursive:true,errorOnExist:true,force:false});initializedFromCandidate.push('controls/incomplete');}
+  }
+  const nextSpec={...srcSpec,id:p.id,revision:p.revision,...(changeNote?{changeNote}:{})};
+  validateSpec(nextSpec);
+  const specPath=await within(dir,'question.json');
+  try{await write(specPath,nextSpec);}catch(e){if(e.code!=='EEXIST')throw e;}
+  const basePrompt=await fs.readFile(path.join(__dirname,'../manual/workflows/author-prompt.md'),'utf8');
+  const forkNote='\n\n---\n\n## Fork Optimization Context\n- Forked from: `'+p.forkFromQuestion.trim()+'`\n- Target identity: `'+p.id+'@'+p.revision+'`\n'+(changeNote?'- Goal: '+changeNote+'\n':'')+(initializedFromCandidate.length?'- Note: Source runtime distribution did not include '+initializedFromCandidate.join(', ')+', so those directories were scaffolded from `candidate/`. Update them before running `calibrate_question`.\n':'');
+  const task=basePrompt+forkNote,promptPath=await within(dir,'AUTHOR_TASK.md');
+  try{await fs.writeFile(promptPath,task,{flag:'wx'});}catch(e){
+   if(e.code!=='EEXIST')throw e;
+   if(await fs.readFile(promptPath,'utf8')!==task)throw Error('Draft prompt conflict; existing files preserved');
+  }
+  let editablePaths=null;
+  try{const ed=await readBoundedText(await within(dir,'author/editable.json'),16384);if(ed)editablePaths=JSON.parse(ed.text);}catch{}
+  return {directory:dir,prompt:task,status:'draft',forkedFrom:p.forkFromQuestion.trim(),spec:nextSpec,copiedEntries,initializedFromCandidate,editablePaths};
+ }
  let records;
  try{records=p.records===undefined&&p.resume?await read(source):p.records;}catch(e){if(e.code==='ENOENT'||e instanceof SyntaxError)return {status:'input_required'};throw e;}
  if(!Array.isArray(records)||!records.length||records.some(r=>!r||typeof r.text!=='string'||!r.text.trim()||!r.sessionId||r.text.length>60000))return {status:'input_required'};
@@ -141,6 +233,49 @@ async function draft(p){
   if(await fs.readFile(prompt,'utf8')!==task)throw Error('Draft prompt conflict; existing files preserved');
  }
  return {directory:dir,prompt:task,status:'draft'};
+}
+async function inspectQuestion(p){
+ const home=await base(p.root),includeAuthor=p.includeAuthor===true;
+ if(p.draftId||p.revision){
+  id(p.draftId);id(p.revision);
+  const dir=await authorHandoff.directory({root:p.root,id:p.draftId,revision:p.revision});
+  if(!(await existsDir(dir)))throw Error('Draft not found');
+  const fileMap=await files(dir),allFiles=Object.keys(fileMap);
+  let spec=null;try{spec=await read(path.join(dir,'question.json'),fileMap['question.json']||'');}catch(e){if(e.code!=='ENOENT')throw e;}
+  const taskMd=await readBoundedText(path.join(dir,'candidate/TASK.md'),65536);
+  let editablePaths=null;try{const ed=await readBoundedText(path.join(dir,'author/editable.json'),16384);if(ed)editablePaths=JSON.parse(ed.text);}catch{}
+  const authorGradePy=includeAuthor?await readBoundedText(path.join(dir,'author/grade.py'),65536):null;
+  const calibrations=[];
+  try{
+   for(const entry of await fs.readdir(path.join(home,'calibrations'),{withFileTypes:true})){
+    if(!entry.isDirectory()||!/^(snapshot|retry)-[a-f0-9]{64}$/.test(entry.name))continue;
+    try{
+     const cal=await read(await within(home,'calibrations/'+id(entry.name)+'/calibration.json'));
+     if(cal.id!==p.draftId||cal.revision!==p.revision)continue;
+     calibrations.push({checkId:cal.checkId,ok:cal.ok,retryFrom:cal.retryFrom||null,results:(cal.results||[]).map(r=>({name:r.name,status:r.status,score:r.score??null,scoreExact:r.scoreExact??null,...(r.metrics?{metrics:r.metrics}:{})}))});
+    }catch(e){if(e.code!=='ENOENT')throw e;}
+   }
+  }catch(e){if(e.code!=='ENOENT')throw e;}
+  let frozen=false;try{frozen=((await customBankInfo(home))?.manifest.questions||[]).some(q=>q.key===p.draftId+'@'+p.revision);}catch{}
+  return {kind:'draft',id:p.draftId,revision:p.revision,directory:dir,frozen,spec,taskMd,editablePaths,files:allFiles,hasReference:await existsDir(path.join(dir,'reference')),hasIncompleteControl:await existsDir(path.join(dir,'controls/incomplete')),...(includeAuthor?{authorGradePy}:{}),calibrations};
+ }
+ const resolved=await resolveBankQuestion(p);
+ const {q,dir,spec}=await verifyQuestion(resolved.bank,resolved.question);
+ const allFiles=Object.keys(q.files).sort();
+ const candidateFiles=allFiles.filter(f=>f==='question.json'||f.startsWith('candidate/'));
+ const taskMd=await readBoundedText(path.join(dir,'candidate/TASK.md'),65536);
+ const result={kind:'question',key:p.question,questionId:spec.id,revision:spec.revision,title:spec.title,scoringVersion:spec.scoringVersion,environment:spec.environment||null,changeNote:spec.changeNote||null,releaseHash:q.sourceManifestSha256,distributionHash:sha(JSON.stringify(q.files)),spec,taskMd,candidateFiles};
+ if(includeAuthor){
+  result.authorFiles=allFiles.filter(f=>f.startsWith('author/'));
+  result.referenceFiles=allFiles.filter(f=>f.startsWith('reference/'));
+  result.controlFiles=allFiles.filter(f=>f.startsWith('controls/'));
+  result.hasReference=result.referenceFiles.length>0;
+  result.hasIncompleteControl=result.controlFiles.some(f=>f.startsWith('controls/incomplete/'));
+  let editablePaths=null;try{const ed=await readBoundedText(path.join(dir,'author/editable.json'),16384);if(ed)editablePaths=JSON.parse(ed.text);}catch{}
+  result.editablePaths=editablePaths;
+  result.authorGradePy=await readBoundedText(path.join(dir,'author/grade.py'),65536);
+ }
+ return result;
 }
 const authorHandoff=require('./author-handoff.cjs')({base,within,files,read,write,id,validateSpec});
 const calibration=require('./calibration.cjs')({base,within,files,read,write,id,validateSpec,score,runCommand,draftDirectory:authorHandoff.directory});
@@ -189,7 +324,7 @@ async function catalog(p){
  return {errors,questions:questions.map(({key,title,revision,environment,sourceManifestSha256,files,sourceKey,sourceIndexUrl})=>({key,title,revision,environment,sourceKey,...(sourceIndexUrl?{sourceIndexUrl}:{}),questionId:key.split(':').pop().split('@')[0],releaseHash:sourceManifestSha256,distributionHash:files?sha(JSON.stringify(files)):undefined}))};
 }
 
-async function drafts(p){const home=await base(p.root);let dirs;try{dirs=await fs.readdir(path.join(home,'calibrations'),{withFileTypes:true});}catch(e){if(e.code==='ENOENT')return [];throw e;}let published=[];try{published=(await customBankInfo(home))?.manifest.questions||[];}catch(e){if(corruptBank(e))return [];if(e.code!=='ENOENT')throw e;}const out=[];for(const entry of dirs){if(!entry.isDirectory()||!/^(snapshot|retry)-[a-f0-9]{64}$/.test(entry.name))continue;const x=entry.name;try{const c=await read(await within(home,'calibrations/'+id(x)+'/calibration.json'));if(published.some(q=>q.key===c.id+'@'+c.revision))continue;out.push({checkId:c.checkId,id:c.id,revision:c.revision,passed:c.ok});}catch(e){if(e.code!=='ENOENT')throw e;}}return out;}
+async function drafts(p){const home=await base(p.root);let dirs;try{dirs=await fs.readdir(path.join(home,'calibrations'),{withFileTypes:true});}catch(e){if(e.code==='ENOENT')return [];throw e;}let published=[];try{published=(await customBankInfo(home))?.manifest.questions||[];}catch(e){if(corruptBank(e))return [];if(e.code!=='ENOENT')throw e;}const out=[];for(const entry of dirs){if(!entry.isDirectory()||!/^(snapshot|retry)-[a-f0-9]{64}$/.test(entry.name))continue;const x=entry.name;try{const c=await read(await within(home,'calibrations/'+id(x)+'/calibration.json'));if(published.some(q=>q.key===c.id+'@'+c.revision))continue;out.push({checkId:c.checkId,id:c.id,revision:c.revision,passed:c.ok,...(Array.isArray(c.results)?{results:c.results.map(r=>({name:r.name,status:r.status,score:r.score??null,scoreExact:r.scoreExact??null,...(r.metrics?{metrics:r.metrics}:{})}))}:{})});}catch(e){if(e.code!=='ENOENT')throw e;}}return out;}
 
 async function coordinatorWorkspace(p){
  if(typeof p.workspace!=='string'||!path.isAbsolute(p.workspace)||(await fs.lstat(p.workspace)).isSymbolicLink())throw Error('评测主任务目录不可用，请检查任务目录后重试；已有作答保留。');
@@ -203,5 +338,5 @@ async function coordinatorPlan(p){
  try{await write(dest,data);}catch(e){if(e.code!=='EEXIST')throw e;if(JSON.stringify(await read(dest))!==JSON.stringify(data))throw Error('Coordinator plan changed');}
  return {workspace,path:dest,prompt:'你是此批评测的主任务。读取 '+JSON.stringify(dest)+'，通过 Orca 协同完成计划。每次派发前读取同目录 '+id(p.id)+'-state.json，只创建 assignments 中的 Worker；active 和 settled 不得再派发。插件更新此清单并负责评分后释放槽位。按宿主登记的计划为每份作答创建独立 Worker。每份使用计划指定的模型（model）、引擎（agent 取 config.harness）、来源（provider_id 取 config.provider）、模型位置（agent_device_id 取 config.agentDeviceId，未写时显式传 "local"；不传 execution_device_id，始终在本地 workingDir 运行）、强度（effort，acp 引擎若为 "default" 则省略或传 ""）、workingDir 和唯一 label；fast 取该项 config.fast（true 或 "ultrafast"），未写时为 false（acp 引擎不传或传 false）；不传 model_group；Worker 权限由宿主按团队设置决定，不要另行指定；initial_task 只包含该项 prompt，不泄漏其他作答或评分材料。并行执行：'+(concurrency===null?'默认填满宿主实际可用 Worker 槽位':('同时最多 '+concurrency+' 份作答，并受宿主实际槽位上限约束'))+'。用 create_workers 批量派发可容纳的作答，依据返回的实际派发结果与 remainingSlots/hard_limit 安排剩余作答，不把 ui_capacity 当作并发上限。容量不足时等待已有 Worker 回报，不忙重试、不提高宿主限制。每完成一份即补充空闲名额；已完成且插件已记录终态的闲置 Worker 可按宿主规则释放槽位，不删除作答文件或成绩。创建前核对现有 label 和队列，恢复时不得重复派发；配置不可用不得替换模型。你只协调，不修改候选答案、不自行评分；插件按宿主 Worker 终态独立评分。单题失败保留证据后继续其他题。报告每份 label、Worker 身份、实际配置、完成或受阻原因。派发后结束当前轮次，等待 Worker 回报，不轮询空等。'};
 }
-async function dispatch(method,p){if(method==='validate_storage')return validateStorage(await base(p.root));switch(method){case 'preflight':return preflight();case 'author_stage':return authorHandoff.stage(p);case 'author_collect':return authorHandoff.collect(p);case 'record_failure':return recordFailure(p);case 'coordinator_state':return coordinatorState(p);case 'coordinator_plan':return coordinatorPlan(p);case 'defaults':{const result=await require('./defaults.cjs').defaultRoot(p.profile);await validateStorage(await base(result.root));return result;}case 'online_inspect':return online.inspect(p);case 'online_cached':return online.cached(p);case 'online_plan':return online.plan(p);case 'online_begin':return online.begin(p);case 'online_cancel':return online.cancel(p);case 'online_step':return online.step(p);case 'bank':return catalog(p);case 'drafts':return drafts(p);case 'calibrate_idle':return calibration.idle(p);case 'calibrate':return calibration.all(p);case 'calibrate_begin':return calibration.begin(p);case 'calibrate_step':return calibration.step(p);case 'calibrate_finish':return calibration.finish(p);case 'freeze':return freeze(p);case 'prepare':return prepare(p);case 'grade':return grade(p);case 'reconcile_result':return reconcileResult(p);case 'runs':return list(p);case 'export':return exportReport(p);case 'draft':return draft(p);default:throw Error('Unknown operation');}}
+async function dispatch(method,p){if(method==='validate_storage')return validateStorage(await base(p.root));switch(method){case 'preflight':return preflight();case 'author_stage':return authorHandoff.stage(p);case 'author_collect':return authorHandoff.collect(p);case 'record_failure':return recordFailure(p);case 'coordinator_state':return coordinatorState(p);case 'coordinator_plan':return coordinatorPlan(p);case 'defaults':{const result=await require('./defaults.cjs').defaultRoot(p.profile);await validateStorage(await base(result.root));return result;}case 'online_inspect':return online.inspect(p);case 'online_cached':return online.cached(p);case 'online_plan':return online.plan(p);case 'online_begin':return online.begin(p);case 'online_cancel':return online.cancel(p);case 'online_step':return online.step(p);case 'bank':return catalog(p);case 'drafts':return drafts(p);case 'inspect_question':return inspectQuestion(p);case 'standings':return standings(p);case 'missing_coverage':return missingCoverage(p);case 'calibrate_idle':return calibration.idle(p);case 'calibrate':return calibration.all(p);case 'calibrate_begin':return calibration.begin(p);case 'calibrate_step':return calibration.step(p);case 'calibrate_finish':return calibration.finish(p);case 'freeze':return freeze(p);case 'prepare':return prepare(p);case 'grade':return grade(p);case 'reconcile_result':return reconcileResult(p);case 'runs':return list(p);case 'export':return exportReport(p);case 'draft':return draft(p);default:throw Error('Unknown operation');}}
 module.exports={dispatch,within,files,runCommand};

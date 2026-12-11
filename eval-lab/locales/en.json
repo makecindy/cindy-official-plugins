@@ -1,34 +1,58 @@
 {
   "name": "Evaluation Lab",
-  "description": "Evaluate real projects, author questions from selected task records, and export shareable results.",
-  "whenToUse": "Run model benchmarks, create personal evaluation questions from selected task records, or share evaluation results.",
+  "description": "Run real-project model evaluations, inspect leaderboards and Pareto frontiers, generate share posters, and create or optimize personal benchmark questions.",
+  "whenToUse": "Run coding benchmarks across models, inspect standings and cost/speed Pareto frontiers, generate shareable posters or HTML reports, author new benchmark questions from task records, or optimize existing questions as a new revision.",
   "mainView": {
     "title": "Evaluation Lab"
   },
   "tools": {
+    "list_models": {
+      "description": "Read the live Cindy model catalog (local, shared providers, same-account remote computers, and ACP plugin engines) returning model, harness, provider, efforts, fast/ultrafast, agentDeviceId and permissionModes without creating tasks, incurring charges or exposing secrets."
+    },
     "list_questions": {
-      "description": "List default questions, imported banks and frozen personal questions without starting a model."
+      "description": "List default, additional official, imported and frozen personal question banks, active authoring state and pending calibrated drafts without starting a model. Pass configurations to also compute exact missing-question coverage for supplement runs."
+    },
+    "inspect_question": {
+      "description": "Read-only inspection of any question's public TASK.md, question.json scoring spec (checkpoints, metric baseline/target/gates) and file list, or a draft's calibration history. Refuses includeAuthor: true while that question is actively being evaluated. Returns a download preview first if an official question is not yet downloaded."
+    },
+    "get_standings": {
+      "description": "Aggregate structured standings for a bank, question or batch, returning ranked totals, KPIs, per-question USD cost and duration, cost/speed Pareto frontier picks (lowest cost, balanced value, top score) and per-question metrics."
+    },
+    "get_evaluation_status": {
+      "description": "Advance and inspect the active or latest evaluation batch, returning phase, completion counts, live per-configuration scoreboard, item states, coordinator and Worker status, and nextActionHint."
+    },
+    "start_evaluation": {
+      "description": "Launch a trusted evaluation batch using a background coordinator and isolated Orca Workers with automatic independent Python grading. Supports whole banks, subsets and missingOnly supplements. When official downloads are needed and downloadConfirmed is not true, returns a size and SHA-256 preview without starting."
+    },
+    "update_evaluation_models": {
+      "description": "Dynamically add or remove model configurations while an evaluation batch is running without interrupting other models or graded scores. Added models run in a new wave sharing the concurrency cap; removed models cancel pending items and stop active Workers."
+    },
+    "control_evaluation": {
+      "description": "Control the active evaluation batch: stop (cancel), resume blocked coordination, request/grant write access (allow_write), show or hide the coordinator in the sidebar (reveal_coordinator / hide_coordinator), or open it (open_coordinator)."
     },
     "prepare_run": {
-      "description": "Prepare an isolated answer workspace for a verified model configuration without starting a model. Default questions are downloaded and verified when needed; installed version-qualified keys can be prepared offline. Returns runId, workspace, the answering prompt, authorizationScope and question-version metadata; pass the returned directory and instructions to the executor to continue answering. Preparation itself does not run a model."
+      "description": "Low-level single-question workspace preparation without starting a model. Prefer start_evaluation for routine evaluations. Downloads and verifies default questions on demand; version-qualified installed keys work offline. Returns runId, workspace, answering prompt, authorizationScope and version metadata."
     },
     "list_runs": {
-      "description": "Read local execution states and independently graded results."
+      "description": "Read local run records and independently graded results with optional bankId, questionKey, batchId, status, model and limit filters. Prefer get_standings for ranked leaderboard analysis."
     },
     "export_report": {
-      "description": "Export selected results as standalone HTML without raw chats, source files or local paths."
+      "description": "Export sanitized results without raw chats, source code, local paths or raw account IDs. Supports standalone interactive HTML (format: html) or Cindy-branded vector social share posters (format: poster_svg) by bankId/questionKey or explicit runIds, with optional Cindy Library save."
     },
     "create_question_draft": {
-      "description": "Create a private draft from task excerpts explicitly selected by the user and return its authoring directory, rules and status; do not scan other history or start a model."
+      "description": "Create a private question draft from either (1) task excerpts explicitly selected by the user (records), or (2) an existing question (forkFromQuestion) to iterate graders, tighten targets or fix ambiguities in a brand-new revision without mutating frozen versions. Returns writable directory and rules without starting a model."
     },
     "calibrate_question": {
-      "description": "Execute local grader code from the trusted draft against original, reference and incomplete controls. For page-authored drafts, first confirm task completion and import verified materials, retrying an unfinished handoff if needed. Return a check ID for user freezing in the main page."
+      "description": "Run local grader code from the trusted draft against original candidate, reference and incomplete controls. For page-authored drafts, verifies completion and imports materials first. Returns checkId, pass status, control scores/metrics and failed checkpoint details; report results to the user before calling freeze_question."
     },
     "retry_calibration": {
       "description": "Execute local grading code from the trusted question package as the current OS user against original, reference and incomplete controls. Explicitly retry the latest completed failed calibration while preserving its report. Repeating the same request recovers the same retry; unknown executions are never replayed."
     },
     "end_author": {
       "description": "Explicitly end current authoring while preserving its tasks, materials and reports. A new question is allowed only after execution and calibration finish with no unknown dispatch."
+    },
+    "freeze_question": {
+      "description": "Freeze a calibrated draft (passing checkId) into the user's private local bank (custom:<id>@<revision>), locking file hashes without overwriting prior revisions. Report calibration scores and confirm with the user first unless freezing was already requested."
     }
   }
 }

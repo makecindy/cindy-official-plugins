@@ -1,34 +1,58 @@
 {
   "name": "評価ラボ",
-  "description": "実プロジェクトでモデルを評価し、選択したタスク記録から問題を作成し、共有可能な成績ページを書き出します。",
-  "whenToUse": "モデルのベンチマーク実行、選択したタスク記録からの個人用問題作成、または評価結果の共有を行うときに使用します。",
+  "description": "実プロジェクトでモデルを評価し、ランキングやパレート最適フロンティアを分析、共有ポスターを生成し、個人用問題の作成や最適化を行います。",
+  "whenToUse": "モデルのベンチマーク実行、ランキングや費用対効果の分析、共有ポスター・レポート生成、タスク記録からの問題作成、または既存問題の新バージョン最適化を行うときに使用します。",
   "mainView": {
     "title": "評価ラボ"
   },
   "tools": {
+    "list_models": {
+      "description": "Cindy のリアルタイム利用可能モデル一覧（ローカル、共有プロバイダ、リモート端末、ACP プラグインエンジン）を取得します。タスク作成・課金・認証情報露出は行いません。"
+    },
     "list_questions": {
-      "description": "モデルを起動せずに、既定の問題、インポート済み問題集、凍結済みの個人問題を一覧表示します。"
+      "description": "既定・追加公式・インポート済み・凍結済み個人問題集、現在の問題作成状態、凍結待ち校正ドラフトをモデル起動なしで一覧表示します。configurations を渡すと未計測カバー率と missingQuestions も計算します。"
+    },
+    "inspect_question": {
+      "description": "任意の問題の公開 TASK.md、question.json 採点仕様、ファイル一覧、またはドラフトの校正履歴を読み取り専用で確認します。評価実行中の問題には includeAuthor: true を拒否します。未取得の公式問題は先にダウンロード見積もりを返します。"
+    },
+    "get_standings": {
+      "description": "問題集・単一問題・バッチ単位で構造化ランキングを集計し、総合成績、KPI、1 問あたり USD 費用・所要時間、コスト/速度のパレート最適推薦、問題別メトリクスを返します。"
+    },
+    "get_evaluation_status": {
+      "description": "実行中または最新の評価バッチを同期・確認し、フェーズ、完了数、設定別ライブスコアボード、各問題の進捗、メインタスクと Worker の状態および次の推奨手順を返します。"
+    },
+    "start_evaluation": {
+      "description": "信頼済みバックグラウンドメインタスクと隔離 Orca Worker による正式一括評価を開始します（独立 Python 採点）。問題集全体・部分選択・missingOnly 補完に対応。公式問題のダウンロードが必要な場合、downloadConfirmed: true 未指定時はサイズと SHA-256 プレビューのみ返します。"
+    },
+    "update_evaluation_models": {
+      "description": "評価実行中にモデル設定を動的に追加（add）または削除（remove）します。完了済み成績や他モデルを中断せず、追加分は新ウェーブで同時実行上限を共有、削除分は未開始を取消し稼働中 Worker を停止します。"
+    },
+    "control_evaluation": {
+      "description": "現在の評価バッチを制御します：停止（stop）、中断した調整の再開（resume）、書き込み許可の要求（allow_write）、メインタスクのサイドバー表示/非表示（reveal_coordinator / hide_coordinator）、開く（open_coordinator）。"
     },
     "prepare_run": {
-      "description": "モデルを起動せずに、検証済みモデル構成の独立した解答ワークスペースを準備します。既定の問題は必要に応じてダウンロード・検証され、バージョン付きキーはオフラインで準備できます。runId、workspace、解答プロンプト、authorizationScope、バージョン情報を返します。"
+      "description": "単一問題用の低レベル準備ツール。モデルを起動せず独立解答ディレクトリを作成します。通常の評価は start_evaluation を優先してください。runId、workspace、解答プロンプト、authorizationScope、バージョン情報を返します。"
     },
     "list_runs": {
-      "description": "ローカルの実行状態と独立採点の結果を読み取ります。"
+      "description": "ローカル実行記録と独立採点結果を読み取ります。bankId・questionKey・batchId・status・model・limit による絞り込みに対応。ランキング分析には get_standings を推奨します。"
     },
     "export_report": {
-      "description": "チャット原文・ソースコード・ローカルパスを含まない単一 HTML として選択結果を書き出します。"
+      "description": "チャット原文・ソース・パス・実アカウント ID を除外した成績を書き出します。bankId/questionKey または runIds から単一 HTML（format: html）または Cindy ブランドのベクター共有ポスター（format: poster_svg）を生成でき、Library 保存にも対応します。"
     },
     "create_question_draft": {
-      "description": "ユーザーが明示的に選択したタスク抜粋のみから個人用ドラフトを作成し、作成ディレクトリ・ルール・状態を返します。他の履歴のスキャンやモデル起動は行いません。"
+      "description": "個人用問題ドラフトを作成します。(1) ユーザーが明示選択したタスク抜粋（records）からの新規作成、または (2) 既存問題（forkFromQuestion）から新 revision を派生して採点器や目標を最適化（旧凍結版は不変）。モデル自動起動は行いません。"
     },
     "calibrate_question": {
-      "description": "信頼済みドラフトのローカル採点コードを原文・参考解・不完全対照に対して実行します。ページ作成ドラフトはタスク完了と検証済み素材の取り込みを確認し、主画面で凍結するための checkId を返します。"
+      "description": "信頼済みドラフトのローカル採点コードを原文・参考解・不完全対照に対して実行します。checkId、合否、3 群スコア・メトリクスと失敗項目を返します。合格後はユーザー確認のうえ freeze_question で凍結できます。"
     },
     "retry_calibration": {
       "description": "信頼済み問題パッケージのローカル採点コードを現在の OS ユーザー権限で再実行します。直近の失敗済み校正を明示的に再試行しつつ旧レポートを保持し、未知の実行は再実行しません。"
     },
     "end_author": {
       "description": "タスク・素材・レポートを保持したまま現在の問題作成を明示的に終了します。すべての実行と校正が完了し未知の配布がない場合のみ新規作成を許可します。"
+    },
+    "freeze_question": {
+      "description": "3 群校正に合格したドラフト（checkId）を個人のローカル問題集（custom:<id>@<revision>）へ凍結公開します。ファイルハッシュを固定し旧版は上書きしません。事前指示がない限り、実行前にユーザーへ校正結果を報告して確認してください。"
     }
   }
 }

@@ -3,25 +3,284 @@
   "minCindyVersion": "0.1.110",
   "id": "eval-lab",
   "name": "评测工坊",
-  "description": "运行真实项目评测，从自己的任务记录创建题目，导出可分享成绩。",
-  "whenToUse": "运行真实项目评测，从自己的任务记录创建题目，导出可分享成绩。",
+  "description": "运行真实项目评测，查看多模型排行榜与性价比前沿，生成成绩分享海报，从选定任务记录创建或优化私人题目。",
+  "whenToUse": "对模型跑实战代码评测、查看多模型排行榜与性价比分析、生成成绩分享海报或报告、基于任务记录创建新评测题，或优化已有评测题的新版本时找我。",
   "version": "1.0.0",
   "kind": "chip",
   "entry": "main.js",
   "tools": [
     {
-      "name": "list_questions",
-      "description": "列出默认题目、已导入题库及个人冻结题目，不启动模型。",
+      "name": "list_models",
+      "description": "读取 Cindy 实时可用模型目录（含本机、共享来源、同账号远程电脑及 ACP 插件引擎），返回 model、harness、provider、efforts、fast/ultrafast、agentDeviceId、permissionModes，不创建任务、不收费、不含凭证。发起评测或补测前先调用此工具获取真实配置。",
       "parameters": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "可选，按模型名、来源名、引擎或位置名模糊筛选（大小写不敏感）"
+          },
+          "harness": {
+            "type": "string",
+            "description": "可选，按执行框架筛选（如 codex、claude-code、acp）"
+          },
+          "includeHidden": {
+            "type": "boolean",
+            "description": "可选，是否包含已隐藏模型，默认 false"
+          }
+        },
         "required": [],
         "additionalProperties": false
       }
     },
     {
+      "name": "list_questions",
+      "description": "列出默认实战题库、附加官方题库、已导入题库、个人冻结题目、当前出题状态及待冻结校准草稿，不启动模型。传入 configurations 时额外计算精确缺测覆盖率与 missingQuestions，便于规划补测。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "bankId": {
+            "type": "string",
+            "description": "可选，只返回指定题库（如 default、official:*、imported:*、custom:*）"
+          },
+          "configurations": {
+            "type": "array",
+            "description": "可选，传入来自 list_models 的模型配置列表，返回每个题目的缺测矩阵与 missingQuestions",
+            "items": {
+              "type": "object",
+              "properties": {
+                "model": { "type": "string", "description": "模型 ID" },
+                "harness": { "type": "string", "description": "执行框架" },
+                "effort": { "type": "string", "description": "思考强度；无可选强度时传 default" },
+                "provider": { "type": "string", "description": "账号来源 ID" },
+                "agentDeviceId": { "type": "string", "description": "可选，共享来源或远程设备 ID" },
+                "fast": { "type": ["boolean", "string"], "description": "可选，true 或 ultrafast" }
+              },
+              "required": ["model", "harness", "effort", "provider"],
+              "additionalProperties": false
+            }
+          },
+          "permissionMode": {
+            "type": "string",
+            "enum": ["auto", "bypassPermissions"],
+            "description": "可选，计算缺测覆盖率时匹配的批次执行权限，默认 auto"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "inspect_question",
+      "description": "只读查看任意题目的公开题面（TASK.md）、question.json 评分规则（考核点、数值指标基线/目标/门禁）、文件列表，或查看草稿的校准历史。正在评测该题时禁止 includeAuthor: true。官方题未下载时先返回下载预览，用户确认后传 downloadConfirmed: true 再下载。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "来自 list_questions 的题目 key（查看已冻结或官方题目时使用）"
+          },
+          "draftId": {
+            "type": "string",
+            "description": "草稿题目 id（查看草稿时与 revision 同时提供）"
+          },
+          "revision": {
+            "type": "string",
+            "description": "草稿版本（与 draftId 同时提供）"
+          },
+          "includeAuthor": {
+            "type": "boolean",
+            "description": "可选，默认 false；设为 true 时附带 author/grade.py、author/editable.json 及参考/对照组清单（审题或优化题目时使用；该题正在评测时会被拒绝）"
+          },
+          "downloadConfirmed": {
+            "type": "boolean",
+            "description": "可选，默认 false；官方题尚未下载时，经用户确认下载体积与哈希后传 true"
+          },
+          "expectedIndexId": {
+            "type": "string",
+            "description": "可选，下载预览返回的 64 位索引 SHA-256"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_standings",
+      "description": "按题库、单题或批次汇总结构化排行榜，返回总分排名、KPI、单题 USD 费用与耗时、帕累托最优前沿推荐（最低价/均衡性价比/最高分）以及逐题得分与实测指标明细。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "bankId": {
+            "type": "string",
+            "description": "可选，题库 ID（如 default、imported:*、custom:*），默认 default"
+          },
+          "questionKey": {
+            "type": "string",
+            "description": "可选，按单个题目 key 查看该题的模型排行"
+          },
+          "batchId": {
+            "type": "string",
+            "description": "可选，仅汇总指定评测批次的成绩"
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["latest", "average"],
+            "description": "可选，汇总模式：latest（每题取最新有效成绩，默认）或 average（每题先平均再合计）"
+          },
+          "collapseEfforts": {
+            "type": "boolean",
+            "description": "可选，是否将同模型多强度折叠为最高分强度参与帕累托前沿"
+          },
+          "includeQuestionMatrix": {
+            "type": "boolean",
+            "description": "可选，是否包含每个配置的逐题得分与指标明细，默认 true"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_evaluation_status",
+      "description": "推进并查询当前或最近一次评测批次的实时状态，返回阶段、完成度、各配置实时得分看板、单题进度、主控任务及 Worker 状态与下一步建议（nextActionHint）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "advance": {
+            "type": "boolean",
+            "description": "可选，是否同步推进协调与独立评分，默认 true"
+          },
+          "includeCoordinator": {
+            "type": "boolean",
+            "description": "可选，是否附带主控任务及实时 Worker 摘要，默认 true"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "start_evaluation",
+      "description": "通过可信后台主任务与隔离 Orca Worker 发起正式批量评测（自动独立评分，不接受自报分数）。支持整库、题目子集与 missingOnly 仅补测缺失。若需下载官方题包且未传 downloadConfirmed: true，先返回下载体积与 SHA-256 预览而不开始；经用户确认后传 downloadConfirmed: true 启动。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "bankId": {
+            "type": "string",
+            "description": "可选，题库 ID，未传 questions 时默认 default"
+          },
+          "questions": {
+            "type": "array",
+            "description": "可选，显式指定要测的题目 key 列表（优先于 bankId）",
+            "items": { "type": "string", "description": "题目 key" },
+            "minItems": 1
+          },
+          "configurations": {
+            "type": "array",
+            "description": "必填，待测模型配置列表（须来自 list_models 的真实条目）",
+            "items": {
+              "type": "object",
+              "properties": {
+                "model": { "type": "string", "description": "模型 ID" },
+                "harness": { "type": "string", "description": "执行框架" },
+                "effort": { "type": "string", "description": "思考强度；无可选强度时传 default" },
+                "provider": { "type": "string", "description": "账号来源 ID" },
+                "agentDeviceId": { "type": "string", "description": "可选，共享来源或远程设备 ID" },
+                "fast": { "type": ["boolean", "string"], "description": "可选，true 或 ultrafast" }
+              },
+              "required": ["model", "harness", "effort", "provider"],
+              "additionalProperties": false
+            },
+            "minItems": 1
+          },
+          "missingOnly": {
+            "type": "boolean",
+            "description": "可选，设为 true 时只补测当前尚无有效成绩的 题目×配置 组合，默认 false"
+          },
+          "permissionMode": {
+            "type": "string",
+            "enum": ["auto", "bypassPermissions"],
+            "description": "可选，批次执行权限：auto（默认）或 bypassPermissions（仅限信任题库）"
+          },
+          "concurrency": {
+            "type": ["integer", "null"],
+            "description": "可选，最大并行作答数（正整数），null 表示用满宿主可用槽位"
+          },
+          "downloadConfirmed": {
+            "type": "boolean",
+            "description": "可选，默认 false；仅在已向用户告知下载体积与风险并获确认后传 true"
+          },
+          "expectedIndexId": {
+            "type": "string",
+            "description": "可选，下载预览返回的 64 位索引 SHA-256"
+          },
+          "expectedIndexIds": {
+            "type": "object",
+            "description": "可选，多源下载预览返回的 url -> sha256 映射",
+            "additionalProperties": { "type": "string" }
+          }
+        },
+        "required": ["configurations"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "update_evaluation_models",
+      "description": "在评测运行期间动态追加（add）或移除（remove）模型配置，不中断其余模型与已完成成绩。追加配置会以独立协调波次并入并共享并发上限；移除配置会取消未开始作答并停止其运行中 Worker。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["add", "remove"],
+            "description": "操作类型：add 追加模型，remove 移除模型"
+          },
+          "configurations": {
+            "type": "array",
+            "description": "要追加或移除的模型配置列表（来自 list_models）",
+            "items": {
+              "type": "object",
+              "properties": {
+                "model": { "type": "string", "description": "模型 ID" },
+                "harness": { "type": "string", "description": "执行框架" },
+                "effort": { "type": "string", "description": "思考强度" },
+                "provider": { "type": "string", "description": "账号来源 ID" },
+                "agentDeviceId": { "type": "string", "description": "可选，共享来源或远程设备 ID" },
+                "fast": { "type": ["boolean", "string"], "description": "可选，true 或 ultrafast" }
+              },
+              "required": ["model", "harness", "effort", "provider"],
+              "additionalProperties": false
+            },
+            "minItems": 1
+          }
+        },
+        "required": ["action", "configurations"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "control_evaluation",
+      "description": "控制当前评测批次的运行状态：停止批次（stop）、恢复受阻协调（resume）、请求/授予写权限（allow_write）、在侧栏显示或隐藏主控任务（reveal_coordinator / hide_coordinator）或直接打开主控任务（open_coordinator）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["stop", "resume", "allow_write", "reveal_coordinator", "hide_coordinator", "open_coordinator"],
+            "description": "要执行的控制动作"
+          },
+          "taskId": {
+            "type": "string",
+            "description": "可选，open_coordinator 指定打开某一波次的主控任务 ID"
+          }
+        },
+        "required": ["action"],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "prepare_run",
-      "description": "为已核验配置创建独立作答目录，不启动模型。默认题目按需下载并校验；带完整版本的已安装 key 可离线准备。返回 runId、workspace、作答 prompt、authorizationScope 和题目版本元数据；将返回的目录和指令交给执行者继续作答，准备本身不运行模型。",
+      "description": "低级单题准备工具：为已核验配置创建独立作答目录，不启动模型。日常批量评测请优先使用 start_evaluation。默认题目按需下载并校验；带完整版本的已安装 key 可离线准备。返回 runId、workspace、作答 prompt、authorizationScope 和题目版本元数据。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -44,52 +303,102 @@
           "provider": {
             "type": "string",
             "description": "实际账号来源标签；不填凭证"
+          },
+          "agentDeviceId": {
+            "type": "string",
+            "description": "可选，共享来源或远程设备 ID"
+          },
+          "fast": {
+            "type": ["boolean", "string"],
+            "description": "可选，true 或 ultrafast"
           }
         },
-        "required": [
-          "question",
-          "model",
-          "harness",
-          "effort",
-          "provider"
-        ],
+        "required": ["question", "model", "harness", "effort", "provider"],
         "additionalProperties": false
       }
     },
     {
       "name": "list_runs",
-      "description": "读取本地运行状态与正式评分结果。",
+      "description": "读取本地运行记录与正式评分结果。支持按题库、题目、批次、状态、模型名与条数筛选；做排行分析时优先使用 get_standings。",
       "parameters": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "bankId": { "type": "string", "description": "可选，按题库 ID 筛选" },
+          "questionKey": { "type": "string", "description": "可选，按单个题目 key 筛选" },
+          "batchId": { "type": "string", "description": "可选，按评测批次 ID 筛选" },
+          "status": {
+            "type": "string",
+            "enum": ["prepared", "graded", "failed", "cancelled", "environment_invalid"],
+            "description": "可选，按运行状态筛选"
+          },
+          "model": { "type": "string", "description": "可选，按模型名子串筛选" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "可选，最多返回最新 N 条记录" }
+        },
         "required": [],
         "additionalProperties": false
       }
     },
     {
       "name": "export_report",
-      "description": "为用户选定结果生成自包含 HTML，不含聊天、源码、路径。返回 HTML，供保存。",
+      "description": "导出脱敏成绩报告（不含聊天、源码、路径或真实账号标识）。支持按 bankId/questionKey 或显式 runIds 生成完整交互网页（format: html），或生成 Cindy 品牌风格矢量社交分享海报（format: poster_svg），可选同时存入 Cindy Library。",
       "parameters": {
         "type": "object",
         "properties": {
           "runIds": {
             "type": "array",
-            "items": {
-              "type": "string",
-              "description": "runId"
-            },
+            "description": "可选，显式指定要导出的 runId 列表（未提供 bankId / questionKey 时必填）",
+            "items": { "type": "string", "description": "runId" },
             "minItems": 1
+          },
+          "bankId": {
+            "type": "string",
+            "description": "可选，按题库 ID 导出排行榜报告或分享海报（如 default、custom:*）"
+          },
+          "questionKey": {
+            "type": "string",
+            "description": "可选，按单题 key 导出该题报告或分享海报"
+          },
+          "batchId": {
+            "type": "string",
+            "description": "可选，仅包含指定批次的成绩"
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["latest", "average"],
+            "description": "可选，榜单聚合模式：latest（默认）或 average"
+          },
+          "format": {
+            "type": "string",
+            "enum": ["html", "poster_svg"],
+            "description": "可选，输出格式：html（独立网页，默认）或 poster_svg（Cindy 品牌矢量分享海报）"
+          },
+          "theme": {
+            "type": "string",
+            "enum": ["light", "dark"],
+            "description": "可选，poster_svg 配色主题：light（经典米白+暗黑头图，默认）或 dark（暗黑模式）"
+          },
+          "collapseEfforts": {
+            "type": "boolean",
+            "description": "可选，poster_svg 是否折叠同模型多强度仅保留最高分档"
+          },
+          "maxRows": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30,
+            "description": "可选，poster_svg 排行榜最多展示行数，默认 12"
+          },
+          "saveToLibrary": {
+            "type": "boolean",
+            "description": "可选，设为 true 时自动写入 Cindy Library 并返回 libraryPath，默认 false"
           }
         },
-        "required": [
-          "runIds"
-        ],
+        "required": [],
         "additionalProperties": false
       }
     },
     {
       "name": "create_question_draft",
-      "description": "仅根据用户明确选定的任务记录建立私人草稿，返回出题目录与规则，不自动运行模型。",
+      "description": "创建私人题目草稿，支持两种来源（二选一）：(1) 传入用户明确选定的任务片段 records 创建全新题目；(2) 传入 forkFromQuestion 从已有题目派生新 revision 草稿，用于优化评分器、收紧目标或修复歧义而不修改旧冻结版本。返回可写目录与规则，不自动启动模型。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -102,59 +411,60 @@
           },
           "revision": {
             "type": "string",
-            "description": "新版本",
+            "description": "新版本号（不得覆写已冻结版本）",
             "minLength": 1,
             "maxLength": 96,
             "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$"
           },
+          "name": {
+            "type": "string",
+            "description": "可选，私人题目的易读标题（最多 60 字）",
+            "maxLength": 60
+          },
           "records": {
             "type": "array",
+            "description": "新建题模式：用户明确选定的任务片段（与 forkFromQuestion 二选一）",
             "items": {
               "type": "object",
               "properties": {
-                "sessionId": {
-                  "type": "string",
-                  "description": "用户选择的任务标识"
-                },
-                "text": {
-                  "type": "string",
-                  "description": "用户选定片段，不含凭证"
-                }
+                "sessionId": { "type": "string", "description": "用户选择的任务标识" },
+                "text": { "type": "string", "description": "用户选定片段，不含凭证" }
               },
-              "required": [
-                "sessionId",
-                "text"
-              ]
+              "required": ["sessionId", "text"],
+              "additionalProperties": false
             }
+          },
+          "forkFromQuestion": {
+            "type": "string",
+            "description": "优化题模式：已有题目的 key（来自 list_questions），自动复制候选题、评分器与配置到新版本草稿目录"
+          },
+          "changeNote": {
+            "type": "string",
+            "description": "可选，本次版本优化目标说明，写入新草稿 question.json 的 changeNote"
+          },
+          "downloadConfirmed": {
+            "type": "boolean",
+            "description": "可选，fork 官方未下载题目时经用户确认下载后传 true"
+          },
+          "expectedIndexId": {
+            "type": "string",
+            "description": "可选，下载预览返回的 64 位索引 SHA-256"
           }
         },
-        "required": [
-          "id",
-          "revision",
-          "records"
-        ],
+        "required": ["id", "revision"],
         "additionalProperties": false
       }
     },
     {
       "name": "calibrate_question",
-      "description": "执行原版、参考与不完整修复三组校准；页面出题须先确认任务完成并核验导回材料，可重试未完成的交接。返回编号，待用户在主页面冻结。执行题包提供的本地评分程序；仅使用可信题包。",
+      "description": "执行原版、参考与不完整修复三组本地校准；页面出题须先确认任务完成并核验导回材料，可重试未完成的交接。返回 checkId、是否通过、三组得分/指标及未通过考核点明细；通过后可经用户确认调用 freeze_question 冻结。执行可信题包的本地评分代码。",
       "parameters": {
         "type": "object",
         "properties": {
-          "id": {
-            "type": "string",
-            "description": "题目标识"
-          },
-          "revision": {
-            "type": "string",
-            "description": "草稿版本"
-          }
+          "id": { "type": "string", "description": "题目标识" },
+          "revision": { "type": "string", "description": "草稿版本" }
         },
-        "required": [
-          "id",
-          "revision"
-        ],
+        "required": ["id", "revision"],
         "additionalProperties": false
       }
     },
@@ -164,24 +474,11 @@
       "parameters": {
         "type": "object",
         "properties": {
-          "id": {
-            "type": "string",
-            "description": "题目标识"
-          },
-          "revision": {
-            "type": "string",
-            "description": "草稿版本"
-          },
-          "checkId": {
-            "type": "string",
-            "description": "最新已结束且未通过的校准编号"
-          }
+          "id": { "type": "string", "description": "题目标识" },
+          "revision": { "type": "string", "description": "草稿版本" },
+          "checkId": { "type": "string", "description": "最新已结束且未通过的校准编号" }
         },
-        "required": [
-          "id",
-          "revision",
-          "checkId"
-        ],
+        "required": ["id", "revision", "checkId"],
         "additionalProperties": false
       }
     },
@@ -191,19 +488,30 @@
       "parameters": {
         "type": "object",
         "properties": {
-          "id": {
+          "id": { "type": "string", "description": "题目标识" },
+          "revision": { "type": "string", "description": "草稿版本" }
+        },
+        "required": ["id", "revision"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "freeze_question",
+      "description": "将已通过三组校准的草稿冻结发布到用户私人题库（custom:<id>@<revision>），固定文件哈希且不覆盖旧版本。调用前须先向用户汇报校准得分并获确认（除非用户已提前指示校准通过即冻结）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "checkId": {
             "type": "string",
-            "description": "题目标识"
+            "description": "calibrate_question 或 retry_calibration 返回的已通过 checkId"
           },
-          "revision": {
+          "name": {
             "type": "string",
-            "description": "草稿版本"
+            "description": "可选，私人题目的展示名称（最多 60 字）",
+            "maxLength": 60
           }
         },
-        "required": [
-          "id",
-          "revision"
-        ],
+        "required": ["checkId"],
         "additionalProperties": false
       }
     }
@@ -226,12 +534,31 @@
     "tasks": true,
     "hiddenTasks": true
   },
+  "routineEvents": {
+    "events": [
+      {
+        "type": "eval.batch.completed",
+        "name": "评测批次完成",
+        "fields": ["batchId", "status", "total", "finished", "gradedCount", "failedCount", "invalidCount"]
+      },
+      {
+        "type": "eval.batch.blocked",
+        "name": "评测批次受阻或待确认",
+        "fields": ["batchId", "phase", "status", "message"]
+      },
+      {
+        "type": "eval.calibration.completed",
+        "name": "题目校准完成",
+        "fields": ["questionId", "revision", "checkId", "passed"]
+      }
+    ]
+  },
   "manual": {
     "items": [
       {
         "dir": "manual/workflows",
         "name": "workflows",
-        "description": "运行评测、独立评分、从选定任务出题及冻结规则"
+        "description": "Agent 全流程手册：发起与调控评测、查看排行与生成分享海报、从任务出题/派生优化已有题目并冻结"
       }
     ]
   },

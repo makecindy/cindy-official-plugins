@@ -1,34 +1,58 @@
 {
   "name": "평가 랩",
-  "description": "실제 프로젝트로 모델을 평가하고, 선택한 작업 기록으로 문제를 만들며, 공유 가능한 성적 웹페이지를 내보냅니다.",
-  "whenToUse": "모델 벤치마크 실행, 선택한 작업 기록으로 개인 평가 문제 생성, 또는 평가 결과 공유가 필요할 때 사용합니다.",
+  "description": "실제 프로젝트로 모델을 평가하고 순위와 파레토 프런티어를 분석하며, 공유 포스터를 생성하고 개인 평가 문제를 생성·최적화합니다.",
+  "whenToUse": "모델 벤치마크 실행, 순위 및 비용/속도 파레토 분석, 공유 포스터·보고서 생성, 작업 기록으로 새 평가 문제 생성, 또는 기존 문제를 새 버전으로 최적화할 때 사용합니다.",
   "mainView": {
     "title": "평가 랩"
   },
   "tools": {
+    "list_models": {
+      "description": "Cindy의 실시간 사용 가능 모델 목록(로컬, 공유 공급자, 원격 컴퓨터, ACP 플러그인 엔진)을 조회합니다. 작업 생성, 과금, 자격 증명 노출 없이 model, harness, provider, efforts, fast/ultrafast, agentDeviceId, permissionModes를 반환합니다."
+    },
     "list_questions": {
-      "description": "모델을 시작하지 않고 기본 문제, 가져온 문제집, 동결된 개인 문제 목록을 조회합니다."
+      "description": "기본·추가 공식·가져온·동결된 개인 문제집, 현재 출제 상태 및 동결 대기 교정 초안을 모델 시작 없이 조회합니다. configurations를 전달하면 미측정 커버리지와 missingQuestions도 함께 계산합니다."
+    },
+    "inspect_question": {
+      "description": "임의 문제의 공개 TASK.md, question.json 채점 규칙, 파일 목록 또는 초안의 교정 이력을 읽기 전용으로 확인합니다. 평가 진행 중인 문제에는 includeAuthor: true를 거부하며, 미설치 공식 문제는 먼저 다운로드 미리보기를 반환합니다."
+    },
+    "get_standings": {
+      "description": "문제집·단일 문제·배치별 구조화 순위표를 집계해 총점 순위, KPI, 문제당 USD 비용과 소요 시간, 비용/속도 파레토 최적 추천, 문제별 세부 지표를 반환합니다."
+    },
+    "get_evaluation_status": {
+      "description": "진행 중이거나 최근 평가 배치를 동기화·조회하여 단계, 완료 현황, 구성별 실시간 점수판, 문항별 상태, 메인 작업·Worker 상태 및 다음 권장 조치(nextActionHint)를 반환합니다."
+    },
+    "start_evaluation": {
+      "description": "신뢰된 백그라운드 메인 작업과 격리 Orca Worker로 정식 일괄 평가를 시작합니다(독립 Python 채점). 전체 문제집, 부분 선택, missingOnly 보충 평가를 지원합니다. 공식 문제 다운로드가 필요하고 downloadConfirmed: true가 없으면 크기와 SHA-256 미리보기만 반환합니다."
+    },
+    "update_evaluation_models": {
+      "description": "평가 진행 중 다른 모델과 완료된 점수를 중단하지 않고 모델 구성을 동적으로 추가(add) 또는 제거(remove)합니다. 추가 모델은 동시성 상한을 공유하는 새 웨이브로 합류하며, 제거 모델은 미시작 항목을 취소하고 실행 중 Worker를 중지합니다."
+    },
+    "control_evaluation": {
+      "description": "현재 평가 배치를 제어합니다: 중지(stop), 차단된 조정 재개(resume), 쓰기 권한 요청(allow_write), 메인 작업 사이드바 표시/숨기기(reveal_coordinator / hide_coordinator), 열기(open_coordinator)."
     },
     "prepare_run": {
-      "description": "모델을 시작하지 않고 검증된 모델 구성용 독립 답안 작업 공간을 준비합니다. 기본 문제는 필요 시 다운로드 및 검증되며, 버전이 포함된 키는 오프라인으로 준비할 수 있습니다. runId, workspace, 답안 프롬프트, authorizationScope, 버전 메타데이터를 반환합니다."
+      "description": "단일 문제용 저수준 준비 도구입니다. 모델을 시작하지 않고 독립 답안 작업 공간을 생성합니다. 일반 일괄 평가는 start_evaluation을 권장합니다. runId, workspace, 답안 프롬프트, authorizationScope, 버전 메타데이터를 반환합니다."
     },
     "list_runs": {
-      "description": "로컬 실행 상태와 독립 채점 결과를 읽습니다."
+      "description": "로컬 실행 기록과 독립 채점 결과를 조회합니다. bankId, questionKey, batchId, status, model, limit 필터를 지원합니다. 순위 분석에는 get_standings를 권장합니다."
     },
     "export_report": {
-      "description": "채팅 원문, 소스 코드, 로컬 경로를 제외하고 선택한 결과를 단일 HTML 파일로 내보냅니다."
+      "description": "채팅 원문·소스·로컬 경로·실제 계정 ID 없이 성적을 내보냅니다. bankId/questionKey 또는 runIds로 독립 HTML(format: html) 또는 Cindy 브랜드 벡터 공유 포스터(format: poster_svg)를 생성하며 Cindy Library 저장을 선택할 수 있습니다."
     },
     "create_question_draft": {
-      "description": "사용자가 명시적으로 선택한 작업 발췌만 사용해 개인 초안을 생성하고 작성 디렉터리, 규칙 및 상태를 반환합니다. 다른 기록을 스캔하거나 모델을 실행하지 않습니다."
+      "description": "개인 문제 초안을 생성합니다. (1) 사용자가 명시 선택한 작업 발췌(records)로 새 문제를 만들거나, (2) 기존 문제(forkFromQuestion)에서 새 revision 초안을 파생해 채점기·목표를 최적화합니다(기존 동결 버전 불변). 모델을 자동 실행하지 않습니다."
     },
     "calibrate_question": {
-      "description": "신뢰된 초안의 로컬 채점 코드를 원본, 참고 답안, 불완전 대조군에 실행합니다. 페이지 작성 초안은 작업 완료와 검증된 자료 반입을 확인한 뒤 기본 화면 동결용 checkId를 반환합니다."
+      "description": "신뢰된 초안의 로컬 채점 코드를 원본·참고 답안·불완전 대조군에 실행합니다. checkId, 합격 여부, 3군 점수·지표 및 실패 항목을 반환하며, 합격 후 사용자 확인을 거쳐 freeze_question으로 동결할 수 있습니다."
     },
     "retry_calibration": {
       "description": "신뢰된 문제 패키지의 로컬 채점 코드를 현재 OS 사용자 권한으로 다시 실행합니다. 최근 완료된 실패 교정을 명시적으로 재시도하며 기존 보고서를 보존하고, 상태 불명 실행은 재실행하지 않습니다."
     },
     "end_author": {
       "description": "작업, 자료, 보고서를 보존하면서 현재 문제 작성을 명시적으로 종료합니다. 모든 실행과 교정이 완료되고 불명확한 배치가 없을 때만 새 문제 생성을 허용합니다."
+    },
+    "freeze_question": {
+      "description": "3군 교정을 통과한 초안(checkId)을 개인 로컬 문제집(custom:<id>@<revision>)으로 동결 게시합니다. 파일 해시를 고정하며 이전 버전을 덮어쓰지 않습니다. 사전 지시가 없다면 먼저 사용자에게 교정 점수를 보고하고 확인을 받으세요."
     }
   }
 }
