@@ -98,7 +98,11 @@ async function settleWorkers(j,team,wave,{otherActiveWorkers=0}={}){
   // Settle items explicitly removed by the user mid-run without grading or polluting results.
   for(const item of items.filter(x=>(x.cancelRequested&&!doneItem(x))||(x.status==='cancelled'&&x.removedByUser&&!['graded','environment_invalid'].includes(x.result?.status)))){
    const matches=team.workers.filter(w=>w.label===workerLabel(item.runId));
-   if(!matches.length){if(item.cancelRequested){item.status='cancelled';delete item.cancelRequested;delete item.deferredTimingGrade;delete item.waitReason;delete item.error;}continue;}
+   if(!matches.length){
+    if(item.cancelRequested){item.status='cancelled';delete item.cancelRequested;delete item.deferredTimingGrade;delete item.waitReason;delete item.error;}
+    if(item.releaseRejectedAt){delete item.releaseReason;delete item.releaseRejectedAt;}
+    continue;
+   }
    const w=matches[0];item.workerId=w.worker_id;item.taskId=w.session_id;
    if(!workerPending(w)){
     item.status='cancelled';delete item.cancelRequested;delete item.deferredTimingGrade;delete item.waitReason;delete item.error;
@@ -325,8 +329,11 @@ async function advanceCoordinator(j){
    await settleWorkers(j,team,wave,{otherActiveWorkers:totalActive});
    const pending=wave.items.filter(x=>!doneItem(x)&&!x.cancelRequested&&!x.deferredTimingGrade&&x.prepared&&x.status!=='blocked'&&!team.workers.some(w=>w.label===workerLabel(x.runId)));
    const cancelActive=wave.items.filter(x=>x.cancelRequested&&!doneItem(x)).map(x=>team.workers.find(w=>w.label===workerLabel(x.runId))).filter(w=>w&&workerPending(w)).map(w=>w.label);
+   const archiveRejected=wave.items.filter(x=>x.removedByUser&&x.status==='cancelled'&&!x.released&&x.releaseRejectedAt)
+    .filter(x=>team.workers.some(w=>w.worker_id===x.workerId&&w.session_id===x.taskId&&w.label===workerLabel(x.runId)&&workerTerminalAt(w)===x.releaseRejectedAt))
+    .map(x=>x.workerId);
    const teamRemaining=Math.max(0,(team.capacity?.remainingSlots??1)+wave.items.filter(x=>x.released&&team.workers.some(w=>w.worker_id===x.workerId)).length);
-   observed.push({wave,team,activeWorkers,pending,cancelActive,teamRemaining,quota:0});
+   observed.push({wave,team,activeWorkers,pending,cancelActive:[...cancelActive,...archiveRejected],archiveRejected,teamRemaining,quota:0});
   }
   if(totalActive===0)await gradeDeferredTimingItems(j);
   const runnable=observed.filter(o=>!o.waiting&&!o.blocked);
@@ -374,12 +381,13 @@ async function advanceCoordinator(j){
   }
   const anyWaiting=observed.some(o=>o.waiting),anyBlocked=observed.some(o=>o.blocked);
   const anyLeadWorking=observed.some(o=>o.team.leadWorking),anyPendingRelease=runnable.some(o=>pendingWorkerRelease({items:o.wave.items},o.team));
+  const waitingForArchive=runnable.some(o=>o.archiveRejected.length&&o.pending.length&&o.teamRemaining===0);
   j.leadWorking=anyLeadWorking;j.waitingForUser=anyWaiting;
   if(permissionWaves.length){j.phase='permission';j.message=permMessage;}
   else if(anyWaiting){j.phase='awaiting_confirmation';j.message='评测主任务正在等待你的确认。请在侧栏打开评测主任务处理确认；插件不会代替你批准或自动催办。';}
   else if(anyBlocked){j.phase='blocked';}
   else if(stalled){j.phase='blocked';j.message='派发尚未确认，已暂停自动催办；现有作答保留。';}
-  else if(anyPendingRelease){j.phase='coordinating';j.message='正在确认 Worker 槽位释放，已有成绩已保存。';}
+  else if(anyPendingRelease||(!totalActive&&runnable.every(o=>o.quota===0)&&waitingForArchive)){j.phase='coordinating';j.message='正在确认 Worker 槽位释放，已有成绩已保存。';}
   else if(j.items.every(doneItem)&&!totalActive&&!anyLeadWorking){
    if(j.items.every(x=>x.status==='cancelled'&&x.removedByUser)){j.status='cancelled';j.phase='cancelled';j.message='已移除全部待测模型，评测已停止。';}
    else{j.status='completed';j.phase='completed';j.qualityVersion=1;j.message=j.items.some(x=>x.status==='environment_invalid')?'本批已结束；环境受阻的作答不计入正式总分。':'';}
@@ -1196,7 +1204,10 @@ async function action(name,args={},callId,mobilePageId){
  if(name==='resume_coordination'){
   const j=(await config()).batch;if(j?.mode!=='coordinator')return advanceBatch();
   if(batchWaves(j).some(w=>w.state.plan&&w.items.some(x=>!doneItem(x)&&!x.cancelRequested&&!x.prepared)))throw Error('旧批次的计划已冻结，无法补入未准备的作答。请先停止本批，再为遗漏题目开始新评测；已有成绩保留。');
-  for(const w of batchWaves(j)){w.state.checks=0;w.state.lastCheckAt=0;w.state.approvalAcknowledgedAt=Date.now();}
+  for(const w of batchWaves(j)){
+   w.state.checks=0;w.state.lastCheckAt=0;w.state.approvalAcknowledgedAt=Date.now();
+   if(w.items.some(x=>x.removedByUser&&x.status==='cancelled'&&x.releaseRejectedAt&&!x.released))delete w.state.cancelNoticeSignature;
+  }
   for(const item of j.items||[]){if(!item.released){delete item.releaseRejectedAt;delete item.releaseReason;}}
   j.phase='coordinating';j.status='running';await saveBatch(j);return advanceBatch();
  }

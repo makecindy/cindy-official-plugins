@@ -1777,6 +1777,60 @@ test('removing or stopping a model with already-failed unreleasable workers comp
  }
 });
 
+test('removing an unreleasable failed worker resumes the same wave after the host reports a free slot',async()=>{
+ const b=bridge(),low={...configuration,effort:'low'};
+ let workers=[],releaseAttempts=0,archiveBusy=true,remainingSlots=1;
+ const send=b.cindy.tasks.send;
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,capacity:{hardLimit:1,remainingSlots},workers});
+ b.cindy.tasks.send=async request=>{
+  if(request.requestKey.includes(':cancel-models-')&&archiveBusy){
+   archiveBusy=false;
+   throw Object.assign(new Error('busy'),{code:'TASK_BUSY'});
+  }
+  return send(request);
+ };
+ b.cindy.tasks.releaseWorker=async()=>{
+  releaseAttempts++;
+  throw Object.assign(new Error('Worker has no matching successful completion'),{code:'STALE_REVISION'});
+ };
+ const assignments=()=>plain(b.calls.filter(c=>c.method==='coordinator_state').at(-1).params.assignments.map(x=>x.runId));
+ const archiveSends=()=>b.calls.filter(c=>c.send?.requestKey.includes(':cancel-models-'));
+ await b.ui('start','start',{questions:['audio@v2'],configurations:[configuration,low]});
+ const [failed,pending]=b.config.batch.items;
+ const failedWorker=worker(b,{worker_id:'legacy-failed-worker',status:'error',completedAt:null,lastTurnEndedAt:2500});
+ assert.deepEqual(assignments(),[failed.runId]);
+ workers=[failedWorker];remainingSlots=0;
+ await b.ui('poll-failed','query');
+ assert.equal(b.config.batch.phase,'blocked');
+ assert.equal(b.config.batch.items[0].result.status,'failed');
+ assert.equal(archiveSends().length,0);
+
+ await b.ui('remove-failed','batch_remove_config',configuration);
+ assert.equal(b.replies.find(r=>r.id==='remove-failed').ok,true);
+ assert.equal(b.config.batch.items[0].status,'cancelled');
+ assert.equal(b.config.batch.phase,'coordinating');
+ assert.deepEqual(assignments(),[]);
+
+ await b.ui('archive','query');
+ await b.ui('wait-for-capacity','query');
+ assert.equal(archiveSends().length,1);
+ assert.ok(archiveSends()[0].send.text.includes(failedWorker.worker_id));
+ assert.equal(b.config.batch.phase,'coordinating');
+ assert.deepEqual(assignments(),[]);
+ assert.equal(releaseAttempts,1);
+
+ workers=[];
+ await b.ui('poll-archived','query');
+ assert.deepEqual(assignments(),[]);
+ assert.equal(b.config.batch.items[0].releaseRejectedAt,undefined);
+
+ remainingSlots=1;
+ await b.ui('poll-free-slot','query');
+ assert.deepEqual(assignments(),[pending.runId]);
+ assert.ok(b.calls.some(c=>c.send?.requestKey.includes(':schedule-')));
+ assert.equal(b.config.batch.items[0].result.status,'failed');
+});
+
 test('transient thrown releaseWorker errors on completed workers remain retryable without pausing the batch',async()=>{
  const b=bridge();
  await b.ui('start','start',args);
