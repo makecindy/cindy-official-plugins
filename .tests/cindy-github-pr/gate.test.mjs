@@ -555,6 +555,60 @@ test('independent events release held failures early and new heads start clean',
   assert.match(retried.detail, /checks-failed/);
 });
 
+test('a failed shard rerun during the hold releases outstanding failures from the same run', async (t) => {
+  for (const observeRunning of [false, true]) {
+    await t.test(observeRunning ? 'running attempt observed' : 'ran between reads', async (t) => {
+      const fx = createFixture(t);
+      const initial = batchSnapshot(1);
+      fx.setSnapshot(initial);
+      assert.equal((await fx.run()).code, 0);
+      assert.equal((await fx.run(['--resume', 'Inspected the initial failure.'])).code, 0);
+      const partial = batchSnapshot(3);
+      const rerunUrl = 'https://example.test/acme/widgets/actions/runs/123/job/99';
+      const rerun = (outcome) => ({
+        ...partial,
+        checks: partial.checks.map((c, i) => i === 1 ? { ...c, outcome, detailsUrl: rerunUrl } : c),
+      });
+      fx.advance(1);
+      fx.setSnapshot(partial);
+      assert.match((await fx.run()).stdout, /reason=batching-failures/);
+      fx.advance(1);
+      if (observeRunning) {
+        fx.setSnapshot(rerun('pending'));
+        assert.match((await fx.run()).stdout, /reason=batching-failures/);
+        fx.advance(1);
+      }
+      fx.setSnapshot(rerun('failed'));
+      const result = await fx.run();
+      assert.equal(result.code, 0, result.stdout);
+      assert.ok(result.stdout.includes(rerunUrl));
+      assert.ok(result.stdout.includes(batchNames[2]), 'include the other held failure');
+      assert.equal((await fx.run(['--resume', 'Inspected the rerun and its sibling.'])).code, 0);
+      assert.equal((await fx.run()).code, 2);
+    });
+  }
+});
+
+test('a pending rerun is remembered when the only held failure disappears', async (t) => {
+  const fx = createFixture(t);
+  const initial = batchSnapshot(1);
+  const partial = batchSnapshot(2);
+  fx.setSnapshot(initial);
+  assert.equal((await fx.run()).code, 0);
+  assert.equal((await fx.run(['--resume', 'Inspected the initial failure.'])).code, 0);
+  fx.advance(1);
+  fx.setSnapshot(partial);
+  assert.match((await fx.run()).stdout, /reason=batching-failures/);
+  fx.advance(1);
+  fx.setSnapshot(initial);
+  assert.equal((await fx.run()).code, 2);
+  fx.advance(1);
+  fx.setSnapshot(partial);
+  const result = await fx.run();
+  assert.equal(result.code, 0, result.stdout);
+  assert.ok(result.stdout.includes(batchNames[1]));
+});
+
 test('a partially failed batch reports its final result once even with no new failure', async (t) => {
   const fx = createFixture(t);
   const red = snap({ verdict: 'NEEDS_WORK', blockers: ['ci_failing', 'pending_checks'],

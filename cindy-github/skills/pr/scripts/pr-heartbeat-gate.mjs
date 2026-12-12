@@ -1306,6 +1306,7 @@ export function evaluateWatch(watch, snap, now, lastKnownConflicting = null, { r
   let passedChecks = headMoved ? [] : watch.passedChecks ?? [];
   let owedChecks = headMoved ? [] : watch.owedChecks ?? [];
   const priorChecks = !headMoved && watch.waitFacts?.complete ? watch.waitFacts.checks ?? [] : [];
+  const heldFailures = headMoved ? {} : watch.heldFailureAttempts ?? {};
   let rerunningChecks = headMoved ? [] : watch.rerunningChecks ?? [];
   let failureCompletionOwed = !headMoved && (watch.failureCompletionOwed ??
     (priorChecks.some((c) => c.outcome === 'failed') && priorChecks.some((c) => c.outcome === 'pending')));
@@ -1314,8 +1315,11 @@ export function evaluateWatch(watch, snap, now, lastKnownConflicting = null, { r
   if (checks.length > 0) {
     // A pending rerun can still share its Actions run ID with other red jobs.
     const finished = new Set(priorChecks.filter((c) => c.outcome !== 'pending').map(checkKey));
-    rerunningChecks = checks.filter((c) => checkOutcome(c) === 'pending' &&
-      (finished.has(checkKey(c)) || rerunningChecks.includes(checkKey(c)))).map(checkKey);
+    rerunningChecks = checks.filter((c) => {
+      const key = checkKey(c);
+      return checkOutcome(c) === 'pending' &&
+        (finished.has(key) || Object.hasOwn(heldFailures, key) || rerunningChecks.includes(key));
+    }).map(checkKey);
     const failed = checks.filter((c) => checkOutcome(c) === 'failed');
     // Two workflows can each have a check with the same name: remember failures per workflow too.
     // (An entry stored by an older version is a bare name and still matches by name.)
@@ -1666,19 +1670,19 @@ function resolveBaselineWatch(previous, snap, now, lastKnownConflicting) {
   return { baseline, legacy };
 }
 
-// Keep the acknowledged watch intact during a burst. Each full read then reconstructs
-// the entire outstanding delta, including any base movement, until delivery or recovery.
+// Keep the acknowledged checks intact during a burst so every held failure can be delivered.
+// Record their attempts separately so a rerun of a held check is distinguishable from a new shard.
 const FAILURE_BATCH_MS = 20 * 60_000;
-function canBatchFailures(baseline, { events, next }, snap, waiting) {
+function batchableFailures(baseline, { events, next }, snap, waiting) {
   if (!baseline.failureCompletionOwed || baseline.headSha !== next.headSha ||
       !baseline.waitFacts?.complete || !next.waitFacts.complete ||
-      !next.waitFacts.checks.some((c) => c.outcome === 'pending')) return false;
+      !next.waitFacts.checks.some((c) => c.outcome === 'pending')) return null;
 
   const added = events.find((e) => e.kind === 'checks-failed')?.failed;
-  if (!added?.length || events.some((e) => !['checks-failed', 'base-moved', 'wait-changed'].includes(e.kind))) return false;
+  if (!added?.length || events.some((e) => !['checks-failed', 'base-moved', 'wait-changed'].includes(e.kind))) return null;
   // A checks wait may name the very same shards. Never hold a different wait change.
   if (waiting.changed.length && (!waiting.checksPending || waiting.newlyFailedTargets.length !== waiting.changed.length ||
-      !waiting.newlyFailedTargets.every((key) => added.some((c) => checkKey(c) === key)))) return false;
+      !waiting.newlyFailedTargets.every((key) => added.some((c) => checkKey(c) === key)))) return null;
 
   const prior = new Map(baseline.waitFacts.checks.map((c) => [checkKey(c), c]));
   const run = (c) => String(c.detailsUrl ?? '').match(/^https:\/\/[^/]+\/[^/]+\/[^/]+\/actions\/runs\/\d+(?=\/|$)/)?.[0];
@@ -1691,12 +1695,15 @@ function canBatchFailures(baseline, { events, next }, snap, waiting) {
       knownRuns.add(url);
     }
   }
-  return added.every((c) => {
+  const sameRun = added.every((c) => {
     const key = checkKey(c);
+    const heldAttempt = baseline.heldFailureAttempts?.[key];
     return knownRuns.has(run(c)) && !baseline.rerunningChecks?.includes(key)
+      && (heldAttempt === undefined || heldAttempt === checkAttempt(c))
       && (!prior.has(key) || prior.get(key).outcome === 'pending')
       && String(c.conclusion).toUpperCase() !== 'ACTION_REQUIRED';
   });
+  return sameRun ? added : null;
 }
 
 function decideFollowUp({
@@ -2003,12 +2010,17 @@ function decideFollowUp({
     return passPending('upgraded', 'the follow-up check was upgraded while an update was still unacknowledged; look at the PR once', '', 'upgraded', result.next);
   }
   if (rule === 'default' && !pendingWatch && !waitIsDue(waiting.wait, now)
-      && (!previous?.nextAllowAt || previous.nextAllowAt > now)
-      && canBatchFailures(baseline, result, snap, waiting)) {
+      && (!previous?.nextAllowAt || previous.nextAllowAt > now)) {
     const until = baseline.failureBatchUntil ?? now + FAILURE_BATCH_MS;
-    if (now < until) {
+    const added = now < until ? batchableFailures(baseline, result, snap, waiting) : null;
+    if (added) {
+      const heldFailureAttempts = {
+        ...baseline.heldFailureAttempts,
+        ...Object.fromEntries(added.map((c) => [checkKey(c), checkAttempt(c)])),
+      };
       return skip('batching-failures', `additional failures in the same CI run; collect until ${isoAt(until)}`,
-        { ...baseline, failureBatchUntil: until }, { keepNextAllowAt: Boolean(previous?.nextAllowAt) });
+        { ...baseline, failureBatchUntil: until, heldFailureAttempts, rerunningChecks: result.next.rerunningChecks },
+        { keepNextAllowAt: Boolean(previous?.nextAllowAt) });
     }
   }
   // 本轮零队列自动入队成功:只由检查通过/无阻塞 bot 评论构成的新事件不再额外唤起模型,推进基线并等待合并队列终态;
