@@ -531,7 +531,10 @@ Object.assign(english,{
  '未测':'Untested',
  '补齐缺失 ({pairs} 次)':'Fill missing ({pairs})',
  '补测缺题 (+{count})':'Run missing (+{count})',
- '补充强度':'Add effort'
+ '补充强度':'Add effort',
+ '部分作答 Worker 正在等待你的确认。请在侧栏打开评测主任务查看对应 Worker 处理确认；插件不会代替你批准或自动催办。':'One or more evaluation Workers are waiting for your confirmation. Open the coordinator task in the sidebar to handle Worker approvals; the plugin will not approve or nudge automatically.',
+ '部分 Worker 结束本轮后未产生有效终态且占满槽位（可能是审批超时被取消，或旧版 Cindy 未识别异常终态）。请打开评测主任务检查对应 Worker，或升级 Cindy 后重试；已有成绩已保存。':'Workers exited without a recognized terminal state and are still holding all slots (for example after an approval timeout cancellation or on an older Cindy build). Open the coordinator task to inspect those Workers or update Cindy and retry; saved scores are preserved.',
+ 'Worker 未返回有效终态，等待检查或处理':'Worker exited without a valid terminal state; awaiting inspection'
 });
 if(typeof window!=='undefined'){
  // Match the source HTML until Host locale resolves; rejection still selects English.

@@ -1911,3 +1911,74 @@ test('status and read-only tools expose archived online suites newest-first with
  assert.equal(startRes.ok,false);
  assert.match(startRes.message,/未找到题库/);
 });
+
+test('hidden coordinator auto-reveals and surfaces awaiting_confirmation when a Worker waits for user approval while sibling Workers still settle',async()=>{
+ const b=bridge(),hiddenCalls=[];let hiddenState=false;
+ b.cindy.tasks.capabilities=async()=>({operations:['create','send','getRun','setHidden'],hiddenTasks:true});
+ const origCreate=b.cindy.tasks.create,origGet=b.cindy.tasks.get;
+ b.cindy.tasks.create=async x=>{hiddenState=x.hidden===true;const t=await origCreate(x);t.hidden=hiddenState;return t;};
+ b.cindy.tasks.get=async x=>{const t=await origGet(x);return t?{...t,hidden:hiddenState}:t;};
+ b.cindy.tasks.setHidden=async x=>{hiddenCalls.push(x);hiddenState=x.hidden;return {ok:true};};
+ const twoCfg={...args,configurations:[configuration,{...configuration,effort:'low'}],concurrency:2};
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:true,waitingForUser:false,capacity:{hardLimit:2,remainingSlots:2},workers:[]});
+ await b.ui('start','start',twoCfg);
+ assert.equal(b.config.batch.coordinator.hidden,true);
+ assert.equal(hiddenCalls.length,0);
+ const [first,second]=b.config.batch.items;
+ const w1=worker(b,{label:'eval-'+first.runId.replaceAll('-','').slice(0,27),working_dir:first.prepared.workspace,status:'done',lastTurnEndedAt:2000});
+ const w2=worker(b,{worker_id:'w2',session_id:'s2',label:'eval-'+second.runId.replaceAll('-','').slice(0,27),working_dir:second.prepared.workspace,effort:'low',status:'running',is_working:true,waitingForUser:true,lastTurnEndedAt:null});
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,waitingForUser:false,capacity:{hardLimit:2,remainingSlots:0},workers:[w1,w2]});
+ await b.ui('poll','query');
+ assert.equal(hiddenCalls.length,1);
+ assert.equal(hiddenCalls[0].hidden,false);
+ assert.equal(b.config.batch.phase,'awaiting_confirmation');
+ assert.equal(b.config.batch.waitingForUser,true);
+ assert.match(b.config.batch.message,/Worker/);
+ assert.equal(b.config.batch.items[0].status,'graded');
+ assert.equal(b.config.batch.items[1].status,'awaiting_confirmation');
+ assert.equal(b.calls.filter(x=>x.releaseWorker).length,1);
+});
+
+test('cold-start start dispatch sets lastCheckAt so an immediate poll before leadWorking does not send schedule-1',async()=>{
+ const b=bridge();
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,waitingForUser:false,capacity:{hardLimit:4,remainingSlots:4},workers:[]});
+ await b.ui('start','start',args);
+ assert.equal(b.calls.filter(x=>x.send).length,1);
+ assert.ok(Number.isFinite(b.config.batch.lastCheckAt)&&b.config.batch.lastCheckAt>0);
+ await b.ui('poll-immediate','query');
+ assert.equal(b.calls.filter(x=>x.send).length,1);
+ assert.equal(b.calls.some(x=>x.send?.requestKey?.includes(':schedule-')),false);
+});
+
+test('idle Workers without terminal completion occupying all slots reveal coordinator and surface blocked state',async()=>{
+ const b=bridge(),hiddenCalls=[];let hiddenState=false;
+ b.cindy.tasks.capabilities=async()=>({operations:['create','send','getRun','setHidden'],hiddenTasks:true});
+ const origCreate=b.cindy.tasks.create,origGet=b.cindy.tasks.get;
+ b.cindy.tasks.create=async x=>{hiddenState=x.hidden===true;const t=await origCreate(x);t.hidden=hiddenState;return t;};
+ b.cindy.tasks.get=async x=>{const t=await origGet(x);return t?{...t,hidden:hiddenState}:t;};
+ b.cindy.tasks.setHidden=async x=>{hiddenCalls.push(x);hiddenState=x.hidden;return {ok:true};};
+ const twoCfg={...args,configurations:[configuration,{...configuration,effort:'low'}],concurrency:1};
+ await b.ui('start','start',twoCfg);
+ const [first]=b.config.batch.items;
+ const stalledAt=Date.now()-60000;
+ const stalledWorker=worker(b,{
+  label:'eval-'+first.runId.replaceAll('-','').slice(0,27),
+  working_dir:first.prepared.workspace,
+  status:'idle',
+  is_working:false,
+  queued_count:0,
+  queue_paused:false,
+  waitingForUser:false,
+  completedAt:null,
+  failedAt:null,
+  lastTurnStartedAt:stalledAt-5000,
+  lastTurnEndedAt:stalledAt,
+ });
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,waitingForUser:false,capacity:{hardLimit:1,remainingSlots:0},workers:[stalledWorker]});
+ await b.ui('poll-stalled','query');
+ assert.equal(hiddenCalls.length,1);
+ assert.equal(hiddenCalls[0].hidden,false);
+ assert.equal(b.config.batch.phase,'blocked');
+ assert.match(b.config.batch.message,/未产生有效终态/);
+ assert.equal(b.config.batch.items[0].waitReason,'Worker 未返回有效终态，等待检查或处理');
+});
