@@ -8414,8 +8414,9 @@ test('a follow-up running on another computer makes the card read-only, refuses 
   const html = rt.lastCard(viewed.callId).html;
   assert.match(html, /Mac Studio 上的任务正在跟进/);
   assert.deepEqual(actionsOf(html), ['pr:open-task']);
-  // Hosts only navigate natively to local tasks; the click handoff carries the device-qualified link.
-  assert.doesNotMatch(html, /data-ghost-session-link/);
+  // Newer hosts navigate natively via the device-qualified session link; older hosts
+  // strip that attribute and fall back to the pr:open-task click handoff below.
+  assert.match(html, /data-ghost-action="pr:open-task" data-ghost-session-link="cindy:\/\/session\/s-remote\?device=studio"/);
 
   const claimed = await rt.tool({ repo: 'octo/repo', pr: 42, claim_follow: true, session_context: { session_id: 's-orig' } });
   assert.equal(claimed.reply.result.disposition, 'existing_task');
