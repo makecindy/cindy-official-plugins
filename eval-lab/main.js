@@ -198,6 +198,9 @@ function acceptedWorkerConfig(item,route,workingDir){
 const workerCompletedAt=w=>w.status==='done'?(w.lastTurnEndedAt||w.completedAt||null):null;
 const workerTerminalAt=w=>w.status==='done'?(w.lastTurnEndedAt||w.completedAt||null):(w.failedAt||w.lastTurnEndedAt||w.completedAt||null);
 const UNRELEASABLE_SLOTS_MSG='部分失败 Worker 无法自动释放槽位，已暂停派发；请升级 Cindy 或移除该模型后继续，已有成绩已保存。';
+const WORKER_CONFIRMATION_MSG='部分作答 Worker 正在等待你的确认。请在侧栏打开评测主任务查看对应 Worker 处理确认；插件不会代替你批准或自动催办。';
+const IDLE_UNSETTLED_SLOTS_MSG='部分 Worker 结束本轮后未产生有效终态且占满槽位（可能是审批超时被取消，或旧版 Cindy 未识别异常终态）。请打开评测主任务检查对应 Worker，或升级 Cindy 后重试；已有成绩已保存。';
+const isStalledIdleWorker=(w,now)=>!workerPending(w)&&w.status==='idle'&&!workerCompletedAt(w)&&!w.failedAt&&Number.isFinite(w.lastTurnStartedAt)&&w.lastTurnStartedAt>0&&Number.isFinite(w.lastTurnEndedAt)&&w.lastTurnEndedAt>=w.lastTurnStartedAt&&now-w.lastTurnEndedAt>30000;
 const isUnreleasableTerminalError=(w,e)=>w.status!=='done'&&(e?.code==='STALE_REVISION'||/Worker has no matching (?:successful|terminal) completion/i.test(e?.message||''));
 const pendingWorkerRelease=(j,team)=>j.items.some(item=>{
  if(!item.terminalReceipt||!item.workerId||item.released)return false;
@@ -307,25 +310,28 @@ async function advanceCoordinator(j){
   for(const wave of [...readyWaves,...permissionWaves.filter(w=>w.state.team)]){
    const st=wave.state,team=await cindy.tasks.getTeam({taskId:st.coordinator.taskId});
    if(!team.ok)throw Error('无法核对协同状态');
-   st.capacity=team.capacity;st.coordinatorUsage=team.coordinatorUsage;st.leadWorking=!!team.leadWorking;st.waitingForUser=!!team.waitingForUser;
+   st.capacity=team.capacity;st.coordinatorUsage=team.coordinatorUsage;st.leadWorking=!!team.leadWorking;
    const activeWorkers=team.workers.filter(workerPending);
-   if(permissionWaves.includes(wave)){preObserved.push({wave,team,blocked:true,activeWorkers});continue;}
+   const waitingWorkers=team.workers.filter(w=>!!w.waitingForUser);
+   st.waitingForUser=!!team.waitingForUser||waitingWorkers.length>0;
+   if(permissionWaves.includes(wave)){preObserved.push({wave,team,blocked:true,activeWorkers,waitingWorkers});continue;}
    if(team.waitingForUser){
     await revealCoordinator(j,wave);
     if(waves.length===1){j.phase='awaiting_confirmation';j.message='评测主任务正在等待你的确认。请在侧栏打开评测主任务处理确认；插件不会代替你批准或自动催办。';await saveBatch(j);return finishBatchView(j);}
-    preObserved.push({wave,team,waiting:true,activeWorkers});continue;
+    preObserved.push({wave,team,waiting:true,activeWorkers,waitingWorkers});continue;
    }
+   if(waitingWorkers.length>0)await revealCoordinator(j,wave);
    if(j.status!=='stopping'&&await coordinatorApprovalBlocked(j,wave)){
     if(waves.length===1)return finishBatchView(j);
-    preObserved.push({wave,team,blocked:true,activeWorkers});continue;
+    preObserved.push({wave,team,blocked:true,activeWorkers,waitingWorkers});continue;
    }
-   preObserved.push({wave,team,activeWorkers,runnable:true});
+   preObserved.push({wave,team,activeWorkers,waitingWorkers,runnable:true});
   }
   const totalActive=preObserved.reduce((n,o)=>n+o.activeWorkers.length,0);
   const observed=[];
   for(const o of preObserved){
    if(!o.runnable){observed.push(o);continue;}
-   const {wave,team,activeWorkers}=o;
+   const {wave,team,activeWorkers,waitingWorkers}=o;
    await settleWorkers(j,team,wave,{otherActiveWorkers:totalActive});
    const pending=wave.items.filter(x=>!doneItem(x)&&!x.cancelRequested&&!x.deferredTimingGrade&&x.prepared&&x.status!=='blocked'&&!team.workers.some(w=>w.label===workerLabel(x.runId)));
    const cancelActive=wave.items.filter(x=>x.cancelRequested&&!doneItem(x)).map(x=>team.workers.find(w=>w.label===workerLabel(x.runId))).filter(w=>w&&workerPending(w)).map(w=>w.label);
@@ -333,7 +339,7 @@ async function advanceCoordinator(j){
     .filter(x=>team.workers.some(w=>w.worker_id===x.workerId&&w.session_id===x.taskId&&w.label===workerLabel(x.runId)&&workerTerminalAt(w)===x.releaseRejectedAt))
     .map(x=>x.workerId);
    const teamRemaining=Math.max(0,(team.capacity?.remainingSlots??1)+wave.items.filter(x=>x.released&&team.workers.some(w=>w.worker_id===x.workerId)).length);
-   observed.push({wave,team,activeWorkers,pending,cancelActive:[...cancelActive,...archiveRejected],archiveRejected,teamRemaining,quota:0});
+   observed.push({wave,team,activeWorkers,waitingWorkers,pending,cancelActive:[...cancelActive,...archiveRejected],archiveRejected,teamRemaining,quota:0});
   }
   if(totalActive===0)await gradeDeferredTimingItems(j);
   const runnable=observed.filter(o=>!o.waiting&&!o.blocked);
@@ -366,7 +372,7 @@ async function advanceCoordinator(j){
    }
    if(sentThisTick){
    }else if(!st.controlRun){
-    if(wave.items.some(x=>!doneItem(x)&&!x.cancelRequested)){await coordinatorMessage(j,st.plan.prompt,'start',wave);st.schedulerVersion=2;st.scheduleSignature=JSON.stringify(assignments.map(x=>x.label));}
+    if(wave.items.some(x=>!doneItem(x)&&!x.cancelRequested)){await coordinatorMessage(j,st.plan.prompt,'start',wave);st.schedulerVersion=2;st.scheduleSignature=JSON.stringify(assignments.map(x=>x.label));st.lastCheckAt=Date.now();}
    }else if(st.schedulerVersion!==2){
     if(pending.length||activeWorkers.length)await coordinatorMessage(j,'协调计划位于 '+JSON.stringify(st.plan.path)+'。改用程序调度清单：每次创建前读取 '+JSON.stringify(schedule.path)+'，仅派发 assignments，禁止重建 active/settled。插件确认交卷和评分后自动释放槽位；保留现有作答，不自行归档或重新作答。','scheduler-workspace-v1',wave);
     st.schedulerVersion=2;
@@ -379,12 +385,15 @@ async function advanceCoordinator(j){
     }
    }
   }
-  const anyWaiting=observed.some(o=>o.waiting),anyBlocked=observed.some(o=>o.blocked);
+  const anyWaiting=observed.some(o=>o.waiting),anyWorkerWaiting=observed.some(o=>o.waitingWorkers?.length>0),anyBlocked=observed.some(o=>o.blocked);
   const anyLeadWorking=observed.some(o=>o.team.leadWorking),anyPendingRelease=runnable.some(o=>pendingWorkerRelease({items:o.wave.items},o.team));
   const waitingForArchive=runnable.some(o=>o.archiveRejected.length&&o.pending.length&&o.teamRemaining===0);
-  j.leadWorking=anyLeadWorking;j.waitingForUser=anyWaiting;
+  const now=Date.now();
+  const stalledIdleWaves=runnable.filter(o=>o.team.workers.some(w=>isStalledIdleWorker(w,now)));
+  j.leadWorking=anyLeadWorking;j.waitingForUser=anyWaiting||anyWorkerWaiting;
   if(permissionWaves.length){j.phase='permission';j.message=permMessage;}
   else if(anyWaiting){j.phase='awaiting_confirmation';j.message='评测主任务正在等待你的确认。请在侧栏打开评测主任务处理确认；插件不会代替你批准或自动催办。';}
+  else if(anyWorkerWaiting){j.phase='awaiting_confirmation';j.message=WORKER_CONFIRMATION_MSG;}
   else if(anyBlocked){j.phase='blocked';}
   else if(stalled){j.phase='blocked';j.message='派发尚未确认，已暂停自动催办；现有作答保留。';}
   else if(anyPendingRelease||(!totalActive&&runnable.every(o=>o.quota===0)&&waitingForArchive)){j.phase='coordinating';j.message='正在确认 Worker 槽位释放，已有成绩已保存。';}
@@ -399,6 +408,16 @@ async function advanceCoordinator(j){
   }
   else if(!totalActive&&!anyLeadWorking&&runnable.every(o=>o.quota===0)&&j.items.some(x=>x.releaseRejectedAt&&!x.released)&&j.items.some(x=>!doneItem(x)&&!x.cancelRequested&&x.status!=='blocked')){
    j.phase='blocked';j.message=UNRELEASABLE_SLOTS_MSG;
+  }
+  else if(!totalActive&&!anyLeadWorking&&runnable.every(o=>o.quota===0)&&stalledIdleWaves.length>0&&j.items.some(x=>!doneItem(x)&&!x.cancelRequested&&x.status!=='blocked')){
+   for(const o of stalledIdleWaves){
+    await revealCoordinator(j,o.wave);
+    for(const w of o.team.workers.filter(w=>isStalledIdleWorker(w,now))){
+     const item=o.wave.items.find(x=>!doneItem(x)&&!x.cancelRequested&&workerLabel(x.runId)===w.label);
+     if(item)item.waitReason='Worker 未返回有效终态，等待检查或处理';
+    }
+   }
+   j.phase='blocked';j.message=IDLE_UNSETTLED_SLOTS_MSG;
   }
   else {j.phase=totalActive?'answering':'coordinating';j.message='主任务按调度清单并行派发，交卷后独立评分并释放槽位。';}
   delete j.retryAt;delete j.readRetryCount;await saveBatch(j);

@@ -26,7 +26,7 @@ test('browser dates follow Host language with English fallback',async()=>{
  }
 });
 test('dynamic batch messages, parameterized counts and diagnostic prefixes use English fallback',()=>{
- for(const text of ['请更新 Cindy 以使用主任务协调评测','同时作答数必须为正整数','单批最多 200 份作答，请分批运行','Worker 实际配置或目录不匹配，未计分','本批已结束；环境受阻的作答不计入正式总分。','宿主正在核对执行结果；不会重复发送，也不会计为零分。','等待自动审批或用户确认']){
+ for(const text of ['请更新 Cindy 以使用主任务协调评测','同时作答数必须为正整数','单批最多 200 份作答，请分批运行','Worker 实际配置或目录不匹配，未计分','本批已结束；环境受阻的作答不计入正式总分。','宿主正在核对执行结果；不会重复发送，也不会计为零分。','等待自动审批或用户确认','部分作答 Worker 正在等待你的确认。请在侧栏打开评测主任务查看对应 Worker 处理确认；插件不会代替你批准或自动催办。','部分 Worker 结束本轮后未产生有效终态且占满槽位（可能是审批超时被取消，或旧版 Cindy 未识别异常终态）。请打开评测主任务检查对应 Worker，或升级 Cindy 后重试；已有成绩已保存。','Worker 未返回有效终态，等待检查或处理']){
   assert.equal(translate('zh-CN',text),text);assert.doesNotMatch(translate('ja',text),/[\u3400-\u9fff]/);
  }
  assert.equal(translate('en','{count} 份同时作答',{count:3}),'3 concurrent answers');
