@@ -5,6 +5,8 @@ const { createHash } = require('node:crypto');
 const { loadConfig, configStatus, stateFilename } = require('./paths.cjs');
 const { startExternal, deliver } = require('./commands.cjs');
 
+const { openProducer, dispatchReserved } = require('./producer-counters.cjs');
+
 const eventNames = new Set(['TaskStateChanged', 'SelectedSessionChanged', 'HarnessEvent']);
 let busy = false;
 
@@ -45,11 +47,10 @@ function matchingCommands(config, event, audience) {
   return commands;
 }
 
-async function dispatch({ configPath, event, audience, eligibleCommands, onlyCommands }) {
+async function dispatch({ event, audience, eligibleCommands, onlyCommands }, { config, source, cwd }) {
   if (event?.v !== 1 || !eventNames.has(event.hook_event_name)) fail('INVALID_EVENT');
   const input = Buffer.from(JSON.stringify(event), 'utf8');
   if (input.length > 16384) fail('EVENT_TOO_LARGE');
-  const { config, source, cwd } = await loadConfig(configPath);
   const builtin = source === 'builtin';
   const commands = matchingCommands(config, event, audience);
   if (!commands.length) return { ok: true, delivered: 0 };
@@ -117,10 +118,21 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
     const result = await configStatus(request.params?.configPath);
     return reply(request.id, { result });
   }
+  if (request?.method === 'counter_open') {
+    // A replacement page may start while its predecessor is still in dispatch.
+    // The filesystem lease orders these operations, even in different workers.
+    try { return reply(request.id, { result: await openProducer(request.params ?? {}) }); }
+    catch (err) { return reply(request.id, { result: { ok: false, code: err.hookCode || 'COUNTER_STORE_UNAVAILABLE', delivered: 0 } }); }
+  }
   if (request?.method !== 'dispatch') return reply(request?.id, { error: { code: -32601, message: 'Method not found' } });
   if (busy) return reply(request.id, { result: { ok: false, code: 'DISPATCH_BUSY', delivered: 0 } });
   busy = true;
-  try { reply(request.id, { result: await dispatch(request.params ?? {}) }); }
+  try {
+    const params = request.params ?? {};
+    const registration = await loadConfig(params.configPath);
+    const result = await dispatchReserved(params, dispatch, registration);
+    reply(request.id, { result });
+  }
   catch (err) { reply(request.id, { result: { ok: false, code: err.hookCode || 'CONFIG_UNAVAILABLE', delivered: 0 } }); }
   finally { busy = false; }
 });

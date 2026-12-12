@@ -37,6 +37,9 @@ async function fixture() {
     cindy: { onHostMessage: handler => { receive = handler; }, send() {},
       host: { call: async (_, name, args) => ({ content: [{ type: 'text', text: JSON.stringify(rpc(name, args)) }] }) },
       node: { request: async ({ method, params }) => {
+        if (method === 'counter_open') return { ok: true, result: {
+          ok: true, producerId: 'unit', revisionHigh: 0, selectionSeq: 0, receiverSessions: [], source: 'new',
+        } };
         if (method === 'dispatch') packets.push(params.event);
         return { ok: true, result: { ok: true, delivered: 1 } };
       } } },
