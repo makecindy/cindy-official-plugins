@@ -13,6 +13,7 @@ import { promises as fsPromises } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import lib from '../cindy-herdr/panel-lib.js';
+import { defaultSocketPath, socketEndpoint } from '../cindy-herdr/node/socket-path.cjs';
 
 const { WIDE_CHAR, graphemes, isWideGrapheme, specialKey, dirName } = lib;
 
@@ -79,6 +80,29 @@ test('directory names keep only the last segment', () => {
   assert.equal(dirName(null), '');
 });
 
+test('Windows resolves the default socket under APPDATA and names the pipe', () => {
+  const env = { APPDATA: 'C:\\Users\\tester\\AppData\\Roaming' };
+  assert.equal(
+    defaultSocketPath(env, 'win32', 'C:\\Users\\tester'),
+    'C:\\Users\\tester\\AppData\\Roaming\\herdr\\herdr.sock'
+  );
+  assert.equal(
+    defaultSocketPath({ ...env, HERDR_SESSION: 'agents' }, 'win32', 'C:\\Users\\tester'),
+    'C:\\Users\\tester\\AppData\\Roaming\\herdr\\sessions\\agents\\herdr.sock'
+  );
+  assert.equal(
+    socketEndpoint('C:\\Users\\tester\\AppData\\Roaming\\herdr\\herdr.sock', 'win32'),
+    '\\\\.\\pipe\\C:\\Users\\tester\\AppData\\Roaming\\herdr\\herdr.sock'
+  );
+});
+
+test('socket resolution honours overrides and keeps Unix paths unchanged', () => {
+  assert.equal(defaultSocketPath({ HERDR_SOCKET_PATH: '/tmp/custom.sock' }, 'linux', '/home/tester'), '/tmp/custom.sock');
+  assert.equal(defaultSocketPath({ XDG_CONFIG_HOME: '/tmp/config' }, 'linux', '/home/tester'), '/tmp/config/herdr/herdr.sock');
+  assert.equal(defaultSocketPath({}, 'linux', '/home/tester'), '/home/tester/.config/herdr/herdr.sock');
+  assert.equal(socketEndpoint('/tmp/herdr.sock', 'linux'), '/tmp/herdr.sock');
+});
+
 test('the panel page loads the shared library before the panel script', () => {
   const html = readFileSync(path.join(root, 'cindy-herdr', 'panel.html'), 'utf8');
   const lib = html.indexOf('panel-lib.js');
@@ -117,7 +141,7 @@ test('the worker socket timer waits longer than the Herdr-side wait', async () =
       }, replyAfterMs);
     });
   });
-  await new Promise((resolve) => server.listen(socketPath, resolve));
+  await new Promise((resolve) => server.listen(socketEndpoint(socketPath), resolve));
 
   const worker = spawn(process.execPath, [path.join(root, 'cindy-herdr', 'node', 'worker.cjs')], {
     env: { ...process.env, HERDR_SOCKET_PATH: socketPath },
@@ -1285,7 +1309,7 @@ test('a subscription handover delivers each event exactly once', async () => {
       }
     });
   });
-  await new Promise((resolve) => server.listen(socketPath, resolve));
+  await new Promise((resolve) => server.listen(socketEndpoint(socketPath), resolve));
 
   const worker = spawn(process.execPath, [path.join(root, 'cindy-herdr', 'node', 'worker.cjs')], {
     env: { ...process.env, HERDR_SOCKET_PATH: socketPath },
