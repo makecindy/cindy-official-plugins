@@ -64,19 +64,47 @@ function isRealDirectory(dirPath) {
   try { return fs.statSync(dirPath).isDirectory(); } catch { return false; }
 }
 
-function isPathInside(candidate, root) {
-  const rel = path.relative(
-    process.platform === 'win32' ? root.toLowerCase() : root,
-    process.platform === 'win32' ? candidate.toLowerCase() : candidate,
-  );
-  return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
+function normalizeComparablePath(value) {
+  return process.platform === 'win32' ? value.toLowerCase() : value;
+}
+
+function sameRealPath(a, b) {
+  return normalizeComparablePath(a) === normalizeComparablePath(b);
+}
+
+function isStrictlyInside(candidate, root) {
+  const rel = path.relative(normalizeComparablePath(root), normalizeComparablePath(candidate));
+  return Boolean(rel) && !rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel);
+}
+
+function readSmallRegularFile(filePath) {
+  let st;
+  try {
+    st = fs.lstatSync(filePath);
+  } catch {
+    return null;
+  }
+  if (!st.isFile() || st.size <= 0 || st.size > MAX_GIT_POINTER_BYTES) return null;
+  try {
+    return fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Resolve linked git worktree metadata directories (`.git` common dir and worktree gitdir) for
- * a local task `cwd`. Inside a linked worktree, `.git` is a pointer file referencing the base
- * repo's `.git/worktrees/<name>` outside `cwd`; sandboxes scoped only to `cwd` reject even
- * `git remote -v` unless the verified git metadata directory is included in `additionalDirectories`.
+ * Resolve the verified linked git worktree common `.git` directory for a local task `cwd`.
+ * Inside a linked worktree, `.git` is a pointer file referencing `<common>/worktrees/<name>`
+ * outside `cwd`; sandboxes scoped only to `cwd` reject even read-only `git` commands unless
+ * the common `.git` directory is included in `additionalDirectories`.
+ *
+ * Security invariant: code inside `cwd` can forge `<cwd>/.git`, so we NEVER trust a forward
+ * pointer alone or standalone `.git` directories. We require:
+ *   1. `<wt>/.git` is a regular non-symlink file with `gitdir: <realGitDir>`.
+ *   2. `<realGitDir>/gitdir` is a regular non-symlink file pointing back to `<wt>/.git`.
+ *   3. `<realGitDir>/commondir` is a regular non-symlink file resolving to `<realCommon>`
+ *      containing regular `HEAD`, directory `objects`, and directory `worktrees`.
+ *   4. `<realGitDir>` lives strictly inside `<realCommon>/worktrees/`.
  */
 function resolveWorktreeGitDirs(cwd) {
   if (typeof cwd !== 'string' || !cwd.trim()) return [];
@@ -100,50 +128,57 @@ function resolveWorktreeGitDirs(cwd) {
       continue;
     }
     if (st.isDirectory()) return [];
-    if (!st.isFile() || st.size <= 0 || st.size > MAX_GIT_POINTER_BYTES) return [];
+    const raw = readSmallRegularFile(dotGit);
+    if (raw === null) return [];
 
-    let raw;
-    try {
-      raw = fs.readFileSync(dotGit, 'utf8');
-    } catch {
-      return [];
-    }
     const match = /^gitdir:\s*([^\r\n\0]+?)\s*$/m.exec(raw);
     if (!match) return [];
 
+    let realDotGit;
     let realGitDir;
     try {
+      realDotGit = fs.realpathSync(dotGit);
       realGitDir = fs.realpathSync(path.resolve(dir, match[1].trim()));
     } catch {
       return [];
     }
     if (!isRealDirectory(realGitDir) || !isRegularFile(path.join(realGitDir, 'HEAD'))) return [];
 
-    const dirs = [];
-    const commonFile = path.join(realGitDir, 'commondir');
-    let commonSt;
-    try { commonSt = fs.lstatSync(commonFile); } catch { commonSt = null; }
-    if (commonSt && commonSt.isFile() && commonSt.size > 0 && commonSt.size <= MAX_GIT_POINTER_BYTES) {
-      try {
-        const rawCommon = fs.readFileSync(commonFile, 'utf8').trim();
-        if (rawCommon && !/[\r\n\0]/.test(rawCommon)) {
-          const realCommon = fs.realpathSync(path.resolve(realGitDir, rawCommon));
-          if (isRealDirectory(realCommon)
-            && isRegularFile(path.join(realCommon, 'HEAD'))
-            && isRealDirectory(path.join(realCommon, 'objects'))) {
-            dirs.push(realCommon);
-            if (!isPathInside(realGitDir, realCommon)) dirs.push(realGitDir);
-            return dirs;
-          }
-        }
-      } catch {
-        // Fall through to standalone gitdir verification.
-      }
+    const rawBackPtr = readSmallRegularFile(path.join(realGitDir, 'gitdir'));
+    if (rawBackPtr === null) return [];
+    const trimmedBackPtr = rawBackPtr.trim();
+    if (!trimmedBackPtr || /[\r\n\0]/.test(trimmedBackPtr)) return [];
+    let realBackPtr;
+    try {
+      realBackPtr = fs.realpathSync(path.resolve(realGitDir, trimmedBackPtr));
+    } catch {
+      return [];
     }
-    if (isRealDirectory(path.join(realGitDir, 'objects'))) {
-      dirs.push(realGitDir);
+    if (!sameRealPath(realBackPtr, realDotGit)) return [];
+
+    const rawCommon = readSmallRegularFile(path.join(realGitDir, 'commondir'));
+    if (rawCommon === null) return [];
+    const trimmedCommon = rawCommon.trim();
+    if (!trimmedCommon || /[\r\n\0]/.test(trimmedCommon)) return [];
+
+    let realCommon;
+    let realWorktreesRoot;
+    try {
+      realCommon = fs.realpathSync(path.resolve(realGitDir, trimmedCommon));
+      realWorktreesRoot = fs.realpathSync(path.join(realCommon, 'worktrees'));
+    } catch {
+      return [];
     }
-    return dirs;
+    if (
+      !isRealDirectory(realCommon)
+      || !isRegularFile(path.join(realCommon, 'HEAD'))
+      || !isRealDirectory(path.join(realCommon, 'objects'))
+      || !isRealDirectory(realWorktreesRoot)
+      || !isStrictlyInside(realGitDir, realWorktreesRoot)
+    ) {
+      return [];
+    }
+    return [realCommon];
   }
   return [];
 }

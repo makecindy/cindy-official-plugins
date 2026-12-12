@@ -1560,10 +1560,16 @@ export function eventReport(events, snap, exhausted = false) {
   return lines.join('\n');
 }
 
-/** 这次要报的事件的身份:同一批事件重复放行才算重试。 */
-function eventKey(events) {
+function checkEventIdentity(c) {
+  const name = c.workflowName ? `${c.workflowName}\u0000${c.name}` : c.name;
+  return `${name}@${checkAttempt(c)}`;
+}
+
+/** 这次要报的事件的身份:同一批事件重复放行才算重试。纳入提交 SHA 与检查运行身份,确保新提交或重跑同名失败必破静默。 */
+function eventKey(events, headSha = '') {
   const parts = events.map((e) => {
-    if (e.kind === 'checks-failed') return `${e.kind}:${e.failed.map((c) => (c.workflowName ? `${c.workflowName}\u0000${c.name}` : c.name)).sort().join(',')}`;
+    if (e.kind === 'checks-failed') return `${e.kind}:${e.failed.map(checkEventIdentity).sort().join(',')}`;
+    if (e.kind === 'checks-finished') return `${e.kind}:${e.count}:${e.failed.map(checkEventIdentity).sort().join(',')}`;
     if (e.kind === 'remarks') return `${e.kind}:${e.remarks.map((r) => `${r.id}@${r.at}`).sort().join(',')}`;
     if (e.kind === 'merge-queue') return `${e.kind}:${e.blockers.join(',')}`;
     if (e.kind === 'wait-changed') return `${e.kind}:${e.signature}`;
@@ -1571,6 +1577,7 @@ function eventKey(events) {
     if (e.kind === 'auto-merge-notice') return e.key;
     return e.kind;
   });
+  if (headSha) parts.push(`head:${headSha}`);
   return createHash('sha256').update(parts.sort().join('\n')).digest('hex').slice(0, 16);
 }
 
@@ -1875,7 +1882,9 @@ function decideFollowUp({
   const passPending = (reason, detail, report, key, nextWatch) => {
     const decidedRuleIds = ruleResult?.state?.entries.filter(row => row.allow !== undefined).map(row => row.candidate.id);
     const nextPendingWatch = pendingWatch ?? (decidedRuleIds?.length ? { ...nextWatch, decidedRuleIds } : nextWatch);
-    const samePending = pendingKey === key;
+    const prevHeadSha = previous?.lastResult?.headSha ?? previous?.headOid ?? null;
+    const headMoved = Boolean(snap?.latestCommitOid && prevHeadSha && snap.latestCommitOid !== prevHeadSha);
+    const samePending = pendingKey === key && !headMoved;
     const prevStuckSilenced = samePending && Boolean(previous?.stuckSilenced);
     const repeatFinalBackoff = samePending && isPendingStuckBackoffRetry(previous, now, minPassSpacingMs);
     const attempt = samePending ? Math.max(1, emptyPass ? pendingCount : pendingCount + 1) : 1;
@@ -2163,7 +2172,7 @@ function decideFollowUp({
       reason,
       `events=[${kinds.join(',')}]; verdict=${snap.verdict}${hasAutoMergeNotice ? `; ${autoMergeNotice.reason}: ${autoMergeNotice.detail}` : ''}`,
       eventReport(result.events, snap, result.exhausted),
-      eventKey(result.events),
+      eventKey(result.events, snap.latestCommitOid ?? ''),
       result.next,
     );
     if (delivery.exitCode === EXIT_PASS && kinds.some((kind) => kind === 'checks-failed' || kind === 'checks-finished')

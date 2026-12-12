@@ -5403,16 +5403,91 @@ test('unacked pending updates escalate backoff (30m -> 30m -> 60m -> 120m), sile
   assert.equal(fx.readState().stuckSilenced, undefined);
 });
 
-test('cindy-github node worker runPrGateAction reads last_result and finishes rounds without agent shell access', async (t) => {
+test('stuck-silent breaks when a new commit or rerun fails with the exact same check name', async (t) => {
+  const reachStuckSilent = async (fx, initialSnap) => {
+    fx.setSnapshot(initialSnap);
+    for (let i = 0; i < 3; i += 1) {
+      if (i > 0) fx.advance(10);
+      assert.equal((await fx.run(['--json'])).code, 0);
+    }
+    for (const delay of [10, 31, 31, 61, 121]) {
+      fx.advance(delay);
+      assert.equal((await fx.run(['--json'])).code, 0);
+    }
+    fx.advance(10);
+    const silenced = await fx.run(['--triggered', '--json']);
+    assert.equal(silenced.code, 2);
+    assert.equal(silenced.json().reason, 'stuck-silent');
+    assert.equal(fx.readState().stuckSilenced, true);
+  };
+
+  // Case 1: new commit pushes and the same-named check `build` fails again.
+  const fxNewHead = createFixture(t);
+  await reachStuckSilent(fxNewHead, snap({
+    latestCommitOid: 'aaa1111',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true, detailsUrl: 'https://github.com/acme/widgets/actions/runs/100/job/1' })],
+  }));
+  fxNewHead.setSnapshot(snap({
+    latestCommitOid: 'bbb2222',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true, detailsUrl: 'https://github.com/acme/widgets/actions/runs/100/job/1' })],
+  }));
+  fxNewHead.advance(5);
+  const afterNewHead = await fxNewHead.run(['--triggered', '--json']);
+  assert.equal(afterNewHead.code, 0);
+  assert.equal(afterNewHead.json().reason, 'changed');
+  assert.equal(fxNewHead.readState().stuckSilenced, undefined);
+
+  // Case 2: same commit, but `build` is rerun and fails with a new check run identity.
+  const fxRerun = createFixture(t);
+  await reachStuckSilent(fxRerun, snap({
+    latestCommitOid: 'aaa1111',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true, detailsUrl: 'https://github.com/acme/widgets/actions/runs/100/job/1' })],
+  }));
+  fxRerun.setSnapshot(snap({
+    latestCommitOid: 'aaa1111',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true, detailsUrl: 'https://github.com/acme/widgets/actions/runs/101/job/2' })],
+  }));
+  fxRerun.advance(5);
+  const afterRerun = await fxRerun.run(['--triggered', '--json']);
+  assert.equal(afterRerun.code, 0);
+  assert.equal(afterRerun.json().reason, 'changed');
+  assert.equal(fxRerun.readState().stuckSilenced, undefined);
+});
+
+test('cindy-github node worker runPrGateAction runs in-process without spawning process.execPath', async (t) => {
   const { createRequire } = await import('node:module');
   const require = createRequire(import.meta.url);
   const { runPrGateAction } = require('../../cindy-github/node/follow.cjs');
 
   const fx = createFixture(t);
-  const clean = snap({ verdict: 'READY', blockers: [] });
-  fx.setSnapshot(clean);
+  const failing = snap({
+    latestCommitOid: 'aaa1111',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true })],
+  });
+  fx.setSnapshot(failing);
   const wake = await fx.run(['--json']);
   assert.equal(wake.code, 0);
+
+  // Simulate packaged Electron where RunAsNode is disabled and process.execPath is not a Node CLI.
+  const origExecPathDesc = Object.getOwnPropertyDescriptor(process, 'execPath');
+  Object.defineProperty(process, 'execPath', {
+    value: path.join(path.dirname(fx.stateFile()), 'nonexistent-electron-binary'),
+    configurable: true,
+    writable: true,
+  });
+  t.after(() => {
+    if (origExecPathDesc) Object.defineProperty(process, 'execPath', origExecPathDesc);
+  });
 
   const stateDir = path.dirname(fx.stateFile());
   const last = await runPrGateAction(
@@ -5422,6 +5497,31 @@ test('cindy-github node worker runPrGateAction reads last_result and finishes ro
   assert.equal(last.ok, true);
   assert.equal(last.receipt.reason, 'last-result');
   assert.equal(last.receipt.lastResult.decision, 'run');
+
+  const waited = await runPrGateAction(
+    {
+      repo: REPO,
+      pr: NUMBER,
+      action: 'wait',
+      plan: { kind: 'baseline', headSha: 'aaa1111', reason: 'base CI broken', afterMinutes: null, checks: [{ name: 'build' }], threads: [] },
+    },
+    stateDir,
+  );
+  assert.equal(waited.ok, true, waited.error);
+  assert.equal(waited.receipt.reason, 'wait-set');
+  assert.equal(fx.readState().wait.kind, 'baseline');
+
+  const resumed = await runPrGateAction(
+    { repo: REPO, pr: NUMBER, action: 'resume', reason: 'pushed fix' },
+    stateDir,
+  );
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.receipt.reason, 'resumed');
+  assert.equal(fx.readState().wait, undefined);
+
+  fx.setSnapshot(snap({ latestCommitOid: 'bbb2222', verdict: 'READY', blockers: [] }));
+  fx.advance(10);
+  assert.equal((await fx.run(['--json'])).code, 0);
 
   const acked = await runPrGateAction(
     { repo: REPO, pr: NUMBER, action: 'ack' },

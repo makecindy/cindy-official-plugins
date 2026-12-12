@@ -7,6 +7,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const readline = require('node:readline');
 const { execFile } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
 const { promisify } = require('node:util');
 
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -20,8 +21,7 @@ const MAX_SHARED_RATE_LIMIT_MS = 2 * 60 * 60_000;
 const GATE_ACTIONS = new Set(['last_result', 'ack', 'resume', 'wait']);
 const MAX_GATE_RESUME_CHARS = 1000;
 const MAX_GATE_PLAN_BYTES = 32 * 1024;
-const GATE_ACTION_TIMEOUT_MS = 15_000;
-const GATE_ACTION_MAX_BUFFER = 256 * 1024;
+let gateModulePromise = null;
 
 function followSkillDir(installation) {
   const id = path.basename(installation);
@@ -325,10 +325,23 @@ function resolveBundledPrGateScript() {
   return gateScript;
 }
 
+function loadBundledPrGateModule() {
+  if (!gateModulePromise) {
+    gateModulePromise = Promise.resolve()
+      .then(() => import(pathToFileURL(resolveBundledPrGateScript()).href))
+      .catch((error) => {
+        gateModulePromise = null;
+        throw error;
+      });
+  }
+  return gateModulePromise;
+}
+
 /**
  * Execute local-only `pr-heartbeat-gate.mjs` state commands (`--last-result`, `--ack`, `--resume`,
- * `--wait`) from the plugin Node worker so sandboxed agents that cannot execute external skill
- * scripts or write `~/.cache/cindy-pr` can still finish a round cleanly.
+ * `--wait`) directly in-process via the exported `runGate` entry so it works in packaged Cindy
+ * builds (where Electron RunAsNode is disabled and `process.execPath` is not a Node binary)
+ * without needing agent shell access to external skill or cache directories.
  */
 async function runPrGateAction(params, stateDir = defaultPrStateDir()) {
   if (!params || typeof params !== 'object' || Array.isArray(params)) {
@@ -342,9 +355,8 @@ async function runPrGateAction(params, stateDir = defaultPrStateDir()) {
     throw new Error('Invalid action: expected one of last_result, ack, resume, wait');
   }
 
-  const gateScript = resolveBundledPrGateScript();
   const prUrl = `https://github.com/${repo}/pull/${pr}`;
-  const argv = [gateScript, prUrl, '--json'];
+  const argv = [prUrl, '--json'];
   let tempDir = null;
 
   if (action === 'last_result') {
@@ -380,35 +392,27 @@ async function runPrGateAction(params, stateDir = defaultPrStateDir()) {
     }
     childEnv.CINDY_PR_STATE_DIR = stateDir;
 
-    const result = await new Promise((resolve) => {
-      const child = execFile(
-        process.execPath,
-        argv,
-        {
-          encoding: 'utf8',
-          timeout: GATE_ACTION_TIMEOUT_MS,
-          maxBuffer: GATE_ACTION_MAX_BUFFER,
-          windowsHide: true,
-          env: childEnv,
-        },
-        (error, stdout, stderr) => {
-          const exitCode = error
-            ? (typeof error.code === 'number' ? error.code : 1)
-            : 0;
-          resolve({ exitCode, stdout: stdout || '', stderr: stderr || '', error });
-        },
-      );
-      try { child.stdin?.end(); } catch { /* ignore */ }
+    const { runGate } = await loadBundledPrGateModule();
+    if (typeof runGate !== 'function') {
+      throw new Error('Bundled pr-heartbeat-gate.mjs does not export runGate');
+    }
+    let stdout = '';
+    let stderr = '';
+    const exitCode = await runGate(argv, {
+      env: childEnv,
+      readTrigger: async () => null,
+      out: (chunk) => { stdout += String(chunk); },
+      err: (chunk) => { stderr += String(chunk); },
     });
 
     let receipt = null;
-    const trimmedOut = result.stdout.trim();
+    const trimmedOut = stdout.trim();
     if (trimmedOut) {
       try { receipt = JSON.parse(trimmedOut); } catch { /* plain text output */ }
     }
-    if (result.exitCode !== 0) {
-      const msg = (result.stderr || '').trim() || (result.error && result.error.message) || `pr-heartbeat-gate exited with code ${result.exitCode}`;
-      return { ok: false, exitCode: result.exitCode, error: msg, ...(receipt ? { receipt } : {}) };
+    if (exitCode !== 0) {
+      const msg = stderr.trim() || `pr-heartbeat-gate exited with code ${exitCode}`;
+      return { ok: false, exitCode, error: msg, ...(receipt ? { receipt } : {}) };
     }
     return { ok: true, exitCode: 0, ...(receipt ? { receipt } : { output: trimmedOut }) };
   } finally {
