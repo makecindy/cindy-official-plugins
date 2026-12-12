@@ -16,15 +16,19 @@ function savePresets(){try{localStorage.setItem(PRESETS_KEY,JSON.stringify(prese
 const catalogRow=p=>state.models.find(m=>m.model===p.model&&m.harness===p.harness&&m.provider===p.provider&&(m.agentDeviceId||'')===(p.agentDeviceId||''));
 function connectableCatalogRow(r){
  if(!r)return null;
+ // A fallback device must offer the same effort and the same speed mode: speed modes are scored separately, so never downgrade to another set.
+ const fastOk=m=>!r.fast||(r.fast==='ultrafast'?m.ultrafast===true:m.fast===true);
+ const fits=m=>!!m&&fastOk(m)&&(!r.effort||m.efforts.includes(r.effort));
  const exact=catalogRow(r);
- if(exact&&(!r.effort||exact.efforts.includes(r.effort)))return exact;
+ if(fits(exact))return exact;
  if(Array.isArray(r.agentDeviceIds)){
   for(const dev of r.agentDeviceIds){
    const cand=catalogRow({...r,agentDeviceId:dev==='local'?undefined:dev});
-   if(cand&&(!r.effort||cand.efforts.includes(r.effort)))return cand;
+   if(fits(cand))return cand;
   }
  }
- return state.models.find(m=>m.model===r.model&&m.harness===r.harness&&m.provider===r.provider&&(!r.effort||m.efforts.includes(r.effort)))||exact||state.models.find(m=>m.model===r.model&&m.harness===r.harness&&m.provider===r.provider)||null;
+ const sameModel=m=>m.model===r.model&&m.harness===r.harness&&m.provider===r.provider;
+ return state.models.find(m=>sameModel(m)&&fits(m))||(exact&&fastOk(exact)?exact:null)||state.models.find(m=>sameModel(m)&&fastOk(m))||null;
 }
 const defaultEffort=m=>m.defaultEffort&&m.efforts.includes(m.defaultEffort)?m.defaultEffort:m.efforts.includes('medium')?'medium':m.efforts[0];
 const validEfforts=(p,m)=>m.efforts.filter(e=>p.efforts.has(e));
@@ -220,11 +224,14 @@ function bankCoverageOverview(b=bank(),map=bankStandingsMap(b),{allPermissions=f
  }
  const loadedByModel=new Map();
  let totalPickEfforts=0;
+ // Only picks that can still run count as loaded; a pick on an offline device does not satisfy the plan.
  for(const p of picks){
-  const mk=modelIdentity(p),pf=p.fast||false;
+  const cm=catalogRow(p);if(!cm)continue;
+  const mk=modelIdentity(p),pf=p.fast==='ultrafast'&&cm.ultrafast?'ultrafast':p.fast===true&&cm.fast?true:false;
+  const effs=validEfforts(p,cm);if(!effs.length)continue;
   if(!loadedByModel.has(mk))loadedByModel.set(mk,{fasts:new Set(),efforts:new Set()});
   const st=loadedByModel.get(mk);st.fasts.add(pf);
-  for(const e of p.efforts){st.efforts.add(e);totalPickEfforts++;}
+  for(const e of effs){st.efforts.add(e);totalPickEfforts++;}
  }
  const expectedEffortCount=[...expectedByModel.values()].reduce((n,exp)=>n+exp.efforts.size,0);
  const alreadyLoadedExact=incompleteConnectable.length>0&&!permMismatch&&loadedByModel.size===expectedByModel.size&&totalPickEfforts===expectedEffortCount&&[...loadedByModel.entries()].every(([mk,st])=>{
@@ -742,6 +749,8 @@ function history(){
   const costDetailText=r.costUSD==null
    ?(r.costKnownCount>0&&r.answered>0?`${tr('未知')} (${tr('已记录 {known}/{total} 题费用',{known:r.costKnownCount,total:r.answered})})`:tr('未知'))
    :(esc(fmtCTot(r.costUSD))+(r.costApproximate?' ('+tr('官方牌价折算')+')':''));
+  // The row's agentDeviceIds only covers counted attempts; check every attempt so history from other devices is labelled too.
+  const showAttemptDevice=(Array.isArray(r.agentDeviceIds)&&r.agentDeviceIds.length>1)||new Set(r.details.flatMap(d=>d.records.map(x=>x.agentDeviceId||'local'))).size>1;
   let topupBar='';
   if(canTopupBank&&!historyQuestion&&!historyBatch&&typeof connectableCatalogRow==='function'&&typeof effortCoverage==='function'&&typeof pickKey==='function'&&historyMap){
    const cm=connectableCatalogRow(r);
@@ -755,7 +764,7 @@ function history(){
     if(missBtn||effChips)topupBar=`<div class="standing-topup-bar">${missBtn}${effChips}</div>`;
    }
   }
-  return `<details class="standing" data-standing="${esc(r.key)}" ${open.has(r.key)?'open':''}><summary><span class="rank${r.complete&&i===0?' rank-1':''}">${rankText}</span><span class="standing-model"><span class="standing-head-row"><strong>${esc(modelName(r))}</strong>${tags}</span><span class="standing-sub">${[showSubEngine?esc(subEngine):'',esc(subProv),esc(dateText(r.updatedAt)),`${r.attempts} ${esc(tr('份记录'))}`].filter(Boolean).join(' · ')}</span>${miniStrip}</span><span class="standing-stats">${statLines.length?statLines.map(l=>`<span>${esc(l)}</span>`).join(''):`<span>${esc(tr('费用未知'))}</span>`}</span><span class="standing-score standing-score-col"><span class="standing-score-line"><strong>${scoreText(r.total)}</strong><span class="score-denom">/ ${r.required}</span><span class="pill ${tone}">${pct.toFixed(0)}%</span></span><span class="score-bar"><span class="score-fill ${tone}" style="width:${pct.toFixed(1)}%"></span></span><small>${r.complete?tr('已测齐'):tr('已得分')+' · '+tr('已测')+' '+r.answered+' / '+r.required}</small></span><span class="standing-chevron" aria-hidden="true">⌄</span></summary><div class="standing-details">${topupBar}<p class="hint">${tr('耗时')}：${r.totalDurationSeconds==null?tr('未知'):esc(fmtDur(r.totalDurationSeconds))} · ${tr('Token 用量')}：${r.totalTokens==null?tr('未知'):esc(EvalStandings.formatTokens(r.totalTokens))} · ${tr('费用 USD')}：${costDetailText} · ${tr('未知费用不记零；完整成绩与未测齐成绩分开排序。')}</p>${r.details.map(d=>`<details class="question-scores" data-question-score="${esc(r.key+EvalStandings.questionKey(d.question))}" ${openQuestions.has(r.key+EvalStandings.questionKey(d.question))?'open':''}><summary><span>${esc(d.question.title||d.question.questionId)}${d.metrics?`<small>${d.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join(' · ')}</small>`:''}</span><span>${d.score==null?tr('待补测'):scoreText(d.score)+' / 1'}${d.recentBlocked?' · '+tr('最近一次环境受阻'):''}<small>${d.records.length} ${tr('份记录')}</small></span></summary>${d.records.length?d.records.map(x=>`<div class="attempt"><span>${esc(dateText(EvalStandings.stamp(x)))} · ${x.status==='graded'?scoreText(EvalStandings.value(x))+' / 1':esc(window.evalRunStatus(x.status))}${Array.isArray(r.agentDeviceIds)&&r.agentDeviceIds.length>1?' · '+esc(deviceDisplayName(x.agentDeviceId,x.provider)):''}${d.selected.includes(x)?' · '+tr('已计入'):''}${x.interrupted?' · '+esc(tr('含重启中断')):''}${x.metrics?`<small>${x.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join(' · ')}</small>`:''}</span><button class="quiet" data-detail="${esc(x.runId)}">${tr('详情')}</button></div>`).join(''):`<p class="hint">${tr('尚无此版本的有效成绩')}</p>`}</details>`).join('')}</div></details>`;
+  return `<details class="standing" data-standing="${esc(r.key)}" ${open.has(r.key)?'open':''}><summary><span class="rank${r.complete&&i===0?' rank-1':''}">${rankText}</span><span class="standing-model"><span class="standing-head-row"><strong>${esc(modelName(r))}</strong>${tags}</span><span class="standing-sub">${[showSubEngine?esc(subEngine):'',esc(subProv),esc(dateText(r.updatedAt)),`${r.attempts} ${esc(tr('份记录'))}`].filter(Boolean).join(' · ')}</span>${miniStrip}</span><span class="standing-stats">${statLines.length?statLines.map(l=>`<span>${esc(l)}</span>`).join(''):`<span>${esc(tr('费用未知'))}</span>`}</span><span class="standing-score standing-score-col"><span class="standing-score-line"><strong>${scoreText(r.total)}</strong><span class="score-denom">/ ${r.required}</span><span class="pill ${tone}">${pct.toFixed(0)}%</span></span><span class="score-bar"><span class="score-fill ${tone}" style="width:${pct.toFixed(1)}%"></span></span><small>${r.complete?tr('已测齐'):tr('已得分')+' · '+tr('已测')+' '+r.answered+' / '+r.required}</small></span><span class="standing-chevron" aria-hidden="true">⌄</span></summary><div class="standing-details">${topupBar}<p class="hint">${tr('耗时')}：${r.totalDurationSeconds==null?tr('未知'):esc(fmtDur(r.totalDurationSeconds))} · ${tr('Token 用量')}：${r.totalTokens==null?tr('未知'):esc(EvalStandings.formatTokens(r.totalTokens))} · ${tr('费用 USD')}：${costDetailText} · ${tr('未知费用不记零；完整成绩与未测齐成绩分开排序。')}</p>${r.details.map(d=>`<details class="question-scores" data-question-score="${esc(r.key+EvalStandings.questionKey(d.question))}" ${openQuestions.has(r.key+EvalStandings.questionKey(d.question))?'open':''}><summary><span>${esc(d.question.title||d.question.questionId)}${d.metrics?`<small>${d.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join(' · ')}</small>`:''}</span><span>${d.score==null?tr('待补测'):scoreText(d.score)+' / 1'}${d.recentBlocked?' · '+tr('最近一次环境受阻'):''}<small>${d.records.length} ${tr('份记录')}</small></span></summary>${d.records.length?d.records.map(x=>`<div class="attempt"><span>${esc(dateText(EvalStandings.stamp(x)))} · ${x.status==='graded'?scoreText(EvalStandings.value(x))+' / 1':esc(window.evalRunStatus(x.status))}${showAttemptDevice?' · '+esc(deviceDisplayName(x.agentDeviceId,x.provider)):''}${d.selected.includes(x)?' · '+tr('已计入'):''}${x.interrupted?' · '+esc(tr('含重启中断')):''}${x.metrics?`<small>${x.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join(' · ')}</small>`:''}</span><button class="quiet" data-detail="${esc(x.runId)}">${tr('详情')}</button></div>`).join(''):`<p class="hint">${tr('尚无此版本的有效成绩')}</p>`}</details>`).join('')}</div></details>`;
  }).join('')||`<p class="empty">${tr('这个题库还没有成绩。开始评测后，模型总成绩会显示在这里。')}</p>`;
  if(typeof renderHistoryMatrix==='function')renderHistoryMatrix(standingsRows,standingsQuestions);
  if(typeof openRunDetail==='function'){

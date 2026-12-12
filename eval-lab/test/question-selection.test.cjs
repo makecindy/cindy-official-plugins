@@ -308,10 +308,28 @@ test('missing-only schedules configuration × question gaps even when every ques
   assert.equal(ov.incompleteConnectable[0].m.agentDeviceId,'mac-studio');
   assert.equal(ov.alreadyLoadedExact,true);
 
-  // Duplicate effort across two machines is not treated as exact topup readiness.
+  // Duplicate effort across two connected machines is not treated as exact topup readiness.
+  ctx.state.models.push({...studioCarbon,agentDeviceId:'mac-mini',locationName:'Mac mini'});
   ctx.picks.push({model:studioCarbon.model,harness:studioCarbon.harness,provider:studioCarbon.provider,agentDeviceId:'mac-mini',efforts:new Set(['high']),fast:false});
   assert.equal(ctx.bankCoverageOverview().alreadyLoadedExact,false);
   ctx.picks.pop();
+  ctx.state.models.pop();
+
+  // A pick that still points at the offline machine cannot run, so it is neither "ready" nor counted as already loaded.
+  const onlinePick=ctx.picks.pop();
+  ctx.picks.push({model:studioCarbon.model,harness:studioCarbon.harness,provider:studioCarbon.provider,agentDeviceId:'mac-mini',efforts:new Set(['high']),fast:false});
+  const offlineOv=ctx.bankCoverageOverview();
+  assert.equal(offlineOv.alreadyLoadedExact,false);
+  assert.equal(offlineOv.alreadyIncludesAll,false);
+  ctx.picks.pop();
+  ctx.picks.push(onlinePick);
+
+  // Fallback devices must offer the same speed mode; never downgrade a Fast row into normal mode.
+  const fastRow={model:studioCarbon.model,harness:studioCarbon.harness,provider:studioCarbon.provider,effort:'high',agentDeviceId:'mac-mini',agentDeviceIds:['mac-mini'],fast:true};
+  assert.equal(ctx.connectableCatalogRow(fastRow),null);
+  ctx.state.models.push({...studioCarbon,agentDeviceId:'mac-fast',fast:true});
+  assert.equal(ctx.connectableCatalogRow(fastRow).agentDeviceId,'mac-fast');
+  ctx.state.models.pop();
 
   // Multi-device route badge renders cleanly in zh-CN and en without leaking Chinese in English mode.
   const zhBadge=ctx.routeBadgeHtml({provider:studioCarbon.provider,agentDeviceId:'mac-studio',agentDeviceIds:['mac-studio','local']});
