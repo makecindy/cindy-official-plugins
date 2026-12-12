@@ -463,11 +463,12 @@ function renderHistoryCharts(rows){
  const isCollapsed=collapseEfforts==='auto'?EvalCharts.shouldAutoCollapseEfforts(entries):collapseEfforts===true;
  const refreshBtnHtml=state.canRefreshCosts===true?`<button type="button" class="aa-missing-btn" data-refresh-costs${costRefreshBusy?' disabled':''}>${esc(tr(costRefreshBusy?'正在同步费用…':'重新同步费用'))}</button>`:'';
  const barHtml=EvalCharts.renderHorizontalComparisonHTML(entries,{t:tr,metric:barMetric,collapseEfforts:isCollapsed,expandedGroups:expandedModelGroups,interactive:true,uid:'live',costActionsHtml:refreshBtnHtml,costNotice:costRefreshNotice});
- const scatterPool=EvalCharts.visibleEntriesForScatter(entries,isCollapsed,expandedModelGroups);
+ const costScatterPool=EvalCharts.visibleEntriesForScatter(entries,isCollapsed,expandedModelGroups,{axis:'cost'});
+ const timeScatterPool=EvalCharts.visibleEntriesForScatter(entries,isCollapsed,expandedModelGroups,{axis:'time'});
  const costPoolAll=entries.filter(e=>e.avgCostUSD!=null);
  const timePoolAll=entries.filter(e=>e.avgDurationSeconds!=null);
- const costScatter=scatterPool.filter(e=>e.avgCostUSD!=null).length>=2?scatterPool:entries;
- const timeScatter=scatterPool.filter(e=>e.avgDurationSeconds!=null).length>=2?scatterPool:entries;
+ const costScatter=costScatterPool.filter(e=>e.avgCostUSD!=null).length>=2?costScatterPool:entries;
+ const timeScatter=timeScatterPool.filter(e=>e.avgDurationSeconds!=null).length>=2?timeScatterPool:entries;
  const hasCost=costPoolAll.length>=2,hasTime=timePoolAll.length>=2;
  const activeAxis=(paretoAxis==='cost'&&hasCost)?'cost':(paretoAxis==='time'&&hasTime)?'time':(hasCost?'cost':hasTime?'time':null);
  let paretoHtml='';

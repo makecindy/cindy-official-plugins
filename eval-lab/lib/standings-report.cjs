@@ -16,9 +16,10 @@ module.exports=function(rows,options){
  const entriesByKey=new Map(entries.map(entry=>[entry.key,entry]));
  const completeEntries=entries.filter(e=>e.complete);
  const autoCollapse=EvalCharts.shouldAutoCollapseEfforts(entries);
- const scatterBase=EvalCharts.visibleEntriesForScatter(entries,autoCollapse,[]);
- const costScatter=scatterBase.filter(e=>e.avgCostUSD!=null).length>=2?scatterBase:entries;
- const timeScatter=scatterBase.filter(e=>e.avgDurationSeconds!=null).length>=2?scatterBase:entries;
+ const costScatterBase=EvalCharts.visibleEntriesForScatter(entries,autoCollapse,[],{axis:'cost'});
+ const timeScatterBase=EvalCharts.visibleEntriesForScatter(entries,autoCollapse,[],{axis:'time'});
+ const costScatter=costScatterBase.filter(e=>e.avgCostUSD!=null).length>=2?costScatterBase:entries;
+ const timeScatter=timeScatterBase.filter(e=>e.avgDurationSeconds!=null).length>=2?timeScatterBase:entries;
  const hasCostPareto=entries.filter(e=>e.avgCostUSD!=null).length>=2;
  const hasTimePareto=entries.filter(e=>e.avgDurationSeconds!=null).length>=2;
  const costPareto=hasCostPareto?EvalCharts.renderParetoSectionHTML(costScatter,'cost',{t,collapsedHiddenCount:Math.max(0,entries.length-costScatter.length)}):{html:'',frontierKeys:new Set()};

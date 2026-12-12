@@ -325,6 +325,7 @@ async function regradeRun(p){
    executionChannel:src.executionChannel==='Cindy task'?'Cindy task':'Orca Worker',
    costUSD:null,
    regradedFromRunId:srcRunId,
+   ...(typeof (src.batchId||src.regradedFromBatchId)==='string'&&(src.batchId||src.regradedFromBatchId)?{regradedFromBatchId:src.batchId||src.regradedFromBatchId}:{}),
    regradedFromRevision:src.revision||'',
    regradedFromReleaseHash:src.releaseHash||'',
   };

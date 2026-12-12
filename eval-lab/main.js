@@ -780,33 +780,90 @@ function withBatchCoordinators(c,j){
  const entries=Object.entries(next).sort((a,b)=>(b[1]?.updatedAt||0)-(a[1]?.updatedAt||0)).slice(0,64);
  return Object.fromEntries(entries);
 }
-function coordinatorTaskIdsForRun(c,r){
+function runAncestorChain(r,runsById){
+ const chain=[];
+ const seen=new Set();
+ let cur=r;
+ while(cur&&typeof cur.runId==='string'&&cur.runId&&!seen.has(cur.runId)&&chain.length<16){
+  seen.add(cur.runId);
+  chain.push(cur);
+  const parentId=typeof cur.regradedFromRunId==='string'&&cur.regradedFromRunId?cur.regradedFromRunId:null;
+  if(!parentId||seen.has(parentId))break;
+  cur=runsById?.get(parentId)||null;
+ }
+ return chain;
+}
+function runOriginIds(r,runsById){
+ const ids=[];
+ const seen=new Set();
+ const push=id=>{if(typeof id==='string'&&id&&!seen.has(id)){seen.add(id);ids.push(id);}};
+ for(const item of runAncestorChain(r,runsById)){
+  push(item.runId);
+  if(typeof item.regradedFromRunId==='string'&&item.regradedFromRunId)push(item.regradedFromRunId);
+ }
+ return ids;
+}
+function findPricedAncestor(r,runsById,updatedResults){
+ const chain=runAncestorChain(r,runsById);
+ for(let i=1;i<chain.length;i++){
+  const anc=chain[i];
+  const updated=updatedResults?.get(anc.runId);
+  if(updated&&Number.isFinite(updated.costUSD))return updated;
+  if(Number.isFinite(anc.costUSD))return anc;
+ }
+ return null;
+}
+function buildSourceCostReceipt(src){
+ const isEst=src.costBasis==='host-session-estimate'||src.costBasis==='reference-estimate';
+ return {
+  usage:{
+   costUSD:src.costUSD,
+   approximate:isEst,
+   costBasis:isEst?'reference':'actual',
+   ...(Number.isFinite(src.totalTokens)&&src.totalTokens>0?{tokens:src.totalTokens}:{}),
+  },
+  ...(typeof src.executedEffort==='string'&&src.executedEffort.trim()?{acceptedConfig:{effort:src.executedEffort.trim()}}:{}),
+ };
+}
+function coordinatorTaskIdsForRun(c,r,runsById){
  const ids=[];
  const push=tid=>{if(typeof tid==='string'&&tid&&!ids.includes(tid))ids.push(tid);};
- const rawBatch=typeof r?.batchId==='string'&&r.batchId?r.batchId:null;
- const baseBatch=rawBatch?rawBatch.replace(/-w\d+$/,''):null;
+ const chain=runsById?runAncestorChain(r,runsById):(r?[r]:[]);
+ const runIds=new Set(runsById?runOriginIds(r,runsById):(typeof r?.runId==='string'&&r.runId?[r.runId,...(typeof r.regradedFromRunId==='string'&&r.regradedFromRunId?[r.regradedFromRunId]:[])]:[]));
+ const batchIds=[];
+ const pushBatch=bid=>{
+  if(typeof bid!=='string'||!bid)return;
+  if(!batchIds.includes(bid))batchIds.push(bid);
+  const base=bid.replace(/-w\d+$/,'');
+  if(base&&!batchIds.includes(base))batchIds.push(base);
+ };
+ for(const item of chain){
+  pushBatch(item?.batchId);
+  pushBatch(item?.regradedFromBatchId);
+ }
  const cur=c?.batch;
  if(cur&&cur.mode==='coordinator'){
-  const item=Array.isArray(cur.items)?cur.items.find(x=>x.runId===r?.runId):null;
+  const item=Array.isArray(cur.items)?cur.items.find(x=>runIds.has(x.runId)):null;
   if(item){
    const w=batchWaves(cur).find(wv=>wv.id===(item.waveId||null));
    push(w?.state?.coordinator?.taskId);
    for(const tid of collectBatchCoordinatorTaskIds(cur))push(tid);
-  }else if(cur.id&&(cur.id===rawBatch||cur.id===baseBatch)){
+  }else if(cur.id&&batchIds.includes(cur.id)){
    for(const tid of collectBatchCoordinatorTaskIds(cur))push(tid);
   }
  }
  const map=c?.batchCoordinators;
  if(map&&typeof map==='object'){
-  for(const bid of [rawBatch,baseBatch]){
+  for(const bid of batchIds){
    if(!bid||!Array.isArray(map[bid]?.taskIds))continue;
    for(const tid of map[bid].taskIds)push(tid);
   }
  }
  return ids;
 }
-function workerMatchesRun(w,r){
- if(!w||w.label!==workerLabel(r.runId))return false;
+function workerMatchesRun(w,r,candidateRunIds){
+ const ids=Array.isArray(candidateRunIds)&&candidateRunIds.length?candidateRunIds:[r?.runId];
+ if(!w||!ids.some(id=>typeof id==='string'&&id&&w.label===workerLabel(id)))return false;
  if(typeof w.model==='string'&&w.model&&r.model&&w.model!==r.model)return false;
  if(typeof w.providerId==='string'&&w.providerId&&r.provider&&w.providerId!==r.provider)return false;
  if(w.agent_kind&&r.harness&&normAgentKind(w.agent_kind)!==normAgentKind(r.harness))return false;
@@ -815,9 +872,7 @@ function workerMatchesRun(w,r){
 const attemptedCostSyncRuns=new Set();
 let costSyncInflight=null;
 async function refreshMissingCosts({force=false,callId,runs:providedRuns}={}){
- if(typeof cindy.tasks?.getTeam!=='function'){
-  return {ok:true,supported:false,checkedRuns:0,updatedCount:0,stillMissingCount:0,checkedCoordinators:0,skippedNoCoordinator:0};
- }
+ const hasGetTeam=typeof cindy.tasks?.getTeam==='function';
  if(costSyncInflight){
   if(!force)return costSyncInflight;
   await costSyncInflight.catch(()=>{});
@@ -826,22 +881,29 @@ async function refreshMissingCosts({force=false,callId,runs:providedRuns}={}){
   if(force)attemptedCostSyncRuns.clear();
   const c=await readyConfig();
   const runs=Array.isArray(providedRuns)?providedRuns:await node('runs',{},callId);
+  const runsById=new Map((runs||[]).filter(r=>typeof r?.runId==='string'&&r.runId).map(r=>[r.runId,r]));
   const missingRuns=(runs||[]).filter(r=>r?.status==='graded'&&typeof r.runId==='string'&&!Number.isFinite(r.costUSD));
-  const candidates=force?missingRuns:missingRuns.filter(r=>!attemptedCostSyncRuns.has(r.runId));
+  const candidates=(force?missingRuns:missingRuns.filter(r=>!attemptedCostSyncRuns.has(r.runId)))
+   .sort((a,b)=>runAncestorChain(a,runsById).length-runAncestorChain(b,runsById).length);
   if(!candidates.length){
-   return {ok:true,supported:true,checkedRuns:0,updatedCount:0,stillMissingCount:missingRuns.length,checkedCoordinators:0,skippedNoCoordinator:0};
+   return {ok:true,supported:hasGetTeam,checkedRuns:0,updatedCount:0,stillMissingCount:missingRuns.length,checkedCoordinators:0,skippedNoCoordinator:0};
   }
   const byRunCoords=new Map();
   const neededCoordinators=[];
-  let skippedNoCoordinator=0;
+  let skippedNoCoordinator=0,hasPricedAncestorCandidate=false;
   for(const r of candidates){
-   const tids=coordinatorTaskIdsForRun(c,r);
+   if(findPricedAncestor(r,runsById)){hasPricedAncestorCandidate=true;continue;}
+   if(!hasGetTeam){skippedNoCoordinator++;continue;}
+   const tids=coordinatorTaskIdsForRun(c,r,runsById);
    if(!tids.length){skippedNoCoordinator++;continue;}
    byRunCoords.set(r.runId,tids);
    for(const tid of tids)if(!neededCoordinators.includes(tid)&&neededCoordinators.length<24)neededCoordinators.push(tid);
   }
-  if(!neededCoordinators.length){
-   return {ok:true,supported:true,checkedRuns:0,updatedCount:0,stillMissingCount:missingRuns.length,checkedCoordinators:0,skippedNoCoordinator};
+  if(!hasGetTeam&&!hasPricedAncestorCandidate){
+   return {ok:true,supported:false,checkedRuns:0,updatedCount:0,stillMissingCount:missingRuns.length,checkedCoordinators:0,skippedNoCoordinator:0};
+  }
+  if(!neededCoordinators.length&&!hasPricedAncestorCandidate){
+   return {ok:true,supported:hasGetTeam,checkedRuns:0,updatedCount:0,stillMissingCount:missingRuns.length,checkedCoordinators:0,skippedNoCoordinator};
   }
   const teams=new Map(),queriedCoordinators=new Set();
   for(const tid of neededCoordinators){
@@ -854,14 +916,29 @@ async function refreshMissingCosts({force=false,callId,runs:providedRuns}={}){
   let checkedRuns=0,updatedCount=0;
   const updatedResults=new Map();
   for(const r of candidates){
+   const pricedAncestor=findPricedAncestor(r,runsById,updatedResults);
+   if(pricedAncestor){
+    checkedRuns++;
+    attemptedCostSyncRuns.add(r.runId);
+    if(attemptedCostSyncRuns.size>2000)attemptedCostSyncRuns.delete(attemptedCostSyncRuns.values().next().value);
+    try{
+     const updated=await node('reconcile_result',{runId:r.runId,usageOnly:true,receipt:buildSourceCostReceipt(pricedAncestor)},callId);
+     if(Number.isFinite(updated?.costUSD)){
+      updatedCount++;
+      updatedResults.set(r.runId,updated);
+     }
+    }catch{}
+    continue;
+   }
    const tids=byRunCoords.get(r.runId);
    if(!tids||!tids.some(tid=>queriedCoordinators.has(tid)))continue;
    checkedRuns++;
+   const originIds=runOriginIds(r,runsById);
    let matchedWorker=null;
    for(const tid of tids){
     const team=teams.get(tid);
     if(!team)continue;
-    const found=team.workers.find(w=>w.status==='done'&&!workerPending(w)&&workerMatchesRun(w,r)&&Number.isFinite(w.usage?.costUSD)&&w.usage.costUSD>=0);
+    const found=team.workers.find(w=>w.status==='done'&&!workerPending(w)&&workerMatchesRun(w,r,originIds)&&Number.isFinite(w.usage?.costUSD)&&w.usage.costUSD>=0);
     if(found){matchedWorker=found;break;}
    }
    attemptedCostSyncRuns.add(r.runId);
@@ -1508,7 +1585,7 @@ async function action(name,args={},callId,mobilePageId){
    channel.postMessage({type:'regrade-progress',regrade:null});
   }
  }
- if(name==='status'){await checkAuthor();const caps=await hostCaps(),canUseRemoteRoutes=caps.remoteRoutes===true;let models=[],locationMap=null,modelError=null;try{const cat=await readCatalog(undefined,{allowRemote:canUseRemoteRoutes});models=cat.models;locationMap=cat.locationMap;}catch(e){modelError=e.message;}void advanceBatch().catch(()=>{});let c=await readyConfig();if(!modelError){const staleCustom=(c.customModels||[]).some(x=>models.some(m=>!m.custom&&sameModelIdentity(m,x)));if(staleCustom)void updateConfig(cur=>({...cur,customModels:(cur.customModels||[]).filter(x=>!models.some(m=>!m.custom&&sameModelIdentity(m,x)))})).catch(()=>{});models=mergeCustomModels(models,c.customModels,canUseRemoteRoutes,locationMap);}const bank=await questionCatalog();const defaults=bank.defaults,officialQuestions=bank.official.flatMap(b=>b.questions);const extra=bank.questions.filter(q=>!defaults.some(d=>q.key===d.key)&&!officialQuestions.some(d=>q.key===d.key));let runs=await node('runs');try{const sync=await refreshMissingCosts({force:false,runs});if(sync?.updatedCount>0){runs=await node('runs');c=await readyConfig();}}catch{}const canRefreshCosts=typeof cindy.tasks?.getTeam==='function'&&runs.some(r=>r?.status==='graded'&&!Number.isFinite(r.costUSD)&&coordinatorTaskIdsForRun(c,r).length>0);let regrade=regradeState;if(!regrade){const rTargets=regradeTargetsForDefaults(defaults);if(rTargets.length&&runs.length){try{const plan=await node('regrade_plan',{targets:rTargets});if(Number.isInteger(plan?.eligibleCount)&&plan.eligibleCount>0)regrade={active:false,eligibleCount:plan.eligibleCount,questionCount:plan.questionCount||0,configCount:plan.configCount||0,questionKeys:plan.questionKeys||[]};}catch{}}}const job=jobView(c.batch);return {configured:true,models,modelError,modelsUpdatedAt:modelError?null:new Date().toISOString(),canPickModel:typeof cindy.pickModel==='function',canUseRemoteRoutes,canToggleHidden:caps.hiddenTasks===true&&typeof cindy.tasks?.setHidden==='function',canOpenTask:hostSupportsOpenTask(caps),canRefreshCosts,regrade,permissionModes:await permissionModes(),automaticRoot:!c.root||c.automaticRoot,bank:{questions:[...defaults,...officialQuestions,...extra]},banks:buildBanksList(bank,c),historicalBanks:buildHistoricalBanks(bank,c,runs),runs,drafts:await node('drafts'),author:c.author?{id:c.author.id,revision:c.author.revision,checkId:c.author.retryFrom||c.author.calibration?.checkId,canRetry:!!(c.author.retryFrom||c.author.calibration?.ok===false),canEnd:['failed','completed','calibrated'].includes(c.author.status),status:c.author.status,error:c.author.error,canResume:!!(c.author.status==='drafting'||c.author.pendingCreate||c.author.pendingSend)}:null,job:job||c.job||null,indexUrl:c.indexUrl||DEFAULT_INDEX};}
+ if(name==='status'){await checkAuthor();const caps=await hostCaps(),canUseRemoteRoutes=caps.remoteRoutes===true;let models=[],locationMap=null,modelError=null;try{const cat=await readCatalog(undefined,{allowRemote:canUseRemoteRoutes});models=cat.models;locationMap=cat.locationMap;}catch(e){modelError=e.message;}void advanceBatch().catch(()=>{});let c=await readyConfig();if(!modelError){const staleCustom=(c.customModels||[]).some(x=>models.some(m=>!m.custom&&sameModelIdentity(m,x)));if(staleCustom)void updateConfig(cur=>({...cur,customModels:(cur.customModels||[]).filter(x=>!models.some(m=>!m.custom&&sameModelIdentity(m,x)))})).catch(()=>{});models=mergeCustomModels(models,c.customModels,canUseRemoteRoutes,locationMap);}const bank=await questionCatalog();const defaults=bank.defaults,officialQuestions=bank.official.flatMap(b=>b.questions);const extra=bank.questions.filter(q=>!defaults.some(d=>q.key===d.key)&&!officialQuestions.some(d=>q.key===d.key));let runs=await node('runs');try{const sync=await refreshMissingCosts({force:false,runs});if(sync?.updatedCount>0){runs=await node('runs');c=await readyConfig();}}catch{}const runsById=new Map((runs||[]).filter(r=>typeof r?.runId==='string'&&r.runId).map(r=>[r.runId,r]));const canRefreshCosts=runs.some(r=>r?.status==='graded'&&!Number.isFinite(r.costUSD)&&(Boolean(findPricedAncestor(r,runsById))||(typeof cindy.tasks?.getTeam==='function'&&coordinatorTaskIdsForRun(c,r,runsById).length>0)));let regrade=regradeState;if(!regrade){const rTargets=regradeTargetsForDefaults(defaults);if(rTargets.length&&runs.length){try{const plan=await node('regrade_plan',{targets:rTargets});if(Number.isInteger(plan?.eligibleCount)&&plan.eligibleCount>0)regrade={active:false,eligibleCount:plan.eligibleCount,questionCount:plan.questionCount||0,configCount:plan.configCount||0,questionKeys:plan.questionKeys||[]};}catch{}}}const job=jobView(c.batch);return {configured:true,models,modelError,modelsUpdatedAt:modelError?null:new Date().toISOString(),canPickModel:typeof cindy.pickModel==='function',canUseRemoteRoutes,canToggleHidden:caps.hiddenTasks===true&&typeof cindy.tasks?.setHidden==='function',canOpenTask:hostSupportsOpenTask(caps),canRefreshCosts,regrade,permissionModes:await permissionModes(),automaticRoot:!c.root||c.automaticRoot,bank:{questions:[...defaults,...officialQuestions,...extra]},banks:buildBanksList(bank,c),historicalBanks:buildHistoricalBanks(bank,c,runs),runs,drafts:await node('drafts'),author:c.author?{id:c.author.id,revision:c.author.revision,checkId:c.author.retryFrom||c.author.calibration?.checkId,canRetry:!!(c.author.retryFrom||c.author.calibration?.ok===false),canEnd:['failed','completed','calibrated'].includes(c.author.status),status:c.author.status,error:c.author.error,canResume:!!(c.author.status==='drafting'||c.author.pendingCreate||c.author.pendingSend)}:null,job:job||c.job||null,indexUrl:c.indexUrl||DEFAULT_INDEX};}
  if(name==='coordinator_inspect'){
   const current=await config(),j=current.batch;
   const waves=j?batchWaves(j).filter(w=>w.state.coordinator?.taskId):[];

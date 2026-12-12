@@ -71,9 +71,10 @@ function summarizeStandings(rawRuns,questions,options={}){
  });
  const entryByKey=new Map(entries.map(e=>[e.key,e]));
  const collapse=options.collapseEfforts!==undefined?!!options.collapseEfforts:EvalCharts.shouldAutoCollapseEfforts(entries);
- const scatterPool=EvalCharts.visibleEntriesForScatter(entries,collapse,[]);
- const costPareto=summarizePareto(scatterPool.filter(e=>e.avgCostUSD!=null).length>=2?scatterPool:entries,'cost');
- const timePareto=summarizePareto(scatterPool.filter(e=>e.avgDurationSeconds!=null).length>=2?scatterPool:entries,'time');
+ const costScatterPool=EvalCharts.visibleEntriesForScatter(entries,collapse,[],{axis:'cost'});
+ const timeScatterPool=EvalCharts.visibleEntriesForScatter(entries,collapse,[],{axis:'time'});
+ const costPareto=summarizePareto(costScatterPool.filter(e=>e.avgCostUSD!=null).length>=2?costScatterPool:entries,'cost');
+ const timePareto=summarizePareto(timeScatterPool.filter(e=>e.avgDurationSeconds!=null).length>=2?timeScatterPool:entries,'time');
 
  let rank=0;
  const standings=groups.map(g=>{

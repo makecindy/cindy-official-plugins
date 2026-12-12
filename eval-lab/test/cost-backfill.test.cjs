@@ -301,3 +301,91 @@ test('view.js renders excluded-model strip actions and triggers refresh_costs cl
   if(locale!=='zh-CN')assert.doesNotMatch(box.innerHTML,/[\u3400-\u9fff]/);
  }
 });
+
+test('refreshMissingCosts propagates costs to offline-regraded runs from priced ancestors and original coordinators',async()=>{
+ const mainCode=await fs.readFile(path.join(__dirname,'../main.js'),'utf8');
+ const srcRun='aaaa1111-1111-4111-8111-111111111111';
+ const rgChild='bbbb2222-2222-4222-8222-222222222222';
+ const rgGrandchild='cccc3333-3333-4333-8333-333333333333';
+ const pricedSrc='dddd4444-4444-4444-8444-444444444444';
+ const rgFromPriced='eeee5555-5555-4555-8555-555555555555';
+ const deletedSrc='ffff6666-6666-4666-8666-666666666666';
+ const rgFromDeleted='77777777-7777-4777-8777-777777777777';
+
+ const cfg={
+  root:'/selected',
+  batchCoordinators:{
+   'batch-src':{taskIds:['coord-src'],updatedAt:100},
+   'batch-deleted':{taskIds:['coord-del'],updatedAt:90},
+  },
+ };
+ const localRuns=[
+  {runId:srcRun,batchId:'batch-src',questionId:'audio',title:'Audio',revision:'v2',releaseHash:'r1',distributionHash:'d1',model:'gpt-6.2-sol',harness:'codex',effort:'high',provider:'openai',status:'graded',score:0.8,scoreExact:'4/5',durationSeconds:100,totalTokens:120000,costUSD:null,gradedAt:'2026-12-10T01:00:00Z'},
+  {runId:rgChild,batchId:null,regradedFromRunId:srcRun,regradedFromBatchId:'batch-src',questionId:'audio',title:'Audio',revision:'v3',releaseHash:'r2',distributionHash:'d2',model:'gpt-6.2-sol',harness:'codex',effort:'high',provider:'openai',status:'graded',score:0.9,scoreExact:'9/10',durationSeconds:100,totalTokens:120000,costUSD:null,gradedAt:'2026-12-11T01:00:00Z'},
+  {runId:rgGrandchild,batchId:null,regradedFromRunId:rgChild,regradedFromBatchId:'batch-src',questionId:'audio',title:'Audio',revision:'v4',releaseHash:'r3',distributionHash:'d3',model:'gpt-6.2-sol',harness:'codex',effort:'high',provider:'openai',status:'graded',score:0.95,scoreExact:'19/20',durationSeconds:100,totalTokens:120000,costUSD:null,gradedAt:'2026-12-12T01:00:00Z'},
+  {runId:pricedSrc,batchId:'batch-gone',questionId:'audio',title:'Audio',revision:'v2',releaseHash:'r1',distributionHash:'d1',model:'claude-opus-5-5',harness:'claude-code',effort:'high',provider:'anthropic',status:'graded',score:0.9,scoreExact:'9/10',durationSeconds:200,totalTokens:200000,costUSD:2.4,costBasis:'host-session-estimate',gradedAt:'2026-12-10T02:00:00Z'},
+  {runId:rgFromPriced,batchId:null,regradedFromRunId:pricedSrc,questionId:'audio',title:'Audio',revision:'v3',releaseHash:'r2',distributionHash:'d2',model:'claude-opus-5-5',harness:'claude-code',effort:'high',provider:'anthropic',status:'graded',score:0.9,scoreExact:'9/10',durationSeconds:200,totalTokens:200000,costUSD:null,gradedAt:'2026-12-11T02:00:00Z'},
+  {runId:rgFromDeleted,batchId:null,regradedFromRunId:deletedSrc,regradedFromBatchId:'batch-deleted',questionId:'audio',title:'Audio',revision:'v3',releaseHash:'r2',distributionHash:'d2',model:'grok-4.7',harness:'pi',effort:'high',provider:'xai',status:'graded',score:0.85,scoreExact:'17/20',durationSeconds:90,totalTokens:90000,costUSD:null,gradedAt:'2026-12-11T03:00:00Z'},
+ ];
+ const getTeamCalls=[],responses=new Map();
+ let bcOnMessage,seq=0;
+ const cindy={
+  request:async()=>({context:{locale:'zh-CN'}}),
+  library:async x=>x.op==='write'?{ok:true}:{ok:true,content:JSON.stringify(cfg)},
+  node:{
+   request:async x=>{
+    const m=x.method,p=x.params||{};
+    if(m==='preflight')return {ok:true,result:{ok:true}};
+    if(m==='bank')return {ok:true,result:{questions:[{key:'online:b:audio@v3',questionId:'audio',title:'Audio',revision:'v3',releaseHash:'r2',distributionHash:'d2'}]}};
+    if(m==='online_cached'||m==='online_inspect')return {ok:true,result:{indexId:'a'.repeat(64),pinned:true,questions:[{key:'audio@v3',title:'Audio',revision:'v3',questionId:'audio',releaseHash:'r2',distributionHash:'d2',installedKey:'online:b:audio@v3'}]}};
+    if(m==='runs')return {ok:true,result:localRuns.map(r=>({...r}))};
+    if(m==='drafts')return {ok:true,result:[]};
+    if(m==='reconcile_result'){
+     const row=localRuns.find(r=>r.runId===p.runId);
+     if(row&&p.receipt?.usage?.costUSD!=null){
+      row.costUSD=p.receipt.usage.costUSD;
+      row.costBasis=p.receipt.usage.approximate?'host-session-estimate':'host-session-total';
+     }
+     return {ok:true,result:{...row}};
+    }
+    throw Error('Unexpected node method '+m);
+   },
+  },
+  tasks:{
+   capabilities:async()=>({ok:true,teamWorkerPermissions:true}),
+   getTeam:async({taskId})=>{
+    getTeamCalls.push(taskId);
+    if(taskId==='coord-src'){
+     return {ok:true,workers:[{label:workerLabel(srcRun),worker_id:'w-src',session_id:'s-src',model:'gpt-6.2-sol',agent_kind:'codex',effort:'high',providerId:'openai',status:'done',acceptedAt:1000,startedAt:2000,completedAt:102000,timingBasis:'host-message-window',usage:{tokens:120000,costUSD:0.65,costBasis:'reference',approximate:true}}]};
+    }
+    if(taskId==='coord-del'){
+     return {ok:true,workers:[{label:workerLabel(deletedSrc),worker_id:'w-del',session_id:'s-del',model:'grok-4.7',agent_kind:'pi',effort:'high',providerId:'xai',status:'done',acceptedAt:1000,startedAt:2000,completedAt:92000,timingBasis:'host-message-window',usage:{tokens:90000,costUSD:0.42,costBasis:'reference',approximate:true}}]};
+    }
+    return {ok:false};
+   },
+  },
+  onMessage:()=>{},
+  postMessage:()=>{},
+ };
+ class FakeBroadcastChannel{
+  set onmessage(fn){bcOnMessage=fn;}
+  postMessage(msg){if(msg?.type==='rpc-res')responses.set(msg.id,msg);}
+ }
+ vm.runInNewContext(mainCode,{cindy,BroadcastChannel:FakeBroadcastChannel,URL,crypto,console,Date,JSON,Math,Object,Array,Map,Set,Promise,Error,Number,String,Boolean,RegExp,setTimeout,clearTimeout});
+ const rpc=async(action,args={})=>{
+  const id='req-'+(++seq);
+  await bcOnMessage({data:{type:'rpc-req',id,action,args}});
+  const res=responses.get(id);
+  assert.ok(res?.ok,`rpc ${action} failed: ${res?.error}`);
+  return res.result;
+ };
+ const res=await rpc('refresh_costs',{});
+ assert.equal(res.updatedCount,5);
+ assert.equal(res.stillMissingCount,0);
+ assert.equal(localRuns.find(r=>r.runId===srcRun).costUSD,0.65);
+ assert.equal(localRuns.find(r=>r.runId===rgChild).costUSD,0.65,'regraded child inherits newly backfilled source cost');
+ assert.equal(localRuns.find(r=>r.runId===rgGrandchild).costUSD,0.65,'regraded grandchild inherits chained cost');
+ assert.equal(localRuns.find(r=>r.runId===rgFromPriced).costUSD,2.4,'regraded run inherits cost directly from priced ancestor without coordinator');
+ assert.equal(localRuns.find(r=>r.runId===rgFromDeleted).costUSD,0.42,'regraded run resolves deleted source worker via regradedFromRunId + regradedFromBatchId');
+ assert.deepEqual(getTeamCalls.sort(),['coord-del','coord-src']);
+});

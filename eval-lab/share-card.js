@@ -191,8 +191,9 @@
   let frontierKeys=new Set();
   if(paretoAxis){
    const xOf=paretoAxis==='cost'?(e=>e.avgCostUSD):(e=>e.avgDurationSeconds);
-   const visValid=displayEntries.filter(e=>Number.isFinite(xOf(e))&&xOf(e)>0);
-   const basePool=visValid.length>=2?displayEntries:entries;
+   const scatterBase=EvalCharts.visibleEntriesForScatter(entries,collapseEfforts&&hasMulti,[],{axis:paretoAxis});
+   const visValid=scatterBase.filter(e=>Number.isFinite(xOf(e))&&xOf(e)>0);
+   const basePool=visValid.length>=2?scatterBase:entries;
    const pool=visValid.length>=2?visValid:entries.filter(e=>Number.isFinite(xOf(e))&&xOf(e)>0);
    if(pool.length>=2){
     const pts=pool.map(e=>({...e,x:xOf(e),y:e.scorePct}));
@@ -209,7 +210,7 @@
      frontierKeys:res.frontierKeys,
      picks:res.picks,
      missing:missingEntries.length,
-     missingLabels:missingEntries.slice(0,3).map(e=>e.shortLabel),
+     missingLabels:missingEntries.slice(0,5).map(e=>e.shortLabel),
     };
    }
   }
@@ -1049,7 +1050,11 @@
     ctx.restore();
    }
 
-   const nodes=p.points.map(pt=>({...pt,xPx:xPx(pt.x),yPx:yPx(pt.y),yVal:pt.y,isFrontier:p.frontierKeys.has(pt.key)}));
+   const nodes=p.points.map(pt=>{
+    const labelName=pt.shortLabel.length>22?pt.shortLabel.slice(0,21)+'…':pt.shortLabel;
+    const labelMetric=fmtX(pt.x);
+    return {...pt,xPx:xPx(pt.x),yPx:yPx(pt.y),yVal:pt.y,isFrontier:p.frontierKeys.has(pt.key),labelName,labelMetric,scatterLabel:`${labelName} · ${labelMetric}`};
+   });
    const segs=[];
    for(let i=0;i<p.frontier.length-1;i++)segs.push({x1:xPx(p.frontier[i].x),y1:yPx(p.frontier[i].y),x2:xPx(p.frontier[i+1].x),y2:yPx(p.frontier[i+1].y)});
    const labels=EvalCharts.placeLabels(nodes,{x1:plotX+4,y1:plotY+4,x2:plotX+plotW-4,y2:plotY+plotH-4},segs);
@@ -1060,7 +1065,7 @@
     const r=n.isFrontier?7:5.8;
     if(lb?.leader){
      ctx.strokeStyle=theme.axis;ctx.lineWidth=1;
-     ctx.beginPath();ctx.moveTo(n.xPx,n.yPx);ctx.lineTo(lb.tx,lb.ty-3);ctx.stroke();
+     ctx.beginPath();ctx.moveTo(n.xPx,n.yPx);ctx.lineTo(lb.leaderX,lb.leaderY);ctx.stroke();
     }
     if(n.isFrontier){
      ctx.save();ctx.globalAlpha=theme.haloAlpha;ctx.fillStyle=CINDY_UI_RED;
@@ -1078,10 +1083,14 @@
      ctx.restore();
     }
     if(lb){
-     ctx.font=fontSpec(n.isFrontier?700:500,12);
-     ctx.fillStyle=theme.text;
+     ctx.font=fontSpec(n.isFrontier?700:500,11.5);
      ctx.textAlign=lb.anchor==='end'?'right':lb.anchor==='middle'?'center':'left';
      ctx.textBaseline='alphabetic';
+     ctx.save();
+     ctx.strokeStyle=theme.card;ctx.lineWidth=3;ctx.lineJoin='round';
+     ctx.strokeText(lb.lbl,lb.tx,lb.ty);
+     ctx.restore();
+     ctx.fillStyle=theme.text;
      ctx.fillText(lb.lbl,lb.tx,lb.ty);
     }
    }
@@ -1511,12 +1520,16 @@
     const pts=p.frontier.map(fp=>`${xPx(fp.x).toFixed(1)},${yPx(fp.y).toFixed(1)}`).join(' ');
     out.push(`<polyline points="${pts}" fill="none" stroke="${escXml(theme.pareto)}" stroke-width="2.2" stroke-dasharray="3.5 5" stroke-linecap="round"/>`);
    }
-   const nodes=p.points.map(pt=>({...pt,xPx:xPx(pt.x),yPx:yPx(pt.y),yVal:pt.y,isFrontier:p.frontierKeys.has(pt.key)}));
+   const nodes=p.points.map(pt=>{
+    const labelName=pt.shortLabel.length>22?pt.shortLabel.slice(0,21)+'…':pt.shortLabel;
+    const labelMetric=fmtX(pt.x);
+    return {...pt,xPx:xPx(pt.x),yPx:yPx(pt.y),yVal:pt.y,isFrontier:p.frontierKeys.has(pt.key),labelName,labelMetric,scatterLabel:`${labelName} · ${labelMetric}`};
+   });
    const segs=[];for(let i=0;i<p.frontier.length-1;i++)segs.push({x1:xPx(p.frontier[i].x),y1:yPx(p.frontier[i].y),x2:xPx(p.frontier[i+1].x),y2:yPx(p.frontier[i+1].y)});
    const labels=EvalCharts.placeLabels(nodes,{x1:plotX+4,y1:plotY+4,x2:plotX+plotW-4,y2:plotY+plotH-4},segs);
    for(const n of nodes){
     const lb=labels.get(n.key),col=familyColor(n,theme),r=n.isFrontier?7:5.8;
-    if(lb?.leader)out.push(`<line x1="${n.xPx.toFixed(1)}" y1="${n.yPx.toFixed(1)}" x2="${lb.tx.toFixed(1)}" y2="${(lb.ty-3).toFixed(1)}" stroke="${escXml(theme.axis)}" stroke-width="1"/>`);
+    if(lb?.leader)out.push(`<line x1="${n.xPx.toFixed(1)}" y1="${n.yPx.toFixed(1)}" x2="${lb.leaderX.toFixed(1)}" y2="${lb.leaderY.toFixed(1)}" stroke="${escXml(theme.axis)}" stroke-width="1"/>`);
     if(n.isFrontier)out.push(`<circle cx="${n.xPx.toFixed(1)}" cy="${n.yPx.toFixed(1)}" r="12" fill="${CINDY_UI_RED}" fill-opacity="${theme.haloAlpha}"/>`);
     if(n.complete){
      out.push(`<circle cx="${n.xPx.toFixed(1)}" cy="${n.yPx.toFixed(1)}" r="${r}" fill="${escXml(col)}" stroke="${escXml(n.isFrontier?CINDY_UI_RED:theme.card)}" stroke-width="2"/>`);
@@ -1525,7 +1538,8 @@
     }
     if(lb){
      const anc=lb.anchor==='end'?'end':lb.anchor==='middle'?'middle':'start';
-     out.push(`<text x="${lb.tx.toFixed(1)}" y="${lb.ty.toFixed(1)}" text-anchor="${anc}" ${fontAttr(n.isFrontier?700:500,12)} fill="${escXml(theme.text)}">${escXml(lb.lbl)}</text>`);
+     const textInner=lb.metricPart?`${escXml(lb.namePart)}<tspan fill="${escXml(theme.muted)}" font-weight="500"> · ${escXml(lb.metricPart)}</tspan>`:escXml(lb.lbl);
+     out.push(`<text x="${lb.tx.toFixed(1)}" y="${lb.ty.toFixed(1)}" text-anchor="${anc}" ${fontAttr(n.isFrontier?700:500,11.5)} fill="${escXml(theme.text)}" paint-order="stroke" stroke="${escXml(theme.card)}" stroke-width="3" stroke-linejoin="round">${textInner}</text>`);
     }
    }
    let chipY=plotBoxY+plotBoxH+4;

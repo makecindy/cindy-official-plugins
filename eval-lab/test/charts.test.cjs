@@ -295,3 +295,70 @@ test('Pareto legend lists only plotted families, excluded models show names & pa
   }
  }
 });
+
+test('cost-aware scatter collapse keeps priced effort visible, renders point prices, expands >10 missing models, and keeps dense labels inside plot bounds',()=>{
+ const qs=[q('a'),q('b')];
+ const rows=[
+  // gpt-6.2-sol high scores higher (90%) with missing cost, while medium (85%) HAS cost ($0.40/q).
+  run('a','gpt-6.2-sol','0.90',{effort:'high',provider:'p-oai',durationSeconds:240,costUSD:null}),
+  run('b','gpt-6.2-sol','0.90',{effort:'high',provider:'p-oai',durationSeconds:260,costUSD:null}),
+  run('a','gpt-6.2-sol','0.84',{effort:'medium',provider:'p-oai',durationSeconds:150,costUSD:0.40}),
+  run('b','gpt-6.2-sol','0.86',{effort:'medium',provider:'p-oai',durationSeconds:170,costUSD:0.40}),
+  run('a','claude-opus-5-5','0.94',{effort:'high',harness:'claude-code',provider:'p-ant',durationSeconds:500,costUSD:2.50}),
+  run('b','claude-opus-5-5','0.94',{effort:'high',harness:'claude-code',provider:'p-ant',durationSeconds:520,costUSD:2.50}),
+  // 11 unpriced models to exercise expandable overflow strip (>10)
+  ...Array.from({length:11},(_,i)=>[
+   run('a',`unpriced-${i+1}`,'0.60',{effort:'high',provider:`p-u${i+1}`,durationSeconds:120,costUSD:null}),
+   run('b',`unpriced-${i+1}`,'0.60',{effort:'high',provider:`p-u${i+1}`,durationSeconds:120,costUSD:null}),
+  ]).flat(),
+ ];
+ const agg=aggregate(rows,qs,'latest');
+ const entries=EvalCharts.enrichRows(agg);
+ const costVisible=EvalCharts.visibleEntriesForScatter(entries,true,[],{axis:'cost'});
+ const solInCost=costVisible.find(e=>e.row.model==='gpt-6.2-sol');
+ assert.equal(solInCost.row.effort,'medium','cost scatter picks highest-scoring priced effort instead of dropping model');
+ const timeVisible=EvalCharts.visibleEntriesForScatter(entries,true,[],{axis:'time'});
+ assert.equal(timeVisible.find(e=>e.row.model==='gpt-6.2-sol').row.effort,'high','time scatter keeps highest-scoring timed effort');
+
+ for(const locale of ['zh-CN','en','ja','ko']){
+  const t=(s,p)=>translate(locale,s,p);
+  const pareto=EvalCharts.renderParetoSectionHTML(costVisible,'cost',{t,interactive:true});
+  assert.equal(pareto.points.length,2,'both claude-opus-5-5 and priced gpt-6.2-sol (medium) plotted');
+  assert.equal(pareto.missingEntries.length,11);
+  assert.match(pareto.svg,/\$0\.40/,'scatter SVG labels include per-question cost');
+  assert.match(pareto.svg,/\$2\.50/);
+  assert.match(pareto.html,/<details class="aa-miss-more-details">/,'overflow missing models use expandable details');
+  assert.match(pareto.html,/unpriced-11/,'11th missing model remains accessible inside expandable strip');
+  if(locale!=='zh-CN')assert.doesNotMatch(pareto.html,/[\u3400-\u9fff]/,`Chinese leaked in ${locale} overflow strip`);
+
+  const model=EvalShareCard.buildShareCardModel(agg,{t,title:'Cost Parity',mode:'latest',questionCount:2,collapseEfforts:true,date:'2026-12-12'});
+  assert.ok(model.pareto.points.some(pt=>pt.row.model==='gpt-6.2-sol'&&pt.row.effort==='medium'));
+  const rendered=EvalShareCard.renderShareCardSVG(model,{t,theme:'light'});
+  assert.match(rendered.svg,/\$0\.40/);
+  assert.match(rendered.svg,/\$2\.50/);
+  if(locale!=='zh-CN'){
+   const textOnly=rendered.svg.replace(/<[^>]+>/g,' ');
+   assert.doesNotMatch(textOnly,/[\u3400-\u9fff]/,`Chinese leaked in ${locale} ShareCard SVG`);
+  }
+ }
+
+ // High-density label placement keeps edge labels strictly inside the horizontal plot box.
+ const box={x1:62,y1:32,x2:822,y2:348};
+ const denseNodes=Array.from({length:14},(_,i)=>({
+  key:`m-${i}`,
+  shortLabel:`Model Long Name ${i+1} (high)`,
+  labelName:`Model Long Name ${i+1} (high)`,
+  labelMetric:`$${(0.05+i*0.3).toFixed(2)}`,
+  scatterLabel:`Model Long Name ${i+1} (high) · $${(0.05+i*0.3).toFixed(2)}`,
+  xPx:i===0?box.x1+4:i===13?box.x2-4:box.x1+80+i*48,
+  yPx:80+(i%5)*22,
+  yVal:95-i,
+  isFrontier:i%4===0,
+ }));
+ const placed=EvalCharts.placeLabels(denseNodes,box,[]);
+ assert.equal(placed.size,14);
+ for(const lb of placed.values()){
+  assert.ok(lb.rect.x1>=box.x1-1&&lb.rect.x2<=box.x2+1,`label ${lb.lbl} clipped outside x bounds [${lb.rect.x1}, ${lb.rect.x2}]`);
+  assert.ok(Number.isFinite(lb.leaderX)&&Number.isFinite(lb.leaderY));
+ }
+});
