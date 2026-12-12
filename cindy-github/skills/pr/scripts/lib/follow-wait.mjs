@@ -12,6 +12,7 @@ export function checkOutcome(check) {
   return ['SUCCESS', 'SKIPPED', 'NEUTRAL'].includes(conclusion) ? 'passed' : 'failed';
 }
 
+export const checkAttempt = (c) => JSON.stringify([c.detailsUrl ?? '', c.startedAt ?? '', c.completedAt ?? '']);
 export const checkKey = (check) => JSON.stringify([check.workflowName || '', check.name]);
 
 /** Only observations, never an inferred instruction from a PR comment. Keep these on each watch
@@ -25,7 +26,7 @@ export function waitFacts(snap) {
       name: c.name, workflowName: c.workflowName || '', outcome: checkOutcome(c),
       ...(c.required === true ? { required: true } : c.required === false ? { required: false } : {}),
       ...(c.expected ? { expected: true } : {}),
-      attempt: JSON.stringify([c.detailsUrl ?? '', c.startedAt ?? '', c.completedAt ?? '']),
+      attempt: checkAttempt(c),
     })),
     threads: (snap.reviewThreads?.nodes ?? []).map((t) => ({
       id: t.id, resolved: Boolean(t.isResolved), outdated: Boolean(t.isOutdated),
@@ -303,6 +304,7 @@ export function inspectWait(wait, snap) {
   if (!wait || wait.headSha !== snap.latestCommitOid) return { wait: null, changed: [], ignoreBase: false };
   const current = waitFacts(snap);
   const changed = [];
+  const newlyFailedTargets = [];
   if (!current.complete) return { wait, changed, ignoreBase: false };
   // The named checks are one batch: while any of them is still running, successful partial
   // progress and further attempts of a failure the model already handled wait for the rest.
@@ -316,6 +318,7 @@ export function inspectWait(wait, snap) {
     // Running is not actionable. Completion of a different attempt is, even with the same verdict.
     if (!check || (check.outcome !== 'pending' && (check.outcome !== old.outcome || check.attempt !== old.attempt))) {
       changed.push(`check ${old.name}`);
+      if (old.outcome === 'pending' && check?.outcome === 'failed') newlyFailedTargets.push(checkKey(check));
     }
   }
   for (const old of wait.threads) {
@@ -349,5 +352,5 @@ export function inspectWait(wait, snap) {
     wait.threads.map((old) => current.threads.find((t) => t.id === old.id) ?? null),
     reopened, current.reviewDecision, currentBehind, currentConflict,
   ]);
-  return { wait, changed, ignoreBase, signature, checksPending };
+  return { wait, changed, ignoreBase, signature, checksPending, newlyFailedTargets };
 }

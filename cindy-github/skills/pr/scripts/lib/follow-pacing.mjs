@@ -732,6 +732,7 @@ export function earliestLocalDeadline(state, now, { settle = null, sharedRateLim
   if (settle?.autoMergeOpen) add(settle.autoMergeUntil);
   if (settle?.open) add(settle.until);
   add(state?.settleUntil);
+  add(state?.watch?.failureBatchUntil);
   if (state?.wait) add(waitDueAt(state.wait));
   add(state?.nextAllowAt);
   add(state?.retryBackoffUntil);
@@ -841,6 +842,7 @@ export function pacingDue(previous, now, { triggered = false, minPassSpacingMs =
   const awaited = timeOf(watch.checksAwaitedSince);
   const settleUntil = Number(previous.settleUntil) || 0;
   const fast = previous.pendingWatch
+    || (watch.failureBatchUntil > 0 && now >= watch.failureBatchUntil)
     || (previous.resumedConflictHead && (Number(previous.resumedConflictBackoffUntil) || 0) <= now)
     || (nextAllowAt > 0 && now >= nextAllowAt)
     || waitIsDue(previous.wait, now)

@@ -445,6 +445,170 @@ test('host test and self-test preview an existing wait and unacknowledged event 
   assert.equal(fs.existsSync(first.stateFile()), false, 'diagnostics do not create a new follower');
 });
 
+// Reduced client-ci timeline. Keep the actual failure order, with synthetic job URLs and base SHAs.
+const batchNames = ['verify-checks', 'Linux desktop unit tests (1/8)', 'Host regressions (ubuntu-latest, 2/4)',
+  'Windows desktop unit tests (1/8)', 'Windows unit tests', 'verify'];
+function batchSnapshot(failed) {
+  return snap({
+    latestCommitOid: 'c2175c3', baseCommitOid: failed < 3 ? 'base1' : 'base2',
+    verdict: 'NEEDS_WORK', blockers: failed === 6 ? ['ci_failing'] : ['ci_failing', 'pending_checks'],
+    checksSummary: { total: 6, failed, pending: 6 - failed },
+    checks: batchNames.map((name, i) => check(name, i < failed ? 'failed' : 'pending', {
+      workflowName: 'client-ci', detailsUrl: 'https://example.test/acme/widgets/actions/runs/123/job/' + i,
+    })),
+  });
+}
+
+test('PR follow batches the six Dec 12 CI wakes through watch triggers, resume and completion', async (t) => {
+  const fx = createFixture(t);
+  fx.advance((Date.parse('2026-12-12T15:38:00+08:00') - T0) / MIN);
+  fx.setTrigger({ kind: 'watch', source: 'pr-status', detail: PR_URL });
+  const wakes = [];
+  for (const [i, delta] of [0, 4, 6, 4, 15, 15].entries()) {
+    fx.advance(delta);
+    fx.setSnapshot(batchSnapshot(i + 1));
+    const result = await fx.run(['--pacing', '--min-pass-spacing-minutes', '5', '--json']);
+    if (result.code === 2) continue;
+    assert.equal(result.code, 0, result.stderr);
+    wakes.push([iso(fx.now()).slice(11, 16), result.json().detail.match(/events=\[(.*?)\]/)?.[1]]);
+    if (i === 4) for (const name of batchNames.slice(1, 5)) assert.ok(result.json().report.includes(name));
+    if (i === 5) for (const name of batchNames) assert.ok(result.json().report.includes(name));
+    assert.equal((await fx.run(['--resume', 'Inspected this failure batch.'])).code, 0);
+  }
+  assert.deepEqual(wakes, [
+    ['07:38', 'checks-failed'], ['08:07', 'checks-failed,base-moved'], ['08:22', 'checks-failed,checks-finished'],
+  ]);
+  assert.equal((await fx.run()).code, 2);
+});
+
+test('named CI targets share a fixed deadline even with healthy webhooks and no further trigger', async (t) => {
+  const fx = createFixture(t);
+  const red = batchSnapshot(1);
+  await startWait(fx, red, { kind: 'checks', afterMinutes: 30, threads: [],
+    checks: red.checks.slice(1).map(({ name, workflowName }) => ({ name, workflowName })) });
+  const run = () => fx.run(['--json', '--pacing'], { CINDY_PR_WEBHOOK_HEALTHY: '1' });
+  fx.setTrigger({ kind: 'watch', source: 'pr-status', detail: PR_URL });
+  fx.advance(1);
+  fx.setSnapshot(batchSnapshot(2));
+  const deadline = fx.now() + 20 * MIN;
+  const held = await run();
+  assert.equal(held.code, 2, held.stdout);
+  assert.equal(held.json().nextCheckAt, deadline);
+  fx.advance(19);
+  fx.setSnapshot(batchSnapshot(3));
+  assert.equal((await run()).json().nextCheckAt, deadline);
+  assert.equal(fx.readState().wait.until, T0 + 30 * MIN);
+  fx.setTrigger(null);
+  fx.advance(1);
+  const due = await run();
+  assert.equal(due.code, 0, due.stdout);
+  assert.match(due.json().detail, /checks-failed,base-moved,wait-changed/);
+  assert.equal((await fx.run(['--resume', 'Handled partial results.'])).code, 0);
+  assert.equal((await fx.run()).code, 2);
+});
+
+test('a baseline wait deadline wins over batching, including a base fix and an unacknowledged delivery', async (t) => {
+  const fx = createFixture(t);
+  await startWait(fx, batchSnapshot(1), { kind: 'baseline', afterMinutes: 10,
+    checks: [{ name: batchNames[0] }], threads: [] });
+  fx.advance(4);
+  fx.setSnapshot(batchSnapshot(3));
+  assert.equal((await fx.run()).code, 2);
+  fx.advance(6);
+  const due = await fx.run();
+  assert.equal(due.code, 0);
+  assert.match(due.stdout, /checks-failed,base-moved/);
+  assert.match((await fx.run()).stdout, /retry-unacked/);
+});
+
+test('independent events release held failures early and new heads start clean', async (t) => {
+  const red = batchSnapshot(1);
+  const previous = { watch: seenWatch(red), lastPassAt: T0 };
+  const burst = batchSnapshot(2);
+  const held = decide({ previous, snap: burst, now: T0 + MIN });
+  assert.equal(held.exitCode, 2);
+  const follow = (snap) => decide({ previous: { ...previous, watch: held.nextWatch }, snap, now: T0 + 2 * MIN });
+  const changedJob = (i, patch) => ({ ...burst, checks: burst.checks.map((c, j) => i === j ? { ...c, ...patch } : c) });
+  for (const [event, state] of [
+    ['remarks', { ...burst, comments: [comment('r', 'reviewer', iso(T0 + MIN))] }],
+    ['conflicting', { ...burst, mergeable: false, mergeStateStatus: 'DIRTY' }],
+    ['checks-failed', changedJob(1, { detailsUrl: 'https://example.test/acme/widgets/actions/runs/456/job/1' })],
+    ['checks-failed', changedJob(0, { detailsUrl: 'https://example.test/acme/widgets/actions/runs/123/job/99' })],
+    ['checks-failed', changedJob(1, { conclusion: 'ACTION_REQUIRED' })],
+    ['checks-failed', { ...burst, latestCommitOid: 'different' }],
+    ['checks-finished', batchSnapshot(6)],
+  ]) {
+    const result = follow(state);
+    assert.equal(result.exitCode, 0, result.detail);
+    assert.ok(result.detail.includes(event), result.detail);
+    assert.ok(result.report.includes(batchNames[1]));
+    assert.equal(result.nextPendingWatch.failureBatchUntil, undefined);
+  }
+  for (const terminal of ['merged', 'closed']) assert.equal(follow({ ...burst, [terminal]: true }).reason, 'terminal');
+  assert.match(follow({ ...red, baseCommitOid: 'fix' }).detail, /base-moved/);
+  assert.equal(follow(red).nextWatch.failureBatchUntil, undefined);
+
+  // One of two failed jobs reruns while its sibling remains red.
+  const running = evaluateWatch(seenWatch(burst), red, T0 + MIN).next;
+  const retried = decide({ previous: { watch: running }, snap: burst, now: T0 + 2 * MIN });
+  assert.equal(retried.exitCode, 0);
+  assert.match(retried.detail, /checks-failed/);
+});
+
+test('a failed shard rerun during the hold releases outstanding failures from the same run', async (t) => {
+  for (const observeRunning of [false, true]) {
+    await t.test(observeRunning ? 'running attempt observed' : 'ran between reads', async (t) => {
+      const fx = createFixture(t);
+      const initial = batchSnapshot(1);
+      fx.setSnapshot(initial);
+      assert.equal((await fx.run()).code, 0);
+      assert.equal((await fx.run(['--resume', 'Inspected the initial failure.'])).code, 0);
+      const partial = batchSnapshot(3);
+      const rerunUrl = 'https://example.test/acme/widgets/actions/runs/123/job/99';
+      const rerun = (outcome) => ({
+        ...partial,
+        checks: partial.checks.map((c, i) => i === 1 ? { ...c, outcome, detailsUrl: rerunUrl } : c),
+      });
+      fx.advance(1);
+      fx.setSnapshot(partial);
+      assert.match((await fx.run()).stdout, /reason=batching-failures/);
+      fx.advance(1);
+      if (observeRunning) {
+        fx.setSnapshot(rerun('pending'));
+        assert.match((await fx.run()).stdout, /reason=batching-failures/);
+        fx.advance(1);
+      }
+      fx.setSnapshot(rerun('failed'));
+      const result = await fx.run();
+      assert.equal(result.code, 0, result.stdout);
+      assert.ok(result.stdout.includes(rerunUrl));
+      assert.ok(result.stdout.includes(batchNames[2]), 'include the other held failure');
+      assert.equal((await fx.run(['--resume', 'Inspected the rerun and its sibling.'])).code, 0);
+      assert.equal((await fx.run()).code, 2);
+    });
+  }
+});
+
+test('a pending rerun is remembered when the only held failure disappears', async (t) => {
+  const fx = createFixture(t);
+  const initial = batchSnapshot(1);
+  const partial = batchSnapshot(2);
+  fx.setSnapshot(initial);
+  assert.equal((await fx.run()).code, 0);
+  assert.equal((await fx.run(['--resume', 'Inspected the initial failure.'])).code, 0);
+  fx.advance(1);
+  fx.setSnapshot(partial);
+  assert.match((await fx.run()).stdout, /reason=batching-failures/);
+  fx.advance(1);
+  fx.setSnapshot(initial);
+  assert.equal((await fx.run()).code, 2);
+  fx.advance(1);
+  fx.setSnapshot(partial);
+  const result = await fx.run();
+  assert.equal(result.code, 0, result.stdout);
+  assert.ok(result.stdout.includes(batchNames[1]));
+});
+
 test('a partially failed batch reports its final result once even with no new failure', async (t) => {
   const fx = createFixture(t);
   const red = snap({ verdict: 'NEEDS_WORK', blockers: ['ci_failing', 'pending_checks'],

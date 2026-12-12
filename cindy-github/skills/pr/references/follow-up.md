@@ -62,7 +62,7 @@ Every check first runs `pr-snapshot.mjs --probe`: one small GraphQL query for th
 
 The check keeps a `watch`: what the agent has already been told about. On the first hook of a newly created schedule, a prior follower's watch and waits for this PR are discarded, so previously observed failures are not lost when following is explicitly restarted. Retrying the same first hook and reusing a running schedule do not reset its watch. It wakes the agent only for news against it, in the spirit of T3 Code's pull request watch:
 
-- **Checks failed:** a check failed (including cancelled, timed out or needing action) that had not failed on this commit before. Reported once per commit and name; a re-run that replaced a failed attempt no longer counts, because the snapshot keeps only the latest run of each check.
+- **Checks failed:** the first failure follows normal notification rules. After acknowledgement, the default rule collects additional failures from the same GitHub Actions run while checks are pending. A base move seen alongside them joins the report. The first additional failure starts a fixed 20-minute window. Completion, an earlier wait deadline or independent news (such as a review, conflict, another run or an action request) releases the batch sooner. A new head starts fresh. A new attempt of a failed check is detected even if it finishes between reads. Checks without an identifiable run URL keep their usual behavior.
 - **Checks finished with failures:** when a failure was observed while other checks were running, their final completion on that same commit is one more event (`checks-finished`) if failures remain. An unchanged fully finished failing batch does not wake again; a new head starts a new batch. This event uses the same acknowledgement and retry handling as other events.
 - **Checks passed:** all required checks passed (all checks when the repository marks none as required). Non-required checks still running at that moment get one more update when they all finish; later changes to them do not wake.
 - **Comments:** new comments, reviews with a body or a verdict, and review-thread comments from anyone except the account the agent uses. Edits count as new. Empty "commented" reviews are skipped; their thread comments carry the content.
@@ -176,8 +176,8 @@ Safety and resumption:
   recovery of a previously failed target still wakes. Other wait kinds batch the same way: while a
   named check is still running, further attempts of a failure the wait already accounts for (a rerun
   that fails again, or recovers) are reported once, when the named checks have all finished or the
-  deadline arrives, as a changed wait rather than as new failures. A failure the wait does not name
-  is never held. Named threads resolving/outdating, approval changes and a newly
+  deadline arrives, as a changed wait rather than as new failures. The bounded same-run window above also applies to additional failures
+  during a wait, whether or not the wait names them. Named threads resolving/outdating, approval changes and a newly
   required base update also wake. Starting a check does not wake.
 - Base movement alone cannot wake when all remaining failures are the exact handled attempts. This
   applies to ordinary polls and host-triggered polls. A baseline wait brings its deadline forward to
