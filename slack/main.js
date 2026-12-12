@@ -20,8 +20,10 @@ var DECLARED_SCOPES = new Set([
   'groups:history',
   'im:read',
   'im:history',
+  'im:write',
   'mpim:read',
   'mpim:history',
+  'mpim:write',
   'search:read',
   'users:read',
   'users:read.email',
@@ -540,31 +542,126 @@ async function resolveUsersForMessages(messages, account, callId) {
   return map;
 }
 
+function shrinkMessageObject(item, maxChars) {
+  if (!item || typeof item !== 'object') return item;
+  var serialized = JSON.stringify(item);
+  if (serialized.length <= maxChars) return item;
+  var copy = Object.assign({}, item);
+  if (Array.isArray(copy.files) && copy.files.length > 0 && JSON.stringify(copy).length > maxChars) {
+    copy.files_count = copy.files.length;
+    copy.files = [];
+    copy.files_truncated = true;
+  }
+  if (Array.isArray(copy.attachments) && copy.attachments.length > 0 && JSON.stringify(copy).length > maxChars) {
+    copy.attachments_count = copy.attachments.length;
+    copy.attachments = [];
+    copy.attachments_truncated = true;
+  }
+  if (Array.isArray(copy.reactions) && copy.reactions.length > 0 && JSON.stringify(copy).length > maxChars) {
+    copy.reactions = [];
+    copy.reactions_truncated = true;
+  }
+  if (typeof copy.text === 'string' && JSON.stringify(copy).length > maxChars) {
+    var suffix = '…[truncated]';
+    var withoutText = Object.assign({}, copy, { text: '' });
+    var available = Math.max(0, maxChars - JSON.stringify(withoutText).length - suffix.length - 16);
+    copy.text = copy.text.slice(0, available) + suffix;
+    copy.text_truncated = true;
+  }
+  if (JSON.stringify(copy).length > maxChars) {
+    var rawText = typeof copy.text === 'string' ? copy.text : '';
+    var textLimit = Math.max(0, maxChars - 120);
+    var minimal = {
+      ts: copy.ts || null,
+      user: copy.user || null,
+      text: rawText.slice(0, textLimit) + '…[truncated]',
+      truncated: true,
+    };
+    while (textLimit > 0 && JSON.stringify(minimal).length > maxChars) {
+      textLimit = Math.floor(textLimit / 2);
+      minimal.text = rawText.slice(0, textLimit) + '…[truncated]';
+    }
+    if (JSON.stringify(minimal).length > maxChars) {
+      minimal.text = '';
+    }
+    return minimal;
+  }
+  return copy;
+}
+
 function boundPayload(payload) {
   var serialized = JSON.stringify(payload);
   if (serialized.length <= RESULT_MAX_CHARS) return payload;
-  if (payload && Array.isArray(payload.messages)) {
-    var kept = [];
-    var budget = RESULT_MAX_CHARS - 2000;
-    var used = 0;
-    for (var i = 0; i < payload.messages.length; i++) {
-      var item = payload.messages[i];
-      var len = JSON.stringify(item).length;
-      if (used + len > budget && kept.length > 0) break;
-      kept.push(item);
-      used += len;
+  if (!payload || typeof payload !== 'object') return payload;
+
+  var out = Object.assign({}, payload);
+  if (out.message && typeof out.message === 'object') {
+    var maxMessageBudget = Math.floor(RESULT_MAX_CHARS / 2);
+    if (JSON.stringify(out.message).length > maxMessageBudget) {
+      out.message = shrinkMessageObject(out.message, maxMessageBudget);
+      out.truncated = true;
+      if (JSON.stringify(out).length <= RESULT_MAX_CHARS) return out;
     }
-    return Object.assign({}, payload, {
-      messages: kept,
-      truncated: true,
-      returned_count: kept.length,
-      total_in_page: payload.messages.length,
-    });
   }
-  return Object.assign({}, payload, {
+
+  var listKeys = ['messages', 'files', 'channels', 'users'];
+  var listKey = null;
+  for (var k = 0; k < listKeys.length; k++) {
+    if (Array.isArray(out[listKeys[k]])) {
+      listKey = listKeys[k];
+      break;
+    }
+  }
+
+  if (listKey) {
+    var items = out[listKey];
+    var shell = Object.assign({}, out, {
+      truncated: true,
+      returned_count: items.length,
+      total_in_page: items.length,
+    });
+    shell[listKey] = [];
+    var shellLen = JSON.stringify(shell).length;
+    if (shellLen >= RESULT_MAX_CHARS - 128 && shell.message && typeof shell.message === 'object') {
+      shell.message = shrinkMessageObject(shell.message, Math.max(256, Math.floor(RESULT_MAX_CHARS / 4)));
+      shellLen = JSON.stringify(shell).length;
+    }
+    var budget = Math.max(0, RESULT_MAX_CHARS - shellLen - 64);
+    var kept = [];
+    var used = 0;
+    for (var i = 0; i < items.length; i++) {
+      var candidate = items[i];
+      var sep = kept.length > 0 ? 1 : 0;
+      var len = JSON.stringify(candidate).length;
+      if (used + sep + len > budget) {
+        if (kept.length === 0 && listKey === 'messages' && budget >= 200) {
+          candidate = shrinkMessageObject(candidate, budget);
+          len = JSON.stringify(candidate).length;
+          if (len <= budget) {
+            kept.push(candidate);
+            used += len;
+          }
+        }
+        break;
+      }
+      kept.push(candidate);
+      used += sep + len;
+    }
+    shell[listKey] = kept;
+    shell.returned_count = kept.length;
+    shell.total_in_page = items.length;
+    while (kept.length > 0 && JSON.stringify(shell).length > RESULT_MAX_CHARS) {
+      kept.pop();
+      shell.returned_count = kept.length;
+    }
+    return shell;
+  }
+
+  return {
+    account: out.account || null,
     truncated: true,
     note: 'Output exceeded size budget; narrow query or limit to inspect remaining items.',
-  });
+  };
 }
 
 function writeErrorResult(apiRes, inspectHint, extra) {
@@ -676,7 +773,7 @@ async function handleOpenUrl(args, callId) {
       hasMore = Boolean(repliesRes.data.has_more);
       nextCursor = (repliesRes.data.response_metadata && repliesRes.data.response_metadata.next_cursor) || null;
       if (parsed.messageTs) {
-        targetMessage = threadMessages.find(function (m) { return m.ts === parsed.messageTs; }) || threadMessages[0];
+        targetMessage = threadMessages.find(function (m) { return m.ts === parsed.messageTs; }) || null;
       } else {
         targetMessage = threadMessages[0];
       }
@@ -685,7 +782,47 @@ async function handleOpenUrl(args, callId) {
     }
   }
 
-  if (!targetMessage && parsed.targetTs) {
+  if (!targetMessage && parsed.messageTs && effectiveThreadTs && (parsed.threadTs || threadMessages.length > 0)) {
+    var targetedReplyRes = await slackApi('conversations.replies', {
+      channel: parsed.channelId,
+      ts: effectiveThreadTs,
+      oldest: parsed.messageTs,
+      latest: parsed.messageTs,
+      inclusive: true,
+      limit: 5,
+    }, { account: account, callId: callId });
+    if (targetedReplyRes.ok && Array.isArray(targetedReplyRes.data.messages)) {
+      targetMessage = targetedReplyRes.data.messages.find(function (m) {
+        return m.ts === parsed.messageTs;
+      }) || null;
+    } else if (!targetedReplyRes.ok && targetedReplyRes.errorCode !== 'SLACK_API_ERROR') {
+      return failWithWorkspaceHint(targetedReplyRes);
+    }
+
+    var pageCursor = nextCursor;
+    var pageHasMore = hasMore;
+    var extraPages = 0;
+    while (!targetMessage && pageHasMore && pageCursor && extraPages < 5) {
+      extraPages += 1;
+      var pageRes = await slackApi('conversations.replies', {
+        channel: parsed.channelId,
+        ts: effectiveThreadTs,
+        cursor: pageCursor,
+        limit: limit,
+      }, { account: account, callId: callId });
+      if (!pageRes.ok) {
+        if (pageRes.errorCode !== 'SLACK_API_ERROR') return failWithWorkspaceHint(pageRes);
+        break;
+      }
+      var pageMsgs = Array.isArray(pageRes.data.messages) ? pageRes.data.messages : [];
+      var matched = pageMsgs.find(function (m) { return m.ts === parsed.messageTs; }) || null;
+      if (matched) targetMessage = matched;
+      pageHasMore = Boolean(pageRes.data.has_more);
+      pageCursor = (pageRes.data.response_metadata && pageRes.data.response_metadata.next_cursor) || null;
+    }
+  }
+
+  if (!targetMessage && parsed.targetTs && threadMessages.length === 0) {
     var histRes = await slackApi('conversations.history', {
       channel: parsed.channelId,
       oldest: parsed.targetTs,
@@ -695,7 +832,7 @@ async function handleOpenUrl(args, callId) {
     }, { account: account, callId: callId });
     if (!histRes.ok) return failWithWorkspaceHint(histRes);
     var found = Array.isArray(histRes.data.messages) ? histRes.data.messages : [];
-    targetMessage = found.find(function (m) { return m.ts === parsed.targetTs; }) || found[0] || null;
+    targetMessage = found.find(function (m) { return m.ts === parsed.targetTs; }) || null;
     if (targetMessage && includeThread && targetMessage.thread_ts && threadMessages.length === 0) {
       var fallbackThread = await slackApi('conversations.replies', {
         channel: parsed.channelId,
@@ -1196,10 +1333,14 @@ async function handleSendMessage(args, callId) {
       return_im: false,
     }, { httpMethod: 'POST', account: account, callId: callId, isWrite: false });
     if (!openRes.ok || !openRes.data.channel || !openRes.data.channel.id) {
-      return {
-        ok: true,
-        result: { ok: false, execution: 'not_executed', errorCode: openRes.errorCode || 'DM_OPEN_FAILED', message: openRes.message || 'Could not open DM channel.' },
+      var openErr = {
+        ok: false,
+        execution: 'not_executed',
+        errorCode: openRes.errorCode || 'DM_OPEN_FAILED',
+        message: openRes.message || 'Could not open DM channel.',
       };
+      if (openRes.needed_scopes) openErr.needed_scopes = openRes.needed_scopes;
+      return { ok: true, result: openErr };
     }
     targetChannel = openRes.data.channel.id;
   }

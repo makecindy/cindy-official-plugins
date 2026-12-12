@@ -22,6 +22,8 @@
       reauth: '重新授权',
       disconnect: '断开',
       disconnected: '已断开 ',
+      disconnectFailed: '断开连接失败：',
+      setDefaultFailed: '切换默认工作区失败：',
       loadFailed: '状态加载失败，请稍后重试',
       browserOpened: '已打开浏览器，请在 Slack 页面完成授权…',
       connectFailed: '连接失败',
@@ -58,6 +60,8 @@
       reauth: 'Reconnect',
       disconnect: 'Disconnect',
       disconnected: 'Disconnected ',
+      disconnectFailed: 'Failed to disconnect: ',
+      setDefaultFailed: 'Failed to set default workspace: ',
       loadFailed: 'Failed to load status; try again later',
       browserOpened: 'Browser opened; finish authorization in Slack...',
       connectFailed: 'Connection failed',
@@ -242,14 +246,32 @@
     }
   }
 
+  async function readErrorDetail(res, fallback) {
+    try {
+      var data = await res.json();
+      if (data && typeof data.detail === 'string' && data.detail.trim()) return data.detail.trim();
+      if (data && typeof data.error === 'string' && data.error.trim()) {
+        return (MESSAGES[locale] && MESSAGES[locale][data.error]) || MESSAGES.en[data.error] || data.error;
+      }
+    } catch (_err) {
+    }
+    return fallback + ' (HTTP ' + res.status + ')';
+  }
+
   async function setDefaultAccount(accountId) {
     setBusy(true);
     try {
-      await fetch('/oauth/' + KEY + '/default', {
+      var res = await fetch('/oauth/' + KEY + '/default', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ accountId: accountId })
       });
+      if (!res.ok) {
+        var detail = await readErrorDetail(res, t('connectFailed'));
+        showStatus(t('setDefaultFailed') + detail, true);
+      }
+    } catch (_err) {
+      showStatus(t('setDefaultFailed') + t('NETWORK'), true);
     } finally {
       setBusy(false);
       await refresh();
@@ -259,10 +281,17 @@
   async function disconnectAccount(accountId, label) {
     setBusy(true);
     try {
-      await fetch('/oauth/' + KEY + '/accounts/' + encodeURIComponent(accountId), {
+      var res = await fetch('/oauth/' + KEY + '/accounts/' + encodeURIComponent(accountId), {
         method: 'DELETE'
       });
-      showStatus(t('disconnected') + label, false);
+      if (!res.ok) {
+        var detail = await readErrorDetail(res, t('connectFailed'));
+        showStatus(t('disconnectFailed') + detail, true);
+      } else {
+        showStatus(t('disconnected') + label, false);
+      }
+    } catch (_err) {
+      showStatus(t('disconnectFailed') + t('NETWORK'), true);
     } finally {
       setBusy(false);
       await refresh();

@@ -119,6 +119,8 @@ test('slack manifest declares minimal broker-backed OAuth v2 user_scope configur
   assert.equal(secret.oauth.pkce, false);
   assert.equal(secret.oauth.scopeDelimiter, ',');
   assert.equal(secret.oauth.scopeParam, 'user_scope');
+  assert.ok(secret.oauth.scopes.includes('im:write'));
+  assert.ok(secret.oauth.scopes.includes('mpim:write'));
   assert.deepEqual(secret.oauth.brokerBounce, { path: '/slack/bounce', callbackPath: '/callback' });
   assert.deepEqual(secret.oauth.identity, {
     url: 'https://slack.com/api/auth.test',
@@ -488,4 +490,302 @@ test('slack_open_url adds multi-workspace hint when default workspace returns ch
   assert.equal(res.ok, false);
   assert.equal(res.errorCode, 'CHANNEL_NOT_FOUND');
   assert.match(res.message, /Multiple Slack workspaces are connected/);
+});
+
+test('slack_send_message with user_ids reports missing im:write/mpim:write when conversations.open lacks scope', async () => {
+  const h = createHarness({
+    accounts: SINGLE_ACCOUNT,
+    onCindyFetch: async (req) => {
+      if (req.url.includes('conversations.open')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: {},
+          body: JSON.stringify({ ok: false, error: 'missing_scope', needed: 'im:write,mpim:write' }),
+        };
+      }
+      return { ok: true, status: 200, headers: {}, body: JSON.stringify({ ok: true }) };
+    },
+  });
+  const res = await h.callTool('slack_send_message', {
+    action: 'send',
+    user_ids: ['U01234567', 'U01234568'],
+    text: 'hello group dm',
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.result.ok, false);
+  assert.equal(res.result.execution, 'not_executed');
+  assert.equal(res.result.errorCode, 'MISSING_SCOPE');
+  assert.deepEqual(JSON.parse(JSON.stringify(res.result.needed_scopes)), ['im:write', 'mpim:write']);
+  const reported = h.localCalls.filter((c) => c.url === '/oauth/slack_account/insufficient-scopes');
+  assert.equal(reported.length, 1);
+  assert.deepEqual(JSON.parse(reported[0].init.body), { scopes: ['im:write', 'mpim:write'] });
+});
+
+test('slack_open_url locates target thread reply off the first page without substituting root message', async () => {
+  const calls = [];
+  const h = createHarness({
+    accounts: SINGLE_ACCOUNT,
+    onCindyFetch: async (req) => {
+      calls.push(req.url);
+      if (req.url.includes('conversations.info')) {
+        return { ok: true, status: 200, headers: {}, body: JSON.stringify({ ok: true, channel: { id: 'C01234567', name: 'eng' } }) };
+      }
+      if (req.url.includes('conversations.replies')) {
+        const u = new URL(req.url);
+        if (u.searchParams.get('oldest') === '1700000099.000500') {
+          return {
+            ok: true,
+            status: 200,
+            headers: {},
+            body: JSON.stringify({
+              ok: true,
+              messages: [
+                { ts: '1700000001.000100', user: 'U01234567', text: 'root' },
+                { ts: '1700000099.000500', user: 'U01234568', text: 'late target reply', thread_ts: '1700000001.000100' },
+              ],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            ok: true,
+            messages: [
+              { ts: '1700000001.000100', user: 'U01234567', text: 'root' },
+              { ts: '1700000002.000100', user: 'U01234567', text: 'early reply' },
+            ],
+            has_more: true,
+            response_metadata: { next_cursor: 'page-2' },
+          }),
+        };
+      }
+      if (req.url.includes('users.info')) {
+        return { ok: true, status: 200, headers: {}, body: JSON.stringify({ ok: true, user: { id: 'U01234568', name: 'bob', profile: { display_name: 'Bob' } } }) };
+      }
+      return { ok: true, status: 200, headers: {}, body: JSON.stringify({ ok: true }) };
+    },
+  });
+  const res = await h.callTool('slack_open_url', {
+    url: 'https://acme.slack.com/archives/C01234567/p1700000099000500?thread_ts=1700000001.000100',
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.result.message.ts, '1700000099.000500');
+  assert.equal(res.result.message.text, 'late target reply');
+
+  const hMissing = createHarness({
+    accounts: SINGLE_ACCOUNT,
+    onCindyFetch: async (req) => {
+      if (req.url.includes('conversations.info')) {
+        return { ok: true, status: 200, headers: {}, body: JSON.stringify({ ok: true, channel: { id: 'C01234567', name: 'eng' } }) };
+      }
+      if (req.url.includes('conversations.replies')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            ok: true,
+            messages: [{ ts: '1700000001.000100', user: 'U01234567', text: 'root only' }],
+            has_more: false,
+          }),
+        };
+      }
+      return { ok: true, status: 200, headers: {}, body: JSON.stringify({ ok: true }) };
+    },
+  });
+  const missingRes = await hMissing.callTool('slack_open_url', {
+    url: 'https://acme.slack.com/archives/C01234567/p1700000099000500?thread_ts=1700000001.000100',
+    resolve_users: false,
+  });
+  assert.equal(missingRes.ok, true);
+  assert.equal(missingRes.result.message, null);
+  assert.equal(missingRes.result.messages.length, 1);
+});
+
+test('boundPayload genuinely shrinks oversized channel, user, file lists and oversized single messages', async () => {
+  const bigChannels = Array.from({ length: 400 }, (_, i) => ({
+    id: 'C' + String(i).padStart(6, '0'),
+    name: 'channel-' + i,
+    topic: { value: 'topic '.repeat(30) },
+    purpose: { value: 'purpose '.repeat(30) },
+  }));
+  const hChannels = createHarness({
+    accounts: SINGLE_ACCOUNT,
+    onCindyFetch: async () => ({
+      ok: true,
+      status: 200,
+      headers: {},
+      body: JSON.stringify({ ok: true, channels: bigChannels }),
+    }),
+  });
+  const chRes = await hChannels.callTool('slack_channels', {});
+  assert.equal(chRes.ok, true);
+  assert.equal(chRes.result.truncated, true);
+  assert.ok(chRes.result.returned_count < bigChannels.length);
+  assert.ok(JSON.stringify(chRes.result).length <= 55000);
+
+  const bigUsers = Array.from({ length: 400 }, (_, i) => ({
+    id: 'U' + String(i).padStart(6, '0'),
+    name: 'user_' + i,
+    real_name: 'User Name ' + i + ' ' + 'x'.repeat(120),
+    profile: { display_name: 'Display ' + i, email: 'user' + i + '@example.com', title: 'Engineer '.repeat(20) },
+  }));
+  const hUsers = createHarness({
+    accounts: SINGLE_ACCOUNT,
+    onCindyFetch: async () => ({
+      ok: true,
+      status: 200,
+      headers: {},
+      body: JSON.stringify({ ok: true, members: bigUsers }),
+    }),
+  });
+  const uRes = await hUsers.callTool('slack_users', {});
+  assert.equal(uRes.ok, true);
+  assert.equal(uRes.result.truncated, true);
+  assert.ok(uRes.result.returned_count < bigUsers.length);
+  assert.ok(JSON.stringify(uRes.result).length <= 55000);
+
+  const bigFiles = Array.from({ length: 300 }, (_, i) => ({
+    id: 'F' + String(i).padStart(6, '0'),
+    name: 'file-' + i + '.pdf',
+    title: 'Long file title '.repeat(20),
+    url_private: 'https://files.slack.com/files-pri/T1-F' + i + '/file.pdf',
+  }));
+  const hFiles = createHarness({
+    accounts: SINGLE_ACCOUNT,
+    onCindyFetch: async () => ({
+      ok: true,
+      status: 200,
+      headers: {},
+      body: JSON.stringify({ ok: true, files: bigFiles }),
+    }),
+  });
+  const fRes = await hFiles.callTool('slack_files', { action: 'list' });
+  assert.equal(fRes.ok, true);
+  assert.equal(fRes.result.truncated, true);
+  assert.ok(fRes.result.returned_count < bigFiles.length);
+  assert.ok(JSON.stringify(fRes.result).length <= 55000);
+
+  const hugeSingleMessage = { ts: '1700000001.000100', user: 'U01234567', text: '"quoted\\n'.repeat(12000) };
+  const hMsg = createHarness({
+    accounts: SINGLE_ACCOUNT,
+    onCindyFetch: async () => ({
+      ok: true,
+      status: 200,
+      headers: {},
+      body: JSON.stringify({ ok: true, messages: [hugeSingleMessage] }),
+    }),
+  });
+  const msgRes = await hMsg.callTool('slack_history', { channel_id: 'C01234567', resolve_users: false });
+  assert.equal(msgRes.ok, true);
+  assert.equal(msgRes.result.truncated, true);
+  assert.equal(msgRes.result.messages.length, 1);
+  assert.ok(JSON.stringify(msgRes.result).length <= 55000);
+});
+
+test('settings.js reports HTTP errors instead of success on disconnect and set-default failures', async () => {
+  const elements = new Map();
+  function makeEl(tag = 'div', id = null) {
+    const el = {
+      tagName: tag.toUpperCase(),
+      id,
+      className: '',
+      textContent: '',
+      disabled: false,
+      hidden: false,
+      type: '',
+      dataset: {},
+      children: [],
+      listeners: {},
+      attrs: {},
+      appendChild(child) {
+        this.children.push(child);
+        return child;
+      },
+      addEventListener(evt, fn) {
+        (this.listeners[evt] ||= []).push(fn);
+      },
+      setAttribute(k, v) {
+        this.attrs[k] = v;
+      },
+      getAttribute(k) {
+        return this.attrs[k] || null;
+      },
+      querySelectorAll(sel) {
+        const res = [];
+        const walk = (node) => {
+          for (const c of node.children) {
+            if (sel === 'button' && c.tagName === 'BUTTON') res.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return res;
+      },
+    };
+    if (id) elements.set(id, el);
+    return el;
+  }
+  ['accounts', 'accounts-empty', 'connect', 'test', 'status'].forEach((id) => makeEl('div', id));
+
+  const document = {
+    documentElement: { lang: 'en' },
+    getElementById: (id) => elements.get(id),
+    createElement: (tag) => makeEl(tag),
+    querySelectorAll: () => [],
+  };
+  class MockBC {
+    addEventListener() {}
+    removeEventListener() {}
+    postMessage() {}
+  }
+
+  const sandbox = {
+    document,
+    BroadcastChannel: MockBC,
+    Uint8Array,
+    encodeURIComponent,
+    setTimeout,
+    clearTimeout,
+    crypto: { getRandomValues: (arr) => arr.fill(1) },
+    fetch: async (url, init) => {
+      if (url === '/app-context') {
+        return { ok: true, status: 200, json: async () => ({ context: { locale: 'en' } }) };
+      }
+      if (url === '/oauth') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => vm.runInContext('(' + JSON.stringify([{ key: 'slack_account', accounts: TWO_ACCOUNTS }]) + ')', ctx),
+        };
+      }
+      if (init && init.method === 'DELETE') {
+        return { ok: false, status: 500, json: async () => ({ detail: 'vault locked' }) };
+      }
+      if (url.endsWith('/default')) {
+        return { ok: false, status: 403, json: async () => ({ detail: 'forbidden' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+  };
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(settingsJs, ctx, { filename: 'slack/settings.js' });
+  await new Promise((r) => setTimeout(r, 25));
+
+  const buttons = elements.get('accounts').querySelectorAll('button');
+  const disconnectBtn = buttons.find((b) => b.textContent === 'Disconnect');
+  assert.ok(disconnectBtn, 'Disconnect button should be rendered');
+  disconnectBtn.listeners.click[0]();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.match(elements.get('status').textContent, /Failed to disconnect: vault locked/);
+  assert.doesNotMatch(elements.get('status').textContent, /^Disconnected /);
+
+  const makeDefaultBtn = elements.get('accounts').querySelectorAll('button').find((b) => b.textContent === 'Set as default');
+  assert.ok(makeDefaultBtn, 'Set as default button should be rendered');
+  makeDefaultBtn.listeners.click[0]();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.match(elements.get('status').textContent, /Failed to set default workspace: forbidden/);
 });
