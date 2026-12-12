@@ -142,9 +142,32 @@ function service({base,within,runCommand,fetchFile=download,platform=process.pla
   found.sort((a,b)=>b.mtime-a.mtime||a.id.localeCompare(b.id));
   return found.length?{...project(found[0].id,found[0].index,canonicalUrl,!!expected),cached:true}:{questions:[]};
  }
+ async function cachedSuites(p){
+  const h=await home(p.root);let entries;try{entries=await fs.readdir(path.join(h,'indices'));}catch(e){if(e.code==='ENOENT')return [];throw e;}
+  const found=[];
+  for(const id of entries.filter(x=>/^[a-f0-9]{64}$/.test(x))){
+   const file=path.join(h,'indices',id,'index.json');
+   try{
+    const saved=await readMetadata(file),loaded=loadStoredIndex(saved,id),mtime=(await fs.stat(file)).mtimeMs;
+    const projected=project(id,loaded.index,loaded.canonicalUrl,loaded.pinned);
+    found.push({
+     ...projected,
+     url:loaded.canonicalUrl,
+     suite:typeof loaded.index.suite==='string'?loaded.index.suite:'',
+     mtime,
+     questions:projected.questions.map(q=>({...q,expectedSourceKey:digest(path.join(h,'banks',q.installedKey.split(':')[1]))})),
+    });
+   }catch(e){
+    if(e instanceof SyntaxError||e instanceof TypeError||['ENOENT','PACKAGE_INVALID','INDEX_PIN_MISMATCH','ERR_INVALID_URL'].includes(e.code)||e.message===invalidIndex||/请使用 makecindy/.test(e.message))continue;
+    throw e;
+   }
+  }
+  found.sort((a,b)=>b.mtime-a.mtime||a.indexId.localeCompare(b.indexId));
+  return found;
+ }
 
  async function plan(p){if(!/^[a-f0-9]{64}$/.test(p.indexId))throw Error('Invalid index ID');const h=await home(p.root),saved=await readMetadata(path.join(h,'indices',p.indexId,'index.json'));const {index}=loadStoredIndex(saved,p.indexId);const q=index.questions.find(q=>q.key===p.question);if(!q)throw Error('Question not found');checkPlatform(index.platform,platform,arch);await preflight();return {artifacts:[...new Set(q.layers.map(l=>l.artifact))].map(k=>index.artifacts[k])};}
  async function banks(p){const h=await home(p.root);let names;try{names=await fs.readdir(path.join(h,'banks'));}catch(e){if(e.code==='ENOENT')return [];throw e;}return names.filter(n=>/^[a-f0-9]{64}$/.test(n)).map(n=>({id:n,path:path.join(h,'banks',n)}));}
- return {inspect,cached,plan,begin,cancel,step,banks};
+ return {inspect,cached,cachedSuites,plan,begin,cancel,step,banks};
 }
 module.exports={service,validate,source,download,downloadError,PINNED_INDICES,DEFAULT_INDEX_URL};

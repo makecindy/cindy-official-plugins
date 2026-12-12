@@ -1851,3 +1851,63 @@ test('transient thrown releaseWorker errors on completed workers remain retryabl
  assert.equal(b.config.batch.items[0].released,true);
  assert.equal(b.config.batch.status,'completed');
 });
+
+test('status and read-only tools expose archived online suites newest-first without exposing them as runnable banks',async()=>{
+ const v4Url=DEFAULT_URL;
+ const v3Url='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/index.json';
+ const v2Url='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json';
+ const v1Url='https://github.com/makecindy/eval-bank/releases/download/eval-bank-20260925/index.json';
+ const installedOnlyUrl='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-opt-v2-20261206/index.json';
+ const v3q1={key:'q1@v1',title:'Q1',revision:'v1',questionId:'q1',releaseHash:'r1',distributionHash:'d1',installedKey:'online:'+'1'.repeat(64)+':q1@v1',expectedSourceKey:'src-v3-1'};
+ const v3q2={key:'q2@v1',title:'Q2',revision:'v1',questionId:'q2',releaseHash:'r2',distributionHash:'d2',installedKey:'online:'+'2'.repeat(64)+':q2@v1',expectedSourceKey:'src-v3-2'};
+ const v2q1={key:'q1@v0',title:'Q1 Old',revision:'v0',questionId:'q1',releaseHash:'r0',distributionHash:'d0',installedKey:'online:'+'0'.repeat(64)+':q1@v0',expectedSourceKey:'src-v2-1'};
+ const v1q1={key:'audio@v2',title:'Audio',revision:'v2',questionId:'audio',releaseHash:'ra',distributionHash:'da',installedKey:'online:'+'3'.repeat(64)+':audio@v2',expectedSourceKey:'src-v1-1'};
+ const bankPayload={
+  questions:[
+   {key:v3q1.installedKey,questionId:'q1',title:'Q1',revision:'v1',releaseHash:'r1',distributionHash:'d1',sourceKey:'src-v3-1',sourceIndexUrl:v3Url,sourceSuite:'cindy-eval-v3-20261210'},
+   {key:'online:'+'4'.repeat(64)+':opt@v1',questionId:'opt',title:'Opt',revision:'v1',releaseHash:'ro',distributionHash:'do',sourceKey:'src-opt-1',sourceIndexUrl:installedOnlyUrl,sourceSuite:'cindy-eval-opt-v2-20261206'},
+  ],
+  onlineSuites:[
+   {indexId:'a'.repeat(64),url:v4Url,suite:'cindy-eval-v4-20261212',mtime:400,questions:[{key:'audio@v2',title:'Audio',revision:'v2',questionId:'audio',releaseHash:'rv4',distributionHash:'dv4',installedKey:'online:fixture:audio@v2',expectedSourceKey:'src-v4-1'}]},
+   {indexId:'b'.repeat(64),url:v2Url,suite:'cindy-eval-v2-20261206',mtime:200,questions:[v2q1]},
+   {indexId:'c'.repeat(64),url:v3Url,suite:'cindy-eval-v3-20261210',mtime:300,questions:[v3q1,v3q2]},
+   {indexId:'d'.repeat(64),url:v1Url,suite:'seven-question-quality-v2',mtime:100,questions:[v1q1]},
+  ],
+ };
+ const runsPayload=[
+  {runId:'r-v3-1',sourceKey:'src-v3-1',questionId:'q1',question:'Q1',revision:'v1',releaseHash:'r1',distributionHash:'d1',model:'m',provider:'p',harness:'codex',effort:'high',status:'graded',scoreExact:'1',gradedAt:'2026-12-10T00:00:00Z'},
+  {runId:'r-v3-2',sourceKey:'src-v3-2',questionId:'q2',question:'Q2',revision:'v1',releaseHash:'r2',distributionHash:'d2',model:'m',provider:'p',harness:'codex',effort:'high',status:'graded',scoreExact:'1',gradedAt:'2026-12-10T01:00:00Z'},
+  {runId:'r-v2-1',sourceKey:'src-v2-1',questionId:'q1',question:'Q1 Old',revision:'v0',releaseHash:'r0',distributionHash:'d0',model:'m',provider:'p',harness:'codex',effort:'high',status:'graded',scoreExact:'1',gradedAt:'2026-12-06T00:00:00Z'},
+  {runId:'r-opt-1',sourceKey:'src-opt-1',questionId:'opt',question:'Opt',revision:'v1',releaseHash:'ro',distributionHash:'do',model:'m',provider:'p',harness:'codex',effort:'high',status:'graded',scoreExact:'1',gradedAt:'2026-12-06T02:00:00Z'},
+ ];
+ const b=bridge({root:'/selected'});const orig=b.cindy.node.request;
+ b.cindy.node.request=async x=>{
+  if(x.method==='bank')return {ok:true,result:bankPayload};
+  if(x.method==='runs')return {ok:true,result:runsPayload};
+  if(x.method==='standings')return {ok:true,result:{title:x.params.title,questionCount:x.params.questions.length}};
+  return orig(x);
+ };
+ await b.ui('st','status');
+ const st=b.replies.find(r=>r.id==='st').result;
+ assert.deepEqual(plain(st.banks.map(x=>x.id)),['default'],'runnable banks must exclude archived suites');
+ // Active v4 and un-run v1 are excluded; remaining archived suites sorted newest-first: v3 -> v2 -> installed opt-v2.
+ assert.deepEqual(plain(st.historicalBanks.map(x=>x.id)),['history-suite:'+'c'.repeat(64),'history-suite:'+'b'.repeat(64),'history-suite:installed:cindy-eval-opt-v2-20261206']);
+ assert.equal(st.historicalBanks[0].name,'Cindy 实战题库 v3 (2026-12-10 · 历史)');
+ assert.equal(st.historicalBanks[0].questions.length,2);
+ assert.equal(st.historicalBanks[2].partialSuite,true);
+ // Read-only tool get_standings can query archived suite; start_evaluation must reject it.
+ const callTool=async(tool,toolArgs)=>{
+  const callId='call-'+tool+'-'+Math.random();
+  await b.tool({type:'tool-call',callId,tool,args:toolArgs});
+  return b.calls.find(m=>m.callId===callId);
+ };
+ const standingsRes=await callTool('get_standings',{bankId:'history-suite:'+'c'.repeat(64)});
+ assert.equal(standingsRes.ok,true);
+ assert.equal(standingsRes.result.questionCount,2);
+ const runsRes=await callTool('list_runs',{bankId:'history-suite:'+'c'.repeat(64)});
+ assert.equal(runsRes.ok,true);
+ assert.deepEqual(plain(runsRes.result.map(r=>r.runId).sort()),['r-v3-1','r-v3-2']);
+ const startRes=await callTool('start_evaluation',{bankId:'history-suite:'+'c'.repeat(64),configurations:[configuration]});
+ assert.equal(startRes.ok,false);
+ assert.match(startRes.message,/未找到题库/);
+});

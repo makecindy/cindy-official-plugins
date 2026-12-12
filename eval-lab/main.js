@@ -1046,7 +1046,7 @@ async function questionCatalog(){
  const bank=await node('bank'),c=await config();
  const main=await indexCatalog(await defaultCatalog,c.indexUrl||DEFAULT_INDEX,bank),defaults=main.questions;
  const official=[];
- for(const b of await officialCatalog){const r=await indexCatalog(b.questions,b.indexUrl,bank);official.push({id:'official:'+b.id,name:b.name,description:b.description,note:b.note,error:r.error,questions:r.questions});}
+ for(const b of await officialCatalog){const r=await indexCatalog(b.questions,b.indexUrl,bank);official.push({id:'official:'+b.id,name:b.name,description:b.description,note:b.note,indexUrl:b.indexUrl,error:r.error,questions:r.questions});}
  const listed=[...defaults,...official.flatMap(b=>b.questions)];
  return {...bank,catalogError:main.error,availableQuestions:[...listed,...bank.questions],questions:[...listed,...bank.questions],defaults,official};
 }
@@ -1110,6 +1110,92 @@ function calibrationState(result){return {calibration:result,status:result?.ok==
 async function checkAuthor(){
  if(authorChecking||authorStarting)return;const a=(await config()).author;if(authorChecking||authorStarting||!a||!a.runId||['calibrated','failed'].includes(a.status))return;
  authorChecking=true;try{const r=await cindy.tasks.getRun({runId:a.runId});delete a.error;a.status=r.status;if(r.status==='completed'){await collectAuthor(a,r);const cal=await node('calibrate',{id:a.id,revision:a.revision});Object.assign(a,calibrationState(cal));notifyCalibrationRoutineEvent(a.id,a.revision,cal);}else if(['failed','cancelled','interrupted'].includes(r.status))a.status='failed';await updateConfig(c=>({...c,author:a}));}catch(e){await updateConfig(c=>({...c,author:{...a,...(a.status==='completed'?{status:'failed'}:{}),error:e.message}}));}finally{authorChecking=false;}
+}
+function parseOnlineReleaseTag(url){
+ if(typeof url!=='string')return '';
+ const m=/\/releases\/download\/([^/]+)\/[^/]+$/.exec(url);
+ return m?m[1]:'';
+}
+function describeOnlineSuite(suite,url){
+ const tag=parseOnlineReleaseTag(url),raw=tag||String(suite||'');
+ let m=/^cindy-eval-v(\d+)-(\d{4})(\d{2})(\d{2})$/.exec(raw);
+ if(m){
+  const versionLabel='v'+m[1],dateLabel=`${m[2]}-${m[3]}-${m[4]}`;
+  return {versionLabel,dateLabel,fallbackName:'',sortMajor:Number(m[1]),sortDate:Number(m[2]+m[3]+m[4]),name:`Cindy 实战题库 ${versionLabel} (${dateLabel} · 历史)`};
+ }
+ m=/^cindy-eval-([a-z0-9-]+)-v(\d+)-(\d{4})(\d{2})(\d{2})$/.exec(raw);
+ if(m){
+  const versionLabel=`${m[1]}-v${m[2]}`,dateLabel=`${m[3]}-${m[4]}-${m[5]}`;
+  return {versionLabel,dateLabel,fallbackName:'',sortMajor:Number(m[2]),sortDate:Number(m[3]+m[4]+m[5]),name:`Cindy 实战题库 ${versionLabel} (${dateLabel} · 历史)`};
+ }
+ m=/^eval-bank-(\d{4})(\d{2})(\d{2})$/.exec(raw);
+ if(m){
+  const dateLabel=`${m[1]}-${m[2]}-${m[3]}`;
+  return {versionLabel:'v1',dateLabel,fallbackName:'',sortMajor:1,sortDate:Number(m[1]+m[2]+m[3]),name:`Cindy 实战题库 v1 (${dateLabel} · 历史)`};
+ }
+ const fallbackName=String(suite||tag||'').trim();
+ return {versionLabel:'',dateLabel:'',fallbackName,sortMajor:0,sortDate:0,name:`${fallbackName||'在线题库'} (历史)`};
+}
+const suiteQuestionSig=q=>JSON.stringify([q.questionId||questionBaseId(q.key),q.revision||'',q.releaseHash||'',q.distributionHash||'']);
+function buildHistoricalBanks(bank,c,runs){
+ const activeUrls=new Set([c.indexUrl||DEFAULT_INDEX,...(bank.official||[]).map(b=>b.indexUrl)].filter(Boolean));
+ const installedOnline=new Map();
+ for(const q of bank.questions||[])if(typeof q?.key==='string'&&q.key.startsWith('online:')&&!installedOnline.has(q.key))installedOnline.set(q.key,q);
+ const coveredSources=new Set([...(bank.defaults||[]),...(bank.official||[]).flatMap(b=>b.questions||[])].flatMap(q=>q.sourceKeys||[q.sourceKey]).filter(Boolean));
+ const suites=[],seenSignatures=new Set(),seenIds=new Set();
+ for(const s of Array.isArray(bank.onlineSuites)?bank.onlineSuites:[]){
+  if(!s||typeof s.indexId!=='string'||!Array.isArray(s.questions)||!s.questions.length)continue;
+  if(s.url&&activeUrls.has(s.url))continue;
+  const sig=(s.url||'')+'|'+s.questions.map(suiteQuestionSig).join(',');
+  if(seenSignatures.has(sig))continue;
+  seenSignatures.add(sig);
+  const questions=s.questions.map(q=>{
+   const installed=installedOnline.get(q.installedKey);
+   const sourceKeys=[...new Set([installed?.sourceKey,q.expectedSourceKey].filter(Boolean))];
+   for(const sk of sourceKeys)coveredSources.add(sk);
+   return {key:q.key,questionId:q.questionId||questionBaseId(q.key),title:q.title,revision:q.revision,releaseHash:q.releaseHash,distributionHash:q.distributionHash,...(installed?{installedKey:installed.key}:{}),sourceKeys};
+  });
+  const meta=describeOnlineSuite(s.suite,s.url),id='history-suite:'+s.indexId;
+  seenIds.add(id);
+  suites.push({id,name:meta.name,suite:s.suite||'',indexUrl:s.url||'',indexId:s.indexId,versionLabel:meta.versionLabel,dateLabel:meta.dateLabel,fallbackName:meta.fallbackName,historicalSuite:true,questions,_sortMajor:meta.sortMajor,_sortDate:meta.sortDate,_mtime:Number(s.mtime)||0});
+ }
+ const orphanGroups=new Map();
+ for(const q of installedOnline.values()){
+  if(!q.sourceKey||coveredSources.has(q.sourceKey))continue;
+  if(q.sourceIndexUrl&&activeUrls.has(q.sourceIndexUrl))continue;
+  const groupKey=q.sourceIndexUrl||(q.sourceSuite?'suite:'+q.sourceSuite:'');
+  if(!groupKey)continue;
+  if(!orphanGroups.has(groupKey))orphanGroups.set(groupKey,[]);
+  orphanGroups.get(groupKey).push(q);
+ }
+ for(const [,list]of orphanGroups){
+  list.sort((a,b)=>a.key.localeCompare(b.key));
+  const first=list[0],meta=describeOnlineSuite(first.sourceSuite,first.sourceIndexUrl);
+  const stableId=first.sourceIndexId||parseOnlineReleaseTag(first.sourceIndexUrl)||first.sourceSuite||first.sourceKey;
+  let id='history-suite:installed:'+stableId;
+  if(seenIds.has(id))id+=':'+first.sourceKey.slice(0,8);
+  seenIds.add(id);
+  suites.push({
+   id,
+   name:meta.name,
+   suite:first.sourceSuite||'',
+   indexUrl:first.sourceIndexUrl||'',
+   versionLabel:meta.versionLabel,
+   dateLabel:meta.dateLabel,
+   fallbackName:meta.fallbackName,
+   historicalSuite:true,
+   partialSuite:true,
+   questions:list.map(q=>({key:q.key.split(':').pop(),questionId:q.questionId||questionBaseId(q.key),title:q.title,revision:q.revision,releaseHash:q.releaseHash,distributionHash:q.distributionHash,installedKey:q.key,sourceKeys:[q.sourceKey]})),
+   _sortMajor:meta.sortMajor,_sortDate:meta.sortDate,_mtime:0,
+  });
+ }
+ const filtered=Array.isArray(runs)?suites.filter(b=>{
+  const sources=new Set(b.questions.flatMap(q=>q.sourceKeys||[q.sourceKey]).filter(Boolean));
+  const qKeys=new Set(b.questions.map(suiteQuestionSig));
+  return runs.some(r=>r?.sourceKey&&sources.has(r.sourceKey)&&qKeys.has(suiteQuestionSig(r)));
+ }):suites;
+ filtered.sort((a,b)=>(b._sortMajor-a._sortMajor)||(b._sortDate-a._sortDate)||(b._mtime-a._mtime)||a.id.localeCompare(b.id));
+ return filtered.map(({_sortMajor,_sortDate,_mtime,...rest})=>rest);
 }
 function buildBanksList(bank,c){
  const defaults=bank.defaults,officialQuestions=bank.official.flatMap(b=>b.questions);
@@ -1319,7 +1405,7 @@ async function action(name,args={},callId,mobilePageId){
  if(name==='refresh_costs'){
   return await refreshMissingCosts({force:true,callId});
  }
- if(name==='status'){await checkAuthor();const caps=await hostCaps(),canUseRemoteRoutes=caps.remoteRoutes===true;let models=[],locationMap=null,modelError=null;try{const cat=await readCatalog(undefined,{allowRemote:canUseRemoteRoutes});models=cat.models;locationMap=cat.locationMap;}catch(e){modelError=e.message;}void advanceBatch().catch(()=>{});let c=await readyConfig();if(!modelError){const staleCustom=(c.customModels||[]).some(x=>models.some(m=>!m.custom&&sameModelIdentity(m,x)));if(staleCustom)void updateConfig(cur=>({...cur,customModels:(cur.customModels||[]).filter(x=>!models.some(m=>!m.custom&&sameModelIdentity(m,x)))})).catch(()=>{});models=mergeCustomModels(models,c.customModels,canUseRemoteRoutes,locationMap);}const bank=await questionCatalog();const defaults=bank.defaults,officialQuestions=bank.official.flatMap(b=>b.questions);const extra=bank.questions.filter(q=>!defaults.some(d=>q.key===d.key)&&!officialQuestions.some(d=>q.key===d.key));let runs=await node('runs');try{const sync=await refreshMissingCosts({force:false,runs});if(sync?.updatedCount>0){runs=await node('runs');c=await readyConfig();}}catch{}const canRefreshCosts=typeof cindy.tasks?.getTeam==='function'&&runs.some(r=>r?.status==='graded'&&!Number.isFinite(r.costUSD)&&coordinatorTaskIdsForRun(c,r).length>0);const job=jobView(c.batch);return {configured:true,models,modelError,modelsUpdatedAt:modelError?null:new Date().toISOString(),canPickModel:typeof cindy.pickModel==='function',canUseRemoteRoutes,canToggleHidden:caps.hiddenTasks===true&&typeof cindy.tasks?.setHidden==='function',canOpenTask:hostSupportsOpenTask(caps),canRefreshCosts,permissionModes:await permissionModes(),automaticRoot:!c.root||c.automaticRoot,bank:{questions:[...defaults,...officialQuestions,...extra]},banks:buildBanksList(bank,c),runs,drafts:await node('drafts'),author:c.author?{id:c.author.id,revision:c.author.revision,checkId:c.author.retryFrom||c.author.calibration?.checkId,canRetry:!!(c.author.retryFrom||c.author.calibration?.ok===false),canEnd:['failed','completed','calibrated'].includes(c.author.status),status:c.author.status,error:c.author.error,canResume:!!(c.author.status==='drafting'||c.author.pendingCreate||c.author.pendingSend)}:null,job:job||c.job||null,indexUrl:c.indexUrl||DEFAULT_INDEX};}
+ if(name==='status'){await checkAuthor();const caps=await hostCaps(),canUseRemoteRoutes=caps.remoteRoutes===true;let models=[],locationMap=null,modelError=null;try{const cat=await readCatalog(undefined,{allowRemote:canUseRemoteRoutes});models=cat.models;locationMap=cat.locationMap;}catch(e){modelError=e.message;}void advanceBatch().catch(()=>{});let c=await readyConfig();if(!modelError){const staleCustom=(c.customModels||[]).some(x=>models.some(m=>!m.custom&&sameModelIdentity(m,x)));if(staleCustom)void updateConfig(cur=>({...cur,customModels:(cur.customModels||[]).filter(x=>!models.some(m=>!m.custom&&sameModelIdentity(m,x)))})).catch(()=>{});models=mergeCustomModels(models,c.customModels,canUseRemoteRoutes,locationMap);}const bank=await questionCatalog();const defaults=bank.defaults,officialQuestions=bank.official.flatMap(b=>b.questions);const extra=bank.questions.filter(q=>!defaults.some(d=>q.key===d.key)&&!officialQuestions.some(d=>q.key===d.key));let runs=await node('runs');try{const sync=await refreshMissingCosts({force:false,runs});if(sync?.updatedCount>0){runs=await node('runs');c=await readyConfig();}}catch{}const canRefreshCosts=typeof cindy.tasks?.getTeam==='function'&&runs.some(r=>r?.status==='graded'&&!Number.isFinite(r.costUSD)&&coordinatorTaskIdsForRun(c,r).length>0);const job=jobView(c.batch);return {configured:true,models,modelError,modelsUpdatedAt:modelError?null:new Date().toISOString(),canPickModel:typeof cindy.pickModel==='function',canUseRemoteRoutes,canToggleHidden:caps.hiddenTasks===true&&typeof cindy.tasks?.setHidden==='function',canOpenTask:hostSupportsOpenTask(caps),canRefreshCosts,permissionModes:await permissionModes(),automaticRoot:!c.root||c.automaticRoot,bank:{questions:[...defaults,...officialQuestions,...extra]},banks:buildBanksList(bank,c),historicalBanks:buildHistoricalBanks(bank,c,runs),runs,drafts:await node('drafts'),author:c.author?{id:c.author.id,revision:c.author.revision,checkId:c.author.retryFrom||c.author.calibration?.checkId,canRetry:!!(c.author.retryFrom||c.author.calibration?.ok===false),canEnd:['failed','completed','calibrated'].includes(c.author.status),status:c.author.status,error:c.author.error,canResume:!!(c.author.status==='drafting'||c.author.pendingCreate||c.author.pendingSend)}:null,job:job||c.job||null,indexUrl:c.indexUrl||DEFAULT_INDEX};}
  if(name==='coordinator_inspect'){
   const current=await config(),j=current.batch;
   const waves=j?batchWaves(j).filter(w=>w.state.coordinator?.taskId):[];
@@ -1670,11 +1756,13 @@ async function action(name,args={},callId,mobilePageId){
  }
  if(name==='list_questions'){
   const c=await readyConfig(),{defaults,availableQuestions,...catalog}=await questionCatalog();
-  const fullBank={defaults,official:catalog.official,questions:availableQuestions,errors:catalog.errors,catalogError:catalog.catalogError};
-  let banks=buildBanksList(fullBank,c);
+  const fullBank={defaults,official:catalog.official,questions:availableQuestions,errors:catalog.errors,catalogError:catalog.catalogError,onlineSuites:catalog.onlineSuites};
+  const allBanks=buildBanksList(fullBank,c),allHistoricalBanks=buildHistoricalBanks(fullBank,c);
+  let banks=allBanks,historicalBanks=allHistoricalBanks;
   if(typeof args.bankId==='string'&&args.bankId.trim()){
-   const scope=resolveBankScope(banks,args.bankId);
-   banks=banks.filter(b=>b.id===scope.bankId||b.questions?.some(q=>q.key===scope.bankId));
+   const scope=resolveBankScope([...allBanks,...allHistoricalBanks],args.bankId);
+   banks=allBanks.filter(b=>b.id===scope.bankId||b.questions?.some(q=>q.key===scope.bankId));
+   historicalBanks=allHistoricalBanks.filter(b=>b.id===scope.bankId||b.questions?.some(q=>q.key===scope.bankId));
   }
   const drafts=await node('drafts',{},callId);
   let coverage;
@@ -1684,11 +1772,11 @@ async function action(name,args={},callId,mobilePageId){
    const models=await readModels(c.customModels,{allowRemote,extraDeviceIds});
    const verified=args.configurations.map(x=>verifiedConfiguration(x,models,allowRemote));
    const perm=args.permissionMode??(caps.teamWorkerPermissions===true?'auto':undefined);
-   const scopeQuestions=typeof args.bankId==='string'&&args.bankId.trim()?resolveBankScope(buildBanksList(fullBank,c),args.bankId).questions:defaults;
+   const scopeQuestions=typeof args.bankId==='string'&&args.bankId.trim()?resolveBankScope([...allBanks,...allHistoricalBanks],args.bankId).questions:defaults;
    coverage=await node('missing_coverage',{questions:scopeQuestions,configurations:verified,...(perm?{permissionMode:perm}:{})},callId);
   }
   const author=c.author?{id:c.author.id,revision:c.author.revision,status:c.author.status,checkId:c.author.retryFrom||c.author.calibration?.checkId||null,canRetry:!!(c.author.retryFrom||c.author.calibration?.ok===false),error:c.author.error||null}:null;
-  return {...catalog,questions:availableQuestions,banks,drafts,author,...(coverage?{coverage}:{})};
+  return {...catalog,questions:availableQuestions,banks,historicalBanks,drafts,author,...(coverage?{coverage}:{})};
  }
  if(name==='inspect_question'){
   const current=await config(),includeAuthor=args.includeAuthor===true;
@@ -1705,7 +1793,7 @@ async function action(name,args={},callId,mobilePageId){
  }
  if(name==='get_standings'){
   try{await refreshMissingCosts({force:false,callId});}catch{}
-  const c=await readyConfig(),bank=await questionCatalog(),banks=buildBanksList(bank,c);
+  const c=await readyConfig(),bank=await questionCatalog(),banks=[...buildBanksList(bank,c),...buildHistoricalBanks(bank,c)];
   const scope=resolveBankScope(banks,args.bankId,args.questionKey);
   const mode=args.mode==='average'?'average':'latest';
   const result=await node('standings',{
@@ -1807,7 +1895,7 @@ async function action(name,args={},callId,mobilePageId){
   const hasFilter=args&&(args.bankId||args.questionKey||args.batchId||args.status||args.model||Number.isInteger(args.limit));
   if(!hasFilter)return rows;
   if(args.bankId||args.questionKey){
-   const c=await readyConfig(),bank=await questionCatalog(),banks=buildBanksList(bank,c);
+   const c=await readyConfig(),bank=await questionCatalog(),banks=[...buildBanksList(bank,c),...buildHistoricalBanks(bank,c)];
    const scope=resolveBankScope(banks,args.bankId,args.questionKey);
    const allowed=new Set(scope.questions.map(q=>JSON.stringify([q.questionId||questionBaseId(q.key),q.revision||'',q.releaseHash||'',q.distributionHash||''])));
    rows=rows.filter(r=>allowed.has(JSON.stringify([r.questionId||'',r.revision||'',r.releaseHash||'',r.distributionHash||''])));
@@ -1826,7 +1914,7 @@ async function action(name,args={},callId,mobilePageId){
   if(!hasScope&&!hasRunIds)throw Error('请提供 bankId、questionKey 或 runIds 以导出报告。');
   let exportParams={...args,format};
   if(hasScope&&!args.standings){
-   const c=await readyConfig(),bank=await questionCatalog(),banks=buildBanksList(bank,c);
+   const c=await readyConfig(),bank=await questionCatalog(),banks=[...buildBanksList(bank,c),...buildHistoricalBanks(bank,c)];
    const scope=resolveBankScope(banks,args.bankId,args.questionKey);
    const locale=await hostLocale();
    const title=scope.isDefault&&locale!=='zh-CN'?'Cindy Practical Evaluation Bank':scope.title;

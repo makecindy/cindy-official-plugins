@@ -464,7 +464,13 @@ Object.assign(english,{
  '已补齐 {count} 条历史作答的 USD 费用。':'Backfilled USD costs for {count} historical runs.',
  '未找到可查询的历史主控任务记录，无法自动补齐。':'No tracked coordinator tasks found for historical cost backfill.',
  '暂未获取到新的 USD 费用（订阅与插件账号需升级 Cindy 至含官方牌价折算的版本后重试）。':'No new USD costs available yet (update Cindy to a build with official API reference pricing and retry).',
- '费用同步失败，请稍后重试。':'Cost sync failed. Please try again later.'
+ '费用同步失败，请稍后重试。':'Cost sync failed. Please try again later.',
+ '历史':'Archive',
+ '历史题库':'Archived bank',
+ '全部历史题目':'All archived questions',
+ '历史版本题库（只读）；旧成绩完整保留，不与当前默认题库混算。':'Archived bank version (read-only). Past results are preserved intact and kept separate from the current default bank.',
+ '仅包含本机已安装的历史题目。':'Includes only archived questions installed on this device.',
+ '当前题库还没有成绩。历史版本成绩已完整保留，可切换下方历史题库查看：':'No results for the current bank yet. Past bank results are preserved — switch below to view:'
 });
 if(typeof window!=='undefined'){
  // Match the source HTML until Host locale resolves; rejection still selects English.
