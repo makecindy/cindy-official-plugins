@@ -241,3 +241,90 @@ test('main.js regrade_preview, regrade_start, and status.regrade coordinate down
  const st2=await ui('st2','status');
  assert.equal(st2.result.regrade,null);
 });
+
+test('offline re-grade retries environment_invalid attempts after environment recovery while preserving failed records',async()=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'eval-regrade-retry-'));
+ try{
+  const realRoot=await fs.realpath(root),depStateFile=path.join(realRoot,'dep-state.txt');
+  const specBase=(revision,title)=>({id:'demo',revision,title,scoringVersion:'v1',groups:[{id:'main',weight:'1',mode:'ratio',items:['a','b']}]});
+  const v3Grader=`import json, pathlib, sys
+ws, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+ok = (ws / 'solution.txt').read_text(encoding='utf-8').strip() == 'fixed'
+out.write_text(json.dumps({'status':'graded','items':{'a':bool(ok),'b':False}}), encoding='utf-8')
+`;
+  const v4Grader=`import json, pathlib, sys
+ws, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+flag = pathlib.Path(${JSON.stringify(depStateFile)})
+if not flag.exists():
+ sys.exit(1)
+mode = flag.read_text(encoding='utf-8').strip()
+if mode == 'blocked':
+ out.write_text(json.dumps({'status':'environment_invalid','reason':'dep temporarily blocked'}), encoding='utf-8')
+ sys.exit(0)
+ok = (ws / 'solution.txt').read_text(encoding='utf-8').strip() == 'fixed'
+out.write_text(json.dumps({'status':'graded','items':{'a':bool(ok),'b':bool(ok)}}), encoding='utf-8')
+`;
+  const v3Dir=path.join(realRoot,'bank-v3'),v4Dir=path.join(realRoot,'bank-v4');
+  await makeQuestionBank(v3Dir,{id:'demo',revision:'v1',title:'Demo',candidateText:'initial\n',graderPy:v3Grader,spec:specBase('v1','Demo')});
+  const v4=await makeQuestionBank(v4Dir,{id:'demo',revision:'v2',title:'Demo v2',candidateText:'initial\n',graderPy:v4Grader,spec:specBase('v2','Demo v2')});
+  const importedBanks=[{id:'v3',path:v3Dir},{id:'v4',path:v4Dir}];
+
+  const prep=await dispatch('prepare',{root:realRoot,importedBanks,question:'imported:v3:demo@v1',model:'model-a',harness:'codex',effort:'high',provider:'openai',permissionMode:'auto'});
+  await fs.writeFile(path.join(prep.workspace,'solution.txt'),'fixed\n','utf8');
+  const gradedV3=await dispatch('grade',{root:realRoot,importedBanks,runId:prep.runId,receipt:{channel:'Orca Worker',sessionId:'sess-retry',startedAt:1000,completedAt:31000,timingBasis:'host-activity',usage:{tokens:1000,costUSD:0.05,costBasis:'host-reported'}}});
+  assert.equal(gradedV3.status,'graded');
+  assert.equal(gradedV3.score,0.5);
+
+  const targets=[{key:'demo@v2',questionId:'demo',title:'Demo v2',revision:'v2',releaseHash:v4.q.sourceManifestSha256,distributionHash:v4.distributionHash,candidateSha256:v4.candidateSha256,sourceKeys:[]}];
+  assert.equal((await dispatch('regrade_plan',{root:realRoot,importedBanks,targets})).eligibleCount,1);
+
+  // Attempt 1: grader exits non-zero -> environment_invalid; must remain retryable.
+  const rgCrash=await dispatch('regrade_run',{root:realRoot,importedBanks,sourceRunId:prep.runId,question:'imported:v4:demo@v2',batchId:'rg-crash'});
+  assert.equal(rgCrash.status,'environment_invalid');
+  assert.equal(rgCrash.reused,undefined);
+  const planAfterCrash=await dispatch('regrade_plan',{root:realRoot,importedBanks,targets});
+  assert.equal(planAfterCrash.eligibleCount,1);
+  assert.equal(planAfterCrash.items[0].sourceRunId,prep.runId);
+
+  // Attempt 2: grader returns explicit environment_invalid JSON -> must not reuse rgCrash and must stay retryable.
+  await fs.writeFile(depStateFile,'blocked','utf8');
+  const rgBlocked=await dispatch('regrade_run',{root:realRoot,importedBanks,sourceRunId:prep.runId,question:'imported:v4:demo@v2',batchId:'rg-blocked'});
+  assert.equal(rgBlocked.status,'environment_invalid');
+  assert.equal(rgBlocked.reused,undefined);
+  assert.notEqual(rgBlocked.runId,rgCrash.runId);
+  const planAfterBlocked=await dispatch('regrade_plan',{root:realRoot,importedBanks,targets});
+  assert.equal(planAfterBlocked.eligibleCount,1);
+  assert.equal(planAfterBlocked.items[0].sourceRunId,prep.runId);
+
+  // Attempt 3: environment recovered -> regrade_run succeeds, keeps old invalid records, and becomes idempotent.
+  await new Promise(r=>setTimeout(r,15));
+  await fs.writeFile(depStateFile,'ready','utf8');
+  const rgOk=await dispatch('regrade_run',{root:realRoot,importedBanks,sourceRunId:prep.runId,question:'imported:v4:demo@v2',batchId:'rg-ok'});
+  assert.equal(rgOk.status,'graded');
+  assert.equal(rgOk.score,1);
+  assert.equal(rgOk.reused,undefined);
+  assert.notEqual(rgOk.runId,rgCrash.runId);
+  assert.notEqual(rgOk.runId,rgBlocked.runId);
+  assert.equal(rgOk.regradedFromRunId,prep.runId);
+
+  const runs=await dispatch('runs',{root:realRoot});
+  assert.equal(runs.find(r=>r.runId===rgCrash.runId)?.status,'environment_invalid');
+  assert.equal(runs.find(r=>r.runId===rgBlocked.runId)?.status,'environment_invalid');
+  assert.equal(runs.find(r=>r.runId===rgOk.runId)?.status,'graded');
+  assert.equal(runs.find(r=>r.runId===prep.runId)?.score,0.5);
+
+  const st=await dispatch('standings',{root:realRoot,questions:[{key:'demo@v2',questionId:'demo',title:'Demo v2',revision:'v2',releaseHash:v4.q.sourceManifestSha256,distributionHash:v4.distributionHash}]});
+  assert.equal(st.standings[0].total,1);
+  assert.equal(st.standings[0].details[0].score,1);
+  assert.equal(st.standings[0].details[0].attempts,3);
+  assert.equal(st.standings[0].details[0].recentBlocked,false);
+  assert.equal(st.runSummary.graded,1);
+  assert.equal(st.runSummary.environment_invalid,2);
+
+  assert.equal((await dispatch('regrade_plan',{root:realRoot,importedBanks,targets})).eligibleCount,0);
+  const rgReused=await dispatch('regrade_run',{root:realRoot,importedBanks,sourceRunId:prep.runId,question:'imported:v4:demo@v2',batchId:'rg-reuse'});
+  assert.equal(rgReused.reused,true);
+  assert.equal(rgReused.runId,rgOk.runId);
+  assert.equal(rgReused.score,1);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});

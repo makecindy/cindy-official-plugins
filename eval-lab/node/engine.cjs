@@ -236,15 +236,15 @@ async function regradePlan(p){
  const rawRuns=await listRawRuns(home);
  if(!rawRuns.length)return {eligibleCount:0,questionCount:0,configCount:0,questionKeys:[],items:[]};
  const cachedSuitesList=await online.cachedSuites(p),bankCache=new Map();
- const coveredByTarget=new Map(),attemptedSourcePairs=new Set();
+ const coveredByTarget=new Map(),gradedSourcePairs=new Set();
  for(const {r}of rawRuns){
   const pub=publicResult(r),ck=configKey(pub);
   if(r.status==='graded'&&r.distributionHash){
    const k=r.questionId+'\0'+r.revision+'\0'+r.releaseHash+'\0'+r.distributionHash+'\0'+ck;
    if(!coveredByTarget.has(k))coveredByTarget.set(k,new Set());
    if(pub.sourceKey)coveredByTarget.get(k).add(pub.sourceKey);
+   if(r.regradedFromRunId)gradedSourcePairs.add(r.distributionHash+'\0'+r.regradedFromRunId);
   }
-  if(r.regradedFromRunId&&r.distributionHash)attemptedSourcePairs.add(r.distributionHash+'\0'+r.regradedFromRunId);
  }
  const items=[],targetQuestionSet=new Set(),configSet=new Set();
  for(const t of targets){
@@ -254,7 +254,7 @@ async function regradePlan(p){
   for(const {r}of rawRuns){
    if(r.questionId!==qid||r.distributionHash===t.distributionHash)continue;
    if(!['graded','environment_invalid'].includes(r.status))continue;
-   if(attemptedSourcePairs.has(t.distributionHash+'\0'+r.runId))continue;
+   if(gradedSourcePairs.has(t.distributionHash+'\0'+r.runId))continue;
    const srcCand=await resolveSourceCandidateHash(r,bankCache,cachedSuitesList);
    if(srcCand!==t.candidateSha256)continue;
    try{await verifySourceSubmission(home,r.runId,{verifyHashes:false});}catch{continue;}
@@ -292,7 +292,7 @@ async function regradeRun(p){
  if(!sourceCandidateHash||sourceCandidateHash!==targetCandidateHash)throw Error('源题与目标题的 candidate 文件不一致，禁止离线重评。');
  const {snapshot:srcSnapshot,execution:srcExecution,context:srcContext}=await verifySourceSubmission(home,srcRunId,{verifyHashes:true});
  for(const {r}of await listRawRuns(home)){
-  if(r.regradedFromRunId===srcRunId&&r.distributionHash===targetDistributionHash&&r.bank===targetBankReal){
+  if(r.status==='graded'&&r.regradedFromRunId===srcRunId&&r.distributionHash===targetDistributionHash&&r.bank===targetBankReal){
    return {...publicResult(r),runId:r.runId,reused:true};
   }
  }
