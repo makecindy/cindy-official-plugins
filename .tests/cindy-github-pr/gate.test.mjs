@@ -5327,3 +5327,216 @@ test('prolonged retry backoff (step >= 3) gently reminds agent to switch to huma
   assert.equal(step3Wake.json().reason, 'wait-expired');
   assert.match(step3Wake.json().detail, /switch to kind "human" and notify the user/);
 });
+
+test('unacked pending updates escalate backoff (30m -> 30m -> 60m -> 120m), silence after cycle 5, and auto-recover on new PR changes or plugin worker finish', async (t) => {
+  const fx = createFixture(t);
+  const red = snap({
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true })],
+  });
+  fx.setSnapshot(red);
+
+  // 3 fast attempts (spaced >= 6 min).
+  for (let i = 0; i < 3; i += 1) {
+    if (i > 0) fx.advance(10);
+    const res = await fx.run(['--json']);
+    assert.equal(res.code, 0);
+  }
+
+  // Backoff cycle 1 -> next in 30m; cycle 2 -> next in 30m; cycle 3 -> next in 60m; cycle 4 -> next in 120m; cycle 5 -> final + stuckSilenced.
+  const expectedDelays = [30, 30, 60, 120];
+  for (let i = 0; i < expectedDelays.length; i += 1) {
+    fx.advance(i === 0 ? 10 : expectedDelays[i - 1] + 1);
+    const res = await fx.run(['--json']);
+    assert.equal(res.code, 0);
+    assert.equal(res.json().reason, 'retry-backoff-attempt');
+    assert.match(res.json().detail, new RegExp(`next in ${expectedDelays[i]} min`));
+    // Mid-window tick must skip with retry-backoff.
+    fx.advance(Math.floor(expectedDelays[i] / 2));
+    const mid = await fx.run(['--json']);
+    assert.equal(mid.code, 2);
+    assert.equal(mid.json().reason, 'retry-backoff');
+    // Finish remaining half so next iteration advances cleanly past retryBackoffUntil.
+    fx.advance(Math.ceil(expectedDelays[i] / 2));
+  }
+
+  // Cycle 5 (final backoff retry): emits final warning and arms stuckSilenced.
+  fx.advance(1);
+  const finalWake = await fx.run(['--json']);
+  assert.equal(finalWake.code, 0);
+  assert.equal(finalWake.json().reason, 'retry-backoff-attempt');
+  assert.match(finalWake.json().detail, /final backoff retry/);
+  assert.equal(fx.readState().stuckSilenced, true);
+
+  // An empty pass (< 5 min after final reminder) still replays the final reminder without silencing prematurely.
+  fx.advance(2);
+  const emptyReplay = await fx.run(['--min-pass-spacing-minutes', '5', '--json']);
+  assert.equal(emptyReplay.code, 0);
+  assert.equal(emptyReplay.json().reason, 'retry-backoff-attempt');
+  assert.match(emptyReplay.json().detail, /final backoff retry/);
+
+  // After spacing elapses, unchanged PR enters stuck-silent (exit 2, 0 model wakes) across hours.
+  fx.advance(10);
+  const silencedNotDue = await fx.run(['--pacing', '--json']);
+  assert.equal(silencedNotDue.code, 2);
+  assert.equal(silencedNotDue.json().reason, 'not-due');
+  assert.match(silencedNotDue.json().detail, /pace=stuck-silent/);
+
+  fx.advance(70);
+  const silencedFull = await fx.run(['--pacing', '--json']);
+  assert.equal(silencedFull.code, 2);
+  assert.equal(silencedFull.json().reason, 'stuck-silent');
+  assert.equal(fx.readState().stuckSilenced, true);
+
+  // A genuine new PR event (e.g. new human comment) immediately breaks stuck-silent and resets attempts.
+  fx.setSnapshot(snap({
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true })],
+    comments: [comment('c-new-1', 'reviewer', '2026-10-21T12:00:00Z', 'Please fix build')],
+  }));
+  fx.advance(5);
+  const recovered = await fx.run(['--triggered', '--json']);
+  assert.equal(recovered.code, 0);
+  assert.equal(recovered.json().reason, 'changed');
+  assert.equal(fx.readState().stuckSilenced, undefined);
+});
+
+test('stuck-silent breaks when a new commit or rerun fails with the exact same check name', async (t) => {
+  const reachStuckSilent = async (fx, initialSnap) => {
+    fx.setSnapshot(initialSnap);
+    for (let i = 0; i < 3; i += 1) {
+      if (i > 0) fx.advance(10);
+      assert.equal((await fx.run(['--json'])).code, 0);
+    }
+    for (const delay of [10, 31, 31, 61, 121]) {
+      fx.advance(delay);
+      assert.equal((await fx.run(['--json'])).code, 0);
+    }
+    fx.advance(10);
+    const silenced = await fx.run(['--triggered', '--json']);
+    assert.equal(silenced.code, 2);
+    assert.equal(silenced.json().reason, 'stuck-silent');
+    assert.equal(fx.readState().stuckSilenced, true);
+  };
+
+  // Case 1: new commit pushes and the same-named check `build` fails again.
+  const fxNewHead = createFixture(t);
+  await reachStuckSilent(fxNewHead, snap({
+    latestCommitOid: 'aaa1111',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true, detailsUrl: 'https://github.com/acme/widgets/actions/runs/100/job/1' })],
+  }));
+  fxNewHead.setSnapshot(snap({
+    latestCommitOid: 'bbb2222',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true, detailsUrl: 'https://github.com/acme/widgets/actions/runs/100/job/1' })],
+  }));
+  fxNewHead.advance(5);
+  const afterNewHead = await fxNewHead.run(['--triggered', '--json']);
+  assert.equal(afterNewHead.code, 0);
+  assert.equal(afterNewHead.json().reason, 'changed');
+  assert.equal(fxNewHead.readState().stuckSilenced, undefined);
+
+  // Case 2: same commit, but `build` is rerun and fails with a new check run identity.
+  const fxRerun = createFixture(t);
+  await reachStuckSilent(fxRerun, snap({
+    latestCommitOid: 'aaa1111',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true, detailsUrl: 'https://github.com/acme/widgets/actions/runs/100/job/1' })],
+  }));
+  fxRerun.setSnapshot(snap({
+    latestCommitOid: 'aaa1111',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true, detailsUrl: 'https://github.com/acme/widgets/actions/runs/101/job/2' })],
+  }));
+  fxRerun.advance(5);
+  const afterRerun = await fxRerun.run(['--triggered', '--json']);
+  assert.equal(afterRerun.code, 0);
+  assert.equal(afterRerun.json().reason, 'changed');
+  assert.equal(fxRerun.readState().stuckSilenced, undefined);
+});
+
+test('cindy-github node worker runPrGateAction runs in-process without spawning process.execPath', async (t) => {
+  const { createRequire } = await import('node:module');
+  const require = createRequire(import.meta.url);
+  const { runPrGateAction } = require('../../cindy-github/node/follow.cjs');
+
+  const fx = createFixture(t);
+  const failing = snap({
+    latestCommitOid: 'aaa1111',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true })],
+  });
+  fx.setSnapshot(failing);
+  const wake = await fx.run(['--json']);
+  assert.equal(wake.code, 0);
+
+  // Simulate packaged Electron where RunAsNode is disabled and process.execPath is not a Node CLI.
+  const origExecPathDesc = Object.getOwnPropertyDescriptor(process, 'execPath');
+  Object.defineProperty(process, 'execPath', {
+    value: path.join(path.dirname(fx.stateFile()), 'nonexistent-electron-binary'),
+    configurable: true,
+    writable: true,
+  });
+  t.after(() => {
+    if (origExecPathDesc) Object.defineProperty(process, 'execPath', origExecPathDesc);
+  });
+
+  const stateDir = path.dirname(fx.stateFile());
+  const last = await runPrGateAction(
+    { repo: REPO, pr: NUMBER, action: 'last_result' },
+    stateDir,
+  );
+  assert.equal(last.ok, true);
+  assert.equal(last.receipt.reason, 'last-result');
+  assert.equal(last.receipt.lastResult.decision, 'run');
+
+  const waited = await runPrGateAction(
+    {
+      repo: REPO,
+      pr: NUMBER,
+      action: 'wait',
+      plan: { kind: 'baseline', headSha: 'aaa1111', reason: 'base CI broken', afterMinutes: null, checks: [{ name: 'build' }], threads: [] },
+    },
+    stateDir,
+  );
+  assert.equal(waited.ok, true, waited.error);
+  assert.equal(waited.receipt.reason, 'wait-set');
+  assert.equal(fx.readState().wait.kind, 'baseline');
+
+  const resumed = await runPrGateAction(
+    { repo: REPO, pr: NUMBER, action: 'resume', reason: 'pushed fix' },
+    stateDir,
+  );
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.receipt.reason, 'resumed');
+  assert.equal(fx.readState().wait, undefined);
+
+  fx.setSnapshot(snap({ latestCommitOid: 'bbb2222', verdict: 'READY', blockers: [] }));
+  fx.advance(10);
+  assert.equal((await fx.run(['--json'])).code, 0);
+
+  const acked = await runPrGateAction(
+    { repo: REPO, pr: NUMBER, action: 'ack' },
+    stateDir,
+  );
+  assert.equal(acked.ok, true);
+  assert.equal(acked.receipt.reason, 'acked');
+  assert.equal(fx.readState().pendingWatch, undefined);
+
+  await assert.rejects(
+    () => runPrGateAction({ repo: 'bad repo', pr: NUMBER, action: 'ack' }, stateDir),
+    /Invalid repo/,
+  );
+  await assert.rejects(
+    () => runPrGateAction({ repo: REPO, pr: NUMBER, action: 'resume', reason: '   ' }, stateDir),
+    /non-empty reason/,
+  );
+});

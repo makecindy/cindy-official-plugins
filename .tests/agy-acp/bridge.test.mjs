@@ -4145,6 +4145,81 @@ describe('Antigravity local ACP relay', () => {
     assert.equal(server.at(-1).id, lastSteer.id);
   });
 
+  if (official) test('local relay adds verified linked git worktree common dir to additionalDirectories and rejects forged pointers', async (t) => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-worktree-test-'));
+    t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+
+    // Build a genuine bidirectional linked worktree:
+    // baseRepo/.git/worktrees/wt1/{HEAD,commondir,gitdir} <-> worktree-wt1/.git
+    const baseGit = path.join(tmpRoot, 'base-repo', '.git');
+    const wtGitDir = path.join(baseGit, 'worktrees', 'wt1');
+    const wtDir = path.join(tmpRoot, 'worktree-wt1');
+    const nestedDir = path.join(wtDir, 'sub', 'dir');
+    fs.mkdirSync(path.join(baseGit, 'objects'), { recursive: true });
+    fs.writeFileSync(path.join(baseGit, 'HEAD'), 'ref: refs/heads/main\n');
+    fs.mkdirSync(wtGitDir, { recursive: true });
+    fs.writeFileSync(path.join(wtGitDir, 'HEAD'), 'ref: refs/heads/feat\n');
+    fs.writeFileSync(path.join(wtGitDir, 'commondir'), '../..\n');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.writeFileSync(path.join(wtDir, '.git'), `gitdir: ${wtGitDir}\n`);
+    fs.writeFileSync(path.join(wtGitDir, 'gitdir'), `${path.join(wtDir, '.git')}\n`);
+
+    // Attack 1: crafted non-git pointer.
+    const fakeSecretDir = path.join(tmpRoot, 'fake-secret');
+    const fakeNonGitWt = path.join(tmpRoot, 'crafted-non-git');
+    fs.mkdirSync(fakeSecretDir, { recursive: true });
+    fs.mkdirSync(fakeNonGitWt, { recursive: true });
+    fs.writeFileSync(path.join(fakeNonGitWt, '.git'), `gitdir: ${fakeSecretDir}\n`);
+
+    // Attack 2: forged .git pointing directly at another repo's standalone .git (has HEAD + objects).
+    const otherRepoGit = path.join(tmpRoot, 'other-repo', '.git');
+    const forgedDirectWt = path.join(tmpRoot, 'forged-direct');
+    fs.mkdirSync(path.join(otherRepoGit, 'objects'), { recursive: true });
+    fs.writeFileSync(path.join(otherRepoGit, 'HEAD'), 'ref: refs/heads/main\n');
+    fs.mkdirSync(forgedDirectWt, { recursive: true });
+    fs.writeFileSync(path.join(forgedDirectWt, '.git'), `gitdir: ${otherRepoGit}\n`);
+
+    // Attack 3: forged .git pointing at another worktree's metadata whose back-pointer points elsewhere.
+    const forgedOtherWt = path.join(tmpRoot, 'forged-other-wt');
+    fs.mkdirSync(forgedOtherWt, { recursive: true });
+    fs.writeFileSync(path.join(forgedOtherWt, '.git'), `gitdir: ${wtGitDir}\n`);
+
+    // Attack 4: local crafted gitdir inside cwd with back-pointer + commondir pointing at other-repo/.git.
+    const forgedCraftedWt = path.join(tmpRoot, 'forged-crafted-wt');
+    const localFakeGitDir = path.join(forgedCraftedWt, 'fake-gitdir');
+    fs.mkdirSync(localFakeGitDir, { recursive: true });
+    fs.mkdirSync(path.join(otherRepoGit, 'worktrees'), { recursive: true });
+    fs.writeFileSync(path.join(localFakeGitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    fs.writeFileSync(path.join(localFakeGitDir, 'gitdir'), `${path.join(forgedCraftedWt, '.git')}\n`);
+    fs.writeFileSync(path.join(localFakeGitDir, 'commondir'), `${otherRepoGit}\n`);
+    fs.writeFileSync(path.join(forgedCraftedWt, '.git'), `gitdir: ${localFakeGitDir}\n`);
+
+    const realBaseGit = fs.realpathSync(baseGit);
+    const { request, response, server } = await localRelay(t);
+    request(1, 'initialize', {});
+    response(1, { agentInfo: { name: 'Antigravity ACP Server', version: '1.5.20' } });
+
+    request(2, 'session/new', { cwd: nestedDir, mcpServers: [], additionalDirectories: ['/existing/dir'] });
+    assert.deepEqual(server.at(-1).params.additionalDirectories, ['/existing/dir', realBaseGit]);
+
+    // Deduplicates if already present.
+    request(3, 'session/resume', { sessionId: 'one', cwd: wtDir, mcpServers: [], additionalDirectories: [realBaseGit] });
+    assert.deepEqual(server.at(-1).params.additionalDirectories, [realBaseGit]);
+
+    // Rejects all four forged-pointer vectors.
+    request(4, 'session/new', { cwd: fakeNonGitWt, mcpServers: [] });
+    assert.equal(server.at(-1).params.additionalDirectories, undefined);
+
+    request(5, 'session/new', { cwd: forgedDirectWt, mcpServers: [] });
+    assert.equal(server.at(-1).params.additionalDirectories, undefined);
+
+    request(6, 'session/new', { cwd: forgedOtherWt, mcpServers: [] });
+    assert.equal(server.at(-1).params.additionalDirectories, undefined);
+
+    request(7, 'session/new', { cwd: forgedCraftedWt, mcpServers: [] });
+    assert.equal(server.at(-1).params.additionalDirectories, undefined);
+  });
+
   /**
    * agy writes `notifications` notifications of about 1 KiB and exits while Cindy reads nothing, so the
    * relay still holds output when agy's exit reaches it. Resolves with the bridge once agy is gone and the

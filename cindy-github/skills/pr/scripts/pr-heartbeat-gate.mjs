@@ -87,7 +87,7 @@ import { createHash } from 'node:crypto';
 import rateLimitLock from './lib/rate-limit-lock.cjs';
 import { BACKOFF_STEPS_MIN, baseMovedWait, checkAttempt, checkKey, checkOutcome, extendOptionalChecksWait, handledFailure, inspectWait, isOptionalPendingChecksWait, isPassiveRetryWait, isSettledBaselineWait, makeWait, setsAside, uncoveredFailedChecks, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
 import { mergeQueueFingerprint } from './lib/merge-queue.mjs';
-import { SETTLE_MAX_MS, TICK_MS, botKey, breaksSettle, codexHasUnresolvedFindings, computeNextCheckAt, expectedBots, isBareApprovalRemark, isEmptyPass, isPendingTerminalBackoffRetry, pacingDue, parseCodexReviewState, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from './lib/follow-pacing.mjs';
+import { SETTLE_MAX_MS, TICK_MS, botKey, breaksSettle, codexHasUnresolvedFindings, computeNextCheckAt, expectedBots, isBareApprovalRemark, isEmptyPass, isPendingStuckBackoffRetry, isPendingTerminalBackoffRetry, pacingDue, parseCodexReviewState, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from './lib/follow-pacing.mjs';
 import { attemptAutoMerge, hasBlockedAutoMergeAttempt, hasCurrentChangeRequest, isPersistentAutoMergeIneligible, isSnapshotEligibleForAutoMerge, matchAutoMergePolicy, readAutoMergePolicy, resolveReadyActionPolicy, revokePrAutoMergePolicy, shouldBypassProbeForAutoMerge } from './lib/auto-merge.mjs';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -309,6 +309,21 @@ const SCOPE_GROWTH_MIN_RATIO = 1.5;
  * 3 个周期 ≈ 卡了半天以上。
  */
 const STUCK_NOTIFY_BACKOFF_CYCLES = 3;
+
+/**
+ * 同一批未确认事件在快速重试用尽后最多再走几轮递增退避重试，之后进入 `stuck-silent` 熔断：
+ * 彻底停止唤醒模型（0 token），直到 PR 出现新变化（新提交/新评论/检查或终态变化）或收到
+ * `--ack`/`--wait`/`--resume` 时自动解封。
+ * 退避倍率（基于 retryBackoffMs，默认 30m）：cycle 1 → 30m, cycle 2 → 30m, cycle 3 → 60m,
+ * cycle 4 → 120m, cycle 5 → 最终提醒并置位 stuckSilenced。
+ */
+const MAX_RETRY_BACKOFF_CYCLES = 5;
+const RETRY_BACKOFF_MULTIPLIERS = [1, 1, 2, 4];
+
+function retryBackoffDelayMs(stuckCycles, retryBackoffMs) {
+  const index = Math.max(0, Math.min(stuckCycles - 1, RETRY_BACKOFF_MULTIPLIERS.length - 1));
+  return retryBackoffMs * RETRY_BACKOFF_MULTIPLIERS[index];
+}
 
 /** 快照输出可含全部评论正文,给足缓冲(与 pr-snapshot 自身口径一致)。 */
 const SNAPSHOT_MAX_BUFFER = 50 * 1024 * 1024;
@@ -1545,10 +1560,16 @@ export function eventReport(events, snap, exhausted = false) {
   return lines.join('\n');
 }
 
-/** 这次要报的事件的身份:同一批事件重复放行才算重试。 */
-function eventKey(events) {
+function checkEventIdentity(c) {
+  const name = c.workflowName ? `${c.workflowName}\u0000${c.name}` : c.name;
+  return `${name}@${checkAttempt(c)}`;
+}
+
+/** 这次要报的事件的身份:同一批事件重复放行才算重试。纳入提交 SHA 与检查运行身份,确保新提交或重跑同名失败必破静默。 */
+function eventKey(events, headSha = '') {
   const parts = events.map((e) => {
-    if (e.kind === 'checks-failed') return `${e.kind}:${e.failed.map((c) => (c.workflowName ? `${c.workflowName}\u0000${c.name}` : c.name)).sort().join(',')}`;
+    if (e.kind === 'checks-failed') return `${e.kind}:${e.failed.map(checkEventIdentity).sort().join(',')}`;
+    if (e.kind === 'checks-finished') return `${e.kind}:${e.count}:${e.failed.map(checkEventIdentity).sort().join(',')}`;
     if (e.kind === 'remarks') return `${e.kind}:${e.remarks.map((r) => `${r.id}@${r.at}`).sort().join(',')}`;
     if (e.kind === 'merge-queue') return `${e.kind}:${e.blockers.join(',')}`;
     if (e.kind === 'wait-changed') return `${e.kind}:${e.signature}`;
@@ -1556,6 +1577,7 @@ function eventKey(events) {
     if (e.kind === 'auto-merge-notice') return e.key;
     return e.kind;
   });
+  if (headSha) parts.push(`head:${headSha}`);
   return createHash('sha256').update(parts.sort().join('\n')).digest('hex').slice(0, 16);
 }
 
@@ -1860,9 +1882,35 @@ function decideFollowUp({
   const passPending = (reason, detail, report, key, nextWatch) => {
     const decidedRuleIds = ruleResult?.state?.entries.filter(row => row.allow !== undefined).map(row => row.candidate.id);
     const nextPendingWatch = pendingWatch ?? (decidedRuleIds?.length ? { ...nextWatch, decidedRuleIds } : nextWatch);
-    const attempt = pendingKey === key ? Math.max(1, emptyPass ? pendingCount : pendingCount + 1) : 1;
+    const prevHeadSha = previous?.lastResult?.headSha ?? previous?.headOid ?? null;
+    const headMoved = Boolean(snap?.latestCommitOid && prevHeadSha && snap.latestCommitOid !== prevHeadSha);
+    const samePending = pendingKey === key && !headMoved;
+    const prevStuckSilenced = samePending && Boolean(previous?.stuckSilenced);
+    const repeatFinalBackoff = samePending && isPendingStuckBackoffRetry(previous, now, minPassSpacingMs);
+    const attempt = samePending ? Math.max(1, emptyPass ? pendingCount : pendingCount + 1) : 1;
     const pending = { ...base, report, nextWatch: baseline, nextPendingWatch, nextPendingKey: key };
     if (attempt > maxPassAttempts) {
+      const stuckCycles = attempt - maxPassAttempts;
+      if (repeatFinalBackoff) {
+        return {
+          ...pending,
+          exitCode: EXIT_PASS,
+          reason: 'retry-backoff-attempt',
+          detail: `${detail}; attempt=${attempt} (final backoff retry; further unchanged checks stay silent until the PR changes or --ack/--wait/--resume is recorded); ⚠️ the same update has gone unacknowledged for ${stuckCycles} backoff cycles: notify the user (schedule_notify_current_run) with what is stuck; do not keep retrying silently${emptyPassNote}`,
+          nextPendingCount: attempt,
+          nextStuckSilenced: true,
+        };
+      }
+      if (prevStuckSilenced || stuckCycles > MAX_RETRY_BACKOFF_CYCLES) {
+        return {
+          ...pending,
+          exitCode: EXIT_SKIP,
+          reason: 'stuck-silent',
+          detail: `${detail}; unacknowledged after ${pendingCount} attempts — staying silent until the PR changes or --ack/--wait/--resume is recorded`,
+          nextPendingCount: pendingCount,
+          nextStuckSilenced: true,
+        };
+      }
       const backoffUntil = Number(previous?.retryBackoffUntil) || 0;
       if (backoffUntil > now) {
         return {
@@ -1874,7 +1922,17 @@ function decideFollowUp({
           nextRetryBackoffUntil: backoffUntil,
         };
       }
-      const stuckCycles = attempt - maxPassAttempts;
+      if (stuckCycles >= MAX_RETRY_BACKOFF_CYCLES) {
+        return {
+          ...pending,
+          exitCode: EXIT_PASS,
+          reason: 'retry-backoff-attempt',
+          detail: `${detail}; attempt=${attempt} (final backoff retry; further unchanged checks stay silent until the PR changes or --ack/--wait/--resume is recorded); ⚠️ the same update has gone unacknowledged for ${stuckCycles} backoff cycles: notify the user (schedule_notify_current_run) with what is stuck; do not keep retrying silently${emptyPassNote}`,
+          nextPendingCount: attempt,
+          nextStuckSilenced: true,
+        };
+      }
+      const nextDelayMs = retryBackoffDelayMs(stuckCycles, retryBackoffMs);
       const stuckNote = stuckCycles >= STUCK_NOTIFY_BACKOFF_CYCLES
         ? `; ⚠️ the same update has gone unacknowledged for ${stuckCycles} backoff cycles: notify the user (schedule_notify_current_run) with what is stuck; do not keep retrying silently`
         : '';
@@ -1882,9 +1940,9 @@ function decideFollowUp({
         ...pending,
         exitCode: EXIT_PASS,
         reason: 'retry-backoff-attempt',
-        detail: `${detail}; attempt=${attempt} (backoff retry, next in ${Math.round(retryBackoffMs / 60_000)} min)${stuckNote}`,
+        detail: `${detail}; attempt=${attempt} (backoff retry, next in ${Math.round(nextDelayMs / 60_000)} min)${stuckNote}${emptyPassNote}`,
         nextPendingCount: attempt,
-        nextRetryBackoffUntil: now + retryBackoffMs,
+        nextRetryBackoffUntil: now + nextDelayMs,
       };
     }
     return {
@@ -1901,7 +1959,8 @@ function decideFollowUp({
     // may be absorbed when checks change before the assistant confirms it.
     ...(pendingWatch?.filteredNoticeIds
       ? { nextWatch: baseline, nextPendingWatch: pendingWatch, nextPendingKey: pendingKey,
-          nextPendingCount: pendingCount, nextRetryBackoffUntil: previous.retryBackoffUntil }
+          nextPendingCount: pendingCount, nextRetryBackoffUntil: previous.retryBackoffUntil,
+          ...(previous.stuckSilenced ? { nextStuckSilenced: true } : {}) }
       : { nextWatch, nextPendingWatch: null, nextPendingKey: null, nextPendingCount: 0 }),
     ...extra,
   });
@@ -2113,7 +2172,7 @@ function decideFollowUp({
       reason,
       `events=[${kinds.join(',')}]; verdict=${snap.verdict}${hasAutoMergeNotice ? `; ${autoMergeNotice.reason}: ${autoMergeNotice.detail}` : ''}`,
       eventReport(result.events, snap, result.exhausted),
-      eventKey(result.events),
+      eventKey(result.events, snap.latestCommitOid ?? ''),
       result.next,
     );
     if (delivery.exitCode === EXIT_PASS && kinds.some((kind) => kind === 'checks-failed' || kind === 'checks-finished')
@@ -2299,7 +2358,7 @@ function promotePending(state, now, confirmFilteredNotice) {
   }
   // 旧版 gate 留下的未确认指纹:确认后照旧前进,下一轮按新规则从快照建立基线
   if (state.pendingFingerprint) next.fingerprint = state.pendingFingerprint;
-  for (const key of ['pendingWatch', 'pendingKey', 'pendingFingerprint', 'pendingPassCount', 'retryBackoffUntil']) delete next[key];
+  for (const key of ['pendingWatch', 'pendingKey', 'pendingFingerprint', 'pendingPassCount', 'retryBackoffUntil', 'stuckSilenced']) delete next[key];
   return next;
 }
 
@@ -2380,7 +2439,7 @@ function probeStatusMatches(previousStatus, currentStatus) {
  */
 export function mustFullReadBeforeProbe(previous, now, maxSilenceMs = DEFAULT_MAX_SILENCE_HOURS * 3_600_000) {
   if (!previous?.watch) return false;
-  if (previous.pendingWatch || previous.inFlight || previous.merged || previous.closed) return true;
+  if ((previous.pendingWatch && !previous.stuckSilenced) || previous.inFlight || previous.merged || previous.closed) return true;
   // After --resume on a conflicting head, verify the next snapshot in full once due
   // so --probe cannot silently skip an unchanged CONFLICTING head.
   if (previous.resumedConflictHead && (Number(previous.resumedConflictBackoffUntil) || 0) <= now) return true;
@@ -2393,7 +2452,7 @@ export function mustFullReadBeforeProbe(previous, now, maxSilenceMs = DEFAULT_MA
   if (Number.isFinite(awaited) && now - awaited >= NO_CHECKS_MS) return true;
   // Mirror decide(): when silence-guard is suppressed (active non-due wait/defer or human-only wait),
   // do not discard a matching probe and force a full snapshot on every tick.
-  if (previous.wait || (Number(previous.nextAllowAt) || 0) > now || previous.humanOnlyPending === true || waitingOnHumans(previous)) {
+  if (previous.stuckSilenced || previous.wait || (Number(previous.nextAllowAt) || 0) > now || previous.humanOnlyPending === true || waitingOnHumans(previous)) {
     return false;
   }
   const silenceAnchor = silenceAnchorOf(previous);
@@ -3376,6 +3435,7 @@ async function gateMain(args, ctx) {
         }
       : {}),
     ...(decision.nextRetryBackoffUntil ? { retryBackoffUntil: decision.nextRetryBackoffUntil } : {}),
+    ...(decision.nextStuckSilenced ? { stuckSilenced: true } : {}),
     ...(decision.nextTerminalPassCount ? { terminalPassCount: decision.nextTerminalPassCount } : {}),
     ...(decision.nextTerminalBackoffUntil ? { terminalBackoffUntil: decision.nextTerminalBackoffUntil } : {}),
     ...(decision.nextTerminalSilenced ? { terminalSilenced: true } : {}),
