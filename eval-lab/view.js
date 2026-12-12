@@ -644,7 +644,7 @@ function history(){
    for(const fr of failedRuns){
     const m=catalogRow(fr);if(!m||!m.efforts.includes(fr.effort))continue;
     const fast=fr.fast==='ultrafast'&&m.ultrafast?'ultrafast':fr.fast===true&&m.fast?true:false;
-    const ck=JSON.stringify([pickKey(m),fr.effort,fast]);
+    const ck=JSON.stringify([pickKey(m),fr.effort,fast,fr.permissionMode||'']);
     if(seenFailCfg.has(ck))continue;
     const cov=typeof effortCoverage==='function'&&historyMap?effortCoverage({model:m.model,harness:m.harness,provider:m.provider,agentDeviceId:m.agentDeviceId,fast},fr.effort,historyMap,fr.permissionMode||null):null;
     if(cov&&cov.complete)continue;
