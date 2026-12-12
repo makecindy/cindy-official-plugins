@@ -32,6 +32,7 @@ function defaultSocketPath(env, platform, home) {
 function socketEndpoint(socketPath, platform) {
   platform = platform || process.platform;
   if (platform !== 'win32') return socketPath;
+  if (/^\\\\\.\\pipe\\/i.test(socketPath)) return socketPath;
   return '\\\\.\\pipe\\' + socketPath;
 }
 

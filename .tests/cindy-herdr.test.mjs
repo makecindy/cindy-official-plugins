@@ -94,6 +94,8 @@ test('Windows resolves the default socket under APPDATA and names the pipe', () 
     socketEndpoint('C:\\Users\\tester\\AppData\\Roaming\\herdr\\herdr.sock', 'win32'),
     '\\\\.\\pipe\\C:\\Users\\tester\\AppData\\Roaming\\herdr\\herdr.sock'
   );
+  const pipe = '\\\\.\\pipe\\C:\\Users\\tester\\AppData\\Roaming\\herdr\\herdr.sock';
+  assert.equal(socketEndpoint(pipe, 'win32'), pipe);
 });
 
 test('socket resolution honours overrides and keeps Unix paths unchanged', () => {
