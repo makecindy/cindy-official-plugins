@@ -66,8 +66,11 @@ function createDevices({root,run,host=process.platform}){
     if(remaining<=0)commandBudget(1,p._deadline);
     let timer;
     const pending=wake(d);
-    if(Number.isFinite(remaining))await Promise.race([pending,new Promise(r=>{timer=setTimeout(r,remaining);})]);else await pending;
-    clearTimeout(timer);
+    try{
+      // Timer expiry ends only this caller's wait, never the shared wake. Do not
+      // query an idle snapshot just because the wall clock still has 1 ms left.
+      if(Number.isFinite(remaining))await Promise.race([pending,new Promise((_,reject)=>{timer=setTimeout(()=>reject(fail('TIME_BUDGET_EXHAUSTED','Request time budget exhausted; this step was not started. Check any earlier steps before retrying.')),remaining);})]);else await pending;
+    }finally{clearTimeout(timer);}
     return (await list(p)).find(x=>x.udid===d.udid);
   }
   async function target(p,connected=true){

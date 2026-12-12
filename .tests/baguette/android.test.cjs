@@ -383,6 +383,21 @@ test('state progress preserves every completed step within a partially applied f
   await assert.rejects(state({udid:id},{appearance:'dark',privacy:{action:'reset',service:'camera',bundleId:'test.example.app'}}),e=>e.code==='INVALID_ARGUMENT'&&e.execution==='not_executed');assert.equal(calls.length,0,'unsupported reset is rejected before any field changes');
 });
 
+test('Android wait_for keeps deadline observation failures instead of reporting a missing game assertion',async t=>{
+  let clock=2000000;
+  t.mock.method(Date,'now',()=>clock);
+  const d={udid:id};
+  for(const code of ['SCREENSHOT_TIMEOUT','TIME_BUDGET_EXHAUSTED']){
+    clock=2000000;
+    const agent=require(path.join(A,'agent.cjs')).createAgent({devices:{adb:async()=>{clock=3000000;throw Object.assign(Error('capture timed out'),{code});}}});
+    const result=await agent.waitFor(d,{log:'ready',process:'test.example.app',timeout:1});
+    assert.equal(result.met,false);
+    assert.equal(result.observationErrors[0].code,code);
+    assert.match(result.observationErrors[0].message,/timed out/);
+    if(code==='TIME_BUDGET_EXHAUSTED')assert.equal(result.budgetExhausted,true);
+  }
+});
+
 test('scoped logs distinguish absent processes, exact matches and query failures',async()=>{
   const create=adb=>require(path.join(A,'agent.cjs')).createAgent({devices:{adb}}),d={udid:id};
   for(const code of ['DEVICE_NOT_OWNED','COMMAND_FAILED','TIME_BUDGET_EXHAUSTED']){
@@ -733,7 +748,7 @@ test('Android launch adaptation preserves a partial App result and never opens a
   const modules={
     './sdk.cjs':{createSdk:()=>({})},'./devices.cjs':{createDevices:()=>({target:async()=>({udid:id})})},
     './agent.cjs':{createAgent:()=>({})},'./apps.cjs':{createApps:()=>({launch:async()=>partial})},
-    './state.cjs':{createState:()=>({})},'./viewer.cjs':{createViewer:()=>({open:async()=>{opens++;}})}
+    './state.cjs':{createState:()=>({})},'./network.cjs':require('../../cindy-simulator/node/android/network.cjs'),'./viewer.cjs':{createViewer:()=>({open:async()=>{opens++;}})}
   },context={module:{exports:{}},require:name=>modules[name]||require(name)};
   require('node:vm').runInNewContext(source,context);
   const android=context.module.exports.createAndroid({root:'/fixture',children:new Set()});

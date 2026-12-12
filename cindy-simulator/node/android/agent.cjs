@@ -199,7 +199,7 @@ function createAgent({root,devices,run}){
   async function waitFor(d,p){
     const end=Math.min(p._deadline||Infinity,Date.now()+number(p.timeout,'timeout',0.1,90,15)*1000),stable=number(p.stable,'stable',0.1,30,undefined);let previous=null,since=Date.now(),matched=false;
     if(!stable&&!p.text&&!p.id&&!p.role&&!p.log)throw fail('INVALID_ARGUMENT','Choose an element, stable interval or log expression.');
-    const began=Date.now();
+    const began=Date.now(),observationErrors=[];let budgetExhausted=false;
     while(Date.now()<end){try{
       const q={...p,_deadline:end};
       if(stable){const f=await frame(d,q),image={...f.image,channels:4};const region=p.region?Object.fromEntries(Object.entries(p.region).map(([k,v])=>[k,v*f.screen.ratio])):undefined;
@@ -207,9 +207,16 @@ function createAgent({root,devices,run}){
       }else if(p.log){matched=(await logs(d,{...q,level:'debug',match:p.log,limit:1,_since:began/1000})).lines.length>0;}
       else{const found=await find(d,q);matched=p.gone?!found.element&&!found.ui.accessibilityError:!!found.element;}
       if(matched)break;if(Date.now()+300<end)await sleep(300,end);else break;
-    }catch(e){if(Date.now()>=end||e.code==='TIME_BUDGET_EXHAUSTED')break;throw e;}
+    }catch(e){
+      if(Date.now()>=end||e.code==='TIME_BUDGET_EXHAUSTED'){
+        budgetExhausted ||= e.code==='TIME_BUDGET_EXHAUSTED';
+        observationErrors.push({code:e.code||'OBSERVATION_FAILED',message:String(e.message||e).slice(0,300)});
+        break;
+      }
+      throw e;
     }
-    const result={udid:d.udid,met:matched,goalMet:matched,matched,timedOut:!matched};if(p.screenshot||!matched){try{const {_modelImages,...shot}=await screenshot(d,p);result.screenshot=shot;if(_modelImages)result._modelImages=_modelImages;}catch(e){result.screenshot={error:e.message};}}return result;
+    }
+    const result={udid:d.udid,met:matched,goalMet:matched,matched,timedOut:!matched,...(budgetExhausted?{budgetExhausted:true}:{}),...(observationErrors.length?{observationErrors}:{})};if(p.screenshot||!matched){try{const {_modelImages,...shot}=await screenshot(d,p);result.screenshot=shot;if(_modelImages)result._modelImages=_modelImages;}catch(e){const error={code:e.code||'SCREENSHOT_FAILED',message:String(e.message||e).slice(0,300)};result.screenshot={error:error.message};if(!matched)result.observationErrors=[...(result.observationErrors||[]),error];}}return result;
   }
   async function logs(d,p){
     const limit=number(p.limit,'limit',1,1000,150),seconds=number(p.last_seconds,'last_seconds',1,86400,120),level=p.level??'default';

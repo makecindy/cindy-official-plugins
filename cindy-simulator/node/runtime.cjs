@@ -16,7 +16,9 @@ const {createDeviceLifecycle,planReclamation}=require('./device-lifecycle.cjs');
 const HOLD_MS = 100000, HOLD_POLL_MS = 10000;
 function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () => {}, now = Date.now, inUse = async () => false, viewing = () => false, forgetViewer = () => {},
   tasks = null, rotationOf = () => undefined, existingViewerUrl = () => null, pendingOperation = () => null, pendingJob = () => null, viewerWanted = () => true,
+  scenarios = null, scenarioRoot = null,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), holdMs = HOLD_MS, holdPollMs = HOLD_POLL_MS}) {
+  scenarios ||= require('./scenarios.cjs').createScenarios({root:scenarioRoot||path.join(settingsFile+'.data'),dispatch:scenarioDispatch,now});
   const lifecycle=createDeviceLifecycle(settingsFile+'.devices.json',now);
   const activeReads=new Map();
   let reclaiming=false,deleteAttempts=0;
@@ -195,11 +197,57 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
   };
   // Reading a device never changes it, so it does not wait for (or block) input.
   const READ_ONLY = new Set(['describe_ui', 'wait_for', 'logs', 'app_info', 'app_install_status', 'viewer_screen', 'physical_status']);
+  // Scenarios use the same task annotations and locks as ordinary device tools.
+  // Their fixed steps call core directly so they never reacquire their own lock.
+  async function scenarioDispatch(method, params, deadline) {
+    const session=sessionOf(params),id=deviceId(params.udid);
+    if(params._scenarioExecuting && !method.startsWith('scenario_network_restore')) {
+      const activity=tasks?.usage?.(id,session,now());
+      if(!validSession(session)||!activity?.thisTaskActive||activity.activeTasks!==1||activeReads.has(id))
+        throw failure('SCENARIO_DEVICE_NOT_READY','This task must be the only active task using the device. No further scenario step was sent.');
+    }
+    const result=await dispatch(method,params,deadline);
+    if(method!=='devices')return result;
+    const devices=await annotate(result.devices,session);
+    for(const d of devices) {
+      const held=busyKeys.get('device:'+deviceId(d.udid));
+      if(params._scenarioExecuting && deviceId(d.udid)===id && held?.operation==='scenario-execution' && held.sessionId===session)delete d.operation;
+      if(activeReads.has(deviceId(d.udid)))d.scenarioReadBusy=true;
+    }
+    return {...result,devices};
+  }
   async function request(method, params = {}, deadline = now() + 110000) {
-    // Normalize before routing, locks, lookups and binding writes. Do not mutate
-    // the caller's object or bypass the existing device validation/ownership checks.
+    // Normalize before routing and lock selection, including scenario execution.
     params = {...params, ...(typeof params?.udid === 'string' ? {udid:deviceId(params.udid)} : {}),
       ...(typeof params?.targetUdid === 'string' ? {targetUdid:deviceId(params.targetUdid)} : {})};
+    if(method.startsWith('scenario_')){
+      await assertEnabled();
+      if(!scenarios)throw failure('SCENARIO_UNAVAILABLE','Scenario storage is unavailable.');
+      if(method==='scenario_list')return scenarios.list();
+      if(method==='scenario_presets')return scenarios.presets();
+      if(method==='scenario_reports')return scenarios.reports();
+      if(method==='scenario_report')return scenarios.report(params.runId);
+      if(method==='scenario_devices')return {ok:true,...await scenarioDispatch('devices',params,deadline)};
+      if(method==='scenario_export')return scenarios.exportJson(params.id);
+      if(method==='scenario_get')return {ok:true,scenario:await scenarios.get(params.id)};
+      if(method==='scenario_import')return scenarios.importJson(params);
+      if(method==='scenario_save')return scenarios.save(params.scenario,{replaceId:params.replaceId});
+      if(method==='scenario_preview')return scenarios.preview({...params,_deadline:deadline});
+      if(method==='scenario_execute') {
+        if(params._scenarioConfirmed!==true || params.confirmed!==true)
+          throw failure('SCENARIO_CONFIRMATION_REQUIRED','Native Cindy confirmation is required before scenario execution.');
+        if(!validSession(sessionOf(params)))throw failure('INVALID_ARGUMENT','A scenario requires the calling task context.');
+        return exclusive(async()=>{
+          await assertEnabled();
+          if(activeReads.has(params.udid)||pendingOperation(params.udid))throw failure('BUSY','Another operation is using this device. No scenario step was sent.');
+          touch();
+          await lifecycle.use(params.udid);
+          try {return await scenarios.execute({...params,_scenarioExecuting:true,_deadline:deadline});}
+          finally {tasks?.activity?.(sessionOf(params),params.udid,now());touch();}
+        },`device:${params.udid}`,{operation:'scenario-execution',udid:params.udid,sessionId:sessionOf(params),deadline});
+      }
+      throw failure('UNKNOWN_TOOL','Unknown scenario operation.');
+    }
     if (Object.hasOwn(ROUTES, method)) {
       const actual = ROUTES[method][params?.action];
       if (!actual) throw failure('INVALID_ARGUMENT', `action must be one of ${Object.keys(ROUTES[method]).join(', ')}`);

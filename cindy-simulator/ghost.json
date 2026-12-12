@@ -4,7 +4,7 @@
   "id": "cindy-simulator",
   "name": "设备模拟器",
   "description": "在统一设备列表和任务侧栏中查看、操作 iPhone、iPad、Apple TV、Vision Pro 与安卓模拟器，以及 USB 或网络配对的 iPhone/iPad 真机。支持输入、截图、App 管理和日志；真机需要 Mac、Xcode 27+ 和开发者模式；文字定位与输入需要签名组件。真机不参与模拟器自动关机。 Apple 模拟器需要 macOS 15+、Apple Silicon、完整 Xcode 和对应运行时；安卓模拟器支持 Mac、Windows x64、Linux x64，安装环境前确认下载大小和许可。",
-  "whenToUse": "连接、查看和操作 iPhone/iPad 真机；使用 iPhone、iPad、Apple TV、Vision Pro 与安卓模拟器。App 安装启动、触摸输入、截图、界面检查和日志排查。先 devices 选择精确设备，再按手册验证结果。",
+  "whenToUse": "安卓手游弱网登录、断网重连场景与证据报告；连接、查看和操作 iPhone/iPad 真机；使用 iPhone、iPad、Apple TV、Vision Pro 与安卓模拟器。App 安装启动、触摸输入、截图、界面检查和日志排查。先 devices 选择精确设备，再按手册验证结果。",
   "version": "0.3.64",
   "kind": "chip",
   "entry": "main.js",
@@ -32,7 +32,7 @@
     },
     {
       "name": "device",
-      "description": "模拟器 create 必填 environment 的 runtime/deviceType 与 purpose，默认复用匹配设备且不抹数据；确需独立干净环境填写 isolationReason。Agent 新建为临时设备：闲置保留最近2台至7天，其余闲置满72小时回收（含App和数据）。手动创建及旧设备长期保留；retain 仅在用户明确要求时转为长期。shutdown 保留数据；erase/delete 仅用户要求时用。activity 登记本任务使用15分钟，长脚本每5分钟续期，release 释放但不关机；不是独占，活动登记重启丢失，临时设备保护期持久化。正在使用和状态不明的设备不回收。真机只支持 connect/connect_status/disconnect：connect 自动签名团队或传 teamId；文字/无障碍/App控制等 ready，实时触摸/截图自动准备；disconnect 不停止手机或App。真机不参与回收。模拟器 boot 冷启动静音，audioEnabled=true 开声音；audio 查询或切换，安卓需用户同意退出App后 restart=true。iOS memoryMode saving 默认，standard 完整验收，minimal 仅明确范围；运行中切档先 shutdown。检查 mode/verified/limitations，verified 只证明服务开关。安卓 import_media 绝对path、图片/视频≤128MiB，检查 copied/scanRequested/path。boot 超时先查状态；部分执行、截图或记录失败保留原结果，不重复已完成操作。完整平台限制及操作规则见 workflow。",
+      "description": "手游网络场景用 action=scenario、scenarioAction=presets/list/get/save/import/export/devices/preview/execute/reports/report，见 workflow。支持安卓手机与平板模拟器。save 的 scenario 是固定 schema JSON；执行先预检并弹原生确认，网络结束恢复全速/无延迟且开启 Wi-Fi/data，无法恢复原整形。 模拟器 create 必填 environment 的 runtime/deviceType 与 purpose，默认复用匹配设备且不抹数据；确需独立干净环境填写 isolationReason。Agent 新建为临时设备：闲置保留最近2台至7天，其余闲置满72小时回收（含App和数据）。手动创建及旧设备长期保留；retain 仅在用户明确要求时转为长期。shutdown 保留数据；erase/delete 仅用户要求时用。activity 登记本任务使用15分钟，长脚本每5分钟续期，release 释放但不关机；不是独占，活动登记重启丢失，临时设备保护期持久化。正在使用和状态不明的设备不回收。真机只支持 connect/connect_status/disconnect：connect 自动签名团队或传 teamId；文字/无障碍/App控制等 ready，实时触摸/截图自动准备；disconnect 不停止手机或App。真机不参与回收。模拟器 boot 冷启动静音，audioEnabled=true 开声音；audio 查询或切换，安卓需用户同意退出App后 restart=true。iOS memoryMode saving 默认，standard 完整验收，minimal 仅明确范围；运行中切档先 shutdown。检查 mode/verified/limitations，verified 只证明服务开关。安卓 import_media 绝对path、图片/视频≤128MiB，检查 copied/scanRequested/path。boot 超时先查状态；部分执行、截图或记录失败保留原结果，不重复已完成操作。完整平台限制及操作规则见 workflow。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -52,7 +52,8 @@
               "connect",
               "connect_status",
               "disconnect",
-              "retain"
+              "retain",
+              "scenario"
             ]
           },
           "udid": {
@@ -110,7 +111,19 @@
             "type": "string",
             "maxLength": 500,
             "description": "create 可选：确需干净环境或隔离数据时说明原因，跳过复用创建临时设备。不要仅为了更换名称填写。"
-          }
+          },
+          "scenarioAction": {
+            "type": "string",
+            "enum": ["list", "get", "save", "import", "export", "presets", "devices", "preview", "execute", "reports", "report"],
+            "description": "仅 action=scenario：本机草稿、JSON 文本导入导出、只读预览、原生确认执行及报告。"
+          },
+          "id": {"type": "string", "maxLength": 64, "description": "scenario：本机草稿 ID。"},
+          "replaceId": {"type": "string", "maxLength": 64, "description": "scenario save/import：显式更新已有草稿，否则重名拒绝。"},
+          "scenario": {"type": "object", "description": "scenario save：schemaVersion=1,name,platform=android,bundleId,description,steps。步骤 network/launch/wait_text/screenshot/logs/checkpoint，最多24步；包名最多100字符。无命令/路径/URL。详见 workflow。"},
+          "json": {"type": "string", "maxLength": 131072, "description": "scenario import：128 KiB 以内的可移植 JSON 文本。"},
+          "bundleId": {"type": "string", "maxLength": 100, "description": "scenario：选中包名；所有启动/日志步骤须匹配。"},
+          "runId": {"type": "string", "maxLength": 36, "description": "scenario report：精确运行 ID。报告可能包含 App 日志与本机截图路径，分享前检查。"},
+          "previewHash": {"type": "string", "pattern": "^[a-f0-9]{64}$", "description": "scenario execute：可传预览 hash；变化时拒绝，原生确认仍不可省略。"}
         },
         "required": [
           "action"
@@ -1056,6 +1069,7 @@
     "lifecycle": "on-demand",
     "idleTimeoutSeconds": 3600
   },
+  "confirm": true,
   "liveScreen": true,
   "deviceSync": true,
   "command": "cindy-simulator",

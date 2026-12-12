@@ -29,6 +29,57 @@ const pages = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('ba
 const hasTaskView = () => typeof cindy.taskView === 'function';
 const withTask = (url, sessionId) => sessionId ? url.replace('#', `&task=${encodeURIComponent(sessionId)}#`) : url;
 const TASK_LOCATION = {'zh-CN':'Cindy 任务侧栏「设备模拟器」页签', en:'the "Device Simulator" tab in the task sidebar'};
+const SCENARIO_ACTIONS = new Set(['list','get','save','import','export','presets','devices','preview','execute','reports','report']);
+const scenarioBus = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('baguette-scenarios') : null;
+// Page and Agent inputs share one allowlist; only this logic page can add the
+// confirmation marker after a real host dialog has returned approval.
+async function scenarioCall(action, args = {}, context = {}, locale = 'en') {
+  const fail = (code, message) => ({ok:false, errorCode:code, message, execution:'not_executed'});
+  if (!SCENARIO_ACTIONS.has(action)) return fail('INVALID_ARGUMENT', 'Unknown scenario action.');
+  const params = {};
+  for (const key of ['id','replaceId','scenario','json','udid','bundleId','previewHash','runId']) {
+    if (Object.hasOwn(args, key)) params[key] = args[key];
+  }
+  if (context.session_context) params.session_context = context.session_context;
+  if (context._task) params._task = context._task;
+  params._locale = locale;
+  const call = async (method, values) => {
+    const response = await cindy.node.request({method, params:values, timeoutMs:120000});
+    return response.ok ? response.result : {ok:false, errorCode:'NODE_REQUEST_FAILED', message:response.message || 'Worker response unavailable. Inspect the device before retrying.', execution:method === 'scenario_execute' ? 'unknown' : 'not_executed'};
+  };
+  if (action !== 'execute') return call('scenario_' + action, params);
+  const preview = await call('scenario_preview', {...params, ...(params.previewHash ? {expectedPreviewHash:params.previewHash} : {})});
+  if (!preview?.ok || preview.previewOnly !== true) return preview;
+  if (!await scenarioConfirm({...params, preview:preview.preview}, locale)) return fail('SCENARIO_CONFIRMATION_REQUIRED', 'Native confirmation was unavailable or declined; no scenario changes were made.');
+  return call('scenario_execute', {...params, _scenarioConfirmed:true, confirmed:true, previewHash:preview.previewHash, expectedPreviewHash:preview.previewHash, acceptBaseline:preview.preview.baselineConsentRequired === true});
+}
+async function scenarioConfirm(args, locale) {
+  if (typeof cindy.confirm !== 'function') return false;
+  const p = args.preview || {}, zh = locale === 'zh-CN';
+  // Keep the full device ID, package and restoration boundary within the
+  // host's 300-character dialog limit. The full ordered plan is in preview.
+  const restore = p.baselineConsentRequired
+    ? (zh ? '结束后恢复全速/无延迟并开启 Wi-Fi/移动数据；无法恢复原网络。' : 'Restore full speed/0 delay + Wi-Fi/data ON; original shaping unreadable.')
+    : (zh ? '不更改网络。' : 'No network changes.');
+  const effects=zh ? `${p.stepCount} 步；仅采集此 App 日志；启动不强停。` : `${p.stepCount} steps; App-scoped logs; launch without force-stop.`;
+  const profiles=(p.networkChanges||[]).map(x=>typeof x==='string'?x:JSON.stringify(x)).join(', ');
+  const body = `${restore}\n${p.device?.udid||args.udid}\nApp: ${p.app?.bundleId||args.bundleId}\n${effects}\n${profiles}`.slice(0,300);
+  try {
+    const answer = await cindy.confirm({body, confirmText:zh ? '运行测试' : 'Run test', cancelText:zh ? '取消' : 'Cancel', danger:true});
+    return answer?.ok === true && answer.confirmed === true;
+  } catch { return false; }
+}
+if (scenarioBus) scenarioBus.onmessage = async ({data:msg}) => {
+  if (msg?.type === 'ping' && typeof msg.id === 'string') { scenarioBus.postMessage({type:'ready', id:msg.id}); return; }
+  if (msg?.type !== 'request' || typeof msg.id !== 'string') return;
+  let result;
+  try {
+    const front = hasTaskView() ? await cindy.taskView({peek:true}).catch(() => null) : null;
+    result = await scenarioCall(msg.action, msg.args && typeof msg.args === 'object' ? msg.args : {}, front?.ok && SESSION.test(front.sessionId) ? {_task:front.sessionId} : {}, await hostLocale());
+  } catch (error) { result = {ok:false, errorCode:error.code || 'SCENARIO_FAILED', message:String(error.message || error), execution:msg.action === 'execute' ? 'unknown' : 'not_executed'}; }
+  scenarioBus.postMessage({type:'response', id:msg.id, result});
+  if (msg.action === 'execute') holdWhileRunning();
+};
 
 // Show a live view: the task's own page when the host has task pages (the page
 // loads its state itself; a page already open gets the URL pushed), otherwise
@@ -71,6 +122,12 @@ cindy.onHostMessage(async function (msg) {
   const started = Date.now();
   try {
     const locale = await hostLocale();
+    if (msg.tool === 'device' && msg.args?.action === 'scenario') {
+      const result = await scenarioCall(msg.args?.scenarioAction, msg.args || {}, {session_context:msg.args?.session_context}, locale);
+      await cindy.send(result?.ok ? {type:'tool-result', callId:msg.callId, ok:true, result} : {type:'tool-result', callId:msg.callId, ok:false, errorCode:result?.errorCode || 'SCENARIO_FAILED', message:(result?.message || 'Scenario failed') + ' (execution: ' + (result?.execution || 'unknown') + ')'});
+      if (msg.args?.scenarioAction === 'execute') holdWhileRunning();
+      return;
+    }
     // Host ceiling is 120s; worker preflight is 3s + 5s.
     // Boot retains 15s start + 90s readiness (113s total).
     // Screenshots the model asks for (the screenshot tool, screenshot:true, observe=screenshot, a wait that ran out)

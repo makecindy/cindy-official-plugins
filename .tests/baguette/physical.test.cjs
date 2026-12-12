@@ -321,15 +321,59 @@ test('an idle tunnel that does not come up still reports a disconnected phone',a
  await assert.rejects(devices.target({udid:id}),e=>e.code==='DEVICE_DISCONNECTED');assert.equal(wakes,1);
  assert.equal((await devices.target({udid:id},false)).tunnel,'idle');assert.equal(wakes,1);
 });
-test('a short-budget request neither waits for nor fails a longer wake shared with it',async t=>{
- const root=await temporary(t);let woken=false,release;const gate=new Promise(r=>{release=r;});
- const devices=createDevices({root,host:'darwin',run:async(file,args)=>{
-   let result={};
-   if(args[1]==='list'){const r=row();r.properties.connection=woken?{state:'connected',tunnelIPAddress:'fd00::1',transportType:'localNetwork'}:{state:'disconnected',transportType:'localNetwork'};result={devices:[r]};}
-   else if(args.includes('details')){await gate;woken=true;}
-   await fs.writeFile(args[args.indexOf('--json-output')+1],JSON.stringify({info:{outcome:'success'},result}));return {stdout:''};
+async function sharedWake(t,{wakeFails=false}={}){
+ const root=await temporary(t),timers=new Map();let clock=2000000,woken=false,wakes=0,lists=0,release,waiting,started;
+ const gate=new Promise(r=>{release=r;}),bothWaiting=new Promise(r=>{waiting=r;}),wakeStarted=new Promise(r=>{started=r;});
+ t.mock.method(Date,'now',()=>clock);
+ // Control only this module's timers. Real command-result file I/O remains in
+ // place, but neither CI load nor wall-clock rounding decides the outcome.
+ const filename=path.resolve('cindy-simulator/node/physical/devices.cjs'),load=require('node:module').createRequire(filename);
+ const context={module:{exports:{}},require:load,process,Date,
+  setTimeout(callback,delay){const timer={callback,delay};timers.set(timer,timer);if(timers.size===2)waiting();return timer;},
+  clearTimeout(timer){timers.delete(timer);}
+ };
+ require('node:vm').runInNewContext(await fs.readFile(filename,'utf8'),context,{filename});
+ const devices=context.module.exports.createDevices({root,host:'darwin',run:async(file,args)=>{
+  let result={};
+  if(args[1]==='list'){lists++;const r=row();r.properties.connection=woken?{state:'connected',tunnelIPAddress:'fd00::1',transportType:'localNetwork'}:{state:'disconnected',transportType:'localNetwork'};result={devices:[r]};}
+  else if(args.includes('details')){wakes++;started();await gate;if(wakeFails)throw Error('locked');woken=true;}
+  await fs.writeFile(args[args.indexOf('--json-output')+1],JSON.stringify({info:{outcome:'success'},result}));return {stdout:''};
  }});
- const short=devices.target({udid:id,_deadline:Date.now()+50}),long=devices.target({udid:id,_deadline:Date.now()+5000});
- await assert.rejects(short,e=>e.code==='TIME_BUDGET_EXHAUSTED');
- release();assert.equal((await long).tunnel,'connected');
+ // Handle both rejections immediately, even when an earlier assertion fails.
+ const outcome=p=>p.then(value=>({value}),error=>({error}));
+ const short=outcome(devices.target({udid:id,_deadline:clock+50})),long=outcome(devices.target({udid:id,_deadline:clock+5000}));
+ return {short,long,bothWaiting:Promise.all([bothWaiting,wakeStarted]),release,timers,wakes:()=>wakes,lists:()=>lists,
+  expireShort(offset){clock+=offset;const timer=[...timers.values()].find(t=>t.delay===50);assert.ok(timer);timers.delete(timer);timer.callback();},
+  async close(){release();await Promise.all([short,long]);}
+ };
+}
+test('a short-budget request neither waits for nor fails a longer wake shared with it',async t=>{
+ for(const offset of [49,50,51])await t.test(`timer callback at ${offset} ms`,async t=>{
+  const f=await sharedWake(t);
+  try{
+   await f.bothWaiting;
+   // A timeout callback can precede the Date.now() deadline by a millisecond.
+   f.expireShort(offset);
+   const short=await f.short;assert.equal(short.error?.code,'TIME_BUDGET_EXHAUSTED');assert.equal(short.error.execution,'not_executed');
+   assert.equal(f.lists(),2,'a timed-out waiter never starts another device query');assert.equal(f.wakes(),1);
+   f.release();const long=await f.long;assert.equal(long.error,undefined);assert.equal(long.value.tunnel,'connected');
+   assert.equal(f.wakes(),1);assert.equal(f.timers.size,0);
+  }finally{await f.close();}
+ });
+});
+test('a shared wake completed before either deadline clears both request timers',async t=>{
+ const f=await sharedWake(t);
+ try{
+  await f.bothWaiting;f.release();
+  for(const result of await Promise.all([f.short,f.long])){assert.equal(result.error,undefined);assert.equal(result.value.tunnel,'connected');}
+  assert.equal(f.wakes(),1);assert.equal(f.timers.size,0);
+ }finally{await f.close();}
+});
+test('a completed but failed shared wake still reports disconnection and clears timers',async t=>{
+ const f=await sharedWake(t,{wakeFails:true});
+ try{
+  await f.bothWaiting;f.release();
+  for(const result of await Promise.all([f.short,f.long]))assert.equal(result.error?.code,'DEVICE_DISCONNECTED');
+  assert.equal(f.wakes(),1);assert.equal(f.timers.size,0);
+ }finally{await f.close();}
 });
