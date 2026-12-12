@@ -1,6 +1,6 @@
 /* Shared by the settings page and exported reports. No host access. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.EvalStandings=api;})(globalThis,()=>{
- const configKey=r=>JSON.stringify([r.model,r.harness,r.effort,r.provider,...(r.agentDeviceId?['device:'+r.agentDeviceId]:[]),...(r.fast==='ultrafast'?['ultrafast']:r.fast===true?['fast']:[]),...(r.permissionMode?[r.permissionMode]:[])]);
+ const configKey=r=>JSON.stringify([r.model,r.harness,r.effort,r.provider,...(r.fast==='ultrafast'?['ultrafast']:r.fast===true?['fast']:[]),...(r.permissionMode?[r.permissionMode]:[])]);
  const configTags=(r,t=x=>x)=>[...(r.fast==='ultrafast'?['Ultrafast']:r.fast===true?['Fast']:[]),...(r.permissionMode==='bypassPermissions'?[t('完全权限')]:r.permissionMode==='auto'?[t('Auto 审批')]:[])];
  const questionKey=q=>JSON.stringify([q.questionId||q.key?.split(':').pop().split('@')[0],q.revision,q.releaseHash||'',q.distributionHash||'']);
  const stamp=r=>Date.parse(r.gradedAt||r.createdAt||'')||0;
@@ -22,6 +22,14 @@
    return {...m,value:avgVal,score:avgScore,gatePassed,beatTarget:gatePassed&&(m.direction==='lower'?avgVal<m.target:avgVal>m.target)};
   });
  }
+ function observedDevices(rows){
+  const sorted=[...(rows||[])].sort(newest);
+  const locs=[...new Set(sorted.map(r=>typeof r.agentDeviceId==='string'&&r.agentDeviceId?r.agentDeviceId:'local'))];
+  const latest=sorted[0]&&typeof sorted[0].agentDeviceId==='string'&&sorted[0].agentDeviceId?sorted[0].agentDeviceId:null;
+  if(locs.length===1)return locs[0]!=='local'?{agentDeviceId:locs[0]}:{};
+  if(locs.length>1)return {...(latest?{agentDeviceId:latest}:{}),agentDeviceIds:locs};
+  return {};
+ }
  function aggregate(runs,questions,mode='latest'){
   const qs=[...new Map(questions.map(q=>[questionKey(q),q])).values()];const keys=new Set(qs.filter(q=>!q.unresolved).map(questionKey));
   const groups=new Map();for(const r of runs){if(!keys.has(questionKey(r)))continue;const k=configKey(r);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(r);}
@@ -34,8 +42,9 @@
    const allCost=used.length>0&&used.every(r=>Number.isFinite(r.costUSD));
    const costKnownCount=details.filter(d=>d.selected.length>0&&d.selected.every(r=>Number.isFinite(r.costUSD))).length;
    const costApproximate=allCost&&used.some(r=>r.costBasis==='host-session-estimate'||r.costBasis==='reference-estimate');
-   return {key,model:rs[0].model,harness:rs[0].harness,provider:rs[0].provider,effort:rs[0].effort,...(executedEfforts.length?{executedEfforts,...(executedEfforts.length===1?{executedEffort:executedEfforts[0]}:{})}:{}),...(interruptedCount>0?{interruptedCount,...(interruptedGapSeconds>0?{interruptedGapSeconds:Math.round(interruptedGapSeconds)}:{})}:{}),...(rs[0].agentDeviceId?{agentDeviceId:rs[0].agentDeviceId}:{}),...(rs[0].fast==='ultrafast'?{fast:'ultrafast'}:rs[0].fast===true?{fast:true}:{}),...(rs[0].permissionMode?{permissionMode:rs[0].permissionMode}:{}),details,complete,required:qs.length,answered:details.filter(d=>d.score!==null).length,total:details.reduce((n,d)=>n+(d.score??0),0),updatedAt:Math.max(0,...used.map(stamp)),runIds:used.map(r=>r.runId),attempts:rs.length,totalDurationSeconds:used.length&&used.every(r=>Number.isFinite(r.durationSeconds)&&r.durationSeconds>=0)?used.reduce((n,r)=>n+r.durationSeconds,0):null,totalTokens:used.length&&used.every(r=>Number.isFinite(r.totalTokens)&&r.totalTokens>0)?used.reduce((n,r)=>n+r.totalTokens,0):null,costUSD:allCost?used.reduce((n,r)=>n+r.costUSD,0):null,costKnownCount,...(costApproximate?{costApproximate:true}:{})};
+   const devices=observedDevices(used.length?used:rs);
+   return {key,model:rs[0].model,harness:rs[0].harness,provider:rs[0].provider,effort:rs[0].effort,...(executedEfforts.length?{executedEfforts,...(executedEfforts.length===1?{executedEffort:executedEfforts[0]}:{})}:{}),...(interruptedCount>0?{interruptedCount,...(interruptedGapSeconds>0?{interruptedGapSeconds:Math.round(interruptedGapSeconds)}:{})}:{}),...devices,...(rs[0].fast==='ultrafast'?{fast:'ultrafast'}:rs[0].fast===true?{fast:true}:{}),...(rs[0].permissionMode?{permissionMode:rs[0].permissionMode}:{}),details,complete,required:qs.length,answered:details.filter(d=>d.score!==null).length,total:details.reduce((n,d)=>n+(d.score??0),0),updatedAt:Math.max(0,...used.map(stamp)),runIds:used.map(r=>r.runId),attempts:rs.length,totalDurationSeconds:used.length&&used.every(r=>Number.isFinite(r.durationSeconds)&&r.durationSeconds>=0)?used.reduce((n,r)=>n+r.durationSeconds,0):null,totalTokens:used.length&&used.every(r=>Number.isFinite(r.totalTokens)&&r.totalTokens>0)?used.reduce((n,r)=>n+r.totalTokens,0):null,costUSD:allCost?used.reduce((n,r)=>n+r.costUSD,0):null,costKnownCount,...(costApproximate?{costApproximate:true}:{})};
   }).sort((a,b)=>Number(b.complete)-Number(a.complete)||(a.complete?b.total-a.total:b.answered-a.answered)||b.updatedAt-a.updatedAt||a.key.localeCompare(b.key));
  }
- return {aggregate,questionKey,configKey,configTags,stamp,value,formatTokens,formatMetric};
+ return {aggregate,questionKey,configKey,configTags,observedDevices,stamp,value,formatTokens,formatMetric};
 });

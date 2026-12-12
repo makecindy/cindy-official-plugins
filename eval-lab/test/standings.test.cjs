@@ -33,30 +33,58 @@ test('Fast and pinned permission rank as separate configurations; older records 
  assert.deepEqual(configTags(gs[2]),['Fast','完全权限']);assert.deepEqual(configTags(gs[0]),[]);
  const html=report(rows,{questions:[q('a')],mode:'latest',title:'T',locale:'en'});assert.match(html,/Full access/);assert.match(html,/Auto approval/);
 });
-test('shared/remote sources and Ultrafast rank separately and exports never leak raw agentDeviceId',()=>{
+test('same model/harness/provider merges across devices while Ultrafast and distinct providers rank separately without leaking agentDeviceId',()=>{
  const rows=[
-  r('a','1','2026-01-01',{provider:'anthropic'}),
-  r('a','3/4','2026-01-02',{provider:'anthropic',agentDeviceId:'share:secret-share-99'}),
+  r('a','1','2026-01-01',{provider:'anthropic',agentDeviceId:'dev-mac-mini'}),
+  r('b','3/4','2026-01-02',{provider:'anthropic',agentDeviceId:'share:secret-share-99'}),
   r('a','1/2','2026-01-03',{provider:'anthropic',agentDeviceId:'dev-remote-42',fast:'ultrafast'}),
+  r('a','1/4','2026-01-04',{provider:'private-other-provider',agentDeviceId:'dev-mac-mini'}),
  ];
- const gs=aggregate(rows,[q('a')]);
+ const gs=aggregate(rows,[q('a'),q('b')]);
  assert.equal(gs.length,3);
- assert.equal(gs[1].agentDeviceId,'share:secret-share-99');
- assert.equal(gs[2].fast,'ultrafast');
- assert.deepEqual(configTags(gs[2]),['Ultrafast']);
- const {report:detailReport}=require('../lib/core.cjs');
+ assert.equal(gs[0].complete,true);
+ assert.equal(gs[0].total,1.75);
+ assert.equal(gs[0].agentDeviceId,'share:secret-share-99');
+ assert.deepEqual(gs[0].agentDeviceIds,['share:secret-share-99','dev-mac-mini']);
+ const ultra=gs.find(g=>g.fast==='ultrafast');
+ assert.ok(ultra);
+ assert.equal(ultra.agentDeviceId,'dev-remote-42');
+ assert.equal(ultra.agentDeviceIds,undefined);
+ assert.deepEqual(configTags(ultra),['Ultrafast']);
+ const otherProv=gs.find(g=>g.provider==='private-other-provider');
+ assert.ok(otherProv);
+ assert.equal(otherProv.agentDeviceId,'dev-mac-mini');
+ const {report:detailReport,totals}=require('../lib/core.cjs');
+ const ts=totals(rows.slice(0,2));
+ assert.equal(ts.length,1);
+ assert.equal(ts[0].complete,true);
+ assert.equal(ts[0].total,'7/4');
+ assert.deepEqual(ts[0].agentDeviceIds,['share:secret-share-99','dev-mac-mini']);
  for(const html of [
-  report(rows,{questions:[q('a')],mode:'latest',title:'Bank',locale:'zh-CN'}),
-  report(rows,{questions:[q('a')],mode:'latest',title:'Bank',locale:'en'}),
+  report(rows,{questions:[q('a'),q('b')],mode:'latest',title:'Bank',locale:'zh-CN'}),
+  report(rows,{questions:[q('a'),q('b')],mode:'latest',title:'Bank',locale:'en'}),
   detailReport(rows,'zh-CN'),
   detailReport(rows,'en'),
  ]){
-  assert.doesNotMatch(html,/secret-share-99|dev-remote-42|share:/);
+  assert.doesNotMatch(html,/secret-share-99|dev-remote-42|dev-mac-mini|share:/);
   assert.match(html,/Ultrafast/);
   assert.match(html,/来源 1|Source 1/);
   assert.match(html,/来源 2|Source 2/);
-  assert.match(html,/来源 3|Source 3/);
+  assert.doesNotMatch(html,/来源 3|Source 3/);
  }
+ // Retesting the same question on a new device replaces provenance in latest mode, while average keeps both.
+ const retest=[
+  r('a','1/2','2026-01-01',{provider:'anthropic',agentDeviceId:'dev-mac-mini'}),
+  r('a','1','2026-01-02',{provider:'anthropic'}),
+ ];
+ const [latestRow]=aggregate(retest,[q('a')],'latest');
+ assert.equal(latestRow.total,1);
+ assert.equal(latestRow.agentDeviceId,undefined);
+ assert.equal(latestRow.agentDeviceIds,undefined);
+ const [avgRow]=aggregate(retest,[q('a')],'average');
+ assert.equal(avgRow.total,0.75);
+ assert.equal(avgRow.agentDeviceId,undefined);
+ assert.deepEqual(avgRow.agentDeviceIds,['local','dev-mac-mini']);
 });
 test('zero tokens remain unknown, executedEffort displays without splitting configKey, and app-restart interruptions surface in exports',()=>{
  const {publicResult,formatTokens,report:detailReport}=require('../lib/core.cjs');

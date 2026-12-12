@@ -423,3 +423,22 @@ test('effort scaling splits speed modes, requires distinct efforts, and strip co
  assert.match(strip,/low already hits 70\.0%/);
  assert.doesNotMatch(strip,/high already hits 90\.0%/);
 });
+
+test('effort scaling and model grouping stay unified across different execution devices',()=>{
+ const {summarizeStandings}=require('../lib/standings-summary.cjs');
+ const qs=[q('a'),q('b')];
+ const rows=[
+  run('a','gemini-4-carbon','0.70',{harness:'acp',provider:'acp-plugin:_root__cindy-antigravity-acp:agy',effort:'low',agentDeviceId:'mac-mini',costUSD:0.20,durationSeconds:90,gradedAt:'2026-01-01'}),
+  run('b','gemini-4-carbon','0.70',{harness:'acp',provider:'acp-plugin:_root__cindy-antigravity-acp:agy',effort:'low',agentDeviceId:'mac-studio',costUSD:0.22,durationSeconds:95,gradedAt:'2026-01-02'}),
+  run('a','gemini-4-carbon','0.90',{harness:'acp',provider:'acp-plugin:_root__cindy-antigravity-acp:agy',effort:'high',agentDeviceId:'mac-studio',costUSD:0.60,durationSeconds:200,gradedAt:'2026-01-03'}),
+  run('b','gemini-4-carbon','0.90',{harness:'acp',provider:'acp-plugin:_root__cindy-antigravity-acp:agy',effort:'high',agentDeviceId:'mac-studio',costUSD:0.62,durationSeconds:210,gradedAt:'2026-01-04'}),
+ ];
+ const summary=summarizeStandings(rows,qs,{title:'Cross-Device Bank',mode:'latest',collapseEfforts:false});
+ assert.equal(summary.standings.length,2);
+ assert.equal(summary.completeConfigs,2);
+ assert.deepEqual(summary.standings.find(s=>s.effort==='low').agentDeviceIds,['mac-studio','mac-mini']);
+ assert.equal(summary.standings.find(s=>s.effort==='high').agentDeviceId,'mac-studio');
+ assert.equal(summary.effortScaling.length,1);
+ assert.deepEqual(summary.effortScaling[0].tiers.map(t=>t.effort),['low','high']);
+ assert.deepEqual(summary.effortScaling[0].agentDeviceIds,['mac-studio','mac-mini']);
+});

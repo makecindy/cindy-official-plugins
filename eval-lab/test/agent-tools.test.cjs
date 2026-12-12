@@ -184,6 +184,15 @@ test('standings-summary and renderShareCardSVG compute Pareto picks, missing cov
  assert.deepEqual(cov.questions,['q1@v1','q2@v1']);
  assert.deepEqual(cov.configurationIndexes,[[1],[1]]);
 
+ // Switching execution machine for the same model+harness+provider+effort still recognizes scored questions.
+ const covCrossDevice=computeMissingCoverage(runs,qs,[
+  {model:'gpt-6.2-astra',harness:'codex',effort:'xhigh',provider:'openai-secret-acct',agentDeviceId:'mac-studio'},
+  {model:'gpt-6.2-astra',harness:'codex',effort:'xhigh',provider:'openai-secret-acct'},
+ ]);
+ assert.equal(covCrossDevice.alreadyScoredPairs,4);
+ assert.equal(covCrossDevice.missingPairs,0);
+ assert.deepEqual(covCrossDevice.questions,[]);
+
  for(const theme of ['light','dark']){
   for(const locale of ['zh-CN','en']){
    const poster=exportPosterSvg(runs,{title:'Bank <script>alert(1)</script>',questions:qs,mode:'latest',locale,theme});

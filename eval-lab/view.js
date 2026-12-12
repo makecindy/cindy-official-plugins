@@ -14,6 +14,18 @@ let permissionChoice='auto';try{if(localStorage.getItem(PERMISSION_KEY)==='bypas
 function savePicks(){try{localStorage.setItem(PICKS_KEY,JSON.stringify(picks.map(p=>({model:p.model,harness:p.harness,provider:p.provider,...(p.agentDeviceId?{agentDeviceId:p.agentDeviceId}:{}),efforts:[...p.efforts],...(p.fast==='ultrafast'?{fast:'ultrafast'}:p.fast===true?{fast:true}:{})}))))}catch{}}
 function savePresets(){try{localStorage.setItem(PRESETS_KEY,JSON.stringify(presets.slice(0,24)));}catch{}}
 const catalogRow=p=>state.models.find(m=>m.model===p.model&&m.harness===p.harness&&m.provider===p.provider&&(m.agentDeviceId||'')===(p.agentDeviceId||''));
+function connectableCatalogRow(r){
+ if(!r)return null;
+ const exact=catalogRow(r);
+ if(exact&&(!r.effort||exact.efforts.includes(r.effort)))return exact;
+ if(Array.isArray(r.agentDeviceIds)){
+  for(const dev of r.agentDeviceIds){
+   const cand=catalogRow({...r,agentDeviceId:dev==='local'?undefined:dev});
+   if(cand&&(!r.effort||cand.efforts.includes(r.effort)))return cand;
+  }
+ }
+ return state.models.find(m=>m.model===r.model&&m.harness===r.harness&&m.provider===r.provider&&(!r.effort||m.efforts.includes(r.effort)))||exact||state.models.find(m=>m.model===r.model&&m.harness===r.harness&&m.provider===r.provider)||null;
+}
 const defaultEffort=m=>m.defaultEffort&&m.efforts.includes(m.defaultEffort)?m.defaultEffort:m.efforts.includes('medium')?'medium':m.efforts[0];
 const validEfforts=(p,m)=>m.efforts.filter(e=>p.efforts.has(e));
 function message(t){$('#status').textContent=tr(t);$('#launch-status').textContent='';}
@@ -112,7 +124,19 @@ function displayEffort(m,effort,executed){
  return extra.length?`${base} → ${extra.map(x=>effortLabel(m,x)).join('/')}`:base;
 }
 const locationLabel=m=>!m?.agentDeviceId?'':m.locationName?tr(m.locationName):tr(m.agentDeviceId.startsWith('share:')?'共享来源':'远程电脑');
+function deviceDisplayName(deviceId,provider){
+ if(!deviceId||deviceId==='local')return tr('本机');
+ const matched=state.models.find(m=>m.agentDeviceId===deviceId&&(!provider||m.provider===provider))||state.models.find(m=>m.agentDeviceId===deviceId);
+ return matched?.locationName?tr(matched.locationName):tr(deviceId.startsWith('share:')?'共享来源':'远程电脑');
+}
 function routeBadgeHtml(item){
+ if(Array.isArray(item?.agentDeviceIds)&&item.agentDeviceIds.length>1){
+  const labels=[...new Set(item.agentDeviceIds.map(id=>deviceDisplayName(id,item.provider)).filter(Boolean))];
+  const isShare=item.agentDeviceIds.some(id=>String(id).startsWith('share:'));
+  const text=labels.length<=2?labels.join(' + '):`${labels[0]} +${labels.length-1}`;
+  const tip=tr('跨多台设备合并成绩：{names}',{names:labels.join(' + ')});
+  return `<span class="route-pill${isShare?' is-share':''}" title="${esc(tip)}">${esc(text)}</span>`;
+ }
  if(!item?.agentDeviceId)return '';
  const matched=state.models.find(m=>m.agentDeviceId===item.agentDeviceId&&(!item.provider||m.provider===item.provider))||state.models.find(m=>m.agentDeviceId===item.agentDeviceId);
  const isShare=item.agentDeviceId.startsWith('share:');
@@ -165,7 +189,7 @@ function bankCoverageOverview(b=bank(),map=bankStandingsMap(b),{allPermissions=f
    if(r.complete||!(r.answered>0))continue;
    const pm=r.permissionMode||'';
    if(pm&&!modes.includes(pm))continue;
-   const m=catalogRow(r);if(!m||!m.efforts.includes(r.effort))continue;
+   const m=connectableCatalogRow(r);if(!m||!m.efforts.includes(r.effort))continue;
    if(!byPerm.has(pm))byPerm.set(pm,{count:0,missing:0});
    const st=byPerm.get(pm);st.count++;st.missing+=Math.max(0,r.required-r.answered);
   }
@@ -175,31 +199,41 @@ function bankCoverageOverview(b=bank(),map=bankStandingsMap(b),{allPermissions=f
  const completeRows=rows.filter(r=>r.complete);
  const incompleteRows=rows.filter(r=>!r.complete&&r.answered>0);
  const incompleteAll=incompleteRows.filter(r=>!allPermissions||!effectivePerm||!r.permissionMode||r.permissionMode===effectivePerm);
+ const modelIdentity=x=>JSON.stringify([x.provider,x.harness,x.model]);
  const seenFastByModel=new Map(),incompleteConnectable=[];
  for(const r of incompleteAll){
-  const m=catalogRow(r);if(!m||!m.efforts.includes(r.effort))continue;
+  const m=connectableCatalogRow(r);if(!m||!m.efforts.includes(r.effort))continue;
   const rowFast=r.fast==='ultrafast'?(m.ultrafast?'ultrafast':false):r.fast===true?(m.fast?true:false):false;
   if((r.fast==='ultrafast'&&rowFast!=='ultrafast')||(r.fast===true&&rowFast!==true))continue;
-  const pk=pickKey(m);
-  if(seenFastByModel.has(pk)&&seenFastByModel.get(pk)!==rowFast)continue;
-  seenFastByModel.set(pk,rowFast);
+  const mk=modelIdentity(m);
+  if(seenFastByModel.has(mk)&&seenFastByModel.get(mk)!==rowFast)continue;
+  seenFastByModel.set(mk,rowFast);
   incompleteConnectable.push({row:r,m,fast:rowFast,missing:Math.max(0,r.required-r.answered)});
  }
  const totalMissingPairs=incompleteConnectable.reduce((n,x)=>n+x.missing,0);
  const totalAnswered=rows.reduce((n,r)=>n+r.answered,0),totalSlots=rows.reduce((n,r)=>n+r.required,0);
  const expectedByModel=new Map();
  for(const x of incompleteConnectable){
-  const pk=pickKey(x.m);
-  if(!expectedByModel.has(pk))expectedByModel.set(pk,{fast:x.fast,efforts:new Set()});
-  expectedByModel.get(pk).efforts.add(x.row.effort);
+  const mk=modelIdentity(x.m);
+  if(!expectedByModel.has(mk))expectedByModel.set(mk,{fast:x.fast,efforts:new Set()});
+  expectedByModel.get(mk).efforts.add(x.row.effort);
  }
- const alreadyLoadedExact=incompleteConnectable.length>0&&!permMismatch&&picks.length===expectedByModel.size&&picks.every(p=>{
-  const exp=expectedByModel.get(pickKey(p));
-  return exp&&(p.fast||false)===exp.fast&&p.efforts.size===exp.efforts.size&&[...exp.efforts].every(e=>p.efforts.has(e));
+ const loadedByModel=new Map();
+ let totalPickEfforts=0;
+ for(const p of picks){
+  const mk=modelIdentity(p),pf=p.fast||false;
+  if(!loadedByModel.has(mk))loadedByModel.set(mk,{fasts:new Set(),efforts:new Set()});
+  const st=loadedByModel.get(mk);st.fasts.add(pf);
+  for(const e of p.efforts){st.efforts.add(e);totalPickEfforts++;}
+ }
+ const expectedEffortCount=[...expectedByModel.values()].reduce((n,exp)=>n+exp.efforts.size,0);
+ const alreadyLoadedExact=incompleteConnectable.length>0&&!permMismatch&&loadedByModel.size===expectedByModel.size&&totalPickEfforts===expectedEffortCount&&[...loadedByModel.entries()].every(([mk,st])=>{
+  const exp=expectedByModel.get(mk);
+  return exp&&st.fasts.size===1&&st.fasts.has(exp.fast)&&st.efforts.size===exp.efforts.size&&[...exp.efforts].every(e=>st.efforts.has(e));
  });
- const alreadyIncludesAll=incompleteConnectable.length>0&&!permMismatch&&[...expectedByModel.entries()].every(([pk,exp])=>{
-  const p=picks.find(x=>pickKey(x)===pk);
-  return p&&(p.fast||false)===exp.fast&&[...exp.efforts].every(e=>p.efforts.has(e));
+ const alreadyIncludesAll=incompleteConnectable.length>0&&!permMismatch&&[...expectedByModel.entries()].every(([mk,exp])=>{
+  const st=loadedByModel.get(mk);
+  return st&&st.fasts.has(exp.fast)&&[...exp.efforts].every(e=>st.efforts.has(e));
  });
  return {rows,completeRows,incompleteRows,incompleteConnectable,totalMissingPairs,totalAnswered,totalSlots,alreadyLoadedExact,alreadyIncludesAll,totalConfigs:rows.length,effectivePerm,permMismatch,map};
 }
@@ -272,7 +306,7 @@ function loadConfigsForTopup(targetBank,entries,{noticeText,switchTab=false,repl
  if(dock)dock.scrollIntoView?.({behavior:'smooth',block:'nearest'});
 }
 // Recently tested configurations that are still connected, newest first.
-function recentConfigs(map=bankStandingsMap()){const seen=new Set(),out=[];for(const r of [...state.runs].filter(r=>r.model).sort((a,b)=>EvalStandings.stamp(b)-EvalStandings.stamp(a))){const m=catalogRow(r);if(!m||!m.efforts.includes(r.effort))continue;const fast=r.fast==='ultrafast'&&m.ultrafast?'ultrafast':r.fast===true&&m.fast?true:false;const k=JSON.stringify([pickKey(r),r.effort,fast]);if(seen.has(k))continue;seen.add(k);const p=picks.find(x=>pickKey(x)===pickKey(m));if(p&&p.efforts.has(r.effort)&&(!fast||p.fast===fast))continue;const cov=effortCoverage({model:m.model,harness:m.harness,provider:m.provider,agentDeviceId:m.agentDeviceId,fast},r.effort,map);out.push({m,effort:r.effort,fast,cov});if(out.length>=6)break;}out.sort((a,b)=>Number(b.cov.answered>0&&!b.cov.complete)-Number(a.cov.answered>0&&!a.cov.complete));return out.slice(0,5);}
+function recentConfigs(map=bankStandingsMap()){const seen=new Set(),out=[];for(const r of [...state.runs].filter(r=>r.model).sort((a,b)=>EvalStandings.stamp(b)-EvalStandings.stamp(a))){const m=connectableCatalogRow(r);if(!m||!m.efforts.includes(r.effort))continue;const fast=r.fast==='ultrafast'&&m.ultrafast?'ultrafast':r.fast===true&&m.fast?true:false;const k=JSON.stringify([pickKey(m),r.effort,fast]);if(seen.has(k))continue;seen.add(k);const p=picks.find(x=>pickKey(x)===pickKey(m));if(p&&p.efforts.has(r.effort)&&(!fast||p.fast===fast))continue;const cov=effortCoverage({model:m.model,harness:m.harness,provider:m.provider,agentDeviceId:m.agentDeviceId,fast},r.effort,map);out.push({m,effort:r.effort,fast,cov});if(out.length>=6)break;}out.sort((a,b)=>Number(b.cov.answered>0&&!b.cov.complete)-Number(a.cov.answered>0&&!a.cov.complete));return out.slice(0,5);}
 let recent=[],highlightKey=null,picking=false,noticeTimer=null,pendingRemoval=null;
 function pickRow(p,i,map=bankStandingsMap()){
  const m=catalogRow(p),label=m?.label||p.model,key=pickKey(p),k=x=>esc(x+'|'+key),alts=m?alternatives(m):[];
@@ -455,7 +489,7 @@ const scoreTone=n=>n==null?'tone-neutral':n>=0.8?'tone-high':n>=0.4?'tone-mid':'
 const fmtDuration=s=>{if(!Number.isFinite(s)||s<0)return tr('未知');const r=Math.round(s);if(r<60)return r+' s';const m=Math.floor(r/60),sec=r%60;if(m<60)return `${m}m ${sec}s`;return `${Math.floor(m/60)}h ${m%60}m`;};
 const questionMatches=(q,key)=>!!q&&!!key&&(q.key===key||q.installedKey===key||(!String(q.key||'').includes(':')&&String(key).endsWith(':'+q.key)));
 function modelDisplayName(r){const m=state.models.find(x=>x.model===r.model&&(!r.provider||x.provider===r.provider)&&(!r.harness||x.harness===r.harness)&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.model===r.model&&(!r.provider||x.provider===r.provider)&&(!r.harness||x.harness===r.harness));return m?.label||r.model;}
-function providerDisplayName(r){const m=state.models.find(x=>x.provider===r.provider&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.provider===r.provider);if(r.agentDeviceId){const loc=m?.locationName?tr(m.locationName):tr(r.agentDeviceId.startsWith('share:')?'共享来源':'远程电脑');const prov=m?.providerLabel||cleanProviderId(r.provider)||'';if(r.agentDeviceId.startsWith('share:'))return [tr('共享'),loc&&prov&&loc.toLowerCase().startsWith(prov.toLowerCase())?loc:[loc!==tr('共享来源')?loc:'',prov].filter(Boolean).join(' · ')].filter(Boolean).join(' · ');return [loc,prov].filter(Boolean).join(' · ');}return m?.providerLabel||cleanProviderId(r.provider)||'';}
+function providerDisplayName(r){const m=state.models.find(x=>x.provider===r.provider&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.provider===r.provider);const prov=m?.providerLabel||cleanProviderId(r.provider)||'';if(Array.isArray(r.agentDeviceIds)&&r.agentDeviceIds.length>1){const labels=[...new Set(r.agentDeviceIds.map(id=>deviceDisplayName(id,r.provider)).filter(Boolean))];return [labels.join(' + '),prov].filter(Boolean).join(' · ');}if(r.agentDeviceId){const loc=m?.locationName?tr(m.locationName):tr(r.agentDeviceId.startsWith('share:')?'共享来源':'远程电脑');if(r.agentDeviceId.startsWith('share:'))return [tr('共享'),loc&&prov&&loc.toLowerCase().startsWith(prov.toLowerCase())?loc:[loc!==tr('共享来源')?loc:'',prov].filter(Boolean).join(' · ')].filter(Boolean).join(' · ');return [loc,prov].filter(Boolean).join(' · ');}return prov;}
 function openRunDetail(r){
  if(!r)return;
  const val=EvalStandings.value(r),tone=scoreTone(val);
@@ -564,7 +598,7 @@ function history(){
  const toneOf=n=>n==null?'tone-neutral':n>=0.8?'tone-high':n>=0.4?'tone-mid':'tone-low';
  const fmtDur=s=>{if(!Number.isFinite(s)||s<0)return tr('未知');const r=Math.round(s);if(r<60)return r+' s';const m=Math.floor(r/60),sec=r%60;if(m<60)return `${m}m ${sec}s`;return `${Math.floor(m/60)}h ${m%60}m`;};
  const modelName=r=>(state.models.find(x=>x.model===r.model&&(!r.provider||x.provider===r.provider)&&(!r.harness||x.harness===r.harness)&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.model===r.model&&(!r.provider||x.provider===r.provider)&&(!r.harness||x.harness===r.harness)))?.label||r.model;
- const provName=r=>{const m=state.models.find(x=>x.provider===r.provider&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.provider===r.provider);const fallback=typeof cleanProviderId==='function'?cleanProviderId(r.provider):r.provider||'';if(r.agentDeviceId){const loc=m?.locationName?tr(m.locationName):tr(r.agentDeviceId.startsWith('share:')?'共享来源':'远程电脑');const prov=m?.providerLabel||fallback;if(r.agentDeviceId.startsWith('share:'))return [tr('共享'),loc&&prov&&loc.toLowerCase().startsWith(prov.toLowerCase())?loc:[loc!==tr('共享来源')?loc:'',prov].filter(Boolean).join(' · ')].filter(Boolean).join(' · ');return [loc,prov].filter(Boolean).join(' · ');}return m?.providerLabel||fallback;};
+ const provName=r=>{const m=state.models.find(x=>x.provider===r.provider&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.provider===r.provider);const fallback=typeof cleanProviderId==='function'?cleanProviderId(r.provider):r.provider||'';const prov=m?.providerLabel||fallback;if(Array.isArray(r.agentDeviceIds)&&r.agentDeviceIds.length>1){const labels=[...new Set(r.agentDeviceIds.map(id=>deviceDisplayName(id,r.provider)).filter(Boolean))];return [labels.join(' + '),prov].filter(Boolean).join(' · ');}if(r.agentDeviceId){const loc=m?.locationName?tr(m.locationName):tr(r.agentDeviceId.startsWith('share:')?'共享来源':'远程电脑');if(r.agentDeviceId.startsWith('share:'))return [tr('共享'),loc&&prov&&loc.toLowerCase().startsWith(prov.toLowerCase())?loc:[loc!==tr('共享来源')?loc:'',prov].filter(Boolean).join(' · ')].filter(Boolean).join(' · ');return [loc,prov].filter(Boolean).join(' · ');}return prov;};
  const effLbl=(e,exec)=>typeof displayEffort==='function'?displayEffort(null,e,exec):(typeof effortLabel==='function'?effortLabel(null,e):e);
  const engLbl=r=>{const m=state.models.find(x=>x.provider===r.provider&&x.harness===r.harness&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.provider===r.provider&&x.harness===r.harness);if(r.harness==='acp'&&m?.harnessName)return m.harnessName;return typeof engineLabel==='function'?engineLabel(r.harness):r.harness||'';};
  const open=new Set([...document.querySelectorAll('[data-standing][open]')].map(e=>e.dataset.standing));const openQuestions=new Set([...document.querySelectorAll('[data-question-score][open]')].map(e=>e.dataset.questionScore));
@@ -639,12 +673,12 @@ function history(){
  if(cleanupBar){
   const failedRuns=eligible.filter(r=>['failed','environment_invalid'].includes(r.status)&&typeof r.runId==='string'&&r.runId);
   const failedConfigs=[];
-  if(canTopupBank&&failedRuns.length&&typeof catalogRow==='function'&&typeof pickKey==='function'){
+  if(canTopupBank&&failedRuns.length&&typeof connectableCatalogRow==='function'&&typeof pickKey==='function'){
    const seenFailCfg=new Set();
    for(const fr of failedRuns){
-    const m=catalogRow(fr);if(!m||!m.efforts.includes(fr.effort))continue;
+    const m=connectableCatalogRow(fr);if(!m||!m.efforts.includes(fr.effort))continue;
     const fast=fr.fast==='ultrafast'&&m.ultrafast?'ultrafast':fr.fast===true&&m.fast?true:false;
-    const ck=JSON.stringify([pickKey(m),fr.effort,fast,fr.permissionMode||'']);
+    const ck=EvalStandings.configKey({model:m.model,harness:m.harness,provider:m.provider,effort:fr.effort,...(fast?{fast}:{}),...(fr.permissionMode?{permissionMode:fr.permissionMode}:{})});
     if(seenFailCfg.has(ck))continue;
     const cov=typeof effortCoverage==='function'&&historyMap?effortCoverage({model:m.model,harness:m.harness,provider:m.provider,agentDeviceId:m.agentDeviceId,fast},fr.effort,historyMap,fr.permissionMode||null):null;
     if(cov&&cov.complete)continue;
@@ -709,8 +743,8 @@ function history(){
    ?(r.costKnownCount>0&&r.answered>0?`${tr('未知')} (${tr('已记录 {known}/{total} 题费用',{known:r.costKnownCount,total:r.answered})})`:tr('未知'))
    :(esc(fmtCTot(r.costUSD))+(r.costApproximate?' ('+tr('官方牌价折算')+')':''));
   let topupBar='';
-  if(canTopupBank&&!historyQuestion&&!historyBatch&&typeof catalogRow==='function'&&typeof effortCoverage==='function'&&typeof pickKey==='function'&&historyMap){
-   const cm=catalogRow(r);
+  if(canTopupBank&&!historyQuestion&&!historyBatch&&typeof connectableCatalogRow==='function'&&typeof effortCoverage==='function'&&typeof pickKey==='function'&&historyMap){
+   const cm=connectableCatalogRow(r);
    if(cm){
     const fastOk=!r.fast||(r.fast==='ultrafast'?cm.ultrafast===true:r.fast===true&&cm.fast===true);
     const missBtn=!r.complete&&fastOk&&cm.efforts.includes(r.effort)?`<button type="button" class="small primary standing-topup-btn" data-topup-row="${esc(r.key)}">${esc(tr('补测缺题 (+{count})',{count:Math.max(1,r.required-r.answered)}))}</button>`:'';
@@ -721,7 +755,7 @@ function history(){
     if(missBtn||effChips)topupBar=`<div class="standing-topup-bar">${missBtn}${effChips}</div>`;
    }
   }
-  return `<details class="standing" data-standing="${esc(r.key)}" ${open.has(r.key)?'open':''}><summary><span class="rank${r.complete&&i===0?' rank-1':''}">${rankText}</span><span class="standing-model"><span class="standing-head-row"><strong>${esc(modelName(r))}</strong>${tags}</span><span class="standing-sub">${[showSubEngine?esc(subEngine):'',esc(subProv),esc(dateText(r.updatedAt)),`${r.attempts} ${esc(tr('份记录'))}`].filter(Boolean).join(' · ')}</span>${miniStrip}</span><span class="standing-stats">${statLines.length?statLines.map(l=>`<span>${esc(l)}</span>`).join(''):`<span>${esc(tr('费用未知'))}</span>`}</span><span class="standing-score standing-score-col"><span class="standing-score-line"><strong>${scoreText(r.total)}</strong><span class="score-denom">/ ${r.required}</span><span class="pill ${tone}">${pct.toFixed(0)}%</span></span><span class="score-bar"><span class="score-fill ${tone}" style="width:${pct.toFixed(1)}%"></span></span><small>${r.complete?tr('已测齐'):tr('已得分')+' · '+tr('已测')+' '+r.answered+' / '+r.required}</small></span><span class="standing-chevron" aria-hidden="true">⌄</span></summary><div class="standing-details">${topupBar}<p class="hint">${tr('耗时')}：${r.totalDurationSeconds==null?tr('未知'):esc(fmtDur(r.totalDurationSeconds))} · ${tr('Token 用量')}：${r.totalTokens==null?tr('未知'):esc(EvalStandings.formatTokens(r.totalTokens))} · ${tr('费用 USD')}：${costDetailText} · ${tr('未知费用不记零；完整成绩与未测齐成绩分开排序。')}</p>${r.details.map(d=>`<details class="question-scores" data-question-score="${esc(r.key+EvalStandings.questionKey(d.question))}" ${openQuestions.has(r.key+EvalStandings.questionKey(d.question))?'open':''}><summary><span>${esc(d.question.title||d.question.questionId)}${d.metrics?`<small>${d.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join(' · ')}</small>`:''}</span><span>${d.score==null?tr('待补测'):scoreText(d.score)+' / 1'}${d.recentBlocked?' · '+tr('最近一次环境受阻'):''}<small>${d.records.length} ${tr('份记录')}</small></span></summary>${d.records.length?d.records.map(x=>`<div class="attempt"><span>${esc(dateText(EvalStandings.stamp(x)))} · ${x.status==='graded'?scoreText(EvalStandings.value(x))+' / 1':esc(window.evalRunStatus(x.status))}${d.selected.includes(x)?' · '+tr('已计入'):''}${x.interrupted?' · '+esc(tr('含重启中断')):''}${x.metrics?`<small>${x.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join(' · ')}</small>`:''}</span><button class="quiet" data-detail="${esc(x.runId)}">${tr('详情')}</button></div>`).join(''):`<p class="hint">${tr('尚无此版本的有效成绩')}</p>`}</details>`).join('')}</div></details>`;
+  return `<details class="standing" data-standing="${esc(r.key)}" ${open.has(r.key)?'open':''}><summary><span class="rank${r.complete&&i===0?' rank-1':''}">${rankText}</span><span class="standing-model"><span class="standing-head-row"><strong>${esc(modelName(r))}</strong>${tags}</span><span class="standing-sub">${[showSubEngine?esc(subEngine):'',esc(subProv),esc(dateText(r.updatedAt)),`${r.attempts} ${esc(tr('份记录'))}`].filter(Boolean).join(' · ')}</span>${miniStrip}</span><span class="standing-stats">${statLines.length?statLines.map(l=>`<span>${esc(l)}</span>`).join(''):`<span>${esc(tr('费用未知'))}</span>`}</span><span class="standing-score standing-score-col"><span class="standing-score-line"><strong>${scoreText(r.total)}</strong><span class="score-denom">/ ${r.required}</span><span class="pill ${tone}">${pct.toFixed(0)}%</span></span><span class="score-bar"><span class="score-fill ${tone}" style="width:${pct.toFixed(1)}%"></span></span><small>${r.complete?tr('已测齐'):tr('已得分')+' · '+tr('已测')+' '+r.answered+' / '+r.required}</small></span><span class="standing-chevron" aria-hidden="true">⌄</span></summary><div class="standing-details">${topupBar}<p class="hint">${tr('耗时')}：${r.totalDurationSeconds==null?tr('未知'):esc(fmtDur(r.totalDurationSeconds))} · ${tr('Token 用量')}：${r.totalTokens==null?tr('未知'):esc(EvalStandings.formatTokens(r.totalTokens))} · ${tr('费用 USD')}：${costDetailText} · ${tr('未知费用不记零；完整成绩与未测齐成绩分开排序。')}</p>${r.details.map(d=>`<details class="question-scores" data-question-score="${esc(r.key+EvalStandings.questionKey(d.question))}" ${openQuestions.has(r.key+EvalStandings.questionKey(d.question))?'open':''}><summary><span>${esc(d.question.title||d.question.questionId)}${d.metrics?`<small>${d.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join(' · ')}</small>`:''}</span><span>${d.score==null?tr('待补测'):scoreText(d.score)+' / 1'}${d.recentBlocked?' · '+tr('最近一次环境受阻'):''}<small>${d.records.length} ${tr('份记录')}</small></span></summary>${d.records.length?d.records.map(x=>`<div class="attempt"><span>${esc(dateText(EvalStandings.stamp(x)))} · ${x.status==='graded'?scoreText(EvalStandings.value(x))+' / 1':esc(window.evalRunStatus(x.status))}${Array.isArray(r.agentDeviceIds)&&r.agentDeviceIds.length>1?' · '+esc(deviceDisplayName(x.agentDeviceId,x.provider)):''}${d.selected.includes(x)?' · '+tr('已计入'):''}${x.interrupted?' · '+esc(tr('含重启中断')):''}${x.metrics?`<small>${x.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join(' · ')}</small>`:''}</span><button class="quiet" data-detail="${esc(x.runId)}">${tr('详情')}</button></div>`).join(''):`<p class="hint">${tr('尚无此版本的有效成绩')}</p>`}</details>`).join('')}</div></details>`;
  }).join('')||`<p class="empty">${tr('这个题库还没有成绩。开始评测后，模型总成绩会显示在这里。')}</p>`;
  if(typeof renderHistoryMatrix==='function')renderHistoryMatrix(standingsRows,standingsQuestions);
  if(typeof openRunDetail==='function'){
@@ -923,7 +957,7 @@ if($('#history'))$('#history').addEventListener('click',e=>{
   e.preventDefault();e.stopPropagation();
   const targetBank=state.banks.find(b=>b.id===historyBankId)||state.banks.find(b=>b.id==='default');
   const row=standingsRows.find(r=>r.key===rowBtn.dataset.topupRow);
-  const m=row?catalogRow(row):null;
+  const m=row?connectableCatalogRow(row):null;
   if(!targetBank||!row||!m)return;
   const fast=row.fast==='ultrafast'&&m.ultrafast?'ultrafast':row.fast===true&&m.fast?true:false;
   const missing=Math.max(1,row.required-row.answered);
