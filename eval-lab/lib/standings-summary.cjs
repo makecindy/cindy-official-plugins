@@ -17,6 +17,7 @@ function compactParetoPoint(pt){
   ...(pt.row?.fast?{fast:pt.row.fast}:{}),
   ...(pt.row?.permissionMode?{permissionMode:pt.row.permissionMode}:{}),
   ...(pt.row?.agentDeviceId?{agentDeviceId:pt.row.agentDeviceId}:{}),
+  ...(pt.row?.agentDeviceIds?.length?{agentDeviceIds:pt.row.agentDeviceIds}:{}),
   complete:!!pt.complete,
   scorePct:roundNum(pt.scorePct,2),
   total:roundNum(pt.total,4),
@@ -67,11 +68,13 @@ function summarizeEffortScaling(entries){
  return costScaling.groups.map(g=>{
   const tg=timeByGroup.get(g.groupKey);
   const sample=g.best.row||{};
+  const devs=[...new Set(g.tiers.flatMap(t=>Array.isArray(t.row?.agentDeviceIds)&&t.row.agentDeviceIds.length?t.row.agentDeviceIds:[t.row?.agentDeviceId||'local']))];
+  const deviceFields=devs.length===1&&devs[0]!=='local'?{agentDeviceId:devs[0]}:devs.length>1?{...(sample.agentDeviceId?{agentDeviceId:sample.agentDeviceId}:{}),agentDeviceIds:devs}:{};
   return {
    model:sample.model||g.name,
    harness:sample.harness||null,
    provider:sample.provider||null,
-   ...(sample.agentDeviceId?{agentDeviceId:sample.agentDeviceId}:{}),
+   ...deviceFields,
    ...(sample.permissionMode?{permissionMode:sample.permissionMode}:{}),
    ...(g.speed?{fast:g.speed==='ultrafast'?'ultrafast':true}:{}),
    bestEffort:g.best.row?.effort||null,
@@ -137,6 +140,7 @@ function summarizeStandings(rawRuns,questions,options={}){
    ...(g.executedEfforts?.length?{executedEfforts:g.executedEfforts}:{}),
    provider:g.provider,
    ...(g.agentDeviceId?{agentDeviceId:g.agentDeviceId}:{}),
+   ...(g.agentDeviceIds?.length?{agentDeviceIds:g.agentDeviceIds}:{}),
    ...(g.fast?{fast:g.fast}:{}),
    ...(g.permissionMode?{permissionMode:g.permissionMode}:{}),
    total:roundNum(g.total,4),

@@ -54,7 +54,7 @@
   return s.length>max?s.slice(0,Math.max(1,max-1))+'…':s;
  }
  function modelGroupKey(r){
-  return JSON.stringify([r.model||'',r.harness||'',r.provider||'',r.agentDeviceId||'',r.permissionMode||'']);
+  return JSON.stringify([r.model||'',r.harness||'',r.provider||'',r.permissionMode||'']);
  }
  function perQuestionAverage(questions,metric,allowZero=true){
   if(!questions.length)return null;

@@ -6,7 +6,7 @@ module.exports=function(rows,options){
  if(!Array.isArray(options.questions)||options.questions.length>1000||!['latest','average'].includes(options.mode))throw Error('Invalid standings options');
  const locale=options.locale??'zh-CN',{translate}=require('../i18n.js'),t=(text,params)=>translate(locale,text,params);
  const groups=aggregate(rows,options.questions,options.mode),mode=t(options.mode==='average'?'历次平均':'最新成绩');
- const providers=new Map(),sourceKey=g=>JSON.stringify([g.provider,g.agentDeviceId||'']);
+ const providers=new Map(),sourceKey=g=>String(g.provider||'');
  for(const g of groups)if(!providers.has(sourceKey(g)))providers.set(sourceKey(g),providers.size+1);
  const source=g=>t('来源')+' '+providers.get(sourceKey(g));
  const eff=g=>g.executedEfforts?.length?g.effort+' → '+g.executedEfforts.join('/'):g.effort;

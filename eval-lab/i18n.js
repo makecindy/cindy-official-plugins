@@ -555,6 +555,8 @@ Object.assign(english,{
  '受阻/失败 {count}':'Blocked/failed {count}',
  '通过远程设备 {name} 路由调用':'Routed via remote machine {name}',
  '通过共享来源 {name} 路由调用':'Routed via shared provider {name}',
+ '本机':'This computer',
+ '跨多台设备合并成绩：{names}':'Merged across multiple devices: {names}',
  '常用组合':'Presets',
  '+ 保存当前组合':'+ Save preset',
  '保存模型组合':'Save model preset',

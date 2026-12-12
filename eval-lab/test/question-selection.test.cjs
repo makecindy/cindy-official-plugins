@@ -196,6 +196,18 @@ test('missing-only schedules configuration × question gaps even when every ques
    pickKey,
    bank:()=>ctx.state.banks.find(b=>b.id===ctx.bankId),
    catalogRow:p=>ctx.state.models.find(m=>m.model===p.model&&m.harness===p.harness&&m.provider===p.provider&&(m.agentDeviceId||'')===(p.agentDeviceId||'')),
+   connectableCatalogRow(r){
+    if(!r)return null;
+    const exact=ctx.catalogRow(r);
+    if(exact&&(!r.effort||exact.efforts.includes(r.effort)))return exact;
+    if(Array.isArray(r.agentDeviceIds)){
+     for(const dev of r.agentDeviceIds){
+      const cand=ctx.catalogRow({...r,agentDeviceId:dev==='local'?undefined:dev});
+      if(cand&&(!r.effort||cand.efforts.includes(r.effort)))return cand;
+     }
+    }
+    return ctx.state.models.find(m=>m.model===r.model&&m.harness===r.harness&&m.provider===r.provider&&(!r.effort||m.efforts.includes(r.effort)))||exact||ctx.state.models.find(m=>m.model===r.model&&m.harness===r.harness&&m.provider===r.provider)||null;
+   },
    defaultEffort:m=>m.defaultEffort||m.efforts[0],
    validEfforts:(p,m)=>m.efforts.filter(e=>p.efforts.has(e)),
    configs:()=>ctx.picks.flatMap(p=>{const m=ctx.catalogRow(p);return m?ctx.validEfforts(p,m).map(effort=>({model:p.model,harness:p.harness,provider:p.provider,effort,...(p.fast?{fast:p.fast}:{})})):[];}),
@@ -242,4 +254,90 @@ test('missing-only schedules configuration × question gaps even when every ques
   assert.equal(ctx.picks[0].model,'claude-opus-5-5');
   assert.equal(ctx.__sel.has('default'),false);
   assert.ok(renderCount>=2);
+ });
+
+ test('cross-device topup falls back to another connected machine and renders multi-device route badge cleanly',()=>{
+  const code=fs.readFileSync(path.join(__dirname,'../view.js'),'utf8');
+  const fnStart=code.indexOf('const catalogRow=');
+  const fnEnd=code.indexOf('const defaultEffort=');
+  const start=code.indexOf('const selectedQuestionsByBank=new Map();');
+  const end=code.indexOf('function emptyState(){');
+  const snippet=code.slice(fnStart,fnEnd)+'\n'+code.slice(start,end);
+  const elements=new Map();
+  const makeEl=id=>({id,attrs:{},textContent:'',innerHTML:'',hidden:false,disabled:false,title:'',value:'',className:'',style:{},classList:{toggle(c,v){this[c]=!!v;}},setAttribute(k,v){this.attrs[k]=String(v);},getAttribute(k){return this.attrs[k];}});
+  const $=id=>{if(!elements.has(id))elements.set(id,makeEl(id));return elements.get(id);};
+  const qs=['q1','q2'].map(id=>({key:id+'@v1',questionId:id,title:id,revision:'v1',sourceKey:'s'}));
+  const studioCarbon={model:'gemini-4-carbon',label:'Gemini 4 Carbon',harness:'acp',provider:'acp-plugin:_root__cindy-antigravity-acp:agy',providerLabel:'Google Gemini',harnessName:'Google Gemini',agentDeviceId:'mac-studio',locationName:'Mac Studio',efforts:['low','medium','high'],defaultEffort:'medium'};
+  // q1 ran on offline mac-mini; only mac-studio is currently connected.
+  const runs=[
+   {...qs[0],model:'gemini-4-carbon',harness:'acp',provider:'acp-plugin:_root__cindy-antigravity-acp:agy',effort:'high',agentDeviceId:'mac-mini',runId:'r-mini',status:'graded',scoreExact:'1',gradedAt:'2026-01-01'},
+  ];
+  const pickKey=x=>JSON.stringify([x.provider,x.harness,x.model,x.agentDeviceId||'']);
+  const ctx={
+   $,EvalStandings,
+   document:{querySelector:()=>null},
+   localStorage:{setItem(){}},
+   PERMISSION_KEY:'eval-permission',
+   state:{banks:[{id:'default',name:'Default',questions:qs}],models:[studioCarbon],runs,permissionModes:['auto']},
+   bankId:'default',
+   permissionChoice:'auto',
+   picks:[{model:studioCarbon.model,harness:studioCarbon.harness,provider:studioCarbon.provider,agentDeviceId:studioCarbon.agentDeviceId,efforts:new Set(['high']),fast:false}],
+   busy:false,modelsLoaded:true,highlightKey:null,
+   esc:x=>String(x??''),
+   tr:(t,p)=>translate('zh-CN',t,p),
+   pickKey,
+   bank:()=>ctx.state.banks.find(b=>b.id===ctx.bankId),
+   defaultEffort:m=>m.defaultEffort||m.efforts[0],
+   validEfforts:(p,m)=>m.efforts.filter(e=>p.efforts.has(e)),
+   configs:()=>ctx.picks.flatMap(p=>{const m=ctx.catalogRow(p);return m?ctx.validEfforts(p,m).map(effort=>({model:p.model,harness:p.harness,provider:p.provider,effort,...(p.agentDeviceId?{agentDeviceId:p.agentDeviceId}:{})})):[];}),
+   permissionModes:()=>ctx.state.permissionModes,
+   chosenPermission:()=>'auto',
+   permissionLabel:()=>'Auto 审批',
+   modelPicker:()=>'catalog',
+   savePicks(){},
+   renderModels(){ctx.summary();},
+   tab(){},
+   notify(){},
+  };
+  vm.runInNewContext(snippet+';this.catalogRow=catalogRow;',ctx);
+  // Coverage on mac-studio sees the q1 score from mac-mini and only flags q2 as missing.
+  const cov=ctx.questionCoverage();
+  assert.deepEqual([...cov.missingKeys],['q2@v1']);
+  const ov=ctx.bankCoverageOverview();
+  assert.equal(ov.incompleteConnectable.length,1);
+  assert.equal(ov.incompleteConnectable[0].m.agentDeviceId,'mac-studio');
+  assert.equal(ov.alreadyLoadedExact,true);
+
+  // Duplicate effort across two connected machines is not treated as exact topup readiness.
+  ctx.state.models.push({...studioCarbon,agentDeviceId:'mac-mini',locationName:'Mac mini'});
+  ctx.picks.push({model:studioCarbon.model,harness:studioCarbon.harness,provider:studioCarbon.provider,agentDeviceId:'mac-mini',efforts:new Set(['high']),fast:false});
+  assert.equal(ctx.bankCoverageOverview().alreadyLoadedExact,false);
+  ctx.picks.pop();
+  ctx.state.models.pop();
+
+  // A pick that still points at the offline machine cannot run, so it is neither "ready" nor counted as already loaded.
+  const onlinePick=ctx.picks.pop();
+  ctx.picks.push({model:studioCarbon.model,harness:studioCarbon.harness,provider:studioCarbon.provider,agentDeviceId:'mac-mini',efforts:new Set(['high']),fast:false});
+  const offlineOv=ctx.bankCoverageOverview();
+  assert.equal(offlineOv.alreadyLoadedExact,false);
+  assert.equal(offlineOv.alreadyIncludesAll,false);
+  ctx.picks.pop();
+  ctx.picks.push(onlinePick);
+
+  // Fallback devices must offer the same speed mode; never downgrade a Fast row into normal mode.
+  const fastRow={model:studioCarbon.model,harness:studioCarbon.harness,provider:studioCarbon.provider,effort:'high',agentDeviceId:'mac-mini',agentDeviceIds:['mac-mini'],fast:true};
+  assert.equal(ctx.connectableCatalogRow(fastRow),null);
+  ctx.state.models.push({...studioCarbon,agentDeviceId:'mac-fast',fast:true});
+  assert.equal(ctx.connectableCatalogRow(fastRow).agentDeviceId,'mac-fast');
+  ctx.state.models.pop();
+
+  // Multi-device route badge renders cleanly in zh-CN and en without leaking Chinese in English mode.
+  const zhBadge=ctx.routeBadgeHtml({provider:studioCarbon.provider,agentDeviceId:'mac-studio',agentDeviceIds:['mac-studio','local']});
+  assert.match(zhBadge,/Mac Studio \+ 本机/);
+  assert.match(zhBadge,/跨多台设备合并成绩：Mac Studio \+ 本机/);
+  ctx.tr=(t,p)=>translate('en',t,p);
+  const enBadge=ctx.routeBadgeHtml({provider:studioCarbon.provider,agentDeviceId:'mac-studio',agentDeviceIds:['mac-studio','local']});
+  assert.match(enBadge,/Mac Studio \+ This computer/);
+  assert.match(enBadge,/Merged across multiple devices: Mac Studio \+ This computer/);
+  assert.doesNotMatch(enBadge,/[\u3400-\u9fff、]/);
  });
