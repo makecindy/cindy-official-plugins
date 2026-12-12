@@ -85,7 +85,7 @@ import { PR_RULES, selectPrEvents } from './lib/pr-rule.mjs';
 import { appendTrace, scrub } from './lib/follow-trace.mjs';
 import { createHash } from 'node:crypto';
 import rateLimitLock from './lib/rate-limit-lock.cjs';
-import { BACKOFF_STEPS_MIN, baseMovedWait, checkOutcome, extendOptionalChecksWait, handledFailure, inspectWait, isOptionalPendingChecksWait, isPassiveRetryWait, isSettledBaselineWait, makeWait, setsAside, uncoveredFailedChecks, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
+import { BACKOFF_STEPS_MIN, baseMovedWait, checkAttempt, checkKey, checkOutcome, extendOptionalChecksWait, handledFailure, inspectWait, isOptionalPendingChecksWait, isPassiveRetryWait, isSettledBaselineWait, makeWait, setsAside, uncoveredFailedChecks, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
 import { mergeQueueFingerprint } from './lib/merge-queue.mjs';
 import { SETTLE_MAX_MS, TICK_MS, botKey, breaksSettle, codexHasUnresolvedFindings, computeNextCheckAt, expectedBots, isBareApprovalRemark, isEmptyPass, isPendingTerminalBackoffRetry, pacingDue, parseCodexReviewState, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from './lib/follow-pacing.mjs';
 import { attemptAutoMerge, hasBlockedAutoMergeAttempt, hasCurrentChangeRequest, isPersistentAutoMergeIneligible, isSnapshotEligibleForAutoMerge, matchAutoMergePolicy, readAutoMergePolicy, resolveReadyActionPolicy, revokePrAutoMergePolicy, shouldBypassProbeForAutoMerge } from './lib/auto-merge.mjs';
@@ -1305,17 +1305,27 @@ export function evaluateWatch(watch, snap, now, lastKnownConflicting = null, { r
   let passed = headMoved ? false : Boolean(watch.passed);
   let passedChecks = headMoved ? [] : watch.passedChecks ?? [];
   let owedChecks = headMoved ? [] : watch.owedChecks ?? [];
-  const priorChecks = watch.waitFacts?.complete ? watch.waitFacts.checks ?? [] : [];
+  const priorChecks = !headMoved && watch.waitFacts?.complete ? watch.waitFacts.checks ?? [] : [];
+  let rerunningChecks = headMoved ? [] : watch.rerunningChecks ?? [];
   let failureCompletionOwed = !headMoved && (watch.failureCompletionOwed ??
     (priorChecks.some((c) => c.outcome === 'failed') && priorChecks.some((c) => c.outcome === 'pending')));
   const checksUnavailable = Boolean(snap?.checksSummary?.unavailable);
   const checks = checksUnavailable ? [] : (snap?.checks ?? []).filter((c) => c?.name);
   if (checks.length > 0) {
+    // A pending rerun can still share its Actions run ID with other red jobs.
+    const finished = new Set(priorChecks.filter((c) => c.outcome !== 'pending').map(checkKey));
+    rerunningChecks = checks.filter((c) => checkOutcome(c) === 'pending' &&
+      (finished.has(checkKey(c)) || rerunningChecks.includes(checkKey(c)))).map(checkKey);
     const failed = checks.filter((c) => checkOutcome(c) === 'failed');
     // Two workflows can each have a check with the same name: remember failures per workflow too.
     // (An entry stored by an older version is a bare name and still matches by name.)
     const failedKey = (c) => (c.workflowName ? `${c.workflowName}\u0000${c.name}` : c.name);
-    const newlyFailed = failed.filter((c) => !failedChecks.includes(failedKey(c)) && !failedChecks.includes(c.name));
+    // A rerun can finish between two reads without ever being observed as pending.
+    const priorFailures = new Map(priorChecks.filter((c) => c.outcome === 'failed').map((c) => [checkKey(c), c.attempt]));
+    const newlyFailed = failed.filter((c) => {
+      const prior = priorFailures.get(checkKey(c));
+      return prior ? prior !== checkAttempt(c) : !failedChecks.includes(failedKey(c)) && !failedChecks.includes(c.name);
+    });
     if (newlyFailed.length > 0) events.push({ kind: 'checks-failed', failed: newlyFailed });
     failedChecks = failed.map(failedKey);
     // Report the end of the batch once if a failure was seen before all checks finished.
@@ -1440,6 +1450,7 @@ export function evaluateWatch(watch, snap, now, lastKnownConflicting = null, { r
       headSha, failedChecks, passed, passedChecks, owedChecks, failureCompletionOwed, remarksThrough, remarkIds, seenRemarks,
       conflicting, isDraft, queueProblems, wakes, checksAwaitedSince, noChecksReminded, everHadChecks, baseSha,
       waitFacts: waitFacts(snap), inventoryRecoveryOwed,
+      ...(rerunningChecks.length ? { rerunningChecks } : {}),
       // A filtered rule may hide substantive feedback from the model, but it
       // must never erase the merge-safety waterline. Keep it until an explicit
       // follow-up state transition handles the feedback.
@@ -1653,6 +1664,39 @@ function resolveBaselineWatch(previous, snap, now, lastKnownConflicting) {
     baseline = { ...baseline, inventoryRecoveryOwed: true };
   }
   return { baseline, legacy };
+}
+
+// Keep the acknowledged watch intact during a burst. Each full read then reconstructs
+// the entire outstanding delta, including any base movement, until delivery or recovery.
+const FAILURE_BATCH_MS = 20 * 60_000;
+function canBatchFailures(baseline, { events, next }, snap, waiting) {
+  if (!baseline.failureCompletionOwed || baseline.headSha !== next.headSha ||
+      !baseline.waitFacts?.complete || !next.waitFacts.complete ||
+      !next.waitFacts.checks.some((c) => c.outcome === 'pending')) return false;
+
+  const added = events.find((e) => e.kind === 'checks-failed')?.failed;
+  if (!added?.length || events.some((e) => !['checks-failed', 'base-moved', 'wait-changed'].includes(e.kind))) return false;
+  // A checks wait may name the very same shards. Never hold a different wait change.
+  if (waiting.changed.length && (!waiting.checksPending || waiting.newlyFailedTargets.length !== waiting.changed.length ||
+      !waiting.newlyFailedTargets.every((key) => added.some((c) => checkKey(c) === key)))) return false;
+
+  const prior = new Map(baseline.waitFacts.checks.map((c) => [checkKey(c), c]));
+  const run = (c) => String(c.detailsUrl ?? '').match(/^https:\/\/[^/]+\/[^/]+\/[^/]+\/actions\/runs\/\d+(?=\/|$)/)?.[0];
+  const knownRuns = new Set();
+  for (const c of snap.checks) {
+    if (!c?.name) continue;
+    const old = prior.get(checkKey(c));
+    const url = run(c);
+    if (url && old?.outcome === 'failed' && checkOutcome(c) === 'failed' && old.attempt === checkAttempt(c)) {
+      knownRuns.add(url);
+    }
+  }
+  return added.every((c) => {
+    const key = checkKey(c);
+    return knownRuns.has(run(c)) && !baseline.rerunningChecks?.includes(key)
+      && (!prior.has(key) || prior.get(key).outcome === 'pending')
+      && String(c.conclusion).toUpperCase() !== 'ACTION_REQUIRED';
+  });
 }
 
 function decideFollowUp({
@@ -1957,6 +2001,15 @@ function decideFollowUp({
   }
   if (rule === 'default' && legacy && previous?.pendingFingerprint) {
     return passPending('upgraded', 'the follow-up check was upgraded while an update was still unacknowledged; look at the PR once', '', 'upgraded', result.next);
+  }
+  if (rule === 'default' && !pendingWatch && !waitIsDue(waiting.wait, now)
+      && (!previous?.nextAllowAt || previous.nextAllowAt > now)
+      && canBatchFailures(baseline, result, snap, waiting)) {
+    const until = baseline.failureBatchUntil ?? now + FAILURE_BATCH_MS;
+    if (now < until) {
+      return skip('batching-failures', `additional failures in the same CI run; collect until ${isoAt(until)}`,
+        { ...baseline, failureBatchUntil: until }, { keepNextAllowAt: Boolean(previous?.nextAllowAt) });
+    }
   }
   // 本轮零队列自动入队成功:只由检查通过/无阻塞 bot 评论构成的新事件不再额外唤起模型,推进基线并等待合并队列终态;
   // 若同轮有人工留言、实质审查意见、冲突或队列异常,仍照常唤起。
@@ -2323,6 +2376,7 @@ export function mustFullReadBeforeProbe(previous, now, maxSilenceMs = DEFAULT_MA
   if ((Number(previous.settleUntil) || 0) > 0) return true;
   if ((Number(previous.nextAllowAt) || 0) > 0 && now >= Number(previous.nextAllowAt)) return true;
   if (waitIsDue(previous.wait, now)) return true;
+  if (previous.watch.failureBatchUntil > 0 && now >= previous.watch.failureBatchUntil) return true;
   const awaited = previous.watch.checksAwaitedSince ? Date.parse(previous.watch.checksAwaitedSince) : NaN;
   if (Number.isFinite(awaited) && now - awaited >= NO_CHECKS_MS) return true;
   // Mirror decide(): when silence-guard is suppressed (active non-due wait/defer or human-only wait),
