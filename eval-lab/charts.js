@@ -146,14 +146,21 @@
  function shouldAutoCollapseEfforts(entries,threshold=5){
   return (entries?.length||0)>threshold&&hasMultiEffortModels(entries);
  }
- function visibleEntriesForScatter(entries,collapse,expandedGroups){
+ function visibleEntriesForScatter(entries,collapse,expandedGroups,opts={}){
   if(!collapse)return entries||[];
   const groups=groupEntriesByModel(entries);
   const exp=expandedGroups instanceof Set?expandedGroups:new Set(expandedGroups||[]);
+  const axis=opts?.axis;
+  const hasMetric=axis==='cost'
+   ?(e=>Number.isFinite(e.avgCostUSD)&&e.avgCostUSD>0)
+   :axis==='time'
+    ?(e=>Number.isFinite(e.avgDurationSeconds)&&e.avgDurationSeconds>0)
+    :null;
   const out=[];
   for(const g of groups){
-   out.push(g.best);
-   if(exp.has(g.groupKey))for(const s of g.siblings)out.push(s);
+   const rep=hasMetric?(g.members.find(hasMetric)||g.best):g.best;
+   out.push(rep);
+   if(exp.has(g.groupKey))for(const m of g.members)if(m!==rep)out.push(m);
   }
   return out;
  }
@@ -225,8 +232,9 @@
    e.shortLabel,
    `${t('得分')}: ${e.total.toFixed(2)} / ${e.required} (${e.scorePct.toFixed(1)}%)`+(e.complete?'':` · ${t('已测')} ${e.answered}/${e.required}`),
   ];
-  if(e.avgDurationSeconds!=null)parts.push(`${t('单题耗时')}: ${fmtDurationShort(e.avgDurationSeconds)} (${t('总耗时')} ${fmtDurationShort(e.totalDurationSeconds)})`);
-  if(e.avgCostUSD!=null)parts.push(`${t('单题费用')}: ${fmtCostShort(e.avgCostUSD)} (${t('总费用')} ${fmtCostTotal(e.costUSD)})${e.costApproximate?' · '+t('含官方牌价折算'):''}`);
+  const multiAttempts=(e.row?.runIds?.length||0)>e.answered?` · ${t('累计 {count} 次作答',{count:e.row.runIds.length})}`:'';
+  if(e.avgDurationSeconds!=null)parts.push(`${t('单题耗时')}: ${fmtDurationShort(e.avgDurationSeconds)} (${t('总耗时')} ${fmtDurationShort(e.totalDurationSeconds)}${multiAttempts})`);
+  if(e.avgCostUSD!=null)parts.push(`${t('单题费用')}: ${fmtCostShort(e.avgCostUSD)} (${t('总费用')} ${fmtCostTotal(e.costUSD)}${multiAttempts})${e.costApproximate?' · '+t('含官方牌价折算'):''}`);
   else if((e.row?.costKnownCount||0)>0&&e.answered>0)parts.push(`${t('单题费用')}: ${t('未知')} (${t('已记录 {known}/{total} 题费用',{known:e.row.costKnownCount,total:e.answered})})`);
   if(e.avgTokens!=null)parts.push(`${t('单题 Token')}: ${fmtTokensShort(e.avgTokens)} (${t('总计')} ${fmtTokensShort(e.totalTokens)})`);
   return parts.join('\n');
@@ -399,7 +407,12 @@
  }
  function placeLabels(nodes,box,frontierSegs=[]){
   const placed=[];
-  const overlap=(a,b)=>!(a.x2<b.x1||a.x1>b.x2||a.y2<b.y1||a.y1>b.y2);
+  const overlapArea=(a,b)=>{
+   const ox=Math.min(a.x2,b.x2)-Math.max(a.x1,b.x1);
+   if(ox<=0)return 0;
+   const oy=Math.min(a.y2,b.y2)-Math.max(a.y1,b.y1);
+   return oy>0?ox*oy:0;
+  };
   const outOfBounds=r=>r.x1<box.x1||r.x2>box.x2||r.y1<box.y1||r.y2>box.y2;
   const segHitsRect=(s,r)=>{
    for(let k=1;k<=19;k++){
@@ -408,49 +421,109 @@
    }
    return false;
   };
+  const estTextW=text=>Math.max(44,[...text].reduce((w,ch)=>w+(/[\u3000-\u9fff\uff00-\uffef]/.test(ch)?12.2:6.7),10));
   const order=[...nodes].sort((a,b)=>Number(b.isFrontier)-Number(a.isFrontier)||b.yVal-a.yVal||a.xPx-b.xPx);
   const out=new Map();
   for(const n of order){
-   const lbl=truncate(n.shortLabel,26);
-   const estW=Math.max(44,[...lbl].reduce((w,ch)=>w+(/[\u3000-\u9fff\uff00-\uffef]/.test(ch)?12.5:6.8),12)),estH=15;
-   const cands=n.isFrontier?[
+   const namePart=typeof n.labelName==='string'&&n.labelName?n.labelName:truncate(n.shortLabel,26);
+   const metricPart=typeof n.labelMetric==='string'&&n.labelMetric?n.labelMetric:'';
+   const lbl=typeof n.scatterLabel==='string'&&n.scatterLabel?n.scatterLabel:(metricPart?`${namePart} · ${metricPart}`:namePart);
+   const estW=estTextW(lbl),estH=15;
+   const baseCands=n.isFrontier?[
     {dx:0,dy:-13,anchor:'middle'},
-    {dx:-8,dy:-12,anchor:'end'},
-    {dx:10,dy:-10,anchor:'start'},
+    {dx:-10,dy:-12,anchor:'end'},
+    {dx:10,dy:-11,anchor:'start'},
     {dx:10,dy:4,anchor:'start'},
     {dx:-10,dy:4,anchor:'end'},
     {dx:10,dy:17,anchor:'start'},
     {dx:-10,dy:17,anchor:'end'},
     {dx:0,dy:21,anchor:'middle'},
-    {dx:-12,dy:-24,anchor:'end'},
-    {dx:12,dy:-24,anchor:'start'},
+    {dx:-14,dy:-25,anchor:'end'},
+    {dx:14,dy:-25,anchor:'start'},
+    {dx:0,dy:-29,anchor:'middle'},
+    {dx:20,dy:-14,anchor:'start'},
+    {dx:-20,dy:-14,anchor:'end'},
+    {dx:20,dy:18,anchor:'start'},
+    {dx:-20,dy:18,anchor:'end'},
+    {dx:16,dy:30,anchor:'start'},
+    {dx:-16,dy:30,anchor:'end'},
+    {dx:0,dy:36,anchor:'middle'},
+    {dx:28,dy:-26,anchor:'start'},
+    {dx:-28,dy:-26,anchor:'end'},
+    {dx:32,dy:4,anchor:'start'},
+    {dx:-32,dy:4,anchor:'end'},
+    {dx:28,dy:32,anchor:'start'},
+    {dx:-28,dy:32,anchor:'end'},
+    {dx:0,dy:-44,anchor:'middle'},
+    {dx:0,dy:48,anchor:'middle'},
    ]:[
     {dx:10,dy:4,anchor:'start'},
     {dx:10,dy:16,anchor:'start'},
     {dx:-10,dy:4,anchor:'end'},
     {dx:-10,dy:16,anchor:'end'},
-    {dx:10,dy:-9,anchor:'start'},
-    {dx:-10,dy:-9,anchor:'end'},
-    {dx:0,dy:20,anchor:'middle'},
+    {dx:10,dy:-10,anchor:'start'},
+    {dx:-10,dy:-10,anchor:'end'},
+    {dx:0,dy:21,anchor:'middle'},
     {dx:0,dy:-13,anchor:'middle'},
-    {dx:14,dy:26,anchor:'start'},
-    {dx:-14,dy:26,anchor:'end'},
+    {dx:16,dy:27,anchor:'start'},
+    {dx:-16,dy:27,anchor:'end'},
+    {dx:16,dy:-22,anchor:'start'},
+    {dx:-16,dy:-22,anchor:'end'},
+    {dx:26,dy:4,anchor:'start'},
+    {dx:-26,dy:4,anchor:'end'},
+    {dx:24,dy:20,anchor:'start'},
+    {dx:-24,dy:20,anchor:'end'},
+    {dx:24,dy:-16,anchor:'start'},
+    {dx:-24,dy:-16,anchor:'end'},
+    {dx:0,dy:35,anchor:'middle'},
+    {dx:0,dy:-28,anchor:'middle'},
+    {dx:34,dy:30,anchor:'start'},
+    {dx:-34,dy:30,anchor:'end'},
+    {dx:34,dy:-26,anchor:'start'},
+    {dx:-34,dy:-26,anchor:'end'},
+    {dx:0,dy:48,anchor:'middle'},
+    {dx:0,dy:-42,anchor:'middle'},
    ];
    let best=null,bestCost=Infinity;
-   for(const c of cands){
-    const tx=n.xPx+c.dx,ty=n.yPx+c.dy;
-    const x1=c.anchor==='start'?tx:c.anchor==='end'?tx-estW:tx-estW/2;
+   const evalPlacement=(tx,ty,anchor,clampPenalty)=>{
+    const x1=anchor==='start'?tx:anchor==='end'?tx-estW:tx-estW/2;
     const rect={x1:x1-2,y1:ty-estH+1,x2:x1+estW+2,y2:ty+4};
-    let cost=Math.hypot(c.dx,c.dy)*0.05;
-    if(outOfBounds(rect))cost+=240;
-    for(const prev of placed)if(overlap(rect,prev))cost+=120;
+    const leaderX=Math.max(rect.x1+1,Math.min(rect.x2-1,n.xPx));
+    const leaderY=Math.max(rect.y1+1,Math.min(rect.y2-1,n.yPx));
+    const dist=Math.hypot(leaderX-n.xPx,leaderY-n.yPx);
+    let cost=dist*0.14+clampPenalty;
+    if(outOfBounds(rect)){
+     const ox=Math.max(0,box.x1-rect.x1)+Math.max(0,rect.x2-box.x2);
+     const oy=Math.max(0,box.y1-rect.y1)+Math.max(0,rect.y2-box.y2);
+     cost+=5000+(ox+oy)*12;
+    }
+    for(const prev of placed){
+     const area=overlapArea(rect,prev);
+     if(area>0)cost+=95+area*0.45;
+    }
     for(const seg of frontierSegs)if(segHitsRect(seg,rect))cost+=55;
     for(const other of nodes){
-     if(other===n)continue;
-     const dotRect={x1:other.xPx-9,y1:other.yPx-9,x2:other.xPx+9,y2:other.yPx+9};
-     if(overlap(rect,dotRect))cost+=60;
+     const pad=other===n?6:9;
+     const dotRect={x1:other.xPx-pad,y1:other.yPx-pad,x2:other.xPx+pad,y2:other.yPx+pad};
+     if(overlapArea(rect,dotRect)>0)cost+=other===n?110:75;
     }
-    if(cost<bestCost){bestCost=cost;best={tx,ty,anchor:c.anchor,rect,lbl,leader:Math.hypot(c.dx,c.dy)>19};}
+    if(cost<bestCost){
+     bestCost=cost;
+     best={tx,ty,anchor,rect,lbl,namePart,metricPart,leader:dist>14,leaderX,leaderY};
+    }
+   };
+   const minTy=box.y1+estH-1,maxTy=box.y2-4;
+   for(const c of baseCands){
+    const tx=n.xPx+c.dx,ty=n.yPx+c.dy;
+    evalPlacement(tx,ty,c.anchor,0);
+    const x1=c.anchor==='start'?tx:c.anchor==='end'?tx-estW:tx-estW/2;
+    const xOut=x1-2<box.x1||x1+estW+2>box.x2;
+    const yOut=ty<minTy||ty>maxTy;
+    if(xOut||yOut){
+     const clampedX1=Math.max(box.x1+2,Math.min(box.x2-estW-2,x1));
+     const clampedTy=Math.max(minTy,Math.min(maxTy,ty));
+     evalPlacement(clampedX1,clampedTy,'start',5);
+    }
    }
    placed.push(best.rect);
    out.set(n.key,best);
@@ -496,7 +569,10 @@
    const x=xPx(v).toFixed(1);
    return `<line x1="${x}" y1="${padT}" x2="${x}" y2="${padT+plotH}" class="aa-grid-v"/><text x="${x}" y="${padT+plotH+18}" text-anchor="middle" class="aa-tick">${esc(spec.fmtX(v))}</text>`;
   }).join('');
-  const nodes=pts.map(p=>({...p,xPx:xPx(p.x),yPx:yPx(p.y),yVal:p.y,isFrontier:frontierKeys.has(p.key)}));
+  const nodes=pts.map(p=>{
+   const labelName=truncate(p.shortLabel,22),labelMetric=spec.fmtX(p.x);
+   return {...p,xPx:xPx(p.x),yPx:yPx(p.y),yVal:p.y,isFrontier:frontierKeys.has(p.key),labelName,labelMetric,scatterLabel:`${labelName} · ${labelMetric}`};
+  });
   const frontierSegs=[];for(let i=0;i<frontier.length-1;i++)frontierSegs.push({x1:xPx(frontier[i].x),y1:yPx(frontier[i].y),x2:xPx(frontier[i+1].x),y2:yPx(frontier[i+1].y)});
   const labels=placeLabels(nodes,{x1:padL+4,y1:padT+2,x2:w-padR-4,y2:padT+plotH-4},frontierSegs);
   const paretoLine=frontier.length>=2?`<polyline fill="none" class="aa-pareto-line" points="${frontier.map(p=>`${xPx(p.x).toFixed(1)},${yPx(p.y).toFixed(1)}`).join(' ')}"/>`:'';
@@ -508,9 +584,10 @@
    const circle=n.complete
     ?`<circle cx="${n.xPx.toFixed(1)}" cy="${n.yPx.toFixed(1)}" r="${r}" fill="${esc(fill)}" class="aa-pt-stroke"/>`
     :`<circle cx="${n.xPx.toFixed(1)}" cy="${n.yPx.toFixed(1)}" r="${r}" fill="var(--paper,#fff)" stroke="${esc(fill)}" stroke-width="2.2" stroke-dasharray="2 1.5"/>`;
-   const leader=lb?.leader?`<line x1="${n.xPx.toFixed(1)}" y1="${n.yPx.toFixed(1)}" x2="${lb.tx.toFixed(1)}" y2="${(lb.ty-3).toFixed(1)}" class="aa-leader"/>`:'';
+   const leader=lb?.leader?`<line x1="${n.xPx.toFixed(1)}" y1="${n.yPx.toFixed(1)}" x2="${lb.leaderX.toFixed(1)}" y2="${lb.leaderY.toFixed(1)}" class="aa-leader"/>`:'';
    const clickAttr=opts.interactive?` data-chart-key="${esc(n.key)}" class="aa-pt-group is-clickable"`:' class="aa-pt-group"';
-   return `<g${clickAttr}><title>${esc(buildTooltip(n,t))}</title>${leader}${halo}${circle}<text x="${lb.tx.toFixed(1)}" y="${lb.ty.toFixed(1)}" text-anchor="${lb.anchor}" class="aa-pt-lbl${n.isFrontier?' is-frontier':''}">${esc(lb.lbl)}</text></g>`;
+   const textInner=lb.metricPart?`${esc(lb.namePart)}<tspan class="aa-pt-val"> · ${esc(lb.metricPart)}</tspan>`:esc(lb.lbl);
+   return `<g${clickAttr}><title>${esc(buildTooltip(n,t))}</title>${leader}${halo}${circle}<text x="${lb.tx.toFixed(1)}" y="${lb.ty.toFixed(1)}" text-anchor="${lb.anchor}" class="aa-pt-lbl${n.isFrontier?' is-frontier':''}">${textInner}</text></g>`;
   }).join('');
   const svg=`<svg class="aa-svg aa-scatter-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(spec.title)}"><rect x="${padL}" y="${padT}" width="${quadW}" height="${quadH}" class="aa-quad"/>${gridY}${gridX}<line x1="${padL}" y1="${padT+plotH}" x2="${w-padR}" y2="${padT+plotH}" class="aa-axis"/><line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT+plotH}" class="aa-axis"/>${paretoLine}${dots}<text x="${(padL+plotW/2).toFixed(1)}" y="${h-10}" text-anchor="middle" class="aa-axis-title">${esc(spec.axisLabel)}</text><text transform="translate(16,${(padT+plotH/2).toFixed(1)}) rotate(-90)" text-anchor="middle" class="aa-axis-title">${esc(t('综合得分 (%)'))}</text></svg>`;
   return {svg,points:pts,missingEntries,frontier,frontierKeys,picks,count:pts.length,missing:missingEntries.length};
@@ -519,20 +596,23 @@
   if(!missingEntries?.length)return '';
   const t=opts.t||defaultT;
   const sorted=[...missingEntries].sort(compareBestScore);
-  const maxShow=6;
-  const pills=sorted.slice(0,maxShow).map(e=>{
+  const maxShow=10;
+  const renderPill=e=>{
    const partialCost=axis==='cost'&&(e.row?.costKnownCount||0)>0&&e.answered>0?` (${e.row.costKnownCount}/${e.answered})`:'';
    const label=`${e.shortLabel} · ${e.scorePct.toFixed(1)}%${partialCost}`;
    const clickAttr=opts.interactive?` data-chart-key="${esc(e.key)}" class="aa-miss-pill is-clickable"`:' class="aa-miss-pill"';
    return `<span${clickAttr} title="${esc(buildTooltip(e,t))}"><i class="aa-leg-dot" style="background:${esc(e.family.color)}"></i>${esc(label)}</span>`;
-  }).join('');
-  const extra=sorted.length>maxShow?`<span class="aa-miss-pill is-more">${esc(t('+{count} 组',{count:sorted.length-maxShow}))}</span>`:'';
+  };
+  const pills=sorted.slice(0,maxShow).map(renderPill).join('');
+  const extra=sorted.length>maxShow
+   ?`<details class="aa-miss-more-details"><summary class="aa-miss-pill is-more is-clickable">${esc(t('+{count} 组 ▾',{count:sorted.length-maxShow}))}</summary><div class="aa-missing-list">${sorted.slice(maxShow).map(renderPill).join('')}</div></details>`
+   :'';
   const heading=axis==='cost'
    ?t('未入图（{count} 组费用未知，不记零）',{count:sorted.length})
    :t('未入图（{count} 组耗时未知）',{count:sorted.length});
   const actions=opts.missingActionsHtml?`<div class="aa-missing-actions">${opts.missingActionsHtml}</div>`:'';
   const notice=opts.missingNotice?`<p class="aa-missing-note">${esc(opts.missingNotice)}</p>`:'';
-  return `<div class="aa-missing-strip"><div class="aa-missing-head"><span class="aa-missing-title">${esc(heading)}</span>${actions}</div><div class="aa-missing-list">${pills}${extra}</div>${notice}</div>`;
+  return `<div class="aa-missing-strip"><div class="aa-missing-head"><span class="aa-missing-title">${esc(heading)}</span>${actions}</div><div class="aa-missing-list">${pills}</div>${extra}${notice}</div>`;
  }
  function renderFamilyLegend(entries,t){
   const seen=new Map();
@@ -595,6 +675,9 @@
 .aa-miss-pill.is-clickable{cursor:pointer}
 .aa-miss-pill.is-clickable:hover{border-color:var(--text,#262626)}
 .aa-miss-pill.is-more{color:var(--muted,#737373);background:transparent}
+.aa-miss-more-details{margin-top:6px}
+.aa-miss-more-details>summary{list-style:none}
+.aa-miss-more-details>summary::-webkit-details-marker{display:none}
 .aa-missing-note{font-size:11.5px;color:var(--muted,#737373);margin:8px 0 0;line-height:1.45}
 .aa-hbar-card{margin:0 0 16px}
 .aa-hbar-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
@@ -659,8 +742,9 @@
 .aa-tick{font-size:11px;fill:var(--muted,#737373);font-variant-numeric:tabular-nums}
 .aa-axis-title{font-size:11.5px;fill:var(--muted,#737373);font-weight:500}
 .aa-pt-stroke{stroke:var(--paper,#fff);stroke-width:1.8}
-.aa-pt-lbl{font-size:11.5px;fill:var(--text,#262626);font-weight:500}
+.aa-pt-lbl{font-size:11.5px;fill:var(--text,#262626);font-weight:500;paint-order:stroke;stroke:var(--paper,#fff);stroke-width:3px;stroke-linejoin:round}
 .aa-pt-lbl.is-frontier{font-weight:700}
+.aa-pt-val{fill:var(--muted,#737373);font-weight:500;font-variant-numeric:tabular-nums}
 .aa-leader{stroke:var(--chart-axis);stroke-width:1}
 .aa-pt-group.is-clickable{cursor:pointer}
 .aa-pt-group.is-clickable:hover circle{opacity:.82}
