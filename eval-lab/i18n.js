@@ -579,7 +579,9 @@ Object.assign(english,{
  '确定清理当前题库下的 {count} 条失败/环境受阻记录吗？所有已评分成绩都会完整保留。':'Delete {count} failed or environment-blocked records in this bank? All graded scores are preserved.',
  '确定删除所选批次（{batch}）下的 {count} 条记录吗？':'Delete {count} records from batch ({batch})?',
  '已清理 {count} 条评测记录。':'Deleted {count} evaluation records.',
- '已载入 {count} 组含失败/受阻记录的配置，仅补测缺失题目':'Loaded {count} configs with failed/blocked runs (missing tasks only)'
+ '已载入 {count} 组含失败/受阻记录的配置，仅补测缺失题目':'Loaded {count} configs with failed/blocked runs (missing tasks only)',
+ '重测失败/受阻 ({count} 组，分 {batches} 批)':'Rerun failed/blocked ({count}, {batches} batches)',
+ '已载入第 1/{batches} 批（{count} 组配置，权限或速度模式一致），仅补测缺失题目；其余配置请在本批完成后再次点击重测':'Loaded batch 1/{batches} ({count} configs sharing permission and speed mode), missing tasks only; click rerun again after it finishes for the rest'
 });
 if(typeof window!=='undefined'){
  // Match the source HTML until Host locale resolves; rejection still selects English.

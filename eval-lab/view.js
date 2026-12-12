@@ -664,8 +664,17 @@ function history(){
    if(rerunBtn){
     rerunBtn.hidden=!failedConfigs.length;
     if(failedConfigs.length){
-     rerunBtn.textContent=tr('重测失败/受阻 ({count} 组)',{count:failedConfigs.length});
-     rerunBtn.onclick=()=>loadConfigsForTopup(selectedBank,failedConfigs,{switchTab:true,permissionMode:failedConfigs[0]?.permissionMode,noticeText:tr('已载入 {count} 组含失败/受阻记录的配置，仅补测缺失题目',{count:failedConfigs.length})});
+     // One run can only express a single permission mode and one speed mode per model, so split the
+     // failed configs into compatible groups and load the first; the rest stay available on the next click.
+     const rerunGroups=[];
+     for(const c of failedConfigs){
+      const perm=c.permissionMode||'';
+      const g=rerunGroups.find(x=>x.perm===perm&&!x.items.some(y=>pickKey(y.m)===pickKey(c.m)&&y.fast!==c.fast));
+      if(g)g.items.push(c);else rerunGroups.push({perm,items:[c]});
+     }
+     const firstGroup=rerunGroups[0];
+     rerunBtn.textContent=rerunGroups.length>1?tr('重测失败/受阻 ({count} 组，分 {batches} 批)',{count:failedConfigs.length,batches:rerunGroups.length}):tr('重测失败/受阻 ({count} 组)',{count:failedConfigs.length});
+     rerunBtn.onclick=()=>loadConfigsForTopup(selectedBank,firstGroup.items,{switchTab:true,permissionMode:firstGroup.perm||undefined,noticeText:rerunGroups.length>1?tr('已载入第 1/{batches} 批（{count} 组配置，权限或速度模式一致），仅补测缺失题目；其余配置请在本批完成后再次点击重测',{batches:rerunGroups.length,count:firstGroup.items.length}):tr('已载入 {count} 组含失败/受阻记录的配置，仅补测缺失题目',{count:failedConfigs.length})});
     }
    }
    if(delFailBtn){
@@ -744,7 +753,7 @@ function renderJob(){
  if(pillsEl){
   const gradedN=j.counts?.graded??displayItems.filter(x=>x.status==='graded').length;
   const runningN=j.counts?.running??displayItems.filter(x=>!x.cancelRequested&&['running','queued','grading','awaiting_confirmation','queue_paused'].includes(x.status)).length;
-  const deferredN=j.counts?.deferredTiming??displayItems.filter(x=>x.deferredTimingGrade&&!settledStatus(x.status)&&!x.cancelRequested).length;
+  const deferredN=j.counts?.deferredTiming??displayItems.filter(x=>x.deferredTimingGrade&&x.status!=='blocked'&&!settledStatus(x.status)&&!x.cancelRequested).length;
   const pendingN=j.counts?.pending??displayItems.filter(x=>!settledStatus(x.status)&&!x.cancelRequested&&!x.deferredTimingGrade&&['pending','completed'].includes(x.status)).length;
   const issueN=(j.counts?.blocked??displayItems.filter(x=>x.status==='blocked').length)+(j.counts?.failed??displayItems.filter(x=>x.status==='failed').length)+(j.counts?.environmentInvalid??displayItems.filter(x=>x.status==='environment_invalid').length);
   const pills=[
@@ -1029,7 +1038,11 @@ function openDeleteRunsDialog(runIds,summaryText){
 }
 if($('#confirm-delete-runs'))bind('#confirm-delete-runs',async()=>{
  const ids=pendingDeleteRunIds;if(!ids.length)return;
- const res=await rpc('delete_runs',{runIds:ids});
+ // The backend accepts at most 500 run ids per call, so submit the confirmed set in chunks.
+ let deletedRuns=0;
+ try{for(let i=0;i<ids.length;i+=500){const part=await rpc('delete_runs',{runIds:ids.slice(i,i+500)});deletedRuns+=part?.deletedRuns||0;}}
+ catch(e){await refresh();throw e;}
+ const res={deletedRuns};
  $('#delete-runs-dialog')?.close();
  pendingDeleteRunIds=[];
  historyBatch='';

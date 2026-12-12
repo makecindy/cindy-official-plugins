@@ -73,6 +73,7 @@ function summarizeEffortScaling(entries){
    provider:sample.provider||null,
    ...(sample.agentDeviceId?{agentDeviceId:sample.agentDeviceId}:{}),
    ...(sample.permissionMode?{permissionMode:sample.permissionMode}:{}),
+   ...(g.speed?{fast:g.speed==='ultrafast'?'ultrafast':true}:{}),
    bestEffort:g.best.row?.effort||null,
    tiers:g.tiers.map(t=>({
     effort:t.row?.effort||null,

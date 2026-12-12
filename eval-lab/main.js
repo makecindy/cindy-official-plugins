@@ -728,7 +728,7 @@ function jobView(j){
  const counts={
   graded:countBase.filter(x=>x.status==='graded').length,
   running:countBase.filter(x=>!x.cancelRequested&&['running','queued','grading','awaiting_confirmation','queue_paused'].includes(x.status)).length,
-  deferredTiming:countBase.filter(x=>x.deferredTimingGrade&&!doneItem(x)&&!x.cancelRequested).length,
+  deferredTiming:countBase.filter(x=>x.deferredTimingGrade&&x.status!=='blocked'&&!doneItem(x)&&!x.cancelRequested).length,
   pending:countBase.filter(x=>!doneItem(x)&&!x.cancelRequested&&!x.deferredTimingGrade&&['pending','completed'].includes(x.status)).length,
   blocked:countBase.filter(x=>x.status==='blocked').length,
   failed:countBase.filter(x=>x.status==='failed').length,
@@ -1439,7 +1439,7 @@ function buildLiveScoreboard(j){
    total:items.length,
    graded:graded.length,
    running:items.filter(x=>['running','queued','awaiting_confirmation','queue_paused'].includes(x.status)).length,
-   deferredTiming:items.filter(x=>x.deferredTimingGrade&&!doneItem(x)&&!x.cancelRequested).length,
+   deferredTiming:items.filter(x=>x.deferredTimingGrade&&x.status!=='blocked'&&!doneItem(x)&&!x.cancelRequested).length,
    pending:items.filter(x=>['pending','completed'].includes(x.status)).length,
    blocked:items.filter(x=>x.status==='blocked').length,
    failed:items.filter(x=>x.status==='failed').length,

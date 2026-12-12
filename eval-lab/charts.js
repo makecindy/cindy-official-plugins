@@ -153,7 +153,18 @@
  }
  function analyzeEffortScaling(entries,axis='cost'){
   const xOf=axis==='cost'?(e=>e.avgCostUSD):(e=>e.avgDurationSeconds);
-  const groups=groupEntriesByModel(entries||[]).filter(g=>g.members.length>=2);
+  // Speed mode (Fast/Ultrafast) is a separate axis from reasoning effort: split each model group by it,
+  // and only keep sub-groups that really span two or more distinct efforts.
+  const speedOf=e=>e.row?.fast==='ultrafast'?'ultrafast':e.row?.fast===true?'fast':'';
+  const groups=[];
+  for(const g of groupEntriesByModel(entries||[])){
+   const bySpeed=new Map();
+   for(const m of g.members){const k=speedOf(m);if(!bySpeed.has(k))bySpeed.set(k,[]);bySpeed.get(k).push(m);}
+   for(const [speed,members]of bySpeed){
+    if(members.length<2||new Set(members.map(m=>String(m.row?.effort||'').trim().toLowerCase())).size<2)continue;
+    groups.push({groupKey:g.groupKey+'|'+speed,speed,best:members[0],siblings:members.slice(1),members});
+   }
+  }
   const dominatedByKey=new Map();
   const analyzed=[];
   for(const g of groups){
@@ -185,6 +196,7 @@
    const sweetSpot=nonDominated.length?[...nonDominated].sort(compareBestScore)[0]:(plottedTiers.length?[...plottedTiers].sort(compareBestScore)[0]:g.best);
    analyzed.push({
     groupKey:g.groupKey,
+    speed:g.speed,
     name:g.best.name,
     family:g.best.family,
     best:g.best,
@@ -694,14 +706,24 @@
   const flagged=(scaling?.groups||[]).filter(g=>g.dominated.length>0);
   if(!flagged.length)return '';
   const fmtX=axis==='cost'?fmtCostShort:fmtDurationShort;
-  const items=flagged.map(g=>{
-   const sweet=g.sweetSpot;
-   const sweetEff=sweet.effortText||sweet.row?.effort||'';
-   const domNames=g.dominated.map(d=>d.entry.effortText||d.entry.row?.effort||'').filter(Boolean).join(' / ');
-   const msg=axis==='cost'
-    ?t('{name}：{sweet} 已达 {score}% ({metric})，{higher} 花费更高但未提分',{name:g.name,sweet:sweetEff,score:sweet.scorePct.toFixed(1),metric:fmtX(sweet.x),higher:domNames})
-    :t('{name}：{sweet} 已达 {score}% ({metric})，{higher} 耗时更长但未提分',{name:g.name,sweet:sweetEff,score:sweet.scorePct.toFixed(1),metric:fmtX(sweet.x),higher:domNames});
-   return `<span class="aa-scaling-chip"><i class="aa-leg-dot" style="background:${esc(g.family.color)}"></i>${esc(msg)}</span>`;
+  const items=flagged.flatMap(g=>{
+   // Compare each regressed tier with the tier that actually beats it, not with the group's overall sweet spot.
+   const byBetter=new Map();
+   for(const d of g.dominated){
+    const k=d.better.key;
+    if(!byBetter.has(k))byBetter.set(k,{better:d.better,entries:[]});
+    byBetter.get(k).entries.push(d.entry);
+   }
+   const speedTag=g.speed==='ultrafast'?' · Ultrafast':g.speed==='fast'?' · Fast':'';
+   return [...byBetter.values()].map(({better,entries:worse})=>{
+    const sweetEff=better.effortText||better.row?.effort||'';
+    const domNames=worse.map(e=>e.effortText||e.row?.effort||'').filter(Boolean).join(' / ');
+    const params={name:g.name+speedTag,sweet:sweetEff,score:better.scorePct.toFixed(1),metric:fmtX(better.x),higher:domNames};
+    const msg=axis==='cost'
+     ?t('{name}：{sweet} 已达 {score}% ({metric})，{higher} 花费更高但未提分',params)
+     :t('{name}：{sweet} 已达 {score}% ({metric})，{higher} 耗时更长但未提分',params);
+    return `<span class="aa-scaling-chip"><i class="aa-leg-dot" style="background:${esc(g.family.color)}"></i>${esc(msg)}</span>`;
+   });
   }).join('');
   return `<div class="aa-scaling-strip"><span class="aa-scaling-title">${esc(t('边际收益拐点'))}</span><div class="aa-scaling-list">${items}</div></div>`;
  }

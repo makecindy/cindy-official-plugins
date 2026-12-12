@@ -404,3 +404,22 @@ test('effort scaling paths, diminishing-returns insight strip, and summarizeStan
  assert.equal(summary.effortScaling[0].timeInflection.sweetSpotEffort,'high');
  assert.deepEqual(summary.effortScaling[0].timeInflection.dominatedEfforts,['max']);
 });
+
+test('effort scaling splits speed modes, requires distinct efforts, and strip compares against the tier that beats each regression',()=>{
+ const qs=[q('a')];
+ // Same effort at normal/Fast speed is not an effort ladder.
+ const same=EvalCharts.enrichRows(aggregate([
+  run('a','gpt-6.3-astra','0.70',{effort:'medium',costUSD:0.2,durationSeconds:100}),
+  run('a','gpt-6.3-astra','0.70',{effort:'medium',fast:true,costUSD:0.5,durationSeconds:60}),
+ ],qs,'latest'));
+ assert.equal(EvalCharts.analyzeEffortScaling(same,'cost').groups.length,0);
+ // 70%/$0.20, 60%/$0.30, 90%/$1.00: the middle tier regresses against the low tier, not the high one.
+ const ladder=EvalCharts.enrichRows(aggregate([
+  run('a','gpt-6.3-astra','0.70',{effort:'low',costUSD:0.2,durationSeconds:100}),
+  run('a','gpt-6.3-astra','0.60',{effort:'medium',costUSD:0.3,durationSeconds:120}),
+  run('a','gpt-6.3-astra','0.90',{effort:'high',costUSD:1,durationSeconds:300}),
+ ],qs,'latest'));
+ const strip=EvalCharts.renderParetoSectionHTML(ladder,'cost',{t:(s,p)=>translate('en',s,p),interactive:true}).html;
+ assert.match(strip,/low already hits 70\.0%/);
+ assert.doesNotMatch(strip,/high already hits 90\.0%/);
+});
