@@ -19,6 +19,9 @@
     "set_pr_follow_settings": {
       "description": "이 기기의 PR 팔로우 설정을 변경합니다. auto_follow(불리언, 이후 비초안 PR에 적용) 및 ready_action(\"notify\" 또는 \"silent\", 전역 또는 repo 지정; 자동 병합은 UI에서만 활성화 가능)을 지원합니다."
     },
+    "pr_gate_finish": {
+      "description": "외부 스킬이나 캐시 디렉터리에 셸로 접근하지 않고 플러그인 로컬 워커를 통해 PR 팔로우 게이트 상태를 읽거나 마무리합니다(pr-heartbeat-gate.mjs의 --last-result / --ack / --resume / --wait와 동일). 로컬 팔로우 상태 캐시만 다루며 GitHub나 저장소 파일은 변경하지 않습니다."
+    },
     "actions_card": {
       "description": "사용자가 GitHub Actions 실행 링크를 붙이거나 실행 확인 또는 상태 알림을 요청하면 성공과 실패 모두 기본 진행 카드를 표시하세요. 릴리스, 게시, 배포, 출시 실행은 사용자를 대신해 시작한 경우에도 필요에 따라 카드를 여세요. 테스트, lint, PR 검사 등은 사용자 요청이 없으면 카드를 열지 말고 PR 검사는 PR 카드로 확인하세요. 이번 턴에서 잠깐 기다릴 때는 직접 조회할 수 있습니다. 사용자를 대신해 릴리스나 배포를 시작했지만 명시적인 알림 요청이 없을 때는 triggered=true를 전달하고 follow를 생략해 사용자의 자동 알림 설정(기본 꺼짐)을 따르세요. 실행 한 건이 확인되고 사용자가 명시적으로 알림을 요청한 경우에만 follow=true를 사용하세요. 스크립트나 별도 예약을 만들지 마세요. card_disabled=true가 반환되면 요약과 링크만 간단한 텍스트로 알리고 actions_card를 다시 호출하지 마세요. run_url 또는 repo와 run_id로 열고 card_id로 새로고침하세요. follow_rule로 오류 및 결과, 최종 결과만, 또는 로컬 사용자 규칙을 선택할 수 있습니다. follow_state=active일 때만 알림이 켜졌다고 알리세요. 읽기 전용이며 실행이나 재실행은 하지 않습니다."
     }

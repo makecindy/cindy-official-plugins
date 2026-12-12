@@ -4145,6 +4145,47 @@ describe('Antigravity local ACP relay', () => {
     assert.equal(server.at(-1).id, lastSteer.id);
   });
 
+  if (official) test('local relay adds verified linked git worktree common dir to additionalDirectories and rejects non-git targets', async (t) => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-worktree-test-'));
+    t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+
+    // Build a genuine linked worktree structure: baseRepo/.git/worktrees/wt1 + worktree/.git pointer.
+    const baseGit = path.join(tmpRoot, 'base-repo', '.git');
+    const wtGitDir = path.join(baseGit, 'worktrees', 'wt1');
+    const wtDir = path.join(tmpRoot, 'worktree-wt1');
+    const nestedDir = path.join(wtDir, 'sub', 'dir');
+    fs.mkdirSync(path.join(baseGit, 'objects'), { recursive: true });
+    fs.writeFileSync(path.join(baseGit, 'HEAD'), 'ref: refs/heads/main\n');
+    fs.mkdirSync(wtGitDir, { recursive: true });
+    fs.writeFileSync(path.join(wtGitDir, 'HEAD'), 'ref: refs/heads/feat\n');
+    fs.writeFileSync(path.join(wtGitDir, 'commondir'), '../..\n');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.writeFileSync(path.join(wtDir, '.git'), `gitdir: ${wtGitDir}\n`);
+
+    // Crafted non-git pointer (must NOT be added to additionalDirectories).
+    const fakeSecretDir = path.join(tmpRoot, 'fake-secret');
+    const fakeWtDir = path.join(tmpRoot, 'crafted-wt');
+    fs.mkdirSync(fakeSecretDir, { recursive: true });
+    fs.mkdirSync(fakeWtDir, { recursive: true });
+    fs.writeFileSync(path.join(fakeWtDir, '.git'), `gitdir: ${fakeSecretDir}\n`);
+
+    const realBaseGit = fs.realpathSync(baseGit);
+    const { request, response, server } = await localRelay(t);
+    request(1, 'initialize', {});
+    response(1, { agentInfo: { name: 'Antigravity ACP Server', version: '1.5.20' } });
+
+    request(2, 'session/new', { cwd: nestedDir, mcpServers: [], additionalDirectories: ['/existing/dir'] });
+    assert.deepEqual(server.at(-1).params.additionalDirectories, ['/existing/dir', realBaseGit]);
+
+    // Deduplicates if already present.
+    request(3, 'session/resume', { sessionId: 'one', cwd: wtDir, mcpServers: [], additionalDirectories: [realBaseGit] });
+    assert.deepEqual(server.at(-1).params.additionalDirectories, [realBaseGit]);
+
+    // Rejects crafted .git pointer that lacks valid git metadata (HEAD + objects).
+    request(4, 'session/new', { cwd: fakeWtDir, mcpServers: [] });
+    assert.equal(server.at(-1).params.additionalDirectories, undefined);
+  });
+
   /**
    * agy writes `notifications` notifications of about 1 KiB and exits while Cindy reads nothing, so the
    * relay still holds output when agy's exit reaches it. Resolves with the bridge once agy is gone and the

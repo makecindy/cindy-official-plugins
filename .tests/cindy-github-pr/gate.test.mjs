@@ -5327,3 +5327,116 @@ test('prolonged retry backoff (step >= 3) gently reminds agent to switch to huma
   assert.equal(step3Wake.json().reason, 'wait-expired');
   assert.match(step3Wake.json().detail, /switch to kind "human" and notify the user/);
 });
+
+test('unacked pending updates escalate backoff (30m -> 30m -> 60m -> 120m), silence after cycle 5, and auto-recover on new PR changes or plugin worker finish', async (t) => {
+  const fx = createFixture(t);
+  const red = snap({
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true })],
+  });
+  fx.setSnapshot(red);
+
+  // 3 fast attempts (spaced >= 6 min).
+  for (let i = 0; i < 3; i += 1) {
+    if (i > 0) fx.advance(10);
+    const res = await fx.run(['--json']);
+    assert.equal(res.code, 0);
+  }
+
+  // Backoff cycle 1 -> next in 30m; cycle 2 -> next in 30m; cycle 3 -> next in 60m; cycle 4 -> next in 120m; cycle 5 -> final + stuckSilenced.
+  const expectedDelays = [30, 30, 60, 120];
+  for (let i = 0; i < expectedDelays.length; i += 1) {
+    fx.advance(i === 0 ? 10 : expectedDelays[i - 1] + 1);
+    const res = await fx.run(['--json']);
+    assert.equal(res.code, 0);
+    assert.equal(res.json().reason, 'retry-backoff-attempt');
+    assert.match(res.json().detail, new RegExp(`next in ${expectedDelays[i]} min`));
+    // Mid-window tick must skip with retry-backoff.
+    fx.advance(Math.floor(expectedDelays[i] / 2));
+    const mid = await fx.run(['--json']);
+    assert.equal(mid.code, 2);
+    assert.equal(mid.json().reason, 'retry-backoff');
+    // Finish remaining half so next iteration advances cleanly past retryBackoffUntil.
+    fx.advance(Math.ceil(expectedDelays[i] / 2));
+  }
+
+  // Cycle 5 (final backoff retry): emits final warning and arms stuckSilenced.
+  fx.advance(1);
+  const finalWake = await fx.run(['--json']);
+  assert.equal(finalWake.code, 0);
+  assert.equal(finalWake.json().reason, 'retry-backoff-attempt');
+  assert.match(finalWake.json().detail, /final backoff retry/);
+  assert.equal(fx.readState().stuckSilenced, true);
+
+  // An empty pass (< 5 min after final reminder) still replays the final reminder without silencing prematurely.
+  fx.advance(2);
+  const emptyReplay = await fx.run(['--min-pass-spacing-minutes', '5', '--json']);
+  assert.equal(emptyReplay.code, 0);
+  assert.equal(emptyReplay.json().reason, 'retry-backoff-attempt');
+  assert.match(emptyReplay.json().detail, /final backoff retry/);
+
+  // After spacing elapses, unchanged PR enters stuck-silent (exit 2, 0 model wakes) across hours.
+  fx.advance(10);
+  const silencedNotDue = await fx.run(['--pacing', '--json']);
+  assert.equal(silencedNotDue.code, 2);
+  assert.equal(silencedNotDue.json().reason, 'not-due');
+  assert.match(silencedNotDue.json().detail, /pace=stuck-silent/);
+
+  fx.advance(70);
+  const silencedFull = await fx.run(['--pacing', '--json']);
+  assert.equal(silencedFull.code, 2);
+  assert.equal(silencedFull.json().reason, 'stuck-silent');
+  assert.equal(fx.readState().stuckSilenced, true);
+
+  // A genuine new PR event (e.g. new human comment) immediately breaks stuck-silent and resets attempts.
+  fx.setSnapshot(snap({
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true })],
+    comments: [comment('c-new-1', 'reviewer', '2026-10-21T12:00:00Z', 'Please fix build')],
+  }));
+  fx.advance(5);
+  const recovered = await fx.run(['--triggered', '--json']);
+  assert.equal(recovered.code, 0);
+  assert.equal(recovered.json().reason, 'changed');
+  assert.equal(fx.readState().stuckSilenced, undefined);
+});
+
+test('cindy-github node worker runPrGateAction reads last_result and finishes rounds without agent shell access', async (t) => {
+  const { createRequire } = await import('node:module');
+  const require = createRequire(import.meta.url);
+  const { runPrGateAction } = require('../../cindy-github/node/follow.cjs');
+
+  const fx = createFixture(t);
+  const clean = snap({ verdict: 'READY', blockers: [] });
+  fx.setSnapshot(clean);
+  const wake = await fx.run(['--json']);
+  assert.equal(wake.code, 0);
+
+  const stateDir = path.dirname(fx.stateFile());
+  const last = await runPrGateAction(
+    { repo: REPO, pr: NUMBER, action: 'last_result' },
+    stateDir,
+  );
+  assert.equal(last.ok, true);
+  assert.equal(last.receipt.reason, 'last-result');
+  assert.equal(last.receipt.lastResult.decision, 'run');
+
+  const acked = await runPrGateAction(
+    { repo: REPO, pr: NUMBER, action: 'ack' },
+    stateDir,
+  );
+  assert.equal(acked.ok, true);
+  assert.equal(acked.receipt.reason, 'acked');
+  assert.equal(fx.readState().pendingWatch, undefined);
+
+  await assert.rejects(
+    () => runPrGateAction({ repo: 'bad repo', pr: NUMBER, action: 'ack' }, stateDir),
+    /Invalid repo/,
+  );
+  await assert.rejects(
+    () => runPrGateAction({ repo: REPO, pr: NUMBER, action: 'resume', reason: '   ' }, stateDir),
+    /non-empty reason/,
+  );
+});

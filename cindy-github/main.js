@@ -14473,6 +14473,34 @@ async function actionsCardAction(msg) {
   await actionsDraw(card, undefined, actionSettings);
 }
 
+async function prGateFinishTool(args) {
+  var a = args && typeof args === 'object' ? args : {};
+  var repo = typeof a.repo === 'string' ? a.repo.trim() : '';
+  var pr = Number(a.pr);
+  var action = typeof a.action === 'string' ? a.action.trim() : '';
+  if (!PR_REPO_RE.test(repo)) return fail('repo must be in owner/repo format');
+  if (!Number.isSafeInteger(pr) || pr <= 0) return fail('pr must be a positive integer');
+  if (action !== 'last_result' && action !== 'ack' && action !== 'resume' && action !== 'wait') {
+    return fail('action must be one of last_result, ack, resume, or wait');
+  }
+  if (!cindy.node || typeof cindy.node.request !== 'function') {
+    return fail('Plugin worker unavailable for pr_gate_finish; fall back to pr-heartbeat-gate.mjs CLI');
+  }
+  var params = { repo: repo, pr: pr, action: action };
+  if (action === 'resume') {
+    if (typeof a.reason !== 'string' || !a.reason.trim()) return fail('resume requires a non-empty reason');
+    params.reason = a.reason.trim();
+  } else if (action === 'wait') {
+    if (!a.plan || typeof a.plan !== 'object' || Array.isArray(a.plan)) return fail('wait requires a plan object');
+    params.plan = a.plan;
+  }
+  var res = await cindy.node.request({ method: 'prGateAction', params: params });
+  if (!res || res.ok !== true) {
+    return fail((res && res.error) ? String(res.error) : 'pr_gate_finish failed');
+  }
+  return { ok: true, result: res.receipt || { ok: true, output: res.output || '' } };
+}
+
 /* ── 派单 ──────────────────────────────────────────────────────────── */
 
 cindy.onHostMessage(async function (msg) {
@@ -14497,7 +14525,7 @@ cindy.onHostMessage(async function (msg) {
   }
   if (!msg || msg.type !== 'tool-call') return;
   try {
-    if (msg.tool !== 'pr_follow_settings' && msg.tool !== 'set_pr_follow_settings' && msg.tool !== 'pr_card') await ensureLocale();
+    if (msg.tool !== 'pr_follow_settings' && msg.tool !== 'set_pr_follow_settings' && msg.tool !== 'pr_card' && msg.tool !== 'pr_gate_finish') await ensureLocale();
     var r;
     if (msg.tool === 'list_tools') {
       r = listTools(msg.args || {});
@@ -14510,6 +14538,8 @@ cindy.onHostMessage(async function (msg) {
       r = settings.unreadable
         ? fail(t('prSettingsReadFailed'))
         : { ok: true, result: { settings: prSettingsForAgent(settings, settings.autoFollow) } };
+    } else if (msg.tool === 'pr_gate_finish') {
+      r = await prGateFinishTool(msg.args || {});
     } else if (msg.tool === 'actions_card') {
       r = await enqueueActions(function () { return actionsCardTool(msg.args || {}, msg.callId); });
     } else if (msg.tool === 'pr_card') {

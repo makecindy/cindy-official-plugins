@@ -673,3 +673,29 @@ test('non-targeted retry wait paces at backoff and webhookHealthy stretches fall
     graceEnd,
   );
 });
+
+test('stuckSilenced pending updates pace at quiet interval instead of fast 5-minute polling', () => {
+  const stuckState = {
+    watch: { headSha: 'aaa', failedChecks: [], queueProblems: [] },
+    pendingWatch: { headSha: 'aaa', failedChecks: ['build'], queueProblems: [] },
+    pendingKey: 'checks-failed',
+    pendingPassCount: 8,
+    stuckSilenced: true,
+    lastFullReadAt: T0,
+    lastPassAt: T0 - 10 * MIN,
+    lastDecisionReason: 'stuck-silent',
+  };
+  const noHook10m = pacingDue(stuckState, T0 + 10 * MIN, { webhookHealthy: false });
+  assert.equal(noHook10m.due, false);
+  assert.equal(noHook10m.pace, 'stuck-silent');
+  assert.equal(pacingDue(stuckState, T0 + 60 * MIN, { webhookHealthy: false }).due, true);
+
+  const hook1h = pacingDue(stuckState, T0 + 60 * MIN, { webhookHealthy: true });
+  assert.equal(hook1h.due, false);
+  assert.equal(hook1h.pace, 'stuck-silent');
+  assert.equal(pacingDue(stuckState, T0 + 4 * 60 * MIN, { webhookHealthy: true }).due, true);
+  assert.equal(computeNextCheckAt(stuckState, T0, { webhookHealthy: true }), T0 + WEBHOOK_PACE_MS.quiet);
+
+  // Host watch triggers still bypass stuck-silent pacing immediately.
+  assert.equal(pacingDue(stuckState, T0 + 5 * MIN, { triggered: true, webhookHealthy: true }).due, true);
+});

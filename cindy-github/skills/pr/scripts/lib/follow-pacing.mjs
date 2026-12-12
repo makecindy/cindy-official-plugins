@@ -722,6 +722,18 @@ export function isPendingTerminalBackoffRetry(previous, now, minPassSpacingMs = 
     && isEmptyPass(previous, now, minPassSpacingMs);
 }
 
+/**
+ * An unacknowledged final retry-backoff reminder retried within the empty-pass spacing window
+ * (e.g. host deferred due to user-active and retried ~90s later) must still pass pacing so
+ * `decide()` can replay the unexecuted final reminder before silencing.
+ */
+export function isPendingStuckBackoffRetry(previous, now, minPassSpacingMs = TICK_MS) {
+  return Boolean(previous?.pendingWatch)
+    && previous?.stuckSilenced === true
+    && previous?.lastDecisionReason === 'retry-backoff-attempt'
+    && isEmptyPass(previous, now, minPassSpacingMs);
+}
+
 /** Earliest bounded future local timer deadline (> now) that does not produce a GitHub webhook. */
 export function earliestLocalDeadline(state, now, { settle = null, sharedRateLimitUntil = 0 } = {}) {
   const candidates = [];
@@ -792,6 +804,11 @@ export function computeNextCheckAt(state, now, {
     add((Number(state.lastFullReadAt) || now) + CLOSED_REOPEN_CHECK_MS);
     return candidates.length > 0 ? Math.ceil(Math.min(...candidates)) : null;
   }
+  if (state?.stuckSilenced && state?.pendingWatch) {
+    if (fallbackNextAt !== null) add(fallbackNextAt);
+    else add(now + (webhookHealthy ? WEBHOOK_PACE_MS.quiet : PACE_MS.quiet));
+    return candidates.length > 0 ? Math.ceil(Math.min(...candidates)) : null;
+  }
   const localDeadline = earliestLocalDeadline(state, now, { settle, sharedRateLimitUntil });
   if (localDeadline !== null) add(localDeadline);
   if (fallbackNextAt !== null) {
@@ -828,6 +845,19 @@ export function pacingDue(previous, now, { triggered = false, minPassSpacingMs =
     return { due: false, pace: 'terminal-backoff', reason: 'terminal-backoff', nextAt: terminalBackoffUntil };
   }
   const retryBackoffUntil = Number(previous.retryBackoffUntil) || 0;
+  if (previous.pendingWatch && previous.stuckSilenced
+    && !isPendingStuckBackoffRetry(previous, now, minPassSpacingMs)) {
+    const lastLook = Math.max(
+      Number(previous.lastFullReadAt) || 0,
+      Number(previous.lastProbeAt) || 0,
+      Number(previous.lastCheckedAt) || 0,
+    );
+    const interval = webhookHealthy ? WEBHOOK_PACE_MS.quiet : PACE_MS.quiet;
+    const nextAt = lastLook + interval - PACE_SLACK_MS;
+    return now >= nextAt
+      ? { due: true, pace: 'stuck-silent', reason: 'stuck-silent-probe' }
+      : { due: false, pace: 'stuck-silent', reason: 'stuck-silent', nextAt };
+  }
   if (previous.pendingWatch && retryBackoffUntil > now) {
     return { due: false, pace: 'retry-backoff', reason: 'retry-backoff', nextAt: retryBackoffUntil };
   }

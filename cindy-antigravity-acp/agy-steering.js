@@ -1,5 +1,7 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const { Transform } = require('node:stream');
 const { StringDecoder } = require('node:string_decoder');
 const {
@@ -49,6 +51,117 @@ function lineTransform(handle) {
 const encode = (message) => JSON.stringify(message) + '\n';
 function parse(line) {
   try { return JSON.parse(line); } catch { return null; }
+}
+
+const MAX_WORKTREE_ASCENT = 32;
+const MAX_GIT_POINTER_BYTES = 4096;
+
+function isRegularFile(filePath) {
+  try { return fs.statSync(filePath).isFile(); } catch { return false; }
+}
+
+function isRealDirectory(dirPath) {
+  try { return fs.statSync(dirPath).isDirectory(); } catch { return false; }
+}
+
+function isPathInside(candidate, root) {
+  const rel = path.relative(
+    process.platform === 'win32' ? root.toLowerCase() : root,
+    process.platform === 'win32' ? candidate.toLowerCase() : candidate,
+  );
+  return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
+}
+
+/**
+ * Resolve linked git worktree metadata directories (`.git` common dir and worktree gitdir) for
+ * a local task `cwd`. Inside a linked worktree, `.git` is a pointer file referencing the base
+ * repo's `.git/worktrees/<name>` outside `cwd`; sandboxes scoped only to `cwd` reject even
+ * `git remote -v` unless the verified git metadata directory is included in `additionalDirectories`.
+ */
+function resolveWorktreeGitDirs(cwd) {
+  if (typeof cwd !== 'string' || !cwd.trim()) return [];
+  let dir;
+  try {
+    dir = fs.realpathSync(cwd);
+  } catch {
+    return [];
+  }
+  if (!isRealDirectory(dir)) return [];
+
+  for (let depth = 0; depth < MAX_WORKTREE_ASCENT; depth += 1) {
+    const dotGit = path.join(dir, '.git');
+    let st;
+    try {
+      st = fs.lstatSync(dotGit);
+    } catch {
+      const parent = path.dirname(dir);
+      if (parent === dir) return [];
+      dir = parent;
+      continue;
+    }
+    if (st.isDirectory()) return [];
+    if (!st.isFile() || st.size <= 0 || st.size > MAX_GIT_POINTER_BYTES) return [];
+
+    let raw;
+    try {
+      raw = fs.readFileSync(dotGit, 'utf8');
+    } catch {
+      return [];
+    }
+    const match = /^gitdir:\s*([^\r\n\0]+?)\s*$/m.exec(raw);
+    if (!match) return [];
+
+    let realGitDir;
+    try {
+      realGitDir = fs.realpathSync(path.resolve(dir, match[1].trim()));
+    } catch {
+      return [];
+    }
+    if (!isRealDirectory(realGitDir) || !isRegularFile(path.join(realGitDir, 'HEAD'))) return [];
+
+    const dirs = [];
+    const commonFile = path.join(realGitDir, 'commondir');
+    let commonSt;
+    try { commonSt = fs.lstatSync(commonFile); } catch { commonSt = null; }
+    if (commonSt && commonSt.isFile() && commonSt.size > 0 && commonSt.size <= MAX_GIT_POINTER_BYTES) {
+      try {
+        const rawCommon = fs.readFileSync(commonFile, 'utf8').trim();
+        if (rawCommon && !/[\r\n\0]/.test(rawCommon)) {
+          const realCommon = fs.realpathSync(path.resolve(realGitDir, rawCommon));
+          if (isRealDirectory(realCommon)
+            && isRegularFile(path.join(realCommon, 'HEAD'))
+            && isRealDirectory(path.join(realCommon, 'objects'))) {
+            dirs.push(realCommon);
+            if (!isPathInside(realGitDir, realCommon)) dirs.push(realGitDir);
+            return dirs;
+          }
+        }
+      } catch {
+        // Fall through to standalone gitdir verification.
+      }
+    }
+    if (isRealDirectory(path.join(realGitDir, 'objects'))) {
+      dirs.push(realGitDir);
+    }
+    return dirs;
+  }
+  return [];
+}
+
+function withWorktreeAdditionalDirs(params) {
+  if (!isObject(params) || typeof params.cwd !== 'string' || !params.cwd.trim()) return params;
+  const gitDirs = resolveWorktreeGitDirs(params.cwd);
+  if (gitDirs.length === 0) return params;
+  const existing = Array.isArray(params.additionalDirectories)
+    ? params.additionalDirectories.filter((entry) => typeof entry === 'string' && entry.trim())
+    : [];
+  const norm = (value) => (process.platform === 'win32' ? value.toLowerCase() : value);
+  const seen = new Set(existing.map((entry) => {
+    try { return norm(fs.realpathSync(entry)); } catch { return norm(path.resolve(entry)); }
+  }));
+  const additions = gitDirs.filter((entry) => !seen.has(norm(entry)));
+  if (additions.length === 0) return params;
+  return { ...params, additionalDirectories: [...existing, ...additions] };
 }
 
 function supportsSteering(agentVersion) {
@@ -307,12 +420,13 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
       const servers = Array.isArray(params?.mcpServers) ? params.mcpServers : [];
       const serverNames = servers.map((server) => server?.name).filter((name) => typeof name === 'string' && name);
       openingSessions.set(message.id, { sessionId: params?.sessionId, serverNames, seen: new Map(), seenSteps: new Map() });
+      let nextParams = withWorktreeAdditionalDirs(params);
       if (defaultsToLazyMcp) {
         // Cindy compacts its MCP catalog within agy's eager budget; requesting eager loading avoids
         // falling back to agy's lazy call_mcp_tool dispatcher on agy 1.5.26+.
-        const nextParams = withEagerMcpServers(params, serverNames);
-        if (nextParams !== params) return encode({ ...message, params: nextParams });
+        nextParams = withEagerMcpServers(nextParams, serverNames);
       }
+      if (nextParams !== params) return encode({ ...message, params: nextParams });
     }
     const handled = steering.handleClientMessage(message);
     if (!handled) return line;
@@ -339,4 +453,4 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
   };
 }
 
-module.exports = { attachSteering, createSteeringRelay, supportsSteering };
+module.exports = { attachSteering, createSteeringRelay, resolveWorktreeGitDirs, supportsSteering, withWorktreeAdditionalDirs };
