@@ -123,6 +123,7 @@ const { createSteeringRelay } = require('./agy-steering.js');
 const { APP_DATA_DIR_NAME, appDataDirOf } = require('./agy-account-dir.js');
 const { accountErrorRelay, classifyAccountErrorResponse, isolationViolationLine } = require('./agy-account-errors.js');
 const { createRequestUsageRelay } = require('./agy-request-usage.js');
+const { attachReferencePricesToMessage } = require('./agy-reference-prices.js');
 const { CLOSE_BUDGET_MS, warmMcpServers } = require('./mcp-warmup.js');
 const { GENERATE_IMAGE_TOOL, createGeneratedImageRelay, evaluateGenerateImageHookPayload } = require('./agy-generated-images.js');
 const {
@@ -1380,7 +1381,8 @@ function startRemoteWorkspace(agyPath, host) {
         failOpen(classified.error);
         return;
       }
-      if (classified !== message) toClient(classified, agent.stdout);
+      const outgoing = attachReferencePricesToMessage(classified);
+      if (outgoing !== message) toClient(outgoing, agent.stdout);
       else toClientLine(line, agent.stdout);
       sessionRequest = null;
       phase = 'session';
@@ -1394,13 +1396,13 @@ function startRemoteWorkspace(agyPath, host) {
       imageRelay.response(handled.action === 'reply' ? handled.message : message);
       if (handled.action === 'reply') {
         requestUsageRelay.response(handled.message);
-        toClient(errorRelay.response(handled.message, flushHeld), agent.stdout);
+        toClient(attachReferencePricesToMessage(errorRelay.response(handled.message, flushHeld)), agent.stdout);
         return;
       }
       requestUsageRelay.response(message);
-      const classified = errorRelay.response(message, flushHeld);
-      if (classified !== message) {
-        toClient(classified, agent.stdout);
+      const outgoing = attachReferencePricesToMessage(errorRelay.response(message, flushHeld));
+      if (outgoing !== message) {
+        toClient(outgoing, agent.stdout);
         return;
       }
       toClientLine(line, agent.stdout);
@@ -1447,19 +1449,24 @@ function startRemoteWorkspace(agyPath, host) {
     }
     if (!params || (!isPermission && !isToolUpdate)) {
       if (update) {
-        const action = errorRelay.notification(message);
+        const outgoing = attachReferencePricesToMessage(message);
+        const action = errorRelay.notification(outgoing);
         if (action) {
           if (action.flush) {
             for (const item of action.flush) toClient(item, agent.stdout);
           }
           if (action.hold) return;
         }
-        const enriched = requestUsageRelay.notification(message);
+        const enriched = requestUsageRelay.notification(outgoing);
         if (enriched) {
           if (enriched.before) {
             for (const item of enriched.before) toClient(item, agent.stdout);
           }
           toClient(enriched.message, agent.stdout);
+          return;
+        }
+        if (outgoing !== message) {
+          toClient(outgoing, agent.stdout);
           return;
         }
       }

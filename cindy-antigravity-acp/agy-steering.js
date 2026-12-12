@@ -13,6 +13,7 @@ const {
   versionAtLeast,
   withEagerMcpServers,
 } = require('./agy-mcp.js');
+const { attachReferencePricesToMessage } = require('./agy-reference-prices.js');
 
 function lineTransform(handle) {
   const decoder = new StringDecoder('utf8');
@@ -189,6 +190,9 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
       if (isAntigravity && hostRoutingRelay) {
         outgoing = hostRoutingRelay.handleNotification(outgoing);
       }
+      if (isAntigravity && !hostRoutingRelay) {
+        outgoing = attachReferencePricesToMessage(outgoing);
+      }
       if (errorRelay) {
         const action = errorRelay.notification(outgoing);
         if (action) {
@@ -267,14 +271,14 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
     if (handled.action === 'reply') {
       if (requestUsageRelay) requestUsageRelay.response(handled.message);
       const classified = errorRelay ? errorRelay.response(handled.message, flushHeld) : handled.message;
-      return encode(classified);
+      const priced = isAntigravity && !hostRoutingRelay ? attachReferencePricesToMessage(classified) : classified;
+      return encode(priced);
     }
     if (requestUsageRelay) requestUsageRelay.response(message);
-    if (errorRelay) {
-      const classified = errorRelay.response(message, flushHeld);
-      if (classified !== message) return encode(classified);
-    }
-    return hostRewritten ? encode(message) : line;
+    let outgoing = errorRelay ? errorRelay.response(message, flushHeld) : message;
+    if (isAntigravity && !hostRoutingRelay) outgoing = attachReferencePricesToMessage(outgoing);
+    if (outgoing !== message || hostRewritten) return encode(outgoing);
+    return line;
   });
 
   const toAgent = lineTransform((line) => {
