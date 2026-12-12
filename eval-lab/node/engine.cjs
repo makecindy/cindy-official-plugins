@@ -273,6 +273,19 @@ async function regradePlan(p){
  }
  return {eligibleCount:items.length,questionCount:targetQuestionSet.size,configCount:configSet.size,questionKeys:[...targetQuestionSet],items};
 }
+async function coordinationBatchMap(home){
+ const batches=new Map();
+ try{
+  for(const f of await fs.readdir(path.join(home,'coordination'))){
+   if(!f.endsWith('.json')||f.endsWith('-state.json'))continue;
+   try{
+    const plan=await read(path.join(home,'coordination',f));
+    for(const item of plan.items||[])if(item.runId)batches.set(item.runId,f.slice(0,-5));
+   }catch{}
+  }
+ }catch(e){if(e.code!=='ENOENT')throw e;}
+ return batches;
+}
 async function regradeRun(p){
  const home=await base(p.root);
  const srcRunId=id(p.sourceRunId);
@@ -291,11 +304,43 @@ async function regradeRun(p){
  const sourceCandidateHash=await resolveSourceCandidateHash(src,new Map(),await online.cachedSuites(p));
  if(!sourceCandidateHash||sourceCandidateHash!==targetCandidateHash)throw Error('源题与目标题的 candidate 文件不一致，禁止离线重评。');
  const {snapshot:srcSnapshot,execution:srcExecution,context:srcContext}=await verifySourceSubmission(home,srcRunId,{verifyHashes:true});
- for(const {r}of await listRawRuns(home)){
+ const rawRuns=await listRawRuns(home);
+ for(const {r}of rawRuns){
   if(r.status==='graded'&&r.regradedFromRunId===srcRunId&&r.distributionHash===targetDistributionHash&&r.bank===targetBankReal){
    return {...publicResult(r),runId:r.runId,reused:true};
   }
  }
+ const rawById=new Map(rawRuns.map(({r})=>[r.runId,r]));
+ const lineage=[];
+ const seenAnc=new Set();
+ let curAnc=src;
+ while(curAnc&&typeof curAnc.runId==='string'&&curAnc.runId&&!seenAnc.has(curAnc.runId)&&lineage.length<16){
+  seenAnc.add(curAnc.runId);
+  lineage.push(curAnc);
+  const pid=typeof curAnc.regradedFromRunId==='string'&&curAnc.regradedFromRunId?curAnc.regradedFromRunId:null;
+  const oid=typeof curAnc.originRunId==='string'&&curAnc.originRunId?curAnc.originRunId:null;
+  if(pid&&!seenAnc.has(pid)&&rawById.has(pid)){curAnc=rawById.get(pid);continue;}
+  if(oid&&!seenAnc.has(oid)&&rawById.has(oid)){curAnc=rawById.get(oid);continue;}
+  break;
+ }
+ const rootAnc=lineage[lineage.length-1]||src;
+ const originRunId=(typeof rootAnc.originRunId==='string'&&rootAnc.originRunId)
+  ||(typeof src.originRunId==='string'&&src.originRunId)
+  ||(typeof rootAnc.regradedFromRunId==='string'&&rootAnc.regradedFromRunId)
+  ||rootAnc.runId
+  ||srcRunId;
+ let originBatchId=[
+  rootAnc.originBatchId,
+  rootAnc.regradedFromBatchId,
+  src.originBatchId,
+  src.regradedFromBatchId,
+  !rootAnc.regradedFromRunId?rootAnc.batchId:null,
+ ].find(v=>typeof v==='string'&&v)||null;
+ if(!originBatchId){
+  const batches=await coordinationBatchMap(home);
+  originBatchId=batches.get(originRunId)||null;
+ }
+ const costSrc=lineage.find(x=>Number.isFinite(x.costUSD))||src;
  await preflight();
  const newRunId=crypto.randomUUID(),newRunDir=await within(home,'runs/'+newRunId);
  await fs.mkdir(newRunDir,{recursive:true});
@@ -325,7 +370,8 @@ async function regradeRun(p){
    executionChannel:src.executionChannel==='Cindy task'?'Cindy task':'Orca Worker',
    costUSD:null,
    regradedFromRunId:srcRunId,
-   ...(typeof (src.batchId||src.regradedFromBatchId)==='string'&&(src.batchId||src.regradedFromBatchId)?{regradedFromBatchId:src.batchId||src.regradedFromBatchId}:{}),
+   originRunId,
+   ...(originBatchId?{originBatchId,regradedFromBatchId:originBatchId}:{}),
    regradedFromRevision:src.revision||'',
    regradedFromReleaseHash:src.releaseHash||'',
   };
@@ -363,9 +409,9 @@ async function regradeRun(p){
    queueSeconds:src.queueSeconds??null,
    gradingSeconds,
    timingBasis:src.timingBasis??'unknown',
-   totalTokens:src.totalTokens??null,
-   costUSD:src.costUSD??null,
-   costBasis:src.costBasis??'unknown',
+   totalTokens:costSrc.totalTokens??src.totalTokens??null,
+   costUSD:costSrc.costUSD??null,
+   costBasis:costSrc.costBasis??'unknown',
    reason:raw?.reason??null,
   };
   const completionPath=path.join(newRunDir,'grading-completion.json'),resultPath=path.join(newRunDir,'result.json');
@@ -377,7 +423,7 @@ async function regradeRun(p){
   if(!published)await fs.rm(newRunDir,{recursive:true,force:true}).catch(()=>{});
  }
 }
-async function list(p){const home=await base(p.root);let names;try{names=await fs.readdir(path.join(home,'runs'),{withFileTypes:true});}catch(e){if(e.code==='ENOENT')return [];throw e;}const batches=new Map();try{for(const f of await fs.readdir(path.join(home,'coordination'))){if(!f.endsWith('.json')||f.endsWith('-state.json'))continue;try{const plan=await read(path.join(home,'coordination',f));for(const item of plan.items||[])if(item.runId)batches.set(item.runId,f.slice(0,-5));}catch{}}}catch(e){if(e.code!=='ENOENT')throw e;}const out=[];for(const entry of names){if(!entry.isDirectory()||!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(entry.name))continue;const name=entry.name;const dir=await within(home,'runs/'+id(name));try{let r;try{r=await effectiveResult(dir);}catch(e){if(e.code!=='ENOENT')throw e;r=await read(path.join(dir,'run.json'));}if(!r||Array.isArray(r)||typeof r.runId!=='string'||typeof r.status!=='string')throw SyntaxError('Invalid run record');out.push({...publicResult(r),runId:r.runId,batchId:r.batchId||batches.get(r.runId)||null});}catch(e){if(e.code==='ENOENT')continue;if(!(e instanceof SyntaxError))throw e;out.push({runId:name,recordError:'评测记录损坏，请恢复该记录文件后刷新；原文件保留，未计分。'});}}return out;}
+async function list(p){const home=await base(p.root);let names;try{names=await fs.readdir(path.join(home,'runs'),{withFileTypes:true});}catch(e){if(e.code==='ENOENT')return [];throw e;}const batches=await coordinationBatchMap(home);const out=[];for(const entry of names){if(!entry.isDirectory()||!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(entry.name))continue;const name=entry.name;const dir=await within(home,'runs/'+id(name));try{let r;try{r=await effectiveResult(dir);}catch(e){if(e.code!=='ENOENT')throw e;r=await read(path.join(dir,'run.json'));}if(!r||Array.isArray(r)||typeof r.runId!=='string'||typeof r.status!=='string')throw SyntaxError('Invalid run record');const pub=publicResult(r);const inferredOriginBatch=!pub.originBatchId&&(pub.originRunId||pub.regradedFromRunId)?batches.get(pub.originRunId||pub.regradedFromRunId)||null:null;out.push({...pub,runId:r.runId,batchId:r.batchId||batches.get(r.runId)||null,...(inferredOriginBatch?{originBatchId:inferredOriginBatch,...(!pub.regradedFromBatchId?{regradedFromBatchId:inferredOriginBatch}:{})}:{})});}catch(e){if(e.code==='ENOENT')continue;if(!(e instanceof SyntaxError))throw e;out.push({runId:name,recordError:'评测记录损坏，请恢复该记录文件后刷新；原文件保留，未计分。'});}}return out;}
 async function loadSelectedRuns(p){
  if(Array.isArray(p.runIds)&&p.runIds.length){
   const selected=[];

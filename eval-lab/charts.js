@@ -492,7 +492,11 @@
     const leaderY=Math.max(rect.y1+1,Math.min(rect.y2-1,n.yPx));
     const dist=Math.hypot(leaderX-n.xPx,leaderY-n.yPx);
     let cost=dist*0.14+clampPenalty;
-    if(outOfBounds(rect))cost+=260;
+    if(outOfBounds(rect)){
+     const ox=Math.max(0,box.x1-rect.x1)+Math.max(0,rect.x2-box.x2);
+     const oy=Math.max(0,box.y1-rect.y1)+Math.max(0,rect.y2-box.y2);
+     cost+=5000+(ox+oy)*12;
+    }
     for(const prev of placed){
      const area=overlapArea(rect,prev);
      if(area>0)cost+=95+area*0.45;
@@ -508,13 +512,17 @@
      best={tx,ty,anchor,rect,lbl,namePart,metricPart,leader:dist>14,leaderX,leaderY};
     }
    };
+   const minTy=box.y1+estH-1,maxTy=box.y2-4;
    for(const c of baseCands){
     const tx=n.xPx+c.dx,ty=n.yPx+c.dy;
     evalPlacement(tx,ty,c.anchor,0);
     const x1=c.anchor==='start'?tx:c.anchor==='end'?tx-estW:tx-estW/2;
-    if(x1-2<box.x1||x1+estW+2>box.x2){
+    const xOut=x1-2<box.x1||x1+estW+2>box.x2;
+    const yOut=ty<minTy||ty>maxTy;
+    if(xOut||yOut){
      const clampedX1=Math.max(box.x1+2,Math.min(box.x2-estW-2,x1));
-     evalPlacement(clampedX1,ty,'start',5);
+     const clampedTy=Math.max(minTy,Math.min(maxTy,ty));
+     evalPlacement(clampedX1,clampedTy,'start',5);
     }
    }
    placed.push(best.rect);

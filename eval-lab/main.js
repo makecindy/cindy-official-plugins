@@ -788,8 +788,10 @@ function runAncestorChain(r,runsById){
   seen.add(cur.runId);
   chain.push(cur);
   const parentId=typeof cur.regradedFromRunId==='string'&&cur.regradedFromRunId?cur.regradedFromRunId:null;
-  if(!parentId||seen.has(parentId))break;
-  cur=runsById?.get(parentId)||null;
+  if(parentId&&!seen.has(parentId)&&runsById?.has(parentId)){cur=runsById.get(parentId);continue;}
+  const originId=typeof cur.originRunId==='string'&&cur.originRunId?cur.originRunId:null;
+  if(originId&&!seen.has(originId)&&runsById?.has(originId)){cur=runsById.get(originId);continue;}
+  break;
  }
  return chain;
 }
@@ -800,6 +802,7 @@ function runOriginIds(r,runsById){
  for(const item of runAncestorChain(r,runsById)){
   push(item.runId);
   if(typeof item.regradedFromRunId==='string'&&item.regradedFromRunId)push(item.regradedFromRunId);
+  if(typeof item.originRunId==='string'&&item.originRunId)push(item.originRunId);
  }
  return ids;
 }
@@ -829,7 +832,7 @@ function coordinatorTaskIdsForRun(c,r,runsById){
  const ids=[];
  const push=tid=>{if(typeof tid==='string'&&tid&&!ids.includes(tid))ids.push(tid);};
  const chain=runsById?runAncestorChain(r,runsById):(r?[r]:[]);
- const runIds=new Set(runsById?runOriginIds(r,runsById):(typeof r?.runId==='string'&&r.runId?[r.runId,...(typeof r.regradedFromRunId==='string'&&r.regradedFromRunId?[r.regradedFromRunId]:[])]:[]));
+ const runIds=new Set(runOriginIds(r,runsById));
  const batchIds=[];
  const pushBatch=bid=>{
   if(typeof bid!=='string'||!bid)return;
@@ -838,8 +841,9 @@ function coordinatorTaskIdsForRun(c,r,runsById){
   if(base&&!batchIds.includes(base))batchIds.push(base);
  };
  for(const item of chain){
-  pushBatch(item?.batchId);
+  pushBatch(item?.originBatchId);
   pushBatch(item?.regradedFromBatchId);
+  pushBatch(item?.batchId);
  }
  const cur=c?.batch;
  if(cur&&cur.mode==='coordinator'){

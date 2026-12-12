@@ -328,3 +328,54 @@ out.write_text(json.dumps({'status':'graded','items':{'a':bool(ok),'b':bool(ok)}
   assert.equal(rgReused.score,1);
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+
+test('chained regrade preserves original runId and execution batchId after deleting intermediate archived runs',async()=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'eval-regrade-chain-'));
+ try{
+  const specBase=(id,revision,title)=>({id,revision,title,scoringVersion:'v1',groups:[{id:'main',weight:'1',mode:'ratio',items:['a','b']}]});
+  const graderWithScore=bPass=>`import json, pathlib, sys
+ws, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+text = (ws / 'solution.txt').read_text(encoding='utf-8').strip()
+ok = text == 'fixed'
+out.write_text(json.dumps({'status':'graded','items':{'a':bool(ok),'b':bool(ok and ${bPass})}}), encoding='utf-8')
+`;
+  const b1=path.join(root,'bank-v1'),b2=path.join(root,'bank-v2'),b3=path.join(root,'bank-v3');
+  await makeQuestionBank(b1,{id:'demo',revision:'v1',title:'Demo v1',candidateText:'initial\n',graderPy:graderWithScore('False'),spec:specBase('demo','v1','Demo v1')});
+  await makeQuestionBank(b2,{id:'demo',revision:'v2',title:'Demo v2',candidateText:'initial\n',graderPy:graderWithScore('True'),spec:specBase('demo','v2','Demo v2')});
+  await makeQuestionBank(b3,{id:'demo',revision:'v3',title:'Demo v3',candidateText:'initial\n',graderPy:graderWithScore('True'),spec:specBase('demo','v3','Demo v3')});
+  const importedBanks=[{id:'v1',path:b1},{id:'v2',path:b2},{id:'v3',path:b3}];
+
+  const p1=await dispatch('prepare',{root,importedBanks,question:'imported:v1:demo@v1',batchId:'batch-orig-1',model:'gpt-6.2-sol',harness:'codex',effort:'high',provider:'openai'});
+  await fs.writeFile(path.join(p1.workspace,'solution.txt'),'fixed\n','utf8');
+  const g1=await dispatch('grade',{root,importedBanks,runId:p1.runId,receipt:{channel:'Orca Worker',sessionId:'sess-1',startedAt:1000,completedAt:41000,timingBasis:'host-activity',usage:{tokens:80000}}});
+  assert.equal(g1.status,'graded');
+  assert.equal(g1.costUSD,null);
+
+  const rg2=await dispatch('regrade_run',{root,importedBanks,sourceRunId:p1.runId,question:'imported:v2:demo@v2',batchId:'regrade-step-1'});
+  assert.equal(rg2.status,'graded');
+  assert.equal(rg2.batchId,'regrade-step-1');
+  assert.equal(rg2.regradedFromRunId,p1.runId);
+  assert.equal(rg2.originRunId,p1.runId);
+  assert.equal(rg2.originBatchId,'batch-orig-1');
+  assert.equal(rg2.regradedFromBatchId,'batch-orig-1');
+
+  const rg3=await dispatch('regrade_run',{root,importedBanks,sourceRunId:rg2.runId,question:'imported:v3:demo@v3',batchId:'regrade-step-2'});
+  assert.equal(rg3.status,'graded');
+  assert.equal(rg3.batchId,'regrade-step-2');
+  assert.equal(rg3.regradedFromRunId,rg2.runId);
+  assert.equal(rg3.originRunId,p1.runId);
+  assert.equal(rg3.originBatchId,'batch-orig-1');
+  assert.equal(rg3.regradedFromBatchId,'batch-orig-1');
+
+  const del=await dispatch('delete_historical_bank',{root,runIds:[rg2.runId,p1.runId]});
+  assert.equal(del.deletedRuns,2);
+
+  const remaining=await dispatch('runs',{root});
+  assert.equal(remaining.length,1);
+  assert.equal(remaining[0].runId,rg3.runId);
+  assert.equal(remaining[0].regradedFromRunId,rg2.runId);
+  assert.equal(remaining[0].originRunId,p1.runId);
+  assert.equal(remaining[0].originBatchId,'batch-orig-1');
+  assert.equal(remaining[0].regradedFromBatchId,'batch-orig-1');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
