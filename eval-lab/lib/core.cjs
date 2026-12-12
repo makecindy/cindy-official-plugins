@@ -2,6 +2,12 @@
 const crypto = require('node:crypto');
 const {configKey,configTags,questionKey}=require('../standings.js');
 const sha = x => crypto.createHash('sha256').update(x).digest('hex');
+function candidateHash(files){
+ if(!files||typeof files!=='object'||Array.isArray(files))return null;
+ const entries=Object.entries(files).filter(([name,hash])=>name.startsWith('candidate/')&&typeof hash==='string'&&hash).sort(([a],[b])=>a.localeCompare(b));
+ if(!entries.length)return null;
+ return sha(JSON.stringify(Object.fromEntries(entries)));
+}
 const id = x => { if(typeof x !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(x)) throw Error('Invalid identifier'); return x; };
 const gcd=(a,b)=>b?gcd(b,a%b):a;
 function fraction(n,d=1n){n=BigInt(n);d=BigInt(d);if(d<=0n)throw Error('Invalid denominator');const g=gcd(n<0n?-n:n,d);return {n:n/g,d:d/g};}
@@ -108,7 +114,7 @@ function formatMetric(m,gateFailedText='未过门禁'){
  }
  return `${m.label||m.id}: ${formatMetricNumber(m.value)}${sep}${unit}${delta}${m.gatePassed===false?' ['+gateFailedText+']':m.beatTarget?' ★':''}`;
 }
-function publicResult(r){const execEff=typeof r.executedEffort==='string'&&r.executedEffort.trim()&&r.executedEffort.trim()!=='default'&&r.executedEffort.trim()!==r.effort?r.executedEffort.trim():null;const intr=r.interrupted===true?{interrupted:true,...(Number.isInteger(r.interruptionCount)&&r.interruptionCount>0?{interruptionCount:r.interruptionCount}:{}),...(Number.isFinite(r.interruptedGapSeconds)&&r.interruptedGapSeconds>=0?{interruptedGapSeconds:Math.round(r.interruptedGapSeconds)}:{})}:{};return {sourceKey:typeof r.bank==='string'?sha(r.bank):null,runId:r.runId,batchId:r.batchId??null,createdAt:r.createdAt??null,gradedAt:r.gradedAt??null,question:r.title,questionId:r.questionId,revision:r.revision,releaseHash:r.releaseHash,distributionHash:r.distributionHash,model:r.model,harness:r.harness,effort:r.effort,...(execEff?{executedEffort:execEff}:{}),provider:r.provider,...(typeof r.agentDeviceId==='string'&&r.agentDeviceId?{agentDeviceId:r.agentDeviceId}:{}),...(r.fast==='ultrafast'?{fast:'ultrafast'}:r.fast===true?{fast:true}:{}),...(PERMISSION_MODES.includes(r.permissionMode)?{permissionMode:r.permissionMode}:{}),status:r.status,score:r.score??null,scoreExact:r.scoreExact??null,metrics:sanitizeMetrics(r.metrics),durationSeconds:r.durationSeconds??null,queueSeconds:r.queueSeconds??null,gradingSeconds:r.gradingSeconds??null,timingBasis:r.timingBasis??'unknown',...intr,reason:r.status==='environment_invalid'?'环境未满足要求，详细诊断保留在本地。':r.status==='failed'?'本次未完成，详细诊断保留在本地。':null,totalTokens:Number.isFinite(r.totalTokens)&&r.totalTokens>0?Math.round(r.totalTokens):null,costUSD:r.costUSD??null,costBasis:r.costBasis??'unknown',executionChannel:r.executionChannel??'unknown'};}
+function publicResult(r){const execEff=typeof r.executedEffort==='string'&&r.executedEffort.trim()&&r.executedEffort.trim()!=='default'&&r.executedEffort.trim()!==r.effort?r.executedEffort.trim():null;const intr=r.interrupted===true?{interrupted:true,...(Number.isInteger(r.interruptionCount)&&r.interruptionCount>0?{interruptionCount:r.interruptionCount}:{}),...(Number.isFinite(r.interruptedGapSeconds)&&r.interruptedGapSeconds>=0?{interruptedGapSeconds:Math.round(r.interruptedGapSeconds)}:{})}:{};return {sourceKey:typeof r.bank==='string'?sha(r.bank):null,runId:r.runId,batchId:r.batchId??null,createdAt:r.createdAt??null,gradedAt:r.gradedAt??null,question:r.title,questionId:r.questionId,revision:r.revision,releaseHash:r.releaseHash,distributionHash:r.distributionHash,model:r.model,harness:r.harness,effort:r.effort,...(execEff?{executedEffort:execEff}:{}),provider:r.provider,...(typeof r.agentDeviceId==='string'&&r.agentDeviceId?{agentDeviceId:r.agentDeviceId}:{}),...(r.fast==='ultrafast'?{fast:'ultrafast'}:r.fast===true?{fast:true}:{}),...(PERMISSION_MODES.includes(r.permissionMode)?{permissionMode:r.permissionMode}:{}),status:r.status,score:r.score??null,scoreExact:r.scoreExact??null,metrics:sanitizeMetrics(r.metrics),durationSeconds:r.durationSeconds??null,queueSeconds:r.queueSeconds??null,gradingSeconds:r.gradingSeconds??null,timingBasis:r.timingBasis??'unknown',...intr,reason:r.status==='environment_invalid'?'环境未满足要求，详细诊断保留在本地。':r.status==='failed'?'本次未完成，详细诊断保留在本地。':null,totalTokens:Number.isFinite(r.totalTokens)&&r.totalTokens>0?Math.round(r.totalTokens):null,costUSD:r.costUSD??null,costBasis:r.costBasis??'unknown',executionChannel:r.executionChannel??'unknown',...(typeof r.regradedFromRunId==='string'&&r.regradedFromRunId?{regradedFromRunId:r.regradedFromRunId}:{}),...(typeof r.regradedFromRevision==='string'&&r.regradedFromRevision?{regradedFromRevision:r.regradedFromRevision}:{})};}
 function totals(rows){
  const required=new Set(rows.map(questionKey));const configs=new Map();
  for(const r of rows){const key=configKey(r);if(!configs.has(key))configs.set(key,[]);configs.get(key).push(r);}
@@ -121,4 +127,4 @@ function report(runs,locale='zh-CN'){
 }
 // Worker permissions a batch can pin; older records without one stay unlabelled.
 const PERMISSION_MODES=['auto','bypassPermissions'];
-module.exports={sha,id,validateSpec,score,report,publicResult,totals,formatTokens,formatMetric,PERMISSION_MODES};
+module.exports={sha,candidateHash,id,validateSpec,score,report,publicResult,totals,formatTokens,formatMetric,PERMISSION_MODES};

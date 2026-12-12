@@ -1,82 +1,92 @@
 [
   {
-    "key": "perf-jsonl-hotpaths@v2",
-    "title": "大帧 JSONL 分帧与工具负载热路径性能优化",
-    "revision": "v2",
-    "releaseHash": "dff44c44d3cfb694f0f9e744c1b54c55c8bf8192c3c29a5ae75bc42adac79da7",
-    "distributionHash": "dff44c44d3cfb694f0f9e744c1b54c55c8bf8192c3c29a5ae75bc42adac79da7",
-    "installedKey": "online:87c279fa21853bb9ff39f98e768b7c78692faba92d602a22cdac0ae8e1820edd:perf-jsonl-hotpaths@v2"
+    "key": "opt-orca-dag-scheduler@v1",
+    "title": "多 Worker 异构池 Orca DAG 调度与 Prompt Cache 亲和性优化",
+    "revision": "v1",
+    "releaseHash": "e5c31ade965f4da02059f496e2da50e47d617c96d0ea62c151ff5bffbb718f5f",
+    "distributionHash": "e5c31ade965f4da02059f496e2da50e47d617c96d0ea62c151ff5bffbb718f5f",
+    "candidateSha256": "447d5898dc8fd82600215d82996a5f1c5f7045519d6a56449ba4eb08f588323c",
+    "installedKey": "online:70171435ba33921634e999c5df6597e2d9a422d5f7784cf7864c963aae14c29a:opt-orca-dag-scheduler@v1"
   },
   {
-    "key": "perf-mobile-home-heat@v1",
+    "key": "perf-mobile-home-heat@v2",
     "title": "移动端首页高频推送、全量排序与缓存落盘热路径性能优化",
-    "revision": "v1",
-    "releaseHash": "996df5e398158bed768b020fd53559a15fc5b7c79b582f954cf39816d1949a77",
-    "distributionHash": "996df5e398158bed768b020fd53559a15fc5b7c79b582f954cf39816d1949a77",
-    "installedKey": "online:a2412687d5ebe7e9a7ebcb0024774dbc21a7eaa59c6b128a927a5aa902a192de:perf-mobile-home-heat@v1"
+    "revision": "v2",
+    "releaseHash": "5e775060743e6b8c5d06dbae4a1798c908b91a675eb750b94346c622944fa6fd",
+    "distributionHash": "5e775060743e6b8c5d06dbae4a1798c908b91a675eb750b94346c622944fa6fd",
+    "candidateSha256": "cbad7352f9569aeb167d370ca1b9b468739eab259d311438d86e9e55273ebc21",
+    "installedKey": "online:069f997205a81edf92f82feb4afad62b65d54bf1dbdadb481e46ae7d7b0a9f63:perf-mobile-home-heat@v2"
   },
   {
-    "key": "perf-mcp-hosttools-churn@v1",
+    "key": "perf-mcp-hosttools-churn@v2",
     "title": "MCP hostTools 按 provider 复用运行时与编译后严格 Schema 性能优化",
-    "revision": "v1",
-    "releaseHash": "567212bac414be4cbd8b49183426cee3e877b5416abaf94b62e99e93b4d9030d",
-    "distributionHash": "567212bac414be4cbd8b49183426cee3e877b5416abaf94b62e99e93b4d9030d",
-    "installedKey": "online:3333c35ca6d195963763fa005fbf98ede4606a89d33e011fde7a45e092309e6a:perf-mcp-hosttools-churn@v1"
+    "revision": "v2",
+    "releaseHash": "8920536065c453964432650dce8c5557fc90237ddb063d5f24311775ffeb96e8",
+    "distributionHash": "8920536065c453964432650dce8c5557fc90237ddb063d5f24311775ffeb96e8",
+    "candidateSha256": "16660b2d56517b74750b99522773e9248bd251766fca1876144609b2713ccf5a",
+    "installedKey": "online:5a22e49bb9372b429158135ef492c85c6cc1a67c76bf4296b1b86bf97749b97f:perf-mcp-hosttools-churn@v2"
   },
   {
-    "key": "perf-github-api-budget@v2",
+    "key": "perf-github-api-budget@v3",
     "title": "GitHub PR 状态轮询与跟进防限流优化",
-    "revision": "v2",
-    "releaseHash": "2e3f0d12214742ddcdf3fb3c5eabfa405338effaa116d794e79638a5c488cb9f",
-    "distributionHash": "2e3f0d12214742ddcdf3fb3c5eabfa405338effaa116d794e79638a5c488cb9f",
-    "installedKey": "online:e2c5a68e5c02ff45628cb9b75b7036b1758b4bb31b9ffd6e4f7ff6ee342cfcef:perf-github-api-budget@v2"
-  },
-  {
-    "key": "codex-namespace-tool-collision@v1",
-    "title": "Codex Namespace 工具重名消解与响应还原兼容",
-    "revision": "v1",
-    "releaseHash": "52e9e19c635069c44beb99284bb0ebc81227f42aeede2e7cb794293a24ddb0e7",
-    "distributionHash": "52e9e19c635069c44beb99284bb0ebc81227f42aeede2e7cb794293a24ddb0e7",
-    "installedKey": "online:137c3fbc052bf54bc4b0ccb0b4860d25427e1f0e7bb6b0ae2a2599deabf52d92:codex-namespace-tool-collision@v1"
-  },
-  {
-    "key": "smart-routing-three-tiers@v1",
-    "title": "智能路由三档优先级、编码套餐按引擎分级与账号池隔离",
-    "revision": "v1",
-    "releaseHash": "d9ca501c15619cea79ad6546b3b814268fecc51485a808a1444dd45224f215e5",
-    "distributionHash": "d9ca501c15619cea79ad6546b3b814268fecc51485a808a1444dd45224f215e5",
-    "installedKey": "online:55ed6caab2eb0f3433ea1c3f76ee273d2db93860ad805b4b8659bdfad3ec3816:smart-routing-three-tiers@v1"
-  },
-  {
-    "key": "opt-cshare-compression@v2",
-    "title": ".cshare 会话归档极限无损压缩优化",
-    "revision": "v2",
-    "releaseHash": "14fc19321b3ddfa13924e24ad5ac89915d97d41374617047a80d11a8372811f7",
-    "distributionHash": "14fc19321b3ddfa13924e24ad5ac89915d97d41374617047a80d11a8372811f7",
-    "installedKey": "online:b0a7df67e56a54a190f3b48394fd77d21d3f2eadf0839ef56540d51096a3ef06:opt-cshare-compression@v2"
-  },
-  {
-    "key": "opt-device-link-delta-sync@v3",
-    "title": "跨设备 RPC 结构化增量同步与冷缓存调和优化",
     "revision": "v3",
-    "releaseHash": "f22a8a40544873a046063f9231367a56530716b996331469f15eada661c186e6",
-    "distributionHash": "f22a8a40544873a046063f9231367a56530716b996331469f15eada661c186e6",
-    "installedKey": "online:9c7b84beefa761888d3f9fc4c9e831e48632818e68978c05b17210cd5de858d8:opt-device-link-delta-sync@v3"
+    "releaseHash": "0b38afb9d46d93a4c6a8d460e4203b511d856c60bab7b36b0c56142ea7013399",
+    "distributionHash": "0b38afb9d46d93a4c6a8d460e4203b511d856c60bab7b36b0c56142ea7013399",
+    "candidateSha256": "ce62b7050e7e8de9dab62b5dc894261025e147b9323183703bd6eca1d128e2d8",
+    "installedKey": "online:90a1a0093fa062601574ff3b79565bf6ac26bc19ce7dc15a9dd54d5932da1593:perf-github-api-budget@v3"
   },
   {
-    "key": "opt-relay-congestion-scheduler@v2",
-    "title": "共享中继弱网拥塞调度、抢占式分片与选择性重传优化",
+    "key": "codex-namespace-tool-collision@v2",
+    "title": "Codex Namespace 工具重名消解与响应还原兼容",
     "revision": "v2",
-    "releaseHash": "41c9d500e814b42717c6aa9eaf56e1d008fa352e85933d4f0ca962f9750c6d9a",
-    "distributionHash": "41c9d500e814b42717c6aa9eaf56e1d008fa352e85933d4f0ca962f9750c6d9a",
-    "installedKey": "online:5beb234c4d24b9ecae2ebf12edf4dae328e4dc9652d06a47f9fdc34e42779631:opt-relay-congestion-scheduler@v2"
+    "releaseHash": "9792a4ef5077d30de89ead06ec61539de485514aca53ac8187418fedc10ca8fe",
+    "distributionHash": "9792a4ef5077d30de89ead06ec61539de485514aca53ac8187418fedc10ca8fe",
+    "candidateSha256": "42a6e718ad7a62d2de531c06309a9191c9039c1313086ee029e121f3350ae6cb",
+    "installedKey": "online:7701b32911119fd852df7e3f2e67c3ab8a1600085f9283fed39774f38ffd3f3f:codex-namespace-tool-collision@v2"
   },
   {
-    "key": "opt-routing-cost-sim@v1",
-    "title": "14 天多账号配额与 Prompt Cache 省钱路由仿真",
+    "key": "bridge-sse-protocol-fidelity@v1",
+    "title": "Anthropic ↔ Responses 流式桥接协议保真与状态机整流",
     "revision": "v1",
-    "releaseHash": "b6e52bda733444a14edc85a826cb5d8f441864512b95aaf5040679c92c3739db",
-    "distributionHash": "b6e52bda733444a14edc85a826cb5d8f441864512b95aaf5040679c92c3739db",
-    "installedKey": "online:73fdb968a115a766d08d806688336225c492dcf5a5bacbca2c097c86d24d07cc:opt-routing-cost-sim@v1"
+    "releaseHash": "3af119a1dd2ddc1f9da803e13d4764830f3ded64792807c36014a43ca58f076f",
+    "distributionHash": "3af119a1dd2ddc1f9da803e13d4764830f3ded64792807c36014a43ca58f076f",
+    "candidateSha256": "05442e3a9058a32b3e00e4e4495dd9f407a750142555ebdaee45a1dc80acf013",
+    "installedKey": "online:55699091ebec5537b465a03025e9b1dba653ef0a192f8b461397b910596ef73f:bridge-sse-protocol-fidelity@v1"
+  },
+  {
+    "key": "opt-cshare-compression@v3",
+    "title": ".cshare 会话归档极限无损压缩优化",
+    "revision": "v3",
+    "releaseHash": "a2111d6faa84e7265a98fce7ade3e4c0c201ac844406d371a3db27069251f0d9",
+    "distributionHash": "a2111d6faa84e7265a98fce7ade3e4c0c201ac844406d371a3db27069251f0d9",
+    "candidateSha256": "eea658caf8f62b87e07dea238048b85f3158363e4287729c7422dbb480788e99",
+    "installedKey": "online:eaf0e2ae533352e4a7c28865528fb624b806e27674718e37da755733854bab15:opt-cshare-compression@v3"
+  },
+  {
+    "key": "opt-device-link-delta-sync@v4",
+    "title": "跨设备 RPC 结构化增量同步与冷缓存调和优化",
+    "revision": "v4",
+    "releaseHash": "d588bf6601e0cba7f0c68137efe51a65a2e4026711525963fd9c85ae03d02aef",
+    "distributionHash": "d588bf6601e0cba7f0c68137efe51a65a2e4026711525963fd9c85ae03d02aef",
+    "candidateSha256": "ec67e57f8f66fe062198282505720ea7aed7bffde637cf11675ebbc588698863",
+    "installedKey": "online:44e988f5ff58dd322725f6b85ff6406bdbc4df37cf7c63542601177e21f298c4:opt-device-link-delta-sync@v4"
+  },
+  {
+    "key": "opt-relay-congestion-scheduler@v3",
+    "title": "共享中继弱网拥塞调度、抢占式分片与选择性重传优化",
+    "revision": "v3",
+    "releaseHash": "e1e1eee69fcd8900efb2e07396b369b707dad9fb50928cba7f6c8081f56a715b",
+    "distributionHash": "e1e1eee69fcd8900efb2e07396b369b707dad9fb50928cba7f6c8081f56a715b",
+    "candidateSha256": "05f018707aefa95b865529985672fcc2957ef46c83ed6a5e6966ba769612d6ce",
+    "installedKey": "online:8e9e3f8d201005fa31bebe14da8f7a7f61e586be6b2760a470ae7ba62f270bd5:opt-relay-congestion-scheduler@v3"
+  },
+  {
+    "key": "opt-routing-cost-sim@v3",
+    "title": "14 天多账号配额与 Prompt Cache 省钱路由仿真",
+    "revision": "v3",
+    "releaseHash": "71c9978ebd68be6ae9a96ef4c039f3a30c18d552fa8decced66b3065cc6cd3e7",
+    "distributionHash": "71c9978ebd68be6ae9a96ef4c039f3a30c18d552fa8decced66b3065cc6cd3e7",
+    "candidateSha256": "ab3496c378aa3aeba9582ae67b939089b80d4a2d452bb9b7bce3429873db0979",
+    "installedKey": "online:b070733451c26af6d4cd048d9f4ae0076d20728028f5d19b4d6ef5f530684ade:opt-routing-cost-sim@v3"
   }
 ]

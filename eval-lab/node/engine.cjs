@@ -3,7 +3,8 @@ const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('n
 const {createReadStream}=require('node:fs');
 const {validateStorage,link}=require('./storage.cjs');
 const inputError=require('./input-error.cjs');
-const {sha,id,validateSpec,score,report,publicResult,PERMISSION_MODES}=require('../lib/core.cjs');
+const {sha,candidateHash,id,validateSpec,score,report,publicResult,PERMISSION_MODES}=require('../lib/core.cjs');
+const {configKey,stamp}=require('../standings.js');
 const readMetadata=require('./read-metadata.cjs');
 const read=async(p,expectedHash)=>['distribution.json','question.json'].includes(path.basename(p))?readMetadata(p,expectedHash):['external-grade.json','grade.json'].includes(path.basename(p))?readMetadata(p,undefined,'Grader output exceeds 16 MiB; reduce the result file and recalibrate the question.'):JSON.parse(await fs.readFile(p,'utf8'));
 // Immutable JSON becomes visible only after the complete file is closed; never replace a winner.
@@ -159,6 +160,221 @@ async function reconcileResult(p){
  if(prior.qualityVersion===1)await fs.copyFile(target,path.join(dir,'assessment-review-v1.json'),require('node:fs').constants.COPYFILE_EXCL).catch(e=>{if(e.code!=='EEXIST')throw e;});
  await write(tmp,{...reviewMetadata(prior),...updates});await fs.rename(tmp,target);
  return {...publicResult({...old,...updates}),runId:r.runId};
+}
+async function listRawRuns(home){
+ let names;try{names=await fs.readdir(path.join(home,'runs'),{withFileTypes:true});}catch(e){if(e.code==='ENOENT')return [];throw e;}
+ const out=[];
+ for(const entry of names){
+  if(!entry.isDirectory()||!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(entry.name))continue;
+  const dir=await within(home,'runs/'+id(entry.name));
+  try{
+   let r;try{r=await effectiveResult(dir);}catch(e){if(e.code!=='ENOENT')throw e;r=await read(path.join(dir,'run.json'));}
+   if(!r||Array.isArray(r)||typeof r.runId!=='string'||typeof r.status!=='string')continue;
+   out.push({dir,r});
+  }catch(e){if(e.code==='ENOENT'||e instanceof SyntaxError)continue;throw e;}
+ }
+ return out;
+}
+async function resolveSourceCandidateHash(src,bankCache,cachedSuitesList){
+ if(typeof src?.bank==='string'&&src.bank&&typeof src.distributionHash==='string'&&src.distributionHash){
+  let info=bankCache.get(src.bank);
+  if(info===undefined){
+   try{info=await bankInfo(src.bank);}catch{info=null;}
+   bankCache.set(src.bank,info);
+  }
+  const matchedQ=info?.manifest?.questions?.find(q=>q.key===src.question);
+  if(matchedQ?.files&&sha(JSON.stringify(matchedQ.files))===src.distributionHash){
+   const ch=candidateHash(matchedQ.files);
+   if(ch)return ch;
+  }
+  const srcKey=sha(src.bank);
+  for(const s of cachedSuitesList||[]){
+   const q=(s.questions||[]).find(x=>x.expectedSourceKey===srcKey&&x.distributionHash===src.distributionHash&&x.candidateSha256);
+   if(q)return q.candidateSha256;
+  }
+ }
+ return null;
+}
+async function verifySourceSubmission(home,srcRunId,{verifyHashes=false}={}){
+ const srcDir=await within(home,'runs/'+id(srcRunId));
+ const execution=await read(path.join(srcDir,'grader-execution.json'));
+ if(!execution||typeof execution!=='object'||!execution.submissionHashes||typeof execution.submissionHashes!=='object'||Array.isArray(execution.submissionHashes))throw Error('源作答缺少不可变提交快照，无法离线重评。');
+ const attempt=execution.attempt?await within(srcDir,id(execution.attempt)):srcDir;
+ const snapshot=await within(attempt,'submission');
+ if(!(await existsDir(snapshot)))throw Error('源作答提交目录不存在，无法离线重评。');
+ if(verifyHashes){
+  const actual=await files(snapshot),expected=execution.submissionHashes;
+  if(Object.keys(actual).length!==Object.keys(expected).length||Object.entries(expected).some(([name,hash])=>actual[name]!==hash))throw Error('源作答快照校验失败，已拒绝离线重评。');
+ }
+ let context=null;
+ try{context=await read(path.join(attempt,'grading-context.json'));}catch(e){if(e.code!=='ENOENT')throw e;}
+ return {srcDir,attempt,snapshot,execution,context};
+}
+async function deleteHistoricalBank(p){
+ const home=await base(p.root);
+ let deletedRuns=0,deletedBanks=0,deletedIndex=false;
+ for(const runId of [...new Set(Array.isArray(p.runIds)?p.runIds:[])]){
+  const dir=await within(home,'runs/'+id(runId));
+  try{await fs.lstat(dir);await fs.rm(dir,{recursive:true,force:true});deletedRuns++;}catch(e){if(e.code!=='ENOENT')throw e;}
+ }
+ for(const bankId of [...new Set(Array.isArray(p.onlineBankIds)?p.onlineBankIds:[])]){
+  if(typeof bankId!=='string'||!/^[a-f0-9]{64}$/.test(bankId))throw Error('Invalid online bank ID');
+  const dir=await within(home,'online/banks/'+bankId);
+  try{await fs.lstat(dir);await fs.rm(dir,{recursive:true,force:true});deletedBanks++;}catch(e){if(e.code!=='ENOENT')throw e;}
+ }
+ if(typeof p.indexId==='string'&&p.indexId){
+  if(!/^[a-f0-9]{64}$/.test(p.indexId))throw Error('Invalid index ID');
+  const dir=await within(home,'online/indices/'+p.indexId);
+  try{await fs.lstat(dir);await fs.rm(dir,{recursive:true,force:true});deletedIndex=true;}catch(e){if(e.code!=='ENOENT')throw e;}
+ }
+ return {deletedRuns,deletedBanks,deletedIndex};
+}
+async function regradePlan(p){
+ const home=await base(p.root);
+ const targets=(Array.isArray(p.targets)?p.targets:[]).filter(t=>t&&typeof t.key==='string'&&typeof t.candidateSha256==='string'&&/^[a-f0-9]{64}$/.test(t.candidateSha256)&&typeof t.distributionHash==='string'&&t.distributionHash);
+ if(!targets.length)return {eligibleCount:0,questionCount:0,configCount:0,questionKeys:[],items:[]};
+ const rawRuns=await listRawRuns(home);
+ if(!rawRuns.length)return {eligibleCount:0,questionCount:0,configCount:0,questionKeys:[],items:[]};
+ const cachedSuitesList=await online.cachedSuites(p),bankCache=new Map();
+ const coveredByTarget=new Map(),gradedSourcePairs=new Set();
+ for(const {r}of rawRuns){
+  const pub=publicResult(r),ck=configKey(pub);
+  if(r.status==='graded'&&r.distributionHash){
+   const k=r.questionId+'\0'+r.revision+'\0'+r.releaseHash+'\0'+r.distributionHash+'\0'+ck;
+   if(!coveredByTarget.has(k))coveredByTarget.set(k,new Set());
+   if(pub.sourceKey)coveredByTarget.get(k).add(pub.sourceKey);
+   if(r.regradedFromRunId)gradedSourcePairs.add(r.distributionHash+'\0'+r.regradedFromRunId);
+  }
+ }
+ const items=[],targetQuestionSet=new Set(),configSet=new Set();
+ for(const t of targets){
+  const qid=t.questionId||t.key.split(':').pop().split('@')[0];
+  const tSources=new Set((Array.isArray(t.sourceKeys)?t.sourceKeys:[t.sourceKey]).filter(Boolean));
+  const byConfig=new Map();
+  for(const {r}of rawRuns){
+   if(r.questionId!==qid||r.distributionHash===t.distributionHash)continue;
+   if(!['graded','environment_invalid'].includes(r.status))continue;
+   if(gradedSourcePairs.has(t.distributionHash+'\0'+r.runId))continue;
+   const srcCand=await resolveSourceCandidateHash(r,bankCache,cachedSuitesList);
+   if(srcCand!==t.candidateSha256)continue;
+   try{await verifySourceSubmission(home,r.runId,{verifyHashes:false});}catch{continue;}
+   const pub=publicResult(r),ck=configKey(pub);
+   const existingSources=coveredByTarget.get(qid+'\0'+t.revision+'\0'+t.releaseHash+'\0'+t.distributionHash+'\0'+ck);
+   if(existingSources&&(tSources.size===0||[...existingSources].some(sk=>tSources.has(sk))))continue;
+   if(!byConfig.has(ck))byConfig.set(ck,[]);
+   byConfig.get(ck).push(r);
+  }
+  for(const [ck,list]of byConfig){
+   list.sort((a,b)=>(Number(b.status==='graded')-Number(a.status==='graded'))||(stamp(b)-stamp(a))||String(b.runId).localeCompare(String(a.runId)));
+   const best=list[0];
+   targetQuestionSet.add(t.key);configSet.add(ck);
+   items.push({targetKey:t.key,targetTitle:t.title||qid,targetRevision:t.revision,sourceRunId:best.runId,sourceRevision:best.revision||'',sourceStatus:best.status,model:best.model,effort:best.effort,harness:best.harness,provider:best.provider,configKey:ck});
+  }
+ }
+ return {eligibleCount:items.length,questionCount:targetQuestionSet.size,configCount:configSet.size,questionKeys:[...targetQuestionSet],items};
+}
+async function regradeRun(p){
+ const home=await base(p.root);
+ const srcRunId=id(p.sourceRunId);
+ const resolved=await resolveBankQuestion(p);
+ const {q:targetQ,dir:targetDir,spec:targetSpec}=await verifyQuestion(resolved.bank,resolved.question);
+ require('./question-platform.cjs').checkPlatform(targetSpec.environment);
+ const targetCandidateHash=candidateHash(targetQ.files);
+ if(!targetCandidateHash)throw Error('目标题目缺少 candidate 文件清单，无法离线重评。');
+ const targetDistributionHash=sha(JSON.stringify(targetQ.files));
+ const targetBankReal=await fs.realpath(resolved.bank);
+ const srcDir=await within(home,'runs/'+srcRunId);
+ const src=await effectiveResult(srcDir);
+ if(!src||!['graded','environment_invalid'].includes(src.status))throw Error('源评测记录未完成评分，无法离线重评。');
+ if(src.questionId!==targetSpec.id)throw Error('源题与目标题不是同一道题，禁止离线重评。');
+ if(src.distributionHash===targetDistributionHash)throw Error('源记录已是目标题库版本，无需离线重评。');
+ const sourceCandidateHash=await resolveSourceCandidateHash(src,new Map(),await online.cachedSuites(p));
+ if(!sourceCandidateHash||sourceCandidateHash!==targetCandidateHash)throw Error('源题与目标题的 candidate 文件不一致，禁止离线重评。');
+ const {snapshot:srcSnapshot,execution:srcExecution,context:srcContext}=await verifySourceSubmission(home,srcRunId,{verifyHashes:true});
+ for(const {r}of await listRawRuns(home)){
+  if(r.status==='graded'&&r.regradedFromRunId===srcRunId&&r.distributionHash===targetDistributionHash&&r.bank===targetBankReal){
+   return {...publicResult(r),runId:r.runId,reused:true};
+  }
+ }
+ await preflight();
+ const newRunId=crypto.randomUUID(),newRunDir=await within(home,'runs/'+newRunId);
+ await fs.mkdir(newRunDir,{recursive:true});
+ let published=false;
+ try{
+  const receipt=(src.receipt&&typeof src.receipt==='object')?src.receipt:(srcContext?.receipt&&typeof srcContext.receipt==='object')?srcContext.receipt:{channel:src.executionChannel==='Cindy task'?'Cindy task':'Orca Worker',sessionId:'regrade:'+srcRunId,completedAt:src.gradedAt||src.createdAt||new Date().toISOString(),provenance:'offline-regrade'};
+  const record={
+   runId:newRunId,
+   batchId:p.batchId??null,
+   questionId:targetSpec.id,
+   title:targetSpec.title,
+   revision:targetSpec.revision,
+   releaseHash:targetQ.sourceManifestSha256,
+   distributionHash:targetDistributionHash,
+   bank:targetBankReal,
+   question:resolved.question,
+   model:src.model,
+   harness:src.harness,
+   effort:src.effort,
+   provider:src.provider,
+   ...(src.agentDeviceId?{agentDeviceId:src.agentDeviceId}:{}),
+   ...(src.fast?{fast:src.fast}:{}),
+   ...(src.permissionMode?{permissionMode:src.permissionMode}:{}),
+   status:'prepared',
+   createdAt:src.createdAt||new Date().toISOString(),
+   workspace:srcSnapshot,
+   executionChannel:src.executionChannel==='Cindy task'?'Cindy task':'Orca Worker',
+   costUSD:null,
+   regradedFromRunId:srcRunId,
+   regradedFromRevision:src.revision||'',
+   regradedFromReleaseHash:src.releaseHash||'',
+  };
+  await write(path.join(newRunDir,'run.json'),record);
+  const processResult=await runCommand('python3',['-B',path.join(__dirname,'grade-run.py'),newRunDir,srcSnapshot,path.join(targetDir,'author/grade.py'),targetQ.files['author/grade.py']],{input:JSON.stringify(receipt)});
+  if(processResult.errorCode)throw require('./python-runtime.cjs').startupError(processResult.errorCode);
+  if(processResult.code===76)throw Error('Grader changed; restore the question version and resume grading.');
+  if(processResult.code===75)throw Error('评分仍在运行或执行状态未知，已有作答保留，不会重复评分。');
+  if(processResult.code===74){const code=/EVAL_INPUT_ERROR:([A-Z_]+)/.exec(processResult.stderr)?.[1]||'EIO';throw inputError({code},false,'评分快照');}
+  if(processResult.code!==0||processResult.timedOut)throw Error('本地评分中断，请重试离线重评；已有成绩保留。');
+  const execution=await read(path.join(newRunDir,'grader-execution.json'));
+  if(typeof execution.timedOut!=='boolean'||!(execution.code===null||Number.isInteger(execution.code)))throw Error('Grading receipt mismatch');
+  const attempt=execution.attempt?await within(newRunDir,id(execution.attempt)):newRunDir;
+  const snapshot=path.join(attempt,'submission'),output=path.join(attempt,'external-grade.json');
+  const expected=srcExecution.submissionHashes,actual=await files(snapshot);
+  if(Object.keys(expected).length!==Object.keys(actual).length||Object.entries(expected).some(([name,hash])=>actual[name]!==hash))throw Error('Submission changed; existing evidence preserved');
+  const context=await read(path.join(attempt,'grading-context.json'));
+  let raw;try{raw=await read(output);}catch(e){raw={status:'environment_invalid',reason:e.code==='PACKAGE_INVALID'?e.message:'Grader produced no result'};}
+  const environmentDiagnostic=await environmentEvidence(snapshot,path.join(targetDir,'candidate'));
+  if(execution.code!==0||execution.timedOut)raw={status:'environment_invalid',reason:'Grader process failed or timed out'};
+  let calculated=null;if(raw?.status==='graded'){try{calculated=score(targetSpec,raw.items,raw.metrics);}catch(e){raw={status:'environment_invalid',reason:e.message};}}
+  const gradingSeconds=Number.isFinite(context?.gradingStartedAt)?Math.max(0,Math.round((Date.now()-context.gradingStartedAt)/1000)):null;
+  const result={
+   ...record,
+   environmentDiagnostic,
+   status:raw?.status==='graded'?'graded':'environment_invalid',
+   score:calculated?.value??null,
+   scoreExact:calculated?.exact??null,
+   ...(calculated?.metrics?{metrics:calculated.metrics}:{}),
+   ...(src.executedEffort?{executedEffort:src.executedEffort}:{}),
+   ...(src.interrupted===true?{interrupted:true,...(Number.isInteger(src.interruptionCount)?{interruptionCount:src.interruptionCount}:{}),...(Number.isFinite(src.interruptedGapSeconds)?{interruptedGapSeconds:src.interruptedGapSeconds}:{})}:{}),
+   receipt:{...receipt,provenance:receipt.provenance||'offline-regrade'},
+   gradedAt:new Date().toISOString(),
+   durationSeconds:src.durationSeconds??null,
+   queueSeconds:src.queueSeconds??null,
+   gradingSeconds,
+   timingBasis:src.timingBasis??'unknown',
+   totalTokens:src.totalTokens??null,
+   costUSD:src.costUSD??null,
+   costBasis:src.costBasis??'unknown',
+   reason:raw?.reason??null,
+  };
+  const completionPath=path.join(newRunDir,'grading-completion.json'),resultPath=path.join(newRunDir,'result.json');
+  await write(completionPath,result);
+  await write(resultPath,result);
+  published=true;
+  return {...publicResult(result),runId:newRunId};
+ }finally{
+  if(!published)await fs.rm(newRunDir,{recursive:true,force:true}).catch(()=>{});
+ }
 }
 async function list(p){const home=await base(p.root);let names;try{names=await fs.readdir(path.join(home,'runs'),{withFileTypes:true});}catch(e){if(e.code==='ENOENT')return [];throw e;}const batches=new Map();try{for(const f of await fs.readdir(path.join(home,'coordination'))){if(!f.endsWith('.json')||f.endsWith('-state.json'))continue;try{const plan=await read(path.join(home,'coordination',f));for(const item of plan.items||[])if(item.runId)batches.set(item.runId,f.slice(0,-5));}catch{}}}catch(e){if(e.code!=='ENOENT')throw e;}const out=[];for(const entry of names){if(!entry.isDirectory()||!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(entry.name))continue;const name=entry.name;const dir=await within(home,'runs/'+id(name));try{let r;try{r=await effectiveResult(dir);}catch(e){if(e.code!=='ENOENT')throw e;r=await read(path.join(dir,'run.json'));}if(!r||Array.isArray(r)||typeof r.runId!=='string'||typeof r.status!=='string')throw SyntaxError('Invalid run record');out.push({...publicResult(r),runId:r.runId,batchId:r.batchId||batches.get(r.runId)||null});}catch(e){if(e.code==='ENOENT')continue;if(!(e instanceof SyntaxError))throw e;out.push({runId:name,recordError:'评测记录损坏，请恢复该记录文件后刷新；原文件保留，未计分。'});}}return out;}
 async function loadSelectedRuns(p){
@@ -349,12 +565,13 @@ async function customBankInfo(home){
 const corruptBank=e=>e instanceof SyntaxError||e.code==='PACKAGE_INVALID'||e.message==='Not an Eval Lab bank';
 async function catalog(p){
  const questions=[],errors=[],home=await base(p.root);
- const append=(info,prefix='',onlineSource=false)=>{for(const q of info.manifest.questions)questions.push({...q,key:prefix+q.key,sourceKey:sha(info.root),...(onlineSource&&typeof info.manifest.online?.url==='string'?{sourceIndexUrl:info.manifest.online.url}:{})});};
+ const append=(info,prefix='',onlineSource=false)=>{for(const q of info.manifest.questions)questions.push({...q,key:prefix+q.key,sourceKey:sha(info.root),...(onlineSource&&typeof info.manifest.online?.url==='string'?{sourceIndexUrl:info.manifest.online.url}:{}),...(onlineSource&&typeof info.manifest.suite==='string'&&info.manifest.suite?{sourceSuite:info.manifest.suite}:{}),...(onlineSource&&typeof info.manifest.online?.indexId==='string'&&/^[a-f0-9]{64}$/.test(info.manifest.online.indexId)?{sourceIndexId:info.manifest.online.indexId}:{})});};
  if(p.bank)append(await bankInfo(p.bank));
  for(const b of await online.banks(p)){try{const m=await bankInfo(b.path);if(!Array.isArray(m.manifest.questions))throw Error('Invalid online manifest');append(m,'online:'+b.id+':',true);}catch(e){if(!['ENOENT','PACKAGE_INVALID'].includes(e.code)&&!(e instanceof SyntaxError)&&!['Not an Eval Lab bank','Invalid online manifest'].includes(e.message))throw e;errors.push({id:'online:'+b.id,message:'已安装题库损坏，请重新运行默认题库以下载修复；已有成绩保留。'});}}
  try{const custom=await customBankInfo(home);if(custom)append(custom,'custom:');}catch(e){if(corruptBank(e))errors.push({id:'custom',message:'私人题库清单损坏，请恢复题库清单或联系维护者；已有题目和成绩保留。'});else if(e.code!=='ENOENT')throw e;}
  for(const b of p.importedBanks||[]){try{append(await bankInfo(b.path),'imported:'+b.id+':');}catch{errors.push({id:b.id,message:'导入题库不可用，请重新连接存储设备或在高级设置中重新导入。'});}}
- return {errors,questions:questions.map(({key,title,revision,environment,sourceManifestSha256,files,sourceKey,sourceIndexUrl})=>({key,title,revision,environment,sourceKey,...(sourceIndexUrl?{sourceIndexUrl}:{}),questionId:key.split(':').pop().split('@')[0],releaseHash:sourceManifestSha256,distributionHash:files?sha(JSON.stringify(files)):undefined}))};
+ const onlineSuites=await online.cachedSuites(p);
+ return {errors,onlineSuites,questions:questions.map(({key,title,revision,environment,sourceManifestSha256,files,sourceKey,sourceIndexUrl,sourceSuite,sourceIndexId})=>{const candSha=candidateHash(files);return {key,title,revision,environment,sourceKey,...(sourceIndexUrl?{sourceIndexUrl}:{}),...(sourceSuite?{sourceSuite}:{}),...(sourceIndexId?{sourceIndexId}:{}),questionId:key.split(':').pop().split('@')[0],releaseHash:sourceManifestSha256,distributionHash:files?sha(JSON.stringify(files)):undefined,...(candSha?{candidateSha256:candSha}:{})};})};
 }
 
 async function drafts(p){const home=await base(p.root);let dirs;try{dirs=await fs.readdir(path.join(home,'calibrations'),{withFileTypes:true});}catch(e){if(e.code==='ENOENT')return [];throw e;}let published=[];try{published=(await customBankInfo(home))?.manifest.questions||[];}catch(e){if(corruptBank(e))return [];if(e.code!=='ENOENT')throw e;}const out=[];for(const entry of dirs){if(!entry.isDirectory()||!/^(snapshot|retry)-[a-f0-9]{64}$/.test(entry.name))continue;const x=entry.name;try{const c=await read(await within(home,'calibrations/'+id(x)+'/calibration.json'));if(published.some(q=>q.key===c.id+'@'+c.revision))continue;out.push({checkId:c.checkId,id:c.id,revision:c.revision,passed:c.ok,...(Array.isArray(c.results)?{results:c.results.map(r=>({name:r.name,status:r.status,score:r.score??null,scoreExact:r.scoreExact??null,...(r.metrics?{metrics:r.metrics}:{})}))}:{})});}catch(e){if(e.code!=='ENOENT')throw e;}}return out;}
@@ -371,5 +588,5 @@ async function coordinatorPlan(p){
  try{await write(dest,data);}catch(e){if(e.code!=='EEXIST')throw e;if(JSON.stringify(await read(dest))!==JSON.stringify(data))throw Error('Coordinator plan changed');}
  return {workspace,path:dest,prompt:'你是此批评测的主任务。读取 '+JSON.stringify(dest)+'，通过 Orca 协同完成计划。每次派发前读取同目录 '+id(p.id)+'-state.json，只创建 assignments 中的 Worker；active 和 settled 不得再派发。插件更新此清单并负责评分后释放槽位。按宿主登记的计划为每份作答创建独立 Worker。每份使用计划指定的模型（model）、引擎（agent 取 config.harness）、来源（provider_id 取 config.provider）、模型位置（agent_device_id 取 config.agentDeviceId，未写时显式传 "local"；不传 execution_device_id，始终在本地 workingDir 运行）、强度（effort，acp 引擎若为 "default" 则省略或传 ""）、workingDir 和唯一 label；fast 取该项 config.fast（true 或 "ultrafast"），未写时为 false（acp 引擎不传或传 false）；不传 model_group；Worker 权限由宿主按团队设置决定，不要另行指定；initial_task 只包含该项 prompt，不泄漏其他作答或评分材料。并行执行：'+(concurrency===null?'默认填满宿主实际可用 Worker 槽位':('同时最多 '+concurrency+' 份作答，并受宿主实际槽位上限约束'))+'。用 create_workers 批量派发可容纳的作答，依据返回的实际派发结果与 remainingSlots/hard_limit 安排剩余作答，不把 ui_capacity 当作并发上限。容量不足时等待已有 Worker 回报，不忙重试、不提高宿主限制。每完成一份即补充空闲名额；已完成且插件已记录终态的闲置 Worker 可按宿主规则释放槽位，不删除作答文件或成绩。创建前核对现有 label 和队列，恢复时不得重复派发；配置不可用不得替换模型。你只协调，不修改候选答案、不自行评分；插件按宿主 Worker 终态独立评分。单题失败保留证据后继续其他题。报告每份 label、Worker 身份、实际配置、完成或受阻原因。派发后结束当前轮次，等待 Worker 回报，不轮询空等。'};
 }
-async function dispatch(method,p){if(method==='validate_storage')return validateStorage(await base(p.root));switch(method){case 'preflight':return preflight();case 'author_stage':return authorHandoff.stage(p);case 'author_collect':return authorHandoff.collect(p);case 'record_failure':return recordFailure(p);case 'coordinator_state':return coordinatorState(p);case 'coordinator_plan':return coordinatorPlan(p);case 'defaults':{const result=await require('./defaults.cjs').defaultRoot(p.profile);await validateStorage(await base(result.root));return result;}case 'online_inspect':return online.inspect(p);case 'online_cached':return online.cached(p);case 'online_plan':return online.plan(p);case 'online_begin':return online.begin(p);case 'online_cancel':return online.cancel(p);case 'online_step':return online.step(p);case 'bank':return catalog(p);case 'drafts':return drafts(p);case 'inspect_question':return inspectQuestion(p);case 'standings':return standings(p);case 'missing_coverage':return missingCoverage(p);case 'calibrate_idle':return calibration.idle(p);case 'calibrate':return calibration.all(p);case 'calibrate_begin':return calibration.begin(p);case 'calibrate_step':return calibration.step(p);case 'calibrate_finish':return calibration.finish(p);case 'freeze':return freeze(p);case 'prepare':return prepare(p);case 'grade':return grade(p);case 'reconcile_result':return reconcileResult(p);case 'runs':return list(p);case 'export':return exportReport(p);case 'draft':return draft(p);default:throw Error('Unknown operation');}}
+async function dispatch(method,p){if(method==='validate_storage')return validateStorage(await base(p.root));switch(method){case 'preflight':return preflight();case 'author_stage':return authorHandoff.stage(p);case 'author_collect':return authorHandoff.collect(p);case 'record_failure':return recordFailure(p);case 'coordinator_state':return coordinatorState(p);case 'coordinator_plan':return coordinatorPlan(p);case 'defaults':{const result=await require('./defaults.cjs').defaultRoot(p.profile);await validateStorage(await base(result.root));return result;}case 'online_inspect':return online.inspect(p);case 'online_cached':return online.cached(p);case 'online_plan':return online.plan(p);case 'online_begin':return online.begin(p);case 'online_cancel':return online.cancel(p);case 'online_step':return online.step(p);case 'bank':return catalog(p);case 'drafts':return drafts(p);case 'inspect_question':return inspectQuestion(p);case 'standings':return standings(p);case 'missing_coverage':return missingCoverage(p);case 'calibrate_idle':return calibration.idle(p);case 'calibrate':return calibration.all(p);case 'calibrate_begin':return calibration.begin(p);case 'calibrate_step':return calibration.step(p);case 'calibrate_finish':return calibration.finish(p);case 'freeze':return freeze(p);case 'prepare':return prepare(p);case 'grade':return grade(p);case 'reconcile_result':return reconcileResult(p);case 'delete_historical_bank':return deleteHistoricalBank(p);case 'regrade_plan':return regradePlan(p);case 'regrade_run':return regradeRun(p);case 'runs':return list(p);case 'export':return exportReport(p);case 'draft':return draft(p);default:throw Error('Unknown operation');}}
 module.exports={dispatch,within,files,runCommand};

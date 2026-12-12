@@ -2,14 +2,15 @@
 const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto'),https=require('node:https');
 const {pipeline}=require('node:stream/promises');const {Transform}=require('node:stream');const {createWriteStream}=require('node:fs');
 const {checkPlatform}=require('./question-platform.cjs');
-const {validateSpec}=require('../lib/core.cjs');
+const {validateSpec,candidateHash}=require('../lib/core.cjs');
 const readMetadata=require('./read-metadata.cjs');
 const python=require('./python-runtime.cjs');
 const digest=b=>crypto.createHash('sha256').update(b).digest('hex');
 const safe=p=>typeof p==='string'&&p.length>0&&!p.includes('\\')&&!p.includes('\0')&&!p.split('/').some(x=>!x||x==='.'||x==='..')&&!path.isAbsolute(p);
-const DEFAULT_INDEX_URL='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/index.json';
+const DEFAULT_INDEX_URL='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v4-20261212/index.json';
 const PINNED_INDICES=Object.freeze({
- [DEFAULT_INDEX_URL]:'5073dab36c544129bb57fe3e0c3b48eaa6103ead15d98ce47b0f55addd4a2e30',
+ [DEFAULT_INDEX_URL]:'dde6da9ae9136fd6aa39f9cc23181ead6b19864b214481a4bd153bc0f2ff00cb',
+ 'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/index.json':'5073dab36c544129bb57fe3e0c3b48eaa6103ead15d98ce47b0f55addd4a2e30',
  'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json':'89ec352ffc5594d149ec1f3f2b359871a4c640604dda4cb2646b541afb7cb6b4',
  'https://github.com/makecindy/eval-bank/releases/download/eval-bank-20260925/index.json':'caab1c03ae2cc0fcce39c5bba73b4d7f61456e604047d6effa08504959d7a894',
 });
@@ -128,7 +129,7 @@ function service({base,within,runCommand,fetchFile=download,platform=process.pla
  }
 
 
- function project(indexId,index,url='',pinned=false){return {indexId,pinned:pinned||Object.hasOwn(PINNED_INDICES,url),platform:index.platform,questions:index.questions.map(q=>{const uniqueArtifacts=[...new Set(q.layers.map(l=>l.artifact))];return {key:q.key,title:q.title,revision:q.revision,questionId:q.key.split('@')[0],releaseHash:q.sourceManifestSha256,distributionHash:digest(JSON.stringify(q.files)),installedKey:'online:'+digest(JSON.stringify(q))+':'+q.key,bytes:uniqueArtifacts.reduce((n,k)=>n+index.artifacts[k].bytes,0),expandedBytes:q.layers.reduce((n,l)=>n+index.artifacts[l.artifact].expandedBytes,0),layerArtifacts:uniqueArtifacts.map(k=>({artifact:k,bytes:index.artifacts[k].bytes}))};})};}
+ function project(indexId,index,url='',pinned=false){return {indexId,pinned:pinned||Object.hasOwn(PINNED_INDICES,url),platform:index.platform,questions:index.questions.map(q=>{const uniqueArtifacts=[...new Set(q.layers.map(l=>l.artifact))],candSha=candidateHash(q.files);return {key:q.key,title:q.title,revision:q.revision,questionId:q.key.split('@')[0],releaseHash:q.sourceManifestSha256,distributionHash:digest(JSON.stringify(q.files)),...(candSha?{candidateSha256:candSha}:{}),installedKey:'online:'+digest(JSON.stringify(q))+':'+q.key,bytes:uniqueArtifacts.reduce((n,k)=>n+index.artifacts[k].bytes,0),expandedBytes:q.layers.reduce((n,l)=>n+index.artifacts[l.artifact].expandedBytes,0),layerArtifacts:uniqueArtifacts.map(k=>({artifact:k,bytes:index.artifacts[k].bytes}))};})};}
  async function cached(p){
   const h=await home(p.root),canonicalUrl=source(p.url).href,expected=pinnedSha256(canonicalUrl,p.expectedSha256);let entries;try{entries=await fs.readdir(path.join(h,'indices'));}catch(e){if(e.code==='ENOENT')return {questions:[]};throw e;}
   const found=[];
@@ -141,9 +142,32 @@ function service({base,within,runCommand,fetchFile=download,platform=process.pla
   found.sort((a,b)=>b.mtime-a.mtime||a.id.localeCompare(b.id));
   return found.length?{...project(found[0].id,found[0].index,canonicalUrl,!!expected),cached:true}:{questions:[]};
  }
+ async function cachedSuites(p){
+  const h=await home(p.root);let entries;try{entries=await fs.readdir(path.join(h,'indices'));}catch(e){if(e.code==='ENOENT')return [];throw e;}
+  const found=[];
+  for(const id of entries.filter(x=>/^[a-f0-9]{64}$/.test(x))){
+   const file=path.join(h,'indices',id,'index.json');
+   try{
+    const saved=await readMetadata(file),loaded=loadStoredIndex(saved,id),mtime=(await fs.stat(file)).mtimeMs;
+    const projected=project(id,loaded.index,loaded.canonicalUrl,loaded.pinned);
+    found.push({
+     ...projected,
+     url:loaded.canonicalUrl,
+     suite:typeof loaded.index.suite==='string'?loaded.index.suite:'',
+     mtime,
+     questions:projected.questions.map(q=>({...q,expectedSourceKey:digest(path.join(h,'banks',q.installedKey.split(':')[1]))})),
+    });
+   }catch(e){
+    if(e instanceof SyntaxError||e instanceof TypeError||['ENOENT','PACKAGE_INVALID','INDEX_PIN_MISMATCH','ERR_INVALID_URL'].includes(e.code)||e.message===invalidIndex||/请使用 makecindy/.test(e.message))continue;
+    throw e;
+   }
+  }
+  found.sort((a,b)=>b.mtime-a.mtime||a.indexId.localeCompare(b.indexId));
+  return found;
+ }
 
  async function plan(p){if(!/^[a-f0-9]{64}$/.test(p.indexId))throw Error('Invalid index ID');const h=await home(p.root),saved=await readMetadata(path.join(h,'indices',p.indexId,'index.json'));const {index}=loadStoredIndex(saved,p.indexId);const q=index.questions.find(q=>q.key===p.question);if(!q)throw Error('Question not found');checkPlatform(index.platform,platform,arch);await preflight();return {artifacts:[...new Set(q.layers.map(l=>l.artifact))].map(k=>index.artifacts[k])};}
  async function banks(p){const h=await home(p.root);let names;try{names=await fs.readdir(path.join(h,'banks'));}catch(e){if(e.code==='ENOENT')return [];throw e;}return names.filter(n=>/^[a-f0-9]{64}$/.test(n)).map(n=>({id:n,path:path.join(h,'banks',n)}));}
- return {inspect,cached,plan,begin,cancel,step,banks};
+ return {inspect,cached,cachedSuites,plan,begin,cancel,step,banks};
 }
 module.exports={service,validate,source,download,downloadError,PINNED_INDICES,DEFAULT_INDEX_URL};

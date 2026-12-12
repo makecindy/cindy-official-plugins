@@ -99,22 +99,147 @@ test('missing-only schedules configuration × question gaps even when every ques
  assert.equal($('#start').disabled,false);
 });
 
-test('question selection English translations leave no Chinese characters',()=>{
- const qs=[
-  {key:'a@v1',questionId:'a',title:'A',revision:'v1',releaseHash:'ra',distributionHash:'ra',sourceKeys:['sa']},
-  {key:'b@v2',questionId:'b',title:'B',revision:'v2',releaseHash:'rb',distributionHash:'rb',sourceKeys:[]},
- ];
- const runs=[{runId:'r1',sourceKey:'sa',questionId:'a',revision:'v1',releaseHash:'ra',distributionHash:'ra',model:'m',harness:'codex',effort:'high',provider:'p',permissionMode:'auto',status:'graded',scoreExact:'1'}];
- const {ctx,$}=loadSelectionHelpers({
-  locale:'en',
-  state:{banks:[{id:'default',description:'跨平台，数值优化与根因修复，独立验收',questions:qs}],runs},
-  configs:[{model:'m',harness:'codex',effort:'high',provider:'p'}],
-  permission:'auto',
+ test('question selection English translations leave no Chinese characters',()=>{
+  const qs=[
+   {key:'a@v1',questionId:'a',title:'A',revision:'v1',releaseHash:'ra',distributionHash:'ra',sourceKeys:['sa']},
+   {key:'b@v2',questionId:'b',title:'B',revision:'v2',releaseHash:'rb',distributionHash:'rb',sourceKeys:[]},
+  ];
+  const runs=[{runId:'r1',sourceKey:'sa',questionId:'a',revision:'v1',releaseHash:'ra',distributionHash:'ra',model:'m',harness:'codex',effort:'high',provider:'p',permissionMode:'auto',status:'graded',scoreExact:'1'}];
+  const {ctx,$}=loadSelectionHelpers({
+   locale:'en',
+   state:{banks:[{id:'default',description:'跨平台，数值优化与根因修复，独立验收',questions:qs}],runs},
+   configs:[{model:'m',harness:'codex',effort:'high',provider:'p'}],
+   permission:'auto',
+  });
+  ctx.__sel.set('default',new Set(['b@v2']));
+  ctx.summary();
+  for(const id of ['#bank-description','#view-bank','#missing-only','#launch-mode-missing','#launch-mode-all','#launch-savings','#start','#launch-hint']){
+   const el=$(id);
+   assert.doesNotMatch((el.textContent||'')+(el.innerHTML||'')+(el.title||''),/[\u3400-\u9fff]/,id);
+  }
+  ctx.__sel.set('default',ctx.__missingOnly);
+  ctx.summary();
+  assert.equal($('#start').textContent,'Fill missing');
+  assert.match($('#launch-savings').textContent,/Skipping 1 already graded/);
+  for(const id of ['#launch-mode-missing','#launch-mode-all','#launch-savings','#start','#launch-hint']){
+   const el=$(id);
+   assert.doesNotMatch((el.textContent||'')+(el.innerHTML||'')+(el.title||''),/[\u3400-\u9fff]/,id+' (missingOnly)');
+  }
  });
- ctx.__sel.set('default',new Set(['b@v2']));
- ctx.summary();
- for(const id of ['#bank-description','#view-bank','#missing-only']){
-  const el=$(id);
-  assert.doesNotMatch((el.textContent||'')+(el.innerHTML||'')+(el.title||''),/[\u3400-\u9fff]/,id);
- }
-});
+
+ test('launch dock mode bar reports exact savings, switches button label, and handles full coverage',()=>{
+  const qs=['q1','q2','q3'].map(id=>({key:id+'@v1',questionId:id,title:id,revision:'v1',sourceKey:'s'}));
+  const cfg={model:'m',harness:'codex',effort:'high',provider:'p'};
+  const runs=[{...qs[0],...cfg,runId:'r1',status:'graded',scoreExact:'1',permissionMode:'auto'}];
+  const {ctx,$}=loadSelectionHelpers({state:{banks:[{id:'default',questions:qs}],runs},configs:[cfg],permission:'auto'});
+  ctx.summary();
+  assert.equal($('#launch-mode-bar').hidden,false);
+  assert.equal($('#launch-mode-missing').getAttribute('aria-pressed'),'false');
+  assert.equal($('#launch-mode-all').getAttribute('aria-pressed'),'true');
+  assert.match($('#launch-mode-missing').textContent,/2 次/);
+  assert.match($('#launch-mode-all').textContent,/3 次/);
+  assert.match($('#launch-savings').textContent,/含 1 份已有成绩/);
+  assert.equal($('#start').textContent,'开始测试');
+
+  ctx.__sel.set('default',ctx.__missingOnly);
+  ctx.summary();
+  assert.equal($('#launch-mode-missing').getAttribute('aria-pressed'),'true');
+  assert.equal($('#launch-mode-all').getAttribute('aria-pressed'),'false');
+  assert.match($('#launch-savings').textContent,/已跳过 1 份已有成绩/);
+  assert.equal($('#start').textContent,'补测缺失');
+
+  // Manually selecting only the 2 ungraded questions should not claim overlap savings.
+  ctx.__sel.set('default',new Set(['q2@v1','q3@v1']));
+  ctx.summary();
+  assert.match($('#launch-savings').textContent,/已自选 2 \/ 3 道题/);
+
+  // Fully graded bank disables Start in missing-only mode with clear guidance.
+  runs.push({...qs[1],...cfg,runId:'r2',status:'graded',scoreExact:'1',permissionMode:'auto'},{...qs[2],...cfg,runId:'r3',status:'graded',scoreExact:'1',permissionMode:'auto'});
+  ctx.__sel.set('default',ctx.__missingOnly);
+  ctx.summary();
+  assert.equal($('#start').disabled,true);
+  assert.match($('#launch-hint').textContent,/已全部测齐/);
+ });
+
+ test('coverage cockpit, effort pills, and one-click topup loader with undo stay consistent',()=>{
+  const code=fs.readFileSync(path.join(__dirname,'../view.js'),'utf8');
+  const start=code.indexOf('const selectedQuestionsByBank=new Map();');
+  const end=code.indexOf('function emptyState(){');
+  const snippet=code.slice(start,end);
+  const elements=new Map();
+  const makeEl=id=>({id,attrs:{},textContent:'',innerHTML:'',hidden:false,disabled:false,title:'',value:'',className:'',style:{},classList:{toggle(c,v){this[c]=!!v;}},setAttribute(k,v){this.attrs[k]=String(v);},getAttribute(k){return this.attrs[k];}});
+  const $=id=>{if(!elements.has(id))elements.set(id,makeEl(id));return elements.get(id);};
+  const qs=['q1','q2','q3'].map(id=>({key:id+'@v1',questionId:id,title:id,revision:'v1',sourceKey:'s'}));
+  const modelA={model:'gpt-6-luna',label:'GPT-6 Luna',harness:'codex',provider:'openai',providerLabel:'OpenAI',efforts:['low','medium','high','xhigh'],defaultEffort:'high',fast:true};
+  const modelB={model:'claude-opus-5-5',label:'Claude Opus 5.5',harness:'claude-code',provider:'anthropic',providerLabel:'Anthropic',efforts:['medium','high'],defaultEffort:'high'};
+  const runs=[
+   {...qs[0],model:'gpt-6-luna',harness:'codex',provider:'openai',effort:'high',permissionMode:'bypassPermissions',runId:'r1',status:'graded',scoreExact:'1'},
+   {...qs[1],model:'gpt-6-luna',harness:'codex',provider:'openai',effort:'high',permissionMode:'bypassPermissions',runId:'r2',status:'graded',scoreExact:'0.5'},
+   {...qs[0],model:'claude-opus-5-5',harness:'claude-code',provider:'anthropic',effort:'high',permissionMode:'bypassPermissions',runId:'r3',status:'graded',scoreExact:'1'},
+   {...qs[1],model:'claude-opus-5-5',harness:'claude-code',provider:'anthropic',effort:'high',permissionMode:'bypassPermissions',runId:'r4',status:'graded',scoreExact:'1'},
+   {...qs[2],model:'claude-opus-5-5',harness:'claude-code',provider:'anthropic',effort:'high',permissionMode:'bypassPermissions',runId:'r5',status:'graded',scoreExact:'1'},
+  ];
+  let lastNotice=null,renderCount=0,switchedTab=null;
+  const pickKey=x=>JSON.stringify([x.provider,x.harness,x.model,x.agentDeviceId||'']);
+  const ctx={
+   $,EvalStandings,
+   document:{querySelector:()=>null},
+   localStorage:{setItem(){}},
+   PERMISSION_KEY:'eval-permission',
+   state:{banks:[{id:'default',name:'Default',questions:qs}],models:[modelA,modelB],runs,permissionModes:['auto','bypassPermissions']},
+   bankId:'default',
+   permissionChoice:'auto',
+   picks:[{model:modelB.model,harness:modelB.harness,provider:modelB.provider,efforts:new Set(['medium']),fast:false}],
+   busy:false,modelsLoaded:true,highlightKey:null,
+   esc:x=>String(x??''),
+   tr:(t,p)=>translate('zh-CN',t,p),
+   pickKey,
+   bank:()=>ctx.state.banks.find(b=>b.id===ctx.bankId),
+   catalogRow:p=>ctx.state.models.find(m=>m.model===p.model&&m.harness===p.harness&&m.provider===p.provider&&(m.agentDeviceId||'')===(p.agentDeviceId||'')),
+   defaultEffort:m=>m.defaultEffort||m.efforts[0],
+   validEfforts:(p,m)=>m.efforts.filter(e=>p.efforts.has(e)),
+   configs:()=>ctx.picks.flatMap(p=>{const m=ctx.catalogRow(p);return m?ctx.validEfforts(p,m).map(effort=>({model:p.model,harness:p.harness,provider:p.provider,effort,...(p.fast?{fast:p.fast}:{})})):[];}),
+   permissionModes:()=>ctx.state.permissionModes,
+   chosenPermission:()=>ctx.permissionModes().includes(ctx.permissionChoice)?ctx.permissionChoice:'auto',
+   permissionLabel:m=>m==='bypassPermissions'?'完全权限':'Auto 审批',
+   modelPicker:()=>'catalog',
+   savePicks(){},
+   renderModels(){renderCount++;ctx.summary();},
+   tab(id){switchedTab=id;},
+   notify(text,opts){lastNotice={text,opts};},
+  };
+  vm.runInNewContext(snippet+';this.__sel=selectedQuestionsByBank;this.__missingOnly=missingOnly;',ctx);
+  // Runs are in bypassPermissions while UI defaults to auto -> cockpit detects dominant bypassPermissions runs cleanly.
+  const ov=ctx.bankCoverageOverview();
+  assert.equal(ov.effectivePerm,'bypassPermissions');
+  assert.equal(ov.permMismatch,true);
+  assert.equal(ov.incompleteConnectable.length,1);
+  assert.equal(ov.totalMissingPairs,1);
+  ctx.renderCoverageCockpit();
+  assert.equal($('#coverage-cockpit').hidden,false);
+  assert.match($('#load-incomplete').textContent,/一键载入待补配置 \(1 组 · 1 次\)/);
+
+  // Loading incomplete configs switches permissionMode, activates missingOnly, replaces picks, and offers Undo.
+  ctx.loadConfigsForTopup(ctx.bank(),ov.incompleteConnectable.map(x=>({m:x.m,effort:x.row.effort,fast:x.fast})),{switchTab:true,permissionMode:ov.effectivePerm});
+  assert.equal(switchedTab,'tab-run');
+  assert.equal(ctx.permissionChoice,'bypassPermissions');
+  assert.equal(ctx.picks.length,1);
+  assert.equal(ctx.picks[0].model,'gpt-6-luna');
+  assert.equal(ctx.__sel.get('default'),ctx.__missingOnly);
+  assert.match($('#summary').innerHTML,/<b>1<\/b>/);
+  assert.equal(typeof lastNotice?.opts?.onAction,'function');
+
+  // pickRow shows 2/3 pill ONLY on tested effort (high), leaves untested effort (xhigh) clean, and never reuses .badge.
+  const rowHtml=ctx.pickRow(ctx.picks[0],0,ctx.bankStandingsMap());
+  assert.match(rowHtml,/data-value="high"[^>]*>.*<span class="effort-cov is-part">2\/3<\/span>/);
+  assert.doesNotMatch(rowHtml,/data-value="xhigh"[^>]*>.*effort-cov/);
+  assert.equal((rowHtml.match(/class="badge"/g)||[]).length,1);
+  assert.match(rowHtml,/class="pick-cov is-part">缺 1 份/);
+
+  // Clicking Undo restores previous picks, permissionChoice, and question selection.
+  lastNotice.opts.onAction();
+  assert.equal(ctx.permissionChoice,'auto');
+  assert.equal(ctx.picks[0].model,'claude-opus-5-5');
+  assert.equal(ctx.__sel.has('default'),false);
+  assert.ok(renderCount>=2);
+ });

@@ -61,13 +61,14 @@ test('default official index enforces built-in SHA-256 pinning and rejects tampe
   await svc.cancel({root,operationId:op.operationId});
 
   // Unnormalized URL variants cannot bypass source() or PINNED_INDICES.
+  const defaultTag=DEFAULT_INDEX_URL.split('/').slice(-2,-1)[0];
   for(const sneaky of [
-   'https://GITHUB.COM/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/index.json',
-   'https://github.com:443/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/index.json',
-   'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/./index.json',
-   'https://github.com/makecindy/eval-bank/releases/download/x/../cindy-eval-v3-20261210/index.json',
-   'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/index%2ejson',
-   'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/%69ndex.json',
+   DEFAULT_INDEX_URL.replace('https://github.com/','https://GITHUB.COM/'),
+   DEFAULT_INDEX_URL.replace('https://github.com/','https://github.com:443/'),
+   DEFAULT_INDEX_URL.replace('/index.json','/./index.json'),
+   DEFAULT_INDEX_URL.replace(`/download/${defaultTag}/index.json`,`/download/x/../${defaultTag}/index.json`),
+   DEFAULT_INDEX_URL.replace('/index.json','/index%2ejson'),
+   DEFAULT_INDEX_URL.replace('/index.json','/%69ndex.json'),
   ]){
    await assert.rejects(svc.inspect({root,url:sneaky}),/makecindy GitHub Release/);
   }
@@ -529,6 +530,7 @@ test('default and official banks are pinned and every question key is unique acr
  const official=JSON.parse(fsSync.readFileSync(p.join(__dirname,'../bank/official.json'),'utf8'));
  const defaults=JSON.parse(fsSync.readFileSync(p.join(__dirname,'../bank/catalog.json'),'utf8'));
  assert.match(PINNED_INDICES[DEFAULT_INDEX_URL]||'',/^[a-f0-9]{64}$/,DEFAULT_INDEX_URL+' must be pinned');
+ assert.match(PINNED_INDICES['https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/index.json']||'',/^[a-f0-9]{64}$/,'v3 index pin must remain built in');
  assert.match(PINNED_INDICES['https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json']||'',/^[a-f0-9]{64}$/,'v2 index pin must remain built in');
  assert.ok(Array.isArray(defaults)&&defaults.length===10);
  assert.ok(Array.isArray(official));
