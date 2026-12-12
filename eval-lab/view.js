@@ -1,6 +1,7 @@
 const channel=new BroadcastChannel('eval-lab'),pending=new Map();
-channel.onmessage=({data:m})=>{if(m?.type==='job-progress'){state.job=m.job;renderJob();return;}if(m?.type==='download-progress'){downloadProgress(m);return;}if(m?.type==='progress'){message(m.message);return;}if(m?.type==='response'&&pending.has(m.id)){const p=pending.get(m.id);clearInterval(p.timer);clearTimeout(p.deadline);pending.delete(m.id);m.ok?p.resolve(m.result):p.reject(Error(m.message));}};
-async function rpc(action,args={}){const wake=await fetch('/wake');if(!wake.ok)throw Error('插件未能唤醒');return new Promise((resolve,reject)=>{const id=crypto.randomUUID(),m={type:'request',id,action,args};const send=()=>channel.postMessage(m);const timer=setInterval(send,700),deadline=setTimeout(()=>{clearInterval(timer);pending.delete(id);reject(Error('响应尚未到达，请查看任务状态；不要重复启动评测。'));},action==='status'?15000:900000);pending.set(id,{resolve,reject,timer,deadline});send();});}
+function resetPendingDeadline(actionName,ms){for(const [id,p]of pending){if(p.action!==actionName)continue;clearTimeout(p.deadline);p.deadline=setTimeout(()=>{clearInterval(p.timer);pending.delete(id);p.reject(Error('响应尚未到达，请查看任务状态；不要重复启动评测。'));},ms);}}
+channel.onmessage=({data:m})=>{if(m?.type==='job-progress'){state.job=m.job;renderJob();return;}if(m?.type==='regrade-progress'){state.regrade=m.regrade;if(m.regrade?.active)resetPendingDeadline('regrade_start',900000);if(typeof renderRegradeBanner==='function')renderRegradeBanner();return;}if(m?.type==='download-progress'){resetPendingDeadline('regrade_start',900000);downloadProgress(m);return;}if(m?.type==='progress'){message(m.message);return;}if(m?.type==='response'&&pending.has(m.id)){const p=pending.get(m.id);clearInterval(p.timer);clearTimeout(p.deadline);pending.delete(m.id);m.ok?p.resolve(m.result):p.reject(Error(m.message));}};
+async function rpc(action,args={}){const wake=await fetch('/wake');if(!wake.ok)throw Error('插件未能唤醒');return new Promise((resolve,reject)=>{const id=crypto.randomUUID(),m={type:'request',id,action,args};const send=()=>channel.postMessage(m);const ms=action==='status'?15000:900000;const timer=setInterval(send,700),deadline=setTimeout(()=>{clearInterval(timer);pending.delete(id);reject(Error('响应尚未到达，请查看任务状态；不要重复启动评测。'));},ms);pending.set(id,{action,resolve,reject,timer,deadline});send();});}
 const $=s=>document.querySelector(s),tr=(t,params)=>window.evalTranslate?window.evalTranslate(t,params):t;
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let state={banks:[],models:[],runs:[],drafts:[]},bankId='default',busy=false,refreshing=false,modelStamp='',onlineIndex=null,dismissedJobId=null,modelsLoaded=false;
@@ -217,8 +218,8 @@ function renderPermission(){
  for(const b of document.querySelectorAll('[data-permission]')){b.setAttribute('aria-checked',String(b.dataset.permission===mode));b.tabIndex=b.dataset.permission===mode?0:-1;}
  $('#permission-note').textContent=tr(mode==='bypassPermissions'?'主任务和 Worker 不再逐项审批，耗时通常更短；只在信任题库时使用。成绩按权限分开记录。':'主任务和 Worker 的操作由 Cindy 自动审批，遇到需要确认的操作会暂停。成绩按权限分开记录。');
 }
-let historyBankId=null,scoreMode='latest',historyQuestion='',historyBatch='',standingsRows=[],standingsQuestions=[],historySourceNumber=null,paretoAxis='auto',barMetric='score',collapseEfforts='auto',expandedModelGroups=new Set(),costRefreshBusy=false,costRefreshNotice='';
-try{historyBankId=localStorage.getItem('eval-history-bank');}catch{}
+let historyBankId=null,scoreMode='latest',historyQuestion='',historyBatch='',standingsRows=[],standingsQuestions=[],historySourceNumber=null,paretoAxis='auto',barMetric='score',collapseEfforts='auto',expandedModelGroups=new Set(),costRefreshBusy=false,costRefreshNotice='',showArchivedBanks=false,regradeBusyUi=false;
+try{historyBankId=localStorage.getItem('eval-history-bank');showArchivedBanks=localStorage.getItem('eval-show-archived-banks')==='1';}catch{}
 const scoreText=n=>Number(n).toFixed(2);
 const dateText=at=>at?new Date(at).toLocaleDateString(window.evalLocale==='zh-CN'?'zh-CN':'en'):tr('时间未知');
 const scoreTone=n=>n==null?'tone-neutral':n>=0.8?'tone-high':n>=0.4?'tone-mid':'tone-low';
@@ -230,7 +231,7 @@ function openRunDetail(r){
  if(!r)return;
  const val=EvalStandings.value(r),tone=scoreTone(val);
  $('#detail-title').textContent=(r.question||questionTitle(r.questionKey||''))+(r.revision?' · '+r.revision:'');
- $('#detail-note').textContent=modelTitle(r);
+ $('#detail-note').textContent=modelTitle(r)+(r.regradedFromRevision?' · '+tr('离线重评自 {rev}',{rev:r.regradedFromRevision}):'');
  const scoreDisplay=r.status==='graded'&&val!=null?`${scoreText(val)} / 1`:window.evalRunStatus(r.status);
  const exactNote=r.scoreExact!=null&&r.scoreExact!==scoreText(val)?` (${r.scoreExact})`:'';
  const metricsHtml=r.metrics?.length?`<div class="detail-metrics">${r.metrics.map(m=>{const gate=m.gatePassed===false?`<span class="pill tone-low">${esc(tr('未过门禁'))}</span>`:m.beatTarget?`<span class="pill tone-high">${esc(tr('达标'))} ★</span>`:`<span class="pill tone-high">${esc(tr('门禁通过'))}</span>`;return `<div class="detail-metric-row"><span>${esc(EvalStandings.formatMetric(m,tr('未过门禁')))}</span>${gate}</div>`;}).join('')}</div>`:'';
@@ -338,13 +339,21 @@ function history(){
  const engLbl=r=>{const m=state.models.find(x=>x.provider===r.provider&&x.harness===r.harness&&(x.agentDeviceId||'')===(r.agentDeviceId||''))||state.models.find(x=>x.provider===r.provider&&x.harness===r.harness);if(r.harness==='acp'&&m?.harnessName)return m.harnessName;return typeof engineLabel==='function'?engineLabel(r.harness):r.harness||'';};
  const open=new Set([...document.querySelectorAll('[data-standing][open]')].map(e=>e.dataset.standing));const openQuestions=new Set([...document.querySelectorAll('[data-question-score][open]')].map(e=>e.dataset.questionScore));
  const historicalBanks=Array.isArray(state.historicalBanks)?state.historicalBanks:[];
- const banks=[...state.banks,...historicalBanks],knownSources=new Set(banks.flatMap(b=>(b.questions||[]).flatMap(q=>q.sourceKeys||[q.sourceKey])).filter(Boolean)),unlinked=new Map();
+ const includeArchived=typeof showArchivedBanks==='boolean'?showArchivedBanks:true;
+ const knownSources=new Set([...state.banks,...historicalBanks].flatMap(b=>(b.questions||[]).flatMap(q=>q.sourceKeys||[q.sourceKey])).filter(Boolean)),unlinked=new Map();
+ const banks=includeArchived?[...state.banks,...historicalBanks]:[...state.banks];
  for(const r of state.runs)if(r.sourceKey&&!knownSources.has(r.sourceKey)){if(!unlinked.has(r.sourceKey))unlinked.set(r.sourceKey,new Map());unlinked.get(r.sourceKey).set(EvalStandings.questionKey(r),{questionId:r.questionId,title:r.question,revision:r.revision,releaseHash:r.releaseHash,distributionHash:r.distributionHash,sourceKey:r.sourceKey});}
  const unlinkedOffset=banks.length;
  for(const [source,versions]of [...unlinked].sort(([a],[b])=>a.localeCompare(b)))banks.push({id:'history-source:'+source,name:tr('未关联题库')+' '+(banks.length-unlinkedOffset+1),historicalOnly:true,sourceNumber:banks.length-unlinkedOffset+1,questions:[...versions.values()]});
  if(!banks.some(b=>b.id===historyBankId))historyBankId=bankId;
  const selectedBank=banks.find(b=>b.id===historyBankId)||banks[0];
  $('#history-filter').innerHTML=banks.map(b=>`<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('');$('#history-filter').value=selectedBank?.id||'';
+ if($('#history-archived-wrap'))$('#history-archived-wrap').hidden=!historicalBanks.length&&!includeArchived;
+ if($('#show-archived-banks'))$('#show-archived-banks').checked=includeArchived;
+ if($('#show-archived-banks-label'))$('#show-archived-banks-label').textContent=historicalBanks.length?tr('显示历史题库 ({count})',{count:historicalBanks.length}):tr('显示历史题库');
+ if($('#archived-bank-bar'))$('#archived-bank-bar').hidden=!selectedBank?.historicalSuite;
+ if($('#archived-bank-meta')&&selectedBank?.historicalSuite)$('#archived-bank-meta').textContent=tr('正在查看只读历史题库；不需要时可清理该版本成绩与独占缓存。');
+ if(typeof renderRegradeBanner==='function')renderRegradeBanner(selectedBank);
  historySourceNumber=selectedBank?.sourceNumber??null;
  const current=(selectedBank?.questions||[]).map(q=>({...q,questionId:q.questionId||q.key.split(':').pop().split('@')[0]}));
  const sources=new Set(current.flatMap(q=>q.sourceKeys||[q.sourceKey]).filter(Boolean));
@@ -402,8 +411,7 @@ function history(){
    ?(r.costKnownCount>0&&r.answered>0?`${tr('未知')} (${tr('已记录 {known}/{total} 题费用',{known:r.costKnownCount,total:r.answered})})`:tr('未知'))
    :(esc(fmtCTot(r.costUSD))+(r.costApproximate?' ('+tr('官方牌价折算')+')':''));
   return `<details class="standing" data-standing="${esc(r.key)}" ${open.has(r.key)?'open':''}><summary><span class="rank${r.complete&&i===0?' rank-1':''}">${rankText}</span><span class="standing-model"><span class="standing-head-row"><strong>${esc(modelName(r))}</strong>${tags}</span><span class="standing-sub">${[showSubEngine?esc(subEngine):'',esc(subProv),esc(dateText(r.updatedAt)),`${r.attempts} ${esc(tr('份记录'))}`].filter(Boolean).join(' · ')}</span>${miniStrip}</span><span class="standing-stats">${statLines.length?statLines.map(l=>`<span>${esc(l)}</span>`).join(''):`<span>${esc(tr('费用未知'))}</span>`}</span><span class="standing-score standing-score-col"><span class="standing-score-line"><strong>${scoreText(r.total)}</strong><span class="score-denom">/ ${r.required}</span><span class="pill ${tone}">${pct.toFixed(0)}%</span></span><span class="score-bar"><span class="score-fill ${tone}" style="width:${pct.toFixed(1)}%"></span></span><small>${r.complete?tr('已测齐'):tr('已得分')+' · '+tr('已测')+' '+r.answered+' / '+r.required}</small></span><span class="standing-chevron" aria-hidden="true">⌄</span></summary><div class="standing-details"><p class="hint">${tr('耗时')}：${r.totalDurationSeconds==null?tr('未知'):esc(fmtDur(r.totalDurationSeconds))} · ${tr('Token 用量')}：${r.totalTokens==null?tr('未知'):esc(EvalStandings.formatTokens(r.totalTokens))} · ${tr('费用 USD')}：${costDetailText} · ${tr('未知费用不记零；完整成绩与未测齐成绩分开排序。')}</p>${r.details.map(d=>`<details class="question-scores" data-question-score="${esc(r.key+EvalStandings.questionKey(d.question))}" ${openQuestions.has(r.key+EvalStandings.questionKey(d.question))?'open':''}><summary><span>${esc(d.question.title||d.question.questionId)}${d.metrics?`<small>${d.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join(' · ')}</small>`:''}</span><span>${d.score==null?tr('待补测'):scoreText(d.score)+' / 1'}${d.recentBlocked?' · '+tr('最近一次环境受阻'):''}<small>${d.records.length} ${tr('份记录')}</small></span></summary>${d.records.length?d.records.map(x=>`<div class="attempt"><span>${esc(dateText(EvalStandings.stamp(x)))} · ${x.status==='graded'?scoreText(EvalStandings.value(x))+' / 1':esc(window.evalRunStatus(x.status))}${d.selected.includes(x)?' · '+tr('已计入'):''}${x.interrupted?' · '+esc(tr('含重启中断')):''}${x.metrics?`<small>${x.metrics.map(m=>esc(EvalStandings.formatMetric(m,tr('未过门禁')))).join(' · ')}</small>`:''}</span><button class="quiet" data-detail="${esc(x.runId)}">${tr('详情')}</button></div>`).join(''):`<p class="hint">${tr('尚无此版本的有效成绩')}</p>`}</details>`).join('')}</div></details>`;
- }).join('')||(selectedBank?.id==='default'&&historicalBanks.length?`<div class="empty history-empty"><p>${esc(tr('当前题库还没有成绩。历史版本成绩已完整保留，可切换下方历史题库查看：'))}</p><div class="actions">${historicalBanks.map(hb=>`<button type="button" class="small" data-jump-history-bank="${esc(hb.id)}">${esc(hb.name)}</button>`).join('')}</div></div>`:`<p class="empty">${tr('这个题库还没有成绩。开始评测后，模型总成绩会显示在这里。')}</p>`);
- for(const b of document.querySelectorAll('[data-jump-history-bank]'))b.onclick=()=>{historyBankId=b.dataset.jumpHistoryBank;historyQuestion='';historyBatch='';if(typeof expandedModelGroups!=='undefined'&&expandedModelGroups?.clear)expandedModelGroups.clear();if(typeof collapseEfforts!=='undefined')collapseEfforts='auto';if(typeof costRefreshNotice!=='undefined')costRefreshNotice='';try{if(typeof localStorage!=='undefined')localStorage.setItem('eval-history-bank',historyBankId);}catch{}history();};
+ }).join('')||`<p class="empty">${tr('这个题库还没有成绩。开始评测后，模型总成绩会显示在这里。')}</p>`;
  if(typeof renderHistoryMatrix==='function')renderHistoryMatrix(standingsRows,standingsQuestions);
  if(typeof openRunDetail==='function'){
   for(const b of document.querySelectorAll('[data-detail]'))b.onclick=()=>openRunDetail(state.runs.find(x=>x.runId===b.dataset.detail));
@@ -606,6 +614,82 @@ $('#confirm-bank').onclick=()=>{
  $('#bank-dialog').close();
 };
 $('#history-filter').onchange=()=>{historyBankId=$('#history-filter').value;historyQuestion='';historyBatch='';expandedModelGroups.clear();collapseEfforts='auto';costRefreshNotice='';try{localStorage.setItem('eval-history-bank',historyBankId);}catch{}history();};
+if($('#show-archived-banks'))$('#show-archived-banks').onchange=()=>{showArchivedBanks=$('#show-archived-banks').checked;try{localStorage.setItem('eval-show-archived-banks',showArchivedBanks?'1':'0');}catch{}if(!showArchivedBanks&&(state.historicalBanks||[]).some(b=>b.id===historyBankId)){historyBankId=bankId||'default';historyQuestion='';historyBatch='';try{localStorage.setItem('eval-history-bank',historyBankId);}catch{}}history();};
+let pendingDeleteArchived=null;
+if($('#delete-archived-bank'))$('#delete-archived-bank').onclick=()=>{
+ const target=(state.historicalBanks||[]).find(b=>b.id===historyBankId);
+ if(!target)return;
+ pendingDeleteArchived=target;
+ const tSources=new Set((target.questions||[]).flatMap(q=>q.sourceKeys||[q.sourceKey]).filter(Boolean));
+ const tKeys=new Set((target.questions||[]).map(q=>EvalStandings.questionKey(q)));
+ const matchedCount=(state.runs||[]).filter(r=>r?.sourceKey&&tSources.has(r.sourceKey)&&tKeys.has(EvalStandings.questionKey(r))).length;
+ if($('#delete-archived-summary'))$('#delete-archived-summary').textContent=tr('确定删除历史题库「{name}」吗？该题库关联 {count} 条历史记录，将同时清理其独占的旧题包与索引缓存。',{name:target.name,count:matchedCount});
+ $('#delete-archived-dialog')?.showModal();
+};
+if($('#confirm-delete-archived'))bind('#confirm-delete-archived',async()=>{
+ const target=pendingDeleteArchived;if(!target)return;
+ const res=await rpc('delete_historical_bank',{bankId:target.id});
+ $('#delete-archived-dialog')?.close();
+ pendingDeleteArchived=null;
+ historyBankId=bankId||'default';historyQuestion='';historyBatch='';
+ try{localStorage.setItem('eval-history-bank',historyBankId);}catch{}
+ await refresh();
+ const sharedNote=res?.preservedSharedRuns>0?tr('（已保留 {count} 条与其他题库共用的记录）',{count:res.preservedSharedRuns}):'';
+ message(tr('已删除历史题库「{name}」：清理 {runs} 条成绩记录、{banks} 个独占题包缓存。',{name:target.name,runs:res?.deletedRuns||0,banks:res?.deletedBanks||0})+sharedNote);
+});
+function renderRegradeBanner(selectedBank){
+ const box=$('#regrade-banner');if(!box)return;
+ const cur=selectedBank||[...state.banks,...(state.historicalBanks||[])].find(b=>b.id===historyBankId)||state.banks[0];
+ const rg=state.regrade;
+ if(cur?.id!=='default'||!rg||(!rg.active&&!(rg.eligibleCount>0))){box.hidden=true;return;}
+ box.hidden=false;
+ const titleEl=$('#regrade-banner-title'),detailEl=$('#regrade-banner-detail'),meterEl=$('#regrade-meter'),startBtn=$('#regrade-start'),cancelBtn=$('#regrade-cancel');
+ if(rg.active){
+  if(titleEl)titleEl.textContent=rg.phase==='downloading'?tr('正在准备目标题库以进行离线重评…'):tr('正在离线重评历史答卷 ({current} / {total})',{current:rg.current||0,total:rg.total||0});
+  if(detailEl)detailEl.textContent=rg.phase==='downloading'?tr('仅下载并校验题面一致的目标题包，不调用任何模型。'):`${rg.model||''}${rg.effort?' · '+effortLabel(null,rg.effort):''}${rg.questionTitle?' · '+rg.questionTitle:''}`;
+  if(meterEl){meterEl.hidden=false;meterEl.max=Math.max(1,rg.total||1);meterEl.value=rg.completed||0;}
+  if(startBtn)startBtn.hidden=true;
+  if(cancelBtn){cancelBtn.hidden=false;cancelBtn.disabled=false;}
+ }else{
+  const totalQ=(state.banks.find(b=>b.id==='default')?.questions||[]).length;
+  const remainQ=Math.max(0,totalQ-(rg.questionCount||0));
+  if(titleEl)titleEl.textContent=tr('检测到 {questions} 道题与历史版本题面完全一致，有 {runs} 份旧答卷可 0 费用离线重评',{questions:rg.questionCount||0,runs:rg.eligibleCount||0});
+  if(detailEl)detailEl.textContent=remainQ>0?tr('覆盖 {configs} 组模型配置；仅用新评分器本地重算已有答卷快照，不产生模型费用。完成后可在「开始评测」点「仅选待补测」只补跑其余 {remain} 道题。',{configs:rg.configCount||0,remain:remainQ}):tr('覆盖 {configs} 组模型配置；仅用新评分器本地重算已有答卷快照，不产生模型费用。',{configs:rg.configCount||0});
+  if(meterEl)meterEl.hidden=true;
+  if(startBtn){startBtn.hidden=false;startBtn.disabled=regradeBusyUi;startBtn.textContent=tr('0 费用离线重评 ({count} 份)',{count:rg.eligibleCount||0});}
+  if(cancelBtn)cancelBtn.hidden=true;
+ }
+}
+if($('#regrade-start'))bind('#regrade-start',async()=>{
+ if(regradeBusyUi)return;
+ regradeBusyUi=true;renderRegradeBanner();
+ try{
+  message('正在核对可离线重评的题包与下载体积…');
+  const preview=await rpc('regrade_preview');
+  if(!preview?.eligibleCount){message('当前没有可离线重评的历史答卷。');await refresh();return;}
+  const dl=preview.download;
+  if(dl?.needsDownload){
+   const ok=await confirmDownload(dl);
+   if(!ok){message('已取消离线重评。');return;}
+  }
+  const res=await rpc('regrade_start',{
+   downloadConfirmed:Boolean(dl?.needsDownload),
+   ...(dl?.indexId?{expectedIndexId:dl.indexId}:{}),
+   ...(dl?.indexIds?{expectedIndexIds:dl.indexIds}:{}),
+  });
+  await refresh();
+  if(res?.cancelled){
+   message(tr('离线重评已停止：已完成 {completed} / {total} 份（已生成成绩保留，可随时继续）。',{completed:res.completed||0,total:res.total||0}));
+  }else{
+   const errNote=res?.errors>0?tr('，{errors} 份跳过',{errors:res.errors}):'';
+   message(tr('离线重评完成：已生成 {graded} 份新成绩（0 模型费用{err}）；可在「开始评测」点击「仅选待补测」补跑其余题目。',{graded:res?.graded||0,err:errNote}));
+  }
+ }finally{regradeBusyUi=false;renderRegradeBanner();}
+});
+if($('#regrade-cancel'))$('#regrade-cancel').onclick=async()=>{
+ $('#regrade-cancel').disabled=true;
+ try{await rpc('regrade_cancel');message('正在停止离线重评（等待当前单题评分收尾）…');}catch(e){message(e.message);}
+};
 $('#history-question').onchange=()=>{historyQuestion=$('#history-question').value;historyBatch='';history();};$('#history-batch').onchange=()=>{historyBatch=$('#history-batch').value;history();};
 for(const b of document.querySelectorAll('[data-score-mode]'))b.onclick=()=>{scoreMode=b.dataset.scoreMode;for(const x of document.querySelectorAll('[data-score-mode]'))x.setAttribute('aria-pressed',String(x===b));history();};
 $('#view-results').onclick=()=>{const jb=state.job&&state.banks.find(b=>state.job.items?.some(i=>b.questions?.some(q=>questionMatches(q,i.question))));if(jb){historyBankId=jb.id;historyQuestion='';historyBatch='';try{localStorage.setItem('eval-history-bank',historyBankId);}catch{}history();}tab('tab-history');};

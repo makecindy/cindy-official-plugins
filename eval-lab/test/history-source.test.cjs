@@ -109,20 +109,23 @@ test('archived historical suites group multi-question runs without unlinked bank
    runs:[run('r-a',v3Q1,'src-v3-a'),run('r-b',v3Q2,'src-v3-b'),run('r-foreign',{title:'Foreign',questionId:'f',revision:'v1',releaseHash:'rf',distributionHash:'df'},'src-foreign')],
    models:[],
   },
-  bankId:'default',historyBankId:'default',historyQuestion:'',historyBatch:'',scoreMode:'latest',standingsRows:[],standingsQuestions:[],
+  bankId:'default',historyBankId:'default',historyQuestion:'',historyBatch:'',scoreMode:'latest',showArchivedBanks:false,standingsRows:[],standingsQuestions:[],
   EvalStandings:require('../standings.js'),esc:String,tr:t=>t,dateText:()=>'',scoreText:String,bind:(_,fn)=>{click=fn;},message(){},rpc:async(_,args)=>{exported=args;return {saved:true};},
  };
  vm.runInNewContext(code.slice(code.indexOf('function history(){'),code.indexOf('\nfunction ',code.indexOf('function history(){')+1)),context);
  vm.runInNewContext(code.match(/^bind\('#export'.*$/m)[0],context);
  context.history();
- // Default v4 is empty and surfaces quick-jump button to archived v3; v3 runs do NOT leak into 未关联题库; foreign local run starts cleanly at 未关联题库 1.
- assert.match($('#history').innerHTML,/data-jump-history-bank="history-suite:v3"/);
- assert.match($('#history-filter').innerHTML,/history-suite:v3/);
+ // Default hides archived suites from main dropdown without exploding them into 未关联题库; foreign local run starts cleanly at 未关联题库 1.
+ assert.doesNotMatch($('#history-filter').innerHTML,/history-suite:v3/);
  assert.doesNotMatch($('#history-filter').innerHTML,/history-source:src-v3-/);
  assert.match($('#history-filter').innerHTML,/未关联题库 1/);
  assert.doesNotMatch($('#history-filter').innerHTML,/未关联题库 2/);
- // Selecting archived v3 enables full 2-question standings, NOT single-question disabled mode, and exports with archived suite title.
- context.historyBankId='history-suite:v3';context.historyQuestion='';context.history();await click();
+ assert.equal($('#history-archived-wrap').hidden,false);
+ assert.equal($('#archived-bank-bar').hidden,true);
+ // Enabling showArchivedBanks exposes archived v3 with full 2-question standings, delete bar, and proper export title.
+ context.showArchivedBanks=true;context.historyBankId='history-suite:v3';context.historyQuestion='';context.history();await click();
+ assert.match($('#history-filter').innerHTML,/history-suite:v3/);
+ assert.equal($('#archived-bank-bar').hidden,false);
  assert.doesNotMatch($('#history-question').innerHTML,/<option value="" disabled>/);
  assert.match($('#history-question').innerHTML,/全部历史题目/);
  assert.match($('#standings-note').textContent,/历史版本题库（只读）/);

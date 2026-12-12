@@ -376,6 +376,18 @@ button.small{min-height:36px;padding:6px 16px 6px 13px;font-size:13px}
 .detail-metric-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 12px;background:var(--paper);border:1px solid var(--line);border-radius:10px;font-size:13px;font-variant-numeric:tabular-nums}
 .detail-reason{margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--hover);font-size:12px;color:var(--muted)}
 .detail-warning{margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--warn-bg);font-size:12px;color:var(--warn-fg)}
+.history-archived-row{margin:10px 0 4px}
+.archived-bank-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:8px 0 12px;padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:var(--paper)}
+.regrade-banner{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:10px 0 16px;padding:14px 16px;border-radius:12px;border:1px solid var(--line);background:var(--paper)}
+.regrade-banner-body{flex:1;min-width:220px}
+.regrade-banner-body strong{display:block;font-size:13.5px;font-weight:650;margin-bottom:3px}
+.regrade-banner-body progress{display:block;width:100%;height:7px;margin-top:8px;accent-color:var(--text)}
+.regrade-banner-actions{display:flex;align-items:center;gap:8px;flex:none}
+button.danger,button.danger-quiet{color:#dc2626}
+button.danger{border-color:#dc2626;background:#dc2626;color:#fff;font-weight:600}
+button.danger:hover:not(:disabled){background:#b91c1c;border-color:#b91c1c}
+button.danger-quiet{border-color:color-mix(in srgb,#dc2626 35%,var(--line));background:transparent}
+button.danger-quiet:hover:not(:disabled){background:color-mix(in srgb,#dc2626 10%,transparent)}
 
 /* Social share poster dialog */
 .share-dialog{width:min(760px,calc(100vw - 24px));max-height:min(92vh,880px);padding:20px 22px}

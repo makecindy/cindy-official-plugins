@@ -28,6 +28,15 @@ function sha256(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
+function candidateHash(files) {
+  if (!files || typeof files !== 'object') return undefined;
+  const entries = Object.entries(files)
+    .filter(([name]) => name.startsWith('candidate/'))
+    .sort(([a], [b]) => a.localeCompare(b));
+  if (!entries.length) return undefined;
+  return sha256(Buffer.from(JSON.stringify(Object.fromEntries(entries)), 'utf8'));
+}
+
 function parseArgs(argv) {
   const opts = {
     tag: '',
@@ -246,14 +255,18 @@ export async function syncEvalBank(opts) {
     );
   }
 
-  const nextCatalog = parsed.questions.map((q) => ({
-    key: q.key,
-    title: q.title,
-    revision: q.revision,
-    releaseHash: q.sourceManifestSha256,
-    distributionHash: sha256(Buffer.from(JSON.stringify(q.files), 'utf8')),
-    installedKey: `online:${sha256(Buffer.from(JSON.stringify(q), 'utf8'))}:${q.key}`,
-  }));
+  const nextCatalog = parsed.questions.map((q) => {
+    const candidateSha256 = candidateHash(q.files);
+    return {
+      key: q.key,
+      title: q.title,
+      revision: q.revision,
+      releaseHash: q.sourceManifestSha256,
+      distributionHash: sha256(Buffer.from(JSON.stringify(q.files), 'utf8')),
+      ...(candidateSha256 ? { candidateSha256 } : {}),
+      installedKey: `online:${sha256(Buffer.from(JSON.stringify(q), 'utf8'))}:${q.key}`,
+    };
+  });
 
   const prevCatalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
   const prevCatalogStr = `${JSON.stringify(prevCatalog, null, 2)}\n`;

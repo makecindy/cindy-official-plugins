@@ -2,7 +2,7 @@
 const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto'),https=require('node:https');
 const {pipeline}=require('node:stream/promises');const {Transform}=require('node:stream');const {createWriteStream}=require('node:fs');
 const {checkPlatform}=require('./question-platform.cjs');
-const {validateSpec}=require('../lib/core.cjs');
+const {validateSpec,candidateHash}=require('../lib/core.cjs');
 const readMetadata=require('./read-metadata.cjs');
 const python=require('./python-runtime.cjs');
 const digest=b=>crypto.createHash('sha256').update(b).digest('hex');
@@ -129,7 +129,7 @@ function service({base,within,runCommand,fetchFile=download,platform=process.pla
  }
 
 
- function project(indexId,index,url='',pinned=false){return {indexId,pinned:pinned||Object.hasOwn(PINNED_INDICES,url),platform:index.platform,questions:index.questions.map(q=>{const uniqueArtifacts=[...new Set(q.layers.map(l=>l.artifact))];return {key:q.key,title:q.title,revision:q.revision,questionId:q.key.split('@')[0],releaseHash:q.sourceManifestSha256,distributionHash:digest(JSON.stringify(q.files)),installedKey:'online:'+digest(JSON.stringify(q))+':'+q.key,bytes:uniqueArtifacts.reduce((n,k)=>n+index.artifacts[k].bytes,0),expandedBytes:q.layers.reduce((n,l)=>n+index.artifacts[l.artifact].expandedBytes,0),layerArtifacts:uniqueArtifacts.map(k=>({artifact:k,bytes:index.artifacts[k].bytes}))};})};}
+ function project(indexId,index,url='',pinned=false){return {indexId,pinned:pinned||Object.hasOwn(PINNED_INDICES,url),platform:index.platform,questions:index.questions.map(q=>{const uniqueArtifacts=[...new Set(q.layers.map(l=>l.artifact))],candSha=candidateHash(q.files);return {key:q.key,title:q.title,revision:q.revision,questionId:q.key.split('@')[0],releaseHash:q.sourceManifestSha256,distributionHash:digest(JSON.stringify(q.files)),...(candSha?{candidateSha256:candSha}:{}),installedKey:'online:'+digest(JSON.stringify(q))+':'+q.key,bytes:uniqueArtifacts.reduce((n,k)=>n+index.artifacts[k].bytes,0),expandedBytes:q.layers.reduce((n,l)=>n+index.artifacts[l.artifact].expandedBytes,0),layerArtifacts:uniqueArtifacts.map(k=>({artifact:k,bytes:index.artifacts[k].bytes}))};})};}
  async function cached(p){
   const h=await home(p.root),canonicalUrl=source(p.url).href,expected=pinnedSha256(canonicalUrl,p.expectedSha256);let entries;try{entries=await fs.readdir(path.join(h,'indices'));}catch(e){if(e.code==='ENOENT')return {questions:[]};throw e;}
   const found=[];
