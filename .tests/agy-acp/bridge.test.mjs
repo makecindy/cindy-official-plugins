@@ -423,6 +423,7 @@ if (!STATE) process.stdin.on('end', () => {
 `;
 
 function makeFixture(t, { withAgy = true, extraEnv = {} } = {}) {
+  t.signal.throwIfAborted();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const bin = path.join(dir, 'bin');
@@ -506,8 +507,27 @@ function readPid(file) {
   return text ? Number(text) : null;
 }
 
-function startWorker(env, onNotification) {
-  const child = spawn(process.execPath, [path.join(root, 'worker.js')], { env, cwd: os.tmpdir(), stdio: 'pipe' });
+// A suite timeout can cancel a test between awaits. Its body may resume even
+// after the after-hooks have run, so guard late spawns as well as live children.
+function spawnFixture({ signal }, entry, env, args = []) {
+  signal.throwIfAborted();
+  const child = spawn(process.execPath, [path.join(root, entry), ...args], { env, cwd: os.tmpdir(), stdio: 'pipe' });
+  let fallback;
+  const stop = () => {
+    child.stdin.end();
+    // Allow the bridge its own EOF and termination grace periods to reap agy.
+    fallback = setTimeout(() => child.kill('SIGKILL'), 8_000).unref();
+  };
+  signal.addEventListener('abort', stop, { once: true });
+  child.once('close', () => {
+    signal.removeEventListener('abort', stop);
+    clearTimeout(fallback);
+  });
+  return child;
+}
+
+function startWorker(t, env, onNotification) {
+  const child = spawnFixture(t, 'worker.js', env);
   const stderr = collect(child.stderr);
   const closed = waitClose(child);
   const waiting = new Map();
@@ -533,15 +553,32 @@ function startWorker(env, onNotification) {
   };
 }
 
-function startBridge(env, args = []) {
-  const child = spawn(process.execPath, [path.join(root, 'agy-acp.js'), ...args], { env, cwd: os.tmpdir(), stdio: 'pipe' });
+function startBridge(t, env, args = []) {
+  const child = spawnFixture(t, 'agy-acp.js', env, args);
   return { child, stdout: collect(child.stdout), stderr: collect(child.stderr), closed: waitClose(child) };
 }
 
-describe('agy-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
+// Each case can launch multiple Node processes, in both plugin suites at once.
+describe('agy-acp plugin', { concurrency: 12, timeout: 20_000 }, () => {
+  test('cancellation closes the bridge and its CLI and blocks late worker launches', async (t) => {
+    const fixture = makeFixture(t);
+    const controller = new AbortController();
+    const bridge = startBridge(controller, fixture.env);
+    t.after(() => bridge.child.kill());
+    await waitFor(() => readPid(fixture.pidFile) !== null, 8_000, 'fake agy to start');
+    const pid = readPid(fixture.pidFile);
+    controller.abort();
+    assert.throws(() => {
+      const late = startWorker(controller, fixture.env);
+      t.after(() => late.close());
+    }, { name: 'AbortError' });
+    assert.equal((await bridge.closed).code, 0);
+    assert.equal(isAlive(pid), false);
+  });
+
   test('detect finds agy on PATH and reports its version', async (t) => {
     const fixture = makeFixture(t);
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     const response = await worker.call({ jsonrpc: '2.0', id: 1, method: 'detect', params: { locale: 'zh-CN' } });
     assert.equal(response.id, 1);
     assert.equal(response.result.available, true);
@@ -560,7 +597,7 @@ describe('agy-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
       return;
     }
     const fixture = makeFixture(t, { withAgy: false });
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     const zh = await worker.call({ jsonrpc: '2.0', id: 'a', method: 'detect', params: { locale: 'zh-CN' } });
     assert.equal(zh.result.available, false);
     assert.equal(zh.result.reason, 'not-installed');
@@ -574,7 +611,7 @@ describe('agy-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
 
   test('detect reports not-runnable when agy --version fails', async (t) => {
     const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_BROKEN: '1' } });
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     const response = await worker.call({ jsonrpc: '2.0', id: 3, method: 'detect', params: { locale: 'en' } });
     assert.equal(response.result.available, false);
     assert.equal(response.result.reason, 'not-runnable');
@@ -585,7 +622,7 @@ describe('agy-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
 
   test('agy-acp relays ACP bytes unchanged and exits with agy when stdin closes', async (t) => {
     const fixture = makeFixture(t);
-    const bridge = startBridge(fixture.env);
+    const bridge = startBridge(t, fixture.env);
     bridge.child.stdin.write(INITIALIZE);
     await waitFor(() => bridge.stdout.bytes().length >= EXPECTED_RESPONSE.length, 8_000, 'initialize response');
     assert.ok(bridge.stdout.bytes().equals(EXPECTED_RESPONSE), `stdout was ${JSON.stringify(bridge.stdout.text())}`);
@@ -613,7 +650,7 @@ describe('agy-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
     const launchFile = path.join(os.tmpdir(), `agy-acp-launch-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
     t.after(() => fs.rmSync(launchFile, { force: true }));
     const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_VERSION: '1.5.13', FAKE_AGY_LAUNCHFILE: launchFile, ...extraEnv } });
-    const bridge = startBridge(fixture.env, ['--cindy-remote-workspace']);
+    const bridge = startBridge(t, fixture.env, ['--cindy-remote-workspace']);
     // A failing case must not leave the entry (and the fake agy behind it) running.
     t.after(() => bridge.child.kill());
     const messages = () => bridge.stdout.text().split('\n').filter(Boolean).map((line) => JSON.parse(line));
@@ -1665,7 +1702,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
 
   test('remote-workspace mode refuses an Antigravity CLI older than the version it was checked with', async (t) => {
     const fixture = makeFixture(t); // the fake reports 0.2.2
-    const bridge = startBridge(fixture.env, ['--cindy-remote-workspace']);
+    const bridge = startBridge(t, fixture.env, ['--cindy-remote-workspace']);
     const { code } = await bridge.closed;
     assert.equal(code, 78);
     assert.equal(bridge.stdout.bytes().length, 0);
@@ -1716,7 +1753,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     const launchFile = path.join(os.tmpdir(), `agy-acp-guest-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
     t.after(() => fs.rmSync(launchFile, { force: true }));
     const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_VERSION: '1.5.13', FAKE_AGY_LAUNCHFILE: launchFile } });
-    const bridge = startBridge(fixture.env, ['--cindy-remote-workspace', '--cindy-guest-workspace']);
+    const bridge = startBridge(t, fixture.env, ['--cindy-remote-workspace', '--cindy-guest-workspace']);
     t.after(() => bridge.child.kill());
     const messages = () => bridge.stdout.text().split('\n').filter(Boolean).map((line) => JSON.parse(line));
     const send = (message) => bridge.child.stdin.write(JSON.stringify(message) + '\n');
@@ -1736,7 +1773,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     // POSIX: the SIGTERM handler must stop a agy that ignores stdin EOF.
     // Windows: TerminateProcess skips handlers; agy must see EOF on its stdin and exit.
     const fixture = makeFixture(t, { extraEnv: isWin ? {} : { FAKE_AGY_IGNORE_EOF: '1' } });
-    const bridge = startBridge(fixture.env);
+    const bridge = startBridge(t, fixture.env);
     await waitFor(() => readPid(fixture.pidFile) !== null, 8_000, 'fake agy to start');
     const pid = readPid(fixture.pidFile);
     assert.ok(isAlive(pid), 'fake agy is running before the stop');
@@ -1750,7 +1787,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
   test('agy-acp force-stops a agy that lingers after stdin closes', async (t) => {
     // Windows: exercises the taskkill /T tree kill (cmd.exe shim and node).
     const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_IGNORE_EOF: '1' } });
-    const bridge = startBridge(fixture.env);
+    const bridge = startBridge(t, fixture.env);
     await waitFor(() => readPid(fixture.pidFile) !== null, 8_000, 'fake agy to start');
     const pid = readPid(fixture.pidFile);
     assert.ok(isAlive(pid), 'fake agy is running before stdin closes');
@@ -1924,7 +1961,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     const fixture = makeFixture(t);
     const state = path.join(fixture.dir, 'agy-state');
     fixture.env.FAKE_AGY_STATE = state;
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     const call = async (id, method, params) => (await worker.call({ jsonrpc: '2.0', id, method, params })).result;
     const capabilities = { canSignIn: true, canSignOut: true };
     assert.deepEqual(await call(1, 'account', {}), { supported: true, ...capabilities, signedIn: false });
@@ -1945,7 +1982,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     const fixture = makeFixture(t);
     const state = path.join(fixture.dir, 'agy-state');
     fixture.env.FAKE_AGY_STATE = state;
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => worker.close());
     let id = 0;
     const call = (method, params) => worker.call({ jsonrpc: '2.0', id: ++id, method, params });
@@ -1964,7 +2001,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_LOGIN: 'hang' } });
     const state = path.join(fixture.dir, 'agy-state');
     fixture.env.FAKE_AGY_STATE = state;
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     const login = worker.call({ jsonrpc: '2.0', id: 1, ...SIGN_IN });
     await waitFor(() => fs.existsSync(state + '.log') && fs.readFileSync(state + '.log', 'utf8').includes('authenticate'),
       5_000, 'sign-in sent to agy');
@@ -1979,7 +2016,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     const fixture = makeFixture(t);
     const state = path.join(fixture.dir, 'agy-state');
     fixture.env.FAKE_AGY_STATE = state;
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => worker.close());
     let id = 0;
     const call = async (method, params) => (await worker.call({ jsonrpc: '2.0', id: ++id, method, params })).result;
@@ -2014,7 +2051,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     const state = path.join(fixture.dir, 'agy-state');
     fs.writeFileSync(state, 'signed-in');
     fixture.env.FAKE_AGY_STATE = state;
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => worker.close());
     let id = 0;
     const call = async (method, params) => (await worker.call({ jsonrpc: '2.0', id: ++id, method, params })).result;
@@ -2074,7 +2111,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     const customBin = path.join(fixture.dir, isWin ? 'custom-agy.cmd' : 'custom-agy');
     fs.copyFileSync(fixture.agyPath, customBin);
     if (!isWin) fs.chmodSync(customBin, 0o755);
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => { if (fs.existsSync(fixture.dir)) fs.writeFileSync(modelGate, ''); return worker.close(); });
     const listing = worker.call({ jsonrpc: '2.0', id: 1, method: 'listModels', params: {} });
     const sent = () => fs.existsSync(state + '.log') ? fs.readFileSync(state + '.log', 'utf8') : '';
@@ -2095,7 +2132,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     fs.writeFileSync(state, 'signed-in');
     fixture.env.FAKE_AGY_STATE = state;
     fixture.env.FAKE_AGY_RESUME_GATE = resumeGate;
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => { if (fs.existsSync(fixture.dir)) fs.writeFileSync(resumeGate, ''); return worker.close(); });
     const args = { harnessId: 'agy' };
     assert.equal((await worker.call({ jsonrpc: '2.0', id: 1, method: 'listModels', params: {} })).result.sessionId, 'fake-session');
@@ -2114,13 +2151,13 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
       return;
     }
     const request = { jsonrpc: '2.0', id: 1, method: 'accountStatus', params: { harnessId: 'agy' } };
-    const missing = startWorker(makeFixture(t, { withAgy: false }).env);
+    const missing = startWorker(t, makeFixture(t, { withAgy: false }).env);
     t.after(() => missing.close());
     assert.equal((await missing.call(request)).result, null);
 
     const crashing = makeFixture(t, { extraEnv: { FAKE_AGY_CRASH: '1' } });
     crashing.env.FAKE_AGY_STATE = path.join(crashing.dir, 'agy-state');
-    const worker = startWorker(crashing.env);
+    const worker = startWorker(t, crashing.env);
     t.after(() => worker.close());
     assert.equal((await worker.call(request)).result, null);
   });
@@ -2510,7 +2547,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
       return;
     }
     const fixture = makeFixture(t, { withAgy: false });
-    const bridge = startBridge(fixture.env);
+    const bridge = startBridge(t, fixture.env);
     const { code } = await bridge.closed;
     assert.equal(code, 127);
     assert.equal(bridge.stdout.bytes().length, 0);
@@ -2547,7 +2584,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     }
 
     const env = { ...fixture.env, FAKE_AGY_ARGSFILE: argsFile };
-    const worker = startWorker(env);
+    const worker = startWorker(t, env);
     t.after(() => worker.close());
 
     // Malformed, relative, missing, and non-runnable paths are rejected without saving config.json.
@@ -2599,7 +2636,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     const bridgeEnv = { ...env };
     delete bridgeEnv.FAKE_AGY_STATE;
     const callsBeforeAcp = fs.readFileSync(callsFile, 'utf8').trim().split(/\r?\n/).length;
-    const bridge = startBridge(bridgeEnv);
+    const bridge = startBridge(t, bridgeEnv);
     bridge.child.stdin.write(INITIALIZE);
     await waitFor(() => bridge.stdout.bytes().length >= EXPECTED_RESPONSE.length, 8_000, 'custom agy initialize');
     bridge.child.stdin.end();
@@ -2622,7 +2659,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     assert.doesNotMatch(missingDetect.result.message, /antigravity\.google/i);
     const blockedInstall = await worker.call({ jsonrpc: '2.0', id: 14, method: 'cliMaintenance', params: { action: 'install' } });
     assert.deepEqual(blockedInstall.result, { error: 'custom-path' });
-    const brokenBridge = startBridge(bridgeEnv);
+    const brokenBridge = startBridge(t, bridgeEnv);
     const brokenClosed = await brokenBridge.closed;
     assert.equal(brokenClosed.code, 127);
     assert.match(brokenBridge.stderr.text(), /configured Antigravity CLI path/);
@@ -2935,7 +2972,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
       fs.chmodSync(binB, 0o755);
     }
 
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => worker.close());
 
     // Start a hanging login on the default binary, then fire overlapping saves A (slow) and B (fast).
@@ -2981,7 +3018,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
       fs.chmodSync(binB, 0o755);
     }
 
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => worker.close());
 
     // Start login on default binary which hangs before replying to initialize.
@@ -3132,7 +3169,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
       fs.chmodSync(slowBin, 0o755);
     }
 
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => worker.close());
 
     const save = worker.call({ jsonrpc: '2.0', id: 1, method: 'setCustomPath', params: { path: slowBin, locale: 'en' } });
@@ -3248,7 +3285,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     fs.writeFileSync(binB, `#!/bin/sh\nFAKE_AGY_VERSION=2.2.2 FAKE_AGY_LOGIN= FAKE_AGY_IGNORE_TERM= exec "${process.execPath}" "${script}" "$@"\n`);
     fs.chmodSync(binB, 0o755);
 
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => worker.close());
 
     // The default binary never answers `initialize` and ignores SIGTERM.
@@ -3382,12 +3419,12 @@ process.stdin.on('end', () => process.exit(0));
       fs.chmodSync(customBin, 0o755);
     }
 
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => worker.close());
     const saved = await worker.call({ jsonrpc: '2.0', id: 1, method: 'setCustomPath', params: { path: customBin, locale: 'en' } });
     assert.equal(saved.result.ok, true);
 
-    const bridge = startBridge(fixture.env);
+    const bridge = startBridge(t, fixture.env);
     t.after(() => bridge.child.kill());
     bridge.child.stdin.write(INITIALIZE);
     await waitFor(() => bridge.stdout.text().includes('\n'), 8_000, 'initialize answer');
@@ -3405,7 +3442,7 @@ process.stdin.on('end', () => process.exit(0));
     const state = path.join(fixture.dir, 'agy-state');
     fs.writeFileSync(state, 'signed-in');
     fixture.env.FAKE_AGY_STATE = state;
-    const bridge = startBridge(fixture.env);
+    const bridge = startBridge(t, fixture.env);
     t.after(() => bridge.child.kill());
     const messages = () => bridge.stdout.text().split('\n').filter(Boolean).map((line) => JSON.parse(line));
     const send = (message) => bridge.child.stdin.write(JSON.stringify(message) + '\n');
@@ -3451,18 +3488,18 @@ process.stdin.on('end', () => process.exit(0));
     }
 
     // Without a configured path, the agy on PATH is refused for a remote workspace.
-    const refused = startBridge(fixture.env, ['--cindy-remote-workspace']);
+    const refused = startBridge(t, fixture.env, ['--cindy-remote-workspace']);
     assert.notEqual((await refused.closed).code, 0);
     assert.match(refused.stderr.text(), /1\.5\.13/);
     assert.ok(!fs.existsSync(callsFile), 'the configured binary has not been used yet');
 
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => worker.close());
     const saved = await worker.call({ jsonrpc: '2.0', id: 1, method: 'setCustomPath', params: { path: customBin, locale: 'en' } });
     assert.equal(saved.result.ok, true);
     const callsAfterSave = fs.readFileSync(callsFile, 'utf8').trim().split(/\r?\n/).length;
 
-    const bridge = startBridge(fixture.env, ['--cindy-remote-workspace', '--cindy-guest-workspace']);
+    const bridge = startBridge(t, fixture.env, ['--cindy-remote-workspace', '--cindy-guest-workspace']);
     t.after(() => bridge.child.kill());
     const messages = () => bridge.stdout.text().split('\n').filter(Boolean).map((line) => JSON.parse(line));
     const send = (message) => bridge.child.stdin.write(JSON.stringify(message) + '\n');
@@ -3665,7 +3702,7 @@ test('usage polling returns quota and skips CLI self-update on Windows', async (
   const launchFile = path.join(fixture.dir, 'usage-launch.txt');
   const state = path.join(fixture.dir, 'state');
   fs.writeFileSync(state, 'signed-in');
-  const worker = startWorker({ ...fixture.env, FAKE_AGY_LAUNCHFILE: launchFile, FAKE_AGY_STATE: state });
+  const worker = startWorker(t, { ...fixture.env, FAKE_AGY_LAUNCHFILE: launchFile, FAKE_AGY_STATE: state });
   t.after(() => worker.close());
   const { result } = await worker.call({ jsonrpc: '2.0', id: 1, method: 'usage' });
   assert.deepEqual(result.windows, [{ label: 'Test · weekly', remainingPercent: 50, ...(official ? { windowMinutes: 10080 } : {}) }]);
@@ -3693,7 +3730,7 @@ if (official) test('usage polling scopes both quota periods to the account’s a
     const fixture = makeFixture(t);
     const state = path.join(fixture.dir, 'state');
     fs.writeFileSync(state, 'signed-in');
-    const worker = startWorker({ ...fixture.env, FAKE_AGY_STATE: state,
+    const worker = startWorker(t, { ...fixture.env, FAKE_AGY_STATE: state,
       FAKE_USAGE_GROUPS: JSON.stringify(groups), FAKE_MODEL_CATALOG: JSON.stringify(catalog) });
     t.after(() => worker.close());
     const { result } = await worker.call({ jsonrpc: '2.0', id: 1, method: 'usage' });
@@ -3725,7 +3762,7 @@ if (official) test('returns quota before model scopes, identifies the usage dead
     ${FAKE_AGY_SOURCE}
   `);
   const notifications = [];
-  const worker = startWorker({ ...env, FAKE_AGY_STATE: state, QUOTA_MODE: mode,
+  const worker = startWorker(t, { ...env, FAKE_AGY_STATE: state, QUOTA_MODE: mode,
     FAKE_USAGE_GROUPS: JSON.stringify([{ name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: 0.6 }] }]),
     FAKE_MODEL_CATALOG: JSON.stringify([{ value: 'gemini-test', name: 'Gemini Test' }]),
     NODE_OPTIONS: '--require "' + preload.split(path.sep).join('/') + '"' }, msg => notifications.push(msg));
@@ -3775,7 +3812,7 @@ if (official) test('quota failures back off across worker restarts and a success
   const workerEnv = { ...env, FAKE_AGY_STATE: state, TEST_CLOCK: clock, TEST_LAUNCHES: launches, TEST_OUTCOME: outcome,
     NODE_OPTIONS: '--require "' + preload.split(path.sep).join('/') + '"' };
   fs.writeFileSync(clock, String(now));
-  let worker = startWorker(workerEnv);
+  let worker = startWorker(t, workerEnv);
   t.after(() => worker.close());
   let id = 0;
   const poll = () => worker.call({ jsonrpc: '2.0', id: ++id, method: 'usage' }).then(reply => reply.result);
@@ -3787,7 +3824,7 @@ if (official) test('quota failures back off across worker restarts and a success
     assert.deepEqual(await Promise.all([poll(), poll()]), [null, null]);
     if (index === 0) {
       await worker.close();
-      worker = startWorker(workerEnv);
+      worker = startWorker(t, workerEnv);
     }
     for (let elapsed = 30_000; elapsed < minutes * 60_000; elapsed += 30_000) {
       advance(30_000);
@@ -3862,7 +3899,7 @@ if (official) test('binds usage checks to the opening ACP account and removes a 
       });
     }`);
   const landing = 'https://accounts.google.com/v3/signin/continue?plt=test&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini';
-  const bridge = startBridge({ ...fx.env, TEST_CONTROL: control, TEST_LANDING: landing });
+  const bridge = startBridge(t, { ...fx.env, TEST_CONTROL: control, TEST_LANDING: landing });
   t.after(() => bridge.child.stdin.end());
   let next = 0;
   const send = method => {
@@ -4124,7 +4161,7 @@ for (let n = 0; n < ${notifications}; n++) {
 }
 process.stdout.write('', () => process.exit(0));
 `, 'utf8');
-    const bridge = startBridge(fixture.env);
+    const bridge = startBridge(t, fixture.env);
     t.after(() => bridge.child.kill());
     bridge.child.stdout.pause();
     await waitFor(() => readPid(fixture.pidFile) !== null, 8_000, 'fake agy to start');
@@ -4756,7 +4793,7 @@ process.stdin.on('data', (chunk) => {
 process.stdin.on('end', () => process.stdout.write('', () => process.exit(0)));
 `;
     fs.writeFileSync(path.join(fixture.dir, 'fake-agy.js'), script, 'utf8');
-    const bridge = startBridge(fixture.env, args);
+    const bridge = startBridge(t, fixture.env, args);
     t.after(() => bridge.child.kill());
     const messages = () => bridge.stdout.text().split('\n').filter(Boolean).map((line) => JSON.parse(line));
     const send = (message) => bridge.child.stdin.write(JSON.stringify(message) + '\n');
