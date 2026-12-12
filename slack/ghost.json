@@ -1,0 +1,539 @@
+{
+  "schemaVersion": 3,
+  "minCindyVersion": "0.1.175",
+  "id": "slack",
+  "name": "Slack",
+  "description": "独立连接一个或多个 Slack 工作区：直接打开 Slack 链接、搜索消息与文件、阅读频道/私信/线程、查看图片、下载或上传附件、发送消息与加表情回应。多台电脑可独立使用，不影响 Slack IM 机器人绑定。",
+  "whenToUse": "需要读取 Slack 消息或线程链接、搜索 Slack 聊天记录与文件、查看频道或私信历史、查同事信息、看图、下载/上传附件、发 Slack 消息或加表情回应时使用。多机共用且与 Slack IM 机器人解耦，需先在「插件」→「Slack」或对话授权卡中连接工作区。",
+  "version": "1.0.0",
+  "author": "Cindy",
+  "icon": "assets/icon.png",
+  "entry": "main.js",
+  "launch": "on-demand",
+  "settingsHtml": "settings.html",
+  "command": "slack",
+  "cindy": {
+    "media": [
+      "deposit"
+    ]
+  },
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "manual": {
+    "items": [
+      {
+        "dir": "manual/usage",
+        "name": "usage",
+        "description": "Slack search syntax, multi-workspace selection, file handling, and write confirmation rules."
+      }
+    ]
+  },
+  "network": {
+    "hosts": [
+      "slack.com",
+      "files.slack.com"
+    ],
+    "secrets": [
+      {
+        "key": "slack_account",
+        "label": "Slack 账号",
+        "source": "oauth",
+        "hint": "通过 Cindy 官方 Slack 授权连接工作区，支持多工作区与多设备独立使用；令牌由 Cindy 加密托管并自动刷新。",
+        "inject": {
+          "header": "Authorization",
+          "format": "Bearer {value}",
+          "hosts": [
+            "slack.com",
+            "files.slack.com"
+          ]
+        },
+        "oauth": {
+          "authorizeUrl": "https://slack.com/oauth/v2/authorize",
+          "tokenUrl": "https://slack.com/api/oauth.v2.access",
+          "scopes": [
+            "channels:read",
+            "channels:history",
+            "groups:read",
+            "groups:history",
+            "im:read",
+            "im:history",
+            "im:write",
+            "mpim:read",
+            "mpim:history",
+            "mpim:write",
+            "search:read",
+            "users:read",
+            "users:read.email",
+            "reactions:read",
+            "reactions:write",
+            "chat:write",
+            "files:read",
+            "files:write"
+          ],
+          "scopeDelimiter": ",",
+          "scopeParam": "user_scope",
+          "pkce": false,
+          "redirectPort": 53689,
+          "tokenBroker": "slack",
+          "brokerBounce": {
+            "path": "/slack/bounce",
+            "callbackPath": "/callback"
+          },
+          "identity": {
+            "url": "https://slack.com/api/auth.test",
+            "labelPath": "team_id",
+            "displayTemplate": "{team} · @{user}"
+          }
+        }
+      }
+    ]
+  },
+  "setup": {
+    "requires": [
+      {
+        "anyOf": [
+          "secret:slack_account"
+        ]
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "slack_accounts",
+      "description": "列出当前已连接的 Slack 工作区账号（id、工作区与用户名、状态、是否默认）。多工作区场景先调此工具获取 account id；传入 verify=true 时会实时调用 auth.test 校验连接可用性。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "verify": {
+            "type": "boolean",
+            "description": "可选：true 时对指定 account 或全部已连接账号调用 auth.test 核验实时状态，默认 false"
+          },
+          "account": {
+            "type": "string",
+            "description": "可选：仅核验指定的账号 id（配合 verify=true）"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "slack_open_url",
+      "description": "直接解析并读取一条 Slack 网页消息或线程链接（https://<workspace>.slack.com/archives/<channel_id>/p<ts>?thread_ts=...），返回目标消息、频道信息、线程回复及发信人名称，适合用户直接贴 Slack 链接时一键读取。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Slack 消息或线程链接"
+          },
+          "account": {
+            "type": "string",
+            "description": "可选：目标工作区的账号 id（来自 slack_accounts）；单工作区或用默认账号时可省略"
+          },
+          "include_thread": {
+            "type": "boolean",
+            "description": "是否同时读取整条线程回复，默认 true"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "线程消息返回条数上限，默认 50"
+          },
+          "resolve_users": {
+            "type": "boolean",
+            "description": "是否将用户 ID 解析为姓名与显示名，默认 true"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "slack_search",
+      "description": "在已连接的 Slack 工作区中搜索消息或文件。支持 Slack 原生搜索修饰符（in:#频道、from:@用户、after:YYYY-MM-DD、before:YYYY-MM-DD、has:link、is:thread 等）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "搜索词或 Slack 原生查询语法"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "messages",
+              "files"
+            ],
+            "description": "搜索类型：messages（默认）或 files"
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "timestamp",
+              "score"
+            ],
+            "description": "排序方式：timestamp（默认）或 score"
+          },
+          "sort_dir": {
+            "type": "string",
+            "enum": [
+              "desc",
+              "asc"
+            ],
+            "description": "排序方向：desc（默认）或 asc"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "每页条数，默认 20"
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "页码，默认 1"
+          },
+          "account": {
+            "type": "string",
+            "description": "可选：目标工作区的账号 id（来自 slack_accounts）"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "slack_channels",
+      "description": "列出当前 Slack 账号可访问的频道与私信列表（支持按名称过滤），或传入 channel_id 查看单个频道详情与成员列表。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "可选：传入时查询该频道/私信详情（conversations.info），省略时列出频道列表"
+          },
+          "types": {
+            "type": "string",
+            "description": "可选：频道类型逗号分隔，默认 public_channel,private_channel（可加 im,mpim）"
+          },
+          "query": {
+            "type": "string",
+            "description": "可选：按频道名、主题或用途做不区分大小写子串过滤"
+          },
+          "exclude_archived": {
+            "type": "boolean",
+            "description": "是否排除已归档频道，默认 true"
+          },
+          "include_members": {
+            "type": "boolean",
+            "description": "仅在传 channel_id 时生效：是否顺带拉取前一批成员 ID，默认 false"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "单页返回条数，默认 100"
+          },
+          "cursor": {
+            "type": "string",
+            "description": "分页游标（上一次返回的 next_cursor）"
+          },
+          "account": {
+            "type": "string",
+            "description": "可选：目标工作区的账号 id（来自 slack_accounts）"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "slack_history",
+      "description": "读取指定 Slack 频道/私信的近期消息历史，或传入 thread_ts 读取某条线程的全部回复。支持时间区间（oldest / latest）、分页和自动解析发信人姓名。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "频道或私信 ID（如 C01234567、G01234567、D01234567）"
+          },
+          "thread_ts": {
+            "type": "string",
+            "description": "可选：传入时读取该线程的全部回复（conversations.replies）；省略时读取频道消息流"
+          },
+          "oldest": {
+            "type": "string",
+            "description": "可选：起始 Unix 时间戳（含），如 1700000000.000000"
+          },
+          "latest": {
+            "type": "string",
+            "description": "可选：截止 Unix 时间戳（含）"
+          },
+          "inclusive": {
+            "type": "boolean",
+            "description": "是否包含 oldest / latest 边界时间戳，默认 true"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "返回消息条数上限，默认 30"
+          },
+          "cursor": {
+            "type": "string",
+            "description": "分页游标（上一次返回的 next_cursor）"
+          },
+          "resolve_users": {
+            "type": "boolean",
+            "description": "是否将消息中的用户 ID 解析为姓名与显示名，默认 true"
+          },
+          "account": {
+            "type": "string",
+            "description": "可选：目标工作区的账号 id（来自 slack_accounts）"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "slack_users",
+      "description": "查询 Slack 工作区成员：可按 user_id 精确查详情、按 email 查找，或按关键词/分页列出工作区成员。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "可选：精确查询单个用户 ID（users.info）"
+          },
+          "email": {
+            "type": "string",
+            "description": "可选：按邮箱精确查找用户（users.lookupByEmail）"
+          },
+          "query": {
+            "type": "string",
+            "description": "可选：按姓名、显示名、用户名或邮箱子串过滤成员列表"
+          },
+          "include_bots": {
+            "type": "boolean",
+            "description": "列表过滤时是否包含 bot 与已停用账号，默认 false"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "单页条数，默认 100"
+          },
+          "cursor": {
+            "type": "string",
+            "description": "分页游标"
+          },
+          "account": {
+            "type": "string",
+            "description": "可选：目标工作区的账号 id（来自 slack_accounts）"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "slack_files",
+      "description": "查看或下载 Slack 附件：list 列出文件、info 查看文件元信息、view_image 拉取图片并存入 Cindy 媒体库返回可展示的受管地址、download 将附件直接保存到本地目录（需通过 ghost_call 顶层 save_dir 指定目标目录）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "info",
+              "view_image",
+              "download"
+            ],
+            "description": "操作类型：list / info / view_image / download"
+          },
+          "file_id": {
+            "type": "string",
+            "description": "文件 ID（info / view_image / download 必填，除非已提供 url_private）"
+          },
+          "url_private": {
+            "type": "string",
+            "description": "可选：来自 Slack 消息的 files.slack.com 私有地址（view_image / download 可直接传入，省略则先按 file_id 查询）"
+          },
+          "filename": {
+            "type": "string",
+            "description": "可选：download 时的建议保存文件名"
+          },
+          "channel_id": {
+            "type": "string",
+            "description": "可选：list 时按频道过滤"
+          },
+          "user_id": {
+            "type": "string",
+            "description": "可选：list 时按上传者过滤"
+          },
+          "types": {
+            "type": "string",
+            "description": "可选：list 时按文件类型过滤（如 images,pdfs,docs）"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "list 每页条数，默认 20"
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "list 页码，默认 1"
+          },
+          "account": {
+            "type": "string",
+            "description": "可选：目标工作区的账号 id（来自 slack_accounts）"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "slack_send_message",
+      "description": "以已授权的 Slack 用户身份发送、编辑或删除消息（action=send/update/delete）。必须基于用户明确意图执行。发送私信时可传 user_ids 自动打开或定位私信会话。返回严格的三态结果 execution（executed / not_executed / unknown）；若为 unknown 严禁盲目重试，应先查 slack_history 核对是否已发出。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "send",
+              "update",
+              "delete"
+            ],
+            "description": "操作类型：send（默认）/ update / delete"
+          },
+          "channel_id": {
+            "type": "string",
+            "description": "目标频道或私信 ID（send 时若传 user_ids 可省略；update/delete 必填）"
+          },
+          "user_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 8,
+            "description": "可选（仅 send）：按用户 ID 列表打开 1v1 或多人私信后发送，与 channel_id 二选一"
+          },
+          "text": {
+            "type": "string",
+            "description": "消息正文（send / update 必填，支持 Slack mrkdwn）"
+          },
+          "thread_ts": {
+            "type": "string",
+            "description": "可选（仅 send）：回复指定线程的父消息 ts"
+          },
+          "reply_broadcast": {
+            "type": "boolean",
+            "description": "可选（仅 send 且带 thread_ts）：是否同时转发到主频道，默认 false"
+          },
+          "ts": {
+            "type": "string",
+            "description": "目标消息的 ts（update / delete 必填）"
+          },
+          "account": {
+            "type": "string",
+            "description": "可选：目标工作区的账号 id（来自 slack_accounts）"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "slack_react",
+      "description": "查看或增删 Slack 消息的表情回应（action=get/add/remove）。add 与 remove 必须基于用户明确意图执行，并返回严格三态 execution（executed / not_executed / unknown）；unknown 时先用 action=get 核对，不要盲目重试。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "get",
+              "add",
+              "remove"
+            ],
+            "description": "操作类型：get / add / remove"
+          },
+          "channel_id": {
+            "type": "string",
+            "description": "消息所在频道或私信 ID"
+          },
+          "ts": {
+            "type": "string",
+            "description": "消息时间戳 ts"
+          },
+          "name": {
+            "type": "string",
+            "description": "表情名称（不含冒号，如 thumbsup、eyes；add / remove 必填）"
+          },
+          "account": {
+            "type": "string",
+            "description": "可选：目标工作区的账号 id（来自 slack_accounts）"
+          }
+        },
+        "required": [
+          "action",
+          "channel_id",
+          "ts"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "slack_upload_file",
+      "description": "上传并分享单个本地文件到 Slack 频道、私信或线程。调用方须将单个本地文件绝对路径通过 ghost_call 顶层 dir 参数交付（由 Cindy 宿主生成一次性过户票据）。必须基于用户明确意图执行，并返回严格三态 execution（executed / not_executed / unknown）；unknown 时先查 slack_history / slack_files 核对，不要盲目重试。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "description": "目标频道或私信 ID"
+          },
+          "thread_ts": {
+            "type": "string",
+            "description": "可选：分享到指定线程的父消息 ts"
+          },
+          "title": {
+            "type": "string",
+            "description": "可选：文件标题，缺省使用原文件名"
+          },
+          "initial_comment": {
+            "type": "string",
+            "description": "可选：随文件一起发送的附言"
+          },
+          "account": {
+            "type": "string",
+            "description": "可选：目标工作区的账号 id（来自 slack_accounts）"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

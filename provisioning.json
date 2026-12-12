@@ -156,6 +156,11 @@
         "emails": []
       }
     },
+    "slack": {
+      "audience": {
+        "emails": []
+      }
+    },
     "eval-lab": {
       "audience": {
         "emails": []
