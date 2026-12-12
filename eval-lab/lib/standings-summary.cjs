@@ -60,6 +60,47 @@ function summarizePareto(entries,axis){
  };
 }
 
+function summarizeEffortScaling(entries){
+ const costScaling=EvalCharts.analyzeEffortScaling(entries,'cost');
+ const timeScaling=EvalCharts.analyzeEffortScaling(entries,'time');
+ const timeByGroup=new Map(timeScaling.groups.map(g=>[g.groupKey,g]));
+ return costScaling.groups.map(g=>{
+  const tg=timeByGroup.get(g.groupKey);
+  const sample=g.best.row||{};
+  return {
+   model:sample.model||g.name,
+   harness:sample.harness||null,
+   provider:sample.provider||null,
+   ...(sample.agentDeviceId?{agentDeviceId:sample.agentDeviceId}:{}),
+   ...(sample.permissionMode?{permissionMode:sample.permissionMode}:{}),
+   ...(g.speed?{fast:g.speed==='ultrafast'?'ultrafast':true}:{}),
+   bestEffort:g.best.row?.effort||null,
+   tiers:g.tiers.map(t=>({
+    effort:t.row?.effort||null,
+    ...(t.row?.executedEfforts?.length?{executedEfforts:t.row.executedEfforts}:{}),
+    complete:!!t.complete,
+    scorePct:roundNum(t.scorePct,2),
+    avgCostUSD:roundNum(t.avgCostUSD,4),
+    avgDurationSeconds:roundNum(t.avgDurationSeconds,2),
+    costDominated:costScaling.dominatedByKey.has(t.key),
+    timeDominated:timeScaling.dominatedByKey.has(t.key),
+   })),
+   costInflection:g.dominated.length?{
+    sweetSpotEffort:g.sweetSpot?.row?.effort||null,
+    sweetSpotScorePct:roundNum(g.sweetSpot?.scorePct,2),
+    sweetSpotAvgCostUSD:roundNum(g.sweetSpot?.avgCostUSD,4),
+    dominatedEfforts:g.dominated.map(d=>d.entry.row?.effort).filter(Boolean),
+   }:null,
+   timeInflection:tg&&tg.dominated.length?{
+    sweetSpotEffort:tg.sweetSpot?.row?.effort||null,
+    sweetSpotScorePct:roundNum(tg.sweetSpot?.scorePct,2),
+    sweetSpotAvgDurationSeconds:roundNum(tg.sweetSpot?.avgDurationSeconds,2),
+    dominatedEfforts:tg.dominated.map(d=>d.entry.row?.effort).filter(Boolean),
+   }:null,
+  };
+ });
+}
+
 function summarizeStandings(rawRuns,questions,options={}){
  const mode=options.mode==='average'?'average':'latest';
  const includeDetails=options.includeQuestionMatrix!==false;
@@ -148,6 +189,7 @@ function summarizeStandings(rawRuns,questions,options={}){
   if(Object.hasOwn(statusCounts,r.status))statusCounts[r.status]++;
  }
 
+ const effortScaling=summarizeEffortScaling(entries);
  return {
   title:options.title||'',
   mode,
@@ -165,6 +207,7 @@ function summarizeStandings(rawRuns,questions,options={}){
    cost:{available:costPareto.available,frontier:costPareto.frontier,picks:costPareto.picks,missingCount:costPareto.missingCount,...(costPareto.missingModels.length?{missingModels:costPareto.missingModels}:{})},
    time:{available:timePareto.available,frontier:timePareto.frontier,picks:timePareto.picks,missingCount:timePareto.missingCount,...(timePareto.missingModels.length?{missingModels:timePareto.missingModels}:{})},
   },
+  ...(effortScaling.length?{effortScaling}:{}),
   standings,
   runSummary:statusCounts,
  };

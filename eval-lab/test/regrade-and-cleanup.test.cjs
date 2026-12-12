@@ -379,3 +379,42 @@ out.write_text(json.dumps({'status':'graded','items':{'a':bool(ok),'b':bool(ok a
   assert.equal(remaining[0].regradedFromBatchId,'batch-orig-1');
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+
+test('delete_runs safely deletes requested failed or batch runs, refuses while a batch is active, and keeps other runs intact',async()=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'eval-delete-runs-'));
+ try{
+  const realRoot=await fs.realpath(root);
+  const mkRun=async(runId,status)=>{
+   const dir=path.join(realRoot,'eval-lab-data/runs',runId);
+   await fs.mkdir(dir,{recursive:true});
+   await fs.writeFile(path.join(dir,'result.json'),JSON.stringify({runId,bank:'/b',question:'demo@v1',questionId:'demo',title:'Demo',revision:'v1',releaseHash:'1'.repeat(64),distributionHash:'1'.repeat(64),model:'m',provider:'p',harness:'codex',effort:'high',status,scoreExact:status==='graded'?'1':null,gradedAt:'2026-12-12T00:00:00Z'}));
+  };
+  await mkRun('run-keep','graded');
+  await mkRun('run-fail','failed');
+  await mkRun('run-invalid','environment_invalid');
+
+  let bc,cfg={root:realRoot,batch:{id:'active-b',status:'running',items:[]}};const replies=[];
+  const cindy={
+   downloads:{start:async()=>({ok:true,token:'t'})},
+   library:async x=>{if(x.op==='write'){cfg=JSON.parse(x.content);return {ok:true};}return {ok:true,content:JSON.stringify(cfg)};},
+   node:{request:async x=>({ok:true,result:await dispatch(x.method,x.params)})},
+   tasks:{capabilities:async()=>({operations:['create','send','getRun']})},
+   onHostMessage(){},send:async()=>{},
+  };
+  const mainCode=await fs.readFile(path.join(__dirname,'../main.js'),'utf8');
+  vm.runInNewContext(mainCode,{cindy,crypto,fetch:async url=>url==='agent-models'?{ok:true,status:200,json:async()=>({ok:true,models:[]})}:url==='bank/official.json'?{ok:true,json:async()=>[]}:{ok:true,json:async()=>[]},BroadcastChannel:class{constructor(){bc=this;}postMessage(x){replies.push(x);}},Map,Error,JSON,Date,Set});
+  const ui=async(id,action,args={})=>{await bc.onmessage({data:{type:'request',id,action,args}});return replies.find(r=>r.id===id);};
+
+  const blocked=await ui('del-active','delete_runs',{runIds:['run-fail']});
+  assert.equal(blocked.ok,false);
+
+  cfg={root:realRoot,batch:{id:'done-b',status:'completed',items:[]}};
+  const okDel=await ui('del-failed','delete_runs',{runIds:['run-fail','run-invalid']});
+  assert.equal(okDel.ok,true);
+  assert.equal(okDel.result.deletedRuns,2);
+
+  await assert.rejects(fs.access(path.join(realRoot,'eval-lab-data/runs/run-fail')));
+  await assert.rejects(fs.access(path.join(realRoot,'eval-lab-data/runs/run-invalid')));
+  await fs.access(path.join(realRoot,'eval-lab-data/runs/run-keep'));
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});

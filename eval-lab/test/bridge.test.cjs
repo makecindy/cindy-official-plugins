@@ -1982,3 +1982,25 @@ test('idle Workers without terminal completion occupying all slots reveal coordi
  assert.match(b.config.batch.message,/未产生有效终态/);
  assert.equal(b.config.batch.items[0].waitReason,'Worker 未返回有效终态，等待检查或处理');
 });
+
+test('advanceCoordinator dispatches non-timing questions ahead of timing-sensitive perf-* questions and reports structured jobView counts',async()=>{
+ const b=bridge(),stateCalls=[];
+ const origNode=b.cindy.node.request;
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,waitingForUser:false,capacity:{hardLimit:2,remainingSlots:2},workers:[]});
+ b.cindy.node.request=async x=>{
+  if(x.method==='bank')return {ok:true,result:{questions:[{key:'online:fixture:perf-mobile-home-heat@v2'},{key:'online:fixture:opt-orca-dag-scheduler@v1'},{key:'online:fixture:perf-github-api-budget@v3'}]}};
+  if(['online_inspect','online_cached'].includes(x.method))return {ok:true,result:{indexId:'fixture',questions:[{key:'perf-mobile-home-heat@v2',installedKey:'online:fixture:perf-mobile-home-heat@v2'},{key:'opt-orca-dag-scheduler@v1',installedKey:'online:fixture:opt-orca-dag-scheduler@v1'},{key:'perf-github-api-budget@v3',installedKey:'online:fixture:perf-github-api-budget@v3'}]}};
+  if(x.method==='coordinator_state'){stateCalls.push(x.params);return origNode(x);}
+  return origNode(x);
+ };
+ await b.ui('start-order','start',{questions:['online:fixture:perf-mobile-home-heat@v2','online:fixture:opt-orca-dag-scheduler@v1','online:fixture:perf-github-api-budget@v3'],configurations:[configuration],concurrency:2});
+ const startRes=b.replies.find(r=>r.id==='start-order').result;
+ assert.equal(b.config.batch.items[0].question,'online:fixture:perf-mobile-home-heat@v2','batch.items preserves original request order');
+ const dispatchedRunIds=stateCalls.at(-1).assignments.map(a=>a.runId);
+ assert.equal(dispatchedRunIds.length,2);
+ const dispatchedQuestions=dispatchedRunIds.map(rid=>b.config.batch.items.find(i=>i.runId===rid).question);
+ assert.deepEqual(plain(dispatchedQuestions),['online:fixture:opt-orca-dag-scheduler@v1','online:fixture:perf-github-api-budget@v3'],'non-timing and deterministic perf questions dispatch before timing-sensitive perf-mobile-home-heat');
+ assert.equal(startRes.counts.pending,3);
+ assert.equal(startRes.counts.deferredTiming,0);
+ assert.equal(startRes.counts.graded,0);
+});

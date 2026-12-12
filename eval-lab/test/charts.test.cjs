@@ -362,3 +362,64 @@ test('cost-aware scatter collapse keeps priced effort visible, renders point pri
   assert.ok(Number.isFinite(lb.leaderX)&&Number.isFinite(lb.leaderY));
  }
 });
+
+test('effort scaling paths, diminishing-returns insight strip, and summarizeStandings effortScaling work across locales',()=>{
+ const {summarizeStandings}=require('../lib/standings-summary.cjs');
+ const qs=[q('a'),q('b')];
+ const rows=[
+  run('a','gpt-6.3-astra','0.70',{effort:'low',durationSeconds:90,costUSD:0.20}),
+  run('b','gpt-6.3-astra','0.70',{effort:'low',durationSeconds:110,costUSD:0.20}),
+  run('a','gpt-6.3-astra','0.92',{effort:'high',durationSeconds:220,costUSD:0.50}),
+  run('b','gpt-6.3-astra','0.88',{effort:'high',durationSeconds:260,costUSD:0.50}),
+  run('a','gpt-6.3-astra','0.86',{effort:'max',durationSeconds:480,costUSD:1.40}),
+  run('b','gpt-6.3-astra','0.86',{effort:'max',durationSeconds:520,costUSD:1.60}),
+  run('a','claude-opus-5-5','0.82',{effort:'medium',harness:'claude-code',durationSeconds:300,costUSD:0.90}),
+  run('b','claude-opus-5-5','0.82',{effort:'medium',harness:'claude-code',durationSeconds:320,costUSD:0.90}),
+ ];
+ const agg=aggregate(rows,qs,'latest');
+ const entries=EvalCharts.enrichRows(agg);
+ const scaling=EvalCharts.analyzeEffortScaling(entries,'cost');
+ assert.equal(scaling.groups.length,1);
+ assert.equal(scaling.groups[0].sweetSpot.row.effort,'high');
+ assert.deepEqual(scaling.groups[0].dominated.map(d=>d.entry.row.effort),['max']);
+
+ for(const locale of ['zh-CN','en','ja','ko']){
+  const t=(s,p)=>translate(locale,s,p);
+  const pareto=EvalCharts.renderParetoSectionHTML(entries,'cost',{t,interactive:true});
+  assert.equal(pareto.hasScalingPaths,true);
+  assert.match(pareto.svg,/class="aa-effort-path"/);
+  assert.match(pareto.svg,/class="aa-effort-path is-regress"/);
+  assert.match(pareto.html,/aa-scaling-strip/);
+  assert.match(pareto.html,/aa-leg-effort/);
+  if(locale!=='zh-CN')assert.doesNotMatch(pareto.html,/[\u3400-\u9fff]/,`Chinese leaked in ${locale} scaling strip`);
+ }
+
+ const summary=summarizeStandings(rows,qs,{title:'Scaling Bank',mode:'latest',collapseEfforts:false});
+ assert.equal(summary.effortScaling.length,1);
+ assert.equal(summary.effortScaling[0].model,'gpt-6.3-astra');
+ assert.equal(summary.effortScaling[0].bestEffort,'high');
+ assert.deepEqual(summary.effortScaling[0].tiers.map(t=>t.effort),['low','high','max']);
+ assert.equal(summary.effortScaling[0].costInflection.sweetSpotEffort,'high');
+ assert.deepEqual(summary.effortScaling[0].costInflection.dominatedEfforts,['max']);
+ assert.equal(summary.effortScaling[0].timeInflection.sweetSpotEffort,'high');
+ assert.deepEqual(summary.effortScaling[0].timeInflection.dominatedEfforts,['max']);
+});
+
+test('effort scaling splits speed modes, requires distinct efforts, and strip compares against the tier that beats each regression',()=>{
+ const qs=[q('a')];
+ // Same effort at normal/Fast speed is not an effort ladder.
+ const same=EvalCharts.enrichRows(aggregate([
+  run('a','gpt-6.3-astra','0.70',{effort:'medium',costUSD:0.2,durationSeconds:100}),
+  run('a','gpt-6.3-astra','0.70',{effort:'medium',fast:true,costUSD:0.5,durationSeconds:60}),
+ ],qs,'latest'));
+ assert.equal(EvalCharts.analyzeEffortScaling(same,'cost').groups.length,0);
+ // 70%/$0.20, 60%/$0.30, 90%/$1.00: the middle tier regresses against the low tier, not the high one.
+ const ladder=EvalCharts.enrichRows(aggregate([
+  run('a','gpt-6.3-astra','0.70',{effort:'low',costUSD:0.2,durationSeconds:100}),
+  run('a','gpt-6.3-astra','0.60',{effort:'medium',costUSD:0.3,durationSeconds:120}),
+  run('a','gpt-6.3-astra','0.90',{effort:'high',costUSD:1,durationSeconds:300}),
+ ],qs,'latest'));
+ const strip=EvalCharts.renderParetoSectionHTML(ladder,'cost',{t:(s,p)=>translate('en',s,p),interactive:true}).html;
+ assert.match(strip,/low already hits 70\.0%/);
+ assert.doesNotMatch(strip,/high already hits 90\.0%/);
+});
