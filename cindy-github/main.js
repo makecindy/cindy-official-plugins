@@ -6971,9 +6971,9 @@ function prReferenceRetry(settings) {
 }
 
 function prOpenTaskButton(sessionId, action) {
-  // Hosts navigate natively only to tasks on this computer; another computer's task
-  // goes through the click handoff, which replies with its device-qualified link.
-  var nativeLink = remoteSessionRef(sessionId) ? '' : ' data-ghost-session-link="cindy://session/' + prEsc(encodeURIComponent(sessionId)) + '"';
+  // Newer hosts navigate natively to both local and cross-device task links;
+  // older hosts strip the device-qualified attribute and fall back to pr:open-task.
+  var nativeLink = sessionId ? ' data-ghost-session-link="' + prEsc(prTaskUrl(sessionId)) + '"' : '';
   return '<button data-ghost-action="' + (action || 'pr:open-task') + '"' + nativeLink +
     ' style="display:inline-flex;align-items:center;padding:5px 10px;border:1px solid var(--border-default);' +
     'border-radius:9999px;background:transparent;color:var(--text-primary);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer">' +
@@ -10261,7 +10261,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
   if (activeFollowNotice) result.follow_model_fallback = true;
   if (card.scheduleTargetSessionId) {
     result.follow_session_id = card.scheduleTargetSessionId;
-    result.task_url = 'cindy://session/' + encodeURIComponent(card.scheduleTargetSessionId);
+    result.task_url = prTaskUrl(card.scheduleTargetSessionId);
   }
   if (followHandoff) result.follow_handoff = followHandoff;
   if (!delivered) { result.card_shown = false; notes.push(t('prCardNotShown')); }
@@ -11322,7 +11322,7 @@ async function prCardAction(msg) {
       card.manualStopOpen = hadManualStopNote ? false : !card.manualStopOpen;
     }
   } else if (action === 'pr:open-task' && card.scheduleTargetSessionId) {
-    var proxyNav = await handOffPr(card, action, settings, msg, 'cindy://session/' + encodeURIComponent(card.scheduleTargetSessionId));
+    var proxyNav = await handOffPr(card, action, settings, msg, prTaskUrl(card.scheduleTargetSessionId));
     card.note = proxyNav.unknown ? t('prHandoffUnknown') : proxyNav.ok ? null : t('prHandoffFailed');
   } else if (action === 'pr:follow' && PR_AGENT_ACTIONS[action](card)) {
     if (settings.unreadable) {
@@ -14382,7 +14382,7 @@ async function actionsCardAction(msg) {
     card.note = '';
     await actionsRefreshOwner(card);
     if (card.followOwner) {
-      var navigation = await handOffPr(card, 'pr:open-task', null, msg, 'cindy://session/' + encodeURIComponent(card.followOwner.sessionId));
+      var navigation = await handOffPr(card, 'pr:open-task', null, msg, prTaskUrl(card.followOwner.sessionId));
       card.note = navigation.unknown ? t('prHandoffUnknown') : navigation.ok ? '' : t('prHandoffFailed');
     }
     return actionsDraw(card);
