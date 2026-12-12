@@ -146,6 +146,56 @@
  function shouldAutoCollapseEfforts(entries,threshold=5){
   return (entries?.length||0)>threshold&&hasMultiEffortModels(entries);
  }
+ const EFFORT_RANK={default:0,minimal:1,low:2,medium:3,high:4,xhigh:5,max:6,ultra:7};
+ function effortOrderValue(e){
+  const raw=String(e?.row?.effort||'').trim().toLowerCase();
+  return Object.hasOwn(EFFORT_RANK,raw)?EFFORT_RANK[raw]:99;
+ }
+ function analyzeEffortScaling(entries,axis='cost'){
+  const xOf=axis==='cost'?(e=>e.avgCostUSD):(e=>e.avgDurationSeconds);
+  const groups=groupEntriesByModel(entries||[]).filter(g=>g.members.length>=2);
+  const dominatedByKey=new Map();
+  const analyzed=[];
+  for(const g of groups){
+   const tiers=[...g.members].sort((a,b)=>{
+    const ra=effortOrderValue(a),rb=effortOrderValue(b);
+    if(ra!==rb)return ra-rb;
+    const xa=xOf(a),xb=xOf(b);
+    if(Number.isFinite(xa)&&Number.isFinite(xb)&&xa!==xb)return xa-xb;
+    return String(a.row?.effort||'').localeCompare(String(b.row?.effort||''));
+   });
+   const plottedTiers=tiers.filter(e=>{const x=xOf(e);return Number.isFinite(x)&&x>0;}).map(e=>({...e,x:xOf(e),y:e.scorePct}));
+   const dominated=[];
+   for(const b of plottedTiers){
+    let bestBetter=null;
+    for(const a of plottedTiers){
+     if(a.key===b.key)continue;
+     if(b.complete&&!a.complete)continue;
+     if(a.x<b.x*(1-1e-6)&&a.scorePct>=b.scorePct-1e-6){
+      if(!bestBetter||a.scorePct>bestBetter.scorePct+1e-6||(Math.abs(a.scorePct-bestBetter.scorePct)<=1e-6&&a.x<bestBetter.x))bestBetter=a;
+     }
+    }
+    if(bestBetter){
+     const info={entry:b,better:bestBetter,scoreDelta:b.scorePct-bestBetter.scorePct,xRatio:bestBetter.x>0?b.x/bestBetter.x:null};
+     dominated.push(info);
+     dominatedByKey.set(b.key,info);
+    }
+   }
+   const nonDominated=plottedTiers.filter(e=>!dominatedByKey.has(e.key));
+   const sweetSpot=nonDominated.length?[...nonDominated].sort(compareBestScore)[0]:(plottedTiers.length?[...plottedTiers].sort(compareBestScore)[0]:g.best);
+   analyzed.push({
+    groupKey:g.groupKey,
+    name:g.best.name,
+    family:g.best.family,
+    best:g.best,
+    sweetSpot,
+    tiers,
+    plottedTiers,
+    dominated,
+   });
+  }
+  return {groups:analyzed,dominatedByKey};
+ }
  function visibleEntriesForScatter(entries,collapse,expandedGroups,opts={}){
   if(!collapse)return entries||[];
   const groups=groupEntriesByModel(entries);
@@ -227,7 +277,7 @@
   for(let e=minExp;e<=maxExp;e++)dec.push(Math.pow(10,e));
   return dec.length>=2?dec:[minVal,Math.sqrt(minVal*maxVal),maxVal];
  }
- function buildTooltip(e,t){
+ function buildTooltip(e,t,extra){
   const parts=[
    e.shortLabel,
    `${t('得分')}: ${e.total.toFixed(2)} / ${e.required} (${e.scorePct.toFixed(1)}%)`+(e.complete?'':` · ${t('已测')} ${e.answered}/${e.required}`),
@@ -237,6 +287,11 @@
   if(e.avgCostUSD!=null)parts.push(`${t('单题费用')}: ${fmtCostShort(e.avgCostUSD)} (${t('总费用')} ${fmtCostTotal(e.costUSD)}${multiAttempts})${e.costApproximate?' · '+t('含官方牌价折算'):''}`);
   else if((e.row?.costKnownCount||0)>0&&e.answered>0)parts.push(`${t('单题费用')}: ${t('未知')} (${t('已记录 {known}/{total} 题费用',{known:e.row.costKnownCount,total:e.answered})})`);
   if(e.avgTokens!=null)parts.push(`${t('单题 Token')}: ${fmtTokensShort(e.avgTokens)} (${t('总计')} ${fmtTokensShort(e.totalTokens)})`);
+  if(extra?.dominatedBy){
+   const b=extra.dominatedBy.better;
+   const betterEff=b.effortText||b.row?.effort||'';
+   parts.push(t('边际收益提示：同模型「{effort}」档更低花费已达 {score}%',{effort:betterEff,score:b.scorePct.toFixed(1)}));
+  }
   return parts.join('\n');
  }
  const BAR_SPECS={
@@ -543,8 +598,9 @@
    if(Number.isFinite(x)&&x>0)pts.push({...e,x,y:e.scorePct});
    else missingEntries.push(e);
   }
-  if(pts.length<2)return {svg:'',points:pts,missingEntries,frontier:[],frontierKeys:new Set(),picks:{},count:pts.length,missing:missingEntries.length};
+  if(pts.length<2)return {svg:'',points:pts,missingEntries,frontier:[],frontierKeys:new Set(),picks:{},effortScaling:{groups:[],dominatedByKey:new Map()},count:pts.length,missing:missingEntries.length};
   const {frontier,frontierKeys,picks}=computePareto(pts);
+  const effortScaling=analyzeEffortScaling(pts,axis);
   const w=860,h=404,padL=58,padR=34,padT=30,padB=52;
   const plotW=w-padL-padR,plotH=h-padT-padB;
   const xs=pts.map(p=>p.x),ys=pts.map(p=>p.y);
@@ -571,26 +627,38 @@
   }).join('');
   const nodes=pts.map(p=>{
    const labelName=truncate(p.shortLabel,22),labelMetric=spec.fmtX(p.x);
-   return {...p,xPx:xPx(p.x),yPx:yPx(p.y),yVal:p.y,isFrontier:frontierKeys.has(p.key),labelName,labelMetric,scatterLabel:`${labelName} · ${labelMetric}`};
+   const dominatedBy=effortScaling.dominatedByKey.get(p.key)||null;
+   return {...p,xPx:xPx(p.x),yPx:yPx(p.y),yVal:p.y,isFrontier:frontierKeys.has(p.key),dominatedBy,labelName,labelMetric,scatterLabel:`${labelName} · ${labelMetric}`};
   });
   const frontierSegs=[];for(let i=0;i<frontier.length-1;i++)frontierSegs.push({x1:xPx(frontier[i].x),y1:yPx(frontier[i].y),x2:xPx(frontier[i+1].x),y2:yPx(frontier[i+1].y)});
+  const effortPaths=[];
+  for(const g of effortScaling.groups){
+   if(g.plottedTiers.length<2)continue;
+   for(let i=0;i<g.plottedTiers.length-1;i++){
+    const a=g.plottedTiers[i],b=g.plottedTiers[i+1];
+    const regress=b.x>a.x*(1+1e-6)&&b.y<=a.y+1e-6;
+    effortPaths.push(`<line x1="${xPx(a.x).toFixed(1)}" y1="${yPx(a.y).toFixed(1)}" x2="${xPx(b.x).toFixed(1)}" y2="${yPx(b.y).toFixed(1)}" class="aa-effort-path${regress?' is-regress':''}" stroke="${esc(g.family.color)}"/>`);
+   }
+  }
+  const effortPathsHtml=effortPaths.join('');
   const labels=placeLabels(nodes,{x1:padL+4,y1:padT+2,x2:w-padR-4,y2:padT+plotH-4},frontierSegs);
   const paretoLine=frontier.length>=2?`<polyline fill="none" class="aa-pareto-line" points="${frontier.map(p=>`${xPx(p.x).toFixed(1)},${yPx(p.y).toFixed(1)}`).join(' ')}"/>`:'';
   const dots=nodes.map(n=>{
    const lb=labels.get(n.key);
-   const r=n.isFrontier?6.5:5.5;
+   const r=n.isFrontier?6.5:n.dominatedBy?4.8:5.5;
    const fill=n.family.color;
    const halo=n.isFrontier?`<circle cx="${n.xPx.toFixed(1)}" cy="${n.yPx.toFixed(1)}" r="10.5" fill="${esc(fill)}" opacity="0.16"/>`:'';
+   const domCls=n.dominatedBy&&!n.isFrontier?' is-dominated':'';
    const circle=n.complete
-    ?`<circle cx="${n.xPx.toFixed(1)}" cy="${n.yPx.toFixed(1)}" r="${r}" fill="${esc(fill)}" class="aa-pt-stroke"/>`
-    :`<circle cx="${n.xPx.toFixed(1)}" cy="${n.yPx.toFixed(1)}" r="${r}" fill="var(--paper,#fff)" stroke="${esc(fill)}" stroke-width="2.2" stroke-dasharray="2 1.5"/>`;
+    ?`<circle cx="${n.xPx.toFixed(1)}" cy="${n.yPx.toFixed(1)}" r="${r}" fill="${esc(fill)}" class="aa-pt-stroke${domCls}"/>`
+    :`<circle cx="${n.xPx.toFixed(1)}" cy="${n.yPx.toFixed(1)}" r="${r}" fill="var(--paper,#fff)" stroke="${esc(fill)}" stroke-width="2.2" stroke-dasharray="2 1.5"${domCls?` class="${domCls.trim()}"`:''}/>`;
    const leader=lb?.leader?`<line x1="${n.xPx.toFixed(1)}" y1="${n.yPx.toFixed(1)}" x2="${lb.leaderX.toFixed(1)}" y2="${lb.leaderY.toFixed(1)}" class="aa-leader"/>`:'';
-   const clickAttr=opts.interactive?` data-chart-key="${esc(n.key)}" class="aa-pt-group is-clickable"`:' class="aa-pt-group"';
+   const clickAttr=opts.interactive?` data-chart-key="${esc(n.key)}" class="aa-pt-group is-clickable${domCls}"`:` class="aa-pt-group${domCls}"`;
    const textInner=lb.metricPart?`${esc(lb.namePart)}<tspan class="aa-pt-val"> · ${esc(lb.metricPart)}</tspan>`:esc(lb.lbl);
-   return `<g${clickAttr}><title>${esc(buildTooltip(n,t))}</title>${leader}${halo}${circle}<text x="${lb.tx.toFixed(1)}" y="${lb.ty.toFixed(1)}" text-anchor="${lb.anchor}" class="aa-pt-lbl${n.isFrontier?' is-frontier':''}">${textInner}</text></g>`;
+   return `<g${clickAttr}><title>${esc(buildTooltip(n,t,{dominatedBy:n.dominatedBy}))}</title>${leader}${halo}${circle}<text x="${lb.tx.toFixed(1)}" y="${lb.ty.toFixed(1)}" text-anchor="${lb.anchor}" class="aa-pt-lbl${n.isFrontier?' is-frontier':''}${domCls}">${textInner}</text></g>`;
   }).join('');
-  const svg=`<svg class="aa-svg aa-scatter-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(spec.title)}"><rect x="${padL}" y="${padT}" width="${quadW}" height="${quadH}" class="aa-quad"/>${gridY}${gridX}<line x1="${padL}" y1="${padT+plotH}" x2="${w-padR}" y2="${padT+plotH}" class="aa-axis"/><line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT+plotH}" class="aa-axis"/>${paretoLine}${dots}<text x="${(padL+plotW/2).toFixed(1)}" y="${h-10}" text-anchor="middle" class="aa-axis-title">${esc(spec.axisLabel)}</text><text transform="translate(16,${(padT+plotH/2).toFixed(1)}) rotate(-90)" text-anchor="middle" class="aa-axis-title">${esc(t('综合得分 (%)'))}</text></svg>`;
-  return {svg,points:pts,missingEntries,frontier,frontierKeys,picks,count:pts.length,missing:missingEntries.length};
+  const svg=`<svg class="aa-svg aa-scatter-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(spec.title)}"><rect x="${padL}" y="${padT}" width="${quadW}" height="${quadH}" class="aa-quad"/>${gridY}${gridX}<line x1="${padL}" y1="${padT+plotH}" x2="${w-padR}" y2="${padT+plotH}" class="aa-axis"/><line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT+plotH}" class="aa-axis"/>${effortPathsHtml}${paretoLine}${dots}<text x="${(padL+plotW/2).toFixed(1)}" y="${h-10}" text-anchor="middle" class="aa-axis-title">${esc(spec.axisLabel)}</text><text transform="translate(16,${(padT+plotH/2).toFixed(1)}) rotate(-90)" text-anchor="middle" class="aa-axis-title">${esc(t('综合得分 (%)'))}</text></svg>`;
+  return {svg,points:pts,missingEntries,frontier,frontierKeys,picks,effortScaling,hasScalingPaths:effortPaths.length>0,count:pts.length,missing:missingEntries.length};
  }
  function renderMissingEntriesStrip(missingEntries,axis,opts={}){
   if(!missingEntries?.length)return '';
@@ -614,12 +682,28 @@
   const notice=opts.missingNotice?`<p class="aa-missing-note">${esc(opts.missingNotice)}</p>`:'';
   return `<div class="aa-missing-strip"><div class="aa-missing-head"><span class="aa-missing-title">${esc(heading)}</span>${actions}</div><div class="aa-missing-list">${pills}</div>${extra}${notice}</div>`;
  }
- function renderFamilyLegend(entries,t){
+ function renderFamilyLegend(entries,t,opts={}){
   const seen=new Map();
   for(const e of entries)if(!seen.has(e.family.id))seen.set(e.family.id,e.family);
   const fams=[...seen.values()].map(f=>`<span class="aa-leg-item"><i class="aa-leg-dot" style="background:${esc(f.color)}"></i>${esc(f.id==='other'?t('其他'):f.label)}</span>`).join('');
   const incomplete=entries.some(e=>!e.complete)?`<span class="aa-leg-item"><i class="aa-leg-ring"></i>${esc(t('空心：未测齐'))}</span>`:'';
-  return `<div class="aa-legend"><span class="aa-leg-item"><i class="aa-leg-quad"></i>${esc(t('最具性价比区间'))}</span><span class="aa-leg-item"><i class="aa-leg-line"></i>${esc(t('帕累托最优线'))}</span>${incomplete}${fams}</div>`;
+  const scaling=opts.hasScalingPaths?`<span class="aa-leg-item"><i class="aa-leg-effort"></i>${esc(t('同模型强度轨迹'))}</span>`:'';
+  return `<div class="aa-legend"><span class="aa-leg-item"><i class="aa-leg-quad"></i>${esc(t('最具性价比区间'))}</span><span class="aa-leg-item"><i class="aa-leg-line"></i>${esc(t('帕累托最优线'))}</span>${scaling}${incomplete}${fams}</div>`;
+ }
+ function renderEffortScalingStrip(scaling,axis,t){
+  const flagged=(scaling?.groups||[]).filter(g=>g.dominated.length>0);
+  if(!flagged.length)return '';
+  const fmtX=axis==='cost'?fmtCostShort:fmtDurationShort;
+  const items=flagged.map(g=>{
+   const sweet=g.sweetSpot;
+   const sweetEff=sweet.effortText||sweet.row?.effort||'';
+   const domNames=g.dominated.map(d=>d.entry.effortText||d.entry.row?.effort||'').filter(Boolean).join(' / ');
+   const msg=axis==='cost'
+    ?t('{name}：{sweet} 已达 {score}% ({metric})，{higher} 花费更高但未提分',{name:g.name,sweet:sweetEff,score:sweet.scorePct.toFixed(1),metric:fmtX(sweet.x),higher:domNames})
+    :t('{name}：{sweet} 已达 {score}% ({metric})，{higher} 耗时更长但未提分',{name:g.name,sweet:sweetEff,score:sweet.scorePct.toFixed(1),metric:fmtX(sweet.x),higher:domNames});
+   return `<span class="aa-scaling-chip"><i class="aa-leg-dot" style="background:${esc(g.family.color)}"></i>${esc(msg)}</span>`;
+  }).join('');
+  return `<div class="aa-scaling-strip"><span class="aa-scaling-title">${esc(t('边际收益拐点'))}</span><div class="aa-scaling-list">${items}</div></div>`;
  }
  function renderFrontierPicks(picks,axis,t){
   const fmtX=axis==='cost'?fmtCostShort:fmtDurationShort;
@@ -646,9 +730,10 @@
   const footParts=[];
   if(opts.collapsedHiddenCount>0)footParts.push(t('已折叠同模型其余 {count} 档思考强度（仅显示每模型最高分强度）',{count:opts.collapsedHiddenCount}));
   if(axis==='cost'&&res.points.some(e=>e.costApproximate))footParts.push(t('订阅与插件账号按官方公开 API 牌价折算等价 USD'));
+  const scalingStrip=renderEffortScalingStrip(res.effortScaling,axis,t);
   const missingStrip=renderMissingEntriesStrip(res.missingEntries,axis,{t,interactive:opts.interactive,missingActionsHtml:opts.missingActionsHtml,missingNotice:opts.missingNotice});
   const note=footParts.length?`<p class="aa-foot">${esc(footParts.join(' · '))}</p>`:'';
-  const html=`<article class="aa-card aa-pareto-card"><div class="aa-pareto-head"><div><h3>${esc(titles.title)}</h3><p class="aa-sub">${esc(titles.sub)}</p></div>${opts.controlsHtml||''}</div>${renderFamilyLegend(res.points,t)}${res.svg}${renderFrontierPicks(res.picks,axis,t)}${missingStrip}${note}</article>`;
+  const html=`<article class="aa-card aa-pareto-card"><div class="aa-pareto-head"><div><h3>${esc(titles.title)}</h3><p class="aa-sub">${esc(titles.sub)}</p></div>${opts.controlsHtml||''}</div>${renderFamilyLegend(res.points,t,{hasScalingPaths:res.hasScalingPaths})}${res.svg}${renderFrontierPicks(res.picks,axis,t)}${scalingStrip}${missingStrip}${note}</article>`;
   return {...res,html};
  }
  const SHARED_CSS=`
@@ -739,6 +824,16 @@
 .aa-axis{stroke:var(--chart-axis);stroke-width:1}
 .aa-quad{fill:var(--chart-quad)}
 .aa-pareto-line{stroke:var(--chart-pareto);stroke-width:1.8;stroke-dasharray:2.5 4.5;stroke-linecap:round}
+.aa-effort-path{fill:none;stroke-width:1.6;stroke-opacity:.42;stroke-dasharray:5 3.5;stroke-linecap:round}
+.aa-effort-path.is-regress{stroke-opacity:.62;stroke-dasharray:2.5 2.5}
+.aa-pt-group.is-dominated circle{opacity:.72}
+.aa-pt-lbl.is-dominated{opacity:.82}
+.aa-leg-effort{width:18px;border-top:2px dashed var(--muted,#737373);opacity:.7;display:inline-block}
+.aa-scaling-strip{margin-top:10px;padding:9px 12px;border-radius:10px;border:1px solid color-mix(in srgb,#d97706 32%,var(--line,#d7d7d4));background:color-mix(in srgb,#f59e0b 8%,var(--paper,#fff));display:flex;flex-direction:column;gap:6px}
+.aa-scaling-title{font-size:11.5px;font-weight:650;color:#b45309}
+@media(prefers-color-scheme:dark){.aa-scaling-title{color:#fbbf24}}
+.aa-scaling-list{display:flex;flex-wrap:wrap;gap:6px}
+.aa-scaling-chip{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;padding:3px 9px;border-radius:999px;background:var(--paper,#fff);border:1px solid var(--line,#d7d7d4);color:var(--text,#262626);font-variant-numeric:tabular-nums;line-height:1.35}
 .aa-tick{font-size:11px;fill:var(--muted,#737373);font-variant-numeric:tabular-nums}
 .aa-axis-title{font-size:11.5px;fill:var(--muted,#737373);font-weight:500}
 .aa-pt-stroke{stroke:var(--paper,#fff);stroke-width:1.8}
@@ -776,7 +871,7 @@
 `;
  return {
   inferFamily,fmtDurationShort,fmtCostShort,fmtCostTotal,fmtTokensShort,
-  enrichRows,modelGroupKey,groupEntriesByModel,hasMultiEffortModels,shouldAutoCollapseEfforts,visibleEntriesForScatter,
+  enrichRows,modelGroupKey,groupEntriesByModel,hasMultiEffortModels,shouldAutoCollapseEfforts,visibleEntriesForScatter,analyzeEffortScaling,
   computePareto,logTicks,placeLabels,renderHorizontalComparisonHTML,renderBarTrioHTML,renderParetoSVG,renderParetoSectionHTML,SHARED_CSS,
  };
 });

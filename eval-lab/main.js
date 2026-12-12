@@ -333,7 +333,7 @@ async function advanceCoordinator(j){
    if(!o.runnable){observed.push(o);continue;}
    const {wave,team,activeWorkers,waitingWorkers}=o;
    await settleWorkers(j,team,wave,{otherActiveWorkers:totalActive});
-   const pending=wave.items.filter(x=>!doneItem(x)&&!x.cancelRequested&&!x.deferredTimingGrade&&x.prepared&&x.status!=='blocked'&&!team.workers.some(w=>w.label===workerLabel(x.runId)));
+   const pending=wave.items.filter(x=>!doneItem(x)&&!x.cancelRequested&&!x.deferredTimingGrade&&x.prepared&&x.status!=='blocked'&&!team.workers.some(w=>w.label===workerLabel(x.runId))).sort((a,b)=>Number(isTimingSensitiveQuestion(a))-Number(isTimingSensitiveQuestion(b)));
    const cancelActive=wave.items.filter(x=>x.cancelRequested&&!doneItem(x)).map(x=>team.workers.find(w=>w.label===workerLabel(x.runId))).filter(w=>w&&workerPending(w)).map(w=>w.label);
    const archiveRejected=wave.items.filter(x=>x.removedByUser&&x.status==='cancelled'&&!x.released&&x.releaseRejectedAt)
     .filter(x=>team.workers.some(w=>w.worker_id===x.workerId&&w.session_id===x.taskId&&w.label===workerLabel(x.runId)&&workerTerminalAt(w)===x.releaseRejectedAt))
@@ -725,7 +725,16 @@ function jobView(j){
   const wLead=(wBase[0]||w.items[0])?.config;
   return {taskId:w.state.coordinator.taskId,waveIndex:w.index,title:w.state.coordinator.title||((w.index?'评测主任务（追加） · ':'评测主任务 · ')+wBase.length+' 份作答'),hidden:w.state.coordinator.hidden===true,status:w.state.coordinator.status||'active',leadWorking:w.state.leadWorking===true,waitingForUser:w.state.waitingForUser===true,activeCount:wBase.filter(x=>!doneItem(x)&&!x.cancelRequested).length,totalCount:wBase.length,model:wLead?.model||null};
  });
- return {id:j.id,permissionMode:j.permissionMode||null,permissionPinned:!!j.permissionPinned,capacity:j.capacity,coordinatorUsage:usage,concurrency:j.concurrency??null,canModifyModels:j.mode==='coordinator'&&j.status==='running'&&!j.stopRequestedAt,wavesCount:coordWaves.length,coordinators,coordinatorTaskId:j.coordinator?.taskId,coordinator:j.coordinator?{taskId:j.coordinator.taskId,title:coordWaves.length>1?('评测主任务 · '+countBase.length+' 份作答'):(j.coordinator.title||('评测主任务 · '+countBase.length+' 份作答')),hidden:coordWaves.length?coordWaves.every(w=>w.state.coordinator.hidden===true):j.coordinator.hidden===true,status:j.coordinator.status||'active',permissionMode:j.coordinator.permissionMode||null,leadWorking:anyLeadWorking,waitingForUser:anyWaitingForUser,model:lead?.model||null,effort:lead?.effort||null,harness:lead?.harness||null,provider:lead?.provider||null,...(lead?.agentDeviceId?{agentDeviceId:lead.agentDeviceId}:{}),fast:lead?.fast==='ultrafast'?'ultrafast':lead?.fast===true}:null,currentRunId:j.currentRunId,status:j.status,phase:j.phase||'preparing',total:countBase.length,finished:countBase.filter(doneItem).length,message:j.message||'',items:j.items.map(x=>{
+ const counts={
+  graded:countBase.filter(x=>x.status==='graded').length,
+  running:countBase.filter(x=>!x.cancelRequested&&['running','queued','grading','awaiting_confirmation','queue_paused'].includes(x.status)).length,
+  deferredTiming:countBase.filter(x=>x.deferredTimingGrade&&!doneItem(x)&&!x.cancelRequested).length,
+  pending:countBase.filter(x=>!doneItem(x)&&!x.cancelRequested&&!x.deferredTimingGrade&&['pending','completed'].includes(x.status)).length,
+  blocked:countBase.filter(x=>x.status==='blocked').length,
+  failed:countBase.filter(x=>x.status==='failed').length,
+  environmentInvalid:countBase.filter(x=>x.status==='environment_invalid').length,
+ };
+ return {id:j.id,permissionMode:j.permissionMode||null,permissionPinned:!!j.permissionPinned,capacity:j.capacity,coordinatorUsage:usage,concurrency:j.concurrency??null,canModifyModels:j.mode==='coordinator'&&j.status==='running'&&!j.stopRequestedAt,wavesCount:coordWaves.length,coordinators,coordinatorTaskId:j.coordinator?.taskId,coordinator:j.coordinator?{taskId:j.coordinator.taskId,title:coordWaves.length>1?('评测主任务 · '+countBase.length+' 份作答'):(j.coordinator.title||('评测主任务 · '+countBase.length+' 份作答')),hidden:coordWaves.length?coordWaves.every(w=>w.state.coordinator.hidden===true):j.coordinator.hidden===true,status:j.coordinator.status||'active',permissionMode:j.coordinator.permissionMode||null,leadWorking:anyLeadWorking,waitingForUser:anyWaitingForUser,model:lead?.model||null,effort:lead?.effort||null,harness:lead?.harness||null,provider:lead?.provider||null,...(lead?.agentDeviceId?{agentDeviceId:lead.agentDeviceId}:{}),fast:lead?.fast==='ultrafast'?'ultrafast':lead?.fast===true}:null,currentRunId:j.currentRunId,status:j.status,phase:j.phase||'preparing',total:countBase.length,finished:countBase.filter(doneItem).length,counts,message:j.message||'',items:j.items.map(x=>{
   const execEff=x.result?.executedEffort||(x.observedEffort&&x.observedEffort!=='default'&&x.observedEffort!==x.config.effort?x.observedEffort:null);
   return {question:x.question,model:x.config.model,effort:x.config.effort,...(execEff?{executedEffort:execEff}:{}),harness:x.config.harness,provider:x.config.provider,...(x.config.agentDeviceId?{agentDeviceId:x.config.agentDeviceId}:{}),...(x.config.fast==='ultrafast'?{fast:'ultrafast'}:x.config.fast===true?{fast:true}:{}),...(x.cancelRequested?{cancelRequested:true}:{}),...(x.removedByUser?{removedByUser:true}:{}),...(x.deferredTimingGrade?{deferredTimingGrade:true}:{}),status:x.status,taskId:x.task?.taskId||x.taskId,runId:x.runId,error:x.error,qualityReviewError:x.qualityReviewError,waitReason:x.waitReason,telemetry:x.telemetry,released:x.released,...(x.result?{score:x.result.score??null,scoreExact:x.result.scoreExact??null,...(Array.isArray(x.result.metrics)?{metrics:x.result.metrics}:{}),...(Number.isFinite(x.result.durationSeconds)?{durationSeconds:x.result.durationSeconds}:{}),...(Number.isFinite(x.result.totalTokens)&&x.result.totalTokens>0?{totalTokens:x.result.totalTokens}:{}),...(Number.isFinite(x.result.costUSD)?{costUSD:x.result.costUSD}:{}),...(x.result.interrupted?{interrupted:true,...(Number.isInteger(x.result.interruptionCount)?{interruptionCount:x.result.interruptionCount}:{}),...(Number.isFinite(x.result.interruptedGapSeconds)?{interruptedGapSeconds:x.result.interruptedGapSeconds}:{})}:{}),...(x.result.reason?{reason:x.result.reason}:{})}:{})};
  })};
@@ -1079,6 +1088,7 @@ async function stopBatch(j){
  const anyDeferredPending=j.items.some(item=>item.deferredTimingGrade&&!doneItem(item)&&!item.cancelRequested);
  if(anyUngraded||j.items.some(item=>!item.cancelRequested&&hasUngradedSubmission(item)&&(!item.deferredTimingGrade||item.status==='blocked'))){j.phase='blocked';j.message='已停止派发，已交卷作答的评分尚未完成；文件保留，请处理评分错误后重试。';await saveBatch(j);return finishBatchView(j);}
  if(allEnded&&!anyPendingRelease&&!anyLeadWorking&&!anyWaiting&&!anyActiveWorkers&&!anyDeferredPending){j.status='cancelled';j.phase='cancelled';j.message='评测已停止，已完成成绩保留。';for(const item of j.items.filter(x=>!doneItem(x)))item.status='cancelled';clearTerminalResidue(j,waves);}
+ else if(anyDeferredPending&&anyActiveWorkers)j.message='等待运行中作答结束；已有已交卷的计时题将在本机空闲后自动完成评分。';
  else j.message='等待主任务停止回执；未确认前不会开始新批次。';
  await saveBatch(j);return finishBatchView(j);
 }
@@ -1429,6 +1439,7 @@ function buildLiveScoreboard(j){
    total:items.length,
    graded:graded.length,
    running:items.filter(x=>['running','queued','awaiting_confirmation','queue_paused'].includes(x.status)).length,
+   deferredTiming:items.filter(x=>x.deferredTimingGrade&&!doneItem(x)&&!x.cancelRequested).length,
    pending:items.filter(x=>['pending','completed'].includes(x.status)).length,
    blocked:items.filter(x=>x.status==='blocked').length,
    failed:items.filter(x=>x.status==='failed').length,
@@ -1510,6 +1521,16 @@ async function action(name,args={},callId,mobilePageId){
  if(name==='setup_root'||name==='setup_bank'){if(name==='setup_root')await assertRootChangeAllowed(await config());const r=await checked(cindy.pick({mode:'directory',title:name==='setup_root'?'选择评测数据保存目录':'选择解压后的评测题包目录'}));if(r.cancelled)return {cancelled:true};if(name==='setup_root'){await checked(cindy.node.request({method:'validate_storage',params:{root:r.path},timeoutMs:30000}));await updateConfig(async c=>{await assertRootChangeAllowed(c);return {...c,root:r.path};});}else {await checked(cindy.node.request({method:'bank',params:{root:(await readyConfig()).root,bank:r.path},timeoutMs:30000}));await updateConfig(c=>({...c,importedBanks:[...(c.importedBanks||[]).filter(b=>b.path!==r.path),{id:crypto.randomUUID(),name:r.name||'导入题库',path:r.path}]}));}return {name:r.name};}
  if(name==='refresh_costs'){
   return await refreshMissingCosts({force:true,callId});
+ }
+ if(name==='delete_runs'){
+  const current=await config();
+  if(launching||downloadBusy||regradeBusy||['running','stopping','needs_attention'].includes(current.batch?.status))throw Error('评测或离线重评正在进行，请完成后再清理历史记录。');
+  const rawIds=Array.isArray(args.runIds)?[...new Set(args.runIds.filter(x=>typeof x==='string'&&x.trim()).map(x=>x.trim()))]:[];
+  if(!rawIds.length)throw Error('请指定要删除的评测记录。');
+  if(rawIds.length>500)throw Error('单次最多删除 500 条评测记录。');
+  const res=await node('delete_runs',{runIds:rawIds},callId);
+  for(const rid of rawIds)attemptedCostSyncRuns.delete(rid);
+  return {ok:true,deletedRuns:res?.deletedRuns||0};
  }
  if(name==='delete_historical_bank'){
   const bankId=typeof args.bankId==='string'?args.bankId.trim():'';

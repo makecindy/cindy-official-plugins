@@ -362,3 +362,45 @@ test('cost-aware scatter collapse keeps priced effort visible, renders point pri
   assert.ok(Number.isFinite(lb.leaderX)&&Number.isFinite(lb.leaderY));
  }
 });
+
+test('effort scaling paths, diminishing-returns insight strip, and summarizeStandings effortScaling work across locales',()=>{
+ const {summarizeStandings}=require('../lib/standings-summary.cjs');
+ const qs=[q('a'),q('b')];
+ const rows=[
+  run('a','gpt-6.3-astra','0.70',{effort:'low',durationSeconds:90,costUSD:0.20}),
+  run('b','gpt-6.3-astra','0.70',{effort:'low',durationSeconds:110,costUSD:0.20}),
+  run('a','gpt-6.3-astra','0.92',{effort:'high',durationSeconds:220,costUSD:0.50}),
+  run('b','gpt-6.3-astra','0.88',{effort:'high',durationSeconds:260,costUSD:0.50}),
+  run('a','gpt-6.3-astra','0.86',{effort:'max',durationSeconds:480,costUSD:1.40}),
+  run('b','gpt-6.3-astra','0.86',{effort:'max',durationSeconds:520,costUSD:1.60}),
+  run('a','claude-opus-5-5','0.82',{effort:'medium',harness:'claude-code',durationSeconds:300,costUSD:0.90}),
+  run('b','claude-opus-5-5','0.82',{effort:'medium',harness:'claude-code',durationSeconds:320,costUSD:0.90}),
+ ];
+ const agg=aggregate(rows,qs,'latest');
+ const entries=EvalCharts.enrichRows(agg);
+ const scaling=EvalCharts.analyzeEffortScaling(entries,'cost');
+ assert.equal(scaling.groups.length,1);
+ assert.equal(scaling.groups[0].sweetSpot.row.effort,'high');
+ assert.deepEqual(scaling.groups[0].dominated.map(d=>d.entry.row.effort),['max']);
+
+ for(const locale of ['zh-CN','en','ja','ko']){
+  const t=(s,p)=>translate(locale,s,p);
+  const pareto=EvalCharts.renderParetoSectionHTML(entries,'cost',{t,interactive:true});
+  assert.equal(pareto.hasScalingPaths,true);
+  assert.match(pareto.svg,/class="aa-effort-path"/);
+  assert.match(pareto.svg,/class="aa-effort-path is-regress"/);
+  assert.match(pareto.html,/aa-scaling-strip/);
+  assert.match(pareto.html,/aa-leg-effort/);
+  if(locale!=='zh-CN')assert.doesNotMatch(pareto.html,/[\u3400-\u9fff]/,`Chinese leaked in ${locale} scaling strip`);
+ }
+
+ const summary=summarizeStandings(rows,qs,{title:'Scaling Bank',mode:'latest',collapseEfforts:false});
+ assert.equal(summary.effortScaling.length,1);
+ assert.equal(summary.effortScaling[0].model,'gpt-6.3-astra');
+ assert.equal(summary.effortScaling[0].bestEffort,'high');
+ assert.deepEqual(summary.effortScaling[0].tiers.map(t=>t.effort),['low','high','max']);
+ assert.equal(summary.effortScaling[0].costInflection.sweetSpotEffort,'high');
+ assert.deepEqual(summary.effortScaling[0].costInflection.dominatedEfforts,['max']);
+ assert.equal(summary.effortScaling[0].timeInflection.sweetSpotEffort,'high');
+ assert.deepEqual(summary.effortScaling[0].timeInflection.dominatedEfforts,['max']);
+});

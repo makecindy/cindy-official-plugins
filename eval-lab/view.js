@@ -6,11 +6,13 @@ const $=s=>document.querySelector(s),tr=(t,params)=>window.evalTranslate?window.
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let state={banks:[],models:[],runs:[],drafts:[]},bankId='default',busy=false,refreshing=false,modelStamp='',onlineIndex=null,dismissedJobId=null,modelsLoaded=false;
 // Configurations to test, kept across visits on this device. Catalog rows are matched by identity, never by list position.
-const PICKS_KEY='eval-picks-v1',PERMISSION_KEY='eval-permission';
+const PICKS_KEY='eval-picks-v1',PERMISSION_KEY='eval-permission',PRESETS_KEY='eval-presets-v1';
 const pickKey=x=>JSON.stringify([x.provider,x.harness,x.model,x.agentDeviceId||'']);
 let picks=[];try{picks=(JSON.parse(localStorage.getItem(PICKS_KEY)||'[]')||[]).filter(x=>x&&['model','harness','provider'].every(k=>typeof x[k]==='string')).map(x=>({model:x.model,harness:x.harness,provider:x.provider,...(typeof x.agentDeviceId==='string'&&x.agentDeviceId?{agentDeviceId:x.agentDeviceId}:{}),efforts:new Set((Array.isArray(x.efforts)?x.efforts:[]).filter(e=>typeof e==='string')),fast:x.fast==='ultrafast'?'ultrafast':x.fast===true}));}catch{picks=[];}
+let presets=[];try{presets=(JSON.parse(localStorage.getItem(PRESETS_KEY)||'[]')||[]).filter(x=>x&&typeof x.id==='string'&&typeof x.name==='string'&&x.name.trim()&&Array.isArray(x.picks)&&x.picks.length);}catch{presets=[];}
 let permissionChoice='auto';try{if(localStorage.getItem(PERMISSION_KEY)==='bypassPermissions')permissionChoice='bypassPermissions';}catch{}
 function savePicks(){try{localStorage.setItem(PICKS_KEY,JSON.stringify(picks.map(p=>({model:p.model,harness:p.harness,provider:p.provider,...(p.agentDeviceId?{agentDeviceId:p.agentDeviceId}:{}),efforts:[...p.efforts],...(p.fast==='ultrafast'?{fast:'ultrafast'}:p.fast===true?{fast:true}:{})}))))}catch{}}
+function savePresets(){try{localStorage.setItem(PRESETS_KEY,JSON.stringify(presets.slice(0,24)));}catch{}}
 const catalogRow=p=>state.models.find(m=>m.model===p.model&&m.harness===p.harness&&m.provider===p.provider&&(m.agentDeviceId||'')===(p.agentDeviceId||''));
 const defaultEffort=m=>m.defaultEffort&&m.efforts.includes(m.defaultEffort)?m.defaultEffort:m.efforts.includes('medium')?'medium':m.efforts[0];
 const validEfforts=(p,m)=>m.efforts.filter(e=>p.efforts.has(e));
@@ -110,6 +112,14 @@ function displayEffort(m,effort,executed){
  return extra.length?`${base} → ${extra.map(x=>effortLabel(m,x)).join('/')}`:base;
 }
 const locationLabel=m=>!m?.agentDeviceId?'':m.locationName?tr(m.locationName):tr(m.agentDeviceId.startsWith('share:')?'共享来源':'远程电脑');
+function routeBadgeHtml(item){
+ if(!item?.agentDeviceId)return '';
+ const matched=state.models.find(m=>m.agentDeviceId===item.agentDeviceId&&(!item.provider||m.provider===item.provider))||state.models.find(m=>m.agentDeviceId===item.agentDeviceId);
+ const isShare=item.agentDeviceId.startsWith('share:');
+ const loc=matched?.locationName?tr(matched.locationName):item.locationName?tr(item.locationName):tr(isShare?'共享来源':'远程电脑');
+ const tip=isShare?tr('通过共享来源 {name} 路由调用',{name:loc}):tr('通过远程设备 {name} 路由调用',{name:loc});
+ return `<span class="route-pill${isShare?' is-share':''}" title="${esc(tip)}">${esc(loc)}</span>`;
+}
 function sourceText(m){const prov=m.providerLabel||m.provider,parts=[];if(m.agentDeviceId){const loc=locationLabel(m);if(m.agentDeviceId.startsWith('share:')){parts.push(tr('共享'));if(loc&&prov&&loc.toLowerCase().startsWith(prov.toLowerCase()))parts.push(loc);else{if(loc&&loc!==tr('共享来源'))parts.push(loc);if(prov)parts.push(prov);}}else{if(loc)parts.push(loc);if(prov)parts.push(prov);}}else if(prov)parts.push(prov);const eng=harnessLabel(m);const redundantAcp=m.harness==='acp'&&m.harnessName&&parts.some(p=>p.toLowerCase()===eng.toLowerCase()||p.toLowerCase().startsWith(eng.toLowerCase()+' '));if(eng&&!redundantAcp)parts.push(eng);return parts.join(' · ');}
 // First and last word initials keep same-family models apart (GPT-6 Astra → GA, Grok 4.7 → G4).
 const monogram=label=>{const w=String(label||'').split(/[\s\-_·/]+/).map(x=>x.match(/[\p{L}\p{N}]/u)?.[0]).filter(Boolean);return (w.length>1?w[0]+w[w.length-1]:w[0]||'?').toUpperCase();};
@@ -278,10 +288,11 @@ function pickRow(p,i,map=bankStandingsMap()){
   return `<button type="button" class="toggle" data-act="effort" data-i="${i}" data-effort="${i}" data-value="${esc(e)}" data-k="${k('effort:'+e)}" aria-pressed="${p.efforts.has(e)}"${tip?` title="${esc(tip)}"`:''}>${ICON.check}<span>${esc(effortLabel(m,e))}</span>${covPill}</button>`;
  }).join('')}${fastHtml}</div>`:modelsLoaded?'':'<div class="pick-options skeleton" aria-hidden="true"><span></span><span></span><span></span></div>';
  const badge=i===0?`<span class="badge" title="${esc(tr('评测主任务用这个模型协调，作答仍按各自配置。'))}">${esc(tr('主任务'))}</span>`:'';
+ const rBadge=typeof routeBadgeHtml==='function'?routeBadgeHtml(m||p):'';
  const selMissing=Math.max(0,selRequired-selAnswered);
  const covTag=m&&selRequired>0&&selAnswered>0?(selMissing===0?`<span class="pick-cov is-done">✓ ${esc(tr('已测齐'))}</span>`:`<span class="pick-cov is-part">${esc(tr('缺 {count} 份',{count:selMissing}))}</span>`):'';
  const progressBar=m&&selRequired>0&&selAnswered>0?`<div class="pick-progress" aria-hidden="true"><span class="${selMissing===0?'is-done':'is-part'}" style="width:${Math.round((selAnswered/selRequired)*100)}%"></span></div>`:'';
- return `<li class="pick${m?'':' is-unavailable'}${m&&!validEfforts(p,m).length?' needs-effort':''}" data-key="${esc(key)}"><span class="pick-mark" aria-hidden="true">${esc(monogram(label))}</span><div class="pick-body"><div class="pick-title"><strong title="${esc(label)}">${esc(label)}</strong>${badge}${covTag}</div><div class="pick-source">${source}</div>${options}</div><div class="pick-actions">${i>0?`<button type="button" class="icon-button promote" data-act="primary" data-i="${i}" data-k="${k('primary')}" title="${esc(tr('设为主任务模型'))}" aria-label="${esc(tr('设为主任务模型')+' · '+label)}">${ICON.top}</button>`:''}<button type="button" class="icon-button" data-act="remove" data-i="${i}" data-remove="${i}" data-k="${k('remove')}" title="${esc(tr('移除'))}" aria-label="${esc(tr('移除')+' '+label)}">${ICON.close}</button></div>${progressBar}</li>`;
+ return `<li class="pick${m?'':' is-unavailable'}${m&&!validEfforts(p,m).length?' needs-effort':''}" data-key="${esc(key)}"><span class="pick-mark" aria-hidden="true">${esc(monogram(label))}</span><div class="pick-body"><div class="pick-title"><strong title="${esc(label)}">${esc(label)}</strong>${badge}${rBadge}${covTag}</div><div class="pick-source">${source}</div>${options}</div><div class="pick-actions">${i>0?`<button type="button" class="icon-button promote" data-act="primary" data-i="${i}" data-k="${k('primary')}" title="${esc(tr('设为主任务模型'))}" aria-label="${esc(tr('设为主任务模型')+' · '+label)}">${ICON.top}</button>`:''}<button type="button" class="icon-button" data-act="remove" data-i="${i}" data-remove="${i}" data-k="${k('remove')}" title="${esc(tr('移除'))}" aria-label="${esc(tr('移除')+' '+label)}">${ICON.close}</button></div>${progressBar}</li>`;
 }
 function emptyState(){const none=modelsLoaded&&!state.models.length&&modelPicker()==='catalog';return `<li class="pick-empty"><span class="empty-mark">${ICON.compare}</span><strong>${esc(tr(none?'还没有可用的模型':'挑几个模型来比一比'))}</strong><p class="hint">${esc(tr(none?'暂无可用模型，请先在 Cindy 中连接模型来源。':'每个模型可以选多个思考强度，分别计分。'))}</p>${none?'':`<button type="button" class="primary small add-cta" data-add-model><span class="plus" aria-hidden="true">+</span><span>${esc(tr('添加模型'))}</span></button>`}</li>`;}
 function renderModels(){
@@ -291,7 +302,32 @@ function renderModels(){
  $('#models').innerHTML=picks.length?picks.map((p,i)=>pickRow(p,i,map)).join(''):emptyState();$('#add-model').hidden=!picks.length;
  if(highlightKey){const row=[...document.querySelectorAll('#models .pick')].find(r=>r.dataset.key===highlightKey);highlightKey=null;if(row){row.classList.add('is-new');row.addEventListener('animationend',e=>{if(e.animationName==='pick-glow')row.classList.remove('is-new');});if(!picking)row.scrollIntoView?.({block:'nearest'});}}
  if(focused){const next=[...document.querySelectorAll('[data-k]')].find(x=>x.dataset.k===focused);(next||($('#models-notice-action').hidden?null:$('#models-notice-action')))?.focus();}else if(addFocused)document.querySelector('[data-add-model]:not([hidden])')?.focus();
- renderBulk();renderRecent(map);if($('#model-browser').open)renderBrowser(map);renderPermission();summary();
+ renderBulk();renderPresets();renderRecent(map);if($('#model-browser').open)renderBrowser(map);renderPermission();summary();
+}
+function renderPresets(){
+ const bar=$('#preset-bar');if(!bar)return;
+ const hasActivePicks=picks.some(p=>catalogRow(p)&&validEfforts(p,catalogRow(p)).length);
+ const show=presets.length>0||hasActivePicks;
+ bar.hidden=!show;
+ if(!show){bar.innerHTML='';return;}
+ const chips=presets.map(pr=>`<span class="preset-chip-group"><button type="button" class="preset-chip-apply" data-preset-apply="${esc(pr.id)}">${esc(pr.name)} (${pr.picks.length})</button><button type="button" class="preset-chip-del" data-preset-delete="${esc(pr.id)}" title="${esc(tr('删除组合'))}" aria-label="${esc(tr('删除组合')+' · '+pr.name)}">×</button></span>`).join('');
+ const saveBtn=hasActivePicks?`<button type="button" class="quiet small" data-preset-save="1">${esc(tr('+ 保存当前组合'))}</button>`:'';
+ bar.innerHTML=`<span class="hint">${esc(tr('常用组合'))}</span>${chips}${saveBtn}`;
+}
+function applyPreset(presetId){
+ const pr=presets.find(x=>x.id===presetId);if(!pr)return;
+ const prevPicks=picks.map(p=>({...p,efforts:new Set(p.efforts)}));
+ const next=[];let missing=0;
+ for(const item of pr.picks){
+  const m=catalogRow(item);
+  if(!m){missing++;continue;}
+  const effs=(Array.isArray(item.efforts)?item.efforts:[]).filter(e=>m.efforts.includes(e));
+  next.push({model:m.model,harness:m.harness,provider:m.provider,...(m.agentDeviceId?{agentDeviceId:m.agentDeviceId}:{}),efforts:new Set(effs.length?effs:[defaultEffort(m)]),fast:item.fast==='ultrafast'&&m.ultrafast?'ultrafast':item.fast===true&&m.fast?true:false});
+ }
+ if(!next.length){notify(tr('组合「{name}」中的模型当前均未连接。',{name:pr.name}),{error:true});return;}
+ picks=next;savePicks();highlightKey=pickKey(next[0]);renderModels();
+ const msg=missing>0?tr('已载入组合「{name}」({count} 个模型，{missing} 个当前未连接已跳过)',{name:pr.name,count:next.length,missing}):tr('已载入组合「{name}」({count} 个模型)',{name:pr.name,count:next.length});
+ notify(msg,prevPicks.length?{action:tr('撤销'),onAction:()=>{picks=prevPicks;savePicks();renderModels();notify(tr('已恢复之前的待测清单'));}}:{});
 }
 function renderBulk(){
  const rows=picks.map(catalogRow).filter(Boolean),show=rows.length>1;$('#bulk-row').hidden=!show;if(!show)return;
@@ -370,6 +406,9 @@ $('#models-section').addEventListener('click',e=>{
  if(b.hasAttribute('data-add-model')){onAddModel(b);return;}
  if(b.id==='clear-models'){removePicks(picks.map((_,i)=>i));return;}
  if(b.dataset.bulk){setBulk(b.dataset.bulk);return;}
+ if(b.dataset.presetSave){const dlg=$('#preset-dialog');if(dlg){$('#preset-name').value='';$('#preset-dialog-error').textContent='';dlg.showModal();$('#preset-name').focus();}return;}
+ if(b.dataset.presetApply){applyPreset(b.dataset.presetApply);return;}
+ if(b.dataset.presetDelete){const idx=presets.findIndex(x=>x.id===b.dataset.presetDelete);if(idx>=0){const [removed]=presets.splice(idx,1);savePresets();renderPresets();notify(tr('已删除组合「{name}」',{name:removed.name}));}return;}
  if(b.dataset.recent){const x=recent[Number(b.dataset.recent)];if(x){const r=addPick(x.m,{effort:x.effort,fast:x.fast});notify(r.isNew?tr('已加入 {name} · {source}',{name:x.m.label,source:sourceText(x.m)}):tr('{name} 已在清单中，加上了「{effort}」',{name:x.m.label,effort:effortLabel(x.m,x.effort)}));}return;}
  if(b.dataset.add){const m=state.models.find(m=>pickKey(m)===b.dataset.add);if(m){const r=addPick(m);notify(r.isNew?tr('已加入 {name} · {source}',{name:m.label,source:sourceText(m)}):tr('{name} 已在清单中',{name:m.label}));}return;}
  const i=Number(b.dataset.i),p=picks[i];if(!p)return;
@@ -596,10 +635,60 @@ function history(){
   topupAllBtn.hidden=!showTopup;
   if(showTopup)topupAllBtn.textContent=tr('补齐缺失 ({pairs} 次)',{pairs:historyOv.totalMissingPairs});
  }
+ const cleanupBar=$('#history-cleanup-bar');
+ if(cleanupBar){
+  const failedRuns=eligible.filter(r=>['failed','environment_invalid'].includes(r.status)&&typeof r.runId==='string'&&r.runId);
+  const failedConfigs=[];
+  if(canTopupBank&&failedRuns.length&&typeof catalogRow==='function'&&typeof pickKey==='function'){
+   const seenFailCfg=new Set();
+   for(const fr of failedRuns){
+    const m=catalogRow(fr);if(!m||!m.efforts.includes(fr.effort))continue;
+    const fast=fr.fast==='ultrafast'&&m.ultrafast?'ultrafast':fr.fast===true&&m.fast?true:false;
+    const ck=JSON.stringify([pickKey(m),fr.effort,fast]);
+    if(seenFailCfg.has(ck))continue;
+    const cov=typeof effortCoverage==='function'&&historyMap?effortCoverage({model:m.model,harness:m.harness,provider:m.provider,agentDeviceId:m.agentDeviceId,fast},fr.effort,historyMap,fr.permissionMode||null):null;
+    if(cov&&cov.complete)continue;
+    seenFailCfg.add(ck);
+    failedConfigs.push({m,effort:fr.effort,fast,permissionMode:fr.permissionMode});
+   }
+  }
+  const batchRuns=historyBatch?(batches.get(historyBatch)||[]).filter(r=>typeof r.runId==='string'&&r.runId):[];
+  const showCleanup=!selectedBank?.historicalOnly&&!selectedBank?.historicalSuite&&(failedRuns.length>0||batchRuns.length>0);
+  cleanupBar.hidden=!showCleanup;
+  if(showCleanup){
+   const metaParts=[];
+   if(failedRuns.length)metaParts.push(tr('发现 {count} 条失败/受阻记录',{count:failedRuns.length}));
+   if(batchRuns.length)metaParts.push(tr('当前已选批次包含 {count} 条记录',{count:batchRuns.length}));
+   if($('#history-cleanup-meta'))$('#history-cleanup-meta').textContent=metaParts.join(' · ');
+   const rerunBtn=$('#history-rerun-failed'),delFailBtn=$('#history-delete-failed'),delBatchBtn=$('#history-delete-batch');
+   if(rerunBtn){
+    rerunBtn.hidden=!failedConfigs.length;
+    if(failedConfigs.length){
+     rerunBtn.textContent=tr('重测失败/受阻 ({count} 组)',{count:failedConfigs.length});
+     rerunBtn.onclick=()=>loadConfigsForTopup(selectedBank,failedConfigs,{switchTab:true,permissionMode:failedConfigs[0]?.permissionMode,noticeText:tr('已载入 {count} 组含失败/受阻记录的配置，仅补测缺失题目',{count:failedConfigs.length})});
+    }
+   }
+   if(delFailBtn){
+    delFailBtn.hidden=!failedRuns.length;
+    if(failedRuns.length){
+     delFailBtn.textContent=tr('清理失败记录 ({count})',{count:failedRuns.length});
+     delFailBtn.onclick=()=>openDeleteRunsDialog(failedRuns.map(r=>r.runId),tr('确定清理当前题库下的 {count} 条失败/环境受阻记录吗？所有已评分成绩都会完整保留。',{count:failedRuns.length}));
+    }
+   }
+   if(delBatchBtn){
+    delBatchBtn.hidden=!batchRuns.length;
+    if(batchRuns.length){
+     delBatchBtn.textContent=tr('删除该批次 ({count} 份)',{count:batchRuns.length});
+     delBatchBtn.onclick=()=>openDeleteRunsDialog(batchRuns.map(r=>r.runId),tr('确定删除所选批次（{batch}）下的 {count} 条记录吗？',{batch:historyBatch.slice(0,8),count:batchRuns.length}));
+    }
+   }
+  }
+ }
  $('#history').innerHTML=standingsRows.map((r,i)=>{
   const pct=r.required?Math.min(100,Math.max(0,r.total/r.required*100)):0,ratio=r.required?r.total/r.required:0,tone=toneOf(r.answered?ratio:null),rankText=r.complete?String(i+1):'—';
   const frontierTag=chartMeta.costFrontier?.has(r.key)?`<span class="pill tone-high" title="${esc(tr('同等单题费用下得分最高'))}">★ ${esc(tr('性价比前沿'))}</span>`:chartMeta.timeFrontier?.has(r.key)?`<span class="pill tone-info" title="${esc(tr('同等单题耗时下得分最高'))}">★ ${esc(tr('速度前沿'))}</span>`:'';
-  const tags=frontierTag+[effLbl(r.effort,r.executedEfforts),...EvalStandings.configTags(r,tr)].filter(Boolean).map(t=>`<span class="pill subtle">${esc(t)}</span>`).join('')+(r.interruptedCount?`<span class="pill tone-mid" title="${esc(r.interruptedGapSeconds>0?tr('含应用重启中断（停机约 {gap}）',{gap:fmtDur(r.interruptedGapSeconds)}):tr('含应用重启中断'))}">${esc(tr('含重启中断'))}</span>`:'');
+  const rBadge=typeof routeBadgeHtml==='function'?routeBadgeHtml(r):'';
+  const tags=frontierTag+rBadge+[effLbl(r.effort,r.executedEfforts),...EvalStandings.configTags(r,tr)].filter(Boolean).map(t=>`<span class="pill subtle">${esc(t)}</span>`).join('')+(r.interruptedCount?`<span class="pill tone-mid" title="${esc(r.interruptedGapSeconds>0?tr('含应用重启中断（停机约 {gap}）',{gap:fmtDur(r.interruptedGapSeconds)}):tr('含应用重启中断'))}">${esc(tr('含重启中断'))}</span>`:'');
   const miniStrip=r.details.length>1?`<div class="mini-strip" aria-hidden="true">${r.details.map(d=>`<span class="mini-cell ${toneOf(d.score)}" title="${esc((d.question.title||d.question.questionId)+' · '+(d.score==null?tr('待补测'):scoreText(d.score)+' / 1'))}"></span>`).join('')}</div>`:'';
   const {avgDurationSeconds:avgDur,avgCostUSD:avgCost}=entriesByKey.get(r.key)||{};
   const fmtS=s=>typeof EvalCharts!=='undefined'?EvalCharts.fmtDurationShort(s):fmtDur(s);
@@ -651,6 +740,23 @@ function renderJob(){
  const displayItems=activeItems.length?activeItems:j.items;
  const total=j.total??displayItems.length,finished=j.finished??displayItems.filter(x=>settledStatus(x.status)).length;
  $('#job-state').textContent=j.phase==='answering'?tr('评测进行中'):stage;$('#job-count').textContent=`${finished} / ${total}`;$('#job-meter').max=Math.max(1,total);$('#job-meter').value=finished;
+ const pillsEl=$('#job-status-pills');
+ if(pillsEl){
+  const gradedN=j.counts?.graded??displayItems.filter(x=>x.status==='graded').length;
+  const runningN=j.counts?.running??displayItems.filter(x=>!x.cancelRequested&&['running','queued','grading','awaiting_confirmation','queue_paused'].includes(x.status)).length;
+  const deferredN=j.counts?.deferredTiming??displayItems.filter(x=>x.deferredTimingGrade&&!settledStatus(x.status)&&!x.cancelRequested).length;
+  const pendingN=j.counts?.pending??displayItems.filter(x=>!settledStatus(x.status)&&!x.cancelRequested&&!x.deferredTimingGrade&&['pending','completed'].includes(x.status)).length;
+  const issueN=(j.counts?.blocked??displayItems.filter(x=>x.status==='blocked').length)+(j.counts?.failed??displayItems.filter(x=>x.status==='failed').length)+(j.counts?.environmentInvalid??displayItems.filter(x=>x.status==='environment_invalid').length);
+  const pills=[
+   gradedN>0?`<span class="pill tone-high">${esc(tr('已评分 {count}',{count:gradedN}))}</span>`:'',
+   runningN>0?`<span class="pill tone-info">${esc(tr('正在作答 {count}',{count:runningN}))}</span>`:'',
+   deferredN>0?`<span class="pill tone-mid" title="${esc(tr('这些计时题已交卷并释放了 Worker 槽位，将在本机无并发作答时自动串行评分以保证计时准确'))}">${esc(tr('等待空闲计时 {count}（已释放槽位）',{count:deferredN}))}</span>`:'',
+   pendingN>0?`<span class="pill subtle">${esc(tr('待派发 {count}',{count:pendingN}))}</span>`:'',
+   issueN>0?`<span class="pill tone-low">${esc(tr('受阻/失败 {count}',{count:issueN}))}</span>`:'',
+  ].filter(Boolean);
+  pillsEl.hidden=!pills.length;
+  pillsEl.innerHTML=pills.join('');
+ }
  const matchQ=(q,key)=>!!q&&!!key&&(q.key===key||q.installedKey===key||(!String(q.key||'').includes(':')&&String(key).endsWith(':'+q.key)));
  const banks=(state.banks||[]).filter(b=>displayItems.some(i=>b.questions?.some(q=>matchQ(q,i.question)))).map(b=>b.name),configCount=new Set(displayItems.map(cfgKey)).size;
  const permText=mode=>tr(mode==='bypassPermissions'?'完全权限':'Auto 审批');
@@ -700,8 +806,9 @@ function renderJob(){
    const meta=[`${tr('已评')} ${g.graded} / ${g.total}`,avg!=null&&!terminal&&!g.removed?`${tr('当前均分')} ${avg.toFixed(2)}`:null,g.graded&&g.durAll?`${tr('耗时')} ${fmtDur(g.durSum)}`:null,g.graded&&g.tokAll?`${fmtTok(g.tokSum)} tokens`:null,g.graded&&g.costAll?`$${g.costSum.toFixed(2)}`:null].filter(Boolean);
    const valueHtml=g.graded?`<b>${g.earned.toFixed(2)}</b><span class="score-denom">/ ${g.total}</span><span class="pill live-score-pct ${tone}">${earnedPct.toFixed(0)}%</span>`:`<b>—</b><span class="score-denom">/ ${g.total}</span>`;
    const statusBadge=g.stopping>0?`<span class="pill tone-mid">${esc(tr('正在移除…'))}</span>`:g.removed?`<span class="pill subtle">${esc(tr(g.graded?'已移除 · 保留已评':'已移除'))}</span>`:'';
+   const rBadge=typeof routeBadgeHtml==='function'?routeBadgeHtml(g.item):'';
    const removeBtn=canMod&&g.unsettled>0?`<button type="button" class="quiet live-remove-btn" data-job-remove="${esc(g.key)}" aria-label="${esc(tr('移除')+' '+modelTitle(itemForTitle))}">${esc(tr('移除'))}</button>`:'';
-   return `<article class="live-score-card${g.removed?' is-removed':''}"><div class="live-score-top"><div class="live-score-model">${boardRows.length>1&&!g.removed?`<span class="pill subtle">#${activeRank}</span>`:''}<strong>${esc(modelTitle(itemForTitle))}</strong>${statusBadge}</div><div class="live-score-value">${valueHtml}</div></div><div class="score-bar"><div class="score-graded" style="width:${gradedPct.toFixed(1)}%"></div><div class="score-fill ${tone}" style="width:${earnedPct.toFixed(1)}%"></div></div><div class="live-score-foot"><div class="live-score-meta">${meta.map(x=>`<span>${esc(x)}</span>`).join('')||`<span>${esc(tr('等待首题评分'))}</span>`}</div>${removeBtn}</div></article>`;
+   return `<article class="live-score-card${g.removed?' is-removed':''}"><div class="live-score-top"><div class="live-score-model">${boardRows.length>1&&!g.removed?`<span class="pill subtle">#${activeRank}</span>`:''}<strong>${esc(modelTitle(itemForTitle))}</strong>${rBadge}${statusBadge}</div><div class="live-score-value">${valueHtml}</div></div><div class="score-bar"><div class="score-graded" style="width:${gradedPct.toFixed(1)}%"></div><div class="score-fill ${tone}" style="width:${earnedPct.toFixed(1)}%"></div></div><div class="live-score-foot"><div class="live-score-meta">${meta.map(x=>`<span>${esc(x)}</span>`).join('')||`<span>${esc(tr('等待首题评分'))}</span>`}</div>${removeBtn}</div></article>`;
   }).join('');
  }
  if(typeof document!=='undefined'&&typeof removeJobConfig==='function'){for(const b of document.querySelectorAll('[data-job-remove]'))b.onclick=()=>removeJobConfig(b.dataset.jobRemove,b);}
@@ -731,7 +838,7 @@ function renderJob(){
  const active=j.items.find(x=>!x.cancelRequested&&x.runId&&x.runId===j.currentRunId)||j.items.find(x=>!x.cancelRequested&&['running','grading'].includes(x.status))||j.items.find(x=>!x.cancelRequested&&!settledStatus(x.status)&&x.status!=='blocked');
  $('#current-test').hidden=terminal||!active;$('#current-stage').textContent=stage+(running.length?' · '+tr('{count} 份同时作答',{count:running.length}):'');$('#current-question').textContent=active?questionTitle(active.question):'';$('#current-model').textContent=active?modelTitle(active):'';
  $('#current-test').hidden=terminal||!active||running.length>1;
- $('#active-tests').innerHTML=terminal||running.length<2?'':running.map(i=>`<article class="active-answer"><strong>${esc(questionTitle(i.question))}</strong><p class="hint">${esc(modelTitle(i))}</p><p class="hint">${esc(tr(i.waitReason||'模型正在执行'))} · ${esc(elapsed(i.telemetry?.startedAt))}</p></article>`).join('');
+ $('#active-tests').innerHTML=terminal||running.length<2?'':running.map(i=>`<article class="active-answer"><strong>${esc(questionTitle(i.question))}</strong><p class="hint">${esc(modelTitle(i))} ${typeof routeBadgeHtml==='function'?routeBadgeHtml(i):''}</p><p class="hint">${esc(tr(i.waitReason||'模型正在执行'))} · ${esc(elapsed(i.telemetry?.startedAt))}</p></article>`).join('');
  $('#job-note').textContent=tr(j.message)|| (terminal?tr('成绩已保存，可随时查看与分享。'):'');
  const statuses={graded:'已评分',failed:'未能评分',cancelled:'已停止',environment_invalid:'环境受阻',awaiting_confirmation:'等待审批',queue_paused:'队列暂停',blocked:'需要处理',running:'正在作答',queued:'等待开始',pending:'等待开始',completed:'等待评分',grading:'正在评分'};
  $('#job-items').innerHTML=displayItems.map((item,i)=>{
@@ -913,6 +1020,35 @@ if($('#confirm-delete-archived'))bind('#confirm-delete-archived',async()=>{
  const sharedNote=res?.preservedSharedRuns>0?tr('（已保留 {count} 条与其他题库共用的记录）',{count:res.preservedSharedRuns}):'';
  message(tr('已删除历史题库「{name}」：清理 {runs} 条成绩记录、{banks} 个独占题包缓存。',{name:target.name,runs:res?.deletedRuns||0,banks:res?.deletedBanks||0})+sharedNote);
 });
+let pendingDeleteRunIds=[];
+function openDeleteRunsDialog(runIds,summaryText){
+ if(!Array.isArray(runIds)||!runIds.length)return;
+ pendingDeleteRunIds=[...new Set(runIds)];
+ if($('#delete-runs-summary'))$('#delete-runs-summary').textContent=summaryText||'';
+ $('#delete-runs-dialog')?.showModal();
+}
+if($('#confirm-delete-runs'))bind('#confirm-delete-runs',async()=>{
+ const ids=pendingDeleteRunIds;if(!ids.length)return;
+ const res=await rpc('delete_runs',{runIds:ids});
+ $('#delete-runs-dialog')?.close();
+ pendingDeleteRunIds=[];
+ historyBatch='';
+ await refresh();
+ message(tr('已清理 {count} 条评测记录。',{count:res?.deletedRuns||0}));
+});
+if($('#preset-name'))$('#preset-name').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$('#confirm-save-preset')?.click();}};
+if($('#confirm-save-preset'))$('#confirm-save-preset').onclick=()=>{
+ const name=($('#preset-name')?.value||'').trim().slice(0,40);
+ if(!name){if($('#preset-dialog-error'))$('#preset-dialog-error').textContent=tr('请输入组合名称。');return;}
+ const snapshot=picks.filter(p=>catalogRow(p)&&validEfforts(p,catalogRow(p)).length).map(p=>({model:p.model,harness:p.harness,provider:p.provider,...(p.agentDeviceId?{agentDeviceId:p.agentDeviceId}:{}),efforts:[...p.efforts],...(p.fast==='ultrafast'?{fast:'ultrafast'}:p.fast===true?{fast:true}:{})}));
+ if(!snapshot.length)return;
+ const existingIdx=presets.findIndex(x=>x.name===name);
+ const entry={id:existingIdx>=0?presets[existingIdx].id:crypto.randomUUID(),name,picks:snapshot};
+ if(existingIdx>=0)presets[existingIdx]=entry;else presets.unshift(entry);
+ savePresets();renderPresets();
+ $('#preset-dialog')?.close();
+ notify(tr('已保存组合「{name}」',{name}));
+};
 function renderRegradeBanner(selectedBank){
  const box=$('#regrade-banner');if(!box)return;
  const cur=selectedBank||[...state.banks,...(state.historicalBanks||[])].find(b=>b.id===historyBankId)||state.banks[0];
