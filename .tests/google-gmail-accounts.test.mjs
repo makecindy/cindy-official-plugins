@@ -8,9 +8,11 @@ const read = (file) => readFileSync(new URL('../' + file, import.meta.url), 'utf
 const source = read('google-gmail/account-metadata.js');
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const plugins = { 'google-gmail': 'gmail' };
+// The Chinese assertions below describe the zh-CN copy; pin the Host locale.
+const hostLocale = (locale = 'zh-CN') => ({ request: async request => (request.kind === 'app-context' ? { ok: true, context: { locale } } : { ok: false }) });
 
 async function connectSettings(reply, locale = 'zh-CN') {
-  const elements = Object.fromEntries(['connect', 'status', 'reauth'].map(id => [id, { disabled: false, textContent: '' }]));
+  const elements = Object.fromEntries(['settings-title', 'scope-hint', 'connect', 'status', 'reauth'].map(id => [id, { disabled: false, textContent: '' }]));
   const calls = [];
   const ctx = createContext({
     AbortController, setTimeout, clearTimeout,
@@ -70,7 +72,7 @@ function fixture(key = 'gmail_account') {
     return pending;
   } };
   const env = {
-    navigator: { locks },
+    navigator: { locks }, setTimeout, clearTimeout,
     fetch: async (url, options = {}) => {
       calls.push({ url, ...options });
       if (url === '/oauth') return { ok: true, json: async () => [{ key, clientConfigured: true, accounts: copy(accounts) }] };
@@ -172,7 +174,7 @@ for (const [plugin, prefix] of Object.entries(plugins)) {
     const f = fixture(key);
     await f.context().googleAccountMetadata.save(key, 'acc-work', '公司邮箱');
     const handlers = [], replies = [], requests = [];
-    const ctx = f.context({ cindy: {
+    const ctx = f.context({ cindy: { ...hostLocale(),
       onHostMessage: handler => handlers.push(handler),
       send: async reply => replies.push(copy(reply)),
       node: { request: async request => { requests.push(copy(request)); return { ok: true, result: { ok: true, data: {} } }; } },
@@ -187,15 +189,16 @@ for (const [plugin, prefix] of Object.entries(plugins)) {
     assert.equal((await call(prefix + '_accounts')).result.accounts[0].nickname, '公司邮箱');
     await f.context().googleAccountMetadata.save(key, 'acc-work', '工作');
     assert.equal((await call(prefix + '_accounts')).result.accounts[0].nickname, '工作');
-    assert.equal((await call(prefix + '_run', { command: ['list'] })).ok, false);
-    assert.equal((await call(prefix + '_run', { account: '公司邮箱', command: ['list'] })).ok, false);
-    assert.equal((await call(prefix + '_run', { account: 'acc-personal', command: ['list'] })).ok, false);
+    assert.equal((await call('gmail', { action: 'list_labels' })).ok, false);
+    assert.equal((await call('gmail', { account: '公司邮箱', action: 'list_labels' })).ok, false);
+    assert.equal((await call('gmail', { account: 'acc-personal', action: 'list_labels' })).ok, false);
     assert.equal(requests.length, 0);
     f.accounts[0].scopeStale = true;
-    assert.equal((await call(prefix + '_run', { account: 'acc-work', command: ['list'] })).ok, false);
-    assert.equal(requests.length, 0);
+    // An added mark-read scope must not disable existing read/compose grants.
+    assert.equal((await call('gmail', { account: 'acc-work', action: 'list_labels', session_context: { workdir_is_local: true, workdir_is_read_only: false, workdir: '/test-workdir' } })).ok, true);
+    assert.equal(requests.length, 1);
     f.accounts[0].scopeStale = false;
-    assert.equal((await call(prefix + '_run', { account: 'acc-work', command: ['list'], session_context: { workdir_is_local: true, workdir_is_read_only: false, workdir: '/test-workdir' } })).ok, true);
+    assert.equal((await call('gmail', { account: 'acc-work', action: 'list_labels', session_context: { workdir_is_local: true, workdir_is_read_only: false, workdir: '/test-workdir' } })).ok, true);
     assert.equal(requests[0].authAccount, 'acc-work');
     assert.equal(JSON.stringify(requests[0]).includes('工作'), false);
   });
@@ -205,12 +208,12 @@ for (const [plugin, prefix] of Object.entries(plugins)) {
       const f = fixture(prefix + '_account');
       let handler;
       const replies = [];
-      const ctx = f.context({ cindy: {
+      const ctx = f.context({ cindy: { ...hostLocale(),
         onHostMessage: value => { handler = value; },
         send: async reply => replies.push(copy(reply)), node,
       } });
       runInContext(read(plugin + '/main.js'), ctx);
-      await handler({ type: 'tool-call', tool: prefix + '_run', callId: 'old-host', args: {} });
+      await handler({ type: 'tool-call', tool: 'gmail', callId: 'old-host', args: { action: 'list_labels' } });
       assert.equal(replies.length, 1);
       assert.equal(replies[0].ok, false);
       assert.match(replies[0].message, /尚未执行.*0\.1\.92/);
@@ -235,13 +238,13 @@ for (const [plugin, prefix] of Object.entries(plugins)) {
       let handler;
       const replies = [];
       let requested = false;
-      const ctx = fixture().context({ fetch, cindy: {
+      const ctx = fixture().context({ fetch, cindy: { ...hostLocale(),
         onHostMessage: value => { handler = value; }, send: async reply => replies.push(copy(reply)),
         node: { request: async () => { requested = true; } },
       } });
       runInContext(read(plugin + '/main.js'), ctx);
-      for (const tool of [prefix + '_accounts', prefix + '_run']) {
-        await handler({ type: 'tool-call', tool, callId: 'bad-accounts', args: { session_context: {} } });
+      for (const tool of [prefix + '_accounts', 'gmail']) {
+        await handler({ type: 'tool-call', tool, callId: 'bad-accounts', args: { action: 'list_labels', session_context: {} } });
         assert.equal(replies.at(-1).ok, false);
         assert.match(replies.at(-1).message, expected);
       }

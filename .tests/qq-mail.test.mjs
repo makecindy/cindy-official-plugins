@@ -142,7 +142,9 @@ test('manifest 声明 Cindy 持久凭证及其最小 Node 注入范围', () => {
   // Shape, not a pinned value: this test is about the secret bindings, and a
   // hardcoded version goes stale on every release bump.
   assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
-  assert.deepEqual(manifest.slots, ['tool', 'node']);
+  assert.equal(manifest.schemaVersion, 3);
+  assert.equal(Object.hasOwn(manifest, 'slots'), false);
+  assert.equal(manifest.minCindyVersion, '0.1.112');
   assert.equal(manifest.settingsHtml, 'settings.html');
   assert.equal(
     Object.hasOwn(manifest, 'settingsHeight'),
@@ -222,9 +224,9 @@ test('Worker 构造安全的搜索条件并保留 IMAP folder + UID 身份', () 
     from: 'alice@example.com',
     since: '2026-07-01',
   });
-  assert.equal(criteria.seen, false);
-  assert.equal(criteria.from, 'alice@example.com');
-  assert.equal(criteria.since instanceof Date, true);
+  assert.equal(criteria.seen, false, 'server flag prefilter is also verified locally');
+  assert.equal(criteria.from, undefined, 'decoded addresses are filtered locally');
+  assert.equal(criteria.since, '2026-06-29', 'padded calendar day is sent to IMAP');
   assert.deepEqual(criteria.or, [
     { subject: 'project' },
     { from: 'project' },
@@ -439,8 +441,8 @@ test('Worker 仅在服务器返回目标 UID 映射时报告移动成功', async
   assert.equal(moveCalls, 3);
 });
 
-test('Worker 分块读取邮件，并在解析前拒绝超过 12 MiB 的内容', async () => {
-  const maxSourceBytes = 12 * 1024 * 1024;
+test('Worker 分块读取邮件，并在解析前拒绝超过 48 MiB 的内容', async () => {
+  const maxSourceBytes = 48 * 1024 * 1024;
   let parseCalls = 0;
   const harness = createWorkerHarness({
     async fetchOne(_uid, query) {
@@ -483,3 +485,13 @@ test('Worker 将认证、网络与频控错误转换成可行动文案', () => {
   assert.match(worker.humanizeError(new Error('Too many simultaneous connections')), /稍后/);
   assert.match(worker.humanizeError(new Error('MESSAGE_MOVE_UNCONFIRMED')), /重新搜索/);
 });
+
+// Run the attachment boundary/MIME regressions in the official per-plugin CI job.
+import '../qq-mail/tests/attachments.test.cjs';
+
+// Exercise search pagination and coverage boundaries in the per-plugin CI job.
+import '../qq-mail/tests/search.test.cjs';
+
+// Shared common-mail-card adapter, exercised end to end with Cindy's SDK.
+import { runImapComposeSuite } from './imap-mail-compose.test.mjs';
+runImapComposeSuite('qq-mail', { email: 'user@qq.com', secretKeys: ['qq_mail_authorization_code'], providerName: 'QQ 邮箱' });

@@ -1,0 +1,723 @@
+diff --git a/Sources/Baguette/App/Version.swift b/Sources/Baguette/App/Version.swift
+index 4f854b3..ea2cce4 100644
+--- a/Sources/Baguette/App/Version.swift
++++ b/Sources/Baguette/App/Version.swift
+@@ -3,4 +3,4 @@
+ // `.github/workflows/release.yml` step "Inject release version") so
+ // shipped binaries report their actual tag. The value committed here
+ // is what local debug / Homebrew-from-source builds report.
+-let baguetteVersion = "0.1.61"
++let baguetteVersion = "0.2.10"
+diff --git a/Sources/Baguette/Domain/Stream/StreamFrameSchedule.swift b/Sources/Baguette/Domain/Stream/StreamFrameSchedule.swift
+index 0bbfb9b..e7df6d7 100644
+--- a/Sources/Baguette/Domain/Stream/StreamFrameSchedule.swift
++++ b/Sources/Baguette/Domain/Stream/StreamFrameSchedule.swift
+@@ -1,38 +1,75 @@
+ /// A live stream keeps only the newest unencoded frame. Unlike a recording,
+ /// its final pending frame must still be delivered after the source goes quiet.
++///
++/// Emissions follow an ideal cadence: each one takes the slot after the
++/// previous one, not the moment the timer actually fired, so timer lateness
++/// does not accumulate into a lower frame rate. A stream that has fallen a
++/// whole interval behind restarts its cadence instead of bursting to catch up.
++///
++/// A repeating stream re-sends its latest frame while the source is quiet.
++/// With `settleRepeats` it stops after that many repeats; `settled` marks the
++/// final repeat so an encoder can finish on a clean frame.
+ struct StreamFrameSchedule<Frame> {
+     var fps: Int
+     let repeating: Bool
++    let settleRepeats: Int?
+     private var pending: Frame?
+     private var latest: Frame?
+-    private var lastEmission: Double?
++    private var slot: Double?
++    private var repeatsLeft = 0
++    private(set) var settled = false
+
+-    init(fps: Int, repeating: Bool) {
++    init(fps: Int, repeating: Bool, settleRepeats: Int? = nil) {
+         self.fps = fps
+         self.repeating = repeating
++        self.settleRepeats = settleRepeats.map { max(1, $0) }
++    }
++
++    private var interval: Double { 1.0 / Double(max(1, fps)) }
++
++    private var repeats: Bool {
++        repeating && latest != nil && (settleRepeats == nil || repeatsLeft > 0)
+     }
+
+     mutating func offer(_ frame: Frame) { pending = frame }
+
+     func deadline(at now: Double) -> Double? {
+-        guard pending != nil || (repeating && latest != nil) else { return nil }
+-        guard let lastEmission else { return now }
+-        return max(now, lastEmission + 1.0 / Double(max(1, fps)))
++        guard pending != nil || repeats else { return nil }
++        guard let slot else { return now }
++        return max(now, slot + interval)
+     }
+
+     mutating func take(at now: Double) -> Frame? {
+         guard let deadline = deadline(at: now), now >= deadline,
+-            let frame = pending ?? (repeating ? latest : nil)
++            let frame = pending ?? latest
+         else { return nil }
++        let fresh = pending != nil
+         pending = nil
+         latest = frame
+-        lastEmission = now
++        let next = slot.map { $0 + interval } ?? now
++        slot = now - next >= interval ? now : next
++        if fresh {
++            repeatsLeft = settleRepeats ?? 0
++            settled = false
++        } else if settleRepeats != nil {
++            repeatsLeft -= 1
++            settled = repeatsLeft == 0
++        }
+         return frame
+     }
+
++    /// Send the latest frame once more after the stream has settled, e.g.
++    /// when a client asks for a keyframe or the output scale changes.
++    mutating func revive() {
++        guard repeating, settleRepeats != nil, latest != nil, repeatsLeft == 0 else { return }
++        repeatsLeft = 1
++    }
++
+     mutating func clear() {
+         pending = nil
+         latest = nil
+-        lastEmission = nil
++        slot = nil
++        repeatsLeft = 0
++        settled = false
+     }
+ }
+diff --git a/Sources/Baguette/Infrastructure/Render/RealityKitDeviceScene.swift b/Sources/Baguette/Infrastructure/Render/RealityKitDeviceScene.swift
+index 7c261db..86b1f87 100644
+--- a/Sources/Baguette/Infrastructure/Render/RealityKitDeviceScene.swift
++++ b/Sources/Baguette/Infrastructure/Render/RealityKitDeviceScene.swift
+@@ -907,9 +907,11 @@ final class RealityKitDeviceScene: DeviceScene, @unchecked Sendable {
+         case .transparent:
+             return CGColor(red: 0, green: 0, blue: 0, alpha: 0)
+         case .color(let hex):
++            // CSS hex colours are sRGB; `CGColor(red:…)` is Generic RGB
++            // (gamma 1.8), which renders dark page colours visibly lighter.
+             let color = HexColor(hex)
+             return CGColor(
+-                red: color.red,
++                srgbRed: color.red,
+                 green: color.green,
+                 blue: color.blue,
+                 alpha: 1
+diff --git a/Sources/Baguette/Infrastructure/Stream/AVCCStream.swift b/Sources/Baguette/Infrastructure/Stream/AVCCStream.swift
+index c0561a1..915d334 100644
+--- a/Sources/Baguette/Infrastructure/Stream/AVCCStream.swift
++++ b/Sources/Baguette/Infrastructure/Stream/AVCCStream.swift
+@@ -2,7 +2,10 @@ import Foundation
+ import IOSurface
+
+ /// Pace raw surfaces before encoding. Once encoded, every reference frame reaches
+-/// the sink in order; the idle repeat keeps browser decoder pipelines progressing.
++/// the sink in order. After the screen goes quiet a few repeats let the encoder
++/// refine the last picture, a final keyframe makes it exact, and the stream then
++/// sends nothing until the pixels change. Unchanged SimulatorKit surfaces (the
++/// idle capture floor) are dropped before pacing, as MJPEG does.
+ final class AVCCStream: Stream, @unchecked Sendable {
+     private let configLock = NSLock()
+     private var currentConfig: StreamConfig
+@@ -12,9 +15,15 @@ final class AVCCStream: Stream, @unchecked Sendable {
+     private let h264: H264Encoder
+     private let scaler = VideoFrameScaler()
+     private let queue = DispatchQueue(label: "baguette.avcc", qos: .userInteractive)
++    /// Repeats sent after the last changed frame, the final one as a keyframe.
++    static let settleRepeats = 6
+     private lazy var pump = StreamFramePump<IOSurface>(
+-        queue: queue, fps: config.fps, repeating: true
+-    ) { [weak self] in self?.encode($0) }
++        queue: queue, fps: config.fps, repeating: true, settleRepeats: Self.settleRepeats,
++        deliver: { [weak self] in self?.encode($0) },
++        settle: { [weak self] in self?.encode($0, settling: true) }
++    )
++    private let seedLock = NSLock()
++    private var seeds = SeedFilter()
+
+     private var screen: (any Screen)?
+     private var running = false
+@@ -39,7 +48,17 @@ final class AVCCStream: Stream, @unchecked Sendable {
+             pendingSeedSnapshot = true
+         }
+         pump.start()
+-        do { try screen.start { [weak self] in self?.pump.offer($0) } } catch {
++        // Rendered screens draw on the GPU and may reuse a surface without a
++        // new seed; only SimulatorKit framebuffers are filtered.
++        let filtersUnchanged = screen is SimulatorKitScreen
++        seedLock.withLock { seeds = SeedFilter() }
++        do {
++            try screen.start { [weak self] surface in
++                guard let self else { return }
++                if filtersUnchanged, !seedLock.withLock({ seeds.shouldEmit(surface) }) { return }
++                pump.offer(surface)
++            }
++        } catch {
+             stop()
+             throw error
+         }
+@@ -55,7 +74,8 @@ final class AVCCStream: Stream, @unchecked Sendable {
+     func apply(_ newConfig: StreamConfig) throws {
+         try queue.sync {
+             let old = config
+-            if old.scale != newConfig.scale {
++            let rescaled = old.scale != newConfig.scale
++            if rescaled {
+                 generation += 1
+                 pendingForceKeyframe = true
+                 pendingSeedSnapshot = true
+@@ -64,11 +84,20 @@ final class AVCCStream: Stream, @unchecked Sendable {
+             if old.bitrateBps != newConfig.bitrateBps { try h264.setBitrate(newConfig.bitrateBps) }
+             configLock.withLock { currentConfig = newConfig }
+             pump.apply(fps: newConfig.fps)
++            // A settled stream sends nothing by itself; re-send the picture.
++            if rescaled { pump.revive() }
+         }
+     }
+
+-    func requestKeyframe() { queue.sync { pendingForceKeyframe = true } }
+-    func requestSnapshot() { queue.sync { pendingSeedSnapshot = true } }
++    func requestKeyframe() {
++        queue.sync { pendingForceKeyframe = true }
++        pump.revive()
++    }
++
++    func requestSnapshot() {
++        queue.sync { pendingSeedSnapshot = true }
++        pump.revive()
++    }
+
+     /// Called only on the encode queue, including asynchronous VT completions.
+     private func stopEncoding() {
+@@ -78,7 +107,7 @@ final class AVCCStream: Stream, @unchecked Sendable {
+         h264.stop()
+     }
+
+-    private func encode(_ surface: IOSurface) {
++    private func encode(_ surface: IOSurface, settling: Bool = false) {
+         guard running else { return }
+         // SimulatorKit recycles the IOSurface; VT must retain its own GPU copy.
+         guard let pb = scaler.scale(surface, by: config.scale) else { return }
+@@ -86,7 +115,7 @@ final class AVCCStream: Stream, @unchecked Sendable {
+             pendingSeedSnapshot = false
+             if let bytes = jpeg.encode(pb) { sink.write(AVCCEnvelope.seed(jpeg: bytes)) }
+         }
+-        let force = pendingForceKeyframe
++        let force = pendingForceKeyframe || settling
+         pendingForceKeyframe = false
+         let submittedGeneration = generation
+         h264.encode(pb, forceKeyframe: force) { [weak self] result in
+diff --git a/Sources/Baguette/Infrastructure/Stream/StreamFramePump.swift b/Sources/Baguette/Infrastructure/Stream/StreamFramePump.swift
+index a80c782..9060bb3 100644
+--- a/Sources/Baguette/Infrastructure/Stream/StreamFramePump.swift
++++ b/Sources/Baguette/Infrastructure/Stream/StreamFramePump.swift
+@@ -6,16 +6,23 @@ final class StreamFramePump<Frame>: @unchecked Sendable {
+     private let queue: DispatchQueue
+     private let queueKey = DispatchSpecificKey<Bool>()
+     private let deliver: @Sendable (Frame) -> Void
++    private let settle: (@Sendable (Frame) -> Void)?
+     private let lock = NSLock()
+     private var schedule: StreamFrameSchedule<Frame>
+     private var task: DispatchWorkItem?
+     private var generation = 0
+     private var running = false
+
+-    init(queue: DispatchQueue, fps: Int, repeating: Bool, deliver: @escaping @Sendable (Frame) -> Void) {
++    /// `settle` receives the final repeat of a bounded repeating stream
++    /// instead of `deliver`; without it that repeat is delivered normally.
++    init(
++        queue: DispatchQueue, fps: Int, repeating: Bool, settleRepeats: Int? = nil,
++        deliver: @escaping @Sendable (Frame) -> Void, settle: (@Sendable (Frame) -> Void)? = nil
++    ) {
+         self.queue = queue
+         self.deliver = deliver
+-        schedule = StreamFrameSchedule(fps: fps, repeating: repeating)
++        self.settle = settle
++        schedule = StreamFrameSchedule(fps: fps, repeating: repeating, settleRepeats: settleRepeats)
+         queue.setSpecific(key: queueKey, value: true)
+     }
+
+@@ -34,6 +41,15 @@ final class StreamFramePump<Frame>: @unchecked Sendable {
+         }
+     }
+
++    /// Re-send the latest frame of a settled stream once.
++    func revive() {
++        lock.withLock {
++            guard running else { return }
++            schedule.revive()
++            arm()
++        }
++    }
++
+     func apply(fps: Int) {
+         lock.withLock {
+             schedule.fps = fps
+@@ -67,12 +83,14 @@ final class StreamFramePump<Frame>: @unchecked Sendable {
+     }
+
+     private func fire(generation current: Int) {
+-        let frame: Frame? = lock.withLock {
++        let taken: (frame: Frame, settled: Bool)? = lock.withLock {
+             guard running, current == generation else { return nil }
+             task = nil
+-            return schedule.take(at: Self.now)
++            return schedule.take(at: Self.now).map { ($0, schedule.settled) }
++        }
++        if let taken {
++            if taken.settled, let settle { settle(taken.frame) } else { deliver(taken.frame) }
+         }
+-        if let frame { deliver(frame) }
+         lock.withLock { arm() }
+     }
+
+diff --git a/Tests/BaguetteTests/Stream/StreamFrameScheduleTests.swift b/Tests/BaguetteTests/Stream/StreamFrameScheduleTests.swift
+index d5b82f2..3235918 100644
+--- a/Tests/BaguetteTests/Stream/StreamFrameScheduleTests.swift
++++ b/Tests/BaguetteTests/Stream/StreamFrameScheduleTests.swift
+@@ -87,6 +87,71 @@ struct StreamFrameScheduleTests {
+         #expect(deadline.wait(timeout: .now() + 1) == .success)
+         #expect(values.values.count == stoppedCount)
+     }
++
++    @Test func `should keep the requested rate when every timer fires late`() {
++        var schedule = StreamFrameSchedule<Int>(fps: 60, repeating: false)
++        var now = 0.0, emitted = 0
++        while now < 1 {
++            schedule.offer(emitted)
++            guard let deadline = schedule.deadline(at: now) else { break }
++            now = deadline + 0.005  // dispatch timers wake a few ms late
++            if schedule.take(at: now) != nil { emitted += 1 }
++        }
++        #expect(emitted >= 59 && emitted <= 61)
++    }
++
++    @Test func `should restart the cadence instead of bursting after a long gap`() {
++        var schedule = StreamFrameSchedule<Int>(fps: 60, repeating: false)
++        schedule.offer(1)
++        _ = schedule.take(at: 0)
++        schedule.offer(2)
++        let late = schedule.take(at: 1)
++        #expect(late == 2)
++        schedule.offer(3)
++        #expect(schedule.deadline(at: 1) == 1 + 1.0 / 60)
++    }
++
++    @Test func `should stop repeating after the settle repeats and mark the last one`() {
++        var schedule = StreamFrameSchedule<Int>(fps: 60, repeating: true, settleRepeats: 3)
++        schedule.offer(5)
++        _ = schedule.take(at: 0)
++        var marks: [Bool] = []
++        var now = 0.0
++        while let deadline = schedule.deadline(at: now) {
++            now = deadline
++            #expect(schedule.take(at: now) == 5)
++            marks.append(schedule.settled)
++        }
++        #expect(marks == [false, false, true])
++        schedule.revive()
++        let revived = schedule.deadline(at: 1).flatMap { schedule.take(at: $0) }
++        #expect(revived == 5 && schedule.settled)
++        #expect(schedule.deadline(at: 2) == nil)
++        schedule.offer(6)
++        _ = schedule.take(at: 2)
++        #expect(!schedule.settled && schedule.deadline(at: 2) != nil)
++    }
++
++    @Test func `should hand the final repeat to the settle closure and then go quiet`() throws {
++        let delivered = PacedValues(), settled = PacedValues()
++        let queue = DispatchQueue(label: "frame-pump-settle-test")
++        let pump = StreamFramePump<Int>(
++            queue: queue, fps: 100, repeating: true, settleRepeats: 2,
++            deliver: { delivered.append($0) }, settle: { settled.append($0) }
++        )
++        pump.start()
++        pump.offer(1)
++        #expect(settled.changed.wait(timeout: .now() + 1) == .success)
++        #expect(delivered.values == [1, 1] && settled.values == [1])
++        let quiet = DispatchSemaphore(value: 0)
++        queue.asyncAfter(deadline: .now() + 0.1) { quiet.signal() }
++        #expect(quiet.wait(timeout: .now() + 1) == .success)
++        #expect(delivered.values.count == 2 && settled.values.count == 1)
++        pump.revive()
++        #expect(settled.changed.wait(timeout: .now() + 1) == .success)
++        #expect(settled.values == [1, 1] && delivered.values.count == 2)
++        pump.stop()
++    }
+ }
+
+ private final class PacedValues: @unchecked Sendable {
+
+--- a/Sources/Baguette/Infrastructure/Input/IOHIDDigitizerDispatch.swift
++++ b/Sources/Baguette/Infrastructure/Input/IOHIDDigitizerDispatch.swift
+@@ -166,14 +166,21 @@
+         screenGuard: InputScreenGuard? = nil,
+         on client: AnyObject
+     ) -> Bool {
++        send(contacts: [(point, identifier)], phase: phase, edge: edge,
++             target: target, screenGuard: screenGuard, on: client)
++    }
++
++    /// Both fingers belong to one sample, with stable independent identities.
++    static func send(
++        contacts: [(point: CGPoint, identifier: UInt32)], phase: Phase,
++        edge: Edge = .none,
++        target: UInt32 = IndigoHIDTouchTarget.phone,
++        screenGuard: InputScreenGuard? = nil,
++        on client: AnyObject
++    ) -> Bool {
+         guard screenGuard?.allows(phase == .up ? .up : .move) != false,
+-            ensureSymbols()
+-        else { return false }
+-        guard
+-            let parent = makeDigitizerEvent(
+-                point: point,
+-                identifier: identifier,
+-                phase: phase)
++            (1...2).contains(contacts.count), ensureSymbols(),
++            let parent = makeDigitizerEvent(contacts: contacts, phase: phase)
+         else { return false }
+         // `parent` is a CF-typed object (IOHIDEventRef bridged
+         // through Unmanaged.takeRetainedValue); ARC handles its
+@@ -183,7 +190,10 @@
+             wrapTrackpad(event: parent)
+         }
+         guard let raw else { return false }
+-        patch(message: raw, edge: edge, target: target)
++        guard patch(message: raw, edge: edge, target: target) else {
++            free(raw)
++            return false
++        }
+         return IndigoHIDMessage.send(raw, to: client)
+     }
+
+@@ -194,8 +204,7 @@
+     /// pairs, never as bare finger events; without the parent the
+     /// trackpad wrapper produces a 192-byte stub iOS ignores.
+     private static func makeDigitizerEvent(
+-        point: CGPoint,
+-        identifier: UInt32,
++        contacts: [(point: CGPoint, identifier: UInt32)],
+         phase: Phase
+     ) -> CFTypeRef? {
+         guard let createParent = createDigitizerFn,
+@@ -210,11 +219,17 @@
+         // crashed earlier;
+         // 0.0 stays safe.
+         let now = mach_absolute_time()
+-        let transducerFinger: UInt32 = 2  // kIOHIDDigitizerTransducerTypeFinger
++        // Preserve the verified single-finger recipe. A multi-touch parent
++        // is a hand collection; only its child events are actual fingers.
++        let transducer: UInt32 = contacts.count == 1 ? 2 : 3
++        let identifier = contacts[0].identifier
++        let point = CGPoint(
++            x: contacts.reduce(0) { $0 + $1.point.x } / Double(contacts.count),
++            y: contacts.reduce(0) { $0 + $1.point.y } / Double(contacts.count))
+
+         guard
+             let parentUM = createParent(
+-                nil, now, transducerFinger,
++                nil, now, transducer,
+                 0, identifier, mask, 0,
+                 point.x, point.y, 0.0,
+                 pressure, 0.0,
+@@ -223,17 +238,14 @@
+         else { return nil }
+         let parent = parentUM.takeRetainedValue()
+
+-        guard
+-            let fingerUM = createFinger(
+-                nil, now,
+-                0, identifier, mask,
+-                point.x, point.y, 0.0,
+-                pressure, 0.0,
+-                range, touch, 0
+-            )
+-        else { return parent }
+-        let finger = fingerUM.takeRetainedValue()
+-        appendFn(parent, finger, 0)
++        for (index, contact) in contacts.enumerated() {
++            guard let fingerUM = createFinger(
++                nil, now, UInt32(index), contact.identifier, mask,
++                contact.point.x, contact.point.y, 0.0,
++                pressure, 0.0, range, touch, 0
++            ) else { return nil }
++            appendFn(parent, fingerUM.takeRetainedValue(), 0)
++        }
+         return parent
+     }
+
+@@ -250,23 +262,28 @@
+     /// Patch the byte slots the trackpad wrapper leaves
+     /// uninitialised. Both target records must be set for iOS to
+     /// consume the touch correctly.
++    @discardableResult
+     static func patch(
+         message msg: UnsafeMutableRawPointer, edge: Edge,
+         target: UInt32 = IndigoHIDTouchTarget.phone
+-    ) {
+-        msg.storeBytes(of: target, toByteOffset: 0x6c, as: UInt32.self)
++    ) -> Bool {
+         let size = malloc_size(msg)
+-        if size >= 0x110 {
+-            msg.storeBytes(of: target, toByteOffset: 0x10c, as: UInt32.self)
+-        }
++        guard size >= 0x20 else { return false }
++        // SimulatorKit supplies the record stride and count in its header.
++        // Never infer a count from malloc padding or write beyond the payload.
++        let stride = Int(msg.load(fromByteOffset: 0x18, as: UInt32.self))
++        let count = Int(msg.load(fromByteOffset: 0x1c, as: UInt32.self))
++        guard stride == 0xa0, (1...3).contains(count),
++            0x20 + stride * count <= size else { return false }
+         let edgeBit = edge.bit
+         let edgePresent: UInt8 = edgeBit == 0 ? 0 : 0x04
+-        msg.storeBytes(of: edgePresent, toByteOffset: 0x3a, as: UInt8.self)
+-        msg.storeBytes(of: edgeBit, toByteOffset: 0x3b, as: UInt8.self)
+-        if size >= 0xdc {
+-            msg.storeBytes(of: edgePresent, toByteOffset: 0xda, as: UInt8.self)
+-            msg.storeBytes(of: edgeBit, toByteOffset: 0xdb, as: UInt8.self)
+-        }
++        for index in 0..<count {
++            let offset = index * stride
++            msg.storeBytes(of: target, toByteOffset: offset + 0x6c, as: UInt32.self)
++            msg.storeBytes(of: edgePresent, toByteOffset: offset + 0x3a, as: UInt8.self)
++            msg.storeBytes(of: edgeBit, toByteOffset: offset + 0x3b, as: UInt8.self)
++        }
++        return true
+     }
+
+     // MARK: - private — symbol resolution
+--- a/Sources/Baguette/Infrastructure/Input/IndigoHIDInput.swift
++++ b/Sources/Baguette/Infrastructure/Input/IndigoHIDInput.swift
+@@ -222,13 +222,25 @@
+     }
+
+     func touch2(phase: GesturePhase, first: Point, second: Point, size: Size) -> Bool {
+-        // Two-finger streaming kept on the legacy mouse-event
+-        // signature for now — pinch/pan continue to work via the
+-        // existing path (they use coincident-finger streaming
+-        // which the digitizer recipe doesn't model yet).
+-        guard let c = ensureWarm() else { return false }
+-        let (et, dir) = mouseEvent(for: phase)
+-        return sendMouse(client: c, p1: first, p2: second, eventType: et, direction: dir, size: size)
++        guard let c = ensureWarm(), size.width > 0, size.height > 0 else { return false }
++        if phase == .down {
++            stickyPairIdentifiers = (nextTouchIdentifier(), nextTouchIdentifier())
++        }
++        guard let ids = stickyPairIdentifiers else { return false }
++        defer { if phase == .up { stickyPairIdentifiers = nil } }
++        let dispatchPhase: IOHIDDigitizerDispatch.Phase
++        switch phase {
++        case .down: dispatchPhase = .down
++        case .move: dispatchPhase = .move
++        case .up: dispatchPhase = .up
++        }
++        let contacts = [(first, ids.0), (second, ids.1)].map { point, id in
++            (point: CGPoint(x: clamp01(point.x / size.width), y: clamp01(point.y / size.height)),
++             identifier: id)
++        }
++        return IOHIDDigitizerDispatch.send(
++            contacts: contacts, phase: dispatchPhase,
++            target: touchTarget, screenGuard: screenGuard, on: c)
+     }
+
+     /// Monotonic per-instance touch identifier. iOS uses the
+@@ -237,6 +249,7 @@
+     /// recogniser. We reset to 1 on overflow rather than wrapping.
+     private var touchIdentifierCounter: UInt32 = 0
+     private var stickyTouchIdentifier: UInt32?
++    private var stickyPairIdentifiers: (UInt32, UInt32)?
+     private func nextTouchIdentifier() -> UInt32 {
+         touchIdentifierCounter &+= 1
+         if touchIdentifierCounter == 0 { touchIdentifierCounter = 1 }
+@@ -380,13 +393,12 @@
+         start2: Point, end2: Point,
+         size: Size, duration: Double
+     ) -> Bool {
+-        guard let c = ensureWarm() else { return false }
+         let total = duration > 0 ? duration : 0.6
+-        let steps = 10
+-        let stepUs = UInt32((total / Double(steps + 2)) * 1_000_000)
+-
+-        var ok = sendMouse(
+-            client: c, p1: start1, p2: start2, eventType: Self.nsEventDown, direction: Self.dirDown, size: size)
++        // At least 60 samples/s for the canned gesture; streaming uses every
++        // incoming sample directly and never sleeps or interpolates here.
++        let steps = max(2, Int(ceil(total * 60)))
++        let stepUs = UInt32((total / Double(steps)) * 1_000_000)
++        var ok = touch2(phase: .down, first: start1, second: start2, size: size)
+         var last1 = start1
+         var last2 = start2
+         if ok {
+@@ -395,14 +407,11 @@
+                 last1 = Point(x: start1.x + (end1.x - start1.x) * t, y: start1.y + (end1.y - start1.y) * t)
+                 last2 = Point(x: start2.x + (end2.x - start2.x) * t, y: start2.y + (end2.y - start2.y) * t)
+                 usleep(stepUs)
+-                ok = sendMouse(
+-                    client: c, p1: last1, p2: last2, eventType: Self.nsEventDragged, direction: Self.dirMove, size: size
+-                )
++                ok = touch2(phase: .move, first: last1, second: last2, size: size)
+                 if !ok { break }
+             }
+         }
+-        let released = sendMouse(
+-            client: c, p1: last1, p2: last2, eventType: Self.nsEventUp, direction: Self.dirUp, size: size)
++        let released = touch2(phase: .up, first: last1, second: last2, size: size)
+         return ok && released
+     }
+
+--- a/Tests/BaguetteTests/Input/IndigoHIDTouchTargetTests.swift
++++ b/Tests/BaguetteTests/Input/IndigoHIDTouchTargetTests.swift
+@@ -24,13 +24,15 @@
+     }
+
+     @Test func `should address each touch message to the given target`() {
+-        let size = 0x110
++        let size = 0x160
+         guard let buf = malloc(size) else {
+             Issue.record("malloc failed")
+             return
+         }
+         defer { free(buf) }
+         memset(buf, 0, size)
++        buf.storeBytes(of: UInt32(160), toByteOffset: 0x18, as: UInt32.self)
++        buf.storeBytes(of: UInt32(2), toByteOffset: 0x1c, as: UInt32.self)
+
+         let custom: UInt32 = 0x4000_0065
+         IOHIDDigitizerDispatch.patch(message: buf, edge: .none, target: custom)
+@@ -40,13 +42,15 @@
+     }
+
+     @Test func `should address each touch message to the phone digitizer when no target is given`() {
+-        let size = 0x110
++        let size = 0x160
+         guard let buf = malloc(size) else {
+             Issue.record("malloc failed")
+             return
+         }
+         defer { free(buf) }
+         memset(buf, 0, size)
++        buf.storeBytes(of: UInt32(160), toByteOffset: 0x18, as: UInt32.self)
++        buf.storeBytes(of: UInt32(2), toByteOffset: 0x1c, as: UInt32.self)
+
+         IOHIDDigitizerDispatch.patch(message: buf, edge: .none)
+
+--- /dev/null
++++ b/Tests/BaguetteTests/Input/DigitizerContactsTests.swift
+@@ -0,0 +1,48 @@
++import Foundation
++import Testing
++@testable import Baguette
++
++@Suite("DigitizerContacts")
++struct DigitizerContactsTests {
++    @Test func `should route every finger to the screen when a gesture contains two fingers`() {
++        let message = calloc(1, 512)!
++        defer { free(message) }
++        message.storeBytes(of: UInt32(160), toByteOffset: 0x18, as: UInt32.self)
++        message.storeBytes(of: UInt32(3), toByteOffset: 0x1c, as: UInt32.self)
++        IOHIDDigitizerDispatch.patch(message: message, edge: .none)
++        for offset in [0x6c, 0x10c, 0x1ac] {
++            #expect(message.load(fromByteOffset: offset, as: UInt32.self) == IndigoHIDTouchTarget.phone)
++        }
++    }
++
++    @Test func `should preserve the screen edge for every finger when a gesture starts at an edge`() {
++        let message = calloc(1, 512)!
++        defer { free(message) }
++        message.storeBytes(of: UInt32(160), toByteOffset: 0x18, as: UInt32.self)
++        message.storeBytes(of: UInt32(3), toByteOffset: 0x1c, as: UInt32.self)
++        IOHIDDigitizerDispatch.patch(message: message, edge: .bottom)
++        for offset in [0x3a, 0xda, 0x17a] {
++            #expect(message.load(fromByteOffset: offset, as: UInt8.self) == 0x04)
++            #expect(message.load(fromByteOffset: offset + 1, as: UInt8.self) == 0x01)
++        }
++    }
++    @Test(arguments: [(UInt32(159), UInt32(3)), (160, 4), (160, 0)])
++    func `should leave an invalid touch message unchanged when its layout is unsupported`(layout: (UInt32, UInt32)) {
++        let message = calloc(1, 512)!
++        defer { free(message) }
++        message.storeBytes(of: layout.0, toByteOffset: 0x18, as: UInt32.self)
++        message.storeBytes(of: layout.1, toByteOffset: 0x1c, as: UInt32.self)
++        #expect(!IOHIDDigitizerDispatch.patch(message: message, edge: .bottom))
++        #expect(message.load(fromByteOffset: 0x6c, as: UInt32.self) == 0)
++    }
++
++    @Test func `should leave unused capacity untouched when a message contains one finger`() {
++        let message = calloc(1, 512)!
++        defer { free(message) }
++        message.storeBytes(of: UInt32(160), toByteOffset: 0x18, as: UInt32.self)
++        message.storeBytes(of: UInt32(2), toByteOffset: 0x1c, as: UInt32.self)
++        #expect(IOHIDDigitizerDispatch.patch(message: message, edge: .none))
++        #expect(message.load(fromByteOffset: 0x1ac, as: UInt32.self) == 0)
++    }
++
++}
+
+--- a/Sources/Baguette/Infrastructure/Server/Server.swift
++++ b/Sources/Baguette/Infrastructure/Server/Server.swift
+@@ -123,7 +123,8 @@
+             // covers a keyframe at any current device resolution.
+             server: .http1WebSocketUpgrade(
+                 webSocketRouter: router,
+-                configuration: .init(maxFrameSize: 8 << 20)
++                configuration: .init(maxFrameSize: 8 << 20),
++                additionalChannelHandlers: [ImmediateSocketWrites()]
+             ),
+             configuration: .init(address: .hostname(host, port: port))
+         )
+--- /dev/null
++++ b/Sources/Baguette/Infrastructure/Server/ImmediateSocketWrites.swift
+@@ -0,0 +1,13 @@
++import NIOCore
++import NIOHTTP1
++
++/// Interactive input and small H.264 delta frames must not wait for Nagle's
++/// packet batching and the peer's delayed ACK. The setting survives HTTP upgrade.
++final class ImmediateSocketWrites: ChannelInboundHandler, RemovableChannelHandler, Sendable {
++    typealias InboundIn = HTTPServerRequestPart
++    func handlerAdded(context: ChannelHandlerContext) {
++        let channel = context.channel
++        channel.setOption(ChannelOptions.socketOption(.tcp_nodelay), value: 1)
++            .whenFailure { _ in channel.close(promise: nil) }
++    }
++}
+--- /dev/null
++++ b/Tests/BaguetteTests/Stream/InteractiveSocketTests.swift
+@@ -0,0 +1,26 @@
++import NIOCore
++import NIOPosix
++import Testing
++@testable import Baguette
++
++@Suite("InteractiveSocket")
++struct InteractiveSocketTests {
++    @Test func `should send small interactive updates immediately when a connection opens`() async throws {
++        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
++        defer { group.shutdownGracefully { _ in } }
++        let accepted = group.next().makePromise(of: (any Channel).self)
++        let server = try await ServerBootstrap(group: group)
++            .childChannelInitializer { channel in
++                channel.pipeline.addHandler(ImmediateSocketWrites()).map { accepted.succeed(channel) }
++            }
++            .bind(host: "127.0.0.1", port: 0).get()
++        defer { server.close(promise: nil) }
++        let address = try #require(server.localAddress)
++        let client = try await ClientBootstrap(group: group).connect(to: address).get()
++        defer { client.close(promise: nil) }
++        let connection = try await accepted.futureResult.get()
++        defer { connection.close(promise: nil) }
++        let immediate = try await connection.getOption(ChannelOptions.socketOption(.tcp_nodelay)).get()
++        #expect(immediate == 1)
++    }
++}

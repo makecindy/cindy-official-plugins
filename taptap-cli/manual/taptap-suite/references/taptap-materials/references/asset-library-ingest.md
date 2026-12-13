@@ -6,7 +6,7 @@
 
 ## 本地图片
 
-本地图片的上传执行归 materials 手册第一部分（即 `call_tool(name:"upload", …)`，支持 `dry_run:true` 预览与 `yes:true` 确认，图片需稳定 `idempotency_key`）。上传成功后使用返回的 `data.url`、`data.assetId` 和完整 `data.info`（含 `width`、`height`、`size`、`format`）继续素材库语境的解读。asset ID 只表示素材库收录结果，不表示图片已写入资料字段。
+本地图片的上传执行归 materials 手册第一部分（即 `call_tool(name:"upload", …)`，支持 `dry_run:true` 预览与 `yes:true` 确认，图片需稳定 `idempotency_key`）。上传成功后使用返回的 `data.url`、`data.assetId` 和完整 `data.info`（含 `width`、`height`、`size`、`format`、`image_ave.rgb`）继续素材库语境的解读。asset ID 只表示素材库收录结果，不表示图片已写入资料字段。字段写入转 app-edit 手册时必须把 `data.url` 与完整 `data.info` 一起传（值形态 `{"url": ..., "info": ...}`）；缺任何一项（`size`/`format`/`width`/`height`/`image_ave.rgb`）服务端直接 400，不再接受只传 URL。
 
 ## HTTPS 图片
 
@@ -17,6 +17,8 @@
 ## 模型生图
 
 模型负责生成宣传类图片文件，或处理用户/游戏提供的真实截图；CLI 负责读取规则并校验产物。
+
+横版和方形宣传图都要展示完整游戏名。仅使用与游戏资料一致的标题或标题标识，勿自行翻译英文名。标语、操作指引和单局时长都应从图上移除。用游戏里真实的角色、场景或道具表现一个可辨认的玩法瞬间。比如《拾星》可以画星光落入接星篮的瞬间，图上只写“拾星”。纯色或渐变可以作背景，只有底色和标题的构图容易因视觉设计不足被退回。已有横版带多余文案或缺乏游戏主体时，先修横版，再适配方形图。
 
 ### 素材来源优先级
 
@@ -50,7 +52,7 @@ call_tool(name:"asset-library +ai-image-validate", args:{_positional:[".taptap/a
 
 ## 边界与结果
 
-- 收录图片不等于已经写入图标、宣传图或截图字段；字段修改转 app-edit 手册，并按目标字段规格 read-before-write。
+- 收录图片不等于已经写入图标、宣传图或截图字段；字段修改转 app-edit 手册，并按目标字段规格 read-before-write；写入时必须带上 `data.url` 与完整 `data.info`（含 `image_ave.rgb`），info 缺项会被 400 拒绝。
 - 本地模型生图不等于素材库收录；必须先完成本地规则校验，再由用户确认后转 materials 手册第一部分上传。
 - 上游返回 `recoverable=true` 时，使用 `reason` 解释原因并按 `guidance` 给出重试、调整参数或刷新登录等下一步。
 - 上游响应缺少预期结果字段时按异常处理，不把异常当成“收录成功”或“素材库为空”。

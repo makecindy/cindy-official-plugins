@@ -16,7 +16,7 @@ concurrency:
 jobs:
   detect:
     name: Detect plugins to publish
-    if: github.ref == 'refs/heads/main'
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     outputs:
       plugins: ${{ steps.changes.outputs.result }}
@@ -62,10 +62,35 @@ jobs:
               '-z',
               after,
             ]));
+            const frozenPlugins = new Set();
+            if (trackedFiles.includes('.github/frozen-plugins.json')) {
+              const frozenConfig = JSON.parse(
+                git(['show', `${after}:.github/frozen-plugins.json`]).toString('utf8'),
+              );
+              if (
+                !frozenConfig
+                || typeof frozenConfig !== 'object'
+                || Array.isArray(frozenConfig)
+                || !frozenConfig.plugins
+                || typeof frozenConfig.plugins !== 'object'
+                || Array.isArray(frozenConfig.plugins)
+              ) {
+                throw new Error('.github/frozen-plugins.json must contain a "plugins" object');
+              }
+              for (const directory of Object.keys(frozenConfig.plugins)) {
+                frozenPlugins.add(directory);
+              }
+            }
+            if (frozenPlugins.size > 0) {
+              core.warning(
+                `Skipping frozen plugins during publish: ${[...frozenPlugins].sort().join(', ')}`,
+              );
+            }
             const pluginRoots = trackedFiles
               .filter((file) => path.posix.basename(file) === 'ghost.json')
               .map((file) => path.posix.dirname(file))
-              .filter((directory) => directory !== '.')
+              // The withdrawn personal ID is retained as source only.
+              .filter((directory) => directory !== '.' && directory !== 'agy-acp' && directory !== 'herdr' && !frozenPlugins.has(directory))
               .sort((left, right) => right.length - left.length || left.localeCompare(right));
 
             if (process.env.EVENT_NAME === 'workflow_dispatch') {
@@ -161,7 +186,14 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Set up native browser host build toolchain
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.2'
+          cache: false
 
       - name: Package plugin
         env:

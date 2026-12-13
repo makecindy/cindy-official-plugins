@@ -37,7 +37,7 @@ taptap-cli auth login                     # 用户自己补做授权
 
 ```text
 # ✅ 完整 operation input：业务字段按当前 schema 放进 data
-call_tool(name:"app get-app-module", args:{app_id:"1", developer_id:"1", data:{module_id:"assets-upload"}})
+call_tool(name:"app get-module", args:{app_id:"1", developer_id:"1", data:{module_id:"assets-upload"}})
 
 # ✅ 长 JSON / 多行 JSON：写进会话工作目录里的文件，用 @ 引用
 call_tool(name:"app save-changes", args:{app_id:"1", developer_id:"1", data:"@changes.json", idempotency_key:"<intent-key>", dry_run:true})
@@ -52,7 +52,7 @@ call_tool(name:"app +list", args:{dev_id:"1", page_size:50})
 - `--dev-id` / `--app-id` 只在 operation 声明对应 scope 时注册；其余字段按 schema 放入 `--data`
 - 动态命令的 `--data` 是完整 operation input；资源发现优先使用命令树中的 `developer` / `app` 命令
 - `data` 支持内联 JSON 对象,或字符串 `"@relative-file.json"`(相对会话工作目录的文件);经本插件调用时没有可用的 stdin,`-` 不可用
-- 短 JSON 用内联对象;复杂或多行 JSON 用 `@file`,文件必须位于会话工作目录(CLI 以会话工作目录为 cwd 解析该相对路径)
+- 短 JSON 用内联对象;复杂或多行 JSON 用 `@file`,文件必须位于会话工作目录(CLI 以会话工作目录为 cwd 解析该相对路径),并且是 UTF-8 无 BOM 的 JSON。插件直接把 JSON 作为参数传给 CLI,没有 shell 引号问题;`data` 解析失败先检查 JSON 语法与文件编码,不要原样重发。
 - `--dev-id` / `--app-id` 与 `--data` 中同名字段冲突时返回 validation error，不静默覆盖
 - 默认输出是 JSON，普通命令、脚本、Skill 示例和生成命令都不追加冗余的 `--format json`
 - 只有命令自身默认输出文本或原始内容，而调用方明确需要结构化 JSON 时才显式追加
@@ -62,19 +62,15 @@ call_tool(name:"app +list", args:{dev_id:"1", page_size:50})
 ```text
 list_tools()                                                                   # 顶层命令
 call_tool(name:"app", args:{_help:true})                                       # 浏览 app 下的 method
-call_tool(name:"schema", args:{_positional:["app","prepare-review-snapshot"]})
-call_tool(name:"schema", args:{_positional:["app","precheck-app-review"]})
-call_tool(name:"app prepare-review-snapshot", args:{app_id:"1", developer_id:"2"})
-call_tool(name:"app precheck-app-review", args:{app_id:"1", developer_id:"2", data:"@review-precheck.json"})
-call_tool(name:"app submit-app-review", args:{app_id:"1", developer_id:"2", data:"@audit-confirmation.json", idempotency_key:"review-submit-1", yes:true})
+call_tool(name:"schema", args:{_positional:["app","get-module"]})
 ```
 
 规则：
 
 - `list_tools(category:"<service>")` 浏览该域的操作；`call_tool(name:"schema", args:{_positional:[service, method]})` 返回完整 input/output schema,它会在 metadata 缓存到期时做一次有界刷新。真实 operation 执行前若发现 catalog 已更新，CLI 会停止并要求重跑。
-- metadata 标记为 write / high-risk-write 的 operation 缺 `yes:true` 时返回 `CONFIRM_REQUIRED`；`dry_run:true` 只预览最终 HTTP 请求。命令接受幂等键时，预览和真实写入都要传稳定 `idempotency_key`，并在同一业务意图内复用。当前提审前两步（`prepare-review-snapshot`、`precheck-app-review`）标为 `read`，无需确认；`submit-app-review` 仍为 `write`，需用户确认与稳定幂等键。
-- 当前 schema 没有声明的风险确认或协议凭证字段不得由 CLI 补造。`precheck-app-review` 只在 `blockers` / `warnings` 里给出要求；SCE 等协议签署走独立的 `agree-sce-agreement`，`submit-app-review` 只传 `release_schedule`，其它无输入通道的要求仍报告契约缺口。
-- 分页 flag 只在 operation 声明分页时注册（OpenAPI 名 `x-pagination`，catalog 里序列化为 `pagination`）；输出字段以 output schema 为准。
+- metadata 标记为 write / high-risk-write 的 operation 缺 `yes:true` 时返回 `CONFIRM_REQUIRED`。`dry_run:true` 只生成最终 HTTP 请求预览。命令接受幂等键时，预览和真实写入都要传稳定 `idempotency_key`，并在同一业务意图内复用。
+- 风险确认和协议凭证只传当前 schema 声明的字段。无法满足服务端要求时，向用户说明具体未完成事项及其影响。
+- 分页 flag 只在 operation 声明分页时注册（接口定义字段 `x-pagination`，catalog 里序列化为 `pagination`）；输出字段以 output schema 为准。
 - `aliases` 只提供人类友好的转发，例如 `audit:submit`；手写 workflow shortcut 只编排 metadata 已声明的能力，不能扩展 API capability。
 - `completion zsh|bash|fish|powershell` 从当前注册命令树生成补全（用户在本机终端执行，插件不提供）。
 
@@ -112,7 +108,9 @@ call_tool(name:"overview", args:{dev_id:"<N>"})
 
 ### 文件上传
 
-本地物料统一进入 `taptap-materials` skill（路由与边界见 [business routing](taptap-suite/references/business-routing.md)）。它负责盘点、确认用途、逐项调用六个端到端 shortcut，并把资料字段和包体绑定交给对应业务 skill。
+资料与包体的本地物料统一走 `taptap-materials` skill（路由与边界见 [business routing](taptap-suite/references/business-routing.md)）。它负责盘点、确认用途、逐项调用六个端到端 shortcut，并把资料字段和包体绑定交给对应业务 skill。
+
+**CRITICAL — 社区帖子的配图/视频不走这套**：帖子图片、视频分别用 `community-management +upload-image` / `+upload-video`（见 upload image / upload video / publish post 手册）。一级回复只支持文字和图片，图片同样用 `+upload-image`；子回复只支持文字，所有回复都不支持视频（见 reply moment 手册）。它们不建素材库记录、不写资料字段，图片产物 `url` 可用于帖子或一级回复，`videoId` 只用于帖子；两条链路权限不同、句柄不可互换，不要用这里的 `upload` / `upload-video` 顶替社区上传。
 
 - `materials +inspect <directory|archive>` 是该 skill 所需的只读盘点契约；它输出 manifest、skipped 和 handoff，供后续逐项上传。
 - 当前用户只提供目录或混合 zip 时，先 `call_tool(name:"materials", args:{_positional:["+inspect","<目录或zip>"]})`，再让用户确认 manifest 中的歧义项和每个文件用途；然后按下方六个 shortcut 执行。不要把旧的批量写入命令作为替代。
@@ -136,7 +134,7 @@ call_tool(name:"upload", args:{_positional:["./image.png"], app_id:"<id>", devel
 `upload` 仅用于图片。视频和 APK / PC / H5 包体用专用的 **app scope 上传命令**（必须带 `--app-id`，即游戏已创建后才能用；大文件直传云存储，不经过 taptap-cli）：
 
 ```text
-# 视频（预告片 / 实机录屏）→ 七牛直传，返回 video_id（后台转码）
+# 视频（预告片 / 实机录屏）→ 七牛直传，返回 videoId（后台转码）
 call_tool(name:"upload-video", args:{_positional:["<path>"], scene:"trailer", app_id:"<id>", developer_id:"<id>", dry_run:true})
 # PC 包（exe / zip）→ OSS 分片直传，返回 packageId（后台解析）
 call_tool(name:"upload-pc-package", args:{_positional:["./game.zip"], launch_exe:"game.exe", version:"1.0.0", app_id:"<id>", developer_id:"<id>", dry_run:true})

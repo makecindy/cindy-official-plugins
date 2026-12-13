@@ -1,0 +1,481 @@
+/*
+ * Kiro Harness - logic page (browser sandbox, launch: resident).
+ *
+ * Detects the locally installed Kiro CLI (`kiro-cli`) and its authentication state
+ * via worker.js, probes available models and modes over ACP when signed in, and
+ * publishes engine status via `PUT /harnesses`.
+ *
+ * Settings page protocol (BroadcastChannel 'kiro-acp'):
+ *   page -> { type: 'detect-request', reqId, refreshModels?: boolean }
+ *   main -> { type: 'detect-ack', reqId }
+ *   main -> { type: 'detect-result', reqId, snapshot }
+ *   main -> { type: 'snapshot-updated', snapshot }
+ *   main -> { type: 'locale-changed' }
+ *   page -> { type: 'path-request', reqId, op: 'set' | 'clear', path? }
+ *   main -> { type: 'path-ack', reqId }
+ *   main -> { type: 'path-result', reqId, result, snapshot? }
+ */
+(function () {
+  'use strict';
+
+  var CHANNEL_NAME = 'kiro-acp';
+  var HARNESS_ID = 'kiro';
+  var DETECT_TIMEOUT_MS = 30000;
+  var MODELS_TIMEOUT_MS = 70000;
+  var MODELS_MIN_INTERVAL_MS = 60000;
+  var MODELS_RETRY_MS = 4000;
+  var MAX_REMEMBERED_REQUESTS = 32;
+  var MAX_MODELS = 200;
+  var LOCALES = ['zh-CN', 'en', 'ja', 'ko'];
+  var SOURCES = ['chosen', 'auto'];
+  var REASONS = ['not-installed', 'not-runnable', 'not-signed-in'];
+  var EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+  var MODES = ['default', 'acceptEdits', 'auto', 'plan'];
+  var PATH_METHODS = { set: 'setKiroPath', clear: 'clearKiroPath' };
+  var PATH_ERRORS = ['invalid-path', 'not-found', 'not-kiro', 'not-executable', 'not-runnable', 'store-failed'];
+
+  var SIGN_IN_MESSAGES = {
+    'zh-CN': 'kiro-cli 尚未登录。请先在终端运行 `kiro-cli login`（或 `kiro-cli login --use-device-flow`）完成登录后重新检测。',
+    en: 'kiro-cli is not signed in. Run `kiro-cli login` (or `kiro-cli login --use-device-flow`) in a terminal, then check again.',
+    ja: 'kiro-cli にサインインしていません。ターミナルで `kiro-cli login`（または `--use-device-flow`）を実行してから再確認してください。',
+    ko: 'kiro-cli에 로그인되어 있지 않습니다. 터미널에서 `kiro-cli login`(또는 `--use-device-flow`) 실행 후 다시 확인하세요.',
+  };
+
+  var locale = 'en';
+  var lastResult = null;
+  var lastPublish = null;
+  var lastError = null;
+  var lastCheckedAt = 0;
+  var inflight = null;
+  var seenRequests = [];
+
+  var models = null;
+  var modes = null;
+  var defaultMode = null;
+  var modelSessionId = null;
+  var modelsListedAt = 0;
+  var modelsInflight = null;
+  var modelsGeneration = 0;
+  // 'idle'   - nothing read yet for the current engine,
+  // 'probing' - a model probe is running (Cindy's picker may show only Default),
+  // 'ready'  - the probe finished and the list was published,
+  // 'failed' - the probe ran but produced no usable list (retry once, then ask the user),
+  // 'not-signed-in' - the probe was refused because kiro-cli is signed out.
+  var modelsState = 'idle';
+  var modelsError = null;
+  var modelsRetried = false;
+
+  var channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(CHANNEL_NAME) : null;
+
+  function shortString(value, max) {
+    return typeof value === 'string' && value ? value.slice(0, max) : undefined;
+  }
+
+  function pickLocale(context) {
+    var value = context && (context.uiLocale || context.locale);
+    return LOCALES.indexOf(value) !== -1 ? value : 'en';
+  }
+
+  function refreshLocale() {
+    return Promise.resolve()
+      .then(function () { return cindy.request({ kind: 'app-context' }); })
+      .then(function (response) {
+        if (response && response.ok && response.context) locale = pickLocale(response.context);
+      })
+      .catch(function () { /* keep previous locale */ });
+  }
+
+  function sanitizeModels(raw) {
+    if (!Array.isArray(raw)) return [];
+    var out = [];
+    var seen = {};
+    for (var i = 0; i < raw.length && out.length < MAX_MODELS; i++) {
+      var item = raw[i] || {};
+      var id = shortString(item.id, 256);
+      var name = shortString(item.name, 200);
+      if (!id || !name || seen[id]) continue;
+      seen[id] = true;
+      var model = { id: id, name: name };
+      var description = shortString(item.description, 200);
+      var group = shortString(item.group, 200);
+      if (description) model.description = description;
+      if (group) model.group = group;
+      var efforts = Array.isArray(item.efforts)
+        ? EFFORTS.filter(function (level) { return item.efforts.indexOf(level) !== -1; })
+        : [];
+      if (efforts.length) {
+        model.efforts = efforts;
+        if (efforts.indexOf(item.defaultEffort) !== -1) model.defaultEffort = item.defaultEffort;
+      }
+      out.push(model);
+    }
+    return out;
+  }
+
+  function sanitizeModes(raw) {
+    if (!Array.isArray(raw)) return [];
+    var out = [];
+    for (var i = 0; i < raw.length; i++) {
+      var item = raw[i];
+      if (MODES.indexOf(item) !== -1 && out.indexOf(item) === -1) out.push(item);
+    }
+    return out;
+  }
+
+  var stateLoaded = fetch('/kv')
+    .then(function (response) { return response.ok ? response.json() : null; })
+    .then(function (saved) {
+      if (!saved || typeof saved !== 'object') return;
+      if (Array.isArray(saved.models)) models = sanitizeModels(saved.models);
+      if (Array.isArray(saved.modes)) modes = sanitizeModes(saved.modes);
+      if (modes && modes.indexOf(saved.defaultMode) !== -1) defaultMode = saved.defaultMode;
+      if (typeof saved.modelSessionId === 'string') modelSessionId = saved.modelSessionId.slice(0, 128);
+      if (typeof saved.modelsListedAt === 'number') modelsListedAt = saved.modelsListedAt;
+    })
+    .catch(function () { /* start without cached list */ });
+
+  function saveState() {
+    var state = {
+      models: models || [],
+      modes: modes || [],
+      modelsListedAt: modelsListedAt,
+    };
+    if (defaultMode) state.defaultMode = defaultMode;
+    if (modelSessionId) state.modelSessionId = modelSessionId;
+    return fetch('/kv', { method: 'PUT', body: JSON.stringify(state) }).catch(function () { /* best effort */ });
+  }
+
+  function forgetModels() {
+    modelsGeneration += 1;
+    models = null;
+    modes = null;
+    defaultMode = null;
+    modelSessionId = null;
+    modelsListedAt = 0;
+    modelsInflight = null;
+    modelsState = 'idle';
+    modelsError = null;
+    modelsRetried = false;
+    saveState();
+  }
+
+  function remember(reqId) {
+    if (typeof reqId !== 'string' || !reqId) return false;
+    if (seenRequests.indexOf(reqId) !== -1) return false;
+    seenRequests.push(reqId);
+    if (seenRequests.length > MAX_REMEMBERED_REQUESTS) seenRequests.shift();
+    return true;
+  }
+
+  /** Only safe metadata leaves the plugin via PUT /harnesses: never paths or credentials. */
+  function harnessEntry(result) {
+    var entry = { id: HARNESS_ID, available: result.available === true };
+    if (!entry.available) {
+      entry.reason = REASONS.indexOf(result.reason) !== -1 ? result.reason : 'not-installed';
+      var messages = result.messages || {};
+      var message = shortString(messages[locale], 200) || shortString(messages.en, 200) || shortString(result.message, 200);
+      if (message) entry.message = message;
+    }
+    var version = shortString(result.version, 64);
+    if (version) entry.version = version;
+    if (entry.available && models && models.length) entry.models = models;
+    if (entry.available && modes && modes.length) {
+      entry.modes = modes;
+      if (defaultMode) entry.defaultMode = defaultMode;
+    }
+    return entry;
+  }
+
+  function publish(result) {
+    return fetch('/harnesses', {
+      method: 'PUT',
+      body: JSON.stringify({ harnesses: [harnessEntry(result)] }),
+    }).then(function (response) {
+      if (response.ok) return { status: 'published' };
+      if (response.status === 404 || response.status === 405 || response.status === 501) {
+        return { status: 'unsupported', httpStatus: response.status };
+      }
+      if (response.status === 403) return { status: 'not-enabled', httpStatus: 403 };
+      return { status: 'failed', httpStatus: response.status };
+    }, function () {
+      return { status: 'failed' };
+    });
+  }
+
+  function sanitizeAuth(raw) {
+    if (!raw || typeof raw !== 'object') return undefined;
+    var state = raw.state === 'signed-in' || raw.state === 'signed-out' ? raw.state : 'unknown';
+    var out = { state: state };
+    if (raw.method === 'cli' || raw.method === 'api-key') out.method = raw.method;
+    var identity = shortString(raw.identity, 120);
+    if (identity) out.identity = identity;
+    var detail = shortString(raw.detail, 200);
+    if (detail) out.detail = detail;
+    return out;
+  }
+
+  function sanitizeResult(raw) {
+    var result = {
+      available: raw.available === true,
+      installed: raw.installed === true || raw.available === true,
+      path: shortString(raw.path, 1024),
+      version: shortString(raw.version, 64),
+      source: SOURCES.indexOf(raw.source) !== -1 ? raw.source : undefined,
+      auth: sanitizeAuth(raw.auth),
+    };
+    if (!result.available) {
+      result.reason = REASONS.indexOf(raw.reason) !== -1 ? raw.reason : 'not-installed';
+      result.message = shortString(raw.message, 200);
+      if (raw.messages && typeof raw.messages === 'object') {
+        result.messages = {};
+        LOCALES.forEach(function (key) {
+          var text = shortString(raw.messages[key], 200);
+          if (text) result.messages[key] = text;
+        });
+      }
+      result.detail = shortString(raw.detail, 300);
+    }
+    return result;
+  }
+
+  function snapshot() {
+    return {
+      ok: lastError === null && lastResult !== null,
+      result: lastResult,
+      modelsCount: models ? models.length : 0,
+      modelsState: modelsState,
+      modelsError: modelsError,
+      modes: modes || [],
+      publish: lastPublish,
+      error: lastError,
+      checkedAt: lastCheckedAt,
+    };
+  }
+
+  function scheduleModelsRetry() {
+    if (modelsRetried) return;
+    modelsRetried = true;
+    setTimeout(function () {
+      if (modelsState === 'failed' && lastResult && lastResult.available) {
+        refreshModels(true);
+      }
+    }, MODELS_RETRY_MS);
+  }
+
+  function setModelsState(next, error) {
+    modelsState = next;
+    modelsError = error || null;
+    announceSnapshot();
+  }
+
+  function announceSnapshot() {
+    if (channel) channel.postMessage({ type: 'snapshot-updated', snapshot: snapshot() });
+  }
+
+  function refreshModels(force) {
+    if (!lastResult || !lastResult.available) return Promise.resolve();
+    if (modelsInflight) return modelsInflight;
+    if (!force && models && models.length > 0 && Date.now() - modelsListedAt < MODELS_MIN_INTERVAL_MS) {
+      if (modelsState !== 'ready') setModelsState('ready');
+      return Promise.resolve();
+    }
+    var generation = modelsGeneration;
+    setModelsState('probing');
+    modelsInflight = Promise.resolve()
+      .then(function () {
+        return cindy.node.request({
+          method: 'listModels',
+          params: modelSessionId ? { sessionId: modelSessionId } : {},
+          timeoutMs: MODELS_TIMEOUT_MS,
+        });
+      })
+      .then(function (response) {
+        if (generation !== modelsGeneration) return;
+        if (!response || response.ok !== true || !response.result || typeof response.result !== 'object') {
+          setModelsState('failed', 'worker-failed');
+          scheduleModelsRetry();
+          return;
+        }
+        var res = response.result;
+        if (res.supported === false && res.reason === 'not-signed-in') {
+          setModelsState('not-signed-in');
+          if (lastResult && lastResult.installed) {
+            lastResult = Object.assign({}, lastResult, {
+              available: false,
+              reason: 'not-signed-in',
+              auth: { state: 'signed-out' },
+              message: SIGN_IN_MESSAGES[locale] || SIGN_IN_MESSAGES.en,
+              messages: SIGN_IN_MESSAGES,
+            });
+            return publish(lastResult).then(function (published) {
+              lastPublish = published;
+              announceSnapshot();
+            });
+          }
+          return;
+        }
+        if (res.supported !== true) {
+          setModelsState('failed', shortString(res.reason, 60) || 'unsupported');
+          scheduleModelsRetry();
+          return;
+        }
+        models = sanitizeModels(res.models);
+        modes = sanitizeModes(res.modes);
+        defaultMode = modes.indexOf(res.defaultMode) !== -1 ? res.defaultMode : null;
+        if (typeof res.sessionId === 'string' && res.sessionId) {
+          modelSessionId = res.sessionId.slice(0, 128);
+        }
+        modelsListedAt = Date.now();
+        modelsRetried = false;
+        setModelsState('ready');
+        saveState();
+        if (lastResult && lastResult.available) {
+          return publish(lastResult).then(function (published) {
+            lastPublish = published;
+            announceSnapshot();
+          });
+        }
+      })
+      .catch(function () {
+        if (generation !== modelsGeneration) return;
+        setModelsState('failed', 'probe-failed');
+        scheduleModelsRetry();
+      })
+      .then(function () {
+        if (generation === modelsGeneration) modelsInflight = null;
+      });
+    return modelsInflight;
+  }
+
+  function detect(options) {
+    var forceModels = Boolean(options && options.refreshModels);
+    if (inflight) return inflight;
+    inflight = stateLoaded
+      .then(function () {
+        return cindy.node.request({ method: 'detect', params: { locale: locale }, timeoutMs: DETECT_TIMEOUT_MS });
+      })
+      .catch(function (error) {
+        return { ok: false, message: String((error && error.message) || error) };
+      })
+      .then(function (response) {
+        lastCheckedAt = Date.now();
+        if (!response || response.ok !== true || !response.result || typeof response.result !== 'object') {
+          lastError = shortString(response && (response.message || response.errorCode), 300) || 'detect failed';
+          return snapshot();
+        }
+        lastError = null;
+        var previousPath = lastResult && lastResult.path;
+        var previousVersion = lastResult && lastResult.version;
+        lastResult = sanitizeResult(response.result);
+        if (lastResult.path !== previousPath || lastResult.version !== previousVersion) {
+          if (previousPath || previousVersion) forgetModels();
+        }
+        modelsRetried = false;
+        if (!lastResult.available) {
+          modelsState = lastResult.reason === 'not-signed-in' ? 'not-signed-in' : 'idle';
+          modelsError = null;
+        }
+        return publish(lastResult).then(function (published) {
+          lastPublish = published;
+          if (lastResult.available) {
+            refreshModels(forceModels);
+          }
+          return snapshot();
+        });
+      })
+      .then(function (value) {
+        inflight = null;
+        return value;
+      }, function (error) {
+        inflight = null;
+        lastError = String((error && error.message) || error);
+        return snapshot();
+      });
+    return inflight;
+  }
+
+  function detectFresh(options) {
+    return (inflight || Promise.resolve()).then(function () { return detect(options); });
+  }
+
+  function runPathRequest(op, targetPath) {
+    var method = PATH_METHODS[op];
+    return Promise.resolve()
+      .then(function () {
+        return cindy.node.request({
+          method: method,
+          params: op === 'set' ? { path: targetPath || '' } : {},
+          timeoutMs: DETECT_TIMEOUT_MS,
+        });
+      })
+      .catch(function (error) {
+        return { ok: false, message: String((error && error.message) || error) };
+      })
+      .then(function (response) {
+        if (!response || response.ok !== true || !response.result || typeof response.result !== 'object') {
+          return {
+            ok: false,
+            error: 'worker-failed',
+            detail: shortString(response && (response.message || response.errorCode), 300),
+          };
+        }
+        var raw = response.result;
+        if (raw.ok === true) {
+          return { ok: true, path: shortString(raw.path, 1024), version: shortString(raw.version, 64) };
+        }
+        return {
+          ok: false,
+          error: PATH_ERRORS.indexOf(raw.error) !== -1 ? raw.error : 'store-failed',
+          detail: shortString(raw.detail, 300),
+        };
+      });
+  }
+
+  if (channel) {
+    channel.onmessage = function (event) {
+      var data = event && event.data;
+      if (!data || typeof data !== 'object' || typeof data.reqId !== 'string') return;
+
+      if (data.type === 'detect-request') {
+        channel.postMessage({ type: 'detect-ack', reqId: data.reqId });
+        if (!remember(data.reqId)) return;
+        detectFresh({ refreshModels: data.refreshModels === true }).then(function (snap) {
+          channel.postMessage({ type: 'detect-result', reqId: data.reqId, snapshot: snap });
+        });
+        return;
+      }
+
+      if (data.type === 'path-request' && Object.prototype.hasOwnProperty.call(PATH_METHODS, data.op)) {
+        channel.postMessage({ type: 'path-ack', reqId: data.reqId });
+        if (!remember(data.reqId)) return;
+        var targetPath = data.op === 'set' && typeof data.path === 'string' ? data.path.slice(0, 1024) : undefined;
+        runPathRequest(data.op, targetPath).then(function (result) {
+          if (result && result.ok) {
+            forgetModels();
+            return detectFresh({ refreshModels: true }).then(function (snap) {
+              channel.postMessage({ type: 'path-result', reqId: data.reqId, result: result, snapshot: snap });
+            });
+          }
+          channel.postMessage({ type: 'path-result', reqId: data.reqId, result: result });
+        });
+      }
+    };
+  }
+
+  cindy.onHostMessage(function (message) {
+    if (message && message.type === 'harnesses-refresh-requested') {
+      detect({ refreshModels: true });
+      return;
+    }
+    if (!message || message.type !== 'host-context-changed' || !message.context) return;
+    var next = pickLocale(message.context);
+    if (channel) channel.postMessage({ type: 'locale-changed' });
+    if (next === locale) return;
+    locale = next;
+    if (lastResult && !lastResult.available) {
+      publish(lastResult).then(function (published) { lastPublish = published; });
+    }
+  });
+
+  refreshLocale().then(function () { return detect(); });
+})();

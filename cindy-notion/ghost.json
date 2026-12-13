@@ -1,10 +1,11 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "id": "cindy-notion",
   "name": "Notion",
   "description": "连接用户自己的 Notion 工作区，搜索和读取页面、查询 data source，并创建或更新页面与评论。使用 Notion 官方 Internal Integration Token；token 由 Cindy 加密保管，只注入 api.notion.com 请求。",
   "whenToUse": "需要在 Notion 中搜索资料、读取页面或数据库、查询 data source、创建页面、追加或修改页面内容、更新属性、添加评论时找我（需先在主界面侧边栏「插件」→「Notion」详情页连接 Notion，并把目标页面分享给该 integration）。",
-  "version": "1.3.2",
+  "version": "1.3.3",
+  "minCindyVersion": "0.1.64",
   "locales": {
     "en": "locales/en.json",
     "zh-CN": "locales/zh-CN.json",
@@ -16,12 +17,8 @@
   "entry": "main.js",
   "launch": "on-demand",
   "settingsHtml": "settings.html",
-  "slots": [
-    "tool",
-    "network",
-    "notify",
-    "fs"
-  ],
+  "notify": true,
+  "fs": true,
   "command": "cindy-notion",
   "network": {
     "hosts": [
@@ -100,7 +97,7 @@
           },
           "out_file": {
             "type": "string",
-            "description": "可选，把完整 JSON 写入当前会话工作目录的相对路径；结果超过 60KB 时也会自动落盘"
+            "description": "可选，显式把完整 JSON 写入当前会话工作目录的相对路径；不传时不会自动写入工作目录（结果超 60KB 时截断返回预览）"
           }
         }
       }
@@ -145,7 +142,7 @@
           },
           "out_file": {
             "type": "string",
-            "description": "可选，把完整 JSON 写入当前会话工作目录的相对路径；结果超过 60KB 时也会自动落盘"
+            "description": "可选，显式把完整 JSON 写入当前会话工作目录的相对路径；不传时不会自动写入工作目录（结果超 60KB 时截断返回预览）"
           }
         },
         "required": [
@@ -187,7 +184,7 @@
           },
           "out_file": {
             "type": "string",
-            "description": "可选，把完整 JSON 写入当前会话工作目录的相对路径；结果超过 60KB 时也会自动落盘"
+            "description": "可选，显式把完整 JSON 写入当前会话工作目录的相对路径；不传时不会自动写入工作目录（结果超 60KB 时截断返回预览）"
           }
         },
         "required": [

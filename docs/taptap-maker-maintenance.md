@@ -4,8 +4,197 @@
 
 ## Read first
 
+### 2.1.33: Runtime 0.0.43
+
+The independent recipe pins the official npm archive and vendor inventory. It retains V1–V13 and the three workflow-file patches. Bundle anchors follow the new compact release format. Recognition recovery keeps the original pending request and checks the stop state before either submission path. The preview installer continues verifying SHA-256 before opening the downloaded ZIP.
+
+### 2.1.32: Runtime 0.0.42
+
+The official npm release uses an independent recipe pinned to its integrity and complete vendor inventory. Upstream provenance points to fffc0d70. The recipe retains V1–V12 and the three 0.0.41 workflow-file patches. V10 reuses the upstream canvas stop and local-result recovery paths while preserving paid-request recovery, pending IDs, and both recognition submission guards. V12 continues reading the Host-provided virtual stdin as a stream.
+
+V13 constrains preview release metadata and the versioned archive to direct HTTPS downloads from the existing Runtime CDN. The installer checks SHA-256 before opening the ZIP. The Node-side check remains in place before publishing the installation record. A failed update preserves the previous installation.
+
+Windows smoke covered the bundled CLI doctor, Console start/restart/stop, the Canvas and UI Motion pages, and the server-only settings endpoints. A separate Maker home downloaded and installed Windows UrhoXRuntime 1.40.6 and ran 240 local validation frames against an existing game copy with zero Lua, resource, or engine errors and confirmed process cleanup. The wrong-checksum fixture blocks extraction, and all seven isolated Git cases passed. Installed Cindy 0.1.148, macOS/Linux, production writes, and paid media are outside this run’s coverage.
+
+### 2.1.31: Recognition submission variable fix
+
+Correct both V10 stop checks in the 0.0.41 recipe from source to the actual
+source2 parameter, updating the bundle and hashes together. Regression tests
+execute the bundled recognition function through initial submission, recovery
+of the original request, and both stop paths. Upgrade checks must reach request
+dispatch; early returns or string matches do not verify patched variable bindings.
+
+### 2.1.30: Windows PAT integration verification
+
+On 2026-11-12, installed commit 5896bcc from fix/taptap-maker-pat-stdin in place
+as local 2.1.30 on Windows 10 / Cindy 0.1.133 (source commit
+95e70d24407638cac83220f46f0751c42017fe1e). A temporary verification package used
+the real Cindy account worker, childSpawn, and Runtime 0.0.41: both user-provided
+valid PATs saved successfully, replacement and repeated saving succeeded, an
+invalid placeholder returned PAT_AUTH_REQUIRED / HTTP 401, and restoring a valid
+PAT returned connected status and a working project query.
+
+The original settings.html / settings.js were also loaded inside the plugin
+sandbox, exercising the original form submission, BroadcastChannel, main.js,
+and account worker. Valid saves cleared the input, displayed success, and loaded
+projects. Invalid input displayed the localized error and error class; recovery
+cleared that error state. Test placeholders were mapped to the PAT file only
+inside the temporary account entry; credentials were not returned to the page
+or model. This is settings-script integration verification in the actual host,
+not manual interaction with the plugin detail page or visual color verification;
+it does not replace the recorded macOS visual evidence.
+
+After testing, removed the temporary tools and file-reading entry and reinstalled
+the original 5896bcc package, retaining the valid account. All 109 Maker tests
+and 53 contract/localization/provisioning tests passed, as did the 0.0.41 recipe
+check. Publishing workflow tests had 8 passes and 4 failures because jq is absent
+on this computer; no publishing scripts or assertions were weakened. Neither
+PAT appeared in the main or Agent log. No additional production code or logging
+was needed to verify this fix.
+
+### 2.1.30: Account error message color
+
+Settings uses the host error color for account failures, restoring normal text
+when messages are cleared, another operation starts, or an operation succeeds.
+On 2026-11-12, installed local 2.1.30 on macOS / Cindy 0.1.133 showed a red
+credential error after saving a numeric placeholder in the actual dark-mode
+settings page. Restoring the valid Prod PAT succeeded and removed the red color.
+All 187 regressions passed. Colors use theme variables; light mode was not
+tested in this run. PAT validation still calls /api/v1/user/taptap-token;
+nonempty input is not accepted based on local format alone. The server can
+reject bad credentials quickly. Runtime still persists the PAT before validation.
+
+### 2.1.29: PAT failure reasons and repeated saves
+
+A single successful save in 2.1.28 did not cover credential replacement failures.
+On 2026-11-12, querying projects with the credential persisted after the user's
+failure returned HTTP 401 / AUTH_TOKEN_EXPIRED. Three consecutive settings saves
+with a valid Prod PAT succeeded on that same installation. A failure on the second
+save alone does not establish a stdin regression.
+The account adapter maps 401, 403 and network failures to fixed codes and recovery
+messages. The main entry preserves those codes and settings renders localized
+messages in all four languages, without exposing raw Runtime errors or credentials.
+Runtime 0.0.41 and V1–V12 remain unchanged, including the existing save-before-token-
+exchange behavior. Failed validation does not roll back the previous credential;
+save a valid PAT again to recover.
+Verified on 2026-11-12 with macOS / Cindy 0.1.133 and installed local 2.1.29:
+two successful Prod PAT saves → invalid placeholder rejected with the credential
+error message → successful Prod PAT restoration, all through the settings UI.
+The final input was empty, status connected, and the plugin's project query
+succeeded. All 187 regressions passed. The 403 and network classifications have
+automated coverage only; no real permission/network outage was induced.
+Windows/Linux settings pages were not tested in this run.
+
+### 2.1.28: PAT stdin compatibility
+
+Runtime remains at 0.0.41. Add V12-pat-virtual-stdin to the recipe and retain V1–V11.
+`pat set --pat-stdin` (including the `--pat-from-stdin` alias) reads `process.stdin`
+asynchronously through EOF instead of reading OS fd 0; Cindy supplies virtual stdin
+over IPC. Preserve UTF-8 chunks, empty-input rejection and stream errors. Runtime
+continues to own credential persistence and account verification; PATs stay out of
+command arguments, logs and Cindy storage. Regressions cover buffered input, delayed
+EOF, whitespace and stream failures. Before release, also save a PAT through the
+actual Cindy settings page and verify connected status and project loading.
+Verified on 2026-11-12 with macOS, Cindy 0.1.133 and installed local plugin 2.1.28:
+clicking Save PAT succeeded, the input cleared, the persisted credential matched,
+and a subsequent project query succeeded. No Maker child-process abnormal exit
+or plaintext PAT appeared in the operation's host log. Windows/Linux settings
+pages were not tested in this run.
+
+### 2.1.27: Runtime 0.0.41
+
+Use the official npm release with a separate 0.0.41 recipe. Retain V1-V10:
+adapt V1/V5/V10 bundle aliases, including the injected stop-state check, and
+retain both Chinese and English cloud-workspace blocking messages in V9.
+The new project-check and UI-motion assets come from the verified release.
+V11 removes the requested Neon Ink demo and its dedicated resource mappings;
+the other six styles and all 43 motion effects remain.
+Fengari and sprintf-js license texts are included. On 2026-11-11, LuaTween's
+author liangdong confirmed authorship and MIT licensing; the complete MIT
+notice is bundled. An unavailable source URL does not invalidate that confirmation.
+Use an existing published, working local game for plugin acceptance. Attribute
+game-resource and native-engine errors separately; do not expand a Maker MCP
+upgrade into engine fixes or gameplay acceptance for unchanged input paths.
+The 0.0.41 recipe also records exact patches for three bundled files: explicit
+positions skip automatic anchoring only on the specified axis; furniture exports
+reject animations exceeding 128 MiB of retained RGBA pixels before allocating
+frames and release each animation after export; preview directories cannot overlap
+the output directory or ZIP path; the furniture guide links to the bundled Skill.
+These patches run in staging alongside bundle patches before the complete inventory
+check, so failure leaves the installed vendor unchanged.
+
+### 2.1.26: Runtime 0.0.40
+
+Use the official npm release and a separate 0.0.40 recipe, retaining V1-V10.
+V5 follows the new bundle aliases; V10 follows the updated 015 live-canvas read
+and import-error message while preserving stop and uncertain-request safeguards.
+New Git cloud-status/cloud-diff/cloud-commit guidance maps to the Maker project
+page and authorized plugin build entry; uncertain outcomes must not be retried blindly.
+Upstream adds preview validate --network; maker_validate still exposes only
+single-player parameters, so upstream support is not plugin network-validation support.
+
+### 2.1.25: Runtime 0.0.39 and request windows
+
+Use the official npm release from local cache with a dedicated 0.0.39 recipe,
+preserving V1–V8. Raise the former 60-second window to 120 seconds for all dynamic
+tools, tool discovery and long-running account operations. Short requests remain
+at 30 seconds; existing progress renewal and the 15-minute total ceiling remain
+unchanged, with no new periodic heartbeat. Calls without progress may still time
+out; this does not provide unlimited waiting.
+
+Follow 0.0.39 automatic divergence merging and cloud-workspace commits, with
+matching guidance and regressions. V9 preserves unknown cloud-commit outcomes and
+recovery guidance and recognizes both cloud-blocking messages. It adds no Git
+implementation or retry layer. Ordinary Git and Cindy savepoints continue sharing
+the native repository; see the PR for the actual runtime verification scope.
+V10 retains uncertain canvas requests and recognition pending IDs, pauses recovery
+at its wait limit, and extends the 015 stop control to preparation and recovery
+waits. Late replies after stopping must not start subsequent requests.
+The tools/list root router uses 115 seconds inside the 120-second host window.
+Post-cloud-commit merge/HEAD exceptions retain executed state. Git guidance uses
+authorized host Git sync, maker_build for submission, and the Maker project page
+for checking cloud state; it does not recommend unavailable standalone commands.
+
+### 2.1.19: validation arguments and evidence boundaries
+
+Validation checks Git ignore rules and the index without changing either. Unignored evidence,
+tracked files or failed checks prevent dispatch. Invalid mode-specific arguments are rejected.
+Structured Runtime absolute-path fields are removed from responses; relative evidence locations
+and original archived reports remain available.
+
+### 2.1.18: Large validation reports
+
+Only local validation raises the CLI stdout limit to 8 MiB to receive Runtime's
+4 MiB reports plus their wrapper; account commands and stderr retain 2 MiB limits.
+Results above 64 KiB return an explicitly marked summary and original archive paths,
+without duplicating multi-MiB reports into MCP text and structuredContent. Read the
+evidence files for the full report. The 14-minute CLI and 15-minute Host limits remain;
+a per-attempt budget does not guarantee that all automatic retries can finish.
+
+### 2.1.17: Cindy local validation entry
+
+`maker_validate` calls bundled `preview status` and `preview validate` through the
+existing fixed Node entry. It does not modify vendor, standalone MCP or project Skills.
+Cindy's Manual supplies the workflow; source files, installed copies and conflicting
+links are reported separately. The official 0.0.37 source-directory check is identical
+to the bundled one and must not be classified as a Cindy-only defect.
+
+Preserve trusted-workspace overriding, readonly enforcement, no takeover of active or
+unverified previews, fixed CLI arguments, CLI disposal only after final JSON, failed
+reports and partial evidence on nonzero exit, and COMPLETED versus game PASS. Evidence
+is confined to project `.maker/validation-evidence/` and directory links are rejected.
+Do not automatically install Runtime, update the dev kit or replace project files.
+Pass each valued validation option as a single `--flag=value` argument. Even with
+all options enabled, argv must fit Cindy childSpawn's 16-entry limit; otherwise
+the host discards the request and spawning times out.
+
+Previous upgrade: plugin 2.1.22 / Runtime 0.0.37, with eight bundle patches
+listed in the repository README and updated child-process compatibility.
+The inventory and device results below describe the historical 0.0.33/0.0.34
+baseline, not device acceptance of 0.0.37.
+
 - Do not remove Cindy safeguards merely to obtain an unmodified upstream bundle.
-- The current vendor has **five** patches, not only executed.
+- The historical 0.0.34 vendor has **five** patches, not only executed; 0.0.37 has eight.
 - **Logging is not globally disabled.** Cindy relinquished remote-watcher ownership and idle cleanup; system Node runs the watcher and Maker owns its lifetime.
 - Maker CLI already validates and persists PAT. Cindy adds status detection, masking, UI and process compatibility; those are not all redundant implementations.
 - New versions or matching keywords do not prove equivalent fixes. Inspect released artifacts and behavior.
@@ -116,7 +305,7 @@ Source paths below are relative to taptap-maker/. Tests are in .tests/taptap-mak
 | T4 Errors/states | Parse structuredContent, remote_result, error_details and fixed texts; retain unknown after recovery/retry and request remote verification. | 891868e, d0b428c, 7465ceb; main.js | Sanitization preserves state, hides credentials/paths/stacks, retains exact balance signal without misclassifying unrelated errors. |
 | T5 Status/catalog | Alias fixed tools to maker_status/maker_build, exclude dynamic dispatch; catalog is a bundled snapshot; status can emit /tracking. | 891868e, bdc6bdd; main.js, manifest, locales | Preserve detail/skip_remote_sync, no zero-network claim or skipped access/project checks. |
 | T6 Guidance | Map standalone CLI/npm/env instructions to Cindy actions; distinguish missing/ready/upgrade-suggested dependencies; both entries set cindy_plugin. | 891868e; main.js, node/maker-mcp.cjs, node/maker-child.cjs | No standalone npm replacement of bundled runtime. Text parsing is debt, not disposable behavior. |
-| U1 Build UI | Validate maker_url, retain localDev=1, add hide_chat=1/sessionId, open sidebar and return link. | 41d53ce, df08857; main.js | Page failure does not erase build success or resubmit. This is remote preview, not UrhoX local window. |
+| U1 Build UI | Validate maker_url, retain localDev=1, add hide_chat=1/sessionId, open sidebar (unless the user turned off the `makerPreviewEnabled` setting) and return link. | 41d53ce, df08857; main.js, settings.js | Page failure does not erase build success or resubmit. With the setting off, or if it cannot be read, the sidebar is not opened and the link is still returned (`preview.skipped`). This is remote preview, not UrhoX local window. |
 | U2 Docs/UI | Four locales, error-code mapping, Skill-to-Manual migration, Maker-specific recall, fixed ads resource and UrhoX library restrictions. | e5e1396, 7f00a60, a887ccc, 20b0b06 | Do not guide Agents around the plugin; these remain delivery behavior even without Runtime patches. |
 
 ## 4. Branch history and superseded fixes

@@ -235,6 +235,13 @@ function parseEnvelope(primary, fallback) {
   return null;
 }
 
+// Upgrade/skills notices ride on the CLI envelope under `_notice`. Callers that
+// return a whitelisted payload instead of the envelope still need to forward
+// them — dropping the notice would hide a newer version the user should see.
+function noticeOf(env) {
+  return env && env._notice && typeof env._notice === 'object' ? env._notice : null;
+}
+
 // Run the CLI binary with a keep-alive heartbeat. `callId` (when present) is
 // echoed in progress notifications so main.js can keep the host tool-call
 // window alive for long tasks (uploads, login polling).
@@ -517,10 +524,16 @@ const EXCLUDED_COMMANDS = new Set(['update']);
 const SERVICE_DESCRIPTIONS = {
   app: '游戏资料、包体槽位、版本生命周期、审核与发布',
   'asset-library': '图片/视频素材库检索、收录与上传',
+  'community-management': '论坛社区帖子、子版块、回复、发帖与回帖,以及帖子配图/视频上传',
+  'official-message-push': '官方消息推送额度、预览、查重、发送/取消与效果',
+  'game-sign': '签到活动、每日奖励、集卡、兑换码、自检与提审',
+  'whats-new': '活动/公告位排期、上下线、置顶、容量与失效巡检',
   'dashboard-stats': '下载、曝光、转化、预约、订单、评分等数据表现查询',
   developer: '开发者账号与厂商列表',
+  member: '厂商成员、角色、单游戏权限与权限变更',
   'package-management': '包体库、线上/待处理包、自测入口与小游戏能力',
   qualification: '上架资质分析、非敏感材料草稿、资质增量审核',
+  'reserve-milestone': '预约里程碑档位、奖励图、提交审核与撤回',
   'test-plan': 'CBT/OBT 测试计划、招募、资格批次与激活码',
 };
 
@@ -533,7 +546,7 @@ const DESCRIPTION_OVERLAY = {
   doctor: '检查 CLI 配置、凭证与连通性',
   status: '检查 Capability API 可达性',
   config: '查看本地 CLI 配置与运行策略',
-  profile: '查看/切换服务器 profile',
+  profile: '查看/切换 TapTap 账号 profile',
   event: '消费与管理实时事件',
   version: '查看 CLI 版本',
   aliases: '列出友好快捷命令允许清单',
@@ -544,6 +557,9 @@ const DESCRIPTION_OVERLAY = {
   'upload-apk': '上传 APK 并创建包体记录',
   'upload-pc-package': '上传 Windows 包(不带槽位绑定)',
   'upload-h5-package': '上传 H5 zip 并创建 H5 版本',
+  development: '开发接入、性能、联机排查与构建检查',
+  'game-service': '游戏生态服务:排行榜、分享模板、广告配置与调试反馈',
+  rank: '查询中国区 TapTap 商店公开榜单',
   materials: '只读盘点本地目录/压缩包中的可上传物料(+inspect)',
   task: '查看/恢复长任务上传(+list / +get / +resume)',
   auth: '登录授权、登录态与凭证管理',
@@ -556,12 +572,13 @@ const DESCRIPTION_OVERLAY = {
 const TOKEN_RE = /^[a-z0-9+][a-z0-9+._:-]*$/i;
 
 const GLOBAL_RULES = [
-  '写门禁:risk 为 write / high-risk-write 的操作,必须先向用户说明参数与影响并取得明确同意;先用 dry_run:true 预览,再用完全相同的参数加 yes:true 执行。既没有 dry_run 也没有 yes 的写调用会被拒绝,只读会话里的写调用一律拒绝;取得用户同意是你的职责,yes 是执行开关而不是同意本身。例外:插件编排的 auth login-start / auth login-wait 是登录流程本身(用户在浏览器里完成授权),不走这道确认门禁,但只读会话仍然拒绝。--yes 不代表用户同意协议;遇到服务端要求额外确认时只展示响应实际返回的 blockers / warnings,协议签署走独立的 agree-sce-agreement(先展示协议名称与 URL,用户明确同意后加 yes:true 执行,再重查确认 blocker 消失)。',
+  '写门禁:risk 为 write / high-risk-write 的操作,必须先向用户说明参数与影响并取得明确同意;先用 dry_run:true 预览,再用完全相同的参数加 yes:true 执行。既没有 dry_run 也没有 yes 的写调用会被拒绝,只读会话里的写调用一律拒绝;取得用户同意是你的职责,yes 是执行开关而不是同意本身。例外:插件编排的 auth login-start / auth login-wait 是登录流程本身(用户在浏览器里完成授权);task +resume 是恢复已授权的上传任务,包体任务不需要 dry_run/yes,导码恢复按 CLI 要求传 yes:true。这两类不走这道确认门禁,但只读会话仍然拒绝。--yes 不代表用户同意协议;遇到服务端要求额外确认时只展示响应实际返回的 blockers / warnings,协议签署走独立的 agree-sce-agreement(先展示协议名称与 URL,用户明确同意后加 yes:true 执行,再重查确认 blocker 消失)。',
   '参数:scope 字段(developer_id / app_id)直接传,worker 映射成 --dev-id / --app-id;其余业务字段必须放进 args.data(JSON 对象);除 scope 和 data 外的键都是控制 flag,透传成 --flag,合法性由 CLI 按各命令自己的 schema 校验(未知 flag 由 CLI 拒绝);位置参数(如文件路径)放 args._positional 数组。本地文件路径必须是相对会话工作目录的路径:CLI 以会话工作目录为基准校验并拒绝绝对路径与 ../ 越界。',
   '发现命令:list_tools() 给顶层命令;list_tools(category:"<命令路径>") 下钻某个服务的操作(如 category:"asset-library");不确定命令名时直接传前缀搜索(如 category:"up")。某命令的完整帮助(含全部 flag)用 call_tool(name:"<命令>", args:{_help:true}),也可以用 call_tool(name:"help", args:{_positional:["<命令>"]})。list_tools 下钻不含 outputSchema,需要某操作的输出结构时用 call_tool(name:"schema", args:{_positional:[service, method]}) 查完整输入输出。',
   '调用示例:先 list_tools(category) 看该域操作与参数(enum=可选值、pattern=格式、required=true=必填),再 call_tool。例——创建冒险游戏:call_tool(name:"app create-app", args:{developer_id:"1001", data:{title:"我的游戏", category:"adventure", package_type:"apk", developer_role:"developer"}, dry_run:true});用户确认后同参数加 yes:true。务必按 inputSchema 的 enum 取值、按 pattern 校验格式,不要猜值。',
-  '输出:成功返回的 data 是 CLI 的 JSON envelope(顶层 ok / data / error)。业务失败以 ok:false 返回,message 含 error.type / error.message / error.hint。不要手动传 json / format flag,输出已默认结构化(默认文本的命令如 auth status 由插件自动补 --json)。',
+  '输出:成功结果的 result.envelope 是 CLI 的 JSON envelope(顶层 ok / data / error),result.name / result.duration_ms 是执行元信息;失败结果的 data 就是 CLI envelope。业务失败以 ok:false 返回,message 含 error.type / error.message / error.hint。不要手动传 json / format flag,输出已默认结构化(默认文本的命令如 auth status 由插件自动补 --json)。',
   '失败三态:失败结果带 `execution_state` 字段,只有两个取值。`not_executed` 表示操作没有生效,可按 message 修正参数后重试;`unknown` 表示写操作可能已经在服务端生效,必须先核对实际状态(上传类用 task +list 查看已有任务)再决定是否重试,禁止直接重跑。',
+  '反馈:CLI 自身的问题(报错看不懂、行为不合预期、缺能力)可用 feedback 上报一次。触发条件只有三种:用户明确表达受阻;错误信封带 `_notice.feedback` 或同一 error.subtype 连续失败;你能说清复现命令和期望 vs 实际的差异。上报前先按 error.hint 修正输入或补齐 auth/scope,不要把没登录或参数写错当成 CLI 的问题。feedback 是写操作,同样先 dry_run:true 预览、用户同意后再 yes:true;完整口径见手册「反馈与问题收集」。',
   '身份:缺 developer_id / app_id 时先用 overview 或 developer 命令查询候选,多候选让用户选,不要猜 ID。',
   '手册:完整业务流程与领域规范用 ghost_manual({ghost_id:"taptap-cli", path:...}) 读取,入口见 taptap-suite——这是本插件的执行纪律层。需要 CLI 自带的官方原文(随 CLI 版本内置)时用 call_tool(name:"skills", args:{_positional:["list"]}) 看清单、call_tool(name:"skills", args:{_positional:["read","<手册名>"]}) 读取,作为深入参考;两者冲突时以本插件手册的执行纪律为准。',
 ];
@@ -845,12 +862,16 @@ async function authLoginStart(params) {
     return { ok: false, errorCode: res.cliErrorCode || 'CLI_NOT_INSTALLED', message: res.message };
   }
   const env = parseEnvelope(res.stdout, res.stderr);
+  // Notices ride on the CLI envelope. The login flow does not hand the envelope
+  // to the agent (it carries the device code), so forward just the notice.
+  const notice = noticeOf(env);
   const data = env && env.ok === true && env.data ? env.data : null;
   if (!data || !data.verification_url || !data.device_code) {
     return {
       ok: false,
       errorCode: 'LOGIN_START_FAILED',
       message: '发起授权失败:' + briefFailure(res, env),
+      data: notice ? { _notice: notice } : undefined,
     };
   }
   const interval = Number(data.interval) > 0 ? Number(data.interval) : 5;
@@ -862,6 +883,7 @@ async function authLoginStart(params) {
       interval_seconds: interval,
       login_handle: newLoginHandle(data.device_code, data.expires_at, interval),
       display_contract: '把 verification_url 按两行原样展示给用户(第一行仅"请完成授权:",第二行仅 URL),然后立即用 login_handle 调用 auth login-wait,不要等待用户回复。',
+      ...(notice ? { _notice: notice } : {}),
     },
   };
 }
@@ -893,16 +915,20 @@ async function authLoginWait(params) {
   if (res.cliUnavailable) {
     return { ok: false, errorCode: res.cliErrorCode || 'CLI_NOT_INSTALLED', message: res.message };
   }
+  const env = parseEnvelope(res.stdout, res.stderr);
+  // The result is a whitelisted login status rather than the CLI envelope, so
+  // carry any upgrade notice across explicitly.
+  const notice = noticeOf(env);
   if (res.killed) {
     return {
       ok: false,
       errorCode: 'LOGIN_PENDING',
       message: '授权仍在等待中(本次轮询已到时限,用户尚未完成)。可用同一个 login_handle 再次调用 auth login-wait 继续等待。',
+      data: notice ? { _notice: notice } : undefined,
     };
   }
-  const env = parseEnvelope(res.stdout, res.stderr);
   if (env && env.ok === true) {
-    return { ok: true, data: { status: 'authorized' } };
+    return { ok: true, data: { status: 'authorized', ...(notice ? { _notice: notice } : {}) } };
   }
   return {
     ok: false,
@@ -914,6 +940,7 @@ async function authLoginWait(params) {
     message: '授权未完成:' + briefFailure(res, env)
       + ';该轮询是否已经换到凭证无法确定:请先 call_tool(name:"auth status") 核对登录态,'
       + '确认未登录后再调用 auth login-start 换新链接。',
+    data: notice ? { _notice: notice } : undefined,
   };
 }
 
@@ -945,6 +972,11 @@ const SCOPE_FLAG = {
   app_id: 'app-id',
 };
 
+// Flags the CLI declares as repeatable. An array value becomes one flag per
+// item (for example `--os android --os ios`), not a JSON string or a joined
+// comma list. Keep this list to flags whose CLI contract is repeatable.
+const REPEATABLE_FLAGS = new Set(['app-id', 'board', 'os']);
+
 // The two heads the worker orchestrates itself (see login orchestration below),
 // so their risk is not discoverable from any `--help` output.
 const ORCHESTRATED_RISKS = new Map([
@@ -952,13 +984,20 @@ const ORCHESTRATED_RISKS = new Map([
   ['auth login-wait', 'write'],
 ]);
 
-// Command paths whose whole job is to print reference material: a command's
-// help and the two read-only `skills` subcommands. They are not operations, so
-// their own `--help` carries no `Risk:` line and the fail-closed default would
-// drag a doc dump through the confirmation gate. Keyed by the full path — a
-// `skills` subcommand that does something else goes through the ordinary risk
-// lookup instead of inheriting this exemption.
-const DOCUMENTATION_PATHS = new Set(['help', 'skills list', 'skills read']);
+// Command paths whose whole job is to print reference material or local read-only
+// state: a command's help and the read-only `skills` subcommands (`list` / `read`
+// / `status`). They are not service operations, so their own `--help` may carry
+// no `Risk:` line and the fail-closed default would drag a doc/status dump
+// through the confirmation gate. Keyed by the full path — a `skills` subcommand
+// that does something else goes through the ordinary risk lookup instead of
+// inheriting this exemption.
+const DOCUMENTATION_PATHS = new Set(['help', 'skills list', 'skills read', 'skills status']);
+
+// A resume continues an upload the user already authorized; it does not start
+// a new external write. Package-task resumes reject `--yes`/`--dry-run`, so the
+// ordinary confirmation gate would make them impossible to run. Code-import
+// resumes still require `--yes` from the CLI itself when it asks for one.
+const CONTINUATION_PATHS = new Set(['task +resume']);
 
 // Heads whose positional operands are identifiers — a service and method, a
 // manual name, a command name, a profile, an event key, a task id, a URL —
@@ -967,7 +1006,28 @@ const DOCUMENTATION_PATHS = new Set(['help', 'skills list', 'skills read']);
 // list has not met. This is separate from the risk exemption above: a `skills`
 // subcommand still goes through the ordinary risk lookup.
 const IDENTIFIER_OPERAND_HEADS = new Set([
-  'auth', 'event', 'help', 'profile', 'schema', 'skills', 'task',
+  // `feedback <description>` takes prose, not a path: refusing it for a
+  // missing workdir would make the one command a blocked user needs the
+  // hardest one to run.
+  'auth', 'event', 'feedback', 'help', 'profile', 'schema', 'skills', 'task',
+]);
+
+// Development subcommands whose operand is a topic, capability, problem or
+// template name, not a local path. `build` and `troubleshoot debug-feedback`
+// still read the workspace, so they intentionally do not inherit this list.
+const NAME_OPERAND_PATHS = new Set([
+  'development docs',
+  'development integrate',
+  'development optimize',
+  'development template',
+  'development troubleshoot',
+]);
+
+// These development paths read or write the current project even when no
+// positional path is given, so they still need a usable session workdir.
+const WORKDIR_REQUIRED_PATHS = new Set([
+  'development build',
+  'development troubleshoot debug-feedback',
 ]);
 
 // The command a call actually names. Container commands (`materials`, `task`,
@@ -1010,7 +1070,15 @@ function needsLocalFiles(args) {
     })) return true;
   }
   if (typeof args.data === 'string' && args.data.startsWith('@')) return true;
-  for (const key of ['output', 'output_dir', 'output-dir']) {
+  for (const key of ['output', 'output_dir', 'output-dir', 'out']) {
+    if (typeof args[key] === 'string' && args[key]) return true;
+  }
+  return false;
+}
+
+function hasLocalFileFlags(args) {
+  if (typeof args.data === 'string' && args.data.startsWith('@')) return true;
+  for (const key of ['output', 'output_dir', 'output-dir', 'out']) {
     if (typeof args[key] === 'string' && args[key]) return true;
   }
   return false;
@@ -1045,6 +1113,12 @@ function buildArgv(tokens, args) {
       const flag = '--' + SCOPE_FLAG[key];
       if (seenFlags.has(flag)) return { error: '重复参数 ' + key + ',与 scope 字段冲突;请只传一个。' };
       seenFlags.add(flag);
+      if (Array.isArray(value) && flag === '--app-id') {
+        for (const item of value) {
+          if (item !== undefined && item !== null) argv.push(flag, String(item));
+        }
+        continue;
+      }
       argv.push(flag, String(value));
       continue;
     }
@@ -1060,6 +1134,15 @@ function buildArgv(tokens, args) {
     const flag = '--' + flagName;
     if (seenFlags.has(flag)) return { error: '重复 flag ' + flag + ';请只传一个。' };
     seenFlags.add(flag);
+    if (Array.isArray(value) && REPEATABLE_FLAGS.has(flagName)) {
+      for (const item of value) {
+        if (item === true) argv.push(flag);
+        else if (item !== false && item !== undefined && item !== null) {
+          argv.push(flag, typeof item === 'object' ? JSON.stringify(item) : String(item));
+        }
+      }
+      continue;
+    }
     if (value === true) argv.push(flag);
     else if (value !== false) argv.push(flag, typeof value === 'object' ? JSON.stringify(value) : String(value));
   }
@@ -1070,6 +1153,28 @@ function buildArgv(tokens, args) {
   }
 
   return { argv };
+}
+
+// A structured error does not prove a write never reached the server. Upstream
+// 5xx responses, network-level failures after dispatch and the CLI's explicit
+// ambiguous subtypes all leave the outcome open; only a refusal the CLI could
+// determine stays not_executed.
+const AMBIGUOUS_ERROR_SUBTYPES = new Set([
+  'ambiguous_outcome',
+  'task_finalization_unknown',
+  'result_unknown',
+  'temporarily_unavailable',
+  'server_error',
+  'timeout',
+  'transport',
+  'sdk_error',
+  'invalid_response',
+  'unknown',
+]);
+function errorMayHaveLanded(err) {
+  if (!err) return false;
+  if (String(err.type || '') === 'network') return true;
+  return AMBIGUOUS_ERROR_SUBTYPES.has(String(err.subtype || ''));
 }
 
 async function callTool(params) {
@@ -1246,8 +1351,14 @@ async function callTool(params) {
   // and it has to be usable — a directory that was deleted or unmounted since
   // the session started is no root at all.
   const workdirUsable = Boolean(runOpts.cwd) && fs.existsSync(runOpts.cwd);
-  const noFileOperands = referenceOnly || IDENTIFIER_OPERAND_HEADS.has(tokens[0]);
-  if (!helpOnly && !noFileOperands && needsLocalFiles(args) && !workdirUsable) {
+  const operandPath = riskTokens.length > 1 ? riskTokens : tokens;
+  const nameOperandPath = NAME_OPERAND_PATHS.has(operandPath.slice(0, 2).join(' '));
+  const forcedWorkdir = WORKDIR_REQUIRED_PATHS.has(pathKey);
+  const noFileOperands = referenceOnly
+    || IDENTIFIER_OPERAND_HEADS.has(operandPath[0])
+    || (nameOperandPath && !hasLocalFileFlags(args) && !forcedWorkdir);
+  const workdirRequired = needsLocalFiles(args) || forcedWorkdir;
+  if (!helpOnly && !noFileOperands && workdirRequired && !workdirUsable) {
     return {
       ok: false,
       errorCode: 'WORKDIR_REQUIRED',
@@ -1257,7 +1368,8 @@ async function callTool(params) {
         + ';CLI 以会话工作目录为基准限定文件路径,没有它就无法安全执行。请在带本地工作目录的会话里重试。',
     };
   }
-  if (!helpOnly && risk !== 'read' && args.yes !== true && args.dry_run !== true) {
+  const continuation = CONTINUATION_PATHS.has(riskTokens.join(' '));
+  if (!helpOnly && risk !== 'read' && !continuation && args.yes !== true && args.dry_run !== true) {
     return {
       ok: false,
       errorCode: 'CONFIRM_REQUIRED',
@@ -1351,7 +1463,11 @@ async function callTool(params) {
     // A bare non-zero exit with no envelope (crash, signal, killed helper) is
     // likewise indeterminate for a write.
     const err = env && env.ok === false && env.error ? env.error : null;
-    let ambiguous = Boolean(err) && /ambiguous|unknown|indeterminate/i.test(String(err.subtype || '') + String(err.type || ''));
+    // Without an envelope there is no subtype to read; the text check must stay
+    // behind the null guard or a bare crash turns into an internal error.
+    const ambiguousByText = Boolean(err)
+      && /ambiguous|unknown|indeterminate/i.test(String(err.subtype || '') + String(err.type || ''));
+    let ambiguous = errorMayHaveLanded(err) || ambiguousByText;
     // A batch can fail after some items already succeeded: the manual tells the
     // agent to keep the handles that came back and retry only the items without
     // one. Calling that "not executed" would invite a full re-run and duplicate

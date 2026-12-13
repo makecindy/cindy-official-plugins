@@ -1,0 +1,1505 @@
+--- a/baguette/carplay/carplay-frame.js
++++ b/baguette/carplay/carplay-frame.js
+@@ -55,7 +55,7 @@
+       screenArea.className = 'carplay-frame__screen';
+       screenArea.tabIndex = 0;
+       screenArea.style.cssText =
+-        'position:absolute;overflow:hidden;cursor:crosshair;z-index:2;outline:none;';
++        'position:absolute;overflow:hidden;cursor:default;z-index:2;outline:none;';
+       const sp = def.screenRectPct();
+       screenArea.style.left = sp.left + '%';
+       screenArea.style.top = sp.top + '%';
+--- a/baguette/gestures/screen-pieces.js
++++ b/baguette/gestures/screen-pieces.js
+@@ -31,20 +31,54 @@
+       return new ScreenPieces(quad ? [{ quad, u: [0, 1], v: [0, 1] }] : []);
+     }
+
++    // Forward projection used by contact indicators. The inverse hit-test and
++    // this map share the same piece ranges, including folded screen halves.
++    project(u,v) {
++      let selected=null,distance=Infinity;
++      for(const piece of this.pieces){
++        const pu=Math.max(Math.min(...piece.u),Math.min(Math.max(...piece.u),u));
++        const pv=Math.max(Math.min(...piece.v),Math.min(Math.max(...piece.v),v));
++        const d=(u-pu)**2+(v-pv)**2;
++        if(d<distance){selected={piece,u:pu,v:pv};distance=d;}
++      }
++      if(!selected)return null;
++      const {piece}=selected,q=piece.quad;
++      const x=(selected.u-piece.u[0])/(piece.u[1]-piece.u[0]||1);
++      const y=(selected.v-piece.v[0])/(piece.v[1]-piece.v[0]||1);
++      const blend=axis=>q.topLeft[axis]*(1-x)*(1-y)+q.topRight[axis]*x*(1-y)+
++        q.bottomRight[axis]*x*y+q.bottomLeft[axis]*(1-x)*y;
++      return {u:blend('u'),v:blend('v')};
++    }
++
+     /** Frame point (normalized) → framebuffer point (normalized). Off
+-     *  every piece, the point is still placed — clamped onto the first
++     *  every piece, the point is still placed — clamped onto the nearest
+      *  piece — so a drag that leaves the screen keeps a position. */
+     locate(px, py) {
+       let fallback = { u: 0, v: 0, inside: false };
+-      for (const [index, piece] of this.pieces.entries()) {
++      let nearest = Infinity;
++      for (const piece of this.pieces) {
+         const hit = piece.quad.locate(px, py);
+         const placed = {
+           u: piece.u[0] + Math.max(0, Math.min(1, hit.u)) * (piece.u[1] - piece.u[0]),
+           v: piece.v[0] + Math.max(0, Math.min(1, hit.v)) * (piece.v[1] - piece.v[0]),
++          // Unclamped placement, for relative motion past the screen edge.
++          rawU: piece.u[0] + hit.u * (piece.u[1] - piece.u[0]),
++          rawV: piece.v[0] + hit.v * (piece.v[1] - piece.v[0]),
+           inside: !!hit.inside,
+         };
+         if (placed.inside) return placed;
+-        if (index === 0) fallback = placed;
++        // Compare distances in rendered-frame space, not local UV space:
++        // folded pieces can have different sizes and perspective transforms.
++        const q = piece.quad;
++        const corners = [q.topLeft, q.topRight, q.bottomRight, q.bottomLeft];
++        for (let i = 0; i < corners.length; i++) {
++          const a = corners[i], b = corners[(i + 1) % corners.length];
++          const dx = b.u - a.u, dy = b.v - a.v;
++          const length2 = dx * dx + dy * dy;
++          const t = length2 ? Math.max(0, Math.min(1, ((px - a.u) * dx + (py - a.v) * dy) / length2)) : 0;
++          const distance = (px - a.u - t * dx) ** 2 + (py - a.v - t * dy) ** 2;
++          if (distance < nearest) { nearest = distance; fallback = placed; }
++        }
+       }
+       return fallback;
+     }
+--- a/baguette/parts/bezel.js
++++ b/baguette/parts/bezel.js
+@@ -46,7 +46,7 @@
+
+       const screenArea = document.createElement('div');
+       screenArea.style.cssText =
+-        'position:absolute;overflow:hidden;cursor:crosshair;z-index:2;';
++        'position:absolute;overflow:hidden;cursor:default;z-index:2;';
+       screenArea.tabIndex = 0;
+       screenArea.style.outline = 'none';
+
+--- a/baguette/parts/keyboard.js
++++ b/baguette/parts/keyboard.js
+@@ -58,30 +58,48 @@
+     constructor(_def, transport) {
+       this.transport = transport;
+       this._el = null;
++      this._inputQueue = [];
++      this._onBlur = () => { this._inputQueue.length = 0; };
++      this._onVisibility = () => { if (document.hidden) this._onBlur(); };
++      this._onRelease = ev => { if (ev.origin === location.origin && ev.data?.type === 'cindy-release-input') this._onBlur(); };
+       this._onKeyDown = (ev) => this._handle(ev);
+       this._onPaste = (ev) => this._handlePaste(ev);
++      this._onMouseDown = () => this._el?.focus();
+     }
+
+     /** Bind keydown to the screen element. Focus-gated. */
+     attach(el) {
+       if (!el) return;
++      this.detach();
+       this._el = el;
+       // Make the screen focusable + focus on click so keystrokes
+       // routed through this element work without an explicit Tab.
+       if (el.tabIndex < 0) el.tabIndex = 0;
+-      el.addEventListener('mousedown', () => el.focus());
++      el.addEventListener('mousedown', this._onMouseDown);
+       el.addEventListener('keydown', this._onKeyDown);
++      el.addEventListener('blur', this._onBlur);
+       // Document-level: Chrome/Firefox target the focused element,
+       // Safari may target <body> when focus is a non-editable div —
+       // document catches both. The focus gate in the handler keeps
+       // sidebar pastes with the browser.
+       document.addEventListener('paste', this._onPaste);
++      document.addEventListener('visibilitychange', this._onVisibility);
++      window.addEventListener('message', this._onRelease);
++      window.addEventListener('blur', this._onBlur);
++      window.addEventListener('pagehide', this._onBlur);
+     }
+
+     detach() {
+       if (!this._el) return;
++      this._el.removeEventListener('mousedown', this._onMouseDown);
+       this._el.removeEventListener('keydown', this._onKeyDown);
++      this._el.removeEventListener('blur', this._onBlur);
++      this._inputQueue.length = 0;
+       document.removeEventListener('paste', this._onPaste);
++      document.removeEventListener('visibilitychange', this._onVisibility);
++      window.removeEventListener('message', this._onRelease);
++      window.removeEventListener('blur', this._onBlur);
++      window.removeEventListener('pagehide', this._onBlur);
+       this._el = null;
+     }
+
+@@ -90,20 +108,18 @@
+     /** Send a single key press. modifiers: array of
+      *  `"shift" | "control" | "option" | "command"`. */
+     key(code, modifiers) {
+-      const env = { type: 'key', code };
+-      if (modifiers && modifiers.length) env.modifiers = modifiers;
+-      this.transport._dispatch(env);
++      this._clipboard('key', undefined, code, modifiers);
+     }
+
+     /** Send a string as a sequence of HID keystrokes (server-side). */
+     type(text) {
+-      this.transport._dispatch({ type: 'type', text });
++      this.paste(text);
+     }
+
+     /** Paste text via the sim's pasteboard (server: pbcopy + Cmd+V).
+      *  Any unicode — the path around `type`'s US-ASCII limit. */
+     paste(text) {
+-      this.transport._dispatch({ type: 'paste', text });
++      this._clipboard('paste', text);
+     }
+
+     /** Copy the focused field's selection out of the sim onto the
+@@ -111,15 +127,45 @@
+      *  <udid> host — images included). Mirror of `paste`; the server
+      *  replies with a `copy_result` frame. */
+     copy() {
+-      this.transport._dispatch({ type: 'copy' });
++      this._clipboard('copy');
+     }
+
++    async _clipboard(action, text, code, modifiers) {
++      if (this._inputPending) {
++        const request = [action,text,code,modifiers];
++        const last = this._inputQueue.length ? this._inputQueue[this._inputQueue.length-1] : this._activeInput;
++        if (action === 'paste' && last?.[0] === 'paste' && last[1] === text) return;
++        if (this._inputQueue.length < 32) this._inputQueue.push(request);
++        else window.alert('Input queue is full. Wait for pending input to finish, then retry.');
++        return;
++      }
++      this._inputPending = true;
++      this._activeInput = [action,text,code,modifiers];
++      const capability = new URLSearchParams(location.hash.slice(1)).get('cindyClipboard');
++      const match = /^(\d{1,5})\.([a-f0-9]{64})$/.exec(capability || '');
++      const udid = /^\/simulators\/([a-f0-9-]{36})\/?$/i.exec(location.pathname)?.[1];
++      try {
++        if (!match || !udid) throw Error('Reopen the simulator with open_viewer.');
++        const response = await fetch('/clipboard', {
++          method: 'POST', headers: {'Content-Type':'application/json','X-Cindy-Clipboard':match[2]},
++          body: JSON.stringify({action, text, code, modifiers, udid}), signal: AbortSignal.timeout(65000)
++        });
++        const result = await response.json();
++        if (!response.ok || !result.ok) throw Error(result.error || 'Clipboard failed');
++      } catch (error) {
++        // Visible feedback; never print potentially sensitive clipboard contents.
++        this._inputQueue.length = 0;
++        window.alert('Input failed: ' + error.message);
++      } finally { this._inputPending = false; this._activeInput = null; const next = this._inputQueue.shift(); if (next) this._clipboard(...next); }
++    }
++
+     // --- internals ---
+
+     _handle(ev) {
+       // Focus gate — only forward when the screen owns focus.
+       if (document.activeElement !== this._el) return;
+       if (!FORWARDED.has(ev.code)) return;
++      if (ev.repeat) { ev.preventDefault(); return; }
+       // Paste carve-out: don't preventDefault the paste chord, or
+       // the browser never fires the `paste` event _handlePaste needs.
+       if ((ev.metaKey || ev.ctrlKey) && ev.code === 'KeyV') return;
+--- a/farm/farm.html
++++ b/farm/farm.html
+@@ -4,9 +4,6 @@
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width,initial-scale=1">
+ <title>Baguette · Device Farm</title>
+-<link rel="preconnect" href="https://fonts.googleapis.com">
+-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap">
+ <link rel="stylesheet" href="/farm/farm.css">
+ </head>
+ <body>
+--- a/sim-3d.js
++++ b/sim-3d.js
+@@ -34,6 +34,7 @@
+     this.saving = false;
+     this.deviceSize = { width: 1, height: 1 };
+     this.onFps = null;
++    this.onLitPanelChange = null;
+     this.pointer = null;
+     this.interactiveScreen = null;
+     // Where the screen mesh currently lands in the rendered image
+@@ -61,6 +62,7 @@
+     options = options || {};
+     this.deviceSize = options.deviceSize || this.deviceSize;
+     this.onFps = options.onFps || null;
++    this.onLitPanelChange = options.onLitPanelChange || this.onLitPanelChange;
+     this.format = options.format === 'avcc' ? 'avcc' : 'mjpeg';
+     this.background = options.background || this.background;
+     if (options.fixed) this.setFixed(true, { silent: true });
+@@ -168,6 +170,8 @@
+         '<div class="r3d-live-state" data-role="live-state">' +
+           '<span class="r3d-spinner"></span><span>Loading model…</span>' +
+         '</div>';
++    this.interactionObserver?.disconnect();
++    this.interactionSurface=null;
+     this.canvas = this.stage.querySelector('canvas');
+     this.canvas.addEventListener('mousedown', (event) => {
+       if (event.button === 0 && this.mode === 'pose') {
+@@ -408,7 +412,15 @@
+           // One quad for a phone; a foldable's lit screen in pieces.
+           const pieces = window.Baguette._ScreenPieces.fromMessage(envelope);
+           this.screenQuad = pieces.length ? pieces : null;
+-          if (envelope.litPanel) this.litPanel = envelope.litPanel;
++          if ((envelope.litPanel === 'primary' || envelope.litPanel === 'secondary') &&
++              envelope.litPanel !== this.litPanel) {
++            this.interactiveScreen?.cancelInput();
++            this.litPanel = envelope.litPanel;
++            if (this.onLitPanelChange) this.onLitPanelChange(this.litPanel);
++          }
++          if(this.inputHinge!==undefined && this.inputHinge!==envelope.pose?.hingeDegrees) this.interactiveScreen?.cancelInput();
++          this.inputHinge=envelope.pose?.hingeDegrees;
++          this.updateInteractionSurface();
+           this.placeButtons(Array.isArray(envelope.buttons) ? envelope.buttons : []);
+           this.placePosePicker(envelope.pose || null);
+           return true;
+@@ -448,6 +460,7 @@
+
+   Sim3DPanel.prototype.stop = function () {
+     this.cancelPointer();
++    this.interactiveScreen?.cancelInput();
+     this.generation += 1;
+     if (this.restartTimer) clearTimeout(this.restartTimer);
+     this.restartTimer = null;
+@@ -493,6 +506,8 @@
+   };
+
+   Sim3DPanel.prototype.detach = function () {
++    this.interactionObserver?.disconnect();this.interactionObserver=null;
++    this.interactionSurface?.remove();this.interactionSurface=null;
+     this.stop();
+     if (this.interactiveScreen) this.interactiveScreen.detach();
+     this.interactiveScreen = null;
+@@ -507,6 +522,7 @@
+   };
+
+   Sim3DPanel.prototype.send = function (payload) {
++    if(payload.type==='set_pose')this.interactiveScreen?.cancelInput();
+     return !!(this.session && this.session.send(payload));
+   };
+
+@@ -664,14 +680,28 @@
+     if (this.stage) this.stage.dataset.mode = this.mode;
+     if (this.interactiveScreen && this.canvas) {
+       if (this.mode === 'interact') {
++        if(!this.interactionSurface){
++          const surface=document.createElement('div');
++          surface.className='r3d-touch-surface';
++          surface.style.cssText='position:absolute;touch-action:none;z-index:1;outline:none;';
++          this.stage.appendChild(surface);this.interactionSurface=surface;
++          if(typeof ResizeObserver==='function'){
++            this.interactionObserver=new ResizeObserver(()=>this.updateInteractionSurface());
++            this.interactionObserver.observe(this.canvas);
++          }
++        }
++        this.updateInteractionSurface();
+         this.interactiveScreen.bindInteraction({
+-          element: this.canvas,
++          element: this.interactionSurface,
+           overlayHost: this.stage,
+           mapClientPoint: (clientX, clientY) => this.mapClientPoint(clientX, clientY),
++          mapScreenPoint: (x,y) => this.mapScreenPoint(x,y),
+         });
+       } else {
+         this.interactiveScreen.unbindInteraction();
++        if(this.interactionSurface){this.interactionSurface.hidden=true;this.interactionSurface.removeAttribute('data-cindy-trackpad');}
+       }
++      if(this.keyboard){this.keyboard.detach();this.keyboard.attach(this.mode==='interact'?this.interactionSurface:this.canvas);}
+     }
+     const selector = '[data-mode], [data-stage-mode]';
+     document.querySelectorAll(selector).forEach((candidate) => {
+@@ -793,7 +823,7 @@
+     if (label) label.textContent = message || '';
+     const spinner = state.querySelector('.r3d-spinner');
+     if (spinner) spinner.hidden = !busy;
+-    if (!message && this.canvas) this.canvas.setAttribute('data-painted', '');
++    if (!message && this.canvas) { this.canvas.setAttribute('data-painted', '');this.updateInteractionSurface(); }
+   };
+
+   Sim3DPanel.prototype.pointerDown = function (id, clientX, clientY, event) {
+@@ -876,6 +906,33 @@
+    * screen is a rotated, perspective-foreshortened quad sitting inside
+    * a larger canvas (device body/bezel/background/cover-glass).
+    */
++  Sim3DPanel.prototype.updateInteractionSurface = function () {
++    const surface=this.interactionSurface,canvas=this.canvas,pieces=this.screenQuad?.pieces;
++    if(!surface)return;
++    const ready=this.mode==='interact'&&canvas?.hasAttribute('data-painted')&&pieces?.length;
++    surface.hidden=!ready;
++    if(!ready){surface.removeAttribute('data-cindy-trackpad');return;}
++    const rect=window.Baguette._ScreenQuad.contentRect(canvas),stage=this.stage.getBoundingClientRect();
++    const points=pieces.flatMap(p=>[p.quad.topLeft,p.quad.topRight,p.quad.bottomRight,p.quad.bottomLeft]);
++    const left=Math.min(...points.map(p=>p.u))*rect.width,top=Math.min(...points.map(p=>p.v))*rect.height;
++    const width=Math.max(...points.map(p=>p.u))*rect.width-left,height=Math.max(...points.map(p=>p.v))*rect.height-top;
++    if(!(width>0&&height>0)){surface.hidden=true;surface.removeAttribute('data-cindy-trackpad');return;}
++    Object.assign(surface.style,{left:(rect.left-stage.left+left)+'px',top:(rect.top-stage.top+top)+'px',width:width+'px',height:height+'px'});
++    // Hit-test only lit screen pieces. Camera margins, bezel and the gap
++    // between folded halves cannot start a native touch capture.
++    const path=pieces.map(({quad:q})=>[q.topLeft,q.topRight,q.bottomRight,q.bottomLeft]
++      .map((p,i)=>(i?'L':'M')+(p.u*rect.width-left)+' '+(p.v*rect.height-top)).join(' ')+' Z').join(' ');
++    surface.style.clipPath=`path('${path}')`;
++    surface.setAttribute('data-cindy-trackpad','contacts');
++  };
++
++  Sim3DPanel.prototype.mapScreenPoint = function (x,y) {
++    const point=this.screenQuad?.project(x/this.deviceSize.width,y/this.deviceSize.height);
++    if(!point||!this.canvas)return null;
++    const rect=window.Baguette._ScreenQuad.contentRect(this.canvas);
++    return {x:rect.left+point.u*rect.width,y:rect.top+point.v*rect.height};
++  };
++
+   Sim3DPanel.prototype.mapClientPoint = function (clientX, clientY) {
+     const ScreenQuad = window.Baguette._ScreenQuad;
+     const outside = { x: 0, y: 0, xNorm: 0, yNorm: 0, inside: false };
+@@ -890,7 +947,9 @@
+     const xNorm = Math.max(0, Math.min(1, solved.u));
+     const yNorm = Math.max(0, Math.min(1, solved.v));
+     const { width, height } = this.deviceSize;
+-    return { x: xNorm * width, y: yNorm * height, xNorm, yNorm, inside: solved.inside };
++    // rawX/rawY keep the unclamped solve so relative motion (wheel pan)
++    // survives a pointer parked against the screen edge.
++    return { x: xNorm * width, y: yNorm * height, rawX: (solved.rawU ?? solved.u) * width, rawY: (solved.rawV ?? solved.v) * height, xNorm, yNorm, inside: solved.inside };
+   };
+
+   Sim3DPanel.prototype.sendCamera = function () {
+@@ -914,6 +973,7 @@
+    * Nothing is read back — a rotation made in Device Hub is its own.
+    */
+   Sim3DPanel.prototype.setInterfaceOrientation = function (value) {
++    if(this.interfaceOrientation!==value)this.interactiveScreen?.cancelInput();
+     this.interfaceOrientation = value;
+     this.sendCamera();
+   };
+@@ -1169,7 +1229,7 @@
+     return escapeHTML(value).replace(/"/g, '&quot;');
+   }
+   function cssEscape(value) {
+-    return window.CSS && CSS.escape ? CSS.escape(value) : value.replace(/"/g, '\\"');
++    return window.CSS && CSS.escape ? CSS.escape(value) : Array.from(String(value), (char) => '\\' + char.codePointAt(0).toString(16) + ' ').join('');
+   }
+
+   window.Sim3DPanel = Sim3DPanel;
+--- a/sim-location.js
++++ b/sim-location.js
+@@ -46,11 +46,11 @@
+   // Apple Park — a friendly default centre when the device has no pin yet.
+   const DEFAULT_CENTER = [37.3349, -122.0090];
+   const DEFAULT_ZOOM = 13;
+-  const TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
++  const TILE_URL = '/map/tiles/{z}/{x}/{y}.png';
+   const TILE_ATTR = '&copy; OpenStreetMap contributors';
+   // OSM geocoder — free, no API key, CORS-enabled. Low-volume dev use
+   // only; respect Nominatim's usage policy (1 req/sec).
+-  const GEOCODE_URL = 'https://nominatim.openstreetmap.org/search';
++  const GEOCODE_URL = '/map/search';
+   const FOUND_ZOOM = 14;
+   const WALK_ZOOM = 17;
+
+--- a/sim-native.html
++++ b/sim-native.html
+@@ -1881,7 +1881,7 @@
+     cursor: grabbing;
+   }
+   #simNativeView .r3d-live-stage[data-mode="interact"] .r3d-live-canvas {
+-    cursor: crosshair;
++    cursor: default;
+   }
+   /* The model's hardware buttons, placed by the server over the stage;
+      shown while the pointer is on the stage, as Device Hub shows them:
+@@ -3235,19 +3235,7 @@
+         </svg>
+       </button>
+
+-<!-- Defaults toggle. Opens a card that reads and edits an installed
+-           app's persisted UserDefaults (standard, App Group or own suite),
+-           typed. Active = card open. Toggle-switch glyph. -->
+-      <button class="ico-btn" id="nativeDefaultsToggle"
+-              title="App defaults"
+-              aria-label="Toggle app defaults"
+-              onclick="window.__nativeToggleDefaults && window.__nativeToggleDefaults()">
+-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+-             stroke-linecap="round" stroke-linejoin="round" width="17" height="17" aria-hidden="true">
+-          <rect x="2.5" y="7" width="19" height="10" rx="5"/>
+-          <circle cx="16.5" cy="12" r="2.6" fill="currentColor"/>
+-        </svg>
+-      </button>
++<!-- Defaults toggle removed in Cindy: the private device set blocks these routes. -->
+
+       <button class="ico-btn" id="nativeLocationToggle"
+               title="Simulated location"
+--- a/sim-native.js
++++ b/sim-native.js
+@@ -105,6 +105,23 @@
+   let orientationIndex = 0;
+   let currentOrientation = 'portrait';
+
++  // Cindy: the bezel pose belongs to the viewer. An app/AX orientation may
++  // stay portrait on a sideways phone and must not undo the user's rotation.
++  const ORIENTATION_KEY = 'baguette.native.orientation.' + udid;
++  function storedOrientation() {
++    try {
++      const value = localStorage.getItem(ORIENTATION_KEY);
++      if (ORIENTATION_CYCLE.includes(value)) return value;
++    } catch (_) { /* storage may be unavailable in an embedded page */ }
++    return null;
++  }
++  let viewerOrientation = storedOrientation();
++  function rememberOrientation(value) {
++    if (deviceMode || foldable) return;
++    viewerOrientation = value;
++    try { localStorage.setItem(ORIENTATION_KEY, value); } catch (_) { /* optional visual hint */ }
++  }
++
+   // Debug knobs for landscape-right edge-gesture exploration —
+   // iOS in raw=3 doesn't fire the home recognizer on any of the
+   // recipes that work for landscape-left / upside-down, so we
+@@ -143,9 +160,10 @@
+   // the container so non-rotation CSS (max-height caps in
+   // landscape) and the input/overlay coord transforms can read
+   // `currentOrientation`.
+-  function applyOrientation(value) {
++  function applyOrientation(value, step = 1) {
+     const previous = currentOrientation;
+     currentOrientation = value;
++    rememberOrientation(value);
+     const root = document.getElementById('nativeDeviceFrame');
+     if (root) {
+       if (value === 'portrait') root.removeAttribute('data-orientation');
+@@ -156,13 +174,45 @@
+       // after format swap), keep the existing degrees so the
+       // bezel doesn't re-animate.
+       if (value !== previous) {
+-        rotationDegrees += 90;
++        rotationDegrees += 90 * step;
+       }
+       for (const wrapper of root.querySelectorAll(':scope > div')) {
+         wrapper.style.transform = 'rotate(' + rotationDegrees + 'deg)';
+       }
+     }
+     layoutHandheld();
++    fitRotatedFrame();
++  }
++
++  // Cindy: a CSS rotation does not move layout, so in landscape the frame
++  // kept its portrait box and the turned bezel spilled out of (and was
++  // clipped by) the device column. Give the frame the turned box and centre
++  // the wrapper in it; the img/canvas landscape cap keeps it inside the view.
++  let rotatedFitWired = false;
++  function fitRotatedFrame() {
++    const root = document.getElementById('nativeDeviceFrame');
++    if (!root) return;
++    const wrappers = Array.from(root.querySelectorAll(':scope > div'));
++    if (!rotatedFitWired && wrappers.length) {
++      rotatedFitWired = true;
++      window.addEventListener('resize', fitRotatedFrame);
++      if (typeof ResizeObserver === 'function') new ResizeObserver(fitRotatedFrame).observe(wrappers[0]);
++    }
++    for (const prop of ['width', 'height', 'max-width', 'max-height', 'position']) root.style.removeProperty(prop);
++    for (const el of wrappers) { el.style.removeProperty('position'); el.style.removeProperty('left'); el.style.removeProperty('top'); }
++    if (!/^landscape/.test(currentOrientation) || !wrappers.length) return;
++    const w = wrappers[0].offsetWidth, h = wrappers[0].offsetHeight;
++    if (!w || !h) return;
++    root.style.setProperty('position', 'relative');
++    root.style.setProperty('width', h + 'px', 'important');
++    root.style.setProperty('height', w + 'px', 'important');
++    root.style.setProperty('max-width', 'none', 'important');
++    root.style.setProperty('max-height', 'none', 'important');
++    for (const el of wrappers) {
++      el.style.position = 'absolute';
++      el.style.left = (h - w) / 2 + 'px';
++      el.style.top = (w - h) / 2 + 'px';
++    }
+   }
+
+   // Set an orientation outright, no cycle step and no animation —
+@@ -171,6 +221,7 @@
+   function snapOrientation(value) {
+     const canonical = { 'portrait': 0, 'landscape-left': 90, 'portrait-upside-down': 180, 'landscape-right': 270 };
+     currentOrientation = value;
++    rememberOrientation(value);
+     rotationDegrees = canonical[value] || 0;
+     orientationIndex = Math.max(0, orientationCycle().indexOf(value));
+     const root = document.getElementById('nativeDeviceFrame');
+@@ -185,6 +236,7 @@
+       wrapper.style.transition = t;
+     }
+     layoutHandheld();
++    fitRotatedFrame();
+   }
+
+   // Map a normalized coord [0, 1]² from the rotated visual frame
+@@ -320,8 +372,11 @@
+     // before the template paints.
+     document.body.style.background = 'var(--nv-page-bg, #1a1a1f)';
+
++    // Independent reads overlap when a task recreates its viewer page.
++    const [html, meta, hinge] = await Promise.all([
++      fetchTemplate(), fetchDeviceMeta(udid), deviceMode ? null : readHinge(),
++    ]);
+     // 1. Load template + inline styles from sim-native.html.
+-    const html = await fetchTemplate();
+     if (!html) {
+       document.body.innerHTML =
+           '<pre style="color:#f87171;padding:24px;font-family:ui-monospace">sim-native.html not found</pre>';
+@@ -332,7 +387,6 @@
+     // 2. Resolve device name + iOS runtime from the list endpoint.
+     //    The SDK definition gives us the bezel; /simulators.json gives
+     //    us the human-readable identity that sits above it.
+-    const meta = await fetchDeviceMeta(udid);
+     deviceName = meta.name;
+     const nameEl = document.getElementById('nativeDeviceName');
+     const osEl = document.getElementById('nativeDeviceOS');
+@@ -370,15 +424,17 @@
+     // flat chrome never shows for it while the guest is up — the cube
+     // button turns the book instead of leaving 3D. The flat chrome
+     // still carries the power card for a device that is not booted.
+-    const hinge = deviceMode ? null : await readHinge();
+     foldable = !!(hinge && hinge.foldable);
+     if (foldable) currentLitPanel = hinge.litPanel || 'primary';
++    // Cindy: the guest's own orientation, so a book left turned opens turned.
++    if (foldable) foldOrientation = hinge.orientation || null;
+     if (foldable && isBooted(meta.state)) {
+       document.getElementById('nativeDeviceFrame').setAttribute('data-foldable', '');
+     }
+     try {
+       sim = await useSimulator(deviceDefinitionURL);
+       sim.mount(document.getElementById('nativeDeviceFrame'));
++      if (!deviceMode && !foldable && viewerOrientation) snapOrientation(viewerOrientation);
+     } catch (e) {
+       console.warn('[native] no device definition:', (e && e.message) || e);
+       sim = null;
+@@ -456,26 +512,8 @@
+           window.SimFileDrop.attach(document.getElementById('nativeDeviceFrame'), { udid });
+     }
+
+-    // Reset iOS to portrait on page boot. Without this, a page
+-    // reload would leave our JS state at `currentOrientation =
+-    // 'portrait'` (rotation degrees 0) while iOS still holds
+-    // whatever orientation it was set to in a previous session
+-    // — the bezel renders un-rotated but the iOS framebuffer
+-    // shows UI from the stale orientation, which looks upside
+-    // down to the user.
+-    //
+-    // Only meaningful once the guest is up: an unbooted device has no
+-    // PurpleWorkspacePort to send the GSEvent to. `resetToPortrait`
+-    // runs again after a boot completes.
+-    //
+-    // Not on an open foldable, though. iPhone Duo's unfolded panel is
+-    // landscape by the guest's own choice — SpringBoard turns it back
+-    // the moment the home screen shows — so forcing portrait would
+-    // leave the page fighting the device. The hinge poll says which
+-    // way the lit panel faces, and the page takes that instead.
+-    if (!foldable && isBooted(meta.state)) {
+-      resetToPortrait();
+-    }
++    // Cindy: observe the guest orientation when the stream opens. Opening a
++    // viewer must never write its initial visual hint back to the device.
+
+     // Start watching for network conditioning immediately, before the card
+     // has ever been opened. A throttle armed from the CLI in another
+@@ -836,11 +874,19 @@
+    *  screens — so nothing here follows the hinge; the 3D scene does. */
+   let foldable = false;
+   let currentLitPanel = 'primary';
++  let foldOrientation = null;
+
+-  function resetToPortrait() {
+-    if (deviceMode) return; // a physical phone rotates itself
+-    fetch('/simulators/' + encodeURIComponent(udid) + '/orientation?value=portrait',
+-        { method: 'POST' }).catch(() => { /* best-effort */ });
++  function syncLitPanel(panel) {
++    if (!foldable || (panel !== 'primary' && panel !== 'secondary') || panel === currentLitPanel) return;
++    currentLitPanel = panel;
++    // The unfolded panel stands a quarter turn ahead of the cover (upright
++    // book: cover portrait, panel landscape-left). Folding or unfolding keeps
++    // the book where it is held, as the guest does.
++    const cycle = orientationCycle();
++    const at = Math.max(0, cycle.indexOf(currentOrientation));
++    orientationIndex = (at + (panel === 'secondary' ? 1 : -1) + cycle.length) % cycle.length;
++    currentOrientation = cycle[orientationIndex];
++    if (render3DPanel) render3DPanel.setInterfaceOrientation(currentOrientation);
+   }
+
+   // Theme toggle. Three logical states — "auto" (no manual pin,
+@@ -915,8 +961,13 @@
+   }
+
+   function sessionCallbacks(onFirstPaint) {
+-    let painted = false;
++    let painted = false, orientationRead = null;
+     return {
++      onOpen: () => {
++        if (deviceMode || foldable || viewerOrientation) return;
++        orientationRead = { session, orientation: currentOrientation };
++        session.send({ type: 'describe_ui', x: 1, y: 1 });
++      },
+       onSize: (w, h) => {
+         lastPaintedSize = { w, h };
+         // First frame after a boot — the guest is genuinely up, so
+@@ -929,7 +980,17 @@
+         if (el) el.textContent = fps + ' fps';
+       },
+       onLog: (msg) => console.log('[native]', msg),
+-      onText: routeStreamText,
++      onText: (env) => {
++        if (orientationRead && env?.type === 'describe_ui_result') {
++          const read = orientationRead; orientationRead = null;
++          const orientation = env.ok && env.tree?.screen?.orientation;
++          // Only seed a view with no known pose. A saved/manual pose wins,
++          // including a full turn back to the value present when reading began.
++          if (!viewerOrientation && read.session === session && read.orientation === currentOrientation && ORIENTATION_CYCLE.includes(orientation)) snapOrientation(orientation);
++          return true;
++        }
++        return routeStreamText(env);
++      },
+     };
+   }
+
+@@ -1480,7 +1541,6 @@
+   function onBooted() {
+     renderPowerCard('starting');
+     startMainView();
+-    if (!foldable) resetToPortrait();
+     firstFrameTimer = setTimeout(hidePowerCard, FIRST_FRAME_TIMEOUT_MS);
+   }
+
+@@ -1491,11 +1551,15 @@
+       const frame = document.getElementById('nativeDeviceFrame');
+       if (frame) frame.setAttribute('data-foldable', '');
+       toggle3D({ fixed: true });
+-      // The unfolded panel is landscape-left by the guest's choice and
+-      // the cover portrait; the rotate button cycles from there.
+-      const start = currentLitPanel === 'secondary' ? 'landscape-left' : 'portrait';
++      // Start where the guest stands (the hinge read reports its
++      // orientation), else upright: the unfolded panel landscape-left by
++      // the guest's choice and the cover portrait. The book is rolled to
++      // match, and the rotate button cycles from there.
++      const start = ORIENTATION_CYCLE.includes(foldOrientation) ? foldOrientation
++          : currentLitPanel === 'secondary' ? 'landscape-left' : 'portrait';
+       currentOrientation = start;
+       orientationIndex = Math.max(0, orientationCycle().indexOf(start));
++      if (render3DPanel) render3DPanel.setInterfaceOrientation(start);
+       return;
+     }
+     startSession(currentFormat());
+@@ -1784,7 +1848,6 @@
+       members: [
+         { id: 'nativeAxToggle', label: 'Accessibility', role: 'state' },
+         { id: 'nativeLogsToggle', label: 'Logs', role: 'state' },
+-        { id: 'nativeDefaultsToggle', label: 'Defaults', role: 'state' },
+       ],
+     },
+     {
+@@ -2044,8 +2107,9 @@
+     if (member.role === 'readout') {
+       const row = document.createElement('div');
+       row.className = 'tb-read';
+-      row.innerHTML = clusterSvg('gauge') + '<span>' + label + '</span>' +
++      row.innerHTML = clusterSvg('gauge') + '<span class="tb-label"></span>' +
+           '<span class="tb-val"></span>';
++      row.querySelector('.tb-label').textContent = label;
+       row.querySelector('.tb-val').textContent = source.textContent || '—';
+       return row;
+     }
+@@ -2053,7 +2117,8 @@
+     if (member.role === 'choice') {
+       const row = document.createElement('div');
+       row.className = 'tb-choice';
+-      row.innerHTML = clusterSvg('codec') + '<span>' + label + '</span>';
++      row.innerHTML = clusterSvg('codec') + '<span class="tb-label"></span>';
++      row.querySelector('.tb-label').textContent = label;
+       // The real picker is moved in, not copied: it keeps its handlers,
+       // its `.active` pill, and its identity as the one control the
+       // rest of the page already talks to.
+@@ -2066,8 +2131,9 @@
+     row.className = 'tb-row' + (source.classList.contains('active') ? ' on' : '');
+     const glyph = source.querySelector('svg');
+     row.innerHTML = (glyph ? glyph.outerHTML : clusterSvg('more')) +
+-        '<span>' + label + '</span>' +
++        '<span class="tb-label"></span>' +
+         (member.role === 'state' ? '<span class="tb-dot"></span>' : '');
++    row.querySelector('.tb-label').textContent = label;
+     row.addEventListener('click', () => {
+       source.click();
+       closeFoldMenus();
+@@ -2334,16 +2400,27 @@
+     // through the `/simulators/<udid>/orientation?value=...` route;
+     // server delegates to `simulator.orientation().set(...)`, which
+     // dispatches a device orientation change through the appropriate backend.
+-    window.__nativeRotate = () => {
++    // Cindy: rotate either way (Simulator's Rotate Left / Right) and let the
++    // controller read the orientation it shows. Reloads observe the guest.
++    window.__nativeOrientation = () => currentOrientation;
++    window.__nativeRotate = () => window.__nativeRotateBy(1);
++    window.__nativeRotateBy = (step) => {
++      step = step < 0 ? -1 : 1;
+       const cycle = orientationCycle();
+-      orientationIndex = (orientationIndex + 1) % cycle.length;
++      orientationIndex = (orientationIndex + step + cycle.length) % cycle.length;
+       const value = cycle[orientationIndex];
+       // A foldable's book turns in 3D, as the flat chrome would.
+       if (foldable) {
+         currentOrientation = value;
+         if (render3DPanel) render3DPanel.setInterfaceOrientation(value);
++        // Cindy: the route sets the device's orientation, which the cover
++        // shows as is and the unfolded panel a step further on (device
++        // portrait reads landscape-left there), so send the hold the panel
++        // orientation stands for.
++        const held = currentLitPanel === 'secondary'
++            ? cycle[(orientationIndex - 1 + cycle.length) % cycle.length] : value;
+         const url = '/simulators/' + encodeURIComponent(udid)
+-            + '/orientation?value=' + encodeURIComponent(value);
++            + '/orientation?value=' + encodeURIComponent(held);
+         fetch(url, { method: 'POST' }).catch(() => { /* best-effort */ });
+         return;
+       }
+@@ -2352,7 +2429,7 @@
+       // + canvas as one unit, while the input + overlay wrappers
+       // remap coords back to portrait so taps still land on the
+       // iOS element under the cursor.
+-      applyOrientation(value);
++      applyOrientation(value, step);
+       const url = '/simulators/' + encodeURIComponent(udid)
+           + '/orientation?value=' + encodeURIComponent(value);
+       fetch(url, { method: 'POST' }).catch(() => { /* best-effort */ });
+@@ -2696,6 +2773,7 @@
+           format: currentFormat(),
+           background: live3DBackground(),
+           fixed,
++          onLitPanelChange: syncLitPanel,
+           onFps: (fps) => {
+             const status = document.getElementById('nativeStatus');
+             if (status) status.textContent = fps + ' fps · 3D';
+--- a/stream-session.js
++++ b/stream-session.js
+@@ -38,6 +38,7 @@
+       udid, format, version, canvas, url, display,
+       onSize, onFps, onLog, onText, onOpen, onClose, onError, onPaint,
+     } = this.opts;
++    this.stopping = false;
+     const ctx = canvas.getContext('2d');
+     const log = onLog || (() => {});
+ 
+@@ -84,6 +85,7 @@
+         try { env = JSON.parse(e.data); } catch { /* not JSON; let decoder log */ }
+         if (env && onText(env) === true) return;
+       }
++      this.reconnectAttempts = 0;
+       this.decoder.feed(e);
+     };
+     socket.onclose   = () => {
+@@ -91,6 +93,19 @@
+       this.alive = false;
+       this.ws = null;
+       if (onClose) onClose();
++      if (!this.stopping) {
++        const attempts = (this.reconnectAttempts || 0) + 1;
++        this.stop();
++        this.reconnectAttempts = attempts;
++        if (attempts <= 8) {
++          log('Reconnecting simulator stream…');
++          this.reconnectTimer = setTimeout(() => { this.reconnectTimer = null; this.start(); }, 1500);
++        } else {
++          log('Stream disconnected. Reopen the viewer to retry.', true);
++          // Cindy's controller reloads this page once the device is running again.
++          document.documentElement.setAttribute('data-viewer-unavailable', '');
++        }
++      }
+     };
+     socket.onerror   = () => {
+       log('WS error', true);
+@@ -125,6 +140,9 @@
+   };
+ 
+   StreamSession.prototype.stop = function () {
++    this.stopping = true;
++    if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
++    if (this.ws) { this.ws.onclose = null; this.ws.onmessage = null; this.ws.onerror = null; }
+     this.alive = false;
+     if (this.fpsTimer) { clearInterval(this.fpsTimer); this.fpsTimer = null; }
+     if (this.rafId)    { cancelAnimationFrame(this.rafId); this.rafId = null; }
+--- a/baguette/gestures/wheel-gesture-source.js
++++ b/baguette/gestures/wheel-gesture-source.js
+@@ -8,8 +8,8 @@
+   const WHEEL_IDLE_MS = 120; // wheel idle → close 2-finger
+
+   class WheelGestureSource extends root.Baguette._AttachableEventSource {
+-    constructor(screen, { overlay } = {}) {
+-      super(screen);
++    constructor(screen, { overlay, mapClientPoint, mapScreenPoint } = {}) {
++      super(screen, { mapClientPoint, mapScreenPoint });
+       this.overlay = overlay || null;
+     }
+
+@@ -18,29 +18,27 @@
+
+       const close = () => {
+         if (!state) return;
++        clearTimeout(state.idleTimer);
+         this.screen.touchUp([state.f1, state.f2]);
+         if (this.overlay) this.overlay.clear();
+         state = null;
+       };
++      this._cancel = close;
+
+       this._on(this._el, 'wheel', (e) => {
+         e.preventDefault();
+         const { width, height } = this.screen.size;
+         if (!width || !height) return;
+         const r = this._el.getBoundingClientRect();
+-        const vx = e.clientX - r.left, vy = e.clientY - r.top;
+-        const centre = {
+-          x: (vx / r.width) * width,
+-          y: (vy / r.height) * height,
+-        };
++        const centre=this._screenPoint(e.clientX,e.clientY);
++        if(!state&&!centre.inside)return;
++        const factor=e.deltaMode===1?16:e.deltaMode===2?r.height:1;
+         const wantKind = e.ctrlKey ? 'pinch' : 'pan';
+
+         if (!state || state.kind !== wantKind) {
+           if (state) close();
+           state = {
+-            kind: wantKind, centre,
+-            viewCx: vx, viewCy: vy,
+-            viewR: (BASE_SPREAD_PT / width) * r.width,
++            kind: wantKind,
+             f1: { x: centre.x + BASE_SPREAD_PT, y: centre.y },
+             f2: { x: centre.x - BASE_SPREAD_PT, y: centre.y },
+             scale: 1, idleTimer: null,
+@@ -49,35 +47,40 @@
+         }
+
+         if (state.kind === 'pinch') {
+-          state.scale = Math.max(0.25, Math.min(6, state.scale * Math.exp(-e.deltaY / 200)));
++          const maxScale=Math.min(6,Math.max(centre.x,width-centre.x)/BASE_SPREAD_PT);
++          state.scale = Math.max(0.25, Math.min(maxScale, state.scale * Math.exp(-e.deltaY*factor / 200)));
+           const rr = BASE_SPREAD_PT * state.scale;
+           state.f1 = { x: centre.x + rr, y: centre.y };
+           state.f2 = { x: centre.x - rr, y: centre.y };
+         } else {
+-          const shiftX = (-e.deltaX / r.width) * width;
+-          const shiftY = (-e.deltaY / r.height) * height;
++          // Keep the visible pair together and consume offscreen travel, just
++          // like Android. Reversing at an edge must not repay hidden distance.
++          for (const finger of [state.f1, state.f2]) {
++            finger.x = Math.max(0, Math.min(width, finger.x));
++            finger.y = Math.max(0, Math.min(height, finger.y));
++          }
++          // Measure the delta on unclamped coordinates: the mapped point is
++          // clamped to the screen, which would zero it next to an edge.
++          const raw = p => ({ x: p.rawX ?? p.x, y: p.rawY ?? p.y });
++          const from = raw(centre);
++          const to = raw(this._screenPoint(e.clientX-e.deltaX*factor, e.clientY-e.deltaY*factor));
++          const shiftX = Math.max(-Math.min(state.f1.x, state.f2.x),
++            Math.min(width - Math.max(state.f1.x, state.f2.x), to.x - from.x));
++          const shiftY = Math.max(-Math.min(state.f1.y, state.f2.y),
++            Math.min(height - Math.max(state.f1.y, state.f2.y), to.y - from.y));
+           state.f1.x += shiftX; state.f1.y += shiftY;
+           state.f2.x += shiftX; state.f2.y += shiftY;
+         }
+
+-        this.screen.touchMove([state.f1, state.f2]);
++        // Use the backend's bounded positions for both dispatch and display;
++        // a pinch near an edge can keep its raw pair outside the screen.
++        const points = [state.f1, state.f2].map(finger => ({
++          x: Math.max(0, Math.min(width, finger.x)),
++          y: Math.max(0, Math.min(height, finger.y)),
++        }));
++        this.screen.touchMove(points);
+
+-        if (this.overlay) {
+-          if (state.kind === 'pinch') {
+-            const vr = state.viewR * state.scale;
+-            this.overlay.setFingers([
+-              { x: state.viewCx + vr, y: state.viewCy },
+-              { x: state.viewCx - vr, y: state.viewCy },
+-            ]);
+-          } else {
+-            const dxPx = (state.f1.x - centre.x) / width * r.width;
+-            const dyPx = (state.f1.y - centre.y) / height * r.height;
+-            this.overlay.setFingers([
+-              { x: vx + dxPx, y: vy + dyPx },
+-              { x: vx - dxPx, y: vy - dyPx },
+-            ]);
+-          }
+-        }
++        this._showFingers(points);
+
+         clearTimeout(state.idleTimer);
+         state.idleTimer = setTimeout(close, WHEEL_IDLE_MS);
+--- a/baguette/parts/screen.js
++++ b/baguette/parts/screen.js
+@@ -40,6 +40,7 @@
+           root.Baguette._ScreenQuad.mapClientPointFromContain(
+               canvas, clientX, clientY, this.size);
+       }
++      screenArea.setAttribute('data-cindy-trackpad', 'contacts');
+       this.bindInteraction({ element: screenArea, overlayHost: screenArea, mapClientPoint });
+     }
+
+@@ -50,7 +51,7 @@
+      * where `element` is the whole canvas and the screen sits inside it
+      * as a rotated, perspective-foreshortened quad.
+      */
+-    bindInteraction({ element, overlayHost, mapClientPoint }) {
++    bindInteraction({ element, overlayHost, mapClientPoint, mapScreenPoint }) {
+       this.unbindInteraction();
+       this.element = element;
+       this.transport.setScreenSize(this.def.rect.width, this.def.rect.height);
+@@ -59,7 +60,7 @@
+         overlay: this._overlay,
+         getOrientation: this.getOrientation,
+         log: this.log,
+-        mapClientPoint,
++        mapClientPoint, mapScreenPoint,
+       });
+       this._interpreter.attach(element);
+     }
+@@ -69,6 +70,8 @@
+       if (this._overlay) { this._overlay.detach(); this._overlay = null; }
+     }
+
++    cancelInput() { this._interpreter?.cancel(); }
++
+     detach() {
+       this.unbindInteraction();
+       this.element = null;
+--- a/baguette/gestures/touch-gesture-source.js
++++ b/baguette/gestures/touch-gesture-source.js
+@@ -15,16 +15,27 @@
+      * @param {() => string} [opts.getOrientation]
+      * @param {(clientX:number, clientY:number) => object} [opts.mapClientPoint]
+      */
+-    constructor(screen, { overlay, getOrientation, mapClientPoint } = {}) {
+-      super(screen, { mapClientPoint });
++    constructor(screen, { overlay, getOrientation, mapClientPoint, mapScreenPoint } = {}) {
++      super(screen, { mapClientPoint, mapScreenPoint });
+       this.overlay = overlay || null;
+       this.getOrientation = getOrientation || (() => 'portrait');
+     }
+
+     _bind() {
++      // Chromium receives real contacts from Cindy's AppKit input adapter.
++      // It has no Safari gesture* stream to defer to.
++      if (typeof root.GestureEvent !== 'function') return this._bindContacts();
+       const opts = { passive: false };
+       let state = null;
+       let lastMs = 0;
++      let lastPoint;
++      this._cancel = () => {
++        if (state?.mode === 'single' || state?.mode === 'edge-stream') {
++          this.screen.touchUp([lastPoint], state.mode === 'edge-stream' ? { edge: state.edge } : undefined);
++        }
++        state = null;
++        this.overlay?.clear();
++      };
+
+       const relFingers = (touches) => {
+         const r = this._el.getBoundingClientRect();
+@@ -32,8 +43,8 @@
+         return Array.from(touches).map((t) => ({
+           // Chrome-pixel coords (visual rect → device-point scale)
+           // so the wire envelope ships the same units as `tap`.
+-          x: ((t.clientX - r.left) / r.width) * width,
+-          y: ((t.clientY - r.top) / r.height) * height,
++          x: this._screenPoint(t.clientX,t.clientY).x,
++          y: this._screenPoint(t.clientX,t.clientY).y,
+           // Pre-scaling raw pixels for the overlay HUD, which paints
+           // host-local DOM dots in CSS pixels.
+           vx: t.clientX - r.left, vy: t.clientY - r.top,
+@@ -59,8 +70,8 @@
+           // If we'd already shipped a touch1-down, lift it cleanly
+           // before bowing out — otherwise the simulator holds a
+           // phantom touch1 while `gesturestart` opens its own pinch.
+-          if (state && state.mode === 'single') {
+-            this.screen.touchUp([{ x: all[0].x, y: all[0].y }]);
++          if (state && (state.mode === 'single' || state.mode === 'edge-stream')) {
++            this._cancel();
+           }
+           state = { mode: 'multi-deferred' };  // gesture* will handle it
+           // Paint the two real finger positions so the HUD lights up
+@@ -68,7 +79,7 @@
+           // following (gesturechange's centroid-only positions are
+           // too coarse to track each fingertip accurately).
+           if (this.overlay) {
+-            this.overlay.setFingers(all.slice(0, 2).map((f) => ({ x: f.vx, y: f.vy })));
++            this._showFingers(all.slice(0,2));
+           }
+           return;
+         }
+@@ -79,6 +90,7 @@
+           const touch = e.touches[0];
+           const point = this._screenPoint(touch.clientX, touch.clientY);
+           if (point.inside) {
++            lastPoint = point;
+             // Tag the wire envelope with `edge:"bottom"` (or "top")
+             // using the touch's REAL coords; no clamp. iOS treats the
+             // flag as a swipe HINT — it commits to the home-indicator
+@@ -112,7 +124,7 @@
+         // keep painting from e.touches without dispatching wire.
+         if (state.mode === 'multi-deferred') {
+           if (this.overlay && all.length >= 2) {
+-            this.overlay.setFingers(all.slice(0, 2).map((f) => ({ x: f.vx, y: f.vy })));
++            this._showFingers(all.slice(0,2));
+           }
+           return;
+         }
+@@ -120,6 +132,7 @@
+         const now = performance.now();
+         if (now - lastMs < MOVE_FLUSH_MS) return;
+         lastMs = now;
++        if (all.length === 1) lastPoint = this._screenPoint(e.touches[0].clientX, e.touches[0].clientY);
+         if (state.mode === 'edge-stream' && all.length === 1) {
+           this.screen.touchMove(
+               [this._screenPoint(e.touches[0].clientX, e.touches[0].clientY)],
+@@ -137,7 +150,7 @@
+           this.screen.touchUp([{ x: all[0].x, y: all[0].y }]);
+           state = { mode: 'multi-deferred' };
+           if (this.overlay) {
+-            this.overlay.setFingers(all.slice(0, 2).map((f) => ({ x: f.vx, y: f.vy })));
++            this._showFingers(all.slice(0,2));
+           }
+         }
+       }, opts);
+@@ -164,6 +177,57 @@
+       this._on(this._el, 'touchend', endTouch, opts);
+       this._on(this._el, 'touchcancel', endTouch, opts);
+     }
++
++    _bindContacts() {
++      let contacts = [];
++      let contactOptions;
++      const release = () => {
++        if (contacts.length) this.screen.touchUp(contacts.map(t => t.point), contactOptions);
++        contacts = [];
++        contactOptions = undefined;
++        this.overlay?.clear();
++      };
++      this._cancel = release;
++      const update = (e) => {
++        e.preventDefault();
++        if (e.type === 'touchcancel' || e.touches.length > 2) { release(); return; }
++        // A hidden/disabled view can still receive the tail of the old host
++        // gesture. Only a fresh begin may create contacts after cancellation.
++        if (e.type !== 'touchstart' && !contacts.length) return;
++        const next = Array.from(e.touches).sort((a,b) => a.identifier-b.identifier)
++          .map(t => ({ id:t.identifier, point:this._screenPoint(t.clientX,t.clientY), x:t.clientX,y:t.clientY }));
++        if (!e.native && !contacts.length && next.some(t => !t.point.inside)) { release(); return; }
++        const same = next.length === contacts.length && next.every((t,i) => t.id === contacts[i].id);
++        if (!same) {
++          // The simulator's wire format separates single- and two-contact
++          // streams. Close the old stream when the number of fingers changes.
++          const singleStart = next.length === 1 && !contacts.some(t => t.id === next[0].id);
++          release();
++          if (next.length) {
++            // Preserve the legacy edge hint for a newly-down single finger;
++            // lifting one finger of a pair must not invent a new edge gesture.
++            const edge = singleStart ? new root.Baguette._EdgeBands(0.85, 0.15)
++              .classify(next[0].point, this.getOrientation()) : null;
++            contactOptions = edge ? { edge } : undefined;
++            this.screen.touchDown(next.map(t => t.point), contactOptions);
++          }
++        } else if (next.length) {
++          this.screen.touchMove(next.map(t => t.point), contactOptions);
++        }
++        contacts = next;
++        const r = this._el.getBoundingClientRect();
++        if (next.length === 2) this._showFingers(next.map(t => t.point));
++        else this.overlay?.clear();
++      };
++      for (const name of ['touchstart','touchmove','touchend','touchcancel']) this._on(this._el,name,update,{passive:false});
++      // A whole native sample is atomic: do not create a single-finger stream
++      // before the second finger arrives through Chromium's input synthesizer.
++      this._on(this._el,'cindy-trackpad',e=>{
++        const frame=e.detail;
++        update({type:frame.phase==='cancel'?'touchcancel':frame.phase==='begin'?'touchstart':'touchmove',
++          native:true,touches:frame.touches.map(t=>({identifier:t.id,clientX:t.x,clientY:t.y})),preventDefault(){}});
++      });
++    }
+   }
+
+   root.Baguette = root.Baguette || {};
+--- a/baguette/gestures/attachable-event-source.js
++++ b/baguette/gestures/attachable-event-source.js
+@@ -13,19 +13,32 @@
+      * @param {(clientX:number, clientY:number) => {x:number,y:number,
+      *   xNorm:number,yNorm:number,inside:boolean}} [opts.mapClientPoint]
+      */
+-    constructor(screen, { mapClientPoint } = {}) {
++    constructor(screen, { mapClientPoint, mapScreenPoint } = {}) {
+       this.screen = screen;
+       this._mapClientPoint = mapClientPoint || null;
++      this._mapScreenPoint = mapScreenPoint || null;
+       this._handlers = [];
+       this._el = null;
+     }
+
+     attach(el) {
++      if (this._el) this.detach();
+       this._el = el;
+       this._bind();
++      // All gesture sources share the same cancellation boundary. Each source
++      // owns its local state and supplies an idempotent cleanup in _bind().
++      const cancel = () => this._cancel?.();
++      this._on(root, 'blur', cancel);
++      this._on(root, 'pagehide', cancel);
++      this._on(root, 'message', e => {
++        if (e.origin === root.location.origin && e.source === root.parent && e.data?.type === 'cindy-release-input') cancel();
++      });
++      this._on(root.document, 'visibilitychange', () => { if (root.document.hidden) cancel(); });
+     }
+
+     detach() {
++      this._cancel?.();
++      this._cancel = null;
+       for (const [target, event, fn, opts] of this._handlers) {
+         target.removeEventListener(event, fn, opts);
+       }
+@@ -53,6 +66,20 @@
+       return { x: xNorm * width, y: yNorm * height, xNorm, yNorm, inside: true };
+     }
+
++    // One projection path for both dispatch previews and 3D HUD positions.
++    _showFingers(points) {
++      if (!this.overlay) return;
++      const r = this._el.getBoundingClientRect();
++      const origin = this.overlay.host?.getBoundingClientRect?.() || r;
++      const {width,height} = this.screen.size;
++      this.overlay.setFingers(points.map(p => {
++        const bounded={x:Math.max(0,Math.min(width,p.x)),y:Math.max(0,Math.min(height,p.y))};
++        const client=this._mapScreenPoint?.(bounded.x,bounded.y) ||
++          {x:r.left+bounded.x/width*r.width,y:r.top+bounded.y/height*r.height};
++        return {x:client.x-origin.left,y:client.y-origin.top};
++      }));
++    }
++
+     /** Concrete sources wire their own listeners here via `this._on`. */
+     _bind() {
+       throw new Error('AttachableEventSource subclasses must implement _bind()');
+--- a/baguette/gestures/mouse-gesture-source.js
++++ b/baguette/gestures/mouse-gesture-source.js
+@@ -40,9 +40,9 @@
+      * @param {(active:boolean) => void} [opts.onDragChange]
+      */
+     constructor(screen, {
+-      overlay, getOrientation, log, mapClientPoint, onDragChange,
++      overlay, getOrientation, log, mapClientPoint, mapScreenPoint, onDragChange,
+     } = {}) {
+-      super(screen, { mapClientPoint });
++      super(screen, { mapClientPoint, mapScreenPoint });
+       this.overlay = overlay || null;
+       this.getOrientation = getOrientation || (() => 'portrait');
+       this.log = log || (() => {});
+@@ -66,29 +66,10 @@
+       setTimeout(() => r.remove(), 500);
+     }
+
+-    _previewPinch(vx, vy, r) {
+-      if (!this.overlay) return;
+-      const pV = { x: r.width / 2, y: r.height / 2 };
+-      this.overlay.setFingers([
+-        { x: vx, y: vy },
+-        { x: 2 * pV.x - vx, y: 2 * pV.y - vy },
+-      ]);
+-    }
+-
+-    _previewPan(r, shiftPxX, shiftPxY) {
+-      if (!this.overlay) return;
+-      const pV = { x: r.width / 2, y: r.height / 2 };
+-      const { width } = this.screen.size;
+-      const dxPx = (BASE_SPREAD_PT / width) * r.width;
+-      this.overlay.setFingers([
+-        { x: pV.x + dxPx + shiftPxX, y: pV.y + shiftPxY },
+-        { x: pV.x - dxPx + shiftPxX, y: pV.y + shiftPxY },
+-      ]);
+-    }
+-
+     _bind() {
+       let state = null;
+       let lastMoveMs = 0;
++      let lastPoint;
+
+       // Disarm the pending press's long-press timer. Safe to call in
+       // any state — only `pending` ever carries a timer.
+@@ -122,6 +103,7 @@
+         // maps outside the screen quad and starts nothing.
+         const point = this._screenPoint(e.clientX, e.clientY);
+         if (!point.inside) return;
++        lastPoint = point;
+         const r = this._el.getBoundingClientRect();
+         const vx = e.clientX - r.left, vy = e.clientY - r.top;
+         const mode = modeOf(e);
+@@ -143,16 +125,16 @@
+           const f2 = { x: 2 * pivot.x - f1.x, y: 2 * pivot.y - f1.y };
+           state = { mode, f1, f2 };
+           sendTouch2('down', f1, f2);
+-          this._previewPinch(vx, vy, r);
++          this._showFingers([state.f1,state.f2]);
+           this.log('pinch begin');
+         } else if (mode === 'pan') {
+           const pivot = this._screenCentrePt();
+           const f1 = { x: pivot.x + BASE_SPREAD_PT, y: pivot.y };
+           const f2 = { x: pivot.x - BASE_SPREAD_PT, y: pivot.y };
+           state = { mode, startVx: vx, startVy: vy, startW: r.width, startH: r.height,
+-                    pivotX: pivot.x, pivotY: pivot.y, f1, f2 };
++                    pivotX: pivot.x, pivotY: pivot.y, startPoint:point, f1, f2 };
+           sendTouch2('down', f1, f2);
+-          this._previewPan(r, /* shiftPxX */ 0, /* shiftPxY */ 0);
++          this._showFingers([state.f1,state.f2]);
+           this.log('pan begin');
+         } else {
+           // Deferred: motion past DRAG_THRESHOLD_PX promotes to a drag
+@@ -198,6 +180,7 @@
+
+       this._on(this._el, 'mousemove', (e) => {
+         if (!state) return;
++        lastPoint = this._screenPoint(e.clientX, e.clientY);
+         const r = this._el.getBoundingClientRect();
+         const vx = e.clientX - r.left, vy = e.clientY - r.top;
+
+@@ -211,18 +194,18 @@
+           state.f1 = this._screenPoint(e.clientX, e.clientY);
+           state.f2 = { x: 2 * pivot.x - state.f1.x, y: 2 * pivot.y - state.f1.y };
+           sendTouch2('move', state.f1, state.f2);
+-          this._previewPinch(vx, vy, r);
++          this._showFingers([state.f1,state.f2]);
+           return;
+         }
+
+         if (state.mode === 'pan') {
+           const { width, height } = this.screen.size;
+-          const shiftX = ((vx - state.startVx) / state.startW) * width;
+-          const shiftY = ((vy - state.startVy) / state.startH) * height;
++          const shiftX = lastPoint.x - state.startPoint.x;
++          const shiftY = lastPoint.y - state.startPoint.y;
+           state.f1 = { x: state.pivotX + BASE_SPREAD_PT + shiftX, y: state.pivotY + shiftY };
+           state.f2 = { x: state.pivotX - BASE_SPREAD_PT + shiftX, y: state.pivotY + shiftY };
+           sendTouch2('move', state.f1, state.f2);
+-          this._previewPan(r, vx - state.startVx, vy - state.startVy);
++          this._showFingers([state.f1,state.f2]);
+           return;
+         }
+
+@@ -284,6 +267,19 @@
+
+       this._on(this._el, 'mouseup', end);
+       this._on(this._el, 'mouseleave', end);
++      this._cancel = () => {
++        cancelHold();
++        if (state?.mode === 'pinch' || state?.mode === 'pan') {
++          sendTouch2('up', state.f1, state.f2);
++        } else if (state?.mode === 'edge-stream' || state?.mode === 'drag-stream') {
++          this.screen.touchUp([lastPoint], state.mode === 'edge-stream' ? { edge: state.edge } : undefined);
++        }
++        // Cancelling a pending click must neither tap nor let its hold timer
++        // create a new touch after focus loss or teardown.
++        state = null;
++        this._onDragChange(false);
++        this.overlay?.clear();
++      };
+     }
+   }
+
+--- a/baguette/gestures/option-hover-preview.js
++++ b/baguette/gestures/option-hover-preview.js
+@@ -13,8 +13,8 @@
+   const BASE_SPREAD_PT = 80; // sim-pt for the pan preview's finger pair
+
+   class OptionHoverPreview extends root.Baguette._AttachableEventSource {
+-    constructor(screen, { overlay } = {}) {
+-      super(screen);
++    constructor(screen, { overlay, mapClientPoint, mapScreenPoint } = {}) {
++      super(screen, { mapClientPoint, mapScreenPoint });
+       this.overlay = overlay || null;
+       this._optionHeld = false;
+       this._shiftHeld = false;
+@@ -33,29 +33,24 @@
+       if (!this.overlay) return;
+       if (this._dragActive) return;
+       if (!this._optionHeld || !this._cursorInside) { this.overlay.clear(); return; }
+-      const r = this._el.getBoundingClientRect();
+-      const { width } = this.screen.size;
+-      if (!width) return;
+-      const pV = { x: r.width / 2, y: r.height / 2 };
+-      if (this._shiftHeld) {
+-        const dxPx = (BASE_SPREAD_PT / width) * r.width;
+-        this.overlay.setFingers([
+-          { x: pV.x + dxPx, y: pV.y },
+-          { x: pV.x - dxPx, y: pV.y },
+-        ]);
+-      } else {
+-        this.overlay.setFingers([
+-          { x: this._cursorVx, y: this._cursorVy },
+-          { x: 2 * pV.x - this._cursorVx, y: 2 * pV.y - this._cursorVy },
+-        ]);
+-      }
++      const {width,height}=this.screen.size;
++      if(!width||!height)return;
++      const centre={x:width/2,y:height/2};
++      const point=this._screenPoint(this._clientX,this._clientY);
++      if(!point.inside){this.overlay.clear();return;}
++      this._showFingers(this._shiftHeld ? [
++        {x:centre.x+BASE_SPREAD_PT,y:centre.y},{x:centre.x-BASE_SPREAD_PT,y:centre.y},
++      ] : [point,{x:width-point.x,y:height-point.y}]);
+     }
+
+     _bind() {
++      this._cancel = () => {
++        this._optionHeld = false; this._shiftHeld = false;
++        this._cursorInside = false; this._dragActive = false;
++        this.overlay?.clear();
++      };
+       const updateCursor = (e) => {
+-        const r = this._el.getBoundingClientRect();
+-        this._cursorVx = e.clientX - r.left;
+-        this._cursorVy = e.clientY - r.top;
++        this._clientX=e.clientX;this._clientY=e.clientY;
+       };
+       this._on(this._el, 'mousemove', (e) => {
+         updateCursor(e); this._cursorInside = true;
+@@ -88,12 +83,6 @@
+         }
+         if (changed) this._updatePreview();
+       });
+-      this._on(window, 'blur', () => {
+-        if (this._optionHeld || this._shiftHeld) {
+-          this._optionHeld = false; this._shiftHeld = false;
+-          this._updatePreview();
+-        }
+-      });
+     }
+   }
+
+--- a/baguette/gestures/pointer-interpreter.js
++++ b/baguette/gestures/pointer-interpreter.js
+@@ -31,10 +31,10 @@
+      *   perspective-foreshortened quad. `inside` is false when the
+      *   point falls outside that quad (bezel/body/background).
+      */
+-    constructor(screen, { overlay, getOrientation, log, mapClientPoint } = {}) {
+-      this._optionHoverPreview = new root.Baguette._OptionHoverPreview(screen, { overlay });
++    constructor(screen, { overlay, getOrientation, log, mapClientPoint, mapScreenPoint } = {}) {
++      this._optionHoverPreview = new root.Baguette._OptionHoverPreview(screen, { overlay, mapClientPoint, mapScreenPoint });
+       const mouseSource = new root.Baguette._MouseGestureSource(screen, {
+-        overlay, getOrientation, log, mapClientPoint,
++        overlay, getOrientation, log, mapClientPoint, mapScreenPoint,
+         // The one piece of state MouseGestureSource and OptionHoverPreview
+         // share — threaded explicitly instead of having either reach into
+         // the other. See option-hover-preview.js for why.
+@@ -43,9 +43,9 @@
+       this._sources = [
+         mouseSource,
+         this._optionHoverPreview,
+-        new root.Baguette._TouchGestureSource(screen, { overlay, getOrientation, mapClientPoint }),
+-        new root.Baguette._WheelGestureSource(screen, { overlay }),
+-        new root.Baguette._SafariGestureEventSource(screen, { overlay }),
++        new root.Baguette._TouchGestureSource(screen, { overlay, getOrientation, mapClientPoint, mapScreenPoint }),
++        new root.Baguette._WheelGestureSource(screen, { overlay, mapClientPoint, mapScreenPoint }),
++        new root.Baguette._SafariGestureEventSource(screen, { overlay, mapClientPoint, mapScreenPoint }),
+       ];
+     }
+
+@@ -53,6 +53,10 @@
+       for (const source of this._sources) source.attach(el);
+     }
+
++    cancel() {
++      for (const source of this._sources) source._cancel?.();
++    }
++
+     detach() {
+       for (const source of this._sources) source.detach();
+     }
+--- a/baguette/gestures/safari-gesture-event-source.js
++++ b/baguette/gestures/safari-gesture-event-source.js
+@@ -10,13 +10,18 @@
+   const MOVE_FLUSH_MS = 16;  // ~60 fps coalescing window
+
+   class SafariGestureEventSource extends root.Baguette._AttachableEventSource {
+-    constructor(screen, { overlay } = {}) {
+-      super(screen);
++    constructor(screen, { overlay, mapClientPoint, mapScreenPoint } = {}) {
++      super(screen, { mapClientPoint, mapScreenPoint });
+       this.overlay = overlay || null;
+     }
+
+     _bind() {
+       let state = null;
++      this._cancel = () => {
++        if (state) this.screen.touchUp(state.fingers);
++        state = null;
++        this.overlay?.clear();
++      };
+
+       const fingersFor = (scale, rotRad, centreDev, baseDev) => {
+         const rr = baseDev * scale;
+@@ -36,10 +41,8 @@
+         if (!width || !height) return;
+         const r = this._el.getBoundingClientRect();
+         const vx = e.clientX - r.left, vy = e.clientY - r.top;
+-        const centreDev = {
+-          x: (vx / r.width) * width,
+-          y: (vy / r.height) * height,
+-        };
++        const centreDev=this._screenPoint(e.clientX,e.clientY);
++        if(!centreDev.inside)return;
+         state = {
+           centreVx: vx, centreVy: vy,
+           centreDev,
+@@ -47,13 +50,9 @@
+           lastMs: 0,
+         };
+         const fingers = fingersFor(1, 0, centreDev, BASE_SPREAD_PT);
++        state.fingers = fingers;
+         this.screen.touchDown(fingers);
+-        if (this.overlay) {
+-          this.overlay.setFingers([
+-            { x: vx + state.viewR, y: vy },
+-            { x: vx - state.viewR, y: vy },
+-          ]);
+-        }
++        this._showFingers(fingers);
+       });
+
+       // Recompute the centroid from the event's clientX/Y on each
+@@ -69,10 +68,7 @@
+         const vx = e.clientX - r.left, vy = e.clientY - r.top;
+         state.centreVx = vx;
+         state.centreVy = vy;
+-        state.centreDev = {
+-          x: (vx / r.width) * width,
+-          y: (vy / r.height) * height,
+-        };
++        state.centreDev=this._screenPoint(e.clientX,e.clientY);
+         state.viewR = (BASE_SPREAD_PT / width) * r.width;
+       };
+
+@@ -82,18 +78,12 @@
+         updateCentre(e);
+         const scale = e.scale || 1;
+         const rotRad = ((e.rotation || 0) * Math.PI) / 180;
+-        if (this.overlay) {
+-          const vdx = Math.cos(rotRad) * state.viewR * scale;
+-          const vdy = Math.sin(rotRad) * state.viewR * scale;
+-          this.overlay.setFingers([
+-            { x: state.centreVx + vdx, y: state.centreVy + vdy },
+-            { x: state.centreVx - vdx, y: state.centreVy - vdy },
+-          ]);
+-        }
+         const now = performance.now();
+         if (now - state.lastMs < MOVE_FLUSH_MS) return;
+         state.lastMs = now;
+-        this.screen.touchMove(fingersFor(scale, rotRad, state.centreDev, BASE_SPREAD_PT));
++        state.fingers = fingersFor(scale, rotRad, state.centreDev, BASE_SPREAD_PT);
++        this.screen.touchMove(state.fingers);
++        this._showFingers(state.fingers);
+       });
+
+       this._on(this._el, 'gestureend', (e) => {

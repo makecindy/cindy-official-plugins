@@ -1,0 +1,86 @@
+{
+  "name": "연락처",
+  "description": "AI가 메일, 캘린더, 채팅의 인물 정보와 교류, 후속 작업을 정리합니다. macOS 및 이전 스마트 연락처를 가져올 수 있습니다. 데이터는 기기에 저장됩니다. 지원되는 Cindy에서는 같은 계정의 컴퓨터 간 암호화 동기화를 켤 수 있으며, 두 컴퓨터가 온라인일 때 변경과 삭제를 병합합니다.",
+  "whenToUse": "낯선 이메일, 전화번호, Feishu/WeChat/Slack/GitHub/LinkedIn 계정이 누구인지 알고 싶을 때, 누군가에게 연락·메시지·멘션할 때, 회의나 답장 전에 인물 배경이 필요할 때, 동료·가족·친구·고객의 소식(이직, 퇴사, 새 연락처, 약속)이 나왔을 때, 연락처를 정리·그룹화·중복 제거·가져오기 할 때.",
+  "tools": {
+    "find": {
+      "description": "이름, 별명, 이메일, 전화번호, Feishu/WeChat/Slack/GitHub/LinkedIn 등의 ID, 또는 회사·프로젝트·사건의 키워드 등 어떤 단서로든 사람을 찾습니다. 최대 limit명의 요약, ID, 그룹, AI 메모, 최근 사건을 반환합니다. matchType은 identity(ID 정확 일치, 가장 신뢰), name(이름 또는 별명 정확 일치), partial(저장된 이름이 단서에 포함됨. 예: 전체 이름으로 찾았는데 이름만 저장된 사람이 나온 경우, 확인 필요), text(본문에 포함)입니다."
+    },
+    "get": {
+      "description": "연락처의 전체 프로필을 읽습니다. compact:true는 프로필과 할 일을 유지하며 최근 교류와 이벤트를 각각 5개만 반환합니다. 기본 false는 기존 기록 한도를 유지합니다.",
+      "parameters": {
+        "/properties/compact": {
+          "description": "Default false; true returns only the 5 most recent interactions and events."
+        }
+      }
+    },
+    "list": {
+      "description": "프로필 요약을 페이지 단위로 나열합니다(이야기와 사건 전문 제외). 그룹, 상태, 유형으로 거를 수 있습니다. 특정 인물은 find를 사용하세요.각 항목에는 circle(people / customers / community / contactOnly), close(자주 연락하는 사람인지), score(관계 강도)가 포함됩니다."
+    },
+    "save": {
+      "description": "파일을 만들거나 수정합니다. id 없이 만들면 비슷한 이름이 있을 때 DUPLICATE_SUSPECT와 후보를 돌려줍니다. id가 있으면 전달한 항목만 바꾸며 aliases·identities·groups·open_loops는 추가됩니다."
+    },
+    "record": {
+      "description": "메일, Feishu, 캘린더, Cindy 대화에서 읽은 교류를 사람 파일에 기록합니다(한 번에 최대 200건). contact_id 또는 identity / email / name으로 사람을 찾습니다. 같은 ref는 한 번만 기록됩니다. GitHub의 PR, 리뷰, 댓글은 기록하지 않습니다(거부됨). GitHub는 save로 프로필을 보완하는 데만 사용합니다."
+    },
+    "log_event": {
+      "description": "날짜가 있는 사건을 추가합니다: 기억할 만한 교류, 약속, 변화."
+    },
+    "relate": {
+      "description": "두 프로필 사이의 관계(같은 팀, 상사, 근무처 등)를 기록하거나 삭제합니다."
+    },
+    "organize": {
+      "description": "일괄 정리: 그룹에 추가, 그룹에서 제거, 그룹으로 이동(다른 그룹에서 빠짐), 확인 대기 확정, 확인 대기로 표시."
+    },
+    "merge": {
+      "description": "source를 target에 병합한 뒤 source를 삭제합니다. 확실할 때(같은 이메일·전화·계정, 또는 같은 이름에 회사·맥락 일치)는 reason을 적고 바로 병합합니다. 병합은 기록되며 사용자가 되돌릴 수 있습니다."
+    },
+    "delete": {
+      "description": "프로필과 그 ID, 사건, 그룹 소속, 주고받은 기록, 남은 일, Q&A 기록, 병합 스냅숏을 삭제합니다. 되돌릴 수 없습니다. 사용자가 명확히 삭제를 요청했을 때만 confirm:true로 호출합니다."
+    },
+    "groups": {
+      "description": "그룹 관리: list는 전체 그룹과 인원, create는 생성, rename은 이름 변경, delete는 그룹 삭제(그룹 안의 사람은 유지)."
+    },
+    "find_duplicates": {
+      "description": "이름이 비슷한 중복 의심 쌍을 전체에서 찾습니다. 각 쌍의 양쪽을 get으로 확인해, 같은 사람이 확실하면(같은 이메일·전화번호·플랫폼 계정, 또는 이름이 같고 회사와 맥락이 일치) reason을 적어 병합하고, 확실하지 않으면 남겨 두었다가 사용자가 있을 때 묻습니다."
+    },
+    "import_macos": {
+      "description": "macOS 연락처에서 읽기 전용으로 가져오며 시스템 연락처는 바꾸지 않습니다. 기본 dry_run은 생성·보완·건너뜀 수만 반환하고, 사용자가 동의하면 dry_run:false로 실행합니다. 이메일·전화·시스템 앵커가 같은 카드는 기존 프로필에 합치고, 이름이 비슷한 새 항목은 확인 대기로 들어갑니다. 처음 실행 시 macOS 권한을 요청하며 거부하면 PERMISSION_DENIED를 반환합니다. Mac 전용. 한 번 가져온 뒤 설정에서 매일 대조가 켜져 있으면, 정리를 시작할 때 하루 최대 한 번 읽기 전용으로 자동 대조합니다(생성과 보완만 하고 삭제하지 않음)."
+    },
+    "stats": {
+      "description": "연락처 개요: 인원, 조직, 확인 대기, 그룹 수."
+    },
+    "save_many": {
+      "description": "최대 100개의 프로필을 한 번에 만들거나 수정합니다. 규칙은 save와 같습니다. 고객 목록, 표, 명함을 가져올 때 사용합니다. 항목별 결과를 반환하며 실패한 항목은 다른 항목에 영향을 주지 않습니다. save의 생성·추가 필드를 지원합니다. 남은 일 닫기, 별명이나 연락처 삭제는 항목마다 save를 사용합니다."
+    },
+    "maintenance": {
+      "description": "증분 정리: begin은 기간, budget과 제한된 backlog를 반환하며 새 내용을 먼저 처리합니다. sources는 접근 상태를 보고합니다. filter는 본문 읽기 전 source/account별 처리 완료 refs를 제외합니다. 모든 기록과 프로필을 저장했거나 관련 없음을 확인한 뒤에만 ack합니다. progress는 페이지 위치를 저장하고 blocked는 재시도를 미룹니다. end에는 coverage, partial에는 정확한 gaps/resume가 필요합니다. recent/backfill/contact 지원.",
+      "parameters": {
+        "/properties/run_id": {
+          "description": "For end/progress: run_id returned by begin"
+        },
+        "/properties/backlog_done": {
+          "description": "For end: issued backlog ids fully completed; use progress after each page"
+        },
+        "/properties/source": {
+          "description": "For filter/ack: source category"
+        },
+        "/properties/account": {
+          "description": "For filter/ack: stable account/workspace identifier; keep mailboxes separate"
+        },
+        "/properties/refs": {
+          "description": "For filter/ack: item IDs, not thread IDs; add a revision for mutable events. Ack only after all participants’ records and profiles are saved or the item is confirmed irrelevant."
+        },
+        "/properties/backlog_id": {
+          "description": "For progress: id issued in this run’s begin.backlog"
+        },
+        "/properties/status": {
+          "description": "For progress: partial with remaining; blocked without progress; complete when fully finished"
+        },
+        "/properties/remaining": {
+          "description": "Remaining gap inside the original window; preserve account/query, save next cursor. On cursor expiry, use an empty cursor and filter completed items."
+        }
+      }
+    }
+  }
+}

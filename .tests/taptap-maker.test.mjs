@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,6 +14,7 @@ import { createContext, Script } from 'node:vm';
 
 import adapter from '../taptap-maker/node/child-process-adapter.cjs';
 import rootRouterModule from '../taptap-maker/node/mcp-root-router.cjs';
+import validationModule from '../taptap-maker/node/local-validation.cjs';
 
 const pluginRoot = new URL('../taptap-maker/', import.meta.url);
 const mainSource = readFileSync(new URL('main.js', pluginRoot), 'utf8');
@@ -58,7 +60,11 @@ class FakeBroadcastChannel {
   }
 }
 
-function createMainHarness(nodeResponder, readPreferences = async () => ({ ok: true, json: async () => ({}) })) {
+function createMainHarness(
+  nodeResponder,
+  readPreferences = async () => ({ ok: true, json: async () => ({}) }),
+  previewResponder = async () => ({ ok: true }),
+) {
   FakeBroadcastChannel.instances.length = 0;
   const nodeRequests = [];
   const previewRequests = [];
@@ -76,7 +82,7 @@ function createMainHarness(nodeResponder, readPreferences = async () => ({ ok: t
     },
     preview: async (request) => {
       previewRequests.push(request);
-      return { ok: true };
+      return previewResponder(request);
     },
     pick: async (request) => {
       pickRequests.push(request);
@@ -101,7 +107,9 @@ function createMainHarness(nodeResponder, readPreferences = async () => ({ ok: t
       URL,
       cindy,
       fetch: readPreferences,
-      setTimeout: () => 1,
+      AbortController,
+      setTimeout: (callback, delay) => delay === 2000 ? setTimeout(callback, delay) : 1,
+      clearTimeout,
     }),
   );
   assert.equal(typeof handler, 'function');
@@ -152,6 +160,43 @@ function callImage(harness, name = 'generate_image') {
     name, args: { prompt: 'example image' }, session_context: imageSessionContext,
   });
 }
+
+test('所有动态工具共用 120 秒请求窗口并保留独立进度 token', async () => {
+  const harness = createMainHarness(imageNodeResponder);
+  for (const name of [...imageToolNames, ...videoToolNames, ...audioToolNames, 'query_video_task']) {
+    assert.equal((await callImage(harness, name)).ok, true);
+  }
+  const calls = harness.nodeRequests.filter((request) => request.method === 'tools/call');
+  assert.equal(new Set(calls.map((request) => request.params._meta.progressToken)).size, calls.length);
+  for (const request of harness.nodeRequests) {
+    assert.equal(request.timeoutMs, 120_000);
+    if (request.method === 'tools/call') assert.equal(request.maxTotalMs, 900_000);
+  }
+});
+
+test('Runtime 转发远端进度以续期长请求，不生成假心跳', async () => {
+  const sent = [];
+  const context = createContext({});
+  new Script(makerBundleFunction('createRemoteProxyProgressHandler') + '\n'
+    + makerBundleFunction('createRemoteProxyCallToolOptions')).runInContext(context);
+  const extra = { sendNotification: async (value) => { sent.push(value); } };
+  const options = context.createRemoteProxyCallToolOptions('request-a', extra);
+  assert.equal(options.resetTimeoutOnProgress, true);
+  assert.ok(options.timeout > 120_000);
+  assert.equal(sent.length, 0);
+  options.onprogress({ progress: 1, total: 2, message: 'Rendering' });
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{
+    method: 'notifications/progress',
+    params: { progressToken: 'request-a', progress: 1, total: 2, message: 'Rendering' },
+  }]);
+  context.createRemoteProxyCallToolOptions(undefined, extra).onprogress({ progress: 2 });
+  assert.equal(sent.length, 1, 'missing caller token must not broadcast progress');
+  const disconnected = context.createRemoteProxyCallToolOptions('request-b', {
+    sendNotification: async () => { throw new Error('closed'); },
+  });
+  disconnected.onprogress({ progress: 2 });
+  await new Promise((resolve) => setImmediate(resolve));
+});
 
 test('生图默认开启或显式开启时保持原请求和结果', async () => {
   for (const preferences of [{}, { makerImageEnabled: true }]) {
@@ -257,7 +302,7 @@ function imageSettingsHarness(readPreferences, writePreferences = async () => ({
   const elements = new Map();
   function element(id) {
     if (!elements.has(id)) elements.set(id, {
-      disabled: ['maker-image-enabled', 'maker-video-enabled', 'maker-audio-enabled'].includes(id),
+      disabled: ['maker-preview-enabled', 'maker-image-enabled', 'maker-video-enabled', 'maker-audio-enabled'].includes(id),
       checked: false, value: '', textContent: '',
       listeners: {},
       addEventListener(event, listener) { this.listeners[event] = listener; },
@@ -285,7 +330,8 @@ function imageSettingsHarness(readPreferences, writePreferences = async () => ({
   new Script(settingsSource).runInContext(context);
   return {
     toggle: element('maker-image-enabled'), video: element('maker-video-enabled'),
-    audio: element('maker-audio-enabled'), message: element('media-message'),
+    audio: element('maker-audio-enabled'), preview: element('maker-preview-enabled'),
+    message: element('media-message'),
   };
 }
 
@@ -442,6 +488,63 @@ test('设置加载期间禁用，默认开启；点击保存保留其它偏好�
   assert.equal(reopened.toggle.disabled, false);
 });
 
+test('预览开关默认开启，保存只更新自己的键并保留其它偏好', async () => {
+  assert.match(settingsHtml, /id="maker-preview-enabled" type="checkbox" role="switch" disabled/);
+  let preferences = { makerImageEnabled: false, unrelated: 'preserve' };
+  const read = async () => ({ ok: true, json: async () => ({ ...preferences }) });
+  const harness = imageSettingsHarness(read, async (next) => {
+    preferences = next;
+    return { ok: true };
+  });
+  assert.equal(harness.preview.disabled, true);
+  await new Promise(setImmediate);
+  assert.equal(harness.preview.checked, true);
+  assert.equal(harness.preview.disabled, false);
+  harness.preview.checked = false;
+  await harness.preview.listeners.change();
+  assert.deepEqual(preferences, { makerImageEnabled: false, unrelated: 'preserve', makerPreviewEnabled: false });
+  assert.equal(harness.message.textContent, '已保存');
+  const reopened = imageSettingsHarness(read);
+  await new Promise(setImmediate);
+  assert.equal(reopened.preview.checked, false);
+  assert.equal(reopened.preview.disabled, false);
+  assert.equal(reopened.toggle.checked, false);
+  assert.equal(reopened.video.checked, true);
+});
+
+test('预览开关保存失败恢复原显示并要求重新核对', async () => {
+  const harness = imageSettingsHarness(
+    async () => ({ ok: true, json: async () => ({}) }), async () => ({ ok: false }),
+  );
+  await new Promise(setImmediate);
+  harness.preview.checked = false;
+  await harness.preview.listeners.change();
+  assert.equal(harness.preview.checked, true);
+  assert.equal(harness.preview.disabled, true);
+  assert.match(harness.message.textContent, /未能确认保存结果/);
+});
+
+test('预览开关的设置页文案和工具说明覆盖四种语言', () => {
+  const messages = readSettingsMessages();
+  for (const locale of ['en', 'zh-CN', 'ja', 'ko']) {
+    assert.ok(messages[locale].previewEnabled, `${locale} previewEnabled`);
+    assert.ok(messages[locale].previewHint, `${locale} previewHint`);
+  }
+  const buildDescription = (source) => source.tools.find((tool) => tool.name === 'maker_build').description;
+  assert.match(buildDescription(manifest), /设置中关闭/);
+  const disabledHints = {
+    en: /turns this off in plugin settings/,
+    'zh-CN': /设置中关闭/,
+    ja: /設定でオフ/,
+    ko: /설정에서 끄면/,
+  };
+  for (const [locale, hint] of Object.entries(disabledHints)) {
+    const localized = JSON.parse(readFileSync(new URL(`locales/${locale}.json`, pluginRoot), 'utf8'));
+    assert.match(localized.tools.maker_build.description, hint, `${locale} maker_build description`);
+  }
+  assert.match(manualMd, /preview\.skipped/);
+});
+
 test('设置加载失败保持禁用；保存失败不显示已保存并要求核对', async () => {
   const failed = imageSettingsHarness(async () => ({ ok: false }));
   await new Promise(setImmediate);
@@ -475,13 +578,14 @@ function fakeChildHandle() {
   };
 }
 
-function loadAccountInternals() {
+function loadAccountInternals(nodeApi) {
   const readline = {
     createInterface() {
       return { on() {} };
     },
   };
   const context = createContext({
+    __CINDY_NODE__: nodeApi,
     Buffer,
     clearInterval,
     clearTimeout,
@@ -495,16 +599,64 @@ function loadAccountInternals() {
     setTimeout,
   });
   new Script(
-    `${accountSource}\nglobalThis.__accountInternals = { ensureTargetAvailable, projectDirectoryName, projectSyncFailure };`,
+    `${accountSource}\nglobalThis.__accountInternals = { ensureTargetAvailable, projectDirectoryName, projectSyncFailure, patSaveFailure, executeAction, runMaker, parseJsonOutput };`,
     { filename: 'taptap-maker/node/account.cjs' },
   ).runInContext(context);
   return context.__accountInternals;
 }
 
+test('large validation reports retain archive evidence without exceeding the Host RPC line limit', async t => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'cindy-validation-report-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  childProcess.execFileSync('git', ['init', '-q', root]);
+  await writeFile(path.join(root, '.gitignore'), '.maker/validation-evidence/\n');
+  const archive = path.join(root, '.maker/validation-evidence/test-run');
+  await mkdir(archive, { recursive: true });
+  const report = { result: 'FAIL', test_result: 'FAILED', frames_completed: 60,
+    summary: { lua_errors: 1, resource_errors: 0, engine_errors: 0, total_errors: 1 },
+    errors: ['x'.repeat(3 * 1024 * 1024)] };
+  const original = { ok: true, result: 'COMPLETED', report, archive_directory: archive };
+  await writeFile(path.join(archive, 'result.json'), JSON.stringify(original));
+  await writeFile(path.join(archive, 'validate.json'), JSON.stringify(report));
+  const { runMaker, parseJsonOutput } = loadAccountInternals({
+    async spawnEntry(entry, args) {
+      assert.equal(entry, 'node/maker-child.cjs');
+      const child = fakeChildHandle();
+      setImmediate(() => child.stdout.write(JSON.stringify(args[1] === 'status'
+        ? { protocol_version: 1, ok: true, state: 'stopped', process_alive: false } : original)));
+      return child;
+    },
+  });
+  const result = await validationModule.runLocalValidation({ workdir: root }, runMaker, parseJsonOutput);
+  assert.equal(result.execution_state, 'executed');
+  assert.equal(result.validation.result, 'COMPLETED');
+  assert.equal(result.validation.report.result, 'FAIL');
+  assert.equal(result.validation.report.test_result, 'FAILED');
+  assert.deepEqual(result.validation.report.summary, report.summary);
+  assert.equal(result.validation.summary_only, true);
+  assert.equal(result.full_result_file, '.maker/validation-evidence/test-run/result.json');
+  assert.deepEqual(JSON.parse(readFileSync(path.join(root, result.full_result_file), 'utf8')), original);
+  const rpc = { jsonrpc: '2.0', id: 1, result: {
+    content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result,
+  } };
+  assert.ok(Buffer.byteLength(JSON.stringify(rpc)) < 1024 * 1024);
+});
+
+test('account commands retain their existing output limit', async () => {
+  const { runMaker } = loadAccountInternals({
+    async spawnEntry() {
+      const child = fakeChildHandle();
+      setImmediate(() => child.stdout.write('x'.repeat(2 * 1024 * 1024 + 1)));
+      return child;
+    },
+  });
+  await assert.rejects(runMaker(['apps', '--json']), /stdout 输出超限/);
+});
+
 test('manifest、手动安装策略和官方 Runtime 版本保持一致', () => {
   assert.equal(manifest.id, 'taptap-maker');
   assert.equal(manifest.author, 'Cindy');
-  assert.equal(manifest.version, '2.1.16');
+  assert.equal(manifest.version, '2.1.34');
   assert.equal(manifest.minCindyVersion, '0.1.64');
   assert.match(
     manifest.tools.find((tool) => tool.name === 'maker_build').description,
@@ -551,7 +703,7 @@ test('manifest、手动安装策略和官方 Runtime 版本保持一致', () => 
   assert.match(consoleTool.description, /不自动构建、提交或安装游戏运行环境/);
   assert.deepEqual(provisioning.ghosts['taptap-maker'], { audience: { emails: [] } });
   assert.equal(vendorPackage.name, '@taptap/maker');
-  assert.equal(vendorPackage.version, '0.0.34');
+  assert.equal(vendorPackage.version, '0.0.43');
   assert.match(makerMcpSource, /TAPTAP_MAKER_DISTRIBUTION = 'cindy_plugin'/);
   assert.match(makerChildSource, /TAPTAP_MAKER_DISTRIBUTION = 'cindy_plugin'/);
   const statusTool = manifest.tools.find((tool) => tool.name === 'maker_status');
@@ -618,31 +770,50 @@ test('manifest、手动安装策略和官方 Runtime 版本保持一致', () => 
   );
 });
 
+test('maker_validate uses only the trusted current workspace and fixed action', async () => {
+  const harness = createMainHarness(async () => ({ ok: true, result: { structuredContent: {
+    ok: true, execution_state: 'executed', validation: { result: 'COMPLETED', report: { result: 'FAIL' } },
+  } } }));
+  const result = await harness.call('maker_validate', { frames: 60, action: 'init', workdir: '/other',
+    session_context: imageSessionContext });
+  assert.equal(result.result.validation.report.result, 'FAIL');
+  const request = harness.nodeRequests[0];
+  assert.equal(request.entry, 'node/account.cjs');
+  assert.equal(request.params.arguments.action, 'local_validate');
+  assert.equal(request.params.arguments.workdir, imageSessionContext.workdir);
+  assert.equal(request.params.arguments.frames, 60);
+});
+
+test('maker_validate refuses readonly sessions before spawning a worker', async () => {
+  const harness = createMainHarness(async () => { throw new Error('must not dispatch'); });
+  const result = await harness.call('maker_validate', {
+    session_context: { ...imageSessionContext, workdir_is_read_only: true },
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /只读/);
+  assert.equal(harness.nodeRequests.length, 0);
+});
+
 test('官方 Runtime 保留远端错误结果的 executed 执行态', () => {
-  const functionSource = vendorMakerSource.match(
-    /function normalizeRemoteProxyExecutionState\(value\) \{[\s\S]*?\n\}/,
-  );
-  assert.ok(functionSource, 'Runtime must define normalizeRemoteProxyExecutionState');
+  const functionSource = makerBundleFunction('normalizeRemoteProxyExecutionState');
   const context = createContext({ normalized: null });
   new Script(
-    `${functionSource[0]}; normalized = normalizeRemoteProxyExecutionState('executed');`,
+    `${functionSource}; normalized = normalizeRemoteProxyExecutionState('executed');`,
   ).runInContext(context);
   assert.equal(context.normalized, 'executed');
 });
 
 test('Runtime 错误包装保留执行三态并禁止自动重试', () => {
-  const names = ['normalizeRemoteProxyExecutionState', 'addRemoteProxyErrorExecutionState'];
-  const functions = names.map((name) => {
-    const match = vendorMakerSource.match(new RegExp('function ' + name + '\\([^]*?\n\\}'));
-    assert.ok(match, name);
-    return match[0];
-  });
+  const names = ['normalizeRemoteProxyExecutionState', 'getRemoteProxyExecutionState',
+    'isTextContent', 'parseJsonObject', 'addRemoteProxyErrorExecutionState'];
+  const functions = names.map(makerBundleFunction);
   const context = createContext({ isRecord2: (value) => value !== null && typeof value === 'object' });
   new Script(functions.join('\n')).runInContext(context);
   for (const state of ['not_executed', 'executed', 'unknown']) {
     for (const input of [
       { isError: true, structuredContent: { execution_state: state } },
       { isError: true, execution_state: state },
+      { isError: true, content: [{ type: 'text', text: JSON.stringify({ execution_state: state }) }] },
     ]) {
       const output = context.addRemoteProxyErrorExecutionState(input);
       assert.equal(output.structuredContent.execution_state, state);
@@ -652,11 +823,63 @@ test('Runtime 错误包装保留执行三态并禁止自动重试', () => {
   const missing = context.addRemoteProxyErrorExecutionState({ isError: true });
   assert.equal(missing.structuredContent.execution_state, 'unknown');
   assert.equal(missing.structuredContent.automatic_retry, false);
+  for (const state of ['unknown', 'not_executed']) {
+    const conflict = context.addRemoteProxyErrorExecutionState({
+      isError: true, execution_state: 'executed', structuredContent: { execution_state: state },
+    });
+    assert.equal(conflict.structuredContent.execution_state, 'unknown');
+    assert.equal(conflict.structuredContent.automatic_retry, false);
+  }
+});
+
+test('Runtime MAC 失效只重试明确未执行的请求一次', async () => {
+  const names = ['callRemoteProxyTool', 'normalizeRemoteProxyExecutionState',
+    'getRemoteProxyExecutionState', 'isTextContent', 'parseJsonObject', 'remoteProxyFailureState'];
+  const source = names.map(makerBundleFunction).join('\n');
+  class RemoteProxyToolCallError extends Error {
+    constructor(name, state, error) {
+      super(error.message);
+      this.executionState = state;
+    }
+  }
+  for (const scenario of ['executed', 'unknown', undefined, 'not_executed', 'disconnect', 'pre_dispatch']) {
+    let calls = 0;
+    let refreshes = 0;
+    const context = createContext({
+      RemoteProxyToolCallError, McpError: class extends Error {}, ErrorCode: { InvalidRequest: -32600 },
+      MAKER_REMOTE_PROXY_EXPOSED_TOOL_NAMES: [], MAKER_TOOL_CALL_TIMEOUT_MS: 1000,
+      createRemoteProxyContext: () => ({ projectRoot: '/example-project' }),
+      prepareRemoteProxyToolArgsAsync: async ({ args }) => args,
+      materializeRemoteProxyToolAssets: async ({ result }) => result,
+      isRecord2: (value) => value !== null && typeof value === 'object',
+      isMakerMacExpiredFailure: () => true,
+      getMakerEnvironment: () => 'production',
+      requestTapAuthWithPat: async () => { refreshes += 1; },
+    });
+    new Script(source).runInContext(context);
+    const operation = context.callRemoteProxyTool({
+      targetDir: '/example-project', name: 'confirm_character_voice', args: {},
+      manager: { callTool: async (_proxy, _request, _options, dispatched) => {
+        calls += 1;
+        if (scenario !== 'pre_dispatch') dispatched();
+        if (scenario === 'disconnect' || scenario === 'pre_dispatch') throw new Error('授权已失效');
+        return { isError: true, execution_state: scenario };
+      } },
+    });
+    if (scenario === 'disconnect' || scenario === 'pre_dispatch') {
+      await assert.rejects(operation, (error) => error.executionState ===
+        (scenario === 'disconnect' ? 'unknown' : 'not_executed'));
+    } else {
+      await operation;
+    }
+    const retry = scenario === 'not_executed' || scenario === 'pre_dispatch';
+    assert.equal(calls, retry ? 2 : 1, String(scenario));
+    assert.equal(refreshes, retry ? 1 : 0, String(scenario));
+  }
 });
 
 test('Runtime 账号检查仅在明确 BLACKLISTED 时阻止访问', async () => {
-  const match = vendorMakerSource.match(/async function resolveMakerMcpAccessState\([^]*?\n\}/);
-  assert.ok(match);
+  const source = makerBundleFunction('resolveMakerMcpAccessState');
   for (const code of [undefined, 'BLACKLISTED', 'UNAUTHORIZED', 'NETWORK_ERROR']) {
     const context = createContext({
       MAKER_MCP_BLACKLISTED_MESSAGE: 'Maker account restricted',
@@ -664,7 +887,7 @@ test('Runtime 账号检查仅在明确 BLACKLISTED 时阻止访问', async () =>
         if (code) throw Object.assign(new Error('example failure'), { responseCode: code });
       },
     });
-    new Script(match[0]).runInContext(context);
+    new Script(source).runInContext(context);
     const result = await context.resolveMakerMcpAccessState('prod');
     assert.equal(result.blocked, code === 'BLACKLISTED');
     if (result.blocked) assert.equal(result.message, 'Maker account restricted');
@@ -683,7 +906,7 @@ test('Runtime user-skills pull 拒绝写入根路径中的符号链接', () => {
   const calls = [];
   const context = createContext({
     [match[0].match(/current = (path\d*)\.join/)[1]]: { join: (...parts) => parts.join('/') },
-    pathExists: (value) => value.endsWith('/.codex'),
+    [match[0].match(/(pathExists\d*)\(current\)/)[1]]: (value) => value.endsWith('/.codex'),
     [match[0].match(/(fs\d*)\.lstatSync/)[1]]: { lstatSync: () => ({ isSymbolicLink: () => true }) },
   });
   new Script(match[0]).runInContext(context);
@@ -692,20 +915,21 @@ test('Runtime user-skills pull 拒绝写入根路径中的符号链接', () => {
 
 test('Runtime BLACKLISTED 列表短路和调用拦截均将未执行状态传给插件最终结果', async () => {
   function blockedBranch(schema, endMarker) {
-    const start = vendorMakerSource.indexOf('server.setRequestHandler(' + schema);
+    const server = makerBundleFunction('startMakerMcpServer');
+    const start = server.indexOf('server.setRequestHandler(' + schema);
     assert.ok(start >= 0);
-    const blockStart = vendorMakerSource.indexOf('    if (accessState.blocked)', start);
-    const blockEnd = vendorMakerSource.indexOf(endMarker, blockStart);
-    assert.ok(blockEnd > blockStart);
+    const blockStart = server.indexOf('if(accessState.blocked)', start);
+    const blockEnd = server.indexOf(endMarker, blockStart);
+    assert.ok(blockStart > start && blockEnd > blockStart);
     const context = createContext({
       tools: [{ name: 'maker_status_lite' }],
       accessState: { blocked: true, message: 'Maker account restricted' },
     });
-    return new Script('(function () {' + vendorMakerSource.slice(blockStart, blockEnd) + '})()')
+    return new Script('(function () {' + server.slice(blockStart, blockEnd) + '})()')
       .runInContext(context);
   }
-  const blockedList = blockedBranch('ListToolsRequestSchema', '    const contextPromise');
-  const blockedCall = blockedBranch('CallToolRequestSchema', '    const startedAt');
+  const blockedList = blockedBranch('ListToolsRequestSchema', 'let contextPromise');
+  const blockedCall = blockedBranch('CallToolRequestSchema', 'let startedAt');
   for (const name of ['create_video_task', 'confirm_character_voice']) {
     for (const listBlocked of [true, false]) {
       let restored = false;
@@ -740,15 +964,13 @@ test('Runtime BLACKLISTED 列表短路和调用拦截均将未执行状态传给
   }
 });
 
-test('Runtime 仅在落后远端时快进，冲突或不安全状态在提交前停止', async () => {
-  const match = vendorMakerSource.match(/async function pushMakerProject\([^]*?\n\}/);
-  assert.ok(match);
-  const failureMatch = vendorMakerSource.match(/function getBlockingRemoteSyncFailure\([^]*?\n\}/);
-  assert.ok(failureMatch);
-  for (const status of ['needs_pull', 'conflict', 'diverged', 'branch_not_allowed', 'remote_unavailable']) {
+test('Runtime 落后时快进，覆盖冲突、非 main 或远端未知在提交前停止', async () => {
+  const pushSource = makerBundleFunction('pushMakerProject');
+  const failureSource = makerBundleFunction('getBlockingRemoteSyncFailure');
+  for (const status of ['needs_pull', 'conflict', 'branch_not_allowed', 'remote_unavailable']) {
     const calls = [];
     const context = createContext({
-      [match[0].match(/const requestedCwd = (path\d*)\.resolve/)[1]]: { resolve: (value) => value },
+      [pushSource.match(/requestedCwds*=s*(path\d*)\.resolve/)[1]]: { resolve: (value) => value },
       ensureGitAvailable() {},
       resolveUsableMakerGitWorkspace: (cwd) => ({ projectRoot: cwd }),
       loadProjectConfig: () => ({ project_id: 'example-project' }),
@@ -757,7 +979,7 @@ test('Runtime 仅在落后远端时快进，冲突或不安全状态在提交前
         status: status === 'conflict' ? 'needs_pull' : status,
         branch: 'main', remoteRef: 'origin/main', nextAction: 'Check remote state',
       }),
-      runGit: async (args) => {
+      gitStep: async (args) => {
         calls.push(Array.from(args));
         if (status === 'conflict') throw new Error('would be overwritten');
       },
@@ -767,7 +989,7 @@ test('Runtime 仅在落后远端时快进，冲突或不安全状态在提交前
       currentBranch: async () => 'main',
       readUnpushedCommitState: async () => ({ hasUnpushedCommits: false }),
     });
-    new Script(match[0] + '\n' + failureMatch[0]).runInContext(context);
+    new Script(pushSource + '\n' + failureSource).runInContext(context);
     const result = await context.pushMakerProject({ cwd: '/example-project' });
     assert.equal(result.committed, false);
     assert.equal(result.pushed, false);
@@ -829,6 +1051,48 @@ test('设置页跟随宿主四语言并以英文回退', () => {
   for (const key of ['openConsole', 'consoleHint', 'consoleReady', 'consoleFailed']) {
     assert.ok(Object.prototype.hasOwnProperty.call(messages.en, key), key);
   }
+});
+
+test('Cindy 控制台不会复用同版本的独立 Runtime 或其他插件入口', () => {
+  const source = makerBundleFunction('createConsoleLauncherIdentity');
+  const environment = {};
+  const context = createContext({
+    [source.match(/return (createHash\d*)\(/)[1]]: createHash,
+    CONSOLE_PROTOCOL_VERSION: 3, process: { env: environment },
+  });
+  new Script(source).runInContext(context);
+  const identity = (entry) => context.createConsoleLauncherIdentity('0.0.39', { entry, mtimeMs: 1 });
+  const standalone = identity('/example/standalone/maker.js');
+  environment.TAPTAP_MAKER_DISTRIBUTION = 'cindy_plugin';
+  assert.notEqual(identity('/example/standalone/maker.js'), standalone);
+  assert.notEqual(identity('/example/plugin-a/maker.js'), identity('/example/plugin-b/maker.js'));
+  assert.equal(identity('/example/plugin-a/maker.js'), identity('/example/plugin-a/maker.js'));
+});
+
+test('Cindy 识图固定 Server，服务不可用时报错且独立 Maker 不恢复已移除的回退', async () => {
+  const names = ['emptyModelSettings', 'readModelSettings', 'configuredUiVisionModels',
+    'resolvedUiVisionModels', 'resolvedModelSettingsForDisplay'];
+  const source = names.map(makerBundleFunction).join('\n');
+  const environment = { TAPTAP_MAKER_DISTRIBUTION: 'cindy_plugin' };
+  let available = true;
+  const context = createContext({
+    process: { env: environment }, UI_VISION_MODEL: 'fixture-model',
+    fetch: () => { throw new Error('Unexpected network call'); },
+    ConsoleError: class extends Error {},
+    readVisionSettings: () => undefined,
+    modelSettingsForDisplay: () => ({ vision: { source: 'server' }, profiles: [] }),
+    serverRecognitionAvailable: async () => available,
+  });
+  new Script(source).runInContext(context);
+  assert.equal(context.readModelSettings().vision.source, 'server');
+  assert.equal(context.readModelSettings().profiles.length, 0);
+  assert.equal((await context.resolvedUiVisionModels())[0].source, 'server');
+  available = false;
+  await assert.rejects(context.resolvedUiVisionModels(), /Server 识图暂不可用/);
+  assert.equal((await context.resolvedModelSettingsForDisplay()).vision.source, 'server');
+  environment.TAPTAP_MAKER_DISTRIBUTION = 'standalone';
+  assert.equal((await context.resolvedUiVisionModels())[0].source, 'server');
+  assert.equal((await context.resolvedModelSettingsForDisplay()).vision.source, 'server');
 });
 
 test('maker_console 只打开已校验的 loopback 控制台地址', async () => {
@@ -1046,6 +1310,8 @@ test('主工具只使用宿主注入的本地 workdir，并为长构建开启续
     },
   });
   assert.equal(init.ok, true);
+  assert.equal(harness.nodeRequests[0].timeoutMs, 120_000);
+  assert.equal(harness.nodeRequests[0].maxTotalMs, 900_000);
   assert.equal(
     harness.nodeRequests[0].params.arguments.workdir,
     '/tmp/trusted-maker',
@@ -1059,7 +1325,7 @@ test('主工具只使用宿主注入的本地 workdir，并为长构建开启续
     },
   });
   assert.equal(build.ok, true);
-  assert.equal(harness.nodeRequests[1].timeoutMs, 60_000);
+  assert.equal(harness.nodeRequests[1].timeoutMs, 120_000);
   assert.equal(harness.nodeRequests[1].maxTotalMs, 900_000);
   assert.match(
     harness.nodeRequests[1].params._meta.progressToken,
@@ -1069,6 +1335,7 @@ test('主工具只使用宿主注入的本地 workdir，并为长构建开启续
     harness.nodeRequests[1].params.arguments.target_dir,
     '/tmp/trusted-maker',
   );
+  assert.equal(harness.nodeRequests[1].params.arguments.build_trigger, 'explicit_remote_build');
   assert.deepEqual(JSON.parse(JSON.stringify(harness.previewRequests)), [{
     url: 'https://maker.taptap.cn/app/demo?localDev=1&hide_chat=1',
     sessionId: 'session-1',
@@ -1084,6 +1351,197 @@ test('主工具只使用宿主注入的本地 workdir，并为长构建开启续
     card.html,
     /href="https:\/\/maker\.taptap\.cn\/app\/demo\?localDev=1&amp;hide_chat=1"/,
   );
+});
+
+const previewBuildSession = {
+  workdir_is_local: true,
+  workdir: '/tmp/trusted-maker',
+  session_id: 'session-1',
+};
+const previewBuildResult = {
+  content: [{ type: 'text', text: '- maker_url: https://maker.taptap.cn/app/demo?localDev=1' }],
+};
+const previewBuildLink = 'https://maker.taptap.cn/app/demo?localDev=1&hide_chat=1';
+
+async function buildWithPreviewPreferences(readPreferences) {
+  const harness = createMainHarness(async () => ({ ok: true, result: previewBuildResult }), readPreferences);
+  const build = await harness.call('maker_build', { session_context: previewBuildSession });
+  return { harness, build };
+}
+
+test('关闭构建后右侧预览时只返回链接，不打开右侧预览', async () => {
+  const { harness, build } = await buildWithPreviewPreferences(
+    async () => ({ ok: true, json: async () => ({ makerPreviewEnabled: false }) }),
+  );
+  assert.equal(build.ok, true);
+  assert.deepEqual(harness.previewRequests, []);
+  assert.equal(build.result.preview.ok, false);
+  assert.equal(build.result.preview.skipped, true);
+  assert.equal(build.result.preview.url, previewBuildLink);
+  assert.match(build.result.preview.message, /已在插件设置中关闭/);
+  assert.equal(build.result.preview_url, previewBuildLink);
+  assert.equal(build.result.user_facing_markdown, `[打开 TapTap Maker 预览](${previewBuildLink})`);
+  const card = harness.sentMessages.find((message) => message.type === 'card-update');
+  assert.match(card.html, /预览地址/);
+  assert.doesNotMatch(card.html, /已在右侧打开/);
+  assert.match(card.html, /href="https:\/\/maker\.taptap\.cn\/app\/demo\?localDev=1&amp;hide_chat=1"/);
+});
+
+test('未设置或开启预览开关时仍在右侧打开预览', async () => {
+  for (const preferences of [{}, { makerPreviewEnabled: true }]) {
+    const { harness, build } = await buildWithPreviewPreferences(
+      async () => ({ ok: true, json: async () => preferences }),
+    );
+    assert.equal(build.ok, true);
+    assert.deepEqual(JSON.parse(JSON.stringify(harness.previewRequests)), [{ url: previewBuildLink, sessionId: 'session-1' }]);
+    assert.equal(build.result.preview.ok, true);
+    assert.equal(build.result.preview.skipped, undefined);
+    const card = harness.sentMessages.find((message) => message.type === 'card-update');
+    assert.match(card.html, /已在右侧打开/);
+  }
+});
+
+test('预览开关读取失败或值非法时不打开右侧预览，构建结果和链接保持不变', async () => {
+  const failures = [
+    async () => ({ ok: false }),
+    async () => { throw new Error('kv unavailable'); },
+    async () => ({ ok: true, json: async () => null }),
+    async () => ({ ok: true, json: async () => [] }),
+    async () => ({ ok: true, json: async () => ({ makerPreviewEnabled: 'false' }) }),
+    async () => ({ ok: true, json: async () => ({ makerPreviewEnabled: null }) }),
+  ];
+  for (const readPreferences of failures) {
+    const { harness, build } = await buildWithPreviewPreferences(readPreferences);
+    assert.equal(build.ok, true);
+    assert.deepEqual(harness.previewRequests, []);
+    assert.equal(build.result.preview.skipped, true);
+    assert.match(build.result.preview.message, /设置读取失败/);
+    assert.equal(build.result.user_facing_markdown, `[打开 TapTap Maker 预览](${previewBuildLink})`);
+    assert.equal(harness.nodeRequests.length, 1);
+  }
+});
+
+const cloudDirtyBuildFailureText = [
+  '✗ Maker project submit failed; remote build was not started',
+  '',
+  '- project_root: /tmp/trusted-maker',
+  '- project_id: proj-1',
+  '- failure_stage: code_submit',
+  '- code_submit_status: failed',
+  '- remote_build_status: not_started',
+  '- branch: main',
+  '- status: failed_after_commit',
+  '- committed: yes',
+  '',
+  'note: Maker build was not started because submit did not produce a pushed state.',
+  '',
+  'push_recovery:',
+  '- committed_but_unpushed: yes',
+  '- retry_tool: maker_build_current_directory',
+  '- do_not_use_generic_git_push: yes',
+  '- user_message: 本地提交已经保留，但还没推送到 Maker 远端；请先按 failure.next_action 修复原因，再重试 Maker 提交/构建工具。',
+  '',
+  'failure:',
+  '- stage: push',
+  '- classification: remote_rejected',
+  '- retryable: no',
+  '- exit_code: 1',
+  '- stderr:',
+  '    remote: [pre-receive] cloud workspace has uncommitted changes that this push would overwrite:',
+  '    remote:   .project/settings.json',
+  '    remote: [pre-receive] commit them in the cloud (or via the Git commit API), pull, then push again',
+  '    To https://maker.example.test/git/project.git',
+  '   ! [remote rejected] HEAD -> main (pre-receive hook declined)',
+  '    error: failed to push some refs',
+  '- next_action: 远端已有新提交。不要新建分支、不要手动执行通用 git push；先询问用户是否 pull/rebase 当前 Maker 远端变更，再重试 maker_build_current_directory。',
+].join('\n');
+
+function buildFailureResponder(resultText, structuredContent = { success: false }) {
+  return async () => ({
+    ok: true,
+    result: {
+      isError: true,
+      structuredContent,
+      content: [{ type: 'text', text: resultText }],
+    },
+  });
+}
+
+test('云端工作区错误保留执行态，使用插件构建入口且不再附加旧云端构建恢复', async () => {
+  const harness = createMainHarness(buildFailureResponder(cloudDirtyBuildFailureText, {
+    success: false,
+    execution_state: 'executed',
+  }));
+  const build = await harness.call('maker_build', { session_context: previewBuildSession });
+  assert.equal(build.ok, true);
+  assert.equal(build.result.isError, true);
+  const text = build.result.content.map((item) => item.text).join('\n');
+  assert.match(text, /cloud workspace has uncommitted changes/);
+  assert.match(text, /retry_tool: `maker_build`/);
+  assert.doesNotMatch(text, /maker_build_current_directory|confirm_remote_build_without_submit|sync 提交/);
+  assert.equal(build.result.structuredContent.execution_state, 'executed');
+  assert.match(build.result.structuredContent.message, /retry_tool: `maker_build`/);
+  assert.match(text, /- status: failed_after_commit/);
+});
+
+test('普通 remote_rejected 失败不附加云端脏工作区恢复步骤', async () => {
+  const plainRejectedText = cloudDirtyBuildFailureText.replace(
+    /remote: \[pre-receive\] cloud workspace[^\n]*\n[\s\S]*?error: failed to push some refs/,
+    '    To https://maker.example.test/git/project.git\n   ! [remote rejected] HEAD -> main (non-fast-forward)\n    error: failed to push some refs',
+  );
+  assert.doesNotMatch(plainRejectedText, /cloud workspace/);
+  const harness = createMainHarness(buildFailureResponder(plainRejectedText));
+  const build = await harness.call('maker_build', { session_context: previewBuildSession });
+  assert.equal(build.ok, true);
+  assert.equal(build.result.isError, true);
+  const text = build.result.content.map((item) => item.text).join('\n');
+  assert.doesNotMatch(text, /confirm_remote_build_without_submit/);
+  assert.doesNotMatch(text, /sync 提交/);
+  assert.match(build.result.structuredContent.message, /push_recovery/);
+  assert.doesNotMatch(build.result.structuredContent.message, /confirm_remote_build_without_submit/);
+});
+
+for (const stalledStage of ['fetch', 'json']) {
+  test(`/kv ${stalledStage} 永不返回时约 2 秒中止，保留构建成功和预览链接`, { timeout: 5000 }, async () => {
+    let requestSignal;
+    const startedAt = Date.now();
+    const { harness, build } = await buildWithPreviewPreferences(async (url, options) => {
+      assert.equal(url, '/kv');
+      requestSignal = options.signal;
+      const stalled = () => new Promise((_resolve, reject) => {
+        requestSignal.addEventListener('abort', () => reject(requestSignal.reason), { once: true });
+      });
+      return stalledStage === 'fetch' ? stalled() : { ok: true, json: stalled };
+    });
+    assert.equal(requestSignal.aborted, true);
+    assert.ok(Date.now() - startedAt >= 1900, 'must allow approximately two seconds before aborting');
+    assert.equal(build.ok, true);
+    assert.deepEqual(harness.previewRequests, []);
+    assert.equal(harness.nodeRequests.length, 1, 'must not rebuild or resubmit');
+    assert.equal(build.result.preview.skipped, true);
+    assert.equal(build.result.preview_url, previewBuildLink);
+    assert.match(build.result.preview.message, /设置读取失败/);
+    assert.equal(build.result.user_facing_markdown, `[打开 TapTap Maker 预览](${previewBuildLink})`);
+    const card = harness.sentMessages.find((message) => message.type === 'card-update');
+    assert.match(card.html, /预览地址/);
+    assert.doesNotMatch(card.html, /已在右侧打开/);
+  });
+}
+
+test('右侧预览打开失败时卡片不再声称已打开，且不算作用户关闭', async () => {
+  const harness = createMainHarness(
+    async () => ({ ok: true, result: previewBuildResult }),
+    undefined,
+    async () => ({ ok: false, message: 'host refused' }),
+  );
+  const build = await harness.call('maker_build', { session_context: previewBuildSession });
+  assert.equal(build.ok, true);
+  assert.equal(harness.previewRequests.length, 1);
+  assert.equal(build.result.preview.ok, false);
+  assert.equal(build.result.preview.skipped, undefined);
+  assert.equal(build.result.preview.message, 'host refused');
+  const card = harness.sentMessages.find((message) => message.type === 'card-update');
+  assert.doesNotMatch(card.html, /已在右侧打开/);
 });
 
 test('动态工具列表携带可信项目 root，并过滤固定工具', async () => {
@@ -2052,6 +2510,66 @@ test('计划或只读会话拒绝可能写工作区的操作，但仍允许状�
   assert.equal(readHarness.nodeRequests.length, 1);
 });
 
+test('PAT 失败只传固定分类，经过设置桥接后四语言显示恢复提示', async () => {
+  const { patSaveFailure } = loadAccountInternals();
+  const messages = readSettingsMessages();
+  const render = settingsSource.match(/  function requestFailureText\(action, response\) \{[\s\S]*?\n  \}/)[0];
+  const fixtures = [
+    ['TapTap token request failed: HTTP 401 {"code":"AUTH_TOKEN_EXPIRED"}', 'PAT_AUTH_REQUIRED', 'patAuthRequired'],
+    ['TapTap token request failed: HTTP 403', 'PAT_FORBIDDEN', 'patForbidden'],
+    ['TapTap token request timed out', 'PAT_NETWORK_ERROR', 'patNetworkError'],
+    ['fetch failed: ENOTFOUND', 'PAT_NETWORK_ERROR', 'patNetworkError'],
+    ['EACCES: cannot persist credential', 'PAT_SAVE_FAILED', 'patSaveFailed'],
+  ];
+  for (const [detail, code, key] of fixtures) {
+    const result = patSaveFailure(new Error(detail + ' token=example-test-secret'));
+    assert.equal(result.code, code);
+    assert.doesNotMatch(JSON.stringify(result), /example-test-secret|HTTP|EACCES|ENOTFOUND/);
+    const harness = createMainHarness(async () => ({ ok: true, result: { structuredContent: result } }));
+    harness.settingsChannel.onmessage({ data: {
+      type: 'settings-request', reqId: code, action: 'set_pat', payload: { pat: 'example-test-secret' },
+    } });
+    await new Promise(setImmediate);
+    const response = harness.settingsChannel.messages[0];
+    assert.equal(response.ok, false);
+    assert.equal(response.errorCode, code);
+    assert.doesNotMatch(JSON.stringify(response), /example-test-secret/);
+    for (const locale of ['zh-CN', 'en', 'ja', 'ko']) {
+      const context = createContext({ t: name => messages[locale][name] });
+      new Script(render).runInContext(context);
+      assert.ok(messages[locale][key]);
+      assert.equal(context.requestFailureText('set_pat', response), messages[locale][key]);
+    }
+  }
+});
+
+test('同一账号进程连续保存 PAT，验证失败后仍可再次保存', async () => {
+  let saves = 0;
+  const { executeAction } = loadAccountInternals({ spawnEntry: async (_entry, args) => {
+    assert.deepEqual(Array.from(args), ['pat', 'set', '--pat-stdin', '--json']);
+    const handle = fakeChildHandle();
+    const input = [];
+    handle.stdin.on('data', chunk => input.push(chunk));
+    handle.stdin.once('end', () => {
+      assert.equal(Buffer.concat(input).toString(), 'example-test-pat\n');
+      saves++;
+      if (saves === 3) {
+        handle.stderr.write('TapTap token request failed: HTTP 401 {"code":"AUTH_TOKEN_EXPIRED"}');
+        handle.emit('close', 1, null);
+      } else {
+        handle.stdout.write(JSON.stringify({ step: 'pat', status: 'ok', data: { tap_auth_path: '/example.test/tap-auth.json' } }));
+      }
+    });
+    return handle;
+  } });
+  for (const ok of [true, true, false, true]) {
+    const result = await executeAction({ action: 'set_pat', pat: 'example-test-pat' });
+    assert.equal(result.ok, ok);
+    if (!ok) assert.equal(result.code, 'PAT_AUTH_REQUIRED');
+  }
+  assert.equal(saves, 4);
+});
+
 test('设置页重发同一 reqId 不会重复执行长任务', async () => {
   let resolveNode;
   const nodeResult = new Promise((resolve) => {
@@ -2180,8 +2698,10 @@ test('真实 Maker Runtime 可经插件入口完成 initialize 与 roots-aware t
     '};',
     `require(${JSON.stringify(makerMcpEntry)});`,
   ].join('\n');
-  const child = childProcess.spawn(process.execPath, ['-e', bootstrap], {
+  const checkAutoOpen = 'require("node:assert/strict").equal(process.env.TAPTAP_MAKER_WORKBENCH_AUTO_OPEN, "0");';
+  const child = childProcess.spawn(process.execPath, ['-e', [bootstrap, checkAutoOpen].join('\n')], {
     stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, TAPTAP_MAKER_WORKBENCH_AUTO_OPEN: '1' },
   });
   const pending = new Map();
   let stdoutBuffer = '';
@@ -2568,6 +3088,96 @@ test('只在 Maker CLI 最终 JSON 到达后判定完成', () => {
   ), true);
 });
 
+test('新版 Runtime transport 能回收 Cindy 代理子进程', async () => {
+  const source = makerBundleDeclaration(/HiddenStdioClientTransport\s*=\s*class\b/);
+  const handle = fakeChildHandle();
+  let kills = 0;
+  handle.kill = () => {
+    kills += 1;
+    handle.emit('exit', null, 'SIGTERM');
+    handle.emit('close', null, 'SIGTERM');
+    return true;
+  };
+  const child = adapter.createDeferredChild(Promise.resolve(handle), {});
+  assert.equal(child.exitCode, null);
+  assert.equal(child.signalCode, null);
+  const context = createContext({
+    PassThrough, ReadBuffer: class { clear() {} },
+    spawn: () => child, process: { platform: 'win32' },
+    setTimeout: (callback) => setTimeout(callback, 5), clearTimeout,
+  });
+  new Script(source).runInContext(context);
+  const transport = new context.HiddenStdioClientTransport({ command: 'node', stderr: 'pipe' });
+  await transport.start();
+  await transport.close();
+  assert.equal(kills, 1);
+  assert.equal(child.signalCode, 'SIGTERM');
+  await transport.close();
+  assert.equal(kills, 1);
+});
+
+test('Runtime PAT 保存从宿主虚拟 stdin 读取完整输入，不访问系统 fd 0', async (t) => {
+  const functions = ['runPatSet', 'resolvePatSet'].map(makerBundleFunction).join('\n');
+  const fixture = 'example-test-pat-凭证';
+  for (const option of ['pat_stdin', 'pat_from_stdin']) {
+    await t.test(option, async () => {
+      const stdin = new PassThrough();
+      const calls = [];
+      const context = createContext({
+        Buffer, process: { stdin },
+        fs98: { readFileSync() { throw new Error('System fd 0 is not the host input'); } },
+        booleanOption: (parsed, name) => parsed[name] === true,
+        saveManualMakerPat: (pat) => calls.push(['save', pat]),
+        makerEnvOption: () => 'prod',
+        requestTapAuthWithPat: async (pat, env) => {
+          calls.push(['exchange', pat, env]);
+          return { kid: 'example-kid' };
+        },
+        emit: () => calls.push(['success']),
+        getPatPath: () => '/example.test/pat.json',
+        getTapAuthPath: () => '/example.test/tap-auth.json',
+        mask: () => 'masked',
+      });
+      new Script(functions).runInContext(context);
+      const bytes = Buffer.from('  ' + fixture + '\r\n');
+      // Prebuffer before the consumer attaches, then split a UTF-8 character.
+      stdin.write(bytes.subarray(0, bytes.length - 4));
+      const saving = context.runPatSet({ [option]: true }, { json: true });
+      // Attach a handler immediately so the old synchronous implementation is
+      // reported as an assertion failure rather than an unhandled rejection.
+      const outcome = saving.then(() => null, (error) => error);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(calls, [], 'must wait for EOF before persisting or exchanging');
+      stdin.end(bytes.subarray(bytes.length - 4));
+      assert.equal(await outcome, null);
+      assert.deepEqual(calls, [['save', fixture], ['exchange', fixture, 'prod'], ['success']]);
+    });
+  }
+  for (const failure of ['empty', 'error', 'closed']) {
+    await t.test(failure, async () => {
+      const stdin = new PassThrough();
+      const calls = [];
+      const context = createContext({
+        Buffer, process: { stdin },
+        fs98: { readFileSync() { throw new Error('System fd 0 is not the host input'); } },
+        booleanOption: (parsed, name) => parsed[name] === true,
+        saveManualMakerPat: () => calls.push('save'),
+        requestTapAuthWithPat: () => calls.push('exchange'),
+      });
+      new Script(functions).runInContext(context);
+      const saving = context.runPatSet({ pat_stdin: true }, { json: true });
+      const rejected = assert.rejects(saving, failure === 'empty'
+        ? /No PAT found on stdin/ : failure === 'error'
+          ? /fixture input failed/ : /Premature close/);
+      if (failure === 'empty') stdin.end(' \r\n\t');
+      else if (failure === 'error') stdin.destroy(new Error('fixture input failed'));
+      else stdin.destroy();
+      await rejected;
+      assert.deepEqual(calls, []);
+    });
+  }
+});
+
 test('deferred child 会保留宿主答复前写入 stdin 的 PAT 字节', async () => {
   let resolveHandle;
   const handle = fakeChildHandle();
@@ -2583,4 +3193,517 @@ test('deferred child 会保留宿主答复前写入 stdin 的 PAT 字节', async
   await once(child, 'spawn');
   await ended;
   assert.equal(Buffer.concat(received).toString('utf8'), 'pat-secret\n');
+});
+
+function makerBundleDeclaration(pattern) {
+  const match = pattern.exec(vendorMakerSource);
+  assert.ok(match, String(pattern));
+  const start = match.index;
+  // V8 locates the complete declaration without depending on bundle indentation.
+  const candidates = /}(?=[,;)}\n]|(?:async )?function |var |let |const |class |import |export )/g;
+  const limit = Math.min(vendorMakerSource.length, start + 250_000);
+  const text = vendorMakerSource.slice(start, limit);
+  candidates.lastIndex = match[0].length;
+  let end;
+  while ((end = candidates.exec(text))) {
+    const declaration = text.slice(0, end.index + 1);
+    try {
+      new Script(declaration);
+      return declaration;
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+  }
+  assert.fail('Missing complete declaration: ' + pattern);
+}
+
+function makerBundleFunction(name) {
+  return makerBundleDeclaration(new RegExp('(?:async )?function ' + name + '[(]'));
+}
+
+test('Cindy 固定构建入口覆盖调用者参数，明确远端构建通过默认偏好门槛', async () => {
+  const harness = createMainHarness(async () => ({ ok: true, result: { content: [] } }));
+  const buildTool = manifest.tools.find((tool) => tool.name === 'maker_build');
+  assert.equal(buildTool.parameters.properties.build_trigger, undefined);
+  const build = await harness.call('maker_build', {
+    session_context: previewBuildSession,
+    target_dir: '/tmp/untrusted',
+    build_trigger: 'ambiguous_preview',
+  });
+  assert.equal(build.ok, true);
+  const { name, arguments: forwarded } = harness.nodeRequests[0].params;
+  assert.equal(name, 'maker_build_current_directory');
+  assert.equal(forwarded.target_dir, previewBuildSession.workdir);
+  assert.equal(forwarded.build_trigger, 'explicit_remote_build');
+
+  const context = createContext({
+    readWorkbenchSettings: () => ({
+      buildPreviewPreference: 'unset',
+      sources: { buildPreviewPreference: 'default' },
+    }),
+  });
+  new Script(makerBundleFunction('evaluateMakerBuildPreferenceGate')).runInContext(context);
+  const explicit = await context.evaluateMakerBuildPreferenceGate({ buildTrigger: forwarded.build_trigger });
+  assert.equal(explicit.allowed, true);
+  const ambiguous = await context.evaluateMakerBuildPreferenceGate({ buildTrigger: 'ambiguous_preview' });
+  assert.equal(ambiguous.allowed, false);
+  assert.equal(ambiguous.mode, 'preference_required');
+});
+
+test('Maker MCP 禁止自动打开工作台，显式打开仍可进入服务启动路径', async () => {
+  const openSource = makerBundleFunction('openWorkbench');
+  const serviceStart = new Error('workbench service start');
+  let existingSession;
+  let serviceAttempts = 0;
+  let browserAttempts = 0;
+  const context = createContext({
+    [openSource.match(/readWorkbenchSettings\((\w+)\.join/)[1]]: path,
+    process: { env: { TAPTAP_MAKER_WORKBENCH_AUTO_OPEN: '0' } },
+    home: () => '/tmp/test-maker',
+    readWorkbenchSettings: () => ({ autoOpenWorkbench: true }),
+    activeSession: async () => existingSession,
+    ensureSession: async () => { serviceAttempts++; throw serviceStart; },
+    openBrowser: async () => { browserAttempts++; },
+    MAKER_WORKBENCH_NAME: '制造工作台',
+    ConsoleError: class extends Error {},
+  });
+  new Script(['isWorkbenchAutoOpenEnvDisabled', 'isWorkbenchHostManaged'].map(makerBundleFunction)
+    .concat(openSource).join('\n')).runInContext(context);
+
+  for (existingSession of [undefined, { origin: 'http://127.0.0.1:12345' }]) {
+    const result = await context.openWorkbench({ auto: true });
+    assert.equal(result.action, 'auto_open_disabled');
+    assert.equal(result.opened, false);
+    assert.equal(result.service_running, Boolean(existingSession));
+  }
+  assert.equal(serviceAttempts, 0);
+  assert.equal(browserAttempts, 0);
+  await assert.rejects(context.openWorkbench({ noOpen: true }), (error) => error === serviceStart);
+  assert.equal(serviceAttempts, 1);
+});
+
+test('Runtime 分叉先提交再合并，合并冲突保留提交且不推送', async () => {
+  for (const conflict of [false, true]) {
+    const calls = [];
+    const pushSource = makerBundleFunction('pushMakerProject');
+    const context = createContext({
+      [pushSource.match(/requestedCwd\s*=\s*(path\d*)[.]resolve/)[1]]: { resolve: value => value },
+      ensureGitAvailable() {},
+      resolveUsableMakerGitWorkspace: cwd => ({ projectRoot: cwd }),
+      loadProjectConfig: () => ({ project_id: 'example-project' }),
+      ensureAuthenticatedOrigin: async () => {},
+      inspectMakerRemoteSyncStatus: async () => ({ status: 'diverged', branch: 'main' }),
+      readGit: async args => args[0] === 'status' ? ' M scripts/main.lua'
+        : args[0] === 'diff' ? 'scripts/main.lua' : 'example-commit',
+      currentBranch: async () => 'main',
+      readUnpushedCommitState: async () => ({ hasUnpushedCommits: true }),
+      gitOperationInProgress: async () => false,
+      createGitRunner: () => {},
+      generateCommitMessage: () => 'test: update project',
+      MAKER_COMMIT_IDENTITY_ARGS: [],
+      gitStep: async args => { calls.push(args[0]); },
+      mergeMakerRemote: async () => {
+        calls.push('merge');
+        return conflict ? { stage: 'merge', classification: 'merge_conflict', conflictFiles: ['scripts/main.lua'] } : undefined;
+      },
+      gitStepWithTransientRetry: async args => { calls.push(args[0]); return 0; },
+      readAheadState: async () => 'ahead',
+    });
+    new Script(pushSource + '\n' + makerBundleFunction('getBlockingRemoteSyncFailure')).runInContext(context);
+    const result = await context.pushMakerProject({ cwd: '/example-project' });
+    assert.equal(result.committed, true);
+    assert.equal(result.pushed, !conflict);
+    assert.deepEqual(calls, conflict ? ['add', 'commit', 'merge'] : ['add', 'commit', 'merge', 'push']);
+    if (conflict) {
+      assert.equal(result.status, 'failed_after_commit');
+      assert.equal(result.failure.classification, 'merge_conflict');
+    }
+  }
+});
+
+test('云端修复提交未知态贯通 Runtime 和插件，复查失败不重放或提示重试', async () => {
+  class CloudGitError extends Error {
+    constructor(unknown) { super('cloud request failed'); this.outcomeUnknown = unknown; }
+  }
+  for (const scenario of ['read-failed', 'clean', 'success', 'forbidden', 'timeout-read-failed', 'timeout-dirty', 'timeout-clean']) {
+    let reads = 0;
+    let commits = 0;
+    const context = createContext({
+      Error, CloudGitError, CLOUD_REPAIR_COMMIT_MESSAGE: 'test cloud repair',
+      getCloudGitStatus: async () => {
+        reads++;
+        if (scenario === 'read-failed' || reads > 1 && scenario === 'timeout-read-failed') throw new Error('lookup unavailable');
+        return { clean: scenario === 'clean' || reads > 1 && scenario === 'timeout-clean', head: reads > 1 ? 'after' : 'before' };
+      },
+      commitCloudGit: async (_id, input) => {
+        commits++;
+        assert.equal(input.all, true);
+        assert.equal(input.expectedHead, 'before');
+        if (scenario === 'success') return { commitSha: 'after', changedFiles: 1 };
+        throw new CloudGitError(scenario !== 'forbidden');
+      },
+      formatProgressSummary: () => [],
+      formatBuildLocalExecutionCheckLines: () => [],
+      indent2: value => value,
+    });
+    const functions = ['repairCloudWorkspace', 'formatBuildResult', 'formatBuildFailureStageLines',
+      'formatCloudRepairLines', 'formatPushRecoveryLines', 'pushRecoveryUserMessage', 'formatMakerFailureLines'];
+    new Script(functions.map(makerBundleFunction).join('\n')).runInContext(context);
+    const repair = await context.repairCloudWorkspace('example-project');
+    const unknown = scenario === 'timeout-read-failed' || scenario === 'timeout-dirty';
+    const expected = unknown ? 'unknown' : ['success', 'timeout-clean'].includes(scenario) ? 'repaired'
+      : scenario === 'clean' ? 'cloud_clean' : 'failed';
+    assert.equal(repair.status, expected, scenario);
+    assert.equal(commits, ['read-failed', 'clean'].includes(scenario) ? 0 : 1, scenario);
+    assert.equal(reads, scenario.startsWith('timeout-') ? 2 : 1, scenario);
+    const formatted = context.formatBuildResult({
+      mode: 'submit_failed_before_build', projectRoot: '/example-project', projectId: 'example-project',
+      submitResult: { status: 'failed_after_commit', branch: 'main', committed: true, pushed: false,
+        cloudRepair: repair, failure: { stage: 'push', classification: 'cloud_workspace_blocked',
+          retryable: false, nextAction: repair.message || 'Check the cloud workspace' } },
+    });
+    assert.doesNotMatch(formatted, /blocked before commit/);
+    const harness = createMainHarness(buildFailureResponder(formatted));
+    const built = await harness.call('maker_build', { session_context: previewBuildSession });
+    const result = built.result;
+    if (unknown) {
+      assert.equal(result.structuredContent.execution_state, 'unknown');
+      assert.equal(result.structuredContent.automatic_retry, false);
+      assert.match(result.structuredContent.message, /先核对/);
+      assert.doesNotMatch(result.structuredContent.message, /retry_tool|再重试|稍后重试/);
+    } else {
+      assert.notEqual(result.structuredContent.execution_state, 'unknown');
+    }
+    if (repair.status === 'repaired') assert.doesNotMatch(formatted, /并已合并到本地/);
+  }
+});
+
+test('新旧云端工作区阻塞消息均进入同一 Runtime 恢复流程', () => {
+  const pattern = vendorMakerSource.match(/CLOUD_WORKSPACE_BLOCKED_PATTERN\s*=\s*(\/[^\n]+?\/i)[,;]/)[1];
+  const context = createContext({ getMakerGitRetryDecision: () => ({ retry: false }) });
+  new Script('var CLOUD_WORKSPACE_BLOCKED_PATTERN = ' + pattern + ';\n'
+    + makerBundleFunction('isCloudWorkspaceBlockedMessage') + '\n'
+    + makerBundleFunction('classifyGitFailure')).runInContext(context);
+  for (const message of ['Working directory has unstaged changes', 'Working directory has staged changes',
+    'Could not update working tree to new HEAD', 'cloud workspace has uncommitted changes that this push would overwrite']) {
+    assert.equal(context.classifyGitFailure(message), 'cloud_workspace_blocked');
+  }
+  assert.equal(context.classifyGitFailure('non-fast-forward'), 'remote_rejected');
+});
+
+
+test('画布自动恢复只释放明确未执行的生图，等待超限保留原请求', async () => {
+  const source = makerBundleFunction('createCanvasGenerationUiWithHost');
+  for (const status of ['pending', 'running', 'unknown', 'canceled', 'failed']) {
+    for (const executionState of ['unknown', 'executed', 'not_executed', undefined]) {
+      for (const force of [false, true]) {
+        const attempt = { id: 'attempt', canvasId: 'canvas', targetNodeId: 'image', kind: 'image',
+          createdAt: '2026-10-27T00:00:00Z', status, executionState };
+        const document = { id: 'canvas', nodes: [{ id: 'image', type: 'image' }], edges: [] };
+        const context = createContext({});
+        new Script(source).runInContext(context);
+        const ui = context.createCanvasGenerationUiWithHost({
+          getDocument: () => document, videoPrompts: {}, render() {},
+          store: { listGeneration: async () => [attempt] },
+        });
+        const result = await ui.recoverForRetry('image', force);
+        const explicit = status === 'failed' && executionState === 'not_executed';
+        const live = ['pending', 'running'].includes(status);
+        assert.equal(result, explicit ? 'released' : live && !force ? 'waiting' : 'blocked',
+          [status, executionState, force].join('/'));
+        if (['pending', 'running', 'unknown', 'canceled'].includes(status))
+          assert.equal(ui.hasUnsettledResult('image'), true);
+      }
+    }
+  }
+});
+
+test('识图恢复不因超限、未知或查询失败删除原 pendingId', async () => {
+  for (const status of ['pending', 'running', 'unknown', 'failed', 'succeeded', 'lookup-failed']) {
+    for (const force of [false, true]) {
+      const context = createContext({});
+      new Script(makerBundleFunction('createUiRecognitionUiWithHost')).runInContext(context);
+      const node = { id: 'cut', uiRecognition: { pendingId: 'original-request' } };
+      const document = { id: 'canvas', nodes: [node] };
+      const ui = context.createUiRecognitionUiWithHost({ current: () => document, store: {
+        recognitionStatus: async () => {
+          if (status === 'lookup-failed') throw new Error('disconnected');
+          return { status, executionState: 'unknown' };
+        },
+      } });
+      assert.equal(await ui.recoverForRetry('cut', force), status === 'succeeded' ? 'released'
+        : ['pending', 'running'].includes(status) && !force ? 'waiting' : 'blocked');
+      assert.equal(node.uiRecognition.pendingId, 'original-request');
+    }
+  }
+});
+
+function canvasWorkflowHarness({ preparing = false, runImage, recoverImage } = {}) {
+  const tasks = [];
+  const calls = [];
+  const nodes = [
+    { id: 'group', type: 'section', templateId: '7e1cb6ad-732f-4dc3-a951-000000000015' },
+    { id: 'design', type: 'image', assetPath: 'assets/design.png' },
+    { id: 'input', type: 'image', sectionId: 'group', uiRecognition: { inputRole: 'design' } },
+    { id: 'cut', type: 'image', sectionId: 'group', uiRecognition: { inputRole: 'text-free' } },
+    { id: 'bundle', type: 'resource-bundle', sectionId: 'group' },
+    { id: 'image', type: 'image', sectionId: 'group' },
+  ];
+  const document = { id: 'canvas', nodes, edges: [] };
+  const queue = { phase: 'paused', failures: { image: 'failed' }, retries: {} };
+  const context = createContext({
+    structuredClone, setTimeout: fn => { tasks.push(fn); },
+    canvasReferences: (_document, id) => id === 'cut' ? [nodes[2]] : [nodes[1]],
+    uiRecognitionSceneError: () => undefined,
+    selectedUiRecognition: () => preparing ? undefined : { bbox: { texts: [], elements: [] } },
+  });
+  new Script(makerBundleFunction('createUi015Workflow')).runInContext(context);
+  const workflow = context.createUi015Workflow({
+    current: () => document, store: {}, needs: id => preparing && id === 'input',
+    runImage: async id => { calls.push('image:' + id); return runImage ? runImage(id) : false; },
+    recoverImage: recoverImage || (async () => 'unknown'),
+    queue: {
+      view: () => queue, remaining: () => 1,
+      start: () => { calls.push('start'); return true; },
+      stop: () => { calls.push('stop'); },
+      spendRetry: () => { calls.push('retry'); return 1; },
+    },
+    sync: () => [], save: async () => true, remember() {}, changed() {}, render() {}, log() {}, error() {},
+  });
+  return { workflow, calls, tasks };
+}
+
+test('015 准备阶段未知结果暂停；停止后不进入下一张卡或队列', async () => {
+  const blocked = canvasWorkflowHarness({ preparing: true });
+  const result = await blocked.workflow.advance('group');
+  assert.equal(result.status, 'failed');
+  assert.match(result.message, /暂停/);
+  assert.deepEqual(blocked.calls, ['image:input']);
+  assert.equal(blocked.tasks.length, 0);
+
+  let finish;
+  const waiting = canvasWorkflowHarness({ preparing: true,
+    runImage: () => new Promise(resolve => { finish = resolve; }) });
+  const pending = waiting.workflow.advance('group');
+  const stop = waiting.workflow.view('group').extra.find(action => action.label === '停止后续步骤');
+  assert.ok(stop);
+  stop.run();
+  finish(true);
+  await pending;
+  assert.deepEqual(waiting.calls, ['image:input', 'stop']);
+  assert.equal(waiting.workflow.active, false);
+});
+
+test('015 队列恢复期间停止后，迟到回包不再次启动队列', async () => {
+  let finish;
+  const harness = canvasWorkflowHarness({
+    recoverImage: () => new Promise(resolve => { finish = resolve; }),
+  });
+  assert.equal((await harness.workflow.advance('group')).status, 'started');
+  harness.workflow.settled('group', 'paused');
+  harness.tasks.shift()();
+  const stop = harness.workflow.view('group').extra.find(action => action.label === '停止后续步骤');
+  assert.ok(stop);
+  stop.run();
+  finish('released');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(harness.calls, ['start', 'stop']);
+  assert.equal(harness.workflow.active, false);
+});
+
+test('015 生成队列遇到未知结果不花费重试次数或再次提交', async () => {
+  const harness = canvasWorkflowHarness();
+  await harness.workflow.advance('group');
+  harness.workflow.settled('group', 'paused');
+  harness.tasks.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(harness.calls, ['start']);
+  assert.match(harness.workflow.outcome('group').message, /结果未知.*暂停/);
+  assert.equal(harness.workflow.active, false);
+});
+
+test('015 明确未执行或已取回结果仍可继续原有队列', async () => {
+  for (const result of ['released', 'recovered']) {
+    const harness = canvasWorkflowHarness({ recoverImage: async () => result });
+    await harness.workflow.advance('group');
+    harness.workflow.settled('group', 'paused');
+    harness.tasks.shift()();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(harness.calls, ['start', 'retry', 'start']);
+  }
+});
+
+test('识图首次提交和恢复使用当前卡片检查停止状态', async () => {
+  for (const recover of [false, true]) {
+    for (const stopped of [false, true]) {
+      const node = { id: 'cut', assetPath: 'assets/cut.png', uiRecognition: {
+        enabled: true, inputRole: 'text-free', results: [],
+        ...(recover ? { pendingId: 'original-request' } : {}),
+      } };
+      const current = { id: 'canvas', revision: 3, nodes: [node] };
+      const calls = [];
+      const checked = [];
+      const context = createContext({
+        selectedUiRecognition: () => undefined, canvasCapabilityReason: () => undefined,
+        canvasReferences: () => [], refreshCanvasMedia: async () => false,
+        withCanvasTimeout: fn => fn(), crypto: { randomUUID: () => 'new-request' },
+        createImageBitmap: async () => ({ width: 100, height: 200, close() {} }),
+        window: { confirm: () => true },
+      });
+      new Script(makerBundleFunction('createUiRecognitionUiWithHost')).runInContext(context);
+      const ui = context.createUiRecognitionUiWithHost({
+        current: () => current, render() {}, remember() {}, changed() {},
+        readSource: async () => ({}), save: async () => true,
+        autoStopped: value => { checked.push(value); return stopped; },
+        store: {
+          recognitionModels: async () => [{ id: 'fixture-model', source: 'server' }],
+          recognitionStatus: async () => ({ status: 'pending', model: 'fixture-model',
+            recovery: { width: 100, height: 200 } }),
+          recognizeUi: async (canvasId, input) => {
+            calls.push({ canvasId, input });
+            return { status: 'running', error: 'fixture-request-pending' };
+          },
+        },
+      });
+      await assert.rejects(ui.runImage('cut', async () => false, !recover),
+        stopped ? /已停止后续/ : /fixture-request-pending/);
+      assert.deepEqual(checked, [node]);
+      assert.equal(calls.length, stopped ? 0 : 1);
+      const requestId = recover ? 'original-request' : 'new-request';
+      assert.equal(node.uiRecognition.pendingId, stopped && !recover ? undefined : requestId);
+      if (!stopped) {
+        assert.equal(calls[0].canvasId, 'canvas');
+        assert.equal(calls[0].input.nodeId, node.id);
+        assert.equal(calls[0].input.id, requestId);
+        assert.equal(calls[0].input.recover, recover ? true : undefined);
+        assert.equal(calls[0].input.width, 100);
+        assert.equal(calls[0].input.height, 200);
+      }
+    }
+  }
+});
+
+test('停止去文字后不再启动卡片内的识图请求', async () => {
+  const context = createContext({ selectedUiRecognition: () => undefined });
+  new Script(makerBundleFunction('createUiRecognitionUiWithHost')).runInContext(context);
+  const node = { id: 'cut', templatePending: true, uiRecognition: { enabled: true, inputRole: 'text-free' } };
+  const current = { nodes: [node] };
+  const ui = context.createUiRecognitionUiWithHost({ current: () => current, autoStopped: () => true });
+  assert.equal(await ui.runImage('cut', async () => true, true, true), false);
+});
+
+
+test('云端提交成功后 merge 或 HEAD 异常保留已执行状态', async () => {
+  for (const failurePoint of ['merge', 'head']) {
+    let pushes = 0;
+    let cloudCommits = 0;
+    let headReads = 0;
+    const source = makerBundleFunction('pushMakerProject');
+    const context = createContext({
+      [source.match(/requestedCwd\s*=\s*(path\d*)[.]resolve/)[1]]: { resolve: value => value },
+      ensureGitAvailable() {}, resolveUsableMakerGitWorkspace: cwd => ({ projectRoot: cwd }),
+      loadProjectConfig: () => ({ project_id: 'example-project' }),
+      ensureAuthenticatedOrigin: async () => {},
+      inspectMakerRemoteSyncStatus: async () => ({ status: 'ahead', branch: 'main' }),
+      readGit: async args => {
+        if (args[0] === 'rev-parse') {
+          if (++headReads > 1 && failurePoint === 'head') throw new Error('HEAD read failed');
+          return 'local-commit';
+        }
+        return '';
+      },
+      currentBranch: async () => 'main',
+      readUnpushedCommitState: async () => ({ hasUnpushedCommits: true }),
+      readAheadState: async () => undefined,
+      gitStepWithTransientRetry: async args => {
+        if (args[0] === 'push') { pushes++; throw new Error('cloud blocked'); }
+        return 0;
+      },
+      toMakerGitFailure: (error, stage) => ({ stage, classification: stage === 'push' ? 'cloud_workspace_blocked' : 'local', stderr: error.message }),
+      repairCloudWorkspace: async () => { cloudCommits++; return { status: 'repaired', cloudCommitSha: 'cloud-commit' }; },
+      mergeMakerRemote: async () => { if (failurePoint === 'merge') throw new Error('merge inspection failed'); },
+      formatProgressSummary: () => [], formatBuildLocalExecutionCheckLines: () => [], indent2: value => value,
+    });
+    const functions = ['pushMakerProject', 'getBlockingRemoteSyncFailure', 'formatBuildResult',
+      'formatBuildFailureStageLines', 'formatCloudRepairLines', 'formatPushRecoveryLines',
+      'pushRecoveryUserMessage', 'formatMakerFailureLines'];
+    new Script(functions.map(makerBundleFunction).join('\n')).runInContext(context);
+    const submitted = await context.pushMakerProject({ cwd: '/example-project' });
+    assert.equal(submitted.cloudRepair.status, 'repaired');
+    assert.equal(submitted.failure.stage, 'merge');
+    assert.equal(submitted.pushed, false);
+    assert.equal(pushes, 1);
+    assert.equal(cloudCommits, 1);
+    const formatted = context.formatBuildResult({ mode: 'submit_failed_before_build',
+      projectRoot: '/example-project', projectId: 'example-project', submitResult: submitted });
+    const harness = createMainHarness(buildFailureResponder(formatted));
+    const result = await harness.call('maker_build', { session_context: previewBuildSession });
+    assert.equal(result.result.structuredContent.execution_state, 'executed');
+    assert.equal(result.result.structuredContent.automatic_retry, false);
+    assert.match(result.result.structuredContent.message, /cloud-commit/);
+  }
+});
+
+test('tools/list 默认路由预算为 115 秒并早于宿主 120 秒结束', () => {
+  const scheduled = [];
+  const context = createContext({ module: { exports: {} }, require: requireFromTest,
+    setTimeout: (fn, ms) => { scheduled.push(ms); return { unref() {} }; }, clearTimeout() {},
+  });
+  new Script(readFileSync(new URL('node/mcp-root-router.cjs', pluginRoot), 'utf8')).runInContext(context);
+  const router = context.module.exports.createMcpRootRouter({ writeHost() {}, writeRuntime() {} });
+  router.handleHostLine(JSON.stringify({ jsonrpc: '2.0', id: 'list', method: 'cindy/tools-list',
+    params: { target_dir: '/tmp/trusted-maker' } }));
+  assert.deepEqual(scheduled, [115_000]);
+  assert.ok(scheduled[0] < 120_000);
+});
+
+test('新版 Git 指引统一转换到获授权的通用 Git 和 Maker 插件入口', async () => {
+  const tick = String.fromCharCode(96);
+  const messages = [
+    'Maker 远端有 2 个新提交，且本地工作区干净。运行 ' + tick + 'taptap-maker git sync' + tick + ' 拉取后再开始修改。',
+    '构建或提交时继续使用 maker_build_current_directory，或运行 ' + tick + 'taptap-maker git push' + tick + '。',
+    '请按 failure 信息处理，或运行 ' + tick + 'taptap-maker git cloud-status --target-dir <项目目录>' + tick + ' 查看云端改动后重试 maker_build_current_directory。',
+  ];
+  for (const message of messages) {
+    const harness = createMainHarness(async () => ({ ok: true, result: { content: [{ type: 'text', text: message }],
+      structuredContent: { success: true, next_action: message } } }));
+    const response = await harness.call('maker_status', { detail: true, session_context: previewBuildSession });
+    assert.doesNotMatch(JSON.stringify(response.result), /taptap-maker git|maker_build_current_directory/);
+    if (message.includes('git sync')) assert.match(response.result.content[0].text, /先取得用户授权/);
+    if (message.includes('cloud-status')) assert.match(response.result.content[0].text, /确认结果前不要重试/);
+    const failure = createMainHarness(buildFailureResponder(message));
+    const failed = await failure.call('maker_build', { session_context: previewBuildSession });
+    assert.doesNotMatch(JSON.stringify(failed.result), /taptap-maker git|maker_build_current_directory/);
+  }
+});
+
+test('云端诊断指引不建议绕过插件执行 cloud-commit', async () => {
+  const context = createContext({});
+  new Script(makerBundleFunction('nextActionForFailure')).runInContext(context);
+  for (const classification of ['cloud_workspace_blocked', 'remote_rejected', 'unknown']) {
+    const message = context.nextActionForFailure(classification);
+    const harness = createMainHarness(buildFailureResponder(message, {
+      success: false, execution_state: 'unknown', automatic_retry: false, next_action: message,
+    }));
+    const response = await harness.call('maker_build', { session_context: previewBuildSession });
+    assert.doesNotMatch(JSON.stringify(response.result), /taptap-maker git/);
+    assert.equal(response.result.structuredContent.execution_state, 'unknown');
+    assert.equal(response.result.structuredContent.automatic_retry, false);
+    assert.match(response.result.structuredContent.message, /确认结果前不要重试/);
+  }
+});
+
+test('0.0.41 云端工作区阻塞同时识别上游中文和历史英文消息', () => {
+  const pattern = vendorMakerSource.match(/CLOUD_WORKSPACE_BLOCKED_PATTERN\s*=\s*(\/[^\n]+?\/i)[,;]/);
+  assert.ok(pattern);
+  const context = createContext({});
+  new Script('const CLOUD_WORKSPACE_BLOCKED_PATTERN = ' + pattern[1] + ';\n' +
+    makerBundleFunction('isCloudWorkspaceBlockedMessage')).runInContext(context);
+  for (const message of [
+    'remote: [pre-receive] 云端工作区有未提交改动，请先提交',
+    'cloud workspace has uncommitted changes that this push would overwrite',
+    'Working directory has unstaged changes',
+    'Could not update working tree to new HEAD',
+  ]) assert.equal(context.isCloudWorkspaceBlockedMessage(message), true, message);
+  assert.equal(context.isCloudWorkspaceBlockedMessage('remote: permission denied'), false);
 });

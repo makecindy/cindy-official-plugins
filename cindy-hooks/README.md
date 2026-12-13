@@ -1,0 +1,38 @@
+# Cindy Hooks · Global Event Notifications
+
+Use a local script to light an indicator when a task needs input, send a desktop notification, or keep a log of tool activity. Cindy Hooks delivers the task and engine events that Cindy Desktop observes on Windows, macOS, and Linux. Delivery is **async / observe-only**. The agent keeps running if a script is slow, times out, or fails. Exit codes report delivery status, and command output is discarded. The engine’s native hooks and Cindy’s host policies handle approvals and request changes.
+
+## Get started
+
+Enable the plugin, open its panel, and switch to a conversation in Cindy. The panel shows the selected conversation, recent events, and delivery status. If the default `hooks.json` is missing, the bundled receiver records task state without any setup.
+
+To run your own commands, enter the path to a local `hooks.json` or choose its containing folder, then save. The panel checks the file before saving. Changes to the file take effect on the next delivery. Use a file you trust, since its commands run with your desktop user’s permissions.
+
+| Desktop | Default configuration file |
+| --- | --- |
+| Windows | `%USERPROFILE%\.cindy-hooks\hooks.json` |
+| macOS / Linux | `~/.cindy-hooks/hooks.json` |
+
+## Log an event
+
+With Node.js installed, save this as `hooks.json` in a writable local folder. If Cindy cannot find `node`, put the full path to the Node executable in `command`.
+
+```json
+{
+  "hooks": {
+    "HarnessEvent": [
+      { "hooks": [{ "type": "command", "command": "node", "args": ["log.cjs"] }] }
+    ]
+  }
+}
+```
+
+Save this as `log.cjs` beside it. After you save the configuration in the panel and switch conversations, look for `did-session-switched` in `events.log` in the same folder.
+
+```javascript
+const fs = require('node:fs');
+const event = JSON.parse(fs.readFileSync(0, 'utf8'));
+fs.appendFileSync('events.log', event.hostEvent + '\n');
+```
+
+A command receives one UTF-8 JSON object on standard input for each delivery. Subscribe to `HarnessEvent` for events Cindy observes from Codex, Claude Code, or Pi, `TaskStateChanged` for task updates, or `SelectedSessionChanged` when the active conversation in Cindy changes.

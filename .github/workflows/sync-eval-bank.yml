@@ -1,0 +1,250 @@
+name: Sync Eval Bank Default Release
+
+on:
+  repository_dispatch:
+    types:
+      - eval-bank-release
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional eval-bank release tag (e.g. cindy-eval-v4-20261212). Leave empty to pick the latest release."
+        required: false
+        default: ""
+  schedule:
+    # Automatic zero-secret fallback check every 6 hours for new makecindy/eval-bank releases
+    - cron: "17 */6 * * *"
+
+permissions:
+  # Supported auth paths:
+  # 1) Full automation (recommended): configure repository secret EVAL_BANK_SYNC_TOKEN
+  #    (fine-grained PAT or GitHub App installation token with Contents: write and
+  #    Pull requests: write) so sync PRs are opened/updated and trigger Verify pull request.
+  # 2) Zero-secret fallback: github.token only reads open PRs and pushes the verified
+  #    sync branch; it never calls gh pr create (blocked by can_approve_pull_request_reviews=false
+  #    and unable to trigger Verify pull request) and instead emits an actionable handoff.
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: sync-eval-bank-default-release
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync eval-lab to latest eval-bank release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Sync default bank metadata from makecindy/eval-bank
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISPATCH_TAG: ${{ github.event.client_payload.tag }}
+          DISPATCH_SHA: ${{ github.event.client_payload.indexSha256 }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-${DISPATCH_TAG:-}}"
+          args=()
+          if [[ -n "${tag}" ]]; then
+            args+=(--tag "${tag}")
+          fi
+          if [[ -z "${INPUT_TAG}" && -n "${DISPATCH_SHA}" ]]; then
+            args+=(--expected-sha256 "${DISPATCH_SHA}")
+          fi
+          summary="$(node .github/scripts/sync-eval-bank.mjs "${args[@]}")"
+          echo "${summary}"
+          {
+            echo "changed=$(node -e 'const s=JSON.parse(process.argv[1]); console.log(s.changed ? "true" : "false")' "${summary}")"
+            echo "tag=$(node -e 'const s=JSON.parse(process.argv[1]); console.log(s.tag || "")' "${summary}")"
+            echo "previous_tag=$(node -e 'const s=JSON.parse(process.argv[1]); console.log(s.previousTag || "")' "${summary}")"
+            echo "index_url=$(node -e 'const s=JSON.parse(process.argv[1]); console.log(s.indexUrl || "")' "${summary}")"
+            echo "index_sha256=$(node -e 'const s=JSON.parse(process.argv[1]); console.log(s.indexSha256 || "")' "${summary}")"
+            echo "summary_json=${summary}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Commit, verify, and open PR or emit handoff
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          CUSTOM_PR_TOKEN: ${{ secrets.EVAL_BANK_SYNC_TOKEN }}
+          BUILTIN_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          SYNC_TAG: ${{ steps.sync.outputs.tag }}
+          PREV_TAG: ${{ steps.sync.outputs.previous_tag }}
+          INDEX_URL: ${{ steps.sync.outputs.index_url }}
+          INDEX_SHA256: ${{ steps.sync.outputs.index_sha256 }}
+          SUMMARY_JSON: ${{ steps.sync.outputs.summary_json }}
+        run: |
+          set -euo pipefail
+          branch="chore/sync-eval-bank-${SYNC_TAG}"
+          pr_title="chore(eval-lab): 同步默认题库至 ${SYNC_TAG}"
+          base_sha="$(git rev-parse HEAD)"
+
+          if [[ -n "${CUSTOM_PR_TOKEN}" ]]; then
+            auth_mode="token"
+            pr_token="${CUSTOM_PR_TOKEN}"
+            push_token="${CUSTOM_PR_TOKEN}"
+            if ! repo_push_ok="$(GH_TOKEN="${pr_token}" gh api "repos/${GITHUB_REPOSITORY}" --jq 'if (.permissions? | has("push")) then (.permissions.push | tostring) else "unknown" end')"; then
+              echo "::error::secrets.EVAL_BANK_SYNC_TOKEN cannot access ${GITHUB_REPOSITORY}. Update it with a valid fine-grained PAT or GitHub App token (Contents: Read and write, Pull requests: Read and write) and re-run."
+              exit 1
+            fi
+            if [[ "${repo_push_ok}" == "false" ]]; then
+              echo "::error::secrets.EVAL_BANK_SYNC_TOKEN lacks Contents write permission on ${GITHUB_REPOSITORY}. Grant Contents (Read and write) and Pull requests (Read and write), then re-run."
+              exit 1
+            fi
+            if ! existing_pr="$(GH_TOKEN="${pr_token}" gh pr list -R "${GITHUB_REPOSITORY}" --head "${branch}" --state open --json number --jq '.[0].number // empty')"; then
+              echo "::error::secrets.EVAL_BANK_SYNC_TOKEN lacks Pull requests access on ${GITHUB_REPOSITORY}. Grant Pull requests (Read and write) and Contents (Read and write), then re-run."
+              exit 1
+            fi
+          else
+            auth_mode="zero-secret"
+            pr_token="${BUILTIN_TOKEN}"
+            push_token="${BUILTIN_TOKEN}"
+            # Probe open PR state read-only with github.token (never passed to gh pr create/edit).
+            existing_pr="$(GH_TOKEN="${pr_token}" gh pr list -R "${GITHUB_REPOSITORY}" --head "${branch}" --state open --json number --jq '.[0].number // empty')"
+          fi
+
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${push_token}" | base64 | tr -d '\n')"
+          need_push=true
+          # If a sync branch already has the exact same eval-lab/ content, skip committing
+          # and pushing so scheduled checks never re-push or spam CI while a sync PR awaits
+          # review, while still checking PR creation or emitting the handoff if needed.
+          set +e
+          git -c "http.https://github.com/.extraheader=${auth_header}" ls-remote --exit-code --heads origin "${branch}" >/dev/null 2>&1
+          ls_status=$?
+          set -e
+          if [[ ${ls_status} -eq 0 ]]; then
+            git -c "http.https://github.com/.extraheader=${auth_header}" fetch origin "${branch}:refs/remotes/origin/${branch}"
+            if git diff --quiet "refs/remotes/origin/${branch}" -- eval-lab/; then
+              echo "Remote branch ${branch} already contains identical eval-lab/ sync for ${SYNC_TAG}; skipping commit and push."
+              need_push=false
+            fi
+          elif [[ ${ls_status} -ne 2 ]]; then
+            echo "::error::Failed to query remote branch ${branch} (git ls-remote exit ${ls_status})"
+            exit "${ls_status}"
+          fi
+
+          if [[ "${need_push}" == "false" && -n "${existing_pr}" ]]; then
+            echo "Open PR #${existing_pr} (https://github.com/${GITHUB_REPOSITORY}/pull/${existing_pr}) already exists for ${branch}; nothing to update."
+            exit 0
+          fi
+
+          if [[ "${auth_mode}" == "zero-secret" ]]; then
+            echo "::warning::secrets.EVAL_BANK_SYNC_TOKEN is not configured. Repository policy (can_approve_pull_request_reviews=false) rejects gh pr create from github.token, and PRs opened by github.token cannot trigger 'Verify pull request'. Running in zero-secret branch-handoff mode: verifying and pushing '${branch}' (if needed) without calling gh pr create, then emitting an executable maintainer handoff. Set secrets.EVAL_BANK_SYNC_TOKEN (Contents: write, Pull requests: write) for automated PR creation."
+          fi
+
+          if [[ "${need_push}" == "true" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+            git checkout -B "${branch}"
+            git add eval-lab/
+            git commit -s -m "${pr_title}" \
+              -m "Index URL: ${INDEX_URL}" \
+              -m "Index SHA-256: ${INDEX_SHA256}"
+
+            eval_tests=()
+            for f in eval-lab/test/*.test.cjs; do
+              [[ "$(basename "${f}")" == "view.test.cjs" ]] && continue
+              eval_tests+=("${f}")
+            done
+            node --test "${eval_tests[@]}"
+            BASE_SHA="${base_sha}" HEAD_SHA="$(git rev-parse HEAD)" node --test .tests/plugin-contract.test.mjs
+            node --test .tests/localization.test.mjs .tests/provisioning.test.mjs .tests/publish-workflows.test.mjs
+            node .github/scripts/check-source-size.mjs "${base_sha}"
+            node .github/scripts/check-frozen-plugins.mjs "${base_sha}"
+            .github/scripts/package-plugin.sh eval-lab "${RUNNER_TEMP}/eval-lab.cindy"
+
+            # Push using explicit per-call header so credentials are not persisted in .git/config.
+            git -c "http.https://github.com/.extraheader=${auth_header}" push --force-with-lease origin "${branch}"
+          fi
+
+          body_file="${RUNNER_TEMP}/pr-body.md"
+          handoff_file="${RUNNER_TEMP}/handoff.md"
+          PR_TITLE="${pr_title}" SYNC_BRANCH="${branch}" node -e '
+            const fs = require("node:fs");
+            const s = JSON.parse(process.env.SUMMARY_JSON);
+            const repo = process.env.GITHUB_REPOSITORY;
+            const branch = process.env.SYNC_BRANCH;
+            const title = process.env.PR_TITLE;
+            const lines = [
+              "## What and why / 改了什么、为什么",
+              "",
+              `自动同步 \`eval-lab\` 默认官方题库至 [\`${s.tag}\`](https://github.com/makecindy/eval-bank/releases/tag/${s.tag})（上一默认版本：\`${s.previousTag}\`，历史版本 SHA-256 pin 均已保留）。`,
+              "",
+              `- **Index URL**: \`${s.indexUrl}\``,
+              `- **Index SHA-256**: \`${s.indexSha256}\``,
+              `- **题目数**: ${s.questionCount}`,
+            ];
+            if (s.addedQuestions?.length) lines.push(`- **新增题目**: ${s.addedQuestions.map((k) => "\`" + k + "\`").join("、")}`);
+            if (s.removedQuestions?.length) lines.push(`- **替换移除**: ${s.removedQuestions.map((k) => "\`" + k + "\`").join("、")}`);
+            if (s.updatedQuestions?.length) lines.push(`- **版本升级**: ${s.updatedQuestions.map((k) => "\`" + k + "\`").join("、")}`);
+            lines.push(
+              "",
+              "## Verification / 验证",
+              "",
+              "- 已在自动同步任务中通过 `eval-lab` 全部 Node 单元测试、仓库级合同/本地化/工作流门禁及 `package-plugin.sh eval-lab` 干跑打包。",
+              "",
+              "## Boundary changes, if applicable / 边界变更（无变化可写「无」或留空）",
+              "",
+              "无。仅更新 `eval-lab` 钉死的官方题库索引与目录，不改动权限、域名白名单或工具契约。",
+              "",
+            );
+            const body = lines.join("\n");
+            fs.writeFileSync(process.argv[1], body, "utf8");
+
+            const branchPath = branch.split("/").map(encodeURIComponent).join("/");
+            const compareUrl = `https://github.com/${repo}/compare/main...${branchPath}?expand=1&title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
+            const handoff = [
+              `### Eval Bank Sync Handoff (${s.tag})`,
+              "",
+              `已验证并推送同步分支 \`${branch}\`（跳过自动创建 PR：仓库未配置 \`EVAL_BANK_SYNC_TOKEN\`，内置 \`github.token\` 受 \`can_approve_pull_request_reviews=false\` 限制且无法触发 \`Verify pull request\`）。`,
+              "",
+              "#### 方式一：一键在网页打开同步 PR（自动预填标题和正文并触发 Verify pull request）",
+              "",
+              compareUrl,
+              "",
+              "#### 方式二：本地执行以下命令直接创建 PR",
+              "",
+              "```bash",
+              `gh pr create -R ${repo} --base main --head ${branch} --title ${JSON.stringify(title)} --body-file - <<\x27CINDY_EVAL_SYNC_PR_BODY_EOF\x27`,
+              body.trimEnd(),
+              "CINDY_EVAL_SYNC_PR_BODY_EOF",
+              "```",
+              "",
+              "#### 方式三：开启全自动建 PR",
+              "",
+              "在仓库 **Settings → Secrets and variables → Actions** 配置 `EVAL_BANK_SYNC_TOKEN`（Fine-grained PAT 或 GitHub App token，具备 `Contents: Read and write` 与 `Pull requests: Read and write`），然后重跑本工作流即可自动补建 PR。",
+              "",
+            ].join("\n");
+            fs.writeFileSync(process.argv[2], handoff, "utf8");
+            fs.writeFileSync(process.argv[3], compareUrl, "utf8");
+          ' "${body_file}" "${handoff_file}" "${RUNNER_TEMP}/compare-url.txt"
+
+          if [[ "${auth_mode}" == "zero-secret" ]]; then
+            compare_url="$(cat "${RUNNER_TEMP}/compare-url.txt")"
+            cat "${handoff_file}"
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+              cat "${handoff_file}" >> "${GITHUB_STEP_SUMMARY}"
+            fi
+            echo "::notice title=Eval Bank Sync Handoff (${SYNC_TAG})::Verified branch '${branch}' is ready; open PR via ${compare_url} or configure secrets.EVAL_BANK_SYNC_TOKEN for automatic PR creation."
+            exit 0
+          fi
+
+          if [[ -n "${existing_pr}" ]]; then
+            GH_TOKEN="${pr_token}" gh pr edit "${existing_pr}" -R "${GITHUB_REPOSITORY}" \
+              --title "${pr_title}" \
+              --body-file "${body_file}"
+            echo "Updated existing PR #${existing_pr}."
+          else
+            GH_TOKEN="${pr_token}" gh pr create -R "${GITHUB_REPOSITORY}" \
+              --base main \
+              --head "${branch}" \
+              --title "${pr_title}" \
+              --body-file "${body_file}"
+          fi

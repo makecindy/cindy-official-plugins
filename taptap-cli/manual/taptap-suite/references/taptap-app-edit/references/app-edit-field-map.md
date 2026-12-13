@@ -36,20 +36,22 @@
 | `developer-info` | 开发者信息 | `developer_type`(厂商类型)、`author_name`、`publisher_name`、`developer_message` |
 | `other-settings` | 其他设置 | `download_site`(官网)、`chatting_*`(社群信息)、`is_proxy_required`(需网络工具)、`is_google_play_required`、`supported_vr`、`android_version`(Android 系统版本)、`pc_game_anti_addiction_status`(PC 防沉迷)、`pc_whatsnew`(Windows 包体更新日志) |
 
+`module_id` 只能取上表这 9 个值，服务端不接受缩写或翻译：`other`、`others`、`settings`、`basic`、`store`、`assets`、`platform` 都会返回 400 `invalid_parameters`。「其他设置」的 id 是 `other-settings`，不是 `other`。
+
 **重点**：游戏名 field_id 是 `title`，不是 `name`。简介 field_id 是 `description`。
 
 ### 字段可见性与按平台 / 类型的条件渲染
 很多字段只在特定平台 / 游戏类型 / 包体状态下可见，受 `visibleWhen` 控制。`get-app-module` 返回的 fields 已按当前可见性投影——**永远以工具返回为准**，但你要能用下列规则向用户解释「为什么这一项不用填」：
 
 - **平台维度**：平台和游戏类型只用于解释工具已经返回的字段，不能用于自行推导字段集合。每次读取 `platform-status`、`release-settings` 和目标模块，以字段实际 `visible`、`current_value`、`options`、`value_labels` 为准；`steam_id`、`itunes_id`、Windows 素材、Android 兼容性和 iOS 覆盖素材是否出现都以本次返回为准。
-- **分发状态（`region_flag_*`）**：可选值由「分发类型 × 平台 × 门槛」决定，一律以字段当次返回的 `options` / `value_labels` 为准，不要硬套「0=正式上线 / 4=开放试玩」。`app_platforms` / `itunes_id` / `steam_id` 不是分发状态入口。
+- **分发状态（`region_flag_*`）**：可选值由「分发类型 × 平台 × 门槛」决定，一律以字段当次返回的 `options` / `value_labels` 为准，不要硬套「0 / 4 = 正式上线」；两者区别在准入条件（`0` 需版号；`4` 为无版号试玩形式，页面展示【测试】标签），文案不体现为两个状态名。旧版文案里的「开放试玩 / 提供游玩」均指现在的「正式上线」，仅作兼容词保留。`app_platforms` / `itunes_id` / `steam_id` 不是分发状态入口。
   - **可见性**：含移动端平台才见 `region_flag_android` / `region_flag_ios`；含 Windows 包体槽才见 `region_flag_pc`。
-  - **普通游戏**：android / pc 需已通过版号（`game-license` approved）或非游戏应用才可选「0 正式上线」，否则只能「4 开放试玩」；iOS 需 Apple ID 且 AppStore 已开放才可选 0（小游戏包豁免 Apple ID）。
-  - **H5 / Spark**：android / pc 为 `[1,3,4]`、iOS 为 `[1,3,0]`，0/4 都是「提供游玩」。H5 完成备案、`isLevel` 状态变化后仍保持此规则；H5 的 PC 平台只允许 `PC_OFFICIAL`，不允许 `PC_STEAM`，PC 状态不允许 `0`。
+  - **`normal` 分发分支（不含 H5 / Spark / 应用拉起分发，不能仅由 `is_level=false` 推断）**：android / pc 需已通过版号（`game-license` approved）或非游戏应用才可选「0 正式上线」，否则只能「4 正式上线（试玩形式）」；iOS 需 Apple ID 且 AppStore 已开放才可选 0（小游戏包豁免 Apple ID）。
+  - **H5 / Spark**：android / pc 为 `[1,3,4]`、iOS 为 `[1,3,0]`，0/4 都是「正式上线」；4 在页面上带【测试】标签。H5 完成备案、是否为关卡的状态变化后仍保持此规则；H5 的 PC 平台只允许 `PC_OFFICIAL`，不允许 `PC_STEAM`，PC 状态不允许 `0`。
   - **应用拉起型关卡**：仅 `[1,0]`（PC 不支持时无选项）；**未知分发类型**：仅 `[1]`。
-  - 用户说「正式上线」但无版号时，落到「开放试玩」或提示不可选，先引导补版号，不要硬写 0。
-- **游戏类型维度**：关卡游戏（TapTap 制造）的简介 / 素材降级为建议；`level_game_launch_link` 仅应用拉起型关卡可见且必填。TapMaker / urhox 引擎游戏和 H5 PC 分发豁免 Windows EXE、启动器、PC 防沉迷、Windows 更新日志与 PC 系统配置；选择 PC 平台后仍以接口返回为准处理 Windows 图片素材。TapMaker / urhox 中竖版游戏封面图 `cover_vertical` 必填，其余 Windows 图片素材非必填，且不渲染首发时间——遇到这类游戏不要追问用户为什么不填这些豁免项。
-  - 「关卡游戏」与「TapMaker / urhox」可能同时成立并驱动不同豁免——不要自己给游戏归类，以各模块当次返回的字段 `visible` / `required` 为准。
+  - 用户说「正式上线」但无版号时，落到「4 正式上线（试玩形式）」或提示不可选，先引导补版号，不要硬写 0。
+- **游戏类型维度**：关卡游戏的简介 / 素材降级为建议；`level_game_launch_link` 仅应用拉起型关卡可见且必填。TapMaker / urhox 引擎游戏和 H5 PC 分发豁免 Windows EXE、启动器、PC 防沉迷、Windows 更新日志与 PC 系统配置；选择 PC 平台后仍以接口返回为准处理 Windows 图片素材。TapMaker / urhox 中竖版游戏封面图 `cover_vertical` 必填，其余 Windows 图片素材非必填，且不渲染首发时间——遇到这类游戏不要追问用户为什么不填这些豁免项。
+  - 「关卡游戏」与「TapMaker / urhox」可能同时成立并驱动不同豁免——不要自己给游戏归类，以各模块当次返回的字段 `visible` / `state` 为准（`state="required"` 才是必填）。
 - **包体状态维度**：PC 防沉迷状态 / PC 更新日志仅在已选 PC（EXE）包体时可见；根级上线方式优先读写 `release_schedule`，旧 `release_time` 仅 `release_method=1`（定时上线）时可见。
 
 **Windows 系统配置要求**（`windows-exclusive` 的 `min_*` / `rec_*` 系列，共 16 个字段）：
@@ -61,10 +63,10 @@
   - **跨端游戏**：最低 Win10 64位 / i3-6100 / 8GB / Intel UHD 630 或 GTX 750 Ti / 10GB / DX11；推荐 i5-8400 / 16GB / GTX 1050 Ti / 20GB / DX11。
   - **3A 大作**：最低 Win10 64位 / i5-8400 / 16GB / GTX 1060 6GB / 50GB / DX12；推荐 Win11 64位 / i7-9700 / 32GB / RTX 3060 / 100GB / DX12。
 
-Windows 素材中，当前资料模块主流程的游戏库背景壁纸字段是 `library_hero`。`library_banner` 是旧版兼容字段，不要主动写入；如果在后端审核、历史版本或 legacy 说明里看到它，按旧版游戏库背景壁纸理解，并优先引导使用 `library_hero`。
+游戏库背景壁纸使用 `library_hero`。
 
 ### 按平台发行时间（与 release_schedule 不是一回事）
-`release_schedule` 控制**整个版本的上线时机**，只支持立即或精确定时；而「按平台发行时间」组是**各平台在商店展示的市场档期信息**，安卓和 PC 各一套，落在 `info.*`，其中 `expected_launch_time_vague_*` 仍可表达平台展示用的模糊档期：
+`release_schedule` 控制**整个版本的上线时机**，以模块返回的选项为准。「按平台发行时间」组填写**各平台在商店展示的档期**，安卓和 PC 各一套，落在 `info.*`，其中 `expected_launch_time_vague_*` 仍可表达平台展示用的模糊档期：
 
 - 工具可能返回安卓 / PC 独立 field_id（`_android` / `_pc` 后缀）；是否可见始终以最新 `release-settings` 字段结果为准。对已返回字段可按各自平台的**发售状态**解释：
   - 发售状态=预约 → `expected_launch_time_exact_*`（精确时间，unix 秒）/ `expected_launch_time_vague_*`（模糊档期，如「2025年Q1」）。同平台二者**互斥，只能存在一个**：不要同批两条都传（会被拒绝）；要从精确切到模糊，须在同一次调用里把精确传 `value: null` 清空、同时设模糊（反之亦然）。
@@ -78,9 +80,9 @@ Windows 素材中，当前资料模块主流程的游戏库背景壁纸字段是
 - **包体**：主包体 apk / mini_app / spark / h5 四选一互斥（见 Package 段）；Windows 包体是独立 `windows` 槽位，可能带分支。spark 专属约束见 Package 段。APK 包体配置中，未接入防沉迷时必须授权 TapPlay；`apk_force_update_in_app` 仅在 `apk_update_mode=force` 时可见。
 - **关卡启动链接** `level_game_launch_link`：需全局唯一，重复会在写入时被拒（「该链接已存在对应游戏」），可提前提醒用户换一个。
 
-### 不可直接写入的历史字段
+### 需要专用流程的字段
 
-- `age_grade`：转游戏资质页面人工处理。
+- `age_grade`：按 qualification 手册的适龄流程保存、提审或撤回。
 - `apk_package_name`：来自 APK 固有元数据；需要变更时重新构建并上传 APK，再绑定新包体。
 - `mini_game_play_enabled`：由 `apk_mini_game_play` 槽位派生，只能通过 `select-package` / `clear-package` 改变。
 
@@ -97,7 +99,9 @@ Windows 素材中，当前资料模块主流程的游戏库背景壁纸字段是
 
 ### 字段写入的并发凭证
 
-除显式 `force=true` 外，每条 change 必须携带 `expected`，取值是该字段读取时的严格 `current_value` 原样回填；`current_value` 为 `null`（首次写入）时，`expected` 传 `[]`。
+除显式 `force=true` 外，每条 change 必须携带 `expected`，取值是该字段读取时的严格 `current_value` 原样回填；`current_value` 为 `null`（首次写入）时，`expected` 传 `null`（不要传 `[]` 或空字符串）；服务端要求 `expected` 与真值严格相等，空数组只适用于「真值就是空数组」的字段。
+
+**图片字段的 `current_value` 是对象，不是字符串**：`get-app-module` 对 `icon`、`logo`、`banner_4`、`screenshots` 等图片字段返回 `{"url": ..., "info": {"size": ..., "format": ..., "width": ..., "height": ..., "image_ave": {"rgb": "0xRRGGBB"}}}`；老素材可能没有 `info`。`expected` 直接把这个对象原样回填（裸 URL 字符串服务端仍兼容，但对象是默认形态）；数组图片字段的 `current_value` 是这类对象的数组。
 
 ### TapLink 下架与替代能力
 用户在资料编辑 / 基础信息语境里问 TapLink、Taplink、tap link、启动链接、跳转链接、现在还有没有 TapLink、是不是去掉了时，不能按 `basic-info`、`level_game_launch_link` 或当前字段可见性来解释，也不要说“这个游戏当前没有可用的链接类配置项”。TapLink 不是当前资料编辑字段。
@@ -110,7 +114,7 @@ Windows 素材中，当前资料模块主流程的游戏库背景壁纸字段是
 - 有当前 app scope 时，告诉用户入口是「游戏服务 / 直达礼包」（路由：`/:developerId/app/:appId/service/code-direct-delivery`）。不要硬编码域名；前端会基于运行时配置生成页面地址。
 - 直达礼包是否可用受 TapTap 登录、游戏角色查询、权限、白名单和开放状态影响；若入口不可见，只说明可能未开放或无权限，不要编造其它配置路径。
 
-> **动态必填提示**：部分字段的必填会随状态变化，例如上传竖版实机录屏后 `square_promo_image`（1:1 宣传图）可能变必填、非关卡移动端在下载/试玩态可能要求 `gameplay_demo_video`（实机录屏）、urhox 引擎上 PC 时可能只有 `cover_vertical`（竖版游戏封面图）保留必填。判定一律以各模块当次返回的 `visible` / `required` 为准；这些规律只用于解释，不用于补造 blocker。
+> **动态必填提示**：部分字段的必填会随状态变化，例如上传竖版实机录屏后 `square_promo_image`（1:1 宣传图）可能变必填、非关卡移动端在下载/试玩态可能要求 `gameplay_demo_video`（实机录屏）、urhox 引擎上 PC 时可能只有 `cover_vertical`（竖版游戏封面图）保留必填。判定一律以各模块当次返回的 `visible` / `state` 为准（`state="required"` 才是必填）；这些规律只用于解释，不用于补造 blocker。
 
 ### 素材池
 应用粒度的素材池，存放历史上传 / AI 生成的图片。本 skill 内只关心：素材池里挑出的图，最终通过 `save-changes` 写入字段才算落地到 draft。
@@ -128,16 +132,16 @@ Windows 素材中，当前资料模块主流程的游戏库背景壁纸字段是
 
 Windows 包体候选可通过 `list-packages` 的 `list` 读取，类型值为 `windows`，候选项可包含 `branch`。当前 schema 声明 `package_slots.windows` 时，写入前原样回传其中的 `expected`；字段未声明时按包体槽位契约停止。不要把候选 `package_id` 当作槽位当前值，也不要自行补 branch。
 
-Windows 分支包体语义：**以接口返回为准，不要自己推断、也不要去问用户"要不要传启动器包"**。角色是否存在只看 `get-app-module` 的 `other-settings` **有没有返回 `pc_launcher_package_whatsnew`**：返回了就有启动器包角色（未上传时该候选可能为空，不能因此判断"没有启动器包"）；只返回 `pc_whatsnew`/`pc_game_package_whatsnew` 时该应用就只有一个本体包。`list-packages` / `list-pc-packages` 的候选只用来挑**具体包体**，不用来判定角色。绑定一律走 `branch_pc_packages[<branch>]`；`pc_game_package_id` / `pc_whatsnew` 只作旧数据读兼容，换包体会清 `pc_game_anti_addiction_status`。不要因为当前值暂时为 `{ kind: "none" }` 就判断只能设置一个 Windows 包体槽位。
+Windows 分支包体语义：**以接口返回为准，不要自己推断、也不要去问用户"要不要传启动器包"**。判据只看 `get-app-module` 的 `other-settings` 返回了哪些更新日志字段：返回 `pc_game_package_whatsnew`/`pc_launcher_package_whatsnew` = 分支模型（未上传时启动器包候选可能为空，不能因此判断"没有启动器包"）；只返回 `pc_whatsnew` = legacy 模型（唯一槽位 branch=0）。`list-packages` / `list-pc-packages` 的候选只用来挑**具体包体**，不用来判定角色。绑定一律走 `branch_pc_packages[<branch>]`；`pc_game_package_id` / `pc_whatsnew` 只作旧数据读兼容，换包体会清 `pc_game_anti_addiction_status`。不要因为当前值暂时为 `{ kind: "none" }` 就判断只能设置一个 Windows 包体槽位。
 
 | branch | 角色 | 什么时候存在 | 更新日志字段 |
 | --- | --- | --- | --- |
-| `1` | 游戏本体包 | 接口返回本体包候选时（只有本体包的应用也是它） | 只有本体包：`pc_whatsnew`（读/写都兜底到该分支项）；含启动器包：`pc_game_package_whatsnew` |
-| `2` | 启动器包 | 接口同时返回启动器包候选/字段时 | `pc_launcher_package_whatsnew` |
-| `0` | —（历史存储位） | 无任何入口可选/可传；不再作为候选返回 | — |
+| `0` | 默认包体 | 应用**未命中** `pc_package_branch` 白名单（other-settings 只返回 `pc_whatsnew`） | `pc_whatsnew` |
+| `1` | 游戏本体包 | 命中白名单（other-settings 返回 `pc_game_package_whatsnew`） | `pc_game_package_whatsnew` |
+| `2` | 启动器包 | 命中白名单且存在启动器包角色 | `pc_launcher_package_whatsnew` |
 
-上传侧同样没有 0：`--windows-branch` 只接受 `1` / `2`；只有本体包的应用不用传。
-历史 `DEFAULT(0)` 包已经不再出现在候选与 `list-pc-packages` 里，**无法再被绑定，需要重新上传一次**。
+上传侧同样按模型取值：命中白名单传 `1` / `2`（只有本体包时不用传，默认 1）；未命中的 legacy 应用传 `0`（不传 `windows_branch` 时由上游 CLI 读 `get-app-module` 自动判定，判定失败要求显式传 0/1/2）。分支与模型不符会被服务端 **422** 拒绝（`failed_precondition`）。
+legacy 应用的 `DEFAULT(0)` 包会作为普通候选出现在 `list-packages` / `list-pc-packages` 里，`branch=0` 就是可绑定的正常值（不再是「历史存储位」）。
 
 **包体槽位写入用 metadata operation `select-package` / `clear-package`，不能用 `save-changes`。APK 包体内部配置仍用 `save-changes`。**
 

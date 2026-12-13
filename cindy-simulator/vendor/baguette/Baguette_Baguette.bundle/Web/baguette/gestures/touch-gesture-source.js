@@ -1,0 +1,235 @@
+// TouchGestureSource — real multi-touch (iOS WebView). Single-finger
+// touch (drag, edge gestures) streams touch1-*; a second finger abandons
+// the touch path entirely and lets Safari's native gesturestart/change/
+// end (SafariGestureEventSource) own the pinch — see the note below.
+(function (root) {
+  'use strict';
+
+  const MOVE_FLUSH_MS = 16; // ~60 fps coalescing window
+
+  class TouchGestureSource extends root.Baguette._AttachableEventSource {
+    /**
+     * @param {Screen} screen
+     * @param {object} [opts]
+     * @param {PinchOverlay} [opts.overlay]
+     * @param {() => string} [opts.getOrientation]
+     * @param {(clientX:number, clientY:number) => object} [opts.mapClientPoint]
+     */
+    constructor(screen, { overlay, getOrientation, mapClientPoint, mapScreenPoint } = {}) {
+      super(screen, { mapClientPoint, mapScreenPoint });
+      this.overlay = overlay || null;
+      this.getOrientation = getOrientation || (() => 'portrait');
+    }
+
+    _bind() {
+      // Chromium receives real contacts from Cindy's AppKit input adapter.
+      // It has no Safari gesture* stream to defer to.
+      if (typeof root.GestureEvent !== 'function') return this._bindContacts();
+      const opts = { passive: false };
+      let state = null;
+      let lastMs = 0;
+      let lastPoint;
+      this._cancel = () => {
+        if (state?.mode === 'single' || state?.mode === 'edge-stream') {
+          this.screen.touchUp([lastPoint], state.mode === 'edge-stream' ? { edge: state.edge } : undefined);
+        }
+        state = null;
+        this.overlay?.clear();
+      };
+
+      const relFingers = (touches) => {
+        const r = this._el.getBoundingClientRect();
+        const { width, height } = this.screen.size;
+        return Array.from(touches).map((t) => ({
+          // Chrome-pixel coords (visual rect → device-point scale)
+          // so the wire envelope ships the same units as `tap`.
+          x: this._screenPoint(t.clientX,t.clientY).x,
+          y: this._screenPoint(t.clientX,t.clientY).y,
+          // Pre-scaling raw pixels for the overlay HUD, which paints
+          // host-local DOM dots in CSS pixels.
+          vx: t.clientX - r.left, vy: t.clientY - r.top,
+        }));
+      };
+
+      // iOS Safari fires BOTH `touchstart/move/end` AND `gesturestart/
+      // change/end` for a 2-finger pinch. The legacy code only ever
+      // attached MouseGestureSource (which listens to `gesture*`), so
+      // pinch on iPhone was driven by Safari's `gesture*` stream
+      // alone. If we ALSO emit `touch2-*` envelopes from this handler,
+      // the simulator receives two interleaved touch2 streams and iOS
+      // sees fingers teleporting between them → spinning.
+      //
+      // Resolution: when a second finger lands, abandon the touch
+      // path entirely and let SafariGestureEventSource (gesturestart →
+      // gesturechange → gestureend) own the pinch. Single-finger
+      // touch (drag, edge gestures) stays here.
+      this._on(this._el, 'touchstart', (e) => {
+        e.preventDefault();
+        const all = relFingers(e.touches);
+        if (all.length >= 2) {
+          // If we'd already shipped a touch1-down, lift it cleanly
+          // before bowing out — otherwise the simulator holds a
+          // phantom touch1 while `gesturestart` opens its own pinch.
+          if (state && (state.mode === 'single' || state.mode === 'edge-stream')) {
+            this._cancel();
+          }
+          state = { mode: 'multi-deferred' };  // gesture* will handle it
+          // Paint the two real finger positions so the HUD lights up
+          // the moment the second finger lands; touchmove keeps it
+          // following (gesturechange's centroid-only positions are
+          // too coarse to track each fingertip accurately).
+          if (this.overlay) {
+            this._showFingers(all.slice(0,2));
+          }
+          return;
+        }
+        if (all.length === 1) {
+          // Edge-band detection — same shape as the mouse handler. In
+          // 3D Interact mode a touch on the device bezel/body maps
+          // outside the screen quad and starts nothing.
+          const touch = e.touches[0];
+          const point = this._screenPoint(touch.clientX, touch.clientY);
+          if (point.inside) {
+            lastPoint = point;
+            // Tag the wire envelope with `edge:"bottom"` (or "top")
+            // using the touch's REAL coords; no clamp. iOS treats the
+            // flag as a swipe HINT — it commits to the home-indicator
+            // recogniser when motion follows, otherwise the touch
+            // lands as a normal tap at the real location and bottom-
+            // band UI buttons still work.
+            const startEdge = new root.Baguette._EdgeBands(0.85, 0.15)
+                .classify(point, this.getOrientation());
+
+            if (startEdge) {
+              state = { mode: 'edge-stream', edge: startEdge };
+              this.screen.touchDown([point], { edge: startEdge });
+            } else {
+              state = { mode: 'single' };
+              this.screen.touchDown([point]);
+            }
+          }
+        }
+        lastMs = 0;
+      }, opts);
+
+      this._on(this._el, 'touchmove', (e) => {
+        e.preventDefault();
+        if (!state) return;
+        const all = relFingers(e.touches);
+
+        // Multi-deferred: wire envelopes come from SafariGestureEventSource
+        // (Safari's gesture* uses scale/rotation around a fixed
+        // centroid and can't tell us each finger's real position).
+        // But the overlay HUD wants to track the REAL fingers — so
+        // keep painting from e.touches without dispatching wire.
+        if (state.mode === 'multi-deferred') {
+          if (this.overlay && all.length >= 2) {
+            this._showFingers(all.slice(0,2));
+          }
+          return;
+        }
+
+        const now = performance.now();
+        if (now - lastMs < MOVE_FLUSH_MS) return;
+        lastMs = now;
+        if (all.length === 1) lastPoint = this._screenPoint(e.touches[0].clientX, e.touches[0].clientY);
+        if (state.mode === 'edge-stream' && all.length === 1) {
+          this.screen.touchMove(
+              [this._screenPoint(e.touches[0].clientX, e.touches[0].clientY)],
+              { edge: state.edge }
+          );
+        } else if (state.mode === 'single' && all.length === 1) {
+          this.screen.touchMove(
+              [this._screenPoint(e.touches[0].clientX, e.touches[0].clientY)]
+          );
+        } else if (state.mode === 'single' && all.length >= 2) {
+          // Late-arriving second finger after a streaming single
+          // touch had already started: close it cleanly and hand
+          // off to SafariGestureEventSource. Overlay starts tracking
+          // both fingers in the next touchmove.
+          this.screen.touchUp([{ x: all[0].x, y: all[0].y }]);
+          state = { mode: 'multi-deferred' };
+          if (this.overlay) {
+            this._showFingers(all.slice(0,2));
+          }
+        }
+      }, opts);
+
+      const endTouch = (e) => {
+        e.preventDefault();
+        if (!state) return;
+        if (state.mode === 'multi-deferred') {
+          // gesturestart/change/end owns this lifecycle.
+          state = null;
+          return;
+        }
+        const touch = e.changedTouches[0];
+        const point = touch
+          ? this._screenPoint(touch.clientX, touch.clientY)
+          : { x: 0, y: 0 };
+        if (state.mode === 'edge-stream') {
+          this.screen.touchUp([point], { edge: state.edge });
+        } else {
+          this.screen.touchUp([point]);
+        }
+        state = null;
+      };
+      this._on(this._el, 'touchend', endTouch, opts);
+      this._on(this._el, 'touchcancel', endTouch, opts);
+    }
+
+    _bindContacts() {
+      let contacts = [];
+      let contactOptions;
+      const release = () => {
+        if (contacts.length) this.screen.touchUp(contacts.map(t => t.point), contactOptions);
+        contacts = [];
+        contactOptions = undefined;
+        this.overlay?.clear();
+      };
+      this._cancel = release;
+      const update = (e) => {
+        e.preventDefault();
+        if (e.type === 'touchcancel' || e.touches.length > 2) { release(); return; }
+        // A hidden/disabled view can still receive the tail of the old host
+        // gesture. Only a fresh begin may create contacts after cancellation.
+        if (e.type !== 'touchstart' && !contacts.length) return;
+        const next = Array.from(e.touches).sort((a,b) => a.identifier-b.identifier)
+          .map(t => ({ id:t.identifier, point:this._screenPoint(t.clientX,t.clientY), x:t.clientX,y:t.clientY }));
+        if (!e.native && !contacts.length && next.some(t => !t.point.inside)) { release(); return; }
+        const same = next.length === contacts.length && next.every((t,i) => t.id === contacts[i].id);
+        if (!same) {
+          // The simulator's wire format separates single- and two-contact
+          // streams. Close the old stream when the number of fingers changes.
+          const singleStart = next.length === 1 && !contacts.some(t => t.id === next[0].id);
+          release();
+          if (next.length) {
+            // Preserve the legacy edge hint for a newly-down single finger;
+            // lifting one finger of a pair must not invent a new edge gesture.
+            const edge = singleStart ? new root.Baguette._EdgeBands(0.85, 0.15)
+              .classify(next[0].point, this.getOrientation()) : null;
+            contactOptions = edge ? { edge } : undefined;
+            this.screen.touchDown(next.map(t => t.point), contactOptions);
+          }
+        } else if (next.length) {
+          this.screen.touchMove(next.map(t => t.point), contactOptions);
+        }
+        contacts = next;
+        const r = this._el.getBoundingClientRect();
+        if (next.length === 2) this._showFingers(next.map(t => t.point));
+        else this.overlay?.clear();
+      };
+      for (const name of ['touchstart','touchmove','touchend','touchcancel']) this._on(this._el,name,update,{passive:false});
+      // A whole native sample is atomic: do not create a single-finger stream
+      // before the second finger arrives through Chromium's input synthesizer.
+      this._on(this._el,'cindy-trackpad',e=>{
+        const frame=e.detail;
+        update({type:frame.phase==='cancel'?'touchcancel':frame.phase==='begin'?'touchstart':'touchmove',
+          native:true,touches:frame.touches.map(t=>({identifier:t.id,clientX:t.x,clientY:t.y})),preventDefault(){}});
+      });
+    }
+  }
+
+  root.Baguette = root.Baguette || {};
+  root.Baguette._TouchGestureSource = TouchGestureSource;
+})(window);

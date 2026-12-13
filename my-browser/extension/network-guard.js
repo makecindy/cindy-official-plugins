@@ -18,52 +18,92 @@
         !(first===0x2001 && (second<0x200 || second===0xdb8));
     } catch {return false;}
   }
-  const networkURL=value=>{const u=new URL(value);u.hash='';return u.href;};
-  function create(chrome) {
-    const states=new Map(),requests=new Map(),responses=new Map();
-    const filter={urls:['http://*/*','https://*/*'],types:['main_frame']};
-    const invalidate=tabId=>{states.delete(tabId);responses.delete(tabId);for(const [id,r] of requests)if(r.tabId===tabId)requests.delete(id);};
-    if (chrome.webRequest && chrome.webNavigation) {
-      chrome.webNavigation.onBeforeNavigate.addListener(d=>{
-        if(d.frameId!==0)return;
-        const prev=states.get(d.tabId);
-        if(prev && prev.start>d.timeStamp)return;
-        states.set(d.tabId,{start:d.timeStamp,document:null});
-        // Delivery between the two APIs is not ordered. Compare event times;
-        // never attach a late response from an older navigation to the new document.
-        // Keep request start times through redirects, including superseded requests.
-      });
-      chrome.webRequest.onBeforeRequest.addListener(d=>{
-        const previous=requests.get(d.requestId);
-        if(requests.size>=1024){requests.clear();states.clear();responses.clear();return;}
-        const r={tabId:d.tabId,start:previous?.start ?? d.timeStamp,url:d.url};
-        requests.set(d.requestId,r);
-      },filter);
-      chrome.webRequest.onCompleted.addListener(d=>{
-        const r=requests.get(d.requestId);requests.delete(d.requestId);
-        if(!r || r.tabId!==d.tabId || r.url!==d.url)return;
-        const list=responses.get(d.tabId) || [];
-        list.push({start:r.start,url:d.url,public:publicAddress(d.ip)});
-        responses.set(d.tabId,list.slice(-4));
-      },filter);
-      chrome.webRequest.onErrorOccurred.addListener(d=>{requests.delete(d.requestId);responses.delete(d.tabId);},filter);
-      chrome.webNavigation.onCommitted.addListener(d=>{
-        if(d.frameId!==0)return;
-        const s=states.get(d.tabId);
-        if(s && d.timeStamp>=s.start)s.document={id:d.documentId,url:d.url,time:d.timeStamp};
-      });
-      chrome.tabs.onRemoved.addListener(invalidate);
+  const unverified=reason=>Object.assign(new Error('ADDRESS_UNVERIFIED'),{reason});
+  function hostAddress(host) {
+    if (typeof host!=='string' || !host) return null;
+    if (host.startsWith('[') && host.endsWith(']')) return host.slice(1,-1);
+    if (host.includes(':')) return host;
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return host;
+    return null;
+  }
+  // allowLocal: page control in the user's own browser may reach local and private addresses, as the
+  // user's browser does anyway. Learning features keep the public-address rule.
+  function assertSupported(value,{allowLocal=false}={}) {
+    let u;try{u=new URL(value);}catch{throw unverified('DOCUMENT_UNAVAILABLE');}
+    const host=u.hostname.toLowerCase().replace(/\.$/,'');
+    if(!['https:','http:'].includes(u.protocol) || u.username || u.password)
+      throw unverified('LOCAL_ADDRESS');
+    if(['chrome.google.com','chromewebstore.google.com'].some(h=>host===h || host.endsWith('.'+h)))
+      throw new Error('BROWSER_PAGE_RESTRICTED');
+    if(allowLocal)return;
+    const ip=hostAddress(host);
+    if(ip){
+      if(!publicAddress(ip))throw unverified('LOCAL_ADDRESS');
+    }else if(host==='localhost' || host.endsWith('.localhost') || host.endsWith('.local') ||
+             host.endsWith('.internal') || !host.includes('.')){
+      throw unverified('LOCAL_ADDRESS');
     }
-    async function document(tabId) {
-      const frame=await chrome.webNavigation?.getFrame({tabId,frameId:0});
-      const s=states.get(tabId);
-      const matches=(responses.get(tabId) || []).filter(r=>s?.document && r.start>=s.start && r.start<=s.document.time && networkURL(r.url)===networkURL(s.document.url));
-      if(!frame?.documentId || !s?.document || matches.length!==1 || !matches[0].public || s.document.id!==frame.documentId ||
-         new URL(frame.url).origin!==new URL(matches[0].url).origin) throw new Error('ADDRESS_UNVERIFIED');
+  }
+  function create(chrome) {
+    const readyDocuments=new Map();
+    const remember=map=>{if(map.size>1024)map.delete(map.keys().next().value);};
+    chrome.webNavigation?.onBeforeNavigate.addListener(d=>{if(d.frameId===0)readyDocuments.delete(d.tabId);});
+    chrome.webNavigation?.onDOMContentLoaded?.addListener(d=>{
+      if(d.frameId!==0 || !d.documentId)return;
+      readyDocuments.set(d.tabId,d.documentId);remember(readyDocuments);
+    });
+    chrome.tabs.onRemoved?.addListener(id=>readyDocuments.delete(id));
+    async function destinationAllowed(url) {
+      // Literal IPs are already classified in assertSupported. Hostnames must
+      // resolve to a public address when the browser's DNS can answer. A local
+      // proxy's connection-peer IP is not this check: public sites through a
+      // system/remote-DNS proxy still resolve publicly, or fail local DNS.
+      // Failed/unavailable DNS is the narrow exemption for that proxy case;
+      // it never admits a hostname that resolved to a private address.
+      const host=new URL(url).hostname.toLowerCase().replace(/\.$/,'');
+      if(hostAddress(host))return;
+      // Re-resolve for each access. A previous public answer or DNS failure
+      // must never authorize a later document after the hostname changes.
+      if(typeof chrome.dns?.resolve!=='function')return;
+      let address;
+      try{
+        const result=await chrome.dns.resolve(host);
+        // Resolution failures can fulfill the promise without an address.
+        if(Number.isInteger(result?.resultCode) && result.resultCode!==0)return;
+        address=result?.address;
+      }catch{return;}
+      const ok=typeof address==='string' && publicAddress(address);
+      if(!ok)throw unverified('LOCAL_ADDRESS');
+    }
+    async function document(tabId,options={}) {
+      // Browser-owned document identity is the authority. Connection IP is the
+      // proxy's endpoint for proxied traffic, and can be absent on cache hits.
+      // Do not turn the connection peer into a refusal. Destination DNS, when
+      // the browser reports it, must still be public.
+      let frame;try{frame=await chrome.webNavigation?.getFrame({tabId,frameId:0});}catch{}
+      if(!frame?.documentId || !frame.url || frame.errorOccurred)throw unverified('DOCUMENT_UNAVAILABLE');
+      assertSupported(frame.url,options);
+      if(!options.allowLocal)await destinationAllowed(frame.url);
       return frame.documentId;
     }
-    return {document};
+    async function isReady(tabId) {
+      try{
+        const documentId=await document(tabId,{allowLocal:true});
+        if(readyDocuments.get(tabId)===documentId)return true;
+        // DOMContentLoaded may predate this worker (restart / late install).
+        // Ask the exact current document; ignore a reply from any other id.
+        const out=await chrome.scripting?.executeScript?.({
+          target:{tabId,documentIds:[documentId]},world:'ISOLATED',func:()=>document.readyState
+        });
+        if(out?.[0]?.documentId!==documentId)return false;
+        const state=out[0].result;
+        if(state!=='interactive' && state!=='complete')return false;
+        readyDocuments.set(tabId,documentId);remember(readyDocuments);
+        return true;
+      }catch{return false;}
+    }
+    return {document,isReady,assertSupported};
   }
-  const api={publicAddress,create};
+  const api={publicAddress,create,assertSupported};
   if(typeof module!=='undefined' && module.exports)module.exports=api;else root.MyBrowserNetwork=api;
 })(globalThis);

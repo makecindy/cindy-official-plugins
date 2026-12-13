@@ -1,0 +1,56 @@
+import './baguette/clipboard.test.cjs';
+import './baguette/audio.test.cjs';
+import './baguette/memory-mode.test.cjs';
+import './baguette/resource-usage.test.cjs';
+import './baguette/manage-selection.test.cjs';
+import './baguette/manage-splitter.test.cjs';
+import './baguette/control-page.test.cjs';
+import './baguette/keyboard-events.test.cjs';
+import './baguette/stream-recovery.test.cjs';
+import './baguette/viewer.test.cjs';
+import './baguette/vendor-security.test.cjs';
+import './baguette/core-contract.test.cjs';
+import './baguette/map.test.cjs';
+import './baguette/viewer-auth.test.cjs';
+import './baguette/viewer-restart.test.cjs';
+import './baguette/native-release.test.cjs';
+import './baguette/paste-compat.test.cjs';
+import './baguette/screen-pieces.test.cjs';
+import './baguette/wheel-overlay.test.cjs';
+import './baguette/native-contacts.test.cjs';
+import './baguette/gesture-cancellation.test.cjs';
+import './baguette/fold-orientation.test.cjs';
+import './baguette/runtime.test.cjs';
+import './baguette/device-manager.test.cjs';
+import './baguette/defaults-routes.test.cjs';
+import './baguette/control-model.test.cjs';
+import './baguette/vendor-syntax.test.cjs';
+import './baguette/agent-tools.test.cjs';
+import './baguette/idle-in-use.test.cjs';
+import './baguette/task-view.test.cjs';
+import './baguette/remote-viewer.test.cjs';
+import './baguette/remote-task.test.cjs';
+import './baguette/remote-chrome.test.cjs';
+import './baguette/viewer-session.test.cjs';
+import './baguette/review-invariants.test.cjs';
+import './baguette/page-rpc.test.cjs';
+import './baguette/device-identity.test.cjs';
+
+import "./baguette/platform-screen.test.cjs";
+import './baguette/platform-stage.test.cjs';
+import './baguette/trackpad.test.cjs';
+import './baguette/spatial.test.cjs';
+import './baguette/native-spatial-protocol.test.cjs';
+import './baguette/agent-health.test.cjs';
+import './baguette/android.test.cjs';
+
+import './baguette/android-parity.test.cjs';
+import './baguette/android-gestures.test.cjs';
+import './baguette/physical.test.cjs';
+import './baguette/physical-live.test.cjs';
+import './baguette/physical-agent-live.test.cjs';
+import './baguette/live-screen.test.cjs';
+
+import './baguette/gesture-projection.test.cjs';
+
+import './baguette/device-lifecycle.test.cjs';

@@ -16,26 +16,50 @@ call_tool(name:"schema", args:{_positional:[service, method]}) # 某操作的完
 
 `schema` 只描述服务命令；其他命令的参数用 `args._help:true` 查看。`schema` 会在 metadata 缓存到期时做一次最多 5 秒的刷新，并在服务不可用时继续使用 embedded/cache；各 service 的 `--help` 反映当前进程启动快照。真实 operation 执行前若发现更新后的 catalog，CLI 会停止并要求重跑，避免按旧的字段或风险策略发请求。Skill 负责流程编排，不能补造 metadata 未声明的 operation、字段或副作用。
 
+### 升级通知
+
+收到 `call_tool` 返回结果里的 `_notice.update` 或 `_notice.skills`（成功时在 `result.envelope._notice`，失败时在 `data._notice`；`auth login-start` / `auth login-wait` 由插件编排、不返回 CLI envelope，成功时在 `result._notice`）时，说明可更新的版本或技能状态；在当前业务步骤完成后处理升级，不要在上传、绑定或提审中途替换二进制，也不要把通知当成业务失败。安装与升级由用户在终端执行 `taptap-cli update`（本插件不提供 CLI 自更新，也不要改用 Bash 绕过本插件），把该入口告诉用户即可。升级后在设置页核对版本，或用 `call_tool(name:"version")`、`call_tool(name:"skills", args:{_positional:["status"], json:true})` 核对实际执行路径的版本与 skills 同步结果，不只看安装命令退出码。排查未升级时请用户在终端运行 `taptap-cli update --check --json`，区分自动通知禁用、缓存检查状态和实际执行路径；CI 默认不提示，由部署/维护流程显式检查。
+
+`_notice.update_check` 只表示自动检查未完成，不证明存在新版。业务任务结束后可请用户在终端执行一次 `taptap-cli update --check --json`；网络仍不可用时报告未确认，不循环检查、不因此中止业务任务。
+
+### 反馈通知
+
+同一个 `error.subtype` 在 30 分钟内第二次失败时，CLI 会在同一个 `_notice` 里附带 `_notice.feedback`，内容是已脱敏的复现命令。它不是业务失败，也不代表应该重试：先按错误信封的 `hint` 修正输入或补齐 auth/scope；仍失败时按 [feedback](taptap-suite/references/feedback.md) 判断是否值得上报。上报是写操作，同样先 `dry_run: true` 预览、用户同意后再 `yes: true`。`invalid_argument` 不会触发这条通知——那是自己写错了参数。
+
+## 交互提问方式
+
+需要用户作出选择或补充必要信息时，优先调用当前宿主可用的交互提问工具（如 `request_user_input_async`，或当前模式允许的 `request_user_input`），不要仅在聊天中列出问题。遵守工具的模式、选项数量和输入能力限制，不为弹窗切换工作模式；工具不可用时才退回简短文字询问。
+
+先用一句话说明已知信息，再通过弹窗收集同一阶段的相关缺项，通常每轮 1–3 个问题。有固定业务选项就沿用表单上的选项名称；标题、链接、时间等用自由输入。用户已明确的信息直接沿用；依赖前一选择的问题等回答后再问，已给齐则直接继续。只读查询不触发配置问卷。
+
+预选项或未回复不算选择、授权；收到回答前不执行依赖该答案的操作，可继续独立的只读检查。需要图片或文件时在聊天中说明上传要求，不使用仅支持文本的提问工具索要附件。进度、预览和结果仍用聊天文本；沿用现有执行授权，不为使用弹窗重复索要确认。具体业务选项与分支见当前业务手册的 runbook「信息确认」。
+
 ## JSON 输入和输出
 
 - `--dev-id` / `--app-id` 只在 operation 声明对应 scope 字段时存在；其余业务字段统一放入 `--data`。
-- 动态命令的 `--data` 是完整 operation input；CLI 按 OpenAPI `inputs` 拆分 query 和 body。
-- 短 JSON 可 inline；复杂或多行 JSON 用 `@file`，文件必须位于会话工作目录（CLI 以会话工作目录为 cwd 解析该相对路径）。经本插件调用时没有可用的 stdin，`-` 不可用。
-- CLI 默认输出 JSON，普通命令、脚本、Skill 示例和生成命令都不追加冗余的 `--format json`。只有命令自身默认输出文本或原始内容，而调用方明确需要结构化 JSON 时才显式追加；切换人类可读或流式输出时使用 `pretty` / `table` / `ndjson` / `csv`。
+- 动态命令的 `--data` 是完整 operation input；CLI 按接口定义的 `inputs` 拆分 query 和 body。
+- 短 JSON 可 inline；复杂或多行 JSON 用 `@file`：本地文件可用相对路径或会话工作目录内的绝对路径，允许子目录，但解析 `..` 和符号链接后的目标必须仍在工作目录内；文件还必须是 **UTF-8 无 BOM** 的 JSON。经本插件调用时没有可用的 stdin，`-` 不可用；插件直接把 JSON 作为参数传给 CLI，没有 shell 引号问题，`data` 解析失败只可能是内容、文件编码或路径越界不对。
+- `data` 解析失败且请求没有发出时，先修正 JSON 语法与文件编码再重试；不要把修复输入误报成修复服务端。
+- 自动读取资质字段时，按[资质手册](taptap-suite/references/taptap-qualification/MANUAL.md)选择对应查询并显式传 `json:true`，包括在伪终端中执行。在默认语言的交互终端中，直接查询时会显示办理摘要。
+- 其他动态接口默认输出 JSON，普通命令、脚本、Skill 示例和生成命令都不追加冗余的 `--format json`。只有命令自身默认输出文本或原始内容，而调用方明确需要结构化 JSON 时才显式追加；切换人类可读或流式输出时使用 `pretty` / `table` / `ndjson` / `csv`。
 - JSON 是 agent 的执行输入，不是默认用户话术。回复用户时按“结论 -> 当前状态/缺口 -> 风险 -> 下一步”组织，把字段 ID、camelCase key、数值枚举和内部工具名翻译为业务标签；用户未要求调试时，不贴完整 raw JSON、schema 或底层请求。
-- 请求预览与命令计划是内部执行信息，不回显给用户；面向用户只做业务抽象，说明动作、作用范围与影响，不暴露接口地址、方法、参数或原始命令。
+- 默认将请求预览与命令计划留在内部执行层；面向用户说明业务动作、作用范围与影响。只有用户明确要求 CLI 用法、可复制命令、接口调试或技术测试方案时，才展示相关命令和必要参数；即使如此也不输出凭据。
+- 用户要求“方案/计划”本身不等于要求命令教程：默认给业务步骤、所需信息和完成标准，不复述整个 runbook、状态机或环境初始化脚本。
+- 查询结果、拟执行动作和已执行结果分开表述。遇到阻塞时先说明当前无法完成什么、实际原因和最小解决步骤，不继续倾倒后续全部命令，不把计划写成已完成。
+- 候选对象以名称、所属厂商、平台和业务状态展示；仅在同名消歧、任务恢复或用户排错需要时附必要 ID。已知对象与授权直接沿用，不要求用户搬运内部字段。
+- 回复只展开当前任务需要的信息；不要为解释一句业务状态同时附原始字段、枚举、接口名及 JSON。具体展示口径见所选业务手册的“面向用户的回复”。
 
 ## 身份和资源 scope
 
-业务命令通常需要 `developerId` 和 `appId`。用户没给 ID 时：
+业务命令通常需要 `developerId` 和 `appId`。先按当前 operation 的 schema 判断 ID 的角色，再决定是否需要发现调用 scope：
 
-1. 如果用户已给明确的 `developerId` / `appId`，直接使用，不要先跑身份探测命令。
+1. 如果用户已给明确且适用于本次操作的调用 scope，直接使用，不要重复跑身份探测。目标资源 ID 不一定是调用 scope：跨论坛读帖时，论坛 URL 中的 App ID 用于 `args.data.forum_app_id`，`developer_id` / `app_id` 仍使用已授权组合，见 [业务路由](taptap-suite/references/business-routing.md)中的社区管理手册。
 2. 如果缺 `developerId` 且用户只给厂商名、账号描述或“我的厂商”，再转 `taptap-identity` 查厂商候选。
 3. 如果缺 `appId` 且用户只给游戏名、截图或“这个游戏”，用已知 `developerId` 调 `app +list --kw` 查游戏候选。
 4. 只有出现未登录、权限不足或用户明确询问当前账号时，才运行 `auth status --json`。
 5. 多候选让用户选，不自动取第一项。
 
-不要说 CLI 已经“切换页面”。CLI 只是在命令参数中携带目标 scope。
+不要说 CLI 已经“切换页面”。CLI 只是在命令参数中携带目标 scope。登录或权限恢复按 CLI 授权流程处理,不要求用户在对话中提供 token。
 
 ## 写操作确认协议
 
@@ -44,26 +68,18 @@ call_tool(name:"schema", args:{_positional:[service, method]}) # 某操作的完
 | 普通字段写入 | 改简介、推荐语、素材字段 | read-before-write；带 `expected`；返回 diff |
 | 高影响写 | 提审、撤审、定时、修改测试配额 | 先 `--dry-run` 或展示预览；用户确认后 `--yes` |
 | 不可逆写 | 立即上线、结束测试、重置草稿、删除批次 | 必须展示动作、对象、范围、后果；确认后执行 |
-| 风险核对 | 提审复核返回风险数据不可用且要求确认 | 展示对应 warning；`--yes` 不代表已核对；仅传当前 schema 声明的确认字段 |
-| 协议同意 | `analyze-app-status` 返回 SCE 类 blocker | 先展示协议名称与 URL（如《创意工坊内容授权协议》 `https://www.taptap.cn/doc/ugcgame-agreement`）；用户明确同意后按 `agree-sce-agreement` 签署，再重查确认 blocker 消失；`--yes` 不代表用户已同意协议 |
+| 风险核对 | 写入前返回风险提示并要求确认 | 展示对应 warning,只使用当前 schema 声明的确认字段。`yes` 仅确认执行动作 |
+| 协议同意 | 业务要求签署协议 | 展示协议名称和 URL,取得用户明确同意后按业务流程签署并回读。`yes` 仅确认签署动作 |
 
-### 提审意图门禁
+用户仅要求准备、上传或查询时,按当前已授权的动作处理。进入提审、发布等后续流程需要对应动作的明确授权,具体门禁以业务手册为准。
 
-- “上传包体”“补资料”“绑定包体”“查询准备度”“处理这个版本”“更新版本”“帮我上架”等泛化请求，不包含提交审核意图；不得调用 `precheck-app-review`、`prepare-review-snapshot` 或 `submit-app-review`。本节词表是唯一口径，各业务 skill 不得另立清单。
-- “正式上线”“发新版”或创建后选择“正式上线”只表示目标方向，不等于“提交审核”确认。只能提示准备状态和提审选项；调用 `precheck-app-review` 前仍要取得用户明确说出“提交审核”或“提审”。
-- 明确提审后按当前 schema 固定走 `prepare-review-snapshot` → `precheck-app-review` → 单独最终确认 → `submit-app-review --yes`。三步必须使用同一个 scope，并用 `version_id` 校验第 2、3 步仍在复核第 1 步的同一版本（`revision` 只有第 1 步返回，仅用于日志）；`submit-app-review` 只传 `release_schedule`。前两步为 `read`，无需 `--yes`；`submit-app-review` 为 `write`，需 `--yes` 与稳定幂等键。
+metadata 命令只要暴露 `--idempotency-key`，预览和真实写入都必须传稳定的意图 key；同一业务意图从 `--dry-run` 到用户确认后的 `--yes` 必须复用同一个 key，只有业务意图变化时才生成新 key。key 只用可打印 ASCII（如 `bind-main-1`）：中文文件名或标题会让 CLI 在发请求前拒绝，CLI 不会自动转码或替换。
 
-`--dry-run` 只打印请求，不访问服务端。当前 metadata 将 `prepare-review-snapshot` 和 `precheck-app-review` 标记为 `read`，无需 `--yes` 即可取得真实结果；`submit-app-review` 仍为 `write`，需 `--yes` 与稳定幂等键。CLI 不在本地覆盖这个风险分类。
-
-metadata 命令只要暴露 `--idempotency-key`，预览和真实写入都必须传稳定的意图 key；同一业务意图从 `--dry-run` 到用户确认后的 `--yes` 必须复用同一个 key，只有业务意图变化时才生成新 key。
+`create-draft` / `reset-draft` 强制显式提供非空 `--idempotency-key`，包括 `--dry-run`。相同 app 的不同创建/重置意图不能复用旧 key；同一意图的超时重试必须保留原 key，不能每次随机生成。遇到 `idempotency_conflict`、`failed_precondition` 或 `result_unknown` 先用 `list-app-versions` 回读核对，不得自动换 key 重做。发布兼容期间旧缓存也可能冲突，只有确认要发起新操作才生成新 key。
 
 遇到 `confirmation_required` 或 exit code 10 时，不要当普通错误。向用户确认后用原命令追加 `--yes` 重试；用户未确认就停止。
 
 如果用户已在当前对话明确确认，首个真实写命令必须直接追加 `--yes`；不要故意先省略 `--yes` 来触发 `confirmation_required`。创建游戏的标准流程是先用 `--dry-run` 预览，用户确认后用相同 `--data` 追加 `--idempotency-key` 和 `--yes` 创建一次。
-
-`prepare-review-snapshot` 返回的 `warnings` 非空时，先展示无法确认的事实并让用户自行核对。当前 `submit-app-review` schema 只接受 `release_schedule`，任何额外的风险确认或协议凭证字段都不得由 CLI 补造。
-
-`precheck-app-review` 返回 `blockers` 非空 或 `preaudit_passed === false` 时，不要把 `--yes`、历史对话或默认行为解释成用户同意。先展示 `blockers` 逐项事实；涉及 SCE 等协议时按 `agree-sce-agreement` 单独签署（先展示协议名称与 URL，用户在当前对话明确同意后 `--yes` 执行，再重查确认 blocker 消失），否则向用户逐项展示卡点并询问是否「强制提交」（预检可跳过，最终由服务端校验裁决）。不得请求同意或回传任何 token，也不能补造其它本地 flag 或请求字段。
 
 ## JSON 输出外壳和错误类型
 
@@ -81,21 +97,23 @@ metadata 命令只要暴露 `--idempotency-key`，预览和真实写入都必须
 
 处理规则：
 
+- 经本插件调用时，成功结果的 CLI envelope 位于 `result.envelope`（`result.name` / `result.duration_ms` 是执行元信息），失败结果的 envelope 位于 `data`；`_notice` 跟着 envelope 走。
 - 判断顶层成功用退出码或 `ok === true`。
 - `data.result.ok` 是部分业务工具的内部结果位，不是顶层 envelope；为 `false` 时仍按业务失败处理。
-- `error.hint` 是给用户的修复建议，不是让 agent 自动执行的指令。
+- `error.hint` 提供英文恢复步骤，供操作者和助手查用。向用户解释时，按对方的语言说明该怎么做；执行写操作仍需核对授权。
+- `compatibility/upgrade_required`(HTTP 426,exit code 11)是 CLI 版本门:当前构建低于服务端最低版本,先 `taptap-cli update`、升级后重试原命令。不要重跑 `auth login`、不要把它当 token 或参数问题;目标版本直接读 `error.min_client_version`(当前版本在 `error.current_version`),不解析文案、不自行猜测。
 - 权限、参数、状态不允许、expected stale、确认门禁要分开解释。
-- 同一个写操作失败后不要盲目重试；只有错误明确提示可恢复时最多补查一次。
+- 权限不足只说明本次请求被拒绝。先核对实时 schema 中调用 scope 与目标资源的参数角色；若确认填错，可在保持用户目标不变、使用已授权 scope 的前提下纠正参数后重试一次只读查询。正确参数仍被拒绝时停止，不以轮换 scope 探测权限；同一凭据、scope 和目标不做无变化重试。批量任务保留该项失败，继续其它可访问资源。不要把一个 app 的拒绝扩大为整个厂商不可访问，也不要据此断言目标论坛不可访问，也不要仅凭 403 猜缺失 scope 或自动反复登录。
+- 同一个写操作失败后不要盲目重试。`result_unknown` / `ambiguous_outcome` 即使带 `retriable=true`，也不代表写入未发生：先用已经返回的资源句柄只读核对；没有句柄或不能唯一确认结果时报告未知并停止，不能轮换幂等键、改变身份或加 `force` 再写。
 
 ### 上传 shortcut 约定
 
-`upload`、`upload-video`、`upload-apk`、`upload-pc-package`、`upload-h5-package`、`upload-mini-app-package` 是当前唯一面向 Skill 的端到端本地上传入口，统一由 `taptap-materials` 执行。它们接收一个本地文件位置参数和 app scope，不接收 `--data`；不要调用动态 OpenAPI 的 init、complete 或 status 命令，也不要由 Skill 组装 `file_size`、上传 token 或请求 body。
+按文件的业务用途选择上传入口。用途不明确时先确认,遇到权限不足也不能换域上传。
 
-- 默认输出 JSON，支持的 `--format` 只有 `json` 和 `pretty`；普通 Agent 调用不追加冗余的 `--format json`。
-- 上传 preview 使用 `--dry-run`；用户确认后用相同文件与 scope 追加 `--yes`。省略 `--yes` 的确认门禁是 exit code `10`。
-- 顶层 `ok=true` / exit code `0` 才表示 shortcut 成功。部分失败或其它错误是非零退出；保留响应中已有的远端句柄，只重试没有句柄的文件。
-- 六个 shortcut 都注册 `--idempotency-key`（省略时由 CLI 自动派生），但只有图片必须显式提供稳定 key。视频 preview 会读取实时 `video_spec`，其它四个 preview 不发送网络请求。
-- H5 上传任务和遗留 Tap 小游戏上传任务的状态与恢复由 CLI task workflow 负责；Skill 只能使用 `task +list|get|resume`，不能重新发起协议阶段。
+- 先用该入口的 `dry_run: true` 核对文件、目标和 scope。预览不执行上传写入,是否读取业务数据以对应入口的说明为准。即使预览在本地完成,CLI 启动时也可能刷新命令目录。确认覆盖同一文件、目标和业务意图后,使用 `yes: true` 和该入口要求的确认参数执行。`confirmation_required`(exit code 10)表示仍缺执行确认。
+- 同一上传意图需要传 `idempotency_key` 时,在预览、确认执行和允许的重试中复用原值。是否必填、能否由 CLI 派生以及如何恢复,以各入口的约定为准。
+- 常规调用按上述格式约定读取 JSON。退出码 `0` 或顶层 `ok=true` 表示本次命令成功,再按回执区分预览、受理和实际完成的阶段。后续绑定、发帖或提审仍按各自流程和授权处理。
+- 使用已选业务入口,上传凭证和协议阶段由 CLI 管理。失败或部分完成时,按文件或任务记录已完成的阶段,保留已有的远端句柄和本地任务 ID。按该入口的恢复流程回读或从已知阶段续跑。只有确认原上传未生效且流程允许时才重传文件。结果仍未知时停止重传和依赖该结果的写入。
 
 ## 人工页面交接和链接输出
 
@@ -104,7 +122,7 @@ metadata 命令只要暴露 `--idempotency-key`，预览和真实写入都必须
 1. 先说明用户现在要做的动作，再给入口；不要只说“CLI 暂不支持”并等待用户追问链接。
 2. URL 单独占一行且只展示一次。不要使用 `[名称](URL)`、`URL (URL)` 等 Markdown 或括号包装，也不要在同一回复的标题、正文和列表中重复同一 URL。
 3. URL 使用 CLI 当前环境或本次服务端响应提供的原始地址；不要追加 `utm_*` 等追踪参数，也不要为了找已知官方入口调用网页搜索。当前环境未知时，可用 `call_tool(name:"auth status", args:{offline:true})` 只读取得 `data.serverUrl`，不要为解析入口验证 Token 或访问网络。
-4. 服务端本次返回完整 `page_url` 时原样使用。当前 DC 契约不返回 `page_path`，不要自行补全或拼接页面路径。
+4. 服务端本次返回完整 `page_url` 时原样使用。资料自查、资质和隐私办理只展示本次结果中可公开的后台链接；没有公开链接时给出后台菜单路径，省略内部环境名称和地址。当前接口不返回 `page_path`，不要自行补全或拼接页面路径。
 5. 固定且已确认的官方入口可以直接提供；没有可靠入口时明确说明“当前没有可确认的页面链接”，不要猜路径、搜索替代入口或把内部 API 地址当成用户页面。
 6. 提供入口不等于已经打开页面、切换网页 scope 或获得浏览器自动化授权；只有用户明确要求时才执行页面操作。
 
@@ -171,3 +189,17 @@ metadata 命令只要暴露 `--idempotency-key`，预览和真实写入都必须
    “无法确认”；不能用“素材都已处理”等总括语句替代逐项状态。
 7. 用户确认上传前，候选必须明确标记为“待确认上传”；图片预览、机器校验通过和素材库
    收录都不能表述成已写入资料字段或已通过审核。
+
+## 面向用户的用语
+
+向用户说明已完成什么、还缺什么、下一步怎么做，使用对方的语言。沿用 ICP、IP 授权等业务术语。结果汇报、操作受阻说明、用户确认问题和网页办理指引都遵守这一要求。说明状态对办理的影响，例如“草稿已保存，还需提交审核”“已提交，正在等待审核结果”。工具响应是判断依据，不是回复模板；表格标题、列表和括号内说明同样不得夹带字段名、状态码、布尔值、内部工具名或数值枚举。用户明确要求命令、接口或调试信息时，才按需提供准确原值。
+
+进度消息也面向业务用户，直接说正在核对的事项，例如“我在查隐私声明是否已提交审核”。读取手册、帮助或测试记录的过程留在执行记录里。用户需要附件时，用“完整操作记录”“查询结果”等名称链接到实际文件。
+
+优先使用服务端审核意见和已验证的状态含义，结合当前对象与操作解释影响。阻断项说明“什么阻止了当前操作”，风险提示说明“什么仍需关注”，不要把告警一律说成不能提交。响应只有代码而含义未确认时，说明具体哪项状态无法确认并查询依据，不按英文单词猜业务结论。
+
+例如，创建结果说明“游戏草稿已创建，包体类型已保存”；包体未绑定则说明“尚未绑定主包体，下一步上传并选择 H5 包体”。已有资质生效而修改被驳回时，说明“当前资质仍有效，修改申请被驳回”，再给具体原因。不要把这些句子改成字段与等号的列表。
+
+游戏、厂商、活动优先显示名称；仅在同名区分、定位对象或用户明确需要时提供编号，并使用“游戏编号”“厂商编号”等业务标签。保留 H5、Android、iOS、Windows、TapTap 等产品或平台名称，以及实际文件名、路径和链接。
+
+信息不足时，指出无法确认的具体事项及其影响。需要网页办理时，说明办理内容，提供已验证且与当前环境一致的页面链接；没有可验证的直达链接时，说明这一限制并给出已确认的后台导航路径。用户办理后，重新查询状态再报告结果。

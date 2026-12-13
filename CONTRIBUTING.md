@@ -11,13 +11,20 @@ maintained in separate repositories and are outside the scope of this repository
 
 ## Before you start
 
+- Read [Plugin Design Principles](docs/plugin-design-principles.md) first:
+  design plugins primarily as Cindy's eyes (read tools), ears (silent
+  `routineEvents`), and hands (safe writes). Avoid default custom cards,
+  unnecessary UI panels, or direct session push intrusion — let Cindy and
+  the user's teammates decide when and how to present or batch interactions.
 - Read [`README.md`](README.md) first. It is the source of truth for the
   repository layout, the plugin list, the review standards, and the publish
   flow; this guide does not duplicate them.
-- The plugin-authoring contract lives in this repository: `README.md`, this
-  guide, the pinned Manifest validator under `.tests/contracts/`, and the
-  packaging checks. It is independent of the Agent or harness used to create
+- The repository's source, validation, and publishing contract lives here:
+  `README.md`, this guide, the pinned Manifest validator under `.tests/contracts/`,
+  and the packaging checks. It is independent of the Agent or harness used to create
   the files. Cindy Forge commands are optional shortcuts only.
+  For Host API details, follow the target version's bundled reference through the
+  [version and capability map](docs/plugin-authoring.md#target-host-reference-and-capability-map).
 - Use the [authoring and migration reference](docs/plugin-authoring.md) for
   field mappings and concrete runtime calls. The implementing Agent handles
   adaptations from existing code; authors do not need to supply migration steps.
@@ -39,8 +46,9 @@ maintained in separate repositories and are outside the scope of this repository
 Start with the
 [harness-independent quick path in `README.md`](README.md#harness-independent-quick-path):
 
-1. Align the design and minimum capabilities, then create a new root-level
-   plugin directory using ordinary file operations.
+1. Align the design and minimum capabilities, verify the target Host version,
+   and choose a user-supplied icon or obtain consent before generating one.
+   Then create a new root-level plugin directory using ordinary file operations.
 2. Start from the documented Manifest-v3 and `main.js` examples. Do **not** copy
    an existing official plugin's `ghost.json`: unchanged official plugins may
    intentionally retain legacy v2 manifests. Existing source may be consulted
@@ -52,18 +60,36 @@ Start with the
 5. If the chosen harness exposes Cindy Forge commands, they may replace the
    manual scaffold/package steps, but they do not change the source format or
    the review contract. Installation still requires an explicit user request.
+   Do not retain a scaffold placeholder icon. Official repository changes are
+   published through PRs; client community submission and organization publishing
+   are separate paths, not substitutes for an official-plugin PR.
 6. Before opening an official-plugin PR, add the `provisioning.json` entry and
    complete exactly four locale resources: `zh-CN`, `en`, `ja`, and `ko`.
 
 For large prebuilt dependencies, follow the [dependency guide](docs/binary-dependencies.md):
 retain local outputs for debugging, commit only source/declarations/licenses,
 and let CI download and package. Python is not a local development prerequisite.
-You may open a Ready PR with device verification unchecked, download a test package
-from **Verify pull request** Artifacts, verify it on stable/Beta Cindy, then check
-the attestation. Upload runs before that gate, so a failure of only the final
-attestation still leaves the artifact available; fix earlier test/build failures
-first. Packages expire after 7 days, are unreviewed, and never go to Platform/OSS.
-Record source identity and package hash; green CI alone is not device verification.
+You may open a Ready PR to obtain test packages from **Verify pull request**
+Artifacts (retained 7 days, unreviewed, never pushed to Platform/OSS).
+
+**What happens after submission:**
+
+- **Verify pull request** runs with read-only permissions (no publishing
+  secrets) and checks manifest contracts, locales, provisioning, changed-plugin
+  tests, and dry-run packaging. First-time fork runs may wait for maintainer
+  workflow approval.
+- **PR contributor guidance** maintains one comment for DCO and fork-run status.
+  It reads metadata only and never executes PR code.
+- **Tiered merge (L1 / L2 / L3)**: routine updates to existing plugins (L1 —
+  especially by maintainers or plugin owners listed in
+  `.github/plugin-owners.json`) merge directly once CI is green, Greptile
+  approves, and Codex reports no P0/P1 defects. Manual Cindy device testing is
+  not a merge gate; release QA happens on Global Plugin Platform after merge.
+  Boundary changes (L2: new plugins, `audience: "all"`, widened permissions/hosts,
+  or unready OAuth/host grants) and repo governance changes (L3) require
+  maintainer confirmation.
+
+See the [review contract](.greptile/rules.md) for the complete decision rules.
 
 The `*.test.mjs` files under `.tests/` run on Node's built-in test runner:
 
@@ -110,9 +136,12 @@ do not edit the generated `dist/maker.js` by hand.
    plugin directory as the scope — for example
    `fix(qq-mail): validate the move result`. Available types: `feat`, `fix`,
    `refactor`, `perf`, `chore`, `docs`, `test`, `revert`, `build`, `ci`.
-3. **Any change to plugin content must bump `ghost.json`'s `version` in the same
-   pull request.** The new `major.minor.patch` SemVer must be greater than the
-   version on `main`; otherwise CI blocks the pull request.
+3. **Do not downgrade `ghost.json.version` below `main`.** Manual patch bumps
+   are optional for routine plugin updates — `.github/scripts/package-plugin.sh`
+   automatically computes a strictly increasing `major.minor.patch` SemVer on
+   `main` when `ghost.json.version` is unchanged (eliminating version-bump merge
+   conflicts across parallel PRs). Bump `ghost.json.version` manually when you
+   want an explicit minor or major version jump.
    The same change must migrate an existing schema-v2 manifest to
    `schemaVersion: 3`: add `minCindyVersion`, remove `slots`, and express the
    same capabilities through their direct fields. Follow the
@@ -128,38 +157,60 @@ do not edit the generated `dist/maker.js` by hand.
    historical release is delivered instead; without one, the plugin is hidden.
    Desktop treats that Server selection as authoritative and does not add a
    second `minCindyVersion` filter or install confirmation, so keep this field accurate.
-4. When changing `ghost.json` tool declarations (`tools[].description` or
-   parameters), explain the impact on Agent behaviour in the pull request
-   description — that description is the usage manual the Agent reads.
-   Check the Cindy device verification item only after installing every
-   changed plugin's packaged `.cindy` on a real device running a stable production
-   or Beta Cindy build and exercising its core functionality. If a plugin
-   declares `minCindyVersion`, that Cindy build must be greater than or equal to
-   it. Lowering or removing the field expands claimed compatibility and
-   requires maintainer review.
+   Release notes in `ghost.json.releaseNotes` are **optional, but strongly recommended**
+   for version updates. Provide one plain-text original in a single language.
+   Enter translations separately for each language on the marketplace platform.
+   Missing or empty notes do not block validation or publication.
+   See the [release-note format and prompt](docs/plugin-authoring.md#release-notes-optional-strongly-recommended).
+4. When changing tool declarations, note any Agent-facing behavior changes and
+   include the automated tests you ran. Manual Cindy client verification is not
+   a merge gate for routine updates. If you change OAuth scopes or depend on an
+   unready Cindy host authorization, list the scope, platform approval, and host
+   release status in the PR description.
 
-Every non-draft pull request is verified by the `Verify pull request`
-workflow: it runs the Server/Desktop delivery contract, localization and
-provisioning gates, runs the `*.test.mjs` tests of every changed plugin
-(installing that plugin's dependencies first), and dry-runs the exact packaging
-step the publish pipeline uses. For every changed plugin package, CI also
-requires the Cindy device verification checkbox in the pull request body.
-The actual upload still happens only after merge to `main`.
+Every non-draft PR's **Verify pull request** runs the Server/Desktop contract,
+localization, provisioning, changed-plugin tests and actual dry-run packaging.
+CN uploads remain removed; merging or manually dispatching from main submits
+Global pending releases.
 
 5. Review the complete diff and confirm it contains no credentials, unrelated
    generated files, or an accidentally committed `node_modules`.
-6. Wait for review; do not push directly to `main`. After a merge to `main`, the
-   regional workflows submit changed packages to Plugin Platform. CN and Global
-   review independently; a package becomes visible in a region only after that
-   region approves it.
+6. Wait for review; do not push directly to `main`. After merge, changed packages
+   are submitted to Global Plugin Platform. Approval is required before a release
+   becomes visible to compatible clients. CN submission remains removed.
 7. Paired bilingual documents move together: a pull request that changes
    `README.md`, `CONTRIBUTING.md`, or any other document with a `.zh-CN`
    counterpart must update both files in the same pull request, and vice
    versa. A pull request that updates only one side will not be merged.
 
-Bug fixes and small improvements are welcome as direct pull requests. For a new
-official plugin, open an issue first to discuss positioning and boundaries
-(avoiding overlap with existing plugins), then submit a pull request once aligned.
+Bug fixes and small improvements are welcome as direct PRs (L1 fast-lane).
+New plugins, built-in providers, and audience changes require **no prior
+proposal approval** — you can open a PR directly (a proposal issue or Draft PR
+is optional), and maintainers confirm the L2 boundary during PR review against
+the standard below.
+
+### Admission and audience
+
+Apply this uniformly. When a useful plugin does not clearly earn `all`, accept
+it as opt-in instead of waiting for a case-by-case decision.
+
+1. `audience: "all"` (installed for everyone): most users benefit; works out of
+   the box with no self-obtained third-party key or account; not tied to one
+   person's or one team's workflow; stable quality. Popularity or many
+   submissions alone never justify `all`.
+2. Accept as opt-in (provisioning audience `{ "emails": [] }`; users choose it
+   in the marketplace): useful but niche, or needs the user's own key or account.
+3. Not accepted: very personal (serves only the author's own data, workflow, or
+   private service), a pure demo or sample (put it in `docs/` instead), or
+   something the agent can already do directly without a plugin.
+
+The `author` field must be the real author, not an impersonation of the official
+team. A mismatch is a concrete review finding. L2 boundary confirmations (new
+plugins, widening to `all`, permission/credential/autonomous-host/subprocess
+widening) and L3 repository governance changes (`.github/workflows/**`,
+`.greptile/**`, `AGENTS.md`, `.github/plugin-owners.json`, weakening `.tests/`
+gates, renaming or deleting a published plugin) require maintainer confirmation
+or approval before merge.
 
 ## Licensing of contributions (DCO)
 
@@ -237,8 +288,10 @@ platforms. New plugins and binary additions/modifications trigger the check;
 source/docs-only edits and binary deletions do not force legacy migrations.
 Both paths retain license/review/package-size requirements.
 Custom build hooks are not accepted.
-Dependency declaration changes require a plugin version bump and maintainer
-review of provenance, hashes and redistribution licenses.
+Dependency declaration changes require a plugin version bump and review of
+provenance, hashes and redistribution licenses. Routine maintenance can be reviewed
+automatically; real permission/trust expansion or missing evidence needs maintainer
+attention.
 `node --test .tests/binary-dependencies.test.mjs` runs the offline packaging
 regressions; PR CI also dry-runs the actual changed packages. Downloads and
 packaging run separately from the OIDC publishing job.

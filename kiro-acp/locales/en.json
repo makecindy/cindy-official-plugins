@@ -1,0 +1,5 @@
+{
+  "name": "Kiro Harness",
+  "description": "Run local Cindy tasks with the Kiro CLI (kiro-cli) installed and signed in on this computer.",
+  "whenToUse": "Use when running local Cindy tasks with Kiro through the local kiro-cli agent."
+}

@@ -10,11 +10,16 @@
 
 ## 开始之前
 
+- 先读[插件设计理念](docs/plugin-design-principles.zh-CN.md)：把插件定位成 Cindy 的
+  眼睛（只读工具）、耳朵（静默 `routineEvents`）和手（安全写操作），默认不做自绘
+  卡片、多余界面和直接会话推送，把呈现方式与打扰节奏交给 Cindy 和伙伴。
 - 先读 [README.zh-CN.md](README.zh-CN.md)：仓库结构、插件清单、审查标准和发布流程
   都以它为准，本指南不重复维护副本。
-- 插件编写契约就在本仓库中：`README.zh-CN.md`、本指南、`.tests/contracts/` 中固定
+- 本仓库的源码、校验与发布契约由 `README.zh-CN.md`、本指南、`.tests/contracts/` 中固定
   版本的 Manifest 校验器和打包门禁共同组成正本。无论用哪一种 Agent 或 harness
   创建文件都遵循同一契约；Cindy Forge 命令只是可选捷径。
+  Host API 细节从[版本与能力导航](docs/plugin-authoring.zh-CN.md#目标宿主参考与能力导航)
+  进入目标版本随包参考。
 - 字段映射与具体运行时调用见[插件编写与迁移参考](docs/plugin-authoring.zh-CN.md)。
   执行任务的 Agent 根据现有代码处理适配，作者不需要自行提供迁移步骤。
 - 增加 Manifest 字段前先判断谁执行：插件工具是否执行由既有 Agent 授权决定；普通
@@ -31,7 +36,8 @@
 从 [`README.zh-CN.md` 的「工具无关的快速路径」](README.zh-CN.md#工具无关的快速路径)
 开始：
 
-1. 对齐设计与最小能力后，使用普通文件操作在仓库根目录创建新的插件目录。
+1. 对齐设计与最小能力，确认目标 Host 版本；图标由用户提供，或征得同意后生成。
+   再使用普通文件操作在仓库根目录创建新的插件目录。
 2. 从文档中的 Manifest v3 与 `main.js` 示例开始。**不要复制本仓现有插件的
    `ghost.json`**：未改动的官方插件可能刻意保留旧 v2 清单。现有源码只能用于参考
    实现方式。
@@ -40,15 +46,29 @@
    入口导入这一个确切的包。
 5. 如果当前 harness 提供 Cindy Forge 命令，可以用它替代手工脚手架/打包步骤；它不会
    改变源码格式和审查契约。安装仍然必须来自用户的明确要求。
+   不保留脚手架占位图。官方仓改动通过 PR 发布，客户端社区投稿和组织发布是其它路径，
+   不能代替官方插件 PR。
 6. 提交官方插件 PR 前，补充 `provisioning.json` 条目，并完成恰好 `zh-CN`、`en`、
    `ja`、`ko` 四份 locale 资源。
 
 大型预编译依赖按[依赖接入指南](docs/binary-dependencies.zh-CN.md)迁移：本地保留输出
 调试，Git 只提交源码、声明和许可证，CI 下载并打包。Python 不是本地开发前置条件。
-可以先提交 Ready PR，实机验证项保持未勾选，从 **Verify pull request** 的 Artifacts
-下载测试包，完成正式稳定版/Beta 实机验证后再勾选。上传发生在该勾选检查之前，
-因此最后一项未通过仍可下载；更早的测试/打包失败则需先修复。包保留 7 天，未审核，
-不进入 Platform/OSS。记录具体构建来源和包哈希，不能只凭 CI 绿灯宣称已实机验证。
+可以先开 Ready PR，从 **Verify pull request** 的 Artifacts 取得测试包（保留 7 天，
+未审核，不进入 Platform/OSS）。
+
+**提交后会发生什么：**
+
+- **Verify pull request** 以只读权限运行（不接触发布密钥），校验清单契约、本地化、
+  provisioning、改动插件单测与试打包。首次 fork 运行可能需要维护者批准工作流。
+- **PR contributor guidance** 保持一条评论提示 DCO 与 fork 运行状态；只读元数据，
+  不执行 PR 代码。
+- **分级合并（L1 / L2 / L3）**：已有插件的常规迭代（L1，尤其由
+  `.github/plugin-owners.json` 登记的维护者或插件 Owner 提交且未扩大边界）在 CI 全绿、
+  Greptile 批准且 Codex 无 P0/P1 时直接合并。人工实机测试不再作为合并门禁；上架审核
+  在合入后由 Global Plugin Platform 承担。边界变更（L2：新插件、`audience: "all"`、
+  权限/域名扩大、未就绪 OAuth/宿主授权）与仓库治理改动（L3）需维护者确认。
+
+完整判定口径见 [审查规则](.greptile/rules.md)。
 
 `.tests/` 下的 `*.test.mjs` 用 Node 内置 test runner 运行，例如：
 
@@ -87,8 +107,11 @@ cd 163-mail && npm ci && npm run build
    `fix(qq-mail): 校验移动结果`。type 取
    `feat` / `fix` / `refactor` / `perf` / `chore` / `docs` / `test` / `revert` /
    `build` / `ci`。
-3. **改动插件内容必须在同一个 PR 里 bump `ghost.json` 的 `version`。** 新的
-   `major.minor.patch` SemVer 必须大于 `main` 上的当前版本，否则 CI 会阻止合并。
+3. **`ghost.json` 的 `version` 不得低于 `main` 上的版本。** 存量插件日常修复或
+   优化不再强制在 PR 里手工 bump patch——当 `ghost.json.version` 未变时，
+   `.github/scripts/package-plugin.sh` 会在打包阶段按 `main` 提交历史自动计算
+   严格递增的 patch 版本写入 `.cindy` 包，避免并行 PR 抢同一版本号。需要显式
+   提升 minor / major 版本时再手工修改 `ghost.json.version`。
    同一个改动还必须把现有 v2 清单迁移为 `schemaVersion: 3`：增加
    `minCindyVersion`、移除 `slots`，并用对应顶层字段表达等价能力。按
    [映射表](docs/plugin-authoring.zh-CN.md#manifest-v2-到-v3保留行为转换表达)
@@ -100,26 +123,46 @@ cd 163-mail && npm ci && npm run build
    回退到兼容历史版本，没有兼容历史版本时不展示该插件。
    Desktop 以该 Server 选择为准，不再追加 `minCindyVersion` 二次筛选或安装确认，
    因此必须准确填写这个字段。
-4. 改动 `ghost.json` 的工具声明（`tools[].description` / 参数）时，在 PR 描述里说明对
-   Agent 行为的影响——这段描述就是 Agent 读到的使用手册。每个改动插件都必须先在
-   运行正式稳定版或 Beta 版 Cindy 的实际设备上安装真实 `.cindy` 包并验证核心功能，再勾选 PR
-   的 Cindy 实机验证项；插件声明 `minCindyVersion` 时，验证所用 Cindy 版本必须
-   不低于该最低版本。降低或删除该字段会扩大声称支持的范围，必须交维护者人工 review。
+   `ghost.json.releaseNotes` 更新摘要**可选，强烈建议在版本更新时填写**。
+   作者只需填写一份单语言纯文本原文。译文在市场平台按语言单独录入。
+   缺失或留空不阻止校验与发布。
+   详见[更新摘要格式和参考提示词](docs/plugin-authoring.zh-CN.md#更新摘要可选强烈建议填写)。
+4. 改动工具声明时说明对 Agent 行为的影响，并附上跑过的自动化测试结果；常规更新
+   不再把人工实机验证作为合并门禁。若变更第三方 OAuth scope 或依赖未就绪的
+   Cindy 本体授权，在 PR 说明中写明 scope、平台批准与宿主发布状态。
 
-每个非草稿 PR 都会由 `Verify pull request` workflow 验证：跑 Server / Desktop 交付
-契约、localization 与 provisioning 门禁、跑每个被改动插件的 `*.test.mjs` 测试（先装
-该插件的依赖），并用与发布流水线完全相同的打包步骤做 dry-run。只要 PR 改动了插件
-包，CI 还会要求 PR Body 勾选 Cindy 实机验证项。真正上传仍只在合入 `main` 后发生。
+每个非草稿 PR 的 **Verify pull request** 会运行 Server/Desktop 交付契约、localization、
+provisioning、改动插件的定向测试与实际试打包。国内上传保持移除；合并或从 main
+手动触发后，海外向 Platform 提交待审包。
 
 5. Review 完整 diff，确认没有凭证、无关生成文件或误提交的 `node_modules`。
-6. 等待 review；不要直接向 `main` 推送。合并到 `main` 后区域 Workflow 会把改动包提交
-   到 Plugin Platform；CN / Global 独立审核，只有对应区域批准后才会在该区客户端可见。
+6. 等待 review；不要直接向 `main` 推送。合入后，变更包会提交到海外 Plugin Platform，
+   批准后的 release 才会对兼容客户端可见。国内推包逻辑保持移除。
 7. 成对的双语文档必须同 PR 同步：改动 `README.md`、`CONTRIBUTING.md` 或任何有
    `.zh-CN` 对应版本的文档时，两份必须在同一个 PR 内一起更新，反之亦然。只改
    一边的 PR 不予合并。
 
-Bug 修复和小改进可以直接提 PR。新官方插件请先开 issue 讨论定位与边界（避免与现有插件
-重叠），对齐后再提 PR。
+Bug 修复和小改进直接提 PR（走 L1 快车道）。新插件、新内置供应商和 audience
+变更**无需事先开提案等批准**，可直接提交 PR（提案 issue 或 Draft PR 纯属可选），
+合并前由维护者按下方标准做 L2 边界确认。
+
+### 准入与受众
+
+按同一标准直接判定。有用但够不上 `all` 时按自选接受，不要搁成个案待决定。
+
+1. `all`（装给所有人）：多数用户受益；开箱即用，无需自备第三方密钥或账号；
+   不绑定某一个人或某一个团队的流程；质量稳定。热度或投稿数量本身不能作为
+   `all` 的理由。
+2. 自选接受（`provisioning.json` 的 audience 为 `{ "emails": [] }`，用户在市场
+   自行选择）：有用但小众，或需要用户自己的密钥或账号。
+3. 不予接受：非常个人（只服务作者自己的数据、流程或私有服务）；纯演示或示例
+   （改放到 `docs/`）；或 Agent 不装插件就能直接完成的事。
+
+`author` 必须是真实作者，不得冒充官方团队。与标准不符是具体审查意见。L2 边界确认
+（新插件入仓、受众扩大到 `all`、权限/凭证/自主域名/子进程扩大）以及 L3 仓库治理
+改动（`.github/workflows/**`、`.greptile/**`、`AGENTS.md`、
+`.github/plugin-owners.json`、放宽 `.tests/` 门禁、重命名或删除已发布插件）须在
+合并前取得维护者确认或批准。
 
 ## 贡献的许可与署名（DCO）
 
@@ -183,9 +226,9 @@ Signed-off-by: 你的名字 <你的邮箱>
 使用 [binary-dependencies.json](docs/binary-dependencies.zh-CN.md) 按需收集大依赖，
 小二进制仍可直接入仓，不接受自定义构建钩子。每个插件直接入仓的二进制按所有平台
 合计，上限 10 MiB。新插件或新增/修改二进制时触发检查；仅改代码/文档或删除二进制
-不强制迁移存量文件。两条路径均保留许可证、人工审查和总包
-大小要求。依赖声明变化必须提升插件版本，
-由维护者人工核对来源、哈希和再分发许可证。
+不强制迁移存量文件。两条路径均保留许可证、来源审查和总包大小要求。依赖声明
+变化必须提升插件版本，核对来源、哈希和再分发许可证；仅实际权限/信任边界扩大
+或证据不足时转维护者，普通维护更新可自动审查。
 `node --test .tests/binary-dependencies.test.mjs` 运行离线打包回归；
 PR CI 还会对实际改动的插件试打包。下载、打包与 OIDC 发布分属不同 job。
 

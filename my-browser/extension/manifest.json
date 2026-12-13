@@ -1,13 +1,112 @@
 {
   "manifest_version": 3,
-  "name": "My Browser · Cindy",
-  "description": "Connect your browser to Cindy. Fast signed-in reading; interaction requires site permission in Cindy.",
-  "version": "0.3.48",
+  "name": "Cindy",
+  "description": "Cindy: bilingual webpages and video subtitles, together with browser control through Cindy.",
+  "version": "0.4.76",
   "minimum_chrome_version": "120",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApzt9+ONWqbyU7rchkOSfCr/LUeEgG+9vbl67c0fEkwKM3h1JsI07wbpOCUh3tMfwcM+eWYjRlh/iVk6Qxl2o5t85EcIQ9iCRkG8Dxwhl6qIkRI9wXrFCMfX536mEcuo08EPGbw38wRJrduAUnfe9iikIIAfIo3BQO4xWqCnXc/EL1zFDj+5IF0iEqrYkZcbQCuRlxgDLQVp3jYpxDHAUCsMSbiM6Q3ytXe5Jnq4SzPUhfSTqc75OxDk36jjZbXVICjD2E89uG7Lb9OZ+IcRRjvBhZlgoI6asW6jbGodRIump6mXTyu4Ei8LHSwJJTgzAQNYcJPfNDHpiqygyWUVT0wIDAQAB",
-  "permissions": ["tabs", "scripting", "storage", "alarms", "webRequest", "webNavigation"],
-  "host_permissions": ["http://*/*", "https://*/*"],
-  "background": {"service_worker": "background.js"},
-  "icons": {"16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png"},
-  "action": {"default_title": "My Browser · Cindy", "default_popup": "popup.html", "default_icon": {"16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png"}}
+  "permissions": [
+    "tabs",
+    "scripting",
+    "storage",
+    "alarms",
+    "webNavigation",
+    "dns",
+    "contextMenus",
+    "nativeMessaging",
+    "sidePanel"
+  ],
+  "options_ui": {
+    "page": "permissions.html",
+    "open_in_tab": true
+  },
+  "optional_permissions": [
+    "tabGroups"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*",
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "icons": {
+    "16": "icons/mark-16.png",
+    "32": "icons/mark-32.png",
+    "48": "icons/mark-48.png",
+    "128": "icons/mark-128.png"
+  },
+  "action": {
+    "default_title": "Cindy",
+    "default_icon": {
+      "16": "icons/action-light-16.png",
+      "24": "icons/action-light-24.png",
+      "32": "icons/action-light-32.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*/*",
+        "http://*/*"
+      ],
+      "js": [
+        "brand-icon.js",
+        "learning-core.js",
+        "subtitle-playback.js",
+        "ui.js",
+        "reading-ui.js",
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false,
+      "exclude_matches": [
+        "https://www.youtube.com/embed/*",
+        "https://www.youtube-nocookie.com/embed/*",
+        "https://player.vimeo.com/video/*",
+        "https://geo.dailymotion.com/player/*",
+        "https://player.bilibili.com/player.html*"
+      ]
+    },
+    {
+      "matches": [
+        "https://www.youtube.com/embed/*",
+        "https://www.youtube-nocookie.com/embed/*",
+        "https://player.vimeo.com/video/*",
+        "https://geo.dailymotion.com/player/*",
+        "https://player.bilibili.com/player.html*"
+      ],
+      "js": [
+        "brand-icon.js",
+        "learning-core.js",
+        "subtitle-playback.js",
+        "ui.js",
+        "reading-ui.js",
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "commands": {
+    "translate-page": {
+      "suggested_key": {
+        "default": "Alt+Shift+T"
+      },
+      "description": "Toggle bilingual webpage translation"
+    },
+    "open-cindy": {
+      "suggested_key": {
+        "default": "Alt+Shift+C"
+      },
+      "description": "Open Cindy on this page"
+    }
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  }
 }

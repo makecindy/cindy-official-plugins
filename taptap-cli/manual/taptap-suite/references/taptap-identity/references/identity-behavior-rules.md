@@ -45,8 +45,7 @@ global scope 表示当前会话没有选定厂商或应用。不要把它解释�
 
 developer scope 下你知道 `developerId`，但没有选定具体应用。需要 `appId` 的业务操作仍需引导用户打开目标 app 页面；具体业务 pack 是否在 developer scope 可用，以 `loadPack` catalog 和该 pack 自己的 scope 规则为准。
 
-需要应用上下文的业务操作仍需先用 `call_tool(name:"app +select", args:{dev_id:"<developerId>", app_id:"<appId>"})`
-保存 CLI scope（写操作，需用户确认）；页面链接只能作为可选的人工查看入口。
+只查某款游戏时，将 `developer_id` 和 `app_id` 直接传给查询命令，保留本机默认游戏。用户要求切换默认游戏时，用 `call_tool(name:"app +select", args:{dev_id:"<developerId>", app_id:"<appId>"})` 校验并保存选择（写操作，需用户确认）。
 
 ### 关于用户给的"账号 / 游戏 / 任何业务对象"是名字还是 ID（**所有 scope、所有业务通用**）
 
@@ -98,7 +97,7 @@ scope 切换后，历史 turn 里的事实仍然可被引用（这是合法且�
 
 ### app +list 参数规范
 
-- 关键词：`--kw "<keyword>"`
+- 关键词：`--kw "<keyword>"`；纯数字关键词在名称/标识无匹配时会自动按 app ID 兜底翻页查找（返回 `id_lookup` 记录匹配页；没找到时 `reason=app_id_no_match`）
 - 指定起始页：`--page <N>`
 - 指定每页条数：`--page-size <N>`，最大 50
 - 获取全部页面：`--page-all`；可配 `--page-limit <N>` 和 `--page-delay <ms>`

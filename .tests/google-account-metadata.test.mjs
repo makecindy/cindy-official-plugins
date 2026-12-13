@@ -112,7 +112,7 @@ for (const [plugin, prefix] of Object.entries(plugins)) {
     assert.ok(read(plugin + '/main.js').includes(source));
     assert.match(read(plugin + '/settings.html'), /account-metadata\.js[\s\S]*account-nickname\.js[\s\S]*settings\.js/);
     const editor = read(plugin + '/account-nickname.js');
-    if (plugin !== 'google-gmail') assert.equal(editor, read('google-drive/account-nickname.js'));
+    assert.equal(editor, read('google-drive/account-nickname.js'));
     assert.match(editor, /googleAccountMetadata\.save\(key, account\.id,/);
     assert.match(editor, /googleAccountMetadata\.remove\(key, account\.id\)/);
     assert.doesNotMatch(editor, /\/nickname|unsupported/);
@@ -135,18 +135,20 @@ for (const [plugin, prefix] of Object.entries(plugins)) {
       assert.equal(replies.length, 1);
       return replies[0];
     };
+    const runTool = plugin === 'google-gmail' ? 'gmail' : prefix + '_run';
+    const runArgs = plugin === 'google-gmail' ? { action: 'list_labels' } : { command: ['list'] };
     assert.equal((await call(prefix + '_accounts')).result.accounts[0].nickname, '公司邮箱');
     await f.context().googleAccountMetadata.save(key, 'acc-work', '工作');
     assert.equal((await call(prefix + '_accounts')).result.accounts[0].nickname, '工作');
-    assert.equal((await call(prefix + '_run', { command: ['list'] })).ok, false);
-    assert.equal((await call(prefix + '_run', { account: '公司邮箱', command: ['list'] })).ok, false);
-    assert.equal((await call(prefix + '_run', { account: 'acc-personal', command: ['list'] })).ok, false);
+    assert.equal((await call(runTool, runArgs)).ok, false);
+    assert.equal((await call(runTool, { account: '公司邮箱', ...runArgs })).ok, false);
+    assert.equal((await call(runTool, { account: 'acc-personal', ...runArgs })).ok, false);
     assert.equal(requests.length, 0);
     f.accounts[0].scopeStale = true;
-    assert.equal((await call(prefix + '_run', { account: 'acc-work', command: ['list'] })).ok, false);
+    assert.equal((await call(runTool, { account: 'acc-work', ...runArgs })).ok, false);
     assert.equal(requests.length, 0);
     f.accounts[0].scopeStale = false;
-    assert.equal((await call(prefix + '_run', { account: 'acc-work', command: ['list'], session_context: { workdir_is_local: true, workdir_is_read_only: false, workdir: '/test-workdir' } })).ok, true);
+    assert.equal((await call(runTool, { account: 'acc-work', ...runArgs, session_context: { workdir_is_local: true, workdir_is_read_only: false, workdir: '/test-workdir' } })).ok, true);
     assert.equal(requests[0].authAccount, 'acc-work');
     assert.equal(JSON.stringify(requests[0]).includes('工作'), false);
   });
@@ -192,7 +194,6 @@ function element() {
 }
 
 for (const [plugin, prefix] of Object.entries(plugins)) {
-  if (plugin === 'google-gmail') continue;
   for (const [locale, expected] of Object.entries(accountCopy)) {
     test(`${plugin}: ${locale} 实际账号渲染和刷新保留本地标题、连接按钮与权限提示`, async () => {
       const f = fixture(prefix + '_account');

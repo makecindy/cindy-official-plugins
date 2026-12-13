@@ -1,6 +1,6 @@
 {
   "name": "@taptap/maker",
-  "version": "0.0.34",
+  "version": "0.0.43",
   "type": "module",
   "description": "TapTap Maker local development CLI and MCP server",
   "main": "dist/maker.js",
@@ -14,11 +14,18 @@
   "files": [
     "bin/taptap-maker",
     "dist/maker.js",
+    "skills/maker-ui-workflow/",
+    "skills/maker-ui-bbox-workflow/",
+    "skills/maker-scene-furniture-workflow/",
+    "skills/lua-ui-to-json/",
+    "skills/maker-project-check/",
     "skills/taptap-maker-local/",
     "skills/taptap-maker-dev-kit-guide/",
     "skills/update-taptap-mcp/",
     "docs/",
     "docs/MAKER_MCP_CONNECTION_TROUBLESHOOTING.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
     "README.md"
   ],
   "keywords": [
