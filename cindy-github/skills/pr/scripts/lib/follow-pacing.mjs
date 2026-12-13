@@ -593,6 +593,7 @@ const bareApproval = isBareApprovalRemark;
 export function breaksSettle(events) {
   return events.some((event) =>
     (event.kind === 'remarks' && (event.remarks ?? []).some((remark) => !remark.authorIsBot && !bareApproval(remark)))
+    || event.kind === 'worktree'
     || event.kind === 'conflicting'
     || event.kind === 'wait-changed'
     || event.kind === 'merge-queue'
@@ -734,6 +735,11 @@ export function isPendingStuckBackoffRetry(previous, now, minPassSpacingMs = TIC
     && isEmptyPass(previous, now, minPassSpacingMs);
 }
 
+function fixCheckAt(state) {
+  if (!state?.wait?.fixPr) return null;
+  return Math.max(state.wait.createdAt, state.lastProbeAt || 0, state.lastFullReadAt || 0) + PACE_MS.backoff;
+}
+
 /** Earliest bounded future local timer deadline (> now) that does not produce a GitHub webhook. */
 export function earliestLocalDeadline(state, now, { settle = null, sharedRateLimitUntil = 0 } = {}) {
   const candidates = [];
@@ -744,6 +750,9 @@ export function earliestLocalDeadline(state, now, { settle = null, sharedRateLim
   if (settle?.autoMergeOpen) add(settle.autoMergeUntil);
   if (settle?.open) add(settle.until);
   add(state?.settleUntil);
+  add(state?.local?.due);
+  add(state?.mergeRetry?.at);
+  add(fixCheckAt(state));
   add(state?.watch?.failureBatchUntil);
   if (state?.wait) add(waitDueAt(state.wait));
   add(state?.nextAllowAt);
@@ -809,6 +818,10 @@ export function computeNextCheckAt(state, now, {
     else add(now + (webhookHealthy ? WEBHOOK_PACE_MS.quiet : PACE_MS.quiet));
     return candidates.length > 0 ? Math.ceil(Math.min(...candidates)) : null;
   }
+  // A bound checkout can change without any webhook. This alarm alone never makes GitHub due.
+  if (state?.local && !state.pendingWatch && !sharedRateLimitUntil && reason !== 'snapshot-failure-backoff') {
+    add(now + PACE_MS.backoff);
+  }
   const localDeadline = earliestLocalDeadline(state, now, { settle, sharedRateLimitUntil });
   if (localDeadline !== null) add(localDeadline);
   if (fallbackNextAt !== null) {
@@ -872,6 +885,8 @@ export function pacingDue(previous, now, { triggered = false, minPassSpacingMs =
   const awaited = timeOf(watch.checksAwaitedSince);
   const settleUntil = Number(previous.settleUntil) || 0;
   const fast = previous.pendingWatch
+    || previous.mergeRetry?.at <= now
+    || (previous.wait?.fixPr && fixCheckAt(previous) <= now)
     || (watch.failureBatchUntil > 0 && now >= watch.failureBatchUntil)
     || (previous.resumedConflictHead && (Number(previous.resumedConflictBackoffUntil) || 0) <= now)
     || (nextAllowAt > 0 && now >= nextAllowAt)

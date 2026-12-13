@@ -1,4 +1,5 @@
 // Local bounded evidence. No comments, model explanations or API error text are retained.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 const LIMIT = 2 * 1024 * 1024;
@@ -7,6 +8,11 @@ export function scrub(value, humanPattern) {
   if (!value || typeof value !== 'object') return value;
   const out = {};
   for (const [key, item] of Object.entries(value)) {
+    if (key === 'local') continue;
+    if (key === 'failureKey') {
+      out[key] = createHash('sha256').update(String(item)).digest('hex');
+      continue;
+    }
     if (['body','title','reason','detail','report','error','stderr'].includes(key)) {
       if (key === 'body') out.body = String(item ?? '').trim() ? (humanPattern?.test(String(item)) ? 'approval' : 'redacted') : '';
       continue;

@@ -50,10 +50,20 @@ const blockerKey = (wait) => JSON.stringify([
   wait.threads.filter((t) => !t.resolved).map((t) => t.id).sort(),
 ]);
 
+// Only the investigator can confirm a shared cause. A matching workflow alone is insufficient.
+function confirmedExpansion(wait, prior) {
+  if (!wait.failureKey || wait.threads.length || prior.threads.length) return false;
+  const old = prior.checks.filter(c => c.outcome === 'failed');
+  const current = wait.checks.filter(c => c.outcome === 'failed');
+  return old.length < current.length && old.every(c => current.some(n => checkKey(n) === checkKey(c)
+    && n.attempt === c.attempt)) && current.every(c => old.some(o => o.workflowName === c.workflowName));
+}
+
 /** Next backoff step: renewing the same blocker on the same head moves one step slower. */
 function backoffStep(wait, prior) {
   const continued = prior && BACKOFF_KINDS.has(prior.kind) && prior.headSha === wait.headSha
-    && Number.isInteger(prior.step) && blockerKey(prior) === blockerKey(wait);
+    && Number.isInteger(prior.step) && prior.failureKey === wait.failureKey && prior.fixPr === wait.fixPr
+    && (blockerKey(prior) === blockerKey(wait) || confirmedExpansion(wait, prior));
   return continued ? Math.min(prior.step + 1, BACKOFF_STEPS_MIN.length - 1) : 0;
 }
 
@@ -200,9 +210,9 @@ const HUMAN_BLOCKERS = new Set(['required_checks_unavailable', 'ci_failing', 'un
 
 /** Validate before ack or any state write. Missing/ambiguous targets fail rather than widening scope. */
 export function makeWait(input, facts, now, prior = null) {
-  const schemaHint = 'allowed keys: kind ("human"|"baseline"|"checks"|"retry"), headSha, reason, afterMinutes (5..1440 or null), checks ([{name, workflowName?}]), threads ([threadId]), worktree (true for a timed human wait)';
+  const schemaHint = 'allowed keys: kind ("human"|"baseline"|"checks"|"retry"), headSha, reason, afterMinutes (5..1440 or null), checks ([{name, workflowName?}]), threads ([threadId]), worktree (true for a timed human wait), failureKey and fixPr (baseline only)';
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error(`--wait expects a JSON object (${schemaHint})`);
-  const fields = new Set(['kind', 'headSha', 'reason', 'afterMinutes', 'checks', 'threads', 'worktree']);
+  const fields = new Set(['kind', 'headSha', 'reason', 'afterMinutes', 'checks', 'threads', 'worktree', 'failureKey', 'fixPr']);
   for (const key of Object.keys(input)) if (!fields.has(key)) throw new Error(`unknown wait field: ${key} (${schemaHint})`);
   if (!KINDS.has(input.kind)) throw new Error(`wait kind must be human, baseline, checks or retry (${schemaHint})`);
   if (!facts?.complete || !facts.headSha) throw new Error('wait needs a complete gate observation; run the gate and read --last-result first');
@@ -213,6 +223,10 @@ export function makeWait(input, facts, now, prior = null) {
     && !(typeof minutes === 'number' && Number.isFinite(minutes) && minutes >= 5 && minutes <= 1440)) {
     throw new Error('afterMinutes must be 5–1440; null means events only for a human wait and the program pace for baseline/retry');
   }
+  if (input.failureKey !== undefined && (input.kind !== 'baseline' || typeof input.failureKey !== 'string'
+      || !/^[\w.-]{1,100}$/.test(input.failureKey))) throw new Error('expected a short baseline failureKey');
+  if (input.fixPr !== undefined && (input.kind !== 'baseline' || !Number.isInteger(input.fixPr)
+      || input.fixPr < 1 || input.fixPr > 2147483647)) throw new Error('expected a same-repository baseline fixPr number');
   if (input.worktree !== undefined && (input.worktree !== true || input.kind !== 'human' || minutes === null)) {
     throw new Error('worktree: true requires a timed human wait');
   }
@@ -270,6 +284,9 @@ export function makeWait(input, facts, now, prior = null) {
     threadStates: facts.threads,
   };
   if (BACKOFF_KINDS.has(wait.kind)) {
+    if (input.failureKey) wait.failureKey = input.failureKey;
+    if (input.fixPr) wait.fixPr = input.fixPr;
+    if (minutes === null && input.kind === 'baseline') wait.programPaced = true;
     wait.step = backoffStep(wait, prior);
     const paced = BACKOFF_STEPS_MIN[wait.step];
     wait.until = now + Math.min(minutes ?? paced, paced) * 60_000;
@@ -305,6 +322,7 @@ export function inspectWait(wait, snap) {
   const current = waitFacts(snap);
   const changed = [];
   const newlyFailedTargets = [];
+  if (wait.fixPr && snap.mergedFix === wait.fixPr) changed.push('upstream fix #' + wait.fixPr + ' merged');
   if (!current.complete) return { wait, changed, ignoreBase: false };
   // The named checks are one batch: while any of them is still running, successful partial
   // progress and further attempts of a failure the model already handled wait for the rest.
@@ -350,7 +368,7 @@ export function inspectWait(wait, snap) {
   const signature = JSON.stringify([
     wait.checks.map((old) => waitCheck(old, current.checks) ?? null),
     wait.threads.map((old) => current.threads.find((t) => t.id === old.id) ?? null),
-    reopened, current.reviewDecision, currentBehind, currentConflict,
+    reopened, snap.mergedFix, current.reviewDecision, currentBehind, currentConflict,
   ]);
   return { wait, changed, ignoreBase, signature, checksPending, newlyFailedTargets };
 }
