@@ -79,11 +79,31 @@ async function recordFailure(p){
  try{await write(tmp,failed);await fs.rename(tmp,target);}finally{await fs.unlink(tmp).catch(e=>{if(e.code!=='ENOENT')throw e;});}
  return publicResult(failed);
 }
+const isShareDeviceId=v=>typeof v==='string'&&v.startsWith('share:');
+function subscriptionProviderFamily(providerId){
+ if(typeof providerId!=='string')return null;
+ if(providerId==='anthropic'||/^anthropic-sub-[a-f0-9]{8}$/.test(providerId))return 'anthropic';
+ if(providerId==='openai'||/^openai-sub-[a-f0-9]{8}$/.test(providerId))return 'openai';
+ return null;
+}
+function providerMatches(expected,actual){
+ if(actual===expected)return true;
+ const ef=subscriptionProviderFamily(expected),af=subscriptionProviderFamily(actual);
+ return !!ef&&ef===af;
+}
+function deviceMatches(expectedDevice,actualDevice){
+ if(actualDevice===undefined)return true;
+ const exp=expectedDevice||null,act=actualDevice||null;
+ if(act===exp)return true;
+ return !isShareDeviceId(exp)&&!isShareDeviceId(act);
+}
 async function grade(p){
  const {dir,r}=await loadRun(p);
  if(!['Orca Worker','Cindy task'].includes(p.receipt?.channel)||!p.receipt.sessionId||!p.receipt.completedAt)throw Error('Terminal receipt required');
  const effortOk=(a,b,h)=>(h==='acp'&&(b==null||b===''||b==='default'))||(a==null||a===''||a==='default'?'default':a)===(b==null||b===''||b==='default'?'default':b);
- if(p.receipt.channel==='Cindy task'&&(!p.receipt.runId||!p.receipt.execution||p.receipt.acceptedConfig?.model!==r.model||p.receipt.acceptedConfig?.providerId!==r.provider||!effortOk(p.receipt.acceptedConfig?.effort,r.effort,r.harness)||(p.receipt.acceptedConfig?.agentDeviceId!==undefined&&(p.receipt.acceptedConfig.agentDeviceId||null)!==(r.agentDeviceId||null))))throw Error('Host execution receipt mismatch');
+ const configMismatch=cfg=>!cfg||cfg.model!==r.model||!providerMatches(r.provider,cfg.providerId)||!effortOk(cfg.effort,r.effort,r.harness)||!deviceMatches(r.agentDeviceId,cfg.agentDeviceId);
+ if(p.receipt.channel==='Cindy task'&&(!p.receipt.runId||!p.receipt.execution||configMismatch(p.receipt.acceptedConfig)))throw Error('Host execution receipt mismatch');
+ if(p.receipt.channel==='Orca Worker'&&p.receipt.acceptedConfig&&configMismatch(p.receipt.acceptedConfig))throw Error('Host execution receipt mismatch');
  try{return publicResult(await effectiveResult(dir));}catch(e){if(e.code!=='ENOENT')throw e;}
  const resultPath=path.join(dir,'result.json'),completionPath=path.join(dir,'grading-completion.json');
  async function publish(result){
@@ -119,7 +139,16 @@ async function grade(p){
  let calculated=null;if(raw?.status==='graded'){try{calculated=score(spec,raw.items,raw.metrics);}catch(e){raw={status:'environment_invalid',reason:e.message};}}
  const receipt=context.receipt;
  const executedEffort=observedExecutedEffort(r.effort,receipt);
- const result={...r,environmentDiagnostic,status:raw?.status==='graded'?'graded':'environment_invalid',score:calculated?.value??null,scoreExact:calculated?.exact??null,...(calculated?.metrics?{metrics:calculated.metrics}:{}),...(executedEffort?{executedEffort}:{}),receipt:{...receipt,provenance:receipt.channel==='Cindy task'?'host-api-observed':receipt.provenance==='host-team-observed'?'host-team-observed':'coordinator-reported'},gradedAt:new Date().toISOString(),...timing(receipt,context.gradingStartedAt,Date.now()),reason:raw?.reason??null};
+ const hasObservedDevice=receipt?.acceptedConfig?.agentDeviceId!==undefined;
+ const observedDevice=hasObservedDevice?(typeof receipt.acceptedConfig.agentDeviceId==='string'&&receipt.acceptedConfig.agentDeviceId?receipt.acceptedConfig.agentDeviceId:null):undefined;
+ const baseRecord={...r};
+ if(hasObservedDevice){
+  const requestedDevice=r.agentDeviceId||null;
+  if(observedDevice)baseRecord.agentDeviceId=observedDevice;
+  else delete baseRecord.agentDeviceId;
+  if(observedDevice!==requestedDevice)baseRecord.requestedAgentDeviceId=requestedDevice||'local';
+ }
+ const result={...baseRecord,environmentDiagnostic,status:raw?.status==='graded'?'graded':'environment_invalid',score:calculated?.value??null,scoreExact:calculated?.exact??null,...(calculated?.metrics?{metrics:calculated.metrics}:{}),...(executedEffort?{executedEffort}:{}),receipt:{...receipt,provenance:receipt.channel==='Cindy task'?'host-api-observed':receipt.provenance==='host-team-observed'?'host-team-observed':'coordinator-reported'},gradedAt:new Date().toISOString(),...timing(receipt,context.gradingStartedAt,Date.now()),reason:raw?.reason??null};
  try{await write(completionPath,result);}catch(e){if(e.code!=='EEXIST')throw e;return publish(await read(completionPath));}
  return publish(result);
 }
@@ -643,7 +672,7 @@ async function coordinatorPlan(p){
  const concurrency=p.concurrency??null;if(concurrency!==null&&(!Number.isInteger(concurrency)||concurrency<1))throw Error('同时作答数必须为正整数');
  const data={concurrency,items:p.items};
  try{await write(dest,data);}catch(e){if(e.code!=='EEXIST')throw e;if(JSON.stringify(await read(dest))!==JSON.stringify(data))throw Error('Coordinator plan changed');}
- return {workspace,path:dest,prompt:'你是此批评测的主任务。读取 '+JSON.stringify(dest)+'，通过 Orca 协同完成计划。每次派发前读取同目录 '+id(p.id)+'-state.json，只创建 assignments 中的 Worker；active 和 settled 不得再派发。插件更新此清单并负责评分后释放槽位。按宿主登记的计划为每份作答创建独立 Worker。每份使用计划指定的模型（model）、引擎（agent 取 config.harness）、来源（provider_id 取 config.provider）、模型位置（agent_device_id 取 config.agentDeviceId，未写时显式传 "local"；不传 execution_device_id，始终在本地 workingDir 运行）、强度（effort，acp 引擎若为 "default" 则省略或传 ""）、workingDir 和唯一 label；fast 取该项 config.fast（true 或 "ultrafast"），未写时为 false（acp 引擎不传或传 false）；不传 model_group；Worker 权限由宿主按团队设置决定，不要另行指定；initial_task 只包含该项 prompt，不泄漏其他作答或评分材料。各 Worker 仅在各自指定的独立 workingDir 内自主阅读代码、修改文件并运行本地测试与验证命令完成作答，不得修改 workingDir 之外的文件。并行执行：'+(concurrency===null?'默认填满宿主实际可用 Worker 槽位':('同时最多 '+concurrency+' 份作答，并受宿主实际槽位上限约束'))+'。用 create_workers 批量派发可容纳的作答，依据返回的实际派发结果与 remainingSlots/hard_limit 安排剩余作答，不把 ui_capacity 当作并发上限。容量不足时等待已有 Worker 回报，不忙重试、不提高宿主限制。每完成一份即补充空闲名额；已完成且插件已记录终态的闲置 Worker 可按宿主规则释放槽位，不删除作答文件或成绩。创建前核对现有 label 和队列，恢复时不得重复派发；配置不可用不得替换模型。你只协调，不修改候选答案、不自行评分；插件按宿主 Worker 终态独立评分。单题失败保留证据后继续其他题。报告每份 label、Worker 身份、实际配置、完成或受阻原因。派发后结束当前轮次，等待 Worker 回报，不轮询空等。'};
+ return {workspace,path:dest,prompt:'你是此批评测的主任务。读取 '+JSON.stringify(dest)+'，通过 Orca 协同完成计划。每次派发前读取同目录 '+id(p.id)+'-state.json，只创建 assignments 中的 Worker；active 和 settled 不得再派发。插件更新此清单并负责评分后释放槽位。按宿主登记的计划为每份作答创建独立 Worker。每份使用计划指定的模型（model）、引擎（agent 取 config.harness）、来源（provider_id 取 config.provider）、模型位置（agent_device_id 取 config.agentDeviceId，未写时显式传 "local"；不传 execution_device_id，始终在本地 workingDir 运行）、强度（effort，acp 引擎若为 "default" 则省略或传 ""）、workingDir 和唯一 label；fast 取该项 config.fast（true 或 "ultrafast"），未写时为 false（acp 引擎不传或传 false）；不传 model_group；Worker 权限由宿主按团队设置决定，不要另行指定；initial_task 只包含该项 prompt，不泄漏其他作答或评分材料。各 Worker 仅在各自指定的独立 workingDir 内自主阅读代码、修改文件并运行本地测试与验证命令完成作答，不得修改 workingDir 之外的文件。并行执行：'+(concurrency===null?'默认填满宿主实际可用 Worker 槽位':('同时最多 '+concurrency+' 份作答，并受宿主实际槽位上限约束'))+'。用 create_workers 批量派发可容纳的作答，依据返回的实际派发结果与 remainingSlots/hard_limit 安排剩余作答，不把 ui_capacity 当作并发上限。容量不足时等待已有 Worker 回报，不忙重试、不提高宿主限制。每完成一份即补充空闲名额；已完成且插件已记录终态的闲置 Worker 可按宿主规则释放槽位，不删除作答文件或成绩。创建前核对现有 label 和队列，恢复时不得重复派发；配置不可用不得替换模型。若单个模型或来源因配额耗尽、账号受限或创建失败而受阻，保留证据后立即继续派发清单中的其他健康模型，不要让单个受阻配置阻塞整批。若宿主在同账号自有设备间对完全相同的模型/框架/强度/速度/权限自动容灾切换位置，保留该 Worker 继续完成作答。你只协调，不修改候选答案、不自行评分；插件按宿主 Worker 终态独立评分。单题失败保留证据后继续其他题。报告每份 label、Worker 身份、实际配置、完成或受阻原因。派发后结束当前轮次，等待 Worker 回报，不轮询空等。'};
 }
 async function dispatch(method,p){if(method==='validate_storage')return validateStorage(await base(p.root));switch(method){case 'preflight':return preflight();case 'author_stage':return authorHandoff.stage(p);case 'author_collect':return authorHandoff.collect(p);case 'record_failure':return recordFailure(p);case 'coordinator_state':return coordinatorState(p);case 'coordinator_plan':return coordinatorPlan(p);case 'defaults':{const result=await require('./defaults.cjs').defaultRoot(p.profile);await validateStorage(await base(result.root));return result;}case 'online_inspect':return online.inspect(p);case 'online_cached':return online.cached(p);case 'online_plan':return online.plan(p);case 'online_begin':return online.begin(p);case 'online_cancel':return online.cancel(p);case 'online_step':return online.step(p);case 'bank':return catalog(p);case 'drafts':return drafts(p);case 'inspect_question':return inspectQuestion(p);case 'standings':return standings(p);case 'missing_coverage':return missingCoverage(p);case 'calibrate_idle':return calibration.idle(p);case 'calibrate':return calibration.all(p);case 'calibrate_begin':return calibration.begin(p);case 'calibrate_step':return calibration.step(p);case 'calibrate_finish':return calibration.finish(p);case 'freeze':return freeze(p);case 'prepare':return prepare(p);case 'grade':return grade(p);case 'reconcile_result':return reconcileResult(p);case 'delete_runs':return deleteRuns(p);case 'delete_historical_bank':return deleteHistoricalBank(p);case 'regrade_plan':return regradePlan(p);case 'regrade_run':return regradeRun(p);case 'runs':return list(p);case 'export':return exportReport(p);case 'draft':return draft(p);default:throw Error('Unknown operation');}}
 module.exports={dispatch,within,files,runCommand};
