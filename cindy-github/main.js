@@ -3924,8 +3924,8 @@ var PR_CARD_DIR = 'pr-cards';
 /**
  * 私有目录保留策略:
  * - 超出 PR_CARD_KEEP 时先清理失效/过期别名与较早的已结束(merged / closed)卡片(同时保留最近 PR_CARD_ENDED_MIN 张便于改设置);
- * - 仍开放(含草稿)与待确认(ask)的卡片不会被已结束卡片挤掉,仅在总数超出 PR_CARD_MAX(低于宿主 2000 文件配额)时按 ask → open 兜底淘汰;
- * - 活跃跟进或进行中操作对应的卡片及其当前锚点别名永不淘汰。
+ * - 仍开放(含草稿)与待确认(ask)的卡片不会被已结束卡片挤掉,仅在总数超出 PR_CARD_MAX(低于宿主 2000 文件配额)时合并按最近使用时间兜底淘汰(同时间优先淘汰 ask);
+ * - 进行中操作、活跃跟进以及指向真实存活调度的卡片及其当前锚点别名永不淘汰;调度已被删的陈旧记录不再永久占位。
  */
 var PR_CARD_KEEP = 200;
 var PR_CARD_ENDED_MIN = 50;
@@ -4394,8 +4394,54 @@ async function verifiedAutoMergeFollow(card) {
   }
 }
 
-function prCardProtected(card) {
-  return prFollowActive(card) || card.stage === 'publishing' || card.stage === 'unverified' || card.publishPending === true || !!card.pending || !!card.scheduleAction || card.readyUncertain === true;
+function prCardInFlightProtected(card) {
+  return card.stage === 'publishing' || card.stage === 'unverified' || card.publishPending === true ||
+    !!card.pending || !!card.scheduleAction || card.readyUncertain === true;
+}
+
+async function readLiveScheduleIdsForPrune() {
+  if (!hasSchedulerQuery()) return null;
+  var rows;
+  try {
+    rows = await prSchedule('schedule_list', { compact: true });
+  } catch (err) {
+    if (err && (err.errorCode === 'INVALID_ARGS' || err.errorCode === 'INVALID_PARAMS')) {
+      try {
+        rows = await prSchedule('schedule_list', {});
+      } catch (_) {
+        return null;
+      }
+    } else {
+      return null;
+    }
+  }
+  if (!Array.isArray(rows)) return null;
+  var live = Object.create(null);
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    if (!row || typeof row.id !== 'string' || !row.id) return null;
+    live[row.id] = true;
+  }
+  return live;
+}
+
+function prCardProtected(card, liveScheduleIds) {
+  if (prCardInFlightProtected(card)) return true;
+  if (unverifiedLegacyFollow(card)) {
+    if (liveScheduleIds && card.scheduleCustomId && (card.stage === 'merged' || card.stage === 'closed')) {
+      return !!liveScheduleIds[card.scheduleCustomId];
+    }
+    return true;
+  }
+  if (card.scheduleId) {
+    if (liveScheduleIds) return !!liveScheduleIds[card.scheduleId];
+    if (!hasSchedulerQuery() && (card.stage === 'merged' || card.stage === 'closed') &&
+        card.following !== true && !card.scheduleError) {
+      return false;
+    }
+    return true;
+  }
+  return prFollowActive(card);
 }
 
 async function listPrCardCandidates(repo, number, head) {
@@ -4690,17 +4736,27 @@ async function prunePrCards(keepId) {
     await deleteEntry(deadAliases[d].path);
   }
   if (remaining <= PR_CARD_KEEP) return;
+  var needsScheduleCheck = false;
+  for (var s = 0; s < cardList.length; s++) {
+    var checkRec = cardList[s].record;
+    if (cardList[s].id === keepId || prCardInFlightProtected(checkRec)) continue;
+    if (checkRec.scheduleId ||
+        (unverifiedLegacyFollow(checkRec) && checkRec.scheduleCustomId &&
+         (checkRec.stage === 'merged' || checkRec.stage === 'closed'))) {
+      needsScheduleCheck = true;
+      break;
+    }
+  }
+  var liveScheduleIds = needsScheduleCheck ? await readLiveScheduleIdsForPrune() : null;
   var finished = [];
-  var asks = [];
-  var openIdle = [];
+  var idle = [];
   for (var k = 0; k < cardList.length; k++) {
     var item = cardList[k];
-    // Never prune the card just created/moved by this call, active ownership, in-flight publish/ready/schedule operations, or unconfirmed ready writes (plus their live anchor aliases).
-    if (item.id === keepId || prCardProtected(item.record)) continue;
+    // Never prune the card just created/moved by this call, active ownership, live bound schedules, in-flight publish/ready/schedule operations, or unconfirmed ready writes (plus their live anchor aliases).
+    if (item.id === keepId || prCardProtected(item.record, liveScheduleIds)) continue;
     item.effectiveMtime = item.liveAlias ? Math.max(item.mtime, item.liveAlias.mtime) : item.mtime;
     if (item.record.stage === 'merged' || item.record.stage === 'closed') finished.push(item);
-    else if (item.record.stage === 'ask') asks.push(item);
-    else openIdle.push(item);
+    else idle.push(item);
   }
   var byMtime = function (a, b) { return a.effectiveMtime - b.effectiveMtime; };
   finished.sort(byMtime);
@@ -4712,14 +4768,13 @@ async function prunePrCards(keepId) {
     await evictUnit(finished.shift());
   }
   if (remaining <= PR_CARD_MAX) return;
-  asks.sort(byMtime);
-  while (remaining > PR_CARD_MAX && asks.length) {
-    await evictUnit(asks.shift());
-  }
-  if (remaining <= PR_CARD_MAX) return;
-  openIdle.sort(byMtime);
-  while (remaining > PR_CARD_MAX && openIdle.length) {
-    await evictUnit(openIdle.shift());
+  idle.sort(function (a, b) {
+    var diff = a.effectiveMtime - b.effectiveMtime;
+    if (diff !== 0) return diff;
+    return (a.record.stage === 'ask' ? 0 : 1) - (b.record.stage === 'ask' ? 0 : 1);
+  });
+  while (remaining > PR_CARD_MAX && idle.length) {
+    await evictUnit(idle.shift());
   }
 }
 
@@ -6916,9 +6971,9 @@ function prReferenceRetry(settings) {
 }
 
 function prOpenTaskButton(sessionId, action) {
-  // Hosts navigate natively only to tasks on this computer; another computer's task
-  // goes through the click handoff, which replies with its device-qualified link.
-  var nativeLink = remoteSessionRef(sessionId) ? '' : ' data-ghost-session-link="cindy://session/' + prEsc(encodeURIComponent(sessionId)) + '"';
+  // Newer hosts navigate natively to both local and cross-device task links;
+  // older hosts strip the device-qualified attribute and fall back to pr:open-task.
+  var nativeLink = sessionId ? ' data-ghost-session-link="' + prEsc(prTaskUrl(sessionId)) + '"' : '';
   return '<button data-ghost-action="' + (action || 'pr:open-task') + '"' + nativeLink +
     ' style="display:inline-flex;align-items:center;padding:5px 10px;border:1px solid var(--border-default);' +
     'border-radius:9999px;background:transparent;color:var(--text-primary);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer">' +
@@ -10206,7 +10261,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
   if (activeFollowNotice) result.follow_model_fallback = true;
   if (card.scheduleTargetSessionId) {
     result.follow_session_id = card.scheduleTargetSessionId;
-    result.task_url = 'cindy://session/' + encodeURIComponent(card.scheduleTargetSessionId);
+    result.task_url = prTaskUrl(card.scheduleTargetSessionId);
   }
   if (followHandoff) result.follow_handoff = followHandoff;
   if (!delivered) { result.card_shown = false; notes.push(t('prCardNotShown')); }
@@ -11267,7 +11322,7 @@ async function prCardAction(msg) {
       card.manualStopOpen = hadManualStopNote ? false : !card.manualStopOpen;
     }
   } else if (action === 'pr:open-task' && card.scheduleTargetSessionId) {
-    var proxyNav = await handOffPr(card, action, settings, msg, 'cindy://session/' + encodeURIComponent(card.scheduleTargetSessionId));
+    var proxyNav = await handOffPr(card, action, settings, msg, prTaskUrl(card.scheduleTargetSessionId));
     card.note = proxyNav.unknown ? t('prHandoffUnknown') : proxyNav.ok ? null : t('prHandoffFailed');
   } else if (action === 'pr:follow' && PR_AGENT_ACTIONS[action](card)) {
     if (settings.unreadable) {
@@ -14327,7 +14382,7 @@ async function actionsCardAction(msg) {
     card.note = '';
     await actionsRefreshOwner(card);
     if (card.followOwner) {
-      var navigation = await handOffPr(card, 'pr:open-task', null, msg, 'cindy://session/' + encodeURIComponent(card.followOwner.sessionId));
+      var navigation = await handOffPr(card, 'pr:open-task', null, msg, prTaskUrl(card.followOwner.sessionId));
       card.note = navigation.unknown ? t('prHandoffUnknown') : navigation.ok ? '' : t('prHandoffFailed');
     }
     return actionsDraw(card);
@@ -14418,6 +14473,34 @@ async function actionsCardAction(msg) {
   await actionsDraw(card, undefined, actionSettings);
 }
 
+async function prGateFinishTool(args) {
+  var a = args && typeof args === 'object' ? args : {};
+  var repo = typeof a.repo === 'string' ? a.repo.trim() : '';
+  var pr = Number(a.pr);
+  var action = typeof a.action === 'string' ? a.action.trim() : '';
+  if (!PR_REPO_RE.test(repo)) return fail('repo must be in owner/repo format');
+  if (!Number.isSafeInteger(pr) || pr <= 0) return fail('pr must be a positive integer');
+  if (action !== 'last_result' && action !== 'ack' && action !== 'resume' && action !== 'wait') {
+    return fail('action must be one of last_result, ack, resume, or wait');
+  }
+  if (!cindy.node || typeof cindy.node.request !== 'function') {
+    return fail('Plugin worker unavailable for pr_gate_finish; fall back to pr-heartbeat-gate.mjs CLI');
+  }
+  var params = { repo: repo, pr: pr, action: action };
+  if (action === 'resume') {
+    if (typeof a.reason !== 'string' || !a.reason.trim()) return fail('resume requires a non-empty reason');
+    params.reason = a.reason.trim();
+  } else if (action === 'wait') {
+    if (!a.plan || typeof a.plan !== 'object' || Array.isArray(a.plan)) return fail('wait requires a plan object');
+    params.plan = a.plan;
+  }
+  var res = await cindy.node.request({ method: 'prGateAction', params: params });
+  if (!res || res.ok !== true) {
+    return fail((res && res.error) ? String(res.error) : 'pr_gate_finish failed');
+  }
+  return { ok: true, result: res.receipt || { ok: true, output: res.output || '' } };
+}
+
 /* ── 派单 ──────────────────────────────────────────────────────────── */
 
 cindy.onHostMessage(async function (msg) {
@@ -14442,7 +14525,7 @@ cindy.onHostMessage(async function (msg) {
   }
   if (!msg || msg.type !== 'tool-call') return;
   try {
-    if (msg.tool !== 'pr_follow_settings' && msg.tool !== 'set_pr_follow_settings' && msg.tool !== 'pr_card') await ensureLocale();
+    if (msg.tool !== 'pr_follow_settings' && msg.tool !== 'set_pr_follow_settings' && msg.tool !== 'pr_card' && msg.tool !== 'pr_gate_finish') await ensureLocale();
     var r;
     if (msg.tool === 'list_tools') {
       r = listTools(msg.args || {});
@@ -14455,6 +14538,8 @@ cindy.onHostMessage(async function (msg) {
       r = settings.unreadable
         ? fail(t('prSettingsReadFailed'))
         : { ok: true, result: { settings: prSettingsForAgent(settings, settings.autoFollow) } };
+    } else if (msg.tool === 'pr_gate_finish') {
+      r = await prGateFinishTool(msg.args || {});
     } else if (msg.tool === 'actions_card') {
       r = await enqueueActions(function () { return actionsCardTool(msg.args || {}, msg.callId); });
     } else if (msg.tool === 'pr_card') {

@@ -62,11 +62,35 @@ jobs:
               '-z',
               after,
             ]));
+            const frozenPlugins = new Set();
+            if (trackedFiles.includes('.github/frozen-plugins.json')) {
+              const frozenConfig = JSON.parse(
+                git(['show', `${after}:.github/frozen-plugins.json`]).toString('utf8'),
+              );
+              if (
+                !frozenConfig
+                || typeof frozenConfig !== 'object'
+                || Array.isArray(frozenConfig)
+                || !frozenConfig.plugins
+                || typeof frozenConfig.plugins !== 'object'
+                || Array.isArray(frozenConfig.plugins)
+              ) {
+                throw new Error('.github/frozen-plugins.json must contain a "plugins" object');
+              }
+              for (const directory of Object.keys(frozenConfig.plugins)) {
+                frozenPlugins.add(directory);
+              }
+            }
+            if (frozenPlugins.size > 0) {
+              core.warning(
+                `Skipping frozen plugins during publish: ${[...frozenPlugins].sort().join(', ')}`,
+              );
+            }
             const pluginRoots = trackedFiles
               .filter((file) => path.posix.basename(file) === 'ghost.json')
               .map((file) => path.posix.dirname(file))
               // The withdrawn personal ID is retained as source only.
-              .filter((directory) => directory !== '.' && directory !== 'agy-acp' && directory !== 'herdr')
+              .filter((directory) => directory !== '.' && directory !== 'agy-acp' && directory !== 'herdr' && !frozenPlugins.has(directory))
               .sort((left, right) => right.length - left.length || left.localeCompare(right));
 
             if (process.env.EVENT_NAME === 'workflow_dispatch') {

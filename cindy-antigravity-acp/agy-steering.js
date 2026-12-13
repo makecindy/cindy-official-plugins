@@ -1,5 +1,7 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const { Transform } = require('node:stream');
 const { StringDecoder } = require('node:string_decoder');
 const {
@@ -49,6 +51,152 @@ function lineTransform(handle) {
 const encode = (message) => JSON.stringify(message) + '\n';
 function parse(line) {
   try { return JSON.parse(line); } catch { return null; }
+}
+
+const MAX_WORKTREE_ASCENT = 32;
+const MAX_GIT_POINTER_BYTES = 4096;
+
+function isRegularFile(filePath) {
+  try { return fs.statSync(filePath).isFile(); } catch { return false; }
+}
+
+function isRealDirectory(dirPath) {
+  try { return fs.statSync(dirPath).isDirectory(); } catch { return false; }
+}
+
+function normalizeComparablePath(value) {
+  return process.platform === 'win32' ? value.toLowerCase() : value;
+}
+
+function sameRealPath(a, b) {
+  return normalizeComparablePath(a) === normalizeComparablePath(b);
+}
+
+function isStrictlyInside(candidate, root) {
+  const rel = path.relative(normalizeComparablePath(root), normalizeComparablePath(candidate));
+  return Boolean(rel) && !rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel);
+}
+
+function readSmallRegularFile(filePath) {
+  let st;
+  try {
+    st = fs.lstatSync(filePath);
+  } catch {
+    return null;
+  }
+  if (!st.isFile() || st.size <= 0 || st.size > MAX_GIT_POINTER_BYTES) return null;
+  try {
+    return fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve the verified linked git worktree common `.git` directory for a local task `cwd`.
+ * Inside a linked worktree, `.git` is a pointer file referencing `<common>/worktrees/<name>`
+ * outside `cwd`; sandboxes scoped only to `cwd` reject even read-only `git` commands unless
+ * the common `.git` directory is included in `additionalDirectories`.
+ *
+ * Security invariant: code inside `cwd` can forge `<cwd>/.git`, so we NEVER trust a forward
+ * pointer alone or standalone `.git` directories. We require:
+ *   1. `<wt>/.git` is a regular non-symlink file with `gitdir: <realGitDir>`.
+ *   2. `<realGitDir>/gitdir` is a regular non-symlink file pointing back to `<wt>/.git`.
+ *   3. `<realGitDir>/commondir` is a regular non-symlink file resolving to `<realCommon>`
+ *      containing regular `HEAD`, directory `objects`, and directory `worktrees`.
+ *   4. `<realGitDir>` lives strictly inside `<realCommon>/worktrees/`.
+ */
+function resolveWorktreeGitDirs(cwd) {
+  if (typeof cwd !== 'string' || !cwd.trim()) return [];
+  let dir;
+  try {
+    dir = fs.realpathSync(cwd);
+  } catch {
+    return [];
+  }
+  if (!isRealDirectory(dir)) return [];
+
+  for (let depth = 0; depth < MAX_WORKTREE_ASCENT; depth += 1) {
+    const dotGit = path.join(dir, '.git');
+    let st;
+    try {
+      st = fs.lstatSync(dotGit);
+    } catch {
+      const parent = path.dirname(dir);
+      if (parent === dir) return [];
+      dir = parent;
+      continue;
+    }
+    if (st.isDirectory()) return [];
+    const raw = readSmallRegularFile(dotGit);
+    if (raw === null) return [];
+
+    const match = /^gitdir:\s*([^\r\n\0]+?)\s*$/m.exec(raw);
+    if (!match) return [];
+
+    let realDotGit;
+    let realGitDir;
+    try {
+      realDotGit = fs.realpathSync(dotGit);
+      realGitDir = fs.realpathSync(path.resolve(dir, match[1].trim()));
+    } catch {
+      return [];
+    }
+    if (!isRealDirectory(realGitDir) || !isRegularFile(path.join(realGitDir, 'HEAD'))) return [];
+
+    const rawBackPtr = readSmallRegularFile(path.join(realGitDir, 'gitdir'));
+    if (rawBackPtr === null) return [];
+    const trimmedBackPtr = rawBackPtr.trim();
+    if (!trimmedBackPtr || /[\r\n\0]/.test(trimmedBackPtr)) return [];
+    let realBackPtr;
+    try {
+      realBackPtr = fs.realpathSync(path.resolve(realGitDir, trimmedBackPtr));
+    } catch {
+      return [];
+    }
+    if (!sameRealPath(realBackPtr, realDotGit)) return [];
+
+    const rawCommon = readSmallRegularFile(path.join(realGitDir, 'commondir'));
+    if (rawCommon === null) return [];
+    const trimmedCommon = rawCommon.trim();
+    if (!trimmedCommon || /[\r\n\0]/.test(trimmedCommon)) return [];
+
+    let realCommon;
+    let realWorktreesRoot;
+    try {
+      realCommon = fs.realpathSync(path.resolve(realGitDir, trimmedCommon));
+      realWorktreesRoot = fs.realpathSync(path.join(realCommon, 'worktrees'));
+    } catch {
+      return [];
+    }
+    if (
+      !isRealDirectory(realCommon)
+      || !isRegularFile(path.join(realCommon, 'HEAD'))
+      || !isRealDirectory(path.join(realCommon, 'objects'))
+      || !isRealDirectory(realWorktreesRoot)
+      || !isStrictlyInside(realGitDir, realWorktreesRoot)
+    ) {
+      return [];
+    }
+    return [realCommon];
+  }
+  return [];
+}
+
+function withWorktreeAdditionalDirs(params) {
+  if (!isObject(params) || typeof params.cwd !== 'string' || !params.cwd.trim()) return params;
+  const gitDirs = resolveWorktreeGitDirs(params.cwd);
+  if (gitDirs.length === 0) return params;
+  const existing = Array.isArray(params.additionalDirectories)
+    ? params.additionalDirectories.filter((entry) => typeof entry === 'string' && entry.trim())
+    : [];
+  const norm = (value) => (process.platform === 'win32' ? value.toLowerCase() : value);
+  const seen = new Set(existing.map((entry) => {
+    try { return norm(fs.realpathSync(entry)); } catch { return norm(path.resolve(entry)); }
+  }));
+  const additions = gitDirs.filter((entry) => !seen.has(norm(entry)));
+  if (additions.length === 0) return params;
+  return { ...params, additionalDirectories: [...existing, ...additions] };
 }
 
 function supportsSteering(agentVersion) {
@@ -307,12 +455,13 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
       const servers = Array.isArray(params?.mcpServers) ? params.mcpServers : [];
       const serverNames = servers.map((server) => server?.name).filter((name) => typeof name === 'string' && name);
       openingSessions.set(message.id, { sessionId: params?.sessionId, serverNames, seen: new Map(), seenSteps: new Map() });
+      let nextParams = withWorktreeAdditionalDirs(params);
       if (defaultsToLazyMcp) {
         // Cindy compacts its MCP catalog within agy's eager budget; requesting eager loading avoids
         // falling back to agy's lazy call_mcp_tool dispatcher on agy 1.5.26+.
-        const nextParams = withEagerMcpServers(params, serverNames);
-        if (nextParams !== params) return encode({ ...message, params: nextParams });
+        nextParams = withEagerMcpServers(nextParams, serverNames);
       }
+      if (nextParams !== params) return encode({ ...message, params: nextParams });
     }
     const handled = steering.handleClientMessage(message);
     if (!handled) return line;
@@ -339,4 +488,4 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
   };
 }
 
-module.exports = { attachSteering, createSteeringRelay, supportsSteering };
+module.exports = { attachSteering, createSteeringRelay, resolveWorktreeGitDirs, supportsSteering, withWorktreeAdditionalDirs };
