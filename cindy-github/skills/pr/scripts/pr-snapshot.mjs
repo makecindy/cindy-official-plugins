@@ -842,7 +842,10 @@ async function main() {
     ghView.mergeable_state = null;
   } else if (pr.mergeable === 'CONFLICTING') {
     ghView.mergeable = false;
-  } else if (pr.mergeable === 'UNKNOWN' && ghView.mergeable !== false) {
+  } else if (pr.mergeable === 'MERGEABLE') {
+    ghView.mergeable = true;
+  } else if (pr.mergeable === 'UNKNOWN') {
+    // REST was read before GraphQL and can still describe the old base.
     ghView.mergeable = null;
   }
 

@@ -86,7 +86,7 @@ import { appendTrace, scrub } from './lib/follow-trace.mjs';
 import { createHash } from 'node:crypto';
 import rateLimitLock from './lib/rate-limit-lock.cjs';
 import { bindWorktree, observeWorktree } from './lib/follow-worktree.mjs';
-import { BACKOFF_STEPS_MIN, baseMovedWait, checkAttempt, checkKey, checkOutcome, extendOptionalChecksWait, handledFailure, inspectWait, isOptionalPendingChecksWait, isPassiveRetryWait, isSettledBaselineWait, makeWait, setsAside, uncoveredFailedChecks, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
+import { BACKOFF_STEPS_MIN, baseMovedWait, checkAttempt, checkKey, checkOutcome, conflictSignal, extendOptionalChecksWait, handledFailure, inspectWait, isOptionalPendingChecksWait, isPassiveRetryWait, isSettledBaselineWait, makeWait, setsAside, uncoveredFailedChecks, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
 import { mergeQueueFingerprint } from './lib/merge-queue.mjs';
 import { SETTLE_MAX_MS, TICK_MS, botKey, breaksSettle, codexHasUnresolvedFindings, computeNextCheckAt, expectedBots, isBareApprovalRemark, isEmptyPass, isPendingStuckBackoffRetry, isPendingTerminalBackoffRetry, pacingDue, parseCodexReviewState, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from './lib/follow-pacing.mjs';
 import { attemptAutoMerge, hasBlockedAutoMergeAttempt, hasCurrentChangeRequest, isPersistentAutoMergeIneligible, isSnapshotEligibleForAutoMerge, matchAutoMergePolicy, readAutoMergePolicy, resolveReadyActionPolicy, revokePrAutoMergePolicy, shouldBypassProbeForAutoMerge } from './lib/auto-merge.mjs';
@@ -994,23 +994,12 @@ const MERGE_STATE_BLOCKERS = new Set([
  *   (宁可漏一次冲突提醒 —— 下轮算出后会作为真实变化放行 —— 也不要抖)
  */
 export function normalizeConflicting(snap, lastKnownConflicting = null) {
-  const ms = snap?.mergeStateStatus ?? null;
-  const m = snap?.mergeable ?? null;
-  if (ms === 'DIRTY' || m === false || m === 'CONFLICTING') return true;
-  if (snap?.blockers?.includes('mergeability_pending')) return Boolean(lastKnownConflicting);
-  if (m === true || m === 'MERGEABLE') return false;
-  if (ms !== null && ms !== 'UNKNOWN') return false;
-  return typeof lastKnownConflicting === 'boolean' ? lastKnownConflicting : false;
+  return conflictSignal(snap) ?? Boolean(lastKnownConflicting);
 }
 
 /** 合并态是否已算出(供 main 决定本轮要不要刷新 lastKnownConflicting)。 */
 export function mergeSignalKnown(snap) {
-  const ms = snap?.mergeStateStatus ?? null;
-  const m = snap?.mergeable ?? null;
-  if (ms === 'DIRTY' || m === false || m === 'CONFLICTING') return true;
-  if (snap?.blockers?.includes('mergeability_pending')) return false;
-  if (m === true || m === 'MERGEABLE') return true;
-  return ms !== null && ms !== 'UNKNOWN';
+  return conflictSignal(snap) !== null;
 }
 
 export function fingerprintPayload(snap, lastKnownConflicting = null) {
@@ -1134,6 +1123,25 @@ function visibleBodyDigest(body) {
   return createHash('sha256').update(visibleBodyText(body)).digest('hex').slice(0, 12);
 }
 
+// The published Codex status comment has fixed prose and a status row. Match
+// the entire visible body so an appended review note cannot be silenced.
+const CODEX_SUMMARY_START = '<details> <summary><strong>Codex Review Summary</strong>: ✅ Completed</summary>'
+  + ' This comment shows the latest Codex review activity on this pull request.'
+  + ' | Review | Status | Commit | Review trigger | | --- | --- | --- | --- | ';
+const CODEX_SUMMARY_END = ' <details> <summary>ℹ️ About Codex in GitHub</summary> <br/>'
+  + ' [Your team has set up Codex to review pull requests in this repo](https://chatgpt.com/codex/cloud/settings/general).'
+  + ' Reviews are triggered when you - Open a pull request for review - Mark a draft as ready'
+  + ' - Comment "@codex review" or "@codex security review".'
+  + ' Codex reacts with 👀 while any review is running, comments if it has suggestions,'
+  + ' and reacts with 👍 once all reviews finish with no findings. </details> </details>';
+
+function isCodexStatusTable(body, head) {
+  if (!body.startsWith(CODEX_SUMMARY_START) || !body.endsWith(CODEX_SUMMARY_END)) return false;
+  const row = body.slice(CODEX_SUMMARY_START.length, -CODEX_SUMMARY_END.length);
+  const match = /^\| 📝 \*\*Code Review\*\* \| ✅ \*\*Completed\*\* <relative-time datetime="([0-9TZ:.+-]+)">\1<\/relative-time> \| `([a-f0-9]{7,40})` \| PR opened \|$/.exec(row);
+  return Boolean(match && head.startsWith(match[2]));
+}
+
 function isCleanCodexSummaryComment(comment, head) {
   if (!comment?.authorIsBot || botKey(comment?.author) !== CODEX_BOT_KEY) return false;
   const tracks = Object.values(parseCodexReviewState(comment.body) ?? {});
@@ -1141,9 +1149,11 @@ function isCleanCodexSummaryComment(comment, head) {
     && t.has_any_findings === false && t.has_unresolved_findings === false;
   const inactive = t => t?.commit_sha === null && t.status === null
     && t.has_any_findings === null && t.has_unresolved_findings === null;
+  const body = visibleBodyText(comment.body);
   return Boolean(head) && tracks.some(completed) && tracks.every(t => completed(t) || inactive(t))
     && (comment.body.match(/codex-review-state:v1/g) ?? []).length === 1
-    && /^(?:### Codex Review\s*)?(?:No (?:findings|issues|suggestions)(?: found)?[.!]?)?$/i.test(visibleBodyText(comment.body));
+    && (/^(?:### Codex Review\s*)?(?:No (?:findings|issues|suggestions)(?: found)?[.!]?)?$/i.test(body)
+      || (comment.body.includes('<!-- codex-pull-request-review-summary -->') && isCodexStatusTable(body, head)));
 }
 
 function quietCiRemark(r, snap) {
@@ -3761,7 +3771,14 @@ export async function runGate(argv, {
       runSnapshot: async (...a) => {
         const value = await snapshotRunner(...a);
         if (record) {
-          try { record.snapshot = scrub(JSON.parse(value.stdout), HUMAN_APPROVAL_LANGUAGE); }
+          try {
+            const snap = JSON.parse(value.stdout);
+            record.snapshot = scrub(snap, HUMAN_APPROVAL_LANGUAGE);
+            if (snap.comments?.some(comment => quietCiRemark({ ...comment, source: 'comment' }, snap))) {
+              record.replayable = false;
+              record.omitted = 'review-summary-redacted';
+            }
+          }
           catch { record.replayable = false; record.omitted = 'snapshot-failed'; }
         }
         return value;

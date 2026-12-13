@@ -83,7 +83,7 @@ exit 1
     write('resp-graphql.json', { data: { viewer: { login: 'me' }, repository: { pullRequest: data.pr, fix: data.fix } } });
     write('resp-probe.json', { data: { repository: { pullRequest: data.pr, fix: data.fix } } });
     write('resp-compare.json', { status: data.comparison });
-    write('resp-rest.json', { base: { sha: data.restBase ?? 'old-base' }, head: { sha: data.restHead }, mergeable: true, state: 'open', html_url: 'https://github.com/acme/game/pull/54' });
+    write('resp-rest.json', { base: { sha: data.restBase ?? 'old-base' }, head: { sha: data.restHead }, mergeable: Object.hasOwn(data, 'restMergeable') ? data.restMergeable : true, state: 'open', html_url: 'https://github.com/acme/game/pull/54' });
     return JSON.parse(execFileSync(process.execPath, [script, 'https://github.com/acme/game/pull/54', ...(data.args ?? [])], {
       env: { ...process.env, PATH: `${root}${path.delimiter}${process.env.PATH}`, QUEUE_FIXTURE_DIR: root, CINDY_PR_FIX_NUMBER: String(data.fix?.number ?? '') }, encoding: 'utf8',
     }));
@@ -125,7 +125,14 @@ test('live conflict wins over stale REST and a fix is scoped to this base in bot
   const run = fixture(t);
   const pr = { timelineItems: { nodes: [] }, mergeable: 'CONFLICTING' };
   assert.ok(run(pr).blockers.includes('merge_conflict'));
-  assert.ok(run({ ...pr, mergeable: 'UNKNOWN' }).blockers.includes('mergeability_pending'));
+  const unknown = run({ ...pr, mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }, 'ahead', { restMergeable: false });
+  assert.ok(unknown.blockers.includes('mergeability_pending'));
+  assert.ok(!unknown.blockers.includes('merge_conflict'));
+  for (const mergeStateStatus of ['CLEAN', 'BLOCKED', 'BEHIND']) {
+    const known = run({ ...pr, mergeable: 'MERGEABLE', mergeStateStatus }, 'ahead', { restMergeable: null });
+    assert.equal(known.mergeable, true);
+    assert.ok(!known.blockers.includes('mergeability_pending'));
+  }
   for (const args of [[], ['--probe']]) {
     const fix = { number: 23, merged: true, baseRefName: 'main' };
     assert.equal(run(pr, 'ahead', { args, fix }).mergedFix, 23);

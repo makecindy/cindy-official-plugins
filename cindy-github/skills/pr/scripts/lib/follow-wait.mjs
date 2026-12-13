@@ -315,6 +315,17 @@ function waitCheck(old, checks) {
   return checks.find(c => checkKey(c) === checkKey(old));
 }
 
+/** Tri-state conflict evidence shared by delivery, retry and explicit waits. */
+export function conflictSignal(snap) {
+  const state = snap?.mergeStateStatus;
+  const mergeable = snap?.mergeable;
+  if (state === 'DIRTY' || mergeable === false || mergeable === 'CONFLICTING') return true;
+  if (state && state !== 'UNKNOWN') return false;
+  if (snap?.blockers?.includes('mergeability_pending')) return null;
+  if (mergeable === true || mergeable === 'MERGEABLE') return false;
+  return null;
+}
+
 /** An explicit wait never hides new failures/comments/conflicts. It can only absorb base movement
  * for the exact failed checks already handled, plus the ordinary silence guard. */
 export function inspectWait(wait, snap) {
@@ -353,11 +364,12 @@ export function inspectWait(wait, snap) {
       reopened.push(thread);
     }
   }
-  const mergeabilityKnown = !current.blockers.includes('mergeability_pending');
+  const mergeabilityKnown = (snap.mergeStateStatus && snap.mergeStateStatus !== 'UNKNOWN')
+    || !current.blockers.includes('mergeability_pending');
   const waitHadBehind = (wait.blockers ?? []).includes('branch_behind_base');
   const waitHadConflict = (wait.blockers ?? []).includes('merge_conflict');
   const currentBehind = current.blockers.includes('branch_behind_base') || (!mergeabilityKnown && waitHadBehind);
-  const currentConflict = current.blockers.includes('merge_conflict') || (!mergeabilityKnown && waitHadConflict);
+  const currentConflict = current.blockers.includes('merge_conflict') || (conflictSignal(snap) ?? waitHadConflict);
   if (currentBehind && !waitHadBehind) changed.push('branch requires an updated base');
   else if (!currentBehind && waitHadBehind) changed.push('branch no longer behind base');
   if (currentConflict && !waitHadConflict) changed.push('merge conflict');

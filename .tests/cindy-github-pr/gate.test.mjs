@@ -5242,10 +5242,10 @@ test('human wait accepts merge_conflict and branch_behind_base as set-aside bloc
   fx.advance(5);
   fx.setSnapshot(snap({
     latestCommitOid: 'ccc1111',
-    mergeable: 'MERGEABLE',
+    mergeable: null,
     mergeStateStatus: 'CLEAN',
-    verdict: 'READY',
-    blockers: [],
+    verdict: 'WAITING_CI',
+    blockers: ['mergeability_pending'],
   }));
   const cleared = await fx.run(['--triggered', '--json']);
   assert.equal(cleared.code, 0, 'clearing merge_conflict must wake immediately');
@@ -5598,6 +5598,54 @@ test('CI absorbs verified clean summaries with approvals but preserves uncertain
   }
 });
 
+test('structured Codex status table is quiet during CI and redacted traces declare the gap', async t => {
+  const fx = createFixture(t);
+  const ci = snap({ latestCommitOid: 'e'.repeat(40), verdict: 'WAITING_CI',
+    checks: [check('test', 'pending')], blockers: ['pending_checks'] });
+  fx.setSnapshot(ci);
+  assert.equal((await fx.run()).code, 2);
+  fx.advance(1);
+  const status = { code_review: { commit_sha: ci.latestCommitOid, status: 'completed',
+    has_any_findings: false, has_unresolved_findings: false } };
+  const time = '2026-10-20T10:01:00.000Z';
+  const body = [
+    '<!-- codex-pull-request-review-summary -->',
+    '<!-- codex-review-state:v1 ' + JSON.stringify(status) + ' -->',
+    '<details>',
+    '<summary><strong>Codex Review Summary</strong>: ✅ Completed</summary>',
+    'This comment shows the latest Codex review activity on this pull request.',
+    '| Review | Status | Commit | Review trigger |',
+    '| --- | --- | --- | --- |',
+    '| 📝 **Code Review** | ✅ **Completed** <relative-time datetime="' + time + '">' + time + '</relative-time> | `eeeeeee` | PR opened |',
+    '<details> <summary>ℹ️ About Codex in GitHub</summary>',
+    '<br/>',
+    '[Your team has set up Codex to review pull requests in this repo](https://chatgpt.com/codex/cloud/settings/general).',
+    'Reviews are triggered when you',
+    '- Open a pull request for review',
+    '- Mark a draft as ready',
+    '- Comment "@codex review" or "@codex security review".',
+    'Codex reacts with 👀 while any review is running, comments if it has suggestions, and reacts with 👍 once all reviews finish with no findings.',
+    '</details>',
+    '</details>',
+  ].join('\n');
+  const statusComment = comment('status', 'chatgpt-codex-connector', iso(fx.now()), body, { authorIsBot: true });
+  fx.setSnapshot({ ...ci, comments: [statusComment] });
+  const quiet = await fx.run(['--json'], { CINDY_PR_TRACE: '1' });
+  assert.equal(quiet.json().reason, 'bare-approval-waiting-ci');
+  const trace = fs.readFileSync(fx.stateFile() + '.trace.jsonl', 'utf8');
+  const record = JSON.parse(trace.trimEnd().split('\n').at(-1));
+  assert.equal(record.replayable, false);
+  assert.equal(record.omitted, 'review-summary-redacted');
+  assert.equal(record.snapshot.comments[0].body, 'redacted');
+  assert.ok(!trace.includes('Codex Review Summary'));
+
+  fx.advance(1);
+  fx.setSnapshot({ ...ci, comments: [{ ...statusComment, updatedAt: iso(fx.now()), body: body + '\nPlease add bounds checks.' }] });
+  const substantive = await fx.run(['--json']);
+  assert.equal(substantive.code, 0);
+  assert.match(substantive.json().report, /chatgpt-codex-connector/);
+});
+
 test('a sibling base hint buys one probe and transient UNKNOWN gets a bounded conflict recheck', async t => {
   const fx = createFixture(t);
   const probe = { status: 'OPEN false MERGEABLE aaa1111', remarks: 'none', base: 'old' };
@@ -5693,6 +5741,20 @@ test('bound linked worktree: stable ahead, active edits, merge/rebase, registere
   commit(work, 'not mine');
   git(work, 'config', 'user.email', 'dev@example.test');
   for (let i = 0; i < 2; i++) assert.equal((await tick()).code, 2);
+  git(work, 'reset', '--hard', head);
+  commit(work, 'published');
+  const published = git(work, 'rev-parse', 'HEAD');
+  fx.setSnapshot({ ...remote, latestCommitOid: published });
+  await tick();
+  await fx.run(['--resume', 'Confirmed published HEAD']);
+  git(work, 'commit', '--amend', '-m', 'Local amendment');
+  assert.equal((await tick()).code, 2);
+  assert.match((await tick()).json().report, /local commits diverged from the PR/);
+  await fx.run(['--resume', 'Inspected diverged history']);
+  fx.setSnapshot({ ...remote, latestCommitOid: 'a'.repeat(40) });
+  await tick();
+  await fx.run(['--resume', 'Observed new remote head']);
+  for (let i = 0; i < 2; i++) assert.equal((await tick()).code, 2, 'missing remote object proves nothing');
   git(work, 'switch', '-c', 'other');
   assert.equal(bind('--resume', 'wrong branch').status, 1);
   assert.ok(!fs.readFileSync(fx.stateFile() + '.trace.jsonl', 'utf8').includes(work));

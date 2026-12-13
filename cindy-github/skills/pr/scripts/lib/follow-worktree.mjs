@@ -64,10 +64,13 @@ export function observeWorktree(state, repo, now) {
         ? fs.lstatSync(path.join(root, file)).mtimeMs : 0).join(',');
       reason = operation === 'MERGE_HEAD' ? 'merge still has conflicts' : 'rebase still has conflicts';
     } else if (!operation && !dirty && head !== remote) {
-      git('merge-base', '--is-ancestor', remote, head);
+      // A rewritten branch can contain local commits even when the published tip
+      // is no longer its ancestor. Require a shared history and known local-only commits.
+      const common = git('merge-base', remote, head);
       const email = git('config', 'user.email');
-      if (email && git('log', '--format=%ce', remote + '..HEAD').split('\n').every(e => e === email)) {
-        reason = 'local commits ahead of the PR';
+      const localCommitters = git('log', '--format=%ce', remote + '..HEAD');
+      if (email && localCommitters && localCommitters.split('\n').every(e => e === email)) {
+        reason = common === remote ? 'local commits ahead of the PR' : 'local commits diverged from the PR';
       }
     }
     if (!reason) return local;
