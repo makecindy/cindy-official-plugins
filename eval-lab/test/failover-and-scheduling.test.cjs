@@ -41,16 +41,33 @@ function makeBridge(initial={root:'/selected'}){
    return {ok:true,result};
   }},
   tasks:{
-   capabilities:async()=>({operations:['create','send','getRun','setRoute'],remoteRoutes:true}),
+   capabilities:async()=>({operations:['create','send','getRun','setModel'],remoteRoutes:true}),
    listRuns:async x=>({items:[...runs.values()].filter(r=>r.taskId===x.taskId)}),
-   create:async x=>{calls.push({create:x});const task={taskId:'t'+(++seq),revision:1,route:x.route,resolvedConfig:x.route,workingDir:'/isolated/'+seq,permissionMode:'auto'};tasks.set(task.taskId,task);return task;},
-   setRoute:async x=>{calls.push({setRoute:x});const prev=tasks.get(x.taskId);const next={...prev,revision:(prev?.revision||1)+1,route:x.route,resolvedConfig:x.route};tasks.set(x.taskId,next);return next;},
+   create:async x=>{calls.push({create:x});const task={taskId:'t'+(++seq),title:x.title||'',status:'active',revision:1,resolvedConfig:x.route,workingDir:'/isolated/'+seq,permissionMode:'auto'};tasks.set(task.taskId,task);return task;},
+   setModel:async x=>{
+    calls.push({setModel:x});
+    const prev=tasks.get(x.taskId);
+    if(!prev)throw Object.assign(Error('Task not found'),{code:'TASK_NOT_FOUND',retryable:false});
+    if(x.expectedRevision!==prev.revision)throw Object.assign(Error('Stale revision'),{code:'STALE_REVISION',retryable:false});
+    const next={...prev,revision:prev.revision+1,resolvedConfig:x.route};
+    tasks.set(x.taskId,next);
+    return {status:'updated',task:next};
+   },
    setTeamPlan:async x=>{calls.push({setTeamPlan:x});return {ok:true};},
    releaseWorker:async x=>{calls.push({releaseWorker:x});return {ok:true};},
    get:async x=>tasks.get(x.taskId),
    startTeam:async()=>({ok:true,teamId:'team'}),
    getTeam:async()=>({ok:true,leadWorking:false,capacity:{hardLimit:4,remainingSlots:4},workers:[]}),
-   send:async x=>{calls.push({send:x});const route=tasks.get(x.taskId)?.resolvedConfig;const run={runId:'r'+(++seq),taskId:x.taskId,status:'running',acceptedConfig:route,acceptedAt:1,execution:{instanceId:'native',generation:1}};runs.set(run.runId,run);return run;},
+   send:async x=>{
+    calls.push({send:x});
+    const task=tasks.get(x.taskId);
+    if(!task)throw Object.assign(Error('Task not found'),{code:'TASK_NOT_FOUND',retryable:false});
+    if(x.expectedRevision!==task.revision)throw Object.assign(Error('Task configuration changed'),{code:'REVISION_CONFLICT',retryable:false});
+    const route=task.resolvedConfig;
+    const run={runId:'r'+(++seq),taskId:x.taskId,status:'running',acceptedConfig:route,acceptedAt:1,execution:{instanceId:'native',generation:1}};
+    runs.set(run.runId,run);
+    return run;
+   },
    getRun:async x=>runs.get(x.runId),
    cancel:async x=>{calls.push({cancel:x});return {status:'cancelled'};},
   },
@@ -217,74 +234,106 @@ test('anti-stall rotation yields slot from Tier 0 stalled head to Tier 1 and Tie
  assert.equal(stateCalls2.at(-1).assignments[0].config.model,'gpt-6.3-astra','Tier 2 cooling alternate gets half-open probe when Tier 0 head stalls');
 });
 
-test('coordinator reroute keeps other own devices and sibling subscription accounts of the same model as alternates',async()=>{
+test('coordinator reroute keeps other own devices and sibling subscription accounts of the same model via host setModel contract',async()=>{
  const cfgStudio={...cfgA,agentDeviceId:'mac-studio'};
  const cfgSiblingSub={...cfgA,provider:'anthropic-sub-115a36ee'};
 
- // 1. Same model on mac-mini offline -> reroutes via setRoute to mac-studio.
+ // 1. Same model on mac-mini offline -> send throws ROUTE_UNAVAILABLE at admission -> setModel switches to mac-studio with expectedRevision and retries with updated revision.
  const bDev=makeBridge();
  const origSendDev=bDev.cindy.tasks.send;
  bDev.cindy.tasks.send=async x=>{
   const task=bDev.tasks.get(x.taskId);
-  if(task?.route?.agentDeviceId==='mac-mini')throw Object.assign(Error('[DEVICE_OFFLINE] mac-mini offline'),{code:'DEVICE_OFFLINE'});
+  if(task?.resolvedConfig?.agentDeviceId==='mac-mini')throw Object.assign(Error('Route unavailable: mac-mini offline'),{code:'ROUTE_UNAVAILABLE',retryable:false});
   return origSendDev(x);
  };
  await bDev.ui('start-dev','start',{questions:['online:fixture:q1@v1'],configurations:[cfgA,cfgStudio],concurrency:2});
  assert.equal(bDev.replies.at(-1).ok,true);
- assert.equal(bDev.calls.filter(c=>c.setRoute).length,1,'setRoute called for other own device');
- assert.equal(bDev.config.batch.coordinator.route.agentDeviceId,'mac-studio');
+ const devSetModels=bDev.calls.filter(c=>c.setModel).map(c=>c.setModel);
+ assert.equal(devSetModels.length,1,'setModel called for other own device');
+ assert.equal(devSetModels[0].expectedRevision,1);
+ assert.equal(devSetModels[0].route.agentDeviceId,'mac-studio');
+ assert.equal(bDev.config.batch.coordinator.revision,2);
+ assert.equal(bDev.config.batch.coordinator.resolvedConfig.agentDeviceId,'mac-studio');
+ const devSends=bDev.calls.filter(c=>c.send).map(c=>c.send);
+ assert.equal(devSends.length,1,'retry send succeeded with new revision');
+ assert.equal(devSends[0].expectedRevision,2);
+ assert.match(devSends[0].requestKey,/:start$/,'canonical requestKey reused after admission-stage rejection');
 
- // 2. Same model on anthropic limited -> reroutes via setRoute to anthropic-sub-115a36ee.
+ // 2. Same model on anthropic limited -> send throws ROUTE_UNAVAILABLE -> setModel switches to anthropic-sub-115a36ee.
  const bSub=makeBridge();
  const origSendSub=bSub.cindy.tasks.send;
  bSub.cindy.tasks.send=async x=>{
   const task=bSub.tasks.get(x.taskId);
-  if(task?.route?.providerId==='anthropic')throw Object.assign(Error('[SUBSCRIPTION_ACCOUNT_LIMITED] limited'),{code:'SUBSCRIPTION_ACCOUNT_LIMITED'});
+  if(task?.resolvedConfig?.providerId==='anthropic')throw Object.assign(Error('Route unavailable: account limited'),{code:'ROUTE_UNAVAILABLE',retryable:false});
   return origSendSub(x);
  };
  await bSub.ui('start-sub','start',{questions:['online:fixture:q1@v1'],configurations:[cfgA,cfgSiblingSub],concurrency:2});
  assert.equal(bSub.replies.at(-1).ok,true);
- assert.equal(bSub.calls.filter(c=>c.setRoute).length,1,'setRoute called for sibling subscription account');
- assert.equal(bSub.config.batch.coordinator.route.providerId,'anthropic-sub-115a36ee');
+ assert.equal(bSub.calls.filter(c=>c.setModel).length,1,'setModel called for sibling subscription account');
+ assert.equal(bSub.config.batch.coordinator.resolvedConfig.providerId,'anthropic-sub-115a36ee');
 });
 
-test('coordinator creation falls back on quota error, send reroutes via setRoute, and all-exhausted enters recovering backoff',async()=>{
+test('coordinator creation falls back on ROUTE_UNAVAILABLE, send reroutes via setModel, non-admission errors never retry, and hosts without setModel enter recovering backoff',async()=>{
  // 1. Fallback during cindy.tasks.create
  const b1=makeBridge();
  const origCreate=b1.cindy.tasks.create;
  let createAttempts=0;
  b1.cindy.tasks.create=async x=>{
   createAttempts++;
-  if(x.route.model==='claude-fable-5-2')throw Object.assign(Error('[SUBSCRIPTION_ACCOUNT_LIMITED] quota exhausted'),{code:'SUBSCRIPTION_ACCOUNT_LIMITED'});
+  if(x.route.model==='claude-fable-5-2')throw Object.assign(Error('Route unavailable: quota exhausted'),{code:'ROUTE_UNAVAILABLE',retryable:false});
   return origCreate(x);
  };
  await b1.ui('start-fallback','start',{questions:['online:fixture:q1@v1'],configurations:[cfgA,cfgB],concurrency:2});
  assert.equal(b1.replies.at(-1).ok,true);
  assert.equal(createAttempts,2);
- assert.equal(b1.config.batch.coordinator.route.model,'gpt-6.3-astra');
+ assert.equal(b1.config.batch.coordinator.resolvedConfig.model,'gpt-6.3-astra');
 
- // 2. Reroute during coordinatorMessage via cindy.tasks.setRoute
+ // 2. Reroute during coordinatorMessage via cindy.tasks.setModel({taskId, expectedRevision, route}) -> {status, task}
  const b2=makeBridge();
  const origSend=b2.cindy.tasks.send;
  let sendAttempts=0;
  b2.cindy.tasks.send=async x=>{
   sendAttempts++;
   const task=b2.tasks.get(x.taskId);
-  if(task?.route?.model==='claude-fable-5-2')throw Object.assign(Error('[SUBSCRIPTION_ACCOUNT_LIMITED] quota exhausted'),{code:'SUBSCRIPTION_ACCOUNT_LIMITED'});
+  if(task?.resolvedConfig?.model==='claude-fable-5-2')throw Object.assign(Error('Route unavailable: quota exhausted'),{code:'ROUTE_UNAVAILABLE',retryable:false});
   return origSend(x);
  };
  await b2.ui('start-reroute','start',{questions:['online:fixture:q1@v1'],configurations:[cfgA,cfgB],concurrency:2});
  assert.equal(b2.replies.at(-1).ok,true);
  assert.equal(sendAttempts,2);
- assert.equal(b2.calls.filter(c=>c.setRoute).length,1);
- assert.equal(b2.config.batch.coordinator.route.model,'gpt-6.3-astra');
+ assert.equal(b2.calls.filter(c=>c.setModel).length,1);
+ assert.equal(b2.config.batch.coordinator.revision,2);
+ assert.equal(b2.config.batch.coordinator.resolvedConfig.model,'gpt-6.3-astra');
 
- // 3. All coordinator routes exhausted -> recovering phase with retryAt, then auto-recovers after retryAt
+ // 3. Non-admission error (DELIVERY_UNKNOWN) on send must NOT call setModel or retry send.
+ const bUnknown=makeBridge();
+ let unknownSendAttempts=0;
+ bUnknown.cindy.tasks.send=async()=>{
+  unknownSendAttempts++;
+  throw Object.assign(Error('Delivery unknown after quota notice'),{code:'DELIVERY_UNKNOWN',retryable:false});
+ };
+ await bUnknown.ui('start-unknown','start',{questions:['online:fixture:q1@v1'],configurations:[cfgA,cfgB],concurrency:2});
+ assert.equal(unknownSendAttempts,1,'ambiguous post-admission error never retries send');
+ assert.equal(bUnknown.calls.filter(c=>c.setModel).length,0,'ambiguous error never switches model');
+ assert.equal(bUnknown.config.batch.phase,'blocked');
+
+ // 4. Host without setModel capability in operations enters recovering backoff on ROUTE_UNAVAILABLE instead of calling setModel.
+ const bOldHost=makeBridge();
+ bOldHost.cindy.tasks.capabilities=async()=>({operations:['create','send','getRun'],remoteRoutes:true});
+ bOldHost.cindy.tasks.send=async()=>{
+  throw Object.assign(Error('Route unavailable: account limited'),{code:'ROUTE_UNAVAILABLE',retryable:false});
+ };
+ await bOldHost.ui('start-old-host','start',{questions:['online:fixture:q1@v1'],configurations:[cfgA,cfgB],concurrency:2});
+ assert.equal(bOldHost.calls.filter(c=>c.setModel).length,0,'setModel not called when capability absent');
+ assert.equal(bOldHost.config.batch.phase,'recovering');
+ assert.ok(Number.isFinite(bOldHost.config.batch.retryAt)&&bOldHost.config.batch.retryAt>Date.now());
+
+ // 5. All coordinator routes exhausted -> recovering phase with retryAt, then auto-recovers after retryAt
  const b3=makeBridge();
  let quotaDown=true;
  const origCreate3=b3.cindy.tasks.create;
  b3.cindy.tasks.create=async x=>{
-  if(quotaDown)throw Object.assign(Error('[SUBSCRIPTION_ACCOUNT_LIMITED] all accounts exhausted'),{code:'SUBSCRIPTION_ACCOUNT_LIMITED'});
+  if(quotaDown)throw Object.assign(Error('Route unavailable: all accounts exhausted'),{code:'ROUTE_UNAVAILABLE',retryable:false});
   return origCreate3(x);
  };
  await b3.ui('start-recover','start',{questions:['online:fixture:q1@v1'],configurations:[cfgA],concurrency:1});

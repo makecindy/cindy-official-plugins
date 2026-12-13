@@ -3,7 +3,12 @@ const isShareDeviceId=v=>typeof v==='string'&&v.startsWith('share:');
 const subscriptionProviderFamily=p=>p==='anthropic'||/^anthropic-sub-[a-f0-9]{8}$/.test(p||'')?'anthropic':p==='openai'||/^openai-sub-[a-f0-9]{8}$/.test(p||'')?'openai':null;
 const providerMatches=(exp,act)=>{if(exp===act)return true;const ef=subscriptionProviderFamily(exp),af=subscriptionProviderFamily(act);return Boolean(ef&&ef===af);};
 const deviceMatches=(exp,act)=>{if(act===undefined)return true;const e=exp||null,a=act||null;if(e===a)return true;return !isShareDeviceId(e)&&!isShareDeviceId(a);};
+const COORDINATOR_ADMISSION_ROUTE_CODES=new Set(['ROUTE_UNAVAILABLE','PROVIDER_ROUTE_UNAVAILABLE','SUBSCRIPTION_ACCOUNT_LIMITED','ACCOUNT_LIMITED','PLAN_EXHAUSTED','PROVIDER_UNAVAILABLE','MODEL_UNAVAILABLE','DEVICE_OFFLINE','NO_AVAILABLE_ACCOUNT']);
+const COORDINATOR_NON_RETRYABLE_CODES=new Set(['DELIVERY_UNKNOWN','PERMISSION_DENIED','TASK_BUSY','REQUEST_KEY_CONFLICT']);
+const isCoordinatorAdmissionRouteError=e=>Boolean(e?.code&&COORDINATOR_ADMISSION_ROUTE_CODES.has(String(e.code)));
 const isCoordinatorRouteOrQuotaError=e=>{
+ if(e?.code&&COORDINATOR_NON_RETRYABLE_CODES.has(String(e.code)))return false;
+ if(isCoordinatorAdmissionRouteError(e))return true;
  const msg=String(e?.message||''),code=String(e?.code||'');
  return /usage.?limit|rate.?limit|quota|429|SUBSCRIPTION_ACCOUNT_LIMITED|ACCOUNT_LIMITED|PLAN_EXHAUSTED|exhausted|cooldown|PROVIDER_UNAVAILABLE|MODEL_UNAVAILABLE|ROUTE_UNAVAILABLE|DEVICE_OFFLINE|NO_AVAILABLE_ACCOUNT/i.test(code+' '+msg);
 };
@@ -302,32 +307,35 @@ const terminalRun=r=>['completed','failed','cancelled','interrupted'].includes(r
 // Coordinator owns Orca dispatch. The plugin only prepares, observes and grades.
 async function coordinatorMessage(j,text,key,wave){
  const st=wave?wave.state:j,prefix=wave?wave.requestPrefix:j.id;
- let lastTask=null;
- const sendOnce=async reqKey=>{
-  const task=await cindy.tasks.get({taskId:st.coordinator.taskId});
-  lastTask=task;
-  if(key!=='stop'&&(await config()).batch?.stopRequestedAt)throw Error('EVAL_STOP_REQUESTED');
-  return cindy.tasks.send({taskId:task.taskId,expectedRevision:task.revision,requestKey:prefix+':'+reqKey,text});
- };
+ let currentTask=await cindy.tasks.get({taskId:st.coordinator.taskId});
+ if(key!=='stop'&&(await config()).batch?.stopRequestedAt)throw Error('EVAL_STOP_REQUESTED');
  try{
-  const run=await sendOnce(key);
+  const run=await cindy.tasks.send({taskId:currentTask.taskId,expectedRevision:currentTask.revision,requestKey:prefix+':'+key,text});
   st.controlRun=run;await saveBatch(j);return run;
  }catch(e){
-  if(key==='stop'||!isCoordinatorRouteOrQuotaError(e)||typeof cindy.tasks?.setRoute!=='function')throw e;
-  const curRoute=lastTask?.route||lastTask?.resolvedConfig||st.coordinator?.route||st.coordinator?.resolvedConfig||st.coordinatorRoute||null;
+  if(key==='stop'||!isCoordinatorAdmissionRouteError(e))throw e;
+  const caps=await hostCaps();
+  if(!hostSupportsSetModel(caps)){e.coordinatorQuotaRetryable=true;throw e;}
+  const curRoute=currentTask?.resolvedConfig||st.coordinator?.resolvedConfig||st.coordinatorRoute||null;
   const alts=pickHealthyCoordinatorConfigs(j,wave||{id:null,state:j,items:j.items},wave?wave.items:j.items)
    .filter(cfg=>!curRoute||!sameExactRoute(taskRoute(cfg),curRoute));
   for(let i=0;i<alts.length;i++){
    try{
+    if((await config()).batch?.stopRequestedAt)throw Error('EVAL_STOP_REQUESTED');
+    if(!Number.isSafeInteger(currentTask?.revision))currentTask=await cindy.tasks.get({taskId:st.coordinator.taskId});
     const nextRoute=taskRoute(alts[i]);
-    const switched=await cindy.tasks.setRoute({taskId:st.coordinator.taskId,route:nextRoute});
-    if(switched&&switched.taskId)st.coordinator=switched;
-    else st.coordinator={...st.coordinator,route:nextRoute};
-    st.coordinatorRoute=nextRoute;
-    const run=await sendOnce(key+':reroute:'+i);
+    const switched=await cindy.tasks.setModel({taskId:currentTask.taskId,expectedRevision:currentTask.revision,route:nextRoute});
+    const updatedTask=switched?.task;
+    if(!updatedTask||updatedTask.taskId!==currentTask.taskId||!Number.isSafeInteger(updatedTask.revision))throw Error('主任务切换模型失败，未返回有效任务状态');
+    currentTask=updatedTask;
+    st.coordinator=updatedTask;
+    st.coordinatorRoute=updatedTask.resolvedConfig||nextRoute;
+    await saveBatch(j);
+    if((await config()).batch?.stopRequestedAt)throw Error('EVAL_STOP_REQUESTED');
+    const run=await cindy.tasks.send({taskId:updatedTask.taskId,expectedRevision:updatedTask.revision,requestKey:prefix+':'+key,text});
     st.controlRun=run;await saveBatch(j);return run;
    }catch(retryErr){
-    if(!isCoordinatorRouteOrQuotaError(retryErr))throw retryErr;
+    if(retryErr?.message==='EVAL_STOP_REQUESTED'||!isCoordinatorAdmissionRouteError(retryErr))throw retryErr;
    }
   }
   e.coordinatorQuotaRetryable=true;
@@ -391,7 +399,7 @@ async function advanceCoordinator(j){
      }
     }
     st.coordinator=created;
-    if(createdRoute)st.coordinatorRoute=createdRoute;
+    if(created?.resolvedConfig||createdRoute)st.coordinatorRoute=created?.resolvedConfig||createdRoute;
     if(!st.coordinator&&lastErr)throw lastErr;
     await saveBatch(j);
    }
@@ -867,6 +875,7 @@ let hostCapabilities=null;
 // Host capabilities are fixed for one plugin process; only a successful read is cached.
 async function hostCaps(){if(hostCapabilities)return hostCapabilities;if(typeof cindy.tasks?.capabilities!=='function')return {};try{hostCapabilities=await cindy.tasks.capabilities()||null;}catch{return {};}return hostCapabilities||{};}
 const hostSupportsOpenTask=caps=>typeof cindy.tasks?.open==='function'&&(!Array.isArray(caps?.operations)||caps.operations.includes('open'));
+const hostSupportsSetModel=caps=>typeof cindy.tasks?.setModel==='function'&&Array.isArray(caps?.operations)&&caps.operations.includes('setModel');
 async function permissionModes(){const c=await hostCaps();return c.teamWorkerPermissions===true&&c.fullAccessWriteRequest===true?['auto','bypassPermissions']:['auto'];}
 const batchPermission=j=>j?.permissionMode==='bypassPermissions'?'bypassPermissions':'auto';
 function taskRoute(c){return {agentKind:c.harness==='claude-code'?'cc':c.harness,providerId:c.provider,model:c.model,effort:c.harness==='acp'&&c.effort==='default'?'':c.effort,fastMode:c.fast==='ultrafast'?'ultrafast':c.fast===true,...(c.agentDeviceId?{agentDeviceId:c.agentDeviceId}:{})};}
