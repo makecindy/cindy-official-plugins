@@ -583,7 +583,10 @@ Object.assign(english,{
  '已清理 {count} 条评测记录。':'Deleted {count} evaluation records.',
  '已载入 {count} 组含失败/受阻记录的配置，仅补测缺失题目':'Loaded {count} configs with failed/blocked runs (missing tasks only)',
  '重测失败/受阻 ({count} 组，分 {batches} 批)':'Rerun failed/blocked ({count}, {batches} batches)',
- '已载入第 1/{batches} 批（{count} 组配置，权限或速度模式一致），仅补测缺失题目；其余配置请在本批完成后再次点击重测':'Loaded batch 1/{batches} ({count} configs sharing permission and speed mode), missing tasks only; click rerun again after it finishes for the rest'
+ '已载入第 1/{batches} 批（{count} 组配置，权限或速度模式一致），仅补测缺失题目；其余配置请在本批完成后再次点击重测':'Loaded batch 1/{batches} ({count} configs sharing permission and speed mode), missing tasks only; click rerun again after it finishes for the rest',
+ '同配置连续受阻，已降级让路并等待探活':'Config repeatedly blocked; demoted to let healthy models run while probing',
+ '主任务当前账号或路由暂时受限，将自动重试恢复；已有作答和成绩保留。':'Coordinator account or route is temporarily limited; retrying automatically. Saved answers and scores are preserved.',
+ '主任务切换模型失败，未返回有效任务状态':'Failed to switch coordinator model: host did not return a valid task state'
 });
 if(typeof window!=='undefined'){
  // Match the source HTML until Host locale resolves; rejection still selects English.
