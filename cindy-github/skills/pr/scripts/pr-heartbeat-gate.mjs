@@ -2503,6 +2503,27 @@ export function gcStalePrCache(stateDir, now, keepBase = '') {
   return removed;
 }
 
+function writeTerminalReport(filePath, args, snap, previous, err) {
+  if (!filePath || (!snap.merged && !snap.closed) || (snap.merged ? previous?.merged : previous?.closed)) return;
+  const occurredAt = Date.parse(snap.merged ? snap.mergedAt : snap.closedAt);
+  if (!Number.isFinite(occurredAt)) return;
+  const actor = snap.merged ? snap.mergedBy : snap.closedBy;
+  const summary = `PR #${args.number} ${snap.merged ? '已合并' : '已关闭'}${snap.title ? `：${snap.title}` : ''}`;
+  try {
+    fs.writeFileSync(filePath, JSON.stringify({
+      type: snap.merged ? 'pr.merged' : 'pr.closed',
+      summary: summary.slice(0, 400),
+      url: snap.url || `https://github.com/${args.repo}/pull/${args.number}`,
+      ...(typeof actor === 'string' && actor.trim() ? { actor: actor.slice(0, 100) } : {}),
+      occurredAt,
+      ...(snap.merged && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(snap.mergeCommit || '')
+        ? { mergeCommit: snap.mergeCommit } : {}),
+    }), { encoding: 'utf8', flag: 'r+' });
+  } catch {
+    err('[pr-heartbeat-gate] could not write the terminal report\n');
+  }
+}
+
 async function gateMain(args, ctx) {
   const { env, out, err, nodeMajor } = ctx;
   const emitPrecheckOk = () => out(`CINDY_PRECHECK_OK\nCINDY_PR_NODE=${nodeMajor}\n`);
@@ -3097,6 +3118,9 @@ async function gateMain(args, ctx) {
           state: 'MERGED',
           merged: true,
           closed: true,
+          mergedAt: mergeRes.mergedAt || new Date(now).toISOString(),
+          mergedBy: mergeRes.alreadyMerged || mergeRes.confirmedByRecheck ? mergeRes.mergedBy : mergeRes.actor,
+          mergeCommit: mergeRes.mergeCommit,
           verdict: 'MERGED_CLEANUP_READY',
           blockers: [],
         };
@@ -3390,6 +3414,9 @@ async function gateMain(args, ctx) {
     ),
   };
   persist(file, persistedState);
+  if (!diagnostic && (decision.exitCode === EXIT_PASS || decision.exitCode === EXIT_SKIP)) {
+    writeTerminalReport(env.CINDY_REPORT_FILE, args, snap, previous, err);
+  }
 
   const nextCheckAt = decision.exitCode === EXIT_SKIP
     ? nextCheckForRule(persistedState, {

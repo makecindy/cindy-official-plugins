@@ -520,6 +520,11 @@ query($owner: String!, $name: String!, $number: Int!) {
       mergeable
       mergedAt
       closedAt
+      mergedBy { login }
+      mergeCommit { oid }
+      closure: timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {
+        nodes { ... on ClosedEvent { createdAt actor { login } } }
+      }
       createdAt
       updatedAt
       reviewDecision
@@ -920,6 +925,7 @@ async function main() {
   }
   const strictExitCode = VERDICT_EXIT_CODES[gate.verdict] ?? 50;
 
+  const closure = pr.closure?.nodes?.at(-1);
   const out = {
     fetchedAt: new Date().toISOString(),
     repo: args.repo,
@@ -935,6 +941,9 @@ async function main() {
     isDraft: Boolean(pr.isDraft),
     mergedAt: pr.mergedAt,
     closedAt: pr.closedAt,
+    mergedBy: pr.mergedBy?.login ?? null,
+    closedBy: closure?.createdAt && closure.createdAt === pr.closedAt ? closure.actor?.login ?? null : null,
+    mergeCommit: pr.merged ? pr.mergeCommit?.oid ?? null : null,
     createdAt: pr.createdAt ?? null,
     updatedAt: pr.updatedAt,
     reviewDecision: pr.reviewDecision,
