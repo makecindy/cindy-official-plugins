@@ -18,6 +18,7 @@ function makeBridge(initial={root:'/selected'}){
   ok:true,
   models:[
    {id:'claude-fable-5-2',name:'Claude Fable 5.2',agent:'claude-code',providerId:'anthropic',providerName:'Anthropic',efforts:['high','max'],defaultEffort:'max'},
+   {id:'claude-fable-5-2',name:'Claude Fable 5.2 (Sub)',agent:'claude-code',providerId:'anthropic-sub-115a36ee',providerName:'Anthropic Sub',efforts:['high','max'],defaultEffort:'max'},
   ],
  };
  const cindy={
@@ -177,6 +178,74 @@ test('anti-stall dispatch rotation demotes repeatedly unspawned head config in f
  await b.ui('poll-rotate','query');
  assert.notEqual(b.config.batch.phase,'blocked','batch rotates to healthy alternate instead of permanently blocking');
  assert.equal(stateCalls.at(-1).assignments[0].config.model,'gpt-6.3-astra');
+});
+
+test('anti-stall rotation yields slot from Tier 0 stalled head to Tier 1 and Tier 2 cooling alternates',async()=>{
+ const b=makeBridge();
+ const stateCalls=[];
+ const origNode=b.cindy.node.request;
+ b.cindy.node.request=async x=>{
+  if(x.method==='coordinator_state')stateCalls.push(x.params);
+  return origNode(x);
+ };
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,capacity:{hardLimit:1,remainingSlots:1},workers:[]});
+ await b.ui('start','start',{questions:['online:fixture:q1@v1','online:fixture:q2@v1'],configurations:[cfgA,cfgB],concurrency:1});
+ const keyB=JSON.stringify([cfgB.model,cfgB.harness,cfgB.provider,cfgB.effort,cfgB.agentDeviceId||'','']);
+ // Config B had 1 prior error (Tier 1), while Config A is Tier 0 but fails to spawn for 3 checks.
+ b.config.batch.configHealth={[keyB]:{consecutiveErrors:1,totalErrors:1,lastErrorAt:Date.now(),cooldownUntil:0}};
+ b.config.batch.checks=3;
+ b.config.batch.lastCheckAt=Date.now()-200000;
+ await b.ui('poll-rotate-tier1','query');
+ assert.notEqual(b.config.batch.phase,'blocked');
+ assert.equal(stateCalls.at(-1).assignments[0].config.model,'gpt-6.3-astra','Tier 1 alternate takes slot after Tier 0 head stalls');
+
+ // Even if Config B is Tier 2 cooling, a newly stalled Tier 0 head yields to a single Tier 2 probe.
+ const b2=makeBridge();
+ const stateCalls2=[];
+ const origNode2=b2.cindy.node.request;
+ b2.cindy.node.request=async x=>{
+  if(x.method==='coordinator_state')stateCalls2.push(x.params);
+  return origNode2(x);
+ };
+ b2.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,capacity:{hardLimit:1,remainingSlots:1},workers:[]});
+ await b2.ui('start2','start',{questions:['online:fixture:q1@v1'],configurations:[cfgA,cfgB],concurrency:1});
+ b2.config.batch.configHealth={[keyB]:{consecutiveErrors:2,totalErrors:2,lastErrorAt:Date.now(),cooldownUntil:Date.now()+300000}};
+ b2.config.batch.checks=3;
+ b2.config.batch.lastCheckAt=Date.now()-200000;
+ await b2.ui('poll-rotate-tier2','query');
+ assert.notEqual(b2.config.batch.phase,'blocked');
+ assert.equal(stateCalls2.at(-1).assignments[0].config.model,'gpt-6.3-astra','Tier 2 cooling alternate gets half-open probe when Tier 0 head stalls');
+});
+
+test('coordinator reroute keeps other own devices and sibling subscription accounts of the same model as alternates',async()=>{
+ const cfgStudio={...cfgA,agentDeviceId:'mac-studio'};
+ const cfgSiblingSub={...cfgA,provider:'anthropic-sub-115a36ee'};
+
+ // 1. Same model on mac-mini offline -> reroutes via setRoute to mac-studio.
+ const bDev=makeBridge();
+ const origSendDev=bDev.cindy.tasks.send;
+ bDev.cindy.tasks.send=async x=>{
+  const task=bDev.tasks.get(x.taskId);
+  if(task?.route?.agentDeviceId==='mac-mini')throw Object.assign(Error('[DEVICE_OFFLINE] mac-mini offline'),{code:'DEVICE_OFFLINE'});
+  return origSendDev(x);
+ };
+ await bDev.ui('start-dev','start',{questions:['online:fixture:q1@v1'],configurations:[cfgA,cfgStudio],concurrency:2});
+ assert.equal(bDev.replies.at(-1).ok,true);
+ assert.equal(bDev.calls.filter(c=>c.setRoute).length,1,'setRoute called for other own device');
+ assert.equal(bDev.config.batch.coordinator.route.agentDeviceId,'mac-studio');
+
+ // 2. Same model on anthropic limited -> reroutes via setRoute to anthropic-sub-115a36ee.
+ const bSub=makeBridge();
+ const origSendSub=bSub.cindy.tasks.send;
+ bSub.cindy.tasks.send=async x=>{
+  const task=bSub.tasks.get(x.taskId);
+  if(task?.route?.providerId==='anthropic')throw Object.assign(Error('[SUBSCRIPTION_ACCOUNT_LIMITED] limited'),{code:'SUBSCRIPTION_ACCOUNT_LIMITED'});
+  return origSendSub(x);
+ };
+ await bSub.ui('start-sub','start',{questions:['online:fixture:q1@v1'],configurations:[cfgA,cfgSiblingSub],concurrency:2});
+ assert.equal(bSub.replies.at(-1).ok,true);
+ assert.equal(bSub.calls.filter(c=>c.setRoute).length,1,'setRoute called for sibling subscription account');
+ assert.equal(bSub.config.batch.coordinator.route.providerId,'anthropic-sub-115a36ee');
 });
 
 test('coordinator creation falls back on quota error, send reroutes via setRoute, and all-exhausted enters recovering backoff',async()=>{

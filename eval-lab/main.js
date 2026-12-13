@@ -40,10 +40,12 @@ function selectFairAssignments(j,wave,pending,activeWorkers,available,now=Date.n
   activeByConfig.set(k,(activeByConfig.get(k)||0)+1);
  }
  const penalties=st.dispatchPenalties&&typeof st.dispatchPenalties==='object'?st.dispatchPenalties:{};
- const ordered=pending.map((item,index)=>({item,index,timing:Number(isTimingSensitiveQuestion(item)),tier:configHealthTier(j,item.config),penalty:Number(penalties[configIdentity(item.config)]||0)}))
-  .sort((a,b)=>(a.timing-b.timing)||(a.tier-b.tier)||(a.penalty-b.penalty)||(a.index-b.index));
+ const ordered=pending.map((item,index)=>{
+  const k=configIdentity(item.config);
+  return {item,index,timing:Number(isTimingSensitiveQuestion(item)),penalty:Number(penalties[k]||0),tier:configHealthTier(j,item.config)};
+ }).sort((a,b)=>(a.timing-b.timing)||(a.penalty-b.penalty)||(a.tier-b.tier)||(a.index-b.index));
  const chosen=[],chosenByConfig=new Map();
- const hasHealthyPending=ordered.some(x=>x.tier<2);
+ const hasHealthyPending=ordered.some(x=>x.penalty===0&&x.tier<2);
  for(const entry of ordered){
   if(chosen.length>=available)break;
   const k=configIdentity(entry.item.config);
@@ -145,7 +147,7 @@ async function gradeDeferredTimingItems(j){
   j.phase='grading';j.currentRunId=item.runId;await saveBatch(j);channel.postMessage({type:'job-progress',job:jobView(j)});
   try{
    applyAssessment(item,await node('grade',{runId:item.runId,receipt:{...item.terminalReceipt,channel:'Orca Worker'}}));
-   if(item.status==='graded')noteConfigOutcome(j,item.config,'ok');
+   if(item.status==='graded'){noteConfigOutcome(j,item.config,'ok');const waveSt=waveById.get(item.waveId||null)?.state;if(waveSt?.dispatchPenalties)delete waveSt.dispatchPenalties[configIdentity(item.config)];}
    delete item.qualityReviewError;
    if(item.result&&['graded','environment_invalid'].includes(item.result.status)&&!item.qualityReviewed){
     try{applyAssessment(item,await node('reconcile_result',{runId:item.runId,receipt:item.terminalReceipt}),item.status);item.qualityReviewed=true;delete item.qualityReviewError;}
@@ -211,7 +213,7 @@ async function settleWorkers(j,team,wave,{otherActiveWorkers=0}={}){
     }
     try{if(unavailable)throw unavailable;await evaluationPreflight();}catch(e){unavailable=e;item.status='completed';continue;}
     j.phase='grading';j.currentRunId=item.runId;await saveBatch(j);channel.postMessage({type:'job-progress',job:jobView(j)});
-    try{applyAssessment(item,await node('grade',{runId:item.runId,receipt}));if(item.status==='graded')noteConfigOutcome(j,item.config,'ok');}
+    try{applyAssessment(item,await node('grade',{runId:item.runId,receipt}));if(item.status==='graded'){noteConfigOutcome(j,item.config,'ok');const waveSt=(wave?wave.state:j);if(waveSt.dispatchPenalties)delete waveSt.dispatchPenalties[configIdentity(item.config)];}}
     catch(e){if(isTransientReadError(e))throw e;item.status='blocked';item.error='评分受阻：'+e.message;}
    }else if(w.status==='error'){item.status='blocked';item.error='Worker 异常结束，保留作答，未计分';if(!item.healthErrorNoted){item.healthErrorNoted=true;noteConfigOutcome(j,item.config,'error');}}
    else {delete item.error;item.status=w.waitingForUser?'awaiting_confirmation':w.queue_paused?'queue_paused':w.is_working?'running':w.queued_count?'queued':'pending';item.waitReason=w.waitingForUser?'等待自动审批或用户确认':w.queue_paused?'队列已暂停':w.is_working?'模型正在执行':w.queued_count?'宿主排队中':'等待终态核对';}
@@ -268,6 +270,13 @@ function routeMatches(expected,actual){
  if(!deviceMatches(expectedDevice,actual.agentDeviceId))return false;
  return Object.keys(expected).every(key=>key==='agentDeviceId'?true:key==='providerId'?providerMatches(expected[key],actual[key]):key==='agentKind'?normAgentKind(expected[key])===normAgentKind(actual[key]):key==='effort'?effortMatches(expected[key],actual[key],expected.agentKind):actual[key]===expected[key]);
 }
+function sameExactRoute(expected,actual){
+ if(!expected||!actual)return false;
+ const expDev=expected.agentDeviceId||null,actDev=actual.agentDeviceId||null;
+ const expFast=expected.fastMode==='ultrafast'?'ultrafast':expected.fastMode===true;
+ const actFast=actual.fastMode==='ultrafast'?'ultrafast':actual.fastMode===true;
+ return normAgentKind(expected.agentKind)===normAgentKind(actual.agentKind)&&expected.providerId===actual.providerId&&expected.model===actual.model&&effortMatches(expected.effort,actual.effort,expected.agentKind)&&expFast===actFast&&expDev===actDev;
+}
 function acceptedWorkerConfig(item,route,workingDir){
  // Batches pinned to a team Worker permission only score Workers that really ran with it.
  return routeMatches(taskRoute(item.config),route)&&(!item.permissionMode||route.permissionMode===item.permissionMode)&&workingDir===item.prepared?.workspace;
@@ -293,8 +302,10 @@ const terminalRun=r=>['completed','failed','cancelled','interrupted'].includes(r
 // Coordinator owns Orca dispatch. The plugin only prepares, observes and grades.
 async function coordinatorMessage(j,text,key,wave){
  const st=wave?wave.state:j,prefix=wave?wave.requestPrefix:j.id;
+ let lastTask=null;
  const sendOnce=async reqKey=>{
   const task=await cindy.tasks.get({taskId:st.coordinator.taskId});
+  lastTask=task;
   if(key!=='stop'&&(await config()).batch?.stopRequestedAt)throw Error('EVAL_STOP_REQUESTED');
   return cindy.tasks.send({taskId:task.taskId,expectedRevision:task.revision,requestKey:prefix+':'+reqKey,text});
  };
@@ -303,14 +314,16 @@ async function coordinatorMessage(j,text,key,wave){
   st.controlRun=run;await saveBatch(j);return run;
  }catch(e){
   if(key==='stop'||!isCoordinatorRouteOrQuotaError(e)||typeof cindy.tasks?.setRoute!=='function')throw e;
-  const curRoute=st.coordinator?.route||null;
+  const curRoute=lastTask?.route||lastTask?.resolvedConfig||st.coordinator?.route||st.coordinator?.resolvedConfig||st.coordinatorRoute||null;
   const alts=pickHealthyCoordinatorConfigs(j,wave||{id:null,state:j,items:j.items},wave?wave.items:j.items)
-   .filter(cfg=>!curRoute||!routeMatches(taskRoute(cfg),curRoute));
+   .filter(cfg=>!curRoute||!sameExactRoute(taskRoute(cfg),curRoute));
   for(let i=0;i<alts.length;i++){
    try{
-    const switched=await cindy.tasks.setRoute({taskId:st.coordinator.taskId,route:taskRoute(alts[i])});
+    const nextRoute=taskRoute(alts[i]);
+    const switched=await cindy.tasks.setRoute({taskId:st.coordinator.taskId,route:nextRoute});
     if(switched&&switched.taskId)st.coordinator=switched;
-    else st.coordinator={...st.coordinator,route:taskRoute(alts[i])};
+    else st.coordinator={...st.coordinator,route:nextRoute};
+    st.coordinatorRoute=nextRoute;
     const run=await sendOnce(key+':reroute:'+i);
     st.controlRun=run;await saveBatch(j);return run;
    }catch(retryErr){
@@ -362,10 +375,12 @@ async function advanceCoordinator(j){
     const candidates=pickHealthyCoordinatorConfigs(j,wave,items);
     const baseKey=wave.id?(j.id+':coordinator:'+wave.id):(j.id+':coordinator');
     const title=(wave.id?'评测主任务（追加） · ':'评测主任务 · ')+items.length+' 份作答';
-    let created=null,lastErr=null;
+    let created=null,createdRoute=null,lastErr=null;
     for(let i=0;i<candidates.length;i++){
      try{
-      created=await cindy.tasks.create({requestKey:i===0?baseKey:(baseKey+':alt:'+i),title,route:taskRoute(candidates[i]),isolatedWorkspace:true,...(caps.hiddenTasks===true?{hidden:true}:{}),...(wave.id&&caps.createPermissionMode===true?{permissionMode:wanted}:{})});
+      const route=taskRoute(candidates[i]);
+      created=await cindy.tasks.create({requestKey:i===0?baseKey:(baseKey+':alt:'+i),title,route,isolatedWorkspace:true,...(caps.hiddenTasks===true?{hidden:true}:{}),...(wave.id&&caps.createPermissionMode===true?{permissionMode:wanted}:{})});
+      createdRoute=route;
       break;
      }catch(e){
       lastErr=e;
@@ -376,6 +391,7 @@ async function advanceCoordinator(j){
      }
     }
     st.coordinator=created;
+    if(createdRoute)st.coordinatorRoute=createdRoute;
     if(!st.coordinator&&lastErr)throw lastErr;
     await saveBatch(j);
    }
@@ -504,14 +520,16 @@ async function advanceCoordinator(j){
        st.dispatchPenalties=st.dispatchPenalties&&typeof st.dispatchPenalties==='object'?st.dispatchPenalties:{};
        const maxPenalty=Math.max(0,...Object.values(st.dispatchPenalties).map(n=>Number(n)||0));
        for(const k of stalledKeys)st.dispatchPenalties[k]=maxPenalty+1;
-       st.dispatchRotations=(st.dispatchRotations||0)+1;
-       st.checks=0;st.scheduleSignature='';st.lastCheckAt=Date.now();
        const rotated=selectFairAssignments(j,wave,pending,activeWorkers,available,Date.now());
        const rotatedAssignments=rotated.map(x=>({label:workerLabel(x.runId),runId:x.runId,config:x.config,workspace:x.prepared.workspace,prompt:x.prepared.prompt}));
-       const rotatedSchedule=await node('coordinator_state',{id:wave.planId,workspace:st.coordinator.workingDir,assignments:rotatedAssignments,active:activeWorkers.map(w=>({label:w.label,workerId:w.worker_id})),settled:wave.items.filter(x=>doneItem(x)||x.deferredTimingGrade).map(x=>({label:workerLabel(x.runId),status:x.status})),capacity:{limit,available}});
-       st.scheduleSignature=JSON.stringify(rotatedAssignments.map(x=>x.label));st.checkSequence=(st.checkSequence||0)+1;
-       await coordinatorMessage(j,'先前待派发配置多次未成功启动，已调整优先顺序。请读取最新调度清单 '+JSON.stringify(rotatedSchedule.path)+'，核对现有 label 后优先派发 assignments。容量不足等待回报；不要重发 active/settled。','schedule-'+st.checkSequence,wave);
-       continue;
+       const rotatedSig=JSON.stringify(rotatedAssignments.map(x=>x.label));
+       if(rotatedAssignments.length&&rotatedSig!==signature){
+        st.dispatchRotations=(st.dispatchRotations||0)+1;
+        st.checks=0;st.scheduleSignature=rotatedSig;st.lastCheckAt=Date.now();st.checkSequence=(st.checkSequence||0)+1;
+        const rotatedSchedule=await node('coordinator_state',{id:wave.planId,workspace:st.coordinator.workingDir,assignments:rotatedAssignments,active:activeWorkers.map(w=>({label:w.label,workerId:w.worker_id})),settled:wave.items.filter(x=>doneItem(x)||x.deferredTimingGrade).map(x=>({label:workerLabel(x.runId),status:x.status})),capacity:{limit,available}});
+        await coordinatorMessage(j,'先前待派发配置多次未成功启动，已调整优先顺序。请读取最新调度清单 '+JSON.stringify(rotatedSchedule.path)+'，核对现有 label 后优先派发 assignments。容量不足等待回报；不要重发 active/settled。','schedule-'+st.checkSequence,wave);
+        continue;
+       }
       }
       stalled=true;if(waves.length===1){j.phase='blocked';j.message='派发尚未确认，已暂停自动催办；现有作答保留。';await saveBatch(j);return finishBatchView(j);}continue;
      }
