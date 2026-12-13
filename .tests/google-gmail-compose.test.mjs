@@ -212,6 +212,7 @@ function fixture(t, overrides = {}) {
         };
       }
       if (resource === '/kv') {
+        if (overrides.kv) return overrides.kv(options, kv);
         if (options.method === 'PUT') kv = JSON.parse(options.body);
         return { ok: true, json: async () => copy(kv) };
       }
@@ -225,6 +226,7 @@ function fixture(t, overrides = {}) {
       request: async request => (request.kind === 'app-context' ? { ok: true, context: { locale: overrides.locale || 'zh-CN' } } : { ok: false }),
       send: async result => {
         replies.push(copy(result));
+        if (overrides.send) return overrides.send(result);
         return result.kind === 'deposit_media' ? { ok: true, url } : { ok: true };
       },
       agent: { run: async request => { continuations.push(copy(request)); return overrides.continueResult || { ok: true }; } },
@@ -1000,4 +1002,81 @@ test('rich HTML reply on oversized thread preserves authored bodyHtml while omit
   assert.equal(readOnly.result.readBack.readBackCompacted, true);
   assert.equal(readOnly.result.readBack.editor.bodyHtml, '<p><strong>Custom</strong> rich reply</p>');
   assert.equal(readOnly.result.readBack.attachments.every(a => a.inlineData === undefined), true);
+});
+
+test('failed draft card presentation attaches a safe draftCardReason without changing the Gmail receipt', async t => {
+  const sampleDraft = {
+    id: 'draft-diag',
+    message: {
+      id: 'm-diag',
+      payload: {
+        mimeType: 'text/plain',
+        headers: [
+          { name: 'From', value: 'self@example.test' },
+          { name: 'To', value: 'peer@example.test' },
+          { name: 'Subject', value: 'Diagnostic' },
+        ],
+        body: { data: Buffer.from('Short body').toString('base64url') },
+      },
+    },
+  };
+
+  // Success path must not emit draftCardReason.
+  const okFixture = fixture(t, { rich: true, initialDraft: sampleDraft });
+  const okRes = await okFixture.run({ action: 'get_draft', draft_id: 'draft-diag', message_id: undefined, body_text: undefined });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.result.draftCard, true);
+  assert.equal(okRes.result.draftCardReason, undefined);
+
+  // Host rejects mail-draft-update with { ok: false }.
+  const rejected = fixture(t, {
+    rich: true,
+    initialDraft: sampleDraft,
+    send: async msg => (msg.type === 'mail-draft-update' ? { ok: false } : { ok: true }),
+  });
+  const rejectedRes = await rejected.run({ action: 'get_draft', draft_id: 'draft-diag', message_id: undefined, body_text: undefined });
+  assert.equal(rejectedRes.ok, true);
+  assert.equal(rejectedRes.result.draftCard, false);
+  assert.equal(rejectedRes.result.draftCardReason, 'host_rejected');
+
+  // Host throws UNSUPPORTED_CAPABILITY (e.g. Host missing mail-draft-update handler).
+  const unsupported = fixture(t, {
+    rich: true,
+    initialDraft: sampleDraft,
+    send: async msg => {
+      if (msg.type === 'mail-draft-update') throw Object.assign(new Error('UNSUPPORTED_CAPABILITY: not connected'), { code: 'UNSUPPORTED_CAPABILITY' });
+      return { ok: true };
+    },
+  });
+  const unsupportedRes = await unsupported.run({ action: 'get_draft', draft_id: 'draft-diag', message_id: undefined, body_text: undefined });
+  assert.equal(unsupportedRes.ok, true);
+  assert.equal(unsupportedRes.result.draftCard, false);
+  assert.equal(unsupportedRes.result.draftCardReason, 'host_unsupported');
+
+  // Plugin /kv write fails (e.g. HTTP 413 Payload Too Large).
+  const kvFull = fixture(t, {
+    rich: true,
+    initialDraft: sampleDraft,
+    kv: async options => (options.method === 'PUT' ? { ok: false, status: 413 } : { ok: true, json: async () => ({}) }),
+  });
+  const kvRes = await kvFull.run({ action: 'get_draft', draft_id: 'draft-diag', message_id: undefined, body_text: undefined });
+  assert.equal(kvRes.ok, true);
+  assert.equal(kvRes.result.draftCard, false);
+  assert.equal(kvRes.result.draftCardReason, 'card_state_storage_failed');
+
+  // Oversized draft body exceeds the 16k card text limit.
+  const hugeDraft = copy(sampleDraft);
+  hugeDraft.message.payload.body.data = Buffer.from('a'.repeat(17000)).toString('base64url');
+  const oversized = fixture(t, { rich: true, initialDraft: hugeDraft });
+  const oversizedRes = await oversized.run({ action: 'get_draft', draft_id: 'draft-diag', message_id: undefined, body_text: undefined });
+  assert.equal(oversizedRes.ok, true);
+  assert.equal(oversizedRes.result.draftCard, false);
+  assert.equal(oversizedRes.result.draftCardReason, 'content_too_large');
+
+  // Missing cindyMail SDK on get_draft (read-only allowed without SDK, card skipped).
+  const noSdk = fixture(t, { mailSdkVersion: 0, initialDraft: sampleDraft });
+  const noSdkRes = await noSdk.run({ action: 'get_draft', draft_id: 'draft-diag', message_id: undefined, body_text: undefined });
+  assert.equal(noSdkRes.ok, true);
+  assert.equal(noSdkRes.result.draftCard, false);
+  assert.equal(noSdkRes.result.draftCardReason, 'mail_sdk_unavailable');
 });

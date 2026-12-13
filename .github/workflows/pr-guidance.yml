@@ -77,6 +77,62 @@ jobs:
 
           todo=()
 
+          # Check whether this PR touches any plugin currently frozen in the base
+          # branch's .github/frozen-plugins.json (metadata-only, no PR checkout).
+          base_ref="$(jq -r '.base.ref // "main"' pull.json)"
+          if [[ ! "${base_ref}" =~ ^[A-Za-z0-9._/-]+$ || "${base_ref}" == *".."* ]]; then
+            base_ref="main"
+          fi
+          gh api "repos/${REPO}/pulls/${PR}/files" --paginate > files-pages.json
+          jq -s 'add // []' files-pages.json > files.json
+          if gh api "repos/${REPO}/contents/.github/frozen-plugins.json?ref=${base_ref}" > frozen-raw.json 2>/dev/null; then
+            if ! jq -r '.content // "" | gsub("\\s+"; "") | @base64d' frozen-raw.json > frozen-plugins.json 2>/dev/null \
+              || ! jq -e '.plugins | type == "object"' frozen-plugins.json >/dev/null 2>&1; then
+              echo '{"plugins":{}}' > frozen-plugins.json
+            fi
+          else
+            echo '{"plugins":{}}' > frozen-plugins.json
+          fi
+          jq -n --slurpfile files files.json --slurpfile frozen frozen-plugins.json '
+            ($files[0] // []) as $changed
+            | ($frozen[0].plugins // {}) as $plugins
+            | [
+                $plugins | to_entries[]
+                | .key as $dir
+                | select(
+                    any($changed[];
+                      ((.filename // "") == $dir)
+                      or ((.filename // "") | startswith($dir + "/"))
+                      or ((.previous_filename // "") == $dir)
+                      or ((.previous_filename // "") | startswith($dir + "/"))
+                    )
+                  )
+              ]
+            | sort_by(.key)
+          ' > frozen-hits.json
+          jq -r '
+            if length == 0 then
+              empty
+            else
+              [
+                .[] | [
+                  "> [!CAUTION]",
+                  "> **Plugin update temporarily frozen / 插件更新暂已冻结：`\( .key )`**",
+                  ">",
+                  "> - **原因**：\(.value.reasonZh // "")",
+                  "> - **后续推进**：\(.value.guidanceZh // "")",
+                  "> - **Reason**: \(.value.reasonEn // "")",
+                  "> - **Next steps**: \(.value.guidanceEn // "")",
+                  (if (.value.issue // "") != "" then "> - **参考 / Reference**: \(.value.issue)" else empty end)
+                ] | join("\n")
+              ] | join("\n\n")
+            end
+          ' frozen-hits.json > frozen-notice.md
+          while IFS= read -r frozen_plugin; do
+            [[ -n "${frozen_plugin}" ]] || continue
+            todo+=("Plugin update frozen: \`${frozen_plugin}\` is currently blocked by CI (**Repository-wide gates**) — see the freeze notice above for details and next steps. / 插件更新暂已冻结：\`${frozen_plugin}\` 当前由 CI（**Repository-wide gates**）强制阻断合并，具体原因与后续推进说明见上方提示。")
+          done < <(jq -r '.[].key' frozen-hits.json)
+
           # Recompute DCO from the current PR commits this run. Merge/bot
           # commits are exempt. A remediation commit only covers a SHA when
           # the name+email on the CONTRIBUTING line match the original commit
@@ -161,6 +217,10 @@ jobs:
             echo "${marker}"
             echo "### 🤖 Contributor checklist / 贡献检查清单"
             echo
+            if [[ -s frozen-notice.md ]]; then
+              cat frozen-notice.md
+              echo
+            fi
             if [[ ${#todo[@]} -eq 0 ]]; then
               echo "✅ No DCO or fork-run action detected. See **Verify pull request** for build results. Runtime evidence and applicable approvals are assessed in review; this comment is not merge approval. / 未发现 DCO 或 fork 运行待办；构建结果见 **Verify pull request**。运行证据和适用批准由 review 核对，本评论不代表可合并。"
             else

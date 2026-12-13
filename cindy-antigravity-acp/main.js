@@ -189,6 +189,7 @@
     var entry = { id: HARNESS_ID, available: result.available === true };
     if (entry.available) {
       entry.reportsUsage = true;
+      entry.hostModelRouting = { protocols: ['google-generative-ai'] };
       // Cindy may manage the original agy login and add more isolated Google accounts in the pool.
       // Keeping the engine available even while the default login is signed out lets users sign in
       // or add accounts directly in Cindy's Model Providers view and keeps other accounts usable.

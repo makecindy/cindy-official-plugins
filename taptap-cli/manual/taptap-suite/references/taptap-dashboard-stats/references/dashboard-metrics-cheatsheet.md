@@ -54,7 +54,7 @@
 | 值 | 名称 | 说明 |
 |---|---|---|
 | 1 | 计分评价(SCORE_REVIEW) | 上游默认值;省略 `review_type` 时按此值处理 |
-| 2 | 封闭式测试评价(CLOSE_TEST_REVIEW) | 封测期间收集的评价 |
+| 2 | 小范围邀请测试评价(CLOSE_TEST_REVIEW,接口枚举名保持不变) | 小范围邀请测试(CBT)期间收集的评价 |
 | 3 | 折叠评价(COLLAPSED_REVIEW) | 被系统折叠的评价 |
 | 4 | 游戏临时故障评价(ACCIDENT_REVIEW) | 故障期间产生的评价 |
 | 5 | 非正式版评价(NONE_RELEASE_REVIEW) | 非正式版本的评价 |

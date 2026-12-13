@@ -40,6 +40,8 @@ TapTap 制造 / Spark 包不属于这六种上传能力,转 TapTap 制造;官方
 
 ### H5 ZIP 目录结构
 
+`upload-h5-package` 也接受构建目录;目录上传会生成确定性 ZIP,必须显式传 `screen_orientation`。目录排除项和方向更新见 packages 手册的 [H5 目录上传](taptap-suite/references/taptap-package-management/references/h5-directory-upload.md)。
+
 H5 包上传前必须满足以下结构,根目录必须且只能有一个游戏文件夹:
 
 ```text
@@ -51,6 +53,8 @@ game.zip
 ```
 
 `index.html` 必须位于这个游戏文件夹的第一层。以下结构必须在上传前修正:`index.html` 或其它游戏文件直接位于 ZIP 根目录;根目录包含多个游戏文件夹;根目录同时包含游戏文件夹和其它文件;入口文件被放在更深层目录。先执行 `--dry-run`,确认 `data.archive_preflight` 通过(`violations` 为空、`top_level_entries` 只有一个游戏文件夹)后,再使用相同文件和参数加 `yes:true` 上传;预检失败不会创建远端上传任务,修正目录后重新打包并重新预览。`__MACOSX`、`.DS_Store` 和 `._*` 属于可忽略的 macOS 元数据;其它隐藏文件会作为 warning 展示,仍需确认是否应随包分发。
+
+预检失败时按 `archive_preflight.failure`、`skipped[].reason` 或错误提示说明哪项未过、如何修正并重新预检。
 
 ### 上传执行规则
 
@@ -97,6 +101,8 @@ dry-run 的 JSON 是预览,不包含上述远端句柄。图片和四类包体�
 **CRITICAL — 本地模型图片校验通过后仍未上传。必须先向用户展示候选和上传影响,得到明确确认后,才能执行 `upload`。**
 
 **素材候选交接 — 按场景逐项输出,每个候选文件单独输出实际绝对路径;宿主支持图片返回时逐张展示并同时保留路径,宿主不支持时明确说明并逐行给出路径。不得使用路径 glob、占位路径或把多个候选路径塞在同一段。**
+
+图片规则的 `id` 用于命令参数,`label_zh` 是素材名称,例如 `header_banner` 对应横版宣传图,`square_promo_image` 对应方形宣传图。
 
 ### 素材来源优先级
 

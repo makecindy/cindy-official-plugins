@@ -1,6 +1,6 @@
 # TapTap CLI 插件:玩家评价(player-feedback)
 
-player-feedback 是**只读**入口,只回答"玩家在评价里写了什么":评分、正文、配图、作者、设备、游戏时长展示文案,以及该评价下的回复。它不写任何数据,也不回答评分趋势、好评率或统计口径。开始前先读 [shared execution](taptap-suite/references/shared-execution.md)(身份、JSON 输出外壳、错误处理、确认门禁)。命令行示例按 [taptap-suite](taptap-suite/MANUAL.md) 的映射表转成 call_tool 调用。
+原管理列表 `list-player-reviews` 只读;评价流、点赞与官方回复是独立接口,回复需用户明确授权,细节见 [review actions](taptap-suite/references/taptap-player-feedback/references/review-actions.md)。执行前以当前环境的实际命令目录为准:没有 `like-review` / `reply-review` 时按未开放处理,不伪造写入。开始前先读 [shared execution](taptap-suite/references/shared-execution.md)(身份、JSON 输出外壳、错误处理、确认门禁)。命令行示例按 [taptap-suite](taptap-suite/MANUAL.md) 的映射表转成 call_tool 调用。
 
 **CRITICAL — 深分页硬上限:`page × page_size` 必须 ≤ 10000。越界时服务端返回空列表且 `total=0`,无法区分"确实没有评价"与"翻页越界"。禁止发起越界调用;需要更多数据时先按时间或评分缩小范围再查。**
 
@@ -22,8 +22,8 @@ player-feedback 是**只读**入口,只回答"玩家在评价里写了什么":�
 | 看某条评价的回复 | 响应里的 `comments[]`;总数看 `comment_total` |
 | 判断官方有没有回复 | 看 `has_official_comment`,再看 `comments[].is_official` |
 | 要"全部评价"或跨月数据 | 显式传 `data:{start_date:0}`,并先读 [queries](taptap-suite/references/taptap-player-feedback/references/player-feedback-queries.md) 确认分页切分 |
-| 要评分趋势、好评率、评分分布 | 转 `taptap-dashboard-stats` 手册 |
-| 要回复、删除或处理评价 | CLI 不支持写;说明只能查看,并给开发者中心入口 |
+| 要评分趋势、好评率、评分分布 | 转 `taptap-dashboard-stats` 手册,优先用 `get-review-overview` |
+| 评价流、点赞、官方回复 | [review actions](taptap-suite/references/taptap-player-feedback/references/review-actions.md) |
 
 ## 常用调用
 
@@ -52,6 +52,11 @@ call_tool(name:"player-feedback list-player-reviews", args:{
 call_tool(name:"player-feedback list-player-reviews", args:{
   dev_id:"<developerId>", app_id:"<appId>",
   data:{start_date:0, page:1, page_size:100}})
+
+# 评价流(独立接口,使用 cursor)
+call_tool(name:"player-feedback list-review-feed", args:{
+  dev_id:"<developerId>", app_id:"<appId>",
+  data:{sort:"new", limit:10, is_collapsed:false, filter_platform:"mobile"}})
 ```
 
 ## 分页硬上限
@@ -78,7 +83,7 @@ call_tool(name:"player-feedback list-player-reviews", args:{
 - `total` 在翻页越界时为 `0`,**不要把 `total=0` 当作"没有评价"**;先用一次 `page=1` 的查询确认基线。
 - `author` 可能为 `null`(评价者资料不可见)。此时不要编造昵称,也不要回退到 `user_id` 展示给用户。
 - `comments` 只是该评价下的前若干条回复,总数以 `comment_total` 为准。
-- 本手册**不做任何写操作**,也不要调用其它业务域的写接口代表用户回复评价。
+- 原管理列表只读;点赞和回复只走独立接口,回复必须有用户授权。
 
 ## 输出规则
 
@@ -94,11 +99,12 @@ call_tool(name:"player-feedback list-player-reviews", args:{
 | Reference | 什么时候读 | 读取方式 |
 | --- | --- | --- |
 | player feedback queries | 需要切分时间窗、处理分页越界、解释 `total` 与评分口径,或核对响应字段含义时 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-player-feedback/references/player-feedback-queries.md"})` |
+| review actions | 评价流、点赞或官方回复前 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-player-feedback/references/review-actions.md"})` |
 
 ## 不在本手册范围
 
 - 评分/评价统计、好评率、评分分布与趋势:转 `taptap-dashboard-stats` 手册。
-- 回复、处理或删除玩家评价:CLI 不支持写,给开发者中心入口。
+- 删除评价、举报处置等后台操作:CLI 不支持,给开发者中心入口。
 - 资料提审、撤审、发布:转 `taptap-app-edit` 手册。
 - 测试计划资格、激活码:转 `taptap-test-plan` 手册。
 - 社区帖子、动态和评论区的非评价内容:转 `taptap-community-management` 手册。

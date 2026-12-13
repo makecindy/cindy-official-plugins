@@ -655,6 +655,14 @@ Verification: Node unit tests cover WebSocket ticket authentication, host-driven
 
 Verification: Node unit tests cover task-scoped mark/unmark, screenshot mark restoration, authenticated `/open-task` calls, deep-link fallback, and host refusal handling; isolated headless Chromium tests verify the real content script badge in light/dark and zh-CN/en modes, click isolation, takeover exemption, and coordinate hit-testing.
 
+## 0.4.76 Steadier background screenshots, readable Chrome failures, directional scroll (host package 0.4.98)
+
+- **Screenshots of Cindy's background window:** right after Cindy's minimized window is shown for a capture (or a tab is brought to the front there), Chrome often has no painted frame yet and fails the capture at once. Such a failure now gets one more try after 500 ms, inside the existing 12 s capture deadline. Permission refusals, closed tabs and timeouts are not retried. The window is still shown unfocused and minimized again, and Cindy's page mark is restored, however the capture ends.
+- **Readable failures without leaking page data:** errors that used to come back as a bare `CHROME_OPERATION_FAILED: Browser access failed` keep that error code but now carry a fixed `cause` (`FRAME_NOT_READY`, `PERMISSION_DENIED`, `TAB_OR_WINDOW_GONE`, `PAGE_UNAVAILABLE`, `CAPTURE_RATE_LIMITED`, `BROWSER_BUSY`, `SCRIPT_CONNECTION_LOST` or `UNKNOWN`) and a matching next step, for example using `snapshot` or a read instead of looping screenshots. Chrome's own error text, which can contain the page URL, is never passed on.
+- **Scroll with direction and distance:** `scroll` accepts `direction` (`up`/`down`/`left`/`right`) with `pixels` (default 600), or exact `deltaX`/`deltaY` (±20000). With a `ref` or `selector`, the nearest scrollable box around that element scrolls (across shadow roots); otherwise the page does. The result reports the position, maximum, distance moved and `atTop`/`atBottom`/`atLeft`/`atRight`, so the agent can tell when a list has reached its end. With no amount, scroll still moves 600 px down as before. It runs in the extension's isolated world, so it works on pages whose Content Security Policy blocks `evaluate` (for example X). A `selector` that matches nothing now fails without scrolling instead of scrolling the page.
+
+Verification: Node unit tests cover the retry after a frame-not-ready failure while restoring the minimized state and the page mark, no retry for permission failures, fixed causes without Chrome's text, scroll validation, directional and delta scroll, the nearest scrollable ancestor, and the unchanged default step.
+
 
 
 ## Chat with the current webpage

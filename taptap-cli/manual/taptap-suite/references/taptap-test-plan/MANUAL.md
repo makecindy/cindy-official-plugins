@@ -1,6 +1,8 @@
 # TapTap CLI 插件:测试计划(test-plan)
 
-本手册管理 TapTap 游戏测试计划:创建/修改/结束 CBT/OBT,配置招募,管理资格发放计划、用户资格和激活码汇总。完整名单导出、文件上传和讨论群设置当前不是 CLI 可执行能力。命令行示例按 taptap-suite 手册的映射表转成 call_tool 调用。
+本手册管理 TapTap 玩家测试计划:创建/修改/结束小范围邀请测试（CBT）/公开测试（OBT）,查询测试计划（含只读 `internal`）,配置招募、资格发放、用户资格与 CBT 激活码。完整名单导出、文件上传和讨论群设置不在 CLI 范围。命令行示例按 taptap-suite 手册的映射表转成 call_tool 调用。
+
+**CRITICAL — 玩家测试计划与发布状态不同:说「公开测试 / 开放测试 / 小范围邀请测试 / 封闭测试」只走本手册,不是把 `region_flag_*` 改成 `0`/`4`。`create-test-plan` 仅支持 `closed` / `open`,不支持创建 `internal`。H5 与关卡当前都不能建玩家测试计划,必须只给自测二维码。**
 
 **CRITICAL — 创建或推荐测试计划前必须读取计划列表、测试服环境和版本状态;CBT 的创建、修改或重开还必须实时读取 `test-plan get-test-plan-policy`,不要凭经验或旧结果给方案。**
 
@@ -12,19 +14,19 @@
 
 | 用户意图 | 首选调用 / 流程 |
 | --- | --- |
-| 用户说"测试包 / 测试资格 / 给玩家测试" | 先区分:开 CBT/OBT 测试计划走本手册;包体自测二维码转 packages 手册 |
+| 用户说"测试包 / 测试资格 / 给玩家测试" | 开小范围邀请测试（CBT）/公开测试（OBT）走本手册;包体自测二维码转 packages 手册 |
 | 查看当前测试状态 | `call_tool(name:"test-plan list-test-plans", args:{dev_id, app_id, data:{test_type}})` + `call_tool(name:"test-plan get-test-plan-environment", args:{dev_id, app_id})` |
-| 创建 CBT/OBT、推荐测试方案 | 先完成三项前置读取;CBT 再查 policy(见 creation reference) |
+| 创建小范围邀请测试（CBT）/公开测试（OBT）、推荐测试方案 | 先完成三项前置读取;CBT 再查 policy(见 creation reference) |
 | 已上线正式服继续测试 | 先看 `get-test-plan-environment` 的 `type`(`preview`=已是先行服);`primary` 时见 creation reference「先行服 CLI 接力」 |
 | 修改或重新开启计划 | 先查 `list-test-plans`;已结束计划仅在用户明确要求时用 `update-test-plan`(reopen:true) |
 | 修改招募开关、招募时间、平台或问卷 | 先查 `list-test-plans`,再用 `test-plan update-recruitment` |
 | 管理资格发放计划、停止发放、改配额 | 先查发放计划状态,再 dry-run / 确认后执行 |
 | 按指定用户 ID 发放资格 | `test-plan create-delivery-plan`,使用 `delivery_type:"give"` 和最多 100 个 `user_ids` |
 | 添加/取消/恢复单个用户资格 | 确认用户标识、计划、批次和当前状态 |
-| 管理激活码 | 先查 `list-activation-codes`;封闭测试的 CSV 上传、导入和有效期修改见日常操作 |
+| 管理激活码 | 先查 `list-activation-codes`;小范围邀请测试（CBT）的 CSV 上传、导入和有效期修改见日常操作 |
 | 结束测试、删除/批量变更资格 | 展示目标、范围、数量和影响,确认后执行 |
 | H5 试玩、自测二维码 | 不创建 CBT/OBT;转 packages 手册查询 H5 版本并生成自测二维码 |
-| 要求 H5 进入 CBT/OBT | 说明当前无法完成;可为选定的 H5 版本生成自测二维码,不得用 Android 计划代替 |
+| 要求 H5 / 关卡进入玩家测试计划 | 明确回复当前不支持为 H5 或关卡创建小范围邀请测试/公开测试;转 packages 手册按实际包体自测,不冒充、不改 `region_flag_*` |
 | 联网测试申请、版号前联网测试 | 当前 CLI 不覆盖;说明边界 |
 
 ## 常用调用
@@ -62,8 +64,7 @@ OBT 的 `body` 使用 `"test_type":"open"`,必须包含 `platforms`,且 `is_wipe
 - `create-test-plan` 不是包体绑定操作。CBT/OBT 请求都不接收包体类型、包体 ID 或 H5 版本 ID,创建结果也不返回最终使用的包体。
 - OBT 必须显式传 `platforms`,当前只允许 `"android"`、`"windows"` 或两者;不支持 `"h5"`。
 - CBT 的 `body` 不接收 `platforms`。后续资格发放计划有独立的 `platforms` 输入(`create-delivery-plan` 的 `platforms`,取值为 `android` / `ios` / `windows` 平台名,不是数字);不要自行映射数字值,也不要把 CBT 未声明平台解释为默认 Android。
-- 不能确认 CBT/OBT 会使用资料页已绑定的 H5 包,也无法指定参与测试的 H5 版本。用户要求 H5 进入玩家测试计划时,说明当前无法完成,可为其选定的 H5 版本生成自测二维码;不要创建 Android 测试作为替代。
-- H5 当前明确可执行的测试能力属于包体管理自测:转 packages 手册,先读取 H5 包体列表(`list-h5-packages`)的真实候选,再用选定的 `h5_version` 目标生成自测二维码。
+- H5 / 关卡不能建玩家测试计划,转 packages 手册按实际包体(`list-h5-packages` / `list-spark-versions`)生成自测二维码,不创建 Android 计划替代,也不改 `region_flag_*`。
 - "当前游戏没有 H5 版本""H5 上传解析失败"只能根据本次真实包体列表、上传状态或错误结果陈述;不能从测试计划 schema 推断。
 
 ## 高影响动作矩阵
@@ -92,7 +93,7 @@ OBT 的 `body` 使用 `"test_type":"open"`,必须包含 `platforms`,且 `is_wipe
 - 用户直接提供 TapTap 用户 ID 列表时,可创建指定用户发放计划:`delivery_type` 传 `"give"`,`user_ids` 原样传入且一次最多 100 个;`limit` 是独立必填的发放配额,用户未给时先追问,不能根据 ID 数量静默推断。先展示计划、发放计划名、配额、平台、时间范围和用户数量并 dry-run,明确确认后复用同一 payload 与 idempotency key 加 `yes:true`,成功后重新读取 `list-delivery-plans`。用户提供的是名单文件而非 ID 数组时仍说明 CLI 不支持文件上传,不要自行解析后静默发放。
 - 高影响动作展示目标、范围、数量和影响,先 dry-run 或等待明确确认;状态变化后重新读取。
 - 首次创建或重开测试计划成功后,重新读取 `list-test-plans`;存在 `status` 为 `new` 或 `published` 的计划时按共享"运营阶段手册交接"读取并提供测试期运营手册,`ended` 或列表为空时不输出测试期手册。资格、发放计划和配额的普通后续操作不重复输出该链接。
-- 报名/资格名单导出、完整激活码明细、讨论群和指定用户名单文件上传当前只能给页面入口或说明 CLI 暂不支持;封闭测试的激活码 CSV 上传、导入和有效期修改已支持。
+- 报名/资格名单导出、完整激活码明细、讨论群和指定用户名单文件上传当前只能给页面入口或说明 CLI 暂不支持;小范围邀请测试（CBT）的激活码 CSV 上传、导入和有效期修改已支持。
 - 面向用户报告具体状态层级、当前值、影响和下一步,不默认倾倒 raw JSON。
 
 ## References

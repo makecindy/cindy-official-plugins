@@ -12,7 +12,7 @@ PR status uses the host's live status slot. Follow ownership is recalculated whe
 
 Legacy active cards without task identity block new claims until explicitly refreshed in their original task. Idle legacy cards do not prevent another task from following. Already-duplicated historical schedules are not bulk-deleted. Unreadable card history fails closed. Archived or removed tasks do not silently release an active reservation.
 
-The in-card link requires the companion host implementation for the narrow `cindy://session/<id>` URL. Ship that host change before publishing this plugin version, and pin its actual minimum compatible release then. Arbitrary app commands remain forbidden. No new GitHub/OAuth scopes are used.
+The in-card link uses the narrow `cindy://session/<id>` URL (with optional `?device=<deviceId>` when another computer owns the follow-up). Newer hosts navigate directly; older hosts strip unsupported `data-ghost-session-link` attributes and fall back to the `pr:open-task` click handoff. Arbitrary app commands remain forbidden. No new GitHub/OAuth scopes are used.
 
 ## Verification — 2026-11-07
 

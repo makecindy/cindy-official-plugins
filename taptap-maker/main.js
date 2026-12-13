@@ -757,7 +757,10 @@ async function handleTool(message) {
     var buildContext = requireWritableContext(requireLocalContext(message));
     var built = await callMakerTool(
       'maker_build_current_directory',
-      Object.assign({}, args, { target_dir: buildContext.workdir }),
+      Object.assign({}, args, {
+        target_dir: buildContext.workdir,
+        build_trigger: 'explicit_remote_build',
+      }),
       true,
     );
     if (makerResultIsFailure(built)) return makerBuildFailureResult(built);

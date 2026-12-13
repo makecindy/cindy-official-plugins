@@ -274,12 +274,13 @@ test('loopback read_file gate only allows explicit approvals and ignores user cu
     const serverGate = gate.createReadFileGate({
       getAppDataDir: () => fx.realAppData,
       getActiveSessionId: () => activeSessionId,
+      getServerNames: () => ['cindy_exec'],
       denyReason: DENY_REASON,
       runner,
     });
     t.after(() => serverGate.close());
     const cfg = await serverGate.ready;
-    const cmd = gate.writeReadGateHookAssets(agentsDir, { ...cfg, denyFile: 'cindy-deny.json' });
+    const { readFile: cmd, lazyMcp } = gate.writeReadGateHookAssets(agentsDir, { ...cfg, denyFile: 'cindy-deny.json' });
 
     // No port or secret leaks into the hook command string itself.
     assert.doesNotMatch(cmd, /127\.0\.0\.1/);
@@ -316,12 +317,22 @@ test('loopback read_file gate only allows explicit approvals and ignores user cu
     }));
     assert.deepEqual(JSON.parse(hostDenied.stdout), { decision: 'deny', reason: DENY_REASON });
 
+    const lazyPayload = JSON.stringify({
+      hookEventName: 'PreToolUse',
+      toolCall: { name: 'call_mcp_tool', args: { ServerName: 'cindy_exec', ToolName: 'Read' } },
+    });
+    const passed = await runShellCommand(lazyMcp, agentsDir, lazyPayload);
+    assert.equal(passed.code, 0);
+    assert.equal(passed.stdout, '', `${runner.kind} should leave normal permissions in place`);
+
     // When the gate shuts down, the hook command fails closed via cindy-deny.json.
     serverGate.close();
     const afterClose = await runShellCommand(cmd, agentsDir, payload);
     assert.deepEqual(JSON.parse(afterClose.stdout), { decision: 'deny', reason: DENY_REASON });
+    const lazyAfterClose = await runShellCommand(lazyMcp, agentsDir, lazyPayload);
+    assert.deepEqual(JSON.parse(lazyAfterClose.stdout), { decision: 'deny', reason: DENY_REASON });
 
-    const invalidCommand = gate.writeReadGateHookAssets(agentsDir, {
+    const { readFile: invalidCommand } = gate.writeReadGateHookAssets(agentsDir, {
       ...cfg,
       url: `http://127.0.0.1:${invalidGate.address().port}`,
       denyFile: 'cindy-deny.json',

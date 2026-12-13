@@ -19,6 +19,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { APP_DATA_DIR_NAME, accountDirProblem, geminiDirOf } = require('./agy-account-dir.js');
+const { HOST_PROXY_ENV_NAMES, HOST_ROUTED_APP_DATA_DIR_NAME } = require('./agy-host-routing.js');
 
 const INSTALL_PAGE = 'https://antigravity.google';
 const VERSION_TIMEOUT_MS = 10_000;
@@ -29,8 +30,9 @@ const SAFE_ARG = /^[A-Za-z0-9._=-]+$/;
  * no paid Google AI credits once the subscription quota is used up (user decision 2026-11-19).
  */
 const SESSION_SETTINGS = JSON.stringify({ useG1Credits: false });
+const HOST_ROUTED_SESSION_SETTINGS = JSON.stringify({ useG1Credits: false, modelProvider: 'gemini' });
 /** Arguments outside SAFE_ARG that are still constants of this package. */
-const CONSTANT_ARGS = new Set([SESSION_SETTINGS, '/usage']);
+const CONSTANT_ARGS = new Set([SESSION_SETTINGS, HOST_ROUTED_SESSION_SETTINGS, '/usage']);
 // Through a cmd.exe shim a constant is passed quoted (cmdArg); it must hold nothing cmd.exe expands.
 for (const arg of CONSTANT_ARGS) {
   if (/[%!^&|<>\\\r\n]/.test(arg)) throw new Error('Constant agy argument is not safe for cmd.exe');
@@ -47,16 +49,26 @@ function cmdArg(arg) {
 }
 /** How Cindy starts agy: session settings (no paid credits), ACP mode, no telemetry. */
 const ACP_ARGS = Object.freeze(['--settings', SESSION_SETTINGS, 'acp', '--disable-telemetry']);
+const HOST_ROUTED_ACP_ARGS = Object.freeze([
+  '--settings',
+  HOST_ROUTED_SESSION_SETTINGS,
+  'acp',
+  '--disable-telemetry',
+  '--app-data-dir',
+  HOST_ROUTED_APP_DATA_DIR_NAME,
+]);
 
 /**
- * ACP arguments for the default login (unchanged `ACP_ARGS`) or for an isolated Cindy account
- * directory (`--gemini-dir <dir>/.gemini --app-data-dir antigravity-cli`), plus `--log-file <file>`
- * when the plugin's own sign-in check asks agy to write this run's log to a private file.
+ * ACP arguments for the default login (unchanged `ACP_ARGS`), for an isolated Cindy account
+ * directory (`--gemini-dir <dir>/.gemini --app-data-dir antigravity-cli`), or for host-routed
+ * Gemini API sessions (`modelProvider: "gemini"` + dedicated `--app-data-dir`), plus `--log-file <file>`
+ * when the plugin's own check asks agy to write this run's log to a private file.
  */
 function acpArgsFor(options) {
+  const hostModelRoute = options && options.hostModelRoute;
   const accountDir = options && options.accountDir;
-  let args = ACP_ARGS;
-  if (accountDir) {
+  let args = hostModelRoute ? HOST_ROUTED_ACP_ARGS : ACP_ARGS;
+  if (!hostModelRoute && accountDir) {
     const problem = accountDirProblem(accountDir, options);
     if (problem) {
       const error = new Error(problem);
@@ -440,18 +452,24 @@ function resolveAgy(options) {
  */
 function childEnv(agyPath, options) {
   const ctx = context(options);
-  const accountDir = options && typeof options.accountDir === 'string' && options.accountDir ? options.accountDir : null;
+  const hostModelRoute = options && options.hostModelRoute ? options.hostModelRoute : null;
+  const accountDir = !hostModelRoute && options && typeof options.accountDir === 'string' && options.accountDir ? options.accountDir : null;
   const accountHome = Boolean(accountDir && options && options.accountHome);
   const out = {};
   for (const [key, value] of Object.entries(ctx.env)) {
     if (value === undefined) continue;
-    const upper = ctx.win ? key.toUpperCase() : key;
+    const upper = key.toUpperCase();
     if (upper === 'PATH') continue;
+    if (HOST_PROXY_ENV_NAMES.has(upper)) continue;
+    if (hostModelRoute && (upper === 'GEMINI_API_KEY' || upper === 'GOOGLE_GEMINI_BASE_URL')) continue;
     if (accountDir && upper === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE') continue;
     if (accountHome && (upper === 'HOME' || (ctx.win && upper === 'USERPROFILE'))) continue;
     out[key] = value;
   }
-  if (accountDir) {
+  if (hostModelRoute) {
+    out.GEMINI_API_KEY = hostModelRoute.proxyToken;
+    out.GOOGLE_GEMINI_BASE_URL = hostModelRoute.proxyUrl;
+  } else if (accountDir) {
     out.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
     if (accountHome) {
       out.HOME = accountDir;
@@ -714,6 +732,8 @@ async function detectAgy(options) {
 
 module.exports = {
   ACP_ARGS,
+  HOST_ROUTED_ACP_ARGS,
+  HOST_ROUTED_SESSION_SETTINGS,
   INSTALL_PAGE,
   MESSAGES,
   SESSION_SETTINGS,

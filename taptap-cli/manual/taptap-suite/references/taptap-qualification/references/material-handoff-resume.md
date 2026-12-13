@@ -47,7 +47,7 @@ APK、Windows、H5、Tap 小游戏、Spark 共用 `get-assessment` 判断要求�
 
 1. 读取 `schema` 中的 `qualification get-privacy-progress` 并查询目标游戏；使用返回的独立隐私 `snapshot`，不是 assessment 的快照。
 
-   自动接续时运行 `call_tool(name:"qualification get-privacy-progress", args:{developer_id:"<developerId>", app_id:"<appId>", json:true})`，读取 `data.result.snapshot`。读取资质要求和材料时，`get-assessment`、`get-status` 也显式传 `json:true`。扫描报告标识来自扫描响应。告诉开发者本次声明是否已提交审核，以及线上哪一份声明已生效。
+   自动接续时运行 `call_tool(name:"qualification get-privacy-progress", args:{developer_id:"<developerId>", app_id:"<appId>", json:true})`，读取 `data.result.snapshot`。另需核对资质要求或材料时，读取 `qualification get-assessment` 的 `json:true` 结果。扫描报告标识来自扫描响应。告诉开发者本次声明是否已提交审核，以及线上哪一份声明已生效。
 2. `review_state` 描述本次申请。`effective_state` 单独描述线上声明，`not_set` 表示“线上尚未设置隐私声明”，`unknown` 只表示“线上生效情况暂时无法确认”。即使本次申请正在审核，也不能推断线上尚未生效。若本次申请声明不处理个人信息且正在审核，而线上为 `declared`，说明“新的声明正在审核，线上仍有已生效的处理个人信息声明”。`contacts_saved` / `retention_saved` 与项目数量仅证明存在，不证明每项内容正确。首次办理时先确认“游戏或接入的第三方服务是否收集或处理玩家的个人信息？”。不能从包体、扫描结果或空计数推断答案。按以下选择继续。
 
    - 选“否”并要求办理时，先核对 `qualification --help` 和 `schema` 中的 `qualification save-mini-app-no-processing-draft`。已有相同草稿直接复用，审核中或已生效时说明实际进度。有其他声明时先核对。首次保存仅传 `{"expected_snapshot":"<本次独立隐私进度的 snapshot>","confirm_no_processing":true}`，按同一游戏、厂商和幂等键先 `dry_run:true`，再 `yes:true` 保存。回读独立隐私进度，仅在 `no_processing=true` 且 `review_state=draft` 时报告已保存待提交。旧环境缺少该保存命令时，给出当前游戏的开发者后台隐私入口，用户选“不处理个人信息”并保存后接续。

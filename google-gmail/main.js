@@ -112,6 +112,8 @@ var MESSAGES = {
     readParseBody: '无法解析 Gmail 邮件正文，请重新打开邮件，或在邮箱中查看。',
     readUnauthorized: 'Gmail 账号授权已失效，请到插件详情页重新连接此账号后再打开邮件。',
     readForbidden: 'Gmail 拒绝读取，请检查此账号的邮件读取权限，并到插件详情页重新连接或授权。',
+    readRateLimited: 'Gmail API 请求触发频率或配额限制，暂时无法读取邮件。请稍后再试，不要短时间内重复打开。',
+    readRateLimitedUntil: 'Gmail API 请求触发频率或配额限制，暂时无法读取邮件。请在 {retryAfter} 之后再试，期间不要重复打开。',
     linkAccountMismatch: '邮件链接与指定的 Gmail 账号不一致，请选择链接对应的账号后再打开。',
     readThreadFailed: '无法读取 Gmail 会话，请检查网络连接后重新打开。',
     readMessageFailed: '无法读取 Gmail 邮件，请检查网络连接和邮件是否仍在邮箱中后重新打开。',
@@ -175,6 +177,8 @@ var MESSAGES = {
     readParseBody: 'Could not parse the Gmail message body. Please reopen the message, or view it in your mailbox.',
     readUnauthorized: 'Gmail account authorization has expired. In the plugin details, reconnect this account, then open the message again.',
     readForbidden: 'Gmail refused the read. Check the mail read permission for this account, then in the plugin details reconnect or reauthorize it.',
+    readRateLimited: 'Gmail API rate or quota limit reached; cannot read the message right now. Wait before trying again and do not reopen it rapidly.',
+    readRateLimitedUntil: 'Gmail API rate or quota limit reached; cannot read the message right now. Try again after {retryAfter} and do not reopen it until then.',
     linkAccountMismatch: 'The message link does not match the specified Gmail account. Select the account the link belongs to, then open it again.',
     readThreadFailed: 'Could not read the Gmail conversation. Check your network connection and reopen it.',
     readMessageFailed: 'Could not read the Gmail message. Check your network connection and that the message is still in the mailbox, then reopen it.',
@@ -238,6 +242,8 @@ var MESSAGES = {
     readParseBody: 'Gmail のメール本文を解析できません。メールを開き直すか、メールボックスで確認してください。',
     readUnauthorized: 'Gmail アカウントの認証が期限切れです。プラグインの詳細ページでこのアカウントを再接続してから、メールを開き直してください。',
     readForbidden: 'Gmail が読み取りを拒否しました。このアカウントのメール読み取り権限を確認し、プラグインの詳細ページで再接続または再認証してください。',
+    readRateLimited: 'Gmail API のレート制限またはクォータ上限に達したため、今はメールを読み込めません。しばらく待ってから再試行し、短時間に繰り返し開かないでください。',
+    readRateLimitedUntil: 'Gmail API のレート制限またはクォータ上限に達したため、今はメールを読み込めません。{retryAfter} 以降に再試行し、それまで繰り返し開かないでください。',
     linkAccountMismatch: 'メールのリンクが指定した Gmail アカウントと一致しません。リンクに対応するアカウントを選んでから開いてください。',
     readThreadFailed: 'Gmail のスレッドを読み込めません。ネットワーク接続を確認してから開き直してください。',
     readMessageFailed: 'Gmail のメールを読み込めません。ネットワーク接続と、メールがまだメールボックスにあるかを確認してから開き直してください。',
@@ -301,6 +307,8 @@ var MESSAGES = {
     readParseBody: 'Gmail 메일 본문을 해석할 수 없습니다. 메일을 다시 열거나 메일함에서 확인하세요.',
     readUnauthorized: 'Gmail 계정 인증이 만료되었습니다. 플러그인 상세 페이지에서 이 계정을 다시 연결한 후 메일을 다시 여세요.',
     readForbidden: 'Gmail이 읽기를 거부했습니다. 이 계정의 메일 읽기 권한을 확인하고 플러그인 상세 페이지에서 다시 연결하거나 다시 승인하세요.',
+    readRateLimited: 'Gmail API 요청 속도 또는 할당량 제한에 도달하여 지금은 메일을 읽을 수 없습니다. 잠시 후 다시 시도하고 짧은 시간에 반복해서 열지 마세요.',
+    readRateLimitedUntil: 'Gmail API 요청 속도 또는 할당량 제한에 도달하여 지금은 메일을 읽을 수 없습니다. {retryAfter} 이후에 다시 시도하고 그때까지 반복해서 열지 마세요.',
     linkAccountMismatch: '메일 링크가 지정한 Gmail 계정과 일치하지 않습니다. 링크에 해당하는 계정을 선택한 후 다시 여세요.',
     readThreadFailed: 'Gmail 대화를 읽을 수 없습니다. 네트워크 연결을 확인한 후 다시 여세요.',
     readMessageFailed: 'Gmail 메일을 읽을 수 없습니다. 네트워크 연결과 메일이 아직 메일함에 있는지 확인한 후 다시 여세요.',
@@ -642,8 +650,63 @@ function decodeMailReadBytes(data) {
   try { return atob(data.replace(/-/g, '+').replace(/_/g, '/')); }
   catch (_) { throw new Error(t('readParseBody')); }
 }
+function parseGmailReadRateLimit(response) {
+  if (!response || (response.status !== 429 && response.status !== 403)) return null;
+  var reason = '', domain = '', apiStatus = '', message = '';
+  if (typeof response.body === 'string' && response.body.trim()) {
+    try {
+      var parsed = JSON.parse(response.body);
+      var err = parsed && typeof parsed === 'object' ? parsed.error : null;
+      if (err && typeof err === 'object') {
+        var first = Array.isArray(err.errors) && err.errors[0] && typeof err.errors[0] === 'object' ? err.errors[0] : null;
+        if (typeof first?.reason === 'string') reason = first.reason;
+        if (typeof first?.domain === 'string') domain = first.domain;
+        if (typeof err.status === 'string') apiStatus = err.status;
+        if (typeof err.message === 'string') message = err.message;
+        else if (typeof first?.message === 'string') message = first.message;
+      }
+    } catch (_) { /* ignore malformed error body */ }
+  }
+  var rateLimited = response.status === 429 || (
+    response.status === 403 && (
+      ['rateLimitExceeded', 'userRateLimitExceeded', 'dailyLimitExceeded', 'quotaExceeded'].includes(reason)
+      || domain === 'usageLimits'
+      || apiStatus === 'RESOURCE_EXHAUSTED'
+      || /\b(?:rate[- ]?limit|quota|too many requests|daily limit)\b/i.test(message)
+    )
+  );
+  if (!rateLimited) return null;
+  var retryAfter = '';
+  var isoMatch = /\bretry\s+after\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2}))/i.exec(message);
+  if (isoMatch) {
+    var ts = Date.parse(isoMatch[1]);
+    if (Number.isFinite(ts)) retryAfter = new Date(ts).toISOString();
+  }
+  if (!retryAfter && response.headers && typeof response.headers === 'object') {
+    var headerVal = typeof response.headers.get === 'function'
+      ? response.headers.get('retry-after')
+      : (response.headers['retry-after'] || response.headers['Retry-After']);
+    if (typeof headerVal === 'string' && headerVal.trim()) {
+      var trimmed = headerVal.trim();
+      if (/^\d{1,7}$/.test(trimmed)) {
+        var secs = Number(trimmed);
+        if (secs > 0) retryAfter = new Date(Date.now() + secs * 1000).toISOString();
+      } else {
+        var parsedDate = Date.parse(trimmed);
+        if (Number.isFinite(parsedDate)) retryAfter = new Date(parsedDate).toISOString();
+      }
+    }
+  }
+  return { retryAfter: retryAfter };
+}
 function assertMailReadResponse(response, fallback) {
   if (response.status === 401) throw new Error(t('readUnauthorized'));
+  var rateLimit = parseGmailReadRateLimit(response);
+  if (rateLimit) {
+    throw new Error(rateLimit.retryAfter
+      ? t('readRateLimitedUntil', { retryAfter: rateLimit.retryAfter })
+      : t('readRateLimited'));
+  }
   if (response.status === 403) throw new Error(t('readForbidden'));
   if (!response.ok || response.status !== 200 || response.truncated) throw new Error(fallback);
 }
@@ -1089,6 +1152,33 @@ function projectDraftResultForModel(data, action) {
   return next;
 }
 
+function classifyDraftCardFailure(readBack, error) {
+  if (error) {
+    var code = typeof error.code === 'string' ? error.code : '';
+    var msg = typeof error.message === 'string' ? error.message : '';
+    if (code === 'UNSUPPORTED_CAPABILITY' || /UNSUPPORTED_CAPABILITY|not connected|unsupported/i.test(msg)) return 'host_unsupported';
+    if (code === 'MAIL_KV_READ_FAILED' || code === 'MAIL_KV_WRITE_FAILED'
+      || /\u8349\u7a3f\u5361\u7247\u72b6\u6001|\/kv|\bkv\b|413|payload too large/i.test(msg)) return 'card_state_storage_failed';
+    if (code === 'MAIL_DRAFT_PENDING' || /\u5f85\u6838\u5bf9\u7684\u64cd\u4f5c|pending/i.test(msg)) return 'draft_operation_pending';
+    return 'card_present_error';
+  }
+  if (!readBack || readBack.status !== 'read_back') return 'read_back_unavailable';
+  if (!readBack.editor) return 'editor_unavailable';
+  var headers = readBack.headers || {};
+  var editor = readBack.editor;
+  var attachments = Array.isArray(readBack.attachments) ? readBack.attachments : [];
+  var attachmentItems = JSON.stringify(attachments.map(function (a) {
+    return { key: a.key, filename: a.filename, bytes: a.bytes, contentId: a.contentId || '', mimeType: a.mimeType, previewUrl: a.previewUrl };
+  }));
+  var textValues = [headers.to, headers.cc, headers.bcc, headers.subject, editor.body, editor.quote, attachmentItems];
+  var htmlValues = [editor.bodyHtml, editor.quoteHtml];
+  if (textValues.some(function (v) { return typeof v === 'string' && v.length > 16000; })
+    || htmlValues.some(function (v) { return typeof v === 'string' && v.length > 64000; })) {
+    return 'content_too_large';
+  }
+  return 'host_rejected';
+}
+
 (function () {
   cindy.onHostMessage(async function (message) {
     if (message && message.type === 'host-context-changed') {
@@ -1154,6 +1244,9 @@ function projectDraftResultForModel(data, action) {
       args = Object.assign({}, args, { account: selected.accountId });
       var cardResult = await mailToolDraft(args, message.callId, beginOperation);
       if (cardResult) {
+        if (cardResult.ok && cardResult.data && cardResult.data.draftCard === false && !cardResult.data.draftCardReason) {
+          cardResult.data.draftCardReason = classifyDraftCardFailure(cardResult.data.readBack);
+        }
         await cindy.send({ type: 'tool-result', callId: message.callId, ok: !!cardResult.ok,
           ...(cardResult.ok ? { result: projectDraftResultForModel(cardResult.data, args.action) } : { message: '[' + cardResult.execution + '] ' + cardResult.message }) });
         return;
@@ -1184,8 +1277,20 @@ function projectDraftResultForModel(data, action) {
       }
       if (result.ok && result.data && result.data.readBack && context && context.workdir_is_read_only === false) {
         result.data.readBack = await mailImagePreviews(result.data.readBack, selected.accountId);
-        try { result.data.draftCard = await gmailCompose.present(message, selected, result.data.readBack); }
-        catch (_) { result.data.draftCard = false; } // Do not change the known Gmail receipt.
+        if (!gmailCompose) {
+          result.data.draftCard = false;
+          result.data.draftCardReason = 'mail_sdk_unavailable';
+        } else {
+          try {
+            result.data.draftCard = await gmailCompose.present(message, selected, result.data.readBack);
+            if (result.data.draftCard !== true) {
+              result.data.draftCardReason = classifyDraftCardFailure(result.data.readBack);
+            }
+          } catch (presentError) {
+            result.data.draftCard = false;
+            result.data.draftCardReason = classifyDraftCardFailure(result.data.readBack, presentError);
+          } // Do not change the known Gmail receipt.
+        }
       }
       await cindy.send({ type: 'tool-result', callId: message.callId, ok: !!result.ok,
         ...(result.ok ? { result: projectDraftResultForModel(result.data, args.action) } : { message: '[' + execution + '] ' + (execution === result.execution
