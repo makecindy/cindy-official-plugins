@@ -68,9 +68,16 @@ function createVerification(agyPath, options) {
   } catch { return null; }
   const taskLog = path.join(dir, 'session.log');
   const children = new Set();
-  const remove = folder => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+  const remove = folder => {
+    try {
+      fs.rmSync(folder, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+    } catch {
+      // best effort cleanup
+    }
+  };
   let closed = false;
   return {
+    dir,
     taskLog,
     sessionAccount() {
       try { return accountInLog(readLog(taskLog)); } catch { return null; }

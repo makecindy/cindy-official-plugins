@@ -16,6 +16,7 @@
  */
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { APP_DATA_DIR_NAME, accountDirProblem, geminiDirOf } = require('./agy-account-dir.js');
@@ -569,6 +570,38 @@ function spawnAgy(agyPath, args, options) {
   return spawn(agyPath, args, base);
 }
 
+function createIsolatedCwd(prefix, options) {
+  const parent = options && typeof options.parentDir === 'string' && options.parentDir ? options.parentDir : null;
+  let dir;
+  let owned = false;
+  try {
+    if (parent) {
+      dir = path.join(parent, 'cwd');
+      fs.mkdirSync(dir, { mode: 0o700 });
+    } else {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix || 'cindy-agy-cwd-'));
+      try { fs.chmodSync(dir, 0o700); } catch { /* ignore on platforms without POSIX chmod */ }
+      owned = true;
+    }
+  } catch {
+    return null;
+  }
+  let disposed = false;
+  return {
+    dir,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (!owned) return;
+      try {
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      } catch {
+        // best effort cleanup
+      }
+    },
+  };
+}
+
 function isRunning(child) {
   return Boolean(child) && child.exitCode === null && child.signalCode === null;
 }
@@ -741,6 +774,7 @@ module.exports = {
   candidateDirs,
   childEnv,
   configFilePath,
+  createIsolatedCwd,
   detectAgy,
   findAgyCandidates,
   killTree,
