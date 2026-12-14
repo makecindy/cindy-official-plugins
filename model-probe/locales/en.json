@@ -1,13 +1,16 @@
 {
   "name": "Model Probe",
-  "description": "Test whether any configured model can respond directly from the model picker. Uses fast minimal probes for local custom API providers and isolated hidden short turns for subscriptions, built-in providers, remote computers, shared providers, and plugin engines.",
-  "whenToUse": "When the user wants to test whether one or more configured Cindy models can connect and respond before switching models.",
+  "description": "Test models from the composer toolbar without switching your chat model. Each check sends a short message in an isolated hidden task and may use quota.",
+  "whenToUse": "Find configured models and guide users to Test connection in the composer toolbar to check their responses.",
   "tools": {
     "list_models": {
       "description": "Read-only lookup of live available Cindy models (including local custom APIs, built-in providers, subscriptions, remote computers, shared providers, and plugin engines). Returns exact providerId, modelId, agent, and agentDeviceId without calling any model or consuming quota."
     },
     "test_model_connection": {
-      "description": "Run a real connectivity test against one configured Cindy model. Sends a minimal prompt and may consume a small amount of model quota. Uses Cindy's fast direct probe for local custom API providers and falls back to an isolated hidden short task for other sources."
+      "description": "Send one short message in a hidden task to test a model. May use quota."
+    },
+    "cancel_model_connection": {
+      "description": "Stop a test started by this panel."
     }
   }
 }

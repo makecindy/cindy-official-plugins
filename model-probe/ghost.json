@@ -1,13 +1,13 @@
 {
   "schemaVersion": 3,
-  "minCindyVersion": "0.1.181",
+  "minCindyVersion": "0.1.182",
   "id": "model-probe",
   "name": "Model Probe",
   "version": "0.1.0",
   "author": "xuzini-xzn",
   "kind": "chip",
-  "description": "Test whether any configured model can actually respond directly from the model picker. Uses fast minimal probes for local custom API providers and hidden short turns for subscriptions, built-in providers, remote computers, shared providers, and plugin engines.",
-  "whenToUse": "When the user wants to test whether one or more configured Cindy models can connect and respond before switching models.",
+  "description": "Test models from the composer toolbar without switching your chat model. Each check sends a short message in an isolated hidden task and may use quota.",
+  "whenToUse": "Find configured models and guide users to Test connection in the composer toolbar to check their responses.",
   "entry": "main.js",
   "icon": "assets/icon.jpg",
   "showTaskPreferences": false,
@@ -53,7 +53,7 @@
     },
     {
       "name": "test_model_connection",
-      "description": "Run a real connectivity test against one configured Cindy model. Sends a minimal prompt and may consume a small amount of model quota. Uses Cindy's fast direct probe for local custom API providers and falls back to an isolated hidden short task for subscriptions, built-in providers, remote computers, shared providers, and plugin engines. The model picker supplies the selected model and its source.",
+      "description": "Send one short message in a hidden task to test a model. May use quota.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -69,18 +69,13 @@
           },
           "agent": {
             "type": "string",
-            "enum": ["claude-code", "codex", "pi", "acp"],
+            "enum": [
+              "claude-code",
+              "codex",
+              "pi",
+              "acp"
+            ],
             "description": "Execution engine."
-          },
-          "providerName": {
-            "type": "string",
-            "maxLength": 256,
-            "description": "Optional display name of the provider."
-          },
-          "modelName": {
-            "type": "string",
-            "maxLength": 256,
-            "description": "Optional display name of the model."
           },
           "agentDeviceId": {
             "type": "string",
@@ -94,54 +89,96 @@
           },
           "fast": {
             "oneOf": [
-              { "type": "boolean" },
-              { "const": "ultrafast" }
+              {
+                "type": "boolean"
+              },
+              {
+                "const": "ultrafast"
+              }
             ],
             "description": "Optional fast mode setting."
           },
-          "model": {
-            "type": "object",
-            "description": "Host-supplied model context when invoked from the model picker row action.",
-            "properties": {
-              "providerId": { "type": "string", "maxLength": 256 },
-              "modelId": { "type": "string", "maxLength": 256 },
-              "agent": { "type": "string", "enum": ["claude-code", "codex", "pi", "acp"] },
-              "providerName": { "type": "string", "maxLength": 256 },
-              "modelName": { "type": "string", "maxLength": 256 },
-              "agentDeviceId": { "type": "string", "maxLength": 128 },
-              "effort": { "type": "string", "maxLength": 64 },
-              "fast": {
-                "oneOf": [
-                  { "type": "boolean" },
-                  { "const": "ultrafast" }
-                ]
-              }
-            },
-            "required": ["providerId", "modelId", "agent"],
-            "additionalProperties": false
+          "requestId": {
+            "type": "string",
+            "minLength": 16,
+            "maxLength": 64,
+            "description": "Unique panel request ID."
           }
         },
+        "additionalProperties": false,
+        "required": [
+          "requestId",
+          "providerId",
+          "modelId",
+          "agent"
+        ]
+      }
+    },
+    {
+      "name": "cancel_model_connection",
+      "description": "Stop a test started by this panel.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "minLength": 16,
+            "maxLength": 64,
+            "description": "Unique panel request ID."
+          }
+        },
+        "required": [
+          "requestId"
+        ],
         "additionalProperties": false
       }
     }
   ],
   "mcpApps": {
     "ui": {
-      "resources": [],
+      "resources": [
+        {
+          "uri": "ui://model-probe/check",
+          "file": "ui.html",
+          "initialHeight": 466,
+          "prefersBorder": false
+        }
+      ],
       "tools": {
+        "list_models": {
+          "visibility": [
+            "model",
+            "app"
+          ]
+        },
         "test_model_connection": {
-          "visibility": ["app"]
+          "visibility": [
+            "app"
+          ]
+        },
+        "cancel_model_connection": {
+          "visibility": [
+            "app"
+          ]
         }
       }
     },
     "host": {
+      "views": [
+        {
+          "id": "probe",
+          "title": "Test connection",
+          "resourceUri": "ui://model-probe/check",
+          "scope": "global"
+        }
+      ],
       "contributions": [
         {
           "id": "test-model-connection",
-          "title": "Test connection (sends a minimal prompt, may use a small amount of quota)",
-          "position": "model-picker.row-action",
-          "icon": "plug",
-          "tool": "test_model_connection"
+          "title": "Test connection",
+          "position": "composer.toolbar",
+          "presentation": "popover",
+          "view": "probe"
         }
       ]
     }

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -9,14 +8,13 @@ const source = readFileSync(new URL('../model-probe/main.js', import.meta.url), 
 function createHarness({
   locale = 'zh-CN',
   models = [],
-  directProbe = null,
   taskCaps = { hiddenTasks: true, remoteRoutes: true },
   runStatuses = ['completed'],
   runError = null,
 } = {}) {
   let hostHandler = null;
   const sent = [];
-  const hostCalls = [];
+  const storage = new Map();
   const taskCalls = { create: [], send: [], getRun: [], cancel: [], archive: [] };
   let pollIndex = 0;
   let route;
@@ -33,16 +31,6 @@ function createHarness({
     async request(req) {
       if (req?.kind === 'app-context') return { context: { locale } };
       return null;
-    },
-    host: {
-      async call(server, tool, args) {
-        hostCalls.push({ server, tool, args });
-        if (typeof directProbe === 'function') return directProbe(server, tool, args);
-        return {
-          isError: true,
-          content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: 'HOST_NOT_READY' }) }],
-        };
-      },
     },
     tasks: {
       async capabilities() {
@@ -75,7 +63,7 @@ function createHarness({
 
   const context = vm.createContext({
     cindy,
-    crypto: webcrypto,
+    localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v) },
     console,
     Date,
     Set,
@@ -92,6 +80,11 @@ function createHarness({
 
   vm.runInContext(source, context, { filename: 'model-probe/main.js' });
 
+  const receive = hostHandler;
+  hostHandler = msg => receive(msg.tool === 'test_model_connection'
+    ? { ...msg, args: { requestId: 'panel-request-id-' + msg.callId, ...msg.args } }
+    : msg);
+
   async function invoke(tool, args = {}) {
     sent.length = 0;
     await hostHandler({ type: 'tool-call', callId: 'call-1', tool, args });
@@ -99,7 +92,7 @@ function createHarness({
     return sent[0];
   }
 
-  return { invoke, hostCalls, taskCalls, tasks: cindy.tasks, hostHandler, sent, context };
+  return { invoke, cindy, taskCalls, tasks: cindy.tasks, hostHandler, sent, context };
 }
 
 test('list_models filters visible models by query and providerId', async () => {
@@ -120,66 +113,22 @@ test('list_models filters visible models by query and providerId', async () => {
   assert.deepEqual(withHidden.result.models.map((m) => m.modelId), ['kimi-k2.6']);
 });
 
-test('test_model_connection uses fast direct host probe for local custom API models', async () => {
-  const harness = createHarness({
-    locale: 'zh-CN',
-    directProbe: () => ({
-      content: [{ type: 'text', text: JSON.stringify({ ok: true, supported: true, latencyMs: 286 }) }],
-    }),
-  });
-
-  const reply = await harness.invoke('test_model_connection', {
-    model: { providerId: 'api-tr', modelId: 'minimax-m2.7', agent: 'pi', modelName: 'MiniMax M2.7' },
-  });
-  assert.equal(reply.ok, true);
-  assert.equal(reply.result.status, 'ok');
-  assert.equal(reply.result.method, 'direct-probe');
-  assert.equal(reply.result.latencyMs, 286);
-  assert.match(reply.result.summary, /286 ms/);
-  assert.equal(harness.hostCalls.length, 1);
-  assert.equal(harness.taskCalls.create.length, 0);
-});
-
-test('test_model_connection surfaces localized error details from direct probe failures', async () => {
-  const harness = createHarness({
-    locale: 'zh-CN',
-    directProbe: () => ({
-      content: [{
-        type: 'text',
-        text: JSON.stringify({ ok: false, supported: true, latencyMs: 410, code: 'MODEL_NOT_FOUND', status: 404 }),
-      }],
-    }),
-  });
-
-  const reply = await harness.invoke('test_model_connection', {
-    providerId: 'api-tr',
-    modelId: 'kimi-k2.6',
-    agent: 'pi',
-  });
-  assert.equal(reply.ok, true);
-  assert.equal(reply.result.status, 'error');
-  assert.equal(reply.result.code, 'MODEL_NOT_FOUND');
-  assert.match(reply.result.detail, /未开通|不存在/);
-});
-
-test('test_model_connection falls back to hidden short task for subscription and remote models', async () => {
+test('all providers use a single isolated hidden turn without inheriting the chat', async () => {
   const harness = createHarness({
     locale: 'en',
-    directProbe: () => ({
-      content: [{ type: 'text', text: JSON.stringify({ ok: false, supported: false, latencyMs: 0, code: 'UNSUPPORTED_PROVIDER' }) }],
-    }),
     runStatuses: ['running', 'completed'],
   });
 
   const reply = await harness.invoke('test_model_connection', {
-    model: { providerId: 'openai', modelId: 'gpt-5.4', agent: 'codex', effort: 'high' },
+    providerId: 'openai', modelId: 'gpt-5.4', agent: 'codex', effort: 'high',
   });
   assert.equal(reply.ok, true);
   assert.equal(reply.result.status, 'ok');
   assert.equal(reply.result.method, 'hidden-task');
   assert.equal(harness.taskCalls.create.length, 1);
   assert.equal(harness.taskCalls.create[0].hidden, true);
-  assert.equal(harness.taskCalls.create[0].callId, 'call-1');
+  assert.equal(harness.taskCalls.create[0].callId, undefined);
+  assert.equal(harness.taskCalls.send[0].text, 'Reply with OK only.');
   assert.equal(harness.taskCalls.create[0].isolatedWorkspace, true);
   assert.deepEqual({ ...harness.taskCalls.create[0].route }, {
     providerId: 'openai',
@@ -197,11 +146,10 @@ test('test_model_connection refuses remote model without dropping agentDeviceId 
   });
 
   const reply = await harness.invoke('test_model_connection', {
-    model: { providerId: 'anthropic', modelId: 'claude-opus-4', agent: 'claude-code', agentDeviceId: 'dev-mac-1' },
+    providerId: 'anthropic', modelId: 'claude-opus-4', agent: 'claude-code', agentDeviceId: 'dev-mac-1',
   });
   assert.equal(reply.ok, true);
   assert.equal(reply.result.status, 'unsupported');
-  assert.equal(harness.hostCalls.length, 0);
   assert.equal(harness.taskCalls.create.length, 0);
 });
 
@@ -217,18 +165,13 @@ test('hidden capability is mandatory and a remote catalogue cannot silently beco
   }
 });
 
-test('never repeats a rejected, ambiguous or malformed direct request as a task', async () => {
-  for (const directProbe of [
-    () => ({ isError: true, errorCode: 'PERMISSION_DENIED' }),
-    () => ({ ok: true }), () => null, () => { throw new Error('private.invalid'); },
-    () => ({ ok: false, supported: true, latencyMs: 3, detail: 'private.invalid' }),
-  ]) {
-    const h = createHarness({ directProbe });
-    const reply = await h.invoke(tool, { ...remote, agentDeviceId: undefined });
-    assert.equal(reply.result.status, 'error');
-    assert.doesNotMatch(JSON.stringify(reply), /private\.invalid/);
-    assert.equal(h.taskCalls.create.length, 0);
-  }
+test('translates recognized task errors without disclosing provider output', async () => {
+  const h = createHarness({ runStatuses: ['failed'], runError: { code: 'AUTH_INVALID', message: 'private.invalid' } });
+  const reply = await h.invoke(tool, remote);
+  assert.equal(reply.result.status, 'error');
+  assert.match(reply.result.detail, /鉴权/);
+  assert.doesNotMatch(JSON.stringify(reply), /private\.invalid/);
+  assert.equal(h.taskCalls.send.length, 1);
 });
 
 test('does not send after cancellation during create, and archives the late task', async () => {
@@ -326,4 +269,249 @@ test('preserves the model timeout even if archiving fails', async () => {
   assert.match(reply.result.detail, /Timed out.*could not be archived/s);
   assert.doesNotMatch(JSON.stringify(reply), /private[.]invalid/);
   assert.equal(h.taskCalls.cancel.length, 1);
+});
+
+test('allows retrying the same model immediately after cancellation while the previous task is still archiving', async () => {
+  const h = createHarness({ locale: 'en' });
+  let createCount = 0;
+  let releaseOldArchive;
+  let oldArchiveStarted;
+  const oldArchiveReady = new Promise(resolve => { oldArchiveStarted = resolve; });
+  const oldArchiveGate = new Promise(resolve => { releaseOldArchive = resolve; });
+  const routes = new Map();
+  h.tasks.create = async args => {
+    h.taskCalls.create.push(args);
+    const taskId = 'task-' + (++createCount);
+    routes.set(taskId, args.route);
+    return { taskId, revision: 1, hidden: true, resolvedConfig: args.route };
+  };
+  h.tasks.send = async args => {
+    h.taskCalls.send.push(args);
+    return { runId: 'run-' + args.taskId, taskId: args.taskId, acceptedConfig: routes.get(args.taskId) };
+  };
+  h.tasks.getRun = async args => {
+    h.taskCalls.getRun.push(args);
+    const taskId = args.runId.replace('run-', '');
+    if (taskId === 'task-1') return new Promise(() => {});
+    return { runId: args.runId, taskId, acceptedConfig: routes.get(taskId), status: 'completed' };
+  };
+  h.tasks.archive = async args => {
+    h.taskCalls.archive.push(args);
+    if (args.taskId === 'task-1') {
+      oldArchiveStarted();
+      await oldArchiveGate;
+    }
+  };
+
+  const first = h.hostHandler({ type: 'tool-call', callId: 'first', tool, args: remote });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  await h.hostHandler({ type: 'tool-cancel', callId: 'first' });
+  await oldArchiveReady;
+
+  const second = h.hostHandler({ type: 'tool-call', callId: 'second', tool, args: remote });
+  await second;
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent[0].callId, 'second');
+  assert.equal(h.sent[0].ok, true);
+  assert.equal(h.sent[0].result.status, 'ok');
+
+  releaseOldArchive();
+  await first;
+  assert.equal(h.sent.length, 1);
+  assert.deepEqual(h.taskCalls.archive.map(call => call.taskId).sort(), ['task-1', 'task-2']);
+});
+
+test('allows concurrent probes for distinct effort or fast variants while blocking exact duplicates', async () => {
+  let releaseFirst;
+  let firstStarted;
+  const firstReady = new Promise(resolve => { firstStarted = resolve; });
+  const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+  let calls = 0;
+  const h = createHarness({ locale: 'en' });
+  const create = h.tasks.create;
+  h.tasks.create = async args => {
+    if (++calls === 1) {
+      firstStarted();
+      await firstGate;
+    }
+    return create(args);
+  };
+  const base = { providerId: 'custom-1', modelId: 'gpt-5', agent: 'codex', effort: 'low', fast: false };
+  const variant = { ...base, effort: 'high' };
+
+  const p1 = h.hostHandler({ type: 'tool-call', callId: 'c1', tool, args: base });
+  await firstReady;
+  await h.hostHandler({ type: 'tool-call', callId: 'c-dup', tool, args: base });
+  await h.hostHandler({ type: 'tool-call', callId: 'c2', tool, args: variant });
+  releaseFirst();
+  await p1;
+
+  const byCall = new Map(h.sent.map(item => [item.callId, item.result.status]));
+  assert.equal(byCall.get('c1'), 'ok');
+  assert.equal(byCall.get('c2'), 'ok');
+  assert.equal(byCall.get('c-dup'), 'error');
+});
+
+test('popover exposes only read-only discovery to the model', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../model-probe/ghost.json', import.meta.url)));
+  const { host, ui } = manifest.mcpApps;
+  assert.equal(host.contributions.length, 1);
+  const [entry] = host.contributions;
+  assert.equal(entry.position, 'composer.toolbar');
+  assert.equal(entry.presentation, 'popover');
+  assert.equal(host.views.find(view => view.id === entry.view).resourceUri, ui.resources[0].uri);
+  assert.deepEqual(ui.tools.list_models.visibility, ['model', 'app']);
+  for (const name of [tool, 'cancel_model_connection']) assert.deepEqual(ui.tools[name].visibility, ['app']);
+  assert.deepEqual(manifest.agent, { tasks: true, hiddenTasks: true });
+  assert.doesNotMatch(source, /runtime\.host|directProbe|model-picker\.row-action/);
+});
+
+test('the panel can stop its own run without a host cancellation event', async () => {
+  const h = createHarness();
+  const polling = Promise.withResolvers();
+  h.tasks.getRun = () => { polling.resolve(); return new Promise(() => {}); };
+  const send = (callId, tool, args) => h.hostHandler({ type:'tool-call', callId, tool, args });
+  const pending = send('one', tool, remote);
+  await polling.promise;
+  await send('other', 'cancel_model_connection', { requestId: 'panel-request-id-other' });
+  assert.equal(h.sent[0].result.cancelled, false);
+  await send('stop', 'cancel_model_connection', { requestId: 'panel-request-id-one' });
+  await pending;
+  assert.equal(h.sent.at(-1).result.status, 'cancelled');
+  assert.equal(h.taskCalls.cancel.length, 1);
+  assert.equal(h.taskCalls.archive.length, 1);
+});
+
+test('a remote catalogue remembers only the same source, provider, engine and model', async () => {
+  const h = createHarness();
+  const urls = [];
+  h.context.fetch = async url => {
+    urls.push(url);
+    return { ok: true, json: async () => ({
+      ok: true, agentDeviceId: url.includes('?') ? 'device-1' : null,
+      models: [{ id: 'sample', providerId: 'anthropic', agent: 'claude-code' }],
+    }) };
+  };
+  await h.invoke(tool, remote);
+  assert.equal((await h.invoke('list_models')).result.models[0].recent, undefined);
+  const result = (await h.invoke('list_models', { agentDeviceId:'device-1' })).result;
+  assert.equal(result.models[0].recent, true);
+  assert.equal(result.models[0].agentDeviceId, 'device-1');
+  assert.equal(urls.at(-1), '/agent-models?agent_device_id=device-1');
+  assert.equal(h.taskCalls.send.length, 1);
+});
+
+test('invalid request and blank remote identifiers cannot fall back to local', async () => {
+  const h = createHarness();
+  for (const override of [{requestId:''}, {agentDeviceId:'  '}, {agent:'unknown'}]) {
+    assert.equal((await h.invoke(tool, {...remote, ...override})).result.status, 'error');
+  }
+  assert.equal(h.taskCalls.create.length, 0);
+});
+
+test('toolbar title follows the UI locale without reading the catalogue or sending anything', async () => {
+  const h = createHarness();
+  const labels = [];
+  h.cindy.ui = {
+    hasConsumers: () => true,
+    async updateContribution(id, build) { labels.push([id, build().title]); },
+  };
+  await h.hostHandler({ type:'ui-consumers' });
+  assert.deepEqual(labels, [['test-model-connection', '测试连接']]);
+  assert.equal(h.taskCalls.create.length, 0);
+});
+
+test('never cancels a foreign run on a mismatched send receipt', async () => {
+  const h = createHarness();
+  h.tasks.send = async () => ({ runId:'other-run', taskId:'other-task' });
+  h.tasks.listRuns = async () => ({ items:[{runId:'own-run', status:'running'}] });
+  assert.equal((await h.invoke(tool, remote)).result.status, 'error');
+  assert.equal(h.taskCalls.cancel[0].runId, 'own-run');
+  assert.equal(h.taskCalls.archive[0].taskId, 'task-1');
+});
+
+// Run the production page module with only the SDK and DOM boundary replaced.
+async function openPanel() {
+  const html = readFileSync(new URL('../model-probe/ui.html', import.meta.url), 'utf8');
+  const script = html.split('<script type="module">')[1].split('</script>')[0];
+  const calls = [];
+  const elements = new Map();
+  class Element {
+    children = [];
+    value = '';
+    style = {};
+    setAttribute() {}
+    append(...items) { this.children.push(...items); }
+    prepend(item) { this.children.unshift(item); }
+    replaceChildren(...items) { this.children = items; }
+    querySelector() { return null; }
+    selectedOptions = [];
+    showModal() { this.open = true; }
+    close() { this.open = false; }
+  }
+  const get = id => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id);
+  };
+  const models = ['A','B','C'].map(modelId => ({
+    providerId:'p', modelId, agent:'pi', brand:'sample', modelName:modelId,
+  }));
+  let dispatch = () => ({ status:'ok', latencyMs:10 });
+  const sdk = {
+    async connect() {},
+    getHostContext: () => ({ locale:'en' }),
+    async callServerTool({ name, arguments:args }) {
+      calls.push({ name, args });
+      const result = name === 'list_models' ? {ok:true,models} : await dispatch(name,args);
+      return { content:[{type:'text', text:JSON.stringify(result)}] };
+    }
+  };
+  const page = vm.createContext({
+    App: class { constructor() { return sdk; } },
+    document: { documentElement:get('root'), getElementById:get, createElement:()=>new Element(), createElementNS:()=>new Element() },
+    window: { addEventListener() {} }, Option: Element, crypto:globalThis.crypto, AbortController, Uint8Array,
+  });
+  await vm.runInContext('(async () => {' + script.replace(/^import .*$/m,'') + '})()', page);
+  return { get, sdk, calls, respond: fn => { dispatch = fn; } };
+}
+
+test('panel only tests the confirmed filter and stops the queue on an ambiguous receipt', async () => {
+  const {get, calls, respond} = await openPanel();
+  assert.deepEqual(calls.map(c => c.name), ['list_models']);
+  get('query').value = 'B';
+  get('query').oninput();
+  get('batch').onclick();
+  assert.equal(get('question').textContent, 'Test 1 model?');
+  get('back').onclick();
+  assert.equal(calls.length, 1);
+  get('batch').onclick();
+  get('start').onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].args.modelId, 'B');
+  get('query').value = '';
+  get('query').oninput();
+  respond(() => { throw Error('transport lost'); });
+  get('batch').onclick();
+  get('start').onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.slice(2).map(c => c.name), [tool, 'cancel_model_connection']);
+});
+
+test('panel queues sequentially and sends cancellation for the same request when hidden', async () => {
+  const {get, calls, respond, sdk} = await openPanel();
+  const run = Promise.withResolvers();
+  respond((name) => {
+    if (name === tool) return run.promise;
+    run.resolve({status:'cancelled'});
+    return {cancelled:true};
+  });
+  get('batch').onclick();
+  get('start').onclick();
+  assert.equal(calls.length, 2);
+  sdk.getHostContext = () => ({locale:'zh-CN', cindy:{window:{visible:false}}});
+  sdk.onhostcontextchanged();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.map(c => c.name), ['list_models',tool,'cancel_model_connection']);
+  assert.equal(calls[1].args.requestId, calls[2].args.requestId);
 });
