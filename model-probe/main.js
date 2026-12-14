@@ -136,28 +136,12 @@ function nextProbeId() {
 
 async function resolveLocale(runtime) {
   try {
-    if (typeof runtime.request === 'function') {
-      const ctx = await runtime.request({ kind: 'app-context' });
-      const locale = ctx?.context?.locale || ctx?.locale;
-      if (locale) return normalizeLocale(locale);
-    }
+    const ctx = await runtime.request({ kind: 'app-context' });
+    const context = ctx?.context ?? ctx;
+    return normalizeLocale(context?.uiLocale ?? context?.locale);
   } catch {
-    // Fall through to HTTP /app-context lookup.
+    return 'en';
   }
-  try {
-    const fetchImpl = runtime.fetch || (typeof fetch === 'function' ? fetch : null);
-    if (fetchImpl) {
-      const response = await fetchImpl('/app-context');
-      if (response?.ok) {
-        const ctx = await response.json();
-        const locale = ctx?.context?.locale || ctx?.locale;
-        if (locale) return normalizeLocale(locale);
-      }
-    }
-  } catch {
-    // Fall back to English when host context is unavailable.
-  }
-  return 'en';
 }
 
 function normalizeTarget(args) {
@@ -202,270 +186,144 @@ function parseMcpJsonResult(raw) {
   return raw;
 }
 
-function describeProbeError(locale, code, detail, status) {
-  const mapped = code ? formatCopy(locale, `err_${code}`) : '';
-  const hasMapped = code && mapped !== `err_${code}`;
-  const cleanDetail = typeof detail === 'string' ? detail.trim() : '';
-  if (hasMapped && cleanDetail && cleanDetail !== code) {
-    return `${mapped} (${cleanDetail})`;
-  }
-  if (hasMapped) return mapped;
-  if (cleanDetail) return cleanDetail;
-  if (typeof status === 'number' && Number.isFinite(status)) {
-    return `HTTP ${status}`;
-  }
-  return formatCopy(locale, 'failed');
+function failure(locale, method, key = 'failed') {
+  return { status: 'error', method, summary: formatCopy(locale, 'failed'), detail: formatCopy(locale, key) };
 }
 
-async function tryDirectHostProbe(runtime, target, locale) {
-  if (target.agentDeviceId || !DIRECT_PROBE_AGENTS.has(target.agent)) {
-    return { attempted: false };
-  }
-  if (typeof runtime.host?.call !== 'function') {
-    return { attempted: false };
-  }
-  const started = Date.now();
-  let raw;
-  try {
-    raw = await runtime.host.call('model-probe', 'probe', {
-      providerId: target.providerId,
-      modelId: target.modelId,
-      agent: target.agent,
-    });
-  } catch {
-    return { attempted: false };
-  }
-  const parsed = parseMcpJsonResult(raw);
-  if (!parsed || typeof parsed !== 'object') {
-    return { attempted: false };
-  }
-  if (raw?.isError === true) {
-    const code = parsed.errorCode;
-    if (
-      code === 'HOST_NOT_READY' ||
-      code === 'PERMISSION_DENIED' ||
-      code === 'UNKNOWN_TOOL' ||
-      code === 'UNSUPPORTED_CAPABILITY'
-    ) {
-      return { attempted: false };
-    }
-  }
-  if (parsed.supported === false) {
-    return { attempted: false };
-  }
-  if (typeof parsed.ok !== 'boolean') {
-    return { attempted: false };
-  }
-  const latencyMs = typeof parsed.latencyMs === 'number' && Number.isFinite(parsed.latencyMs)
-    ? Math.max(0, Math.round(parsed.latencyMs))
-    : Math.max(0, Date.now() - started);
-
-  if (parsed.ok) {
-    return {
-      attempted: true,
-      result: {
-        status: 'ok',
-        method: 'direct-probe',
-        latencyMs,
-        summary: formatCopy(locale, 'connectedWithLatency', { latency: formatLatency(latencyMs) }),
-        detail: formatCopy(locale, 'directOkDetail'),
-      },
-    };
-  }
-  const detail = describeProbeError(locale, parsed.code, parsed.detail, parsed.status);
+function success(locale, method, latencyMs) {
   return {
-    attempted: true,
-    result: {
-      status: 'error',
-      method: 'direct-probe',
-      latencyMs,
-      ...(typeof parsed.code === 'string' ? { code: parsed.code } : {}),
-      ...(typeof parsed.status === 'number' ? { httpStatus: parsed.status } : {}),
-      summary: formatCopy(locale, 'failed'),
-      detail,
-    },
+    status: 'ok', method, latencyMs,
+    summary: formatCopy(locale, 'connectedWithLatency', { latency: formatLatency(latencyMs) }),
+    detail: formatCopy(locale, method === 'direct-probe' ? 'directOkDetail' : 'taskOkDetail'),
   };
 }
 
-function waitMs(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+async function directProbe(runtime, target, locale, callId) {
+  const raw = await runtime.host.call('model-probe', 'probe', {
+    providerId: target.providerId, modelId: target.modelId, agent: target.agent,
+  }, { callId });
+  const result = parseMcpJsonResult(raw);
+  const error = failure(locale, 'direct-probe');
+  if (raw?.isError === true || !result) return error;
+  if (result.ok === false && result.supported === false && result.code === 'UNSUPPORTED_PROVIDER') return null;
+  if (result.supported !== true || !Number.isFinite(result.latencyMs) || result.latencyMs < 0) return error;
+  if (result.ok === true) return success(locale, 'direct-probe', Math.round(result.latencyMs));
+  const key = 'err_' + result.code;
+  if (Object.hasOwn(COPY.en, key)) {
+    error.code = result.code;
+    error.detail = formatCopy(locale, key);
+  }
+  return error;
 }
 
-function extractRunError(run, locale) {
-  if (!run || typeof run !== 'object') return formatCopy(locale, 'failed');
-  const raw = [run.error, run.errorMessage, run.message, run.reason]
-    .find((item) => typeof item === 'string' && item.trim());
-  if (raw) return raw.trim();
-  if (run.error && typeof run.error === 'object' && typeof run.error.message === 'string' && run.error.message.trim()) {
-    return run.error.message.trim();
-  }
-  return formatCopy(locale, 'failed');
+function sameTarget(config, route) {
+  return config && ['agentKind', 'providerId', 'model', 'agentDeviceId'].every(key => config[key] === route[key]);
 }
 
-async function runHiddenTaskProbe(runtime, target, locale, options = {}) {
-  const pollIntervalMs = options.pollIntervalMs ?? POLL_INTERVAL_MS;
-  const timeoutMs = options.timeoutMs ?? TASK_PROBE_TIMEOUT_MS;
-  const sleep = options.sleep ?? waitMs;
-  const tasks = runtime.tasks;
-  if (!tasks || typeof tasks.create !== 'function' || typeof tasks.send !== 'function' || typeof tasks.getRun !== 'function') {
-    return {
-      status: 'unsupported',
-      method: 'hidden-task',
-      summary: formatCopy(locale, 'unsupported'),
-      detail: formatCopy(locale, 'tasksUnavailable'),
-    };
-  }
+function interruptible(promise, signal) {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+    if (signal.aborted) abort();
+  });
+}
 
-  let caps = {};
-  if (typeof tasks.capabilities === 'function') {
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function cleanupTask(tasks, taskId, probeId, runId, pending) {
+  for (let attempt = 0; ; attempt++) {
+    if (pending) {
+      try {
+        if (!runId) {
+          const runs = await tasks.listRuns({ taskId });
+          runId = runs.items.find(run => !TERMINAL_RUN_STATUSES.has(run.status))?.runId;
+        }
+        if (runId) {
+          await tasks.cancel({ runId, requestKey: 'model-probe:cancel:' + probeId });
+          pending = false;
+        }
+      } catch {
+        // A run may already have ended. Only an idle task can be archived.
+      }
+    }
     try {
-      caps = (await tasks.capabilities()) || {};
-    } catch {
-      caps = {};
+      await tasks.archive({ taskId });
+      return;
+    } catch (error) {
+      if (attempt >= 20 || (error.code !== 'TASK_BUSY' && !error.retryable)) throw error;
+      await wait(250);
     }
   }
-  if (target.agentDeviceId && caps.remoteRoutes !== true) {
+}
+
+async function hiddenProbe(runtime, target, locale, signal) {
+  const tasks = runtime.tasks;
+  const method = 'hidden-task';
+  const error = failure(locale, method);
+  const caps = await tasks?.capabilities?.().catch(() => null);
+  if (caps?.hiddenTasks !== true || (target.agentDeviceId && caps.remoteRoutes !== true) ||
+      !['create', 'send', 'getRun', 'cancel', 'archive', 'listRuns'].every(key => typeof tasks[key] === 'function')) {
     return {
-      status: 'unsupported',
-      method: 'hidden-task',
-      summary: formatCopy(locale, 'unsupported'),
-      detail: formatCopy(locale, 'remoteUnsupported'),
+      status: 'unsupported', method, summary: formatCopy(locale, 'unsupported'),
+      detail: formatCopy(locale, target.agentDeviceId && caps?.remoteRoutes !== true ? 'remoteUnsupported' : 'tasksUnavailable'),
     };
   }
-
+  signal.throwIfAborted();
   const probeId = nextProbeId();
   const route = {
-    providerId: target.providerId,
-    model: target.modelId,
-    agent: target.agent,
-    ...(target.effort ? { effort: target.effort } : {}),
-    ...(target.fast !== undefined ? { fast: target.fast } : {}),
+    providerId: target.providerId, model: target.modelId,
+    agentKind: target.agent === 'claude-code' ? 'cc' : target.agent,
+    effort: target.effort ?? '', fastMode: target.agent === 'acp' ? false : target.fast ?? false,
     ...(target.agentDeviceId ? { agentDeviceId: target.agentDeviceId } : {}),
   };
-
   const started = Date.now();
-  let taskId = null;
-  let runId = null;
-  let reachedTerminal = false;
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), TASK_PROBE_TIMEOUT_MS);
+  const stop = AbortSignal.any([signal, deadline.signal]);
+  let taskId;
+  let runId;
+  let pending = false;
   try {
     const created = await tasks.create({
-      requestKey: `model-probe:create:${probeId}`,
-      title: `Model Probe · ${target.modelName || target.modelId}`,
-      route,
-      isolatedWorkspace: true,
-      ...(caps.hiddenTasks === true ? { hidden: true } : {}),
+      requestKey: 'model-probe:create:' + probeId,
+      title: ('Model Probe · ' + (target.modelName || target.modelId)).slice(0, 100),
+      route, isolatedWorkspace: true, hidden: true,
     });
-    if (!created || !created.taskId) {
-      return {
-        status: 'error',
-        method: 'hidden-task',
-        latencyMs: Math.max(0, Date.now() - started),
-        summary: formatCopy(locale, 'failed'),
-        detail: extractRunError(created, locale),
-      };
-    }
-    taskId = created.taskId;
-
+    taskId = created?.taskId;
+    stop.throwIfAborted();
+    if (!taskId || created.hidden !== true || !Number.isSafeInteger(created.revision) ||
+        !sameTarget(created.resolvedConfig, route)) return error;
+    pending = true;
     const sent = await tasks.send({
-      taskId,
-      ...(Number.isSafeInteger(created.revision) ? { expectedRevision: created.revision } : {}),
-      requestKey: `model-probe:send:${probeId}`,
-      text: PROBE_PROMPT,
+      taskId, expectedRevision: created.revision,
+      requestKey: 'model-probe:send:' + probeId, text: PROBE_PROMPT,
     });
-    runId = sent?.runId || null;
-    if (!runId) {
-      reachedTerminal = true;
-      return {
-        status: 'error',
-        method: 'hidden-task',
-        latencyMs: Math.max(0, Date.now() - started),
-        summary: formatCopy(locale, 'failed'),
-        detail: extractRunError(sent, locale),
-      };
-    }
-
-    const deadline = started + timeoutMs;
-    while (Date.now() < deadline) {
-      const run = await tasks.getRun({ runId });
-      const status = typeof run?.status === 'string' ? run.status.toLowerCase() : '';
-      if (TERMINAL_RUN_STATUSES.has(status)) {
-        reachedTerminal = true;
-        const latencyMs = Math.max(0, Date.now() - started);
-        if (status === 'completed') {
-          return {
-            status: 'ok',
-            method: 'hidden-task',
-            latencyMs,
-            summary: formatCopy(locale, 'connectedWithLatency', { latency: formatLatency(latencyMs) }),
-            detail: formatCopy(locale, 'taskOkDetail'),
-          };
-        }
-        if (status === 'cancelled' || status === 'canceled') {
-          return {
-            status: 'error',
-            method: 'hidden-task',
-            latencyMs,
-            code: 'CANCELLED',
-            summary: formatCopy(locale, 'failed'),
-            detail: formatCopy(locale, 'cancelled'),
-          };
-        }
-        return {
-          status: 'error',
-          method: 'hidden-task',
-          latencyMs,
-          summary: formatCopy(locale, 'failed'),
-          detail: extractRunError(run, locale),
-        };
+    runId = sent?.runId;
+    if (!runId || sent.taskId !== taskId || !sameTarget(sent.acceptedConfig, route)) return error;
+    for (;;) {
+      stop.throwIfAborted();
+      const run = await interruptible(tasks.getRun({ runId }), stop);
+      stop.throwIfAborted();
+      if (run?.runId !== runId || run.taskId !== taskId || !sameTarget(run.acceptedConfig, route)) return error;
+      if (TERMINAL_RUN_STATUSES.has(run.status)) {
+        pending = false;
+        return run.status === 'completed' && !run.error
+          ? success(locale, method, Math.max(0, Date.now() - started)) : error;
       }
-      await sleep(pollIntervalMs);
+      if (!['queued', 'running', 'stopping', 'reconciling'].includes(run.status)) return error;
+      await interruptible(wait(POLL_INTERVAL_MS), stop);
     }
-
-    if (typeof tasks.cancel === 'function') {
-      try {
-        await tasks.cancel({ runId, requestKey: `model-probe:cancel:${probeId}` });
-      } catch {
-        // Best-effort cancellation on timeout.
-      }
-    }
-    return {
-      status: 'error',
-      method: 'hidden-task',
-      latencyMs: Math.max(0, Date.now() - started),
-      code: 'TIMEOUT',
-      summary: formatCopy(locale, 'failed'),
-      detail: formatCopy(locale, 'timeout'),
-    };
-  } catch (error) {
-    const latencyMs = Math.max(0, Date.now() - started);
-    if (runId && typeof tasks.cancel === 'function') {
-      try {
-        await tasks.cancel({ runId, requestKey: `model-probe:cancel:${probeId}` });
-      } catch {
-        // Best-effort cleanup.
-      }
-    }
-    return {
-      status: 'error',
-      method: 'hidden-task',
-      latencyMs,
-      summary: formatCopy(locale, 'failed'),
-      detail: error instanceof Error && error.message ? error.message : formatCopy(locale, 'failed'),
-    };
+  } catch {
+    return deadline.signal.aborted ? { ...failure(locale, method, 'timeout'), code: 'TIMEOUT' } : error;
   } finally {
-    if (taskId && reachedTerminal && typeof tasks.archive === 'function') {
-      try {
-        await tasks.archive({ taskId });
-      } catch {
-        // Best-effort cleanup of completed temporary probe task.
-      }
-    }
+    clearTimeout(timer);
+    if (taskId) await cleanupTask(tasks, taskId, probeId, runId, pending);
   }
 }
 
-async function handleListModels(runtime, args) {
-  const fetchImpl = runtime.fetch || (typeof fetch === 'function' ? fetch : null);
-  if (!fetchImpl) {
+async function handleListModels(args) {
+  if (typeof fetch !== 'function') {
     return { ok: false, errorCode: 'HOST_NOT_READY', models: [] };
   }
   const deviceId = typeof args?.agentDeviceId === 'string' && args.agentDeviceId.trim()
@@ -474,11 +332,14 @@ async function handleListModels(runtime, args) {
   const url = deviceId
     ? `/agent-models?agent_device_id=${encodeURIComponent(deviceId)}`
     : '/agent-models';
-  const response = await fetchImpl(url);
+  const response = await fetch(url);
   if (!response?.ok) {
     return { ok: false, status: response?.status ?? 0, models: [] };
   }
   const data = await response.json();
+  if (!Array.isArray(data?.models) || (deviceId && data.agentDeviceId !== deviceId)) {
+    return { ok: false, errorCode: 'INVALID_CATALOG', models: [] };
+  }
   const includeHidden = args?.includeHidden === true;
   const query = typeof args?.query === 'string' ? args.query.trim().toLowerCase() : '';
   const providerFilter = typeof args?.providerId === 'string' ? args.providerId.trim() : '';
@@ -511,47 +372,51 @@ async function handleListModels(runtime, args) {
   };
 }
 
-async function handleToolCall(runtime, name, args, options = {}) {
+const activeCalls = new Map();
+const activeTargets = new Set();
+
+async function probe(runtime, msg, signal) {
+  const target = normalizeTarget(msg.args);
   const locale = await resolveLocale(runtime);
-  if (name === 'list_models') {
-    return handleListModels(runtime, args);
-  }
-  if (name === 'test_model_connection') {
-    const target = normalizeTarget(args);
-    if (!target) {
-      return {
-        status: 'error',
-        summary: formatCopy(locale, 'failed'),
-        detail: formatCopy(locale, 'invalidTarget'),
-      };
+  signal.throwIfAborted();
+  if (!target) return failure(locale, undefined, 'invalidTarget');
+  const key = JSON.stringify([target.agentDeviceId, target.providerId, target.modelId, target.agent]);
+  if (activeTargets.has(key)) return failure(locale);
+  activeTargets.add(key);
+  try {
+    if (!target.agentDeviceId && DIRECT_PROBE_AGENTS.has(target.agent)) {
+      const result = await directProbe(runtime, target, locale, msg.callId);
+      if (result) return result;
     }
-    const direct = await tryDirectHostProbe(runtime, target, locale);
-    if (direct.attempted) {
-      return direct.result;
-    }
-    return runHiddenTaskProbe(runtime, target, locale, options);
+    signal.throwIfAborted();
+    return await hiddenProbe(runtime, target, locale, signal);
+  } catch {
+    return failure(locale);
+  } finally {
+    activeTargets.delete(key);
   }
-  return {
-    status: 'error',
-    summary: formatCopy(locale, 'failed'),
-    detail: formatCopy(locale, 'unknownTool', { tool: name }),
-  };
 }
 
-if (typeof cindy !== 'undefined' && typeof cindy.onHostMessage === 'function') {
-  cindy.onHostMessage(async (msg) => {
-    if (!msg || msg.type !== 'tool-call') return;
-    try {
-      const result = await handleToolCall(cindy, msg.tool, msg.args ?? {});
-      await cindy.send({ type: 'tool-result', callId: msg.callId, ok: true, result });
-    } catch (error) {
-      await cindy.send({
-        type: 'tool-result',
-        callId: msg.callId,
-        ok: false,
-        errorCode: 'MODEL_PROBE_ERROR',
-        message: error instanceof Error && error.message ? error.message : String(error),
-      });
-    }
-  });
-}
+cindy.onHostMessage(async msg => {
+  if (msg?.type === 'tool-cancel') {
+    activeCalls.get(msg.callId)?.abort();
+    return;
+  }
+  if (msg?.type !== 'tool-call') return;
+  const { callId, tool } = msg;
+  const controller = new AbortController();
+  activeCalls.set(callId, controller);
+  let reply;
+  try {
+    if (tool !== 'list_models' && tool !== 'test_model_connection') throw new Error('UNKNOWN_TOOL');
+    const result = tool === 'list_models'
+      ? await handleListModels(msg.args)
+      : await probe(cindy, msg, controller.signal);
+    reply = { ok: true, result };
+  } catch {
+    reply = { ok: false, errorCode: 'MODEL_PROBE_ERROR', message: COPY.en.failed };
+  } finally {
+    activeCalls.delete(callId);
+  }
+  if (!controller.signal.aborted) await cindy.send({ type: 'tool-result', callId, ...reply });
+});
