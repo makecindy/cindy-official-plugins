@@ -179,6 +179,7 @@ test('test_model_connection falls back to hidden short task for subscription and
   assert.equal(reply.result.method, 'hidden-task');
   assert.equal(harness.taskCalls.create.length, 1);
   assert.equal(harness.taskCalls.create[0].hidden, true);
+  assert.equal(harness.taskCalls.create[0].callId, 'call-1');
   assert.equal(harness.taskCalls.create[0].isolatedWorkspace, true);
   assert.deepEqual({ ...harness.taskCalls.create[0].route }, {
     providerId: 'openai',

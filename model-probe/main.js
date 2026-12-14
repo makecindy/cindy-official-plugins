@@ -261,7 +261,7 @@ async function cleanupTask(tasks, taskId, probeId, runId, pending) {
   }
 }
 
-async function hiddenProbe(runtime, target, locale, signal) {
+async function hiddenProbe(runtime, target, locale, signal, callId) {
   const tasks = runtime.tasks;
   const method = 'hidden-task';
   const error = failure(locale, method);
@@ -293,7 +293,7 @@ async function hiddenProbe(runtime, target, locale, signal) {
       const created = await tasks.create({
         requestKey: 'model-probe:create:' + probeId,
         title: ('Model Probe · ' + (target.modelName || target.modelId)).slice(0, 100),
-        route, isolatedWorkspace: true, hidden: true,
+        route, isolatedWorkspace: true, hidden: true, callId,
       });
       taskId = created?.taskId;
       stop.throwIfAborted();
@@ -407,7 +407,7 @@ async function probe(runtime, msg, signal) {
       if (result) return result;
     }
     signal.throwIfAborted();
-    return await hiddenProbe(runtime, target, locale, signal);
+    return await hiddenProbe(runtime, target, locale, signal, msg.callId);
   } catch {
     return failure(locale);
   } finally {
