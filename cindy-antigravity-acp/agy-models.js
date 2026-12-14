@@ -238,7 +238,7 @@ async function probeModels(params, options) {
     const modelOption = findModelOption(result.configOptions);
     const current = modelOption && typeof modelOption.currentValue === 'string' ? modelOption.currentValue : null;
     const effortDeadline = options?.gatewayAccount ? Date.now() + 4500 : Infinity;
-    for (const model of models) {
+    for (const model of options?.catalogOnly ? [] : models) {
       let options = model.id === current ? result.configOptions : null;
       if (!options && sessionId && modelOption && Date.now() < effortDeadline) {
         // Switching the probe session's model is the only way ACP shows another model's levels.

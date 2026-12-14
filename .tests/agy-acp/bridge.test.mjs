@@ -3799,6 +3799,9 @@ if (official) test('usage polling scopes both quota periods to the account’s a
       FAKE_USAGE_GROUPS: JSON.stringify(groups), FAKE_MODEL_CATALOG: JSON.stringify(catalog) });
     t.after(() => worker.close());
     const { result } = await worker.call({ jsonrpc: '2.0', id: 1, method: 'usage' });
+    const methods = fs.readFileSync(state + '.log', 'utf8').trim().split(/\r?\n/);
+    assert.ok(methods.includes('session/new'));
+    assert.equal(methods.includes('session/set_config_option'), false, 'quota refresh must not switch models');
     const scopes = result.windows.map(window => window.models);
     assert.deepEqual(scopes, [...expected, undefined, undefined]);
     assert.deepEqual(result.windows.map(window => window.remainingPercent), [84, 88, 0, 50, 100, 100]);
