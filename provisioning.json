@@ -160,6 +160,11 @@
       "audience": {
         "emails": []
       }
+    },
+    "cindy-figma": {
+      "audience": {
+        "emails": []
+      }
     }
   }
 }
