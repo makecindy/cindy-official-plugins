@@ -1050,6 +1050,7 @@ function workerMatchesRun(w,r,candidateRunIds){
  return true;
 }
 const attemptedCostSyncRuns=new Set();
+const coordinatorPolledAt=new Map();let coordinatorPollSeq=0;
 let costSyncInflight=null;
 async function refreshMissingCosts({force=false,callId,runs:providedRuns}={}){
  const hasGetTeam=typeof cindy.tasks?.getTeam==='function';
@@ -1081,7 +1082,7 @@ async function refreshMissingCosts({force=false,callId,runs:providedRuns}={}){
    const tids=coordinatorTaskIdsForRun(c,r,runsById);
    if(!tids.length){skippedNoCoordinator++;continue;}
    byRunCoords.set(r.runId,tids);
-   for(const tid of tids)if(!neededCoordinators.includes(tid)&&neededCoordinators.length<maxCoordinators)neededCoordinators.push(tid);
+   for(const tid of [...tids].sort((a,b)=>(coordinatorPolledAt.get(a)||0)-(coordinatorPolledAt.get(b)||0)))if(!neededCoordinators.includes(tid)&&neededCoordinators.length<maxCoordinators)neededCoordinators.push(tid);
   }
   if(!hasGetTeam&&!hasPricedAncestorCandidate){
    return {ok:true,supported:false,supportsArchivedWorkers:false,checkedRuns:0,updatedCount:0,stillMissingCount:missingRuns.length,checkedCoordinators:0,skippedNoCoordinator:0};
@@ -1092,6 +1093,8 @@ async function refreshMissingCosts({force=false,callId,runs:providedRuns}={}){
   const teams=new Map(),queriedCoordinators=new Set();
   for(const tid of neededCoordinators){
    queriedCoordinators.add(tid);
+   coordinatorPolledAt.set(tid,++coordinatorPollSeq);
+   if(coordinatorPolledAt.size>4000)coordinatorPolledAt.delete(coordinatorPolledAt.keys().next().value);
    try{
     const team=await cindy.tasks.getTeam(includeArchived?{taskId:tid,includeArchived:true}:{taskId:tid});
     if(team?.ok&&Array.isArray(team.workers))teams.set(tid,team);

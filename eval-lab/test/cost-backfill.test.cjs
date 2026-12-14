@@ -664,3 +664,74 @@ test('refreshMissingCosts passes includeArchived:true when supported, prioritize
  assert.equal(ref.supportsArchivedWorkers,true);
  assert.equal(getTeamCalls.length,54);
 });
+
+test('refreshMissingCosts rotates through coordinators across polls so a 49th coordinator is eventually queried',async()=>{
+ const mainCode=await fs.readFile(path.join(__dirname,'../main.js'),'utf8');
+ const runId='77771111-1111-4111-8111-111111111111';
+ const taskIds=Array.from({length:49},(_,i)=>`coord-${i}`);
+ const localRuns=[{runId,batchId:'batch-wide',questionId:'audio',title:'Audio',revision:'v2',releaseHash:'r1',distributionHash:'d1',model:'gpt-6.2-sol',harness:'codex',effort:'high',provider:'openai',status:'graded',score:0.8,scoreExact:'4/5',durationSeconds:100,totalTokens:100000,costUSD:null,gradedAt:'2026-12-10T01:00:00Z'}];
+ const cfg={root:'/selected',batchCoordinators:{'batch-wide':{taskIds,updatedAt:1}}};
+ const getTeamCalls=[],responses=new Map();
+ let bcOnMessage,seq=0;
+ const fetchMock=async url=>{
+  if(url==='agent-models')return {ok:true,status:200,json:async()=>({ok:true,models:[]})};
+  if(url==='bank/catalog.json')return {ok:true,json:async()=>[{key:'audio@v2',title:'Audio',revision:'v2'}]};
+  if(url==='bank/official.json')return {ok:true,json:async()=>[]};
+  return {ok:false,status:404,json:async()=>({})};
+ };
+ const cindy={
+  request:async()=>({context:{locale:'zh-CN'}}),
+  library:async x=>x.op==='write'?{ok:true}:{ok:true,content:JSON.stringify(cfg)},
+  node:{
+   request:async x=>{
+    const m=x.method,p=x.params||{};
+    if(m==='preflight')return {ok:true,result:{ok:true}};
+    if(m==='bank')return {ok:true,result:{questions:[{key:'online:b:audio@v2',questionId:'audio',title:'Audio',revision:'v2',releaseHash:'r1',distributionHash:'d1'}]}};
+    if(m==='online_cached'||m==='online_inspect')return {ok:true,result:{indexId:'a'.repeat(64),pinned:true,questions:[{key:'audio@v2',title:'Audio',revision:'v2',questionId:'audio',releaseHash:'r1',distributionHash:'d1',installedKey:'online:b:audio@v2'}]}};
+    if(m==='runs')return {ok:true,result:localRuns.map(r=>({...r}))};
+    if(m==='drafts')return {ok:true,result:[]};
+    if(m==='reconcile_result'){
+     const row=localRuns.find(r=>r.runId===p.runId);
+     if(row&&p.receipt?.usage?.costUSD!=null){row.costUSD=p.receipt.usage.costUSD;row.costBasis='host-session-total';}
+     return {ok:true,result:{...row}};
+    }
+    throw Error('Unexpected node method '+m);
+   },
+  },
+  tasks:{
+   capabilities:async()=>({operations:['create','send','getRun','getTeam'],teamArchivedWorkers:true}),
+   getTeam:async args=>{
+    getTeamCalls.push(args.taskId);
+    if(args.taskId==='coord-48'){
+     return {ok:true,workers:[{label:workerLabel(runId),worker_id:'w-48',session_id:'s-48',model:'gpt-6.2-sol',agent_kind:'codex',effort:'high',providerId:'openai',status:'done',archived:true,acceptedAt:1000,startedAt:2000,completedAt:102000,timingBasis:'host-message-window',usage:{tokens:100000,costUSD:0.5,costBasis:'reference',approximate:true}}]};
+    }
+    return {ok:true,workers:[]};
+   },
+  },
+  onHostMessage:()=>{},
+  send:async()=>{},
+ };
+ class FakeBroadcastChannel{
+  set onmessage(fn){bcOnMessage=fn;}
+  postMessage(msg){if(msg?.type==='response')responses.set(msg.id,msg);}
+ }
+ vm.runInNewContext(mainCode,{cindy,fetch:fetchMock,BroadcastChannel:FakeBroadcastChannel,URL,crypto,console,Date,JSON,Math,Object,Array,Map,Set,Promise,Error,Number,String,Boolean,RegExp,setTimeout,clearTimeout});
+ await new Promise(r=>setImmediate(r));
+ const rpc=async(action,args={})=>{
+  const id='req-'+(++seq);
+  await bcOnMessage({data:{type:'request',id,action,args}});
+  const res=responses.get(id);
+  assert.ok(res?.ok,`rpc ${action} failed: ${res?.message}`);
+  return res.result;
+ };
+
+ await rpc('status',{});
+ assert.equal(getTeamCalls.length,48);
+ assert.ok(!getTeamCalls.includes('coord-48'),'first poll cannot reach the 49th coordinator');
+ assert.equal(localRuns[0].costUSD,null);
+
+ getTeamCalls.length=0;
+ await rpc('status',{});
+ assert.equal(getTeamCalls[0],'coord-48','second poll starts with the coordinator skipped last time');
+ assert.equal(localRuns[0].costUSD,0.5,'cost recovered once the remaining coordinator is queried');
+});
