@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import nodeTest from 'node:test';
 
@@ -1311,7 +1311,7 @@ if [ "$1" = "--version" ] && [ "$HANG_ON" != "version" ]; then
   echo "gh version 2.74.0"
   exit 0
 fi
-sleep 60
+exec sleep 60
 `, { mode: 0o755 });
 
   const envBase = {
@@ -1346,4 +1346,41 @@ sleep 60
   assert.match(versionRes.stderr, /gh --version timed out after 600ms/i);
   assert.doesNotMatch(versionRes.stderr, /binary not found/i);
   assert.equal(snapshotFailurePlan({ code: versionRes.status, stderr: versionRes.stderr }, null, Date.now(), 3).diagnosis.kind, 'timeout');
+});
+
+nodeTest('cancelling or group-killing a check leaves no gh running and starts no further request', { skip: process.platform === 'win32' ? 'POSIX-only: fake gh shim' : false }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-gh-cancel-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pids = path.join(dir, 'pids.log');
+  fs.writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "gh version 2.74.0"; exit 0; fi
+echo $$ >> ${JSON.stringify(pids)}
+exec sleep 30
+`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, CINDY_GH_TIMEOUT_MS: '20000' };
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const until = async (check) => {
+    for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 25));
+    assert.ok(check(), 'condition not reached within 5s');
+  };
+  const started = () => fs.existsSync(pids) ? fs.readFileSync(pids, 'utf8').trim().split('\n').map(Number).filter(Boolean) : [];
+  const gate = path.join(path.dirname(script), 'pr-heartbeat-gate.mjs');
+  const url = 'https://github.com/acme/game/pull/91';
+  for (const [args, signal, group] of [
+    [[script, url], 'SIGTERM', false],
+    [[script, url], 'SIGINT', false],
+    [[gate, url, '--state-dir', path.join(dir, 'state')], 'SIGTERM', false],
+    [[gate, url, '--state-dir', path.join(dir, 'group-state')], 'SIGKILL', true],
+  ]) {
+    fs.rmSync(pids, { force: true });
+    const child = spawn(process.execPath, args, { env, stdio: 'ignore', detached: group });
+    t.after(() => { child.kill('SIGKILL'); started().forEach((pid) => alive(pid) && process.kill(pid, 'SIGKILL')); });
+    const exited = new Promise((resolve) => child.once('exit', (code, sig) => resolve({ code, sig })));
+    await until(() => started().length === 1);
+    const [ghPid] = started();
+    process.kill(group ? -child.pid : child.pid, signal);
+    assert.equal((await exited).sig, signal);
+    await until(() => !alive(ghPid));
+    assert.equal(started().length, 1, `${signal}: cancellation must not start another request`);
+  }
 });

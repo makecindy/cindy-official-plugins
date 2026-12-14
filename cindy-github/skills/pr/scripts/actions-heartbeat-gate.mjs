@@ -8,6 +8,10 @@ import { selectEvents } from './lib/actions-rule.mjs';
 
 const stateDir = process.env.CINDY_PR_STATE_DIR?.trim() || path.join(os.homedir(), '.cache', 'cindy-pr');
 const cardId = process.argv[2];
+// One budget for the whole serial read, well inside the hook's 45s limit, so a
+// hanging request still leaves time to stop gh, run a custom rule and save retryAt.
+const OBSERVE_BUDGET_MS = Number(process.env.CINDY_ACTIONS_OBSERVE_TIMEOUT_MS) || 35_000;
+const REQUEST_TIMEOUT_MS = 15_000;
 
 function status(row) {
   return row.status === 'completed' ? row.conclusion : row.status;
@@ -23,7 +27,13 @@ function otherCommitsOnly(webhook, sha) {
 
 async function observe(checkpoint) {
   const target = 'https://api.github.com/repos/' + checkpoint.repo + '/actions/runs/' + checkpoint.runId;
-  const get = address => ghJson(address, { retries: 0, fatalExit: false, includeHeaders: true, timeoutMs: 15_000 });
+  const deadline = Date.now() + OBSERVE_BUDGET_MS;
+  const get = address => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error('Observation timed out');
+    return ghJson(address, { retries: 0, fatalExit: false, includeHeaders: true,
+      timeoutMs: Math.min(REQUEST_TIMEOUT_MS, Math.ceil(remaining)) });
+  };
   const run = await get(target);
   if (run.id !== checkpoint.runId || run.head_sha?.toLowerCase() !== checkpoint.sha.toLowerCase() ||
       !Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) throw new Error('Unknown run');

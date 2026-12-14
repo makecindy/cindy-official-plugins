@@ -30,19 +30,39 @@ function ghCommandLabel(args) {
   return parts.length ? `gh ${parts.join(' ')}` : 'gh';
 }
 
-function terminateChildProcess(child, signal) {
-  if (!child) return;
-  if (process.platform !== 'win32' && Number.isInteger(child.pid) && child.pid > 0) {
-    try {
-      process.kill(-child.pid, signal);
-      return;
-    } catch {
-    }
-  }
+// Children stay in this script's process group, so the host's group kill on timeout or
+// cancellation reaches them too. A plain SIGTERM/SIGINT to this script alone is passed on,
+// then re-raised: a cancelled check must not retry or start another request.
+const liveChildren = new Set();
+const CANCEL_SIGNALS = ['SIGTERM', 'SIGINT'];
+
+export function killChild(child, signal) {
   try {
-    child.kill(signal);
+    child?.kill(signal);
   } catch {
   }
+}
+
+function onCancel(signal) {
+  for (const child of liveChildren) killChild(child, 'SIGTERM');
+  for (const name of CANCEL_SIGNALS) process.off(name, onCancel);
+  process.kill(process.pid, signal);
+}
+
+/** Tie a running child to this process's cancellation; returns the untrack callback. */
+export function trackChild(child) {
+  if (!liveChildren.size) for (const name of CANCEL_SIGNALS) process.on(name, onCancel);
+  liveChildren.add(child);
+  return () => {
+    liveChildren.delete(child);
+    if (!liveChildren.size) for (const name of CANCEL_SIGNALS) process.off(name, onCancel);
+  };
+}
+
+// A descendant that outlives the killed child must not keep this process alive through its pipes.
+export function releaseChild(child) {
+  child?.stdout?.destroy();
+  child?.stderr?.destroy();
 }
 
 export function execGh(args, { timeoutMs, maxBuffer = MAX_BUFFER, env = process.env } = {}) {
@@ -54,10 +74,7 @@ export function execGh(args, { timeoutMs, maxBuffer = MAX_BUFFER, env = process.
     let killTimer = null;
     let forceSettleTimer = null;
     let child = null;
-
-    const onParentSignal = () => {
-      terminateChildProcess(child, 'SIGTERM');
-    };
+    let untrack = null;
 
     const cleanup = () => {
       if (timeoutTimer) clearTimeout(timeoutTimer);
@@ -66,8 +83,7 @@ export function execGh(args, { timeoutMs, maxBuffer = MAX_BUFFER, env = process.
       timeoutTimer = null;
       killTimer = null;
       forceSettleTimer = null;
-      process.off('SIGTERM', onParentSignal);
-      process.off('SIGINT', onParentSignal);
+      untrack?.();
     };
 
     const makeTimeoutError = (stdout = '', stderr = '') => {
@@ -97,9 +113,6 @@ export function execGh(args, { timeoutMs, maxBuffer = MAX_BUFFER, env = process.
       resolve({ stdout, stderr });
     };
 
-    process.once('SIGTERM', onParentSignal);
-    process.once('SIGINT', onParentSignal);
-
     child = execFile(
       'gh',
       args,
@@ -108,20 +121,21 @@ export function execGh(args, { timeoutMs, maxBuffer = MAX_BUFFER, env = process.
         encoding: 'utf8',
         env,
         windowsHide: true,
-        detached: process.platform !== 'win32',
       },
       (err, stdout, stderr) => finish(err, stdout ?? '', stderr ?? ''),
     );
+    untrack = trackChild(child);
 
     timeoutTimer = setTimeout(() => {
       if (settled) return;
       timedOut = true;
-      terminateChildProcess(child, 'SIGTERM');
+      killChild(child, 'SIGTERM');
       killTimer = setTimeout(() => {
-        if (!settled) terminateChildProcess(child, 'SIGKILL');
+        if (!settled) killChild(child, 'SIGKILL');
       }, KILL_GRACE_MS);
       killTimer.unref?.();
       forceSettleTimer = setTimeout(() => {
+        releaseChild(child);
         finish(makeTimeoutError());
       }, KILL_GRACE_MS + 1_000);
       forceSettleTimer.unref?.();

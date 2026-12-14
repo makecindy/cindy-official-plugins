@@ -12052,6 +12052,47 @@ process.stdout.write('HTTP/2 200 OK\\r\\ncontent-type: application/json\\r\\n\\r
   invoke(2, /awaiting receipt/, [], push(other));
 });
 
+test('Actions precheck bounds the whole serial read so a hanging request still saves backoff', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'actions-budget-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const calls = join(dir, 'calls.log');
+  const mock = join(dir, 'gh.cjs');
+  writeFileSync(join(dir, 'gh'), `#!/bin/sh
+exec "$ACTIONS_TEST_NODE" "$ACTIONS_TEST_GH" "$@"
+`, { mode: 0o700 });
+  const sha = 'a'.repeat(40);
+  writeFileSync(mock, `const fs = require('node:fs');
+const address = process.argv[3];
+fs.appendFileSync(${JSON.stringify(calls)}, address + '\\n');
+if (address.endsWith('/pending_deployments')) setTimeout(() => {}, 30000);
+else setTimeout(() => {
+  const body = address.includes('/jobs')
+    ? { total_count: 101, jobs: Array.from({ length: address.endsWith('page=1') ? 100 : 1 }, (_, i) => ({ id: i + 1, status: 'queued', steps: [] })) }
+    : { id: 42, run_attempt: 1, status: 'waiting', head_sha: '${sha}' };
+  process.stdout.write('HTTP/2 200 OK\\r\\ncontent-type: application/json\\r\\n\\r\\n' + JSON.stringify(body));
+}, 300);
+`);
+  const script = fileURLToPath(new URL('../cindy-github/skills/pr/scripts/actions-heartbeat-gate.mjs', import.meta.url));
+  const { default: state } = await import('../cindy-github/skills/pr/scripts/lib/actions-gate-state.cjs');
+  state.saveState(dir, 'test-card', {repo:'octo/repo',runId:42,sha,scheduleId:'rule-schedule',rule:'exceptions',knownNotices:[]});
+  const invoke = () => spawnSync(process.execPath, [script, 'test-card', '--subscription'], {
+    input: JSON.stringify({event:'schedule-pre-run',scheduleId:'rule-schedule',runId:'tick-1'}),
+    cwd: dir, encoding: 'utf8', timeout: 12000, env: { ...process.env, HOME: dir, CINDY_PR_STATE_DIR: dir,
+      CINDY_ACTIONS_OBSERVE_TIMEOUT_MS: '4000', PATH: dir + ':' + process.env.PATH,
+      ACTIONS_TEST_NODE: process.execPath, ACTIONS_TEST_GH: mock },
+  });
+  const started = Date.now();
+  const out = invoke();
+  assert.equal(out.status, 1, out.stderr + out.stdout);
+  assert.match(out.stdout, /rule or observation failed/);
+  assert.ok(Date.now() - started < 10000, 'the last request must only get what is left of the budget');
+  assert.equal(readFileSync(calls, 'utf8').trim().split('\n').length, 4);
+  const record = state.readDecision(dir, 'test-card', 'rule-schedule');
+  assert.equal(record.failures, 1);
+  assert.ok(record.retryAt > started);
+  assert.match(invoke().stdout, /retry deferred/);
+});
+
 test('Actions cardEnabled=false suppresses new cards and schedules globally or per-repo while keeping existing card_id refreshes working', async () => {
   // 1) Global cardEnabled=false returns concise plain-text summary without card-update or schedule.
   {

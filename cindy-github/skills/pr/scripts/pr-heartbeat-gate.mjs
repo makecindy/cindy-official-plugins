@@ -88,6 +88,7 @@ import rateLimitLock from './lib/rate-limit-lock.cjs';
 import { bindWorktree, observeWorktree } from './lib/follow-worktree.mjs';
 import { BACKOFF_STEPS_MIN, baseMovedWait, checkAttempt, checkKey, checkOutcome, conflictSignal, extendOptionalChecksWait, handledFailure, inspectWait, isOptionalPendingChecksWait, isPassiveRetryWait, isSettledBaselineWait, makeWait, setsAside, uncoveredFailedChecks, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
 import { mergeQueueFingerprint } from './lib/merge-queue.mjs';
+import { killChild, releaseChild, trackChild } from './lib/gh.mjs';
 import { SETTLE_MAX_MS, TICK_MS, botKey, breaksSettle, codexHasUnresolvedFindings, computeNextCheckAt, expectedBots, isBareApprovalRemark, isEmptyPass, isPendingStuckBackoffRetry, isPendingTerminalBackoffRetry, pacingDue, parseCodexReviewState, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from './lib/follow-pacing.mjs';
 import { attemptAutoMerge, hasBlockedAutoMergeAttempt, hasCurrentChangeRequest, isPersistentAutoMergeIneligible, isSnapshotEligibleForAutoMerge, matchAutoMergePolicy, readAutoMergePolicy, resolveReadyActionPolicy, revokePrAutoMergePolicy, shouldBypassProbeForAutoMerge } from './lib/auto-merge.mjs';
 import { execFile } from 'node:child_process';
@@ -2427,21 +2428,6 @@ function resolveChildTimeoutMs(env, envKey, fallback) {
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
 }
 
-function terminateChildTree(child, signal) {
-  if (!child) return;
-  if (process.platform !== 'win32' && Number.isInteger(child.pid) && child.pid > 0) {
-    try {
-      process.kill(-child.pid, signal);
-      return;
-    } catch {
-    }
-  }
-  try {
-    child.kill(signal);
-  } catch {
-  }
-}
-
 function execChildWithTimeout(command, args, options, timeoutMs, label) {
   return new Promise((resolve) => {
     let settled = false;
@@ -2450,10 +2436,7 @@ function execChildWithTimeout(command, args, options, timeoutMs, label) {
     let killTimer = null;
     let forceSettleTimer = null;
     let child = null;
-
-    const onParentSignal = () => {
-      terminateChildTree(child, 'SIGTERM');
-    };
+    let untrack = null;
 
     const cleanup = () => {
       if (timeoutTimer) clearTimeout(timeoutTimer);
@@ -2462,8 +2445,7 @@ function execChildWithTimeout(command, args, options, timeoutMs, label) {
       timeoutTimer = null;
       killTimer = null;
       forceSettleTimer = null;
-      process.off('SIGTERM', onParentSignal);
-      process.off('SIGINT', onParentSignal);
+      untrack?.();
     };
 
     const finish = (err, stdout = '', stderr = '') => {
@@ -2489,29 +2471,27 @@ function execChildWithTimeout(command, args, options, timeoutMs, label) {
       });
     };
 
-    process.once('SIGTERM', onParentSignal);
-    process.once('SIGINT', onParentSignal);
-
     child = execFile(
       command,
       args,
       {
         ...options,
         windowsHide: true,
-        detached: process.platform !== 'win32',
       },
       (err, stdout, stderr) => finish(err, stdout ?? '', stderr ?? ''),
     );
+    untrack = trackChild(child);
 
     timeoutTimer = setTimeout(() => {
       if (settled) return;
       timedOut = true;
-      terminateChildTree(child, 'SIGTERM');
+      killChild(child, 'SIGTERM');
       killTimer = setTimeout(() => {
-        if (!settled) terminateChildTree(child, 'SIGKILL');
+        if (!settled) killChild(child, 'SIGKILL');
       }, CHILD_KILL_GRACE_MS);
       killTimer.unref?.();
       forceSettleTimer = setTimeout(() => {
+        releaseChild(child);
         finish(new Error(`${label} timed out after ${timeoutMs}ms`));
       }, CHILD_KILL_GRACE_MS + 1_000);
       forceSettleTimer.unref?.();
