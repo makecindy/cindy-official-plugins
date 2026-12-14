@@ -667,7 +667,7 @@ Verification: Node unit tests cover the retry after a frame-not-ready failure wh
 
 ## 0.4.77 Chrome toolbar icon
 
-The Cindy icon now has a white background so it stays visible even when Chrome's toolbar and the webpage use different themes.
+The transparent icon switches between a light silhouette for dark mode and a dark silhouette for light mode. If your Chrome theme differs from the reported color scheme, right-click Cindy in the toolbar and choose **Toolbar icon** → **Light icon** or **Dark icon**. Chrome remembers your choice. Choose **Automatic** to follow the color scheme again.
 
 ## Chat with the current webpage
 

@@ -1013,6 +1013,15 @@
   }
   if(!inFrame)sendMessage({type:'cindy-agent-tab'}).then(r=>{if(r?.opened)showOpenedMark();}).catch(()=>{});
   sendMessage({type:'cindy-video-resume'}).then(r=>{if(r?.enabled)open('video').catch(()=>{});else autoOpen();}).catch(()=>{});
+  const scheme=!inFrame&&globalThis.matchMedia?.('(prefers-color-scheme: dark)');
+  if(scheme){
+    const reportScheme=()=>{
+      if(!document.hidden&&runtimeReady())sendMessage({type:'cindy-color-scheme',dark:scheme.matches}).catch(()=>{});
+    };
+    reportScheme();
+    scheme.addEventListener?.('change',reportScheme,{signal:lifecycle.signal});
+    document.addEventListener('visibilitychange',reportScheme,{signal:lifecycle.signal});
+  }
   let lastURL=location.href;navigationTimer=setInterval(()=>{if(!runtimeReady())return;const youtube=autoVideoSite;if(!videoSession||site?.multi)ensureVideoEntry();if(lastURL!==location.href){lastURL=location.href;restorePage();carryVideo();close();selectionButton?.remove();selected='';cues=[];autoOpen();}else if(!videoSession&&youtube&&prefs.autoVideo&&Date.now()>=nextAutoAttempt)autoOpen();resumeCarried();},1000);
   document.addEventListener('yt-navigate-finish',()=>{ensureVideoEntry();autoOpen();},{signal:lifecycle.signal});
   // Several players render their control bar on hover; do not leave the entry to the one-second timer.

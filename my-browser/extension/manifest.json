@@ -40,9 +40,9 @@
   "action": {
     "default_title": "Cindy",
     "default_icon": {
-      "16": "icons/mark-16.png",
-      "24": "icons/mark-24.png",
-      "32": "icons/mark-32.png"
+      "16": "icons/action-light-16.png",
+      "24": "icons/action-light-24.png",
+      "32": "icons/action-light-32.png"
     }
   },
   "content_scripts": [
