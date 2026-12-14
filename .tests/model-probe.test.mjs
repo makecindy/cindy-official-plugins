@@ -301,3 +301,28 @@ test('refuses routing drift or visible create receipts before sending', async ()
     assert.equal(h.taskCalls.archive.length, 1);
   }
 });
+
+test('reports archive failure separately from the completed connection check', async () => {
+  const h = createHarness({ locale: 'en' });
+  h.tasks.archive = async () => { throw new Error('private.invalid'); };
+  const reply = await h.invoke(tool, remote);
+  assert.equal(reply.result.status, 'ok');
+  assert.equal(reply.result.method, 'hidden-task');
+  assert.ok(Number.isFinite(reply.result.latencyMs));
+  assert.match(reply.result.detail, /could not be archived/);
+  assert.doesNotMatch(JSON.stringify(reply), /private[.]invalid/);
+  assert.equal(h.taskCalls.send.length, 1);
+});
+
+test('preserves the model timeout even if archiving fails', async () => {
+  const h = createHarness({ locale: 'en' });
+  h.context.setTimeout = fn => setTimeout(fn, 5);
+  h.tasks.getRun = async () => new Promise(() => {});
+  h.tasks.archive = async () => { throw new Error('private.invalid'); };
+  const reply = await h.invoke(tool, remote);
+  assert.equal(reply.result.status, 'error');
+  assert.equal(reply.result.code, 'TIMEOUT');
+  assert.match(reply.result.detail, /Timed out.*could not be archived/s);
+  assert.doesNotMatch(JSON.stringify(reply), /private[.]invalid/);
+  assert.equal(h.taskCalls.cancel.length, 1);
+});

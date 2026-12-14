@@ -19,6 +19,7 @@ const COPY = {
     cancelled: 'Connection test was cancelled.',
     directOkDetail: 'Verified with a minimal direct probe request.',
     taskOkDetail: 'Verified with an isolated background short turn.',
+    archiveWarning: 'Background test task could not be archived.',
     unknownTool: 'Unknown tool: {tool}',
     err_AUTH_INVALID: 'Authentication failed. Check or update your API key / login credentials.',
     err_MODEL_NOT_FOUND: 'Model was not found or is not enabled for this connection.',
@@ -42,6 +43,7 @@ const COPY = {
     cancelled: '本次连接测试已取消。',
     directOkDetail: '已通过极短直连探活验证，模型可正常响应。',
     taskOkDetail: '已通过后台隐藏短对话验证，模型可正常响应。',
+    archiveWarning: '后台测试任务未能归档。',
     unknownTool: '未知工具：{tool}',
     err_AUTH_INVALID: '鉴权失败，请检查或更新当前连接的 API Key 或登录状态。',
     err_MODEL_NOT_FOUND: '当前连接未开通该模型或模型 ID 不存在，请核对模型权限。',
@@ -65,6 +67,7 @@ const COPY = {
     cancelled: '接続テストはキャンセルされました。',
     directOkDetail: '最小限の直接プローブで応答を確認しました。',
     taskOkDetail: '隔離されたバックグラウンドの短いターンで応答を確認しました。',
+    archiveWarning: 'バックグラウンドのテストタスクをアーカイブできませんでした。',
     unknownTool: '不明なツール：{tool}',
     err_AUTH_INVALID: '認証に失敗しました。API キーまたはログイン状態を確認してください。',
     err_MODEL_NOT_FOUND: 'この接続では対象モデルが利用できないか、モデル ID が見つかりません。',
@@ -88,6 +91,7 @@ const COPY = {
     cancelled: '연결 테스트가 취소되었습니다.',
     directOkDetail: '최소 직접 프로브 요청으로 정상 응답을 확인했습니다.',
     taskOkDetail: '격리된 백그라운드 짧은 대화로 정상 응답을 확인했습니다.',
+    archiveWarning: '백그라운드 테스트 작업을 보관하지 못했습니다.',
     unknownTool: '알 수 없는 도구: {tool}',
     err_AUTH_INVALID: '인증에 실패했습니다. API 키 또는 로그인 상태를 확인하세요.',
     err_MODEL_NOT_FOUND: '현재 연결에서 해당 모델을 찾을 수 없거나 권한이 활성화되지 않았습니다.',
@@ -284,42 +288,56 @@ async function hiddenProbe(runtime, target, locale, signal) {
   let taskId;
   let runId;
   let pending = false;
-  try {
-    const created = await tasks.create({
-      requestKey: 'model-probe:create:' + probeId,
-      title: ('Model Probe · ' + (target.modelName || target.modelId)).slice(0, 100),
-      route, isolatedWorkspace: true, hidden: true,
-    });
-    taskId = created?.taskId;
-    stop.throwIfAborted();
-    if (!taskId || created.hidden !== true || !Number.isSafeInteger(created.revision) ||
-        !sameTarget(created.resolvedConfig, route)) return error;
-    pending = true;
-    const sent = await tasks.send({
-      taskId, expectedRevision: created.revision,
-      requestKey: 'model-probe:send:' + probeId, text: PROBE_PROMPT,
-    });
-    runId = sent?.runId;
-    if (!runId || sent.taskId !== taskId || !sameTarget(sent.acceptedConfig, route)) return error;
-    for (;;) {
+  const runProbe = async () => {
+    try {
+      const created = await tasks.create({
+        requestKey: 'model-probe:create:' + probeId,
+        title: ('Model Probe · ' + (target.modelName || target.modelId)).slice(0, 100),
+        route, isolatedWorkspace: true, hidden: true,
+      });
+      taskId = created?.taskId;
       stop.throwIfAborted();
-      const run = await interruptible(tasks.getRun({ runId }), stop);
-      stop.throwIfAborted();
-      if (run?.runId !== runId || run.taskId !== taskId || !sameTarget(run.acceptedConfig, route)) return error;
-      if (TERMINAL_RUN_STATUSES.has(run.status)) {
-        pending = false;
-        return run.status === 'completed' && !run.error
-          ? success(locale, method, Math.max(0, Date.now() - started)) : error;
+      if (!taskId || created.hidden !== true || !Number.isSafeInteger(created.revision) ||
+          !sameTarget(created.resolvedConfig, route)) return error;
+      pending = true;
+      const sent = await tasks.send({
+        taskId, expectedRevision: created.revision,
+        requestKey: 'model-probe:send:' + probeId, text: PROBE_PROMPT,
+      });
+      runId = sent?.runId;
+      if (!runId || sent.taskId !== taskId || !sameTarget(sent.acceptedConfig, route)) return error;
+      for (;;) {
+        stop.throwIfAborted();
+        const run = await interruptible(tasks.getRun({ runId }), stop);
+        stop.throwIfAborted();
+        if (run?.runId !== runId || run.taskId !== taskId || !sameTarget(run.acceptedConfig, route)) return error;
+        if (TERMINAL_RUN_STATUSES.has(run.status)) {
+          pending = false;
+          return run.status === 'completed' && !run.error
+            ? success(locale, method, Math.max(0, Date.now() - started)) : error;
+        }
+        if (!['queued', 'running', 'stopping', 'reconciling'].includes(run.status)) return error;
+        await interruptible(wait(POLL_INTERVAL_MS), stop);
       }
-      if (!['queued', 'running', 'stopping', 'reconciling'].includes(run.status)) return error;
-      await interruptible(wait(POLL_INTERVAL_MS), stop);
+    } catch {
+      return deadline.signal.aborted ? { ...failure(locale, method, 'timeout'), code: 'TIMEOUT' } : error;
     }
-  } catch {
-    return deadline.signal.aborted ? { ...failure(locale, method, 'timeout'), code: 'TIMEOUT' } : error;
+  };
+
+  let outcome;
+  try {
+    outcome = await runProbe();
   } finally {
     clearTimeout(timer);
-    if (taskId) await cleanupTask(tasks, taskId, probeId, runId, pending);
   }
+  if (taskId) {
+    try {
+      await cleanupTask(tasks, taskId, probeId, runId, pending);
+    } catch {
+      return { ...outcome, detail: outcome.detail + '\n' + formatCopy(locale, 'archiveWarning') };
+    }
+  }
+  return outcome;
 }
 
 async function handleListModels(args) {
