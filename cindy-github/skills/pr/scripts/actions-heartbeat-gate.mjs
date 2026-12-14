@@ -23,7 +23,7 @@ function otherCommitsOnly(webhook, sha) {
 
 async function observe(checkpoint) {
   const target = 'https://api.github.com/repos/' + checkpoint.repo + '/actions/runs/' + checkpoint.runId;
-  const get = address => ghJson(address, { retries: 0, fatalExit: false, includeHeaders: true });
+  const get = address => ghJson(address, { retries: 0, fatalExit: false, includeHeaders: true, timeoutMs: 15_000 });
   const run = await get(target);
   if (run.id !== checkpoint.runId || run.head_sha?.toLowerCase() !== checkpoint.sha.toLowerCase() ||
       !Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) throw new Error('Unknown run');

@@ -1,13 +1,134 @@
 // gh CLI wrapper. JSON-only mode. Hard-fails on auth / rate-limit. Single retry on transient.
 
 import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-
-const exec = promisify(execFile);
 
 // Buffer cap: 50MB is enough for any single PR-level response we expect.
 const MAX_BUFFER = 50 * 1024 * 1024;
 const RETRY_BACKOFF_MS = 3000;
+export const DEFAULT_GH_TIMEOUT_MS = 25_000;
+const ENSURE_BINARY_TIMEOUT_MS = 10_000;
+const KILL_GRACE_MS = 2_000;
+
+export function resolveGhTimeoutMs(explicitMs, env = process.env, fallback = DEFAULT_GH_TIMEOUT_MS) {
+  if (Number.isFinite(explicitMs) && explicitMs > 0) return Math.floor(explicitMs);
+  const raw = env?.CINDY_GH_TIMEOUT_MS;
+  const fromEnv = raw !== undefined && String(raw).trim() !== '' ? Number(raw) : NaN;
+  if (Number.isFinite(fromEnv) && fromEnv > 0) return Math.floor(fromEnv);
+  return fallback;
+}
+
+function ghCommandLabel(args) {
+  const parts = [];
+  for (const arg of args) {
+    if (parts.length >= 2) break;
+    if (arg === 'api' || arg === 'graphql' || arg === 'pr' || arg === 'view' || arg === '--version') {
+      parts.push(arg);
+    } else if (parts.length === 1 && parts[0] === 'api' && !arg.startsWith('-')) {
+      parts.push(arg.split('?', 1)[0].slice(0, 80));
+    }
+  }
+  return parts.length ? `gh ${parts.join(' ')}` : 'gh';
+}
+
+function terminateChildProcess(child, signal) {
+  if (!child) return;
+  if (process.platform !== 'win32' && Number.isInteger(child.pid) && child.pid > 0) {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch {
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+  }
+}
+
+export function execGh(args, { timeoutMs, maxBuffer = MAX_BUFFER, env = process.env } = {}) {
+  const effectiveTimeoutMs = resolveGhTimeoutMs(timeoutMs, env);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timedOut = false;
+    let timeoutTimer = null;
+    let killTimer = null;
+    let forceSettleTimer = null;
+    let child = null;
+
+    const onParentSignal = () => {
+      terminateChildProcess(child, 'SIGTERM');
+    };
+
+    const cleanup = () => {
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (killTimer) clearTimeout(killTimer);
+      if (forceSettleTimer) clearTimeout(forceSettleTimer);
+      timeoutTimer = null;
+      killTimer = null;
+      forceSettleTimer = null;
+      process.off('SIGTERM', onParentSignal);
+      process.off('SIGINT', onParentSignal);
+    };
+
+    const makeTimeoutError = (stdout = '', stderr = '') => {
+      const msg = `${ghCommandLabel(args)} timed out after ${effectiveTimeoutMs}ms`;
+      const err = new Error(msg);
+      err.code = 'ETIMEDOUT';
+      err.timedOut = true;
+      err.stdout = stdout;
+      err.stderr = stderr ? `${String(stderr).trimEnd()}\n${msg}` : msg;
+      return err;
+    };
+
+    const finish = (err, stdout = '', stderr = '') => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (timedOut) {
+        reject(makeTimeoutError(stdout, stderr));
+        return;
+      }
+      if (err) {
+        if (err.stdout === undefined) err.stdout = stdout;
+        if (err.stderr === undefined) err.stderr = stderr;
+        reject(err);
+        return;
+      }
+      resolve({ stdout, stderr });
+    };
+
+    process.once('SIGTERM', onParentSignal);
+    process.once('SIGINT', onParentSignal);
+
+    child = execFile(
+      'gh',
+      args,
+      {
+        maxBuffer,
+        encoding: 'utf8',
+        env,
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+      },
+      (err, stdout, stderr) => finish(err, stdout ?? '', stderr ?? ''),
+    );
+
+    timeoutTimer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      terminateChildProcess(child, 'SIGTERM');
+      killTimer = setTimeout(() => {
+        if (!settled) terminateChildProcess(child, 'SIGKILL');
+      }, KILL_GRACE_MS);
+      killTimer.unref?.();
+      forceSettleTimer = setTimeout(() => {
+        finish(makeTimeoutError());
+      }, KILL_GRACE_MS + 1_000);
+      forceSettleTimer.unref?.();
+    }, effectiveTimeoutMs);
+    timeoutTimer.unref?.();
+  });
+}
 
 function looksFatal(stderrStr) {
   return /HTTP 40[13]/.test(stderrStr)
@@ -18,8 +139,8 @@ function looksFatal(stderrStr) {
     || /gh auth login|populate the GH_TOKEN|not logged into any(?: GitHub)? hosts|no oauth token found/i.test(stderrStr);
 }
 
-async function runOnce(args) {
-  const { stdout } = await exec('gh', args, { maxBuffer: MAX_BUFFER, encoding: 'utf8' });
+async function runOnce(args, timeoutMs) {
+  const { stdout } = await execGh(args, { timeoutMs });
   return stdout;
 }
 
@@ -86,25 +207,36 @@ function reportRateLimit(error, fallbackBucket = 'rest') {
 }
 
 // Run `gh --version` and exit(1) if not installed / not on PATH.
-export async function ensureBinary() {
+export async function ensureBinary({ timeoutMs } = {}) {
+  const effectiveTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? Math.floor(timeoutMs)
+    : Math.min(ENSURE_BINARY_TIMEOUT_MS, resolveGhTimeoutMs(undefined, process.env, ENSURE_BINARY_TIMEOUT_MS));
   try {
-    await exec('gh', ['--version'], { encoding: 'utf8' });
+    await execGh(['--version'], {
+      timeoutMs: effectiveTimeoutMs,
+      maxBuffer: 1024 * 1024,
+    });
   } catch (e) {
+    if (e?.timedOut) {
+      process.stderr.write(`[gh] ${e.message}\n`);
+      process.exit(2);
+    }
     process.stderr.write(`[gh] binary not found on PATH. Install gh and re-run.\n`);
     process.exit(1);
   }
 }
 
 // `gh api <path>` returning parsed JSON. One retry with backoff on transient failure.
-// Auth / rate-limit failures exit(1) immediately.
-export async function ghJson(path, { retries = 1, includeHeaders = false, fatalExit = true } = {}) {
+// Auth / rate-limit failures exit(1) immediately; timed-out calls fail without retrying.
+export async function ghJson(path, { retries = 1, includeHeaders = false, fatalExit = true, timeoutMs } = {}) {
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const stdout = await runOnce(['api', path, ...(includeHeaders ? ['--include'] : [])]);
+      const stdout = await runOnce(['api', path, ...(includeHeaders ? ['--include'] : [])], timeoutMs);
       return parseJson(includeHeaders ? splitHttpResponse(stdout).body : stdout, path);
     } catch (e) {
       lastErr = e;
+      if (e?.timedOut) throw e;
       const errStr = String(e.stderr || '') + String(e.message || '');
       if (looksFatal(errStr)) {
         if (includeHeaders) reportRateLimit(e);
@@ -125,7 +257,7 @@ export async function ghJson(path, { retries = 1, includeHeaders = false, fatalE
 // consuming GitHub REST rate-limit quota or retrying.
 export async function ghJsonConditional(
   path,
-  { etag = null, retries = 1, includeHeaders = true, fatalExit = true } = {},
+  { etag = null, retries = 1, includeHeaders = true, fatalExit = true, timeoutMs } = {},
 ) {
   const safeEtag = typeof etag === 'string' && etag.trim() && !/[\r\n]/.test(etag) ? etag.trim() : null;
   const args = ['api', path, ...(includeHeaders || safeEtag ? ['--include'] : [])];
@@ -133,7 +265,7 @@ export async function ghJsonConditional(
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const stdout = await runOnce(args);
+      const stdout = await runOnce(args, timeoutMs);
       const { headers, body } = includeHeaders || safeEtag
         ? splitHttpResponse(stdout)
         : { headers: '', body: stdout };
@@ -144,6 +276,7 @@ export async function ghJsonConditional(
         headers,
       };
     } catch (e) {
+      if (e?.timedOut) throw e;
       if (safeEtag && isHttp304Error(e)) {
         const { headers } = splitHttpResponse(String(e.stdout ?? ''));
         return {
@@ -188,7 +321,7 @@ function isAnonymousGraphQLForbidden(error) {
 }
 
 // `gh api graphql -f query=...` returning parsed JSON.
-export async function ghGraphQL(query, variables = {}, { retries = 1, includeHeaders = false } = {}) {
+export async function ghGraphQL(query, variables = {}, { retries = 1, includeHeaders = false, timeoutMs } = {}) {
   const args = ['api', 'graphql', ...(includeHeaders ? ['--include'] : []), '-f', `query=${query}`];
   for (const [k, v] of Object.entries(variables)) {
     // Strings go through -f (raw): -F would turn a repo named `2048`, `true` or `null` into a
@@ -199,7 +332,7 @@ export async function ghGraphQL(query, variables = {}, { retries = 1, includeHea
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const stdout = await runOnce(args);
+      const stdout = await runOnce(args, timeoutMs);
       const { headers, body } = includeHeaders ? splitHttpResponse(stdout) : { headers: '', body: stdout };
       const parsed = parseJson(body, 'graphql');
       // GitHub GraphQL can return HTTP 200 with RATE_LIMITED errors; preserve the reset header
@@ -217,6 +350,7 @@ export async function ghGraphQL(query, variables = {}, { retries = 1, includeHea
       return parsed;
     } catch (e) {
       lastErr = e;
+      if (e?.timedOut) throw e;
       if (isAnonymousGraphQLForbidden(e)) {
         process.stderr.write('[gh] fatal on graphql: GitHub GraphQL requires authentication (HTTP 403)\n');
         process.exit(1);

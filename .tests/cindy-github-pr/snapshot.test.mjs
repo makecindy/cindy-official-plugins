@@ -1300,3 +1300,50 @@ process.exit(1);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+nodeTest('hung gh calls time out deterministically without retrying and classify as timeout', { skip: process.platform === 'win32' ? 'POSIX-only: fake gh shim' : false }, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-gh-timeout-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const callsFile = path.join(dir, 'calls.log');
+  fs.writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+printf '%s\\n' "$*" >> ${JSON.stringify(callsFile)}
+if [ "$1" = "--version" ] && [ "$HANG_ON" != "version" ]; then
+  echo "gh version 2.74.0"
+  exit 0
+fi
+sleep 60
+`, { mode: 0o755 });
+
+  const envBase = {
+    ...process.env,
+    PATH: `${dir}${path.delimiter}${process.env.PATH}`,
+    CINDY_GH_TIMEOUT_MS: '600',
+  };
+
+  // 1. Hung `gh api` fails fast once (no retry) and classifies as timeout.
+  fs.writeFileSync(callsFile, '');
+  const apiRes = spawnSync(process.execPath, [script, 'https://github.com/acme/game/pull/91'], {
+    env: { ...envBase, HANG_ON: 'api' },
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  assert.equal(apiRes.status, 2, `expected exit 2, got ${apiRes.status}: ${apiRes.stderr}`);
+  assert.match(apiRes.stderr, /timed out after 600ms/i);
+  const apiCalls = fs.readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean);
+  assert.equal(apiCalls.filter(line => line.startsWith('api ')).length, 1, 'timed-out gh api call must not retry');
+  const apiPlan = snapshotFailurePlan({ code: apiRes.status, stderr: apiRes.stderr }, null, Date.now(), 3);
+  assert.equal(apiPlan.diagnosis.kind, 'timeout');
+  assert.equal(apiPlan.block, false, 'first timeout stays within --max-snapshot-failures=3 tolerance');
+
+  // 2. Hung `gh --version` classifies as timeout (not missing binary).
+  fs.writeFileSync(callsFile, '');
+  const versionRes = spawnSync(process.execPath, [script, 'https://github.com/acme/game/pull/91', '--probe'], {
+    env: { ...envBase, HANG_ON: 'version' },
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  assert.equal(versionRes.status, 2);
+  assert.match(versionRes.stderr, /gh --version timed out after 600ms/i);
+  assert.doesNotMatch(versionRes.stderr, /binary not found/i);
+  assert.equal(snapshotFailurePlan({ code: versionRes.status, stderr: versionRes.stderr }, null, Date.now(), 3).diagnosis.kind, 'timeout');
+});

@@ -2417,42 +2417,138 @@ function promotePending(state, now, confirmFilteredNotice) {
 }
 
 /** 跑快照。永不 throw:把退出码与输出原样交回,由调用方翻译成协议语义。 */
-function runSnapshot(snapshotPath, repo, number, { stateDir = null, env = process.env } = {}) {
-  return new Promise((resolve) => {
-    // Preserve the legacy CLI argument contract (`<number> --repo <owner/repo>`) for
-    // older/custom `--snapshot` and `PR_SNAPSHOT_SCRIPT` scripts; pass cache location
-    // via `CINDY_PR_STATE_DIR`, and explicitly strip it in diagnostic read-only runs.
-    const childEnv = { ...env };
-    for (const key of Object.keys(childEnv)) {
-      if (key.toUpperCase() === 'CINDY_PR_STATE_DIR') delete childEnv[key];
-    }
-    if (stateDir) childEnv.CINDY_PR_STATE_DIR = stateDir;
-    execFile(
-      process.execPath,
-      [snapshotPath, String(number), '--repo', repo],
-      { encoding: 'utf8', maxBuffer: SNAPSHOT_MAX_BUFFER, env: childEnv },
-      (err, stdout, stderr) => {
-        resolve({
-          code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
-          stdout: stdout ?? '',
-          stderr: stderr ?? '',
-          spawnError: err && typeof err.code !== 'number' ? err.message : undefined,
-        });
-      },
-    );
-  });
+const DEFAULT_SNAPSHOT_TIMEOUT_MS = 90_000;
+const DEFAULT_PROBE_TIMEOUT_MS = 35_000;
+const CHILD_KILL_GRACE_MS = 2_000;
+
+function resolveChildTimeoutMs(env, envKey, fallback) {
+  const raw = env?.[envKey];
+  const parsed = raw !== undefined && String(raw).trim() !== '' ? Number(raw) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
 }
 
-/** 低成本探测(pr-snapshot.mjs --probe)。永不 throw;除明确限流外失败时 gate 照常做完整读取。 */
-function runProbe(snapshotPath, repo, number, env = process.env) {
+function terminateChildTree(child, signal) {
+  if (!child) return;
+  if (process.platform !== 'win32' && Number.isInteger(child.pid) && child.pid > 0) {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch {
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+  }
+}
+
+function execChildWithTimeout(command, args, options, timeoutMs, label) {
   return new Promise((resolve) => {
-    execFile(process.execPath, [snapshotPath, String(number), '--repo', repo, '--probe'], { encoding: 'utf8', env },
-      (err, stdout, stderr) => resolve({
+    let settled = false;
+    let timedOut = false;
+    let timeoutTimer = null;
+    let killTimer = null;
+    let forceSettleTimer = null;
+    let child = null;
+
+    const onParentSignal = () => {
+      terminateChildTree(child, 'SIGTERM');
+    };
+
+    const cleanup = () => {
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (killTimer) clearTimeout(killTimer);
+      if (forceSettleTimer) clearTimeout(forceSettleTimer);
+      timeoutTimer = null;
+      killTimer = null;
+      forceSettleTimer = null;
+      process.off('SIGTERM', onParentSignal);
+      process.off('SIGINT', onParentSignal);
+    };
+
+    const finish = (err, stdout = '', stderr = '') => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (timedOut) {
+        const timeoutLine = `[gate] ${label} timed out after ${timeoutMs}ms`;
+        resolve({
+          code: 1,
+          stdout: stdout ?? '',
+          stderr: stderr ? `${String(stderr).trimEnd()}\n${timeoutLine}` : timeoutLine,
+          spawnError: `${label} timed out after ${timeoutMs}ms`,
+          timedOut: true,
+        });
+        return;
+      }
+      resolve({
         code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
         stdout: stdout ?? '',
         stderr: stderr ?? '',
-      }));
+        spawnError: err && typeof err.code !== 'number' ? err.message : undefined,
+      });
+    };
+
+    process.once('SIGTERM', onParentSignal);
+    process.once('SIGINT', onParentSignal);
+
+    child = execFile(
+      command,
+      args,
+      {
+        ...options,
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+      },
+      (err, stdout, stderr) => finish(err, stdout ?? '', stderr ?? ''),
+    );
+
+    timeoutTimer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      terminateChildTree(child, 'SIGTERM');
+      killTimer = setTimeout(() => {
+        if (!settled) terminateChildTree(child, 'SIGKILL');
+      }, CHILD_KILL_GRACE_MS);
+      killTimer.unref?.();
+      forceSettleTimer = setTimeout(() => {
+        finish(new Error(`${label} timed out after ${timeoutMs}ms`));
+      }, CHILD_KILL_GRACE_MS + 1_000);
+      forceSettleTimer.unref?.();
+    }, timeoutMs);
+    timeoutTimer.unref?.();
   });
+}
+
+function runSnapshot(snapshotPath, repo, number, { stateDir = null, env = process.env } = {}) {
+  // Preserve the legacy CLI argument contract (`<number> --repo <owner/repo>`) for
+  // older/custom `--snapshot` and `PR_SNAPSHOT_SCRIPT` scripts; pass cache location
+  // via `CINDY_PR_STATE_DIR`, and explicitly strip it in diagnostic read-only runs.
+  const childEnv = { ...env };
+  for (const key of Object.keys(childEnv)) {
+    if (key.toUpperCase() === 'CINDY_PR_STATE_DIR') delete childEnv[key];
+  }
+  if (stateDir) childEnv.CINDY_PR_STATE_DIR = stateDir;
+  const timeoutMs = resolveChildTimeoutMs(childEnv, 'CINDY_PR_SNAPSHOT_TIMEOUT_MS', DEFAULT_SNAPSHOT_TIMEOUT_MS);
+  return execChildWithTimeout(
+    process.execPath,
+    [snapshotPath, String(number), '--repo', repo],
+    { encoding: 'utf8', maxBuffer: SNAPSHOT_MAX_BUFFER, env: childEnv },
+    timeoutMs,
+    'pr-snapshot',
+  );
+}
+
+/** 低成本探测(pr-snapshot.mjs --probe)。永不 throw;限流、鉴权或网络/超时中断直接走快照故障退避，其它失败照常做完整读取。 */
+function runProbe(snapshotPath, repo, number, env = process.env) {
+  const timeoutMs = resolveChildTimeoutMs(env, 'CINDY_PR_PROBE_TIMEOUT_MS', DEFAULT_PROBE_TIMEOUT_MS);
+  return execChildWithTimeout(
+    process.execPath,
+    [snapshotPath, String(number), '--repo', repo, '--probe'],
+    { encoding: 'utf8', env },
+    timeoutMs,
+    'pr-snapshot --probe',
+  );
 }
 
 // A live base observed on any PR invalidates older sibling observations once.
@@ -3093,7 +3189,11 @@ async function gateMain(args, ctx) {
     return EXIT_SKIP;
   }
   const probeFailureKind = probeRun && probeRun.code !== 0 ? snapshotDiagnosis(probeRun.stderr).kind : null;
-  const useProbeFailure = probeFailureKind === 'rate-limit' || probeFailureKind === 'auth';
+  const useProbeFailure = probeFailureKind === 'rate-limit'
+    || probeFailureKind === 'auth'
+    || probeFailureKind === 'dns'
+    || probeFailureKind === 'timeout'
+    || probeFailureKind === 'network';
   if (!mergedLocalBypass && !useProbeFailure && !diagnostic) {
     const sharedRestLimit = readSharedRateLimit(args.stateDir, now, 'rest');
     if (sharedRestLimit) {
