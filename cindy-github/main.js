@@ -3938,7 +3938,7 @@ var PR_TRIGGER = '[UI_ACTION_TRIGGER]';
 
 /*
  * PR 域单一同步 FIFO 到达序列器：
- * - card 与 settings-write 严格按同步到达总序互斥执行，后到设置变更绝不越过先到 pr_card/卡动作；
+ * - card 按到达顺序启动。只有已保存预约、正等宿主创建调度的卡可以暂让执行位给独立 PR；
  * - settings-read（pr_follow_settings）仅受早于自身到达或在途的 settings-write 约束，
  *   不等待慢速 card 网络 I/O，彻底消除队头阻塞；
  * - settings-write 等待全部先到在途/排队条目（含在途只读），保证先到读取看到写前状态且写不饥饿。
@@ -3947,6 +3947,65 @@ var prSequencerQueue = [];
 var prSequencerActiveReads = 0;
 var prSequencerActiveCard = false;
 var prSequencerActiveWrite = false;
+var prPendingCreates = [];
+var PR_WAIT_FOR_EXCLUSIVE = {};
+
+// Keep one execution slot for all card state, directory scans and GitHub work.
+// At most two cards (including the slot holder) can be in flight. A receipt
+// must regain the slot BEFORE reconciliation or even a compatibility fallback.
+async function sendPrScheduleCreate(card, input, callId) {
+  var request = prSchedule('schedule_create', input);
+  if (!callId || input.targetSessionId !== card.sessionId || card.scheduleId ||
+      card.scheduleTargetSessionId || !Number.isSafeInteger(card.pr.number) || card.pr.number <= 0) return request;
+  var pending = {
+    url: followUrl(card), sessionId: card.sessionId, cardId: card.id,
+    ids: [card.id, prAnchor(card), callId], resume: null,
+  };
+  prPendingCreates.push(pending);
+  prSequencerActiveCard = false;
+  drainPrSequencer();
+  try {
+    return await request;
+  } finally {
+    await new Promise(function (resume) {
+      pending.resume = resume;
+      drainPrSequencer();
+    });
+  }
+}
+
+function canStartPrCard(entry) {
+  if (!prPendingCreates.length) return true;
+  var a = entry.cardArgs;
+  if (prPendingCreates.length > 1 || !a || a.card_id != null || a.to_latest ||
+      a.claim_follow || a.following !== undefined || a.paused_schedule_id !== undefined ||
+      (typeof a.pr !== 'string' && typeof a.pr !== 'number')) return false;
+  var pending = prPendingCreates[0];
+  var ref = parsePrRef(a.pr, prText(a.repo));
+  var session = a.session_context && a.session_context.session_id;
+  return typeof session === 'string' && session && session !== pending.sessionId &&
+    ref && PR_REPO_RE.test(ref.repo) && Number.isSafeInteger(ref.number) && ref.number > 0 &&
+    prFollowUrl(ref.repo, ref.number) !== pending.url;
+}
+
+// Even without card_id a tool can adopt a peer or reconcile an old schedule.
+// Reuse its strict directory scan to prove disjoint ownership before any effects.
+function independentPrCard(snapshot, candidates, pending, sessionId, callId) {
+  var saved = snapshot.items.find(function (item) { return item.id === pending.cardId; });
+  if (snapshot.truncated || !saved || saved.record.scheduleAction !== 'start' ||
+      saved.record.sessionId !== pending.sessionId || !saved.record.pr ||
+      followUrl(saved.record) !== pending.url || !PR_CARD_ID_RE.test(callId) ||
+      pending.ids.includes(callId)) return false;
+  if (snapshot.items.some(function (item) {
+    return item.record.id !== item.id || item.id === callId ||
+      item.record.anchor === callId || item.record.alias === callId;
+  })) return false;
+  return candidates.every(function (c) {
+    return c.sessionId === sessionId && !c.scheduleId && !c.scheduleTargetSessionId &&
+      !c.pending && !c.scheduleAction && !c.following && !c.scheduleError && !c.scheduleStatus &&
+      !pending.ids.includes(c.id) && !pending.ids.includes(prAnchor(c));
+  });
+}
 
 function dispatchPrSequencerEntry(entry) {
   if (entry.kind === 'settings-read') prSequencerActiveReads++;
@@ -3969,6 +4028,14 @@ function dispatchPrSequencerEntry(entry) {
     .then(function () { return entry.fn(); })
     .then(
       function (val) {
+        if (val === PR_WAIT_FOR_EXCLUSIVE) {
+          // The read-only scan found a conflict. Keep this card ahead of all
+          // later work and re-read under exclusive ownership, without spinning.
+          entry.cardArgs = null;
+          prSequencerQueue.unshift(entry);
+          release();
+          return;
+        }
         release();
         entry.resolve(val);
       },
@@ -3980,6 +4047,15 @@ function dispatchPrSequencerEntry(entry) {
 }
 
 function drainPrSequencer() {
+  // A queued write waits for these cards, so their continuations must never
+  // queue behind it. Restoring the slot is synchronous, as for a new arrival.
+  if (!prSequencerActiveCard && !prSequencerActiveWrite) {
+    var ready = prPendingCreates.findIndex(function (pending) { return pending.resume; });
+    if (ready !== -1) {
+      prSequencerActiveCard = true;
+      prPendingCreates.splice(ready, 1)[0].resume();
+    }
+  }
   var blockedWrite = false;
   var blockedCardOrWrite = false;
   var i = 0;
@@ -3995,7 +4071,7 @@ function drainPrSequencer() {
       continue;
     }
     if (entry.kind === 'card') {
-      if (!prSequencerActiveCard && !prSequencerActiveWrite && !blockedCardOrWrite) {
+      if (!prSequencerActiveCard && !prSequencerActiveWrite && !blockedCardOrWrite && canStartPrCard(entry)) {
         prSequencerQueue.splice(i, 1);
         dispatchPrSequencerEntry(entry);
         continue;
@@ -4007,6 +4083,7 @@ function drainPrSequencer() {
     if (
       i === 0 &&
       prSequencerActiveReads === 0 &&
+      prPendingCreates.length === 0 &&
       !prSequencerActiveCard &&
       !prSequencerActiveWrite
     ) {
@@ -4033,6 +4110,7 @@ function enqueuePr(fn, kind, options) {
       resolve: resolve,
       reject: reject,
       background: !!(options && options.background),
+      cardArgs: options && options.cardArgs,
     };
     // A user's click goes ahead of background work queued at the end that has not started yet
     // (timer refreshes, the wake-up scan), so on a slow network it does not wait for them. It never
@@ -4444,8 +4522,8 @@ function prCardProtected(card, liveScheduleIds) {
   return prFollowActive(card);
 }
 
-async function listPrCardCandidates(repo, number, head) {
-  var scan = await syncPrCardDir({ strict: true });
+async function listPrCardCandidates(repo, number, head, snapshot) {
+  var scan = snapshot || await syncPrCardDir({ strict: true });
   if (scan.missing) return [];
   var repoLower = repo.toLowerCase();
   var candidates = [];
@@ -4723,6 +4801,9 @@ async function prunePrCards(keepId) {
   }
   var remaining = scan.entryCount;
   async function deleteEntry(path) {
+    if (prPendingCreates.some(function (p) {
+      return p.ids.some(function (id) { return prCardPath(id) === path; });
+    })) return false;
     if (!(await deletePrCardFile(path))) return false;
     remaining--;
     return true;
@@ -8291,13 +8372,14 @@ function isUnsupportedBoundPluginEngineOverride(err) {
 
 async function createCardSchedule(card, settings, options) {
   var dedicated = Boolean(options && options.dedicated);
+  var createCallId = options && options.createCallId;
   await ensureLocale();
   var dir = (await cardFollowSkillEnv()).dir;
   var model = prSettingsForAgent(effectivePrSettings(card, settings), true).follow_model;
   var input = buildCardScheduleInput(card, dir, model, dedicated);
   var defaults = scheduleConfigSnapshot(input);
   try {
-    var created = await prSchedule('schedule_create', input);
+    var created = await sendPrScheduleCreate(card, input, createCallId);
     return { created: created, defaults: defaults, usedTaskModelFallback: false };
   } catch (err) {
     var retryErr = err;
@@ -8312,7 +8394,7 @@ async function createCardSchedule(card, settings, options) {
       var withoutGroupDefaults = scheduleConfigSnapshot(withoutGroupInput);
       try {
         return {
-          created: await prSchedule('schedule_create', withoutGroupInput),
+          created: await sendPrScheduleCreate(card, withoutGroupInput, createCallId),
           defaults: withoutGroupDefaults,
           usedTaskModelFallback: false,
         };
@@ -8328,7 +8410,7 @@ async function createCardSchedule(card, settings, options) {
       var fallbackInput = buildCardScheduleInput(card, dir, null, dedicated);
       var fallbackDefaults = scheduleConfigSnapshot(fallbackInput);
       try {
-        return { created: await prSchedule('schedule_create', fallbackInput), defaults: fallbackDefaults, usedTaskModelFallback: true };
+        return { created: await sendPrScheduleCreate(card, fallbackInput, createCallId), defaults: fallbackDefaults, usedTaskModelFallback: true };
       } catch (acpFallbackErr) {
         retryErr = acpFallbackErr;
       }
@@ -8610,7 +8692,7 @@ async function syncCardSchedule(card, settings, mode, options) {
       if (rows.length === 0) {
         var creationError;
         try {
-          var createdResult = await createCardSchedule(card, settings, { dedicated: dedicated });
+          var createdResult = await createCardSchedule(card, settings, { dedicated: dedicated, createCallId: opts.createCallId });
           var created = createdResult && createdResult.created;
           createdId = created && typeof created.id === 'string' ? created.id : null;
           createdTargetSessionId = created && typeof created.targetSessionId === 'string' && created.targetSessionId
@@ -9534,7 +9616,12 @@ async function prCardTool(args, callId, fromLegacyStop) {
   var targetNumber = ref ? ref.number : card && card.pr ? card.pr.number : null;
   var targetHead = prText(a.head) || (card && card.head);
   var stateOp = a.claim_follow === true || typeof a.following === 'boolean';
-  var candidates = targetRepo ? await listPrCardCandidates(targetRepo, targetNumber, targetHead) : [];
+  var pendingCreate = prPendingCreates[0];
+  var snapshot = pendingCreate ? await syncPrCardDir({ strict: true }) : null;
+  var candidates = targetRepo ? await listPrCardCandidates(targetRepo, targetNumber, targetHead, snapshot) : [];
+  if (pendingCreate && !independentPrCard(snapshot, candidates, pendingCreate, sessionId, callId)) {
+    return PR_WAIT_FOR_EXCLUSIVE;
+  }
   var owner = selectPrCardOwner(candidates, card && card.id, sessionId, false);
   // Another task's claim that was never confirmed must not keep this task out.
   if (owner && owner.sessionId && owner.sessionId !== sessionId && prClaimWaiting(owner) &&
@@ -9677,6 +9764,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
     var status;
     try { status = await fetchPrStatus(card.repo, number, callId, needsFreshPublishPolicy ? { freshMergePolicy: true } : undefined); }
     catch (err) { status = { err: String(err && err.message || err), retryable: true }; }
+    if (pendingCreate && status.pr && status.pr.number !== number) return fail(t('prOwnershipUnknown'));
     if (status.err) {
       var isFatalLookup = status.status === 401 || status.status === 404;
       if (!card.pr || card.pr.number !== number) {
@@ -10065,7 +10153,8 @@ async function prCardTool(args, callId, fromLegacyStop) {
     } else {
       var syncResult = await syncCardSchedule(card, settings, syncAction,
         syncAction === 'start'
-          ? { dedicated: nativeDedicated, prefetchedRows: prefetchedPrRows, prefetchedError: prefetchedListError }
+          ? { dedicated: nativeDedicated, prefetchedRows: prefetchedPrRows, prefetchedError: prefetchedListError,
+              createCallId: !adoptedFromProxy && !stateOp && !fromLegacyStop ? callId : null }
           : undefined);
       if (syncResult && syncResult.otherOwner) {
         if (publishedHereBefore === undefined) delete card.publishedHere; else card.publishedHere = publishedHereBefore;
@@ -14543,7 +14632,7 @@ cindy.onHostMessage(async function (msg) {
     } else if (msg.tool === 'actions_card') {
       r = await enqueueActions(function () { return actionsCardTool(msg.args || {}, msg.callId); });
     } else if (msg.tool === 'pr_card') {
-      r = await enqueuePr(function () { return prCardTool(msg.args || {}, msg.callId); }, 'card');
+      r = await enqueuePr(function () { return prCardTool(msg.args || {}, msg.callId); }, 'card', { cardArgs: msg.args });
     } else {
       r = fail(t('unknownTool', { tool: msg.tool }));
     }
