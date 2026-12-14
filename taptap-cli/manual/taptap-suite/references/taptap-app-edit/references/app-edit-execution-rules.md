@@ -39,11 +39,11 @@
 
 ## 5. 资质（编辑资料时收集判断事实）
 
-先读 `get-assessment` 和当前包体绑定。`assessment.declared_app_features` 回显已保存的判断依据，字段缺失时保留为待确认。旧版接口只回显 `declared_internet_required` 时，用它核对联网声明。开预约时先核对开发者实名认证或豁免，测试和正式上线时再核对适用的材料。
+先读 `get-assessment` 和当前包体绑定。`assessment.declared_app_features` 回显已保存的判断依据，字段缺失时保留为待确认。旧版接口只回显 `declared_internet_required` 时，用它核对联网声明。开预约时先核对开发者实名认证或豁免，玩家测试和正式上线时再核对适用的材料。
 
 | 判断依据 | 草稿字段 | 怎样确认 |
 | --- | --- | --- |
-| 发布目标 | `release_intent` | 用户准备开放预约（`pre_registration`）、测试（`testing`）还是正式上线（`launch`）？仅咨询按本次目标分析。明确要求保存时，按[发布目标](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#发布目标)核对接口并保存。 |
+| 发布目标 | `release_intent` | 用户准备开放预约（`pre_registration`）、玩家测试（`testing`，小范围邀请测试 / 公开测试）还是正式上线（`launch`）？仅咨询按本次目标分析。明确要求保存时，按[发布目标](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#发布目标)核对接口并保存。 |
 | 运行形式 | `package_types` | 核对包体绑定和已保存的声明。支持 Android APK（`apk`）、Windows（`windows`）、TapTap 小游戏（`mini_app`）、H5（`h5`）、TapTap 制造（`spark`）。纠正其他事实时省略此字段。漏存包体声明时见[资质草稿](taptap-suite/references/taptap-qualification/references/qualification-draft.md)。 |
 | 需要联网服务 | `is_internet_required` | 游戏是否需要登录、联机、服务端配置等联网服务？包含排行榜、云存档等弱联网功能也算联网。按[包体联网检测](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#包体联网检测)核对扫描结果与声明。 |
 | 有应用内付费 | `has_in_app_purchase` | 游戏是否有充值、内购、订阅等应用内付费？ |
@@ -77,7 +77,7 @@
 - 生命周期动作先用 `list-app-versions` / `get-app-version` 读取当前状态；业务事件以 `get-app-version` 的 `last_event`（或 `logs[].event`）为准：`schedule_cancelled` 不是审核驳回。
 - 定时版本通常由平台自动发布；若 `status="scheduled"` 且 `release_time <= 当前时间` 仍未上线，可在展示影响并取得明确确认后调 `app publish-scheduled-release`，成功后重读版本与分发状态。人工确认后状态漂移必须重新读取。
 - `submit-app-review` / `publish-scheduled-release` 或其它发布动作成功并读回状态后，按共享"运营阶段手册交接"输出一个阶段匹配的官方手册：预约/首曝要求可见分发状态文案明确包含"预约"；首次上线要求完整历史无 `online` / `offline` / `published` 证据；已有任一发布历史的再次提审、版本更新或上线后运营用长线运营手册；状态冲突或历史不完整时只给快速入门总入口。识别正本见 [operation handbooks](taptap-suite/references/operation-handbooks.md)。
-- `status` 表示审核中或等待定时上线时，用户动作默认是等待并按 `release_time` / 审核结果检查，不要让用户重复上传、重复创建或重复提交。
+- 审核中用当前审核结果核对进度，定时待发用版本详情读取自动上线时间。用户只问进度时报告当前状态，有调整意图时按对应状态提供可用操作。
 
 ## 9. 输出与后续检查
 

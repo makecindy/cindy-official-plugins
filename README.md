@@ -47,6 +47,7 @@ permission gate.
 | <img src="./dsh-acp/icon.png" width="22" alt=""> | DeepSeek Harness | [`dsh-acp`](./dsh-acp) | Run Cindy tasks with the local dsh CLI. Requires your own DeepSeek API key. |
 | <img src="./grok-acp/icon.png" width="22" alt=""> | Grok Harness | [`grok-acp`](./grok-acp) | Run Cindy tasks with the local official Grok CLI using your Cindy model providers and account pools. |
 | <img src="./kiro-acp/assets/icon.png" width="22" alt=""> | Kiro Harness | [`kiro-acp`](./kiro-acp) | Run local Cindy tasks with Kiro CLI on macOS. Requires your own Kiro account. |
+| <img src="./cindy-hooks/assets/icon.png" width="22" alt=""> | Cindy Hooks | [`cindy-hooks`](./cindy-hooks) | Asynchronously sends desktop lifecycle events to local commands on Windows, macOS and Linux for notifications, hardware and logs. Opt-in. |
 | <img src="./cindy-herdr/assets/icon.png" width="22" alt=""> | Herdr Console | [`cindy-herdr`](./cindy-herdr) | Console for local Herdr and tmux: inspect agent state, read panes, send input, and turn blocked/done events into Cindy notifications and automations; tmux works even without Herdr installed. For local terminals — use herdr-bridge to manage remote SSH machines and workspaces; opt-in |
 | <img src="./cindy-art/assets/icon.png" width="22" alt=""> | Art | [`cindy-art`](./cindy-art) | Image / short-video generation, with edits and restyling based on previously generated images |
 | <img src="./opendesign-trial/assets/icon.png" width="22" alt=""> | OpenDesign | [`opendesign-trial`](./opendesign-trial) | Session-owned HTML design previews, element annotations and manual editing using Cindy’s conversation model |
@@ -74,6 +75,7 @@ permission gate.
 | <img src="./ntfy/assets/icon.png" width="22" alt=""> | ntfy | [`ntfy`](./ntfy) | Push notifications to your phone or desktop through your own ntfy server; the access token is stored by Cindy and sent only to that server; opt-in |
 | <img src="./decision-gate/assets/icon.png" width="22" alt=""> | Decision Gate | [`decision-gate`](./decision-gate) | Decides by your rules: picks a model when a new task starts and judges before an automation or routine runs whether it needs to |
 | <img src="./agentcompass/assets/icon.png" width="22" alt=""> | AgentCompass | [`agentcompass`](./agentcompass) | Hands independent work to the model that fits it: a model profiles the task through Cindy's quick-text channel (a Cindy account is required), the built-in AgentCompass engine picks harness, model and effort from the models this Cindy can run (capability fit only: no quota economy and no fast mode), starts an ordinary Cindy task with `bypassPermissions` (Claude) / `full-access` (Codex, Pi) in the parent project directory, and collects its exact result; opt-in |
+| — | Evaluation Lab | [`eval-lab`](./eval-lab) | Run real-project model evaluations with isolated Orca Workers and independent Python graders (supports built-in models and local ACP plugin engines), author private questions from selected task excerpts with 3-way calibration, and export sanitized standalone HTML results; opt-in |
 
 GitHub's default-off [optional CI recovery](docs/github-ci-retry.md) can recover
 confirmed transient failures when a contributor cannot rerun Actions.
@@ -424,7 +426,7 @@ to obtain a test package from CI; automated tests and CI packaging are the merge
 gates, while manual Cindy client testing is recommended for brand-new plugins or
 major host-capability integrations rather than a hard merge gate.
 
-`taptap-maker/vendor/taptap-maker/` ships the official `@taptap/maker@0.0.42`
+`taptap-maker/vendor/taptap-maker/` ships the official `@taptap/maker@0.0.43`
 with the plugin. When upgrading, replace the published npm package content
 wholesale and bump the plugin version accordingly. Preserve these reviewed Cindy
 compatibility patches until the official package includes equivalent fixes:

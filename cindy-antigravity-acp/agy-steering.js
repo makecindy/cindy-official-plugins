@@ -1,15 +1,20 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const { Transform } = require('node:stream');
 const { StringDecoder } = require('node:string_decoder');
 const {
+  LAZY_MCP_MIN_VERSION,
   adaptAgyNativeToolUpdate,
   clientSupportsElicitationForm,
   completeInitializeResult,
   isObject,
   isSessionOpen,
   normalizeMcpToolCall,
+  versionAtLeast,
+  withEagerMcpServers,
 } = require('./agy-mcp.js');
 
 const STEERING_METHOD = '_session/steering';
@@ -59,6 +64,152 @@ function lineTransform(handle) {
 const encode = (message) => JSON.stringify(message) + '\n';
 function parse(line) {
   try { return JSON.parse(line); } catch { return null; }
+}
+
+const MAX_WORKTREE_ASCENT = 32;
+const MAX_GIT_POINTER_BYTES = 4096;
+
+function isRegularFile(filePath) {
+  try { return fs.statSync(filePath).isFile(); } catch { return false; }
+}
+
+function isRealDirectory(dirPath) {
+  try { return fs.statSync(dirPath).isDirectory(); } catch { return false; }
+}
+
+function normalizeComparablePath(value) {
+  return process.platform === 'win32' ? value.toLowerCase() : value;
+}
+
+function sameRealPath(a, b) {
+  return normalizeComparablePath(a) === normalizeComparablePath(b);
+}
+
+function isStrictlyInside(candidate, root) {
+  const rel = path.relative(normalizeComparablePath(root), normalizeComparablePath(candidate));
+  return Boolean(rel) && !rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel);
+}
+
+function readSmallRegularFile(filePath) {
+  let st;
+  try {
+    st = fs.lstatSync(filePath);
+  } catch {
+    return null;
+  }
+  if (!st.isFile() || st.size <= 0 || st.size > MAX_GIT_POINTER_BYTES) return null;
+  try {
+    return fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve the verified linked git worktree common `.git` directory for a local task `cwd`.
+ * Inside a linked worktree, `.git` is a pointer file referencing `<common>/worktrees/<name>`
+ * outside `cwd`; sandboxes scoped only to `cwd` reject even read-only `git` commands unless
+ * the common `.git` directory is included in `additionalDirectories`.
+ *
+ * Security invariant: code inside `cwd` can forge `<cwd>/.git`, so we NEVER trust a forward
+ * pointer alone or standalone `.git` directories. We require:
+ *   1. `<wt>/.git` is a regular non-symlink file with `gitdir: <realGitDir>`.
+ *   2. `<realGitDir>/gitdir` is a regular non-symlink file pointing back to `<wt>/.git`.
+ *   3. `<realGitDir>/commondir` is a regular non-symlink file resolving to `<realCommon>`
+ *      containing regular `HEAD`, directory `objects`, and directory `worktrees`.
+ *   4. `<realGitDir>` lives strictly inside `<realCommon>/worktrees/`.
+ */
+function resolveWorktreeGitDirs(cwd) {
+  if (typeof cwd !== 'string' || !cwd.trim()) return [];
+  let dir;
+  try {
+    dir = fs.realpathSync(cwd);
+  } catch {
+    return [];
+  }
+  if (!isRealDirectory(dir)) return [];
+
+  for (let depth = 0; depth < MAX_WORKTREE_ASCENT; depth += 1) {
+    const dotGit = path.join(dir, '.git');
+    let st;
+    try {
+      st = fs.lstatSync(dotGit);
+    } catch {
+      const parent = path.dirname(dir);
+      if (parent === dir) return [];
+      dir = parent;
+      continue;
+    }
+    if (st.isDirectory()) return [];
+    const raw = readSmallRegularFile(dotGit);
+    if (raw === null) return [];
+
+    const match = /^gitdir:\s*([^\r\n\0]+?)\s*$/m.exec(raw);
+    if (!match) return [];
+
+    let realDotGit;
+    let realGitDir;
+    try {
+      realDotGit = fs.realpathSync(dotGit);
+      realGitDir = fs.realpathSync(path.resolve(dir, match[1].trim()));
+    } catch {
+      return [];
+    }
+    if (!isRealDirectory(realGitDir) || !isRegularFile(path.join(realGitDir, 'HEAD'))) return [];
+
+    const rawBackPtr = readSmallRegularFile(path.join(realGitDir, 'gitdir'));
+    if (rawBackPtr === null) return [];
+    const trimmedBackPtr = rawBackPtr.trim();
+    if (!trimmedBackPtr || /[\r\n\0]/.test(trimmedBackPtr)) return [];
+    let realBackPtr;
+    try {
+      realBackPtr = fs.realpathSync(path.resolve(realGitDir, trimmedBackPtr));
+    } catch {
+      return [];
+    }
+    if (!sameRealPath(realBackPtr, realDotGit)) return [];
+
+    const rawCommon = readSmallRegularFile(path.join(realGitDir, 'commondir'));
+    if (rawCommon === null) return [];
+    const trimmedCommon = rawCommon.trim();
+    if (!trimmedCommon || /[\r\n\0]/.test(trimmedCommon)) return [];
+
+    let realCommon;
+    let realWorktreesRoot;
+    try {
+      realCommon = fs.realpathSync(path.resolve(realGitDir, trimmedCommon));
+      realWorktreesRoot = fs.realpathSync(path.join(realCommon, 'worktrees'));
+    } catch {
+      return [];
+    }
+    if (
+      !isRealDirectory(realCommon)
+      || !isRegularFile(path.join(realCommon, 'HEAD'))
+      || !isRealDirectory(path.join(realCommon, 'objects'))
+      || !isRealDirectory(realWorktreesRoot)
+      || !isStrictlyInside(realGitDir, realWorktreesRoot)
+    ) {
+      return [];
+    }
+    return [realCommon];
+  }
+  return [];
+}
+
+function withWorktreeAdditionalDirs(params) {
+  if (!isObject(params) || typeof params.cwd !== 'string' || !params.cwd.trim()) return params;
+  const gitDirs = resolveWorktreeGitDirs(params.cwd);
+  if (gitDirs.length === 0) return params;
+  const existing = Array.isArray(params.additionalDirectories)
+    ? params.additionalDirectories.filter((entry) => typeof entry === 'string' && entry.trim())
+    : [];
+  const norm = (value) => (process.platform === 'win32' ? value.toLowerCase() : value);
+  const seen = new Set(existing.map((entry) => {
+    try { return norm(fs.realpathSync(entry)); } catch { return norm(path.resolve(entry)); }
+  }));
+  const additions = gitDirs.filter((entry) => !seen.has(norm(entry)));
+  if (additions.length === 0) return params;
+  return { ...params, additionalDirectories: [...existing, ...additions] };
 }
 
 function supportsSteering(agentVersion) {
@@ -514,12 +665,17 @@ function createSteeringRelay(onSteeringDispatch) {
   };
 }
 
-function attachSteering(input, output, child, stop, errorRelay, verification, requestUsageRelay) {
+/**
+ * `createImageRelay(push)` (optional) makes the relay that passes generated images to Cindy
+ * (agy-generated-images.js); `push` sends a message to Cindy in order with the relayed ones.
+ */
+function attachSteering(input, output, child, stop, errorRelay, verification, requestUsageRelay, createImageRelay, hostRoutingRelay) {
   const steering = createSteeringRelay(errorRelay?.steeringDispatched);
   const openingSessions = new Map();
   const mcpSessions = new Map();
   let initializeId;
   let isAntigravity = false;
+  let defaultsToLazyMcp = false;
   let elicitationForm = false;
   let toAgent;
   let toClient;
@@ -532,6 +688,10 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
     if (!toAgent || toAgent.destroyed || toAgent.readableEnded || child.stdin.destroyed || child.stdin.writableEnded) return;
     toAgent.push(encode(message));
   };
+
+  function safePush(stream, text) {
+    if (!stream.destroyed && !stream.readableEnded) stream.push(text);
+  }
 
   function normalizeToolMessage(message) {
     const { method, params } = message;
@@ -558,13 +718,16 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
   }
 
   toClient = lineTransform((line) => {
-    const message = parse(line);
+    let message = parse(line);
     if (!message) return line;
     if (message.method) {
       if (message.id !== undefined) steering.handleAgentRequest(message);
       const normalized = isAntigravity ? normalizeToolMessage(message) : undefined;
       if (normalized === null) return null;
-      const outgoing = normalized || message;
+      let outgoing = normalized || message;
+      if (isAntigravity && hostRoutingRelay) {
+        outgoing = hostRoutingRelay.handleNotification(outgoing);
+      }
       if (errorRelay) {
         const action = errorRelay.notification(outgoing);
         if (action) {
@@ -583,19 +746,38 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
           return encode(enriched.message);
         }
       }
-      return normalized ? encode(normalized) : line;
+      return outgoing !== message ? encode(outgoing) : line;
     }
     if (message.id === undefined) return line;
-    if (message.id === initializeId) {
+    let hostRewritten = false;
+    if (isAntigravity && hostRoutingRelay) {
+      const hostReply = hostRoutingRelay.handleAgentResponse(message);
+      if (hostReply) {
+        if (hostReply.action !== 'reply') return null;
+        message = hostReply.message;
+        hostRewritten = true;
+      }
+    }
+    if (!hostRewritten && message.id === initializeId) {
       initializeId = undefined;
       const { agentInfo } = message.result ?? {};
       isAntigravity = agentInfo?.name === 'Antigravity ACP Server';
+      defaultsToLazyMcp = isAntigravity && versionAtLeast(agentInfo?.version, LAZY_MCP_MIN_VERSION);
       if (isAntigravity) {
         const result = steering.completeInitializeResult(completeInitializeResult(message.result));
-        return encode({ ...message, result });
+        const completed = { ...message, result };
+        if (hostRoutingRelay) {
+          const authStep = hostRoutingRelay.handleInitializeResponse(completed);
+          if (authStep.action === 'hold') {
+            if (authStep.toAgent) safePush(toAgent, encode(authStep.toAgent));
+            return null;
+          }
+          return encode(authStep.message);
+        }
+        return encode(completed);
       }
     }
-    const opening = openingSessions.get(message.id);
+    const opening = !hostRewritten ? openingSessions.get(message.id) : undefined;
     if (opening) {
       openingSessions.delete(message.id);
       const sessionId = opening.sessionId ?? message.result?.sessionId;
@@ -606,6 +788,15 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
         }
         mcpSessions.set(sessionId, opening);
       }
+      if (isAntigravity && hostRoutingRelay) {
+        const openStep = hostRoutingRelay.handleSessionOpenResponse(message, opening.sessionId);
+        if (openStep.action === 'hold') {
+          if (openStep.toAgent) safePush(toAgent, encode(openStep.toAgent));
+          return null;
+        }
+        message = openStep.message;
+        hostRewritten = true;
+      }
     }
 
     const handled = steering.handleAgentResponse(message);
@@ -613,18 +804,20 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
       for (const item of handled.toClient) pushToClient(item);
       for (const item of handled.toAgent) pushToAgent(item);
       if (handled.turnResponse) {
+        imageRelay?.response(handled.turnResponse);
         requestUsageRelay?.response(handled.turnResponse);
         const classified = errorRelay ? errorRelay.response(handled.turnResponse, pushToClient) : handled.turnResponse;
         return encode(classified);
       }
       return null;
     }
+    imageRelay?.response(message);
     if (requestUsageRelay) requestUsageRelay.response(message);
     if (errorRelay) {
       const classified = errorRelay.response(message, pushToClient);
       if (classified !== message) return encode(classified);
     }
-    return line;
+    return hostRewritten ? encode(message) : line;
   });
 
   toAgent = lineTransform((line) => {
@@ -635,6 +828,7 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
       return line;
     }
     const params = message.params;
+    let outgoing = message;
     if (message.id !== undefined) {
       if (message.method === '_cindy/checkAccountVerification' && isAntigravity && verification &&
           typeof params?.sessionId === 'string' && mcpSessions.has(params.sessionId)) {
@@ -643,35 +837,63 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
         });
         return null;
       }
+      if (isAntigravity && hostRoutingRelay) {
+        const hostAction = hostRoutingRelay.handleClientRequest(message);
+        if (hostAction) {
+          if (hostAction.toClient) safePush(toClient, encode(hostAction.toClient));
+          return hostAction.toAgent ? encode(hostAction.toAgent) : null;
+        }
+      }
       if (message.method === 'initialize') {
         initializeId = message.id;
+        defaultsToLazyMcp = false;
         elicitationForm = clientSupportsElicitationForm(params);
       }
       if (isAntigravity && isSessionOpen(message.method)) {
         const servers = Array.isArray(params?.mcpServers) ? params.mcpServers : [];
         const serverNames = servers.map((server) => server?.name).filter((name) => typeof name === 'string' && name);
         openingSessions.set(message.id, { sessionId: params?.sessionId, serverNames, seen: new Map(), seenSteps: new Map() });
+        let nextParams = withWorktreeAdditionalDirs(params);
+        if (defaultsToLazyMcp) {
+          // Cindy compacts its MCP catalog within agy's eager budget; requesting eager loading avoids
+          // falling back to agy's lazy call_mcp_tool dispatcher on agy 1.5.26+.
+          nextParams = withEagerMcpServers(nextParams, serverNames);
+        }
+        if (nextParams !== params) outgoing = { ...message, params: nextParams };
       }
     }
     if (message.method === 'session/close' && typeof params?.sessionId === 'string') {
       mcpSessions.delete(params.sessionId);
     }
-    const handled = steering.handleClientMessage(message);
+    const handled = steering.handleClientMessage(outgoing);
     if (handled) {
       for (const item of handled.toClient ?? []) pushToClient(item);
       for (const item of handled.toAgent ?? []) pushToAgent(item);
       if (!handled.forward) return null;
     }
-    errorRelay?.request(message);
-    requestUsageRelay?.request(message);
-    return line;
+    errorRelay?.request(outgoing);
+    requestUsageRelay?.request(outgoing);
+    imageRelay?.request(outgoing);
+    return outgoing !== message ? encode(outgoing) : line;
   });
+  const imageRelay = typeof createImageRelay === 'function'
+    ? createImageRelay((item) => {
+      if (!toClient.destroyed && !toClient.readableEnded) toClient.push(encode(item));
+    })
+    : null;
   toAgent.on('error', stop);
   toClient.on('error', stop);
+  if (imageRelay) toClient.once('end', () => imageRelay.close());
   input.pipe(toAgent).pipe(child.stdin);
   child.stdout.pipe(toClient).pipe(output, { end: false });
   // `relay` ends once everything agy wrote has been handed to `output`.
-  return { detach: () => input.unpipe(toAgent), relay: toClient };
+  return {
+    detach: () => {
+      input.unpipe(toAgent);
+      if (imageRelay) imageRelay.close();
+    },
+    relay: toClient,
+  };
 }
 
-module.exports = { attachSteering, createSteeringRelay, mergeUsage, supportsSteering };
+module.exports = { attachSteering, createSteeringRelay, mergeUsage, resolveWorktreeGitDirs, supportsSteering, withWorktreeAdditionalDirs };

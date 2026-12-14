@@ -64,8 +64,8 @@ function reply(message) {
   process.stdout.write(JSON.stringify(message) + '\n');
 }
 
-function replyError(id, code, message) {
-  reply({ jsonrpc: '2.0', id, error: { code, message } });
+function replyError(id, code, message, data) {
+  reply({ jsonrpc: '2.0', id, error: { code, message, ...(data ? { data } : {}) } });
 }
 
 /** `promise`'s value, or `fallback` once `ms` passed (the work itself still finishes and cleans up). */
@@ -216,6 +216,10 @@ function probeVerification(key, accountDir) {
   return probe;
 }
 
+class UsageTimeout extends Error {
+  constructor() { super('Quota read timed out'); }
+}
+
 const handlers = {
   cliMaintenance(params) {
     const mutating = params && (params.action === 'install' || params.action === 'update');
@@ -230,29 +234,42 @@ const handlers = {
     }
     return result;
   },
-  usage(params) {
+  usage(params, requestId, feedback) {
     const target = targetAccountOf(params, false);
     if (!target) return null;
     const { key, accountDir } = target;
-    if (activeLoginKey === key || (!accountDir && defaultUsageRetry.current())) return null;
+    const preview = feedback?.usagePreview === true && requestId != null;
+    if (activeLoginKey === key) return null;
+    const retry = !accountDir && defaultUsageRetry.current();
+    if (retry && !(retry.timedOut && feedback?.retryTimedOutUsage === true)) {
+      if (preview && retry.timedOut) throw new UsageTimeout();
+      return null;
+    }
     let read = usageReads.get(key);
     if (!read) {
       read = (async () => {
         if (!accountDir) {
           // The provider page can request status and usage concurrently. Share its silent ACP
-          // check and leave time for the 12-second /usage within the host's request deadline.
-          const status = await withDeadline(handlers.accountStatus(params), 10000, null);
+          // check before starting /usage.
+          const status = await withDeadline(handlers.accountStatus(params), 10000, undefined);
           if (usageReads.get(key) !== read) return null;
+          if (status === undefined && preview) throw new UsageTimeout();
           // A verification check already ran /usage for this status read.
           if (status?.state !== 'signed-in' || status.verification) return null;
         }
-        const report = await readUsageReport(accountDir ? { accountDir } : undefined).catch(() => ({ usage: null }));
+        const report = await readUsageReport({
+          ...(accountDir ? { accountDir } : {}),
+          ...(preview ? { onUsage(usage) {
+            if (usageReads.get(key) === read) reply({ jsonrpc: '2.0', method: 'cindy/harness-usage-preview', params: { requestId, usage } });
+          } } : {}),
+        }).catch(() => ({ usage: null }));
         if (usageReads.get(key) !== read) return null;
         rememberVerification(key, report);
         if (!accountDir) {
           if (report.usage) defaultUsageRetry.reset();
-          else defaultUsageRetry.fail();
+          else defaultUsageRetry.fail(false, undefined, report.timedOut);
         }
+        if (preview && report.timedOut) throw new UsageTimeout();
         return report.usage;
       })().finally(() => {
         if (usageReads.get(key) === read) usageReads.delete(key);
@@ -429,12 +446,16 @@ input.on('line', (line) => {
     return;
   }
   Promise.resolve()
-    .then(() => handler(request.params))
+    .then(() => handler(request.params, request.id, request.cindy))
     .then(
       (result) => {
         if (hasId) reply({ jsonrpc: '2.0', id: request.id, result });
       },
       (error) => {
+        if (error instanceof UsageTimeout) {
+          if (hasId) replyError(request.id, -32001, error.message, { reason: 'usage-timeout' });
+          return;
+        }
         process.stderr.write(`[agy-acp worker] ${request.method} failed: ${error && error.message ? error.message : error}\n`);
         if (hasId) replyError(request.id, -32603, `Antigravity ${request.method} failed`);
       },

@@ -48,6 +48,9 @@ if [ "$1" = pr ] && [ "$2" = view ]; then cat "$d/resp-prview.json"; exit 0; fi
 if [ "$1" = api ] && [ "$2" = graphql ]; then
   q=""
   for a in "$@"; do case "$a" in query=*) q="$a" ;; esac; done
+  if [ -n "$CINDY_PR_FIX_NUMBER" ]; then
+    case "$q" in *"fix: pullRequest(number: $CINDY_PR_FIX_NUMBER)"*) ;; *) exit 1 ;; esac
+  fi
   case "$q" in
     *viewer*) ;;
     *checkRunCountsByState*) cat "$d/resp-probe.json"; exit 0 ;;
@@ -77,12 +80,12 @@ exit 1
     write('resp-rules.json', data.rules ?? []);
     fs.writeFileSync(path.join(root, 'resp-rules-error'), data.rulesError ?? '');
     write('resp-prview.json', { headRefOid: data.checkHead, statusCheckRollup: data.rollup ?? [{ __typename: 'CheckRun', name: 'PR check', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
-    write('resp-graphql.json', { data: { viewer: { login: 'me' }, repository: { pullRequest: data.pr } } });
-    write('resp-probe.json', { data: { repository: { pullRequest: data.pr } } });
+    write('resp-graphql.json', { data: { viewer: { login: 'me' }, repository: { pullRequest: data.pr, fix: data.fix } } });
+    write('resp-probe.json', { data: { repository: { pullRequest: data.pr, fix: data.fix } } });
     write('resp-compare.json', { status: data.comparison });
-    write('resp-rest.json', { base: { sha: data.restBase ?? 'old-base' }, head: { sha: data.restHead }, mergeable: true, state: 'open', html_url: 'https://github.com/acme/game/pull/54' });
+    write('resp-rest.json', { base: { sha: data.restBase ?? 'old-base' }, head: { sha: data.restHead }, mergeable: Object.hasOwn(data, 'restMergeable') ? data.restMergeable : true, state: 'open', html_url: 'https://github.com/acme/game/pull/54' });
     return JSON.parse(execFileSync(process.execPath, [script, 'https://github.com/acme/game/pull/54', ...(data.args ?? [])], {
-      env: { ...process.env, PATH: `${root}${path.delimiter}${process.env.PATH}`, QUEUE_FIXTURE_DIR: root }, encoding: 'utf8',
+      env: { ...process.env, PATH: `${root}${path.delimiter}${process.env.PATH}`, QUEUE_FIXTURE_DIR: root, CINDY_PR_FIX_NUMBER: String(data.fix?.number ?? '') }, encoding: 'utf8',
     }));
   };
 }
@@ -116,6 +119,25 @@ test('outdated unresolved threads are cleanup hints, never verdict blockers', t 
   assert.equal(active.verdict, 'NEEDS_WORK');
   assert.ok(active.blockers.includes('unresolved_review_threads'));
   assert.deepEqual(active.cleanup.outdatedUnresolvedThreads.map(t => t.id), ['outdated']);
+});
+
+test('live conflict wins over stale REST and a fix is scoped to this base in both reads', t => {
+  const run = fixture(t);
+  const pr = { timelineItems: { nodes: [] }, mergeable: 'CONFLICTING' };
+  assert.ok(run(pr).blockers.includes('merge_conflict'));
+  const unknown = run({ ...pr, mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }, 'ahead', { restMergeable: false });
+  assert.ok(unknown.blockers.includes('mergeability_pending'));
+  assert.ok(!unknown.blockers.includes('merge_conflict'));
+  for (const mergeStateStatus of ['CLEAN', 'BLOCKED', 'BEHIND']) {
+    const known = run({ ...pr, mergeable: 'MERGEABLE', mergeStateStatus }, 'ahead', { restMergeable: null });
+    assert.equal(known.mergeable, true);
+    assert.ok(!known.blockers.includes('mergeability_pending'));
+  }
+  for (const args of [[], ['--probe']]) {
+    const fix = { number: 23, merged: true, baseRefName: 'main' };
+    assert.equal(run(pr, 'ahead', { args, fix }).mergedFix, 23);
+    assert.equal(run(pr, 'ahead', { args, fix: { ...fix, baseRefName: 'other' } }).mergedFix, undefined);
+  }
 });
 
 test('base movement uses the live ref in both probe and full snapshot despite a stale REST base', t => {
@@ -188,6 +210,23 @@ test('full snapshot: a long review thread keeps its first comment and says how m
   assert.equal(snap.reviewThreads.commentsOmitted, 14);
 });
 
+test('full snapshot: every remark keeps the repository role GitHub reports for its author', t => {
+  const run = fixture(t);
+  const at = '2026-11-03T00:00:00Z';
+  const remark = (id, authorAssociation) => ({ id, databaseId: 1, author: { login: id, __typename: 'User' }, authorAssociation, body: '@me', createdAt: at, updatedAt: at, url: '' });
+  const snap = run({
+    comments: { totalCount: 1, nodes: [remark('top', 'MEMBER')] },
+    reviews: { totalCount: 1, nodes: [{ ...remark('review', 'COLLABORATOR'), state: 'COMMENTED', submittedAt: at, commit: { oid: 'head-sha' } }] },
+    reviewThreads: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{
+      id: 'T1', isResolved: false, isOutdated: false, path: 'a.js', line: 1, originalLine: 1,
+      firstComment: { nodes: [remark('inline', 'OWNER')] }, comments: { totalCount: 2, nodes: [remark('inline', 'OWNER'), remark('reply', undefined)] },
+    }] },
+  });
+  assert.equal(snap.comments[0].authorAssociation, 'MEMBER');
+  assert.equal(snap.reviews[0].authorAssociation, 'COLLABORATOR');
+  assert.deepEqual(snap.reviewThreads.nodes[0].comments.map(c => c.authorAssociation), ['OWNER', null]);
+});
+
 test('full snapshot: terminal status wins over historical failure', t => {
   const run = fixture(t);
   assert.equal(run({ merged: true, closed: true }).verdict, 'MERGED_CLEANUP_READY');
@@ -256,6 +295,35 @@ process.exitCode = 1;
     });
     assert.equal(result.status, 1);
     assert.match(result.stderr, new RegExp(`\\[gh-rate-limit\\] retryAt=${retryAt * 1000}`));
+  }
+});
+
+test('anonymous GraphQL 403 is a sign-in failure, not a shared PR quota', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-anonymous-graphql-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/sh\nprintf "%s" "$GH_RESPONSE"\nprintf "%s" "$GH_ERROR" >&2\nexit 1\n', { mode: 0o755 });
+  const moduleUrl = new URL('../../cindy-github/skills/pr/scripts/lib/gh.mjs', import.meta.url).href;
+  const message = 'API rate limit exceeded. Authenticated requests get a higher rate limit.';
+  for (const [limit, detail, expected] of [
+    ['0', 'API rate limit exceeded', 'auth'],
+    [null, message, 'auth'],
+    ['5000', 'API rate limit exceeded', 'rate-limit'],
+  ]) {
+    const headers = ['HTTP/2.0 403 Forbidden', 'X-RateLimit-Remaining: 0'];
+    if (limit !== null) headers.push('X-RateLimit-Limit: ' + limit);
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e',
+      `import { ghGraphQL } from ${JSON.stringify(moduleUrl)}; await ghGraphQL('query{}', {}, { includeHeaders: true });`], {
+      encoding: 'utf8', env: {
+        ...process.env, PATH: dir + path.delimiter + process.env.PATH,
+        GH_RESPONSE: limit === null ? '' : headers.concat('', '{}').join('\r\n'),
+        GH_ERROR: 'gh: ' + detail + ' (HTTP 403)',
+      },
+    });
+    assert.equal(result.status, 1);
+    const plan = snapshotFailurePlan({ code: result.status, stderr: result.stderr }, null, Date.now());
+    assert.equal(plan.diagnosis.kind, expected, result.stderr);
+    assert.equal(plan.rateLimited, expected === 'rate-limit');
+    assert.equal(result.stderr.includes('[gh-rate-limit]'), expected === 'rate-limit');
   }
 });
 

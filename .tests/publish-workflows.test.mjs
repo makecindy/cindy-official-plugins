@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -418,9 +418,11 @@ function runGuidance(t, overrides = {}) {
     'check-runs.json': { check_runs: [] },
     'runs.json': { workflow_runs: [] },
     'comments.json': [],
+    'frozen-plugins.json': { plugins: {} },
     ...overrides,
   };
   for (const [name, value] of Object.entries(files)) {
+    if (value === null) continue;
     writeFileSync(path.join(data, name), typeof value === 'string' ? value : JSON.stringify(value));
   }
   writeFileSync(path.join(bin, 'gh'), `#!/usr/bin/env node
@@ -445,6 +447,20 @@ if (method === 'PATCH' || method === 'POST') {
   const src = bodyArg && bodyArg.startsWith('body=@') ? bodyArg.slice(6) : null;
   if (src) fs.copyFileSync(src, dest);
   else fs.writeFileSync(dest, '');
+  process.exit(0);
+}
+if (endpoint.includes('/contents/.github/frozen-plugins.json')) {
+  const target = path.join(fixture, 'frozen-plugins.json');
+  if (!fs.existsSync(target)) {
+    process.exit(1);
+  }
+  const raw = fs.readFileSync(target, 'utf8');
+  const json = JSON.stringify({ content: Buffer.from(raw, 'utf8').toString('base64') });
+  if (filter) {
+    process.stdout.write(execFileSync('jq', ['-r', filter], { input: json, encoding: 'utf8' }));
+  } else {
+    process.stdout.write(json + '\\n');
+  }
   process.exit(0);
 }
 let file = 'pull.json';
@@ -646,5 +662,573 @@ test('contributor guidance treats verification equally and recomputes DCO each r
   });
   assert.equal(afterApproval.result.status, 0, afterApproval.result.stderr);
   assert.doesNotMatch(afterApproval.posted, /waiting for a maintainer to approve/);
+});
+
+const FROZEN_PLUGIN_FIXTURE = {
+  plugins: {
+    'google-gmail': {
+      issue: 'https://example.test/issues/446',
+      reasonZh: 'google-gmail 插件新增的 Google OAuth 权限尚未通过 Google 官方审核，当前无法向插件市场发布新版本。',
+      reasonEn: 'The google-gmail plugin added new Google OAuth scopes that have not yet passed Google verification.',
+      guidanceZh: '你仍可继续在该 PR / 分支上推进功能开发，待相关 Google 权限申请通过后将自动重新 open 相关 PR 协助合并。',
+      guidanceEn: 'You can still continue feature development; affected PRs will be automatically reopened once approved.',
+    },
+  },
+};
+
+test('frozen-plugin CI gate blocks updates, prevents same-PR bypass, and preserves feature feedback', (t) => {
+  const freezeStep = prWorkflow.split('      - name: Block updates to frozen plugins\n')[1]?.split('\n  changed-plugins:')[0];
+  assert.ok(freezeStep, 'pr-verify.yml gate job must contain Block updates to frozen plugins');
+  assert.match(freezeStep, /test "\$\(git rev-parse HEAD\^2\)" = "\$\{HEAD_SHA\}"/);
+  assert.match(freezeStep, /node \.github\/scripts\/check-frozen-plugins\.mjs "\$\(git rev-parse HEAD\^1\)"/);
+
+  // Validate only the schema of the live config so clearing `plugins` to `{}`
+  // in a future unfreeze PR always passes Repository-wide gates.
+  const repoFrozen = JSON.parse(
+    readFileSync(new URL('../.github/frozen-plugins.json', import.meta.url), 'utf8'),
+  );
+  assert.ok(
+    repoFrozen && typeof repoFrozen === 'object' && !Array.isArray(repoFrozen)
+    && repoFrozen.plugins && typeof repoFrozen.plugins === 'object' && !Array.isArray(repoFrozen.plugins),
+    '.github/frozen-plugins.json must contain a "plugins" object',
+  );
+
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'cindy-frozen-plugin-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const scriptPath = path.resolve(import.meta.dirname, '../.github/scripts/check-frozen-plugins.mjs');
+  const git = (...args) => execFileSync('git', args, { cwd: fixture, encoding: 'utf8' }).trim();
+  const write = (file, content) => {
+    const target = path.join(fixture, file);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, content);
+  };
+  const commit = (message = 'fixture') => {
+    git('add', '-A');
+    git('-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-qm', message);
+    return git('rev-parse', 'HEAD');
+  };
+  const runCheck = (baseSha, summaryPath) => spawnSync(
+    process.execPath,
+    [scriptPath, baseSha],
+    {
+      cwd: fixture,
+      encoding: 'utf8',
+      env: summaryPath ? { ...process.env, GITHUB_STEP_SUMMARY: summaryPath } : { ...process.env, GITHUB_STEP_SUMMARY: '' },
+    },
+  );
+
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.test');
+  write('google-gmail/ghost.json', JSON.stringify({ id: 'google-gmail' }));
+  write('google-gmail/main.js', '// v1\n');
+  write('qq-mail/ghost.json', JSON.stringify({ id: 'qq-mail' }));
+  write('qq-mail/main.js', '// v1\n');
+  write('LICENSE', 'license\n');
+  const initialBase = commit('initial');
+
+  // Bootstrap PR adding .github/frozen-plugins.json without touching google-gmail passes.
+  git('checkout', '-qb', 'add-freeze', initialBase);
+  write('.github/frozen-plugins.json', JSON.stringify(FROZEN_PLUGIN_FIXTURE, null, 2));
+  commit('add freeze');
+  const bootstrap = runCheck(initialBase);
+  assert.equal(bootstrap.status, 0, bootstrap.stderr);
+
+  // Merge freeze into main.
+  git('checkout', '-q', 'main');
+  git('-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'merge', '--no-ff', '-qm', 'merge freeze', 'add-freeze');
+  const frozenBase = git('rev-parse', 'HEAD');
+
+  // Updating another plugin or root LICENSE passes.
+  git('checkout', '-qb', 'other-plugin', frozenBase);
+  write('qq-mail/main.js', '// v2\n');
+  write('LICENSE', 'updated license\n');
+  commit('update qq-mail');
+  assert.equal(runCheck(frozenBase).status, 0);
+
+  // Modifying google-gmail is blocked with clear bilingual output and summary.
+  git('checkout', '-qb', 'gmail-update', frozenBase);
+  write('google-gmail/main.js', '// v2\n');
+  commit('update gmail');
+  const summaryPath = path.join(fixture, 'summary.md');
+  const blocked = runCheck(frozenBase, summaryPath);
+  assert.equal(blocked.status, 1, 'updating a frozen plugin must fail CI');
+  assert.match(blocked.stderr, /::error title=Frozen plugin update blocked \(google-gmail\)::/);
+  assert.match(blocked.stderr, /google-gmail\/main\.js/);
+  assert.match(blocked.stderr, /Google OAuth/);
+  assert.match(blocked.stderr, /推进功能/);
+  assert.match(blocked.stderr, /reopen/i);
+  const summary = readFileSync(summaryPath, 'utf8');
+  assert.match(summary, /google-gmail/);
+  assert.match(summary, /Google OAuth/);
+
+  // Attempting to delete .github/frozen-plugins.json in the same PR cannot bypass the gate.
+  rmSync(path.join(fixture, '.github/frozen-plugins.json'));
+  commit('attempt bypass');
+  const bypass = runCheck(frozenBase);
+  assert.equal(bypass.status, 1, 'deleting frozen-plugins.json in a gmail PR must not bypass');
+
+  // Dedicated unfreeze PR that only removes google-gmail from frozen-plugins.json passes.
+  git('checkout', '-qb', 'unfreeze-gmail', frozenBase);
+  write('.github/frozen-plugins.json', JSON.stringify({ plugins: {} }, null, 2));
+  commit('unfreeze gmail');
+  assert.equal(runCheck(frozenBase).status, 0, 'dedicated unfreeze PR must pass');
+
+  // Malformed .github/frozen-plugins.json fails validation.
+  git('checkout', '-qb', 'malformed-freeze', frozenBase);
+  write('.github/frozen-plugins.json', JSON.stringify({ plugins: { 'google-gmail': { reasonZh: '' } } }));
+  commit('malformed freeze');
+  const malformed = runCheck(frozenBase);
+  assert.notEqual(malformed.status, 0, 'malformed frozen-plugins.json must fail');
+});
+
+test('Global publisher skips frozen plugins on push and manual workflow_dispatch', (t) => {
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'cindy-frozen-publish-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: fixture, encoding: 'utf8' }).trim();
+  const write = (file, content) => {
+    const target = path.join(fixture, file);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, content);
+  };
+  const commit = () => {
+    git('add', '-A');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false',
+      '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'fixture');
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q');
+  write('google-gmail/ghost.json', JSON.stringify({ id: 'google-gmail' }));
+  write('qq-mail/ghost.json', JSON.stringify({ id: 'qq-mail' }));
+  write('LICENSE', 'v1');
+  write('.github/frozen-plugins.json', JSON.stringify(FROZEN_PLUGIN_FIXTURE, null, 2));
+  const base = commit();
+  write('google-gmail/main.js', '// change');
+  const gmailChanged = commit();
+  write('LICENSE', 'v2');
+  const sharedChanged = commit();
+  write('.github/frozen-plugins.json', JSON.stringify({ plugins: {} }, null, 2));
+  const unfrozen = commit();
+  write('google-gmail/main.js', '// resumed');
+  const gmailResumed = commit();
+
+  const script = globalWorkflow.split('      - name: Build plugin matrix')[1]
+    .split('          script: |\n')[1].split('\n  package:')[0];
+  const detect = (event, before, after) => JSON.parse(execFileSync(process.execPath, [
+    '-e', `const core = { info() {}, warning() {} }; console.log(JSON.stringify((() => {
+${script}
+})()));`,
+  ], { cwd: fixture, encoding: 'utf8', env: { ...process.env, EVENT_NAME: event, BEFORE_SHA: before, AFTER_SHA: after } }))
+    .map(({ directory }) => directory);
+
+  assert.deepEqual(detect('push', base, gmailChanged), []);
+  assert.deepEqual(detect('push', gmailChanged, sharedChanged), ['qq-mail']);
+  assert.deepEqual(detect('workflow_dispatch', base, sharedChanged), ['qq-mail']);
+  assert.deepEqual(detect('push', unfrozen, gmailResumed), ['google-gmail']);
+  assert.deepEqual(detect('workflow_dispatch', unfrozen, gmailResumed), ['google-gmail', 'qq-mail']);
+});
+
+test('contributor guidance posts bilingual freeze notice when PR updates a frozen plugin', (t) => {
+  const frozenPr = runGuidance(t, {
+    'frozen-plugins.json': FROZEN_PLUGIN_FIXTURE,
+    'files.json': `${JSON.stringify([{ status: 'modified', filename: 'README.md' }])}\n${JSON.stringify([{ status: 'modified', filename: 'google-gmail/main.js' }])}\n`,
+  });
+  assert.equal(frozenPr.result.status, 0, frozenPr.result.stderr);
+  assert.match(frozenPr.posted, /Plugin update temporarily frozen \/ 插件更新暂已冻结：`google-gmail`/);
+  assert.match(frozenPr.posted, /Google OAuth/);
+  assert.match(frozenPr.posted, /推进功能/);
+  assert.match(frozenPr.posted, /自动重新 open/);
+  assert.match(frozenPr.posted, /Repository-wide gates/);
+  assert.doesNotMatch(frozenPr.posted, /No DCO or fork-run action detected/);
+
+  const renamedPr = runGuidance(t, {
+    'frozen-plugins.json': FROZEN_PLUGIN_FIXTURE,
+    'files.json': [{ status: 'renamed', previous_filename: 'google-gmail/old.js', filename: 'docs/moved.js' }],
+  });
+  assert.equal(renamedPr.result.status, 0, renamedPr.result.stderr);
+  assert.match(renamedPr.posted, /Plugin update temporarily frozen \/ 插件更新暂已冻结：`google-gmail`/);
+
+  const unrelatedPr = runGuidance(t, {
+    'frozen-plugins.json': FROZEN_PLUGIN_FIXTURE,
+    'files.json': [{ status: 'modified', filename: 'qq-mail/main.js' }],
+  });
+  assert.equal(unrelatedPr.result.status, 0, unrelatedPr.result.stderr);
+  assert.doesNotMatch(unrelatedPr.posted, /Plugin update temporarily frozen/);
+  assert.match(unrelatedPr.posted, /No DCO or fork-run action detected/);
+
+  const missingConfig = runGuidance(t, {
+    'frozen-plugins.json': null,
+    'files.json': [{ status: 'modified', filename: 'google-gmail/main.js' }],
+  });
+  assert.equal(missingConfig.result.status, 0, missingConfig.result.stderr);
+  assert.doesNotMatch(missingConfig.posted, /Plugin update temporarily frozen/);
+});
+
+test('eval-bank sync workflow stays least-privilege, pinned, validates auth before push, supports zero-secret handoff, and recovers missing PRs', (t) => {
+  const syncWorkflow = readFileSync(new URL('sync-eval-bank.yml', workflowRoot), 'utf8');
+  const checkoutRef = '3d3c42e5aac5ba805825da76410c181273ba90b1';
+  assert.match(syncWorkflow, new RegExp(`actions/checkout@${checkoutRef}`));
+  assert.doesNotMatch(syncWorkflow, /actions\/checkout@v\d+/);
+  assert.doesNotMatch(syncWorkflow, /pull_request_target|id-token: write|CINDY_PLUGIN_(?:PLATFORM|SERVER)_URL_CN/);
+  assert.match(syncWorkflow, /repository_dispatch:/);
+  assert.match(syncWorkflow, /eval-bank-release/);
+  assert.match(syncWorkflow, /schedule:/);
+  assert.match(syncWorkflow, /workflow_dispatch:/);
+  assert.match(syncWorkflow, /pull-requests:\s*read/);
+  assert.doesNotMatch(syncWorkflow, /pull-requests:\s*write/);
+  assert.match(syncWorkflow, /git -c "http\.https:\/\/github\.com\/\.extraheader=\$\{auth_header\}" diff --quiet "refs\/remotes\/origin\/\$\{branch\}" -- eval-lab\/|git diff --quiet "refs\/remotes\/origin\/\$\{branch\}" -- eval-lab\//);
+  assert.match(syncWorkflow, /node \.github\/scripts\/sync-eval-bank\.mjs/);
+  assert.match(syncWorkflow, /\.github\/scripts\/package-plugin\.sh eval-lab/);
+  assert.ok(
+    syncWorkflow.indexOf('node .github/scripts/check-frozen-plugins.mjs') < syncWorkflow.indexOf('push --force-with-lease'),
+    'sync workflow must verify repository gates before pushing',
+  );
+  assert.match(syncWorkflow, /BASE_SHA="\$\{base_sha\}" HEAD_SHA="\$\(git rev-parse HEAD\)" node --test \.tests\/plugin-contract\.test\.mjs/);
+
+  // Extract the `Commit, verify, and open PR or emit handoff` bash step and execute its
+  // real shell logic against a local bare git remote and stub gh/node shims.
+  const stepScript = syncWorkflow
+    .split('      - name: Commit, verify, and open PR or emit handoff\n')[1]
+    .split('        run: |\n')[1]
+    .replace(/^ {10}/gm, '');
+
+  const runSyncStep = ({ customToken, repoPushPerm = 'true', openPrNumber = '', branchExists = false, dirtyMatchRemote = false, failPrCreate = false } = {}) => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'cindy-sync-workflow-step-'));
+    t.after(() => rmSync(tmp, { recursive: true, force: true }));
+    const remoteDir = path.join(tmp, 'origin.git');
+    const repoDir = path.join(tmp, 'repo');
+    const binDir = path.join(tmp, 'bin');
+    const runnerTemp = path.join(tmp, 'runner-temp');
+    const summaryFile = path.join(tmp, 'step-summary.md');
+    const ghLog = path.join(tmp, 'gh.log');
+    mkdirSync(remoteDir, { recursive: true });
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(runnerTemp, { recursive: true });
+    writeFileSync(summaryFile, '', 'utf8');
+    writeFileSync(ghLog, '', 'utf8');
+
+    execFileSync('git', ['init', '--bare', '-q', remoteDir]);
+    execFileSync('git', ['clone', '-q', remoteDir, repoDir]);
+    const git = (...args) => execFileSync('git', args, { cwd: repoDir, encoding: 'utf8' }).trim();
+    git('config', 'user.name', 'Fixture');
+    git('config', 'user.email', 'fixture@example.test');
+    const writeRepoFile = (rel, content) => {
+      const target = path.join(repoDir, rel);
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, content, 'utf8');
+    };
+    writeRepoFile('eval-lab/bank/catalog.json', '[]\n');
+    writeRepoFile('eval-lab/test/core.test.cjs', '// stub\n');
+    writeRepoFile('.tests/plugin-contract.test.mjs', '// stub\n');
+    writeRepoFile('.tests/localization.test.mjs', '// stub\n');
+    writeRepoFile('.tests/provisioning.test.mjs', '// stub\n');
+    writeRepoFile('.tests/publish-workflows.test.mjs', '// stub\n');
+    writeRepoFile('.github/scripts/check-source-size.mjs', '// stub\n');
+    writeRepoFile('.github/scripts/check-frozen-plugins.mjs', '// stub\n');
+    writeRepoFile('.github/scripts/package-plugin.sh', '#!/usr/bin/env bash\nexit 0\n');
+    chmodSync(path.join(repoDir, '.github/scripts/package-plugin.sh'), 0o755);
+    git('add', '.');
+    git('-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'init');
+    git('branch', '-M', 'main');
+    git('push', '-q', '-u', 'origin', 'main');
+
+    const syncTag = 'cindy-eval-v99-20261231';
+    const branch = `chore/sync-eval-bank-${syncTag}`;
+    if (branchExists) {
+      git('checkout', '-qb', branch);
+      writeRepoFile('eval-lab/bank/catalog.json', '[{"key":"q@v1"}]\n');
+      git('add', 'eval-lab/');
+      git('-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'prior sync');
+      git('push', '-q', 'origin', branch);
+      git('checkout', '-q', 'main');
+      git('branch', '-D', branch);
+    }
+    if (dirtyMatchRemote || !branchExists) {
+      writeRepoFile('eval-lab/bank/catalog.json', dirtyMatchRemote ? '[{"key":"q@v1"}]\n' : '[{"key":"q@v2"}]\n');
+    }
+
+    const ghShim = path.join(binDir, 'gh');
+    writeFileSync(ghShim, `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const token = process.env.GH_TOKEN || '';
+fs.appendFileSync(${JSON.stringify(ghLog)}, JSON.stringify({ token, args }) + '\\n');
+if (args[0] === 'api' && args[1]?.startsWith('repos/')) {
+  if (token === 'invalid-token') { process.stderr.write('401 Unauthorized\\n'); process.exit(1); }
+  console.log(${JSON.stringify(repoPushPerm)});
+  process.exit(0);
+}
+if (args[0] === 'pr' && args[1] === 'list') {
+  if (token === 'no-pr-perm') { process.stderr.write('403 Forbidden\\n'); process.exit(1); }
+  console.log(${JSON.stringify(openPrNumber)});
+  process.exit(0);
+}
+if (args[0] === 'pr' && args[1] === 'create') {
+  if (${failPrCreate ? 'true' : 'false'}) { process.stderr.write('502 Bad Gateway\\n'); process.exit(1); }
+  console.log('https://github.com/makecindy/cindy-official-plugins/pull/999');
+  process.exit(0);
+}
+if (args[0] === 'pr' && args[1] === 'edit') {
+  process.exit(0);
+}
+process.exit(1);
+`, 'utf8');
+    chmodSync(ghShim, 0o755);
+
+    const nodeShim = path.join(binDir, 'node');
+    writeFileSync(nodeShim, `#!${process.execPath}
+const { execFileSync } = require('node:child_process');
+const args = process.argv.slice(2);
+if (args[0] === '-e') {
+  execFileSync(${JSON.stringify(process.execPath)}, args, { stdio: 'inherit' });
+  process.exit(0);
+}
+if (args.includes('.tests/plugin-contract.test.mjs')) {
+  if (!/^[0-9a-f]{40}$/i.test(process.env.BASE_SHA || '') || !/^[0-9a-f]{40}$/i.test(process.env.HEAD_SHA || '')) {
+    process.stderr.write('Missing BASE_SHA or HEAD_SHA\\n');
+    process.exit(1);
+  }
+}
+process.exit(0);
+`, 'utf8');
+    chmodSync(nodeShim, 0o755);
+
+    const res = spawnSync('bash', ['-c', stepScript], {
+      cwd: repoDir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_STEP_SUMMARY: summaryFile,
+        CUSTOM_PR_TOKEN: customToken ?? '',
+        BUILTIN_TOKEN: 'builtin-gh-token',
+        GITHUB_REPOSITORY: 'makecindy/cindy-official-plugins',
+        SYNC_TAG: syncTag,
+        PREV_TAG: 'cindy-eval-v4-20261212',
+        INDEX_URL: `https://github.com/makecindy/eval-bank/releases/download/${syncTag}/index.json`,
+        INDEX_SHA256: 'a'.repeat(64),
+        SUMMARY_JSON: JSON.stringify({
+          changed: true,
+          previousTag: 'cindy-eval-v4-20261212',
+          tag: syncTag,
+          indexUrl: `https://github.com/makecindy/eval-bank/releases/download/${syncTag}/index.json`,
+          indexSha256: 'a'.repeat(64),
+          questionCount: 1,
+          addedQuestions: ['q@v1'],
+          removedQuestions: [],
+          updatedQuestions: [],
+        }),
+      },
+    });
+    const ghCalls = readFileSync(ghLog, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const remoteHeads = execFileSync('git', ['ls-remote', '--heads', remoteDir, branch], { encoding: 'utf8' }).trim();
+    return { res, ghCalls, remoteHeads, summary: readFileSync(summaryFile, 'utf8') };
+  };
+
+  // 1) Invalid EVAL_BANK_SYNC_TOKEN fails before pushing.
+  const invalidToken = runSyncStep({ customToken: 'invalid-token' });
+  assert.equal(invalidToken.res.status, 1);
+  assert.match(invalidToken.res.stdout, /EVAL_BANK_SYNC_TOKEN cannot access/);
+  assert.equal(invalidToken.remoteHeads, '', 'invalid token must abort before pushing branch');
+
+  // 2) Read-only Contents PAT fails before pushing.
+  const readOnlyToken = runSyncStep({ customToken: 'ro-token', repoPushPerm: 'false' });
+  assert.equal(readOnlyToken.res.status, 1);
+  assert.match(readOnlyToken.res.stdout, /lacks Contents write permission/);
+  assert.equal(readOnlyToken.remoteHeads, '', 'read-only token must abort before pushing branch');
+
+  // 3) Zero-secret mode warns before pushing, pushes verified branch, never calls gh pr create, and emits executable handoff.
+  const zeroSecret = runSyncStep({ customToken: '' });
+  assert.equal(zeroSecret.res.status, 0, zeroSecret.res.stderr);
+  assert.match(zeroSecret.res.stdout, /::warning::secrets\.EVAL_BANK_SYNC_TOKEN is not configured/);
+  assert.match(zeroSecret.res.stdout, /::notice title=Eval Bank Sync Handoff/);
+  assert.ok(zeroSecret.remoteHeads.includes('refs/heads/chore/sync-eval-bank-cindy-eval-v99-20261231'));
+  assert.equal(zeroSecret.ghCalls.some((c) => c.args[0] === 'pr' && (c.args[1] === 'create' || c.args[1] === 'edit')), false);
+  assert.match(zeroSecret.summary, /https:\/\/github\.com\/makecindy\/cindy-official-plugins\/compare\/main\.\.\.chore\/sync-eval-bank-cindy-eval-v99-20261231\?expand=1/);
+  assert.match(zeroSecret.summary, /gh pr create -R makecindy\/cindy-official-plugins/);
+  assert.match(zeroSecret.summary, /EVAL_BANK_SYNC_TOKEN/);
+
+  // 4) Zero-secret mode when an open PR already exists and branch matches exits cleanly with no noisy warning.
+  const zeroSecretExistingPr = runSyncStep({ customToken: '', branchExists: true, dirtyMatchRemote: true, openPrNumber: '777' });
+  assert.equal(zeroSecretExistingPr.res.status, 0, zeroSecretExistingPr.res.stderr);
+  assert.doesNotMatch(zeroSecretExistingPr.res.stdout, /::warning::/);
+  assert.match(zeroSecretExistingPr.res.stdout, /Open PR #777/);
+
+  // 5) Token mode recovers missing PR when previous run pushed the branch but failed before gh pr create.
+  const recoverPr = runSyncStep({ customToken: 'valid-sync-token', branchExists: true, dirtyMatchRemote: true, openPrNumber: '' });
+  assert.equal(recoverPr.res.status, 0, recoverPr.res.stderr);
+  assert.match(recoverPr.res.stdout, /skipping commit and push/);
+  const createCall = recoverPr.ghCalls.find((c) => c.args[0] === 'pr' && c.args[1] === 'create');
+  assert.ok(createCall, 'token mode must create missing PR even when commit/push was skipped');
+  assert.equal(createCall.token, 'valid-sync-token');
+});
+
+test('sync-eval-bank.mjs updates default bank, preview fixture across upgrades, preserves old pins, is idempotent, and fails closed on repin', async (t) => {
+  const { syncEvalBank } = await import('../.github/scripts/sync-eval-bank.mjs');
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'cindy-sync-eval-bank-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  cpSync(new URL('../eval-lab', import.meta.url), path.join(fixture, 'eval-lab'), { recursive: true });
+
+  const oldOnline = readFileSync(path.join(fixture, 'eval-lab/node/online.cjs'), 'utf8');
+  const oldDefaultUrl = oldOnline.match(/const DEFAULT_INDEX_URL='([^']+)';/)[1];
+  const oldDefaultSha = oldOnline.match(/\[DEFAULT_INDEX_URL\]:'([a-f0-9]{64})'/)[1];
+  const oldTag = oldDefaultUrl.split('/').slice(-2, -1)[0];
+
+  const nextTag = 'cindy-eval-v99-20261231';
+  const artName = `${'a'.repeat(64)}.zip`;
+  const fakeIndex = {
+    format: 'eval-lab-online-v1',
+    platform: 'any',
+    suite: nextTag,
+    questions: [
+      {
+        key: 'sample-opt@v1',
+        title: 'Sample Optimization Question',
+        revision: 'v1',
+        environment: 'any',
+        path: 'questions/sample-opt/v1',
+        sourceManifestSha256: 'b'.repeat(64),
+        files: { 'question.json': 'c'.repeat(64) },
+        layers: [{ artifact: artName, mount: '' }],
+      },
+    ],
+    artifacts: {
+      [artName]: {
+        url: `https://github.com/makecindy/eval-bank/releases/download/${nextTag}/${artName}`,
+        sha256: 'd'.repeat(64),
+        bytes: 1234,
+        expandedBytes: 4567,
+      },
+    },
+  };
+  const indexFile = path.join(fixture, 'next-index.json');
+  const rawIndex = JSON.stringify(fakeIndex);
+  writeFileSync(indexFile, rawIndex, 'utf8');
+  const wantSha = createHash('sha256').update(rawIndex, 'utf8').digest('hex');
+
+  const res1 = await syncEvalBank({ tag: nextTag, indexFile, repoRoot: fixture });
+  assert.equal(res1.changed, true);
+  assert.equal(res1.previousTag, oldTag);
+  assert.equal(res1.tag, nextTag);
+  assert.equal(res1.indexSha256, wantSha);
+
+  const newOnline = readFileSync(path.join(fixture, 'eval-lab/node/online.cjs'), 'utf8');
+  assert.ok(newOnline.includes(`const DEFAULT_INDEX_URL='https://github.com/makecindy/eval-bank/releases/download/${nextTag}/index.json';`));
+  assert.ok(newOnline.includes(`[DEFAULT_INDEX_URL]:'${wantSha}'`));
+  assert.ok(newOnline.includes(`'${oldDefaultUrl}':'${oldDefaultSha}'`), 'previous default pin must be preserved');
+  assert.ok(readFileSync(path.join(fixture, 'eval-lab/main.js'), 'utf8').includes(`const DEFAULT_INDEX='https://github.com/makecindy/eval-bank/releases/download/${nextTag}/index.json';`));
+
+  const catalog = JSON.parse(readFileSync(path.join(fixture, 'eval-lab/bank/catalog.json'), 'utf8'));
+  assert.equal(catalog.length, 1);
+  assert.equal(catalog[0].key, 'sample-opt@v1');
+  assert.equal(catalog[0].releaseHash, 'b'.repeat(64));
+
+  const readmeEn = readFileSync(path.join(fixture, 'eval-lab/README.md'), 'utf8');
+  assert.ok(readmeEn.includes(`/releases/tag/${nextTag}`));
+  assert.ok(readmeEn.includes(wantSha));
+  assert.ok(readmeEn.includes(`(older \`${oldTag}\`, `));
+  assert.doesNotMatch(readmeEn, /folder `cindy-eval-/);
+
+  const preview1 = readFileSync(path.join(fixture, 'eval-lab/dev/preview-fixture.js'), 'utf8');
+  assert.match(preview1, /const questions=\[\{"key":"sample-opt@v1","title":"Sample Optimization Question","revision":"v1"\}\]\.map\(q=>\(\{\.\.\.q,sourceKey:'preview-default'\}\)\);/);
+  assert.doesNotMatch(preview1, /opt-orca-dag-scheduler/);
+  assert.ok(preview1.includes('runs:[{sourceKey:\'preview-default\',runId:\'example1\',question:"Sample Optimization Question",questionId:"sample-opt",revision:"v1"'));
+
+  // Second consecutive upgrade updates both the question list and double-quoted example run
+  // (including embedded quotes, apostrophes, and $ tokens) and stays valid JS.
+  const nextTag2 = 'cindy-eval-v100-20270105';
+  const artName2 = `${'e'.repeat(64)}.zip`;
+  const title2 = 'Second "Quoted" & O\'Reilly $1 Question';
+  const fakeIndex2 = {
+    format: 'eval-lab-online-v1',
+    platform: 'any',
+    suite: nextTag2,
+    questions: [
+      {
+        key: 'second-opt@v2',
+        title: title2,
+        revision: 'v2',
+        environment: 'any',
+        path: 'questions/second-opt/v2',
+        sourceManifestSha256: 'f'.repeat(64),
+        files: { 'question.json': '0'.repeat(64) },
+        layers: [{ artifact: artName2, mount: '' }],
+      },
+      {
+        key: 'third-opt@v1',
+        title: 'Third Question',
+        revision: 'v1',
+        environment: 'any',
+        path: 'questions/third-opt/v1',
+        sourceManifestSha256: '1'.repeat(64),
+        files: { 'question.json': '2'.repeat(64) },
+        layers: [{ artifact: artName2, mount: '' }],
+      },
+    ],
+    artifacts: {
+      [artName2]: {
+        url: `https://github.com/makecindy/eval-bank/releases/download/${nextTag2}/${artName2}`,
+        sha256: '3'.repeat(64),
+        bytes: 2345,
+        expandedBytes: 5678,
+      },
+    },
+  };
+  const indexFile2 = path.join(fixture, 'next-index-2.json');
+  const rawIndex2 = JSON.stringify(fakeIndex2);
+  writeFileSync(indexFile2, rawIndex2, 'utf8');
+  const wantSha2 = createHash('sha256').update(rawIndex2, 'utf8').digest('hex');
+
+  const resUpgrade2 = await syncEvalBank({ tag: nextTag2, indexFile: indexFile2, repoRoot: fixture });
+  assert.equal(resUpgrade2.changed, true);
+  assert.equal(resUpgrade2.previousTag, nextTag);
+  assert.equal(resUpgrade2.tag, nextTag2);
+
+  const online2 = readFileSync(path.join(fixture, 'eval-lab/node/online.cjs'), 'utf8');
+  assert.ok(online2.includes(`[DEFAULT_INDEX_URL]:'${wantSha2}'`));
+  assert.ok(online2.includes(`'https://github.com/makecindy/eval-bank/releases/download/${nextTag}/index.json':'${wantSha}'`));
+  assert.ok(online2.includes(`'${oldDefaultUrl}':'${oldDefaultSha}'`));
+
+  const preview2 = readFileSync(path.join(fixture, 'eval-lab/dev/preview-fixture.js'), 'utf8');
+  assert.doesNotMatch(preview2, /sample-opt@v1/);
+  assert.ok(preview2.includes(`runs:[{sourceKey:'preview-default',runId:'example1',question:${JSON.stringify(title2)},questionId:"second-opt",revision:"v2"`));
+  const previewWindow = {};
+  new Function('window', preview2)(previewWindow);
+  assert.deepEqual(
+    previewWindow.__previewState.banks[0].questions.map((q) => q.key),
+    ['second-opt@v2', 'third-opt@v1'],
+  );
+  assert.equal(previewWindow.__previewState.runs[0].question, title2);
+  assert.equal(previewWindow.__previewState.runs[0].questionId, 'second-opt');
+  assert.equal(previewWindow.__previewState.runs[0].revision, 'v2');
+
+  // Re-running with the same index is a no-op.
+  const res2 = await syncEvalBank({ tag: nextTag2, indexFile: indexFile2, repoRoot: fixture });
+  assert.equal(res2.changed, false);
+
+  // Downgrading to an older tag without --allow-downgrade is skipped.
+  const resDown = await syncEvalBank({ tag: nextTag, indexFile, repoRoot: fixture });
+  assert.equal(resDown.changed, false);
+  assert.match(resDown.skippedReason, /older than current/);
+
+  // Attempting to silently repin an already-pinned immutable release fails closed.
+  const tamperedFile = path.join(fixture, 'tampered-index.json');
+  writeFileSync(tamperedFile, JSON.stringify({ ...fakeIndex2, suite: `${nextTag2}-tampered` }), 'utf8');
+  await assert.rejects(
+    syncEvalBank({ tag: nextTag2, indexFile: tamperedFile, repoRoot: fixture }),
+    /Refusing to overwrite pinned SHA-256/,
+  );
+
+  // Unrecognized preview-fixture.js structure fails closed rather than leaving stale questions/runs.
+  const { updatePreviewFixture } = await import('../.github/scripts/sync-eval-bank.mjs');
+  assert.throws(
+    () => updatePreviewFixture('const other=[];', [{ key: 'a@v1', title: 'A', revision: 'v1' }]),
+    /Could not locate questions array/,
+  );
+  assert.throws(
+    () => updatePreviewFixture('const questions=[];', [{ key: 'a@v1', title: 'A', revision: 'v1' }]),
+    /Could not locate preview example1 run/,
+  );
 });
 

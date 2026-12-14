@@ -20,6 +20,9 @@
     "herdr": {
       "audience": { "emails": [] }
     },
+    "cindy-hooks": {
+      "audience": { "emails": [] }
+    },
     "cindy-herdr": {
       "audience": { "emails": [] }
     },
@@ -144,6 +147,16 @@
       }
     },
     "agentcompass": {
+      "audience": {
+        "emails": []
+      }
+    },
+    "feishu": {
+      "audience": {
+        "emails": []
+      }
+    },
+    "eval-lab": {
       "audience": {
         "emails": []
       }

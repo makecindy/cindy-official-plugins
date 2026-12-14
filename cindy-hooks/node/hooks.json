@@ -1,0 +1,36 @@
+{
+  "hooks": {
+    "TaskStateChanged": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cindy:receiver",
+            "selectionWithdrawal": true
+          }
+        ]
+      }
+    ],
+    "SelectedSessionChanged": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cindy:receiver",
+            "selectionWithdrawal": true
+          }
+        ]
+      }
+    ],
+    "HarnessEvent": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cindy:receiver"
+          }
+        ]
+      }
+    ]
+  }
+}
