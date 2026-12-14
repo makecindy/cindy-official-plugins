@@ -4,7 +4,7 @@
   "name": "Antigravity",
   "description": "Run Cindy tasks with the Google Antigravity CLI (agy) installed on this computer, either signed in with your Google account or paired with Cindy's Gemini API providers. Remote and shared tasks use the Cindy tools provided for the task.",
   "version": "0.9.0",
-  "releaseNotes": "Enables hybrid host model routing (google-generative-ai) so Antigravity can also run local tasks backed by Cindy's Google Gemini API providers through a per-session loopback proxy while keeping its Google account sign-in pool and quota tracking intact.",
+  "releaseNotes": "Adds local Enterprise Gateway accounts on Windows with HTTPS by default, explicit HTTP consent and protected credentials. Improves gateway model discovery, error reporting, account recovery and session isolation. Existing HTTP accounts require sign-in and confirmation.",
   "minCindyVersion": "0.1.148",
   "icon": "icon.png",
   "locales": {
@@ -15,6 +15,8 @@
   },
   "entry": "main.js",
   "launch": "resident",
+  "form": true,
+  "confirm": true,
   "settingsHtml": "settings.html",
   "node": {
     "entry": "worker.js",

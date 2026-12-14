@@ -16,10 +16,6 @@
  *   main -> { type: 'custom-path-result', reqId, ok, snapshot?, error?, detail? }
  *   main -> { type: 'locale-changed' }
  *
- * Accounts are managed in Cindy's Model Providers: the engine publishes agy's Google sign-in as its
- * account method and Cindy signs accounts in through the worker (see worker.js). Neither this page
- * nor the settings page signs in or out; the settings page only points to Model Providers, and
- * snapshot.signInRequired tells it that no signed-in account could list the models.
  */
 (function () {
   'use strict';
@@ -73,6 +69,20 @@
   var modelSessionId = null;
   var modelsListedAt = 0;
   var modelsInflight = null;
+  var gatewayCatalogs = [];
+
+  function displayCatalogs(raw) {
+    if (!Array.isArray(raw)) return [];
+    var now = Date.now();
+    return raw.filter(function (item) {
+      return item && /^[a-f0-9]{64}$/.test(item.id) && typeof item.at === 'number'
+        && item.at <= now && now - item.at < 86400000;
+    }).slice(-32).map(function (item) {
+      var list = sanitizeModes(item.modes);
+      return { id: item.id, at: item.at, models: sanitizeModels(item.models), modes: list,
+        defaultMode: list.includes(item.defaultMode) ? item.defaultMode : undefined };
+    });
+  }
 
   function sanitizeModels(raw) {
     if (!Array.isArray(raw)) return [];
@@ -111,6 +121,7 @@
     .then(function (response) { return response.ok ? response.json() : null; })
     .then(function (saved) {
       if (!saved || typeof saved !== 'object') return;
+      gatewayCatalogs = displayCatalogs(saved.gatewayCatalogs);
       if (Array.isArray(saved.models)) models = sanitizeModels(saved.models);
       if (typeof saved.modelSessionId === 'string') modelSessionId = saved.modelSessionId.slice(0, 128);
       if (typeof saved.modelsListedAt === 'number') modelsListedAt = saved.modelsListedAt;
@@ -121,6 +132,7 @@
 
   function saveState() {
     var state = { models: models || [], modes: modes || [], modelsListedAt: modelsListedAt };
+    if (gatewayCatalogs.length) state.gatewayCatalogs = gatewayCatalogs;
     if (defaultMode) state.defaultMode = defaultMode;
     if (modelSessionId) state.modelSessionId = modelSessionId;
     return fetch('/kv', { method: 'PUT', body: JSON.stringify(state) }).catch(function () { /* best effort */ });
@@ -200,6 +212,12 @@
           kind: 'browser',
         }],
       };
+      if (result.gatewayAccounts) {
+        entry.accounts.methods.push({
+          id: 'enterprise-gateway', kind: 'secret', label: 'Enterprise Gateway',
+          secretLabel: locale === 'zh-CN' ? 'API 密钥（下一步填写网关地址）' : 'API key (enter gateway URL next)',
+        });
+      }
     }
     if (entry.available && supportsRemoteWorkspace(result.version)) {
       entry.remoteWorkspace = true;
@@ -246,6 +264,9 @@
   function sanitizeResult(raw) {
     var result = {
       available: raw.available === true,
+      gatewayMode: raw.gatewayMode,
+      systemSettings: raw.systemSettings === true,
+      gatewayAccounts: raw.gatewayAccounts === true && typeof cindy.form === 'function',
       path: shortString(raw.path, 1024),
       customPath: shortString(raw.customPath, 1024),
       customPathConfigured: raw.customPathConfigured === true,
@@ -271,6 +292,7 @@
       ok: lastError === null && lastResult !== null,
       result: lastResult,
       signInRequired: signInRequired,
+      gatewayDialogError: gatewayDialogError,
       publish: lastPublish,
       error: lastError,
       checkedAt: lastCheckedAt,
@@ -355,6 +377,7 @@
         models = null;
         modes = null;
         defaultMode = null;
+        gatewayCatalogs = [];
         modelsListedAt = 0;
         modelSessionId = null;
         signInRequired = false;
@@ -405,7 +428,8 @@
       .then(function () {
         return cindy.node.request({
           method: 'listModels',
-          params: modelSessionId ? { sessionId: modelSessionId } : {},
+          params: Object.assign(modelSessionId ? { sessionId: modelSessionId } : {},
+            gatewayCatalogs.length ? { gatewayCatalogs: displayCatalogs(gatewayCatalogs) } : {}),
           timeoutMs: MODELS_TIMEOUT_MS,
         });
       })
@@ -418,6 +442,7 @@
           return undefined;
         }
         if (!result || result.supported !== true || !Array.isArray(result.models)) return undefined;
+        gatewayCatalogs = displayCatalogs(result.gatewayCatalogs);
         var next = sanitizeModels(result.models);
         var nextModes = sanitizeModes(result.modes);
         var nextDefault = nextModes.indexOf(result.defaultMode) !== -1 ? result.defaultMode : null;
@@ -604,6 +629,15 @@
       if (handleCliMaintenance(data)) return;
       if (!data || typeof data !== 'object') return;
       if (typeof data.reqId !== 'string' || data.reqId.length > 64) return;
+      if (data.type === 'gateway-mode-request') {
+        channel.postMessage({ type: 'gateway-mode-ack', reqId: data.reqId });
+        if (!remember(data.reqId)) return;
+        nodeCall('saveGatewayMode', { params: { mode: data.mode } }).then(function (saved) {
+          if (saved && saved.ok && lastResult) lastResult.gatewayMode = saved.mode;
+          channel.postMessage({ type: 'gateway-mode-result', reqId: data.reqId, ok: Boolean(saved && saved.ok), mode: saved && saved.mode });
+        });
+        return;
+      }
       if (data.type === 'detect-request') {
         channel.postMessage({ type: 'detect-ack', reqId: data.reqId });
         if (!remember(data.reqId)) return;
@@ -643,13 +677,165 @@
     };
   }
 
+  var gatewayDialog = null;
+  var gatewayDialogError = null;
+
+  function recordDialogFailure(code) {
+    gatewayDialogError = code === 'BUSY' || code === 'RATE_LIMITED' ? 'busy' : 'failed';
+    return gatewayDialogError;
+  }
+
+  function endEnrollment(id, failure) {
+    return nodeCall('finishGatewayEnrollment', { params: failure ? { id: id, failure: failure } : { id: id, cancelled: true } });
+  }
+
+  async function requestGatewayAddress(params, dialog) {
+    var zh = locale === 'zh-CN';
+    var warning = zh
+      ? '默认使用 HTTPS。内网若需 HTTP，请填写 http:// 开头的地址并开启下方开关。'
+      : 'Defaults to HTTPS. For HTTP, enter an http:// URL and enable HTTP below.';
+    var policy = params.managed
+      ? (zh ? '系统网关已启用，仅加密保存，暂不验证或使用此账号。' : 'Managed gateway active. Save only, without verification.')
+      : '';
+    var errors = {
+      'invalid-address': ['地址无效。请输入基础地址，去掉用户信息、查询参数和片段。', 'Invalid URL. Omit credentials, query and fragment.'],
+      'http-disabled': ['HTTP 默认关闭。请开启「允许 HTTP」并确认风险，或使用 HTTPS。', 'HTTP is off. Enable HTTP and confirm the risk, or use HTTPS.'],
+      'bound-address': params.repair
+        ? ['已恢复确认过的网关地址和账号名称。更换账号请取消后重新添加。', 'Restored the confirmed URL and account name. Cancel and add a new account to change them.']
+        : ['密钥已绑定原地址。要更换地址，请取消后重新添加账号。', 'Key bound to original URL. Cancel and add the account again to change it.'],
+      redirect: ['网关返回重定向，已阻止。请取消后用最终地址重新添加。', 'Redirect blocked. Cancel and add the account with the final URL.'],
+      'repair-managed': ['系统管理配置生效期间无法验证新密钥，请暂缓修复。', 'Cannot verify a replacement key while managed settings are active.'],
+      'changed-account': ['更换地址或名称需要新建账号。', 'Add another account to change the address or name.'],
+      'http-401': ['网关拒绝认证（401）。请检查地址，或取消后重新输入密钥。', 'The gateway rejected authentication (401). Check the URL or cancel and enter the key again.'],
+      'http-403': ['网关拒绝访问（403）。请确认账号有权列出模型。', 'Access denied (403). Check permission to list models.'],
+      'http-404': ['找不到模型列表（404）。请检查基础地址和路径。', 'Model list not found (404). Check the base URL and path.'],
+      timeout: ['请求模型列表超时，请检查网络后重试。', 'Model discovery timed out. Check connectivity and retry.'],
+      network: ['无法连接网关，请核对地址、端口及网络。', 'Cannot reach the gateway. Check the address, port and network.'],
+      tls: ['网关 TLS 验证失败，请检查证书和地址。', 'Gateway TLS verification failed. Check the certificate and URL.'],
+      unconfirmed: ['agy 没有确认网关和可用模型。请检查 CLI 版本及网关配置。', 'agy could not verify the gateway or its models. Check the CLI and gateway settings.'],
+      catalog: ['网关未返回可用模型。请检查模型列表接口及权限。', 'No usable models. Check the gateway model list and permissions.'],
+      storage: ['Windows 加密或保存账号失败。请检查账号目录权限。', 'Windows could not protect or save the account. Check directory permissions.'],
+      managed: ['系统网关配置已变化，请取消后重新添加。', 'System configuration changed. Cancel and add the account again.'],
+      cli: ['无法完成 agy 验证，请检查 CLI 安装和网络。', 'agy verification failed. Check the CLI and network.'],
+    };
+    var feedback = params.repair
+      ? (zh ? '无法读取原凭证。请输入原地址、账号名称并确认修复，验证成功后才会替换。' : 'Cannot read the saved credential. Enter the original URL and name. Replacement requires confirmation and verification.')
+      : '';
+    var name = params.name || '';
+    var url = params.url || '';
+    var allowHttp = false;
+    var finished = false;
+    var failure = 'failed';
+    var boundUrl;
+    var boundName;
+    try {
+      while (!dialog.ended) {
+        var answer = await cindy.form({
+          title: 'Enterprise Gateway',
+          description: [feedback, policy, warning].filter(Boolean).join(' ').slice(0, 300),
+          fields: [
+            { type: 'text', key: 'url', label: zh ? '网关地址' : 'Gateway URL', required: true, maxLength: 1000, placeholder: 'https://gateway.example.test' },
+            { type: 'text', key: 'name', label: zh ? '账号名称' : 'Account name', maxLength: 32, placeholder: zh ? '选填' : 'Optional' },
+            { type: 'switch', key: 'allowHttp', label: zh ? '允许 HTTP' : 'Allow HTTP' },
+          ],
+          values: { url: url, name: name, allowHttp: allowHttp },
+          submitText: params.managed ? (zh ? '仅保存' : 'Save only') : (zh ? '验证并添加' : 'Verify & add'),
+        });
+        if (dialog.ended) return;
+        if (!answer?.ok) {
+          failure = recordDialogFailure(answer?.errorCode);
+          return;
+        }
+        if (answer.outcome !== 'submit') {
+          failure = null;
+          return;
+        }
+        name = answer.values.name;
+        allowHttp = answer.values.allowHttp === true;
+        var submission = {
+          id: params.id, url: answer.values.url, name: name, allowHttp: allowHttp, acknowledgedPolicy: params.managed === true,
+        };
+        var result = await nodeCall('finishGatewayEnrollment', { timeoutMs: 90000, params: submission });
+        if (dialog.ended) return;
+        if (result?.error === 'confirm-http' || result?.error === 'confirm-repair') {
+          var http = result.origin?.startsWith('http://');
+          var repair = result.error === 'confirm-repair';
+          if ((http && !allowHttp) || !result.token || !result.origin || typeof cindy.confirm !== 'function') return;
+          var risk = http ? (zh ? 'HTTP 会明文传输密钥和对话内容，仅限可信网络。' : 'HTTP exposes keys and messages. Use only on trusted networks.') : '';
+          var action = repair ? (zh ? '原凭证无法读取。验证成功后替换，确认修复？' : 'Saved key unreadable. Replace after verification?') : (zh ? '确认连接？' : 'Connect?');
+          var body = [result.origin, risk, action].filter(Boolean).join(' ');
+          if (body.length > 300) {
+            body = result.origin + (http ? (zh ? ' 明文传输密钥。' : ' Key sent in clear.') : '')
+              + (repair ? (zh ? ' 确认修复？' : ' Replace key?') : '');
+          }
+          var decision = await cindy.confirm({
+            body: body,
+            danger: true,
+            confirmText: repair ? (zh ? '验证并修复' : 'Verify & fix') : (zh ? '接受风险并启用' : 'Allow HTTP'),
+            cancelText: zh ? '取消' : 'Cancel',
+          });
+          if (dialog.ended) return;
+          if (!decision?.ok) {
+            failure = recordDialogFailure(decision?.errorCode);
+            return;
+          }
+          if (decision.confirmed !== true) {
+            failure = null;
+            return;
+          }
+          result = await nodeCall('finishGatewayEnrollment', {
+            timeoutMs: 90000, params: { ...submission, confirmation: result.token },
+          });
+        }
+        if (dialog.ended || !result) return;
+        if (result.ok || result.error === 'inactive') {
+          finished = true;
+          return;
+        }
+        if (!['invalid-address', 'changed-account', 'bound-address', 'http-disabled', 'managed', 'repair-managed'].includes(result.error)) {
+          boundUrl = answer.values.url;
+          if (params.repair) boundName = name || '';
+        }
+        if (result.error === 'changed-account') name = params.name || '';
+        if (result.error === 'bound-address' && boundName !== undefined) name = boundName;
+        url = params.url || boundUrl || (result.error === 'invalid-address' ? '' : answer.values.url);
+        var reason = errors[result.error];
+        feedback = reason ? reason[zh ? 0 : 1] : /^http-[45]\d\d$/.test(result.error)
+          ? (zh ? '网关请求失败，HTTP ' : 'Gateway request failed, HTTP ') + result.error.slice(5)
+          : errors.cli[zh ? 0 : 1];
+        await new Promise(function (resolve) { setTimeout(resolve, 1100); });
+      }
+    } finally {
+      if (!finished && !dialog.ended) await endEnrollment(params.id, failure);
+    }
+  }
+
   cindy.onHostMessage(function (message) {
+    if (message?.type === 'event' && message.name === 'node-notification' && message.method === 'gateway-enrollment-ended') {
+      if (gatewayDialog && gatewayDialog.id === message.params?.id) gatewayDialog.ended = true;
+      return;
+    }
+    if (message?.type === 'event' && message.name === 'node-notification' && message.method === 'gateway-enrollment') {
+      var id = message.params?.id;
+      if (typeof id !== 'string' || gatewayDialog?.id === id) return;
+      if (gatewayDialog) {
+        endEnrollment(id, recordDialogFailure('BUSY'));
+        return;
+      }
+      gatewayDialogError = null;
+      var dialog = { id: id, ended: false };
+      gatewayDialog = dialog;
+      requestGatewayAddress(message.params, dialog).catch(function () {}).finally(function () {
+        if (gatewayDialog === dialog) gatewayDialog = null;
+      });
+      return;
+    }
     if (handleCliProgress(message)) return;
     if (message && message.type === 'event' && message.name === 'node-notification' && message.method === 'account-ready') {
       // An account just signed in. A listing still running may have started before that sign-in and
       // answer "not signed in", so list again once it has ended instead of joining it.
       stateLoaded.then(function () { return modelsInflight; }).then(function () {
-        if (lastResult && lastResult.available && (signInRequired || !models || !models.length)) return refreshModels('force');
+        if (lastResult && lastResult.available && (message.params?.gateway || signInRequired || !models || !models.length)) return refreshModels('force');
       });
       return;
     }

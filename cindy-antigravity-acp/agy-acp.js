@@ -38,8 +38,9 @@ const {
   ensureAccountSubdirs,
   parseAccountDirArg,
 } = require('./agy-account-dir.js');
+const { gatewayLogReader } = require('./agy-probe-log.js');
 const { accountErrorRelay, isolationViolationLine } = require('./agy-account-errors.js');
-const { acpArgsFor, createIsolatedCwd, detectAgy, readCustomAgyConfig, resolveAgy, spawnAgy, killTree } = require('./resolve-agy.js');
+const { GATEWAY_DATA_DIR, acpArgsFor, createIsolatedCwd, detectAgy, readCustomAgyConfig, resolveAgy, spawnAgy, killTree } = require('./resolve-agy.js');
 const remoteWorkspace = require('./remote-workspace.js');
 
 /** agy normally exits right after stdin closes; force it if it lingers. */
@@ -101,24 +102,25 @@ function createHostRoutedTaskLog() {
   };
 }
 
-function hostRoutedAppDataDir() {
+function hostRoutedAppDataDir(route) {
   const home = process.platform === 'win32'
     ? (process.env.USERPROFILE || os.homedir())
     : (process.env.HOME || os.homedir());
-  return path.join(home, '.gemini', HOST_ROUTED_APP_DATA_DIR_NAME);
+  return path.join(home, '.gemini', route.gateway ? GATEWAY_DATA_DIR : HOST_ROUTED_APP_DATA_DIR_NAME);
 }
 
 function run(agyPath, options) {
   const hostModelRoute = options && options.hostModelRoute ? options.hostModelRoute : null;
-  const verification = hostModelRoute
+  const verification = hostModelRoute || options?.gatewayAccount
     ? null
     : createVerification(agyPath, options && options.accountDir ? { accountDir: options.accountDir } : undefined);
-  const hostLog = hostModelRoute ? createHostRoutedTaskLog() : null;
+  const hostLog = hostModelRoute || options?.gatewayAccount ? createHostRoutedTaskLog() : null;
   const taskLog = verification ? verification.taskLog : (hostLog ? hostLog.taskLog : null);
   const isolatedCwd = options && typeof options.cwd === 'string' && options.cwd
     ? null
     : createIsolatedCwd('cindy-agy-cwd-', { parentDir: verification?.dir || hostLog?.dir });
   const disposeDiagnostics = () => {
+    options?.gatewayTransport?.close();
     isolatedCwd?.dispose();
     verification?.dispose();
     hostLog?.dispose();
@@ -201,9 +203,12 @@ function run(agyPath, options) {
     });
   });
 
-  const hostRoutingRelay = hostModelRoute ? createHostRoutingRelay(hostModelRoute) : null;
+  const readGateway = gatewayLogReader(taskLog, options?.gatewayAccount?.url);
+  const hostRoutingRelay = hostModelRoute
+    ? createHostRoutingRelay(hostModelRoute, () => readGateway().authenticated)
+    : null;
   const effectiveAppDataDir = hostModelRoute
-    ? hostRoutedAppDataDir()
+    ? hostRoutedAppDataDir(hostModelRoute)
     : remoteWorkspace.sourceAppDataDir(options && options.accountDir ? { accountDir: options.accountDir } : undefined);
   const { detach: detachSteering, relay: stdoutRelay } = attachSteering(
     process.stdin,
@@ -211,9 +216,11 @@ function run(agyPath, options) {
     child,
     () => stop('SIGTERM'),
     accountErrorRelay(Date.now, {
+      readGateway,
       ...(taskLog ? { taskLog } : {}),
+      ...(options?.gatewayAccount ? { gatewayUrl: options.gatewayAccount.url } : {}),
       ...(hostModelRoute ? { hostRouted: true } : {}),
-      ...(!hostModelRoute && options && options.accountDir ? {
+      ...(!hostModelRoute && !options?.gatewayAccount && options?.accountDir ? {
         accountDir: options.accountDir,
         onIsolationViolation: (violation) => {
           try {
@@ -243,7 +250,16 @@ function run(agyPath, options) {
   child.stdin.on('error', () => {
     // EPIPE after agy exited; the exit handler takes care of shutting down.
   });
-  child.stderr.pipe(process.stderr, { end: false });
+  if (options?.gatewayAccount) {
+    const reported = new Set();
+    child.stderr.on('data', chunk => {
+      const category = /out of memory|access denied|permission denied|panic:|fatal error|certificate verify failed|connection refused/i.exec(chunk.toString())?.[0].toLowerCase();
+      if (!category || reported.has(category)) return;
+      reported.add(category);
+      process.stderr.write('[agy-acp] Gateway CLI diagnostic: ' + category + '\n');
+    });
+  }
+  else child.stderr.pipe(process.stderr, { end: false });
 
   process.stdin.on('end', () => {
     // pipe() has already ended agy's stdin; agy treats that as disconnect.
@@ -332,7 +348,7 @@ async function runRemoteWorkspace(options) {
   });
 }
 
-function resolveAccountLaunchOptions() {
+async function resolveAccountLaunchOptions() {
   const parsed = parseAccountDirArg(process.argv);
   if (!parsed.present) return {};
   if (parsed.error) {
@@ -344,37 +360,87 @@ function resolveAccountLaunchOptions() {
     exitAfterStderr(`[agy-acp] Account directory is unavailable (${problem}); refusing to fall back to the default login.`, ACCOUNT_DIR_EXIT_CODE);
     return null;
   }
+  let gatewayAccount;
+  try {
+    const gateway = require('./gateway-account.js');
+    gatewayAccount = await gateway.load(parsed.accountDir);
+    if (gateway.needsHttpConsent(gatewayAccount)) {
+      exitAfterStderr('Sign in to this account again and confirm HTTP before connecting.', ACCOUNT_DIR_EXIT_CODE);
+      return null;
+    }
+  } catch {
+    exitAfterStderr('Cannot open this Gateway account. Sign in again.', ACCOUNT_DIR_EXIT_CODE);
+    return null;
+  }
   try {
     ensureAccountSubdirs(parsed.accountDir);
   } catch (error) {
     exitAfterStderr(`[agy-acp] Could not prepare account directory (${describe(error)}); refusing to fall back to the default login.`, ACCOUNT_DIR_EXIT_CODE);
     return null;
   }
+  if (gatewayAccount) {
+    if (managedGatewayPresent() || remoteWorkspace.isRemoteWorkspaceLaunch(process.argv)) {
+      exitAfterStderr('Enterprise Gateway accounts require a local task without system-managed settings.', ACCOUNT_DIR_EXIT_CODE);
+      return null;
+    }
+    return { accountDir: parsed.accountDir, gatewayAccount };
+  }
   return { accountDir: parsed.accountDir };
 }
 
-const hostModelRoute = parseHostModelRouteEnv(process.env);
-if (hostModelRoute.active) {
-  if (!hostModelRoute.ok) {
-    exitAfterStderr(`[agy-acp] ${hostModelRoute.error}`, HOST_ROUTING_EXIT_CODE);
-  } else if (parseAccountDirArg(process.argv).present) {
-    exitAfterStderr('[agy-acp] Host model routing cannot be combined with an Antigravity account directory.', HOST_ROUTING_EXIT_CODE);
-  } else if (remoteWorkspace.isRemoteWorkspaceLaunch(process.argv)) {
-    exitAfterStderr('[agy-acp] Host model routing is only supported for local Antigravity tasks.', HOST_ROUTING_EXIT_CODE);
-  } else {
-    const agyPath = resolveAgy();
-    if (agyPath) run(agyPath, { hostModelRoute });
-    else exitAfterStderr(missingAgyMessage(), NOT_FOUND_EXIT_CODE);
+const { managedGatewayPresent, gatewayMode } = require('./gateway-mode.js');
+
+async function start() {
+  const hostModelRoute = parseHostModelRouteEnv(process.env);
+  const mode = hostModelRoute.active ? gatewayMode() : 'api';
+  if (mode !== 'api') {
+    if (mode !== 'gateway') {
+      exitAfterStderr('Cannot read the Antigravity authentication mode. Check the plugin settings.', HOST_ROUTING_EXIT_CODE);
+      return;
+    }
+    if (!hostModelRoute.ok || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$/.test(hostModelRoute.modelId || '') ||
+        hostModelRoute.modelId === 'default' || hostModelRoute.modelId.includes('..')) {
+      exitAfterStderr('Antigravity Gateway requires an explicit Cindy connection and model.', HOST_ROUTING_EXIT_CODE);
+      return;
+    }
+    if (managedGatewayPresent()) {
+      exitAfterStderr('Antigravity system settings take priority. Use the managed Antigravity account or contact your administrator.', HOST_ROUTING_EXIT_CODE);
+      return;
+    }
+    hostModelRoute.gateway = true;
   }
-} else {
-  const accountOptions = resolveAccountLaunchOptions();
-  if (accountOptions !== null) {
-    if (remoteWorkspace.isRemoteWorkspaceLaunch(process.argv)) {
-      runRemoteWorkspace(accountOptions);
+  if (hostModelRoute.active) {
+    if (!hostModelRoute.ok) {
+      exitAfterStderr(`[agy-acp] ${hostModelRoute.error}`, HOST_ROUTING_EXIT_CODE);
+    } else if (parseAccountDirArg(process.argv).present) {
+      exitAfterStderr('[agy-acp] Host model routing cannot be combined with an Antigravity account directory.', HOST_ROUTING_EXIT_CODE);
+    } else if (remoteWorkspace.isRemoteWorkspaceLaunch(process.argv)) {
+      exitAfterStderr('[agy-acp] Host model routing is only supported for local Antigravity tasks.', HOST_ROUTING_EXIT_CODE);
     } else {
       const agyPath = resolveAgy();
-      if (agyPath) run(agyPath, accountOptions);
+      if (agyPath) run(agyPath, { hostModelRoute });
       else exitAfterStderr(missingAgyMessage(), NOT_FOUND_EXIT_CODE);
+    }
+  } else {
+    const accountOptions = await resolveAccountLaunchOptions();
+    if (accountOptions !== null) {
+      if (remoteWorkspace.isRemoteWorkspaceLaunch(process.argv)) {
+        runRemoteWorkspace(accountOptions);
+      } else {
+        const agyPath = resolveAgy();
+        if (!agyPath) return exitAfterStderr(missingAgyMessage(), NOT_FOUND_EXIT_CODE);
+        if (!accountOptions.gatewayAccount) return run(agyPath, accountOptions);
+        require('./gateway-transport.js').openGatewayTransport(accountOptions.gatewayAccount).then(transport => {
+          try {
+            run(agyPath, { ...accountOptions, gatewayAccount: transport.account, gatewayTransport: transport });
+          } catch (error) {
+            transport.close();
+            throw error;
+          }
+        }).catch(() => exitAfterStderr('Cannot start the Enterprise Gateway connection.', ACCOUNT_DIR_EXIT_CODE));
+      }
     }
   }
 }
+
+start().catch(() => exitAfterStderr('Could not initialize Antigravity.', ACCOUNT_DIR_EXIT_CODE));

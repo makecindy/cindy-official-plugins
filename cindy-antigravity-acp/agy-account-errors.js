@@ -17,6 +17,7 @@
  */
 
 const fs = require('node:fs');
+const { gatewayLogReader } = require('./agy-probe-log.js');
 const { isIP } = require('node:net');
 const { isObject, isSessionOpen } = require('./agy-mcp.js');
 const { hasIsolatedStoreFile, isIsolationUnverified } = require('./agy-account-dir.js');
@@ -450,10 +451,11 @@ function isolationViolationLine(violation) {
  * explicit JSON-RPC errors and terminal `⚠ <error>` message chunks carry `_meta.cindy`.
  */
 function accountErrorRelay(nowFn = Date.now, options) {
-  const accountDir = options && typeof options.accountDir === 'string' && options.accountDir ? options.accountDir : null;
+  const accountDir = options && !options.gatewayUrl && typeof options.accountDir === 'string' && options.accountDir ? options.accountDir : null;
   const onIsolationViolation = options && typeof options.onIsolationViolation === 'function' ? options.onIsolationViolation : null;
   const taskLog = options && typeof options.taskLog === 'string' && options.taskLog ? options.taskLog : null;
   const hostRouted = Boolean(options && options.hostRouted);
+  const readGateway = options?.readGateway || gatewayLogReader(taskLog, options?.gatewayUrl);
   const filterHostRoutedInfo = (info) => (
     hostRouted && info && (info.kind === 'auth-required' || info.kind === 'usage-limit')
       ? null
@@ -633,6 +635,16 @@ function accountErrorRelay(nowFn = Date.now, options) {
       }
 
       if (tracked.sessionOpen && message.error === undefined && isObject(message.result)) {
+        if (readGateway().blocked) {
+          return {
+            jsonrpc: '2.0', id: message.id,
+            error: {
+              code: -32603,
+              message: 'Enterprise Gateway model discovery failed. No prompt was sent. Check the connection and retry.',
+              data: { _meta: { cindy: { kind: 'network-error' } } },
+            },
+          };
+        }
         if (hasModelCatalog(message.result.configOptions)) {
           markCatalogReady();
         } else if (tracked.method === 'session/new') {
@@ -764,4 +776,4 @@ function accountErrorRelay(nowFn = Date.now, options) {
   };
 }
 
-module.exports = { isSignInRequired, accountErrorRelay, classifyAccountErrorResponse, isolationViolationLine };
+module.exports = { parseFutureResetMs, isSignInRequired, accountErrorRelay, classifyAccountErrorResponse, isolationViolationLine };

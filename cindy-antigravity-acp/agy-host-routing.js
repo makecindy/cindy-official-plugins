@@ -185,6 +185,52 @@ function projectConfigOptionsForHostModel(configOptions, hostModelId) {
   return changed ? projected : configOptions;
 }
 
+function gatewayRelay(modelId, confirmAuth) {
+  const active = new Map();
+  const failure = (id) => ({
+    jsonrpc: '2.0', id,
+    error: { code: -32603, message: 'Antigravity Gateway could not confirm the selected connection and model. Check the Gateway connection and retry.' },
+  });
+  function validate(sessionId, options) {
+    const model = findModelConfigOption(options);
+    if (!model || model.currentValue !== modelId || !collectSelectValues(model).includes(modelId)) {
+      active.delete(sessionId);
+      return false;
+    }
+    active.set(sessionId, model.id || 'model');
+    return true;
+  }
+  return {
+    handleInitializeResponse(message) { return { action: 'passthrough', message }; },
+    handleAgentResponse() { return null; },
+    handleSessionOpenResponse(message, fallbackSessionId) {
+      const sessionId = message.result?.sessionId || fallbackSessionId;
+      active.delete(sessionId);
+      if (message.error) return { action: 'passthrough', message };
+      const ok = sessionId && confirmAuth() && validate(sessionId, message.result?.configOptions);
+      return { action: 'passthrough', message: ok ? message : failure(message.id) };
+    },
+    handleClientRequest(message) {
+      const params = message.params;
+      const modelOption = params?.configId === 'model' || (params?.configId && params.configId === active.get(params.sessionId));
+      if ((message.method === 'session/prompt' && !active.has(params?.sessionId)) ||
+          (message.method === 'session/set_model' && params?.modelId !== modelId) ||
+          (message.method === 'session/set_config_option' && modelOption && params?.value !== modelId)) {
+        return { toClient: failure(message.id) };
+      }
+      if (message.method === 'session/close') active.delete(params?.sessionId);
+      return null;
+    },
+    handleNotification(message) {
+      const update = message.params?.update;
+      if (update?.sessionUpdate === 'config_option_update' && active.has(message.params.sessionId)) {
+        validate(message.params.sessionId, update.configOptions);
+      }
+      return message;
+    },
+  };
+}
+
 /**
  * ACP bridge adapter for host-routed `google-generative-ai` tasks:
  *  - Automatically runs `authenticate({ methodId: "gemini-api-key" })` after `initialize` so
@@ -193,7 +239,8 @@ function projectConfigOptionsForHostModel(configOptions, hostModelId) {
  *    the model configOption back as `hostModelRoute.modelId` so Cindy's model/effort checks succeed
  *    while the loopback proxy pins every upstream HTTP request to the authorized model.
  */
-function createHostRoutingRelay(hostModelRoute) {
+function createHostRoutingRelay(hostModelRoute, confirmAuth = () => false) {
+  if (hostModelRoute.gateway) return gatewayRelay(hostModelRoute.modelId, confirmAuth);
   const hostModelId = typeof hostModelRoute?.modelId === 'string' ? hostModelRoute.modelId.trim() : '';
   let internalSeq = 0;
   let pendingAuth = null;
