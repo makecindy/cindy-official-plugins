@@ -1,6 +1,6 @@
 {
   "name": "Figma",
-  "description": "Connect to Figma via the official REST API to inspect files, frames, layouts, design systems, variables, dev resources, versions, and comments, export PNG/JPG/SVG/PDF renders, and post or delete comments with confirmation.",
+  "description": "Connect your Figma account to inspect designs, export PNG/JPG/SVG/PDF assets, browse components and styles, and read or reply to comments in Cindy.",
   "whenToUse": "Use for Figma designs, FigJam boards, or Figma Slides: inspect file outlines and node trees, export PNG/JPG/SVG/PDF renders or embedded images, read components, styles, variables, dev resources, versions, projects, or comments, and post or delete comments.",
   "network": {
     "secrets": {

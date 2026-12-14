@@ -16,7 +16,7 @@
 
   var COPY = {
     en: {
-      subtitle: 'Connect via the official Figma REST API to inspect frames, export renders, read design tokens, and collaborate on comments.',
+      subtitle: 'Paste a Figma link in chat to inspect designs, write UI code, export slices, and reply to comments.',
       notConnected: 'Not connected',
       notConnectedMeta: 'Complete the two steps below to start using Figma in Cindy.',
       rebindTitle: 'Replace Figma token',
@@ -64,7 +64,7 @@
       loadFailed: 'Could not load connection status.',
     },
     'zh-CN': {
-      subtitle: '通过 Figma 官方 REST API 读取画板结构、导出切图预览、查看设计变量与组件，并在确认后协作评论。',
+      subtitle: '把 Figma 链接发给 Cindy，即可看设计稿、照着写页面代码、导出切图和回复评论。',
       notConnected: '尚未连接',
       notConnectedMeta: '完成下面 2 个步骤后即可在 Cindy 中使用 Figma。',
       rebindTitle: '更换 Figma 令牌',

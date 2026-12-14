@@ -1,6 +1,6 @@
 {
   "name": "Figma",
-  "description": "공식 Figma REST API로 파일, 프레임, 레이아웃, 컴포넌트, 스타일, 변수, Dev 리소스, 버전 기록 및 댓글을 조회하고 PNG/JPG/SVG/PDF 내보내기와 확인 후 댓글 작성·삭제를 지원합니다.",
+  "description": "Figma 계정을 연결해 Cindy에서 디자인 확인, PNG/JPG/SVG/PDF 내보내기, 컴포넌트·스타일 조회, 확인 후 댓글 작성과 삭제를 바로 처리합니다.",
   "whenToUse": "Figma 디자인, FigJam 보드, Figma Slides 작업 시 사용합니다. 파일 개요와 노드 구조 조회, PNG/JPG/SVG/PDF 렌더링 및 이미지 추출, 컴포넌트·스타일·변수·Dev 리소스·버전·프로젝트·댓글 조회와 댓글 작성·삭제를 지원합니다.",
   "network": {
     "secrets": {

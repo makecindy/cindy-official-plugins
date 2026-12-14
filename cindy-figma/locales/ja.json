@@ -1,6 +1,6 @@
 {
   "name": "Figma",
-  "description": "公式 Figma REST API を通じてファイル、フレーム、レイアウト、コンポーネント、スタイル、変数、Dev リソース、履歴、コメントを参照し、PNG/JPG/SVG/PDF 出力や確認付きコメント操作を行います。",
+  "description": "Figma アカウントを接続し、Cindy からデザインの確認、PNG/JPG/SVG/PDF の書き出し、コンポーネントやスタイルの参照、確認付きコメント操作を行います。",
   "whenToUse": "Figma デザイン、FigJam、Figma Slides を扱うときに使用します。ファイル概要やノード詳細の取得、PNG/JPG/SVG/PDF の書き出し、コンポーネント・スタイル・変数・Dev リソース・履歴・プロジェクト一覧・コメントの参照、コメント投稿・削除に対応します。",
   "network": {
     "secrets": {
