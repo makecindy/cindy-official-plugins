@@ -1,0 +1,470 @@
+{
+  "schemaVersion": 3,
+  "minCindyVersion": "0.1.92",
+  "id": "cindy-figma",
+  "name": "Figma",
+  "description": "Connect to Figma via the official REST API to inspect files, frames, layouts, design systems, variables, dev resources, versions, and comments, export PNG/JPG/SVG/PDF renders, and post or delete comments with confirmation.",
+  "whenToUse": "Use for Figma designs, FigJam boards, or Figma Slides: inspect file outlines and node trees, export PNG/JPG/SVG/PDF renders or embedded images, read components, styles, variables, dev resources, versions, projects, or comments, and post or delete comments.",
+  "version": "1.0.0",
+  "author": "Cindy",
+  "icon": "assets/icon.png",
+  "entry": "main.js",
+  "launch": "on-demand",
+  "command": "cindy-figma",
+  "settingsHtml": "settings.html",
+  "confirm": true,
+  "readme": {
+    "en": "README.md",
+    "zh-CN": "README.zh-CN.md"
+  },
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "network": {
+    "hosts": [
+      "api.figma.com"
+    ],
+    "secrets": [
+      {
+        "key": "figma_token",
+        "label": "Figma Personal Access Token",
+        "source": "user",
+        "hint": "Create a Personal Access Token in Figma Settings → Security → Personal access tokens (starts with figd_)",
+        "url": "https://www.figma.com/settings",
+        "inject": {
+          "header": "X-Figma-Token",
+          "format": "{value}",
+          "hosts": [
+            "api.figma.com"
+          ]
+        }
+      }
+    ]
+  },
+  "setup": {
+    "requires": [
+      {
+        "anyOf": [
+          "secret:figma_token"
+        ]
+      }
+    ]
+  },
+  "manual": {
+    "items": [
+      {
+        "dir": "manual/figma",
+        "name": "figma",
+        "description": "Figma URL parsing, design-to-code inspection workflow, image/SVG/PDF export delivery, scope diagnostics, and safe comment writes."
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "figma_status",
+      "description": "Validate the configured Figma Personal Access Token via GET /v1/me and return account identity (id, handle, email) plus actionable scope diagnostics if authorization fails.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "figma_get_file",
+      "description": "Read a Figma file's metadata, pages, top-level frames, optional branch list, and compacted or raw node tree. Accepts a full Figma URL (design/file/board/slides/proto/buzz/site, including branch URLs) or a raw file key. Defaults to depth=2 and compact=true to stay token-efficient; follow up with figma_get_nodes for deep inspection of a target frame.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "Figma file URL (design/file/board/slides/proto/buzz/site, including branch URLs) or raw file key."
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "description": "Tree traversal depth (default 2: pages and top-level frames)."
+          },
+          "version": {
+            "type": "string",
+            "description": "Optional file version ID from figma_get_versions."
+          },
+          "branch_data": {
+            "type": "boolean",
+            "description": "Include branch metadata when available (default false)."
+          },
+          "compact": {
+            "type": "boolean",
+            "description": "Strip raw vector noise and return semantic design-to-code fields (layout, bounds, colors, typography, components, bound variables). Default true."
+          },
+          "out_file": {
+            "type": "string",
+            "description": "Optional relative path in the current session workdir to write the full JSON result. When omitted, workdir is never written and oversized results return a truncated preview."
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "figma_get_nodes",
+      "description": "Deep-inspect specific Figma nodes or frames for design-to-code implementation (auto-layout, spacing, padding, fills, strokes, shadows, border radius, typography, component properties, and bound variables). Accepts a full Figma URL (auto-extracts node-id when node_ids is omitted) or a raw file key plus node_ids.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "Figma file or node URL, or raw file key."
+          },
+          "node_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 50,
+            "description": "Node IDs in 123:456 or 123-456 format. Optional if the file URL already contains ?node-id=."
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "description": "Optional maximum traversal depth under each requested node."
+          },
+          "version": {
+            "type": "string",
+            "description": "Optional file version ID."
+          },
+          "geometry": {
+            "type": "string",
+            "enum": [
+              "paths"
+            ],
+            "description": "Optional: pass 'paths' to include raw vector path geometry (mainly useful with compact:false)."
+          },
+          "compact": {
+            "type": "boolean",
+            "description": "Return semantic design-to-code tree (default true). Set false for raw Figma API node JSON."
+          },
+          "out_file": {
+            "type": "string",
+            "description": "Optional relative path in the current session workdir to save the full JSON result."
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "figma_render_images",
+      "description": "Render Figma nodes as PNG, JPG, SVG, or PDF (or list/download embedded image fills with source='image_fills'). PNG/JPG renders are deposited into Cindy media and returned in xdt_image_urls by default for immediate visual inspection. To save rendered PNG/JPG/SVG/PDF files to disk, pass the destination directory via ghost_call top-level save_dir.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "Figma file or node URL, or raw file key."
+          },
+          "node_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 10,
+            "description": "Node IDs to render (123:456 or 123-456). Optional when file URL includes ?node-id= or when source='image_fills'."
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "render",
+              "image_fills"
+            ],
+            "description": "Use 'render' (default) to export node renders via /v1/images/:key, or 'image_fills' to fetch raw embedded image fills via /v1/files/:key/images."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "png",
+              "jpg",
+              "svg",
+              "pdf"
+            ],
+            "description": "Export format for source='render' (default 'png')."
+          },
+          "scale": {
+            "type": "number",
+            "minimum": 0.01,
+            "maximum": 4,
+            "description": "Image scaling factor between 0.01 and 4 (default 2)."
+          },
+          "deliver_as": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "media",
+              "file",
+              "svg_text",
+              "urls"
+            ],
+            "description": "Delivery mode (default 'auto'): saves to save_dir when provided, deposits PNG/JPG to Cindy media (xdt_image_urls), returns inline SVG text for single/small SVGs, or returns temporary Figma URLs."
+          },
+          "svg_include_id": {
+            "type": "boolean",
+            "description": "Include layer id attributes in SVG output."
+          },
+          "svg_simplify_stroke": {
+            "type": "boolean",
+            "description": "Simplify inside/outside strokes in SVG output."
+          },
+          "use_absolute_bounds": {
+            "type": "boolean",
+            "description": "Use full dimensions of the node regardless of clipping."
+          },
+          "contents_only": {
+            "type": "boolean",
+            "description": "Exclude overlapping sibling content outside the node."
+          },
+          "version": {
+            "type": "string",
+            "description": "Optional file version ID."
+          },
+          "out_file": {
+            "type": "string",
+            "description": "Optional relative path in the current session workdir to write SVG text or JSON metadata."
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "figma_get_design_system",
+      "description": "Inspect components, component sets, styles, and (on Enterprise plans with file_variables:read) local or published variables/design tokens for a Figma file or team library.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "Figma file URL or raw file key. Required unless team_id is provided."
+          },
+          "team_id": {
+            "type": "string",
+            "description": "Figma team ID or team URL to list published team library components, component sets, and styles."
+          },
+          "include": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "components",
+                "component_sets",
+                "styles",
+                "variables_local",
+                "variables_published"
+              ]
+            },
+            "description": "Sections to fetch. Defaults to components, component_sets, styles (plus variables_local for file queries; variables require Enterprise plan and file_variables:read scope)."
+          },
+          "page_size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "description": "Optional page size for team library endpoints."
+          },
+          "after": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Optional pagination cursor for team library endpoints."
+          },
+          "out_file": {
+            "type": "string",
+            "description": "Optional relative path in the current session workdir to save the full JSON result."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "figma_get_versions",
+      "description": "List saved version history entries of a Figma file (version ID, label, description, creator, timestamp) for auditing changes or querying historical snapshots.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "Figma file URL or raw file key."
+          },
+          "page_size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "Maximum number of versions to return (default 20, max 50)."
+          },
+          "after": {
+            "type": "string",
+            "description": "Optional pagination cursor returned by a previous figma_get_versions call."
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "figma_get_dev_resources",
+      "description": "List Figma Dev Mode external resources (documentation, Storybook, repository links) attached to a file or specific nodes.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "Figma file or node URL, or raw file key."
+          },
+          "node_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "description": "Optional node IDs to filter dev resources. Omit to return all dev resources in the file."
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "figma_list_files",
+      "description": "Browse Figma team projects or files within a project. Pass team_id (or team URL) to list projects, or project_id (or project URL) to list files in that project.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "team_id": {
+            "type": "string",
+            "description": "Figma team ID or team URL (https://www.figma.com/files/team/<id>/...)."
+          },
+          "project_id": {
+            "type": "string",
+            "description": "Figma project ID or project URL (https://www.figma.com/files/project/<id>/...)."
+          },
+          "branch_data": {
+            "type": "boolean",
+            "description": "Include branch metadata when listing project files (default false)."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "figma_get_comments",
+      "description": "Read comments on a Figma file, grouped into threaded conversations with author, timestamp, resolved status, and node anchor metadata.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "Figma file URL or raw file key."
+          },
+          "as_md": {
+            "type": "boolean",
+            "description": "Return comment text formatted as Markdown (default true)."
+          },
+          "include_resolved": {
+            "type": "boolean",
+            "description": "Include resolved comment threads (default true)."
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "figma_post_comment",
+      "description": "Post a new comment or reply on a Figma file. Always asks the user to confirm in Cindy before sending. On an ambiguous transport or 5xx error, fails with errorCode='UNKNOWN' — verify with figma_get_comments before retrying.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "Figma file or node URL, or raw file key."
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000,
+            "description": "Comment body text."
+          },
+          "comment_id": {
+            "type": "string",
+            "description": "Optional parent comment ID when replying to an existing thread."
+          },
+          "node_id": {
+            "type": "string",
+            "description": "Optional node ID (123:456 or 123-456) to pin the comment to a specific frame or layer."
+          },
+          "node_offset": {
+            "type": "object",
+            "properties": {
+              "x": {
+                "type": "number",
+                "description": "Horizontal offset in pixels relative to the node."
+              },
+              "y": {
+                "type": "number",
+                "description": "Vertical offset in pixels relative to the node."
+              }
+            },
+            "required": [
+              "x",
+              "y"
+            ],
+            "additionalProperties": false,
+            "description": "Optional pixel offset relative to node_id (defaults to {x:0, y:0} when node_id is set)."
+          }
+        },
+        "required": [
+          "file",
+          "message"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "figma_delete_comment",
+      "description": "Permanently delete a comment from a Figma file. Always shows a destructive confirmation dialog in Cindy before sending. On an ambiguous error, fails with errorCode='UNKNOWN' — verify with figma_get_comments before retrying.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "Figma file URL or raw file key."
+          },
+          "comment_id": {
+            "type": "string",
+            "description": "ID of the comment to delete (from figma_get_comments)."
+          }
+        },
+        "required": [
+          "file",
+          "comment_id"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "name": "Figma",
+  "description": "公式 Figma REST API を通じてファイル、フレーム、レイアウト、コンポーネント、スタイル、変数、Dev リソース、履歴、コメントを参照し、PNG/JPG/SVG/PDF 出力や確認付きコメント操作を行います。",
+  "whenToUse": "Figma デザイン、FigJam、Figma Slides を扱うときに使用します。ファイル概要やノード詳細の取得、PNG/JPG/SVG/PDF の書き出し、コンポーネント・スタイル・変数・Dev リソース・履歴・プロジェクト一覧・コメントの参照、コメント投稿・削除に対応します。",
+  "network": {
+    "secrets": {
+      "figma_token": {
+        "label": "Figma Personal Access Token",
+        "hint": "Figma の Settings → Security → Personal access tokens で発行したトークン（figd_ で開始）を入力します"
+      }
+    }
+  },
+  "tools": {
+    "figma_status": {
+      "description": "GET /v1/me で設定済みの Figma Personal Access Token を検証し、アカウント情報と権限エラー時の対処ガイドを返します。"
+    },
+    "figma_get_file": {
+      "description": "Figma ファイルのメタデータ、ページ一覧、トップレベルフレーム、ブランチ情報、整形済みまたは生のノードツリーを取得します。URL または file key に対応します。"
+    },
+    "figma_get_nodes": {
+      "description": "指定した Figma ノードやフレームのレイアウト、余白、色、枠線、影、角丸、タイポグラフィ、コンポーネント属性、変数を詳細取得します。"
+    },
+    "figma_render_images": {
+      "description": "Figma ノードを PNG/JPG/SVG/PDF にレンダリング、または埋め込み画像を取得します。PNG/JPG は既定で Cindy メディア（xdt_image_urls）に保存され、save_dir 指定でローカル保存できます。"
+    },
+    "figma_get_design_system": {
+      "description": "Figma ファイルまたはチームライブラリのコンポーネント、コンポーネントセット、スタイル、Enterprise プランの変数を取得します。"
+    },
+    "figma_get_versions": {
+      "description": "Figma ファイルの保存済みバージョン履歴を一覧表示します。"
+    },
+    "figma_get_dev_resources": {
+      "description": "Figma ファイルまたは指定ノードに紐づく Dev Mode 外部リソースを一覧表示します。"
+    },
+    "figma_list_files": {
+      "description": "チーム ID/URL からプロジェクト一覧を、プロジェクト ID/URL からファイル一覧を取得します。"
+    },
+    "figma_get_comments": {
+      "description": "Figma ファイルのコメントをスレッド形式で取得します。"
+    },
+    "figma_post_comment": {
+      "description": "Cindy の確認ダイアログ後に Figma ファイルへコメントまたは返信を投稿します。結果不明時は figma_get_comments で状態を確認してください。"
+    },
+    "figma_delete_comment": {
+      "description": "Cindy の確認ダイアログ後に Figma のコメントを完全削除します。結果不明時は figma_get_comments で状態を確認してください。"
+    }
+  }
+}
