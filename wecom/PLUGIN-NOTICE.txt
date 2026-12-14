@@ -1,0 +1,6 @@
+WeCom for Cindy
+
+This integration uses the WeCom Open Platform, smart bot authorization
+and bot MCP. WeCom and Enterprise WeChat are trademarks of Tencent. Tencent does not sponsor or endorse this
+integration. The included icon is an original illustration and uses no Tencent
+mark. No third-party SDK is bundled.
