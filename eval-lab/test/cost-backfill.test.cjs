@@ -545,4 +545,122 @@ test('refreshMissingCosts recovers chained regrade costs when intermediate archi
  assert.equal(localRuns.find(r=>r.runId===leafRunAfterDoubleDelete).costUSD,0.88,'recovers worker cost via originRunId + originBatchId when intermediate and origin runs are both deleted');
  assert.equal(localRuns.find(r=>r.runId===leafAfterMidDelete).costUSD,1.75,'jumps across deleted intermediate run via originRunId to inherit priced origin run');
  assert.deepEqual(getTeamCalls,['coord-origin']);
+ assert.equal(res.supportsArchivedWorkers,false,'omits includeArchived on older hosts without teamArchivedWorkers capability');
+});
+
+test('refreshMissingCosts passes includeArchived:true when supported, prioritizes recent batches, and avoids prematurely caching partially queried runs',async()=>{
+ const mainCode=await fs.readFile(path.join(__dirname,'../main.js'),'utf8');
+ const recentRun='99991111-1111-4111-8111-111111111111';
+ const recentRegrade='99992222-2222-4222-8222-222222222222';
+ const ancientRuns=[];
+ const batchCoordinators={'batch-recent':{taskIds:['coord-recent'],updatedAt:9999}};
+ for(let i=0;i<55;i++){
+  const suffix=String(i).padStart(4,'0');
+  const rid=`8888${suffix}-1111-4111-8111-111111111111`;
+  const bid=`batch-old-${i}`;
+  batchCoordinators[bid]={taskIds:[`coord-old-${i}`],updatedAt:i+1};
+  ancientRuns.push({
+   runId:rid,batchId:bid,questionId:'audio',title:'Audio',revision:'v2',releaseHash:'r1',distributionHash:'d1',
+   model:'gpt-6.2-sol',harness:'codex',effort:'high',provider:'openai',status:'graded',
+   score:0.8,scoreExact:'4/5',durationSeconds:100,totalTokens:100000,costUSD:null,
+   gradedAt:`2026-11-${String((i%28)+1).padStart(2,'0')}T01:00:00Z`,
+  });
+ }
+ const localRuns=[
+  ...ancientRuns,
+  {runId:recentRun,batchId:'batch-recent',questionId:'audio',title:'Audio',revision:'v3',releaseHash:'r2',distributionHash:'d2',model:'gpt-6.3-astra',harness:'codex',effort:'high',provider:'openai',status:'graded',score:0.9,scoreExact:'9/10',durationSeconds:120,totalTokens:437508,costUSD:null,gradedAt:'2026-12-12T12:00:00Z'},
+  {runId:recentRegrade,batchId:'regrade-1',regradedFromRunId:recentRun,questionId:'audio',title:'Audio',revision:'v4',releaseHash:'r3',distributionHash:'d3',model:'gpt-6.3-astra',harness:'codex',effort:'high',provider:'openai',status:'graded',score:0.95,scoreExact:'19/20',durationSeconds:120,totalTokens:437508,costUSD:null,gradedAt:'2026-12-14T12:00:00Z'},
+ ];
+ const cfg={root:'/selected',batchCoordinators};
+ const getTeamCalls=[],responses=new Map();
+ let bcOnMessage,seq=0;
+ const fetchMock=async url=>{
+  if(url==='agent-models')return {ok:true,status:200,json:async()=>({ok:true,models:[]})};
+  if(url==='bank/catalog.json')return {ok:true,json:async()=>[{key:'audio@v4',title:'Audio',revision:'v4'}]};
+  if(url==='bank/official.json')return {ok:true,json:async()=>[]};
+  return {ok:false,status:404,json:async()=>({})};
+ };
+ const cindy={
+  request:async()=>({context:{locale:'zh-CN'}}),
+  library:async x=>x.op==='write'?{ok:true}:{ok:true,content:JSON.stringify(cfg)},
+  node:{
+   request:async x=>{
+    const m=x.method,p=x.params||{};
+    if(m==='preflight')return {ok:true,result:{ok:true}};
+    if(m==='bank')return {ok:true,result:{questions:[{key:'online:b:audio@v4',questionId:'audio',title:'Audio',revision:'v4',releaseHash:'r3',distributionHash:'d3'}]}};
+    if(m==='online_cached'||m==='online_inspect')return {ok:true,result:{indexId:'a'.repeat(64),pinned:true,questions:[{key:'audio@v4',title:'Audio',revision:'v4',questionId:'audio',releaseHash:'r3',distributionHash:'d3',installedKey:'online:b:audio@v4'}]}};
+    if(m==='runs')return {ok:true,result:localRuns.map(r=>({...r}))};
+    if(m==='drafts')return {ok:true,result:[]};
+    if(m==='reconcile_result'){
+     const row=localRuns.find(r=>r.runId===p.runId);
+     if(row&&p.receipt?.usage?.costUSD!=null){
+      row.costUSD=p.receipt.usage.costUSD;
+      row.costBasis=p.receipt.usage.approximate?'host-session-estimate':'host-session-total';
+     }
+     return {ok:true,result:{...row}};
+    }
+    throw Error('Unexpected node method '+m);
+   },
+  },
+  tasks:{
+   capabilities:async()=>({operations:['create','send','getRun','getTeam'],teamArchivedWorkers:true}),
+   getTeam:async args=>{
+    getTeamCalls.push(args);
+    if(args.taskId==='coord-recent'){
+     return {
+      ok:true,
+      workers:args.includeArchived===true
+       ? [{label:workerLabel(recentRun),worker_id:'w-recent',session_id:'s-recent',model:'gpt-6.3-astra',agent_kind:'codex',effort:'high',providerId:'openai',status:'done',archived:true,acceptedAt:1000,startedAt:2000,completedAt:122000,timingBasis:'host-message-window',usage:{tokens:437508,costUSD:0.68176,costBasis:'reference',approximate:true}}]
+       : [],
+     };
+    }
+    const idx=Number(String(args.taskId).replace('coord-old-',''));
+    if(Number.isInteger(idx)&&idx===0){
+     return {
+      ok:true,
+      workers:args.includeArchived===true
+       ? [{label:workerLabel(ancientRuns[0].runId),worker_id:'w-old-0',session_id:'s-old-0',model:'gpt-6.2-sol',agent_kind:'codex',effort:'high',providerId:'openai',status:'done',archived:true,acceptedAt:1000,startedAt:2000,completedAt:102000,timingBasis:'host-message-window',usage:{tokens:100000,costUSD:0.35,costBasis:'reference',approximate:true}}]
+       : [],
+     };
+    }
+    return {ok:true,workers:[]};
+   },
+  },
+  onHostMessage:()=>{},
+  send:async()=>{},
+ };
+ class FakeBroadcastChannel{
+  set onmessage(fn){bcOnMessage=fn;}
+  postMessage(msg){if(msg?.type==='response')responses.set(msg.id,msg);}
+ }
+ vm.runInNewContext(mainCode,{cindy,fetch:fetchMock,BroadcastChannel:FakeBroadcastChannel,URL,crypto,console,Date,JSON,Math,Object,Array,Map,Set,Promise,Error,Number,String,Boolean,RegExp,setTimeout,clearTimeout});
+ await new Promise(r=>setImmediate(r));
+ const rpc=async(action,args={})=>{
+  const id='req-'+(++seq);
+  await bcOnMessage({data:{type:'request',id,action,args}});
+  const res=responses.get(id);
+  assert.ok(res?.ok,`rpc ${action} failed: ${res?.message}`);
+  return res.result;
+ };
+
+ // Background status sync (force:false) caps at 48 coordinators but prioritizes newest runs first, passing includeArchived:true.
+ await rpc('status',{});
+ assert.equal(getTeamCalls.length,48);
+ assert.ok(getTeamCalls.every(args=>args.includeArchived===true),'must pass includeArchived:true when host advertises teamArchivedWorkers');
+ assert.equal(getTeamCalls[0].taskId,'coord-recent','newest batch coordinator must be queried first');
+ assert.equal(localRuns.find(r=>r.runId===recentRun).costUSD,0.68176);
+ assert.equal(localRuns.find(r=>r.runId===recentRegrade).costUSD,0.68176,'regraded child inherits newly backfilled archived ancestor cost');
+ assert.equal(localRuns.find(r=>r.runId===ancientRuns[0].runId).costUSD,null,'ancient batch beyond auto cap waits for manual/subsequent sync');
+
+ // Second auto poll queries the remaining unqueried ancient coordinators (not falsely marked attempted).
+ getTeamCalls.length=0;
+ await rpc('status',{});
+ assert.ok(getTeamCalls.some(args=>args.taskId==='coord-old-0'));
+ assert.equal(localRuns.find(r=>r.runId===ancientRuns[0].runId).costUSD,0.35);
+
+ // Manual refresh_costs raises coordinator cap to 128 and reports supportsArchivedWorkers:true.
+ getTeamCalls.length=0;
+ const ref=await rpc('refresh_costs',{});
+ assert.equal(ref.supportsArchivedWorkers,true);
+ assert.equal(getTeamCalls.length,54);
 });
