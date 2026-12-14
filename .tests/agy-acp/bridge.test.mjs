@@ -54,6 +54,9 @@ if (process.env.FAKE_AGY_VERSION && args.includes('/usage')) {
   process.exit(0);
 }
 if (args.at(-1) === '/usage') {
+  if (process.env.FAKE_AGY_CWDFILE) {
+    fs.writeFileSync(process.env.FAKE_AGY_CWDFILE, JSON.stringify({ cwd: process.cwd(), files: fs.readdirSync(process.cwd()) }));
+  }
   if (process.env.FAKE_AGY_LAUNCHFILE) {
     fs.writeFileSync(process.env.FAKE_AGY_LAUNCHFILE, process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? '');
   }
@@ -331,6 +334,7 @@ if (JSON.stringify(acpArgs) !== ${JSON.stringify(JSON.stringify(EXPECTED_ACP_ARG
   process.stderr.write('fake-agy: unexpected arguments ' + JSON.stringify(args) + '\\n');
   process.exit(2);
 }
+if (process.env.FAKE_AGY_CWDFILE) fs.writeFileSync(process.env.FAKE_AGY_CWDFILE, JSON.stringify({ cwd: process.cwd(), files: fs.readdirSync(process.cwd()) }));
 if (process.env.FAKE_AGY_ARGSFILE) fs.writeFileSync(process.env.FAKE_AGY_ARGSFILE, JSON.stringify(args));
 if (process.env.FAKE_AGY_PIDFILE) fs.writeFileSync(process.env.FAKE_AGY_PIDFILE, String(process.pid));
 process.stderr.write('fake-agy: ready\\n');
@@ -636,6 +640,48 @@ describe('agy-acp plugin', { concurrency: 12, timeout: 20_000 }, () => {
     assert.ok(bridge.stdout.bytes().equals(EXPECTED_RESPONSE), 'no extra bytes on stdout');
     assert.match(bridge.stderr.text(), /fake-agy: ready/);
     await waitFor(() => !isAlive(pid), 3_000, 'fake agy to exit');
+  });
+
+  test('local agy-acp, client probes, and usage runs use an isolated empty cwd instead of shared temp', async (t) => {
+    const cwdFile = path.join(os.tmpdir(), `agy-acp-cwd-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
+    t.after(() => fs.rmSync(cwdFile, { force: true }));
+    const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_CWDFILE: cwdFile } });
+
+    // 1. Local ACP bridge: must not inherit os.tmpdir() (or share cwd with session.log), and must clean up on exit.
+    const bridge = startBridge(t, fixture.env);
+    t.after(() => bridge.child.kill());
+    bridge.child.stdin.write(INITIALIZE);
+    await waitFor(() => bridge.stdout.bytes().length >= EXPECTED_RESPONSE.length, 8_000, 'local initialize response');
+    const bridgeCwd = JSON.parse(fs.readFileSync(cwdFile, 'utf8'));
+    assert.ok(!samePath(bridgeCwd.cwd, os.tmpdir()), 'local agy must not inherit shared os.tmpdir()');
+    assert.deepEqual(bridgeCwd.files, [], 'isolated cwd must stay empty so agy watches nothing there');
+    bridge.child.stdin.end();
+    assert.equal((await bridge.closed).code, 0);
+    assert.ok(!fs.existsSync(bridgeCwd.cwd), 'isolated bridge cwd is removed after exit');
+
+    // 2. Usage probe via worker.js: must also isolate cwd and clean up.
+    fs.rmSync(cwdFile, { force: true });
+    const stateFile = path.join(fixture.dir, 'auth-state');
+    fs.writeFileSync(stateFile, 'signed-in');
+    const signedEnv = { ...fixture.env, FAKE_AGY_STATE: stateFile };
+    const worker = startWorker(t, signedEnv);
+    t.after(() => worker.close());
+    const usageResp = await worker.call({ jsonrpc: '2.0', id: 1, method: 'usage', params: {} });
+    assert.ok(usageResp.result?.windows?.length >= 1, 'usage probe succeeded');
+    const usageCwd = JSON.parse(fs.readFileSync(cwdFile, 'utf8'));
+    assert.ok(!samePath(usageCwd.cwd, os.tmpdir()), 'usage probe must not inherit shared os.tmpdir()');
+    assert.deepEqual(usageCwd.files, [], 'usage probe cwd must stay empty');
+    assert.ok(!fs.existsSync(usageCwd.cwd), 'usage probe cwd is removed after completion');
+
+    // 3. Short-lived ACP client probe (agy-client.js via listModels) must isolate cwd and clean up.
+    fs.rmSync(cwdFile, { force: true });
+    const modelsResp = await worker.call({ jsonrpc: '2.0', id: 2, method: 'listModels', params: {} });
+    assert.ok(modelsResp.result?.models?.length >= 1, 'listModels probe succeeded');
+    const clientCwd = JSON.parse(fs.readFileSync(cwdFile, 'utf8'));
+    assert.ok(!samePath(clientCwd.cwd, os.tmpdir()), 'agy-client probe must not inherit shared os.tmpdir()');
+    assert.deepEqual(clientCwd.files, [], 'agy-client probe cwd must stay empty');
+    await waitFor(() => !fs.existsSync(clientCwd.cwd), 4_000, 'agy-client isolated cwd cleanup');
+    await worker.close();
   });
 
   /**

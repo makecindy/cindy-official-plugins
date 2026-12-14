@@ -21,7 +21,7 @@
 
 const os = require('node:os');
 const { attachSteering } = require('./agy-steering.js');
-const { ACP_ARGS, detectAgy, readCustomAgyConfig, resolveAgy, spawnAgy, killTree } = require('./resolve-agy.js');
+const { ACP_ARGS, createIsolatedCwd, detectAgy, readCustomAgyConfig, resolveAgy, spawnAgy, killTree } = require('./resolve-agy.js');
 const remoteWorkspace = require('./remote-workspace.js');
 
 /** agy normally exits right after stdin closes; force it if it lingers. */
@@ -58,10 +58,16 @@ function exitCodeFor(code, signal) {
 }
 
 function run(agyPath) {
+  const isolatedCwd = createIsolatedCwd('cindy-agy-cwd-');
+  const disposeCwd = () => isolatedCwd?.dispose();
   let child;
   try {
-    child = spawnAgy(agyPath, ACP_ARGS, { stdio: ['pipe', 'pipe', 'pipe'] });
+    child = spawnAgy(agyPath, ACP_ARGS, {
+      ...(isolatedCwd ? { cwd: isolatedCwd.dir } : {}),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
   } catch (error) {
+    disposeCwd();
     exitAfterStderr(`[agy-acp] Could not start Antigravity at ${agyPath} (${describe(error)}).`, NOT_FOUND_EXIT_CODE);
     return;
   }
@@ -162,6 +168,7 @@ function run(agyPath) {
   // Last line of defence for any exit path: never leave agy running.
   process.on('exit', () => {
     if (!childExited) killTree(child, 'SIGKILL');
+    disposeCwd();
   });
 }
 
