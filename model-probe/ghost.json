@@ -6,7 +6,7 @@
   "version": "0.1.0",
   "author": "xuzini-xzn",
   "kind": "chip",
-  "description": "Test whether any configured model can actually respond directly from the model picker or chat. Uses fast minimal probes for local custom API providers and hidden short turns for subscriptions, built-in providers, remote computers, shared providers, and plugin engines.",
+  "description": "Test whether any configured model can actually respond directly from the model picker. Uses fast minimal probes for local custom API providers and hidden short turns for subscriptions, built-in providers, remote computers, shared providers, and plugin engines.",
   "whenToUse": "When the user wants to test whether one or more configured Cindy models can connect and respond before switching models.",
   "entry": "main.js",
   "icon": "assets/icon.jpg",
@@ -53,7 +53,7 @@
     },
     {
       "name": "test_model_connection",
-      "description": "Run a real connectivity test against one configured Cindy model. Sends a minimal prompt and may consume a small amount of model quota. Uses Cindy's fast direct probe for local custom API providers and falls back to an isolated hidden short task for subscriptions, built-in providers, remote computers, shared providers, and plugin engines. Always obtain exact providerId, modelId, and agent from list_models first.",
+      "description": "Run a real connectivity test against one configured Cindy model. Sends a minimal prompt and may consume a small amount of model quota. Uses Cindy's fast direct probe for local custom API providers and falls back to an isolated hidden short task for subscriptions, built-in providers, remote computers, shared providers, and plugin engines. The model picker supplies the selected model and its source.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -130,7 +130,7 @@
       "resources": [],
       "tools": {
         "test_model_connection": {
-          "visibility": ["model", "app"]
+          "visibility": ["app"]
         }
       }
     },
