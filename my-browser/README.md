@@ -665,6 +665,10 @@ Verification: Node unit tests cover the retry after a frame-not-ready failure wh
 
 
 
+## 0.4.77 Chrome toolbar icon
+
+The Cindy icon now has a white background so it stays visible even when Chrome's toolbar and the webpage use different themes.
+
 ## Chat with the current webpage
 
 Click the extension icon (or press Alt+Shift+C) to open Chrome's native side panel and ask about the page you are on. Each send reads the visible page text (up to 18,000 characters, never form inputs); a partial excerpt is noted. Chats are separate per page, and switching pages cancels pending work.

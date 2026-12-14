@@ -97,7 +97,19 @@ test('an update injects the new content script into pages that are already open'
   assert.deepEqual(injected,[],'browser updates do not re-inject');
 });
 
-test('the toolbar icon follows the light or dark appearance reported by pages',async()=>{
+test('the toolbar uses the packaged Cindy tile at every supported scale',()=>{
+  const root=new URL('../my-browser/extension/',import.meta.url);
+  const manifest=JSON.parse(fs.readFileSync(new URL('manifest.json',root),'utf8'));
+  for(const size of [16,24,32]){
+    const icon=manifest.action.default_icon[size];
+    assert.equal(icon,`icons/mark-${size}.png`);
+    const png=fs.readFileSync(new URL(icon,root));
+    assert.equal(png.readUInt32BE(16),size);
+    assert.equal(png.readUInt32BE(20),size);
+  }
+});
+
+test('legacy page appearance reports cannot override the toolbar tile',()=>{
   const noop={addListener(){}};const listeners=[],icons=[];
   const chrome={runtime:{id:'fixture',getManifest:()=>({version:'0.4.40'}),onStartup:noop,onInstalled:noop,onMessage:{addListener:fn=>listeners.push(fn)}},
     storage:{local:{get:async()=>({clientId:'fixture'}),set:async()=>{}},session:{get:async()=>({}),set:async()=>{}}},
@@ -107,7 +119,7 @@ test('the toolbar icon follows the light or dark appearance reported by pages',a
   const send=(m,id='fixture')=>{for(const fn of listeners)fn(m,{id},()=>{});};
   send({type:'cindy-color-scheme',dark:false});send({type:'cindy-color-scheme',dark:true});send({type:'cindy-color-scheme',dark:true});
   send({type:'cindy-color-scheme',dark:'yes'});send({type:'cindy-color-scheme',dark:false},'other-extension');
-  assert.deepEqual(icons,['icons/action-light-16.png','icons/action-dark-16.png'],'first report applies, repeats and invalid or foreign messages do not');
+  assert.deepEqual(icons,[]);
 });
 
 // The real request entry must bind sidepanel questions to the captured document.

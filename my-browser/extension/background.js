@@ -2239,13 +2239,6 @@ if(chrome.contextMenus) {
 // Native Chrome panel; page tools remain available from the panel and context menu.
 chrome.sidePanel?.setPanelBehavior({openPanelOnActionClick:true}).catch(()=>{});
 chrome.action.onClicked?.addListener(tab=>{if(!chrome.sidePanel&&tab?.id)openOnTab(tab.id);});
-// Toolbar icon follows the browser's light or dark appearance, reported by open pages.
-let actionScheme=null; // unknown after a worker restart: the first report always applies
-chrome.runtime.onMessage.addListener((m,sender)=>{
-  if(m?.type!=='cindy-color-scheme'||sender.id!==chrome.runtime.id||typeof m.dark!=='boolean')return;
-  const scheme=m.dark?'dark':'light';if(scheme===actionScheme)return;actionScheme=scheme;
-  chrome.action.setIcon?.({path:{16:`icons/action-${scheme}-16.png`,24:`icons/action-${scheme}-24.png`,32:`icons/action-${scheme}-32.png`}})?.catch?.(()=>{});
-});
 chrome.commands?.onCommand.addListener(async command=>{
   const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
   if(command==='open-cindy'&&chrome.sidePanel&&tab?.windowId!=null)await chrome.sidePanel.open({windowId:tab.windowId});
