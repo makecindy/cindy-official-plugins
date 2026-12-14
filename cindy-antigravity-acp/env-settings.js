@@ -24,9 +24,9 @@
       errors: {
         'missing-equals': '缺少「=」，请写成 KEY=VALUE。',
         'invalid-name': '变量名只能包含字母、数字和下划线，且不能以数字开头。',
-        'reserved-name': 'PATH 和 CINDY_ 开头的变量由插件管理，不能设置。',
+        'unsupported-name': '暂不支持这个变量。可设置：HTTPS_PROXY、HTTP_PROXY、NO_PROXY、GODEBUG、SSL_CERT_FILE、SSL_CERT_DIR。',
+        'credentials-in-url': '代理地址不能包含账号或密码。',
         'invalid-value': '值过长或包含控制字符。',
-        'too-many': '最多设置 64 个变量。',
         'too-large': '内容过多，总大小不能超过 64 KB。',
         'write-failed': '无法保存，请检查配置目录权限。',
         backgroundOff: '插件后台未运行，请确认插件已启用。',
@@ -46,9 +46,9 @@
       errors: {
         'missing-equals': 'Missing “=”. Write it as KEY=VALUE.',
         'invalid-name': 'Names use letters, digits and underscores only, and can’t start with a digit.',
-        'reserved-name': 'PATH and CINDY_ variables are managed by the plugin.',
+        'unsupported-name': 'This variable isn’t supported. You can set HTTPS_PROXY, HTTP_PROXY, NO_PROXY, GODEBUG, SSL_CERT_FILE or SSL_CERT_DIR.',
+        'credentials-in-url': 'Proxy addresses can’t include a username or password.',
         'invalid-value': 'Value is too long or contains control characters.',
-        'too-many': 'Up to 64 variables are allowed.',
         'too-large': 'Too much content. The total size can’t exceed 64 KB.',
         'write-failed': 'Couldn’t save. Check config folder permissions.',
         backgroundOff: 'Plugin background isn’t running. Make sure the plugin is enabled.',

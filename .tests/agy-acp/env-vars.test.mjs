@@ -39,12 +39,13 @@ describe('parseEnvText', () => {
   });
 
   test('accepts shell-style export prefixes, quotes, "=" inside values and empty values', () => {
-    const parsed = envVars.parseEnvText('export A="x y"\nB=\'q\'\nC=a=b=c\nD=\r\nE=""');
-    assert.deepEqual(parsed, { ok: true, env: { A: 'x y', B: 'q', C: 'a=b=c', D: '', E: '' } });
+    const parsed = envVars.parseEnvText('export GODEBUG="x y"\nNO_PROXY=\'q\'\nSSL_CERT_FILE=a=b=c\nSSL_CERT_DIR=\r\nHTTP_PROXY=""');
+    assert.deepEqual(parsed, { ok: true, env: { GODEBUG: 'x y', NO_PROXY: 'q', SSL_CERT_FILE: 'a=b=c', SSL_CERT_DIR: '', HTTP_PROXY: '' } });
   });
 
-  test('a later duplicate wins, like in a shell', () => {
-    assert.deepEqual(envVars.parseEnvText('A=1\nA=2').env, { A: '2' });
+  test('a later duplicate wins, like in a shell, also when only the case differs', () => {
+    assert.deepEqual(envVars.parseEnvText('GODEBUG=1\nGODEBUG=2').env, { GODEBUG: '2' });
+    assert.deepEqual(envVars.parseEnvText('https_proxy=http://a:1\nHTTPS_PROXY=http://b:2').env, { HTTPS_PROXY: 'http://b:2' });
   });
 
   test('empty text means no variables', () => {
@@ -54,17 +55,23 @@ describe('parseEnvText', () => {
 
   test('reports the first bad line with a reason', () => {
     const cases = [
-      ['A=1\nnot a pair', 'missing-equals', 2],
+      ['GODEBUG=1\nnot a pair', 'missing-equals', 2],
       ['=value', 'missing-equals', 1],
       ['1ABC=x', 'invalid-name', 1],
       ['A-B=x', 'invalid-name', 1],
       ['A B=x', 'invalid-name', 1],
-      ['PATH=/tmp', 'reserved-name', 1],
-      ['path=/tmp', 'reserved-name', 1],
-      ['CINDY_HOST_MODEL_PROXY_URL=http://x', 'reserved-name', 1],
-      ['cindy_ghost_id=x', 'reserved-name', 1],
-      ['A=tab\there', 'invalid-value', 1],
-      ['A=' + 'x'.repeat(4097), 'invalid-value', 1],
+      ['PATH=/tmp', 'unsupported-name', 1],
+      ['path=/tmp', 'unsupported-name', 1],
+      ['HOME=/tmp', 'unsupported-name', 1],
+      ['CINDY_HOST_MODEL_PROXY_URL=http://x', 'unsupported-name', 1],
+      ['GEMINI_API_KEY=k', 'unsupported-name', 1],
+      ['GOOGLE_API_KEY=k', 'unsupported-name', 1],
+      ['ALL_PROXY=socks5://127.0.0.1:7890', 'unsupported-name', 1],
+      ['GODEBUG=tab\there', 'invalid-value', 1],
+      ['GODEBUG=' + 'x'.repeat(4097), 'invalid-value', 1],
+      ['HTTPS_PROXY=http://user:pass@proxy.example.test:8080', 'credentials-in-url', 1],
+      ['http_proxy=socks5://user@proxy.example.test:1080', 'credentials-in-url', 1],
+      ['HTTP_PROXY=user:pass@proxy.example.test:8080', 'credentials-in-url', 1],
       ['N'.repeat(129) + '=x', 'invalid-name', 1],
     ];
     for (const [text, error, line] of cases) {
@@ -72,10 +79,15 @@ describe('parseEnvText', () => {
     }
   });
 
-  test('allows up to 64 variables and rejects the 65th', () => {
-    const lines = Array.from({ length: 65 }, (_, i) => `V${i}=x`);
-    assert.equal(envVars.parseEnvText(lines.slice(0, 64).join('\n')).ok, true);
-    assert.deepEqual(envVars.parseEnvText(lines.join('\n')), { ok: false, error: 'too-many', line: 65 });
+  test('accepts every allowlisted name in any case', () => {
+    assert.deepEqual(envVars.ALLOWED_NAMES, ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'GODEBUG', 'SSL_CERT_FILE', 'SSL_CERT_DIR']);
+    const text = envVars.ALLOWED_NAMES.map((name) => `${name.toLowerCase()}=v`).join('\n');
+    assert.equal(Object.keys(envVars.parseEnvText(text).env).length, envVars.ALLOWED_NAMES.length);
+  });
+
+  test('proxy addresses without credentials are accepted, including an @ outside the host part', () => {
+    const parsed = envVars.parseEnvText('HTTPS_PROXY=socks5://127.0.0.1:7890\nHTTP_PROXY=proxy.example.test:8080/path@x\nSSL_CERT_FILE=/Users/a@b/ca.pem');
+    assert.equal(parsed.ok, true);
   });
 
   test('rejects non-text input', () => {
@@ -88,29 +100,30 @@ describe('saving and reading the variables', () => {
   test('round-trips through env.json next to the plugin config, readable only by the user', (t) => {
     const home = tempConfigHome(t);
     const configFile = configFileIn(home);
-    const saved = envVars.writeEnvText(configFile, 'HTTPS_PROXY=http://127.0.0.1:7890\nFOO=bar');
-    assert.deepEqual(saved, { ok: true, env: { HTTPS_PROXY: 'http://127.0.0.1:7890', FOO: 'bar' } });
+    const saved = envVars.writeEnvText(configFile, 'HTTPS_PROXY=http://127.0.0.1:7890\nGODEBUG=http2client=0');
+    assert.deepEqual(saved, { ok: true, env: { HTTPS_PROXY: 'http://127.0.0.1:7890', GODEBUG: 'http2client=0' } });
     const file = path.join(home, 'cindy-antigravity-acp', 'env.json');
     if (process.platform !== 'win32') {
       assert.equal(fs.statSync(file).mode & 0o777, 0o600);
     }
     assert.deepEqual(envVars.readEnvConfig(configFile), { kind: 'configured', env: saved.env });
-    assert.equal(envVars.formatEnvText(envVars.readUserEnv(configFile)), 'HTTPS_PROXY=http://127.0.0.1:7890\nFOO=bar');
+    assert.equal(envVars.formatEnvText(envVars.readUserEnv(configFile)), 'HTTPS_PROXY=http://127.0.0.1:7890\nGODEBUG=http2client=0');
     assert.ok(!fs.existsSync(configFile), 'the custom-path config is left alone');
   });
 
   test('saving empty text removes the file', (t) => {
     const configFile = configFileIn(tempConfigHome(t));
-    envVars.writeEnvText(configFile, 'A=1');
+    envVars.writeEnvText(configFile, 'GODEBUG=1');
     assert.deepEqual(envVars.writeEnvText(configFile, '  \n# none\n'), { ok: true, env: {} });
     assert.deepEqual(envVars.readEnvConfig(configFile), { kind: 'none' });
   });
 
   test('invalid text is not saved and keeps the previous variables', (t) => {
     const configFile = configFileIn(tempConfigHome(t));
-    envVars.writeEnvText(configFile, 'A=1');
-    assert.deepEqual(envVars.writeEnvText(configFile, 'PATH=/evil'), { ok: false, error: 'reserved-name', line: 1 });
-    assert.deepEqual(envVars.readUserEnv(configFile), { A: '1' });
+    envVars.writeEnvText(configFile, 'GODEBUG=1');
+    assert.deepEqual(envVars.writeEnvText(configFile, 'PATH=/evil'), { ok: false, error: 'unsupported-name', line: 1 });
+    assert.deepEqual(envVars.writeEnvText(configFile, 'HTTPS_PROXY=http://u:p@proxy.example.test:1'), { ok: false, error: 'credentials-in-url', line: 1 });
+    assert.deepEqual(envVars.readUserEnv(configFile), { GODEBUG: '1' });
   });
 
   test('a corrupt or hand-edited file is not used', (t) => {
@@ -118,7 +131,7 @@ describe('saving and reading the variables', () => {
     const configFile = configFileIn(home);
     const file = path.join(home, 'cindy-antigravity-acp', 'env.json');
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    for (const body of ['{oops', '[]', '{"env":[]}', '{"env":{"PATH":"/evil"}}', '{"env":{"A":1}}', '{"env":{"A":"line\\nbreak"}}']) {
+    for (const body of ['{oops', '[]', '{"env":[]}', '{"env":{"PATH":"/evil"}}', '{"env":{"GEMINI_API_KEY":"k"}}', '{"env":{"HTTPS_PROXY":"http://u:p@h:1"}}', '{"env":{"GODEBUG":1}}', '{"env":{"GODEBUG":"line\\nbreak"}}']) {
       fs.writeFileSync(file, body);
       assert.deepEqual(envVars.readEnvConfig(configFile), { kind: 'invalid' }, body);
       assert.deepEqual(envVars.readUserEnv(configFile), {}, body);
@@ -129,34 +142,35 @@ describe('saving and reading the variables', () => {
 
   test('without a config location nothing is read and saving fails cleanly', () => {
     assert.deepEqual(envVars.readEnvConfig(null), { kind: 'none' });
-    assert.deepEqual(envVars.writeEnvText(null, 'A=1'), { ok: false, error: 'write-failed' });
+    assert.deepEqual(envVars.writeEnvText(null, 'GODEBUG=1'), { ok: false, error: 'write-failed' });
   });
 
   test('a write failure is reported and leaves no temp file', (t) => {
     const home = tempConfigHome(t);
     const blocker = path.join(home, 'cindy-antigravity-acp');
     fs.writeFileSync(blocker, 'not a directory');
-    assert.deepEqual(envVars.writeEnvText(path.join(blocker, 'config.json'), 'A=1'), { ok: false, error: 'write-failed' });
+    assert.deepEqual(envVars.writeEnvText(path.join(blocker, 'config.json'), 'GODEBUG=1'), { ok: false, error: 'write-failed' });
     assert.deepEqual(fs.readdirSync(home), ['cindy-antigravity-acp']);
   });
 
   test('values with surrounding whitespace or quotes survive being shown and saved again', (t) => {
     const configFile = configFileIn(tempConfigHome(t));
-    const env = { A: ' x ', B: '"quoted"', C: "'single'", D: '"', E: 'plain "inner" quotes', F: '' };
+    const env = { NO_PROXY: ' x ', SSL_CERT_FILE: '"quoted"', SSL_CERT_DIR: "'single'", HTTP_PROXY: '"', HTTPS_PROXY: 'plain "inner" quotes', GODEBUG: '' };
     const first = envVars.writeEnvText(configFile, envVars.formatEnvText(env));
     assert.deepEqual(first, { ok: true, env });
     const shown = envVars.formatEnvText(envVars.readUserEnv(configFile));
-    assert.deepEqual(envVars.writeEnvText(configFile, shown + '\nG=added'), { ok: true, env: { ...env, G: 'added' } });
+    const { GODEBUG: _edited, ...untouched } = env;
+    assert.deepEqual(envVars.writeEnvText(configFile, shown + '\nGODEBUG=changed'), { ok: true, env: { ...untouched, GODEBUG: 'changed' } });
     assert.equal(envVars.formatEnvText({ HTTPS_PROXY: 'http://127.0.0.1:7890' }), 'HTTPS_PROXY=http://127.0.0.1:7890');
   });
 
   test('content whose saved file would be too large to read back is rejected and keeps the previous variables', (t) => {
     const configFile = configFileIn(tempConfigHome(t));
-    envVars.writeEnvText(configFile, 'A=1');
-    const text = Array.from({ length: 8 }, (_, i) => `V${i}=${'环'.repeat(3000)}`).join('\n');
+    envVars.writeEnvText(configFile, 'GODEBUG=1');
+    const text = envVars.ALLOWED_NAMES.map((name) => `${name}=${'环'.repeat(4096)}`).join('\n');
     assert.ok(text.length < 64 * 1024, 'passes the character limits on its own');
     assert.deepEqual(envVars.writeEnvText(configFile, text), { ok: false, error: 'too-large' });
-    assert.deepEqual(envVars.readUserEnv(configFile), { A: '1' });
+    assert.deepEqual(envVars.readUserEnv(configFile), { GODEBUG: '1' });
   });
 });
 
@@ -165,10 +179,10 @@ describe('childEnv merges the variables into every agy environment', () => {
 
   test('adds saved variables and overrides inherited ones of the same name', (t) => {
     const home = tempConfigHome(t);
-    envVars.writeEnvText(configFileIn(home), 'HTTPS_PROXY=http://127.0.0.1:7890\nLANG=C');
-    const env = resolveAgy.childEnv(agyPath, { env: baseEnv(home, { LANG: 'en_US.UTF-8' }), platform: 'darwin' });
+    envVars.writeEnvText(configFileIn(home), 'HTTPS_PROXY=http://127.0.0.1:7890\nGODEBUG=http2client=0');
+    const env = resolveAgy.childEnv(agyPath, { env: baseEnv(home, { GODEBUG: 'inherited=1' }), platform: 'darwin' });
     assert.equal(env.HTTPS_PROXY, 'http://127.0.0.1:7890');
-    assert.equal(env.LANG, 'C');
+    assert.equal(env.GODEBUG, 'http2client=0');
     assert.equal(env.PATH.split(':')[0], '/opt/agy/bin', 'PATH is still computed by the plugin');
   });
 
@@ -190,12 +204,10 @@ describe('childEnv merges the variables into every agy environment', () => {
         no_proxy: 'localhost,127.0.0.1,::1',
       },
       platform: 'darwin',
-      userEnv: { HTTPS_PROXY: 'http://127.0.0.1:7897', all_proxy: 'socks5://127.0.0.1:7897' },
+      userEnv: { HTTPS_PROXY: 'http://127.0.0.1:7897' },
     });
     assert.equal(env.HTTPS_PROXY, 'http://127.0.0.1:7897');
     assert.equal(env.https_proxy, 'http://127.0.0.1:7897');
-    assert.equal(env.ALL_PROXY, 'socks5://127.0.0.1:7897');
-    assert.equal(env.all_proxy, 'socks5://127.0.0.1:7897');
     assert.equal(env.NO_PROXY, 'localhost,127.0.0.1,::1');
     assert.equal(env.no_proxy, 'localhost,127.0.0.1,::1');
   });
@@ -227,9 +239,9 @@ describe('childEnv merges the variables into every agy environment', () => {
   });
 
   test('a non-proxy name replaces inherited variables that differ only in case', () => {
-    const env = resolveAgy.childEnv(agyPath, { env: { PATH: '/usr/bin', Foo: 'old' }, platform: 'darwin', userEnv: { FOO: 'new' } });
-    assert.deepEqual(Object.keys(env).filter((key) => key.toUpperCase() === 'FOO'), ['FOO']);
-    assert.equal(env.FOO, 'new');
+    const env = resolveAgy.childEnv(agyPath, { env: { PATH: '/usr/bin', Godebug: 'old' }, platform: 'darwin', userEnv: { GODEBUG: 'new' } });
+    assert.deepEqual(Object.keys(env).filter((key) => key.toUpperCase() === 'GODEBUG'), ['GODEBUG']);
+    assert.equal(env.GODEBUG, 'new');
   });
 
   test('host model routing keeps its own key and base URL', () => {
@@ -271,22 +283,24 @@ describe('childEnv merges the variables into every agy environment', () => {
     assert.equal(env.NO_PROXY, 'localhost,127.0.0.1,::1');
   });
 
-  test('reserved names smuggled into a userEnv object are ignored', () => {
+  test('names outside the allowlist or proxies with credentials smuggled into a userEnv object are ignored', () => {
     const env = resolveAgy.childEnv(agyPath, {
       env: { PATH: '/usr/bin' },
       platform: 'darwin',
-      userEnv: { PATH: '/evil', CINDY_HOST_MODEL_PROXY_TOKEN: 'x', OK_NAME: 'y' },
+      userEnv: { PATH: '/evil', CINDY_HOST_MODEL_PROXY_TOKEN: 'x', GEMINI_API_KEY: 'k', HTTPS_PROXY: 'http://u:p@proxy.example.test:1', GODEBUG: 'y' },
     });
     assert.ok(!env.PATH.includes('/evil'));
     assert.equal(env.CINDY_HOST_MODEL_PROXY_TOKEN, undefined);
-    assert.equal(env.OK_NAME, 'y');
+    assert.equal(env.GEMINI_API_KEY, undefined);
+    assert.equal(env.HTTPS_PROXY, undefined);
+    assert.equal(env.GODEBUG, 'y');
   });
 });
 
 describe('end to end', { skip: process.platform === 'win32' && 'uses a POSIX shell script as a fake agy' }, () => {
   function fakeAgy(dir) {
     const file = path.join(dir, 'agy');
-    fs.writeFileSync(file, '#!/bin/sh\nprintf "%s|%s|%s" "$HTTPS_PROXY" "$AGY_ENV_TEST" "$https_proxy"\n', { mode: 0o755 });
+    fs.writeFileSync(file, '#!/bin/sh\nprintf "%s|%s|%s" "$HTTPS_PROXY" "$GODEBUG" "$https_proxy"\n', { mode: 0o755 });
     return file;
   }
 
@@ -301,7 +315,7 @@ describe('end to end', { skip: process.platform === 'win32' && 'uses a POSIX she
 
   test('a started agy process receives the saved variables', async (t) => {
     const home = tempConfigHome(t);
-    envVars.writeEnvText(configFileIn(home), 'HTTPS_PROXY=http://127.0.0.1:7890\nAGY_ENV_TEST="hello world"');
+    envVars.writeEnvText(configFileIn(home), 'HTTPS_PROXY=http://127.0.0.1:7890\nGODEBUG="hello world"');
     const agy = fakeAgy(home);
     const child = resolveAgy.spawnAgy(agy, ['--version'], { env: baseEnv(home, { https_proxy: 'http://127.0.0.1:50001' }), stdio: ['ignore', 'pipe', 'pipe'] });
     assert.equal(await collect(child), 'http://127.0.0.1:7890|hello world|http://127.0.0.1:7890');
@@ -335,9 +349,12 @@ describe('end to end', { skip: process.platform === 'win32' && 'uses a POSIX she
     const worker = startWorker(baseEnv(home));
     t.after(() => worker.close());
     assert.deepEqual((await worker.request({ method: 'getEnv' })).result, { text: '' });
-    assert.deepEqual((await worker.request({ method: 'setEnv', params: { text: 'export A=1\n# c\nB=2' } })).result, { ok: true, text: 'A=1\nB=2' });
-    assert.deepEqual((await worker.request({ method: 'getEnv' })).result, { text: 'A=1\nB=2' });
-    assert.deepEqual((await worker.request({ method: 'setEnv', params: { text: 'A=1\nPATH=x' } })).result, { ok: false, error: 'reserved-name', line: 2 });
+    assert.deepEqual((await worker.request({ method: 'setEnv', params: { text: 'export GODEBUG=1\n# c\nNO_PROXY=corp.example.test' } })).result, { ok: true, text: 'GODEBUG=1\nNO_PROXY=corp.example.test' });
+    assert.deepEqual((await worker.request({ method: 'getEnv' })).result, { text: 'GODEBUG=1\nNO_PROXY=corp.example.test' });
+    assert.deepEqual((await worker.request({ method: 'setEnv', params: { text: 'GODEBUG=1\nPATH=x' } })).result, { ok: false, error: 'unsupported-name', line: 2 });
+    assert.deepEqual((await worker.request({ method: 'setEnv', params: { text: 'GEMINI_API_KEY=k' } })).result, { ok: false, error: 'unsupported-name', line: 1 });
+    assert.deepEqual((await worker.request({ method: 'setEnv', params: { text: 'HTTPS_PROXY=http://u:p@proxy.example.test:1' } })).result, { ok: false, error: 'credentials-in-url', line: 1 });
+    assert.deepEqual((await worker.request({ method: 'getEnv' })).result, { text: 'GODEBUG=1\nNO_PROXY=corp.example.test' });
     assert.deepEqual((await worker.request({ method: 'setEnv', params: {} })).result, { ok: false, error: 'invalid' });
     fs.writeFileSync(path.join(home, 'cindy-antigravity-acp', 'env.json'), '{broken');
     assert.deepEqual((await worker.request({ method: 'getEnv' })).result, { text: '', invalid: true });
@@ -414,9 +431,15 @@ describe('end to end', { skip: process.platform === 'win32' && 'uses a POSIX she
     elements['env-save'].listeners.click();
     await waitFor(() => !elements['env-note'].hidden, 'error note');
     assert.equal(elements['env-note'].dataset.tone, 'error');
-    assert.match(elements['env-note'].textContent, /^第 1 行：PATH/);
+    assert.match(elements['env-note'].textContent, /^第 1 行：暂不支持这个变量/);
 
-    elements['env-input'].value = 'HTTPS_PROXY=http://127.0.0.1:7890\nAGY_ENV_TEST=via-settings';
+    elements['env-input'].value = 'HTTPS_PROXY=http://u:p@proxy.example.test:1';
+    elements['env-input'].listeners.input();
+    elements['env-save'].listeners.click();
+    await waitFor(() => !elements['env-note'].hidden, 'credentials note');
+    assert.equal(elements['env-note'].textContent, '第 1 行：代理地址不能包含账号或密码。');
+
+    elements['env-input'].value = 'HTTPS_PROXY=http://127.0.0.1:7890\nGODEBUG=via-settings';
     elements['env-input'].listeners.input();
     elements['env-save'].listeners.click();
     await waitFor(() => elements['env-note'].textContent.startsWith('已保存'), 'saved note');

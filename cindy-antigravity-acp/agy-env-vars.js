@@ -3,11 +3,13 @@
 /**
  * User-configured environment variables for every agy process this plugin starts.
  *
- * The settings page edits them as dotenv-style text (one KEY=VALUE per line, `#` comments,
- * blank lines ignored). They are stored as JSON next to the custom-path config, in
- * `<config dir>/env.json`, readable only by the user (0600). childEnv() in resolve-agy.js merges
- * them into the inherited environment before applying the values the plugin itself must control
- * (PATH, host model routing, isolated accounts), so a user value can never break those.
+ * Only a fixed set of non-sensitive runtime settings is accepted (proxy, certificates, Go runtime
+ * switches), and proxy URLs must not carry credentials: the plugin has no secure channel to hand
+ * secrets to the engine process, so none are stored. The settings page edits them as dotenv-style
+ * text (one KEY=VALUE per line, `#` comments, blank lines ignored). They are stored as JSON next to
+ * the custom-path config, in `<config dir>/env.json`, readable only by the user (0600). childEnv()
+ * in resolve-agy.js merges them into the inherited environment before applying the values the
+ * plugin itself must control (PATH, host model routing, isolated accounts).
  */
 
 const crypto = require('node:crypto');
@@ -16,21 +18,22 @@ const path = require('node:path');
 
 const ENV_FILE_NAME = 'env.json';
 const MAX_ENV_FILE_BYTES = 64 * 1024;
-const MAX_ENTRIES = 64;
 const MAX_NAME_LENGTH = 128;
 const MAX_VALUE_LENGTH = 4096;
 const NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
-/** Names the plugin computes itself; overriding them would break how agy is found or routed. */
-const RESERVED_NAMES = new Set(['PATH']);
-const RESERVED_PREFIX = 'CINDY_';
+/** The only names users can set, matched case-insensitively. None of them holds a secret. */
+const ALLOWED_NAMES = ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'GODEBUG', 'SSL_CERT_FILE', 'SSL_CERT_DIR'];
+const ALLOWED_NAME_SET = new Set(ALLOWED_NAMES);
 /** Proxy settings that programs read in either case; Cindy itself injects lowercase ones. */
-const PROXY_NAMES = new Set(['http_proxy', 'https_proxy', 'all_proxy', 'no_proxy']);
-const OUTBOUND_PROXY_NAMES = new Set(['http_proxy', 'https_proxy', 'all_proxy']);
+const PROXY_NAMES = new Set(['http_proxy', 'https_proxy', 'no_proxy']);
+const OUTBOUND_PROXY_NAMES = new Set(['http_proxy', 'https_proxy']);
+const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 const LOOPBACK_NO_PROXY = ['localhost', '127.0.0.1', '::1'];
 
-function reservedName(name) {
-  const upper = name.toUpperCase();
-  return RESERVED_NAMES.has(upper) || upper.startsWith(RESERVED_PREFIX);
+/** True when a proxy value names a user or password before the host, with or without a scheme. */
+function hasCredentials(value) {
+  const authority = value.trim().replace(URL_SCHEME, '').split(/[/?#]/)[0];
+  return authority.includes('@');
 }
 
 function stripQuotes(value) {
@@ -57,20 +60,22 @@ function parseEnvText(text) {
     const value = stripQuotes(body.slice(eq + 1).trim());
     const problem = entryProblem(name, value);
     if (problem) return { ok: false, error: problem, line: index + 1 };
-    delete env[name];
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === name.toUpperCase()) delete env[key];
+    }
     env[name] = value;
-    if (Object.keys(env).length > MAX_ENTRIES) return { ok: false, error: 'too-many', line: index + 1 };
   }
   return { ok: true, env };
 }
 
 function entryProblem(name, value) {
   if (!NAME_PATTERN.test(name) || name.length > MAX_NAME_LENGTH) return 'invalid-name';
-  if (reservedName(name)) return 'reserved-name';
+  if (!ALLOWED_NAME_SET.has(name.toUpperCase())) return 'unsupported-name';
   // eslint-disable-next-line no-control-regex
   if (typeof value !== 'string' || value.length > MAX_VALUE_LENGTH || /[\u0000-\u001f\u007f]/.test(value)) {
     return 'invalid-value';
   }
+  if (OUTBOUND_PROXY_NAMES.has(name.toLowerCase()) && hasCredentials(value)) return 'credentials-in-url';
   return null;
 }
 
@@ -114,7 +119,7 @@ function readEnvConfig(configFile) {
     return { kind: 'invalid' };
   }
   const entries = Object.entries(data.env);
-  if (entries.length > MAX_ENTRIES || entries.some(([name, value]) => entryProblem(name, value))) {
+  if (entries.length > ALLOWED_NAMES.length || entries.some(([name, value]) => entryProblem(name, value))) {
     return { kind: 'invalid' };
   }
   return { kind: 'configured', env: Object.fromEntries(entries) };
@@ -222,8 +227,8 @@ function mergeUserEnv(target, userEnv, win) {
 }
 
 module.exports = {
+  ALLOWED_NAMES,
   ENV_FILE_NAME,
-  MAX_ENTRIES,
   envFilePath,
   formatEnvText,
   mergeUserEnv,
