@@ -5759,3 +5759,199 @@ test('bound linked worktree: stable ahead, active edits, merge/rebase, registere
   assert.equal(bind('--resume', 'wrong branch').status, 1);
   assert.ok(!fs.readFileSync(fx.stateFile() + '.trace.jsonl', 'utf8').includes(work));
 });
+
+test('probe timeout/dns/network short-circuits without spawning full snapshot and respects --max-snapshot-failures', async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-probe-net-shortcircuit-'));
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  let clock = Date.parse('2026-12-15T03:56:00Z');
+  let probeCalls = 0;
+  let snapshotCalls = 0;
+  const probeBaseline = { status: 'OPEN false MERGEABLE aaa1111  SUCCESS:1 ', remarks: '0 0 0 0', base: 'base-1' };
+  const initial = snap({
+    latestCommitOid: 'aaa1111',
+    baseCommitOid: 'base-1',
+    verdict: 'READY',
+    blockers: [],
+    checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS', required: true }],
+    probe: probeBaseline,
+  });
+
+  const invoke = async (overrides = {}) => {
+    let stdout = '';
+    const code = await runGate(
+      ['https://github.com/acme/game/pull/19598', '--state-dir', stateDir, '--json'],
+      {
+        now: () => clock,
+        readTrigger: async () => null,
+        out: (s) => { stdout += s; },
+        runProbe: async () => {
+          probeCalls += 1;
+          return { code: 1, stdout: '', stderr: '[pr-snapshot] gh api graphql timed out after 25000ms\n' };
+        },
+        runSnapshot: async () => {
+          snapshotCalls += 1;
+          return { code: 0, stdout: JSON.stringify(initial), stderr: '' };
+        },
+        ...overrides,
+      },
+    );
+    return { code, stdout, json: stdout.trim().startsWith('{') ? JSON.parse(stdout) : null };
+  };
+
+  // Seed initial state (full read + ack so subsequent ticks use --probe).
+  const seeded = await invoke({
+    runProbe: async () => ({ code: 0, stdout: JSON.stringify(probeBaseline), stderr: '' }),
+  });
+  assert.equal(seeded.code, 0);
+  assert.equal(snapshotCalls, 1);
+  const ackCode = await runGate(['https://github.com/acme/game/pull/19598', '--state-dir', stateDir, '--ack'], {
+    now: () => clock,
+    readTrigger: async () => null,
+    out: () => {},
+  });
+  assert.equal(ackCode, 0);
+
+  // 1. Timeout, DNS, and network probe failures each short-circuit without spawning a redundant full snapshot.
+  for (const [kind, stderr] of [
+    ['timeout', '[pr-snapshot] gh api graphql timed out after 25000ms\n'],
+    ['dns', 'Post "https://api.github.com/graphql": dial tcp: lookup api.github.com: no such host\n'],
+    ['network', 'Post "https://api.github.com/graphql": dial tcp 4.237.22.34:443: connect: no route to host\n'],
+  ]) {
+    const subDir = fs.mkdtempSync(path.join(os.tmpdir(), `pr-probe-shortcircuit-${kind}-`));
+    t.after(() => fs.rmSync(subDir, { recursive: true, force: true }));
+    let subProbeCalls = 0;
+    let subSnapshotCalls = 0;
+    let subClock = clock;
+    const subInvoke = async (overrides = {}) => {
+      let stdout = '';
+      const code = await runGate(
+        ['https://github.com/acme/game/pull/19598', '--state-dir', subDir, '--json'],
+        {
+          now: () => subClock,
+          readTrigger: async () => null,
+          out: (s) => { stdout += s; },
+          runProbe: async () => {
+            subProbeCalls += 1;
+            return { code: 1, stdout: '', stderr };
+          },
+          runSnapshot: async () => {
+            subSnapshotCalls += 1;
+            return { code: 0, stdout: JSON.stringify(initial), stderr: '' };
+          },
+          ...overrides,
+        },
+      );
+      return { code, stdout, json: stdout.trim().startsWith('{') ? JSON.parse(stdout) : null };
+    };
+    const subSeeded = await subInvoke({
+      runProbe: async () => ({ code: 0, stdout: JSON.stringify(probeBaseline), stderr: '' }),
+    });
+    assert.equal(subSeeded.code, 0);
+    assert.equal(await runGate(['https://github.com/acme/game/pull/19598', '--state-dir', subDir, '--ack'], {
+      now: () => subClock,
+      readTrigger: async () => null,
+      out: () => {},
+    }), 0);
+    subClock += 5 * MIN;
+    const failed = await subInvoke();
+    assert.equal(failed.code, 2, `${kind}: first failure must silently skip`);
+    assert.equal(failed.json.reason, 'snapshot-failed');
+    assert.match(failed.json.detail, /failures=1\/3/);
+    assert.equal(subProbeCalls, 1);
+    assert.equal(subSnapshotCalls, 1, `${kind}: probe failure must not spawn a redundant full snapshot`);
+  }
+
+  // 2. Across consecutive outage ticks: tick 1 short-circuits on probe timeout (1/3),
+  // recovery ticks 2 & 3 fail on snapshot (2/3 silent, 3/3 blocks).
+  clock += 5 * MIN;
+  const fail1 = await invoke();
+  assert.equal(fail1.code, 2);
+  assert.equal(fail1.json.reason, 'snapshot-failed');
+  assert.match(fail1.json.detail, /failures=1\/3/);
+  assert.equal(probeCalls, 1);
+  assert.equal(snapshotCalls, 1, 'probe timeout must not spawn a redundant full snapshot');
+
+  clock += 5 * MIN;
+  const fail2 = await invoke({
+    runSnapshot: async () => {
+      snapshotCalls += 1;
+      return { code: 2, stdout: '', stderr: '[pr-snapshot] gh api repos/acme/game/pulls/19598 timed out after 25000ms\n' };
+    },
+  });
+  assert.equal(fail2.code, 2);
+  assert.equal(fail2.json.reason, 'snapshot-failed');
+  assert.match(fail2.json.detail, /failures=2\/3/);
+  assert.equal(snapshotCalls, 2);
+
+  clock += 5 * MIN;
+  const fail3 = await invoke({
+    runSnapshot: async () => {
+      snapshotCalls += 1;
+      return { code: 2, stdout: '', stderr: '[pr-snapshot] gh api repos/acme/game/pulls/19598 timed out after 25000ms\n' };
+    },
+  });
+  assert.equal(fail3.code, 1);
+  assert.match(fail3.stdout, /CINDY_PR_CHECK_DIAGNOSIS.*"kind":"timeout"/);
+  assert.equal(snapshotCalls, 3);
+
+  // 3. After recovery, unknown probe failure (e.g. empty stderr) still falls through to full snapshot.
+  clock += 35 * MIN;
+  const recovered = await invoke();
+  assert.equal(recovered.code, 2);
+  assert.equal(snapshotCalls, 4);
+
+  clock += 5 * MIN;
+  const fallback = await invoke({
+    runProbe: async () => {
+      probeCalls += 1;
+      return { code: 1, stdout: '', stderr: '' };
+    },
+  });
+  assert.equal(fallback.code, 2);
+  assert.equal(snapshotCalls, 5, 'unknown probe failure must still fall back to full snapshot');
+});
+
+test('hung snapshot and probe child scripts are killed by bounded timeouts and enter transient tolerance', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-gate-child-timeout-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stateDir = path.join(dir, 'state');
+  const stubSnapshot = path.join(dir, 'hang-snapshot.mjs');
+  fs.writeFileSync(stubSnapshot, 'setTimeout(() => {}, 60_000);\n');
+
+  // 1. Triggered run exercises runSnapshot's CINDY_PR_SNAPSHOT_TIMEOUT_MS directly.
+  let stdout = '';
+  let started = Date.now();
+  const snapCode = await runGate(
+    ['https://github.com/acme/game/pull/19598', '--state-dir', stateDir, '--snapshot', stubSnapshot, '--triggered', '--json'],
+    {
+      env: { ...process.env, CINDY_PR_SNAPSHOT_TIMEOUT_MS: '600' },
+      readTrigger: async () => null,
+      out: (s) => { stdout += s; },
+    },
+  );
+  let elapsedMs = Date.now() - started;
+  assert.equal(snapCode, 2, 'first snapshot timeout should silently skip within max-snapshot-failures=3');
+  assert.ok(elapsedMs < 5_000, `expected bounded snapshot timeout, took ${elapsedMs}ms`);
+  let parsed = JSON.parse(stdout);
+  assert.equal(parsed.reason, 'snapshot-failed');
+  assert.match(parsed.detail, /Connection to GitHub timed out; snapshotExit=1 failures=1\/3/);
+
+  // 2. Non-triggered run on fresh state exercises runProbe's CINDY_PR_PROBE_TIMEOUT_MS and short-circuits before runSnapshot.
+  const probeStateDir = path.join(dir, 'probe-state');
+  stdout = '';
+  started = Date.now();
+  const probeCode = await runGate(
+    ['https://github.com/acme/game/pull/19598', '--state-dir', probeStateDir, '--snapshot', stubSnapshot, '--json'],
+    {
+      env: { ...process.env, CINDY_PR_PROBE_TIMEOUT_MS: '600', CINDY_PR_SNAPSHOT_TIMEOUT_MS: '60000' },
+      readTrigger: async () => null,
+      out: (s) => { stdout += s; },
+    },
+  );
+  elapsedMs = Date.now() - started;
+  assert.equal(probeCode, 2, 'probe timeout should silently skip within max-snapshot-failures=3');
+  assert.ok(elapsedMs < 5_000, `expected bounded probe timeout without falling through to snapshot, took ${elapsedMs}ms`);
+  parsed = JSON.parse(stdout);
+  assert.equal(parsed.reason, 'snapshot-failed');
+  assert.match(parsed.detail, /Connection to GitHub timed out; snapshotExit=1 failures=1\/3/);
+});

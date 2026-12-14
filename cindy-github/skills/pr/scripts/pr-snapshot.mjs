@@ -5,8 +5,7 @@
 // script centralizes the API shape and uses execFile-based gh wrappers so shell
 // quoting cannot corrupt long GraphQL queries.
 
-import { ensureBinary, ghGraphQL, ghJson, ghJsonConditional } from './lib/gh.mjs';
-import { execFile } from 'node:child_process';
+import { ensureBinary, execGh, ghGraphQL, ghJson, ghJsonConditional } from './lib/gh.mjs';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -390,25 +389,17 @@ function deriveVerdict({ pr, ghView, checksSummary, reviewThreads, truncated, me
   return { verdict: 'READY', blockers };
 }
 
-function ghPrViewJson(number, repo) {
-  return new Promise((resolve, reject) => {
-    execFile('gh', [
-      'pr',
-      'view',
-      String(number),
-      '--repo',
-      repo,
-      '--json',
-      'statusCheckRollup,commits,headRefOid',
-    ], { encoding: 'utf8', maxBuffer: 50 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) {
-        err.stderr = stderr;
-        reject(err);
-      } else {
-        resolve(JSON.parse(stdout));
-      }
-    });
-  });
+async function ghPrViewJson(number, repo) {
+  const { stdout } = await execGh([
+    'pr',
+    'view',
+    String(number),
+    '--repo',
+    repo,
+    '--json',
+    'statusCheckRollup,commits,headRefOid',
+  ]);
+  return JSON.parse(stdout);
 }
 
 function normalizeCheckRun(x) {
