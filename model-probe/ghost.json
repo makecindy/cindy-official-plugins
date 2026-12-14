@@ -1,0 +1,149 @@
+{
+  "schemaVersion": 3,
+  "minCindyVersion": "0.1.181",
+  "id": "model-probe",
+  "name": "Model Probe",
+  "version": "0.1.0",
+  "author": "xuzini-xzn",
+  "kind": "chip",
+  "description": "Test whether any configured model can actually respond directly from the model picker or chat. Uses fast minimal probes for local custom API providers and hidden short turns for subscriptions, built-in providers, remote computers, shared providers, and plugin engines.",
+  "whenToUse": "When the user wants to test whether one or more configured Cindy models can connect and respond before switching models.",
+  "entry": "main.js",
+  "icon": "assets/icon.jpg",
+  "showTaskPreferences": false,
+  "agent": {
+    "tasks": true,
+    "hiddenTasks": true
+  },
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "tools": [
+    {
+      "name": "list_models",
+      "description": "Read-only lookup of live available Cindy models (including local custom APIs, built-in providers, subscriptions, remote computers, shared providers, and plugin engines). Returns exact providerId, modelId, agent, and agentDeviceId without calling any model or consuming quota.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 120,
+            "description": "Optional case-insensitive filter on model name, model ID, or provider name."
+          },
+          "providerId": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Optional exact provider ID filter."
+          },
+          "agentDeviceId": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional remote computer or shared source device ID returned by list_models."
+          },
+          "includeHidden": {
+            "type": "boolean",
+            "description": "Include models hidden from the model picker (default false)."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "test_model_connection",
+      "description": "Run a real connectivity test against one configured Cindy model. Sends a minimal prompt and may consume a small amount of model quota. Uses Cindy's fast direct probe for local custom API providers and falls back to an isolated hidden short task for subscriptions, built-in providers, remote computers, shared providers, and plugin engines. Always obtain exact providerId, modelId, and agent from list_models first.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "providerId": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Exact provider ID."
+          },
+          "modelId": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Exact model ID."
+          },
+          "agent": {
+            "type": "string",
+            "enum": ["claude-code", "codex", "pi", "acp"],
+            "description": "Execution engine."
+          },
+          "providerName": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Optional display name of the provider."
+          },
+          "modelName": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Optional display name of the model."
+          },
+          "agentDeviceId": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional remote computer or shared source ID."
+          },
+          "effort": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Optional reasoning effort level."
+          },
+          "fast": {
+            "oneOf": [
+              { "type": "boolean" },
+              { "const": "ultrafast" }
+            ],
+            "description": "Optional fast mode setting."
+          },
+          "model": {
+            "type": "object",
+            "description": "Host-supplied model context when invoked from the model picker row action.",
+            "properties": {
+              "providerId": { "type": "string", "maxLength": 256 },
+              "modelId": { "type": "string", "maxLength": 256 },
+              "agent": { "type": "string", "enum": ["claude-code", "codex", "pi", "acp"] },
+              "providerName": { "type": "string", "maxLength": 256 },
+              "modelName": { "type": "string", "maxLength": 256 },
+              "agentDeviceId": { "type": "string", "maxLength": 128 },
+              "effort": { "type": "string", "maxLength": 64 },
+              "fast": {
+                "oneOf": [
+                  { "type": "boolean" },
+                  { "const": "ultrafast" }
+                ]
+              }
+            },
+            "required": ["providerId", "modelId", "agent"],
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  ],
+  "mcpApps": {
+    "ui": {
+      "resources": [],
+      "tools": {
+        "test_model_connection": {
+          "visibility": ["model", "app"]
+        }
+      }
+    },
+    "host": {
+      "contributions": [
+        {
+          "id": "test-model-connection",
+          "title": "Test connection (sends a minimal prompt, may use a small amount of quota)",
+          "position": "model-picker.row-action",
+          "icon": "plug",
+          "tool": "test_model_connection"
+        }
+      ]
+    }
+  }
+}
