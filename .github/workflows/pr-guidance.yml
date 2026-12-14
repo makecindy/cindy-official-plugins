@@ -4,18 +4,14 @@ name: PR contributor guidance
 # needs action (DCO sign-off or maintainer approval of fork CI). Runtime
 # evidence is assessed during review, not inferred from a checkbox or identity.
 #
-# SECURITY: pull_request_target and workflow_run both run in the base-repo
-# context so they can comment on fork PRs. They therefore MUST NEVER check out,
-# build, install or execute PR code. This job only reads PR metadata through
+# SECURITY: workflow_run runs in the base repo so it can comment on fork PRs.
+# It MUST NEVER check out, build, install or execute PR code.
+# This job only reads PR metadata through
 # the GitHub API; PR-controlled text (body, commit messages) is read as data by
 # jq and never interpolated into a shell command or `${{ }}` expression.
 # 安全约束：本工作流不 checkout、不执行任何 PR 代码，只读取 PR 元数据并评论。
 on:
-  pull_request_target:
-    types: [opened, edited, synchronize, reopened, ready_for_review]
-    branches: [main]
-  # Refresh after Verify pull request starts/finishes (including when a
-  # maintainer approves a waiting fork run). Still metadata-only.
+  # Verify covers PR lifecycle events. Refresh both before and after approval.
   workflow_run:
     workflows: ["Verify pull request"]
     types: [requested, completed]
@@ -28,8 +24,9 @@ permissions:
   actions: read
 
 concurrency:
-  group: pr-guidance-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
-  cancel-in-progress: true
+  # Fork runs may omit the PR number. Serialize updates to the same source branch.
+  group: pr-guidance-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
 
 jobs:
   guidance:
@@ -37,43 +34,43 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: >
-      github.event.pull_request.draft != true &&
-      (
-        github.event_name == 'pull_request_target' ||
-        (
-          github.event_name == 'workflow_run' &&
-          github.event.workflow_run.name == 'Verify pull request' &&
-          github.event.workflow_run.event == 'pull_request' &&
-          github.event.workflow_run.pull_requests[0].number > 0
-        )
-      )
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/pr-verify.yml'
     steps:
       - name: Build and post checklist comment
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
+          RUN_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          RUN_REPO_ID: ${{ github.event.workflow_run.head_repository.id }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           marker='<!-- cindy-pr-guidance -->'
-          if [[ -z "${PR}" || "${PR}" == "null" ]]; then
-            echo "No pull request associated with this event; skipping."
+          if [[ -z "${RUN_OWNER}" || -z "${RUN_REPO_ID}" || -z "${RUN_BRANCH}" ]]; then
+            echo "Missing source repository or branch; skipping."
             exit 0
           fi
-
-          # Always fetch live PR metadata this run (never reuse a previous
-          # comment's commit list, body, or head SHA).
-          gh api "repos/${REPO}/pulls/${PR}" > pull.json
-          if [[ "$(jq -r '.draft' pull.json)" == "true" ]]; then
-            echo "Draft pull request; skipping."
-            exit 0
-          fi
-          author="$(jq -r '.user.login' pull.json)"
-          HEAD_SHA="$(jq -r '.head.sha' pull.json)"
           if [[ ! "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "Unexpected pull request head SHA; skipping."
             exit 1
           fi
+
+          # Resolve live metadata for both same-repo and fork runs. Never use
+          # a SHA alone: multiple forks can submit the same commit.
+          gh api -X GET "repos/${REPO}/pulls" -f state=open -f base=main -f "head=${RUN_OWNER}:${RUN_BRANCH}" |
+            jq --arg id "$RUN_REPO_ID" --arg ref "$RUN_BRANCH" --arg sha "$HEAD_SHA" '
+              map(select(.state == "open" and .draft == false and .base.ref == "main"
+                and (.head.repo.id | tostring) == $id and .head.ref == $ref and .head.sha == $sha))
+              | if length == 1 then .[0] else empty end
+            ' > pull.json
+          if [[ ! -s pull.json ]]; then
+            echo "No unique current non-draft PR for this run; skipping."
+            exit 0
+          fi
+          PR="$(jq -er '.number' pull.json)"
+          author="$(jq -r '.user.login' pull.json)"
 
           todo=()
 
@@ -198,18 +195,13 @@ jobs:
             todo+=("Commits without DCO sign-off: \`${unsigned% }\`. Use \`git commit -s\`, or push a remediation commit as described in CONTRIBUTING (DCO section). / 以下 commit 缺少 DCO 签名，用 \`git commit -s\` 或按 CONTRIBUTING 的 DCO 一节推一个补签 commit。")
           fi
 
-          verify_status="none"
-          verify_conclusion="none"
-          for _ in 1 2 3 4 5; do
-            gh api "repos/${REPO}/actions/runs?head_sha=${HEAD_SHA}&event=pull_request" > runs.json || true
-            verify_status="$(jq -r '[.workflow_runs[] | select(.name == "Verify pull request")] | first | .status // "none"' runs.json 2>/dev/null || echo none)"
-            verify_conclusion="$(jq -r '[.workflow_runs[] | select(.name == "Verify pull request")] | first | .conclusion // "none"' runs.json 2>/dev/null || echo none)"
-            if [[ "${verify_status}" != "none" ]]; then
-              break
-            fi
-            sleep "${GUIDANCE_RETRY_SLEEP:-2}"
-          done
-          if [[ "${verify_status}" == "waiting" || "${verify_conclusion}" == "action_required" ]]; then
+          # A new Verify run can supersede an approval request on the same SHA.
+          gh api -X GET "repos/${REPO}/actions/workflows/pr-verify.yml/runs" \
+            -f event=pull_request -f "branch=${RUN_BRANCH}" -f "head_sha=${HEAD_SHA}" > runs.json
+          if jq -e --arg id "$RUN_REPO_ID" '
+            first(.workflow_runs[] | select((.head_repository.id | tostring) == $id))
+            | .status == "waiting" or .conclusion == "action_required"
+          ' runs.json >/dev/null; then
             todo+=("CI (*Verify pull request*) is waiting for a maintainer to approve workflows for this fork PR — nothing for you to fix; maintainer action is required. / CI 正在等待维护者批准 fork PR 的工作流运行，你无需操作。")
           fi
 

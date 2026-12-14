@@ -416,11 +416,16 @@ function runGuidance(t, overrides = {}) {
     'tree.json': { tree: [{ path: 'qq-mail/ghost.json' }, { path: 'LICENSE' }] },
     'commits.json': [signedCommit(GUIDANCE_HEAD)],
     'check-runs.json': { check_runs: [] },
-    'runs.json': { workflow_runs: [] },
+    'runs.json': { workflow_runs: [{ head_repository: { id: 42 }, status: 'completed', conclusion: 'success' }] },
     'comments.json': [],
     'frozen-plugins.json': { plugins: {} },
     ...overrides,
   };
+  const pull = files['pull.json'];
+  files['pulls.json'] ??= [{
+    number: 161, state: 'open', base: { ref: 'main' }, ...pull,
+    head: { repo: { id: 42 }, ref: 'fix/a+b', ...pull.head },
+  }];
   for (const [name, value] of Object.entries(files)) {
     if (value === null) continue;
     writeFileSync(path.join(data, name), typeof value === 'string' ? value : JSON.stringify(value));
@@ -443,6 +448,8 @@ const bodyIdx = args.indexOf('-F');
 const bodyArg = bodyIdx >= 0 ? args[bodyIdx + 1] : null;
 const endpoint = args.find((a) => typeof a === 'string' && a.startsWith('repos/')) || '';
 if (method === 'PATCH' || method === 'POST') {
+  const target = method === 'PATCH' ? 'comments/99' : '161/comments';
+  if (endpoint !== 'repos/' + process.env.REPO + '/issues/' + target) process.exit(1);
   const dest = path.join(fixture, method === 'PATCH' ? 'patched.md' : 'posted.md');
   const src = bodyArg && bodyArg.startsWith('body=@') ? bodyArg.slice(6) : null;
   if (src) fs.copyFileSync(src, dest);
@@ -464,12 +471,18 @@ if (endpoint.includes('/contents/.github/frozen-plugins.json')) {
   process.exit(0);
 }
 let file = 'pull.json';
-if (endpoint.includes('/files')) file = 'files.json';
+if (endpoint.endsWith('/pulls')) {
+  if (!['head=alice:fix/a+b', 'base=main', 'state=open'].every(arg => args.includes(arg))) process.exit(1);
+  file = 'pulls.json';
+} else if (endpoint.includes('/files')) file = 'files.json';
 else if (endpoint.includes('check-runs')) file = 'check-runs.json';
 else if (endpoint.includes('/commits')) file = 'commits.json';
 else if (endpoint.includes('/git/trees')) file = 'tree.json';
-else if (endpoint.includes('/actions/runs')) file = 'runs.json';
-else if (endpoint.includes('/comments')) file = 'comments.json';
+else if (endpoint.endsWith('/actions/workflows/pr-verify.yml/runs')) {
+  const filters = ['event=pull_request', 'branch=fix/a+b', 'head_sha=' + process.env.HEAD_SHA];
+  if (!filters.every(arg => args.includes(arg))) process.exit(1);
+  file = 'runs.json';
+} else if (endpoint.includes('/comments')) file = 'comments.json';
 const json = fs.readFileSync(path.join(fixture, file), 'utf8');
 if (filter) {
   process.stdout.write(execFileSync('jq', ['-r', filter], { input: json, encoding: 'utf8' }));
@@ -487,10 +500,12 @@ if (filter) {
       PATH: bin + path.delimiter + process.env.PATH,
       GH_TOKEN: 'fixture',
       REPO: 'makecindy/cindy-official-plugins',
-      PR: '161',
+      RUN_OWNER: 'alice',
+      RUN_REPO_ID: '42',
+      RUN_BRANCH: 'fix/a+b',
+      HEAD_SHA: pull.head.sha,
       GUIDANCE_FIXTURE: data,
       FIXTURE_BIN: bin,
-      GUIDANCE_RETRY_SLEEP: '0',
     },
   });
   const posted = existsSync(path.join(data, 'posted.md'))
@@ -503,7 +518,8 @@ if (filter) {
 
 test('contributor guidance never checks out PR code and refreshes when Verify completes', () => {
   assert.match(guidanceWorkflow, /^name: PR contributor guidance$/m);
-  assert.match(guidanceWorkflow, /pull_request_target:/);
+  assert.doesNotMatch(guidanceWorkflow, /pull_request_target:|workflow_run\.pull_requests\[0\]/);
+  assert.match(guidanceWorkflow, /github\.event\.workflow_run\.event == 'pull_request'/);
   assert.match(guidanceWorkflow, /workflow_run:/);
   assert.match(guidanceWorkflow, /workflows: \["Verify pull request"\]/);
   assert.match(guidanceWorkflow, /types: \[requested, completed\]/);
@@ -516,6 +532,34 @@ test('contributor guidance never checks out PR code and refreshes when Verify co
   assert.match(guidanceWorkflow, /MUST NEVER check out/);
   for (const publisher of [globalWorkflow]) {
     assert.doesNotMatch(publisher, /pr-guidance|workflow_run:/);
+  }
+});
+
+test('contributor guidance resolves a fork without a PR number and updates only the matching PR', (t) => {
+  const head = { repo: { id: 42 }, ref: 'fix/a+b', sha: GUIDANCE_HEAD };
+  const pr = { number: 161, state: 'open', draft: false, base: { ref: 'main' }, user: { login: 'alice' }, head };
+  const otherFork = { ...pr, number: 162, head: { ...head, repo: { id: 43 } } };
+  const check = runGuidance(t, {
+    'pulls.json': [otherFork, pr],
+    'runs.json': { workflow_runs: [
+      { head_repository: { id: 43 }, status: 'completed', conclusion: 'success' },
+      { head_repository: { id: 42 }, status: 'completed', conclusion: 'action_required' },
+    ] },
+    'comments.json': [{ id: 99, user: { login: 'github-actions[bot]' }, body: '<!-- cindy-pr-guidance -->' }],
+  });
+  assert.equal(check.result.status, 0, check.result.stderr);
+  assert.ok(existsSync(path.join(check.fixture, 'patched.md')));
+  assert.match(check.posted, /waiting for a maintainer to approve/);
+
+  for (const pulls of [
+    [], [otherFork], [{ ...pr, head: { ...head, sha: GUIDANCE_UNSIGNED } }],
+    [{ ...pr, head: { ...head, ref: 'other' } }], [{ ...pr, draft: true }],
+    [{ ...pr, base: { ref: 'release' } }], [{ ...pr, state: 'closed' }],
+    [pr, { ...pr, number: 163 }],
+  ]) {
+    const skipped = runGuidance(t, { 'pulls.json': pulls });
+    assert.equal(skipped.result.status, 0, skipped.result.stderr);
+    assert.equal(skipped.posted, '');
   }
 });
 
@@ -648,17 +692,16 @@ test('contributor guidance treats verification equally and recomputes DCO each r
   assert.doesNotMatch(pagedRemediation.posted, /Commits without DCO sign-off/);
 
   const waiting = runGuidance(t, {
-    'runs.json': {
-      workflow_runs: [{ name: 'Verify pull request', status: 'waiting', conclusion: null }],
-    },
+    'runs.json': { workflow_runs: [{ head_repository: { id: 42 }, status: 'waiting', conclusion: null }] },
   });
   assert.equal(waiting.result.status, 0, waiting.result.stderr);
   assert.match(waiting.posted, /waiting for a maintainer to approve/);
 
   const afterApproval = runGuidance(t, {
-    'runs.json': {
-      workflow_runs: [{ name: 'Verify pull request', status: 'completed', conclusion: 'success' }],
-    },
+    'runs.json': { workflow_runs: [
+      { head_repository: { id: 42 }, status: 'completed', conclusion: 'success' },
+      { head_repository: { id: 42 }, status: 'completed', conclusion: 'action_required' },
+    ] },
   });
   assert.equal(afterApproval.result.status, 0, afterApproval.result.stderr);
   assert.doesNotMatch(afterApproval.posted, /waiting for a maintainer to approve/);
