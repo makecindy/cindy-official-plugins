@@ -48,7 +48,7 @@ call_tool(name:"schema", args:{_positional:["package-management","get-test-qr-co
 | 类型 | 列表命令 | 本手册能做 | 不能做 / 转交 |
 | --- | --- | --- | --- |
 | APK | `package-management list-apk-packages` | 查包体库、版本、包名、大小、配置状态 | 资料页主包体、提审、上线 |
-| Windows | `package-management list-pc-packages` | 查 PC 包状态、当前默认包体、分支（0=默认包体/1=游戏本体/2=启动器） | Windows 包体绑定、资料字段、发布动作 |
+| Windows | `package-management list-pc-packages` | 查 PC 包状态、当前默认包体、分支（0=默认包体/1=游戏本体/2=启动器）及 `launch_configs` | Windows 包体绑定、资料字段、发布动作 |
 | H5 | `package-management list-h5-packages` | 查 H5 版本、屏幕方向、是否发布中 | H5 主包体绑定、审核发布 |
 | 小游戏 | `package-management list-mini-app-packages` | 查开发/审核/线上版本、包体大小与时间 | 分包测试(见下方能力开通分支);上传转 materials 手册 |
 | TapTap 制造 | `package-management list-spark-versions` | 查地图版本、大小、是否为当前线上 | 创建/更新包体 → TapTap 制造(官方入口 `https://maker.taptap.cn/`) |
