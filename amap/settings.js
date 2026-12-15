@@ -322,10 +322,19 @@
     var savePlacesBtn = el('savePlaces');
     var placesStatus = el('placesStatus');
     var draftPlaces = [];
+    var isSavingPlaces = false;
+    var draftRevision = 0;
 
     function syncPlacesMeta() {
       placesCountEl.textContent = t('countFmt', { count: draftPlaces.length, max: MAX_PLACES });
-      addPlaceBtn.disabled = draftPlaces.length >= MAX_PLACES;
+      addPlaceBtn.disabled = isSavingPlaces || draftPlaces.length >= MAX_PLACES;
+    }
+
+    function setPlacesInputsDisabled(disabled) {
+      var controls = placesListEl.querySelectorAll('input, button');
+      for (var i = 0; i < controls.length; i++) {
+        controls[i].disabled = disabled;
+      }
     }
 
     function renderPlaces(focusIndex) {
@@ -350,8 +359,11 @@
           nameInput.autocomplete = 'off';
           nameInput.placeholder = t('namePh');
           nameInput.value = item.name;
+          nameInput.disabled = isSavingPlaces;
           nameInput.addEventListener('input', function () {
+            if (isSavingPlaces) return;
             draftPlaces[index].name = nameInput.value;
+            draftRevision += 1;
           });
 
           var removeBtn = document.createElement('button');
@@ -360,8 +372,11 @@
           removeBtn.textContent = '×';
           removeBtn.title = t('removePlace');
           removeBtn.setAttribute('aria-label', t('removePlace'));
+          removeBtn.disabled = isSavingPlaces;
           removeBtn.addEventListener('click', function () {
+            if (isSavingPlaces) return;
             draftPlaces.splice(index, 1);
+            draftRevision += 1;
             placesStatus.textContent = '';
             renderPlaces();
           });
@@ -376,8 +391,11 @@
           addrInput.autocomplete = 'off';
           addrInput.placeholder = t('addressPh');
           addrInput.value = item.address;
+          addrInput.disabled = isSavingPlaces;
           addrInput.addEventListener('input', function () {
+            if (isSavingPlaces) return;
             draftPlaces[index].address = addrInput.value;
+            draftRevision += 1;
           });
 
           card.appendChild(head);
@@ -399,13 +417,15 @@
       savePlacesBtn.disabled = false;
 
       addPlaceBtn.addEventListener('click', function () {
-        if (draftPlaces.length >= MAX_PLACES) return;
+        if (isSavingPlaces || draftPlaces.length >= MAX_PLACES) return;
         draftPlaces.push({ name: '', address: '' });
+        draftRevision += 1;
         placesStatus.textContent = '';
         renderPlaces(draftPlaces.length - 1);
       });
 
       savePlacesBtn.addEventListener('click', async function () {
+        if (isSavingPlaces) return;
         placesStatus.textContent = '';
         var cleaned = [];
         var seen = new Set();
@@ -430,8 +450,11 @@
           cleaned.push({ name: n, address: a });
         }
 
+        var savedRevision = draftRevision;
+        isSavingPlaces = true;
         savePlacesBtn.disabled = true;
         addPlaceBtn.disabled = true;
+        setPlacesInputsDisabled(true);
         try {
           var res = await fetch('/kv', {
             method: 'PUT',
@@ -439,13 +462,21 @@
             body: JSON.stringify({ places: cleaned }),
           });
           if (!res.ok) throw new Error('HTTP ' + res.status);
-          draftPlaces = cleaned.length > 0 ? cleaned.slice() : [];
-          renderPlaces();
+          var shouldSyncRendered = draftRevision === savedRevision;
+          if (shouldSyncRendered) {
+            draftPlaces = cleaned.length > 0 ? cleaned.slice() : [];
+          }
+          isSavingPlaces = false;
+          if (shouldSyncRendered) {
+            renderPlaces();
+          }
           placesStatus.textContent = t('placesSaved');
         } catch {
           placesStatus.textContent = t('opFailed');
         } finally {
+          isSavingPlaces = false;
           savePlacesBtn.disabled = false;
+          setPlacesInputsDisabled(false);
           syncPlacesMeta();
         }
       });
