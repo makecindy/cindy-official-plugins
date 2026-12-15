@@ -455,3 +455,25 @@ test('cleanup_workspace keeps the saved answer of a failed record whose Worker f
   await assert.rejects(fs.access(dead.workspace),{code:'ENOENT'});
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+
+test('delete entries hold the storage lock until Node finishes so a lossless prune cannot interleave',async()=>{
+ let release,bc;const replies=[];const gate=new Promise(r=>{release=r;});
+ const cindy={
+  downloads:{start:async()=>({ok:true,token:'t'})},
+  library:async x=>x.op==='write'?{ok:true}:{ok:true,content:JSON.stringify({root:'/selected'})},
+  node:{request:async x=>{if(x.method==='delete_runs'){await gate;return {ok:true,result:{deletedRuns:1}};}return {ok:true,result:{ok:true}};}},
+  tasks:{capabilities:async()=>({operations:['create','send','getRun']})},
+  onHostMessage(){},send:async()=>{},
+ };
+ const code=await fs.readFile(path.join(__dirname,'../main.js'),'utf8');
+ vm.runInNewContext(code,{cindy,crypto,fetch:async()=>({ok:true,status:200,json:async()=>({ok:true,models:[]})}),BroadcastChannel:class{constructor(){bc=this;}postMessage(x){replies.push(x);}},Map,Error,JSON,Date,Set});
+ const ui=async(id,action,args={})=>{await bc.onmessage({data:{type:'request',id,action,args}});return replies.find(r=>r.id===id);};
+ const pending=ui('del','delete_runs',{runIds:['a']});
+ await new Promise(r=>setTimeout(r,20));
+ const blocked=await ui('prune','prune_storage',{mode:'safe'});
+ assert.equal(blocked.ok,false);assert.match(blocked.message,/存储清理正在进行/);
+ const second=await ui('del2','delete_runs',{runIds:['b']});
+ assert.equal(second.ok,false);assert.match(second.message,/存储清理正在进行/);
+ release();assert.equal((await pending).ok,true);
+ assert.notEqual((await ui('prune2','prune_storage',{mode:'safe'})).message?.match(/存储清理正在进行/)?.[0],'存储清理正在进行');
+});

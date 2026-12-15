@@ -1723,12 +1723,16 @@ async function action(name,args={},callId,mobilePageId){
   const current=await config();
   if(storageBusy)throw Error('存储清理正在进行，请稍后再试。');
   if(launching||downloadBusy||regradeBusy||['running','stopping','needs_attention'].includes(current.batch?.status))throw Error('评测或离线重评正在进行，请完成后再清理历史记录。');
+  // Hold the shared storage lock from this check until Node finishes, so a lossless prune cannot interleave with snapshot handoff.
+  storageBusy=true;
+  try{
   const rawIds=Array.isArray(args.runIds)?[...new Set(args.runIds.filter(x=>typeof x==='string'&&x.trim()).map(x=>x.trim()))]:[];
   if(!rawIds.length)throw Error('请指定要删除的评测记录。');
   if(rawIds.length>500)throw Error('单次最多删除 500 条评测记录。');
   const res=await node('delete_runs',{runIds:rawIds},callId);
   for(const rid of rawIds)attemptedCostSyncRuns.delete(rid);
   return {ok:true,deletedRuns:res?.deletedRuns||0};
+  }finally{storageBusy=false;}
  }
  if(name==='delete_historical_bank'){
   const bankId=typeof args.bankId==='string'?args.bankId.trim():'';
@@ -1736,6 +1740,8 @@ async function action(name,args={},callId,mobilePageId){
   const current=await config();
   if(storageBusy)throw Error('存储清理正在进行，请稍后再试。');
   if(launching||downloadBusy||regradeBusy||['running','stopping'].includes(current.batch?.status))throw Error('评测或离线重评正在进行，请完成后再删除历史题库。');
+  storageBusy=true;
+  try{
   const c=await readyConfig(),bank=await questionCatalog(),runs=await node('runs',{},callId);
   const activeBanks=buildBanksList(bank,c),historicalBanks=buildHistoricalBanks(bank,c,runs);
   const target=historicalBanks.find(b=>b.id===bankId);
@@ -1757,6 +1763,7 @@ async function action(name,args={},callId,mobilePageId){
   const indexId=typeof target.indexId==='string'&&/^[a-f0-9]{64}$/.test(target.indexId)?target.indexId:undefined;
   const res=await node('delete_historical_bank',{runIds:deletableRunIds,onlineBankIds,indexId},callId);
   return {ok:true,bankId:target.id,name:target.name,deletedRuns:res?.deletedRuns||0,preservedSharedRuns,deletedBanks:res?.deletedBanks||0,deletedIndex:!!res?.deletedIndex};
+  }finally{storageBusy=false;}
  }
  if(name==='regrade_preview'){
   const bank=await questionCatalog(),targets=regradeTargetsForDefaults(bank.defaults);
