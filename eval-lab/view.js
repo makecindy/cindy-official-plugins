@@ -1069,6 +1069,7 @@ if($('#confirm-delete-archived'))bind('#confirm-delete-archived',async()=>{
  historyBankId=bankId||'default';historyQuestion='';historyBatch='';
  try{localStorage.setItem('eval-history-bank',historyBankId);}catch{}
  await refresh();
+ if($('#advanced')?.open)void refreshStorageSummary();
  const sharedNote=res?.preservedSharedRuns>0?tr('（已保留 {count} 条与其他题库共用的记录）',{count:res.preservedSharedRuns}):'';
  message(tr('已删除历史题库「{name}」：清理 {runs} 条成绩记录、{banks} 个独占题包缓存。',{name:target.name,runs:res?.deletedRuns||0,banks:res?.deletedBanks||0})+sharedNote);
 });
@@ -1090,6 +1091,7 @@ if($('#confirm-delete-runs'))bind('#confirm-delete-runs',async()=>{
  pendingDeleteRunIds=[];
  historyBatch='';
  await refresh();
+ if($('#advanced')?.open)void refreshStorageSummary();
  message(tr('已清理 {count} 条评测记录。',{count:res?.deletedRuns||0}));
 });
 if($('#preset-name'))$('#preset-name').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$('#confirm-save-preset')?.click();}};
@@ -1446,7 +1448,69 @@ if($('#share-copy'))bind('#share-copy',async()=>{
  }
  throw Error(r?.message||'当前版本暂不支持直接复制图片，请点击「保存图片 (.png)」保存后发送。');
 });
-bind('#pick-root',async()=>{await rpc('setup_root');await refresh();});bind('#pick-bank',async()=>{await rpc('setup_bank');await refresh();});bind('#import',async()=>{await rpc('setup_bank');await refresh();message('题库已载入。');});
+bind('#pick-root',async()=>{await rpc('setup_root');await refresh();if($('#advanced')?.open)void refreshStorageSummary();});bind('#pick-bank',async()=>{await rpc('setup_bank');await refresh();});bind('#import',async()=>{await rpc('setup_bank');await refresh();message('题库已载入。');});
+let latestStorageSummary=null;
+function renderStorageSummary(s){
+ latestStorageSummary=s||null;
+ const totalEl=$('#storage-total'),bdEl=$('#storage-breakdown'),safeBtn=$('#prune-safe'),snapBtn=$('#prune-snapshots');
+ if(!s){
+  if(totalEl)totalEl.textContent='--';
+  if(safeBtn)safeBtn.disabled=true;
+  if(snapBtn)snapBtn.disabled=true;
+  return;
+ }
+ if(totalEl)totalEl.textContent=formatBytes(s.totalBytes||0);
+ const parts=[
+  tr('题包缓存 {size}',{size:formatBytes(s.onlineBanksBytes||0)}),
+  tr('评测记录 {size}',{size:formatBytes(s.runsBytes||0)}),
+ ];
+ if(s.reclaimableSafeBytes>0){
+  parts.push(tr('可无损释放 {size}',{size:formatBytes(s.reclaimableSafeBytes)}));
+ }
+ if(s.prunableSnapshotsBytes>0){
+  parts.push(tr('答卷快照 {size} ({count} 份)',{size:formatBytes(s.prunableSnapshotsBytes),count:s.prunableSnapshotsCount||0}));
+ }
+ if(bdEl)bdEl.textContent=parts.join(' · ');
+ if(safeBtn){
+  safeBtn.disabled=false;
+  safeBtn.textContent=s.reclaimableSafeBytes>0?tr('一键释放冗余空间 ({size})',{size:formatBytes(s.reclaimableSafeBytes)}):tr('优化与去重缓存');
+ }
+ if(snapBtn){
+  snapBtn.disabled=!(s.prunableSnapshotsCount>0);
+  snapBtn.textContent=s.prunableSnapshotsCount>0?tr('清理答卷快照 ({size})',{size:formatBytes(s.prunableSnapshotsBytes)}):tr('清理答卷快照（保留成绩）');
+ }
+}
+async function refreshStorageSummary(){
+ if(!$('#storage-card'))return;
+ try{renderStorageSummary(await rpc('storage_summary'));}
+ catch(e){if($('#storage-breakdown'))$('#storage-breakdown').textContent=tr(e.message);}
+}
+if($('#advanced'))$('#advanced').addEventListener('toggle',()=>{if($('#advanced').open)void refreshStorageSummary();});
+if($('#storage-refresh'))bind('#storage-refresh',async()=>{await refreshStorageSummary();});
+if($('#prune-safe'))bind('#prune-safe',async()=>{
+ const res=await rpc('prune_storage',{mode:'safe'});
+ if(res?.summary)renderStorageSummary(res.summary);else await refreshStorageSummary();
+ const totalReclaimed=(res?.freedBytes||0)+(res?.dedupedBankBytes||0);
+ if(totalReclaimed>0){
+  message(tr('已释放/去重 {size}（保留全部成绩与离线重评能力）。',{size:formatBytes(totalReclaimed)}));
+ }else{
+  message(tr('当前没有可释放的冗余缓存。'));
+ }
+});
+if($('#prune-snapshots'))$('#prune-snapshots').onclick=()=>{
+ const s=latestStorageSummary;
+ if(!s||!(s.prunableSnapshotsCount>0))return;
+ if($('#prune-snapshots-summary'))$('#prune-snapshots-summary').textContent=tr('确定清理 {count} 份历史答卷快照（约 {size}）并同时释放冗余工作区吗？',{count:s.prunableSnapshotsCount,size:formatBytes((s.prunableSnapshotsBytes||0)+(s.reclaimableSafeBytes||0))});
+ $('#prune-snapshots-dialog')?.showModal();
+};
+if($('#confirm-prune-snapshots'))bind('#confirm-prune-snapshots',async()=>{
+ const res=await rpc('prune_storage',{mode:'prune_snapshots'});
+ $('#prune-snapshots-dialog')?.close();
+ if(res?.summary)renderStorageSummary(res.summary);else await refreshStorageSummary();
+ await refresh();
+ const totalReclaimed=(res?.freedBytes||0)+(res?.dedupedBankBytes||0);
+ message(tr('已清理 {count} 份历史答卷快照，共释放 {size}；全部成绩已保留。',{count:res?.prunedSnapshots||0,size:formatBytes(totalReclaimed)}));
+});
 let onlineQuestionsMeta=[],onlinePinned=false;
 bind('#online-check',async()=>{const url=$('#bank-url').value.trim(),r=await rpc('online_inspect',{url});await rpc('save_source',{url});onlineIndex=r.indexId;onlinePinned=!!r.pinned;onlineQuestionsMeta=r.questions||[];$('#online-questions').innerHTML=onlineQuestionsMeta.map(q=>`<label class="question-item"><input name="online-question" type="checkbox" value="${esc(q.key)}"> ${esc(q.title)} · ${formatBytes(q.bytes)}${q.expandedBytes?' / '+tr('展开约')+' '+formatBytes(q.expandedBytes):''}</label>`).join('');message(r.pinned?'题库索引已通过内置 SHA-256 校验。':tr('自定义发布源未内置钉死，请核对索引 SHA-256：{sha}',{sha:r.indexId||''}));});
 bind('#online-download',async()=>{const qs=[...document.querySelectorAll('[name=online-question]:checked')].map(e=>e.value);if(!onlineIndex||!qs.length)throw Error('请先检查题库并选择题目');const selected=onlineQuestionsMeta.filter(q=>qs.includes(q.key));const ok=await confirmDownload({indexId:onlineIndex,pinned:onlinePinned,items:selected.length?selected:qs.map(k=>({key:k,bytes:0,expandedBytes:0})),totalDownloadBytes:selected.reduce((n,x)=>n+(x.bytes||0),0),totalExpandedBytes:selected.reduce((n,x)=>n+(x.expandedBytes||0),0)});if(!ok){message('下载已取消');return;}for(const question of qs)await rpc('online_install',{indexId:onlineIndex,question});await refresh();message('题库已下载并校验，可离线运行。');});

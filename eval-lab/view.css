@@ -383,6 +383,10 @@ button.small{min-height:36px;padding:6px 16px 6px 13px;font-size:13px}
 .regrade-banner-body strong{display:block;font-size:13.5px;font-weight:650;margin-bottom:3px}
 .regrade-banner-body progress{display:block;width:100%;height:7px;margin-top:8px;accent-color:var(--text)}
 .regrade-banner-actions{display:flex;align-items:center;gap:8px;flex:none}
+.storage-card{margin:12px 0 14px;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--paper);display:flex;flex-direction:column;gap:8px}
+.storage-card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.storage-card-head strong{font-size:13px;font-weight:650}
+.storage-card-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 button.danger,button.danger-quiet{color:#dc2626}
 button.danger{border-color:#dc2626;background:#dc2626;color:#fff;font-weight:600}
 button.danger:hover:not(:disabled){background:#b91c1c;border-color:#b91c1c}

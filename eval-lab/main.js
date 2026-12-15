@@ -141,6 +141,13 @@ function clearTerminalResidue(j,waves){
  for(const item of j.items)if(doneItem(item)){delete item.waitReason;delete item.deferredTimingGrade;}
 }
 const hasUngradedSubmission=item=>!doneItem(item)&&item.terminalReceipt?.status==='done'&&acceptedWorkerConfig(item,item.terminalReceipt.acceptedConfig,item.terminalReceipt.workingDir);
+async function maybeCleanupWorkspace(item,{allowCancelled=false}={}){
+ if(!item?.runId||item.workspaceCleaned)return;
+ try{
+  const res=await node('cleanup_workspace',{runId:item.runId,...(allowCancelled?{allowCancelled:true}:{})});
+  if(res?.cleaned)item.workspaceCleaned=true;
+ }catch{}
+}
 async function gradeDeferredTimingItems(j){
  const deferred=j.items.filter(x=>x.deferredTimingGrade&&!x.cancelRequested&&hasUngradedSubmission(x));
  if(!deferred.length)return;
@@ -157,6 +164,9 @@ async function gradeDeferredTimingItems(j){
    if(item.result&&['graded','environment_invalid'].includes(item.result.status)&&!item.qualityReviewed){
     try{applyAssessment(item,await node('reconcile_result',{runId:item.runId,receipt:item.terminalReceipt}),item.status);item.qualityReviewed=true;delete item.qualityReviewError;}
     catch(e){item.qualityReviewError='诊断复核暂未完成：'+e.message;}
+   }
+   if(item.released&&item.qualityReviewed&&item.result&&['graded','environment_invalid'].includes(item.result.status)){
+    await maybeCleanupWorkspace(item);
    }
    await saveBatch(j);
   }catch(e){
@@ -183,6 +193,7 @@ async function settleWorkers(j,team,wave,{otherActiveWorkers=0}={}){
    if(!matches.length){
     if(item.cancelRequested){item.status='cancelled';delete item.cancelRequested;delete item.deferredTimingGrade;delete item.waitReason;delete item.error;}
     if(item.releaseRejectedAt){delete item.releaseReason;delete item.releaseRejectedAt;}
+    if(item.status==='cancelled'&&item.prepared&&!item.workerId)await maybeCleanupWorkspace(item,{allowCancelled:true});
     continue;
    }
    const w=matches[0];item.workerId=w.worker_id;item.taskId=w.session_id;
@@ -193,6 +204,7 @@ async function settleWorkers(j,team,wave,{otherActiveWorkers=0}={}){
      try{const release=await cindy.tasks.releaseWorker({taskId:coordTaskId,workerId:w.worker_id,completedAt:releaseAt});if(release?.ok){item.released=true;delete item.releaseReason;delete item.releaseRejectedAt;}}
      catch(e){if(e?.code==='PERMISSION_DENIED'||isTransientReadError(e))throw e;if(isUnreleasableTerminalError(w,e))item.releaseRejectedAt=releaseAt;}
     }
+    if(item.released)await maybeCleanupWorkspace(item,{allowCancelled:true});
    }else{item.cancelRequested=true;if(item.status==='cancelled')item.status='running';item.waitReason='正在停止该作答';}
   }
   for(const item of items.filter(x=>!doneItem(x)&&!x.released&&!x.cancelRequested&&!x.deferredTimingGrade)){
@@ -258,6 +270,10 @@ async function settleWorkers(j,team,wave,{otherActiveWorkers=0}={}){
       await saveBatch(j);
      }
     }
+   }
+   if(item.released&&!item.workspaceCleaned&&!item.deferredTimingGrade&&((item.result&&['graded','environment_invalid'].includes(item.result.status)&&item.qualityReviewed)||(item.result?.status==='failed'&&item.terminalReceipt?.status==='error'))){
+    await maybeCleanupWorkspace(item);
+    if(item.workspaceCleaned)await saveBatch(j);
    }
   }
   if(unavailable)throw unavailable;
@@ -708,6 +724,8 @@ function expectedFor(url,expectedIndexId,expectedIndexIds){const id=expectedInde
 function progress(message){channel.postMessage({type:'progress',message});}
 let downloadCancelled=false,downloadBusy=false,activeDownload=null,activeInstall=null;
 let regradeBusy=false,regradeCancelled=false,regradeState=null;
+// Held for the whole storage prune so regrades, new batches and deletions cannot race snapshot removal.
+let storageBusy=false;
 async function cancelPreparation(){
  downloadCancelled=true;
  const download=activeDownload,install=activeInstall;
@@ -1185,6 +1203,7 @@ async function assessLegacyCompletion(j,item,run){
  await evaluationPreflight();
  j.phase='grading';await saveBatch(j);channel.postMessage({type:'job-progress',job:jobView(j)});
  applyAssessment(item,await node('grade',{runId:item.runId,receipt:{channel:'Cindy task',sessionId:run.taskId,runId:run.runId,completedAt:new Date(run.completedAt).toISOString(),acceptedAt:run.acceptedAt,execution:run.execution,acceptedConfig:run.acceptedConfig,outputMessageId:run.outputMessageId}}));
+ if(item.result&&['graded','environment_invalid'].includes(item.result.status))await maybeCleanupWorkspace(item);
  await saveBatch(j);
 }
 async function coordinatorRuns(taskId){
@@ -1203,6 +1222,7 @@ async function stopBatch(j){
    await recoverLegacyRun(j,item);
    if(item.hostRun){const run=await cindy.tasks.cancel({runId:item.hostRun.runId,requestKey:j.id+':stop:'+item.runId});if(!terminalRun(run)){pending=true;continue;}if(run.status==='completed'){await assessLegacyCompletion(j,item,run);continue;}}
    item.status='cancelled';
+   await maybeCleanupWorkspace(item,{allowCancelled:true});
   }
   j.status=pending?'stopping':'cancelled';j.phase=j.status;j.message=pending?'等待任务停止回执；已完成成绩保留。':'评测已停止，已完成成绩保留。';await saveBatch(j);return finishBatchView(j);
  }
@@ -1688,21 +1708,40 @@ async function action(name,args={},callId,mobilePageId){
  if(name==='refresh_costs'){
   return await refreshMissingCosts({force:true,callId});
  }
+ if(name==='storage_summary'){
+  return await node('storage_summary',{},callId);
+ }
+ if(name==='prune_storage'){
+  const current=await config();
+  if(storageBusy)throw Error('存储清理正在进行，请稍后再试。');
+  if(launching||downloadBusy||regradeBusy||['running','stopping','needs_attention'].includes(current.batch?.status))throw Error('评测或离线重评正在进行，请完成后再清理存储。');
+  const mode=args?.mode==='prune_snapshots'?'prune_snapshots':'safe';
+  storageBusy=true;
+  try{return await node('prune_storage',{mode},callId);}finally{storageBusy=false;}
+ }
  if(name==='delete_runs'){
   const current=await config();
+  if(storageBusy)throw Error('存储清理正在进行，请稍后再试。');
   if(launching||downloadBusy||regradeBusy||['running','stopping','needs_attention'].includes(current.batch?.status))throw Error('评测或离线重评正在进行，请完成后再清理历史记录。');
+  // Hold the shared storage lock from this check until Node finishes, so a lossless prune cannot interleave with snapshot handoff.
+  storageBusy=true;
+  try{
   const rawIds=Array.isArray(args.runIds)?[...new Set(args.runIds.filter(x=>typeof x==='string'&&x.trim()).map(x=>x.trim()))]:[];
   if(!rawIds.length)throw Error('请指定要删除的评测记录。');
   if(rawIds.length>500)throw Error('单次最多删除 500 条评测记录。');
   const res=await node('delete_runs',{runIds:rawIds},callId);
   for(const rid of rawIds)attemptedCostSyncRuns.delete(rid);
   return {ok:true,deletedRuns:res?.deletedRuns||0};
+  }finally{storageBusy=false;}
  }
  if(name==='delete_historical_bank'){
   const bankId=typeof args.bankId==='string'?args.bankId.trim():'';
   if(!bankId)throw Error('请指定要删除的历史题库。');
   const current=await config();
+  if(storageBusy)throw Error('存储清理正在进行，请稍后再试。');
   if(launching||downloadBusy||regradeBusy||['running','stopping'].includes(current.batch?.status))throw Error('评测或离线重评正在进行，请完成后再删除历史题库。');
+  storageBusy=true;
+  try{
   const c=await readyConfig(),bank=await questionCatalog(),runs=await node('runs',{},callId);
   const activeBanks=buildBanksList(bank,c),historicalBanks=buildHistoricalBanks(bank,c,runs);
   const target=historicalBanks.find(b=>b.id===bankId);
@@ -1724,6 +1763,7 @@ async function action(name,args={},callId,mobilePageId){
   const indexId=typeof target.indexId==='string'&&/^[a-f0-9]{64}$/.test(target.indexId)?target.indexId:undefined;
   const res=await node('delete_historical_bank',{runIds:deletableRunIds,onlineBankIds,indexId},callId);
   return {ok:true,bankId:target.id,name:target.name,deletedRuns:res?.deletedRuns||0,preservedSharedRuns,deletedBanks:res?.deletedBanks||0,deletedIndex:!!res?.deletedIndex};
+  }finally{storageBusy=false;}
  }
  if(name==='regrade_preview'){
   const bank=await questionCatalog(),targets=regradeTargetsForDefaults(bank.defaults);
@@ -1740,6 +1780,7 @@ async function action(name,args={},callId,mobilePageId){
  }
  if(name==='regrade_start'){
   const current=await config();
+  if(storageBusy)throw Error('存储清理正在进行，请稍后再试。');
   if(launching||downloadBusy||regradeBusy||['running','stopping'].includes(current.batch?.status))throw Error('已有评测或离线重评正在进行，请先等待完成。');
   regradeBusy=true;regradeCancelled=false;
   try{
@@ -1926,7 +1967,7 @@ async function action(name,args={},callId,mobilePageId){
   return {needsDownload:true,...single,indexIds,sources,pinned,items,totalDownloadBytes,totalExpandedBytes:items.reduce((n,x)=>n+x.expandedBytes,0)};
  }
  if(name==='start'){
-  if(launching)throw Error('评测正在准备，请勿重复启动');if(regradeBusy)throw Error('离线重评正在进行，请完成后再启动新评测。');launching=true;launchCancelled=false;downloadCancelled=false;
+  if(launching)throw Error('评测正在准备，请勿重复启动');if(regradeBusy)throw Error('离线重评正在进行，请完成后再启动新评测。');if(storageBusy)throw Error('存储清理正在进行，请稍后再试。');launching=true;launchCancelled=false;downloadCancelled=false;
   try{
    await taskCapability();const current=await config();if(['running','stopping'].includes(current.batch?.status))throw Error('已有评测正在运行，请先等待或停止。');
    if(!Array.isArray(args.questions)||!args.questions.length)throw Error('至少选择一道题');
