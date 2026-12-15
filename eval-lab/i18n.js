@@ -586,7 +586,27 @@ Object.assign(english,{
  '已载入第 1/{batches} 批（{count} 组配置，权限或速度模式一致），仅补测缺失题目；其余配置请在本批完成后再次点击重测':'Loaded batch 1/{batches} ({count} configs sharing permission and speed mode), missing tasks only; click rerun again after it finishes for the rest',
  '同配置连续受阻，已降级让路并等待探活':'Config repeatedly blocked; demoted to let healthy models run while probing',
  '主任务当前账号或路由暂时受限，将自动重试恢复；已有作答和成绩保留。':'Coordinator account or route is temporarily limited; retrying automatically. Saved answers and scores are preserved.',
- '主任务切换模型失败，未返回有效任务状态':'Failed to switch coordinator model: host did not return a valid task state'
+ '主任务切换模型失败，未返回有效任务状态':'Failed to switch coordinator model: host did not return a valid task state',
+ '评测或离线重评正在进行，请完成后再清理存储。':'An evaluation or offline re-grade is running. Wait until it finishes before cleaning storage.',
+ '存储占用':'Storage usage',
+ '刷新占用':'Refresh',
+ '展开后自动统计题包、作答工作区与答卷快照占用。':'Expand to inspect question packages, workspaces, and submission snapshots.',
+ '一键释放冗余空间':'Free redundant space',
+ '一键释放冗余空间 ({size})':'Free redundant space ({size})',
+ '优化与去重缓存':'Optimize & deduplicate cache',
+ '清理答卷快照（保留成绩）':'Prune snapshots (keep scores)',
+ '清理答卷快照 ({size})':'Prune snapshots ({size})',
+ '清理历史答卷快照':'Prune submission snapshots',
+ '全部成绩、排行榜、图表、费用与耗时都会完整保留；但被清理的记录将无法再做 0 费用离线重评。':'All scores, standings, charts, costs, and durations are preserved, but pruned records can no longer be offline re-graded.',
+ '确认清理快照':'Prune snapshots',
+ '题包缓存 {size}':'Packages {size}',
+ '评测记录 {size}':'Runs {size}',
+ '可无损释放 {size}':'Lossless reclaimable {size}',
+ '答卷快照 {size} ({count} 份)':'Snapshots {size} ({count})',
+ '已释放/去重 {size}（保留全部成绩与离线重评能力）。':'Freed/deduplicated {size} (all scores and offline re-grade preserved).',
+ '当前没有可释放的冗余缓存。':'No redundant cache to reclaim.',
+ '确定清理 {count} 份历史答卷快照（约 {size}）并同时释放冗余工作区吗？':'Prune {count} submission snapshots (about {size}) and release redundant workspaces?',
+ '已清理 {count} 份历史答卷快照，共释放 {size}；全部成绩已保留。':'Pruned {count} submission snapshots ({size} freed); all scores preserved.'
 });
 if(typeof window!=='undefined'){
  // Match the source HTML until Host locale resolves; rejection still selects English.

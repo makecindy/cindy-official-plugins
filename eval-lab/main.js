@@ -141,6 +141,13 @@ function clearTerminalResidue(j,waves){
  for(const item of j.items)if(doneItem(item)){delete item.waitReason;delete item.deferredTimingGrade;}
 }
 const hasUngradedSubmission=item=>!doneItem(item)&&item.terminalReceipt?.status==='done'&&acceptedWorkerConfig(item,item.terminalReceipt.acceptedConfig,item.terminalReceipt.workingDir);
+async function maybeCleanupWorkspace(item,{allowCancelled=false}={}){
+ if(!item?.runId||item.workspaceCleaned)return;
+ try{
+  const res=await node('cleanup_workspace',{runId:item.runId,...(allowCancelled?{allowCancelled:true}:{})});
+  if(res?.cleaned)item.workspaceCleaned=true;
+ }catch{}
+}
 async function gradeDeferredTimingItems(j){
  const deferred=j.items.filter(x=>x.deferredTimingGrade&&!x.cancelRequested&&hasUngradedSubmission(x));
  if(!deferred.length)return;
@@ -157,6 +164,9 @@ async function gradeDeferredTimingItems(j){
    if(item.result&&['graded','environment_invalid'].includes(item.result.status)&&!item.qualityReviewed){
     try{applyAssessment(item,await node('reconcile_result',{runId:item.runId,receipt:item.terminalReceipt}),item.status);item.qualityReviewed=true;delete item.qualityReviewError;}
     catch(e){item.qualityReviewError='诊断复核暂未完成：'+e.message;}
+   }
+   if(item.released&&item.qualityReviewed&&item.result&&['graded','environment_invalid'].includes(item.result.status)){
+    await maybeCleanupWorkspace(item);
    }
    await saveBatch(j);
   }catch(e){
@@ -183,6 +193,7 @@ async function settleWorkers(j,team,wave,{otherActiveWorkers=0}={}){
    if(!matches.length){
     if(item.cancelRequested){item.status='cancelled';delete item.cancelRequested;delete item.deferredTimingGrade;delete item.waitReason;delete item.error;}
     if(item.releaseRejectedAt){delete item.releaseReason;delete item.releaseRejectedAt;}
+    if(item.status==='cancelled'&&item.prepared&&!item.workerId)await maybeCleanupWorkspace(item,{allowCancelled:true});
     continue;
    }
    const w=matches[0];item.workerId=w.worker_id;item.taskId=w.session_id;
@@ -193,6 +204,7 @@ async function settleWorkers(j,team,wave,{otherActiveWorkers=0}={}){
      try{const release=await cindy.tasks.releaseWorker({taskId:coordTaskId,workerId:w.worker_id,completedAt:releaseAt});if(release?.ok){item.released=true;delete item.releaseReason;delete item.releaseRejectedAt;}}
      catch(e){if(e?.code==='PERMISSION_DENIED'||isTransientReadError(e))throw e;if(isUnreleasableTerminalError(w,e))item.releaseRejectedAt=releaseAt;}
     }
+    if(item.released)await maybeCleanupWorkspace(item,{allowCancelled:true});
    }else{item.cancelRequested=true;if(item.status==='cancelled')item.status='running';item.waitReason='正在停止该作答';}
   }
   for(const item of items.filter(x=>!doneItem(x)&&!x.released&&!x.cancelRequested&&!x.deferredTimingGrade)){
@@ -258,6 +270,10 @@ async function settleWorkers(j,team,wave,{otherActiveWorkers=0}={}){
       await saveBatch(j);
      }
     }
+   }
+   if(item.released&&!item.workspaceCleaned&&!item.deferredTimingGrade&&((item.result&&['graded','environment_invalid'].includes(item.result.status)&&item.qualityReviewed)||item.result?.status==='failed')){
+    await maybeCleanupWorkspace(item);
+    if(item.workspaceCleaned)await saveBatch(j);
    }
   }
   if(unavailable)throw unavailable;
@@ -1185,6 +1201,7 @@ async function assessLegacyCompletion(j,item,run){
  await evaluationPreflight();
  j.phase='grading';await saveBatch(j);channel.postMessage({type:'job-progress',job:jobView(j)});
  applyAssessment(item,await node('grade',{runId:item.runId,receipt:{channel:'Cindy task',sessionId:run.taskId,runId:run.runId,completedAt:new Date(run.completedAt).toISOString(),acceptedAt:run.acceptedAt,execution:run.execution,acceptedConfig:run.acceptedConfig,outputMessageId:run.outputMessageId}}));
+ if(item.result&&['graded','environment_invalid'].includes(item.result.status))await maybeCleanupWorkspace(item);
  await saveBatch(j);
 }
 async function coordinatorRuns(taskId){
@@ -1203,6 +1220,7 @@ async function stopBatch(j){
    await recoverLegacyRun(j,item);
    if(item.hostRun){const run=await cindy.tasks.cancel({runId:item.hostRun.runId,requestKey:j.id+':stop:'+item.runId});if(!terminalRun(run)){pending=true;continue;}if(run.status==='completed'){await assessLegacyCompletion(j,item,run);continue;}}
    item.status='cancelled';
+   await maybeCleanupWorkspace(item,{allowCancelled:true});
   }
   j.status=pending?'stopping':'cancelled';j.phase=j.status;j.message=pending?'等待任务停止回执；已完成成绩保留。':'评测已停止，已完成成绩保留。';await saveBatch(j);return finishBatchView(j);
  }
@@ -1687,6 +1705,15 @@ async function action(name,args={},callId,mobilePageId){
  if(name==='setup_root'||name==='setup_bank'){if(name==='setup_root')await assertRootChangeAllowed(await config());const r=await checked(cindy.pick({mode:'directory',title:name==='setup_root'?'选择评测数据保存目录':'选择解压后的评测题包目录'}));if(r.cancelled)return {cancelled:true};if(name==='setup_root'){await checked(cindy.node.request({method:'validate_storage',params:{root:r.path},timeoutMs:30000}));await updateConfig(async c=>{await assertRootChangeAllowed(c);return {...c,root:r.path};});}else {await checked(cindy.node.request({method:'bank',params:{root:(await readyConfig()).root,bank:r.path},timeoutMs:30000}));await updateConfig(c=>({...c,importedBanks:[...(c.importedBanks||[]).filter(b=>b.path!==r.path),{id:crypto.randomUUID(),name:r.name||'导入题库',path:r.path}]}));}return {name:r.name};}
  if(name==='refresh_costs'){
   return await refreshMissingCosts({force:true,callId});
+ }
+ if(name==='storage_summary'){
+  return await node('storage_summary',{},callId);
+ }
+ if(name==='prune_storage'){
+  const current=await config();
+  if(launching||downloadBusy||regradeBusy||['running','stopping','needs_attention'].includes(current.batch?.status))throw Error('评测或离线重评正在进行，请完成后再清理存储。');
+  const mode=args?.mode==='prune_snapshots'?'prune_snapshots':'safe';
+  return await node('prune_storage',{mode},callId);
  }
  if(name==='delete_runs'){
   const current=await config();
