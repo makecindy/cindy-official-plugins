@@ -1,0 +1,45 @@
+{
+  "name": "Slack",
+  "description": "Slack ワークスペースを独立して接続し、Slack リンクの閲覧、メッセージ・ファイル検索、チャンネル/DM/スレッド履歴、画像表示、添付ファイルのダウンロード・アップロード、投稿、リアクションを行います。Slack IM ボット連携に影響せず複数デバイスで使えます。",
+  "whenToUse": "Slack のメッセージ・スレッド URL の閲覧、メッセージやファイルの検索、チャンネル/DM 履歴の確認、メンバー検索、画像表示、添付ファイルの保存・送信、投稿やリアクションが必要なときに使用します。Slack IM ボットとは独立しており、「プラグイン」→「Slack」またはチャット内の認証カードで接続します。",
+  "network": {
+    "secrets": {
+      "slack_account": {
+        "label": "Slack アカウント",
+        "hint": "Cindy 公式の Slack 認証でワークスペースを接続します。Slack IM ボット連携に影響せず複数デバイスで利用できます。"
+      }
+    }
+  },
+  "tools": {
+    "slack_accounts": {
+      "description": "接続済みの Slack ワークスペース一覧（ID、表示名、状態、デフォルト）を返します。複数ワークスペースがある場合は先に呼び出して account ID を選びます。verify=true で auth.test による接続確認も行います。"
+    },
+    "slack_open_url": {
+      "description": "Slack のメッセージまたはスレッド URL（https://<workspace>.slack.com/archives/<channel_id>/p<ts>?thread_ts=...）を直接解析して読み取り、対象メッセージ・チャンネル情報・スレッド返信・投稿者名をまとめて返します。"
+    },
+    "slack_search": {
+      "description": "接続済み Slack ワークスペース内のメッセージまたはファイルを検索します。in:#channel、from:@user、after:YYYY-MM-DD、before:YYYY-MM-DD、has:link、is:thread などの Slack 標準検索構文に対応します。"
+    },
+    "slack_channels": {
+      "description": "アクセス可能な Slack チャンネルと DM の一覧を取得（名前フィルタ可）するか、channel_id を指定して単一チャンネルの詳細とメンバー ID を確認します。"
+    },
+    "slack_history": {
+      "description": "指定した Slack チャンネルまたは DM の履歴、あるいは thread_ts 指定時のスレッド返信を読み取ります。oldest/latest、ページング、投稿者名の自動解決に対応します。"
+    },
+    "slack_users": {
+      "description": "Slack ワークスペースのメンバーを user_id またはメールアドレスで検索するか、キーワード・ページング付きで一覧取得します。"
+    },
+    "slack_files": {
+      "description": "Slack のファイル一覧取得（list）、詳細確認（info）、画像の Cindy メディア登録・表示（view_image）、添付ファイルのローカル保存（download。保存先ディレクトリは ghost_call トップレベルの save_dir で指定）を行います。"
+    },
+    "slack_send_message": {
+      "description": "認証済み Slack ユーザーとしてメッセージ送信・編集・削除を行います（action=send/update/delete）。ユーザーの明示的な指示が必要です。DM 送信時は user_ids で自動開始できます。execution（executed / not_executed / unknown）を返し、unknown 時は盲目的に再試行せず slack_history を確認してください。"
+    },
+    "slack_react": {
+      "description": "Slack メッセージのリアクション取得・追加・削除を行います（action=get/add/remove）。書き込み操作はユーザーの明示的な指示が必要で、execution（executed / not_executed / unknown）を返します。unknown 時は action=get で確認してから判断してください。"
+    },
+    "slack_upload_file": {
+      "description": "ローカルファイル 1 件を Slack のチャンネル・DM・スレッドへアップロード共有します。ファイル絶対パスは ghost_call トップレベルの dir で渡します。ユーザーの明示的な指示が必要で、unknown 時は slack_history / slack_files を確認し自動で再試行しないでください。"
+    }
+  }
+}
