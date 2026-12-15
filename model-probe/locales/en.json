@@ -1,7 +1,7 @@
 {
   "name": "Model Probe",
-  "description": "Test models from the composer toolbar without switching your chat model. Each check sends a short message in an isolated hidden task and may use quota.",
-  "whenToUse": "Find configured models and guide users to Test connection in the composer toolbar to check their responses.",
+  "description": "Test models from the bottom status bar without switching your chat model. Each check sends a short message in an isolated hidden task and may use quota.",
+  "whenToUse": "Find configured models and guide users to Test connection on the bottom status bar to check their responses.",
   "tools": {
     "list_models": {
       "description": "Read-only lookup of live available Cindy models (including local custom APIs, built-in providers, subscriptions, remote computers, shared providers, and plugin engines). Returns exact providerId, modelId, agent, and agentDeviceId without calling any model or consuming quota."

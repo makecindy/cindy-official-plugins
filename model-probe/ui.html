@@ -13,6 +13,8 @@
   --line:var(--color-border-secondary,color-mix(in srgb,var(--fg) 12%,transparent));
   --soft:color-mix(in srgb,var(--fg) 5%,transparent);
   --hover:var(--color-background-tertiary,color-mix(in srgb,var(--fg) 8%,transparent));
+  --accent:light-dark(#196e67,#7ad5c6);
+  --tint:color-mix(in srgb,var(--accent) 11%,transparent);
   --pass:light-dark(#14724c,#87cfa5);
   --fail:var(--color-text-danger,light-dark(#b8362d,#f19c86));
 }
@@ -49,24 +51,40 @@ header { padding:0 0 8px 10px; border-bottom:1px solid var(--line); gap:6px }
 .device { max-width:100%; gap:4px; border-radius:8px; padding:0 7px }
 .device .chevron { width:12px; height:12px; color:var(--muted) }
 #deviceName:empty { display:none }
-.menu { position:absolute; top:calc(100% + 4px); right:0; z-index:20; min-width:180px; max-width:240px; max-height:220px; overflow:auto; padding:4px; border-radius:10px; border:1px solid var(--line); background:var(--color-background-secondary,light-dark(#fff,#242424)); box-shadow:0 8px 24px color-mix(in srgb,black 28%,transparent); display:flex; flex-direction:column; gap:2px }
-.menu button { width:100%; height:30px; padding:0 8px; border-radius:6px; justify-content:space-between; color:var(--fg); text-align:left }
-.menu button[aria-selected=true] { background:var(--hover); font-weight:500 }
-.menu .check { width:13px; height:13px; color:var(--fg); flex:none }
+.device { background:var(--soft); min-width:0 }
+.device[aria-expanded=true] { background:var(--tint); color:var(--accent) }
+.device[aria-expanded=true] .chevron { transform:rotate(180deg) }
+#sourceIcon { display:flex }
+.menu { position:absolute; top:calc(100% + 6px); right:0; z-index:20; width:min(220px,calc(100vw - 48px)); max-height:min(360px,calc(100vh - 52px)); overflow:auto; overscroll-behavior:contain; padding:5px; border-radius:13px; border:1px solid var(--line); background:light-dark(#fff,#252628); background:color-mix(in srgb,var(--color-background-primary,light-dark(#fff,#252628)) 92%,light-dark(white,#252628)); box-shadow:0 2px 5px #0001,0 10px 28px light-dark(#11182722,#0006); scrollbar-width:thin }
+.source-group+.source-group { margin-top:5px; padding-top:4px; border-top:1px solid var(--line) }
+.source-label { padding:5px 9px 3px; font-size:11px; font-weight:500; color:var(--sub) }
+.menu button { width:100%; height:32px; padding:0 9px; gap:9px; border-radius:8px; justify-content:flex-start; color:var(--fg); text-align:left; font-size:13px }
+.menu button[aria-selected=true] { background:var(--tint); color:var(--accent); font-weight:500 }
+.menu svg { color:var(--sub); width:15px; height:15px }
+.menu .shared,.device .shared { color:var(--accent) }
+.menu .check { margin-left:auto; width:14px; height:14px; stroke-width:2.2; color:var(--accent) }
 #reload { color:var(--muted) }
-.search { margin:8px 5px 0 8px; border:1px solid var(--line); color:var(--muted); border-radius:20px; padding:0 11px; height:32px }
-.search:focus-within { border-color:var(--sub) }
+.search { margin:8px 5px 0 8px; border:1px solid var(--line); color:var(--muted); border-radius:10px; background:var(--soft); padding:0 11px; height:32px }
+.search:focus-within { border-color:var(--accent); box-shadow:0 0 0 2px var(--tint); background:transparent }
 input { flex:1; color:var(--fg) }
 input::placeholder { color:var(--muted) }
 input:focus-visible { outline:0 }
 .heading { padding:0 12px 0 18px; font-weight:500 }
-#count { flex:none; color:var(--muted); font-size:11px; font-weight:400 }
+#count { flex:none; font-size:11px; font-weight:400; font-variant-numeric:tabular-nums; padding:2px 7px; border-radius:10px; background:var(--soft); color:var(--sub) }
 .cut { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 #list { margin-bottom:8px; overflow:auto; overscroll-behavior:contain; padding:0 5px 6px 8px; scrollbar-gutter:stable }
 #list::-webkit-scrollbar { width:6px }
 #list::-webkit-scrollbar-thumb { border-radius:6px; background:color-mix(in srgb,var(--fg) 15%,transparent) }
 .row { gap:8px; padding:8px 12px; min-height:58px; border-radius:8px }
-.row+.row { margin-top:4px }
+.row+.row { margin-top:2px }
+.row { transition:background-color .12s; border-radius:10px }
+.row.active { background:var(--tint) }
+.row.recent:not(:hover) { background:var(--soft) }
+.row:hover .action:enabled:not(.ok,.error),.action:focus-visible { background:var(--tint); color:var(--accent) }
+.row .action:not(.ok,.error):hover:enabled { background:var(--accent); color:light-dark(white,#122320) }
+.row .action { border-radius:8px; gap:4px; padding-inline:9px }
+.row .action.ok { background:color-mix(in srgb,var(--pass) 10%,transparent) }
+.row .action.error { background:color-mix(in srgb,var(--fail) 10%,transparent) }
 .row>:first-child { align-self:flex-start; flex:none; margin:4px 2.5px 0; color:var(--sub) }
 .row>[data-logo="xd"] { margin:6px 1.5px 0 }
 .row>.monogram { margin:3px 1.5px 0 }
@@ -84,7 +102,16 @@ small { display:block; font-size:12px; color:var(--sub); margin-top:2px; line-he
 .empty { padding:46px 12px; color:var(--sub); text-align:center }
 .empty button { margin:12px auto }
 footer { grid-column:1/-1; border-top:1px solid var(--line); padding:6px 2px 0 7px }
-#batch { color:var(--fg); font-weight:500 }
+#batch { color:var(--accent); font-weight:500; background:var(--tint); padding-inline:10px }
+#batch:hover:enabled { background:color-mix(in srgb,var(--accent) 18%,transparent) }
+#summary { font-size:11px }
+#summary .ok,#summary .error { font-weight:500; font-size:12px }
+.empty>svg { display:block; margin:0 auto 10px; width:22px; height:22px; color:var(--muted) }
+@media (max-width:380px) {
+  #deviceName { display:none }
+  .device-wrap { max-width:48px }
+  .row .action { padding-inline:6px }
+}
 #summary { display:flex; gap:6px; align-items:center; overflow:hidden; font-variant-numeric:tabular-nums }
 dialog { width:min(310px,90%); border:1px solid var(--line); border-radius:12px; padding:18px; color:var(--fg); background:var(--color-background-secondary,light-dark(white,#242424)) }
 dialog::backdrop { background:#0005 }
@@ -167,8 +194,8 @@ dialog p { color:var(--sub) }
   <header>
     <div id="brands"></div>
     <div class="device-wrap" id="deviceWrap" hidden>
-      <button type="button" class="device" id="locationBtn" aria-haspopup="listbox" aria-expanded="false">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
+      <button type="button" class="device" id="locationBtn" aria-controls="locationMenu" aria-haspopup="listbox" aria-expanded="false">
+        <span id="sourceIcon"></span>
         <span class="cut" id="deviceName"></span>
         <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
       </button>
@@ -195,6 +222,7 @@ const app = new App({ name: 'Model Probe', version: '0.1.0' }, {}, { autoResize:
 const $ = id => document.getElementById(id);
 const copy = {
   en: {
+    devices:'Devices', shared:'Shared sources',
     local:'This device', source:'Source', all:'All', providers:'All providers', search:'Search models or providers…', count:'{n} models',
     test:'Test', retry:'Retry', failed:'Failed', cancel:'Cancel', stop:'Stop', stopping:'Stopping…', start:'Start',
     group:'Test group', batch:'Test list', confirm:'Test {n} models?', recent:'Last tested', refresh:'Reload',
@@ -203,6 +231,7 @@ const copy = {
     connected:'Passed', running:'Testing', stopped:'Stopped', warning:'Check the task archive.'
   },
   zh: {
+    devices:'设备', shared:'共享来源',
     local:'本机', source:'来源', all:'全部', providers:'全部连接', search:'搜索模型或连接…', count:'{n} 个模型',
     test:'测试', retry:'重试', failed:'失败', cancel:'取消', stop:'停止', stopping:'停止中…', start:'开始测试',
     group:'测试本组', batch:'测试列表', confirm:'测试这 {n} 个模型？', recent:'上次测试', refresh:'刷新',
@@ -211,6 +240,7 @@ const copy = {
     connected:'成功', running:'测试中', stopped:'已停止', warning:'请检查任务归档。'
   },
   ja: {
+    devices:'デバイス', shared:'共有元',
     local:'この端末', source:'接続先', all:'すべて', providers:'全プロバイダー', search:'モデルまたは接続先を検索…', count:'{n} モデル',
     test:'テスト', retry:'再試行', failed:'失敗', cancel:'取消', stop:'停止', stopping:'停止中…', start:'開始',
     group:'グループをテスト', batch:'一覧をテスト', confirm:'{n} 個のモデルをテストしますか？', recent:'前回のテスト', refresh:'更新',
@@ -219,6 +249,7 @@ const copy = {
     connected:'成功', running:'テスト中', stopped:'停止済み', warning:'タスクのアーカイブを確認してください。'
   },
   ko: {
+    devices:'기기', shared:'공유 소스',
     local:'이 기기', source:'위치', all:'전체', providers:'모든 연결', search:'모델 또는 연결 검색…', count:'모델 {n}개',
     test:'테스트', retry:'재시도', failed:'실패', cancel:'취소', stop:'중지', stopping:'중지 중…', start:'시작',
     group:'그룹 테스트', batch:'목록 테스트', confirm:'모델 {n}개를 테스트할까요?', recent:'최근 테스트', refresh:'새로 고침',
@@ -234,6 +265,10 @@ let device = '', locations = [], menuOpen = false;
 let phase = 'loading', job, pending, message = '', connected = false, hidden = false, disposed = false;
 const lifetime = new AbortController();
 const symbols = {
+  screen:'M4 3h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2M8 21h8m-4-4v4',
+  shared:'M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M16 3.4a4 4 0 0 1 0 7.2M18 14.3a5 5 0 0 1 4 4.9V21',
+  search:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6',
+  layers:'m12 3 10 5-10 5L2 8Zm-10 9 10 5 10-5M2 16l10 5 10-5',
   plug:'M9 3v5m6-5v5M5 8h14M7 8v4a5 5 0 0 0 10 0V8m-5 9v4',
   spin:'M21 12a9 9 0 1 1-9-9', check:'m8 12 3 3 5-6M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0', tick:'m5 12 5 5L20 7', error:'M12 7v6m0 4h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0',
   clock:'M3 4v5h5M3.5 9A9 9 0 1 1 4 16M12 7v5l3 2',
@@ -521,39 +556,65 @@ function closeMenu() {
   $('locationBtn').setAttribute('aria-expanded', 'false');
 }
 
+function locationIcon(item) {
+  const kind = item.shared ? 'shared' : 'screen';
+  const svg = icon(kind);
+  svg.setAttribute('class', kind);
+  return svg;
+}
+
 function renderLocations() {
   const hasRemote = locations.length > 1;
   const busy = !!job || phase === 'loading';
   $('deviceWrap').hidden = !hasRemote;
   if (!hasRemote || busy) menuOpen = false;
-  const current = locations.find(item => item.id === device) || locations[0] || { id:'', name:t.local, title:t.local };
+  const current = locations.find(item => item.id === device) || locations[0] || { id:'', name:t.local };
   const btn = $('locationBtn');
   btn.disabled = busy;
   btn.setAttribute('aria-label', t.source + ': ' + current.name);
   btn.setAttribute('aria-expanded', String(menuOpen));
-  btn.title = current.title || current.name;
+  btn.title = current.name;
+  $('sourceIcon').replaceChildren(locationIcon(current));
   $('deviceName').textContent = current.name;
   const menu = $('locationMenu');
   menu.hidden = !menuOpen;
   menu.replaceChildren();
-  for (const item of locations) {
+  menu.setAttribute('aria-label', t.source);
+  if (!menuOpen) return;
+  const devices = locations.filter(item => !item.shared);
+  const shared = locations.filter(item => item.shared);
+  function group(label) {
+    const section = element('div', 'source-group');
+    section.setAttribute('role', 'group');
+    section.setAttribute('aria-label', label);
+    const heading = element('div', 'source-label', label);
+    heading.setAttribute('aria-hidden', 'true');
+    section.append(heading);
+    menu.append(section);
+    return section;
+  }
+  const deviceGroup = shared.length ? group(t.devices) : menu;
+  const shareGroup = shared.length ? group(t.shared) : null;
+  for (const item of [...devices, ...shared]) {
     const selected = item.id === device;
     const option = button('', () => {
       closeMenu();
+      btn.focus?.();
       if (item.id !== device) {
         device = item.id;
         void load();
       }
-    }, item.title || item.name);
+    }, item.name);
+    option.tabIndex = -1;
     option.setAttribute('role', 'option');
     option.setAttribute('aria-selected', String(selected));
-    option.append(element('span', 'cut', item.name));
+    option.append(locationIcon(item), element('span', 'cut', item.name));
     if (selected) {
       const tick = icon('tick');
       tick.setAttribute('class', 'check');
       option.append(tick);
     }
-    menu.append(option);
+    (item.shared ? shareGroup : deviceGroup).append(option);
   }
 }
 
@@ -574,6 +635,7 @@ function render() {
   if (!visible.length) {
     const text = phase === 'ready' ? (models.length ? t.none : t.empty) : t[phase];
     const notice = element('div', 'empty', text);
+    notice.prepend(icon(phase === 'loadError' ? 'error' : phase === 'loading' ? 'spin' : models.length ? 'search' : 'layers'));
     if (phase !== 'loading') notice.append(models.length ? button(t.reset, () => resetFilters()) : button(t.retry, load));
     list.append(notice);
   } else visible.forEach(row);
@@ -595,7 +657,7 @@ function render() {
   }
   summary.title = t.quota;
   $('batch').textContent = job ? t.stop : provider && !brand && !$('query').value ? t.group : t.batch;
-  if (!job) $('batch').prepend(icon('plug'));
+  if (!job) $('batch').prepend(icon('layers'));
   $('batch').disabled = job ? job.stopping : !visible.length;
 }
 
@@ -615,12 +677,12 @@ async function load() {
     if (disposed) return;
     if (!data?.ok || !Array.isArray(data.models)) throw new Error('Invalid catalog');
     if (!device) {
-      locations = [{ id:'', name:t.local, title:t.local }];
+      locations = [{ id:'', name:t.local }];
       if (data.supportsRemoteRoutes) {
         for (const item of data.locations || []) {
-          if (!item.agentDeviceId) continue;
+          if (typeof item.agentDeviceId !== 'string' || !item.agentDeviceId) continue;
           const name = item.name || item.agentDeviceId;
-          locations.push({ id:item.agentDeviceId, name, title:name + ' · ' + item.agentDeviceId });
+          locations.push({ id:item.agentDeviceId, shared:item.agentDeviceId.startsWith('share:'), name });
         }
       }
     }
@@ -717,11 +779,25 @@ $('locationBtn').onclick = event => {
   if (locations.length < 2 || job || phase === 'loading') return;
   menuOpen = !menuOpen;
   renderLocations();
+  if (menuOpen) $('locationMenu').querySelector('[aria-selected=true]')?.focus();
 };
 window.addEventListener('pointerdown', event => {
   if (menuOpen && !$('deviceWrap').contains?.(event.target)) closeMenu();
 });
 window.addEventListener('keydown', event => {
+  if (menuOpen && ['ArrowDown','ArrowUp','Home','End'].includes(event.key)) {
+    event.preventDefault();
+    const options = [...$('locationMenu').querySelectorAll('[role=option]')];
+    const active = options.indexOf(document.activeElement);
+    const index = active < 0 ? options.findIndex(o => o.getAttribute('aria-selected') === 'true') : active;
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 :
+      (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+    options[next]?.focus();
+  }
+  if (menuOpen && event.key === 'Tab') {
+    closeMenu();
+    $('locationBtn').focus?.();
+  }
   if (menuOpen && event.key === 'Escape') {
     event.preventDefault?.();
     closeMenu();
@@ -756,7 +832,7 @@ function context() {
     $('confirm').close();
     stop();
   }
-  if (locations.length) locations[0].name = locations[0].title = t.local;
+  if (locations.length) locations[0].name = t.local;
   render();
 }
 

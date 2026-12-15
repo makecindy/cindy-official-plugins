@@ -360,7 +360,7 @@ test('popover exposes only read-only discovery to the model', () => {
   const { host, ui } = manifest.mcpApps;
   assert.equal(host.contributions.length, 1);
   const [entry] = host.contributions;
-  assert.equal(entry.position, 'composer.toolbar');
+  assert.equal(entry.position, 'statusbar.trailing');
   assert.equal(entry.presentation, 'popover');
   assert.equal(host.views.find(view => view.id === entry.view).resourceUri, ui.resources[0].uri);
   assert.deepEqual(ui.tools.list_models.visibility, ['model', 'app']);
@@ -616,4 +616,36 @@ test('custom device switcher opens themed menu, switches device, and closes clea
   assert.equal(get('locationMenu').hidden, false);
   listeners.get('keydown')[0]({ key:'Escape' });
   assert.equal(get('locationMenu').hidden, true);
+});
+
+test('group shared sources separately and keep the exact target across selection and testing', async () => {
+  const { get, calls } = await openPanel([], {
+    onList: ({ agentDeviceId }) => ({
+      ok: true, supportsRemoteRoutes: true,
+      locations: [{ name: 'Same', agentDeviceId: 'share:1' }, { name: 'Same', agentDeviceId: 'remote' }],
+      models: [{ providerId: 'sample', modelId: 'model', agent: 'pi', agentDeviceId }],
+    }),
+  });
+  get('locationBtn').onclick();
+  const [devices, shared] = get('locationMenu').children;
+  assert.equal(devices.children[0].textContent, 'Devices');
+  assert.equal(devices.children.length, 3);
+  assert.equal(shared.children[0].textContent, 'Shared sources');
+  assert.equal(shared.children.length, 2);
+  assert.equal(devices.children[2].children[0].attributes.class, 'screen');
+  assert.equal(shared.children[1].children[0].attributes.class, 'shared');
+  shared.children[1].onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.at(-1).name, 'list_models');
+  assert.equal(calls.at(-1).args.agentDeviceId, 'share:1');
+  assert.equal(get('sourceIcon').children[0].attributes.class, 'shared');
+  get('list').children[0].children.at(-1).onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.at(-1).name, tool);
+  assert.equal(calls.at(-1).args.agentDeviceId, 'share:1');
+  get('locationBtn').onclick();
+  get('locationMenu').children[0].children[1].onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.at(-1).args.agentDeviceId, undefined);
+  assert.equal(get('sourceIcon').children[0].attributes.class, 'screen');
 });
