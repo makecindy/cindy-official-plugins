@@ -154,6 +154,7 @@ function createWsManager(defaultFactory = (url) => new globalThis.WebSocket(url)
       if (!msgId || !rememberSeen(msgId)) return;
       const chatType = body.chattype === 'group' ? 'group' : 'single';
       const senderId = typeof body.from?.userid === 'string' ? body.from.userid.slice(0, 128) : '';
+      if (senderId === account?.botid) return;
       const chatId = chatType === 'group'
         ? (typeof body.chatid === 'string' ? body.chatid.slice(0, 128) : '')
         : (typeof body.chatid === 'string' && body.chatid ? body.chatid.slice(0, 128) : senderId);
@@ -251,6 +252,10 @@ function createWsManager(defaultFactory = (url) => new globalThis.WebSocket(url)
     }
     generation++;
     stopRequested = false;
+    if (binding !== activeBinding) {
+      queue.length = 0;
+      seen.clear();
+    }
     activeBinding = binding;
     account = nextAccount;
     errorCode = null;

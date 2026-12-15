@@ -213,7 +213,8 @@ test('follow_card starts on-demand WS, delivers replies, surfaces conflict with 
   });
 
   // Read buffered replies (drains WS and publishes routine event)
-  const replies = await app.tool('follow_read_replies', { card_id: created.card_id });
+  const session_context = { session_id: 'sess-1' };
+  const replies = await app.tool('follow_read_replies', { card_id: created.card_id, session_context });
   assert.equal(replies.count, 1);
   assert.equal(replies.replies[0].text, 'https://github.com/example/repo');
   assert.ok(app.routines.some((r) => r.action === 'publish' && r.event.type === 'im.message.received' && r.event.data.chat_id === 'chat-target'));
@@ -228,6 +229,8 @@ test('follow_card starts on-demand WS, delivers replies, surfaces conflict with 
   const conflictCard = app.messages.findLast((m) => m.type === 'card-update' && m.callId === 'card-call-1');
   assert.match(conflictCard.html, /长连接冲突/);
   assert.match(conflictCard.html, /wflw:retry/);
+  assert.match(conflictCard.html, /data-ghost-action="wflw:retry"/);
+  assert.doesNotMatch(conflictCard.html, / data-action=/);
   assert.ok(app.messages.some((m) => m.type === 'notify' && m.tone === 'warning'));
 
   // User clicks Retry after stopping Desktop IM
@@ -237,9 +240,108 @@ test('follow_card starts on-demand WS, delivers replies, surfaces conflict with 
   sockets[1].deliver({ headers: { req_id: sockets[1].sent[0].headers.req_id }, errcode: 0 });
 
   // Finish card -> deletes schedule and stops WS cleanly
-  const finished = await app.tool('follow_card', { card_id: created.card_id, finish: true, status_note: 'Done' }, 'card-call-2');
+  const finished = await app.tool('follow_card', { card_id: created.card_id, finish: true, status_note: 'Done', session_context }, 'card-call-2');
   assert.equal(finished.stage, 'done');
+  assert.equal(app.messages.findLast((m) => m.type === 'card-update').sourceCallId, 'card-call-2');
   assert.equal(finished.ws_status, 'idle');
   assert.equal(sockets[1].closed, true);
   assert.ok(app.hostCalls.some((c) => c.tool === 'schedule_delete'));
+});
+
+function followFixture(overrides = {}) {
+  const binding = randomUUID();
+  const messages = [];
+  const methods = [];
+  const app = openRuntime({
+    kv: { personal: { slot: 1, binding } },
+    secrets: [{ key: 'wecom_mcp_1', saved: true }],
+    node: async ({ method }) => {
+      methods.push(method);
+      if (!method.startsWith('ws/')) return { ok: true, result: { ok: true, body: '{"userid":"owner"}' } };
+      return { ok: true, result: { ok: true, status: 'connected', binding, messages: messages.splice(0) } };
+    },
+    ...overrides,
+  });
+  const call = (tool, args, id = 'task') => app.tool(tool, { ...args, session_context: { session_id: id } });
+  const start = (args) => call('follow_card', { chat_id: 'peer', goal: 'wait', ...args });
+  const push = (chatId) => messages.push({ msgId: randomUUID(), chatId, senderId: chatId,
+    chatType: 'single', msgType: 'text', text: 'reply', receivedAt: Date.now() });
+  return { app, call, start, push, methods };
+}
+
+test('follow does not claim success when scheduler discovery or creation fails', async () => {
+  for (const sources of [[], [{ plugin: 'wecom', events: [{ type: 'im.message.received' }] }]]) {
+    const { start, methods } = followFixture({ onHostCall: () => ({
+      content: [{ type: 'text', text: JSON.stringify({ ok: true, data: { sources } }) }],
+    }) });
+    assert.equal((await start()).ok, false);
+    assert.ok(!methods.includes('ws/start1') || methods.includes('ws/stop'));
+  }
+});
+
+test('follow isolates replies and controls by task and bot and skips unrelated conversations', async () => {
+  const { app, start, call, push } = followFixture();
+  const { card_id } = await start();
+  push('unrelated');
+  push('peer');
+  assert.equal((await call('follow_read_replies', { card_id })).count, 1);
+  assert.equal((await call('follow_read_replies', { chat_id: 'peer' })).count, 1);
+  assert.equal((await call('follow_read_replies', { card_id }, 'other')).ok, false);
+  assert.equal((await call('follow_card', { card_id, finish: true }, 'other')).ok, false);
+  assert.equal((await call('follow_read_replies', { chat_id: 'peer' }, 'other')).ok, false);
+  assert.ok(![...app.state.disk.values()].join('').includes('unrelated'));
+  assert.equal(app.routines.filter((r) => r.action === 'publish').length, 1);
+  app.state.kv.personal.binding = randomUUID();
+  assert.equal((await call('follow_read_replies', { card_id })).ok, false);
+  assert.equal((await call('follow_settings', {})).cards.length, 0);
+});
+
+test('the last permitted reply closes the listener even on hosts supporting maxRuns', async () => {
+  const { app, start, call, push, methods } = followFixture();
+  const { card_id } = await start({ max_turns: 1 });
+  app.state.schedule = { status: 'active', webhookStatus: { dispatched: 0 } };
+  push('peer');
+  await call('follow_read_replies', { card_id });
+  assert.equal((await call('follow_settings', {})).cards[0].turns_used, 0);
+  app.state.schedule = { status: 'paused', webhookStatus: { dispatched: 1, limitReachedAt: Date.now() } };
+  push('peer');
+  assert.equal((await call('follow_read_replies', { card_id })).count, 2);
+  await app.emitHost({ type: 'routine-subscriptions', subscriptions: [] });
+  assert.equal((await call('follow_settings', {})).cards[0].stage, 'limit_reached');
+  assert.ok(methods.includes('ws/stop'));
+});
+
+test('pausing from the host and replacing the bot stop old listeners', async () => {
+  const { app, start, call, methods } = followFixture();
+  await start();
+  app.state.schedule = { status: 'paused' };
+  await app.emitHost({ type: 'routine-subscriptions', subscriptions: [] });
+  assert.equal((await call('follow_settings', {})).cards[0].stage, 'paused');
+  assert.equal(methods.at(-1), 'ws/stop');
+  await start();
+  app.state.kv.personal.binding = randomUUID();
+  await app.settings('ws-stop');
+  assert.equal(methods.at(-1), 'ws/stop');
+  assert.ok(app.hostCalls.some((c) => c.tool === 'schedule_delete'));
+});
+
+test('the worker never forwards queued messages or bot echoes after rebinding', () => {
+  const socket = createFakeSocket();
+  const manager = createWsManager(() => socket);
+  function connect() {
+    const binding = randomUUID();
+    const saved = JSON.stringify({ existing: { botid: 'fixture-bot', secret: 'fixture-secret' }, binding });
+    manager.handle({ method: 'ws/start1', params: { binding }, cindy: { secrets: { wecom_mcp_1: saved } } });
+  }
+  connect();
+  function send(userid) {
+    socket.deliver({ cmd: 'aibot_msg_callback', body: {
+      msgid: randomUUID(), chattype: 'single', from: { userid }, msgtype: 'text', text: { content: 'msg' },
+    } });
+  }
+  send('fixture-bot');
+  assert.equal(manager.handle({ method: 'ws/poll' }).messages.length, 0);
+  send('peer');
+  connect();
+  assert.equal(manager.handle({ method: 'ws/poll' }).messages.length, 0);
 });

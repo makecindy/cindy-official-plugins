@@ -1,5 +1,5 @@
 /* ═══ MODULE:follow —— 企业微信事件驱动任务跟进卡片与按需 WS 监听 ═══════════
- * - 平时不占用企微智能机器人 WebSocket 长连接；仅在有活跃跟进卡片或订阅时按需连接；
+ * - 平时不占用企微智能机器人 WebSocket 长连接；仅在有活跃跟进卡片时按需连接；
  * - 复用宿主 routineEvents (im.message.received) 与 scheduler (maxRuns 熔断 + 降级)；
  * - 感知企微单连接冲突 (disconnected_event)，立即停止重连并在卡片与通知明确提示用户；
  * - 本地有界缓存入站回复，供唤醒后的 Agent 通过 follow_read_replies 读取回复原文。
@@ -53,7 +53,6 @@ const WecomFollow = (() => {
   let wsPollIntervalMs = WS_POLL_INTERVAL_MS;
   let pollTimer = null;
   let polling = false;
-  let activeSubscriptions = [];
   let wsState = { status: 'idle', binding: '', conflictAt: null, errorCode: null };
   let notifiedConflictAt = null;
   let lastReportedStatus = null;
@@ -159,64 +158,27 @@ const WecomFollow = (() => {
     return cards;
   }
 
-  async function appendReply(msg) {
-    const store = await readJson(REPLIES_PATH, { chats: {} });
-    const chats = store.chats && typeof store.chats === 'object' ? store.chats : {};
-    const list = Array.isArray(chats[msg.chatId]) ? chats[msg.chatId] : [];
-    if (!list.some((item) => item.msgId === msg.msgId)) {
-      list.push({
-        msgId: msg.msgId,
-        chatId: msg.chatId,
-        chatType: msg.chatType,
-        senderId: msg.senderId,
-        msgType: msg.msgType,
-        text: msg.text,
-        fromSelf: !!msg.fromSelf,
-        receivedAt: msg.receivedAt,
-      });
-      if (list.length > MAX_REPLIES_PER_CHAT) list.splice(0, list.length - MAX_REPLIES_PER_CHAT);
-    }
-    chats[msg.chatId] = list;
-    const keys = Object.keys(chats);
-    if (keys.length > MAX_CHATS_STORED) {
-      for (const old of keys.slice(0, keys.length - MAX_CHATS_STORED)) delete chats[old];
-    }
-    await writeJson(REPLIES_PATH, { chats });
-  }
-
-  async function readReplies(chatId, sinceMs, limit = 20) {
-    const store = await readJson(REPLIES_PATH, { chats: {} });
-    const list = Array.isArray(store.chats?.[chatId]) ? store.chats[chatId] : [];
-    const filtered = sinceMs ? list.filter((item) => item.receivedAt >= sinceMs) : list;
-    const cap = clamp(limit, 1, MAX_REPLIES_PER_CHAT, 20);
-    return filtered.slice(-cap);
+  async function appendReply(card, msg) {
+    const store = await readJson(REPLIES_PATH, { cards: {} });
+    const cards = store.cards || {};
+    const list = cards[card.id] || [];
+    if (list.some((item) => item.msgId === msg.msgId)) return false;
+    list.push(msg);
+    delete cards[card.id];
+    cards[card.id] = list.slice(-MAX_REPLIES_PER_CHAT);
+    const keys = Object.keys(cards);
+    if (keys.length > MAX_CHATS_STORED) delete cards[keys[0]];
+    return writeJson(REPLIES_PATH, { cards });
   }
 
   function parseHostMcpResult(raw) {
-    if (!raw || typeof raw !== 'object') return raw;
-    if (raw.ok === false) {
-      const err = new Error(raw.message || raw.error || 'Scheduler call failed');
-      err.errorCode = raw.errorCode || 'SCHEDULER_ERROR';
-      throw err;
+    const payload = raw?.result ?? raw;
+    const part = payload?.content?.find((item) => item.type === 'text');
+    const parsed = part ? jsonBody(part.text) : payload?.structuredContent ?? payload;
+    if (!parsed || raw?.ok === false || payload?.isError || parsed.ok === false) {
+      throw new Error(parsed?.message || parsed?.error || part?.text || 'Scheduler call failed');
     }
-    const payload = raw.result !== undefined ? raw.result : raw;
-    if (payload && payload.isError) {
-      const msg = Array.isArray(payload.content)
-        ? payload.content.map((c) => c?.text || '').join(' ').trim()
-        : 'Scheduler tool error';
-      const err = new Error(msg || 'Scheduler tool error');
-      err.errorCode = 'SCHEDULER_ERROR';
-      throw err;
-    }
-    if (payload && payload.structuredContent) return payload.structuredContent;
-    if (payload && Array.isArray(payload.content)) {
-      for (const item of payload.content) {
-        if (item?.type === 'text' && typeof item.text === 'string') {
-          try { return JSON.parse(item.text); } catch { /* Plain text. */ }
-        }
-      }
-    }
-    return payload;
+    return parsed.ok === true ? parsed.data : parsed;
   }
 
   async function callScheduler(tool, args) {
@@ -358,11 +320,10 @@ const WecomFollow = (() => {
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     try { await officeRequest('ws/stop', {}); } catch { /* Worker may already be stopped. */ }
     wsState = { status: 'idle', binding: '', conflictAt: null, errorCode: null };
-    await reportListenStatus('idle');
+    await reportListenStatus('disconnected');
   }
 
   function hasActiveTargets(cards) {
-    if (activeSubscriptions.length > 0) return true;
     return cards.some((c) => c.stage === 'active');
   }
 
@@ -372,10 +333,40 @@ const WecomFollow = (() => {
     pollTimer.unref?.();
   }
 
+  async function syncSchedule(card) {
+    if (!card.scheduleId || card.stage !== 'active') return;
+    let schedule;
+    try {
+      schedule = await callScheduler('schedule_get', { id: card.scheduleId });
+    } catch { return; }
+    const status = schedule?.webhookStatus;
+    if (Number.isInteger(status?.dispatched)) card.turnsUsed = status.dispatched;
+    if (status?.limitReachedAt || card.turnsUsed >= card.maxTurns) {
+      card.stage = 'limit_reached';
+      card.note = '已达到最大跟进轮次上限，自动停止。';
+    } else if (!schedule || schedule.status === 'paused' || schedule.status === 'expired') {
+      card.stage = schedule?.status === 'expired' ? 'expired' : 'paused';
+      card.note = '本机自动化已停止。';
+    }
+    if (!schedule) card.scheduleId = null;
+  }
+
+  async function disconnectBot() {
+    await stopWsListener();
+    for (const card of await listAllCards()) {
+      if (!card.scheduleId) continue;
+      card.stage = 'done';
+      card.note = '机器人连接已变更，请重新发起跟进。';
+      await stopCardSchedule(card);
+      await saveCard(card);
+    }
+  }
+
   async function reconcileListener(forceStart = false) {
-    const cards = await listAllCards();
+    const account = await officeAccount();
+    const cards = (await listAllCards()).filter((c) => account && c.binding === account.binding);
     if (!hasActiveTargets(cards)) {
-      await stopWsListener();
+      if (wsState.status !== 'idle' || pollTimer) await stopWsListener();
       return;
     }
     const state = await ensureWsStarted(forceStart);
@@ -385,7 +376,7 @@ const WecomFollow = (() => {
       return;
     }
     ensurePollTimer();
-    await reportListenStatus(state.status === 'connected' ? 'listening' : 'connecting');
+    await reportListenStatus(state.status === 'connected' ? 'listening' : 'disconnected');
   }
 
   async function handleConflictState(cards, at) {
@@ -395,7 +386,7 @@ const WecomFollow = (() => {
     for (const card of affected) {
       card.stage = 'conflict';
       card.conflictAt = at;
-      card.note = '检测到同机器人长连接冲突，已停止重连。请停用桌面端企微 IM 或更换独立机器人后点击「重试连接」。';
+      card.note = '检测到同机器人长连接冲突，已停止重连。请停用桌面端企微 IM 后重试，或换机器人重新发起跟进。';
       await saveCard(card);
       await deliverCard(card);
     }
@@ -415,7 +406,8 @@ const WecomFollow = (() => {
     if (polling) return { ok: true, skipped: true };
     polling = true;
     try {
-      const cards = await listAllCards();
+      const account = await officeAccount();
+      const cards = (await listAllCards()).filter((c) => account && c.binding === account.binding);
       const activeCards = cards.filter((c) => c.stage === 'active');
       const now = Date.now();
       for (const card of activeCards) {
@@ -428,16 +420,20 @@ const WecomFollow = (() => {
         }
       }
       const remainingActive = cards.filter((c) => c.stage === 'active');
-      if (!remainingActive.length && activeSubscriptions.length === 0) {
+      if (!remainingActive.length) {
         await stopWsListener();
         return { ok: true, status: 'idle', delivered: 0 };
       }
       let res = await officeRequest('ws/poll', {});
       if (!res?.ok) return { ok: false, status: wsState.status };
-      if (forceRefresh && (res.status === 'idle' || res.status === 'disconnected')) {
+      if (res.status === 'idle' || (forceRefresh && res.status === 'disconnected')) {
         await ensureWsStarted(false);
         res = await officeRequest('ws/poll', {});
         if (!res?.ok) return { ok: false, status: wsState.status };
+      }
+      if (res.binding && res.binding !== account.binding) {
+        await stopWsListener();
+        return { ok: false, status: 'idle' };
       }
       wsState = {
         status: res.status || wsState.status,
@@ -460,16 +456,15 @@ const WecomFollow = (() => {
         }
         return { ok: true, status: 'auth_failed', delivered: 0 };
       }
-      await reportListenStatus(wsState.status === 'connected' ? 'listening' : 'connecting');
-      const account = await officeAccount();
+      await reportListenStatus(wsState.status === 'connected' ? 'listening' : 'disconnected');
       const selfId = await resolveSelfUserId(account);
       const messages = Array.isArray(res.messages) ? res.messages : [];
       let delivered = 0;
       for (const msg of messages) {
         const fromSelf = !!(selfId && msg.senderId && msg.senderId === selfId);
-        await appendReply({ ...msg, fromSelf });
-        const matched = remainingActive.filter((c) => c.chatId === msg.chatId);
-        let pausedBySelf = false;
+        const matched = remainingActive.filter((c) => c.stage === 'active' && c.chatId === msg.chatId && msg.receivedAt >= c.startedAt);
+        if (!matched.length) continue;
+        const ready = [];
         for (const card of matched) {
           if (fromSelf && card.pauseOnSelfReply) {
             card.stage = 'paused';
@@ -477,7 +472,6 @@ const WecomFollow = (() => {
             await stopCardSchedule(card);
             await saveCard(card);
             await deliverCard(card);
-            pausedBySelf = true;
             try {
               await cindy.send({
                 type: 'notify',
@@ -485,9 +479,11 @@ const WecomFollow = (() => {
                 text: '检测到你在企业微信亲自回复了「' + (card.targetName || '该会话') + '」，已自动暂停自动跟进。',
               });
             } catch { /* Best-effort toast. */ }
+          } else if (await appendReply(card, { ...msg, fromSelf })) {
+            ready.push(card);
           }
         }
-        if (pausedBySelf && matched.every((c) => c.stage !== 'active')) continue;
+        if (!ready.length) continue;
         const published = await routineReq({
           action: 'publish',
           event: {
@@ -505,12 +501,14 @@ const WecomFollow = (() => {
             },
           },
         });
-        if (published?.ok !== false) delivered++;
-        for (const card of matched) {
+        if (!published?.ok || published.duplicate || published.accepted === 0) continue;
+        delivered++;
+        for (const card of ready) {
           if (card.stage !== 'active') continue;
-          card.turnsUsed = (card.turnsUsed || 0) + 1;
           card.lastReplyAt = msg.receivedAt;
-          if (!card.hostMaxRunsSupported && card.turnsUsed >= card.maxTurns) {
+          if (card.hostMaxRunsSupported) {
+            await syncSchedule(card);
+          } else if (++card.turnsUsed >= card.maxTurns) {
             card.stage = 'limit_reached';
             card.note = '已达到最大跟进轮次上限（' + card.maxTurns + ' 轮），自动停止。';
             await stopCardSchedule(card);
@@ -519,6 +517,7 @@ const WecomFollow = (() => {
           await deliverCard(card);
         }
       }
+      if (!hasActiveTargets(cards)) await stopWsListener();
       return { ok: true, status: wsState.status, delivered };
     } finally {
       polling = false;
@@ -527,7 +526,7 @@ const WecomFollow = (() => {
 
   async function startCardSchedule(card, forceWs = false) {
     const account = await officeAccount();
-    if (!account) {
+    if (!account || card.binding !== account.binding) {
       throw problem('OFFICE_REQUIRED', '请先在插件设置中连接企业微信智能机器人，再开启自动跟进。');
     }
     const ws = await ensureWsStarted(forceWs);
@@ -537,6 +536,10 @@ const WecomFollow = (() => {
       card.note = '检测到同机器人长连接冲突，请停用桌面端企微 IM 或更换独立机器人后点击「重试连接」。';
       return card;
     }
+    if (!['connected', 'connecting'].includes(ws.status)) {
+      throw problem('WS_UNAVAILABLE', '机器人未连接，请检查插件设置后重试。');
+    }
+    if (card.scheduleId && card.stage !== 'conflict') await stopCardSchedule(card);
     let scheduleId = card.scheduleId || null;
     let hostMaxRunsSupported = card.hostMaxRunsSupported !== false;
     const expireAt = Date.now() + card.durationHours * 3600 * 1000;
@@ -547,6 +550,7 @@ const WecomFollow = (() => {
       const payload = {
         name: '企微跟进 · ' + (card.targetName || card.chatId),
         targetSessionId: card.sessionId,
+        agentKind: 'claude-code',
         prompt: buildFollowPrompt(card),
         recurring: true,
         manual: true,
@@ -554,7 +558,6 @@ const WecomFollow = (() => {
         timezone: tz,
         expireAt,
         silentWhenIdle: true,
-        notify: { desktop: true },
         webhookTrigger: buildScheduleWebhookTrigger(pluginId, card, hostMaxRunsSupported),
       };
       let res;
@@ -571,19 +574,21 @@ const WecomFollow = (() => {
           : await callScheduler('schedule_create', payload);
       }
       const sched = res?.schedule || res;
-      if (sched?.id) scheduleId = sched.id;
-    } catch (err) {
-      if (err?.errorCode !== 'UNSUPPORTED_CAPABILITY' && err?.errorCode !== 'EVENT_SOURCE_MISSING') throw err;
-      card.note = err.message;
+      if (!sched?.id) throw new Error('Missing schedule id');
+      scheduleId = sched.id;
+    } catch {
+      if (!hasActiveTargets(await listAllCards())) await stopWsListener();
+      throw problem('FOLLOW_SCHEDULE_FAILED', '跟进调度未能确认，请检查本机自动化列表和插件事件权限。');
     }
     card.scheduleId = scheduleId;
     card.hostMaxRunsSupported = hostMaxRunsSupported;
     card.expireAt = expireAt;
-    card.startedAt = card.startedAt || Date.now();
+    card.startedAt = Date.now();
+    card.turnsUsed = 0;
     card.stage = 'active';
-    if (!card.note || /冲突|暂停|等待/.test(card.note)) card.note = null;
+    card.note = null;
     ensurePollTimer();
-    await reportListenStatus(ws.status === 'connected' ? 'listening' : 'connecting');
+    await reportListenStatus(ws.status === 'connected' ? 'listening' : 'disconnected');
     return card;
   }
 
@@ -616,14 +621,14 @@ const WecomFollow = (() => {
     const conflictBanner = card.stage === 'conflict'
       ? '<div style="margin-top:8px;padding:9px 11px;border-radius:9px;border:1px solid color-mix(in srgb,' + AMBER + ' 35%,transparent);background:color-mix(in srgb,' + AMBER + ' 10%,transparent);font-size:12px;line-height:1.5;color:var(--text-primary)">' +
         '<strong style="color:' + AMBER + '">检测到企微机器人长连接冲突</strong><br>' +
-        '同一机器人全网只允许一条长连接，可能已被 Cindy 桌面端「设置 → IM 机器人 → 企业微信」或其他设备占用。请先停用桌面端企微 IM，或在插件设置更换独立机器人后再点「重试连接」。</div>'
+        '同一机器人全网只允许一条长连接，可能已被 Cindy 桌面端「设置 → IM 机器人 → 企业微信」或其他设备占用。请先停用桌面端企微 IM，再点「重试连接」。如更换机器人，请重新发起跟进。</div>'
       : '';
     const noteLine = card.note && card.stage !== 'conflict'
       ? '<div style="margin-top:6px;font-size:12px;color:var(--text-secondary)">' + esc(card.note) + '</div>'
       : '';
 
     const actions = [];
-    const btn = (id, label, primary) => '<button data-action="' + id + '" style="' + PILL +
+    const btn = (id, label, primary) => '<button data-ghost-action="' + id + '" style="' + PILL +
       (primary
         ? 'background:var(--accent-cta-bg,#1f1f1e);color:var(--accent-pure-cta-fg,#fff)'
         : 'border:1px solid var(--border-default,#d8d8d4);color:var(--text-primary)') +
@@ -644,7 +649,7 @@ const WecomFollow = (() => {
 
     let drawer = '';
     if (card.settingsOpen) {
-      const toggle = (id, label, on) => '<button data-action="' + id + '" style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:8px;font-size:12px;border:1px solid var(--border-default,#d8d8d4);background:' +
+      const toggle = (id, label, on) => '<button data-ghost-action="' + id + '" style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:8px;font-size:12px;border:1px solid var(--border-default,#d8d8d4);background:' +
         (on ? 'color-mix(in srgb,' + GREEN + ' 12%,transparent)' : 'transparent') + '">' +
         (on ? '✓ ' : '') + esc(label) + '</button>';
       drawer = '<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border-default,#e5e5e0);display:flex;flex-wrap:wrap;gap:6px">' +
@@ -675,8 +680,8 @@ const WecomFollow = (() => {
     return h;
   }
 
-  async function deliverCard(card, settings, targetCallId) {
-    const callId = targetCallId || card.callId;
+  async function deliverCard(card, settings, sourceCallId) {
+    const callId = card.callId;
     if (!callId || typeof cindy?.send !== 'function') return false;
     if (cardMinIntervalMs > 0 && lastDeliveredAt[callId]) {
       const wait = lastDeliveredAt[callId] + cardMinIntervalMs - Date.now();
@@ -687,6 +692,7 @@ const WecomFollow = (() => {
       await Promise.resolve(cindy.send({
         type: 'card-update',
         callId,
+        ...(sourceCallId && sourceCallId !== callId ? { sourceCallId } : {}),
         v: 2,
         state: 'done',
         html: renderFollowCard(card, cfg),
@@ -702,8 +708,11 @@ const WecomFollow = (() => {
   async function handleFollowCardTool(msg) {
     const args = requireObject(msg.args ?? {});
     const settings = await loadSettings();
-    const sessionId = typeof args.session_context?.session_id === 'string' ? args.session_context.session_id : '';
+    const sessionId = textField(args.session_context?.session_id, '当前 Cindy 会话', 160);
+    const account = await officeAccount();
+    if (!account) throw problem('OFFICE_REQUIRED', officeErrors.OFFICE_REQUIRED);
     let card = args.card_id ? await loadCard(args.card_id) : null;
+    if (card && (card.sessionId !== sessionId || card.binding !== account.binding)) card = null;
 
     if (!card) {
       if (args.card_id) return { ok: false, errorCode: 'FOLLOW_NOT_FOUND', message: '未找到对应的跟进卡片。' };
@@ -713,6 +722,7 @@ const WecomFollow = (() => {
         id: crypto.randomUUID(),
         callId: msg.callId,
         sessionId,
+        binding: account.binding,
         chatId,
         targetName: cleanText(args.target_name, 60) || '企业微信会话',
         goal,
@@ -756,7 +766,7 @@ const WecomFollow = (() => {
       } else {
         await saveCard(latest);
       }
-      await deliverCard(latest, settings, args.to_latest === true ? msg.callId : latest.callId);
+      await deliverCard(latest, settings, msg.callId);
       return {
         card_id: latest.id,
         stage: latest.stage,
@@ -770,8 +780,9 @@ const WecomFollow = (() => {
   async function handleFollowSettingsRead(msg) {
     const settings = await loadSettings();
     const sessionId = typeof msg.args?.session_context?.session_id === 'string' ? msg.args.session_context.session_id : '';
+    const account = await officeAccount();
     const all = await listAllCards();
-    const cards = (sessionId ? all.filter((c) => !c.sessionId || c.sessionId === sessionId) : all)
+    const cards = all.filter((c) => sessionId && c.sessionId === sessionId && account && c.binding === account.binding)
       .map((c) => ({
         card_id: c.id, target_name: c.targetName, goal: c.goal, stage: c.stage,
         turns_used: c.turnsUsed || 0, max_turns: c.maxTurns, duration_hours: c.durationHours,
@@ -813,19 +824,17 @@ const WecomFollow = (() => {
 
   async function handleReadReplies(msg) {
     const args = requireObject(msg.args ?? {});
-    let chatId = typeof args.chat_id === 'string' ? args.chat_id.trim() : '';
-    let sinceMs = Number.isFinite(Number(args.since_ms)) ? Number(args.since_ms) : 0;
-    if (args.card_id) {
-      const card = await loadCard(args.card_id);
-      if (!card) return { ok: false, errorCode: 'FOLLOW_NOT_FOUND', message: '未找到对应的跟进卡片。' };
-      chatId = card.chatId;
-      if (!sinceMs && card.startedAt) sinceMs = card.startedAt;
-    }
-    if (!chatId) throw problem('INVALID_ARGUMENT', '请传入 card_id 或 chat_id。');
-    if (wsState.status === 'connected' || wsState.status === 'connecting') {
-      await pollOnce(false);
-    }
-    const replies = await readReplies(chatId, sinceMs, args.limit);
+    const sessionId = textField(args.session_context?.session_id, '当前 Cindy 会话', 160);
+    const account = await officeAccount();
+    const cards = args.card_id ? [await loadCard(args.card_id)] : (await listAllCards()).reverse();
+    const card = cards.find((c) => c && c.sessionId === sessionId && account && c.binding === account.binding &&
+      (args.card_id || c.chatId === args.chat_id));
+    if (!card) throw problem('FOLLOW_NOT_FOUND', '当前任务和机器人下未找到对应跟进卡片。');
+    const chatId = card.chatId;
+    if (wsState.status === 'connected' || wsState.status === 'connecting') await pollOnce(false);
+    const store = await readJson(REPLIES_PATH, {});
+    const replies = (store.cards?.[card.id] || []).filter((r) => r.receivedAt >= (args.since_ms || 0))
+      .slice(-clamp(args.limit, 1, MAX_REPLIES_PER_CHAT, 20));
     return {
       chat_id: chatId,
       ws_status: wsState.status,
@@ -846,7 +855,7 @@ const WecomFollow = (() => {
     if (!action.startsWith('wflw:')) return false;
     const all = await listAllCards();
     const card = all.find((c) => c.callId === msg.callId) || await loadCard(msg.callId);
-    if (!card) return true;
+    if (!card || card.binding !== (await officeAccount())?.binding) return true;
     return withCardLock(card.id, async () => {
       const latest = await loadCard(card.id);
       if (!latest) return true;
@@ -889,8 +898,13 @@ const WecomFollow = (() => {
     });
   }
 
-  async function applySubscriptions(subscriptions) {
-    activeSubscriptions = Array.isArray(subscriptions) ? subscriptions : [];
+  async function applySubscriptions() {
+    for (const card of await listAllCards()) {
+      if (card.stage !== 'active') continue;
+      await syncSchedule(card);
+      await saveCard(card);
+      if (card.stage !== 'active') await deliverCard(card);
+    }
     await reconcileListener(false);
   }
 
@@ -932,7 +946,7 @@ const WecomFollow = (() => {
     onHostMessage,
     getWsStatus: () => ({ ...wsState }),
     _pollOnce: pollOnce,
-    _stop: stopWsListener,
+    _stop: disconnectBot,
     _applySubscriptions: applySubscriptions,
     _setTiming: (cardMs, pollMs) => {
       if (typeof cardMs === 'number') cardMinIntervalMs = cardMs;

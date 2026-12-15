@@ -45,6 +45,7 @@ export function openRuntime(overrides = {}) {
   }
   const routines = [];
   const hostCalls = [];
+  const schedulerResult = (data) => ({ content: [{ type: 'text', text: JSON.stringify({ ok: true, data }) }] });
   const cindy = {
     node: { request: (request) => state.node(structuredClone(request)) },
     onHostMessage: (callback) => { handler = callback; },
@@ -53,12 +54,14 @@ export function openRuntime(overrides = {}) {
         hostCalls.push(structuredClone({ server, tool: toolName, args }));
         if (state.onHostCall) return state.onHostCall(server, toolName, args);
         if (toolName === 'schedule_list_event_sources') {
-          return { ok: true, result: { structuredContent: { sources: [{ plugin: 'wecom', events: [{ type: 'im.message.received' }] }] } } };
+          return schedulerResult({ sources: [{ plugin: 'wecom', events: [{ type: 'im.message.received' }] }] });
         }
         if (toolName === 'schedule_create') {
-          return { ok: true, result: { structuredContent: { schedule: { id: 'sched-' + (++sequence) } } } };
+          if (!args.agentKind) return { isError: true, content: [{ type: 'text', text: 'agentKind required' }] };
+          return schedulerResult({ id: 'sched-' + (++sequence) });
         }
-        return { ok: true, result: { structuredContent: { ok: true } } };
+        if (toolName === 'schedule_get') return schedulerResult(state.schedule ?? { id: args.id, status: 'active' });
+        return schedulerResult({ id: args.id });
       },
     },
     routines: {

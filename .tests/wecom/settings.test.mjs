@@ -306,7 +306,9 @@ test('invalid bot input, rejected credentials and storage failures cannot replac
   await reuseBot(app);
   assert.deepEqual([state.tokens, state.kv], previous);
   state.failKv = false;
+  assert.equal(app.broadcasts.filter((m) => m.type === 'ws-stop').length, 0);
   await reuseBot(app);
+  assert.equal(app.broadcasts.filter((m) => m.type === 'ws-stop').length, 1);
   assert.notEqual(state.kv.personal.binding, previous[1].personal.binding);
   assert.equal(Object.keys(state.tokens).length, 1);
   assert.equal(state.tokens['wecom_mcp_' + previous[1].personal.slot], undefined);

@@ -21,6 +21,7 @@ test('the public plugin uses only the scoped credentials, sandbox and shared con
   for (const capability of ['fs', 'notify', 'sessionContext']) assert.equal(manifest[capability], true);
   for (const field of ['imEntrance', 'launch']) assert.equal(manifest[field], undefined);
   assert.deepEqual(manifest.agent, { hostTools: ['scheduler'] });
+  assert.deepEqual(manifest.card, {});
   assert.deepEqual(manifest.routineEvents.events.map(({ type }) => type), ['im.message.received']);
   assert.deepEqual(manifest.setup, { requires: [] });
   assert.equal(manifest.minCindyVersion, '0.1.176');

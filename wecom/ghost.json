@@ -13,6 +13,7 @@
   "settingsHtml": "settings.html",
   "fs": true,
   "notify": true,
+  "card": {},
   "sessionContext": true,
   "setup": { "requires": [] },
   "agent": {

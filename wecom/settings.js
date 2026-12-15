@@ -460,7 +460,10 @@
     selectedCap = null;
     officeState = 'officeConnected';
     setupOpen = false;
-    if (previous) await write('/secrets/' + slotKey(previous.slot), 'DELETE', undefined, true);
+    if (previous) {
+      await request('ws-stop').catch(() => {});
+      await write('/secrets/' + slotKey(previous.slot), 'DELETE', undefined, true);
+    }
   }
 
   el('tab-bot').addEventListener('click', () => selectTab('bot'));
