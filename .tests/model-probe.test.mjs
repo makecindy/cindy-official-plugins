@@ -434,7 +434,7 @@ test('never cancels a foreign run on a mismatched send receipt', async () => {
 });
 
 // Run the production page module with only the SDK and DOM boundary replaced.
-async function openPanel(catalog) {
+async function openPanel(catalog, options = {}) {
   const html = readFileSync(new URL('../model-probe/ui.html', import.meta.url), 'utf8');
   const script = html.split('<script type="module">')[1].split('</script>')[0];
   const calls = [];
@@ -449,7 +449,7 @@ async function openPanel(catalog) {
     prepend(item) { this.children.unshift(item); }
     replaceChildren(...items) { this.children = items; }
     querySelector() { return null; }
-    selectedOptions = [];
+    contains(node) { return node === this || this.children.some(child => child?.contains?.(node)); }
     showModal() { this.open = true; }
     close() { this.open = false; }
   }
@@ -467,17 +467,21 @@ async function openPanel(catalog) {
     getHostContext: () => ({ locale:'en' }),
     async callServerTool({ name, arguments:args }) {
       calls.push({ name, args });
-      const result = name === 'list_models' ? {ok:true,models} : await dispatch(name,args);
+      const result = name === 'list_models'
+        ? (options.onList ? options.onList(args) : { ok:true, models })
+        : await dispatch(name,args);
       return { content:[{type:'text', text:JSON.stringify(result)}] };
     }
   };
+  const listeners = new Map();
   const page = vm.createContext({
     App: class { constructor() { return sdk; } },
     document: { documentElement:get('root'), getElementById:get, createElement:()=>new Element(), createElementNS:()=>new Element() },
-    window: { addEventListener() {} }, Option: Element, crypto:globalThis.crypto, AbortController, Uint8Array,
+    window: { addEventListener(type, fn) { listeners.set(type, [...(listeners.get(type) || []), fn]); } },
+    crypto:globalThis.crypto, AbortController, Uint8Array,
   });
   await vm.runInContext('(async () => {' + script.replace(/^import .*$/m,'') + '})()', page);
-  return { get, sdk, calls, respond: fn => { dispatch = fn; } };
+  return { get, sdk, calls, listeners, respond: fn => { dispatch = fn; } };
 }
 
 test('panel only tests the confirmed filter and stops the queue on an ambiguous receipt', async () => {
@@ -566,4 +570,50 @@ test('equivalent brand aliases share one filter without merging model targets', 
   await rows[1].children.at(-1).onclick();
   assert.equal(calls[1].args.providerId, 'b');
   assert.equal(calls[1].args.modelId, 'custom-model');
+});
+
+test('connection logos resolve hashed IDs, custom groups, and spectrum marks without leaking bucket brands', async () => {
+  const {get} = await openPanel([
+    { providerId:'token-rhythm', providerName:'Token Rhythm', modelId:'seed-2.1-pro', agent:'pi', brand:'custom:tokenrhythm' },
+    { providerId:'coding-plan', providerName:'Coding Plan', modelId:'qwen3.7-plus', agent:'pi', brand:'china' },
+    { providerId:'coding-plan', providerName:'Coding Plan', modelId:'kimi-k2.5', agent:'pi', brand:'custom:aliyun-bailian-coding' },
+    { providerId:'mimo-api', providerName:'MiMo API', modelId:'mimo-v2.6-pro', agent:'pi', brand:'china' },
+    { providerId:'moonshot-kimi-code-1cdfdfcd', providerName:'Kimi Code', modelId:'k3.1-pro', agent:'pi', brand:'china' },
+    { providerId:'iflytek-astron-maas', providerName:'iFLYTEK', modelId:'spark-x2.6', agent:'pi', brand:'custom:iflytek-maas' },
+    { providerId:'byok-3250dde4', providerName:'OpenAI-Codex', logoKind:'openai-spectrum', modelId:'byok-openai-codex/gpt-6-luna', agent:'codex', brand:'openai-spectrum' },
+    { providerId:'xd', providerName:'Cindy AI', logoKind:'xd', modelId:'tencent/hy4', agent:'codex', brand:'xd' },
+    { providerId:'xd', providerName:'Cindy AI', logoKind:'xd', modelId:'meta/muse-ember-1.1', agent:'codex', brand:'xd' },
+    { providerId:'xd', providerName:'Cindy AI', logoKind:'xd', modelId:'auto', agent:'codex', brand:'xd' },
+  ]);
+  const railLogos = get('providers').children.slice(1).map(btn => btn.children[0].attributes['data-logo']);
+  assert.deepEqual(railLogos, ['tokenrhythm', 'alibaba', 'xiaomimimo', 'moonshot', 'iflytek-maas', 'openai-spectrum', 'xd']);
+  const brandLogos = get('brands').children.slice(1).map(btn => btn.children[0].attributes['data-logo']);
+  assert.deepEqual(brandLogos, ['volcengine', 'alibaba', 'moonshot', 'xiaomimimo', 'iflytek-maas', 'openai', 'tencentcloud', 'meta']);
+});
+
+test('custom device switcher opens themed menu, switches device, and closes cleanly', async () => {
+  const {get, calls, listeners} = await openPanel(null, {
+    onList: args => args.agentDeviceId
+      ? { ok:true, models:[{ providerId:'openai', providerName:'OpenAI', modelId:'gpt-6', modelName:'GPT-6', agent:'codex', agentDeviceId:args.agentDeviceId, brand:'gpt' }] }
+      : {
+          ok:true,
+          supportsRemoteRoutes:true,
+          locations:[{ agentDeviceId:'dev-remote', name:'MacBook Pro' }],
+          models:[{ providerId:'openai', providerName:'OpenAI', modelId:'gpt-6', modelName:'GPT-6', agent:'codex', brand:'gpt' }],
+        },
+  });
+  assert.equal(get('deviceWrap').hidden, false);
+  assert.equal(get('locationMenu').hidden, true);
+  get('locationBtn').onclick();
+  assert.equal(get('locationMenu').hidden, false);
+  assert.equal(get('locationMenu').children.length, 2);
+  get('locationMenu').children[1].onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(get('locationMenu').hidden, true);
+  assert.equal(calls.at(-1).args.agentDeviceId, 'dev-remote');
+  assert.equal(get('deviceName').textContent, 'MacBook Pro');
+  get('locationBtn').onclick();
+  assert.equal(get('locationMenu').hidden, false);
+  listeners.get('keydown')[0]({ key:'Escape' });
+  assert.equal(get('locationMenu').hidden, true);
 });
