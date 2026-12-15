@@ -243,11 +243,11 @@ test('steering handoff keeps watching for generated images until the steered tur
 
   sendClient({ id: 3, method: '_session/steering', params: { sessionId: SESSION, prompt: [{ type: 'text', text: 'steer' }] } });
   await waitFor(() => toAgent.length === 3, 1_000, 'steering replacement prompt dispatched');
+  await waitFor(() => toClient.some((m) => m.id === 3 && m.result?.outcome === 'injected'), 1_000, 'steering injected');
   const steerId = toAgent[2].id;
 
   // Previous segment settles first; image is generated only during the steered segment.
   sendAgent({ id: 2, result: { stopReason: 'end_turn', usage: { outputTokens: 4 } } });
-  await waitFor(() => toClient.some((m) => m.id === 3 && m.result?.outcome === 'injected'), 1_000, 'steering injected');
 
   fs.writeFileSync(path.join(conversation, 'steered_art_1733700001111.png'), PNG);
   sendAgent({ id: steerId, result: { stopReason: 'end_turn', usage: { outputTokens: 6 } } });

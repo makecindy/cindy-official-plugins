@@ -213,11 +213,11 @@ describe('cindy-antigravity-acp per-request usage relay', () => {
       sendPrompt(4, 'session/prompt');
       assert.equal(received.at(-1).error?.code, -32603);
       sendPrompt(5, '_session/steering');
+      assert.deepEqual(received.at(-1).result, { outcome: 'injected' });
       const replacement = sent.at(-1);
       assert.equal(replacement.method, 'session/prompt');
       assert.notEqual(replacement.id, 3);
       finish(3, 7);
-      assert.deepEqual(received.at(-1).result, { outcome: 'injected' });
 
       appendLine(file, {
         step_index: 1,

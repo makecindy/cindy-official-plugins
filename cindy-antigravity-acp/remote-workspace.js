@@ -1014,8 +1014,13 @@ function startRemoteWorkspace(agyPath, host) {
       imageRelay.request(outgoing);
       if (outgoing !== message) {
         toAgent(outgoing);
-        return;
+      } else {
+        toAgentLine(line);
       }
+      if (handled?.toAgentAfter) {
+        for (const item of handled.toAgentAfter) toAgent(item);
+      }
+      return;
     }
     toAgentLine(line);
   };

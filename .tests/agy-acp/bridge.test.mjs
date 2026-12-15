@@ -4175,15 +4175,14 @@ describe('Antigravity local ACP relay', () => {
     const firstSteer = server.at(-1);
     assert.equal(firstSteer.method, 'session/prompt');
     assert.deepEqual(firstSteer.params, { sessionId: 'one', prompt });
-    assert.equal(client.some((message) => message.id === 3), false, 'injected waits for previous prompt handoff');
-    response(2, { stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } });
     assert.deepEqual(client.at(-1), { jsonrpc: '2.0', id: 3, result: { outcome: 'injected' } });
+    response(2, { stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } });
     assert.equal(client.some((message) => message.id === 2), false);
     request(4, '_session/steering', { prompt });
     const lastSteer = server.at(-1);
     assert.notEqual(firstSteer.id, lastSteer.id);
-    response(firstSteer.id, { stopReason: 'end_turn', usage: { inputTokens: 40, outputTokens: 10, totalTokens: 50 } });
     assert.deepEqual(client.at(-1), { jsonrpc: '2.0', id: 4, result: { outcome: 'injected' } });
+    response(firstSteer.id, { stopReason: 'end_turn', usage: { inputTokens: 40, outputTokens: 10, totalTokens: 50 } });
     send({ method: 'session/update', params: { sessionId: 'one', update: { sessionUpdate: 'agent_message_chunk' } } });
     assert.equal(client.at(-1).method, 'session/update');
     response(lastSteer.id, { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 7, totalTokens: 17 } });
@@ -4197,7 +4196,7 @@ describe('Antigravity local ACP relay', () => {
     assert.equal(server.at(-1).id, lastSteer.id);
   });
 
-  test('serializes back-to-back steering requests in order', async (t) => {
+  test('serializes back-to-back steering requests in order and acknowledges immediately', async (t) => {
     const { server, client, request, response } = await localRelay(t);
     request(1, 'initialize');
     response(1, { agentInfo: { name: 'Antigravity ACP Server', version: '1.5.17' } });
@@ -4209,16 +4208,17 @@ describe('Antigravity local ACP relay', () => {
     request(4, '_session/steering', { prompt: [{ type: 'text', text: 'p3' }] });
 
     assert.equal(server.length, 2, 'second steering waits in queue until first handoff finishes');
+    assert.deepEqual(client[0], { jsonrpc: '2.0', id: 3, result: { outcome: 'injected' } });
+    assert.deepEqual(client[1], { jsonrpc: '2.0', id: 4, result: { outcome: 'queued' } });
     const p2Id = server[1].id;
 
     response(2, { stopReason: 'end_turn', usage: { outputTokens: 5 } });
-    assert.deepEqual(client[0], { jsonrpc: '2.0', id: 3, result: { outcome: 'injected' } });
     assert.equal(server.length, 3, 'queued steering dispatches immediately after handoff');
     const p3Id = server[2].id;
     assert.deepEqual(server[2].params.prompt, [{ type: 'text', text: 'p3' }]);
 
     response(p2Id, { stopReason: 'end_turn', usage: { outputTokens: 6 } });
-    assert.deepEqual(client[1], { jsonrpc: '2.0', id: 4, result: { outcome: 'injected' } });
+    assert.equal(client.length, 2, 'original prompt stays open while p3 runs');
 
     response(p3Id, { stopReason: 'end_turn', usage: { outputTokens: 7 } });
     assert.deepEqual(client[2], { jsonrpc: '2.0', id: 2, result: { stopReason: 'end_turn', usage: { outputTokens: 18 } } });
@@ -4256,56 +4256,128 @@ describe('Antigravity local ACP relay', () => {
     assert.equal(server.length, 1);
     const steerId = server[0].id;
     assert.equal(server[0].method, 'session/prompt');
+    assert.deepEqual(client[0], { jsonrpc: '2.0', id: 4, result: { outcome: 'injected' } });
 
     // session/cancel notification (no id) during in-flight steering triggers follow-up cancel and settles cleanly.
     sendClient({ method: 'session/cancel', params: { sessionId: 'one' } });
     assert.equal(server.at(-1).method, 'session/cancel');
 
     response(2, { stopReason: 'end_turn' });
-    assert.equal(client.length, 0);
+    assert.equal(client.length, 1);
     assert.equal(server.at(-1).method, 'session/cancel', 'follow-up cancel sent for replacement prompt');
 
     response(steerId, { stopReason: 'cancelled' });
     assert.equal(client.length, 2);
-    assert.equal(client[0].id, 4);
-    assert.equal(client[0].error.code, -32603);
     assert.deepEqual(client[1], { jsonrpc: '2.0', id: 2, result: { stopReason: 'cancelled' } });
   });
 
-  test('steering state machine guards rejections, out-of-order replies, cancellations, previous errors, and native passthrough', async () => {
+  test('dispatches queued steering after forwarding the permission reply on the wire', async (t) => {
+    const { server, client, request, response, send, sendClient } = await localRelay(t);
+    request(1, 'initialize');
+    response(1, { agentInfo: { name: 'Antigravity ACP Server', version: '1.5.17' } });
+    request(2, 'session/prompt', { prompt: [{ type: 'text', text: 'p1' }] });
+    request(3, '_session/steering', { prompt: [{ type: 'text', text: 'p2' }] });
+    const p2Id = server.at(-1).id;
+    request(4, '_session/steering', { prompt: [{ type: 'text', text: 'p3' }] });
+    assert.deepEqual(client.at(-1), { jsonrpc: '2.0', id: 4, result: { outcome: 'queued' } });
+
+    send({
+      id: 'perm-2',
+      method: 'session/request_permission',
+      params: {
+        sessionId: 'one',
+        toolCall: { toolCallId: 't2', name: 'run_command', title: 'Run', kind: 'execute' },
+        options: [{ optionId: 'allow', kind: 'allow_once' }],
+      },
+    });
+    response(2, { stopReason: 'end_turn', usage: { outputTokens: 3 } });
+    server.length = 0;
+
+    sendClient({ id: 'perm-2', result: { outcome: { outcome: 'selected', optionId: 'allow' } } });
+    assert.equal(server.length, 2);
+    assert.equal(server[0].id, 'perm-2', 'permission reply reaches agy before queued steering prompt');
+    assert.equal(server[1].method, 'session/prompt');
+    assert.deepEqual(server[1].params.prompt, [{ type: 'text', text: 'p3' }]);
+    const p3Id = server[1].id;
+
+    response(p2Id, { stopReason: 'end_turn', usage: { outputTokens: 4 } });
+    response(p3Id, { stopReason: 'end_turn', usage: { outputTokens: 5 } });
+    assert.deepEqual(client.at(-1), { jsonrpc: '2.0', id: 2, result: { stopReason: 'end_turn', usage: { outputTokens: 12 } } });
+  });
+
+  test('steering state machine guards preemptions, rejections, out-of-order replies, cancellations, previous errors, and native passthrough', async () => {
     const { createSteeringRelay, supportsSteering } = (await import(pathToFileURL(path.join(root, 'agy-steering.js')).href)).default;
     assert.equal(supportsSteering('1.5.0'), true);
     assert.equal(supportsSteering('2.0.0'), true);
     assert.equal(supportsSteering('1.4.9'), false);
     assert.equal(supportsSteering('1.5.14-beta.1'), false);
 
-    // 1. Agent rejecting steering prompt preserves active turn and sanitizes -32601.
+    // 1. Preempted previous prompt returning stopReason: 'cancelled' without client session/cancel
+    // does NOT abort the replacement steering prompt and still merges usage.
     {
       const relay = createSteeringRelay();
       relay.completeInitializeResult({ agentInfo: { name: 'Antigravity ACP Server', version: '1.5.17' } });
       assert.equal(relay.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/prompt', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'work' }] } }), null);
       const steerAct = relay.handleClientMessage({ jsonrpc: '2.0', id: 2, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer' }] } });
+      assert.deepEqual(steerAct.toClient, [{ jsonrpc: '2.0', id: 2, result: { outcome: 'injected' } }]);
       const steerId = steerAct.toAgent[0].id;
-      const rej = relay.handleAgentResponse({ jsonrpc: '2.0', id: steerId, error: { code: -32601, message: 'busy' } });
-      assert.equal(rej.action, 'handled');
-      assert.deepEqual(rej.toClient, [{ jsonrpc: '2.0', id: 2, error: { code: -32603, message: 'busy' } }]);
-      assert.equal(rej.turnResponse, null);
-      const done = relay.handleAgentResponse({ jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn' } });
-      assert.deepEqual(done.turnResponse, { jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn' } });
+      const prevPreempted = relay.handleAgentResponse({ jsonrpc: '2.0', id: 1, result: { stopReason: 'cancelled', usage: { outputTokens: 10 } } });
+      assert.deepEqual(prevPreempted.toAgent, [], 'must not send follow-up session/cancel when client did not cancel');
+      assert.equal(prevPreempted.turnResponse, null);
+      const done = relay.handleAgentResponse({ jsonrpc: '2.0', id: steerId, result: { stopReason: 'end_turn', usage: { outputTokens: 7 } } });
+      assert.deepEqual(done.turnResponse, { jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn', usage: { outputTokens: 17 } } });
     }
 
-    // 2. Out-of-order replacement resolving before previous confirms injected first and merges usage.
+    // 1b. Replacement prompt RPC error while previous prompt is running waits for previous prompt
+    // and surfaces the replacement error (with classified metadata intact) on the original prompt.
     {
       const relay = createSteeringRelay();
       relay.completeInitializeResult({ agentInfo: { name: 'Antigravity ACP Server', version: '1.5.17' } });
       relay.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/prompt', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'work' }] } });
-      const steerId = relay.handleClientMessage({ jsonrpc: '2.0', id: 2, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer' }] } }).toAgent[0].id;
-      const early = relay.handleAgentResponse({ jsonrpc: '2.0', id: steerId, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5 } } });
+      const steerAct = relay.handleClientMessage({ jsonrpc: '2.0', id: 2, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer' }] } });
+      const steerId = steerAct.toAgent[0].id;
+      const steerErr = { code: -32000, message: 'usage limit', data: { _meta: { cindy: { kind: 'usage-limit' } } } };
+      const rej = relay.handleAgentResponse({ jsonrpc: '2.0', id: steerId, error: steerErr });
+      assert.equal(rej.action, 'handled');
+      assert.deepEqual(rej.toClient, []);
+      assert.equal(rej.turnResponse, null);
+      const done = relay.handleAgentResponse({ jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn' } });
+      assert.deepEqual(done.turnResponse, { jsonrpc: '2.0', id: 1, error: steerErr });
+    }
+
+    // 2. Out-of-order replacement resolving before previous merges usage, and still runs queued steering.
+    {
+      const relay = createSteeringRelay();
+      relay.completeInitializeResult({ agentInfo: { name: 'Antigravity ACP Server', version: '1.5.17' } });
+      relay.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/prompt', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'work' }] } });
+      const steer1 = relay.handleClientMessage({ jsonrpc: '2.0', id: 2, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer 1' }] } });
+      assert.deepEqual(steer1.toClient, [{ jsonrpc: '2.0', id: 2, result: { outcome: 'injected' } }]);
+      const steer1Id = steer1.toAgent[0].id;
+      const early = relay.handleAgentResponse({ jsonrpc: '2.0', id: steer1Id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5 } } });
       assert.deepEqual(early.toClient, []);
       assert.equal(early.turnResponse, null);
       const settled = relay.handleAgentResponse({ jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn', usage: { inputTokens: 20, outputTokens: 15 } } });
-      assert.deepEqual(settled.toClient, [{ jsonrpc: '2.0', id: 2, result: { outcome: 'injected' } }]);
+      assert.deepEqual(settled.toClient, []);
       assert.deepEqual(settled.turnResponse, { jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn', usage: { inputTokens: 30, outputTokens: 20 } } });
+    }
+
+    // 2b. Queued steering still executes when replacement finishes before previous prompt settles.
+    {
+      const relay = createSteeringRelay();
+      relay.completeInitializeResult({ agentInfo: { name: 'Antigravity ACP Server', version: '1.5.17' } });
+      relay.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/prompt', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'work' }] } });
+      const steer1Id = relay.handleClientMessage({ jsonrpc: '2.0', id: 2, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer 1' }] } }).toAgent[0].id;
+      const steer2 = relay.handleClientMessage({ jsonrpc: '2.0', id: 3, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer 2' }] } });
+      assert.deepEqual(steer2.toClient, [{ jsonrpc: '2.0', id: 3, result: { outcome: 'queued' } }]);
+      assert.deepEqual(steer2.toAgent, []);
+      relay.handleAgentResponse({ jsonrpc: '2.0', id: steer1Id, result: { stopReason: 'end_turn', usage: { outputTokens: 5 } } });
+      const prevSettled = relay.handleAgentResponse({ jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn', usage: { outputTokens: 10 } } });
+      assert.equal(prevSettled.turnResponse, null);
+      assert.equal(prevSettled.toAgent.length, 1);
+      const steer2Id = prevSettled.toAgent[0].id;
+      assert.deepEqual(prevSettled.toAgent[0].params.prompt, [{ type: 'text', text: 'steer 2' }]);
+      const finalSettled = relay.handleAgentResponse({ jsonrpc: '2.0', id: steer2Id, result: { stopReason: 'end_turn', usage: { outputTokens: 7 } } });
+      assert.deepEqual(finalSettled.turnResponse, { jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn', usage: { outputTokens: 22 } } });
     }
 
     // 3. session/cancel notification during in-flight steering sends follow-up cancel and settles cleanly.
@@ -4315,21 +4387,16 @@ describe('Antigravity local ACP relay', () => {
       relay.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/prompt', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'work' }] } });
       const steerId = relay.handleClientMessage({ jsonrpc: '2.0', id: 2, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer 1' }] } }).toAgent[0].id;
       const queued = relay.handleClientMessage({ jsonrpc: '2.0', id: 3, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer 2' }] } });
+      assert.deepEqual(queued.toClient, [{ jsonrpc: '2.0', id: 3, result: { outcome: 'queued' } }]);
       assert.deepEqual(queued.toAgent, []);
-      const cancelAct = relay.handleClientMessage({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: 's1' } });
-      assert.equal(cancelAct.forward, true);
-      assert.equal(cancelAct.toClient.length, 1);
-      assert.equal(cancelAct.toClient[0].id, 3);
-      assert.equal(cancelAct.toClient[0].error.code, -32603);
+      assert.equal(relay.handleClientMessage({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: 's1' } }), null);
 
       const prevDone = relay.handleAgentResponse({ jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn' } });
       assert.deepEqual(prevDone.toAgent, [{ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: 's1' } }]);
       assert.equal(prevDone.turnResponse, null);
 
       const replDone = relay.handleAgentResponse({ jsonrpc: '2.0', id: steerId, result: { stopReason: 'cancelled' } });
-      assert.equal(replDone.toClient.length, 1);
-      assert.equal(replDone.toClient[0].id, 2);
-      assert.equal(replDone.toClient[0].error.code, -32603);
+      assert.deepEqual(replDone.toClient, []);
       assert.deepEqual(replDone.turnResponse, { jsonrpc: '2.0', id: 1, result: { stopReason: 'cancelled' } });
     }
 
@@ -4344,8 +4411,7 @@ describe('Antigravity local ACP relay', () => {
       const replFinished = relay.handleAgentResponse({ jsonrpc: '2.0', id: steerId, result: { stopReason: 'end_turn', usage: { outputTokens: 7 } } });
       assert.equal(replFinished.turnResponse, null);
       const prevCancelled = relay.handleAgentResponse({ jsonrpc: '2.0', id: 1, result: { stopReason: 'cancelled', usage: { outputTokens: 10 } } });
-      assert.equal(prevCancelled.toClient[0].id, 2);
-      assert.equal(prevCancelled.toClient[0].error.code, -32603);
+      assert.deepEqual(prevCancelled.toClient, []);
       assert.deepEqual(prevCancelled.turnResponse, {
         jsonrpc: '2.0',
         id: 1,
@@ -4380,24 +4446,38 @@ describe('Antigravity local ACP relay', () => {
       assert.deepEqual(prevErr.toAgent, [{ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: 's1' } }]);
       assert.equal(prevErr.turnResponse, null);
       const replCancelled = relay.handleAgentResponse({ jsonrpc: '2.0', id: steerId, result: { stopReason: 'cancelled' } });
-      assert.equal(replCancelled.toClient[0].id, 2);
-      assert.equal(replCancelled.toClient[0].error.code, -32603);
+      assert.deepEqual(replCancelled.toClient, []);
       assert.deepEqual(replCancelled.turnResponse, { jsonrpc: '2.0', id: 1, error: classifiedErr });
     }
 
-    // 5. Pending agent request blocks steering until host replies, and native steering passes through.
+    // 5. Interactive agent requests block new steering and defer queued steering until after host replies;
+    // non-interactive host requests (like terminal/wait_for_exit) do not block steering.
     {
       const relay = createSteeringRelay();
       relay.completeInitializeResult({ agentInfo: { name: 'Antigravity ACP Server', version: '1.5.17' } });
       relay.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/prompt', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'work' }] } });
+      relay.handleAgentRequest({ jsonrpc: '2.0', id: 'term-1', method: 'terminal/wait_for_exit', params: { sessionId: 's1', terminalId: 't1' } });
+      const notBlocked = relay.handleClientMessage({ jsonrpc: '2.0', id: 2, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer 1' }] } });
+      assert.deepEqual(notBlocked.toClient, [{ jsonrpc: '2.0', id: 2, result: { outcome: 'injected' } }]);
+      assert.equal(notBlocked.toAgent.length, 1);
+
+      // Queue steer 2 before an interactive request arrives, then open permission prompt.
+      const queued = relay.handleClientMessage({ jsonrpc: '2.0', id: 3, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer 2' }] } });
+      assert.deepEqual(queued.toClient, [{ jsonrpc: '2.0', id: 3, result: { outcome: 'queued' } }]);
       relay.handleAgentRequest({ jsonrpc: '2.0', id: 'perm-1', method: 'session/request_permission', params: { sessionId: 's1' } });
-      const blocked = relay.handleClientMessage({ jsonrpc: '2.0', id: 2, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer' }] } });
-      assert.equal(blocked.toClient[0].id, 2);
+      const blocked = relay.handleClientMessage({ jsonrpc: '2.0', id: 4, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer 3' }] } });
+      assert.equal(blocked.toClient[0].id, 4);
       assert.equal(blocked.toClient[0].error.code, -32603);
-      assert.equal(relay.handleClientMessage({ jsonrpc: '2.0', id: 'perm-1', result: { outcome: { outcome: 'selected', optionId: 'allow' } } }), null);
-      const allowed = relay.handleClientMessage({ jsonrpc: '2.0', id: 3, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer' }] } });
-      assert.equal(allowed.toAgent.length, 1);
-      assert.equal(allowed.toAgent[0].method, 'session/prompt');
+
+      // First handoff finishes while permission is still pending; queued steer 2 waits without being dropped.
+      const handoff = relay.handleAgentResponse({ jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn' } });
+      assert.deepEqual(handoff.toAgent, []);
+
+      // Host answers the permission request; queued steer 2 is dispatched AFTER the reply is forwarded.
+      const resumed = relay.handleClientMessage({ jsonrpc: '2.0', id: 'perm-1', result: { outcome: { outcome: 'selected', optionId: 'allow' } } });
+      assert.equal(resumed.forward, true);
+      assert.equal(resumed.toAgentAfter.length, 1);
+      assert.deepEqual(resumed.toAgentAfter[0].params.prompt, [{ type: 'text', text: 'steer 2' }]);
     }
 
     {

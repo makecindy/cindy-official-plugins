@@ -723,11 +723,11 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
 
       const queued = await begin(7);
       prompt(8, '_session/steering', 'hold handoff');
+      assert.equal((await reply(8)).result?.outcome, 'injected');
       await output('Prose before queued steering.', queued);
       prompt(9, '_session/steering', 'hit quota');
+      assert.equal((await reply(9)).result?.outcome, 'queued');
       send(undefined, 'test/releaseHandoff');
-      assert.equal((await reply(8)).result?.outcome, 'injected');
-      assert.equal((await reply(9)).result?.outcome, 'injected');
       await assertClassified(7, queued);
       await output('Prose while steering is queued.', queued);
 

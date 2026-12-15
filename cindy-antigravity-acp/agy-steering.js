@@ -19,7 +19,10 @@ const {
 
 const STEERING_METHOD = '_session/steering';
 const INTERNAL_ERROR = -32603;
-const METHOD_NOT_FOUND = -32601;
+const INTERACTIVE_AGENT_REQUEST_METHODS = new Set([
+  'session/request_permission',
+  'elicitation/create',
+]);
 const USAGE_FIELDS = [
   'inputTokens',
   'outputTokens',
@@ -250,34 +253,21 @@ function withMergedUsage(response, accumulatedUsage) {
   };
 }
 
-function sanitizeSteerError(error, fallbackMessage) {
-  const code = typeof error?.code === 'number' && error.code !== METHOD_NOT_FOUND
-    ? error.code
-    : INTERNAL_ERROR;
-  const message = typeof error?.message === 'string' && error.message.trim()
-    ? error.message
-    : fallbackMessage;
-  return {
-    code,
-    message,
-    ...(error && error.data !== undefined ? { data: error.data } : {}),
-  };
-}
-
-function makeError(id, message, rawError) {
+function makeError(id, message) {
   return {
     jsonrpc: '2.0',
     id,
-    error: rawError ? sanitizeSteerError(rawError, message) : { code: INTERNAL_ERROR, message },
+    error: { code: INTERNAL_ERROR, message },
   };
 }
 
 /**
  * agy accepts concurrent session/prompt requests. The previous request may end
  * as soon as a new one takes over. Keep Cindy's original request open until
- * the newest prompt finishes, serialize queued steering handoffs, aggregate
- * segmented token usage, block steering while waiting for interactive/permission
- * replies, and guard against cancellation and rejection races.
+ * the newest prompt finishes, acknowledge accepted steering immediately
+ * (`injected` on direct dispatch, `queued` while serializing behind an active
+ * handoff), aggregate segmented token usage, block steering while waiting for
+ * interactive/permission replies, and guard against cancellation and error races.
  */
 function createSteeringRelay(onSteeringDispatch) {
   const turns = new Map();
@@ -290,7 +280,11 @@ function createSteeringRelay(onSteeringDispatch) {
   const idKeyOf = (id) => typeof id + ':' + String(id);
 
   function trackAgentRequest(message) {
-    const sid = message.params?.sessionId;
+    if (!INTERACTIVE_AGENT_REQUEST_METHODS.has(message.method)) return;
+    let sid = message.params?.sessionId;
+    if ((typeof sid !== 'string' || !sid) && message.method === 'elicitation/create' && turns.size === 1) {
+      sid = turns.keys().next().value;
+    }
     if (typeof sid !== 'string' || !sid) return;
     const reqKey = idKeyOf(message.id);
     agentRequestSessions.set(reqKey, sid);
@@ -305,12 +299,13 @@ function createSteeringRelay(onSteeringDispatch) {
   function untrackAgentRequest(id) {
     const reqKey = idKeyOf(id);
     const sid = agentRequestSessions.get(reqKey);
-    if (!sid) return;
+    if (!sid) return null;
     agentRequestSessions.delete(reqKey);
     const set = sessionPendingAgentRequests.get(sid);
-    if (!set) return;
+    if (!set) return sid;
     set.delete(reqKey);
     if (set.size === 0) sessionPendingAgentRequests.delete(sid);
+    return sid;
   }
 
   function hasPendingAgentRequest(sessionId) {
@@ -333,48 +328,34 @@ function createSteeringRelay(onSteeringDispatch) {
     for (const [key, item] of backendIds) {
       if (item.turn === turn) backendIds.delete(key);
     }
-    for (const item of turn.queue) {
-      if (turn.cancelled) {
-        actions.toClient.push(makeError(item.id, 'Turn was cancelled; steering was not sent'));
-      } else {
-        actions.toClient.push({
-          jsonrpc: '2.0',
-          id: item.id,
-          result: { outcome: 'promptRequired', reason: 'noRunningTurn' },
-        });
-      }
-    }
     turn.queue = [];
-    if (turn.injection && turn.injection.hostId !== undefined) {
-      if (turn.cancelled) {
-        actions.toClient.push(makeError(turn.injection.hostId, 'Turn was cancelled; steering was not injected'));
-      } else {
-        actions.toClient.push({
-          jsonrpc: '2.0',
-          id: turn.injection.hostId,
-          result: { outcome: 'promptRequired', reason: 'noRunningTurn' },
-        });
-      }
-      turn.injection.hostId = undefined;
-    }
     turn.injection = null;
     const finalResponse = withMergedUsage(response, turn.usage);
     actions.turnResponse = { ...finalResponse, id: turn.hostId };
   }
 
+  function startQueuedTurnSegment(turn, actions) {
+    if (turn.closed || turn.injection || turn.cancelled || !turn.queue.length) return false;
+    const item = turn.queue.shift();
+    const backendId = 'cindy-steer-' + randomUUID();
+    turn.currentId = backendId;
+    backendIds.set(idKeyOf(backendId), { turn, role: 'active' });
+    actions.toAgent.push({
+      jsonrpc: '2.0',
+      id: backendId,
+      method: 'session/prompt',
+      params: { sessionId: turn.sessionId, prompt: item.prompt },
+    });
+    onSteeringDispatch?.(turn.sessionId);
+    return true;
+  }
+
   function drainQueue(turn, actions) {
     if (turn.closed || turn.injection || turn.cancelled || !turn.queue.length) return;
-    if (hasPendingAgentRequest(turn.sessionId)) {
-      const blocked = turn.queue.splice(0);
-      for (const item of blocked) {
-        actions.toClient.push(makeError(item.id, 'Cannot steer while waiting for a permission or interactive confirmation'));
-      }
-      return;
-    }
+    if (hasPendingAgentRequest(turn.sessionId)) return;
     const item = turn.queue.shift();
     const backendId = 'cindy-steer-' + randomUUID();
     turn.injection = {
-      hostId: item.id,
       backendId,
       previousId: turn.currentId,
       previousResponse: null,
@@ -395,13 +376,6 @@ function createSteeringRelay(onSteeringDispatch) {
   function settleAbortingInjection(turn, actions) {
     const inj = turn.injection;
     if (!inj || !inj.previousResponse || !inj.replacementResponse) return;
-    if (inj.hostId !== undefined) {
-      const reason = inj.abortReason === 'cancelled'
-        ? 'Turn was cancelled; steering was not injected'
-        : 'Original turn failed; steering was not injected';
-      actions.toClient.push(makeError(inj.hostId, reason));
-      inj.hostId = undefined;
-    }
     let primary;
     if (inj.previousResponse.error) {
       primary = inj.previousResponse;
@@ -424,18 +398,13 @@ function createSteeringRelay(onSteeringDispatch) {
   }
 
   function markSessionCancelling(sessionId) {
-    const toClient = [];
     const turn = turns.get(sessionId);
-    if (!turn || turn.closed) return toClient;
+    if (!turn || turn.closed) return;
     turn.cancelled = true;
-    const queued = turn.queue.splice(0);
-    for (const item of queued) {
-      toClient.push(makeError(item.id, 'Turn was cancelled; steering was not sent'));
-    }
+    turn.queue = [];
     if (turn.injection) {
       turn.injection.abortReason = 'cancelled';
     }
-    return toClient;
   }
 
   return {
@@ -478,9 +447,19 @@ function createSteeringRelay(onSteeringDispatch) {
     handleClientMessage(message) {
       if (!isObject(message)) return null;
 
-      // Host replying to an agent-initiated request (e.g. session/request_permission).
+      // Host replying to an interactive agent request (session/request_permission or elicitation/create).
       if (message.id !== undefined && message.method === undefined) {
-        untrackAgentRequest(message.id);
+        const sid = untrackAgentRequest(message.id);
+        if (sid) {
+          const turn = turns.get(sid);
+          if (turn && !turn.closed && !turn.injection && !turn.cancelled && turn.queue.length > 0 && !hasPendingAgentRequest(sid)) {
+            const actions = { toClient: [], toAgent: [] };
+            drainQueue(turn, actions);
+            if (actions.toAgent.length > 0) {
+              return { forward: true, toClient: actions.toClient, toAgentAfter: actions.toAgent };
+            }
+          }
+        }
         return null;
       }
 
@@ -489,17 +468,15 @@ function createSteeringRelay(onSteeringDispatch) {
 
       if (message.method === 'session/cancel' || message.method === 'session/close') {
         if (typeof params?.sessionId === 'string') {
-          const toClient = markSessionCancelling(params.sessionId);
+          markSessionCancelling(params.sessionId);
           if (message.method === 'session/close') clearSessionPendingRequests(params.sessionId);
-          if (toClient.length > 0) return { forward: true, toClient };
         }
         return null;
       }
 
       if (message.method === 'session/load' || message.method === 'session/resume') {
         if (typeof params?.sessionId === 'string') {
-          const toClient = markSessionCancelling(params.sessionId);
-          if (toClient.length > 0) return { forward: true, toClient };
+          markSessionCancelling(params.sessionId);
         }
         return null;
       }
@@ -546,12 +523,16 @@ function createSteeringRelay(onSteeringDispatch) {
       if (!Array.isArray(params?.prompt) || params.prompt.length === 0) {
         return { toClient: [makeError(message.id, 'Steering prompt is empty')] };
       }
-      if (!turn.injection && hasPendingAgentRequest(turn.sessionId)) {
+      if (hasPendingAgentRequest(turn.sessionId)) {
         return { toClient: [makeError(message.id, 'Cannot steer while waiting for a permission or interactive confirmation')] };
       }
 
       const actions = { toClient: [], toAgent: [] };
-      turn.queue.push({ id: message.id, prompt: params.prompt });
+      // Acknowledge before agy can emit output or hold the previous prompt past Cindy's RPC timeout.
+      // Any native prompt rejection later surfaces on the original prompt response.
+      const outcome = turn.injection ? 'queued' : 'injected';
+      actions.toClient.push({ jsonrpc: '2.0', id: message.id, result: { outcome } });
+      turn.queue.push({ prompt: params.prompt });
       drainQueue(turn, actions);
       return actions;
     },
@@ -571,6 +552,14 @@ function createSteeringRelay(onSteeringDispatch) {
       if (!inj) {
         backendIds.delete(idKey);
         if (idKey === idKeyOf(turn.currentId)) {
+          if (!turn.cancelled && !message.error && message.result?.stopReason !== 'cancelled' && turn.queue.length > 0) {
+            if (message.result?.usage) {
+              turn.usage = mergeUsage(turn.usage, message.result.usage);
+            }
+            clearSessionPendingRequests(turn.sessionId);
+            startQueuedTurnSegment(turn, actions);
+            return actions;
+          }
           closeTurn(turn, message, actions);
           return actions;
         }
@@ -586,10 +575,9 @@ function createSteeringRelay(onSteeringDispatch) {
         inj.previousResponse = message;
 
         const prevFailed = Boolean(message.error);
-        const prevCancelled = !prevFailed && message.result?.stopReason === 'cancelled';
 
-        if (turn.cancelled || prevFailed || prevCancelled) {
-          inj.abortReason = (turn.cancelled || prevCancelled) ? 'cancelled' : 'previousError';
+        if (turn.cancelled || prevFailed) {
+          inj.abortReason = turn.cancelled ? 'cancelled' : 'previousError';
           if (inj.replacementResponse) {
             settleAbortingInjection(turn, actions);
           } else if (!inj.followUpCancelSent) {
@@ -600,33 +588,27 @@ function createSteeringRelay(onSteeringDispatch) {
           return actions;
         }
 
-        // Normal handoff (or natural end_turn right as steering arrived):
-        // accumulate pre-steer usage and confirm steering injection to host.
+        // Normal handoff (whether agy settles the superseded prompt with end_turn or cancelled):
+        // accumulate pre-steer usage and hand ownership to the replacement prompt.
         if (message.result?.usage) {
           turn.usage = mergeUsage(turn.usage, message.result.usage);
         }
 
-        if (inj.replacementResponse?.error) {
-          if (inj.hostId !== undefined) {
-            actions.toClient.push(makeError(inj.hostId, 'Steering request was rejected', inj.replacementResponse.error));
-            inj.hostId = undefined;
-          }
-          turn.injection = null;
-          closeTurn(turn, message, actions);
-          return actions;
-        }
-
-        if (inj.hostId !== undefined) {
-          actions.toClient.push({ jsonrpc: '2.0', id: inj.hostId, result: { outcome: 'injected' } });
-          inj.hostId = undefined;
-        }
         turn.currentId = inj.backendId;
         const alreadyFinished = inj.replacementResponse;
         turn.injection = null;
 
         if (alreadyFinished) {
           backendIds.delete(nextKey);
-          closeTurn(turn, alreadyFinished, actions);
+          if (!alreadyFinished.error && alreadyFinished.result?.stopReason !== 'cancelled' && turn.queue.length > 0) {
+            if (alreadyFinished.result?.usage) {
+              turn.usage = mergeUsage(turn.usage, alreadyFinished.result.usage);
+            }
+            clearSessionPendingRequests(turn.sessionId);
+            startQueuedTurnSegment(turn, actions);
+          } else {
+            closeTurn(turn, alreadyFinished, actions);
+          }
         } else {
           drainQueue(turn, actions);
         }
@@ -643,20 +625,8 @@ function createSteeringRelay(onSteeringDispatch) {
           return actions;
         }
 
-        // Agent explicitly rejected the steering prompt while the previous prompt is still running.
-        // Keep the previous prompt intact and surface the sanitized error to the steering caller.
-        if (message.error && !inj.previousResponse) {
-          if (inj.hostId !== undefined) {
-            actions.toClient.push(makeError(inj.hostId, 'Steering request failed', message.error));
-            inj.hostId = undefined;
-          }
-          turn.injection = null;
-          drainQueue(turn, actions);
-          return actions;
-        }
-
-        // Replacement settled before previous response arrived on wire;
-        // wait for previous response so ordering and handoff stay deterministic.
+        // Replacement settled (success or error) before previous response arrived on wire;
+        // wait for previous response so ordering, usage aggregation, and error precedence stay deterministic.
         return actions;
       }
 
@@ -824,7 +794,14 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
     const message = parse(line);
     if (!isObject(message)) return line;
     if (message.method === undefined) {
-      steering.handleClientMessage(message);
+      const handled = steering.handleClientMessage(message);
+      if (handled?.toAgentAfter?.length) {
+        if (!toAgent.destroyed && !toAgent.readableEnded && !child.stdin.destroyed && !child.stdin.writableEnded) {
+          toAgent.push(line);
+        }
+        for (const item of handled.toAgentAfter) pushToAgent(item);
+        return null;
+      }
       return line;
     }
     const params = message.params;

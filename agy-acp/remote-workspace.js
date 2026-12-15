@@ -330,6 +330,11 @@ function startRemoteWorkspace(agyPath, host) {
         }
         if (!handled.forward) return;
       }
+      toAgentLine(line);
+      if (handled?.toAgentAfter) {
+        for (const item of handled.toAgentAfter) toAgent(item);
+      }
+      return;
     }
     toAgentLine(line);
   };
