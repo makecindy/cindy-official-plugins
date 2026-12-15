@@ -205,10 +205,48 @@ jobs:
             todo+=("CI (*Verify pull request*) is waiting for a maintainer to approve workflows for this fork PR — nothing for you to fix; maintainer action is required. / CI 正在等待维护者批准 fork PR 的工作流运行，你无需操作。")
           fi
 
+          # Metadata only. The read-only Verify job computes the exact scope on the merge tree.
+          existing="$(gh api "repos/${REPO}/issues/${PR}/comments" --paginate \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"${marker}\"))) | [.id, (.body | contains(\"<!-- cindy-bulk-review -->\"))] | @tsv" | head -n1)"
+          release_notice() {
+            gh api "repos/${REPO}/git/trees/${HEAD_SHA}?recursive=1" > tree.json || return 1
+            jq -r --slurpfile files files.json --slurpfile frozen frozen-plugins.json --slurpfile pr pull.json '
+              if .truncated or ($pr[0].changed_files // ($files[0] | length)) != ($files[0] | length)
+              then error("Incomplete PR metadata") else . end
+              | [.tree[].path | select(endswith("/ghost.json")) | rtrimstr("/ghost.json")
+                 | select(. != "agy-acp" and . != "herdr" and ($frozen[0].plugins[.] == null))] as $roots
+              | [$files[0][] | .filename, .previous_filename | strings] as $paths
+              | [$roots[] as $root | select(any($paths[]; startswith($root + "/"))) | $root] | unique
+              | select(length >= 5 or (length > 0 and length == ($roots | length)))
+              | if any(.[]; test("[^A-Za-z0-9_./-]")) then error("Unexpected directory name") else . end
+              | [
+                "<!-- cindy-bulk-review -->",
+                "> [!WARNING]",
+                "> **批量提审提醒 / Bulk release review · \(length)**",
+                "> 直接改动 \(length) 个可发插件目录，请确认是否符合预期。可回复确认，不阻止合并。实际随包变更见 Verify。",
+                "> Please check the affected directories. A reply is optional. See Verify for the exact list.",
+                (if length == ($roots | length) then "> 若随包内容全部变化，须在 main 手动勾选 `publish_all`。 / Full submission requires manual dispatch with `publish_all`." else empty end),
+                "", "<details><summary>涉及插件及改动文件示例 / Affected plugins and sample files</summary>", "",
+                (map("`" + . + "`") | join(", ")), "",
+                (.[] as $root | first($paths[] | select(startswith($root + "/")))
+                  | .[0:160] | gsub("[^A-Za-z0-9_./-]"; "?") | "- `" + . + "`"),
+                "", "</details>"
+              ] | join("\n")
+            ' tree.json
+          }
+          if ! release_notice > release-notice.md; then
+            echo '> 无法确认提审范围，请查看 Verify。 / Release scope unknown. See Verify.' > release-notice.md
+          elif [[ ! -s release-notice.md && "${existing#*$'\t'}" == true ]]; then
+            echo '> 批量提审提醒已解除。 / Bulk release warning cleared.' > release-notice.md
+          fi
           {
             echo "${marker}"
             echo "### 🤖 Contributor checklist / 贡献检查清单"
             echo
+            if [[ -s release-notice.md ]]; then
+              cat release-notice.md
+              echo
+            fi
             if [[ -s frozen-notice.md ]]; then
               cat frozen-notice.md
               echo
@@ -226,8 +264,12 @@ jobs:
             echo "<sub>Updated automatically for ${HEAD_SHA:0:7}. See CONTRIBUTING.md / CONTRIBUTING.zh-CN.md. 本评论自动更新。</sub>"
           } > comment.md
 
-          existing="$(gh api "repos/${REPO}/issues/${PR}/comments" --paginate \
-            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"${marker}\"))) | .id" | head -n1)"
+          # A newer push may have superseded the file list during the checks.
+          if [[ "$(gh api "repos/${REPO}/pulls/${PR}" --jq '.head.sha')" != "$HEAD_SHA" ]]; then
+            echo 'Skipping superseded PR head.'
+            exit 0
+          fi
+          existing="${existing%%$'\t'*}"
           if [[ -n "${existing}" ]]; then
             gh api -X PATCH "repos/${REPO}/issues/comments/${existing}" -F body=@comment.md --silent
           else

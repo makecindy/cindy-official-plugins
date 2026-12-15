@@ -228,9 +228,11 @@ Establish stable/Beta release evidence before relying on the hidden card or sett
   automatically correct; merged code is not proof of release. The README's
   `1.2.3` is a placeholder, not a repository-wide client floor.
 - Current official CI requires v3 for new plugins and changed package content,
-  including descriptions, icons, and bundled documentation. Shared packaged
-  LICENSE/NOTICE/TRADEMARKS files affect every plugin. Root README files, this
-  reference, and CI files are not bundled and do not trigger plugin migration.
+  including descriptions, icons, and bundled documentation. Root `LICENSE`,
+  `NOTICE`, `TRADEMARKS.md` and `TRADEMARKS.zh-CN.md` ship with each plugin's
+  next release. Editing root files or only files excluded by `export-ignore`
+  does not trigger automatic submission or a version bump. PR verification
+  still tests changes inside the plugin directory.
 - Routine official plugin updates may leave the source `ghost.json.version`
   unchanged. On `main`, the [official packaging script](../.github/scripts/package-plugin.sh)
   calculates and writes an increased patch version into the archive. Keep source

@@ -4,26 +4,23 @@
 // Decouples routine PRs from manual `ghost.json.version` bumps:
 // - At AUTO_VERSION_EPOCH (the commit introducing auto-versioning on `main`),
 //   every existing plugin starts at its exact committed `ghost.json.version`.
-// - For each subsequent first-parent commit touching the plugin directory or
-//   shared root package files (LICENSE, NOTICE, TRADEMARKS*.md):
+// - For each subsequent first-parent commit changing the plugin itself:
 //     * If the commit's declared `ghost.json.version` is strictly greater than
 //       the previous effective version (e.g. explicit minor/major bump), use it.
 //     * Otherwise, auto-increment the patch component by +1.
 //
-// This guarantees every distinct packaged build on `main` has a unique,
+// This guarantees every automatic release on `main` has a unique,
 // monotonically increasing SemVer without forcing parallel PRs to edit and
 // collide on `ghost.json.version`.
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { packageChanged } from './plugin-release-scope.mjs';
 
 export const AUTO_VERSION_EPOCH = '0f8a244773a1ebcf71865b545ae87d7ceaa0f403';
-export const SHARED_PACKAGE_FILES = [
-  'LICENSE',
-  'NOTICE',
-  'TRADEMARKS.md',
-  'TRADEMARKS.zh-CN.md',
-];
+// #622 was the only trademark-driven global release since AUTO_VERSION_EPOCH.
+// Switching the market back to older releases did not free those versions.
+const LEGACY_TRADEMARK_RELEASE = '83b895f1f4dcf4999ff6c2b6dcd748a2ba464155';
 
 function git(args, cwd) {
   return execFileSync('git', args, {
@@ -141,19 +138,22 @@ export function resolvePluginVersion(pluginDirectory, options = {}) {
     }
   }
 
-  const commits = git(
-    ['rev-list', '--first-parent', '--reverse', commitRange, '--', ...lineage, ...SHARED_PACKAGE_FILES],
+  const releases = new Set(git(
+    ['rev-list', '--first-parent', commitRange, '--', ...lineage],
     cwd,
-  )
-    .trim()
-    .split('\n')
-    .filter(Boolean);
+  ).trim().split('\n'));
+  releases.add(LEGACY_TRADEMARK_RELEASE);
 
-  for (const sha of commits) {
+  // Replay only releases on this first-parent chain, once each, in order.
+  const history = git(['rev-list', '--first-parent', '--reverse', commitRange], cwd);
+  for (const sha of history.trim().split('\n')) {
+    if (!sha || !releases.has(sha)) continue;
     const parsed = readManifestAtCommit(sha, lineage, cwd);
     if (!parsed) continue;
     const parts = parseStableSemver(parsed.version);
     if (!parts) continue;
+    if (effective !== null && sha !== LEGACY_TRADEMARK_RELEASE &&
+        !lineage.some(dir => packageChanged(dir, `${sha}^1`, sha, cwd))) continue;
     if (effective === null) {
       effective = parts;
     } else if (compareStableSemver(parts, effective) > 0) {

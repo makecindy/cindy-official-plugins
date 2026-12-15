@@ -183,11 +183,13 @@ Chrome 扩展使用独立的[商店自动发布流程](./docs/chrome-webstore-pu
 
 **海外推包已启用，国内推包逻辑保持移除。**
 [海外 Workflow](./.github/workflows/publish-cindy-plugins-global.yml)
-在 `main` push 时提交变更插件，从 `main` 手动触发时提交全部当前插件。
-PR 验证和测试包产物与生产推包保持隔离。
+只在 `main` 上提交自身随包文件有变化的插件，排除冻结和已撤回的插件。
+单独修改根目录的 `NOTICE` 等文件不会触发提审或升版。
+候选插件达到 5 个时，CI 提醒维护者核对名单，回复自愿。
 
-恢复 Workflow 不会自动补发维护期间合入的插件。确认海外服务已就绪后，应从 `main`
-手动触发一次全量推包，以覆盖这些插件。推包使用 GitHub Actions OIDC
+无法确认比较基线或变更覆盖全部可发插件时，跳过自动提审。确需全量提审时，
+在 `main` 手动运行工作流并勾选默认关闭的 `publish_all`。
+PR 测试包与生产推包保持隔离。恢复工作流后不会自动补发。推包使用 GitHub Actions OIDC
 （audience `cindy-plugin`）访问受保护的 Plugin Platform 端点，不允许绕过审核直连
 Plugin Server；Platform 创建待审核 release。
 
