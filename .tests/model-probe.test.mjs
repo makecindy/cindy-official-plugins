@@ -98,7 +98,7 @@ function createHarness({
 test('list_models filters visible models by query and providerId', async () => {
   const harness = createHarness({
     models: [
-      { id: 'minimax-m2.7', name: 'MiniMax M2.7', providerId: 'api-tr', providerName: 'Token Rhythm', agent: 'pi', visible: true },
+      { id: 'minimax-m2.7', name: 'MiniMax M2.7', providerId: 'api-tr', providerName: 'Token Rhythm', logoKind: 'tokenrhythm', icon: 'minimax', agent: 'pi', visible: true },
       { id: 'kimi-k2.6', name: 'Kimi K2.6', providerId: 'api-tr', providerName: 'Token Rhythm', agent: 'pi', visible: false },
       { id: 'gpt-5.4', name: 'GPT-5.4', providerId: 'openai', providerName: 'OpenAI', agent: 'codex', visible: true },
     ],
@@ -107,6 +107,9 @@ test('list_models filters visible models by query and providerId', async () => {
   const visibleOnly = await harness.invoke('list_models', { providerId: 'api-tr' });
   assert.equal(visibleOnly.ok, true);
   assert.deepEqual(visibleOnly.result.models.map((m) => m.modelId), ['minimax-m2.7']);
+
+  assert.equal(visibleOnly.result.models[0].logoKind, 'tokenrhythm');
+  assert.equal(visibleOnly.result.models[0].brand, 'minimax');
 
   const withHidden = await harness.invoke('list_models', { providerId: 'api-tr', includeHidden: true, query: 'kimi' });
   assert.equal(withHidden.ok, true);
@@ -431,7 +434,7 @@ test('never cancels a foreign run on a mismatched send receipt', async () => {
 });
 
 // Run the production page module with only the SDK and DOM boundary replaced.
-async function openPanel() {
+async function openPanel(catalog) {
   const html = readFileSync(new URL('../model-probe/ui.html', import.meta.url), 'utf8');
   const script = html.split('<script type="module">')[1].split('</script>')[0];
   const calls = [];
@@ -440,7 +443,8 @@ async function openPanel() {
     children = [];
     value = '';
     style = {};
-    setAttribute() {}
+    attributes = {};
+    setAttribute(key, value) { this.attributes[key] = String(value); }
     append(...items) { this.children.push(...items); }
     prepend(item) { this.children.unshift(item); }
     replaceChildren(...items) { this.children = items; }
@@ -450,10 +454,11 @@ async function openPanel() {
     close() { this.open = false; }
   }
   const get = id => {
+    if (id.startsWith('logo-') && !html.includes('id="' + id + '"')) return null;
     if (!elements.has(id)) elements.set(id, new Element());
     return elements.get(id);
   };
-  const models = ['A','B','C'].map(modelId => ({
+  const models = catalog ?? ['A','B','C'].map(modelId => ({
     providerId:'p', modelId, agent:'pi', brand:'sample', modelName:modelId,
   }));
   let dispatch = () => ({ status:'ok', latencyMs:10 });
@@ -514,4 +519,51 @@ test('panel queues sequentially and sends cancellation for the same request when
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls.map(c => c.name), ['list_models',tool,'cancel_model_connection']);
   assert.equal(calls[1].args.requestId, calls[2].args.requestId);
+});
+
+test('picker uses the connection mark independently of model filters and preserves the exact target', async () => {
+  const common = { providerId:'api-tr', providerName:'Token Rhythm', logoKind:'tokenrhythm', agent:'pi', effort:'high' };
+  const {get, calls} = await openPanel([
+    { ...common, modelId:'kimi-k2.6', modelName:'Kimi K2.6', brand:'moonshot' },
+    { ...common, modelId:'glm-5.2', modelName:'GLM 5.2', brand:'zai' },
+  ]);
+  get('providers').children[1].onclick();
+  assert.equal(get('providers').children[1].children[0].attributes['data-logo'], 'tokenrhythm');
+  assert.equal(get('brands').children[2].children[0].attributes['data-logo'], 'zai');
+  get('brands').children[2].onclick();
+  const [row] = get('list').children;
+  assert.equal(get('list').children.length, 1);
+  assert.equal(row.children[0].attributes['data-logo'], 'tokenrhythm');
+  assert.equal(row.children[1].children[1].textContent, 'glm-5.2');
+  assert.match(row.children[1].title, /pi.*high/);
+  assert.equal(calls.length, 1);
+  await row.children.at(-1).onclick();
+  assert.equal(calls[1].args.providerId, 'api-tr');
+  assert.equal(calls[1].args.effort, 'high');
+  assert.equal(calls[1].args.modelId, 'glm-5.2');
+});
+
+test('ambiguous model routes retain visible engine labels and unknown marks fall back safely', async () => {
+  const model = { providerId:'custom', providerName:'Custom', modelId:'demo', brand:'constructor' };
+  const {get} = await openPanel([{ ...model, agent:'pi' }, { ...model, agent:'codex' }]);
+  get('providers').children[1].onclick();
+  const [a,b] = get('list').children;
+  assert.equal(a.children[0].textContent, 'C');
+  assert.match(a.children[1].children[1].textContent, /pi/);
+  assert.match(b.children[1].children[1].textContent, /codex/);
+});
+
+test('equivalent brand aliases share one filter without merging model targets', async () => {
+  const {get, calls} = await openPanel([
+    {providerId:'a', modelId:'gpt-6.3-astra', agent:'codex', brand:'gpt'},
+    {providerId:'b', modelId:'custom-model', agent:'pi', brand:'mark-openai'},
+    {providerId:'c', modelId:'another-model', agent:'pi', brand:'moonshot'},
+  ]);
+  assert.equal(get('brands').children.length, 3);
+  get('brands').children[1].onclick();
+  const rows = get('list').children;
+  assert.equal(rows.length, 2);
+  await rows[1].children.at(-1).onclick();
+  assert.equal(calls[1].args.providerId, 'b');
+  assert.equal(calls[1].args.modelId, 'custom-model');
 });

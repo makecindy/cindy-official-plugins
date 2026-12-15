@@ -317,6 +317,7 @@ async function handleListModels(args) {
       agent: item.agent,
       ...(deviceId ? { agentDeviceId: deviceId } : {}),
       ...(item.defaultEffort ? { effort: item.defaultEffort } : {}),
+      ...(typeof item.logoKind === 'string' && item.logoKind ? { logoKind: item.logoKind } : {}),
       brand: item.icon || item.group || item.logoKind || item.agent,
     }))
     .filter(model => normalizeTarget(model) && typeof model.brand === 'string');
