@@ -6,8 +6,8 @@
   "version": "0.1.0",
   "author": "xuzini-xzn",
   "kind": "chip",
-  "description": "Test models from the composer toolbar without switching your chat model. Each check sends a short message in an isolated hidden task and may use quota.",
-  "whenToUse": "Find configured models and guide users to Test connection in the composer toolbar to check their responses.",
+  "description": "Test models from the bottom status bar without switching your chat model. Each check sends a short message in an isolated hidden task and may use quota.",
+  "whenToUse": "Find configured models and guide users to Test connection on the bottom status bar to check their responses.",
   "entry": "main.js",
   "icon": "assets/icon.jpg",
   "showTaskPreferences": false,
@@ -176,7 +176,7 @@
         {
           "id": "test-model-connection",
           "title": "Test connection",
-          "position": "composer.toolbar",
+          "position": "statusbar.trailing",
           "presentation": "popover",
           "view": "probe"
         }
