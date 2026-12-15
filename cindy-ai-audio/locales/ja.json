@@ -1,0 +1,53 @@
+{
+  "name": "Cindy AI 音声",
+  "description": "Cindy AI の利用枠で音声を合成します。文字起こしモデルが有効な場合は、許可された音声を文字に変換できます。",
+  "whenToUse": "テキスト読み上げ（TTS）、ナレーション、吹き替え、音声の文字起こしに使います。最初に list_audio_models を確認してください。",
+  "tools": {
+    "list_audio_models": {
+      "description": "記録日時点の音声候補、制限、検証済みの組み合わせを表示します。現在の権限の確認や利用枠の消費はありません。"
+    },
+    "text_to_speech": {
+      "description": "Cindy AI の利用枠で一度合成します。既存の外部フォルダーは最上位の save_dir で指定し、作業フォルダーでは新しいファイル名を使います。結果が不明な場合は再送しないでください。",
+      "parameters": {
+        "/properties/text": {
+          "description": "読み上げる原稿（1～1200文字）。"
+        },
+        "/properties/model": {
+          "description": "合成モデルの ID。既定は Qwen。"
+        },
+        "/properties/voice": {
+          "description": "音声 ID。既定は一覧の先頭。"
+        },
+        "/properties/format": {
+          "description": "希望形式。拡張子は実際の音声形式に合わせます。"
+        },
+        "/properties/filename": {
+          "description": "新しいファイル名。対応する拡張子は省略可能。"
+        },
+        "/properties/speed": {
+          "description": "Qwen は 0.5～2、Multilingual v2 は 0.7～1.2。v3 では省略してください。"
+        },
+        "/properties/style": {
+          "description": "Eleven v3 の演技指示タグ。"
+        },
+        "/properties/deposit": {
+          "description": "Cindy のメディアにも保存します。既定はオン。"
+        }
+      }
+    },
+    "transcribe_audio": {
+      "description": "Cindy AI の利用枠で許可された音声を一件文字起こしします。最上位の attachments または audioHash と有効なモデルを指定します。モデルを省略するとカタログの状態のみを返します。",
+      "parameters": {
+        "/properties/model": {
+          "description": "有効な文字起こしモデルの ID。"
+        },
+        "/properties/audioHash": {
+          "description": "このプラグインで利用可能な音声の SHA-256。添付と併用不可。"
+        },
+        "/properties/language": {
+          "description": "言語コード（ja、en など）。"
+        }
+      }
+    }
+  }
+}

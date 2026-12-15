@@ -39,6 +39,7 @@
     "cindy-contacts": {
       "audience": { "emails": [] }
     },
+    "cindy-ai-audio": { "audience": { "emails": [] } },
     "cindy-art": {
       "audience": "all"
     },

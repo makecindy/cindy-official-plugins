@@ -1,0 +1,53 @@
+{
+  "name": "Cindy AI 语音",
+  "description": "使用 Cindy AI 额度合成语音。账号已开放转写模型时，可转写已授权音频。",
+  "whenToUse": "用于文字转语音（TTS）、旁白、广告配音、语音转文字和音频转写。请先查 list_audio_models。",
+  "tools": {
+    "list_audio_models": {
+      "description": "列出目录快照中的参考音色、参数限制和实测组合。不查询实时权限，不消耗额度。"
+    },
+    "text_to_speech": {
+      "description": "使用 Cindy AI 额度合成一次。通过顶层 save_dir 指定已有外部目录，或在工作目录使用新文件名。结果不明时禁止自动重提。",
+      "parameters": {
+        "/properties/text": {
+          "description": "台词，1–1200 字符。"
+        },
+        "/properties/model": {
+          "description": "合成模型 ID，默认千问。"
+        },
+        "/properties/voice": {
+          "description": "音色 ID，默认首项。"
+        },
+        "/properties/format": {
+          "description": "请求格式，扩展名以返回音频为准。"
+        },
+        "/properties/filename": {
+          "description": "新文件名，可带对应扩展名。"
+        },
+        "/properties/speed": {
+          "description": "千问 0.5–2，Multilingual v2 0.7–1.2，v3 请省略。"
+        },
+        "/properties/style": {
+          "description": "Eleven v3 表演提示标签。"
+        },
+        "/properties/deposit": {
+          "description": "同时寄存到 Cindy 媒体库，默认开启。"
+        }
+      }
+    },
+    "transcribe_audio": {
+      "description": "使用 Cindy AI 额度转写一段已授权音频。顶层 attachments 与 audioHash 二选一，需指定可用模型。省略模型仅返回目录状态。",
+      "parameters": {
+        "/properties/model": {
+          "description": "已开放的转写模型 ID。"
+        },
+        "/properties/audioHash": {
+          "description": "本插件有权读取的 SHA-256，与附件二选一。"
+        },
+        "/properties/language": {
+          "description": "语言代码，如 zh、en。"
+        }
+      }
+    }
+  }
+}

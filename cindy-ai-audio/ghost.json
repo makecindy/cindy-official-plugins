@@ -1,0 +1,122 @@
+{
+  "schemaVersion": 3,
+  "minCindyVersion": "0.1.180",
+  "id": "cindy-ai-audio",
+  "version": "1.0.1",
+  "kind": "chip",
+  "entry": "main.js",
+  "launch": "on-demand",
+  "cindy": {
+    "models": [
+      "media_request"
+    ],
+    "media": [
+      "deposit"
+    ]
+  },
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "tools": [
+    {
+      "name": "list_audio_models",
+      "description": "List reference voices, limits and tested combinations from a dated catalog, without checking live access or spending quota.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "text_to_speech",
+      "description": "Use Cindy AI quota once. Pass an existing external folder via top-level save_dir or choose a new name in the workdir. Never resubmit uncertain outcomes.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Script, 1–1200 characters.",
+            "minLength": 1,
+            "maxLength": 1200
+          },
+          "model": {
+            "type": "string",
+            "description": "Exact TTS ID, defaults to Qwen.",
+            "enum": [
+              "qwen/qwen-audio-3.1-tts-plus",
+              "elevenlabs/eleven_v3",
+              "elevenlabs/eleven_multilingual_v2"
+            ]
+          },
+          "voice": {
+            "type": "string",
+            "description": "Voice ID, defaults to first listed."
+          },
+          "format": {
+            "type": "string",
+            "description": "Requested format. Extension follows actual bytes.",
+            "enum": [
+              "mp3",
+              "wav"
+            ]
+          },
+          "filename": {
+            "type": "string",
+            "description": "New basename with optional audio extension."
+          },
+          "speed": {
+            "type": "number",
+            "description": "Qwen 0.5–2, Multilingual v2 0.7–1.2. Omit for v3."
+          },
+          "style": {
+            "type": "string",
+            "description": "Eleven v3 inline cue.",
+            "enum": [
+              "excited",
+              "whispers",
+              "laughs"
+            ]
+          },
+          "deposit": {
+            "type": "boolean",
+            "description": "Store in Cindy media too, default true."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "text"
+        ]
+      }
+    },
+    {
+      "name": "transcribe_audio",
+      "description": "Transcribe one authorized audio using Cindy AI quota. Pass top-level attachments or audioHash and an enabled model. Omit model for catalog status only.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Enabled audio_transcription ID."
+          },
+          "audioHash": {
+            "type": "string",
+            "description": "Owned SHA-256 instead of attachment."
+          },
+          "language": {
+            "type": "string",
+            "description": "Language code e.g. zh or en."
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  ],
+  "name": "Cindy AI Audio",
+  "description": "Synthesize speech with Cindy AI quota. Transcribe authorized audio when your account has a transcription model.",
+  "whenToUse": "Use for text-to-speech (TTS), voiceovers, narration and audio transcription. Check list_audio_models first.",
+  "icon": "assets/icon.png",
+  "author": "Alan Z"
+}

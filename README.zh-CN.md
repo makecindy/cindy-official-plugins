@@ -42,6 +42,7 @@
 | <img src="./kiro-acp/assets/icon.png" width="22" alt=""> | Kiro Harness | [`kiro-acp`](./kiro-acp) | 在 macOS 上用本机 Kiro CLI 执行 Cindy 任务，需自备 Kiro 账号。 |
 | <img src="./cindy-hooks/assets/icon.png" width="22" alt=""> | Cindy Hooks · 全局事件通知 | [`cindy-hooks`](./cindy-hooks) | 在 Windows、macOS 和 Linux 上向本地命令异步投递生命周期事件，用于桌面通知、外设和日志。自选安装。 |
 | <img src="./cindy-herdr/assets/icon.png" width="22" alt=""> | Herdr 控制台 | [`cindy-herdr`](./cindy-herdr) | 本机 Herdr 与 tmux 的终端控制台：查看 agent 状态、读取画面、发送输入，并把 blocked/done 事件接成 Cindy 通知与自动化；本机没装 Herdr 也能直接操作 tmux。面向本机终端——管理远程 SSH 机器和工作区用 herdr-bridge；自选安装 |
+| <img src="./cindy-ai-audio/assets/icon.png" width="22" alt=""> | Cindy AI 语音 | [`cindy-ai-audio`](./cindy-ai-audio) | 自选安装，使用 Cindy AI 额度合成语音、转写已授权音频。转写需账号开放相应模型。 |
 | <img src="./cindy-art/assets/icon.png" width="22" alt=""> | Art | [`cindy-art`](./cindy-art) | 图片 / 短视频生成，支持基于已生成图片的改图与风格化 |
 | <img src="./opendesign-trial/assets/icon.png" width="22" alt=""> | OpenDesign | [`opendesign-trial`](./opendesign-trial) | 复用 Cindy 会话模型的 HTML 设计稿、固定会话预览、元素批注和手动编辑 |
 | <img src="./cindy-github/assets/icon.png" width="22" alt=""> | GitHub | [`cindy-github`](./cindy-github) | GitHub issue / PR / code review / Actions / release 全流程操作 |

@@ -1,0 +1,53 @@
+{
+  "name": "Cindy AI Audio",
+  "description": "Synthesize speech with Cindy AI quota. Transcribe authorized audio when your account has a transcription model.",
+  "whenToUse": "Use for text-to-speech (TTS), voiceovers, narration and audio transcription. Check list_audio_models first.",
+  "tools": {
+    "list_audio_models": {
+      "description": "List reference voices, limits and tested combinations from a dated catalog, without checking live access or spending quota."
+    },
+    "text_to_speech": {
+      "description": "Use Cindy AI quota once. Pass an existing external folder via top-level save_dir or choose a new name in the workdir. Never resubmit uncertain outcomes.",
+      "parameters": {
+        "/properties/text": {
+          "description": "Script, 1–1200 characters."
+        },
+        "/properties/model": {
+          "description": "Exact TTS ID, defaults to Qwen."
+        },
+        "/properties/voice": {
+          "description": "Voice ID, defaults to first listed."
+        },
+        "/properties/format": {
+          "description": "Requested format. Extension follows actual bytes."
+        },
+        "/properties/filename": {
+          "description": "New basename with optional audio extension."
+        },
+        "/properties/speed": {
+          "description": "Qwen 0.5–2, Multilingual v2 0.7–1.2. Omit for v3."
+        },
+        "/properties/style": {
+          "description": "Eleven v3 inline cue."
+        },
+        "/properties/deposit": {
+          "description": "Store in Cindy media too, default true."
+        }
+      }
+    },
+    "transcribe_audio": {
+      "description": "Transcribe one authorized audio using Cindy AI quota. Pass top-level attachments or audioHash and an enabled model. Omit model for catalog status only.",
+      "parameters": {
+        "/properties/model": {
+          "description": "Enabled audio_transcription ID."
+        },
+        "/properties/audioHash": {
+          "description": "Owned SHA-256 instead of attachment."
+        },
+        "/properties/language": {
+          "description": "Language code e.g. zh or en."
+        }
+      }
+    }
+  }
+}
