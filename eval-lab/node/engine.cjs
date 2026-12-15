@@ -352,19 +352,24 @@ async function handoffSnapshotsBeforeDelete(home,deleteSet){
  }
  for(const [,group]of dependentsByOwner){
   if(!(await existsDir(group.ownerSnapshot)))continue;
-  group.dependents.sort((a,b)=>Number(!!b.attempt)-Number(!!a.attempt));
+  // Deterministic heir so a retried handoff never picks a different heir and forms a reference cycle.
+  group.dependents.sort((a,b)=>(Number(!!b.attempt)-Number(!!a.attempt))||a.runId.localeCompare(b.runId));
   const heir=group.dependents[0];
   if(!heir)continue;
+  // 1) Forward siblings to the heir first. The heir still references the owner, so every sibling stays resolvable
+  //    whether this step, the move or the cleanup is interrupted; a retry converges on the same heir.
+  for(const sib of group.dependents.slice(1)){
+   await writeSubmissionRef(sib.dir,{targetRunId:heir.runId,targetAttempt:heir.attempt});
+  }
+  // 2) Move the only snapshot copy to the heir. A local snapshot always wins over a stale reference.
   const heirAttemptDir=heir.attempt?await within(heir.dir,heir.attempt):heir.dir;
   await fs.mkdir(heirAttemptDir,{recursive:true});
   const heirSnapshot=await within(heirAttemptDir,'submission');
   if(!(await existsDir(heirSnapshot))){
    await fs.rename(group.ownerSnapshot,heirSnapshot);
   }
+  // 3) Only now drop the heir's own reference.
   await fs.unlink(path.join(heir.dir,'submission-ref.json')).catch(e=>{if(e.code!=='ENOENT')throw e;});
-  for(const sib of group.dependents.slice(1)){
-   await writeSubmissionRef(sib.dir,{targetRunId:heir.runId,targetAttempt:heir.attempt});
-  }
  }
 }
 async function removeRunWithWorkspace(home,runId){

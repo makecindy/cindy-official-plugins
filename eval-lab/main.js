@@ -724,6 +724,8 @@ function expectedFor(url,expectedIndexId,expectedIndexIds){const id=expectedInde
 function progress(message){channel.postMessage({type:'progress',message});}
 let downloadCancelled=false,downloadBusy=false,activeDownload=null,activeInstall=null;
 let regradeBusy=false,regradeCancelled=false,regradeState=null;
+// Held for the whole storage prune so regrades, new batches and deletions cannot race snapshot removal.
+let storageBusy=false;
 async function cancelPreparation(){
  downloadCancelled=true;
  const download=activeDownload,install=activeInstall;
@@ -1711,12 +1713,15 @@ async function action(name,args={},callId,mobilePageId){
  }
  if(name==='prune_storage'){
   const current=await config();
+  if(storageBusy)throw Error('存储清理正在进行，请稍后再试。');
   if(launching||downloadBusy||regradeBusy||['running','stopping','needs_attention'].includes(current.batch?.status))throw Error('评测或离线重评正在进行，请完成后再清理存储。');
   const mode=args?.mode==='prune_snapshots'?'prune_snapshots':'safe';
-  return await node('prune_storage',{mode},callId);
+  storageBusy=true;
+  try{return await node('prune_storage',{mode},callId);}finally{storageBusy=false;}
  }
  if(name==='delete_runs'){
   const current=await config();
+  if(storageBusy)throw Error('存储清理正在进行，请稍后再试。');
   if(launching||downloadBusy||regradeBusy||['running','stopping','needs_attention'].includes(current.batch?.status))throw Error('评测或离线重评正在进行，请完成后再清理历史记录。');
   const rawIds=Array.isArray(args.runIds)?[...new Set(args.runIds.filter(x=>typeof x==='string'&&x.trim()).map(x=>x.trim()))]:[];
   if(!rawIds.length)throw Error('请指定要删除的评测记录。');
@@ -1729,6 +1734,7 @@ async function action(name,args={},callId,mobilePageId){
   const bankId=typeof args.bankId==='string'?args.bankId.trim():'';
   if(!bankId)throw Error('请指定要删除的历史题库。');
   const current=await config();
+  if(storageBusy)throw Error('存储清理正在进行，请稍后再试。');
   if(launching||downloadBusy||regradeBusy||['running','stopping'].includes(current.batch?.status))throw Error('评测或离线重评正在进行，请完成后再删除历史题库。');
   const c=await readyConfig(),bank=await questionCatalog(),runs=await node('runs',{},callId);
   const activeBanks=buildBanksList(bank,c),historicalBanks=buildHistoricalBanks(bank,c,runs);
@@ -1767,6 +1773,7 @@ async function action(name,args={},callId,mobilePageId){
  }
  if(name==='regrade_start'){
   const current=await config();
+  if(storageBusy)throw Error('存储清理正在进行，请稍后再试。');
   if(launching||downloadBusy||regradeBusy||['running','stopping'].includes(current.batch?.status))throw Error('已有评测或离线重评正在进行，请先等待完成。');
   regradeBusy=true;regradeCancelled=false;
   try{
@@ -1953,7 +1960,7 @@ async function action(name,args={},callId,mobilePageId){
   return {needsDownload:true,...single,indexIds,sources,pinned,items,totalDownloadBytes,totalExpandedBytes:items.reduce((n,x)=>n+x.expandedBytes,0)};
  }
  if(name==='start'){
-  if(launching)throw Error('评测正在准备，请勿重复启动');if(regradeBusy)throw Error('离线重评正在进行，请完成后再启动新评测。');launching=true;launchCancelled=false;downloadCancelled=false;
+  if(launching)throw Error('评测正在准备，请勿重复启动');if(regradeBusy)throw Error('离线重评正在进行，请完成后再启动新评测。');if(storageBusy)throw Error('存储清理正在进行，请稍后再试。');launching=true;launchCancelled=false;downloadCancelled=false;
   try{
    await taskCapability();const current=await config();if(['running','stopping'].includes(current.batch?.status))throw Error('已有评测正在运行，请先等待或停止。');
    if(!Array.isArray(args.questions)||!args.questions.length)throw Error('至少选择一道题');

@@ -380,3 +380,59 @@ test('main.js auto-cleans workspaces after worker release, gates prune_storage d
   assert.doesNotMatch(translate('en','已清理 {count} 份历史答卷快照，共释放 {size}；全部成绩已保留。',{count:3,size:'12 MB'}),/[\u3400-\u9fff]/);
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+
+test('interrupted snapshot handoff keeps every dependent resolvable and a retry converges',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'eval-disk-handoff-')));
+ try{
+  const mk=async(rev,pass)=>{const d=path.join(root,'b'+rev);await makeBank(d,{id:'demo',revision:rev,title:rev,graderPy:simpleGrader(pass),spec:simpleSpec('demo',rev,rev)});return d;};
+  const banks=[{id:'b1',path:await mk('v1','False')},{id:'b2',path:await mk('v2','True')},{id:'b3',path:await mk('v3','True')},{id:'b4',path:await mk('v4','True')}];
+  const p=await dispatch('prepare',{root,importedBanks:banks,question:'imported:b1:demo@v1',model:'m',harness:'codex',effort:'high',provider:'openai'});
+  await fs.writeFile(path.join(p.workspace,'solution.txt'),'fixed\n','utf8');
+  await dispatch('grade',{root,importedBanks:banks,runId:p.runId,receipt:{channel:'Orca Worker',sessionId:'s',completedAt:5000}});
+  const a=await dispatch('regrade_run',{root,importedBanks:banks,sourceRunId:p.runId,question:'imported:b2:demo@v2',batchId:'x'});
+  const b=await dispatch('regrade_run',{root,importedBanks:banks,sourceRunId:p.runId,question:'imported:b3:demo@v3',batchId:'y'});
+  const c=await dispatch('regrade_run',{root,importedBanks:banks,sourceRunId:p.runId,question:'imported:b4:demo@v4',batchId:'z'});
+  // Simulate a crash after siblings were forwarded but before the snapshot moved: delete handoff must still converge.
+  const real=fs.rename;let failed=false;
+  fs.rename=async(from,to)=>{if(!failed&&String(to).endsWith(path.join('','submission'))){failed=true;throw Object.assign(Error('disk full'),{code:'ENOSPC'});}return real(from,to);};
+  try{await assert.rejects(dispatch('delete_runs',{root,runIds:[p.runId]}),/disk full/);}finally{fs.rename=real;}
+  // Source run still present (deletion aborted), and every dependent still resolves to a snapshot through its reference chain.
+  await fs.access(path.join(root,'eval-lab-data/runs',p.runId));
+  for(const r of [a,b,c]){
+   const rr=await dispatch('regrade_plan',{root,importedBanks:banks,targets:[]});assert.equal(rr.eligibleCount,0);
+   const ref=JSON.parse(await fs.readFile(path.join(root,'eval-lab-data/runs',r.runId,'submission-ref.json'),'utf8'));
+   assert.ok(ref.targetRunId);
+  }
+  const done=await dispatch('delete_runs',{root,runIds:[p.runId]});
+  assert.equal(done.deletedRuns,1);
+  const survivors=[a,b,c].map(r=>path.join(root,'eval-lab-data/runs',r.runId));
+  let owners=0;
+  for(const d of survivors){const ex=JSON.parse(await fs.readFile(path.join(d,'grader-execution.json'),'utf8'));try{await fs.access(path.join(d,ex.attempt,'submission/solution.txt'));owners++;}catch{}}
+  assert.equal(owners,1);
+  // All survivors can still be offline re-graded from.
+  for(const r of [a,b,c])assert.ok((await dispatch('runs',{root})).some(x=>x.runId===r.runId));
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+
+test('storage prune holds a mutex that blocks regrade, new batches and deletions until it finishes',async()=>{
+ let release,bc;const replies=[];
+ const gate=new Promise(r=>{release=r;});
+ const cindy={
+  downloads:{start:async()=>({ok:true,token:'t'})},
+  library:async x=>x.op==='write'?{ok:true}:{ok:true,content:JSON.stringify({root:'/selected'})},
+  node:{request:async x=>{if(x.method==='prune_storage'){await gate;return {ok:true,result:{ok:true}};}return {ok:true,result:{ok:true}};}},
+  tasks:{capabilities:async()=>({operations:['create','send','getRun']})},
+  onHostMessage(){},send:async()=>{},
+ };
+ const code=await fs.readFile(path.join(__dirname,'../main.js'),'utf8');
+ vm.runInNewContext(code,{cindy,crypto,fetch:async()=>({ok:true,status:200,json:async()=>({ok:true,models:[]})}),BroadcastChannel:class{constructor(){bc=this;}postMessage(x){replies.push(x);}},Map,Error,JSON,Date,Set});
+ const ui=async(id,action,args={})=>{await bc.onmessage({data:{type:'request',id,action,args}});return replies.find(r=>r.id===id);};
+ const pending=ui('prune','prune_storage',{mode:'prune_snapshots'});
+ await new Promise(r=>setTimeout(r,20));
+ for(const [id,action,args] of [['rg','regrade_start',{}],['st','start',{questions:['q'],configurations:[]}],['dr','delete_runs',{runIds:['a']}],['dh','delete_historical_bank',{bankId:'x'}],['pr2','prune_storage',{}]]){
+  const r=await ui(id,action,args);assert.equal(r.ok,false,action);assert.match(r.message,/存储清理正在进行/,action);
+ }
+ release();await pending;
+ const after=await ui('dr2','delete_runs',{runIds:['a']});
+ assert.doesNotMatch(after.message||'',/存储清理正在进行/);
+});

@@ -588,6 +588,7 @@ Object.assign(english,{
  '主任务当前账号或路由暂时受限，将自动重试恢复；已有作答和成绩保留。':'Coordinator account or route is temporarily limited; retrying automatically. Saved answers and scores are preserved.',
  '主任务切换模型失败，未返回有效任务状态':'Failed to switch coordinator model: host did not return a valid task state',
  '评测或离线重评正在进行，请完成后再清理存储。':'An evaluation or offline re-grade is running. Wait until it finishes before cleaning storage.',
+ '存储清理正在进行，请稍后再试。':'Storage cleanup is in progress. Try again shortly.',
  '存储占用':'Storage usage',
  '刷新占用':'Refresh',
  '展开后自动统计题包、作答工作区与答卷快照占用。':'Expand to inspect question packages, workspaces, and submission snapshots.',
