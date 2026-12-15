@@ -170,12 +170,14 @@ do not edit the generated `dist/maker.js` by hand.
 
 Every non-draft PR's **Verify pull request** runs the Server/Desktop contract,
 localization, provisioning, changed-plugin tests and actual dry-run packaging.
-CN uploads remain removed; merging or manually dispatching from main submits
-Global pending releases.
+Review the Global candidate list in the job summary. When a PR touches five or
+more eligible plugins, the checklist asks for confirmation. No reply is required
+to merge. Only changes to packaged plugin files trigger automatic submission.
+Full submission requires a manual run on `main` with `publish_all` checked.
 
 5. Review the complete diff and confirm it contains no credentials, unrelated
    generated files, or an accidentally committed `node_modules`.
-6. Wait for review; do not push directly to `main`. After merge, changed packages
+6. Wait for review; do not push directly to `main`. After merge, selected packages
    are submitted to Global Plugin Platform. Approval is required before a release
    becomes visible to compatible clients. CN submission remains removed.
 7. Paired bilingual documents move together: a pull request that changes

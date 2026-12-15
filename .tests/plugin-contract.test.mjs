@@ -508,9 +508,6 @@ function validateReleaseDiff({ cwd = root, base = process.env.BASE_SHA, head = p
     assert.ok(!targetRoots.has(from) && !baseRootSet.has(to), `${from} -> ${to}: migration requires paired deletion and addition`);
     renamedRoots.set(from, to);
   }
-  const sharedPackageChanged = gitAt([
-    'diff', '--name-only', '--no-renames', base, target, '--', ...ROOT_PACKAGE_FILES,
-  ]).trim().length > 0;
   for (const pluginDir of baseRoots) {
     const afterDir = renamedRoots.get(pluginDir) ?? pluginDir;
     if (!targetRoots.has(afterDir)) {
@@ -527,7 +524,7 @@ function validateReleaseDiff({ cwd = root, base = process.env.BASE_SHA, head = p
       assert.equal(after.id, before.id, `${pluginDir}: changing a published plugin id requires an explicit Server migration`);
     }
     const changed = gitAt(['diff', '--name-only', '--no-renames', base, target, '--', pluginDir]).trim();
-    if (changed || sharedPackageChanged) {
+    if (changed) {
       assert.ok(
         compareStableSemver(after.version, before.version, pluginDir) >= 0,
         `${pluginDir}: ghost.json.version cannot be lower than ${before.version}`,
@@ -544,7 +541,7 @@ function validateReleaseDiff({ cwd = root, base = process.env.BASE_SHA, head = p
 }
 
 // Exercise the same Git-tree comparison as CI, without touching this checkout.
-function releaseDiffFixture(t, { before, after, baseMigrations = [], headMigrations = baseMigrations, sharedChange = false }) {
+function releaseDiffFixture(t, { before, after, baseMigrations = [], headMigrations = baseMigrations, sharedChange }) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-id-migration-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const run = (args) => git(['-c', 'user.name=Contract fixture', '-c', 'user.email=fixture@example.test',
@@ -566,7 +563,7 @@ function releaseDiffFixture(t, { before, after, baseMigrations = [], headMigrati
   for (const id of Object.keys(before)) fs.rmSync(path.join(cwd, id), { recursive: true });
   fs.rmSync(path.join(cwd, 'plugin-id-migrations.json'), { force: true });
   write(after, headMigrations);
-  if (sharedChange) fs.writeFileSync(path.join(cwd, 'NOTICE'), 'Updated shared package notice');
+  if (sharedChange) fs.writeFileSync(path.join(cwd, sharedChange), 'Updated shared document');
   run(['add', '-A']);
   run(['commit', '--quiet', '--allow-empty', '-m', 'Target']);
   return () => validateReleaseDiff({ cwd, base, head: run(['rev-parse', 'HEAD']) });
@@ -595,12 +592,21 @@ test('release diff permits a previously registered paired rename and unbumped ro
     ['registration alone', { 'old-plugin': {} }, { 'old-plugin': {} }],
     ['later update with bump', { 'new-plugin': {} }, { 'new-plugin': { version: '1.0.1' } }],
     ['ordinary update without manual bump', { 'old-plugin': {} }, { 'old-plugin': { name: 'Changed' } }],
-    ['shared package change without manual bump', { 'old-plugin': {} }, { 'old-plugin': {} }, { sharedChange: true }],
+    ['shared package change without manual bump', { 'old-plugin': {} }, { 'old-plugin': {} }, { sharedChange: 'NOTICE' }],
   ]) {
     await t.test(label, (t) => assert.doesNotThrow(releaseDiffFixture(t, {
       before, after, baseMigrations: [fixtureMigration], ...extra,
     })));
   }
+});
+
+test('root documents do not require unrelated legacy plugins to migrate', (t) => {
+  const plugins = { 'old-plugin': { schemaVersion: 2 } };
+  const check = (sharedChange) => releaseDiffFixture(t, { before: plugins, after: plugins, sharedChange });
+  assert.doesNotThrow(check('TRADEMARKS.md'));
+  assert.doesNotThrow(check('TRADEMARKS.zh-CN.md'));
+  assert.doesNotThrow(check('NOTICE'));
+  assert.doesNotThrow(check('LICENSE'));
 });
 
 test('only the exact rejected and unpublished submissions may be removed without migration', () => {
@@ -640,6 +646,14 @@ test('release diff rejects unregistered or incomplete migrations and retains pac
   }
 });
 
+test('version replay preserves the releases already submitted by #622', (t) => {
+  if (git(['rev-parse', '--is-shallow-repository']).trim() === 'true') return t.skip('requires main history');
+  const ref = '83b895f1f4dcf4999ff6c2b6dcd748a2ba464155';
+  assert.equal(resolvePluginVersion('cindy-github', { ref: ref + '^' }).effective, '1.7.34');
+  assert.equal(resolvePluginVersion('cindy-github', { ref }).effective, '1.7.35');
+  assert.equal(resolvePluginVersion('cindy-figma', { ref }).effective, '1.0.0');
+});
+
 test('packaging auto-resolves strictly monotonic patch versions without manual PR bumps', (t) => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-auto-version-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
@@ -671,11 +685,21 @@ test('packaging auto-resolves strictly monotonic patch versions without manual P
   }
   writePlugin('alpha', '1.2.3', '// initial');
   writePlugin('beta', '0.5.0', '// initial');
+  write('beta/.gitattributes', 'tooling export-ignore\n');
   const epoch = commit('epoch');
   assert.equal(resolvePluginVersion('alpha', { cwd, epoch }).effective, '1.2.3');
   assert.equal(resolvePluginVersion('alpha', { cwd, epoch }).changed, false);
 
+  write('beta/tooling/build.mjs', '// not in the package');
+  commit('chore(beta): adjust tooling only');
+  assert.equal(resolvePluginVersion('beta', { cwd, epoch }).effective, '0.5.0');
+
+  write('TRADEMARKS.md', 'Updated attribution');
+  commit('docs: update trademarks');
+  assert.equal(resolvePluginVersion('alpha', { cwd, epoch }).effective, '1.2.3');
+
   // Two unbumped fixes to alpha advance patch monotonically while beta stays at 0.5.0.
+  write('TRADEMARKS.zh-CN.md', '更新图标归属');
   write('alpha/main.js', '// fix 1');
   commit('fix(alpha): 1');
   assert.equal(resolvePluginVersion('alpha', { cwd, epoch }).effective, '1.2.4');
@@ -698,7 +722,15 @@ test('packaging auto-resolves strictly monotonic patch versions without manual P
 
   write('LICENSE', 'updated license\n');
   commit('chore: license');
-  assert.equal(resolvePluginVersion('alpha', { cwd, epoch }).effective, '1.3.1');
+  write('NOTICE', 'updated notice\n');
+  commit('chore: notice');
+  assert.equal(resolvePluginVersion('alpha', { cwd, epoch }).effective, '1.3.0');
+  assert.equal(resolvePluginVersion('beta', { cwd, epoch }).effective, '0.5.0');
+
+  write('beta/main.js', '// real fix');
+  write('NOTICE', 'another notice\n');
+  commit('fix(beta): update the plugin and notice together');
+  assert.equal(resolvePluginVersion('alpha', { cwd, epoch }).effective, '1.3.0');
   assert.equal(resolvePluginVersion('beta', { cwd, epoch }).effective, '0.5.1');
 
   // End-to-end package-plugin.sh injects the resolved effective version into plugin.cindy.
@@ -709,13 +741,17 @@ test('packaging auto-resolves strictly monotonic patch versions without manual P
   });
   const packagedManifest = JSON.parse(execFileSync('unzip', ['-p', outPkg, 'ghost.json'], { encoding: 'utf8' }));
   assert.equal(packagedManifest.version, '0.5.1');
+  assert.equal(execFileSync('unzip', ['-p', outPkg, 'LICENSE'], { encoding: 'utf8' }), 'updated license\n');
+  assert.equal(execFileSync('unzip', ['-p', outPkg, 'NOTICE'], { encoding: 'utf8' }), 'another notice\n');
+  assert.equal(execFileSync('unzip', ['-p', outPkg, 'TRADEMARKS.md'], { encoding: 'utf8' }), 'Updated attribution');
+  assert.equal(execFileSync('unzip', ['-p', outPkg, 'TRADEMARKS.zh-CN.md'], { encoding: 'utf8' }), '更新图标归属');
 
   // Registered plugin ID rename inherits the old directory's effective version so version never regresses.
   write('plugin-id-migrations.json', JSON.stringify([{ from: 'alpha', to: 'alpha-v2', serverPr: 'https://github.com/xindong/cindy-server/pull/1' }]));
   fs.rmSync(path.join(cwd, 'alpha'), { recursive: true, force: true });
   writePlugin('alpha-v2', '1.3.0', '// renamed with stale declared version');
   commit('feat(alpha-v2): migrate id from alpha');
-  assert.equal(resolvePluginVersion('alpha-v2', { cwd, epoch }).effective, '1.3.2');
+  assert.equal(resolvePluginVersion('alpha-v2', { cwd, epoch }).effective, '1.3.1');
 });
 
 test('the pinned Cindy manifest contract rejects invalid manifest shapes', () => {

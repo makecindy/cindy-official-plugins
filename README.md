@@ -216,13 +216,15 @@ merge a higher extension version to `main` to submit it for Google review and pu
 
 **Global package publishing is enabled; CN publishing remains removed.** The
 [`Global workflow`](./.github/workflows/publish-cindy-plugins-global.yml)
-submits changed plugins on pushes to `main` and all current plugins on manual
-dispatch from `main`. PR verification and its test artifacts remain separate from
-production publishing.
+submits eligible plugins for review when their packaged files change on `main`.
+Root files such as `NOTICE` never trigger a submission or version bump on their
+own. Frozen and withdrawn plugins remain excluded. At five or more candidates,
+CI asks maintainers to check the list. A reply is optional.
 
-Restoring the workflow does not automatically publish plugins merged during the
-maintenance pause. After confirming the Global service is ready, manually dispatch
-the workflow from `main` once to include those plugins.
+Automatic submission skips pushes with no valid comparison base or changes to
+every eligible plugin. To intentionally submit all eligible plugins, run the
+workflow manually on `main` with `publish_all` checked (off by default).
+PR test packages stay separate. Resuming after a pause does not trigger a backfill.
 Publishing uses GitHub Actions OIDC (audience `cindy-plugin`) and the protected
 Plugin Platform endpoint; it must not bypass review by calling Plugin Server
 directly. Platform creates pending releases for review.
