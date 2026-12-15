@@ -31,6 +31,7 @@
 | TapTap（心动网络股份有限公司） | `taptap-maker/assets/icon.png`、插件显示名 |
 | Brave Search（Brave Software, Inc.）、Tavily | `cindy-web-search` 文案中的服务名 |
 | Mermaid | `cindy-mermaid` 插件显示名 |
+| 高德地图（高德软件有限公司 / AutoNavi） | `amap/assets/icon.png` —— 高德地图官方应用图标原样使用；插件显示名 |
 
 插件目录名与显示名中使用这些名称，属于**指明性使用**（nominative use）—— 仅用于说明该
 插件对接的是哪个服务，不表示任何隶属或获得授权的关系。
