@@ -79,6 +79,7 @@ permission gate.
 | <img src="./wecom/assets/icon.png" width="22" alt=""> | WeCom | [`wecom`](./wecom) | Connect a WeCom smart bot for contacts, messages, docs, sheets, smartsheets, calendar, meetings, to-dos, mail, Drive, URL direct reading, help invitations, and on-demand event-driven task follow-up with conflict detection; opt-in |
 | — | Evaluation Lab | [`eval-lab`](./eval-lab) | Run real-project model evaluations with isolated Orca Workers and independent Python graders (supports built-in models and local ACP plugin engines), author private questions from selected task excerpts with 3-way calibration, and export sanitized standalone HTML results; opt-in |
 | <img src="./model-probe/assets/icon.jpg" width="22" alt=""> | Model Probe | [`model-probe`](./model-probe) | Test models individually or in a confirmed batch from the bottom status bar. Each check sends a short message in an isolated hidden task and may use quota. Opt-in. |
+| <img src="./amap/assets/icon.png" width="22" alt=""> | Amap | [`amap`](./amap) | Search places and nearby POIs in China, compare multi-mode routes, pick fair meetup venues, and check live/forecast weather. Opt-in; requires an Amap Web Service key. |
 
 GitHub's default-off [optional CI recovery](docs/github-ci-retry.md) can recover
 confirmed transient failures when a contributor cannot rerun Actions.

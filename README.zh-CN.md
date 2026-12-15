@@ -72,6 +72,7 @@
 | <img src="./wecom/assets/icon.png" width="22" alt=""> | 企业微信 | [`wecom`](./wecom) | 连接企业微信智能机器人，支持通讯录、消息、文档、表格、智能表格、日程、会议、待办、邮件、微盘、链接直达、求助邀请与按需长连接自动跟进（含冲突检测）；自选安装 |
 | — | 评测工坊 | [`eval-lab`](./eval-lab) | 用真实项目题目、隔离 Orca Worker 与独立 Python 评分器横向评测本机模型（支持内置模型与本机 ACP 插件引擎），支持从选定任务片段出题、三组校准并导出脱敏单文件 HTML 成绩；自选安装 |
 | <img src="./model-probe/assets/icon.jpg" width="22" alt=""> | 模型测活 | [`model-probe`](./model-probe) | 从底部状态栏打开「测试连接」，可单测或确认后批量测试。每次通过独立隐藏任务发送一条短消息，可能消耗额度。自选安装。 |
+| <img src="./amap/assets/icon.png" width="22" alt=""> | 高德地图 | [`amap`](./amap) | 查询国内地点和周边、并行对比出行路线、多人公平选址、查实时与预报天气。自选安装，需自备高德 Web 服务密钥。 |
 
 GitHub 的[可选 CI 恢复](docs/github-ci-retry.zh-CN.md)默认关闭，可在贡献者无权重跑
 Actions 时，为已确认的临时故障提供有限恢复途径。

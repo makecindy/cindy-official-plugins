@@ -35,6 +35,7 @@ owners:
 | TapTap (X.D. Network Inc.) | `taptap-maker/assets/icon.png`, plugin display name |
 | Brave Search (Brave Software, Inc.), Tavily | service names in `cindy-web-search` copy |
 | Mermaid | `cindy-mermaid` plugin display name |
+| Amap / Gaode (AutoNavi Software Co., Ltd.) | `amap/assets/icon.png` — the official Amap app icon, unmodified; plugin display name |
 
 Using these names in plugin directory names and display names is **nominative
 use** — it identifies which service the plugin integrates with, and does not
