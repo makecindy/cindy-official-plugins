@@ -65,7 +65,7 @@ export function validateArchiveEntries(pathListing, detailListing) {
 
 async function main() {
   const [version, mode] = process.argv.slice(2);
-  if (!/^\d+\.\d+\.\d+$/.test(version || '') || !['--check', undefined].includes(mode) || process.argv.length > 4) {
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version || '') || !['--check', undefined].includes(mode) || process.argv.length > 4) {
     throw new Error('Usage: node .github/scripts/sync-maker-runtime.mjs <reviewed-version> [--check]');
   }
   const recipe = JSON.parse(readFileSync(path.join(root, '.github/maker-runtime', version + '.json'), 'utf8'));
