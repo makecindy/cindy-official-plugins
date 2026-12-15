@@ -105,6 +105,7 @@ test('square PNG icon fits the desktop installation limit', () => {
   assert(png.length <= 180 * 1024);
   assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
   assert.equal(png.toString('ascii',12,16),'IHDR');
+  assert.equal(png[25], 6, 'Waveform icon must be an RGBA PNG');
   assert.equal(png.readUInt32BE(16),png.readUInt32BE(20));
   assert(png.readUInt32BE(16) >= 256);
 });
