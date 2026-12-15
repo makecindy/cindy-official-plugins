@@ -1,0 +1,319 @@
+{
+  "schemaVersion": 3,
+  "minCindyVersion": "0.1.182",
+  "id": "amap",
+  "name": "高德地图",
+  "description": "搜地点和周边，对比路线和通勤时间，帮多人挑选会面地点。需自备高德 Web 服务密钥。",
+  "whenToUse": "高德地图、国内地址与周边、公交驾车骑行步行、通勤延误、多人选址、IP 城市及天气。不获取设备位置，请明确起点。",
+  "version": "1.0.0",
+  "author": "GaoWeiLiuXD",
+  "entry": "main.js",
+  "command": "amap",
+  "launch": "on-demand",
+  "settingsHtml": "settings.html",
+  "readme": {
+    "en": "README.md",
+    "zh-CN": "README.zh-CN.md"
+  },
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "node": {
+    "entry": "node/worker.cjs",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "on-demand",
+    "idleTimeoutSeconds": 120,
+    "secretBindings": [
+      {
+        "key": "amap_key",
+        "label": "高德 Web 服务密钥",
+        "hint": "请在高德开放平台创建 Web 服务类型的 Key。",
+        "url": "https://console.amap.com/dev/key/app",
+        "methods": [
+          "amap/query"
+        ]
+      }
+    ]
+  },
+  "setup": {
+    "requires": [
+      {
+        "anyOf": [
+          "secret:amap_key"
+        ]
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "places",
+      "description": "搜地点或指定中心周边，中心距离不代表步行距离。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "keywords": {
+            "type": "string"
+          },
+          "city": {
+            "type": "string",
+            "description": "City name or city code. Required for transit."
+          },
+          "center": {
+            "type": "string",
+            "description": "GCJ-02 longitude,latitude (≤6 decimals). Use @home/@work only on explicit request. Confirm ambiguous locations."
+          },
+          "radius": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50000,
+            "description": "Meters, center required."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          }
+        },
+        "required": [
+          "keywords"
+        ]
+      }
+    },
+    {
+      "name": "place_detail",
+      "description": "用高德地点 ID 查详情。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "geocode",
+      "description": "详细地址转坐标，有多个候选时请用户选择。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "city": {
+            "type": "string",
+            "description": "City name or city code. Required for transit."
+          }
+        },
+        "required": [
+          "address"
+        ]
+      }
+    },
+    {
+      "name": "reverse_geocode",
+      "description": "查坐标对应的地址与行政区编码。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "type": "string",
+            "description": "GCJ-02 longitude,latitude (≤6 decimals). Use @home/@work only on explicit request. Confirm ambiguous locations."
+          }
+        },
+        "required": [
+          "location"
+        ]
+      }
+    },
+    {
+      "name": "routes",
+      "description": "用 Cindy 原生卡片比较路线，展示耗时、换乘、步行、链接与失败项，提供少走路或少换乘切换。可供定时任务判断通勤延误，不自动创建提醒。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "origin": {
+            "type": "string",
+            "description": "GCJ-02 longitude,latitude (≤6 decimals). Use @home/@work only on explicit request. Confirm ambiguous locations."
+          },
+          "destination": {
+            "type": "string",
+            "description": "GCJ-02 longitude,latitude (≤6 decimals). Use @home/@work only on explicit request. Confirm ambiguous locations."
+          },
+          "city": {
+            "type": "string",
+            "description": "City name or city code. Required for transit."
+          },
+          "cityd": {
+            "type": "string",
+            "description": "Destination city for intercity transit."
+          },
+          "modes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "driving",
+                "walking",
+                "cycling",
+                "transit"
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 4,
+            "uniqueItems": true
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "fastest",
+              "least_walking",
+              "fewest_transfers"
+            ]
+          },
+          "baseline_min": {
+            "type": "number",
+            "minimum": 0.01,
+            "maximum": 1440,
+            "description": "Typical minutes for one mode. Provide with delay_min."
+          },
+          "delay_min": {
+            "type": "number",
+            "minimum": 0.01,
+            "maximum": 1440,
+            "description": "Extra minutes to trigger delayed. Does not schedule reminders."
+          }
+        },
+        "required": [
+          "origin",
+          "destination"
+        ]
+      }
+    },
+    {
+      "name": "distance",
+      "description": "测量最多五个起点到同一终点的距离。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "origins": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "GCJ-02 longitude,latitude (≤6 decimals). Use @home/@work only on explicit request. Confirm ambiguous locations."
+            },
+            "minItems": 1,
+            "maxItems": 5
+          },
+          "destination": {
+            "type": "string",
+            "description": "GCJ-02 longitude,latitude (≤6 decimals). Use @home/@work only on explicit request. Confirm ambiguous locations."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "straight",
+              "driving",
+              "walking"
+            ]
+          }
+        },
+        "required": [
+          "origins",
+          "destination"
+        ]
+      }
+    },
+    {
+      "name": "meetup",
+      "description": "同城多人选址。先比最久个人耗时，再比总耗时。最多查 16 条路线，缺路线的单列。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "origins": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "GCJ-02 longitude,latitude (≤6 decimals). Use @home/@work only on explicit request. Confirm ambiguous locations."
+            },
+            "minItems": 2,
+            "maxItems": 4
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "Same-city POI longitude,latitude from places."
+            },
+            "minItems": 2,
+            "maxItems": 4
+          },
+          "city": {
+            "type": "string",
+            "description": "City name or city code. Required for transit."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "driving",
+              "walking",
+              "cycling",
+              "transit"
+            ]
+          }
+        },
+        "required": [
+          "origins",
+          "candidates",
+          "mode"
+        ]
+      }
+    },
+    {
+      "name": "ip_city",
+      "description": "仅按用户主动提供的公网 IPv4 查城市，不读取设备位置。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ip": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ip"
+        ]
+      }
+    },
+    {
+      "name": "weather",
+      "description": "按行政区编码查询天气预报。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "city": {
+            "type": "string",
+            "description": "Amap district adcode."
+          }
+        },
+        "required": [
+          "city"
+        ]
+      }
+    }
+  ]
+}

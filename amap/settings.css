@@ -1,0 +1,11 @@
+:root { color-scheme: light dark; }
+body { color:var(--text-primary,CanvasText); font:13px/1.45 system-ui,sans-serif; margin:3px; }
+section + section { border-top:1px solid var(--border-default,GrayText); padding-top:12px; margin-top:12px; }
+label,strong { font-weight:600; }
+p { color:var(--text-secondary,inherit); margin:4px 0; }
+input,button { font:inherit; border:1px solid var(--border-default,GrayText); border-radius:8px; padding:6px 10px; }
+input { width:100%; box-sizing:border-box; color:inherit; background:transparent; margin:4px 0 8px; }
+div { display:flex; align-items:center; gap:9px; flex-wrap:wrap; }
+button { cursor:pointer; }
+button:first-child { background:var(--text-primary,CanvasText); color:var(--background-primary,Canvas); border-color:transparent; }
+button:disabled { opacity:.55; cursor:default; }

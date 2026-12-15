@@ -1,0 +1,42 @@
+{
+  "name": "高徳地図",
+  "description": "中国の周辺検索、経路比較、集合場所の選択。高徳の Web サービスキーが必要です。",
+  "whenToUse": "中国の地点、経路、通勤、待ち合わせ、IP の都市、天気に使用。GPS は使用しません。",
+  "tools": {
+    "places": {
+      "description": "場所や周辺を検索。中心点からの距離は徒歩距離ではありません。"
+    },
+    "place_detail": {
+      "description": "地点 ID で詳細を取得。"
+    },
+    "geocode": {
+      "description": "住所から座標を取得。候補が複数なら確認。"
+    },
+    "reverse_geocode": {
+      "description": "座標を住所と行政区コードに変換。"
+    },
+    "routes": {
+      "description": "経路と所要時間、乗換、徒歩、リンクを比較。遅延を判定し通知は予約しません。"
+    },
+    "distance": {
+      "description": "最大5つの出発地からの距離を計測。"
+    },
+    "meetup": {
+      "description": "最長時間、合計時間の順に集合場所を比較。最大16経路。未取得は別表示。"
+    },
+    "ip_city": {
+      "description": "指定された公開 IPv4 の都市のみ。GPS なし。"
+    },
+    "weather": {
+      "description": "行政区コードで天気予報を取得。"
+    }
+  },
+  "node": {
+    "secretBindings": {
+      "amap_key": {
+        "label": "高徳 Web サービスキー",
+        "hint": "高徳の開発者サイトで Web サービスキーを発行します。"
+      }
+    }
+  }
+}

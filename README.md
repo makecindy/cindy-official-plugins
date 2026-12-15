@@ -43,6 +43,7 @@ permission gate.
 
 |  | Plugin | Directory | Description |
 | --- | --- | --- | --- |
+|  | Amap | [`amap`](./amap) | Look up places, compare routes and find meeting points in China. Requires an Amap Web Service key. |
 | <img src="./cindy-antigravity-acp/icon.png" width="22" alt=""> | Antigravity | [`cindy-antigravity-acp`](./cindy-antigravity-acp) | Run Cindy tasks with the local agy CLI. Requires your own Google account. |
 | <img src="./dsh-acp/icon.png" width="22" alt=""> | DeepSeek Harness | [`dsh-acp`](./dsh-acp) | Run Cindy tasks with the local dsh CLI. Requires your own DeepSeek API key. |
 | <img src="./grok-acp/icon.png" width="22" alt=""> | Grok Harness | [`grok-acp`](./grok-acp) | Run Cindy tasks with the local official Grok CLI using your Cindy model providers and account pools. |

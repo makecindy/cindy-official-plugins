@@ -1,0 +1,42 @@
+{
+  "name": "高德地图",
+  "description": "搜地点和周边，对比路线和通勤时间，帮多人挑选会面地点。需自备高德 Web 服务密钥。",
+  "whenToUse": "高德地图、国内地址与周边、公交驾车骑行步行、通勤延误、多人选址、IP 城市及天气。不获取设备位置，请明确起点。",
+  "tools": {
+    "places": {
+      "description": "搜地点或指定中心周边，中心距离不代表步行距离。"
+    },
+    "place_detail": {
+      "description": "用高德地点 ID 查详情。"
+    },
+    "geocode": {
+      "description": "详细地址转坐标，有多个候选时请用户选择。"
+    },
+    "reverse_geocode": {
+      "description": "查坐标对应的地址与行政区编码。"
+    },
+    "routes": {
+      "description": "用 Cindy 原生卡片比较路线，展示耗时、换乘、步行、链接与失败项，提供少走路或少换乘切换。可供定时任务判断通勤延误，不自动创建提醒。"
+    },
+    "distance": {
+      "description": "测量最多五个起点到同一终点的距离。"
+    },
+    "meetup": {
+      "description": "同城多人选址。先比最久个人耗时，再比总耗时。最多查 16 条路线，缺路线的单列。"
+    },
+    "ip_city": {
+      "description": "仅按用户主动提供的公网 IPv4 查城市，不读取设备位置。"
+    },
+    "weather": {
+      "description": "按行政区编码查询天气预报。"
+    }
+  },
+  "node": {
+    "secretBindings": {
+      "amap_key": {
+        "label": "高德 Web 服务密钥",
+        "hint": "请在高德开放平台创建 Web 服务类型的 Key。"
+      }
+    }
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "name": "가오더 지도",
+  "description": "중국 장소 검색, 이동 시간 비교와 약속 장소 선택. 개인 웹 서비스 키가 필요합니다.",
+  "whenToUse": "중국의 장소, 경로, 출퇴근, 모임 장소, IP 도시, 날씨에 사용합니다. GPS는 사용하지 않습니다.",
+  "tools": {
+    "places": {
+      "description": "장소와 주변 검색. 중심 거리는 도보 거리와 다릅니다."
+    },
+    "place_detail": {
+      "description": "장소 ID로 상세 정보 조회."
+    },
+    "geocode": {
+      "description": "주소로 좌표를 찾습니다. 후보가 여러 개면 확인하세요."
+    },
+    "reverse_geocode": {
+      "description": "좌표를 주소와 행정 코드로 변환."
+    },
+    "routes": {
+      "description": "경로, 시간, 환승, 도보 및 링크를 비교합니다. 지연을 확인하며 알림은 예약하지 않습니다."
+    },
+    "distance": {
+      "description": "출발지 최대 5곳에서 거리 측정."
+    },
+    "meetup": {
+      "description": "최장 시간과 총 시간 순으로 약속 장소를 비교합니다. 최대 16개 경로, 누락은 별도 표시."
+    },
+    "ip_city": {
+      "description": "명시한 공인 IPv4의 도시만 조회합니다. GPS 미사용."
+    },
+    "weather": {
+      "description": "행정 코드로 날씨 예보 조회."
+    }
+  },
+  "node": {
+    "secretBindings": {
+      "amap_key": {
+        "label": "가오더 웹 서비스 키",
+        "hint": "가오더 개발자 사이트에서 웹 서비스 키를 발급하세요."
+      }
+    }
+  }
+}

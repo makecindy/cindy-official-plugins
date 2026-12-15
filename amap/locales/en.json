@@ -1,0 +1,42 @@
+{
+  "name": "Amap",
+  "description": "Find nearby places, compare routes and plan meetups in China. Bring your own Amap Web Service key.",
+  "whenToUse": "Use for Amap locations, directions, distances, commute delays, meeting points, IP city lookup and weather. No GPS.",
+  "tools": {
+    "places": {
+      "description": "Search by keyword or near a center. Center distance is not walking distance."
+    },
+    "place_detail": {
+      "description": "Get details by Amap POI ID."
+    },
+    "geocode": {
+      "description": "Find coordinates for a detailed address. Ask if ambiguous."
+    },
+    "reverse_geocode": {
+      "description": "Return an address and adcode for a coordinate."
+    },
+    "routes": {
+      "description": "Compare routes with native Cindy controls for sorting, mode links and failures. For scheduled checks compare a given baseline and delay. No automatic scheduling."
+    },
+    "distance": {
+      "description": "Measure distances from up to five origins."
+    },
+    "meetup": {
+      "description": "Rank same-city venues by shortest worst trip, then total. Up to 16 lookups. Report incomplete trips separately."
+    },
+    "ip_city": {
+      "description": "Use only a public IPv4 explicitly supplied by the user. City level, no GPS."
+    },
+    "weather": {
+      "description": "Get the forecast for an adcode."
+    }
+  },
+  "node": {
+    "secretBindings": {
+      "amap_key": {
+        "label": "Amap Web Service key",
+        "hint": "Create a Web Service key in the Amap console."
+      }
+    }
+  }
+}

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Amap</title>
+<link rel="stylesheet" href="settings.css">
+<script defer src="settings.js"></script>
+</head>
+<body>
+<section>
+  <label for="key" id="keyLabel"></label>
+  <p><a id="console" href="https://console.amap.com/dev/key/app"></a></p>
+  <input id="key" type="password" autocomplete="off" spellcheck="false" maxlength="128">
+  <div><button id="saveKey" disabled></button><button id="forget" hidden></button></div>
+  <p role="status" id="state"></p>
+</section>
+<section>
+  <strong id="places"></strong>
+  <p id="hint"></p>
+  <label for="home" id="homeLabel"></label><input id="home" maxlength="120" autocomplete="off">
+  <label for="work" id="workLabel"></label><input id="work" maxlength="120" autocomplete="off">
+  <div><button id="savePlaces" disabled></button><span id="feedback" role="status"></span></div>
+</section>
+</body>
+</html>

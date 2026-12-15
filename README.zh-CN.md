@@ -36,6 +36,7 @@
 
 |  | 插件 | 目录 | 说明 |
 | --- | --- | --- | --- |
+|  | 高德地图 | [`amap`](./amap) | 查询国内地点和周边、对比出行路线、多人选址。自选安装，需自备高德 Web 服务密钥。 |
 | <img src="./cindy-antigravity-acp/icon.png" width="22" alt=""> | Antigravity | [`cindy-antigravity-acp`](./cindy-antigravity-acp) | 通过本机 agy 执行 Cindy 任务，需自备 Google 账号。 |
 | <img src="./dsh-acp/icon.png" width="22" alt=""> | DeepSeek Harness | [`dsh-acp`](./dsh-acp) | 通过本机 dsh 执行 Cindy 任务，需自备 DeepSeek API Key。 |
 | <img src="./grok-acp/icon.png" width="22" alt=""> | Grok Harness | [`grok-acp`](./grok-acp) | 通过本机官方 Grok CLI 执行 Cindy 任务，直接复用 Cindy 模型供应商与账号池。 |
