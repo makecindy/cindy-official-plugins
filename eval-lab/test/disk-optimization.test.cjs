@@ -436,3 +436,22 @@ test('storage prune holds a mutex that blocks regrade, new batches and deletions
  const after=await ui('dr2','delete_runs',{runIds:['a']});
  assert.doesNotMatch(after.message||'',/存储清理正在进行/);
 });
+
+test('cleanup_workspace keeps the saved answer of a failed record whose Worker finished normally so grading can be retried',async()=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'eval-disk-keep-')));
+ try{
+  const bank=path.join(root,'bank'),coord=path.join(root,'coord');await fs.mkdir(coord,{recursive:true});
+  await makeBank(bank,{graderPy:simpleGrader('True'),spec:simpleSpec('demo','v1','Demo')});
+  const importedBanks=[{id:'b',path:bank}];
+  const mkRun=async status=>{
+   const prep=await dispatch('prepare',{root,importedBanks,question:'imported:b:demo@v1',model:'m',harness:'codex',effort:'high',provider:'openai',workspaceRoot:coord});
+   await dispatch('record_failure',{root,runId:prep.runId,reason:'x',receipt:{workerId:'w',sessionId:'s',completedAt:5000,status}});
+   return prep;
+  };
+  const recoverable=await mkRun('done'),dead=await mkRun('error');
+  assert.equal((await dispatch('cleanup_workspace',{root,runId:recoverable.runId})).cleaned,false);
+  await fs.access(recoverable.workspace);
+  assert.equal((await dispatch('cleanup_workspace',{root,runId:dead.runId})).cleaned,true);
+  await assert.rejects(fs.access(dead.workspace),{code:'ENOENT'});
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});

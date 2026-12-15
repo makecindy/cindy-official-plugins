@@ -271,7 +271,7 @@ async function settleWorkers(j,team,wave,{otherActiveWorkers=0}={}){
      }
     }
    }
-   if(item.released&&!item.workspaceCleaned&&!item.deferredTimingGrade&&((item.result&&['graded','environment_invalid'].includes(item.result.status)&&item.qualityReviewed)||item.result?.status==='failed')){
+   if(item.released&&!item.workspaceCleaned&&!item.deferredTimingGrade&&((item.result&&['graded','environment_invalid'].includes(item.result.status)&&item.qualityReviewed)||(item.result?.status==='failed'&&item.terminalReceipt?.status==='error'))){
     await maybeCleanupWorkspace(item);
     if(item.workspaceCleaned)await saveBatch(j);
    }

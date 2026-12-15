@@ -852,7 +852,8 @@ async function cleanupWorkspace(p){
  }
  if(hasResult&&['graded','environment_invalid'].includes(rec.status)){
   try{await verifySourceSubmission(home,safeId,{verifyHashes:false});}catch{return {cleaned:false,freedBytes:0};}
- }else if(!(rec.status==='failed'||(p.allowCancelled===true&&['prepared','cancelled'].includes(rec.status)))){
+ }else if(!((rec.status==='failed'&&rec.terminalReceipt?.status==='error')||(p.allowCancelled===true&&['prepared','cancelled'].includes(rec.status)))){
+  // A failed record whose Worker finished normally may still be re-graded from the saved answer; keep its workspace.
   return {cleaned:false,freedBytes:0};
  }
  const managed=await isManagedWorkspace(home,safeId,rec.workspace);
@@ -945,7 +946,7 @@ async function storageSummary(p){
     const wsBytes=await dirBytes(managed);
     const insideRunDir=managed.startsWith(dir+path.sep);
     if(!insideRunDir)externalManagedWsBytes+=wsBytes;
-    const isTerminal=(hasResult&&['graded','environment_invalid'].includes(rec.status)&&Boolean(await resolveSubmissionSnapshot(home,runId,execution?.attempt||null)))||['failed','cancelled'].includes(rec.status);
+    const isTerminal=(hasResult&&['graded','environment_invalid'].includes(rec.status)&&Boolean(await resolveSubmissionSnapshot(home,runId,execution?.attempt||null)))||(rec.status==='failed'&&rec.terminalReceipt?.status==='error')||rec.status==='cancelled';
     if(isTerminal){managedWorkspacesBytes+=wsBytes;managedWorkspacesCount++;}
    }
   }
@@ -1005,7 +1006,7 @@ async function pruneStorage(p){
  for(const [runId,info]of runMap){
   const {dir,rec,hasResult,execution}=info;
   if(rec?.workspace){
-   const canClean=(hasResult&&['graded','environment_invalid'].includes(rec.status)&&Boolean(await resolveSubmissionSnapshot(home,runId,execution?.attempt||null)))||['failed','cancelled'].includes(rec.status);
+   const canClean=(hasResult&&['graded','environment_invalid'].includes(rec.status)&&Boolean(await resolveSubmissionSnapshot(home,runId,execution?.attempt||null)))||(rec.status==='failed'&&rec.terminalReceipt?.status==='error')||rec.status==='cancelled';
    if(canClean){
     const managed=await isManagedWorkspace(home,runId,rec.workspace);
     if(managed){
