@@ -894,6 +894,7 @@ let hostCapabilities=null;
 async function hostCaps(){if(hostCapabilities)return hostCapabilities;if(typeof cindy.tasks?.capabilities!=='function')return {};try{hostCapabilities=await cindy.tasks.capabilities()||null;}catch{return {};}return hostCapabilities||{};}
 const hostSupportsOpenTask=caps=>typeof cindy.tasks?.open==='function'&&(!Array.isArray(caps?.operations)||caps.operations.includes('open'));
 const hostSupportsSetModel=caps=>typeof cindy.tasks?.setModel==='function'&&Array.isArray(caps?.operations)&&caps.operations.includes('setModel');
+const hostSupportsArchivedTeamWorkers=caps=>caps?.teamArchivedWorkers===true;
 async function permissionModes(){const c=await hostCaps();return c.teamWorkerPermissions===true&&c.fullAccessWriteRequest===true?['auto','bypassPermissions']:['auto'];}
 const batchPermission=j=>j?.permissionMode==='bypassPermissions'?'bypassPermissions':'auto';
 function taskRoute(c){return {agentKind:c.harness==='claude-code'?'cc':c.harness,providerId:c.provider,model:c.model,effort:c.harness==='acp'&&c.effort==='default'?'':c.effort,fastMode:c.fast==='ultrafast'?'ultrafast':c.fast===true,...(c.agentDeviceId?{agentDeviceId:c.agentDeviceId}:{})};}
@@ -1067,6 +1068,7 @@ function workerMatchesRun(w,r,candidateRunIds){
  return true;
 }
 const attemptedCostSyncRuns=new Set();
+const coordinatorPolledAt=new Map();let coordinatorPollSeq=0;
 let costSyncInflight=null;
 async function refreshMissingCosts({force=false,callId,runs:providedRuns}={}){
  const hasGetTeam=typeof cindy.tasks?.getTeam==='function';
@@ -1080,33 +1082,39 @@ async function refreshMissingCosts({force=false,callId,runs:providedRuns}={}){
   const runs=Array.isArray(providedRuns)?providedRuns:await node('runs',{},callId);
   const runsById=new Map((runs||[]).filter(r=>typeof r?.runId==='string'&&r.runId).map(r=>[r.runId,r]));
   const missingRuns=(runs||[]).filter(r=>r?.status==='graded'&&typeof r.runId==='string'&&!Number.isFinite(r.costUSD));
+  const stampOf=r=>Math.max(Date.parse(r?.gradedAt||'')||0,Date.parse(r?.createdAt||'')||0);
   const candidates=(force?missingRuns:missingRuns.filter(r=>!attemptedCostSyncRuns.has(r.runId)))
-   .sort((a,b)=>runAncestorChain(a,runsById).length-runAncestorChain(b,runsById).length);
+   .sort((a,b)=>runAncestorChain(a,runsById).length-runAncestorChain(b,runsById).length||stampOf(b)-stampOf(a));
+  const includeArchived=hasGetTeam&&hostSupportsArchivedTeamWorkers(await hostCaps());
   if(!candidates.length){
-   return {ok:true,supported:hasGetTeam,checkedRuns:0,updatedCount:0,stillMissingCount:missingRuns.length,checkedCoordinators:0,skippedNoCoordinator:0};
+   return {ok:true,supported:hasGetTeam,supportsArchivedWorkers:includeArchived,checkedRuns:0,updatedCount:0,stillMissingCount:missingRuns.length,checkedCoordinators:0,skippedNoCoordinator:0};
   }
   const byRunCoords=new Map();
   const neededCoordinators=[];
+  const maxCoordinators=force?128:48;
+  const byRecency=[...candidates].sort((a,b)=>stampOf(b)-stampOf(a));
   let skippedNoCoordinator=0,hasPricedAncestorCandidate=false;
-  for(const r of candidates){
+  for(const r of byRecency){
    if(findPricedAncestor(r,runsById)){hasPricedAncestorCandidate=true;continue;}
    if(!hasGetTeam){skippedNoCoordinator++;continue;}
    const tids=coordinatorTaskIdsForRun(c,r,runsById);
    if(!tids.length){skippedNoCoordinator++;continue;}
    byRunCoords.set(r.runId,tids);
-   for(const tid of tids)if(!neededCoordinators.includes(tid)&&neededCoordinators.length<24)neededCoordinators.push(tid);
+   for(const tid of [...tids].sort((a,b)=>(coordinatorPolledAt.get(a)||0)-(coordinatorPolledAt.get(b)||0)))if(!neededCoordinators.includes(tid)&&neededCoordinators.length<maxCoordinators)neededCoordinators.push(tid);
   }
   if(!hasGetTeam&&!hasPricedAncestorCandidate){
-   return {ok:true,supported:false,checkedRuns:0,updatedCount:0,stillMissingCount:missingRuns.length,checkedCoordinators:0,skippedNoCoordinator:0};
+   return {ok:true,supported:false,supportsArchivedWorkers:false,checkedRuns:0,updatedCount:0,stillMissingCount:missingRuns.length,checkedCoordinators:0,skippedNoCoordinator:0};
   }
   if(!neededCoordinators.length&&!hasPricedAncestorCandidate){
-   return {ok:true,supported:hasGetTeam,checkedRuns:0,updatedCount:0,stillMissingCount:missingRuns.length,checkedCoordinators:0,skippedNoCoordinator};
+   return {ok:true,supported:hasGetTeam,supportsArchivedWorkers:includeArchived,checkedRuns:0,updatedCount:0,stillMissingCount:missingRuns.length,checkedCoordinators:0,skippedNoCoordinator};
   }
   const teams=new Map(),queriedCoordinators=new Set();
   for(const tid of neededCoordinators){
    queriedCoordinators.add(tid);
+   coordinatorPolledAt.set(tid,++coordinatorPollSeq);
+   if(coordinatorPolledAt.size>4000)coordinatorPolledAt.delete(coordinatorPolledAt.keys().next().value);
    try{
-    const team=await cindy.tasks.getTeam({taskId:tid});
+    const team=await cindy.tasks.getTeam(includeArchived?{taskId:tid,includeArchived:true}:{taskId:tid});
     if(team?.ok&&Array.isArray(team.workers))teams.set(tid,team);
    }catch{}
   }
@@ -1138,8 +1146,10 @@ async function refreshMissingCosts({force=false,callId,runs:providedRuns}={}){
     const found=team.workers.find(w=>w.status==='done'&&!workerPending(w)&&workerMatchesRun(w,r,originIds)&&Number.isFinite(w.usage?.costUSD)&&w.usage.costUSD>=0);
     if(found){matchedWorker=found;break;}
    }
-   attemptedCostSyncRuns.add(r.runId);
-   if(attemptedCostSyncRuns.size>2000)attemptedCostSyncRuns.delete(attemptedCostSyncRuns.values().next().value);
+   if(matchedWorker||tids.every(tid=>queriedCoordinators.has(tid))){
+    attemptedCostSyncRuns.add(r.runId);
+    if(attemptedCostSyncRuns.size>2000)attemptedCostSyncRuns.delete(attemptedCostSyncRuns.values().next().value);
+   }
    if(!matchedWorker)continue;
    const receipt={
     acceptedAt:matchedWorker.acceptedAt,
@@ -1188,7 +1198,7 @@ async function refreshMissingCosts({force=false,callId,runs:providedRuns}={}){
     return changed?{...cur,batch:{...b,items:nextItems,coordinatorUsage:nextCoordUsage,...(nextWaves?{waves:nextWaves}:{})}}:cur;
    }).catch(()=>{});
   }
-  return {ok:true,supported:true,checkedRuns,updatedCount,stillMissingCount:Math.max(0,missingRuns.length-updatedCount),checkedCoordinators:teams.size,skippedNoCoordinator};
+  return {ok:true,supported:true,supportsArchivedWorkers:includeArchived,checkedRuns,updatedCount,stillMissingCount:Math.max(0,missingRuns.length-updatedCount),checkedCoordinators:teams.size,skippedNoCoordinator};
  })();
  costSyncInflight=work;
  const clear=()=>{if(costSyncInflight===work)costSyncInflight=null;};
