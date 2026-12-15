@@ -269,6 +269,61 @@ function followFixture(overrides = {}) {
   return { app, call, start, push, methods };
 }
 
+test('parallel follow creation keeps both cards discoverable and delivers to both', async () => {
+  const { app, call, push } = followFixture();
+  const created = await Promise.all(['one', 'two'].map((chat_id) => app.tool('follow_card', {
+    chat_id, goal: 'wait', session_context: { session_id: 'task' },
+  }, 'create-' + chat_id)));
+  assert.notEqual(created[0].card_id, created[1].card_id);
+  assert.ok(created.every((c) => c.stage === 'active'));
+  const { cards } = await call('follow_settings', {});
+  assert.deepEqual(cards.map((c) => c.card_id).sort(), created.map((c) => c.card_id).sort());
+  push('one');
+  push('two');
+  for (const { card_id } of created) assert.equal((await call('follow_read_replies', { card_id })).count, 1);
+  assert.equal(app.routines.filter((r) => r.action === 'publish').length, 2);
+});
+
+test('a delayed event receipt cannot revive a finished or paused follow', async () => {
+  for (const stage of ['done', 'paused', 'restarted']) {
+    let resume, entered;
+    const publishing = new Promise((resolve) => { entered = resolve; });
+    const pending = new Promise((resolve) => { resume = resolve; });
+    const { app, start, call, push } = followFixture({
+      onRoutine(req) {
+        if (req.action !== 'publish') return { ok: true };
+        entered();
+        return pending;
+      },
+    });
+    const { card_id } = await start();
+    push('peer');
+    const poll = call('follow_read_replies', { card_id });
+    await publishing;
+    if (stage === 'done') {
+      assert.equal((await call('follow_card', { card_id, finish: true })).stage, 'done');
+    } else {
+      await app.emitHost({ type: 'event', name: 'card-action', callId: 'test-call', actionId: 'wflw:pause' });
+    }
+    if (stage === 'restarted') {
+      await app.emitHost({ type: 'event', name: 'card-action', callId: 'test-call', actionId: 'wflw:resume' });
+    }
+    const before = app.state.disk.get('follow/cards/' + card_id + '.json');
+    resume({ ok: true, accepted: 1 });
+    await poll;
+    const saved = JSON.parse(app.state.disk.get('follow/cards/' + card_id + '.json'));
+    assert.equal(JSON.stringify(saved), before);
+    if (stage === 'restarted') {
+      assert.equal(saved.stage, 'active');
+      assert.equal(saved.lastReplyAt, undefined);
+      continue;
+    }
+    assert.equal(saved.stage, stage);
+    assert.equal(saved.scheduleId, null);
+    assert.equal((await call('follow_settings', {})).ws_status, 'idle');
+  }
+});
+
 test('follow does not claim success when scheduler discovery or creation fails', async () => {
   for (const sources of [[], [{ plugin: 'wecom', events: [{ type: 'im.message.received' }] }]]) {
     const { start, methods } = followFixture({ onHostCall: () => ({

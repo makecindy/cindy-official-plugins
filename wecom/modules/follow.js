@@ -144,8 +144,21 @@ const WecomFollow = (() => {
   }
 
   async function saveCard(card) {
-    await addToIndex(card.id);
-    return writeJson(cardPath(card.id), card);
+    if (!await writeJson(cardPath(card.id), card)) return false;
+    await withCardLock(INDEX_PATH, () => addToIndex(card.id));
+    return true;
+  }
+
+  // An event may arrive after a pause, finish or restart. Only update the
+  // same run, and preserve any user edits made while the event was in flight.
+  function updateCurrentCard(snapshot, update) {
+    return withCardLock(snapshot.id, async () => {
+      const latest = await loadCard(snapshot.id);
+      if (!latest || latest.stage !== snapshot.stage || latest.scheduleId !== snapshot.scheduleId ||
+          latest.binding !== snapshot.binding || latest.startedAt !== snapshot.startedAt) return;
+      await update(latest);
+      Object.assign(snapshot, latest);
+    });
   }
 
   async function listAllCards() {
@@ -353,12 +366,15 @@ const WecomFollow = (() => {
 
   async function disconnectBot() {
     await stopWsListener();
-    for (const card of await listAllCards()) {
-      if (!card.scheduleId) continue;
-      card.stage = 'done';
-      card.note = '机器人连接已变更，请重新发起跟进。';
-      await stopCardSchedule(card);
-      await saveCard(card);
+    for (const id of await loadIndex()) {
+      await withCardLock(id, async () => {
+        const card = await loadCard(id);
+        if (!card?.scheduleId) return;
+        card.stage = 'done';
+        card.note = '机器人连接已变更，请重新发起跟进。';
+        await stopCardSchedule(card);
+        await saveCard(card);
+      });
     }
   }
 
@@ -383,12 +399,14 @@ const WecomFollow = (() => {
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     await reportListenStatus('error');
     const affected = cards.filter((c) => c.stage === 'active' || c.stage === 'conflict');
-    for (const card of affected) {
-      card.stage = 'conflict';
-      card.conflictAt = at;
-      card.note = '检测到同机器人长连接冲突，已停止重连。请停用桌面端企微 IM 后重试，或换机器人重新发起跟进。';
-      await saveCard(card);
-      await deliverCard(card);
+    for (const snapshot of affected) {
+      await updateCurrentCard(snapshot, async (card) => {
+        card.stage = 'conflict';
+        card.conflictAt = at;
+        card.note = '检测到同机器人长连接冲突，已停止重连。请停用桌面端企微 IM 后重试，或换机器人重新发起跟进。';
+        await saveCard(card);
+        await deliverCard(card);
+      });
     }
     if (notifiedConflictAt !== at) {
       notifiedConflictAt = at;
@@ -410,14 +428,15 @@ const WecomFollow = (() => {
       const cards = (await listAllCards()).filter((c) => account && c.binding === account.binding);
       const activeCards = cards.filter((c) => c.stage === 'active');
       const now = Date.now();
-      for (const card of activeCards) {
-        if (card.expireAt && now >= card.expireAt) {
+      for (const snapshot of activeCards) {
+        if (!snapshot.expireAt || now < snapshot.expireAt) continue;
+        await updateCurrentCard(snapshot, async (card) => {
           card.stage = 'expired';
           card.note = '已到达等待有效期，自动停止跟进。';
           await stopCardSchedule(card);
           await saveCard(card);
           await deliverCard(card);
-        }
+        });
       }
       const remainingActive = cards.filter((c) => c.stage === 'active');
       if (!remainingActive.length) {
@@ -448,11 +467,13 @@ const WecomFollow = (() => {
       if (wsState.status === 'auth_failed') {
         if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
         await reportListenStatus('error');
-        for (const card of remainingActive) {
-          card.stage = 'paused';
-          card.note = '机器人凭证鉴权失败，请在插件设置重新验证 Bot ID / Secret 后重试。';
-          await saveCard(card);
-          await deliverCard(card);
+        for (const snapshot of remainingActive) {
+          await updateCurrentCard(snapshot, async (card) => {
+            card.stage = 'paused';
+            card.note = '机器人凭证鉴权失败，请在插件设置重新验证 Bot ID / Secret 后重试。';
+            await saveCard(card);
+            await deliverCard(card);
+          });
         }
         return { ok: true, status: 'auth_failed', delivered: 0 };
       }
@@ -465,8 +486,12 @@ const WecomFollow = (() => {
         const matched = remainingActive.filter((c) => c.stage === 'active' && c.chatId === msg.chatId && msg.receivedAt >= c.startedAt);
         if (!matched.length) continue;
         const ready = [];
-        for (const card of matched) {
-          if (fromSelf && card.pauseOnSelfReply) {
+        for (const snapshot of matched) {
+          await updateCurrentCard(snapshot, async (card) => {
+            if (!fromSelf || !card.pauseOnSelfReply) {
+              if (await appendReply(card, { ...msg, fromSelf })) ready.push(snapshot);
+              return;
+            }
             card.stage = 'paused';
             card.note = '检测到你本人在企微回复了该会话，已自动暂停跟进。';
             await stopCardSchedule(card);
@@ -479,9 +504,7 @@ const WecomFollow = (() => {
                 text: '检测到你在企业微信亲自回复了「' + (card.targetName || '该会话') + '」，已自动暂停自动跟进。',
               });
             } catch { /* Best-effort toast. */ }
-          } else if (await appendReply(card, { ...msg, fromSelf })) {
-            ready.push(card);
-          }
+          });
         }
         if (!ready.length) continue;
         const published = await routineReq({
@@ -503,21 +526,22 @@ const WecomFollow = (() => {
         });
         if (!published?.ok || published.duplicate || published.accepted === 0) continue;
         delivered++;
-        for (const card of ready) {
-          if (card.stage !== 'active') continue;
-          card.lastReplyAt = msg.receivedAt;
-          if (card.hostMaxRunsSupported) {
-            await syncSchedule(card);
-          } else if (++card.turnsUsed >= card.maxTurns) {
-            card.stage = 'limit_reached';
-            card.note = '已达到最大跟进轮次上限（' + card.maxTurns + ' 轮），自动停止。';
-            await stopCardSchedule(card);
-          }
-          await saveCard(card);
-          await deliverCard(card);
+        for (const snapshot of ready) {
+          await updateCurrentCard(snapshot, async (card) => {
+            card.lastReplyAt = msg.receivedAt;
+            if (card.hostMaxRunsSupported) {
+              await syncSchedule(card);
+            } else if (++card.turnsUsed >= card.maxTurns) {
+              card.stage = 'limit_reached';
+              card.note = '已达到最大跟进轮次上限（' + card.maxTurns + ' 轮），自动停止。';
+              await stopCardSchedule(card);
+            }
+            await saveCard(card);
+            await deliverCard(card);
+          });
         }
       }
-      if (!hasActiveTargets(cards)) await stopWsListener();
+      if (!hasActiveTargets(cards)) await reconcileListener(false);
       return { ok: true, status: wsState.status, delivered };
     } finally {
       polling = false;
@@ -856,6 +880,8 @@ const WecomFollow = (() => {
     const all = await listAllCards();
     const card = all.find((c) => c.callId === msg.callId) || await loadCard(msg.callId);
     if (!card || card.binding !== (await officeAccount())?.binding) return true;
+    // Polling takes the same per-card lock when applying incoming events.
+    if (action === 'wflw:refresh') await pollOnce(true);
     return withCardLock(card.id, async () => {
       const latest = await loadCard(card.id);
       if (!latest) return true;
@@ -877,9 +903,7 @@ const WecomFollow = (() => {
         await saveCard(latest);
         await reconcileListener(false);
       } else if (action === 'wflw:refresh') {
-        await pollOnce(true);
-        const refreshed = await loadCard(card.id);
-        await deliverCard(refreshed || latest, settings);
+        await deliverCard(latest, settings);
         return true;
       } else if (action === 'wflw:toggle:autoStart') {
         settings = (await saveSettings({ autoStart: !settings.autoStart })).settings;
@@ -899,11 +923,13 @@ const WecomFollow = (() => {
   }
 
   async function applySubscriptions() {
-    for (const card of await listAllCards()) {
-      if (card.stage !== 'active') continue;
-      await syncSchedule(card);
-      await saveCard(card);
-      if (card.stage !== 'active') await deliverCard(card);
+    for (const snapshot of await listAllCards()) {
+      if (snapshot.stage !== 'active') continue;
+      await updateCurrentCard(snapshot, async (card) => {
+        await syncSchedule(card);
+        await saveCard(card);
+        if (card.stage !== 'active') await deliverCard(card);
+      });
     }
     await reconcileListener(false);
   }
