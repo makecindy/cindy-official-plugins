@@ -1,0 +1,16 @@
+{
+  "name": "模型测活",
+  "description": "在输入框工具栏打开「测试连接」，逐个或按筛选结果测试模型，无需切换聊天模型。每次测试都会通过独立的隐藏任务发送一条短消息，可能消耗额度。",
+  "whenToUse": "查询已配置的模型，或引导用户从输入框工具栏打开「测试连接」验证模型能否回复。",
+  "tools": {
+    "list_models": {
+      "description": "只读查询当前 Cindy 可用的实时模型目录（含本机自定义 API、内置供应商、订阅账号、远程电脑、他人分享及插件引擎），返回准确的 providerId、modelId、agent 与 agentDeviceId，不调用模型、不消耗额度。"
+    },
+    "test_model_connection": {
+      "description": "通过隐藏任务发送一条短消息测试指定模型，可能消耗额度。"
+    },
+    "cancel_model_connection": {
+      "description": "停止本面板发起的连接测试。"
+    }
+  }
+}

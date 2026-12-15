@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Model Probe</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --fg:var(--color-text-primary,light-dark(#222,#eee));
+  --sub:var(--color-text-secondary,light-dark(#666,#aaa));
+  --line:var(--color-border-tertiary,color-mix(in srgb,var(--fg) 13%,transparent));
+  --soft:color-mix(in srgb,var(--fg) 6%,transparent);
+  --hover:color-mix(in srgb,var(--fg) 9%,transparent);
+  --pass:light-dark(#14724c,#77d6a4);
+  --fail:light-dark(#b8362d,#ff9988);
+}
+* { box-sizing:border-box }
+[hidden] { display:none!important }
+body { margin:0; color:var(--fg); font:13px/1.4 var(--font-sans,system-ui,sans-serif) }
+main { display:grid; height:466px; grid-template-columns:44px minmax(0,1fr); grid-template-rows:41px auto auto minmax(0,1fr) 40px }
+button,input,select { font:inherit; border:0; background:transparent; color:inherit; min-width:0 }
+button,select { cursor:pointer; border-radius:7px; padding:6px 8px; font-size:12px }
+button,header,footer,.search,.row,.heading,.detail,#brands { display:flex; gap:6px; align-items:center }
+button { flex:none; justify-content:center; white-space:nowrap }
+button:disabled,select:disabled { opacity:.5; cursor:default }
+button:hover:enabled,button[aria-pressed=true],.row:hover,.row.recent,.row.active { background:var(--hover); color:var(--fg) }
+:focus-visible { outline:2px solid var(--color-text-info,#6395da); outline-offset:-2px }
+svg { width:15px; height:15px; flex:none; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
+nav { grid-row:1/5; border-right:1px solid var(--line); padding:3px 5px 0 0; overflow:auto; scrollbar-width:none }
+nav button { width:100%; height:36px; margin-bottom:4px; color:var(--sub) }
+nav button[aria-pressed=true] { background:var(--fg); color:var(--color-background-primary,light-dark(white,#222)) }
+.mark { font-weight:650; font-size:12px; min-width:18px; text-align:center; letter-spacing:-.4px }
+header,footer,.heading { justify-content:space-between; color:var(--sub); font-size:12px }
+header { padding:0 4px 0 9px; border-bottom:1px solid var(--line) }
+#brands { flex:1; min-width:0; overflow:auto; scrollbar-width:none; gap:2px }
+#brands button { height:27px; border-radius:16px; padding:0 7px }
+#location { flex:0 0 auto; max-width:37%; background:var(--soft); color:var(--fg) }
+.search { margin:9px 9px 0; border:1px solid var(--line); color:var(--sub); border-radius:20px; padding:0 10px; height:32px }
+.search:focus-within { border-color:var(--sub) }
+input { flex:1; color:var(--fg) }
+input:focus-visible { outline:0 }
+.heading { padding:8px 14px }
+.cut { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#list { overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; padding:0 5px 5px 7px }
+.row { gap:9px; padding:8px 7px; min-height:58px; border-radius:8px }
+.row>.mark { align-self:flex-start; margin-top:3px }
+.names { min-width:0; flex:1 }
+strong { font-size:14px; font-weight:550 }
+strong,small { display:block }
+small { font-size:12px; color:var(--sub); margin-top:3px }
+.action,#batch,.detail button,dialog button { background:var(--soft); font-variant-numeric:tabular-nums }
+.action { min-width:60px; color:var(--sub) }
+.action.ok,.action.error { background:transparent }
+.ok,.action.ok:hover:enabled { color:var(--pass) }
+.error,.action.error:hover:enabled { color:var(--fail) }
+.detail { font-size:12px; padding:4px 9px 10px 32px; justify-content:space-between; white-space:pre-line; overflow-wrap:anywhere }
+.empty { padding:46px 12px; color:var(--sub); text-align:center }
+.empty button { margin:12px auto; background:var(--soft) }
+footer { grid-column:1/-1; border-top:1px solid var(--line); padding:4px 6px }
+#summary { display:flex; gap:9px; align-items:center; overflow:hidden }
+dialog { width:min(310px,90%); border:1px solid var(--line); border-radius:12px; padding:18px; color:var(--fg); background:var(--color-background-primary,light-dark(white,#242424)) }
+dialog::backdrop { background:#0005 }
+dialog div { display:flex; justify-content:flex-end; gap:8px }
+dialog p { color:var(--sub) }
+#start { background:var(--fg); color:var(--color-background-primary,light-dark(white,#222)) }
+@media (max-width:340px) {
+  main { grid-template-columns:37px minmax(0,1fr) }
+  .row>.mark { display:none }
+  .row { padding:7px 4px; gap:4px }
+  #location { padding-inline:3px }
+  .action { min-width:0; padding:6px }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .active svg { animation:spin 1s linear infinite }
+  @keyframes spin { to { transform:rotate(360deg) } }
+}
+</style>
+</head>
+<body>
+<main>
+  <nav id="providers"></nav>
+  <header><div id="brands"></div><select id="location" hidden></select><button id="reload" hidden></button></header>
+  <label class="search">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+    <input type="search" id="query" maxlength="120" autocomplete="off">
+  </label>
+  <div class="heading"><span class="cut" id="group"></span><span id="count"></span></div>
+  <div id="list"></div>
+  <footer><div id="summary" role="status"></div><button id="batch" disabled></button></footer>
+</main>
+<dialog id="confirm" aria-labelledby="question" aria-describedby="warning">
+  <strong id="question"></strong><p id="warning"></p>
+  <div><button id="back" autofocus></button><button id="start"></button></div>
+</dialog>
+<script type="module">
+import { App } from '@modelcontextprotocol/ext-apps';
+
+const app = new App({ name: 'Model Probe', version: '0.1.0' }, {}, { autoResize: true });
+const $ = id => document.getElementById(id);
+const copy = {
+  en: {
+    local:'This device', source:'Source', all:'All', providers:'All providers', search:'Search models or providers',
+    test:'Test', retry:'Retry', failed:'Failed', cancel:'Cancel', stop:'Stop', stopping:'Stopping…', start:'Start',
+    group:'Test group', batch:'Test list', confirm:'Test {n} models?', recent:'Last tested', refresh:'Reload',
+    quota:'Each test sends a short message and may use quota.', loading:'Loading models…', loadError:'Unable to load models.',
+    empty:'No available models here.', none:'No matches.', reset:'Clear filters', error:'No confirmed response. Check the connection before retrying.',
+    connected:'Passed', running:'Testing', stopped:'Stopped', warning:'Check the task archive.'
+  },
+  zh: {
+    local:'本机', source:'来源', all:'全部', providers:'全部连接', search:'搜索模型或连接',
+    test:'测试', retry:'重试', failed:'失败', cancel:'取消', stop:'停止', stopping:'停止中…', start:'开始测试',
+    group:'测试本组', batch:'测试列表', confirm:'测试这 {n} 个模型？', recent:'上次测试', refresh:'刷新',
+    quota:'每个模型发送一条短消息，可能消耗额度。', loading:'正在读取模型…', loadError:'无法读取模型目录。',
+    empty:'此来源暂无可用模型。', none:'没有匹配的模型。', reset:'清除筛选', error:'未确认模型响应，请检查连接后再试。',
+    connected:'成功', running:'测试中', stopped:'已停止', warning:'请检查任务归档。'
+  },
+  ja: {
+    local:'この端末', source:'接続先', all:'すべて', providers:'全プロバイダー', search:'モデルまたは接続先を検索',
+    test:'テスト', retry:'再試行', failed:'失敗', cancel:'取消', stop:'停止', stopping:'停止中…', start:'開始',
+    group:'グループをテスト', batch:'一覧をテスト', confirm:'{n} 個のモデルをテストしますか？', recent:'前回のテスト', refresh:'更新',
+    quota:'各テストで短いメッセージを送ります。利用枠を消費する場合があります。', loading:'読み込み中…', loadError:'モデルを読み込めません。',
+    empty:'利用可能なモデルはありません。', none:'該当するモデルはありません。', reset:'絞り込みを解除', error:'応答を確認できません。接続を確認して再試行してください。',
+    connected:'成功', running:'テスト中', stopped:'停止済み', warning:'タスクのアーカイブを確認してください。'
+  },
+  ko: {
+    local:'이 기기', source:'위치', all:'전체', providers:'모든 연결', search:'모델 또는 연결 검색',
+    test:'테스트', retry:'재시도', failed:'실패', cancel:'취소', stop:'중지', stopping:'중지 중…', start:'시작',
+    group:'그룹 테스트', batch:'목록 테스트', confirm:'모델 {n}개를 테스트할까요?', recent:'최근 테스트', refresh:'새로 고침',
+    quota:'테스트마다 짧은 메시지를 보내며 사용량이 차감될 수 있습니다.', loading:'불러오는 중…', loadError:'모델을 불러올 수 없습니다.',
+    empty:'사용 가능한 모델이 없습니다.', none:'검색 결과가 없습니다.', reset:'필터 지우기', error:'응답을 확인할 수 없습니다. 연결을 확인한 후 다시 시도하세요.',
+    connected:'성공', running:'테스트 중', stopped:'중지됨', warning:'작업 보관 상태를 확인하세요.'
+  }
+};
+
+let t = copy.en;
+let models = [], visible = [], provider = '', brand = '', expanded, recent;
+let phase = 'loading', job, pending, message = '', connected = false, hidden = false, disposed = false;
+const lifetime = new AbortController();
+const symbols = {
+  plug:'M9 3v5m6-5v5M5 8h14M7 8v4a5 5 0 0 0 10 0V8m-5 9v4',
+  spin:'M21 12a9 9 0 1 1-9-9', check:'m5 12 4 4L19 6', error:'M12 7v6m0 4h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0',
+  clock:'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0',
+  reload:'M20 5v6h-6m6 0a8 8 0 1 0-1 6', all:'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z'
+};
+
+function icon(id) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  const path = document.createElementNS(ns, 'path');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  path.setAttribute('d', symbols[id]);
+  svg.append(path);
+  return svg;
+}
+
+function element(tag, cls, text = '') {
+  const node = document.createElement(tag);
+  node.className = cls;
+  node.textContent = text;
+  return node;
+}
+
+function button(label, action, title = label) {
+  const node = element('button', '', label);
+  node.title = title;
+  node.setAttribute('aria-label', title);
+  node.onclick = action;
+  return node;
+}
+
+function mark(name) {
+  const initials = Array.from(name.replace(/[^\p{L}\p{N}]/gu, '')).slice(0, 2).join('');
+  const badge = element('span', 'mark', initials.toUpperCase() || '·');
+  badge.title = name;
+  return badge;
+}
+
+async function call(name, args, timeout = 10000) {
+  const raw = await app.callServerTool({ name, arguments: args }, { timeout, maxTotalTimeout: timeout, signal: lifetime.signal });
+  if (raw.isError) throw new Error('Tool failed');
+  return raw.structuredContent ?? JSON.parse(raw.content.find(part => part.type === 'text').text);
+}
+
+function resetFilters(next = '') {
+  $('query').value = '';
+  provider = next;
+  brand = '';
+  filter();
+}
+
+function filter() {
+  expanded = null;
+  $('list').scrollTop = 0;
+  render();
+}
+
+function renderFilters() {
+  const groups = new Map(models.map(m => [m.providerId, m.providerName]));
+  const rail = $('providers');
+  rail.replaceChildren();
+  rail.setAttribute('aria-label', t.providers);
+  for (const [id, name] of [['', t.providers], ...groups]) {
+    const item = button('', () => resetFilters(id), id ? name + ' · ' + id : name);
+    item.setAttribute('aria-pressed', id === provider);
+    item.append(id ? mark(name) : icon('all'));
+    rail.append(item);
+  }
+  const brands = $('brands');
+  brands.replaceChildren();
+  const available = models.filter(m => !provider || provider === m.providerId);
+  for (const value of new Set(['', ...available.map(m => m.brand)])) {
+    const item = button('', () => { brand = value; filter(); }, value || t.all);
+    item.setAttribute('aria-pressed', value === brand);
+    if (value && brand !== value) item.append(mark(value));
+    else item.textContent = (value || t.all).slice(0, 20);
+    brands.append(item);
+  }
+  $('group').textContent = groups.get(provider) || t.providers;
+  $('group').title = provider || t.providers;
+  const q = $('query').value.trim().toLowerCase();
+  visible = available.filter(m => (!brand || m.brand === brand) && m.index.includes(q));
+}
+
+function row(model) {
+  const { modelName, modelId, providerName, agent, brand, result } = model;
+  const active = job?.model === model;
+  const ok = result?.status === 'ok';
+  const entry = element('div', 'row' + (active ? ' active' : recent === model ? ' recent' : ''));
+  const names = element('div', 'names');
+  const name = element('strong', 'cut', modelName);
+  const subtitle = [!provider && providerName, modelId, agent, model.effort].filter(Boolean).join(' · ');
+  names.append(name, element('small', 'cut', subtitle));
+  names.title = [modelName, subtitle, model.providerId].join('\n');
+  entry.append(mark(brand), names);
+  if (recent === model && !active && !result) {
+    const hint = element('span', 'recent-icon');
+    hint.title = t.recent;
+    hint.append(icon('clock'));
+    entry.append(hint);
+  }
+  const ms = result?.latencyMs;
+  const elapsed = ms >= 1000 ? (ms / 1000).toFixed(1) + ' s' : ms + ' ms';
+  const label = active ? t.cancel : ok ? elapsed : result ? t.failed : t.test;
+  const test = button(label, () => {
+    if (active) return stop();
+    if (result && !ok) {
+      expanded = expanded === model ? null : model;
+      render();
+      $('list').querySelector('.detail')?.scrollIntoView({ block:'nearest' });
+    } else run([model]);
+  }, modelName + ' · ' + (active ? t.cancel : ok ? t.retry : result?.detail || t.quota));
+  test.prepend(icon(active ? 'spin' : ok ? 'check' : result ? 'error' : 'plug'));
+  test.className = 'action' + (active || !result ? '' : ok ? ' ok' : ' error');
+  test.disabled = !!job && (!active || job.stopping);
+  entry.append(test);
+  $('list').append(entry);
+  if ((expanded === model || result?.archiveFailed) && result) {
+    const detail = element('div', 'detail error', result.detail || t.error);
+    const retry = button(t.retry, () => run([model]));
+    retry.disabled = !!job;
+    detail.append(retry);
+    $('list').append(detail);
+  }
+}
+
+function render() {
+  const list = $('list');
+  const top = list.scrollTop;
+  $('query').placeholder = t.search;
+  $('query').setAttribute('aria-label', t.search);
+  $('location').setAttribute('aria-label', t.source);
+  $('location').title = $('location').selectedOptions[0]?.title || t.local;
+  $('location').disabled = !!job || phase === 'loading';
+  $('reload').hidden = false;
+  $('reload').disabled = $('location').disabled;
+  $('reload').title = t.refresh;
+  $('reload').setAttribute('aria-label', t.refresh);
+  $('reload').replaceChildren(icon('reload'));
+  renderFilters();
+  $('count').textContent = String(visible.length);
+  list.replaceChildren();
+  if (!visible.length) {
+    const text = phase === 'ready' ? (models.length ? t.none : t.empty) : t[phase];
+    const notice = element('div', 'empty', text);
+    if (phase !== 'loading') notice.append(models.length ? button(t.reset, () => resetFilters()) : button(t.retry, load));
+    list.append(notice);
+  } else visible.forEach(row);
+  list.scrollTop = top;
+  const summary = $('summary');
+  summary.replaceChildren();
+  if (job) {
+    summary.append(element('span', 'cut', job.stopping ? t.stopping : t.running + ' · ' + job.index + '/' + job.total));
+  } else if (message) summary.textContent = t[message];
+  else {
+    const passed = visible.filter(m => m.result?.status === 'ok').length;
+    const failed = visible.filter(m => m.result && m.result.status !== 'ok').length;
+    if (passed || failed) summary.append(element('span', 'ok', t.connected + ' ' + passed), element('span', 'error', t.failed + ' ' + failed));
+    else summary.append(element('span', 'cut', t.quota));
+  }
+  summary.title = t.quota;
+  $('batch').textContent = job ? t.stop : provider && !brand && !$('query').value ? t.group : t.batch;
+  $('batch').disabled = job ? job.stopping : !visible.length;
+}
+
+async function load() {
+  if (job || disposed || hidden) return;
+  phase = 'loading';
+  models = [];
+  message = '';
+  resetFilters();
+  try {
+    if (!connected) {
+      await app.connect(undefined, {timeout:10000, maxTotalTimeout:10000});
+      connected = true;
+      context();
+    }
+    const location = $('location');
+    const device = location.value;
+    const data = await call('list_models', device ? {agentDeviceId:device} : {});
+    if (disposed) return;
+    if (!data?.ok || !Array.isArray(data.models)) throw new Error('Invalid catalog');
+    if (!device) {
+      location.replaceChildren(new Option(t.local, ''));
+      if (data.supportsRemoteRoutes) {
+        for (const item of data.locations || []) {
+          if (!item.agentDeviceId) continue;
+          const option = new Option(item.name || item.agentDeviceId, item.agentDeviceId);
+          option.title = option.text + ' · ' + item.agentDeviceId;
+          location.add(option);
+        }
+      }
+      location.hidden = location.length < 2;
+    }
+    const unique = new Map();
+    for (const model of data.models) {
+      if ((model.agentDeviceId ?? '') !== device) throw new Error('Location changed');
+      model.modelName ||= model.modelId;
+      model.providerName ||= model.providerId;
+      model.index = [model.modelId, model.modelName, model.providerId, model.providerName, model.agent, model.brand].join(' ').toLowerCase();
+      const key = JSON.stringify([model.providerId, model.modelId, model.agent, model.effort, model.fast]);
+      if (!unique.has(key)) unique.set(key, model);
+    }
+    models = [...unique.values()];
+    recent = models.find(m => m.recent);
+    phase = 'ready';
+    resetFilters(recent?.providerId);
+    $('list').querySelector('.recent')?.scrollIntoView({block:'nearest'});
+  } catch {
+    if (!disposed) { phase = 'loadError'; render(); }
+  }
+}
+
+function stop() {
+  if (!job || job.stopping) return;
+  job.stopping = true;
+  // Leave the original call connected for the final cancellation and cleanup receipt.
+  void call('cancel_model_connection', {requestId:job.requestId}).catch(() => {});
+  render();
+}
+
+async function run(queue) {
+  if (job || hidden || disposed || !queue.length) return;
+  message = '';
+  expanded = null;
+  for (const [index, model] of queue.entries()) {
+    if (disposed || hidden || job?.stopping) break;
+    const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2,'0')).join('');
+    job = { requestId, model, index:index + 1, total:queue.length, stopping:false };
+    recent = model;
+    model.result = null;
+    render();
+    $('list').querySelector('.active')?.scrollIntoView({block:'nearest'});
+    const { providerId, modelId, agent, agentDeviceId, effort, fast } = model;
+    try {
+      const result = await call('test_model_connection', {requestId, providerId, modelId, agent, agentDeviceId, effort, fast}, 75000);
+      if (disposed) return;
+      if (!['ok','error','unsupported','cancelled'].includes(result?.status)) throw new Error('Invalid result');
+      if (result?.archiveFailed) message = 'warning';
+      if (result?.status !== 'cancelled' || result.archiveFailed) model.result = result;
+      if (result?.status === 'cancelled' || job.stopping || result?.archiveFailed || result?.status === 'unsupported') break;
+    } catch {
+      // A lost receipt may still have consumed quota. Never replay or continue that batch.
+      model.result = { status:'error', detail:t.error };
+      void call('cancel_model_connection', {requestId}).catch(() => {});
+      break;
+    }
+  }
+  if (job?.stopping && !message && !job.model.result) message = 'stopped';
+  job = null;
+  if (!disposed) render();
+}
+
+$('query').oninput = () => { provider = ''; brand = ''; filter(); };
+$('location').onchange = load;
+$('reload').onclick = load;
+$('batch').onclick = () => {
+  if (job) return stop();
+  pending = visible.slice();
+  $('question').textContent = t === copy.en && pending.length === 1 ? 'Test 1 model?' : t.confirm.replace('{n}', pending.length);
+  $('warning').textContent = t.quota;
+  $('back').textContent = t.cancel;
+  $('start').textContent = t.start;
+  $('confirm').showModal();
+};
+$('back').onclick = () => $('confirm').close();
+$('start').onclick = () => { $('confirm').close(); run(pending); };
+
+function context() {
+  const ctx = app.getHostContext() || {};
+  const root = document.documentElement;
+  root.lang = ctx.locale || 'en';
+  t = copy[root.lang.toLowerCase().split(/[-_]/)[0]] || copy.en;
+  if (ctx.theme) root.style.colorScheme = ctx.theme;
+  for (const [key,value] of Object.entries(ctx.styles?.variables || {})) {
+    if (key.startsWith('--')) root.style.setProperty(key, value);
+  }
+  hidden = ctx.cindy?.window?.visible === false;
+  if (hidden) {
+    $('confirm').close();
+    stop();
+  }
+  if ($('location').length) $('location').options[0].text = t.local;
+  render();
+}
+
+function closePanel() {
+  if (disposed) return;
+  stop();
+  disposed = true;
+  lifetime.abort();
+}
+app.onhostcontextchanged = context;
+app.onteardown = async () => { closePanel(); return {}; };
+window.addEventListener('pagehide', closePanel, {once:true});
+await load();
+</script>
+</body>
+</html>
