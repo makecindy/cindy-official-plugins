@@ -17,7 +17,7 @@ Before any GitHub call the check asks whether a look is due, from what its last 
 | Stage | Looks (no webhook / degraded) | Looks (healthy GitHub App webhook) |
 |---|---|---|
 | Fast: an unacknowledged update (outside retry backoff), a due model wait or defer or no-checks deadline, an open settle window | every firing | exact `CINDY_NEXT_CHECK_AT` one-shot alarm (webhook still wakes immediately) |
-| Retry backoff: an unacknowledged update waiting for its next 30-minute retry window | skipped until `retryBackoffUntil` | skipped until `retryBackoffUntil` (`CINDY_NEXT_CHECK_AT`) |
+| Retry backoff: an unacknowledged update waiting for its next escalating backoff window (30 min → 30 min → 1 h → 2 h, then `stuck-silent` after 5 backoff cycles until PR changes or `--ack`/`--wait`/`--resume`) | skipped until `retryBackoffUntil` (or 1 h quiet probe in `stuck-silent`) | skipped until `retryBackoffUntil` / 4 h quiet probe (`CINDY_NEXT_CHECK_AT`; webhook wakes immediately on real changes) |
 | Explicit active wait (`checks`, targeted `retry`, or an unsettled `baseline` wait with running checks or named threads) | every 5 minutes to detect new work | about every 60 minutes (or earlier `waitDueAt` via `CINDY_NEXT_CHECK_AT`; webhook wakes immediately) |
 | Active: checks running, a failure, a conflict or merge-queue problem, a new commit or an agent round in the last hour | every firing of the 5-minute schedule | about every 60 minutes (plus exact short alarms for settle / auto-merge grace / no-checks) |
 | Idle | about every 10 minutes | about every 2 hours |
@@ -62,10 +62,10 @@ Every check first runs `pr-snapshot.mjs --probe`: one small GraphQL query for th
 
 The check keeps a `watch`: what the agent has already been told about. On the first hook of a newly created schedule, a prior follower's watch and waits for this PR are discarded, so previously observed failures are not lost when following is explicitly restarted. Retrying the same first hook and reusing a running schedule do not reset its watch. It wakes the agent only for news against it, in the spirit of T3 Code's pull request watch:
 
-- **Checks failed:** a check failed (including cancelled, timed out or needing action) that had not failed on this commit before. Reported once per commit and name; a re-run that replaced a failed attempt no longer counts, because the snapshot keeps only the latest run of each check.
+- **Checks failed:** an identifiable Actions failure breaks bot settling. After acknowledgement, the default rule collects sibling shard failures and rollups from the same GitHub Actions run while checks are pending. A base move seen alongside them joins the report. The first additional failure starts a fixed 20-minute window. Completion, an explicit deadline or independent news (such as a review, conflict, another run or an action request) releases the batch sooner. A new head starts fresh. A new attempt of a failed check is detected even if it finishes between reads. Checks without an identifiable run URL keep their usual behavior.
 - **Checks finished with failures:** when a failure was observed while other checks were running, their final completion on that same commit is one more event (`checks-finished`) if failures remain. An unchanged fully finished failing batch does not wake again; a new head starts a new batch. This event uses the same acknowledgement and retry handling as other events.
 - **Checks passed:** all required checks passed (all checks when the repository marks none as required). Non-required checks still running at that moment get one more update when they all finish; later changes to them do not wake.
-- **Comments:** new comments, reviews with a body or a verdict, and review-thread comments from anyone except the account the agent uses. Edits count as new. Empty "commented" reviews are skipped; their thread comments carry the content.
+- **Comments:** new comments, reviews with a body or a verdict, and review-thread comments from anyone except the account the agent uses. Edits count as new. Empty "commented" reviews are skipped; their thread comments carry the content. During CI, bare approvals can join verified clean Codex status or a score-only Greptile summary with a matching approval on this head. Unknown and incomplete summaries remain visible. When a summary's body is necessary to reproduce a clean-review decision, the redacted trace marks that round as a replay gap.
 - **Base moved while failing:** a check is failing and the base branch got a new commit (`base-moved`), for example a fix for a baseline failure. Both the probe and full snapshot read the live GraphQL `baseRef.target.oid`; the REST pull base SHA can lag behind the branch. When the updated base contains the fix, merge it into the PR, verify and push, then confirm CI on the new head. While nothing fails the base is not watched, so ordinary base progress never wakes. During an explicit wait, base movement is absorbed only when every currently failing check is the exact named attempt already handled; a baseline wait brings its review forward to at most one hour after the first absorbed base commit (later commits join that look), so a fix on the base is picked up within the hour even late in the backoff. Any other failure retains the ordinary base watch.
 - **Conflict:** the branch started to conflict with the base. GitHub's mergeability recomputation ("unknown") neither raises nor clears it.
 - **No checks:** 15 minutes after a new commit, no check has reported, although this PR ran checks before.
@@ -137,6 +137,12 @@ failing checks or threads starts again at 15 minutes. `afterMinutes` may only br
 the step. Use `human` only when a person must act on this PR itself (a decision, approval or
 permission); a CI failure caused by shared tooling is `baseline`, not `human`.
 
+An explicit baseline `failureKey` lets an investigator confirm extra failed jobs in the same workflow while retaining the previous failed attempts and no named threads. A new cause must get a new key. A program-paced baseline deadline can join an already open same-run shard batch until its original 20-minute limit. Explicit deadlines and confirmed upstream merges still interrupt. A same-repository `fixPr` adds a field to the existing GraphQL read and requests a check within 15 minutes. Verify the fix on the target branch before acting.
+
+A live base update shared by another local follower prompts a lightweight check on the next hook for that branch. Transient UNKNOWN gets bounded rechecks after 1, 5 and 15 minutes. Only a confirmed conflict is reported.
+
+The CLI finish option `--bind-worktree` registers this task's verified linked checkout for read-only checks on the owning schedule. Stable commits by the configured committer that are ahead of or diverged from the published PR tip, unresolved merge/rebase conflicts and clearance of a registered worktree wait require two observations at least 15 minutes apart. Never infer permission to push, clean, resolve conflicts or merge from an alert.
+
 For a local worktree handoff, set `"worktree": true` on the `human` plan and choose a finite
 `afterMinutes` (default to 60 for the first recheck, then 1440 if the same blocker persists).
 This deadline remains active even if the PR becomes ready under the silent preference, and an
@@ -176,8 +182,8 @@ Safety and resumption:
   recovery of a previously failed target still wakes. Other wait kinds batch the same way: while a
   named check is still running, further attempts of a failure the wait already accounts for (a rerun
   that fails again, or recovers) are reported once, when the named checks have all finished or the
-  deadline arrives, as a changed wait rather than as new failures. A failure the wait does not name
-  is never held. Named threads resolving/outdating, approval changes and a newly
+  deadline arrives, as a changed wait rather than as new failures. The bounded same-run window above also applies to additional failures
+  during a wait, whether or not the wait names them. Named threads resolving/outdating, approval changes and a newly
   required base update also wake. Starting a check does not wake.
 - Base movement alone cannot wake when all remaining failures are the exact handled attempts. This
   applies to ordinary polls and host-triggered polls. A baseline wait brings its deadline forward to
@@ -206,7 +212,7 @@ wait, existing stage pacing and the 30-minute full-read fallback remain unchange
 
 ## Reliability rules
 
-- **Two-phase watch.** A released update stays pending until the agent's `--ack` moves `pendingWatch` into `watch`. If the run never starts or crashes, the same items are released again: three quick retries, then every 30 minutes until acknowledged. Releases less than 5 minutes apart (the host postponing a run) do not count as attempts.
+- **Two-phase watch.** A released update stays pending until the agent's `--ack` (or `pr_gate_finish` plugin tool) moves `pendingWatch` into `watch`. If the run never starts or crashes, the same items are released again: three quick retries, then up to five escalating backoff cycles (30 min → 30 min → 1 h → 2 h, notifying the user from cycle 3 onward). After the final backoff retry goes unacknowledged, the gate enters `stuck-silent` (zero model wakes and zero tokens) until the PR actually changes on GitHub (new commit, comment, check change, or merge/close) or an explicit `--ack`/`--wait`/`--resume` is recorded. Releases less than 5 minutes apart (the host postponing a run) do not count as attempts.
 - Pending records only the earliest unacknowledged watch, so a slow agent's `--ack` can only confirm what it was actually told; anything newer is reported again. This relies on one agent turn at a time in the bound task: keep `bindToCurrentSession: true`.
 - If the items disappear before the agent acknowledges them (for example a fix was pushed), the pending update is dropped.
 - **Snapshot failures** are skipped up to three times in a row before the check fails and the user is notified. A GitHub rate limit backs off until the reset time from the response headers and records a shared `.rate-limit.json` marker in the state directory so other followed PRs on the same account skip with zero API calls and avoid duplicate alerts until reset (at most one failure notification per active rate-limit window, and the same per-PR failure is reported at most once a day).

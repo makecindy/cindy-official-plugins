@@ -39,7 +39,7 @@ const {
   parseAccountDirArg,
 } = require('./agy-account-dir.js');
 const { accountErrorRelay, isolationViolationLine } = require('./agy-account-errors.js');
-const { acpArgsFor, detectAgy, readCustomAgyConfig, resolveAgy, spawnAgy, killTree } = require('./resolve-agy.js');
+const { acpArgsFor, createIsolatedCwd, detectAgy, readCustomAgyConfig, resolveAgy, spawnAgy, killTree } = require('./resolve-agy.js');
 const remoteWorkspace = require('./remote-workspace.js');
 
 /** agy normally exits right after stdin closes; force it if it lingers. */
@@ -87,6 +87,7 @@ function createHostRoutedTaskLog() {
   const taskLog = path.join(dir, 'session.log');
   let disposed = false;
   return {
+    dir,
     taskLog,
     dispose() {
       if (disposed) return;
@@ -114,7 +115,11 @@ function run(agyPath, options) {
     : createVerification(agyPath, options && options.accountDir ? { accountDir: options.accountDir } : undefined);
   const hostLog = hostModelRoute ? createHostRoutedTaskLog() : null;
   const taskLog = verification ? verification.taskLog : (hostLog ? hostLog.taskLog : null);
+  const isolatedCwd = options && typeof options.cwd === 'string' && options.cwd
+    ? null
+    : createIsolatedCwd('cindy-agy-cwd-', { parentDir: verification?.dir || hostLog?.dir });
   const disposeDiagnostics = () => {
+    isolatedCwd?.dispose();
     verification?.dispose();
     hostLog?.dispose();
   };
@@ -122,6 +127,7 @@ function run(agyPath, options) {
   try {
     child = spawnAgy(agyPath, acpArgsFor(options), {
       ...options,
+      ...(isolatedCwd ? { cwd: isolatedCwd.dir } : {}),
       ...(taskLog ? { logFile: taskLog } : {}),
       stdio: ['pipe', 'pipe', 'pipe'],
     });

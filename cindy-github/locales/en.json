@@ -19,6 +19,9 @@
     "set_pr_follow_settings": {
       "description": "Set PR follow-up preferences on this computer: auto_follow (boolean, for future non-draft PRs) and/or ready_action (\"notify\" or \"silent\", globally or scoped to repo owner/repo; auto-merge can only be enabled in the UI)."
     },
+    "pr_gate_finish": {
+      "description": "Read or finish PR follow-up gate state directly through the plugin worker without needing shell access to external skill or cache directories (equivalent to pr-heartbeat-gate.mjs --last-result / --ack / --resume / --wait). Touches only local follow-up state cache, never GitHub or repository files."
+    },
     "actions_card": {
       "description": "Show the native Actions card (even for failures) when the user shares a run URL or asks to view or notify on a run. Open cards as useful for releases, publishing, deployments or rollouts, including runs you trigger. Skip cards for tests, lint or PR checks unless requested (use pr_card for PR checks). Direct queries are fine for brief waits. When you trigger a release/deploy without an explicit notification request, pass triggered=true and omit follow so the user's auto-notify setting (default off) applies; pass follow=true only when the user explicitly requests notifications for one confirmed run. Never write polling scripts or separate schedules. If card_disabled=true, reply concisely in plain text with the summary and URL and stop calling actions_card. Open with run_url or repo+run_id; refresh with card_id. follow_rule picks exceptions, final or custom. Only follow_state=active confirms notifications; read-only, never starts or reruns workflows."
     }

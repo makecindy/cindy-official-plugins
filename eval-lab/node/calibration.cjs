@@ -3,7 +3,11 @@ const {link}=require('./storage.cjs');
 const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto');
 const inputError=require('./input-error.cjs');
 const names=['candidate','reference','controls/incomplete'];
-const publicStep=({name,status,scoreExact,metrics})=>metrics?{name,status,scoreExact,metrics}:{name,status,scoreExact};
+const publicStep=({name,status,score,scoreExact,metrics,raw})=>{
+ const failedItems=raw?.items&&typeof raw.items==='object'&&!Array.isArray(raw.items)?Object.entries(raw.items).filter(([,v])=>v!==true).map(([k])=>k):[];
+ const reason=status!=='graded'&&typeof raw?.reason==='string'&&raw.reason.trim()?raw.reason.trim().slice(0,500):null;
+ return {name,status,score:Number.isFinite(score)?score:null,scoreExact,...(metrics?{metrics}:{}),...(failedItems.length?{failedItems}:{}),...(reason?{reason}:{})};
+};
 module.exports=function calibration({base,within,files,read,write,id,validateSpec,score,runCommand,draftDirectory=async p=>within(await base(p.root),'drafts/'+id(p.id)+'/'+id(p.revision))}){
  function receipt(result,name,spec){
   const execution=result?.execution;

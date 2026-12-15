@@ -7,6 +7,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const readline = require('node:readline');
 const { execFile } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
 const { promisify } = require('node:util');
 
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -17,6 +18,10 @@ const POLICY_FILENAME = '.auto-merge-policy.json';
 const RATE_LIMIT_FILENAME = '.rate-limit.json';
 const RATE_LIMIT_BUCKETS = new Set(['graphql', 'rest']);
 const MAX_SHARED_RATE_LIMIT_MS = 2 * 60 * 60_000;
+const GATE_ACTIONS = new Set(['last_result', 'ack', 'resume', 'wait']);
+const MAX_GATE_RESUME_CHARS = 1000;
+const MAX_GATE_PLAN_BYTES = 32 * 1024;
+let gateModulePromise = null;
 
 function followSkillDir(installation) {
   const id = path.basename(installation);
@@ -314,6 +319,109 @@ async function prRuleViewer() {
   return { login: ACTOR_RE.test(stdout.trim()) ? stdout.trim() : null };
 }
 
+function resolveBundledPrGateScript() {
+  const gateScript = path.resolve(__dirname, '..', 'skills', 'pr', 'scripts', 'pr-heartbeat-gate.mjs');
+  fs.accessSync(gateScript, fs.constants.R_OK);
+  return gateScript;
+}
+
+function loadBundledPrGateModule() {
+  if (!gateModulePromise) {
+    gateModulePromise = Promise.resolve()
+      .then(() => import(pathToFileURL(resolveBundledPrGateScript()).href))
+      .catch((error) => {
+        gateModulePromise = null;
+        throw error;
+      });
+  }
+  return gateModulePromise;
+}
+
+/**
+ * Execute local-only `pr-heartbeat-gate.mjs` state commands (`--last-result`, `--ack`, `--resume`,
+ * `--wait`) directly in-process via the exported `runGate` entry so it works in packaged Cindy
+ * builds (where Electron RunAsNode is disabled and `process.execPath` is not a Node binary)
+ * without needing agent shell access to external skill or cache directories.
+ */
+async function runPrGateAction(params, stateDir = defaultPrStateDir()) {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) {
+    throw new Error('Invalid gate action params');
+  }
+  const repo = normalizeRepo(params.repo);
+  const pr = Number(params.pr);
+  if (!Number.isSafeInteger(pr) || pr <= 0) throw new Error('Invalid PR number');
+  const action = typeof params.action === 'string' ? params.action.trim() : '';
+  if (!GATE_ACTIONS.has(action)) {
+    throw new Error('Invalid action: expected one of last_result, ack, resume, wait');
+  }
+
+  const prUrl = `https://github.com/${repo}/pull/${pr}`;
+  const argv = [prUrl, '--json'];
+  let tempDir = null;
+
+  if (action === 'last_result') {
+    argv.push('--last-result');
+  } else if (action === 'ack') {
+    argv.push('--ack');
+  } else if (action === 'resume') {
+    const rawReason = typeof params.reason === 'string' ? params.reason : '';
+    if (rawReason.includes('\0')) throw new Error('Invalid resume reason');
+    const reason = rawReason.trim();
+    if (!reason || reason.length > MAX_GATE_RESUME_CHARS) {
+      throw new Error(`resume action requires a non-empty reason (<= ${MAX_GATE_RESUME_CHARS} chars)`);
+    }
+    argv.push('--resume', reason);
+  } else if (action === 'wait') {
+    if (!params.plan || typeof params.plan !== 'object' || Array.isArray(params.plan)) {
+      throw new Error('wait action requires a plan object');
+    }
+    const serialized = JSON.stringify(params.plan);
+    if (!serialized || Buffer.byteLength(serialized, 'utf8') > MAX_GATE_PLAN_BYTES) {
+      throw new Error(`wait plan exceeds ${MAX_GATE_PLAN_BYTES} bytes`);
+    }
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pr-wait-'));
+    const planFile = path.join(tempDir, 'plan.json');
+    fs.writeFileSync(planFile, serialized, { encoding: 'utf8', mode: 0o600 });
+    argv.push('--wait', planFile);
+  }
+
+  try {
+    const childEnv = { ...process.env };
+    for (const key of Object.keys(childEnv)) {
+      if (key.toUpperCase() === 'CINDY_PR_STATE_DIR') delete childEnv[key];
+    }
+    childEnv.CINDY_PR_STATE_DIR = stateDir;
+
+    const { runGate } = await loadBundledPrGateModule();
+    if (typeof runGate !== 'function') {
+      throw new Error('Bundled pr-heartbeat-gate.mjs does not export runGate');
+    }
+    let stdout = '';
+    let stderr = '';
+    const exitCode = await runGate(argv, {
+      env: childEnv,
+      readTrigger: async () => null,
+      out: (chunk) => { stdout += String(chunk); },
+      err: (chunk) => { stderr += String(chunk); },
+    });
+
+    let receipt = null;
+    const trimmedOut = stdout.trim();
+    if (trimmedOut) {
+      try { receipt = JSON.parse(trimmedOut); } catch { /* plain text output */ }
+    }
+    if (exitCode !== 0) {
+      const msg = stderr.trim() || `pr-heartbeat-gate exited with code ${exitCode}`;
+      return { ok: false, exitCode, error: msg, ...(receipt ? { receipt } : {}) };
+    }
+    return { ok: true, exitCode: 0, ...(receipt ? { receipt } : { output: trimmedOut }) };
+  } finally {
+    if (tempDir) {
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
+    }
+  }
+}
+
 // Cindy loads this entry through its own bootstrap instead of running it as Node main.
 if (require.main === module || globalThis.__CINDY_NODE__) {
   readline.createInterface({ input: process.stdin }).on('line', async line => {
@@ -345,6 +453,8 @@ if (require.main === module || globalThis.__CINDY_NODE__) {
         reply.result = { ok: true };
       } else if (req.method === 'recordRateLimitState') {
         reply.result = await recordRateLimitState(req.params);
+      } else if (req.method === 'prGateAction') {
+        reply.result = await runPrGateAction(req.params);
       } else {
         throw new Error('Unsupported method');
       }
@@ -364,4 +474,5 @@ module.exports = {
   rateLimitStatePath,
   readRateLimitState,
   recordRateLimitState,
+  runPrGateAction,
 };

@@ -2227,25 +2227,71 @@ chrome.tabs.onUpdated?.addListener((tabId,change)=>{
     }
   }
 });
+const iconModes=['auto','light','dark'];
+const iconMenu='cindy-toolbar-icon';
+function createIconMenu(mode){
+  const locale=chrome.i18n?.getUILanguage?.()||'en';
+  const labels=/^zh(-TW|-HK|-Hant)/i.test(locale)?['工具列圖示','自動','淺色圖示','深色圖示']
+    :locale.startsWith('zh')?['工具栏图标','自动','浅色图标','深色图标']
+    :locale.startsWith('ja')?['ツールバーのアイコン','自動','明るいアイコン','暗いアイコン']
+    :locale.startsWith('ko')?['툴바 아이콘','자동','밝은 아이콘','어두운 아이콘']
+    :['Toolbar icon','Automatic','Light icon','Dark icon'];
+  chrome.contextMenus.create({id:iconMenu,title:labels[0],contexts:['action']});
+  iconModes.forEach((value,i)=>chrome.contextMenus.create({
+    id:iconMenu+'-'+value,parentId:iconMenu,title:labels[i+1],contexts:['action'],type:'radio',checked:value===mode
+  }));
+}
+
+let toolbarIcon={mode:'auto',prefersDark:false},appliedIcon;
+async function applyToolbarIcon(){
+  const lightIcon=toolbarIcon.mode==='auto'?toolbarIcon.prefersDark:toolbarIcon.mode==='light';
+  const scheme=lightIcon?'dark':'light';
+  if(appliedIcon===scheme)return;
+  const path={};
+  for(const size of [16,24,32])path[size]='icons/action-'+scheme+'-'+size+'.png';
+  await chrome.action.setIcon({path});
+  appliedIcon=scheme;
+}
+async function restoreToolbarIcon(){
+  if(!chrome.action.setIcon)return;
+  const {toolbarIcon:saved}=await chrome.storage.local.get('toolbarIcon');
+  if(iconModes.includes(saved?.mode))toolbarIcon={mode:saved.mode,prefersDark:saved.prefersDark===true};
+  await applyToolbarIcon();
+}
+let iconUpdates=restoreToolbarIcon().catch(()=>{});
+function updateToolbarIcon(change){
+  iconUpdates=iconUpdates.then(async()=>{
+    const next={...toolbarIcon,...change};
+    if(next.mode!==toolbarIcon.mode||next.prefersDark!==toolbarIcon.prefersDark){
+      toolbarIcon=next;
+      await chrome.storage.local.set({toolbarIcon}).catch(()=>{});
+    }
+    await applyToolbarIcon();
+  }).catch(()=>{});
+}
+chrome.runtime.onMessage.addListener((message,sender)=>{
+  if(message?.type!=='cindy-color-scheme'||sender.id!==chrome.runtime.id||sender.frameId!==0||!sender.tab?.active||typeof message.dark!=='boolean')return;
+  updateToolbarIcon({prefersDark:message.dark});
+});
 if(chrome.contextMenus) {
   chrome.runtime.onInstalled.addListener(()=>{
     chrome.contextMenus.removeAll(()=>{
       chrome.contextMenus.create({id:'cindy-selection',title:'Cindy',contexts:['selection']});
       chrome.contextMenus.create({id:'cindy-page',title:'Cindy · Translate page',contexts:['page']});
+      if(chrome.action.setIcon)iconUpdates.then(()=>createIconMenu(toolbarIcon.mode));
     });
   });
-  chrome.contextMenus.onClicked.addListener((info,tab)=>{if(tab?.id)openOnTab(tab.id,info.menuItemId==='cindy-selection'?'selection':'translate-page');});
+  chrome.contextMenus.onClicked.addListener((info,tab)=>{
+    const mode=iconModes.find(value=>info.menuItemId===iconMenu+'-'+value);
+    if(mode)updateToolbarIcon({mode});
+    else if(tab?.id&&(info.menuItemId==='cindy-selection'||info.menuItemId==='cindy-page')){
+      openOnTab(tab.id,info.menuItemId==='cindy-selection'?'selection':'translate-page');
+    }
+  });
 }
 // Native Chrome panel; page tools remain available from the panel and context menu.
 chrome.sidePanel?.setPanelBehavior({openPanelOnActionClick:true}).catch(()=>{});
 chrome.action.onClicked?.addListener(tab=>{if(!chrome.sidePanel&&tab?.id)openOnTab(tab.id);});
-// Toolbar icon follows the browser's light or dark appearance, reported by open pages.
-let actionScheme=null; // unknown after a worker restart: the first report always applies
-chrome.runtime.onMessage.addListener((m,sender)=>{
-  if(m?.type!=='cindy-color-scheme'||sender.id!==chrome.runtime.id||typeof m.dark!=='boolean')return;
-  const scheme=m.dark?'dark':'light';if(scheme===actionScheme)return;actionScheme=scheme;
-  chrome.action.setIcon?.({path:{16:`icons/action-${scheme}-16.png`,24:`icons/action-${scheme}-24.png`,32:`icons/action-${scheme}-32.png`}})?.catch?.(()=>{});
-});
 chrome.commands?.onCommand.addListener(async command=>{
   const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
   if(command==='open-cindy'&&chrome.sidePanel&&tab?.windowId!=null)await chrome.sidePanel.open({windowId:tab.windowId});

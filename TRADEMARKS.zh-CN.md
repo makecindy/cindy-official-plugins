@@ -19,6 +19,7 @@
 | GitHub（GitHub, Inc.） | `cindy-github/assets/icon.png`、插件显示名 |
 | GitLab（GitLab B.V.） | `cindy-gitlab/assets/icon.png`、插件显示名 |
 | Notion（Notion Labs, Inc.） | `cindy-notion/assets/icon.png`、插件显示名 |
+| Figma（Figma, Inc.） | `cindy-figma/assets/icon.png` —— Figma 官方应用图标原样使用；插件显示名 |
 | Google Drive（Google LLC） | `google-drive/assets/icon.png` —— 官方标识原样使用；插件显示名 |
 | Google Sheets（Google LLC） | `google-sheets/assets/icon.png` —— 官方标识原样使用；插件显示名 |
 | Gmail（Google LLC） | `google-gmail/assets/icon.png` —— Gmail 的「M」，配色被改为渐变；插件显示名 |

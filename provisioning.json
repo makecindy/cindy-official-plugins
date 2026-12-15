@@ -156,12 +156,25 @@
         "emails": []
       }
     },
+    "wecom": {
+      "audience": { "emails": [] }
+    },
     "slack": {
       "audience": {
         "emails": []
       }
     },
     "eval-lab": {
+      "audience": {
+        "emails": []
+      }
+    },
+    "cindy-figma": {
+      "audience": {
+        "emails": []
+      }
+    },
+    "model-probe": {
       "audience": {
         "emails": []
       }

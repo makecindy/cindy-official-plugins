@@ -57,6 +57,7 @@ permission gate.
 | <img src="./cindy-mermaid/assets/icon.jpg" width="22" alt=""> | Mermaid | [`cindy-mermaid`](./cindy-mermaid) | Mermaid diagram source normalization and common syntax fixes |
 | <img src="./cindy-ping/assets/icon.png" width="22" alt=""> | Cindy Ping | [`cindy-ping`](./cindy-ping) | Configurable desktop emote wheel and project, conversation or companion delivery; macOS 14+; manual install |
 | <img src="./cindy-notion/assets/icon.png" width="22" alt=""> | Notion | [`cindy-notion`](./cindy-notion) | Read/write Notion pages, databases, and knowledge bases |
+| <img src="./cindy-figma/assets/icon.png" width="22" alt=""> | Figma | [`cindy-figma`](./cindy-figma) | Paste a Figma link to inspect designs, generate UI code from layouts/styles, export PNG/JPG/SVG/PDF assets, check components, and manage comments with confirmation; opt-in |
 | <img src="./cindy-web-search/assets/icon.png" width="22" alt=""> | Web Search | [`cindy-web-search`](./cindy-web-search) | Public web search (Cindy AI by default; optional user-provided Brave / Tavily / DeepSeek key), plus reading any explicitly confirmed public HTTP(S) page with a Tavily or DeepSeek key |
 | <img src="./world-bank-open-data/assets/icon.png" width="22" alt=""> | World Bank Open Data | [`world-bank-open-data`](./world-bank-open-data) | Public country, economic, social, and development indicators with no API key; staged rollout |
 | <img src="./google-gmail/assets/icon.png" width="22" alt=""> | Gmail | [`google-gmail`](./google-gmail) | Search, read, and organize Gmail, create drafts, and send messages; host-managed OAuth |
@@ -76,7 +77,9 @@ permission gate.
 | <img src="./ntfy/assets/icon.png" width="22" alt=""> | ntfy | [`ntfy`](./ntfy) | Push notifications to your phone or desktop through your own ntfy server; the access token is stored by Cindy and sent only to that server; opt-in |
 | <img src="./decision-gate/assets/icon.png" width="22" alt=""> | Decision Gate | [`decision-gate`](./decision-gate) | Decides by your rules: picks a model when a new task starts and judges before an automation or routine runs whether it needs to |
 | <img src="./agentcompass/assets/icon.png" width="22" alt=""> | AgentCompass | [`agentcompass`](./agentcompass) | Hands independent work to the model that fits it: a model profiles the task through Cindy's quick-text channel (a Cindy account is required), the built-in AgentCompass engine picks harness, model and effort from the models this Cindy can run (capability fit only: no quota economy and no fast mode), starts an ordinary Cindy task with `bypassPermissions` (Claude) / `full-access` (Codex, Pi) in the parent project directory, and collects its exact result; opt-in |
+| <img src="./wecom/assets/icon.png" width="22" alt=""> | WeCom | [`wecom`](./wecom) | Connect a WeCom smart bot for contacts, messages, docs, sheets, smartsheets, calendar, meetings, to-dos, mail, Drive, URL direct reading, help invitations, and on-demand event-driven task follow-up with conflict detection; opt-in |
 | — | Evaluation Lab | [`eval-lab`](./eval-lab) | Run real-project model evaluations with isolated Orca Workers and independent Python graders (supports built-in models and local ACP plugin engines), author private questions from selected task excerpts with 3-way calibration, and export sanitized standalone HTML results; opt-in |
+| <img src="./model-probe/assets/icon.jpg" width="22" alt=""> | Model Probe | [`model-probe`](./model-probe) | Test models individually or in a confirmed batch from the bottom status bar. Each check sends a short message in an isolated hidden task and may use quota. Opt-in. |
 
 GitHub's default-off [optional CI recovery](docs/github-ci-retry.md) can recover
 confirmed transient failures when a contributor cannot rerun Actions.
@@ -216,13 +219,15 @@ merge a higher extension version to `main` to submit it for Google review and pu
 
 **Global package publishing is enabled; CN publishing remains removed.** The
 [`Global workflow`](./.github/workflows/publish-cindy-plugins-global.yml)
-submits changed plugins on pushes to `main` and all current plugins on manual
-dispatch from `main`. PR verification and its test artifacts remain separate from
-production publishing.
+submits eligible plugins for review when their packaged files change on `main`.
+Root files such as `NOTICE` never trigger a submission or version bump on their
+own. Frozen and withdrawn plugins remain excluded. At five or more candidates,
+CI asks maintainers to check the list. A reply is optional.
 
-Restoring the workflow does not automatically publish plugins merged during the
-maintenance pause. After confirming the Global service is ready, manually dispatch
-the workflow from `main` once to include those plugins.
+Automatic submission skips pushes with no valid comparison base or changes to
+every eligible plugin. To intentionally submit all eligible plugins, run the
+workflow manually on `main` with `publish_all` checked (off by default).
+PR test packages stay separate. Resuming after a pause does not trigger a backfill.
 Publishing uses GitHub Actions OIDC (audience `cindy-plugin`) and the protected
 Plugin Platform endpoint; it must not bypass review by calling Plugin Server
 directly. Platform creates pending releases for review.

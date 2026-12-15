@@ -8,7 +8,17 @@
 
 首次发布候选版本保持 **1.0.0**。依赖配套 Cindy 的模型目录、下载、任务/团队、后台隐藏任务（`agent.hiddenTasks`）及委派 Auto 上下文接口。manifest 最低版本设为 `0.1.110`（首个支持 `agent.hiddenTasks` 的稳定版）。**选定版本不代表已确认接口支持或完成实机验证。** 合入前仍须在包含所需宿主接口的正式/Beta 发布版完成真实安装包验收。初始 provisioning 为定向空受众，不自动安装给任何用户。接口缺失时显示升级/错误提示，不退回付费模型探测。
 
-## 使用
+## Agent 对话原生使用（不依赖主页面）
+
+除主页面可视化操作外，插件完整暴露 16 个面向 Agent 的工具与 3 类静默 `routineEvents`，用户可直接在 Cindy 对话中让 Agent 完成全流程：
+
+- **查模型与查题**：`list_models` 读取本机、共享来源、同账号远程电脑及 ACP 插件引擎目录（零成本、无凭证）；`list_questions` 分组返回所有题库、待冻结草稿与精确缺测覆盖率；`inspect_question` 只读查看题面与评分规则（正在评测该题时拒绝暴露作者评分器）。
+- **跑评测与动态调配**：`start_evaluation` 复用可信后台主任务 + 隔离 Orca Worker + 独立 Python 评分管线，支持整库、题目子集、`missingOnly` 仅补测缺失与两段式下载确认；`get_evaluation_status` 实时同步并汇报各配置得分看板与 Worker 状态；`update_evaluation_models` 运行中动态增减模型；`control_evaluation` 停止、恢复、授权或切换主控任务可见性。
+- **看榜与出图分享**：`get_standings` 返回结构化排名、KPI、单题 USD 费用/耗时与成本/速度帕累托前沿推荐；`export_report` 支持按 `bankId` / `questionKey` 或 `runIds` 生成脱敏单文件 HTML，或生成 Cindy 品牌风格矢量社交分享海报（`format: "poster_svg"`，可选直存 Cindy Library）。
+- **出新题与优化已有题**：`create_question_draft` 同时支持从用户选定任务片段（`records`）新建题目，以及通过 `forkFromQuestion` 从已有题目派生新 `revision` 草稿进行优化（不修改旧冻结版本）；编辑后经 `calibrate_question` / `retry_calibration` 三组校准，向用户汇报后调用 `freeze_question` 冻结到私人题库。
+- **静默事件联动（`routineEvents`）**：支持 `eval.batch.completed`、`eval.batch.blocked` 与 `eval.calibration.completed`，供 Cindy 自动化按需订阅（无订阅时不常驻）。
+
+## 主页面使用
 
 1. 打开主页面。自动分配保存位置，无需先选择目录。
 2. 选择题库，用「＋ 添加模型」把要比较的模型加入待测列表，再为每个模型选择思考强度（可多选，支持的模型可开 Fast / Ultrafast），开始测试。支持统一模型选择器与远程来源的宿主直接弹出 Cindy 自己的模型选择器，支持全部可用模型来源：本机模型、共享供应商（`share:<id>`）、同账号远程电脑、智能路由 / 合并路由（自动锁定其解析到的具体来源，确保评测可复现）以及本机或共享/远程 ACP 插件执行引擎（如 Antigravity、DeepSeek Harness）；也可展开「从模型列表添加」搜索已连接的模型，或一键加入最近测过的配置。待测列表保存在本机，下次打开仍在。
@@ -25,10 +35,12 @@
 
 ## 题库与本地执行
 
-默认来源为 [makecindy/eval-bank](https://github.com/makecindy/eval-bank) 的[固定 Release](https://github.com/makecindy/eval-bank/releases/tag/cindy-eval-v2-20261206)，其 `index.json` 的 SHA-256（`89ec352ffc5594d149ec1f3f2b359871a4c640604dda4cb2646b541afb7cb6b4`）已内置钉死在插件中，拉取或读缓存时若哈希不符直接拒绝。自定义题库源仍严格限制为 `https://github.com/makecindy/<repo>/releases/download/<tag>/<file>` 公开 HTTPS 附件，下载前展示完整 64 位索引 SHA-256 与磁盘占用并经用户确认。默认内置的 **Cindy 实战题库**（`cindy-eval-v2-20261206`）包含 10 道来自 `makecindy/cindy` 的跨平台题目（纯 Node.js 20 以上加 Python 3，`platform: "any"`）：
+默认来源为 [makecindy/eval-bank](https://github.com/makecindy/eval-bank) 的[固定 Release](https://github.com/makecindy/eval-bank/releases/tag/cindy-eval-v4-20261212)，其 `index.json` 的 SHA-256（`dde6da9ae9136fd6aa39f9cc23181ead6b19864b214481a4bd153bc0f2ff00cb`）已内置钉死在插件中，拉取或读缓存时若哈希不符直接拒绝（同时保留 `cindy-eval-v3-20261210`、`cindy-eval-v2-20261206` 与 `eval-bank-20260925` 历史钉死记录，未改动题目的缓存与成绩自动复用）。自定义题库源仍严格限制为 `https://github.com/makecindy/<repo>/releases/download/<tag>/<file>` 公开 HTTPS 附件，下载前展示完整 64 位索引 SHA-256 与磁盘占用并经用户确认。默认内置的 **Cindy 实战题库**（`cindy-eval-v4-20261212`）包含 10 道来自 `makecindy/cindy` 的跨平台题目（纯 Node.js 20 以上加 Python 3，`platform: "any"`）：
 
-- 4 道连续数值优化题（`mode: "metric"`，支持前置正确性门禁、线性/对数连续计分与内存/加速比/配额等原始物理指标展示）和 3 道复杂根因修复题，均来自已合并的真实修复。
-- 3 道真实负载优化题：会话归档无损压缩、跨设备同步、弱网中继调度。数据来自实机真实负载（已脱敏的真实任务导出、手机会话录制、实测中继链路）。现行方案记 0 分，达到测得的物理或信息下限记满分，模型越强分数越高。
+- 3 道连续数值优化题（`mode: "metric"`，支持前置正确性门禁、线性/对数连续计分与加速比/重复构建/API 配额等原始指标展示）和 2 道复杂根因与协议保真题（Codex Namespace 工具重名消解、Anthropic ↔ Responses 流式桥接状态机保真），均来自 Cindy 真实模块与修复。
+- 5 道真实负载优化题：多 Worker DAG 调度、会话归档无损压缩、跨设备同步、弱网中继调度与 14 天多账号配额及 Prompt Cache 省钱路由仿真。现行方案记 0 分，达到测得的物理或信息下限记满分，模型越强分数越高。
+
+开始评测前支持点「选择题目」自选任意子集，或一键点「仅补测缺失」只跑当前待测配置尚未有有效成绩的题目（未改动题目自动沿用已有成绩与缓存）。
 
 每题 1 分：数值题从现行基线到目标连续计分；根因题按考核点完成度计分；正确性门禁不过记 0 分。未测齐与环境无效单列。若后续增设其他官方题库，仍可通过 `bank/official.json`（并在 `node/online.cjs` 内置钉死值）扩展；旧题库的历史成绩在历史页按原来源单独保留，不与新题库混算。
 

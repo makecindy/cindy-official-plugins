@@ -50,6 +50,7 @@
 | <img src="./cindy-mermaid/assets/icon.jpg" width="22" alt=""> | Mermaid | [`cindy-mermaid`](./cindy-mermaid) | Mermaid 图表源码规范化与常见语法修复 |
 | <img src="./cindy-ping/assets/icon.png" width="22" alt=""> | Cindy Ping | [`cindy-ping`](./cindy-ping) | 可配置桌面表情轮盘，向项目、会话或伙伴投递；仅 macOS 14+；手动安装 |
 | <img src="./cindy-notion/assets/icon.png" width="22" alt=""> | Notion | [`cindy-notion`](./cindy-notion) | Notion 页面、数据库与知识库读写 |
+| <img src="./cindy-figma/assets/icon.png" width="22" alt=""> | Figma | [`cindy-figma`](./cindy-figma) | 把 Figma 链接发给 Cindy，直接看设计稿、照着写页面代码、导出 PNG/SVG 切图、查组件与色值，并在确认后整理或回复评论；自选安装 |
 | <img src="./cindy-web-search/assets/icon.png" width="22" alt=""> | Web Search | [`cindy-web-search`](./cindy-web-search) | 公网搜索（默认 Cindy AI，可选用户自备 Brave / Tavily / DeepSeek Key），以及使用 Tavily 或 DeepSeek Key 读取用户明确确认的任意公开 HTTP(S) 网页正文 |
 | <img src="./world-bank-open-data/assets/icon.png" width="22" alt=""> | 世界银行公开数据 | [`world-bank-open-data`](./world-bank-open-data) | 无需 API Key，查询全球国家、经济、社会与发展指标；定向灰度 |
 | <img src="./google-gmail/assets/icon.png" width="22" alt=""> | Gmail | [`google-gmail`](./google-gmail) | 搜索、阅读、整理 Gmail 邮件，生成草稿或发送邮件；授权由宿主托管 |
@@ -69,7 +70,9 @@
 | <img src="./ntfy/assets/icon.png" width="22" alt=""> | ntfy | [`ntfy`](./ntfy) | 通过你自己的 ntfy 服务器向手机或电脑发送推送通知；访问令牌由 Cindy 保管，只发送给对应服务器；自选安装 |
 | <img src="./decision-gate/assets/icon.png" width="22" alt=""> | 决策闸门 | [`decision-gate`](./decision-gate) | 按你写的规则开新任务时选模型，并在自动化和例行任务运行前判断要不要跑 |
 | <img src="./agentcompass/assets/icon.png" width="22" alt=""> | AgentCompass | [`agentcompass`](./agentcompass) | 把独立工作交给最合适的模型：通过 Cindy 的 quick-text 通道由模型为任务做画像（需要 Cindy 账号），内置 AgentCompass 引擎在这台 Cindy 能运行的模型中选出 harness、模型与档位（仅按能力匹配，不做额度经济，也没有 fast 模式），在父项目目录以 `bypassPermissions`（Claude）/ `full-access`（Codex、Pi）启动普通 Cindy 任务并取回确切结果；自选安装 |
+| <img src="./wecom/assets/icon.png" width="22" alt=""> | 企业微信 | [`wecom`](./wecom) | 连接企业微信智能机器人，支持通讯录、消息、文档、表格、智能表格、日程、会议、待办、邮件、微盘、链接直达、求助邀请与按需长连接自动跟进（含冲突检测）；自选安装 |
 | — | 评测工坊 | [`eval-lab`](./eval-lab) | 用真实项目题目、隔离 Orca Worker 与独立 Python 评分器横向评测本机模型（支持内置模型与本机 ACP 插件引擎），支持从选定任务片段出题、三组校准并导出脱敏单文件 HTML 成绩；自选安装 |
+| <img src="./model-probe/assets/icon.jpg" width="22" alt=""> | 模型测活 | [`model-probe`](./model-probe) | 从底部状态栏打开「测试连接」，可单测或确认后批量测试。每次通过独立隐藏任务发送一条短消息，可能消耗额度。自选安装。 |
 
 GitHub 的[可选 CI 恢复](docs/github-ci-retry.zh-CN.md)默认关闭，可在贡献者无权重跑
 Actions 时，为已确认的临时故障提供有限恢复途径。
@@ -184,11 +187,13 @@ Chrome 扩展使用独立的[商店自动发布流程](./docs/chrome-webstore-pu
 
 **海外推包已启用，国内推包逻辑保持移除。**
 [海外 Workflow](./.github/workflows/publish-cindy-plugins-global.yml)
-在 `main` push 时提交变更插件，从 `main` 手动触发时提交全部当前插件。
-PR 验证和测试包产物与生产推包保持隔离。
+只在 `main` 上提交自身随包文件有变化的插件，排除冻结和已撤回的插件。
+单独修改根目录的 `NOTICE` 等文件不会触发提审或升版。
+候选插件达到 5 个时，CI 提醒维护者核对名单，回复自愿。
 
-恢复 Workflow 不会自动补发维护期间合入的插件。确认海外服务已就绪后，应从 `main`
-手动触发一次全量推包，以覆盖这些插件。推包使用 GitHub Actions OIDC
+无法确认比较基线或变更覆盖全部可发插件时，跳过自动提审。确需全量提审时，
+在 `main` 手动运行工作流并勾选默认关闭的 `publish_all`。
+PR 测试包与生产推包保持隔离。恢复工作流后不会自动补发。推包使用 GitHub Actions OIDC
 （audience `cindy-plugin`）访问受保护的 Plugin Platform 端点，不允许绕过审核直连
 Plugin Server；Platform 创建待审核 release。
 

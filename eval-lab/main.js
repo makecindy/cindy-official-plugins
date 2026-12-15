@@ -1,4 +1,85 @@
 const configIdentity=c=>JSON.stringify([c.model,c.harness,c.provider,c.effort,c.agentDeviceId||'',c.fast==='ultrafast'?'ultrafast':c.fast===true?'fast':'']);
+const isShareDeviceId=v=>typeof v==='string'&&v.startsWith('share:');
+const subscriptionProviderFamily=p=>p==='anthropic'||/^anthropic-sub-[a-f0-9]{8}$/.test(p||'')?'anthropic':p==='openai'||/^openai-sub-[a-f0-9]{8}$/.test(p||'')?'openai':null;
+const providerMatches=(exp,act)=>{if(exp===act)return true;const ef=subscriptionProviderFamily(exp),af=subscriptionProviderFamily(act);return Boolean(ef&&ef===af);};
+const deviceMatches=(exp,act)=>{if(act===undefined)return true;const e=exp||null,a=act||null;if(e===a)return true;return !isShareDeviceId(e)&&!isShareDeviceId(a);};
+const COORDINATOR_ADMISSION_ROUTE_CODES=new Set(['ROUTE_UNAVAILABLE','PROVIDER_ROUTE_UNAVAILABLE','SUBSCRIPTION_ACCOUNT_LIMITED','ACCOUNT_LIMITED','PLAN_EXHAUSTED','PROVIDER_UNAVAILABLE','MODEL_UNAVAILABLE','DEVICE_OFFLINE','NO_AVAILABLE_ACCOUNT']);
+const COORDINATOR_NON_RETRYABLE_CODES=new Set(['DELIVERY_UNKNOWN','PERMISSION_DENIED','TASK_BUSY','REQUEST_KEY_CONFLICT']);
+const isCoordinatorAdmissionRouteError=e=>Boolean(e?.code&&COORDINATOR_ADMISSION_ROUTE_CODES.has(String(e.code)));
+const isCoordinatorRouteOrQuotaError=e=>{
+ if(e?.code&&COORDINATOR_NON_RETRYABLE_CODES.has(String(e.code)))return false;
+ if(isCoordinatorAdmissionRouteError(e))return true;
+ const msg=String(e?.message||''),code=String(e?.code||'');
+ return /usage.?limit|rate.?limit|quota|429|SUBSCRIPTION_ACCOUNT_LIMITED|ACCOUNT_LIMITED|PLAN_EXHAUSTED|exhausted|cooldown|PROVIDER_UNAVAILABLE|MODEL_UNAVAILABLE|ROUTE_UNAVAILABLE|DEVICE_OFFLINE|NO_AVAILABLE_ACCOUNT/i.test(code+' '+msg);
+};
+const CONFIG_COOLDOWN_MS=300000;
+function noteConfigOutcome(j,cfg,outcome,now=Date.now()){
+ if(!j||!cfg)return;
+ const key=configIdentity(cfg);
+ j.configHealth=j.configHealth&&typeof j.configHealth==='object'?j.configHealth:{};
+ const cur=j.configHealth[key]||{consecutiveErrors:0,totalErrors:0,cooldownUntil:0};
+ if(outcome==='ok'){
+  if(cur.consecutiveErrors||cur.cooldownUntil)j.configHealth[key]={...cur,consecutiveErrors:0,cooldownUntil:0,lastOkAt:now};
+  return;
+ }
+ const consecutiveErrors=(cur.consecutiveErrors||0)+1;
+ j.configHealth[key]={consecutiveErrors,totalErrors:(cur.totalErrors||0)+1,lastErrorAt:now,cooldownUntil:consecutiveErrors>=2?now+CONFIG_COOLDOWN_MS:0};
+}
+function configHealthTier(j,cfg){
+ const h=j?.configHealth?.[configIdentity(cfg)];
+ if(!h||!h.consecutiveErrors)return 0;
+ return h.consecutiveErrors>=2?2:1;
+}
+function isConfigCooling(j,cfg,now=Date.now()){
+ const h=j?.configHealth?.[configIdentity(cfg)];
+ return Boolean(h&&h.consecutiveErrors>=2&&Number.isFinite(h.cooldownUntil)&&h.cooldownUntil>now);
+}
+function selectFairAssignments(j,wave,pending,activeWorkers,available,now=Date.now()){
+ if(!available||!pending.length)return [];
+ const st=wave.state;
+ const activeByConfig=new Map();
+ const activeLabels=new Set((activeWorkers||[]).map(w=>w.label));
+ for(const item of wave.items){
+  if(!activeLabels.has(workerLabel(item.runId)))continue;
+  const k=configIdentity(item.config);
+  activeByConfig.set(k,(activeByConfig.get(k)||0)+1);
+ }
+ const penalties=st.dispatchPenalties&&typeof st.dispatchPenalties==='object'?st.dispatchPenalties:{};
+ const ordered=pending.map((item,index)=>{
+  const k=configIdentity(item.config);
+  return {item,index,timing:Number(isTimingSensitiveQuestion(item)),penalty:Number(penalties[k]||0),tier:configHealthTier(j,item.config)};
+ }).sort((a,b)=>(a.timing-b.timing)||(a.penalty-b.penalty)||(a.tier-b.tier)||(a.index-b.index));
+ const chosen=[],chosenByConfig=new Map();
+ const hasHealthyPending=ordered.some(x=>x.penalty===0&&x.tier<2);
+ for(const entry of ordered){
+  if(chosen.length>=available)break;
+  const k=configIdentity(entry.item.config);
+  const inFlight=(activeByConfig.get(k)||0)+(chosenByConfig.get(k)||0);
+  if(entry.tier>=2){
+   if(inFlight>=1)continue;
+   if(hasHealthyPending&&isConfigCooling(j,entry.item.config,now))continue;
+  }
+  chosen.push(entry.item);
+  chosenByConfig.set(k,(chosenByConfig.get(k)||0)+1);
+ }
+ return chosen;
+}
+function pickHealthyCoordinatorConfigs(j,wave,items){
+ const seen=new Set(),candidates=[];
+ const add=cfg=>{if(!cfg)return;const k=configIdentity(cfg);if(seen.has(k))return;seen.add(k);candidates.push(cfg);};
+ const leadItem=items.find(x=>!doneItem(x)&&!x.cancelRequested)||items[0];
+ const primaryCfg=j.items[0]?.config;
+ const primaryStillActive=primaryCfg&&j.items.some(x=>!x.removedByUser&&configIdentity(x.config)===configIdentity(primaryCfg));
+ if(wave.id&&primaryStillActive&&configHealthTier(j,primaryCfg)===0)add(primaryCfg);
+ if(!wave.id&&leadItem?.config&&configHealthTier(j,leadItem.config)===0)add(leadItem.config);
+ for(const x of items){if(!doneItem(x)&&!x.cancelRequested&&configHealthTier(j,x.config)===0)add(x.config);}
+ for(const x of j.items){if(!x.removedByUser&&configHealthTier(j,x.config)===0)add(x.config);}
+ if(wave.id&&primaryStillActive)add(primaryCfg);
+ if(leadItem?.config)add(leadItem.config);
+ for(const x of items)add(x.config);
+ for(const x of j.items)if(!x.removedByUser)add(x.config);
+ return candidates;
+}
 const DETERMINISTIC_PERF_QUESTIONS=new Set(['perf-github-api-budget']);
 const questionBaseId=q=>String(q||'').split(':').pop().split('@')[0];
 const isTimingSensitiveQuestion=item=>{const qid=questionBaseId(item?.question);return qid.startsWith('perf-')&&!DETERMINISTIC_PERF_QUESTIONS.has(qid);};
@@ -60,6 +141,13 @@ function clearTerminalResidue(j,waves){
  for(const item of j.items)if(doneItem(item)){delete item.waitReason;delete item.deferredTimingGrade;}
 }
 const hasUngradedSubmission=item=>!doneItem(item)&&item.terminalReceipt?.status==='done'&&acceptedWorkerConfig(item,item.terminalReceipt.acceptedConfig,item.terminalReceipt.workingDir);
+async function maybeCleanupWorkspace(item,{allowCancelled=false}={}){
+ if(!item?.runId||item.workspaceCleaned)return;
+ try{
+  const res=await node('cleanup_workspace',{runId:item.runId,...(allowCancelled?{allowCancelled:true}:{})});
+  if(res?.cleaned)item.workspaceCleaned=true;
+ }catch{}
+}
 async function gradeDeferredTimingItems(j){
  const deferred=j.items.filter(x=>x.deferredTimingGrade&&!x.cancelRequested&&hasUngradedSubmission(x));
  if(!deferred.length)return;
@@ -71,10 +159,14 @@ async function gradeDeferredTimingItems(j){
   j.phase='grading';j.currentRunId=item.runId;await saveBatch(j);channel.postMessage({type:'job-progress',job:jobView(j)});
   try{
    applyAssessment(item,await node('grade',{runId:item.runId,receipt:{...item.terminalReceipt,channel:'Orca Worker'}}));
+   if(item.status==='graded'){noteConfigOutcome(j,item.config,'ok');const waveSt=waveById.get(item.waveId||null)?.state;if(waveSt?.dispatchPenalties)delete waveSt.dispatchPenalties[configIdentity(item.config)];}
    delete item.qualityReviewError;
    if(item.result&&['graded','environment_invalid'].includes(item.result.status)&&!item.qualityReviewed){
     try{applyAssessment(item,await node('reconcile_result',{runId:item.runId,receipt:item.terminalReceipt}),item.status);item.qualityReviewed=true;delete item.qualityReviewError;}
     catch(e){item.qualityReviewError='诊断复核暂未完成：'+e.message;}
+   }
+   if(item.released&&item.qualityReviewed&&item.result&&['graded','environment_invalid'].includes(item.result.status)){
+    await maybeCleanupWorkspace(item);
    }
    await saveBatch(j);
   }catch(e){
@@ -94,15 +186,25 @@ async function settleWorkers(j,team,wave,{otherActiveWorkers=0}={}){
    try{applyAssessment(item,await node('grade',{runId:item.runId,receipt:{...item.terminalReceipt,channel:'Orca Worker'}}));delete item.qualityReviewError;await saveBatch(j);}
    catch(e){if(isTransientReadError(e))throw e;item.error='评分受阻：'+e.message;}
   }
-  for(const item of items){const w=team.workers.find(w=>w.label===workerLabel(item.runId));if(w){item.telemetry={acceptedAt:w.acceptedAt,startedAt:w.startedAt,completedAt:workerCompletedAt(w),timingBasis:w.timingBasis,usage:w.usage};if(typeof w.effort==='string'&&w.effort.trim())item.observedEffort=w.effort.trim();}}
+  for(const item of items){const w=team.workers.find(w=>w.label===workerLabel(item.runId));if(w){item.telemetry={acceptedAt:w.acceptedAt,startedAt:w.startedAt,completedAt:workerTerminalAt(w),timingBasis:w.timingBasis,usage:w.usage};if(typeof w.effort==='string'&&w.effort.trim())item.observedEffort=w.effort.trim();}}
   // Settle items explicitly removed by the user mid-run without grading or polluting results.
-  for(const item of items.filter(x=>(x.cancelRequested&&!doneItem(x))||(x.status==='cancelled'&&x.removedByUser&&!x.result))){
+  for(const item of items.filter(x=>(x.cancelRequested&&!doneItem(x))||(x.status==='cancelled'&&x.removedByUser&&!['graded','environment_invalid'].includes(x.result?.status)))){
    const matches=team.workers.filter(w=>w.label===workerLabel(item.runId));
-   if(!matches.length){if(item.cancelRequested){item.status='cancelled';delete item.cancelRequested;delete item.deferredTimingGrade;delete item.waitReason;delete item.error;}continue;}
+   if(!matches.length){
+    if(item.cancelRequested){item.status='cancelled';delete item.cancelRequested;delete item.deferredTimingGrade;delete item.waitReason;delete item.error;}
+    if(item.releaseRejectedAt){delete item.releaseReason;delete item.releaseRejectedAt;}
+    if(item.status==='cancelled'&&item.prepared&&!item.workerId)await maybeCleanupWorkspace(item,{allowCancelled:true});
+    continue;
+   }
    const w=matches[0];item.workerId=w.worker_id;item.taskId=w.session_id;
    if(!workerPending(w)){
     item.status='cancelled';delete item.cancelRequested;delete item.deferredTimingGrade;delete item.waitReason;delete item.error;
-    if(workerCompletedAt(w)&&!item.released){try{const release=await cindy.tasks.releaseWorker({taskId:coordTaskId,workerId:w.worker_id,completedAt:workerCompletedAt(w)});if(release?.ok)item.released=true;}catch{}}
+    const releaseAt=workerTerminalAt(w);
+    if(releaseAt&&!item.released&&item.releaseRejectedAt!==releaseAt){
+     try{const release=await cindy.tasks.releaseWorker({taskId:coordTaskId,workerId:w.worker_id,completedAt:releaseAt});if(release?.ok){item.released=true;delete item.releaseReason;delete item.releaseRejectedAt;}}
+     catch(e){if(e?.code==='PERMISSION_DENIED'||isTransientReadError(e))throw e;if(isUnreleasableTerminalError(w,e))item.releaseRejectedAt=releaseAt;}
+    }
+    if(item.released)await maybeCleanupWorkspace(item,{allowCancelled:true});
    }else{item.cancelRequested=true;if(item.status==='cancelled')item.status='running';item.waitReason='正在停止该作答';}
   }
   for(const item of items.filter(x=>!doneItem(x)&&!x.released&&!x.cancelRequested&&!x.deferredTimingGrade)){
@@ -113,7 +215,9 @@ async function settleWorkers(j,team,wave,{otherActiveWorkers=0}={}){
    const observedDevice=w.agentDeviceId!==undefined?w.agentDeviceId:w.agent_device_id;
    const observedConfig={model:w.model,agentKind:w.agent_kind,effort:w.effort||'default',providerId:w.providerId,fastMode:w.fastMode,permissionMode:w.permissionMode,...(observedDevice!==undefined?{agentDeviceId:observedDevice||null}:{})};
    if(!acceptedWorkerConfig(item,observedConfig,w.working_dir)){
-    item.status='blocked';item.error='Worker 实际配置或目录不匹配，未计分';continue;
+    item.status='blocked';item.error='Worker 实际配置或目录不匹配，未计分';
+    if(!item.healthErrorNoted){item.healthErrorNoted=true;noteConfigOutcome(j,item.config,'error');}
+    continue;
    }
    if(workerCompletedAt(w)&&w.status==='done'&&!workerPending(w)){
     await refreshWorkerInterruptions(item,w.session_id,coordTaskId);
@@ -126,9 +230,9 @@ async function settleWorkers(j,team,wave,{otherActiveWorkers=0}={}){
     }
     try{if(unavailable)throw unavailable;await evaluationPreflight();}catch(e){unavailable=e;item.status='completed';continue;}
     j.phase='grading';j.currentRunId=item.runId;await saveBatch(j);channel.postMessage({type:'job-progress',job:jobView(j)});
-    try{applyAssessment(item,await node('grade',{runId:item.runId,receipt}));}
+    try{applyAssessment(item,await node('grade',{runId:item.runId,receipt}));if(item.status==='graded'){noteConfigOutcome(j,item.config,'ok');const waveSt=(wave?wave.state:j);if(waveSt.dispatchPenalties)delete waveSt.dispatchPenalties[configIdentity(item.config)];}}
     catch(e){if(isTransientReadError(e))throw e;item.status='blocked';item.error='评分受阻：'+e.message;}
-   }else if(w.status==='error'){item.status='blocked';item.error='Worker 异常结束，保留作答，未计分';}
+   }else if(w.status==='error'){item.status='blocked';item.error='Worker 异常结束，保留作答，未计分';if(!item.healthErrorNoted){item.healthErrorNoted=true;noteConfigOutcome(j,item.config,'error');}}
    else {delete item.error;item.status=w.waitingForUser?'awaiting_confirmation':w.queue_paused?'queue_paused':w.is_working?'running':w.queued_count?'queued':'pending';item.waitReason=w.waitingForUser?'等待自动审批或用户确认':w.queue_paused?'队列已暂停':w.is_working?'模型正在执行':w.queued_count?'宿主排队中':'等待终态核对';}
   }
   delete j.currentRunId;
@@ -144,17 +248,32 @@ async function settleWorkers(j,team,wave,{otherActiveWorkers=0}={}){
    const matches=team.workers.filter(w=>w.label===workerLabel(item.runId));
    const w=matches.length===1?matches[0]:null;
    if(j.status==='stopping'&&w?.status==='done'&&!item.result&&!item.deferredTimingGrade)continue;
-   if(item.status==='cancelled'&&item.removedByUser&&!item.result)continue;
-   if(w&&(item.result||item.status==='blocked'||item.deferredTimingGrade)&&!item.released&&w.worker_id===item.workerId&&w.session_id===item.taskId&&workerCompletedAt(w)&&!workerPending(w)){
+   if(item.status==='cancelled'&&item.removedByUser&&!['graded','environment_invalid'].includes(item.result?.status))continue;
+   const releaseAt=w?workerTerminalAt(w):null;
+   if(w&&(item.result||item.status==='blocked'||item.deferredTimingGrade)&&!item.released&&w.worker_id===item.workerId&&w.session_id===item.taskId&&releaseAt&&!workerPending(w)){
     // Persist the failure and exact observed terminal before freeing its slot.
     const terminalDevice=w.agentDeviceId!==undefined?w.agentDeviceId:w.agent_device_id;
     if(!item.deferredTimingGrade||!item.terminalReceipt){
-     item.terminalReceipt={...item.telemetry,workerId:w.worker_id,sessionId:w.session_id,completedAt:workerCompletedAt(w),status:w.status,provenance:'host-team-observed',acceptedConfig:{model:w.model,agentKind:w.agent_kind,effort:w.effort||'default',providerId:w.providerId,fastMode:w.fastMode,permissionMode:w.permissionMode,...(terminalDevice!==undefined?{agentDeviceId:terminalDevice||null}:{})},workingDir:w.working_dir,...(item.interruptions?{interruptions:item.interruptions}:{})};
+     item.terminalReceipt={...item.telemetry,workerId:w.worker_id,sessionId:w.session_id,completedAt:releaseAt,status:w.status,provenance:'host-team-observed',acceptedConfig:{model:w.model,agentKind:w.agent_kind,effort:w.effort||'default',providerId:w.providerId,fastMode:w.fastMode,permissionMode:w.permissionMode,...(terminalDevice!==undefined?{agentDeviceId:terminalDevice||null}:{})},workingDir:w.working_dir,...(item.interruptions?{interruptions:item.interruptions}:{})};
     }
     if(!item.result&&!item.deferredTimingGrade){const result=await node('record_failure',{runId:item.runId,reason:item.error,receipt:item.terminalReceipt});if(['graded','environment_invalid'].includes(result.status))applyAssessment(item,result);else item.result=result;}
     await saveBatch(j);
-    const release=await cindy.tasks.releaseWorker({taskId:coordTaskId,workerId:w.worker_id,completedAt:workerCompletedAt(w)});
-    if(release.ok){item.released=true;await saveBatch(j);}else item.releaseReason=release.message;
+    if(item.releaseRejectedAt!==releaseAt){
+     try{
+      const release=await cindy.tasks.releaseWorker({taskId:coordTaskId,workerId:w.worker_id,completedAt:releaseAt});
+      if(release?.ok){item.released=true;delete item.releaseReason;delete item.releaseRejectedAt;await saveBatch(j);}
+      else {item.releaseReason=release?.message||'Worker could not be released';await saveBatch(j);}
+     }catch(e){
+      if(e?.code==='PERMISSION_DENIED'||isTransientReadError(e))throw e;
+      item.releaseReason=e?.message||'Worker could not be released';
+      if(isUnreleasableTerminalError(w,e))item.releaseRejectedAt=releaseAt;
+      await saveBatch(j);
+     }
+    }
+   }
+   if(item.released&&!item.workspaceCleaned&&!item.deferredTimingGrade&&((item.result&&['graded','environment_invalid'].includes(item.result.status)&&item.qualityReviewed)||(item.result?.status==='failed'&&item.terminalReceipt?.status==='error'))){
+    await maybeCleanupWorkspace(item);
+    if(item.workspaceCleaned)await saveBatch(j);
    }
   }
   if(unavailable)throw unavailable;
@@ -168,26 +287,76 @@ function effortMatches(expected,actual,agentKind){
 function routeMatches(expected,actual){
  if(!actual)return false;
  const expectedDevice=expected.agentDeviceId||null;
- // Current Cindy Host getTeam() may omit agentDeviceId; enforce strictly whenever present.
- if(actual.agentDeviceId!==undefined&&(actual.agentDeviceId||null)!==expectedDevice)return false;
- return Object.keys(expected).every(key=>key==='agentDeviceId'?true:key==='agentKind'?normAgentKind(expected[key])===normAgentKind(actual[key]):key==='effort'?effortMatches(expected[key],actual[key],expected.agentKind):actual[key]===expected[key]);
+ // Allow Cindy Host own-device & same-subscription-family failover; still reject mismatched share:* devices and different/BYOK providers.
+ if(!deviceMatches(expectedDevice,actual.agentDeviceId))return false;
+ return Object.keys(expected).every(key=>key==='agentDeviceId'?true:key==='providerId'?providerMatches(expected[key],actual[key]):key==='agentKind'?normAgentKind(expected[key])===normAgentKind(actual[key]):key==='effort'?effortMatches(expected[key],actual[key],expected.agentKind):actual[key]===expected[key]);
+}
+function sameExactRoute(expected,actual){
+ if(!expected||!actual)return false;
+ const expDev=expected.agentDeviceId||null,actDev=actual.agentDeviceId||null;
+ const expFast=expected.fastMode==='ultrafast'?'ultrafast':expected.fastMode===true;
+ const actFast=actual.fastMode==='ultrafast'?'ultrafast':actual.fastMode===true;
+ return normAgentKind(expected.agentKind)===normAgentKind(actual.agentKind)&&expected.providerId===actual.providerId&&expected.model===actual.model&&effortMatches(expected.effort,actual.effort,expected.agentKind)&&expFast===actFast&&expDev===actDev;
 }
 function acceptedWorkerConfig(item,route,workingDir){
  // Batches pinned to a team Worker permission only score Workers that really ran with it.
  return routeMatches(taskRoute(item.config),route)&&(!item.permissionMode||route.permissionMode===item.permissionMode)&&workingDir===item.prepared?.workspace;
 }
-const pendingWorkerRelease=(j,team)=>j.items.some(item=>item.terminalReceipt&&item.workerId&&!item.released&&team.workers.some(w=>w.worker_id===item.workerId));
+const workerCompletedAt=w=>w.status==='done'?(w.lastTurnEndedAt||w.completedAt||null):null;
+const workerTerminalAt=w=>w.status==='done'?(w.lastTurnEndedAt||w.completedAt||null):(w.failedAt||w.lastTurnEndedAt||w.completedAt||null);
+const UNRELEASABLE_SLOTS_MSG='部分失败 Worker 无法自动释放槽位，已暂停派发；请升级 Cindy 或移除该模型后继续，已有成绩已保存。';
+const WORKER_CONFIRMATION_MSG='部分作答 Worker 正在等待你的确认。请在侧栏打开评测主任务查看对应 Worker 处理确认；插件不会代替你批准或自动催办。';
+const IDLE_UNSETTLED_SLOTS_MSG='部分 Worker 结束本轮后未产生有效终态且占满槽位（可能是审批超时被取消，或旧版 Cindy 未识别异常终态）。请打开评测主任务检查对应 Worker，或升级 Cindy 后重试；已有成绩已保存。';
+const isStalledIdleWorker=(w,now)=>!workerPending(w)&&w.status==='idle'&&!workerCompletedAt(w)&&!w.failedAt&&Number.isFinite(w.lastTurnStartedAt)&&w.lastTurnStartedAt>0&&Number.isFinite(w.lastTurnEndedAt)&&w.lastTurnEndedAt>=w.lastTurnStartedAt&&now-w.lastTurnEndedAt>30000;
+const isUnreleasableTerminalError=(w,e)=>w.status!=='done'&&(e?.code==='STALE_REVISION'||/Worker has no matching (?:successful|terminal) completion/i.test(e?.message||''));
+const pendingWorkerRelease=(j,team)=>j.items.some(item=>{
+ if(!item.terminalReceipt||!item.workerId||item.released)return false;
+ if(item.status==='cancelled'&&item.removedByUser&&!['graded','environment_invalid'].includes(item.result?.status))return false;
+ const w=team.workers.find(x=>x.worker_id===item.workerId);
+ if(!w)return false;
+ const releaseAt=workerTerminalAt(w);
+ return !(item.releaseRejectedAt&&releaseAt&&item.releaseRejectedAt===releaseAt);
+});
 const workerLabel=runId=>'eval-'+runId.replaceAll('-','').slice(0,27);
 const workerPending=w=>!!(w.is_working||w.queued_count||w.queue_paused||w.waitingForUser);
-const workerCompletedAt=w=>w.lastTurnEndedAt||w.completedAt;
 const terminalRun=r=>['completed','failed','cancelled','interrupted'].includes(r.status);
 // Coordinator owns Orca dispatch. The plugin only prepares, observes and grades.
 async function coordinatorMessage(j,text,key,wave){
  const st=wave?wave.state:j,prefix=wave?wave.requestPrefix:j.id;
- const task=await cindy.tasks.get({taskId:st.coordinator.taskId});
+ let currentTask=await cindy.tasks.get({taskId:st.coordinator.taskId});
  if(key!=='stop'&&(await config()).batch?.stopRequestedAt)throw Error('EVAL_STOP_REQUESTED');
- const run=await cindy.tasks.send({taskId:task.taskId,expectedRevision:task.revision,requestKey:prefix+':'+key,text});
- st.controlRun=run;await saveBatch(j);return run;
+ try{
+  const run=await cindy.tasks.send({taskId:currentTask.taskId,expectedRevision:currentTask.revision,requestKey:prefix+':'+key,text});
+  st.controlRun=run;await saveBatch(j);return run;
+ }catch(e){
+  if(key==='stop'||!isCoordinatorAdmissionRouteError(e))throw e;
+  const caps=await hostCaps();
+  if(!hostSupportsSetModel(caps)){e.coordinatorQuotaRetryable=true;throw e;}
+  const curRoute=currentTask?.resolvedConfig||st.coordinator?.resolvedConfig||st.coordinatorRoute||null;
+  const alts=pickHealthyCoordinatorConfigs(j,wave||{id:null,state:j,items:j.items},wave?wave.items:j.items)
+   .filter(cfg=>!curRoute||!sameExactRoute(taskRoute(cfg),curRoute));
+  for(let i=0;i<alts.length;i++){
+   try{
+    if((await config()).batch?.stopRequestedAt)throw Error('EVAL_STOP_REQUESTED');
+    if(!Number.isSafeInteger(currentTask?.revision))currentTask=await cindy.tasks.get({taskId:st.coordinator.taskId});
+    const nextRoute=taskRoute(alts[i]);
+    const switched=await cindy.tasks.setModel({taskId:currentTask.taskId,expectedRevision:currentTask.revision,route:nextRoute});
+    const updatedTask=switched?.task;
+    if(!updatedTask||updatedTask.taskId!==currentTask.taskId||!Number.isSafeInteger(updatedTask.revision))throw Error('主任务切换模型失败，未返回有效任务状态');
+    currentTask=updatedTask;
+    st.coordinator=updatedTask;
+    st.coordinatorRoute=updatedTask.resolvedConfig||nextRoute;
+    await saveBatch(j);
+    if((await config()).batch?.stopRequestedAt)throw Error('EVAL_STOP_REQUESTED');
+    const run=await cindy.tasks.send({taskId:updatedTask.taskId,expectedRevision:updatedTask.revision,requestKey:prefix+':'+key,text});
+    st.controlRun=run;await saveBatch(j);return run;
+   }catch(retryErr){
+    if(retryErr?.message==='EVAL_STOP_REQUESTED'||!isCoordinatorAdmissionRouteError(retryErr))throw retryErr;
+   }
+  }
+  e.coordinatorQuotaRetryable=true;
+  throw e;
+ }
 }
 async function revealCoordinator(j,wave){
  const st=wave?wave.state:j;
@@ -218,7 +387,7 @@ async function advanceCoordinator(j){
   const waves=batchWaves(j),wanted=batchPermission(j);
   const permMessage=wanted==='bypassPermissions'?'开启完全权限后，主任务和 Worker 不再逐项审批，直接继续评测。':j.permissionPinned?'启用 Auto 自动审批后，主任务和 Worker 将按此权限继续评测。':'启用 Auto 自动审批后，主任务按此权限继续评测；Worker 沿用 Cindy 的 Worker 默认权限。';
   if(j.items.every(doneItem)&&waves.every(w=>!w.state.controlRun&&!w.state.plan)){
-   j.status=j.items.some(x=>x.status==='graded')?'completed':'cancelled';j.phase=j.status;j.message=j.status==='cancelled'?'已移除全部待测模型，评测已停止。':'';clearTerminalResidue(j,waves);await saveBatch(j);return jobView(j);
+   j.status=j.items.some(x=>x.status==='graded')?'completed':'cancelled';j.phase=j.status;j.message=j.status==='cancelled'?'已移除全部待测模型，评测已停止。':'';clearTerminalResidue(j,waves);await saveBatch(j);return finishBatchView(j);
   }
   const permissionWaves=[],readyWaves=[];
   for(const wave of waves){
@@ -227,11 +396,27 @@ async function advanceCoordinator(j){
    if(!st.coordinator){
     await evaluationPreflight();
     const caps=await hostCaps();
-    const leadItem=items.find(x=>!doneItem(x)&&!x.cancelRequested)||items[0];
-    const primaryCfg=j.items[0]?.config;
-    const primaryStillActive=primaryCfg&&j.items.some(x=>!x.removedByUser&&configIdentity(x.config)===configIdentity(primaryCfg));
-    const coordCfg=wave.id&&primaryStillActive?primaryCfg:leadItem.config;
-    st.coordinator=await cindy.tasks.create({requestKey:wave.id?(j.id+':coordinator:'+wave.id):(j.id+':coordinator'),title:(wave.id?'评测主任务（追加） · ':'评测主任务 · ')+items.length+' 份作答',route:taskRoute(coordCfg),isolatedWorkspace:true,...(caps.hiddenTasks===true?{hidden:true}:{}),...(wave.id&&caps.createPermissionMode===true?{permissionMode:wanted}:{})});
+    const candidates=pickHealthyCoordinatorConfigs(j,wave,items);
+    const baseKey=wave.id?(j.id+':coordinator:'+wave.id):(j.id+':coordinator');
+    const title=(wave.id?'评测主任务（追加） · ':'评测主任务 · ')+items.length+' 份作答';
+    let created=null,createdRoute=null,lastErr=null;
+    for(let i=0;i<candidates.length;i++){
+     try{
+      const route=taskRoute(candidates[i]);
+      created=await cindy.tasks.create({requestKey:i===0?baseKey:(baseKey+':alt:'+i),title,route,isolatedWorkspace:true,...(caps.hiddenTasks===true?{hidden:true}:{}),...(wave.id&&caps.createPermissionMode===true?{permissionMode:wanted}:{})});
+      createdRoute=route;
+      break;
+     }catch(e){
+      lastErr=e;
+      if(!isCoordinatorRouteOrQuotaError(e)||i===candidates.length-1){
+       if(isCoordinatorRouteOrQuotaError(e))e.coordinatorQuotaRetryable=true;
+       throw e;
+      }
+     }
+    }
+    st.coordinator=created;
+    if(created?.resolvedConfig||createdRoute)st.coordinatorRoute=created?.resolvedConfig||createdRoute;
+    if(!st.coordinator&&lastErr)throw lastErr;
     await saveBatch(j);
    }
    st.coordinator=await cindy.tasks.get({taskId:st.coordinator.taskId});
@@ -239,7 +424,7 @@ async function advanceCoordinator(j){
    // Auto batches may keep a Full access coordinator: the team still pins its Workers to Auto.
    if(!(granted===wanted||(wanted==='auto'&&j.permissionPinned&&granted==='bypassPermissions'))){
     permissionWaves.push(wave);
-    if(waves.length===1){j.phase='permission';j.message=permMessage;await saveBatch(j);return jobView(j);}
+    if(waves.length===1){j.phase='permission';j.message=permMessage;await saveBatch(j);return finishBatchView(j);}
     continue;
    }
    if(!st.coordinator.workingDir)throw Error('评测主任务目录不可用，请检查任务目录后重试；已有作答保留。');
@@ -278,30 +463,36 @@ async function advanceCoordinator(j){
   for(const wave of [...readyWaves,...permissionWaves.filter(w=>w.state.team)]){
    const st=wave.state,team=await cindy.tasks.getTeam({taskId:st.coordinator.taskId});
    if(!team.ok)throw Error('无法核对协同状态');
-   st.capacity=team.capacity;st.coordinatorUsage=team.coordinatorUsage;st.leadWorking=!!team.leadWorking;st.waitingForUser=!!team.waitingForUser;
+   st.capacity=team.capacity;st.coordinatorUsage=team.coordinatorUsage;st.leadWorking=!!team.leadWorking;
    const activeWorkers=team.workers.filter(workerPending);
-   if(permissionWaves.includes(wave)){preObserved.push({wave,team,blocked:true,activeWorkers});continue;}
+   const waitingWorkers=team.workers.filter(w=>!!w.waitingForUser);
+   st.waitingForUser=!!team.waitingForUser||waitingWorkers.length>0;
+   if(permissionWaves.includes(wave)){preObserved.push({wave,team,blocked:true,activeWorkers,waitingWorkers});continue;}
    if(team.waitingForUser){
     await revealCoordinator(j,wave);
-    if(waves.length===1){j.phase='awaiting_confirmation';j.message='评测主任务正在等待你的确认。请在侧栏打开评测主任务处理确认；插件不会代替你批准或自动催办。';await saveBatch(j);return jobView(j);}
-    preObserved.push({wave,team,waiting:true,activeWorkers});continue;
+    if(waves.length===1){j.phase='awaiting_confirmation';j.message='评测主任务正在等待你的确认。请在侧栏打开评测主任务处理确认；插件不会代替你批准或自动催办。';await saveBatch(j);return finishBatchView(j);}
+    preObserved.push({wave,team,waiting:true,activeWorkers,waitingWorkers});continue;
    }
+   if(waitingWorkers.length>0)await revealCoordinator(j,wave);
    if(j.status!=='stopping'&&await coordinatorApprovalBlocked(j,wave)){
-    if(waves.length===1)return jobView(j);
-    preObserved.push({wave,team,blocked:true,activeWorkers});continue;
+    if(waves.length===1)return finishBatchView(j);
+    preObserved.push({wave,team,blocked:true,activeWorkers,waitingWorkers});continue;
    }
-   preObserved.push({wave,team,activeWorkers,runnable:true});
+   preObserved.push({wave,team,activeWorkers,waitingWorkers,runnable:true});
   }
   const totalActive=preObserved.reduce((n,o)=>n+o.activeWorkers.length,0);
   const observed=[];
   for(const o of preObserved){
    if(!o.runnable){observed.push(o);continue;}
-   const {wave,team,activeWorkers}=o;
+   const {wave,team,activeWorkers,waitingWorkers}=o;
    await settleWorkers(j,team,wave,{otherActiveWorkers:totalActive});
-   const pending=wave.items.filter(x=>!doneItem(x)&&!x.cancelRequested&&!x.deferredTimingGrade&&x.prepared&&x.status!=='blocked'&&!team.workers.some(w=>w.label===workerLabel(x.runId)));
+   const pending=wave.items.filter(x=>!doneItem(x)&&!x.cancelRequested&&!x.deferredTimingGrade&&x.prepared&&x.status!=='blocked'&&!team.workers.some(w=>w.label===workerLabel(x.runId))).sort((a,b)=>Number(isTimingSensitiveQuestion(a))-Number(isTimingSensitiveQuestion(b)));
    const cancelActive=wave.items.filter(x=>x.cancelRequested&&!doneItem(x)).map(x=>team.workers.find(w=>w.label===workerLabel(x.runId))).filter(w=>w&&workerPending(w)).map(w=>w.label);
+   const archiveRejected=wave.items.filter(x=>x.removedByUser&&x.status==='cancelled'&&!x.released&&x.releaseRejectedAt)
+    .filter(x=>team.workers.some(w=>w.worker_id===x.workerId&&w.session_id===x.taskId&&w.label===workerLabel(x.runId)&&workerTerminalAt(w)===x.releaseRejectedAt))
+    .map(x=>x.workerId);
    const teamRemaining=Math.max(0,(team.capacity?.remainingSlots??1)+wave.items.filter(x=>x.released&&team.workers.some(w=>w.worker_id===x.workerId)).length);
-   observed.push({wave,team,activeWorkers,pending,cancelActive,teamRemaining,quota:0});
+   observed.push({wave,team,activeWorkers,waitingWorkers,pending,cancelActive:[...cancelActive,...archiveRejected],archiveRejected,teamRemaining,quota:0});
   }
   if(totalActive===0)await gradeDeferredTimingItems(j);
   const runnable=observed.filter(o=>!o.waiting&&!o.blocked);
@@ -317,10 +508,15 @@ async function advanceCoordinator(j){
   let stalled=false;
   for(const o of runnable){
    const {wave,team,activeWorkers,pending,cancelActive,quota:available}=o,st=wave.state;
-   const assignments=pending.slice(0,available).map(x=>({label:workerLabel(x.runId),runId:x.runId,config:x.config,workspace:x.prepared.workspace,prompt:x.prepared.prompt}));
+   const assignNow=Date.now();
+   const selectedPending=selectFairAssignments(j,wave,pending,activeWorkers,available,assignNow);
+   const selectedRunIds=new Set(selectedPending.map(x=>x.runId));
+   const assignments=selectedPending.map(x=>({label:workerLabel(x.runId),runId:x.runId,config:x.config,workspace:x.prepared.workspace,prompt:x.prepared.prompt}));
    if(assignments.length)await evaluationPreflight();
    const schedule=await node('coordinator_state',{id:wave.planId,workspace:st.coordinator.workingDir,assignments,active:activeWorkers.map(w=>({label:w.label,workerId:w.worker_id})),settled:wave.items.filter(x=>doneItem(x)||x.deferredTimingGrade).map(x=>({label:workerLabel(x.runId),status:x.status})),capacity:{limit,available}});
-   for(const item of pending)item.waitReason=available?'等待主任务派发':'等待可用 Worker 槽位';
+   for(const item of pending){
+    item.waitReason=!selectedRunIds.has(item.runId)&&(configHealthTier(j,item.config)>=2||isConfigCooling(j,item.config,assignNow))?'同配置连续受阻，已降级让路并等待探活':available?'等待主任务派发':'等待可用 Worker 槽位';
+   }
    let sentThisTick=false;
    if(cancelActive.length){
     const cancelSig=JSON.stringify(cancelActive);
@@ -334,27 +530,50 @@ async function advanceCoordinator(j){
    }
    if(sentThisTick){
    }else if(!st.controlRun){
-    if(wave.items.some(x=>!doneItem(x)&&!x.cancelRequested)){await coordinatorMessage(j,st.plan.prompt,'start',wave);st.schedulerVersion=2;st.scheduleSignature=JSON.stringify(assignments.map(x=>x.label));}
+    if(wave.items.some(x=>!doneItem(x)&&!x.cancelRequested)){await coordinatorMessage(j,st.plan.prompt,'start',wave);st.schedulerVersion=2;st.scheduleSignature=JSON.stringify(assignments.map(x=>x.label));st.lastCheckAt=Date.now();}
    }else if(st.schedulerVersion!==2){
     if(pending.length||activeWorkers.length)await coordinatorMessage(j,'协调计划位于 '+JSON.stringify(st.plan.path)+'。改用程序调度清单：每次创建前读取 '+JSON.stringify(schedule.path)+'，仅派发 assignments，禁止重建 active/settled。插件确认交卷和评分后自动释放槽位；保留现有作答，不自行归档或重新作答。','scheduler-workspace-v1',wave);
     st.schedulerVersion=2;
    }else if(!team.leadWorking&&assignments.length){
     const signature=JSON.stringify(assignments.map(x=>x.label));
     if(signature!==st.scheduleSignature||Date.now()-(st.lastCheckAt||0)>120000){
-     if(signature===st.scheduleSignature&&(st.checks||0)>=3){stalled=true;if(waves.length===1){j.phase='blocked';j.message='派发尚未确认，已暂停自动催办；现有作答保留。';await saveBatch(j);return jobView(j);}continue;}
+     if(signature===st.scheduleSignature&&(st.checks||0)>=3){
+      const stalledKeys=new Set(assignments.map(x=>configIdentity(x.config)));
+      const hasAlternatePending=pending.some(x=>!stalledKeys.has(configIdentity(x.config)));
+      if(hasAlternatePending&&(st.dispatchRotations||0)<6){
+       st.dispatchPenalties=st.dispatchPenalties&&typeof st.dispatchPenalties==='object'?st.dispatchPenalties:{};
+       const maxPenalty=Math.max(0,...Object.values(st.dispatchPenalties).map(n=>Number(n)||0));
+       for(const k of stalledKeys)st.dispatchPenalties[k]=maxPenalty+1;
+       const rotated=selectFairAssignments(j,wave,pending,activeWorkers,available,Date.now());
+       const rotatedAssignments=rotated.map(x=>({label:workerLabel(x.runId),runId:x.runId,config:x.config,workspace:x.prepared.workspace,prompt:x.prepared.prompt}));
+       const rotatedSig=JSON.stringify(rotatedAssignments.map(x=>x.label));
+       if(rotatedAssignments.length&&rotatedSig!==signature){
+        st.dispatchRotations=(st.dispatchRotations||0)+1;
+        st.checks=0;st.scheduleSignature=rotatedSig;st.lastCheckAt=Date.now();st.checkSequence=(st.checkSequence||0)+1;
+        const rotatedSchedule=await node('coordinator_state',{id:wave.planId,workspace:st.coordinator.workingDir,assignments:rotatedAssignments,active:activeWorkers.map(w=>({label:w.label,workerId:w.worker_id})),settled:wave.items.filter(x=>doneItem(x)||x.deferredTimingGrade).map(x=>({label:workerLabel(x.runId),status:x.status})),capacity:{limit,available}});
+        await coordinatorMessage(j,'先前待派发配置多次未成功启动，已调整优先顺序。请读取最新调度清单 '+JSON.stringify(rotatedSchedule.path)+'，核对现有 label 后优先派发 assignments。容量不足等待回报；不要重发 active/settled。','schedule-'+st.checkSequence,wave);
+        continue;
+       }
+      }
+      stalled=true;if(waves.length===1){j.phase='blocked';j.message='派发尚未确认，已暂停自动催办；现有作答保留。';await saveBatch(j);return finishBatchView(j);}continue;
+     }
      st.checks=signature===st.scheduleSignature?(st.checks||0)+1:0;st.scheduleSignature=signature;st.lastCheckAt=Date.now();st.checkSequence=(st.checkSequence||0)+1;
      await coordinatorMessage(j,'读取最新调度清单 '+JSON.stringify(schedule.path)+'，核对现有 label 后只派发 assignments。容量不足等待回报；不要重发 active/settled。','schedule-'+st.checkSequence,wave);
     }
    }
   }
-  const anyWaiting=observed.some(o=>o.waiting),anyBlocked=observed.some(o=>o.blocked);
+  const anyWaiting=observed.some(o=>o.waiting),anyWorkerWaiting=observed.some(o=>o.waitingWorkers?.length>0),anyBlocked=observed.some(o=>o.blocked);
   const anyLeadWorking=observed.some(o=>o.team.leadWorking),anyPendingRelease=runnable.some(o=>pendingWorkerRelease({items:o.wave.items},o.team));
-  j.leadWorking=anyLeadWorking;j.waitingForUser=anyWaiting;
+  const waitingForArchive=runnable.some(o=>o.archiveRejected.length&&o.pending.length&&o.teamRemaining===0);
+  const now=Date.now();
+  const stalledIdleWaves=runnable.filter(o=>o.team.workers.some(w=>isStalledIdleWorker(w,now)));
+  j.leadWorking=anyLeadWorking;j.waitingForUser=anyWaiting||anyWorkerWaiting;
   if(permissionWaves.length){j.phase='permission';j.message=permMessage;}
   else if(anyWaiting){j.phase='awaiting_confirmation';j.message='评测主任务正在等待你的确认。请在侧栏打开评测主任务处理确认；插件不会代替你批准或自动催办。';}
+  else if(anyWorkerWaiting){j.phase='awaiting_confirmation';j.message=WORKER_CONFIRMATION_MSG;}
   else if(anyBlocked){j.phase='blocked';}
   else if(stalled){j.phase='blocked';j.message='派发尚未确认，已暂停自动催办；现有作答保留。';}
-  else if(anyPendingRelease){j.phase='coordinating';j.message='正在确认 Worker 槽位释放，已有成绩已保存。';}
+  else if(anyPendingRelease||(!totalActive&&runnable.every(o=>o.quota===0)&&waitingForArchive)){j.phase='coordinating';j.message='正在确认 Worker 槽位释放，已有成绩已保存。';}
   else if(j.items.every(doneItem)&&!totalActive&&!anyLeadWorking){
    if(j.items.every(x=>x.status==='cancelled'&&x.removedByUser)){j.status='cancelled';j.phase='cancelled';j.message='已移除全部待测模型，评测已停止。';}
    else{j.status='completed';j.phase='completed';j.qualityVersion=1;j.message=j.items.some(x=>x.status==='environment_invalid')?'本批已结束；环境受阻的作答不计入正式总分。':'';}
@@ -364,14 +583,83 @@ async function advanceCoordinator(j){
    if(j.items.every(x=>doneItem(x)||!x.prepared)){j.status='completed';j.phase='completed';j.qualityVersion=1;j.message='本批已结束，未准备的作答未运行、未计分。修复准备错误后可对遗漏题目开始新评测；已有成绩保留。';clearTerminalResidue(j,waves);}
    else {j.status='needs_attention';j.phase='blocked';j.message='部分作答受阻，已有成绩已保存。';}
   }
+  else if(!totalActive&&!anyLeadWorking&&runnable.every(o=>o.quota===0)&&j.items.some(x=>x.releaseRejectedAt&&!x.released)&&j.items.some(x=>!doneItem(x)&&!x.cancelRequested&&x.status!=='blocked')){
+   j.phase='blocked';j.message=UNRELEASABLE_SLOTS_MSG;
+  }
+  else if(!totalActive&&!anyLeadWorking&&runnable.every(o=>o.quota===0)&&stalledIdleWaves.length>0&&j.items.some(x=>!doneItem(x)&&!x.cancelRequested&&x.status!=='blocked')){
+   for(const o of stalledIdleWaves){
+    await revealCoordinator(j,o.wave);
+    for(const w of o.team.workers.filter(w=>isStalledIdleWorker(w,now))){
+     const item=o.wave.items.find(x=>!doneItem(x)&&!x.cancelRequested&&workerLabel(x.runId)===w.label);
+     if(item)item.waitReason='Worker 未返回有效终态，等待检查或处理';
+    }
+   }
+   j.phase='blocked';j.message=IDLE_UNSETTLED_SLOTS_MSG;
+  }
   else {j.phase=totalActive?'answering':'coordinating';j.message='主任务按调度清单并行派发，交卷后独立评分并释放槽位。';}
-  delete j.retryAt;delete j.readRetryCount;await saveBatch(j);
+  delete j.retryAt;delete j.readRetryCount;delete j.coordinatorQuotaRetries;await saveBatch(j);
  }catch(e){if(e.message==='EVAL_STOP_REQUESTED')return stopBatch(j);await recordBatchError(j,e);}
- return jobView(j);
+ return finishBatchView(j);
 }
 
 const channel=new BroadcastChannel('eval-lab');
 const inflight=new Map();
+const emittedRoutineIds=new Set();
+let routineSubscriptions=[],routineTimer=null,routineListeningReported=false;
+async function emitRoutineEvent(type,deliveryId,subject,data){
+ if(typeof cindy.routines?.request!=='function')return;
+ if(!deliveryId||emittedRoutineIds.has(deliveryId))return;
+ emittedRoutineIds.add(deliveryId);
+ if(emittedRoutineIds.size>500)emittedRoutineIds.delete(emittedRoutineIds.values().next().value);
+ try{
+  await cindy.routines.request({action:'publish',event:{id:deliveryId,type,occurredAt:Date.now(),subject:String(subject||type).slice(0,200),data}});
+ }catch{}
+}
+function notifyBatchRoutineEvents(j){
+ if(!j||typeof cindy.routines?.request!=='function')return;
+ const active=j.items.filter(x=>!(x.status==='cancelled'&&x.removedByUser));
+ const base=active.length?active:j.items;
+ const gradedCount=base.filter(x=>x.status==='graded').length;
+ const failedCount=base.filter(x=>x.status==='failed').length;
+ const invalidCount=base.filter(x=>x.status==='environment_invalid').length;
+ if(j.status==='completed'||j.status==='cancelled'){
+  void emitRoutineEvent('eval.batch.completed','batch-completed:'+j.id,j.status==='completed'?`评测批次已完成（${gradedCount}/${base.length} 已评分）`:'评测批次已停止',{batchId:j.id,status:j.status,total:base.length,finished:base.filter(doneItem).length,gradedCount,failedCount,invalidCount});
+ }else if(['blocked','awaiting_confirmation','permission'].includes(j.phase)||j.status==='needs_attention'){
+  const doneCount=base.filter(doneItem).length;
+  void emitRoutineEvent('eval.batch.blocked',`batch-blocked:${j.id}:${j.status}:${j.phase}:${doneCount}`,`评测批次需要关注（${j.phase}）`,{batchId:j.id,phase:j.phase,status:j.status,message:String(j.message||'').slice(0,500)});
+ }
+}
+function finishBatchView(j){
+ notifyBatchRoutineEvents(j);
+ return jobView(j);
+}
+function notifyCalibrationRoutineEvent(idVal,revision,result){
+ if(!result?.checkId||typeof cindy.routines?.request!=='function')return;
+ void emitRoutineEvent('eval.calibration.completed','calibration:'+result.checkId,`题目 ${idVal}@${revision} 校准${result.ok?'通过':'未通过'}`,{questionId:String(idVal),revision:String(revision),checkId:String(result.checkId),passed:result.ok===true});
+}
+function updateRoutinePolling(){
+ const want=routineSubscriptions.length>0&&typeof setInterval==='function';
+ if(!want&&routineTimer){clearInterval(routineTimer);routineTimer=null;return;}
+ if(want&&!routineTimer){
+  routineTimer=setInterval(async()=>{
+   try{
+    const c=await config();
+    if(['running','stopping'].includes(c.batch?.status))await advanceBatch();
+   }catch{}
+  },15000);
+ }
+}
+async function syncRoutineSubscriptions(list){
+ routineSubscriptions=Array.isArray(list)?list:[];
+ updateRoutinePolling();
+ if(routineSubscriptions.length>0&&!routineListeningReported&&typeof cindy.routines?.request==='function'){
+  routineListeningReported=true;
+  try{await cindy.routines.request({action:'status',status:'listening'});}catch{routineListeningReported=false;}
+ }
+}
+if(typeof cindy.routines?.request==='function'){
+ void cindy.routines.request({action:'subscriptions'}).then(res=>{if(res?.ok&&Array.isArray(res.subscriptions))return syncRoutineSubscriptions(res.subscriptions);}).catch(()=>{});
+}
 function draftIdentifier(x){if(typeof x!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/.test(x))throw Error('Invalid identifier');return x;}
 async function checked(p){const r=await p;if(!r||!r.ok)throw Error(r?.message||r?.errorCode||'Host request failed');return r;}
 const isTransientReadError=e=>e?.message==='读取身份校验失败(目标 identity 不一致)';
@@ -393,6 +681,10 @@ async function recordBatchError(j,e){
  if(isTransientReadError(e)||e.evaluationUnavailable){
   j.readRetryCount=(j.readRetryCount||0)+1;j.retryAt=Date.now()+Math.min(60000,5000*2**Math.min(j.readRetryCount-1,4));
   j.phase='recovering';j.message=e.evaluationUnavailable?e.message:'进度读取暂时冲突，正在自动恢复；已有作答和成绩保留。';
+ }else if((e.coordinatorQuotaRetryable||isCoordinatorRouteOrQuotaError(e))&&(j.coordinatorQuotaRetries||0)<8){
+  j.coordinatorQuotaRetries=(j.coordinatorQuotaRetries||0)+1;
+  j.retryAt=Date.now()+Math.min(300000,15000*2**Math.min(j.coordinatorQuotaRetries-1,4));
+  j.phase='recovering';j.message='主任务当前账号或路由暂时受限，将自动重试恢复；已有作答和成绩保留。';
  }else {j.phase='blocked';j.message=e.message;}
  await saveBatch(j);
 }
@@ -420,7 +712,7 @@ async function node(method,args={},callId,downloadTokens){
   return request('calibrate_finish',{checkId});
  }
  return request(method,args);}
-const DEFAULT_INDEX='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json';
+const DEFAULT_INDEX='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v4-20261212/index.json';
 const DEFAULT_BANK_DESCRIPTION='跨平台，数值优化与根因修复，独立验收';
 const DEFAULT_BANK_NOTE='每题 1 分：数值题从现行基线到目标连续计分，其中真实负载优化题的目标是测得的物理或信息下限；根因题按考核点完成度计分；正确性门禁不过记 0 分。';
 const defaultCatalog=fetch('bank/catalog.json').then(r=>{if(!r.ok)throw Error('Default catalog unavailable');return r.json();});
@@ -431,6 +723,9 @@ async function questionSource(key,c){const b=(await officialCatalog).find(b=>b.q
 function expectedFor(url,expectedIndexId,expectedIndexIds){const id=expectedIndexIds&&typeof expectedIndexIds==='object'&&Object.hasOwn(expectedIndexIds,url)?expectedIndexIds[url]:expectedIndexId;return typeof id==='string'&&id?id:undefined;}
 function progress(message){channel.postMessage({type:'progress',message});}
 let downloadCancelled=false,downloadBusy=false,activeDownload=null,activeInstall=null;
+let regradeBusy=false,regradeCancelled=false,regradeState=null;
+// Held for the whole storage prune so regrades, new batches and deletions cannot race snapshot removal.
+let storageBusy=false;
 async function cancelPreparation(){
  downloadCancelled=true;
  const download=activeDownload,install=activeInstall;
@@ -598,6 +893,8 @@ let hostCapabilities=null;
 // Host capabilities are fixed for one plugin process; only a successful read is cached.
 async function hostCaps(){if(hostCapabilities)return hostCapabilities;if(typeof cindy.tasks?.capabilities!=='function')return {};try{hostCapabilities=await cindy.tasks.capabilities()||null;}catch{return {};}return hostCapabilities||{};}
 const hostSupportsOpenTask=caps=>typeof cindy.tasks?.open==='function'&&(!Array.isArray(caps?.operations)||caps.operations.includes('open'));
+const hostSupportsSetModel=caps=>typeof cindy.tasks?.setModel==='function'&&Array.isArray(caps?.operations)&&caps.operations.includes('setModel');
+const hostSupportsArchivedTeamWorkers=caps=>caps?.teamArchivedWorkers===true;
 async function permissionModes(){const c=await hostCaps();return c.teamWorkerPermissions===true&&c.fullAccessWriteRequest===true?['auto','bypassPermissions']:['auto'];}
 const batchPermission=j=>j?.permissionMode==='bypassPermissions'?'bypassPermissions':'auto';
 function taskRoute(c){return {agentKind:c.harness==='claude-code'?'cc':c.harness,providerId:c.provider,model:c.model,effort:c.harness==='acp'&&c.effort==='default'?'':c.effort,fastMode:c.fast==='ultrafast'?'ultrafast':c.fast===true,...(c.agentDeviceId?{agentDeviceId:c.agentDeviceId}:{})};}
@@ -613,7 +910,16 @@ function jobView(j){
   const wLead=(wBase[0]||w.items[0])?.config;
   return {taskId:w.state.coordinator.taskId,waveIndex:w.index,title:w.state.coordinator.title||((w.index?'评测主任务（追加） · ':'评测主任务 · ')+wBase.length+' 份作答'),hidden:w.state.coordinator.hidden===true,status:w.state.coordinator.status||'active',leadWorking:w.state.leadWorking===true,waitingForUser:w.state.waitingForUser===true,activeCount:wBase.filter(x=>!doneItem(x)&&!x.cancelRequested).length,totalCount:wBase.length,model:wLead?.model||null};
  });
- return {id:j.id,permissionMode:j.permissionMode||null,permissionPinned:!!j.permissionPinned,capacity:j.capacity,coordinatorUsage:usage,concurrency:j.concurrency??null,canModifyModels:j.mode==='coordinator'&&j.status==='running'&&!j.stopRequestedAt,wavesCount:coordWaves.length,coordinators,coordinatorTaskId:j.coordinator?.taskId,coordinator:j.coordinator?{taskId:j.coordinator.taskId,title:coordWaves.length>1?('评测主任务 · '+countBase.length+' 份作答'):(j.coordinator.title||('评测主任务 · '+countBase.length+' 份作答')),hidden:coordWaves.length?coordWaves.every(w=>w.state.coordinator.hidden===true):j.coordinator.hidden===true,status:j.coordinator.status||'active',permissionMode:j.coordinator.permissionMode||null,leadWorking:anyLeadWorking,waitingForUser:anyWaitingForUser,model:lead?.model||null,effort:lead?.effort||null,harness:lead?.harness||null,provider:lead?.provider||null,...(lead?.agentDeviceId?{agentDeviceId:lead.agentDeviceId}:{}),fast:lead?.fast==='ultrafast'?'ultrafast':lead?.fast===true}:null,currentRunId:j.currentRunId,status:j.status,phase:j.phase||'preparing',total:countBase.length,finished:countBase.filter(doneItem).length,message:j.message||'',items:j.items.map(x=>{
+ const counts={
+  graded:countBase.filter(x=>x.status==='graded').length,
+  running:countBase.filter(x=>!x.cancelRequested&&['running','queued','grading','awaiting_confirmation','queue_paused'].includes(x.status)).length,
+  deferredTiming:countBase.filter(x=>x.deferredTimingGrade&&x.status!=='blocked'&&!doneItem(x)&&!x.cancelRequested).length,
+  pending:countBase.filter(x=>!doneItem(x)&&!x.cancelRequested&&!x.deferredTimingGrade&&['pending','completed'].includes(x.status)).length,
+  blocked:countBase.filter(x=>x.status==='blocked').length,
+  failed:countBase.filter(x=>x.status==='failed').length,
+  environmentInvalid:countBase.filter(x=>x.status==='environment_invalid').length,
+ };
+ return {id:j.id,permissionMode:j.permissionMode||null,permissionPinned:!!j.permissionPinned,capacity:j.capacity,coordinatorUsage:usage,concurrency:j.concurrency??null,canModifyModels:j.mode==='coordinator'&&j.status==='running'&&!j.stopRequestedAt,wavesCount:coordWaves.length,coordinators,coordinatorTaskId:j.coordinator?.taskId,coordinator:j.coordinator?{taskId:j.coordinator.taskId,title:coordWaves.length>1?('评测主任务 · '+countBase.length+' 份作答'):(j.coordinator.title||('评测主任务 · '+countBase.length+' 份作答')),hidden:coordWaves.length?coordWaves.every(w=>w.state.coordinator.hidden===true):j.coordinator.hidden===true,status:j.coordinator.status||'active',permissionMode:j.coordinator.permissionMode||null,leadWorking:anyLeadWorking,waitingForUser:anyWaitingForUser,model:lead?.model||null,effort:lead?.effort||null,harness:lead?.harness||null,provider:lead?.provider||null,...(lead?.agentDeviceId?{agentDeviceId:lead.agentDeviceId}:{}),fast:lead?.fast==='ultrafast'?'ultrafast':lead?.fast===true}:null,currentRunId:j.currentRunId,status:j.status,phase:j.phase||'preparing',total:countBase.length,finished:countBase.filter(doneItem).length,counts,message:j.message||'',items:j.items.map(x=>{
   const execEff=x.result?.executedEffort||(x.observedEffort&&x.observedEffort!=='default'&&x.observedEffort!==x.config.effort?x.observedEffort:null);
   return {question:x.question,model:x.config.model,effort:x.config.effort,...(execEff?{executedEffort:execEff}:{}),harness:x.config.harness,provider:x.config.provider,...(x.config.agentDeviceId?{agentDeviceId:x.config.agentDeviceId}:{}),...(x.config.fast==='ultrafast'?{fast:'ultrafast'}:x.config.fast===true?{fast:true}:{}),...(x.cancelRequested?{cancelRequested:true}:{}),...(x.removedByUser?{removedByUser:true}:{}),...(x.deferredTimingGrade?{deferredTimingGrade:true}:{}),status:x.status,taskId:x.task?.taskId||x.taskId,runId:x.runId,error:x.error,qualityReviewError:x.qualityReviewError,waitReason:x.waitReason,telemetry:x.telemetry,released:x.released,...(x.result?{score:x.result.score??null,scoreExact:x.result.scoreExact??null,...(Array.isArray(x.result.metrics)?{metrics:x.result.metrics}:{}),...(Number.isFinite(x.result.durationSeconds)?{durationSeconds:x.result.durationSeconds}:{}),...(Number.isFinite(x.result.totalTokens)&&x.result.totalTokens>0?{totalTokens:x.result.totalTokens}:{}),...(Number.isFinite(x.result.costUSD)?{costUSD:x.result.costUSD}:{}),...(x.result.interrupted?{interrupted:true,...(Number.isInteger(x.result.interruptionCount)?{interruptionCount:x.result.interruptionCount}:{}),...(Number.isFinite(x.result.interruptedGapSeconds)?{interruptedGapSeconds:x.result.interruptedGapSeconds}:{})}:{}),...(x.result.reason?{reason:x.result.reason}:{})}:{})};
  })};
@@ -640,7 +946,266 @@ async function readRecentCoordinatorMessages(taskId,maxItems=24){
  }
  return all.slice(-maxItems);
 }
-async function saveBatch(j){let stopped=false;await updateConfig(c=>{if(c.batch?.id!==j.id)throw Error('评测批次已变化');if(c.batch.stopRequestedAt){j.stopRequestedAt=c.batch.stopRequestedAt;stopped=!['stopping','cancelled'].includes(j.status);}return {...c,batch:j};});channel.postMessage({type:'job-progress',job:jobView(j)});if(stopped)throw Error('EVAL_STOP_REQUESTED');}
+function collectBatchCoordinatorTaskIds(j){
+ if(!j||j.mode!=='coordinator')return [];
+ const ids=[];
+ for(const w of batchWaves(j)){
+  const tid=w.state?.coordinator?.taskId;
+  if(typeof tid==='string'&&tid&&!ids.includes(tid))ids.push(tid);
+ }
+ return ids;
+}
+function withBatchCoordinators(c,j){
+ const next={...(c?.batchCoordinators&&typeof c.batchCoordinators==='object'&&!Array.isArray(c.batchCoordinators)?c.batchCoordinators:{})};
+ let touched=false;
+ const record=b=>{
+  if(!b?.id)return;
+  const ids=collectBatchCoordinatorTaskIds(b);
+  if(!ids.length)return;
+  const prev=Array.isArray(next[b.id]?.taskIds)?next[b.id].taskIds:[];
+  const merged=[...new Set([...prev,...ids])];
+  if(merged.length===prev.length&&merged.every((v,i)=>v===prev[i]))return;
+  next[b.id]={taskIds:merged,updatedAt:Date.now()};
+  touched=true;
+ };
+ record(c?.batch);
+ record(j);
+ if(!touched)return c?.batchCoordinators;
+ const entries=Object.entries(next).sort((a,b)=>(b[1]?.updatedAt||0)-(a[1]?.updatedAt||0)).slice(0,64);
+ return Object.fromEntries(entries);
+}
+function runAncestorChain(r,runsById){
+ const chain=[];
+ const seen=new Set();
+ let cur=r;
+ while(cur&&typeof cur.runId==='string'&&cur.runId&&!seen.has(cur.runId)&&chain.length<16){
+  seen.add(cur.runId);
+  chain.push(cur);
+  const parentId=typeof cur.regradedFromRunId==='string'&&cur.regradedFromRunId?cur.regradedFromRunId:null;
+  if(parentId&&!seen.has(parentId)&&runsById?.has(parentId)){cur=runsById.get(parentId);continue;}
+  const originId=typeof cur.originRunId==='string'&&cur.originRunId?cur.originRunId:null;
+  if(originId&&!seen.has(originId)&&runsById?.has(originId)){cur=runsById.get(originId);continue;}
+  break;
+ }
+ return chain;
+}
+function runOriginIds(r,runsById){
+ const ids=[];
+ const seen=new Set();
+ const push=id=>{if(typeof id==='string'&&id&&!seen.has(id)){seen.add(id);ids.push(id);}};
+ for(const item of runAncestorChain(r,runsById)){
+  push(item.runId);
+  if(typeof item.regradedFromRunId==='string'&&item.regradedFromRunId)push(item.regradedFromRunId);
+  if(typeof item.originRunId==='string'&&item.originRunId)push(item.originRunId);
+ }
+ return ids;
+}
+function findPricedAncestor(r,runsById,updatedResults){
+ const chain=runAncestorChain(r,runsById);
+ for(let i=1;i<chain.length;i++){
+  const anc=chain[i];
+  const updated=updatedResults?.get(anc.runId);
+  if(updated&&Number.isFinite(updated.costUSD))return updated;
+  if(Number.isFinite(anc.costUSD))return anc;
+ }
+ return null;
+}
+function buildSourceCostReceipt(src){
+ const isEst=src.costBasis==='host-session-estimate'||src.costBasis==='reference-estimate';
+ return {
+  usage:{
+   costUSD:src.costUSD,
+   approximate:isEst,
+   costBasis:isEst?'reference':'actual',
+   ...(Number.isFinite(src.totalTokens)&&src.totalTokens>0?{tokens:src.totalTokens}:{}),
+  },
+  ...(typeof src.executedEffort==='string'&&src.executedEffort.trim()?{acceptedConfig:{effort:src.executedEffort.trim()}}:{}),
+ };
+}
+function coordinatorTaskIdsForRun(c,r,runsById){
+ const ids=[];
+ const push=tid=>{if(typeof tid==='string'&&tid&&!ids.includes(tid))ids.push(tid);};
+ const chain=runsById?runAncestorChain(r,runsById):(r?[r]:[]);
+ const runIds=new Set(runOriginIds(r,runsById));
+ const batchIds=[];
+ const pushBatch=bid=>{
+  if(typeof bid!=='string'||!bid)return;
+  if(!batchIds.includes(bid))batchIds.push(bid);
+  const base=bid.replace(/-w\d+$/,'');
+  if(base&&!batchIds.includes(base))batchIds.push(base);
+ };
+ for(const item of chain){
+  pushBatch(item?.originBatchId);
+  pushBatch(item?.regradedFromBatchId);
+  pushBatch(item?.batchId);
+ }
+ const cur=c?.batch;
+ if(cur&&cur.mode==='coordinator'){
+  const item=Array.isArray(cur.items)?cur.items.find(x=>runIds.has(x.runId)):null;
+  if(item){
+   const w=batchWaves(cur).find(wv=>wv.id===(item.waveId||null));
+   push(w?.state?.coordinator?.taskId);
+   for(const tid of collectBatchCoordinatorTaskIds(cur))push(tid);
+  }else if(cur.id&&batchIds.includes(cur.id)){
+   for(const tid of collectBatchCoordinatorTaskIds(cur))push(tid);
+  }
+ }
+ const map=c?.batchCoordinators;
+ if(map&&typeof map==='object'){
+  for(const bid of batchIds){
+   if(!bid||!Array.isArray(map[bid]?.taskIds))continue;
+   for(const tid of map[bid].taskIds)push(tid);
+  }
+ }
+ return ids;
+}
+function workerMatchesRun(w,r,candidateRunIds){
+ const ids=Array.isArray(candidateRunIds)&&candidateRunIds.length?candidateRunIds:[r?.runId];
+ if(!w||!ids.some(id=>typeof id==='string'&&id&&w.label===workerLabel(id)))return false;
+ if(typeof w.model==='string'&&w.model&&r.model&&w.model!==r.model)return false;
+ if(typeof w.providerId==='string'&&w.providerId&&r.provider&&!providerMatches(r.provider,w.providerId))return false;
+ if(w.agent_kind&&r.harness&&normAgentKind(w.agent_kind)!==normAgentKind(r.harness))return false;
+ return true;
+}
+const attemptedCostSyncRuns=new Set();
+const coordinatorPolledAt=new Map();let coordinatorPollSeq=0;
+let costSyncInflight=null;
+async function refreshMissingCosts({force=false,callId,runs:providedRuns}={}){
+ const hasGetTeam=typeof cindy.tasks?.getTeam==='function';
+ if(costSyncInflight){
+  if(!force)return costSyncInflight;
+  await costSyncInflight.catch(()=>{});
+ }
+ const work=(async()=>{
+  if(force)attemptedCostSyncRuns.clear();
+  const c=await readyConfig();
+  const runs=Array.isArray(providedRuns)?providedRuns:await node('runs',{},callId);
+  const runsById=new Map((runs||[]).filter(r=>typeof r?.runId==='string'&&r.runId).map(r=>[r.runId,r]));
+  const missingRuns=(runs||[]).filter(r=>r?.status==='graded'&&typeof r.runId==='string'&&!Number.isFinite(r.costUSD));
+  const stampOf=r=>Math.max(Date.parse(r?.gradedAt||'')||0,Date.parse(r?.createdAt||'')||0);
+  const candidates=(force?missingRuns:missingRuns.filter(r=>!attemptedCostSyncRuns.has(r.runId)))
+   .sort((a,b)=>runAncestorChain(a,runsById).length-runAncestorChain(b,runsById).length||stampOf(b)-stampOf(a));
+  const includeArchived=hasGetTeam&&hostSupportsArchivedTeamWorkers(await hostCaps());
+  if(!candidates.length){
+   return {ok:true,supported:hasGetTeam,supportsArchivedWorkers:includeArchived,checkedRuns:0,updatedCount:0,stillMissingCount:missingRuns.length,checkedCoordinators:0,skippedNoCoordinator:0};
+  }
+  const byRunCoords=new Map();
+  const neededCoordinators=[];
+  const maxCoordinators=force?128:48;
+  const byRecency=[...candidates].sort((a,b)=>stampOf(b)-stampOf(a));
+  let skippedNoCoordinator=0,hasPricedAncestorCandidate=false;
+  for(const r of byRecency){
+   if(findPricedAncestor(r,runsById)){hasPricedAncestorCandidate=true;continue;}
+   if(!hasGetTeam){skippedNoCoordinator++;continue;}
+   const tids=coordinatorTaskIdsForRun(c,r,runsById);
+   if(!tids.length){skippedNoCoordinator++;continue;}
+   byRunCoords.set(r.runId,tids);
+   for(const tid of [...tids].sort((a,b)=>(coordinatorPolledAt.get(a)||0)-(coordinatorPolledAt.get(b)||0)))if(!neededCoordinators.includes(tid)&&neededCoordinators.length<maxCoordinators)neededCoordinators.push(tid);
+  }
+  if(!hasGetTeam&&!hasPricedAncestorCandidate){
+   return {ok:true,supported:false,supportsArchivedWorkers:false,checkedRuns:0,updatedCount:0,stillMissingCount:missingRuns.length,checkedCoordinators:0,skippedNoCoordinator:0};
+  }
+  if(!neededCoordinators.length&&!hasPricedAncestorCandidate){
+   return {ok:true,supported:hasGetTeam,supportsArchivedWorkers:includeArchived,checkedRuns:0,updatedCount:0,stillMissingCount:missingRuns.length,checkedCoordinators:0,skippedNoCoordinator};
+  }
+  const teams=new Map(),queriedCoordinators=new Set();
+  for(const tid of neededCoordinators){
+   queriedCoordinators.add(tid);
+   coordinatorPolledAt.set(tid,++coordinatorPollSeq);
+   if(coordinatorPolledAt.size>4000)coordinatorPolledAt.delete(coordinatorPolledAt.keys().next().value);
+   try{
+    const team=await cindy.tasks.getTeam(includeArchived?{taskId:tid,includeArchived:true}:{taskId:tid});
+    if(team?.ok&&Array.isArray(team.workers))teams.set(tid,team);
+   }catch{}
+  }
+  let checkedRuns=0,updatedCount=0;
+  const updatedResults=new Map();
+  for(const r of candidates){
+   const pricedAncestor=findPricedAncestor(r,runsById,updatedResults);
+   if(pricedAncestor){
+    checkedRuns++;
+    attemptedCostSyncRuns.add(r.runId);
+    if(attemptedCostSyncRuns.size>2000)attemptedCostSyncRuns.delete(attemptedCostSyncRuns.values().next().value);
+    try{
+     const updated=await node('reconcile_result',{runId:r.runId,usageOnly:true,receipt:buildSourceCostReceipt(pricedAncestor)},callId);
+     if(Number.isFinite(updated?.costUSD)){
+      updatedCount++;
+      updatedResults.set(r.runId,updated);
+     }
+    }catch{}
+    continue;
+   }
+   const tids=byRunCoords.get(r.runId);
+   if(!tids||!tids.some(tid=>queriedCoordinators.has(tid)))continue;
+   checkedRuns++;
+   const originIds=runOriginIds(r,runsById);
+   let matchedWorker=null;
+   for(const tid of tids){
+    const team=teams.get(tid);
+    if(!team)continue;
+    const found=team.workers.find(w=>w.status==='done'&&!workerPending(w)&&workerMatchesRun(w,r,originIds)&&Number.isFinite(w.usage?.costUSD)&&w.usage.costUSD>=0);
+    if(found){matchedWorker=found;break;}
+   }
+   if(matchedWorker||tids.every(tid=>queriedCoordinators.has(tid))){
+    attemptedCostSyncRuns.add(r.runId);
+    if(attemptedCostSyncRuns.size>2000)attemptedCostSyncRuns.delete(attemptedCostSyncRuns.values().next().value);
+   }
+   if(!matchedWorker)continue;
+   const receipt={
+    acceptedAt:matchedWorker.acceptedAt,
+    startedAt:matchedWorker.startedAt,
+    completedAt:workerTerminalAt(matchedWorker),
+    timingBasis:matchedWorker.timingBasis,
+    usage:matchedWorker.usage,
+    ...(typeof matchedWorker.effort==='string'&&matchedWorker.effort.trim()?{acceptedConfig:{effort:matchedWorker.effort.trim()}}:{}),
+   };
+   try{
+    const updated=await node('reconcile_result',{runId:r.runId,usageOnly:true,receipt},callId);
+    if(Number.isFinite(updated?.costUSD)){
+     updatedCount++;
+     updatedResults.set(r.runId,updated);
+    }
+   }catch{}
+  }
+  if(updatedResults.size>0||[...teams.values()].some(t=>Number.isFinite(t?.coordinatorUsage?.costUSD))){
+   await updateConfig(cur=>{
+    const b=cur.batch;
+    if(!b||b.mode!=='coordinator')return cur;
+    let changed=false;
+    const nextItems=Array.isArray(b.items)?b.items.map(it=>{
+     const u=updatedResults.get(it.runId);
+     if(!u)return it;
+     changed=true;
+     return {...it,result:{...(it.result||{}),...u}};
+    }):b.items;
+    let nextCoordUsage=b.coordinatorUsage;
+    const rootTeam=b.coordinator?.taskId?teams.get(b.coordinator.taskId):null;
+    if(rootTeam?.coordinatorUsage&&Number.isFinite(rootTeam.coordinatorUsage.costUSD)&&!Number.isFinite(nextCoordUsage?.costUSD)){
+     nextCoordUsage=rootTeam.coordinatorUsage;
+     changed=true;
+    }
+    let nextWaves=b.waves;
+    if(Array.isArray(b.waves)){
+     nextWaves=b.waves.map(wv=>{
+      const wt=wv.coordinator?.taskId?teams.get(wv.coordinator.taskId):null;
+      if(wt?.coordinatorUsage&&Number.isFinite(wt.coordinatorUsage.costUSD)&&!Number.isFinite(wv.coordinatorUsage?.costUSD)){
+       changed=true;
+       return {...wv,coordinatorUsage:wt.coordinatorUsage};
+      }
+      return wv;
+     });
+    }
+    return changed?{...cur,batch:{...b,items:nextItems,coordinatorUsage:nextCoordUsage,...(nextWaves?{waves:nextWaves}:{})}}:cur;
+   }).catch(()=>{});
+  }
+  return {ok:true,supported:true,supportsArchivedWorkers:includeArchived,checkedRuns,updatedCount,stillMissingCount:Math.max(0,missingRuns.length-updatedCount),checkedCoordinators:teams.size,skippedNoCoordinator};
+ })();
+ costSyncInflight=work;
+ const clear=()=>{if(costSyncInflight===work)costSyncInflight=null;};
+ work.then(clear,clear);
+ return work;
+}
+async function saveBatch(j){let stopped=false;await updateConfig(c=>{if(c.batch?.id!==j.id)throw Error('评测批次已变化');if(c.batch.stopRequestedAt){j.stopRequestedAt=c.batch.stopRequestedAt;stopped=!['stopping','cancelled'].includes(j.status);}const batchCoordinators=withBatchCoordinators(c,j);return {...c,batch:j,...(batchCoordinators?{batchCoordinators}:{})};});channel.postMessage({type:'job-progress',job:jobView(j)});if(stopped)throw Error('EVAL_STOP_REQUESTED');}
 async function assessLegacyCompletion(j,item,run){
  if(run.taskId!==item.task.taskId)throw Error('执行回执与任务不匹配');
  const route=taskRoute(item.config);if(!routeMatches(route,run.acceptedConfig))throw Error('实际执行配置与所选模型不一致，未计分');
@@ -648,6 +1213,7 @@ async function assessLegacyCompletion(j,item,run){
  await evaluationPreflight();
  j.phase='grading';await saveBatch(j);channel.postMessage({type:'job-progress',job:jobView(j)});
  applyAssessment(item,await node('grade',{runId:item.runId,receipt:{channel:'Cindy task',sessionId:run.taskId,runId:run.runId,completedAt:new Date(run.completedAt).toISOString(),acceptedAt:run.acceptedAt,execution:run.execution,acceptedConfig:run.acceptedConfig,outputMessageId:run.outputMessageId}}));
+ if(item.result&&['graded','environment_invalid'].includes(item.result.status))await maybeCleanupWorkspace(item);
  await saveBatch(j);
 }
 async function coordinatorRuns(taskId){
@@ -666,8 +1232,9 @@ async function stopBatch(j){
    await recoverLegacyRun(j,item);
    if(item.hostRun){const run=await cindy.tasks.cancel({runId:item.hostRun.runId,requestKey:j.id+':stop:'+item.runId});if(!terminalRun(run)){pending=true;continue;}if(run.status==='completed'){await assessLegacyCompletion(j,item,run);continue;}}
    item.status='cancelled';
+   await maybeCleanupWorkspace(item,{allowCancelled:true});
   }
-  j.status=pending?'stopping':'cancelled';j.phase=j.status;j.message=pending?'等待任务停止回执；已完成成绩保留。':'评测已停止，已完成成绩保留。';await saveBatch(j);return jobView(j);
+  j.status=pending?'stopping':'cancelled';j.phase=j.status;j.message=pending?'等待任务停止回执；已完成成绩保留。':'评测已停止，已完成成绩保留。';await saveBatch(j);return finishBatchView(j);
  }
  const waves=batchWaves(j),startedWaves=[];
  for(const wave of waves){
@@ -681,7 +1248,7 @@ async function stopBatch(j){
   }
   if(!unstarted&&st.coordinator?.taskId)startedWaves.push(wave);
  }
- if(!startedWaves.length){j.status='cancelled';j.phase='cancelled';j.message='已停止准备，没有派发新的作答。';for(const i of j.items.filter(x=>!doneItem(x)))i.status='cancelled';await saveBatch(j);return jobView(j);}
+ if(!startedWaves.length){j.status='cancelled';j.phase='cancelled';j.message='已停止准备，没有派发新的作答。';for(const i of j.items.filter(x=>!doneItem(x)))i.status='cancelled';await saveBatch(j);return finishBatchView(j);}
  j.status='stopping';j.phase='stopping';j.message='正在停止评测，已完成的作答和成绩保留。';await saveBatch(j);
  let allEnded=true,anyPendingRelease=false,anyLeadWorking=false,anyWaiting=false,anyActiveWorkers=false,anyUngraded=false;
  const stopObserved=[];
@@ -715,10 +1282,11 @@ async function stopBatch(j){
  }
  if(!anyActiveWorkers)await gradeDeferredTimingItems(j);
  const anyDeferredPending=j.items.some(item=>item.deferredTimingGrade&&!doneItem(item)&&!item.cancelRequested);
- if(anyUngraded||j.items.some(item=>!item.cancelRequested&&hasUngradedSubmission(item)&&(!item.deferredTimingGrade||item.status==='blocked'))){j.phase='blocked';j.message='已停止派发，已交卷作答的评分尚未完成；文件保留，请处理评分错误后重试。';await saveBatch(j);return jobView(j);}
+ if(anyUngraded||j.items.some(item=>!item.cancelRequested&&hasUngradedSubmission(item)&&(!item.deferredTimingGrade||item.status==='blocked'))){j.phase='blocked';j.message='已停止派发，已交卷作答的评分尚未完成；文件保留，请处理评分错误后重试。';await saveBatch(j);return finishBatchView(j);}
  if(allEnded&&!anyPendingRelease&&!anyLeadWorking&&!anyWaiting&&!anyActiveWorkers&&!anyDeferredPending){j.status='cancelled';j.phase='cancelled';j.message='评测已停止，已完成成绩保留。';for(const item of j.items.filter(x=>!doneItem(x)))item.status='cancelled';clearTerminalResidue(j,waves);}
+ else if(anyDeferredPending&&anyActiveWorkers)j.message='等待运行中作答结束；已有已交卷的计时题将在本机空闲后自动完成评分。';
  else j.message='等待主任务停止回执；未确认前不会开始新批次。';
- await saveBatch(j);return jobView(j);
+ await saveBatch(j);return finishBatchView(j);
 }
 let advancing=null,batchWork=Promise.resolve();
 function withBatchWork(fn){
@@ -746,7 +1314,7 @@ async function advanceBatchOnce(){
  }
  if(j.stopRequestedAt)return stopBatch(j);
  if(j.phase==='recovering'&&Date.now()<(j.retryAt||0))return jobView(j);
- const item=j.items.find(x=>!doneItem(x));if(!item){j.status='completed';await saveBatch(j);return jobView(j);}
+ const item=j.items.find(x=>!doneItem(x));if(!item){j.status='completed';await saveBatch(j);return finishBatchView(j);}
  try{
   // Unpublished single-task batches may settle existing work, but never dispatch more.
   await recoverLegacyRun(j,item);
@@ -761,9 +1329,9 @@ async function advanceBatchOnce(){
   else if(run.status==='reconciling'){item.error='宿主正在核对执行结果；不会重复发送，也不会计为零分。';}
   j.message=item.error||'';
   if(j.items.every(doneItem))j.status='completed';
-  delete j.retryAt;delete j.readRetryCount;await saveBatch(j);
+  delete j.retryAt;delete j.readRetryCount;delete j.coordinatorQuotaRetries;await saveBatch(j);
  }catch(e){if(e.message==='EVAL_STOP_REQUESTED')return stopBatch(j);await recordBatchError(j,e);}
- return jobView(j);
+ return finishBatchView(j);
 }
 let authorChecking=false;
 // Catalog entries of one index, resolved against its most recently verified cached version.
@@ -771,9 +1339,14 @@ async function indexCatalog(entries,url,bank){
  let current=[],error;
  try{current=(await node('online_cached',{url})).questions||[];}catch(e){error=e.message;}
  const questions=entries.map(d=>{
-  const version=current.find(q=>q.key===d.key),installed=version&&bank.questions.find(q=>q.key===version.installedKey);
+  const baseEntry={key:d.key,title:d.title,revision:d.revision};
+  const cachedVersion=current.find(q=>q.key===d.key);
+  const pinnedVersion=!cachedVersion&&url===DEFAULT_INDEX&&d.installedKey&&d.releaseHash&&d.distributionHash?{questionId:d.key.split('@')[0],releaseHash:d.releaseHash,distributionHash:d.distributionHash,...(d.candidateSha256?{candidateSha256:d.candidateSha256}:{}),installedKey:d.installedKey}:undefined;
+  const version=cachedVersion||pinnedVersion;
+  const installed=version&&bank.questions.find(q=>q.key===version.installedKey);
+  const candidateSha256=version?.candidateSha256||(url===DEFAULT_INDEX?d.candidateSha256:undefined)||installed?.candidateSha256;
   const sourceKeys=bank.questions.filter(q=>q.questionId===(version?.questionId||d.key.split('@')[0])&&(q.key===installed?.key||q.sourceIndexUrl===url)).map(q=>q.sourceKey).filter(Boolean);
-  return {...d,...(version||{}),sourceKeys:[...new Set(sourceKeys)],key:d.key,installedKey:installed?.key,unresolved:!version,cached:!!version};
+  return {...baseEntry,...(version||{}),...(candidateSha256?{candidateSha256}:{}),sourceKeys:[...new Set(sourceKeys)],key:d.key,installedKey:installed?.key,unresolved:!version,cached:!!cachedVersion};
  });
  return {questions,error};
 }
@@ -781,7 +1354,7 @@ async function questionCatalog(){
  const bank=await node('bank'),c=await config();
  const main=await indexCatalog(await defaultCatalog,c.indexUrl||DEFAULT_INDEX,bank),defaults=main.questions;
  const official=[];
- for(const b of await officialCatalog){const r=await indexCatalog(b.questions,b.indexUrl,bank);official.push({id:'official:'+b.id,name:b.name,description:b.description,note:b.note,error:r.error,questions:r.questions});}
+ for(const b of await officialCatalog){const r=await indexCatalog(b.questions,b.indexUrl,bank);official.push({id:'official:'+b.id,name:b.name,description:b.description,note:b.note,indexUrl:b.indexUrl,error:r.error,questions:r.questions});}
  const listed=[...defaults,...official.flatMap(b=>b.questions)];
  return {...bank,catalogError:main.error,availableQuestions:[...listed,...bank.questions],questions:[...listed,...bank.questions],defaults,official};
 }
@@ -844,7 +1417,252 @@ async function collectAuthor(a,run){
 function calibrationState(result){return {calibration:result,status:result?.ok===true?'calibrated':'failed',error:result?.ok===true?null:'校准未通过，请检查校准报告并修正草稿后重试。'};}
 async function checkAuthor(){
  if(authorChecking||authorStarting)return;const a=(await config()).author;if(authorChecking||authorStarting||!a||!a.runId||['calibrated','failed'].includes(a.status))return;
- authorChecking=true;try{const r=await cindy.tasks.getRun({runId:a.runId});delete a.error;a.status=r.status;if(r.status==='completed'){await collectAuthor(a,r);Object.assign(a,calibrationState(await node('calibrate',{id:a.id,revision:a.revision})));}else if(['failed','cancelled','interrupted'].includes(r.status))a.status='failed';await updateConfig(c=>({...c,author:a}));}catch(e){await updateConfig(c=>({...c,author:{...a,...(a.status==='completed'?{status:'failed'}:{}),error:e.message}}));}finally{authorChecking=false;}
+ authorChecking=true;try{const r=await cindy.tasks.getRun({runId:a.runId});delete a.error;a.status=r.status;if(r.status==='completed'){await collectAuthor(a,r);const cal=await node('calibrate',{id:a.id,revision:a.revision});Object.assign(a,calibrationState(cal));notifyCalibrationRoutineEvent(a.id,a.revision,cal);}else if(['failed','cancelled','interrupted'].includes(r.status))a.status='failed';await updateConfig(c=>({...c,author:a}));}catch(e){await updateConfig(c=>({...c,author:{...a,...(a.status==='completed'?{status:'failed'}:{}),error:e.message}}));}finally{authorChecking=false;}
+}
+function parseOnlineReleaseTag(url){
+ if(typeof url!=='string')return '';
+ const m=/\/releases\/download\/([^/]+)\/[^/]+$/.exec(url);
+ return m?m[1]:'';
+}
+function describeOnlineSuite(suite,url){
+ const tag=parseOnlineReleaseTag(url),raw=tag||String(suite||'');
+ let m=/^cindy-eval-v(\d+)-(\d{4})(\d{2})(\d{2})$/.exec(raw);
+ if(m){
+  const versionLabel='v'+m[1],dateLabel=`${m[2]}-${m[3]}-${m[4]}`;
+  return {versionLabel,dateLabel,fallbackName:'',sortMajor:Number(m[1]),sortDate:Number(m[2]+m[3]+m[4]),name:`Cindy 实战题库 ${versionLabel} (${dateLabel} · 历史)`};
+ }
+ m=/^cindy-eval-([a-z0-9-]+)-v(\d+)-(\d{4})(\d{2})(\d{2})$/.exec(raw);
+ if(m){
+  const versionLabel=`${m[1]}-v${m[2]}`,dateLabel=`${m[3]}-${m[4]}-${m[5]}`;
+  return {versionLabel,dateLabel,fallbackName:'',sortMajor:Number(m[2]),sortDate:Number(m[3]+m[4]+m[5]),name:`Cindy 实战题库 ${versionLabel} (${dateLabel} · 历史)`};
+ }
+ m=/^eval-bank-(\d{4})(\d{2})(\d{2})$/.exec(raw);
+ if(m){
+  const dateLabel=`${m[1]}-${m[2]}-${m[3]}`;
+  return {versionLabel:'v1',dateLabel,fallbackName:'',sortMajor:1,sortDate:Number(m[1]+m[2]+m[3]),name:`Cindy 实战题库 v1 (${dateLabel} · 历史)`};
+ }
+ const fallbackName=String(suite||tag||'').trim();
+ return {versionLabel:'',dateLabel:'',fallbackName,sortMajor:0,sortDate:0,name:`${fallbackName||'在线题库'} (历史)`};
+}
+const suiteQuestionSig=q=>JSON.stringify([q.questionId||questionBaseId(q.key),q.revision||'',q.releaseHash||'',q.distributionHash||'']);
+function buildHistoricalBanks(bank,c,runs){
+ const activeUrls=new Set([c.indexUrl||DEFAULT_INDEX,...(bank.official||[]).map(b=>b.indexUrl)].filter(Boolean));
+ const installedOnline=new Map();
+ for(const q of bank.questions||[])if(typeof q?.key==='string'&&q.key.startsWith('online:')&&!installedOnline.has(q.key))installedOnline.set(q.key,q);
+ const coveredSources=new Set([...(bank.defaults||[]),...(bank.official||[]).flatMap(b=>b.questions||[])].flatMap(q=>q.sourceKeys||[q.sourceKey]).filter(Boolean));
+ const suites=[],seenSignatures=new Set(),seenIds=new Set();
+ for(const s of Array.isArray(bank.onlineSuites)?bank.onlineSuites:[]){
+  if(!s||typeof s.indexId!=='string'||!Array.isArray(s.questions)||!s.questions.length)continue;
+  if(s.url&&activeUrls.has(s.url))continue;
+  const sig=(s.url||'')+'|'+s.questions.map(suiteQuestionSig).join(',');
+  if(seenSignatures.has(sig))continue;
+  seenSignatures.add(sig);
+  const questions=s.questions.map(q=>{
+   const installed=installedOnline.get(q.installedKey);
+   const sourceKeys=[...new Set([installed?.sourceKey,q.expectedSourceKey].filter(Boolean))];
+   for(const sk of sourceKeys)coveredSources.add(sk);
+   return {key:q.key,questionId:q.questionId||questionBaseId(q.key),title:q.title,revision:q.revision,releaseHash:q.releaseHash,distributionHash:q.distributionHash,...(installed?{installedKey:installed.key}:{}),sourceKeys};
+  });
+  const meta=describeOnlineSuite(s.suite,s.url),id='history-suite:'+s.indexId;
+  seenIds.add(id);
+  suites.push({id,name:meta.name,suite:s.suite||'',indexUrl:s.url||'',indexId:s.indexId,versionLabel:meta.versionLabel,dateLabel:meta.dateLabel,fallbackName:meta.fallbackName,historicalSuite:true,questions,_sortMajor:meta.sortMajor,_sortDate:meta.sortDate,_mtime:Number(s.mtime)||0});
+ }
+ const orphanGroups=new Map();
+ for(const q of installedOnline.values()){
+  if(!q.sourceKey||coveredSources.has(q.sourceKey))continue;
+  if(q.sourceIndexUrl&&activeUrls.has(q.sourceIndexUrl))continue;
+  const groupKey=q.sourceIndexUrl||(q.sourceSuite?'suite:'+q.sourceSuite:'');
+  if(!groupKey)continue;
+  if(!orphanGroups.has(groupKey))orphanGroups.set(groupKey,[]);
+  orphanGroups.get(groupKey).push(q);
+ }
+ for(const [,list]of orphanGroups){
+  list.sort((a,b)=>a.key.localeCompare(b.key));
+  const first=list[0],meta=describeOnlineSuite(first.sourceSuite,first.sourceIndexUrl);
+  const stableId=first.sourceIndexId||parseOnlineReleaseTag(first.sourceIndexUrl)||first.sourceSuite||first.sourceKey;
+  let id='history-suite:installed:'+stableId;
+  if(seenIds.has(id))id+=':'+first.sourceKey.slice(0,8);
+  seenIds.add(id);
+  suites.push({
+   id,
+   name:meta.name,
+   suite:first.sourceSuite||'',
+   indexUrl:first.sourceIndexUrl||'',
+   versionLabel:meta.versionLabel,
+   dateLabel:meta.dateLabel,
+   fallbackName:meta.fallbackName,
+   historicalSuite:true,
+   partialSuite:true,
+   questions:list.map(q=>({key:q.key.split(':').pop(),questionId:q.questionId||questionBaseId(q.key),title:q.title,revision:q.revision,releaseHash:q.releaseHash,distributionHash:q.distributionHash,installedKey:q.key,sourceKeys:[q.sourceKey]})),
+   _sortMajor:meta.sortMajor,_sortDate:meta.sortDate,_mtime:0,
+  });
+ }
+ const filtered=Array.isArray(runs)?suites.filter(b=>{
+  const sources=new Set(b.questions.flatMap(q=>q.sourceKeys||[q.sourceKey]).filter(Boolean));
+  const qKeys=new Set(b.questions.map(suiteQuestionSig));
+  return runs.some(r=>r?.sourceKey&&sources.has(r.sourceKey)&&qKeys.has(suiteQuestionSig(r)));
+ }):suites;
+ filtered.sort((a,b)=>(b._sortMajor-a._sortMajor)||(b._sortDate-a._sortDate)||(b._mtime-a._mtime)||a.id.localeCompare(b.id));
+ return filtered.map(({_sortMajor,_sortDate,_mtime,...rest})=>rest);
+}
+function buildBanksList(bank,c){
+ const defaults=bank.defaults,officialQuestions=bank.official.flatMap(b=>b.questions);
+ const extra=bank.questions.filter(q=>!defaults.some(d=>q.key===d.key)&&!officialQuestions.some(d=>q.key===d.key));
+ return [
+  {id:'default',name:'Cindy 实战题库',description:DEFAULT_BANK_DESCRIPTION,note:DEFAULT_BANK_NOTE,error:bank.catalogError,questions:defaults},
+  ...bank.official,
+  ...(bank.errors||[]).filter(e=>e.id==='custom').map(e=>({id:e.id,name:'私人题库',error:e.message,questions:[]})),
+  ...(c.importedBanks||[]).map(b=>({id:'imported:'+b.id,name:b.name,error:bank.errors?.find(e=>e.id===b.id)?.message,questions:bank.questions.filter(q=>q.key.startsWith('imported:'+b.id+':'))})),
+  ...extra.filter(q=>!q.key.startsWith('imported:')&&!q.key.startsWith('online:')).map(q=>({id:q.key,name:(c.draftNames||{})[q.key.split('@')[0].replace('custom:','')]||q.title,questions:[q]}))
+ ];
+}
+function resolveBankScope(banks,bankId,questionKey){
+ if(typeof questionKey==='string'&&questionKey.trim()){
+  const key=questionKey.trim();
+  for(const b of banks){
+   const found=(b.questions||[]).find(q=>q.key===key||q.installedKey===key);
+   if(found)return {bankId:found.key,title:found.title||found.key,questions:[found],isDefault:false};
+  }
+  throw Error(`未找到题目 ${key}，请先调用 list_questions 查看可用题目。`);
+ }
+ const targetId=typeof bankId==='string'&&bankId.trim()?bankId.trim():'default';
+ const matchedBank=banks.find(b=>b.id===targetId);
+ if(matchedBank)return {bankId:matchedBank.id,title:matchedBank.name,questions:matchedBank.questions||[],isDefault:matchedBank.id==='default'};
+ for(const b of banks){
+  const found=(b.questions||[]).find(q=>q.key===targetId||q.installedKey===targetId);
+  if(found)return {bankId:found.key,title:found.title||found.key,questions:[found],isDefault:false};
+ }
+ const ids=banks.map(b=>b.id).slice(0,12).join(', ');
+ throw Error(`未找到题库 ${targetId}（可用 bankId：${ids||'无'}），请先调用 list_questions 查看。`);
+}
+function isQuestionActiveInBatch(j,key){
+ if(!j||!['running','stopping'].includes(j.status)||!Array.isArray(j.items))return false;
+ const targetBase=questionBaseId(key);
+ return j.items.some(item=>!doneItem(item)&&!item.cancelRequested&&(item.question===key||questionBaseId(item.question)===targetBase));
+}
+const isIndexSha256=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+function verifyDownloadConfirmation(preview,opts={}){
+ if(!preview?.needsDownload){
+  const hasCallerMap=opts.expectedIndexIds&&typeof opts.expectedIndexIds==='object'&&!Array.isArray(opts.expectedIndexIds)&&Object.keys(opts.expectedIndexIds).length>0;
+  const hasCallerSingle=typeof opts.expectedIndexId==='string'&&opts.expectedIndexId.trim().length>0;
+  return {
+   ok:true,
+   allowDownload:false,
+   expectedIndexId:hasCallerSingle?opts.expectedIndexId.trim():(hasCallerMap?undefined:preview?.indexId),
+   expectedIndexIds:hasCallerMap?opts.expectedIndexIds:(hasCallerSingle?undefined:preview?.indexIds),
+  };
+ }
+ if(opts.downloadConfirmed!==true)return {ok:false,reason:'confirmation_required'};
+ const sources=Array.isArray(preview.sources)?preview.sources:[];
+ if(!sources.length)return {ok:false,reason:'confirmation_required'};
+ const rawMap=opts.expectedIndexIds&&typeof opts.expectedIndexIds==='object'&&!Array.isArray(opts.expectedIndexIds)?opts.expectedIndexIds:null;
+ const rawSingle=typeof opts.expectedIndexId==='string'?opts.expectedIndexId.trim():'';
+ const verifiedIds={};
+ for(const src of sources){
+  const fromMap=rawMap&&Object.hasOwn(rawMap,src.url)&&typeof rawMap[src.url]==='string'?rawMap[src.url].trim():'';
+  const fromSingle=sources.length===1?rawSingle:'';
+  if(fromMap&&fromSingle&&fromMap!==fromSingle)return {ok:false,reason:'index_changed'};
+  const confirmed=fromMap||fromSingle;
+  if(!isIndexSha256(confirmed))return {ok:false,reason:'missing_index_confirmation'};
+  if(confirmed!==src.indexId)return {ok:false,reason:'index_changed'};
+  verifiedIds[src.url]=confirmed;
+ }
+ return {
+  ok:true,
+  allowDownload:true,
+  expectedIndexId:sources.length===1?verifiedIds[sources[0].url]:undefined,
+  expectedIndexIds:verifiedIds,
+ };
+}
+function downloadConfirmationMessage(reason,preview,kind){
+ const multi=(preview?.sources?.length||0)>1;
+ const pinHint=multi?'downloadConfirmed: true 与预览返回的 expectedIndexIds':'downloadConfirmed: true 与预览返回的 expectedIndexId';
+ if(reason==='index_changed'){
+  return `题库索引哈希已发生变化（与用户先前确认的哈希不一致），已中止下载并返回最新预览。请向用户重新确认下载体积、展开空间与最新索引 SHA-256 后，传入 ${pinHint} 重新调用。`;
+ }
+ if(reason==='missing_index_confirmation'){
+  return `缺少可校验的索引哈希确认。请先展示最新下载预览并由用户确认，再同时传入 ${pinHint} 重新调用。`;
+ }
+ if(kind==='batch'){
+  return `需下载或修复在线题包。请先向用户告知下载体积、展开空间、索引 SHA-256 校验状态与本地 Python 评分执行风险，确认后传入 ${pinHint} 重新调用。`;
+ }
+ return `该官方题目尚未下载到本地或需要修复。请向用户确认下载体积、展开空间与索引 SHA-256 校验信息后，传入 ${pinHint} 重新调用。`;
+}
+async function resolveInstalledQuestionOrPreview(key,opts={},callId){
+ const rawKey=typeof key==='string'?key.trim():'';
+ if(!rawKey)throw Error('请提供有效的题目 key（来自 list_questions）。');
+ const bank=await node('bank',{},callId);
+ const matches=bank.questions.filter(q=>q.key===rawKey||(!rawKey.includes(':')&&q.key.startsWith('online:')&&q.key.endsWith(':'+rawKey)));
+ const identities=new Set(matches.map(q=>q.distributionHash));
+ if(rawKey.includes(':')){
+  if(matches.length&&identities.size===1&&matches.every(q=>q.key===rawKey))return {installedKey:matches[0].key};
+  throw Error(`所选题库版本 ${rawKey} 不可用，请调用 list_questions 检查可用 key。`);
+ }
+ const cat=await questionCatalog();
+ const catalogMatch=[...cat.defaults,...cat.official.flatMap(b=>b.questions)].find(q=>q.key===rawKey&&q.installedKey);
+ if(catalogMatch&&bank.questions.some(q=>q.key===catalogMatch.installedKey))return {installedKey:catalogMatch.installedKey};
+ const preview=await action('preview_download',{questions:[rawKey]},callId);
+ const conf=verifyDownloadConfirmation(preview,opts);
+ if(!conf.ok){
+  return {downloadRequired:{status:'download_required',reason:conf.reason,...preview,message:downloadConfirmationMessage(conf.reason,preview,'single')}};
+ }
+ const resolved=await resolveQuestions([rawKey],false,conf.expectedIndexId,conf.allowDownload,conf.expectedIndexIds);
+ return {installedKey:resolved[0]};
+}
+function buildLiveScoreboard(j){
+ if(!j||!Array.isArray(j.items))return [];
+ const groups=new Map();
+ for(const item of j.items){
+  if(item.status==='cancelled'&&item.removedByUser)continue;
+  const k=configIdentity(item.config);
+  if(!groups.has(k))groups.set(k,{config:item.config,permissionMode:item.permissionMode||null,items:[]});
+  groups.get(k).items.push(item);
+ }
+ return [...groups.values()].map(({config:cfg,permissionMode,items})=>{
+  const graded=items.filter(x=>x.status==='graded'&&Number.isFinite(x.result?.score));
+  const scoreSum=graded.reduce((n,x)=>n+x.result.score,0);
+  const allCost=graded.length>0&&graded.every(x=>Number.isFinite(x.result?.costUSD));
+  const allDur=graded.length>0&&graded.every(x=>Number.isFinite(x.result?.durationSeconds));
+  const allTok=graded.length>0&&graded.every(x=>Number.isFinite(x.result?.totalTokens)&&x.result.totalTokens>0);
+  const execEffs=[...new Set(items.map(x=>x.result?.executedEffort||(x.observedEffort&&x.observedEffort!=='default'&&x.observedEffort!==cfg.effort?x.observedEffort:null)).filter(Boolean))];
+  return {
+   model:cfg.model,harness:cfg.harness,effort:cfg.effort,
+   ...(execEffs.length?{executedEfforts:execEffs}:{}),
+   provider:cfg.provider,
+   ...(cfg.agentDeviceId?{agentDeviceId:cfg.agentDeviceId}:{}),
+   ...(cfg.fast?{fast:cfg.fast}:{}),
+   ...(permissionMode?{permissionMode}:{}),
+   total:items.length,
+   graded:graded.length,
+   running:items.filter(x=>['running','queued','awaiting_confirmation','queue_paused'].includes(x.status)).length,
+   deferredTiming:items.filter(x=>x.deferredTimingGrade&&x.status!=='blocked'&&!doneItem(x)&&!x.cancelRequested).length,
+   pending:items.filter(x=>['pending','completed'].includes(x.status)).length,
+   blocked:items.filter(x=>x.status==='blocked').length,
+   failed:items.filter(x=>x.status==='failed').length,
+   environmentInvalid:items.filter(x=>x.status==='environment_invalid').length,
+   scoreTotal:Number(scoreSum.toFixed(4)),
+   scorePct:items.length?Number(((scoreSum/items.length)*100).toFixed(2)):0,
+   avgGradedScorePct:graded.length?Number(((scoreSum/graded.length)*100).toFixed(2)):null,
+   costUSD:allCost?Number(graded.reduce((n,x)=>n+x.result.costUSD,0).toFixed(4)):null,
+   totalTokens:allTok?Math.round(graded.reduce((n,x)=>n+x.result.totalTokens,0)):null,
+   totalDurationSeconds:allDur?Number(graded.reduce((n,x)=>n+x.result.durationSeconds,0).toFixed(1)):null,
+  };
+ }).sort((a,b)=>b.scoreTotal-a.scoreTotal||b.graded-a.graded);
+}
+function nextBatchHint(j){
+ if(!j)return 'idle';
+ if(j.status==='completed')return 'completed';
+ if(j.status==='cancelled')return 'cancelled';
+ if(j.status==='stopping')return 'stopping';
+ if(j.phase==='permission')return 'call_control_evaluation_allow_write';
+ if(j.phase==='awaiting_confirmation')return 'user_confirmation_required_in_coordinator';
+ if(j.phase==='blocked'||j.status==='needs_attention')return 'inspect_errors_or_call_control_evaluation_resume';
+ if(j.phase==='recovering')return 'auto_recovering_retry_status_later';
+ return 'running_poll_status_later';
+}
+async function hostLocale(){
+ try{const ctx=await cindy.request({kind:'app-context'});if(ctx?.context?.locale==='zh-CN')return 'zh-CN';}catch{}
+ return 'en';
 }
 let launching=false,launchCancelled=false,authorStarting=false;
 async function authorPending(a){
@@ -855,9 +1673,13 @@ async function authorPending(a){
 }
 async function assertRootChangeAllowed(c){
  if(downloadBusy)throw Error('题库正在准备，请稍候');
+ if(regradeBusy)throw Error('离线重评正在进行，请完成后再更改数据目录。');
  const authorActive=await authorPending(c.author);
  if(authorStarting||authorChecking||authorActive)throw Error('出题尚未结束，请完成出题和校准后再更改数据目录。');
  if(launching||['running','stopping'].includes(c.batch?.status))throw Error('评测尚未结束，请完成或停止评测后再更改数据目录。');
+}
+function regradeTargetsForDefaults(defaults){
+ return (defaults||[]).filter(q=>q&&!q.unresolved&&typeof q.candidateSha256==='string'&&/^[a-f0-9]{64}$/.test(q.candidateSha256)&&typeof q.distributionHash==='string'&&q.distributionHash).map(q=>({key:q.key,questionId:q.questionId||questionBaseId(q.key),title:q.title,revision:q.revision,releaseHash:q.releaseHash,distributionHash:q.distributionHash,candidateSha256:q.candidateSha256,sourceKeys:q.sourceKeys||[]}));
 }
 async function action(name,args={},callId,mobilePageId){
  if(['end_author','retry_calibration'].includes(name)){
@@ -874,6 +1696,7 @@ async function action(name,args={},callId,mobilePageId){
     await updateConfig(c=>({...c,author:{...c.author,retryFrom}}));
     const result=await node('calibrate',{id:a.id,revision:a.revision,retryFrom},callId);
     await updateConfig(c=>{const author={...c.author,...calibrationState(result)};delete author.retryFrom;return {...c,author};});
+    notifyCalibrationRoutineEvent(a.id,a.revision,result);
     return result;
    }
    if(a.retryFrom)throw Error('校准尚未结束或执行状态未知，不能结束出题。');
@@ -892,7 +1715,119 @@ async function action(name,args={},callId,mobilePageId){
  }
  if(launching&&['setup_root','setup_bank','save_source'].includes(name))throw Error('评测正在准备，完成后可更改设置');
  if(name==='setup_root'||name==='setup_bank'){if(name==='setup_root')await assertRootChangeAllowed(await config());const r=await checked(cindy.pick({mode:'directory',title:name==='setup_root'?'选择评测数据保存目录':'选择解压后的评测题包目录'}));if(r.cancelled)return {cancelled:true};if(name==='setup_root'){await checked(cindy.node.request({method:'validate_storage',params:{root:r.path},timeoutMs:30000}));await updateConfig(async c=>{await assertRootChangeAllowed(c);return {...c,root:r.path};});}else {await checked(cindy.node.request({method:'bank',params:{root:(await readyConfig()).root,bank:r.path},timeoutMs:30000}));await updateConfig(c=>({...c,importedBanks:[...(c.importedBanks||[]).filter(b=>b.path!==r.path),{id:crypto.randomUUID(),name:r.name||'导入题库',path:r.path}]}));}return {name:r.name};}
- if(name==='status'){await checkAuthor();const caps=await hostCaps(),canUseRemoteRoutes=caps.remoteRoutes===true;let models=[],locationMap=null,modelError=null;try{const cat=await readCatalog(undefined,{allowRemote:canUseRemoteRoutes});models=cat.models;locationMap=cat.locationMap;}catch(e){modelError=e.message;}void advanceBatch().catch(()=>{});const c=await readyConfig();if(!modelError){const staleCustom=(c.customModels||[]).some(x=>models.some(m=>!m.custom&&sameModelIdentity(m,x)));if(staleCustom)void updateConfig(cur=>({...cur,customModels:(cur.customModels||[]).filter(x=>!models.some(m=>!m.custom&&sameModelIdentity(m,x)))})).catch(()=>{});models=mergeCustomModels(models,c.customModels,canUseRemoteRoutes,locationMap);}const job=jobView(c.batch);const bank=await questionCatalog();const defaults=bank.defaults,officialQuestions=bank.official.flatMap(b=>b.questions);const extra=bank.questions.filter(q=>!defaults.some(d=>q.key===d.key)&&!officialQuestions.some(d=>q.key===d.key));return {configured:true,models,modelError,modelsUpdatedAt:modelError?null:new Date().toISOString(),canPickModel:typeof cindy.pickModel==='function',canUseRemoteRoutes,canToggleHidden:caps.hiddenTasks===true&&typeof cindy.tasks?.setHidden==='function',canOpenTask:hostSupportsOpenTask(caps),permissionModes:await permissionModes(),automaticRoot:!c.root||c.automaticRoot,bank:{questions:[...defaults,...officialQuestions,...extra]},banks:[{id:'default',name:'Cindy 实战题库',description:DEFAULT_BANK_DESCRIPTION,note:DEFAULT_BANK_NOTE,error:bank.catalogError,questions:defaults},...bank.official,...(bank.errors||[]).filter(e=>e.id==='custom').map(e=>({id:e.id,name:'私人题库',error:e.message,questions:[]})),...(c.importedBanks||[]).map(b=>({id:'imported:'+b.id,name:b.name,error:bank.errors?.find(e=>e.id===b.id)?.message,questions:bank.questions.filter(q=>q.key.startsWith('imported:'+b.id+':'))})),...extra.filter(q=>!q.key.startsWith('imported:')&&!q.key.startsWith('online:')).map(q=>({id:q.key,name:(c.draftNames||{})[q.key.split('@')[0].replace('custom:','')]||q.title,questions:[q]}))],runs:await node('runs'),drafts:await node('drafts'),author:c.author?{id:c.author.id,revision:c.author.revision,checkId:c.author.retryFrom||c.author.calibration?.checkId,canRetry:!!(c.author.retryFrom||c.author.calibration?.ok===false),canEnd:['failed','completed','calibrated'].includes(c.author.status),status:c.author.status,error:c.author.error,canResume:!!(c.author.status==='drafting'||c.author.pendingCreate||c.author.pendingSend)}:null,job:job||c.job||null,indexUrl:c.indexUrl||DEFAULT_INDEX};}
+ if(name==='refresh_costs'){
+  return await refreshMissingCosts({force:true,callId});
+ }
+ if(name==='storage_summary'){
+  return await node('storage_summary',{},callId);
+ }
+ if(name==='prune_storage'){
+  const current=await config();
+  if(storageBusy)throw Error('存储清理正在进行，请稍后再试。');
+  if(launching||downloadBusy||regradeBusy||['running','stopping','needs_attention'].includes(current.batch?.status))throw Error('评测或离线重评正在进行，请完成后再清理存储。');
+  const mode=args?.mode==='prune_snapshots'?'prune_snapshots':'safe';
+  storageBusy=true;
+  try{return await node('prune_storage',{mode},callId);}finally{storageBusy=false;}
+ }
+ if(name==='delete_runs'){
+  const current=await config();
+  if(storageBusy)throw Error('存储清理正在进行，请稍后再试。');
+  if(launching||downloadBusy||regradeBusy||['running','stopping','needs_attention'].includes(current.batch?.status))throw Error('评测或离线重评正在进行，请完成后再清理历史记录。');
+  // Hold the shared storage lock from this check until Node finishes, so a lossless prune cannot interleave with snapshot handoff.
+  storageBusy=true;
+  try{
+  const rawIds=Array.isArray(args.runIds)?[...new Set(args.runIds.filter(x=>typeof x==='string'&&x.trim()).map(x=>x.trim()))]:[];
+  if(!rawIds.length)throw Error('请指定要删除的评测记录。');
+  if(rawIds.length>500)throw Error('单次最多删除 500 条评测记录。');
+  const res=await node('delete_runs',{runIds:rawIds},callId);
+  for(const rid of rawIds)attemptedCostSyncRuns.delete(rid);
+  return {ok:true,deletedRuns:res?.deletedRuns||0};
+  }finally{storageBusy=false;}
+ }
+ if(name==='delete_historical_bank'){
+  const bankId=typeof args.bankId==='string'?args.bankId.trim():'';
+  if(!bankId)throw Error('请指定要删除的历史题库。');
+  const current=await config();
+  if(storageBusy)throw Error('存储清理正在进行，请稍后再试。');
+  if(launching||downloadBusy||regradeBusy||['running','stopping'].includes(current.batch?.status))throw Error('评测或离线重评正在进行，请完成后再删除历史题库。');
+  storageBusy=true;
+  try{
+  const c=await readyConfig(),bank=await questionCatalog(),runs=await node('runs',{},callId);
+  const activeBanks=buildBanksList(bank,c),historicalBanks=buildHistoricalBanks(bank,c,runs);
+  const target=historicalBanks.find(b=>b.id===bankId);
+  if(!target)throw Error('未找到该历史题库，或该题库为当前活动题库不能删除。');
+  const others=[...activeBanks,...historicalBanks.filter(b=>b.id!==target.id)];
+  const protectedSources=new Set(others.flatMap(b=>(b.questions||[]).flatMap(q=>q.sourceKeys||[q.sourceKey])).filter(Boolean));
+  const protectedInstalled=new Set(others.flatMap(b=>(b.questions||[]).map(q=>q.installedKey||q.key)).filter(k=>typeof k==='string'&&k.startsWith('online:')));
+  const targetSources=new Set((target.questions||[]).flatMap(q=>q.sourceKeys||[q.sourceKey]).filter(Boolean));
+  const targetSigs=new Set((target.questions||[]).map(suiteQuestionSig));
+  const targetRuns=runs.filter(r=>r?.sourceKey&&targetSources.has(r.sourceKey)&&targetSigs.has(suiteQuestionSig(r)));
+  const deletableRunIds=targetRuns.filter(r=>!protectedSources.has(r.sourceKey)).map(r=>r.runId);
+  const preservedSharedRuns=targetRuns.length-deletableRunIds.length;
+  const onlineBankIds=[...new Set((target.questions||[]).filter(q=>{
+   const qs=q.sourceKeys||[q.sourceKey];
+   if(qs.some(sk=>protectedSources.has(sk)))return false;
+   if(q.installedKey&&protectedInstalled.has(q.installedKey))return false;
+   return typeof q.installedKey==='string'&&/^online:[a-f0-9]{64}:/.test(q.installedKey);
+  }).map(q=>q.installedKey.split(':')[1]))];
+  const indexId=typeof target.indexId==='string'&&/^[a-f0-9]{64}$/.test(target.indexId)?target.indexId:undefined;
+  const res=await node('delete_historical_bank',{runIds:deletableRunIds,onlineBankIds,indexId},callId);
+  return {ok:true,bankId:target.id,name:target.name,deletedRuns:res?.deletedRuns||0,preservedSharedRuns,deletedBanks:res?.deletedBanks||0,deletedIndex:!!res?.deletedIndex};
+  }finally{storageBusy=false;}
+ }
+ if(name==='regrade_preview'){
+  const bank=await questionCatalog(),targets=regradeTargetsForDefaults(bank.defaults);
+  if(!targets.length)return {eligibleCount:0,questionCount:0,configCount:0,questionKeys:[],items:[],download:{needsDownload:false,items:[],totalDownloadBytes:0,totalExpandedBytes:0}};
+  const plan=await node('regrade_plan',{targets},callId);
+  if(!plan?.eligibleCount)return {eligibleCount:0,questionCount:0,configCount:0,questionKeys:[],items:[],download:{needsDownload:false,items:[],totalDownloadBytes:0,totalExpandedBytes:0}};
+  const download=await action('preview_download',{questions:plan.questionKeys},callId);
+  return {...plan,download};
+ }
+ if(name==='regrade_cancel'){
+  regradeCancelled=true;
+  if(downloadBusy)await cancelPreparation().catch(()=>{});
+  return {ok:true};
+ }
+ if(name==='regrade_start'){
+  const current=await config();
+  if(storageBusy)throw Error('存储清理正在进行，请稍后再试。');
+  if(launching||downloadBusy||regradeBusy||['running','stopping'].includes(current.batch?.status))throw Error('已有评测或离线重评正在进行，请先等待完成。');
+  regradeBusy=true;regradeCancelled=false;
+  try{
+   const bank=await questionCatalog(),targets=regradeTargetsForDefaults(bank.defaults);
+   const plan=targets.length?await node('regrade_plan',{targets},callId):{eligibleCount:0,items:[],questionKeys:[]};
+   if(!plan?.eligibleCount)return {ok:true,cancelled:false,completed:0,graded:0,environmentInvalid:0,errors:0,total:0};
+   const expectedIndexId=typeof args.expectedIndexId==='string'&&args.expectedIndexId?args.expectedIndexId:undefined;
+   const expectedIndexIds=args.expectedIndexIds&&typeof args.expectedIndexIds==='object'&&!Array.isArray(args.expectedIndexIds)?args.expectedIndexIds:undefined;
+   const allowDownload=args.downloadConfirmed!==false;
+   regradeState={active:true,phase:'downloading',current:0,total:plan.items.length,completed:0,graded:0,environmentInvalid:0,errors:0};
+   channel.postMessage({type:'regrade-progress',regrade:regradeState});
+   const resolvedKeys=await resolveQuestions(plan.questionKeys,false,expectedIndexId,allowDownload,expectedIndexIds);
+   const keyMap=new Map(plan.questionKeys.map((k,i)=>[k,resolvedKeys[i]]));
+   const batchId='regrade-'+crypto.randomUUID();
+   let completed=0,graded=0,environmentInvalid=0,errors=0;
+   for(let i=0;i<plan.items.length;i++){
+    if(regradeCancelled)break;
+    const item=plan.items[i],installedKey=keyMap.get(item.targetKey);
+    regradeState={active:true,phase:'grading',current:i+1,total:plan.items.length,completed,graded,environmentInvalid,errors,questionTitle:item.targetTitle,model:item.model,effort:item.effort};
+    channel.postMessage({type:'regrade-progress',regrade:regradeState});
+    if(!installedKey){errors++;continue;}
+    try{
+     const res=await node('regrade_run',{sourceRunId:item.sourceRunId,question:installedKey,batchId},callId);
+     completed++;
+     if(res?.status==='graded')graded++;else environmentInvalid++;
+    }catch(e){
+     if(e.pythonStartup||e.code==='PYTHON_UNAVAILABLE')throw e;
+     errors++;
+    }
+   }
+   return {ok:true,cancelled:regradeCancelled,completed,graded,environmentInvalid,errors,total:plan.items.length};
+  }finally{
+   regradeBusy=false;regradeState=null;
+   channel.postMessage({type:'regrade-progress',regrade:null});
+  }
+ }
+ if(name==='status'){await checkAuthor();const caps=await hostCaps(),canUseRemoteRoutes=caps.remoteRoutes===true;let models=[],locationMap=null,modelError=null;try{const cat=await readCatalog(undefined,{allowRemote:canUseRemoteRoutes});models=cat.models;locationMap=cat.locationMap;}catch(e){modelError=e.message;}void advanceBatch().catch(()=>{});let c=await readyConfig();if(!modelError){const staleCustom=(c.customModels||[]).some(x=>models.some(m=>!m.custom&&sameModelIdentity(m,x)));if(staleCustom)void updateConfig(cur=>({...cur,customModels:(cur.customModels||[]).filter(x=>!models.some(m=>!m.custom&&sameModelIdentity(m,x)))})).catch(()=>{});models=mergeCustomModels(models,c.customModels,canUseRemoteRoutes,locationMap);}const bank=await questionCatalog();const defaults=bank.defaults,officialQuestions=bank.official.flatMap(b=>b.questions);const extra=bank.questions.filter(q=>!defaults.some(d=>q.key===d.key)&&!officialQuestions.some(d=>q.key===d.key));let runs=await node('runs');try{const sync=await refreshMissingCosts({force:false,runs});if(sync?.updatedCount>0){runs=await node('runs');c=await readyConfig();}}catch{}const runsById=new Map((runs||[]).filter(r=>typeof r?.runId==='string'&&r.runId).map(r=>[r.runId,r]));const canRefreshCosts=runs.some(r=>r?.status==='graded'&&!Number.isFinite(r.costUSD)&&(Boolean(findPricedAncestor(r,runsById))||(typeof cindy.tasks?.getTeam==='function'&&coordinatorTaskIdsForRun(c,r,runsById).length>0)));let regrade=regradeState;if(!regrade){const rTargets=regradeTargetsForDefaults(defaults);if(rTargets.length&&runs.length){try{const plan=await node('regrade_plan',{targets:rTargets});if(Number.isInteger(plan?.eligibleCount)&&plan.eligibleCount>0)regrade={active:false,eligibleCount:plan.eligibleCount,questionCount:plan.questionCount||0,configCount:plan.configCount||0,questionKeys:plan.questionKeys||[]};}catch{}}}const job=jobView(c.batch);return {configured:true,models,modelError,modelsUpdatedAt:modelError?null:new Date().toISOString(),canPickModel:typeof cindy.pickModel==='function',canUseRemoteRoutes,canToggleHidden:caps.hiddenTasks===true&&typeof cindy.tasks?.setHidden==='function',canOpenTask:hostSupportsOpenTask(caps),canRefreshCosts,regrade,permissionModes:await permissionModes(),automaticRoot:!c.root||c.automaticRoot,bank:{questions:[...defaults,...officialQuestions,...extra]},banks:buildBanksList(bank,c),historicalBanks:buildHistoricalBanks(bank,c,runs),runs,drafts:await node('drafts'),author:c.author?{id:c.author.id,revision:c.author.revision,checkId:c.author.retryFrom||c.author.calibration?.checkId,canRetry:!!(c.author.retryFrom||c.author.calibration?.ok===false),canEnd:['failed','completed','calibrated'].includes(c.author.status),status:c.author.status,error:c.author.error,canResume:!!(c.author.status==='drafting'||c.author.pendingCreate||c.author.pendingSend)}:null,job:job||c.job||null,indexUrl:c.indexUrl||DEFAULT_INDEX};}
  if(name==='coordinator_inspect'){
   const current=await config(),j=current.batch;
   const waves=j?batchWaves(j).filter(w=>w.state.coordinator?.taskId):[];
@@ -907,7 +1842,7 @@ async function action(name,args={},callId,mobilePageId){
    if(t)teamsByWave.set(wv.state.coordinator.taskId,t);
    for(const w of t?.workers||[]){
     const item=byLabel.get(w.label);
-    workers.push({workerId:w.worker_id,label:w.label,question:item?.question||null,model:w.model||item?.config?.model||null,effort:w.effort||item?.config?.effort||null,status:w.waitingForUser?'awaiting_confirmation':w.queue_paused?'queue_paused':w.is_working?'running':w.queued_count?'queued':w.status||'idle',startedAt:w.startedAt||null,completedAt:workerCompletedAt(w)||null});
+    workers.push({workerId:w.worker_id,label:w.label,question:item?.question||null,model:w.model||item?.config?.model||null,effort:w.effort||item?.config?.effort||null,status:w.waitingForUser?'awaiting_confirmation':w.queue_paused?'queue_paused':w.is_working?'running':w.queued_count?'queued':w.status||'idle',startedAt:w.startedAt||null,completedAt:workerTerminalAt(w)||null});
    }
   }
   const team=teamsByWave.get(taskId)||null;
@@ -1042,7 +1977,7 @@ async function action(name,args={},callId,mobilePageId){
   return {needsDownload:true,...single,indexIds,sources,pinned,items,totalDownloadBytes,totalExpandedBytes:items.reduce((n,x)=>n+x.expandedBytes,0)};
  }
  if(name==='start'){
-  if(launching)throw Error('评测正在准备，请勿重复启动');launching=true;launchCancelled=false;downloadCancelled=false;
+  if(launching)throw Error('评测正在准备，请勿重复启动');if(regradeBusy)throw Error('离线重评正在进行，请完成后再启动新评测。');if(storageBusy)throw Error('存储清理正在进行，请稍后再试。');launching=true;launchCancelled=false;downloadCancelled=false;
   try{
    await taskCapability();const current=await config();if(['running','stopping'].includes(current.batch?.status))throw Error('已有评测正在运行，请先等待或停止。');
    if(!Array.isArray(args.questions)||!args.questions.length)throw Error('至少选择一道题');
@@ -1051,8 +1986,15 @@ async function action(name,args={},callId,mobilePageId){
    if(!Array.isArray(configurations)||!configurations.length)throw Error('请选择模型和强度');
    const extraDeviceIds=configurations.map(x=>x?.agentDeviceId).filter(validAgentDeviceId);
    const models=await readModels(current.customModels,{allowRemote,extraDeviceIds});
-   const chosen=[...new Map(configurations.map(x=>{const c=verifiedConfiguration(x,models,allowRemote);return [JSON.stringify(c),c];})).values()];
-   const requested=[...new Set(args.questions)];if(requested.length*chosen.length>200)throw Error('单批最多 200 份作答，请分批运行');
+   const verified=configurations.map(x=>verifiedConfiguration(x,models,allowRemote));
+   const unique=configs=>[...new Map(configs.map(cfg=>[configIdentity(cfg),cfg])).values()];
+   const chosen=unique(verified),requested=[...new Set(args.questions)],indexes=args.configurationIndexes;
+   let questionConfigs=requested.map(()=>chosen);
+   if(indexes!==undefined){
+    if(!Array.isArray(indexes)||indexes.length!==requested.length||requested.length!==args.questions.length||indexes.some(list=>!Array.isArray(list)||!list.length||list.some(index=>!Number.isInteger(index)||index<0||index>=verified.length)))throw Error('补测配置无效，请重新选择题目和模型。');
+    questionConfigs=indexes.map(list=>unique(list.map(index=>verified[index])));
+   }
+   if(questionConfigs.reduce((sum,list)=>sum+list.length,0)>200)throw Error('单批最多 200 份作答，请分批运行');
    const concurrency=args.concurrency??null;if(concurrency!==null&&(!Number.isInteger(concurrency)||concurrency<1))throw Error('同时作答数必须为正整数');
    const permissionMode=args.permissionMode??'auto';if(!(await permissionModes()).includes(permissionMode))throw Error('当前 Cindy 不支持所选权限，请更新 Cindy 或改用 Auto');
    const permissionPinned=(await hostCaps()).teamWorkerPermissions===true;
@@ -1061,8 +2003,8 @@ async function action(name,args={},callId,mobilePageId){
    const allowDownload=args.downloadConfirmed!==false;
    const questions=await resolveQuestions(requested,true,expectedIndexId,allowDownload,expectedIndexIds);
    if(launchCancelled)return {id:'preparation',status:'cancelled',phase:'cancelled',total:0,finished:0,items:[],message:'已停止准备。'};
-   const batch={concurrency,permissionMode,...(permissionPinned?{permissionPinned:true}:{}),id:crypto.randomUUID(),mode:'coordinator',status:'running',createdAt:new Date().toISOString(),items:questions.flatMap(question=>chosen.map(config=>({runId:crypto.randomUUID(),question,config,status:'pending',...(permissionPinned?{permissionMode}:{})})))};
-   await updateConfig(c=>({...c,batch}));if(launchCancelled){batch.stopRequestedAt=Date.now();await updateConfig(c=>({...c,batch}));return stopBatch(batch);}progress('题库已就绪，正在创建独立任务…');return await advanceBatch();
+   const batch={concurrency,permissionMode,...(permissionPinned?{permissionPinned:true}:{}),id:crypto.randomUUID(),mode:'coordinator',status:'running',createdAt:new Date().toISOString(),items:questions.flatMap((question,index)=>questionConfigs[index].map(config=>({runId:crypto.randomUUID(),question,config,status:'pending',...(permissionPinned?{permissionMode}:{})})))};
+   await updateConfig(c=>{const batchCoordinators=withBatchCoordinators(c,batch);return {...c,batch,...(batchCoordinators?{batchCoordinators}:{})};});if(launchCancelled){batch.stopRequestedAt=Date.now();await updateConfig(c=>{const batchCoordinators=withBatchCoordinators(c,batch);return {...c,batch,...(batchCoordinators?{batchCoordinators}:{})};});return stopBatch(batch);}progress('题库已就绪，正在创建独立任务…');return await advanceBatch();
   }finally{launching=false;}
  }
  if(name==='batch_add_models'){
@@ -1125,6 +2067,7 @@ async function action(name,args={},callId,mobilePageId){
     else{item.status='cancelled';item.removedByUser=true;delete item.deferredTimingGrade;delete item.waitReason;delete item.error;cancelled++;}
    }
    if(cancelled===0&&stopping===0)return {alreadySettled:true,cancelled:0,stopping:0,job:jobView(j)};
+   if(j.phase==='blocked'&&(j.message===UNRELEASABLE_SLOTS_MSG||/Worker has no matching (?:successful|terminal) completion/i.test(j.message||''))){j.phase='coordinating';j.message='';}
    delete j.retryAt;
    await saveBatch(j);
    return {alreadySettled:false,cancelled,stopping};
@@ -1156,7 +2099,13 @@ async function action(name,args={},callId,mobilePageId){
  if(name==='resume_coordination'){
   const j=(await config()).batch;if(j?.mode!=='coordinator')return advanceBatch();
   if(batchWaves(j).some(w=>w.state.plan&&w.items.some(x=>!doneItem(x)&&!x.cancelRequested&&!x.prepared)))throw Error('旧批次的计划已冻结，无法补入未准备的作答。请先停止本批，再为遗漏题目开始新评测；已有成绩保留。');
-  for(const w of batchWaves(j)){w.state.checks=0;w.state.lastCheckAt=0;w.state.approvalAcknowledgedAt=Date.now();}
+  for(const w of batchWaves(j)){
+   w.state.checks=0;w.state.lastCheckAt=0;w.state.approvalAcknowledgedAt=Date.now();
+   delete w.state.dispatchPenalties;delete w.state.dispatchRotations;
+   if(w.items.some(x=>x.removedByUser&&x.status==='cancelled'&&x.releaseRejectedAt&&!x.released))delete w.state.cancelNoticeSignature;
+  }
+  for(const item of j.items||[]){if(!item.released){delete item.releaseRejectedAt;delete item.releaseReason;}}
+  delete j.configHealth;delete j.coordinatorQuotaRetries;delete j.retryAt;
   j.phase='coordinating';j.status='running';await saveBatch(j);return advanceBatch();
  }
  if(name==='cancel'){
@@ -1172,6 +2121,25 @@ async function action(name,args={},callId,mobilePageId){
  if(name==='online_inspect')return inspectQuestions(args,callId);
  if(name==='query')return advanceBatch();
  if(name==='export'){const r=await node('export',args,callId);const rel='exports/'+Date.now()+'-report.html';await checked(cindy.library({op:'write',path:rel,content:r.html}));const saved=await checked(cindy.library({op:'saveAs',path:rel,name:r.name}));return {saved:!saved.cancelled,path:rel};}
+ if(name==='save_share_image'){
+  const b64=typeof args?.pngBase64==='string'?args.pngBase64.trim():'';
+  if(!b64.startsWith('iVBORw0KGgo')||b64.length>16*1024*1024)throw Error('分享图片数据无效或过大，请重新生成后重试。');
+  const rawName=typeof args?.name==='string'?args.name.trim():'';
+  const safeBase=(rawName.replace(/\.png$/i,'').replace(/[^a-zA-Z0-9\u4e00-\u9fff_-]+/g,'-').replace(/^-+|-+$/g,'')||'cindy-eval-standings').slice(0,80);
+  const fileName=safeBase+'.png';
+  const rel='exports/'+Date.now()+'-share.png';
+  await checked(cindy.library({op:'write',path:rel,content:b64,encoding:'base64'}));
+  const saved=await checked(cindy.library({op:'saveAs',path:rel,name:fileName}));
+  return {saved:!saved.cancelled,path:rel,name:fileName};
+ }
+ if(name==='copy_share_image'){
+  const b64=typeof args?.pngBase64==='string'?args.pngBase64.trim():'';
+  if(!b64.startsWith('iVBORw0KGgo')||b64.length>16*1024*1024)throw Error('分享图片数据无效或过大，请重新生成后重试。');
+  const res=await cindy.library({op:'clipboardWrite',content:b64,encoding:'base64'});
+  if(res?.ok)return {copied:true,bytes:res.bytes};
+  const unsupported=res?.errorCode==='UNSUPPORTED'||res?.reason==='IMPLEMENTATION_UNSUPPORTED';
+  return {copied:false,unsupported,message:res?.message||''};
+ }
  if(name==='author'){
   if(authorStarting||authorChecking)throw Error('已有出题任务正在启动，请等待完成。');
   authorStarting=true;
@@ -1194,38 +2162,252 @@ async function action(name,args={},callId,mobilePageId){
   await updateConfig(c=>({...c,author}));return await createAuthor(author);
   }finally{authorStarting=false;}
  }
- if(name==='list_questions'){const {defaults,availableQuestions,...catalog}=await questionCatalog();return {...catalog,questions:availableQuestions};}
+ if(name==='list_models'){
+  const caps=await hostCaps(),canUseRemoteRoutes=caps.remoteRoutes===true;
+  const c=await readyConfig();
+  const cat=await readCatalog(c.customModels,{allowRemote:canUseRemoteRoutes});
+  let models=cat.models;
+  if(args.includeHidden!==true)models=models.filter(m=>m.visible!==false);
+  if(typeof args.harness==='string'&&args.harness.trim()){
+   const want=normAgentKind(args.harness.trim().toLowerCase());
+   models=models.filter(m=>normAgentKind(String(m.harness||'').toLowerCase())===want);
+  }
+  if(typeof args.query==='string'&&args.query.trim()){
+   const needle=args.query.trim().toLowerCase();
+   models=models.filter(m=>[m.model,m.label,m.provider,m.providerLabel,m.harness,m.harnessName,m.locationName,m.group].filter(Boolean).some(v=>String(v).toLowerCase().includes(needle)));
+  }
+  return {models,totalCount:cat.models.length,returnedCount:models.length,canUseRemoteRoutes,permissionModes:await permissionModes(),updatedAt:new Date().toISOString()};
+ }
+ if(name==='list_questions'){
+  const c=await readyConfig(),{defaults,availableQuestions,...catalog}=await questionCatalog();
+  const fullBank={defaults,official:catalog.official,questions:availableQuestions,errors:catalog.errors,catalogError:catalog.catalogError,onlineSuites:catalog.onlineSuites};
+  const allBanks=buildBanksList(fullBank,c),allHistoricalBanks=buildHistoricalBanks(fullBank,c);
+  let banks=allBanks,historicalBanks=allHistoricalBanks;
+  if(typeof args.bankId==='string'&&args.bankId.trim()){
+   const scope=resolveBankScope([...allBanks,...allHistoricalBanks],args.bankId);
+   banks=allBanks.filter(b=>b.id===scope.bankId||b.questions?.some(q=>q.key===scope.bankId));
+   historicalBanks=allHistoricalBanks.filter(b=>b.id===scope.bankId||b.questions?.some(q=>q.key===scope.bankId));
+  }
+  const drafts=await node('drafts',{},callId);
+  let coverage;
+  if(Array.isArray(args.configurations)&&args.configurations.length){
+   const caps=await hostCaps(),allowRemote=caps.remoteRoutes===true;
+   const extraDeviceIds=args.configurations.map(x=>x?.agentDeviceId).filter(validAgentDeviceId);
+   const models=await readModels(c.customModels,{allowRemote,extraDeviceIds});
+   const verified=args.configurations.map(x=>verifiedConfiguration(x,models,allowRemote));
+   const perm=args.permissionMode??(caps.teamWorkerPermissions===true?'auto':undefined);
+   const scopeQuestions=typeof args.bankId==='string'&&args.bankId.trim()?resolveBankScope([...allBanks,...allHistoricalBanks],args.bankId).questions:defaults;
+   coverage=await node('missing_coverage',{questions:scopeQuestions,configurations:verified,...(perm?{permissionMode:perm}:{})},callId);
+  }
+  const author=c.author?{id:c.author.id,revision:c.author.revision,status:c.author.status,checkId:c.author.retryFrom||c.author.calibration?.checkId||null,canRetry:!!(c.author.retryFrom||c.author.calibration?.ok===false),error:c.author.error||null}:null;
+  return {...catalog,questions:availableQuestions,banks,historicalBanks,drafts,author,...(coverage?{coverage}:{})};
+ }
+ if(name==='inspect_question'){
+  const current=await config(),includeAuthor=args.includeAuthor===true;
+  if(args.draftId||args.revision){
+   if(typeof args.draftId!=='string'||!args.draftId.trim()||typeof args.revision!=='string'||!args.revision.trim())throw Error('查看草稿需要同时提供 draftId 和 revision。');
+   if(includeAuthor&&isQuestionActiveInBatch(current.batch,args.draftId.trim()))throw Error('当前批次正在评测该题目，禁止读取作者评分器或参考答案，待评测结束后再查看。');
+   return node('inspect_question',{draftId:args.draftId.trim(),revision:args.revision.trim(),includeAuthor},callId);
+  }
+  if(typeof args.key!=='string'||!args.key.trim())throw Error('请提供题目 key（来自 list_questions），或提供 draftId 与 revision 查看草稿。');
+  if(includeAuthor&&isQuestionActiveInBatch(current.batch,args.key.trim()))throw Error('当前批次正在评测该题目，禁止读取作者评分器或参考答案，待评测结束后再查看。');
+  const resolved=await resolveInstalledQuestionOrPreview(args.key.trim(),args,callId);
+  if(resolved.downloadRequired)return resolved.downloadRequired;
+  return node('inspect_question',{question:resolved.installedKey,includeAuthor},callId);
+ }
+ if(name==='get_standings'){
+  try{await refreshMissingCosts({force:false,callId});}catch{}
+  const c=await readyConfig(),bank=await questionCatalog(),banks=[...buildBanksList(bank,c),...buildHistoricalBanks(bank,c)];
+  const scope=resolveBankScope(banks,args.bankId,args.questionKey);
+  const mode=args.mode==='average'?'average':'latest';
+  const result=await node('standings',{
+   questions:scope.questions,
+   title:scope.title,
+   mode,
+   ...(typeof args.batchId==='string'&&args.batchId.trim()?{batchId:args.batchId.trim()}:{}),
+   ...(args.collapseEfforts!==undefined?{collapseEfforts:!!args.collapseEfforts}:{}),
+   ...(args.includeQuestionMatrix!==undefined?{includeQuestionMatrix:!!args.includeQuestionMatrix}:{}),
+  },callId);
+  return {bankId:scope.bankId,...result};
+ }
+ if(name==='get_evaluation_status'){
+  if(args.advance!==false)await advanceBatch();
+  const c=await config(),batch=c.batch||null,job=jobView(batch);
+  if(!job)return {hasBatch:false,batch:null,liveScoreboard:[],nextActionHint:'idle'};
+  let coordinator=null;
+  if(args.includeCoordinator!==false&&job.coordinatorTaskId){
+   try{coordinator=await action('coordinator_inspect',{},callId);}catch{}
+  }
+  return {hasBatch:true,batch:job,liveScoreboard:buildLiveScoreboard(batch),...(coordinator?{coordinator}:{}),nextActionHint:nextBatchHint(batch)};
+ }
+ if(name==='start_evaluation'){
+  const c=await readyConfig(),caps=await hostCaps(),allowRemote=caps.remoteRoutes===true;
+  if(!Array.isArray(args.configurations)||!args.configurations.length)throw Error('请至少提供一组模型配置（可先调用 list_models 获取有效模型列表）。');
+  const extraDeviceIds=args.configurations.map(x=>x?.agentDeviceId).filter(validAgentDeviceId);
+  const models=await readModels(c.customModels,{allowRemote,extraDeviceIds});
+  const verified=args.configurations.map(x=>verifiedConfiguration(x,models,allowRemote));
+  const uniqueConfigs=[...new Map(verified.map(cfg=>[configIdentity(cfg),cfg])).values()];
+  const permissionMode=args.permissionMode??'auto';
+  if(!(await permissionModes()).includes(permissionMode))throw Error('当前 Cindy 不支持所选权限，请更新 Cindy 或改用 Auto');
+  const bank=await questionCatalog(),banks=buildBanksList(bank,c);
+  let targetQuestionObjs,targetKeys;
+  if(Array.isArray(args.questions)&&args.questions.length){
+   targetKeys=[...new Set(args.questions.filter(k=>typeof k==='string'&&k.trim()).map(k=>k.trim()))];
+   if(!targetKeys.length)throw Error('至少选择一道题');
+   const byKey=new Map();
+   for(const b of banks)for(const q of b.questions||[]){byKey.set(q.key,q);if(q.installedKey)byKey.set(q.installedKey,q);}
+   for(const q of bank.questions||[])if(!byKey.has(q.key))byKey.set(q.key,q);
+   targetQuestionObjs=targetKeys.map(k=>byKey.get(k)||{key:k,questionId:questionBaseId(k),unresolved:true});
+  }else{
+   const scope=resolveBankScope(banks,args.bankId||'default');
+   targetQuestionObjs=scope.questions;
+   targetKeys=scope.questions.map(q=>q.key);
+   if(!targetKeys.length)throw Error(`题库 ${scope.bankId} 下没有可用题目。`);
+  }
+  let plannedQuestions=targetKeys,plannedIndexes;
+  if(args.missingOnly===true){
+   const permForCov=caps.teamWorkerPermissions===true?permissionMode:undefined;
+   const cov=await node('missing_coverage',{questions:targetQuestionObjs,configurations:uniqueConfigs,...(permForCov?{permissionMode:permForCov}:{})},callId);
+   if(cov.missingPairs===0){
+    return {status:'already_complete',queuedCount:0,totalPairs:cov.totalPairs,alreadyScoredPairs:cov.alreadyScoredPairs,message:'所选配置在目标题目上均已有有效成绩，无需重复评测。'};
+   }
+   plannedQuestions=cov.questions;
+   plannedIndexes=cov.configurationIndexes;
+  }
+  const plannedRuns=plannedIndexes?plannedIndexes.reduce((n,list)=>n+list.length,0):plannedQuestions.length*uniqueConfigs.length;
+  const preview=await action('preview_download',{questions:plannedQuestions},callId);
+  const conf=verifyDownloadConfirmation(preview,args);
+  if(!conf.ok){
+   return {status:'download_required',reason:conf.reason,...preview,plannedRuns,missingOnly:args.missingOnly===true,message:downloadConfirmationMessage(conf.reason,preview,'batch')};
+  }
+  const job=await action('start',{
+   questions:plannedQuestions,
+   configurations:uniqueConfigs,
+   ...(plannedIndexes?{configurationIndexes:plannedIndexes}:{}),
+   concurrency:args.concurrency??null,
+   permissionMode,
+   downloadConfirmed:conf.allowDownload,
+   ...(conf.expectedIndexId?{expectedIndexId:conf.expectedIndexId}:{}),
+   ...(conf.expectedIndexIds?{expectedIndexIds:conf.expectedIndexIds}:{}),
+  },callId);
+  return {status:'started',batchId:job.id,plannedRuns,missingOnly:args.missingOnly===true,job};
+ }
+ if(name==='update_evaluation_models'){
+  if(!['add','remove'].includes(args.action))throw Error('action 必须是 add 或 remove。');
+  if(!Array.isArray(args.configurations)||!args.configurations.length)throw Error('请至少提供一组模型配置。');
+  if(args.action==='add')return action('batch_add_models',{configurations:args.configurations},callId);
+  let cancelled=0,stopping=0,alreadySettled=0,lastJob=null;
+  for(const cfg of args.configurations){
+   const res=await action('batch_remove_config',cfg,callId);
+   cancelled+=res.cancelled||0;stopping+=res.stopping||0;if(res.alreadySettled)alreadySettled++;
+   lastJob=res.job||lastJob;
+  }
+  return {ok:true,action:'remove',removedConfigs:args.configurations.length,cancelled,stopping,alreadySettled,job:lastJob};
+ }
+ if(name==='control_evaluation'){
+  const op=args.action;
+  if(op==='stop')return action('cancel',{},callId);
+  if(op==='resume')return action('resume_coordination',{},callId);
+  if(op==='allow_write')return action('allow_write',{},callId);
+  if(op==='reveal_coordinator')return action('coordinator_set_hidden',{hidden:false},callId);
+  if(op==='hide_coordinator')return action('coordinator_set_hidden',{hidden:true},callId);
+  if(op==='open_coordinator')return action('coordinator_open',{taskId:args.taskId},callId,mobilePageId);
+  throw Error('action 必须是 stop、resume、allow_write、reveal_coordinator、hide_coordinator 或 open_coordinator。');
+ }
+ if(name==='list_runs'){
+  let rows=await node('runs',{},callId);
+  const hasFilter=args&&(args.bankId||args.questionKey||args.batchId||args.status||args.model||Number.isInteger(args.limit));
+  if(!hasFilter)return rows;
+  if(args.bankId||args.questionKey){
+   const c=await readyConfig(),bank=await questionCatalog(),banks=[...buildBanksList(bank,c),...buildHistoricalBanks(bank,c)];
+   const scope=resolveBankScope(banks,args.bankId,args.questionKey);
+   const allowed=new Set(scope.questions.map(q=>JSON.stringify([q.questionId||questionBaseId(q.key),q.revision||'',q.releaseHash||'',q.distributionHash||''])));
+   rows=rows.filter(r=>allowed.has(JSON.stringify([r.questionId||'',r.revision||'',r.releaseHash||'',r.distributionHash||''])));
+  }
+  if(typeof args.batchId==='string'&&args.batchId.trim())rows=rows.filter(r=>r.batchId===args.batchId.trim());
+  if(typeof args.status==='string'&&args.status.trim())rows=rows.filter(r=>r.status===args.status.trim());
+  if(typeof args.model==='string'&&args.model.trim()){const m=args.model.trim().toLowerCase();rows=rows.filter(r=>String(r.model||'').toLowerCase().includes(m));}
+  rows.sort((a,b)=>(Date.parse(b.gradedAt||b.createdAt||'')||0)-(Date.parse(a.gradedAt||a.createdAt||'')||0));
+  if(Number.isInteger(args.limit)&&args.limit>0)rows=rows.slice(0,args.limit);
+  return rows;
+ }
+ if(name==='export_report'){
+  const format=args.format==='poster_svg'?'poster_svg':'html';
+  const hasScope=!!(args.bankId||args.questionKey||args.standings);
+  const hasRunIds=Array.isArray(args.runIds)&&args.runIds.length>0;
+  if(!hasScope&&!hasRunIds)throw Error('请提供 bankId、questionKey 或 runIds 以导出报告。');
+  let exportParams={...args,format};
+  if(hasScope&&!args.standings){
+   const c=await readyConfig(),bank=await questionCatalog(),banks=[...buildBanksList(bank,c),...buildHistoricalBanks(bank,c)];
+   const scope=resolveBankScope(banks,args.bankId,args.questionKey);
+   const locale=await hostLocale();
+   const title=scope.isDefault&&locale!=='zh-CN'?'Cindy Practical Evaluation Bank':scope.title;
+   exportParams.standings={title,mode:args.mode==='average'?'average':'latest',questions:scope.questions};
+  }
+  const result=await node('export',exportParams,callId);
+  if(args.saveToLibrary===true){
+   const ext=format==='poster_svg'?'share.svg':'report.html';
+   const rel='exports/'+Date.now()+'-'+ext;
+   await checked(cindy.library({op:'write',path:rel,content:format==='poster_svg'?result.svg:result.html}));
+   return {...result,libraryPath:rel};
+  }
+  return result;
+ }
  if(name==='prepare_run'){const current=await config(),allowRemote=(await hostCaps()).remoteRoutes===true;const configItem=verifiedConfiguration(args,await readModels(current.customModels,{allowRemote,extraDeviceIds:validAgentDeviceId(args.agentDeviceId)?[args.agentDeviceId]:[]}),allowRemote);return node('prepare',{...args,...configItem,question:(await resolveQuestions([args.question]))[0]},callId);}
- if(['calibrate_question','create_question_draft','freeze'].includes(name)){
+ if(['calibrate_question','create_question_draft','freeze','freeze_question'].includes(name)){
   if(authorStarting||authorChecking)throw Error('已有出题任务正在启动，请等待完成。');
   authorStarting=true;
   try{
-   const a=(await config()).author,matching=a&&a.id===args.id&&a.revision===args.revision;
-   if(((await config()).authorHistory||[]).some(x=>x.id===args.id&&x.revision===args.revision))throw Error('此出题已结束并保留为历史，请使用新的题目标识或版本。');
-   if(name==='freeze'){
-    const draft=(await node('drafts')).find(x=>x.checkId===args.checkId);
-    if(draft&&((await config()).authorHistory||[]).some(x=>x.id===draft.id&&x.revision===draft.revision))throw Error('此出题已结束并保留为历史，请使用新的题目标识或版本。');
+   const isFreeze=name==='freeze'||name==='freeze_question';
+   const current=await config(),a=current.author,matching=a&&a.id===args.id&&a.revision===args.revision;
+   if((current.authorHistory||[]).some(x=>x.id===args.id&&x.revision===args.revision))throw Error('此出题已结束并保留为历史，请使用新的题目标识或版本。');
+   let freezeDraft=null;
+   if(isFreeze){
+    freezeDraft=(await node('drafts',{},callId)).find(x=>x.checkId===args.checkId);
+    if(freezeDraft&&(current.authorHistory||[]).some(x=>x.id===freezeDraft.id&&x.revision===freezeDraft.revision))throw Error('此出题已结束并保留为历史，请使用新的题目标识或版本。');
    }
    if(name==='create_question_draft'){
     draftIdentifier(args.id);draftIdentifier(args.revision);
+    const hasFork=typeof args.forkFromQuestion==='string'&&args.forkFromQuestion.trim().length>0;
+    const hasRecords=Array.isArray(args.records)&&args.records.length>0;
+    if(hasFork&&hasRecords)throw Error('records 与 forkFromQuestion 不能同时提供，请二选一。');
     if((!matching&&await authorPending(a))||(matching&&(a.runId||a.pendingCreate||a.pendingSend)))throw Error('已有出题任务尚未结束，请等待完成后再创建。');
+    let draftArgs={...args,resume:!!matching};
+    if(hasFork){
+     const srcKey=args.forkFromQuestion.trim();
+     if(isQuestionActiveInBatch(current.batch,srcKey))throw Error('当前批次正在评测该题目，请等待评测完成或停止后再基于该题创建修改草稿。');
+     const resolved=await resolveInstalledQuestionOrPreview(srcKey,args,callId);
+     if(resolved.downloadRequired)return resolved.downloadRequired;
+     draftArgs={...draftArgs,forkFromQuestion:resolved.installedKey};
+    }
     await updateConfig(c=>({...c,author:{id:args.id,revision:args.revision,status:'drafting'}}));
-    const result=await node('draft',{...args,resume:!!matching},callId);
+    const result=await node('draft',draftArgs,callId);
     if(result.status==='input_required'){
      const error='草稿材料缺失或不完整，请重新选择材料创建题目；原文件保留，尚未派发出题任务。';
      await updateConfig(c=>({...c,author:{id:args.id,revision:args.revision,status:'failed',error}}));throw Error(error);
     }
-    await updateConfig(c=>({...c,author:{...c.author,status:'completed'}}));
+    if(typeof args.name==='string'&&args.name.trim()){
+     await updateConfig(c=>({...c,draftNames:{...c.draftNames,[args.id]:args.name.trim().slice(0,60)},author:{...c.author,status:'completed'}}));
+    }else{
+     await updateConfig(c=>({...c,author:{...c.author,status:'completed'}}));
+    }
     return result;
    }
    if(name==='calibrate_question'&&matching&&a.handoff)await collectAuthor(a);
-   const result=await node(name==='calibrate_question'?'calibrate':name==='create_question_draft'?'draft':'freeze',name==='calibrate_question'&&matching&&a.retryFrom?{...args,retryFrom:a.retryFrom}:args,callId);
-   if(name==='calibrate_question'&&matching)await updateConfig(c=>{const author={...c.author,...calibrationState(result)};delete author.retryFrom;return {...c,author};});
+   const result=await node(name==='calibrate_question'?'calibrate':isFreeze?'freeze':'draft',name==='calibrate_question'&&matching&&a.retryFrom?{...args,retryFrom:a.retryFrom}:isFreeze?{checkId:args.checkId}:args,callId);
+   if(name==='calibrate_question'){
+    if(matching)await updateConfig(c=>{const author={...c.author,...calibrationState(result)};delete author.retryFrom;return {...c,author};});
+    notifyCalibrationRoutineEvent(args.id,args.revision,result);
+   }
+   if(isFreeze&&typeof args.name==='string'&&args.name.trim()){
+    const qid=freezeDraft?.id||String(result?.key||'').replace(/^custom:/,'').split('@')[0];
+    if(qid)await updateConfig(c=>({...c,draftNames:{...c.draftNames,[qid]:args.name.trim().slice(0,60)}}));
+   }
    return result;
   }finally{authorStarting=false;}
  }
- const map={list_runs:'runs',export_report:'export'};
- if(!map[name])throw Error('Unknown action');return node(map[name],args,callId);
+ throw Error('Unknown action');
 }
-channel.onmessage=async({data:m})=>{if(m?.type!=='request'||typeof m.id!=='string')return;if(!inflight.has(m.id)){const mobilePageId=typeof m.mobilePageId==='string'&&m.mobilePageId?m.mobilePageId:undefined;inflight.set(m.id,action(m.action,m.args,undefined,mobilePageId).then(result=>({ok:true,result}),e=>({ok:false,message:e.message})));if(inflight.size>200)inflight.delete(inflight.keys().next().value);}channel.postMessage({type:'response',id:m.id,...await inflight.get(m.id)});};
-cindy.onHostMessage(async msg=>{if(msg.type==='event'&&msg.name==='download-progress'){if(msg.data?.id===activeDownload)channel.postMessage({type:'download-progress',...msg.data});return;}if(msg.type!=='tool-call')return;try{const result=await action(msg.tool,msg.args,msg.callId);await cindy.send({type:'tool-result',callId:msg.callId,ok:true,result});}catch(e){await cindy.send({type:'tool-result',callId:msg.callId,ok:false,errorCode:'EVALUATION_ERROR',message:e.message});}});
+const inflightSettled=new Set();
+channel.onmessage=async({data:m})=>{if(m?.type!=='request'||typeof m.id!=='string')return;if(!inflight.has(m.id)){const mobilePageId=typeof m.mobilePageId==='string'&&m.mobilePageId?m.mobilePageId:undefined;const p=action(m.action,m.args,undefined,mobilePageId).then(result=>({ok:true,result}),e=>({ok:false,message:e.message}));p.finally(()=>inflightSettled.add(m.id));inflight.set(m.id,p);if(inflight.size>200){for(const k of inflight.keys()){if(inflightSettled.has(k)){inflight.delete(k);inflightSettled.delete(k);if(inflight.size<=200)break;}}}}channel.postMessage({type:'response',id:m.id,...await inflight.get(m.id)});};
+cindy.onHostMessage(async msg=>{if(msg.type==='routine-subscriptions'){await syncRoutineSubscriptions(msg.subscriptions);return;}if(msg.type==='event'&&msg.name==='download-progress'){if(msg.data?.id===activeDownload)channel.postMessage({type:'download-progress',...msg.data});return;}if(msg.type!=='tool-call')return;try{const result=await action(msg.tool,msg.args,msg.callId);await cindy.send({type:'tool-result',callId:msg.callId,ok:true,result});}catch(e){await cindy.send({type:'tool-result',callId:msg.callId,ok:false,errorCode:'EVALUATION_ERROR',message:e.message});}});

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/settings.css">
+</head>
+<body>
+  <section class="settings" aria-labelledby="page-title">
+    <header class="page-head">
+      <h2 id="page-title">Figma</h2>
+      <p id="page-subtitle">Paste a Figma link in chat to inspect designs, write UI code, export slices, and reply to comments.</p>
+    </header>
+
+    <section class="connection-row needs-attention" id="connection-row" aria-label="Connection status">
+      <div class="connection-copy">
+        <div class="status-title">
+          <span class="status-dot" aria-hidden="true"></span>
+          <strong id="hero-status">Not connected</strong>
+        </div>
+        <p id="account-meta">Complete the two steps below to start using Figma in Cindy.</p>
+      </div>
+      <div class="connection-actions">
+        <button class="btn secondary" id="clear" type="button" hidden>Clear</button>
+        <button class="btn primary" id="rebind" type="button">Connect</button>
+      </div>
+    </section>
+
+    <section class="steps-section expanded" id="steps-section" aria-labelledby="steps-title">
+      <button class="steps-toggle" id="steps-toggle" type="button" aria-expanded="true">
+        <span>
+          <strong id="steps-title">Setup steps</strong>
+          <small id="steps-summary">Not configured</small>
+        </span>
+        <span class="toggle-copy" id="toggle-copy">Hide steps</span>
+        <span class="toggle-chevron" aria-hidden="true">⌃</span>
+      </button>
+
+      <div class="step-list" id="step-list">
+        <article class="step is-active is-open" id="step-create">
+          <button class="step-head" type="button" aria-expanded="true">
+            <span class="step-index">01</span>
+            <span class="step-body">
+              <strong id="step1-title">Generate a Personal Access Token</strong>
+              <small id="step1-desc">In Figma Settings → Security → Personal access tokens</small>
+            </span>
+            <span class="step-result" id="step1-result">Current</span>
+            <span class="chevron" aria-hidden="true">⌃</span>
+          </button>
+          <div class="step-panel">
+            <p id="step1-body">Create a token with the read scopes you need (recommended: <code>current_user:read</code>, <code>file_content:read</code>, <code>file_metadata:read</code>, <code>file_comments:read</code>, <code>file_versions:read</code>, <code>library_content:read</code>, <code>team_library_content:read</code>, <code>file_dev_resources:read</code>, <code>projects:read</code>). Add <code>file_comments:write</code> only if you want Cindy to post or delete comments, and <code>file_variables:read</code> on Enterprise plans.</p>
+            <a id="open-figma-settings" href="https://www.figma.com/settings">Open Figma Settings ↗</a>
+          </div>
+        </article>
+
+        <article class="step is-pending" id="step-token">
+          <button class="step-head" type="button" aria-expanded="false">
+            <span class="step-index">02</span>
+            <span class="step-body">
+              <strong id="step2-title">Save &amp; verify token</strong>
+              <small id="step2-desc">Paste the token starting with <code>figd_</code></small>
+            </span>
+            <span class="step-result" id="step2-result">Pending</span>
+            <span class="chevron" aria-hidden="true">⌄</span>
+          </button>
+          <div class="step-panel">
+            <div class="token-row">
+              <label class="token-input">
+                <span class="sr-only" id="token-label">Figma Personal Access Token</span>
+                <input id="token" type="password" placeholder="Paste figd_…" autocomplete="off" spellcheck="false">
+                <button id="eye" type="button" hidden>Show</button>
+              </label>
+              <button class="btn primary" id="save" type="button">Save &amp; Verify</button>
+            </div>
+            <div class="panel-actions">
+              <p class="helper" id="vault-helper">Encrypted in Cindy's vault and sent only as X-Figma-Token to api.figma.com.</p>
+              <button class="btn secondary" id="test" type="button" disabled>Verify</button>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <p id="status" class="status-message" role="status" aria-live="polite"></p>
+  </section>
+  <script src="/settings.js"></script>
+</body>
+</html>

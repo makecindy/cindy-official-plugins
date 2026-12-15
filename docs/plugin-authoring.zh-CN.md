@@ -182,8 +182,9 @@ v2 和 v3 均接受 `true`、`false`；省略或设为 `true` 时按原有能力
   `minCindyVersion`。仅沿用 v2 包的旧值不一定正确；代码已合入也不等于已发布。
   README 的 `1.2.3` 是占位示例，仓库不规定统一客户端版本下限。
 - 当前官方仓 CI 要求新插件和包内容变化的插件使用 v3；描述、图标、包内文档也算
-  包内容。公共随包的 LICENSE/NOTICE/TRADEMARKS 文件变化会影响全部插件；根目录
-  README、本文或 CI 文件本身不进入插件包，不触发插件迁移。
+  包内容。根目录的 `LICENSE`、`NOTICE`、`TRADEMARKS.md`、`TRADEMARKS.zh-CN.md`
+  随各插件下次发版打包。只改根目录文件或被 `export-ignore` 排除的文件不会自动提审或
+  递增版本号。PR 验证仍会测试目录内有变化的插件。
 - 官方仓常规更新可以保留源码 `ghost.json.version`。`main` 上的
   [官方打包脚本](../.github/scripts/package-plugin.sh) 会计算递增的 patch 版本并写入归档。
   源码版本不得低于 `main`，明确发布 minor 或 major 时手动填写版本。Server 使用归档内版本。
