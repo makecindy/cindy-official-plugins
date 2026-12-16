@@ -18,7 +18,7 @@ const wecomUI = {
     orgDataBody: 'Scan once to create a bot that acts only with your own WeCom permissions.',
     orgDataConnected: 'Your own bot is connected.',
     orgScan: 'Scan to connect',
-    orgBotSaved: 'The connected bot is your organization’s shared bot. Using it here acts as its creator and can disconnect it for everyone, so task follow-ups will not start for it. Disconnect it, then scan to create your own bot.',
+    orgBotSaved: 'The connected bot is your organization’s shared bot. Using it here acts as its creator and can disconnect it for everyone, so it is not used for office data and task follow-ups will not start for it. Disconnect it, then scan to create your own bot.',
     OFFICE_ORG_BOT: 'This is your organization’s shared bot and cannot be used here: it would act as its creator and could disconnect it for everyone. Scan to create your own bot instead.',
     otherMethods: 'Other ways to connect',
     officeTitle: 'WeCom',
@@ -33,6 +33,8 @@ const wecomUI = {
     officeSubNeedCheck: 'Smart bot connected. Click “Check access” to inspect available modules.',
     officeSubLinksOnly: 'Connected via authorization links.',
     officeSubError: 'Smart bot connection failed. Check credentials or reconnect.',
+    orgBotBadge: 'Organization bot',
+    officeSubOrgBot: 'This is the organization’s shared bot. Office data and task follow-ups are disabled for it.',
     contact: 'Contacts',
     message: 'Messages',
     checkPermissions: 'Check access',
@@ -142,7 +144,7 @@ const wecomUI = {
     orgDataBody: '扫码新建一个只按你本人企业微信权限工作的机器人，一次扫码即可。',
     orgDataConnected: '已连接你自己的机器人。',
     orgScan: '扫码连接',
-    orgBotSaved: '当前连接的是组织共享机器人。在这里使用会以它的创建者身份操作，还可能让所有人的连接断开，因此不会为它启动任务跟进。请断开后扫码创建你自己的机器人。',
+    orgBotSaved: '当前连接的是组织共享机器人。在这里使用会以它的创建者身份操作，还可能让所有人的连接断开，因此不会用它读写办公数据，也不会为它启动任务跟进。请断开后扫码创建你自己的机器人。',
     OFFICE_ORG_BOT: '这是你所在组织共享的机器人，不能在这里使用：会以它的创建者身份操作，还可能让所有人的连接断开。请改为扫码创建你自己的机器人。',
     otherMethods: '其他连接方式',
     officeTitle: '企业微信',
@@ -157,6 +159,8 @@ const wecomUI = {
     officeSubNeedCheck: '已连接智能机器人，点击「检测权限」查看各模块实际可用状态。',
     officeSubLinksOnly: '已通过授权链接连接，可按已导入模块使用。',
     officeSubError: '智能机器人连接异常，请核对凭证或重新连接。',
+    orgBotBadge: '组织共享机器人',
+    officeSubOrgBot: '这是组织共享机器人，已停用办公数据读写与任务跟进。',
     contact: '通讯录',
     message: '消息',
     checkPermissions: '检测权限',
@@ -266,7 +270,7 @@ const wecomUI = {
     orgDataBody: '1 回スキャンするだけで、あなた自身の WeCom 権限だけで動くボットを作成できます。',
     orgDataConnected: '自分のボットに接続済みです。',
     orgScan: 'スキャンして接続',
-    orgBotSaved: '接続中のボットは組織の共有ボットです。ここで使うと作成者として操作され、全員の接続が切れるおそれがあるため、タスクのフォローアップは開始しません。接続を解除し、スキャンして自分のボットを作成してください。',
+    orgBotSaved: '接続中のボットは組織の共有ボットです。ここで使うと作成者として操作され、全員の接続が切れるおそれがあるため、オフィスデータには使用せず、タスクのフォローアップも開始しません。接続を解除し、スキャンして自分のボットを作成してください。',
     OFFICE_ORG_BOT: 'これは組織の共有ボットのため、ここでは使用できません。作成者として操作され、全員の接続が切れるおそれがあります。スキャンして自分のボットを作成してください。',
     otherMethods: 'その他の接続方法',
     officeTitle: 'WeCom',
@@ -281,6 +285,8 @@ const wecomUI = {
     officeSubNeedCheck: 'スマートボットに接続済みです。「権限を確認」で各モジュールの利用可否を確認できます。',
     officeSubLinksOnly: '認可リンクで接続済みです。',
     officeSubError: 'スマートボットへの接続に失敗しました。認証情報を確認してください。',
+    orgBotBadge: '組織の共有ボット',
+    officeSubOrgBot: '組織の共有ボットです。オフィスデータとタスクのフォローアップには使用できません。',
     contact: '連絡先',
     message: 'メッセージ',
     checkPermissions: '権限を確認',
@@ -390,7 +396,7 @@ const wecomUI = {
     orgDataBody: '한 번만 스캔하면 내 WeCom 권한으로만 동작하는 봇이 만들어집니다.',
     orgDataConnected: '내 봇이 연결되었습니다.',
     orgScan: '스캔하여 연결',
-    orgBotSaved: '연결된 봇은 조직 공유 봇입니다. 여기서 사용하면 봇을 만든 사람으로 동작하고 모두의 연결이 끊길 수 있어 작업 후속 확인을 시작하지 않습니다. 연결을 해제한 뒤 스캔하여 내 봇을 만드세요.',
+    orgBotSaved: '연결된 봇은 조직 공유 봇입니다. 여기서 사용하면 봇을 만든 사람으로 동작하고 모두의 연결이 끊길 수 있어 오피스 데이터에 사용하지 않고 작업 후속 확인도 시작하지 않습니다. 연결을 해제한 뒤 스캔하여 내 봇을 만드세요.',
     OFFICE_ORG_BOT: '조직 공유 봇이므로 여기서 사용할 수 없습니다. 봇을 만든 사람으로 동작하고 모두의 연결이 끊길 수 있습니다. 대신 스캔하여 내 봇을 만드세요.',
     otherMethods: '다른 연결 방법',
     officeTitle: 'WeCom',
@@ -405,6 +411,8 @@ const wecomUI = {
     officeSubNeedCheck: '스마트 봇이 연결되었습니다. “권한 확인”을 눌러 모듈별 상태를 확인하세요.',
     officeSubLinksOnly: '인증 링크로 연결되었습니다.',
     officeSubError: '스마트 봇 연결에 실패했습니다. 인증 정보를 확인하거나 다시 연결하세요.',
+    orgBotBadge: '조직 공유 봇',
+    officeSubOrgBot: '조직 공유 봇입니다. 오피스 데이터와 작업 후속 확인에 사용할 수 없습니다.',
     contact: '연락처',
     message: '메시지',
     checkPermissions: '권한 확인',
@@ -1175,6 +1183,7 @@ async function officeAccount() {
 async function officeStatus(callId) {
   const account = await officeAccount();
   if (!account) return { status: 'not_configured' };
+  if (await sharedOrgBot(account)) return { status: 'organization_bot', note: ORG_BOT_OFFICE };
   const result = await officeRequest('office/run' + account.slot,
     { binding: account.binding, operation: 'check' }, callId);
   if (result.status === 'connected') return { status: 'connected', modules: OFFICE_MODULES,
@@ -1185,6 +1194,7 @@ async function officeStatus(callId) {
 async function officeProbe(callId) {
   const account = await officeAccount();
   if (!account) return { status: 'not_configured' };
+  if (await sharedOrgBot(account)) return { status: 'organization_bot', note: ORG_BOT_OFFICE };
   const result = await officeRequest('office/run' + account.slot,
     { binding: account.binding, operation: 'probe' }, callId);
   if (result.status === 'connected' && Array.isArray(result.capabilities)) {
@@ -1215,6 +1225,7 @@ async function officeOperation(operation, input, callId) {
   }
   const account = await officeAccount();
   if (!account) throw problem('OFFICE_REQUIRED', officeErrors.OFFICE_REQUIRED);
+  await refuseOrgBot(account);
   try {
     let result = await officeRequest('office/run' + account.slot, { binding: account.binding, ...params }, callId);
     if (result.errorCode === 'OUTCOME_UNKNOWN') throw outcomeUnknown(params.tool);
@@ -1241,13 +1252,18 @@ async function officeOperation(operation, input, callId) {
 // person who authorized it, and WeCom allows one long connection per bot, which
 // the organization server holds. Only the opaque organization ID leaves this
 // plugin; the server answers with display names and a SHA-256 of the BotID.
-// Personal accounts, older hosts and any discovery failure mean "no org bot".
+// Personal accounts, older hosts and a service without organization bots (404)
+// mean "no org bot". A lookup that fails (timeout, 5xx, malformed answer) keeps
+// the last answer for the organization, saved on disk, so a shared bot that was
+// identified once stays protected across cache expiry and restarts.
 const ORG_DISCOVER_URL = 'https://feishu-hook.cindy.app/wecom/plugin/discover';
+const ORG_DISCOVERY_PATH = 'org/discovery.json';
 const ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const ORG_FINGERPRINT = /^[a-f0-9]{64}$/;
 const ORG_CACHE_MS = 5 * 60 * 1000;
 const ORG_RETRY_MS = 60 * 1000;
 const ORG_BODY_LIMIT = 64 * 1024;
+const ORG_BOT_OFFICE = '本机连接的是组织共享的企业微信机器人，不能用它读写办公数据：会以它的创建者身份操作。请在插件设置断开它，扫码连接你自己的机器人。';
 let orgCache = null;
 const orgFingerprints = new Map();
 
@@ -1256,22 +1272,65 @@ function orgLabel(value) {
   return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 64).trim();
 }
 
-function parseOrgDiscovery(body) {
-  const data = typeof body === 'string' && body.length <= ORG_BODY_LIMIT ? jsonBody(body) : null;
-  if (!object(data) || !Array.isArray(data.orgs)) return [];
+function parseOrgList(list) {
   const orgs = [];
-  for (const entry of data.orgs.slice(0, 8)) {
+  for (const entry of list.slice(0, 8)) {
     if (!object(entry) || typeof entry.botIdSha256 !== 'string' || !ORG_FINGERPRINT.test(entry.botIdSha256)) continue;
     orgs.push({ name: orgLabel(entry.name), botName: orgLabel(entry.botName), botIdSha256: entry.botIdSha256 });
   }
   return orgs;
 }
 
+// '' = personal account or a host without organizations; null = the host could not answer now.
 async function currentOrganizationId() {
   try {
     const id = (await hostContext()).organization?.id;
     return typeof id === 'string' && ORG_ID.test(id) ? id : '';
-  } catch { return ''; }
+  } catch { return null; }
+}
+
+// The organization's bots as the service stated them, or null when this lookup could not tell.
+async function queryOrgBots(orgId) {
+  try {
+    const response = await cindy.fetch({
+      url: ORG_DISCOVER_URL, method: 'GET', auth: 'none', headers: { 'X-Cindy-Org-Id': orgId }, timeoutMs: 8000,
+    });
+    if (response?.ok && response.status === 200) {
+      const data = typeof response.body === 'string' && response.body.length <= ORG_BODY_LIMIT ? jsonBody(response.body) : null;
+      return object(data) && Array.isArray(data.orgs) ? parseOrgList(data.orgs) : null;
+    }
+    // The service answers 404 when it does not host organization bots.
+    if (response?.ok && response.status === 404) return [];
+  } catch { /* An unreachable service says nothing about the organization. */ }
+  return null;
+}
+
+async function storedOrgDiscovery() {
+  try {
+    const res = await cindy.fs({ op: 'read', root: 'data', path: ORG_DISCOVERY_PATH });
+    const data = res?.ok && typeof res.content === 'string' ? jsonBody(res.content) : null;
+    if (!object(data) || typeof data.orgId !== 'string' || !ORG_ID.test(data.orgId) || !Array.isArray(data.orgs)) return null;
+    return { orgId: data.orgId, orgs: parseOrgList(data.orgs) };
+  } catch { return null; }
+}
+
+async function rememberOrgBots(orgId, orgs) {
+  let known = orgCache?.orgId === orgId ? orgCache.orgs : null;
+  if (!known) {
+    const stored = await storedOrgDiscovery();
+    if (stored?.orgId === orgId) known = stored.orgs;
+  }
+  if (known && JSON.stringify(known) === JSON.stringify(orgs)) return;
+  try {
+    await cindy.fs({ op: 'write', root: 'data', path: ORG_DISCOVERY_PATH, content: JSON.stringify({ orgId, orgs }) });
+  } catch { /* The in-memory answer still protects this session. */ }
+}
+
+// The last stated answer, for this organization when known.
+async function lastOrgBots(orgId) {
+  if (orgCache && (orgId === null || orgCache.orgId === orgId)) return orgCache.orgs;
+  const stored = await storedOrgDiscovery();
+  return stored && (orgId === null || stored.orgId === orgId) ? stored.orgs : [];
 }
 
 async function discoverOrgBots(refresh = false) {
@@ -1279,18 +1338,21 @@ async function discoverOrgBots(refresh = false) {
   const orgId = await currentOrganizationId();
   let orgs = [];
   let ttl = ORG_RETRY_MS;
+  let cacheOrgId = orgId;
   if (orgId) {
-    try {
-      const response = await cindy.fetch({
-        url: ORG_DISCOVER_URL, method: 'GET', auth: 'none', headers: { 'X-Cindy-Org-Id': orgId }, timeoutMs: 8000,
-      });
-      if (response?.ok && response.status === 200) {
-        orgs = parseOrgDiscovery(response.body);
-        ttl = ORG_CACHE_MS;
-      }
-    } catch { /* Unavailable discovery is treated as no organization bot. */ }
+    const stated = await queryOrgBots(orgId);
+    if (stated) {
+      await rememberOrgBots(orgId, stated);
+      orgs = stated;
+      ttl = ORG_CACHE_MS;
+    } else {
+      orgs = await lastOrgBots(orgId);
+    }
+  } else if (orgId === null) {
+    orgs = await lastOrgBots(null);
+    cacheOrgId = orgCache?.orgId ?? null;
   }
-  orgCache = { at: Date.now(), ttl, orgs };
+  orgCache = { at: Date.now(), ttl, orgId: cacheOrgId, orgs };
   return orgs;
 }
 
@@ -1322,6 +1384,11 @@ async function sharedOrgBot(account, known) {
   return fingerprint ? orgs.find((org) => org.botIdSha256 === fingerprint) ?? null : null;
 }
 
+// Office data reached through the shared bot would act as its creator: refuse before any WeCom request.
+async function refuseOrgBot(account) {
+  if (await sharedOrgBot(account)) throw problem('OFFICE_ORG_BOT', ORG_BOT_OFFICE, { outcome: 'not_executed' });
+}
+
 async function organizationStatus() {
   const orgs = await discoverOrgBots();
   if (!orgs.length) return null;
@@ -1331,7 +1398,7 @@ async function organizationStatus() {
     botName: orgs[0].botName,
     savedBotIsOrganizationBot: !!shared,
     note: shared
-      ? '本机保存的是组织共享机器人：不会为它启动任务跟进长连接。请引导用户在插件设置断开后扫码连接自己的机器人。'
+      ? '本机保存的是组织共享机器人：办公工具会拒绝执行（OFFICE_ORG_BOT），也不会为它启动任务跟进长连接。请引导用户在插件设置断开后扫码连接自己的机器人。'
       : '组织机器人只用于在企业微信里和 Cindy 聊天、派发任务；本人文档、日程、邮件等请让用户在插件设置扫码连接自己的机器人。',
   };
 }

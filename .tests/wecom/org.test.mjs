@@ -92,17 +92,18 @@ test('the worker fingerprints the saved BotID without any network request or cre
   assert.doesNotMatch(JSON.stringify([result, wrong]), new RegExp(ORG_BOT + '|' + secret));
 });
 
-function orgFixture({ botid = ORG_BOT, orgs = [orgEntry()] } = {}) {
-  const binding = randomUUID();
+function orgFixture({ botid = ORG_BOT, orgs = [orgEntry()], binding = randomUUID(), disk = new Map(), fail = null } = {}) {
   const saved = JSON.stringify({ existing: { botid, secret: 'fixture-secret' }, binding });
   const methods = [];
   const sent = [];
   const discovery = { orgs };
-  const { calls, network } = discovering(() => networkJson(discovery));
+  let failure = fail;
+  const { calls, network } = discovering(() => (failure ? failure() : networkJson(discovery)));
   const app = openRuntime({
     context: orgContext,
     kv: { personal: { slot: 1, binding } },
     secrets: [{ key: 'wecom_mcp_1', saved: true }],
+    disk,
     network,
     node: async (req) => {
       methods.push(req.method);
@@ -116,8 +117,85 @@ function orgFixture({ botid = ORG_BOT, orgs = [orgEntry()] } = {}) {
     },
   });
   const call = (tool, args, id = 'task') => app.tool(tool, { ...args, session_context: { session_id: id } });
-  return { app, call, binding, methods, sent, calls, discovery };
+  const failWith = (answer) => { failure = answer; };
+  return { app, call, binding, disk, methods, sent, calls, discovery, failWith };
 }
+
+const DOC_URL = 'https://doc.weixin.qq.com/doc/w3_example';
+const failedLookups = [
+  () => networkJson({ orgs: [] }, 503),
+  () => ({ ok: false, status: 0 }),
+  () => ({ ok: true, status: 200, body: '{"orgs":[' }),
+  () => { throw new Error('timeout'); },
+];
+
+test('office tools, status and permission checks refuse the saved organization bot before any WeCom request', async () => {
+  const shared = orgFixture();
+  for (const [name, args] of [
+    ['whoami', {}],
+    ['office_tools', { module: 'doc' }],
+    ['office_call', { tool: 'doc/contents/get', arguments: { docid: DOC_URL } }],
+    ['office_call', { tool: 'mail/send', confirmed: true, arguments: {} }],
+    ['open_url', { url: DOC_URL }],
+  ]) {
+    const result = await shared.app.operation(name, args);
+    assert.equal(result.ok, false, name);
+    assert.equal(result.errorCode, 'OFFICE_ORG_BOT', name);
+    assert.equal(result.outcome, 'not_executed', name);
+    assert.match(result.message, /扫码连接你自己的机器人/, name);
+  }
+  const status = (await shared.app.operation('auth_status')).data;
+  assert.equal(status.bot.status, 'organization_bot');
+  assert.equal(status.organization.savedBotIsOrganizationBot, true);
+  assert.equal((await shared.app.settings('office-test')).status, 'organization_bot');
+  assert.equal((await shared.app.settings('office-probe')).status, 'organization_bot');
+  assert.deepEqual(shared.sent, []);
+
+  const own = orgFixture({ botid: OWN_BOT });
+  assert.equal((await own.app.operation('whoami')).errorCode, undefined);
+  assert.ok(own.sent.length > 0);
+});
+
+test('a failed lookup keeps the shared bot identified earlier, also after a restart', async () => {
+  const shared = orgFixture();
+  assert.deepEqual(await shared.app.settings('org-discover'), { orgs: [orgEntry()], savedOrgBot: true });
+  for (const answer of failedLookups) {
+    shared.failWith(answer);
+    assert.deepEqual(await shared.app.settings('org-discover'), { orgs: [orgEntry()], savedOrgBot: true });
+    const created = await shared.call('follow_card', { chat_id: 'peer', goal: 'wait' });
+    assert.equal(created.errorCode, 'WS_ORG_BOT');
+    assert.equal((await shared.app.operation('whoami')).errorCode, 'OFFICE_ORG_BOT');
+  }
+  assert.equal(shared.methods.some((method) => method.startsWith('ws/start')), false);
+  assert.deepEqual(shared.sent, []);
+
+  // A restarted runtime whose first lookup fails still knows the shared bot from disk.
+  for (const answer of failedLookups) {
+    const restarted = orgFixture({ binding: shared.binding, disk: shared.disk, fail: answer });
+    const created = await restarted.call('follow_card', { chat_id: 'peer', goal: 'wait' });
+    assert.equal(created.errorCode, 'WS_ORG_BOT');
+    assert.equal(restarted.methods.some((method) => method.startsWith('ws/start')), false);
+    assert.equal((await restarted.app.operation('auth_status')).data.organization.savedBotIsOrganizationBot, true);
+    assert.deepEqual(restarted.sent, []);
+  }
+});
+
+test('a stated answer without the bot lifts the block, and a later failed lookup keeps that answer', async () => {
+  for (const cleared of [() => networkJson({ orgs: [] }), () => networkJson({ error: 'NOT_FOUND' }, 404)]) {
+    const shared = orgFixture();
+    assert.equal((await shared.app.settings('org-discover')).savedOrgBot, true);
+    shared.failWith(cleared);
+    assert.deepEqual(await shared.app.settings('org-discover'), { orgs: [], savedOrgBot: false });
+    shared.failWith(failedLookups[0]);
+    assert.deepEqual(await shared.app.settings('org-discover'), { orgs: [], savedOrgBot: false });
+    const created = await shared.call('follow_card', { chat_id: 'peer', goal: 'wait' });
+    assert.equal(created.stage, 'active');
+    assert.ok(shared.methods.includes('ws/start1'));
+
+    const restarted = orgFixture({ binding: shared.binding, disk: shared.disk, fail: failedLookups[0] });
+    assert.deepEqual(await restarted.app.settings('org-discover'), { orgs: [], savedOrgBot: false });
+  }
+});
 
 test('the runtime refuses to verify the organization bot even if the page skipped discovery', async () => {
   const shared = orgFixture();

@@ -348,13 +348,16 @@
     const subtitle = el('office-subtitle');
     if (personal) {
       badge.hidden = false;
-      const err = officeState === 'connection_failed' || officeState === 'OFFICE_REQUIRED';
+      const orgBot = officeState === 'organization_bot';
+      const err = orgBot || officeState === 'connection_failed' || officeState === 'OFFICE_REQUIRED';
       badge.className = err ? 'badge err' : 'badge ok';
-      badgeText.textContent = err ? t('connection_failed').split(/[。.]|$/)[0] : t('officeConnected');
+      badgeText.textContent = orgBot ? t('orgBotBadge')
+        : err ? t('connection_failed').split(/[。.]|$/)[0] : t('officeConnected');
       const idText = !err && probeData?.binding === personalBinding ? formatIdentity(probeData.identity) : '';
       identityNode.textContent = idText;
       identityNode.hidden = !idText;
       if (probing) subtitle.textContent = t('officeSubProbing');
+      else if (orgBot) subtitle.textContent = t('officeSubOrgBot');
       else if (err) subtitle.textContent = t('officeSubError');
       else if (probeData?.binding === personalBinding && probeData.capabilities.length) {
         const hasIssues = probeData.capabilities.some((item) => item.state !== 'ok');
@@ -432,6 +435,9 @@
             }
           } catch { /* Best-effort cache; UI already has fresh probe results. */ }
         }
+      } else if (result.status === 'organization_bot') {
+        officeState = 'organization_bot';
+        savedOrgBot = true;
       } else {
         officeState = result.status === 'connection_failed' ? 'connection_failed' : 'OFFICE_REQUIRED';
       }
@@ -466,8 +472,10 @@
     }
     const result = await request('office-test');
     if (revision !== officeRevision || officeBusy) return;
+    if (result.status === 'organization_bot') savedOrgBot = true;
     officeState = result.status === 'connected' ? 'officeConnected'
-      : result.status === 'connection_failed' ? 'connection_failed' : 'OFFICE_REQUIRED';
+      : result.status === 'organization_bot' ? 'organization_bot'
+        : result.status === 'connection_failed' ? 'connection_failed' : 'OFFICE_REQUIRED';
     renderOffice();
   }
 
