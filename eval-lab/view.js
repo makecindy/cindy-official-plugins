@@ -918,10 +918,12 @@ async function refresh(){if(refreshing)return;refreshing=true;try{const s=await 
  // New runs can change the recently tested shortcuts, so their count joins the catalog stamp.
  modelsLoaded=!state.modelError;const stamp=JSON.stringify([state.models,modelsLoaded,modelPicker(),state.canUseRemoteRoutes===true,state.permissionModes,state.runs?.length||0,bankId,typeof chosenPermission==='function'?chosenPermission():'']);if(stamp!==modelStamp){modelStamp=stamp;renderModels();}summary();history();renderJob();$('#model-note').textContent=tr(state.modelError||'模型来自 Cindy 已连接的来源，读取不产生模型费用。');
  $('#setup-state').textContent=tr(s.automaticRoot?'资料保存在插件默认位置，无需选择目录。':'正在使用你选择的保存位置。');if(!$('#bank-url').value)$('#bank-url').value=s.indexUrl||'';
- const selectedCheckId=$('#check-id').value;$('#check-id').innerHTML=state.drafts.map(d=>`<option value="${esc(d.checkId)}" ${d.passed?'':'disabled'}>${esc(d.id)} · ${esc(d.revision)} ${d.passed?'✓':tr('校准未通过')}</option>`).join('');$('#freeze-section').hidden=!state.drafts.length;$('#freeze').disabled=!state.drafts.some(d=>d.passed);const passed=state.drafts.find(d=>d.passed&&d.checkId===selectedCheckId)||state.drafts.find(d=>d.passed);$('#check-id').value=passed?.checkId||'';
+ const selectedCheckId=$('#check-id').value;$('#check-id').innerHTML=state.drafts.map(d=>`<option value="${esc(d.checkId)}" ${d.passed?'':'disabled'}>${esc(d.displayName||d.title||d.id)} · ${esc(d.revision)} ${d.passed?'✓':tr('校准未通过')}</option>`).join('');$('#freeze-section').hidden=!state.drafts.length;$('#freeze').disabled=!state.drafts.some(d=>d.passed);const passed=state.drafts.find(d=>d.passed&&d.checkId===selectedCheckId)||state.drafts.find(d=>d.passed);$('#check-id').value=passed?.checkId||'';
  $('#sync-state').textContent=tr('进度自动更新');
- $('#resume-author').hidden=!state.author?.canResume;
+ $('#resume-author').hidden=!(state.author?.canResume&&!state.author?.canAllowWrite);
  $('#retry-calibration').hidden=!state.author?.canRetry;$('#end-author').hidden=!state.author?.canEnd;
+ if(typeof renderAuthorWorkbench==='function')renderAuthorWorkbench();
+ if(typeof renderCustomBankBar==='function')renderCustomBankBar();
  if(state.author?.error)message(tr('出题未完成，请查看出题任务并检查草稿；已有成绩保留。')+' '+tr(state.author.error));
  }finally{refreshing=false;}}
 function renderBankSelector(){$('#bank').innerHTML=state.banks.map(b=>`<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')+`<option value="create">＋ ${tr('创建自己的题库')}</option>`;$('#bank').value=bankId;}
@@ -929,7 +931,7 @@ function bind(selector,fn){$(selector).onclick=async()=>{const b=$(selector);b.d
 function tab(id){for(const b of document.querySelectorAll('nav [role=tab]')){const yes=b.id===id;b.setAttribute('aria-selected',yes);b.tabIndex=yes?0:-1;const ctrl=b.getAttribute('aria-controls');if(ctrl&&$('#'+ctrl))$('#'+ctrl).hidden=!yes;}}
 for(const b of document.querySelectorAll('nav [role=tab]')){b.onclick=()=>tab(b.id);b.onkeydown=e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();const other=$('#'+(b.id==='tab-run'?'tab-history':'tab-run'));tab(other.id);other.focus();}};}tab('tab-run');
 for(const b of document.querySelectorAll('[data-close]'))b.onclick=()=>b.closest('dialog').close();
-$('#bank').onchange=()=>{if($('#bank').value==='create'){$('#bank').value=bankId;$('#author-dialog').showModal();return;}bankId=$('#bank').value;renderModels();refresh().catch(e=>message(e.message));};
+$('#bank').onchange=()=>{if($('#bank').value==='create'){$('#bank').value=bankId;openAuthorDialog({mode:'new'});return;}bankId=$('#bank').value;renderModels();if(typeof renderCustomBankBar==='function')renderCustomBankBar();refresh().catch(e=>message(e.message));};
 if($('#load-incomplete'))$('#load-incomplete').onclick=()=>{
  const b=bank();if(!b)return;
  const ov=bankCoverageOverview(b);
@@ -1019,9 +1021,16 @@ function renderBankDialog(){
    else if(info.graded>0)badge=`<span class="pill tone-mid question-pick-badge">${esc(tr('缺 {missing}/{total}',{missing:info.missing,total:info.total}))}</span>`;
    else badge=`<span class="pill tone-info question-pick-badge">${esc(tr('待补测'))}</span>`;
   }
-  return `<label class="question-item question-pick"><input type="checkbox" data-q-pick value="${esc(q.key)}"${bankDialogKeys.has(q.key)?' checked':''}><span class="question-pick-main">${esc(q.title)}<small>${esc(q.revision||'')}</small></span>${badge}</label>`;
+  return `<div class="question-pick-row"><label class="question-item question-pick"><input type="checkbox" data-q-pick value="${esc(q.key)}"${bankDialogKeys.has(q.key)?' checked':''}><span class="question-pick-main">${esc(q.title)}<small>${esc(q.revision||'')}</small></span>${badge}</label><button type="button" class="quiet question-fork-btn" data-fork-question="${esc(q.key)}">${esc(tr('优化新版本'))}</button></div>`;
  }).join('');
 }
+if($('#bank-questions'))$('#bank-questions').addEventListener('click',e=>{
+ const forkBtn=e.target.closest('[data-fork-question]');
+ if(!forkBtn)return;
+ e.preventDefault();e.stopPropagation();
+ $('#bank-dialog')?.close();
+ openAuthorDialog({mode:'fork',forkKey:forkBtn.dataset.forkQuestion});
+});
 if($('#missing-only'))$('#missing-only').onclick=()=>{
  const b=bank();if(!b)return;
  if(selectedQuestionsByBank.get(b.id)===missingOnly)selectedQuestionsByBank.delete(b.id);
@@ -1361,13 +1370,498 @@ bind('#allow-write',async()=>{state.job=await rpc('allow_write');renderJob();awa
 bind('#job',async()=>{state.job=await rpc('resume_coordination');renderJob();await refresh();});
 bind('#cancel-preparation',async()=>{prepCancelled=true;const d=$('#download-confirm-dialog');if(d?.open)d.close();state.job=await rpc('cancel');renderJob();message('已收到停止请求。');});
 bind('#cancel',async()=>{state.job=await rpc('cancel');renderJob();await refresh();});
+const CAL_CONTROL_LABELS={candidate:'原版项目',reference:'参考修复','controls/incomplete':'不完整修复'};
+function calStepTone(step){
+ if(!step)return 'neutral';
+ if(step.status!=='graded')return 'bad';
+ if(step.name==='reference')return step.score>=0.5?'ok':'bad';
+ return step.score<1?'ok':'bad';
+}
+function renderCalibrationCells(results){
+ if(!Array.isArray(results)||!results.length)return '';
+ return results.map(r=>{
+  const tone=calStepTone(r);
+  const label=tr(CAL_CONTROL_LABELS[r.name]||r.name);
+  const val=r.status==='graded'?(r.scoreExact!=null?`${r.scoreExact} / 1`:(r.score!=null?`${Number(r.score).toFixed(2)} / 1`:'—')):tr('环境受阻');
+  const pill=r.status==='graded'?`<span class="pill ${tone==='ok'?'tone-high':'tone-low'}">${esc(tr(r.name==='reference'?(tone==='ok'?'达标':'未达标'):(tone==='ok'?'暴露缺陷':'误判满分')))}</span>`:`<span class="pill tone-low">${esc(tr('异常'))}</span>`;
+  const metas=[];
+  if(Array.isArray(r.metrics)&&r.metrics.length)metas.push(r.metrics.map(m=>`${m.label||m.id}: ${m.value}${m.unit?' '+m.unit:''}${m.gatePassed===false?' ('+tr('未过门禁')+')':''}`).join(' · '));
+  if(Array.isArray(r.failedItems)&&r.failedItems.length)metas.push(tr('未通过：{items}',{items:r.failedItems.slice(0,4).join(', ')+(r.failedItems.length>4?` +${r.failedItems.length-4}`:'')}));
+  if(r.reason)metas.push(tr(r.reason));
+  return `<div class="author-cal-cell is-${tone}"><div class="author-cal-cell-top"><span>${esc(label)}</span>${pill}</div><strong>${esc(val)}</strong>${metas.length?`<div class="author-cal-meta">${esc(metas.join(' · '))}</div>`:''}</div>`;
+ }).join('');
+}
+function populateSuiteSelect(selectEl,selectedVal,{includeNew=true}={}){
+ if(!selectEl)return;
+ const suites=Array.isArray(state.customSuites)?state.customSuites:[];
+ const opts=[`<option value="">${esc(tr('独立私人题目（不分组）'))}</option>`,...suites.map(s=>`<option value="${esc(s.id)}">${esc(s.name)} (${(s.questionKeys||[]).length} ${esc(tr('道题'))})</option>`),...(includeNew?[`<option value="__new__">＋ ${esc(tr('新建自定义题库…'))}</option>`]:[])];
+ selectEl.innerHTML=opts.join('');
+ if(selectedVal!==undefined&&selectedVal!==null){
+  const exists=[...selectEl.options].some(o=>o.value===selectedVal);
+  selectEl.value=exists?selectedVal:'';
+ }
+}
+function syncFreezeSuiteInput(){
+ const sel=$('#freeze-suite'),inp=$('#freeze-suite-name');
+ if(!sel||!inp)return;
+ inp.hidden=sel.value!=='__new__';
+}
+function syncAuthorTargetSuiteInput(){
+ const sel=$('#author-target-suite'),inp=$('#author-target-suite-name');
+ if(!sel||!inp)return;
+ inp.hidden=sel.value!=='__new__';
+}
+let lastFreezeDraftKey='';
+function renderAuthorWorkbench(){
+ const wb=$('#author-workbench'),card=$('#author-active-card'),a=state.author,drafts=Array.isArray(state.drafts)?state.drafts:[];
+ if(!wb)return;
+ wb.hidden=!a&&!drafts.length;
+ if(card){
+  card.hidden=!a;
+  if(a){
+   const stageMap={
+    drafting:{text:'准备材料中',tone:'tone-info',dot:'dot-running is-pulse'},
+    creating:{text:'正在创建出题任务',tone:'tone-info',dot:'dot-running is-pulse'},
+    sending:{text:a.permissionPending?'等待写文件授权':'正在派发出题任务',tone:a.permissionPending?'tone-mid':'tone-info',dot:a.permissionPending?'dot-warn':'dot-running is-pulse'},
+    queued:{text:'出题任务排队中',tone:'tone-info',dot:'dot-running is-pulse'},
+    running:{text:'AI 正在生成题包与自检…',tone:'tone-info',dot:'dot-running is-pulse'},
+    completed:{text:'正在导回并执行三组独立校准…',tone:'tone-info',dot:'dot-running is-pulse'},
+    calibrated:{text:'三组校准通过 · 待发布',tone:'tone-high',dot:'dot-done'},
+    failed:{text:a.calibration?'校准未通过':'出题未完成',tone:'tone-low',dot:'dot-bad'},
+   };
+   const st=stageMap[a.status]||{text:a.status||'处理中…',tone:'subtle',dot:''};
+   const dot=$('#author-stage-dot'),title=$('#author-card-title'),pill=$('#author-stage-pill'),mPill=$('#author-model-pill'),sub=$('#author-card-sub'),grid=$('#author-calibration-grid'),errEl=$('#author-card-error');
+   if(dot)dot.className='status-dot '+(st.dot||'');
+   if(title)title.textContent=a.name||tr('当前出题');
+   if(pill){pill.className='pill '+st.tone;pill.textContent=tr(st.text);}
+   if(mPill){mPill.hidden=!a.modelLabel;mPill.textContent=a.modelLabel||'';}
+   const subParts=[`${a.id} · ${a.revision}`];
+   if(a.forkFromQuestion)subParts.push(tr('基于 {key} 优化',{key:a.forkFromQuestion}));
+   if(a.targetSuiteName)subParts.push(tr('目标题库：{name}',{name:a.targetSuiteName}));
+   else if(a.targetSuiteId){const ts=(state.customSuites||[]).find(s=>s.id===a.targetSuiteId);if(ts)subParts.push(tr('目标题库：{name}',{name:ts.name}));}
+   if(sub)sub.textContent=subParts.join(' · ');
+   if($('#author-open-task'))$('#author-open-task').hidden=!a.canOpenTask;
+   if(grid){
+    const hasCal=Array.isArray(a.calibration?.results)&&a.calibration.results.length>0;
+    grid.hidden=!hasCal;
+    grid.innerHTML=hasCal?renderCalibrationCells(a.calibration.results):'';
+   }
+   if(errEl){errEl.hidden=!a.error;errEl.textContent=a.error?tr(a.error):'';}
+   if($('#author-allow-write'))$('#author-allow-write').hidden=!a.canAllowWrite;
+   if($('#resume-author'))$('#resume-author').hidden=!(a.canResume&&!a.canAllowWrite);
+   if($('#author-autofix')){
+    $('#author-autofix').hidden=!a.canAutoFix;
+    $('#author-autofix').textContent=a.fixAttempt>0?tr('再次让 AI 自动修复并重校 (第 {n} 轮)',{n:a.fixAttempt+1}):tr('让 AI 自动修复并重校');
+   }
+   if($('#author-preview-active'))$('#author-preview-active').hidden=!(a.calibration||['calibrated','failed'].includes(a.status));
+   if($('#retry-calibration'))$('#retry-calibration').hidden=!a.canRetry;
+   if($('#end-author'))$('#end-author').hidden=!a.canEnd;
+  }
+ }
+ const cardsEl=$('#draft-cards'),countEl=$('#freeze-count');
+ if(countEl)countEl.textContent=drafts.length?tr('{passed} / {total} 份校准通过',{passed:drafts.filter(d=>d.passed).length,total:drafts.length}):'';
+ if(cardsEl){
+  cardsEl.innerHTML=drafts.map(d=>{
+   const name=d.displayName||d.title||d.id;
+   const calSummary=Array.isArray(d.results)&&d.results.length?d.results.map(r=>`${tr(CAL_CONTROL_LABELS[r.name]||r.name)} ${r.status==='graded'?(r.scoreExact??(r.score!=null?Number(r.score).toFixed(2):'—')):tr('异常')}`).join(' · '):'';
+   return `<div class="draft-card"><div class="draft-card-main"><div class="draft-card-title"><strong>${esc(name)}</strong><span class="pill ${d.passed?'tone-high':'tone-low'}">${esc(tr(d.passed?'校准通过':'校准未通过'))}</span></div><div class="draft-card-meta">${esc(d.id)} · ${esc(d.revision)}${calSummary?' · '+esc(calSummary):''}</div></div><div class="draft-card-actions"><button type="button" class="small quiet" data-preview-draft="${esc(d.id)}" data-preview-rev="${esc(d.revision)}">${esc(tr('预览题面'))}</button><button type="button" class="small danger-quiet" data-discard-draft="${esc(d.id)}" data-discard-rev="${esc(d.revision)}" data-discard-name="${esc(name)}">${esc(tr('放弃'))}</button></div></div>`;
+  }).join('');
+ }
+ const fSuite=$('#freeze-suite'),selCheck=$('#check-id')?.value||'';
+ if(fSuite&&drafts.length){
+  const chosen=drafts.find(d=>d.checkId===selCheck)||drafts.find(d=>d.passed)||drafts[0];
+  const draftKey=chosen?`${chosen.id}@${chosen.revision}`:'';
+  const prevVal=fSuite.value;
+  let wantVal=prevVal;
+  if(draftKey&&draftKey!==lastFreezeDraftKey){
+   lastFreezeDraftKey=draftKey;
+   if(chosen?.targetSuiteId)wantVal=chosen.targetSuiteId;
+   else if(chosen?.targetSuiteName){wantVal='__new__';if($('#freeze-suite-name'))$('#freeze-suite-name').value=chosen.targetSuiteName;}
+   else wantVal='';
+  }
+  populateSuiteSelect(fSuite,wantVal,{includeNew:true});
+  syncFreezeSuiteInput();
+ }
+}
+function renderCustomBankBar(){
+ const manageBtn=$('#manage-suites');
+ const hasCustom=(state.customQuestions||[]).length>0||(state.customSuites||[]).length>0;
+ if(manageBtn)manageBtn.hidden=!hasCustom;
+ const bar=$('#custom-bank-bar'),b=bank();
+ if(!bar)return;
+ const isSuite=Boolean(b?.customSuite),isSingleCustom=Boolean(b?.customQuestion);
+ bar.hidden=!isSuite&&!isSingleCustom;
+ if(bar.hidden)return;
+ const badge=$('#custom-bank-badge');
+ if(badge)badge.textContent=tr(isSuite?'自定义题库':'私人题目');
+ if($('#custom-bank-edit')){$('#custom-bank-edit').hidden=false;$('#custom-bank-edit').textContent=tr(isSuite?'编辑题库':'加入自定义题库');}
+ if($('#custom-bank-rename'))$('#custom-bank-rename').hidden=!isSingleCustom;
+ if($('#custom-bank-export'))$('#custom-bank-export').hidden=false;
+ if($('#custom-bank-delete'))$('#custom-bank-delete').hidden=!isSingleCustom;
+}
+let authorMode='new',authorSourceDir=null;
+function setAuthorMode(mode){
+ authorMode=mode==='fork'||mode==='chat'?mode:'new';
+ for(const btn of document.querySelectorAll('[data-author-mode]'))btn.setAttribute('aria-selected',String(btn.dataset.authorMode===authorMode));
+ if($('#author-pane-new'))$('#author-pane-new').hidden=authorMode!=='new';
+ if($('#author-pane-fork'))$('#author-pane-fork').hidden=authorMode!=='fork';
+ if($('#author-pane-chat'))$('#author-pane-chat').hidden=authorMode!=='chat';
+ if($('#author-shared-options'))$('#author-shared-options').hidden=authorMode==='chat';
+ if($('#author-dialog-actions'))$('#author-dialog-actions').hidden=authorMode==='chat';
+ if($('#create-bank'))$('#create-bank').textContent=tr(authorMode==='fork'?'派生并优化校准':'生成并校准题目');
+ if($('#author-error'))$('#author-error').textContent='';
+}
+function populateAuthorModelSelect(){
+ const sel=$('#author-model');if(!sel)return;
+ const prev=sel.value;
+ const visible=(state.models||[]).filter(m=>m.visible!==false);
+ const opts=[`<option value="">${esc(tr('跟随 Cindy 默认模型'))}</option>`];
+ for(const m of visible){
+  const eff=defaultEffort(m)||'default';
+  const val=JSON.stringify({model:m.model,harness:m.harness,provider:m.provider,effort:eff,...(m.agentDeviceId?{agentDeviceId:m.agentDeviceId}:{})});
+  opts.push(`<option value="${esc(val)}">${esc(m.label)} · ${esc(effortLabel(m,eff))} (${esc(sourceText(m))})</option>`);
+ }
+ sel.innerHTML=opts.join('');
+ if(prev&&[...sel.options].some(o=>o.value===prev))sel.value=prev;
+}
+function populateAuthorForkSelect(preselectKey){
+ const sel=$('#author-fork-question');if(!sel)return;
+ const groups=[];
+ for(const b of state.banks||[]){
+  if(!Array.isArray(b.questions)||!b.questions.length||b.customSuite)continue;
+  groups.push(`<optgroup label="${esc(b.name)}">${b.questions.map(q=>`<option value="${esc(q.key)}">${esc(q.title)} (${esc(q.revision||'')})</option>`).join('')}</optgroup>`);
+ }
+ sel.innerHTML=groups.length?groups.join(''):`<option value="">${esc(tr('暂无可优化题目'))}</option>`;
+ if(preselectKey&&[...sel.options].some(o=>o.value===preselectKey))sel.value=preselectKey;
+}
+function openAuthorDialog({mode='new',forkKey}={}){
+ const dlg=$('#author-dialog');if(!dlg)return;
+ populateAuthorModelSelect();
+ populateAuthorForkSelect(forkKey);
+ const curBank=bank();
+ populateSuiteSelect($('#author-target-suite'),curBank?.customSuite?curBank.suiteId:'',{includeNew:true});
+ syncAuthorTargetSuiteInput();
+ if($('#author-target-suite-name'))$('#author-target-suite-name').value='';
+ if($('#author-error'))$('#author-error').textContent='';
+ setAuthorMode(mode);
+ if(!dlg.open)dlg.showModal();
+}
+if($('#open-author'))$('#open-author').onclick=()=>openAuthorDialog({mode:'new'});
+for(const btn of document.querySelectorAll('[data-author-mode]'))btn.onclick=()=>setAuthorMode(btn.dataset.authorMode);
+if($('#author-target-suite'))$('#author-target-suite').onchange=syncAuthorTargetSuiteInput;
+if($('#freeze-suite'))$('#freeze-suite').onchange=syncFreezeSuiteInput;
+if($('#check-id'))$('#check-id').onchange=()=>{lastFreezeDraftKey='';renderAuthorWorkbench();};
+if($('#author-pick-dir'))bind('#author-pick-dir',async()=>{
+ const res=await rpc('pick_author_source_dir');
+ if(res?.cancelled)return;
+ authorSourceDir=res;
+ if($('#author-dir-badge'))$('#author-dir-badge').hidden=false;
+ if($('#author-dir-name'))$('#author-dir-name').textContent=`${res.name} · ${tr('{count} 个文件',{count:res.fileCount||0})}${res.truncated?'+':''}`;
+});
+if($('#author-clear-dir'))$('#author-clear-dir').onclick=()=>{
+ authorSourceDir=null;
+ if($('#author-dir-badge'))$('#author-dir-badge').hidden=true;
+ if($('#author-dir-name'))$('#author-dir-name').textContent='';
+};
+if($('#copy-chat-prompt'))bind('#copy-chat-prompt',async()=>{
+ const text=$('#author-chat-prompt')?.textContent||'';
+ if(!text)return;
+ if(typeof navigator!=='undefined'&&navigator.clipboard?.writeText){
+  await navigator.clipboard.writeText(text);
+  message('已复制出题指令，可直接在 Cindy 对话框粘贴发送。');
+  if($('#author-error'))$('#author-error').textContent=tr('已复制出题指令，可直接在 Cindy 对话框粘贴发送。');
+ }else{
+  throw Error('当前环境不支持一键复制，请手动选中上方指令复制。');
+ }
+});
+async function openDraftPreview(draftId,revision){
+ const dlg=$('#draft-preview-dialog'),body=$('#draft-preview-body'),titleEl=$('#draft-preview-title'),subEl=$('#draft-preview-sub');
+ if(!dlg||!body)return;
+ titleEl.textContent=tr('草稿预览');
+ subEl.textContent=`${draftId} · ${revision}`;
+ body.innerHTML=`<p class="hint">${esc(tr('正在读取草稿内容…'))}</p>`;
+ if(!dlg.open)dlg.showModal();
+ try{
+  const info=await rpc('draft_preview',{draftId,revision});
+  titleEl.textContent=info.displayName||info.spec?.title||draftId;
+  subEl.textContent=[`${draftId} · ${revision}`,info.spec?.environment?tr('环境：{env}',{env:info.spec.environment}):null,info.files?.length?tr('{count} 个文件',{count:info.files.length}):null].filter(Boolean).join(' · ');
+  const sections=[];
+  const latestCal=Array.isArray(info.calibrations)&&info.calibrations.length?info.calibrations.at(-1):null;
+  if(latestCal?.results?.length){
+   sections.push(`<div class="preview-section"><h3>${esc(tr('三组独立校准结果'))}</h3><div class="author-cal-grid">${renderCalibrationCells(latestCal.results)}</div></div>`);
+  }
+  if(Array.isArray(info.spec?.groups)&&info.spec.groups.length){
+   const gHtml=info.spec.groups.map(g=>{
+    const modeLabel=g.mode==='metric'?tr('连续数值指标'):g.mode==='all'?tr('全部通过'):tr('按比例计分');
+    const detail=g.mode==='metric'&&g.metric?`${g.metric.label||g.metric.id}: ${g.metric.baseline} → ${g.metric.target}${g.metric.unit?' '+g.metric.unit:''}${Array.isArray(g.gate)&&g.gate.length?' · '+tr('门禁：{items}',{items:g.gate.join(', ')}):''}`:(Array.isArray(g.items)?g.items.join(' · '):'');
+    return `<div class="preview-group-card"><div class="preview-group-head"><strong>${esc(g.id)}</strong><span class="pill subtle">${esc(modeLabel)} · ${esc(tr('权重'))} ${esc(g.weight)}</span></div>${detail?`<div class="hint">${esc(detail)}</div>`:''}</div>`;
+   }).join('');
+   sections.push(`<div class="preview-section"><h3>${esc(tr('评分规则'))}</h3><div class="preview-groups">${gHtml}</div></div>`);
+  }
+  if(info.taskMd?.text){
+   sections.push(`<div class="preview-section"><h3>${esc(tr('公开题面 (TASK.md)'))}</h3><pre class="preview-md">${esc(info.taskMd.text)}</pre></div>`);
+  }else{
+   sections.push(`<p class="hint">${esc(tr('当前草稿尚未生成 candidate/TASK.md。'))}</p>`);
+  }
+  body.innerHTML=sections.join('');
+ }catch(e){
+  body.innerHTML=`<p class="author-card-error">${esc(tr(e.message))}</p>`;
+ }
+}
+let pendingDiscardDraft=null;
+function openDiscardDraftDialog(id,revision,name){
+ pendingDiscardDraft={id,revision,name};
+ if($('#discard-draft-summary'))$('#discard-draft-summary').textContent=tr('确定放弃未发布草稿「{name}」（{id} · {rev}）吗？',{name:name||id,id,rev:revision});
+ $('#discard-draft-dialog')?.showModal();
+}
+if($('#draft-cards'))$('#draft-cards').addEventListener('click',e=>{
+ const pBtn=e.target.closest('[data-preview-draft]');
+ if(pBtn){void openDraftPreview(pBtn.dataset.previewDraft,pBtn.dataset.previewRev);return;}
+ const dBtn=e.target.closest('[data-discard-draft]');
+ if(dBtn)openDiscardDraftDialog(dBtn.dataset.discardDraft,dBtn.dataset.discardRev,dBtn.dataset.discardName);
+});
+if($('#confirm-discard-draft'))bind('#confirm-discard-draft',async()=>{
+ const target=pendingDiscardDraft;if(!target)return;
+ await rpc('discard_draft',{id:target.id,revision:target.revision});
+ $('#discard-draft-dialog')?.close();
+ pendingDiscardDraft=null;
+ await refresh();
+ message('已放弃该未发布草稿。');
+});
+if($('#author-open-task'))bind('#author-open-task',async()=>{
+ const r=await rpc('author_open');
+ if(!r?.opened)message('当前版本暂不支持直接跳转；请在插件详情「后台任务」中查看出题任务。');
+});
+if($('#author-allow-write'))bind('#author-allow-write',async()=>{await rpc('author_allow_write');await refresh();message('已授予写文件权限，正在继续出题。');});
+if($('#author-autofix'))bind('#author-autofix',async()=>{
+ const a=state.author;if(!a)return;
+ await rpc('author_autofix',{id:a.id,revision:a.revision});
+ await refresh();
+ message('已把校准失败详情发回出题任务，AI 正在自动修复并准备重新校准。');
+});
+if($('#author-preview-active'))$('#author-preview-active').onclick=()=>{const a=state.author;if(a)void openDraftPreview(a.id,a.revision);};
 bind('#resume-author',async()=>{await rpc('author');await refresh();});
 bind('#retry-calibration',async()=>{const a=state.author;await rpc('retry_calibration',{id:a.id,revision:a.revision,checkId:a.checkId});await refresh();});
 let endingAuthor;
 bind('#end-author',async()=>{endingAuthor={id:state.author.id,revision:state.author.revision};$('#end-author-dialog').showModal();});
 bind('#confirm-end-author',async()=>{await rpc('end_author',endingAuthor);$('#end-author-dialog').close();await refresh();});
-bind('#create-bank',async()=>{if(!$('#bank-name').value.trim()||!$('#source').value.trim())throw Error('请填写名称与选定的任务记录');await rpc('author',{name:$('#bank-name').value.trim(),records:[{sessionId:'user-selected-excerpts',text:'题库名称：'+$('#bank-name').value+'\n'+$('#source').value}]});$('#author-dialog').close();message('正在整理题目，完成后会出现在待加入列表。');});
-bind('#freeze',async()=>{const r=await rpc('freeze',{checkId:$('#check-id').value});bankId=r.key;await refresh();message('新版本已加入本地题库。');});
+bind('#create-bank',async()=>{
+ const modelSelVal=$('#author-model')?.value||'';
+ let modelConfig=null;if(modelSelVal){try{modelConfig=JSON.parse(modelSelVal);}catch{}}
+ const targetSel=$('#author-target-suite')?.value||'';
+ const targetSuiteId=targetSel&&targetSel!=='__new__'?targetSel:undefined;
+ const targetSuiteName=targetSel==='__new__'?($('#author-target-suite-name')?.value||'').trim():undefined;
+ if(targetSel==='__new__'&&!targetSuiteName)throw Error('请输入新自定义题库的名称');
+ if(authorMode==='fork'){
+  const srcKey=$('#author-fork-question')?.value||'';
+  if(!srcKey)throw Error('请选择要优化的源题目');
+  const changeNote=($('#author-fork-note')?.value||'').trim();
+  const forkName=($('#author-fork-name')?.value||'').trim();
+  const forkRev=($('#author-fork-rev')?.value||'').trim();
+  const payload={forkFromQuestion:srcKey,...(changeNote?{changeNote}:{}),...(forkName?{name:forkName}:{}),...(forkRev?{revision:forkRev}:{}),...(modelConfig?{modelConfig}:{}),...(targetSuiteId?{targetSuiteId}:{}),...(targetSuiteName?{targetSuiteName}:{})};
+  let res=await rpc('author',payload);
+  if(res?.status==='download_required'){
+   const ok=await confirmDownload(res);
+   if(!ok){message('下载已取消');return;}
+   res=await rpc('author',{...payload,downloadConfirmed:true,...(res.indexId?{expectedIndexId:res.indexId}:{}),...(res.indexIds?{expectedIndexIds:res.indexIds}:{})});
+  }
+  $('#author-dialog').close();
+  if($('#author-fork-note'))$('#author-fork-note').value='';
+  if($('#author-fork-name'))$('#author-fork-name').value='';
+  if($('#author-fork-rev'))$('#author-fork-rev').value='';
+  await refresh();
+  message('已派生新版本草稿并启动 AI 优化，完成后会自动执行三组独立校准。');
+  return;
+ }
+ const name=$('#bank-name').value.trim(),srcText=$('#source').value.trim();
+ if(!name||(!srcText&&!authorSourceDir))throw Error('请填写名称与选定的任务记录');
+ const bodyText=srcText||tr('基于附带的本地项目目录摘要提炼一道真实工程查错题：{name}',{name});
+ await rpc('author',{name,records:[{sessionId:'user-selected-excerpts',text:'题目名称：'+name+'\n'+bodyText}],...(authorSourceDir?.summaryText?{sourceSummary:authorSourceDir.summaryText}:{}),...(modelConfig?{modelConfig}:{}),...(targetSuiteId?{targetSuiteId}:{}),...(targetSuiteName?{targetSuiteName}:{})});
+ $('#author-dialog').close();
+ $('#bank-name').value='';$('#source').value='';
+ authorSourceDir=null;if($('#author-dir-badge'))$('#author-dir-badge').hidden=true;
+ await refresh();
+ message('正在整理题目，完成后会出现在待加入列表。');
+});
+bind('#freeze',async()=>{
+ const fSuite=$('#freeze-suite')?.value||'';
+ const suiteId=fSuite&&fSuite!=='__new__'?fSuite:undefined;
+ const suiteName=fSuite==='__new__'?($('#freeze-suite-name')?.value||'').trim():undefined;
+ if(fSuite==='__new__'&&!suiteName)throw Error('请输入新自定义题库的名称');
+ const r=await rpc('freeze',{checkId:$('#check-id').value,...(suiteId?{suiteId}:{}),...(suiteName?{suiteName}:{})});
+ bankId=r.suiteBankId||r.key;
+ if($('#freeze-suite-name'))$('#freeze-suite-name').value='';
+ lastFreezeDraftKey='';
+ await refresh();
+ message(r.suiteBankId?'新版本已冻结并加入所选自定义题库。':'新版本已加入本地题库。');
+});
+let suiteTab='suites',editingSuiteId=null,editingSuiteKeys=new Set(),pendingRenameCustomKey=null,pendingDeleteCustom=null;
+function setSuiteTab(t){
+ suiteTab=t==='questions'?'questions':'suites';
+ for(const btn of document.querySelectorAll('[data-suite-tab]'))btn.setAttribute('aria-selected',String(btn.dataset.suiteTab===suiteTab));
+ if($('#suite-pane-suites'))$('#suite-pane-suites').hidden=suiteTab!=='suites';
+ if($('#suite-pane-questions'))$('#suite-pane-questions').hidden=suiteTab!=='questions';
+}
+function renderSuiteQuestionPicker(){
+ const box=$('#suite-question-list');if(!box)return;
+ const includeOfficial=$('#suite-include-official')?.checked===true;
+ const customs=Array.isArray(state.customQuestions)?state.customQuestions:[];
+ const items=[...customs.map(q=>({key:q.key,title:q.displayName||q.title,revision:q.revision,tag:tr('私人题目')}))];
+ if(includeOfficial){
+  const seen=new Set(items.map(i=>i.key));
+  for(const b of state.banks||[]){
+   if(b.customSuite||b.customQuestion)continue;
+   for(const q of b.questions||[]){
+    if(seen.has(q.key))continue;seen.add(q.key);
+    items.push({key:q.key,title:q.title,revision:q.revision||'',tag:b.name});
+   }
+  }
+ }
+ box.innerHTML=items.length?items.map(q=>`<label class="question-pick"><input type="checkbox" data-suite-q="${esc(q.key)}"${editingSuiteKeys.has(q.key)?' checked':''}><span class="question-pick-main">${esc(q.title)}<small>${esc(q.revision)}</small></span><span class="pill subtle">${esc(q.tag)}</span></label>`).join(''):`<p class="empty">${esc(tr('还没有已发布的私人题目，请先创建并校准题目。'))}</p>`;
+}
+function openSuiteEditor(suite,{preselectKeys}={}){
+ const ed=$('#suite-editor');if(!ed)return;
+ editingSuiteId=suite?.id||null;
+ editingSuiteKeys=new Set(preselectKeys||suite?.questionKeys||[]);
+ if($('#suite-editor-title'))$('#suite-editor-title').textContent=tr(suite?'编辑自定义题库':'新建自定义题库');
+ if($('#suite-name-input'))$('#suite-name-input').value=suite?.name||'';
+ if($('#suite-desc-input'))$('#suite-desc-input').value=suite?.description||'';
+ const hasNonCustom=[...editingSuiteKeys].some(k=>!k.startsWith('custom:'));
+ if($('#suite-include-official'))$('#suite-include-official').checked=hasNonCustom;
+ renderSuiteQuestionPicker();
+ ed.hidden=false;
+ $('#suite-name-input')?.focus();
+}
+function renderSuiteManager(){
+ const suites=Array.isArray(state.customSuites)?state.customSuites:[];
+ const customs=Array.isArray(state.customQuestions)?state.customQuestions:[];
+ if($('#suite-list-hint'))$('#suite-list-hint').textContent=tr('已有 {suites} 个自定义题库 · {questions} 道私人题目',{suites:suites.length,questions:customs.length});
+ const listEl=$('#suite-list');
+ if(listEl){
+  listEl.innerHTML=suites.length?suites.map(s=>{
+   const customKeys=(s.questionKeys||[]).filter(k=>k.startsWith('custom:'));
+   return `<div class="suite-row"><div class="suite-row-main"><strong>${esc(s.name)}</strong><span class="hint">${esc(tr('{count} 道题',{count:(s.questionKeys||[]).length}))}${s.description?' · '+esc(s.description):''}</span></div><div class="suite-row-actions"><button type="button" class="small quiet" data-suite-use="${esc(s.id)}">${esc(tr('切换使用'))}</button><button type="button" class="small quiet" data-suite-edit="${esc(s.id)}">${esc(tr('编辑'))}</button>${customKeys.length?`<button type="button" class="small quiet" data-suite-export="${esc(s.id)}">${esc(tr('导出 .zip'))}</button>`:''}<button type="button" class="small danger-quiet" data-suite-del="${esc(s.id)}">${esc(tr('解散'))}</button></div></div>`;
+  }).join(''):`<p class="empty">${esc(tr('尚未建立自定义题库分组；点击「＋ 新建自定义题库」可将多道私人题目组合为一套题库一起评测与排行。'))}</p>`;
+ }
+ const qList=$('#custom-questions-list');
+ if(qList){
+  qList.innerHTML=customs.length?customs.map(q=>{
+   const suiteNames=(q.suiteIds||[]).map(sid=>suites.find(s=>s.id===sid)?.name).filter(Boolean);
+   return `<div class="custom-q-row"><div class="custom-q-main"><strong>${esc(q.displayName)}</strong><span class="hint">${esc(q.questionId)} · ${esc(q.revision)}${suiteNames.length?' · '+esc(suiteNames.join(', ')):''}</span></div><div class="custom-q-actions"><button type="button" class="small quiet" data-cq-rename="${esc(q.key)}" data-cq-name="${esc(q.displayName)}">${esc(tr('重命名'))}</button><button type="button" class="small quiet" data-cq-fork="${esc(q.key)}">${esc(tr('优化新版本'))}</button><button type="button" class="small quiet" data-cq-export="${esc(q.key)}" data-cq-name="${esc(q.displayName)}">${esc(tr('导出 .zip'))}</button><button type="button" class="small danger-quiet" data-cq-delete="${esc(q.key)}" data-cq-name="${esc(q.displayName)}">${esc(tr('删除'))}</button></div></div>`;
+  }).join(''):`<p class="empty">${esc(tr('还没有已发布的私人题目。'))}</p>`;
+ }
+}
+function openSuiteDialog({tabName='suites',editSuite=null,preselectKeys=null}={}){
+ const dlg=$('#suite-dialog');if(!dlg)return;
+ if($('#suite-dialog-status'))$('#suite-dialog-status').textContent='';
+ setSuiteTab(tabName);
+ renderSuiteManager();
+ if(editSuite||preselectKeys)openSuiteEditor(editSuite,{preselectKeys});
+ else if($('#suite-editor'))$('#suite-editor').hidden=true;
+ if(!dlg.open)dlg.showModal();
+}
+function openRenameCustomDialog(key,currentName){
+ pendingRenameCustomKey=key;
+ if($('#rename-custom-input'))$('#rename-custom-input').value=currentName||'';
+ if($('#rename-custom-error'))$('#rename-custom-error').textContent='';
+ $('#rename-custom-dialog')?.showModal();
+ $('#rename-custom-input')?.focus();
+}
+function openDeleteCustomDialog(key,currentName){
+ pendingDeleteCustom={key,name:currentName||key};
+ if($('#delete-custom-summary'))$('#delete-custom-summary').textContent=tr('确定删除私人题目「{name}」吗？',{name:currentName||key});
+ $('#delete-custom-dialog')?.showModal();
+}
+async function exportCustomKeys(keys,name){
+ const res=await rpc('export_custom_bank',{keys,name});
+ const msg=res?.saved?tr('已导出离线题包「{file}」（{count} 道题，解压后可通过「导入题库」载入）。',{file:res.fileName,count:res.questionCount||keys.length}):tr('已取消另存，离线题包仍保留在本地作品库。');
+ message(msg);
+ if($('#suite-dialog-status'))$('#suite-dialog-status').textContent=msg;
+}
+if($('#manage-suites'))$('#manage-suites').onclick=()=>openSuiteDialog({tabName:'suites'});
+for(const btn of document.querySelectorAll('[data-suite-tab]'))btn.onclick=()=>setSuiteTab(btn.dataset.suiteTab);
+if($('#suite-new-btn'))$('#suite-new-btn').onclick=()=>openSuiteEditor(null);
+if($('#suite-editor-cancel'))$('#suite-editor-cancel').onclick=()=>{if($('#suite-editor'))$('#suite-editor').hidden=true;editingSuiteId=null;};
+if($('#suite-include-official'))$('#suite-include-official').onchange=renderSuiteQuestionPicker;
+if($('#suite-question-list'))$('#suite-question-list').addEventListener('change',e=>{
+ const inp=e.target.closest('input[data-suite-q]');if(!inp)return;
+ if(inp.checked)editingSuiteKeys.add(inp.value);else editingSuiteKeys.delete(inp.value);
+});
+if($('#suite-editor-save'))bind('#suite-editor-save',async()=>{
+ const name=($('#suite-name-input')?.value||'').trim(),description=($('#suite-desc-input')?.value||'').trim();
+ if(!name)throw Error('请填写自定义题库名称。');
+ if(!editingSuiteKeys.size)throw Error('请至少选择一道题目加入题库。');
+ const res=await rpc('save_custom_suite',{...(editingSuiteId?{id:editingSuiteId}:{}),name,description,questionKeys:[...editingSuiteKeys]});
+ if($('#suite-editor'))$('#suite-editor').hidden=true;
+ editingSuiteId=null;
+ bankId=res.bankId||bankId;
+ await refresh();
+ renderSuiteManager();
+ if($('#suite-dialog-status'))$('#suite-dialog-status').textContent=tr('已保存自定义题库「{name}」。',{name});
+ message(tr('已保存自定义题库「{name}」。',{name}));
+});
+if($('#suite-list'))$('#suite-list').addEventListener('click',async e=>{
+ const btn=e.target.closest('button');if(!btn)return;
+ const suites=state.customSuites||[];
+ if(btn.dataset.suiteUse){bankId='suite:'+btn.dataset.suiteUse;$('#suite-dialog')?.close();renderModels();await refresh();return;}
+ if(btn.dataset.suiteEdit){const s=suites.find(x=>x.id===btn.dataset.suiteEdit);if(s)openSuiteEditor(s);return;}
+ if(btn.dataset.suiteExport){
+  const s=suites.find(x=>x.id===btn.dataset.suiteExport);if(!s)return;
+  const customKeys=(s.questionKeys||[]).filter(k=>k.startsWith('custom:'));
+  if(!customKeys.length)return;
+  btn.disabled=true;try{await exportCustomKeys(customKeys,s.name);}catch(err){if($('#suite-dialog-status'))$('#suite-dialog-status').textContent=tr(err.message);}finally{btn.disabled=false;}
+  return;
+ }
+ if(btn.dataset.suiteDel){
+  btn.disabled=true;
+  try{
+   await rpc('delete_custom_suite',{id:btn.dataset.suiteDel});
+   if(bankId==='suite:'+btn.dataset.suiteDel)bankId='default';
+   await refresh();renderSuiteManager();
+   if($('#suite-dialog-status'))$('#suite-dialog-status').textContent=tr('已解散自定义题库分组（原私人题目与成绩均保留）。');
+  }catch(err){if($('#suite-dialog-status'))$('#suite-dialog-status').textContent=tr(err.message);}finally{btn.disabled=false;}
+ }
+});
+if($('#custom-questions-list'))$('#custom-questions-list').addEventListener('click',async e=>{
+ const btn=e.target.closest('button');if(!btn)return;
+ if(btn.dataset.cqRename){openRenameCustomDialog(btn.dataset.cqRename,btn.dataset.cqName);return;}
+ if(btn.dataset.cqFork){$('#suite-dialog')?.close();openAuthorDialog({mode:'fork',forkKey:btn.dataset.cqFork});return;}
+ if(btn.dataset.cqExport){btn.disabled=true;try{await exportCustomKeys([btn.dataset.cqExport],btn.dataset.cqName||'custom-question');}catch(err){if($('#suite-dialog-status'))$('#suite-dialog-status').textContent=tr(err.message);}finally{btn.disabled=false;}return;}
+ if(btn.dataset.cqDelete){openDeleteCustomDialog(btn.dataset.cqDelete,btn.dataset.cqName);return;}
+});
+if($('#confirm-rename-custom'))bind('#confirm-rename-custom',async()=>{
+ const name=($('#rename-custom-input')?.value||'').trim();
+ if(!pendingRenameCustomKey||!name)throw Error('请输入题目名称。');
+ await rpc('rename_custom_question',{key:pendingRenameCustomKey,name});
+ $('#rename-custom-dialog')?.close();
+ pendingRenameCustomKey=null;
+ await refresh();
+ if($('#suite-dialog')?.open)renderSuiteManager();
+ message('已更新私人题目名称。');
+});
+if($('#confirm-delete-custom'))bind('#confirm-delete-custom',async()=>{
+ const target=pendingDeleteCustom;if(!target)return;
+ await rpc('delete_custom_question',{key:target.key});
+ $('#delete-custom-dialog')?.close();
+ pendingDeleteCustom=null;
+ if(bankId===target.key)bankId='default';
+ await refresh();
+ if($('#suite-dialog')?.open)renderSuiteManager();
+ message(tr('已删除私人题目「{name}」（历史评测成绩已保留）。',{name:target.name}));
+});
+if($('#custom-bank-edit'))$('#custom-bank-edit').onclick=()=>{
+ const b=bank();if(!b)return;
+ if(b.customSuite){const s=(state.customSuites||[]).find(x=>x.id===b.suiteId);openSuiteDialog({tabName:'suites',editSuite:s});}
+ else if(b.customQuestion)openSuiteDialog({tabName:'suites',preselectKeys:[b.id]});
+};
+if($('#custom-bank-rename'))$('#custom-bank-rename').onclick=()=>{const b=bank();if(b?.customQuestion)openRenameCustomDialog(b.id,b.name);};
+if($('#custom-bank-export'))bind('#custom-bank-export',async()=>{
+ const b=bank();if(!b)return;
+ const keys=(b.questions||[]).map(q=>q.key).filter(k=>k.startsWith('custom:'));
+ if(!keys.length)throw Error('当前题库中没有可导出的私人自建题目。');
+ await exportCustomKeys(keys,b.name);
+});
+if($('#custom-bank-delete'))$('#custom-bank-delete').onclick=()=>{const b=bank();if(b?.customQuestion)openDeleteCustomDialog(b.id,b.name);};
 bind('#export',async()=>{const runIds=[...new Set(standingsRows.flatMap(r=>r.details.flatMap(d=>d.records.map(x=>x.runId))))];const r=await rpc('export',{runIds,standings:{title:[...state.banks,...(state.historicalBanks||[])].find(b=>b.id===historyBankId)?.name||(historySourceNumber?tr('未关联题库')+' '+historySourceNumber:tr('模型成绩')),mode:scoreMode,questions:standingsQuestions}});const msg=r.saved?'网页已导出。':'已取消另存，报告仍保留在本地作品库。';message(msg);if(typeof $==='function'&&$('#share-status'))$('#share-status').textContent=tr(msg);});
 let shareTheme='light',shareCollapse=true,shareIncludePareto=true,shareModel=null,shareCharImg=null,shareRenderSeq=0;
 function shareTitleAndSub(){
@@ -1516,7 +2010,7 @@ bind('#online-check',async()=>{const url=$('#bank-url').value.trim(),r=await rpc
 bind('#online-download',async()=>{const qs=[...document.querySelectorAll('[name=online-question]:checked')].map(e=>e.value);if(!onlineIndex||!qs.length)throw Error('请先检查题库并选择题目');const selected=onlineQuestionsMeta.filter(q=>qs.includes(q.key));const ok=await confirmDownload({indexId:onlineIndex,pinned:onlinePinned,items:selected.length?selected:qs.map(k=>({key:k,bytes:0,expandedBytes:0})),totalDownloadBytes:selected.reduce((n,x)=>n+(x.bytes||0),0),totalExpandedBytes:selected.reduce((n,x)=>n+(x.expandedBytes||0),0)});if(!ok){message('下载已取消');return;}for(const question of qs)await rpc('online_install',{indexId:onlineIndex,question});await refresh();message('题库已下载并校验，可离线运行。');});
 async function syncProgress(){if(document.hidden)return;try{await refresh();}catch(e){$('#sync-state').textContent=tr('连接暂时中断，正在自动重连；已有进度保留。');if(!state.job)message(e.message);}}
 syncProgress();setInterval(syncProgress,5000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)syncProgress();});window.addEventListener('online',syncProgress);window.addEventListener('focus',syncProgress);
-window.evalLocaleReady.then(()=>{renderBankSelector();renderModels();summary();history();renderJob();syncProgress();});
+window.evalLocaleReady.then(()=>{renderBankSelector();renderModels();summary();history();renderJob();if(typeof renderAuthorWorkbench==='function')renderAuthorWorkbench();if(typeof renderCustomBankBar==='function')renderCustomBankBar();syncProgress();});
 
 function downloadProgress(p){
  const panel=$('#download-panel'),meter=$('#download-meter'),cancel=$('#download-cancel');
