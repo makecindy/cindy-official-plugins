@@ -1,5 +1,5 @@
 'use strict';
-const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto'),cp=require('node:child_process');
+const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto'),cp=require('node:child_process'),os=require('node:os');
 const {createReadStream}=require('node:fs');
 const {validateStorage,link}=require('./storage.cjs');
 const {dedupOnlineBanks}=require('./cow-dedup.cjs');
@@ -827,7 +827,203 @@ async function catalog(p){
  return {errors,onlineSuites,questions:questions.map(({key,title,revision,environment,sourceManifestSha256,files,sourceKey,sourceIndexUrl,sourceSuite,sourceIndexId})=>{const candSha=candidateHash(files);return {key,title,revision,environment,sourceKey,...(sourceIndexUrl?{sourceIndexUrl}:{}),...(sourceSuite?{sourceSuite}:{}),...(sourceIndexId?{sourceIndexId}:{}),questionId:key.split(':').pop().split('@')[0],releaseHash:sourceManifestSha256,distributionHash:files?sha(JSON.stringify(files)):undefined,...(candSha?{candidateSha256:candSha}:{})};})};
 }
 
-async function drafts(p){const home=await base(p.root);let dirs;try{dirs=await fs.readdir(path.join(home,'calibrations'),{withFileTypes:true});}catch(e){if(e.code==='ENOENT')return [];throw e;}let published=[];try{published=(await customBankInfo(home))?.manifest.questions||[];}catch(e){if(corruptBank(e))return [];if(e.code!=='ENOENT')throw e;}const out=[];for(const entry of dirs){if(!entry.isDirectory()||!/^(snapshot|retry)-[a-f0-9]{64}$/.test(entry.name))continue;const x=entry.name;try{const c=await read(await within(home,'calibrations/'+id(x)+'/calibration.json'));if(published.some(q=>q.key===c.id+'@'+c.revision))continue;out.push({checkId:c.checkId,id:c.id,revision:c.revision,passed:c.ok,...(Array.isArray(c.results)?{results:c.results.map(r=>({name:r.name,status:r.status,score:r.score??null,scoreExact:r.scoreExact??null,...(r.metrics?{metrics:r.metrics}:{})}))}:{})});}catch(e){if(e.code!=='ENOENT')throw e;}}return out;}
+function summarizeCalibrationStep(r){
+ const failedItems=r?.raw?.items&&typeof r.raw.items==='object'&&!Array.isArray(r.raw.items)?Object.entries(r.raw.items).filter(([,v])=>v!==true).map(([k])=>k):[];
+ const reason=r?.status!=='graded'&&typeof r?.raw?.reason==='string'&&r.raw.reason.trim()?r.raw.reason.trim().slice(0,500):null;
+ return {name:r.name,status:r.status,score:r.score??null,scoreExact:r.scoreExact??null,...(r.metrics?{metrics:r.metrics}:{}),...(failedItems.length?{failedItems}:{}),...(reason?{reason}:{})};
+}
+async function drafts(p){
+ const home=await base(p.root);
+ let dirs;try{dirs=await fs.readdir(path.join(home,'calibrations'),{withFileTypes:true});}catch(e){if(e.code==='ENOENT')return [];throw e;}
+ let published=[];try{published=(await customBankInfo(home))?.manifest.questions||[];}catch(e){if(corruptBank(e))return [];if(e.code!=='ENOENT')throw e;}
+ const raw=[];
+ for(const entry of dirs){
+  if(!entry.isDirectory()||!/^(snapshot|retry)-[a-f0-9]{64}$/.test(entry.name))continue;
+  const x=entry.name;
+  try{
+   const calPath=await within(home,'calibrations/'+id(x)+'/calibration.json');
+   const c=await read(calPath);
+   if(published.some(q=>q.key===c.id+'@'+c.revision))continue;
+   let mtimeMs=0;try{mtimeMs=(await fs.stat(calPath)).mtimeMs||0;}catch{}
+   raw.push({c,mtimeMs});
+  }catch(e){if(e.code!=='ENOENT')throw e;}
+ }
+ const superseded=new Set(raw.map(({c})=>c.retryFrom).filter(Boolean));
+ const out=[];
+ for(const {c,mtimeMs}of raw){
+  if(superseded.has(c.checkId))continue;
+  let title=null;
+  try{
+   const dir=await authorHandoff.directory({root:p.root,id:c.id,revision:c.revision});
+   const spec=await read(await within(dir,'question.json'));
+   if(typeof spec?.title==='string'&&spec.title.trim())title=spec.title.trim();
+  }catch{}
+  out.push({
+   checkId:c.checkId,id:c.id,revision:c.revision,passed:c.ok,
+   ...(title?{title}:{}),
+   ...(c.retryFrom?{retryFrom:c.retryFrom}:{}),
+   ...(mtimeMs?{updatedAt:new Date(mtimeMs).toISOString()}:{}),
+   ...(Array.isArray(c.results)?{results:c.results.map(summarizeCalibrationStep)}:{}),
+  });
+ }
+ out.sort((a,b)=>(Date.parse(b.updatedAt||'')||0)-(Date.parse(a.updatedAt||'')||0)||String(a.checkId).localeCompare(String(b.checkId)));
+ return out;
+}
+async function collectAuthorForce(p){
+ if(p.force===true){
+  const home=await base(p.root);id(p.id);id(p.revision);
+  let published=[];try{published=(await customBankInfo(home))?.manifest.questions||[];}catch(e){if(e.code!=='ENOENT'&&!corruptBank(e))throw e;}
+  if(published.some(q=>q.key===p.id+'@'+p.revision))throw Error('Frozen version cannot be overwritten');
+  await calibration.idle(p);
+ }
+ return authorHandoff.collect(p);
+}
+const SKIP_SOURCE_DIRS=new Set(['.git','node_modules','.next','dist','build','out','target','__pycache__','.venv','venv','.cache','coverage','.turbo','.idea','.vscode','.cindy-worktrees','.hg','.svn']);
+const SKIP_SOURCE_FILE_RE=/^(?:\.env(?:\..+)?|id_rsa.*|id_ed25519.*|\.npmrc|\.pypirc|\.netrc|credentials\.json|secrets?\..*)$|\.(?:pem|key|p12|pfx|jks|sqlite|sqlite3|db|lock|png|jpg|jpeg|gif|webp|ico|pdf|zip|tar|gz|woff2?|ttf|eot|mp4|mp3|wav)$/i;
+const SENSITIVE_NAME_RE=/secret|token|password|passwd|private[_-]?key|credential/i;
+function scrubSecrets(text){
+ return String(text||'').replace(/(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[A-Za-z0-9._-]{16,}|(?:api[_-]?key|token|secret|password)\s*[:=]\s*['"]?[A-Za-z0-9._/+=-]{10,}['"]?)/gi,'[REDACTED]');
+}
+async function inspectSourceDir(p){
+ if(typeof p?.dir!=='string'||!path.isAbsolute(p.dir))throw Error('请选择有效的本地项目目录');
+ const st=await fs.lstat(p.dir);
+ if(st.isSymbolicLink()||!st.isDirectory())throw Error('请选择真实的本地目录（不支持符号链接）');
+ const realDir=await fs.realpath(p.dir);
+ const collected=[];let truncated=false;
+ async function walk(rel,depth){
+  if(depth>4||collected.length>=80){if(collected.length>=80)truncated=true;return;}
+  let entries;
+  try{entries=(await fs.readdir(rel?path.join(realDir,rel):realDir,{withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name));}catch{return;}
+  for(const e of entries){
+   if(collected.length>=80){truncated=true;return;}
+   if(e.isSymbolicLink())continue;
+   const childRel=rel?rel+'/'+e.name:e.name;
+   if(e.isDirectory()){
+    if(SKIP_SOURCE_DIRS.has(e.name)||e.name.startsWith('.'))continue;
+    await walk(childRel,depth+1);
+   }else if(e.isFile()){
+    if(SKIP_SOURCE_FILE_RE.test(e.name)||SENSITIVE_NAME_RE.test(e.name))continue;
+    collected.push(childRel);
+   }
+  }
+ }
+ await walk('',0);
+ const sections=['项目目录名：'+path.basename(realDir),'相对文件清单（已自动排除依赖目录与敏感文件，共 '+collected.length+(truncated?'+':'')+' 项）：',collected.length?collected.map(f=>'- '+f).join('\n'):'（未发现常见源码文件）'];
+ const pkg=await readBoundedText(path.join(realDir,'package.json'),16384).catch(()=>null);
+ if(pkg?.text){
+  try{
+   const parsed=JSON.parse(pkg.text);
+   const scripts=parsed?.scripts&&typeof parsed.scripts==='object'?Object.keys(parsed.scripts).slice(0,20):[];
+   const deps=[...Object.keys(parsed?.dependencies||{}),...Object.keys(parsed?.devDependencies||{})].slice(0,30);
+   sections.push('package.json 概览：name='+String(parsed?.name||'')+(scripts.length?' | scripts='+scripts.join(', '):'')+(deps.length?' | deps='+deps.join(', '):''));
+  }catch{}
+ }
+ for(const manifestFile of ['pyproject.toml','Cargo.toml','go.mod']){
+  const mf=await readBoundedText(path.join(realDir,manifestFile),1200).catch(()=>null);
+  if(mf?.text){
+   const head=scrubSecrets(mf.text).split('\n').slice(0,25).join('\n').trim();
+   if(head)sections.push(manifestFile+' 片段：\n'+head);
+   break;
+  }
+ }
+ const readme=await readBoundedText(path.join(realDir,'README.md'),1600).catch(()=>null);
+ if(readme?.text){
+  const head=scrubSecrets(readme.text).trim().slice(0,1500);
+  if(head)sections.push('README.md 摘录：\n'+head);
+ }
+ let gitCommits=[];
+ if(await existsDir(path.join(realDir,'.git'))){
+  const gl=await runCommand('git',['log','-n','5','--format=%h %s'],{cwd:realDir,timeout:5000});
+  if(gl.code===0&&gl.stdout.trim()){
+   gitCommits=gl.stdout.trim().split('\n').map(l=>scrubSecrets(l.trim())).filter(Boolean).slice(0,5);
+   if(gitCommits.length)sections.push('最近提交主题：\n'+gitCommits.map(l=>'- '+l).join('\n'));
+  }
+ }
+ const summaryText=sections.join('\n\n').slice(0,10000);
+ return {name:path.basename(realDir),fileCount:collected.length,truncated,files:collected,gitCommits,summaryText};
+}
+async function discardDraft(p){
+ const home=await base(p.root);id(p.id);id(p.revision);
+ let published=[];try{published=(await customBankInfo(home))?.manifest.questions||[];}catch(e){if(e.code!=='ENOENT'&&!corruptBank(e))throw e;}
+ if(published.some(q=>q.key===p.id+'@'+p.revision))throw Error('该题目已冻结发布，不能作为草稿放弃；如需删除请在题库管理中删除。');
+ await calibration.idle(p);
+ let removedCalibrations=0;
+ const calRoot=path.join(home,'calibrations');
+ try{
+  for(const item of await fs.readdir(calRoot,{withFileTypes:true})){
+   if(!item.isDirectory()||!/^(snapshot|retry)-[a-f0-9]{64}$/.test(item.name))continue;
+   const folder=await within(home,'calibrations/'+id(item.name));
+   let plan;try{plan=await read(path.join(folder,'plan.json'));}catch{continue;}
+   if(plan?.id===p.id&&plan?.revision===p.revision){
+    await fs.rm(folder,{recursive:true,force:true});
+    removedCalibrations++;
+   }
+  }
+ }catch(e){if(e.code!=='ENOENT')throw e;}
+ const draftDir=await within(home,'drafts/'+p.id+'/'+p.revision);
+ await fs.rm(draftDir,{recursive:true,force:true});
+ const parentDir=await within(home,'drafts/'+p.id);
+ try{const rem=await fs.readdir(parentDir);if(!rem.length)await fs.rmdir(parentDir);}catch{}
+ return {ok:true,id:p.id,revision:p.revision,removedCalibrations};
+}
+async function deleteCustomQuestion(p){
+ const home=await base(p.root);
+ const rawKey=typeof p?.key==='string'?p.key.trim().replace(/^custom:/,''):'';
+ const parts=rawKey.split('@');
+ if(parts.length!==2||!parts[0]||!parts[1])throw Error('请提供有效的私人题目 key');
+ id(parts[0]);id(parts[1]);
+ const bank=path.join(home,'custom-bank');
+ if(!(await existsDir(bank)))return {ok:true,key:'custom:'+rawKey,removed:false};
+ await preflight();
+ const execution=await runCommand('python3',['-I',path.join(__dirname,'freeze-publish.py'),'--remove',bank,rawKey,String(readMetadata.limit)],{timeout:30000});
+ if(execution.errorCode)throw require('./python-runtime.cjs').startupError(execution.errorCode);
+ if(execution.code===65)throw Error('题库清单超过16 MiB，请减少题库元数据后重试；已有题目与材料保留。');
+ if(execution.code!==0||execution.timedOut)throw Error('删除私人题目未确认，请重试核对；已有成绩保留。');
+ let out;try{out=JSON.parse(execution.stdout.trim());}catch{throw Error('删除私人题目结果异常，请重试。');}
+ if(out?.removed&&typeof out.path==='string'&&out.path.startsWith('questions/')&&out.path.split('/').length>=3){
+  const target=await within(bank,out.path);
+  await fs.rm(target,{recursive:true,force:true});
+  const parent=path.dirname(target);
+  try{if(parent.startsWith(path.join(await fs.realpath(bank),'questions')+path.sep)&&(await fs.readdir(parent)).length===0)await fs.rmdir(parent);}catch{}
+ }
+ return {ok:true,key:'custom:'+rawKey,removed:!!out?.removed};
+}
+async function exportCustomBank(p){
+ const home=await base(p.root);
+ const keys=[...new Set((Array.isArray(p?.keys)?p.keys:[]).filter(k=>typeof k==='string'&&k.trim()).map(k=>k.trim()))];
+ if(!keys.length)throw Error('请至少选择一道私人题目导出');
+ if(keys.length>100)throw Error('单次最多导出 100 道题目');
+ const bank=path.join(home,'custom-bank');
+ if(!(await existsDir(bank)))throw Error('私人题库不存在');
+ await preflight();
+ const rawName=typeof p?.name==='string'&&p.name.trim()?p.name.trim():'custom-eval-bank';
+ const safeFolder=(rawName.replace(/\.zip$/i,'').replace(/[^a-zA-Z0-9\u4e00-\u9fff_-]+/g,'-').replace(/^-+|-+$/g,'')||'custom-eval-bank').slice(0,60);
+ const manifestQuestions=[],entries=[];
+ for(const fullKey of keys){
+  if(!fullKey.startsWith('custom:'))throw Error('仅支持导出私人自建题目');
+  const rawKey=fullKey.slice(7);
+  const {q,dir,spec}=await verifyQuestion(bank,rawKey);
+  const cleanFiles=Object.fromEntries(Object.entries(q.files||{}).filter(([rel])=>rel!=='sources.private.json'&&!rel.endsWith('/sources.private.json')));
+  const exportPath='questions/'+id(spec.id)+'/'+id(spec.revision);
+  manifestQuestions.push({key:q.key,title:q.title||spec.title,revision:spec.revision,environment:q.environment??spec.environment,path:exportPath,sourceManifestSha256:q.sourceManifestSha256,files:cleanFiles});
+  entries.push({dir,exportPath,files:Object.keys(cleanFiles)});
+ }
+ const manifest={format:'eval-lab-bank-v1',suite:rawName.slice(0,80),questions:manifestQuestions};
+ const tmpDir=await fs.mkdtemp(path.join(os.tmpdir(),'eval-export-bank-'));
+ try{
+  const outZip=path.join(tmpDir,safeFolder+'.zip'),planPath=path.join(tmpDir,'plan.json');
+  await write(planPath,{outZip,folder:safeFolder,manifest,entries});
+  const execution=await runCommand('python3',['-I',path.join(__dirname,'export-bank.py'),planPath,String(64*1024*1024)],{timeout:60000});
+  if(execution.errorCode)throw require('./python-runtime.cjs').startupError(execution.errorCode);
+  if(execution.code===66)throw Error('导出题包体积超过 64 MiB 上限，请减少单次导出题目数量。');
+  if(execution.code!==0||execution.timedOut)throw Error('导出离线题包失败，请检查题目完整性后重试。');
+  const buf=await fs.readFile(outZip);
+  if(buf.length>24*1024*1024)throw Error('导出压缩包超过 24 MiB，请分批导出。');
+  return {zipBase64:buf.toString('base64'),bytes:buf.length,fileName:safeFolder+'.zip',questionCount:entries.length};
+ }finally{
+  await fs.rm(tmpDir,{recursive:true,force:true}).catch(()=>{});
+ }
+}
 
 async function coordinatorWorkspace(p){
  if(typeof p.workspace!=='string'||!path.isAbsolute(p.workspace)||(await fs.lstat(p.workspace)).isSymbolicLink())throw Error('评测主任务目录不可用，请检查任务目录后重试；已有作答保留。');
@@ -1087,5 +1283,5 @@ async function pruneStorage(p){
  const summary=await storageSummary(p);
  return {ok:true,mode,freedBytes,cleanedWorkspaces,deduplicatedRegrades,cleanedAttempts,cleanedBackups,dedupedBankFiles,dedupedBankBytes,prunedSnapshots,summary};
 }
-async function dispatch(method,p){if(method==='validate_storage')return validateStorage(await base(p.root));switch(method){case 'preflight':return preflight();case 'author_stage':return authorHandoff.stage(p);case 'author_collect':return authorHandoff.collect(p);case 'record_failure':return recordFailure(p);case 'coordinator_state':return coordinatorState(p);case 'coordinator_plan':return coordinatorPlan(p);case 'defaults':{const result=await require('./defaults.cjs').defaultRoot(p.profile);await validateStorage(await base(result.root));return result;}case 'online_inspect':return online.inspect(p);case 'online_cached':return online.cached(p);case 'online_plan':return online.plan(p);case 'online_begin':return online.begin(p);case 'online_cancel':return online.cancel(p);case 'online_step':return online.step(p);case 'bank':return catalog(p);case 'drafts':return drafts(p);case 'inspect_question':return inspectQuestion(p);case 'standings':return standings(p);case 'missing_coverage':return missingCoverage(p);case 'calibrate_idle':return calibration.idle(p);case 'calibrate':return calibration.all(p);case 'calibrate_begin':return calibration.begin(p);case 'calibrate_step':return calibration.step(p);case 'calibrate_finish':return calibration.finish(p);case 'freeze':return freeze(p);case 'prepare':return prepare(p);case 'grade':return grade(p);case 'reconcile_result':return reconcileResult(p);case 'cleanup_workspace':return cleanupWorkspace(p);case 'storage_summary':return storageSummary(p);case 'prune_storage':return pruneStorage(p);case 'delete_runs':return deleteRuns(p);case 'delete_historical_bank':return deleteHistoricalBank(p);case 'regrade_plan':return regradePlan(p);case 'regrade_run':return regradeRun(p);case 'runs':return list(p);case 'export':return exportReport(p);case 'draft':return draft(p);default:throw Error('Unknown operation');}}
+async function dispatch(method,p){if(method==='validate_storage')return validateStorage(await base(p.root));switch(method){case 'preflight':return preflight();case 'author_stage':return authorHandoff.stage(p);case 'author_collect':return collectAuthorForce(p);case 'inspect_source_dir':return inspectSourceDir(p);case 'discard_draft':return discardDraft(p);case 'delete_custom_question':return deleteCustomQuestion(p);case 'export_custom_bank':return exportCustomBank(p);case 'record_failure':return recordFailure(p);case 'coordinator_state':return coordinatorState(p);case 'coordinator_plan':return coordinatorPlan(p);case 'defaults':{const result=await require('./defaults.cjs').defaultRoot(p.profile);await validateStorage(await base(result.root));return result;}case 'online_inspect':return online.inspect(p);case 'online_cached':return online.cached(p);case 'online_plan':return online.plan(p);case 'online_begin':return online.begin(p);case 'online_cancel':return online.cancel(p);case 'online_step':return online.step(p);case 'bank':return catalog(p);case 'drafts':return drafts(p);case 'inspect_question':return inspectQuestion(p);case 'standings':return standings(p);case 'missing_coverage':return missingCoverage(p);case 'calibrate_idle':return calibration.idle(p);case 'calibrate':return calibration.all(p);case 'calibrate_begin':return calibration.begin(p);case 'calibrate_step':return calibration.step(p);case 'calibrate_finish':return calibration.finish(p);case 'freeze':return freeze(p);case 'prepare':return prepare(p);case 'grade':return grade(p);case 'reconcile_result':return reconcileResult(p);case 'cleanup_workspace':return cleanupWorkspace(p);case 'storage_summary':return storageSummary(p);case 'prune_storage':return pruneStorage(p);case 'delete_runs':return deleteRuns(p);case 'delete_historical_bank':return deleteHistoricalBank(p);case 'regrade_plan':return regradePlan(p);case 'regrade_run':return regradeRun(p);case 'runs':return list(p);case 'export':return exportReport(p);case 'draft':return draft(p);default:throw Error('Unknown operation');}}
 module.exports={dispatch,within,files,runCommand};
