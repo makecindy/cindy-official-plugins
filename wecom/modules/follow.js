@@ -2,6 +2,7 @@
  * - 平时不占用企微智能机器人 WebSocket 长连接；仅在有活跃跟进卡片时按需连接；
  * - 复用宿主 routineEvents (im.message.received) 与 scheduler (maxRuns 熔断 + 降级)；
  * - 感知企微单连接冲突 (disconnected_event)，立即停止重连并在卡片与通知明确提示用户；
+ * - 组织共享机器人的长连接由组织服务器占用，永不为它启动长连接；
  * - 本地有界缓存入站回复，供唤醒后的 Agent 通过 follow_read_replies 读取回复原文。
  * ══════════════════════════════════════════════════════════════════════════ */
 
@@ -31,6 +32,9 @@ const WecomFollow = (() => {
   const MAX_REPLIES_PER_CHAT = 50;
   const MAX_CHATS_STORED = 40;
 
+  const CONFLICT_NOTE = '检测到同机器人长连接冲突，已停止重连。可能被组织的企业微信机器人、Cindy 桌面端个人企微 IM 或其他设备占用：停用占用方后点「重试连接」，或换用你自己的机器人重新发起跟进。';
+  const ORG_BOT_NOTE = '当前连接的是组织共享的企业微信机器人，它的长连接由组织服务器占用，这里不会为它启动任务跟进。请在插件设置中断开它并扫码连接你自己的机器人，再重新发起跟进。';
+
   const SETTINGS_PATH = 'follow/settings.json';
   const INDEX_PATH = 'follow/index.json';
   const REPLIES_PATH = 'follow/replies.json';
@@ -55,6 +59,7 @@ const WecomFollow = (() => {
   let polling = false;
   let wsState = { status: 'idle', binding: '', conflictAt: null, errorCode: null };
   let notifiedConflictAt = null;
+  let notifiedOrgBot = '';
   let lastReportedStatus = null;
   let selfIdentity = { binding: '', userId: '', checkedAt: 0 };
   let bootScheduled = false;
@@ -303,6 +308,11 @@ const WecomFollow = (() => {
       wsState = { status: 'not_configured', binding: '', conflictAt: null, errorCode: 'OFFICE_REQUIRED' };
       return wsState;
     }
+    // Starting a second long connection would disconnect the organization's bot for everyone.
+    if (await sharedOrgBot(account)) {
+      wsState = { status: 'org_bot', binding: account.binding, conflictAt: null, errorCode: 'WS_ORG_BOT' };
+      return wsState;
+    }
     if (!force && wsState.status === 'conflict' && wsState.binding === account.binding) {
       return wsState;
     }
@@ -386,6 +396,10 @@ const WecomFollow = (() => {
       return;
     }
     const state = await ensureWsStarted(forceStart);
+    if (state.status === 'org_bot') {
+      await handleOrgBotState(cards, account);
+      return;
+    }
     if (state.status === 'conflict') {
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
       await handleConflictState(cards, state.conflictAt || Date.now());
@@ -403,7 +417,7 @@ const WecomFollow = (() => {
       await updateCurrentCard(snapshot, async (card) => {
         card.stage = 'conflict';
         card.conflictAt = at;
-        card.note = '检测到同机器人长连接冲突，已停止重连。请停用桌面端企微 IM 后重试，或换机器人重新发起跟进。';
+        card.note = CONFLICT_NOTE;
         await saveCard(card);
         await deliverCard(card);
       });
@@ -414,8 +428,33 @@ const WecomFollow = (() => {
         await cindy.send({
           type: 'notify',
           tone: 'warning',
-          text: '企业微信自动跟进检测到机器人长连接冲突（可能被桌面端企微 IM 或其他设备占用），已停止重连，请在跟进卡片处理。',
+          text: '企业微信自动跟进检测到机器人长连接冲突（可能被组织的企业微信机器人、Cindy 桌面端个人企微 IM 或其他设备占用），已停止重连，请在跟进卡片处理。',
         });
+      } catch { /* Best-effort toast. */ }
+    }
+  }
+
+  // The saved bot is the organization's shared bot: stop listening and keep it stopped.
+  async function handleOrgBotState(cards, account) {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    try { await officeRequest('ws/stop', {}); } catch { /* Worker may already be stopped. */ }
+    const binding = account?.binding || '';
+    wsState = { status: 'org_bot', binding, conflictAt: null, errorCode: 'WS_ORG_BOT' };
+    await reportListenStatus('error');
+    const affected = cards.filter((c) => c.stage === 'active' || c.stage === 'conflict');
+    for (const snapshot of affected) {
+      await updateCurrentCard(snapshot, async (card) => {
+        card.stage = 'paused';
+        card.note = ORG_BOT_NOTE;
+        await stopCardSchedule(card);
+        await saveCard(card);
+        await deliverCard(card);
+      });
+    }
+    if (affected.length && notifiedOrgBot !== binding) {
+      notifiedOrgBot = binding;
+      try {
+        await cindy.send({ type: 'notify', tone: 'warning', text: '企业微信任务跟进已暂停：' + ORG_BOT_NOTE });
       } catch { /* Best-effort toast. */ }
     }
   }
@@ -442,6 +481,11 @@ const WecomFollow = (() => {
       if (!remainingActive.length) {
         await stopWsListener();
         return { ok: true, status: 'idle', delivered: 0 };
+      }
+      // Discovery is cached, so a newly announced organization bot is still caught while listening.
+      if (await sharedOrgBot(account)) {
+        await handleOrgBotState(cards, account);
+        return { ok: true, status: 'org_bot', delivered: 0 };
       }
       let res = await officeRequest('ws/poll', {});
       if (!res?.ok) return { ok: false, status: wsState.status };
@@ -554,10 +598,13 @@ const WecomFollow = (() => {
       throw problem('OFFICE_REQUIRED', '请先在插件设置中连接企业微信智能机器人，再开启自动跟进。');
     }
     const ws = await ensureWsStarted(forceWs);
+    if (ws.status === 'org_bot') {
+      throw problem('WS_ORG_BOT', ORG_BOT_NOTE, { outcome: 'not_executed' });
+    }
     if (ws.status === 'conflict') {
       card.stage = 'conflict';
       card.conflictAt = ws.conflictAt || Date.now();
-      card.note = '检测到同机器人长连接冲突，请停用桌面端企微 IM 或更换独立机器人后点击「重试连接」。';
+      card.note = CONFLICT_NOTE;
       return card;
     }
     if (!['connected', 'connecting'].includes(ws.status)) {
@@ -645,7 +692,7 @@ const WecomFollow = (() => {
     const conflictBanner = card.stage === 'conflict'
       ? '<div style="margin-top:8px;padding:9px 11px;border-radius:9px;border:1px solid color-mix(in srgb,' + AMBER + ' 35%,transparent);background:color-mix(in srgb,' + AMBER + ' 10%,transparent);font-size:12px;line-height:1.5;color:var(--text-primary)">' +
         '<strong style="color:' + AMBER + '">检测到企微机器人长连接冲突</strong><br>' +
-        '同一机器人全网只允许一条长连接，可能已被 Cindy 桌面端「设置 → IM 机器人 → 企业微信」或其他设备占用。请先停用桌面端企微 IM，再点「重试连接」。如更换机器人，请重新发起跟进。</div>'
+        '同一机器人全网只允许一条长连接，可能已被组织的企业微信机器人、Cindy 桌面端「设置 → IM 机器人 → 企业微信」中的个人企微 IM 或其他设备占用。若是桌面端个人企微 IM，先停用再点「重试连接」；若是组织机器人，请在插件设置扫码连接你自己的机器人后重新发起跟进。</div>'
       : '';
     const noteLine = card.note && card.stage !== 'conflict'
       ? '<div style="margin-top:6px;font-size:12px;color:var(--text-secondary)">' + esc(card.note) + '</div>'
@@ -698,8 +745,8 @@ const WecomFollow = (() => {
 
   function estimateCardHeight(card) {
     let h = 136;
-    if (card.stage === 'conflict') h += 76;
-    else if (card.note) h += 24;
+    if (card.stage === 'conflict') h += 96;
+    else if (card.note) h += card.note.length > 50 ? 44 : 24;
     if (card.settingsOpen) h += 78;
     return h;
   }
@@ -889,7 +936,14 @@ const WecomFollow = (() => {
       if (action === 'wflw:settings') {
         latest.settingsOpen = !latest.settingsOpen;
       } else if (action === 'wflw:start' || action === 'wflw:resume' || action === 'wflw:retry') {
-        await startCardSchedule(latest, action === 'wflw:retry');
+        try {
+          await startCardSchedule(latest, action === 'wflw:retry');
+        } catch (error) {
+          if (error?.code !== 'WS_ORG_BOT') throw error;
+          await stopCardSchedule(latest);
+          if (latest.stage !== 'pending') latest.stage = 'paused';
+          latest.note = ORG_BOT_NOTE;
+        }
       } else if (action === 'wflw:pause') {
         latest.stage = 'paused';
         latest.note = '已手动暂停跟进。';
@@ -973,6 +1027,7 @@ const WecomFollow = (() => {
     getWsStatus: () => ({ ...wsState }),
     _pollOnce: pollOnce,
     _stop: disconnectBot,
+    _reconcile: () => reconcileListener(false),
     _applySubscriptions: applySubscriptions,
     _setTiming: (cardMs, pollMs) => {
       if (typeof cardMs === 'number') cardMinIntervalMs = cardMs;

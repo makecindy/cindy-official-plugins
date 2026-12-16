@@ -37,6 +37,7 @@ async function officeAccount() {
 async function officeStatus(callId) {
   const account = await officeAccount();
   if (!account) return { status: 'not_configured' };
+  if (await sharedOrgBot(account)) return { status: 'organization_bot', note: ORG_BOT_OFFICE };
   const result = await officeRequest('office/run' + account.slot,
     { binding: account.binding, operation: 'check' }, callId);
   if (result.status === 'connected') return { status: 'connected', modules: OFFICE_MODULES,
@@ -47,6 +48,7 @@ async function officeStatus(callId) {
 async function officeProbe(callId) {
   const account = await officeAccount();
   if (!account) return { status: 'not_configured' };
+  if (await sharedOrgBot(account)) return { status: 'organization_bot', note: ORG_BOT_OFFICE };
   const result = await officeRequest('office/run' + account.slot,
     { binding: account.binding, operation: 'probe' }, callId);
   if (result.status === 'connected' && Array.isArray(result.capabilities)) {
@@ -77,6 +79,7 @@ async function officeOperation(operation, input, callId) {
   }
   const account = await officeAccount();
   if (!account) throw problem('OFFICE_REQUIRED', officeErrors.OFFICE_REQUIRED);
+  await refuseOrgBot(account);
   try {
     let result = await officeRequest('office/run' + account.slot, { binding: account.binding, ...params }, callId);
     if (result.errorCode === 'OUTCOME_UNKNOWN') throw outcomeUnknown(params.tool);

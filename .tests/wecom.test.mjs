@@ -2,6 +2,7 @@ import './wecom/runtime.test.mjs';
 import './wecom/settings.test.mjs';
 import './wecom/office.test.mjs';
 import './wecom/follow.test.mjs';
+import './wecom/org.test.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
@@ -16,7 +17,8 @@ test('the public plugin uses only the scoped credentials, sandbox and shared con
   assert.equal(manifest.id, 'wecom');
   assert.equal(manifest.command, manifest.id);
   assert.equal(manifest.settingsHtml, 'settings.html');
-  assert.equal(manifest.version, '1.0.0');
+  assert.equal(manifest.version, '1.1.0');
+  assert.match(manifest.releaseNotes, /组织/);
   assert.equal(manifest.entry, 'dist/plugin.js');
   for (const capability of ['fs', 'notify', 'sessionContext']) assert.equal(manifest[capability], true);
   for (const field of ['imEntrance', 'launch']) assert.equal(manifest[field], undefined);
@@ -34,7 +36,7 @@ test('the public plugin uses only the scoped credentials, sandbox and shared con
   assert.deepEqual(manifest.network.hosts, [
     'work.weixin.qq.com', 'mcp.work.weixin.qq.com',
     'open.work.weixin.qq.com', 'qyapi.weixin.qq.com',
-    'openws.work.weixin.qq.com',
+    'openws.work.weixin.qq.com', 'feishu-hook.cindy.app',
   ]);
   assert.equal(manifest.network.secrets.length, 1);
   const [mcp] = manifest.network.secrets;
