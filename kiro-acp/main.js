@@ -451,15 +451,15 @@
       })
       .then(function (response) {
         if (!response || response.ok !== true || !response.result || typeof response.result !== 'object') {
-          return {
+          var rpcFail = {
             ok: false,
             error: 'rpc-error',
             message: response && (response.message || response.errorCode) ? String(response.message || response.errorCode) : undefined,
           };
+          lastUsageDetail = rpcFail;
+          return rpcFail;
         }
-        if (response.result.ok) {
-          lastUsageDetail = response.result;
-        }
+        lastUsageDetail = response.result;
         return response.result;
       });
   }

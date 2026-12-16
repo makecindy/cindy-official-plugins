@@ -358,3 +358,81 @@ test('bridge retries transient prompt failures and enriches Cindy error metadata
   assert.equal(finalFail.toClient[0].id, 2);
   assert.equal(finalFail.toClient[0].error.data._meta.cindy.kind, 'usage-limit');
 });
+
+test('bridge preserves model catalog arriving via config_option_update during remote mode lock', () => {
+  const state = bridge.createBridgeState(() => {}, {
+    remoteWorkspace: {
+      dir: '/tmp/fake-remote',
+      writeAgentConfig: () => {},
+    },
+  });
+
+  state.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'session/new',
+    params: { cwd: '/remote', mcpServers: [] },
+  });
+
+  const lockReqOut = state.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    result: {
+      sessionId: 'sess-rem-race',
+      configOptions: [{
+        id: 'mode', category: 'mode', type: 'select', name: 'Mode', currentValue: 'kiro_default',
+        options: [
+          { value: 'kiro_default', name: 'Default' },
+          { value: bridge.REMOTE_AGENT_NAME, name: 'Remote' },
+        ],
+      }],
+    },
+  });
+  assert.equal(lockReqOut.toClient.length, 0);
+  assert.equal(lockReqOut.toAgent.length, 1);
+
+  // Async config_option_update arrives before session/set_config_option finishes.
+  const asyncDuringLock = state.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-rem-race',
+      update: {
+        sessionUpdate: 'config_option_update',
+        configOptions: [
+          {
+            id: 'mode', category: 'mode', type: 'select', name: 'Mode', currentValue: bridge.REMOTE_AGENT_NAME,
+            options: [{ value: bridge.REMOTE_AGENT_NAME, name: 'Remote' }],
+          },
+          {
+            id: 'model', category: 'model', type: 'select', name: 'Model', currentValue: 'auto',
+            options: [{ value: 'auto', name: 'Auto' }],
+          },
+        ],
+      },
+    },
+  });
+  assert.equal(asyncDuringLock.toClient.length, 0);
+
+  // Kiro replies `{}` to the mode lock request.
+  const lockDone = state.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: lockReqOut.toAgent[0].id,
+    result: {},
+  });
+  const finalNew = lockDone.toClient.find((m) => m.id === 1);
+  assert.ok(finalNew && finalNew.result, 'session/new must resolve immediately');
+  assert.equal(bridge.hasPopulatedModelOption(finalNew.result.configOptions), true);
+  const modeOpt = finalNew.result.configOptions.find((o) => o.id === 'mode');
+  assert.equal(modeOpt.currentValue, 'default');
+});
+
+test('createLeakedXmlStreamFilter preserves tilde fences and longer backtick fences', () => {
+  const f1 = bridge.createLeakedXmlStreamFilter();
+  const res1 = f1.push('~~~xml\n<invoke>example</invoke>\n~~~\n') + f1.flush();
+  assert.match(res1, /<invoke>example<\/invoke>/);
+
+  const f2 = bridge.createLeakedXmlStreamFilter();
+  const res2 = f2.push('````markdown\n```\n<invoke>keep</invoke>\n```\n````\n') + f2.flush();
+  assert.match(res2, /<invoke>keep<\/invoke>/);
+});

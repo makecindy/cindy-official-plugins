@@ -479,26 +479,56 @@ function createLeakedXmlStreamFilter() {
   let buffer = '';
   let activeTag = null;
   let eatNextNewline = false;
-  let inCodeFence = false;
+  let fenceChar = null;
+  let fenceLen = 0;
   let atLineStart = true;
   let detected = false;
 
   function updateFenceTracker(text) {
-    for (let i = 0; i < text.length; i++) {
-      const ch = text[i];
-      if (atLineStart && text.startsWith('```', i)) {
-        inCodeFence = !inCodeFence;
-        i += 2;
-        atLineStart = false;
-        continue;
+    let i = 0;
+    while (i < text.length) {
+      if (atLineStart) {
+        let j = i;
+        while (j < text.length && (text[j] === ' ' || text[j] === '\t')) j++;
+        const ch = text[j];
+        if (ch === '`' || ch === '~') {
+          let k = j;
+          while (k < text.length && text[k] === ch) k++;
+          const runLen = k - j;
+          if (runLen >= 3) {
+            if (!fenceChar) {
+              // CommonMark: backtick info strings must not contain backticks.
+              const nlIdx = text.indexOf('\n', k);
+              const rest = nlIdx === -1 ? text.slice(k) : text.slice(k, nlIdx);
+              if (ch !== '`' || !rest.includes('`')) {
+                fenceChar = ch;
+                fenceLen = runLen;
+              }
+            } else if (ch === fenceChar && runLen >= fenceLen) {
+              const nlIdx = text.indexOf('\n', k);
+              const rest = nlIdx === -1 ? text.slice(k) : text.slice(k, nlIdx);
+              if (/^[ \t\r]*$/.test(rest)) {
+                fenceChar = null;
+                fenceLen = 0;
+              }
+            }
+            i = k;
+            atLineStart = false;
+            continue;
+          }
+        }
+        if (j > i) {
+          i = j;
+          continue;
+        }
       }
-      if (ch === '\n') {
+
+      if (text[i] === '\n') {
         atLineStart = true;
-      } else if (atLineStart && (ch === ' ' || ch === '\t')) {
-        // Keep atLineStart true across leading indentation before ```
       } else {
         atLineStart = false;
       }
+      i++;
     }
   }
 
@@ -538,11 +568,14 @@ function createLeakedXmlStreamFilter() {
         break;
       }
 
-      if (inCodeFence) {
+      if (fenceChar) {
         const nlIdx = buffer.indexOf('\n');
         if (nlIdx === -1) {
           // Wait only if it looks like a partial closing fence at line start
-          if (atLineStart && /^[ \t]*`{1,2}$/.test(buffer)) break;
+          const partialCloseRe = fenceChar === '~'
+            ? /^[ \t]*~{1,16}[ \t\r]*$/
+            : /^[ \t]*`{1,16}[ \t\r]*$/;
+          if (atLineStart && partialCloseRe.test(buffer)) break;
           out += buffer;
           updateFenceTracker(buffer);
           buffer = '';
@@ -557,11 +590,11 @@ function createLeakedXmlStreamFilter() {
 
       const ltIdx = buffer.indexOf('<');
       if (ltIdx === -1) {
-        // Hold tiny trailing partial fence at line start so ``` isn't missed across chunks.
+        // Hold tiny trailing partial fence at line start so ``` or ~~~ isn't missed across chunks.
         const lastNl = buffer.lastIndexOf('\n');
         const tailStart = lastNl === -1 ? 0 : lastNl + 1;
         const tailPart = buffer.slice(tailStart);
-        if ((lastNl !== -1 || atLineStart) && /^[ \t]*`{1,2}$/.test(tailPart)) {
+        if ((lastNl !== -1 || atLineStart) && /^[ \t]*(?:`{1,16}|~{1,16})[^\n]*$/.test(tailPart) && tailPart.length <= 64) {
           const safe = buffer.slice(0, tailStart);
           if (safe) {
             out += safe;
@@ -579,7 +612,7 @@ function createLeakedXmlStreamFilter() {
       if (ltIdx > 0) {
         const prefix = buffer.slice(0, ltIdx);
         // Check if a code fence opens inside `prefix` before `<`.
-        const fenceMatch = prefix.match(/(?:^|\n)[ \t]*```/);
+        const fenceMatch = prefix.match(/(?:^|\n)[ \t]*(?:`{3,}|~{3,})[^\n]*\n?/);
         if (fenceMatch) {
           const cutEnd = fenceMatch.index + fenceMatch[0].length;
           const beforeAndFence = buffer.slice(0, cutEnd);
@@ -885,7 +918,7 @@ function createBridgeState(emitCallback, options = {}) {
     const sessionId = asNonEmptyString(msg.params.sessionId);
     const update = msg.params.update;
     if (update.sessionUpdate === 'config_option_update' && Array.isArray(update.configOptions)) {
-      if (pendingSessionOpens.size > 0 && sessionId && hasPopulatedModelOption(update.configOptions)) {
+      if ((pendingSessionOpens.size > 0 || pendingRemoteModeLocks.size > 0) && sessionId && hasPopulatedModelOption(update.configOptions)) {
         earlyConfigOptions.set(sessionId, update.configOptions);
       }
       const normalized = applyOutboundConfigNormalization(update.configOptions, sessionId);
@@ -1262,6 +1295,29 @@ function createBridgeState(emitCallback, options = {}) {
     // Server-to-client requests and notifications have a `method` field and
     // must never be confused with responses to client-to-server requests.
     if (typeof msg.method === 'string') {
+      if (pendingRemoteModeLocks.size > 0 && !(msg.id !== undefined && msg.id !== null)) {
+        const msgSid = asNonEmptyString(asRecord(msg.params).sessionId);
+        let matchedLock = null;
+        for (const lockReq of pendingRemoteModeLocks.values()) {
+          if (!msgSid || lockReq.sessionId === msgSid) {
+            matchedLock = lockReq;
+            break;
+          }
+        }
+        if (matchedLock) {
+          if (
+            msg.method === 'session/update' &&
+            msg.params &&
+            msg.params.update &&
+            msg.params.update.sessionUpdate === 'config_option_update' &&
+            hasPopulatedModelOption(msg.params.update.configOptions)
+          ) {
+            matchedLock.latestConfigOptions = msg.params.update.configOptions;
+          }
+          matchedLock.buffered.push(msg);
+          return { toClient: [], toAgent: [] };
+        }
+      }
       const normalizedList = normalizeNotification(msg);
       return { toClient: normalizedList.filter(Boolean), toAgent: [] };
     }
@@ -1295,10 +1351,15 @@ function createBridgeState(emitCallback, options = {}) {
       }
       const state = ensureSession(reqInfo.sessionId);
       state.remoteLocked = true;
+      const earlyDuringLock = reqInfo.sessionId ? earlyConfigOptions.get(reqInfo.sessionId) : undefined;
+      if (reqInfo.sessionId) earlyConfigOptions.delete(reqInfo.sessionId);
+      if (pendingSessionOpens.size === 0 && pendingRemoteModeLocks.size === 0) earlyConfigOptions.clear();
       const resultObj = asRecord(msg.result);
-      const rawOpts = Array.isArray(resultObj.configOptions)
+      const rawOpts = hasPopulatedModelOption(resultObj.configOptions)
         ? resultObj.configOptions
-        : asRecord(reqInfo.originalResponse.result).configOptions;
+        : (reqInfo.latestConfigOptions || earlyDuringLock || (Array.isArray(resultObj.configOptions)
+          ? resultObj.configOptions
+          : asRecord(reqInfo.originalResponse.result).configOptions));
       if (!hasPopulatedModelOption(rawOpts)) {
         const mergedOriginal = {
           ...reqInfo.originalResponse,
@@ -1580,13 +1641,23 @@ function createBridgeState(emitCallback, options = {}) {
         }
         const state = ensureSession(sessionId);
         state.usesLegacySetModel = false;
-        const initialModelId = extractCurrentModelId(result.configOptions, result.models);
+        const baseRemoteOptions = hasPopulatedModelOption(result.configOptions)
+          ? result.configOptions
+          : (early || result.configOptions);
+        const initialModelId = extractCurrentModelId(baseRemoteOptions, result.models);
         if (initialModelId) state.currentModelId = initialModelId;
 
         const lockReqId = `kiro-acp-remote-lock-${++internalPromptSeq}`;
         pendingRemoteModeLocks.set(idKey(lockReqId), {
           sessionId,
-          originalResponse: msg,
+          originalResponse: {
+            ...msg,
+            result: {
+              ...result,
+              configOptions: baseRemoteOptions,
+            },
+          },
+          latestConfigOptions: hasPopulatedModelOption(baseRemoteOptions) ? baseRemoteOptions : null,
           buffered: [],
         });
         return {

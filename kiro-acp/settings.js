@@ -649,10 +649,17 @@
       if (data && data.usageDetail) {
         lastUsageDetail = data.usageDetail;
       } else if (!data || data.timeout) {
-        lastUsageDetail = { ok: false, error: 'timeout', message: t().errTimeout };
+        lastUsageDetail = {
+          ok: false,
+          error: 'timeout',
+          message: t().errTimeout,
+          ...(lastUsageDetail && lastUsageDetail.detail ? { detail: lastUsageDetail.detail, usage: lastUsageDetail.usage || null, stale: true } : {}),
+        };
       }
       if (data && data.snapshot) {
         lastSnapshot = data.snapshot;
+      } else if (lastSnapshot && typeof lastSnapshot === 'object') {
+        lastSnapshot = Object.assign({}, lastSnapshot, { usageDetail: lastUsageDetail });
       }
       renderUsage(lastSnapshot);
     });

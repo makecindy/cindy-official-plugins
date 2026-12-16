@@ -22,6 +22,7 @@ const {
   killTree,
   makeFingerprint,
   parseUsageOutput,
+  probeAuthStatus,
   readUsageCache,
   resolveKiroLaunchChoice,
   runKiroCommand,
@@ -67,10 +68,40 @@ function getEffectiveUsageTtlMs(cache, nowMs) {
   return isActive ? USAGE_ACTIVE_TTL_MS : USAGE_IDLE_TTL_MS;
 }
 
+function fingerprintFromAuth(auth) {
+  if (!auth || auth.state !== 'signed-in') return null;
+  if (typeof auth.identity === 'string' && auth.identity.trim()) {
+    return makeFingerprint(auth.identity.trim());
+  }
+  return makeFingerprint(auth.method || 'signed-in');
+}
+
 async function fetchUsageInternal({ force = false } = {}) {
+  const choice = resolveKiroLaunchChoice({ onSpawn: trackChild });
+  if (!choice.path) {
+    return {
+      ok: false,
+      error: choice.source === 'chosen' ? 'chosen-unavailable' : 'not-installed',
+      usage: null,
+      detail: null,
+    };
+  }
+
+  const auth = await probeAuthStatus(choice.path, { onSpawn: trackChild });
+  if (auth && auth.state === 'signed-out') {
+    return { ok: false, error: 'not-signed-in', usage: null, detail: null };
+  }
+  const currentFingerprint = fingerprintFromAuth(auth);
+
   const nowMs = Date.now();
   const cached = readUsageCache();
-  if (!force && cached && cached.usage && typeof cached.updatedAt === 'number') {
+  const sameAccount = Boolean(
+    cached &&
+    currentFingerprint &&
+    cached.accountFingerprint &&
+    cached.accountFingerprint === currentFingerprint,
+  );
+  if (!force && sameAccount && cached.usage && typeof cached.updatedAt === 'number') {
     const ttlMs = getEffectiveUsageTtlMs(cached, nowMs);
     if (nowMs - cached.updatedAt < ttlMs) {
       return {
@@ -84,16 +115,6 @@ async function fetchUsageInternal({ force = false } = {}) {
 
   if (inflightUsage) {
     return inflightUsage;
-  }
-
-  const choice = resolveKiroLaunchChoice({ onSpawn: trackChild });
-  if (!choice.path) {
-    return {
-      ok: false,
-      error: choice.source === 'chosen' ? 'chosen-unavailable' : 'not-installed',
-      usage: null,
-      detail: null,
-    };
   }
 
   inflightUsage = (async () => {
@@ -115,14 +136,15 @@ async function fetchUsageInternal({ force = false } = {}) {
         ok: false,
         error: res.ok ? 'unparseable' : 'exec-failed',
         message: (res.stderr || res.stdout || '').trim().slice(0, 200) || null,
-        usage: cached && cached.usage ? cached.usage : null,
-        detail: cached && cached.detail ? cached.detail : null,
-        stale: Boolean(cached && cached.usage),
+        usage: sameAccount && cached.usage ? cached.usage : null,
+        detail: sameAccount && cached.detail ? cached.detail : null,
+        stale: Boolean(sameAccount && cached.usage),
       };
     }
 
     const nextCache = {
-      ...(cached || {}),
+      ...(sameAccount && cached ? cached : (cached && typeof cached.lastActiveAt === 'number' ? { lastActiveAt: cached.lastActiveAt } : {})),
+      accountFingerprint: currentFingerprint,
       updatedAt: parsed.usage.updatedAt,
       usage: parsed.usage,
       detail: parsed.detail,
@@ -177,23 +199,29 @@ const handlers = {
   },
   async accountStatus() {
     const status = await detectKiro({ onSpawn: trackChild });
-    if (!status || !status.available) return null;
-    if (!status.auth || status.auth.state === 'unknown') return null;
-    if (status.auth.state === 'signed-out') return { state: 'signed-out' };
+    if (!status || !status.installed) return null;
+    if (status.reason === 'not-signed-in' || (status.auth && status.auth.state === 'signed-out')) {
+      return { state: 'signed-out' };
+    }
+    if (!status.available || !status.auth || status.auth.state === 'unknown') return null;
 
     const identity = {};
     if (typeof status.auth.identity === 'string' && status.auth.identity.trim()) {
       const raw = status.auth.identity.trim();
       if (raw.includes('@')) identity.email = raw;
       else identity.detail = raw;
-    } else if (status.auth.method === 'api-key') {
-      identity.detail = 'API Key';
     }
+    const fingerprint = fingerprintFromAuth(status.auth);
     const cached = readUsageCache();
-    const plan = cached && cached.detail && typeof cached.detail.plan === 'string'
+    const sameAccount = Boolean(
+      cached &&
+      fingerprint &&
+      cached.accountFingerprint &&
+      cached.accountFingerprint === fingerprint,
+    );
+    const plan = sameAccount && cached.detail && typeof cached.detail.plan === 'string'
       ? cached.detail.plan
       : null;
-    const fingerprint = makeFingerprint(identity.email || identity.detail || status.auth.method || '');
 
     return {
       state: 'signed-in',
