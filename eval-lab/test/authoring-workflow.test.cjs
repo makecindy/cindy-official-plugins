@@ -145,6 +145,28 @@ test('inspect_source_dir summarizes relative files safely without leaking secret
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
 
+test('resuming a drafting author keeps the explicitly chosen model route, fork source and target suite',async()=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'eval-resume-route-'));
+ const ws=path.join(root,'host-ws');
+ await fs.mkdir(ws,{recursive:true});
+ try{
+  const b=await loadMainBridge({root,_taskWorkspace:ws});
+  const first=await b.ui('author',{id:'resume-q',revision:'v1',name:'恢复题',records:[{sessionId:'s',text:'material'}],modelConfig:{model:'gpt-6-astra',harness:'codex',provider:'openai',effort:'high'},targetSuiteName:'恢复题库'});
+  assert.equal(first.ok,true,first.message);
+  const saved=b.config.author;
+  const route=b.calls.find(c=>c.create).create.route;
+  assert.equal(route.model,'gpt-6-astra');
+  b.setConfig(c=>({...c,author:{id:'resume-q',revision:'v1',status:'drafting',modelLabel:saved.modelLabel,authorRoute:route,targetSuiteName:saved.targetSuiteName}}));
+  await b.ui('author',{id:'resume-q',revision:'v1'});
+  const creates=b.calls.filter(c=>c.create);
+  assert.equal(creates.length,2);
+  assert.equal(creates[1].create.route.model,'gpt-6-astra');
+  assert.equal(creates[1].create.route.effort,'high');
+  assert.equal(b.config.author.modelLabel,saved.modelLabel);
+  assert.equal(b.config.author.targetSuiteName,'恢复题库');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+
 test('author_autofix re-collects fixed output atomically, retries calibration, supports preview, and freezes into a custom suite',async()=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'eval-autofix-'));
  const ws=path.join(root,'host-ws');

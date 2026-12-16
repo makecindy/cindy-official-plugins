@@ -702,6 +702,7 @@ Object.assign(english,{
  '派生并优化校准':'Fork, improve & calibrate',
  '跟随 Cindy 默认模型':'Use Cindy default model',
  '暂无可优化题目':'No questions available to fork',
+ '未找到指定的源题目，请重新选择':'The requested source question was not found. Please choose another one',
  '{count} 个文件':'{count} files',
  '已复制出题指令，可直接在 Cindy 对话框粘贴发送。':'Prompt copied. Paste it directly into any Cindy chat.',
  '当前环境不支持一键复制，请手动选中上方指令复制。':'Clipboard copy is unavailable here; select and copy the prompt above.',

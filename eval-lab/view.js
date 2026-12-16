@@ -1371,16 +1371,24 @@ bind('#job',async()=>{state.job=await rpc('resume_coordination');renderJob();awa
 bind('#cancel-preparation',async()=>{prepCancelled=true;const d=$('#download-confirm-dialog');if(d?.open)d.close();state.job=await rpc('cancel');renderJob();message('已收到停止请求。');});
 bind('#cancel',async()=>{state.job=await rpc('cancel');renderJob();await refresh();});
 const CAL_CONTROL_LABELS={candidate:'原版项目',reference:'参考修复','controls/incomplete':'不完整修复'};
-function calStepTone(step){
+function calStepTone(step,all){
  if(!step)return 'neutral';
  if(step.status!=='graded')return 'bad';
- if(step.name==='reference')return step.score>=0.5?'ok':'bad';
+ if(step.name==='reference'){
+  const gateFailed=Array.isArray(step.metrics)&&step.metrics.some(m=>m.gatePassed===false);
+  if(gateFailed)return 'bad';
+  if(Array.isArray(step.metrics)&&step.metrics.length){
+   const others=(all||[]).filter(r=>r&&r.name!=='reference'&&r.status==='graded');
+   return others.every(r=>Number(step.score)>Number(r.score))&&others.length>0?'ok':'bad';
+  }
+  return step.score>=1?'ok':'bad';
+ }
  return step.score<1?'ok':'bad';
 }
 function renderCalibrationCells(results){
  if(!Array.isArray(results)||!results.length)return '';
  return results.map(r=>{
-  const tone=calStepTone(r);
+  const tone=calStepTone(r,results);
   const label=tr(CAL_CONTROL_LABELS[r.name]||r.name);
   const val=r.status==='graded'?(r.scoreExact!=null?`${r.scoreExact} / 1`:(r.score!=null?`${Number(r.score).toFixed(2)} / 1`:'—')):tr('环境受阻');
   const pill=r.status==='graded'?`<span class="pill ${tone==='ok'?'tone-high':'tone-low'}">${esc(tr(r.name==='reference'?(tone==='ok'?'达标':'未达标'):(tone==='ok'?'暴露缺陷':'误判满分')))}</span>`:`<span class="pill tone-low">${esc(tr('异常'))}</span>`;
@@ -1526,13 +1534,19 @@ function populateAuthorModelSelect(){
 }
 function populateAuthorForkSelect(preselectKey){
  const sel=$('#author-fork-question');if(!sel)return;
- const groups=[];
+ const seen=new Set(),groups=[];
  for(const b of state.banks||[]){
-  if(!Array.isArray(b.questions)||!b.questions.length||b.customSuite)continue;
-  groups.push(`<optgroup label="${esc(b.name)}">${b.questions.map(q=>`<option value="${esc(q.key)}">${esc(q.title)} (${esc(q.revision||'')})</option>`).join('')}</optgroup>`);
+  if(!Array.isArray(b.questions)||!b.questions.length)continue;
+  const fresh=b.questions.filter(q=>q&&q.key&&!seen.has(q.key));
+  for(const q of fresh)seen.add(q.key);
+  if(!fresh.length)continue;
+  groups.push(`<optgroup label="${esc(b.name)}">${fresh.map(q=>`<option value="${esc(q.key)}">${esc(q.title)} (${esc(q.revision||'')})</option>`).join('')}</optgroup>`);
  }
- sel.innerHTML=groups.length?groups.join(''):`<option value="">${esc(tr('暂无可优化题目'))}</option>`;
- if(preselectKey&&[...sel.options].some(o=>o.value===preselectKey))sel.value=preselectKey;
+ const missing=Boolean(preselectKey)&&!seen.has(preselectKey);
+ const placeholder=missing||!groups.length?`<option value="">${esc(tr(missing?'未找到指定的源题目，请重新选择':'暂无可优化题目'))}</option>`:'';
+ sel.innerHTML=placeholder+groups.join('');
+ if(missing||!groups.length)sel.value='';
+ else if(preselectKey)sel.value=preselectKey;
 }
 function openAuthorDialog({mode='new',forkKey}={}){
  const dlg=$('#author-dialog');if(!dlg)return;

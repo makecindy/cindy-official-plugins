@@ -2451,7 +2451,8 @@ async function action(name,args={},callId,mobilePageId){
   }
   draftIdentifier(draftId);draftIdentifier(revision);
   if(((await config()).authorHistory||[]).some(x=>x.id===draftId&&x.revision===revision))throw Error('此出题已结束并保留为历史，请使用新的题目标识或版本。');
-  let authorRoute=null,modelLabel=null;
+  let authorRoute=resuming&&current.authorRoute&&typeof current.authorRoute==='object'?current.authorRoute:null,modelLabel=resuming?current.modelLabel||null:null;
+  if(resuming&&current.forkFromQuestion&&!forkMeta)forkMeta={forkFromQuestion:current.forkFromQuestion};
   if(!resuming&&args.modelConfig&&typeof args.modelConfig==='object'){
    const caps=await hostCaps(),allowRemote=caps.remoteRoutes===true;
    const extraDeviceIds=validAgentDeviceId(args.modelConfig.agentDeviceId)?[args.modelConfig.agentDeviceId]:[];
@@ -2460,9 +2461,9 @@ async function action(name,args={},callId,mobilePageId){
    authorRoute=taskRoute(verified);
    modelLabel=verified.model+(verified.effort&&verified.effort!=='default'?' · '+verified.effort:'');
   }
-  const targetSuiteId=!resuming&&typeof args.targetSuiteId==='string'&&args.targetSuiteId.trim()?args.targetSuiteId.trim():null;
-  const targetSuiteName=!resuming&&typeof args.targetSuiteName==='string'&&args.targetSuiteName.trim()?args.targetSuiteName.trim().slice(0,60):null;
-  if(!resuming)await updateConfig(c=>({...c,author:{id:draftId,revision,status:'drafting',...(forkMeta||{}),...(modelLabel?{modelLabel}:{}),...(targetSuiteId?{targetSuiteId}:{}),...(targetSuiteName?{targetSuiteName}:{})}}));
+  const targetSuiteId=resuming?current.targetSuiteId||null:typeof args.targetSuiteId==='string'&&args.targetSuiteId.trim()?args.targetSuiteId.trim():null;
+  const targetSuiteName=resuming?current.targetSuiteName||null:typeof args.targetSuiteName==='string'&&args.targetSuiteName.trim()?args.targetSuiteName.trim().slice(0,60):null;
+  if(!resuming)await updateConfig(c=>({...c,author:{id:draftId,revision,status:'drafting',...(forkMeta||{}),...(modelLabel?{modelLabel}:{}),...(authorRoute?{authorRoute}:{}),...(targetSuiteId?{targetSuiteId}:{}),...(targetSuiteName?{targetSuiteName}:{})}}));
   const drafted=await node('draft',{...draftArgs,id:draftId,revision,resume:resuming},callId);
   if(drafted.status==='input_required'){
    const error='草稿材料缺失或不完整，请重新选择材料创建题目；原文件保留，尚未派发出题任务。';
