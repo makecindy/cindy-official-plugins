@@ -11,7 +11,9 @@
       "deposit"
     ]
   },
-  "agent": {},
+  "agent": {
+    "hostTools": ["storage"]
+  },
   "locales": {
     "en": "locales/en.json",
     "zh-CN": "locales/zh-CN.json",
@@ -139,7 +141,7 @@
     },
     {
       "name": "gmail",
-      "description": "搜索、阅读、整理 Gmail 邮件，下载附件，以及起草、回复、转发和发送草稿。写信和回复用 draft、reply_all（回复所有人，默认）、reply（仅回复发件人）或 forward 创建草稿，自动附带原邮件引用并在 Cindy 展示可编辑草稿卡；get_draft/update_draft/delete_draft 查看、修改、删除草稿，send_draft 经 10 秒撤销倒计时发送最新卡片内容。用户确认收件人和内容后才发送；写操作结果未知时先查邮箱，不要重复执行。read/read_thread 不标记已读；回答中引用返回的 url 链接。",
+      "description": "搜索、阅读、整理 Gmail 邮件，下载附件，以及起草、回复、转发和发送草稿。写信和回复用 draft、reply_all（回复所有人，默认）、reply（仅回复发件人）或 forward 创建草稿，自动附带原邮件引用并在 Cindy 展示可编辑草稿卡；get_draft/update_draft/delete_draft 查看、修改、删除草稿，send_draft 经 10 秒撤销倒计时发送最新卡片内容。用户确认收件人和内容后才发送；写操作结果未知时先查邮箱，不要重复执行。read/read_thread 不标记已读；回答中引用返回的 url 链接。工作目录外的表格等非媒体文件通过 ghost_call 顶层 attachments 交接，不要填入 attachment_paths。update_draft 追加时省略 attachment_paths。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -258,6 +260,10 @@
           "body_html": {
             "type": "string",
             "description": "Optional HTML body fragment (no html/head/body wrapper); pair with body_text for rich or inline-image drafts."
+          },
+          "cindy_handoff_files": {
+            "type": "array",
+            "description": "Host only. For non-media files outside the workspace use top-level ghost_call attachments, not attachment_paths. On update_draft, omit attachment_paths to append without replacing existing files."
           },
           "attachment_paths": {
             "type": "array",
