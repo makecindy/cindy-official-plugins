@@ -436,7 +436,7 @@ Host 自动回调插件。旧 `cindy-request` 图片/视频生成接口用于存
 | 宿主偏好与界面 | `agent.modelPreferences`、`mainView.preferredIcon`、`mcpApps.ui.resources[].assetRoot / localOnly / browserFeatures / hostFullscreenButton / initialHeight`、`composer.header` 扩展位置 |
 | 文件打开 | v3 `fileOpener.extensions` 声明可打开的文件扩展名，需同时声明 `node`。见[文件打开参考](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-file-opener.md) |
 | 工作目录菜单、状态栏与输入区宠物 | `mcpApps.host.contributions` 支持 `workdir.menu`、`statusbar.trailing`，状态栏按钮可选字号 `fontSize: 12 / 13 / 14`；`mcpApps.host.capabilities` 支持 `draft` / `context`；`mcpApps.host.composerPet` 声明聊天输入框互动宠物。见[Host UI 参考](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-ui.md) |
-| OAuth 设备码、Scope 参数与公共 Cindy 身份 | `network.secrets[].oauth.deviceAuthorizationUrl` 选择设备码登录（仍需 `authorizeUrl` 供旧 Host 使用）；`oauth.scopeParam` 支持 `"scope" \| "user_scope"`（缺省 `"scope"`）；`network.secrets[].source: "oidc-token"` 已向试点期官方公共插件开放。见[网络参考](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-network.md) |
+| OAuth 设备码、Scope 参数与公共 Cindy 身份 | `network.secrets[].oauth.deviceAuthorizationUrl` 选择设备码登录（仍需 `authorizeUrl` 供旧 Host 使用）；`oauth.scopeParam` 支持 `"scope" \| "user_scope"`（缺省 `"scope"`）；服务端已向试点期官方公共插件开放 `network.secrets[].source: "oidc-token"`（本仓当前合约测试仍禁止声明）。见[网络参考](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-network.md) |
 | IM 入口 | 启用 `imEntrance` 时需同时声明 `agent.tasks` 与 `agent.targets` |
 | 本地更新 | `githubRelease` 为带 `settingsHtml` 的本地插件指定 GitHub.com 的 `owner/repository` |
 | 静态系统提示词 | `systemPrompt`（v3，`scope: "selected-task"`） |
@@ -458,7 +458,7 @@ Host 自动回调插件。旧 `cindy-request` 图片/视频生成接口用于存
 - `fileOpener` 由 Host 在既有安装批准后使用，仅处理用户从 Cindy 打开的本机文件，插件未处理时交给系统默认应用。本地新包校验要求 Node worker；服务端发布与官方固定校验器透传该字段，Host 读取历史快照时忽略无效声明。
 - 工作目录菜单、状态栏右侧槽位（`statusbar.trailing`）和输入区宠物（`mcpApps.host.composerPet`）由 Host 在本机任务中挂载，旧 Host 忽略不识别的位置或字段；`composerPet` 在 Host 纳入安装与更新确认。服务端和官方固定校验器保留 `mcpApps.host` 声明，状态栏无有效字号时 Host 使用默认字号。
 - 设备码端点（`deviceAuthorizationUrl`）须使用 HTTPS、匹配声明的域名，并与 `tokenBroker`、`brokerBounce` 互斥；`oauth.scopeParam` 仅接受 `"scope"` 或 `"user_scope"` 且不得与 `extraAuthorizeParams` 冲突，`"tokenBroker": "slack"` 面向已验签的公共市场/官方内置 `slack` 插件。服务端发布规范化与官方固定校验器的解析结果省略这两个字段，官方打包保留原清单，因此服务端的同版本运行内容预检无法识别仅修改设备码端点或 `scopeParam` 的变化。
-- 公共市场插件可声明 `network.secrets[].source: "oidc-token"`（试点期仅限官方仓库发布者）。公共上传不得同时声明 `source: "login-email"`，`inject.hosts` 不得位于共享托管后缀下，且不得使用保留标识 `mivo-canvas`。令牌含 `ctx`（`personal` / `org`）；企业身份（经企业添加授权，`ctx: "org"`）下另含已签名的 `org` 与 `orgSlug`。
+- 服务端已向试点期官方仓库发布者开放公共插件声明 `network.secrets[].source: "oidc-token"`（公共上传不得同时声明 `source: "login-email"`，`inject.hosts` 不得位于共享托管后缀下，且不得使用保留标识 `mivo-canvas`；令牌含 `ctx` 为 `personal` / `org`，企业身份经企业添加授权时另含已签名的 `org` 与 `orgSlug`）。但本仓当前合约测试（`.tests/plugin-contract.test.mjs`）仍禁止官方插件清单声明 `oidc-token`，在仓内门禁放开前暂不能从本仓发布使用该字段的插件。
 
 - `agent.checks`、`agent.checkSources` 和 `node.inheritEnv` 由 Host 校验类型。服务端发布与历史读取仍把它们当未知扩展保留，因此非布尔值目前也会通过；本轮不改为拒收。
 - `network.connections[].source` 在 Host 只接受 `user` / `glab-cli`。服务端发布规范化与官方固定校验器省略该字段，所以只改 `source` 时，同版本运行内容预检识别不到变化。市场安装仍读包内原清单。
