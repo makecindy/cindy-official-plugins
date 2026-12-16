@@ -100,3 +100,45 @@ func TestVerifyParentRejectsDiaWithAnotherTeam(t *testing.T) {
 		t.Fatal("wrong team was accepted")
 	}
 }
+
+func TestVerifyParentAcceptsEgoLite(t *testing.T) {
+	const exe = "/Applications/ego lite.app/Contents/MacOS/ego lite"
+	codesign = func(args ...string) ([]byte, error) {
+		target := args[len(args)-1]
+		if args[0] == "-d" {
+			return []byte("Executable=" + exe + "\nIdentifier=com.citrolabs.ego.lite\nTeamIdentifier=JGQLC6YQYJ\n"), nil
+		}
+		if target == "4242" {
+			return []byte("the code on disk does not match what is running"), errors.New("exit status 1")
+		}
+		if target == exe {
+			return nil, nil
+		}
+		return []byte("unexpected"), errors.New("exit status 1")
+	}
+	if err := verifyParent("4242"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVerifyParentRejectsEgoLiteWithWrongIdentity(t *testing.T) {
+	const exe = "/Applications/ego lite.app/Contents/MacOS/ego lite"
+	cases := []struct{ name, id, team string }{
+		{"another team", "com.citrolabs.ego.lite", "EQHXZ8M8AV"},
+		{"another bundle", "com.citrolabs.ego.lite.helper", "JGQLC6YQYJ"},
+		{"unrelated bundle", "com.example.app", "JGQLC6YQYJ"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			codesign = func(args ...string) ([]byte, error) {
+				if args[0] == "-d" {
+					return []byte("Executable=" + exe + "\nIdentifier=" + c.id + "\nTeamIdentifier=" + c.team + "\n"), nil
+				}
+				return []byte("the code on disk does not match what is running"), errors.New("exit status 1")
+			}
+			if err := verifyParent("4242"); err == nil {
+				t.Fatal("invalid identity was accepted")
+			}
+		})
+	}
+}
