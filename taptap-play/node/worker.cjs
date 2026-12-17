@@ -454,12 +454,13 @@ async function ensureStudioServer(gameDir) {
     }
 
     // Cindy 只从本机取手机试玩文件。游戏用数字地址，与 localhost 上的工作台不同源。
-    if (readOnly && local && host === `127.0.0.1:${shellPort}` && (url.pathname === '/_m' || url.pathname.startsWith('/_m/'))) {
+    const mobileI18n = url.pathname === '/sdk/i18n.js';
+    if (readOnly && local && host === `127.0.0.1:${shellPort}` && (mobileI18n || url.pathname === '/_m' || url.pathname.startsWith('/_m/'))) {
       const rel = url.pathname.slice(4) || 'index.html';
-      const found = previewFile(rel);
+      const found = mobileI18n ? resolveStaticFile(__dirname, 'game-i18n.js') : previewFile(rel);
       if (!found) { res.writeHead(404); res.end('Not found'); return; }
       const raw = fs.readFileSync(found.filePath);
-      res.writeHead(200, { 'Content-Type': contentTypeFor(found.rel), 'Content-Length': raw.length, 'Cache-Control': 'no-store' });
+      res.writeHead(200, { 'Content-Type': contentTypeFor(found.rel), 'Content-Length': raw.length, 'Cache-Control': 'private, no-cache' });
       res.end(req.method === 'HEAD' ? undefined : raw);
       return;
     }
@@ -705,6 +706,10 @@ async function ensureStudioServer(gameDir) {
     shellOrigin: `http://localhost:${shellPort}`,
     contentOrigin: `http://127.0.0.1:${contentPort}`,
     readGameMeta,
+    hasMobileCover() {
+      const cover = previewFile('cover.webp');
+      return !!cover && fs.statSync(cover.filePath, { throwIfNoEntry: false })?.size <= 300 * 1024;
+    },
     sse,
     onContentTraffic(fn) {
       trafficListeners.add(fn);
@@ -793,6 +798,7 @@ async function handlePreviewStart(params) {
     mockSdkUrl: `${srv.shellOrigin}/_studio/?view=${encodeURIComponent(view)}&preset=${encodeURIComponent(preset)}&mode=mock-sdk`,
     // 宿主在电脑上取文件，用 127.0.0.1（localhost 可能先解析到 ::1，而服务只监听 IPv4）
     mobilePreviewUrl: `http://127.0.0.1:${srv.shellPort}/_m/index.html`,
+    mobilePoster: srv.hasMobileCover() ? 'cover.webp' : undefined,
     remoteWallUrl: `http://127.0.0.1:${srv.shellPort}/_mv/wall.html`,
     phoneHint: '用户在手机上时，请他点预览卡片上的「在手机上试玩」：Cindy 会经自己的通道把游戏传到手机打开，不需要同一网络，也不用扫码。不要让用户扫码或手动输入本机地址。',
   };
