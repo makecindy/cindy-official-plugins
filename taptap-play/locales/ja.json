@@ -1,7 +1,7 @@
 {
   "name": "TapTap Play Studio",
   "description": "Git なしで Cindy でゲームを作成：審査サイズでプレビュー、taptap-play CLI でセルフチェック、TapTap Play に公開、テストリンクの共有、バージョン管理、おすすめ審査の追跡、プレイヤーのコメントとプレイデータの確認。",
-  "whenToUse": "HTML5 ゲームを TapTap Play の審査サイズでプレビューする、任意のセルフチェック（taptap-play quality）を実行する、Git なしで公開する、テストリンクを共有する、バージョンを比較・ロールバックする、おすすめを申請して審査を追跡する、または公開済みゲームの最新のプレイヤーコメント・フィードバック・プレイデータ（表示、プレイ、プレイヤー数、プレイ時間、いいね）を確認するときに使います。",
+  "whenToUse": "HTML5 ゲームを TapTap Play の審査サイズでプレビューする、任意のセルフチェック（taptap-play quality）を実行する、Git なしで公開する、テストリンクを共有する、バージョンを比較・ロールバックする、おすすめを申請して審査を追跡する、または公開済みゲームの最新のプレイヤーコメント・フィードバック・プレイデータ（表示、プレイ、プレイヤー数、プレイ時間、いいね）を確認するときに使います。 リポジトリ管理者として審査サーバーを管理する。",
   "tools": {
     "init_game": {
       "description": "現在の作業フォルダまたはサブフォルダに、TapTap Play の隔離版ゲームテンプレート（index.html、game.json、locales/、xd-i18n.js、cover.webp、.taptap-play.json）を生成します。Git や npm は不要です。",
@@ -244,6 +244,20 @@
         "/properties/waitSeconds": {
           "title": "待機秒数",
           "description": "recommend_status：審査が待機中または進行中のとき最大この秒数待ちます（最大 600）。対応できることがあればすぐに返ります。"
+        }
+      }
+    },
+    "review_fleet": {
+      "description": "審査サーバーの状態確認と単一ノードの保守。リンクと照合番号を表示し、管理者が GitHub で確認後、同じ会話で result を実行します。結果不明の場合は再実行しません。",
+      "parameters": {
+        "/properties/action": {
+          "title": "操作"
+        },
+        "/properties/role": {
+          "title": "変更対象"
+        },
+        "/properties/request_id": {
+          "title": "結果照会用のリクエスト ID"
         }
       }
     }

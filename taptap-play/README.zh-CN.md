@@ -32,3 +32,7 @@ node taptap-play/scripts/sync-cli.mjs --repo <taptap-play CLI 源码目录>
 node --test .tests/taptap-play.test.mjs
 TAPTAP_PLAY_REPO=<taptap-play CLI 源码目录> TAPTAP_PLAY_STUDIO_BROWSER=1 node --test .tests/taptap-play.test.mjs
 ```
+
+## 仓库管理员值守
+
+向 Cindy 提问「TapTap Play 审核为什么变慢了？」即可从 `review_fleet` 获取五分钟内有效的确认链接。核对编号，用本人的 GitHub 账号登录，只确认自己发起的请求。回到原对话查看结果。结果未知时先查状态和审计，避免重复操作。此能力需要运维服务已配置，并拥有游戏仓库管理员权限。原有游戏创作和发布流程不变。

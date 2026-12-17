@@ -32,3 +32,7 @@ node taptap-play/scripts/sync-cli.mjs --repo <taptap-play CLI source checkout>
 node --test .tests/taptap-play.test.mjs
 TAPTAP_PLAY_REPO=<taptap-play CLI source checkout> TAPTAP_PLAY_STUDIO_BROWSER=1 node --test .tests/taptap-play.test.mjs
 ```
+
+## Review fleet for repository administrators
+
+Ask Cindy to check the TapTap Play review queue. The optional `review_fleet` tool opens a five-minute request on the operations service. Compare the check code, sign in with your own GitHub account, and confirm only requests you initiated. Return to the same conversation for results. If the outcome is unknown, inspect status and audit before taking further action. This requires a configured service and administrator access to the game repository. Game creation and publishing are unchanged.

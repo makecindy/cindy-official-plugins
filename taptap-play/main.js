@@ -605,6 +605,21 @@ async function handleToolCall(msg) {
   }
 
   try {
+    if (tool === 'review_fleet') {
+      const {action, role, request_id} = args;
+      if (readOnly && !['status','result'].includes(action)) {
+        return replyResult(callId, false, {execution:'not_executed'}, L('只读任务不能发起维护操作。','Read-only tasks cannot request maintenance.'));
+      }
+      let r;
+      try {
+        r = await nodeCall('fleet/request', {sessionId,action,role,request_id}, callId, 18000);
+      } catch {
+        r = {ok:false, execution:action==='result'?'unknown':'not_executed', error:'fleet_unavailable'};
+      }
+      if (r.review_url) r.message = L('请向用户展示确认链接和核对编号。仅本人可在 5 分钟内登录 GitHub 并确认，确认后调用 result。', 'Show the review link and check code. The user must sign in with GitHub and confirm within 5 minutes. Then call result.');
+      if (r.execution === 'unknown') r.message = L('结果未知，先核对状态和审计，不要重复操作。','Unknown outcome. Check status and audit before retrying.');
+      return replyResult(callId, !!r.ok, r, r.message);
+    }
     if (tool === 'init_game') {
       const r = await nodeCall('game/init', { ...args, workdir }, callId, 30000);
       return replyResult(callId, !!r.ok, r, r.message);
