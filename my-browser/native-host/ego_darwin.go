@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,9 +19,10 @@ import (
 )
 
 const (
-	egoLiteIdentifier = "com.citrolabs.ego.lite"
-	egoLiteTeam       = "JGQLC6YQYJ"
-	egoResultPrefix   = "CINDY_EGO_TASKSPACE "
+	egoLiteIdentifier        = "com.citrolabs.ego.lite"
+	egoLiteTeam              = "JGQLC6YQYJ"
+	egoResultPrefix          = "CINDY_EGO_TASKSPACE "
+	egoTaskSpaceMarkerPrefix = "about:blank#cindy-ego-"
 )
 
 var errNotEgoLite = errors.New("NOT_EGO_LITE")
@@ -77,23 +80,36 @@ func validEgoTaskName(name string) bool {
 	return true
 }
 
+func newEgoTaskSpaceMarker() (string, error) {
+	var token [16]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return "", err
+	}
+	return egoTaskSpaceMarkerPrefix + hex.EncodeToString(token[:]), nil
+}
+
 // egoTaskSpaceScript creates an agent-owned TaskSpace for a Cindy task, or opens one more
-// blank Page in the existing agent-owned space with the same name. All data is JSON-encoded.
-func egoTaskSpaceScript(name string) string {
+// blank Page in the existing agent-owned space with the same name. The new page is moved to a
+// random about:blank marker so the extension can identify its exact tab. All data is JSON-encoded.
+func egoTaskSpaceScript(name, marker string) string {
 	encoded, _ := json.Marshal(name)
+	encodedMarker, _ := json.Marshal(marker)
 	return `const __cindyName = ` + string(encoded) + `;
+const __cindyMarker = ` + string(encodedMarker) + `;
 try {
   const spaces = await listTaskSpaces();
   const existing = spaces.find((space) => space.name === __cindyName);
-  let task;
+  let task, page;
   if (!existing) {
     task = await createTaskSpace(__cindyName);
+    page = task.page("p1");
   } else if (existing.createdBy === "agent" && existing.ownership === "agent") {
     task = await useTaskSpace(existing.id);
-    await task.newPage();
+    page = await task.newPage();
   } else {
     throw new Error("EGO_TASK_SPACE_UNAVAILABLE");
   }
+  await page.goto(__cindyMarker);
   console.log(` + strconv.Quote(egoResultPrefix) + ` + JSON.stringify({ok:true,spaceId:task.spaceId,name:task.name,created:!existing}));
 } catch (error) {
   console.log(` + strconv.Quote(egoResultPrefix) + ` + JSON.stringify({ok:false,error:String((error && error.message) || error).slice(0,120)}));
@@ -131,7 +147,11 @@ func egoTaskSpace(req *egoTaskSpaceRequest) map[string]any {
 		}
 		return map[string]any{"ok": false, "error": code}
 	}
-	output, err := runEgoHelper(helper, egoTaskSpaceScript(req.Name))
+	marker, err := newEgoTaskSpaceMarker()
+	if err != nil {
+		return map[string]any{"ok": false, "error": "EGO_HELPER_FAILED"}
+	}
+	output, err := runEgoHelper(helper, egoTaskSpaceScript(req.Name, marker))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Cindy ego task space helper failed")
 		return map[string]any{"ok": false, "error": "EGO_HELPER_FAILED"}
@@ -145,5 +165,5 @@ func egoTaskSpace(req *egoTaskSpaceRequest) map[string]any {
 		return map[string]any{"ok": false, "error": "EGO_TASK_SPACE_UNAVAILABLE"}
 	}
 	spaceID, _ := parsed["spaceId"].(float64)
-	return map[string]any{"ok": true, "spaceId": int(spaceID), "name": req.Name, "created": parsed["created"] == true}
+	return map[string]any{"ok": true, "spaceId": int(spaceID), "name": req.Name, "created": parsed["created"] == true, "marker": marker}
 }

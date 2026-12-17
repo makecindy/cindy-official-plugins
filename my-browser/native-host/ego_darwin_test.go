@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -79,21 +80,27 @@ func TestEgoTaskSpaceOpensPageViaHelper(t *testing.T) {
 		return []byte("noise line\nCINDY_EGO_TASKSPACE {\"ok\":true,\"spaceId\":7,\"name\":\"Cindy task-1\",\"created\":true}\n"), nil
 	}
 	result := egoTaskSpace(&egoTaskSpaceRequest{Action: "openPage", Name: "Cindy task-1"})
-	if result["ok"] != true || result["spaceId"] != 7 || result["created"] != true || result["name"] != "Cindy task-1" {
+	marker, _ := result["marker"].(string)
+	if result["ok"] != true || result["spaceId"] != 7 || result["created"] != true || result["name"] != "Cindy task-1" || !regexp.MustCompile(`^about:blank#cindy-ego-[0-9a-f]{32}$`).MatchString(marker) {
 		t.Fatalf("result=%#v", result)
 	}
 	if gotHelper != helper {
 		t.Fatalf("helper=%q want %q", gotHelper, helper)
 	}
-	if !strings.Contains(gotScript, `const __cindyName = "Cindy task-1";`) || !strings.Contains(gotScript, "createTaskSpace(__cindyName)") || !strings.Contains(gotScript, "task.newPage()") {
+	if !strings.Contains(gotScript, `const __cindyName = "Cindy task-1";`) || !strings.Contains(gotScript, `const __cindyMarker = "`+marker+`";`) || !strings.Contains(gotScript, "createTaskSpace(__cindyName)") || !strings.Contains(gotScript, "task.newPage()") || !strings.Contains(gotScript, "await page.goto(__cindyMarker);") {
 		t.Fatalf("script=%q", gotScript)
+	}
+	first, _ := newEgoTaskSpaceMarker()
+	second, _ := newEgoTaskSpaceMarker()
+	if first == second || !regexp.MustCompile(`^about:blank#cindy-ego-[0-9a-f]{32}$`).MatchString(first) {
+		t.Fatalf("markers %q %q", first, second)
 	}
 }
 
 func TestEgoTaskSpaceScriptEscapesNameAndRejectsBadInput(t *testing.T) {
-	script := egoTaskSpaceScript("Cindy \"x\"\n")
-	if !strings.Contains(script, `const __cindyName = "Cindy \"x\"\n";`) {
-		t.Fatalf("escaped name missing in %q", script)
+	script := egoTaskSpaceScript("Cindy \"x\"\n", "about:blank#cindy-ego-test")
+	if !strings.Contains(script, `const __cindyName = "Cindy \"x\"\n";`) || !strings.Contains(script, `const __cindyMarker = "about:blank#cindy-ego-test";`) {
+		t.Fatalf("escaped values missing in %q", script)
 	}
 	for _, req := range []*egoTaskSpaceRequest{nil, {Action: "finish", Name: "Cindy"}, {Action: "openPage", Name: ""}, {Action: "openPage", Name: "a\nb"}} {
 		if got := egoTaskSpace(req); got["ok"] != false || got["error"] != "BAD_MESSAGE" {
