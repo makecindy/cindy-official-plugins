@@ -1,27 +1,105 @@
 'use strict';
 
-// 推荐评审自动跟进：像 GitHub 插件跟进 PR 一样，在后台定时查 recommend status。
-// 「现在该谁做什么」以 CLI 的判断为准（action：wait / fix / check_later / ask_author / done / idle），插件不另算一套：
-// - fix：评审给了逐条意见（每条有 thread、现象、预期、复现、复测）→ 叫醒原任务里的 Agent 修改
-// - ask_author：同一条阻断意见连续 3 轮还在，或申请被驳回 → 只提醒作者，不再自动改
-// - check_later：评审在等人决定，或评审自身没跑完 → 不是作品的问题，不叫醒、慢慢看
-// 状态变化时通知 main.js（node notification → 卡片刷新、系统提示）。跟进记录存在插件状态文件里，Cindy 重启后接着跟。
-// 旧服务端没有 stage / action 时，按 application.status 推出来，行为和以前一样。
+// 作品跟进：和 GitHub 插件跟进 PR 一样，跟进是一条 Cindy 自动化（cindy_scheduler），不是插件进程里的定时器。
+// - 自动化每轮先跑前置检查 play-gate.cjs：用随包 CLI 查发布检查和推荐评审，算出「现在到哪一步」（observe），
+//   再决定要不要叫醒绑定任务里的 AI（decide）。没事就跳过本轮，不花 token。
+// - 叫醒只在两种时候：要动手（评审要求修改、发布检查没过）→ fix；作者该知道的节点（转人工、已上线、通过、没通过、
+//   需要作者拿主意）→ report。每一步只叫醒一次。
+// - 「现在该谁做什么」以 CLI 的判断为准（stage / action），插件不另算一套。
+// 本文件只放纯逻辑和跟进记录的读写，插件 worker 和前置检查脚本共用。
+//
+// 跟进记录放在 ~/.config/xd-games/taptap-play-follow/：
+// - <gameId>.json       插件写：目录、标题、绑定的任务和自动化、设置
+// - <gameId>.gate.json  前置检查写：最近一次看到的状态、叫醒记录
+// 两边各写各的文件，不会互相覆盖。
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const MIN = 60 * 1000;
-const INTERVAL = {
-  queued: 10 * MIN, reviewing: 3 * MIN, checking: 2 * MIN,
-  needs_changes: 10 * MIN, awaiting_decision: 30 * MIN, review_failed: 30 * MIN, unknown: 10 * MIN,
+const HOUR = 60 * MIN;
+// 每个阶段多久再看一次（写进 CINDY_NEXT_CHECK_AT）
+const NEXT = {
+  checking: 2 * MIN, manual: 30 * MIN, check_failed: 30 * MIN,
+  queued: 10 * MIN, reviewing: 3 * MIN, needs_changes: 10 * MIN, ask_author: 30 * MIN,
+  awaiting_decision: 30 * MIN, review_failed: 30 * MIN, unknown: 10 * MIN, final: 24 * HOUR,
 };
 const ERROR_BACKOFF = [2 * MIN, 5 * MIN, 15 * MIN, 30 * MIN];
-// 同一条申请最多自动叫醒 Agent 几轮（安全上限）。「同一条意见改了还在」由 CLI 按每条意见数，到 3 轮就转成 ask_author
+// 同一条申请最多自动修改几轮（安全上限）。同一条意见改了还在，CLI 到第 3 轮就转成 ask_author
 const MAX_AUTO_FIX_ROUNDS = 5;
+// 走到这些阶段，这次送审就结束了：自动化删掉，卡片停在结果上
+const FINAL = new Set(['live', 'approved', 'rejected', 'withdrawn', 'removed', 'hidden', 'none']);
+// 作者该知道的节点：进入时叫醒一次，让 AI 把卡片挪到最新处并说一句
+const REPORT = new Set(['manual', 'live', 'approved', 'rejected', 'ask_author', 'removed']);
+const GAME_ID_RE = /^u-[A-Za-z0-9]{10}$/;
 const LEGACY_STAGE = { queued: 'queued', reviewing: 'reviewing', changes_requested: 'needs_changes', approved: 'approved', rejected: 'rejected', withdrawn: 'withdrawn', none: 'none' };
 const LEGACY_ACTION = { queued: 'wait', reviewing: 'wait', changes_requested: 'fix', approved: 'done', rejected: 'ask_author', withdrawn: 'idle', none: 'idle' };
-// 结束跟进的情况：通过、没有申请、被驳回。ask_author 的「没有进展」申请还开着，继续看但不再叫醒
-const isFinal = s => s.action === 'done' || s.action === 'idle' || s.stage === 'rejected';
 
 const str = (v, max) => (typeof v === 'string' && v ? v.slice(0, max) : null);
+
+function defaultFollowDir() {
+  return process.env.TAPTAP_PLAY_FOLLOW_DIR || path.join(os.homedir(), '.config', 'xd-games', 'taptap-play-follow');
+}
+
+function createStore(dir = defaultFollowDir()) {
+  const file = (id, kind) => {
+    if (!GAME_ID_RE.test(String(id || ''))) throw new Error(`不是游戏 ID：${id}`);
+    return path.join(dir, kind ? `${id}.${kind}.json` : `${id}.json`);
+  };
+  const read = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
+  // 先写临时文件再改名：另一个进程读到的永远是完整的 JSON
+  const write = (f, obj) => {
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = `${f}.${process.pid}.${Date.now().toString(36)}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2));
+    fs.renameSync(tmp, f);
+    return obj;
+  };
+  return {
+    dir,
+    get: id => read(file(id)),
+    gate: id => read(file(id, 'gate')),
+    put(id, patch) {
+      const cur = read(file(id)) || { v: 1, gameId: id, createdAt: new Date().toISOString() };
+      return write(file(id), { ...cur, ...patch, gameId: id, updatedAt: new Date().toISOString() });
+    },
+    putGate: (id, obj) => write(file(id, 'gate'), obj),
+    clearGate(id) { try { fs.unlinkSync(file(id, 'gate')); } catch {} },
+    list() {
+      let names = [];
+      try { names = fs.readdirSync(dir); } catch {}
+      return names.filter(n => /^u-[A-Za-z0-9]{10}\.json$/.test(n)).map(n => read(path.join(dir, n))).filter(Boolean);
+    },
+    settings: () => ({ autoFollow: true, autoFix: true, ...(read(path.join(dir, 'settings.json')) || {}) }),
+    putSettings(patch) {
+      const cur = read(path.join(dir, 'settings.json')) || {};
+      return write(path.join(dir, 'settings.json'), { ...cur, ...patch });
+    },
+  };
+}
+
+// 同一个游戏目录：发布和查询不能同时跑（status 会改写项目文件里的 base / pending，旧查询会盖掉新发布的记录）。
+// 前置检查在 Cindy 自动化里、发布在插件 worker 里，是两个进程，用跟进目录下的锁文件互相让：
+// 发布时前置检查跳过这一轮；查询时发布等它跑完。锁里记着进程号，进程没了或超时就当没有锁
+function dirLock(dir, gameDir, kind) {
+  const id = crypto.createHash('sha1').update(String(gameDir)).digest('hex').slice(0, 16);
+  return path.join(dir, 'locks', `${id}.${kind}`);
+}
+function holdLock(file) {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: Date.now() }));
+  } catch { return () => {}; }
+  return () => { try { fs.unlinkSync(file); } catch {} };
+}
+function lockActive(file, maxAgeMs) {
+  let lock = null;
+  try { lock = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return false; }
+  if (!lock || !(Date.now() - Number(lock.at) < maxAgeMs)) return false;
+  try { process.kill(Number(lock.pid), 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
 
 function issueOf(i) {
   const out = { thread: String(i.thread || ''), id: str(i.id, 64), level: i.level === 'warn' ? 'warn' : 'block' };
@@ -35,6 +113,7 @@ function issueOf(i) {
   return out;
 }
 
+// recommend status → 卡片和 AI 用得上的部分。旧服务端没有 stage / action 时按 application.status 推
 function summarize(res) {
   const app = res.application || null;
   const state = res.state || (app ? app.status : 'none');
@@ -80,174 +159,116 @@ function summarize(res) {
   };
 }
 
-function intervalOf(s) {
-  if (s.actionReason === 'new_version_checking') return INTERVAL.checking;
-  return INTERVAL[s.stage] || INTERVAL.unknown;
+const ACTIVE_APP = new Set(['queued', 'reviewing', 'changes_requested']);
+// 要不要再查一次 recommend status：有进行中的申请，或作品已在推荐里（新版本走更新评审）
+function needsReview(st) {
+  const g = st?.game || {};
+  return ACTIVE_APP.has(st?.application?.status) || g.recommended === true || g.recommendationPaused === true || !!g.candidate;
 }
 
-function createFollower({ runCli, readState, writeState, notify, log = () => {} }) {
-  let timer = null;
-  let running = false;
-  const pending = new Map();
-
-  const all = () => readState().follows || {};
-  const save = follows => writeState({ follows });
-  const put = rec => { const f = all(); f[rec.gameDir] = rec; save(f); return rec; };
-
-  async function poll(gameDir) {
-    let rec = all()[gameDir];
-    if (!rec?.active || rec.paused) return;
-    const request = Symbol();
-    pending.set(gameDir, request);
-    let res;
-    try {
-      res = await runCli(['recommend', 'status', '--dir', '.'], { cwd: rec.gameDir, server: rec.server, timeoutMs: 60000 });
-    } catch (e) {
-      res = { ok: false, error: 'cli_failed', message: e.message };
-    }
-    if (pending.get(gameDir) !== request) return;
-    pending.delete(gameDir);
-    rec = all()[gameDir];
-    if (!rec?.active || rec.paused) return;
-
-    const now = Date.now();
-    if (res.error && !res.state) {
-      const authLost = res.error === 'authorization_pending' || res.error === 'unauthorized' || res.error === 'auth_required' || /auth|login|授权/i.test(String(res.error));
-      rec.errors = (rec.errors || 0) + 1;
-      rec.lastError = res.message || res.error;
-      rec.nextAt = now + ERROR_BACKOFF[Math.min(rec.errors - 1, ERROR_BACKOFF.length - 1)];
-      const warn = authLost && !rec.authWarned;
-      if (authLost) {
-        rec.authWarned = true;
-        rec.paused = true;
-      }
-      put(rec);
-      if (warn) notify({ type: 'auth_lost', follow: rec, message: 'TapTap Play 授权失效，推荐评审跟进已暂停。重新登录后点卡片上的「刷新」继续。' });
-      return;
-    }
-    rec.errors = 0;
-    rec.lastError = null;
-    rec.authWarned = false;
-    const s = summarize(res);
-    const prev = rec.status || null;
-    const changed = !prev || prev.stage !== s.stage || prev.action !== s.action || prev.position !== s.position
-      || prev.events !== s.events || prev.snapshot !== s.snapshot || prev.round !== s.round || prev.pendingVersion !== s.pendingVersion;
-    rec.status = s;
-    rec.checkedAt = new Date(now).toISOString();
-
-    // 每条申请从头数叫醒次数
-    const appKey = String(s.applicationId ?? s.snapshot ?? '');
-    if (rec.roundKey !== appKey) { rec.roundKey = appKey; rec.wakeCount = 0; rec.askedKey = null; }
-
-    let wake = false;
-    let wakeCapped = false;
-    if (s.action === 'fix') {
-      // 每一轮评审（round）只叫醒一次；旧服务端没有 round 时按快照和事件数
-      const key = `${s.applicationId}:${s.round ?? `${s.snapshot}:${s.events}`}`;
-      if (rec.lastWakeKey !== key) {
-        rec.lastWakeKey = key;
-        if (rec.autoFix !== false && (rec.wakeCount || 0) < MAX_AUTO_FIX_ROUNDS) {
-          rec.wakeCount = (rec.wakeCount || 0) + 1;
-          wake = true;
-        } else if (rec.autoFix !== false) wakeCapped = true;
-      }
-    }
-    // 需要作者拿主意：每条申请的每一轮只提醒一次
-    let askAuthor = false;
-    if (s.action === 'ask_author') {
-      const key = `${s.applicationId}:${s.round ?? s.stage}`;
-      if (rec.askedKey !== key) { rec.askedKey = key; askAuthor = true; }
-    }
-
-    if (isFinal(s)) {
-      rec.active = false;
-      rec.endedAt = rec.checkedAt;
-    } else {
-      rec.nextAt = now + intervalOf(s);
-    }
-    put(rec);
-    if (changed || wake || askAuthor) notify({ type: 'update', follow: rec, status: s, previous: prev ? prev.stage : null, wake, wakeCapped, askAuthor });
-  }
-
-  async function tick() {
-    if (running) return;
-    running = true;
-    try {
-      const now = Date.now();
-      for (const gameDir of Object.keys(all())) {
-        const rec = all()[gameDir];
-        if (!rec?.active || rec.paused || pending.has(gameDir) || (rec.nextAt || 0) > now) continue;
-        await poll(gameDir);
-      }
-    } catch (e) {
-      log(`follow tick failed: ${e.message}`);
-    } finally {
-      running = false;
-    }
-  }
-
-  return {
-    boot() {
-      if (timer) return;
-      timer = setInterval(tick, 30 * 1000);
-      timer.unref?.();
-      setTimeout(tick, 5000).unref?.();
-    },
-    stopAll() { clearInterval(timer); timer = null; },
-    // 开始或更新跟进；立刻查一次
-    async start({ gameDir, gameId, title, url, server, sessionId, callId, autoFix }) {
-      const prev = all()[gameDir] || {};
-      const rec = {
-        ...prev,
-        gameDir,
-        gameId: gameId || prev.gameId || null,
-        title: title || prev.title || null,
-        url: url || prev.url || null,
-        server: server || prev.server || null,
-        sessionId: sessionId || prev.sessionId || null,
-        callId: callId || prev.callId || null,
-        autoFix: autoFix !== undefined ? !!autoFix : prev.autoFix !== false,
-        active: true,
-        stoppedAt: null,
-        paused: false,
-        startedAt: prev.active ? prev.startedAt : new Date().toISOString(),
-        nextAt: 0,
-      };
-      put(rec);
-      await poll(gameDir);
-      return all()[gameDir];
-    },
-    // 作者刚发布了新版本、回复或申请了复核：马上刷新一次
-    async refresh(gameDir, patch = {}) {
-      const rec = all()[gameDir];
-      if (!rec || (!rec.active && patch.active !== true)) return rec || null;
-      Object.assign(rec, patch, { stoppedAt: null, paused: false, nextAt: 0 });
-      put(rec);
-      await poll(gameDir);
-      return all()[gameDir];
-    },
-    stop(gameDir) {
-      const f = all();
-      if (!f[gameDir]) return null;
-      pending.delete(gameDir);
-      f[gameDir].active = false;
-      f[gameDir].stoppedAt = new Date().toISOString();
-      save(f);
-      return f[gameDir];
-    },
-    setAutoFix(gameDir, on) {
-      const f = all();
-      if (!f[gameDir]) return null;
-      f[gameDir].autoFix = !!on;
-      if (on) f[gameDir].wakeCount = 0;
-      save(f);
-      return f[gameDir];
-    },
-    get: gameDir => all()[gameDir] || null,
-    byCallId: callId => Object.values(all()).find(r => r.callId === callId) || null,
-    list: () => Object.values(all()),
-    isFinal,
+/**
+ * 平台状态 → 这次送审走到哪一步。
+ * st：taptap-play status --json；rv：taptap-play recommend status --json（没有进行中的评审时为 null）
+ */
+function observe(st, rv) {
+  const game = st?.game || {};
+  const latest = st?.latest || null;
+  const snap = latest?.id || null;
+  const check = latest?.check || null;
+  const live = !!snap && game.live === snap;
+  const review = rv && !rv.error ? summarize(rv) : null;
+  const base = {
+    title: str(game.title, 200), url: str(game.url, 500), gameStatus: game.status || null,
+    snapshot: snap, check, live, liveSnapshot: game.live || null,
+    recommended: game.recommended === true, recommendationPaused: game.recommendationPaused === true,
+    candidate: game.candidate?.snapshot || null, canPublishNow: game.canPublishNow === true,
+    testUrl: st?.testBuild?.snapshot === snap ? str(st.testBuild.url, 500) : null,
+    rules: (latest?.report?.rules || []).filter(r => r.level === 'block' || r.definite).slice(0, 10)
+      .map(r => ({ id: String(r.id || ''), ...(r.path ? { path: String(r.path) } : {}), message: String(r.message || r.id || '').slice(0, 400) })),
+    review,
   };
+  const at = phase => ({ ...base, phase, final: FINAL.has(phase) });
+  if (game.status === 'removed') return at('removed');
+  if (game.status === 'hidden') return at('hidden');
+  // 最新一版还没上线：先看它的发布检查（评审进行中时，新版本检查完才会接到同一条申请上）
+  if (snap && !live) {
+    if (check === 'pending' || check === 'running' || !check) return at('checking');
+    if (check === 'manual') return at('manual');
+    if (check === 'rejected') return at('check_failed');
+  }
+  if (review && review.stage !== 'none') {
+    if (review.actionReason === 'new_version_checking') return at('checking');
+    if (review.action === 'ask_author' && review.stage !== 'rejected') return at('ask_author');
+    const s = review.stage;
+    if (s === 'needs_changes') return at(review.action === 'fix' ? 'needs_changes' : 'ask_author');
+    if (['queued', 'reviewing', 'awaiting_decision', 'review_failed', 'approved', 'rejected', 'withdrawn'].includes(s)) return at(s);
+    return at('unknown');
+  }
+  if (!snap) return at('none');
+  if (live) return at(game.recommended ? 'approved' : 'live');
+  // 过了检查但没上线：已推荐作品的新版本在等更新评审（还没查到申请时按检查中看）
+  return at('checking');
 }
 
-module.exports = { createFollower, summarize, MAX_AUTO_FIX_ROUNDS };
+/**
+ * 这一轮要不要叫醒 AI。prev：上一轮的 gate 记录；rec：跟进记录（autoFix）。
+ * 返回 { wake: 'fix' | 'report' | null, gate: 新的 gate 记录 }
+ * observeOnly：插件自己立刻看一眼（开始跟进、点卡片按钮后）。只记下看到的状态，不叫醒，也不动叫醒记录：
+ * 该告诉作者的、该修改的，照样留给自动化叫醒 AI。
+ * ack：AI 调 follow_status 时看的这一眼。AI 就在场、马上拿到说明，所以按叫醒记下（不再叫醒第二次），但不返回 wake。
+ */
+function decide(obs, prev, rec, now = Date.now(), { observeOnly = false, ack = false } = {}) {
+  const p = prev || {};
+  const gate = {
+    checkedAt: new Date(now).toISOString(),
+    obs,
+    errors: 0,
+    lastError: null,
+    roundKey: p.roundKey || null,
+    wakeCount: p.wakeCount || 0,
+    fixKey: p.fixKey || null,
+    reported: Array.isArray(p.reported) ? p.reported.slice(-20) : [],
+    lastWake: p.lastWake || null,
+  };
+  const review = obs.review;
+  // 每条申请从头数自动修改的轮数
+  const appKey = String(review?.applicationId ?? '');
+  if (review && appKey && gate.roundKey !== appKey) { gate.roundKey = appKey; gate.wakeCount = 0; }
+  const autoFix = rec?.autoFix !== false;
+  let wake = null;
+  let key = null;
+  if (observeOnly && !ack) {
+    return { wake: null, gate: { ...gate, roundKey: p.roundKey || null, wakeCount: p.wakeCount || 0 } };
+  }
+  if (obs.phase === 'needs_changes' || obs.phase === 'check_failed') {
+    key = obs.phase === 'check_failed'
+      ? `check:${obs.snapshot}`
+      : `${review.applicationId}:${review.round ?? `${review.snapshot}:${review.events}`}`;
+    if (gate.fixKey !== key) {
+      gate.fixKey = key;
+      if (autoFix && gate.wakeCount < MAX_AUTO_FIX_ROUNDS) { gate.wakeCount += 1; wake = 'fix'; }
+      else wake = 'report';
+    }
+  } else if (REPORT.has(obs.phase)) {
+    key = `${obs.phase}:${review?.applicationId ?? obs.snapshot}:${review?.round ?? ''}`;
+    if (!gate.reported.includes(key)) {
+      gate.reported.push(key);
+      wake = 'report';
+    }
+  }
+  if (wake) gate.lastWake = { kind: wake, key, phase: obs.phase, at: gate.checkedAt, ...(ack ? { ack: true } : {}) };
+  return { wake: ack ? null : wake, gate };
+}
+
+function nextCheckMs(obs) {
+  if (obs.final) return NEXT.final;
+  if (obs.review?.actionReason === 'new_version_checking') return NEXT.checking;
+  return NEXT[obs.phase] || NEXT.unknown;
+}
+
+const isAuthError = e => e === 'authorization_pending' || e === 'unauthorized' || e === 'auth_required' || /auth|login|授权/i.test(String(e || ''));
+
+module.exports = {
+  createStore, defaultFollowDir, dirLock, holdLock, lockActive, summarize, observe, decide, needsReview, nextCheckMs, isAuthError,
+  ERROR_BACKOFF, MAX_AUTO_FIX_ROUNDS, GAME_ID_RE, FINAL, REPORT,
+};

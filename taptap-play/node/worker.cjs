@@ -36,7 +36,8 @@ const { renderFeedHostHtml } = require('./mock-sdk.cjs');
 const { renderStudioWorkbenchHtml } = require('./studio-html.cjs');
 const { renderRemoteWallHtml } = require('./remote-wall.cjs');
 const { listGameFiles } = require('./first-screen.cjs');
-const { createFollower } = require('./follow.cjs');
+const follow = require('./follow.cjs');
+const { runGate } = require('./play-gate.cjs');
 const cover = require('./cover.cjs');
 const policy = require('./policy.cjs');
 const crypto = require('node:crypto');
@@ -925,14 +926,50 @@ function writePluginState(patch) {
   } catch {}
 }
 
-// 推荐评审自动跟进（见 follow.cjs）。状态变化经 node notification 交给 main.js
-const follower = createFollower({
-  runCli,
-  readState: readPluginState,
-  writeState: writePluginState,
-  notify: params => reply({ jsonrpc: '2.0', method: 'follow/update', params }),
-  log: m => process.stderr.write(`[taptap-play] ${m}\n`),
-});
+// 作品跟进（见 follow.cjs / play-gate.cjs）：跟进本身是一条 Cindy 自动化，由 main.js 建；这里只管跟进记录，
+// 并盯着前置检查写下的状态文件，有变化就告诉 main.js 更新卡片。测试用临时目录
+const FOLLOW_DIR = process.env.TAPTAP_PLAY_FOLLOW_DIR
+  || (process.env.TAPTAP_PLAY_STATE_FILE ? path.join(path.dirname(STATE_FILE), 'follow') : follow.defaultFollowDir());
+const followStore = follow.createStore(FOLLOW_DIR);
+
+// 自动化的前置检查命令：随包的 play-gate.cjs，用户 PATH 上的 node 来跑。路径用双引号包起来；带引号、$ 等的路径不接
+function followHookCommand(gameId) {
+  if (!follow.GAME_ID_RE.test(String(gameId || ''))) throw new Error(`不是游戏 ID：${gameId}`);
+  const gate = path.join(__dirname, 'play-gate.cjs');
+  if (/["$`%\r\n]/.test(gate)) throw new Error(`插件安装目录里有不能放进命令的字符：${gate}`);
+  return `node "${gate}" ${gameId}`;
+}
+
+// 前置检查写了新状态（<gameId>.gate.json）：告诉 main.js。fs.watch 不可用时每分钟看一眼文件修改时间（只读本机文件，不联网）
+// worker 启动时已有的状态只记下、不重发；之后新出现或改过的都发
+const followSeen = new Map();
+let followBooted = false;
+function emitFollowChanges() {
+  const boot = !followBooted;
+  followBooted = true;
+  for (const rec of followStore.list()) {
+    let mtime = 0;
+    try { mtime = fs.statSync(path.join(FOLLOW_DIR, `${rec.gameId}.gate.json`)).mtimeMs; } catch { continue; }
+    if (followSeen.get(rec.gameId) === mtime) continue;
+    followSeen.set(rec.gameId, mtime);
+    if (boot) continue;
+    reply({ jsonrpc: '2.0', method: 'follow/update', params: { gameId: rec.gameId, follow: rec, gate: followStore.gate(rec.gameId) } });
+  }
+}
+function watchFollows() {
+  try { fs.mkdirSync(FOLLOW_DIR, { recursive: true }); } catch {}
+  emitFollowChanges();
+  let timer = null;
+  const soon = () => { clearTimeout(timer); timer = setTimeout(emitFollowChanges, 300); };
+  try {
+    fs.watch(FOLLOW_DIR, (_e, name) => { if (!name || String(name).endsWith('.gate.json')) soon(); }).on('error', () => {});
+  } catch {}
+  setInterval(emitFollowChanges, 60 * 1000).unref?.();
+}
+
+function followOf(gameId) {
+  return { follow: followStore.get(gameId), gate: followStore.gate(gameId) };
+}
 
 function followMeta(gameDir) {
   const cfg = readJsonSafe(path.join(gameDir, 'game.json')) || {};
@@ -1058,13 +1095,18 @@ async function handleVerify(params) {
 const activeCheckPolls = new Map();
 const activePublishes = new Map();
 
-async function handleCheckStatus(params) {
-  const cwd = fs.realpathSync(resolveGameDir(params.workdir, params.dir));
-  if (activePublishes.has(cwd) || activeCheckPolls.has(cwd)) return null;
-  const poll = runCli(['status', '.'], { cwd, server: params.server, timeoutMs: 30000 });
-  activeCheckPolls.set(cwd, poll);
+// 立刻看一次跟进中的作品（开始跟进、继续跟进、AI 被叫醒后查状态时）。只记录看到的状态，不消耗叫醒：
+// 该不该叫醒 AI 只由自动化的前置检查决定
+async function handleFollowCheck(gameId, ack = false) {
+  const rec = followStore.get(gameId);
+  if (!rec?.gameDir) return { ok: false, error: 'no_follow', ...followOf(gameId) };
+  const cwd = rec.gameDir;
+  if (activePublishes.has(cwd) || activeCheckPolls.has(cwd)) return { ok: true, busy: true, ...followOf(gameId) };
+  const job = runGate({ gameId, store: followStore, observeOnly: true, ack, runCli: (args, o) => runCli(args, { ...o, timeoutMs: 45000 }) });
+  activeCheckPolls.set(cwd, job);
   try {
-    return await poll;
+    const r = await job;
+    return { ok: r.exit !== 1, message: r.exit === 1 ? r.lines.join(' ') : undefined, ...followOf(gameId) };
   } finally {
     activeCheckPolls.delete(cwd);
   }
@@ -1072,15 +1114,24 @@ async function handleCheckStatus(params) {
 
 async function runPublishCli(args, options) {
   const { cwd } = options;
+  const first = !activePublishes.has(cwd);
   activePublishes.set(cwd, (activePublishes.get(cwd) || 0) + 1);
+  // 跟进自动化的前置检查是另一个进程：发布期间留一把锁让它跳过（先占锁再看它的锁）；它正在查就等它查完（最多两分钟）
+  const publishLock = follow.dirLock(FOLLOW_DIR, cwd, 'publish');
+  if (first) follow.holdLock(publishLock);
   try {
     const poll = activeCheckPolls.get(cwd);
     if (poll) await poll.catch(() => {});
+    const statusLock = follow.dirLock(FOLLOW_DIR, cwd, 'status');
+    for (let i = 0; i < 240 && follow.lockActive(statusLock, 3 * 60 * 1000); i++) await new Promise(r => setTimeout(r, 500));
     return await runCli(args, options);
   } finally {
     const remaining = activePublishes.get(cwd) - 1;
     if (remaining) activePublishes.set(cwd, remaining);
-    else activePublishes.delete(cwd);
+    else {
+      activePublishes.delete(cwd);
+      try { fs.unlinkSync(publishLock); } catch {}
+    }
   }
 }
 
@@ -1105,20 +1156,6 @@ async function handlePublish(params) {
       const saved = readPluginState().quality || {};
       if (saved[key] && saved[key].fingerprint === fp) writePluginState({ quality: { ...saved, [key]: { ...saved[key], result: { ...saved[key].result, unpublishedChanges: false } } } });
     } catch {}
-    // 有进行中的推荐申请（含已推荐作品的更新评审）时，新版本会接到同一条申请上：马上刷新并继续跟进
-    if (params.autoFollow !== false) {
-      try {
-        const ctx = params.followContext || {};
-        const existing = follower.get(key);
-        // 上一条申请已经结束（比如推荐通过了），这次发布又开了一条更新评审：要重新开始跟，不能只刷新旧记录
-        if (!existing?.stoppedAt) {
-          const rec = existing?.active
-            ? await follower.refresh(key, { ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}) })
-            : await follower.start({ gameDir: key, ...followMeta(key), server: params.server, sessionId: ctx.sessionId, callId: ctx.callId });
-          if (rec?.active) res.follow = publicFollow(rec);
-        }
-      } catch {}
-    }
   }
   return { ...res, gameDir: key, quality: qualityHint(key) };
 }
@@ -1137,7 +1174,7 @@ const snapArg = (v, name = 'snapshot') => {
 
 async function handleManage(params) {
   const action = String(params.action || '');
-  const needDir = !['whoami', 'login', 'logout', 'list', 'follow_status', 'guide'].includes(action);
+  const needDir = !['whoami', 'login', 'logout', 'list', 'guide'].includes(action);
   const cwd = needDir ? fs.realpathSync(resolveGameDir(params.workdir, params.dir)) : (params.workdir || process.cwd());
   let args;
   let timeoutMs = 60000;
@@ -1234,24 +1271,6 @@ async function handleManage(params) {
       if (!params.gameId) throw new Error('recommend_leave 需要提供 gameId 确认');
       args = ['recommend', 'leave', '--dir', '.', '--confirm', String(params.gameId)];
       break;
-    case 'follow_start': {
-      const key = fs.realpathSync(cwd);
-      const ctx = params.followContext || {};
-      const rec = await follower.start({ gameDir: key, ...followMeta(key), server: params.server, sessionId: ctx.sessionId, callId: ctx.callId, autoFix: params.autoFix });
-      return { ok: true, request: action, dir: key, follow: publicFollow(rec), message: rec.active ? '已开始跟进推荐评审。' : `这个作品现在没有进行中的推荐申请（${rec.status?.stage || rec.status?.state || 'none'}），不需要跟进。` };
-    }
-    case 'follow_stop': {
-      const rec = follower.stop(fs.realpathSync(cwd));
-      return { ok: !!rec, request: action, dir: cwd, follow: rec ? publicFollow(rec) : null, message: rec ? '已停止跟进。' : '这个作品没有跟进记录。' };
-    }
-    case 'follow_status': {
-      const list = follower.list().map(publicFollow);
-      return { ok: true, request: action, follows: list };
-    }
-    case 'follow_autofix': {
-      const rec = follower.setAutoFix(fs.realpathSync(cwd), params.autoFix !== false);
-      return { ok: !!rec, request: action, dir: cwd, follow: rec ? publicFollow(rec) : null };
-    }
     default:
       throw new Error(`不支持的操作：${action}`);
   }
@@ -1261,33 +1280,10 @@ async function handleManage(params) {
   }
   // 二维码只适合终端；卡片和手机上直接给链接
   if (res.testBuild && res.testBuild.qr) delete res.testBuild.qr;
-  // 申请成功后默认开始自动跟进（同 GitHub 插件「发完自动跟进」）
-  if (action === 'recommend_apply' && res.ok !== false && !res.error && params.autoFollow !== false) {
-    try {
-      const key = fs.realpathSync(cwd);
-      const ctx = params.followContext || {};
-      const rec = await follower.start({ gameDir: key, ...followMeta(key), server: params.server, sessionId: ctx.sessionId, callId: ctx.callId });
-      res.follow = publicFollow(rec);
-    } catch (e) {
-      res.followError = e.message;
-    }
-  }
-  // 回复、复核、发布新版本以后，评审状态会变：让跟进马上看一次
-  if (['recommend_reply', 'recommend_recheck', 'publish_now', 'rollback'].includes(action) && res.ok !== false && !res.error) {
-    try { const key = fs.realpathSync(cwd); if (follower.get(key)) await follower.refresh(key); } catch {}
-  }
-  if (['recommend_withdraw', 'recommend_leave'].includes(action) && res.ok !== false && !res.error) {
-    try { follower.stop(fs.realpathSync(cwd)); } catch {}
-  }
   // action 留给 CLI（recommend status 的下一步：wait / fix / …），插件收到的操作名放在 request
   return { ...res, ...extra, request: action, dir: cwd };
 }
 
-function publicFollow(rec) {
-  if (!rec) return null;
-  const { gameDir, gameId, title, url, active, paused, autoFix, status, checkedAt, nextAt, wakeCount, callId, sessionId, lastError } = rec;
-  return { gameDir, gameId, title, url: url || null, active: !!active, paused: !!paused, autoFix: autoFix !== false, status: status || null, checkedAt: checkedAt || null, nextCheckAt: nextAt ? new Date(nextAt).toISOString() : null, autoFixRounds: wakeCount || 0, callId: callId || null, sessionId: sessionId || null, lastError: lastError || null };
-}
 
 // =========================================================================
 // JSON-RPC stdio 循环
@@ -1328,14 +1324,35 @@ rl.on('line', async line => {
     } else if (req.method === 'card/get') {
       result = { ok: true, state: (readPluginState().cards || {})[p.callId] || null };
     } else if (req.method === 'follow/get') {
-      const rec = p.callId ? follower.byCallId(p.callId) : p.gameDir ? follower.get(p.gameDir) : null;
-      result = { ok: !!rec, follow: publicFollow(rec) };
-    } else if (req.method === 'follow/refresh') {
-      result = { ok: true, follow: publicFollow(await follower.refresh(p.gameDir, p.patch || {})) };
-    } else if (req.method === 'follow/stop') {
-      result = { ok: true, follow: publicFollow(follower.stop(p.gameDir)) };
-    } else if (req.method === 'follow/autofix') {
-      result = { ok: true, follow: publicFollow(follower.setAutoFix(p.gameDir, !!p.on)) };
+      // 按游戏 ID，或按目录（读 .taptap-play.json 拿游戏 ID）
+      let gameId = p.gameId;
+      let meta = null;
+      if (!gameId && (p.dir || p.workdir)) {
+        const key = fs.realpathSync(resolveGameDir(p.workdir, p.dir));
+        meta = { ...followMeta(key), gameDir: key };
+        gameId = meta.gameId;
+      }
+      result = { ok: true, gameId: gameId || null, meta, settings: followStore.settings(), ...(follow.GAME_ID_RE.test(String(gameId || '')) ? followOf(gameId) : { follow: null, gate: null }) };
+    } else if (req.method === 'follow/put') {
+      const rec = followStore.put(p.gameId, p.patch || {});
+      if (p.resetGate) followStore.clearGate(p.gameId);
+      result = { ok: true, ...followOf(rec.gameId) };
+    } else if (req.method === 'follow/list') {
+      result = { ok: true, follows: followStore.list().map(r => ({ follow: r, gate: followStore.gate(r.gameId) })) };
+    } else if (req.method === 'follow/settings') {
+      result = { ok: true, settings: p.patch ? (followStore.putSettings(p.patch), followStore.settings()) : followStore.settings() };
+    } else if (req.method === 'follow/hook') {
+      result = { ok: true, command: followHookCommand(p.gameId) };
+    } else if (req.method === 'follow/legacy') {
+      // 旧版插件在进程里跟进的记录（state.follows）：交给 main.js 搬到自动化跟进，搬一次就删
+      const old = readPluginState().follows || {};
+      const follows = Object.values(old)
+        .filter(f => f && f.active && follow.GAME_ID_RE.test(String(f.gameId || '')) && !followStore.get(f.gameId))
+        .map(f => ({ gameId: f.gameId, gameDir: f.gameDir && fs.existsSync(f.gameDir) ? f.gameDir : null, title: f.title || null, url: f.url || null, server: f.server || null, sessionId: f.sessionId || null, callId: f.callId || null, autoFix: f.autoFix !== false }));
+      if (Object.keys(old).length) writePluginState({ follows: undefined });
+      result = { ok: true, follows };
+    } else if (req.method === 'follow/check') {
+      result = await handleFollowCheck(p.gameId, p.ack === true);
     } else if (req.method === 'game/init') result = await handleInit(p);
     else if (req.method === 'preview/start') result = await handlePreviewStart(p);
     else if (req.method === 'preview/stop') result = handlePreviewStop(p);
@@ -1344,7 +1361,6 @@ rl.on('line', async line => {
     else if (req.method === 'game/cover') result = await handleCover(p);
     else if (req.method === 'upload/chunk') result = handleUploadChunk(p);
     else if (req.method === 'game/verify') result = await handleVerify(p);
-    else if (req.method === 'game/check-status') result = await handleCheckStatus(p);
     else if (req.method === 'game/publish') result = await handlePublish(p);
     else if (req.method === 'game/manage') result = await handleManage(p);
     else {
@@ -1359,10 +1375,9 @@ rl.on('line', async line => {
   }
 });
 
-follower.boot();
+watchFollows();
 
 function cleanup() {
-  follower.stopAll();
   for (const s of [...studios.values()]) s.close();
 }
 rl.on('close', () => { cleanup(); process.exit(0); });
