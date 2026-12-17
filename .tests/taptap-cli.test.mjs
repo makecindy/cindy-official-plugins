@@ -821,14 +821,16 @@ test('the plaintext mini-app secret command is excluded from the plugin surface'
   // get-mini-app-secret returns AppSecret in plaintext; tool results are visible
   // to the model, so the plugin must not list or execute it. Users run the CLI
   // in their own terminal instead.
-  const [app, direct, call] = await callWorker([
+  const [app, prefix, direct, call] = await callWorker([
     listTools('app', { cli_path: fakeCli }),
+    listTools('app get-min', { cli_path: fakeCli }),
     listTools('app get-mini-app-secret', { cli_path: fakeCli }),
     callTool('app get-mini-app-secret', { cli_path: fakeCli, args: { developer_id: '1', app_id: '2' } }),
   ]);
   assert.equal(app.result.ok, true);
   const listed = app.result.data.operations.map((op) => op.name);
   assert.ok(!listed.includes('app get-mini-app-secret'), 'the secret command is not listed');
+  assert.ok(!prefix.result.data.operations.some((op) => op.name === 'app get-mini-app-secret' || op.name === 'get-mini-app-secret'), 'prefix search does not expose it either');
   assert.equal(direct.result.ok, false);
   assert.equal(direct.result.errorCode, 'UNKNOWN_CATEGORY');
   assert.equal(call.result.ok, false);

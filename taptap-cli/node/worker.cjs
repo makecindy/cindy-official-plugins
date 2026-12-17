@@ -763,7 +763,8 @@ async function listTools(params) {
     // `auth login` hands the device code back to its caller; the worker
     // redirects it to the orchestrated pair, so it is not offered here.
     if (tokens[0] === 'auth' && child.name === 'login') return false;
-    const fullPath = found.exact ? tokens.concat(child.name).join(' ') : child.name;
+    const parentPath = found.exact ? tokens : tokens.slice(0, -1);
+    const fullPath = parentPath.concat(child.name).join(' ');
     return !EXCLUDED_PATHS.has(fullPath);
   });
   const flags = found.children
