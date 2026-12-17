@@ -77,8 +77,8 @@
     background: linear-gradient(135deg, var(--g-accent), var(--g-accent-2));
     box-shadow: 0 6px 16px color-mix(in srgb, var(--g-accent) 28%, transparent);
   }
-  .brand-text { min-width: 0; }
-  .brand-text h1 { margin: 0; font-size: 15.5px; font-weight: 720; letter-spacing: .2px; }
+  .brand-text { min-width: 0; flex: 1 1 auto; }
+  .brand-text h1 { margin: 0; font-size: 14.5px; font-weight: 720; letter-spacing: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .brand-text p { margin: 1px 0 0; font-size: 11px; color: var(--g-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .nav { display: flex; flex-direction: column; gap: 3px; }
   .nav-btn {
@@ -468,7 +468,7 @@
     .toast { bottom: 14px; }
   }
   @media (max-width: 380px) {
-    .brand-text h1 { font-size: 14.5px; }
+    .brand-text h1 { font-size: 14px; }
     .nav-btn { font-size: 12.5px; padding-left: 8px; padding-right: 8px; }
   }
 </style>
