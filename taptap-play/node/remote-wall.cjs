@@ -66,7 +66,7 @@ function renderRemoteWallHtml({ ui, title } = {}) {
 <main>${cards}</main>
 <script>
 (function () {
-  var playUrl = document.querySelector('.bar a').getAttribute('href');
+  var playUrl = document.querySelector('.bar a').href;
   function layout() {
     document.querySelectorAll('.card').forEach(function (card) {
       var vp = card.querySelector('.vp'), sc = card.querySelector('.scaler');
@@ -79,9 +79,9 @@ function renderRemoteWallHtml({ ui, title } = {}) {
     });
   }
   var single = false;
-  // Subscribe before assigning src so the phone's frame-src policy can trigger single play.
+  // Only fall back when the game entry is blocked, not when an embedded game opens another URL.
   document.addEventListener('securitypolicyviolation', function (event) {
-    if (single || event.disposition !== 'enforce' || event.effectiveDirective !== 'frame-src') return;
+    if (single || event.disposition !== 'enforce' || event.effectiveDirective !== 'frame-src' || event.blockedURI !== playUrl) return;
     single = true;
     location.replace(playUrl);
   });

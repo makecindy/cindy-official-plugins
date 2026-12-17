@@ -728,25 +728,31 @@ test('远程评审墙转义游戏标题并保留五个评审尺寸', () => {
   assert.doesNotMatch(html, /https?:\/\//);
 });
 
-test('远程评审墙加载五个尺寸，手机预览禁止嵌入时打开单屏', { skip: !BROWSER }, async () => {
+test('远程评审墙仅在游戏入口禁止嵌入时打开单屏', { skip: !BROWSER }, async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-remote-wall-'));
   fs.writeFileSync(path.join(tmp, 'game.json'), '{"title":"Remote game"}');
-  fs.writeFileSync(path.join(tmp, 'index.html'), '<h1>Remote game</h1>');
+  fs.writeFileSync(path.join(tmp, 'index.html'), '<h1>Remote game</h1><a href="https://example.test/help">Game help</a>');
   const worker = startWorker(tmp);
   let browser;
   try {
     const { remoteWallUrl, mobilePreviewUrl } = await worker.request('preview/start', { workdir: tmp });
+    const phoneWallUrl = remoteWallUrl + '?phone=1';
     browser = await loadPlaywright().chromium.launch({ channel: 'chrome', headless: true });
     const page = await browser.newPage();
-    await page.goto(remoteWallUrl);
-    assert.equal(page.url(), remoteWallUrl);
-    assert.equal(page.frames().filter(frame => frame.url() === mobilePreviewUrl).length, 5);
-
-    await page.route(remoteWallUrl, async route => {
+    await page.route(url => url.href === remoteWallUrl || url.href === phoneWallUrl, async route => {
       const response = await route.fetch();
-      await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': "frame-src 'none'" } });
+      const framePolicy = route.request().url() === phoneWallUrl ? "'none'" : "'self'";
+      await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': `frame-src ${framePolicy}` } });
     });
-    await page.goto(remoteWallUrl, { waitUntil: 'commit' });
+    await page.goto(remoteWallUrl);
+    assert.equal(page.frames().filter(frame => frame.url() === mobilePreviewUrl).length, 5);
+    const blocked = page.waitForEvent('console', event => event.text().includes('https://example.test/') && event.text().includes('frame-src'));
+    await page.frameLocator('iframe').first().getByRole('link', { name: 'Game help' }).click();
+    await blocked;
+    await page.frameLocator('iframe').nth(1).getByRole('heading', { name: 'Remote game' }).waitFor({ timeout: 2000 });
+    assert.equal(page.url(), remoteWallUrl);
+
+    await page.goto(phoneWallUrl, { waitUntil: 'commit' });
     await page.waitForURL(mobilePreviewUrl);
     assert.equal(await page.locator('h1').textContent(), 'Remote game');
   } finally {
