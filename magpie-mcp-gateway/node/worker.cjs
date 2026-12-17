@@ -553,6 +553,16 @@ function cfVersionOf(bin) {
   });
 }
 async function detectCloudflared() {
+  if (cloudflaredMeta && cloudflaredMeta.chunks) {
+    try {
+      const bin = await materializeCloudflaredFromStorage();
+      if (bin) {
+        cfBinaryPath = bin; cfBinarySource = 'plugin';
+        if (!cfVersion) cfVersion = await cfVersionOf(bin);
+        return bin;
+      }
+    } catch (err) { logErr('materialize plugin cloudflared failed:', safeError(err)); }
+  }
   if (cfBinaryPath && fs.existsSync(cfBinaryPath)) return cfBinaryPath;
   const sys = systemCloudflared();
   if (sys) {
@@ -878,6 +888,27 @@ function validateHostname(host) {
   return /^(?!-)[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$/.test(host) && host.length <= 253;
 }
 
+async function listCfTunnels(certPath) {
+  const { stdout } = await runCf(['tunnel', '--origincert', certPath, 'list', '--output', 'json'], { timeout: 30000, env: { TUNNEL_ORIGIN_CERT: certPath } });
+  const text = String(stdout || '').trim();
+  const start = text.indexOf('[');
+  const end = text.lastIndexOf(']');
+  if (start < 0 || end < start) throw new Error('无法解析 cloudflared tunnel list 输出');
+  const arr = JSON.parse(text.slice(start, end + 1));
+  return Array.isArray(arr) ? arr : [];
+}
+async function cfTunnelCredentialsFromToken(certPath, name) {
+  const { stdout } = await runCf(['tunnel', '--origincert', certPath, 'token', name], { timeout: 20000, env: { TUNNEL_ORIGIN_CERT: certPath } });
+  const token = String(stdout || '').split(/\s+/).filter(Boolean).pop() || '';
+  let obj = {};
+  try { obj = JSON.parse(Buffer.from(token, 'base64').toString('utf8')); } catch { throw new Error('无法解析现有隧道的令牌'); }
+  const AccountTag = obj.a || obj.accountTag || '';
+  const TunnelSecret = obj.s || obj.tunnelSecret || '';
+  const TunnelID = obj.t || obj.tunnelId || '';
+  if (!AccountTag || !TunnelSecret || !TunnelID) throw new Error('现有隧道的令牌缺少必要字段');
+  return { AccountTag, TunnelSecret, TunnelID };
+}
+
 async function setupNamedTunnel(name, hostname) {
   name = String(name || '').trim();
   hostname = String(hostname || '').trim().toLowerCase();
@@ -889,7 +920,28 @@ async function setupNamedTunnel(name, hostname) {
   const credPath = path.join(dir, 'credentials.json');
   stopTunnel();
   try { fs.rmSync(credPath, { force: true }); } catch {}
-  await runCf(['tunnel', '--origincert', certPath, 'create', '--credentials-file', credPath, name], { timeout: 40000, env: { TUNNEL_ORIGIN_CERT: certPath } });
+  try {
+    await runCf(['tunnel', '--origincert', certPath, 'create', '--credentials-file', credPath, name], { timeout: 40000, env: { TUNNEL_ORIGIN_CERT: certPath } });
+  } catch (err) {
+    const msg = safeError(err, 500);
+    if (!/already exists/i.test(msg)) throw new Error(`创建命名隧道失败：${msg}`);
+    // 同名隧道已存在（常见于之前创建后未删除的残留）：没有活动连接时直接接管复用。
+    let tunnels = [];
+    try { tunnels = await listCfTunnels(certPath); } catch (listErr) {
+      throw new Error(`Cloudflare 账号中已存在同名隧道「${name}」，且无法读取隧道列表：${safeError(listErr, 220)}`);
+    }
+    const existing = tunnels.find((t) => t && String(t.name || '') === name && (!t.deleted_at || /^0001-01-01/.test(String(t.deleted_at))));
+    if (!existing) throw new Error(`Cloudflare 账号中已存在同名隧道「${name}」，请更换隧道名称后重试`);
+    if (Array.isArray(existing.connections) && existing.connections.length > 0) {
+      throw new Error(`Cloudflare 账号中已存在同名隧道「${name}」且仍有活动连接，请更换名称，或先在 Cloudflare 控制台删除旧隧道`);
+    }
+    let cred;
+    try { cred = await cfTunnelCredentialsFromToken(certPath, name); } catch (tokErr) {
+      throw new Error(`Cloudflare 账号中已存在同名隧道「${name}」，但读取其凭据失败：${safeError(tokErr, 200)}`);
+    }
+    if (existing.id) cred.TunnelID = String(existing.id);
+    fs.writeFileSync(credPath, JSON.stringify(cred), { mode: 0o600 });
+  }
   if (!fs.existsSync(credPath)) throw new Error('cloudflared create 未生成凭据文件');
   const credContent = fs.readFileSync(credPath, 'utf8');
   let credJson;

@@ -9,7 +9,7 @@ test('manifest declares id, icon, four locales, settings and declared entries', 
   const manifest = JSON.parse(readFileSync(path.join(pluginRoot, 'ghost.json'), 'utf8'));
   assert.equal(manifest.schemaVersion, 3);
   assert.equal(manifest.id, 'magpie-mcp-gateway');
-  assert.equal(manifest.version, '2.3.2');
+  assert.equal(manifest.version, '2.3.3');
   assert.equal(manifest.icon, 'assets/icon.png');
   assert.ok(manifest.author && manifest.author.trim());
 
