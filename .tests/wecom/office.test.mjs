@@ -375,3 +375,23 @@ test('office probe classifies read-only permissions across all 8 modules without
   const serialized = JSON.stringify([probed, app.messages]);
   assert.doesNotMatch(serialized, /aibSECRET_BOT_ID|wooSECRET_USER_ID|extra_identity_context|SECRET_CONTACT_NAME|SECRET_TODO_TITLE|SECRET_CAL|uaKey|example\.test|fixture-bot|fixture-session-token/);
 });
+
+test('office probe treats a contacts refusal (850002) as needing an administrator, and other modules keep it restricted', async () => {
+  const { state, send } = upstream(1);
+  state.action = (path) => {
+    if (path === '/cli/contact/users/search') return ok({ errcode: 850002, errmsg: 'no auth 通讯录 SECRET_CONTACT' });
+    if (path === '/cli/calendar/schedules/list') return ok({ errcode: 850002, errmsg: 'no auth SECRET_CAL' });
+    return ok({});
+  };
+  const binding = randomUUID();
+  const saved = JSON.stringify({ existing: bot, binding });
+  const app = openRuntime({
+    kv: { personal: { slot: 1, binding } }, secrets: [{ key: 'wecom_mcp_1', saved: true }],
+    node: async (req) => ({ ok: true, result: await handle({ ...req, cindy: { secrets: { wecom_mcp_1: saved } } }, send) }),
+  });
+  const probed = await app.settings('office-probe');
+  const byModule = Object.fromEntries(probed.capabilities.map((item) => [item.module, item]));
+  assert.deepEqual(byModule.contact, { module: 'contact', state: 'approval', grant: '通讯录', code: 850002 });
+  assert.deepEqual(byModule.calendar, { module: 'calendar', state: 'restricted', code: 850002 });
+  assert.doesNotMatch(JSON.stringify([probed, app.messages]), /SECRET_CONTACT|SECRET_CAL/);
+});
