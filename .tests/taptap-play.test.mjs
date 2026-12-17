@@ -519,6 +519,13 @@ test('Studio 仅监听回环，手机试玩和两种工作台预览可用', asyn
     assert.equal(worker.messages.some(m => m.method === 'look/ask'), false);
     assert.equal((await fetch(look, { headers })).status, 200);
     assert.equal((await fetch(preview.mobilePreviewUrl)).status, 200);
+    const wall = await fetch(preview.remoteWallUrl + '?ui=en');
+    assert.equal(wall.status, 200);
+    const wallHtml = await wall.text();
+    assert.equal(new URL(preview.remoteWallUrl).origin, mobileOrigin);
+    assert.equal(wallHtml.match(/<iframe title=/g).length, 5);
+    assert.match(wallHtml, /5 review sizes/);
+    assert.equal((await fetch(preview.remoteWallUrl.replace('127.0.0.1', 'localhost'))).status, 404);
     const info = await fetch(origin + '/_studio/api/info', { headers }).then(response => response.json());
     assert.equal(info.phoneUrl, undefined);
     assert.equal(info.qrDataUrl, undefined);
@@ -752,6 +759,44 @@ test('重复预览默认重新打开指定视图，并复用同一张预览卡',
   assert.deepEqual(cards, ['first']);
 });
 
+test('旧预览卡从绑定的游戏恢复评审墙，并在点击设备打开', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-old-preview-card-'));
+  const gameDir = path.join(tmp, 'game');
+  fs.mkdirSync(gameDir);
+  fs.writeFileSync(path.join(gameDir, 'game.json'), '{"title":"Saved game"}');
+  const worker = startWorker(tmp);
+  const opened = [];
+  const state = {
+    kind: 'preview', workdir: tmp,
+    data: { gameDir, preset: 'iphone', mobilePreviewUrl: 'http://127.0.0.1:1/_m/index.html' },
+  };
+  let dispatch;
+  const cindy = {
+    request: async () => ({ ok: true, context: { uiLocale: 'en' } }),
+    preview: async params => { opened.push(params); return { ok: true }; },
+    send: async () => ({ ok: true }),
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method, params }) => ({ ok: true, result: method === 'card/get'
+      ? { state: structuredClone(state) }
+      : await worker.request(method, params) }) },
+  };
+  try {
+    vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy, URL });
+    await dispatch({ type: 'event', name: 'card-action', actionId: 'open_wall', callId: 'saved', mobilePageId: 'controller' });
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0].mobilePageId, 'controller');
+    const url = new URL(opened[0].url);
+    assert.equal(url.pathname, '/_mv/wall.html');
+    assert.equal(url.searchParams.get('ui'), 'en');
+    const response = await fetch(url);
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /Saved game · 5 review sizes/);
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('session_context 透传 sessionId 并按 workdir_is_local 与 workdir_is_read_only 守门', async () => {
   const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
   const opened = [];
@@ -910,6 +955,51 @@ test('新服务端：fix 叫醒并带上逐条意见和 untrusted；评审出错
   assert.equal(notes.filter(n => n.askAuthor).length, 1, '同一轮只提醒作者一次');
   const f = follower.get('/g');
   assert.equal(f.active, true, 'ask_author 时申请还开着，继续看');
+});
+
+test('远程评审墙转义游戏标题并保留五个评审尺寸', () => {
+  const { renderRemoteWallHtml, REMOTE_WALL_VIEWPORTS } = require('../taptap-play/node/remote-wall.cjs');
+  const html = renderRemoteWallHtml({ title: '<img src=x onerror=alert(1)>' });
+  assert.doesNotMatch(html, /<img src=x/);
+  assert.match(html, /&lt;img src=x/);
+  assert.match(html, /评审 5 尺寸/);
+  assert.equal(REMOTE_WALL_VIEWPORTS.length, 5);
+  assert.deepEqual(REMOTE_WALL_VIEWPORTS.map(v => `${v.w}x${v.h}`), ['320x568', '390x844', '430x932', '626x890', '890x626']);
+  assert.doesNotMatch(html, /https?:\/\//);
+});
+
+test('远程评审墙仅在游戏入口禁止嵌入时打开单屏', { skip: !BROWSER }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-remote-wall-'));
+  fs.writeFileSync(path.join(tmp, 'game.json'), '{"title":"Remote game"}');
+  fs.writeFileSync(path.join(tmp, 'index.html'), '<h1>Remote game</h1><a href="https://example.test/help">Game help</a>');
+  const worker = startWorker(tmp);
+  let browser;
+  try {
+    const { remoteWallUrl, mobilePreviewUrl } = await worker.request('preview/start', { workdir: tmp });
+    const phoneWallUrl = remoteWallUrl + '?phone=1';
+    browser = await loadPlaywright().chromium.launch({ channel: 'chrome', headless: true });
+    const page = await browser.newPage();
+    await page.route(url => url.href === remoteWallUrl || url.href === phoneWallUrl, async route => {
+      const response = await route.fetch();
+      const framePolicy = route.request().url() === phoneWallUrl ? "'none'" : "'self'";
+      await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': `frame-src ${framePolicy}` } });
+    });
+    await page.goto(remoteWallUrl);
+    assert.equal(page.frames().filter(frame => frame.url() === mobilePreviewUrl).length, 5);
+    const blocked = page.waitForEvent('console', event => event.text().includes('https://example.test/') && event.text().includes('frame-src'));
+    await page.frameLocator('iframe').first().getByRole('link', { name: 'Game help' }).click();
+    await blocked;
+    await page.frameLocator('iframe').nth(1).getByRole('heading', { name: 'Remote game' }).waitFor({ timeout: 2000 });
+    assert.equal(page.url(), remoteWallUrl);
+
+    await page.goto(phoneWallUrl, { waitUntil: 'commit' });
+    await page.waitForURL(mobilePreviewUrl);
+    assert.equal(await page.locator('h1').textContent(), 'Remote game');
+  } finally {
+    await browser?.close();
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 // Studio 英文版：除注释和切到游戏中文态的「中」外不能留中文，脚本仍能解析
