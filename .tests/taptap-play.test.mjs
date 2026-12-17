@@ -1140,7 +1140,7 @@ test('尺寸与安全区和 dev/check-game.cjs 一致', { skip: NEEDS_REPO || (!
 });
 
 // 发布等完 60 秒检查还没出结果：插件在后台接着查同一份快照，出结果后把卡片改成最终状态
-function checkFollowHarness(statusSeq, { publishSnapshot = 'snap-new-0001', beforeSend } = {}) {
+function checkFollowHarness(statusSeq, { publishSnapshot = 'snap-new-0001', beforeSend, publishGame = {} } = {}) {
   const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
   const messages = [];
   const statusCalls = [];
@@ -1151,7 +1151,7 @@ function checkFollowHarness(statusSeq, { publishSnapshot = 'snap-new-0001', befo
   class FakeDate extends Date { static now() { return clock; } }
   const published = snap => ({
     ok: true, gameDir: '/workspace/game-a', files: 6,
-    game: { id: 'u-game', title: '弹射球星', url: 'https://play.example/g/u-game', live: 'snap-old-0000' },
+    game: { id: 'u-game', title: '弹射球星', url: 'https://play.example/g/u-game', live: 'snap-old-0000', ...publishGame },
     snapshot: { id: snap, check: 'pending', live: false },
     testBuild: { snapshot: snap, url: `https://play.example/playtest.html#t-${snap}`, expiresAt: '2026-12-24T00:00:00Z' },
   });
@@ -1224,6 +1224,18 @@ test('发布后检查还在进行：卡片带呼吸状态点，通过后改成�
   assert.doesNotMatch(last.html, /data-ghost-live/);
   assert.equal(h.pending(), 0);
   assert.ok(h.messages.some(m => m.type === 'notify' && m.tone === 'success' && /通过了平台检查，已上线/.test(m.text)));
+});
+
+test('发布结果提醒 AI：链接先交给作者自己玩，作者开口才申请推荐', async () => {
+  const reply = h => h.messages.find(m => m.type === 'tool-result' && m.callId === 'pub');
+  const plain = checkFollowHarness([statusOf('snap-new-0001', 'passed', { live: true })]);
+  await plain.publish('pub');
+  assert.match(reply(plain).message, /把链接交给作者/);
+  assert.match(reply(plain).message, /作者没开口前不要调用 recommend_apply/);
+  // 已在推荐里的作品走更新评审，没有「要不要申请」的问题，不加这句
+  const recommended = checkFollowHarness([statusOf('snap-new-0001', 'passed')], { publishGame: { recommended: true } });
+  await recommended.publish('pub');
+  assert.doesNotMatch(reply(recommended).message || '', /recommend_apply/);
 });
 
 test('检查没通过：卡片列出原因并去掉测试链接', async () => {

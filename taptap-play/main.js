@@ -717,7 +717,11 @@ async function handleToolCall(msg) {
       if (r.ok && r.snapshot?.check === 'rejected') {
         return replyResult(callId, false, { ...clean, error: 'check_rejected' }, '平台检查没通过，这个版本没有上线。按 snapshot.report.rules 逐条修改后重新发布。');
       }
-      return replyResult(callId, !!r.ok, clean, r.message);
+      // 发布不等于申请推荐：链接先交给作者自己玩、分享给朋友，作者开口才申请（旧版 CLI 的 next 会直接写 recommend apply）
+      const handOver = r.ok && r.game && !r.follow && !r.game.recommended && !r.game.recommendationPaused
+        ? '把链接交给作者，让作者自己在手机上玩、分享给朋友。申请推荐是作者之后的决定：作者没开口前不要调用 recommend_apply，也不要照 next 里的提示去申请。'
+        : '';
+      return replyResult(callId, !!r.ok, clean, [r.message, handOver].filter(Boolean).join('\n') || undefined);
     }
 
     if (tool === 'manage_game') {
