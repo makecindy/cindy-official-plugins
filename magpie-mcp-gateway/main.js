@@ -171,17 +171,17 @@ async function handleUiRequest(msg, source) {
         return r;
       }
       if (action === 'deny') return await callNode('deny', payload);
-      if (action === 'client_create') return await callNode('clients/create', payload);
-      if (action === 'client_rotate') return await callNode('clients/rotate', payload);
-      if (action === 'client_update') return await callNode('clients/update', payload);
-      if (action === 'client_delete') return await callNode('clients/delete', payload);
-      if (action === 'policy_set') return await callNode('policy/set', payload);
-      if (action === 'policy_bulk') return await callNode('policy/bulk', payload);
-      if (action === 'policy_default') return await callNode('policy/default', payload);
-      if (action === 'grant_revoke') return await callNode('grants/revoke', payload);
+      if (action === 'client_create') return await callNode('client_create', payload);
+      if (action === 'client_rotate') return await callNode('client_rotate', payload);
+      if (action === 'client_update') return await callNode('client_update', payload);
+      if (action === 'client_delete') return await callNode('client_delete', payload);
+      if (action === 'policy_set') return await callNode('policy_set', payload);
+      if (action === 'policy_bulk') return await callNode('policy_bulk', payload);
+      if (action === 'policy_default') return await callNode('policy_default', payload);
+      if (action === 'grant_revoke') return await callNode('grant_revoke', payload);
       if (action === 'pause') return await callNode('pause', payload);
       if (action === 'global_bypass') return await callNode('global_bypass', payload);
-      if (action === 'pending_cancel') return await callNode('pending/cancel', payload);
+      if (action === 'pending_cancel') return await callNode('pending_cancel', payload);
       if (action === 'oauth_approve') return await callNode('oauth_approve', payload);
       if (action === 'oauth_deny') return await callNode('oauth_deny', payload);
       if (action === 'clear_badge') {
@@ -217,8 +217,47 @@ if (mobileChannel) {
   };
 }
 
+async function handleStorageNotification(msg) {
+  const params = msg && msg.params && typeof msg.params === 'object' ? msg.params : {};
+  const id = params.id ? String(params.id) : '';
+  if (!id) return;
+  const request = params.request && typeof params.request === 'object' ? params.request : {};
+  let value;
+  try {
+    if (!cindy.host || typeof cindy.host.call !== 'function') throw new Error('宿主存储接口不可用');
+    const res = await cindy.host.call('cindy_helper', 'storage_request', { op: 'call', provider: 'data', request });
+    let parsed = null;
+    try {
+      const text = res && Array.isArray(res.content) ? ((res.content.find((item) => item.type === 'text') || {}).text || '') : '';
+      if (text) parsed = JSON.parse(text);
+    } catch {}
+    if (res && res.isError) {
+      value = {
+        ok: false,
+        errorCode: (parsed && (parsed.errorCode || parsed.error)) || 'HOST_ERROR',
+        message: (parsed && (parsed.message || parsed.errorCode)) || '插件存储调用失败',
+      };
+    } else {
+      value = parsed || { ok: false, errorCode: 'INVALID_STORAGE_RESPONSE', message: '插件存储返回无法解析的数据' };
+    }
+  } catch (err) {
+    value = { ok: false, errorCode: 'STORAGE_UNAVAILABLE', message: String((err && err.message) || err) };
+  }
+  try {
+    await cindy.node.request({ method: 'storage/reply', params: { id, value }, timeoutMs: 15000 });
+  } catch {}
+}
+
 cindy.onHostMessage(async function (msg) {
   if (!msg) return;
+  if (msg.type === 'event' && msg.name === 'node-notification' && msg.method === 'storage/call') {
+    await handleStorageNotification(msg);
+    return;
+  }
+  if (msg.type === 'event' && msg.name === 'node-status' && msg.state === 'running') {
+    syncUpstreamSecret(true).catch(() => {});
+    return;
+  }
   if (msg.type === 'tool-call') {
     try {
       await syncUpstreamSecret(true);
@@ -261,3 +300,6 @@ cindy.onHostMessage(async function (msg) {
     }
   }
 });
+
+// Sync vault-held secrets on plugin load so restarted workers decrypt credentials and resume tunnels.
+syncUpstreamSecret(true).catch(() => {});

@@ -7,6 +7,7 @@
 // - Runs on Bun or Node 18+; zero external dependencies
 
 const http = require('node:http');
+const https = require('node:https');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -26,7 +27,7 @@ function loadConfig() {
     upstreamPath: raw.upstreamPath || '/mcp/magpie/hub',
     // Upstream key is injected at runtime from the host secret vault; never read from disk.
     upstreamKey: '',
-    controlSocket: raw.controlSocket || path.join(CONFIG_DIR, 'control.sock'),
+    controlSocket: raw.controlSocket || (process.platform === 'win32' ? `\\\\.\\pipe\\cindy-mcp-console-${process.pid}` : path.join(CONFIG_DIR, 'control.sock')),
     waitMs: Number(raw.waitMs) || 60000,
     pendingTtlMs: Number(raw.pendingTtlMs) || 600000,
     onceApprovalTtlMs: Number(raw.onceApprovalTtlMs) || 300000,
@@ -58,6 +59,8 @@ function saveConfig() {
 const STATE_FILE = path.join(CONFIG_DIR, 'state.json');
 const AUDIT_FILE = path.join(CONFIG_DIR, 'audit.jsonl');
 const UPSTREAM_URL = new URL(config.upstreamBase);
+const upstreamTransport = UPSTREAM_URL.protocol === 'https:' ? https : http;
+const upstreamDefaultPort = UPSTREAM_URL.protocol === 'https:' ? 443 : 80;
 
 function log(...args) {
   const line = `[${new Date().toISOString()}] ${args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')}`;
@@ -348,9 +351,9 @@ function upstreamRequest({ method = 'POST', rpcBody, upstreamSid, timeoutMs }) {
     }
     if (upstreamSid) headers['Mcp-Session-Id'] = upstreamSid;
     const timeout = timeoutMs || 30000;
-    const req = http.request({
+    const req = upstreamTransport.request({
       hostname: UPSTREAM_URL.hostname,
-      port: Number(UPSTREAM_URL.port) || 80,
+      port: Number(UPSTREAM_URL.port) || upstreamDefaultPort,
       path: config.upstreamPath,
       method,
       headers,
@@ -612,7 +615,38 @@ function readRequestBody(req, maxBytes) {
   });
 }
 
+function getExecutionBlock(client, toolName) {
+  const liveClient = client && state.clients ? state.clients[client.id] : null;
+  if (!liveClient || liveClient.enabled === false) {
+    return { decision: 'blocked', status: 'blocked', text: '该客户端已被暂停或删除，无法执行调用。' };
+  }
+  if (state.paused) {
+    return { decision: 'paused', status: 'paused', text: '审批网关已被管理员暂停，所有外部调用暂不受理。' };
+  }
+  if (HARD_BLOCKED.has(toolName)) {
+    return { decision: 'blocked', status: 'blocked', text: `工具 ${toolName} 已被审批网关永久禁止（会绕过逐工具审批）。` };
+  }
+  const rule = getEffectiveRule(toolName);
+  if (rule.mode === 'block') {
+    return { decision: 'blocked', status: 'blocked', text: `工具 ${toolName} 已被审批策略禁止。` };
+  }
+  return null;
+}
+
 async function executeToolAndRespond({ client, session, req, res, clientToolArgs, id, decision, pendingMeta, startedAt, ip, argsHash, argsSummary, extraHeaders }) {
+  const block = getExecutionBlock(client, clientToolArgs.name);
+  if (block) {
+    state.stats.total += 1;
+    if (block.decision === 'blocked' || block.decision === 'paused') state.stats.blocked += 1;
+    else state.stats.denied += 1;
+    addHistory({
+      clientId: client.id, clientName: client.name, tool: clientToolArgs.name, argsHash,
+      argsSummary, decision: block.decision, status: block.status,
+      durationMs: now() - startedAt, sourceIp: ip, error: truncate(block.text, 240),
+    });
+    if (!res.writableEnded) sendJson(res, 200, toolErrorResponse(id, block.text), extraHeaders);
+    return;
+  }
   let msg;
   let failText = '';
   try {
@@ -791,6 +825,20 @@ async function handleToolCall({ client, session, req, res, id, params, ip, extra
   while (now() < waitDeadline && !resClosed) {
     const p = state.pending.find((x) => x.id === pendingId);
     if (!p) { outcome = { type: 'gone' }; break; }
+    const liveClient = state.clients ? state.clients[client.id] : null;
+    if (!liveClient || liveClient.enabled === false) {
+      outcome = { type: 'blocked', decision: 'blocked', status: 'blocked', text: '该客户端已被暂停或删除，无法执行调用。', p };
+      break;
+    }
+    if (state.paused) {
+      outcome = { type: 'blocked', decision: 'paused', status: 'paused', text: '审批网关已被管理员暂停，所有外部调用暂不受理。', p };
+      break;
+    }
+    const currentRule = getEffectiveRule(toolName);
+    if (currentRule.mode === 'block') {
+      outcome = { type: 'blocked', decision: 'blocked', status: 'blocked', text: `工具 ${toolName} 已被审批策略禁止。`, p };
+      break;
+    }
     if (globalBypassActive()) { outcome = { type: 'bypass', p }; break; }
     if (p.status === 'approved') { outcome = { type: 'approved', p }; break; }
     if (p.status === 'denied') { outcome = { type: 'denied', p }; break; }
@@ -816,6 +864,15 @@ async function handleToolCall({ client, session, req, res, id, params, ip, extra
       // The waiting client disconnected or the pending vanished; nothing to answer if closed.
       if (!resClosed) sendJson(res, 200, toolErrorResponse(id, pendingTimeoutText(pending)), extraHeaders);
     }
+    return;
+  }
+
+  if (outcome.type === 'blocked') {
+    decWaiter(pendingId);
+    const p = state.pending.find((x) => x.id === pendingId);
+    if (!p || (Number(p.waiters) || 0) <= 0) removePending(pendingId);
+    saveState();
+    if (!resClosed) finalBlock(outcome.decision, outcome.text, outcome.status);
     return;
   }
 
@@ -1500,9 +1557,9 @@ function checkUpstreamHealth(force) {
   if (!force && upstreamHealthCache.value && t - upstreamHealthCache.at < 5000) return upstreamHealthCache.value;
   return new Promise((resolve) => {
     const started = Date.now();
-    const req = http.request({
+    const req = upstreamTransport.request({
       hostname: UPSTREAM_URL.hostname,
-      port: Number(UPSTREAM_URL.port) || 80,
+      port: Number(UPSTREAM_URL.port) || upstreamDefaultPort,
       path: '/',
       method: 'GET',
       headers: config.upstreamKey ? { 'Authorization': `Bearer ${config.upstreamKey}` } : {},
@@ -2085,9 +2142,9 @@ const controlServer = http.createServer((req, res) => {
 });
 
 function startControl() {
-  try { fs.unlinkSync(config.controlSocket); } catch {}
+  if (process.platform !== 'win32') { try { fs.unlinkSync(config.controlSocket); } catch {} }
   controlServer.listen(config.controlSocket, () => {
-    try { fs.chmodSync(config.controlSocket, 0o600); } catch {}
+    if (process.platform !== 'win32') { try { fs.chmodSync(config.controlSocket, 0o600); } catch {} }
     log(`control socket listening at ${config.controlSocket}`);
   });
   controlServer.on('error', (err) => {
@@ -2114,7 +2171,7 @@ function shutdown(signal) {
   log(`received ${signal}, shutting down`);
   try { publicServer.close(); } catch {}
   try { controlServer.close(); } catch {}
-  try { fs.unlinkSync(config.controlSocket); } catch {}
+  if (process.platform !== 'win32') { try { fs.unlinkSync(config.controlSocket); } catch {} }
   saveState();
   process.exit(0);
 }

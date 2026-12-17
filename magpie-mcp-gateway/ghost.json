@@ -6,7 +6,7 @@
   "description": "自包含的本机 MCP 网关与 Cloudflare 隧道控制台：内置 OAuth 2.1（MCP 授权规范）接入，ChatGPT / Gemini 等仅支持 OAuth 的客户端直接填 MCP URL 即可接入并在插件内审批；支持网关启停、cloudflared 固定版本校验安装、Cloudflare 快速/命名隧道配置、工具审批规则、客户端令牌、统计与审计。上游访问 key 由 Cindy 安全存储托管，其他数据在插件私有目录，卸载自动停止并清理。",
   "whenToUse": "需要把本机 Magpie MCP Hub 安全暴露给外部 agent（ChatGPT、Gemini 等）或管理该服务时找我：OAuth 接入与客户端授权审批、启动/停止/重启插件内置审批网关、安装 cloudflared、登录 Cloudflare、创建快速隧道或带自定义域名的命名隧道并配置 DNS、处理外部调用审批、管理客户端令牌和连接信息、按服务或工具配置审批规则、修改网关端口/等待时间/队列/上游地址等配置、查看调用统计与审计日志。上游访问 key 请由用户在插件设置页填写，不要发到聊天里。",
   "version": "2.3.4",
-  "releaseNotes": "修复插件侧边栏品牌标题在窄宽度下换行的问题，标题保持单行显示。",
+  "releaseNotes": "修复 Cloudflare 命名隧道：账号中已存在同名且无活动连接的隧道时自动复用凭据并继续绑定 DNS；优先使用插件私有数据中已校验的 cloudflared 版本。同时修复控制台管理操作调用映射、紧急暂停期间等待中的调用仍会执行、Windows 控制命名管道启动、HTTPS 上游传输、重启后宿主密钥同步与命名隧道自动恢复，以及 Node Worker 经 main.js 中转的插件存储桥接。",
   "entry": "main.js",
   "launch": "resident",
   "command": "审批",

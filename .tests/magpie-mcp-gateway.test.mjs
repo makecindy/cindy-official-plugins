@@ -59,6 +59,18 @@ test('worker keeps credentials in host bindings and has no legacy home-dir migra
   const settings = readFileSync(path.join(pluginRoot, 'settings.js'), 'utf8');
   assert.match(settings, /\/secrets\//);
   assert.doesNotMatch(settings, /navigator\.language/);
+  const main = readFileSync(path.join(pluginRoot, 'main.js'), 'utf8');
+  assert.match(main, /storage\/call/);
+  assert.match(main, /storage\/reply/);
+  assert.match(main, /gateway\/apply-secret/);
+  assert.doesNotMatch(main, /callNode\('clients\//);
+  assert.match(worker, /notify\('storage\/call'/);
+  assert.doesNotMatch(worker, /cindy\.host\.call/);
+  assert.match(worker, /maybeAutoStartNamedTunnel/);
+  const gateway = readFileSync(path.join(pluginRoot, 'node', 'gateway-child.cjs'), 'utf8');
+  assert.match(gateway, /node:https/);
+  assert.match(gateway, /upstreamTransport/);
+  assert.match(gateway, /getExecutionBlock/);
 });
 
 test('plugin sources contain no personal paths or obvious secret literals', () => {

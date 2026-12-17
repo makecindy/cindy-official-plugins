@@ -28,30 +28,48 @@ function safeError(err, max) {
   return String((err && (err.message || err)) || err).slice(0, max || 300);
 }
 function reply(obj) { process.stdout.write(JSON.stringify(obj) + '\n'); }
+function notify(method, params) { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n'); }
 
 // ---------------------------------------------------------------------------
 // Durable storage: Cindy host-managed plugin private data (auto-removed on uninstall)
 // ---------------------------------------------------------------------------
 
 let storageFallbackDir = '';
-function useHostStorage() {
-  return typeof cindy !== 'undefined' && cindy && cindy.host && typeof cindy.host.call === 'function';
-}
+const pendingStorageRequests = new Map();
+let storageRequestSeq = 0;
 
-async function storageCall(request) {
-  if (!useHostStorage()) {
-    if (!DEV_DATA_DIR) throw new Error('当前环境不支持 Cindy 插件存储接口，请在 Cindy 应用内使用');
-    return devStorageCall(request);
-  }
-  const res = await cindy.host.call('cindy_helper', 'storage_request', { op: 'call', provider: 'data', request });
-  let value = null;
-  try {
-    const text = res && Array.isArray(res.content) ? ((res.content.find((i) => i.type === 'text') || {}).text || '') : '';
-    if (text) value = JSON.parse(text);
-  } catch {}
-  if (res && res.isError) throw new Error((value && (value.message || value.error || value.errorCode)) || '插件存储调用失败');
-  if (value && value.ok === false) throw new Error(value.message || value.errorCode || '插件存储操作失败');
-  return value;
+// Node workers have no global `cindy`; storage is relayed as a node-notification that
+// main.js handles through the host storage bridge and answers via the `storage/reply` RPC.
+function storageCall(request) {
+  if (DEV_DATA_DIR) return devStorageCall(request);
+  const id = `st_${++storageRequestSeq}_${crypto.randomBytes(4).toString('hex')}`;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingStorageRequests.delete(id);
+      const err = new Error('插件存储请求超时');
+      err.errorCode = 'STORAGE_TIMEOUT';
+      reject(err);
+    }, 15000);
+    pendingStorageRequests.set(id, {
+      resolve: (value) => {
+        if (value && value.ok === false) {
+          const err = new Error(value.message || value.errorCode || '插件存储操作失败');
+          err.errorCode = value.errorCode || '';
+          reject(err);
+          return;
+        }
+        resolve(value);
+      },
+      reject,
+      timer,
+    });
+    try { notify('storage/call', { id, request }); }
+    catch (err) {
+      clearTimeout(timer);
+      pendingStorageRequests.delete(id);
+      reject(err);
+    }
+  });
 }
 
 async function devStorageCall(request) {
@@ -86,10 +104,10 @@ async function storageReadText(name) {
     if (res && typeof res.content === 'string') return res.content;
     return null;
   } catch (err) {
+    const code = String((err && err.errorCode) || '');
     const msg = String((err && err.message) || err);
-    if (/not.?found|ENOENT|no such|不存在|FILE_NOT_FOUND|未找到/i.test(msg)) return null;
-    if (/PLUGIN_CONTEXT|UNSUPPORTED|storage/i.test(msg)) throw err;
-    return null;
+    if (/FILE_NOT_FOUND|ENOENT|not.?found|不存在|未找到|no such/i.test(code + ' ' + msg)) return null;
+    throw err;
   }
 }
 async function storageWriteText(name, content) {
@@ -116,6 +134,7 @@ let syncQueued = false;
 const syncedHashes = {};
 let shuttingDown = false;
 let upstreamSecret = '';
+let controlSocketPath = '';
 let cloudflareKey = '';
 let encryptedCloudflareRaw = '';
 
@@ -143,6 +162,7 @@ let loginState = 'idle';
 let loginUrl = '';
 let loginError = '';
 let tunnelRestarting = false;
+let namedTunnelAutoStartDone = false;
 
 const GATEWAY_TMP_FILE_MAP = [
   ['config.json', 'config.json', true],
@@ -186,7 +206,7 @@ async function loadGatewayFilesIntoRuntime() {
   delete loadedGatewayConfig.serviceLabel;
   delete loadedGatewayConfig.upstreamKeyId;
   if (hadLegacyKey) await storageWriteText('config.json', JSON.stringify(loadedGatewayConfig, null, 2));
-  const tempConfig = { ...loadedGatewayConfig, controlSocket: runtimePath('control.sock') };
+  const tempConfig = { ...loadedGatewayConfig, controlSocket: controlSocketPath || runtimePath('control.sock') };
   fs.writeFileSync(runtimePath('config.json'), JSON.stringify(tempConfig, null, 2), { mode: 0o600 });
   for (const storeName of ['state.json', 'audit.jsonl']) {
     const text = await storageReadText(storeName);
@@ -311,9 +331,13 @@ async function syncCloudflareKeyState() {
     setCloudflareFromObj(obj);
     encryptedCloudflareRaw = '';
     await saveCloudflareConfig();
+    maybeAutoStartNamedTunnel().catch(() => {});
     return;
   }
-  if (cloudflare.certPem || cloudflare.tunnelId || cloudflare.credentialsJson) await saveCloudflareConfig();
+  if (cloudflare.certPem || cloudflare.tunnelId || cloudflare.credentialsJson) {
+    await saveCloudflareConfig();
+    maybeAutoStartNamedTunnel().catch(() => {});
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -343,7 +367,7 @@ function controlRequest(method, urlPath, body, timeoutMs) {
       headers['Content-Type'] = 'application/json';
       headers['Content-Length'] = String(payload.length);
     }
-    const req = http.request({ socketPath: runtimePath('control.sock'), path: urlPath, method, headers }, (res) => {
+    const req = http.request({ socketPath: controlSocketPath || runtimePath('control.sock'), path: urlPath, method, headers }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => {
@@ -474,7 +498,7 @@ async function stopGatewayChild() {
   });
   if (gatewayChild === child) gatewayChild = null;
   gatewayPid = 0;
-  try { fs.rmSync(runtimePath('control.sock'), { force: true }); } catch {}
+  if (process.platform !== 'win32') { try { fs.rmSync(runtimePath('control.sock'), { force: true }); } catch {} }
 }
 
 async function restartGateway() {
@@ -1017,6 +1041,21 @@ async function restartTunnel() {
   if (wasQuick) return startQuickTunnel();
   throw new Error('当前没有可重启的隧道，请先启动快速隧道或创建命名隧道');
 }
+async function maybeAutoStartNamedTunnel() {
+  if (namedTunnelAutoStartDone) return false;
+  if (!cloudflare.tunnelId || !cloudflare.credentialsJson || !gatewayRunning()) return false;
+  namedTunnelAutoStartDone = true;
+  try {
+    await startNamedTunnel();
+    return true;
+  } catch (err) {
+    namedTunnelAutoStartDone = false;
+    tunnelError = safeError(err);
+    logErr('auto-start tunnel failed:', tunnelError);
+    return false;
+  }
+}
+
 async function restartTunnelAfterGatewayRestart() {
   if (tunnelRestarting) return;
   tunnelRestarting = true;
@@ -1171,6 +1210,9 @@ function cleanupStaleRuntimeDirs() {
 const initPromise = (async () => {
   runtimeDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cindy-mcp-console-'));
   try { fs.chmodSync(runtimeDir, 0o700); } catch {}
+  controlSocketPath = process.platform === 'win32'
+    ? `\\\\.\\pipe\\cindy-mcp-console-${crypto.randomBytes(8).toString('hex')}`
+    : runtimePath('control.sock');
   try { fs.writeFileSync(path.join(runtimeDir, 'worker.pid'), String(process.pid), { mode: 0o600 }); } catch {}
   cleanupStaleRuntimeDirs();
   await loadGatewayFilesIntoRuntime();
@@ -1184,10 +1226,8 @@ const initPromise = (async () => {
     try { await startGateway(); }
     catch (err) { logErr('auto-start gateway failed:', safeError(err)); }
   }
-  // Auto-start named tunnel when it was configured previously.
-  if (cloudflare.tunnelId && cloudflare.credentialsJson && gatewayRunning()) {
-    startNamedTunnel().catch((err) => { logErr('auto-start tunnel failed:', safeError(err)); tunnelError = safeError(err); });
-  }
+  // Auto-start named tunnel when it was configured previously (also retried after secret decryption).
+  maybeAutoStartNamedTunnel().catch(() => {});
   setInterval(() => { syncTempToStorage(false).catch(() => {}); }, 1200).unref?.();
 })().catch((err) => {
   initError = safeError(err);
@@ -1231,6 +1271,16 @@ input.on('line', async (line) => {
   try { request = JSON.parse(line); } catch { return; }
   if (!request || typeof request !== 'object') return;
   const params = request.params && typeof request.params === 'object' ? request.params : {};
+  if (request.method === 'storage/reply') {
+    const pending = pendingStorageRequests.get(String(params.id || ''));
+    if (pending) {
+      clearTimeout(pending.timer);
+      pendingStorageRequests.delete(String(params.id || ''));
+      pending.resolve(params.value);
+    }
+    reply({ jsonrpc: '2.0', id: request.id, result: { ok: true } });
+    return;
+  }
   try {
     await initPromise;
     let result;
