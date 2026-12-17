@@ -177,7 +177,7 @@ function fixture(t, overrides = {}) {
   });
 
   const ctx = createContext({
-    cindy: { host: overrides.host },
+    ...(overrides.host ? { cindy: { host: overrides.host } } : {}),
     __dirname: '/fixture',
     Buffer,
     URLSearchParams,
@@ -546,9 +546,25 @@ test('authorized handoffs create and append draft files without staging, replaci
   assert.ok(!JSON.stringify(updated).includes(grant.ref));
 });
 
+test('without the Node bridge, handoffs never fall back to a draft without attachments', async t => {
+  const sample = fixture(t);
+  const draft = { action: 'draft', to: 'person@example.test', subject: 'Example', body_text: 'Test' };
+  assert.equal('cindy' in sample.ctx, false);
+  for (const params of [draft, { action: 'update_draft', draft_id: 'draft-test' }]) {
+    const result = await sample.run({ ...params, cindy_handoff_files: [grant] });
+    assert.equal(result.ok, false);
+    assert.equal(sample.httpCalls.length, 0);
+    assert.equal(sample.writes.length, 0);
+  }
+  fs.writeFileSync(path.join(sample.workdir, 'sample.xlsx'), workbook);
+  const result = await sample.run({ ...draft, attachment_paths: ['sample.xlsx'] });
+  assert.equal(result.ok, true, result.message);
+  assert.equal(rawToPayload(sample.rawMessages[0]).parts[1].body.data, workbook.toString('base64url'));
+});
+
 test('unavailable, corrupt or invalid handoffs fail closed before Gmail writes', async t => {
-  for (const overrides of [null, { ok: false }, { nextOffset: 0 }, { base64: Buffer.alloc(12).toString('base64') }, { ref: 'other' }]) {
-    const sample = fixture(t, { host: overrides && { call: async (server, tool, args) => storageResponse(args.request.offset, overrides) } });
+  for (const overrides of [{ ok: false }, { nextOffset: 0 }, { base64: Buffer.alloc(12).toString('base64') }, { ref: 'other' }]) {
+    const sample = fixture(t, { host: { call: async (server, tool, args) => storageResponse(args.request.offset, overrides) } });
     const result = await sample.run({ action: 'draft', to: 'person@example.test', subject: 'Example', body_text: 'Test', cindy_handoff_files: [grant] });
     assert.equal(result.ok, false);
     assert.equal(sample.httpCalls.length, 0);

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 3,
-  "minCindyVersion": "0.1.112",
+  "minCindyVersion": "0.1.137",
   "id": "google-gmail",
   "name": "Gmail",
   "description": "搜索和阅读 Gmail、下载附件、起草和发送邮件；查询联系人头像并管理 Google 通讯录。账号授权由 Cindy 托管。",
