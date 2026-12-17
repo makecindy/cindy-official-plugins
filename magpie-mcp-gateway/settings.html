@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Magpie MCP 网关设置</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 12px;
+    font: 13px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+    color: var(--text-primary, #17212b);
+  }
+  .card {
+    padding: 14px; border-radius: 14px;
+    background: var(--surface, #ffffff);
+    border: 1px solid var(--border-default, #e3e8ef);
+  }
+  h3 { margin: 0 0 6px; font-size: 14px; }
+  p { margin: 0 0 10px; color: var(--text-secondary, #627081); font-size: 12px; }
+  .status {
+    padding: 8px 10px; border-radius: 10px; font-size: 12px; margin-bottom: 10px;
+    background: var(--surface-2, #f5f7fa); border: 1px solid var(--border-default, #e3e8ef);
+    overflow-wrap: anywhere;
+  }
+  .status.saved { color: var(--ok, #15803d); border-color: color-mix(in srgb, var(--ok, #15803d) 35%, var(--border-default, #e3e8ef)); }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  input {
+    flex: 1 1 200px; min-width: 0; min-height: 34px; padding: 7px 10px;
+    border-radius: 9px; border: 1px solid var(--border-default, #e3e8ef);
+    background: var(--surface-2, #f5f7fa); color: inherit; font: inherit; outline: none;
+  }
+  input:focus { border-color: var(--primary, #2563eb); }
+  button {
+    min-height: 34px; padding: 7px 13px; border-radius: 9px; border: 1px solid transparent;
+    font: inherit; font-weight: 600; cursor: pointer;
+    background: var(--surface-2, #f5f7fa); color: inherit;
+    border-color: var(--border-default, #e3e8ef);
+  }
+  button.primary { background: var(--primary, #2563eb); color: #fff; border-color: transparent; }
+  button.danger { color: var(--danger, #dc2626); }
+  button:disabled { opacity: .5; cursor: default; }
+  .msg { min-height: 18px; margin-top: 8px; font-size: 12px; color: var(--text-secondary, #627081); }
+  .msg.err { color: var(--danger, #dc2626); }
+  .msg.ok { color: var(--ok, #15803d); }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h3>上游访问 key（可选）</h3>
+    <p>若本机 Magpie 的 MCP Hub 需要 <code>Authorization: Bearer key</code>，在此保存。值由 Cindy 加密保险库托管，只在同步网关时临时注入插件 Worker，不会回显，也不保存在插件配置或日志中。</p>
+    <div class="status" id="status">正在读取状态…</div>
+    <div class="row">
+      <input id="keyInput" type="password" autocomplete="new-password" maxlength="500" placeholder="输入新的上游访问 key">
+      <button id="saveBtn" class="primary" type="button">保存</button>
+      <button id="clearBtn" class="danger" type="button">清除已保存 key</button>
+    </div>
+    <div class="msg" id="msg" role="status" aria-live="polite"></div>
+  </div>
+  <script src="/settings.js"></script>
+</body>
+</html>

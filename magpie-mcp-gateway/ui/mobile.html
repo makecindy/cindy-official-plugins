@@ -1,0 +1,678 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP 审批</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f4f6fb;
+    --surface: #ffffff;
+    --surface-2: #f7f9fc;
+    --text: #172033;
+    --muted: #64708a;
+    --line: #e4e9f2;
+    --primary: #2563eb;
+    --primary-soft: #eaf1ff;
+    --danger: #dc2626;
+    --danger-soft: #fff1f1;
+    --warn: #b45309;
+    --warn-soft: #fff7e8;
+    --ok: #15803d;
+    --ok-soft: #eaf8ef;
+    --radius: 16px;
+    --shadow: 0 4px 18px rgba(30, 52, 95, .07);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1420;
+      --surface: #182032;
+      --surface-2: #1d273c;
+      --text: #edf1fa;
+      --muted: #9aa7bf;
+      --line: #2a3650;
+      --primary: #6b9bff;
+      --primary-soft: rgba(107, 155, 255, .16);
+      --danger: #ff7b7b;
+      --danger-soft: rgba(255, 123, 123, .14);
+      --warn: #f3b45b;
+      --warn-soft: rgba(243, 180, 91, .14);
+      --ok: #65d28d;
+      --ok-soft: rgba(101, 210, 141, .14);
+      --shadow: 0 4px 18px rgba(0, 0, 0, .22);
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-size: 15px;
+    line-height: 1.5;
+    padding-bottom: calc(24px + env(safe-area-inset-bottom));
+  }
+  button { font: inherit; }
+  .app { max-width: 640px; margin: 0 auto; padding: 0 12px; }
+  .header {
+    position: sticky; top: 0; z-index: 10;
+    margin: 0 -12px;
+    padding: 10px 16px;
+    background: color-mix(in srgb, var(--bg) 88%, transparent);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 10px;
+  }
+  .logo {
+    width: 36px; height: 36px; border-radius: 11px; flex: none;
+    display: grid; place-items: center;
+    color: #fff;
+    background: linear-gradient(140deg, #3b82f6, #1d4ed8);
+    box-shadow: 0 4px 12px rgba(37, 99, 235, .28);
+  }
+  .logo svg { width: 21px; height: 21px; }
+  .title-wrap { min-width: 0; flex: 1; }
+  .title { font-size: 17px; font-weight: 700; line-height: 1.25; }
+  .subtitle { color: var(--muted); font-size: 12px; margin-top: 1px; }
+  .icon-btn {
+    width: 38px; height: 38px; flex: none; border-radius: 11px;
+    border: 1px solid var(--line); background: var(--surface);
+    color: var(--muted); display: grid; place-items: center; cursor: pointer;
+  }
+  .icon-btn:active { transform: scale(.96); }
+  .icon-btn svg { width: 19px; height: 19px; }
+  .icon-btn.spinning svg { animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .bypass-card {
+    margin-top: 10px; padding: 11px 13px; border-radius: 14px;
+    background: var(--surface); border: 1px solid var(--line);
+    display: flex; align-items: center; gap: 12px;
+    box-shadow: var(--shadow);
+  }
+  .bypass-card.active {
+    border-color: color-mix(in srgb, var(--ok) 35%, var(--line));
+    background: color-mix(in srgb, var(--ok-soft) 60%, var(--surface));
+  }
+  .bypass-info { flex: 1; min-width: 0; }
+  .bypass-title { font-size: 14px; font-weight: 700; }
+  .bypass-sub { font-size: 12px; color: var(--muted); margin-top: 1px; overflow-wrap: anywhere; }
+  .bypass-card.active .bypass-sub { color: var(--ok); font-weight: 600; }
+  .switch {
+    width: 48px; height: 28px; border-radius: 999px; flex: none;
+    border: 0; padding: 3px; cursor: pointer;
+    background: var(--line); transition: background .18s ease, opacity .15s ease;
+    display: flex; align-items: center; justify-content: flex-start;
+  }
+  .switch span {
+    width: 22px; height: 22px; border-radius: 50%; background: #fff;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, .22);
+    transition: transform .18s ease;
+  }
+  .switch.on { background: var(--ok); justify-content: flex-end; }
+  .switch:disabled { opacity: .45; }
+  .sheet-mask {
+    position: fixed; inset: 0; z-index: 30;
+    background: rgba(10, 16, 30, .46);
+    display: flex; align-items: flex-end; justify-content: center;
+  }
+  .sheet {
+    width: 100%; max-width: 640px; background: var(--surface);
+    border-radius: 20px 20px 0 0; padding: 16px 16px calc(18px + env(safe-area-inset-bottom));
+    box-shadow: 0 -8px 30px rgba(0, 0, 0, .22);
+  }
+  .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .sheet-head strong { font-size: 16px; }
+  .sheet-head button {
+    border: 0; background: transparent; color: var(--muted); font-size: 14px; padding: 6px 4px; cursor: pointer;
+  }
+  .sheet p { margin: 8px 0 12px; color: var(--muted); font-size: 12.5px; line-height: 1.55; }
+  .duration-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .duration-grid .btn { min-height: 40px; }
+  .custom-row { display: flex; gap: 8px; margin-top: 10px; }
+  .custom-row input {
+    flex: 1; min-width: 0; min-height: 40px; border-radius: 11px;
+    border: 1px solid var(--line); background: var(--surface-2); color: var(--text);
+    padding: 8px 11px; font: inherit; font-size: 14px; outline: none;
+  }
+  .custom-row input:focus { border-color: var(--primary); }
+  .custom-row .btn { flex: none; padding: 8px 16px; }
+  .banner {
+    margin-top: 10px; padding: 10px 12px; border-radius: 12px;
+    font-size: 13px; display: flex; gap: 8px; align-items: flex-start;
+  }
+  .banner.info { background: var(--primary-soft); color: var(--primary); }
+  .banner.warn { background: var(--warn-soft); color: var(--warn); }
+  .banner.err { background: var(--danger-soft); color: var(--danger); }
+  .banner strong { font-weight: 700; }
+  .hidden { display: none !important; }
+
+  .summary {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 14px 2px 10px;
+  }
+  .summary h1 { font-size: 20px; margin: 0; letter-spacing: -.2px; }
+  .pill {
+    font-size: 12px; padding: 3px 9px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--line); color: var(--muted);
+    white-space: nowrap;
+  }
+  .pill.ok { color: var(--ok); background: var(--ok-soft); border-color: transparent; }
+  .pill.warn { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
+  .pill.err { color: var(--danger); background: var(--danger-soft); border-color: transparent; }
+  .pill b { font-weight: 700; }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--radius); box-shadow: var(--shadow);
+    padding: 14px; margin-top: 12px;
+  }
+  .card.oauth { border-color: color-mix(in srgb, var(--primary) 28%, var(--line)); }
+  .card-head { display: flex; align-items: flex-start; gap: 10px; }
+  .avatar {
+    width: 34px; height: 34px; border-radius: 10px; flex: none;
+    display: grid; place-items: center; font-size: 14px; font-weight: 700;
+    background: var(--primary-soft); color: var(--primary);
+  }
+  .who { flex: 1; min-width: 0; }
+  .who-name { font-weight: 700; font-size: 15px; overflow-wrap: anywhere; }
+  .who-meta { font-size: 12px; color: var(--muted); margin-top: 1px; overflow-wrap: anywhere; }
+  .expires { font-size: 12px; color: var(--warn); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .tool-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .tool-name {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px; font-weight: 600; color: var(--primary);
+    background: var(--primary-soft); border-radius: 8px; padding: 4px 8px;
+    overflow-wrap: anywhere;
+  }
+  .tag {
+    font-size: 11px; padding: 2px 7px; border-radius: 999px;
+    background: var(--surface-2); color: var(--muted); border: 1px solid var(--line);
+  }
+  .tag.oauth { color: var(--primary); background: var(--primary-soft); border-color: transparent; }
+  .label { font-size: 12px; color: var(--muted); margin: 11px 0 4px; font-weight: 600; }
+  .args {
+    margin: 0; padding: 9px 10px; border-radius: 10px;
+    background: var(--surface-2); border: 1px solid var(--line);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px; line-height: 1.5; color: var(--text);
+    white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto;
+  }
+  .actions {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px; margin-top: 12px;
+  }
+  .btn {
+    min-height: 42px; padding: 8px 10px; border-radius: 11px;
+    border: 1px solid var(--line); background: var(--surface); color: var(--text);
+    font-size: 14px; font-weight: 600; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; text-align: center;
+    transition: transform .08s ease, opacity .15s ease;
+  }
+  .btn:active { transform: scale(.98); }
+  .btn:disabled { opacity: .45; }
+  .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .btn.danger { color: var(--danger); background: var(--danger-soft); border-color: transparent; }
+  .btn.warn { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
+  .btn.soft { background: var(--surface-2); }
+  .btn.full { grid-column: 1 / -1; }
+  @media (min-width: 440px) {
+    .actions.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  @media (max-width: 350px) {
+    .btn { font-size: 13px; padding-left: 6px; padding-right: 6px; }
+  }
+
+  .empty {
+    margin-top: 16px; padding: 38px 18px; text-align: center;
+    background: var(--surface); border: 1px dashed var(--line); border-radius: var(--radius);
+  }
+  .empty-icon {
+    width: 46px; height: 46px; margin: 0 auto 10px; border-radius: 14px;
+    display: grid; place-items: center; background: var(--ok-soft); color: var(--ok);
+  }
+  .empty-icon svg { width: 24px; height: 24px; }
+  .empty strong { display: block; font-size: 16px; }
+  .empty span { display: block; color: var(--muted); font-size: 13px; margin-top: 3px; }
+  .foot { color: var(--muted); font-size: 11px; text-align: center; margin-top: 18px; }
+
+  .toast {
+    position: fixed; left: 50%; bottom: calc(22px + env(safe-area-inset-bottom));
+    transform: translate(-50%, 18px); opacity: 0; pointer-events: none;
+    max-width: calc(100vw - 32px); padding: 10px 14px; border-radius: 12px;
+    background: #172033; color: #fff; font-size: 13px; font-weight: 600;
+    box-shadow: 0 8px 26px rgba(0, 0, 0, .24);
+    transition: opacity .18s ease, transform .18s ease; z-index: 20;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .toast.err { background: #b91c1c; }
+  @media (prefers-color-scheme: dark) {
+    .toast { background: #e8edf8; color: #131b2c; }
+    .toast.err { background: #ff8080; color: #2a0808; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="header">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-2.9 8.1-7 10-4.1-1.9-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>
+    </div>
+    <div class="title-wrap">
+      <div class="title">MCP 审批</div>
+      <div class="subtitle">手机只负责处理，服务在电脑上</div>
+    </div>
+    <button class="icon-btn" id="refreshBtn" type="button" aria-label="刷新">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+    </button>
+  </header>
+
+  <div class="bypass-card" id="bypassCard">
+    <div class="bypass-info">
+      <div class="bypass-title">全局临时放行</div>
+      <div class="bypass-sub" id="bypassSub">连接电脑端后可开启</div>
+    </div>
+    <button class="switch" id="bypassToggle" type="button" role="switch" aria-checked="false" aria-label="全局临时放行" disabled><span></span></button>
+  </div>
+  <div class="banner warn hidden" id="pausedBanner"><span><strong>紧急暂停中</strong>：外部调用已被暂停，可在电脑端控制台恢复。</span></div>
+  <div class="banner err hidden" id="connBanner"></div>
+
+  <div class="summary">
+    <h1>待处理</h1>
+    <span class="pill" id="connPill">连接中…</span>
+    <span class="pill ok hidden" id="countPill"></span>
+  </div>
+
+  <main id="content">
+    <div class="empty">
+      <div class="empty-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-2.9 8.1-7 10-4.1-1.9-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>
+      </div>
+      <strong>正在连接电脑端…</strong>
+      <span>首次连接可能需要几秒</span>
+    </div>
+  </main>
+  <div class="foot" id="foot"></div>
+</div>
+<div class="sheet-mask hidden" id="bypassSheet">
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="开启全局临时放行">
+    <div class="sheet-head">
+      <strong>开启全局临时放行</strong>
+      <button type="button" id="bypassCancel">取消</button>
+    </div>
+    <p>开启期间所有工具调用直接放行，不再逐条审批；<strong>run_code 仍永久禁止</strong>，紧急暂停仍优先，OAuth 接入申请仍需批准。到期自动恢复。</p>
+    <div class="duration-grid">
+      <button class="btn soft" type="button" data-bypass-minutes="10">10 分钟</button>
+      <button class="btn soft" type="button" data-bypass-minutes="30">30 分钟</button>
+      <button class="btn soft" type="button" data-bypass-minutes="60">1 小时</button>
+    </div>
+    <div class="custom-row">
+      <input id="bypassCustomInput" type="number" min="1" max="1440" step="1" inputmode="numeric" placeholder="自定义分钟（1–1440）">
+      <button class="btn primary" type="button" id="bypassCustomBtn">开启</button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  const CHANNEL = 'mcp-approval-mobile';
+  const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  const $ = (id) => document.getElementById(id);
+  const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(CHANNEL) : null;
+  const pendingRpc = new Map();
+  let rpcSeq = 0;
+  let state = null;
+  let connected = false;
+  let lastError = '';
+  let lastUpdatedAt = 0;
+  let busyKey = '';
+  let pollTimer = null;
+  let loadToken = 0;
+  let toastTimer = null;
+  const failed = new Set();
+
+  bc.onmessage = (ev) => {
+    const msg = ev.data;
+    if (!msg || msg.type !== 'res' || !msg.requestId) return;
+    const fn = pendingRpc.get(msg.requestId);
+    if (fn) fn(msg);
+  };
+
+  function rpc(action, payload, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      if (!bc) { reject(new Error('当前环境不支持页面桥接')); return; }
+      const requestId = 'm_' + Date.now() + '_' + (++rpcSeq) + '_' + Math.random().toString(36).slice(2, 7);
+      const message = { type: 'req', requestId, action, payload: payload || {} };
+      let settled = false;
+      let retryTimer = null;
+      let timeoutTimer = null;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        if (retryTimer) clearInterval(retryTimer);
+        if (timeoutTimer) clearTimeout(timeoutTimer);
+        pendingRpc.delete(requestId);
+        fn(value);
+      };
+      pendingRpc.set(requestId, (msg) => {
+        if (msg.ok) finish(resolve, msg.data);
+        else finish(reject, new Error(msg.error || '操作失败'));
+      });
+      const send = () => {
+        try { bc.postMessage(message); }
+        catch (err) { finish(reject, err); }
+      };
+      let attempts = 0;
+      retryTimer = setInterval(() => {
+        attempts += 1;
+        if (attempts > 2) { clearInterval(retryTimer); retryTimer = null; return; }
+        if (!settled) send();
+      }, 1100);
+      timeoutTimer = setTimeout(() => {
+        finish(reject, new Error('连接电脑端超时，请确认电脑上的 Cindy 正在运行'));
+      }, timeoutMs || 7000);
+      send();
+    });
+  }
+
+  function showToast(text, isError) {
+    const el = $('toast');
+    el.textContent = text;
+    el.classList.toggle('err', Boolean(isError));
+    el.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+
+  function timeLeft(expiresAt) {
+    const ms = Number(expiresAt) - Date.now();
+    if (!Number.isFinite(ms) || ms <= 0) return '已过期';
+    const sec = Math.ceil(ms / 1000);
+    if (sec < 60) return sec + ' 秒';
+    const min = Math.ceil(sec / 60);
+    if (min < 60) return min + ' 分钟';
+    const hr = Math.floor(min / 60);
+    const rem = min % 60;
+    return hr + ' 小时' + (rem ? ' ' + rem + ' 分钟' : '');
+  }
+
+  function shortTime(ts) {
+    const d = new Date(Number(ts) || 0);
+    if (Number.isNaN(d.getTime())) return '';
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return hh + ':' + mm;
+  }
+
+  function initialOf(name) {
+    const s = String(name || '?').trim();
+    return s ? s[0].toUpperCase() : '?';
+  }
+
+  function render() {
+    const connPill = $('connPill');
+    const connBanner = $('connBanner');
+    const pausedBanner = $('pausedBanner');
+    const countPill = $('countPill');
+
+    if (connected) {
+      connPill.textContent = '电脑端在线';
+      connPill.className = 'pill ok';
+      connBanner.classList.add('hidden');
+    } else if (lastError) {
+      connPill.textContent = '未连接';
+      connPill.className = 'pill err';
+      connBanner.innerHTML = '<span><strong>无法连接电脑端</strong>：' + esc(lastError) + '<br>请确认运行 Cindy 的电脑端插件逻辑页与审批网关在线，稍后自动重试。</span>';
+      connBanner.classList.remove('hidden');
+    } else {
+      connPill.textContent = '连接中…';
+      connPill.className = 'pill';
+    }
+
+    const pending = state && Array.isArray(state.pending) ? state.pending : [];
+    const oauthPending = state && Array.isArray(state.oauthPending) ? state.oauthPending : [];
+    const total = pending.length + oauthPending.length;
+    if (connected && state) {
+      countPill.textContent = total ? total + ' 项待处理' : '暂无待处理';
+      countPill.className = 'pill ' + (total ? 'warn' : 'ok');
+      countPill.classList.remove('hidden');
+    } else if (!state) {
+      countPill.classList.add('hidden');
+    }
+
+    const bypass = Boolean(state && state.globalBypass && state.globalBypass.active);
+    const bypassToggle = $('bypassToggle');
+    bypassToggle.disabled = !state || busyKey === 'bypass';
+    bypassToggle.classList.toggle('on', bypass);
+    bypassToggle.setAttribute('aria-checked', bypass ? 'true' : 'false');
+    $('bypassCard').classList.toggle('active', bypass);
+    $('bypassSub').textContent = !state
+      ? '连接电脑端后可开启'
+      : (bypass ? '放行中 · 剩余 ' + timeLeft(state.globalBypass.until) : '已关闭 · 工具调用按规则审批');
+    pausedBanner.classList.toggle('hidden', !(state && state.paused));
+
+    const content = $('content');
+    if (!state) {
+      if (lastError) {
+        content.innerHTML = '<div class="empty"><strong>等待连接电脑端</strong><span>电脑端 Magpie MCP 网关在线后，这里会自动显示待审批申请。</span></div>';
+      }
+      $('foot').textContent = '';
+      return;
+    }
+
+    const cards = [];
+    oauthPending.forEach((o) => {
+      const key = 'oauth:' + o.id;
+      const busy = busyKey === key;
+      cards.push(
+        '<article class="card oauth" data-oauth-id="' + esc(o.id) + '">' +
+          '<div class="card-head">' +
+            '<div class="avatar">' + esc(initialOf(o.clientName)) + '</div>' +
+            '<div class="who">' +
+              '<div class="who-name">' + esc(o.clientName || 'OAuth 客户端') + '</div>' +
+              '<div class="who-meta">请求接入 · ' + esc(shortTime(o.createdAt)) + ' · 范围 ' + esc(o.scope || 'mcp') + '</div>' +
+            '</div>' +
+            '<span class="expires" data-expires="' + Number(o.expiresAt || 0) + '">' + esc(timeLeft(o.expiresAt)) + '</span>' +
+          '</div>' +
+          '<div class="tool-row"><span class="tag oauth">OAuth 接入申请</span></div>' +
+          '<div class="label">回调地址 redirect_uri</div>' +
+          '<pre class="args">' + esc(o.redirectUri || '—') + '</pre>' +
+          '<div class="actions">' +
+            '<button class="btn danger" type="button" data-action="oauth-deny" data-id="' + esc(o.id) + '"' + (busy ? ' disabled' : '') + '>拒绝接入</button>' +
+            '<button class="btn primary" type="button" data-action="oauth-approve" data-id="' + esc(o.id) + '"' + (busy ? ' disabled' : '') + '>批准接入</button>' +
+          '</div>' +
+        '</article>'
+      );
+    });
+
+    pending.forEach((p) => {
+      const busy = busyKey === p.id;
+      const rule = p.rule || { allowLease: true, allowPermanent: true };
+      const server = String(p.tool || '').includes('__') ? String(p.tool).split('__')[0] : 'magpie';
+      const leaseButtons = rule.allowLease === false ? '' :
+        '<button class="btn soft" type="button" data-action="approve" data-kind="lease" data-minutes="10" data-id="' + esc(p.id) + '"' + (busy ? ' disabled' : '') + '>允许 10 分钟</button>' +
+        '<button class="btn soft" type="button" data-action="approve" data-kind="lease" data-minutes="60" data-id="' + esc(p.id) + '"' + (busy ? ' disabled' : '') + '>允许 1 小时</button>';
+      const permButton = rule.allowPermanent === false ? '' :
+        '<button class="btn warn" type="button" data-action="approve" data-kind="permanent" data-id="' + esc(p.id) + '"' + (busy ? ' disabled' : '') + '>永久允许</button>';
+      cards.push(
+        '<article class="card" data-pending-id="' + esc(p.id) + '">' +
+          '<div class="card-head">' +
+            '<div class="avatar">' + esc(initialOf(p.clientName)) + '</div>' +
+            '<div class="who">' +
+              '<div class="who-name">' + esc(p.clientName || '未知客户端') + '</div>' +
+              '<div class="who-meta">请求调用工具 · ' + esc(shortTime(p.createdAt)) + '</div>' +
+            '</div>' +
+            '<span class="expires" data-expires="' + Number(p.expiresAt || 0) + '">' + esc(timeLeft(p.expiresAt)) + '</span>' +
+          '</div>' +
+          '<div class="tool-row"><code class="tool-name">' + esc(p.tool) + '</code><span class="tag">' + esc(server) + '</span></div>' +
+          '<div class="label">调用参数</div>' +
+          '<pre class="args">' + esc(p.argsText || '{}') + '</pre>' +
+          '<div class="actions">' +
+            '<button class="btn danger" type="button" data-action="deny" data-id="' + esc(p.id) + '"' + (busy ? ' disabled' : '') + '>拒绝</button>' +
+            '<button class="btn primary" type="button" data-action="approve" data-kind="once" data-id="' + esc(p.id) + '"' + (busy ? ' disabled' : '') + '>仅本次允许</button>' +
+            leaseButtons + permButton +
+          '</div>' +
+        '</article>'
+      );
+    });
+
+    if (!cards.length) {
+      content.innerHTML =
+        '<div class="empty">' +
+          '<div class="empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-2.9 8.1-7 10-4.1-1.9-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg></div>' +
+          '<strong>目前没有待处理申请</strong>' +
+          '<span>外部调用需要批准时会自动出现在这里</span>' +
+        '</div>';
+    } else {
+      content.innerHTML = cards.join('');
+    }
+    $('foot').textContent = lastUpdatedAt ? '已同步 ' + shortTime(lastUpdatedAt) + ' · 自动刷新' : '自动刷新';
+  }
+
+  function tickCountdowns() {
+    if (!state) return;
+    document.querySelectorAll('[data-expires]').forEach((el) => {
+      el.textContent = timeLeft(el.dataset.expires);
+    });
+    const bypass = state.globalBypass && state.globalBypass.active;
+    if (bypass) {
+      $('bypassSub').textContent = '放行中 · 剩余 ' + timeLeft(state.globalBypass.until);
+    }
+  }
+
+  async function load(showSpin) {
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+    const token = ++loadToken;
+    const btn = $('refreshBtn');
+    if (showSpin) btn.classList.add('spinning');
+    try {
+      const data = await rpc('mobile_pending', {}, 7000);
+      if (token !== loadToken) return;
+      state = data || { pending: [], oauthPending: [] };
+      connected = true;
+      lastError = '';
+      lastUpdatedAt = Date.now();
+      failed.clear();
+      render();
+    } catch (err) {
+      if (token !== loadToken) return;
+      connected = false;
+      lastError = String((err && err.message) || err || '连接失败');
+      render();
+    } finally {
+      if (token === loadToken) {
+        btn.classList.remove('spinning');
+        pollTimer = setTimeout(() => { load(false); }, connected ? 1500 : 2600);
+      }
+    }
+  }
+
+  function openBypassSheet() {
+    $('bypassCustomInput').value = '';
+    $('bypassSheet').classList.remove('hidden');
+  }
+
+  function closeBypassSheet() {
+    $('bypassSheet').classList.add('hidden');
+  }
+
+  async function setBypass(payload, okText) {
+    if (busyKey) return;
+    busyKey = 'bypass';
+    render();
+    try {
+      await rpc('global_bypass', payload, 9000);
+      showToast(okText);
+      closeBypassSheet();
+    } catch (err) {
+      showToast(String((err && err.message) || err), true);
+    } finally {
+      busyKey = '';
+      await load(true);
+    }
+  }
+
+  async function toggleBypass() {
+    if (!state || busyKey) return;
+    if (state.globalBypass && state.globalBypass.active) {
+      await setBypass({ off: true }, '已关闭全局放行');
+    } else {
+      openBypassSheet();
+    }
+  }
+
+  async function applyBypassMinutes(minutes) {
+    const value = Math.round(Number(minutes));
+    if (!Number.isFinite(value) || value < 1 || value > 1440) {
+      showToast('自定义放行时长需为 1–1440 分钟', true);
+      return;
+    }
+    await setBypass({ minutes: value }, '已开启全局临时放行 ' + value + ' 分钟');
+  }
+
+  async function doAction(button) {
+    const action = button.dataset.action;
+    const id = button.dataset.id;
+    if (!action || !id) return;
+    const key = action === 'oauth-approve' || action === 'oauth-deny' ? 'oauth:' + id : id;
+    if (busyKey) return;
+    if (action === 'approve' && button.dataset.kind === 'permanent') {
+      const p = ((state && state.pending) || []).find((x) => x.id === id);
+      if (!window.confirm('永久允许「' + (p ? p.clientName : '该客户端') + '」调用「' + (p ? p.tool : '该工具') + '」？\n\n之后该工具调用不再询问，可在电脑端控制台随时撤销。')) return;
+    }
+    if (action === 'oauth-deny' && !window.confirm('拒绝这个 OAuth 接入申请？')) return;
+    busyKey = key;
+    render();
+    try {
+      if (action === 'approve') {
+        const kind = button.dataset.kind;
+        const payload = { id, kind };
+        if (kind === 'lease') payload.minutes = Number(button.dataset.minutes) || 10;
+        await rpc('approve', payload, 9000);
+        showToast(kind === 'permanent' ? '已永久允许' : kind === 'lease' ? ('已允许（' + (button.dataset.minutes || '10') + ' 分钟）') : '已允许本次调用');
+      } else if (action === 'deny') {
+        await rpc('deny', { id, reason: '' }, 9000);
+        showToast('已拒绝');
+      } else if (action === 'oauth-approve') {
+        await rpc('oauth_approve', { id }, 9000);
+        showToast('已批准 OAuth 接入');
+      } else if (action === 'oauth-deny') {
+        await rpc('oauth_deny', { id, reason: '' }, 9000);
+        showToast('已拒绝 OAuth 接入');
+      }
+    } catch (err) {
+      showToast(String((err && err.message) || err), true);
+    } finally {
+      busyKey = '';
+      await load(true);
+    }
+  }
+
+  document.addEventListener('click', (ev) => {
+    if (ev.target === $('bypassSheet')) { closeBypassSheet(); return; }
+    const btn = ev.target.closest('button');
+    if (!btn) return;
+    if (btn.id === 'refreshBtn') { load(true); return; }
+    if (btn.id === 'bypassToggle') { toggleBypass(); return; }
+    if (btn.id === 'bypassCancel') { closeBypassSheet(); return; }
+    if (btn.id === 'bypassCustomBtn') { applyBypassMinutes($('bypassCustomInput').value); return; }
+    if (btn.dataset.bypassMinutes) { applyBypassMinutes(btn.dataset.bypassMinutes); return; }
+    if (btn.dataset.action) { doAction(btn); }
+  });
+
+  setInterval(tickCountdowns, 1000);
+  if (window.cindyMobile && typeof window.cindyMobile.onUnread === 'function') {
+    window.cindyMobile.onUnread((version) => {
+      requestAnimationFrame(() => window.cindyMobile && typeof window.cindyMobile.contentRendered === 'function' && window.cindyMobile.contentRendered(version));
+    });
+  }
+  load(false);
+})();
+</script>
+</body>
+</html>

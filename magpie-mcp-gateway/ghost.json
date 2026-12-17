@@ -1,0 +1,98 @@
+{
+  "schemaVersion": 3,
+  "minCindyVersion": "0.1.189",
+  "id": "magpie-mcp-gateway",
+  "name": "Magpie MCP 网关",
+  "description": "自包含的本机 MCP 网关与 Cloudflare 隧道控制台：内置 OAuth 2.1（MCP 授权规范）接入，ChatGPT / Gemini 等仅支持 OAuth 的客户端直接填 MCP URL 即可接入并在插件内审批；支持网关启停、cloudflared 固定版本校验安装、Cloudflare 快速/命名隧道配置、工具审批规则、客户端令牌、统计与审计。上游访问 key 由 Cindy 安全存储托管，其他数据在插件私有目录，卸载自动停止并清理。",
+  "whenToUse": "需要把本机 Magpie MCP Hub 安全暴露给外部 agent（ChatGPT、Gemini 等）或管理该服务时找我：OAuth 接入与客户端授权审批、启动/停止/重启插件内置审批网关、安装 cloudflared、登录 Cloudflare、创建快速隧道或带自定义域名的命名隧道并配置 DNS、处理外部调用审批、管理客户端令牌和连接信息、按服务或工具配置审批规则、修改网关端口/等待时间/队列/上游地址等配置、查看调用统计与审计日志。上游访问 key 请由用户在插件设置页填写，不要发到聊天里。",
+  "version": "2.3.2",
+  "releaseNotes": "凭证安全与发布准备：上游访问 key 改由 Cindy 安全存储托管，仅在同步网关时临时注入 Worker，不再经过页面频道或写入插件配置；Cloudflare 登录证书与隧道凭据改由 Cindy 安全存储中的自动生成主密钥加密保存（AES-256-GCM）；移除读取用户主目录 ~/.cloudflared、~/.config 的旧版迁移逻辑；cloudflared 下载改为固定 2026.12.1 版本并校验 SHA-256（新增 Windows x64 自动安装）；移动端改用独立频道并强制操作白名单；OAuth 注册/授权接口增加频率限制并自动清理过期未使用的客户端；补充四语言资源和插件设置页、插件图标，插件改名为 Magpie MCP 网关。",
+  "entry": "main.js",
+  "launch": "resident",
+  "command": "审批",
+  "notify": true,
+  "badge": true,
+  "mainView": {
+    "title": "Magpie MCP 网关",
+    "icon": "puzzle",
+    "preferredIcon": "tablet-smartphone",
+    "html": "ui/index.html"
+  },
+  "panel": {
+    "title": "Magpie MCP 网关",
+    "html": "ui/index.html",
+    "position": "right"
+  },
+  "mobile": {
+    "channels": [
+      "mcp-approval-ui",
+      "mcp-approval-mobile"
+    ],
+    "mainView": "ui/mobile.html",
+    "panel": "ui/mobile.html"
+  },
+  "node": {
+    "entry": "node/worker.cjs",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "resident",
+    "entries": [
+      "node/gateway-child.cjs"
+    ],
+    "childSpawn": true,
+    "secretBindings": [
+      {
+        "key": "upstream_key",
+        "label": "Magpie 上游访问 key（可选）",
+        "hint": "若本机 Magpie 的 MCP Hub 需要 Authorization: Bearer key，请在此保存；仅在同步网关时临时注入插件 Worker。",
+        "methods": [
+          "gateway/apply-secret"
+        ]
+      },
+      {
+        "key": "cloudflare_key",
+        "label": "Cloudflare 凭据加密密钥（自动生成）",
+        "hint": "由插件页面在 Cindy 安全存储中自动生成，用于加密插件私有目录中的 Cloudflare 登录证书与隧道凭据；仅注入 Worker。",
+        "methods": [
+          "gateway/apply-secret"
+        ]
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "approval_status",
+      "description": "查看 Magpie MCP 网关当前网关/隧道运行状态、待审批申请数量与客户端数量。只读；批准、拒绝、规则、配置与隧道修改必须在控制台页面由用户本人操作。",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ],
+  "fs": true,
+  "agent": {
+    "hostTools": [
+      "storage"
+    ]
+  },
+  "network": {
+    "hosts": [
+      "github.com",
+      "objects.githubusercontent.com",
+      "release-assets.githubusercontent.com",
+      "api.cloudflare.com",
+      "dash.cloudflare.com",
+      "login.cloudflareaccess.org",
+      "api.trycloudflare.com",
+      "*.argotunnel.com"
+    ]
+  },
+  "author": "weichengwu",
+  "settingsHtml": "settings.html",
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "icon": "assets/icon.png"
+}

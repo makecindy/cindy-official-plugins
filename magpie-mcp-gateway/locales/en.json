@@ -1,0 +1,10 @@
+{
+  "name": "Magpie MCP Gateway",
+  "description": "Local MCP approval gateway and Cloudflare tunnel console. OAuth 2.1 for ChatGPT/Gemini, verified pinned cloudflared install, quick/named tunnels, approval rules, client tokens, stats and audit. Upstream key uses Cindy secure storage; other data is plugin-private and removed on uninstall.",
+  "whenToUse": "Use to expose the local Magpie MCP Hub to agents (ChatGPT, Gemini) or manage it: OAuth approvals, gateway control, cloudflared install, Cloudflare login, quick/named tunnels and DNS, call approvals, client tokens, tool rules, settings, stats and audit. Set upstream key in plugin settings, not chat.",
+  "tools": {
+    "approval_status": {
+      "description": "Read the Magpie MCP Gateway status/tunnel status, pending approval counts and client count. Read-only; approvals, denials, rules, config and tunnel changes must be performed by the user in the console page."
+    }
+  }
+}

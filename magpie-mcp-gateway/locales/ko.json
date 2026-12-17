@@ -1,0 +1,10 @@
+{
+  "name": "Magpie MCP 게이트웨이",
+  "description": "로컬 MCP 승인 게이트웨이 및 Cloudflare 터널 콘솔입니다. OAuth 2.1로 ChatGPT/Gemini를 연결하고, 고정 릴리스 cloudflared를 SHA-256 검증으로 설치하며, 빠른/명명 터널, 도구 승인 규칙, 클라이언트 토큰, 통계와 감사 로그를 제공합니다. 업스트림 키는 Cindy 보안 저장소에 보관되고, 나머지 데이터는 플러그인 전용 저장소에 있으며 제거 시 정리됩니다.",
+  "whenToUse": "로컬 Magpie MCP Hub를 외부 에이전트(ChatGPT, Gemini 등)에 안전하게 노출하거나 관리할 때 사용합니다. OAuth 연결 승인, 게이트웨이 시작/중지/재시작, cloudflared 설치, Cloudflare 로그인, 빠른/명명 터널과 DNS 설정, 호출 승인, 클라이언트 토큰, 도구 규칙, 게이트웨이 설정, 통계와 감사 로그를 다룹니다. 업스트림 키는 플러그인 설정에서 입력하고 채팅에 쓰지 마세요.",
+  "tools": {
+    "approval_status": {
+      "description": "Magpie MCP 게이트웨이의/터널 상태, 승인 대기 수, 클라이언트 수를 읽습니다. 읽기 전용이며 승인, 거부, 규칙, 설정, 터널 변경은 사용자가 콘솔 페이지에서 직접 해야 합니다."
+    }
+  }
+}
