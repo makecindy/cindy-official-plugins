@@ -16,6 +16,7 @@
 | 用户说"当前包体版本号 / 当前包体 / 包体版本" | Windows 直接看 `list-pc-packages` 的 `current_package_id`;其它类型列全部候选后让用户确认 |
 | 明确说 APK / Windows / H5 / 小游戏 / TapTap 制造 | 直接查该类型的 `list-*` 并解释状态 |
 | 上传单个 APK / PC / H5 / 小游戏包 | 转 materials 手册执行对应 upload shortcut |
+| 小游戏产物建开发版本 | `package-management +create-mini-app-version`，见 [Instant 版本流程](taptap-suite/references/taptap-package-management/references/mini-app-version-workflow.md) |
 | 上传目录、混合 zip 或多种本地物料 | 转 materials 手册盘点并逐项上传 |
 | 创建或更新 TapTap 制造包 | CLI 不上传;提供 TapTap 制造官方入口 `https://maker.taptap.cn/`(单独一行输出);完成后回 CLI 查询并编辑资料 |
 | 把某个包设为资料页主包体 | 转 app-edit 手册;Spark 使用 `app +bind-spark-version`,其它类型按槽位契约使用 `app select-package` |
@@ -48,7 +49,7 @@ call_tool(name:"schema", args:{_positional:["package-management","get-test-qr-co
 | 类型 | 列表命令 | 本手册能做 | 不能做 / 转交 |
 | --- | --- | --- | --- |
 | APK | `package-management list-apk-packages` | 查包体库、版本、包名、大小、配置状态 | 资料页主包体、提审、上线 |
-| Windows | `package-management list-pc-packages` | 查 PC 包状态、当前默认包体、分支（0=默认包体/1=游戏本体/2=启动器） | Windows 包体绑定、资料字段、发布动作 |
+| Windows | `package-management list-pc-packages` | 查 PC 包状态、当前默认包体、分支（0=默认包体/1=游戏本体/2=启动器）及 `launch_configs` | Windows 包体绑定、资料字段、发布动作 |
 | H5 | `package-management list-h5-packages` | 查 H5 版本、屏幕方向、是否发布中 | H5 主包体绑定、审核发布 |
 | 小游戏 | `package-management list-mini-app-packages` | 查开发/审核/线上版本、包体大小与时间 | 分包测试(见下方能力开通分支);上传转 materials 手册 |
 | TapTap 制造 | `package-management list-spark-versions` | 查地图版本、大小、是否为当前线上 | 创建/更新包体 → TapTap 制造(官方入口 `https://maker.taptap.cn/`) |
@@ -71,6 +72,7 @@ call_tool(name:"schema", args:{_positional:["package-management","get-test-qr-co
 - 开通状态只看 `package-management list-mini-app-packages`:明确报「小游戏功能尚未开通」才判为未开通,返回列表(含空列表)即已开通;权限、网络等其它查询失败只说明本次无法确认,并按实际错误处理。`available_package_types` 不含 `mini_app` 不等于未开通(它还叠了创建声明与附加用途,见 [固定包体类型边界](taptap-suite/references/package-type-boundary.md)),开通后不要再用它验证。
 - H5 查询失败时不要调用小游戏开通工具;H5 和小游戏是不同能力。
 - TapTap 制造包体全部由 Maker 传入;CLI 不提供 Spark 包体上传或更新能力。用户要创建、构建或更新 Maker 包体时,必须引导到 `https://maker.taptap.cn/`(单独一行输出),完成后再用 CLI 查询已有版本或继续资料编辑。
+- 小游戏产物建开发版本时,先用 `upload-mini-app-package` 拿 `artifactId` / `taskId`,再用 `package-management +create-mini-app-version`;版本名须三段 `x.y.z`,预览、提交、重试复用同一 `idempotency_key`。`submitted_readback_pending` 时不重复提交,先查 `list-mini-app-packages`;失败与二维码规则见 [Instant 版本流程](taptap-suite/references/taptap-package-management/references/mini-app-version-workflow.md)。
 - 用户要上传 Tap 小游戏包时,走 materials 手册的 `upload-mini-app-package`;上传成功后不得再调用 `complete-mini-app-package-upload`。`artifact_only` 表示产物尚未创建包体记录,不是上传未完成;产物句柄解释与交接见 [小游戏交接](taptap-suite/references/taptap-materials/references/mini-app-handoff.md),不能用重复 complete 代替查询。当前接口不返回页面路径,不要自行补全或拼接页面路径。
 - 历史 `mini-app-upload` 任务先用 `task +list|get` 诊断;用户明确要求恢复时可执行 `task +resume`,其下一步是否可执行完全由当前 Catalog 的 `enabled` / `disabled_reason` 决定。
 
@@ -89,6 +91,7 @@ call_tool(name:"schema", args:{_positional:["package-management","get-test-qr-co
 | Reference | 什么时候读 | 读取方式 |
 | --- | --- | --- |
 | package management diagnostics | 解释复杂包体状态、自测二维码、小游戏/H5/TapTap 制造分支 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-package-management/references/package-management-diagnostics.md"})` |
+| mini app version workflow | 小游戏目录上传产物后创建开发版本、读回与自测二维码 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-package-management/references/mini-app-version-workflow.md"})` |
 
 ## 不在本手册范围
 

@@ -11696,7 +11696,13 @@ var FeishuFollow = (function () {
   function addTopicRoots(cursor, items) {
     var topics = Object.assign(Object.create(null), cursor.topics);
     items.forEach(function (item) {
-      if (!item || item.deleted || !item.thread_id || item.root_id || item.parent_id) return;
+      if (!item || item.deleted || !item.thread_id) return;
+      // A topic can start at a quoted reply whose root_id and parent_id still refer to the quote.
+      if (item.thread_message_position != null) {
+        if (item.thread_message_position !== '-1') return;
+      } else if (item.message_position === '-3' || item.root_id || item.parent_id) {
+        return;
+      }
       var rootMs = parseMsgTimeMs(item);
       var existing = topics[item.thread_id];
       if (!existing || existing.rootMs <= rootMs) {

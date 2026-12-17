@@ -35,8 +35,10 @@ a second backend, so one plugin is enough for both terminal managers.
 ## Requirements
 
 - Herdr 0.9.5 or newer running on the same machine.
-- The Herdr socket under the user config directory (herdr.sock), or the path
-  given by HERDR_SOCKET_PATH.
+- The Herdr socket under the user config directory (`%APPDATA%\herdr\herdr.sock` on
+  Windows, `~/.config/herdr/herdr.sock` on Unix), or the path given by
+  `HERDR_SOCKET_PATH`. On Windows the plugin connects to Herdr's named pipe
+  automatically; the socket path is only the marker file.
 - tmux on the machine's `PATH` for the tmux half. If tmux is missing the tools
   return `available: false` with a hint instead of failing, and the panel says
   so — nothing else breaks.

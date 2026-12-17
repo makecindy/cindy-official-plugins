@@ -12052,6 +12052,47 @@ process.stdout.write('HTTP/2 200 OK\\r\\ncontent-type: application/json\\r\\n\\r
   invoke(2, /awaiting receipt/, [], push(other));
 });
 
+test('Actions precheck bounds the whole serial read so a hanging request still saves backoff', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'actions-budget-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const calls = join(dir, 'calls.log');
+  const mock = join(dir, 'gh.cjs');
+  writeFileSync(join(dir, 'gh'), `#!/bin/sh
+exec "$ACTIONS_TEST_NODE" "$ACTIONS_TEST_GH" "$@"
+`, { mode: 0o700 });
+  const sha = 'a'.repeat(40);
+  writeFileSync(mock, `const fs = require('node:fs');
+const address = process.argv[3];
+fs.appendFileSync(${JSON.stringify(calls)}, address + '\\n');
+if (address.endsWith('/pending_deployments')) setTimeout(() => {}, 30000);
+else setTimeout(() => {
+  const body = address.includes('/jobs')
+    ? { total_count: 101, jobs: Array.from({ length: address.endsWith('page=1') ? 100 : 1 }, (_, i) => ({ id: i + 1, status: 'queued', steps: [] })) }
+    : { id: 42, run_attempt: 1, status: 'waiting', head_sha: '${sha}' };
+  process.stdout.write('HTTP/2 200 OK\\r\\ncontent-type: application/json\\r\\n\\r\\n' + JSON.stringify(body));
+}, 300);
+`);
+  const script = fileURLToPath(new URL('../cindy-github/skills/pr/scripts/actions-heartbeat-gate.mjs', import.meta.url));
+  const { default: state } = await import('../cindy-github/skills/pr/scripts/lib/actions-gate-state.cjs');
+  state.saveState(dir, 'test-card', {repo:'octo/repo',runId:42,sha,scheduleId:'rule-schedule',rule:'exceptions',knownNotices:[]});
+  const invoke = () => spawnSync(process.execPath, [script, 'test-card', '--subscription'], {
+    input: JSON.stringify({event:'schedule-pre-run',scheduleId:'rule-schedule',runId:'tick-1'}),
+    cwd: dir, encoding: 'utf8', timeout: 12000, env: { ...process.env, HOME: dir, CINDY_PR_STATE_DIR: dir,
+      CINDY_ACTIONS_OBSERVE_TIMEOUT_MS: '4000', PATH: dir + ':' + process.env.PATH,
+      ACTIONS_TEST_NODE: process.execPath, ACTIONS_TEST_GH: mock },
+  });
+  const started = Date.now();
+  const out = invoke();
+  assert.equal(out.status, 1, out.stderr + out.stdout);
+  assert.match(out.stdout, /rule or observation failed/);
+  assert.ok(Date.now() - started < 10000, 'the last request must only get what is left of the budget');
+  assert.equal(readFileSync(calls, 'utf8').trim().split('\n').length, 4);
+  const record = state.readDecision(dir, 'test-card', 'rule-schedule');
+  assert.equal(record.failures, 1);
+  assert.ok(record.retryAt > started);
+  assert.match(invoke().stdout, /retry deferred/);
+});
+
 test('Actions cardEnabled=false suppresses new cards and schedules globally or per-repo while keeping existing card_id refreshes working', async () => {
   // 1) Global cardEnabled=false returns concise plain-text summary without card-update or schedule.
   {
@@ -14765,6 +14806,265 @@ test('a partial PR reply window is surfaced separately from script errors', asyn
   assert.equal(opened.reply.result.follow_rule_issue, 'snapshot-truncated');
   assert.match(rt.lastCard(opened.callId).html, /部分行内回复读不到/);
   assert.doesNotMatch(rt.lastCard(opened.callId).html, /规则脚本未能完成检查/);
+});
+
+function gatedPrCreates({ create, fetchPr, settings, ...options } = {}) {
+  const scheduler = followScheduler({ supportsDedicatedSession: true });
+  const call = scheduler.hostApi.host.call;
+  const stats = { requests: [], bytes: 0, peakHttp: 0, peakCreates: 0, creates: [] };
+  let http = 0;
+  let creating = 0;
+  scheduler.hostApi.host.call = async (server, tool, args) => {
+    const send = () => call(server, tool, args);
+    if (tool !== 'schedule_create') return send();
+    const number = Number(args.prTrigger.url.split('/').at(-1));
+    stats.creates.push(number);
+    stats.peakCreates = Math.max(stats.peakCreates, ++creating);
+    try { return await create(number, send, args); }
+    finally { creating--; }
+  };
+  const rt = createPrRuntime({
+    ...options,
+    hostApi: scheduler.hostApi,
+    kv: { prCard: { autoFollow: true, ...settings } },
+    async github(request) {
+      const { owner, name, number } = JSON.parse(request.body).variables;
+      stats.requests.push(number);
+      stats.peakHttp = Math.max(stats.peakHttp, ++http);
+      try {
+        if (fetchPr) await fetchPr(number);
+        const response = prGraphql({ owner, repo: name, number })(request);
+        stats.bytes += Buffer.byteLength(response.body);
+        return response;
+      } finally { http--; }
+    },
+  });
+  const card = (pr, session = 's' + pr, extra = {}) => rt.tool({
+    repo: 'octo/repo', pr, session_context: { session_id: session }, ...extra,
+  });
+  return { rt, stats, scheduler, card };
+}
+
+test('pr_card drains independent PRs during schedule_create without extra GitHub traffic or a premature receipt', async (t) => {
+  const gate = deferred();
+  let now = 1_800_000_000_000;
+  const starts = [];
+  const { card, stats, scheduler } = gatedPrCreates({
+    now: () => now,
+    async create(_, send) { await gate.promise; return send(); },
+    fetchPr() { starts.push(now); },
+  });
+  const completed = [];
+  const first = card(101, 'a', { published: true }).then(r => { completed.push(101); return r; });
+  await flushAsync();
+  assert.deepEqual(stats.creates, [101]);
+  const start = now;
+  const others = [102, 103, 104].map(n => card(n).then(r => { completed.push(n); return r; }));
+  let before;
+  try {
+    await flushAsync();
+    before = [...completed];
+    now += 60_000; // Advance the simulated clock only for work still stuck behind the host.
+  } finally {
+    gate.resolve();
+    await Promise.all([first, ...others]);
+  }
+  const waits = starts.slice(1).map(ms => ms - start);
+  t.diagnostic(JSON.stringify({ before, waits, ...stats }));
+  assert.deepEqual(before, [102, 103, 104]);
+  assert.deepEqual(waits, [0, 0, 0]);
+  assert.equal((await first).reply.result.follow_state, 'active');
+  for (const other of others) assert.equal((await other).reply.result.stage, 'open');
+  assert.deepEqual(stats.requests, [101, 102, 103, 104]);
+  assert.equal(stats.bytes, stats.requests.reduce((sum, number) => sum + Buffer.byteLength(
+    prGraphql({ number })({ url: 'https://api.github.com/graphql', body: JSON.stringify({ variables: { owner: 'octo', name: 'repo', number } }) }).body
+  ), 0));
+  assert.equal(stats.peakHttp, 1);
+  assert.deepEqual(stats.creates, [101]);
+  assert.equal(scheduler.rows.size, 1);
+});
+
+test('pr_card bounds pending creates, resumes either receipt first and fences later settings writes', async () => {
+  for (const first of [1, 2]) {
+    const gates = { 1: deferred(), 2: deferred() };
+    const { card, rt, stats, scheduler } = gatedPrCreates({
+      async create(n, send) {
+        const result = await send();
+        await gates[n].promise;
+        if (n === 1) throw new Error('lost receipt');
+        return result;
+      },
+    });
+    const done = [];
+    const tasks = [1, 2, 3].map(n => card(n, 's' + n, { published: n !== 3 }).then(r => { done.push(n); return r; }));
+    const read = rt.tool({}, 'pr_follow_settings');
+    const write = rt.tool({ auto_follow: false }, 'set_pr_follow_settings');
+    const after = card(4, 's4', { published: true });
+    try {
+      await flushAsync();
+      assert.deepEqual([...stats.creates], [1, 2]);
+      assert.deepEqual([...stats.requests], [1, 2]);
+      assert.equal((await read).reply.result.settings.auto_follow, true);
+      gates[first].resolve();
+      await flushAsync();
+      assert.deepEqual(done, [first, 3]);
+      assert.equal(rt.kv.prCard.autoFollow, true);
+    } finally {
+      gates[1].resolve();
+      gates[2].resolve();
+      await Promise.all([...tasks, read, write, after]);
+    }
+    assert.equal((await after).reply.result.settings.auto_follow, false);
+    for (const p of tasks.slice(0, 2)) assert.equal((await p).reply.result.follow_state, 'active');
+    assert.equal(stats.peakCreates, 2);
+    assert.equal(stats.peakHttp, 1);
+    assert.deepEqual(stats.creates, [1, 2]);
+    assert.equal(scheduler.rows.size, 2);
+  }
+});
+
+test('pr_card holds conflicts and later cards behind a pending create, including aliases and hidden owners', async () => {
+  for (const conflict of ['same PR', 'same session', 'alias', 'peer', 'truncated', 'click', 'dedicated']) {
+    const gate = deferred();
+    const { card, rt, stats, scheduler } = gatedPrCreates({
+      listTruncated: conflict === 'truncated',
+      settings: { independentFollow: conflict === 'dedicated' },
+      async create(_, send) { await gate.promise; return send(); },
+    });
+    const ask = await rt.tool({ repo: 'octo/repo', head: 'feature' });
+    const alias = await rt.tool({ card_id: ask.callId, to_latest: true });
+    if (conflict === 'peer') await card(12, 's1');
+    stats.requests.length = 0;
+    const a = card(11, 's1', { card_id: alias.callId, published: true });
+    await flushAsync();
+    const b = conflict === 'click' ? rt.click(alias.callId, 'pr:refresh', { clickId: 'pending-click' })
+      : conflict === 'same PR' ? card('https://github.com/OCTO/Repo/pull/011', 's2', { published: true })
+      : conflict === 'same session' ? card(12, 's1')
+      : conflict === 'alias' ? rt.tool({ card_id: alias.callId, renamed: true })
+      : card(12, 's2');
+    const tail = card(13);
+    try {
+      await flushAsync();
+      assert.deepEqual(stats.creates, [11], conflict);
+      assert.deepEqual([...stats.requests], [11], conflict);
+      assert.equal(rt.sent.some(m => m.clickId === 'pending-click'), false);
+    } finally {
+      gate.resolve();
+      await Promise.all([a, b, tail]);
+    }
+    assert.equal((await a).reply.result.follow_state, 'active', conflict);
+    assert.equal((await tail).reply.result.stage, 'open');
+    assert.equal(scheduler.rows.size, 1);
+    if (conflict === 'same PR') assert.equal((await b).reply.result.disposition, 'existing_task');
+    if (conflict === 'alias') assert.equal(JSON.parse(rt.files.get(`pr-cards/${ask.callId}.json`)).renamed, true);
+    if (conflict === 'click') assert.ok(rt.sent.some(m => m.clickId === 'pending-click' && m.status === 'done'));
+  }
+});
+
+test('pr_card protects the parked record and its anchor through pruning and reports a rejected create once', async () => {
+  const gate = deferred();
+  const { card, rt, stats } = gatedPrCreates({
+    realStatMeta: true,
+    async create() { await gate.promise; throw new Error('scheduler unavailable'); },
+  });
+  const ask = await rt.tool({ repo: 'octo/repo', head: 'feature' });
+  const alias = await rt.tool({ card_id: ask.callId, to_latest: true });
+  const a = card(11, 's1', { card_id: alias.callId, published: true });
+  await flushAsync();
+  for (let i = 0; i < 1000; i++) {
+    rt.files.set(`pr-cards/old-${i}.json`, JSON.stringify({ id: 'old-' + i, repo: 'o/r', stage: 'open', pr: { number: i + 1 } }));
+  }
+  const b = card(12);
+  try {
+    await flushAsync();
+    assert.ok(rt.files.size <= 1000);
+    assert.equal(JSON.parse(rt.files.get(`pr-cards/${ask.callId}.json`)).scheduleAction, 'start');
+    assert.equal(JSON.parse(rt.files.get(`pr-cards/${alias.callId}.json`)).alias, ask.callId);
+  } finally {
+    gate.resolve();
+    await Promise.all([a, b]);
+  }
+  assert.equal((await a).reply.result.follow_state, 'failed');
+  assert.equal((await b).reply.result.stage, 'open');
+  assert.deepEqual(stats.creates, [11]);
+});
+
+test('pr_card resumes before settings writes and only runs a validated model fallback after reacquiring the card slot', async () => {
+  const first = deferred(), fallback = deferred(), http = deferred();
+  const { card, rt, stats, scheduler } = gatedPrCreates({
+    settings: { followModel: { route: { agentKind: 'codex', providerId: 'openai-sub', model: 'gpt-6.2-sol', effort: 'high', fastMode: false, modelGroup: 'pr-follow' }, label: 'PR' } },
+    async fetchPr(n) { if (n === 12) await http.promise; },
+    async create(_, send, args) {
+      if (args.modelGroup) {
+        await first.promise;
+        const error = { ok: false, errorCode: 'INVALID_ARGS', data: { validation_errors: [{ code: 'unrecognized_keys', keys: ['modelGroup'], path: [], message: 'Invalid input' }] } };
+        return { content: [{ type: 'text', text: JSON.stringify(error) }] };
+      }
+      await fallback.promise;
+      return send();
+    },
+  });
+  const a = card(11, 's1', { published: true });
+  const b = card(12), c = card(13);
+  const write = rt.tool({ auto_follow: false }, 'set_pr_follow_settings');
+  try {
+    await flushAsync();
+    assert.deepEqual([...stats.requests], [11, 12]);
+    const calls = scheduler.calls.length;
+    first.resolve();
+    await flushAsync();
+    assert.equal(scheduler.calls.length, calls);
+    http.resolve();
+    await flushAsync();
+    assert.deepEqual(stats.creates, [11, 11]);
+    assert.deepEqual(stats.requests, [11, 12, 13]);
+    assert.equal(rt.kv.prCard.autoFollow, true);
+  } finally {
+    first.resolve();
+    http.resolve();
+    fallback.resolve();
+    await Promise.all([a, b, c, write]);
+  }
+  assert.equal((await a).reply.result.follow_state, 'active');
+  assert.equal(scheduler.rows.size, 1);
+  assert.equal(rt.kv.prCard.autoFollow, false);
+});
+
+test('pr_card rejects a mismatched borrowed response and a stale publish grant after an account change', async () => {
+  const gate = deferred();
+  let channel;
+  const { rt, card, stats } = gatedPrCreates({
+    BroadcastChannel: class { constructor() { channel = this; } postMessage() {} },
+    async create(_, send) { await gate.promise; return send(); },
+  });
+  const ask = await rt.tool({ repo: 'octo/repo', head: 'feature' });
+  const path = `pr-cards/${ask.callId}.json`;
+  const record = JSON.parse(rt.files.get(path));
+  record.overrides = { autoMerge: { enabled: true, pendingPublish: true, actor: 'alice' } };
+  rt.files.set(path, JSON.stringify(record));
+  const a = card(11, 's1', { card_id: ask.callId, published: true });
+  await flushAsync();
+  assert.deepEqual(stats.creates, [11]);
+  rt.setGithub(request => {
+    channel.onmessage({ data: { type: 'auth-changed' } });
+    const response = prGraphql({ number: 12 })(request);
+    const body = JSON.parse(response.body);
+    body.data.repository.pullRequest.number = 11;
+    return jsonResponse(body);
+  });
+  const b = card(12);
+  try {
+    await flushAsync();
+    assert.equal(rt.sent.filter(m => m.type === 'tool-result').at(-1).ok, false);
+  } finally {
+    gate.resolve();
+    await Promise.all([a, b]);
+  }
+  assert.equal((await b).reply.ok, false);
+  assert.equal(rt.files.has(`pr-cards/${(await b).callId}.json`), false);
+  assert.equal((await a).reply.result.follow_state, 'active');
+  assert.equal(JSON.parse(rt.files.get(path)).overrides?.autoMerge, undefined);
+  assert.deepEqual(stats.creates, [11]);
 });
 
 test('pr_follow_settings bypasses slow pr_card, queued pr_card, slow pr:refresh, and wake scan without HOL blocking', async () => {

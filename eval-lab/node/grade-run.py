@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 import time
+from cow_copy import copy_file_cow
 from verified_grader import read_entry, execute_entry
 
 
@@ -71,7 +72,7 @@ def main():
         attempt = pathlib.Path(tempfile.mkdtemp(prefix='grading-', dir=directory))
         snapshot, output = attempt / 'submission', attempt / 'external-grade.json'
         # Preserve links without following them; the snapshot check below refuses them.
-        shutil.copytree(source, snapshot, symlinks=True)
+        shutil.copytree(source, snapshot, symlinks=True, copy_function=copy_file_cow)
         hashes(snapshot)
         context = {'receipt': receipt, 'gradingStartedAt': int(time.time() * 1000)}
         publish(attempt / 'grading-context.json', context)

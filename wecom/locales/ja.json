@@ -1,0 +1,68 @@
+{
+  "name": "WeCom（企業微信）",
+  "description": "WeCom スマートボットを接続し、連絡先、メッセージ、文書、表、予定、会議、ToDo、メール、ドライブを Cindy から直接操作できます。既存ボット、認可リンク、QR 作成に対応し、権限は WeCom 側で管理されます。※WeCom の仕様により個人・グループのチャット履歴は取得できず、送信は本人名義ではなくボット名義で対話済みチャットのみ対象です。",
+  "whenToUse": "WeCom の連絡先、メッセージ、文書、表、予定、会議、ToDo、メール、ドライブの操作、リンクからの直接閲覧、同僚への協力依頼、返信の自動フォローアップに利用します。プラグイン設定でスマートボットを接続してください。",
+  "tools": {
+    "list_tools": {
+      "description": "WeCom の操作カテゴリを表示します。カテゴリを指定すると操作、パラメータ、利用ルールが表示されます。"
+    },
+    "call_tool": {
+      "description": "一覧から操作を実行します。ボットの認証情報または認可リンクで WeCom に直接接続し、連絡先・メッセージ・文書・予定・会議・ToDo・メール・ドライブを扱います。書き込みや送信は事前に確認し、結果が不明なら WeCom で照合してください。50 KiB を超える結果は可能なら作業領域の JSON に保存します。"
+    },
+    "help_prepare": {
+      "description": "現在のタスクへの協力依頼を準備します。helping マニュアルを読み、UUID v4 と短い要約、Cindy の正式な招待情報を渡してください。ユーザーが確認してコピーし WeCom で転送します。"
+    },
+    "help_attach_invitation": {
+      "description": "現在のタスクの下書きに create_shared_task_invitation の正式な応答を追加します。sessionId を sourceSessionId に割り当て、残りの値をそのまま渡します。"
+    },
+    "help_get": {
+      "description": "元のリクエスト ID から、現在のタスクの依頼下書きを開きます。"
+    },
+    "help_read_form": {
+      "description": "協力依頼カード専用。現在のフォームとプレビューを読み込みます。"
+    },
+    "help_review": {
+      "description": "協力依頼カード専用。補足を保存し、転送用の本文とリンクをプレビューします。"
+    },
+    "follow_card": {
+      "description": "会話で「WeCom タスクフォローアップ」カードを開始・更新します（follow-up マニュアル参照）。対話済みチャットへ依頼を送った後、返信を待って作業を再開したいときに呼び出します。必要時のみ WebSocket に接続し、同一ボットの競合を検知すると再接続を停止して通知します。完了時は finish=true。"
+    },
+    "follow_settings": {
+      "description": "ローカルに保存された WeCom フォローアップの既定設定、現在タスクのカード一覧、WebSocket 監視状態を読み取ります。"
+    },
+    "set_follow_settings": {
+      "description": "ローカルに保存された WeCom フォローアップの既定設定（auto_start / max_turns / duration_hours / auto_reply / pause_on_self_reply）を更新します。"
+    },
+    "follow_read_replies": {
+      "description": "WeCom フォローアップ中に WebSocket で受信・キャッシュした返信本文を読み取ります（card_id または chat_id 指定）。WeCom には履歴取得 API がないため、イベント起動後はまず本ツールを呼び出してください。"
+    }
+  },
+  "node": {
+    "secretBindings": {
+      "wecom_mcp_1": {
+        "label": "WeCom 認可 1",
+        "hint": "プラグイン設定に保存し、この端末から WeCom への接続にのみ使います。"
+      },
+      "wecom_mcp_2": {
+        "label": "WeCom 認可 2",
+        "hint": "プラグイン設定に保存し、この端末から WeCom への接続にのみ使います。"
+      },
+      "wecom_mcp_3": {
+        "label": "WeCom 認可 3",
+        "hint": "プラグイン設定に保存し、この端末から WeCom への接続にのみ使います。"
+      },
+      "wecom_mcp_4": {
+        "label": "WeCom 認可 4",
+        "hint": "プラグイン設定に保存し、この端末から WeCom への接続にのみ使います。"
+      }
+    }
+  },
+  "network": {
+    "secrets": {
+      "wecom_mcp_token": {
+        "label": "WeCom MCP Bearer トークン",
+        "hint": "WeCom の MCP が Bearer 認証を使用する場合のみ入力します。"
+      }
+    }
+  }
+}

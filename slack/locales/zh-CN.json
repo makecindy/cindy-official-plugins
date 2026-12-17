@@ -1,0 +1,45 @@
+{
+  "name": "Slack",
+  "description": "独立连接一个或多个 Slack 工作区：直接打开 Slack 链接、搜索消息与文件、阅读频道/私信/线程、查看图片、下载或上传附件、发送消息与加表情回应。多台电脑可独立使用，不影响 Slack IM 机器人绑定。",
+  "whenToUse": "需要读取 Slack 消息或线程链接、搜索 Slack 聊天记录与文件、查看频道或私信历史、查同事信息、看图、下载/上传附件、发 Slack 消息或加表情回应时使用。多机共用且与 Slack IM 机器人解耦，需先在「插件」→「Slack」或对话授权卡中连接工作区。",
+  "network": {
+    "secrets": {
+      "slack_account": {
+        "label": "Slack 账号",
+        "hint": "通过 Cindy 官方 Slack 授权连接工作区，支持多工作区与多设备独立使用；令牌由 Cindy 加密托管并自动刷新。"
+      }
+    }
+  },
+  "tools": {
+    "slack_accounts": {
+      "description": "列出当前已连接的 Slack 工作区账号（id、工作区与用户名、状态、是否默认）。多工作区场景先调此工具获取 account id；传入 verify=true 时会实时调用 auth.test 校验连接可用性。"
+    },
+    "slack_open_url": {
+      "description": "直接解析并读取一条 Slack 网页消息或线程链接（https://<workspace>.slack.com/archives/<channel_id>/p<ts>?thread_ts=...），返回目标消息、频道信息、线程回复及发信人名称，适合用户直接贴 Slack 链接时一键读取。"
+    },
+    "slack_search": {
+      "description": "在已连接的 Slack 工作区中搜索消息或文件。支持 Slack 原生搜索修饰符（in:#频道、from:@用户、after:YYYY-MM-DD、before:YYYY-MM-DD、has:link、is:thread 等）。"
+    },
+    "slack_channels": {
+      "description": "列出当前 Slack 账号可访问的频道与私信列表（支持按名称过滤），或传入 channel_id 查看单个频道详情与成员列表。"
+    },
+    "slack_history": {
+      "description": "读取指定 Slack 频道/私信的近期消息历史，或传入 thread_ts 读取某条线程的全部回复。支持时间区间（oldest / latest）、分页和自动解析发信人姓名。"
+    },
+    "slack_users": {
+      "description": "查询 Slack 工作区成员：可按 user_id 精确查详情、按 email 查找，或按关键词/分页列出工作区成员。"
+    },
+    "slack_files": {
+      "description": "查看或下载 Slack 附件：list 列出文件、info 查看文件元信息、view_image 拉取图片并存入 Cindy 媒体库返回可展示的受管地址、download 将附件直接保存到本地目录（需通过 ghost_call 顶层 save_dir 指定目标目录）。"
+    },
+    "slack_send_message": {
+      "description": "以已授权的 Slack 用户身份发送、编辑或删除消息（action=send/update/delete）。必须基于用户明确意图执行。发送私信时可传 user_ids 自动打开或定位私信会话。返回严格的三态结果 execution（executed / not_executed / unknown）；若为 unknown 严禁盲目重试，应先查 slack_history 核对是否已发出。"
+    },
+    "slack_react": {
+      "description": "查看或增删 Slack 消息的表情回应（action=get/add/remove）。add 与 remove 必须基于用户明确意图执行，并返回严格三态 execution（executed / not_executed / unknown）；unknown 时先用 action=get 核对，不要盲目重试。"
+    },
+    "slack_upload_file": {
+      "description": "上传并分享单个本地文件到 Slack 频道、私信或线程。调用方须将单个本地文件绝对路径通过 ghost_call 顶层 dir 参数交付（由 Cindy 宿主生成一次性过户票据）。必须基于用户明确意图执行，并返回严格三态 execution（executed / not_executed / unknown）；unknown 时先查 slack_history / slack_files 核对，不要盲目重试。"
+    }
+  }
+}

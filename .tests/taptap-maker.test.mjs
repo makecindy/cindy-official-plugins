@@ -656,7 +656,7 @@ test('account commands retain their existing output limit', async () => {
 test('manifest、手动安装策略和官方 Runtime 版本保持一致', () => {
   assert.equal(manifest.id, 'taptap-maker');
   assert.equal(manifest.author, 'Cindy');
-  assert.equal(manifest.version, '2.1.34');
+  assert.equal(manifest.version, '2.1.36');
   assert.equal(manifest.minCindyVersion, '0.1.64');
   assert.match(
     manifest.tools.find((tool) => tool.name === 'maker_build').description,
@@ -703,7 +703,7 @@ test('manifest、手动安装策略和官方 Runtime 版本保持一致', () => 
   assert.match(consoleTool.description, /不自动构建、提交或安装游戏运行环境/);
   assert.deepEqual(provisioning.ghosts['taptap-maker'], { audience: { emails: [] } });
   assert.equal(vendorPackage.name, '@taptap/maker');
-  assert.equal(vendorPackage.version, '0.0.43');
+  assert.equal(vendorPackage.version, '0.0.46');
   assert.match(makerMcpSource, /TAPTAP_MAKER_DISTRIBUTION = 'cindy_plugin'/);
   assert.match(makerChildSource, /TAPTAP_MAKER_DISTRIBUTION = 'cindy_plugin'/);
   const statusTool = manifest.tools.find((tool) => tool.name === 'maker_status');
@@ -3425,14 +3425,15 @@ test('识图恢复不因超限、未知或查询失败删除原 pendingId', asyn
       new Script(makerBundleFunction('createUiRecognitionUiWithHost')).runInContext(context);
       const node = { id: 'cut', uiRecognition: { pendingId: 'original-request' } };
       const document = { id: 'canvas', nodes: [node] };
-      const ui = context.createUiRecognitionUiWithHost({ current: () => document, store: {
+      const ui = context.createUiRecognitionUiWithHost({ current: () => document, remember() {}, changed() {}, save: async () => true, store: {
         recognitionStatus: async () => {
           if (status === 'lookup-failed') throw new Error('disconnected');
-          return { status, executionState: 'unknown' };
+          return { status, executionState: 'unknown', ...(status === 'unknown' ? { error: '仍在执行' } : {}) };
         },
       } });
-      assert.equal(await ui.recoverForRetry('cut', force), status === 'succeeded' ? 'released'
-        : ['pending', 'running'].includes(status) && !force ? 'waiting' : 'blocked');
+      const waiting = ['pending', 'running'].includes(status);
+      const expected = ['unknown', 'lookup-failed', 'failed'].includes(status) ? (status === 'failed' ? 'blocked' : 'blocked') : status === 'succeeded' ? 'released' : waiting && !force ? 'waiting' : waiting ? 'blocked' : 'released';
+      assert.equal(await ui.recoverForRetry('cut', force), expected, [status, force].join('/'));
       assert.equal(node.uiRecognition.pendingId, 'original-request');
     }
   }

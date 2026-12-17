@@ -136,8 +136,11 @@ call_tool(name:"upload", args:{_positional:["./image.png"], app_id:"<id>", devel
 ```text
 # 视频（预告片 / 实机录屏）→ 七牛直传，返回 videoId（后台转码）
 call_tool(name:"upload-video", args:{_positional:["<path>"], scene:"trailer", app_id:"<id>", developer_id:"<id>", dry_run:true})
-# PC 包（exe / zip）→ OSS 分片直传，返回 packageId（后台解析）
-call_tool(name:"upload-pc-package", args:{_positional:["./game.zip"], launch_exe:"game.exe", version:"1.0.0", app_id:"<id>", developer_id:"<id>", dry_run:true})
+# PC 包（exe / zip）→ OSS 分片直传，返回 packageId 与生效的 launch_configs（后台解析）
+# 上传前先向用户确认 launch_exe 与是否需要 launch_arg（不传会省略 args、不会自动沿用旧包）；
+# 常规迭代启动配置不变时，改用 inherit_launch_configs:true 沿用同分支上一个有效包的完整 launch_configs（与 launch_exe / launch_arg 互斥）。
+call_tool(name:"upload-pc-package", args:{_positional:["./game.zip"], launch_exe:"game.exe", launch_arg:["--windowed"], version:"1.0.0", app_id:"<id>", developer_id:"<id>", dry_run:true})
+call_tool(name:"upload-pc-package", args:{_positional:["<pc_zip>"], inherit_launch_configs:true, version:"1.0.1", app_id:"<id>", developer_id:"<id>", dry_run:true})
 # APK → OSS 表单直传，返回 apkId（后台解析包名 / 版本）
 call_tool(name:"upload-apk", args:{_positional:["./game.apk"], app_id:"<id>", developer_id:"<id>", dry_run:true})
 # H5 zip → OSS 表单直传 + 解析 + 创建 H5 version，返回 h5PackageId / h5VersionId

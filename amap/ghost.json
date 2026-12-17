@@ -1,0 +1,356 @@
+{
+  "schemaVersion": 3,
+  "minCindyVersion": "0.1.182",
+  "id": "amap",
+  "name": "高德地图",
+  "description": "搜索中国内地地点与周边，并行对比驾车、公交、骑行与步行路线，评估通勤延误，帮多人挑选公平会面地点，并查实时与预报天气。需自备高德 Web 服务密钥。",
+  "whenToUse": "搜索中国内地地点与周边商户、地址与坐标互查、比较驾车公交骑行步行路线、查询通勤延误、多人挑选会面地点、查看常用地点、查询城市实时或预报天气、按公网 IP 查城市时使用。",
+  "version": "1.0.0",
+  "author": "GaoWeiLiuXD",
+  "icon": "assets/icon.png",
+  "entry": "main.js",
+  "command": "amap",
+  "launch": "on-demand",
+  "settingsHtml": "settings.html",
+  "readme": {
+    "en": "README.md",
+    "zh-CN": "README.zh-CN.md"
+  },
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "manual": {
+    "items": [
+      {
+        "dir": "manual/amap",
+        "name": "amap",
+        "description": "高德地图多工具协作手册：地点消歧、自定义常用地点（@名称）规则、多模式路线对比、多人公平选址、通勤延误核对与位置隐私边界。"
+      }
+    ]
+  },
+  "node": {
+    "entry": "node/worker.cjs",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "on-demand",
+    "idleTimeoutSeconds": 120,
+    "secretBindings": [
+      {
+        "key": "amap_key",
+        "label": "高德 Web 服务密钥",
+        "hint": "请在高德开放平台控制台创建「Web 服务」类型的 Key。",
+        "url": "https://console.amap.com/dev/key/app",
+        "methods": [
+          "amap/query"
+        ]
+      }
+    ]
+  },
+  "setup": {
+    "requires": [
+      {
+        "anyOf": [
+          "secret:amap_key"
+        ]
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "saved_places",
+      "description": "读取用户在本机插件设置中保存的全部常用地点名称与地址/坐标（不联网）。在用户提到常用地点别名（如家、公司、健身房等）且不确定准确名称时调用。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
+    },
+    {
+      "name": "places",
+      "description": "按关键词搜索中国内地地点，或以指定 GCJ-02 坐标（或显式请求的 @常用地点名）为中心做周边搜索。返回 POI ID、名称、地址、坐标、直线距离与高德标注链接；直线距离不代表实际步行路程。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "keywords": {
+            "type": "string",
+            "description": "Search keyword such as a place name, brand, or category."
+          },
+          "city": {
+            "type": "string",
+            "description": "City name or city code to narrow search results."
+          },
+          "center": {
+            "type": "string",
+            "description": "Optional GCJ-02 longitude,latitude (<=6 decimals), or @<saved_place_name> (such as @home, @work, @家, @健身房) only when explicitly requested."
+          },
+          "radius": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50000,
+            "description": "Search radius in meters (default 1000). Requires center."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "description": "Maximum number of results to return (default 6)."
+          }
+        },
+        "required": [
+          "keywords"
+        ]
+      }
+    },
+    {
+      "name": "place_detail",
+      "description": "按高德地点 ID 查询详细资料，包括地址、坐标、电话、营业时间、评分、人均消费与高德标注链接。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Amap POI ID returned by places."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "geocode",
+      "description": "将详细中文地址转换为 GCJ-02 坐标与行政区编码（adcode）；返回多个候选时请先请用户确认具体地点。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Detailed street address or landmark."
+          },
+          "city": {
+            "type": "string",
+            "description": "Optional city name or city code."
+          }
+        },
+        "required": [
+          "address"
+        ]
+      }
+    },
+    {
+      "name": "reverse_geocode",
+      "description": "根据 GCJ-02 坐标（或显式请求的 @常用地点名）查询格式化地址、省市区与行政区编码（adcode）。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "type": "string",
+            "description": "GCJ-02 longitude,latitude (<=6 decimals), or @<saved_place_name>."
+          }
+        },
+        "required": [
+          "location"
+        ]
+      }
+    },
+    {
+      "name": "routes",
+      "description": "并行对比驾车、公交、骑行与步行路线，返回各方式耗时、距离、步行距离、换乘次数、票价、高德导航链接与不可用说明；支持按最快、少走路、少换乘排序，并可按基准时长与阈值判断通勤是否延误（不自动创建定时任务）。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "origin": {
+            "type": "string",
+            "description": "Origin GCJ-02 longitude,latitude (<=6 decimals), or @<saved_place_name>."
+          },
+          "destination": {
+            "type": "string",
+            "description": "Destination GCJ-02 longitude,latitude (<=6 decimals), or @<saved_place_name>."
+          },
+          "city": {
+            "type": "string",
+            "description": "Origin city name or city code. Required when transit is included."
+          },
+          "cityd": {
+            "type": "string",
+            "description": "Destination city name or city code for intercity transit."
+          },
+          "modes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "driving",
+                "walking",
+                "cycling",
+                "transit"
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 4,
+            "uniqueItems": true,
+            "description": "Travel modes to compare. Defaults to all 4 when city is given, or driving/walking/cycling without city."
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "fastest",
+              "least_walking",
+              "fewest_transfers"
+            ],
+            "description": "Ranking preference across modes and transit options (default fastest)."
+          },
+          "baseline_min": {
+            "type": "number",
+            "minimum": 0.01,
+            "maximum": 1440,
+            "description": "Typical commute duration in minutes. Must be provided together with delay_min."
+          },
+          "delay_min": {
+            "type": "number",
+            "minimum": 0.01,
+            "maximum": 1440,
+            "description": "Extra minutes above baseline_min required to mark delayed=true. Does not schedule reminders."
+          }
+        },
+        "required": [
+          "origin",
+          "destination"
+        ]
+      }
+    },
+    {
+      "name": "distance",
+      "description": "批量测量最多 5 个起点到同一终点的直线、驾车或步行距离与预计耗时。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "origins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 5,
+            "description": "1 to 5 origin coordinates (GCJ-02 longitude,latitude) or @<saved_place_name>."
+          },
+          "destination": {
+            "type": "string",
+            "description": "Destination GCJ-02 longitude,latitude (<=6 decimals), or @<saved_place_name>."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "straight",
+              "driving",
+              "walking"
+            ],
+            "description": "Distance calculation mode (default driving)."
+          }
+        },
+        "required": [
+          "origins",
+          "destination"
+        ]
+      }
+    },
+    {
+      "name": "meetup",
+      "description": "同城多人公平选址：对比 2–4 个起点到 2–4 个候选地点的路线耗时（最多 16 次查询），按最慢到达者耗时最短优先、总耗时次之排序，数据不全的候选单列不参与排名。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "origins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 2,
+            "maxItems": 4,
+            "description": "2 to 4 distinct starting coordinates (GCJ-02) or @<saved_place_name>."
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 2,
+            "maxItems": 4,
+            "description": "2 to 4 distinct same-city candidate POI coordinates (GCJ-02) from places."
+          },
+          "city": {
+            "type": "string",
+            "description": "City name or city code. Required when mode is transit."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "driving",
+              "walking",
+              "cycling",
+              "transit"
+            ],
+            "description": "Travel mode used to evaluate every person's trip."
+          }
+        },
+        "required": [
+          "origins",
+          "candidates",
+          "mode"
+        ]
+      }
+    },
+    {
+      "name": "ip_city",
+      "description": "仅按用户主动提供的公网 IPv4 地址查询所属省市与 adcode（城市级精度），拒绝私网地址且不读取本机位置。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ip": {
+            "type": "string",
+            "description": "Explicitly supplied public IPv4 address."
+          }
+        },
+        "required": [
+          "ip"
+        ]
+      }
+    },
+    {
+      "name": "weather",
+      "description": "按行政区编码（adcode）或城市名称查询高德实时天气与未来多日预报。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "city": {
+            "type": "string",
+            "description": "Amap district adcode (recommended, e.g. 310000) or Chinese city name."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "both",
+              "live",
+              "forecast"
+            ],
+            "description": "Return real-time weather (live), multi-day forecast (forecast), or both (default both)."
+          }
+        },
+        "required": [
+          "city"
+        ]
+      }
+    }
+  ]
+}

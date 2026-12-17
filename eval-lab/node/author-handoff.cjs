@@ -16,15 +16,28 @@ module.exports=({base,within,files,read,write,id,validateSpec})=>{
   const verifyInputs=async target=>{for(const name of inputs){const file=await within(target,name);if(!(await fs.readFile(file)).equals(await fs.readFile(await within(d,name))))throw Error('Author source records changed');}};
   try{await fs.stat(dest);await verifyInputs(dest);return {directory:dest};}catch(e){if(e.code!=='ENOENT')throw e;}
   const tmp=await fs.mkdtemp(path.join(root,'.eval-author-'));
-  try{for(const name of inputs)await fs.copyFile(await within(d,name),path.join(tmp,name));await verifyInputs(tmp);await fs.rename(tmp,dest);}finally{await fs.rm(tmp,{recursive:true,force:true});}
+  try{
+   for(const name of inputs)await fs.copyFile(await within(d,name),path.join(tmp,name));
+   for(const name of outputs){
+    const src=await within(d,name);
+    let st;try{st=await fs.lstat(src);}catch(e){if(e.code==='ENOENT')continue;throw e;}
+    if(st.isSymbolicLink())throw Error('Symlink refused');
+    if(st.isDirectory())await fs.cp(src,path.join(tmp,name),{recursive:true,errorOnExist:true,force:false});
+    else if(st.isFile())await fs.copyFile(src,path.join(tmp,name));
+   }
+   await verifyInputs(tmp);
+   await fs.rename(tmp,dest);
+  }finally{await fs.rm(tmp,{recursive:true,force:true});}
   return {directory:dest};
  }
  async function collect(p){
   const d=await draft(p),binding=await read(await within(d,'handoff.json'));
   if(binding.taskId!==p.taskId||binding.workspace!==await workspace(p))throw Error('Author task identity changed');
-  const result=await within(d,'authored');
-  try{await fs.stat(result);return {directory:result};}catch(e){if(e.code!=='ENOENT')throw e;}
+  const result=await within(d,'authored'),force=p.force===true;
+  let existingResult=false;
+  try{await fs.stat(result);existingResult=true;if(!force)return {directory:result};}catch(e){if(e.code!=='ENOENT')throw e;}
   const source=(await stage(p)).directory,tmp=await fs.mkdtemp(path.join(d,'.authored-'));
+  let backup=null;
   try{
    // Validate the complete tree before copying; candidate code is never run here.
    await regularTree(source);await files(source);
@@ -36,8 +49,18 @@ module.exports=({base,within,files,read,write,id,validateSpec})=>{
    // Reject an inconsistent copy if the task's output changed during handoff.
    const current=await files(source);
    for(const name of outputs){const copied=Object.fromEntries(Object.entries(hashes).filter(([f])=>f===name||f.startsWith(name+'/')));const expected=Object.fromEntries(Object.entries(current).filter(([f])=>f===name||f.startsWith(name+'/')));if(JSON.stringify(copied)!==JSON.stringify(expected))throw Error('Author output changed during handoff');}
-   await fs.rename(tmp,result);return {directory:result};
-  }finally{await fs.rm(tmp,{recursive:true,force:true});}
+   if(existingResult){
+    backup=path.join(d,'.authored-prev-'+crypto.randomUUID());
+    await fs.rename(result,backup);
+    try{await fs.rename(tmp,result);}catch(swapErr){await fs.rename(backup,result).catch(()=>{});backup=null;throw swapErr;}
+   }else{
+    await fs.rename(tmp,result);
+   }
+   return {directory:result};
+  }finally{
+   await fs.rm(tmp,{recursive:true,force:true});
+   if(backup)await fs.rm(backup,{recursive:true,force:true});
+  }
  }
  const guarded=fn=>async p=>{try{return await fn(p);}catch(cause){throw Object.assign(Error('出题材料交接未完成，请检查任务目录与题包内容后重试；原始草稿保留。'),{code:'AUTHOR_HANDOFF_FAILED',cause});}};
  return {stage:guarded(stage),collect:guarded(collect),directory};
