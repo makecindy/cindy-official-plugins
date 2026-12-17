@@ -543,26 +543,96 @@ test('铁甲车队在 Studio 可恢复 SDK 存档，真人触感进入面板', {
   }
 });
 
+const localSessionContext = (overrides = {}) => ({
+  session_id: 'session',
+  workdir: '/workspace',
+  workdir_is_local: true,
+  workdir_is_read_only: false,
+  ...overrides,
+});
+
+const strictHostRequest = async req => {
+  if (req && typeof req === 'object' && req.kind === 'app-context') return { ok: true, context: { locale: 'zh-CN' } };
+  throw new Error('[INVALID_PARAMS] 未知的宿主请求类型');
+};
+
 test('重复预览默认重新打开指定视图，并复用同一张预览卡', async () => {
   const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
   const opened = [];
   const cards = [];
+  const previewParams = [];
   let dispatch;
   const cindy = {
-    request: async () => ({ ok: true, cwd: '/workspace', sessionId: 'session' }),
-    preview: async ({ url }) => { opened.push(url); return { ok: true }; },
+    request: strictHostRequest,
+    preview: async req => { opened.push({ ...req }); return { ok: true }; },
     send: async msg => { if (msg.type === 'card-update') cards.push(msg.callId); return { ok: true }; },
     onHostMessage: fn => { dispatch = fn; },
-    node: { request: async ({ method, params }) => method === 'preview/start'
-      ? { ok: true, result: { ok: true, gameDir: '/workspace', studioUrl: `http://localhost:8792/_studio/?view=${params.view}` } }
-      : { ok: true, result: {} } },
+    node: { request: async ({ method, params }) => {
+      if (method === 'preview/start') {
+        previewParams.push(params);
+        return { ok: true, result: { ok: true, gameDir: '/workspace', studioUrl: `http://localhost:8792/_studio/?view=${params.view}` } };
+      }
+      return { ok: true, result: {} };
+    } },
   };
   vm.runInNewContext(plugin, { cindy });
-  await dispatch({ type: 'tool-call', tool: 'preview_game', callId: 'first', args: { view: 'single' } });
-  await dispatch({ type: 'tool-call', tool: 'preview_game', callId: 'second', args: { view: 'wall' } });
-  await dispatch({ type: 'tool-call', tool: 'preview_game', callId: 'third', args: { view: 'single', openBrowser: false } });
-  assert.deepEqual(opened, ['http://localhost:8792/_studio/?view=single', 'http://localhost:8792/_studio/?view=wall']);
+  const sc = localSessionContext({ session_id: 'sess-origin' });
+  await dispatch({ type: 'tool-call', tool: 'preview_game', callId: 'first', args: { view: 'single', session_context: sc } });
+  await dispatch({ type: 'tool-call', tool: 'preview_game', callId: 'second', args: { view: 'wall', session_context: sc } });
+  await dispatch({ type: 'tool-call', tool: 'preview_game', callId: 'third', args: { view: 'single', openBrowser: false, session_context: sc } });
+  assert.deepEqual(opened, [
+    { url: 'http://localhost:8792/_studio/?view=single', sessionId: 'sess-origin', reuseExisting: true },
+    { url: 'http://localhost:8792/_studio/?view=wall', sessionId: 'sess-origin', reuseExisting: true },
+  ]);
+  assert.equal(previewParams[0].workdir, '/workspace');
+  assert.equal('session_context' in previewParams[0], false);
   assert.deepEqual(cards, ['first']);
+});
+
+test('session_context 透传 sessionId 并按 workdir_is_local 与 workdir_is_read_only 守门', async () => {
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const opened = [];
+  const nodeCalls = [];
+  const results = [];
+  let dispatch;
+  const cindy = {
+    request: strictHostRequest,
+    preview: async req => { opened.push({ ...req }); return { ok: true }; },
+    send: async msg => { if (msg.type === 'tool-result') results.push(msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async req => {
+      nodeCalls.push(req);
+      if (req.method === 'preview/start') {
+        return { ok: true, result: { ok: true, gameDir: '/tmp/fallback', studioUrl: 'http://localhost:8792/_studio/' } };
+      }
+      return { ok: true, result: { ok: true } };
+    } },
+  };
+  vm.runInNewContext(plugin, { cindy });
+
+  // Remote workspace: still route preview to originating session_id, but fail closed on remote workdir.
+  await dispatch({
+    type: 'tool-call',
+    tool: 'preview_game',
+    callId: 'remote-preview',
+    args: { session_context: localSessionContext({ session_id: 'sess-remote', workdir: '/remote/repo', workdir_is_local: false }) },
+  });
+  assert.equal(opened[0].sessionId, 'sess-remote');
+  assert.equal(nodeCalls.find(c => c.method === 'preview/start').params.workdir, '');
+
+  // Read-only local workspace: mutating tools are blocked without hitting Node worker; read-only tools still run.
+  const ro = localSessionContext({ session_id: 'sess-ro', workdir: '/workspace', workdir_is_local: true, workdir_is_read_only: true });
+  await dispatch({ type: 'tool-call', tool: 'init_game', callId: 'ro-init', args: { dir: 'demo', session_context: ro } });
+  await dispatch({ type: 'tool-call', tool: 'set_cover', callId: 'ro-cover', args: { action: 'draft', image: 'a.png', session_context: ro } });
+  await dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'ro-sdk', args: { action: 'sdk', session_context: ro } });
+  await dispatch({ type: 'tool-call', tool: 'check_game', callId: 'ro-check', args: { session_context: ro } });
+  for (const id of ['ro-init', 'ro-cover', 'ro-sdk']) {
+    const res = results.find(r => r.callId === id);
+    assert.equal(res?.result?.ok, false);
+    assert.equal(res?.result?.error, 'workdir_read_only');
+  }
+  assert.equal(nodeCalls.some(c => ['game/init', 'game/cover', 'game/manage'].includes(c.method)), false);
+  assert.equal(nodeCalls.find(c => c.method === 'game/check')?.params.workdir, '/workspace');
 });
 
 test('协议卡继续发布时使用最初解析的目录，包括从 worker 恢复卡片状态', async () => {
@@ -572,7 +642,7 @@ test('协议卡继续发布时使用最初解析的目录，包括从 worker 恢
   const saved = new Map();
   let dispatch;
   const cindy = {
-    request: async () => ({ ok: true, cwd: '/workspace', sessionId: 'session' }),
+    request: strictHostRequest,
     send: async msg => { messages.push(msg); return { ok: true }; },
     onHostMessage: fn => { dispatch = fn; },
     node: { request: async req => {
@@ -590,7 +660,7 @@ test('协议卡继续发布时使用最初解析的目录，包括从 worker 恢
     } },
   };
   vm.runInNewContext(plugin, { cindy });
-  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'terms', args: { workdir: '/outside' } });
+  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'terms', args: { workdir: '/outside', session_context: localSessionContext() } });
   vm.runInNewContext(plugin, { cindy });
   await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'terms' });
   const lastCard = messages.filter(msg => msg.type === 'card-update').at(-1);
@@ -612,7 +682,7 @@ test('回退的 RPC 中断会撤下确认按钮，已知未启动的写入仍返
   let dispatch;
   let writes = 0;
   const cindy = {
-    request: async () => ({ ok: true, cwd: '/workspace', sessionId: 'session' }),
+    request: strictHostRequest,
     send: async msg => { messages.push(msg); return { ok: true }; },
     onHostMessage: fn => { dispatch = fn; },
     node: { request: async ({ method, params }) => {
@@ -628,7 +698,7 @@ test('回退的 RPC 中断会撤下确认按钮，已知未启动的写入仍返
     } },
   };
   vm.runInNewContext(plugin, { cindy });
-  await dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'rollback', args: { action: 'rollback', snapshot } });
+  await dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'rollback', args: { action: 'rollback', snapshot, session_context: localSessionContext() } });
   const confirm = { type: 'event', name: 'card-action', actionId: 'confirm_rollback', callId: 'rollback' };
   await dispatch(confirm);
   await dispatch(confirm);
@@ -636,7 +706,7 @@ test('回退的 RPC 中断会撤下确认按钮，已知未启动的写入仍返
   const card = messages.filter(msg => msg.type === 'card-update').at(-1);
   assert.match(card.html, /待核对平台结果/);
   assert.doesNotMatch(card.html, /confirm_rollback/);
-  await dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'reply', args: { action: 'recommend_reply' } });
+  await dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'reply', args: { action: 'recommend_reply', session_context: localSessionContext() } });
   const result = messages.find(msg => msg.type === 'tool-result' && msg.callId === 'reply');
   assert.equal(result.result.execution, 'not_executed');
   assert.equal(result.result.error, 'PROCESS_START_FAILED');

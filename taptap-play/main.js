@@ -69,12 +69,15 @@ function withUi(url) {
   try { const u = new URL(url); if (!u.searchParams.has('ui')) u.searchParams.set('ui', 'en'); return u.toString(); } catch { return url; }
 }
 
-async function getSessionContext() {
-  try {
-    const res = await cindy.request('session-context');
-    if (res && res.ok) return res;
-  } catch {}
-  return { cwd: '', sessionId: '' };
+const WORKDIR_WRITE_MANAGE_ACTIONS = new Set(['sdk', 'pull', 'rebase']);
+
+function readSessionContext(rawArgs) {
+  const sc = rawArgs && typeof rawArgs.session_context === 'object' ? rawArgs.session_context : null;
+  const sessionId = typeof sc?.session_id === 'string' ? sc.session_id : '';
+  // Fail closed per Host §4.13: only hand workdir to the local Node worker when the host proves it is local.
+  const workdir = sc?.workdir_is_local === true && typeof sc.workdir === 'string' ? sc.workdir : '';
+  const readOnly = sc ? sc.workdir_is_read_only !== false : false;
+  return { workdir, sessionId, readOnly };
 }
 
 async function depositPng(base64, label, callId) {
@@ -558,10 +561,22 @@ async function replyResult(callId, ok, data, message) {
 }
 
 async function handleToolCall(msg) {
-  const { callId, tool, args = {} } = msg;
-  const ctx = await getSessionContext();
-  const workdir = ctx.cwd || '';
-  const sessionId = ctx.sessionId || '';
+  const { callId, tool } = msg;
+  const rawArgs = msg.args && typeof msg.args === 'object' ? msg.args : {};
+  const { workdir, sessionId, readOnly } = readSessionContext(rawArgs);
+  const { session_context: _sc, ...args } = rawArgs;
+  const mutatesWorkdir =
+    tool === 'init_game' ||
+    (tool === 'set_cover' && args.action !== 'status') ||
+    (tool === 'manage_game' && WORKDIR_WRITE_MANAGE_ACTIONS.has(args.action));
+  if (workdir && readOnly && mutatesWorkdir) {
+    return replyResult(
+      callId,
+      false,
+      { ok: false, error: 'workdir_read_only' },
+      L('当前会话处于只读或规划模式，不能修改工作目录里的文件。', 'The current session is read-only or in plan mode and cannot modify files in the workspace.'),
+    );
+  }
 
   try {
     if (tool === 'init_game') {
@@ -703,7 +718,7 @@ async function handleToolCall(msg) {
       }
       if ((r.error === 'authorization_pending' || r.status === 'pending') && r.verifyUrl) {
         const qrUrl = null;
-        cardState.set(callId, { kind: 'auth', retryTool: 'manage', data: r, qrUrl, workdir, args });
+        cardState.set(callId, { kind: 'auth', retryTool: 'manage', data: r, qrUrl, workdir, args, sessionId });
         await sendCard(callId, renderAuthCard(r, qrUrl, '', false));
       }
       if (r.follow && (args.action === 'recommend_apply' || args.action === 'follow_start')) {
