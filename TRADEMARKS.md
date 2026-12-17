@@ -23,6 +23,7 @@ owners:
 | GitHub (GitHub, Inc.) | `cindy-github/assets/icon.png`, plugin display name |
 | GitLab (GitLab B.V.) | `cindy-gitlab/assets/icon.png`, plugin display name |
 | Notion (Notion Labs, Inc.) | `cindy-notion/assets/icon.png`, plugin display name |
+| Figma (Figma, Inc.) | `cindy-figma/assets/icon.png` — the official Figma app icon, unmodified; plugin display name |
 | Google Drive (Google LLC) | `google-drive/assets/icon.png` — the official mark, unmodified; plugin display name |
 | Google Sheets (Google LLC) | `google-sheets/assets/icon.png` — the official mark, unmodified; plugin display name |
 | Gmail (Google LLC) | `google-gmail/assets/icon.png` — the Gmail "M", recoloured to a gradient; plugin display name |
@@ -34,6 +35,7 @@ owners:
 | TapTap (X.D. Network Inc.) | `taptap-maker/assets/icon.png`, plugin display name |
 | Brave Search (Brave Software, Inc.), Tavily | service names in `cindy-web-search` copy |
 | Mermaid | `cindy-mermaid` plugin display name |
+| Amap / Gaode (AutoNavi Software Co., Ltd.) | `amap/assets/icon.png` — the official Amap app icon, unmodified; plugin display name |
 
 Using these names in plugin directory names and display names is **nominative
 use** — it identifies which service the plugin integrates with, and does not

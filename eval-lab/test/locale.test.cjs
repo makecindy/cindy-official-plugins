@@ -26,7 +26,7 @@ test('browser dates follow Host language with English fallback',async()=>{
  }
 });
 test('dynamic batch messages, parameterized counts and diagnostic prefixes use English fallback',()=>{
- for(const text of ['请更新 Cindy 以使用主任务协调评测','同时作答数必须为正整数','单批最多 200 份作答，请分批运行','Worker 实际配置或目录不匹配，未计分','本批已结束；环境受阻的作答不计入正式总分。','宿主正在核对执行结果；不会重复发送，也不会计为零分。','等待自动审批或用户确认']){
+ for(const text of ['请更新 Cindy 以使用主任务协调评测','同时作答数必须为正整数','单批最多 200 份作答，请分批运行','Worker 实际配置或目录不匹配，未计分','本批已结束；环境受阻的作答不计入正式总分。','宿主正在核对执行结果；不会重复发送，也不会计为零分。','等待自动审批或用户确认','部分作答 Worker 正在等待你的确认。请在侧栏打开评测主任务查看对应 Worker 处理确认；插件不会代替你批准或自动催办。','部分 Worker 结束本轮后未产生有效终态且占满槽位（可能是审批超时被取消，或旧版 Cindy 未识别异常终态）。请打开评测主任务检查对应 Worker，或升级 Cindy 后重试；已有成绩已保存。','Worker 未返回有效终态，等待检查或处理']){
   assert.equal(translate('zh-CN',text),text);assert.doesNotMatch(translate('ja',text),/[\u3400-\u9fff]/);
  }
  assert.equal(translate('en','{count} 份同时作答',{count:3}),'3 concurrent answers');
@@ -148,9 +148,24 @@ test('bank manifest and redirect diagnostics use English fallback',()=>{
 });
 
 test('frozen manifest budget diagnostic keeps all locale fallbacks',()=>{const message='题库清单超过16 MiB，请减少题库元数据后重试；已有题目与材料保留。';assert.equal(translate('zh-CN',message),message);for(const locale of ['en','ja','ko'])assert.doesNotMatch(translate(locale,message),/[\u3400-\u9fff]/);});
+test('deferred timing grading, multi-wave labels and interruption notices translate cleanly',()=>{
+ for(const text of ['已交卷，等待本机空闲后独立计时评分','等待空闲计时','含重启中断','含应用重启中断','本次作答期间发生应用重启中断，耗时仅供参考。']){
+  assert.equal(translate('zh-CN',text),text);
+  for(const locale of ['en','ja','ko'])assert.doesNotMatch(translate(locale,text),/[\u3400-\u9fff]/,text);
+ }
+ assert.equal(translate('en','主控 #{n}',{n:1}),'Coordinator #1');
+ assert.equal(translate('en','追加 #{n}',{n:2}),'Wave #2');
+ assert.match(translate('en','本次作答期间发生应用重启中断（停机约 {gap}），耗时仅供参考。',{gap:'5m 0s'}),/5m 0s/);
+});
 
 test('damaged run and assessment diagnostics retain locale fallback',()=>{for(const message of ['评分诊断损坏，请恢复诊断文件后重试费用复核；原成绩保留。','评测记录损坏，请恢复该记录文件后刷新；原文件保留，未计分。']){assert.equal(translate('zh-CN',message),message);for(const locale of ['en','ja','ko'])assert.doesNotMatch(translate(locale,message),/[\u3400-\u9fff]/);}});
-test('official bank names, descriptions and scoring notes have English text',()=>{
+test('default and official bank names, descriptions and scoring notes have English text',()=>{
  const banks=JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname,'../bank/official.json'),'utf8'));
+ for(const text of ['Cindy 实战题库','跨平台，数值优化与根因修复，独立验收','每题 1 分：数值题从现行基线到目标连续计分，其中真实负载优化题的目标是测得的物理或信息下限；根因题按考核点完成度计分；正确性门禁不过记 0 分。','更换位置不搬移或删除旧数据。Cindy 实战题库跨平台，需要 Node.js 20 以上和 Python 3。','当前 Cindy 版本不支持共享或远程模型来源，请升级 Cindy 后重试，或选择本机来源。','所选模型不支持 Ultrafast，请调整 Fast 模式后重试','共享','共享来源','远程电脑','Ultrafast 单独计分','参评模型','追加待测模型','加入当前评测','正在移除…','正在移除','正在停止该作答','已移除','已移除 · 保留已评','当前没有正在进行的评测，无法追加模型。','当前评测没有可追加的题目。','所选模型配置均已在当前评测中。','单批最多 200 份作答，请减少追加配置','当前没有正在进行的评测，无法移除模型。','当前评测中没有该模型配置。','已移除全部待测模型，评测已停止。','该配置已全部评分完成，已保留成绩。','请先选择要追加的模型和思考强度。','已按该模型打开强度选择，可勾选其他强度加入当前评测。']){
+  assert.equal(translate('zh-CN',text),text);assert.doesNotMatch(translate('en',text),/[㐀-鿿]/,text);
+ }
+ for(const [tpl,params] of [['{count} 组配置',{count:2}],['已加入 {name}（追加 {count} 份作答）',{name:'GPT-6',count:10}],['已移除 {name}（取消 {cancelled} 份未开始作答，正在停止 {stopping} 份运行中作答；已评分成绩保留）',{name:'GPT-6',cancelled:8,stopping:2}],['已请求移除 {name}（正在停止 {stopping} 份运行中作答；已评分成绩保留）',{name:'GPT-6',stopping:1}],['已移除 {name}（取消 {cancelled} 份未开始作答；已评分成绩保留）',{name:'GPT-6',cancelled:10}]]){
+  assert.doesNotMatch(translate('en',tpl,params),/[㐀-鿿]/,tpl);
+ }
  for(const b of banks)for(const text of [b.name,b.description,b.note]){assert.equal(translate('zh-CN',text),text);assert.doesNotMatch(translate('en',text),/[㐀-鿿]/,text);}
 });

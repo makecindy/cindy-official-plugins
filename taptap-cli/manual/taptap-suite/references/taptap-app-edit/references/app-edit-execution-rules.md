@@ -77,7 +77,7 @@
 - 生命周期动作先用 `list-app-versions` / `get-app-version` 读取当前状态；业务事件以 `get-app-version` 的 `last_event`（或 `logs[].event`）为准：`schedule_cancelled` 不是审核驳回。
 - 定时版本通常由平台自动发布；若 `status="scheduled"` 且 `release_time <= 当前时间` 仍未上线，可在展示影响并取得明确确认后调 `app publish-scheduled-release`，成功后重读版本与分发状态。人工确认后状态漂移必须重新读取。
 - `submit-app-review` / `publish-scheduled-release` 或其它发布动作成功并读回状态后，按共享"运营阶段手册交接"输出一个阶段匹配的官方手册：预约/首曝要求可见分发状态文案明确包含"预约"；首次上线要求完整历史无 `online` / `offline` / `published` 证据；已有任一发布历史的再次提审、版本更新或上线后运营用长线运营手册；状态冲突或历史不完整时只给快速入门总入口。识别正本见 [operation handbooks](taptap-suite/references/operation-handbooks.md)。
-- `status` 表示审核中或等待定时上线时，用户动作默认是等待并按 `release_time` / 审核结果检查，不要让用户重复上传、重复创建或重复提交。
+- 审核中用当前审核结果核对进度，定时待发用版本详情读取自动上线时间。用户只问进度时报告当前状态，有调整意图时按对应状态提供可用操作。
 
 ## 9. 输出与后续检查
 

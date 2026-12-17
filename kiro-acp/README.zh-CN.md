@@ -1,13 +1,15 @@
-# Kiro Harness (`kiro-acp`)
+# Kiro Harness for Cindy (Unofficial) (`kiro-acp`)
 
 通过 Agent Client Protocol（ACP）把本机安装的 [Kiro CLI](https://kiro.dev/cli/)（`kiro-cli`）接入 Cindy，作为本地任务执行引擎。
+
+本插件由社区独立开发，未经 Kiro 认可。
 
 ## 在 Mac 上跑通第一个任务
 
 任务在安装插件的 Mac 上执行，模型请求由本机 Kiro CLI 使用你自己的 Kiro 账号发起。插件要求 Cindy 0.1.155 或更高版本。
 
 1. 在执行任务的 Mac 上按 [Kiro CLI 官方说明](https://kiro.dev/cli/) 安装 CLI，在终端运行 `kiro-cli login` 完成登录。
-2. 安装 Kiro Harness，打开插件设置，确认状态为「已就绪」，并看到读取到的模型数量。若未找到 CLI，将 `which kiro-cli` 返回的完整路径填入设置。
+2. 安装 Kiro Harness for Cindy (Unofficial)，打开插件设置，确认状态为「已就绪」，并看到读取到的模型数量。若未找到 CLI，将 `which kiro-cli` 返回的完整路径填入设置。
 3. 在 Cindy 新建本地任务，从模型选择器的 **Kiro Harness** 分组选择一个模型。若只看到 **Default**，回到插件设置查看读取状态，必要时点「重新检测」。
 4. 发送「只回复 OK，无需使用工具」。收到回复后，就可以在同一任务里继续工作。
 

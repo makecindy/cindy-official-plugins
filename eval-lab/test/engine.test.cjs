@@ -240,3 +240,27 @@ test('coordinated answers are prepared inside the coordinator directory even acr
   await assert.rejects(dispatch('prepare',{...p,runId:'relative',workspaceRoot:'lead'}),/主任务目录/);
  }finally{fs.cp=originalCopy;fs.link=originalLink;if(lead)await fs.rm(lead,{recursive:true,force:true});await fs.rm(root,{recursive:true,force:true});}
 });
+test('prepare preserves agentDeviceId and ultrafast, detects conflicts, and coordinator_plan specifies explicit agent_device_id',async()=>{
+ const {files}=require('../node/engine.cjs');
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'eval-remote-engine-'));
+ try{
+  const bank=path.join(root,'bank'),q=path.join(bank,'q'),ws=path.join(root,'coord');
+  await fs.mkdir(path.join(q,'candidate'),{recursive:true});await fs.mkdir(ws,{recursive:true});
+  await fs.writeFile(path.join(q,'candidate/TASK.md'),'scope');
+  await fs.writeFile(path.join(q,'question.json'),JSON.stringify({id:'fixture',revision:'v1',scoringVersion:'v1',title:'Fixture',groups:[{id:'core',weight:'1',mode:'all',items:['a']}]}));
+  await fs.writeFile(path.join(bank,'distribution.json'),JSON.stringify({format:'eval-lab-bank-v1',questions:[{key:'fixture@v1',path:'q',files:await files(q)}]}));
+  const base={root,bank,question:'fixture@v1',runId:'shared-run',model:'opus',provider:'anthropic',harness:'claude-code',effort:'high',agentDeviceId:'share:alice',fast:'ultrafast'};
+  const prepared=await dispatch('prepare',base);
+  assert.equal(prepared.agentDeviceId,'share:alice');
+  assert.equal(prepared.fast,'ultrafast');
+  await assert.rejects(dispatch('prepare',{...base,agentDeviceId:undefined}),/Run identity conflict/);
+  await assert.rejects(dispatch('prepare',{...base,fast:true}),/Run identity conflict/);
+  await assert.rejects(dispatch('prepare',{...base,runId:'bad-dev',agentDeviceId:'local'}),/Invalid agent device/);
+  const listed=await dispatch('runs',{root});
+  assert.equal(listed.find(x=>x.runId==='shared-run').agentDeviceId,'share:alice');
+  assert.equal(listed.find(x=>x.runId==='shared-run').fast,'ultrafast');
+  const plan=await dispatch('coordinator_plan',{root,id:'batch-1',workspace:ws,concurrency:2,items:[{label:'eval-1',runId:'shared-run',config:{model:'opus',harness:'claude-code',provider:'anthropic',effort:'high',agentDeviceId:'share:alice'},workspace:prepared.workspace,prompt:'Solve'}]});
+  assert.match(plan.prompt,/agent_device_id 取 config\.agentDeviceId，未写时显式传 "local"/);
+  assert.match(plan.prompt,/不传 execution_device_id/);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});

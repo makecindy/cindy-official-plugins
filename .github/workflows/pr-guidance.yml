@@ -4,18 +4,14 @@ name: PR contributor guidance
 # needs action (DCO sign-off or maintainer approval of fork CI). Runtime
 # evidence is assessed during review, not inferred from a checkbox or identity.
 #
-# SECURITY: pull_request_target and workflow_run both run in the base-repo
-# context so they can comment on fork PRs. They therefore MUST NEVER check out,
-# build, install or execute PR code. This job only reads PR metadata through
+# SECURITY: workflow_run runs in the base repo so it can comment on fork PRs.
+# It MUST NEVER check out, build, install or execute PR code.
+# This job only reads PR metadata through
 # the GitHub API; PR-controlled text (body, commit messages) is read as data by
 # jq and never interpolated into a shell command or `${{ }}` expression.
 # 安全约束：本工作流不 checkout、不执行任何 PR 代码，只读取 PR 元数据并评论。
 on:
-  pull_request_target:
-    types: [opened, edited, synchronize, reopened, ready_for_review]
-    branches: [main]
-  # Refresh after Verify pull request starts/finishes (including when a
-  # maintainer approves a waiting fork run). Still metadata-only.
+  # Verify covers PR lifecycle events. Refresh both before and after approval.
   workflow_run:
     workflows: ["Verify pull request"]
     types: [requested, completed]
@@ -28,8 +24,9 @@ permissions:
   actions: read
 
 concurrency:
-  group: pr-guidance-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
-  cancel-in-progress: true
+  # Fork runs may omit the PR number. Serialize updates to the same source branch.
+  group: pr-guidance-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
 
 jobs:
   guidance:
@@ -37,45 +34,101 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: >
-      github.event.pull_request.draft != true &&
-      (
-        github.event_name == 'pull_request_target' ||
-        (
-          github.event_name == 'workflow_run' &&
-          github.event.workflow_run.name == 'Verify pull request' &&
-          github.event.workflow_run.event == 'pull_request' &&
-          github.event.workflow_run.pull_requests[0].number > 0
-        )
-      )
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/pr-verify.yml'
     steps:
       - name: Build and post checklist comment
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
+          RUN_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          RUN_REPO_ID: ${{ github.event.workflow_run.head_repository.id }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           marker='<!-- cindy-pr-guidance -->'
-          if [[ -z "${PR}" || "${PR}" == "null" ]]; then
-            echo "No pull request associated with this event; skipping."
+          if [[ -z "${RUN_OWNER}" || -z "${RUN_REPO_ID}" || -z "${RUN_BRANCH}" ]]; then
+            echo "Missing source repository or branch; skipping."
             exit 0
           fi
-
-          # Always fetch live PR metadata this run (never reuse a previous
-          # comment's commit list, body, or head SHA).
-          gh api "repos/${REPO}/pulls/${PR}" > pull.json
-          if [[ "$(jq -r '.draft' pull.json)" == "true" ]]; then
-            echo "Draft pull request; skipping."
-            exit 0
-          fi
-          author="$(jq -r '.user.login' pull.json)"
-          HEAD_SHA="$(jq -r '.head.sha' pull.json)"
           if [[ ! "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "Unexpected pull request head SHA; skipping."
             exit 1
           fi
 
+          # Resolve live metadata for both same-repo and fork runs. Never use
+          # a SHA alone: multiple forks can submit the same commit.
+          gh api -X GET "repos/${REPO}/pulls" -f state=open -f base=main -f "head=${RUN_OWNER}:${RUN_BRANCH}" |
+            jq --arg id "$RUN_REPO_ID" --arg ref "$RUN_BRANCH" --arg sha "$HEAD_SHA" '
+              map(select(.state == "open" and .draft == false and .base.ref == "main"
+                and (.head.repo.id | tostring) == $id and .head.ref == $ref and .head.sha == $sha))
+              | if length == 1 then .[0] else empty end
+            ' > pull.json
+          if [[ ! -s pull.json ]]; then
+            echo "No unique current non-draft PR for this run; skipping."
+            exit 0
+          fi
+          PR="$(jq -er '.number' pull.json)"
+          author="$(jq -r '.user.login' pull.json)"
+
           todo=()
+
+          # Check whether this PR touches any plugin currently frozen in the base
+          # branch's .github/frozen-plugins.json (metadata-only, no PR checkout).
+          base_ref="$(jq -r '.base.ref // "main"' pull.json)"
+          if [[ ! "${base_ref}" =~ ^[A-Za-z0-9._/-]+$ || "${base_ref}" == *".."* ]]; then
+            base_ref="main"
+          fi
+          gh api "repos/${REPO}/pulls/${PR}/files" --paginate > files-pages.json
+          jq -s 'add // []' files-pages.json > files.json
+          if gh api "repos/${REPO}/contents/.github/frozen-plugins.json?ref=${base_ref}" > frozen-raw.json 2>/dev/null; then
+            if ! jq -r '.content // "" | gsub("\\s+"; "") | @base64d' frozen-raw.json > frozen-plugins.json 2>/dev/null \
+              || ! jq -e '.plugins | type == "object"' frozen-plugins.json >/dev/null 2>&1; then
+              echo '{"plugins":{}}' > frozen-plugins.json
+            fi
+          else
+            echo '{"plugins":{}}' > frozen-plugins.json
+          fi
+          jq -n --slurpfile files files.json --slurpfile frozen frozen-plugins.json '
+            ($files[0] // []) as $changed
+            | ($frozen[0].plugins // {}) as $plugins
+            | [
+                $plugins | to_entries[]
+                | .key as $dir
+                | select(
+                    any($changed[];
+                      ((.filename // "") == $dir)
+                      or ((.filename // "") | startswith($dir + "/"))
+                      or ((.previous_filename // "") == $dir)
+                      or ((.previous_filename // "") | startswith($dir + "/"))
+                    )
+                  )
+              ]
+            | sort_by(.key)
+          ' > frozen-hits.json
+          jq -r '
+            if length == 0 then
+              empty
+            else
+              [
+                .[] | [
+                  "> [!CAUTION]",
+                  "> **Plugin update temporarily frozen / 插件更新暂已冻结：`\( .key )`**",
+                  ">",
+                  "> - **原因**：\(.value.reasonZh // "")",
+                  "> - **后续推进**：\(.value.guidanceZh // "")",
+                  "> - **Reason**: \(.value.reasonEn // "")",
+                  "> - **Next steps**: \(.value.guidanceEn // "")",
+                  (if (.value.issue // "") != "" then "> - **参考 / Reference**: \(.value.issue)" else empty end)
+                ] | join("\n")
+              ] | join("\n\n")
+            end
+          ' frozen-hits.json > frozen-notice.md
+          while IFS= read -r frozen_plugin; do
+            [[ -n "${frozen_plugin}" ]] || continue
+            todo+=("Plugin update frozen: \`${frozen_plugin}\` is currently blocked by CI (**Repository-wide gates**) — see the freeze notice above for details and next steps. / 插件更新暂已冻结：\`${frozen_plugin}\` 当前由 CI（**Repository-wide gates**）强制阻断合并，具体原因与后续推进说明见上方提示。")
+          done < <(jq -r '.[].key' frozen-hits.json)
 
           # Recompute DCO from the current PR commits this run. Merge/bot
           # commits are exempt. A remediation commit only covers a SHA when
@@ -142,25 +195,62 @@ jobs:
             todo+=("Commits without DCO sign-off: \`${unsigned% }\`. Use \`git commit -s\`, or push a remediation commit as described in CONTRIBUTING (DCO section). / 以下 commit 缺少 DCO 签名，用 \`git commit -s\` 或按 CONTRIBUTING 的 DCO 一节推一个补签 commit。")
           fi
 
-          verify_status="none"
-          verify_conclusion="none"
-          for _ in 1 2 3 4 5; do
-            gh api "repos/${REPO}/actions/runs?head_sha=${HEAD_SHA}&event=pull_request" > runs.json || true
-            verify_status="$(jq -r '[.workflow_runs[] | select(.name == "Verify pull request")] | first | .status // "none"' runs.json 2>/dev/null || echo none)"
-            verify_conclusion="$(jq -r '[.workflow_runs[] | select(.name == "Verify pull request")] | first | .conclusion // "none"' runs.json 2>/dev/null || echo none)"
-            if [[ "${verify_status}" != "none" ]]; then
-              break
-            fi
-            sleep "${GUIDANCE_RETRY_SLEEP:-2}"
-          done
-          if [[ "${verify_status}" == "waiting" || "${verify_conclusion}" == "action_required" ]]; then
+          # A new Verify run can supersede an approval request on the same SHA.
+          gh api -X GET "repos/${REPO}/actions/workflows/pr-verify.yml/runs" \
+            -f event=pull_request -f "branch=${RUN_BRANCH}" -f "head_sha=${HEAD_SHA}" > runs.json
+          if jq -e --arg id "$RUN_REPO_ID" '
+            first(.workflow_runs[] | select((.head_repository.id | tostring) == $id))
+            | .status == "waiting" or .conclusion == "action_required"
+          ' runs.json >/dev/null; then
             todo+=("CI (*Verify pull request*) is waiting for a maintainer to approve workflows for this fork PR — nothing for you to fix; maintainer action is required. / CI 正在等待维护者批准 fork PR 的工作流运行，你无需操作。")
           fi
 
+          # Metadata only. The read-only Verify job computes the exact scope on the merge tree.
+          existing="$(gh api "repos/${REPO}/issues/${PR}/comments" --paginate \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"${marker}\"))) | [.id, (.body | contains(\"<!-- cindy-bulk-review -->\"))] | @tsv" | head -n1)"
+          release_notice() {
+            gh api "repos/${REPO}/git/trees/${HEAD_SHA}?recursive=1" > tree.json || return 1
+            jq -r --slurpfile files files.json --slurpfile frozen frozen-plugins.json --slurpfile pr pull.json '
+              if .truncated or ($pr[0].changed_files // ($files[0] | length)) != ($files[0] | length)
+              then error("Incomplete PR metadata") else . end
+              | [.tree[].path | select(endswith("/ghost.json")) | rtrimstr("/ghost.json")
+                 | select(. != "agy-acp" and . != "herdr" and ($frozen[0].plugins[.] == null))] as $roots
+              | [$files[0][] | .filename, .previous_filename | strings] as $paths
+              | [$roots[] as $root | select(any($paths[]; startswith($root + "/"))) | $root] | unique
+              | select(length >= 5 or (length > 0 and length == ($roots | length)))
+              | if any(.[]; test("[^A-Za-z0-9_./-]")) then error("Unexpected directory name") else . end
+              | [
+                "<!-- cindy-bulk-review -->",
+                "> [!WARNING]",
+                "> **批量提审提醒 / Bulk release review · \(length)**",
+                "> 直接改动 \(length) 个可发插件目录，请确认是否符合预期。可回复确认，不阻止合并。实际随包变更见 Verify。",
+                "> Please check the affected directories. A reply is optional. See Verify for the exact list.",
+                (if length == ($roots | length) then "> 若随包内容全部变化，须在 main 手动勾选 `publish_all`。 / Full submission requires manual dispatch with `publish_all`." else empty end),
+                "", "<details><summary>涉及插件及改动文件示例 / Affected plugins and sample files</summary>", "",
+                (map("`" + . + "`") | join(", ")), "",
+                (.[] as $root | first($paths[] | select(startswith($root + "/")))
+                  | .[0:160] | gsub("[^A-Za-z0-9_./-]"; "?") | "- `" + . + "`"),
+                "", "</details>"
+              ] | join("\n")
+            ' tree.json
+          }
+          if ! release_notice > release-notice.md; then
+            echo '> 无法确认提审范围，请查看 Verify。 / Release scope unknown. See Verify.' > release-notice.md
+          elif [[ ! -s release-notice.md && "${existing#*$'\t'}" == true ]]; then
+            echo '> 批量提审提醒已解除。 / Bulk release warning cleared.' > release-notice.md
+          fi
           {
             echo "${marker}"
             echo "### 🤖 Contributor checklist / 贡献检查清单"
             echo
+            if [[ -s release-notice.md ]]; then
+              cat release-notice.md
+              echo
+            fi
+            if [[ -s frozen-notice.md ]]; then
+              cat frozen-notice.md
+              echo
+            fi
             if [[ ${#todo[@]} -eq 0 ]]; then
               echo "✅ No DCO or fork-run action detected. See **Verify pull request** for build results. Runtime evidence and applicable approvals are assessed in review; this comment is not merge approval. / 未发现 DCO 或 fork 运行待办；构建结果见 **Verify pull request**。运行证据和适用批准由 review 核对，本评论不代表可合并。"
             else
@@ -174,8 +264,12 @@ jobs:
             echo "<sub>Updated automatically for ${HEAD_SHA:0:7}. See CONTRIBUTING.md / CONTRIBUTING.zh-CN.md. 本评论自动更新。</sub>"
           } > comment.md
 
-          existing="$(gh api "repos/${REPO}/issues/${PR}/comments" --paginate \
-            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"${marker}\"))) | .id" | head -n1)"
+          # A newer push may have superseded the file list during the checks.
+          if [[ "$(gh api "repos/${REPO}/pulls/${PR}" --jq '.head.sha')" != "$HEAD_SHA" ]]; then
+            echo 'Skipping superseded PR head.'
+            exit 0
+          fi
+          existing="${existing%%$'\t'*}"
           if [[ -n "${existing}" ]]; then
             gh api -X PATCH "repos/${REPO}/issues/comments/${existing}" -F body=@comment.md --silent
           else

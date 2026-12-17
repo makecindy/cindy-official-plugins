@@ -29,7 +29,7 @@ inspect 输出位于成功 envelope 的 `data` 下(`data.materials[]`、`data.su
 | 本地图片 | `call_tool(name:"upload", args:{_positional:["<image>"], dev_id, app_id, idempotency_key})` | app-edit 手册决定字段用途;`app save-changes` 的图片新值按 `{"url", "info"}` 写入,info 五项(`size`/`format`/`width`/`height`/`image_ave.rgb`)缺一项服务端就 400 |
 | 本地视频 | `call_tool(name:"upload-video", args:{_positional:["<video>"], dev_id, app_id, scene:"trailer 或 gameplay_demo_video"})` | app-edit 手册用返回的 `videoId` 写入 |
 | APK | `call_tool(name:"upload-apk", args:{_positional:["<apk>"], dev_id, app_id})` | packages 手册查状态,再转 app-edit 手册 |
-| Windows 包 | `call_tool(name:"upload-pc-package", args:{_positional:["<package>"], dev_id, app_id, launch_exe, version, windows_branch})` | packages 手册查状态,再转 app-edit 手册。**包体类别以接口返回为准**:没有 PC 包体分支能力的应用只有默认包体(`windows_branch=0`),有分支能力时才有游戏本体包(1)/启动器包(2);不传 `windows_branch` 时由上游 CLI 读 `get-app-module` 自动判定,判定失败会要求显式传 0/1/2。不要主动问用户要不要启动器包 |
+| Windows 包 | `call_tool(name:"upload-pc-package", args:{_positional:["<package>"], dev_id, app_id, launch_exe, launch_arg, version, windows_branch})` 或 `inherit_launch_configs:true` | packages 手册查状态,再转 app-edit 手册。上传前先确认沿用上次配置(`inherit_launch_configs:true`,与 `launch_exe`/`launch_arg` 互斥)还是显式传 `launch_exe` 与 `launch_arg`(未传 `launch_arg` 不会沿用旧参数)。**包体类别以接口返回为准**:没有 PC 包体分支能力的应用只有默认包体(`windows_branch=0`),有分支能力时才有游戏本体包(1)/启动器包(2);不传 `windows_branch` 时由上游 CLI 读 `get-app-module` 自动判定,判定失败会要求显式传 0/1/2。不要主动问用户要不要启动器包 |
 | H5 zip | `call_tool(name:"upload-h5-package", args:{_positional:["<package>"], dev_id, app_id, screen_orientation})` | packages 手册查状态,再转 app-edit 手册 |
 | Tap 小游戏 zip | `call_tool(name:"upload-mini-app-package", args:{_positional:["<package>"], dev_id, app_id})` | packages 手册用 `list-mini-app-packages` 查状态,再转 app-edit 手册 |
 | 文案、表格或其他非上传文件 | Agent 直接读取并转 app-edit 手册 | 不走上传 shortcut |
@@ -74,13 +74,13 @@ game.zip
 | `upload` | `data.url`、`data.info.width/height/size/format`、`data.info.image_ave.rgb`、`data.assetId` | 成功返回一律是完整五项(含 `image_ave.rgb`);取不到平均色时上传直接失败,不会给出缺字段的 info。asset ID 只表示素材库收录结果,不表示图片已写入资料字段 |
 | `upload-video` | `data.videoId`、`data.validationWarnings` | 上传完成;转码和资料字段写入仍是后续状态 |
 | `upload-apk` | `data.apkId` | 资料页主包体已切换 |
-| `upload-pc-package` | `data.packageId`,以及存在时的绑定预览字段 | Windows 槽位已绑定 |
+| `upload-pc-package` | `data.packageId`、`data.launch_configs`,以及存在时的绑定预览字段 | Windows 槽位已绑定 |
 | `upload-h5-package` | `data.artifactId`(解析查询句柄)、`data.h5VersionId`、`data.h5PackageId` | H5 主包体已绑定或已审核 |
 | `upload-mini-app-package` | `data.miniAppArtifactId`、`data.taskId` | 直传、complete 和解析已完成;包体记录与提交状态以 packages 手册的查询结果为准 |
 
 小游戏上传成功后不得再次 complete;`artifact_only` 不表示上传未完成。详见 [小游戏交接](taptap-suite/references/taptap-materials/references/mini-app-handoff.md)。
 
-dry-run 的 JSON 是预览,不包含上述远端句柄。图片和四类包体的预览在本地完成。资料视频预览会读取目标字段的实时 `video_spec`。文件在确认执行后上传。
+dry-run 的 JSON 是预览,不包含上述远端句柄。图片和四类包体的显式预览在本地完成;`upload-pc-package` 的 `inherit_launch_configs` 与资料视频预览会读取实时元数据。文件在确认执行后上传。
 
 ## 第二部分:图片/视频素材库检索、收录与模型生图
 

@@ -3,7 +3,7 @@
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { configFilePath, resolveAgy, spawnAgy, SESSION_SETTINGS, killTree } = require('./resolve-agy.js');
+const { configFilePath, createIsolatedCwd, resolveAgy, spawnAgy, SESSION_SETTINGS, killTree } = require('./resolve-agy.js');
 const { accountDirProblem, hasVerifiedIsolatedSignIn } = require('./agy-account-dir.js');
 
 const { listModels, readModelSession, rememberModelSession } = require('./agy-models.js');
@@ -116,21 +116,34 @@ async function readUsageReport(options) {
   if (accountDir && (accountDirProblem(accountDir, options) || !hasVerifiedIsolatedSignIn(accountDir, options))) return { usage: null };
   const executable = resolveAgy(options);
   if (!executable) return { usage: null };
+  const isolatedCwd = options && typeof options.cwd === 'string' && options.cwd
+    ? null
+    : createIsolatedCwd('cindy-agy-usage-');
   const launchOptions = {
     ...options,
+    ...(isolatedCwd ? { cwd: isolatedCwd.dir } : {}),
     env: usageEnvironment(options),
     ...(accountDir ? { accountDir, accountHome: true } : {}),
     stdio: ['pipe', 'pipe', 'pipe'],
   };
-  const deadline = Date.now() + 12000;
-  const child = spawnAgy(executable, ['--settings', SESSION_SETTINGS, '--output-format', 'json', '--print', '/usage'], launchOptions);
+  const usageTimeoutMs = options?.onUsage ? 30_000 : 12_000;
+  const deadline = Date.now() + usageTimeoutMs;
+  let timedOut = false;
+  let child;
+  try {
+    child = spawnAgy(executable, ['--settings', SESSION_SETTINGS, '--output-format', 'json', '--print', '/usage'], launchOptions);
+  } catch (error) {
+    isolatedCwd?.dispose();
+    throw error;
+  }
   try { child.stdin.end(); } catch { /* already closed */ }
   const chunks = [];
   let length = 0;
   let stderrTail = '';
   const stop = () => killTree(child, 'SIGKILL');
-  const timer = setTimeout(stop, 12000);
-  process.once('exit', stop);
+  const onExit = () => { stop(); isolatedCwd?.dispose(); };
+  const timer = setTimeout(() => { timedOut = true; stop(); }, usageTimeoutMs);
+  process.once('exit', onExit);
   try {
     const code = await new Promise((resolve, reject) => {
       child.on('error', reject);
@@ -145,6 +158,8 @@ async function readUsageReport(options) {
         if (/Authentication required/i.test(stderrTail)) stop();
       });
     });
+    clearTimeout(timer);
+    if (timedOut) return { usage: null, timedOut: true };
     if (length > 128 * 1024) return { usage: null };
     if (code !== 0) {
       let failure = null;
@@ -157,7 +172,8 @@ async function readUsageReport(options) {
     if (!usage || !report.command.data.groups.some(group => typeof group?.name === 'string' && familyForGroup(group.name.trim()))) return { usage };
 
     // Reuse the account's dedicated model-list session without switching models to probe efforts.
-    const remaining = deadline - Date.now();
+    options?.onUsage?.(usage);
+    const remaining = options?.onUsage ? 8_000 : deadline - Date.now();
     if (remaining <= 0) return { usage };
     let catalogTimer;
     try {
@@ -168,7 +184,7 @@ async function readUsageReport(options) {
         onSpawn: probe => { catalogTimer = setTimeout(() => killTree(probe, 'SIGKILL'), remaining); },
       });
       if (catalog.sessionId) rememberModelSession(catalog.sessionId, options);
-      return { usage: usageFromReport(report, catalog.models) };
+      return { usage: { ...usageFromReport(report, catalog.models), updatedAt: usage.updatedAt } };
     } catch {
       return { usage };
     } finally {
@@ -176,7 +192,8 @@ async function readUsageReport(options) {
     }
   } finally {
     clearTimeout(timer);
-    process.removeListener('exit', stop);
+    process.removeListener('exit', onExit);
+    isolatedCwd?.dispose();
   }
 }
 
@@ -192,9 +209,9 @@ const MAX_RETRY_MS = 15 * 60_000;
 function loadRetry(file) {
   try {
     if (!file || fs.statSync(file).size > 256) return null;
-    const { delay, until, signedOut } = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const { delay, until, signedOut, timedOut } = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (Number.isSafeInteger(delay) && delay >= MIN_RETRY_MS && delay <= MAX_RETRY_MS &&
-        Number.isSafeInteger(until) && until <= Date.now() + MAX_RETRY_MS) return { delay, until, signedOut: signedOut === true };
+        Number.isSafeInteger(until) && until <= Date.now() + MAX_RETRY_MS) return { delay, until, signedOut: signedOut === true, timedOut: timedOut === true };
   } catch { /* Missing or invalid state starts a new retry sequence. */ }
   return null;
 }
@@ -221,8 +238,8 @@ function defaultAccountRetry(filename) {
   }
   return {
     current() { return retry && Date.now() < retry.until ? retry : null; },
-    fail(signedOut = false, delay = Math.min(MAX_RETRY_MS, retry ? retry.delay * 2 : MIN_RETRY_MS)) {
-      save({ delay, until: Date.now() + delay, ...(signedOut ? { signedOut } : {}) });
+    fail(signedOut = false, delay = Math.min(MAX_RETRY_MS, retry ? retry.delay * 2 : MIN_RETRY_MS), timedOut = false) {
+      save({ delay, until: Date.now() + delay, ...(signedOut ? { signedOut } : {}), ...(timedOut ? { timedOut } : {}) });
       return delay;
     },
     reset() { save(null); },

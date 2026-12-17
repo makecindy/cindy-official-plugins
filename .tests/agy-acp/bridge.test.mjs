@@ -54,6 +54,9 @@ if (process.env.FAKE_AGY_VERSION && args.includes('/usage')) {
   process.exit(0);
 }
 if (args.at(-1) === '/usage') {
+  if (process.env.FAKE_AGY_CWDFILE) {
+    fs.writeFileSync(process.env.FAKE_AGY_CWDFILE, JSON.stringify({ cwd: process.cwd(), files: fs.readdirSync(process.cwd()) }));
+  }
   if (process.env.FAKE_AGY_LAUNCHFILE) {
     fs.writeFileSync(process.env.FAKE_AGY_LAUNCHFILE, process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? '');
   }
@@ -331,6 +334,7 @@ if (JSON.stringify(acpArgs) !== ${JSON.stringify(JSON.stringify(EXPECTED_ACP_ARG
   process.stderr.write('fake-agy: unexpected arguments ' + JSON.stringify(args) + '\\n');
   process.exit(2);
 }
+if (process.env.FAKE_AGY_CWDFILE) fs.writeFileSync(process.env.FAKE_AGY_CWDFILE, JSON.stringify({ cwd: process.cwd(), files: fs.readdirSync(process.cwd()) }));
 if (process.env.FAKE_AGY_ARGSFILE) fs.writeFileSync(process.env.FAKE_AGY_ARGSFILE, JSON.stringify(args));
 if (process.env.FAKE_AGY_PIDFILE) fs.writeFileSync(process.env.FAKE_AGY_PIDFILE, String(process.pid));
 process.stderr.write('fake-agy: ready\\n');
@@ -423,6 +427,7 @@ if (!STATE) process.stdin.on('end', () => {
 `;
 
 function makeFixture(t, { withAgy = true, extraEnv = {} } = {}) {
+  t.signal.throwIfAborted();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const bin = path.join(dir, 'bin');
@@ -506,13 +511,33 @@ function readPid(file) {
   return text ? Number(text) : null;
 }
 
-function startWorker(env) {
-  const child = spawn(process.execPath, [path.join(root, 'worker.js')], { env, cwd: os.tmpdir(), stdio: 'pipe' });
+// A suite timeout can cancel a test between awaits. Its body may resume even
+// after the after-hooks have run, so guard late spawns as well as live children.
+function spawnFixture({ signal }, entry, env, args = []) {
+  signal.throwIfAborted();
+  const child = spawn(process.execPath, [path.join(root, entry), ...args], { env, cwd: os.tmpdir(), stdio: 'pipe' });
+  let fallback;
+  const stop = () => {
+    child.stdin.end();
+    // Allow the bridge its own EOF and termination grace periods to reap agy.
+    fallback = setTimeout(() => child.kill('SIGKILL'), 8_000).unref();
+  };
+  signal.addEventListener('abort', stop, { once: true });
+  child.once('close', () => {
+    signal.removeEventListener('abort', stop);
+    clearTimeout(fallback);
+  });
+  return child;
+}
+
+function startWorker(t, env, onNotification) {
+  const child = spawnFixture(t, 'worker.js', env);
   const stderr = collect(child.stderr);
   const closed = waitClose(child);
   const waiting = new Map();
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
     const message = JSON.parse(line);
+    if (message.method && message.id === undefined) onNotification?.(message);
     const next = waiting.get(message.id);
     waiting.delete(message.id);
     if (next) next(message);
@@ -532,15 +557,32 @@ function startWorker(env) {
   };
 }
 
-function startBridge(env, args = []) {
-  const child = spawn(process.execPath, [path.join(root, 'agy-acp.js'), ...args], { env, cwd: os.tmpdir(), stdio: 'pipe' });
+function startBridge(t, env, args = []) {
+  const child = spawnFixture(t, 'agy-acp.js', env, args);
   return { child, stdout: collect(child.stdout), stderr: collect(child.stderr), closed: waitClose(child) };
 }
 
-describe('agy-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
+// Each case can launch multiple Node processes, in both plugin suites at once.
+describe('agy-acp plugin', { concurrency: 12, timeout: 20_000 }, () => {
+  test('cancellation closes the bridge and its CLI and blocks late worker launches', async (t) => {
+    const fixture = makeFixture(t);
+    const controller = new AbortController();
+    const bridge = startBridge(controller, fixture.env);
+    t.after(() => bridge.child.kill());
+    await waitFor(() => readPid(fixture.pidFile) !== null, 8_000, 'fake agy to start');
+    const pid = readPid(fixture.pidFile);
+    controller.abort();
+    assert.throws(() => {
+      const late = startWorker(controller, fixture.env);
+      t.after(() => late.close());
+    }, { name: 'AbortError' });
+    assert.equal((await bridge.closed).code, 0);
+    assert.equal(isAlive(pid), false);
+  });
+
   test('detect finds agy on PATH and reports its version', async (t) => {
     const fixture = makeFixture(t);
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     const response = await worker.call({ jsonrpc: '2.0', id: 1, method: 'detect', params: { locale: 'zh-CN' } });
     assert.equal(response.id, 1);
     assert.equal(response.result.available, true);
@@ -559,7 +601,7 @@ describe('agy-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
       return;
     }
     const fixture = makeFixture(t, { withAgy: false });
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     const zh = await worker.call({ jsonrpc: '2.0', id: 'a', method: 'detect', params: { locale: 'zh-CN' } });
     assert.equal(zh.result.available, false);
     assert.equal(zh.result.reason, 'not-installed');
@@ -573,7 +615,7 @@ describe('agy-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
 
   test('detect reports not-runnable when agy --version fails', async (t) => {
     const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_BROKEN: '1' } });
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     const response = await worker.call({ jsonrpc: '2.0', id: 3, method: 'detect', params: { locale: 'en' } });
     assert.equal(response.result.available, false);
     assert.equal(response.result.reason, 'not-runnable');
@@ -584,7 +626,7 @@ describe('agy-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
 
   test('agy-acp relays ACP bytes unchanged and exits with agy when stdin closes', async (t) => {
     const fixture = makeFixture(t);
-    const bridge = startBridge(fixture.env);
+    const bridge = startBridge(t, fixture.env);
     bridge.child.stdin.write(INITIALIZE);
     await waitFor(() => bridge.stdout.bytes().length >= EXPECTED_RESPONSE.length, 8_000, 'initialize response');
     assert.ok(bridge.stdout.bytes().equals(EXPECTED_RESPONSE), `stdout was ${JSON.stringify(bridge.stdout.text())}`);
@@ -600,6 +642,48 @@ describe('agy-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
     await waitFor(() => !isAlive(pid), 3_000, 'fake agy to exit');
   });
 
+  test('local agy-acp, client probes, and usage runs use an isolated empty cwd instead of shared temp', async (t) => {
+    const cwdFile = path.join(os.tmpdir(), `agy-acp-cwd-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
+    t.after(() => fs.rmSync(cwdFile, { force: true }));
+    const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_CWDFILE: cwdFile } });
+
+    // 1. Local ACP bridge: must not inherit os.tmpdir() (or share cwd with session.log), and must clean up on exit.
+    const bridge = startBridge(t, fixture.env);
+    t.after(() => bridge.child.kill());
+    bridge.child.stdin.write(INITIALIZE);
+    await waitFor(() => bridge.stdout.bytes().length >= EXPECTED_RESPONSE.length, 8_000, 'local initialize response');
+    const bridgeCwd = JSON.parse(fs.readFileSync(cwdFile, 'utf8'));
+    assert.ok(!samePath(bridgeCwd.cwd, os.tmpdir()), 'local agy must not inherit shared os.tmpdir()');
+    assert.deepEqual(bridgeCwd.files, [], 'isolated cwd must stay empty so agy watches nothing there');
+    bridge.child.stdin.end();
+    assert.equal((await bridge.closed).code, 0);
+    assert.ok(!fs.existsSync(bridgeCwd.cwd), 'isolated bridge cwd is removed after exit');
+
+    // 2. Usage probe via worker.js: must also isolate cwd and clean up.
+    fs.rmSync(cwdFile, { force: true });
+    const stateFile = path.join(fixture.dir, 'auth-state');
+    fs.writeFileSync(stateFile, 'signed-in');
+    const signedEnv = { ...fixture.env, FAKE_AGY_STATE: stateFile };
+    const worker = startWorker(t, signedEnv);
+    t.after(() => worker.close());
+    const usageResp = await worker.call({ jsonrpc: '2.0', id: 1, method: 'usage', params: {} });
+    assert.ok(usageResp.result?.windows?.length >= 1, 'usage probe succeeded');
+    const usageCwd = JSON.parse(fs.readFileSync(cwdFile, 'utf8'));
+    assert.ok(!samePath(usageCwd.cwd, os.tmpdir()), 'usage probe must not inherit shared os.tmpdir()');
+    assert.deepEqual(usageCwd.files, [], 'usage probe cwd must stay empty');
+    assert.ok(!fs.existsSync(usageCwd.cwd), 'usage probe cwd is removed after completion');
+
+    // 3. Short-lived ACP client probe (agy-client.js via listModels) must isolate cwd and clean up.
+    fs.rmSync(cwdFile, { force: true });
+    const modelsResp = await worker.call({ jsonrpc: '2.0', id: 2, method: 'listModels', params: {} });
+    assert.ok(modelsResp.result?.models?.length >= 1, 'listModels probe succeeded');
+    const clientCwd = JSON.parse(fs.readFileSync(cwdFile, 'utf8'));
+    assert.ok(!samePath(clientCwd.cwd, os.tmpdir()), 'agy-client probe must not inherit shared os.tmpdir()');
+    assert.deepEqual(clientCwd.files, [], 'agy-client probe cwd must stay empty');
+    await waitFor(() => !fs.existsSync(clientCwd.cwd), 4_000, 'agy-client isolated cwd cleanup');
+    await worker.close();
+  });
+
   /**
    * Remote-workspace mode (`--cindy-remote-workspace`): the task's files and commands are on another
    * computer, so Antigravity's own file and command tools would act on the wrong one.
@@ -612,7 +696,7 @@ describe('agy-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
     const launchFile = path.join(os.tmpdir(), `agy-acp-launch-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
     t.after(() => fs.rmSync(launchFile, { force: true }));
     const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_VERSION: '1.5.13', FAKE_AGY_LAUNCHFILE: launchFile, ...extraEnv } });
-    const bridge = startBridge(fixture.env, ['--cindy-remote-workspace']);
+    const bridge = startBridge(t, fixture.env, ['--cindy-remote-workspace']);
     // A failing case must not leave the entry (and the fake agy behind it) running.
     t.after(() => bridge.child.kill());
     const messages = () => bridge.stdout.text().split('\n').filter(Boolean).map((line) => JSON.parse(line));
@@ -1664,7 +1748,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
 
   test('remote-workspace mode refuses an Antigravity CLI older than the version it was checked with', async (t) => {
     const fixture = makeFixture(t); // the fake reports 0.2.2
-    const bridge = startBridge(fixture.env, ['--cindy-remote-workspace']);
+    const bridge = startBridge(t, fixture.env, ['--cindy-remote-workspace']);
     const { code } = await bridge.closed;
     assert.equal(code, 78);
     assert.equal(bridge.stdout.bytes().length, 0);
@@ -1715,7 +1799,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     const launchFile = path.join(os.tmpdir(), `agy-acp-guest-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
     t.after(() => fs.rmSync(launchFile, { force: true }));
     const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_VERSION: '1.5.13', FAKE_AGY_LAUNCHFILE: launchFile } });
-    const bridge = startBridge(fixture.env, ['--cindy-remote-workspace', '--cindy-guest-workspace']);
+    const bridge = startBridge(t, fixture.env, ['--cindy-remote-workspace', '--cindy-guest-workspace']);
     t.after(() => bridge.child.kill());
     const messages = () => bridge.stdout.text().split('\n').filter(Boolean).map((line) => JSON.parse(line));
     const send = (message) => bridge.child.stdin.write(JSON.stringify(message) + '\n');
@@ -1735,7 +1819,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     // POSIX: the SIGTERM handler must stop a agy that ignores stdin EOF.
     // Windows: TerminateProcess skips handlers; agy must see EOF on its stdin and exit.
     const fixture = makeFixture(t, { extraEnv: isWin ? {} : { FAKE_AGY_IGNORE_EOF: '1' } });
-    const bridge = startBridge(fixture.env);
+    const bridge = startBridge(t, fixture.env);
     await waitFor(() => readPid(fixture.pidFile) !== null, 8_000, 'fake agy to start');
     const pid = readPid(fixture.pidFile);
     assert.ok(isAlive(pid), 'fake agy is running before the stop');
@@ -1749,7 +1833,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
   test('agy-acp force-stops a agy that lingers after stdin closes', async (t) => {
     // Windows: exercises the taskkill /T tree kill (cmd.exe shim and node).
     const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_IGNORE_EOF: '1' } });
-    const bridge = startBridge(fixture.env);
+    const bridge = startBridge(t, fixture.env);
     await waitFor(() => readPid(fixture.pidFile) !== null, 8_000, 'fake agy to start');
     const pid = readPid(fixture.pidFile);
     assert.ok(isAlive(pid), 'fake agy is running before stdin closes');
@@ -1918,12 +2002,79 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     await waitFor(() => received.some((m) => m.type === 'detect-result' && m.snapshot.signInRequired === false), 3_000, 'updated snapshot');
   });
 
+  // Adding an account while a list already exists must still re-list: the new account can change what
+  // the engine publishes. The old guard skipped this whenever `models` was non-empty.
+  if (official) test('main.js re-lists models after account-ready even when a list already exists', async () => {
+    class Channel {
+      static all = [];
+      constructor(name) {
+        this.name = name;
+        this.onmessage = null;
+        Channel.all.push(this);
+      }
+      postMessage(data) {
+        const copy = JSON.parse(JSON.stringify(data));
+        for (const other of Channel.all) {
+          if (other !== this && other.name === this.name && other.onmessage) setTimeout(() => other.onmessage({ data: copy }), 0);
+        }
+      }
+    }
+    const nodeCalls = [];
+    const puts = [];
+    const hostListeners = [];
+    let savedState = null;
+    let listedModels = [{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }];
+    const context = vm.createContext({
+      BroadcastChannel: Channel,
+      setTimeout,
+      clearTimeout,
+      cindy: {
+        request: async () => ({ ok: true, context: { locale: 'en', uiLocale: 'en' } }),
+        node: {
+          request: async (request) => {
+            nodeCalls.push(JSON.parse(JSON.stringify(request)));
+            if (request.method === 'detect') return { ok: true, result: { available: true, version: '1.5.12' } };
+            if (request.method === 'listModels') {
+              const count = nodeCalls.filter((call) => call.method === 'listModels').length;
+              return { ok: true, result: { supported: true, sessionId: `probe-${count}`, models: listedModels } };
+            }
+            return { ok: false };
+          },
+        },
+        onHostMessage: (listener) => {
+          hostListeners.push(listener);
+          return () => {};
+        },
+      },
+      fetch: async (url, init) => {
+        if (url === '/kv' && !init) return { ok: true, json: async () => ({}) };
+        if (url === '/kv') savedState = JSON.parse(init.body);
+        if (url === '/harnesses') puts.push(JSON.parse(init.body));
+        return { ok: true, status: 204 };
+      },
+    });
+    const calls = (method) => nodeCalls.filter((call) => call.method === method);
+    vm.runInContext(fs.readFileSync(path.join(root, 'main.js'), 'utf8'), context, { filename: 'main.js' });
+
+    await waitFor(() => calls('listModels').length === 1 && puts.length >= 1, 3_000, 'initial listing');
+    assert.deepEqual(savedState.models.map((model) => model.id), ['gemini-4-hydrogen']);
+
+    // A second account signs in and brings another model.
+    listedModels = [...listedModels, { id: 'gemini-4-neon', name: 'Gemini 4 Neon' }];
+    hostListeners[0]({ type: 'event', name: 'node-notification', method: 'account-ready' });
+
+    await waitFor(() => calls('listModels').length === 2, 3_000, 'listing after account-ready');
+    await waitFor(() => savedState.models.length === 2, 3_000, 'new models saved');
+    assert.deepEqual(savedState.models.map((model) => model.id), ['gemini-4-hydrogen', 'gemini-4-neon']);
+    assert.deepEqual(puts.at(-1).harnesses[0].models.map((model) => model.id), ['gemini-4-hydrogen', 'gemini-4-neon']);
+  });
+
   // 2026-11-19 实测 agy 1.5.12:ACP 的 authenticate(oauth-personal)由 agy 打开浏览器登录；logout 一调用就登出。
   if (!official) test('the worker signs agy in and out over ACP and reports only the sign-in and the tier', async (t) => {
     const fixture = makeFixture(t);
     const state = path.join(fixture.dir, 'agy-state');
     fixture.env.FAKE_AGY_STATE = state;
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     const call = async (id, method, params) => (await worker.call({ jsonrpc: '2.0', id, method, params })).result;
     const capabilities = { canSignIn: true, canSignOut: true };
     assert.deepEqual(await call(1, 'account', {}), { supported: true, ...capabilities, signedIn: false });
@@ -1944,7 +2095,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     const fixture = makeFixture(t);
     const state = path.join(fixture.dir, 'agy-state');
     fixture.env.FAKE_AGY_STATE = state;
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => worker.close());
     let id = 0;
     const call = (method, params) => worker.call({ jsonrpc: '2.0', id: ++id, method, params });
@@ -1963,7 +2114,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_LOGIN: 'hang' } });
     const state = path.join(fixture.dir, 'agy-state');
     fixture.env.FAKE_AGY_STATE = state;
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     const login = worker.call({ jsonrpc: '2.0', id: 1, ...SIGN_IN });
     await waitFor(() => fs.existsSync(state + '.log') && fs.readFileSync(state + '.log', 'utf8').includes('authenticate'),
       5_000, 'sign-in sent to agy');
@@ -1978,7 +2129,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     const fixture = makeFixture(t);
     const state = path.join(fixture.dir, 'agy-state');
     fixture.env.FAKE_AGY_STATE = state;
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => worker.close());
     let id = 0;
     const call = async (method, params) => (await worker.call({ jsonrpc: '2.0', id: ++id, method, params })).result;
@@ -2013,7 +2164,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     const state = path.join(fixture.dir, 'agy-state');
     fs.writeFileSync(state, 'signed-in');
     fixture.env.FAKE_AGY_STATE = state;
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => worker.close());
     let id = 0;
     const call = async (method, params) => (await worker.call({ jsonrpc: '2.0', id: ++id, method, params })).result;
@@ -2073,7 +2224,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     const customBin = path.join(fixture.dir, isWin ? 'custom-agy.cmd' : 'custom-agy');
     fs.copyFileSync(fixture.agyPath, customBin);
     if (!isWin) fs.chmodSync(customBin, 0o755);
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => { if (fs.existsSync(fixture.dir)) fs.writeFileSync(modelGate, ''); return worker.close(); });
     const listing = worker.call({ jsonrpc: '2.0', id: 1, method: 'listModels', params: {} });
     const sent = () => fs.existsSync(state + '.log') ? fs.readFileSync(state + '.log', 'utf8') : '';
@@ -2094,7 +2245,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     fs.writeFileSync(state, 'signed-in');
     fixture.env.FAKE_AGY_STATE = state;
     fixture.env.FAKE_AGY_RESUME_GATE = resumeGate;
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => { if (fs.existsSync(fixture.dir)) fs.writeFileSync(resumeGate, ''); return worker.close(); });
     const args = { harnessId: 'agy' };
     assert.equal((await worker.call({ jsonrpc: '2.0', id: 1, method: 'listModels', params: {} })).result.sessionId, 'fake-session');
@@ -2113,13 +2264,13 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
       return;
     }
     const request = { jsonrpc: '2.0', id: 1, method: 'accountStatus', params: { harnessId: 'agy' } };
-    const missing = startWorker(makeFixture(t, { withAgy: false }).env);
+    const missing = startWorker(t, makeFixture(t, { withAgy: false }).env);
     t.after(() => missing.close());
     assert.equal((await missing.call(request)).result, null);
 
     const crashing = makeFixture(t, { extraEnv: { FAKE_AGY_CRASH: '1' } });
     crashing.env.FAKE_AGY_STATE = path.join(crashing.dir, 'agy-state');
-    const worker = startWorker(crashing.env);
+    const worker = startWorker(t, crashing.env);
     t.after(() => worker.close());
     assert.equal((await worker.call(request)).result, null);
   });
@@ -2509,7 +2660,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
       return;
     }
     const fixture = makeFixture(t, { withAgy: false });
-    const bridge = startBridge(fixture.env);
+    const bridge = startBridge(t, fixture.env);
     const { code } = await bridge.closed;
     assert.equal(code, 127);
     assert.equal(bridge.stdout.bytes().length, 0);
@@ -2546,7 +2697,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     }
 
     const env = { ...fixture.env, FAKE_AGY_ARGSFILE: argsFile };
-    const worker = startWorker(env);
+    const worker = startWorker(t, env);
     t.after(() => worker.close());
 
     // Malformed, relative, missing, and non-runnable paths are rejected without saving config.json.
@@ -2598,7 +2749,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     const bridgeEnv = { ...env };
     delete bridgeEnv.FAKE_AGY_STATE;
     const callsBeforeAcp = fs.readFileSync(callsFile, 'utf8').trim().split(/\r?\n/).length;
-    const bridge = startBridge(bridgeEnv);
+    const bridge = startBridge(t, bridgeEnv);
     bridge.child.stdin.write(INITIALIZE);
     await waitFor(() => bridge.stdout.bytes().length >= EXPECTED_RESPONSE.length, 8_000, 'custom agy initialize');
     bridge.child.stdin.end();
@@ -2621,7 +2772,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     assert.doesNotMatch(missingDetect.result.message, /antigravity\.google/i);
     const blockedInstall = await worker.call({ jsonrpc: '2.0', id: 14, method: 'cliMaintenance', params: { action: 'install' } });
     assert.deepEqual(blockedInstall.result, { error: 'custom-path' });
-    const brokenBridge = startBridge(bridgeEnv);
+    const brokenBridge = startBridge(t, bridgeEnv);
     const brokenClosed = await brokenBridge.closed;
     assert.equal(brokenClosed.code, 127);
     assert.match(brokenBridge.stderr.text(), /configured Antigravity CLI path/);
@@ -2934,7 +3085,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
       fs.chmodSync(binB, 0o755);
     }
 
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => worker.close());
 
     // Start a hanging login on the default binary, then fire overlapping saves A (slow) and B (fast).
@@ -2980,7 +3131,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
       fs.chmodSync(binB, 0o755);
     }
 
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => worker.close());
 
     // Start login on default binary which hangs before replying to initialize.
@@ -3131,7 +3282,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
       fs.chmodSync(slowBin, 0o755);
     }
 
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => worker.close());
 
     const save = worker.call({ jsonrpc: '2.0', id: 1, method: 'setCustomPath', params: { path: slowBin, locale: 'en' } });
@@ -3247,7 +3398,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     fs.writeFileSync(binB, `#!/bin/sh\nFAKE_AGY_VERSION=2.2.2 FAKE_AGY_LOGIN= FAKE_AGY_IGNORE_TERM= exec "${process.execPath}" "${script}" "$@"\n`);
     fs.chmodSync(binB, 0o755);
 
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => worker.close());
 
     // The default binary never answers `initialize` and ignores SIGTERM.
@@ -3381,12 +3532,12 @@ process.stdin.on('end', () => process.exit(0));
       fs.chmodSync(customBin, 0o755);
     }
 
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => worker.close());
     const saved = await worker.call({ jsonrpc: '2.0', id: 1, method: 'setCustomPath', params: { path: customBin, locale: 'en' } });
     assert.equal(saved.result.ok, true);
 
-    const bridge = startBridge(fixture.env);
+    const bridge = startBridge(t, fixture.env);
     t.after(() => bridge.child.kill());
     bridge.child.stdin.write(INITIALIZE);
     await waitFor(() => bridge.stdout.text().includes('\n'), 8_000, 'initialize answer');
@@ -3404,7 +3555,7 @@ process.stdin.on('end', () => process.exit(0));
     const state = path.join(fixture.dir, 'agy-state');
     fs.writeFileSync(state, 'signed-in');
     fixture.env.FAKE_AGY_STATE = state;
-    const bridge = startBridge(fixture.env);
+    const bridge = startBridge(t, fixture.env);
     t.after(() => bridge.child.kill());
     const messages = () => bridge.stdout.text().split('\n').filter(Boolean).map((line) => JSON.parse(line));
     const send = (message) => bridge.child.stdin.write(JSON.stringify(message) + '\n');
@@ -3450,18 +3601,18 @@ process.stdin.on('end', () => process.exit(0));
     }
 
     // Without a configured path, the agy on PATH is refused for a remote workspace.
-    const refused = startBridge(fixture.env, ['--cindy-remote-workspace']);
+    const refused = startBridge(t, fixture.env, ['--cindy-remote-workspace']);
     assert.notEqual((await refused.closed).code, 0);
     assert.match(refused.stderr.text(), /1\.5\.13/);
     assert.ok(!fs.existsSync(callsFile), 'the configured binary has not been used yet');
 
-    const worker = startWorker(fixture.env);
+    const worker = startWorker(t, fixture.env);
     t.after(() => worker.close());
     const saved = await worker.call({ jsonrpc: '2.0', id: 1, method: 'setCustomPath', params: { path: customBin, locale: 'en' } });
     assert.equal(saved.result.ok, true);
     const callsAfterSave = fs.readFileSync(callsFile, 'utf8').trim().split(/\r?\n/).length;
 
-    const bridge = startBridge(fixture.env, ['--cindy-remote-workspace', '--cindy-guest-workspace']);
+    const bridge = startBridge(t, fixture.env, ['--cindy-remote-workspace', '--cindy-guest-workspace']);
     t.after(() => bridge.child.kill());
     const messages = () => bridge.stdout.text().split('\n').filter(Boolean).map((line) => JSON.parse(line));
     const send = (message) => bridge.child.stdin.write(JSON.stringify(message) + '\n');
@@ -3664,7 +3815,7 @@ test('usage polling returns quota and skips CLI self-update on Windows', async (
   const launchFile = path.join(fixture.dir, 'usage-launch.txt');
   const state = path.join(fixture.dir, 'state');
   fs.writeFileSync(state, 'signed-in');
-  const worker = startWorker({ ...fixture.env, FAKE_AGY_LAUNCHFILE: launchFile, FAKE_AGY_STATE: state });
+  const worker = startWorker(t, { ...fixture.env, FAKE_AGY_LAUNCHFILE: launchFile, FAKE_AGY_STATE: state });
   t.after(() => worker.close());
   const { result } = await worker.call({ jsonrpc: '2.0', id: 1, method: 'usage' });
   assert.deepEqual(result.windows, [{ label: 'Test · weekly', remainingPercent: 50, ...(official ? { windowMinutes: 10080 } : {}) }]);
@@ -3692,7 +3843,7 @@ if (official) test('usage polling scopes both quota periods to the account’s a
     const fixture = makeFixture(t);
     const state = path.join(fixture.dir, 'state');
     fs.writeFileSync(state, 'signed-in');
-    const worker = startWorker({ ...fixture.env, FAKE_AGY_STATE: state,
+    const worker = startWorker(t, { ...fixture.env, FAKE_AGY_STATE: state,
       FAKE_USAGE_GROUPS: JSON.stringify(groups), FAKE_MODEL_CATALOG: JSON.stringify(catalog) });
     t.after(() => worker.close());
     const { result } = await worker.call({ jsonrpc: '2.0', id: 1, method: 'usage' });
@@ -3700,6 +3851,49 @@ if (official) test('usage polling scopes both quota periods to the account’s a
     assert.deepEqual(scopes, [...expected, undefined, undefined]);
     assert.deepEqual(result.windows.map(window => window.remainingPercent), [84, 88, 0, 50, 100, 100]);
   }
+});
+
+if (official) test('returns quota before model scopes, identifies the usage deadline and permits an immediate retry', async t => {
+  const { dir, env } = makeFixture(t);
+  const mode = path.join(dir, 'quota-mode');
+  const state = path.join(dir, 'state');
+  const preload = path.join(dir, 'quota-timing.cjs');
+  fs.writeFileSync(state, 'signed-in');
+  fs.writeFileSync(mode, 'slow');
+  fs.writeFileSync(preload, `
+    if (process.argv[1]?.endsWith('worker.js')) {
+      const timer = setTimeout;
+      global.setTimeout = (fn, ms, ...args) => timer(fn, ms === 12000 ? 100 : ms === 30000 ? 1200 : ms, ...args);
+    }
+  `);
+  fs.writeFileSync(path.join(dir, 'fake-agy.js'), `
+    if (process.argv.includes('/usage')) {
+      const mode = require('node:fs').readFileSync(process.env.QUOTA_MODE, 'utf8');
+      if (mode === 'timeout') { setInterval(() => {}, 1000); return; }
+      if (mode === 'slow') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+    }
+    ${FAKE_AGY_SOURCE}
+  `);
+  const notifications = [];
+  const worker = startWorker(t, { ...env, FAKE_AGY_STATE: state, QUOTA_MODE: mode,
+    FAKE_USAGE_GROUPS: JSON.stringify([{ name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: 0.6 }] }]),
+    FAKE_MODEL_CATALOG: JSON.stringify([{ value: 'gemini-test', name: 'Gemini Test' }]),
+    NODE_OPTIONS: '--require "' + preload.split(path.sep).join('/') + '"' }, msg => notifications.push(msg));
+  t.after(() => worker.close());
+  const poll = (id, retry = false) => worker.call({ jsonrpc: '2.0', id, method: 'usage', params: {},
+    cindy: { usagePreview: true, retryTimedOutUsage: retry } });
+  const first = await poll('slow-read');
+  const preview = notifications.find(msg => msg.method === 'cindy/harness-usage-preview')?.params;
+  assert.equal(preview.requestId, 'slow-read');
+  assert.deepEqual(preview.usage.windows[0].models, []);
+  assert.equal(preview.usage.windows[0].remainingPercent, 60);
+  assert.deepEqual(first.result.windows[0].models, ['gemini-test']);
+  assert.equal(first.result.updatedAt, preview.usage.updatedAt);
+  fs.writeFileSync(mode, 'timeout');
+  assert.deepEqual((await poll('timeout')).error.data, { reason: 'usage-timeout' });
+  fs.writeFileSync(mode, 'ok');
+  assert.deepEqual((await poll('cooldown')).error.data, { reason: 'usage-timeout' });
+  assert.equal((await poll('retry', true)).result.windows[0].remainingPercent, 60);
 });
 
 if (official) test('quota failures back off across worker restarts and a successful probe resets the delay', async t => {
@@ -3731,7 +3925,7 @@ if (official) test('quota failures back off across worker restarts and a success
   const workerEnv = { ...env, FAKE_AGY_STATE: state, TEST_CLOCK: clock, TEST_LAUNCHES: launches, TEST_OUTCOME: outcome,
     NODE_OPTIONS: '--require "' + preload.split(path.sep).join('/') + '"' };
   fs.writeFileSync(clock, String(now));
-  let worker = startWorker(workerEnv);
+  let worker = startWorker(t, workerEnv);
   t.after(() => worker.close());
   let id = 0;
   const poll = () => worker.call({ jsonrpc: '2.0', id: ++id, method: 'usage' }).then(reply => reply.result);
@@ -3743,7 +3937,7 @@ if (official) test('quota failures back off across worker restarts and a success
     assert.deepEqual(await Promise.all([poll(), poll()]), [null, null]);
     if (index === 0) {
       await worker.close();
-      worker = startWorker(workerEnv);
+      worker = startWorker(t, workerEnv);
     }
     for (let elapsed = 30_000; elapsed < minutes * 60_000; elapsed += 30_000) {
       advance(30_000);
@@ -3818,7 +4012,7 @@ if (official) test('binds usage checks to the opening ACP account and removes a 
       });
     }`);
   const landing = 'https://accounts.google.com/v3/signin/continue?plt=test&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini';
-  const bridge = startBridge({ ...fx.env, TEST_CONTROL: control, TEST_LANDING: landing });
+  const bridge = startBridge(t, { ...fx.env, TEST_CONTROL: control, TEST_LANDING: landing });
   t.after(() => bridge.child.stdin.end());
   let next = 0;
   const send = method => {
@@ -3873,7 +4067,7 @@ async function localRelay(t, checkAccount) {
     source.end();
     child.stdout.end();
   });
-  return { server, client, request, response, send: (message) => write(child.stdout, message) };
+  return { server, client, request, response, send: (message) => write(child.stdout, message), sendClient: (message) => write(source, message) };
 }
 
 describe('Antigravity local ACP relay', () => {
@@ -4048,20 +4242,394 @@ describe('Antigravity local ACP relay', () => {
     const firstSteer = server.at(-1);
     assert.equal(firstSteer.method, 'session/prompt');
     assert.deepEqual(firstSteer.params, { sessionId: 'one', prompt });
-    assert.equal(client.at(-1).result.outcome, 'injected');
-    response(2, { stopReason: 'end_turn' });
+    assert.deepEqual(client.at(-1), { jsonrpc: '2.0', id: 3, result: { outcome: 'injected' } });
+    response(2, { stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } });
     assert.equal(client.some((message) => message.id === 2), false);
     request(4, '_session/steering', { prompt });
     const lastSteer = server.at(-1);
     assert.notEqual(firstSteer.id, lastSteer.id);
-    response(firstSteer.id, { stopReason: 'end_turn' });
+    assert.deepEqual(client.at(-1), { jsonrpc: '2.0', id: 4, result: { outcome: 'injected' } });
+    response(firstSteer.id, { stopReason: 'end_turn', usage: { inputTokens: 40, outputTokens: 10, totalTokens: 50 } });
     send({ method: 'session/update', params: { sessionId: 'one', update: { sessionUpdate: 'agent_message_chunk' } } });
     assert.equal(client.at(-1).method, 'session/update');
-    response(lastSteer.id, { stopReason: 'end_turn', usage: { outputTokens: 7 } });
-    assert.deepEqual(client.at(-1), { jsonrpc: '2.0', id: 2, result: { stopReason: 'end_turn', usage: { outputTokens: 7 } } });
+    response(lastSteer.id, { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 7, totalTokens: 17 } });
+    assert.deepEqual(client.at(-1), {
+      jsonrpc: '2.0',
+      id: 2,
+      result: { stopReason: 'end_turn', usage: { inputTokens: 150, outputTokens: 37, totalTokens: 187 } },
+    });
     request(5, '_session/steering', { prompt });
     assert.equal(client.at(-1).result.outcome, 'promptRequired');
     assert.equal(server.at(-1).id, lastSteer.id);
+  });
+
+  test('serializes back-to-back steering requests in order and acknowledges immediately', async (t) => {
+    const { server, client, request, response } = await localRelay(t);
+    request(1, 'initialize');
+    response(1, { agentInfo: { name: 'Antigravity ACP Server', version: '1.5.17' } });
+    server.length = 0;
+    client.length = 0;
+
+    request(2, 'session/prompt', { prompt: [{ type: 'text', text: 'p1' }] });
+    request(3, '_session/steering', { prompt: [{ type: 'text', text: 'p2' }] });
+    request(4, '_session/steering', { prompt: [{ type: 'text', text: 'p3' }] });
+
+    assert.equal(server.length, 2, 'second steering waits in queue until first handoff finishes');
+    assert.deepEqual(client[0], { jsonrpc: '2.0', id: 3, result: { outcome: 'injected' } });
+    assert.deepEqual(client[1], { jsonrpc: '2.0', id: 4, result: { outcome: 'queued' } });
+    const p2Id = server[1].id;
+
+    response(2, { stopReason: 'end_turn', usage: { outputTokens: 5 } });
+    assert.equal(server.length, 3, 'queued steering dispatches immediately after handoff');
+    const p3Id = server[2].id;
+    assert.deepEqual(server[2].params.prompt, [{ type: 'text', text: 'p3' }]);
+
+    response(p2Id, { stopReason: 'end_turn', usage: { outputTokens: 6 } });
+    assert.equal(client.length, 2, 'original prompt stays open while p3 runs');
+
+    response(p3Id, { stopReason: 'end_turn', usage: { outputTokens: 7 } });
+    assert.deepEqual(client[2], { jsonrpc: '2.0', id: 2, result: { stopReason: 'end_turn', usage: { outputTokens: 18 } } });
+  });
+
+  test('rejects steering while a permission request is pending, allows it once answered, and relays session/cancel races', async (t) => {
+    const { server, client, request, response, send, sendClient } = await localRelay(t);
+    request(1, 'initialize');
+    response(1, { agentInfo: { name: 'Antigravity ACP Server', version: '1.5.17' } });
+    request(2, 'session/prompt', { prompt: [{ type: 'text', text: 'work' }] });
+    server.length = 0;
+    client.length = 0;
+
+    send({
+      id: 'perm-1',
+      method: 'session/request_permission',
+      params: {
+        sessionId: 'one',
+        toolCall: { toolCallId: 't1', name: 'run_command', title: 'Run', kind: 'execute' },
+        options: [{ optionId: 'allow', kind: 'allow_once' }],
+      },
+    });
+
+    request(3, '_session/steering', { prompt: [{ type: 'text', text: 'interrupt' }] });
+    assert.equal(server.length, 0, 'steering is blocked while waiting for permission reply');
+    assert.equal(client.at(-1).id, 3);
+    assert.equal(client.at(-1).error.code, -32603);
+
+    // Host answers the pending permission request; steering is allowed again.
+    sendClient({ id: 'perm-1', result: { outcome: { outcome: 'selected', optionId: 'allow' } } });
+    server.length = 0;
+    client.length = 0;
+
+    request(4, '_session/steering', { prompt: [{ type: 'text', text: 'switch' }] });
+    assert.equal(server.length, 1);
+    const steerId = server[0].id;
+    assert.equal(server[0].method, 'session/prompt');
+    assert.deepEqual(client[0], { jsonrpc: '2.0', id: 4, result: { outcome: 'injected' } });
+
+    // session/cancel notification (no id) during in-flight steering triggers follow-up cancel and settles cleanly.
+    sendClient({ method: 'session/cancel', params: { sessionId: 'one' } });
+    assert.equal(server.at(-1).method, 'session/cancel');
+
+    response(2, { stopReason: 'end_turn' });
+    assert.equal(client.length, 1);
+    assert.equal(server.at(-1).method, 'session/cancel', 'follow-up cancel sent for replacement prompt');
+
+    response(steerId, { stopReason: 'cancelled' });
+    assert.equal(client.length, 2);
+    assert.deepEqual(client[1], { jsonrpc: '2.0', id: 2, result: { stopReason: 'cancelled' } });
+  });
+
+  test('dispatches queued steering after forwarding the permission reply on the wire', async (t) => {
+    const { server, client, request, response, send, sendClient } = await localRelay(t);
+    request(1, 'initialize');
+    response(1, { agentInfo: { name: 'Antigravity ACP Server', version: '1.5.17' } });
+    request(2, 'session/prompt', { prompt: [{ type: 'text', text: 'p1' }] });
+    request(3, '_session/steering', { prompt: [{ type: 'text', text: 'p2' }] });
+    const p2Id = server.at(-1).id;
+    request(4, '_session/steering', { prompt: [{ type: 'text', text: 'p3' }] });
+    assert.deepEqual(client.at(-1), { jsonrpc: '2.0', id: 4, result: { outcome: 'queued' } });
+
+    send({
+      id: 'perm-2',
+      method: 'session/request_permission',
+      params: {
+        sessionId: 'one',
+        toolCall: { toolCallId: 't2', name: 'run_command', title: 'Run', kind: 'execute' },
+        options: [{ optionId: 'allow', kind: 'allow_once' }],
+      },
+    });
+    response(2, { stopReason: 'end_turn', usage: { outputTokens: 3 } });
+    server.length = 0;
+
+    sendClient({ id: 'perm-2', result: { outcome: { outcome: 'selected', optionId: 'allow' } } });
+    assert.equal(server.length, 2);
+    assert.equal(server[0].id, 'perm-2', 'permission reply reaches agy before queued steering prompt');
+    assert.equal(server[1].method, 'session/prompt');
+    assert.deepEqual(server[1].params.prompt, [{ type: 'text', text: 'p3' }]);
+    const p3Id = server[1].id;
+
+    response(p2Id, { stopReason: 'end_turn', usage: { outputTokens: 4 } });
+    response(p3Id, { stopReason: 'end_turn', usage: { outputTokens: 5 } });
+    assert.deepEqual(client.at(-1), { jsonrpc: '2.0', id: 2, result: { stopReason: 'end_turn', usage: { outputTokens: 12 } } });
+  });
+
+  test('steering state machine guards preemptions, rejections, out-of-order replies, cancellations, previous errors, and native passthrough', async () => {
+    const { createSteeringRelay, supportsSteering } = (await import(pathToFileURL(path.join(root, 'agy-steering.js')).href)).default;
+    assert.equal(supportsSteering('1.5.0'), true);
+    assert.equal(supportsSteering('2.0.0'), true);
+    assert.equal(supportsSteering('1.4.9'), false);
+    assert.equal(supportsSteering('1.5.14-beta.1'), false);
+
+    // 1. Preempted previous prompt returning stopReason: 'cancelled' without client session/cancel
+    // does NOT abort the replacement steering prompt and still merges usage.
+    {
+      const relay = createSteeringRelay();
+      relay.completeInitializeResult({ agentInfo: { name: 'Antigravity ACP Server', version: '1.5.17' } });
+      assert.equal(relay.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/prompt', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'work' }] } }), null);
+      const steerAct = relay.handleClientMessage({ jsonrpc: '2.0', id: 2, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer' }] } });
+      assert.deepEqual(steerAct.toClient, [{ jsonrpc: '2.0', id: 2, result: { outcome: 'injected' } }]);
+      const steerId = steerAct.toAgent[0].id;
+      const prevPreempted = relay.handleAgentResponse({ jsonrpc: '2.0', id: 1, result: { stopReason: 'cancelled', usage: { outputTokens: 10 } } });
+      assert.deepEqual(prevPreempted.toAgent, [], 'must not send follow-up session/cancel when client did not cancel');
+      assert.equal(prevPreempted.turnResponse, null);
+      const done = relay.handleAgentResponse({ jsonrpc: '2.0', id: steerId, result: { stopReason: 'end_turn', usage: { outputTokens: 7 } } });
+      assert.deepEqual(done.turnResponse, { jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn', usage: { outputTokens: 17 } } });
+    }
+
+    // 1b. Replacement prompt RPC error while previous prompt is running waits for previous prompt
+    // and surfaces the replacement error (with classified metadata intact) on the original prompt.
+    {
+      const relay = createSteeringRelay();
+      relay.completeInitializeResult({ agentInfo: { name: 'Antigravity ACP Server', version: '1.5.17' } });
+      relay.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/prompt', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'work' }] } });
+      const steerAct = relay.handleClientMessage({ jsonrpc: '2.0', id: 2, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer' }] } });
+      const steerId = steerAct.toAgent[0].id;
+      const steerErr = { code: -32000, message: 'usage limit', data: { _meta: { cindy: { kind: 'usage-limit' } } } };
+      const rej = relay.handleAgentResponse({ jsonrpc: '2.0', id: steerId, error: steerErr });
+      assert.equal(rej.action, 'handled');
+      assert.deepEqual(rej.toClient, []);
+      assert.equal(rej.turnResponse, null);
+      const done = relay.handleAgentResponse({ jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn' } });
+      assert.deepEqual(done.turnResponse, { jsonrpc: '2.0', id: 1, error: steerErr });
+    }
+
+    // 2. Out-of-order replacement resolving before previous merges usage, and still runs queued steering.
+    {
+      const relay = createSteeringRelay();
+      relay.completeInitializeResult({ agentInfo: { name: 'Antigravity ACP Server', version: '1.5.17' } });
+      relay.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/prompt', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'work' }] } });
+      const steer1 = relay.handleClientMessage({ jsonrpc: '2.0', id: 2, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer 1' }] } });
+      assert.deepEqual(steer1.toClient, [{ jsonrpc: '2.0', id: 2, result: { outcome: 'injected' } }]);
+      const steer1Id = steer1.toAgent[0].id;
+      const early = relay.handleAgentResponse({ jsonrpc: '2.0', id: steer1Id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5 } } });
+      assert.deepEqual(early.toClient, []);
+      assert.equal(early.turnResponse, null);
+      const settled = relay.handleAgentResponse({ jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn', usage: { inputTokens: 20, outputTokens: 15 } } });
+      assert.deepEqual(settled.toClient, []);
+      assert.deepEqual(settled.turnResponse, { jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn', usage: { inputTokens: 30, outputTokens: 20 } } });
+    }
+
+    // 2b. Queued steering still executes when replacement finishes before previous prompt settles.
+    {
+      const relay = createSteeringRelay();
+      relay.completeInitializeResult({ agentInfo: { name: 'Antigravity ACP Server', version: '1.5.17' } });
+      relay.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/prompt', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'work' }] } });
+      const steer1Id = relay.handleClientMessage({ jsonrpc: '2.0', id: 2, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer 1' }] } }).toAgent[0].id;
+      const steer2 = relay.handleClientMessage({ jsonrpc: '2.0', id: 3, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer 2' }] } });
+      assert.deepEqual(steer2.toClient, [{ jsonrpc: '2.0', id: 3, result: { outcome: 'queued' } }]);
+      assert.deepEqual(steer2.toAgent, []);
+      relay.handleAgentResponse({ jsonrpc: '2.0', id: steer1Id, result: { stopReason: 'end_turn', usage: { outputTokens: 5 } } });
+      const prevSettled = relay.handleAgentResponse({ jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn', usage: { outputTokens: 10 } } });
+      assert.equal(prevSettled.turnResponse, null);
+      assert.equal(prevSettled.toAgent.length, 1);
+      const steer2Id = prevSettled.toAgent[0].id;
+      assert.deepEqual(prevSettled.toAgent[0].params.prompt, [{ type: 'text', text: 'steer 2' }]);
+      const finalSettled = relay.handleAgentResponse({ jsonrpc: '2.0', id: steer2Id, result: { stopReason: 'end_turn', usage: { outputTokens: 7 } } });
+      assert.deepEqual(finalSettled.turnResponse, { jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn', usage: { outputTokens: 22 } } });
+    }
+
+    // 3. session/cancel notification during in-flight steering sends follow-up cancel and settles cleanly.
+    {
+      const relay = createSteeringRelay();
+      relay.completeInitializeResult({ agentInfo: { name: 'Antigravity ACP Server', version: '1.5.17' } });
+      relay.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/prompt', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'work' }] } });
+      const steerId = relay.handleClientMessage({ jsonrpc: '2.0', id: 2, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer 1' }] } }).toAgent[0].id;
+      const queued = relay.handleClientMessage({ jsonrpc: '2.0', id: 3, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer 2' }] } });
+      assert.deepEqual(queued.toClient, [{ jsonrpc: '2.0', id: 3, result: { outcome: 'queued' } }]);
+      assert.deepEqual(queued.toAgent, []);
+      assert.equal(relay.handleClientMessage({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: 's1' } }), null);
+
+      const prevDone = relay.handleAgentResponse({ jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn' } });
+      assert.deepEqual(prevDone.toAgent, [{ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: 's1' } }]);
+      assert.equal(prevDone.turnResponse, null);
+
+      const replDone = relay.handleAgentResponse({ jsonrpc: '2.0', id: steerId, result: { stopReason: 'cancelled' } });
+      assert.deepEqual(replDone.toClient, []);
+      assert.deepEqual(replDone.turnResponse, { jsonrpc: '2.0', id: 1, result: { stopReason: 'cancelled' } });
+    }
+
+    // 3b. Cancel race where previous returns cancelled and replacement already finished with end_turn
+    // counts each segment's usage once (no double-counting previous or dropping replacement).
+    {
+      const relay = createSteeringRelay();
+      relay.completeInitializeResult({ agentInfo: { name: 'Antigravity ACP Server', version: '1.5.17' } });
+      relay.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/prompt', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'work' }] } });
+      const steerId = relay.handleClientMessage({ jsonrpc: '2.0', id: 2, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer' }] } }).toAgent[0].id;
+      relay.handleClientMessage({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: 's1' } });
+      const replFinished = relay.handleAgentResponse({ jsonrpc: '2.0', id: steerId, result: { stopReason: 'end_turn', usage: { outputTokens: 7 } } });
+      assert.equal(replFinished.turnResponse, null);
+      const prevCancelled = relay.handleAgentResponse({ jsonrpc: '2.0', id: 1, result: { stopReason: 'cancelled', usage: { outputTokens: 10 } } });
+      assert.deepEqual(prevCancelled.toClient, []);
+      assert.deepEqual(prevCancelled.turnResponse, {
+        jsonrpc: '2.0',
+        id: 1,
+        result: { stopReason: 'cancelled', usage: { outputTokens: 17 } },
+      });
+    }
+
+    // 3c. Cancel race where both segments return end_turn aggregates both segments onto synthesized cancelled result.
+    {
+      const relay = createSteeringRelay();
+      relay.completeInitializeResult({ agentInfo: { name: 'Antigravity ACP Server', version: '1.5.17' } });
+      relay.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/prompt', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'work' }] } });
+      const steerId = relay.handleClientMessage({ jsonrpc: '2.0', id: 2, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer' }] } }).toAgent[0].id;
+      relay.handleClientMessage({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: 's1' } });
+      relay.handleAgentResponse({ jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn', usage: { outputTokens: 10 } } });
+      const settled = relay.handleAgentResponse({ jsonrpc: '2.0', id: steerId, result: { stopReason: 'end_turn', usage: { outputTokens: 7 } } });
+      assert.deepEqual(settled.turnResponse, {
+        jsonrpc: '2.0',
+        id: 1,
+        result: { stopReason: 'cancelled', usage: { outputTokens: 17 } },
+      });
+    }
+
+    // 4. Previous prompt error during steering cancels replacement and preserves classified error data.
+    {
+      const relay = createSteeringRelay();
+      relay.completeInitializeResult({ agentInfo: { name: 'Antigravity ACP Server', version: '1.5.17' } });
+      relay.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/prompt', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'work' }] } });
+      const steerId = relay.handleClientMessage({ jsonrpc: '2.0', id: 2, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer' }] } }).toAgent[0].id;
+      const classifiedErr = { code: -32000, message: 'usage limit', data: { _meta: { cindy: { kind: 'usage-limit' } } } };
+      const prevErr = relay.handleAgentResponse({ jsonrpc: '2.0', id: 1, error: classifiedErr });
+      assert.deepEqual(prevErr.toAgent, [{ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: 's1' } }]);
+      assert.equal(prevErr.turnResponse, null);
+      const replCancelled = relay.handleAgentResponse({ jsonrpc: '2.0', id: steerId, result: { stopReason: 'cancelled' } });
+      assert.deepEqual(replCancelled.toClient, []);
+      assert.deepEqual(replCancelled.turnResponse, { jsonrpc: '2.0', id: 1, error: classifiedErr });
+    }
+
+    // 5. Interactive agent requests block new steering and defer queued steering until after host replies;
+    // non-interactive host requests (like terminal/wait_for_exit) do not block steering.
+    {
+      const relay = createSteeringRelay();
+      relay.completeInitializeResult({ agentInfo: { name: 'Antigravity ACP Server', version: '1.5.17' } });
+      relay.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/prompt', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'work' }] } });
+      relay.handleAgentRequest({ jsonrpc: '2.0', id: 'term-1', method: 'terminal/wait_for_exit', params: { sessionId: 's1', terminalId: 't1' } });
+      const notBlocked = relay.handleClientMessage({ jsonrpc: '2.0', id: 2, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer 1' }] } });
+      assert.deepEqual(notBlocked.toClient, [{ jsonrpc: '2.0', id: 2, result: { outcome: 'injected' } }]);
+      assert.equal(notBlocked.toAgent.length, 1);
+
+      // Queue steer 2 before an interactive request arrives, then open permission prompt.
+      const queued = relay.handleClientMessage({ jsonrpc: '2.0', id: 3, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer 2' }] } });
+      assert.deepEqual(queued.toClient, [{ jsonrpc: '2.0', id: 3, result: { outcome: 'queued' } }]);
+      relay.handleAgentRequest({ jsonrpc: '2.0', id: 'perm-1', method: 'session/request_permission', params: { sessionId: 's1' } });
+      const blocked = relay.handleClientMessage({ jsonrpc: '2.0', id: 4, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'steer 3' }] } });
+      assert.equal(blocked.toClient[0].id, 4);
+      assert.equal(blocked.toClient[0].error.code, -32603);
+
+      // First handoff finishes while permission is still pending; queued steer 2 waits without being dropped.
+      const handoff = relay.handleAgentResponse({ jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn' } });
+      assert.deepEqual(handoff.toAgent, []);
+
+      // Host answers the permission request; queued steer 2 is dispatched AFTER the reply is forwarded.
+      const resumed = relay.handleClientMessage({ jsonrpc: '2.0', id: 'perm-1', result: { outcome: { outcome: 'selected', optionId: 'allow' } } });
+      assert.equal(resumed.forward, true);
+      assert.equal(resumed.toAgentAfter.length, 1);
+      assert.deepEqual(resumed.toAgentAfter[0].params.prompt, [{ type: 'text', text: 'steer 2' }]);
+    }
+
+    {
+      const relay = createSteeringRelay();
+      const res = relay.completeInitializeResult({ agentInfo: { name: 'Antigravity ACP Server', version: '1.6.0' }, _meta: { steering: { supported: true } } });
+      assert.equal(relay.offered, true);
+      assert.equal(relay.nativeSteering, true);
+      assert.equal(res._meta.steering.supported, true);
+      assert.equal(relay.handleClientMessage({ jsonrpc: '2.0', id: 9, method: '_session/steering', params: { sessionId: 's1', prompt: [{ type: 'text', text: 'native' }] } }), null);
+    }
+  });
+
+  if (official) test('local relay adds verified linked git worktree common dir to additionalDirectories and rejects forged pointers', async (t) => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-worktree-test-'));
+    t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+
+    // Build a genuine bidirectional linked worktree:
+    // baseRepo/.git/worktrees/wt1/{HEAD,commondir,gitdir} <-> worktree-wt1/.git
+    const baseGit = path.join(tmpRoot, 'base-repo', '.git');
+    const wtGitDir = path.join(baseGit, 'worktrees', 'wt1');
+    const wtDir = path.join(tmpRoot, 'worktree-wt1');
+    const nestedDir = path.join(wtDir, 'sub', 'dir');
+    fs.mkdirSync(path.join(baseGit, 'objects'), { recursive: true });
+    fs.writeFileSync(path.join(baseGit, 'HEAD'), 'ref: refs/heads/main\n');
+    fs.mkdirSync(wtGitDir, { recursive: true });
+    fs.writeFileSync(path.join(wtGitDir, 'HEAD'), 'ref: refs/heads/feat\n');
+    fs.writeFileSync(path.join(wtGitDir, 'commondir'), '../..\n');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.writeFileSync(path.join(wtDir, '.git'), `gitdir: ${wtGitDir}\n`);
+    fs.writeFileSync(path.join(wtGitDir, 'gitdir'), `${path.join(wtDir, '.git')}\n`);
+
+    // Attack 1: crafted non-git pointer.
+    const fakeSecretDir = path.join(tmpRoot, 'fake-secret');
+    const fakeNonGitWt = path.join(tmpRoot, 'crafted-non-git');
+    fs.mkdirSync(fakeSecretDir, { recursive: true });
+    fs.mkdirSync(fakeNonGitWt, { recursive: true });
+    fs.writeFileSync(path.join(fakeNonGitWt, '.git'), `gitdir: ${fakeSecretDir}\n`);
+
+    // Attack 2: forged .git pointing directly at another repo's standalone .git (has HEAD + objects).
+    const otherRepoGit = path.join(tmpRoot, 'other-repo', '.git');
+    const forgedDirectWt = path.join(tmpRoot, 'forged-direct');
+    fs.mkdirSync(path.join(otherRepoGit, 'objects'), { recursive: true });
+    fs.writeFileSync(path.join(otherRepoGit, 'HEAD'), 'ref: refs/heads/main\n');
+    fs.mkdirSync(forgedDirectWt, { recursive: true });
+    fs.writeFileSync(path.join(forgedDirectWt, '.git'), `gitdir: ${otherRepoGit}\n`);
+
+    // Attack 3: forged .git pointing at another worktree's metadata whose back-pointer points elsewhere.
+    const forgedOtherWt = path.join(tmpRoot, 'forged-other-wt');
+    fs.mkdirSync(forgedOtherWt, { recursive: true });
+    fs.writeFileSync(path.join(forgedOtherWt, '.git'), `gitdir: ${wtGitDir}\n`);
+
+    // Attack 4: local crafted gitdir inside cwd with back-pointer + commondir pointing at other-repo/.git.
+    const forgedCraftedWt = path.join(tmpRoot, 'forged-crafted-wt');
+    const localFakeGitDir = path.join(forgedCraftedWt, 'fake-gitdir');
+    fs.mkdirSync(localFakeGitDir, { recursive: true });
+    fs.mkdirSync(path.join(otherRepoGit, 'worktrees'), { recursive: true });
+    fs.writeFileSync(path.join(localFakeGitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    fs.writeFileSync(path.join(localFakeGitDir, 'gitdir'), `${path.join(forgedCraftedWt, '.git')}\n`);
+    fs.writeFileSync(path.join(localFakeGitDir, 'commondir'), `${otherRepoGit}\n`);
+    fs.writeFileSync(path.join(forgedCraftedWt, '.git'), `gitdir: ${localFakeGitDir}\n`);
+
+    const realBaseGit = fs.realpathSync(baseGit);
+    const { request, response, server } = await localRelay(t);
+    request(1, 'initialize', {});
+    response(1, { agentInfo: { name: 'Antigravity ACP Server', version: '1.5.20' } });
+
+    request(2, 'session/new', { cwd: nestedDir, mcpServers: [], additionalDirectories: ['/existing/dir'] });
+    assert.deepEqual(server.at(-1).params.additionalDirectories, ['/existing/dir', realBaseGit]);
+
+    // Deduplicates if already present.
+    request(3, 'session/resume', { sessionId: 'one', cwd: wtDir, mcpServers: [], additionalDirectories: [realBaseGit] });
+    assert.deepEqual(server.at(-1).params.additionalDirectories, [realBaseGit]);
+
+    // Rejects all four forged-pointer vectors.
+    request(4, 'session/new', { cwd: fakeNonGitWt, mcpServers: [] });
+    assert.equal(server.at(-1).params.additionalDirectories, undefined);
+
+    request(5, 'session/new', { cwd: forgedDirectWt, mcpServers: [] });
+    assert.equal(server.at(-1).params.additionalDirectories, undefined);
+
+    request(6, 'session/new', { cwd: forgedOtherWt, mcpServers: [] });
+    assert.equal(server.at(-1).params.additionalDirectories, undefined);
+
+    request(7, 'session/new', { cwd: forgedCraftedWt, mcpServers: [] });
+    assert.equal(server.at(-1).params.additionalDirectories, undefined);
   });
 
   /**
@@ -4080,7 +4648,7 @@ for (let n = 0; n < ${notifications}; n++) {
 }
 process.stdout.write('', () => process.exit(0));
 `, 'utf8');
-    const bridge = startBridge(fixture.env);
+    const bridge = startBridge(t, fixture.env);
     t.after(() => bridge.child.kill());
     bridge.child.stdout.pause();
     await waitFor(() => readPid(fixture.pidFile) !== null, 8_000, 'fake agy to start');
@@ -4678,6 +5246,8 @@ process.stdin.on('data', (chunk) => {
           return;
         }
         if (${JSON.stringify(mode)} === 'combined') {
+          send({ method: 'session/update', params: { sessionId: 'sess-r',
+            update: { sessionUpdate: 'usage_update', used: 400, size: 1000 } } });
           send({ method: 'session/update', params: { sessionId: 'sess-r', update: { sessionUpdate: 'tool_call', toolCallId: 'c-steps',
             name: 'update_steps', kind: 'edit', title: 'Run update_steps', status: 'in_progress',
             rawInput: { steps: [{ title: 'Steered step', status: 'done' }] } } } });
@@ -4712,7 +5282,7 @@ process.stdin.on('data', (chunk) => {
 process.stdin.on('end', () => process.stdout.write('', () => process.exit(0)));
 `;
     fs.writeFileSync(path.join(fixture.dir, 'fake-agy.js'), script, 'utf8');
-    const bridge = startBridge(fixture.env, args);
+    const bridge = startBridge(t, fixture.env, args);
     t.after(() => bridge.child.kill());
     const messages = () => bridge.stdout.text().split('\n').filter(Boolean).map((line) => JSON.parse(line));
     const send = (message) => bridge.child.stdin.write(JSON.stringify(message) + '\n');
@@ -4751,6 +5321,11 @@ process.stdin.on('end', () => process.stdout.write('', () => process.exit(0)));
     assert.deepEqual({ title: perm.params.toolCall.title, kind: perm.params.toolCall.kind, rawInput: perm.params.toolCall.rawInput },
       { title: 'Bash', kind: 'execute', rawInput: { command: 'pwd' } });
     assert.equal(messages().some((m) => m.id === 2 && !m.method), false, 'original prompt stays open after first prompt settles');
+
+    // Steering is blocked while a permission request is awaiting a host reply, then resumes once answered.
+    send({ jsonrpc: '2.0', id: 'steer-blocked', method: '_session/steering', params: { sessionId: 'sess-r', prompt: [{ type: 'text', text: 'blocked' }] } });
+    assert.equal((await reply('steer-blocked', 'blocked steer during permission')).error.code, -32603);
+    send({ jsonrpc: '2.0', id: perm.id, result: { outcome: { outcome: 'selected', optionId: 'allow' } } });
 
     send({ jsonrpc: '2.0', id: 4, method: '_session/steering', params: { sessionId: 'sess-r', prompt: [{ type: 'text', text: 'steer 2' }] } });
     assert.deepEqual((await reply(4, 'second steer ack')).result, { outcome: 'injected' });
@@ -4914,7 +5489,7 @@ process.stdin.on('end', () => process.stdout.write('', () => process.exit(0)));
     assert.match(bridge.stderr.text(), /its own tool "write_to_file"/);
   });
 
-  if (official) test('combines MCP warm-up, same-turn steering, and native card adaptation in one remote-workspace session', async (t) => {
+  if (official) test('combines MCP warm-up, same-turn steering, request usage, and native cards in a remote session', async (t) => {
     const authHeader = `Bearer ${randomUUID()}`;
     const warmedSessions = new Set();
     const mcp = http.createServer((req, res) => {
@@ -4944,7 +5519,7 @@ process.stdin.on('end', () => process.stdout.write('', () => process.exit(0)));
     await new Promise((resolve) => mcp.listen(0, '127.0.0.1', resolve));
     t.after(() => mcp.close());
 
-    const { bridge, messages, send, reply, serverMessages } = remoteSteerHarness(t, { mode: 'combined' });
+    const { fixture, bridge, messages, send, reply, serverMessages } = remoteSteerHarness(t, { mode: 'combined' });
     send({
       jsonrpc: '2.0',
       id: 0,
@@ -4969,12 +5544,20 @@ process.stdin.on('end', () => process.stdout.write('', () => process.exit(0)));
 
     send({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: { sessionId: 'sess-r', prompt: [{ type: 'text', text: 'start' }] } });
     await waitFor(() => messages().some((m) => m.method === 'session/update'), 8_000, 'first turn update');
+    const transcript = path.join(fixture.dir, 'home', '.gemini', 'antigravity-cli',
+      'brain', 'sess-r', '.system_generated', 'logs', 'transcript.jsonl');
+    fs.mkdirSync(path.dirname(transcript), { recursive: true });
+    fs.writeFileSync(transcript, JSON.stringify({
+      type: 'PLANNER_RESPONSE', status: 'DONE', step_index: 1, output_tokens: 17,
+      tool_calls: [{ name: 'update_steps' }],
+    }) + '\n', 'utf8');
     send({ jsonrpc: '2.0', id: 3, method: '_session/steering', params: { sessionId: 'sess-r', prompt: [{ type: 'text', text: 'steer with cards' }] } });
     assert.deepEqual((await reply(3, 'steer ack')).result, { outcome: 'injected' });
     assert.deepEqual((await reply(2, 'merged prompt reply')).result, { stopReason: 'end_turn', usage: { outputTokens: 13 } });
 
     const updates = messages().filter((m) => m.method === 'session/update').map((m) => m.params.update);
     assert.deepEqual(updates.slice(1), [
+      { sessionUpdate: 'usage_update', used: 400, size: 1000, _meta: { cindy: { requestUsage: { outputTokens: 17 } } } },
       { sessionUpdate: 'plan', entries: [{ content: 'Steered step', priority: 'medium', status: 'completed' }] },
       { sessionUpdate: 'tool_call', toolCallId: 'c-ask', name: 'AskUserQuestion', kind: 'execute', title: 'AskUserQuestion', status: 'in_progress' },
     ]);

@@ -28,7 +28,9 @@
 ## 使用前提
 
 - 同机运行 Herdr 0.9.5 或更新版本。
-- Herdr socket 位于用户配置目录下（herdr.sock），或用 HERDR_SOCKET_PATH 指定。
+- Herdr socket 位于用户配置目录下（Windows 为 `%APPDATA%\herdr\herdr.sock`，
+  Unix 为 `~/.config/herdr/herdr.sock`），或用 `HERDR_SOCKET_PATH` 指定。Windows 上
+  插件会自动连接 Herdr 对应的命名管道；该 socket 路径只是 marker 文件。
 - tmux 那半需要本机 `PATH` 里有 tmux。没装时 tmux 工具返回 `available: false`
   并带一句提示，面板也会写明，其余功能不受影响。
 

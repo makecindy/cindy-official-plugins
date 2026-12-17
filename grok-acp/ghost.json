@@ -3,8 +3,8 @@
   "id": "grok-acp",
   "name": "Grok Harness",
   "description": "Run Cindy tasks with the official Grok CLI installed on this computer using your Cindy model providers.",
-  "version": "0.2.0",
-  "releaseNotes": "Automatically installs and updates the official Grok CLI from x.ai/cli (with GCS fallback, integrity checks, and live progress/logs in settings), and declares static hostModelRouting so pure harnesses stay out of Settings → Model Providers.",
+  "version": "0.2.2",
+  "releaseNotes": "Fix ACP startup when Cindy loads Grok Harness through its plugin runtime, including from paths containing symbolic links.",
   "minCindyVersion": "0.1.143",
   "icon": "icon.png",
   "locales": {

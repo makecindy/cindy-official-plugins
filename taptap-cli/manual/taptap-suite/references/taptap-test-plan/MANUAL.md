@@ -33,10 +33,10 @@
 
 ```text
 call_tool(name:"test-plan list-test-plans", args:{dev_id, app_id, data:{test_type}})
-call_tool(name:"test-plan get-test-plan-environment", args:{dev_id, app_id})
-call_tool(name:"test-plan get-test-plan-policy", args:{dev_id, app_id})
+call_tool(name:"test-plan get-environment", args:{dev_id, app_id})
+call_tool(name:"test-plan get-policy", args:{dev_id, app_id})
 call_tool(name:"app get-or-create-ahead-server", args:{dev_id, app_id, idempotency_key, dry_run:true})
-call_tool(name:"test-plan create-test-plan", args:{dev_id, app_id, data:<见下>, idempotency_key, dry_run:true})
+call_tool(name:"test-plan create", args:{dev_id, app_id, data:<见下>, idempotency_key, dry_run:true})
 call_tool(name:"test-plan create-delivery-plan", args:{dev_id, app_id, data:<specified-users>, idempotency_key, dry_run:true})
 call_tool(name:"test-plan update-delivery-plan", args:{dev_id, app_id, data:<quota-change>, idempotency_key, dry_run:true})
 ```
@@ -57,7 +57,7 @@ call_tool(name:"test-plan update-delivery-plan", args:{dev_id, app_id, data:<quo
 }
 ```
 
-OBT 的 `body` 使用 `"test_type":"open"`,必须包含 `platforms`,且 `is_wipe_data` 只能为 `true` 或省略。时间均为 Unix 秒。
+OBT 的 `body` 使用 `"test_type":"open"`,必须包含 `platforms`;`is_wipe_data` 省略时默认 `true`(删档),也支持显式传 `false`(不删档)。时间均为 Unix 秒。
 
 ## 平台与包体边界
 

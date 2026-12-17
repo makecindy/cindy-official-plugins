@@ -975,7 +975,7 @@ const SCOPE_FLAG = {
 // Flags the CLI declares as repeatable. An array value becomes one flag per
 // item (for example `--os android --os ios`), not a JSON string or a joined
 // comma list. Keep this list to flags whose CLI contract is repeatable.
-const REPEATABLE_FLAGS = new Set(['app-id', 'board', 'os']);
+const REPEATABLE_FLAGS = new Set(['app-id', 'board', 'os', 'launch-arg']);
 
 // The two heads the worker orchestrates itself (see login orchestration below),
 // so their risk is not discoverable from any `--help` output.

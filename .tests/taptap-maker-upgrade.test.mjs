@@ -7,8 +7,28 @@ import { fileURLToPath } from 'node:url';
 import { applyPatches, applyVendorFilePatches, sha256, validateArchiveEntries, verifyVendor, fileHashes } from '../.github/scripts/sync-maker-runtime.mjs';
 import { assemble } from '../taptap-maker/vendor/taptap-maker/skills/maker-ui-workflow/scripts/assemble-ui.mjs';
 
-const recipe = JSON.parse(readFileSync(new URL('../.github/maker-runtime/0.0.43.json', import.meta.url)));
+const recipe = JSON.parse(readFileSync(new URL('../.github/maker-runtime/0.0.46.json', import.meta.url)));
 const vendor = fileURLToPath(new URL('../taptap-maker/vendor/taptap-maker/', import.meta.url));
+
+test('formal keeps the upstream preview archive digest verification and adds redirect rejection', () => {
+  const source = readFileSync(path.join(vendor, 'dist/maker.js'), 'utf8');
+  assert.match(source, /archiveSha256!==release\.sha256/);
+  assert.match(source, /fetch\(CDN\+"\/"\+platform\+"\/latest\.json",\{redirect:"error",signal:/);
+  assert.match(source, /release\.version\+"\/UrhoXRuntime\.zip"/);
+});
+
+
+test('formal preserves the restricted tools/list reason metadata on the formal Runtime structure', () => {
+  const source = readFileSync(path.join(vendor, 'dist/maker.js'), 'utf8');
+  assert.ok(source.includes('server.setRequestHandler(ListToolsRequestSchema,async()=>{let accessState=await resolveMakerMcpAccessState(getMakerEnvironment());if(accessState.blocked)return{tools:[tools[0]],_meta:{maker_access:{code:\"BLACKLISTED\",message:accessState.message}}};'));
+});
+
+test('formal keeps the virtual stdin PAT path after the module renumbering', () => {
+  const source = readFileSync(path.join(vendor, 'dist/maker.js'), 'utf8');
+  assert.match(source, /booleanOption\(parsed,\"pat_stdin\"\).*process\.stdin/);
+  assert.match(source, /Buffer\.concat\(chunks\)\.toString\(\"utf8\"\)/);
+});
+
 
 test('reviewed upstream can be reconstructed and patched reproducibly', () => {
   const patched = readFileSync(path.join(vendor, 'dist/maker.js'), 'utf8');

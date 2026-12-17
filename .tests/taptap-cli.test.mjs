@@ -44,6 +44,7 @@ const FIXTURE_TREE = {
     ['update', 'Update taptap-cli to the latest version'],
     ['upload', 'Upload an image and ingest it into the app asset library'],
     ['upload-apk', 'Upload and create an APK package record'],
+    ['upload-pc-package', 'Upload and create a Windows PC package record'],
     ['version', 'Print the CLI version'],
   ],
   app: [
@@ -158,6 +159,7 @@ const FIXTURE_RISK = {
   'game-sign save-game-sign-award': 'write',
   'official-message-push create-official-message-push-task': 'write',
   'whats-new create-whats-new': 'write',
+  'upload-pc-package': 'write',
 };
 
 const FIXTURE_SCHEMA = [
@@ -2508,4 +2510,111 @@ test('the 2026.12.8 sync separates player tests from release status', () => {
     assert.match(resource.description + resource.whenToUse, /玩家测试计划|player tests|プレイヤーテスト計画|플레이어 테스트 플랜/);
   }
 });
+
+test('the 2026.12.10 sync adds manual publication and release-settings actions', () => {
+  // v2026.12.10 adds status 6 (manual_ready), publish-now, release setting
+  // changes during review, and cancellation of either manual or scheduled
+  // pending releases. These must not fall back to the old scheduled-only path.
+  const manualRoot = path.join(root, 'taptap-cli', 'manual');
+  const read = (relative) => fs.readFileSync(path.join(manualRoot, relative), 'utf8');
+  const appEdit = read('taptap-suite/references/taptap-app-edit/MANUAL.md');
+  const analysis = read('taptap-suite/references/taptap-app-edit/references/app-edit-analysis.md');
+  const audit = read('taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md');
+  const lifecycle = read('taptap-suite/references/taptap-app-edit/references/app-edit-version-lifecycle.md');
+
+  assert.match(lifecycle, /manual_ready/);
+  assert.match(lifecycle, /publish-now/);
+  assert.match(lifecycle, /update-release-settings/);
+  assert.match(lifecycle, /cancel-pending-release/);
+  assert.match(lifecycle, /待手动发布/);
+  assert.match(audit, /#### G-2\. 取消待发/);
+  assert.match(audit, /#### G-3\. 修改发布设置/);
+  assert.match(audit, /#### G-4\. 确认上线/);
+  assert.match(audit, /publish-now/);
+  assert.match(analysis, /## Agent 读取发布安排/);
+  assert.match(analysis, /schedule_context/);
+  assert.match(audit, /手动用 `\{"kind":"manual"\}`/);
+  assert.doesNotMatch(audit, /只允许 `\{"kind":"immediate"\}` 或/);
+  assert.match(appEdit, /改发布设置、待发上线或取消、撤审、重置草稿/);
+  assert.match(appEdit, /publish-now/);
+});
+
+test('repeatable launch_arg expands from arrays and inherit_launch_configs forwards as a boolean flag', async () => {
+  const [explicitReply, inheritReply] = await callWorker([
+    callTool('upload-pc-package', {
+      cli_path: fakeCli,
+      workdir: root,
+      args: {
+        _positional: ['./game.zip'],
+        developer_id: '10',
+        app_id: '20',
+        launch_exe: 'game.exe',
+        launch_arg: ['--windowed', '-dx11'],
+        version: '1.0.0',
+        dry_run: true,
+      },
+    }),
+    callTool('upload-pc-package', {
+      cli_path: fakeCli,
+      workdir: root,
+      args: {
+        _positional: ['./game.zip'],
+        developer_id: '10',
+        app_id: '20',
+        inherit_launch_configs: true,
+        version: '1.0.1',
+        dry_run: true,
+      },
+    }),
+  ]);
+  assert.equal(explicitReply.result.ok, true);
+  assert.deepEqual(explicitReply.result.data.envelope.data.echo, [
+    'upload-pc-package', './game.zip',
+    '--dev-id', '10',
+    '--app-id', '20',
+    '--launch-exe', 'game.exe',
+    '--launch-arg', '--windowed',
+    '--launch-arg', '-dx11',
+    '--version', '1.0.0',
+    '--dry-run',
+  ]);
+  assert.equal(inheritReply.result.ok, true);
+  assert.deepEqual(inheritReply.result.data.envelope.data.echo, [
+    'upload-pc-package', './game.zip',
+    '--dev-id', '10',
+    '--app-id', '20',
+    '--inherit-launch-configs',
+    '--version', '1.0.1',
+    '--dry-run',
+  ]);
+});
+
+test('the 2026.12.14 sync allows OBT non-wipe data and adds Windows launch-config inheritance', () => {
+  // v2026.12.14 allows OBT is_wipe_data=false (default true), updates test-plan
+  // examples to the shortened command names, and adds --inherit-launch-configs
+  // / launch_configs guidance for Windows PC packages.
+  const manualRoot = path.join(root, 'taptap-cli', 'manual');
+  const read = (relative) => fs.readFileSync(path.join(manualRoot, relative), 'utf8');
+  const testPlan = read('taptap-suite/references/taptap-test-plan/MANUAL.md');
+  const testFaq = read('taptap-suite/references/taptap-test-plan/references/test-plan-faq.md');
+  const patterns = read('taptap-suite/references/cli-command-patterns.md');
+  const materials = read('taptap-suite/references/taptap-materials/MANUAL.md');
+  const packages = read('taptap-suite/references/taptap-package-management/MANUAL.md');
+
+  assert.match(testPlan, /test-plan get-environment/);
+  assert.match(testPlan, /test-plan get-policy/);
+  assert.match(testPlan, /test-plan create"/);
+  assert.match(testPlan, /`is_wipe_data` 省略时默认 `true`\(删档\),也支持显式传 `false`\(不删档\)/);
+  assert.doesNotMatch(testPlan, /is_wipe_data` 只能为 `true` 或省略/);
+  assert.match(testFaq, /公开测试（OBT）默认删档/);
+  assert.doesNotMatch(testFaq, /OBT 强制删档/);
+
+  assert.match(patterns, /inherit_launch_configs:true/);
+  assert.match(patterns, /launch_arg:\["--windowed"\]/);
+  assert.match(materials, /inherit_launch_configs:true/);
+  assert.match(materials, /data\.launch_configs/);
+  assert.match(materials, /`upload-pc-package` 的 `inherit_launch_configs` 与资料视频预览会读取实时元数据/);
+  assert.match(packages, /及 `launch_configs`/);
+});
+
 

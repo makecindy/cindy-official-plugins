@@ -66,7 +66,7 @@
 游戏库背景壁纸使用 `library_hero`。
 
 ### 按平台发行时间（与 release_schedule 不是一回事）
-`release_schedule` 控制**整个版本的上线时机**，只支持立即或精确定时；而「按平台发行时间」组是**各平台在商店展示的市场档期信息**，安卓和 PC 各一套，落在 `info.*`，其中 `expected_launch_time_vague_*` 仍可表达平台展示用的模糊档期：
+`release_schedule` 控制**整个版本的上线时机**，以模块返回的选项为准。「按平台发行时间」组填写**各平台在商店展示的档期**，安卓和 PC 各一套，落在 `info.*`，其中 `expected_launch_time_vague_*` 仍可表达平台展示用的模糊档期：
 
 - 工具可能返回安卓 / PC 独立 field_id（`_android` / `_pc` 后缀）；是否可见始终以最新 `release-settings` 字段结果为准。对已返回字段可按各自平台的**发售状态**解释：
   - 发售状态=预约 → `expected_launch_time_exact_*`（精确时间，unix 秒）/ `expected_launch_time_vague_*`（模糊档期，如「2025年Q1」）。同平台二者**互斥，只能存在一个**：不要同批两条都传（会被拒绝）；要从精确切到模糊，须在同一次调用里把精确传 `value: null` 清空、同时设模糊（反之亦然）。

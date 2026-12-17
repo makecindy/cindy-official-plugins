@@ -5,6 +5,11 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      publish_all:
+        description: 'Submit ALL eligible plugins for Global review / 确认全量提审所有可发插件'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,7 +24,7 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     outputs:
-      plugins: ${{ steps.changes.outputs.result }}
+      plugins: ${{ steps.changes.outputs.plugins }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,117 +39,12 @@ jobs:
 
       - name: Build plugin matrix
         id: changes
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           EVENT_NAME: ${{ github.event_name }}
           BEFORE_SHA: ${{ github.event.before }}
           AFTER_SHA: ${{ github.sha }}
-        with:
-          script: |
-            const { execFileSync } = require('node:child_process');
-            const path = require('node:path');
-
-            const git = (args) => execFileSync('git', args, { encoding: 'buffer' });
-            const lines = (value) => value
-              .toString('utf8')
-              .split('\0')
-              .filter(Boolean);
-
-            const after = process.env.AFTER_SHA ?? '';
-            if (!/^[0-9a-f]{40}$/i.test(after)) {
-              throw new Error('GitHub event is missing a valid target SHA');
-            }
-
-            const trackedFiles = lines(git([
-              'ls-tree',
-              '-r',
-              '--name-only',
-              '-z',
-              after,
-            ]));
-            const pluginRoots = trackedFiles
-              .filter((file) => path.posix.basename(file) === 'ghost.json')
-              .map((file) => path.posix.dirname(file))
-              // The withdrawn personal ID is retained as source only.
-              .filter((directory) => directory !== '.' && directory !== 'agy-acp' && directory !== 'herdr')
-              .sort((left, right) => right.length - left.length || left.localeCompare(right));
-
-            if (process.env.EVENT_NAME === 'workflow_dispatch') {
-              const plugins = [...pluginRoots]
-                .sort((left, right) => left.localeCompare(right))
-                .map((directory) => ({ directory }));
-              core.info(
-                plugins.length === 0
-                  ? 'No Cindy plugin directories found'
-                  : `Publishing all Cindy plugins: ${plugins.map(({ directory }) => directory).join(', ')}`,
-              );
-              return plugins;
-            }
-
-            let before = process.env.BEFORE_SHA ?? '';
-            if (!/^[0-9a-f]{40}$/i.test(before)) {
-              throw new Error('GitHub push event is missing a valid before SHA');
-            }
-            const emptyTree = () => execFileSync(
-              'git',
-              ['hash-object', '-t', 'tree', '/dev/null'],
-              { encoding: 'utf8' },
-            ).trim();
-            const hasCommit = (sha) => {
-              try {
-                git(['cat-file', '-e', `${sha}^{commit}`]);
-                return true;
-              } catch {
-                return false;
-              }
-            };
-            if (/^0{40}$/.test(before)) {
-              before = emptyTree();
-            } else if (!hasCommit(before)) {
-              try {
-                git(['fetch', '--no-tags', '--depth=1', 'origin', before]);
-              } catch {
-                core.warning(`Could not fetch before SHA ${before}`);
-              }
-              if (!hasCommit(before)) {
-                core.warning('Before SHA is unavailable; publishing all current plugins');
-                before = emptyTree();
-              }
-            }
-
-            const changedFiles = lines(git([
-              'diff',
-              '--name-only',
-              '--no-renames',
-              '--diff-filter=AMD',
-              '-z',
-              before,
-              after,
-              '--',
-            ]));
-            const changedRoots = new Set();
-            const sharedPackageFiles = new Set([
-              'LICENSE', 'NOTICE', 'TRADEMARKS.md', 'TRADEMARKS.zh-CN.md',
-            ]);
-            if (changedFiles.some((file) => sharedPackageFiles.has(file))) {
-              for (const root of pluginRoots) changedRoots.add(root);
-            }
-            for (const file of changedFiles) {
-              const root = pluginRoots.find(
-                (directory) => file === directory || file.startsWith(`${directory}/`),
-              );
-              if (root) changedRoots.add(root);
-            }
-
-            const plugins = [...changedRoots]
-              .sort((left, right) => left.localeCompare(right))
-              .map((directory) => ({ directory }));
-            core.info(
-              plugins.length === 0
-                ? 'No changed Cindy plugin directories found'
-                : `Changed Cindy plugins: ${plugins.map(({ directory }) => directory).join(', ')}`,
-            );
-            return plugins;
+          PUBLISH_ALL: ${{ inputs.publish_all }}
+        run: node .github/scripts/plugin-release-scope.mjs
 
   package:
     name: Package ${{ matrix.plugin.directory }} for Global

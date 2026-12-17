@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const pluginDir = path.resolve(import.meta.dirname, '../../grok-acp');
-const bridge = require(path.join(pluginDir, 'grok-acp.js'));
+const bridge = require(path.join(pluginDir, 'grok-acp-bridge.js'));
 const remoteWorkspace = require(path.join(pluginDir, 'remote-workspace.js'));
 
 test('buildLaunchSpec injects host model proxy flags, strips CINDY_HOST_MODEL_* env, and rejects invalid protocols', () => {
@@ -188,6 +188,12 @@ const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity 
 rl.on('line', (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 },
+    }) + '\\n');
+    return;
+  }
   if (msg.method === 'session/new') {
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's1' } }) + '\\n');
     const tools = process.env.FAKE_GROK_EXPOSE_HOST_TOOL === '1'
@@ -238,8 +244,13 @@ rl.on('close', () => process.exit(0));
       { mode: 0o755 },
     );
 
+    const linkedPluginDir = path.join(root, 'plugin-link');
+    fs.symlinkSync(pluginDir, linkedPluginDir, process.platform === 'win32' ? 'junction' : 'dir');
+
     const runBridge = (extraArgs, extraEnv, inputs, expectedMessages) => new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [path.join(pluginDir, 'grok-acp.js'), ...extraArgs], {
+      const child = spawn(process.execPath, [
+        '-e', 'require(process.argv[1])', '--', path.join(linkedPluginDir, 'grok-acp.js'), ...extraArgs,
+      ], {
         env: {
           ...process.env,
           HOME: home,
@@ -280,6 +291,12 @@ rl.on('close', () => process.exit(0));
         child.stdin.write(JSON.stringify(item) + '\n');
       }
     });
+
+    const initialize = await runBridge(
+      [], {}, [{ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } }], 1,
+    );
+    assert.equal(initialize.code, 0);
+    assert.deepEqual(initialize.out, [{ jsonrpc: '2.0', id: 1, result: { protocolVersion: 1 } }]);
 
     // Case 1: Host-routed normal turn lifts _meta.usage -> usage & passes proxy env.
     const normal = await runBridge(

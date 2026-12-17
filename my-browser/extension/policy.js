@@ -94,6 +94,11 @@
     if (action === 'drag' && !(payload.startRef || payload.startSelector || (finite(payload.startX, 0, 100000) && finite(payload.startY, 0, 100000)))) throw new Error('drag needs a start ref, selector or coordinates.');
     if (action === 'drag' && !(payload.endRef || payload.endSelector || (finite(payload.endX, 0, 100000) && finite(payload.endY, 0, 100000)))) throw new Error('drag needs an end ref, selector or coordinates.');
     if (action === 'resize' && (!finite(payload.width, 200, 10000) || !finite(payload.height, 200, 10000))) throw new Error('resize needs width and height of 200–10000.');
+    // Scroll amount: explicit deltas, or a direction with a distance. Without either, scroll keeps its
+    // old step (600 px down), so older hosts that send neither behave exactly as before.
+    if (payload.direction != null && !['up','down','left','right'].includes(payload.direction)) throw new Error('direction must be up, down, left or right.');
+    if (payload.pixels != null && !finite(payload.pixels, 1, 20000)) throw new Error('pixels must be a number of 1–20000.');
+    for (const key of ['deltaX','deltaY']) if (payload[key] != null && !finite(payload[key], -20000, 20000)) throw new Error(key + ' must be a number of -20000–20000.');
     if (action === 'evaluate' && (typeof payload.fn !== 'string' || !payload.fn.trim() || payload.fn.length > 200000)) throw new Error('evaluate needs fn source of at most 200000 characters.');
     if (action === 'responseBody' && (typeof payload.requestUrl !== 'string' || payload.requestUrl.length > 8192)) throw new Error('responseBody needs the request URL.');
     if (action === 'dialog' && payload.promptText != null && (typeof payload.promptText !== 'string' || payload.promptText.length > 16000)) throw new Error('Invalid promptText.');

@@ -141,7 +141,7 @@ test('the mail category lists seven curated operations and the Mail v1 passthrou
   assert.deepEqual({ recommended: categories.mail.recommended, more: categories.mail.more }, { recommended: 67, more: 0 });
   const totals = Object.entries(categories).filter(([name]) => name !== 'help')
     .reduce((sum, [, slot]) => ({ recommended: sum.recommended + slot.recommended, more: sum.more + slot.more }), { recommended: 0, more: 0 });
-  assert.deepEqual(totals, { recommended: 189, more: 123 }, '122 curated + 67 mailbox operations, 123 read-only passthroughs');
+  assert.deepEqual(totals, { recommended: 190, more: 123 }, '123 curated + 67 mailbox operations, 123 read-only passthroughs');
   assert.ok(manifest.description.includes(totals.recommended + ' 个精品操作'), 'the plugin description quotes the curated operation count');
 
   const listed = await host.listTools({ category: 'mail' });
