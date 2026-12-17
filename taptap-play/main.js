@@ -537,19 +537,18 @@ async function handleToolCall(msg) {
     if (tool === 'preview_game') {
       const r = await nodeCall('preview/start', { workdir, ...args }, callId, 20000);
       if (r.gameDir && sessionId) lookSessions.set(r.gameDir, sessionId);
-      // 每款游戏在一个任务里只发一张预览卡、只自动开一次右侧栏。工作台会热重载，重复调用不再插卡
+      // 同一任务里的同一款游戏只发一张卡。显式调用预览可以再次打开或切换右侧栏。
+      if (args.openBrowser !== false) await openSidebar(r.studioUrl, sessionId);
       const key = `${sessionId}|${r.gameDir}|preview`;
       const existing = liveCards.get(key);
       if (existing && cardState.has(existing)) {
         const st = cardState.get(existing);
         st.data = { ...st.data, ...r };
         cardState.set(existing, st);
-        if (args.openBrowser === true) await openSidebar(r.studioUrl, sessionId);
         const { qrPngBase64: _o, ...cleanAgain } = r;
         return replyResult(callId, true, { ...cleanAgain, card: 'existing', note: '这款游戏的预览卡已经在对话里，没有再插新卡；工作台会自动刷新，不需要再调用 preview_game。' });
       }
       liveCards.set(key, callId);
-      if (args.openBrowser !== false) await openSidebar(r.studioUrl, sessionId);
       cardState.set(callId, { kind: 'preview', data: r, workdir, sessionId, args });
       await sendCard(callId, renderPreviewCard(r));
       const { qrPngBase64: _omit, ...clean } = r;
@@ -694,6 +693,16 @@ function cardGameDir(st) {
   return dir;
 }
 
+function showUnconfirmedWrite(callId, result) {
+  cardState.delete(callId);
+  return sendCard(callId, card({
+    title: 'TapTap Play',
+    status: 'waiting',
+    statusLabel: L('待核对平台结果', 'Platform outcome unconfirmed'),
+    callout: [result.message],
+  }));
+}
+
 // 授权或协议卡上点了「继续」：接着发布，卡片换成对应的下一步（协议 / 发布结果）
 async function continuePublish(callId, st, sessionId, doneNote) {
   const r = await nodeCall('game/publish', { workdir: st.workdir, ...st.args, dir: cardGameDir(st), followContext: { sessionId: sessionId || st.sessionId } }, undefined, 330000);
@@ -714,6 +723,7 @@ async function continuePublish(callId, st, sessionId, doneNote) {
     await sendCard(callId, renderPublishedCard(r, null, r.follow ? L('新版本已接上进行中的评审', 'The new version joined the ongoing review') : ''));
     return;
   }
+  if (r.execution === 'unknown') return showUnconfirmedWrite(callId, r);
   const why = r.message || r.error || L('未知原因', 'Unknown reason');
   await sendCard(callId, card({ title: L('TapTap Play 发布', 'TapTap Play publish'), status: 'failure', statusLabel: L('没有发布', 'Not published'), meta: doneNote || '', callout: [why], note: L('在对话里让 AI 看一下再发布。', 'Ask AI in the chat to look into it, then publish again.') }));
 }
@@ -862,6 +872,7 @@ async function handleCardAction(msg) {
 
     if (st.kind === 'gate-apply' && actionId === 'apply_anyway') {
       const r = await nodeCall('game/manage', { workdir: st.workdir, dir: cardGameDir(st), server: st.args?.server, action: 'recommend_apply', ignoreUnpublished: true, followContext: { sessionId: sessionId || st.sessionId, callId } }, undefined, 60000);
+      if (r.execution === 'unknown') return showUnconfirmedWrite(callId, r);
       if (r.follow) {
         cardState.set(callId, { kind: 'follow', data: r.follow, workdir: r.follow.gameDir, sessionId: sessionId || st.sessionId });
         await sendCard(callId, renderFollowCard(r.follow, ''), { state: followCardState(r.follow) });
@@ -876,6 +887,7 @@ async function handleCardAction(msg) {
 
     if (st.kind === 'published' && actionId === 'apply_recommend') {
       const r = await nodeCall('game/manage', { workdir: st.workdir, dir: cardGameDir(st), server: st.args?.server, action: 'recommend_apply', followContext: { sessionId: sessionId || st.sessionId, callId } }, undefined, 120000);
+      if (r.execution === 'unknown') return showUnconfirmedWrite(callId, r);
       if (r.follow) {
         cardState.set(callId, { kind: 'follow', data: r.follow, workdir: r.follow.gameDir, sessionId: sessionId || st.sessionId });
         await sendCard(callId, renderFollowCard(r.follow, ''), { state: followCardState(r.follow) });
@@ -900,6 +912,7 @@ async function handleCardAction(msg) {
     if (st.kind === 'published' && actionId === 'confirm_publish_now') {
       const gameId = st.data.game?.id;
       const r = await nodeCall('game/manage', { workdir: st.workdir, dir: cardGameDir(st), server: st.args?.server, action: 'publish_now', snapshot: st.data.snapshot?.id, confirm: gameId, followContext: { sessionId: sessionId || st.sessionId, callId } }, undefined, 60000);
+      if (r.execution === 'unknown') return showUnconfirmedWrite(callId, r);
       if (r.ok !== false && !r.error) {
         st.data = { ...st.data, snapshot: { ...st.data.snapshot, live: true }, game: { ...st.data.game, ...(r.game || {}), recommendationPaused: true } };
         await sendCard(callId, renderPublishedCard(st.data, null, L('已立即上线，推荐已暂停；下次更新过审后自动恢复。', 'Live now. Recommendation is paused and resumes when the next update passes review.')));
@@ -916,6 +929,7 @@ async function handleCardAction(msg) {
     if (st.kind === 'rollback' && actionId === 'confirm_rollback') {
       const e = st.data.effect || {};
       const r = await nodeCall('game/manage', { workdir: st.workdir, dir: cardGameDir(st), server: st.args?.server, action: 'rollback', snapshot: e.to, confirm: e.to, pauseRecommendation: e.outcome === 'needs_pause', followContext: { sessionId: sessionId || st.sessionId, callId } }, undefined, 60000);
+      if (r.execution === 'unknown') return showUnconfirmedWrite(callId, r);
       if (r.ok !== false && !r.error) {
         const candidate = r.candidate && r.live !== e.to;
         await sendCard(callId, candidate

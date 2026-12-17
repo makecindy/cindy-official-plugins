@@ -887,11 +887,11 @@ return { PROJECT_FILE, LEGACY_PROJECT_FILE, DEFAULT_IGNORE, projectPath, readPro
 // ---- tools/cli/.taptap-play-plugin-host.mjs
 const { devPlayHostScript } = __mod1_play_dev_host_mjs;
 const { normalizeOpenPlay } = __mod3_open_play_js;
-const { collectFiles } = __mod5_files_mjs;
+const { collectFiles, makeIgnore } = __mod5_files_mjs;
 const { readProject, DEFAULT_IGNORE } = __mod6_project_mjs;
 
 
 
 
 
-export { devPlayHostScript, normalizeOpenPlay, collectFiles, readProject, DEFAULT_IGNORE };
+export { devPlayHostScript, normalizeOpenPlay, collectFiles, makeIgnore, readProject, DEFAULT_IGNORE };

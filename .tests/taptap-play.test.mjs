@@ -7,6 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -150,8 +151,8 @@ test('状态请求返回后按最新跟进设置判断，旧结果不能覆盖�
   assert.equal(notes.some(note => note.wake), false);
 });
 
-test('换封面只写游戏目录里的普通文件', () => {
-  const { applyDraft, coverFile } = require('../taptap-play/node/cover.cjs');
+test('封面草稿只读写游戏目录里的普通文件', async () => {
+  const { applyDraft, coverFile, makeDraft } = require('../taptap-play/node/cover.cjs');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-cover-'));
   try {
     const game = path.join(tmp, 'game');
@@ -165,6 +166,9 @@ test('换封面只写游戏目录里的普通文件', () => {
     fs.writeFileSync(path.join(outside, 'cover.webp'), 'outside');
     fs.symlinkSync(outside, path.join(game, 'art'), 'junction');
     fs.writeFileSync(config, JSON.stringify({ cover: 'art/cover.webp' }));
+    for (const image of [path.join(outside, 'cover.webp'), '../outside/cover.webp', 'art/cover.webp']) {
+      await assert.rejects(makeDraft(game, image, {}), { code: 'cover_path' });
+    }
     assert.equal(coverFile(game, 'cover'), null);
     assert.throws(() => applyDraft(game), { code: 'cover_path' });
     assert.equal(fs.readFileSync(path.join(outside, 'cover.webp'), 'utf8'), 'outside');
@@ -180,8 +184,8 @@ test('换封面只写游戏目录里的普通文件', () => {
   }
 });
 
-function startWorker(tmp, stub) {
-  const env = { ...process.env, TAPTAP_PLAY_CLI_BIN: stub, TAPTAP_PLAY_STATE_FILE: path.join(tmp, 'state.json') };
+function startWorker(tmp, stub, overrides = {}) {
+  const env = { ...process.env, TAPTAP_PLAY_CLI_BIN: stub, TAPTAP_PLAY_STATE_FILE: path.join(tmp, 'state.json'), ...overrides };
   const worker = spawn(process.execPath, [path.join(here, '../taptap-play/node/worker.cjs')], { env, stdio: ['pipe', 'pipe', 'ignore'] });
   const messages = [];
   const stdout = readline.createInterface({ input: worker.stdout });
@@ -221,15 +225,20 @@ test('worker：申请成功后自动开始跟进，并把状态变化发给 main
   fs.mkdirSync(game);
   fs.writeFileSync(path.join(game, 'game.json'), JSON.stringify({ title: '跟进测试' }));
   fs.writeFileSync(path.join(game, '.xd-games.json'), JSON.stringify({ game: 'u-abc', url: 'https://play.taptap.com/g/abc' }));
-  // 桩 CLI：recommend apply 成功；recommend status 返回要求修改
+  // 桩 CLI：本地有未发布的改动；作者确认后可以直接申请推荐。
   const stub = path.join(tmp, 'stub-cli.mjs');
   fs.writeFileSync(stub, `const a = process.argv.slice(2);
 if (a[0] === 'recommend' && a[1] === 'apply') console.log(JSON.stringify({ ok: true, state: 'queued', application: { id: 1, status: 'queued', position: 2, snapshot: 'x1' } }));
 else if (a[0] === 'recommend' && a[1] === 'status') console.log(JSON.stringify({ ok: true, state: 'changes_requested', application: { id: 1, status: 'changes_requested', snapshot: 'x1', reason: '首屏太大' }, events: [{}, {}], review: { snapshot: 'x1', rules: [{ id: 'review.trial', level: 'block', message: '首屏实际传输 5.2 MiB', fix: '压缩音频' }] } }));
+else if (a[0] === 'status') console.log(JSON.stringify({ ok: true, localChanges: true }));
 else console.log(JSON.stringify({ ok: true }));`);
   const worker = startWorker(tmp, stub);
   try {
-    const res = await worker.request('game/manage', { workdir: tmp, dir: 'demo', action: 'recommend_apply', ignorePreflight: true, followContext: { sessionId: 'sess-1', callId: 'call-1' } });
+    const params = { workdir: tmp, dir: 'demo', action: 'recommend_apply', followContext: { sessionId: 'sess-1', callId: 'call-1' } };
+    const blocked = await worker.request('game/manage', { ...params, ignorePreflight: true });
+    assert.equal(blocked.error, 'unpublished_changes');
+    const res = await worker.request('game/manage', { ...params, ignoreUnpublished: true });
+    assert.equal(res.execution, 'executed');
     assert.equal(res.follow.active, true);
     assert.equal(res.follow.gameId, 'u-abc');
     assert.equal(res.follow.callId, 'call-1');
@@ -241,6 +250,49 @@ else console.log(JSON.stringify({ ok: true }));`);
     assert.equal(Object.values(saved.follows)[0].active, true, '跟进记录已落盘，重启后能接着跟');
   } finally {
     await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('首次发布在建档后断线时返回结果未知并提示回查', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-publish-'));
+  const cli = path.join(PLUGIN, 'node', 'taptap-play.mjs');
+  let creates = 0;
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const { op } = JSON.parse(body);
+    if (op === 'open.game.create') {
+      creates++;
+      req.socket.destroy();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{}');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const worker = startWorker(tmp, cli, {
+    TAPTAP_PLAY_TOKEN: 'fixture-token',
+    TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json'),
+  });
+  try {
+    execFileSync(process.execPath, [cli, 'init', 'game', '--example', 'play'], { cwd: tmp, stdio: 'ignore' });
+    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0 };
+    const result = await worker.request('game/publish', params);
+    assert.equal(creates, 1);
+    assert.equal(result.ok, false);
+    assert.equal(result.execution, 'unknown');
+    assert.deepEqual(result.next, ['先用 manage_game 的 list 或 status 核对作品和版本。']);
+    fs.rmSync(path.join(tmp, 'game', 'index.html'));
+    const blocked = await worker.request('game/publish', params);
+    assert.equal(blocked.error, 'check_failed');
+    assert.equal(blocked.execution, 'not_executed');
+    assert.equal(creates, 1);
+  } finally {
+    await worker.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
@@ -277,6 +329,17 @@ test('Studio 的管理请求受保护，手机试玩和两种工作台预览可�
     assert.equal(worker.messages.some(m => m.method === 'look/ask'), false);
     assert.equal((await fetch(look, { headers })).status, 200);
     assert.equal((await fetch(preview.mobilePreviewUrl)).status, 200);
+    const [, content] = html.match(/const MOCK_ORIGIN = "([^"]+)"/);
+    const file = 'notes.txt';
+    fs.writeFileSync(path.join(tmp, file), 'local notes');
+    const urls = [`${content}/game/dev/${file}`, `${content}/game-sameorigin/${file}`, new URL(file, preview.mobilePreviewUrl)];
+    for (const url of urls) {
+      assert.equal((await fetch(url)).status, 200);
+    }
+    fs.writeFileSync(path.join(tmp, '.taptap-play.json'), JSON.stringify({ ignore: [file] }));
+    for (const url of urls) {
+      assert.equal((await fetch(url)).status, 404);
+    }
 
     if (BROWSER) {
       const { chromium } = loadPlaywright();
@@ -439,20 +502,48 @@ test('铁甲车队在 Studio 可恢复 SDK 存档，真人触感进入面板', {
   }
 });
 
+test('重复预览默认重新打开指定视图，并复用同一张预览卡', async () => {
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const opened = [];
+  const cards = [];
+  let dispatch;
+  const cindy = {
+    request: async () => ({ ok: true, cwd: '/workspace', sessionId: 'session' }),
+    preview: async ({ url }) => { opened.push(url); return { ok: true }; },
+    send: async msg => { if (msg.type === 'card-update') cards.push(msg.callId); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method, params }) => method === 'preview/start'
+      ? { ok: true, result: { ok: true, gameDir: '/workspace', studioUrl: `http://localhost:8792/_studio/?view=${params.view}` } }
+      : { ok: true, result: {} } },
+  };
+  vm.runInNewContext(plugin, { cindy });
+  await dispatch({ type: 'tool-call', tool: 'preview_game', callId: 'first', args: { view: 'single' } });
+  await dispatch({ type: 'tool-call', tool: 'preview_game', callId: 'second', args: { view: 'wall' } });
+  await dispatch({ type: 'tool-call', tool: 'preview_game', callId: 'third', args: { view: 'single', openBrowser: false } });
+  assert.deepEqual(opened, ['http://localhost:8792/_studio/?view=single', 'http://localhost:8792/_studio/?view=wall']);
+  assert.deepEqual(cards, ['first']);
+});
+
 test('协议卡继续发布时使用最初解析的目录，包括从 worker 恢复卡片状态', async () => {
   const plugin = fs.readFileSync(path.join(here, '../taptap-play/main.js'), 'utf8');
   const calls = [];
+  const messages = [];
   const saved = new Map();
   let dispatch;
   const cindy = {
     request: async () => ({ ok: true, cwd: '/workspace', sessionId: 'session' }),
-    send: async () => ({ ok: true }),
+    send: async msg => { messages.push(msg); return { ok: true }; },
     onHostMessage: fn => { dispatch = fn; },
     node: { request: async req => {
       const { method, params } = req;
       calls.push(req);
-      if (method === 'game/publish') return { ok: true, result: { error: 'terms_required', url: 'https://example.org/terms', gameDir: params.dir || '/workspace/game-a' } };
+      if (method === 'game/publish') {
+        return calls.filter(call => call.method === method).length === 1
+          ? { ok: true, result: { error: 'terms_required', url: 'https://example.test/terms', gameDir: '/workspace/game-a' } }
+          : { ok: true, result: { ok: false, error: 'write_result_unknown', execution: 'unknown', message: '请先核对平台结果。' } };
+      }
       if (method === 'card/save') saved.set(params.callId, params.state);
+      if (method === 'card/delete') saved.delete(params.callId);
       if (method === 'card/get') return { ok: true, result: { state: saved.get(params.callId) } };
       return { ok: true, result: {} };
     } },
@@ -460,6 +551,10 @@ test('协议卡继续发布时使用最初解析的目录，包括从 worker 恢
   vm.runInNewContext(plugin, { cindy });
   await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'terms', args: {} });
   vm.runInNewContext(plugin, { cindy });
+  await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'terms' });
+  const lastCard = messages.filter(msg => msg.type === 'card-update').at(-1);
+  assert.match(lastCard.html, /待核对平台结果/);
+  assert.doesNotMatch(lastCard.html, /retry_after_terms/);
   await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'terms' });
   const publish = calls.filter(req => req.method === 'game/publish');
   assert.equal(publish.length, 2);

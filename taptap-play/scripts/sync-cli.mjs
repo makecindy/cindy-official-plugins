@@ -53,7 +53,7 @@ async function syncFromRepo(REPO) {
   fs.writeFileSync(entry, [
     "import { devPlayHostScript } from './lib/play-dev-host.mjs';",
     "import { normalizeOpenPlay } from '../../server/shared/open-play.js';",
-    "import { collectFiles } from './lib/files.mjs';",
+    "import { collectFiles, makeIgnore } from './lib/files.mjs';",
     "import { readProject, DEFAULT_IGNORE } from './lib/project.mjs';",
     '',
   ].join('\n'));
@@ -63,7 +63,7 @@ async function syncFromRepo(REPO) {
   fs.writeFileSync(
     path.join(PLUGIN_DIR, 'node', 'play-host.mjs'),
     host.code.replace(/^#!.*\n/, '').replace(/^\/\/ taptap-play .*\n\/\/ Docs: .*\n/m, header)
-      + 'export { devPlayHostScript, normalizeOpenPlay, collectFiles, readProject, DEFAULT_IGNORE };\n',
+      + 'export { devPlayHostScript, normalizeOpenPlay, collectFiles, makeIgnore, readProject, DEFAULT_IGNORE };\n',
   );
   console.log(`Synced node/play-host.mjs (${host.modules.length} modules)`);
 

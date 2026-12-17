@@ -195,25 +195,33 @@ function resolveGameDir(workdir, dirArg, { allowEmptyTarget = false } = {}) {
   return root;
 }
 
-function resolveStaticFile(baseDir, rawRel) {
+function resolveStaticFile(baseDir, rawRel, isIgnored = () => false) {
   let decoded;
   try { decoded = decodeURIComponent(String(rawRel || '')); } catch { return null; }
   if (decoded.includes('\0')) return null;
   const clean = decoded.replace(/\\/g, '/').replace(/^\/+/, '');
   const segs = clean ? clean.split('/').filter(Boolean) : [];
   if (segs.some(s => s === '.' || s === '..' || s.startsWith('.') || s === 'node_modules')) return null;
-  const realBase = fs.realpathSync(baseDir);
-  let target = path.resolve(realBase, segs.join('/') || 'index.html');
-  if (target !== realBase && !target.startsWith(realBase + path.sep)) return null;
-  if (!fs.existsSync(target)) return null;
-  const st = fs.statSync(target);
-  if (st.isDirectory()) target = path.join(target, 'index.html');
-  if (!fs.existsSync(target) || !fs.statSync(target).isFile()) return null;
-  const realTarget = fs.realpathSync(target);
-  if (!realTarget.startsWith(realBase + path.sep)) return null;
-  const rel = path.relative(realBase, realTarget).split(path.sep).join('/');
-  if (rel.split('/').some(s => s.startsWith('.') || s === 'node_modules')) return null;
-  return { filePath: realTarget, rel };
+  if (!segs.length) segs.push('index.html');
+  let filePath = fs.realpathSync(baseDir);
+  let entry;
+  for (const [i, seg] of segs.entries()) {
+    // Match collectFiles: prune ignored directories and skip symlinks, including internal aliases.
+    const rel = segs.slice(0, i + 1).join('/');
+    if (isIgnored(rel)) return null;
+    filePath = path.join(filePath, seg);
+    entry = fs.lstatSync(filePath, { throwIfNoEntry: false });
+    if (!entry || entry.isSymbolicLink() || (i < segs.length - 1 && !entry.isDirectory())) return null;
+  }
+  if (entry.isDirectory()) {
+    segs.push('index.html');
+    if (isIgnored(segs.join('/'))) return null;
+    filePath = path.join(filePath, 'index.html');
+    entry = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  }
+  return entry?.isFile() && fs.realpathSync(filePath) === filePath
+    ? { filePath, rel: segs.join('/') }
+    : null;
 }
 
 // 诊断日志：只记命令名、耗时、退出码和 stderr 开头，不记参数里的路径之外的内容，也不记环境变量的值
@@ -269,20 +277,60 @@ async function spawnCliProcess(cliArgs, dir, timeoutMs) {
   });
 }
 
+const WRITE_STATUS_CHECKS = {
+  publish: '先用 manage_game 的 list 或 status 核对作品和版本。',
+  hide: '先用 manage_game 的 status 核对作品可见性。',
+  show: '先用 manage_game 的 status 核对作品可见性。',
+  'publish-now': '先用 manage_game 的 status 核对线上版本。',
+  rollback: '先用 manage_game 的 status 核对线上版本和候选版本。',
+  'recommend apply': '先用 manage_game 的 recommend_status 核对申请状态。',
+  'recommend withdraw': '先用 manage_game 的 recommend_status 核对申请状态。',
+  'recommend leave': '先用 manage_game 的 recommend_status 核对推荐状态。',
+  'recommend reply': '先用 manage_game 的 recommend_status 核对最新一轮的讨论。',
+  'recommend recheck': '先用 manage_game 的 recommend_status 核对复核状态。',
+  'playtest create': '先用 manage_game 的 playtest 核对测试链接。',
+  'playtest revoke': '先用 manage_game 的 playtest 核对测试链接。',
+  'playtest history': '先在平台核对该版本的测试链接。',
+};
+
 async function runCli(args, { cwd, server, timeoutMs = 180000 } = {}) {
   const cliArgs = [...args, '--json'];
   if (server) cliArgs.push('--server', String(server));
+  const command = ['recommend', 'playtest'].includes(args[0]) ? args.slice(0, 2).join(' ') : args[0];
+  const check = cliArgs.includes('--preview') ? null : WRITE_STATUS_CHECKS[command];
+  const unknown = () => ({
+    ok: false,
+    error: 'write_result_unknown',
+    execution: 'unknown',
+    message: `平台可能已执行操作，但没有收到可确认的结果。${check}确认平台未执行后才能重试。`,
+    next: [check],
+  });
   const t0 = Date.now();
-  const r = await spawnCliProcess(cliArgs, cwd || process.cwd(), timeoutMs);
+  let r;
+  try {
+    r = await spawnCliProcess(cliArgs, cwd || process.cwd(), timeoutMs);
+  } catch (e) {
+    if (check) return unknown();
+    throw e;
+  }
   const text = r.stdout.trim();
   diag(`cli ${args[0]}${args[1] && !String(args[1]).includes('/') ? ' ' + args[1] : ''} ms=${Date.now() - t0} exit=${r.code} out=${text.length} err=${JSON.stringify(r.stderr.slice(0, 300))}`);
   if (text) {
     try {
       const parsed = JSON.parse(text);
-      parsed._exitCode = r.signal === 'json' ? (parsed.ok === false ? 1 : 0) : (r.code === 0 ? 0 : (typeof r.code === 'number' ? r.code : 1));
-      return parsed;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        parsed._exitCode = r.signal === 'json' ? (parsed.ok === false ? 1 : 0) : (r.code === 0 ? 0 : (typeof r.code === 'number' ? r.code : 1));
+        if (!check) return parsed;
+        const failed = parsed.ok === false || !!parsed.error;
+        if (!failed && parsed.ok !== true) return unknown();
+        // The bundled CLI shares read and write error codes. A lost response may follow a successful write.
+        if (failed && (['network_error', 'server_error', 'internal_error', 'http_408'].includes(parsed.error)
+          || parsed.status === 408 || parsed.status >= 500 || /^http_5\d\d$/.test(parsed.error))) return unknown();
+        return { ...parsed, execution: failed ? 'not_executed' : 'executed' };
+      }
     } catch {}
   }
+  if (check) return unknown();
   if (r.timedOut) throw new Error(`CLI 超过 ${Math.round(timeoutMs / 1000)} 秒没有结束`);
   if (r.code !== 0) throw new Error(r.stderr.trim() || `CLI 执行失败（退出码 ${r.code}）`);
   return { ok: true, raw: text };
@@ -323,7 +371,17 @@ async function listenPair(shellSrv, contentSrv, startPort = 8792) {
 
 async function ensureStudioServer(gameDir) {
   const key = fs.realpathSync(gameDir);
+  const { makeIgnore, readProject, DEFAULT_IGNORE } = await loadPlayHost();
   if (studios.has(key)) return studios.get(key);
+
+  function previewFile(rel) {
+    try {
+      const ignores = makeIgnore(readProject(key)?.ignore || DEFAULT_IGNORE);
+      return resolveStaticFile(key, rel, file => file === 'AGENTS.md' || ignores(file));
+    } catch {
+      return null;
+    }
+  }
 
   const sseClients = new Set();
   const sse = (name, data) => { for (const c of sseClients) { try { c.write(`event: ${name}\ndata: ${JSON.stringify(data || {})}\n\n`); } catch {} } };
@@ -398,7 +456,7 @@ async function ensureStudioServer(gameDir) {
     // Cindy 只从本机取手机试玩文件。游戏用数字地址，与 localhost 上的工作台不同源。
     if (readOnly && local && host === `127.0.0.1:${shellPort}` && (url.pathname === '/_m' || url.pathname.startsWith('/_m/'))) {
       const rel = url.pathname.slice(4) || 'index.html';
-      const found = resolveStaticFile(key, rel);
+      const found = previewFile(rel);
       if (!found) { res.writeHead(404); res.end('Not found'); return; }
       const raw = fs.readFileSync(found.filePath);
       res.writeHead(200, { 'Content-Type': contentTypeFor(found.rel), 'Content-Length': raw.length, 'Cache-Control': 'no-store' });
@@ -592,7 +650,7 @@ async function ensureStudioServer(gameDir) {
     // 第一方游戏通过 ../../sdk/i18n.js 引用这份随插件发布的共享脚本。
     if (mockGame || mockI18n) {
       const rel = mockI18n ? 'game-i18n.js' : url.pathname.slice('/game-sameorigin/'.length) || 'index.html';
-      const found = resolveStaticFile(mockI18n ? __dirname : key, rel);
+      const found = mockI18n ? resolveStaticFile(__dirname, rel) : previewFile(rel);
       const done = trackRequest('same', res, found ? found.rel : rel, req);
       if (!found) { res.writeHead(404); res.end('Not found'); done(404); return; }
       const raw = fs.readFileSync(found.filePath);
@@ -609,7 +667,7 @@ async function ensureStudioServer(gameDir) {
       return;
     }
     const rel = url.pathname.slice('/game/dev/'.length) || 'index.html';
-    const found = resolveStaticFile(key, rel);
+    const found = previewFile(rel);
     const done = trackRequest('content', res, found ? found.rel : rel, req);
     if (!found) {
       res.writeHead(404, { ...sec, 'Cache-Control': 'no-store' });
@@ -787,10 +845,13 @@ function takeUpload(id) {
 
 // 本地预览的平台能力模拟（node/play-host.mjs，由 sync-cli 从 tools/cli 生成）
 let playHostMod = null;
+function loadPlayHost() {
+  return playHostMod ||= import('./play-host.mjs');
+}
+
 async function playHostScript(gameDir, gameId) {
   try {
-    playHostMod = playHostMod || await import(require('node:url').pathToFileURL(path.join(__dirname, 'play-host.mjs')).href);
-    const { devPlayHostScript, normalizeOpenPlay, collectFiles, readProject, DEFAULT_IGNORE } = playHostMod;
+    const { devPlayHostScript, normalizeOpenPlay, collectFiles, readProject, DEFAULT_IGNORE } = await loadPlayHost();
     const proj = readProject(gameDir) || {};
     const ignore = proj.ignore || DEFAULT_IGNORE; // 和 CLI 一样
     const cfg = readJsonSafe(path.join(gameDir, 'game.json')) || {};
@@ -1089,7 +1150,7 @@ async function handleManage(params) {
       args = ['recommend', 'apply', '--dir', '.'];
       // 评审看的是线上版本：本地有没发布的改动时先停下来（作者明确要直接申请时带 ignoreUnpublished）。自检结果只作提醒
       extra.quality = qualityHint(fs.realpathSync(cwd));
-      if (params.ignoreUnpublished === true || params.ignorePreflight === true) break;
+      if (params.ignoreUnpublished === true) break;
       const unpublished = await hasUnpublishedChanges(cwd, params.server);
       if (unpublished) {
         return { ok: false, error: 'unpublished_changes', request: action, dir: cwd, quality: extra.quality, message: '本地有还没发布的改动。评审看的是线上版本：先 publish_game，再申请推荐；作者明确要用线上版本直接申请时，带 ignoreUnpublished: true。' };
@@ -1164,7 +1225,7 @@ async function handleManage(params) {
   if (['recommend_reply', 'recommend_recheck', 'publish_now', 'rollback'].includes(action) && res.ok !== false && !res.error) {
     try { const key = fs.realpathSync(cwd); if (follower.get(key)) await follower.refresh(key); } catch {}
   }
-  if (action === 'recommend_withdraw' || action === 'recommend_leave') {
+  if (['recommend_withdraw', 'recommend_leave'].includes(action) && res.ok !== false && !res.error) {
     try { follower.stop(fs.realpathSync(cwd)); } catch {}
   }
   // action 留给 CLI（recommend status 的下一步：wait / fix / …），插件收到的操作名放在 request

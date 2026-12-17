@@ -185,7 +185,7 @@ async function makeDraft(gameDir, image, { vendorDir }) {
     source = image.name || 'attachment';
   } else {
     if (typeof image !== 'string' || !image.trim()) throw Object.assign(new Error('image is required'), { code: 'image_required' });
-    const abs = path.isAbsolute(image) ? image : path.resolve(gameDir, image);
+    const abs = checkedFile(gameDir, image);
     try { buf = fs.readFileSync(abs); } catch { throw Object.assign(new Error(`Cannot read ${image}`), { code: 'image_unreadable' }); }
     source = path.basename(abs);
   }
