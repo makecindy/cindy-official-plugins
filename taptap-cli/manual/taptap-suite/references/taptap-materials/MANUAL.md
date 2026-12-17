@@ -98,18 +98,20 @@ dry-run 的 JSON 是预览,不包含上述远端句柄。图片和四类包体�
 
 **CRITICAL — 不得用模型凭空生成游戏截图。截图必须来自真实运行中的游戏或用户提供的真实游戏画面;模型只允许裁剪、缩放、转格式和压缩。**
 
-**CRITICAL — 本地模型图片校验通过后仍未上传。必须先向用户展示候选和上传影响,得到明确确认后,才能执行 `upload`。**
+**CRITICAL — 游戏资料素材的本地校验通过后仍未上传。必须先向用户展示候选和上传影响,得到明确确认后,才能执行 `upload`。**
 
 **素材候选交接 — 按场景逐项输出,每个候选文件单独输出实际绝对路径;宿主支持图片返回时逐张展示并同时保留路径,宿主不支持时明确说明并逐行给出路径。不得使用路径 glob、占位路径或把多个候选路径塞在同一段。**
 
 图片规则的 `id` 用于命令参数,`label_zh` 是素材名称,例如 `header_banner` 对应横版宣传图,`square_promo_image` 对应方形宣传图。
+
+[玩家投稿组图](taptap-suite/references/taptap-image-gallery/references/image-gallery-work-series.md)按分镜本地交付。[活动头图、按钮和奖品图](taptap-suite/references/taptap-image-gallery/references/image-gallery-artwork.md)按对应图集槽位上传。
 
 ### 素材来源优先级
 
 开始补充素材前,先询问用户是否有可用的本地素材或真实游戏截图;在用户回答前,不要调用生图计划或扫描未指定的本地目录。
 
 - 用户有本地素材时,优先使用用户提供的文件。按目标场景执行本地校验,需要整理时只做该场景允许的裁剪、缩放、格式转换或压缩,不调用 `+ai-image-plan` 替换原始素材。校验通过后仍须询问用户是否上传。
-- 用户没有本地素材时,图标、宣传图和 Windows 素材才进入模型生图流程:先调用 `asset-library +ai-image-rules`,再根据规则调用 `+ai-image-plan`,由模型生成实际本地图片文件并执行 `+ai-image-validate`。
+- 用户没有本地素材时,游戏资料场景只对图标、宣传图和 Windows 素材生图:先调用 `asset-library +ai-image-rules`,再根据规则调用 `+ai-image-plan`,由模型生成实际本地图片文件并执行 `+ai-image-validate`。
 - 用户没有本地截图时,不得调用模型生成截图;应要求用户提供真实运行中的游戏画面或真实截图。
 
 可向用户询问:
@@ -163,7 +165,7 @@ call_tool(name:"asset-library get-video-detail", args:{dev_id, app_id, data:{vid
 
 确认用户没有可用本地素材后,模型生成真实图片文件,CLI 负责读取规则并校验产物。
 
-只对图标、宣传图和 Windows 素材生图;截图不得由模型生成。规则读取、`+ai-image-plan` 输出目录约定、`+ai-image-validate` 和 `manifest.json` 语义见 [asset library ingest](taptap-suite/references/taptap-materials/references/asset-library-ingest.md),本手册不重复。开始生成前第一步是读取当前内置规则:
+游戏资料场景只对图标、宣传图和 Windows 素材生图;截图不得由模型生成。规则读取、`+ai-image-plan` 输出目录约定、`+ai-image-validate` 和 `manifest.json` 语义见 [asset library ingest](taptap-suite/references/taptap-materials/references/asset-library-ingest.md),本手册不重复。开始生成前第一步是读取当前内置规则:
 
 ```text
 call_tool(name:"asset-library +ai-image-rules", args:{dev_id, app_id})
@@ -191,6 +193,8 @@ call_tool(name:"asset-library +ai-image-rules", args:{dev_id, app_id})
 | asset library search | 多场景检索、替换参考图、scene 枚举、`results[]` / `missing[]` 和候选状态 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-materials/references/asset-library-search.md"})` |
 | asset library ingest | 本地上传、HTTPS 图片下载后上传、模型生图、本地校验结果或资料字段交接 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-materials/references/asset-library-ingest.md"})` |
 | mini app handoff | 小游戏上传成功后核对产物句柄、状态口径和后续交接 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-materials/references/mini-app-handoff.md"})` |
+| image gallery work series | 玩家投稿组图分镜、按阅读顺序交付本地成品与图注 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-image-gallery/references/image-gallery-work-series.md"})` |
+| image gallery artwork | 图集活动页头图、按钮和奖品图的生成与验收 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-image-gallery/references/image-gallery-artwork.md"})` |
 
 ## 不在本手册范围
 
