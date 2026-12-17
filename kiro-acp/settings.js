@@ -20,7 +20,6 @@
       recheck: 'Check again',
       unknown: '—',
       authSignedIn: 'Signed in',
-      authApiKey: 'Authenticated via KIRO_API_KEY',
       authSignedOut: 'Not signed in',
       authUnknown: 'Could not verify (will check on launch)',
       modelsCount: function (n) { return n + ' discovered'; },
@@ -48,7 +47,7 @@
       errNotRunnable: 'Found the file, but `kiro-cli --version` failed.',
       errStoreFailed: 'Could not save the setting.',
       errTimeout: 'Timed out waiting for the plugin worker.',
-      foot: 'Kiro Harness uses your local kiro-cli login session or KIRO_API_KEY environment variable. No credentials are stored in this plugin.',
+      foot: 'Kiro Harness uses your local kiro-cli login session. No credentials are stored in this plugin.',
     },
     'zh-CN': {
       checking: '正在检测…',
@@ -62,7 +61,6 @@
       recheck: '重新检测',
       unknown: '—',
       authSignedIn: '已登录',
-      authApiKey: '已通过 KIRO_API_KEY 认证',
       authSignedOut: '未登录',
       authUnknown: '暂无法确认（启动任务时验证）',
       modelsCount: function (n) { return '共 ' + n + ' 个'; },
@@ -90,7 +88,7 @@
       errNotRunnable: '找到了该文件，但运行 `kiro-cli --version` 失败。',
       errStoreFailed: '保存设置失败。',
       errTimeout: '等待插件后台响应超时。',
-      foot: 'Kiro Harness 直接使用本机 `kiro-cli login` 登录会话或 `KIRO_API_KEY` 环境变量，插件本身不保存任何凭证。',
+      foot: 'Kiro Harness 直接使用本机 `kiro-cli login` 登录会话，插件本身不保存任何凭证。',
     },
     ja: {
       checking: '確認中…',
@@ -104,7 +102,6 @@
       recheck: '再確認',
       unknown: '—',
       authSignedIn: 'サインイン済み',
-      authApiKey: 'KIRO_API_KEY で認証済み',
       authSignedOut: '未サインイン',
       authUnknown: '確認できませんでした（起動時に検証）',
       modelsCount: function (n) { return n + ' 件検出'; },
@@ -132,7 +129,7 @@
       errNotRunnable: 'ファイルは見つかりましたが `kiro-cli --version` が失敗しました。',
       errStoreFailed: '設定を保存できませんでした。',
       errTimeout: 'プラグインワーカーの応答がタイムアウトしました。',
-      foot: 'Kiro Harness はローカルの `kiro-cli login` セッションまたは `KIRO_API_KEY` 環境変数を使用します。このプラグインには認証情報を保存しません。',
+      foot: 'Kiro Harness はローカルの `kiro-cli login` セッションを使用します。このプラグインには認証情報を保存しません。',
     },
     ko: {
       checking: '확인 중…',
@@ -146,7 +143,6 @@
       recheck: '다시 확인',
       unknown: '—',
       authSignedIn: '로그인됨',
-      authApiKey: 'KIRO_API_KEY로 인증됨',
       authSignedOut: '로그인되지 않음',
       authUnknown: '확인할 수 없음(실행 시 확인)',
       modelsCount: function (n) { return n + '개 감지됨'; },
@@ -174,7 +170,7 @@
       errNotRunnable: '파일을 찾았지만 `kiro-cli --version` 실행에 실패했습니다.',
       errStoreFailed: '설정을 저장할 수 없습니다.',
       errTimeout: '플러그인 워커 응답 시간이 초과되었습니다.',
-      foot: 'Kiro Harness는 로컬 `kiro-cli login` 세션 또는 `KIRO_API_KEY` 환경 변수를 사용합니다. 이 플러그인에는 별도의 자격 증명이 저장되지 않습니다.',
+      foot: 'Kiro Harness는 로컬 `kiro-cli login` 세션을 사용합니다. 이 플러그인에는 별도의 자격 증명이 저장되지 않습니다.',
     },
   };
 
@@ -269,7 +265,6 @@
     var auth = res.auth;
     if (!auth) return c.authUnknown;
     if (auth.state === 'signed-in') {
-      if (auth.method === 'api-key') return c.authApiKey;
       return auth.identity ? c.authSignedIn + ' (' + auth.identity + ')' : c.authSignedIn;
     }
     if (auth.state === 'signed-out') return c.authSignedOut;

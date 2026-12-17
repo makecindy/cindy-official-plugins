@@ -1,13 +1,15 @@
-# Kiro Harness (`kiro-acp`)
+# Kiro Harness for Cindy (Unofficial) (`kiro-acp`)
 
 Run Cindy tasks using the local [Kiro CLI](https://kiro.dev/cli/) (`kiro-cli`) over the Agent Client Protocol (ACP).
+
+This independent plugin is not endorsed by Kiro.
 
 ## Run your first task on macOS
 
 The task runs on the Mac where the plugin is installed. Its Kiro CLI sends model requests through your Kiro account. The plugin requires Cindy 0.1.155 or later.
 
 1. Install [Kiro CLI](https://kiro.dev/cli/) on the Mac that will run your tasks. Run `kiro-cli login` in a terminal and complete sign-in.
-2. Install Kiro Harness and open its settings. Look for **Ready** and a model count. If the CLI is missing, enter the full path returned by `which kiro-cli`.
+2. Install Kiro Harness for Cindy (Unofficial) and open its settings. Look for **Ready** and a model count. If the CLI is missing, enter the full path returned by `which kiro-cli`.
 3. Create a local task in Cindy and choose a model under **Kiro Harness**. If the picker only shows **Default**, check the model discovery status in settings and choose **Check again** if needed.
 4. Send “Reply only OK, without using tools.” Once you receive the reply, continue working in the same task.
 

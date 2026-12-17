@@ -71,7 +71,7 @@ test('detectKiro reports not-signed-in when CLI works but whoami says Not logged
     t,
     'if [ "$1" = "--version" ]; then echo "kiro-cli 3.8.2"; exit 0; fi\nif [ "$1" = "whoami" ]; then echo "Not logged in"; exit 1; fi\nexit 0',
   );
-  const res = await resolveKiro.detectKiro({ env, locale: 'zh-CN' });
+  const res = await resolveKiro.detectKiro({ env: { ...env, KIRO_API_KEY: 'ignored-test-value' }, locale: 'zh-CN' });
   assert.equal(res.available, false);
   assert.equal(res.installed, true);
   assert.equal(res.reason, 'not-signed-in');
@@ -81,7 +81,7 @@ test('detectKiro reports not-signed-in when CLI works but whoami says Not logged
   assert.match(res.message, /kiro-cli login/);
 });
 
-test('detectKiro reports available when KIRO_API_KEY is set or whoami succeeds', async (t) => {
+test('detectKiro reports available when whoami succeeds', async (t) => {
   const { env, kiroPath } = makeMockKiro(
     t,
     'if [ "$1" = "--version" ]; then echo "kiro-cli 3.8.2"; exit 0; fi\nif [ "$1" = "whoami" ]; then echo \'{"username":"dawei"}\'; exit 0; fi\nexit 0',
@@ -92,12 +92,6 @@ test('detectKiro reports available when KIRO_API_KEY is set or whoami succeeds',
   assert.equal(res.path, kiroPath);
   assert.deepEqual(res.auth, { state: 'signed-in', method: 'cli', identity: 'dawei' });
 
-  const withKey = await resolveKiro.detectKiro({
-    env: { ...env, KIRO_API_KEY: 'test-placeholder-key' },
-    locale: 'en',
-  });
-  assert.equal(withKey.available, true);
-  assert.deepEqual(withKey.auth, { state: 'signed-in', method: 'api-key' });
 });
 
 test('chooseKiro validates, saves, uses custom path, and clearChosenKiro resets it', async (t) => {

@@ -1,5 +1,5 @@
 {
-  "name": "Kiro Harness",
-  "description": "使用本机已登录的 Kiro CLI (kiro-cli) 运行 Cindy 本地任务。",
+  "name": "Kiro Harness for Cindy (Unofficial)",
+  "description": "使用本机已登录的 Kiro CLI (kiro-cli) 运行 Cindy 本地任务。 本插件由社区独立开发，未经 Kiro 认可。",
   "whenToUse": "当需要使用本机已登录的 Kiro CLI (kiro-cli) 作为执行引擎运行本地任务时使用。"
 }
