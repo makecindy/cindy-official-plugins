@@ -297,6 +297,49 @@ test('首次发布在建档后断线时返回结果未知并提示回查', async
   }
 });
 
+test('game_stats：随包 CLI 读作者自己作品的数据和最新评论；旧服务端给出明确提示', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-stats-'));
+  const cli = path.join(PLUGIN, 'node', 'taptap-play.mjs');
+  const bodies = [];
+  let oldServer = false;
+  const server = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    bodies.push(body);
+    res.writeHead(oldServer ? 400 : 200, { 'Content-Type': 'application/json' });
+    if (oldServer) return res.end(JSON.stringify({ error: 'unknown_op' }));
+    res.end(JSON.stringify({ days: body.days, platform: 'all', totals: { impressions: 9, takeovers: 4, players: 3, play: 300, likes: 1, comments: 2 },
+      games: { 'u-abcdefghjk': { title: '海风打砖块', status: 'live', impressions: 9, takeovers: 4, players: 3, playSec: 300, likes: 1, comments: 2 } },
+      comments: [{ id: '12', game: 'u-abcdefghjk', body: '第二关太难了', createdAt: '2026-12-17T01:00:00.000Z', likes: 0, user: { nickname: '小明' } }],
+      commentsBefore: '12' }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const worker = startWorker(tmp, cli, { TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') });
+  try {
+    const api = `http://127.0.0.1:${server.address().port}/api/xd/`;
+    const r = await worker.request('game/stats', { workdir: tmp, server: api, game: 'u-abcdefghjk', days: 30, limit: 1 });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual({ op: bodies[0].op, game: bodies[0].game, days: bodies[0].days, limit: bodies[0].limit }, { op: 'open.game.stats', game: 'u-abcdefghjk', days: 30, limit: 1 });
+    assert.equal(r.games[0].title, '海风打砖块');
+    assert.equal(r.games[0].takeovers, 4);
+    assert.deepEqual(r.comments.map(c => [c.nickname, c.body, c.title]), [['小明', '第二关太难了', '海风打砖块']]);
+    assert.equal(r.before, '12');
+    await assert.rejects(worker.request('game/stats', { workdir: tmp, server: api, days: 3 }), /days/);
+    await assert.rejects(worker.request('game/stats', { workdir: tmp, server: api, game: '../x' }), /作品 ID/);
+    oldServer = true;
+    const old = await worker.request('game/stats', { workdir: tmp, server: api });
+    assert.equal(old.error, 'unknown_op');
+    assert.match(old.message, /还没开放作者数据接口/);
+  } finally {
+    await worker.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('自动发现和初始化都拒绝越过工作区的游戏目录', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-workspace-'));
   const workdir = path.join(tmp, 'workspace');

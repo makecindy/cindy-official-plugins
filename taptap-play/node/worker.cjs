@@ -866,6 +866,37 @@ async function handleCheck(params) {
   return { ...res, gameDir };
 }
 
+// 作者自己作品的最新评论和游玩数据（taptap-play stats）。只读：不改文件，也不向平台写入。
+async function handleStats(params) {
+  const args = ['stats'];
+  let cwd = params.workdir || process.cwd();
+  if (params.game) {
+    if (!/^u-[a-z0-9]{4,32}$/.test(String(params.game))) throw new Error('game 需要是作品 ID（u-...）');
+    args.push('--game', String(params.game));
+  } else if (params.dir) {
+    cwd = fs.realpathSync(resolveGameDir(params.workdir, params.dir));
+    args.push('.');
+  }
+  if (params.days != null) {
+    if (![1, 7, 30].includes(Number(params.days))) throw new Error('days 只能是 1、7 或 30');
+    args.push('--days', String(Number(params.days)));
+  }
+  if (params.platform != null) {
+    if (!['mobile', 'desktop'].includes(params.platform)) throw new Error('platform 只能是 mobile 或 desktop');
+    args.push('--platform', params.platform);
+  }
+  if (params.limit != null) args.push('--limit', posIntArg(params.limit, 'limit'));
+  if (params.before != null && params.before !== '') args.push('--before', posIntArg(params.before, 'before'));
+  const res = await runCli(args, { cwd, server: params.server, timeoutMs: 45000 });
+  if (res.error === 'token_op_forbidden' || res.error === 'unknown_op') {
+    return { ...res, message: '平台还没开放作者数据接口，过一阵再试。' };
+  }
+  if (['login_required', 'token_invalid', 'authorization_pending'].includes(res.error)) {
+    return { ...res, message: '还没登录 TapTap Play：先用 manage_game 的 login 授权，再查看评论和数据。' };
+  }
+  return res;
+}
+
 // =========================================================================
 // 本地自检（taptap-play quality）与状态文件
 // =========================================================================
@@ -1268,6 +1299,7 @@ rl.on('line', async line => {
     else if (req.method === 'preview/start') result = await handlePreviewStart(p);
     else if (req.method === 'preview/stop') result = handlePreviewStop(p);
     else if (req.method === 'game/check') result = await handleCheck(p);
+    else if (req.method === 'game/stats') result = await handleStats(p);
     else if (req.method === 'game/cover') result = await handleCover(p);
     else if (req.method === 'upload/chunk') result = handleUploadChunk(p);
     else if (req.method === 'game/verify') result = await handleVerify(p);

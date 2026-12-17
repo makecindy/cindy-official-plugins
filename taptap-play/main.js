@@ -671,6 +671,11 @@ async function handleToolCall(msg) {
       return replyResult(callId, !!r.ok, r, r.message);
     }
 
+    if (tool === 'game_stats') {
+      const r = await nodeCall('game/stats', { ...args, workdir }, callId, 60000);
+      return replyResult(callId, r.ok !== false && !r.error, r, r.ok === false || r.error ? (r.message || r.error) : undefined);
+    }
+
     if (tool === 'verify_game') {
       const r = await nodeCall('game/verify', { ...args, workdir }, callId, 360000);
       return replyResult(callId, true, r);
