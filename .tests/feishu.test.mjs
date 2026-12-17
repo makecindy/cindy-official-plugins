@@ -153,17 +153,24 @@ test('the mailbox scopes are requested last and the scope string stays within wh
   assert.match(scopes.join(' '), /^[A-Za-z0-9_.: -]{1,4000}$/);
 });
 
-test('the setup guide for a user-owned app lists every requested scope and says all of them, mail included, must be enabled', async () => {
-  for (const [locale, required] of [
-    ['zh-CN', /开通下面全部用户身份权限.*20027.*mail: 开头的是邮箱功能用的权限,自己填写应用凭证时同样要开通。$/],
-    ['en', /enable all the user-identity scopes below.*20027.*The mail: scopes serve the mailbox features and are required too when you use your own app\.$/],
+const userScopes = secret.oauth.scopes.filter((scope) => scope !== 'mail:user_mailbox');
+const scopeImport = { scopes: { tenant: [], user: userScopes } };
+
+test('the own-app guide copies the user-compatible OAuth scopes as Feishu import JSON', async () => {
+  assert.equal(userScopes.length, 64);
+  assert.equal(userScopes.filter((scope) => scope.startsWith('mail:')).length, 17);
+  for (const [locale, button, guide] of [
+    ['zh-CN', '复制权限 JSON', /权限管理.*批量导入.*导入.*用户身份权限.*mail:user_mailbox.*20027/],
+    ['en', 'Copy scope JSON', /Permissions & Scopes.*Batch import.*Import.*user.*mail:user_mailbox.*20027/],
   ]) {
     const page = await openSettingsPage(locale);
     try {
-      assert.match(page.message('guide3'), required, locale);
-      assert.equal(page.text('scope-preview'), secret.oauth.scopes.join(','), locale);
+      assert.equal(page.text('copy-scopes'), button, locale);
+      assert.match(page.message('guide3'), guide, locale);
+      const preview = page.text('scope-preview');
+      assert.deepEqual(JSON.parse(preview), scopeImport, locale);
       await page.click('copy-scopes');
-      assert.deepEqual(page.copied, [secret.oauth.scopes.join(',')], locale);
+      assert.deepEqual(page.copied, [preview], locale);
     } finally {
       page.close();
     }
@@ -175,10 +182,9 @@ test('both setup buttons copy the full selection when the async clipboard is blo
   try {
     await page.click('copy-redirect');
     await page.click('copy-scopes');
-    assert.deepEqual(page.copied, [
-      `http://127.0.0.1:${secret.oauth.redirectPort}/callback`,
-      secret.oauth.scopes.join(','),
-    ]);
+    assert.equal(page.copied.length, 2);
+    assert.equal(page.copied[0], `http://127.0.0.1:${secret.oauth.redirectPort}/callback`);
+    assert.deepEqual(JSON.parse(page.copied[1]), scopeImport);
     assert.equal(page.text('copy-redirect-status'), '已复制');
     assert.equal(page.text('copy-scopes-status'), '已复制');
     assert.equal(page.selectedText(), undefined);
@@ -187,12 +193,12 @@ test('both setup buttons copy the full selection when the async clipboard is blo
   }
 });
 
-test('a blocked scope copy explains the fallback next to the button and leaves the full list selected', async () => {
+test('a blocked scope copy explains the fallback next to the button and leaves the full JSON selected', async () => {
   const page = await openSettingsPage('en', { clipboardAllowed: false });
   try {
     await page.click('copy-scopes');
     assert.deepEqual(page.copied, []);
-    assert.equal(page.selectedText(), secret.oauth.scopes.join(','));
+    assert.deepEqual(JSON.parse(page.selectedText()), scopeImport);
     assert.match(page.text('copy-scopes-status'), /system copy shortcut/);
     assert.equal(page.text('copy-redirect-status'), '');
   } finally {

@@ -44,10 +44,10 @@
       guideTitle: '如何创建飞书应用',
       guide1: '打开飞书开放平台(open.feishu.cn/app),创建「企业自建应用」,在「凭证与基础信息」复制 App ID 和 App Secret。',
       guide2: '在「安全设置 → 重定向 URL」添加下面的回调地址(必须完全一致)。',
-      guide3: '在「权限管理」开通下面全部用户身份权限(可点「复制权限列表」后批量导入)。缺任何一项,飞书的授权页都会报错(20027)、无法连接;mail: 开头的是邮箱功能用的权限,自己填写应用凭证时同样要开通。',
+      guide3: '点击「复制权限 JSON」，粘贴到飞书开放平台「权限管理 → 批量导入/导出权限 → 导入」。请开通 JSON 中列出的全部用户身份权限（含邮箱）。mail:user_mailbox 仅支持应用身份，未列入 JSON。如遇错误 20027，请核对应用已开通的权限。',
       guide4: '创建版本并发布;需要管理员审批的权限,等审批通过后再回来点「连接账号」。',
       copyRedirect: '复制回调地址',
-      copyScopes: '复制权限列表',
+      copyScopes: '复制权限 JSON',
       copied: '已复制',
       copyFailed: '未能复制，请用系统复制快捷键复制选中的文字。',
       accountSection: '飞书账号',
@@ -103,10 +103,10 @@
       guideTitle: 'How to create a Feishu app',
       guide1: 'Open the Feishu Open Platform (open.feishu.cn/app), create a custom app, and copy the App ID and App Secret from "Credentials & Basic Info".',
       guide2: 'Under "Security Settings → Redirect URLs", add the callback address below (it must match exactly).',
-      guide3: 'Under "Permissions & Scopes", enable all the user-identity scopes below (use "Copy scope list" for batch import). If any is missing, Feishu\'s authorization page fails with error 20027 and the account cannot be connected. The mail: scopes serve the mailbox features and are required too when you use your own app.',
+      guide3: 'Click "Copy scope JSON" and paste it into "Permissions & Scopes → Batch import/export scopes → Import" in the Feishu developer console. Enable all listed user scopes, including mail. The JSON omits mail:user_mailbox because it only supports app identity. If you see error 20027, check the enabled scopes.',
       guide4: 'Create a version and publish it. If some scopes need admin approval, come back and click "Connect account" once approved.',
       copyRedirect: 'Copy callback URL',
-      copyScopes: 'Copy scope list',
+      copyScopes: 'Copy scope JSON',
       copied: 'Copied',
       copyFailed: 'Could not copy. Use your system copy shortcut to copy the selected text.',
       accountSection: 'Feishu account',
@@ -552,7 +552,10 @@
       "mail:event",
       "mail:public_mailbox:readonly"
   ];
-  var scopeText = SCOPES.join(',');
+  // Feishu lists mail:user_mailbox only for app identity. Do not request tenant access.
+  var scopeText = JSON.stringify({
+    scopes: { tenant: [], user: SCOPES.filter(function (scope) { return scope !== 'mail:user_mailbox'; }) }
+  });
   function loadScopes() { $('scope-preview').textContent = scopeText; }
   async function copyText(source, status) {
     if (!source.textContent) return;
