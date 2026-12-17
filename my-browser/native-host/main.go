@@ -29,8 +29,9 @@ type binding struct {
 type egoTaskSpaceRequest struct {
 	Action        string   `json:"action"`
 	Name          string   `json:"name"`
-	AllowEvict    bool     `json:"allowEvict"`
-	ProtectedURLs []string `json:"protectedUrls"`
+	Marker        string   `json:"marker,omitempty"`
+	AllowEvict    bool     `json:"allowEvict,omitempty"`
+	ProtectedURLs []string `json:"protectedUrls,omitempty"`
 }
 type nativeRequest struct {
 	Port         int                  `json:"port"`
@@ -43,7 +44,7 @@ type endpoint struct {
 }
 
 func main() {
-	timer := time.AfterFunc(15*time.Second, func() { os.Exit(1) })
+	timer := time.AfterFunc(12*time.Second, func() { os.Exit(1) })
 	defer timer.Stop()
 	result, err := run()
 	if err != nil {

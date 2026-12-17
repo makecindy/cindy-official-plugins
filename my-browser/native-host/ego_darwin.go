@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -27,12 +28,34 @@ const (
 
 var errNotEgoLite = errors.New("NOT_EGO_LITE")
 
+//go:embed ego_taskspace.js
+var egoTaskSpaceJS string
+
+// helperEnv drops secret-bearing environment variables before spawning the
+// helper, following the pattern used by better-ego-browser (MIT). Browser
+// processes can inherit tokens or keys from their launcher; the helper needs
+// HOME/PATH/TMPDIR and browser service discovery, not unrelated credentials.
+func helperEnv(environ []string) []string {
+	clean := make([]string, 0, len(environ))
+	for _, entry := range environ {
+		name, _, _ := strings.Cut(entry, "=")
+		upper := strings.ToUpper(name)
+		if strings.Contains(upper, "KEY") || strings.Contains(upper, "PASSWORD") ||
+			strings.Contains(upper, "SECRET") || strings.Contains(upper, "TOKEN") {
+			continue
+		}
+		clean = append(clean, entry)
+	}
+	return clean
+}
+
 // runEgoHelper runs the ego lite bundled agent CLI. Tests substitute it.
 // The CLI writes script console output to stderr, so both streams are captured.
 var runEgoHelper = func(helper, script string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, helper, "nodejs")
+	cmd.Env = helperEnv(os.Environ())
 	cmd.Stdin = strings.NewReader(script)
 	return cmd.CombinedOutput()
 }
@@ -88,60 +111,46 @@ func newEgoTaskSpaceMarker() (string, error) {
 	return egoTaskSpaceMarkerPrefix + hex.EncodeToString(token[:]), nil
 }
 
-// egoTaskSpaceScript creates an agent-owned TaskSpace for a Cindy task, or opens one more
-// blank Page in the existing agent-owned space with the same name. The new page is moved to a
-// random about:blank marker so the extension can identify its exact tab. At the 8-page budget,
-// only when eviction was explicitly allowed, the oldest inactive agent page not listed in
-// protectedURLs (pages the user took over) is closed to make room. All data is JSON-encoded.
-func egoTaskSpaceScript(name, marker string, protectedURLs []string, allowEvict bool) string {
-	encoded, _ := json.Marshal(name)
-	encodedMarker, _ := json.Marshal(marker)
+func validEgoTaskMarker(marker string) bool {
+	if !strings.HasPrefix(marker, egoTaskSpaceMarkerPrefix) {
+		return false
+	}
+	token := strings.TrimPrefix(marker, egoTaskSpaceMarkerPrefix)
+	if len(token) != 32 {
+		return false
+	}
+	for _, c := range token {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// egoTaskSpaceScript prepends a JSON request to the embedded TaskSpace glue.
+// All data is JSON-encoded before it reaches the one-shot ego-browser Node script.
+func egoTaskSpaceScript(req egoTaskSpaceRequest, marker string) string {
+	protectedURLs := req.ProtectedURLs
 	if protectedURLs == nil {
 		protectedURLs = []string{}
 	}
-	encodedProtected, _ := json.Marshal(protectedURLs)
-	return `const __cindyName = ` + string(encoded) + `;
-const __cindyMarker = ` + string(encodedMarker) + `;
-const __cindyProtectedUrls = new Set(` + string(encodedProtected) + `);
-const __cindyAllowEvict = ` + strconv.FormatBool(allowEvict) + `;
-try {
-  const findSpace = async () => (await listTaskSpaces()).find((space) => space.name === __cindyName) || null;
-  let existing = await findSpace();
-  let task, page;
-  if (!existing) {
-    try {
-      task = await createTaskSpace(__cindyName);
-      page = task.page("p1");
-    } catch (error) {
-      const raced = await findSpace();
-      if (!raced || raced.createdBy !== "agent" || raced.ownership !== "agent") throw error;
-      existing = raced;
-      task = await useTaskSpace(raced.id);
-    }
-  } else if (existing.createdBy === "agent" && existing.ownership === "agent") {
-    task = await useTaskSpace(existing.id);
-  } else {
-    throw new Error("EGO_TASK_SPACE_UNAVAILABLE");
-  }
-  if (!page) {
-    try {
-      page = await task.newPage();
-    } catch (error) {
-      if (!/Page budget reached/i.test(String((error && error.message) || error))) throw error;
-      if (!__cindyAllowEvict) throw error;
-      const tabs = await task.tabs();
-      const victim = tabs.find((tab) => tab && tab.openedBy === "agent" && !tab.active && tab.page && typeof tab.page.close === "function" && !__cindyProtectedUrls.has(tab.url));
-      if (!victim) throw error;
-      await victim.page.close();
-      page = await task.newPage();
-    }
-  }
-  await page.goto(__cindyMarker);
-  console.log(` + strconv.Quote(egoResultPrefix) + ` + JSON.stringify({ok:true,spaceId:task.spaceId,name:task.name,created:!existing}));
-} catch (error) {
-  console.log(` + strconv.Quote(egoResultPrefix) + ` + JSON.stringify({ok:false,error:String((error && error.message) || error).slice(0,120)}));
-}
-`
+	if marker == "" {
+		marker = req.Marker
+	}
+	payload, _ := json.Marshal(struct {
+		Action        string   `json:"action"`
+		Name          string   `json:"name"`
+		Marker        string   `json:"marker,omitempty"`
+		AllowEvict    bool     `json:"allowEvict,omitempty"`
+		ProtectedURLs []string `json:"protectedUrls,omitempty"`
+	}{
+		Action:        req.Action,
+		Name:          req.Name,
+		Marker:        marker,
+		AllowEvict:    req.AllowEvict,
+		ProtectedURLs: protectedURLs,
+	})
+	return "const __cindyRequest = " + string(payload) + ";\n" + egoTaskSpaceJS
 }
 
 func parseEgoResult(output []byte) (map[string]any, error) {
@@ -162,40 +171,83 @@ func parseEgoResult(output []byte) (map[string]any, error) {
 	return nil, errors.New("EGO_RESULT_MISSING")
 }
 
-func egoTaskSpace(req *egoTaskSpaceRequest) map[string]any {
-	if req == nil || req.Action != "openPage" || !validEgoTaskName(req.Name) || len(req.ProtectedURLs) > 16 {
-		return map[string]any{"ok": false, "error": "BAD_MESSAGE"}
-	}
-	for _, url := range req.ProtectedURLs {
-		if url == "" || len(url) > 2048 {
-			return map[string]any{"ok": false, "error": "BAD_MESSAGE"}
-		}
-	}
+func runEgoTaskSpaceScript(req *egoTaskSpaceRequest, marker string) (map[string]any, string) {
 	helper, err := egoLiteParentHelper()
 	if err != nil {
 		code := err.Error()
 		if code != "EGO_HELPER_UNAVAILABLE" {
 			code = "NOT_EGO_LITE"
 		}
-		return map[string]any{"ok": false, "error": code}
+		return nil, code
 	}
-	marker, err := newEgoTaskSpaceMarker()
-	if err != nil {
-		return map[string]any{"ok": false, "error": "EGO_HELPER_FAILED"}
-	}
-	output, err := runEgoHelper(helper, egoTaskSpaceScript(req.Name, marker, req.ProtectedURLs, req.AllowEvict))
+	output, err := runEgoHelper(helper, egoTaskSpaceScript(*req, marker))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Cindy ego task space helper failed")
-		return map[string]any{"ok": false, "error": "EGO_HELPER_FAILED"}
+		return nil, "EGO_HELPER_FAILED"
 	}
 	parsed, err := parseEgoResult(output)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Cindy ego task space result unavailable")
-		return map[string]any{"ok": false, "error": "EGO_HELPER_FAILED"}
+		return nil, "EGO_HELPER_FAILED"
 	}
 	if ok, _ := parsed["ok"].(bool); !ok {
-		return map[string]any{"ok": false, "error": "EGO_TASK_SPACE_UNAVAILABLE"}
+		return nil, "EGO_TASK_SPACE_UNAVAILABLE"
 	}
-	spaceID, _ := parsed["spaceId"].(float64)
-	return map[string]any{"ok": true, "spaceId": int(spaceID), "name": req.Name, "created": parsed["created"] == true, "marker": marker}
+	return parsed, ""
+}
+
+func validProtectedURLs(urls []string) bool {
+	if len(urls) > 16 {
+		return false
+	}
+	for _, url := range urls {
+		if url == "" || len(url) > 2048 {
+			return false
+		}
+	}
+	return true
+}
+
+func egoTaskSpace(req *egoTaskSpaceRequest) map[string]any {
+	if req == nil {
+		return map[string]any{"ok": false, "error": "BAD_MESSAGE"}
+	}
+	switch req.Action {
+	case "openPage":
+		if !validEgoTaskName(req.Name) || !validProtectedURLs(req.ProtectedURLs) {
+			return map[string]any{"ok": false, "error": "BAD_MESSAGE"}
+		}
+		marker, err := newEgoTaskSpaceMarker()
+		if err != nil {
+			return map[string]any{"ok": false, "error": "EGO_HELPER_FAILED"}
+		}
+		parsed, code := runEgoTaskSpaceScript(req, marker)
+		if code != "" {
+			// The helper may have created the space before failing or timing out.
+			// Return the reserved marker so the caller can try an exact cleanup.
+			return map[string]any{"ok": false, "error": code, "marker": marker}
+		}
+		spaceID, _ := parsed["spaceId"].(float64)
+		return map[string]any{"ok": true, "spaceId": int(spaceID), "name": req.Name, "created": parsed["created"] == true, "marker": marker}
+	case "finish":
+		if !validEgoTaskName(req.Name) || req.Marker != "" || req.AllowEvict || len(req.ProtectedURLs) > 0 {
+			return map[string]any{"ok": false, "error": "BAD_MESSAGE"}
+		}
+		parsed, code := runEgoTaskSpaceScript(req, "")
+		if code != "" {
+			return map[string]any{"ok": false, "error": code}
+		}
+		return map[string]any{"ok": true, "finished": parsed["finished"] == true}
+	case "discardPage":
+		if !validEgoTaskName(req.Name) || !validEgoTaskMarker(req.Marker) || req.AllowEvict || len(req.ProtectedURLs) > 0 {
+			return map[string]any{"ok": false, "error": "BAD_MESSAGE"}
+		}
+		parsed, code := runEgoTaskSpaceScript(req, "")
+		if code != "" {
+			return map[string]any{"ok": false, "error": code}
+		}
+		return map[string]any{"ok": true, "discarded": parsed["discarded"] == true}
+	default:
+		return map[string]any{"ok": false, "error": "BAD_MESSAGE"}
+	}
 }

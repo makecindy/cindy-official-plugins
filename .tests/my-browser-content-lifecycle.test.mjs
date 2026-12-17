@@ -49,6 +49,22 @@ function dragSelection(f){
 }
 const visibleSelectionButtons=f=>f.nodes.filter(n=>n.dataset.cindySelectionEntry==='true'&&n.isConnected);
 
+test('wheel and touch input claim an agent-opened tab',async()=>{
+  for(const type of ['wheel','touchstart']){
+    const f=fixture(async m=>m.type==='cindy-learning'?{ok:true,locale:'en',features:[]}:{enabled:false});
+    await settle();
+    const listener=[...f.listeners][0];
+    let reply;
+    const ret=listener({type:'cindy-agent-mark',opened:true},{id:'fixture'},value=>{reply=value;});
+    assert.equal(ret,true);
+    await settle();
+    assert.equal(reply?.ok,true);
+    assert.equal(typeof f.documentHandlers[type],'function',type+' listener is installed on an agent-opened page');
+    f.documentHandlers[type]({isTrusted:true,target:null});await settle();
+    assert.equal(f.sent.filter(m=>m.type==='cindy-user-took-over').length,1,type+' counts as user takeover');
+  }
+});
+
 test('selection popup is off by default and a saved opt-in is read without opening a panel',async()=>{
   const disabled=fixture(),enabled=fixture(undefined,{selectionButton:true});await settle();
   dragSelection(disabled);dragSelection(enabled);

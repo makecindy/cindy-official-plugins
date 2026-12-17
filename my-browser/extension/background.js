@@ -86,13 +86,17 @@ async function rememberAgentTaskWindow(windowId) {
   if (windowId != null) agentTaskWindowIds.add(windowId);
   await agentStore.set({agentTaskWindows:[...agentTaskWindowIds]});
 }
-async function isAgentWindow(windowId) {
+async function isTaskSpaceWindow(windowId) {
   if (windowId == null) return false;
-  if (windowId === await agentWindow()) return true;
   await loadAgentTaskWindows();
   if (!agentTaskWindowIds.has(windowId)) return false;
   try { await chrome.windows.get(windowId); return true; }
   catch { agentTaskWindowIds.delete(windowId); await agentStore.set({agentTaskWindows:[...agentTaskWindowIds]}); return false; }
+}
+async function isAgentWindow(windowId) {
+  if (windowId == null) return false;
+  if (windowId === await agentWindow()) return true;
+  return isTaskSpaceWindow(windowId);
 }
 async function loadKeepAliveTab() {
   if (keepAliveTabId == null) keepAliveTabId = (await agentStore.get?.('agentKeepAliveTab'))?.agentKeepAliveTab ?? null;
@@ -180,9 +184,36 @@ async function agentWindow() {
 // for the Cindy task; other browsers answer NOT_EGO_LITE once and keep the minimized window below.
 let egoTaskSpaceOff = false;
 const EGO_TASKSPACE_MARKER = /^about:blank#cindy-ego-[0-9a-f]{32}$/;
+const EGO_TASKSPACE_OFF_ERRORS = new Set(['NOT_EGO_LITE', 'UNSUPPORTED', 'NATIVE_BINDING_FAILED', 'BROWSER_CALLER_UNVERIFIED']);
+// The native host watchdog is 12 s and its helper call 8 s, so the extension waits 15 s.
+const EGO_TASKSPACE_TIMEOUT_MS = 15000;
+const EGO_IDLE_MS = 600000;
+const EGO_FINISH_COOLDOWN_MS = 600000;
+const egoFinishBlockedUntil = new Map();
+let egoFinishInFlight = null;
+let egoJobPending = false;
+// Activation events caused while the native helper itself creates an agent tab
+// must not look like the user switching tabs in the TaskSpace window.
+let egoOpeningCount = 0;
 function egoTaskSpaceName(taskId) {
   const clean = normalizeJobTaskId(taskId);
   return ('Cindy ' + (clean || 'browser')).slice(0, 80);
+}
+async function egoTaskSpaceSend(request) {
+  if (egoTaskSpaceOff) return null;
+  if (typeof chrome.runtime?.sendNativeMessage !== 'function') { egoTaskSpaceOff = true; return null; }
+  let response;
+  try {
+    response = await withDeadline(Promise.resolve(chrome.runtime.sendNativeMessage('com.makecindy.browser', {egoTaskSpace:request})), EGO_TASKSPACE_TIMEOUT_MS, Error('EGO_TASKSPACE_TIMEOUT'));
+  } catch { return null; }
+  if (!response || response.ok !== true) {
+    if (EGO_TASKSPACE_OFF_ERRORS.has(response?.error)) egoTaskSpaceOff = true;
+  }
+  return response || null;
+}
+async function discardEgoTaskSpacePage(name, marker) {
+  if (!EGO_TASKSPACE_MARKER.test(marker || '')) return;
+  await egoTaskSpaceSend({action:'discardPage', name, marker});
 }
 async function waitForEgoTaskSpaceTab(marker) {
   for (let attempt = 0; attempt < 40; attempt++) {
@@ -218,26 +249,37 @@ async function egoTaskSpaceProtection() {
 }
 async function openInEgoTaskSpace(url, taskId) {
   if (egoTaskSpaceOff) return null;
-  if (typeof chrome.runtime?.sendNativeMessage !== 'function') { egoTaskSpaceOff = true; return null; }
+  const name = egoTaskSpaceName(taskId);
   const protection = await egoTaskSpaceProtection();
-  let response;
+  egoOpeningCount++;
   try {
-    response = await withDeadline(Promise.resolve(chrome.runtime.sendNativeMessage('com.makecindy.browser', {egoTaskSpace:{action:'openPage', name:egoTaskSpaceName(taskId), ...protection}})), 12000, Error('EGO_TASKSPACE_TIMEOUT'));
-  } catch { return null; }
-  if (!response || response.ok !== true) {
-    if (['NOT_EGO_LITE', 'UNSUPPORTED', 'NATIVE_BINDING_FAILED'].includes(response?.error)) egoTaskSpaceOff = true;
-    return null;
-  }
-  if (typeof response.marker !== 'string' || !EGO_TASKSPACE_MARKER.test(response.marker)) return null;
-  const created = await waitForEgoTaskSpaceTab(response.marker);
-  if (!created) return null;
-  await rememberAgentTaskWindow(created.windowId);
-  await chrome.tabs.update(created.id, {url});
-  return chrome.tabs.get(created.id).catch(() => created);
+    const response = await egoTaskSpaceSend({action:'openPage', name, ...protection});
+    if (!response || response.ok !== true) {
+      // A helper failure or timeout may happen after the space or its marker page
+      // was created. Clean up only that exact marker page, then use the fallback.
+      await discardEgoTaskSpacePage(name, response?.marker);
+      return null;
+    }
+    if (typeof response.marker !== 'string' || !EGO_TASKSPACE_MARKER.test(response.marker)) return null;
+    const created = await waitForEgoTaskSpaceTab(response.marker);
+    if (!created) {
+      await discardEgoTaskSpacePage(name, response.marker);
+      return null;
+    }
+    await rememberAgentTaskWindow(created.windowId);
+    try {
+      const updated = await chrome.tabs.update(created.id, {url});
+      return {tab: updated || await chrome.tabs.get(created.id), taskSpace: name};
+    } catch {
+      await discardEgoTaskSpacePage(name, response.marker);
+      return null;
+    }
+  } finally { egoOpeningCount--; }
 }
 async function openInAgentWindow(url, taskId) {
-  let tab = await openInEgoTaskSpace(url, taskId);
-  const inTaskSpace = !!tab;
+  const opened = await openInEgoTaskSpace(url, taskId);
+  let tab = opened?.tab || null;
+  const inTaskSpace = !!opened;
   if (!tab) {
     const windowId = await agentWindow();
     // If the user has Cindy's window open (to watch or to sign in), a new page must not jump in front of
@@ -270,7 +312,7 @@ async function openInAgentWindow(url, taskId) {
       await chrome.tabs.remove(placeholderId).catch(() => {});
     }
   }
-  return tab;
+  return {tab, taskSpace: opened?.taskSpace || null};
 }
 const PAGE_ACCESS = {allowLocal:true};
 
@@ -944,9 +986,65 @@ async function closeOwned(url) {
   }
   owned.delete(url); await remember(); return true;
 }
+// TaskSpace pages belong together: idle cleanup finishes the whole space through
+// the official task.finish({keep:[]}) helper (which closes only agent-opened Pages).
+// Claimed pages, a focused window, audible playback, or an active job keep it open.
+async function finishEgoTaskSpaceGroup(name, recs) {
+  let release;
+  const done = new Promise(resolve => { release = resolve; });
+  egoFinishInFlight = done;
+  try {
+    if (pageJobActive || egoJobPending) return;
+    const tabs = [];
+    for (const rec of recs) {
+      const tab = await getTab(rec.id);
+      if (!tab) continue;
+      // A page the user navigated elsewhere is no longer the agent's idle page.
+      if (tab.url !== rec.actualUrl) return;
+      tabs.push(tab);
+    }
+    if (pageJobActive || egoJobPending) return;
+    for (const tab of tabs) {
+      const win = await chrome.windows?.get?.(tab.windowId).catch(() => null);
+      if (win?.focused || tab.audible) return;
+    }
+    // Claimed state or recent use can change while the browser queries above run.
+    if (pageJobActive || egoJobPending) return;
+    if ([...owned.values()].some(rec => rec?.taskSpace === name && (rec.claimed || Date.now() - rec.used <= EGO_IDLE_MS))) return;
+    const response = await egoTaskSpaceSend({action:'finish', name});
+    if (!response || response.ok !== true) {
+      egoFinishBlockedUntil.set(name, Date.now() + EGO_FINISH_COOLDOWN_MS);
+      return;
+    }
+    egoFinishBlockedUntil.delete(name);
+    let changed = false;
+    for (const [url,rec] of [...owned]) if (rec?.taskSpace === name) {owned.delete(url); changed = true;}
+    if (changed) await remember();
+  } finally {
+    if (egoFinishInFlight === done) egoFinishInFlight = null;
+    release();
+  }
+}
+async function finishIdleEgoTaskSpaces() {
+  if (egoTaskSpaceOff || pageJobActive) return;
+  const groups = new Map();
+  for (const rec of owned.values()) if (rec?.taskSpace) {
+    if (!groups.has(rec.taskSpace)) groups.set(rec.taskSpace, []);
+    groups.get(rec.taskSpace).push(rec);
+  }
+  for (const [name,recs] of groups) {
+    if (egoTaskSpaceOff || pageJobActive || egoJobPending) return;
+    if ((egoFinishBlockedUntil.get(name) || 0) > Date.now()) continue;
+    if (recs.some(rec => rec.claimed || Date.now() - rec.used <= EGO_IDLE_MS)) continue;
+    await finishEgoTaskSpaceGroup(name, recs).catch(() => {});
+  }
+}
 async function cleanup() {
   await restore;
-  for (const [url,rec] of [...owned]) if (Date.now()-rec.used > 600000) {
+  await finishIdleEgoTaskSpaces();
+  for (const [url,rec] of [...owned]) if (Date.now()-rec.used > EGO_IDLE_MS) {
+    // TaskSpace pages are closed together by finish; do not close one behind the user's back.
+    if (rec.taskSpace) continue;
     if (!rec.created) {owned.delete(url); await remember();}
     else await closeOwned(url);
   }
@@ -956,12 +1054,18 @@ chrome.tabs.onRemoved.addListener(id => {
   loadKeepAliveTab().then(keepId => { if (id === keepId) return setKeepAliveTab(null); }).catch(() => {});
   loadAgentTabs().then(set => { if (set.delete(id)) return saveAgentTabs(); }).catch(() => {});
 });
-chrome.tabs.onActivated.addListener(({tabId,windowId}) => { restore.then(async () => {
-  // Switching tabs inside Cindy's own window is the agent's doing, not the user claiming a page.
-  if (windowId != null && await isAgentWindow(windowId)) return;
-  for (const rec of owned.values()) if (rec.id === tabId) rec.claimed = true;
-  await remember();
-}); });
+chrome.tabs.onActivated.addListener(({tabId,windowId}) => {
+  const duringEgoOpen = egoOpeningCount > 0;
+  restore.then(async () => {
+    // Activation caused by the agent opening its own TaskSpace page is not the user.
+    if (duringEgoOpen) return;
+    // Switching tabs inside the ordinary Cindy window is the agent's doing; the user
+    // switching tabs in a visible TaskSpace window is a takeover, so claim that page.
+    if (windowId != null && !(await isTaskSpaceWindow(windowId)) && await isAgentWindow(windowId)) return;
+    for (const rec of owned.values()) if (rec.id === tabId) rec.claimed = true;
+    await remember();
+  });
+});
 async function waitForLoad(id) {
   const end = Date.now()+25000;
   while (Date.now()<end) {
@@ -978,7 +1082,7 @@ async function waitForLoad(id) {
 async function ensureTab(url,policy,action,onNavigate = () => {}, taskId) {
   await restore;
   url = canonical(url);
-  let rec = owned.get(url), tab;
+  let rec = owned.get(url), tab, taskSpace = null;
   if (rec) {
     tab = await getTab(rec.id);
     if (!tab) {owned.delete(url); await remember(); rec = null;}
@@ -991,12 +1095,14 @@ async function ensureTab(url,policy,action,onNavigate = () => {}, taskId) {
     if (!existing) {
       if (P.INTERACT.includes(action)) throw new Error('PAGE_NOT_OPEN');
       onNavigate(); // Even a rejected browser response cannot prove the request never started.
-      tab = await openInAgentWindow(url, taskId);
+      const opened = await openInAgentWindow(url, taskId);
+      tab = opened.tab;
+      taskSpace = opened.taskSpace;
       // Same registration as open: the tab joins the agent set, so a user who takes it over claims it
       // and it is not reclaimed as idle while they work in it.
       await markAgentOpened(tab.id);
     }
-    rec = {id:tab.id,actualUrl:tab.url || url,created:!existing,claimed:existing,loading:!existing || tab.status !== 'complete',used:Date.now()};
+    rec = {id:tab.id,actualUrl:tab.url || url,created:!existing,claimed:existing,loading:!existing || tab.status !== 'complete',used:Date.now(),...(taskSpace ? {taskSpace} : {})};
     owned.set(url,rec); await remember();
   }
   rec.used = Date.now(); await remember();
@@ -1808,7 +1914,8 @@ async function handle(job,policy,target) {
     if (job.action === 'open') {
       // A new page always goes to Cindy's own background window, never into the user's windows.
       navigating = true;
-      const created = await openInAgentWindow(job.payload.url, jobTaskId);
+      const opened = await openInAgentWindow(job.payload.url, jobTaskId);
+      const created = opened.tab;
       let loaded = created;
       try { loaded = await waitForLoad(created.id); } catch { loaded = await chrome.tabs.get(created.id).catch(() => null); }
       // The tab can be closed while it loads, by the user or the site; say so instead of a generic failure.
@@ -1817,7 +1924,7 @@ async function handle(job,policy,target) {
       // or that tab could never be reclaimed when idle.
       const ownedKey = canonical(job.payload.url), earlier = owned.get(ownedKey);
       if (earlier && earlier.id !== created.id) { owned.delete(ownedKey); owned.set(ownedKey+'#cindy-tab-'+earlier.id,earlier); }
-      owned.set(canonical(job.payload.url),{id:created.id,actualUrl:loaded.url || job.payload.url,created:true,claimed:false,loading:false,used:Date.now()}); await remember();
+      owned.set(canonical(job.payload.url),{id:created.id,actualUrl:loaded.url || job.payload.url,created:true,claimed:false,loading:false,used:Date.now(),...(opened.taskSpace ? {taskSpace:opened.taskSpace} : {})}); await remember();
       if (loaded.url && !P.check(policy,'open',loaded.url).ok) return fail('REDIRECT_BLOCKED','The page moved to a blocked site.','executed');
       markAgentTab(created.id,undefined,jobTaskId); await markAgentOpened(created.id);
       return {ok:true,execution:'executed',tabId:created.id,window:created.windowId,url:loaded.url || undefined,title:(loaded.title || '').slice(0,300),status:loaded.status};
@@ -2100,6 +2207,17 @@ async function chain() {
         } else {
           ({job} = await fetchJSON(target.base,'/poll',target.session,undefined,25000));
           if (!job) { cleanupInBackground(); continue; }
+        }
+        // Let an in-flight TaskSpace finish close its old pages before this job can open one,
+        // and stop cleanup from starting further finishes while the job waits.
+        if (egoFinishInFlight) {
+          egoJobPending = true;
+          try {
+            const until = Date.now() + EGO_TASKSPACE_TIMEOUT_MS + 1000;
+            while (egoFinishInFlight && Date.now() < until) {
+              await withDeadline(egoFinishInFlight, Math.max(1, until - Date.now()), Error('EGO_FINISH_TIMEOUT')).catch(() => {});
+            }
+          } finally { egoJobPending = false; }
         }
         pageJobActive = true;
         for (const rec of owned.values()) {

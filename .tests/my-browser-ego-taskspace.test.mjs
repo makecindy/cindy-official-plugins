@@ -19,7 +19,7 @@ function harness(mode='ego', initialLocal={}, failAfter=Infinity) {
   const windows=new Map([[1,{id:1,state:'normal'}],[777,{id:777,state:'normal'}]]);
   const data={};
   for (const [key,value] of Object.entries(initialLocal)) data['local:'+key]=structuredClone(value);
-  const calls=[], nativeCalls=[], groups=new Map();
+  const calls=[], nativeCalls=[], groups=new Map(), activatedListeners=[];
   let nextTab=10, nextWindow=500, nextGroup=900, markerSeq=0, spaces=new Map();
   const state={mode};
   const event={addListener(){},removeListener(){}};
@@ -31,10 +31,30 @@ function harness(mode='ego', initialLocal={}, failAfter=Infinity) {
     runtime:{id:'fixture',getURL:path=> 'chrome-extension://fixture/'+(path||''),getManifest:()=>({version:'0.4.78'}),onStartup:{addListener(){}},onInstalled:{addListener(){}},onMessage:{addListener(){}},
       sendNativeMessage:async(host,message)=>{
         nativeCalls.push([host,message]);
+        const req=message.egoTaskSpace||{};
         if(state.mode==='chrome')return {ok:false,error:'NOT_EGO_LITE'};
+        if(state.mode==='unverified')return {ok:false,error:'BROWSER_CALLER_UNVERIFIED'};
         if(state.mode==='failed')return {ok:false,error:'EGO_HELPER_FAILED'};
+        if(req.action==='openPage'&&state.mode==='failed-marker')return {ok:false,error:'EGO_HELPER_FAILED',marker:marker()};
+        if(req.action==='openPage'&&state.mode==='missing-marker')return {ok:true,spaceId:7,name:req.name,created:false,marker:marker()};
+        if(req.action==='finish'){
+          if(state.finishError)return {ok:false,error:'EGO_HELPER_FAILED'};
+          const space=spaces.get(req.name);
+          if(!space)return {ok:true,finished:false};
+          for(const [id,t] of tabs)if(t.windowId===space.windowId&&t.agentOpened)tabs.delete(id);
+          spaces.delete(req.name);
+          return {ok:true,finished:true,closedSpace:true};
+        }
+        if(req.action==='discardPage'){
+          const space=spaces.get(req.name);
+          if(!space)return {ok:true,discarded:false};
+          let removed=false;
+          for(const [id,t] of tabs)if(t.windowId===space.windowId&&t.url===req.marker){tabs.delete(id);removed=true;}
+          if(removed&&![...tabs.values()].some(t=>t.windowId===space.windowId))spaces.delete(req.name);
+          return {ok:true,discarded:removed};
+        }
         if(spaces.size>=failAfter)return {ok:false,error:'EGO_HELPER_FAILED'};
-        const name=message.egoTaskSpace?.name;
+        const name=req.name;
         if(!spaces.has(name)){
           const index=spaces.size;
           spaces.set(name,{spaceId:index+9,windowId:700+index,created:true});
@@ -43,14 +63,15 @@ function harness(mode='ego', initialLocal={}, failAfter=Infinity) {
         const space=spaces.get(name);
         const token=marker();
         const isBad=state.mode==='bad-marker';
-        const t={id:nextTab++,url:isBad?'chrome://newtab/':token,windowId:space.windowId,status:'complete',active:true};
+        const t={id:nextTab++,url:isBad?'chrome://newtab/':token,windowId:space.windowId,status:'complete',active:true,agentOpened:true};
         for(const o of tabs.values()) if(o.windowId===space.windowId) o.active=false;
         tabs.set(t.id,t);
+        if(state.emitOwnActivation)for(const fn of activatedListeners)fn({tabId:t.id,windowId:space.windowId});
         return {ok:true,spaceId:space.spaceId,name,created:space.created,marker:isBad?'about:blank#cindy-ego-bad':token};
       }},
     storage:{local:{get:async key=>typeof key==='string'?{[key]:structuredClone(data['local:'+key])}:{clientId:'fixture'},set:async value=>{for(const [k,v] of Object.entries(value))data['local:'+k]=structuredClone(v);},remove:async keys=>{for(const k of [].concat(keys))delete data['local:'+k];}},
       session:{get:async key=>({[key]:structuredClone(data[key])}),set:async value=>Object.assign(data,structuredClone(value))}},
-    tabs:{onUpdated:event,onActivated:event,onRemoved:event,onDetached:event,onReplaced:event,
+    tabs:{onUpdated:event,onActivated:{addListener(fn){activatedListeners.push(fn);},removeListener(){}},onRemoved:event,onDetached:event,onReplaced:event,
       get:async id=>{if(!tabs.has(id))throw new Error('No tab');return {...tabs.get(id)};},
       query:async q=>[...tabs.values()].filter(t=>!q?.windowId||t.windowId===q.windowId).map(t=>({...t})),
       create:async({url,windowId=1,active=false})=>{const t={id:nextTab++,url,windowId,status:'complete',active};if(active)for(const o of tabs.values())if(o.windowId===windowId)o.active=false;tabs.set(t.id,t);calls.push(['tabs.create',{url,windowId,active}]);return {...t};},
@@ -76,11 +97,12 @@ function harness(mode='ego', initialLocal={}, failAfter=Infinity) {
       update:async(id,props)=>{calls.push(['windows.update',id,props]);Object.assign(windows.get(id),props);return {};}}};
   const context={chrome,MyBrowserPolicy:P,MyBrowserNetwork:{create:()=>({assertSupported,isReady:async()=>true,document:async(tabId)=>'doc-'+tabId})},
     fetch:async()=>({ok:true,json:async()=>({ok:true,policy:P.defaults()})}),navigator:{userAgent:'Chrome/158'},URL,crypto:globalThis.crypto,TextEncoder,btoa,AbortController,setTimeout(fn,ms){if(ms>=500)return {cancelled:false};queueMicrotask(fn);return {cancelled:false};},clearTimeout(){}};
-  vm.runInNewContext(source.replace(/\nchain\(\);\s*$/, '')+'\nglobalThis.tabTest={handle,ensureTab,egoTaskSpaceName,agentWindow,userTookOver};',context);
+  vm.runInNewContext(source.replace(/\nchain\(\);\s*$/, '')+'\nglobalThis.tabTest={handle,ensureTab,egoTaskSpaceName,agentWindow,userTookOver,cleanup,finishIdleEgoTaskSpaces,owned};',context);
   const run=(action,payload,policy=P.defaults(),extra={})=>context.tabTest.handle({id:'job',action,payload,...extra},policy,{base:'http://fixture',session:'fixture'});
   const addTab=({url='about:blank',windowId=777,active=false}={})=>{const t={id:nextTab++,url,windowId,status:'complete',active};if(active)for(const o of tabs.values())if(o.windowId===windowId)o.active=false;tabs.set(t.id,t);return t;};
   const removeWindow=id=>{windows.delete(id);for(const fn of windowRemovers)fn(id);};
-  return {run,tabs,windows,data,calls,nativeCalls,state,tabTest:context.tabTest,addTab,removeWindow};
+  const activate=(tabId,windowId)=>{for(const fn of activatedListeners)fn({tabId,windowId});};
+  return {run,tabs,windows,data,calls,nativeCalls,state,tabTest:context.tabTest,addTab,removeWindow,activate};
 }
 
 test('ego lite opens agent pages in an owned TaskSpace instead of a normal user window', async () => {
@@ -224,4 +246,303 @@ test('TaskSpace names are bounded and deterministic', () => {
   assert.equal(h.tabTest.egoTaskSpaceName(undefined),'Cindy browser');
   assert.equal(h.tabTest.egoTaskSpaceName('task-123'),'Cindy task-123');
   assert.equal(h.tabTest.egoTaskSpaceName('x'.repeat(200)).length,80);
+});
+
+const ageOwned = (h, ms = 600001) => { for (const rec of h.tabTest.owned.values()) rec.used = Date.now() - ms; };
+const nativeActions = h => h.nativeCalls.map(c => c[1].egoTaskSpace.action);
+
+test('TaskSpace ownership is persisted on owned tab records', async () => {
+  const h = harness('ego');
+  await h.run('open', { url: 'https://example.test/a' }, P.defaults(), { taskId: 'task-123' });
+  await h.run('open', { url: 'https://example.test/b' }, P.defaults(), { taskId: 'task-456' });
+  const records = (h.data.ownedTabs || []).map(([, rec]) => rec);
+  assert.equal(records.filter(rec => rec.taskSpace === 'Cindy task-123').length, 1);
+  assert.equal(records.filter(rec => rec.taskSpace === 'Cindy task-456').length, 1);
+});
+
+test('idle cleanup finishes a whole TaskSpace with task.finish({keep:[]}) and forgets its pages', async () => {
+  const h = harness('ego');
+  await h.run('open', { url: 'https://example.test/a' }, P.defaults(), { taskId: 'task-idle' });
+  await h.run('open', { url: 'https://example.test/b' }, P.defaults(), { taskId: 'task-idle' });
+  await h.tabTest.cleanup();
+  assert.equal(nativeActions(h).includes('finish'), false, 'fresh pages are not finished');
+  ageOwned(h);
+  await h.tabTest.cleanup();
+  same(h.nativeCalls.filter(c => c[1].egoTaskSpace.action === 'finish'), [['com.makecindy.browser', { egoTaskSpace: { action: 'finish', name: 'Cindy task-idle' } }]]);
+  assert.equal([...h.tabs.values()].some(t => t.windowId === 700), false);
+  assert.equal((h.data.ownedTabs || []).some(([, rec]) => rec.taskSpace), false);
+});
+
+test('a TaskSpace with any claimed page is never finished by cleanup', async () => {
+  const h = harness('ego');
+  const claimed = await h.run('open', { url: 'https://example.test/claimed' }, P.defaults(), { taskId: 'task-claimed' });
+  const other = await h.run('open', { url: 'https://example.test/other' }, P.defaults(), { taskId: 'task-claimed' });
+  await h.tabTest.userTookOver(claimed.tabId);
+  ageOwned(h);
+  await h.tabTest.cleanup();
+  assert.equal(nativeActions(h).includes('finish'), false);
+  assert.equal(h.tabs.has(claimed.tabId), true);
+  assert.equal(h.tabs.has(other.tabId), true);
+  assert.equal(h.tabTest.owned.size, 2);
+});
+
+test('a focused or audible TaskSpace stays open until it is idle and quiet', async () => {
+  const h = harness('ego');
+  const opened = await h.run('open', { url: 'https://example.test/a' }, P.defaults(), { taskId: 'task-visible' });
+  ageOwned(h);
+  h.windows.get(700).focused = true;
+  await h.tabTest.cleanup();
+  assert.equal(nativeActions(h).includes('finish'), false, 'focused window is in use');
+  h.windows.get(700).focused = false;
+  h.tabs.get(opened.tabId).audible = true;
+  await h.tabTest.cleanup();
+  assert.equal(nativeActions(h).includes('finish'), false, 'audible playback is in use');
+  h.tabs.get(opened.tabId).audible = false;
+  await h.tabTest.cleanup();
+  assert.equal(nativeActions(h).filter(a => a === 'finish').length, 1);
+});
+
+test('one recently used page keeps its whole TaskSpace alive', async () => {
+  const h = harness('ego');
+  await h.run('open', { url: 'https://example.test/old' }, P.defaults(), { taskId: 'task-mixed' });
+  await h.run('open', { url: 'https://example.test/new' }, P.defaults(), { taskId: 'task-mixed' });
+  const oldRec = [...h.tabTest.owned.values()].find(rec => rec.actualUrl === 'https://example.test/old');
+  oldRec.used = Date.now() - 600001;
+  await h.tabTest.cleanup();
+  assert.equal(nativeActions(h).includes('finish'), false, 'a recent page is still active');
+  ageOwned(h);
+  await h.tabTest.cleanup();
+  assert.equal(nativeActions(h).filter(a => a === 'finish').length, 1);
+});
+
+test('a failed TaskSpace finish keeps its records and backs off before retrying', async () => {
+  const h = harness('ego');
+  h.state.finishError = true;
+  await h.run('open', { url: 'https://example.test/a' }, P.defaults(), { taskId: 'task-retry' });
+  ageOwned(h);
+  await h.tabTest.cleanup();
+  assert.equal(nativeActions(h).filter(a => a === 'finish').length, 1);
+  assert.equal(h.tabTest.owned.size, 1);
+  ageOwned(h);
+  await h.tabTest.cleanup();
+  assert.equal(nativeActions(h).filter(a => a === 'finish').length, 1, 'cooldown avoids spawning a helper on every poll');
+});
+
+test('an orphaned marker page is discarded when the extension never sees its tab', async () => {
+  const h = harness('missing-marker');
+  const opened = await h.run('open', { url: 'https://example.test/a' }, P.defaults(), { taskId: 'task-orphan' });
+  assert.equal(opened.ok, true);
+  assert.equal(opened.window, 500);
+  const actions = h.nativeCalls.map(c => c[1].egoTaskSpace);
+  assert.deepEqual(actions.map(a => a.action), ['openPage', 'discardPage']);
+  assert.equal(actions[1].name, 'Cindy task-orphan');
+  assert.match(actions[1].marker, /^about:blank#cindy-ego-[0-9a-f]{32}$/);
+});
+
+test('a helper failure that returns a marker also discards that exact marker page', async () => {
+  const h = harness('failed-marker');
+  const opened = await h.run('open', { url: 'https://example.test/a' }, P.defaults(), { taskId: 'task-failed-marker' });
+  assert.equal(opened.ok, true);
+  assert.equal(opened.window, 500);
+  const actions = h.nativeCalls.map(c => c[1].egoTaskSpace);
+  assert.deepEqual(actions.map(a => a.action), ['openPage', 'discardPage']);
+  assert.match(actions[1].marker, /^about:blank#cindy-ego-[0-9a-f]{32}$/);
+});
+
+test('BROWSER_CALLER_UNVERIFIED disables TaskSpace after one answer', async () => {
+  const h = harness('unverified');
+  const first = await h.run('open', { url: 'https://example.test/a' });
+  assert.equal(first.ok, true);
+  assert.equal(first.window, 500);
+  await h.run('open', { url: 'https://example.test/b' });
+  assert.equal(h.nativeCalls.length, 1);
+});
+
+// Direct checks of the embedded ego-browser helper script against the documented public API.
+const helperScript = fs.readFileSync(new URL('../my-browser/native-host/ego_taskspace.js', import.meta.url), 'utf8');
+async function runHelperScript(request, world) {
+  const outputs = [];
+  await vm.runInNewContext(`(async () => {\n${helperScript}\n})()`, {
+    __cindyRequest: request,
+    console: { log: line => outputs.push(String(line)) },
+    listTaskSpaces: world.listTaskSpaces || (async () => []),
+    createTaskSpace: world.createTaskSpace,
+    useTaskSpace: world.useTaskSpace,
+  });
+  assert.equal(outputs.length, 1);
+  assert.match(outputs[0], /^CINDY_EGO_TASKSPACE /);
+  return JSON.parse(outputs[0].slice('CINDY_EGO_TASKSPACE '.length));
+}
+
+test('TaskSpace helper creates a space and navigates its first page to the marker', async () => {
+  const gotos = [];
+  const calls = [];
+  const page = label => {
+    calls.push(['page', label]);
+    return { goto: async url => { gotos.push(url); } };
+  };
+  const result = await runHelperScript({ action: 'openPage', name: 'Cindy task-new', marker: 'about:blank#cindy-ego-0123456789abcdef0123456789abcdef', allowEvict: true, protectedUrls: [] }, {
+    createTaskSpace: async name => {
+      calls.push(['createTaskSpace', name]);
+      return { spaceId: 12, name, page };
+    },
+  });
+  assert.deepEqual(result, { ok: true, spaceId: 12, name: 'Cindy task-new', created: true });
+  assert.deepEqual(calls, [['createTaskSpace', 'Cindy task-new'], ['page', 'p1']]);
+  assert.deepEqual(gotos, ['about:blank#cindy-ego-0123456789abcdef0123456789abcdef']);
+});
+
+test('TaskSpace helper reuses a raced agent-owned space and refuses user-owned ones', async () => {
+  const marker = 'about:blank#cindy-ego-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const space = { id: 5, name: 'Cindy task-race', createdBy: 'agent', ownership: 'agent' };
+  let listCalls = 0;
+  const gotos = [], calls = [];
+  const result = await runHelperScript({ action: 'openPage', name: space.name, marker, allowEvict: false, protectedUrls: [] }, {
+    listTaskSpaces: async () => {
+      listCalls++;
+      return listCalls === 1 ? [] : [space];
+    },
+    createTaskSpace: async () => { calls.push('create'); throw new Error('EGO_TASK_SPACE_NAME_IN_USE'); },
+    useTaskSpace: async id => {
+      calls.push(['use', id]);
+      return {
+        spaceId: id, name: space.name,
+        newPage: async () => ({ goto: async url => { gotos.push(url); } }),
+      };
+    },
+  });
+  assert.deepEqual(result, { ok: true, spaceId: 5, name: 'Cindy task-race', created: false });
+  assert.deepEqual(calls, ['create', ['use', 5]]);
+  assert.deepEqual(gotos, [marker]);
+
+  let used = false;
+  const refused = await runHelperScript({ action: 'openPage', name: 'Cindy task-user', marker, allowEvict: true, protectedUrls: [] }, {
+    listTaskSpaces: async () => [{ id: 6, name: 'Cindy task-user', createdBy: 'user', ownership: 'user' }],
+    useTaskSpace: async () => { used = true; },
+  });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error, 'EGO_TASK_SPACE_UNAVAILABLE');
+  assert.equal(used, false);
+});
+
+test('TaskSpace helper evicts only an unprotected inactive agent page on the official budget error', async () => {
+  const marker = 'about:blank#cindy-ego-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const closed = [];
+  let newPageCalls = 0;
+  const pages = [];
+  const gotos = [];
+  const space = { id: 8, name: 'Cindy task-budget', createdBy: 'agent', ownership: 'agent' };
+  const task = {
+    spaceId: 8, name: space.name,
+    newPage: async () => {
+      newPageCalls++;
+      if (newPageCalls === 1) throw Object.assign(new Error('Page budget reached (8/8) in space 8'), { code: 'EGO_PAGE_BUDGET_REACHED' });
+      return { goto: async url => { gotos.push(url); } };
+    },
+    tabs: async () => [
+      { url: 'https://protected.test/', openedBy: 'agent', active: false, page: { close: async () => closed.push('protected') } },
+      { url: 'https://active.test/', openedBy: 'agent', active: true, page: { close: async () => closed.push('active') } },
+      { url: 'https://user.test/', openedBy: 'unknown', active: false, page: { close: async () => closed.push('user') } },
+      { url: 'https://victim.test/', openedBy: 'agent', active: false, page: { close: async () => closed.push('victim') } },
+      { url: 'https://other.test/', openedBy: 'agent', active: false, page: { close: async () => closed.push('other') } },
+    ],
+    finish: async () => ({ closedSpace: true }),
+  };
+  const result = await runHelperScript({ action: 'openPage', name: space.name, marker, allowEvict: true, protectedUrls: ['https://protected.test/', 'https://user.test/'] }, {
+    listTaskSpaces: async () => [space],
+    useTaskSpace: async () => task,
+  });
+  assert.deepEqual(result, { ok: true, spaceId: 8, name: space.name, created: false });
+  assert.deepEqual(closed, ['victim'], 'protected, active, user, and later agent pages are left alone');
+  assert.equal(newPageCalls, 2);
+  assert.deepEqual(gotos, [marker]);
+
+  closed.length = 0;
+  newPageCalls = 0;
+  const noVictim = await runHelperScript({ action: 'openPage', name: space.name, marker, allowEvict: true, protectedUrls: ['https://protected.test/', 'https://victim.test/', 'https://other.test/', 'https://active.test/', 'https://user.test/'] }, {
+    listTaskSpaces: async () => [space],
+    useTaskSpace: async () => task,
+  });
+  assert.equal(noVictim.ok, false);
+  assert.deepEqual(closed, []);
+  assert.equal(newPageCalls, 1);
+});
+
+test('TaskSpace helper finish and discard use task.finish and Page.close safely', async () => {
+  const space = { id: 9, name: 'Cindy task-end', createdBy: 'agent', ownership: 'agent' };
+  const marker = 'about:blank#cindy-ego-cccccccccccccccccccccccccccccccc';
+  const events = [];
+  const taskWith = tabs => ({
+    spaceId: 9, name: space.name,
+    finish: async options => { events.push(['finish', options]); return { closedSpace: true }; },
+    tabs: async () => tabs,
+  });
+  let current = taskWith([]);
+  const world = {
+    listTaskSpaces: async () => [space],
+    useTaskSpace: async () => current,
+  };
+  let result = await runHelperScript({ action: 'finish', name: space.name }, world);
+  assert.deepEqual(result, { ok: true, finished: true, closedSpace: true });
+  same(events, [['finish', { keep: [] }]]);
+
+  const closed = [];
+  current = taskWith([
+    { url: marker, openedBy: 'agent', page: { close: async () => closed.push('marker') } },
+    { url: 'https://user.test/', openedBy: 'unknown', page: { close: async () => closed.push('user') } },
+  ]);
+  result = await runHelperScript({ action: 'discardPage', name: space.name, marker }, world);
+  assert.deepEqual(result, { ok: true, discarded: true });
+  assert.deepEqual(closed, ['marker']);
+
+  events.length = 0;
+  current = taskWith([{ url: marker, openedBy: 'agent', page: { close: async () => { throw Error('must finish instead'); } } }]);
+  result = await runHelperScript({ action: 'discardPage', name: space.name, marker }, world);
+  assert.deepEqual(result, { ok: true, discarded: true });
+  same(events, [['finish', { keep: [] }]]);
+
+  current = taskWith([{ url: 'https://user.test/', openedBy: 'unknown', page: { close: async () => {} } }]);
+  result = await runHelperScript({ action: 'discardPage', name: space.name, marker }, world);
+  assert.deepEqual(result, { ok: true, discarded: false });
+
+  const nonAgent = await runHelperScript({ action: 'finish', name: 'Cindy task-user' }, {
+    listTaskSpaces: async () => [{ id: 10, name: 'Cindy task-user', createdBy: 'user', ownership: 'user' }],
+    useTaskSpace: async () => { throw new Error('must not use a user-owned space'); },
+  });
+  assert.deepEqual(nonAgent, { ok: true, finished: false });
+});
+
+test('the agent opening its own TaskSpace page does not mark it as user-claimed', async () => {
+  const h = harness('ego');
+  h.state.emitOwnActivation = true;
+  await h.run('open', { url: 'https://example.test/a' }, P.defaults(), { taskId: 'task-own-activation' });
+  await new Promise(resolve => setImmediate(resolve));
+  const rec = [...h.tabTest.owned.values()][0];
+  assert.equal(rec.claimed, false);
+  ageOwned(h);
+  await h.tabTest.cleanup();
+  assert.equal(nativeActions(h).filter(a => a === 'finish').length, 1);
+});
+
+test('user switching tabs in a TaskSpace window claims the page and keeps the space open', async () => {
+  const h = harness('ego');
+  await h.run('open', { url: 'https://example.test/a' }, P.defaults(), { taskId: 'task-switch' });
+  const second = await h.run('open', { url: 'https://example.test/b' }, P.defaults(), { taskId: 'task-switch' });
+  h.activate(second.tabId, 700);
+  await new Promise(resolve => setImmediate(resolve));
+  ageOwned(h);
+  await h.tabTest.cleanup();
+  assert.equal(nativeActions(h).includes('finish'), false);
+  assert.equal(h.tabs.has(second.tabId), true);
+});
+
+test('a TaskSpace page navigated away from what the agent loaded is not finished', async () => {
+  const h = harness('ego');
+  const opened = await h.run('open', { url: 'https://example.test/a' }, P.defaults(), { taskId: 'task-nav' });
+  ageOwned(h);
+  h.tabs.get(opened.tabId).url = 'https://example.test/user-navigated';
+  await h.tabTest.cleanup();
+  assert.equal(nativeActions(h).includes('finish'), false);
+  assert.equal(h.tabs.has(opened.tabId), true);
+  assert.equal(h.tabTest.owned.size, 1);
 });
