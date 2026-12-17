@@ -957,13 +957,16 @@ async function handleCardAction(msg) {
         const wall = actionId === 'open_wall';
         let opened;
         try {
-          // Older cards have no wall URL, and their saved port may belong to a stopped worker.
-          if (wall && !st.data.remoteWallUrl) {
-            const { view, preset, runtimeMode } = st.data;
-            const preview = await nodeCall('preview/start', { workdir: st.workdir, dir: cardGameDir(st), view, preset, runtimeMode }, undefined, 20000);
-            Object.assign(st.data, preview);
+          const { view, preset, runtimeMode } = st.data;
+          const preview = await nodeCall('preview/start', { workdir: st.workdir, dir: cardGameDir(st), view, preset, runtimeMode }, undefined, 20000);
+          Object.assign(st.data, preview);
+          const url = new URL(wall ? withUi(preview.remoteWallUrl) : preview.mobilePreviewUrl);
+          if (!wall) {
+            url.searchParams.set('cindyView', 'immersive');
+            url.searchParams.set('cindyTitle', String(preview.title || '').slice(0, 80));
+            if (preview.mobilePoster) url.searchParams.set('cindyPoster', preview.mobilePoster);
           }
-          opened = await cindy.preview({ url: wall ? withUi(st.data.remoteWallUrl) : st.data.mobilePreviewUrl, mobilePageId });
+          opened = await cindy.preview({ url: url.href, mobilePageId });
         } catch (e) { opened = { ok: false, message: e?.message }; }
         const note = opened?.ok
           ? L('已在你点按钮的设备上打开 · 改了代码再点一次', 'Opened on the device you clicked from · click again after code changes')

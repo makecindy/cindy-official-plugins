@@ -8,7 +8,7 @@
   "whenToUse": "Preview an HTML5 game at TapTap Play review sizes, run the optional self-check (taptap-play quality), publish without Git, share test links, compare or roll back versions, apply for recommendation and follow the review, or read your games' latest player comments and play data.",
   "version": "0.8.0",
   "author": "zqchris",
-  "releaseNotes": "When you control this computer from another computer, the preview card's \"5 review sizes\" and play buttons now open the game in that computer's sidebar (update Cindy on the computer you are using). On a phone, \"5 review sizes\" opens single-screen play.",
+  "releaseNotes": "Phone previews load the shared language script for first-party games and reconnect to the correct game when reopening older cards. Updated Cindy clients show the game title and cover while loading and reuse unchanged assets.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",

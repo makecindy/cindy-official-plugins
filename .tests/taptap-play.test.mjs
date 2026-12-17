@@ -519,6 +519,11 @@ test('Studio 仅监听回环，手机试玩和两种工作台预览可用', asyn
     assert.equal(worker.messages.some(m => m.method === 'look/ask'), false);
     assert.equal((await fetch(look, { headers })).status, 200);
     assert.equal((await fetch(preview.mobilePreviewUrl)).status, 200);
+    const lang = await fetch(new URL('../../sdk/i18n.js', preview.mobilePreviewUrl));
+    assert.equal(lang.status, 200);
+    assert.equal(await lang.text(), fs.readFileSync(path.join(PLUGIN, 'node/game-i18n.js'), 'utf8'));
+    assert.equal((await fetch(mobileOrigin + '/sdk/index.js')).status, 403);
+    assert.equal((await fetch(mobileOrigin + '/sdk/i18n.js', { method: 'POST' })).status, 403);
     const wall = await fetch(preview.remoteWallUrl + '?ui=en');
     assert.equal(wall.status, 200);
     const wallHtml = await wall.text();
@@ -791,6 +796,25 @@ test('旧预览卡从绑定的游戏恢复评审墙，并在点击设备打开',
     const response = await fetch(url);
     assert.equal(response.status, 200);
     assert.match(await response.text(), /Saved game · 5 review sizes/);
+    await worker.request('preview/stop', { workdir: tmp, dir: gameDir });
+    fs.writeFileSync(path.join(gameDir, 'cover.webp'), 'cover');
+    fs.writeFileSync(path.join(gameDir, 'index.html'), '<title>Saved game</title>');
+    await dispatch({ type: 'event', name: 'card-action', actionId: 'open_phone', callId: 'saved', mobilePageId: 'controller' });
+    const phone = new URL(opened[1].url);
+    assert.equal(phone.searchParams.get('cindyView'), 'immersive');
+    assert.equal(phone.searchParams.get('cindyTitle'), 'Saved game');
+    assert.equal(phone.searchParams.get('cindyPoster'), 'cover.webp');
+    assert.equal(await (await fetch(phone)).text(), '<title>Saved game</title>');
+    assert.equal((await fetch(new URL('../../sdk/i18n.js', phone))).status, 200);
+    assert.equal((await fetch(new URL('../../sdk/index.js', phone))).status, 403);
+    // game.json 里配置了别的封面时，以配置为准，不再用目录里遗留的旧 cover.webp
+    await worker.request('preview/stop', { workdir: tmp, dir: gameDir });
+    fs.mkdirSync(path.join(gameDir, 'art'), { recursive: true });
+    fs.writeFileSync(path.join(gameDir, 'art', 'cover.png'), 'configured cover');
+    const gameConfig = path.join(gameDir, 'game.json');
+    fs.writeFileSync(gameConfig, JSON.stringify({ ...JSON.parse(fs.readFileSync(gameConfig, 'utf8')), cover: 'art/cover.png' }));
+    await dispatch({ type: 'event', name: 'card-action', actionId: 'open_phone', callId: 'saved', mobilePageId: 'controller' });
+    assert.equal(new URL(opened[2].url).searchParams.get('cindyPoster'), 'art/cover.png');
   } finally {
     await worker.close();
     fs.rmSync(tmp, { recursive: true, force: true });
