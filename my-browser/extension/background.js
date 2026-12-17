@@ -192,12 +192,37 @@ async function waitForEgoTaskSpaceTab(marker) {
   }
   return null;
 }
+async function egoTaskSpaceProtection() {
+  const claimedIds = new Set();
+  for (const rec of owned.values()) if (rec?.claimed && rec.id != null) claimedIds.add(rec.id);
+  if (!claimedIds.size) return {allowEvict:true, protectedUrls:[]};
+  try {
+    const tabs = await chrome.tabs.query({});
+    const byId = new Map((tabs || []).map(tab => [tab.id, tab]));
+    const urls = [];
+    for (const id of claimedIds) {
+      const tab = byId.get(id);
+      if (!tab) continue;
+      const current = tab.url || tab.pendingUrl;
+      if (typeof current !== 'string' || !current) return {allowEvict:false, protectedUrls:[]};
+      urls.push(current);
+    }
+    const protectedUrls = [...new Set(urls)];
+    if (protectedUrls.length > 16 || protectedUrls.some(url => url.length > 2048) || JSON.stringify(protectedUrls).length > 6000) {
+      return {allowEvict:false, protectedUrls:[]};
+    }
+    return {allowEvict:true, protectedUrls};
+  } catch {
+    return {allowEvict:false, protectedUrls:[]};
+  }
+}
 async function openInEgoTaskSpace(url, taskId) {
   if (egoTaskSpaceOff) return null;
   if (typeof chrome.runtime?.sendNativeMessage !== 'function') { egoTaskSpaceOff = true; return null; }
+  const protection = await egoTaskSpaceProtection();
   let response;
   try {
-    response = await withDeadline(Promise.resolve(chrome.runtime.sendNativeMessage('com.makecindy.browser', {egoTaskSpace:{action:'openPage', name:egoTaskSpaceName(taskId)}})), 12000, Error('EGO_TASKSPACE_TIMEOUT'));
+    response = await withDeadline(Promise.resolve(chrome.runtime.sendNativeMessage('com.makecindy.browser', {egoTaskSpace:{action:'openPage', name:egoTaskSpaceName(taskId), ...protection}})), 12000, Error('EGO_TASKSPACE_TIMEOUT'));
   } catch { return null; }
   if (!response || response.ok !== true) {
     if (['NOT_EGO_LITE', 'UNSUPPORTED', 'NATIVE_BINDING_FAILED'].includes(response?.error)) egoTaskSpaceOff = true;

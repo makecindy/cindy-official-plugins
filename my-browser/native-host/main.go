@@ -27,8 +27,10 @@ type binding struct {
 	Key    string `json:"publicKey"`
 }
 type egoTaskSpaceRequest struct {
-	Action string `json:"action"`
-	Name   string `json:"name"`
+	Action        string   `json:"action"`
+	Name          string   `json:"name"`
+	AllowEvict    bool     `json:"allowEvict"`
+	ProtectedURLs []string `json:"protectedUrls"`
 }
 type nativeRequest struct {
 	Port         int                  `json:"port"`

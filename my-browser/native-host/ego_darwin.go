@@ -90,12 +90,20 @@ func newEgoTaskSpaceMarker() (string, error) {
 
 // egoTaskSpaceScript creates an agent-owned TaskSpace for a Cindy task, or opens one more
 // blank Page in the existing agent-owned space with the same name. The new page is moved to a
-// random about:blank marker so the extension can identify its exact tab. All data is JSON-encoded.
-func egoTaskSpaceScript(name, marker string) string {
+// random about:blank marker so the extension can identify its exact tab. At the 8-page budget,
+// only when eviction was explicitly allowed, the oldest inactive agent page not listed in
+// protectedURLs (pages the user took over) is closed to make room. All data is JSON-encoded.
+func egoTaskSpaceScript(name, marker string, protectedURLs []string, allowEvict bool) string {
 	encoded, _ := json.Marshal(name)
 	encodedMarker, _ := json.Marshal(marker)
+	if protectedURLs == nil {
+		protectedURLs = []string{}
+	}
+	encodedProtected, _ := json.Marshal(protectedURLs)
 	return `const __cindyName = ` + string(encoded) + `;
 const __cindyMarker = ` + string(encodedMarker) + `;
+const __cindyProtectedUrls = new Set(` + string(encodedProtected) + `);
+const __cindyAllowEvict = ` + strconv.FormatBool(allowEvict) + `;
 try {
   const findSpace = async () => (await listTaskSpaces()).find((space) => space.name === __cindyName) || null;
   let existing = await findSpace();
@@ -120,8 +128,9 @@ try {
       page = await task.newPage();
     } catch (error) {
       if (!/Page budget reached/i.test(String((error && error.message) || error))) throw error;
+      if (!__cindyAllowEvict) throw error;
       const tabs = await task.tabs();
-      const victim = tabs.find((tab) => tab && tab.openedBy === "agent" && !tab.active && tab.page && typeof tab.page.close === "function");
+      const victim = tabs.find((tab) => tab && tab.openedBy === "agent" && !tab.active && tab.page && typeof tab.page.close === "function" && !__cindyProtectedUrls.has(tab.url));
       if (!victim) throw error;
       await victim.page.close();
       page = await task.newPage();
@@ -154,8 +163,13 @@ func parseEgoResult(output []byte) (map[string]any, error) {
 }
 
 func egoTaskSpace(req *egoTaskSpaceRequest) map[string]any {
-	if req == nil || req.Action != "openPage" || !validEgoTaskName(req.Name) {
+	if req == nil || req.Action != "openPage" || !validEgoTaskName(req.Name) || len(req.ProtectedURLs) > 16 {
 		return map[string]any{"ok": false, "error": "BAD_MESSAGE"}
+	}
+	for _, url := range req.ProtectedURLs {
+		if url == "" || len(url) > 2048 {
+			return map[string]any{"ok": false, "error": "BAD_MESSAGE"}
+		}
 	}
 	helper, err := egoLiteParentHelper()
 	if err != nil {
@@ -169,7 +183,7 @@ func egoTaskSpace(req *egoTaskSpaceRequest) map[string]any {
 	if err != nil {
 		return map[string]any{"ok": false, "error": "EGO_HELPER_FAILED"}
 	}
-	output, err := runEgoHelper(helper, egoTaskSpaceScript(req.Name, marker))
+	output, err := runEgoHelper(helper, egoTaskSpaceScript(req.Name, marker, req.ProtectedURLs, req.AllowEvict))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Cindy ego task space helper failed")
 		return map[string]any{"ok": false, "error": "EGO_HELPER_FAILED"}

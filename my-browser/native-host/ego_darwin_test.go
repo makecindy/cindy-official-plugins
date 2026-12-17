@@ -79,7 +79,7 @@ func TestEgoTaskSpaceOpensPageViaHelper(t *testing.T) {
 		gotHelper, gotScript = path, script
 		return []byte("noise line\nCINDY_EGO_TASKSPACE {\"ok\":true,\"spaceId\":7,\"name\":\"Cindy task-1\",\"created\":true}\n"), nil
 	}
-	result := egoTaskSpace(&egoTaskSpaceRequest{Action: "openPage", Name: "Cindy task-1"})
+	result := egoTaskSpace(&egoTaskSpaceRequest{Action: "openPage", Name: "Cindy task-1", AllowEvict: true, ProtectedURLs: []string{"https://example.test/claimed"}})
 	marker, _ := result["marker"].(string)
 	if result["ok"] != true || result["spaceId"] != 7 || result["created"] != true || result["name"] != "Cindy task-1" || !regexp.MustCompile(`^about:blank#cindy-ego-[0-9a-f]{32}$`).MatchString(marker) {
 		t.Fatalf("result=%#v", result)
@@ -87,7 +87,7 @@ func TestEgoTaskSpaceOpensPageViaHelper(t *testing.T) {
 	if gotHelper != helper {
 		t.Fatalf("helper=%q want %q", gotHelper, helper)
 	}
-	for _, want := range []string{`const __cindyName = "Cindy task-1";`, `const __cindyMarker = "` + marker + `";`, "const findSpace = async ()", "createTaskSpace(__cindyName)", "raced.createdBy !== \"agent\"", "task.newPage()", "/Page budget reached/i", "victim.page.close()", "await page.goto(__cindyMarker);"} {
+	for _, want := range []string{`const __cindyName = "Cindy task-1";`, `const __cindyMarker = "` + marker + `";`, "const findSpace = async ()", "createTaskSpace(__cindyName)", "raced.createdBy !== \"agent\"", "task.newPage()", "/Page budget reached/i", "victim.page.close()", "!__cindyProtectedUrls.has(tab.url)", `const __cindyProtectedUrls = new Set(["https://example.test/claimed"]);`, "const __cindyAllowEvict = true;", "await page.goto(__cindyMarker);"} {
 		if !strings.Contains(gotScript, want) {
 			t.Fatalf("script missing %q: %q", want, gotScript)
 		}
@@ -100,11 +100,15 @@ func TestEgoTaskSpaceOpensPageViaHelper(t *testing.T) {
 }
 
 func TestEgoTaskSpaceScriptEscapesNameAndRejectsBadInput(t *testing.T) {
-	script := egoTaskSpaceScript("Cindy \"x\"\n", "about:blank#cindy-ego-test")
-	if !strings.Contains(script, `const __cindyName = "Cindy \"x\"\n";`) || !strings.Contains(script, `const __cindyMarker = "about:blank#cindy-ego-test";`) {
+	script := egoTaskSpaceScript("Cindy \"x\"\n", "about:blank#cindy-ego-test", []string{`https://example.test/?q="x"`}, false)
+	if !strings.Contains(script, `const __cindyName = "Cindy \"x\"\n";`) || !strings.Contains(script, `const __cindyMarker = "about:blank#cindy-ego-test";`) || !strings.Contains(script, `const __cindyProtectedUrls = new Set(["https://example.test/?q=\"x\""]);`) || !strings.Contains(script, "const __cindyAllowEvict = false;") {
 		t.Fatalf("escaped values missing in %q", script)
 	}
-	for _, req := range []*egoTaskSpaceRequest{nil, {Action: "finish", Name: "Cindy"}, {Action: "openPage", Name: ""}, {Action: "openPage", Name: "a\nb"}} {
+	manyURLs := make([]string, 17)
+	for i := range manyURLs {
+		manyURLs[i] = "https://example.test/"
+	}
+	for _, req := range []*egoTaskSpaceRequest{nil, {Action: "finish", Name: "Cindy"}, {Action: "openPage", Name: ""}, {Action: "openPage", Name: "a\nb"}, {Action: "openPage", Name: "Cindy", ProtectedURLs: []string{""}}, {Action: "openPage", Name: "Cindy", ProtectedURLs: manyURLs}} {
 		if got := egoTaskSpace(req); got["ok"] != false || got["error"] != "BAD_MESSAGE" {
 			t.Fatalf("req=%#v got=%#v", req, got)
 		}

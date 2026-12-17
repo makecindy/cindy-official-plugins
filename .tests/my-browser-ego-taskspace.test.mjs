@@ -76,7 +76,7 @@ function harness(mode='ego', initialLocal={}, failAfter=Infinity) {
       update:async(id,props)=>{calls.push(['windows.update',id,props]);Object.assign(windows.get(id),props);return {};}}};
   const context={chrome,MyBrowserPolicy:P,MyBrowserNetwork:{create:()=>({assertSupported,isReady:async()=>true,document:async(tabId)=>'doc-'+tabId})},
     fetch:async()=>({ok:true,json:async()=>({ok:true,policy:P.defaults()})}),navigator:{userAgent:'Chrome/158'},URL,crypto:globalThis.crypto,TextEncoder,btoa,AbortController,setTimeout(fn,ms){if(ms>=500)return {cancelled:false};queueMicrotask(fn);return {cancelled:false};},clearTimeout(){}};
-  vm.runInNewContext(source.replace(/\nchain\(\);\s*$/, '')+'\nglobalThis.tabTest={handle,ensureTab,egoTaskSpaceName,agentWindow};',context);
+  vm.runInNewContext(source.replace(/\nchain\(\);\s*$/, '')+'\nglobalThis.tabTest={handle,ensureTab,egoTaskSpaceName,agentWindow,userTookOver};',context);
   const run=(action,payload,policy=P.defaults(),extra={})=>context.tabTest.handle({id:'job',action,payload,...extra},policy,{base:'http://fixture',session:'fixture'});
   const addTab=({url='about:blank',windowId=777,active=false}={})=>{const t={id:nextTab++,url,windowId,status:'complete',active};if(active)for(const o of tabs.values())if(o.windowId===windowId)o.active=false;tabs.set(t.id,t);return t;};
   const removeWindow=id=>{windows.delete(id);for(const fn of windowRemovers)fn(id);};
@@ -89,7 +89,7 @@ test('ego lite opens agent pages in an owned TaskSpace instead of a normal user 
   assert.equal(first.ok,true);
   assert.equal(first.window,700);
   assert.equal(first.url,'https://example.test/a');
-  same(h.nativeCalls,[['com.makecindy.browser',{egoTaskSpace:{action:'openPage',name:'Cindy task-123'}}]]);
+  same(h.nativeCalls,[['com.makecindy.browser',{egoTaskSpace:{action:'openPage',name:'Cindy task-123',allowEvict:true,protectedUrls:[]}}]]);
   assert.equal(h.calls.some(c=>c[0]==='windows.create'),false,'no ordinary Cindy window is created in ego lite');
   assert.equal(h.calls.filter(c=>c[0]==='tabs.update').length,1);
   same(h.calls.find(c=>c[0]==='tabs.update').slice(1),[10,{url:'https://example.test/a'}]);
@@ -123,7 +123,7 @@ test('ego TaskSpace is used when a read opens a new page too', async () => {
   const tab=await h.tabTest.ensureTab('https://example.test/read',P.defaults(),'text',()=>{},'task-789');
   assert.equal(tab.windowId,700);
   assert.equal(tab.url,'https://example.test/read');
-  same(h.nativeCalls,[['com.makecindy.browser',{egoTaskSpace:{action:'openPage',name:'Cindy task-789'}}]]);
+  same(h.nativeCalls,[['com.makecindy.browser',{egoTaskSpace:{action:'openPage',name:'Cindy task-789',allowEvict:true,protectedUrls:[]}}]]);
   assert.equal(h.calls.some(c=>c[0]==='windows.create'),false);
 });
 
@@ -140,6 +140,18 @@ test('an exact TaskSpace marker keeps user blank tabs and active focus untouched
   assert.notEqual(updates[0][1],userBlank.id);
   assert.equal(h.tabs.get(updates[0][1]).windowId,700);
   same(h.data['local:agentTaskWindows'],[700]);
+});
+
+test('user-claimed TaskSpace pages are passed as protected URLs for budget eviction', async () => {
+  const h=harness('ego');
+  const claimed=await h.run('open',{url:'https://example.test/claimed'},P.defaults(),{taskId:'task-protect'});
+  assert.equal(claimed.ok,true);
+  await h.tabTest.userTookOver(claimed.tabId);
+  await h.run('open',{url:'https://example.test/other'},P.defaults(),{taskId:'task-protect'});
+  const payload=h.nativeCalls[1][1].egoTaskSpace;
+  assert.equal(payload.allowEvict,true);
+  same(payload.protectedUrls,['https://example.test/claimed']);
+  assert.equal(payload.name,'Cindy task-protect');
 });
 
 test('an invalid TaskSpace marker falls back without touching a user blank tab', async () => {
