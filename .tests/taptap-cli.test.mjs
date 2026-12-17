@@ -49,6 +49,7 @@ const FIXTURE_TREE = {
   ],
   app: [
     ['+bind-spark-version', 'Bind a Spark version'],
+    ['get-mini-app-secret', 'Read the plaintext mini-app secret'],
     ['fail-op', 'Always fails with a structured error'],
     ['partial-op', 'Fails after uploading some items'],
     ['unavail-op', 'Fails with an upstream 5xx after dispatch'],
@@ -177,6 +178,7 @@ const FIXTURE_SCHEMA = [
   { name: 'official-message-push create-official-message-push-task', description: 'Create push', inputSchema: { type: 'object', properties: { preview_fingerprint: { type: 'string' } } }, _meta: { risk: 'write' } },
   { name: 'whats-new create-whats-new', description: 'Create display entry', inputSchema: { type: 'object', properties: { top_types: { type: 'array', items: { type: 'string' } } } }, _meta: { risk: 'write' } },
   { name: 'dashboard-stats get-dashboard-stats', description: 'Stats', _meta: { risk: 'read' } },
+  { name: 'app get-mini-app-secret', description: 'Read plaintext AppSecret', inputSchema: { type: 'object', properties: {} }, _meta: { risk: 'read' } },
   { name: 'new-version list-new-versions', description: 'List campaigns', inputSchema: { type: 'object', properties: { page_size: { type: 'integer' } } }, _meta: { risk: 'read' } },
   { name: 'image-gallery list-activities', description: 'List activities', inputSchema: { type: 'object', properties: {} }, _meta: { risk: 'read' } },
 ];
@@ -813,6 +815,25 @@ test('repeatable image gallery flags expand from arrays instead of JSON strings'
     '--expected-file', '02.png',
   ]);
 });
+});
+
+test('the plaintext mini-app secret command is excluded from the plugin surface', async () => {
+  // get-mini-app-secret returns AppSecret in plaintext; tool results are visible
+  // to the model, so the plugin must not list or execute it. Users run the CLI
+  // in their own terminal instead.
+  const [app, direct, call] = await callWorker([
+    listTools('app', { cli_path: fakeCli }),
+    listTools('app get-mini-app-secret', { cli_path: fakeCli }),
+    callTool('app get-mini-app-secret', { cli_path: fakeCli, args: { developer_id: '1', app_id: '2' } }),
+  ]);
+  assert.equal(app.result.ok, true);
+  const listed = app.result.data.operations.map((op) => op.name);
+  assert.ok(!listed.includes('app get-mini-app-secret'), 'the secret command is not listed');
+  assert.equal(direct.result.ok, false);
+  assert.equal(direct.result.errorCode, 'UNKNOWN_CATEGORY');
+  assert.equal(call.result.ok, false);
+  assert.equal(call.result.errorCode, 'UNKNOWN_TOOL');
+  assert.match(call.result.message, /终端/);
 });
 
 test('development topic names do not require a local workdir', async () => {

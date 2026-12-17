@@ -521,6 +521,11 @@ const EXCLUDED_SERVICES = new Set([]);
 // part of a TapTap business operation.
 const EXCLUDED_COMMANDS = new Set(['update']);
 
+// Commands whose output contains a plaintext credential. Tool results are
+// handed to the agent, so these stay in the user's own terminal instead of
+// coming back through call_tool.
+const EXCLUDED_PATHS = new Set(['app get-mini-app-secret']);
+
 const SERVICE_DESCRIPTIONS = {
   app: '游戏资料、包体槽位、版本生命周期、审核与发布',
   'asset-library': '图片/视频素材库检索、收录与上传',
@@ -705,7 +710,7 @@ async function listTools(params) {
       ok: true,
       data: {
         categories: children
-          .filter((child) => child.name && !isExcluded(index, child.name))
+          .filter((child) => child.name && !isExcluded(index, child.name) && !EXCLUDED_PATHS.has(child.name))
           .map((child) => {
             const entry = {
               category: child.name,
@@ -731,6 +736,13 @@ async function listTools(params) {
       message: '未知命令路径 "' + category + '";命令名不能包含空格以外的特殊字符。用 list_tools() 看顶层命令。',
     };
   }
+  if (EXCLUDED_PATHS.has(tokens.join(' '))) {
+    return {
+      ok: false,
+      errorCode: 'UNKNOWN_CATEGORY',
+      message: '"' + tokens.join(' ') + '" 不在本插件提供的范围内(明文凭证不进入模型上下文)。请用户在终端自行执行该命令。用 list_tools() 看可用命令。',
+    };
+  }
   if (isExcluded(index, tokens[0])) {
     return {
       ok: false,
@@ -745,12 +757,15 @@ async function listTools(params) {
   } catch (err) {
     return catalogFailure(err);
   }
-  const subcommands = found.children.filter(
-    (child) => child.name && child.name.charAt(0) !== '-' && !isExcluded(index, child.name)
-      // `auth login` hands the device code back to its caller; the worker
-      // redirects it to the orchestrated pair, so it is not offered here.
-      && !(tokens[0] === 'auth' && child.name === 'login'),
-  );
+  const subcommands = found.children.filter((child) => {
+    if (!child.name || child.name.charAt(0) === '-') return false;
+    if (isExcluded(index, child.name)) return false;
+    // `auth login` hands the device code back to its caller; the worker
+    // redirects it to the orchestrated pair, so it is not offered here.
+    if (tokens[0] === 'auth' && child.name === 'login') return false;
+    const fullPath = found.exact ? tokens.concat(child.name).join(' ') : child.name;
+    return !EXCLUDED_PATHS.has(fullPath);
+  });
   const flags = found.children
     .filter((child) => child.name && child.name.charAt(0) === '-')
     .map((child) => ({ flag: child.name, description: child.description }));
@@ -761,7 +776,8 @@ async function listTools(params) {
   if (tokens.length === 1 && SERVICE_DESCRIPTIONS[tokens[0]]) {
     try {
       const services = await getCatalog(runOpts);
-      operations = (services.get(tokens[0]) || []).map(trimOutputSchema);
+      operations = (services.get(tokens[0]) || []).map(trimOutputSchema)
+        .filter((op) => !EXCLUDED_PATHS.has(op && op.name));
     } catch (err) {
       return catalogFailure(err);
     }
@@ -1223,6 +1239,14 @@ async function callTool(params) {
       execution_state: 'not_executed',
       message: '登录请用 call_tool(name:"auth login-start"),完成授权链接展示后立即用 auth login-wait 轮询;'
         + '插件的登录编排不把设备码交给模型。',
+    };
+  }
+  if (EXCLUDED_PATHS.has(tokens.join(' '))) {
+    return {
+      ok: false,
+      errorCode: 'UNKNOWN_TOOL',
+      execution_state: 'not_executed',
+      message: '"' + tokens.join(' ') + '" 返回明文 AppSecret，不通过插件进入模型上下文。请用户在自己终端执行 `taptap-cli app get-mini-app-secret --dev-id <developerId> --app-id <appId>`，不要在对话中回显或保存密钥。',
     };
   }
 

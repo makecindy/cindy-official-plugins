@@ -14,7 +14,7 @@ taptap-cli app get-mini-app-info --dev-id <developerId> --app-id <appId>
 - `get-mini-app-base-config` 返回 `miniapp_id`、`miniapp_category`、`privacy_status`、`region`、`secret_key_masked`；`miniapp_id` 为空表示该应用未开通小游戏容器。
 - `privacy_status`：0 未生效、1 已声明不处理个人信息、2 已配置隐私协议；不要把 0 当作已配置。
 - `get-mini-app-info.draft_version` 含简介、图标、横幅、截图、屏幕方向和审核状态；写入前先读当前草稿并保留最新 `expected`，不要用旧值覆盖并发修改。
-- `get-mini-app-secret` 返回 AppSecret 明文且读取会写入审计日志。只在用户明确需要服务端对接时使用；调用前先向用户说明返回结果会进入当前对话，仅把 AppSecret 交给用户本人，不要写入文件、历史总结或后续请求。用户只想自行查看时，引导在终端执行 `taptap-cli app get-mini-app-secret`。
+- `get-mini-app-secret` 返回 AppSecret 明文且读取会写入审计日志。本插件不提供该命令，避免明文凭证进入模型上下文；用户需要服务端对接时，请用户在终端自行执行 `taptap-cli app get-mini-app-secret --dev-id <developerId> --app-id <appId>` 查看，不要通过插件读取、转述或写入文件。
 - `ensure-intl-mini-app` 为写操作，仅在该应用确实需要海外小游戏容器时使用；先确认地域和现有配置。
 
 ## 简称
