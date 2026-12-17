@@ -152,7 +152,9 @@
     try {
       const result = await request('org-im', {}, 15000);
       if (revision === orgRevision && object(result?.im)) {
-        orgIm = sanitizeOrgIm(result.im);
+        const next = sanitizeOrgIm(result.im);
+        if (next?.linked !== orgIm.linked || next?.enabled !== orgIm.enabled) orgOpenFailed = false;
+        orgIm = next;
         renderOffice();
       }
     } catch { /* Keep the last known link state. */ }
@@ -359,7 +361,7 @@
     el('org-chat-title').textContent = chatTitle;
     el('org-chat-state').hidden = !linked;
     el('org-chat-body').textContent = linked
-      ? chatTitle
+      ? orgOpenFailed ? t('orgSettingsWhere') : chatTitle
       : !orgIm || orgOpenFailed ? t('orgChatWhere') : t('orgLinkBody');
     el('org-chat-open').hidden = !linked;
     el('org-link-actions').hidden = !needsLink;

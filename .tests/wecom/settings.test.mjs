@@ -883,6 +883,35 @@ test('a switched-off link still leads with linking, and a refused open falls bac
   assert.equal(nodes['org-link'].disabled, false);
 });
 
+test('a refused 「去设置」 says where the settings are, and a changed link clears it', async () => {
+  let status = { discoverUrl: null, enabled: true, linked: false, botName: 'Cindy 助手' };
+  let refuse = true;
+  const app = await openSettings({
+    locale: 'zh-CN', discover: orgDiscovery(),
+    host: orgImHost(() => status, () => (refuse ? { ok: false, errorCode: 'PERMISSION_DENIED' } : { ok: true })),
+  });
+  const { nodes, globalListeners } = app;
+  await waitFor(() => !nodes['org-zone'].hidden, 'organization panel');
+  await nodes['org-link'].click();
+  await waitFor(() => nodes['org-chat-body'].textContent.endsWith('关联。'), 'link directions');
+
+  status = { ...status, linked: true };
+  globalListeners.get('focus')();
+  await waitFor(() => !nodes['org-chat-state'].hidden, 'linked state');
+  assert.equal(nodes['org-chat-body'].textContent, '聊天与派任务 · 组织机器人「Cindy 助手」');
+
+  await nodes['org-chat-open'].click();
+  await waitFor(() => nodes['org-chat-body'].textContent.endsWith('查看。'), 'settings directions');
+  assert.equal(nodes['org-chat-body'].textContent, '在 Cindy「设置 → IM 机器人 → 企业微信（组织）」查看。');
+  assert.equal(nodes['org-chat-state'].hidden, false);
+  assert.equal(nodes['org-chat-open'].hidden, false);
+
+  refuse = false;
+  await nodes['org-chat-open'].click();
+  await waitFor(() => nodes['org-chat-body'].textContent.startsWith('聊天与派任务'), 'opened settings');
+  assert.equal(nodes['org-chat-body'].textContent, '聊天与派任务 · 组织机器人「Cindy 助手」');
+});
+
 test('only a known Cindy discovery endpoint from the host is used', async () => {
   for (const discoverUrl of ['https://evil.example.test/wecom/plugin/discover', 'http://feishu-hook-dev.cindy.com.cn/wecom/plugin/discover',
     DEV_DISCOVER + '?x=1', 'https://feishu-hook-dev.cindy.com.cn/other', 'https://user@feishu-hook.cindy.app/wecom/plugin/discover', 42]) {
