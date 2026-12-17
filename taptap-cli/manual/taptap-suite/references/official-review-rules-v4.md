@@ -142,7 +142,7 @@
 
 | 规则 ID | 要求摘要 | 可检测性 | 来源 |
 | --- | --- | --- | --- |
-| `material.gameplay_video.required` | 正式上线开放下载或试玩时必须提供实机视频 | deterministic | 游戏物料要求 4.1；审核规范 2.6.1 |
+| `material.gameplay_video.required` | 正式上线开放下载或试玩时必须提供实机视频（官方原文用「正式上线开放下载或开放试玩版」，见 `sources/v4/agree.md` 2.6.1；「试玩」指无版号的试玩形式，面向用户统一称正式上线） | deterministic | 游戏物料要求 4.1；审核规范 2.6.1 |
 | `material.gameplay_video.file` | MP4/MOV，H.264 或 HEVC，5GB 内 | deterministic | 游戏物料要求 4.1 |
 | `material.gameplay_video.duration` | 大于 15 秒且不超过 30 分钟，建议 2 分钟内 | deterministic | 游戏物料要求 4.1；审核规范 2.6.9 |
 | `material.gameplay_video.dimension` | 短边不低于 540px，宽高比 21:9 到 9:21 | deterministic | 游戏物料要求 4.1 |

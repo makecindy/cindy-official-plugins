@@ -385,8 +385,9 @@ add runtime permission mechanisms nor prove binary behavior safe.
 ## CI and trust boundary
 
 PR CI runs offline collector regression cases and dry-runs changed plugins using
-the same packager. CN publishing remains removed. Global publishes changed
-plugins on main pushes and all current plugins on manual dispatch from main.
+the same packager. CN publishing remains removed. Global automatically submits
+only eligible plugins with changed package inputs under their own directories.
+Full submission requires a manual run on `main` with `publish_all` checked.
 PR verification and its test artifacts remain separate from production publishing.
 
 The Global workflow packages in a job with read-only

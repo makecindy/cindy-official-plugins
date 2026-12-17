@@ -55,6 +55,10 @@ Blocklists and redirects are checked on every request. Browser jobs are bound to
 
 `browser_tabs` keeps allowed-site document failures as redacted rows with `status`, `error` and `reason`; no title or URL is read from inaccessible documents. A failed document is not an absent tab. `truncated` means only a count/size limit. Loading waits up to 25 seconds, but a verified current document that has fired DOMContentLoaded is usable even if images/ads are pending. Timeout returns the retained `tabId` and loading `status`; it never opens a replacement or replays an action.
 
+`CHROME_OPERATION_FAILED` carries a fixed `cause` (for example `FRAME_NOT_READY`, `PERMISSION_DENIED`, `TAB_OR_WINDOW_GONE`) and a next step; Chrome's raw text is withheld. For `FRAME_NOT_READY` the screenshot was already retried once: read or snapshot the page instead of looping screenshots.
+
+`browser_act` `kind:"scroll"` takes `direction` (`up`/`down`/`left`/`right`) with `pixels` (default 600) or exact `deltaX`/`deltaY`; with neither it scrolls 600 px down. A `ref` or `selector` scrolls the nearest scrollable box around that element. The result's `scroll` gives the position and `atBottom`; a feed may load more after reaching the bottom, so read again before concluding.
+
 `extract.fields.*.attr` accepts any attribute name. This is a bounded extraction schema, not a guarantee that website-provided text or URLs never contain sensitive information. `browser_status` returns connection/install readiness only; use the local settings page for paths and connection diagnostics.
 
 ## Browser-initiated learning (0.4.0)

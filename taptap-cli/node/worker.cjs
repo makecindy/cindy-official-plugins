@@ -521,6 +521,30 @@ const EXCLUDED_SERVICES = new Set([]);
 // part of a TapTap business operation.
 const EXCLUDED_COMMANDS = new Set(['update']);
 
+// Commands whose output contains a plaintext credential. Tool results are
+// handed to the agent, so these stay in the user's own terminal instead of
+// coming back through call_tool.
+const EXCLUDED_PATHS = new Set(['app get-mini-app-secret', 'app get-secret']);
+
+function excludedPathResult(path) {
+  return {
+    ok: false,
+    errorCode: 'UNKNOWN_TOOL',
+    execution_state: 'not_executed',
+    message: '"' + path + '" 返回明文 AppSecret，不通过插件进入模型上下文。请用户在自己终端执行 `taptap-cli app get-mini-app-secret --dev-id <developerId> --app-id <appId>`，不要在对话中回显或保存密钥。',
+  };
+}
+
+// Container calls can hand the CLI a subcommand alias (e.g. `app get-secret`)
+// that the completion tree does not list. Catch the resolved argv pair too.
+function argvHitsExcludedPath(argv) {
+  for (let i = 0; i + 1 < argv.length; i++) {
+    const pair = argv[i] + ' ' + argv[i + 1];
+    if (EXCLUDED_PATHS.has(pair)) return pair;
+  }
+  return null;
+}
+
 const SERVICE_DESCRIPTIONS = {
   app: '游戏资料、包体槽位、版本生命周期、审核与发布',
   'asset-library': '图片/视频素材库检索、收录与上传',
@@ -535,6 +559,8 @@ const SERVICE_DESCRIPTIONS = {
   qualification: '上架资质分析、非敏感材料草稿、资质增量审核',
   'reserve-milestone': '预约里程碑档位、奖励图、提交审核与撤回',
   'test-plan': 'CBT/OBT 测试计划、招募、资格批次与激活码',
+  'new-version': '新版本运营页、专项礼包、审核、展示排期与标记上线',
+  'image-gallery': '图集活动、玩家投稿作品、活动页素材、奖品库存与审核',
 };
 
 // Chinese display descriptions for the commands an agent reaches most often.
@@ -557,6 +583,11 @@ const DESCRIPTION_OVERLAY = {
   'upload-apk': '上传 APK 并创建包体记录',
   'upload-pc-package': '上传 Windows 包(不带槽位绑定)',
   'upload-h5-package': '上传 H5 zip 并创建 H5 版本',
+  development: '开发接入、跨端能力与错误码、性能、联机排查与构建检查',
+  'game-service': '游戏生态服务:排行榜、成就、内购、分享模板、广告配置、云存档与调试反馈',
+  'new-version': '新版本运营:版本预约页、专项礼包、审核、排期与上线',
+  'image-gallery': '图集活动:玩家投稿作品、活动页素材、奖品与审核',
+  rank: '查询中国区 TapTap 商店公开榜单',
   materials: '只读盘点本地目录/压缩包中的可上传物料(+inspect)',
   task: '查看/恢复长任务上传(+list / +get / +resume)',
   auth: '登录授权、登录态与凭证管理',
@@ -698,7 +729,7 @@ async function listTools(params) {
       ok: true,
       data: {
         categories: children
-          .filter((child) => child.name && !isExcluded(index, child.name))
+          .filter((child) => child.name && !isExcluded(index, child.name) && !EXCLUDED_PATHS.has(child.name))
           .map((child) => {
             const entry = {
               category: child.name,
@@ -724,6 +755,13 @@ async function listTools(params) {
       message: '未知命令路径 "' + category + '";命令名不能包含空格以外的特殊字符。用 list_tools() 看顶层命令。',
     };
   }
+  if (EXCLUDED_PATHS.has(tokens.join(' '))) {
+    return {
+      ok: false,
+      errorCode: 'UNKNOWN_CATEGORY',
+      message: '"' + tokens.join(' ') + '" 不在本插件提供的范围内(明文凭证不进入模型上下文)。请用户在终端自行执行该命令。用 list_tools() 看可用命令。',
+    };
+  }
   if (isExcluded(index, tokens[0])) {
     return {
       ok: false,
@@ -738,12 +776,16 @@ async function listTools(params) {
   } catch (err) {
     return catalogFailure(err);
   }
-  const subcommands = found.children.filter(
-    (child) => child.name && child.name.charAt(0) !== '-' && !isExcluded(index, child.name)
-      // `auth login` hands the device code back to its caller; the worker
-      // redirects it to the orchestrated pair, so it is not offered here.
-      && !(tokens[0] === 'auth' && child.name === 'login'),
-  );
+  const subcommands = found.children.filter((child) => {
+    if (!child.name || child.name.charAt(0) === '-') return false;
+    if (isExcluded(index, child.name)) return false;
+    // `auth login` hands the device code back to its caller; the worker
+    // redirects it to the orchestrated pair, so it is not offered here.
+    if (tokens[0] === 'auth' && child.name === 'login') return false;
+    const parentPath = found.exact ? tokens : tokens.slice(0, -1);
+    const fullPath = parentPath.concat(child.name).join(' ');
+    return !EXCLUDED_PATHS.has(fullPath);
+  });
   const flags = found.children
     .filter((child) => child.name && child.name.charAt(0) === '-')
     .map((child) => ({ flag: child.name, description: child.description }));
@@ -754,7 +796,8 @@ async function listTools(params) {
   if (tokens.length === 1 && SERVICE_DESCRIPTIONS[tokens[0]]) {
     try {
       const services = await getCatalog(runOpts);
-      operations = (services.get(tokens[0]) || []).map(trimOutputSchema);
+      operations = (services.get(tokens[0]) || []).map(trimOutputSchema)
+        .filter((op) => !EXCLUDED_PATHS.has(op && op.name));
     } catch (err) {
       return catalogFailure(err);
     }
@@ -969,6 +1012,11 @@ const SCOPE_FLAG = {
   app_id: 'app-id',
 };
 
+// Flags the CLI declares as repeatable. An array value becomes one flag per
+// item (for example `--os android --os ios`), not a JSON string or a joined
+// comma list. Keep this list to flags whose CLI contract is repeatable.
+const REPEATABLE_FLAGS = new Set(['app-id', 'board', 'os', 'launch-arg', 'frame', 'expected-file']);
+
 // The two heads the worker orchestrates itself (see login orchestration below),
 // so their risk is not discoverable from any `--help` output.
 const ORCHESTRATED_RISKS = new Map([
@@ -1002,6 +1050,24 @@ const IDENTIFIER_OPERAND_HEADS = new Set([
   // missing workdir would make the one command a blocked user needs the
   // hardest one to run.
   'auth', 'event', 'feedback', 'help', 'profile', 'schema', 'skills', 'task',
+]);
+
+// Development subcommands whose operand is a topic, capability, problem or
+// template name, not a local path. `build` and `troubleshoot debug-feedback`
+// still read the workspace, so they intentionally do not inherit this list.
+const NAME_OPERAND_PATHS = new Set([
+  'development docs',
+  'development integrate',
+  'development optimize',
+  'development template',
+  'development troubleshoot',
+]);
+
+// These development paths read or write the current project even when no
+// positional path is given, so they still need a usable session workdir.
+const WORKDIR_REQUIRED_PATHS = new Set([
+  'development build',
+  'development troubleshoot debug-feedback',
 ]);
 
 // The command a call actually names. Container commands (`materials`, `task`,
@@ -1044,7 +1110,15 @@ function needsLocalFiles(args) {
     })) return true;
   }
   if (typeof args.data === 'string' && args.data.startsWith('@')) return true;
-  for (const key of ['output', 'output_dir', 'output-dir']) {
+  for (const key of ['output', 'output_dir', 'output-dir', 'out']) {
+    if (typeof args[key] === 'string' && args[key]) return true;
+  }
+  return false;
+}
+
+function hasLocalFileFlags(args) {
+  if (typeof args.data === 'string' && args.data.startsWith('@')) return true;
+  for (const key of ['output', 'output_dir', 'output-dir', 'out']) {
     if (typeof args[key] === 'string' && args[key]) return true;
   }
   return false;
@@ -1079,6 +1153,12 @@ function buildArgv(tokens, args) {
       const flag = '--' + SCOPE_FLAG[key];
       if (seenFlags.has(flag)) return { error: '重复参数 ' + key + ',与 scope 字段冲突;请只传一个。' };
       seenFlags.add(flag);
+      if (Array.isArray(value) && flag === '--app-id') {
+        for (const item of value) {
+          if (item !== undefined && item !== null) argv.push(flag, String(item));
+        }
+        continue;
+      }
       argv.push(flag, String(value));
       continue;
     }
@@ -1094,6 +1174,15 @@ function buildArgv(tokens, args) {
     const flag = '--' + flagName;
     if (seenFlags.has(flag)) return { error: '重复 flag ' + flag + ';请只传一个。' };
     seenFlags.add(flag);
+    if (Array.isArray(value) && REPEATABLE_FLAGS.has(flagName)) {
+      for (const item of value) {
+        if (item === true) argv.push(flag);
+        else if (item !== false && item !== undefined && item !== null) {
+          argv.push(flag, typeof item === 'object' ? JSON.stringify(item) : String(item));
+        }
+      }
+      continue;
+    }
     if (value === true) argv.push(flag);
     else if (value !== false) argv.push(flag, typeof value === 'object' ? JSON.stringify(value) : String(value));
   }
@@ -1171,6 +1260,9 @@ async function callTool(params) {
       message: '登录请用 call_tool(name:"auth login-start"),完成授权链接展示后立即用 auth login-wait 轮询;'
         + '插件的登录编排不把设备码交给模型。',
     };
+  }
+  if (EXCLUDED_PATHS.has(tokens.join(' '))) {
+    return excludedPathResult(tokens.join(' '));
   }
 
   const index = await exclusionIndex(runOpts);
@@ -1250,6 +1342,25 @@ async function callTool(params) {
     }
   }
   const pathKey = riskTokens.join(' ');
+  // A container command (`app` + a positional subcommand) or an alias resolves
+  // to the real command only after riskPathTokens / alias lookup. Apply the
+  // credential exclusion to that resolved path before any CLI execution.
+  const effectivePath = alias ? alias.canonical : pathKey;
+  if (EXCLUDED_PATHS.has(effectivePath)) {
+    return excludedPathResult(effectivePath);
+  }
+  // A Cobra subcommand alias (e.g. `app get-secret`) is not listed by the
+  // completion tree, so riskPathTokens leaves it out of pathKey. Check leading
+  // positional tokens against the same exclusion list before any workdir or
+  // confirmation handling.
+  if (Array.isArray(args._positional)) {
+    for (const item of args._positional) {
+      const token = String(item);
+      if (!token || token.startsWith('-')) break;
+      const candidate = pathKey + ' ' + token;
+      if (EXCLUDED_PATHS.has(candidate)) return excludedPathResult(candidate);
+    }
+  }
   const referenceOnly = DOCUMENTATION_PATHS.has(pathKey);
   if (referenceOnly) {
     // Printing documentation is the whole of what these paths do.
@@ -1302,8 +1413,14 @@ async function callTool(params) {
   // and it has to be usable — a directory that was deleted or unmounted since
   // the session started is no root at all.
   const workdirUsable = Boolean(runOpts.cwd) && fs.existsSync(runOpts.cwd);
-  const noFileOperands = referenceOnly || IDENTIFIER_OPERAND_HEADS.has(tokens[0]);
-  if (!helpOnly && !noFileOperands && needsLocalFiles(args) && !workdirUsable) {
+  const operandPath = riskTokens.length > 1 ? riskTokens : tokens;
+  const nameOperandPath = NAME_OPERAND_PATHS.has(operandPath.slice(0, 2).join(' '));
+  const forcedWorkdir = WORKDIR_REQUIRED_PATHS.has(pathKey);
+  const noFileOperands = referenceOnly
+    || IDENTIFIER_OPERAND_HEADS.has(operandPath[0])
+    || (nameOperandPath && !hasLocalFileFlags(args) && !forcedWorkdir);
+  const workdirRequired = needsLocalFiles(args) || forcedWorkdir;
+  if (!helpOnly && !noFileOperands && workdirRequired && !workdirUsable) {
     return {
       ok: false,
       errorCode: 'WORKDIR_REQUIRED',
@@ -1346,6 +1463,8 @@ async function callTool(params) {
     };
   }
   const argv = built.argv;
+  const excludedArgv = argvHitsExcludedPath(argv);
+  if (excludedArgv) return excludedPathResult(excludedArgv);
   const timeoutMs = args._timeout_seconds ? Number(args._timeout_seconds) * 1000 : DEFAULT_TIMEOUT_MS;
   const res = await runBinary(argv, {
     timeoutMs,

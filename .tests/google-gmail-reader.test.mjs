@@ -503,3 +503,41 @@ test('restore reads the exact delivered parent from the selected Gmail thread wi
   await assert.rejects(restore);
   assert.equal(requests.length, 3);
 });
+
+test('reader distinguishes 403/429 Gmail rate limits from permission failures without leaking upstream details', async () => {
+  const f = fixture();
+  f.ctx.cindy.fetch = async () => ({
+    ok: false,
+    status: 403,
+    body: JSON.stringify({
+      error: {
+        code: 403,
+        message: 'User-rate limit exceeded. SECRET_UPSTREAM_NOTE Retry after 2099-01-01T12:34:56.000Z',
+        errors: [{ domain: 'usageLimits', reason: 'userRateLimitExceeded' }],
+      },
+    }),
+  });
+  await assert.rejects(f.read('https://mail.google.com/mail/#all/12345678'), err => {
+    assert.match(err.message, /配额限制|频率/);
+    assert.match(err.message, /2099-01-01T12:34:56\.000Z/);
+    assert.doesNotMatch(err.message, /重新连接|读取权限/);
+    assert.equal(err.message.includes('SECRET_UPSTREAM_NOTE'), false);
+    return true;
+  });
+
+  f.ctx.cindy.fetch = async () => ({ ok: false, status: 429, body: '{}' });
+  await assert.rejects(f.read('https://mail.google.com/mail/#all/12345678'), err => {
+    assert.match(err.message, /配额限制|频率/);
+    assert.doesNotMatch(err.message, /重新连接|读取权限/);
+    return true;
+  });
+
+  f.ctx.cindy.fetch = async () => ({
+    ok: false,
+    status: 403,
+    body: JSON.stringify({
+      error: { code: 403, message: 'Insufficient Permission', errors: [{ domain: 'global', reason: 'insufficientPermissions' }] },
+    }),
+  });
+  await assert.rejects(f.read('https://mail.google.com/mail/#all/12345678'), /读取权限.*重新连接/);
+});

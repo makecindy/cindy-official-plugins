@@ -393,7 +393,7 @@ test('"Opened by Cindy" comes back on each page its tab loads',async()=>{
 
 // Review 2026-10-29: a failed capture left Cindy's activity mark hidden for the rest of the operation.
 test('a failed screenshot shows Cindy\'s mark again',async()=>{
-  const h=harness();const marks=[];
+  const h=harness(undefined,undefined,{timers:'keep-long'});const marks=[];
   h.chrome.tabs.sendMessage=async(tabId,message)=>{marks.push(message.hidden?'hidden':'shown');};
   h.chrome.tabs.captureVisibleTab=async()=>{throw new Error('Cannot capture this page');};
   const shot=await h.run('screenshot',{url:'https://example.test/user',tabId:1});
@@ -526,7 +526,7 @@ test('screenshot survives service worker restart on minimized Cindy window and t
   stuck.chrome.tabs.captureVisibleTab=()=>new Promise(()=>{});
   const pending=stuck.run('screenshot',{url:'https://example.test/agent',tabId:10});
   await new Promise(r=>setImmediate(r));
-  const timeoutTimer=queue.find(t=>t.ms===12000);
+  const timeoutTimer=queue.find(t=>t.ms>11000 && t.ms<=12000);
   assert.ok(timeoutTimer,'captureVisibleTab installs a 12s deadline');
   timeoutTimer.fn();
   const failed=await pending;

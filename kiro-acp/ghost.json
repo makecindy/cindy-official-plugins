@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 3,
+  "id": "kiro-acp",
+  "name": "Kiro Harness for Cindy (Unofficial)",
+  "description": "Run local Cindy tasks with the Kiro CLI (kiro-cli) installed and signed in on this computer. This independent plugin is not endorsed by Kiro.",
+  "whenToUse": "Use when running local Cindy tasks with Kiro through the local kiro-cli agent.",
+  "version": "0.1.3",
+  "releaseNotes": "New original mobile-sized icon and unofficial marketplace branding. Login detection now relies on the Kiro CLI whoami result.",
+  "minCindyVersion": "0.1.155",
+  "icon": "assets/icon.png",
+  "readme": {
+    "en": "README.md",
+    "zh-CN": "README.zh-CN.md"
+  },
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "entry": "main.js",
+  "launch": "resident",
+  "settingsHtml": "settings.html",
+  "node": {
+    "entry": "worker.js",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "on-demand",
+    "idleTimeoutSeconds": 30,
+    "entries": [
+      "kiro-acp.js"
+    ]
+  },
+  "harnesses": [
+    {
+      "id": "kiro",
+      "name": "Kiro Harness",
+      "description": "Runs local tasks with the Kiro CLI (kiro-cli) installed and signed in on this computer.",
+      "protocol": "acp",
+      "entry": "kiro-acp.js",
+      "locales": {
+        "zh-CN": {
+          "name": "Kiro Harness",
+          "description": "使用本机已登录的 Kiro CLI (kiro-cli) 运行本地任务。"
+        },
+        "ja": {
+          "name": "Kiro Harness",
+          "description": "このコンピューターにインストールされ、サインイン済みの Kiro CLI (kiro-cli) でローカルタスクを実行します。"
+        },
+        "ko": {
+          "name": "Kiro Harness",
+          "description": "이 컴퓨터에 설치되고 로그인된 Kiro CLI (kiro-cli)로 로컬 작업을 실행합니다."
+        }
+      }
+    }
+  ]
+}

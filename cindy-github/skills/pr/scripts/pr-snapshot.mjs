@@ -5,8 +5,7 @@
 // script centralizes the API shape and uses execFile-based gh wrappers so shell
 // quoting cannot corrupt long GraphQL queries.
 
-import { ensureBinary, ghGraphQL, ghJson, ghJsonConditional } from './lib/gh.mjs';
-import { execFile } from 'node:child_process';
+import { ensureBinary, execGh, ghGraphQL, ghJson, ghJsonConditional } from './lib/gh.mjs';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -390,25 +389,17 @@ function deriveVerdict({ pr, ghView, checksSummary, reviewThreads, truncated, me
   return { verdict: 'READY', blockers };
 }
 
-function ghPrViewJson(number, repo) {
-  return new Promise((resolve, reject) => {
-    execFile('gh', [
-      'pr',
-      'view',
-      String(number),
-      '--repo',
-      repo,
-      '--json',
-      'statusCheckRollup,commits,headRefOid',
-    ], { encoding: 'utf8', maxBuffer: 50 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) {
-        err.stderr = stderr;
-        reject(err);
-      } else {
-        resolve(JSON.parse(stdout));
-      }
-    });
-  });
+async function ghPrViewJson(number, repo) {
+  const { stdout } = await execGh([
+    'pr',
+    'view',
+    String(number),
+    '--repo',
+    repo,
+    '--json',
+    'statusCheckRollup,commits,headRefOid',
+  ]);
+  return JSON.parse(stdout);
 }
 
 function normalizeCheckRun(x) {
@@ -431,6 +422,7 @@ function normalizeComment(c) {
     databaseId: c.databaseId || null,
     author: c.author?.login || null,
     authorIsBot: c.author?.__typename === 'Bot',
+    authorAssociation: c.authorAssociation || null,
     body: c.body || '',
     createdAt: c.createdAt || null,
     updatedAt: c.updatedAt || null,
@@ -461,16 +453,34 @@ function normalizeReview(r) {
     id: r.id || null,
     author: r.author?.login || null,
     authorIsBot: r.author?.__typename === 'Bot',
+    authorAssociation: r.authorAssociation || null,
     state: r.state || null,
     body: r.body || '',
     submittedAt: r.submittedAt || null,
+    updatedAt: r.updatedAt || null,
     url: r.url || null,
     // review 针对的 commit;与 latestCommitOid 对比可判「该 reviewer 是否已审最新
     // HEAD」(回合制等齐判据)、并用不同 oid 个数近似 review 轮数(pr 技能
-    // references/review-convergence.md §5)。gate 指纹只取 id:state:submittedAt,
-    // 不受此字段影响。
+    // references/review-convergence.md §5)。
     commitOid: r.commit?.oid || null,
   };
+}
+
+function requestedReviewerBotsOf(pr) {
+  const bots = new Set();
+  for (const node of pr.reviewRequests?.nodes || []) {
+    const reviewer = node?.requestedReviewer;
+    const login = typeof reviewer?.login === 'string' ? reviewer.login.trim() : '';
+    if (!login) continue;
+    if (
+      reviewer.__typename === 'Bot' ||
+      /\[bot\]$/i.test(login) ||
+      login.toLowerCase() === 'copilot-pull-request-reviewer'
+    ) {
+      bots.add(login.toLowerCase().replace(/\[bot\]$/, ''));
+    }
+  }
+  return [...bots].sort();
 }
 
 function normalizeTopComment(c) {
@@ -478,6 +488,7 @@ function normalizeTopComment(c) {
     id: c.id || null,
     author: c.author?.login || null,
     authorIsBot: c.author?.__typename === 'Bot',
+    authorAssociation: c.authorAssociation || null,
     body: c.body || '',
     createdAt: c.createdAt || null,
     updatedAt: c.updatedAt || null,
@@ -492,6 +503,7 @@ query($owner: String!, $name: String!, $number: Int!) {
     pullRequest(number: $number) {
       id
       number
+      author { login }
       state
       closed
       merged
@@ -503,10 +515,22 @@ query($owner: String!, $name: String!, $number: Int!) {
       updatedAt
       reviewDecision
       mergeStateStatus
+      isCrossRepository
       headRefName
       headRefOid
       baseRefName
       baseRef { target { oid } branchProtectionRule { requiresStatusChecks requiredStatusChecks { context app { databaseId } } } }
+      reviewRequests(first: 20) {
+        totalCount
+        nodes {
+          requestedReviewer {
+            __typename
+            ... on Bot { login }
+            ... on User { login }
+            ... on Mannequin { login }
+          }
+        }
+      }
       mergeQueueEntry {
         id state
         headCommit { ...QueueCommit }
@@ -536,6 +560,7 @@ query($owner: String!, $name: String!, $number: Int!) {
               id
               databaseId
               author { login __typename }
+              authorAssociation
               body
               createdAt
               updatedAt
@@ -548,6 +573,7 @@ query($owner: String!, $name: String!, $number: Int!) {
               id
               databaseId
               author { login __typename }
+              authorAssociation
               body
               createdAt
               updatedAt
@@ -581,6 +607,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         nodes {
           id
           author { login __typename }
+          authorAssociation
           state
           body
           submittedAt
@@ -598,6 +625,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         nodes {
           id
           author { login __typename }
+          authorAssociation
           body
           createdAt
           updatedAt
@@ -625,20 +653,21 @@ fragment QueueCommit on Commit {
 
 /**
  * One small query that changes whenever anything the follow-up reacts to changes: state, head,
- * mergeability, check counts by state, and the newest comment and review. The gate compares it
+ * mergeability, check counts by state, PR updatedAt (edits to earlier comments/reviews and
+ * thread replies/edits), reviewRequests, and the newest comment and review. The gate compares it
  * with the last full read and skips the full snapshot (three or four API calls) when it matches.
- * Edits inside review threads do not show here; the gate rereads in full every 30 minutes.
  */
 const PROBE_QUERY = `
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      state isDraft mergeable headRefOid
+      state isDraft mergeable headRefOid updatedAt baseRefName
       baseRef { target { oid } }
       mergeQueueEntry { state }
       comments(last: 1) { totalCount nodes { updatedAt } }
       reviews(last: 1) { totalCount nodes { updatedAt } }
       reviewThreads { totalCount }
+      reviewRequests { totalCount }
       reactions { totalCount }
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 1) {
         checkRunCountsByState { state count }
@@ -689,18 +718,40 @@ function probeFingerprint(pr) {
       pr.reviewThreads?.totalCount ?? 0,
       // A bot reviewer's 👍 (Codex: no suggestions) ends the wait after a push.
       pr.reactions?.totalCount ?? 0,
+      // Catch edits to earlier comments/reviews, thread replies/edits, and review request changes.
+      pr.updatedAt ?? '',
+      pr.reviewRequests?.totalCount ?? 0,
     ].join(' '),
     // base 分支当前提交:只在检查失败期间被 gate 用来判断要不要完整读取。
     base: pr.baseRef?.target?.oid ?? '',
   };
 }
 
+// Piggyback a single confirmed same-repository dependency on either existing read.
+async function readPull(query, args) {
+  const fix = Number(process.env.CINDY_PR_FIX_NUMBER);
+  const variables = { owner: args.owner, name: args.name, number: args.number };
+  if (Number.isInteger(fix) && fix > 0 && fix <= 2147483647 && fix !== args.number) {
+    const extended = query.replace('pullRequest(number: $number)',
+      'fix: pullRequest(number: ' + fix + ') { number merged baseRefName } pullRequest(number: $number)');
+    try {
+      const result = await ghGraphQL(extended, variables, { includeHeaders: true });
+      if (!result.errors?.some(e => e.path?.[1] === 'fix')) return result;
+    } catch (error) {
+      if (!/Could not resolve to a PullRequest/i.test(error.message)) throw error;
+    }
+  }
+  return ghGraphQL(query, variables, { includeHeaders: true });
+}
+
 async function probe(args) {
-  const gql = await ghGraphQL(PROBE_QUERY, { owner: args.owner, name: args.name, number: args.number }, { includeHeaders: true });
+  const gql = await readPull(PROBE_QUERY, args);
   if (gql.errors?.length) throw new Error('Probe failed: ' + gql.errors.map(e => e.message).join('; '));
   const pr = gql.data?.repository?.pullRequest;
   if (!pr) throw new Error(`Pull request not found: ${args.repo}#${args.number}`);
-  process.stdout.write(JSON.stringify(probeFingerprint(pr)) + '\n');
+  process.stdout.write(JSON.stringify({ ...probeFingerprint(pr),
+    ...(gql.data.repository.fix?.merged && gql.data.repository.fix.baseRefName === pr.baseRefName
+      ? { mergedFix: gql.data.repository.fix.number } : {}) }) + '\n');
 }
 
 async function main() {
@@ -710,11 +761,7 @@ async function main() {
 
   const prView = await fetchPrView(args.repo, args.number, args.stateDir);
   const ghView = prView;
-  const gql = await ghGraphQL(THREAD_QUERY, {
-    owner: args.owner,
-    name: args.name,
-    number: args.number,
-  }, { includeHeaders: true });
+  const gql = await readPull(THREAD_QUERY, args);
   if (gql.errors?.length) throw new Error('Incomplete GraphQL snapshot: ' + gql.errors.map(e => e.message).join('; '));
   const pr = gql.data?.repository?.pullRequest;
   if (!pr) throw new Error(`Pull request not found: ${args.repo}#${args.number}`);
@@ -784,6 +831,13 @@ async function main() {
     checkRollup = [];
     ghView.mergeable = null;
     ghView.mergeable_state = null;
+  } else if (pr.mergeable === 'CONFLICTING') {
+    ghView.mergeable = false;
+  } else if (pr.mergeable === 'MERGEABLE') {
+    ghView.mergeable = true;
+  } else if (pr.mergeable === 'UNKNOWN') {
+    // REST was read before GraphQL and can still describe the old base.
+    ghView.mergeable = null;
   }
 
   const entry = pr.mergeQueueEntry;
@@ -888,6 +942,7 @@ async function main() {
     title: ghView.title,
     // The account the follow-up acts as: its own comments never wake it.
     viewer: gql.data?.viewer?.login ?? null,
+    author: pr.author?.login ?? null,
     state: pr.state,
     closed: Boolean(pr.closed),
     merged: Boolean(pr.merged),
@@ -901,6 +956,9 @@ async function main() {
     mergeable: ghView.mergeable ?? null,
     mergeableState: ghView.mergeable_state ?? null,
     headRefName: pr.headRefName,
+    sameRepoHead: pr.isCrossRepository === false,
+    ...(gql.data.repository.fix?.merged && gql.data.repository.fix.baseRefName === pr.baseRefName
+      ? { mergedFix: gql.data.repository.fix.number } : {}),
     baseRefName: pr.baseRefName,
     // Match the lightweight probe's live base ref. REST pull.base.sha can remain
     // at the PR's old base after the branch advances, hiding baseline fixes.
@@ -939,7 +997,20 @@ async function main() {
       actionRequiredRuns: checksSummary.actionRequiredRuns,
     },
     reviewThreads,
+    cleanup: {
+      outdatedUnresolvedThreads: outdatedUnresolvedThreads.map(thread => {
+        const last = thread.comments.at(-1);
+        return {
+          id: thread.id,
+          path: thread.path,
+          lastAuthor: last?.author ?? null,
+          lastAuthorIsBot: last?.authorIsBot ?? null,
+          url: last?.url ?? null,
+        };
+      }),
+    },
     reviews: (pr.reviews?.nodes || []).map(normalizeReview),
+    requestedReviewerBots: requestedReviewerBotsOf(pr),
     comments: (pr.comments?.nodes || []).map(normalizeTopComment),
     // Reactions on the PR itself: a bot reviewer's 👍 can be its whole answer to a push.
     reactions: (pr.reactions?.nodes || []).map((r) => ({ content: r.content ?? null, at: r.createdAt ?? null, author: r.user?.login ?? null })),

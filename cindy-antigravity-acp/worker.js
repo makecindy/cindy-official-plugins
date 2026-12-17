@@ -50,7 +50,7 @@ const { accountDirProblem, hasVerifiedIsolatedSignIn } = require('./agy-account-
 const { detectAgy, readCustomAgyConfig, runVersion, validateCustomPath, writeCustomAgyPath } = require('./resolve-agy.js');
 const { listModels, readModelSession, rememberModelSession } = require('./agy-models.js');
 const account = require('./agy-account.js');
-const { readUsageReport, defaultUsageCoolingDown, recordDefaultUsage, resetDefaultUsage } = require('./agy-usage.js');
+const { readUsageReport, defaultUsageRetry, defaultStatusRetry } = require('./agy-usage.js');
 
 const HARNESS_ID = 'agy';
 /** Cindy waits 26 s for accountStatus; answer "unknown" before that rather than not at all. */
@@ -64,8 +64,8 @@ function reply(message) {
   process.stdout.write(JSON.stringify(message) + '\n');
 }
 
-function replyError(id, code, message) {
-  reply({ jsonrpc: '2.0', id, error: { code, message } });
+function replyError(id, code, message, data) {
+  reply({ jsonrpc: '2.0', id, error: { code, message, ...(data ? { data } : {}) } });
 }
 
 /** `promise`'s value, or `fallback` once `ms` passed (the work itself still finishes and cleans up). */
@@ -115,7 +115,8 @@ let activeLoginPromise = null;
 let activeLoginKey = null;
 
 function clearAccountCaches() {
-  resetDefaultUsage();
+  defaultUsageRetry.reset();
+  defaultStatusRetry.reset();
   usageReads.clear();
   verificationUrls.clear();
   verificationProbes.clear();
@@ -168,7 +169,10 @@ function runAccountLogin(accountDir, timeoutMs) {
         rememberedPlans.set(key, result.tier.name.trim());
       }
       if (accountDir) signedInAccountDirs.add(accountDir);
-      else resetDefaultUsage();
+      else {
+        defaultUsageRetry.reset();
+        defaultStatusRetry.reset();
+      }
       reply({ jsonrpc: '2.0', method: 'account-ready', params: {} });
     }
     return result;
@@ -202,7 +206,7 @@ function probeVerification(key, accountDir) {
       .then((report) => {
         if (verificationProbes.get(key) !== probe) return;
         rememberVerification(key, report);
-        if (!accountDir && report.usage) recordDefaultUsage(report.usage);
+        if (!accountDir && report.usage) defaultUsageRetry.reset();
       })
       .finally(() => {
         if (verificationProbes.get(key) === probe) verificationProbes.delete(key);
@@ -210,6 +214,10 @@ function probeVerification(key, accountDir) {
     verificationProbes.set(key, probe);
   }
   return probe;
+}
+
+class UsageTimeout extends Error {
+  constructor() { super('Quota read timed out'); }
 }
 
 const handlers = {
@@ -226,25 +234,42 @@ const handlers = {
     }
     return result;
   },
-  usage(params) {
+  usage(params, requestId, feedback) {
     const target = targetAccountOf(params, false);
     if (!target) return null;
     const { key, accountDir } = target;
-    if (activeLoginKey === key || (!accountDir && defaultUsageCoolingDown())) return null;
+    const preview = feedback?.usagePreview === true && requestId != null;
+    if (activeLoginKey === key) return null;
+    const retry = !accountDir && defaultUsageRetry.current();
+    if (retry && !(retry.timedOut && feedback?.retryTimedOutUsage === true)) {
+      if (preview && retry.timedOut) throw new UsageTimeout();
+      return null;
+    }
     let read = usageReads.get(key);
     if (!read) {
       read = (async () => {
         if (!accountDir) {
           // The provider page can request status and usage concurrently. Share its silent ACP
-          // check and leave time for the 12-second /usage within the host's request deadline.
-          const status = await withDeadline(handlers.accountStatus(params), 10000, null);
+          // check before starting /usage.
+          const status = await withDeadline(handlers.accountStatus(params), 10000, undefined);
+          if (usageReads.get(key) !== read) return null;
+          if (status === undefined && preview) throw new UsageTimeout();
           // A verification check already ran /usage for this status read.
-          if (status?.state !== 'signed-in' || status.verification || usageReads.get(key) !== read) return null;
+          if (status?.state !== 'signed-in' || status.verification) return null;
         }
-        const report = await readUsageReport(accountDir ? { accountDir } : undefined).catch(() => ({ usage: null }));
+        const report = await readUsageReport({
+          ...(accountDir ? { accountDir } : {}),
+          ...(preview ? { onUsage(usage) {
+            if (usageReads.get(key) === read) reply({ jsonrpc: '2.0', method: 'cindy/harness-usage-preview', params: { requestId, usage } });
+          } } : {}),
+        }).catch(() => ({ usage: null }));
         if (usageReads.get(key) !== read) return null;
         rememberVerification(key, report);
-        if (!accountDir) recordDefaultUsage(report.usage);
+        if (!accountDir) {
+          if (report.usage) defaultUsageRetry.reset();
+          else defaultUsageRetry.fail(false, undefined, report.timedOut);
+        }
+        if (preview && report.timedOut) throw new UsageTimeout();
         return report.usage;
       })().finally(() => {
         if (usageReads.get(key) === read) usageReads.delete(key);
@@ -268,9 +293,13 @@ const handlers = {
     const target = targetAccountOf(params, false);
     if (!target) return null;
     const { key, accountDir } = target;
+    if (!accountDir) {
+      const retry = defaultStatusRetry.current();
+      if (retry) return retry.signedOut ? { state: 'signed-out' } : null;
+    }
     let read = accountStatusReads.get(key);
     if (!read) {
-      // Callers share one check per account (one agy at a time), each with its own deadline.
+      // Callers share the probe, its deadline, and a single retry decision.
       const options = accountDir ? { accountDir } : undefined;
       const sessionId = readModelSession(options);
       const fallbackPlan = rememberedPlans.get(key);
@@ -279,8 +308,10 @@ const handlers = {
         ...(fallbackPlan ? { fallbackPlan } : {}),
       };
       const probe = verificationUrls.has(key) ? probeVerification(key, accountDir) : null;
-      read = Promise.all([account.accountStatus(statusParams, options), probe])
-        .then(([result]) => {
+      let timeoutDelay;
+      const check = Promise.all([account.accountStatus(statusParams, options), probe])
+        .then(([result]) => result, () => null)
+        .then((result) => {
           if (accountStatusReads.get(key) !== read) return null;
           if (accountDir) {
             if (result && result.state === 'signed-in') {
@@ -291,19 +322,30 @@ const handlers = {
               signedInAccountDirs.delete(accountDir);
               rememberedPlans.delete(key);
             }
-          } else if (result && result.state === 'signed-out') {
-            rememberedPlans.delete('');
+          } else if (result?.state === 'signed-in') {
+            defaultStatusRetry.reset();
+          } else {
+            const signedOut = result?.state === 'signed-out';
+            defaultStatusRetry.fail(signedOut, timeoutDelay);
+            if (signedOut) rememberedPlans.delete('');
           }
           if (result && result.state === 'signed-out') verificationUrls.delete(key);
           const verificationUrl = result && result.state === 'signed-in' ? verificationUrls.get(key) : undefined;
           return verificationUrl ? { ...result, verification: { url: verificationUrl } } : result;
-        }, () => null)
+        })
         .finally(() => {
           if (accountStatusReads.get(key) === read) accountStatusReads.delete(key);
         });
+      // Keep the shared entry until ACP settles. The RPC can time out first,
+      // and a recycled worker still needs a retry delay for the unanswered probe.
+      read = accountDir ? check : withDeadline(check, ACCOUNT_STATUS_DEADLINE_MS, undefined).then(result => {
+        if (result !== undefined) return result;
+        if (accountStatusReads.get(key) === read) timeoutDelay = defaultStatusRetry.fail();
+        return null;
+      });
       accountStatusReads.set(key, read);
     }
-    return withDeadline(read, ACCOUNT_STATUS_DEADLINE_MS, null);
+    return accountDir ? withDeadline(read, ACCOUNT_STATUS_DEADLINE_MS, null) : read;
   },
   async accountLogin(params) {
     if (!params || params.harnessId !== HARNESS_ID) return { ok: false, error: 'unsupported' };
@@ -404,12 +446,16 @@ input.on('line', (line) => {
     return;
   }
   Promise.resolve()
-    .then(() => handler(request.params))
+    .then(() => handler(request.params, request.id, request.cindy))
     .then(
       (result) => {
         if (hasId) reply({ jsonrpc: '2.0', id: request.id, result });
       },
       (error) => {
+        if (error instanceof UsageTimeout) {
+          if (hasId) replyError(request.id, -32001, error.message, { reason: 'usage-timeout' });
+          return;
+        }
         process.stderr.write(`[agy-acp worker] ${request.method} failed: ${error && error.message ? error.message : error}\n`);
         if (hasId) replyError(request.id, -32603, `Antigravity ${request.method} failed`);
       },

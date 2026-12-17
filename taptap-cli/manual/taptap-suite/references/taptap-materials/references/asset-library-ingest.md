@@ -24,6 +24,8 @@
 
 询问顺序、生图边界和询问话术以 [materials 主手册](taptap-suite/references/taptap-materials/MANUAL.md)「素材来源优先级」为唯一正本，本节不另立清单；本 reference 只承接生图计划与校验的执行细节。
 
+玩家投稿作品使用 `image_gallery_work_series`，按[玩家投稿作品制作](taptap-suite/references/taptap-image-gallery/references/image-gallery-work-series.md)规划整组并交付本地成品。图集活动页素材按[图集素材生成与验收](taptap-suite/references/taptap-image-gallery/references/image-gallery-artwork.md)处理。活动页的上传槽位要求精确宽高，返回本域上传的 `upload_args`。
+
 截图有独立边界：
 
 - 不得根据文字描述生成新的游戏截图。
@@ -48,7 +50,7 @@ call_tool(name:"asset-library +ai-image-validate", args:{_positional:[".taptap/a
 
 `candidates/` 仅用于隔离待审核的本地候选文件；用户也可以使用其他合法的输出根目录，但不能把该目录解释成平台素材库目录或已上传状态。
 
-本地规则使用最小宽高和宽高比，不要求生成固定像素值；同时校验场景允许的格式和单文件大小。截图场景至少需要 3 张，且所有截图宽高比必须一致。真实游戏画面、透明背景、Logo、文字等内容约束属于人工复核项，校验结果会列出提醒，不会伪装成自动通过。
+游戏资料场景的本地规则使用最小宽高和宽高比，不要求生成固定像素值；同时校验场景允许的格式和单文件大小。截图场景至少需要 3 张，且所有截图宽高比必须一致。真实游戏画面、透明背景、Logo、文字等内容约束属于人工复核项，校验结果会列出提醒，不会伪装成自动通过。
 
 ## 边界与结果
 

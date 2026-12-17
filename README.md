@@ -45,6 +45,10 @@ permission gate.
 | --- | --- | --- | --- |
 | <img src="./cindy-antigravity-acp/icon.png" width="22" alt=""> | Antigravity | [`cindy-antigravity-acp`](./cindy-antigravity-acp) | Run Cindy tasks with the local agy CLI. Requires your own Google account. |
 | <img src="./dsh-acp/icon.png" width="22" alt=""> | DeepSeek Harness | [`dsh-acp`](./dsh-acp) | Run Cindy tasks with the local dsh CLI. Requires your own DeepSeek API key. |
+| <img src="./grok-acp/icon.png" width="22" alt=""> | Grok Harness | [`grok-acp`](./grok-acp) | Run Cindy tasks with the local official Grok CLI using your Cindy model providers and account pools. |
+| <img src="./kiro-acp/assets/icon.png" width="22" alt=""> | Kiro Harness for Cindy (Unofficial) | [`kiro-acp`](./kiro-acp) | Run local Cindy tasks with Kiro CLI on macOS. Requires your own Kiro account. |
+| <img src="./cindy-hooks/assets/icon.png" width="22" alt=""> | Cindy Hooks | [`cindy-hooks`](./cindy-hooks) | Asynchronously sends desktop lifecycle events to local commands on Windows, macOS and Linux for notifications, hardware and logs. Opt-in. |
+| <img src="./cindy-herdr/assets/icon.png" width="22" alt=""> | Herdr Console | [`cindy-herdr`](./cindy-herdr) | Console for local Herdr and tmux: inspect agent state, read panes, send input, and turn blocked/done events into Cindy notifications and automations; tmux works even without Herdr installed. For local terminals — use herdr-bridge to manage remote SSH machines and workspaces; opt-in |
 | <img src="./cindy-art/assets/icon.png" width="22" alt=""> | Art | [`cindy-art`](./cindy-art) | Image / short-video generation, with edits and restyling based on previously generated images |
 | <img src="./opendesign-trial/assets/icon.png" width="22" alt=""> | OpenDesign | [`opendesign-trial`](./opendesign-trial) | Session-owned HTML design previews, element annotations and manual editing using Cindy’s conversation model |
 | <img src="./cindy-github/assets/icon.png" width="22" alt=""> | GitHub | [`cindy-github`](./cindy-github) | Full GitHub workflow: issues / PRs / code review / Actions / releases |
@@ -53,6 +57,7 @@ permission gate.
 | <img src="./cindy-mermaid/assets/icon.jpg" width="22" alt=""> | Mermaid | [`cindy-mermaid`](./cindy-mermaid) | Mermaid diagram source normalization and common syntax fixes |
 | <img src="./cindy-ping/assets/icon.png" width="22" alt=""> | Cindy Ping | [`cindy-ping`](./cindy-ping) | Configurable desktop emote wheel and project, conversation or companion delivery; macOS 14+; manual install |
 | <img src="./cindy-notion/assets/icon.png" width="22" alt=""> | Notion | [`cindy-notion`](./cindy-notion) | Read/write Notion pages, databases, and knowledge bases |
+| <img src="./cindy-figma/assets/icon.png" width="22" alt=""> | Figma | [`cindy-figma`](./cindy-figma) | Paste a Figma link to inspect designs, generate UI code from layouts/styles, export PNG/JPG/SVG/PDF assets, check components, and manage comments with confirmation; opt-in |
 | <img src="./cindy-web-search/assets/icon.png" width="22" alt=""> | Web Search | [`cindy-web-search`](./cindy-web-search) | Public web search (Cindy AI by default; optional user-provided Brave / Tavily / DeepSeek key), plus reading any explicitly confirmed public HTTP(S) page with a Tavily or DeepSeek key |
 | <img src="./world-bank-open-data/assets/icon.png" width="22" alt=""> | World Bank Open Data | [`world-bank-open-data`](./world-bank-open-data) | Public country, economic, social, and development indicators with no API key; staged rollout |
 | <img src="./google-gmail/assets/icon.png" width="22" alt=""> | Gmail | [`google-gmail`](./google-gmail) | Search, read, and organize Gmail, create drafts, and send messages; host-managed OAuth |
@@ -67,10 +72,15 @@ permission gate.
 | <img src="./taptap-maker/assets/icon.png" width="22" alt=""> | TapTap Maker | [`taptap-maker`](./taptap-maker) | Account connection, project sync, builds, and official news tools |
 | <img src="./cindy-simulator/assets/icon.png" width="22" alt=""> | Device Simulator | [`cindy-simulator`](./cindy-simulator) | Cindy's official Device Simulator (built on open-source Baguette) with a private device set and live sidebar control; replaces the retired embedded simulator; marketplace install |
 | <img src="./ios-simulator/assets/icon.png" width="22" alt=""> | iOS Simulator | [`ios-simulator`](./ios-simulator) | Host-owned embedded workflow; Host-authorized fallback hands off the exact task and device to a named external workflow; staged rollout |
+| <img src="./slack/assets/icon.png" width="22" alt=""> | Slack | [`slack`](./slack) | Independently connect one or more Slack workspaces across computers (open Slack links, search messages/files, read channels/DMs/threads, view images, download/upload files, post messages, and react) without affecting Slack IM bot binding; opt-in |
 | <img src="./x-manager/assets/icon.png" width="22" alt=""> | X Manager | [`x-manager`](./x-manager) | Search X (Twitter) and post to it — xAI x_search with Grok-subscription / API-key fallback, posting via the official X API v2; currently in a targeted rollout |
 | <img src="./ntfy/assets/icon.png" width="22" alt=""> | ntfy | [`ntfy`](./ntfy) | Push notifications to your phone or desktop through your own ntfy server; the access token is stored by Cindy and sent only to that server; opt-in |
 | <img src="./decision-gate/assets/icon.png" width="22" alt=""> | Decision Gate | [`decision-gate`](./decision-gate) | Decides by your rules: picks a model when a new task starts and judges before an automation or routine runs whether it needs to |
 | <img src="./agentcompass/assets/icon.png" width="22" alt=""> | AgentCompass | [`agentcompass`](./agentcompass) | Hands independent work to the model that fits it: a model profiles the task through Cindy's quick-text channel (a Cindy account is required), the built-in AgentCompass engine picks harness, model and effort from the models this Cindy can run (capability fit only: no quota economy and no fast mode), starts an ordinary Cindy task with `bypassPermissions` (Claude) / `full-access` (Codex, Pi) in the parent project directory, and collects its exact result; opt-in |
+| <img src="./wecom/assets/icon.png" width="22" alt=""> | WeCom | [`wecom`](./wecom) | Connect a WeCom smart bot for contacts, messages, docs, sheets, smartsheets, calendar, meetings, to-dos, mail, Drive, URL direct reading, help invitations, and on-demand event-driven task follow-up with conflict detection; opt-in |
+| — | Evaluation Lab | [`eval-lab`](./eval-lab) | Run real-project model evaluations with isolated Orca Workers and independent Python graders (supports built-in models and local ACP plugin engines), author private questions from selected task excerpts with 3-way calibration, and export sanitized standalone HTML results; opt-in |
+| <img src="./model-probe/assets/icon.jpg" width="22" alt=""> | Model Probe | [`model-probe`](./model-probe) | Test models individually or in a confirmed batch from the bottom status bar. Each check sends a short message in an isolated hidden task and may use quota. Opt-in. |
+| <img src="./amap/assets/icon.png" width="22" alt=""> | Amap | [`amap`](./amap) | Search places and nearby POIs in China, compare multi-mode routes, pick fair meetup venues, and check live/forecast weather. Opt-in; requires an Amap Web Service key. |
 
 GitHub's default-off [optional CI recovery](docs/github-ci-retry.md) can recover
 confirmed transient failures when a contributor cannot rerun Actions.
@@ -210,13 +220,15 @@ merge a higher extension version to `main` to submit it for Google review and pu
 
 **Global package publishing is enabled; CN publishing remains removed.** The
 [`Global workflow`](./.github/workflows/publish-cindy-plugins-global.yml)
-submits changed plugins on pushes to `main` and all current plugins on manual
-dispatch from `main`. PR verification and its test artifacts remain separate from
-production publishing.
+submits eligible plugins for review when their packaged files change on `main`.
+Root files such as `NOTICE` never trigger a submission or version bump on their
+own. Frozen and withdrawn plugins remain excluded. At five or more candidates,
+CI asks maintainers to check the list. A reply is optional.
 
-Restoring the workflow does not automatically publish plugins merged during the
-maintenance pause. After confirming the Global service is ready, manually dispatch
-the workflow from `main` once to include those plugins.
+Automatic submission skips pushes with no valid comparison base or changes to
+every eligible plugin. To intentionally submit all eligible plugins, run the
+workflow manually on `main` with `publish_all` checked (off by default).
+PR test packages stay separate. Resuming after a pause does not trigger a backfill.
 Publishing uses GitHub Actions OIDC (audience `cindy-plugin`) and the protected
 Plugin Platform endpoint; it must not bypass review by calling Plugin Server
 directly. Platform creates pending releases for review.
@@ -421,7 +433,7 @@ to obtain a test package from CI; automated tests and CI packaging are the merge
 gates, while manual Cindy client testing is recommended for brand-new plugins or
 major host-capability integrations rather than a hard merge gate.
 
-`taptap-maker/vendor/taptap-maker/` ships the official `@taptap/maker@0.0.42`
+`taptap-maker/vendor/taptap-maker/` ships the official `@taptap/maker@0.0.46`
 with the plugin. When upgrading, replace the published npm package content
 wholesale and bump the plugin version accordingly. Preserve these reviewed Cindy
 compatibility patches until the official package includes equivalent fixes:

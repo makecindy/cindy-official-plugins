@@ -64,20 +64,28 @@ async function json(url, headers) {
 /** onBytes(received, total?) follows the transfer; total is the declared size or Content-Length. */
 async function download(url, origins, file, algorithm, digest, maxBytes, size, onBytes) {
   const response = await fetchOfficial(url, origins, 420000);
-  const declared = Number(response.headers.get('content-length'));
-  const total = size || (Number.isSafeInteger(declared) && declared > 0 && declared <= maxBytes ? declared : undefined);
+  const header = response.headers.get('content-length');
+  const declared = header === null ? undefined : Number(header);
+  if (size > maxBytes || declared > maxBytes) {
+    await response.body.cancel();
+    fail('package-too-large');
+  }
+  // Fetch decodes content-encoded responses; their wire length may differ from the file size.
+  const encoding = response.headers.get('content-encoding');
+  const total = size ?? ((!encoding || encoding === 'identity') && Number.isSafeInteger(declared) ? declared : undefined);
   const hash = createHash(algorithm);
   let received = 0;
   onBytes?.(0, total);
   await pipeline(response.body, async function* (chunks) {
     for await (const chunk of chunks) {
       received += chunk.byteLength;
-      if (received > maxBytes || (size && received > size)) fail('integrity');
+      if (received > maxBytes) fail('package-too-large');
+      if (total !== undefined && received > total) fail('integrity');
       hash.update(chunk);
       onBytes?.(received, total);
       yield chunk;
     }
-    if (!received || (size && received !== size) || hash.digest('hex') !== digest) fail('integrity');
+    if (!received || (total !== undefined && received !== total) || hash.digest('hex') !== digest) fail('integrity');
   }, createWriteStream(file, { flags: 'wx', mode: 0o600 }));
   return received;
 }

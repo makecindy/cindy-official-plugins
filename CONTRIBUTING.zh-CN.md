@@ -10,6 +10,9 @@
 
 ## 开始之前
 
+- 先读[插件设计理念](docs/plugin-design-principles.zh-CN.md)：把插件定位成 Cindy 的
+  眼睛（只读工具）、耳朵（静默 `routineEvents`）和手（安全写操作），默认不做自绘
+  卡片、多余界面和直接会话推送，把呈现方式与打扰节奏交给 Cindy 和伙伴。
 - 先读 [README.zh-CN.md](README.zh-CN.md)：仓库结构、插件清单、审查标准和发布流程
   都以它为准，本指南不重复维护副本。
 - 本仓库的源码、校验与发布契约由 `README.zh-CN.md`、本指南、`.tests/contracts/` 中固定
@@ -129,11 +132,12 @@ cd 163-mail && npm ci && npm run build
    Cindy 本体授权，在 PR 说明中写明 scope、平台批准与宿主发布状态。
 
 每个非草稿 PR 的 **Verify pull request** 会运行 Server/Desktop 交付契约、localization、
-provisioning、改动插件的定向测试与实际试打包。国内上传保持移除；合并或从 main
-手动触发后，海外向 Platform 提交待审包。
+provisioning、改动插件的定向测试与实际试打包。请在任务摘要中核对海外提审候选名单。
+PR 涉及至少 5 个可发插件时，检查清单会提醒确认，无需回复即可合并。
+只有插件自身的随包文件变化才会触发自动提审。全量提审须在 `main` 手动运行并勾选 `publish_all`。
 
 5. Review 完整 diff，确认没有凭证、无关生成文件或误提交的 `node_modules`。
-6. 等待 review；不要直接向 `main` 推送。合入后，变更包会提交到海外 Plugin Platform，
+6. 等待 review；不要直接向 `main` 推送。合入后，选中的包会提交到海外 Plugin Platform，
    批准后的 release 才会对兼容客户端可见。国内推包逻辑保持移除。
 7. 成对的双语文档必须同 PR 同步：改动 `README.md`、`CONTRIBUTING.md` 或任何有
    `.zh-CN` 对应版本的文档时，两份必须在同一个 PR 内一起更新，反之亦然。只改

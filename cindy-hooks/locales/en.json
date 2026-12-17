@@ -1,0 +1,13 @@
+{
+  "name": "Cindy Hooks",
+  "description": "Cindy Hooks · Global Event Notifications. Local commands on Windows, macOS and Linux receive task and engine events (async / observe-only). Slow or failed commands never block the agent. Exit codes report delivery status. Command output cannot change execution.",
+  "whenToUse": "Use on Windows, macOS or Linux to check event notifications, device sampling, the active hooks.json path and parse status, or to troubleshoot command delivery. The default file is .cindy-hooks/hooks.json in your home directory. You can choose another path in the panel.",
+  "mainView": {
+    "title": "Cindy Hooks · Global Event Notifications"
+  },
+  "tools": {
+    "hooks_status": {
+      "description": "Check the foreground session, device sampling, lifecycle events, the hooks.json path and read status, and command delivery."
+    }
+  }
+}

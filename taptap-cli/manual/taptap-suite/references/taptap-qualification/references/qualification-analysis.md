@@ -2,7 +2,15 @@
 
 ## 读取与能力判断
 
-先通过 identity 手册确认开发者和游戏，再读取命令 schema，调用 `qualification get-assessment`。结合 `app analyze-app-status` 查看资料问题，用 `app list-packages` 核对包体绑定。目标版本处于审核中或待发布时仍应分析该版本，不能因为它不可编辑而改查其他版本。
+确认开发者和游戏后，用 `qualification get-assessment --json` 查询本次资质要求和办理进度。一次评估覆盖这款游戏的各项材料。已有评估结果时，无需再调用 `get-status` 复核。部分结果也要保留，并指出具体哪些项目仍待确认。用户还问资料缺项时再查资料，问到绑定时再用 `app list-packages` 核对目标版本。审核中或待发布的版本仍按该版本分析。
+
+按当前保存的类型声明说明资质评估的依据。要说明实际绑定了哪些包体时，以 `current_bindings` 为准。没有绑定时，评估中的 `package_types` 可能来自声明。
+
+- 创建时已保存 H5 类型，首包上传前即可按实际声明查资质。同一游戏有多个 H5 版本时共用本次评估，扫描、绑定或提审时再核对具体版本。
+- 已声明 APK 和 Windows、只绑定 APK 时，分别说明已声明的平台和已绑定的平台。资质缺项以本次评估为准。用户问“再上 Windows 会怎样”时，用 `preview-assessment` 按两种类型一起试算材料要求。办理渠道和已生效的材料仍按当前记录说明。
+- 安卓商店页附带小游戏试玩时，保留 APK 主包，另用试玩槽位。`preview-assessment` 试算包体组合时可以指定类型，无法指定试玩槽位。规划阶段说明当前 APK 的资质，以及配置试玩后要重新查询的材料域。不要用 APK 加 `mini_app` 的类型试算断言试玩一定新增 ICP 备案、防沉迷或其他材料。
+- 同时规划 Windows 和商店页试玩时，只用 APK 和 Windows 试算双端材料，把试玩的增量单独列为待确认。已配置试玩时，查实际评估，按返回的办理域逐项说明。
+- 包体类型无法确认时仍可查询已知材料。只有本次创建回执明确为 `created:true`、`package_type_saved:false`，且保留了原选择时，才按[创建后补存流程](taptap-suite/references/taptap-qualification/references/qualification-draft.md)在同一游戏补存。只读查询不触发补存。
 
 `assessment` 的解释：
 
@@ -50,7 +58,7 @@
 
 每次分析资质或编辑判断依据时，使用同次 `qualification get-assessment` 核对包体联网检测。先读当前环境的 schema 和实际返回的 `data.result.assessment.package_network_status`，再核对适用的包体和已保存的联网声明。有适用的联网检测而声明为否或尚未填写时，分别说明当前资质清单和包体检测结果，询问开发者是否要更新联网声明。
 
-- `is_networked` 是汇总结果，`h5_networked` 和 `maker_networked` 分别是 H5 和 TapTap 制造的检测结果。任一项为 `true` 就有联网检测依据。按实际返回的来源向用户说明，例如“H5 包体检测到联网功能”。只有汇总项为 `true` 时报告“包体检测到联网功能”。检测结果不能定位具体文件、域名或登录功能。没有任何一项为 `true` 时，区分以下两种结果。无论哪种，填“否”都需要开发者确认游戏运行可完全离线。
+- `is_networked` 是汇总结果，`h5_networked` 和 `maker_networked` 分别是最新 H5 包和 TapTap 制造的检测结果。有多个 H5 版本时，只把这一信号归于最新 H5 包。当前绑定或拟提交的其他版本仍需单独核实。任一项为 `true` 就有联网检测依据。按实际返回的来源向用户说明，例如“最新 H5 包检测到联网功能”。只有汇总项为 `true` 时报告“包体检测到联网功能”。检测结果不能定位具体文件、域名或登录功能。没有任何一项为 `true` 时，区分以下两种结果。无论哪种，填“否”都需要开发者确认游戏运行可完全离线。
 
   | 汇总 | H5 | TapTap 制造 | 告知开发者 |
   | --- | --- | --- | --- |
@@ -116,7 +124,7 @@
 
 ## 发布目标
 
-读取 `assessment.declared_app_features.release_intent`。目标不明确时，询问用户准备开放预约、测试还是正式上线。咨询某个阶段时只说明该阶段的办理条件，不改草稿。实际目标为预约时，核对开发者认证或豁免；测试和正式上线时按完整适用清单检查。发布和提审仍按实际预检办理。
+读取 `assessment.declared_app_features.release_intent`。目标不明确时，询问用户准备开放预约、玩家测试（小范围邀请测试 / 公开测试）还是正式上线。咨询某个阶段时只说明该阶段的办理条件，不改草稿。实际目标为预约时，核对开发者认证或豁免；玩家测试和正式上线时按完整适用清单检查。发布和提审仍按实际预检办理。
 
 用户明确要求把发布目标保存为测试时，先检查 `schema qualification save-draft` 的 `app_features.release_intent`。支持时用同一游戏的最新快照预览以下变更，确认后按[纠正已填事实](#纠正已填事实)保存，再读 `declared_app_features.release_intent` 核对是否为 `testing`，说明本阶段的资质要求。预约和正式上线分别使用 `pre_registration` 和 `launch`。旧版接口缺少此字段时，说明当前只能按目标规划，跳过写入。
 
@@ -127,10 +135,10 @@
 }
 ```
 
-普通 Windows 游戏免费、离线且没有版号时，可先规划预约或心愿单（PC 页面显示“敬请期待”），再按实际准入开展免费限量测试。游戏仍是草稿时先读该版本、包体和可选分发状态。尚无可用测试包或准入未确认时，把开测列作后续计划。
+普通 Windows 游戏免费、离线且没有版号时，可先规划预约或心愿单（PC 页面显示“敬请期待”），再按实际准入开展免费小范围邀请测试。游戏仍是草稿时先读该版本、包体和可选分发状态。尚无可用测试包或准入未确认时，把开测列作后续计划。
 
-- 读 `platform-status` 的 `region_flag_pc` 可用选项。普通 Windows 游戏无已过审版号时，分发状态可选**开放试玩**，正式上线需要版号通过审核。只想展示游戏时，核对开发者认证或豁免、当前可选的“预约”或“敬请期待”，以及资料审核状态。个人开发者也按当前游戏的实际条件判断。[分发字段与门槛](taptap-suite/references/taptap-app-edit/references/app-edit-field-map.md#字段可见性与按平台--类型的条件渲染)
-- **免费封闭式或开放式测试**使用独立的测试计划。PC 免费测试不要求版号，仍要核对防沉迷、测试环境、版本和已有计划。限量封测先查 `get-test-plan-policy` 的准入、名额和时长，在发放资格时选择 Windows。不限量开放测试在创建计划时选择 Windows。付费测试另有版号和防沉迷要求。[测试计划流程](taptap-suite/references/taptap-test-plan/MANUAL.md) · [官方 PC 游戏上架指南](https://developer.taptap.cn/docs/pc-store/guide/document-guide/)
+- 读 `platform-status` 的 `region_flag_pc` 可用选项。普通 Windows 游戏无已过审版号时，分发状态可选**正式上线（试玩形式，底层值 4，页面展示【测试】标签）**；无版号不能选 0（直接正式上线），0 需要版号通过审核。只想展示游戏时，核对开发者认证或豁免、当前可选的“预约”或“敬请期待”，以及资料审核状态。个人开发者也按当前游戏的实际条件判断。[分发字段与门槛](taptap-suite/references/taptap-app-edit/references/app-edit-field-map.md#字段可见性与按平台--类型的条件渲染)
+- **免费小范围邀请测试或公开测试**使用独立的测试计划。PC 免费测试不要求版号，仍要核对防沉迷、测试环境、版本和已有计划。小范围邀请测试（CBT）先查 `get-test-plan-policy` 的准入、名额和时长，在发放资格时选择 Windows。公开测试（OBT）在创建计划时选择 Windows。付费测试另有版号和防沉迷要求。[测试计划流程](taptap-suite/references/taptap-test-plan/MANUAL.md) · [官方 PC 游戏上架指南](https://developer.taptap.cn/docs/pc-store/guide/document-guide/)
 
 ## H5 与创意工坊升级
 

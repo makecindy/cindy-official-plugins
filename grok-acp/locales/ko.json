@@ -1,0 +1,5 @@
+{
+  "name": "Grok Harness",
+  "description": "이 컴퓨터에 설치된 공식 Grok CLI와 Cindy 모델 공급자로 작업을 실행합니다.",
+  "whenToUse": "로컬 Grok CLI 하네스와 Cindy 모델 공급자를 조합해 작업을 실행할 때 사용합니다."
+}

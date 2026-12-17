@@ -8,14 +8,32 @@ import { selectEvents } from './lib/actions-rule.mjs';
 
 const stateDir = process.env.CINDY_PR_STATE_DIR?.trim() || path.join(os.homedir(), '.cache', 'cindy-pr');
 const cardId = process.argv[2];
+// One budget for the whole serial read, well inside the hook's 45s limit, so a
+// hanging request still leaves time to stop gh, run a custom rule and save retryAt.
+const OBSERVE_BUDGET_MS = Number(process.env.CINDY_ACTIONS_OBSERVE_TIMEOUT_MS) || 35_000;
+const REQUEST_TIMEOUT_MS = 15_000;
 
 function status(row) {
   return row.status === 'completed' ? row.conclusion : row.status;
 }
 
+// Repository events only ring the doorbell. A complete batch whose events all
+// name other commits cannot change this run, so it needs no GitHub read.
+function otherCommitsOnly(webhook, sha) {
+  const events = webhook && Array.isArray(webhook.events) ? webhook.events : [];
+  return events.length > 0 && !webhook.omitted && events.every(event =>
+    typeof event?.headSha === 'string' && event.headSha !== '' && event.headSha.toLowerCase() !== sha.toLowerCase());
+}
+
 async function observe(checkpoint) {
   const target = 'https://api.github.com/repos/' + checkpoint.repo + '/actions/runs/' + checkpoint.runId;
-  const get = address => ghJson(address, { retries: 0, fatalExit: false, includeHeaders: true });
+  const deadline = Date.now() + OBSERVE_BUDGET_MS;
+  const get = address => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error('Observation timed out');
+    return ghJson(address, { retries: 0, fatalExit: false, includeHeaders: true,
+      timeoutMs: Math.min(REQUEST_TIMEOUT_MS, Math.ceil(remaining)) });
+  };
   const run = await get(target);
   if (run.id !== checkpoint.runId || run.head_sha?.toLowerCase() !== checkpoint.sha.toLowerCase() ||
       !Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) throw new Error('Unknown run');
@@ -66,6 +84,11 @@ async function applySubscription(checkpoint, payload) {
   record.uncertain = (record.uncertain || []).filter(event => !handled.has(event.id));
   record.attempts ||= {};
   for (const id of handled) delete record.attempts[id];
+  // Retries and undecided candidates still use this round.
+  if (!diagnostic && !record.allowed.length && !(record.undecided || []).length &&
+      !(checkpoint.pendingEvents || []).length && otherCommitsOnly(payload.webhook, checkpoint.sha)) {
+    return [2, 'unrelated event'];
+  }
   try {
     const rest = readSharedRateLimit(stateDir, now, 'rest');
     if (rest) return [2, 'REST backoff until ' + new Date(rest.until).toISOString()];

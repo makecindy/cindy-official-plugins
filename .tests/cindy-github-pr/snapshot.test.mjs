@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import nodeTest from 'node:test';
 
@@ -48,6 +48,9 @@ if [ "$1" = pr ] && [ "$2" = view ]; then cat "$d/resp-prview.json"; exit 0; fi
 if [ "$1" = api ] && [ "$2" = graphql ]; then
   q=""
   for a in "$@"; do case "$a" in query=*) q="$a" ;; esac; done
+  if [ -n "$CINDY_PR_FIX_NUMBER" ]; then
+    case "$q" in *"fix: pullRequest(number: $CINDY_PR_FIX_NUMBER)"*) ;; *) exit 1 ;; esac
+  fi
   case "$q" in
     *viewer*) ;;
     *checkRunCountsByState*) cat "$d/resp-probe.json"; exit 0 ;;
@@ -77,15 +80,65 @@ exit 1
     write('resp-rules.json', data.rules ?? []);
     fs.writeFileSync(path.join(root, 'resp-rules-error'), data.rulesError ?? '');
     write('resp-prview.json', { headRefOid: data.checkHead, statusCheckRollup: data.rollup ?? [{ __typename: 'CheckRun', name: 'PR check', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
-    write('resp-graphql.json', { data: { viewer: { login: 'me' }, repository: { pullRequest: data.pr } } });
-    write('resp-probe.json', { data: { repository: { pullRequest: data.pr } } });
+    write('resp-graphql.json', { data: { viewer: { login: 'me' }, repository: { pullRequest: data.pr, fix: data.fix } } });
+    write('resp-probe.json', { data: { repository: { pullRequest: data.pr, fix: data.fix } } });
     write('resp-compare.json', { status: data.comparison });
-    write('resp-rest.json', { base: { sha: data.restBase ?? 'old-base' }, head: { sha: data.restHead }, mergeable: true, state: 'open', html_url: 'https://github.com/acme/game/pull/54' });
+    write('resp-rest.json', { base: { sha: data.restBase ?? 'old-base' }, head: { sha: data.restHead }, mergeable: Object.hasOwn(data, 'restMergeable') ? data.restMergeable : true, state: 'open', html_url: 'https://github.com/acme/game/pull/54' });
     return JSON.parse(execFileSync(process.execPath, [script, 'https://github.com/acme/game/pull/54', ...(data.args ?? [])], {
-      env: { ...process.env, PATH: `${root}${path.delimiter}${process.env.PATH}`, QUEUE_FIXTURE_DIR: root }, encoding: 'utf8',
+      env: { ...process.env, PATH: `${root}${path.delimiter}${process.env.PATH}`, QUEUE_FIXTURE_DIR: root, CINDY_PR_FIX_NUMBER: String(data.fix?.number ?? '') }, encoding: 'utf8',
     }));
   };
 }
+
+test('outdated unresolved threads are cleanup hints, never verdict blockers', t => {
+  const run = fixture(t);
+  const thread = (id, isOutdated, isResolved, comments = []) => ({
+    id, isOutdated, isResolved, path: 'example.js', comments: { nodes: comments },
+  });
+  const abandoned = thread('outdated', true, false, [
+    { id: 'review', author: { login: 'bot', __typename: 'Bot' } },
+    { id: 'fix', author: { login: 'contributor', __typename: 'User' }, url: 'https://github.com/example/repo/pull/54#discussion_r1' },
+  ]);
+  for (const mergeStateStatus of ['BLOCKED', 'CLEAN']) {
+    const pr = { mergeStateStatus, reviewDecision: 'APPROVED', timelineItems: { nodes: [] } };
+    const baseline = run(pr);
+    const result = run({ ...pr, reviewThreads: { nodes: [abandoned, thread('closed', true, true)] } });
+    assert.equal(result.verdict, mergeStateStatus === 'BLOCKED' ? 'BLOCKED_HUMAN' : 'READY');
+    assert.equal(result.verdict, baseline.verdict);
+    assert.deepEqual(result.blockers, baseline.blockers);
+    assert.equal(result.reviewThreads.unresolvedCount, 0);
+    assert.equal(result.reviewThreads.outdatedUnresolvedCount, 1);
+    assert.deepEqual(result.cleanup.outdatedUnresolvedThreads, [
+      { id: 'outdated', path: 'example.js', lastAuthor: 'contributor', lastAuthorIsBot: false,
+        url: 'https://github.com/example/repo/pull/54#discussion_r1' },
+    ]);
+    assert.deepEqual(baseline.cleanup.outdatedUnresolvedThreads, []);
+  }
+  const active = run({ mergeStateStatus: 'BLOCKED', timelineItems: { nodes: [] },
+    reviewThreads: { nodes: [abandoned, thread('active', false, false)] } });
+  assert.equal(active.verdict, 'NEEDS_WORK');
+  assert.ok(active.blockers.includes('unresolved_review_threads'));
+  assert.deepEqual(active.cleanup.outdatedUnresolvedThreads.map(t => t.id), ['outdated']);
+});
+
+test('live conflict wins over stale REST and a fix is scoped to this base in both reads', t => {
+  const run = fixture(t);
+  const pr = { timelineItems: { nodes: [] }, mergeable: 'CONFLICTING' };
+  assert.ok(run(pr).blockers.includes('merge_conflict'));
+  const unknown = run({ ...pr, mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }, 'ahead', { restMergeable: false });
+  assert.ok(unknown.blockers.includes('mergeability_pending'));
+  assert.ok(!unknown.blockers.includes('merge_conflict'));
+  for (const mergeStateStatus of ['CLEAN', 'BLOCKED', 'BEHIND']) {
+    const known = run({ ...pr, mergeable: 'MERGEABLE', mergeStateStatus }, 'ahead', { restMergeable: null });
+    assert.equal(known.mergeable, true);
+    assert.ok(!known.blockers.includes('mergeability_pending'));
+  }
+  for (const args of [[], ['--probe']]) {
+    const fix = { number: 23, merged: true, baseRefName: 'main' };
+    assert.equal(run(pr, 'ahead', { args, fix }).mergedFix, 23);
+    assert.equal(run(pr, 'ahead', { args, fix: { ...fix, baseRefName: 'other' } }).mergedFix, undefined);
+  }
+});
 
 test('base movement uses the live ref in both probe and full snapshot despite a stale REST base', t => {
   const run = fixture(t);
@@ -157,6 +210,23 @@ test('full snapshot: a long review thread keeps its first comment and says how m
   assert.equal(snap.reviewThreads.commentsOmitted, 14);
 });
 
+test('full snapshot: every remark keeps the repository role GitHub reports for its author', t => {
+  const run = fixture(t);
+  const at = '2026-11-03T00:00:00Z';
+  const remark = (id, authorAssociation) => ({ id, databaseId: 1, author: { login: id, __typename: 'User' }, authorAssociation, body: '@me', createdAt: at, updatedAt: at, url: '' });
+  const snap = run({
+    comments: { totalCount: 1, nodes: [remark('top', 'MEMBER')] },
+    reviews: { totalCount: 1, nodes: [{ ...remark('review', 'COLLABORATOR'), state: 'COMMENTED', submittedAt: at, commit: { oid: 'head-sha' } }] },
+    reviewThreads: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{
+      id: 'T1', isResolved: false, isOutdated: false, path: 'a.js', line: 1, originalLine: 1,
+      firstComment: { nodes: [remark('inline', 'OWNER')] }, comments: { totalCount: 2, nodes: [remark('inline', 'OWNER'), remark('reply', undefined)] },
+    }] },
+  });
+  assert.equal(snap.comments[0].authorAssociation, 'MEMBER');
+  assert.equal(snap.reviews[0].authorAssociation, 'COLLABORATOR');
+  assert.deepEqual(snap.reviewThreads.nodes[0].comments.map(c => c.authorAssociation), ['OWNER', null]);
+});
+
 test('full snapshot: terminal status wins over historical failure', t => {
   const run = fixture(t);
   assert.equal(run({ merged: true, closed: true }).verdict, 'MERGED_CLEANUP_READY');
@@ -225,6 +295,35 @@ process.exitCode = 1;
     });
     assert.equal(result.status, 1);
     assert.match(result.stderr, new RegExp(`\\[gh-rate-limit\\] retryAt=${retryAt * 1000}`));
+  }
+});
+
+test('anonymous GraphQL 403 is a sign-in failure, not a shared PR quota', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-anonymous-graphql-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/sh\nprintf "%s" "$GH_RESPONSE"\nprintf "%s" "$GH_ERROR" >&2\nexit 1\n', { mode: 0o755 });
+  const moduleUrl = new URL('../../cindy-github/skills/pr/scripts/lib/gh.mjs', import.meta.url).href;
+  const message = 'API rate limit exceeded. Authenticated requests get a higher rate limit.';
+  for (const [limit, detail, expected] of [
+    ['0', 'API rate limit exceeded', 'auth'],
+    [null, message, 'auth'],
+    ['5000', 'API rate limit exceeded', 'rate-limit'],
+  ]) {
+    const headers = ['HTTP/2.0 403 Forbidden', 'X-RateLimit-Remaining: 0'];
+    if (limit !== null) headers.push('X-RateLimit-Limit: ' + limit);
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e',
+      `import { ghGraphQL } from ${JSON.stringify(moduleUrl)}; await ghGraphQL('query{}', {}, { includeHeaders: true });`], {
+      encoding: 'utf8', env: {
+        ...process.env, PATH: dir + path.delimiter + process.env.PATH,
+        GH_RESPONSE: limit === null ? '' : headers.concat('', '{}').join('\r\n'),
+        GH_ERROR: 'gh: ' + detail + ' (HTTP 403)',
+      },
+    });
+    assert.equal(result.status, 1);
+    const plan = snapshotFailurePlan({ code: result.status, stderr: result.stderr }, null, Date.now());
+    assert.equal(plan.diagnosis.kind, expected, result.stderr);
+    assert.equal(plan.rateLimited, expected === 'rate-limit');
+    assert.equal(result.stderr.includes('[gh-rate-limit]'), expected === 'rate-limit');
   }
 });
 
@@ -369,11 +468,51 @@ test('checks keep only the latest run per name, carry required flags, and the pr
   assert.equal(snap.checksSummary.failed, 1, 'the re-run replaced the cancelled verify');
 
   const probe = run({
-    isDraft: false, mergeable: 'MERGEABLE', comments: { totalCount: 2, nodes: [{ updatedAt: 'c2' }] },
-    reviews: { totalCount: 0, nodes: [] }, reviewThreads: { totalCount: 1 }, baseRef: { target: { oid: 'base-sha' } },
+    isDraft: false, mergeable: 'MERGEABLE', updatedAt: 'u1',
+    comments: { totalCount: 2, nodes: [{ updatedAt: 'c2' }] },
+    reviews: { totalCount: 0, nodes: [] }, reviewThreads: { totalCount: 1 },
+    reviewRequests: { totalCount: 1 },
+    baseRef: { target: { oid: 'base-sha' } },
     commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { checkRunCountsByState: [{ state: 'SUCCESS', count: 3 }, { state: 'QUEUED', count: 0 }] } } } }] },
   }, 'ahead', { args: ['--probe'] });
-  assert.deepEqual(probe, { status: 'OPEN false MERGEABLE head-sha  SUCCESS:3 ', remarks: '2 c2 0  1 0', base: 'base-sha' });
+  assert.deepEqual(probe, { status: 'OPEN false MERGEABLE head-sha  SUCCESS:3 ', remarks: '2 c2 0  1 0 u1 1', base: 'base-sha' });
+});
+
+test('snapshot preserves review updatedAt, extracts requestedReviewerBots, and probe detects updatedAt/reviewRequest changes', t => {
+  const run = fixture(t);
+  const pr = {
+    updatedAt: '2026-10-17T10:10:00Z',
+    reviews: {
+      totalCount: 1,
+      nodes: [{
+        id: 'R1',
+        author: { login: 'alice', __typename: 'User' },
+        state: 'COMMENTED',
+        body: 'Edited review body',
+        submittedAt: '2026-10-17T10:00:00Z',
+        updatedAt: '2026-10-17T10:05:00Z',
+        url: 'https://gh/R1',
+        commit: { oid: 'head-sha' },
+      }],
+    },
+    reviewRequests: {
+      totalCount: 3,
+      nodes: [
+        { requestedReviewer: { __typename: 'Bot', login: 'copilot-pull-request-reviewer' } },
+        { requestedReviewer: { __typename: 'User', login: 'coderabbitai[bot]' } },
+        { requestedReviewer: { __typename: 'User', login: 'bob' } },
+      ],
+    },
+    timelineItems: { nodes: [] },
+  };
+  const snap = run(pr, 'ahead', { rollup: [] });
+  assert.equal(snap.reviews[0].updatedAt, '2026-10-17T10:05:00Z');
+  assert.deepEqual(snap.requestedReviewerBots, ['coderabbitai', 'copilot-pull-request-reviewer']);
+  const p1 = run(pr, 'ahead', { args: ['--probe'] });
+  const p2 = run({ ...pr, updatedAt: '2026-10-17T10:12:00Z' }, 'ahead', { args: ['--probe'] });
+  const p3 = run({ ...pr, reviewRequests: { totalCount: 2, nodes: [] } }, 'ahead', { args: ['--probe'] });
+  assert.notEqual(p1.remarks, p2.remarks, 'editing an earlier comment or thread bumps PR updatedAt in probe');
+  assert.notEqual(p1.remarks, p3.remarks, 'changing reviewRequests bumps probe');
 });
 
 test('required inventory: missing checks wait, rules change, unknown stays unknown', t => {
@@ -1159,5 +1298,89 @@ process.exit(1);
     assert.equal(calls.filter((line) => line.startsWith('api graphql')).length, 1, 'must execute only one GraphQL call');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+nodeTest('hung gh calls time out deterministically without retrying and classify as timeout', { skip: process.platform === 'win32' ? 'POSIX-only: fake gh shim' : false }, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-gh-timeout-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const callsFile = path.join(dir, 'calls.log');
+  fs.writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+printf '%s\\n' "$*" >> ${JSON.stringify(callsFile)}
+if [ "$1" = "--version" ] && [ "$HANG_ON" != "version" ]; then
+  echo "gh version 2.74.0"
+  exit 0
+fi
+exec sleep 60
+`, { mode: 0o755 });
+
+  const envBase = {
+    ...process.env,
+    PATH: `${dir}${path.delimiter}${process.env.PATH}`,
+    CINDY_GH_TIMEOUT_MS: '600',
+  };
+
+  // 1. Hung `gh api` fails fast once (no retry) and classifies as timeout.
+  fs.writeFileSync(callsFile, '');
+  const apiRes = spawnSync(process.execPath, [script, 'https://github.com/acme/game/pull/91'], {
+    env: { ...envBase, HANG_ON: 'api' },
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  assert.equal(apiRes.status, 2, `expected exit 2, got ${apiRes.status}: ${apiRes.stderr}`);
+  assert.match(apiRes.stderr, /timed out after 600ms/i);
+  const apiCalls = fs.readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean);
+  assert.equal(apiCalls.filter(line => line.startsWith('api ')).length, 1, 'timed-out gh api call must not retry');
+  const apiPlan = snapshotFailurePlan({ code: apiRes.status, stderr: apiRes.stderr }, null, Date.now(), 3);
+  assert.equal(apiPlan.diagnosis.kind, 'timeout');
+  assert.equal(apiPlan.block, false, 'first timeout stays within --max-snapshot-failures=3 tolerance');
+
+  // 2. Hung `gh --version` classifies as timeout (not missing binary).
+  fs.writeFileSync(callsFile, '');
+  const versionRes = spawnSync(process.execPath, [script, 'https://github.com/acme/game/pull/91', '--probe'], {
+    env: { ...envBase, HANG_ON: 'version' },
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  assert.equal(versionRes.status, 2);
+  assert.match(versionRes.stderr, /gh --version timed out after 600ms/i);
+  assert.doesNotMatch(versionRes.stderr, /binary not found/i);
+  assert.equal(snapshotFailurePlan({ code: versionRes.status, stderr: versionRes.stderr }, null, Date.now(), 3).diagnosis.kind, 'timeout');
+});
+
+nodeTest('cancelling or group-killing a check leaves no gh running and starts no further request', { skip: process.platform === 'win32' ? 'POSIX-only: fake gh shim' : false }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-gh-cancel-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pids = path.join(dir, 'pids.log');
+  fs.writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "gh version 2.74.0"; exit 0; fi
+echo $$ >> ${JSON.stringify(pids)}
+exec sleep 30
+`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, CINDY_GH_TIMEOUT_MS: '20000' };
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const until = async (check) => {
+    for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 25));
+    assert.ok(check(), 'condition not reached within 5s');
+  };
+  const started = () => fs.existsSync(pids) ? fs.readFileSync(pids, 'utf8').trim().split('\n').map(Number).filter(Boolean) : [];
+  const gate = path.join(path.dirname(script), 'pr-heartbeat-gate.mjs');
+  const url = 'https://github.com/acme/game/pull/91';
+  for (const [args, signal, group] of [
+    [[script, url], 'SIGTERM', false],
+    [[script, url], 'SIGINT', false],
+    [[gate, url, '--state-dir', path.join(dir, 'state')], 'SIGTERM', false],
+    [[gate, url, '--state-dir', path.join(dir, 'group-state')], 'SIGKILL', true],
+  ]) {
+    fs.rmSync(pids, { force: true });
+    const child = spawn(process.execPath, args, { env, stdio: 'ignore', detached: group });
+    t.after(() => { child.kill('SIGKILL'); started().forEach((pid) => alive(pid) && process.kill(pid, 'SIGKILL')); });
+    const exited = new Promise((resolve) => child.once('exit', (code, sig) => resolve({ code, sig })));
+    await until(() => started().length === 1);
+    const [ghPid] = started();
+    process.kill(group ? -child.pid : child.pid, signal);
+    assert.equal((await exited).sig, signal);
+    await until(() => !alive(ghPid));
+    assert.equal(started().length, 1, `${signal}: cancellation must not start another request`);
   }
 });

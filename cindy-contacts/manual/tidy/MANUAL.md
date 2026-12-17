@@ -4,7 +4,7 @@
 
 ## 每轮必做
 
-1. `maintenance({action:"begin"})`，按用户指定的 scope；默认 `recent`。以返回的各来源 `from` / `to` 为准。复用 `previous_sources` 中成功的路径；实际增量查询即完成可读性检查，不再另做一轮探测。首次配置或路径失效才找替代，不安装插件、改设置或替用户登录。通过 `action:"sources"` 报告实际状态。
+1. `maintenance({action:"begin"})`，按用户指定的 scope；默认 `recent`。以返回的各来源 `from` / `to` 为准。同一平台复用 `previous_sources` 中成功的路径；实际增量查询即完成可读性检查，不再另做一轮探测。但 **`im` 下的不同聊天平台（如飞书、微信插件 `cindy-wechat-groups`、iMessage、Slack）互为独立平台，不能因为飞书可用就跳过已安装的微信或其他聊天插件**。首次配置或路径失效才找替代，不安装插件、改设置或替用户登录。通过 `action:"sources"` 报告实际状态。
 2. **先查轻量索引**：只取 ID、时间、参与人、主题、短摘要和分页信息。按 `sources[].how` 读本次窗口；不要先读取整封邮件、历史线程或附件。未知真人也要判定，不能只查已有联系人。
 3. **正文前批量排重**：`maintenance({action:"filter",source,account,refs})`，每批最多 100 条。account 是稳定的服务商和账号标识；邮件用 message id，聊天用消息 id，可变日程用 event id + revision。只处理返回的 `unseen`；filter 不会标记完成。没有未处理项的来源直接收尾。
 4. 仅为无法从索引判断的候选读取必要正文。确认纯营销、机器人或无关通知后可批量 `ack`（参数同 filter）。有真实往来时，**首次写入前**读下方详细规则；按人聚合，新建前查重，每人 `get({id,compact:true})` 一次，只保存有实质变化的字段。每条 record 带同一个 account，channel 对应 filter 的 source。该内容涉及的全部人物都完成 record 和必要的 save 后才 ack；未完成、失败、人数超限的不能 ack。只整理某个人的任务不能代替全局确认。

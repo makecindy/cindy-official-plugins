@@ -16,6 +16,7 @@
       syncConflict: '两台电脑上的联系人合并发生冲突。请先撤销其中一次合并，再重新同步；本机资料已保留。',
       syncVersion: '同步版本不兼容。请更新两台电脑上的通讯录插件后重试；本机资料已保留。',
       syncInvalid: '同步记录无法读取。请保留本机通讯录，检查插件更新后再试。', syncLimit: '通讯录超过单次同步上限，本机资料已保留。',
+      syncKeyMismatch: '对方电脑的加密同步密钥已变化，请重启或重新登录两台电脑的 Cindy 后再试；本机资料已保留。',
       syncError: '这次没同步完，Cindy 会自动接着同步，本机资料都在。',
       syncPeerOff: '另一台电脑还没开启通讯录同步。', syncProgress: (p) => `正在同步 ${p}%…`,
 
@@ -32,7 +33,7 @@
       days: '第一次读最近', daysOpt: (d) => `${d} 天`,
       daysHint: '只影响第一次整理。想要更早的，可以在人物页「往来」里往前补。',
       sources: '读哪些来源',
-      src: { mail: '邮件', calendar: '日历', im: '消息（飞书、iMessage 等）', cindy: 'Cindy 对话（只有每天自动整理能读）', github: 'GitHub（只用来补全资料）' },
+      src: { mail: '邮件', calendar: '日历', im: '消息（飞书、微信、iMessage 等）', cindy: 'Cindy 对话（只有每天自动整理能读）', github: 'GitHub（只用来补全资料）' },
       state: { ok: '能读', missing: '没装插件', unauthorized: '没连接账号', unavailable: '这次用不了', error: '出错了', skipped: '跳过' },
       sourcesHint: '用已装的插件、本机命令行工具和能直接读的数据；都读不到的会跳过，并写明原因。',
       mac: 'macOS 通讯录', macSync: '每天和 macOS 通讯录对一次账（不用 AI）', macSyncHint: '只在你导入过一次后生效；只读，不改 Mac 通讯录。',
@@ -51,6 +52,7 @@
       syncConflict: 'Conflicting contact merges on two computers. Undo one merge, then sync again. Local data is preserved.',
       syncVersion: 'Sync versions are incompatible. Update the Contacts plugin on both computers, then retry. Local data is preserved.',
       syncInvalid: 'Could not read the sync record. Keep the local contacts and check for a plugin update.', syncLimit: 'The address book exceeds the transfer limit. Local contacts are preserved.',
+      syncKeyMismatch: 'The other computer’s sync encryption key changed. Restart or sign in again on both computers, then retry. Local data is preserved.',
       syncError: 'This sync did not finish. Cindy keeps trying on its own; your local contacts are safe.',
       syncPeerOff: 'Contacts sync is not turned on on the other computer yet.', syncProgress: (p) => `Syncing ${p}%…`,
 
@@ -67,7 +69,7 @@
       days: 'First run reads', daysOpt: (d) => `${d} days`,
       daysHint: 'Only affects the first tidy-up. Go further back from a person’s Exchanges tab.',
       sources: 'Sources',
-      src: { mail: 'Mail', calendar: 'Calendar', im: 'Chats (Feishu, iMessage, etc.)', cindy: 'Cindy chats (daily tidy-up only)', github: 'GitHub (profile details only)' },
+      src: { mail: 'Mail', calendar: 'Calendar', im: 'Chats (Feishu, WeChat, iMessage, etc.)', cindy: 'Cindy chats (daily tidy-up only)', github: 'GitHub (profile details only)' },
       state: { ok: 'readable', missing: 'not installed', unauthorized: 'not connected', unavailable: 'not available', error: 'error', skipped: 'skipped' },
       sourcesHint: 'Uses installed plugins, command-line tools and data this Mac can read; sources it cannot read are skipped with the reason shown.',
       mac: 'macOS Contacts', macSync: 'Reconcile with macOS Contacts daily (no AI)', macSyncHint: 'Starts after your first import; read-only, never changes Mac Contacts.',
@@ -170,7 +172,17 @@
         // 只说用户能看懂、需要知道的：真要用户处理的（合并冲突、版本、对方没开）单独说，其余插件自己重试，不把内部报错抛给用户。
         const p = ds.progress && ds.progress.total ? Math.floor((ds.progress.done / ds.progress.total) * 100) : null;
         const status = ds.phase === 'syncing' && p !== null ? T.syncProgress(p) : T.syncState[ds.phase] || T.syncState.waiting;
-        const errorText = error => !error ? '' : error.code === 'SYNC_MERGE_CONFLICT' ? T.syncConflict : error.code === 'SYNC_VERSION' ? T.syncVersion : error.code === 'SYNC_PEER_DISABLED' ? T.syncPeerOff : error.code === 'SYNC_LIMIT' ? T.syncLimit : error.code === 'SYNC_CORRUPT' ? T.syncInvalid : T.syncError;
+        const errorText = error => {
+          if (!error) return '';
+          const base = error.code === 'SYNC_MERGE_CONFLICT' ? T.syncConflict
+            : error.code === 'SYNC_VERSION' ? T.syncVersion
+            : error.code === 'SYNC_PEER_DISABLED' ? T.syncPeerOff
+            : error.code === 'SYNC_LIMIT' ? T.syncLimit
+            : error.code === 'SYNC_CORRUPT' ? T.syncInvalid
+            : error.code === 'SYNC_KEY_MISMATCH' ? T.syncKeyMismatch
+            : T.syncError;
+          return error.code ? `${base} (${error.code})` : base;
+        };
         h += `<button class="pill" type="button" id="syncNow"${ds.phase === 'syncing' ? ' disabled' : ''}>${esc(T.syncNow)}</button><p class="status">${esc(status)}</p>`;
         for (const peer of ds.peers || []) {
           if (!peer.phase) continue;

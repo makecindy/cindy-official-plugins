@@ -4,6 +4,10 @@
 
 # 插件编写与迁移参考
 
+在选型 Manifest 字段或画界面之前，请先读[插件设计理念](plugin-design-principles.zh-CN.md)：
+优先给 Cindy 装上眼睛（只读工具）、耳朵（静默 `routineEvents`）和手（安全执行工具），
+而不是在聊天里再造一个带卡片和通知刷屏的独立软件。
+
 本文供任何 coding Agent、编辑器或人工开发者使用，不依赖 Cindy Forge 或特定 harness。
 最小目录、完整入门 Manifest 与包格式见 [README](../README.zh-CN.md#本地开发)；
 官方仓发布要求见 [贡献指南](../CONTRIBUTING.zh-CN.md)。本文补充迁移映射与常用运行时调用。
@@ -172,12 +176,15 @@ v2 和 v3 均接受 `true`、`false`；省略或设为 `true` 时按原有能力
 
 ## 版本与安装事实
 
+- `schemaVersion: 3` 清单必须声明 `minCindyVersion`；它用于分发和版本选择，不是运行时支持证明。
+- 新版 `ghost.json` 的编辑器检查可使用公开版本 v3.11.0 的 [TypeScript 声明](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.11.0/ghost.d.ts) 和 [JSON Schema](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.11.0/ghost.schema.json)。Schema 只校验结构；打包和安装还会检查包内文件、字段引用、字节数和宿主批准。
 - Agent 应根据这个插件依赖的清单格式、Host 接口及正式稳定版或 Beta 版发布证据确定
   `minCindyVersion`。仅沿用 v2 包的旧值不一定正确；代码已合入也不等于已发布。
   README 的 `1.2.3` 是占位示例，仓库不规定统一客户端版本下限。
 - 当前官方仓 CI 要求新插件和包内容变化的插件使用 v3；描述、图标、包内文档也算
-  包内容。公共随包的 LICENSE/NOTICE/TRADEMARKS 文件变化会影响全部插件；根目录
-  README、本文或 CI 文件本身不进入插件包，不触发插件迁移。
+  包内容。根目录的 `LICENSE`、`NOTICE`、`TRADEMARKS.md`、`TRADEMARKS.zh-CN.md`
+  随各插件下次发版打包。只改根目录文件或被 `export-ignore` 排除的文件不会自动提审或
+  递增版本号。PR 验证仍会测试目录内有变化的插件。
 - 官方仓常规更新可以保留源码 `ghost.json.version`。`main` 上的
   [官方打包脚本](../.github/scripts/package-plugin.sh) 会计算递增的 patch 版本并写入归档。
   源码版本不得低于 `main`，明确发布 minor 或 major 时手动填写版本。Server 使用归档内版本。
@@ -191,6 +198,13 @@ v2 和 v3 均接受 `true`、`false`；省略或设为 `true` 时按原有能力
   使用时的 Agent 授权、登录、配置凭证和用户选择目录仍是独立步骤。
 - 包内 Manifest 应准确描述插件贡献项和自主 Host 使用；不要另造“市场摘要是实际包
   能力上限”的安装门禁。实际使用按 Host 支持、凭证边界和既有运行时授权处理。
+
+### 安装策略不写在插件包里
+
+- `defaultInstall`、`installAudience`、`visibilityAudience` 是服务端和平台策略字段，不是 `ghost.json` 字段。写进清单会被当作未知扩展保留，但不会触发默认安装或改变可见范围。
+- 首次发布默认 `defaultInstall=false`。公开市场的默认安装由具备 `plugin.write` 权限的运营配置；组织插件由组织管理员在企业后台按成员、部门等条件配置。插件包只提供版本和能力，不能决定自己是否默认安装。
+- 官方仓的默认下发范围由仓库根目录 `provisioning.json` 的 audience 决定；新增或调整插件时同步更新该条目，见 README。
+- 首次安装会列出插件声明的权限并由用户确认；更新只在权限变多时再次确认，权限未变多的市场更新可静默完成。本地 `.cindy` 不自动更新；`defaultInstall` 下发的受信任安装不弹首次确认。
 
 ## 运行时接口：先选择执行边界
 
@@ -402,44 +416,49 @@ Host 自动回调插件。旧 `cindy-request` 图片/视频生成接口用于存
 
 ### 当前能力声明与后续同步
 
-以下字段以 [Host 提交 33c1b7a7f8](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/packages/plugin-protocol/src/manifest.ts)（当前 main，2026-12-02）
+以下字段以 [Host `v0.1.184`（`5703027da8`）](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/packages/plugin-protocol/src/manifest.ts)（2026-12-15）
 及对应运行时参考为来源，用于查找能力；实际可用性仍以目标 Host 为准。
 
 | 能力 | 声明字段 |
 | --- | --- |
 | 工具审批与启动挂载 | `tools[].approval`（`auto / each-call`）、`tools[].exposure: "startup"` |
 | 任务与伙伴协作 | `agent.tasks / hiddenTasks / targets / delegation / observe / companions` |
-| 宿主工具组 | `agent.hostTools`，可用组与授权见 [Host 工具参考](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-tools.md) |
-| 界面 | `mainView.open / side / multiple`、`taskView`、`taskView.remote: true`（需声明 `liveScreen: true`）、`mobile` |
+| 宿主工具组 | `agent.hostTools`，可用组与授权见 [Host 工具参考](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-tools.md) |
+| 界面与导航图标 | `mainView.open / side / multiple / navIcon`、`taskView`、`taskView.remote: true`（需声明 `liveScreen: true`）、`mobile` |
 | 配置与使用前置 | `showTaskPreferences`、`setup.requires[].anyOf` |
+| 设置页高度 | `settingsHeight`（可选，160–800 px；须与 `settingsHtml` 成对） |
 | 介绍与邮件 | `readme`、`mail`、`mailReader` |
 | 模型与例行任务事件 | `models.types`、`cindy.models`（`decisions`、`rerank`、`media_request`）、`routineEvents.events`。媒体直调沿用 Host 的模型动作授权 |
-| 插件执行引擎 | v3 `harnesses` 声明引擎，`entry` 对应 `node.entries`，通过 `PUT /harnesses` 上报运行可用性。当前 Host 运行 `acp`。见[引擎参考](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-harnesses.md) |
-| 表单弹窗 | v3 `form: true` 声明表单能力，由 Host 处理 `form-request` 并返回用户填写结果。见[表单参考](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-form-dialog.md) |
-| 事件订阅 | `subscribe.topics` 的 `turn`、`session`、`message`、`task-state`、`tool-execution`、`native-recovery` |
+| 插件执行引擎 | v3 `harnesses` 声明引擎，`entry` 对应 `node.entries`，通过 `PUT /harnesses` 上报运行可用性；可选 `hostModelRouting`（`protocols` 支持 `openai-responses` / `openai-chat` / `anthropic-messages` / `google-generative-ai`，可选 `providers`）、`standaloneProvider`、`byokModelRelay: { protocol: "anthropic-messages" }`。当前 Host 运行 `acp`。见[引擎参考](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-harnesses.md) |
+| 表单弹窗 | v3 `form: true` 声明表单能力，由 Host 处理 `form-request` 并返回用户填写结果。见[表单参考](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-form-dialog.md) |
+| 事件订阅 | `subscribe.topics` 的 `turn`、`session`、`activity`、`message`、`task-state`、`tool-execution`、`native-recovery`、`composer-state` |
 | 工具生命周期钩子 | `subscribe.hooks` 的 `will-tool-call`、`did-tool-result` |
-| 宿主偏好与界面 | `agent.modelPreferences`、`mainView.preferredIcon`、`mcpApps.ui.resources[].hostFullscreenButton`、`mcpApps.ui.resources[].initialHeight`、`composer.header` 扩展位置 |
-| 文件打开 | v3 `fileOpener.extensions` 声明可打开的文件扩展名，需同时声明 `node`。见[文件打开参考](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-file-opener.md) |
-| 工作目录菜单与状态栏 | `mcpApps.host.contributions` 支持 `workdir.menu`，状态栏按钮可选字号 `fontSize: 12 / 13 / 14`。见[Host UI 参考](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-ui.md) |
-| OAuth 设备码 | `network.secrets[].oauth.deviceAuthorizationUrl` 选择设备码登录。仍需 `authorizeUrl` 供旧 Host 使用。见[网络参考](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-network.md) |
+| 宿主偏好与界面 | `agent.modelPreferences`、`mainView.preferredIcon`、`mcpApps.ui.resources[].assetRoot / localOnly / browserFeatures / hostFullscreenButton / initialHeight`、`composer.header` 扩展位置 |
+| 文件打开 | v3 `fileOpener.extensions` 声明可打开的文件扩展名，需同时声明 `node`。见[文件打开参考](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-file-opener.md) |
+| 工作目录菜单、状态栏与输入区宠物 | `mcpApps.host.contributions` 支持 `workdir.menu`、`statusbar.trailing`，状态栏按钮可选字号 `fontSize: 12 / 13 / 14`；`mcpApps.host.capabilities` 支持 `draft` / `context`；`mcpApps.host.composerPet` 声明聊天输入框互动宠物。见[Host UI 参考](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-ui.md) |
+| OAuth 设备码、Scope 参数与公共 Cindy 身份 | `network.secrets[].oauth.deviceAuthorizationUrl` 选择设备码登录（仍需 `authorizeUrl` 供旧 Host 使用）；`oauth.scopeParam` 支持 `"scope" \| "user_scope"`（缺省 `"scope"`）；服务端已向试点期官方公共插件开放 `network.secrets[].source: "oidc-token"`（本仓当前合约测试仍禁止声明）。见[网络参考](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-network.md) |
 | IM 入口 | 启用 `imEntrance` 时需同时声明 `agent.tasks` 与 `agent.targets` |
 | 本地更新 | `githubRelease` 为带 `settingsHtml` 的本地插件指定 GitHub.com 的 `owner/repository` |
 | 静态系统提示词 | `systemPrompt`（v3，`scope: "selected-task"`） |
 | 事件钩子 | `subscribe.hooks` 的 `will-start-turn`、`will-model-request`、`will-compose-context`、`will-search-memory` |
 | 凭证检查 | `network.secrets[].check` |
 | 电脑间同步与设备屏幕 | `deviceSync`、`liveScreen` |
-| 来源检查 | `agent.checks: true`，可选 `agent.checkSources`（1–16 个小写短名，须同时声明 checks）。不授予工具调用。见[控制点参考](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-control-points.md) |
-| Node 环境 | `node.inheritEnv: true` 全量继承宿主已有环境；缺省只保留基础环境。见[Node 参考](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-node-worker.md) |
-| 连接来源 | `network.connections[].source` 缺省 `user`；`glab-cli` 在未添加同域名连接时回退本机 glab 登录。见[网络参考](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-network.md) |
-| Agent 可见设置 | v3 `agentSettings`：`key`、`scope`（`device` / `account`）、`readTool`，可选 `updateTool`。见[清单参考](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-manifest.md) |
-| 输入区与任务页 | `composerAction: "inline"`、`concurrency`（`queue` / `replace`）、`visible`、`dynamicItems`，任务视图 `readyWhen: "document-load"`。见[Host UI 参考](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-ui.md) |
+| 来源检查 | `agent.checks: true`，可选 `agent.checkSources`（1–16 个小写短名，须同时声明 checks）。不授予工具调用。见[控制点参考](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-control-points.md) |
+| Node 环境 | `node.inheritEnv: true` 全量继承宿主已有环境；缺省只保留基础环境。见[Node 参考](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-node-worker.md) |
+| 连接来源 | `network.connections[].source` 缺省 `user`；`glab-cli` 在未添加同域名连接时回退本机 glab 登录。见[网络参考](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-network.md) |
+| Agent 可见设置 | v3 `agentSettings`：`key`、`scope`（`device` / `account`）、`readTool`，可选 `updateTool`。见[清单参考](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-manifest.md) |
+| 输入区与任务页 | `composerAction: "inline"`、`concurrency`（`queue` / `replace`）、`visible`、`dynamicItems`，任务视图 `readyWhen: "document-load"`。见[Host UI 参考](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-ui.md) |
 
-- `tools[].exposure: "startup"` 是 v3 工具的可选声明。Host 在本地任务启动时，将当前工作目录可用、已启用且安装已获批准的插件中对模型可见的工具按具名工具提供；未声明时仍按需发现。市场安装读取包内原始清单。服务端规范化省略该字段，因此仓库发布预检不会仅凭该字段的变化识别到运行内容变化。见[工具参考](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-tools.md)。
-- `mcpApps.ui.resources[].initialHeight` 是可选的初始高度提示，单位为 CSS 像素。Host 的本地新包校验要求有限数值，服务端上传和官方仓固定校验器保留该字段。市场包和已安装快照按既有路径读取，Host 渲染页面时忽略无效提示，并将有效提示限制在 80–720 CSS 像素。见[页面声明参考](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-ui.md)。
-
+- `subscribe.topics` 增加 `activity`（只提供活动边界元数据）与 `composer-state`（推送本机已有任务的输入区快照，需同时声明 `mcpApps.host.capabilities: ["draft", "context"]`）。服务端按既有事件标识规则接受并原样保留，不按名称过滤。
+- `subscribe.defaultOn: true` 让只声明优化节点（`will-model-request`、`did-tool-result`）的插件在安装确认后对本机所有任务生效。Host 新包会拒绝其它取值或节点；服务端发布与官方固定校验器仍把该字段当未知扩展保留，本轮不改为拒收。见[事件订阅参考](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-event-subscriptions.md)。
+- `tools[].exposure: "startup"` 是 v3 工具的可选声明。Host 在本地任务启动时，将当前工作目录可用、已启用且安装已获批准的插件中对模型可见的工具按具名工具提供；未声明时仍按需发现。市场安装读取包内原始清单。服务端规范化省略该字段，因此仓库发布预检不会仅凭该字段的变化识别到运行内容变化。见[工具参考](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-tools.md)。
+- `mainView.navIcon` 指定包内 `.svg` 安全相对路径（源文件 ≤64 KiB、清洗后 ≤6144 字节，须有有效 `viewBox` 或正数宽高且清洗后仍有矢量图形；移除脚本与外部引用，拒绝纯嵌入位图；对比度、深色配色与动画仅出提醒）。服务端上传强制 `minCindyVersion >= 0.1.92`；`0.1.92–0.1.171` 客户端会忽略该字段并回退显示系统图标 `mainView.icon`，`v0.1.172` 起渲染自定义导航图标。
+- `mcpApps.ui.resources[].initialHeight`、`assetRoot`、`browserFeatures`（`worker` / `wasm`）与 `localOnly` 由 Host 的本地新包校验器检查，读取历史快照时丢弃无效项。服务端上传和官方仓固定校验器保留这些字段。市场包和已安装快照按既有路径读取，Host 渲染页面时忽略无效 `initialHeight` 提示并将其限制在 80–720 CSS 像素；`localOnly` 从 `true` 改为非 `true` 视作权限扩大。见[页面声明参考](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-host-ui.md)。
+- `harnesses[]` 中 `hostModelRouting.protocols` 支持 `openai-responses`、`openai-chat`、`anthropic-messages`、`google-generative-ai`（`v0.1.172` 起；低于 `0.1.172` 的客户端会静默忽略 `google-generative-ai` 并回退引擎自有账号，不影响安装与运行）。`byokModelRelay: { protocol: "anthropic-messages" }` 启用企业 BYOK 转发；纯 BYOK ACP 桥接插件不出现在成员市场，而由企业 BYOK 供应商绑定按插件 ID 交付，服务端在上传与审核阶段按白名单校验原包。
 - `fileOpener` 由 Host 在既有安装批准后使用，仅处理用户从 Cindy 打开的本机文件，插件未处理时交给系统默认应用。本地新包校验要求 Node worker；服务端发布与官方固定校验器透传该字段，Host 读取历史快照时忽略无效声明。
-- 工作目录菜单由 Host 在本机任务中挂载，旧 Host 忽略该位置。服务端和官方固定校验器保留 `mcpApps.host` 声明，状态栏无有效字号时 Host 使用默认字号。
-- 设备码端点须使用 HTTPS、匹配声明的域名，并与 `tokenBroker`、`brokerBounce` 互斥。服务端发布规范化与官方固定校验器的解析结果省略该字段，官方打包保留原清单。因此服务端的同版本运行内容预检无法识别仅修改设备码端点的变化。
+- 工作目录菜单、状态栏右侧槽位（`statusbar.trailing`）和输入区宠物（`mcpApps.host.composerPet`）由 Host 在本机任务中挂载，旧 Host 忽略不识别的位置或字段；`composerPet` 在 Host 纳入安装与更新确认。服务端和官方固定校验器保留 `mcpApps.host` 声明，状态栏无有效字号时 Host 使用默认字号。
+- 设备码端点（`deviceAuthorizationUrl`）须使用 HTTPS、匹配声明的域名，并与 `tokenBroker`、`brokerBounce` 互斥；`oauth.scopeParam` 仅接受 `"scope"` 或 `"user_scope"` 且不得与 `extraAuthorizeParams` 冲突，`"tokenBroker": "slack"` 面向已验签的公共市场/官方内置 `slack` 插件。服务端发布规范化与官方固定校验器的解析结果省略这两个字段，官方打包保留原清单，因此服务端的同版本运行内容预检无法识别仅修改设备码端点或 `scopeParam` 的变化。
+- 服务端已向试点期官方仓库发布者开放公共插件声明 `network.secrets[].source: "oidc-token"`（公共上传不得同时声明 `source: "login-email"`，`inject.hosts` 不得位于共享托管后缀下，且不得使用保留标识 `mivo-canvas`；令牌含 `ctx` 为 `personal` / `org`，企业身份经企业添加授权时另含已签名的 `org` 与 `orgSlug`）。但本仓当前合约测试（`.tests/plugin-contract.test.mjs`）仍禁止官方插件清单声明 `oidc-token`，在仓内门禁放开前暂不能从本仓发布使用该字段的插件。
 
 - `agent.checks`、`agent.checkSources` 和 `node.inheritEnv` 由 Host 校验类型。服务端发布与历史读取仍把它们当未知扩展保留，因此非布尔值目前也会通过；本轮不改为拒收。
 - `network.connections[].source` 在 Host 只接受 `user` / `glab-cli`。服务端发布规范化与官方固定校验器省略该字段，所以只改 `source` 时，同版本运行内容预检识别不到变化。市场安装仍读包内原清单。
@@ -447,7 +466,7 @@ Host 自动回调插件。旧 `cindy-request` 图片/视频生成接口用于存
 - `agent.hostTools` 的已知组现包含 `github`。Host 只把已知组变成运行时授权；服务端仍只要求字符串数组，不维护组别白名单。
 - 输入区 `composerAction`、`concurrency`、`visible`、`dynamicItems` 和任务视图 `readyWhen` 由 Host 的新包入口校验。服务端与官方固定校验器继续整段保留 `mcpApps.host`，不改为拒收。
 服务端将 `cindy-org-*` 保留给平台管理的通用插件。官方仓投稿不能用该前缀新建插件，
-存量插件沿用既有 ID。详见[服务端发布契约](https://github.com/xindong/cindy-server/blob/7c26366d7d/docs/plugin-server.md)。
+存量插件沿用既有 ID。详见[服务端发布契约](https://github.com/xindong/cindy-server/blob/1e537a875fe02bbbf5435bcbdb92eda1115e8ae8/docs/plugin-server.md)。
 
 页面资源仍由 `mcpApps.ui` 声明：`resources` 与 `tools` 至少一项非空；只提供页面、
 由具名入口打开时可以使用空的 `tools: {}`。
@@ -455,9 +474,9 @@ Host v0.1.148 的顶层工具与 UI 工具关联各最多 48 项，页面资源�
 官方仓固定校验器仍要求顶层工具最多 16 项。
 
 Host 的 `network.hosts` 支持精确 HTTP(S)/WS(S) origin，可包含非默认端口。
-域名模式匹配 HTTPS 默认端口，精确 origin 匹配协议、主机和端口。
+域名模式匹配 HTTPS 默认端口，精确 origin 匹配协议、主机和端口。`mcpApps.ui.resources[].csp` 的 `connectDomains`、`resourceDomains`、`frameDomains`、`baseUriDomains` 也按同一精确 origin 规则匹配；官方仓固定校验器仍只接受域名模式。
 官方仓固定校验器仍要求域名模式。运行时请求和凭证规则见
-[Host 网络参考](https://github.com/makecindy/cindy/blob/33c1b7a7f8dc611e3343e159fcad160131ac1652/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-network.md)。
+[Host 网络参考](https://github.com/makecindy/cindy/blob/5703027da876b87484cb7f8fc37086b9fae8e332/apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-network.md)。
 
 Host 的资源语言包括 `zh-CN / zh-TW / en / ja / ko / es / fr / de / pt-PT / pt-BR`。
 Host 能力与官方仓发布要求分别维护；本文更新不改变本仓现有四语要求、固定校验器、
@@ -482,3 +501,16 @@ Host 能力与官方仓发布要求分别维护；本文更新不改变本仓现
 通讯录通过每台设备上的显式开关使用此可选能力；其现有最低 Cindy 版本仍可
 使用本地资料。同步需要同账号的两台电脑同时在线且均包含新宿主接口，
 最终 Host/插件组合仍须在正式稳定版或 Beta 上完成双机验收。
+
+## ACP 插件执行引擎（`harnesses`）实操与上架核对清单
+
+凡提交或更新声明了 `harnesses`（`protocol: "acp"`）的官方执行引擎插件（例如
+`cindy-antigravity-acp`、`dsh-acp`），除遵循 Cindy Host 的 `plugin-harnesses.md` 契约外，
+上架与更新 PR 应逐项核对以下真实踩坑边界：
+
+1. **退出前刷空 stdout**：外部 CLI 退出时先等待 `agent.stdout` 完整排空再结束入口进程，避免丢失最后一条 JSON-RPC 响应或错误。
+2. **远程与跨账号隔离（`remoteWorkspace` / `guestWorkspace`）**：收到 `--cindy-remote-workspace` 时必须只针对本次启动关掉 CLI 自带文件／命令工具（不得改写用户全局配置），关不干净直接非零退出；同时收到 `--cindy-guest-workspace` 时必须隔离分享者的个人配置、技能、自定义命令、记忆、会话列表并关闭自带网页抓取工具。远程场景若外部 CLI 有短 MCP 预载超时，入口预热握手失败必须立即关闭半开流并传播断流。
+3. **不虚报协议扩展能力**：只有上游 CLI 真实支持时才在 `initialize` 顶层 `_meta` 声明 `steering`（`injected` / `queued` / `promptRequired`）或 `permissionGate`（每轮带 `turnId`，受限轮次每次工具调用均发 `session/request_permission`）；上游不支持时严禁由入口代为声明。
+4. **用量探测节流与探测取消**：实现主 worker `usage` 方法时，应对上游探测做活跃短 TTL + 空闲长冷却的持久化节流并合并在途请求，防止菜单栏、小组件与手机高频刷新打爆限流；模型／配置探测必须设置硬超时并响应桥接取消，升级 CLI 后回收旧安装目录。
+5. **多账号目录隔离**：声明 `accounts.methods` 后，收到 `--cindy-account-dir <目录>` 必须严格把登录凭据、写入配置与会话历史隔离在该目录内，失败时报错退出，绝不静默回落到原有登录。
+6. **不依赖终端 shell 环境**：入口运行在插件精简 Node 环境中，不继承用户 shell 代理或自定义路径变量；自定义 CLI 路径等设置须由插件设置页显式配置。

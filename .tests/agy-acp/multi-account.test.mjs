@@ -193,6 +193,7 @@ process.stdin.on('data', (chunk) => {
       if (file) fs.rmSync(file, { force: true });
       send({ id, result: {} });
     } else if (method === 'session/list' || method === 'session/resume') {
+      if (process.env.FAKE_STATUS_HANG && !geminiDir) continue;
       if (process.env.FAKE_DEFAULT_STATUS_ERROR && !geminiDir) {
         send({ id, error: { code: -32603, message: 'OAuth service unavailable' } });
         continue;
@@ -203,14 +204,16 @@ process.stdin.on('data', (chunk) => {
         send({ id, error: { code: -32603, message: 'Internal error: isolation check unavailable' } });
         continue;
       }
-      const tok = readToken();
-      if (!tok) {
-        send({ id, error: { code: -32000, message: 'Authentication required' } });
-      } else {
-        logSignedIn(tok);
-        send({ id, result: method === 'session/list' ? { sessions: [] }
-          : { _meta: { antigravity: { tier: { name: tok.tier_display_name || 'Google AI Pro' } } } } });
-      }
+      afterGate(process.env.FAKE_STATUS_GATE, () => {
+        const tok = readToken();
+        if (!tok) {
+          send({ id, error: { code: -32000, message: 'Authentication required' } });
+        } else {
+          logSignedIn(tok);
+          send({ id, result: method === 'session/list' ? { sessions: [] }
+            : { _meta: { antigravity: { tier: { name: tok.tier_display_name || 'Google AI Pro' } } } } });
+        }
+      });
     } else if (method === 'session/new') {
       const tok = readToken();
       if (process.env.FAKE_SESSION_NEW_ERROR) {
@@ -485,20 +488,124 @@ describe('agy-account-errors classification', () => {
 });
 
 describe('multi-account worker, ACP entry, remote workspace, and main.js', () => {
-  test('default usage skips print on signed-out or unknown status, including concurrent provider reads', async t => {
-    for (const unknown of [false, true]) {
-      const fx = makeMultiFixture(t, unknown ? { FAKE_DEFAULT_STATUS_ERROR: '1' } : {});
-      const worker = startWorker(fx.env);
+  test('default status and usage share failed probes across polls and worker restarts', async t => {
+    for (const mode of ['signed-out', 'error', 'timeout']) {
+      const fx = makeMultiFixture(t);
+      const env = { ...fx.env };
+      if (mode === 'error') env.FAKE_DEFAULT_STATUS_ERROR = '1';
+      if (mode === 'timeout') {
+        env.FAKE_STATUS_HANG = '1';
+        // Exercise both RPC deadlines without waiting 20 seconds.
+        const preload = path.join(fx.dir, 'deadlines.cjs');
+        fs.writeFileSync(preload, `const timer = global.setTimeout;
+          global.setTimeout = (fn, ms, ...args) => timer(fn, ms === 10000 ? 250 : ms === 20000 ? 500 : ms, ...args);`);
+        env.NODE_OPTIONS = '--require "' + preload.split(path.sep).join('/') + '"';
+      }
+      const expected = mode === 'signed-out' ? { state: 'signed-out' } : null;
+      let worker = startWorker(env);
       try {
-        for (let i = 0; i < 2; i++) {
-          const [usage, status] = await Promise.all([worker.call('usage', {}), worker.call('accountStatus', {})]);
-          assert.equal(usage.result, null);
-          assert.deepEqual(status.result, unknown ? null : { state: 'signed-out' });
+        const status = () => worker.call('accountStatus', {});
+        const usage = () => worker.call('usage', {});
+        const first = await Promise.all([usage(), status()]);
+        assert.equal(first[0].result, null);
+        assert.deepEqual(first[1].result, expected);
+        for (let i = 0; i < 3; i++) {
+          assert.deepEqual((await status()).result, expected);
+          assert.equal((await usage()).result, null);
+          if (i === 0) {
+            await worker.close();
+            worker = startWorker(fx.env);
+          }
         }
-        assert.equal(fs.readFileSync(fx.launchLog, 'utf8').trim().split('\n').length, 2);
+        assert.equal(fs.readFileSync(fx.launchLog, 'utf8').trim().split('\n').length, 1, mode);
         assert.equal(fs.existsSync(fx.usageLog), false);
+        assert.deepEqual((await worker.call('accountLogin', { harnessId: 'agy', methodId: 'oauth-personal' })).result, { ok: true });
+        assert.equal((await status()).result.state, 'signed-in');
+        assert.ok((await usage()).result.windows.length);
       } finally { await worker.close(); }
     }
+  });
+
+  for (const scenario of ['after usage deadline', 'late signed-in', 'late signed-out']) {
+    test('default status completes ' + scenario, async t => {
+      const fx = makeMultiFixture(t);
+      const gate = path.join(fx.dir, 'status-gate');
+      const clock = path.join(fx.dir, 'clock');
+      const preload = path.join(fx.dir, 'deadlines.cjs');
+      const start = Date.now();
+      fs.writeFileSync(clock, String(start));
+      fs.writeFileSync(preload, `const timer = global.setTimeout;
+        Date.now = () => Number(require('node:fs').readFileSync(process.env.TEST_CLOCK, 'utf8'));
+        global.setTimeout = (fn, ms, ...args) => {
+          if (require('node:fs').existsSync(process.env.FAKE_STATUS_GATE)) {
+            if (ms === 10000) ms = 200;
+            if (ms === 20000) ms = ${scenario === 'after usage deadline' ? 10000 : 1500};
+          }
+          return timer(fn, ms, ...args);
+        };`);
+      fs.writeFileSync(gate, '');
+      const signedIn = scenario !== 'late signed-out';
+      if (signedIn) fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ id_token_email: 'default@example.test' }));
+      const worker = startWorker({ ...fx.env, TEST_CLOCK: clock, FAKE_STATUS_GATE: gate,
+        NODE_OPTIONS: '--require "' + preload.split(path.sep).join('/') + '"' });
+      t.after(() => worker.close());
+      const status = () => worker.call('accountStatus', {}).then(reply => reply.result);
+      const usage = () => worker.call('usage', {}).then(reply => reply.result);
+      const pending = status();
+      assert.equal(await usage(), null);
+      await waitFor(() => fs.existsSync(gate + '.entered'));
+      assert.equal(fs.existsSync(fx.usageLog), false);
+      if (scenario === 'after usage deadline') {
+        fs.rmSync(gate);
+        assert.equal((await pending).state, 'signed-in');
+        assert.ok((await usage())?.windows.length, 'a slow status never starts quota backoff');
+        return;
+      }
+      assert.equal(await pending, null);
+      // The first minute of backoff expires while the original ACP request is still live.
+      fs.writeFileSync(clock, String(start + 60_001));
+      assert.equal(await status(), null);
+      assert.equal(fs.readFileSync(fx.launchLog, 'utf8').trim().split('\n').length, 1);
+      fs.rmSync(gate);
+      const retryFile = path.join(fx.env.XDG_CONFIG_HOME, 'cindy-antigravity-acp', 'status-retry.json');
+      await waitFor(() => signedIn ? !fs.existsSync(retryFile) : JSON.parse(fs.readFileSync(retryFile)).signedOut);
+      if (signedIn) {
+        assert.ok((await usage())?.windows.length);
+      } else {
+        assert.deepEqual(await status(), { state: 'signed-out' });
+        assert.equal(JSON.parse(fs.readFileSync(retryFile)).delay, 60_000, 'one failure per probe');
+      }
+    });
+  }
+
+  test('standalone status retries after expiry and detects an external sign-in', async t => {
+    const fx = makeMultiFixture(t);
+    const clock = path.join(fx.dir, 'clock');
+    const preload = path.join(fx.dir, 'clock.cjs');
+    fs.writeFileSync(preload, "Date.now = () => Number(require('node:fs').readFileSync(process.env.TEST_CLOCK, 'utf8'));");
+    let now = Date.now();
+    const advance = ms => { now += ms; fs.writeFileSync(clock, String(now)); };
+    advance(0);
+    const worker = startWorker({ ...fx.env, TEST_CLOCK: clock, NODE_OPTIONS: '--require "' + preload.split(path.sep).join('/') + '"' });
+    t.after(() => worker.close());
+    const status = () => worker.call('accountStatus', {}).then(reply => reply.result.state);
+    const launches = () => fs.readFileSync(fx.launchLog, 'utf8').trim().split('\n').length;
+    assert.equal(await status(), 'signed-out');
+    advance(60_000);
+    assert.equal(await status(), 'signed-out');
+    assert.equal(launches(), 2);
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ id_token_email: 'default@example.test' }));
+    advance(119_999);
+    assert.equal(await status(), 'signed-out');
+    assert.equal(launches(), 2);
+    advance(1);
+    assert.equal(await status(), 'signed-in');
+    assert.ok((await worker.call('usage', {})).result.windows.length);
+    fs.rmSync(fx.defaultTokenFile);
+    assert.equal(await status(), 'signed-out');
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ id_token_email: 'default@example.test' }));
+    advance(60_000);
+    assert.equal(await status(), 'signed-in', 'success reset the delay');
   });
 
   test('login clears a saved default cooldown and a late pre-login failure cannot recreate it', async t => {
@@ -515,6 +622,7 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
     assert.equal((await poll()).result, null);
     fs.rmSync(failure);
     assert.equal((await poll()).result, null, 'cooldown before sign-in');
+    assert.equal((await worker.call('accountStatus', {})).result.state, 'signed-in', 'quota failures do not hide a healthy account');
     assert.equal((await login()).result.ok, true);
     assert.ok((await poll()).result.windows.length);
 
@@ -620,7 +728,8 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
 
     // agy's original login names its account the same way, so Cindy can tell that one Google account is
     // both the original login and an added one (same fingerprint, whatever the letter case).
-    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ id_token_email: 'One@Example.test' }));
+    fs.writeFileSync(fx.nextLoginFile, JSON.stringify({ email: 'One@Example.test' }));
+    assert.equal((await worker.call('accountLogin', { harnessId: 'agy', methodId: 'oauth-personal' })).result.ok, true);
     const original = (await worker.call('accountStatus', { harnessId: 'agy' })).result;
     assert.equal(original.state, 'signed-in');
     assert.deepEqual(original.identity, { email: 'One@Example.test' });

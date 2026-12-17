@@ -1,0 +1,13 @@
+WeCom for Cindy
+
+This integration uses the WeCom Open Platform, smart bot authorization
+and bot MCP. WeCom and Enterprise WeChat are trademarks of Tencent. Tencent does not sponsor or endorse this
+integration. The included icon is an original illustration and uses no Tencent
+mark. No third-party SDK is bundled.
+
+When the signed-in Cindy account belongs to an organization, the plugin asks
+the Cindy hook service (feishu-hook.cindy.app, or feishu-hook-dev.cindy.com.cn
+when Cindy runs against its test environment) whether that organization has a
+WeCom bot, sending only the organization ID. The service returns display names
+and a SHA-256 hash of the bot ID, which the plugin uses to refuse the shared
+bot's credentials. No WeCom credential is sent to or received from it.

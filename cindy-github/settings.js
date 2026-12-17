@@ -15,9 +15,14 @@ var MESSAGES = {
   'zh-CN': {
     globalSectionTitle: '所有任务（全局默认）',
     globalSectionHint: '对未单独设置的仓库与 PR 生效。',
-    autoMergeLabel: '全绿后自动合并',
-    autoMergeHint: 'CI、评审与分支规则全部通过后自动合并',
-    autoMergeConfirmText: '开启后，所有仓库中已启用后台跟进的 PR 均会在全绿后自动合并。',
+    readyActionLabel: '可合并时',
+    readyActionMerge: '合并',
+    readyActionNotify: '通知',
+    readyActionSilent: '静默',
+    readyActionMergeHint: 'CI、评审与分支规则全部通过后自动合并',
+    readyActionNotifyHint: 'CI、评审与分支规则全部通过后发通知提醒合并',
+    readyActionSilentHint: 'CI、评审与分支规则全部通过后静默等待，不发合并提醒',
+    autoMergeConfirmText: '设为「合并」后，所有仓库中已启用后台跟进的 PR 均会在可合并时自动合并。',
     autoMergeConfirmBtn: '确认开启',
     cancel: '取消',
     followLabel: '发完自动跟进',
@@ -46,6 +51,21 @@ var MESSAGES = {
     autoArchiveHint: '看过已合并卡片、离开任务后自动归档；有未提交改动时保留',
     repoSectionTitle: '按仓库单独配置',
     repoSectionEmpty: '暂无单独配置的仓库。可在任意 PR 卡片的设置中切到「本仓库」单独调整。',
+    actionsGlobalSectionTitle: 'Actions 进度与通知（全局默认）',
+    actionsGlobalSectionHint: '对未单独设置的仓库生效。',
+    actionsCardEnabledLabel: '启用 Actions 进度卡',
+    actionsCardEnabledHint: '关闭后不再主动展示进度卡或自动开启通知，改用简短文字回复',
+    actionsPending: '已提交，等待其他 Actions 操作完成后保存…',
+    actionsAutoNotifyLabel: '发版/部署时自动开启状态通知',
+    actionsAutoNotifyHint: '触发发版、发布或部署后自动订阅只读状态通知，不修改运行',
+    actionsNotifyRuleLabel: '通知时机',
+    actionsNotifyRuleHint: '选择哪些运行变化触发后台通知',
+    actionsNotifyRuleExceptions: '异常与结果',
+    actionsNotifyRuleFinal: '仅最终结果',
+    actionsNotifyModelLabel: '通知模型',
+    actionsNotifyModelHint: '后台发送 Actions 状态通知时使用的模型',
+    actionsRepoSectionTitle: 'Actions 按仓库单独配置',
+    actionsRepoSectionEmpty: '暂无单独配置的仓库。可在任意 Actions 进度卡的设置中切到「本仓库」单独调整。',
     repoCount: '{count} 个仓库',
     repoResetAll: '恢复默认',
     repoResetField: '恢复继承全局',
@@ -87,9 +107,14 @@ var MESSAGES = {
   en: {
     globalSectionTitle: 'All tasks (global defaults)',
     globalSectionHint: 'Applies to all repos and PRs without overrides.',
-    autoMergeLabel: 'Auto-merge when green',
-    autoMergeHint: 'Merge automatically once CI, reviews and rules pass',
-    autoMergeConfirmText: 'When enabled, any followed PR in any repo will auto-merge once checks, reviews and rules pass.',
+    readyActionLabel: 'When mergeable',
+    readyActionMerge: 'Merge',
+    readyActionNotify: 'Notify',
+    readyActionSilent: 'Silent',
+    readyActionMergeHint: 'Merge automatically once CI, reviews and rules pass',
+    readyActionNotifyHint: 'Notify you to merge once CI, reviews and rules pass',
+    readyActionSilentHint: 'Stay silent once ready to merge; still fixes issues and alerts if stuck',
+    autoMergeConfirmText: 'When set to Merge, any followed PR in any repo will auto-merge once all checks, reviews and rules pass.',
     autoMergeConfirmBtn: 'Confirm',
     cancel: 'Cancel',
     followLabel: 'Follow after opening a PR',
@@ -118,6 +143,21 @@ var MESSAGES = {
     autoArchiveHint: 'Archive after viewing the merged card and moving on; kept while uncommitted',
     repoSectionTitle: 'Per-repository overrides',
     repoSectionEmpty: 'No repository overrides yet. Switch to "This repo" in any PR card settings to customize one.',
+    actionsGlobalSectionTitle: 'Actions progress & notifications (global defaults)',
+    actionsGlobalSectionHint: 'Applies to repositories without Actions overrides.',
+    actionsCardEnabledLabel: 'Show Actions progress cards',
+    actionsCardEnabledHint: 'When off, skip cards and auto-notifications for new runs and reply in plain text',
+    actionsPending: 'Submitted. It will be saved after another Actions operation finishes…',
+    actionsAutoNotifyLabel: 'Auto-notify on releases & deployments',
+    actionsAutoNotifyHint: 'Automatically subscribe to read-only status notifications after triggering a release or deploy',
+    actionsNotifyRuleLabel: 'Notify when',
+    actionsNotifyRuleHint: 'Choose which run events trigger background notifications',
+    actionsNotifyRuleExceptions: 'Errors & result',
+    actionsNotifyRuleFinal: 'Final result only',
+    actionsNotifyModelLabel: 'Notification model',
+    actionsNotifyModelHint: 'Model used for background Actions notification rounds',
+    actionsRepoSectionTitle: 'Actions per-repository overrides',
+    actionsRepoSectionEmpty: 'No Actions repository overrides yet. Switch to "This repo" in any Actions card settings to customize one.',
     repoCount: '{count} repos',
     repoResetAll: 'Reset to default',
     repoResetField: 'Reset to global',
@@ -159,9 +199,14 @@ var MESSAGES = {
   ja: {
     globalSectionTitle: 'すべてのタスク（既定値）',
     globalSectionHint: '個別設定のないリポジトリと PR に適用されます。',
-    autoMergeLabel: '全通過後に自動マージ',
-    autoMergeHint: 'CI・レビュー・ルール通過後に自動マージ',
-    autoMergeConfirmText: '有効にすると、すべてのリポジトリでフォロー中の PR が全通過後に自動マージされます。',
+    readyActionLabel: 'マージ可能時',
+    readyActionMerge: 'マージ',
+    readyActionNotify: '通知',
+    readyActionSilent: 'サイレント',
+    readyActionMergeHint: 'CI・レビュー・ルール通過後に自動マージ',
+    readyActionNotifyHint: 'CI・レビュー・ルール通過後に通知してお知らせ',
+    readyActionSilentHint: 'マージ可能になっても通知せず静かに待機（修正や停滞時は通知）',
+    autoMergeConfirmText: '「マージ」にすると、すべてのリポジトリでフォロー中の PR がマージ可能時に自動マージされます。',
     autoMergeConfirmBtn: '有効にする',
     cancel: 'キャンセル',
     followLabel: 'PR 作成後に自動フォロー',
@@ -190,6 +235,21 @@ var MESSAGES = {
     autoArchiveHint: 'マージ済みカードを見て離れたらアーカイブ（未コミット変更がある場合は保持）',
     repoSectionTitle: 'リポジトリ別の個別設定',
     repoSectionEmpty: '個別設定のあるリポジトリはまだありません。PR カードの設定で「このリポジトリ」に切り替えて設定できます。',
+    actionsGlobalSectionTitle: 'Actions 進捗と通知（既定値）',
+    actionsGlobalSectionHint: '個別設定のないリポジトリに適用されます。',
+    actionsCardEnabledLabel: 'Actions 進捗カードを表示',
+    actionsCardEnabledHint: 'オフにすると新しい実行のカード表示と自動通知を抑止し、簡潔なテキストで返信します',
+    actionsPending: '送信しました。ほかの Actions 操作が終わると保存されます…',
+    actionsAutoNotifyLabel: 'リリース・デプロイ時に自動で状態通知をオン',
+    actionsAutoNotifyHint: 'リリース・公開・デプロイ開始後に読み取り専用の状態通知を自動でオンにします',
+    actionsNotifyRuleLabel: '通知タイミング',
+    actionsNotifyRuleHint: 'バックグラウンド通知を送るイベントを選びます',
+    actionsNotifyRuleExceptions: '異常と結果',
+    actionsNotifyRuleFinal: '最終結果のみ',
+    actionsNotifyModelLabel: '通知モデル',
+    actionsNotifyModelHint: 'バックグラウンドの Actions 通知で使うモデル',
+    actionsRepoSectionTitle: 'Actions リポジトリ別の個別設定',
+    actionsRepoSectionEmpty: 'Actions の個別設定があるリポジトリはまだありません。Actions カードの設定で「このリポジトリ」に切り替えて設定できます。',
     repoCount: '{count} 件',
     repoResetAll: '既定値に戻す',
     repoResetField: '全体設定に戻す',
@@ -231,9 +291,14 @@ var MESSAGES = {
   ko: {
     globalSectionTitle: '모든 작업(전역 기본값)',
     globalSectionHint: '개별 설정이 없는 저장소와 PR에 적용됩니다.',
-    autoMergeLabel: '통과 시 자동 병합',
-    autoMergeHint: 'CI·리뷰·규칙 통과 후 자동 병합',
-    autoMergeConfirmText: '켜면 모든 저장소에서 백그라운드 추적 중인 PR이 통과 시 자동 병합됩니다.',
+    readyActionLabel: '병합 가능 시',
+    readyActionMerge: '병합',
+    readyActionNotify: '알림',
+    readyActionSilent: '무음',
+    readyActionMergeHint: 'CI·리뷰·규칙 통과 후 자동 병합',
+    readyActionNotifyHint: 'CI·리뷰·규칙 통과 후 병합 알림 전송',
+    readyActionSilentHint: '병합 가능 상태가 되어도 알리지 않고 대기(수정·지연 시 알림)',
+    autoMergeConfirmText: "'병합'으로 설정하면 모든 저장소에서 추적 중인 PR이 병합 가능 시 자동 병합됩니다.",
     autoMergeConfirmBtn: '켜기 확인',
     cancel: '취소',
     followLabel: 'PR 생성 후 자동 팔로우',
@@ -262,6 +327,21 @@ var MESSAGES = {
     autoArchiveHint: '병합된 카드를 보고 떠나면 자동 보관(미커밋 변경이 있으면 유지)',
     repoSectionTitle: '저장소별 개별 설정',
     repoSectionEmpty: '개별 설정된 저장소가 아직 없습니다. PR 카드 설정에서 "이 저장소"로 전환해 설정할 수 있습니다.',
+    actionsGlobalSectionTitle: 'Actions 진행 및 알림(전역 기본값)',
+    actionsGlobalSectionHint: '개별 설정이 없는 저장소에 적용됩니다.',
+    actionsCardEnabledLabel: 'Actions 진행 카드 표시',
+    actionsCardEnabledHint: '끄면 새 실행의 카드 표시와 자동 알림을 건너뛰고 간단한 텍스트로 답변합니다',
+    actionsPending: '제출했습니다. 다른 Actions 작업이 끝나면 저장됩니다…',
+    actionsAutoNotifyLabel: '릴리스·배포 시 자동으로 상태 알림 켜기',
+    actionsAutoNotifyHint: '릴리스·게시·배포를 시작한 뒤 읽기 전용 상태 알림을 자동으로 켭니다',
+    actionsNotifyRuleLabel: '알림 시점',
+    actionsNotifyRuleHint: '백그라운드 알림을 보낼 이벤트를 선택합니다',
+    actionsNotifyRuleExceptions: '오류 및 결과',
+    actionsNotifyRuleFinal: '최종 결과만',
+    actionsNotifyModelLabel: '알림 모델',
+    actionsNotifyModelHint: '백그라운드 Actions 알림에 사용할 모델',
+    actionsRepoSectionTitle: 'Actions 저장소별 개별 설정',
+    actionsRepoSectionEmpty: 'Actions 개별 설정이 있는 저장소가 아직 없습니다. Actions 카드 설정에서 "이 저장소"로 전환해 설정할 수 있습니다.',
     repoCount: '{count}개 저장소',
     repoResetAll: '기본값 복원',
     repoResetField: '전역 상속으로 복원',
@@ -310,9 +390,11 @@ var MESSAGES = {
   var ghAvailable = false;
   var hostManagedSetup = false;
   var currentPrSettings = null;
+  var currentActionsSettings = null;
   var prSaving = false;
   var pickingModel = false;
   var openRepos = Object.create(null);
+  var openActionsRepos = Object.create(null);
 
   function $(id) { return document.getElementById(id); }
 
@@ -455,6 +537,7 @@ var MESSAGES = {
     try {
       var r = await fetch('/secrets/' + KEY, { method: 'PUT', body: JSON.stringify({ value: value }) });
       if (r.status !== 204) { showStatus(t('saveFailedStatus', { status: r.status }), true); return; }
+      if (bc && typeof bc.postMessage === 'function') bc.postMessage({ type: 'auth-changed' });
       input.value = '';
       syncEye();
       await load();
@@ -469,6 +552,27 @@ var MESSAGES = {
   }
 
   /* ── PR 全局默认设置与按仓库单独配置 ──────────────────────────────── */
+
+  function readyActionFromEntry(entry) {
+    if (!entry || typeof entry !== 'object') return null;
+    if (entry.readyAction === 'silent') return 'silent';
+    if (entry.readyAction === 'notify') return 'notify';
+    if (entry.enabled === false) return 'notify';
+    if (entry.enabled === true && entry.actor) return 'merge';
+    return null;
+  }
+
+  function readyActionChoiceLabel(action) {
+    if (action === 'merge') return t('readyActionMerge');
+    if (action === 'silent') return t('readyActionSilent');
+    return t('readyActionNotify');
+  }
+
+  function readyActionHintText(action) {
+    if (action === 'merge') return t('readyActionMergeHint');
+    if (action === 'silent') return t('readyActionSilentHint');
+    return t('readyActionNotifyHint');
+  }
 
   function normalizePrSettingsFromKv(kv) {
     var s = kv && kv.prCard && typeof kv.prCard === 'object' ? kv.prCard : {};
@@ -491,12 +595,15 @@ var MESSAGES = {
         }
       }
     }
+    var autoMergeGlobal = s.autoMergeGlobal && s.autoMergeGlobal.enabled === true && s.autoMergeGlobal.actor ? s.autoMergeGlobal : null;
+    var readyAction = autoMergeGlobal ? 'merge' : (s.readyAction === 'silent' ? 'silent' : 'notify');
     return {
       autoRename: s.autoRename === true,
       autoFollow: s.autoFollow === true,
       autoArchive: s.autoArchive === true,
       independentFollow: s.independentFollow === true,
-      autoMergeGlobal: s.autoMergeGlobal && s.autoMergeGlobal.enabled === true && s.autoMergeGlobal.actor ? s.autoMergeGlobal : null,
+      readyAction: readyAction,
+      autoMergeGlobal: autoMergeGlobal,
       followModel: s.followModel && s.followModel.route ? s.followModel : null,
       repoOverrides: repoOverrides,
     };
@@ -586,6 +693,7 @@ var MESSAGES = {
       pickingModel = true;
       setGlobalControlsDisabled(true);
       if (currentPrSettings) renderRepoOverrides(currentPrSettings);
+      if (currentActionsSettings) renderActionsRepoOverrides(currentActionsSettings);
       $('follow-status').textContent = '';
       var opts = { anchor: readAnchorRect(triggerBtn), allowRemote: true };
       if (currentModel && currentModel.route) opts.initial = currentModel.route;
@@ -610,7 +718,8 @@ var MESSAGES = {
         }
       }
       if (currentPrSettings) renderPrSettings(currentPrSettings);
-      else setGlobalControlsDisabled(prSaving);
+      if (currentActionsSettings) renderActionsSettings(currentActionsSettings);
+      else if (!currentPrSettings) setGlobalControlsDisabled(prSaving);
       if (result && result.ok === false && result.errorCode && result.errorCode !== 'CANCELLED') {
         $('follow-status').textContent = t('followModelPickFailed', { detail: result.message || result.errorCode });
       }
@@ -623,9 +732,11 @@ var MESSAGES = {
     sendChannelRequest(payload, 'pr-settings-updated', function (ok, msg) {
       if (ok && msg && msg.cancelled) {
         if (currentPrSettings) renderPrSettings(currentPrSettings);
-        else void loadFollowSetting();
+        if (currentActionsSettings) renderActionsSettings(currentActionsSettings);
+        else if (!currentPrSettings) void loadFollowSetting();
       } else if (ok && msg && msg.settings) {
         renderPrSettings(normalizePrSettingsFromKv({ prCard: msg.settings }));
+        if (currentActionsSettings) renderActionsSettings(currentActionsSettings);
       } else {
         void loadFollowSetting();
       }
@@ -633,7 +744,9 @@ var MESSAGES = {
   }
 
   function setGlobalControlsDisabled(disabled) {
-    $('global-auto-merge').disabled = disabled;
+    $('global-ready-merge').disabled = disabled;
+    $('global-ready-notify').disabled = disabled;
+    $('global-ready-silent').disabled = disabled;
     $('follow-after-open').disabled = disabled;
     $('global-mode-current').disabled = disabled;
     $('global-mode-independent').disabled = disabled;
@@ -641,12 +754,29 @@ var MESSAGES = {
     $('global-follow-model-clear').disabled = disabled;
     $('global-auto-rename').disabled = disabled;
     $('global-auto-archive').disabled = disabled;
+    $('global-actions-card-enabled').disabled = disabled;
+    $('global-actions-auto-notify').disabled = disabled;
+    $('global-actions-rule-exceptions').disabled = disabled;
+    $('global-actions-rule-final').disabled = disabled;
+    $('global-actions-notify-model').disabled = disabled;
+    $('global-actions-notify-model-clear').disabled = disabled;
   }
 
   function renderGlobalSettings(s) {
-    var globalAmOn = Boolean(s.autoMergeGlobal && s.autoMergeGlobal.enabled === true);
-    $('global-auto-merge').checked = globalAmOn;
-    if (globalAmOn) $('global-auto-merge-confirm').hidden = true;
+    var globalRa = s.readyAction || (s.autoMergeGlobal && s.autoMergeGlobal.enabled === true ? 'merge' : 'notify');
+    var globalRaIds = [
+      ['global-ready-merge', 'merge'],
+      ['global-ready-notify', 'notify'],
+      ['global-ready-silent', 'silent'],
+    ];
+    for (var gi = 0; gi < globalRaIds.length; gi++) {
+      var gBtn = $(globalRaIds[gi][0]);
+      var gActive = globalRa === globalRaIds[gi][1];
+      gBtn.classList.toggle('active', gActive);
+      gBtn.setAttribute('aria-pressed', gActive ? 'true' : 'false');
+    }
+    $('global-ready-action-hint').textContent = readyActionHintText(globalRa);
+    if (globalRa === 'merge') $('global-auto-merge-confirm').hidden = true;
     var followSwitch = $('follow-after-open');
     followSwitch.checked = s.autoFollow === true;
     followSwitch.indeterminate = false;
@@ -661,8 +791,9 @@ var MESSAGES = {
 
   function repoOverrideSummary(repoOv) {
     var tags = [];
-    if (repoOv.autoMerge && typeof repoOv.autoMerge.enabled === 'boolean') {
-      tags.push(t('autoMergeLabel') + ': ' + (repoOv.autoMerge.enabled ? t('stateOn') : t('stateOff')));
+    var repoRa = readyActionFromEntry(repoOv.autoMerge);
+    if (repoRa) {
+      tags.push(t('readyActionLabel') + ': ' + readyActionChoiceLabel(repoRa));
     }
     if (hasOwn.call(repoOv, 'autoFollow')) {
       tags.push(t('followLabel') + ': ' + (repoOv.autoFollow ? t('stateOn') : t('stateOff')));
@@ -751,7 +882,7 @@ var MESSAGES = {
       listEl.appendChild(empty);
       return;
     }
-    var globalAmOn = Boolean(s.autoMergeGlobal && s.autoMergeGlobal.enabled === true);
+    var globalRa = s.readyAction || (s.autoMergeGlobal && s.autoMergeGlobal.enabled === true ? 'merge' : 'notify');
     for (var i = 0; i < repos.length; i++) {
       (function (repo) {
         var repoOv = s.repoOverrides[repo] || {};
@@ -798,9 +929,53 @@ var MESSAGES = {
 
         var body = document.createElement('div');
         body.className = 'repo-body';
-        var hasAmOv = Boolean(repoOv.autoMerge && typeof repoOv.autoMerge.enabled === 'boolean');
-        var amVal = hasAmOv ? repoOv.autoMerge.enabled === true : globalAmOn;
-        body.appendChild(makeRepoToggleRow(repo, 'autoMerge', 'autoMergeLabel', 'autoMergeHint', amVal, hasAmOv));
+        var repoRaOv = readyActionFromEntry(repoOv.autoMerge);
+        var hasRaOv = Boolean(repoRaOv);
+        var raVal = hasRaOv ? repoRaOv : globalRa;
+        var raRow = document.createElement('div');
+        raRow.className = 'row';
+        var raText = document.createElement('div');
+        raText.className = 'row-text';
+        var raTitle = document.createElement('div');
+        raTitle.className = 'row-title';
+        raTitle.textContent = t('readyActionLabel');
+        var raHint = document.createElement('div');
+        raHint.className = 'row-hint';
+        raHint.textContent = readyActionHintText(raVal);
+        raText.appendChild(raTitle);
+        raText.appendChild(raHint);
+        var raCtrl = document.createElement('div');
+        raCtrl.className = 'row-ctrl';
+        var raBadge = makeRepoBadge(hasRaOv);
+        if (raBadge) raCtrl.appendChild(raBadge);
+        var raReset = makeRepoResetBtn(repo, 'readyAction', hasRaOv);
+        if (raReset) raCtrl.appendChild(raReset);
+        var raSeg = document.createElement('div');
+        raSeg.className = 'seg';
+        var raChoices = [
+          { val: 'merge', label: t('readyActionMerge') },
+          { val: 'notify', label: t('readyActionNotify') },
+          { val: 'silent', label: t('readyActionSilent') },
+        ];
+        for (var rc = 0; rc < raChoices.length; rc++) {
+          (function (choice) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'seg-btn' + (raVal === choice.val ? ' active' : '');
+            btn.setAttribute('aria-pressed', raVal === choice.val ? 'true' : 'false');
+            btn.textContent = choice.label;
+            btn.disabled = prSaving || pickingModel;
+            btn.addEventListener('click', function () {
+              if (raVal === choice.val) return;
+              void sendPrSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: 'readyAction', value: choice.val });
+            });
+            raSeg.appendChild(btn);
+          })(raChoices[rc]);
+        }
+        raCtrl.appendChild(raSeg);
+        raRow.appendChild(raText);
+        raRow.appendChild(raCtrl);
+        body.appendChild(raRow);
 
         var hasFollowOv = hasOwn.call(repoOv, 'autoFollow');
         var followVal = hasFollowOv ? Boolean(repoOv.autoFollow) : s.autoFollow;
@@ -916,6 +1091,330 @@ var MESSAGES = {
     renderRepoOverrides(s);
   }
 
+  /* ── Actions 全局默认设置与按仓库单独配置 ────────────────────────── */
+
+  function normalizeActionsSettingsFromKv(kv) {
+    var s = kv && kv.actionsCard && typeof kv.actionsCard === 'object' ? kv.actionsCard : {};
+    var repoOverrides = {};
+    if (s.repoOverrides && typeof s.repoOverrides === 'object') {
+      var rk = Object.keys(s.repoOverrides);
+      for (var i = 0; i < rk.length; i++) {
+        if (s.repoOverrides[rk[i]] && typeof s.repoOverrides[rk[i]] === 'object' && Object.keys(s.repoOverrides[rk[i]]).length > 0) {
+          repoOverrides[rk[i].toLowerCase()] = Object.assign({}, s.repoOverrides[rk[i]]);
+        }
+      }
+    }
+    return {
+      cardEnabled: s.cardEnabled !== false,
+      autoNotify: s.autoNotify === true,
+      notifyRule: s.notifyRule === 'final' ? 'final' : 'exceptions',
+      notifyModel: s.notifyModel && s.notifyModel.route ? s.notifyModel : null,
+      repoOverrides: repoOverrides,
+    };
+  }
+
+  function renderGlobalActionsSettings(s) {
+    $('global-actions-card-enabled').checked = s.cardEnabled !== false;
+    $('global-actions-auto-notify').checked = s.autoNotify === true;
+    $('global-actions-rule-exceptions').classList.toggle('active', s.notifyRule !== 'final');
+    $('global-actions-rule-final').classList.toggle('active', s.notifyRule === 'final');
+    renderModelTrigger($('global-actions-notify-model'), s.notifyModel, $('global-actions-notify-model-hint'), t('actionsNotifyModelHint'));
+    $('global-actions-notify-model-clear').hidden = !s.notifyModel;
+    setGlobalControlsDisabled(prSaving || pickingModel);
+  }
+
+  function actionsRepoOverrideSummary(repoOv) {
+    var tags = [];
+    if (hasOwn.call(repoOv, 'cardEnabled')) {
+      tags.push(t('actionsCardEnabledLabel') + ': ' + (repoOv.cardEnabled ? t('stateOn') : t('stateOff')));
+    }
+    if (hasOwn.call(repoOv, 'autoNotify')) {
+      tags.push(t('actionsAutoNotifyLabel') + ': ' + (repoOv.autoNotify ? t('stateOn') : t('stateOff')));
+    }
+    if (hasOwn.call(repoOv, 'notifyRule')) {
+      tags.push(t('actionsNotifyRuleLabel') + ': ' + (repoOv.notifyRule === 'final' ? t('actionsNotifyRuleFinal') : t('actionsNotifyRuleExceptions')));
+    }
+    if (hasOwn.call(repoOv, 'notifyModel')) {
+      var modelName = repoOv.notifyModel && (repoOv.notifyModel.label || (repoOv.notifyModel.route && repoOv.notifyModel.route.model));
+      tags.push(t('actionsNotifyModelLabel') + ': ' + (modelName || t('followModelTask')));
+    }
+    return tags;
+  }
+
+  function makeActionsRepoResetBtn(repo, key, overridden) {
+    if (!overridden) return null;
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'reset-icon';
+    btn.textContent = '↺';
+    btn.title = t('repoResetField');
+    btn.disabled = prSaving || pickingModel;
+    btn.addEventListener('click', function () {
+      void sendActionsSettingsUpdate({ op: 'reset-repo-key', repo: repo, key: key });
+    });
+    return btn;
+  }
+
+  function makeActionsRepoToggleRow(repo, key, labelKey, hintKey, checked, overridden) {
+    var row = document.createElement('div');
+    row.className = 'row';
+    var text = document.createElement('div');
+    text.className = 'row-text';
+    var title = document.createElement('div');
+    title.className = 'row-title';
+    title.textContent = t(labelKey);
+    var hint = document.createElement('div');
+    hint.className = 'row-hint';
+    hint.textContent = t(hintKey);
+    text.appendChild(title);
+    text.appendChild(hint);
+    var ctrl = document.createElement('div');
+    ctrl.className = 'row-ctrl';
+    var badge = makeRepoBadge(overridden);
+    if (badge) ctrl.appendChild(badge);
+    var resetBtn = makeActionsRepoResetBtn(repo, key, overridden);
+    if (resetBtn) ctrl.appendChild(resetBtn);
+    var input = document.createElement('input');
+    input.type = 'checkbox';
+    if (typeof input.setAttribute === 'function') input.setAttribute('role', 'switch');
+    input.checked = Boolean(checked);
+    input.disabled = prSaving || pickingModel;
+    input.addEventListener('change', function () {
+      void sendActionsSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: key, value: Boolean(input.checked) });
+    });
+    ctrl.appendChild(input);
+    row.appendChild(text);
+    row.appendChild(ctrl);
+    return row;
+  }
+
+  function renderActionsRepoOverrides(s) {
+    var listEl = $('actions-repo-overrides-list');
+    var countEl = $('actions-repo-overrides-count');
+    listEl.textContent = '';
+    var repos = Object.keys(s.repoOverrides || {}).sort();
+    countEl.hidden = repos.length === 0;
+    if (repos.length > 0) countEl.textContent = t('repoCount', { count: repos.length });
+    if (repos.length === 0) {
+      var empty = document.createElement('div');
+      empty.className = 'repo-empty';
+      empty.textContent = t('actionsRepoSectionEmpty');
+      listEl.appendChild(empty);
+      return;
+    }
+    for (var i = 0; i < repos.length; i++) {
+      (function (repo) {
+        var repoOv = s.repoOverrides[repo] || {};
+        var item = document.createElement('details');
+        item.className = 'repo-item';
+        item.open = Boolean(openActionsRepos[repo]);
+        item.addEventListener('toggle', function () {
+          if (item.open) openActionsRepos[repo] = true;
+          else delete openActionsRepos[repo];
+        });
+
+        var summary = document.createElement('summary');
+        summary.className = 'repo-summary';
+        var meta = document.createElement('div');
+        meta.className = 'repo-meta';
+        var name = document.createElement('div');
+        name.className = 'repo-name';
+        name.textContent = repo;
+        meta.appendChild(name);
+        var tagsWrap = document.createElement('div');
+        tagsWrap.className = 'repo-tags';
+        var tags = actionsRepoOverrideSummary(repoOv);
+        for (var k = 0; k < tags.length; k++) {
+          var tag = document.createElement('span');
+          tag.className = 'repo-tag';
+          tag.textContent = tags[k];
+          tagsWrap.appendChild(tag);
+        }
+        meta.appendChild(tagsWrap);
+        summary.appendChild(meta);
+
+        var resetAll = document.createElement('button');
+        resetAll.type = 'button';
+        resetAll.className = 'repo-reset-btn';
+        resetAll.textContent = t('repoResetAll');
+        resetAll.disabled = prSaving || pickingModel;
+        resetAll.addEventListener('click', function (ev) {
+          if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+          if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+          void sendActionsSettingsUpdate({ op: 'reset-repo', repo: repo });
+        });
+        summary.appendChild(resetAll);
+        item.appendChild(summary);
+
+        var body = document.createElement('div');
+        body.className = 'repo-body';
+
+        var hasCardOv = hasOwn.call(repoOv, 'cardEnabled');
+        var cardVal = hasCardOv ? Boolean(repoOv.cardEnabled) : s.cardEnabled;
+        body.appendChild(makeActionsRepoToggleRow(repo, 'cardEnabled', 'actionsCardEnabledLabel', 'actionsCardEnabledHint', cardVal, hasCardOv));
+
+        var hasAutoOv = hasOwn.call(repoOv, 'autoNotify');
+        var autoVal = hasAutoOv ? Boolean(repoOv.autoNotify) : s.autoNotify;
+        body.appendChild(makeActionsRepoToggleRow(repo, 'autoNotify', 'actionsAutoNotifyLabel', 'actionsAutoNotifyHint', autoVal, hasAutoOv));
+
+        var sub = document.createElement('div');
+        sub.className = 'sub-group';
+
+        var hasRuleOv = hasOwn.call(repoOv, 'notifyRule');
+        var ruleVal = hasRuleOv ? (repoOv.notifyRule === 'final' ? 'final' : 'exceptions') : s.notifyRule;
+        var ruleRow = document.createElement('div');
+        ruleRow.className = 'row';
+        var ruleText = document.createElement('div');
+        ruleText.className = 'row-text';
+        var ruleTitle = document.createElement('div');
+        ruleTitle.className = 'row-title';
+        ruleTitle.textContent = t('actionsNotifyRuleLabel');
+        ruleText.appendChild(ruleTitle);
+        var ruleCtrl = document.createElement('div');
+        ruleCtrl.className = 'row-ctrl';
+        var ruleBadge = makeRepoBadge(hasRuleOv);
+        if (ruleBadge) ruleCtrl.appendChild(ruleBadge);
+        var ruleReset = makeActionsRepoResetBtn(repo, 'notifyRule', hasRuleOv);
+        if (ruleReset) ruleCtrl.appendChild(ruleReset);
+        var seg = document.createElement('div');
+        seg.className = 'seg';
+        var btnExc = document.createElement('button');
+        btnExc.type = 'button';
+        btnExc.className = 'seg-btn' + (ruleVal !== 'final' ? ' active' : '');
+        btnExc.textContent = t('actionsNotifyRuleExceptions');
+        btnExc.disabled = prSaving || pickingModel;
+        btnExc.addEventListener('click', function () {
+          void sendActionsSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: 'notifyRule', value: 'exceptions' });
+        });
+        var btnFin = document.createElement('button');
+        btnFin.type = 'button';
+        btnFin.className = 'seg-btn' + (ruleVal === 'final' ? ' active' : '');
+        btnFin.textContent = t('actionsNotifyRuleFinal');
+        btnFin.disabled = prSaving || pickingModel;
+        btnFin.addEventListener('click', function () {
+          void sendActionsSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: 'notifyRule', value: 'final' });
+        });
+        seg.appendChild(btnExc);
+        seg.appendChild(btnFin);
+        ruleCtrl.appendChild(seg);
+        ruleRow.appendChild(ruleText);
+        ruleRow.appendChild(ruleCtrl);
+        sub.appendChild(ruleRow);
+
+        var hasModelOv = hasOwn.call(repoOv, 'notifyModel');
+        var modelVal = hasModelOv ? (repoOv.notifyModel || null) : s.notifyModel;
+        var modelRow = document.createElement('div');
+        modelRow.className = 'row';
+        var modelText = document.createElement('div');
+        modelText.className = 'row-text';
+        var modelTitle = document.createElement('div');
+        modelTitle.className = 'row-title';
+        modelTitle.textContent = t('actionsNotifyModelLabel');
+        var modelHint = document.createElement('div');
+        modelHint.className = 'row-hint';
+        modelText.appendChild(modelTitle);
+        modelText.appendChild(modelHint);
+        var modelCtrl = document.createElement('div');
+        modelCtrl.className = 'row-ctrl';
+        var modelBadge = makeRepoBadge(hasModelOv);
+        if (modelBadge) modelCtrl.appendChild(modelBadge);
+        var modelReset = makeActionsRepoResetBtn(repo, 'notifyModel', hasModelOv);
+        if (modelReset) modelCtrl.appendChild(modelReset);
+        if (!supportsPageClearOption() && modelVal) {
+          var clearBtn = document.createElement('button');
+          clearBtn.type = 'button';
+          clearBtn.className = 'model-clear-btn';
+          clearBtn.textContent = t('followModelTask');
+          clearBtn.title = t('followModelClear');
+          clearBtn.disabled = prSaving || pickingModel;
+          clearBtn.addEventListener('click', function () {
+            void sendActionsSettingsUpdate({ op: 'set', scope: 'repo', repo: repo, key: 'notifyModel', value: null });
+          });
+          modelCtrl.appendChild(clearBtn);
+        }
+        var modelBtn = document.createElement('button');
+        modelBtn.type = 'button';
+        modelBtn.className = 'model-trigger';
+        renderModelTrigger(modelBtn, modelVal, modelHint, '');
+        modelBtn.disabled = prSaving || pickingModel;
+        modelBtn.addEventListener('click', function () {
+          void pickActionsNotifyModel(modelBtn, 'repo', repo, modelVal);
+        });
+        modelCtrl.appendChild(modelBtn);
+        modelRow.appendChild(modelText);
+        modelRow.appendChild(modelCtrl);
+        sub.appendChild(modelRow);
+
+        body.appendChild(sub);
+        item.appendChild(body);
+        listEl.appendChild(item);
+      })(repos[i]);
+    }
+  }
+
+  function renderActionsSettings(s) {
+    currentActionsSettings = s;
+    renderGlobalActionsSettings(s);
+    renderActionsRepoOverrides(s);
+  }
+
+  async function pickActionsNotifyModel(triggerBtn, scope, repo, currentModel) {
+    if (prSaving || pickingModel) return;
+    var ui = getPageModelPicker();
+    if (ui) {
+      pickingModel = true;
+      setGlobalControlsDisabled(true);
+      if (currentPrSettings) renderRepoOverrides(currentPrSettings);
+      if (currentActionsSettings) renderActionsRepoOverrides(currentActionsSettings);
+      $('actions-status').textContent = '';
+      var opts = { anchor: readAnchorRect(triggerBtn), allowRemote: true };
+      if (currentModel && currentModel.route) opts.initial = currentModel.route;
+      if (ui.supportsClearOption === true) {
+        opts.clearOption = { label: t('followModelTask'), selected: !currentModel };
+      }
+      var result = null;
+      try {
+        result = await ui.pickModel(opts);
+      } catch (err) {
+        result = { ok: false, errorCode: 'UNAVAILABLE', message: String(err && err.message || err) };
+      } finally {
+        pickingModel = false;
+      }
+      if (result && result.ok === true) {
+        var nextValue = result.cleared === true ? null : (result.route || null);
+        if (result.cleared === true || result.route) {
+          var upd = { op: 'set', scope: scope, key: 'notifyModel', value: nextValue };
+          if (scope === 'repo' && repo) upd.repo = repo;
+          void sendActionsSettingsUpdate(upd);
+          return;
+        }
+      }
+      if (currentPrSettings) renderPrSettings(currentPrSettings);
+      if (currentActionsSettings) renderActionsSettings(currentActionsSettings);
+      else setGlobalControlsDisabled(prSaving);
+      if (result && result.ok === false && result.errorCode && result.errorCode !== 'CANCELLED') {
+        $('actions-status').textContent = t('followModelPickFailed', { detail: result.message || result.errorCode });
+      }
+      return;
+    }
+
+    var payload = { type: 'actions-settings-pick-model', scope: scope };
+    if (scope === 'repo' && repo) payload.repo = repo;
+    if (currentModel && currentModel.route) payload.initial = currentModel.route;
+    sendChannelRequest(payload, 'actions-settings-updated', function (ok, msg) {
+      if (ok && msg && msg.cancelled) {
+        if (currentActionsSettings) renderActionsSettings(currentActionsSettings);
+        if (currentPrSettings) renderPrSettings(currentPrSettings);
+        else if (!currentActionsSettings) void loadFollowSetting();
+      } else if (ok && msg && msg.settings) {
+        renderActionsSettings(normalizeActionsSettingsFromKv({ actionsCard: msg.settings }));
+        if (currentPrSettings) renderPrSettings(currentPrSettings);
+      } else {
+        void loadFollowSetting();
+      }
+    }, 95000, 'actions-status', 'actionsPending');
+  }
+
   var followSwitch = $('follow-after-open');
   async function loadFollowSetting() {
     setGlobalControlsDisabled(true);
@@ -924,17 +1423,20 @@ var MESSAGES = {
       if (!response.ok) throw new Error();
       var kv = await response.json();
       renderPrSettings(normalizePrSettingsFromKv(kv));
+      renderActionsSettings(normalizeActionsSettingsFromKv(kv));
     } catch (e) {
       followSwitch.indeterminate = true;
       $('follow-status').textContent = t('loadFailed');
     }
   }
 
-  function sendChannelRequest(payload, replyType, onDone, timeoutMs) {
+  function sendChannelRequest(payload, replyType, onDone, timeoutMs, statusId, pendingKey) {
+    var statusEl = $(statusId || 'follow-status');
     prSaving = true;
     setGlobalControlsDisabled(true);
     if (currentPrSettings) renderRepoOverrides(currentPrSettings);
-    $('follow-status').textContent = '';
+    if (currentActionsSettings) renderActionsRepoOverrides(currentActionsSettings);
+    statusEl.textContent = '';
     var reqId = crypto.randomUUID();
     var sent = false;
     var ping = function () { bc.postMessage({ type: 'pr-settings-ping', reqId: reqId }); };
@@ -945,7 +1447,7 @@ var MESSAGES = {
       clearTimeout(timeout);
       bc.removeEventListener('message', onReply);
       prSaving = false;
-      $('follow-status').textContent = ok ? '' : ((msg && msg.message) || t('saveFailed'));
+      statusEl.textContent = ok ? '' : ((msg && msg.message) || t('saveFailed'));
       onDone(ok, msg);
     }
     function onReply(event) {
@@ -964,7 +1466,7 @@ var MESSAGES = {
     timeout = setTimeout(function () {
       if (!sent) { finish(false); return; }
       clearInterval(timer);
-      $('follow-status').textContent = t('followPending');
+      statusEl.textContent = pendingKey === 'actionsPending' ? t('actionsPending') : t('followPending');
     }, timeoutMs || 15000);
     ping();
     void fetch('/wake').catch(function () { /* timeout reports the failure */ });
@@ -974,10 +1476,22 @@ var MESSAGES = {
     sendChannelRequest(Object.assign({ type: 'pr-settings-update' }, update), 'pr-settings-updated', function (ok, msg) {
       if (ok && msg && msg.settings) {
         renderPrSettings(normalizePrSettingsFromKv({ prCard: msg.settings }));
+        if (currentActionsSettings) renderActionsSettings(currentActionsSettings);
       } else {
         void loadFollowSetting();
       }
     });
+  }
+
+  async function sendActionsSettingsUpdate(update) {
+    sendChannelRequest(Object.assign({ type: 'actions-settings-update' }, update), 'actions-settings-updated', function (ok, msg) {
+      if (ok && msg && msg.settings) {
+        renderActionsSettings(normalizeActionsSettingsFromKv({ actionsCard: msg.settings }));
+        if (currentPrSettings) renderPrSettings(currentPrSettings);
+      } else {
+        void loadFollowSetting();
+      }
+    }, 15000, 'actions-status', 'actionsPending');
   }
 
   followSwitch.addEventListener('change', async function () {
@@ -987,21 +1501,29 @@ var MESSAGES = {
     });
   });
 
-  $('global-auto-merge').addEventListener('change', function () {
-    if ($('global-auto-merge').checked) {
-      $('global-auto-merge').checked = false;
-      $('global-auto-merge-confirm').hidden = false;
-    } else {
-      $('global-auto-merge-confirm').hidden = true;
-      void sendPrSettingsUpdate({ op: 'set', scope: 'global', key: 'autoMerge', value: false });
-    }
+  $('global-ready-merge').addEventListener('click', function () {
+    var cur = currentPrSettings ? currentPrSettings.readyAction : 'notify';
+    if (cur === 'merge') return;
+    $('global-auto-merge-confirm').hidden = false;
+  });
+  $('global-ready-notify').addEventListener('click', function () {
+    $('global-auto-merge-confirm').hidden = true;
+    var cur = currentPrSettings ? currentPrSettings.readyAction : 'notify';
+    if (cur === 'notify') return;
+    void sendPrSettingsUpdate({ op: 'set', scope: 'global', key: 'readyAction', value: 'notify' });
+  });
+  $('global-ready-silent').addEventListener('click', function () {
+    $('global-auto-merge-confirm').hidden = true;
+    var cur = currentPrSettings ? currentPrSettings.readyAction : 'notify';
+    if (cur === 'silent') return;
+    void sendPrSettingsUpdate({ op: 'set', scope: 'global', key: 'readyAction', value: 'silent' });
   });
   $('global-auto-merge-cancel').addEventListener('click', function () {
     $('global-auto-merge-confirm').hidden = true;
   });
   $('global-auto-merge-confirm-btn').addEventListener('click', function () {
     $('global-auto-merge-confirm').hidden = true;
-    void sendPrSettingsUpdate({ op: 'set', scope: 'global', key: 'autoMerge', value: true });
+    void sendPrSettingsUpdate({ op: 'set', scope: 'global', key: 'readyAction', value: 'merge' });
   });
   $('global-mode-current').addEventListener('click', function () {
     void sendPrSettingsUpdate({ op: 'set', scope: 'global', key: 'independentFollow', value: false });
@@ -1020,6 +1542,24 @@ var MESSAGES = {
   });
   $('global-auto-archive').addEventListener('change', function () {
     void sendPrSettingsUpdate({ op: 'set', scope: 'global', key: 'autoArchive', value: Boolean($('global-auto-archive').checked) });
+  });
+  $('global-actions-card-enabled').addEventListener('change', function () {
+    void sendActionsSettingsUpdate({ op: 'set', scope: 'global', key: 'cardEnabled', value: Boolean($('global-actions-card-enabled').checked) });
+  });
+  $('global-actions-auto-notify').addEventListener('change', function () {
+    void sendActionsSettingsUpdate({ op: 'set', scope: 'global', key: 'autoNotify', value: Boolean($('global-actions-auto-notify').checked) });
+  });
+  $('global-actions-rule-exceptions').addEventListener('click', function () {
+    void sendActionsSettingsUpdate({ op: 'set', scope: 'global', key: 'notifyRule', value: 'exceptions' });
+  });
+  $('global-actions-rule-final').addEventListener('click', function () {
+    void sendActionsSettingsUpdate({ op: 'set', scope: 'global', key: 'notifyRule', value: 'final' });
+  });
+  $('global-actions-notify-model').addEventListener('click', function () {
+    void pickActionsNotifyModel($('global-actions-notify-model'), 'global', '', currentActionsSettings ? currentActionsSettings.notifyModel : null);
+  });
+  $('global-actions-notify-model-clear').addEventListener('click', function () {
+    void sendActionsSettingsUpdate({ op: 'set', scope: 'global', key: 'notifyModel', value: null });
   });
 
   var testSeq = 0;
@@ -1068,6 +1608,7 @@ var MESSAGES = {
     try {
       var response = await fetch('/secrets/' + KEY, { method: 'DELETE' });
       if (response.status !== 204) throw new Error('clear-failed');
+      if (bc && typeof bc.postMessage === 'function') bc.postMessage({ type: 'auth-changed' });
       showStatus(t('cleared'));
     } catch (e) {
       showStatus(t('clearFailed'));

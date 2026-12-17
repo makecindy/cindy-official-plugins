@@ -390,6 +390,24 @@ test('per-video mode: a pending receipt replays to its own task even after anoth
   assert.equal(r.taskId,'t2');assert.equal(f.sends.length,2);assert.equal(f.sends[0].taskId,'t1');assert.equal(f.tasksById.get('t1').status,'archived');
 });
 
+test('per-video mode: a run the Host never settles blocks only its own video, not every later one',async()=>{
+  const f=perVideoFixture();let clock=0;f.options.now=()=>clock;f.options.sleep=async()=>{clock+=10000;};f.options.timeout=1;
+  const stuck=new Set(),send=f.tasks.send,getRun=f.tasks.getRun;
+  f.tasks.send=async input=>{const run=await send(input);if(input.taskId==='t1'){stuck.add(run.runId);run.status='reconciling';}return run;};
+  f.tasks.getRun=async q=>stuck.has(q.runId)?{...await getRun(q),status:'reconciling'}:getRun(q);
+  f.tasks.cancel=async({runId})=>({...await getRun({runId}),status:stuck.has(runId)?'reconciling':'cancelled'});
+  await assert.rejects(f.make()({prompt:'a',scope:'s',source:yt('one','One')}),/TASK_STOPPING/);
+  assert.equal(f.state().pending.taskId,'t1');assert.equal(f.state().pending.cancelRequested,true);
+  // The video that owns the unsettled run keeps waiting for it and never sends again.
+  await assert.rejects(f.make()({prompt:'a2',scope:'s',source:yt('one','One')}),/TASK_STOPPING/);
+  assert.equal(f.sends.length,1);assert.equal(f.state().pending.taskId,'t1');
+  // Another video proceeds: the stuck task is forgotten and archived, never sent to again.
+  const r=await f.make()({prompt:'b',scope:'s',source:yt('two','Two')});
+  assert.equal(r.taskId,'t2');assert.equal(f.state().pending,undefined);assert.equal(f.state().videos['youtube:one'],undefined);
+  assert.deepEqual(f.archived,['t1']);assert.deepEqual(f.sends.map(s=>s.taskId),['t1','t2']);
+  const back=await f.make()({prompt:'a3',scope:'s',source:yt('one','One')});
+  assert.equal(back.taskId,'t3','returning to that video opens a fresh task');assert.deepEqual(f.sends.map(s=>s.taskId),['t1','t2','t3']);
+});
 test('per-video mode: fixed rules travel once per task; later passages send a reminder',async()=>{
   // Rule (2026-10-28): the 1.5K-character editing rules were resent with every passage.
   const f=perVideoFixture(),model=f.make();

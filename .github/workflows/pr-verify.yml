@@ -61,6 +61,13 @@ jobs:
       - name: Validate binary dependency packaging
         run: node --test .tests/binary-dependencies.test.mjs
 
+      - name: Block updates to frozen plugins
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD^2)" = "${HEAD_SHA}"
+          node .github/scripts/check-frozen-plugins.mjs "$(git rev-parse HEAD^1)"
+
   changed-plugins:
     name: Test and dry-run packaging for changed plugins
     runs-on: ubuntu-latest
@@ -81,35 +88,11 @@ jobs:
           set -euo pipefail
           # Use both parents of the checked-out merge, not event base.sha.
           test "$(git rev-parse HEAD^2)" = "${HEAD_SHA}"
-          BASE_SHA="$(git rev-parse HEAD^1)"
-          git ls-tree -r --name-only HEAD \
-            | sed -n 's|/ghost\.json$||p' | sort -u > "${RUNNER_TEMP}/plugin-roots"
-          git diff --name-only --no-renames --diff-filter=AMD "${BASE_SHA}" HEAD \
-            > "${RUNNER_TEMP}/changed-files"
-          if grep -Eq '^(LICENSE|NOTICE|TRADEMARKS\.md|TRADEMARKS\.zh-CN\.md)$' \
-            "${RUNNER_TEMP}/changed-files"; then
-            changed="$(cat "${RUNNER_TEMP}/plugin-roots")"
-          else
-            changed="$(
-              awk '
-                NR == FNR { roots[$0] = 1; next }
-                {
-                  for (root in roots) {
-                    if ($0 == root || index($0, root "/") == 1) {
-                      print root
-                      break
-                    }
-                  }
-                }
-              ' "${RUNNER_TEMP}/plugin-roots" "${RUNNER_TEMP}/changed-files" | sort -u
-            )"
-          fi
-          if [[ -z "${changed}" ]]; then
-            echo "plugins=[]" >> "${GITHUB_OUTPUT}"
-          else
-            printf '%s\n' "${changed}" | jq -R -s -c 'split("\n")[:-1] | map({directory: .})' \
-              | sed 's/^/plugins=/' >> "${GITHUB_OUTPUT}"
-          fi
+          export EVENT_NAME=pull_request
+          BEFORE_SHA="$(git rev-parse HEAD^1)"
+          AFTER_SHA="$(git rev-parse HEAD)"
+          export BEFORE_SHA AFTER_SHA
+          node .github/scripts/plugin-release-scope.mjs
 
       - name: Run plugin tests (installing per-plugin dependencies first)
         if: ${{ steps.changes.outputs.plugins != '[]' }}

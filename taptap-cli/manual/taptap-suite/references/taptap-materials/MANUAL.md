@@ -29,7 +29,7 @@ inspect 输出位于成功 envelope 的 `data` 下(`data.materials[]`、`data.su
 | 本地图片 | `call_tool(name:"upload", args:{_positional:["<image>"], dev_id, app_id, idempotency_key})` | app-edit 手册决定字段用途;`app save-changes` 的图片新值按 `{"url", "info"}` 写入,info 五项(`size`/`format`/`width`/`height`/`image_ave.rgb`)缺一项服务端就 400 |
 | 本地视频 | `call_tool(name:"upload-video", args:{_positional:["<video>"], dev_id, app_id, scene:"trailer 或 gameplay_demo_video"})` | app-edit 手册用返回的 `videoId` 写入 |
 | APK | `call_tool(name:"upload-apk", args:{_positional:["<apk>"], dev_id, app_id})` | packages 手册查状态,再转 app-edit 手册 |
-| Windows 包 | `call_tool(name:"upload-pc-package", args:{_positional:["<package>"], dev_id, app_id, launch_exe, version, windows_branch})` | packages 手册查状态,再转 app-edit 手册。**包体类别以接口返回为准**:没有 PC 包体分支能力的应用只有默认包体(`windows_branch=0`),有分支能力时才有游戏本体包(1)/启动器包(2);不传 `windows_branch` 时由上游 CLI 读 `get-app-module` 自动判定,判定失败会要求显式传 0/1/2。不要主动问用户要不要启动器包 |
+| Windows 包 | `call_tool(name:"upload-pc-package", args:{_positional:["<package>"], dev_id, app_id, launch_exe, launch_arg, version, windows_branch})` 或 `inherit_launch_configs:true` | packages 手册查状态,再转 app-edit 手册。上传前先确认沿用上次配置(`inherit_launch_configs:true`,与 `launch_exe`/`launch_arg` 互斥)还是显式传 `launch_exe` 与 `launch_arg`(未传 `launch_arg` 不会沿用旧参数)。**包体类别以接口返回为准**:没有 PC 包体分支能力的应用只有默认包体(`windows_branch=0`),有分支能力时才有游戏本体包(1)/启动器包(2);不传 `windows_branch` 时由上游 CLI 读 `get-app-module` 自动判定,判定失败会要求显式传 0/1/2。不要主动问用户要不要启动器包 |
 | H5 zip | `call_tool(name:"upload-h5-package", args:{_positional:["<package>"], dev_id, app_id, screen_orientation})` | packages 手册查状态,再转 app-edit 手册 |
 | Tap 小游戏 zip | `call_tool(name:"upload-mini-app-package", args:{_positional:["<package>"], dev_id, app_id})` | packages 手册用 `list-mini-app-packages` 查状态,再转 app-edit 手册 |
 | 文案、表格或其他非上传文件 | Agent 直接读取并转 app-edit 手册 | 不走上传 shortcut |
@@ -39,6 +39,8 @@ TapTap 制造 / Spark 包不属于这六种上传能力,转 TapTap 制造;官方
 引导 Tap 小游戏相关页面时,当前接口不返回 `page_path`,不要自行补全或拼接页面路径;入口只使用服务端本次实际返回的完整 `page_url`。
 
 ### H5 ZIP 目录结构
+
+`upload-h5-package` 也接受构建目录;目录上传会生成确定性 ZIP,必须显式传 `screen_orientation`。目录排除项和方向更新见 packages 手册的 [H5 目录上传](taptap-suite/references/taptap-package-management/references/h5-directory-upload.md)。
 
 H5 包上传前必须满足以下结构,根目录必须且只能有一个游戏文件夹:
 
@@ -51,6 +53,8 @@ game.zip
 ```
 
 `index.html` 必须位于这个游戏文件夹的第一层。以下结构必须在上传前修正:`index.html` 或其它游戏文件直接位于 ZIP 根目录;根目录包含多个游戏文件夹;根目录同时包含游戏文件夹和其它文件;入口文件被放在更深层目录。先执行 `--dry-run`,确认 `data.archive_preflight` 通过(`violations` 为空、`top_level_entries` 只有一个游戏文件夹)后,再使用相同文件和参数加 `yes:true` 上传;预检失败不会创建远端上传任务,修正目录后重新打包并重新预览。`__MACOSX`、`.DS_Store` 和 `._*` 属于可忽略的 macOS 元数据;其它隐藏文件会作为 warning 展示,仍需确认是否应随包分发。
+
+预检失败时按 `archive_preflight.failure`、`skipped[].reason` 或错误提示说明哪项未过、如何修正并重新预检。
 
 ### 上传执行规则
 
@@ -70,13 +74,13 @@ game.zip
 | `upload` | `data.url`、`data.info.width/height/size/format`、`data.info.image_ave.rgb`、`data.assetId` | 成功返回一律是完整五项(含 `image_ave.rgb`);取不到平均色时上传直接失败,不会给出缺字段的 info。asset ID 只表示素材库收录结果,不表示图片已写入资料字段 |
 | `upload-video` | `data.videoId`、`data.validationWarnings` | 上传完成;转码和资料字段写入仍是后续状态 |
 | `upload-apk` | `data.apkId` | 资料页主包体已切换 |
-| `upload-pc-package` | `data.packageId`,以及存在时的绑定预览字段 | Windows 槽位已绑定 |
+| `upload-pc-package` | `data.packageId`、`data.launch_configs`,以及存在时的绑定预览字段 | Windows 槽位已绑定 |
 | `upload-h5-package` | `data.artifactId`(解析查询句柄)、`data.h5VersionId`、`data.h5PackageId` | H5 主包体已绑定或已审核 |
 | `upload-mini-app-package` | `data.miniAppArtifactId`、`data.taskId` | 直传、complete 和解析已完成;包体记录与提交状态以 packages 手册的查询结果为准 |
 
 小游戏上传成功后不得再次 complete;`artifact_only` 不表示上传未完成。详见 [小游戏交接](taptap-suite/references/taptap-materials/references/mini-app-handoff.md)。
 
-dry-run 的 JSON 是预览,不包含上述远端句柄。图片和四类包体的预览在本地完成。资料视频预览会读取目标字段的实时 `video_spec`。文件在确认执行后上传。
+dry-run 的 JSON 是预览,不包含上述远端句柄。图片和四类包体的显式预览在本地完成;`upload-pc-package` 的 `inherit_launch_configs` 与资料视频预览会读取实时元数据。文件在确认执行后上传。
 
 ## 第二部分:图片/视频素材库检索、收录与模型生图
 
@@ -94,16 +98,20 @@ dry-run 的 JSON 是预览,不包含上述远端句柄。图片和四类包体�
 
 **CRITICAL — 不得用模型凭空生成游戏截图。截图必须来自真实运行中的游戏或用户提供的真实游戏画面;模型只允许裁剪、缩放、转格式和压缩。**
 
-**CRITICAL — 本地模型图片校验通过后仍未上传。必须先向用户展示候选和上传影响,得到明确确认后,才能执行 `upload`。**
+**CRITICAL — 游戏资料素材的本地校验通过后仍未上传。必须先向用户展示候选和上传影响,得到明确确认后,才能执行 `upload`。**
 
 **素材候选交接 — 按场景逐项输出,每个候选文件单独输出实际绝对路径;宿主支持图片返回时逐张展示并同时保留路径,宿主不支持时明确说明并逐行给出路径。不得使用路径 glob、占位路径或把多个候选路径塞在同一段。**
+
+图片规则的 `id` 用于命令参数,`label_zh` 是素材名称,例如 `header_banner` 对应横版宣传图,`square_promo_image` 对应方形宣传图。
+
+[玩家投稿组图](taptap-suite/references/taptap-image-gallery/references/image-gallery-work-series.md)按分镜本地交付。[活动头图、按钮和奖品图](taptap-suite/references/taptap-image-gallery/references/image-gallery-artwork.md)按对应图集槽位上传。
 
 ### 素材来源优先级
 
 开始补充素材前,先询问用户是否有可用的本地素材或真实游戏截图;在用户回答前,不要调用生图计划或扫描未指定的本地目录。
 
 - 用户有本地素材时,优先使用用户提供的文件。按目标场景执行本地校验,需要整理时只做该场景允许的裁剪、缩放、格式转换或压缩,不调用 `+ai-image-plan` 替换原始素材。校验通过后仍须询问用户是否上传。
-- 用户没有本地素材时,图标、宣传图和 Windows 素材才进入模型生图流程:先调用 `asset-library +ai-image-rules`,再根据规则调用 `+ai-image-plan`,由模型生成实际本地图片文件并执行 `+ai-image-validate`。
+- 用户没有本地素材时,游戏资料场景只对图标、宣传图和 Windows 素材生图:先调用 `asset-library +ai-image-rules`,再根据规则调用 `+ai-image-plan`,由模型生成实际本地图片文件并执行 `+ai-image-validate`。
 - 用户没有本地截图时,不得调用模型生成截图;应要求用户提供真实运行中的游戏画面或真实截图。
 
 可向用户询问:
@@ -157,7 +165,7 @@ call_tool(name:"asset-library get-video-detail", args:{dev_id, app_id, data:{vid
 
 确认用户没有可用本地素材后,模型生成真实图片文件,CLI 负责读取规则并校验产物。
 
-只对图标、宣传图和 Windows 素材生图;截图不得由模型生成。规则读取、`+ai-image-plan` 输出目录约定、`+ai-image-validate` 和 `manifest.json` 语义见 [asset library ingest](taptap-suite/references/taptap-materials/references/asset-library-ingest.md),本手册不重复。开始生成前第一步是读取当前内置规则:
+游戏资料场景只对图标、宣传图和 Windows 素材生图;截图不得由模型生成。规则读取、`+ai-image-plan` 输出目录约定、`+ai-image-validate` 和 `manifest.json` 语义见 [asset library ingest](taptap-suite/references/taptap-materials/references/asset-library-ingest.md),本手册不重复。开始生成前第一步是读取当前内置规则:
 
 ```text
 call_tool(name:"asset-library +ai-image-rules", args:{dev_id, app_id})
@@ -185,6 +193,8 @@ call_tool(name:"asset-library +ai-image-rules", args:{dev_id, app_id})
 | asset library search | 多场景检索、替换参考图、scene 枚举、`results[]` / `missing[]` 和候选状态 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-materials/references/asset-library-search.md"})` |
 | asset library ingest | 本地上传、HTTPS 图片下载后上传、模型生图、本地校验结果或资料字段交接 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-materials/references/asset-library-ingest.md"})` |
 | mini app handoff | 小游戏上传成功后核对产物句柄、状态口径和后续交接 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-materials/references/mini-app-handoff.md"})` |
+| image gallery work series | 玩家投稿组图分镜、按阅读顺序交付本地成品与图注 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-image-gallery/references/image-gallery-work-series.md"})` |
+| image gallery artwork | 图集活动页头图、按钮和奖品图的生成与验收 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-image-gallery/references/image-gallery-artwork.md"})` |
 
 ## 不在本手册范围
 

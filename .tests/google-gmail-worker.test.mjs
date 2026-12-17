@@ -388,3 +388,101 @@ test('local attachment_paths enforce workspace and symlink isolation before any 
   await assert.rejects(f.call({ action: 'draft', to: 'a@example.test', subject: 'Bad\r\nBcc: evil@example.test', body_text: 'Hi' }), /line breaks/);
   assert.equal(f.requests.length, 0);
 });
+
+test('transient GET rate limits retry with bounded backoff while long bans and writes never retry', async t => {
+  const mailMime = require('../google-gmail/node/mailMime.cjs');
+  const delays = [];
+  t.mock.method(mailMime.retryTiming, 'sleep', async ms => { delays.push(ms); });
+
+  let attempts = 0;
+  const transient = workerFixture(t, () => {
+    attempts++;
+    if (attempts <= 2) {
+      return new Response(JSON.stringify({
+        error: {
+          code: 403,
+          message: 'User-rate limit exceeded.',
+          errors: [{ domain: 'usageLimits', reason: 'userRateLimitExceeded', message: 'User-rate limit exceeded.' }],
+        },
+      }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+    }
+    return jsonResponse({ labels: [{ id: 'INBOX', name: 'INBOX', type: 'system' }] });
+  });
+  const ok = await transient.call({ action: 'list_labels' });
+  assert.equal(ok.ok, true);
+  assert.equal(attempts, 3);
+  assert.deepEqual(delays, [1000, 3000]);
+
+  delays.length = 0;
+  let banCalls = 0;
+  const longBan = workerFixture(t, () => {
+    banCalls++;
+    return new Response(JSON.stringify({
+      error: {
+        code: 403,
+        message: 'User-rate limit exceeded. SECRET_RAW_LEAK Retry after 2099-01-01T12:34:56.000Z',
+        errors: [{ domain: 'usageLimits', reason: 'userRateLimitExceeded' }],
+      },
+    }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+  });
+  const execBan = { started: false };
+  let banErr;
+  try { await longBan.ctx.handle({ method: 'gmail', params: { action: 'list_labels', locale: 'zh-CN' }, cindy: { secrets: { gmail_access_token: 'request-token' } } }, execBan); }
+  catch (err) { banErr = err; }
+  assert.ok(banErr);
+  assert.equal(banCalls, 1, 'long cooldown ban must not be retried');
+  assert.deepEqual(delays, []);
+  const reported = longBan.ctx.rpcFailure(banErr, execBan, 'zh-CN');
+  assert.equal(reported.ok, false);
+  assert.equal(reported.execution, 'not_executed');
+  assert.match(reported.message, /2099-01-01T12:34:56\.000Z/);
+  assert.match(reported.message, /配额限制|频率/);
+  assert.equal(reported.message.includes('SECRET_RAW_LEAK'), false);
+
+  delays.length = 0;
+  let writeCalls = 0;
+  const write429 = workerFixture(t, () => {
+    writeCalls++;
+    return new Response(JSON.stringify({
+      error: { code: 429, message: 'Too many requests', errors: [{ domain: 'usageLimits', reason: 'rateLimitExceeded' }] },
+    }), { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '2' } });
+  });
+  const writeRes = await write429.call({ action: 'draft', to: 'a@example.test', subject: 'Hi', body_text: 'Hi', locale: 'en' });
+  assert.equal(writeRes.ok, false);
+  assert.equal(writeRes.execution, 'not_executed');
+  assert.equal(writeCalls, 1, 'POST write must never retry on 429');
+  assert.deepEqual(delays, []);
+  assert.match(writeRes.message, /rate or quota limit/i);
+});
+
+test('search and list_drafts cap per-item fan-out concurrency at 4', async t => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const f = workerFixture(t, async url => {
+    if (url.includes('/messages?')) {
+      return jsonResponse({ messages: Array.from({ length: 10 }, (_, i) => ({ id: 'abcdef0' + i })) });
+    }
+    if (url.includes('/drafts?')) {
+      return jsonResponse({ drafts: Array.from({ length: 10 }, (_, i) => ({ id: 'draft-' + i })) });
+    }
+    inFlight++;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise(resolve => setImmediate(resolve));
+    inFlight--;
+    if (url.includes('/drafts/')) {
+      return jsonResponse({ id: 'draft-x', message: { id: 'm1', payload: { headers: [] } } });
+    }
+    return jsonResponse({ id: 'abcdef01', payload: { headers: [] } });
+  });
+
+  const searched = await f.call({ action: 'search', query: 'in:inbox', max_results: 10 });
+  assert.equal(searched.ok, true);
+  assert.equal(searched.data.messages.length, 10);
+  assert.ok(maxInFlight <= 4, `expected search concurrency <= 4, got ${maxInFlight}`);
+
+  maxInFlight = 0;
+  const drafts = await f.call({ action: 'list_drafts', max_results: 10 });
+  assert.equal(drafts.ok, true);
+  assert.equal(drafts.data.drafts.length, 10);
+  assert.ok(maxInFlight <= 4, `expected list_drafts concurrency <= 4, got ${maxInFlight}`);
+});

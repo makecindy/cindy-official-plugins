@@ -1,0 +1,48 @@
+{
+  "name": "Figma",
+  "description": "Connect your Figma account to inspect designs, export PNG/JPG/SVG/PDF assets, browse components and styles, and read or reply to comments in Cindy.",
+  "whenToUse": "Use for Figma designs, FigJam boards, or Figma Slides: inspect file outlines and node trees, export PNG/JPG/SVG/PDF renders or embedded images, read components, styles, variables, dev resources, versions, projects, or comments, and post or delete comments.",
+  "network": {
+    "secrets": {
+      "figma_token": {
+        "label": "Figma Personal Access Token",
+        "hint": "Create a Personal Access Token in Figma Settings → Security → Personal access tokens (starts with figd_)"
+      }
+    }
+  },
+  "tools": {
+    "figma_status": {
+      "description": "Validate the configured Figma Personal Access Token via GET /v1/me and return account identity plus actionable scope diagnostics if authorization fails."
+    },
+    "figma_get_file": {
+      "description": "Read a Figma file's metadata, pages, top-level frames, optional branch list, and compacted or raw node tree. Accepts a full Figma URL or a raw file key."
+    },
+    "figma_get_nodes": {
+      "description": "Deep-inspect specific Figma nodes or frames for design-to-code implementation (auto-layout, spacing, fills, strokes, shadows, radii, typography, components, and bound variables)."
+    },
+    "figma_render_images": {
+      "description": "Render Figma nodes as PNG, JPG, SVG, or PDF, or fetch embedded image fills. PNG/JPG renders are deposited into Cindy media (xdt_image_urls) by default; pass ghost_call save_dir to save files locally."
+    },
+    "figma_get_design_system": {
+      "description": "Inspect components, component sets, styles, and (on Enterprise plans with file_variables:read) local or published variables for a Figma file or team library."
+    },
+    "figma_get_versions": {
+      "description": "List saved version history entries of a Figma file for auditing changes or querying historical snapshots."
+    },
+    "figma_get_dev_resources": {
+      "description": "List Figma Dev Mode external resources attached to a file or specific nodes."
+    },
+    "figma_list_files": {
+      "description": "Browse Figma team projects or files within a project by team ID/URL or project ID/URL."
+    },
+    "figma_get_comments": {
+      "description": "Read comments on a Figma file, grouped into threaded conversations with author, timestamp, resolved status, and node anchor metadata."
+    },
+    "figma_post_comment": {
+      "description": "Post a new comment or reply on a Figma file after user confirmation in Cindy. On an ambiguous failure, verify with figma_get_comments before retrying."
+    },
+    "figma_delete_comment": {
+      "description": "Permanently delete a comment from a Figma file after a destructive confirmation dialog in Cindy. On an ambiguous failure, verify with figma_get_comments before retrying."
+    }
+  }
+}

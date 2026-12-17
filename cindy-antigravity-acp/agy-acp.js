@@ -19,10 +19,19 @@
  * Nothing in the user's Antigravity settings is changed.
  */
 
+const fs = require('node:fs');
 const os = require('node:os');
+const path = require('node:path');
+const { createGeneratedImageRelay } = require('./agy-generated-images.js');
 const { createVerification } = require('./agy-verification.js');
 const { attachSteering } = require('./agy-steering.js');
 const { createRequestUsageRelay } = require('./agy-request-usage.js');
+const {
+  HOST_ROUTED_APP_DATA_DIR_NAME,
+  HOST_ROUTING_EXIT_CODE,
+  createHostRoutingRelay,
+  parseHostModelRouteEnv,
+} = require('./agy-host-routing.js');
 const {
   ACCOUNT_DIR_EXIT_CODE,
   accountDirProblem,
@@ -30,7 +39,7 @@ const {
   parseAccountDirArg,
 } = require('./agy-account-dir.js');
 const { accountErrorRelay, isolationViolationLine } = require('./agy-account-errors.js');
-const { acpArgsFor, detectAgy, readCustomAgyConfig, resolveAgy, spawnAgy, killTree } = require('./resolve-agy.js');
+const { acpArgsFor, createIsolatedCwd, detectAgy, readCustomAgyConfig, resolveAgy, spawnAgy, killTree } = require('./resolve-agy.js');
 const remoteWorkspace = require('./remote-workspace.js');
 
 /** agy normally exits right after stdin closes; force it if it lingers. */
@@ -66,17 +75,64 @@ function exitCodeFor(code, signal) {
   return 1;
 }
 
+function createHostRoutedTaskLog() {
+  const temp = os.tmpdir();
+  if (process.platform === 'win32' && /["%!^&|<>]/.test(temp)) return null;
+  let dir;
+  try {
+    dir = fs.mkdtempSync(path.join(temp, 'cindy-agy-host-'));
+  } catch {
+    return null;
+  }
+  const taskLog = path.join(dir, 'session.log');
+  let disposed = false;
+  return {
+    dir,
+    taskLog,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      try {
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      } catch {
+        // best effort cleanup
+      }
+    },
+  };
+}
+
+function hostRoutedAppDataDir() {
+  const home = process.platform === 'win32'
+    ? (process.env.USERPROFILE || os.homedir())
+    : (process.env.HOME || os.homedir());
+  return path.join(home, '.gemini', HOST_ROUTED_APP_DATA_DIR_NAME);
+}
+
 function run(agyPath, options) {
-  const verification = createVerification(agyPath, options && options.accountDir ? { accountDir: options.accountDir } : undefined);
+  const hostModelRoute = options && options.hostModelRoute ? options.hostModelRoute : null;
+  const verification = hostModelRoute
+    ? null
+    : createVerification(agyPath, options && options.accountDir ? { accountDir: options.accountDir } : undefined);
+  const hostLog = hostModelRoute ? createHostRoutedTaskLog() : null;
+  const taskLog = verification ? verification.taskLog : (hostLog ? hostLog.taskLog : null);
+  const isolatedCwd = options && typeof options.cwd === 'string' && options.cwd
+    ? null
+    : createIsolatedCwd('cindy-agy-cwd-', { parentDir: verification?.dir || hostLog?.dir });
+  const disposeDiagnostics = () => {
+    isolatedCwd?.dispose();
+    verification?.dispose();
+    hostLog?.dispose();
+  };
   let child;
   try {
     child = spawnAgy(agyPath, acpArgsFor(options), {
       ...options,
-      ...(verification ? { logFile: verification.taskLog } : {}),
+      ...(isolatedCwd ? { cwd: isolatedCwd.dir } : {}),
+      ...(taskLog ? { logFile: taskLog } : {}),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
   } catch (error) {
-    verification?.dispose();
+    disposeDiagnostics();
     exitAfterStderr(`[agy-acp] Could not start Antigravity at ${agyPath} (${describe(error)}).`, NOT_FOUND_EXIT_CODE);
     return;
   }
@@ -145,14 +201,19 @@ function run(agyPath, options) {
     });
   });
 
+  const hostRoutingRelay = hostModelRoute ? createHostRoutingRelay(hostModelRoute) : null;
+  const effectiveAppDataDir = hostModelRoute
+    ? hostRoutedAppDataDir()
+    : remoteWorkspace.sourceAppDataDir(options && options.accountDir ? { accountDir: options.accountDir } : undefined);
   const { detach: detachSteering, relay: stdoutRelay } = attachSteering(
     process.stdin,
     process.stdout,
     child,
     () => stop('SIGTERM'),
     accountErrorRelay(Date.now, {
-      ...(verification ? { taskLog: verification.taskLog } : {}),
-      ...(options && options.accountDir ? {
+      ...(taskLog ? { taskLog } : {}),
+      ...(hostModelRoute ? { hostRouted: true } : {}),
+      ...(!hostModelRoute && options && options.accountDir ? {
         accountDir: options.accountDir,
         onIsolationViolation: (violation) => {
           try {
@@ -163,7 +224,21 @@ function run(agyPath, options) {
       } : {}),
     }),
     verification,
-    createRequestUsageRelay(options && options.accountDir ? { accountDir: options.accountDir } : undefined),
+    createRequestUsageRelay(
+      hostModelRoute
+        ? { appDataDir: effectiveAppDataDir }
+        : (options && options.accountDir ? { accountDir: options.accountDir } : undefined),
+    ),
+    (push) => createGeneratedImageRelay({
+      conversationDir: (sessionId) => path.join(effectiveAppDataDir, 'brain', sessionId),
+      push,
+      log: (text) => {
+        try {
+          process.stderr.write(`[agy-acp] ${text}\n`);
+        } catch { /* ignore */ }
+      },
+    }),
+    hostRoutingRelay,
   );
   child.stdin.on('error', () => {
     // EPIPE after agy exited; the exit handler takes care of shutting down.
@@ -196,7 +271,7 @@ function run(agyPath, options) {
   // Last line of defence for any exit path: never leave agy running.
   process.on('exit', () => {
     if (!childExited) killTree(child, 'SIGKILL');
-    verification?.dispose();
+    disposeDiagnostics();
   });
 }
 
@@ -278,13 +353,28 @@ function resolveAccountLaunchOptions() {
   return { accountDir: parsed.accountDir };
 }
 
-const accountOptions = resolveAccountLaunchOptions();
-if (accountOptions !== null) {
-  if (remoteWorkspace.isRemoteWorkspaceLaunch(process.argv)) {
-    runRemoteWorkspace(accountOptions);
+const hostModelRoute = parseHostModelRouteEnv(process.env);
+if (hostModelRoute.active) {
+  if (!hostModelRoute.ok) {
+    exitAfterStderr(`[agy-acp] ${hostModelRoute.error}`, HOST_ROUTING_EXIT_CODE);
+  } else if (parseAccountDirArg(process.argv).present) {
+    exitAfterStderr('[agy-acp] Host model routing cannot be combined with an Antigravity account directory.', HOST_ROUTING_EXIT_CODE);
+  } else if (remoteWorkspace.isRemoteWorkspaceLaunch(process.argv)) {
+    exitAfterStderr('[agy-acp] Host model routing is only supported for local Antigravity tasks.', HOST_ROUTING_EXIT_CODE);
   } else {
     const agyPath = resolveAgy();
-    if (agyPath) run(agyPath, accountOptions);
+    if (agyPath) run(agyPath, { hostModelRoute });
     else exitAfterStderr(missingAgyMessage(), NOT_FOUND_EXIT_CODE);
+  }
+} else {
+  const accountOptions = resolveAccountLaunchOptions();
+  if (accountOptions !== null) {
+    if (remoteWorkspace.isRemoteWorkspaceLaunch(process.argv)) {
+      runRemoteWorkspace(accountOptions);
+    } else {
+      const agyPath = resolveAgy();
+      if (agyPath) run(agyPath, accountOptions);
+      else exitAfterStderr(missingAgyMessage(), NOT_FOUND_EXIT_CODE);
+    }
   }
 }

@@ -2,7 +2,8 @@
 
 /**
  * Scoped, fail-closed `PreToolUse` gate for Antigravity's native `read_file` tool in
- * remote-workspace mode (`--cindy-remote-workspace`).
+ * remote-workspace mode (`--cindy-remote-workspace`). The same loopback gate checks the
+ * target server of agy's Lazy MCP dispatchers against the servers injected into the session.
  *
  * Why this exists:
  *  - When an MCP tool (such as `cindy_exec`'s `Read` on a PNG/MP4, or a screenshot from
@@ -36,6 +37,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
+const { LAZY_MCP_TOOLS, lazyMcpServerName } = require('./agy-mcp.js');
 
 const READ_FILE_TOOL = 'read_file';
 const READ_GATE_CURL_FILE = 'cindy-read-gate.curl';
@@ -344,8 +346,13 @@ process.stdin.on('end', () => {
     const out = [];
     res.on('data', (c) => out.push(c));
     res.on('end', () => {
-      if (res.statusCode !== 200 || Buffer.concat(out).toString() !== ${JSON.stringify(ALLOW_RESPONSE)}) process.exit(1);
-      process.stdout.write(${JSON.stringify(ALLOW_HOOK_JSON + '\n')});
+      if (res.statusCode !== 200) process.exit(1);
+      if (process.argv[2] === '--answer') {
+        process.stdout.write(Buffer.concat(out));
+        return;
+      }
+      if (Buffer.concat(out).toString() !== ${JSON.stringify(ALLOW_RESPONSE)}) process.exit(1);
+      if (process.argv[2] === '--allow') process.stdout.write(${JSON.stringify(ALLOW_HOOK_JSON + '\n')});
     });
   });
   req.on('timeout', () => { req.destroy(); process.exit(1); });
@@ -356,7 +363,11 @@ process.stdin.on('end', () => {
 
 /**
  * Writes the per-launch helper config (mode 0600, no secrets in `hooks.json` or `argv`) into
- * `<launchDir>/.agents/` and returns the fail-closed `PreToolUse` shell command for `^read_file$`.
+ * `<launchDir>/.agents/` and returns the `PreToolUse` commands. A verified Lazy MCP call
+ * produces no output so agy's normal permission flow still runs. `gated` prints the gate's own
+ * answer (empty: the tool runs as usual; otherwise the hook decision the gate wrote) and falls
+ * back to the fixed `deny`; `advisory` prints the gate's answer too but prints nothing when the
+ * gate cannot answer, for checks whose only job is to help a call that would fail anyway.
  */
 function writeReadGateHookAssets(agentsDir, { url, token, runner, denyFile, platform = process.platform }) {
   const fallback = platform === 'win32' ? `type ${denyFile}` : `cat ${denyFile}`;
@@ -375,9 +386,21 @@ function writeReadGateHookAssets(agentsDir, { url, token, runner, denyFile, plat
     fs.writeFileSync(path.join(agentsDir, READ_GATE_CURL_FILE), curlConfig, { encoding: 'utf8', mode: 0o600 });
     const curl = `${runner.command} -q -K ${READ_GATE_CURL_FILE} --data-binary @-`;
     if (platform === 'win32') {
-      return `${curl} | "%SystemRoot%\\System32\\findstr.exe" /x /l /c:${ALLOW_TOKEN} >nul && echo ${ALLOW_HOOK_JSON} || ${fallback}`;
+      const check = `${curl} | "%SystemRoot%\\System32\\findstr.exe" /x /l /c:${ALLOW_TOKEN} >nul`;
+      return {
+        readFile: `${check} && echo ${ALLOW_HOOK_JSON} || ${fallback}`,
+        lazyMcp: `${check} && type nul || ${fallback}`,
+        gated: `${curl} || ${fallback}`,
+        advisory: `${curl} || type nul`,
+      };
     }
-    return `decision=$(${curl}) && [ "$decision" = "$(printf '${ALLOW_TOKEN}\\r')" ] && printf '%s\\n' '${ALLOW_HOOK_JSON}' || ${fallback}`;
+    const check = `decision=$(${curl}) && [ "$decision" = "$(printf '${ALLOW_TOKEN}\\r')" ]`;
+    return {
+      readFile: `${check} && printf '%s\\n' '${ALLOW_HOOK_JSON}' || ${fallback}`,
+      lazyMcp: `${check} || ${fallback}`,
+      gated: `answer=$(${curl}) && printf '%s' "$answer" || ${fallback}`,
+      advisory: `answer=$(${curl}) && printf '%s' "$answer" || true`,
+    };
   }
   if (runner.kind === 'node') {
     fs.writeFileSync(
@@ -391,7 +414,12 @@ function writeReadGateHookAssets(agentsDir, { url, token, runner, denyFile, plat
       { encoding: 'utf8', mode: 0o600 },
     );
     const bin = platform === 'win32' ? `"${runner.bin}"` : quotePosixSingle(runner.bin);
-    return `${bin} ${READ_GATE_SCRIPT_FILE} || ${fallback}`;
+    return {
+      readFile: `${bin} ${READ_GATE_SCRIPT_FILE} --allow || ${fallback}`,
+      lazyMcp: `${bin} ${READ_GATE_SCRIPT_FILE} || ${fallback}`,
+      gated: `${bin} ${READ_GATE_SCRIPT_FILE} --answer || ${fallback}`,
+      advisory: `${bin} ${READ_GATE_SCRIPT_FILE} --answer || ${platform === 'win32' ? 'type nul' : 'true'}`,
+    };
   }
   throw new Error(`Unsupported read gate runner kind: ${runner?.kind}`);
 }
@@ -400,9 +428,11 @@ function writeReadGateHookAssets(agentsDir, { url, token, runner, denyFile, plat
  * Starts the per-launch loopback HTTP validator inside `agy-acp.js`.
  * Callers bind `getActiveSessionId()` and `getAppDataDir()` dynamically so the gate starts
  * during `initialize` and unlocks for the opened session once `session/new` or `session/resume`
- * completes. Always closes cleanly without keeping sockets alive on exit.
+ * completes. `decide(payload)` answers the hooks that print the gate's answer (`gated` and
+ * `advisory`): `{ body }` is sent as it is, `null` leaves the payload to the checks here.
+ * Always closes cleanly without keeping sockets alive on exit.
  */
-function createReadFileGate({ getAppDataDir, getActiveSessionId, denyReason, runner, platform = process.platform }) {
+function createReadFileGate({ getAppDataDir, getActiveSessionId, getServerNames = () => [], denyReason, runner, decide = null, platform = process.platform }) {
   const token = crypto.randomBytes(32).toString('base64url');
   const denyBody = `${JSON.stringify({ decision: 'deny', reason: denyReason })}\n`;
   const sockets = new Set();
@@ -445,6 +475,23 @@ function createReadFileGate({ getAppDataDir, getActiveSessionId, denyReason, run
         parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       } catch {
         respond(res, 400, denyBody);
+        return;
+      }
+      let decided = null;
+      try {
+        decided = typeof decide === 'function' ? decide(parsed) : null;
+      } catch {
+        respond(res, 500, denyBody);
+        return;
+      }
+      if (decided && typeof decided.body === 'string') {
+        respond(res, 200, decided.body);
+        return;
+      }
+      if (parsed?.hookEventName === 'PreToolUse' && LAZY_MCP_TOOLS.includes(parsed.toolCall?.name)) {
+        const server = lazyMcpServerName(parsed.toolCall.args);
+        if (server && getServerNames().includes(server)) respond(res, 200, ALLOW_RESPONSE);
+        else respond(res, 403, denyBody);
         return;
       }
       const verdict = evaluateReadFileHookPayload(parsed, {
@@ -506,6 +553,7 @@ module.exports = {
   READ_GATE_CURL_FILE,
   READ_GATE_SCRIPT_FILE,
   SESSION_ID_RE,
+  STEP_INDEX_RE,
   createReadFileGate,
   detectReadGateRunner,
   evaluateReadFileHookPayload,

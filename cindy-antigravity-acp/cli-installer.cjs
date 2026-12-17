@@ -8,6 +8,7 @@ const { detectAgy, killTree, readCustomAgyConfig, spawnAgy } = require('./resolv
 
 const manifestHost = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app';
 const storage = 'https://storage.googleapis.com';
+const maxPackageBytes = 512 * 1024 * 1024;
 const win = process.platform === 'win32';
 
 async function latest() {
@@ -66,7 +67,7 @@ async function install(release, current, report) {
   try {
     const file = path.join(stage, win ? 'agy.exe' : 'payload.tar.gz');
     report.step('download');
-    const size = await download(release.url, [storage], file, 'sha512', release.sha512, 256 * 1024 * 1024, undefined,
+    const size = await download(release.url, [storage], file, 'sha512', release.sha512, maxPackageBytes, undefined,
       (loaded, total) => report.bytes(loaded, total));
     report.note('downloaded', { size });
     const archive = new URL(release.url).pathname.endsWith('.tar.gz');
