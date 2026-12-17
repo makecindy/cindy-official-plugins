@@ -356,6 +356,13 @@ test('Studio 仅监听回环，手机试玩和两种工作台预览可用', asyn
     assert.equal(worker.messages.some(m => m.method === 'look/ask'), false);
     assert.equal((await fetch(look, { headers })).status, 200);
     assert.equal((await fetch(preview.mobilePreviewUrl)).status, 200);
+    const wall = await fetch(preview.remoteWallUrl + '?ui=en');
+    assert.equal(wall.status, 200);
+    const wallHtml = await wall.text();
+    assert.equal(new URL(preview.remoteWallUrl).origin, mobileOrigin);
+    assert.equal(wallHtml.match(/<iframe src="\/_m\/index\.html"/g).length, 5);
+    assert.match(wallHtml, /5 review sizes/);
+    assert.equal((await fetch(preview.remoteWallUrl.replace('127.0.0.1', 'localhost'))).status, 404);
     const info = await fetch(origin + '/_studio/api/info', { headers }).then(response => response.json());
     assert.equal(info.phoneUrl, undefined);
     assert.equal(info.qrDataUrl, undefined);
@@ -673,6 +680,18 @@ test('新服务端：fix 叫醒并带上逐条意见和 untrusted；评审出错
 });
 
 // Studio 英文版：除注释和切到游戏中文态的「中」外不能留中文，脚本仍能解析
+test('remote 5-size wall escapes the game title and falls back to single play when frames are blocked', () => {
+  const { renderRemoteWallHtml, REMOTE_WALL_VIEWPORTS } = require('../taptap-play/node/remote-wall.cjs');
+  const html = renderRemoteWallHtml({ title: '<img src=x onerror=alert(1)>' });
+  assert.doesNotMatch(html, /<img src=x/);
+  assert.match(html, /&lt;img src=x/);
+  assert.match(html, /评审 5 尺寸/);
+  assert.equal(REMOTE_WALL_VIEWPORTS.length, 5);
+  assert.deepEqual(REMOTE_WALL_VIEWPORTS.map(v => `${v.w}x${v.h}`), ['320x568', '390x844', '430x932', '626x890', '890x626']);
+  assert.match(html, /location\.replace\('\/_m\/index\.html'\)/);
+  assert.doesNotMatch(html, /https?:\/\//);
+});
+
 test('Studio 英文版没有漏翻的中文', () => {
   const { renderStudioWorkbenchHtml } = require('../taptap-play/node/studio-html.cjs');
   const en = renderStudioWorkbenchHtml({ ui: 'en' });

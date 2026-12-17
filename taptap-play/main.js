@@ -785,8 +785,8 @@ async function handleCardAction(msg) {
     await ack('rejected', L('请先核对平台结果。', 'Check the platform outcome first.'));
     return;
   }
-  if (mobilePageId && ['open_wall', 'open_single', 'open_mocksdk', 'open_studio'].includes(actionId)) {
-    await ack('rejected', L('这个要在电脑上的 Cindy 右侧栏里看。', 'Open this in the Cindy sidebar on your computer.'));
+  if (mobilePageId && ['open_mocksdk', 'open_studio'].includes(actionId)) {
+    await ack('rejected', L('这个要在运行游戏的电脑上看。', 'Open this on the computer that runs the game.'));
     return;
   }
   ack('accepted');
@@ -810,16 +810,19 @@ async function handleCardAction(msg) {
       }
     }
     if (st.kind === 'preview') {
+      if (mobilePageId && ['open_phone', 'open_single', 'open_wall'].includes(actionId)) {
+        const wall = actionId === 'open_wall' && st.data.remoteWallUrl;
+        let opened;
+        try { opened = await cindy.preview({ url: wall ? withUi(st.data.remoteWallUrl) : st.data.mobilePreviewUrl, mobilePageId }); } catch (e) { opened = { ok: false, message: e?.message }; }
+        const note = opened?.ok
+          ? (wall
+            ? L('已在你点按钮的设备上打开评审 5 尺寸 · 改了代码再点一次', 'Opened the 5 review sizes on the device you clicked from · click again after code changes')
+            : L('已在你点按钮的设备上打开 · 改了代码再点一次', 'Opened on the device you clicked from · click again after code changes'))
+          : L(`没能在这台设备上打开（${opened?.errorCode || opened?.message || '未知原因'}），请把两台设备上的 Cindy 都更新到最新版`, `Could not open it on this device (${opened?.errorCode || opened?.message || 'unknown reason'}). Update Cindy on both devices`);
+        await sendCard(callId, renderPreviewCard(st.data, null, note));
+        return;
+      }
       if (actionId === 'open_phone') {
-        if (mobilePageId) {
-          let opened;
-          try { opened = await cindy.preview({ url: st.data.mobilePreviewUrl, mobilePageId }); } catch (e) { opened = { ok: false, message: e?.message }; }
-          const note = opened?.ok
-            ? L('已在手机上打开 · 改了代码再点一次', 'Opened on your phone · tap again after code changes')
-            : L(`没能在手机上打开（${opened?.errorCode || opened?.message || '未知原因'}），请把手机和电脑上的 Cindy 都更新到最新版`, `Could not open on your phone (${opened?.errorCode || opened?.message || 'unknown reason'}). Update Cindy on both phone and computer`);
-          await sendCard(callId, renderPreviewCard(st.data, null, note));
-          return;
-        }
         const opened = await openSidebar(st.data.studioUrl, sessionId || st.sessionId);
         const note = opened?.ok ? L('已在右侧栏打开 · 在手机上点会在手机上打开', 'Opened in the sidebar · tap on your phone to open it there') : L('无法打开右侧栏，请直接打开 ', 'Could not open the sidebar. Open directly: ') + st.data.studioUrl;
         await sendCard(callId, renderPreviewCard(st.data, null, note));

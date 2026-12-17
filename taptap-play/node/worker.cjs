@@ -34,6 +34,7 @@ const zlib = require('node:zlib');
 const { renderQrPng } = require('./qr.cjs');
 const { renderFeedHostHtml } = require('./mock-sdk.cjs');
 const { renderStudioWorkbenchHtml } = require('./studio-html.cjs');
+const { renderRemoteWallHtml } = require('./remote-wall.cjs');
 const { listGameFiles } = require('./first-screen.cjs');
 const { createFollower } = require('./follow.cjs');
 const cover = require('./cover.cjs');
@@ -463,6 +464,14 @@ async function ensureStudioServer(gameDir) {
       return;
     }
 
+    // 远程查看的「评审 5 尺寸」：和 /_m/ 同一地址，Cindy 在另一台设备上经自己的通道取
+    if (readOnly && local && host === `127.0.0.1:${shellPort}` && url.pathname === '/_mv/wall.html') {
+      const html = renderRemoteWallHtml({ ui: url.searchParams.get('ui'), title: readGameMeta().title });
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
     const origin = `http://localhost:${shellPort}`;
     const fetchSite = req.headers['sec-fetch-site'];
     const api = url.pathname.startsWith('/_studio/api/');
@@ -784,6 +793,7 @@ async function handlePreviewStart(params) {
     mockSdkUrl: `${srv.shellOrigin}/_studio/?view=${encodeURIComponent(view)}&preset=${encodeURIComponent(preset)}&mode=mock-sdk`,
     // 宿主在电脑上取文件，用 127.0.0.1（localhost 可能先解析到 ::1，而服务只监听 IPv4）
     mobilePreviewUrl: `http://127.0.0.1:${srv.shellPort}/_m/index.html`,
+    remoteWallUrl: `http://127.0.0.1:${srv.shellPort}/_mv/wall.html`,
     phoneHint: '用户在手机上时，请他点预览卡片上的「在手机上试玩」：Cindy 会经自己的通道把游戏传到手机打开，不需要同一网络，也不用扫码。不要让用户扫码或手动输入本机地址。',
   };
 }
