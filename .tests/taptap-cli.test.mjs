@@ -185,6 +185,7 @@ const FIXTURE_SCHEMA = [
 
 const FIXTURE_ALIASES = [
   { alias: 'stats:get', canonical: 'dashboard-stats get-dashboard-stats', description: 'Stats' },
+  { alias: 'app:secret', canonical: 'app get-mini-app-secret', description: 'Secret' },
 ];
 
 // Flag completions: the CLI answers `__complete <command> --` with the flags
@@ -821,11 +822,14 @@ test('the plaintext mini-app secret command is excluded from the plugin surface'
   // get-mini-app-secret returns AppSecret in plaintext; tool results are visible
   // to the model, so the plugin must not list or execute it. Users run the CLI
   // in their own terminal instead.
-  const [app, prefix, direct, call] = await callWorker([
+  const [app, prefix, direct, call, container, containerAlias, aliasCall] = await callWorker([
     listTools('app', { cli_path: fakeCli }),
     listTools('app get-min', { cli_path: fakeCli }),
     listTools('app get-mini-app-secret', { cli_path: fakeCli }),
     callTool('app get-mini-app-secret', { cli_path: fakeCli, args: { developer_id: '1', app_id: '2' } }),
+    callTool('app', { cli_path: fakeCli, args: { _positional: ['get-mini-app-secret'], developer_id: '1', app_id: '2' } }),
+    callTool('app', { cli_path: fakeCli, args: { _positional: ['get-secret'], developer_id: '1', app_id: '2' } }),
+    callTool('app:secret', { cli_path: fakeCli, args: { developer_id: '1', app_id: '2' } }),
   ]);
   assert.equal(app.result.ok, true);
   const listed = app.result.data.operations.map((op) => op.name);
@@ -833,9 +837,11 @@ test('the plaintext mini-app secret command is excluded from the plugin surface'
   assert.ok(!prefix.result.data.operations.some((op) => op.name === 'app get-mini-app-secret' || op.name === 'get-mini-app-secret'), 'prefix search does not expose it either');
   assert.equal(direct.result.ok, false);
   assert.equal(direct.result.errorCode, 'UNKNOWN_CATEGORY');
-  assert.equal(call.result.ok, false);
-  assert.equal(call.result.errorCode, 'UNKNOWN_TOOL');
-  assert.match(call.result.message, /终端/);
+  for (const reply of [call, container, containerAlias, aliasCall]) {
+    assert.equal(reply.result.ok, false);
+    assert.equal(reply.result.errorCode, 'UNKNOWN_TOOL');
+    assert.match(reply.result.message, /终端/);
+  }
 });
 
 test('development topic names do not require a local workdir', async () => {

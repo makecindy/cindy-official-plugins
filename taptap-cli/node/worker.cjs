@@ -524,7 +524,26 @@ const EXCLUDED_COMMANDS = new Set(['update']);
 // Commands whose output contains a plaintext credential. Tool results are
 // handed to the agent, so these stay in the user's own terminal instead of
 // coming back through call_tool.
-const EXCLUDED_PATHS = new Set(['app get-mini-app-secret']);
+const EXCLUDED_PATHS = new Set(['app get-mini-app-secret', 'app get-secret']);
+
+function excludedPathResult(path) {
+  return {
+    ok: false,
+    errorCode: 'UNKNOWN_TOOL',
+    execution_state: 'not_executed',
+    message: '"' + path + '" 返回明文 AppSecret，不通过插件进入模型上下文。请用户在自己终端执行 `taptap-cli app get-mini-app-secret --dev-id <developerId> --app-id <appId>`，不要在对话中回显或保存密钥。',
+  };
+}
+
+// Container calls can hand the CLI a subcommand alias (e.g. `app get-secret`)
+// that the completion tree does not list. Catch the resolved argv pair too.
+function argvHitsExcludedPath(argv) {
+  for (let i = 0; i + 1 < argv.length; i++) {
+    const pair = argv[i] + ' ' + argv[i + 1];
+    if (EXCLUDED_PATHS.has(pair)) return pair;
+  }
+  return null;
+}
 
 const SERVICE_DESCRIPTIONS = {
   app: '游戏资料、包体槽位、版本生命周期、审核与发布',
@@ -1243,12 +1262,7 @@ async function callTool(params) {
     };
   }
   if (EXCLUDED_PATHS.has(tokens.join(' '))) {
-    return {
-      ok: false,
-      errorCode: 'UNKNOWN_TOOL',
-      execution_state: 'not_executed',
-      message: '"' + tokens.join(' ') + '" 返回明文 AppSecret，不通过插件进入模型上下文。请用户在自己终端执行 `taptap-cli app get-mini-app-secret --dev-id <developerId> --app-id <appId>`，不要在对话中回显或保存密钥。',
-    };
+    return excludedPathResult(tokens.join(' '));
   }
 
   const index = await exclusionIndex(runOpts);
@@ -1328,6 +1342,25 @@ async function callTool(params) {
     }
   }
   const pathKey = riskTokens.join(' ');
+  // A container command (`app` + a positional subcommand) or an alias resolves
+  // to the real command only after riskPathTokens / alias lookup. Apply the
+  // credential exclusion to that resolved path before any CLI execution.
+  const effectivePath = alias ? alias.canonical : pathKey;
+  if (EXCLUDED_PATHS.has(effectivePath)) {
+    return excludedPathResult(effectivePath);
+  }
+  // A Cobra subcommand alias (e.g. `app get-secret`) is not listed by the
+  // completion tree, so riskPathTokens leaves it out of pathKey. Check leading
+  // positional tokens against the same exclusion list before any workdir or
+  // confirmation handling.
+  if (Array.isArray(args._positional)) {
+    for (const item of args._positional) {
+      const token = String(item);
+      if (!token || token.startsWith('-')) break;
+      const candidate = pathKey + ' ' + token;
+      if (EXCLUDED_PATHS.has(candidate)) return excludedPathResult(candidate);
+    }
+  }
   const referenceOnly = DOCUMENTATION_PATHS.has(pathKey);
   if (referenceOnly) {
     // Printing documentation is the whole of what these paths do.
@@ -1430,6 +1463,8 @@ async function callTool(params) {
     };
   }
   const argv = built.argv;
+  const excludedArgv = argvHitsExcludedPath(argv);
+  if (excludedArgv) return excludedPathResult(excludedArgv);
   const timeoutMs = args._timeout_seconds ? Number(args._timeout_seconds) * 1000 : DEFAULT_TIMEOUT_MS;
   const res = await runBinary(argv, {
     timeoutMs,
