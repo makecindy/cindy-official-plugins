@@ -32,6 +32,7 @@ const {
   snapshotIsolatedStoreFiles,
 } = require('./agy-account-dir.js');
 const { isSignInRequired, openAgy, tierFromMeta } = require('./agy-client.js');
+const recovery = require('./login-recovery.js');
 const { probeFolder } = require('./agy-models.js');
 
 /** agy's "Log in with Google" method. */
@@ -94,7 +95,7 @@ function fingerprintOf(email) {
 }
 
 /**
- * A private temporary file for the log of one sign-in check: { file, readEmail(), remove() }, or
+ * A private temporary file for the log of one agy process: { file, read(parse), remove() }, or
  * null when it cannot be created (the check then runs without it and reports no identity).
  */
 function openStatusLog() {
@@ -107,13 +108,13 @@ function openStatusLog() {
   const file = path.join(dir, 'agy.log');
   return {
     file,
-    readEmail() {
+    read(parse) {
       let handle;
       try {
         handle = fs.openSync(file, 'r');
         const buffer = Buffer.alloc(Math.min(fs.fstatSync(handle).size, MAX_STATUS_LOG_BYTES));
         fs.readSync(handle, buffer, 0, buffer.length, 0);
-        return emailFromAgyLog(buffer.toString('utf8'));
+        return parse(buffer.toString('utf8'));
       } catch {
         return undefined;
       } finally {
@@ -130,7 +131,7 @@ function openStatusLog() {
 /** The log is written by agy, not by the reply: give the line a moment to reach the file. */
 async function readStatusEmail(log) {
   for (let attempt = 0; attempt < 4; attempt += 1) {
-    const email = log.readEmail();
+    const email = log.read(emailFromAgyLog);
     if (email) return email;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
@@ -340,7 +341,7 @@ function isolationGuard(accountDir, options) {
  * @returns {Promise<{ ok: true, tier?: { name: string } } | { ok: false, error: 'busy' | 'not-installed'
  *   | 'unsupported' | 'cancelled' | 'timeout' | 'failed', detail?: string }>}
  */
-async function login(options, onProgress) {
+async function login(options, onProgress, onRecovery) {
   if (activeLogin) return { ok: false, error: 'busy' };
   const accountDir = options && typeof options.accountDir === 'string' && options.accountDir ? options.accountDir : undefined;
   if (accountDir) {
@@ -358,6 +359,7 @@ async function login(options, onProgress) {
   const state = { key: accountKeyOf(options), agy: null, child: null, cancelled: false };
   activeLogin = state;
   const ticker = setInterval(() => { if (onProgress) onProgress(); }, PROGRESS_INTERVAL_MS);
+  const log = recovery.supported && onRecovery ? openStatusLog() : null;
   const isolation = accountDir ? isolationGuard(accountDir, options) : null;
   try {
     let existingStore = null;
@@ -381,6 +383,7 @@ async function login(options, onProgress) {
     }
     state.agy = await openAgy({
       ...(options && typeof options === 'object' ? options : null),
+      ...(log ? { logFile: log.file } : null),
       onSpawn: (child) => {
         state.child = child;
         if (state.cancelled) stopAgy(child);
@@ -412,7 +415,13 @@ async function login(options, onProgress) {
       const marked = isolation.begin(beforeAuthStore);
       if (!marked.ok) return marked;
     }
-    const result = await state.agy.call('authenticate', { methodId: GOOGLE_METHOD }, timeoutMs);
+    state.recovery = recovery.watchLogin(state.agy, log, onRecovery);
+    let result;
+    try {
+      result = await state.agy.call('authenticate', { methodId: GOOGLE_METHOD }, timeoutMs);
+    } finally {
+      state.recovery?.stop();
+    }
     if (isolation) isolation.finished();
     if (state.cancelled) return { ok: false, error: 'cancelled' };
     if (accountDir) {
@@ -449,6 +458,7 @@ async function login(options, onProgress) {
     clearInterval(ticker);
     if (activeLogin === state) activeLogin = null;
     if (state.agy) state.agy.close();
+    log?.remove();
   }
 }
 
@@ -465,9 +475,14 @@ function cancelLogin(options) {
     if (state.key !== key) return { ok: true, cancelled: false };
   }
   state.cancelled = true;
+  state.recovery?.stop();
   const child = (state.agy && state.agy.child) || state.child;
   if (child) stopAgy(child);
   return { ok: true, cancelled: true };
 }
 
-module.exports = { GOOGLE_METHOD, accountStatus, cancelLogin, emailFromAgyLog, login, status };
+async function recoverLogin(id) {
+  return { ok: await activeLogin?.recovery?.reopen(id) === true };
+}
+
+module.exports = { recoverLogin, GOOGLE_METHOD, accountStatus, cancelLogin, emailFromAgyLog, login, status };
