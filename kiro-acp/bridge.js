@@ -696,6 +696,51 @@ function createLeakedXmlStreamFilter() {
   };
 }
 
+const TOOL_EXECUTION_RANK = Object.freeze({
+  not_executed: 0,
+  unknown: 1,
+  executed: 2,
+});
+
+function mergeToolExecutionState(current, next) {
+  const curRank = TOOL_EXECUTION_RANK[current] ?? 0;
+  const nextRank = TOOL_EXECUTION_RANK[next] ?? 0;
+  return nextRank > curRank ? next : current;
+}
+
+function executionStateFromStatus(status, isRejected) {
+  const normalized = typeof status === 'string' ? status.trim().toLowerCase() : '';
+  if (normalized === 'completed') return 'executed';
+  if (normalized === 'pending') return 'not_executed';
+  if (normalized === 'cancelled' && isRejected) return 'not_executed';
+  return 'unknown';
+}
+
+function recordToolExecutionUpdate(promptState, toolCallId, status) {
+  if (!promptState) return;
+  const tcId = asNonEmptyString(toolCallId);
+  const isRejected = Boolean(tcId && promptState.rejectedToolCallIds.has(tcId));
+  const nextState = executionStateFromStatus(status, isRejected);
+  if (tcId) {
+    const prev = promptState.toolCallStates.get(tcId) || 'not_executed';
+    promptState.toolCallStates.set(tcId, mergeToolExecutionState(prev, nextState));
+  } else {
+    promptState.anonymousToolState = mergeToolExecutionState(promptState.anonymousToolState, nextState);
+  }
+}
+
+function summarizeToolExecutionState(promptState) {
+  if (!promptState) return 'not_executed';
+  let state = promptState.anonymousToolState || 'not_executed';
+  for (const [tcId, tcState] of promptState.toolCallStates.entries()) {
+    const effective = tcState === 'not_executed' && !promptState.rejectedToolCallIds.has(tcId)
+      ? 'unknown'
+      : tcState;
+    state = mergeToolExecutionState(state, effective);
+  }
+  return state;
+}
+
 function createBridgeState(emitCallback, options = {}) {
   const pendingInitializeIds = new Set();
   const pendingSessionOpens = new Map();
@@ -888,27 +933,40 @@ function createBridgeState(emitCallback, options = {}) {
       }
       return [msg];
     }
-    if (remoteWorkspace && msg.method === 'session/request_permission' && msg.params) {
+    if (msg.method === 'session/request_permission' && msg.params) {
       const toolCall = asRecord(msg.params.toolCall);
-      const checkObj = {
-        ...toolCall,
-        _meta: msg.params._meta || toolCall._meta,
-      };
-      if (!isAllowedRemoteToolCall(checkObj, allowedRemoteMcpServers)) {
-        const reason = `[kiro-acp] Remote workspace violation: blocked non-MCP permission request for "${toolCall.title || 'unknown'}".`;
-        if (logStderr) logStderr(reason);
-        if (onRemoteViolation) onRemoteViolation(reason);
-        return [];
+      if (remoteWorkspace) {
+        const checkObj = {
+          ...toolCall,
+          _meta: msg.params._meta || toolCall._meta,
+        };
+        if (!isAllowedRemoteToolCall(checkObj, allowedRemoteMcpServers)) {
+          const reason = `[kiro-acp] Remote workspace violation: blocked non-MCP permission request for "${toolCall.title || 'unknown'}".`;
+          if (logStderr) logStderr(reason);
+          if (onRemoteViolation) onRemoteViolation(reason);
+          return [];
+        }
       }
-      const restored = restoreRemoteToolFields(toolCall);
-      if (restored !== toolCall) {
-        return [{
-          ...msg,
-          params: {
-            ...msg.params,
-            toolCall: restored,
-          },
-        }];
+      const permSid = asNonEmptyString(msg.params.sessionId);
+      if (activePrompt && (!permSid || permSid === activePrompt.sessionId) && msg.id !== undefined && msg.id !== null) {
+        const tcId = asNonEmptyString(toolCall.toolCallId);
+        activePrompt.pendingPermissions.set(idKey(msg.id), tcId);
+        if (tcId) {
+          const prev = activePrompt.toolCallStates.get(tcId) || 'not_executed';
+          activePrompt.toolCallStates.set(tcId, mergeToolExecutionState(prev, 'not_executed'));
+        }
+      }
+      if (remoteWorkspace) {
+        const restored = restoreRemoteToolFields(toolCall);
+        if (restored !== toolCall) {
+          return [{
+            ...msg,
+            params: {
+              ...msg.params,
+              toolCall: restored,
+            },
+          }];
+        }
       }
       return [msg];
     }
@@ -1027,6 +1085,7 @@ function createBridgeState(emitCallback, options = {}) {
     if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
       if (activePrompt && (!sessionId || sessionId === activePrompt.sessionId)) {
         activePrompt.hadToolCall = true;
+        recordToolExecutionUpdate(activePrompt, update.toolCallId, update.status);
       }
       if (remoteWorkspace) {
         if (update.sessionUpdate === 'tool_call' && !isAllowedRemoteToolCall(update, allowedRemoteMcpServers)) {
@@ -1115,6 +1174,27 @@ function createBridgeState(emitCallback, options = {}) {
     const method = msg.method;
     const hasId = msg.id !== undefined && msg.id !== null;
 
+    if (hasId && !method && activePrompt && activePrompt.pendingPermissions.has(idKey(msg.id))) {
+      const tcId = activePrompt.pendingPermissions.get(idKey(msg.id));
+      activePrompt.pendingPermissions.delete(idKey(msg.id));
+      const outcome = asRecord(asRecord(msg.result).outcome);
+      const optionId = asNonEmptyString(outcome.optionId);
+      const allowed = outcome.outcome === 'selected' && (!optionId || !/reject|deny/i.test(optionId));
+      if (allowed) {
+        activePrompt.hadToolCall = true;
+        if (tcId) {
+          const prev = activePrompt.toolCallStates.get(tcId) || 'not_executed';
+          activePrompt.toolCallStates.set(tcId, mergeToolExecutionState(prev, 'unknown'));
+        } else {
+          activePrompt.anonymousToolState = mergeToolExecutionState(activePrompt.anonymousToolState, 'unknown');
+        }
+      } else {
+        activePrompt.permissionRejected = true;
+        if (tcId) activePrompt.rejectedToolCallIds.add(tcId);
+      }
+      return { forward: msg };
+    }
+
     if (hasId && method === 'initialize') {
       pendingInitializeIds.add(idKey(msg.id));
       return { forward: msg };
@@ -1176,6 +1256,11 @@ function createBridgeState(emitCallback, options = {}) {
           sawLeakedToolXml: false,
           hadVisibleOutput: false,
           hadToolCall: false,
+          toolCallStates: new Map(),
+          anonymousToolState: 'not_executed',
+          pendingPermissions: new Map(),
+          rejectedToolCallIds: new Set(),
+          permissionRejected: false,
           emittedUsageUpdate: false,
           isCompactTurn: isV2Compact,
           xmlRecoveryUsed: false,
@@ -1511,10 +1596,13 @@ function createBridgeState(emitCallback, options = {}) {
       }
 
       const stopReason = asRecord(msg.result).stopReason;
+      const executionState = summarizeToolExecutionState(promptState);
       if (
         promptState.sawLeakedToolXml &&
         !promptState.xmlRecoveryUsed &&
         !promptState.cancelled &&
+        !promptState.permissionRejected &&
+        executionState === 'not_executed' &&
         (!stopReason || stopReason === 'end_turn')
       ) {
         const recoveryId = `kiro-acp-recover-${++internalPromptSeq}`;

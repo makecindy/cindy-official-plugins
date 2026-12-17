@@ -436,3 +436,137 @@ test('createLeakedXmlStreamFilter preserves tilde fences and longer backtick fen
   const res2 = f2.push('````markdown\n```\n<invoke>keep</invoke>\n```\n````\n') + f2.flush();
   assert.match(res2, /<invoke>keep<\/invoke>/);
 });
+
+function setupXmlSession() {
+  const state = bridge.createBridgeState(() => {}, { sendToAgent: () => {} });
+  state.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/new', params: {} });
+  state.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    result: {
+      sessionId: 'sess-xml-gate',
+      configOptions: [{
+        id: 'model', category: 'model', type: 'select', name: 'Model', currentValue: 'amazon-ergo',
+        options: [{ value: 'amazon-ergo', name: 'Ergo' }],
+      }],
+    },
+  });
+  return state;
+}
+
+test('bridge suppresses XML recovery after a structured tool executes or enters unknown state', () => {
+  // 1. Leaked XML + completed tool_call_update -> suppress recovery and resolve prompt.
+  const stateDone = setupXmlSession();
+  stateDone.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'session/prompt',
+    params: { sessionId: 'sess-xml-gate', prompt: [{ type: 'text', text: 'send message' }] },
+  });
+  stateDone.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-xml-gate',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '<invoke name="send">payload</invoke>Done' },
+      },
+    },
+  });
+  stateDone.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-xml-gate',
+      update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', status: 'pending', title: 'send' },
+    },
+  });
+  stateDone.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-xml-gate',
+      update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed' },
+    },
+  });
+  const doneOut = stateDone.handleAgentMessage({ jsonrpc: '2.0', id: 2, result: { stopReason: 'end_turn' } });
+  assert.equal(doneOut.toAgent.length, 0);
+  assert.equal(doneOut.toClient.some((m) => m.id === 2 && m.result?.stopReason === 'end_turn'), true);
+
+  // 2. Leaked XML + in-progress/failed (execution-unknown) tool call -> suppress recovery.
+  const stateUnknown = setupXmlSession();
+  stateUnknown.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'session/prompt',
+    params: { sessionId: 'sess-xml-gate', prompt: [{ type: 'text', text: 'write file' }] },
+  });
+  stateUnknown.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-xml-gate',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '<tool_use_purpose>write</tool_use_purpose>' },
+      },
+    },
+  });
+  stateUnknown.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-xml-gate',
+      update: { sessionUpdate: 'tool_call', toolCallId: 'tc-2', status: 'in_progress', title: 'fs_write' },
+    },
+  });
+  const unknownOut = stateUnknown.handleAgentMessage({ jsonrpc: '2.0', id: 3, result: { stopReason: 'end_turn' } });
+  assert.equal(unknownOut.toAgent.length, 0);
+  assert.equal(unknownOut.toClient.some((m) => m.id === 3 && m.result?.stopReason === 'end_turn'), true);
+
+  // 3. Leaked XML + permission denied by user -> suppress recovery (respect user rejection).
+  const stateDenied = setupXmlSession();
+  stateDenied.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'session/prompt',
+    params: { sessionId: 'sess-xml-gate', prompt: [{ type: 'text', text: 'run cmd' }] },
+  });
+  stateDenied.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-xml-gate',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '<invoke name="bash">rm</invoke>' },
+      },
+    },
+  });
+  stateDenied.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 'perm-1',
+    method: 'session/request_permission',
+    params: {
+      sessionId: 'sess-xml-gate',
+      toolCall: { toolCallId: 'tc-3', status: 'pending', title: 'bash' },
+    },
+  });
+  stateDenied.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 'perm-1',
+    result: { outcome: { outcome: 'selected', optionId: 'reject' } },
+  });
+  stateDenied.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-xml-gate',
+      update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-3', status: 'cancelled' },
+    },
+  });
+  const deniedOut = stateDenied.handleAgentMessage({ jsonrpc: '2.0', id: 4, result: { stopReason: 'end_turn' } });
+  assert.equal(deniedOut.toAgent.length, 0);
+  assert.equal(deniedOut.toClient.some((m) => m.id === 4 && m.result?.stopReason === 'end_turn'), true);
+});
