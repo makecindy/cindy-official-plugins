@@ -36,7 +36,7 @@ test('the public plugin uses only the scoped credentials, sandbox and shared con
   assert.deepEqual(manifest.network.hosts, [
     'work.weixin.qq.com', 'mcp.work.weixin.qq.com',
     'open.work.weixin.qq.com', 'qyapi.weixin.qq.com',
-    'openws.work.weixin.qq.com', 'feishu-hook.cindy.app',
+    'openws.work.weixin.qq.com', 'feishu-hook.cindy.app', 'feishu-hook-dev.cindy.com.cn',
   ]);
   assert.equal(manifest.network.secrets.length, 1);
   const [mcp] = manifest.network.secrets;

@@ -22,6 +22,10 @@
   // bot is for chat and task dispatch only, so members connect their own bot here.
   let orgs = [];
   let savedOrgBot = false;
+  // Whether this computer is linked to the organization bot, from newer hosts; null otherwise.
+  let orgIm = null;
+  let orgOpenFailed = false;
+  let orgOpening = false;
   let orgRevision = 0;
   let orgDiscovery = Promise.resolve([]);
   let tabTouched = false;
@@ -111,6 +115,11 @@
     return list;
   }
 
+  function sanitizeOrgIm(raw) {
+    if (!object(raw)) return null;
+    return { enabled: raw.enabled === true, linked: raw.linked === true, botName: cleanLabel(raw.botName) };
+  }
+
   // Ask the plugin runtime whether the Cindy organization has a WeCom bot. Any
   // failure means no organization bot, leaving the personal setup unchanged.
   function discoverOrgs() {
@@ -120,6 +129,7 @@
       if (revision === orgRevision) {
         orgs = list;
         savedOrgBot = list.length > 0 && result?.savedOrgBot === true;
+        orgIm = sanitizeOrgIm(result?.im);
         renderOffice();
       }
       return list;
@@ -127,11 +137,27 @@
       if (revision === orgRevision) {
         orgs = [];
         savedOrgBot = false;
+        orgIm = null;
         renderOffice();
       }
       return [];
     });
     return orgDiscovery;
+  }
+
+  // Linking happens in Cindy's own settings, so re-read the link when the page is shown again.
+  async function refreshOrgIm() {
+    if (!orgs.length || !orgIm) return;
+    const revision = orgRevision;
+    try {
+      const result = await request('org-im', {}, 15000);
+      if (revision === orgRevision && object(result?.im)) {
+        const next = sanitizeOrgIm(result.im);
+        if (next?.linked !== orgIm.linked || next?.enabled !== orgIm.enabled) orgOpenFailed = false;
+        orgIm = next;
+        renderOffice();
+      }
+    } catch { /* Keep the last known link state. */ }
   }
 
   async function sha256Hex(text) {
@@ -324,11 +350,27 @@
     el('org-zone').hidden = !org;
     if (!org) return;
     el('org-heading').textContent = org.name ? t('orgHeading', { name: org.name }) : t('orgHeadingNoName');
-    el('org-chat-body').textContent = org.botName ? t('orgChatBody', { bot: org.botName }) : t('orgChatBodyNoBot');
+    const bot = org.botName || orgIm?.botName;
+    const chatTitle = bot ? t('orgChatTitleBot', { bot }) : t('orgChatTitle');
+    // Linking first: until linked it is the page's main action; once linked it folds into one line.
+    // Older hosts cannot report the link or open Cindy's settings: say where to link instead.
+    // A link with Cindy's switch off cannot take tasks, so it still leads with linking (which turns it back on).
+    const linked = orgIm?.linked === true && orgIm.enabled === true;
+    const needsLink = !!orgIm && !linked;
+    el('org-chat-title').hidden = linked;
+    el('org-chat-title').textContent = chatTitle;
+    el('org-chat-state').hidden = !linked;
+    el('org-chat-body').textContent = linked
+      ? orgOpenFailed ? t('orgSettingsWhere') : chatTitle
+      : !orgIm || orgOpenFailed ? t('orgChatWhere') : t('orgLinkBody');
+    el('org-chat-open').hidden = !linked;
+    el('org-link-actions').hidden = !needsLink;
+    el('org-link').disabled = orgOpening;
     const sharedSaved = personal && savedOrgBot;
     el('org-data-body').textContent = t(personal && !sharedSaved ? 'orgDataConnected' : 'orgDataBody');
     el('org-warning').hidden = !sharedSaved;
     el('org-actions').hidden = !canCreate || !!scan;
+    el('org-scan').className = needsLink ? 'secondary' : 'primary';
   }
 
   function renderOffice() {
@@ -688,6 +730,26 @@
     return startScan();
   });
 
+  // Cindy opens its settings only right after a click on this page; on failure say where to go.
+  // 「关联企业微信」 also asks the settings card to generate and copy the link code right away.
+  async function openOrgIm(connect) {
+    if (orgOpening) return;
+    orgOpening = true;
+    renderOffice();
+    try {
+      await request('org-open-im', connect ? { connect: true } : {}, 15000);
+      orgOpenFailed = false;
+    } catch {
+      orgOpenFailed = true;
+    }
+    orgOpening = false;
+    renderOffice();
+  }
+  el('org-link').addEventListener('click', () => openOrgIm(true));
+  el('org-chat-open').addEventListener('click', () => openOrgIm(false));
+
+  globalThis.addEventListener?.('focus', () => { void refreshOrgIm(); });
+
   el('office-cancel').addEventListener('click', () => endScan(scan, '', true));
 
   globalThis.addEventListener?.('pagehide', () => {
@@ -844,6 +906,7 @@
     if (scan && !scan.saving) endScan(scan, '', true);
     probeData = null;
     selectedCap = null;
+    orgOpenFailed = false;
     void discoverOrgs();
     void hostLanguage().then(() => {
       renderMcp(modules);
