@@ -143,8 +143,12 @@ function linkBtn(url, label) {
 
 function card({ title, status, statusLabel, meta, live, callout = [], actions = [], note }) {
   const color = STATUS_COLOR[status] || '#71717a';
+  // 还在进行（跟进中、检查中）：状态点交给宿主播呼吸光环（data-ghost-live），卡片里不跑脚本
+  const dot = live
+    ? `<span style="position:relative;display:inline-block;width:6px;height:6px;margin-right:5px;vertical-align:1px"><span data-ghost-live style="position:absolute;inset:0;border-radius:50%;background:${color}"></span><span style="position:absolute;inset:0;border-radius:50%;background:${color}"></span></span>`
+    : `<span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${color};margin-right:5px;vertical-align:1px"></span>`;
   const pill = status
-    ? `<span data-ghost-status="${status}" style="flex:none;font-size:11px;font-weight:600;color:${color};white-space:nowrap"><span style="display:none"> · </span><span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${color};margin-right:5px;vertical-align:1px"></span>${esc(statusLabel || '')}</span>`
+    ? `<span data-ghost-status="${status}" style="flex:none;font-size:11px;font-weight:600;color:${color};white-space:nowrap"><span style="display:none"> · </span>${dot}${esc(statusLabel || '')}</span>`
     : '';
   const lines = callout.filter(Boolean).slice(0, 4);
   const acts = actions.filter(Boolean);
@@ -185,7 +189,10 @@ async function supersedeOld(key, callId) {
   const old = liveCards.get(key);
   liveCards.set(key, callId);
   if (!old || old === callId) return;
+  const finishing = stopCheckWatch(old);
   cardState.delete(old);
+  // 已发出的终态更新先交给宿主，再发替换标记，避免旧状态盖回来。
+  if (finishing) await finishing;
   await sendCard(old, card({ title: L('最新状态在下方', 'Latest status below') }), { sourceCallId: callId, supersededBy: callId, state: 'done' });
 }
 
@@ -232,20 +239,23 @@ function testLinkOf(data) {
 }
 const shortDate = iso => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : L(`${d.getMonth() + 1}月${d.getDate()}日`, d.toLocaleDateString('en', { month: 'short', day: 'numeric' })); };
 
-function renderPublishedCard(data, _unused, note, { confirmPublishNow = false } = {}) {
+function renderPublishedCard(data, _unused, note, { confirmPublishNow = false, watching = false } = {}) {
   const snap = data.snapshot || {};
   const game = data.game || {};
   const live = snap.live === true;
   const rejected = snap.check === 'rejected';
+  // 之后又发布了新版本：这一版的测试链接不再可用，以新版本为准
+  const superseded = !live && snap.check === 'superseded';
   const rules = (snap.report?.rules || []).filter(r => r.level === 'block' || r.definite);
   // 已推荐作品的新版本过了检查但没上线：等更新评审，线上不变
   const candidate = !live && !rejected && snap.check === 'passed' && (game.recommended || game.recommendationPaused) && game.candidate?.snapshot === snap.id;
-  const tb = rejected ? null : testLinkOf(data);
-  const status = live ? 'success' : rejected ? 'failure' : candidate ? 'waiting' : 'running';
+  const tb = rejected || superseded ? null : testLinkOf(data);
+  const status = live ? 'success' : rejected ? 'failure' : superseded ? 'cancelled' : candidate || snap.check === 'manual' ? 'waiting' : snap.check === 'passed' ? 'success' : 'running';
   const statusLabel = live ? L('已上线', 'Live') : candidate ? L('等更新评审', 'Awaiting update review') : checkLabel(snap.check);
   // 文件数只在知道时显示（推荐、回退等返回里没有）；已上线不提测试链接有效期
   const files = Number(data.files) > 0 ? Number(data.files) : 0;
   const meta = rejected ? L('这个版本没上线，线上不变', 'This version did not go live; the live version is unchanged')
+    : superseded ? L(`快照 ${String(snap.id || '').slice(0, 8)} · 之后发布了新版本，以新版本为准`, `Snapshot ${String(snap.id || '').slice(0, 8)} · a newer version was published since`)
     : candidate ? L(`线上仍是上一版${tb ? ' · 测试版可以先玩' : ''}`, `The previous version is still live${tb ? ' · the test build is playable now' : ''}`)
       : [
         L(`快照 ${String(snap.id || '').slice(0, 8)}`, `Snapshot ${String(snap.id || '').slice(0, 8)}`),
@@ -259,6 +269,7 @@ function renderPublishedCard(data, _unused, note, { confirmPublishNow = false } 
     status,
     statusLabel,
     meta,
+    live: watching && !confirmPublishNow ? L('检查完会自动更新这张卡', 'This card updates when the check finishes') : '',
     callout: rejected ? rules.map(r => `${r.path ? r.path + '：' : ''}${r.message || r.id}`)
       : confirmPublishNow ? [L('立即上线会让所有玩家拿到这一版，并暂停推荐和搜索；之后的更新过审后自动恢复。', 'Going live now gives every player this version and pauses recommendation and search. They resume automatically when a later update passes review.')] : [],
     actions: confirmPublishNow ? [
@@ -671,6 +682,11 @@ async function handleToolCall(msg) {
       return replyResult(callId, !!r.ok, r, r.message);
     }
 
+    if (tool === 'game_stats') {
+      const r = await nodeCall('game/stats', { ...args, workdir }, callId, 60000);
+      return replyResult(callId, r.ok !== false && !r.error, r, r.ok === false || r.error ? (r.message || r.error) : undefined);
+    }
+
     if (tool === 'verify_game') {
       const r = await nodeCall('game/verify', { ...args, workdir }, callId, 360000);
       return replyResult(callId, true, r);
@@ -695,7 +711,7 @@ async function handleToolCall(msg) {
         const note = r.follow ? L('新版本已接上进行中的评审', 'The new version joined the ongoing review') : '';
         cardState.set(callId, { kind: 'published', data: r, qrUrl, workdir, args, sessionId });
         await supersedeOld(`${sessionId}|${r.gameDir}|publish`, callId);
-        await sendCard(callId, renderPublishedCard(r, qrUrl, note));
+        await sendPublishedCard(callId, r, note);
       }
       const { qrGamePngBase64: _omit1, qrAuthPngBase64: _omit2, ...clean } = r;
       if (r.ok && r.snapshot?.check === 'rejected') {
@@ -768,6 +784,103 @@ function showUnconfirmedWrite(callId, result) {
   }));
 }
 
+// 发布最多等 60 秒平台检查。还没出结果时在后台接着查这一份快照，出结果后把卡片改成最终状态：
+// 不然卡片一直停在「检查中」，检查没过或被新版本替换后，卡上的测试链接打开就是「已失效」。
+// 宿主让 working 卡跨调用更新最多 30 分钟，所以查到 28 分钟为止；转人工复核要等很久，也就此停下。
+const CHECK_WATCH_MAX_MS = 28 * 60 * 1000;
+const checkWatches = new Map(); // callId → { snapshot, startedAt, timer, finishing }
+const isChecking = data => {
+  const snap = data?.snapshot;
+  return !!snap?.id && snap.live !== true && (!snap.check || snap.check === 'pending' || snap.check === 'running');
+};
+const checkDelay = elapsed => (elapsed < 3 * 60 * 1000 ? 10000 : 30000);
+
+function stopCheckWatch(callId) {
+  const w = checkWatches.get(callId);
+  if (!w) return;
+  checkWatches.delete(callId);
+  if (w.timer && typeof clearTimeout === 'function') clearTimeout(w.timer);
+  return w.finishing;
+}
+
+// status 返回的是作品的最新快照和快照列表：只取和这张卡同一份快照的结果。查不到就返回 null，下次再查
+function mergeCheck(data, r) {
+  const id = data.snapshot.id;
+  const latest = r?.latest && r.latest.id === id ? r.latest : null;
+  const listed = Array.isArray(r?.snapshots) ? r.snapshots.find(s => s && s.id === id) : null;
+  const check = latest?.check || listed?.check;
+  if (!check) return null;
+  const game = r.game ? { ...(data.game || {}), ...r.game } : data.game;
+  return {
+    ...data,
+    game,
+    snapshot: { ...data.snapshot, check, live: !!game?.live && game.live === id, ...(latest?.report ? { report: latest.report } : {}) },
+    ...(latest && r.testBuild ? { testBuild: r.testBuild } : {}),
+  };
+}
+
+function startCheckWatch(callId) {
+  const st = cardState.get(callId);
+  if (!st || st.kind !== 'published' || !isChecking(st.data) || typeof setTimeout !== 'function') return false;
+  stopCheckWatch(callId);
+  const w = { snapshot: st.data.snapshot.id, startedAt: Date.now(), timer: null };
+  checkWatches.set(callId, w);
+  const ours = () => {
+    const cur = cardState.get(callId);
+    return checkWatches.get(callId) === w && cur && cur.kind === 'published' && cur.data?.snapshot?.id === w.snapshot ? cur : null;
+  };
+  const finish = async (cur, note, notification) => {
+    w.finishing = sendCard(callId, renderPublishedCard(cur.data, null, note), { state: 'done' });
+    await w.finishing;
+    if (!ours()) return;
+    stopCheckWatch(callId);
+    if (notification) {
+      try { await cindy.send({ type: 'notify', ...notification }); } catch {}
+    }
+  };
+  const tick = async () => {
+    w.timer = null;
+    let cur = ours();
+    if (!cur) { if (checkWatches.get(callId) === w) checkWatches.delete(callId); return; }
+    let r = null;
+    try { r = await nodeCall('game/check-status', { workdir: cur.workdir, dir: cardGameDir(cur), server: cur.args?.server }, undefined, 45000); } catch {}
+    cur = ours();
+    if (!cur) return;
+    const next = r ? mergeCheck(cur.data, r) : null;
+    if (next) { cur.data = next; cardState.set(callId, cur); }
+    const elapsed = Date.now() - w.startedAt;
+    if (next && !isChecking(next)) {
+      const snap = next.snapshot;
+      const name = next.game?.title ? L(`《${next.game.title}》`, `"${next.game.title}" `) : '';
+      if (snap.check === 'manual') {
+        await finish(cur, L('转人工复核了，可能要等一阵。这张卡不再自动更新，想知道进度就问 AI。', 'Moved to manual review, which can take a while. This card no longer updates; ask AI for the progress.'));
+        return;
+      }
+      let notification;
+      if (snap.check === 'rejected') {
+        notification = { text: L(`${name}没通过平台检查，这个版本没有上线`, `${name}did not pass the platform check; this version is not live`), tone: 'warning' };
+      } else if (snap.check === 'passed') {
+        notification = { text: snap.live ? L(`${name}通过了平台检查，已上线`, `${name}passed the platform check and is live`) : L(`${name}通过了平台检查，测试版可以玩了`, `${name}passed the platform check; the test build is playable`), tone: 'success' };
+      }
+      await finish(cur, '', notification);
+      return;
+    }
+    if (elapsed + checkDelay(elapsed) > CHECK_WATCH_MAX_MS) {
+      await finish(cur, L('半小时还没出检查结果，这张卡不再自动更新。想知道进度就问 AI。', 'No check result after half an hour, so this card no longer updates. Ask AI for the progress.'));
+      return;
+    }
+    w.timer = setTimeout(tick, checkDelay(elapsed));
+  };
+  w.timer = setTimeout(tick, checkDelay(0));
+  return true;
+}
+
+// 发出发布结果卡：检查还没出结果就以 working 发出，并开始在后台跟进
+async function sendPublishedCard(callId, data, note) {
+  const watching = startCheckWatch(callId);
+  await sendCard(callId, renderPublishedCard(data, null, note, { watching }), watching ? { state: 'working' } : {});
+}
+
 // 授权或协议卡上点了「继续」：接着发布，卡片换成对应的下一步（协议 / 发布结果）
 async function continuePublish(callId, st, sessionId, doneNote) {
   const r = await nodeCall('game/publish', { ...st.args, workdir: st.workdir, dir: cardGameDir(st), followContext: { sessionId: sessionId || st.sessionId } }, undefined, 330000);
@@ -785,7 +898,7 @@ async function continuePublish(callId, st, sessionId, doneNote) {
   if (r.ok && r.game) {
     Object.assign(st, { kind: 'published', data: r, qrUrl: null, sessionId: sessionId || st.sessionId });
     if (st.sessionId) await supersedeOld(`${st.sessionId}|${r.gameDir}|publish`, callId);
-    await sendCard(callId, renderPublishedCard(r, null, r.follow ? L('新版本已接上进行中的评审', 'The new version joined the ongoing review') : ''));
+    await sendPublishedCard(callId, r, r.follow ? L('新版本已接上进行中的评审', 'The new version joined the ongoing review') : '');
     return;
   }
   if (r.execution === 'unknown') return showUnconfirmedWrite(callId, r);
