@@ -1078,7 +1078,8 @@ function qualityHint(key) {
 async function hasUnpublishedChanges(gameDir, server) {
   const key = fs.realpathSync(gameDir);
   try {
-    const st = await runCli(['status', '.'], { cwd: key, server, timeoutMs: 30000 });
+    const st = await runProjectCli(['status', '.'], { cwd: key, server, timeoutMs: 30000 });
+    if (st.error === 'game_busy') return st;
     if (typeof st.localChanges === 'boolean') return st.localChanges;
   } catch {}
   const published = readPluginState().published?.[key];
@@ -1090,48 +1091,25 @@ async function handleVerify(params) {
   return runQuality(gameDir, { quick: !!params.quick });
 }
 
-// status 会更新项目文件。同一目录有发布时跳过后台查询，
-// 发布开始前则等已发出的查询写完，避免旧查询覆盖新版本记录。
-const activeCheckPolls = new Map();
-const activePublishes = new Map();
-
-// 立刻看一次跟进中的作品（开始跟进、继续跟进、AI 被叫醒后查状态时）。只记录看到的状态，不消耗叫醒：
-// 该不该叫醒 AI 只由自动化的前置检查决定
+// 跟进查询和发布共用目录锁，前置检查和插件即时查询也走同一入口。
 async function handleFollowCheck(gameId, ack = false) {
-  const rec = followStore.get(gameId);
-  if (!rec?.gameDir) return { ok: false, error: 'no_follow', ...followOf(gameId) };
-  const cwd = rec.gameDir;
-  if (activePublishes.has(cwd) || activeCheckPolls.has(cwd)) return { ok: true, busy: true, ...followOf(gameId) };
-  const job = runGate({ gameId, store: followStore, observeOnly: true, ack, runCli: (args, o) => runCli(args, { ...o, timeoutMs: 45000 }) });
-  activeCheckPolls.set(cwd, job);
-  try {
-    const r = await job;
-    return { ok: r.exit !== 1, message: r.exit === 1 ? r.lines.join(' ') : undefined, ...followOf(gameId) };
-  } finally {
-    activeCheckPolls.delete(cwd);
-  }
+  const r = await runGate({ gameId, store: followStore, observeOnly: true, ack, runCli: (args, o) => runCli(args, { ...o, timeoutMs: 45000 }) });
+  return { ok: r.exit !== 1, ...(r.busy ? { busy: true } : {}), message: r.exit === 1 ? r.lines.join(' ') : undefined, ...followOf(gameId) };
 }
 
-async function runPublishCli(args, options) {
-  const { cwd } = options;
-  const first = !activePublishes.has(cwd);
-  activePublishes.set(cwd, (activePublishes.get(cwd) || 0) + 1);
-  // 跟进自动化的前置检查是另一个进程：发布期间留一把锁让它跳过（先占锁再看它的锁）；它正在查就等它查完（最多两分钟）
-  const publishLock = follow.dirLock(FOLLOW_DIR, cwd, 'publish');
-  if (first) follow.holdLock(publishLock);
+async function runProjectCli(args, options, waitMs = 0) {
+  const lock = follow.dirLock(FOLLOW_DIR, options.cwd);
+  const deadline = Date.now() + waitMs;
+  let release = follow.holdLock(lock);
+  while (!release && Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, 500));
+    release = follow.holdLock(lock);
+  }
+  if (!release) return { ok: false, error: 'game_busy', execution: 'not_executed', message: '游戏正在发布或查询，这次操作没有执行，请稍后重试。' };
   try {
-    const poll = activeCheckPolls.get(cwd);
-    if (poll) await poll.catch(() => {});
-    const statusLock = follow.dirLock(FOLLOW_DIR, cwd, 'status');
-    for (let i = 0; i < 240 && follow.lockActive(statusLock, 3 * 60 * 1000); i++) await new Promise(r => setTimeout(r, 500));
     return await runCli(args, options);
   } finally {
-    const remaining = activePublishes.get(cwd) - 1;
-    if (remaining) activePublishes.set(cwd, remaining);
-    else {
-      activePublishes.delete(cwd);
-      try { fs.unlinkSync(publishLock); } catch {}
-    }
+    release();
   }
 }
 
@@ -1141,7 +1119,8 @@ async function handlePublish(params) {
   const waitSec = Math.min(180, Math.max(0, Number(params.waitSeconds ?? 60)));
   const args = ['publish', '.', '--wait', String(waitSec)];
   if (params.force) args.push('--force');
-  const res = await runPublishCli(args, { cwd: key, server: params.server, timeoutMs: (waitSec + 45) * 1000 });
+  const timeoutMs = (waitSec + 45) * 1000;
+  const res = await runProjectCli(args, { cwd: key, server: params.server, timeoutMs }, Math.min(120000, 325000 - timeoutMs));
   if (res.error === 'authorization_pending' && res.verifyUrl) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);
   }
@@ -1240,6 +1219,7 @@ async function handleManage(params) {
       extra.quality = qualityHint(fs.realpathSync(cwd));
       if (params.ignoreUnpublished === true) break;
       const unpublished = await hasUnpublishedChanges(cwd, params.server);
+      if (unpublished?.error) return unpublished;
       if (unpublished) {
         return { ok: false, error: 'unpublished_changes', request: action, dir: cwd, quality: extra.quality, message: '本地有还没发布的改动。评审看的是线上版本：先 publish_game，再申请推荐；作者明确要用线上版本直接申请时，带 ignoreUnpublished: true。' };
       }
@@ -1274,7 +1254,8 @@ async function handleManage(params) {
     default:
       throw new Error(`不支持的操作：${action}`);
   }
-  const res = await runCli(args, { cwd, server: params.server, timeoutMs });
+  const run = ['status', 'recommend_leave'].includes(action) ? runProjectCli : runCli;
+  const res = await run(args, { cwd, server: params.server, timeoutMs });
   if ((res.error === 'authorization_pending' || res.status === 'pending') && res.verifyUrl) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);
   }
@@ -1344,12 +1325,15 @@ rl.on('line', async line => {
     } else if (req.method === 'follow/hook') {
       result = { ok: true, command: followHookCommand(p.gameId) };
     } else if (req.method === 'follow/legacy') {
-      // 旧版插件在进程里跟进的记录（state.follows）：交给 main.js 搬到自动化跟进，搬一次就删
+      // 已迁移的游戏由新记录接管。保留旧记录，让中断的迁移下次还能继续。
       const old = readPluginState().follows || {};
       const follows = Object.values(old)
-        .filter(f => f && f.active && follow.GAME_ID_RE.test(String(f.gameId || '')) && !followStore.get(f.gameId))
+        .filter(f => f?.active && follow.GAME_ID_RE.test(String(f.gameId || '')))
+        .filter(f => {
+          const rec = followStore.get(f.gameId);
+          return !rec?.state || rec.state === 'starting';
+        })
         .map(f => ({ gameId: f.gameId, gameDir: f.gameDir && fs.existsSync(f.gameDir) ? f.gameDir : null, title: f.title || null, url: f.url || null, server: f.server || null, sessionId: f.sessionId || null, callId: f.callId || null, autoFix: f.autoFix !== false }));
-      if (Object.keys(old).length) writePluginState({ follows: undefined });
       result = { ok: true, follows };
     } else if (req.method === 'follow/check') {
       result = await handleFollowCheck(p.gameId, p.ack === true);

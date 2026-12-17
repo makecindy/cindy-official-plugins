@@ -168,7 +168,14 @@ test('前置检查：评审要求修改时每轮叫醒一次修改；自动修�
   } finally { h.cleanup(); }
 
   const off = gateHarness({ status: [live], review: [discuss('needs_changes', 'fix', 1)], rec: { autoFix: false } });
-  try { assert.equal((await off.run()).wake, 'report'); } finally { off.cleanup(); }
+  try {
+    assert.equal((await off.run()).wake, 'report');
+    assert.equal(off.store.gate(GID).wakeCount, 0);
+    off.store.put(GID, { autoFix: true });
+    assert.equal((await off.run()).wake, 'fix');
+    assert.equal((await off.run()).wake, undefined);
+    assert.equal(off.store.gate(GID).wakeCount, 1);
+  } finally { off.cleanup(); }
 
   const rounds = Array.from({ length: F.MAX_AUTO_FIX_ROUNDS + 1 }, (_, k) => discuss('needs_changes', 'fix', k + 1));
   const cap = gateHarness({ status: [live], review: rounds });
@@ -201,6 +208,29 @@ test('前置检查：排队、评审没跑完、等人决定都不叫醒；需�
     assert.equal(JSON.parse(exits[5].lines[1]).phase, 'approved');
     assert.equal(h.store.gate(GID).obs.final, true);
   } finally { h.cleanup(); }
+});
+
+test('推荐申请结束即使 status 不再列出申请也要拿到终态；终态半小时后兜底清理', async () => {
+  for (const stage of ['rejected', 'withdrawn']) {
+    const final = discuss(stage, stage === 'rejected' ? 'ask_author' : 'idle', null, { state: stage });
+    final.application.reason = 'fixture reason';
+    const h = gateHarness({
+      status: [st('passed', { live: true, app: 'queued' }), st('passed', { live: true })],
+      review: [discuss('queued', 'wait', null, { state: 'queued' }), final],
+    });
+    try {
+      const first = Date.now();
+      await h.run({ now: first });
+      const done = await h.run({ now: first });
+      assert.equal(done.wake, stage === 'rejected' ? 'report' : undefined);
+      assert.equal(h.store.gate(GID).obs.phase, stage);
+      assert.equal(h.store.gate(GID).obs.review.reason, 'fixture reason');
+      if (stage === 'rejected') {
+        const next = await h.run({ now: first + 5 * 60 * 1000 });
+        assert.ok(Math.abs(nextAt(next) - (Date.now() + 25 * 60 * 1000)) < 5000);
+      }
+    } finally { h.cleanup(); }
+  }
 });
 
 test('前置检查：新版本没过发布检查时叫醒修改；作品在推荐里时新版本检查完才看更新评审', async () => {
@@ -257,13 +287,15 @@ test('发布和跟进查询互相让：插件发布时前置检查跳过这一�
   const h = gateHarness({ status: [st('running')] });
   const real = fs.realpathSync(h.store.get(GID).gameDir);
   try {
-    const release = F.holdLock(F.dirLock(h.store.dir, real, 'publish'));
+    const release = F.holdLock(F.dirLock(h.store.dir, real));
     const skipped = await h.run({ runCli: async () => assert.fail('发布时不该查') });
     assert.equal(skipped.exit, 2);
     assert.match(skipped.lines[0], /正在发布/);
     release();
     assert.equal((await h.run()).exit, 2);
-    assert.equal(F.lockActive(F.dirLock(h.store.dir, real, 'status'), 60000), false, '查完把锁放掉');
+    const next = F.holdLock(F.dirLock(h.store.dir, real));
+    assert.equal(typeof next, 'function', '查完把锁放掉');
+    next();
   } finally { h.cleanup(); }
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-publish-lock-'));
@@ -275,7 +307,7 @@ test('发布和跟进查询互相让：插件发布时前置检查跳过这一�
   fs.writeFileSync(path.join(game, 'game.json'), '{}');
   const worker = startWorker(tmp, stub);
   try {
-    const release = F.holdLock(F.dirLock(path.join(tmp, 'follow'), fs.realpathSync(game), 'status'));
+    const release = F.holdLock(F.dirLock(path.join(tmp, 'follow'), fs.realpathSync(game)));
     const publish = worker.request('game/publish', { workdir: game, dir: '.', waitSeconds: 0 });
     await new Promise(r => setTimeout(r, 800));
     assert.equal(fs.existsSync(marker), false, '前置检查还在查，发布先等');
@@ -314,19 +346,21 @@ test('插件自己看一眼不消耗叫醒；只有 AI 调 follow_status 时看�
   } finally { fix.cleanup(); }
 });
 
-test('前置检查：两次检查同时跑时，后写的不会盖掉先写的叫醒记录', async () => {
+test('前置检查：即时查询和自动化串行，忙时跳过，空闲后仍会叫醒', async () => {
   let release;
   const slow = new Promise(r => { release = r; });
   const live = st('passed', { live: true, app: 'changes_requested' });
   const h = gateHarness({ status: [live], review: [async () => { await slow; return discuss('needs_changes', 'fix', 1); }, discuss('needs_changes', 'fix', 1)] });
   try {
     const plugin = h.run({ observeOnly: true });
-    await new Promise(r => setTimeout(r, 10));
-    assert.equal((await h.run()).wake, 'fix', '自动化这一轮叫醒修改');
+    const busy = await h.run({ runCli: async () => assert.fail('已有查询持锁') });
+    assert.equal(busy.busy, true);
+    assert.equal(h.store.gate(GID), null);
     release();
     await plugin;
-    assert.equal(h.store.gate(GID).fixKey, '9:1', '插件那次慢的检查写回时保留了叫醒记录');
-  } finally { h.cleanup(); }
+    assert.equal((await h.run()).wake, 'fix');
+    assert.equal(h.store.gate(GID).fixKey, '9:1');
+  } finally { release(); h.cleanup(); }
 });
 
 test('前置检查：跟进正在开启或刚点继续时一分钟后再看，已结束的一天后再看', async () => {
@@ -393,7 +427,7 @@ test('worker：跟进记录、自动化前置检查命令、立刻看一眼，�
   }
 });
 
-test('worker：旧版插件进程内的跟进记录交给 main.js 搬走，只搬一次', async () => {
+test('worker：迁移中断后保留旧记录，已搬好的游戏不重复迁移', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-legacy-'));
   fs.writeFileSync(path.join(tmp, 'state.json'), JSON.stringify({ follows: {
     [tmp]: { gameDir: tmp, gameId: GID, title: '旧', sessionId: 's1', callId: 'c1', active: true },
@@ -404,7 +438,11 @@ test('worker：旧版插件进程内的跟进记录交给 main.js 搬走，只�
   try {
     const first = await worker.request('follow/legacy', {});
     assert.deepEqual(first.follows.map(f => [f.gameId, !!f.gameDir, f.sessionId, f.callId]), [[GID, true, 's1', 'c1'], ['u-zzzzzzzzzz', false, null, null]]);
-    assert.deepEqual((await worker.request('follow/legacy', {})).follows, []);
+    assert.deepEqual((await worker.request('follow/legacy', {})).follows, first.follows);
+    await worker.request('follow/put', { gameId: GID, patch: { state: 'starting' } });
+    assert.deepEqual((await worker.request('follow/legacy', {})).follows, first.follows);
+    await worker.request('follow/put', { gameId: GID, patch: { state: 'active' } });
+    assert.deepEqual((await worker.request('follow/legacy', {})).follows, first.follows.slice(1));
   } finally {
     await worker.close();
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -1286,6 +1324,7 @@ function followHarness({ scheduler = true, legacy } = {}) {
   let dispatch;
   let published = null;
   let holdGet = null;
+  let holdSend = null;
   const host = { call: async (server, tool, args) => {
     assert.equal(server, 'cindy_scheduler');
     sched.push({ tool, args });
@@ -1300,13 +1339,26 @@ function followHarness({ scheduler = true, legacy } = {}) {
   } };
   const cindy = {
     request: strictHostRequest,
-    send: async msg => { messages.push(msg); return { ok: true }; },
+    send: async msg => {
+      if (msg.type === 'card-update' && holdSend) {
+        const { wait, started } = holdSend;
+        holdSend = null;
+        started();
+        await wait;
+      }
+      messages.push(msg);
+      return { ok: true };
+    },
     onHostMessage: fn => { dispatch = fn; },
     agent: { run: async req => { agentRuns.push(req); return { ok: true }; } },
     ...(scheduler ? { host } : {}),
     node: { request: async ({ method, params }) => {
       if (method === 'game/publish') return { ok: true, result: published };
-      if (method === 'game/manage') return { ok: true, result: { ok: true, request: params.action } };
+      if (method === 'game/manage') {
+        const data = params.action === 'recommend_apply'
+          ? { state: 'queued', application: { id: 9, snapshot: 's2', position: 2, status: 'queued' } } : {};
+        return { ok: true, result: { ok: true, request: params.action, ...data } };
+      }
       const result = await worker.request(method, params);
       // 让下一次 follow/get 读到结果后晚一点才返回（模拟慢的那次刷新）
       if (method === 'follow/get' && holdGet) { const wait = holdGet; holdGet = null; await wait; }
@@ -1324,15 +1376,23 @@ function followHarness({ scheduler = true, legacy } = {}) {
   return {
     tmp, gameDir, messages, sched, agentRuns, rows, setStatus,
     holdNextGet: () => { let release; holdGet = new Promise(r => { release = r; }); return release; },
+    holdNextCardSend() {
+      let release;
+      let started;
+      const wait = new Promise(r => { release = r; });
+      const sending = new Promise(r => { started = r; });
+      holdSend = { wait, started };
+      return { release, sending };
+    },
     store: F.createStore(path.join(tmp, 'follow')),
-    publish(callId, { check = 'pending', live = false, game = {}, report, sessionId = 'sess' } = {}) {
+    publish(callId, { check = 'pending', live = false, game = {}, report, sessionId = 'sess', autoFollow } = {}) {
       published = {
         ok: true, gameDir, files: 6,
         game: { id: GID, title: '弹射球星', url: 'https://play.example/g/u-abcdefghjk', live: live ? 's2' : 's1', ...game },
         snapshot: { id: 's2', check, live, ...(report ? { report } : {}) },
         testBuild: { snapshot: 's2', url: 'https://play.example/playtest.html#t-s2', expiresAt: '2026-12-24T00:00:00Z' },
       };
-      return call('publish_game', callId, {}, sessionId);
+      return call('publish_game', callId, { autoFollow }, sessionId);
     },
     call,
     click: (callId, actionId, extra = {}) => dispatch({ type: 'event', name: 'card-action', callId, actionId, sessionId: 'sess', ...extra }),
@@ -1541,6 +1601,22 @@ test('申请推荐后开始跟进；撤回结束跟进', async () => {
   } finally { await h.close(); }
 });
 
+test('本次发布或申请关掉自动跟进时，不建自动化，作品卡仍显示实际状态并可以手动跟进', async () => {
+  const h = followHarness();
+  try {
+    await h.publish('pub', { autoFollow: false });
+    assert.equal(h.sched.length, 0);
+    assert.match(h.card('pub').html, /发布检查中/);
+    h.setStatus(st('passed', { live: true, app: 'queued' }), discuss('queued', 'wait', null, { state: 'queued', position: 2 }));
+    await h.call('manage_game', 'apply', { action: 'recommend_apply', autoFollow: false });
+    assert.equal(h.sched.length, 0);
+    assert.match(h.card('apply').html, /推荐评审排队第 2 位/);
+    assert.match(h.card('apply').html, /gc:follow/);
+    await h.click('apply', 'gc:follow');
+    assert.equal(h.rows.size, 1);
+  } finally { await h.close(); }
+});
+
 test('旧版插件进程里的跟进搬到自动化：有任务的建自动化，没任务的等作者点，目录不在的记失败', async () => {
   const h = followHarness({ legacy: gameDir => ({
     a: { gameDir, gameId: GID, title: '弹射球星', sessionId: 's-old', callId: 'old-card', active: true },
@@ -1610,6 +1686,20 @@ test('查自动化出错时不另建一条；同一款游戏同时开始跟进�
   } finally { await h.close(); }
 });
 
+test('旧跟进的终点通知到达时，保留已重新开始的自动化', async () => {
+  const h = followHarness();
+  try {
+    await h.publish('pub');
+    const old = h.store.get(GID);
+    const gate = { obs: { phase: 'withdrawn', final: true } };
+    await h.call('manage_game', 'stop', { action: 'follow_stop' });
+    await h.call('manage_game', 'restart', { action: 'follow_start' });
+    await h.notify({ gameId: GID, follow: old, gate });
+    assert.equal(h.rows.size, 1);
+    assert.equal(h.store.get(GID).state, 'active');
+  } finally { await h.close(); }
+});
+
 test('同一张卡的两次刷新交错时，后开始的结果留在卡上', async () => {
   const h = followHarness();
   try {
@@ -1629,3 +1719,23 @@ test('同一张卡的两次刷新交错时，后开始的结果留在卡上', as
   } finally { await h.close(); }
 });
 
+
+test('较早的作品卡发送已开始时，结束状态在它之后送达', async () => {
+  const h = followHarness();
+  const { release, sending } = h.holdNextCardSend();
+  try {
+    const first = h.publish('pub');
+    await sending;
+    const old = h.store.get(GID);
+    // 第二次刷新来自终点通知。等删除自动化后再释放前一张卡的发送。
+    h.store.putGate(GID, { checkedAt: new Date().toISOString(), obs: { phase: 'withdrawn', final: true } });
+    const last = h.notify({ gameId: GID, follow: old, gate: h.store.gate(GID) });
+    for (let tries = 0; tries < 100 && h.store.get(GID).state !== 'ended'; tries++) {
+      await new Promise(r => setTimeout(r, 5));
+    }
+    assert.equal(h.store.get(GID).state, 'ended');
+    release();
+    await Promise.all([first, last]);
+    assert.match(h.card('pub').html, /跟进已结束/);
+  } finally { release(); await h.close(); }
+});

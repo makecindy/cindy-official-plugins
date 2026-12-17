@@ -325,9 +325,16 @@ const isFix = o => o && (o.phase === 'needs_changes' || o.phase === 'check_faile
 // 卡片要的全部数据：v = { gameId, pub（发布结果）, follow（跟进记录）, gate（前置检查最近一次看到的）, settings, ui }
 function gameView(v) {
   const gateObs = v.gate?.obs || null;
-  const pubObs = v.pub && v.pub.snapshot ? obsFromPublish(v.pub) : null;
+  const pubObs = v.pub?.snapshot ? obsFromPublish(v.pub) : v.pub?.application ? {
+    phase: v.pub.state || v.pub.application.status || 'queued',
+    snapshot: v.pub.application.snapshot || null,
+    title: v.pub.game?.title,
+    url: v.pub.game?.url,
+    live: true,
+    review: { stage: v.pub.state || v.pub.application.status || 'queued', position: v.pub.application.position },
+  } : null;
   // 以较新的为准：前置检查看过同一份或更新的快照就用它
-  let o = gateObs && (!pubObs || !pubObs.snapshot || gateObs.snapshot === pubObs.snapshot || (v.gate.checkedAt || '') > (v.pubAt || '')) ? gateObs : pubObs || gateObs || { phase: 'none' };
+  let o = gateObs && (!pubObs || (!v.pub.application && (!pubObs.snapshot || gateObs.snapshot === pubObs.snapshot)) || (v.gate.checkedAt || '') > (v.pubAt || '')) ? gateObs : pubObs || gateObs || { phase: 'none' };
   // 同一版本：status 不一定带测试版链接，沿用发布结果里的（没过检查的不给）
   if (o === gateObs && pubObs && !o.testUrl && pubObs.testUrl && o.snapshot === pubObs.snapshot && !o.live && o.phase !== 'check_failed') o = { ...o, testUrl: pubObs.testUrl };
   return { ...v, o };
@@ -626,14 +633,15 @@ async function followCheck(gameId, { ack = false } = {}) {
 
 // 同一款游戏的开始、暂停、停止一件一件来：AI 发布和作者点按钮同时到时，不会建出两条自动化
 const followQueue = new Map();
-function serialFollow(gameId, fn) {
-  const prev = followQueue.get(gameId) || Promise.resolve();
-  const next = prev.catch(() => {}).then(fn);
+function serial(queue, key, fn) {
+  const prev = queue.get(key) || Promise.resolve();
+  const next = prev.then(fn);
   const tail = next.catch(() => {});
-  followQueue.set(gameId, tail);
-  tail.then(() => { if (followQueue.get(gameId) === tail) followQueue.delete(gameId); });
+  queue.set(key, tail);
+  tail.then(() => { if (queue.get(key) === tail) queue.delete(key); });
   return next;
 }
+const serialFollow = (gameId, fn) => serial(followQueue, gameId, fn);
 const isNotFound = e => e && (e.errorCode === 'NOT_FOUND' || /not.?found|不存在/i.test(e.message || ''));
 
 async function deleteSchedule(id) {
@@ -645,14 +653,18 @@ async function deleteSchedule(id) {
 
 // 开始（或重新开始）跟进：每款游戏只有一条自动化；换了任务就删掉旧的、绑到新任务
 function startFollow(input) { return serialFollow(input.gameId, () => startFollowNow(input)); }
-async function startFollowNow({ gameId, gameDir, title, url, server, sessionId }) {
+async function startFollowNow({ gameId, gameDir, title, url, server, sessionId, applicationId, automatic, previous, autoFix, cardId }) {
   const cur = await followGet({ gameId });
   const prev = cur.follow;
-  const restart = !prev || prev.state === 'ended';
+  if (automatic && (prev?.state === 'paused' || (prev?.state === 'ended' && previous?.endedAt !== prev.endedAt) ||
+      (cur.settings.autoFollow === false && !(automatic === 'publish' && prev?.state === 'active')))) return prev;
+  const restart = !prev?.state || prev.state === 'ended';
   let rec = await followPut(gameId, {
     gameDir: gameDir || prev?.gameDir, title: title || prev?.title || null, url: url || prev?.url || null,
     server: server || prev?.server || null, sessionId: sessionId || prev?.sessionId || null,
-    autoFix: prev && typeof prev.autoFix === 'boolean' ? prev.autoFix : cur.settings.autoFix !== false,
+    autoFix: typeof autoFix === 'boolean' ? autoFix : prev?.autoFix ?? (cur.settings.autoFix !== false),
+    ...(cardId ? { cardId } : {}),
+    applicationId: applicationId ?? (restart ? null : prev?.applicationId),
     state: 'starting', error: null, endedAt: null, ...(restart ? { startedAt: new Date().toISOString() } : {}),
   }, { resetGate: restart });
   if (!rec.gameDir) return followPut(gameId, { state: 'failed', error: L('游戏目录不在了，打开游戏所在的文件夹后让 AI 重新开始跟进。', 'The game folder is gone. Open the game folder and ask AI to follow again.') });
@@ -680,14 +692,22 @@ async function startFollowNow({ gameId, gameDir, title, url, server, sessionId }
 
 function pauseFollow(rec) {
   return serialFollow(rec.gameId, async () => {
-    if (rec.scheduleId && hasScheduler()) await sched('schedule_pause', { id: rec.scheduleId });
+    const { follow: current } = await followGet({ gameId: rec.gameId });
+    if (current?.state !== 'active') return current;
+    if (current.scheduleId && hasScheduler()) await sched('schedule_pause', { id: current.scheduleId });
     return followPut(rec.gameId, { state: 'paused' });
   });
 }
 
-function endFollow(rec) {
+function endFollow(rec, observedGate) {
   return serialFollow(rec.gameId, async () => {
-    await deleteSchedule(rec.scheduleId);
+    const { follow: current, gate } = await followGet({ gameId: rec.gameId });
+    if (!current || current.state === 'ended') return current;
+    if (observedGate && (current.state !== 'active' || rec.startedAt !== current.startedAt ||
+        rec.scheduleId !== current.scheduleId || !gate?.obs?.final ||
+        gate.obs.phase !== observedGate.obs.phase || gate.obs.snapshot !== observedGate.obs.snapshot ||
+        gate.obs.review?.applicationId !== observedGate.obs.review?.applicationId)) return current;
+    await deleteSchedule(current.scheduleId);
     return followPut(rec.gameId, { state: 'ended', scheduleId: null, endedAt: new Date().toISOString() });
   });
 }
@@ -708,13 +728,16 @@ async function loadGameView(gameId, st) {
 
 // 同一张卡可能同时有几次刷新（AI 的 follow_status、前置检查写了新状态）：先开始的晚读完时不能盖掉后开始的
 const cardRenders = new Map();
+const cardSends = new Map();
 async function showGameCard(callId, st, extra = {}) {
   const gen = (cardRenders.get(callId) || 0) + 1;
   cardRenders.set(callId, gen);
   const v = await loadGameView(st.gameId, st);
-  if (cardRenders.get(callId) !== gen) return v;
-  cardState.set(callId, st);
-  await sendCard(callId, renderGameCard(v), { state: st.ui?.pending ? 'working' : 'done', ...extra });
+  await serial(cardSends, callId, async () => {
+    if (cardRenders.get(callId) !== gen) return;
+    cardState.set(callId, st);
+    await sendCard(callId, renderGameCard(v), { state: st.ui?.pending ? 'working' : 'done', ...extra });
+  });
   return v;
 }
 
@@ -725,8 +748,11 @@ async function placeGameCard(callId, st) {
     try { rec = (await followGet({ gameId: st.gameId })).follow; } catch {}
     const old = rec?.cardId;
     if (old && old !== callId && (!rec.cardSessionId || rec.cardSessionId === st.sessionId)) {
-      cardState.delete(old);
-      await sendCard(old, card({ title: L('最新状态在下方', 'Latest status below') }), { sourceCallId: callId, supersededBy: callId, state: 'done' });
+      cardRenders.set(old, (cardRenders.get(old) || 0) + 1);
+      await serial(cardSends, old, async () => {
+        cardState.delete(old);
+        await sendCard(old, card({ title: L('最新状态在下方', 'Latest status below') }), { sourceCallId: callId, supersededBy: callId, state: 'done' });
+      });
     }
     try { await followPut(st.gameId, { cardId: callId, cardSessionId: st.sessionId || null }); } catch {}
   }
@@ -747,12 +773,13 @@ function settled(gate) {
 
 // 前置检查写了新状态（worker 转来）：卡片还在宿主允许更新的时间里就更新；走到终点按上面的规则删掉自动化
 async function onFollowUpdate(p) {
-  let rec = p.follow;
-  const gate = p.gate;
+  if (!p.follow) return;
+  let { follow: rec, gate } = await followGet({ gameId: p.follow.gameId });
   if (!rec) return;
   if (rec.state === 'active' && settled(gate)) {
-    try { rec = await endFollow(rec); } catch {}
+    try { rec = await endFollow(rec, gate); } catch {}
   }
+  if (!rec) return;
   if (rec.state === 'active' && gate?.authLost && !rec.authWarned) {
     try { await followPut(rec.gameId, { authWarned: true }); } catch {}
     try { await cindy.send({ type: 'notify', text: L(`《${rec.title || rec.gameId}》：TapTap Play 授权失效，跟进查不到状态。重新登录后会接着跟。`, `${rec.title || rec.gameId}: the TapTap Play sign-in expired, so follow-up cannot check. It continues after you sign in again.`), tone: 'warning' }); } catch {}
@@ -826,11 +853,7 @@ const REPORT_TEXT = {
 
 function followTodo(rec, gate) {
   const o = gate?.obs || {};
-  const wake = gate?.lastWake;
-  if (isFix(o)) {
-    const capped = wake?.kind === 'report' && wake.phase === o.phase;
-    return rec.autoFix !== false && !capped ? 'fix' : 'report';
-  }
+  if (isFix(o)) return rec.autoFix !== false && !gate.autoFixCapped ? 'fix' : 'report';
   if (REPORT_TEXT[o.phase]) return 'report';
   return 'wait';
 }
@@ -850,10 +873,10 @@ async function afterPublish(callId, r, base) {
       const cur = await followGet({ gameId });
       const prev = cur.follow;
       const keep = prev && ['active', 'unbound', 'failed', 'starting'].includes(prev.state);
-      if (keep || (prev?.state !== 'paused' && cur.settings.autoFollow !== false && wantsFollow(obsFromPublish(r)))) {
-        rec = await startFollow({ gameId, gameDir: r.gameDir, title: r.game.title, url: r.game.url, server: base.args?.server, sessionId: base.sessionId });
-        if (rec.state === 'active') await followCheck(gameId);
-      } else if (prev?.state === 'paused') rec = prev;
+      if (base.args?.autoFollow !== false && (keep || (cur.settings.autoFollow !== false && wantsFollow(obsFromPublish(r))))) {
+        rec = await startFollow({ gameId, gameDir: r.gameDir, title: r.game.title, url: r.game.url, server: base.args?.server, sessionId: base.sessionId, automatic: 'publish', previous: prev });
+        if (rec?.state === 'active') await followCheck(gameId);
+      } else rec = prev;
     } catch {}
   }
   await placeGameCard(callId, st);
@@ -871,12 +894,18 @@ async function afterManage(callId, args, r, base) {
   if (!cur.gameId) return null;
   let rec = cur.follow;
   if (action === 'recommend_apply') {
+    const meta = cur.meta || {};
+    const st = {
+      kind: 'game', gameId: cur.gameId, workdir: base.workdir, args, sessionId: base.sessionId, ui: base.ui || {},
+      pubAt: new Date().toISOString(),
+      data: { game: { title: meta.title, url: meta.url }, gameDir: meta.gameDir, application: r.application || { status: 'queued' }, state: r.state },
+    };
     if (args.autoFollow !== false && cur.settings.autoFollow !== false) {
-      const meta = cur.meta || {};
-      rec = await startFollow({ gameId: cur.gameId, gameDir: meta.gameDir, title: meta.title, url: meta.url, server: args.server, sessionId: base.sessionId });
-      if (rec.state === 'active') await followCheck(cur.gameId);
+      rec = await startFollow({ gameId: cur.gameId, gameDir: meta.gameDir, title: meta.title, url: meta.url, server: args.server,
+        sessionId: base.sessionId, applicationId: r.application?.id, automatic: 'apply', previous: rec });
+      if (rec?.state === 'active') await followCheck(cur.gameId);
     }
-    await placeGameCard(callId, { kind: 'game', gameId: cur.gameId, data: null, workdir: base.workdir, args, sessionId: base.sessionId, ui: {} });
+    await placeGameCard(callId, st);
     return rec;
   }
   if (!rec || rec.state === 'ended') return rec;
@@ -909,8 +938,7 @@ async function handleFollowAction(callId, args, { workdir, sessionId }) {
   let rec = cur.follow;
   const st = { kind: 'game', gameId: cur.gameId, data: null, workdir, args, sessionId, ui: {} };
   if (args.action === 'follow_start') {
-    rec = await startFollow({ gameId: cur.gameId, gameDir: meta.gameDir, title: meta.title, url: meta.url, server: args.server, sessionId });
-    if (typeof args.autoFix === 'boolean') rec = await followPut(cur.gameId, { autoFix: args.autoFix });
+    rec = await startFollow({ gameId: cur.gameId, gameDir: meta.gameDir, title: meta.title, url: meta.url, server: args.server, sessionId, autoFix: args.autoFix });
     if (rec.state === 'active') await followCheck(cur.gameId);
     await placeGameCard(callId, st);
     const msg = rec.state === 'active' ? '已开始跟进：有进展时 Cindy 自动化会叫醒这个任务。' : rec.state === 'unbound' ? '没拿到当前任务，没法绑定；卡片上点「在这个任务里跟进」。' : (rec.error || '跟进没开起来。');
@@ -947,8 +975,8 @@ async function handleFollowAction(callId, args, { workdir, sessionId }) {
   }
   // 走到终点了：这一轮汇报完，跟进自动化就可以删了
   if (o?.final && rec.state === 'active') {
-    try { rec = await endFollow(rec); } catch {}
-    await placeGameCard(callId, st);
+    try { rec = await endFollow(rec, gate); } catch {}
+    await showGameCard(callId, st);
   }
   return replyResult(callId, true, {
     ok: true, request: 'follow_status',
@@ -970,8 +998,7 @@ async function migrateLegacyFollows() {
         await followPut(f.gameId, { title: f.title || null, url: f.url || null, state: 'failed', cardId: f.callId || null, error: L('游戏目录不在了，打开游戏所在的文件夹后让 AI 重新开始跟进。', 'The game folder is gone. Open the game folder and ask AI to follow again.') });
         continue;
       }
-      await followPut(f.gameId, { gameDir: f.gameDir, title: f.title || null, url: f.url || null, server: f.server || null, autoFix: f.autoFix !== false, cardId: f.callId || null });
-      await startFollow({ gameId: f.gameId, sessionId: f.sessionId || null });
+      await startFollow({ ...f, cardId: f.callId || null });
     } catch {}
   }
 }
@@ -1450,16 +1477,8 @@ async function handleCardAction(msg) {
       }
       if ((id === 'gc:resume' && rec) || id === 'gc:bind' || id === 'gc:follow') {
         if (!gameId || !gameDir) throw new Error(L('这张卡不知道游戏在哪个目录，请让 AI 重新开始跟进。', 'This card does not know the game folder. Ask AI to start following again.'));
-        if (id === 'gc:resume' && rec.state === 'paused' && rec.scheduleId && hasScheduler()) {
-          // 先记成跟进中再恢复：恢复时自动化可能马上补跑一轮
-          rec = await followPut(gameId, { state: 'active' });
-          try { await sched('schedule_resume', { id: rec.scheduleId }); } catch (e) {
-            rec = await followPut(gameId, { state: 'paused' });
-            throw e;
-          }
-        } else {
-          rec = await startFollow({ gameId, gameDir, title, url, server: st.args?.server, sessionId: id === 'gc:resume' ? (rec?.sessionId || sessionId || st.sessionId) : (sessionId || st.sessionId) });
-        }
+        rec = await startFollow({ gameId, gameDir, title, url, server: st.args?.server,
+          applicationId: st.data?.application?.id, sessionId: id === 'gc:resume' ? (rec?.sessionId || sessionId || st.sessionId) : (sessionId || st.sessionId) });
         if (rec.state === 'active') await followCheck(gameId);
         if (rec.state === 'active') try { await followPut(gameId, { cardId: callId, cardSessionId: sessionId || st.sessionId || null }); } catch {}
         await show(rec.state === 'active' ? '' : rec.error || '');
@@ -1482,11 +1501,7 @@ async function handleCardAction(msg) {
           return;
         }
         if (r.ok === false || r.error) { await show(L(`申请未提交：${r.message || r.error || '未知错误'}`, `Not submitted: ${r.message || r.error || 'unknown error'}`)); return; }
-        if (cur.settings.autoFollow !== false) {
-          rec = await startFollow({ gameId, gameDir, title, url, server: st.args?.server, sessionId: sessionId || st.sessionId });
-          if (rec.state === 'active') { await followCheck(gameId); try { await followPut(gameId, { cardId: callId, cardSessionId: sessionId || st.sessionId || null }); } catch {} }
-        }
-        await show(L(`已提交推荐申请${r.application?.position != null ? `，排队第 ${r.application.position} 位` : ''}。`, `Applied for recommendation${r.application?.position != null ? `, #${r.application.position} in queue` : ''}.`));
+        await afterManage(callId, { action: 'recommend_apply', dir: gameDir, server: st.args?.server }, r, { workdir: st.workdir, sessionId: sessionId || st.sessionId });
         return;
       }
       // 已推荐作品的新版本：两步确认后立即上线并暂停推荐
@@ -1516,23 +1531,11 @@ async function handleCardAction(msg) {
     if (st.kind === 'gate-apply' && actionId === 'apply_anyway') {
       const r = await nodeCall('game/manage', { workdir: st.workdir, dir: cardGameDir(st), server: st.args?.server, action: 'recommend_apply', ignoreUnpublished: true }, undefined, 60000);
       if (r.execution === 'unknown') return showUnconfirmedWrite(callId, r);
-      if (r.ok !== false && !r.error) {
-        const cur = await followGet({ workdir: st.workdir, dir: cardGameDir(st) });
-        let rec = null;
-        if (cur.gameId && cur.settings.autoFollow !== false) {
-          const meta = cur.meta || {};
-          rec = await startFollow({ gameId: cur.gameId, gameDir: meta.gameDir, title: meta.title, url: meta.url, server: st.args?.server, sessionId: sessionId || st.sessionId });
-          if (rec.state === 'active') await followCheck(cur.gameId);
-        }
-        if (cur.gameId) {
-          const next = { kind: 'game', gameId: cur.gameId, data: null, workdir: st.workdir, args: st.args, sessionId: sessionId || st.sessionId, ui: { note: L('已用线上版本提交推荐申请。', 'Applied for recommendation with the live version.') } };
-          if (rec) try { await followPut(cur.gameId, { cardId: callId, cardSessionId: next.sessionId || null }); } catch {}
-          Object.keys(st).forEach(k => delete st[k]);
-          Object.assign(st, next);
-          await showGameCard(callId, st);
-          return;
-        }
-      }
+      if (r.ok !== false && !r.error && await afterManage(callId, { ...st.args, action: 'recommend_apply', dir: cardGameDir(st) }, r, {
+        workdir: st.workdir, sessionId: sessionId || st.sessionId,
+        ui: { note: L('已用线上版本提交推荐申请。', 'Applied for recommendation with the live version.') },
+      })) return;
+      if (cardState.get(callId)?.kind === 'game') return;
       const note = r.ok !== false && !r.error
         ? L(`已用线上版本提交推荐申请（状态：${r.state || 'queued'}）。`, `Applied for recommendation with the live version (status: ${r.state || 'queued'}).`)
         : L(`申请未提交：${r.message || r.error || '未知错误'}`, `Not submitted: ${r.message || r.error || 'unknown error'}`);

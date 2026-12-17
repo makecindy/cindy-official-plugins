@@ -60,7 +60,10 @@ function createStore(dir = defaultFollowDir()) {
   return {
     dir,
     get: id => read(file(id)),
-    gate: id => read(file(id, 'gate')),
+    gate(id) {
+      const gate = read(file(id, 'gate'));
+      return gate?.followStartedAt !== undefined && gate.followStartedAt !== (read(file(id))?.startedAt ?? null) ? null : gate;
+    },
     put(id, patch) {
       const cur = read(file(id)) || { v: 1, gameId: id, createdAt: new Date().toISOString() };
       return write(file(id), { ...cur, ...patch, gameId: id, updatedAt: new Date().toISOString() });
@@ -80,25 +83,45 @@ function createStore(dir = defaultFollowDir()) {
   };
 }
 
-// 同一个游戏目录：发布和查询不能同时跑（status 会改写项目文件里的 base / pending，旧查询会盖掉新发布的记录）。
-// 前置检查在 Cindy 自动化里、发布在插件 worker 里，是两个进程，用跟进目录下的锁文件互相让：
-// 发布时前置检查跳过这一轮；查询时发布等它跑完。锁里记着进程号，进程没了或超时就当没有锁
-function dirLock(dir, gameDir, kind) {
+// 同一目录的发布和跟进查询都会更新项目文件，用同一把锁串行执行。
+function dirLock(dir, gameDir) {
   const id = crypto.createHash('sha1').update(String(gameDir)).digest('hex').slice(0, 16);
-  return path.join(dir, 'locks', `${id}.${kind}`);
+  return path.join(dir, 'locks', id);
 }
+
 function holdLock(file) {
+  const dir = path.dirname(file);
+  const prefix = path.basename(file) + '.';
+  fs.mkdirSync(dir, { recursive: true });
+  const ticket = fs.mkdtempSync(file + '.' + process.pid + '.');
+  const release = () => removeTicket(ticket);
+  function removeTicket(ticketPath) {
+    try { fs.rmdirSync(ticketPath); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  }
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: Date.now() }));
-  } catch { return () => {}; }
-  return () => { try { fs.unlinkSync(file); } catch {} };
-}
-function lockActive(file, maxAgeMs) {
-  let lock = null;
-  try { lock = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return false; }
-  if (!lock || !(Date.now() - Number(lock.at) < maxAgeMs)) return false;
-  try { process.kill(Number(lock.pid), 0); return true; } catch (e) { return e.code === 'EPERM'; }
+    // 先放自己的票，再看有没有其他持有者；同时竞争的双方都可以退让。
+    // 崩溃留下的票有独立名字，清理它不会删掉后来者的锁。
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.startsWith(prefix) || path.join(dir, name) === ticket) continue;
+      const pid = Number(name.slice(prefix.length).split('.')[0]);
+      if (!Number.isSafeInteger(pid) || pid <= 0) continue;
+      try {
+        process.kill(pid, 0);
+      } catch (e) {
+        if (e.code === 'ESRCH') {
+          removeTicket(path.join(dir, name));
+          continue;
+        }
+        if (e.code !== 'EPERM') throw e;
+      }
+      release();
+      return null;
+    }
+    return release;
+  } catch (e) {
+    release();
+    throw e;
+  }
 }
 
 function issueOf(i) {
@@ -160,10 +183,13 @@ function summarize(res) {
 }
 
 const ACTIVE_APP = new Set(['queued', 'reviewing', 'changes_requested']);
-// 要不要再查一次 recommend status：有进行中的申请，或作品已在推荐里（新版本走更新评审）
-function needsReview(st) {
+// 一旦看到申请，直到拿到结束状态前都要读评审结果，即使 status 已不再显示进行中的申请。
+function needsReview(st, previous, applicationId) {
   const g = st?.game || {};
-  return ACTIVE_APP.has(st?.application?.status) || g.recommended === true || g.recommendationPaused === true || !!g.candidate;
+  const app = st?.application;
+  return ACTIVE_APP.has(app?.status) || (app && app.snapshot === st.latest?.id) ||
+    !!previous?.review?.applicationId || applicationId != null ||
+    g.recommended === true || g.recommendationPaused === true || !!g.candidate;
 }
 
 /**
@@ -227,6 +253,7 @@ function decide(obs, prev, rec, now = Date.now(), { observeOnly = false, ack = f
     roundKey: p.roundKey || null,
     wakeCount: p.wakeCount || 0,
     fixKey: p.fixKey || null,
+    fixWake: p.fixWake || (p.lastWake?.key === p.fixKey ? p.lastWake?.kind : null),
     reported: Array.isArray(p.reported) ? p.reported.slice(-20) : [],
     lastWake: p.lastWake || null,
   };
@@ -238,16 +265,21 @@ function decide(obs, prev, rec, now = Date.now(), { observeOnly = false, ack = f
   let wake = null;
   let key = null;
   if (observeOnly && !ack) {
-    return { wake: null, gate: { ...gate, roundKey: p.roundKey || null, wakeCount: p.wakeCount || 0 } };
+    return { wake: null, gate: { ...gate, roundKey: p.roundKey || null, wakeCount: p.wakeCount || 0, autoFixCapped: p.autoFixCapped === true } };
   }
   if (obs.phase === 'needs_changes' || obs.phase === 'check_failed') {
     key = obs.phase === 'check_failed'
       ? `check:${obs.snapshot}`
       : `${review.applicationId}:${review.round ?? `${review.snapshot}:${review.events}`}`;
-    if (gate.fixKey !== key) {
+    // 关闭自动修改时的通知不消耗自动修改轮数；重新开启后仍可处理当前意见。
+    const canFix = autoFix && gate.wakeCount < MAX_AUTO_FIX_ROUNDS;
+    const sameRound = gate.fixKey === key;
+    gate.autoFixCapped = autoFix && !canFix && (!sameRound || gate.fixWake !== 'fix');
+    if (!sameRound || (canFix && gate.fixWake === 'report')) {
       gate.fixKey = key;
-      if (autoFix && gate.wakeCount < MAX_AUTO_FIX_ROUNDS) { gate.wakeCount += 1; wake = 'fix'; }
-      else wake = 'report';
+      wake = canFix ? 'fix' : 'report';
+      gate.fixWake = wake;
+      if (canFix) gate.wakeCount += 1;
     }
   } else if (REPORT.has(obs.phase)) {
     key = `${obs.phase}:${review?.applicationId ?? obs.snapshot}:${review?.round ?? ''}`;
@@ -260,8 +292,15 @@ function decide(obs, prev, rec, now = Date.now(), { observeOnly = false, ack = f
   return { wake: ack ? null : wake, gate };
 }
 
-function nextCheckMs(obs) {
-  if (obs.final) return NEXT.final;
+const FINAL_REPORT_GRACE = 30 * MIN;
+function nextCheckMs(obs, lastWake, now) {
+  if (obs.final) {
+    if (lastWake?.phase === obs.phase && REPORT.has(obs.phase)) {
+      const remaining = Date.parse(lastWake.at) + FINAL_REPORT_GRACE - now;
+      if (remaining > 0) return remaining;
+    }
+    return NEXT.final;
+  }
   if (obs.review?.actionReason === 'new_version_checking') return NEXT.checking;
   return NEXT[obs.phase] || NEXT.unknown;
 }
@@ -269,6 +308,6 @@ function nextCheckMs(obs) {
 const isAuthError = e => e === 'authorization_pending' || e === 'unauthorized' || e === 'auth_required' || /auth|login|授权/i.test(String(e || ''));
 
 module.exports = {
-  createStore, defaultFollowDir, dirLock, holdLock, lockActive, summarize, observe, decide, needsReview, nextCheckMs, isAuthError,
-  ERROR_BACKOFF, MAX_AUTO_FIX_ROUNDS, GAME_ID_RE, FINAL, REPORT,
+  createStore, defaultFollowDir, dirLock, holdLock, summarize, observe, decide, needsReview, nextCheckMs, isAuthError,
+  ERROR_BACKOFF, MAX_AUTO_FIX_ROUNDS, GAME_ID_RE,
 };

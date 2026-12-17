@@ -56,44 +56,50 @@ async function runGate({ gameId, store = F.createStore(), runCli = spawnCli, now
   }
   if (!rec.gameDir || !fs.existsSync(rec.gameDir)) return { exit: 1, lines: [`《${rec.title || gameId}》的游戏目录不在了：${rec.gameDir || '（没有记录）'}`] };
 
-  // 先占查询锁再看发布锁（发布那边反过来），两边同时来时总有一边让开。插件正在发布这个目录：这一轮不查，一分钟后再看
-  let real = rec.gameDir;
-  try { real = fs.realpathSync(rec.gameDir); } catch {}
-  const release = F.holdLock(F.dirLock(store.dir, real, 'status'));
-  if (F.lockActive(F.dirLock(store.dir, real, 'publish'), 15 * 60 * 1000)) {
-    release();
-    return { exit: 2, lines: [`《${rec.title || gameId}》正在发布，这一轮不查。`, OK, nextAt(60 * 1000)] };
-  }
-  const cli = args => runCli(args, { cwd: rec.gameDir, server: rec.server || undefined, timeoutMs: 60000 });
-  let st;
-  let rv = null;
+  const lock = F.dirLock(store.dir, fs.realpathSync(rec.gameDir));
+  const release = F.holdLock(lock);
+  const skipped = reason => ({ exit: 2, lines: [`《${rec.title || gameId}》：${reason}，一分钟后再查。`, OK, nextAt(60 * 1000)] });
+  if (!release) return { ...skipped('正在发布或查询'), busy: true };
+  let obs;
+  let gate;
+  let wake;
+  let current;
   try {
-    st = await cli(['status', '.']);
-    if (!failed(st) && F.needsReview(st)) rv = await cli(['recommend', 'status', '--dir', '.']);
+    const cli = args => runCli(args, { cwd: rec.gameDir, server: rec.server || undefined, timeoutMs: 60000 });
+    const prev = store.gate(gameId);
+    const st = await cli(['status', '.']);
+    const rv = !failed(st) && F.needsReview(st, prev?.obs, rec.applicationId)
+      ? await cli(['recommend', 'status', '--dir', '.']) : null;
+    current = store.get(gameId);
+    if (!current || current.startedAt !== rec.startedAt || current.gameDir !== rec.gameDir ||
+        current.server !== rec.server || current.sessionId !== rec.sessionId || current.state !== rec.state) {
+      return skipped('跟进已变化');
+    }
+    const followStartedAt = rec.startedAt ?? null;
+    const bad = failed(st) ? st || { error: 'cli_failed' } : rv && failed(rv) && rv.error !== 'no_application' ? rv : null;
+    if (bad) {
+      const errors = (prev?.errors || 0) + 1;
+      const auth = F.isAuthError(bad.error);
+      const message = String(bad.message || bad.error || '查询失败').slice(0, 300);
+      store.putGate(gameId, { ...(prev || {}), followStartedAt, checkedAt: new Date(now).toISOString(), errors, lastError: message, authLost: auth });
+      const wait = auth ? 30 * 60 * 1000 : F.ERROR_BACKOFF[Math.min(errors - 1, F.ERROR_BACKOFF.length - 1)];
+      return { exit: 2, lines: [`查询《${rec.title || gameId}》失败（第 ${errors} 次）：${message}`, nextAt(wait)] };
+    }
+
+    // 部分平台响应撤回后没有讨论详情；status 若仍带申请，就保留它的终态和理由。
+    const result = rv?.application || (rv && !failed(rv) && rv.stage !== 'none') ? rv
+      : rv && st.application ? { application: st.application } : null;
+    obs = F.observe(st, result);
+    ({ wake, gate } = F.decide(obs, prev, current, now, { observeOnly, ack }));
+    store.putGate(gameId, { ...gate, followStartedAt });
   } finally {
     release();
   }
-  // 查询要几秒到几十秒：写之前重读上一轮的记录，免得盖掉同时跑完的另一次检查记下的叫醒
-  const prev = store.gate(gameId);
-  const bad = failed(st) ? st : rv && failed(rv) && rv.error !== 'no_application' ? rv : null;
-  if (bad) {
-    const errors = (prev?.errors || 0) + 1;
-    const auth = F.isAuthError(bad.error);
-    const message = String(bad.message || bad.error || '查询失败').slice(0, 300);
-    store.putGate(gameId, { ...(prev || {}), checkedAt: new Date(now).toISOString(), errors, lastError: message, authLost: auth });
-    const wait = auth ? 30 * 60 * 1000 : F.ERROR_BACKOFF[Math.min(errors - 1, F.ERROR_BACKOFF.length - 1)];
-    return { exit: 2, lines: [`查询《${rec.title || gameId}》失败（第 ${errors} 次）：${message}`, nextAt(wait)] };
-  }
-  if (rv && rv.error === 'no_application') rv = null;
-
-  const obs = F.observe(st, rv);
-  const { wake, gate } = F.decide(obs, store.gate(gameId) || prev, rec, now, { observeOnly, ack });
-  store.putGate(gameId, gate);
   const title = obs.title || rec.title || gameId;
-  if (!wake) return { exit: 2, lines: [`《${title}》：${obs.phase}，这一轮不用处理。`, OK, nextAt(F.nextCheckMs(obs))] };
+  if (!wake) return { exit: 2, lines: [`《${title}》：${obs.phase}，这一轮不用处理。`, OK, nextAt(F.nextCheckMs(obs, gate.lastWake, now))] };
   const r = obs.review;
   const summary = {
-    gameId, gameDir: rec.gameDir, title, phase: obs.phase, wake, autoFix: rec.autoFix !== false,
+    gameId, gameDir: rec.gameDir, title, phase: obs.phase, wake, autoFix: current.autoFix !== false,
     snapshot: obs.snapshot, check: obs.check, live: obs.live,
     ...(obs.rules.length ? { checkRules: obs.rules } : {}),
     ...(r ? { review: { kind: r.kind, stage: r.stage, action: r.action, round: r.round, blocking: r.blockingTotal || r.rulesTotal, advice: r.adviceTotal, reason: r.reason } } : {}),
