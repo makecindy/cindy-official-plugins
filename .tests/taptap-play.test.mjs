@@ -807,6 +807,14 @@ test('旧预览卡从绑定的游戏恢复评审墙，并在点击设备打开',
     assert.equal(await (await fetch(phone)).text(), '<title>Saved game</title>');
     assert.equal((await fetch(new URL('../../sdk/i18n.js', phone))).status, 200);
     assert.equal((await fetch(new URL('../../sdk/index.js', phone))).status, 403);
+    // game.json 里配置了别的封面时，以配置为准，不再用目录里遗留的旧 cover.webp
+    await worker.request('preview/stop', { workdir: tmp, dir: gameDir });
+    fs.mkdirSync(path.join(gameDir, 'art'), { recursive: true });
+    fs.writeFileSync(path.join(gameDir, 'art', 'cover.png'), 'configured cover');
+    const gameConfig = path.join(gameDir, 'game.json');
+    fs.writeFileSync(gameConfig, JSON.stringify({ ...JSON.parse(fs.readFileSync(gameConfig, 'utf8')), cover: 'art/cover.png' }));
+    await dispatch({ type: 'event', name: 'card-action', actionId: 'open_phone', callId: 'saved', mobilePageId: 'controller' });
+    assert.equal(new URL(opened[2].url).searchParams.get('cindyPoster'), 'art/cover.png');
   } finally {
     await worker.close();
     fs.rmSync(tmp, { recursive: true, force: true });

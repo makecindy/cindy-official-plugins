@@ -706,9 +706,14 @@ async function ensureStudioServer(gameDir) {
     shellOrigin: `http://localhost:${shellPort}`,
     contentOrigin: `http://127.0.0.1:${contentPort}`,
     readGameMeta,
-    hasMobileCover() {
-      const cover = previewFile('cover.webp');
-      return !!cover && fs.statSync(cover.filePath, { throwIfNoEntry: false })?.size <= 300 * 1024;
+    // 手机加载页的封面：按 game.json 的 cover 取（未配置时用 cover.webp），沿用预览的忽略规则和 300 KB 上限，返回实际相对路径
+    mobileCoverPath() {
+      const cfgCover = readGameMeta().raw.cover;
+      const rel = typeof cfgCover === 'string' && cfgCover ? cfgCover : 'cover.webp';
+      if (!cover.IMAGE_EXT_RE.test(rel)) return undefined;
+      const found = previewFile(rel);
+      const size = found && fs.statSync(found.filePath, { throwIfNoEntry: false })?.size;
+      return size > 0 && size <= 300 * 1024 ? found.rel : undefined;
     },
     sse,
     onContentTraffic(fn) {
@@ -798,7 +803,7 @@ async function handlePreviewStart(params) {
     mockSdkUrl: `${srv.shellOrigin}/_studio/?view=${encodeURIComponent(view)}&preset=${encodeURIComponent(preset)}&mode=mock-sdk`,
     // 宿主在电脑上取文件，用 127.0.0.1（localhost 可能先解析到 ::1，而服务只监听 IPv4）
     mobilePreviewUrl: `http://127.0.0.1:${srv.shellPort}/_m/index.html`,
-    mobilePoster: srv.hasMobileCover() ? 'cover.webp' : undefined,
+    mobilePoster: srv.mobileCoverPath(),
     remoteWallUrl: `http://127.0.0.1:${srv.shellPort}/_mv/wall.html`,
     phoneHint: '用户在手机上时，请他点预览卡片上的「在手机上试玩」：Cindy 会经自己的通道把游戏传到手机打开，不需要同一网络，也不用扫码。不要让用户扫码或手动输入本机地址。',
   };
