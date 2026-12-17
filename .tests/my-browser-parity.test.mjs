@@ -97,6 +97,37 @@ test('conditional close preserves a task tab after address-bar navigation',async
   assert.equal(record.taskOwner,undefined);
 });
 
+for (const phase of ['initial','final']) test(`conditional close releases a tab with a different pending URL at the ${phase} check`,async()=>{
+  const h=harness(undefined,undefined,{timers:'transport'});
+  const taskOwner='a'.repeat(32);
+  const {tabId}=await h.run('open',{url:'https://example.test/task-page',taskOwner});
+  const get=h.chrome.tabs.get;
+  let reads=0;
+  h.chrome.tabs.get=async id=>{
+    if (id===tabId && ++reads===(phase==='initial'?1:2)) h.tabs.get(id).pendingUrl='https://example.test/user-page';
+    return get(id);
+  };
+  const result=await h.run('closeTaskTab',{tabId,taskOwner});
+  assert.equal(result.error,'TAB_CHANGED');
+  assert.equal(result.released,true);
+  assert.equal(reads,phase==='initial'?1:2);
+  assert.equal(h.tabs.has(tabId),true);
+  assert.equal(h.calls.some(([action,id])=>action==='tabs.remove' && id===tabId),false);
+  const record=h.sessionData.ownedTabs.find(([,rec])=>rec.id===tabId)[1];
+  assert.equal(record.taskOwner,undefined);
+  assert.equal(record.taskWindowId,undefined);
+});
+
+test('conditional close allows a pending reload of the task URL',async()=>{
+  const h=harness(undefined,undefined,{timers:'transport'});
+  const taskOwner='a'.repeat(32);
+  const url='https://example.test/task-page';
+  const {tabId}=await h.run('open',{url,taskOwner});
+  h.tabs.get(tabId).pendingUrl=url;
+  assert.equal((await h.run('closeTaskTab',{tabId,taskOwner})).ok,true);
+  assert.equal(h.tabs.has(tabId),false);
+});
+
 test('agent navigation updates the task URL before conditional close',async()=>{
   const h=harness(undefined,undefined,{timers:'transport'});
   const taskOwner='a'.repeat(32);

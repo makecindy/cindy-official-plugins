@@ -904,14 +904,15 @@ async function closeTaskTab(job, target) {
     await releaseTask(tabId);
     return changed({released:true});
   }
-  // No await between verifying Chrome's current window and asking Chrome to remove the tab.
-  if (!tab || tab.windowId !== windowId || agentWindowId !== windowId || !mayClose() || tab.url !== rec.actualUrl) {
+  // Chrome keeps the previous URL until a pending navigation commits.
+  const stillSafeToClose = current => current.windowId === windowId && agentWindowId === windowId &&
+    mayClose() && current.url === rec.actualUrl && (!current.pendingUrl || current.pendingUrl === rec.actualUrl);
+  if (!tab || !stillSafeToClose(tab)) {
     await releaseTask(tabId);
     return changed({released:true});
   }
   try {
-    const removed = await removeTabSafely(tab, current =>
-      current.windowId === windowId && agentWindowId === windowId && mayClose() && current.url === rec.actualUrl);
+    const removed = await removeTabSafely(tab, stillSafeToClose);
     if (!removed) {
       await releaseTask(tabId);
       return changed({released:true});
