@@ -6,6 +6,10 @@ on:
       - main
   workflow_dispatch:
     inputs:
+      plugins:
+        description: 'Plugin directories to republish (comma/whitespace-separated) / 指定补发插件目录（逗号或空格分隔）'
+        type: string
+        default: ''
       publish_all:
         description: 'Submit ALL eligible plugins for Global review / 确认全量提审所有可发插件'
         type: boolean
@@ -13,10 +17,6 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: cindy-plugin-publish-global-prod-${{ github.repository }}-${{ github.ref }}
-  cancel-in-progress: false
 
 jobs:
   detect:
@@ -44,6 +44,7 @@ jobs:
           BEFORE_SHA: ${{ github.event.before }}
           AFTER_SHA: ${{ github.sha }}
           PUBLISH_ALL: ${{ inputs.publish_all }}
+          PUBLISH_PLUGINS: ${{ inputs.plugins }}
         run: node .github/scripts/plugin-release-scope.mjs
 
   package:
@@ -118,6 +119,12 @@ jobs:
       fail-fast: false
       matrix:
         plugin: ${{ fromJSON(needs.detect.outputs.plugins) }}
+    # Serialize uploads per plugin directory rather than repo-wide so rapid
+    # merges of unrelated plugins do not evict queued runs from GitHub Actions'
+    # single-pending concurrency slot.
+    concurrency:
+      group: cindy-plugin-publish-global-prod-${{ github.repository }}-${{ github.ref }}-${{ matrix.plugin.directory }}
+      cancel-in-progress: false
     steps:
       # No checkout, dependency download, plugin code or build scripts in this job.
       - name: Select this run's package

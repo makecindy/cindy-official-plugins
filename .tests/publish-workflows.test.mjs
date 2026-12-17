@@ -15,7 +15,7 @@ const prWorkflow = readFileSync(new URL('pr-verify.yml', workflowRoot), 'utf8');
 const guidanceWorkflow = readFileSync(new URL('pr-guidance.yml', workflowRoot), 'utf8');
 const scopeScript = path.resolve(import.meta.dirname, '../.github/scripts/plugin-release-scope.mjs');
 
-function runScope(t, cwd, event, before, after, publishAll = '', badSummary = false) {
+function runScope(t, cwd, event, before, after, publishAll = '', badSummary = false, publishPlugins = '') {
   const run = mkdtempSync(path.join(os.tmpdir(), 'cindy-release-scope-'));
   t.after(() => rmSync(run, { recursive: true, force: true }));
   const output = path.join(run, 'output');
@@ -23,10 +23,24 @@ function runScope(t, cwd, event, before, after, publishAll = '', badSummary = fa
   const log = execFileSync(process.execPath, [scopeScript], {
     cwd, encoding: 'utf8',
     env: { ...process.env, EVENT_NAME: event, BEFORE_SHA: before, AFTER_SHA: after,
-      PUBLISH_ALL: publishAll, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: badSummary ? run : summary },
+      PUBLISH_ALL: publishAll, PUBLISH_PLUGINS: publishPlugins,
+      GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: badSummary ? run : summary },
   });
   const plugins = JSON.parse(readFileSync(output, 'utf8').trim().replace(/^plugins=/, ''));
   return { log, directories: plugins.map(p => p.directory), summary: existsSync(summary) ? readFileSync(summary, 'utf8') : '' };
+}
+
+function runScopeRaw(t, cwd, event, before, after, publishAll = '', publishPlugins = '') {
+  const run = mkdtempSync(path.join(os.tmpdir(), 'cindy-release-scope-raw-'));
+  t.after(() => rmSync(run, { recursive: true, force: true }));
+  const output = path.join(run, 'output');
+  const summary = path.join(run, 'summary');
+  return spawnSync(process.execPath, [scopeScript], {
+    cwd, encoding: 'utf8',
+    env: { ...process.env, EVENT_NAME: event, BEFORE_SHA: before, AFTER_SHA: after,
+      PUBLISH_ALL: publishAll, PUBLISH_PLUGINS: publishPlugins,
+      GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary },
+  });
 }
 
 test('changed-plugin detection uses the merge parents even when event base is stale', (t) => {
@@ -222,8 +236,10 @@ test('the Global publisher supports main pushes and full manual republish', () =
     assert.match(workflow, /push:\n    branches:\n      - main/);
     assert.match(workflow, /workflow_dispatch:/);
     assert.match(workflow, /if: \$\{\{ github\.ref == 'refs\/heads\/main' \}\}/);
+    assert.match(workflow, /plugins:\n\s+description:.*\n\s+type: string\n\s+default: ''/);
     assert.match(workflow, /publish_all:\n\s+description:.*\n\s+type: boolean\n\s+default: false/);
     assert.match(workflow, /PUBLISH_ALL: \$\{\{ inputs\.publish_all \}\}/);
+    assert.match(workflow, /PUBLISH_PLUGINS: \$\{\{ inputs\.plugins \}\}/);
     assert.match(workflow, /plugins: \$\{\{ steps\.changes\.outputs\.plugins \}\}/);
     assert.match(workflow, /run: node \.github\/scripts\/plugin-release-scope\.mjs/);
     assert.match(workflow, /id-token: write/);
@@ -231,6 +247,16 @@ test('the Global publisher supports main pushes and full manual republish', () =
     assert.match(workflow, /node --test \.tests\/plugin-contract\.test\.mjs/);
     assert.doesNotMatch(workflow, /repository: (?:makecindy\/cindy|xindong\/cindy-server)/);
     assert.doesNotMatch(workflow, /\.ci-contracts/);
+
+    // Workflow-level concurrency must not serialize unrelated plugins into one
+    // GitHub Actions queue (which evicts the pending run on a 3rd rapid push).
+    const header = workflow.split('\njobs:\n')[0];
+    assert.doesNotMatch(header, /^concurrency:/m);
+    const publishing = workflow.split('\n  publish:\n')[1];
+    assert.match(
+      publishing,
+      /^    concurrency:\n      group: cindy-plugin-publish-global-prod-\$\{\{ github\.repository \}\}-\$\{\{ github\.ref \}\}-\$\{\{ matrix\.plugin\.directory \}\}\n      cancel-in-progress: false$/m,
+    );
   }
 });
 
@@ -945,6 +971,74 @@ test('Global publisher skips frozen plugins on push and manual workflow_dispatch
   assert.deepEqual(detect('workflow_dispatch', base, sharedChanged, 'true'), ['qq-mail']);
   assert.deepEqual(detect('push', unfrozen, gmailResumed), ['google-gmail']);
   assert.deepEqual(detect('workflow_dispatch', unfrozen, gmailResumed, 'true'), ['google-gmail', 'qq-mail']);
+});
+
+test('Global publisher supports targeted manual plugin republish and fails closed on invalid inputs', (t) => {
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'cindy-manual-plugins-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: fixture, encoding: 'utf8' }).trim();
+  const write = (file, content) => {
+    const target = path.join(fixture, file);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, content);
+  };
+  const commit = () => {
+    git('add', '-A');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false',
+      '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'fixture');
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q');
+  write('cindy-herdr/ghost.json', JSON.stringify({ id: 'cindy-herdr' }));
+  write('cindy-antigravity-acp/ghost.json', JSON.stringify({ id: 'cindy-antigravity-acp' }));
+  write('taptap-cli/ghost.json', JSON.stringify({ id: 'taptap-cli' }));
+  write('agy-acp/ghost.json', JSON.stringify({ id: 'agy-acp' }));
+  write('google-gmail/ghost.json', JSON.stringify({ id: 'google-gmail' }));
+  write('.github/frozen-plugins.json', JSON.stringify(FROZEN_PLUGIN_FIXTURE, null, 2));
+  const base = commit();
+  write('taptap-cli/main.js', '// push change');
+  const next = commit();
+
+  // Targeted single and multi-plugin dispatch (mixed delimiters, trailing slashes, duplicates)
+  const single = runScope(t, fixture, 'workflow_dispatch', '', next, 'false', false, 'cindy-herdr');
+  assert.deepEqual(single.directories, ['cindy-herdr']);
+  assert.match(single.summary, /cindy-herdr/);
+
+  const multi = runScope(
+    t, fixture, 'workflow_dispatch', '', next, '', false,
+    ' cindy-herdr/，cindy-antigravity-acp;\n cindy-herdr , taptap-cli ',
+  );
+  assert.deepEqual(multi.directories, ['cindy-antigravity-acp', 'cindy-herdr', 'taptap-cli']);
+
+  // Blank or delimiter-only input without publish_all skips cleanly
+  const blank = runScope(t, fixture, 'workflow_dispatch', '', next, 'false', false, '  , ； \n ');
+  assert.deepEqual(blank.directories, []);
+
+  // Push and PR events strictly ignore PUBLISH_PLUGINS
+  assert.deepEqual(
+    runScope(t, fixture, 'push', base, next, '', false, 'cindy-herdr').directories,
+    ['taptap-cli'],
+  );
+  assert.deepEqual(
+    runScope(t, fixture, 'pull_request', base, next, '', false, 'cindy-herdr').directories,
+    ['taptap-cli'],
+  );
+
+  // Fail closed on conflicting flags, unknown/traversal names, withdrawn plugins, and frozen plugins
+  const failCases = [
+    ['both plugins and publish_all', 'true', 'cindy-herdr', /Cannot set both plugins and publish_all/],
+    ['unknown plugin', 'false', 'non-existent', /Unknown plugin directory/],
+    ['path traversal', 'false', '../cindy-herdr', /Unknown plugin directory/],
+    ['slash only', 'false', '/', /Unknown plugin directory/],
+    ['withdrawn plugin', 'false', 'agy-acp', /withdrawn plugin/],
+    ['frozen plugin', 'false', 'google-gmail', /frozen plugin/],
+    ['mixed valid and frozen', 'false', 'cindy-herdr, google-gmail', /frozen plugin/],
+  ];
+  for (const [label, publishAll, pluginsInput, pattern] of failCases) {
+    const res = runScopeRaw(t, fixture, 'workflow_dispatch', '', next, publishAll, pluginsInput);
+    assert.notEqual(res.status, 0, `${label} must fail closed`);
+    assert.match(res.stderr, pattern, `${label} error message mismatch`);
+  }
 });
 
 test('PR guidance warns once for five publishable plugins and updates the same comment when scope shrinks', (t) => {
