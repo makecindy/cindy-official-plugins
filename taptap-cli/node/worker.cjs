@@ -535,6 +535,8 @@ const SERVICE_DESCRIPTIONS = {
   qualification: '上架资质分析、非敏感材料草稿、资质增量审核',
   'reserve-milestone': '预约里程碑档位、奖励图、提交审核与撤回',
   'test-plan': 'CBT/OBT 测试计划、招募、资格批次与激活码',
+  'new-version': '新版本运营页、专项礼包、审核、展示排期与标记上线',
+  'image-gallery': '图集活动、玩家投稿作品、活动页素材、奖品库存与审核',
 };
 
 // Chinese display descriptions for the commands an agent reaches most often.
@@ -557,8 +559,10 @@ const DESCRIPTION_OVERLAY = {
   'upload-apk': '上传 APK 并创建包体记录',
   'upload-pc-package': '上传 Windows 包(不带槽位绑定)',
   'upload-h5-package': '上传 H5 zip 并创建 H5 版本',
-  development: '开发接入、性能、联机排查与构建检查',
-  'game-service': '游戏生态服务:排行榜、分享模板、广告配置与调试反馈',
+  development: '开发接入、跨端能力与错误码、性能、联机排查与构建检查',
+  'game-service': '游戏生态服务:排行榜、成就、内购、分享模板、广告配置、云存档与调试反馈',
+  'new-version': '新版本运营:版本预约页、专项礼包、审核、排期与上线',
+  'image-gallery': '图集活动:玩家投稿作品、活动页素材、奖品与审核',
   rank: '查询中国区 TapTap 商店公开榜单',
   materials: '只读盘点本地目录/压缩包中的可上传物料(+inspect)',
   task: '查看/恢复长任务上传(+list / +get / +resume)',

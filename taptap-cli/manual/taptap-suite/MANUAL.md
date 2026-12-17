@@ -18,6 +18,8 @@
 > | `taptap-package-management` | `taptap-suite/references/taptap-package-management` |
 > | `taptap-test-plan` | `taptap-suite/references/taptap-test-plan` |
 > | `taptap-reserve-milestone` | `taptap-suite/references/taptap-reserve-milestone/MANUAL.md` |
+> | `taptap-new-version` | `taptap-suite/references/taptap-new-version/MANUAL.md` |
+> | `taptap-image-gallery` | `taptap-suite/references/taptap-image-gallery/MANUAL.md` |
 > | `taptap-dashboard-stats` | `taptap-suite/references/taptap-dashboard-stats` |
 > | `taptap-player-feedback` | `taptap-suite/references/taptap-player-feedback` |
 > | `taptap-community-management` | `taptap-suite/references/taptap-community-management/MANUAL.md` |
@@ -86,14 +88,16 @@
 | 查包体库、线上/待处理包、自测入口 | `packages` | 先读 overview |
 | 查下载、PV、转化、订单、评分统计等数据 | `dashboard-stats` | 先确认指标、维度和时间范围 |
 | 列出 TapTap 商店公开榜单、查游戏所选榜单名次或采集排名日报 | `dashboard-stats`(public rank) | 用 `rank list-boards` 查可选榜,用 `rank app` 查名次;普通 TapTap 账号即可 |
-| 游戏内玩家排行榜、分享模板、广告配置、调试反馈 | `game-service` | 先读状态再确认写入 |
-| 接入、优化、排查或构建检查 | `development` | 先选场景,再按证据要求执行 |
+| 游戏内玩家排行榜、成就、小游戏内购、分享模板、广告配置、云存档、调试反馈 | `game-service` | 先读状态再确认写入 |
+| 接入、优化、排查或构建检查、跨端能力与错误码 | `development` | 先选场景,再按证据要求执行 |
 | 查论坛访问量、活跃用户、内容发布/删除/移动、区间回复新增等论坛数据 | `dashboard-stats`(forum stats) | 用 `get-forum-stats`,先确认 `type`、维度和时间范围 |
 | 查玩家评价正文、差评、官方回复 | `player-feedback` | 先确认时间范围和评分口径 |
 | 查论坛帖子、子版块、帖子正文、一级回复和子回复,或发帖/回帖 | `community-management` | 先确认帖子意图、子版块和时间范围;发帖先给预览再发布 |
 | 上传帖子配图或帖子视频(发帖用),或给一级回复配图 | `community-management`(帖子素材上传) | 帖子:图片 `+upload-image`、视频 `+upload-video`;一级回复只用图片 `+upload-image`;子回复只支持文字,回复都不支持视频;按帖子素材类型选择上传入口,别走素材库 `upload` / `upload-video` |
 | 管理玩家测试计划（小范围邀请测试 CBT / 公开测试 OBT）、资格批次、用户资格、激活码 | `test-plan` | 先区分状态层级;不得改 `region_flag_*` |
 | 预约里程碑、预约档位奖励(含奖励图上传) | `reserve-milestone` | 按「快速决策」选当前场景;已生效档位不可改 |
+| 新版本运营详情页、运营活动草稿 | `new-version` | 查询、编辑、配置预览、审核及发布排期 |
+| 玩家图文投稿作品、一组图集内容图、图集活动、活动页素材或审核 | `image-gallery` | 玩家作品按阅读顺序本地交付；活动页素材、草稿和审核走各自流程 |
 | 活动/公告位、置顶、排期、上下线、失效巡检 | `whats-new` | 先看容量与置顶占用 |
 | 推送额度、预览、创建/取消官方消息推送 | `push` | 创建前重读额度+预览 |
 | 导入签到每日奖励或集卡兑换码 | `sign` | 按「导入兑换码／恢复任务」核对目标和文件 |
@@ -131,8 +135,10 @@
 | --- | --- | --- |
 | shared execution | 复杂流程、写操作、确认门禁、错误处理和输出边界 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/shared-execution.md"})` |
 | 前置条件与账号状态恢复 | 无开发者账号、多开发者未指定 scope、包体类型未声明、发布额度不足、独立隐私声明暂不可用、资质材料域等「服务端状态拒绝」的分流与下一步 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/prerequisite-recovery.md"})` |
-| development 手册 | 接入、性能、联机、构建与排障场景 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-development/MANUAL.md"})` |
-| game-service 手册 | 排行榜、分享模板、广告配置、调试反馈 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-game-service/MANUAL.md"})` |
+| development 手册 | 接入、跨端能力与错误码、性能、联机、构建与排障场景 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-development/MANUAL.md"})` |
+| game-service 手册 | 排行榜、成就、小游戏内购、分享模板、广告配置、云存档、调试反馈 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-game-service/MANUAL.md"})` |
+| 新版本运营手册 | 版本预约运营页、专项礼包、审核、展示排期与标记上线 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-new-version/MANUAL.md"})` |
+| 图集活动手册 | 图集活动、玩家投稿作品、活动页素材、奖品库存与审核 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-image-gallery/MANUAL.md"})` |
 | CLI command patterns | 命令树、上传命令与快捷命令的具体形态 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/cli-command-patterns.md"})` |
 | feedback | CLI 问题反馈的触发条件、脱敏和回执话术 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/feedback.md"})` |
 | business routing | 请求横跨多个业务域或路由不确定 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/business-routing.md"})` |

@@ -82,6 +82,12 @@ const FIXTURE_TREE = {
     ['get-whats-new-overview', 'Read capacity and top slots'],
     ['create-whats-new', 'Create a display entry'],
   ],
+  'new-version': [
+    ['list-new-versions', 'List new-version campaigns'],
+  ],
+  'image-gallery': [
+    ['list-activities', 'List image gallery activities'],
+  ],
   'dashboard-stats': [
     ['get-dashboard-stats', 'Query dashboard stats metrics'],
     ['get-dashboard-position-options', 'List the positions a metric accepts'],
@@ -171,6 +177,8 @@ const FIXTURE_SCHEMA = [
   { name: 'official-message-push create-official-message-push-task', description: 'Create push', inputSchema: { type: 'object', properties: { preview_fingerprint: { type: 'string' } } }, _meta: { risk: 'write' } },
   { name: 'whats-new create-whats-new', description: 'Create display entry', inputSchema: { type: 'object', properties: { top_types: { type: 'array', items: { type: 'string' } } } }, _meta: { risk: 'write' } },
   { name: 'dashboard-stats get-dashboard-stats', description: 'Stats', _meta: { risk: 'read' } },
+  { name: 'new-version list-new-versions', description: 'List campaigns', inputSchema: { type: 'object', properties: { page_size: { type: 'integer' } } }, _meta: { risk: 'read' } },
+  { name: 'image-gallery list-activities', description: 'List activities', inputSchema: { type: 'object', properties: {} }, _meta: { risk: 'read' } },
 ];
 
 const FIXTURE_ALIASES = [
@@ -2618,3 +2626,126 @@ test('the 2026.12.14 sync allows OBT non-wipe data and adds Windows launch-confi
 });
 
 
+
+test('the 2026.12.16 sync adds new-version, image-gallery and expanded services', async () => {
+  // v2026.12.15–12.16 adds two new domains (new-version, image-gallery), a
+  // three-engine readiness read (app +ecosystem-status), minigame config and
+  // Spark project binding, cross-runtime capability status and official docs
+  // search, and achievement / IAP / cloud-save resources under game-service.
+  const manualRoot = path.join(root, 'taptap-cli', 'manual');
+  const read = (relative) => fs.readFileSync(path.join(manualRoot, relative), 'utf8');
+  const suite = read('taptap-suite/MANUAL.md');
+  const routing = read('taptap-suite/references/business-routing.md');
+  const newVersion = read('taptap-suite/references/taptap-new-version/MANUAL.md');
+  const newVersionRunbook = read('taptap-suite/references/taptap-new-version/references/new-version-runbook.md');
+  const giftRunbook = read('taptap-suite/references/taptap-new-version/references/gift-runbook.md');
+  const imageGallery = read('taptap-suite/references/taptap-image-gallery/MANUAL.md');
+  const galleryRunbook = read('taptap-suite/references/taptap-image-gallery/references/image-gallery-runbook.md');
+  const appEdit = read('taptap-suite/references/taptap-app-edit/MANUAL.md');
+  const miniAppConfig = read('taptap-suite/references/taptap-app-edit/references/mini-app-config.md');
+  const ecosystem = read('taptap-suite/references/taptap-app-edit/references/ecosystem-readiness.md');
+  const development = read('taptap-suite/references/taptap-development/MANUAL.md');
+  const capability = read('taptap-suite/references/taptap-development/references/capability-matrix.md');
+  const officialDocs = read('taptap-suite/references/taptap-development/references/official-docs-and-integrate.md');
+  const gameService = read('taptap-suite/references/taptap-game-service/MANUAL.md');
+  const achievement = read('taptap-suite/references/taptap-game-service/references/achievement.md');
+  const iap = read('taptap-suite/references/taptap-game-service/references/iap.md');
+  const cloudSave = read('taptap-suite/references/taptap-game-service/references/cloud-save.md');
+  const leaderboard = read('taptap-suite/references/taptap-game-service/references/leaderboard.md');
+  const materials = read('taptap-suite/references/taptap-materials/MANUAL.md');
+  const ingest = read('taptap-suite/references/taptap-materials/references/asset-library-ingest.md');
+  const packages = read('taptap-suite/references/taptap-package-management/MANUAL.md');
+  const miniVersion = read('taptap-suite/references/taptap-package-management/references/mini-app-version-workflow.md');
+
+  // Two new domains are routed from the suite entry and keep their own manuals.
+  assert.match(suite, /`taptap-new-version` \| `taptap-suite\/references\/taptap-new-version\/MANUAL\.md`/);
+  assert.match(suite, /`taptap-image-gallery` \| `taptap-suite\/references\/taptap-image-gallery\/MANUAL\.md`/);
+  assert.match(suite, /\| 新版本运营详情页、运营活动草稿 \| `new-version`/);
+  assert.match(suite, /\| 玩家图文投稿作品[^|]*\| `image-gallery`/);
+  assert.match(routing, /新版本运营与包体更新分流/);
+  assert.match(routing, /不复用资料提审命令/);
+  assert.match(newVersion, /preview-draft/);
+  assert.match(newVersion, /check-readiness/);
+  assert.match(newVersion, /call_tool\(name:"new-version submit-review"/);
+  assert.match(newVersionRunbook, /save-draft/);
+  assert.match(giftRunbook, /upload-gift-codes/);
+
+  // Image gallery covers player works, artwork slots and prize review.
+  assert.match(imageGallery, /图集活动/);
+  assert.match(imageGallery, /玩家投稿作品/);
+  assert.match(imageGallery, /奖品/);
+  assert.match(galleryRunbook, /submit-review/);
+  assert.match(galleryRunbook, /list-submissions/);
+
+  // app-edit gains Spark project binding, minigame configuration and ecosystem readiness.
+  assert.match(appEdit, /\+bind-spark-project/);
+  assert.match(appEdit, /\| 小游戏基础配置/);
+  assert.match(appEdit, /app \+ecosystem-status/);
+  assert.match(appEdit, /mini-app-config\.md/);
+  assert.match(appEdit, /ecosystem-readiness\.md/);
+  assert.match(miniAppConfig, /get-mini-app-base-config/);
+  assert.match(miniAppConfig, /list-spark-user-projects/);
+  assert.match(miniAppConfig, /\+bind-spark-project/);
+  assert.match(ecosystem, /out_of_minigame_scope: true/);
+  assert.match(ecosystem, /不触发 `precheck-review`/);
+
+  // development adds cross-runtime capabilities, official docs and check flows.
+  assert.match(development, /development capabilities/);
+  assert.match(development, /--errno/);
+  assert.match(development, /官方文档为唯一事实源/);
+  assert.match(development, /official-docs-and-integrate\.md/);
+  assert.match(development, /capability-matrix\.md/);
+  assert.match(capability, /supported_features/);
+  assert.match(capability, /status：`supported`/);
+  assert.match(officialDocs, /reference_only/);
+  assert.match(officialDocs, /shop_present/);
+
+  // game-service expands leaderboard and adds achievement, IAP and cloud-save.
+  assert.match(gameService, /achievement/);
+  assert.match(gameService, /iap/);
+  assert.match(gameService, /cloud-save/);
+  assert.match(gameService, /clear-score/);
+  assert.match(gameService, /create-rewarded-space/);
+  assert.match(achievement, /is_step=true/);
+  assert.match(achievement, /steps` 必须为大于等于 2/);
+  assert.match(iap, /payment_panel_mode/);
+  assert.match(iap, /check-readiness/);
+  assert.match(cloudSave, /list-player-saves/);
+  assert.match(leaderboard, /list-scores/);
+  assert.match(leaderboard, /set-score-blocked/);
+
+  // Materials and package management gain player-series and mini-app version flows.
+  assert.match(materials, /玩家投稿组图/);
+  assert.match(ingest, /image_gallery_work_series/);
+  assert.match(packages, /\+create-mini-app-version/);
+  assert.match(miniVersion, /submitted_readback_pending/);
+  assert.match(miniVersion, /idempotency-key/);
+
+  // Worker, manifest and locales advertise the new domains.
+  assert.match(workerSource, /'new-version':/);
+  assert.match(workerSource, /'image-gallery':/);
+  assert.match(workerSource, /'game-service': '游戏生态服务:排行榜、成就、内购/);
+  assert.match(workerSource, /'new-version': '新版本运营:版本预约页/);
+  for (const locale of ['zh-CN', 'en', 'ja', 'ko']) {
+    const resource = JSON.parse(
+      fs.readFileSync(path.join(root, 'taptap-cli', 'locales', `${locale}.json`), 'utf8'),
+    );
+    assert.match(resource.description + resource.whenToUse, /新版本运营|new-version|新バージョン|새 버전/);
+    assert.match(resource.description + resource.whenToUse, /图集|gallery|図集|갤러리/);
+  }
+
+  // Both new services merge their OpenAPI catalogue schema into the drill-down.
+  const [newVersionList, galleryList] = await callWorker([
+    listTools('new-version', { cli_path: fakeCli }),
+    listTools('image-gallery', { cli_path: fakeCli }),
+  ]);
+  for (const [reply, expected] of [
+    [newVersionList, 'new-version list-new-versions'],
+    [galleryList, 'image-gallery list-activities'],
+  ]) {
+    assert.equal(reply.result.ok, true);
+    const operation = reply.result.data.operations.find((op) => op.name === expected);
+    assert.ok(operation, `${expected} is listed`);
+    assert.ok(operation.inputSchema, `${expected} keeps its argument schema`);
+  }
+});
