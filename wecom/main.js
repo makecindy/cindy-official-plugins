@@ -83,11 +83,14 @@ const settingsActions = {
     return officeRequest('office/run' + slot, { binding, operation: 'check' });
   },
   'org-discover': async () => {
-    const orgs = await discoverOrgBots(true);
+    const im = await hostOrgIm();
+    const orgs = await discoverOrgBots(true, im);
     const shared = orgs.length ? await sharedOrgBot(await officeAccount().catch(() => null), orgs) : null;
     if (shared) await WecomFollow._reconcile().catch(() => {});
-    return { orgs, savedOrgBot: !!shared };
+    return { orgs, savedOrgBot: !!shared, ...orgImView(im) };
   },
+  'org-im': async () => orgImView(await hostOrgIm()),
+  'org-open-im': (data) => openOrgImSettings({ connect: data?.connect === true }),
   'mcp-status': () => mcpModuleStatus(),
   'mcp-test': (message) => mcpModuleStatus(undefined, textField(message.module, 'module', 32)),
   'ws-stop': () => WecomFollow._stop(),

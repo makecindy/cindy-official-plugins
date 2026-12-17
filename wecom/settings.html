@@ -110,6 +110,22 @@
   .mini:hover:not(:disabled) { background: var(--surface-chip, #efefec); color: var(--text-primary, #1a1a1a); }
   .mini.danger:hover:not(:disabled) { border-color: var(--err-bd); background: var(--err-bg); color: var(--err-fg); }
 
+  /* Same shape as .primary, one step quieter: used when another action on the page comes first. */
+  .secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 30px;
+    padding: 4px 14px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    border-color: var(--border-default, #e4e4e0);
+    color: var(--text-primary, #1a1a1a);
+  }
+  .secondary:hover:not(:disabled) { background: var(--surface-chip, #efefec); }
+
   .link-btn {
     padding: 2px 6px;
     border-radius: 6px;
@@ -289,6 +305,10 @@
   .org-row .sub { margin-top: 0; }
   .org-row .panel-actions { margin-top: 6px; }
   .org-row .callout { margin-top: 6px; }
+  .org-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+  .org-line .sub { flex: 1 1 160px; }
+  .org-line .sub:empty { display: none; }
+  .org-line .mini { margin-left: auto; }
   .other-methods { padding-top: 2px; }
 
   .feedback { font-size: 12px; color: var(--text-secondary, #5c5c58); }
@@ -325,8 +345,18 @@
       <div class="org-panel" role="region" aria-labelledby="org-heading">
         <p id="org-heading" class="org-heading"></p>
         <div class="org-row">
-          <strong data-i18n="orgChatTitle"></strong>
-          <p id="org-chat-body" class="sub"></p>
+          <strong id="org-chat-title"></strong>
+          <div class="org-line">
+            <span id="org-chat-state" class="badge ok" hidden>
+              <span class="dot" aria-hidden="true"></span>
+              <span data-i18n="orgLinked"></span>
+            </span>
+            <p id="org-chat-body" class="sub" role="status"></p>
+            <button id="org-chat-open" class="mini" type="button" data-i18n="orgOpenSettings" hidden></button>
+          </div>
+          <div id="org-link-actions" class="panel-actions" hidden>
+            <button id="org-link" class="primary" type="button" data-i18n="orgLink"></button>
+          </div>
         </div>
         <div class="org-row">
           <strong data-i18n="orgDataTitle"></strong>

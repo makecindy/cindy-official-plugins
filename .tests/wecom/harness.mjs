@@ -72,9 +72,11 @@ export function openRuntime(overrides = {}) {
         return { ok: true };
       },
     },
+    // Without `hostRequest` the runtime behaves like an older host that knows only app-context.
     request: async (opts) => {
-      if (opts.kind !== 'app-context') throw new Error('Unexpected request kind');
-      return { ok: true, context: state.context };
+      if (opts.kind === 'app-context') return { ok: true, context: state.context };
+      if (state.hostRequest) return state.hostRequest(structuredClone(opts));
+      throw new Error('Unexpected request kind');
     },
     fetch: async (request) => {
       requests.push(structuredClone(request));
