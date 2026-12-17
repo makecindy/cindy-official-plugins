@@ -928,3 +928,167 @@ test('尺寸与安全区和 dev/check-game.cjs 一致', { skip: NEEDS_REPO || (!
     assert.equal(policy.insideSafe(box, w, h, s), checkGame.insideSafe(box, w, h, s));
   }
 });
+
+// 发布等完 60 秒检查还没出结果：插件在后台接着查同一份快照，出结果后把卡片改成最终状态
+function checkFollowHarness(statusSeq, { publishSnapshot = 'snap-new-0001', publishGate = null } = {}) {
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const messages = [];
+  const statusCalls = [];
+  const timers = [];
+  let clock = 1_000_000;
+  let dispatch;
+  let n = 0;
+  class FakeDate extends Date { static now() { return clock; } }
+  const published = snap => ({
+    ok: true, gameDir: '/workspace/game-a', files: 6,
+    game: { id: 'u-game', title: '弹射球星', url: 'https://play.example/g/u-game', live: 'snap-old-0000' },
+    snapshot: { id: snap, check: 'pending', live: false },
+    testBuild: { snapshot: snap, url: `https://play.example/playtest.html#t-${snap}`, expiresAt: '2026-12-24T00:00:00Z' },
+  });
+  const cindy = {
+    request: strictHostRequest,
+    send: async msg => { messages.push(msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method, params }) => {
+      if (method === 'game/publish') {
+        if (publishGate) await publishGate();
+        return { ok: true, result: published(params.snapshotOverride || publishSnapshot) };
+      }
+      if (method === 'game/manage' && params.action === 'status') {
+        statusCalls.push(params);
+        const next = statusSeq[Math.min(n++, statusSeq.length - 1)];
+        return { ok: true, result: typeof next === 'function' ? next() : next };
+      }
+      return { ok: true, result: {} };
+    } },
+  };
+  const ctx = {
+    cindy, Date: FakeDate,
+    setTimeout: (fn, ms) => { const t = { fn, ms, done: false }; timers.push(t); return t; },
+    clearTimeout: t => { if (t) t.done = true; },
+  };
+  vm.runInNewContext(plugin, ctx);
+  // 跑掉最早一个还没取消的定时器，并让时钟前进相应时间
+  const step = async () => {
+    const t = timers.find(x => !x.done);
+    if (!t) return false;
+    t.done = true;
+    clock += t.ms;
+    await t.fn();
+    return true;
+  };
+  const cards = callId => messages.filter(m => m.type === 'card-update' && m.callId === callId);
+  const publish = (callId, sessionId = 'sess') => dispatch({ type: 'tool-call', tool: 'publish_game', callId, args: { session_context: localSessionContext({ session_id: sessionId }) } });
+  return { messages, statusCalls, timers, step, cards, publish, pending: () => timers.filter(t => !t.done).length };
+}
+const statusOf = (snap, check, extra = {}) => ({
+  ok: true,
+  game: { id: 'u-game', title: '弹射球星', url: 'https://play.example/g/u-game', live: extra.live ? snap : 'snap-old-0000' },
+  latest: { id: snap, check, ...(extra.report ? { report: extra.report } : {}) },
+  snapshots: [{ id: snap, check }],
+  testBuild: { snapshot: snap, url: `https://play.example/playtest.html#t-${snap}`, expiresAt: '2026-12-24T00:00:00Z' },
+});
+
+test('发布后检查还在进行：卡片带呼吸状态点，通过后改成已上线并提醒', async () => {
+  const snap = 'snap-new-0001';
+  const h = checkFollowHarness([statusOf(snap, 'running'), statusOf(snap, 'passed', { live: true })]);
+  await h.publish('pub');
+  const first = h.cards('pub')[0];
+  assert.equal(first.state, 'working');
+  assert.match(first.html, /data-ghost-live/);
+  assert.match(first.html, /data-ghost-live-label="检查完会自动更新这张卡"/);
+  assert.match(first.html, /检查中/);
+  assert.equal(h.pending(), 1);
+  assert.ok(await h.step());
+  assert.equal(h.statusCalls.length, 1);
+  assert.equal(h.statusCalls[0].dir, '/workspace/game-a');
+  assert.equal(h.cards('pub').length, 1, '检查结果没变时不重发卡片');
+  assert.ok(await h.step());
+  const last = h.cards('pub').at(-1);
+  assert.equal(last.state, 'done');
+  assert.match(last.html, /已上线/);
+  assert.match(last.html, /打开试玩/);
+  assert.doesNotMatch(last.html, /data-ghost-live/);
+  assert.equal(h.pending(), 0);
+  assert.ok(h.messages.some(m => m.type === 'notify' && m.tone === 'success' && /通过了平台检查，已上线/.test(m.text)));
+});
+
+test('检查没通过：卡片列出原因并去掉测试链接', async () => {
+  const snap = 'snap-new-0001';
+  const report = { rules: [{ id: 'r1', level: 'block', path: 'index.html', message: '不能加载外部脚本' }] };
+  const h = checkFollowHarness([statusOf(snap, 'rejected', { report })]);
+  await h.publish('pub');
+  assert.match(h.cards('pub')[0].html, /打开测试版/);
+  await h.step();
+  const last = h.cards('pub').at(-1);
+  assert.equal(last.state, 'done');
+  assert.match(last.html, /没通过检查/);
+  assert.match(last.html, /index\.html：不能加载外部脚本/);
+  assert.doesNotMatch(last.html, /打开测试版|playtest\.html/);
+  assert.ok(h.messages.some(m => m.type === 'notify' && m.tone === 'warning'));
+});
+
+test('检查中被新版本替换：去掉测试链接；转人工复核：说明后停止跟进', async () => {
+  const snap = 'snap-new-0001';
+  const replaced = { ...statusOf('snap-newer-02', 'pending'), snapshots: [{ id: 'snap-newer-02', check: 'pending' }, { id: snap, check: 'superseded' }] };
+  const h = checkFollowHarness([replaced]);
+  await h.publish('pub');
+  await h.step();
+  const last = h.cards('pub').at(-1);
+  assert.equal(last.state, 'done');
+  assert.match(last.html, /已被新版本替换/);
+  assert.doesNotMatch(last.html, /打开测试版|playtest\.html/);
+  assert.equal(h.pending(), 0);
+
+  const m = checkFollowHarness([statusOf(snap, 'manual')]);
+  await m.publish('pub');
+  await m.step();
+  const manual = m.cards('pub').at(-1);
+  assert.equal(manual.state, 'done');
+  assert.match(manual.html, /等人工复核/);
+  assert.match(manual.html, /转人工复核了/);
+  assert.equal(m.pending(), 0);
+});
+
+test('检查一直没结果：在宿主 30 分钟更新窗口内停下；查询失败只当没查到', async () => {
+  const snap = 'snap-new-0001';
+  const h = checkFollowHarness([() => { throw new Error('boom'); }, statusOf(snap, 'pending')]);
+  await h.publish('pub');
+  let ticks = 0;
+  while (await h.step()) ticks++;
+  const last = h.cards('pub').at(-1);
+  assert.equal(last.state, 'done');
+  assert.match(last.html, /半小时还没出检查结果/);
+  const waited = h.timers.reduce((s, t) => s + t.ms, 0);
+  assert.ok(waited <= 28 * 60 * 1000, `跟进了 ${waited}ms`);
+  assert.ok(ticks > 20 && ticks < 80, `查了 ${ticks} 次`);
+});
+
+test('同一任务里再次发布：旧卡停止跟进，不再被改写', async () => {
+  const h = checkFollowHarness([statusOf('snap-new-0001', 'pending')]);
+  await h.publish('first');
+  await h.publish('second');
+  const firstCards = h.cards('first');
+  assert.match(firstCards.at(-1).html, /最新状态在下方/);
+  assert.equal(h.pending(), 1, '只剩新卡在跟进');
+  await h.step();
+  assert.equal(h.cards('first').length, firstCards.length);
+});
+
+test('发布进行中不在后台查状态，免得和发布同时改项目文件', async () => {
+  let release = () => {};
+  let gated = false;
+  const h = checkFollowHarness([statusOf('snap-new-0001', 'pending')], {
+    publishGate: () => (gated ? new Promise(r => { release = r; }) : undefined),
+  });
+  await h.publish('first');
+  gated = true;
+  const second = h.publish('second');
+  await new Promise(r => setImmediate(r));
+  await h.step();
+  assert.equal(h.statusCalls.length, 0);
+  release();
+  await second;
+  await h.step();
+  assert.equal(h.statusCalls.length, 1);
+});

@@ -8,7 +8,7 @@
   "whenToUse": "Preview an HTML5 game at TapTap Play review sizes, run the optional self-check (taptap-play quality), publish without Git, share test links, compare or roll back versions, apply for recommendation and follow the review, or read your games' latest player comments and play data.",
   "version": "0.8.0",
   "author": "zqchris",
-  "releaseNotes": "New game_stats tool: read the newest player comments and the play data (views, plays, players, play time, likes, comments) of your published games, for all games or one, over 1, 7 or 30 days.",
+  "releaseNotes": "New game_stats tool: read the newest player comments and the play data (views, plays, players, play time, likes, comments) of your published games, for all games or one, over 1, 7 or 30 days. When the platform check is still running after a publish, the publish card now keeps following it and updates itself with the result; a failed or replaced version no longer shows a test link that no longer opens.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
