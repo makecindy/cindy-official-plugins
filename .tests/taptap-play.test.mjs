@@ -627,10 +627,13 @@ test('session_context 透传 sessionId 并按 workdir_is_local 与 workdir_is_re
   await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'ro-publish', args: { session_context: ro } });
   await dispatch({ type: 'tool-call', tool: 'set_cover', callId: 'ro-cover', args: { action: 'draft', image: 'a.png', session_context: ro } });
   await dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'ro-sdk', args: { action: 'sdk', session_context: ro } });
+  await dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'ro-status', args: { action: 'status', session_context: ro } });
+  await dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'ro-publish-now-preview', args: { action: 'publish_now', session_context: ro } });
+  await dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'ro-apply', args: { action: 'recommend_apply', session_context: ro } });
   await dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'ro-shots', args: { action: 'recommend_shots', session_context: ro } });
   await dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'ro-rollback', args: { action: 'rollback', snapshot: 'abcdef0123456789abcd', confirm: 'abcdef0123456789abcd', session_context: ro } });
   await dispatch({ type: 'tool-call', tool: 'check_game', callId: 'ro-check', args: { session_context: ro } });
-  for (const id of ['ro-init', 'ro-verify', 'ro-publish', 'ro-cover', 'ro-sdk', 'ro-shots', 'ro-rollback']) {
+  for (const id of ['ro-init', 'ro-verify', 'ro-publish', 'ro-cover', 'ro-sdk', 'ro-status', 'ro-publish-now-preview', 'ro-apply', 'ro-shots', 'ro-rollback']) {
     const res = results.find(r => r.callId === id);
     assert.equal(res?.result?.ok, false);
     assert.equal(res?.result?.error, 'workdir_read_only');

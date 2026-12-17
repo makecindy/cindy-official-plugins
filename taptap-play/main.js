@@ -69,14 +69,23 @@ function withUi(url) {
   try { const u = new URL(url); if (!u.searchParams.has('ui')) u.searchParams.set('ui', 'en'); return u.toString(); } catch { return url; }
 }
 
-const WORKDIR_WRITE_MANAGE_ACTIONS = new Set(['sdk', 'pull', 'rebase', 'recommend_shots', 'recommend_leave']);
+const WORKDIR_WRITE_MANAGE_ACTIONS = new Set([
+  'sdk',
+  'pull',
+  'rebase',
+  'status',
+  'publish_now',
+  'recommend_shots',
+  'recommend_leave',
+]);
 
 function mutatesWorkdirCall(tool, args) {
   if (tool === 'init_game' || tool === 'verify_game' || tool === 'publish_game') return true;
   if (tool === 'set_cover' && args.action !== 'status') return true;
   if (tool === 'manage_game') {
     if (WORKDIR_WRITE_MANAGE_ACTIONS.has(args.action)) return true;
-    if ((args.action === 'rollback' || args.action === 'publish_now') && args.confirm) return true;
+    if (args.action === 'recommend_apply' && args.ignoreUnpublished !== true) return true;
+    if (args.action === 'rollback' && args.confirm) return true;
   }
   return false;
 }
