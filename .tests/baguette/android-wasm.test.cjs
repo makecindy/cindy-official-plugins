@@ -371,6 +371,7 @@ test('adversarial hardening: publicLookup 3-arg, DNS rebinding, wisp auth & clea
   const u = new URL(booted.viewer.url);
   const baseUrl = u.origin;
   const token = new URLSearchParams(u.hash.replace(/^#/, '')).get('cindyBridge');
+  assert.equal(wasm.viewer.existing(dev.udid), booted.viewer.url, 'existing viewerUrl must preserve #cindyBridge token');
 
   const reboundStatus = await new Promise((resolve, reject) => {
     const req = http.request({ host: '127.0.0.1', port: u.port, path: '/', headers: { Host: 'evil.test:' + u.port } }, res => {

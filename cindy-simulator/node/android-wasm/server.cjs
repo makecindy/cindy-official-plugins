@@ -480,7 +480,7 @@ function createWasmServer({ store }) {
     isRunning: () => !!server && !!port,
     isConnected: () => !!bridgeWs,
     activeUdid: () => activeUdid,
-    viewerUrl: () => (server && port && activeUdid ? `${origin()}/?autostart=1&device=${encodeURIComponent(activeUdid)}` : null),
+    viewerUrl: () => (server && port && activeUdid ? `${origin()}/?autostart=1&device=${encodeURIComponent(activeUdid)}#cindyBridge=${encodeURIComponent(bridgeToken)}` : null),
     lastStatus: () => lastStatus,
   };
 }
