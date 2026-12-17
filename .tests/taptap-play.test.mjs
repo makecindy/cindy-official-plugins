@@ -297,6 +297,79 @@ test('首次发布在建档后断线时返回结果未知并提示回查', async
   }
 });
 
+test('后台查询先发出时，同目录发布等查询收尾并保留新的待检查版本', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-publish-race-'));
+  const cli = path.join(PLUGIN, 'node', 'taptap-play.mjs');
+  const base = '11111111111111111111';
+  const older = 'aaaaaaaaaaaaaaaaaaaa';
+  const newer = 'bbbbbbbbbbbbbbbbbbbb';
+  const game = { id: 'u-abcdefghjk', title: '发布测试', live: older };
+  const ops = [];
+  let releasePoll;
+  const pollGate = new Promise(resolve => { releasePoll = resolve; });
+  let pollStarted;
+  const started = new Promise(resolve => { pollStarted = resolve; });
+  const server = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const request = JSON.parse(raw);
+    ops.push(request);
+    const { op, snapshot } = request;
+    let result = {};
+    if (op === 'open.game.get') {
+      if (ops.length === 1) {
+        pollStarted();
+        await pollGate;
+      }
+      result = { game, snapshots: [{ id: older, check: 'passed' }] };
+    } else if (op === 'open.snapshot.get') {
+      result = { snapshot: { id: snapshot, check: 'passed' } };
+    } else if (op === 'open.push.begin') {
+      result = { push: 'fixture-push', missing: [] };
+    } else if (op === 'open.push.commit') {
+      result = { snapshot: { id: newer, check: 'pending' }, game };
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(result));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const worker = startWorker(tmp, cli, { TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') });
+  try {
+    execFileSync(process.execPath, [cli, 'init', 'game', '--example', 'play'], { cwd: tmp, stdio: 'ignore' });
+    const gameDir = path.join(tmp, 'game');
+    const otherDir = path.join(tmp, 'other');
+    fs.mkdirSync(otherDir);
+    fs.writeFileSync(path.join(otherDir, 'game.json'), '{}');
+    const project = path.join(gameDir, '.taptap-play.json');
+    fs.writeFileSync(project, JSON.stringify({ game: game.id, base, pending: older }));
+    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/` };
+    const poll = worker.request('game/check-status', params);
+    await Promise.race([started, poll.then(r => assert.fail(`查询没有到达测试服务：${JSON.stringify(r)}`))]);
+    const publish = worker.request('game/publish', { ...params, workdir: gameDir, dir: '.', waitSeconds: 0, autoFollow: false });
+    const skipped = worker.request('game/check-status', params);
+    const [skipResult, otherResult] = await Promise.all([
+      skipped, worker.request('game/check-status', { ...params, dir: 'other' }),
+    ]);
+    assert.equal(skipResult, null);
+    assert.equal(otherResult.error, 'no_project', '另一目录的查询不受这次发布影响');
+    assert.deepEqual(ops.map(r => r.op), ['open.game.get']);
+    releasePoll();
+    const [oldStatus, published] = await Promise.all([poll, publish]);
+    assert.equal(oldStatus.base, older);
+    assert.equal(published.snapshot?.id, newer, JSON.stringify(published));
+    assert.equal(ops.find(r => r.op === 'open.push.begin').base, older);
+    const saved = JSON.parse(fs.readFileSync(project, 'utf8'));
+    assert.deepEqual({ base: saved.base, pending: saved.pending }, { base: older, pending: newer });
+  } finally {
+    releasePoll();
+    await worker.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('game_stats：随包 CLI 读作者自己作品的数据和最新评论；旧服务端给出明确提示', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-stats-'));
   const cli = path.join(PLUGIN, 'node', 'taptap-play.mjs');
@@ -930,7 +1003,7 @@ test('尺寸与安全区和 dev/check-game.cjs 一致', { skip: NEEDS_REPO || (!
 });
 
 // 发布等完 60 秒检查还没出结果：插件在后台接着查同一份快照，出结果后把卡片改成最终状态
-function checkFollowHarness(statusSeq, { publishSnapshot = 'snap-new-0001', publishGate = null } = {}) {
+function checkFollowHarness(statusSeq, { publishSnapshot = 'snap-new-0001', beforeSend } = {}) {
   const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
   const messages = [];
   const statusCalls = [];
@@ -947,14 +1020,17 @@ function checkFollowHarness(statusSeq, { publishSnapshot = 'snap-new-0001', publ
   });
   const cindy = {
     request: strictHostRequest,
-    send: async msg => { messages.push(msg); return { ok: true }; },
+    send: async msg => {
+      if (beforeSend) await beforeSend(msg);
+      messages.push(msg);
+      return { ok: true };
+    },
     onHostMessage: fn => { dispatch = fn; },
     node: { request: async ({ method, params }) => {
       if (method === 'game/publish') {
-        if (publishGate) await publishGate();
         return { ok: true, result: published(params.snapshotOverride || publishSnapshot) };
       }
-      if (method === 'game/manage' && params.action === 'status') {
+      if (method === 'game/check-status') {
         statusCalls.push(params);
         const next = statusSeq[Math.min(n++, statusSeq.length - 1)];
         return { ok: true, result: typeof next === 'function' ? next() : next };
@@ -1075,20 +1151,29 @@ test('同一任务里再次发布：旧卡停止跟进，不再被改写', async
   assert.equal(h.cards('first').length, firstCards.length);
 });
 
-test('发布进行中不在后台查状态，免得和发布同时改项目文件', async () => {
-  let release = () => {};
-  let gated = false;
-  const h = checkFollowHarness([statusOf('snap-new-0001', 'pending')], {
-    publishGate: () => (gated ? new Promise(r => { release = r; }) : undefined),
+test('终态卡片正在发出时再次发布：旧卡最后显示替换标记且不再提醒', async () => {
+  let finishStarted;
+  const started = new Promise(resolve => { finishStarted = resolve; });
+  let release;
+  const sending = new Promise(resolve => { release = resolve; });
+  const h = checkFollowHarness([statusOf('snap-new-0001', 'passed', { live: true })], {
+    beforeSend: msg => {
+      if (msg.type === 'card-update' && msg.callId === 'first' && msg.state === 'done' && !msg.supersededBy) {
+        finishStarted();
+        return sending;
+      }
+    },
   });
   await h.publish('first');
-  gated = true;
+  const tick = h.step();
+  await started;
   const second = h.publish('second');
   await new Promise(r => setImmediate(r));
-  await h.step();
-  assert.equal(h.statusCalls.length, 0);
+  const cardsWhileSending = h.cards('first').length;
   release();
-  await second;
-  await h.step();
-  assert.equal(h.statusCalls.length, 1);
+  await Promise.all([tick, second]);
+  assert.equal(cardsWhileSending, 1);
+  assert.match(h.cards('first').at(-1).html, /最新状态在下方/);
+  assert.equal(h.cards('second').at(-1).state, 'working');
+  assert.equal(h.messages.some(m => m.type === 'notify'), false);
 });

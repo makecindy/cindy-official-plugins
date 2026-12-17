@@ -1043,13 +1043,44 @@ async function handleVerify(params) {
   return runQuality(gameDir, { quick: !!params.quick });
 }
 
+// status 会更新项目文件。同一目录有发布时跳过后台查询，
+// 发布开始前则等已发出的查询写完，避免旧查询覆盖新版本记录。
+const activeCheckPolls = new Map();
+const activePublishes = new Map();
+
+async function handleCheckStatus(params) {
+  const cwd = fs.realpathSync(resolveGameDir(params.workdir, params.dir));
+  if (activePublishes.has(cwd) || activeCheckPolls.has(cwd)) return null;
+  const poll = runCli(['status', '.'], { cwd, server: params.server, timeoutMs: 30000 });
+  activeCheckPolls.set(cwd, poll);
+  try {
+    return await poll;
+  } finally {
+    activeCheckPolls.delete(cwd);
+  }
+}
+
+async function runPublishCli(args, options) {
+  const { cwd } = options;
+  activePublishes.set(cwd, (activePublishes.get(cwd) || 0) + 1);
+  try {
+    const poll = activeCheckPolls.get(cwd);
+    if (poll) await poll.catch(() => {});
+    return await runCli(args, options);
+  } finally {
+    const remaining = activePublishes.get(cwd) - 1;
+    if (remaining) activePublishes.set(cwd, remaining);
+    else activePublishes.delete(cwd);
+  }
+}
+
 async function handlePublish(params) {
   const gameDir = resolveGameDir(params.workdir, params.dir);
   const key = fs.realpathSync(gameDir);
   const waitSec = Math.min(180, Math.max(0, Number(params.waitSeconds ?? 60)));
   const args = ['publish', '.', '--wait', String(waitSec)];
   if (params.force) args.push('--force');
-  const res = await runCli(args, { cwd: gameDir, server: params.server, timeoutMs: (waitSec + 45) * 1000 });
+  const res = await runPublishCli(args, { cwd: key, server: params.server, timeoutMs: (waitSec + 45) * 1000 });
   if (res.error === 'authorization_pending' && res.verifyUrl) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);
   }
@@ -1303,6 +1334,7 @@ rl.on('line', async line => {
     else if (req.method === 'game/cover') result = await handleCover(p);
     else if (req.method === 'upload/chunk') result = handleUploadChunk(p);
     else if (req.method === 'game/verify') result = await handleVerify(p);
+    else if (req.method === 'game/check-status') result = await handleCheckStatus(p);
     else if (req.method === 'game/publish') result = await handlePublish(p);
     else if (req.method === 'game/manage') result = await handleManage(p);
     else {
