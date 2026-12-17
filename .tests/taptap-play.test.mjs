@@ -297,6 +297,169 @@ test('首次发布在建档后断线时返回结果未知并提示回查', async
   }
 });
 
+test('普通发布新建或更新作品时都不会登记项目里保存的愿望', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-publish-wish-'));
+  const cli = path.join(PLUGIN, 'node', 'taptap-play.mjs');
+  const game = { id: 'u-abcdefghjk', title: '发布测试' };
+  const snapshot = { id: 'aaaaaaaaaaaaaaaaaaaa', check: 'pending' };
+  const ops = [];
+  const server = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const { op } = JSON.parse(raw);
+    ops.push(op);
+    const result = {
+      'open.game.create': { game },
+      'open.push.begin': { push: 'fixture-push', missing: [] },
+      'open.push.commit': { game, snapshot },
+      'open.game.get': { game, snapshots: [snapshot] },
+    }[op] || {};
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(result));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const worker = startWorker(tmp, cli, { TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') });
+  try {
+    execFileSync(process.execPath, [cli, 'init', 'game', '--example', 'play'], { cwd: tmp, stdio: 'ignore' });
+    const project = path.join(tmp, 'game', '.taptap-play.json');
+    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0, autoFollow: false };
+    for (const savedGame of [undefined, game.id]) {
+      fs.writeFileSync(project, JSON.stringify({ game: savedGame, wishId: '123' }));
+      const result = await worker.request('game/publish', params);
+      assert.equal(result.execution, 'executed', JSON.stringify(result));
+      assert.equal(result.snapshot?.id, snapshot.id);
+      const saved = JSON.parse(fs.readFileSync(project, 'utf8'));
+      assert.equal(saved.wishId, '123');
+      assert.equal(saved.wishBound, undefined);
+    }
+    assert.equal(ops.filter(op => op === 'open.push.commit').length, 2);
+    assert.equal(ops.filter(op => op === 'open.game.create').length, 1);
+    assert.deepEqual(ops.filter(op => op === 'open.game.wish' || op.startsWith('wishes.')), []);
+  } finally {
+    await worker.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('后台查询先发出时，同目录发布等查询收尾并保留新的待检查版本', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-publish-race-'));
+  const cli = path.join(PLUGIN, 'node', 'taptap-play.mjs');
+  const base = '11111111111111111111';
+  const older = 'aaaaaaaaaaaaaaaaaaaa';
+  const newer = 'bbbbbbbbbbbbbbbbbbbb';
+  const game = { id: 'u-abcdefghjk', title: '发布测试', live: older };
+  const ops = [];
+  let releasePoll;
+  const pollGate = new Promise(resolve => { releasePoll = resolve; });
+  let pollStarted;
+  const started = new Promise(resolve => { pollStarted = resolve; });
+  const server = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const request = JSON.parse(raw);
+    ops.push(request);
+    const { op, snapshot } = request;
+    let result = {};
+    if (op === 'open.game.get') {
+      if (ops.length === 1) {
+        pollStarted();
+        await pollGate;
+      }
+      result = { game, snapshots: [{ id: older, check: 'passed' }] };
+    } else if (op === 'open.snapshot.get') {
+      result = { snapshot: { id: snapshot, check: 'passed' } };
+    } else if (op === 'open.push.begin') {
+      result = { push: 'fixture-push', missing: [] };
+    } else if (op === 'open.push.commit') {
+      result = { snapshot: { id: newer, check: 'pending' }, game };
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(result));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const worker = startWorker(tmp, cli, { TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') });
+  try {
+    execFileSync(process.execPath, [cli, 'init', 'game', '--example', 'play'], { cwd: tmp, stdio: 'ignore' });
+    const gameDir = path.join(tmp, 'game');
+    const otherDir = path.join(tmp, 'other');
+    fs.mkdirSync(otherDir);
+    fs.writeFileSync(path.join(otherDir, 'game.json'), '{}');
+    const project = path.join(gameDir, '.taptap-play.json');
+    fs.writeFileSync(project, JSON.stringify({ game: game.id, base, pending: older }));
+    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/` };
+    const poll = worker.request('game/check-status', params);
+    await Promise.race([started, poll.then(r => assert.fail(`查询没有到达测试服务：${JSON.stringify(r)}`))]);
+    const publish = worker.request('game/publish', { ...params, workdir: gameDir, dir: '.', waitSeconds: 0, autoFollow: false });
+    const skipped = worker.request('game/check-status', params);
+    const [skipResult, otherResult] = await Promise.all([
+      skipped, worker.request('game/check-status', { ...params, dir: 'other' }),
+    ]);
+    assert.equal(skipResult, null);
+    assert.equal(otherResult.error, 'no_project', '另一目录的查询不受这次发布影响');
+    assert.deepEqual(ops.map(r => r.op), ['open.game.get']);
+    releasePoll();
+    const [oldStatus, published] = await Promise.all([poll, publish]);
+    assert.equal(oldStatus.base, older);
+    assert.equal(published.snapshot?.id, newer, JSON.stringify(published));
+    assert.equal(ops.find(r => r.op === 'open.push.begin').base, older);
+    const saved = JSON.parse(fs.readFileSync(project, 'utf8'));
+    assert.deepEqual({ base: saved.base, pending: saved.pending }, { base: older, pending: newer });
+  } finally {
+    releasePoll();
+    await worker.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('game_stats：随包 CLI 读作者自己作品的数据和最新评论；旧服务端给出明确提示', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-stats-'));
+  const cli = path.join(PLUGIN, 'node', 'taptap-play.mjs');
+  const bodies = [];
+  let oldServer = false;
+  const server = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    bodies.push(body);
+    res.writeHead(oldServer ? 400 : 200, { 'Content-Type': 'application/json' });
+    if (oldServer) return res.end(JSON.stringify({ error: 'unknown_op' }));
+    res.end(JSON.stringify({ days: body.days, platform: 'all', totals: { impressions: 9, takeovers: 4, players: 3, play: 300, likes: 1, comments: 2 },
+      games: { 'u-abcdefghjk': { title: '海风打砖块', status: 'live', impressions: 9, takeovers: 4, players: 3, playSec: 300, likes: 1, comments: 2 } },
+      comments: [{ id: '12', game: 'u-abcdefghjk', body: '第二关太难了', createdAt: '2026-12-17T01:00:00.000Z', likes: 0, user: { nickname: '小明' } }],
+      commentsBefore: '12' }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const worker = startWorker(tmp, cli, { TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') });
+  try {
+    const api = `http://127.0.0.1:${server.address().port}/api/xd/`;
+    const r = await worker.request('game/stats', { workdir: tmp, server: api, game: 'u-abcdefghjk', days: 30, limit: 1 });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual({ op: bodies[0].op, game: bodies[0].game, days: bodies[0].days, limit: bodies[0].limit }, { op: 'open.game.stats', game: 'u-abcdefghjk', days: 30, limit: 1 });
+    assert.equal(r.games[0].title, '海风打砖块');
+    assert.equal(r.games[0].takeovers, 4);
+    assert.deepEqual(r.comments.map(c => [c.nickname, c.body, c.title]), [['小明', '第二关太难了', '海风打砖块']]);
+    assert.equal(r.before, '12');
+    await assert.rejects(worker.request('game/stats', { workdir: tmp, server: api, days: 3 }), /days/);
+    await assert.rejects(worker.request('game/stats', { workdir: tmp, server: api, game: '../x' }), /作品 ID/);
+    oldServer = true;
+    const old = await worker.request('game/stats', { workdir: tmp, server: api });
+    assert.equal(old.error, 'unknown_op');
+    assert.match(old.message, /还没开放作者数据接口/);
+  } finally {
+    await worker.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('自动发现和初始化都拒绝越过工作区的游戏目录', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-workspace-'));
   const workdir = path.join(tmp, 'workspace');
@@ -974,4 +1137,180 @@ test('尺寸与安全区和 dev/check-game.cjs 一致', { skip: NEEDS_REPO || (!
   for (const [w, h, s] of [[390, 844, policy.SAFE_PLAY], [390, 844, policy.SAFE_WATCH], [320, 568, policy.SAFE_PLAY]]) {
     assert.equal(policy.insideSafe(box, w, h, s), checkGame.insideSafe(box, w, h, s));
   }
+});
+
+// 发布等完 60 秒检查还没出结果：插件在后台接着查同一份快照，出结果后把卡片改成最终状态
+function checkFollowHarness(statusSeq, { publishSnapshot = 'snap-new-0001', beforeSend } = {}) {
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const messages = [];
+  const statusCalls = [];
+  const timers = [];
+  let clock = 1_000_000;
+  let dispatch;
+  let n = 0;
+  class FakeDate extends Date { static now() { return clock; } }
+  const published = snap => ({
+    ok: true, gameDir: '/workspace/game-a', files: 6,
+    game: { id: 'u-game', title: '弹射球星', url: 'https://play.example/g/u-game', live: 'snap-old-0000' },
+    snapshot: { id: snap, check: 'pending', live: false },
+    testBuild: { snapshot: snap, url: `https://play.example/playtest.html#t-${snap}`, expiresAt: '2026-12-24T00:00:00Z' },
+  });
+  const cindy = {
+    request: strictHostRequest,
+    send: async msg => {
+      if (beforeSend) await beforeSend(msg);
+      messages.push(msg);
+      return { ok: true };
+    },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method, params }) => {
+      if (method === 'game/publish') {
+        return { ok: true, result: published(params.snapshotOverride || publishSnapshot) };
+      }
+      if (method === 'game/check-status') {
+        statusCalls.push(params);
+        const next = statusSeq[Math.min(n++, statusSeq.length - 1)];
+        return { ok: true, result: typeof next === 'function' ? next() : next };
+      }
+      return { ok: true, result: {} };
+    } },
+  };
+  const ctx = {
+    cindy, Date: FakeDate,
+    setTimeout: (fn, ms) => { const t = { fn, ms, done: false }; timers.push(t); return t; },
+    clearTimeout: t => { if (t) t.done = true; },
+  };
+  vm.runInNewContext(plugin, ctx);
+  // 跑掉最早一个还没取消的定时器，并让时钟前进相应时间
+  const step = async () => {
+    const t = timers.find(x => !x.done);
+    if (!t) return false;
+    t.done = true;
+    clock += t.ms;
+    await t.fn();
+    return true;
+  };
+  const cards = callId => messages.filter(m => m.type === 'card-update' && m.callId === callId);
+  const publish = (callId, sessionId = 'sess') => dispatch({ type: 'tool-call', tool: 'publish_game', callId, args: { session_context: localSessionContext({ session_id: sessionId }) } });
+  return { messages, statusCalls, timers, step, cards, publish, pending: () => timers.filter(t => !t.done).length };
+}
+const statusOf = (snap, check, extra = {}) => ({
+  ok: true,
+  game: { id: 'u-game', title: '弹射球星', url: 'https://play.example/g/u-game', live: extra.live ? snap : 'snap-old-0000' },
+  latest: { id: snap, check, ...(extra.report ? { report: extra.report } : {}) },
+  snapshots: [{ id: snap, check }],
+  testBuild: { snapshot: snap, url: `https://play.example/playtest.html#t-${snap}`, expiresAt: '2026-12-24T00:00:00Z' },
+});
+
+test('发布后检查还在进行：卡片带呼吸状态点，通过后改成已上线并提醒', async () => {
+  const snap = 'snap-new-0001';
+  const h = checkFollowHarness([statusOf(snap, 'running'), statusOf(snap, 'passed', { live: true })]);
+  await h.publish('pub');
+  const first = h.cards('pub')[0];
+  assert.equal(first.state, 'working');
+  assert.match(first.html, /data-ghost-live/);
+  assert.match(first.html, /data-ghost-live-label="检查完会自动更新这张卡"/);
+  assert.match(first.html, /检查中/);
+  assert.equal(h.pending(), 1);
+  assert.ok(await h.step());
+  assert.equal(h.statusCalls.length, 1);
+  assert.equal(h.statusCalls[0].dir, '/workspace/game-a');
+  assert.equal(h.cards('pub').length, 1, '检查结果没变时不重发卡片');
+  assert.ok(await h.step());
+  const last = h.cards('pub').at(-1);
+  assert.equal(last.state, 'done');
+  assert.match(last.html, /已上线/);
+  assert.match(last.html, /打开试玩/);
+  assert.doesNotMatch(last.html, /data-ghost-live/);
+  assert.equal(h.pending(), 0);
+  assert.ok(h.messages.some(m => m.type === 'notify' && m.tone === 'success' && /通过了平台检查，已上线/.test(m.text)));
+});
+
+test('检查没通过：卡片列出原因并去掉测试链接', async () => {
+  const snap = 'snap-new-0001';
+  const report = { rules: [{ id: 'r1', level: 'block', path: 'index.html', message: '不能加载外部脚本' }] };
+  const h = checkFollowHarness([statusOf(snap, 'rejected', { report })]);
+  await h.publish('pub');
+  assert.match(h.cards('pub')[0].html, /打开测试版/);
+  await h.step();
+  const last = h.cards('pub').at(-1);
+  assert.equal(last.state, 'done');
+  assert.match(last.html, /没通过检查/);
+  assert.match(last.html, /index\.html：不能加载外部脚本/);
+  assert.doesNotMatch(last.html, /打开测试版|playtest\.html/);
+  assert.ok(h.messages.some(m => m.type === 'notify' && m.tone === 'warning'));
+});
+
+test('检查中被新版本替换：去掉测试链接；转人工复核：说明后停止跟进', async () => {
+  const snap = 'snap-new-0001';
+  const replaced = { ...statusOf('snap-newer-02', 'pending'), snapshots: [{ id: 'snap-newer-02', check: 'pending' }, { id: snap, check: 'superseded' }] };
+  const h = checkFollowHarness([replaced]);
+  await h.publish('pub');
+  await h.step();
+  const last = h.cards('pub').at(-1);
+  assert.equal(last.state, 'done');
+  assert.match(last.html, /已被新版本替换/);
+  assert.doesNotMatch(last.html, /打开测试版|playtest\.html/);
+  assert.equal(h.pending(), 0);
+
+  const m = checkFollowHarness([statusOf(snap, 'manual')]);
+  await m.publish('pub');
+  await m.step();
+  const manual = m.cards('pub').at(-1);
+  assert.equal(manual.state, 'done');
+  assert.match(manual.html, /等人工复核/);
+  assert.match(manual.html, /转人工复核了/);
+  assert.equal(m.pending(), 0);
+});
+
+test('检查一直没结果：在宿主 30 分钟更新窗口内停下；查询失败只当没查到', async () => {
+  const snap = 'snap-new-0001';
+  const h = checkFollowHarness([() => { throw new Error('boom'); }, statusOf(snap, 'pending')]);
+  await h.publish('pub');
+  let ticks = 0;
+  while (await h.step()) ticks++;
+  const last = h.cards('pub').at(-1);
+  assert.equal(last.state, 'done');
+  assert.match(last.html, /半小时还没出检查结果/);
+  const waited = h.timers.reduce((s, t) => s + t.ms, 0);
+  assert.ok(waited <= 28 * 60 * 1000, `跟进了 ${waited}ms`);
+  assert.ok(ticks > 20 && ticks < 80, `查了 ${ticks} 次`);
+});
+
+test('同一任务里再次发布：旧卡停止跟进，不再被改写', async () => {
+  const h = checkFollowHarness([statusOf('snap-new-0001', 'pending')]);
+  await h.publish('first');
+  await h.publish('second');
+  const firstCards = h.cards('first');
+  assert.match(firstCards.at(-1).html, /最新状态在下方/);
+  assert.equal(h.pending(), 1, '只剩新卡在跟进');
+  await h.step();
+  assert.equal(h.cards('first').length, firstCards.length);
+});
+
+test('终态卡片正在发出时再次发布：旧卡最后显示替换标记且不再提醒', async () => {
+  let finishStarted;
+  const started = new Promise(resolve => { finishStarted = resolve; });
+  let release;
+  const sending = new Promise(resolve => { release = resolve; });
+  const h = checkFollowHarness([statusOf('snap-new-0001', 'passed', { live: true })], {
+    beforeSend: msg => {
+      if (msg.type === 'card-update' && msg.callId === 'first' && msg.state === 'done' && !msg.supersededBy) {
+        finishStarted();
+        return sending;
+      }
+    },
+  });
+  await h.publish('first');
+  const tick = h.step();
+  await started;
+  const second = h.publish('second');
+  await new Promise(r => setImmediate(r));
+  const cardsWhileSending = h.cards('first').length;
+  release();
+  await Promise.all([tick, second]);
+  assert.equal(cardsWhileSending, 1);
+  assert.match(h.cards('first').at(-1).html, /最新状态在下方/);
+  assert.equal(h.cards('second').at(-1).state, 'working');
+  assert.equal(h.messages.some(m => m.type === 'notify'), false);
 });
