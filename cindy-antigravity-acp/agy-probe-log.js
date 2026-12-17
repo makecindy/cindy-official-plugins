@@ -35,16 +35,7 @@ function openStatusLog() {
   };
 }
 
-function discoveryFailure(line) {
-  const status = /\breturned status ([45]\d\d)\b/.exec(line);
-  if (status) return 'http-' + status[1];
-  if (/deadline exceeded|timed? out|timeout/i.test(line)) return 'timeout';
-  if (/certificate|tls handshake|x509/i.test(line)) return 'tls';
-  if (/dial tcp|network|connection (?:refused|reset)|no such host|EOF/i.test(line)) return 'network';
-  return 'catalog';
-}
-
-function gatewayDiagnostics(text, expectedUrl, previous = {}) {
+function gatewayDiagnostics(text, previous = {}) {
   let { authenticated = false, target, failure, fallback = false } = previous;
   for (const line of (text || '').split(/\r?\n/)) {
     const auth = /^I\d{4} [\d:.]+\s+\d+ [\w.-]+\.go:\d+\] ChainedAuth: authenticated via ([\w-]+) \(effective: ([\w-]+)\)$/.exec(line);
@@ -64,18 +55,17 @@ function gatewayDiagnostics(text, expectedUrl, previous = {}) {
       failure = undefined;
       fallback = false;
     } else if (event.startsWith('Tier 3 gateway discovery failed:')) {
-      failure = discoveryFailure(event);
+      failure = true;
     } else if (event.startsWith('Resolving models from Tier 4 ')) {
-      fallback ||= Boolean(failure || target);
+      fallback ||= Boolean(failure || target || authenticated);
       target = undefined;
     }
   }
-  const verified = authenticated && target?.replace(/\/+$/, '') === expectedUrl && !failure;
-  return { authenticated, target, failure, fallback, blocked: fallback || Boolean(expectedUrl && !verified) };
+  return { authenticated, target, failure, fallback, blocked: fallback || Boolean(authenticated && failure) };
 }
 
-function gatewayLogReader(file, expectedUrl) {
-  if (!file) return () => gatewayDiagnostics('', expectedUrl);
+function gatewayLogReader(file) {
+  if (!file) return () => gatewayDiagnostics('');
   let offset = 0;
   let identity;
   let state;
@@ -99,13 +89,13 @@ function gatewayLogReader(file, expectedUrl) {
         offset += read;
         const text = partial + buffer.toString('utf8', 0, read);
         const end = text.lastIndexOf('\n') + 1;
-        if (end) state = gatewayDiagnostics(text.slice(0, end), expectedUrl, state);
+        if (end) state = gatewayDiagnostics(text.slice(0, end), state);
         partial = text.length - end > 8192 ? '...' : text.slice(end);
       }
-      return gatewayDiagnostics(partial, expectedUrl, state);
+      return gatewayDiagnostics(partial, state);
     } catch {
       identity = undefined;
-      return gatewayDiagnostics('', expectedUrl);
+      return gatewayDiagnostics('');
     } finally {
       if (fd !== undefined) fs.closeSync(fd);
     }

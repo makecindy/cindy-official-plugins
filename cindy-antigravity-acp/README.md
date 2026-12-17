@@ -10,28 +10,9 @@ On Cindy versions that support `google-generative-ai` host model routing, Antigr
 
 Images Antigravity generates are shown in Cindy as soon as they are saved, in tasks on this computer and in remote and shared tasks alike. In remote and shared tasks (agy 1.5.19 or later, under hooks) Antigravity can generate images and edit images of the same conversation: images the user attached, images read with `cindy_exec` `Read` and images it generated earlier. A fail-closed `PreToolUse` check refuses any other file of the computer agy runs on. When the Cindy on the task's computer supports it, the model saves a generated image into the project with `cindy_exec` `Write` and `media_url`; the plugin turns the image's path into its Cindy address, and Cindy writes the bytes it already holds for the task. Otherwise the image stays in the chat.
 
-## Add an Enterprise Gateway account directly on Windows
-
-On Windows, leave the plugin switch at its default when adding a gateway account directly. The switch applies only to Cindy Gemini provider connections.
-
-Under **Settings → Model Providers**, open Google Gemini for this Antigravity installation. Expand the subscription accounts, choose **Add account → Enterprise Gateway**, enter the API key and confirm. In the next Cindy form, enter the gateway base URL and an optional name. A custom port and base path are supported. Omit credentials, query strings and model paths.
-
-An address without a scheme uses HTTPS. HTTP requires an explicit `http://` URL, the **Allow HTTP** switch in the account form and a separate confirmation of the target in Cindy. HTTP sends keys and messages in plain text. Cancelling stops enrollment before connecting or saving. Sign in again to confirm older HTTP accounts. Existing HTTPS accounts continue to work.
-
-The first verification binds the submitted key to the scheme, host, port and base path, even if verification fails. Cancel and add an account again to change the address. Both protocols use a temporary loopback relay. Only a temporary token reaches `agy`. The relay validates HTTPS certificates and never follows redirects or downgrades HTTPS to HTTP.
-
-Windows DPAPI encrypts the endpoint, name and key for the current user and account directory. Accounts are local only. Normally agy must discover models to complete sign-in. On a managed machine, **Save only** stores the profile without verifying the key and offers no models until the restriction is removed and the account refreshed. To use one account exclusively, disable task assignment for the others. Sign in again to update the key. Add a new account to change the endpoint or display name. Removing an account does not revoke the upstream key and Cindy may retain its encrypted directory.
-
-### Recovery and troubleshooting
-
-- Keep the desktop Cindy window in the foreground when adding an account. If a form remains after cancellation, close it and retry after a few seconds. The plugin ignores answers from cancelled sign-ins.
-- If Windows cannot read a saved credential, check the current Windows user and sign in again with the original account name and URL. Replacement requires confirmation, successful gateway verification and an unchanged original file. Managed policy blocks repair. If you cannot verify the original identity, add a separate account.
-- The picker can restore gateway models, modes and CLI-reported reasoning levels for up to 24 hours. This display cache grants no access. Removed accounts may leave models visible temporarily. Refresh account status to check availability.
-- The relay reads up to 64 KiB of an error response, preserves the status and valid retry timing, truncates the message and masks known credentials. Check the final URL if a redirect is blocked.
-
 ## Use a Cindy Gemini provider connection with a gateway
 
-Use agy 1.5.29 or later. Turn on **Use Enterprise Gateway for Cindy Gemini connections** in plugin settings. Add a separate named connection under Cindy’s **Model Providers** for each account. Enter the HTTPS base URL and API key, choose the Gemini native protocol (`google-generative-ai`), and enable the exact model IDs offered by that service. Select the desired provider, model and **Antigravity** engine. Switch providers to switch credentials. The existing Antigravity engine retains its Google login and Gemini API behavior.
+Use agy 1.5.29 or later. Turn on **Use Enterprise Gateway for Cindy Gemini connections** in plugin settings. Add a separate named connection under Cindy’s **Model Providers** for each account. Enter the base URL and API key in Cindy (prefer HTTPS), choose the Gemini native protocol (`google-generative-ai`), and enable the exact model IDs offered by that service. Select the desired provider, model and **Antigravity** engine. Switch providers to switch credentials. The existing Antigravity engine retains its Google login and Gemini API behavior.
 
 This local engine receives only a short-lived session token. The upstream must accept Cindy’s Gemini API key authentication. A managed Antigravity configuration takes precedence and blocks independent connections. Ask your administrator before changing it. If model discovery falls back to the built-in catalog, the plugin stops the session instead of sending a prompt to another model.
 

@@ -53,32 +53,6 @@ const account = require('./agy-account.js');
 const { readUsageReport, defaultUsageRetry, defaultStatusRetry } = require('./agy-usage.js');
 
 const { gatewayMode, saveGatewayMode, managedGatewayPresent } = require('./gateway-mode.js');
-const gateway = require('./gateway-account.js');
-const enrollment = gateway.createEnrollment((method, params) => reply({ jsonrpc: '2.0', method, params }));
-const { createGatewayCatalog } = require('./gateway-catalog.js');
-const gatewayCatalog = createGatewayCatalog(gateway, managedGatewayPresent, probeGateway, () => {
-  reply({ jsonrpc: '2.0', method: 'account-ready', params: { gateway: true } });
-});
-
-async function probeGateway(dir, profile) {
-  if (managedGatewayPresent()) return [];
-  const revision = modelSourceRevision;
-  const transport = await require('./gateway-transport.js').openGatewayTransport(profile, true);
-  try {
-    const options = { accountDir: dir, gatewayAccount: transport.account };
-    const saved = readModelSession(options);
-    const catalog = await listModels(saved ? { sessionId: saved } : {}, options);
-    if (transport.failure || catalog.gatewayFailure) {
-      throw Object.assign(new Error('Gateway discovery failed'), { gatewayFailure: transport.failure || catalog.gatewayFailure });
-    }
-    if (!catalog.supported || !catalog.models?.length) return [];
-    if (revision === modelSourceRevision && catalog.sessionId) rememberModelSession(catalog.sessionId, options);
-    return { models: catalog.models, modes: catalog.modes, defaultMode: catalog.defaultMode };
-  } finally {
-    transport.close();
-  }
-}
-
 const HARNESS_ID = 'agy';
 /** Cindy waits 26 s for accountStatus; answer "unknown" before that rather than not at all. */
 const ACCOUNT_STATUS_DEADLINE_MS = 20_000;
@@ -150,12 +124,11 @@ function clearAccountCaches() {
   accountStatusReads.clear();
   rememberedPlans.clear();
   signedInAccountDirs.clear();
-  gatewayCatalog.clear();
 }
 
 async function detectWithGateway(locale) {
   const result = await detectAgy({ locale });
-  return { ...result, gatewayMode: gatewayMode(), systemSettings: managedGatewayPresent(), gatewayAccounts: process.platform === 'win32' };
+  return { ...result, gatewayMode: gatewayMode(), systemSettings: managedGatewayPresent() };
 }
 
 async function applyCustomPath(params) {
@@ -176,7 +149,6 @@ async function applyCustomPath(params) {
   rememberModelSession(null);
   const pendingLogin = activeLoginPromise;
   if (pendingLogin) {
-    enrollment.cancel(activeLoginKey);
     account.cancelLogin();
     await pendingLogin.catch(() => {});
   }
@@ -273,7 +245,7 @@ const handlers = {
     if (!target) return null;
     const { key, accountDir } = target;
     const preview = feedback?.usagePreview === true && requestId != null;
-    if (activeLoginKey === key || gateway.present(accountDir)) return null;
+    if (activeLoginKey === key) return null;
     const retry = !accountDir && defaultUsageRetry.current();
     if (retry && !(retry.timedOut && feedback?.retryTimedOutUsage === true)) {
       if (preview && retry.timedOut) throw new UsageTimeout();
@@ -328,7 +300,6 @@ const handlers = {
     const target = targetAccountOf(params, false);
     if (!target) return null;
     const { key, accountDir } = target;
-    if (gateway.present(accountDir)) return withDeadline(gatewayCatalog.status(accountDir), ACCOUNT_STATUS_DEADLINE_MS, null);
     if (!accountDir) {
       const retry = defaultStatusRetry.current();
       if (retry) return retry.signedOut ? { state: 'signed-out' } : null;
@@ -384,28 +355,8 @@ const handlers = {
     }
     return accountDir ? withDeadline(read, ACCOUNT_STATUS_DEADLINE_MS, null) : read;
   },
-  finishGatewayEnrollment(params) {
-    return enrollment.finish(params);
-  },
   async accountLogin(params) {
     if (!params || params.harnessId !== HARNESS_ID) return { ok: false, error: 'unsupported' };
-    if (params.methodId === gateway.METHOD) {
-      if (activeLoginPromise || customPathPending) return { ok: false, error: 'busy' };
-      const dir = params.accountDir;
-      if (!dir || accountDirProblem(dir)) return { ok: false, error: 'unsupported' };
-      const run = enrollment.enroll(dir, params.secret, probeGateway);
-      activeLoginKey = dir;
-      activeLoginPromise = run;
-      try {
-        const result = await run;
-        if (!result.ok) return result;
-        accountStatusReads.delete(dir);
-        usageReads.delete(dir);
-        gatewayCatalog.enrolled(dir, result);
-        return { ok: true };
-      } catch { return { ok: false, error: 'failed' }; }
-      finally { activeLoginKey = null; activeLoginPromise = null; }
-    }
     if (params.methodId !== account.GOOGLE_METHOD) return { ok: false, error: 'unsupported' };
     if (params.secret !== undefined) return { ok: false, error: 'invalid-secret' };
     const accountDir = params.accountDir !== undefined ? params.accountDir : undefined;
@@ -413,7 +364,6 @@ const handlers = {
       const problem = accountDirProblem(accountDir);
       if (problem) return { ok: false, error: 'failed', message: cleanLoginMessage(problem) };
     }
-    if (gateway.present(accountDir)) return { ok: false, error: 'unsupported' };
     const result = await runAccountLogin(accountDir, ACCOUNT_LOGIN_TIMEOUT_MS);
     if (result && result.ok) return { ok: true };
     const rawError = result && result.error;
@@ -424,21 +374,18 @@ const handlers = {
   async accountLoginCancel(params) {
     if (params && params.harnessId !== undefined && params.harnessId !== HARNESS_ID) return { ok: true };
     const accountDir = params && params.accountDir !== undefined ? params.accountDir : null;
-    enrollment.cancel(accountDir);
     account.cancelLogin({ accountDir });
     return { ok: true };
   },
   async listModels(params) {
     const revision = modelSourceRevision;
-    const saved = Array.isArray(params?.gatewayCatalogs) ? params.gatewayCatalogs : [];
-    const merge = result => revision === modelSourceRevision ? gatewayCatalog.merge(result, saved) : result;
     try {
       const primary = await listModels(params);
       if (primary && primary.supported) {
         if (revision === modelSourceRevision && typeof primary.sessionId === 'string') {
           rememberModelSession(primary.sessionId);
         }
-        return merge(primary);
+        return primary;
       }
       if (primary && primary.reason === 'not-signed-in') {
         // Default login is signed out: fall back to a signed-in isolated account so Cindy still
@@ -456,14 +403,13 @@ const handlers = {
               rememberModelSession(fallback.sessionId, options);
             }
             const { sessionId: _unusedSession, tier: _unusedTier, ...catalog } = fallback;
-            return merge({ ...catalog, defaultSignedOut: true });
+            return { ...catalog, defaultSignedOut: true };
           }
           if (fallback && fallback.reason === 'not-signed-in') signedInAccountDirs.delete(dir);
         }
       }
-      return merge(primary);
+      return primary;
     } catch (error) {
-      if (gatewayCatalog.size || saved.length) return merge({ supported: true, error: 'list-failed' });
       return {
         supported: true,
         error: 'list-failed',

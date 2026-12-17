@@ -58,6 +58,14 @@ let currentModel = 'gemini-3.1-pro';
 let authenticated = false;
 const logIdx = process.argv.indexOf('--log-file');
 const logFile = logIdx >= 0 ? process.argv[logIdx + 1] : null;
+if (process.env.AGY_LLM_GATEWAY_URL && process.env.AGY_LLM_GATEWAY_API_KEY && logFile) {
+  authenticated = true;
+  currentModel = process.env.AGY_LLM_GATEWAY_MODELS;
+  fs.appendFileSync(logFile, 'I1214 13:01:00.123456 197 auth.go:187] ChainedAuth: authenticated via gateway (effective: gateway)\\n');
+  if (process.env.FAKE_GATEWAY_FALLBACK) {
+    fs.appendFileSync(logFile, 'I1214 13:01:01.312649 197 model_discovery.go:176] [ModelConfig] Resolving models from Tier 4 (Built-in default catalog fallback)\\n');
+  }
+}
 const modelsOption = () => ({
   id: 'model',
   name: 'Model',
@@ -550,7 +558,7 @@ describe('cindy-antigravity-acp host model routing', () => {
   });
 });
 
-test('independent Gateway launches keep per-connection temporary keys and models isolated', () => {
+test('Host-routed Gateway launches keep per-connection temporary keys and models isolated', () => {
   const base = {
     PATH: '/usr/bin', HOME: '/tmp/test-home', GOOGLE_GEMINI_BASE_URL: 'https://old.example.test',
     GEMINI_API_KEY: 'stale', AGY_LLM_GATEWAY_HEADERS: 'stale', agy_llm_gateway_api_key: 'stale',
@@ -580,11 +588,17 @@ test('Gateway requires confirmed authentication, exact model and session before 
   const prompt = { id: 2, method: 'session/prompt', params: { sessionId: 'one' } };
   const gateway = auth => createHostRoutingRelay({ gateway: true, modelId }, () => auth);
   assert.ok(gateway(false).handleSessionOpenResponse(open(modelId)).message.error);
-  const relay = gateway(true);
+  let confirmed = true;
+  const relay = createHostRoutingRelay({ gateway: true, modelId }, () => confirmed);
   assert.ok(relay.handleSessionOpenResponse(open('gemini-3.1-pro-preview')).message.error);
   assert.ok(relay.handleClientRequest(prompt).toClient.error);
   assert.ok(relay.handleSessionOpenResponse(open(modelId)).message.result);
   assert.equal(relay.handleClientRequest(prompt), null);
+  confirmed = false;
+  assert.ok(relay.handleClientRequest(prompt).toClient.error);
+  confirmed = true;
+  assert.ok(relay.handleClientRequest(prompt).toClient.error);
+  assert.ok(relay.handleSessionOpenResponse(open(modelId)).message.result);
   assert.ok(relay.handleClientRequest({ id: 3, method: 'session/set_config_option', params: { configId: 'model', value: 'other' } }).toClient.error);
   relay.handleNotification({ params: { sessionId: 'one', update: { sessionUpdate: 'config_option_update', configOptions: config('other') } } });
   assert.ok(relay.handleClientRequest(prompt).toClient.error);
@@ -626,7 +640,7 @@ test('authentication mode is per plugin instance and cannot change a saved addre
   assert.equal(gatewayMode(env), 'api');
 });
 
-test('Gateway opens only against the latest authenticated catalog and allows a successful retry', t => {
+test('Managed Gateway blocks failed discovery and allows a fresh catalog on retry', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-gateway-retry-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const taskLog = path.join(dir, 'task.log');
@@ -638,13 +652,13 @@ test('Gateway opens only against the latest authenticated catalog and allows a s
   const fallback = 'I' + prefix + 'Resolving models from Tier 4 (Built-in default catalog fallback)\r\n';
   const open = log => {
     fs.writeFileSync(taskLog, log);
-    const relay = accountErrorRelay(Date.now, { taskLog, gatewayUrl });
+    const relay = accountErrorRelay(Date.now, { taskLog });
     relay.request({ jsonrpc: '2.0', id: 1, method: 'session/new', params: {} });
     return relay.response({ jsonrpc: '2.0', id: 1, result: { sessionId: 'one' } });
   };
   assert.ok(open(auth + discovery).result);
-  assert.ok(open(auth + discovery + auth.replace('effective: gateway', 'effective: consumer')).error);
-  assert.ok(open(auth + discovery + discovery.replace('4321', '4322')).error);
+  assert.ok(open(auth + fallback).error);
+  assert.ok(open(auth + discovery + 'x'.repeat(300000) + '\n' + auth + fallback).error);
   assert.ok(open(auth + discovery + failed).error);
   assert.ok(open(auth + discovery + fallback).error);
   assert.ok(open(auth + discovery + failed + fallback + discovery).result);
@@ -660,4 +674,35 @@ test('Gateway revokes the selected model on missing options and checks nonstanda
   assert.ok(relay.handleClientRequest(change)?.toClient.error);
   relay.handleNotification({ params: { sessionId, update: { sessionUpdate: 'config_option_update', configOptions: [] } } });
   assert.ok(relay.handleClientRequest({ method: 'session/prompt', params: { sessionId } })?.toClient.error);
+});
+
+test('Gateway entry sends prompts only after host authentication and never after a same-ID catalog fallback', async t => {
+  const { saveGatewayMode } = require(path.join(pluginRoot, 'gateway-mode.js'));
+  for (const fallback of [false, true]) {
+    const fx = makeFakeAgy(t);
+    const env = {
+      PATH: fx.binDir + path.delimiter + process.env.PATH,
+      HOME: fx.homeDir, XDG_CONFIG_HOME: fx.dir, LOCALAPPDATA: fx.dir, ProgramData: fx.dir,
+      FAKE_AGY_RECORD: fx.recordFile,
+      FAKE_GATEWAY_FALLBACK: fallback ? '1' : '',
+      [HOST_PROXY_URL_ENV]: 'http://127.0.0.1:43210',
+      [HOST_PROXY_TOKEN_ENV]: 'ephemeral-test-token',
+      [HOST_PROXY_PROTOCOL_ENV]: 'google-generative-ai',
+      [HOST_PROXY_MODEL_ENV]: 'gemini-4-neon',
+    };
+    assert.equal(saveGatewayMode('gateway', env).ok, true);
+    const proc = startEntry(env);
+    try {
+      assert.ok((await proc.rpc('initialize', { protocolVersion: 1, clientCapabilities: {} })).result);
+      const opened = await proc.rpc('session/new', { cwd: fx.dir, mcpServers: [] });
+      assert.equal(Boolean(opened.error), fallback);
+      const answer = await proc.rpc('session/prompt', { sessionId: 'sess-1', prompt: [{ type: 'text', text: 'test' }] });
+      if (fallback) assert.ok(answer.error);
+      else assert.equal(answer.result.stopReason, 'end_turn');
+      const sent = JSON.parse(fs.readFileSync(fx.recordFile, 'utf8')).requests;
+      assert.equal(sent.filter(r => r.method === 'session/prompt').length, fallback ? 0 : 1);
+    } finally {
+      await proc.close();
+    }
+  }
 });

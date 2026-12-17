@@ -464,7 +464,7 @@ function childEnv(agyPath, options) {
     const upper = key.toUpperCase();
     if (upper === 'PATH') continue;
     if (HOST_PROXY_ENV_NAMES.has(upper)) continue;
-    if ((options?.gatewayAccount || hostModelRoute) &&
+    if (hostModelRoute &&
         (upper.startsWith('AGY_LLM_GATEWAY_') || upper === 'GEMINI_API_KEY' || upper === 'GOOGLE_GEMINI_BASE_URL')) continue;
     if (accountDir && upper === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE') continue;
     if (accountHome && (upper === 'HOME' || (ctx.win && upper === 'USERPROFILE'))) continue;
@@ -479,11 +479,6 @@ function childEnv(agyPath, options) {
     out.GEMINI_API_KEY = hostModelRoute.proxyToken;
     out.GOOGLE_GEMINI_BASE_URL = hostModelRoute.proxyUrl;
   } else if (accountDir) {
-    if (options.gatewayAccount) {
-      out.AGY_LLM_GATEWAY_URL = options.gatewayAccount.url;
-      out.AGY_LLM_GATEWAY_API_KEY = options.gatewayAccount.key;
-      out.AGY_LLM_GATEWAY_WIRE_PROTOCOL = 'genai';
-    }
     out.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
     if (accountHome) {
       out.HOME = accountDir;

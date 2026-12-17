@@ -193,12 +193,7 @@ async function listModels(params, options) {
   const log = openStatusLog();
   try {
     const result = await probeModels(params, log ? { ...options, logFile: log.file } : options);
-    const { blocked, failure } = gatewayLogReader(log?.file, options?.gatewayAccount?.url)();
-    if (options?.gatewayAccount && (!result.models?.length || blocked)) {
-      const gatewayFailure = failure || (result.supported === false ? 'cli' : blocked ? 'unconfirmed' : 'catalog');
-      return { supported: true, error: 'list-failed', gatewayFailure };
-    }
-    if (blocked) return { supported: true, error: 'list-failed', detail: 'Enterprise Gateway model discovery failed.' };
+    if (gatewayLogReader(log?.file)().blocked) return { supported: true, error: 'list-failed', detail: 'Enterprise Gateway model discovery failed.' };
     return result;
   } finally {
     log?.remove();
@@ -237,13 +232,11 @@ async function probeModels(params, options) {
     const models = modelsFromConfigOptions(result.configOptions);
     const modelOption = findModelOption(result.configOptions);
     const current = modelOption && typeof modelOption.currentValue === 'string' ? modelOption.currentValue : null;
-    const effortDeadline = options?.gatewayAccount ? Date.now() + 4500 : Infinity;
     for (const model of options?.catalogOnly ? [] : models) {
       let options = model.id === current ? result.configOptions : null;
-      if (!options && sessionId && modelOption && Date.now() < effortDeadline) {
+      if (!options && sessionId && modelOption) {
         // Switching the probe session's model is the only way ACP shows another model's levels.
-        const timeout = Number.isFinite(effortDeadline) ? Math.max(1, effortDeadline - Date.now()) : undefined;
-        const switched = await call('session/set_config_option', { sessionId, configId: modelOption.id, value: model.id }, timeout)
+        const switched = await call('session/set_config_option', { sessionId, configId: modelOption.id, value: model.id })
           .catch(() => null);
         options = switched && Array.isArray(switched.configOptions) ? switched.configOptions : null;
       }

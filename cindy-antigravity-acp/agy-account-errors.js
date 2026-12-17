@@ -451,11 +451,11 @@ function isolationViolationLine(violation) {
  * explicit JSON-RPC errors and terminal `⚠ <error>` message chunks carry `_meta.cindy`.
  */
 function accountErrorRelay(nowFn = Date.now, options) {
-  const accountDir = options && !options.gatewayUrl && typeof options.accountDir === 'string' && options.accountDir ? options.accountDir : null;
+  const accountDir = options && typeof options.accountDir === 'string' && options.accountDir ? options.accountDir : null;
   const onIsolationViolation = options && typeof options.onIsolationViolation === 'function' ? options.onIsolationViolation : null;
   const taskLog = options && typeof options.taskLog === 'string' && options.taskLog ? options.taskLog : null;
   const hostRouted = Boolean(options && options.hostRouted);
-  const readGateway = options?.readGateway || gatewayLogReader(taskLog, options?.gatewayUrl);
+  const readGateway = options?.readGateway || gatewayLogReader(taskLog);
   const filterHostRoutedInfo = (info) => (
     hostRouted && info && (info.kind === 'auth-required' || info.kind === 'usage-limit')
       ? null
@@ -781,4 +781,4 @@ function accountErrorRelay(nowFn = Date.now, options) {
   };
 }
 
-module.exports = { parseFutureResetMs, isSignInRequired, accountErrorRelay, classifyAccountErrorResponse, isolationViolationLine };
+module.exports = { isSignInRequired, accountErrorRelay, classifyAccountErrorResponse, isolationViolationLine };

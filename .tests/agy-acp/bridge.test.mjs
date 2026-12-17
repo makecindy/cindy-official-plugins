@@ -2426,7 +2426,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
       if (data.type === 'detect-request') {
         main.postMessage({ type: 'detect-ack', reqId: data.reqId });
         main.postMessage({ type: 'detect-result', reqId: data.reqId, snapshot: { ok: true, ...(official ? {} : { account }),
-          result: { available: true, version, gatewayAccounts: true }, signInRequired, publish: { status: 'published' }, checkedAt: 1 } });
+          result: { available: true, version }, signInRequired, publish: { status: 'published' }, checkedAt: 1 } });
       }
       if (data.type === 'cli-state-request') main.postMessage(maintenanceState);
       if (data.type === 'cli-maintenance') {
@@ -2461,7 +2461,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
       assert.equal(element('accounts-guide').hidden, false);
       assert.equal(element('accounts-guide-title').textContent, '账号');
       assert.match(element('accounts-guide-text').textContent, /设置 → 模型供应商 → Antigravity/);
-      assert.match(element('accounts-guide-text').textContent, /添加账号 → Enterprise Gateway/);
+      assert.doesNotMatch(element('accounts-guide-text').textContent, /添加账号 → Enterprise Gateway/);
       element('gateway-mode').checked = true;
       element('gateway-mode').listeners.change();
       await waitFor(() => gatewayRequests.length === 2 && !element('gateway-mode').disabled, 3000, 'retry mode change');
@@ -2739,7 +2739,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     assert.equal(saved.result.detection.version, '9.9.9');
     assert.equal(saved.result.detection.customPathConfigured, true);
     if (official) {
-      assert.equal(saved.result.detection.gatewayAccounts, process.platform === 'win32');
+      assert.equal(saved.result.detection.gatewayAccounts, undefined);
       assert.equal(saved.result.detection.gatewayMode, 'api');
     }
     assert.ok(samePath(saved.result.detection.path, customBin));

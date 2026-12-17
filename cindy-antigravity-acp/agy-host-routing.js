@@ -213,6 +213,7 @@ function gatewayRelay(modelId, confirmAuth) {
     handleClientRequest(message) {
       const params = message.params;
       const modelOption = params?.configId === 'model' || (params?.configId && params.configId === active.get(params.sessionId));
+      if (message.method === 'session/prompt' && !confirmAuth()) active.delete(params?.sessionId);
       if ((message.method === 'session/prompt' && !active.has(params?.sessionId)) ||
           (message.method === 'session/set_model' && params?.modelId !== modelId) ||
           (message.method === 'session/set_config_option' && modelOption && params?.value !== modelId)) {

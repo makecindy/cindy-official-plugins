@@ -35,12 +35,9 @@
       detectFailed: function (text) { return '无法完成检测' + (text ? '：' + text : '。'); },
       foot: '模型、思考深度与工作模式来自 Antigravity。订阅额度用完时不会使用付费的 Google AI 积分。',
       accountsTitle: '账号',
-      gatewayAccountGuide: '直接使用网关时，选择「添加账号 → Enterprise Gateway」，默认使用 HTTPS。使用 HTTP 请在账号表单中开启并确认风险。下方开关只影响自定义连接。',
       gatewayLabel: '通过 Enterprise Gateway 使用 Cindy 的 Gemini 连接',
       gatewayGuide: '需 agy 1.5.29 或更高版本。在模型供应商中为每个账号分别添加 Gemini 原生连接，填写地址和 API 密钥。新建任务时选对应供应商、型号和 Antigravity 引擎。关闭后使用 Gemini API 认证。此开关不改变本机 Google 登录。',
       gatewayManaged: '检测到系统管理配置。独立网关连接会被阻止，请使用原有的受管账号。',
-      gatewayDialogFailed: '请将电脑上的 Cindy 窗口切到前台，再重新登录。',
-      gatewayDialogBusy: '请关闭上一次的表单或确认框，等几秒再重试。',
       gatewayError: '认证模式未保存，请重新打开设置后重试。',
       accountsGuide: '账号在 Cindy 的「设置 → 模型供应商 → Antigravity」里添加和管理：可以登录多个 Google 账号，查看各自的用量，并设置任务怎样在账号之间分配。',
       accountsGuideSignedOut: '还没有已登录的账号。请到 Cindy 的「设置 → 模型供应商 → Antigravity」添加账号。',
@@ -85,12 +82,9 @@
       detectFailed: function (text) { return 'Couldn’t check' + (text ? ': ' + text : '.'); },
       foot: 'Models, reasoning levels and working modes come from Antigravity. Paid Google AI credits are never used when the subscription quota runs out.',
       accountsTitle: 'Accounts',
-      gatewayAccountGuide: 'For a direct gateway account, choose Add account → Enterprise Gateway. HTTPS is the default. Enable and confirm HTTP in the account form. The switch below is for custom connections only.',
       gatewayLabel: 'Use Enterprise Gateway for Cindy Gemini connections',
       gatewayGuide: 'Requires agy 1.5.29 or later. Add a native Gemini connection with its URL and API key for each account in Model Providers. Select the provider, model and Antigravity engine for a new task. Turn off to use Gemini API authentication. This does not change Google sign-in.',
       gatewayManaged: 'System settings are present. Independent gateway connections are blocked. Use the managed account.',
-      gatewayDialogFailed: 'Bring the desktop Cindy window to the foreground and sign in again.',
-      gatewayDialogBusy: 'Close any earlier form or confirmation and retry in a few seconds.',
       gatewayError: 'Could not save authentication mode. Reopen settings and try again.',
       accountsGuide: 'Add and manage accounts in Cindy under Settings → Model Providers → Antigravity: sign in to several Google accounts, see each one’s usage, and choose how tasks are shared between them.',
       accountsGuideSignedOut: 'No account is signed in yet. Add one in Cindy under Settings → Model Providers → Antigravity.',
@@ -268,8 +262,7 @@
     show('accounts-guide', available);
     if (!available) return;
     $('accounts-guide-title').textContent = t.accountsTitle;
-    var guide = signInRequired ? t.accountsGuideSignedOut : t.accountsGuide;
-    $('accounts-guide-text').textContent = snapshot.result.gatewayAccounts ? guide + ' ' + t.gatewayAccountGuide : guide;
+    $('accounts-guide-text').textContent = signInRequired ? t.accountsGuideSignedOut : t.accountsGuide;
     if ($('gateway-mode')) {
       $('gateway-label').textContent = t.gatewayLabel;
       $('gateway-guide').textContent = t.gatewayGuide;
@@ -277,8 +270,7 @@
         $('gateway-mode').disabled = !channel;
         $('gateway-mode').checked = snapshot.result.gatewayMode === 'gateway';
         $('gateway-status').textContent = gatewayFailed ? t.gatewayError
-          : snapshot.gatewayDialogError === 'busy' ? t.gatewayDialogBusy
-          : snapshot.gatewayDialogError ? t.gatewayDialogFailed : snapshot.result.systemSettings ? t.gatewayManaged : '';
+          : snapshot.result.systemSettings ? t.gatewayManaged : '';
         show('gateway-status', Boolean($('gateway-status').textContent));
       }
     }
