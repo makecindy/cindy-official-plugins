@@ -811,13 +811,19 @@ async function handleCardAction(msg) {
     }
     if (st.kind === 'preview') {
       if (mobilePageId && ['open_phone', 'open_single', 'open_wall'].includes(actionId)) {
-        const wall = actionId === 'open_wall' && st.data.remoteWallUrl;
+        const wall = actionId === 'open_wall';
         let opened;
-        try { opened = await cindy.preview({ url: wall ? withUi(st.data.remoteWallUrl) : st.data.mobilePreviewUrl, mobilePageId }); } catch (e) { opened = { ok: false, message: e?.message }; }
+        try {
+          // Older cards have no wall URL, and their saved port may belong to a stopped worker.
+          if (wall && !st.data.remoteWallUrl) {
+            const { view, preset, runtimeMode } = st.data;
+            const preview = await nodeCall('preview/start', { workdir: st.workdir, dir: cardGameDir(st), view, preset, runtimeMode }, undefined, 20000);
+            Object.assign(st.data, preview);
+          }
+          opened = await cindy.preview({ url: wall ? withUi(st.data.remoteWallUrl) : st.data.mobilePreviewUrl, mobilePageId });
+        } catch (e) { opened = { ok: false, message: e?.message }; }
         const note = opened?.ok
-          ? (wall
-            ? L('已在你点按钮的设备上打开评审 5 尺寸 · 改了代码再点一次', 'Opened the 5 review sizes on the device you clicked from · click again after code changes')
-            : L('已在你点按钮的设备上打开 · 改了代码再点一次', 'Opened on the device you clicked from · click again after code changes'))
+          ? L('已在你点按钮的设备上打开 · 改了代码再点一次', 'Opened on the device you clicked from · click again after code changes')
           : L(`没能在这台设备上打开（${opened?.errorCode || opened?.message || '未知原因'}），请把两台设备上的 Cindy 都更新到最新版`, `Could not open it on this device (${opened?.errorCode || opened?.message || 'unknown reason'}). Update Cindy on both devices`);
         await sendCard(callId, renderPreviewCard(st.data, null, note));
         return;

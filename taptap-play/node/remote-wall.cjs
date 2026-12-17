@@ -23,7 +23,7 @@ function renderRemoteWallHtml({ ui, title } = {}) {
   const name = String(title || '').trim();
   const cards = VIEWPORTS.map(v =>
     `<section class="card s${v.span}"><header><b>${esc(L(v.zh, v.en))}</b><small>${v.w}×${v.h} · <span data-pct></span></small></header>` +
-    `<div class="vp"><div class="scaler" data-w="${v.w}" data-h="${v.h}"><iframe src="/_m/index.html" title="${esc(L(v.zh, v.en))}"></iframe></div></div></section>`
+    `<div class="vp"><div class="scaler" data-w="${v.w}" data-h="${v.h}"><iframe title="${esc(L(v.zh, v.en))}"></iframe></div></div></section>`
   ).join('');
   return `<!doctype html>
 <html lang="${en ? 'en' : 'zh-CN'}">
@@ -66,7 +66,7 @@ function renderRemoteWallHtml({ ui, title } = {}) {
 <main>${cards}</main>
 <script>
 (function () {
-  var frames = Array.prototype.slice.call(document.querySelectorAll('iframe'));
+  var playUrl = document.querySelector('.bar a').getAttribute('href');
   function layout() {
     document.querySelectorAll('.card').forEach(function (card) {
       var vp = card.querySelector('.vp'), sc = card.querySelector('.scaler');
@@ -79,14 +79,13 @@ function renderRemoteWallHtml({ ui, title } = {}) {
     });
   }
   var single = false;
-  function toSingle() { if (!single) { single = true; location.replace('/_m/index.html'); } }
-  function check() {
-    var doc = null;
-    try { doc = frames[0].contentDocument; } catch (e) { doc = null; }
-    if (!doc) toSingle();
-  }
-  frames[0].addEventListener('load', check, { once: true });
-  setTimeout(check, 1000);
+  // Subscribe before assigning src so the phone's frame-src policy can trigger single play.
+  document.addEventListener('securitypolicyviolation', function (event) {
+    if (single || event.disposition !== 'enforce' || event.effectiveDirective !== 'frame-src') return;
+    single = true;
+    location.replace(playUrl);
+  });
+  document.querySelectorAll('iframe').forEach(function (frame) { frame.src = playUrl; });
   addEventListener('resize', layout);
   layout();
 })();
