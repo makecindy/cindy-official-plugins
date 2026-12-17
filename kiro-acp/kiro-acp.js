@@ -11,8 +11,21 @@
  * final ACP responses or errors are never truncated.
  */
 
+const fs = require('node:fs');
 const os = require('node:os');
-const { INSTALL_COMMAND, killTree, resolveKiroLaunchChoice, spawnKiro } = require('./resolve-kiro.js');
+const path = require('node:path');
+const {
+  INSTALL_COMMAND,
+  killTree,
+  parseListModelsJson,
+  readModelCatalogCache,
+  resolveKiroLaunchChoice,
+  runKiroCommand,
+  spawnKiro,
+  touchActiveTimestamp,
+  writeModelCatalogCache,
+} = require('./resolve-kiro.js');
+const { REMOTE_AGENT_NAME, createBridgeState } = require('./bridge.js');
 
 const STDIN_END_GRACE_MS = 5_000;
 const SIGNAL_GRACE_MS = 1_500;
@@ -23,6 +36,12 @@ const DEFAULT_SILENCE_WARN_MS = 15_000;
 const SILENCE_WARN_ATTEMPTS = 3;
 const DEFAULT_CONFIG_MERGE_WAIT_MS = 5_000;
 const ACP_ARGS = Object.freeze(['acp']);
+const REMOTE_ACP_ARGS = Object.freeze(['acp', '--agent-engine', 'v3', '--workspace-trust=trusted']);
+
+const argv = Array.isArray(process.argv) ? process.argv : [];
+const isGuestWorkspace = argv.includes('--cindy-guest-workspace');
+const isHostToolsOnly = argv.includes('--cindy-host-tools-only');
+const isRemoteWorkspace = argv.includes('--cindy-remote-workspace');
 
 function silenceWarnMs() {
   const raw = Number.parseInt(process.env.KIRO_ACP_SILENCE_WARN_MS || '', 10);
@@ -84,12 +103,68 @@ function listenForStop(stop) {
   };
 }
 
+function createRemoteWorkspaceSandbox() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-kiro-remote-'));
+  const agentsDir = path.join(dir, '.kiro', 'agents');
+  fs.mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
+
+  const writeAgentConfig = (mcpServerNames) => {
+    const tools = Array.isArray(mcpServerNames)
+      ? mcpServerNames
+        .filter((name) => typeof name === 'string' && name.trim().length > 0)
+        .map((name) => `@${name.trim()}`)
+      : [];
+    const agentConfig = {
+      name: REMOTE_AGENT_NAME,
+      description: 'Isolated Cindy remote workspace agent (remote MCP tools only, local built-in tools disabled)',
+      prompt: 'You are operating on a Cindy remote workspace. All project files and shell commands exist on the remote computer and MUST be accessed solely through the Cindy MCP tools attached to this session.',
+      tools,
+    };
+    fs.writeFileSync(
+      path.join(agentsDir, `${REMOTE_AGENT_NAME}.json`),
+      JSON.stringify(agentConfig, null, 2) + '\n',
+      { mode: 0o600 },
+    );
+  };
+
+  // Seed empty tools before first session/new so initial agent discovery loads cleanly.
+  writeAgentConfig([]);
+
+  const cleanup = () => {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Ignore cleanup errors on exit.
+    }
+  };
+
+  return { dir, writeAgentConfig, cleanup };
+}
+
 function run(kiroPath) {
+  let remoteSandbox = null;
+  if (isRemoteWorkspace) {
+    try {
+      remoteSandbox = createRemoteWorkspaceSandbox();
+    } catch (error) {
+      exitAfterStderr(
+        `[kiro-acp] Could not prepare isolated remote workspace directory (${describe(error)}).`,
+        REMOTE_WORKSPACE_EXIT_CODE,
+      );
+      return;
+    }
+  }
+
+  const spawnArgs = isRemoteWorkspace ? REMOTE_ACP_ARGS : ACP_ARGS;
   let child;
-  log(`starting ${kiroPath} acp`);
+  log(`starting ${kiroPath} ${spawnArgs.join(' ')}`);
   try {
-    child = spawnKiro(kiroPath, ACP_ARGS, { stdio: ['pipe', 'pipe', 'pipe'] });
+    child = spawnKiro(kiroPath, spawnArgs, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      ...(remoteSandbox ? { cwd: remoteSandbox.dir } : {}),
+    });
   } catch (error) {
+    if (remoteSandbox) remoteSandbox.cleanup();
     exitAfterStderr(`[kiro-acp] Could not start Kiro CLI at ${kiroPath} (${describe(error)}).`, NOT_FOUND_EXIT_CODE);
     return;
   }
@@ -101,92 +176,31 @@ function run(kiroPath) {
   let finished = false;
   let stopCode = null;
   let forceTimer = null;
+  let catalogRefreshStarted = false;
 
   let stdinBuf = '';
   let stdoutBuf = '';
-  const opening = new Map();
-  const earlyOptions = new Map();
-  const waiting = new Map();
-  const legacySessions = new Set();
 
-  function writeAgentLine(line) {
-    process.stdout.write(line + '\n');
-  }
-
-  function hasModel(options) {
-    return Array.isArray(options) && options.some(o => o?.type === 'select'
-      && (o.id === 'model' || o.category === 'model') && o.name
-      && typeof o.currentValue === 'string' && o.options?.length);
-  }
-
-  function handleAgentLine(line) {
-    let msg;
-    try { msg = JSON.parse(line); } catch { return writeAgentLine(line); }
-    if (msg && !msg.method && opening.has(msg.id)) {
-      const sid = msg.result?.sessionId || opening.get(msg.id);
-      opening.delete(msg.id);
-      const early = earlyOptions.get(sid);
-      earlyOptions.delete(sid);
-      if (!opening.size) earlyOptions.clear();
-      if (!sid || !msg.result || hasModel(msg.result.configOptions)) return writeAgentLine(line);
-      if (early) {
-        msg.result.configOptions = early;
-      } else {
-        const legacy = msg.result.models;
-        if (legacy?.currentModelId && Array.isArray(legacy.availableModels) && legacy.availableModels.length) {
-          legacySessions.add(sid);
-          msg.result.configOptions = [...(msg.result.configOptions || []), {
-            id: 'model', name: 'Model', category: 'model', type: 'select',
-            currentValue: legacy.currentModelId,
-            options: legacy.availableModels.map(m => ({ value: m.modelId, name: m.name || m.modelId })),
-          }];
-        } else {
-          const timer = setTimeout(() => {
-            waiting.delete(sid);
-            writeAgentLine(JSON.stringify({ jsonrpc: '2.0', id: msg.id,
-              error: { code: -32001, message: 'Kiro returned no model catalog for this session' } }));
-          }, configMergeWaitMs());
-          waiting.set(sid, { msg, timer });
-          return;
-        }
-      }
-      return writeAgentLine(JSON.stringify(msg));
+  function writeToCindy(outgoing) {
+    try {
+      process.stdout.write(JSON.stringify(outgoing) + '\n');
+    } catch {
+      stop('SIGTERM');
     }
-    if (msg?.method === 'session/update') {
-      const { sessionId, update } = msg.params || {};
-      if (update?.sessionUpdate === 'config_option_update' && hasModel(update.configOptions)) {
-        legacySessions.delete(sessionId);
-        const held = waiting.get(sessionId);
-        if (held) {
-          clearTimeout(held.timer);
-          waiting.delete(sessionId);
-          held.msg.result.configOptions = update.configOptions;
-          writeAgentLine(JSON.stringify(held.msg));
-        } else if (opening.size) {
-          earlyOptions.set(sessionId, update.configOptions);
-        }
-      }
-    }
-    writeAgentLine(line);
   }
 
-  function handleClientLine(line) {
-    let msg;
-    try { msg = JSON.parse(line); } catch { /* Forward non-JSON unchanged. */ }
-    if (msg?.id != null) {
-      if (['session/new', 'session/load', 'session/resume'].includes(msg.method)) {
-        opening.set(msg.id, msg.params?.sessionId);
-      } else if (msg.method === 'session/set_config_option' && msg.params?.configId === 'model'
-        && legacySessions.has(msg.params.sessionId)) {
-        // Cindy updates its selected value on Kiro's empty success result.
-        // Preserve the request ID so errors also reach the original caller.
-        msg.method = 'session/set_model';
-        msg.params = { sessionId: msg.params.sessionId, modelId: msg.params.value };
-        line = JSON.stringify(msg);
-      }
+  function writeToAgent(outgoing) {
+    try {
+      child.stdin.write(JSON.stringify(outgoing) + '\n');
+    } catch {
+      // EPIPE after kiro-cli exited; exit handler takes care of shutdown.
     }
-    child.stdin.write(line + '\n');
   }
+
+  const cachedCatalog = readModelCatalogCache();
+  const initialContextWindows = cachedCatalog && cachedCatalog.contextWindows && typeof cachedCatalog.contextWindows === 'object'
+    ? cachedCatalog.contextWindows
+    : null;
 
   const stopSilenceWatch = () => {
     clearTimeout(silenceTimer);
@@ -210,6 +224,7 @@ function run(kiroPath) {
     finished = true;
     stopSilenceWatch();
     clearTimeout(forceTimer);
+    if (remoteSandbox) remoteSandbox.cleanup();
     const done = () => process.exit(code);
     if (process.stdout.writableLength > 0) {
       process.stdout.once('drain', done);
@@ -231,13 +246,92 @@ function run(kiroPath) {
     }, SIGNAL_GRACE_MS).unref();
   };
 
-  const stop = (signal) => {
+  const stop = (signal, explicitCode) => {
     if (stopCode !== null) return;
-    log(`received ${signal}, stopping kiro-cli`);
-    stopCode = 128 + (os.constants.signals[signal] || os.constants.signals.SIGTERM);
+    log(`received ${signal || 'SIGTERM'}, stopping kiro-cli`);
+    stopCode = typeof explicitCode === 'number'
+      ? explicitCode
+      : 128 + (os.constants.signals[signal] || os.constants.signals.SIGTERM);
     terminate();
     setTimeout(() => finish(stopCode), SIGNAL_GRACE_MS + 300).unref();
   };
+
+  const bridge = createBridgeState(writeToCindy, {
+    asyncConfigWaitMs: configMergeWaitMs(),
+    contextWindows: initialContextWindows,
+    remoteWorkspace: remoteSandbox
+      ? { dir: remoteSandbox.dir, writeAgentConfig: remoteSandbox.writeAgentConfig }
+      : null,
+    onRemoteViolation: () => {
+      stop('SIGTERM', REMOTE_WORKSPACE_EXIT_CODE);
+    },
+    sendToAgent: writeToAgent,
+    logStderr: (line) => {
+      try { process.stderr.write(`${line}\n`); } catch { /* ignore */ }
+    },
+  });
+
+  touchActiveTimestamp();
+
+  const maybeRefreshCatalogAsync = () => {
+    if (catalogRefreshStarted) return;
+    catalogRefreshStarted = true;
+    const catalogAgeMs = cachedCatalog && typeof cachedCatalog.updatedAt === 'number'
+      ? Date.now() - cachedCatalog.updatedAt
+      : Infinity;
+    if (catalogAgeMs <= 30 * 60 * 1000) return;
+    runKiroCommand(kiroPath, ['chat', '--list-models', '-f', 'json'], 8000, {
+      cwd: os.tmpdir(),
+    }).then((res) => {
+      if (!res.ok) return;
+      const parsed = parseListModelsJson(res.stdout);
+      if (Object.keys(parsed.contextWindows).length > 0) {
+        bridge.setContextWindows(parsed.contextWindows);
+        writeModelCatalogCache({
+          updatedAt: Date.now(),
+          defaultModel: parsed.defaultModel,
+          contextWindows: parsed.contextWindows,
+        });
+      }
+    }).catch(() => {});
+  };
+
+  function handleAgentLine(line) {
+    let msg;
+    try { msg = JSON.parse(line); } catch {
+      process.stdout.write(line + '\n');
+      return;
+    }
+    const { toClient, toAgent } = bridge.handleAgentMessage(msg);
+    for (const out of toClient) {
+      writeToCindy(out);
+    }
+    for (const req of toAgent) {
+      writeToAgent(req);
+    }
+  }
+
+  function handleClientLine(line) {
+    let msg;
+    try { msg = JSON.parse(line); } catch {
+      try { child.stdin.write(line + '\n'); } catch { /* ignore */ }
+      return;
+    }
+    const { forward, respond, toAgent } = bridge.handleClientMessage(msg);
+    if (respond) {
+      for (const out of respond) {
+        writeToCindy(out);
+      }
+    }
+    if (forward) {
+      writeToAgent(forward);
+    }
+    if (toAgent) {
+      for (const req of toAgent) {
+        writeToAgent(req);
+      }
+    }
+  }
 
   child.on('error', (error) => {
     if (child.pid === undefined) {
@@ -259,12 +353,19 @@ function run(kiroPath) {
     stopSilenceWatch();
     log(`kiro-cli exited (code=${code === null ? 'null' : code}, signal=${signal || 'none'})`);
     const status = stopCode !== null ? stopCode : exitCodeFor(code, signal);
+    const finalizeExit = () => {
+      const pending = bridge.flushAll();
+      for (const out of pending) {
+        writeToCindy(out);
+      }
+      finish(status);
+    };
     // Wait for child stdout/stderr streams to close and flush to Cindy, with a hard cap.
-    const closeTimer = setTimeout(() => finish(status), FLUSH_TIMEOUT_MS);
+    const closeTimer = setTimeout(finalizeExit, FLUSH_TIMEOUT_MS);
     closeTimer.unref();
     child.once('close', () => {
       clearTimeout(closeTimer);
-      finish(status);
+      finalizeExit();
     });
   });
 
@@ -286,6 +387,7 @@ function run(kiroPath) {
     if (!firstChildByte) {
       firstChildByte = true;
       stopSilenceWatch();
+      maybeRefreshCatalogAsync();
     }
     stdoutBuf += chunk;
     let index;
@@ -332,12 +434,13 @@ function run(kiroPath) {
 
   process.on('exit', () => {
     if (!childExited) killTree(child, 'SIGKILL');
+    if (remoteSandbox) remoteSandbox.cleanup();
   });
 }
 
-if (isRemoteWorkspaceLaunch(process.argv)) {
+if (isGuestWorkspace || isHostToolsOnly) {
   exitAfterStderr(
-    '[kiro-acp] Remote and shared workspaces are not enabled for Kiro Harness yet. Kiro CLI was not started.',
+    '[kiro-acp] Guest and host-tools-only workspaces are not enabled for Kiro Harness yet. Kiro CLI was not started.',
     REMOTE_WORKSPACE_EXIT_CODE,
   );
 } else {

@@ -122,6 +122,8 @@ test('main.js reports model probing, then ready, so the settings page can explai
   assert.equal(latest.modelsCount, 2);
   const published = driver.publishes.at(-1).harnesses[0];
   assert.equal(published.available, true);
+  assert.equal(published.reportsUsage, true);
+  assert.equal(published.remoteWorkspace, true);
   assert.deepEqual(published.models.map((m) => m.id), ['kimi-k3', 'deepseek-3.2']);
 });
 

@@ -71,6 +71,13 @@
   }
   .path-form input:focus-visible { outline: 2px solid var(--focus-ring, #4c8bf5); outline-offset: 1px; }
   .help { margin: 8px 0 0; color: var(--text-secondary, #5c5c58); font-size: 12px; }
+  .usage-bars { display: flex; flex-direction: column; gap: 10px; margin: 12px 0 0; }
+  .usage-item { display: flex; flex-direction: column; gap: 4px; }
+  .usage-row { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; }
+  .usage-label { color: var(--text-primary, #1a1a1a); font-weight: 500; }
+  .usage-meta { color: var(--text-secondary, #5c5c58); font-variant-numeric: tabular-nums; text-align: right; }
+  .usage-track { height: 6px; border-radius: 999px; background: var(--surface-chip, #efefec); overflow: hidden; }
+  .usage-fill { height: 100%; border-radius: 999px; background: var(--badge-success-fg, #1f6b3a); transition: width 180ms ease-out; }
   .foot { margin: 16px 0 0; color: var(--text-tertiary, #8a8a86); font-size: 12px; }
 </style>
 </head>
@@ -102,6 +109,18 @@
     <button type="button" id="open-providers"></button>
   </div>
   <p class="help" id="providers-hint"></p>
+
+  <section class="section" id="usage-section" hidden>
+    <div class="section-head">
+      <div>
+        <div class="section-title" id="usage-title"></div>
+        <div class="section-status" id="usage-status" style="text-align: left;"></div>
+      </div>
+      <button type="button" id="usage-refresh"></button>
+    </div>
+    <div class="usage-bars" id="usage-bars"></div>
+    <p class="note" id="usage-note" hidden></p>
+  </section>
 
   <section class="section" id="path-section">
     <div class="section-head">

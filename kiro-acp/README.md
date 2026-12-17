@@ -23,14 +23,16 @@ Cancelling a streaming reply produced the ACP result `stopReason: cancelled`, co
 
 - macOS, Cindy 0.1.160 and Kiro CLI 3.8.2. An existing Cindy task selected `claude-opus-5.5`. The matching Kiro session recorded that model and four successful turns. A separate local ACP run verified the persisted model ID after switching to `deepseek-3.2`.
 - Settings support model discovery, sign-in detection and a manual refresh. The available models depend on the local CLI and account.
-- Local workspaces are supported. Remote and cross-account shared workspaces are rejected at startup. Windows, Linux, API key authentication and full Kiro mode mapping still need verification.
+- Local workspaces and remote workspaces (`--cindy-remote-workspace`, via an isolated `cindy-remote` Kiro agent that disables local built-in tools and only exposes attached Cindy remote MCP tools) are supported. Cross-account guest and host-tools-only workspaces remain rejected at startup.
+- Credits & quota polling (`usage` / `usageDetail`), live context usage ring (`usage_update` for both ACP V2 and V3), and native `/compact` are supported.
+- Leaked tool-call XML fragments emitted by experimental models are stripped from streamed text and recovered automatically once per turn; transient ACP errors are retried with backoff.
 
 ## How It Works
 
-- `kiro-acp.js` — Legacy Kiro sessions expose a model catalog in `models`. The relay presents it to Cindy as a model configuration option and translates model selections to `session/set_model`, preserving Kiro’s success or error reply. Native configuration options pass through. A session with no catalog after the discovery window reports an error.
-- `worker.js` + `resolve-kiro.js` + `kiro-models.js` detect `kiro-cli`, verify version and login status, and probe available models, reasoning levels, and working modes over ACP (without sending any prompt). The probe follows Kiro's asynchronous `config_option_update`, reads per-model effort metadata, and deletes its temporary session so it does not clutter `kiro-cli`'s session list.
-- `main.js` publishes engine metadata to Cindy via `PUT /harnesses` and handles `harnesses-refresh-requested` refreshes.
-- Remote and shared workspaces are currently fail-closed until Kiro CLI tool-isolation flags are verified.
+- `kiro-acp.js` + `bridge.js` — Bridges ACP JSON-RPC between Cindy and `kiro-cli` across both V2 and V3 engines: merges inline or asynchronous model catalogs, maps `vibe` mode to `default`, emits live `usage_update` progress from V3 `session_info_update` or V2 `_kiro.dev/metadata`, bridges `/compact` to `_kiro/session/compact`, filters leaked tool XML, retries transient prompt failures, and isolates `--cindy-remote-workspace` sessions in an ephemeral `cindy-remote` agent sandbox with `tools` locked to attached `@<mcp>` servers.
+- `worker.js` + `resolve-kiro.js` + `kiro-models.js` — Detect `kiro-cli`, verify version and login status, probe models/efforts/modes over ACP plus context-window and credit-multiplier metadata via `kiro-cli chat --list-models -f json` (without sending any prompt), and provide `usage` / `usageDetail` / `accountStatus` RPCs.
+- `main.js` — Publishes engine metadata (`reportsUsage`, `remoteWorkspace`, models, modes) to Cindy via `PUT /harnesses`, handles `harnesses-refresh-requested`, and bridges settings UI requests (`detect`, `path`, `usage`).
+- Guest (`--cindy-guest-workspace`) and host-tools-only (`--cindy-host-tools-only`) launches remain fail-closed at startup.
 
 ## Troubleshooting
 

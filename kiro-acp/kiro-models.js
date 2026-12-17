@@ -18,12 +18,22 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { killTree, resolveKiroLaunchChoice, spawnKiro } = require('./resolve-kiro.js');
+const {
+  classifyModelGroup,
+  formatContextShort,
+  killTree,
+  parseListModelsJson,
+  resolveKiroLaunchChoice,
+  runKiroCommand,
+  spawnKiro,
+  writeModelCatalogCache,
+} = require('./resolve-kiro.js');
 
 const PROBE_FOLDER = 'cindy-kiro-model-list';
 const REQUEST_TIMEOUT_MS = 30_000;
 const PROBE_TIMEOUT_MS = 60_000;
 const MODEL_UPDATE_WAIT_MS = 6_000;
+const CLI_CATALOG_TIMEOUT_MS = 10_000;
 const STOP_GRACE_MS = 3_000;
 const MAX_MODELS = 200;
 const MAX_TEXT = 200;
@@ -280,10 +290,61 @@ function connect(child, deadline, onNotification) {
   });
 }
 
+function formatEnrichedDescription(baseDesc, catalogEntry) {
+  const parts = [];
+  if (catalogEntry) {
+    const ctx = formatContextShort(catalogEntry.contextWindowTokens);
+    if (ctx) parts.push(`${ctx} ctx`);
+    if (typeof catalogEntry.rateMultiplier === 'number' && Number.isFinite(catalogEntry.rateMultiplier)) {
+      const rateStr = `${Number.isInteger(catalogEntry.rateMultiplier) ? catalogEntry.rateMultiplier : catalogEntry.rateMultiplier}x`;
+      const unit = catalogEntry.rateUnit ? ` ${catalogEntry.rateUnit}` : '';
+      parts.push(`${rateStr}${unit}`);
+    }
+  }
+  const cleanedBase = clean(baseDesc);
+  if (cleanedBase) parts.push(cleanedBase);
+  const joined = parts.join(' · ').trim();
+  return joined ? joined.slice(0, MAX_TEXT) : undefined;
+}
+
+async function fetchCliModelCatalog(kiroPath, options) {
+  try {
+    const res = await runKiroCommand(
+      kiroPath,
+      ['chat', '--list-models', '-f', 'json'],
+      CLI_CATALOG_TIMEOUT_MS,
+      {
+        cwd: (options && options.cwd) || probeFolder(),
+        env: options && options.env,
+        onSpawn: options && options.onSpawn,
+      },
+    );
+    if (!res.ok) return null;
+    const parsed = parseListModelsJson(res.stdout);
+    if (!parsed || parsed.models.length === 0) return null;
+    if (Object.keys(parsed.contextWindows).length > 0) {
+      writeModelCatalogCache(
+        {
+          updatedAt: Date.now(),
+          defaultModel: parsed.defaultModel,
+          contextWindows: parsed.contextWindows,
+        },
+        options,
+      );
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 async function listModels(params, options) {
   const kiroPath = (options && options.kiroPath) || resolveKiroLaunchChoice(options).path;
   if (!kiroPath) return { supported: false, reason: 'not-installed' };
   const cwd = (options && options.cwd) || probeFolder();
+  const cliCatalogPromise = options && options.skipCliCatalog
+    ? Promise.resolve(null)
+    : fetchCliModelCatalog(kiroPath, options);
   const child = spawnKiro(kiroPath, ['acp'], options);
   if (options && typeof options.onSpawn === 'function') options.onSpawn(child);
   child.stderr.resume();
@@ -406,6 +467,22 @@ async function listModels(params, options) {
     if (createdNew && sessionId && sessionCaps.delete) {
       const deleted = await call('session/delete', { sessionId }).then(() => true, () => false);
       if (deleted) deletedSession = true;
+    }
+
+    const cliCatalog = await cliCatalogPromise;
+    if (cliCatalog && Array.isArray(cliCatalog.models) && cliCatalog.models.length > 0) {
+      const catalogMap = new Map(cliCatalog.models.map((entry) => [entry.id, entry]));
+      for (const model of models) {
+        const entry = catalogMap.get(model.id);
+        if (entry) {
+          const enriched = formatEnrichedDescription(model.description, entry);
+          if (enriched) model.description = enriched;
+        }
+        if (!model.group) {
+          const grp = classifyModelGroup(model.id);
+          if (grp) model.group = grp;
+        }
+      }
     }
 
     return {
