@@ -103,21 +103,6 @@ function contentTypeFor(relPath) {
 // 与线上 server/shared/open-policy.js 保持一致（见 policy.cjs 与 test/parity.test.mjs）
 const sandboxSecurityHeaders = policy.openSecurityHeaders;
 
-function getLanAddresses() {
-  const ifaces = os.networkInterfaces();
-  const out = [];
-  for (const list of Object.values(ifaces)) {
-    for (const item of list || []) {
-      if (item.family === 'IPv4' && !item.internal) out.push(item.address);
-    }
-  }
-  out.sort((a, b) => {
-    const score = ip => (ip.startsWith('192.168.') ? 0 : ip.startsWith('10.') ? 1 : ip.startsWith('100.') ? 2 : 3);
-    return score(a) - score(b);
-  });
-  return out;
-}
-
 function readJsonSafe(filePath) {
   try {
     return JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -157,19 +142,25 @@ function resolveGameDir(workdir, dirArg, { allowEmptyTarget = false } = {}) {
     if (!allowEmptyTarget && !fs.existsSync(target)) throw new Error(`找不到游戏目录：${dirArg}`);
     return target;
   }
-  const root = path.resolve(workdir || process.cwd());
+  const root = fs.realpathSync(workdir || process.cwd());
+  const inside = target => {
+    const rel = path.relative(root, target);
+    return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`);
+  };
   if (dirArg && String(dirArg).trim()) {
     const target = path.resolve(root, String(dirArg).trim());
-    // 工作区路径里有软链接（比如 macOS 的 /tmp）时，按真实路径再比一次
-    const real = x => { try { return fs.realpathSync(x); } catch { return x; } };
-    const inside = (r, t) => t === r || t.startsWith(r + path.sep);
-    if (!inside(real(root), real(target)) && !(allowEmptyTarget && !fs.existsSync(target) && inside(root, target))) {
+    let parent = target;
+    if (allowEmptyTarget) {
+      // 初始化可以创建新目录，但不能借尚不存在的子目录穿过已有链接。
+      while (!fs.lstatSync(parent, { throwIfNoEntry: false }) && path.dirname(parent) !== parent) parent = path.dirname(parent);
+    }
+    let resolved;
+    try { resolved = path.resolve(fs.realpathSync(parent), path.relative(parent, target)); }
+    catch { throw new Error(`找不到游戏目录：${dirArg}`); }
+    if (!inside(resolved)) {
       throw new Error(`目录越界：${dirArg} 不在当前工作区内`);
     }
-    if (!allowEmptyTarget && !fs.existsSync(target)) {
-      throw new Error(`找不到游戏目录：${dirArg}`);
-    }
-    return target;
+    return resolved;
   }
   if (allowEmptyTarget) return root;
 
@@ -179,13 +170,17 @@ function resolveGameDir(workdir, dirArg, { allowEmptyTarget = false } = {}) {
   const candidates = [];
   const scanDir = base => {
     let entries;
-    try { entries = fs.readdirSync(base, { withFileTypes: true }); } catch { return; }
+    try {
+      base = fs.realpathSync(base);
+      if (!inside(base)) return;
+      entries = fs.readdirSync(base, { withFileTypes: true });
+    } catch { return; }
     for (const ent of entries) {
       if (!ent.isDirectory() || ent.name.startsWith('.') || ent.name === 'node_modules' || ent.name === '_template') continue;
-      const cfg = path.join(base, ent.name, 'game.json');
-      if (fs.existsSync(cfg)) {
-        try { candidates.push({ dir: path.join(base, ent.name), mtime: fs.statSync(cfg).mtimeMs }); } catch {}
-      }
+      try {
+        const dir = fs.realpathSync(path.join(base, ent.name));
+        if (inside(dir)) candidates.push({ dir, mtime: fs.statSync(path.join(dir, 'game.json')).mtimeMs });
+      } catch {}
     }
   };
   scanDir(root);
@@ -354,9 +349,9 @@ function listenServer(server, port, host) {
 async function listenPair(shellSrv, contentSrv, startPort = 8792) {
   for (let p = startPort, tries = 0; tries < 40; p += 2, tries++) {
     try {
-      const a = await listenServer(shellSrv, p, '0.0.0.0');
+      const a = await listenServer(shellSrv, p, '127.0.0.1');
       try {
-        const b = await listenServer(contentSrv, p + 1, '0.0.0.0');
+        const b = await listenServer(contentSrv, p + 1, '127.0.0.1');
         return [a, b];
       } catch (e) {
         await new Promise(r => shellSrv.close(r));
@@ -445,11 +440,15 @@ async function ensureStudioServer(gameDir) {
     const local = req.socket.remoteAddress === '127.0.0.1';
 
     if (readOnly && url.pathname === '/_studio/feed') {
+      if (!local || (host !== `localhost:${shellPort}` && host !== `127.0.0.1:${shellPort}`)) {
+        res.writeHead(403).end('Forbidden');
+        return;
+      }
       if (host === `localhost:${shellPort}`) {
         res.writeHead(302, { Location: `http://127.0.0.1:${shellPort}/_studio/feed${url.search}` }).end();
         return;
       }
-      await serveFeed(req, res, url, 'sandbox', `http://${url.hostname}:${contentPort}/game/dev/index.html`);
+      await serveFeed(req, res, url, 'sandbox', `http://127.0.0.1:${contentPort}/game/dev/index.html`);
       return;
     }
 
@@ -557,24 +556,12 @@ async function ensureStudioServer(gameDir) {
 
     if (url.pathname === '/_studio/api/info') {
       const meta = readGameMeta();
-      const lan = getLanAddresses();
-      const phoneUrl = lan.length
-        ? `http://${lan[0]}:${shellPort}/_studio/feed?mode=sandbox`
-        : `http://127.0.0.1:${shellPort}/_studio/feed?mode=sandbox`;
-      let qrDataUrl = '';
-      try {
-        const png = renderQrPng(phoneUrl, { scale: 6, margin: 2 });
-        qrDataUrl = `data:image/png;base64,${png.toString('base64')}`;
-      } catch {}
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify({
         gameId: meta.id,
         title: meta.title,
         dir: key,
         studioUrl: `http://localhost:${shellPort}/_studio/`,
-        phoneUrl,
-        lanAddresses: lan,
-        qrDataUrl,
       }));
       return;
     }
@@ -621,11 +608,13 @@ async function ensureStudioServer(gameDir) {
 
   // 双源隔离内容服：与线上 games.tap.dev 同款安全响应头与 CSP
   const contentSrv = http.createServer(async (req, res) => {
-    const hostHdr = req.headers.host || `127.0.0.1:${contentPort}`;
-    const hostName = hostHdr.split(':')[0] || '127.0.0.1';
-    const prefix = `http://${hostHdr}/game/dev/`;
+    const contentHost = `127.0.0.1:${contentPort}`;
+    if (req.socket.remoteAddress !== '127.0.0.1' || req.headers.host !== contentHost) {
+      res.writeHead(403).end('Forbidden');
+      return;
+    }
+    const prefix = `http://${contentHost}/game/dev/`;
     const parents = [`http://localhost:${shellPort}`, `http://127.0.0.1:${shellPort}`];
-    if (hostName !== '127.0.0.1' && hostName !== 'localhost') parents.push(`http://${hostName}:${shellPort}`);
     const sec = sandboxSecurityHeaders(prefix, parents);
 
     if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -634,15 +623,11 @@ async function ensureStudioServer(gameDir) {
       return;
     }
     let url;
-    try { url = new URL(req.url, `http://${hostHdr}`); } catch { res.writeHead(400).end(); return; }
+    try { url = new URL(req.url, `http://${contentHost}`); } catch { res.writeHead(400).end(); return; }
     // SDK v2 的游戏和模拟外壳需要同源，但这里是内容端口，与工作台管理页面隔离。
     const mockFeed = url.pathname === '/_studio/feed' && url.searchParams.get('mode') === 'mock-sdk';
     const mockGame = url.pathname.startsWith('/game-sameorigin/');
     const mockI18n = url.pathname === '/sdk/i18n.js';
-    if ((mockFeed || mockGame || mockI18n) && (req.socket.remoteAddress !== '127.0.0.1' || hostHdr !== `127.0.0.1:${contentPort}`)) {
-      res.writeHead(403).end('Forbidden');
-      return;
-    }
     if (mockFeed) {
       await serveFeed(req, res, url, 'mock-sdk', '/game-sameorigin/index.html');
       return;
@@ -786,10 +771,6 @@ async function handlePreviewStart(params) {
   const preset = params.preset || 'iphone';
   const runtimeMode = params.runtimeMode === 'mock-sdk' ? 'mock-sdk' : 'sandbox';
   const studioUrl = `${srv.shellOrigin}/_studio/?view=${encodeURIComponent(view)}&preset=${encodeURIComponent(preset)}&mode=${encodeURIComponent(runtimeMode)}`;
-  const lan = getLanAddresses();
-  const phoneUrl = lan.length
-    ? `http://${lan[0]}:${srv.shellPort}/_studio/feed?mode=sandbox`
-    : `http://127.0.0.1:${srv.shellPort}/_studio/feed?mode=sandbox`;
   return {
     ok: true,
     gameDir: srv.gameDir,
@@ -801,10 +782,8 @@ async function handlePreviewStart(params) {
     studioUrl,
     wallUrl: `${srv.shellOrigin}/_studio/?view=wall&mode=${encodeURIComponent(runtimeMode)}`,
     mockSdkUrl: `${srv.shellOrigin}/_studio/?view=${encodeURIComponent(view)}&preset=${encodeURIComponent(preset)}&mode=mock-sdk`,
-    phoneUrl,
     // 宿主在电脑上取文件，用 127.0.0.1（localhost 可能先解析到 ::1，而服务只监听 IPv4）
     mobilePreviewUrl: `http://127.0.0.1:${srv.shellPort}/_m/index.html`,
-    lanAddresses: lan,
     phoneHint: '用户在手机上时，请他点预览卡片上的「在手机上试玩」：Cindy 会经自己的通道把游戏传到手机打开，不需要同一网络，也不用扫码。不要让用户扫码或手动输入本机地址。',
   };
 }

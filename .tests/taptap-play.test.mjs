@@ -297,7 +297,34 @@ test('首次发布在建档后断线时返回结果未知并提示回查', async
   }
 });
 
-test('Studio 的管理请求受保护，手机试玩和两种工作台预览可用', async () => {
+test('自动发现和初始化都拒绝越过工作区的游戏目录', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-workspace-'));
+  const workdir = path.join(tmp, 'workspace');
+  const external = path.join(tmp, 'external', 'demo');
+  fs.mkdirSync(workdir);
+  fs.mkdirSync(external, { recursive: true });
+  fs.writeFileSync(path.join(external, 'game.json'), '{"title":"External game"}');
+  fs.symlinkSync(path.dirname(external), path.join(workdir, 'games'), 'junction');
+  const worker = startWorker(tmp);
+  try {
+    const missing = await worker.request('preview/start', { workdir, requireGame: true });
+    assert.equal(missing.error, 'no_game');
+    await assert.rejects(worker.request('preview/start', { workdir, dir: 'games/demo' }), /目录越界/);
+    await assert.rejects(worker.request('game/init', { workdir, dir: 'games/new' }), /目录越界/);
+
+    fs.unlinkSync(path.join(workdir, 'games'));
+    const local = path.join(workdir, 'games', 'demo');
+    fs.mkdirSync(local, { recursive: true });
+    fs.writeFileSync(path.join(local, 'game.json'), '{"title":"Local game"}');
+    const preview = await worker.request('preview/start', { workdir, requireGame: true });
+    assert.equal(preview.gameDir, fs.realpathSync(local));
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Studio 仅监听回环，手机试玩和两种工作台预览可用', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-studio-'));
   const scaffold = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-studio-init-'));
   execFileSync(process.execPath, [path.join(PLUGIN, 'node', 'worker.cjs'), '__taptap_cli', scaffold, 'init', 'game', '--example', 'play'], { stdio: 'ignore' });
@@ -329,7 +356,17 @@ test('Studio 的管理请求受保护，手机试玩和两种工作台预览可�
     assert.equal(worker.messages.some(m => m.method === 'look/ask'), false);
     assert.equal((await fetch(look, { headers })).status, 200);
     assert.equal((await fetch(preview.mobilePreviewUrl)).status, 200);
+    const info = await fetch(origin + '/_studio/api/info', { headers }).then(response => response.json());
+    assert.equal(info.phoneUrl, undefined);
+    assert.equal(info.qrDataUrl, undefined);
     const [, content] = html.match(/const MOCK_ORIGIN = "([^"]+)"/);
+    const foreignHostStatus = await new Promise((resolve, reject) => {
+      http.get(content + '/game/dev/index.html', { headers: { Host: 'preview.example.test' } }, response => {
+        response.resume();
+        resolve(response.statusCode);
+      }).on('error', reject);
+    });
+    assert.equal(foreignHostStatus, 403);
     const file = 'notes.txt';
     fs.writeFileSync(path.join(tmp, file), 'local notes');
     const urls = [`${content}/game/dev/${file}`, `${content}/game-sameorigin/${file}`, new URL(file, preview.mobilePreviewUrl)];
@@ -361,6 +398,10 @@ test('Studio 的管理请求受保护，手机试玩和两种工作台预览可�
         });
         assert.deepEqual(errors, []);
       }
+      await tab.locator('#phoneBtn').click();
+      assert.match(await tab.locator('#phoneModal').innerText(), /Open the Cindy conversation on your phone/);
+      await tab.keyboard.press('Escape');
+      assert.equal(await tab.locator('#phoneModal').isVisible(), false);
       await tab.goto(preview.studioUrl + '&tab=look', { waitUntil: 'domcontentloaded' });
       const applied = tab.waitForResponse(r => r.url().endsWith('/_studio/api/look/apply'));
       await tab.locator('#lkApplyBtn').click();
@@ -540,7 +581,7 @@ test('协议卡继续发布时使用最初解析的目录，包括从 worker 恢
       if (method === 'game/publish') {
         return calls.filter(call => call.method === method).length === 1
           ? { ok: true, result: { error: 'terms_required', url: 'https://example.test/terms', gameDir: '/workspace/game-a' } }
-          : { ok: true, result: { ok: false, error: 'write_result_unknown', execution: 'unknown', message: '请先核对平台结果。' } };
+          : { ok: false, errorCode: 'TIMEOUT', message: 'Node 请求等待超时' };
       }
       if (method === 'card/save') saved.set(params.callId, params.state);
       if (method === 'card/delete') saved.delete(params.callId);
@@ -549,16 +590,56 @@ test('协议卡继续发布时使用最初解析的目录，包括从 worker 恢
     } },
   };
   vm.runInNewContext(plugin, { cindy });
-  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'terms', args: {} });
+  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'terms', args: { workdir: '/outside' } });
   vm.runInNewContext(plugin, { cindy });
   await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'terms' });
   const lastCard = messages.filter(msg => msg.type === 'card-update').at(-1);
   assert.match(lastCard.html, /待核对平台结果/);
   assert.doesNotMatch(lastCard.html, /retry_after_terms/);
+  vm.runInNewContext(plugin, { cindy });
   await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'terms' });
   const publish = calls.filter(req => req.method === 'game/publish');
   assert.equal(publish.length, 2);
+  assert.equal(publish[0].params.workdir, '/workspace');
+  assert.equal(publish[1].params.workdir, '/workspace');
   assert.equal(publish[1].params.dir, '/workspace/game-a');
+});
+
+test('回退的 RPC 中断会撤下确认按钮，已知未启动的写入仍返回未执行', async () => {
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const messages = [];
+  const snapshot = 'abcdef0123456789abcd';
+  let dispatch;
+  let writes = 0;
+  const cindy = {
+    request: async () => ({ ok: true, cwd: '/workspace', sessionId: 'session' }),
+    send: async msg => { messages.push(msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method, params }) => {
+      if (method !== 'game/manage') return { ok: true, result: {} };
+      if (params.action === 'recommend_reply') {
+        return { ok: false, errorCode: 'PROCESS_START_FAILED', message: 'Node 工作进程启动失败' };
+      }
+      if (params.confirm) {
+        writes++;
+        throw new Error('Node connection closed');
+      }
+      return { ok: true, result: { ok: true, preview: true, dir: '/workspace', effect: { to: snapshot, outcome: 'live_plain' } } };
+    } },
+  };
+  vm.runInNewContext(plugin, { cindy });
+  await dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'rollback', args: { action: 'rollback', snapshot } });
+  const confirm = { type: 'event', name: 'card-action', actionId: 'confirm_rollback', callId: 'rollback' };
+  await dispatch(confirm);
+  await dispatch(confirm);
+  assert.equal(writes, 1);
+  const card = messages.filter(msg => msg.type === 'card-update').at(-1);
+  assert.match(card.html, /待核对平台结果/);
+  assert.doesNotMatch(card.html, /confirm_rollback/);
+  await dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'reply', args: { action: 'recommend_reply' } });
+  const result = messages.find(msg => msg.type === 'tool-result' && msg.callId === 'reply');
+  assert.equal(result.result.execution, 'not_executed');
+  assert.equal(result.result.error, 'PROCESS_START_FAILED');
 });
 
 // 新服务端：下一步以 CLI 的 action 为准，意见逐条带 thread

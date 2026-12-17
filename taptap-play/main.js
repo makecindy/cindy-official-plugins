@@ -492,18 +492,53 @@ function renderGateCard(_kind, data, note) {
   });
 }
 
+const managedWriteChecks = new Map([
+  ['hide', 'status'],
+  ['show', 'status'],
+  ['publish_now', 'status'],
+  ['rollback', 'status'],
+  ['recommend_apply', 'recommend_status'],
+  ['recommend_reply', 'recommend_status'],
+  ['recommend_recheck', 'recommend_status'],
+  ['recommend_withdraw', 'recommend_status'],
+  ['recommend_leave', 'recommend_status'],
+  ['playtest_create', 'playtest'],
+  ['playtest_revoke', 'playtest'],
+  ['playtest_history', 'history'],
+]);
+
 async function nodeCall(method, params, callId, timeoutMs = 45000) {
   // 单次请求上限 120 秒；更长的（预审、发布）改成「有动静就续期」，worker 每 15 秒往 stderr 打一行
   const long = timeoutMs > 120000;
-  const resp = await cindy.node.request({
-    method,
-    params,
-    ...(callId ? { callId } : {}),
-    timeoutMs: long ? 60000 : timeoutMs,
-    ...(long ? { maxTotalMs: Math.min(timeoutMs, 900000) } : {}),
-  });
-  if (!resp.ok) throw new Error(resp.message || `Node RPC ${method} failed`);
-  return resp.result;
+  const rollbackPreview = params.action === 'rollback' && !params.confirm;
+  const check = method === 'game/publish' ? 'list / status'
+    : method === 'game/manage' && !rollbackPreview ? managedWriteChecks.get(params.action) : null;
+  let resp;
+  try {
+    resp = await cindy.node.request({
+      method,
+      params,
+      ...(callId ? { callId } : {}),
+      timeoutMs: long ? 60000 : timeoutMs,
+      ...(long ? { maxTotalMs: Math.min(timeoutMs, 900000) } : {}),
+    });
+  } catch (err) {
+    if (!check) throw err;
+  }
+  if (resp?.ok && (!check || resp.result != null)) return resp.result;
+  if (!check) throw new Error(resp?.message || `Node RPC ${method} failed`);
+  if (['INVALID_REQUEST', 'PROCESS_START_FAILED', 'RATE_LIMITED'].includes(resp?.errorCode)) {
+    return { ok: false, error: resp.errorCode, execution: 'not_executed', message: resp.message };
+  }
+  // 宿主等待超时或失去连接时，worker 可能已经向平台提交了写入。
+  const next = L(`先用 manage_game 的 ${check} 核对平台状态。`, `Check the platform state with manage_game (${check}) first.`);
+  return {
+    ok: false,
+    error: 'write_result_unknown',
+    execution: 'unknown',
+    message: L(`暂时无法确认平台是否已执行。${next}确认未执行后再重试。`, `The platform outcome is unconfirmed. ${next} Retry only after confirming the request was never applied.`),
+    next: [next],
+  };
 }
 
 async function replyResult(callId, ok, data, message) {
@@ -530,12 +565,12 @@ async function handleToolCall(msg) {
 
   try {
     if (tool === 'init_game') {
-      const r = await nodeCall('game/init', { workdir, ...args }, callId, 30000);
+      const r = await nodeCall('game/init', { ...args, workdir }, callId, 30000);
       return replyResult(callId, !!r.ok, r, r.message);
     }
 
     if (tool === 'preview_game') {
-      const r = await nodeCall('preview/start', { workdir, ...args }, callId, 20000);
+      const r = await nodeCall('preview/start', { ...args, workdir }, callId, 20000);
       if (r.gameDir && sessionId) lookSessions.set(r.gameDir, sessionId);
       // 同一任务里的同一款游戏只发一张卡。显式调用预览可以再次打开或切换右侧栏。
       if (args.openBrowser !== false) await openSidebar(r.studioUrl, sessionId);
@@ -597,22 +632,22 @@ async function handleToolCall(msg) {
     }
 
     if (tool === 'stop_preview') {
-      const r = await nodeCall('preview/stop', { workdir, ...args }, callId, 15000);
+      const r = await nodeCall('preview/stop', { ...args, workdir }, callId, 15000);
       return replyResult(callId, true, r);
     }
 
     if (tool === 'check_game') {
-      const r = await nodeCall('game/check', { workdir, ...args }, callId, 30000);
+      const r = await nodeCall('game/check', { ...args, workdir }, callId, 30000);
       return replyResult(callId, !!r.ok, r, r.message);
     }
 
     if (tool === 'verify_game') {
-      const r = await nodeCall('game/verify', { workdir, ...args }, callId, 360000);
+      const r = await nodeCall('game/verify', { ...args, workdir }, callId, 360000);
       return replyResult(callId, true, r);
     }
 
     if (tool === 'publish_game') {
-      const r = await nodeCall('game/publish', { workdir, ...args, followContext: { sessionId } }, callId, 330000);
+      const r = await nodeCall('game/publish', { ...args, workdir, followContext: { sessionId } }, callId, 330000);
       if (r.error === 'authorization_pending' && r.verifyUrl) {
         const qrUrl = null;
         cardState.set(callId, { kind: 'auth', retryTool: 'publish', data: r, qrUrl, workdir, args, sessionId });
@@ -642,7 +677,7 @@ async function handleToolCall(msg) {
     if (tool === 'manage_game') {
       // 立即上线没带 confirm：先查一次状态，能上线就出确认卡，作者在卡上点了才执行
       if (args.action === 'publish_now' && !args.confirm) {
-        const s0 = await nodeCall('game/manage', { workdir, ...args, action: 'status' }, callId, 60000);
+        const s0 = await nodeCall('game/manage', { ...args, workdir, action: 'status' }, callId, 60000);
         const g = s0.game || {};
         const cand = g.candidate || {};
         if (!g.canPublishNow || !cand.snapshot) {
@@ -655,7 +690,7 @@ async function handleToolCall(msg) {
       }
       const wait = args.action === 'recommend_status' ? Math.min(600, Math.max(0, Number(args.waitSeconds || 0))) : 0;
       const t = wait ? (wait + 90) * 1000 : args.action === 'recommend_apply' ? 120000 : 60000;
-      const r = await nodeCall('game/manage', { workdir, ...args, followContext: { sessionId, callId } }, callId, t);
+      const r = await nodeCall('game/manage', { ...args, workdir, followContext: { sessionId, callId } }, callId, t);
       if (args.action === 'recommend_apply' && r.error === 'unpublished_changes') {
         cardState.set(callId, { kind: 'gate-apply', data: r, workdir, sessionId, args });
         await sendCard(callId, renderGateCard('apply', r, ''));
@@ -694,7 +729,7 @@ function cardGameDir(st) {
 }
 
 function showUnconfirmedWrite(callId, result) {
-  cardState.delete(callId);
+  cardState.set(callId, { kind: 'write-unconfirmed' });
   return sendCard(callId, card({
     title: 'TapTap Play',
     status: 'waiting',
@@ -705,7 +740,7 @@ function showUnconfirmedWrite(callId, result) {
 
 // 授权或协议卡上点了「继续」：接着发布，卡片换成对应的下一步（协议 / 发布结果）
 async function continuePublish(callId, st, sessionId, doneNote) {
-  const r = await nodeCall('game/publish', { workdir: st.workdir, ...st.args, dir: cardGameDir(st), followContext: { sessionId: sessionId || st.sessionId } }, undefined, 330000);
+  const r = await nodeCall('game/publish', { ...st.args, workdir: st.workdir, dir: cardGameDir(st), followContext: { sessionId: sessionId || st.sessionId } }, undefined, 330000);
   if (r.error === 'terms_required' && r.url) {
     const was = st.kind;
     Object.assign(st, { kind: 'terms', data: r, url: r.url });
@@ -744,6 +779,10 @@ async function handleCardAction(msg) {
   }
   if (!st) {
     await ack('rejected', L('这张卡找不到原来的游戏，请重新打开对应游戏再操作。', 'The original game for this card could not be found. Reopen the intended game and try again.'));
+    return;
+  }
+  if (st.kind === 'write-unconfirmed') {
+    await ack('rejected', L('请先核对平台结果。', 'Check the platform outcome first.'));
     return;
   }
   if (mobilePageId && ['open_wall', 'open_single', 'open_mocksdk', 'open_studio'].includes(actionId)) {

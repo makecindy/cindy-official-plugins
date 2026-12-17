@@ -9,7 +9,6 @@ const ICON_PATHS = {
   grid: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>',
   safe: '<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><rect x="8" y="8" width="8" height="8" rx="1" stroke-dasharray="2 2"/>',
   rail: '<rect x="3.5" y="3.5" width="17" height="17" rx="2.5"/><circle cx="16" cy="10" r=".9" fill="currentColor"/><circle cx="16" cy="13.5" r=".9" fill="currentColor"/><circle cx="16" cy="17" r=".9" fill="currentColor"/>',
-  qr: '<rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1.2"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1.2"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1.2"/><path d="M14 14h2.5v2.5M20.5 14v.01M14 20.5h2.5M20.5 18v2.5h-.01"/>',
   panel: '<rect x="3.5" y="3.5" width="17" height="17" rx="2.5"/><path d="M14.5 3.5v17"/>',
   chevron: '<path d="m7 10 5 5 5-5"/>',
   play: '<path d="M7.5 5.2v13.6a.6.6 0 0 0 .9.5l10.6-6.8a.6.6 0 0 0 0-1L8.4 4.7a.6.6 0 0 0-.9.5z" fill="currentColor" stroke="none"/>',
@@ -341,13 +340,11 @@ function renderZh(studioToken, feedOrigin, mockOrigin) {
   .log-item.haptic .ts{color:var(--accent);}
   .empty{color:var(--fg3);font-size:11.5px;padding:4px 0;}
 
-  /* 弹窗（手机扫码） */
+  /* 手机试玩指引 */
   .modal-bg{position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.55);backdrop-filter:blur(2px);display:flex;align-items:center;justify-content:center;padding:16px;}
   .modal{width:min(320px,100%);background:var(--panel);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:12px;box-shadow:0 0 0 1px var(--line2),0 24px 60px rgba(0,0,0,.5);}
   .modal .card-head strong{text-transform:none;letter-spacing:0;font-size:13px;color:var(--fg);}
-  .qr-box{background:#fff;padding:10px;border-radius:8px;align-self:center;}
-  .qr-box img{display:block;width:172px;height:172px;}
-  .url{font-family:var(--mono);font-size:10.5px;word-break:break-all;color:var(--fg2);padding:8px 10px;border-radius:6px;background:var(--well);box-shadow:inset 0 0 0 1px var(--line);}
+  .modal .hint{color:var(--fg2);}
 </style>
 </head>
 <body>
@@ -387,7 +384,7 @@ function renderZh(studioToken, feedOrigin, mockOrigin) {
     <button id="safeBtn" class="ibtn" type="button" title="安全区参考线">${icon('safe')}</button>
     <button id="railBtn" class="ibtn on" type="button" title="信息流右侧浮栏">${icon('rail')}</button>
     <button id="langBtn" class="ibtn txt" type="button" title="切换中 / 英文态">中</button>
-    <button id="phoneBtn" class="ibtn" type="button" title="手机扫码真机预览">${icon('qr')}</button>
+    <button id="phoneBtn" class="ibtn" type="button" title="在手机上试玩">${icon('phone')}</button>
     <span class="vsep"></span>
     <button id="drawerBtn" class="ibtn on" type="button" title="检查器面板">${icon('panel')}</button>
   </div>
@@ -651,15 +648,13 @@ function renderZh(studioToken, feedOrigin, mockOrigin) {
   </div>
 </footer>
 
-<div class="modal-bg" id="qrModal" hidden>
+<div class="modal-bg" id="phoneModal" hidden>
   <div class="modal">
     <div class="card-head">
       <strong>手机真机预览</strong>
-      <button class="mini icon" id="closeQrBtn" type="button" aria-label="关闭">${icon('x', 14)}</button>
+      <button class="mini icon" id="closePhoneBtn" type="button" aria-label="关闭">${icon('x', 14)}</button>
     </div>
-    <div class="hint">手机与本机在同一 Wi-Fi 或 Tailscale 下扫码即可试玩，改动会自动热重载。</div>
-    <div class="qr-box"><img id="qrImg" alt="QR Code"></div>
-    <div class="url" id="qrUrlText"></div>
+    <div class="hint">打开手机上的 Cindy 对话，点预览卡片上的手机试玩按钮。</div>
   </div>
 </div>
 
@@ -1136,18 +1131,11 @@ el('logFilters').addEventListener('click', e => {
   renderLogs();
 });
 
-// 手机扫码
-el('phoneBtn').onclick = async () => {
-  el('qrModal').hidden = false;
-  try {
-    const info = await studioApi('/_studio/api/info').then(r => r.json());
-    el('qrImg').src = info.qrDataUrl || '';
-    el('qrUrlText').textContent = info.phoneUrl || location.origin;
-  } catch {}
-};
-el('closeQrBtn').onclick = () => { el('qrModal').hidden = true; };
-el('qrModal').onclick = e => { if (e.target === el('qrModal')) el('qrModal').hidden = true; };
-document.addEventListener('keydown', e => { if (e.key === 'Escape') el('qrModal').hidden = true; });
+// 试玩由手机端 Cindy 的预览卡片发起。
+el('phoneBtn').onclick = () => { el('phoneModal').hidden = false; };
+el('closePhoneBtn').onclick = () => { el('phoneModal').hidden = true; };
+el('phoneModal').onclick = e => { if (e.target === el('phoneModal')) el('phoneModal').hidden = true; };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') el('phoneModal').hidden = true; });
 
 // SSE 热重载
 try {

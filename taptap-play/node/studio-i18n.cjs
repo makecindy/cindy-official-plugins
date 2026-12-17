@@ -33,7 +33,7 @@ const PAIRS = [
   ['安全区参考线', 'Safe-area guides'],
   ['信息流右侧浮栏', 'Feed side rail'],
   ['切换中 / 英文态', 'Switch the game between Chinese and English'],
-  ['手机扫码真机预览', 'Preview on your phone'],
+  ['在手机上试玩', 'Try it on your phone'],
   ['检查器面板', 'Inspector panel'],
   ['打开虚拟 Play Hub', 'Open the virtual Play Hub'],
   ['打开 Hub', 'Open Hub'],
@@ -50,7 +50,7 @@ const PAIRS = [
   ['放大到单屏', 'Show single size'],
   ['评审 5 尺寸', '5 review sizes'],
   ['手机真机预览', 'Preview on your phone'],
-  ['手机与本机在同一 Wi-Fi 或 Tailscale 下扫码即可试玩，改动会自动热重载。', 'Scan with a phone on the same Wi-Fi or Tailscale network to play. Changes reload automatically.'],
+  ['打开手机上的 Cindy 对话，点预览卡片上的手机试玩按钮。', 'Open the Cindy conversation on your phone and use the phone preview button on the card.'],
 
   ['<span>开放<span class="lbl-long">发布</span></span>', '<span>Open<span class="lbl-long"> publishing</span></span>'],
   // 自检
