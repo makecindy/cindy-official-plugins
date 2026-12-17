@@ -8,6 +8,7 @@
 // - 查询失败：exit 2 不报 CINDY_PRECHECK_OK，按次数退避；跟进记录没了或目录不在：exit 1 让这一轮记失败
 // 输出会原样附在叫醒 AI 的提示里（宿主标为不可信数据），所以这里只写状态，不写指令。
 
+const { randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -50,7 +51,7 @@ async function runGate({ gameId, store = F.createStore(), runCli = spawnCli, now
   const rec = store.get(gameId);
   if (!rec) return { exit: 1, lines: [`TapTap Play 插件里没有 ${gameId} 的跟进记录（跟进已停止）。这条自动化可以删掉。`] };
   // 已结束：自动化应该已经删了，一天后再看；正在开启、暂停（刚点继续时自动化可能先跑一轮）：一分钟后再看
-  if (rec.state !== 'active' && !observeOnly) {
+  if (rec.state !== 'active' && (!observeOnly || ack)) {
     const ended = rec.state === 'ended';
     return { exit: 2, lines: [`《${rec.title || gameId}》的跟进${ended ? '已结束' : rec.state === 'paused' ? '已暂停' : '还没开好'}。`, OK, nextAt(ended ? 24 * 60 * 60 * 1000 : 60 * 1000)] };
   }
@@ -91,12 +92,13 @@ async function runGate({ gameId, store = F.createStore(), runCli = spawnCli, now
       : rv && st.application ? { application: st.application } : null;
     obs = F.observe(st, result);
     ({ wake, gate } = F.decide(obs, prev, current, now, { observeOnly, ack }));
+    gate.observationId = randomUUID();
     store.putGate(gameId, { ...gate, followStartedAt });
   } finally {
     release();
   }
   const title = obs.title || rec.title || gameId;
-  if (!wake) return { exit: 2, lines: [`《${title}》：${obs.phase}，这一轮不用处理。`, OK, nextAt(F.nextCheckMs(obs, gate.lastWake, now))] };
+  if (!wake) return { exit: 2, observationId: gate.observationId, autoFix: current.autoFix !== false, lines: [`《${title}》：${obs.phase}，这一轮不用处理。`, OK, nextAt(F.nextCheckMs(obs, gate.lastWake, now))] };
   const r = obs.review;
   const summary = {
     gameId, gameDir: rec.gameDir, title, phase: obs.phase, wake, autoFix: current.autoFix !== false,

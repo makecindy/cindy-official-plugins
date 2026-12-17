@@ -308,10 +308,20 @@ test('发布和跟进查询互相让：插件发布时前置检查跳过这一�
   const worker = startWorker(tmp, stub);
   try {
     const release = F.holdLock(F.dirLock(path.join(tmp, 'follow'), fs.realpathSync(game)));
+    const status = worker.request('game/manage', { action: 'status', workdir: game, dir: '.' });
+    let returned = false;
+    status.then(() => { returned = true; });
+    await new Promise(r => setTimeout(r, 800));
+    assert.equal(returned, false, '状态查询等待已在运行的操作');
+    assert.equal(fs.existsSync(marker), false);
+    release();
+    assert.equal((await status).error, 'stub');
+    const blockingCheck = F.holdLock(F.dirLock(path.join(tmp, 'follow'), fs.realpathSync(game)));
+    fs.unlinkSync(marker);
     const publish = worker.request('game/publish', { workdir: game, dir: '.', waitSeconds: 0 });
     await new Promise(r => setTimeout(r, 800));
     assert.equal(fs.existsSync(marker), false, '前置检查还在查，发布先等');
-    release();
+    blockingCheck();
     await publish;
     assert.equal(fs.existsSync(marker), true);
   } finally {
@@ -1301,7 +1311,7 @@ test('尺寸与安全区和 dev/check-game.cjs 一致', { skip: NEEDS_REPO || (!
 // 发布等完 60 秒检查还没出结果：插件在后台接着查同一份快照，出结果后把卡片改成最终状态
 
 // main.js + 真 worker（跟进记录在临时目录）+ 假的 cindy_scheduler。CLI 是桩：读同目录的 status.json / review.json
-function followHarness({ scheduler = true, legacy } = {}) {
+function followHarness({ scheduler = true, legacy, loseCreateReceipt = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-follow-main-'));
   const gameDir = path.join(tmp, 'game');
   fs.mkdirSync(gameDir);
@@ -1329,7 +1339,11 @@ function followHarness({ scheduler = true, legacy } = {}) {
     assert.equal(server, 'cindy_scheduler');
     sched.push({ tool, args });
     let data = null;
-    if (tool === 'schedule_create') { data = { id: `sch-${rows.size + 1}`, status: 'active', ...args }; rows.set(data.id, data); }
+    if (tool === 'schedule_create') {
+      data = { id: `sch-${rows.size + 1}`, status: 'active', ...args };
+      rows.set(data.id, data);
+      if (loseCreateReceipt) { loseCreateReceipt = false; throw new Error('lost create receipt'); }
+    } else if (tool === 'schedule_list') data = [...rows.values()];
     else if (tool === 'schedule_get') data = rows.get(args.id) || null;
     else if (tool === 'schedule_pause') { rows.get(args.id).status = 'paused'; data = rows.get(args.id); }
     else if (tool === 'schedule_resume') { rows.get(args.id).status = 'active'; data = rows.get(args.id); }
@@ -1655,6 +1669,64 @@ test('作品卡：发布检查没通过列出原因并去掉测试链接；转�
     assert.equal(m.store.get(GID).state, 'active');
     assert.match(m.card('pub').html, /人工审核中/);
   } finally { await m.close(); }
+});
+
+test('暂停、停止或查询失败后，follow_status 只展示缓存，不按旧意见自动发布', async () => {
+  for (const mode of ['paused', 'ended', 'error', 'busy']) {
+    const h = followHarness();
+    let release;
+    try {
+      h.setStatus(st('passed', { live: true, app: 'changes_requested' }), discuss('needs_changes', 'fix', 1));
+      await h.publish('pub');
+      assert.equal(h.store.gate(GID).obs.phase, 'needs_changes');
+      if (mode === 'paused') await h.click('pub', 'gc:pause');
+      if (mode === 'ended') await h.call('manage_game', 'stop', { action: 'follow_stop' });
+      if (mode === 'error') h.setStatus({ ok: false, error: 'network_error' });
+      if (mode === 'busy') release = F.holdLock(F.dirLock(h.store.dir, fs.realpathSync(h.gameDir)));
+      const result = (await h.call('manage_game', 'status', { action: 'follow_status' })).result;
+      assert.equal(result.phase, 'needs_changes', mode);
+      assert.equal(result.todo, 'wait', mode);
+      assert.equal(result.event, undefined, mode);
+      assert.doesNotMatch(result.instructions, /直接用 publish_game/, mode);
+    } finally { release?.(); await h.close(); }
+  }
+});
+
+test('暂停发生在查询成功之后，follow_status 返回时收回自动修改指令', async () => {
+  const h = followHarness();
+  try {
+    h.setStatus(st('passed', { live: true, app: 'changes_requested' }), discuss('needs_changes', 'fix', 1));
+    await h.publish('pub');
+    const { release, sending } = h.holdNextCardSend();
+    const status = h.call('manage_game', 'pub', { action: 'follow_status' });
+    try {
+      await sending;
+      const pause = h.click('pub', 'gc:pause');
+      for (let tries = 0; tries < 100 && h.store.get(GID).state !== 'paused'; tries++) {
+        await new Promise(r => setTimeout(r, 5));
+      }
+      assert.equal(h.store.get(GID).state, 'paused');
+      release();
+      await pause;
+    } finally { release(); }
+    assert.equal((await status).result.todo, 'wait');
+  } finally { await h.close(); }
+});
+
+test('迁移时已创建自动化但回执丢失，重试接续同一条自动化', async () => {
+  const h = followHarness({
+    legacy: gameDir => ({ old: { gameDir, gameId: GID, title: '作品', sessionId: 'sess', active: true } }),
+    loseCreateReceipt: true,
+  });
+  try {
+    await h.runTimers();
+    assert.equal(h.store.get(GID).state, 'failed');
+    assert.equal(h.rows.size, 1);
+    await h.call('manage_game', 'retry', { action: 'follow_start' });
+    assert.equal(h.store.get(GID).state, 'active');
+    assert.equal(h.store.get(GID).scheduleId, 'sch-1');
+    assert.equal(h.sched.filter(s => s.tool === 'schedule_create').length, 1);
+  } finally { await h.close(); }
 });
 
 test('自动修改到了上限：follow_status 让 AI 停下交给作者，不说成作者关了自动修改', async () => {

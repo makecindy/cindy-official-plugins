@@ -931,6 +931,7 @@ function writePluginState(patch) {
 const FOLLOW_DIR = process.env.TAPTAP_PLAY_FOLLOW_DIR
   || (process.env.TAPTAP_PLAY_STATE_FILE ? path.join(path.dirname(STATE_FILE), 'follow') : follow.defaultFollowDir());
 const followStore = follow.createStore(FOLLOW_DIR);
+const followStarts = new Map();
 
 // 自动化的前置检查命令：随包的 play-gate.cjs，用户 PATH 上的 node 来跑。路径用双引号包起来；带引号、$ 等的路径不接
 function followHookCommand(gameId) {
@@ -1094,10 +1095,12 @@ async function handleVerify(params) {
 // 跟进查询和发布共用目录锁，前置检查和插件即时查询也走同一入口。
 async function handleFollowCheck(gameId, ack = false) {
   const r = await runGate({ gameId, store: followStore, observeOnly: true, ack, runCli: (args, o) => runCli(args, { ...o, timeoutMs: 45000 }) });
-  return { ok: r.exit !== 1, ...(r.busy ? { busy: true } : {}), message: r.exit === 1 ? r.lines.join(' ') : undefined, ...followOf(gameId) };
+  return { ok: r.exit !== 1, observationId: r.observationId, autoFix: r.autoFix, ...(r.busy ? { busy: true } : {}), message: r.exit === 1 ? r.lines.join(' ') : undefined, ...followOf(gameId) };
 }
 
-async function runProjectCli(args, options, waitMs = 0) {
+async function runProjectCli(args, options, budgetMs = options.timeoutMs, minimumCliMs = 15000) {
+  const startedAt = Date.now();
+  const waitMs = Math.min(120000, Math.max(0, budgetMs - minimumCliMs));
   const lock = follow.dirLock(FOLLOW_DIR, options.cwd);
   const deadline = Date.now() + waitMs;
   let release = follow.holdLock(lock);
@@ -1107,7 +1110,8 @@ async function runProjectCli(args, options, waitMs = 0) {
   }
   if (!release) return { ok: false, error: 'game_busy', execution: 'not_executed', message: '游戏正在发布或查询，这次操作没有执行，请稍后重试。' };
   try {
-    return await runCli(args, options);
+    const remaining = Math.min(options.timeoutMs, budgetMs - (Date.now() - startedAt));
+    return await runCli(args, { ...options, timeoutMs: remaining });
   } finally {
     release();
   }
@@ -1120,7 +1124,7 @@ async function handlePublish(params) {
   const args = ['publish', '.', '--wait', String(waitSec)];
   if (params.force) args.push('--force');
   const timeoutMs = (waitSec + 45) * 1000;
-  const res = await runProjectCli(args, { cwd: key, server: params.server, timeoutMs }, Math.min(120000, 325000 - timeoutMs));
+  const res = await runProjectCli(args, { cwd: key, server: params.server, timeoutMs }, 325000, timeoutMs);
   if (res.error === 'authorization_pending' && res.verifyUrl) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);
   }
@@ -1254,8 +1258,9 @@ async function handleManage(params) {
     default:
       throw new Error(`不支持的操作：${action}`);
   }
-  const run = ['status', 'recommend_leave'].includes(action) ? runProjectCli : runCli;
-  const res = await run(args, { cwd, server: params.server, timeoutMs });
+  const options = { cwd, server: params.server, timeoutMs };
+  const res = ['status', 'recommend_leave'].includes(action)
+    ? await runProjectCli(args, options, timeoutMs - 5000) : await runCli(args, options);
   if ((res.error === 'authorization_pending' || res.status === 'pending') && res.verifyUrl) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);
   }
@@ -1324,6 +1329,17 @@ rl.on('line', async line => {
       result = { ok: true, settings: p.patch ? (followStore.putSettings(p.patch), followStore.settings()) : followStore.settings() };
     } else if (req.method === 'follow/hook') {
       result = { ok: true, command: followHookCommand(p.gameId) };
+    } else if (req.method === 'follow/claim-start') {
+      if (!follow.GAME_ID_RE.test(String(p.gameId || ''))) throw new Error('不是游戏 ID');
+      const release = follow.holdLock(path.join(FOLLOW_DIR, 'starts', p.gameId));
+      const token = release ? crypto.randomUUID() : null;
+      if (token) followStarts.set(token, release);
+      result = { ok: true, token };
+    } else if (req.method === 'follow/release-start') {
+      const release = followStarts.get(p.token);
+      followStarts.delete(p.token);
+      if (release) release();
+      result = { ok: true };
     } else if (req.method === 'follow/legacy') {
       // 已迁移的游戏由新记录接管。保留旧记录，让中断的迁移下次还能继续。
       const old = readPluginState().follows || {};
@@ -1363,6 +1379,7 @@ watchFollows();
 
 function cleanup() {
   for (const s of [...studios.values()]) s.close();
+  for (const release of followStarts.values()) { try { release(); } catch {} }
 }
 rl.on('close', () => { cleanup(); process.exit(0); });
 process.once('SIGTERM', () => { cleanup(); process.exit(0); });

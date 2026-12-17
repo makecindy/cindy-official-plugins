@@ -651,8 +651,28 @@ async function deleteSchedule(id) {
   }
 }
 
+async function recoverSchedule(sessionId, command) {
+  const rows = await sched('schedule_list', {});
+  if (!Array.isArray(rows)) throw new Error('schedule_list');
+  const matches = rows.filter(item => item.recurring && item.targetSessionId === sessionId &&
+    item.preRunHook?.command === command && ['active', 'paused'].includes(item.status));
+  if (matches.length > 1) throw new Error(L('找到多条跟进自动化，请先在自动化中核对。', 'Several follow-up automations match. Check them in Automations.'));
+  return matches[0] || null;
+}
+
 // 开始（或重新开始）跟进：每款游戏只有一条自动化；换了任务就删掉旧的、绑到新任务
-function startFollow(input) { return serialFollow(input.gameId, () => startFollowNow(input)); }
+function startFollow(input) {
+  const { gameId } = input;
+  return serialFollow(gameId, async () => {
+    const { token } = await nodeCall('follow/claim-start', { gameId }, undefined, 10000);
+    if (!token) return (await followGet({ gameId })).follow || { state: 'starting' };
+    try {
+      return await startFollowNow(input);
+    } finally {
+      await nodeCall('follow/release-start', { token }, undefined, 10000).catch(() => {});
+    }
+  });
+}
 async function startFollowNow({ gameId, gameDir, title, url, server, sessionId, applicationId, automatic, previous, autoFix, cardId }) {
   const cur = await followGet({ gameId });
   const prev = cur.follow;
@@ -674,16 +694,24 @@ async function startFollowNow({ gameId, gameDir, title, url, server, sessionId, 
     let row = null;
     // 只有自动化确实不在了才新建；查询出错就算没开起来，免得一款游戏留下两条自动化
     if (rec.scheduleId) row = await sched('schedule_get', { id: rec.scheduleId }).catch(e => { if (isNotFound(e)) return null; throw e; });
-    if (row && row.targetSessionId && row.targetSessionId !== rec.sessionId) { await deleteSchedule(row.id); row = null; }
+    if (!row && (prev?.scheduleCommand || prev?.state === 'starting')) {
+      const command = prev.scheduleCommand || (await nodeCall('follow/hook', { gameId }, undefined, 10000)).command;
+      row = await recoverSchedule(prev.scheduleSessionId || prev.sessionId, command);
+    }
+    if (row && row.targetSessionId && row.targetSessionId !== rec.sessionId) {
+      await deleteSchedule(row.id);
+      row = null;
+    }
     if (!row) {
-      const { command } = await nodeCall('follow/hook', { gameId }, undefined, 10000);
-      row = await sched('schedule_create', scheduleInput(rec, command));
+      const hook = (await nodeCall('follow/hook', { gameId }, undefined, 10000)).command;
+      await followPut(gameId, { scheduleCommand: hook, scheduleSessionId: rec.sessionId });
+      row = await sched('schedule_create', scheduleInput(rec, hook));
     } else if (row.status === 'paused') {
       // 先记成跟进中再恢复：恢复时自动化可能马上补跑一轮
-      await followPut(gameId, { state: 'active', scheduleId: row.id });
+      await followPut(gameId, { state: 'active', scheduleId: row.id, scheduleCommand: null, scheduleSessionId: null });
       await sched('schedule_resume', { id: row.id });
     }
-    rec = await followPut(gameId, { state: 'active', scheduleId: row.id });
+    rec = await followPut(gameId, { state: 'active', scheduleId: row.id, scheduleCommand: null, scheduleSessionId: null });
   } catch (e) {
     rec = await followPut(gameId, { state: 'failed', error: L(`没能建跟进自动化：${e.message}`, `Could not create the follow-up automation: ${e.message}`) });
   }
@@ -694,8 +722,9 @@ function pauseFollow(rec) {
   return serialFollow(rec.gameId, async () => {
     const { follow: current } = await followGet({ gameId: rec.gameId });
     if (current?.state !== 'active') return current;
+    const paused = await followPut(rec.gameId, { state: 'paused' });
     if (current.scheduleId && hasScheduler()) await sched('schedule_pause', { id: current.scheduleId });
-    return followPut(rec.gameId, { state: 'paused' });
+    return paused;
   });
 }
 
@@ -707,8 +736,11 @@ function endFollow(rec, observedGate) {
         rec.scheduleId !== current.scheduleId || !gate?.obs?.final ||
         gate.obs.phase !== observedGate.obs.phase || gate.obs.snapshot !== observedGate.obs.snapshot ||
         gate.obs.review?.applicationId !== observedGate.obs.review?.applicationId)) return current;
-    await deleteSchedule(current.scheduleId);
-    return followPut(rec.gameId, { state: 'ended', scheduleId: null, endedAt: new Date().toISOString() });
+    await followPut(rec.gameId, { state: 'paused' });
+    const scheduleId = current.scheduleId || (current.scheduleCommand && hasScheduler()
+      ? (await recoverSchedule(current.scheduleSessionId || current.sessionId, current.scheduleCommand))?.id : null);
+    await deleteSchedule(scheduleId);
+    return followPut(rec.gameId, { state: 'ended', scheduleId: null, scheduleCommand: null, scheduleSessionId: null, endedAt: new Date().toISOString() });
   });
 }
 
@@ -954,15 +986,23 @@ async function handleFollowAction(callId, args, { workdir, sessionId }) {
     rec = await followPut(cur.gameId, { autoFix: args.autoFix !== false });
     return replyResult(callId, true, { ok: true, request: args.action, follow: followSummary(rec) });
   }
-  // follow_status：被跟进叫醒的一轮从这里开始。先看一眼最新状态，把作品卡挪到这里，再说这一轮要做什么
-  if (rec.state === 'active' || rec.state === 'paused') await followCheck(cur.gameId, { ack: true });
+  // 卡片可以展示旧状态，给 AI 的处理指令只从这次成功的查询生成。
+  const checked = rec.state === 'active' && rec.sessionId === sessionId
+    ? await followCheck(cur.gameId, { ack: true }) : null;
+  if (rec.sessionId === sessionId) await placeGameCard(callId, st);
+  else await showGameCard(callId, st);
   const fresh = await followGet({ gameId: cur.gameId });
   rec = fresh.follow || rec;
   const gate = fresh.gate;
-  await placeGameCard(callId, st);
   const o = gate?.obs || null;
-  const todo = followTodo(rec, gate);
-  let instructions = '没有需要做的事，跟进会继续。';
+  const activeHere = fresh.follow?.state === 'active' && rec.sessionId === sessionId;
+  const verified = activeHere && checked?.observationId && gate?.observationId === checked.observationId &&
+    !gate.errors && checked.autoFix === (rec.autoFix !== false) &&
+    rec.startedAt === checked.follow?.startedAt && rec.scheduleId === checked.follow?.scheduleId;
+  const todo = verified ? followTodo(rec, gate) : 'wait';
+  let instructions = !activeHere ? '当前任务的跟进未开启。按卡片查看状态，等作者决定。'
+    : !verified ? '这次没能确认最新状态。请稍后重新查询，在确认前不要按缓存里的意见修改或发布。'
+    : '没有需要做的事，跟进会继续。';
   let event;
   if (todo === 'fix' && o) {
     const req = fixRequest(rec, o);
@@ -974,7 +1014,7 @@ async function handleFollowAction(callId, args, { workdir, sessionId }) {
     if (isFix(o)) event = fixRequest(rec, o).event;
   }
   // 走到终点了：这一轮汇报完，跟进自动化就可以删了
-  if (o?.final && rec.state === 'active') {
+  if (verified && o?.final) {
     try { rec = await endFollow(rec, gate); } catch {}
     await showGameCard(callId, st);
   }
