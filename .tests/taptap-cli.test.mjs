@@ -785,6 +785,34 @@ test('repeatable rank flags expand from arrays instead of JSON strings', async (
     '--os', 'android', '--os', 'ios',
     '--board', 'hot', '--board', 'management',
   ]);
+
+
+test('repeatable image gallery flags expand from arrays instead of JSON strings', async () => {
+  // The gallery work-series workflow passes ordered --frame briefs and
+  // --expected-file names as stringArray flags. Arrays must expand into one
+  // flag per item, not a single JSON-string argument.
+  const [reply] = await callWorker([
+    callTool('asset-library ai-image +plan', {
+      cli_path: fakeCli,
+      args: {
+        rule: 'image_gallery_work_series',
+        prompt: '港口探险手记',
+        frame: ['远景，抵达港口', '近景，发现地图'],
+        expected_file: ['01.png', '02.png'],
+      },
+    }),
+  ]);
+  assert.equal(reply.result.ok, true);
+  assert.deepEqual(reply.result.data.envelope.data.echo, [
+    'asset-library', 'ai-image', '+plan',
+    '--rule', 'image_gallery_work_series',
+    '--prompt', '港口探险手记',
+    '--frame', '远景，抵达港口',
+    '--frame', '近景，发现地图',
+    '--expected-file', '01.png',
+    '--expected-file', '02.png',
+  ]);
+});
 });
 
 test('development topic names do not require a local workdir', async () => {
