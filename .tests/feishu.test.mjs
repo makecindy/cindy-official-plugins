@@ -27,7 +27,6 @@ const HOOK = 'feishu-hook.cindy.app';
 // then drops them from the request); a user's own app must enable them, because Feishu rejects unknown scopes (20027).
 const MAIL_SCOPES = [
   'mail:user_mailbox:readonly',
-  'mail:user_mailbox',
   'mail:user_mailbox.message:readonly',
   'mail:user_mailbox.message.address:read',
   'mail:user_mailbox.message.body:read',
@@ -144,24 +143,22 @@ test('authorization is relayed by the Cindy server and ships no app credentials'
 
 test('the mailbox scopes are requested last and the scope string stays within what the relay accepts', () => {
   const scopes = secret.oauth.scopes;
-  assert.equal(scopes.length, 65);
-  assert.equal(new Set(scopes).size, 65);
+  assert.equal(scopes.length, 64);
+  assert.equal(new Set(scopes).size, 64);
   assert.equal(scopes[0], 'offline_access');
+  assert.ok(!scopes.includes('mail:user_mailbox'), 'app-only permissions cannot be requested in user OAuth');
   assert.deepEqual(scopes.slice(47), MAIL_SCOPES);
   assert.equal(scopes.slice(0, 47).some((scope) => scope.startsWith('mail:')), false, 'the 47 required scopes come first');
   // The authorization relay forwards the space-separated scope string only if it has this shape.
   assert.match(scopes.join(' '), /^[A-Za-z0-9_.: -]{1,4000}$/);
 });
 
-const userScopes = secret.oauth.scopes.filter((scope) => scope !== 'mail:user_mailbox');
-const scopeImport = { scopes: { tenant: [], user: userScopes } };
+const scopeImport = { scopes: { tenant: [], user: secret.oauth.scopes } };
 
-test('the own-app guide copies the user-compatible OAuth scopes as Feishu import JSON', async () => {
-  assert.equal(userScopes.length, 64);
-  assert.equal(userScopes.filter((scope) => scope.startsWith('mail:')).length, 17);
+test('the own-app guide copies exactly the requested OAuth scopes as Feishu import JSON', async () => {
   for (const [locale, button, guide] of [
-    ['zh-CN', '复制权限 JSON', /权限管理.*批量导入.*导入.*用户身份权限.*mail:user_mailbox.*20027/],
-    ['en', 'Copy scope JSON', /Permissions & Scopes.*Batch import.*Import.*user.*mail:user_mailbox.*20027/],
+    ['zh-CN', '复制权限 JSON', /权限管理.*批量导入.*导入.*用户身份权限.*邮箱.*20027/],
+    ['en', 'Copy scope JSON', /Permissions & Scopes.*Batch import.*Import.*user scopes.*mail.*20027/],
   ]) {
     const page = await openSettingsPage(locale);
     try {
