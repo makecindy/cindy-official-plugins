@@ -1,0 +1,5 @@
+{
+  "name": "AReaL Harness",
+  "description": "用本机 AReaL Harness 和 Cindy 的 OpenAI Chat Completions 连接执行任务。",
+  "whenToUse": "在兼容的模型旁选择 AReaL Harness 来运行本机任务。"
+}

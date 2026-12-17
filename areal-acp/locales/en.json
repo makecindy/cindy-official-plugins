@@ -1,0 +1,5 @@
+{
+  "name": "AReaL Harness",
+  "description": "Run local Cindy tasks with AReaL Harness and an OpenAI Chat Completions connection in Cindy.",
+  "whenToUse": "Choose AReaL Harness beside a compatible model for local tasks."
+}

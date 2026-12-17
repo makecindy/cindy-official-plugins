@@ -1,0 +1,5 @@
+{
+  "name": "AReaL Harness",
+  "description": "ローカルの AReaL Harness と Cindy の OpenAI Chat Completions 接続でタスクを実行します。",
+  "whenToUse": "対応モデルの横で AReaL Harness を選択し、ローカルタスクを実行します。"
+}

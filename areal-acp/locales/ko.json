@@ -1,0 +1,5 @@
+{
+  "name": "AReaL Harness",
+  "description": "로컬 AReaL Harness와 Cindy의 OpenAI Chat Completions 연결로 작업을 실행합니다.",
+  "whenToUse": "호환 모델 옆에서 AReaL Harness를 선택하여 로컬 작업을 실행합니다."
+}

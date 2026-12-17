@@ -45,6 +45,7 @@ permission gate.
 | --- | --- | --- | --- |
 | <img src="./cindy-antigravity-acp/icon.png" width="22" alt=""> | Antigravity | [`cindy-antigravity-acp`](./cindy-antigravity-acp) | Run Cindy tasks with the local agy CLI. Requires your own Google account. |
 | <img src="./dsh-acp/icon.png" width="22" alt=""> | DeepSeek Harness | [`dsh-acp`](./dsh-acp) | Run Cindy tasks with the local dsh CLI. Requires your own DeepSeek API key. |
+| <img src="./areal-acp/icon.png" width="22" alt=""> | AReaL Harness | [`areal-acp`](./areal-acp) | Run local Cindy tasks with AReaL Harness and an OpenAI Chat Completions connection in Cindy. |
 | <img src="./grok-acp/icon.png" width="22" alt=""> | Grok Harness | [`grok-acp`](./grok-acp) | Run Cindy tasks with the local official Grok CLI using your Cindy model providers and account pools. |
 | <img src="./kiro-acp/assets/icon.png" width="22" alt=""> | Kiro Harness for Cindy (Unofficial) | [`kiro-acp`](./kiro-acp) | Run local Cindy tasks with Kiro CLI on macOS. Requires your own Kiro account. |
 | <img src="./cindy-hooks/assets/icon.png" width="22" alt=""> | Cindy Hooks | [`cindy-hooks`](./cindy-hooks) | Asynchronously sends desktop lifecycle events to local commands on Windows, macOS and Linux for notifications, hardware and logs. Opt-in. |

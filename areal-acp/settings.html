@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AReaL Harness</title>
+<style>
+  :root { color-scheme: light dark }
+  body { margin: 16px; font: 13px/1.55 system-ui, sans-serif; color: var(--text-primary, CanvasText) }
+  header { display: flex; align-items: center; gap: 10px }
+  img { width: 30px; height: 30px }
+  h1 { font-size: 15px; flex: 1; margin: 0 }
+  button { font: inherit; border-radius: 7px; padding: 4px 10px; border: 1px solid GrayText; background: transparent; color: inherit; cursor: pointer }
+  p { margin: 12px 0 }
+  code { display: block; margin: 6px 0 12px; padding: 10px; overflow-wrap: anywhere; border-radius: 8px; background: var(--surface-chip, #8882); user-select: all }
+</style>
+<header><img src="icon.png" alt=""><h1>AReaL Harness</h1><button disabled></button></header>
+<p role="status"></p>
+<p id="guide"></p>
+<section id="install" hidden>
+  Homebrew · macOS arm64 / Linux x86_64
+  <code>brew install areal-project/tap/areal</code>
+  Linux x86_64 · GitHub Releases · glibc ≥ 2.35 · Bubblewrap
+  <code>https://github.com/areal-project/AReaL-Harness/releases/latest</code>
+</section>
+<script src="settings.js"></script>
+</html>

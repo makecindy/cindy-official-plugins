@@ -38,6 +38,7 @@
 | --- | --- | --- | --- |
 | <img src="./cindy-antigravity-acp/icon.png" width="22" alt=""> | Antigravity | [`cindy-antigravity-acp`](./cindy-antigravity-acp) | 通过本机 agy 执行 Cindy 任务，需自备 Google 账号。 |
 | <img src="./dsh-acp/icon.png" width="22" alt=""> | DeepSeek Harness | [`dsh-acp`](./dsh-acp) | 通过本机 dsh 执行 Cindy 任务，需自备 DeepSeek API Key。 |
+| <img src="./areal-acp/icon.png" width="22" alt=""> | AReaL Harness | [`areal-acp`](./areal-acp) | 用本机 AReaL Harness 和 Cindy 的 OpenAI Chat Completions 连接执行任务。 |
 | <img src="./grok-acp/icon.png" width="22" alt=""> | Grok Harness | [`grok-acp`](./grok-acp) | 通过本机官方 Grok CLI 执行 Cindy 任务，直接复用 Cindy 模型供应商与账号池。 |
 | <img src="./kiro-acp/assets/icon.png" width="22" alt=""> | Kiro Harness for Cindy (Unofficial) | [`kiro-acp`](./kiro-acp) | 在 macOS 上用本机 Kiro CLI 执行 Cindy 任务，需自备 Kiro 账号。 |
 | <img src="./cindy-hooks/assets/icon.png" width="22" alt=""> | Cindy Hooks · 全局事件通知 | [`cindy-hooks`](./cindy-hooks) | 在 Windows、macOS 和 Linux 上向本地命令异步投递生命周期事件，用于桌面通知、外设和日志。自选安装。 |

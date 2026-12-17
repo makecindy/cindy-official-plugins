@@ -15,6 +15,9 @@
     "kiro-acp": {
       "audience": { "emails": [] }
     },
+    "areal-acp": {
+      "audience": { "emails": [] }
+    },
     "grok-acp": {
       "audience": { "emails": [] }
     },

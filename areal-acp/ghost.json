@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 3,
+  "id": "areal-acp",
+  "name": "AReaL Harness",
+  "version": "0.1.0",
+  "author": "Sailfishc",
+  "minCindyVersion": "0.1.166",
+  "description": "Run local Cindy tasks with AReaL Harness and an OpenAI Chat Completions connection in Cindy.",
+  "whenToUse": "Choose AReaL Harness beside a compatible model for local tasks.",
+  "icon": "icon.png",
+  "entry": "main.js",
+  "launch": "resident",
+  "settingsHtml": "settings.html",
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "node": {
+    "entry": "worker.js",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "on-demand",
+    "entries": [
+      "areal-acp.js"
+    ]
+  },
+  "harnesses": [
+    {
+      "id": "areal",
+      "name": "AReaL Harness",
+      "description": "Run local Cindy tasks with AReaL Harness and an OpenAI Chat Completions connection in Cindy.",
+      "protocol": "acp",
+      "entry": "areal-acp.js",
+      "hostModelRouting": {
+        "protocols": [
+          "openai-chat"
+        ]
+      },
+      "locales": {
+        "zh-CN": {
+          "name": "AReaL Harness",
+          "description": "用本机 AReaL Harness 和 Cindy 的 OpenAI Chat Completions 连接执行任务。"
+        },
+        "ja": {
+          "name": "AReaL Harness",
+          "description": "ローカルの AReaL Harness と Cindy の OpenAI Chat Completions 接続でタスクを実行します。"
+        },
+        "ko": {
+          "name": "AReaL Harness",
+          "description": "로컬 AReaL Harness와 Cindy의 OpenAI Chat Completions 연결로 작업을 실행합니다."
+        }
+      }
+    }
+  ]
+}
