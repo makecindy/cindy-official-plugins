@@ -5,10 +5,10 @@
   "name": "TapTap Play Studio",
   "description": "Build, preview at TapTap Play review sizes, self-check with the taptap-play CLI, publish without Git, share test links, manage versions, follow recommendation reviews item by item, and read player comments and play data for your games.",
   "icon": "assets/icon.png",
-  "whenToUse": "Preview an HTML5 game at TapTap Play review sizes, run the optional self-check (taptap-play quality), publish without Git, share test links, compare or roll back versions, apply for recommendation and follow the review, or read your games' latest player comments and play data.",
-  "version": "0.8.0",
+  "whenToUse": "Create, preview, check, publish and manage TapTap Play games, versions, recommendations, comments and stats. Manage TapTap Play review servers as a repository administrator.",
+  "version": "0.9.0",
   "author": "zqchris",
-  "releaseNotes": "Phone previews load the shared language script for first-party games and reconnect to the correct game when reopening older cards. Updated Cindy clients show the game title and cover while loading and reuse unchanged assets.",
+  "releaseNotes": "Repository admins can request review fleet checks and confirmed single-node recovery in Cindy. Phone previews load the shared language script for first-party games and reconnect to the correct game when reopening older cards. Updated Cindy clients show the game title and cover while loading and reuse unchanged assets.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
@@ -459,6 +459,46 @@
         "required": [
           "action"
         ]
+      }
+    },
+    {
+      "name": "review_fleet",
+      "description": "Check the two TapTap Play review nodes or request one fixed maintenance action. GitHub Admin confirmation is required in the browser. Show the review link and check code, then use result in the same conversation. Never retry an unknown outcome.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "title": "Action",
+            "enum": [
+              "status",
+              "claim",
+              "takeover",
+              "drain",
+              "restart",
+              "rollback",
+              "resume",
+              "resolve",
+              "result"
+            ]
+          },
+          "role": {
+            "type": "string",
+            "title": "Node for a change",
+            "enum": [
+              "dual-a",
+              "dual-b"
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request ID for result"
+          }
+        }
       }
     }
   ],

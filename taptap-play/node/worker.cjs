@@ -1303,7 +1303,8 @@ rl.on('line', async line => {
   try {
     let result;
     const p = req.params || {};
-    if (req.method === 'card/save') {
+    if (req.method === 'fleet/request') result = await require('./fleet.cjs').request(p);
+    else if (req.method === 'card/save') {
       // 卡片状态落盘：插件更新、Cindy 重启后，旧卡上的按钮照样能用
       if (p.callId && p.state) {
         const cards = { ...(readPluginState().cards || {}) };
