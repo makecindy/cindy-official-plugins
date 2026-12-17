@@ -3446,7 +3446,7 @@ async function publish(dir, opts, ctx){
   if (!check.ok) throw new CliError('check_failed', { issues: check.issues });
   const files = check._files;
   const manifest = files.map(f => ({ path: f.path, sha256: f.sha256, bytes: f.bytes }));
-  const source = opts.wish ?? proj.wishId;
+  const source = opts.wish;
   if (source != null) {
     wishId(source);
     if (proj.wishId && proj.wishId !== source) throw new CliError('wish_locked');
@@ -7181,7 +7181,7 @@ async function run(argv, { onDevReady } = {}){
       const publish = r.wishId ? [
         'Preview the launch reply and the game for the creator. Get approval before publishing.',
         'taptap-play login --interact --start    (ask the creator to approve the link)',
-        'taptap-play publish --json --message "<approved reply>"    (replace the placeholder, then check status --json. The platform replies once when live.)',
+        'taptap-play publish --json --wish <approved wish ID> --message "<approved reply>"    (replace the placeholder, then check status --json. The platform replies once when live.)',
       ] : ['taptap-play publish'];
       if (flags.example) {
         r.next = [`cd ${rel}`, 'taptap-play dev    (the preview answers leaderboards, achievements, friend targets and rooms locally; open two windows to try a room)', 'taptap-play check    (shows the platform features read from game.json)', 'Change it into your own game, or keep it as a fixture. Read "Platform features" in the developer docs for what works before the platform side is deployed.', ...publish];

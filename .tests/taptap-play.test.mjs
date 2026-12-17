@@ -297,6 +297,53 @@ test('首次发布在建档后断线时返回结果未知并提示回查', async
   }
 });
 
+test('普通发布新建或更新作品时都不会登记项目里保存的愿望', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-publish-wish-'));
+  const cli = path.join(PLUGIN, 'node', 'taptap-play.mjs');
+  const game = { id: 'u-abcdefghjk', title: '发布测试' };
+  const snapshot = { id: 'aaaaaaaaaaaaaaaaaaaa', check: 'pending' };
+  const ops = [];
+  const server = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const { op } = JSON.parse(raw);
+    ops.push(op);
+    const result = {
+      'open.game.create': { game },
+      'open.push.begin': { push: 'fixture-push', missing: [] },
+      'open.push.commit': { game, snapshot },
+      'open.game.get': { game, snapshots: [snapshot] },
+    }[op] || {};
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(result));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const worker = startWorker(tmp, cli, { TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') });
+  try {
+    execFileSync(process.execPath, [cli, 'init', 'game', '--example', 'play'], { cwd: tmp, stdio: 'ignore' });
+    const project = path.join(tmp, 'game', '.taptap-play.json');
+    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0, autoFollow: false };
+    for (const savedGame of [undefined, game.id]) {
+      fs.writeFileSync(project, JSON.stringify({ game: savedGame, wishId: '123' }));
+      const result = await worker.request('game/publish', params);
+      assert.equal(result.execution, 'executed', JSON.stringify(result));
+      assert.equal(result.snapshot?.id, snapshot.id);
+      const saved = JSON.parse(fs.readFileSync(project, 'utf8'));
+      assert.equal(saved.wishId, '123');
+      assert.equal(saved.wishBound, undefined);
+    }
+    assert.equal(ops.filter(op => op === 'open.push.commit').length, 2);
+    assert.equal(ops.filter(op => op === 'open.game.create').length, 1);
+    assert.deepEqual(ops.filter(op => op === 'open.game.wish' || op.startsWith('wishes.')), []);
+  } finally {
+    await worker.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('后台查询先发出时，同目录发布等查询收尾并保留新的待检查版本', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-publish-race-'));
   const cli = path.join(PLUGIN, 'node', 'taptap-play.mjs');
