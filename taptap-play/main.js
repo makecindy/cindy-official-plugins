@@ -69,7 +69,17 @@ function withUi(url) {
   try { const u = new URL(url); if (!u.searchParams.has('ui')) u.searchParams.set('ui', 'en'); return u.toString(); } catch { return url; }
 }
 
-const WORKDIR_WRITE_MANAGE_ACTIONS = new Set(['sdk', 'pull', 'rebase']);
+const WORKDIR_WRITE_MANAGE_ACTIONS = new Set(['sdk', 'pull', 'rebase', 'recommend_shots', 'recommend_leave']);
+
+function mutatesWorkdirCall(tool, args) {
+  if (tool === 'init_game' || tool === 'verify_game' || tool === 'publish_game') return true;
+  if (tool === 'set_cover' && args.action !== 'status') return true;
+  if (tool === 'manage_game') {
+    if (WORKDIR_WRITE_MANAGE_ACTIONS.has(args.action)) return true;
+    if ((args.action === 'rollback' || args.action === 'publish_now') && args.confirm) return true;
+  }
+  return false;
+}
 
 function readSessionContext(rawArgs) {
   const sc = rawArgs && typeof rawArgs.session_context === 'object' ? rawArgs.session_context : null;
@@ -565,11 +575,7 @@ async function handleToolCall(msg) {
   const rawArgs = msg.args && typeof msg.args === 'object' ? msg.args : {};
   const { workdir, sessionId, readOnly } = readSessionContext(rawArgs);
   const { session_context: _sc, ...args } = rawArgs;
-  const mutatesWorkdir =
-    tool === 'init_game' ||
-    (tool === 'set_cover' && args.action !== 'status') ||
-    (tool === 'manage_game' && WORKDIR_WRITE_MANAGE_ACTIONS.has(args.action));
-  if (workdir && readOnly && mutatesWorkdir) {
+  if (workdir && readOnly && mutatesWorkdirCall(tool, args)) {
     return replyResult(
       callId,
       false,

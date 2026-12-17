@@ -623,15 +623,19 @@ test('session_context 透传 sessionId 并按 workdir_is_local 与 workdir_is_re
   // Read-only local workspace: mutating tools are blocked without hitting Node worker; read-only tools still run.
   const ro = localSessionContext({ session_id: 'sess-ro', workdir: '/workspace', workdir_is_local: true, workdir_is_read_only: true });
   await dispatch({ type: 'tool-call', tool: 'init_game', callId: 'ro-init', args: { dir: 'demo', session_context: ro } });
+  await dispatch({ type: 'tool-call', tool: 'verify_game', callId: 'ro-verify', args: { quick: true, session_context: ro } });
+  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'ro-publish', args: { session_context: ro } });
   await dispatch({ type: 'tool-call', tool: 'set_cover', callId: 'ro-cover', args: { action: 'draft', image: 'a.png', session_context: ro } });
   await dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'ro-sdk', args: { action: 'sdk', session_context: ro } });
+  await dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'ro-shots', args: { action: 'recommend_shots', session_context: ro } });
+  await dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'ro-rollback', args: { action: 'rollback', snapshot: 'abcdef0123456789abcd', confirm: 'abcdef0123456789abcd', session_context: ro } });
   await dispatch({ type: 'tool-call', tool: 'check_game', callId: 'ro-check', args: { session_context: ro } });
-  for (const id of ['ro-init', 'ro-cover', 'ro-sdk']) {
+  for (const id of ['ro-init', 'ro-verify', 'ro-publish', 'ro-cover', 'ro-sdk', 'ro-shots', 'ro-rollback']) {
     const res = results.find(r => r.callId === id);
     assert.equal(res?.result?.ok, false);
     assert.equal(res?.result?.error, 'workdir_read_only');
   }
-  assert.equal(nodeCalls.some(c => ['game/init', 'game/cover', 'game/manage'].includes(c.method)), false);
+  assert.equal(nodeCalls.some(c => ['game/init', 'game/verify', 'game/publish', 'game/cover', 'game/manage'].includes(c.method)), false);
   assert.equal(nodeCalls.find(c => c.method === 'game/check')?.params.workdir, '/workspace');
 });
 
