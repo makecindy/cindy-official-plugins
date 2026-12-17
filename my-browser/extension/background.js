@@ -62,12 +62,32 @@ async function remember() { await sessionStore.set({ownedTabs:[...owned]}); }
 // Pages the agent opens live in one separate window of the user's browser, created without focus, so
 // the user's own windows never gain tabs, switch tabs or lose focus. Remembered for the session.
 let agentWindowId = null;
+let agentWindowIds = new Set(), agentWindowsLoaded = false;
 let keepAliveTabId = null;
 // Cindy's window must survive an extension reload or update (session storage does not), but window and
 // group ids are reused after the browser restarts, so they are forgotten when the browser starts.
 const agentStore = chrome.storage.local;
-chrome.runtime.onStartup?.addListener(() => { agentWindowId = null; agentGroupId = null; agentTabs = null; keepAliveTabId = null; quietlyForget(); });
-function quietlyForget() { agentStore.remove?.(['agentWindow','agentGroup','agentTabs','agentKeepAliveTab'])?.catch?.(() => {}); }
+chrome.runtime.onStartup?.addListener(() => { agentWindowId = null; agentWindowIds.clear(); agentWindowsLoaded = true; agentGroupId = null; agentTabs = null; keepAliveTabId = null; quietlyForget(); });
+function quietlyForget() { agentStore.remove?.(['agentWindow','agentWindows','agentGroup','agentTabs','agentKeepAliveTab'])?.catch?.(() => {}); }
+async function rememberAgentWindow(windowId, extra = {}) {
+  agentWindowId = windowId;
+  if (windowId != null) agentWindowIds.add(windowId);
+  await agentStore.set({agentWindow:windowId,agentWindows:[...agentWindowIds],...extra});
+}
+async function loadAgentWindows() {
+  if (agentWindowsLoaded) return;
+  agentWindowsLoaded = true;
+  const stored = (await agentStore.get?.('agentWindows'))?.agentWindows;
+  if (Array.isArray(stored)) for (const id of stored) if (Number.isInteger(id)) agentWindowIds.add(id);
+}
+async function isAgentWindow(windowId) {
+  if (windowId == null) return false;
+  if (windowId === await agentWindow()) return true;
+  await loadAgentWindows();
+  if (!agentWindowIds.has(windowId)) return false;
+  try { await chrome.windows.get(windowId); return true; }
+  catch { agentWindowIds.delete(windowId); await agentStore.set({agentWindows:[...agentWindowIds]}); return false; }
+}
 async function loadKeepAliveTab() {
   if (keepAliveTabId == null) keepAliveTabId = (await agentStore.get?.('agentKeepAliveTab'))?.agentKeepAliveTab ?? null;
   return keepAliveTabId;
@@ -125,15 +145,14 @@ async function adoptRestoredAgentWindow() {
     const [groupId] = groupIds;
     agentWindowId = winId;
     agentGroupId = groupId;
-    await agentStore.set({agentWindow:winId,agentGroup:groupId}).catch(() => {});
+    await rememberAgentWindow(winId, {agentGroup:groupId}).catch(() => {});
     return winId;
   }
   return null;
 }
 async function isCindyOnlyWindow(windowId) {
   if (windowId == null) return false;
-  const cindyWinId = await agentWindow();
-  if (windowId === cindyWinId) return true;
+  if (await isAgentWindow(windowId)) return true;
   if (typeof chrome.tabGroups?.query !== 'function') return false;
   const groups = (await chrome.tabGroups.query({windowId,color:'red'}).catch(() => []) || []).filter(g => AGENT_GROUP_TITLES.has(g.title));
   if (!groups.length) return false;
@@ -144,29 +163,67 @@ async function isCindyOnlyWindow(windowId) {
 async function agentWindow() {
   if (agentWindowId == null) agentWindowId = (await agentStore.get('agentWindow')).agentWindow ?? null;
   if (agentWindowId != null) {
-    try { await chrome.windows.get(agentWindowId); return agentWindowId; } catch { agentWindowId = null; await agentStore.set({agentWindow:null}); }
+    try { await chrome.windows.get(agentWindowId); return agentWindowId; } catch { agentWindowIds.delete(agentWindowId); agentWindowId = null; await agentStore.set({agentWindow:null,agentWindows:[...agentWindowIds]}); }
   }
   return adoptRestoredAgentWindow();
 }
-async function openInAgentWindow(url) {
-  const windowId = await agentWindow();
-  let tab;
-  // If the user has Cindy's window open (to watch or to sign in), a new page must not jump in front of
-  // what they are doing there: it opens behind. In the minimized window it simply becomes the shown tab.
-  if (windowId != null) tab = await chrome.tabs.create({windowId,url,active:(await chrome.windows.get(windowId)).state === 'minimized'});
-  else {
-    // Minimized: the window never appears over what the user is doing; it waits in the Dock / taskbar.
-    const lastFocused = () => Promise.resolve().then(() => chrome.windows.getLastFocused({windowTypes:['normal']})).catch(() => null);
-    const before = await lastFocused();
-    const created = await chrome.windows.create({url,state:'minimized',focused:false,type:'normal'});
-    agentWindowId = created.id; await agentStore.set({agentWindow:created.id});
-    // Some window managers (and headless Chrome) ignore minimized or focused:false: minimize again and give
-    // the focus straight back to the window the user was in.
-    await sleep(200);
-    const now = await chrome.windows.get(created.id).catch(() => null);
-    if (now && now.state !== 'minimized') await chrome.windows.update(created.id,{state:'minimized'}).catch(() => {});
-    if (before && before.id !== created.id && (await lastFocused())?.id === created.id) await chrome.windows.update(before.id,{focused:true}).catch(() => {});
-    tab = created.tabs?.[0] || (await chrome.tabs.query({windowId:created.id}))[0];
+// ego lite's TaskSpace is owned by its in-app automation service, not a Chrome extension API. The
+// verified native host runs ego lite's bundled agent CLI to place pages in an agent-owned TaskSpace
+// for the Cindy task; other browsers answer NOT_EGO_LITE once and keep the minimized window below.
+let egoTaskSpaceOff = false;
+function egoTaskSpaceName(taskId) {
+  const clean = normalizeJobTaskId(taskId);
+  return ('Cindy ' + (clean || 'browser')).slice(0, 80);
+}
+async function waitForEgoTaskSpaceTab(beforeIds) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const fresh = (await chrome.tabs.query({})).filter(tab => !beforeIds.has(tab.id));
+    const blank = fresh.find(tab => ['about:blank', 'chrome://newtab/'].includes(tab.url || '') || ['about:blank', 'chrome://newtab/'].includes(tab.pendingUrl || ''));
+    if (blank) return blank;
+    if (fresh.length === 1) return fresh[0];
+    if (attempt < 19) await sleep(50);
+  }
+  return null;
+}
+async function openInEgoTaskSpace(url, taskId) {
+  if (egoTaskSpaceOff) return null;
+  if (typeof chrome.runtime?.sendNativeMessage !== 'function') { egoTaskSpaceOff = true; return null; }
+  const beforeIds = new Set((await chrome.tabs.query({})).map(tab => tab.id));
+  let response;
+  try {
+    response = await withDeadline(Promise.resolve(chrome.runtime.sendNativeMessage('com.makecindy.browser', {egoTaskSpace:{action:'openPage', name:egoTaskSpaceName(taskId)}})), 12000, Error('EGO_TASKSPACE_TIMEOUT'));
+  } catch { return null; }
+  if (!response || response.ok !== true) {
+    if (['NOT_EGO_LITE', 'UNSUPPORTED', 'NATIVE_BINDING_FAILED'].includes(response?.error)) egoTaskSpaceOff = true;
+    return null;
+  }
+  const created = await waitForEgoTaskSpaceTab(beforeIds);
+  if (!created) return null;
+  await rememberAgentWindow(created.windowId);
+  await chrome.tabs.update(created.id, {url});
+  return chrome.tabs.get(created.id).catch(() => created);
+}
+async function openInAgentWindow(url, taskId) {
+  let tab = await openInEgoTaskSpace(url, taskId);
+  if (!tab) {
+    const windowId = await agentWindow();
+    // If the user has Cindy's window open (to watch or to sign in), a new page must not jump in front of
+    // what they are doing there: it opens behind. In the minimized window it simply becomes the shown tab.
+    if (windowId != null) tab = await chrome.tabs.create({windowId,url,active:(await chrome.windows.get(windowId)).state === 'minimized'});
+    else {
+      // Minimized: the window never appears over what the user is doing; it waits in the Dock / taskbar.
+      const lastFocused = () => Promise.resolve().then(() => chrome.windows.getLastFocused({windowTypes:['normal']})).catch(() => null);
+      const before = await lastFocused();
+      const created = await chrome.windows.create({url,state:'minimized',focused:false,type:'normal'});
+      await rememberAgentWindow(created.id);
+      // Some window managers (and headless Chrome) ignore minimized or focused:false: minimize again and give
+      // the focus straight back to the window the user was in.
+      await sleep(200);
+      const now = await chrome.windows.get(created.id).catch(() => null);
+      if (now && now.state !== 'minimized') await chrome.windows.update(created.id,{state:'minimized'}).catch(() => {});
+      if (before && before.id !== created.id && (await lastFocused())?.id === created.id) await chrome.windows.update(before.id,{focused:true}).catch(() => {});
+      tab = created.tabs?.[0] || (await chrome.tabs.query({windowId:created.id}))[0];
+    }
   }
   await groupAgentTab(tab);
   // Retire our untouched blank keep-alive placeholder once a real tab exists in the same window.
@@ -715,7 +772,7 @@ async function debuggerScreenshot(tab,a,taskId) {
   // A minimized window renders nothing, so even the debugger cannot capture it: show Cindy's window
   // unfocused for the capture only.
   const win = await chrome.windows.get(tab.windowId);
-  const reminimize = win.state === 'minimized' && tab.windowId === await agentWindow();
+  const reminimize = win.state === 'minimized' && await isAgentWindow(tab.windowId);
   if (reminimize) { await chrome.windows.update(tab.windowId,{state:'normal',focused:false}); await sleep(300); }
   // Cindy's mark is hidden for the capture only and comes back however the capture ends.
   await markAgentTab(tab.id,'hidden');
@@ -866,7 +923,7 @@ chrome.tabs.onRemoved.addListener(id => {
 });
 chrome.tabs.onActivated.addListener(({tabId,windowId}) => { restore.then(async () => {
   // Switching tabs inside Cindy's own window is the agent's doing, not the user claiming a page.
-  if (windowId != null && windowId === await agentWindow()) return;
+  if (windowId != null && await isAgentWindow(windowId)) return;
   for (const rec of owned.values()) if (rec.id === tabId) rec.claimed = true;
   await remember();
 }); });
@@ -883,7 +940,7 @@ async function waitForLoad(id) {
   if(latest.status==='complete' || await network.isReady?.(id))return latest;
   throw Object.assign(new Error('PAGE_LOAD_TIMEOUT'),{tabId:id,tabStatus:latest.status});
 }
-async function ensureTab(url,policy,action,onNavigate = () => {}) {
+async function ensureTab(url,policy,action,onNavigate = () => {}, taskId) {
   await restore;
   url = canonical(url);
   let rec = owned.get(url), tab;
@@ -899,7 +956,7 @@ async function ensureTab(url,policy,action,onNavigate = () => {}) {
     if (!existing) {
       if (P.INTERACT.includes(action)) throw new Error('PAGE_NOT_OPEN');
       onNavigate(); // Even a rejected browser response cannot prove the request never started.
-      tab = await openInAgentWindow(url);
+      tab = await openInAgentWindow(url, taskId);
       // Same registration as open: the tab joins the agent set, so a user who takes it over claims it
       // and it is not reclaimed as idle while they work in it.
       await markAgentOpened(tab.id);
@@ -1428,7 +1485,7 @@ async function tabAction(job,tab,target) {
     // Nothing the agent does may change what the user is looking at: no tab switch in the user's
     // windows and no window brought to the front. In Cindy's own window, focus shows the page there and
     // asks for attention (the browser icon flashes) so the user can find it for a sign-in.
-    if (tab.windowId !== await agentWindow()) return fail('USER_WINDOW',"This tab is in a window the user is using; switching to it would change what they see. Ask the user to look at it, or open the page with open (it goes to Cindy's own window).");
+    if (!await isAgentWindow(tab.windowId)) return fail('USER_WINDOW',"This tab is in a window the user is using; switching to it would change what they see. Ask the user to look at it, or open the page with open (it goes to Cindy's own window).");
     await chrome.tabs.update(tab.id,{active:true});
     await chrome.windows.update(tab.windowId,{drawAttention:true}).catch(() => {});
     return {ok:true,execution:'executed',tabId:tab.id,handoff:true};
@@ -1438,7 +1495,7 @@ async function tabAction(job,tab,target) {
     return {ok:true,execution:'executed',tabId:tab.id};
   }
   if (job.action === 'resize') {
-    if (tab.windowId !== await agentWindow()) return fail('USER_WINDOW',"Resizing would change a window the user is using. Open the page with open; it goes to Cindy's own window, which can be resized.");
+    if (!await isAgentWindow(tab.windowId)) return fail('USER_WINDOW',"Resizing would change a window the user is using. Open the page with open; it goes to Cindy's own window, which can be resized.");
     await chrome.windows.update(tab.windowId,{width:Math.round(a.width),height:Math.round(a.height),state:'normal'});
     return {ok:true,execution:'executed',tabId:tab.id,width:Math.round(a.width),height:Math.round(a.height)};
   }
@@ -1452,7 +1509,7 @@ async function tabAction(job,tab,target) {
     return cdpAction(tab,a);
   }
   if (job.action === 'screenshot') {
-    const inCindyWindow = tab.windowId === await agentWindow();
+    const inCindyWindow = await isAgentWindow(tab.windowId);
     const userWindowBackground = !tab.active && !inCindyWindow;
     const hiddenInCindyWindow = inCindyWindow && (!tab.active || (await chrome.windows.get(tab.windowId)).state === 'minimized');
     const jobTaskId = normalizeJobTaskId(job.taskId) ?? undefined;
@@ -1671,6 +1728,8 @@ async function handle(job,policy,target) {
   if (job.action === 'unmark') { await markAgentTab(job.payload.tabId,'clear',jobTaskId); return {ok:true,execution:'executed',tabId:job.payload.tabId}; }
   if (job.action === 'tabs') {
     const cindyWindowId = await agentWindow();
+    await loadAgentWindows();
+    const isCindyWindowId = id => id === cindyWindowId || agentWindowIds.has(id);
     const hostPattern = job.payload.host ? P.normalizeHost(job.payload.host) : null;
     const tabs = (await chrome.tabs.query({})).filter(t => /^https?:/.test(t.url || '') && (!hostPattern || (P.check(policy,'text',t.url).ok && P.matches(new URL(t.url).hostname,hostPattern))));
     const TAB_PROBE_DEADLINE_MS = 2500, TAB_PROBE_BATCH = 8;
@@ -1700,7 +1759,7 @@ async function handle(job,policy,target) {
         if (records.length >= (job.payload.limit || 20)) { truncated = true; break; }
         // Keep denied/unobserved tabs visible as bounded diagnostics. Never read
         // their title or expose their URL merely to make the list look complete.
-        const row = metadata ? {id:t.id,window:t.windowId,...(t.windowId === cindyWindowId ? {cindyWindow:true} : {}),title:metadata.title,...(metadata.url.length <= 8192 ? {url:metadata.url} : {url_omitted:true}),active:t.active,status:t.status} : {id:t.id,redacted:true,status:t.status,...diagnostic};
+        const row = metadata ? {id:t.id,window:t.windowId,...(isCindyWindowId(t.windowId) ? {cindyWindow:true} : {}),title:metadata.title,...(metadata.url.length <= 8192 ? {url:metadata.url} : {url_omitted:true}),active:t.active,status:t.status} : {id:t.id,redacted:true,status:t.status,...diagnostic};
         const size = JSON.stringify(row).length;
         if (size > remaining) { truncated = true; break; }
         records.push(row); remaining -= size;
@@ -1714,7 +1773,7 @@ async function handle(job,policy,target) {
     if (job.action === 'open') {
       // A new page always goes to Cindy's own background window, never into the user's windows.
       navigating = true;
-      const created = await openInAgentWindow(job.payload.url);
+      const created = await openInAgentWindow(job.payload.url, jobTaskId);
       let loaded = created;
       try { loaded = await waitForLoad(created.id); } catch { loaded = await chrome.tabs.get(created.id).catch(() => null); }
       // The tab can be closed while it loads, by the user or the site; say so instead of a generic failure.
@@ -1744,7 +1803,7 @@ async function handle(job,policy,target) {
       }
     } else {
       network.assertSupported?.(job.payload.url,PAGE_ACCESS);
-      tab = await ensureTab(job.payload.url,policy,job.action,() => { navigating = true; });
+      tab = await ensureTab(job.payload.url,policy,job.action,() => { navigating = true; }, jobTaskId);
     }
     const actual = await chrome.tabs.get(tab.id);
     if (!['close','screenshot','pdf'].includes(job.action)) markAgentTab(actual.id,undefined,jobTaskId);
