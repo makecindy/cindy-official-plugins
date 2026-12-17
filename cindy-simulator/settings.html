@@ -6,10 +6,11 @@
     <div class="row"><div class="text"><div class="label" id="allow-label" data-i18n="allow"></div><div class="hint" data-i18n="allowHint"></div></div><input id="enabled" type="checkbox" role="switch" aria-labelledby="allow-label" disabled></div>
     <div class="row"><div class="text"><div class="label" id="idle-label" data-i18n="idle"></div><div class="hint" data-i18n="idleHint"></div></div><select id="idle" aria-labelledby="idle-label" disabled><option value="15" data-i18n="m15"></option><option value="30" data-i18n="m30"></option><option value="60" data-i18n="m60"></option><option value="0" data-i18n="manual"></option></select></div>
     <div class="row"><div class="text"><div class="label" id="gpu-label" data-i18n="gpu"></div><div class="hint" data-i18n="gpuHint"></div></div><select id="gpu" aria-labelledby="gpu-label" disabled><option value="auto" data-i18n="gpuAuto"></option><option value="host" data-i18n="gpuHost"></option><option value="software" data-i18n="gpuSoftware"></option></select></div>
+    <div class="row"><div class="text"><div class="label" id="wasm-label" data-i18n="wasmAndroid"></div><div class="hint" data-i18n="wasmAndroidHint"></div></div><input id="wasm-android" type="checkbox" role="switch" aria-labelledby="wasm-label" disabled></div>
   </section>
   <div class="section-head"><h3 data-i18n="devices"></h3><span class="grow"></span><button class="btn sm" id="add" data-i18n="add" hidden></button><button class="btn sm quiet" id="stop-all" data-i18n="stopAll" hidden></button><button class="btn sm quiet" id="refresh" data-i18n="refresh"></button></div>
   <section class="card" id="devices" aria-live="polite"></section>
-  <p><button class="btn quiet" id="android-setup" type="button">Set up Android…</button></p>
+  <p style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn quiet" id="android-setup" type="button">Set up Android…</button><button class="btn quiet" id="wasm-android-setup" type="button" hidden>Set up Lightweight Android…</button></p>
   <p id="message" class="status" role="status" aria-live="polite"></p>
   <details class="more"><summary data-i18n="moreTitle"></summary><p data-i18n="moreViewer"></p><p data-i18n="moreStop"></p></details>
 </main><script src="/node/control-model.js"></script><script src="/pages.js"></script><script src="/settings.js"></script></body></html>

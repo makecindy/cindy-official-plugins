@@ -105,8 +105,9 @@ function show(url) {
 }
 function accept(r) {
   state = r;
-  if (r.viewer?.url) choosing = false;
-  show(r.viewer?.url);
+  const embeddable = r.viewer?.viewerMode !== 'preview' && r.device?.backend !== 'wasm';
+  if (embeddable && r.viewer?.url) choosing = false;
+  show(embeddable ? r.viewer?.url : null);
   pushSides();
 }
 // Whose device the page shows from now on; what was shown becomes the other side's list.
@@ -227,7 +228,11 @@ function render() {
     const memory = globalThis.CindySimPages.memoryBadge(d,lang,!!busy || (far() && !remoteManaged()),false,memoryContext());
     if (memory) inner.append(memory);
     resourceView?.update(viewerUrl || far() ? null : d);
-    if (d.state === 'Booted' && state.viewerClosed) inner.append(hero(GLYPH.big, T.closedTitle, T.closedBody, [
+    if (d.backend === 'wasm' && d.state !== 'Shutdown') inner.append(hero(GLYPH.big, d.name,
+      lang === 'zh-CN' ? '轻量安卓模拟器在侧栏预览页签运行（官方 2 GB 镜像），点击下方按钮打开画面。' : 'Lightweight Android runs in a sidebar preview tab (official 2 GB image). Click below to open it.', [
+      h('button', { class: 'btn cta', text: busy === d.udid ? T.opening : T.open, disabled: !!busy, onclick: () => act('task_bind', { udid: d.udid }, d.udid) }), changeDevice(),
+    ]));
+    else if (d.state === 'Booted' && state.viewerClosed) inner.append(hero(GLYPH.big, T.closedTitle, T.closedBody, [
       h('button', { class: 'btn cta', text: busy === d.udid ? T.opening : T.open, disabled: !!busy, onclick: () => act('task_bind', { udid: d.udid }, d.udid) }), changeDevice(),
     ]));
     else if (d.state === 'Booted') inner.append(hero(GLYPH.big, d.name, state.viewerError ? errorText({ errorCode: state.viewerError }) : state.busy ? T.busy : T.connecting, [

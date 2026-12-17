@@ -7,9 +7,11 @@ const text = {
     moreTitle:'What the live view can do',moreViewer:'Both platforms share touch, keyboard, rotation, shake and screenshots. Android adds Back. iOS advanced tools also offer location, motion, remote notification injection (may trigger app behavior), network, camera and recording; map search contacts OpenStreetMap. Use tools for Android state and logs. Copy/paste replaces the clipboard. Switching only selects a device. Devices and Apps keep running; nothing starts or transfers automatically. Start a stopped device explicitly.',
     moreStop:'Stop devices here before disabling the plugin. Closing the live view does not stop a device.',
     checking:'Checking devices…',paused:'Starting simulators is disabled. AI cannot start a device.',running:(n)=>`${n} running`,stopped:'All devices are off.',working:'Working…',saved:'Saved.',failed:'Could not confirm. Refresh to see the actual state.',busy:'Another operation is running. Try again in a moment.',disabled:'Simulators are off. Turn them on above first.',timeout:'No response from the simulator service. Reopen this page.',partial:'Shutdown is not fully confirmed. Refresh the device status before continuing.',settingsUnreadable:'Settings cannot be read. Starting is blocked; stopping still works. Restore the settings file and refresh.',readFailed:'Could not read device status.',shutdownDone:'Device stopped.',previewNeedsSession:'Open a conversation first, then open the live view from there. Stopping still works here.',previewFailed:'The live view did not open. Refresh and try again.',
-    gpu:'Android graphics',gpuHint:'Auto prefers the computer GPU and falls back to software. Host forces the computer GPU; software always renders on the CPU and is slower.',gpuAuto:'Auto (recommended)',gpuHost:'Computer GPU',gpuSoftware:'Software (CPU)'},
+    gpu:'Android graphics',gpuHint:'Auto prefers the computer GPU and falls back to software. Host forces the computer GPU; software always renders on the CPU and is slower.',gpuAuto:'Auto (recommended)',gpuHost:'Computer GPU',gpuSoftware:'Software (CPU)',
+    wasmAndroid:'Lightweight Android (Experimental · Wasm)',wasmAndroidHint:'Run Android 17 (2 GB RAM) in a sidebar preview tab without installing Android SDK. Existing native Android simulators are unaffected.'},
   'zh-CN':{allow:'允许运行模拟器',allowHint:'关闭后会关掉所有设备，AI 也不能再启动。',idle:'闲置后自动关闭',idleHint:'画面开着、或有工具和脚本在操作时不会关闭。关闭时 App 退出，数据保留。',m15:'15 分钟后',m30:'30 分钟后',m60:'1 小时后',manual:'仅手动',
     gpu:'安卓图形渲染',gpuHint:'自动会优先使用电脑 GPU，失败时回退软件渲染。也可以强制使用电脑 GPU，或始终用 CPU 软件渲染（较慢）。',gpuAuto:'自动（推荐）',gpuHost:'电脑 GPU',gpuSoftware:'软件（CPU）',
+    wasmAndroid:'轻量安卓模拟器（实验版 · Wasm / 2 GB）',wasmAndroidHint:'无需安装 Android SDK，复用官方 2 GB 镜像在侧栏预览页运行；不影响已有原生安卓模拟器。',
     devices:'设备',add:'添加设备',stopAll:'全部关闭',refresh:'刷新',boot:'启动',shutdown:'关闭',viewer:'打开画面',booted:'运行中',off:'已关闭',busyState:'处理中…',
     emptyTitle:'还没有模拟器',emptyBody:'创建一台，就能在这里运行和测试 iOS 和安卓 App。',createFirst:'创建设备',creating:'正在创建…',created:'已创建。需要时再启动它。',
     orCustom:'想要别的机型？直接让 Cindy 创建。',needXcode:'需要先安装完整的 Xcode 和一个 iOS 运行时，才能创建设备。',
@@ -47,8 +49,9 @@ function h(tag,attrs={},children=[]){const n=document.createElement(tag);for(con
 function render(){
   if(!state)return;
   const locked=busy||reading,enabled=state.settings.enabled&&!state.settingsError;
-  if(!busy){$('enabled').checked=state.settings.enabled;$('idle').value=String(state.settings.idleMinutes);$('gpu').value=state.settings.androidGpuMode||'auto';}
-  $('enabled').disabled=locked||!!state.settingsError;$('idle').disabled=locked||!!state.settingsError;$('gpu').disabled=locked||!!state.settingsError;
+  if(!busy){$('enabled').checked=state.settings.enabled;$('idle').value=String(state.settings.idleMinutes);$('gpu').value=state.settings.androidGpuMode||'auto';if($('wasm-android'))$('wasm-android').checked=state.settings.wasmAndroidEnabled===true;}
+  $('enabled').disabled=locked||!!state.settingsError;$('idle').disabled=locked||!!state.settingsError;$('gpu').disabled=locked||!!state.settingsError;if($('wasm-android'))$('wasm-android').disabled=locked||!!state.settingsError;
+  if($('wasm-android-setup'))$('wasm-android-setup').hidden=state.settings.wasmAndroidEnabled!==true;
   const running=state.devices.filter(d=>d.state!=='Shutdown').length;
   $('stop-all').hidden=!running;$('stop-all').disabled=locked;
   $('add').hidden=!state.devices.length;$('add').disabled=locked||!enabled;
@@ -59,7 +62,7 @@ function render(){
   }
   for(const device of M.deviceRows(state.devices,null,document.documentElement.lang)){
     const raw=state.devices.find(d=>d.udid===device.udid);
-    const actions=raw.state==='Shutdown'?['boot']:raw.state==='Booted'?['viewer','shutdown']:['shutdown'];
+    const actions=raw.state==='Shutdown'?['boot']:(raw.state==='Booted'||raw.backend==='wasm')?['viewer','shutdown']:['shutdown'];
     list.append(h('div',{class:'device'},[
       h('span',{class:'glyph',html:GLYPH[device.family]}),
       h('div',{class:'text'},[h('div',{class:'name',text:device.name}),h('div',{class:'meta'},[h('span',{class:'dot','data-tone':device.tone}),h('span',{text:device.meta})]),raw.state==='Shutdown'?globalThis.CindySimPages.memoryPicker(raw,document.documentElement.lang,locked):globalThis.CindySimPages.memoryBadge(raw,document.documentElement.lang,locked),globalThis.CindySimPages.resourceLabel(raw,document.documentElement.lang)]),
@@ -93,12 +96,15 @@ async function createDefault(){
 $('enabled').onchange=()=>perform('save',{enabled:$('enabled').checked,idleMinutes:Number($('idle').value)});
 $('idle').onchange=()=>perform('save',{enabled:$('enabled').checked,idleMinutes:Number($('idle').value)});
 $('gpu').onchange=()=>perform('gpu',{mode:$('gpu').value});
+if($('wasm-android'))$('wasm-android').onchange=()=>perform('wasmAndroid',{enabled:$('wasm-android').checked});
 $('stop-all').onclick=()=>perform('stopAll');$('refresh').onclick=refresh;$('add').onclick=createDefault;
 $('android-setup').onclick=()=>globalThis.CindySimPages.setupAndroid(document.documentElement.lang);
+if($('wasm-android-setup'))$('wasm-android-setup').onclick=()=>globalThis.CindySimPages.setupWasmAndroid(document.documentElement.lang).then(()=>refresh());
 (async()=>{
   try{const r=await(await fetch('/app-context')).json();T=text[r.context?.locale]||text.en;}catch{}
   document.documentElement.lang=T===text['zh-CN']?'zh-CN':'en';
   $('android-setup').textContent=T===text['zh-CN']?'安装安卓环境…':'Set up Android…';
+  if($('wasm-android-setup'))$('wasm-android-setup').textContent=T===text['zh-CN']?'准备轻量安卓镜像…':'Set up Lightweight Android…';
   for(const el of document.querySelectorAll('[data-i18n]'))el.textContent=T[el.dataset.i18n];
   message(T.checking);await refresh();
   setInterval(()=>{if(!document.hidden)refresh();},10000);

@@ -371,6 +371,7 @@
   /** "iOS 27.1" from a CoreSimulator runtime identifier or name. */
   function runtimeLabel(runtime) {
     if (!runtime) return '';
+    if(/^android:wasm:/.test(runtime))return 'Android 17 (Wasm · 2 GB)';
     const android=/^android:android-(\d+)/.exec(runtime);if(android)return `Android API ${android[1]}`;
     const m = /(iOS|tvOS|xrOS|visionOS)[-\s]?([0-9]+)(?:[-.]([0-9]+))?/.exec(runtime);
     return m ? `${m[1] === 'xrOS' ? 'visionOS' : m[1]} ${m[2]}${m[3] !== undefined ? '.' + m[3] : ''}` : runtime;
