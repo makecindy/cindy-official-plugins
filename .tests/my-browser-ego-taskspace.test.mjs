@@ -23,6 +23,7 @@ function harness(mode='ego', initialLocal={}, failAfter=Infinity) {
   let nextTab=10, nextWindow=500, nextGroup=900, markerSeq=0, spaces=new Map();
   const state={mode};
   const event={addListener(){},removeListener(){}};
+  const windowRemovers=[];
   const marker=()=>'about:blank#cindy-ego-'+(++markerSeq).toString(16).padStart(32,'0');
   const chrome={
     permissions:{contains:async()=>false,onAdded:event},
@@ -69,7 +70,7 @@ function harness(mode='ego', initialLocal={}, failAfter=Infinity) {
       update:async(id,props)=>{calls.push(['tabGroups.update',id,props]);const g=groups.get(id);if(!g)throw new Error('No group');Object.assign(g,props);return {...g};}},
     webNavigation:{onCommitted:event,getFrame:async({tabId})=>({url:tabs.get(tabId)?.url,documentId:'doc-'+tabId})},
     alarms:{create(){},onAlarm:{addListener(){}}},
-    windows:{create:async options=>{calls.push(['windows.create',options]);const w={id:nextWindow++,state:'normal'};windows.set(w.id,w);const t=await chrome.tabs.create({url:options.url,windowId:w.id,active:true});return {id:w.id,tabs:[t]};},
+    windows:{onRemoved:{addListener(fn){windowRemovers.push(fn);}},create:async options=>{calls.push(['windows.create',options]);const w={id:nextWindow++,state:'normal'};windows.set(w.id,w);const t=await chrome.tabs.create({url:options.url,windowId:w.id,active:true});return {id:w.id,tabs:[t]};},
       get:async id=>{if(!windows.has(id))throw new Error('No window');return {...windows.get(id)};},
       getLastFocused:async()=>({id:1}),getAll:async()=>[...windows.values()].map(w=>({...w,focused:w.id===1})),
       update:async(id,props)=>{calls.push(['windows.update',id,props]);Object.assign(windows.get(id),props);return {};}}};
@@ -78,7 +79,8 @@ function harness(mode='ego', initialLocal={}, failAfter=Infinity) {
   vm.runInNewContext(source.replace(/\nchain\(\);\s*$/, '')+'\nglobalThis.tabTest={handle,ensureTab,egoTaskSpaceName,agentWindow};',context);
   const run=(action,payload,policy=P.defaults(),extra={})=>context.tabTest.handle({id:'job',action,payload,...extra},policy,{base:'http://fixture',session:'fixture'});
   const addTab=({url='about:blank',windowId=777,active=false}={})=>{const t={id:nextTab++,url,windowId,status:'complete',active};if(active)for(const o of tabs.values())if(o.windowId===windowId)o.active=false;tabs.set(t.id,t);return t;};
-  return {run,tabs,windows,data,calls,nativeCalls,state,tabTest:context.tabTest,addTab};
+  const removeWindow=id=>{windows.delete(id);for(const fn of windowRemovers)fn(id);};
+  return {run,tabs,windows,data,calls,nativeCalls,state,tabTest:context.tabTest,addTab,removeWindow};
 }
 
 test('ego lite opens agent pages in an owned TaskSpace instead of a normal user window', async () => {
@@ -158,6 +160,16 @@ test('TaskSpace window ids survive an extension reload and merge on later opens'
   assert.equal(opened.window,700);
   same(h.data['local:agentTaskWindows'],[650,700]);
   assert.equal(h.data['local:agentWindow'],undefined);
+});
+
+test('closing a TaskSpace window removes its persisted id', async () => {
+  const h=harness('ego');
+  const opened=await h.run('open',{url:'https://example.test/a'},P.defaults(),{taskId:'task-close'});
+  assert.equal(opened.window,700);
+  same(h.data['local:agentTaskWindows'],[700]);
+  h.removeWindow(700);
+  await new Promise(resolve=>setImmediate(resolve));
+  same(h.data['local:agentTaskWindows'],[]);
 });
 
 test('a failed helper after a successful TaskSpace uses a separate ordinary window', async () => {

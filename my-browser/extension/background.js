@@ -68,6 +68,10 @@ let keepAliveTabId = null;
 // group ids are reused after the browser restarts, so they are forgotten when the browser starts.
 const agentStore = chrome.storage.local;
 chrome.runtime.onStartup?.addListener(() => { agentWindowId = null; agentTaskWindowIds.clear(); agentTaskWindowsLoaded = true; agentGroupId = null; agentTabs = null; keepAliveTabId = null; quietlyForget(); });
+chrome.windows?.onRemoved?.addListener(windowId => {
+  if (!agentTaskWindowIds.delete(windowId)) return;
+  agentStore.set({agentTaskWindows:[...agentTaskWindowIds]}).catch(() => {});
+});
 function quietlyForget() { agentStore.remove?.(['agentWindow','agentTaskWindows','agentGroup','agentTabs','agentKeepAliveTab'])?.catch?.(() => {}); }
 async function loadAgentTaskWindows() {
   if (agentTaskWindowsLoaded) return;

@@ -97,17 +97,35 @@ func egoTaskSpaceScript(name, marker string) string {
 	return `const __cindyName = ` + string(encoded) + `;
 const __cindyMarker = ` + string(encodedMarker) + `;
 try {
-  const spaces = await listTaskSpaces();
-  const existing = spaces.find((space) => space.name === __cindyName);
+  const findSpace = async () => (await listTaskSpaces()).find((space) => space.name === __cindyName) || null;
+  let existing = await findSpace();
   let task, page;
   if (!existing) {
-    task = await createTaskSpace(__cindyName);
-    page = task.page("p1");
+    try {
+      task = await createTaskSpace(__cindyName);
+      page = task.page("p1");
+    } catch (error) {
+      const raced = await findSpace();
+      if (!raced || raced.createdBy !== "agent" || raced.ownership !== "agent") throw error;
+      existing = raced;
+      task = await useTaskSpace(raced.id);
+    }
   } else if (existing.createdBy === "agent" && existing.ownership === "agent") {
     task = await useTaskSpace(existing.id);
-    page = await task.newPage();
   } else {
     throw new Error("EGO_TASK_SPACE_UNAVAILABLE");
+  }
+  if (!page) {
+    try {
+      page = await task.newPage();
+    } catch (error) {
+      if (!/Page budget reached/i.test(String((error && error.message) || error))) throw error;
+      const tabs = await task.tabs();
+      const victim = tabs.find((tab) => tab && tab.openedBy === "agent" && !tab.active && tab.page && typeof tab.page.close === "function");
+      if (!victim) throw error;
+      await victim.page.close();
+      page = await task.newPage();
+    }
   }
   await page.goto(__cindyMarker);
   console.log(` + strconv.Quote(egoResultPrefix) + ` + JSON.stringify({ok:true,spaceId:task.spaceId,name:task.name,created:!existing}));

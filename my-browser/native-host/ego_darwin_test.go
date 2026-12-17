@@ -87,8 +87,10 @@ func TestEgoTaskSpaceOpensPageViaHelper(t *testing.T) {
 	if gotHelper != helper {
 		t.Fatalf("helper=%q want %q", gotHelper, helper)
 	}
-	if !strings.Contains(gotScript, `const __cindyName = "Cindy task-1";`) || !strings.Contains(gotScript, `const __cindyMarker = "`+marker+`";`) || !strings.Contains(gotScript, "createTaskSpace(__cindyName)") || !strings.Contains(gotScript, "task.newPage()") || !strings.Contains(gotScript, "await page.goto(__cindyMarker);") {
-		t.Fatalf("script=%q", gotScript)
+	for _, want := range []string{`const __cindyName = "Cindy task-1";`, `const __cindyMarker = "` + marker + `";`, "const findSpace = async ()", "createTaskSpace(__cindyName)", "raced.createdBy !== \"agent\"", "task.newPage()", "/Page budget reached/i", "victim.page.close()", "await page.goto(__cindyMarker);"} {
+		if !strings.Contains(gotScript, want) {
+			t.Fatalf("script missing %q: %q", want, gotScript)
+		}
 	}
 	first, _ := newEgoTaskSpaceMarker()
 	second, _ := newEgoTaskSpaceMarker()
