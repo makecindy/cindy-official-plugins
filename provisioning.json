@@ -85,6 +85,11 @@
     "tongcheng-chengxin": {
       "audience": { "emails": [] }
     },
+    "taptap-play": {
+      "audience": {
+        "emails": []
+      }
+    },
     "taptap-cli": {
       "audience": {
         "emails": []

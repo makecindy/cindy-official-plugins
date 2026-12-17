@@ -44,3 +44,4 @@ Desktop.ini
 /cindy-simulator/vendor/android/tesseract-core-lstm.wasm
 /cindy-simulator/vendor/android/eng.traineddata.gz
 /cindy-simulator/vendor/android/chi_sim.traineddata.gz
+/taptap-play/vendor/playwright-core/
