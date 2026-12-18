@@ -44,7 +44,8 @@ function stripQuotes(value) {
 /**
  * Parses settings-page text into `{ ok: true, env }` or `{ ok: false, error, line }`, where
  * `line` is the 1-based line number of the first problem. An optional leading `export ` is
- * accepted so lines can be pasted from a shell profile. Later duplicates win, matching a shell.
+ * accepted so lines can be pasted from a shell profile. Names are stored in upper case, the form
+ * agy reads, and a later duplicate wins, matching a shell.
  */
 function parseEnvText(text) {
   if (typeof text !== 'string') return { ok: false, error: 'invalid', line: 0 };
@@ -60,10 +61,9 @@ function parseEnvText(text) {
     const value = stripQuotes(body.slice(eq + 1).trim());
     const problem = entryProblem(name, value);
     if (problem) return { ok: false, error: problem, line: index + 1 };
-    for (const key of Object.keys(env)) {
-      if (key.toUpperCase() === name.toUpperCase()) delete env[key];
-    }
-    env[name] = value;
+    const upper = name.toUpperCase();
+    delete env[upper];
+    env[upper] = value;
   }
   return { ok: true, env };
 }
@@ -187,9 +187,9 @@ function withLoopbackNoProxy(raw) {
 /**
  * Copies `userEnv` into `target` in place. An inherited variable whose name differs only in case is
  * replaced, not left next to the new one: Cindy starts engines with a lowercase `https_proxy` (its own
- * bridge, which goes direct when no system proxy is set), and agy reads that one too. On macOS and
- * Linux proxy settings are written in both cases so every program sees the same value; Windows
- * names are case-insensitive, so one entry is enough there. Whenever the user sets an outbound proxy
+ * bridge, which goes direct when no system proxy is set), and agy reads that one too. Every name is
+ * written in upper case, the form agy reads; on macOS and Linux proxy settings are also written in
+ * lower case so every program sees the same value, while Windows names are case-insensitive. Whenever the user sets an outbound proxy
  * or NO_PROXY, loopback hosts stay bypassed so local MCP, OAuth callbacks and host-routed loopback
  * proxies never leak through the proxy.
  */
@@ -202,12 +202,8 @@ function mergeUserEnv(target, userEnv, win) {
       if (key.toUpperCase() === upper) delete target[key];
     }
     const lower = name.toLowerCase();
-    if (!win && PROXY_NAMES.has(lower)) {
-      target[upper] = value;
-      target[lower] = value;
-    } else {
-      target[name] = value;
-    }
+    target[upper] = value;
+    if (!win && PROXY_NAMES.has(lower)) target[lower] = value;
     if (OUTBOUND_PROXY_NAMES.has(lower) && value.trim()) touchedProxy = true;
     if (lower === 'no_proxy') touchedProxy = true;
   }

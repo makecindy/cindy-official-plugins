@@ -82,7 +82,7 @@ describe('parseEnvText', () => {
   test('accepts every allowlisted name in any case', () => {
     assert.deepEqual(envVars.ALLOWED_NAMES, ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'GODEBUG', 'SSL_CERT_FILE', 'SSL_CERT_DIR']);
     const text = envVars.ALLOWED_NAMES.map((name) => `${name.toLowerCase()}=v`).join('\n');
-    assert.equal(Object.keys(envVars.parseEnvText(text).env).length, envVars.ALLOWED_NAMES.length);
+    assert.deepEqual(Object.keys(envVars.parseEnvText(text).env), envVars.ALLOWED_NAMES, 'names are stored in upper case');
   });
 
   test('proxy addresses without credentials are accepted, including an @ outside the host part', () => {
@@ -236,6 +236,27 @@ describe('childEnv merges the variables into every agy environment', () => {
     });
     assert.equal(withWildcard.NO_PROXY, '*');
     assert.equal(withWildcard.no_proxy, '*');
+  });
+
+  test('a lowercase non-proxy name reaches agy in upper case, replacing the inherited value', () => {
+    const env = resolveAgy.childEnv(agyPath, {
+      env: { PATH: '/usr/bin', SSL_CERT_FILE: '/old/ca.pem' },
+      platform: 'linux',
+      userEnv: { ssl_cert_file: '/corp/ca.pem', godebug: 'tlsmlkem=0' },
+    });
+    assert.equal(env.SSL_CERT_FILE, '/corp/ca.pem');
+    assert.equal(env.GODEBUG, 'tlsmlkem=0');
+    assert.equal(env.ssl_cert_file, undefined);
+    assert.equal(env.godebug, undefined);
+  });
+
+  test('a lowercase name saved in the settings is shown and applied in upper case', (t) => {
+    const home = tempConfigHome(t);
+    const saved = envVars.writeEnvText(configFileIn(home), 'ssl_cert_dir=/corp/certs');
+    assert.deepEqual(saved, { ok: true, env: { SSL_CERT_DIR: '/corp/certs' } });
+    assert.equal(envVars.formatEnvText(envVars.readUserEnv(configFileIn(home))), 'SSL_CERT_DIR=/corp/certs');
+    const env = resolveAgy.childEnv(agyPath, { env: baseEnv(home), platform: 'darwin' });
+    assert.equal(env.SSL_CERT_DIR, '/corp/certs');
   });
 
   test('a non-proxy name replaces inherited variables that differ only in case', () => {
