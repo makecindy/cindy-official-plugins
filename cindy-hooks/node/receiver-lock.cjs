@@ -57,7 +57,7 @@ async function checkOwner(dir) {
   }
 }
 
-async function withStateLock(filename, update) {
+async function withStateLock(filename, update, waitMs = 2500) {
   const dir = filename + '.lock';
   const identity = process.platform === 'linux' ? await linuxProcess(process.pid) : null;
   const marker = [process.pid, identity?.startTicks ?? 'na', randomUUID()].join('-');
@@ -67,7 +67,7 @@ async function withStateLock(filename, update) {
   try {
     await fs.writeFile(path.join(staging, marker), '', { flag: 'wx', mode: 0o600 });
     // Leave room for the write within the worker's four-second delivery limit.
-    const deadline = performance.now() + 2500;
+    const deadline = performance.now() + waitMs;
     while (!owned) {
       try {
         await fs.rename(staging, dir);

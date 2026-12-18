@@ -82,7 +82,6 @@
             "approval:task:write",
             "vc:meeting.search:read",
             "mail:user_mailbox:readonly",
-            "mail:user_mailbox",
             "mail:user_mailbox.message:readonly",
             "mail:user_mailbox.message.address:read",
             "mail:user_mailbox.message.body:read",
@@ -648,7 +647,7 @@
       }
     ]
   },
-  "releaseNotes": "新增只读消息上下文工具，可从回复补读根消息、嵌套转发和内层源话题；区分转发快照与实时内容，明确返回权限拒绝、部分结果及读取上限。修复合并转发自身话题的解析。",
+  "releaseNotes": "使用自己的飞书应用时，可一键复制用户权限 JSON，粘贴到飞书开放平台批量导入。连接账号时不再请求仅支持应用身份的邮箱权限。",
   "manual": {
     "items": [
       {

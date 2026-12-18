@@ -20,6 +20,7 @@ const require = createRequire(import.meta.url);
 const images = require('../../cindy-antigravity-acp/agy-generated-images.js');
 const remote = require('../../cindy-antigravity-acp/remote-workspace.js');
 const gate = require('../../cindy-antigravity-acp/remote-read-gate.js');
+const { attachSteering } = require('../../cindy-antigravity-acp/agy-steering.js');
 
 const PNG_END = Buffer.from('0000000049454e44ae426082', 'hex');
 const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), crypto.randomBytes(64), PNG_END]);
@@ -178,6 +179,91 @@ test('the relay ignores other sessions, unsafe session ids, oversized images and
   fs.writeFileSync(path.join(conversation, 'later_1733700000001.png'), PNG);
   await sleep(80);
   assert.equal(pushed.length, 0, 'no polling while no prompt runs');
+});
+
+test('steering handoff keeps watching for generated images until the steered turn finishes and ignores rejected duplicate prompts', async (t) => {
+  const { PassThrough } = require('node:stream');
+  const { conversation } = fixture(t);
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const agentIn = new PassThrough();
+  const agentOut = new PassThrough();
+  const toClient = [];
+  const toAgent = [];
+  let outBuf = '';
+  let agentBuf = '';
+  output.on('data', (chunk) => {
+    outBuf += chunk.toString('utf8');
+    let idx;
+    while ((idx = outBuf.indexOf('\n')) !== -1) {
+      const line = outBuf.slice(0, idx).trim();
+      outBuf = outBuf.slice(idx + 1);
+      if (line) toClient.push(JSON.parse(line));
+    }
+  });
+  agentIn.on('data', (chunk) => {
+    agentBuf += chunk.toString('utf8');
+    let idx;
+    while ((idx = agentBuf.indexOf('\n')) !== -1) {
+      const line = agentBuf.slice(0, idx).trim();
+      agentBuf = agentBuf.slice(idx + 1);
+      if (line) toAgent.push(JSON.parse(line));
+    }
+  });
+  const attached = attachSteering(
+    input,
+    output,
+    { stdin: agentIn, stdout: agentOut },
+    () => {},
+    null,
+    null,
+    null,
+    (push) => images.createGeneratedImageRelay({
+      conversationDir: (sid) => (sid === SESSION ? conversation : null),
+      push,
+      intervalMs: 25,
+    }),
+  );
+  t.after(() => attached.detach());
+
+  const sendClient = (msg) => input.write(`${JSON.stringify({ jsonrpc: '2.0', ...msg })}\n`);
+  const sendAgent = (msg) => agentOut.write(`${JSON.stringify({ jsonrpc: '2.0', ...msg })}\n`);
+
+  sendClient({ id: 1, method: 'initialize', params: {} });
+  await waitFor(() => toAgent.length === 1, 1_000, 'initialize forwarded');
+  sendAgent({ id: 1, result: { agentInfo: { name: 'Antigravity ACP Server', version: '1.5.27' } } });
+  await waitFor(() => toClient.length === 1, 1_000, 'initialize response');
+  toClient.length = 0;
+
+  sendClient({ id: 2, method: 'session/prompt', params: { sessionId: SESSION, prompt: [{ type: 'text', text: 'first' }] } });
+  // Duplicate concurrent prompt is rejected locally and must not stay tracked in imageRelay.
+  sendClient({ id: 99, method: 'session/prompt', params: { sessionId: SESSION, prompt: [{ type: 'text', text: 'dup' }] } });
+  await waitFor(() => toClient.some((m) => m.id === 99 && m.error), 1_000, 'duplicate rejected');
+  toClient.length = 0;
+
+  sendClient({ id: 3, method: '_session/steering', params: { sessionId: SESSION, prompt: [{ type: 'text', text: 'steer' }] } });
+  await waitFor(() => toAgent.length === 3, 1_000, 'steering replacement prompt dispatched');
+  await waitFor(() => toClient.some((m) => m.id === 3 && m.result?.outcome === 'injected'), 1_000, 'steering injected');
+  const steerId = toAgent[2].id;
+
+  // Previous segment settles first; image is generated only during the steered segment.
+  sendAgent({ id: 2, result: { stopReason: 'end_turn', usage: { outputTokens: 4 } } });
+
+  fs.writeFileSync(path.join(conversation, 'steered_art_1733700001111.png'), PNG);
+  sendAgent({ id: steerId, result: { stopReason: 'end_turn', usage: { outputTokens: 6 } } });
+  await waitFor(() => toClient.some((m) => m.id === 2), 1_000, 'final turn response');
+
+  const imageIdx = toClient.findIndex((m) => m.method === 'session/update' && m.params?.update?.title === 'generate_image');
+  const replyIdx = toClient.findIndex((m) => m.id === 2);
+  assert.ok(imageIdx >= 0, 'generated image from steered segment was relayed');
+  assert.ok(imageIdx < replyIdx, 'generated image arrived before final turn response');
+  assert.equal(toClient[replyIdx].result.usage.outputTokens, 10);
+
+  // Confirm polling stopped cleanly (rejected id: 99 did not keep the session active).
+  const countAfterTurn = toClient.length;
+  fs.writeFileSync(path.join(conversation, 'after_turn_1733700002222.png'), PNG);
+  await sleep(80);
+  assert.equal(toClient.length, countAfterTurn, 'polling stopped after steered turn settled');
 });
 
 test('the path of a handed-on image gives its Cindy media; other paths give nothing', async (t) => {

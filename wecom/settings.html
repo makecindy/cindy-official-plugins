@@ -110,6 +110,22 @@
   .mini:hover:not(:disabled) { background: var(--surface-chip, #efefec); color: var(--text-primary, #1a1a1a); }
   .mini.danger:hover:not(:disabled) { border-color: var(--err-bd); background: var(--err-bg); color: var(--err-fg); }
 
+  /* Same shape as .primary, one step quieter: used when another action on the page comes first. */
+  .secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 30px;
+    padding: 4px 14px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    border-color: var(--border-default, #e4e4e0);
+    color: var(--text-primary, #1a1a1a);
+  }
+  .secondary:hover:not(:disabled) { background: var(--surface-chip, #efefec); }
+
   .link-btn {
     padding: 2px 6px;
     border-radius: 6px;
@@ -275,6 +291,26 @@
     border-radius: 8px;
   }
 
+  .org-panel {
+    display: grid;
+    gap: 10px;
+    padding: 11px 13px;
+    border-radius: 10px;
+    border: 1px solid var(--border-default, #e4e4e0);
+    background: var(--surface-chip, #f4f4f1);
+  }
+  .org-heading { font-size: 12.5px; font-weight: 600; line-height: 1.4; }
+  .org-row { display: grid; gap: 2px; }
+  .org-row > strong { font-size: 12px; font-weight: 600; }
+  .org-row .sub { margin-top: 0; }
+  .org-row .panel-actions { margin-top: 6px; }
+  .org-row .callout { margin-top: 6px; }
+  .org-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+  .org-line .sub { flex: 1 1 160px; }
+  .org-line .sub:empty { display: none; }
+  .org-line .mini { margin-left: auto; }
+  .other-methods { padding-top: 2px; }
+
   .feedback { font-size: 12px; color: var(--text-secondary, #5c5c58); }
   .feedback:empty { display: none; }
   .card-feedback { padding: 0 15px 12px; }
@@ -302,6 +338,41 @@
       <div id="office-head-actions" class="row-actions" hidden>
         <button id="office-probe" class="mini" type="button" data-i18n="checkPermissions"></button>
         <button id="office-disconnect" class="mini danger" type="button" data-i18n="disconnect"></button>
+      </div>
+    </div>
+
+    <div id="org-zone" class="zone" hidden>
+      <div class="org-panel" role="region" aria-labelledby="org-heading">
+        <p id="org-heading" class="org-heading"></p>
+        <div class="org-row">
+          <strong id="org-chat-title"></strong>
+          <div class="org-line">
+            <span id="org-chat-state" class="badge ok" hidden>
+              <span class="dot" aria-hidden="true"></span>
+              <span data-i18n="orgLinked"></span>
+            </span>
+            <p id="org-chat-body" class="sub" role="status"></p>
+            <button id="org-chat-open" class="mini" type="button" data-i18n="orgOpenSettings" hidden></button>
+          </div>
+          <div id="org-link-actions" class="panel-actions" hidden>
+            <button id="org-link" class="primary" type="button" data-i18n="orgLink"></button>
+          </div>
+        </div>
+        <div class="org-row">
+          <strong data-i18n="orgDataTitle"></strong>
+          <p id="org-data-body" class="sub" role="status"></p>
+          <div id="org-warning" class="callout warn" role="alert" hidden>
+            <p data-i18n="orgBotSaved"></p>
+          </div>
+          <div id="org-actions" class="panel-actions" hidden>
+            <button id="org-scan" class="primary" type="button">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M1.5 6V1.5H6m4 0h4.5V6m0 4v4.5H10m-4 0H1.5V10M3 8h10"/>
+              </svg>
+              <span data-i18n="orgScan"></span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -335,7 +406,7 @@
     </div>
 
     <div id="setup-body" class="zone setup-body">
-      <div class="seg" role="tablist">
+      <div id="setup-tabs" class="seg" role="tablist">
         <button id="tab-bot" class="seg-btn" type="button" role="tab" aria-selected="true" data-tab="bot" data-i18n="tabBot"></button>
         <button id="tab-link" class="seg-btn" type="button" role="tab" aria-selected="false" data-tab="link" data-i18n="tabLink"></button>
         <button id="tab-qr" class="seg-btn" type="button" role="tab" aria-selected="false" data-tab="qr" data-i18n="tabQr" hidden></button>
@@ -399,6 +470,15 @@
           </button>
           <button id="office-cancel" class="mini" type="button" data-i18n="qrCancel" hidden></button>
         </div>
+      </div>
+
+      <div id="other-methods-row" class="other-methods" hidden>
+        <button id="other-methods" class="toggle-btn" type="button" aria-expanded="false" aria-controls="setup-tabs">
+          <svg class="chev" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M6 3.5L10.5 8L6 12.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span data-i18n="otherMethods"></span>
+        </button>
       </div>
     </div>
 

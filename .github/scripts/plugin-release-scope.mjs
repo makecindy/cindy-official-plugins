@@ -48,11 +48,25 @@ export function packageChanged(directory, before, after, cwd) {
   return !archive(before).equals(archive(after));
 }
 
-export function releaseScope({ EVENT_NAME: event, BEFORE_SHA: before, AFTER_SHA: after, PUBLISH_ALL: all }) {
+function parseManualPlugins(raw) {
+  if (!raw) return [];
+  const items = String(raw)
+    .split(/[\s,，;；]+/)
+    .map(token => token.trim())
+    .filter(Boolean)
+    .map(token => token.replace(/\/+$/, '') || token);
+  return [...new Set(items)].sort();
+}
+
+export function releaseScope({ EVENT_NAME: event, BEFORE_SHA: before, AFTER_SHA: after, PUBLISH_ALL: all, PUBLISH_PLUGINS: manualPluginsRaw = '' }) {
   if (!isSha(after)) throw new Error('Missing target SHA');
   const manual = event === 'workflow_dispatch';
-  if (manual && all !== 'true') {
-    return { plugins: [], warning: '未勾选 publish_all，跳过手动提审。' };
+  const requestedManual = manual ? parseManualPlugins(manualPluginsRaw) : [];
+  if (manual && requestedManual.length > 0 && all === 'true') {
+    throw new Error('Cannot set both plugins and publish_all in the same workflow_dispatch run.');
+  }
+  if (manual && requestedManual.length === 0 && all !== 'true') {
+    return { plugins: [], warning: '未指定插件目录且未勾选 publish_all，跳过手动提审。' };
   }
   if (!manual && event !== 'pull_request' && event !== 'push') throw new Error('Unexpected event');
   if (!manual && !validBase(before, after)) {
@@ -64,7 +78,17 @@ export function releaseScope({ EVENT_NAME: event, BEFORE_SHA: before, AFTER_SHA:
   const frozen = readFrozen(after, files);
   const roots = files.filter(file => file.endsWith('/ghost.json'))
     .map(file => file.slice(0, -'/ghost.json'.length)).sort();
+  const rootSet = new Set(roots);
   const eligible = roots.filter(root => !withdrawn.has(root) && !frozen.has(root));
+  if (manual && requestedManual.length > 0) {
+    const unknown = requestedManual.filter(dir => !rootSet.has(dir));
+    if (unknown.length) throw new Error(`Unknown plugin directory in workflow_dispatch plugins input: ${unknown.join(', ')}`);
+    const withdrawnReq = requestedManual.filter(dir => withdrawn.has(dir));
+    if (withdrawnReq.length) throw new Error(`Cannot manually publish withdrawn plugin: ${withdrawnReq.join(', ')}`);
+    const frozenReq = requestedManual.filter(dir => frozen.has(dir));
+    if (frozenReq.length) throw new Error(`Cannot manually publish frozen plugin: ${frozenReq.join(', ')}`);
+    return { plugins: requestedManual, warning: `手动指定提审 ${requestedManual.length} 个插件：${requestedManual.join(', ')}。` };
+  }
   if (manual) return { plugins: eligible, warning: `publish_all 已确认，手动全量提审 ${eligible.length} 个插件。` };
 
   const changed = paths('diff', '--name-only', '--no-renames', '-z', before, after, '--');

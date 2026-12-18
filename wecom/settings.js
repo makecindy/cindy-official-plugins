@@ -18,6 +18,18 @@
   let setupOpen = false;
   let activeTab = 'bot';
   let scan;
+  // Organization WeCom bots discovered for the signed-in Cindy account. Their shared
+  // bot is for chat and task dispatch only, so members connect their own bot here.
+  let orgs = [];
+  let savedOrgBot = false;
+  // Whether this computer is linked to the organization bot, from newer hosts; null otherwise.
+  let orgIm = null;
+  let orgOpenFailed = false;
+  let orgOpening = false;
+  let orgRevision = 0;
+  let orgDiscovery = Promise.resolve([]);
+  let tabTouched = false;
+  let othersOpen = false;
   const t = (key, values) => wecomText(locale, key, values);
 
   function setAttr(node, name, value) {
@@ -48,7 +60,7 @@
     return response;
   }
 
-  async function request(type, fields = {}) {
+  async function request(type, fields = {}, timeoutMs = 35000) {
     const wake = await fetch('/wake');
     if (!wake.ok) throw problem('HOST_UNAVAILABLE', 'Plugin unavailable');
     const reqId = crypto.randomUUID();
@@ -69,7 +81,7 @@
       const timer = setTimeout(() => {
         cleanup();
         reject(problem('HOST_UNAVAILABLE', 'Settings request timed out'));
-      }, 35000);
+      }, timeoutMs);
       bc.addEventListener('message', listener);
       send();
     });
@@ -91,6 +103,74 @@
     const userName = cleanLabel(raw.userName);
     if (!botName && !userName) return null;
     return { ...(botName ? { botName } : {}), ...(userName ? { userName } : {}) };
+  }
+
+  function sanitizeOrgs(raw) {
+    if (!Array.isArray(raw)) return [];
+    const list = [];
+    for (const item of raw.slice(0, 8)) {
+      if (!object(item) || typeof item.botIdSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(item.botIdSha256)) continue;
+      list.push({ name: cleanLabel(item.name), botName: cleanLabel(item.botName), botIdSha256: item.botIdSha256 });
+    }
+    return list;
+  }
+
+  function sanitizeOrgIm(raw) {
+    if (!object(raw)) return null;
+    return { enabled: raw.enabled === true, linked: raw.linked === true, botName: cleanLabel(raw.botName) };
+  }
+
+  // Ask the plugin runtime whether the Cindy organization has a WeCom bot. Any
+  // failure means no organization bot, leaving the personal setup unchanged.
+  function discoverOrgs() {
+    const revision = ++orgRevision;
+    orgDiscovery = request('org-discover', {}, 15000).then((result) => {
+      const list = sanitizeOrgs(result?.orgs);
+      if (revision === orgRevision) {
+        orgs = list;
+        savedOrgBot = list.length > 0 && result?.savedOrgBot === true;
+        orgIm = sanitizeOrgIm(result?.im);
+        renderOffice();
+      }
+      return list;
+    }, () => {
+      if (revision === orgRevision) {
+        orgs = [];
+        savedOrgBot = false;
+        orgIm = null;
+        renderOffice();
+      }
+      return [];
+    });
+    return orgDiscovery;
+  }
+
+  // Linking happens in Cindy's own settings, so re-read the link when the page is shown again.
+  async function refreshOrgIm() {
+    if (!orgs.length || !orgIm) return;
+    const revision = orgRevision;
+    try {
+      const result = await request('org-im', {}, 15000);
+      if (revision === orgRevision && object(result?.im)) {
+        const next = sanitizeOrgIm(result.im);
+        if (next?.linked !== orgIm.linked || next?.enabled !== orgIm.enabled) orgOpenFailed = false;
+        orgIm = next;
+        renderOffice();
+      }
+    } catch { /* Keep the last known link state. */ }
+  }
+
+  async function sha256Hex(text) {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  // Waits for discovery so a fast click cannot store the organization's shared bot.
+  async function isOrgBotId(botid) {
+    const known = await orgDiscovery;
+    if (!known.length) return false;
+    const fingerprint = await sha256Hex(botid);
+    return known.some((org) => org.botIdSha256 === fingerprint);
   }
 
   function sanitizeProbe(raw, binding) {
@@ -265,11 +345,44 @@
     renderOffice();
   }
 
+  function renderOrg(canCreate) {
+    const org = orgs[0];
+    el('org-zone').hidden = !org;
+    if (!org) return;
+    el('org-heading').textContent = org.name ? t('orgHeading', { name: org.name }) : t('orgHeadingNoName');
+    const bot = org.botName || orgIm?.botName;
+    const chatTitle = bot ? t('orgChatTitleBot', { bot }) : t('orgChatTitle');
+    // Linking first: until linked it is the page's main action; once linked it folds into one line.
+    // Older hosts cannot report the link or open Cindy's settings: say where to link instead.
+    // A link with Cindy's switch off cannot take tasks, so it still leads with linking (which turns it back on).
+    const linked = orgIm?.linked === true && orgIm.enabled === true;
+    const needsLink = !!orgIm && !linked;
+    el('org-chat-title').hidden = linked;
+    el('org-chat-title').textContent = chatTitle;
+    el('org-chat-state').hidden = !linked;
+    el('org-chat-body').textContent = linked
+      ? orgOpenFailed ? t('orgSettingsWhere') : chatTitle
+      : !orgIm || orgOpenFailed ? t('orgChatWhere') : t('orgLinkBody');
+    el('org-chat-open').hidden = !linked;
+    el('org-link-actions').hidden = !needsLink;
+    el('org-link').disabled = orgOpening;
+    const sharedSaved = personal && savedOrgBot;
+    el('org-data-body').textContent = t(personal && !sharedSaved ? 'orgDataConnected' : 'orgDataBody');
+    el('org-warning').hidden = !sharedSaved;
+    el('org-actions').hidden = !canCreate || !!scan;
+    el('org-scan').className = needsLink ? 'secondary' : 'primary';
+  }
+
   function renderOffice() {
     const busy = busyMcp || officeBusy || probing;
     const connectedAny = personal || modules.length > 0;
     const canCreate = officeLoaded && !connectedAny;
+    const orgMode = orgs.length > 0;
     if (!canCreate && activeTab === 'qr' && !scan) activeTab = 'bot';
+    // In an organization, scanning to create the member's own bot is the default.
+    if (orgMode && canCreate && !tabTouched && !scan && activeTab === 'bot' &&
+        !el('bot-id').value && !el('bot-secret').value) activeTab = 'qr';
+    const qrFirst = orgMode && activeTab === 'qr' && !othersOpen;
 
     const badge = el('office-badge');
     const badgeText = el('office-badge-text');
@@ -277,13 +390,16 @@
     const subtitle = el('office-subtitle');
     if (personal) {
       badge.hidden = false;
-      const err = officeState === 'connection_failed' || officeState === 'OFFICE_REQUIRED';
+      const orgBot = officeState === 'organization_bot';
+      const err = orgBot || officeState === 'connection_failed' || officeState === 'OFFICE_REQUIRED';
       badge.className = err ? 'badge err' : 'badge ok';
-      badgeText.textContent = err ? t('connection_failed').split(/[。.]|$/)[0] : t('officeConnected');
+      badgeText.textContent = orgBot ? t('orgBotBadge')
+        : err ? t('connection_failed').split(/[。.]|$/)[0] : t('officeConnected');
       const idText = !err && probeData?.binding === personalBinding ? formatIdentity(probeData.identity) : '';
       identityNode.textContent = idText;
       identityNode.hidden = !idText;
       if (probing) subtitle.textContent = t('officeSubProbing');
+      else if (orgBot) subtitle.textContent = t('officeSubOrgBot');
       else if (err) subtitle.textContent = t('officeSubError');
       else if (probeData?.binding === personalBinding && probeData.capabilities.length) {
         const hasIssues = probeData.capabilities.some((item) => item.state !== 'ok');
@@ -320,16 +436,22 @@
       setAttr(el('tab-' + key), 'aria-selected', String(selected));
       el('panel-' + key).hidden = !selected;
     }
+    // The organization panel carries the scan action; other methods stay one click away.
+    el('setup-tabs').hidden = qrFirst;
+    el('other-methods-row').hidden = !qrFirst || !!scan;
+    setAttr(el('other-methods'), 'aria-expanded', String(othersOpen));
+    el('office-create-info').hidden = qrFirst;
 
     el('office-qr').hidden = !scan?.visible;
     el('office-cancel').hidden = !scan || scan.saving;
-    el('office-connect').hidden = !!scan || !canCreate;
+    el('office-connect').hidden = !!scan || !canCreate || qrFirst;
 
-    for (const id of ['office-connect', 'office-probe', 'office-disconnect', 'bot-save', 'bot-id', 'bot-secret', 'mcp-save', 'mcp-clear']) {
+    for (const id of ['office-connect', 'org-scan', 'office-probe', 'office-disconnect', 'bot-save', 'bot-id', 'bot-secret', 'mcp-save', 'mcp-clear']) {
       el(id).disabled = busy;
     }
 
     textStatus('bot-save', personal ? 'botUpdate' : 'botSave');
+    renderOrg(canCreate);
     renderCapabilities();
   }
 
@@ -355,6 +477,9 @@
             }
           } catch { /* Best-effort cache; UI already has fresh probe results. */ }
         }
+      } else if (result.status === 'organization_bot') {
+        officeState = 'organization_bot';
+        savedOrgBot = true;
       } else {
         officeState = result.status === 'connection_failed' ? 'connection_failed' : 'OFFICE_REQUIRED';
       }
@@ -389,8 +514,10 @@
     }
     const result = await request('office-test');
     if (revision !== officeRevision || officeBusy) return;
+    if (result.status === 'organization_bot') savedOrgBot = true;
     officeState = result.status === 'connected' ? 'officeConnected'
-      : result.status === 'connection_failed' ? 'connection_failed' : 'OFFICE_REQUIRED';
+      : result.status === 'organization_bot' ? 'organization_bot'
+        : result.status === 'connection_failed' ? 'connection_failed' : 'OFFICE_REQUIRED';
     renderOffice();
   }
 
@@ -456,6 +583,8 @@
     }
     personal = true;
     personalBinding = binding;
+    // Only the member's own bot gets here: shared organization bots are refused first.
+    savedOrgBot = false;
     probeData = null;
     selectedCap = null;
     officeState = 'officeConnected';
@@ -466,9 +595,17 @@
     }
   }
 
-  el('tab-bot').addEventListener('click', () => selectTab('bot'));
-  el('tab-link').addEventListener('click', () => selectTab('link'));
-  el('tab-qr').addEventListener('click', () => selectTab('qr'));
+  for (const tab of ['bot', 'link', 'qr']) {
+    el('tab-' + tab).addEventListener('click', () => {
+      tabTouched = true;
+      selectTab(tab);
+    });
+  }
+
+  el('other-methods').addEventListener('click', () => {
+    othersOpen = true;
+    renderOffice();
+  });
 
   el('setup-toggle').addEventListener('click', () => {
     setupOpen = !setupOpen;
@@ -504,6 +641,8 @@
     textStatus('bot-feedback', 'working');
     let savedOk = false;
     try {
+      // Refuse the organization's shared bot before anything is stored or sent to WeCom.
+      if (await isOrgBotId(botid)) throw problem('OFFICE_ORG_BOT', '');
       const kv = await readLocal('/kv');
       if (revision !== officeRevision) return;
       await saveOffice(kv, binding, { existing: { botid, secret } }, revision);
@@ -550,7 +689,7 @@
     }, 3000);
   }
 
-  el('office-connect').addEventListener('click', async () => {
+  async function startScan() {
     if (busyMcp || officeBusy || probing || !officeLoaded || personal || modules.length > 0 || activeTab !== 'qr') return;
     const current = { binding: crypto.randomUUID(), revision: ++officeRevision, visible: false, saving: false };
     scan = current;
@@ -580,7 +719,36 @@
       textStatus('office-feedback', 'qrWait');
       nextPoll(current);
     } catch (error) { endScan(current, error.code || 'OFFICE_UNAVAILABLE', true); }
+  }
+
+  el('office-connect').addEventListener('click', startScan);
+
+  // The organization panel's call to action is the same QR creation flow.
+  el('org-scan').addEventListener('click', () => {
+    if (busyMcp || officeBusy || probing) return;
+    selectTab('qr');
+    return startScan();
   });
+
+  // Cindy opens its settings only right after a click on this page; on failure say where to go.
+  // 「关联企业微信」 also asks the settings card to generate and copy the link code right away.
+  async function openOrgIm(connect) {
+    if (orgOpening) return;
+    orgOpening = true;
+    renderOffice();
+    try {
+      await request('org-open-im', connect ? { connect: true } : {}, 15000);
+      orgOpenFailed = false;
+    } catch {
+      orgOpenFailed = true;
+    }
+    orgOpening = false;
+    renderOffice();
+  }
+  el('org-link').addEventListener('click', () => openOrgIm(true));
+  el('org-chat-open').addEventListener('click', () => openOrgIm(false));
+
+  globalThis.addEventListener?.('focus', () => { void refreshOrgIm(); });
 
   el('office-cancel').addEventListener('click', () => endScan(scan, '', true));
 
@@ -609,6 +777,9 @@
       if (previous) await write('/secrets/' + slotKey(previous.slot), 'DELETE', undefined, true);
       personal = false;
       personalBinding = '';
+      savedOrgBot = false;
+      tabTouched = false;
+      othersOpen = false;
       probeData = null;
       selectedCap = null;
       setupOpen = false;
@@ -735,12 +906,15 @@
     if (scan && !scan.saving) endScan(scan, '', true);
     probeData = null;
     selectedCap = null;
+    orgOpenFailed = false;
+    void discoverOrgs();
     void hostLanguage().then(() => {
       renderMcp(modules);
       return refreshOffice();
     }).catch(() => textStatus('office-feedback', 'OFFICE_UNAVAILABLE'));
   });
 
+  void discoverOrgs();
   void hostLanguage().then(() => {
     renderOffice();
     void refreshOffice().catch(() => textStatus('office-feedback', 'OFFICE_UNAVAILABLE'));

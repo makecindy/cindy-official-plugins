@@ -4,7 +4,8 @@
   "name": "企业微信",
   "description": "连接企业微信智能机器人，在 Cindy 中直接查询和协作处理通讯录、消息、文档、表格、日程、会议、待办、邮件和微盘。支持已有机器人连接、授权链接或扫码新建，权限由企业微信原生管控。注：受企微平台限制，不支持读取个人/群聊历史，发消息仅支持以机器人身份向已互动会话或群发送，不能代本人发私聊。",
   "whenToUse": "需要操作企业微信通讯录、消息、文档、表格、日程、会议、待办、邮件或微盘，按链接读取企微文档/微盘，邀请同事协助当前会话，或在发消息后自动跟进对方回复时使用。先到插件详情连接企微智能机器人。",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "releaseNotes": "组织用户先关联：还没关联时「关联企业微信」放在最前面，点一下就打开 Cindy 的设置卡片并自动生成、复制关联码；关联后收成一行「已关联 · 组织机器人」，扫码连接自己的机器人变成主按钮。\n组织发现改用 Cindy 当前环境提供的服务地址（测试环境也能识别组织机器人）；旧版 Cindy 维持原有提示。\n权限检测里通讯录未授权时显示「需审批」，提示向管理员申请「通讯录」。",
   "author": "Cindy plugin contributor",
   "minCindyVersion": "0.1.176",
   "icon": "assets/icon.png",
@@ -73,7 +74,9 @@
       "mcp.work.weixin.qq.com",
       "open.work.weixin.qq.com",
       "qyapi.weixin.qq.com",
-      "openws.work.weixin.qq.com"
+      "openws.work.weixin.qq.com",
+      "feishu-hook.cindy.app",
+      "feishu-hook-dev.cindy.com.cn"
     ],
     "secrets": [
       {
@@ -355,7 +358,7 @@
       {
         "dir": "manual/mcp-setup",
         "name": "mcp-setup",
-        "description": "连接企微智能机器人、排查权限与企业管理员审批，或导入授权链接。"
+        "description": "连接企微智能机器人（组织已开通时扫码连接自己的机器人）、排查权限与企业管理员审批，或导入授权链接。"
       }
     ]
   },

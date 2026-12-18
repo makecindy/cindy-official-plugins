@@ -20,7 +20,6 @@
       recheck: 'Check again',
       unknown: '—',
       authSignedIn: 'Signed in',
-      authApiKey: 'Authenticated via KIRO_API_KEY',
       authSignedOut: 'Not signed in',
       authUnknown: 'Could not verify (will check on launch)',
       modelsCount: function (n) { return n + ' discovered'; },
@@ -32,6 +31,14 @@
       guideLogin: 'kiro-cli login\n# or device code flow:\nkiro-cli login --use-device-flow',
       openProviders: 'Open in Model Providers',
       providersHint: 'Manage Kiro Harness models and display settings in Settings → Model Providers → Kiro Harness.',
+      usageTitle: 'Credits & quota',
+      usageRefresh: 'Refresh credits',
+      usageRefreshing: 'Checking credits…',
+      usageEmpty: 'Click "Refresh credits" to query your current Kiro plan balance.',
+      usageError: 'Could not load Kiro credit balance.',
+      usageStale: 'Showing cached balance (latest refresh failed).',
+      usageReset: function (date) { return 'Resets on ' + date; },
+      usageRemaining: function (rem, total, pct) { return rem + ' / ' + total + ' credits left (' + pct + '%)'; },
       pathTitle: 'Kiro CLI location',
       pathPlaceholder: 'Paste the full path from `which kiro-cli` or `where kiro-cli`',
       pathSave: 'Use this path',
@@ -48,7 +55,7 @@
       errNotRunnable: 'Found the file, but `kiro-cli --version` failed.',
       errStoreFailed: 'Could not save the setting.',
       errTimeout: 'Timed out waiting for the plugin worker.',
-      foot: 'Kiro Harness uses your local kiro-cli login session or KIRO_API_KEY environment variable. No credentials are stored in this plugin.',
+      foot: 'Kiro Harness uses your local kiro-cli login session. No credentials are stored in this plugin.',
     },
     'zh-CN': {
       checking: '正在检测…',
@@ -62,7 +69,6 @@
       recheck: '重新检测',
       unknown: '—',
       authSignedIn: '已登录',
-      authApiKey: '已通过 KIRO_API_KEY 认证',
       authSignedOut: '未登录',
       authUnknown: '暂无法确认（启动任务时验证）',
       modelsCount: function (n) { return '共 ' + n + ' 个'; },
@@ -74,6 +80,14 @@
       guideLogin: 'kiro-cli login\n# 或使用设备码登录：\nkiro-cli login --use-device-flow',
       openProviders: '在模型供应商中查看',
       providersHint: '可在「设置 → 模型供应商 → Kiro Harness」管理引擎与模型选项。',
+      usageTitle: '额度和余量',
+      usageRefresh: '刷新额度',
+      usageRefreshing: '正在查询额度…',
+      usageEmpty: '点击「刷新额度」即可查询当前 Kiro 套餐与赠送额度余量。',
+      usageError: '暂时无法读取 Kiro 额度余量。',
+      usageStale: '当前显示缓存结果（最新刷新失败）。',
+      usageReset: function (date) { return '重置日期：' + date; },
+      usageRemaining: function (rem, total, pct) { return '剩余 ' + rem + ' / ' + total + ' 额度（' + pct + '%）'; },
       pathTitle: 'Kiro CLI 路径',
       pathPlaceholder: '粘贴终端 `which kiro-cli`（Windows 为 `where kiro-cli`）输出的完整路径',
       pathSave: '使用此路径',
@@ -90,7 +104,7 @@
       errNotRunnable: '找到了该文件，但运行 `kiro-cli --version` 失败。',
       errStoreFailed: '保存设置失败。',
       errTimeout: '等待插件后台响应超时。',
-      foot: 'Kiro Harness 直接使用本机 `kiro-cli login` 登录会话或 `KIRO_API_KEY` 环境变量，插件本身不保存任何凭证。',
+      foot: 'Kiro Harness 直接使用本机 `kiro-cli login` 登录会话，插件本身不保存任何凭证。',
     },
     ja: {
       checking: '確認中…',
@@ -104,7 +118,6 @@
       recheck: '再確認',
       unknown: '—',
       authSignedIn: 'サインイン済み',
-      authApiKey: 'KIRO_API_KEY で認証済み',
       authSignedOut: '未サインイン',
       authUnknown: '確認できませんでした（起動時に検証）',
       modelsCount: function (n) { return n + ' 件検出'; },
@@ -116,6 +129,14 @@
       guideLogin: 'kiro-cli login\n# デバイスコード認証の場合:\nkiro-cli login --use-device-flow',
       openProviders: 'モデルプロバイダーで開く',
       providersHint: '「設定 → モデルプロバイダー → Kiro Harness」でモデルと表示設定を管理できます。',
+      usageTitle: 'クレジットと残高',
+      usageRefresh: '残高を更新',
+      usageRefreshing: '残高を確認中…',
+      usageEmpty: '「残高を更新」をクリックすると現在の Kiro プラン残高を取得します。',
+      usageError: 'Kiro クレジット残高を取得できませんでした。',
+      usageStale: 'キャッシュ済み残高を表示中（最新の更新に失敗しました）。',
+      usageReset: function (date) { return 'リセット日: ' + date; },
+      usageRemaining: function (rem, total, pct) { return '残り ' + rem + ' / ' + total + ' クレジット (' + pct + '%)'; },
       pathTitle: 'Kiro CLI の場所',
       pathPlaceholder: '`which kiro-cli` または `where kiro-cli` のフルパスを入力',
       pathSave: 'このパスを使用',
@@ -132,7 +153,7 @@
       errNotRunnable: 'ファイルは見つかりましたが `kiro-cli --version` が失敗しました。',
       errStoreFailed: '設定を保存できませんでした。',
       errTimeout: 'プラグインワーカーの応答がタイムアウトしました。',
-      foot: 'Kiro Harness はローカルの `kiro-cli login` セッションまたは `KIRO_API_KEY` 環境変数を使用します。このプラグインには認証情報を保存しません。',
+      foot: 'Kiro Harness はローカルの `kiro-cli login` セッションを使用します。このプラグインには認証情報を保存しません。',
     },
     ko: {
       checking: '확인 중…',
@@ -146,7 +167,6 @@
       recheck: '다시 확인',
       unknown: '—',
       authSignedIn: '로그인됨',
-      authApiKey: 'KIRO_API_KEY로 인증됨',
       authSignedOut: '로그인되지 않음',
       authUnknown: '확인할 수 없음(실행 시 확인)',
       modelsCount: function (n) { return n + '개 감지됨'; },
@@ -158,6 +178,14 @@
       guideLogin: 'kiro-cli login\n# 또는 디바이스 코드 로그인:\nkiro-cli login --use-device-flow',
       openProviders: '모델 공급자에서 열기',
       providersHint: '설정 → 모델 공급자 → Kiro Harness에서 모델과 표시 설정을 관리할 수 있습니다.',
+      usageTitle: '크레딧 및 잔액',
+      usageRefresh: '잔액 새로고침',
+      usageRefreshing: '잔액 확인 중…',
+      usageEmpty: '"잔액 새로고침"을 클릭하면 현재 Kiro 플랜 잔액을 조회합니다.',
+      usageError: 'Kiro 크레딧 잔액을 불러올 수 없습니다.',
+      usageStale: '캐시된 잔액을 표시 중입니다(최근 새로고침 실패).',
+      usageReset: function (date) { return '초기화 날짜: ' + date; },
+      usageRemaining: function (rem, total, pct) { return '남은 크레딧 ' + rem + ' / ' + total + ' (' + pct + '%)'; },
       pathTitle: 'Kiro CLI 위치',
       pathPlaceholder: '`which kiro-cli` 또는 `where kiro-cli`의 전체 경로를 붙여넣으세요',
       pathSave: '이 경로 사용',
@@ -174,12 +202,15 @@
       errNotRunnable: '파일을 찾았지만 `kiro-cli --version` 실행에 실패했습니다.',
       errStoreFailed: '설정을 저장할 수 없습니다.',
       errTimeout: '플러그인 워커 응답 시간이 초과되었습니다.',
-      foot: 'Kiro Harness는 로컬 `kiro-cli login` 세션 또는 `KIRO_API_KEY` 환경 변수를 사용합니다. 이 플러그인에는 별도의 자격 증명이 저장되지 않습니다.',
+      foot: 'Kiro Harness는 로컬 `kiro-cli login` 세션을 사용합니다. 이 플러그인에는 별도의 자격 증명이 저장되지 않습니다.',
     },
   };
 
   var locale = 'en';
   var lastSnapshot = null;
+  var lastUsageDetail = null;
+  var usageBusy = false;
+  var autoUsageRequested = false;
   var busy = false;
   var channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(CHANNEL_NAME) : null;
   var pending = {};
@@ -201,6 +232,12 @@
     providersRow: document.getElementById('providers-row'),
     openProviders: document.getElementById('open-providers'),
     providersHint: document.getElementById('providers-hint'),
+    usageSection: document.getElementById('usage-section'),
+    usageTitle: document.getElementById('usage-title'),
+    usageStatus: document.getElementById('usage-status'),
+    usageRefresh: document.getElementById('usage-refresh'),
+    usageBars: document.getElementById('usage-bars'),
+    usageNote: document.getElementById('usage-note'),
     pathTitle: document.getElementById('path-title'),
     pathStatus: document.getElementById('path-status'),
     pathForm: document.getElementById('path-form'),
@@ -235,6 +272,8 @@
     el.recheck.textContent = c.recheck;
     el.openProviders.textContent = c.openProviders;
     el.providersHint.textContent = c.providersHint;
+    if (el.usageTitle) el.usageTitle.textContent = c.usageTitle;
+    if (el.usageRefresh) el.usageRefresh.textContent = usageBusy ? c.usageRefreshing : c.usageRefresh;
     el.pathTitle.textContent = c.pathTitle;
     el.pathInput.placeholder = c.pathPlaceholder;
     el.pathSave.textContent = c.pathSave;
@@ -249,6 +288,115 @@
     el.recheck.disabled = disabled;
     el.pathSave.disabled = disabled;
     el.pathClear.disabled = disabled;
+    if (el.usageRefresh) el.usageRefresh.disabled = disabled || usageBusy;
+  }
+
+  function formatCompactCount(val) {
+    if (typeof val !== 'number' || !Number.isFinite(val)) return '0';
+    if (Math.abs(val - Math.round(val)) < 0.05) return String(Math.round(val));
+    return val.toFixed(1).replace(/\.0$/, '');
+  }
+
+  function renderUsage(snap) {
+    if (!el.usageSection || !el.usageBars || !el.usageStatus || !el.usageNote) return;
+    var res = snap && snap.result;
+    var available = Boolean(res && res.available);
+    if (!available) {
+      el.usageSection.hidden = true;
+      return;
+    }
+    el.usageSection.hidden = false;
+    var c = t();
+    if (snap && Object.prototype.hasOwnProperty.call(snap, 'usageDetail')) {
+      lastUsageDetail = snap.usageDetail || null;
+    }
+
+    var state = lastUsageDetail;
+    el.usageBars.textContent = '';
+
+    if (usageBusy && (!state || !state.detail)) {
+      el.usageStatus.textContent = c.usageRefreshing;
+      el.usageNote.hidden = true;
+      return;
+    }
+
+    var detail = state && state.detail;
+    if (detail && (detail.planCredits || (Array.isArray(detail.bonusCredits) && detail.bonusCredits.length > 0))) {
+      var metaParts = [];
+      if (detail.plan) metaParts.push(detail.plan);
+      if (detail.resetsOn) metaParts.push(c.usageReset(detail.resetsOn));
+      el.usageStatus.textContent = metaParts.join(' · ');
+
+      var rows = [];
+      if (detail.planCredits) {
+        rows.push({
+          title: detail.plan || 'Plan credits',
+          remaining: detail.planCredits.remaining,
+          total: detail.planCredits.total,
+          pct: detail.planCredits.remainingPercent,
+        });
+      }
+      if (Array.isArray(detail.bonusCredits)) {
+        for (var i = 0; i < detail.bonusCredits.length; i++) {
+          var bonus = detail.bonusCredits[i];
+          if (!bonus) continue;
+          rows.push({
+            title: bonus.title,
+            remaining: bonus.remaining,
+            total: bonus.total,
+            pct: bonus.remainingPercent,
+          });
+        }
+      }
+
+      for (var j = 0; j < rows.length; j++) {
+        var row = rows[j];
+        var item = document.createElement('div');
+        item.className = 'usage-item';
+        var header = document.createElement('div');
+        header.className = 'usage-row';
+        var lbl = document.createElement('span');
+        lbl.className = 'usage-label';
+        lbl.textContent = row.title;
+        var meta = document.createElement('span');
+        meta.className = 'usage-meta';
+        meta.textContent = c.usageRemaining(formatCompactCount(row.remaining), formatCompactCount(row.total), row.pct);
+        header.appendChild(lbl);
+        header.appendChild(meta);
+        var track = document.createElement('div');
+        track.className = 'usage-track';
+        var fill = document.createElement('div');
+        fill.className = 'usage-fill';
+        var clamped = Math.max(0, Math.min(100, Number(row.pct) || 0));
+        fill.style.width = clamped + '%';
+        track.appendChild(fill);
+        item.appendChild(header);
+        item.appendChild(track);
+        el.usageBars.appendChild(item);
+      }
+
+      if (state.stale) {
+        el.usageNote.hidden = false;
+        el.usageNote.setAttribute('data-tone', 'warning');
+        el.usageNote.textContent = c.usageStale;
+      } else {
+        el.usageNote.hidden = true;
+      }
+      return;
+    }
+
+    if (state && state.ok === false) {
+      el.usageStatus.textContent = '';
+      el.usageNote.hidden = false;
+      el.usageNote.setAttribute('data-tone', 'warning');
+      el.usageNote.textContent = state.message ? c.usageError + ' (' + state.message + ')' : c.usageError;
+      return;
+    }
+
+    el.usageStatus.textContent = '';
+    el.usageNote.hidden = false;
+    el.usageNote.removeAttribute('data-tone');
+    el.usageNote.textContent = c.usageEmpty;
   }
 
   function showPathFeedback(text, isError) {
@@ -269,7 +417,6 @@
     var auth = res.auth;
     if (!auth) return c.authUnknown;
     if (auth.state === 'signed-in') {
-      if (auth.method === 'api-key') return c.authApiKey;
       return auth.identity ? c.authSignedIn + ' (' + auth.identity + ')' : c.authSignedIn;
     }
     if (auth.state === 'signed-out') return c.authSignedOut;
@@ -291,6 +438,7 @@
       el.note.hidden = true;
       el.detail.hidden = true;
       el.guide.hidden = true;
+      renderUsage(null);
       return;
     }
 
@@ -374,6 +522,12 @@
     el.pathClear.hidden = !isChosen;
     if (isChosen && res.path && document.activeElement !== el.pathInput) {
       el.pathInput.value = res.path;
+    }
+    renderUsage(snap);
+    if (snap.usageDetail === null) autoUsageRequested = false;
+    if (res && res.available && !usageBusy && !autoUsageRequested && (!snap.usageDetail || !snap.usageDetail.ok)) {
+      autoUsageRequested = true;
+      refreshUsage(false);
     }
   }
 
@@ -475,6 +629,45 @@
     return detail ? base + ' (' + detail + ')' : base;
   }
 
+  function refreshUsage(force) {
+    if (usageBusy) return;
+    usageBusy = true;
+    if (el.usageRefresh) {
+      el.usageRefresh.disabled = true;
+      el.usageRefresh.textContent = t().usageRefreshing;
+    }
+    renderUsage(lastSnapshot);
+    sendChannelRequest(
+      { type: 'usage-request', force: force === true },
+      'usage-ack',
+      'usage-result',
+    ).then(function (data) {
+      usageBusy = false;
+      if (el.usageRefresh) {
+        el.usageRefresh.disabled = busy;
+        el.usageRefresh.textContent = t().usageRefresh;
+      }
+      if (data && data.usageDetail) {
+        lastUsageDetail = data.usageDetail;
+      } else if (!data || data.timeout) {
+        lastUsageDetail = {
+          ok: false,
+          error: 'timeout',
+          message: t().errTimeout,
+          // A transport timeout cannot establish that the old account is still active.
+          usage: null,
+          detail: null,
+        };
+      }
+      if (data && data.snapshot) {
+        lastSnapshot = data.snapshot;
+      } else if (lastSnapshot && typeof lastSnapshot === 'object') {
+        lastSnapshot = Object.assign({}, lastSnapshot, { usageDetail: lastUsageDetail });
+      }
+      renderSnapshot(lastSnapshot);
+    });
+  }
+
   function submitPath(op, value) {
     if (busy) return;
     setControlsDisabled(true);
@@ -522,7 +715,13 @@
     };
   }
 
-  el.recheck.addEventListener('click', function () { runDetect(true); });
+  el.recheck.addEventListener('click', function () {
+    autoUsageRequested = false;
+    runDetect(true);
+  });
+  if (el.usageRefresh) {
+    el.usageRefresh.addEventListener('click', function () { refreshUsage(true); });
+  }
   el.openProviders.addEventListener('click', function () {
     fetch('/harnesses/open-settings', {
       method: 'POST',

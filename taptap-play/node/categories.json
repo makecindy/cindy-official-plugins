@@ -1,0 +1,130 @@
+{
+  "rpg": {
+    "zh-CN": "角色扮演",
+    "en": "RPG"
+  },
+  "adventure": {
+    "zh-CN": "冒险",
+    "en": "Adventure"
+  },
+  "open-world": {
+    "zh-CN": "开放世界",
+    "en": "Open World"
+  },
+  "story": {
+    "zh-CN": "剧情",
+    "en": "Story"
+  },
+  "mmo": {
+    "zh-CN": "大型多人在线",
+    "en": "MMO"
+  },
+  "action": {
+    "zh-CN": "动作",
+    "en": "Action"
+  },
+  "shooter": {
+    "zh-CN": "射击",
+    "en": "Shooter"
+  },
+  "fighting": {
+    "zh-CN": "格斗",
+    "en": "Fighting"
+  },
+  "platformer": {
+    "zh-CN": "平台跳跃",
+    "en": "Platformer"
+  },
+  "roguelike": {
+    "zh-CN": "肉鸽",
+    "en": "Roguelike"
+  },
+  "survival": {
+    "zh-CN": "生存",
+    "en": "Survival"
+  },
+  "horror": {
+    "zh-CN": "恐怖",
+    "en": "Horror"
+  },
+  "strategy": {
+    "zh-CN": "策略",
+    "en": "Strategy"
+  },
+  "tactics": {
+    "zh-CN": "战棋",
+    "en": "Tactics"
+  },
+  "tower-defense": {
+    "zh-CN": "塔防",
+    "en": "Tower Defense"
+  },
+  "moba": {
+    "zh-CN": "MOBA",
+    "en": "MOBA"
+  },
+  "card": {
+    "zh-CN": "卡牌",
+    "en": "Card Games"
+  },
+  "board": {
+    "zh-CN": "棋牌桌游",
+    "en": "Board Games"
+  },
+  "simulation": {
+    "zh-CN": "模拟",
+    "en": "Simulation"
+  },
+  "management": {
+    "zh-CN": "经营",
+    "en": "Management"
+  },
+  "raising": {
+    "zh-CN": "养成",
+    "en": "Raising"
+  },
+  "sandbox": {
+    "zh-CN": "沙盒建造",
+    "en": "Sandbox & Building"
+  },
+  "sports": {
+    "zh-CN": "体育",
+    "en": "Sports"
+  },
+  "racing": {
+    "zh-CN": "竞速",
+    "en": "Racing"
+  },
+  "rhythm": {
+    "zh-CN": "音乐节奏",
+    "en": "Rhythm"
+  },
+  "party": {
+    "zh-CN": "派对",
+    "en": "Party"
+  },
+  "arcade": {
+    "zh-CN": "街机",
+    "en": "Arcade"
+  },
+  "puzzle": {
+    "zh-CN": "解谜",
+    "en": "Puzzle"
+  },
+  "merge": {
+    "zh-CN": "合成",
+    "en": "Merge"
+  },
+  "match": {
+    "zh-CN": "消除",
+    "en": "Match"
+  },
+  "casual": {
+    "zh-CN": "休闲",
+    "en": "Casual"
+  },
+  "idle": {
+    "zh-CN": "放置",
+    "en": "Idle"
+  }
+}

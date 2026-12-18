@@ -87,7 +87,16 @@ function render(view) {
   text('events', t(view.lastEventName ? 'eventCountsLatest' : 'eventCounts', {
     received: view.observed, event: view.lastEventName, dropped: view.droppedObservations, missed: view.hostMissed
   }));
-  text('delivery', t(view.deliveryMessage?.key || 'awaitingDelivery', view.deliveryMessage?.values));
+  const observationOnly = view.counterStatus?.source === 'observation-only';
+  text('reload', t(observationOnly ? 'confirmRecovery' : 'reload'));
+  if (observationOnly) {
+    text('delivery', t('deliveryPaused', { reason: view.counterStatus.error }));
+    return;
+  }
+  const delivery = t(view.deliveryMessage?.key || 'awaitingDelivery', view.deliveryMessage?.values);
+  const missingHistory = view.counterStatus?.warning === 'UNOBSERVED_CUSTOM_COUNTERS' &&
+    ['custom', 'default'].includes(view.fileStatus?.source);
+  text('delivery', missingHistory ? delivery + ' ' + t('customCounterHistory') : delivery);
 }
 
 function requestSetting(type, fields = {}) {
@@ -123,7 +132,11 @@ channel.addEventListener('message', ({data}) => {
   post('read');
 });
 element('browse').addEventListener('click', () => requestSetting('pick-directory', { locale: language }));
-element('reload').addEventListener('click', () => requestSetting('reload'));
+element('reload').addEventListener('click', () => {
+  const confirmRestoredState = lastView?.counterStatus?.source === 'observation-only' &&
+    element('reload').textContent === t('confirmRecovery');
+  requestSetting('reload', { confirmRestoredState });
+});
 element('refresh').addEventListener('click', () => {
   if (Date.now() - lastSeen > 12000) void wake();
   else post('refresh');

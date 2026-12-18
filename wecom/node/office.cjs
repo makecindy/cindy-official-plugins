@@ -1,5 +1,6 @@
 'use strict';
 
+const { createHash } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { OFFICE_READS, OFFICE_WRITES, OFFICE_MODULES, OFFICE_CONFIRM } = require('../modules/office-wire.js');
 const { MCP_RESPONSE_LIMIT } = require('../modules/mcp-wire.js');
@@ -83,6 +84,9 @@ async function probeCapabilities(send, token) {
         if (hints.includes('授权已过期')) state = 'expired';
         else if (hints.includes('向管理员申请') || hints.includes('管理员审批')) state = 'approval';
         else if (hints.includes('服务未开通')) state = 'unopened';
+        // WeCom only lets a member authorize contacts through an administrator, and
+        // its refusal (850002) does not say so.
+        else if (name === 'contact' && code === 850002) state = 'approval';
         return { module: name, state, ...(grant ? { grant } : {}), ...(code !== undefined ? { code } : {}) };
       }
       return { module: name, state: 'unavailable' };
@@ -179,12 +183,18 @@ async function office(request, send, chunk) {
   const slot = /^office\/run([1-4])$/.exec(method)?.[1];
   const { binding, operation, tool, module: name, arguments: args } = params;
   const write = operation === 'call' && OFFICE_WRITES.has(tool);
-  if (!slot || !['list', 'check', 'probe', 'call'].includes(operation)) return invalid;
+  if (!slot || !['list', 'check', 'probe', 'call', 'fingerprint'].includes(operation)) return invalid;
   if (operation === 'list' && !OFFICE_MODULES.includes(name)) return invalid;
   if (operation === 'call' && (!OFFICE_READS.has(tool) && !write || !isRecord(args))) return invalid;
   if (write && OFFICE_CONFIRM.has(tool) && params.confirmed !== true) return invalid;
   let account;
   try { account = openVault(request.cindy.secrets['wecom_mcp_' + slot], binding); } catch { return required; }
+  // Only a hash of the BotID leaves the worker. It recognizes an organization's
+  // shared bot without a network request or exposing any credential.
+  if (operation === 'fingerprint') {
+    if (typeof account.botid !== 'string' || !/^[!-~]{1,512}$/.test(account.botid)) return required;
+    return { status: 'ok', botIdSha256: createHash('sha256').update(account.botid).digest('hex') };
+  }
   let submitted = false;
   try {
     const signal = AbortSignal.timeout(25000);

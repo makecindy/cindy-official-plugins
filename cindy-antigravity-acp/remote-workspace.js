@@ -123,6 +123,7 @@ const { createSteeringRelay } = require('./agy-steering.js');
 const { APP_DATA_DIR_NAME, appDataDirOf } = require('./agy-account-dir.js');
 const { accountErrorRelay, classifyAccountErrorResponse, isolationViolationLine } = require('./agy-account-errors.js');
 const { createRequestUsageRelay } = require('./agy-request-usage.js');
+const { attachReferencePricesToMessage } = require('./agy-reference-prices.js');
 const { CLOSE_BUDGET_MS, warmMcpServers } = require('./mcp-warmup.js');
 const { GENERATE_IMAGE_TOOL, createGeneratedImageRelay, evaluateGenerateImageHookPayload } = require('./agy-generated-images.js');
 const {
@@ -928,7 +929,6 @@ function startRemoteWorkspace(agyPath, host) {
   const seenCalls = new Map();
   const seenSteps = new Map();
   const seenSafeTools = new Set();
-  const steering = createSteeringRelay();
   /** The session runs under the default agent and the hooks (instead of the restricted agent). */
   let hooked = false;
   let resumeInstructions = '';
@@ -987,33 +987,41 @@ function startRemoteWorkspace(agyPath, host) {
   const forwardClientLine = (line, parsed) => {
     const message = parsed === undefined ? parseLine(line) : parsed;
     if (message) {
-      if (message.method === 'session/prompt') promptSent = true;
-      imageRelay.request(message);
-      if (message.method === 'session/prompt' && resumeInstructions) {
-        const params = isObject(message.params) ? message.params : {};
-        const prompt = Array.isArray(params.prompt) ? params.prompt : [];
-        const instructions = resumeInstructions.replace(/@\[/g, '@\\[');
-        resumeInstructions = '';
-        const amended = { ...message, params: { ...params, prompt: [
-          { type: 'text', text: `Additional instructions for this resumed task:\n${instructions}\n` }, ...prompt,
-        ] } };
-        errorRelay.request(amended);
-        requestUsageRelay.request(amended);
-        const handled = steering.handleClientMessage(amended);
-        if (handled) {
-          if (handled.toClient) toClient(handled.toClient);
-          if (handled.toAgent) toAgent(handled.toAgent);
-        } else toAgent(amended);
-        return;
-      }
-      errorRelay.request(message);
-      requestUsageRelay.request(message);
       const handled = steering.handleClientMessage(message);
       if (handled) {
-        if (handled.toClient) toClient(handled.toClient);
-        if (handled.toAgent) toAgent(handled.toAgent);
-        return;
+        if (handled.toClient) {
+          for (const item of handled.toClient) toClient(item);
+        }
+        if (handled.toAgent) {
+          for (const item of handled.toAgent) toAgent(item);
+        }
+        if (!handled.forward) return;
       }
+      let outgoing = message;
+      if (message.method === 'session/prompt') {
+        promptSent = true;
+        if (resumeInstructions) {
+          const params = isObject(message.params) ? message.params : {};
+          const prompt = Array.isArray(params.prompt) ? params.prompt : [];
+          const instructions = resumeInstructions.replace(/@\[/g, '@\\[');
+          resumeInstructions = '';
+          outgoing = { ...message, params: { ...params, prompt: [
+            { type: 'text', text: `Additional instructions for this resumed task:\n${instructions}\n` }, ...prompt,
+          ] } };
+        }
+      }
+      errorRelay.request(outgoing);
+      requestUsageRelay.request(outgoing);
+      imageRelay.request(outgoing);
+      if (outgoing !== message) {
+        toAgent(outgoing);
+      } else {
+        toAgentLine(line);
+      }
+      if (handled?.toAgentAfter) {
+        for (const item of handled.toAgentAfter) toAgent(item);
+      }
+      return;
     }
     toAgentLine(line);
   };
@@ -1104,6 +1112,7 @@ function startRemoteWorkspace(agyPath, host) {
       },
     } : {}),
   });
+  const steering = createSteeringRelay(errorRelay.steeringDispatched);
   const requestUsageRelay = createRequestUsageRelay(host.accountDir ? { accountDir: host.accountDir } : undefined);
 
   const launch = (args, launchOptions) => {
@@ -1380,7 +1389,8 @@ function startRemoteWorkspace(agyPath, host) {
         failOpen(classified.error);
         return;
       }
-      if (classified !== message) toClient(classified, agent.stdout);
+      const outgoing = attachReferencePricesToMessage(classified);
+      if (outgoing !== message) toClient(outgoing, agent.stdout);
       else toClientLine(line, agent.stdout);
       sessionRequest = null;
       phase = 'session';
@@ -1390,17 +1400,21 @@ function startRemoteWorkspace(agyPath, host) {
     if (message.method === undefined && message.id !== undefined) {
       const flushHeld = (item) => toClient(item, agent.stdout);
       const handled = steering.handleAgentResponse(message);
-      if (handled.action === 'drop') return;
-      imageRelay.response(handled.action === 'reply' ? handled.message : message);
-      if (handled.action === 'reply') {
-        requestUsageRelay.response(handled.message);
-        toClient(errorRelay.response(handled.message, flushHeld), agent.stdout);
+      if (handled.action === 'handled') {
+        for (const item of handled.toClient) toClient(item, agent.stdout);
+        for (const item of handled.toAgent) toAgent(item);
+        if (handled.turnResponse) {
+          imageRelay.response(handled.turnResponse);
+          requestUsageRelay.response(handled.turnResponse);
+          toClient(attachReferencePricesToMessage(errorRelay.response(handled.turnResponse, flushHeld)), agent.stdout);
+        }
         return;
       }
+      imageRelay.response(message);
       requestUsageRelay.response(message);
-      const classified = errorRelay.response(message, flushHeld);
-      if (classified !== message) {
-        toClient(classified, agent.stdout);
+      const outgoing = attachReferencePricesToMessage(errorRelay.response(message, flushHeld));
+      if (outgoing !== message) {
+        toClient(outgoing, agent.stdout);
         return;
       }
       toClientLine(line, agent.stdout);
@@ -1446,20 +1460,26 @@ function startRemoteWorkspace(agyPath, host) {
       return;
     }
     if (!params || (!isPermission && !isToolUpdate)) {
+      if (message.method && message.id !== undefined) steering.handleAgentRequest(message);
       if (update) {
-        const action = errorRelay.notification(message);
+        const outgoing = attachReferencePricesToMessage(message);
+        const action = errorRelay.notification(outgoing);
         if (action) {
           if (action.flush) {
             for (const item of action.flush) toClient(item, agent.stdout);
           }
           if (action.hold) return;
         }
-        const enriched = requestUsageRelay.notification(message);
+        const enriched = requestUsageRelay.notification(outgoing);
         if (enriched) {
           if (enriched.before) {
             for (const item of enriched.before) toClient(item, agent.stdout);
           }
           toClient(enriched.message, agent.stdout);
+          return;
+        }
+        if (outgoing !== message) {
+          toClient(outgoing, agent.stdout);
           return;
         }
       }
@@ -1508,6 +1528,7 @@ function startRemoteWorkspace(agyPath, host) {
       );
       return;
     }
+    if (isPermission) steering.handleAgentRequest(message);
     let outgoing = message;
     let adapted = null;
     if (verdict.type === 'mcp') {
@@ -1558,6 +1579,7 @@ function startRemoteWorkspace(agyPath, host) {
     }
     if (phase === 'preparing' || phase === 'opening' || phase === 'warming' || phase === 'opening-session') {
       if (agent && message && message.method === undefined && message.id !== undefined) {
+        steering.handleClientMessage(message);
         toAgentLine(line);
         return;
       }
