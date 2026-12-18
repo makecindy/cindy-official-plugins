@@ -13,6 +13,8 @@ The task runs on the Mac where the plugin is installed. Its Kiro CLI sends model
 3. Create a local task in Cindy and choose a model under **Kiro Harness**. If the picker only shows **Default**, check the model discovery status in settings and choose **Check again** if needed.
 4. Send “Reply only OK, without using tools.” Once you receive the reply, continue working in the same task.
 
+On Windows, the plugin also checks `%LOCALAPPDATA%\Kiro-Cli` when `kiro-cli.exe` is absent from `PATH`. A manually selected CLI still takes precedence.
+
 ## Permissions and cancellation
 
 In an Ask-mode shell test, Cindy showed a permission request before Kiro executed `sleep`. Open the task to inspect the requested command.

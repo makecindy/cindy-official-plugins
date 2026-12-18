@@ -167,3 +167,19 @@ test('parseListModelsJson, formatContextShort, and classifyModelGroup parse mode
   assert.equal(resolveKiro.classifyModelGroup('auto'), 'Kiro');
   assert.equal(resolveKiro.classifyModelGroup('claude-haiku-4.5'), 'Anthropic');
 });
+
+test('Windows finds Kiro-Cli outside PATH and still prefers an existing PATH installation', t => {
+  const local = 'D:/User Data/Local';
+  const dir = path.win32.join(local, 'Kiro-Cli');
+  const exe = path.win32.join(dir, 'kiro-cli.exe');
+  const options = { platform: 'win32', env: { LocalAppData: local, Path: '' } };
+  const files = new Set([exe]);
+  t.mock.method(fs, 'statSync', file => ({ isFile: () => files.has(file) }));
+
+  assert.deepEqual(resolveKiro.resolveKiroLaunchChoice(options), { source: 'auto', path: exe });
+  const preferred = path.win32.join('C:/Tools', 'kiro-cli.exe');
+  files.add(preferred);
+  options.env.Path = 'C:/Tools;' + dir.toLowerCase();
+  assert.equal(resolveKiro.resolveKiroLaunchChoice(options).path, preferred);
+  assert.equal(resolveKiro.candidateDirs(options).filter(p => p.toLowerCase() === dir.toLowerCase()).length, 1);
+});
