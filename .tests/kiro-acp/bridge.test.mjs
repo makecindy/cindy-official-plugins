@@ -570,3 +570,49 @@ test('bridge suppresses XML recovery after a structured tool executes or enters 
   assert.equal(deniedOut.toAgent.length, 0);
   assert.equal(deniedOut.toClient.some((m) => m.id === 4 && m.result?.stopReason === 'end_turn'), true);
 });
+
+test('remote mode stays pinned for both setters, including notifications, without changing local mode', () => {
+  const remote = bridge.createBridgeState(() => {}, { remoteWorkspace: { dir: '/tmp/fake-remote' } });
+  const local = bridge.createBridgeState(() => {});
+  for (const [method, field] of [['session/set_mode', 'modeId'], ['session/set_config_option', 'value']]) {
+    for (const id of [0, undefined]) {
+      const params = { sessionId: 's', [field]: 'vibe' };
+      if (field === 'value') params.configId = 'mode';
+      const msg = { jsonrpc: '2.0', id, method, params };
+      assert.deepEqual(remote.handleClientMessage(msg).forward.params, { ...params, [field]: 'cindy-remote' });
+      assert.equal(local.handleClientMessage(msg).forward.params[field], 'vibe');
+    }
+  }
+});
+
+test('transient errors never replay uncertain, executed or denied tools, even during backoff', async () => {
+  for (const status of ['pending', 'in_progress', 'completed', 'denied', 'late']) {
+    const sent = [];
+    const emitted = [];
+    const state = bridge.createBridgeState(msg => emitted.push(msg), {
+      retryDelaysMs: [5], sendToAgent: status === 'late' ? msg => sent.push(msg) : undefined,
+    });
+    const params = { sessionId: 's' };
+    state.handleClientMessage({ id: 7, method: 'session/prompt', params: { ...params, prompt: [{ type: 'text', text: 'send' }] } });
+    const error = { id: 7, error: { code: -32603, message: 'Internal error', data: 'service unavailable 503' } };
+    if (status === 'late') state.handleAgentMessage(error);
+    if (status === 'denied') {
+      state.handleAgentMessage({ id: 8, method: 'session/request_permission', params: { ...params, toolCall: { toolCallId: 't' } } });
+      state.handleClientMessage({ id: 8, result: { outcome: { outcome: 'cancelled' } } });
+    } else {
+      const update = { sessionUpdate: 'tool_call_update', toolCallId: 't', status: status === 'late' ? 'completed' : status };
+      state.handleAgentMessage({ method: 'session/update', params: { ...params, update } });
+    }
+    if (status === 'late') {
+      await new Promise(resolve => setTimeout(resolve, 30));
+      assert.deepEqual(sent, []);
+    } else {
+      const out = state.handleAgentMessage(error);
+      assert.deepEqual(out.toAgent, [], status);
+      emitted.push(...out.toClient);
+    }
+    assert.equal(emitted.length, 1);
+    assert.equal(emitted[0].id, 7);
+    assert.equal(emitted[0].error.code, -32603);
+  }
+});

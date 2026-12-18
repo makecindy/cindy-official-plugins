@@ -741,6 +741,14 @@ function summarizeToolExecutionState(promptState) {
   return state;
 }
 
+function canReplayPrompt(promptState) {
+  return !promptState.cancelled &&
+    !promptState.permissionRejected &&
+    promptState.pendingPermissions.size === 0 &&
+    !promptState.hadToolCall &&
+    summarizeToolExecutionState(promptState) === 'not_executed';
+}
+
 function createBridgeState(emitCallback, options = {}) {
   const pendingInitializeIds = new Set();
   const pendingSessionOpens = new Map();
@@ -1302,6 +1310,15 @@ function createBridgeState(emitCallback, options = {}) {
       return { forward: msg };
     }
 
+    // Pin both ACP mode setters before request bookkeeping, even for notifications.
+    if (remoteWorkspace && (method === 'session/set_mode' || method === 'session/set_config_option')) {
+      const params = asRecord(msg.params);
+      if (method === 'session/set_mode' || asNonEmptyString(params.configId) === 'mode') {
+        const field = method === 'session/set_mode' ? 'modeId' : 'value';
+        msg = { ...msg, params: { ...params, [field]: REMOTE_AGENT_NAME } };
+      }
+    }
+
     if (hasId && method === 'session/set_config_option') {
       const params = asRecord(msg.params);
       const sessionId = asNonEmptyString(params.sessionId);
@@ -1323,18 +1340,6 @@ function createBridgeState(emitCallback, options = {}) {
 
       pendingSetConfigs.set(idKey(msg.id), { sessionId, configId, value });
 
-      if (remoteWorkspace && configId === 'mode') {
-        return {
-          forward: {
-            ...msg,
-            params: {
-              ...params,
-              value: REMOTE_AGENT_NAME,
-            },
-          },
-        };
-      }
-
       if (configId === 'mode' && value === 'default' && (modeDefaultIsVibe || (sessionState && sessionState.modeDefaultIsVibe))) {
         return {
           forward: {
@@ -1349,6 +1354,32 @@ function createBridgeState(emitCallback, options = {}) {
     }
 
     return { forward: msg };
+  }
+
+  function finishPromptError(promptState, msg) {
+    clearPromptRetryTimer(promptState);
+    if (promptState.isCompactTurn) {
+      const st = sessions.get(promptState.sessionId);
+      if (st) {
+        st.compacting = false;
+        st.sawUsageDuringCompact = false;
+      }
+    }
+    const originalClientId = promptState.clientId;
+    const attemptsMade = promptState.transientRetryCount;
+    activePrompt = null;
+
+    let enriched = enrichErrorIfNeeded({ ...msg, id: originalClientId });
+    if (attemptsMade > 0 && enriched.error && typeof enriched.error.message === 'string') {
+      enriched = {
+        ...enriched,
+        error: {
+          ...enriched.error,
+          message: `${enriched.error.message} (auto-retried ${attemptsMade}x)`,
+        },
+      };
+    }
+    return enriched;
   }
 
   function handleAgentMessage(msg) {
@@ -1524,7 +1555,7 @@ function createBridgeState(emitCallback, options = {}) {
 
       if (msg.error) {
         if (
-          !promptState.cancelled &&
+          canReplayPrompt(promptState) &&
           promptState.transientRetryCount < maxTransientRetries &&
           isRetryablePromptError(msg.error)
         ) {
@@ -1536,7 +1567,7 @@ function createBridgeState(emitCallback, options = {}) {
           promptState.sawLeakedToolXml = false;
           promptState.streamFilter = createLeakedXmlStreamFilter();
 
-          const retryParams = (promptState.hadVisibleOutput || promptState.hadToolCall)
+          const retryParams = promptState.hadVisibleOutput
             ? {
                 sessionId: promptState.sessionId,
                 prompt: [{ type: 'text', text: CONTINUATION_RETRY_PROMPT_TEXT }],
@@ -1561,6 +1592,12 @@ function createBridgeState(emitCallback, options = {}) {
             promptState.retryTimer = setTimeout(() => {
               promptState.retryTimer = null;
               if (activePrompt !== promptState || promptState.cancelled) return;
+              // A tool update can arrive after the error but before the timer fires.
+              if (!canReplayPrompt(promptState)) {
+                promptState.transientRetryCount -= 1;
+                emit(finishPromptError(promptState, msg));
+                return;
+              }
               sendAgentCallback(retryMessage);
             }, delayMs);
             if (promptState.retryTimer.unref) promptState.retryTimer.unref();
@@ -1569,40 +1606,15 @@ function createBridgeState(emitCallback, options = {}) {
           return { toClient, toAgent: [retryMessage] };
         }
 
-        clearPromptRetryTimer(promptState);
-        if (promptState.isCompactTurn) {
-          const st = sessions.get(promptState.sessionId);
-          if (st) {
-            st.compacting = false;
-            st.sawUsageDuringCompact = false;
-          }
-        }
-        const originalClientId = promptState.clientId;
-        const attemptsMade = promptState.transientRetryCount;
-        activePrompt = null;
-
-        let enriched = enrichErrorIfNeeded({ ...msg, id: originalClientId });
-        if (attemptsMade > 0 && enriched.error && typeof enriched.error.message === 'string') {
-          enriched = {
-            ...enriched,
-            error: {
-              ...enriched.error,
-              message: `${enriched.error.message} (auto-retried ${attemptsMade}x)`,
-            },
-          };
-        }
-        toClient.push(enriched);
+        toClient.push(finishPromptError(promptState, msg));
         return { toClient, toAgent: [] };
       }
 
       const stopReason = asRecord(msg.result).stopReason;
-      const executionState = summarizeToolExecutionState(promptState);
       if (
         promptState.sawLeakedToolXml &&
         !promptState.xmlRecoveryUsed &&
-        !promptState.cancelled &&
-        !promptState.permissionRejected &&
-        executionState === 'not_executed' &&
+        canReplayPrompt(promptState) &&
         (!stopReason || stopReason === 'end_turn')
       ) {
         const recoveryId = `kiro-acp-recover-${++internalPromptSeq}`;
