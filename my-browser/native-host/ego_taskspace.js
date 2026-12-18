@@ -78,12 +78,35 @@ try {
       __cindyResult({ ok: true, finished: false });
     } else {
       const task = await useTaskSpace(existing.id);
-      const receipt = await task.finish({ keep: [] });
-      __cindyResult({
-        ok: true,
-        finished: true,
-        closedSpace: !!(receipt && receipt.closedSpace),
-      });
+      // A full extension reload clears the extension's session ledger while the
+      // TaskSpace and its Pages persist. Before closing every agent-opened Page,
+      // require each managed agent Page to match the caller's live ledger URLs
+      // (as a multiset). Any extra or legacy Page is left untouched by aborting.
+      const untracked = request.expectedUrls || [];
+      const remaining = new Map();
+      for (const url of untracked) {
+        remaining.set(url, (remaining.get(url) || 0) + 1);
+      }
+      let hasUntrackedPage = false;
+      for (const tab of await task.tabs()) {
+        if (!tab || tab.label === undefined || tab.openedBy !== "agent") continue;
+        const left = remaining.get(tab.url) || 0;
+        if (!left) {
+          hasUntrackedPage = true;
+          break;
+        }
+        remaining.set(tab.url, left - 1);
+      }
+      if (hasUntrackedPage) {
+        __cindyResult({ ok: true, finished: false, skipped: "untracked_tabs" });
+      } else {
+        const receipt = await task.finish({ keep: [] });
+        __cindyResult({
+          ok: true,
+          finished: true,
+          closedSpace: !!(receipt && receipt.closedSpace),
+        });
+      }
     }
   } else if (request.action === "discardPage") {
     const existing = await findSpace();

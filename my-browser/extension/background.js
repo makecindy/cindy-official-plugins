@@ -1045,8 +1045,9 @@ async function finishEgoTaskSpaceGroup(name, recs) {
     for (const rec of recs) {
       const tab = await getTab(rec.id);
       if (!tab) continue;
-      // A page the user navigated elsewhere is no longer the agent's idle page.
-      if (tab.url !== rec.actualUrl) return;
+      // A page the user navigated elsewhere (or is navigating) is no longer the agent's idle page.
+      if (typeof tab.url !== 'string' || !tab.url || tab.url !== rec.actualUrl) return;
+      if (tab.pendingUrl && tab.pendingUrl !== rec.actualUrl) return;
       tabs.push(tab);
     }
     if (pageJobActive || egoJobPending) return;
@@ -1057,8 +1058,12 @@ async function finishEgoTaskSpaceGroup(name, recs) {
     // Claimed state or recent use can change while the browser queries above run.
     if (pageJobActive || egoJobPending) return;
     if ([...owned.values()].some(rec => rec?.taskSpace === name && (rec.claimed || Date.now() - rec.used <= EGO_IDLE_MS))) return;
-    const response = await egoTaskSpaceSend({action:'finish', name});
-    if (!response || response.ok !== true) {
+    // The native finish verifies these live ledger URLs against every agent Page in
+    // the space, so Pages from before a session-ledger reset are never closed.
+    const expectedUrls = tabs.map(tab => tab.url);
+    if (expectedUrls.length > 16 || expectedUrls.some(url => url.length > 2048) || JSON.stringify(expectedUrls).length > 6000) return;
+    const response = await egoTaskSpaceSend({action:'finish', name, expectedUrls});
+    if (!response || response.ok !== true || response.skipped) {
       egoFinishBlockedUntil.set(name, Date.now() + EGO_FINISH_COOLDOWN_MS);
       return;
     }

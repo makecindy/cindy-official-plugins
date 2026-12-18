@@ -39,6 +39,7 @@ function harness(mode='ego', initialLocal={}, failAfter=Infinity) {
         if(req.action==='openPage'&&state.mode==='missing-marker')return {ok:true,spaceId:7,name:req.name,created:false,marker:marker()};
         if(req.action==='finish'){
           if(state.finishError)return {ok:false,error:'EGO_HELPER_FAILED'};
+          if(state.finishSkipped)return {ok:true,finished:false,skipped:'untracked_tabs'};
           const space=spaces.get(req.name);
           if(!space)return {ok:true,finished:false};
           for(const [id,t] of tabs)if(t.windowId===space.windowId&&t.agentOpened)tabs.delete(id);
@@ -285,7 +286,7 @@ test('idle cleanup finishes a whole TaskSpace with task.finish({keep:[]}) and fo
   assert.equal(nativeActions(h).includes('finish'), false, 'fresh pages are not finished');
   ageOwned(h);
   await h.tabTest.cleanup();
-  same(h.nativeCalls.filter(c => c[1].egoTaskSpace.action === 'finish'), [['com.makecindy.browser', { egoTaskSpace: { action: 'finish', name: 'Cindy task-idle' } }]]);
+  same(h.nativeCalls.filter(c => c[1].egoTaskSpace.action === 'finish'), [['com.makecindy.browser', { egoTaskSpace: { action: 'finish', name: 'Cindy task-idle', expectedUrls: ['https://example.test/a', 'https://example.test/b'] } }]]);
   assert.equal([...h.tabs.values()].some(t => t.windowId === 700), false);
   assert.equal((h.data.ownedTabs || []).some(([, rec]) => rec.taskSpace), false);
 });
@@ -330,6 +331,22 @@ test('one recently used page keeps its whole TaskSpace alive', async () => {
   ageOwned(h);
   await h.tabTest.cleanup();
   assert.equal(nativeActions(h).filter(a => a === 'finish').length, 1);
+});
+
+test('a skipped TaskSpace finish keeps its records and backs off', async () => {
+  const h = harness('ego');
+  await h.run('open', { url: 'https://example.test/a' }, P.defaults(), { taskId: 'task-untracked' });
+  ageOwned(h);
+  h.state.finishSkipped = true;
+  await h.tabTest.cleanup();
+  const finishes = h.nativeCalls.filter(c => c[1].egoTaskSpace.action === 'finish');
+  assert.equal(finishes.length, 1);
+  same(finishes[0][1].egoTaskSpace.expectedUrls, ['https://example.test/a']);
+  assert.equal(h.tabTest.owned.size, 1, 'records survive a native skip');
+  ageOwned(h);
+  await h.tabTest.cleanup();
+  assert.equal(h.nativeCalls.filter(c => c[1].egoTaskSpace.action === 'finish').length, 1, 'cooldown prevents repeated probes');
+  assert.equal(h.tabTest.owned.size, 1);
 });
 
 test('a failed TaskSpace finish keeps its records and backs off before retrying', async () => {
@@ -483,6 +500,44 @@ test('TaskSpace helper evicts only an unprotected inactive agent page on the off
   assert.equal(noVictim.ok, false);
   assert.deepEqual(closed, []);
   assert.equal(newPageCalls, 1);
+});
+
+test('TaskSpace helper finish refuses to close pages outside the live ledger', async () => {
+  const space = { id: 9, name: 'Cindy task-untracked', createdBy: 'agent', ownership: 'agent' };
+  const events = [];
+  const taskWith = tabs => ({
+    spaceId: 9, name: space.name,
+    finish: async options => { events.push(['finish', options]); return { closedSpace: true }; },
+    tabs: async () => tabs,
+  });
+  let current = taskWith([
+    { label: 'p1', url: 'https://old.test/', openedBy: 'agent' },
+    { label: 'p2', url: 'https://new.test/', openedBy: 'agent' },
+  ]);
+  const world = { listTaskSpaces: async () => [space], useTaskSpace: async () => current };
+  let result = await runHelperScript({ action: 'finish', name: space.name, expectedUrls: ['https://new.test/'] }, world);
+  assert.deepEqual(result, { ok: true, finished: false, skipped: 'untracked_tabs' }, 'a legacy page outside the ledger blocks finish');
+  assert.equal(events.length, 0, 'task.finish is not called when any agent page is untracked');
+
+  current = taskWith([
+    { label: 'p1', url: 'https://same.test/', openedBy: 'agent' },
+    { label: 'p2', url: 'https://same.test/', openedBy: 'agent' },
+  ]);
+  result = await runHelperScript({ action: 'finish', name: space.name, expectedUrls: ['https://same.test/'] }, world);
+  assert.deepEqual(result, { ok: true, finished: false, skipped: 'untracked_tabs' }, 'duplicate URLs are compared by count');
+  assert.equal(events.length, 0);
+  result = await runHelperScript({ action: 'finish', name: space.name, expectedUrls: ['https://same.test/', 'https://same.test/'] }, world);
+  assert.deepEqual(result, { ok: true, finished: true, closedSpace: true });
+  assert.equal(events.length, 1);
+
+  events.length = 0;
+  current = taskWith([
+    { label: 'p2', url: 'https://new.test/', openedBy: 'agent' },
+    { url: 'https://user.test/', openedBy: 'user', page: { close: async () => {} } },
+    { url: 'about:blank', openedBy: 'agent', page: { close: async () => {} } },
+  ]);
+  result = await runHelperScript({ action: 'finish', name: space.name, expectedUrls: ['https://new.test/'] }, world);
+  assert.deepEqual(result, { ok: true, finished: true, closedSpace: true }, 'user and unmanaged anchor tabs do not block finish');
 });
 
 test('TaskSpace helper finish and discard use task.finish and Page.close safely', async () => {

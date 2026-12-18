@@ -32,6 +32,7 @@ type egoTaskSpaceRequest struct {
 	Marker        string   `json:"marker,omitempty"`
 	AllowEvict    bool     `json:"allowEvict,omitempty"`
 	ProtectedURLs []string `json:"protectedUrls,omitempty"`
+	ExpectedURLs  []string `json:"expectedUrls,omitempty"`
 }
 type nativeRequest struct {
 	Port         int                  `json:"port"`

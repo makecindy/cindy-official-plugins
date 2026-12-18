@@ -153,13 +153,17 @@ func TestEgoTaskSpaceFinishAndDiscardScripts(t *testing.T) {
 		return []byte("CINDY_EGO_TASKSPACE {\"ok\":true,\"discarded\":true}\n"), nil
 	}
 
-	finished := egoTaskSpace(&egoTaskSpaceRequest{Action: "finish", Name: "Cindy task-1"})
+	finished := egoTaskSpace(&egoTaskSpaceRequest{Action: "finish", Name: "Cindy task-1", ExpectedURLs: []string{"https://example.test/a", "https://example.test/b"}})
 	if finished["ok"] != true || finished["finished"] != true {
 		t.Fatalf("finish result=%#v", finished)
 	}
 	payload := requestPayload(t, script)
 	if payload["action"] != "finish" || payload["name"] != "Cindy task-1" {
 		t.Fatalf("finish payload=%#v", payload)
+	}
+	expected, _ := payload["expectedUrls"].([]any)
+	if len(expected) != 2 || expected[0] != "https://example.test/a" || expected[1] != "https://example.test/b" {
+		t.Fatalf("finish expectedUrls=%#v", payload["expectedUrls"])
 	}
 	if _, ok := payload["marker"]; ok {
 		t.Fatalf("finish payload unexpectedly has marker: %#v", payload)
@@ -173,6 +177,20 @@ func TestEgoTaskSpaceFinishAndDiscardScripts(t *testing.T) {
 	payload = requestPayload(t, script)
 	if payload["action"] != "discardPage" || payload["name"] != "Cindy task-1" || payload["marker"] != marker {
 		t.Fatalf("discard payload=%#v", payload)
+	}
+}
+
+func TestEgoTaskSpaceFinishReportsSkippedUntrackedPages(t *testing.T) {
+	exe, _ := fakeEgoBundle(t)
+	oldCodesign, oldRun := codesign, runEgoHelper
+	t.Cleanup(func() { codesign = oldCodesign; runEgoHelper = oldRun })
+	codesign = func(args ...string) ([]byte, error) { return signedEgoLite(exe) }
+	runEgoHelper = func(path, script string) ([]byte, error) {
+		return []byte("CINDY_EGO_TASKSPACE {\"ok\":true,\"finished\":false,\"skipped\":\"untracked_tabs\"}\n"), nil
+	}
+	got := egoTaskSpace(&egoTaskSpaceRequest{Action: "finish", Name: "Cindy task-1", ExpectedURLs: []string{"https://example.test/a"}})
+	if got["ok"] != true || got["finished"] != false || got["skipped"] != "untracked_tabs" {
+		t.Fatalf("skipped finish got=%#v", got)
 	}
 }
 
@@ -200,17 +218,22 @@ func TestEgoTaskSpaceScriptEscapesAndRejectsBadInput(t *testing.T) {
 	for i := range manyURLs {
 		manyURLs[i] = "https://example.test/"
 	}
+	validMarker, _ := newEgoTaskSpaceMarker()
 	for _, req := range []*egoTaskSpaceRequest{
 		nil,
 		{Action: "finish", Name: "Cindy", Marker: "about:blank#cindy-ego-00000000000000000000000000000000"},
 		{Action: "finish", Name: "Cindy", AllowEvict: true},
 		{Action: "finish", Name: "Cindy", ProtectedURLs: []string{"https://example.test/"}},
+		{Action: "finish", Name: "Cindy", ExpectedURLs: []string{""}},
+		{Action: "finish", Name: "Cindy", ExpectedURLs: manyURLs},
 		{Action: "discardPage", Name: "Cindy"},
 		{Action: "discardPage", Name: "Cindy", Marker: "about:blank#cindy-ego-bad"},
+		{Action: "discardPage", Name: "Cindy", Marker: validMarker, ExpectedURLs: []string{"https://example.test/"}},
 		{Action: "openPage", Name: ""},
 		{Action: "openPage", Name: "a\nb"},
 		{Action: "openPage", Name: "Cindy", ProtectedURLs: []string{""}},
 		{Action: "openPage", Name: "Cindy", ProtectedURLs: manyURLs},
+		{Action: "openPage", Name: "Cindy", ExpectedURLs: []string{"https://example.test/"}},
 		{Action: "other", Name: "Cindy"},
 	} {
 		if got := egoTaskSpace(req); got["ok"] != false || got["error"] != "BAD_MESSAGE" {

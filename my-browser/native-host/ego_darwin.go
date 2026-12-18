@@ -143,12 +143,14 @@ func egoTaskSpaceScript(req egoTaskSpaceRequest, marker string) string {
 		Marker        string   `json:"marker,omitempty"`
 		AllowEvict    bool     `json:"allowEvict,omitempty"`
 		ProtectedURLs []string `json:"protectedUrls,omitempty"`
+		ExpectedURLs  []string `json:"expectedUrls,omitempty"`
 	}{
 		Action:        req.Action,
 		Name:          req.Name,
 		Marker:        marker,
 		AllowEvict:    req.AllowEvict,
 		ProtectedURLs: protectedURLs,
+		ExpectedURLs:  req.ExpectedURLs,
 	})
 	return "const __cindyRequest = " + string(payload) + ";\n" + egoTaskSpaceJS
 }
@@ -214,7 +216,7 @@ func egoTaskSpace(req *egoTaskSpaceRequest) map[string]any {
 	}
 	switch req.Action {
 	case "openPage":
-		if !validEgoTaskName(req.Name) || !validProtectedURLs(req.ProtectedURLs) {
+		if !validEgoTaskName(req.Name) || !validProtectedURLs(req.ProtectedURLs) || len(req.ExpectedURLs) > 0 {
 			return map[string]any{"ok": false, "error": "BAD_MESSAGE"}
 		}
 		marker, err := newEgoTaskSpaceMarker()
@@ -230,16 +232,23 @@ func egoTaskSpace(req *egoTaskSpaceRequest) map[string]any {
 		spaceID, _ := parsed["spaceId"].(float64)
 		return map[string]any{"ok": true, "spaceId": int(spaceID), "name": req.Name, "created": parsed["created"] == true, "marker": marker}
 	case "finish":
-		if !validEgoTaskName(req.Name) || req.Marker != "" || req.AllowEvict || len(req.ProtectedURLs) > 0 {
+		if !validEgoTaskName(req.Name) || req.Marker != "" || req.AllowEvict || len(req.ProtectedURLs) > 0 || !validProtectedURLs(req.ExpectedURLs) {
 			return map[string]any{"ok": false, "error": "BAD_MESSAGE"}
 		}
 		parsed, code := runEgoTaskSpaceScript(req, "")
 		if code != "" {
 			return map[string]any{"ok": false, "error": code}
 		}
-		return map[string]any{"ok": true, "finished": parsed["finished"] == true}
+		result := map[string]any{"ok": true, "finished": parsed["finished"] == true}
+		if skipped, ok := parsed["skipped"].(string); ok && skipped != "" {
+			if len(skipped) > 64 {
+				skipped = skipped[:64]
+			}
+			result["skipped"] = skipped
+		}
+		return result
 	case "discardPage":
-		if !validEgoTaskName(req.Name) || !validEgoTaskMarker(req.Marker) || req.AllowEvict || len(req.ProtectedURLs) > 0 {
+		if !validEgoTaskName(req.Name) || !validEgoTaskMarker(req.Marker) || req.AllowEvict || len(req.ProtectedURLs) > 0 || len(req.ExpectedURLs) > 0 {
 			return map[string]any{"ok": false, "error": "BAD_MESSAGE"}
 		}
 		parsed, code := runEgoTaskSpaceScript(req, "")
