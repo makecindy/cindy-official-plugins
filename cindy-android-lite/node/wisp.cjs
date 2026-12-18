@@ -3,6 +3,7 @@
 const { createHash } = require('node:crypto');
 const dns = require('node:dns');
 const net = require('node:net');
+const dgram = require('node:dgram');
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_WS_MESSAGE = 16 << 20;
@@ -151,7 +152,7 @@ function acceptWebSocket(req, socket, head, handlers = {}) {
   const ws = {
     socket,
     sendBinary(payload) {
-      if (!closed && !socket.destroyed) socket.write(buildFrame(0x2, payload));
+      return !closed && !socket.destroyed && socket.write(buildFrame(0x2, payload));
     },
     sendText(text) {
       if (!closed && !socket.destroyed) socket.write(buildFrame(0x1, Buffer.from(String(text), 'utf8')));
@@ -269,108 +270,151 @@ function wispClose(streamId, reason) {
   return wispPacket(0x04, streamId, Buffer.from([reason]));
 }
 
+function udpChannel(host, port, onMessage, onError, createSocket = dgram.createSocket) {
+  let client;
+  let ready = false;
+  let closed = false;
+  const pending = [];
+  let timer;
+  function resetTimer() {
+    clearTimeout(timer);
+    timer = setTimeout(() => onError(CLOSE_TIMEOUT), 30000);
+    timer.unref();
+  }
+  function send(data) {
+    if (closed || !data.length || data.length > 65507) return;
+    if (!ready) {
+      if (pending.length < 32) pending.push(Buffer.from(data));
+      return;
+    }
+    if (client.getSendQueueSize() > 1024 * 1024) return;
+    client.send(data, error => { if (error && !closed) onError(CLOSE_NETWORK_ERROR); });
+    resetTimer();
+  }
+  function connect(error, address, family) {
+    if (closed) return;
+    if (error || !isPublicAddress(address)) return onError(error && error.code !== 'EBLOCKED' ? CLOSE_UNREACHABLE : CLOSE_BLOCKED);
+    client = createSocket(family === 6 ? 'udp6' : 'udp4');
+    client.on('error', () => onError(CLOSE_NETWORK_ERROR));
+    client.on('message', data => {
+      if (!closed) { resetTimer(); onMessage(data); }
+    });
+    client.connect(port, address, () => {
+      if (closed) return;
+      ready = true;
+      for (const data of pending.splice(0)) send(data);
+    });
+  }
+  resetTimer();
+  const family = net.isIP(host);
+  if (family) queueMicrotask(() => connect(null, host, family));
+  else publicLookup(host, { all: false }, connect);
+  return {
+    send,
+    destroy() {
+      closed = true;
+      clearTimeout(timer);
+      pending.length = 0;
+      try { client?.close(); } catch {}
+    },
+  };
+}
+
 function attachWisp(req, socket, head, hooks = {}) {
   const streams = new Map();
+  const paused = new Set();
+  socket.on('drain', () => {
+    for (const tcp of paused) tcp.resume();
+    paused.clear();
+  });
 
-  function dropStream(streamId, reason) {
-    const entry = streams.get(streamId);
-    if (entry) {
-      streams.delete(streamId);
-      entry.tcp.destroy();
-    }
-    if (reason !== null) ws.sendBinary(wispClose(streamId, reason));
+  function drop(id, entry, reason) {
+    if (!entry || streams.get(id) !== entry) return;
+    streams.delete(id);
+    paused.delete(entry.channel);
+    entry.channel.destroy();
+    if (reason !== null) ws.sendBinary(wispClose(id, reason));
+  }
+
+  function startTcp(id, host, port, entry) {
+    const tcp = net.createConnection({ host, port, lookup: publicLookup, timeout: 20000 });
+    entry.channel = tcp;
+    tcp.on('data', chunk => {
+      if (streams.get(id) !== entry) return;
+      if (!ws.sendBinary(wispPacket(0x02, id, chunk))) {
+        tcp.pause();
+        paused.add(tcp);
+      }
+    });
+    tcp.on('timeout', () => drop(id, entry, CLOSE_TIMEOUT));
+    tcp.on('error', error => {
+      const codes = { EBLOCKED: CLOSE_BLOCKED, ECONNREFUSED: CLOSE_REFUSED, ETIMEDOUT: CLOSE_TIMEOUT,
+        ENOTFOUND: CLOSE_UNREACHABLE, EHOSTUNREACH: CLOSE_UNREACHABLE, ENETUNREACH: CLOSE_UNREACHABLE };
+      drop(id, entry, codes[error.code] || CLOSE_NETWORK_ERROR);
+    });
+    tcp.on('close', () => drop(id, entry, CLOSE_VOLUNTARY));
+    tcp.on('drain', () => {
+      if (streams.get(id) !== entry) return;
+      entry.received = 0;
+      ws.sendBinary(wispContinue(id, WISP_CREDIT));
+    });
   }
 
   const ws = acceptWebSocket(req, socket, head, {
     onBinary(msg) {
       if (msg.length < 5) return;
       const type = msg[0];
-      const streamId = msg.readUInt32LE(1);
+      const id = msg.readUInt32LE(1);
       const body = msg.subarray(5);
-
       if (type === 0x01) {
-        if (body.length < 4 || streams.has(streamId)) {
-          ws.sendBinary(wispClose(streamId, CLOSE_INVALID));
+        if (body.length < 4 || !id || streams.has(id) || streams.size >= 256) {
+          ws.sendBinary(wispClose(id, CLOSE_INVALID));
           return;
         }
         const streamType = body[0];
         const port = body.readUInt16LE(1);
         const host = body.subarray(3).toString('utf8').trim();
-        if (streamType !== 0x01 || !port || !host || host.length > 255) {
-          ws.sendBinary(wispClose(streamId, CLOSE_INVALID));
+        if (![1, 2].includes(streamType) || !port || !host || host.length > 255 || /[\x00-\x20%]/.test(host)) {
+          ws.sendBinary(wispClose(id, CLOSE_INVALID));
           return;
         }
         if (net.isIP(host) && !isPublicAddress(host)) {
-          ws.sendBinary(wispClose(streamId, CLOSE_BLOCKED));
+          ws.sendBinary(wispClose(id, CLOSE_BLOCKED));
           return;
         }
-        const tcp = net.createConnection({
-          host,
-          port,
-          lookup: publicLookup,
-          timeout: 20000,
-        });
-        const entry = { tcp, received: 0 };
-        streams.set(streamId, entry);
-
-        tcp.on('data', chunk => {
-          if (!streams.has(streamId)) return;
-          ws.sendBinary(wispPacket(0x02, streamId, chunk));
-        });
-        tcp.on('timeout', () => dropStream(streamId, CLOSE_TIMEOUT));
-        tcp.on('error', err => {
-          const code = err?.code;
-          const reason =
-            code === 'EBLOCKED'
-              ? CLOSE_BLOCKED
-              : code === 'ECONNREFUSED'
-                ? CLOSE_REFUSED
-                : code === 'ETIMEDOUT'
-                  ? CLOSE_TIMEOUT
-                  : code === 'ENOTFOUND' || code === 'EHOSTUNREACH' || code === 'ENETUNREACH'
-                    ? CLOSE_UNREACHABLE
-                    : CLOSE_NETWORK_ERROR;
-          dropStream(streamId, reason);
-        });
-        tcp.on('close', () => {
-          if (streams.has(streamId)) dropStream(streamId, CLOSE_VOLUNTARY);
-        });
-        ws.sendBinary(wispContinue(streamId, WISP_CREDIT));
+        const entry = { udp: streamType === 2, received: 0 };
+        streams.set(id, entry);
+        if (entry.udp) {
+          entry.channel = udpChannel(host, port, data => {
+            if (streams.get(id) === entry && socket.writableLength < 1024 * 1024) ws.sendBinary(wispPacket(0x02, id, data));
+          }, reason => drop(id, entry, reason));
+        } else startTcp(id, host, port, entry);
         return;
       }
-
-      if (type === 0x02) {
-        const entry = streams.get(streamId);
-        if (!entry) return;
-        entry.tcp.write(body);
-        entry.received += 1;
-        if (entry.received >= WISP_CREDIT / 2) {
-          ws.sendBinary(wispContinue(streamId, entry.received));
-          entry.received = 0;
-        }
-        return;
+      const entry = streams.get(id);
+      if (!entry) return;
+      if (type === 0x04) return drop(id, entry, null);
+      if (type !== 0x02) return;
+      if (entry.udp) return entry.channel.send(body);
+      if (body.length > 65536 || entry.channel.writableLength + body.length > WISP_CREDIT * 65536) {
+        return drop(id, entry, CLOSE_INVALID);
       }
-
-      if (type === 0x04) {
-        dropStream(streamId, null);
+      entry.received++;
+      const writable = entry.channel.write(body);
+      if (writable && !entry.channel.writableNeedDrain && entry.received >= WISP_CREDIT / 2) {
+        ws.sendBinary(wispContinue(id, WISP_CREDIT));
+        entry.received = 0;
       }
     },
     onClose() {
-      for (const entry of streams.values()) entry.tcp.destroy();
+      for (const entry of streams.values()) entry.channel.destroy();
       streams.clear();
+      paused.clear();
       hooks.onClose?.();
     },
   });
-
-  if (ws) {
-    ws.sendBinary(wispContinue(0, WISP_CREDIT));
-  }
+  if (ws) ws.sendBinary(wispContinue(0, WISP_CREDIT));
   return ws;
 }
 
-module.exports = {
-  isPublicAddress,
-  publicLookup,
-  acceptWebSocket,
-  attachWisp,
-};
+module.exports = { isPublicAddress, publicLookup, acceptWebSocket, attachWisp, udpChannel };

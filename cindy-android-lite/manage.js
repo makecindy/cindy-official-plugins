@@ -2,6 +2,7 @@
 
 const text = {
   en: {
+    browser: 'Open in', system: 'Default browser', preview: 'Cindy sidebar', upgrade: 'Set up 8 CPUs',
     title: 'Lightweight Android', intro: 'Browser-based Android 17 · 2 GB RAM · arm64 APKs. Keep the viewer tab open. Only one device can run at a time.',
     refresh: 'Refresh', runtime: 'Set up Android', licenses: 'Packages and licenses', agree: 'I accept the licenses above.',
     install: 'Download and set up', clear: 'Clear runtime cache', devices: 'Devices', create: 'Create device',
@@ -13,6 +14,7 @@ const text = {
     download: 'Download', ready: 'Runtime ready', downloading: 'Setting up Android…',
   },
   'zh-CN': {
+    browser: '打开方式', system: '默认浏览器', preview: 'Cindy 侧栏', upgrade: '下载 8 核快照',
     title: '轻量安卓模拟器', intro: '在浏览器中运行 Android 17，内存 2 GB，支持 arm64 APK。使用时请保留画面页签，一次只能运行一台设备。',
     refresh: '刷新', runtime: '准备安卓运行环境', licenses: '查看下载内容和开源许可', agree: '我已阅读并接受以上许可。',
     install: '下载并安装', clear: '清除运行环境缓存', devices: '设备', create: '创建设备', name: '设备名称（可选）',
@@ -77,18 +79,18 @@ function showDevice(device) {
   for (const action of actions) {
     const button = document.createElement('button');
     button.textContent = T[action];
-    button.onclick = () => run(action, { udid: device.udid });
+    button.onclick = () => run(action, { udid: device.udid, browser: $('browser').value });
     row.append(button);
   }
   $('list').append(row);
 }
 
-async function refresh() {
+async function refresh(upgrade = false) {
   const status = await rpc('status');
   const running = status.state === 'running';
   $('progress').hidden = !running;
-  $('setup').hidden = status.ready || running;
-  $('phones').hidden = !status.ready || running;
+  $('setup').hidden = (status.ready && !upgrade) || running;
+  $('phones').hidden = !status.ready || running || upgrade;
   $('storage').hidden = running || (!status.cachedBytes && !status.ready && status.state !== 'failed');
   $('confirm').hidden = true;
   $('clear').hidden = false;
@@ -101,17 +103,18 @@ async function refresh() {
     poll = setTimeout(() => run(), 1200);
     return;
   }
-  if (!status.ready) {
-    const plan = await rpc('plan');
+  if (!status.ready || upgrade) {
+    const plan = await rpc('plan', { cpus: upgrade ? 8 : status.cpus });
     planId = plan.id;
     $('accept').checked = false;
-    $('size').textContent = T.download + ' ' + (plan.bytes / 1e9).toFixed(2) + ' GB · wasmdroid ' + plan.tag;
+    $('size').textContent = T.download + ' ' + (plan.bytes / 1e9).toFixed(2) + ' GB · wasmdroid ' + plan.tag + ' · ' + plan.cpus + ' CPU';
     $('notices').textContent = [plan.source, ...plan.packages.map(p => p.name), ...plan.licenses.map(l => l.text)].join('\n\n');
     $('message').textContent = status.state === 'failed' ? status.message : '';
     return;
   }
-  $('message').textContent = T.ready;
+  $('message').textContent = T.ready + ' · ' + status.cpus + ' CPU';
   const { devices } = await rpc('devices');
+  $('upgrade').hidden = status.cores < 8 || status.available.includes(8) || devices.some(d => d.state !== 'Shutdown');
   $('list').replaceChildren();
   if (!devices.length) $('list').textContent = T.empty;
   for (const device of devices) showDevice(device);
@@ -124,9 +127,9 @@ async function run(action, params) {
   clearTimeout(poll);
   document.querySelectorAll('button').forEach(button => { button.disabled = true; });
   try {
-    const result = action && await rpc(action, params);
+    const result = action && action !== 'upgrade' && await rpc(action, params);
     if (action === 'create') $('name').value = '';
-    await refresh();
+    await refresh(action === 'upgrade');
     if (result?.outcome === 'partial') $('message').textContent = T.partial;
   } catch (error) {
     $('message').textContent = error.message || T.failed;
@@ -148,6 +151,7 @@ async function init() {
   $('name').placeholder = T.name;
   $('name').setAttribute('aria-label', T.name);
   $('message').textContent = T.working;
+  $('upgrade').onclick = () => run('upgrade');
   $('refresh').onclick = () => run();
   $('accept').onchange = () => { $('install').disabled = busy || !$('accept').checked; };
   $('install').onclick = () => run('install', { planId, acceptLicenses: $('accept').checked });

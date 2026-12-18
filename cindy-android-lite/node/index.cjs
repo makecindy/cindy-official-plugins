@@ -91,8 +91,8 @@ function filterLogcat(raw, p = {}) {
   return { lines: lines.slice(-limit), sawOomKill };
 }
 
-function createWasmAndroid({ root, fetchImpl } = {}) {
-  const store = createWasmStore(root, { fetchImpl });
+function createWasmAndroid({ root, fetchImpl, openBrowser, cores } = {}) {
+  const store = createWasmStore(root, { fetchImpl, cores });
   const server = createWasmServer({ store });
 
   async function environment() {
@@ -101,6 +101,7 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
     return {
       platform: 'android', backend: 'wasm', ready: state.ready, cached: state.ready,
       memoryMiB: RUNTIME.memoryMiB, deviceTypes: MODELS.map(m => ({ ...m })), runtimes,
+      cpus: state.cpus, availableCpus: state.available,
       setup: { required: !state.ready, job: store.status(), cacheDirectory: state.cacheDir, cachedBytes: state.cachedBytes, totalBytes: state.totalBytes },
       note: state.ready ? 'Lightweight Android (Wasm, 2 GB, arm64-v8a) ready. Keep the viewer open while using this device.'
           : 'Open Lightweight Android and review the licenses to download the runtime.',
@@ -111,13 +112,17 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
     const state = await store.inspect();
     const list = await store.listDevices();
     const runningId = server.activeUdid();
-    const status = server.isConnected() ? await server.callBridge('status', {}, 3000).catch(() => null) : null;
+    const status = server.lastStatus();
     return list.map(d => {
       let devState = 'Shutdown';
       if (runningId === d.udid && server.isRunning()) {
         devState = status?.bootState === 'running' ? 'Booted' : 'Booting';
       }
-      return { udid: d.udid, name: d.name, state: devState, platform: 'android', backend: 'wasm', runtime: d.runtime, deviceType: d.deviceType, memoryMiB: d.memoryMiB, isAvailable: state.ready };
+      const diagnostics = runningId === d.udid && status ? {
+        cpus: status.cpus, renderer: status.renderer, softwareRendering: status.softwareRendering,
+        visible: status.visible, width: status.canvasWidth, height: status.canvasHeight,
+      } : undefined;
+      return { udid: d.udid, name: d.name, state: devState, diagnostics, platform: 'android', backend: 'wasm', runtime: d.runtime, deviceType: d.deviceType, memoryMiB: d.memoryMiB, isAvailable: state.ready };
     });
   }
 
@@ -135,11 +140,12 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
         throw fail('WASM_VIEWER_DISCONNECTED', 'Lightweight Android runs in its browser tab. Reopen it with viewer(action="open").');
       }
     }
-    const status = await server.callBridge('status', {}, 5000);
+    const status = server.lastStatus() || await server.callBridge('status', {}, 5000);
     if (status?.webgl2 === false) throw fail('WEBGL2_UNAVAILABLE', 'WebGL2 hardware acceleration is unavailable (GPU fallback may be active). Use the native Android AVD simulator instead.');
     if (status?.crossOriginIsolated === false) throw fail('NOT_CROSS_ORIGIN_ISOLATED', 'Lightweight Android requires a top-level 127.0.0.1 preview tab (crossOriginIsolated=true).');
     if (status && status.bootState !== 'running') {
-      await server.callBridge('autostart', { timeoutMs: Math.max(10000, timeoutMs) }, Math.max(12000, timeoutMs));
+      const result = await server.callBridge('autostart', { timeoutMs }, timeoutMs + 1000);
+      if (result?.bootState !== 'running') throw fail('DEVICE_NOT_BOOTED', 'Android is not ready yet.');
     }
     return status;
   }
@@ -152,15 +158,19 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
 
   async function screenshot(d, p = {}) {
     await requireBridgeReady(d, 15000);
-    const shot = await server.callBridge('screenshot', {}, 15000);
-    if (!shot?.pngBase64) throw fail('SCREENSHOT_FAILED', 'Could not capture screenshot from lightweight Android canvas.');
+    const shot = await server.callBridge('screenshot', { compact: Boolean(p._inline && !p.fullResolution) }, 15000);
+    const data = shot?.data || shot?.pngBase64;
+    if (!data) throw fail('SCREENSHOT_FAILED', 'Could not capture screenshot from lightweight Android canvas.');
+    const mimeType = shot.mimeType === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+    const extension = mimeType === 'image/jpeg' ? 'jpg' : 'png';
     const dir = path.join(store.artifactsDir, 'screenshots');
     await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
-    const filePath = path.join(dir, `${d.udid.toLowerCase()}-${Date.now()}-${randomUUID().slice(0, 8)}.png`);
-    await fsp.writeFile(filePath, Buffer.from(shot.pngBase64, 'base64'), { mode: 0o600 });
+    const filePath = path.join(dir, `${d.udid.toLowerCase()}-${Date.now()}-${randomUUID().slice(0, 8)}.${extension}`);
+    await fsp.writeFile(filePath, Buffer.from(data, 'base64'), { mode: 0o600 });
     return {
       udid: d.udid, path: filePath, width: shot.width || d.model.width, height: shot.height || d.model.height, execution: 'executed',
-      ...(p._inline ? { _modelImages: [{ mimeType: 'image/png', data: shot.pngBase64 }] } : {}),
+      screenWidth: shot.screenWidth || d.model.width, screenHeight: shot.screenHeight || d.model.height,
+      ...(p._inline ? { _modelImages: [{ mimeType, data }] } : {}),
     };
   }
 
@@ -170,8 +180,13 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
     return { udid: d.udid, screen: { width: d.model.width, height: d.model.height, density: d.model.density }, elements, ...(elements.length === 0 ? { accessibilityError: 'No interactive elements extracted from UI dump.' } : {}), execution: 'executed' };
   }
 
+  function scalePoint(d, p, x, y) {
+    const scale = p.imageWidth ? (server.lastStatus()?.canvasWidth || d.model.width) / p.imageWidth : 1;
+    return { x: Math.round(x * scale), y: Math.round(y * scale) };
+  }
+
   async function resolvePoint(d, p) {
-    if (Number.isFinite(p.x) && Number.isFinite(p.y)) return { x: Math.round(p.x), y: Math.round(p.y) };
+    if (Number.isFinite(p.x) && Number.isFinite(p.y)) return scalePoint(d, p, p.x, p.y);
     if (p.text || p.id || p.role) {
       const ui = await describeUi(d);
       const match = ui.elements.find(el => {
@@ -186,11 +201,19 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
     throw fail('INVALID_ARGUMENT', 'Provide x/y coordinates or a target text/id.');
   }
 
-  async function openViewer(udid) {
+  let opening;
+  async function openViewer(udid, browser) {
     const d = await store.getDevice(udid);
     const state = await store.inspect();
     if (!state.ready) throw fail('WASM_NOT_READY', 'Download the lightweight Android runtime in plugin settings first.');
-    const started = await server.ensureStarted(d.udid);
+    const started = await server.ensureStarted(d.udid, state);
+    if (openBrowser && browser !== 'preview') {
+      if (!server.isConnected()) {
+        opening ??= openBrowser(server.launchUrl()).finally(() => { opening = null; });
+        await opening;
+      }
+      return { udid: d.udid, ready: true, viewerMode: 'system', browserOpened: true, backend: 'wasm', execution: 'executed' };
+    }
     return { udid: d.udid, ready: true, url: started.url, viewerMode: 'preview', backend: 'wasm', execution: 'executed' };
   }
 
@@ -208,7 +231,7 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
   async function dispatch(method, p = {}) {
     if (method === 'environment') return environment();
     if (method === 'devices') return { devices: await devices() };
-    if (method === 'wasm_android_plan') return store.plan();
+    if (method === 'wasm_android_plan') return store.plan(p.cpus);
     if (method === 'wasm_android_status') return { ...store.status(), ...(await store.inspect()) };
     if (method === 'wasm_android_install') return store.install(p);
     if (method === 'wasm_android_clear_cache') {
@@ -221,14 +244,14 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
       return { udid: created.udid, name: created.name, platform: 'android', backend: 'wasm', runtime: created.runtime, deviceType: created.deviceType, memoryMiB: created.memoryMiB, execution: 'executed' };
     }
     if (method === 'boot') {
-      const view = await openViewer(p.udid);
+      const view = await openViewer(p.udid, p.browser);
       return {
         udid: view.udid, state: server.isConnected() && server.lastStatus()?.bootState === 'running' ? 'Booted' : 'Booting', backend: 'wasm', memoryMiB: RUNTIME.memoryMiB, viewer: view, execution: 'executed',
         note: 'Keep the viewer open. Check devices for boot completion.',
       };
     }
     if (method === 'shutdown') return shutdown(p.udid);
-    if (method === 'open_viewer') return openViewer(p.udid);
+    if (method === 'open_viewer') return openViewer(p.udid, p.browser);
     if (method === 'rename_device') return store.renameDevice(p.udid, p.name);
     if (method === 'delete_device') {
       if (server.isRunning() && server.activeUdid() === String(p.udid || '').toUpperCase()) throw fail('BUSY', 'Shut down the device first.');
@@ -244,7 +267,8 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
     if (method === 'describe_ui') return describeUi(d);
     if (method === 'tap') {
       const pt = await resolvePoint(d, p);
-      await runGuestShell(d, `input tap ${pt.x} ${pt.y}`, 15000);
+      await requireBridgeReady(d);
+      await server.callBridge('touch', { from: [pt.x, pt.y] }, 5000);
       const result = { udid: d.udid, x: pt.x, y: pt.y, execution: 'executed' };
       if (p.observe === 'screenshot') {
         const { _modelImages, ...shot } = await screenshot(d, p);
@@ -257,7 +281,9 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
       const from = p.from || [p.startX, p.startY], to = p.to || [p.endX, p.endY];
       if (!Array.isArray(from) || !Array.isArray(to) || ![from[0], from[1], to[0], to[1]].every(Number.isFinite)) throw fail('INVALID_ARGUMENT', 'Provide valid start and end coordinates for swipe/gesture.');
       const durationMs = Math.max(50, Math.min(5000, Math.round((Number(p.duration) || 0.3) * 1000)));
-      await runGuestShell(d, `input swipe ${Math.round(from[0])} ${Math.round(from[1])} ${Math.round(to[0])} ${Math.round(to[1])} ${durationMs}`, 15000);
+      await requireBridgeReady(d);
+      const convert = ([x, y]) => Object.values(scalePoint(d, p, x, y));
+      await server.callBridge('touch', { from: convert(from), to: convert(to), durationMs }, durationMs + 5000);
       return { udid: d.udid, execution: 'executed' };
     }
     if (method === 'type_text') {
@@ -266,6 +292,11 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
       return { udid: d.udid, execution: 'executed' };
     }
     if (method === 'press') {
+      if (p.button === 'home' || p.button === 'back') {
+        await requireBridgeReady(d);
+        await server.callBridge('button', { button: p.button }, 5000);
+        return { udid: d.udid, execution: 'executed' };
+      }
       if (p.button === 'pull-down-to-notification-center') {
         await runGuestShell(d, 'cmd statusbar expand-notifications', 15000);
         return { udid: d.udid, execution: 'executed' };
@@ -348,11 +379,12 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
         else if (p.text || p.id || p.role) {
           try { await resolvePoint(d, p); matched = !p.gone; } catch (error) { if (error.code !== 'ELEMENT_NOT_FOUND') throw error; matched = Boolean(p.gone); }
         } else {
-          const st = await server.callBridge('status', {}, 5000).catch(() => null);
+          const st = server.lastStatus();
           matched = st?.bootState === 'running';
         }
         if (matched) break;
-        await new Promise(resolve => setTimeout(resolve, 400));
+        const delay = p.text || p.id || p.role || p.log ? 1500 : 400;
+        await new Promise(resolve => setTimeout(resolve, Math.min(delay, Math.max(0, deadline - Date.now()))));
       }
       return { udid: d.udid, met: matched, goalMet: matched, matched, timedOut: !matched, execution: 'executed' };
     }

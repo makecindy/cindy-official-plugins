@@ -45,14 +45,14 @@ cindy.onHostMessage(async msg => {
 
 const page = new BroadcastChannel('cindy-android-lite');
 const actions = {
-  plan: () => invoke('wasm_android_plan', {}),
+  plan: m => invoke('wasm_android_plan', { cpus: m.cpus }),
   install: m => invoke('wasm_android_install', { planId: m.planId, acceptLicenses: m.acceptLicenses === true }),
   clear: () => invoke('wasm_android_clear_cache', {}),
   status: () => invoke('wasm_android_status', {}),
   devices: () => invoke('devices', {}),
   create: m => invoke('device', { action: 'create', name: m.name }),
-  boot: m => invoke('device', { action: 'boot', udid: m.udid }),
-  open: m => invoke('viewer', { action: 'open', udid: m.udid }),
+  boot: m => invoke('device', { action: 'boot', udid: m.udid, browser: m.browser }),
+  open: m => invoke('viewer', { action: 'open', udid: m.udid, browser: m.browser }),
   shutdown: m => invoke('device', { action: 'shutdown', udid: m.udid }),
 };
 page.onmessage = async ({ data: m }) => {

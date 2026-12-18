@@ -4,12 +4,13 @@ const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
 const { createWasmAndroid } = require('./index.cjs');
+const { openBrowser } = require('./open-browser.cjs');
 const { MODELS, RUNTIME } = require('./release.cjs');
 
 const parent = process.platform === 'darwin' ? path.join(os.homedir(), 'Library/Application Support')
   : process.platform === 'win32' ? process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData/Local')
     : process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share');
-const android = createWasmAndroid({ root: path.join(parent, 'CindyAndroidLite') });
+const android = createWasmAndroid({ openBrowser, root: path.join(parent, 'CindyAndroidLite') });
 const routes = {
   device: { create: 'create_device', boot: 'boot', shutdown: 'shutdown', rename: 'rename_device',
     delete: 'delete_device', resources: 'resource_usage', restart: 'heal' },

@@ -5,7 +5,7 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { inflateRawSync } = require('node:zlib');
-const { RELEASE_TAG, DEFAULT_RELEASE_URL, RUNTIME, MODELS, RELEASE_FILES, LICENSES, releaseBaseUrl } = require('./release.cjs');
+const { RELEASE_TAG, DEFAULT_RELEASE_URL, RUNTIME, MODELS, RELEASE_FILES, EIGHT_CPU_FILES, LICENSES, releaseBaseUrl } = require('./release.cjs');
 
 const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'github.com',
@@ -13,7 +13,7 @@ const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'release-assets.githubusercontent.com',
   'codeload.github.com',
 ]);
-const DOWNLOAD_TIMEOUT_MS = 120000;
+const DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
 const MAX_REDIRECTS = 5;
 
 const UUID_RE = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
@@ -77,7 +77,7 @@ function extractZipSafe(zipPath, targetDir) {
   }
 }
 
-function createWasmStore(root, { fetchImpl = globalThis.fetch } = {}) {
+function createWasmStore(root, { fetchImpl = globalThis.fetch, cores = require('node:os').availableParallelism() } = {}) {
   const baseDir = path.join(root, 'android-wasm');
   const cacheDir = path.join(baseDir, 'cache');
   const siteDir = path.join(cacheDir, 'site');
@@ -130,11 +130,18 @@ function createWasmStore(root, { fetchImpl = globalThis.fetch } = {}) {
     } catch { return false; }
   }
 
-  async function inspect() {
+  async function inspect(preferred) {
     const verified = await readVerified();
     const missing = [];
     let cachedBytes = 0, totalBytes = 0;
-    for (const fileSpec of RELEASE_FILES) {
+    const available = [];
+    for (const [cpus, pair] of [[4, RELEASE_FILES.slice(2)], [8, EIGHT_CPU_FILES]]) {
+      if (await hasVerifiedFile(pair[0], verified) && await hasVerifiedFile(pair[1], verified)) available.push(cpus);
+    }
+    const cpus = preferred === 4 || preferred === 8 ? preferred
+      : cores >= 8 && (available.includes(8) || !available.length) ? 8 : available[0] ?? 4;
+    const files = cpus === 8 ? [...RELEASE_FILES.slice(0, 2), ...EIGHT_CPU_FILES] : RELEASE_FILES;
+    for (const fileSpec of files) {
       totalBytes += fileSpec.size;
       if (await hasVerifiedFile(fileSpec, verified)) cachedBytes += fileSpec.size;
       else missing.push(fileSpec);
@@ -143,17 +150,17 @@ function createWasmStore(root, { fetchImpl = globalThis.fetch } = {}) {
     return {
       ready: missing.length === 0 && unpacked,
       tag: RELEASE_TAG, baseDir, cacheDir, siteDir, cachedBytes, totalBytes, missing, unpacked,
-      runtime: RUNTIME, models: MODELS,
+      runtime: RUNTIME, models: MODELS, cpus, available, cores,
     };
   }
 
-  async function plan() {
-    const state = await inspect();
+  async function plan(cpus) {
+    const state = await inspect(cpus);
     const missingBytes = state.missing.reduce((sum, f) => sum + f.size, 0);
     const id = randomUUID();
     currentPlan = { id, tag: RELEASE_TAG, source: releaseBaseUrl(), createdAt: Date.now(), missing: state.missing, unpacked: state.unpacked };
     return {
-      id, tag: RELEASE_TAG, source: currentPlan.source, ready: state.ready,
+      id, tag: RELEASE_TAG, source: currentPlan.source, ready: state.ready, cpus: state.cpus,
       bytes: missingBytes, totalBytes: state.totalBytes, cachedBytes: state.cachedBytes,
       packages: state.missing.map(f => ({ id: f.id, name: f.label, file: f.name, size: f.size })),
       licenses: LICENSES, cacheDirectory: cacheDir,

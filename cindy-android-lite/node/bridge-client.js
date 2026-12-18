@@ -1,18 +1,15 @@
 (function () {
   'use strict';
 
-  const origGetContext = HTMLCanvasElement.prototype.getContext;
-  HTMLCanvasElement.prototype.getContext = function (type, attrs) {
-    if (type === 'webgl2' || type === 'webgl') {
-      return origGetContext.call(this, type, Object.assign({}, attrs || {}, { preserveDrawingBuffer: true }));
-    }
-    return origGetContext.call(this, type, attrs);
-  };
-
   let token = '';
   try {
     const hashParams = new URLSearchParams(location.hash.replace(/^#/, ''));
     token = hashParams.get('cindyBridge') || '';
+    const key = 'lite-bridge-' + new URLSearchParams(location.search).get('device');
+    try {
+      if (token) sessionStorage.setItem(key, token);
+      else token = sessionStorage.getItem(key) || '';
+    } catch {}
     if (token) {
       hashParams.delete('cindyBridge');
       const nextHash = hashParams.toString();
@@ -23,6 +20,19 @@
   let autoStartAttempted = false;
   let ws = null;
   let shellQueue = Promise.resolve();
+  let runCommand;
+  let lastReport;
+  let touching = false;
+  let manualPointer = false;
+  const capabilities = {
+    crossOriginIsolated: Boolean(self.crossOriginIsolated),
+    sharedArrayBuffer: typeof SharedArrayBuffer === 'function',
+    jspi: typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function',
+  };
+  globalThis.cindyAndroidReady = run => {
+    runCommand = run;
+    report();
+  };
 
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -32,47 +42,36 @@
   }
 
   function findCanvas() {
-    const canvases = Array.from(document.querySelectorAll('canvas'));
-    return canvases.find(c => c.width >= 300 && c.height >= 300 && !c.hidden) || canvases[0] || null;
+    return document.getElementById('fb');
   }
 
   function readBootState() {
-    const text = document.body ? document.body.innerText || '' : '';
+    const runtime = globalThis.android;
+    const stage = runtime?.state?.stage || '';
+    if (runtime?.error || /failed|exited|stopped/i.test(stage)) return 'error';
+    if (runtime?.marks?.touchable != null && runCommand) return 'running';
     if (findButton('Start')) return 'landing';
-    if (/\bRunning\b/.test(text)) return 'running';
-    if (/\bStarting\b/.test(text)) return 'starting';
-    if (/no WebGL2|not supported|failed/i.test(text)) return 'error';
-    return 'unknown';
-  }
-
-  function detectCapabilities() {
-    let webgl2 = false;
-    try {
-      const c = document.createElement('canvas');
-      webgl2 = !!origGetContext.call(c, 'webgl2');
-    } catch {}
-    const jspi = typeof WebAssembly !== 'undefined'
-      && typeof WebAssembly.Suspending === 'function'
-      && typeof WebAssembly.promising === 'function';
-    return {
-      crossOriginIsolated: Boolean(self.crossOriginIsolated),
-      sharedArrayBuffer: typeof SharedArrayBuffer === 'function',
-      webgl2,
-      jspi,
-    };
+    return 'starting';
   }
 
   function readStatus() {
     const canvas = findCanvas();
-    const termTextarea = document.querySelector('textarea[aria-label="Terminal"], textarea');
-    const bodyText = document.body ? document.body.innerText || '' : '';
+    const facts = globalThis.android?.facts;
+    const renderer = facts?.gpu?.renderer;
     return {
-      bootState: readBootState(),
-      ...detectCapabilities(),
-      terminalReady: Boolean(termTextarea && /root@wasmdroid:/.test(bodyText)),
-      canvasWidth: canvas ? canvas.width : 0,
-      canvasHeight: canvas ? canvas.height : 0,
+      ...capabilities, bootState: readBootState(), visible: !document.hidden,
+      renderer, softwareRendering: renderer ? /swiftshader|llvmpipe|software/i.test(renderer) : undefined,
+      cpus: facts?.cpus?.cpus, canvasWidth: canvas?.width, canvasHeight: canvas?.height,
     };
+  }
+
+  function report() {
+    if (ws?.readyState !== WebSocket.OPEN) return;
+    const status = readStatus();
+    const serialized = JSON.stringify(status);
+    if (lastReport === serialized) return;
+    ws.send(JSON.stringify({ type: lastReport ? 'status' : 'hello', status }));
+    lastReport = serialized;
   }
 
   async function ensureStarted(timeoutMs = 30000) {
@@ -89,94 +88,81 @@
     return readStatus();
   }
 
-  function readTerminalText() {
-    const pre = Array.from(document.querySelectorAll('pre, [role="log"], .wterm, [class*="term"]'));
-    let best = '';
-    for (const el of pre) {
-      const t = el.innerText || el.textContent || '';
-      if (t.includes('root@wasmdroid:') && t.length > best.length) best = t;
-    }
-    if (best) return best;
-    return document.body ? document.body.innerText || '' : '';
-  }
-
-  async function ensureTerminalReady(timeoutMs = 20000) {
-    const deadline = Date.now() + timeoutMs;
-    let clicked = false;
-    while (Date.now() < deadline) {
-      const ta = document.querySelector('textarea[aria-label="Terminal"], textarea');
-      if (ta && readTerminalText().includes('root@wasmdroid:')) return ta;
-      if (!clicked) {
-        const btn = findButton('Terminal');
-        if (btn && !btn.disabled) { btn.click(); clicked = true; }
-      }
-      await sleep(250);
-    }
-    throw new Error('Built-in Android root terminal did not become ready in time.');
-  }
-
-  function sendTerminalLine(ta, text) {
-    ta.focus();
-    const nativeSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
-    if (nativeSetter) nativeSetter.call(ta, text);
-    else ta.value = text;
-    ta.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
-    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-    ta.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-  }
-
   function runShell(command, timeoutMs = 20000) {
     const task = shellQueue.then(async () => {
-      const ta = await ensureTerminalReady(Math.min(15000, timeoutMs));
-      const id = Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, '0')).join('');
-      const startMark = `__CS_${id}__`;
-      const endMark = `__CE_${id}__`;
-      const b64Cmd = btoa(unescape(encodeURIComponent(command)));
-      const line = `printf '${startMark}'; (echo '${b64Cmd}' | base64 -d | sh) 2>&1 | base64 | tr -d '\\n'; printf '${endMark}\\n'`;
-      sendTerminalLine(ta, line);
-
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline) {
-        const raw = readTerminalText().replace(/\r?\n/g, '');
-        const idxEnd = raw.lastIndexOf(endMark);
-        if (idxEnd > 0) {
-          const idxStart = raw.lastIndexOf(startMark, idxEnd);
-          if (idxStart >= 0 && !raw.slice(idxStart, idxEnd).includes("printf '")) {
-            const b64Out = raw.slice(idxStart + startMark.length, idxEnd).replace(/[^A-Za-z0-9+/=]/g, '');
-            let stdout = '';
-            if (b64Out) {
-              try {
-                const bin = atob(b64Out);
-                const bytes = new Uint8Array(bin.length);
-                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-                stdout = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-              } catch {
-                stdout = b64Out;
-              }
-            }
-            return { stdout };
-          }
-        }
-        await sleep(150);
-      }
-      throw new Error('Shell command timed out inside lightweight Android.');
+      if (!runCommand) throw new Error('Android command channel is not ready.');
+      const result = await runCommand(command, timeoutMs);
+      return { stdout: String(result.stdout ?? ''), exitCode: result.exitCode };
     });
     shellQueue = task.catch(() => {});
     return task;
   }
 
-  async function captureScreenshot() {
+  async function touch({ from, to = from, durationMs = 45 }) {
     const canvas = findCanvas();
-    if (!canvas) throw new Error('Android screen canvas is not ready.');
-    await new Promise(resolve => requestAnimationFrame(() => resolve()));
-    const dataUrl = canvas.toDataURL('image/png');
-    const comma = dataUrl.indexOf(',');
-    if (comma < 0) throw new Error('Failed to capture PNG from Android canvas.');
-    return {
-      pngBase64: dataUrl.slice(comma + 1),
-      width: canvas.width,
-      height: canvas.height,
+    if (!canvas || touching || manualPointer || document.hidden) throw new Error('Bring the idle Android tab to the foreground before sending input.');
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) throw new Error('Android screen is hidden.');
+    for (const [x, y] of [from, to]) {
+      if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= canvas.width || y >= canvas.height) {
+        throw new Error('Coordinates are outside the Android screen.');
+      }
+    }
+    const send = (type, progress) => {
+      const x = from[0] + (to[0] - from[0]) * progress;
+      const y = from[1] + (to[1] - from[1]) * progress;
+      canvas.dispatchEvent(new PointerEvent(type, {
+        pointerId: 781, pointerType: 'touch', isPrimary: true, bubbles: true, cancelable: true,
+        button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1,
+        clientX: rect.left + canvas.clientLeft + (x + 0.5) * canvas.clientWidth / canvas.width,
+        clientY: rect.top + canvas.clientTop + (y + 0.5) * canvas.clientHeight / canvas.height,
+      }));
     };
+    touching = true;
+    try {
+      send('pointerdown', 0);
+      const start = performance.now();
+      if (to === from) await sleep(45);
+      else {
+        let fraction = 0;
+        while (fraction < 1) {
+          await sleep(16);
+          fraction = Math.min(1, (performance.now() - start) / durationMs);
+          send('pointermove', fraction);
+        }
+      }
+    } finally {
+      touching = false;
+      send('pointerup', 1);
+    }
+    return { delivered: true };
+  }
+
+  function encode(canvas, type) {
+    return new Promise((resolve, reject) => {
+      canvas.toBlob(blob => {
+        if (!blob) return reject(new Error('Empty Android screenshot.'));
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Could not encode screenshot.'));
+        reader.onload = () => resolve(reader.result.split(',')[1]);
+        reader.readAsDataURL(blob);
+      }, type, 0.82);
+    });
+  }
+
+  async function captureScreenshot({ compact }) {
+    const canvas = findCanvas();
+    if (!canvas?.width || !canvas.height) throw new Error('Android screen canvas is not ready.');
+    let output = canvas;
+    if (compact) {
+      output = document.createElement('canvas');
+      output.width = Math.min(540, canvas.width);
+      output.height = Math.round(canvas.height * output.width / canvas.width);
+      output.getContext('2d', { alpha: false }).drawImage(canvas, 0, 0, output.width, output.height);
+    }
+    const mimeType = compact ? 'image/jpeg' : 'image/png';
+    return { data: await encode(output, mimeType), mimeType, width: output.width, height: output.height,
+      screenWidth: canvas.width, screenHeight: canvas.height };
   }
 
   async function installStagedApk({ stageUrl, filename, timeoutMs = 90000 }) {
@@ -192,14 +178,13 @@
     input.dispatchEvent(new Event('change', { bubbles: true }));
 
     const deadline = Date.now() + timeoutMs;
-    const initialText = document.body?.innerText || '';
+    const initialText = globalThis.android?.apk?.length ?? 0;
     let sawInstalling = false;
     while (Date.now() < deadline) {
       const installingBtn = findButton('Installing…');
       if (installingBtn) sawInstalling = true;
       else if (sawInstalling) return { submitted: true, size: blob.size };
-      const bodyText = document.body ? document.body.innerText || '' : '';
-      if (bodyText !== initialText && /Installed and opened:|Installed:/i.test(bodyText)) return { submitted: true, size: blob.size };
+      if (globalThis.android?.apk?.length > initialText && !installingBtn) return { submitted: true, size: blob.size };
       await sleep(250);
     }
     throw new Error('Installation result unknown. Check package info before retrying.');
@@ -242,7 +227,15 @@
     const { method, params = {} } = msg;
     if (method === 'status') return readStatus();
     if (method === 'autostart') return ensureStarted(params.timeoutMs || 30000);
-    if (method === 'screenshot') return captureScreenshot();
+    if (method === 'screenshot') return captureScreenshot(params);
+    if (method === 'touch') return touch(params);
+    if (method === 'button') {
+      const key = params.button === 'home' ? 'row-home' : 'row-back';
+      const button = document.getElementById(key);
+      if (!button || button.disabled) throw new Error('Android navigation unavailable.');
+      button.click();
+      return { delivered: true };
+    }
     if (method === 'shell') return runShell(params.command || '', params.timeoutMs || 20000);
     if (method === 'install_apk') return installStagedApk(params);
     if (method === 'upload_file') return uploadStagedFile(params);
@@ -256,7 +249,8 @@
     const socket = new WebSocket(`${proto}//${location.host}/cindy-bridge?token=${encodeURIComponent(token)}`);
     ws = socket;
     socket.addEventListener('open', () => {
-      socket.send(JSON.stringify({ type: 'hello', status: readStatus() }));
+      lastReport = null;
+      report();
     });
     socket.addEventListener('message', async ev => {
       let msg;
@@ -273,9 +267,9 @@
         }
       }
     });
-    socket.addEventListener('close', () => {
+    socket.addEventListener('close', event => {
       if (ws === socket) ws = null;
-      setTimeout(connect, 1000);
+      if (event.code !== 1000 && event.code !== 1008) setTimeout(connect, 3000);
     });
     socket.addEventListener('error', () => {
       try { socket.close(); } catch {}
@@ -284,6 +278,19 @@
 
   window.addEventListener('DOMContentLoaded', () => {
     connect();
+    const screen = findCanvas();
+    screen?.addEventListener('pointerdown', e => { if (e.isTrusted) manualPointer = true; }, true);
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      screen?.addEventListener(type, e => { if (e.isTrusted) manualPointer = false; }, true);
+    }
+    document.addEventListener('visibilitychange', report);
+    const log = document.getElementById('log');
+    if (log) new MutationObserver(report).observe(log, { childList: true, characterData: true, subtree: true });
+    const bootTimer = setInterval(() => {
+      report();
+      if (readBootState() === 'running' || readBootState() === 'error') clearInterval(bootTimer);
+    }, 500);
+    setTimeout(() => clearInterval(bootTimer), 90000);
     if (shouldAutoStart && !autoStartAttempted) {
       autoStartAttempted = true;
       const poll = setInterval(() => {

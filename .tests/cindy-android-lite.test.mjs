@@ -241,11 +241,14 @@ test('wasm android server enforces COOP/COEP, rewrites 8497, guards bridge token
   let savedPhone = false;
   let stagedApkContent = null;
   const shellCommands = [];
+  const inputEvents = [];
+  let statusReads = 0;
   ws.onText(async raw => {
     const msg = JSON.parse(raw);
     const reply = (ok, val) => ws.sendText(JSON.stringify({ type: 'reply', id: msg.id, ok, ...(ok ? { result: val } : { error: val }) }));
-    if (msg.method === 'status') return reply(true, { bootState: 'running', webgl2: true, crossOriginIsolated: true, jspi: true });
-    if (msg.method === 'screenshot') return reply(true, { pngBase64: Buffer.from([137, 80, 78, 71]).toString('base64'), width: 1080, height: 2400 });
+    if (msg.method === 'status') { statusReads++; return reply(true, { bootState: 'running' }); }
+    if (msg.method === 'touch' || msg.method === 'button') { inputEvents.push(msg.params); return reply(true, { delivered: true }); }
+    if (msg.method === 'screenshot') return reply(true, { pngBase64: Buffer.from([137, 80, 78, 71]).toString('base64'), width: 1080, height: 1920 });
     if (msg.method === 'save_phone') { savedPhone = true; return reply(true, { saved: true }); }
     if (msg.method === 'install_apk') {
       const r = await fetch(msg.params.stageUrl);
@@ -280,7 +283,11 @@ test('wasm android server enforces COOP/COEP, rewrites 8497, guards bridge token
   assert.deepEqual(ui.elements[0].center, { x: 500, y: 860 });
 
   await wasm.dispatch('tap', { udid: dev1.udid, text: 'Google' });
-  assert.ok(shellCommands.some(c => c === 'input tap 500 860'));
+  await wasm.dispatch('swipe', { udid: dev1.udid, from: [50, 60], to: [150, 170], imageWidth: 540 });
+  await wasm.dispatch('press', { udid: dev1.udid, button: 'back' });
+  assert.deepEqual(inputEvents, [{ from: [500, 860] }, { from: [100, 120], to: [300, 340], durationMs: 300 }, { button: 'back' }]);
+  assert.equal(shellCommands.some(c => c.startsWith('input ')), false);
+  assert.equal(statusReads, 0);
 
   const logRes = await wasm.dispatch('logs', { udid: dev1.udid, level: 'default' });
   assert.equal(logRes.lines.length, 2);
@@ -391,9 +398,9 @@ test('the isolated worker lists only lightweight devices and rejects native iden
   assert.equal(device.runtime, RUNTIME.identifier);
   const udid = device.udid;
   assert.deepEqual((await call('devices')).devices.map(d => d.udid), [udid]);
-  const boot = await call('device', { action: 'boot', udid });
+  const boot = await call('device', { action: 'boot', udid, browser: 'preview' });
   assert.equal(boot.state, 'Booting');
-  assert.equal((await call('viewer', { action: 'open', udid })).url, boot.viewer.url);
+  assert.equal((await call('viewer', { action: 'open', udid, browser: 'preview' })).url, boot.viewer.url);
   assert.equal((await call('wasm_android_clear_cache')).errorCode, 'BUSY');
   assert.equal((await call('device', { action: 'delete', udid })).errorCode, 'BUSY');
   assert.equal((await call('device', { action: 'shutdown', udid })).state, 'Shutdown');
@@ -446,4 +453,153 @@ test('standalone host routes only declared tools, opens the private URL once and
   assert.equal(messages.at(-1).result.outcome, 'partial');
   assert.ok(!JSON.stringify(messages).includes('cindyBridge'));
   assert.ok(!JSON.stringify(messages).includes('_modelImages'));
+});
+
+test('system browser handoff is single-use, keeps bridge secrets out of results and reuses the device origin', async t => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'lite-system-'));
+  const links = [];
+  const wasm = createWasmAndroid({ root, openBrowser: async url => links.push(url) });
+  t.after(async () => { await wasm.shutdownAll(); await fsp.rm(root, { recursive: true, force: true }); });
+  await seedReadyCache(wasm);
+  const { udid } = await wasm.dispatch('create_device', { runtime: RUNTIME.identifier, deviceType: MODELS[0].identifier });
+  const boot = await wasm.dispatch('boot', { udid });
+  assert.equal(boot.viewer.viewerMode, 'system');
+  assert.ok(!JSON.stringify(boot).includes('http:'));
+  assert.equal(links.length, 1);
+  assert.match(links[0], /^http:\/\/127\.0\.0\.1:\d+\/launch\/[a-f0-9]{48}$/);
+  const response = await fetch(links[0], { redirect: 'manual' });
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), wasm.server.viewerUrl());
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal((await fetch(links[0], { redirect: 'manual' })).status, 403);
+  const before = new URL(wasm.server.viewerUrl());
+  await wasm.dispatch('shutdown', { udid });
+  await wasm.dispatch('boot', { udid });
+  const after = new URL(wasm.server.viewerUrl());
+  assert.equal(before.origin, after.origin);
+  assert.notEqual(before.hash, after.hash);
+  assert.equal((await fetch(links[0], { redirect: 'manual' })).status, 403);
+  const range = after.origin + '/files/' + RELEASE_FILES[1].key;
+  for (const [bytes, expected] of [['0-4', 'EROFS'], ['6-11', 'HEADER'], ['13-14', 'OK']]) {
+    const r = await fetch(range, { headers: { Range: 'bytes=' + bytes } });
+    assert.equal(r.status, 206);
+    assert.match(r.headers.get('cache-control'), /immutable/);
+    assert.equal(await r.text(), expected);
+  }
+  assert.equal((await fetch(after.origin + '/cindy-bridge.js')).headers.get('cache-control'), 'no-store');
+  const { openBrowser } = require('../cindy-android-lite/node/open-browser.cjs');
+  assert.throws(() => openBrowser('https://example.test/launch/fake'), /Invalid local viewer/);
+});
+
+test('fresh installs pair the correct CPU snapshots and retain a usable four CPU cache on upgrade', async t => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'lite-cores-'));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const wasm = createWasmAndroid({ root, cores: 8 });
+  const plan = await wasm.store.plan();
+  assert.equal(plan.cpus, 8);
+  assert.deepEqual(plan.packages.slice(2).map(p => p.file), ['set-1080-8cpus-home.kwsnap.gz', 'set-1080-8cpus-data.kwsparse.gz']);
+  assert.equal((await createWasmAndroid({ root, cores: 6 }).store.plan()).cpus, 4);
+  await seedReadyCache(wasm);
+  const migrated = await wasm.store.inspect();
+  assert.equal(migrated.ready, true);
+  assert.equal(migrated.cpus, 4);
+  assert.equal((await wasm.store.plan(8)).packages.length, 2);
+});
+
+test('UDP pins a public peer, drains datagrams in order and refuses private, local and mapped peers', async () => {
+  const { EventEmitter } = require('node:events');
+  const { udpChannel } = require('../cindy-android-lite/node/wisp.cjs');
+  for (const host of ['::1', '127.0.0.1', '169.254.169.254', '::ffff:10.0.0.2', '192.168.1.2', 'localhost']) {
+    let channel;
+    const reason = await new Promise(resolve => {
+      channel = udpChannel(host, 53, assert.fail, resolve, () => assert.fail('must not create a socket'));
+    });
+    channel.destroy();
+    assert.equal(reason, 0x48);
+  }
+  const socket = new EventEmitter();
+  const sent = [], received = [];
+  socket.connect = (port, host, ready) => { assert.equal(port, 443); assert.equal(host, '1.1.1.1'); ready(); };
+  socket.getSendQueueSize = () => 0;
+  socket.send = data => sent.push(data.toString());
+  socket.close = () => { socket.closed = true; };
+  const channel = udpChannel('1.1.1.1', 443, data => received.push(data), assert.fail, family => {
+    assert.equal(family, 'udp4');
+    return socket;
+  });
+  channel.send(Buffer.from('first'));
+  await new Promise(resolve => setImmediate(resolve));
+  channel.send(Buffer.from('second'));
+  socket.emit('message', 'reply');
+  channel.destroy();
+  assert.deepEqual(sent, ['first', 'second']);
+  assert.deepEqual(received, ['reply']);
+  assert.equal(socket.closed, true);
+});
+
+test('browser bridge pushes state, maps pointer input and captures thumbnails without polling the document', async () => {
+  const listeners = {};
+  const messages = [];
+  const pointers = [];
+  const bitmap = {
+    width: 1080, height: 1920, clientWidth: 360, clientHeight: 640, clientLeft: 1, clientTop: 1,
+    getBoundingClientRect: () => ({ left: 50, top: 10, width: 362, height: 642 }),
+    dispatchEvent: event => pointers.push(event),
+    addEventListener() {},
+    toBlob: (done, type) => done({ type }),
+  };
+  const document = {
+    hidden: false,
+    get body() { throw new Error('No synchronous body reads'); },
+    addEventListener: (name, fn) => { listeners[name] = fn; },
+    getElementById: id => id === 'fb' ? bitmap : null,
+    createElement: name => {
+      assert.equal(name, 'canvas');
+      return { toBlob: bitmap.toBlob, getContext(type) {
+        assert.equal(type, '2d');
+        return { drawImage: src => assert.equal(src, bitmap) };
+      } };
+    },
+  };
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    addEventListener(name, fn) { listeners[name] = fn; }
+    send(raw) { messages.push(JSON.parse(raw)); }
+  }
+  const context = {
+    self: { crossOriginIsolated: true }, document, window: document,
+    android: { marks: { touchable: 0 }, facts: { gpu: { renderer: 'SwiftShader' }, cpus: { cpus: 8 } } },
+    WebSocket: Socket, URLSearchParams, performance, clearInterval, setInterval() {},
+    setTimeout(fn, ms) { if (ms < 500) return setTimeout(fn, ms); },
+    location: { hash: '#cindyBridge=test', search: '?device=test&autostart=0', host: '127.0.0.1:55555' },
+    history: { replaceState() {} },
+    PointerEvent: class { constructor(type, params) { Object.assign(this, params, { type }); } },
+    FileReader: class { readAsDataURL(blob) { this.result = 'data:' + blob.type + ';base64,VGVzdA=='; this.onload(); } },
+  };
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(import.meta.dirname, '../cindy-android-lite/node/bridge-client.js'), 'utf8'), context);
+  context.cindyAndroidReady(async command => ({ stdout: command, exitCode: 0 }));
+  listeners.DOMContentLoaded();
+  listeners.open();
+  assert.equal(messages[0].type, 'hello');
+  assert.equal(messages[0].status.softwareRendering, true);
+  const call = async (method, params) => {
+    await listeners.message({ data: JSON.stringify({ id: '1', method, params }) });
+    return messages.at(-1);
+  };
+  const tap = await call('touch', { from: [540, 960] });
+  assert.equal(tap.ok, true, tap.error);
+  assert.deepEqual(pointers.map(e => e.type), ['pointerdown', 'pointerup']);
+  assert.ok(Math.abs(pointers[0].clientX - 231) < 1 && Math.abs(pointers[0].clientY - 331) < 1);
+  assert.equal((await call('touch', { from: [540, 1920] })).ok, false);
+  assert.equal((await call('shell', { command: 'test' })).result.stdout, 'test');
+  const thumbnail = (await call('screenshot', { compact: true })).result;
+  assert.deepEqual([thumbnail.width, thumbnail.height, thumbnail.mimeType], [540, 960, 'image/jpeg']);
+  const full = (await call('screenshot', { compact: false })).result;
+  assert.deepEqual([full.width, full.height, full.mimeType], [1080, 1920, 'image/png']);
+  document.hidden = true;
+  listeners.visibilitychange();
+  assert.equal(messages.at(-1).status.visible, false);
+  assert.equal((await call('touch', { from: [100, 100] })).ok, false);
+  assert.equal(pointers.length, 2);
 });

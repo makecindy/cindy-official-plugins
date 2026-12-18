@@ -4,10 +4,13 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const http = require('node:http');
 const path = require('node:path');
-const { createHmac, randomBytes, randomUUID, timingSafeEqual } = require('node:crypto');
-const { RELEASE_FILES } = require('./release.cjs');
+const { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } = require('node:crypto');
+const { RELEASE_FILES, EIGHT_CPU_FILES } = require('./release.cjs');
 const { acceptWebSocket, attachWisp } = require('./wisp.cjs');
 
+const { PAGE_SCRIPT, adaptPage } = require('./runtime-page.cjs');
+const IMMUTABLE = 'private, max-age=31536000, immutable';
+const HASHED_ASSET = /^\/assets\/[\w.-]+-[\w-]{8}\.(?:css|js|mjs|wasm|woff2|svg)$/;
 const ISOLATION_HEADERS = Object.freeze({
   'cross-origin-opener-policy': 'same-origin',
   'cross-origin-embedder-policy': 'require-corp',
@@ -36,7 +39,19 @@ const BRIDGE_CLIENT_PATH = path.join(__dirname, 'bridge-client.js');
 
 function createWasmServer({ store }) {
   const cookieSecret = randomBytes(32);
-  const bridgeToken = randomBytes(24).toString('hex');
+  let bridgeToken;
+  let launch;
+  let activeCpus;
+  let availableCpus;
+  let imageFile;
+  let starting;
+  const viewerUrl = () => server && port && activeUdid
+    ? origin() + '/?autostart=1&device=' + encodeURIComponent(activeUdid) + '&cpus=' + activeCpus + '#cindyBridge=' + bridgeToken : null;
+  function launchUrl() {
+    if (!viewerUrl()) throw new Error('Viewer is not running');
+    launch = { path: '/launch/' + randomBytes(24).toString('hex'), deadline: Date.now() + 30000 };
+    return origin() + launch.path;
+  }
   let server = null;
   let port = 0;
   let activeUdid = null;
@@ -109,9 +124,18 @@ function createWasmServer({ store }) {
   }
 
   async function serveRangeFile(req, res, filePath, contentType = 'application/octet-stream', extraHeaders = {}) {
+    const image = filePath === path.join(store.cacheDir, RELEASE_FILES[1].name);
     let st;
+    let shared;
     try {
-      st = await fsp.stat(filePath);
+      if (image) {
+        imageFile ??= fsp.open(filePath, 'r').then(async handle => {
+          try { return { handle, stat: await handle.stat() }; }
+          catch (error) { await handle.close(); throw error; }
+        }).catch(error => { imageFile = undefined; throw error; });
+        shared = await imageFile;
+      }
+      st = shared ? shared.stat : await fsp.stat(filePath);
       if (!st.isFile()) {
         res.writeHead(404, { ...ISOLATION_HEADERS, 'cache-control': 'no-store' });
         res.end('Not found');
@@ -154,7 +178,16 @@ function createWasmServer({ store }) {
         'content-length': String(end - start + 1),
       });
       if (req.method === 'HEAD') { res.end(); return; }
-      pipeStream(res, filePath, { start, end });
+      if (shared && end - start < 2 * 1024 * 1024) {
+        const bytes = Buffer.allocUnsafe(end - start + 1);
+        let offset = 0;
+        while (offset < bytes.length) {
+          const { bytesRead } = await shared.handle.read(bytes, offset, bytes.length - offset, start + offset);
+          if (!bytesRead) return res.destroy();
+          offset += bytesRead;
+        }
+        res.end(bytes);
+      } else pipeStream(res, filePath, { start, end });
       return;
     }
 
@@ -168,7 +201,7 @@ function createWasmServer({ store }) {
       return path.join(store.cacheDir, RELEASE_FILES[1].name);
     }
     const clean = pathname.replace(/^\/+/, '');
-    for (const spec of RELEASE_FILES) {
+    for (const spec of [...RELEASE_FILES, ...EIGHT_CPU_FILES]) {
       if (spec.key && (clean === spec.key || clean === `files/${spec.key}`)) {
         return path.join(store.cacheDir, spec.name);
       }
@@ -202,6 +235,15 @@ function createWasmServer({ store }) {
       return;
     }
 
+    if (pathname.startsWith('/launch/')) {
+      if (req.method !== 'GET' || !launch || Date.now() > launch.deadline || !safeEqual(pathname, launch.path)) {
+        res.writeHead(403, { 'cache-control': 'no-store' });
+      } else {
+        launch = null;
+        res.writeHead(302, { location: viewerUrl(), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+      }
+      return res.end();
+    }
     if (req.method === 'POST' && pathname === '/session') {
       if (req.headers.origin && req.headers.origin !== origin()) {
         res.writeHead(403, { ...ISOLATION_HEADERS, 'cache-control': 'no-store' });
@@ -251,7 +293,8 @@ function createWasmServer({ store }) {
     const cached = resolveCachedAsset(pathname);
     if (cached) {
       const ext = path.extname(cached).toLowerCase();
-      await serveRangeFile(req, res, cached, MIME[ext] || 'application/octet-stream');
+      const immutable = pathname === '/files/' + RELEASE_FILES[1].key;
+      await serveRangeFile(req, res, cached, MIME[ext] || 'application/octet-stream', immutable ? { 'cache-control': IMMUTABLE } : {});
       return;
     }
 
@@ -284,13 +327,15 @@ function createWasmServer({ store }) {
     if ((ext === '.js' || ext === '.mjs') && pathname.startsWith('/assets/')) {
       try {
         let js = await fsp.readFile(staticFile, 'utf8');
+        const adapted = pathname === '/assets/' + PAGE_SCRIPT;
+        if (adapted) js = adaptPage(js, availableCpus);
         if (js.includes('127.0.0.1:8497')) {
           js = js.replaceAll('127.0.0.1:8497', `127.0.0.1:${port}`);
         }
         res.writeHead(200, {
           ...ISOLATION_HEADERS,
           'content-type': 'text/javascript; charset=utf-8',
-          'cache-control': 'no-cache',
+          'cache-control': !adapted && HASHED_ASSET.test(pathname) ? IMMUTABLE : 'no-cache',
         });
         res.end(req.method === 'HEAD' ? undefined : js);
       } catch {
@@ -300,7 +345,7 @@ function createWasmServer({ store }) {
       return;
     }
 
-    await serveRangeFile(req, res, staticFile, MIME[ext] || 'application/octet-stream');
+    await serveRangeFile(req, res, staticFile, MIME[ext] || 'application/octet-stream', HASHED_ASSET.test(pathname) ? { 'cache-control': IMMUTABLE } : {});
   }
 
   function handleUpgrade(req, socket, head) {
@@ -335,12 +380,14 @@ function createWasmServer({ store }) {
       }
       if (bridgeWs) {
         try { bridgeWs.close(1000); } catch {}
+        lastStatus = null;
       }
       const ws = acceptWebSocket(req, socket, head, {
         onText(text) {
           let msg;
           try { msg = JSON.parse(text); } catch { return; }
-          if (msg.type === 'hello' && msg.status) {
+          if (bridgeWs !== ws) return;
+          if ((msg.type === 'hello' || msg.type === 'status') && msg.status) {
             lastStatus = msg.status;
             return;
           }
@@ -372,17 +419,25 @@ function createWasmServer({ store }) {
     socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
   }
 
-  async function ensureStarted(udid) {
+  async function ensureStarted(udid, state) {
+    if (starting) await starting;
+    if (!server) {
+      starting = listen(udid, state);
+      try { await starting; } finally { starting = null; }
+    }
     if (server && activeUdid && activeUdid !== udid) {
       throw Object.assign(
         new Error('Another lightweight Android device is already running. Stop it before starting a second one.'),
         { code: 'WASM_SINGLE_INSTANCE', execution: 'not_executed' },
       );
     }
-    if (server && port) {
-      activeUdid = udid;
-      return { url: `${origin()}/?autostart=1&device=${encodeURIComponent(udid)}#cindyBridge=${encodeURIComponent(bridgeToken)}`, origin: origin(), port };
-    }
+    return { url: viewerUrl(), origin: origin(), port };
+  }
+
+  async function listen(udid, state) {
+    bridgeToken = randomBytes(24).toString('hex');
+    activeCpus = state.cpus;
+    availableCpus = state.available;
     server = http.createServer((req, res) => {
       handleRequest(req, res).catch(() => {
         if (!res.headersSent) res.writeHead(500, { ...ISOLATION_HEADERS, 'cache-control': 'no-store' });
@@ -390,20 +445,29 @@ function createWasmServer({ store }) {
       });
     });
     server.on('upgrade', handleUpgrade);
-    await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', () => {
-        server.removeListener('error', reject);
-        resolve();
-      });
+    const preferred = 49152 + createHash('sha256').update(udid).digest().readUInt16BE(0) % 16384;
+    const bind = value => new Promise((resolve, reject) => {
+      const fail = error => { server.removeListener('listening', ready); reject(error); };
+      const ready = () => { server.removeListener('error', fail); resolve(); };
+      server.once('listening', ready).once('error', fail).listen(value, '127.0.0.1');
     });
+    try {
+      await bind(preferred).catch(error => {
+        if (error.code !== 'EADDRINUSE') throw error;
+        return bind(0);
+      });
+    } catch (error) { server = null; throw error; }
     port = server.address().port;
     activeUdid = udid;
-    return { url: `${origin()}/?autostart=1&device=${encodeURIComponent(udid)}#cindyBridge=${encodeURIComponent(bridgeToken)}`, origin: origin(), port };
   }
 
   async function stop() {
+    if (starting) await starting;
     const current = server;
+    const pendingImage = imageFile;
+    imageFile = undefined;
+    launch = null;
+    bridgeToken = null;
     server = null;
     port = 0;
     activeUdid = null;
@@ -429,6 +493,7 @@ function createWasmServer({ store }) {
       if (typeof current.closeAllConnections === 'function') current.closeAllConnections();
       await closed;
     }
+    if (pendingImage) await pendingImage.then(file => file.handle.close(), () => {});
   }
 
   function stageFile(filePath, contentType = 'application/octet-stream') {
@@ -479,7 +544,7 @@ function createWasmServer({ store }) {
     isRunning: () => !!server && !!port,
     isConnected: () => !!bridgeWs,
     activeUdid: () => activeUdid,
-    viewerUrl: () => (server && port && activeUdid ? `${origin()}/?autostart=1&device=${encodeURIComponent(activeUdid)}#cindyBridge=${encodeURIComponent(bridgeToken)}` : null),
+    viewerUrl, launchUrl,
     lastStatus: () => lastStatus,
   };
 }

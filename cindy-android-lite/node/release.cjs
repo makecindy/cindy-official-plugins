@@ -20,8 +20,8 @@ const MODELS = Object.freeze([
     platform: 'android',
     backend: 'wasm',
     width: 1080,
-    height: 2400,
-    density: 420,
+    height: 1920,
+    density: 480,
   }),
 ]);
 
@@ -59,6 +59,21 @@ const RELEASE_FILES = Object.freeze([
   }),
 ]);
 
+const EIGHT_CPU_FILES = Object.freeze([
+  Object.freeze({
+    id: 'snapshot-home-8', name: 'set-1080-8cpus-home.kwsnap.gz',
+    label: 'Pre-booted 1080p / 8 CPU / 2 GB snapshot', size: 292442655,
+    sha256: 'dcd74a066264f91d79fea85b61b8146a2863d19ea3e0fbac7cee0bf8e3a325f0',
+    key: 'lineage/v6/1080/light-8/home.kwsnap.gz',
+  }),
+  Object.freeze({
+    id: 'snapshot-data-8', name: 'set-1080-8cpus-data.kwsparse.gz',
+    label: 'Pre-booted data disk (1080p / 8 CPU)', size: 6520172,
+    sha256: '06183d257cca7df524105eda36b74447dee0c4fe51e6cc1af076fcf001de94d9',
+    key: 'lineage/v6/1080/light-8/data.kwsparse.gz',
+  }),
+]);
+
 const LICENSES = Object.freeze([
   Object.freeze({
     id: 'wasmdroid (MIT) & unkernel (GPL-2.0-or-later)',
@@ -68,7 +83,7 @@ const LICENSES = Object.freeze([
       '- unkernel (Linux 7.3 Wasm kernel, BusyBox, virglrenderer glue): GNU GPL v2 / GPL-2.0-or-later — https://github.com/Aditya1404Sal/unkernel',
       '- Guest Android image: LineageOS 24 (Android 17, mixed Apache-2.0 / GPL / LGPL), microG (Apache-2.0), bundled F-Droid apps.',
       'Full third-party notices and source offers: https://wasmdroid.dev/legal and https://wasmdroid.dev/licenses.md',
-      'Limits: 2048 MB guest RAM (official default), arm64-v8a APKs only, public TCP internet only, no camera/GPS/Play Integrity/Vulkan.',
+      'Limits: 2048 MB guest RAM (official default), arm64-v8a APKs only, public TCP and UDP internet only, no camera/GPS/Play Integrity/Vulkan.',
     ].join('\n'),
   }),
 ]);
@@ -83,7 +98,7 @@ module.exports = {
   DEFAULT_RELEASE_URL,
   RUNTIME,
   MODELS,
-  RELEASE_FILES,
+  RELEASE_FILES, EIGHT_CPU_FILES,
   LICENSES,
   releaseBaseUrl,
 };

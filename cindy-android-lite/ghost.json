@@ -6,7 +6,7 @@
   "name": "轻量安卓模拟器",
   "description": "无需 Android SDK，在浏览器中运行和测试 arm64 APK，首次使用需下载约 1.29 GB 的镜像。",
   "whenToUse": "明确要求轻量安卓、Lightweight Android、Wasm 或 wasmdroid 时使用。先用 devices 查看本插件的设备。普通安卓 AVD、苹果模拟器和真机使用设备模拟器插件。",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "chip",
   "entry": "main.js",
   "author": "Cindy",
@@ -55,7 +55,7 @@
     },
     {
       "name": "device",
-      "description": "管理轻量安卓。create 可传 name，其余需 udid。优先复用已有设备。delete 需用户明确授权。",
+      "description": "管理轻量安卓。create 可传 name，其余需 udid。优先复用已有设备。delete 需用户明确授权。 默认在系统浏览器打开。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -76,6 +76,13 @@
           },
           "name": {
             "type": "string"
+          },
+          "browser": {
+            "type": "string",
+            "enum": [
+              "system",
+              "preview"
+            ]
           }
         },
         "required": [
@@ -86,7 +93,7 @@
     },
     {
       "name": "viewer",
-      "description": "打开或重新连接轻量安卓画面，运行时请保留该页签。",
+      "description": "打开或重新连接轻量安卓画面，运行时请保留该页签。 默认在系统浏览器打开。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -97,6 +104,13 @@
             "type": "string",
             "enum": [
               "open"
+            ]
+          },
+          "browser": {
+            "type": "string",
+            "enum": [
+              "system",
+              "preview"
             ]
           }
         },
@@ -149,12 +163,15 @@
     },
     {
       "name": "screenshot",
-      "description": "截取当前画面并返回图片。",
+      "description": "截取当前画面并返回图片。 默认返回缩略图，fullResolution 可取原图。",
       "parameters": {
         "type": "object",
         "properties": {
           "udid": {
             "type": "string"
+          },
+          "fullResolution": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -181,7 +198,7 @@
     },
     {
       "name": "tap",
-      "description": "按截图像素坐标 x/y 或 text、id、role 点击。",
+      "description": "按截图像素坐标 x/y 或 text、id、role 点击。 缩略图坐标请同时传 imageWidth，界面树坐标直接使用。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -208,6 +225,11 @@
             "enum": [
               "screenshot"
             ]
+          },
+          "imageWidth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4096
           }
         },
         "required": [
@@ -218,7 +240,7 @@
     },
     {
       "name": "swipe",
-      "description": "从起点滑到终点，坐标为 [x,y]，duration 单位秒。",
+      "description": "从起点滑到终点，坐标为 [x,y]，duration 单位秒。 缩略图坐标请同时传 imageWidth，界面树坐标直接使用。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -243,6 +265,11 @@
           },
           "duration": {
             "type": "number"
+          },
+          "imageWidth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4096
           }
         },
         "required": [

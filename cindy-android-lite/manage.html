@@ -23,6 +23,11 @@
     <progress hidden id="progress"></progress>
     <section id="phones" hidden>
       <h2 data-label="devices"></h2>
+      <label><span data-label="browser"></span> <select id="browser">
+        <option value="system" data-label="system"></option>
+        <option value="preview" data-label="preview"></option>
+      </select></label>
+      <button id="upgrade" data-label="upgrade" hidden></button>
       <div id="list"></div>
       <form id="create"><input id="name" maxlength="64" autocomplete="off"><button class="primary" data-label="create"></button></form>
     </section>

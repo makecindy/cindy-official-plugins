@@ -10,25 +10,25 @@
       "description": "列出轻量安卓设备及状态，操作前用此处的 udid。"
     },
     "device": {
-      "description": "管理轻量安卓。create 可传 name，其余需 udid。优先复用已有设备。delete 需用户明确授权。"
+      "description": "管理轻量安卓。create 可传 name，其余需 udid。优先复用已有设备。delete 需用户明确授权。 默认在系统浏览器打开。"
     },
     "viewer": {
-      "description": "打开或重新连接轻量安卓画面，运行时请保留该页签。"
+      "description": "打开或重新连接轻量安卓画面，运行时请保留该页签。 默认在系统浏览器打开。"
     },
     "app": {
       "description": "install 传 arm64 APK 绝对路径 appPath，open_url 传 url，其余传包名 bundleId。安装后用 info 核对。"
     },
     "screenshot": {
-      "description": "截取当前画面并返回图片。"
+      "description": "截取当前画面并返回图片。 默认返回缩略图，fullResolution 可取原图。"
     },
     "describe_ui": {
       "description": "读取安卓界面元素和中心坐标。"
     },
     "tap": {
-      "description": "按截图像素坐标 x/y 或 text、id、role 点击。"
+      "description": "按截图像素坐标 x/y 或 text、id、role 点击。 缩略图坐标请同时传 imageWidth，界面树坐标直接使用。"
     },
     "swipe": {
-      "description": "从起点滑到终点，坐标为 [x,y]，duration 单位秒。"
+      "description": "从起点滑到终点，坐标为 [x,y]，duration 单位秒。 缩略图坐标请同时传 imageWidth，界面树坐标直接使用。"
     },
     "press": {
       "description": "按安卓系统键。"
