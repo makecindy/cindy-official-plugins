@@ -1456,6 +1456,11 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false } =
   const agentRuns = [];
   const rows = new Map();
   let timers = [];
+  let cardTimers = [];
+  // 和宿主一样：同一张卡 1 秒内只收一次更新，多的丢掉（回执照样 ok）。定时器跑过的时长记进 skew，当作时间过去了
+  let skew = 0;
+  const cardAcceptedAt = new Map();
+  const rejectedCards = [];
   let dispatch;
   let published = null;
   let holdGet = null;
@@ -1479,6 +1484,12 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false } =
   const cindy = {
     request: strictHostRequest,
     send: async msg => {
+      if (msg.type === 'card-update') {
+        const now = Date.now() + skew;
+        // 带 sourceCallId 的（新调用收起旧卡）宿主会重新打开这张卡、重新计间隔
+        if (!msg.sourceCallId && now - (cardAcceptedAt.get(msg.callId) ?? -Infinity) < 1000) { rejectedCards.push(msg); return { ok: true }; }
+        cardAcceptedAt.set(msg.callId, now);
+      }
       if (msg.type === 'card-update' && holdSend) {
         const { wait, started } = holdSend;
         holdSend = null;
@@ -1505,9 +1516,20 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false } =
     } },
   };
   vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), {
-    cindy, URL, setTimeout: fn => { timers.push(fn); return 0; }, clearTimeout: () => {},
+    cindy, URL, clearTimeout: () => {},
+    // 卡片等间隔的短定时器下一轮就跑（时钟按等的时长快进）；其余的（如迁移旧跟进）等测试 runTimers
+    setTimeout: (fn, ms = 0) => {
+      if (ms <= 2000) { cardTimers.push({ fn, ms }); setTimeout(flushCards, 0); } else timers.push({ fn, ms });
+      return 0;
+    },
   });
   const sc = sessionId => localSessionContext({ session_id: sessionId, workdir: gameDir });
+  // 卡片攒着等间隔的那一版：看卡片前先当作时间到了发出去（宿主那边用户最终看到的就是它）
+  function flushCards() {
+    const due = cardTimers;
+    cardTimers = [];
+    for (const t of due) { skew += t.ms; t.fn(); }
+  }
   const call = async (tool, callId, args = {}, sessionId = 'sess') => {
     await dispatch({ type: 'tool-call', tool, callId, args: { ...args, session_context: sc(sessionId) } });
     return messages.filter(m => m.type === 'tool-result' && m.callId === callId).at(-1);
@@ -1536,8 +1558,9 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false } =
     call,
     click: (callId, actionId, extra = {}) => dispatch({ type: 'event', name: 'card-action', callId, actionId, sessionId: 'sess', ...extra }),
     notify: params => dispatch({ type: 'event', name: 'node-notification', method: 'follow/update', params }),
-    card: callId => messages.filter(m => m.type === 'card-update' && m.callId === callId).at(-1),
-    runTimers: async () => { const t = timers; timers = []; for (const fn of t) await fn(); },
+    card: callId => { flushCards(); return messages.filter(m => m.type === 'card-update' && m.callId === callId).at(-1); },
+    rejected: callId => rejectedCards.filter(m => m.callId === callId),
+    runTimers: async () => { const t = timers; timers = []; for (const { fn, ms } of t) { skew += ms; await fn(); } },
     async close() { await worker.close(); fs.rmSync(tmp, { recursive: true, force: true }); },
   };
 }
@@ -1577,6 +1600,9 @@ test('发布后检查还在进行：建一条绑定本任务的跟进自动化�
     assert.equal(stub.supersededBy, 'pub2');
     assert.equal(stub.sourceCallId, 'pub2');
     assert.equal(h.store.get(GID).cardId, 'pub2');
+    // 收起旧卡要在新调用结束前立刻发；之前攒着的旧卡内容不能稍后再盖回去
+    assert.match(h.card('pub').html, /最新状态在下方/);
+    assert.equal(h.rejected('pub').length, 0);
   } finally { await h.close(); }
 });
 
@@ -1698,7 +1724,11 @@ test('走到终点：叫醒 AI 的那一轮等 AI 汇报完再删自动化；没
     assert.equal(res.result.todo, 'report');
     assert.equal(h.rows.size, 0);
     assert.equal(h.store.get(GID).state, 'ended');
-    assert.match(h.card('wake').html, /跟进已结束/);
+    // 同一次调用里先画「跟进中」再画「跟进已结束」：宿主 1 秒内只收一次，后一版要等间隔满了再发，不能被丢掉
+    const wake = h.card('wake').html;
+    assert.match(wake, /跟进已结束/);
+    assert.doesNotMatch(wake, /暂停跟进|data-ghost-live-label/);
+    assert.equal(h.rejected('wake').length, 0, '卡片更新不能撞上宿主的 1 秒限流');
   } finally { await h.close(); }
   const q = followHarness();
   try {
