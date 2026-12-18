@@ -176,6 +176,23 @@ test('user-claimed TaskSpace pages are passed as protected URLs for budget evict
   assert.equal(payload.name,'Cindy task-protect');
 });
 
+test('a TaskSpace page the user navigated is protected from budget eviction', async () => {
+  const h = harness('ego');
+  const first = await h.run('open', { url: 'https://example.test/a' }, P.defaults(), { taskId: 'task-navigated' });
+  // Simulates typing a new address in the address bar: no content-script takeover event fires.
+  h.tabs.get(first.tabId).url = 'https://example.test/user-typed';
+  await h.run('open', { url: 'https://example.test/other' }, P.defaults(), { taskId: 'task-navigated' });
+  const payload = h.nativeCalls.at(-1)[1].egoTaskSpace;
+  assert.equal(payload.allowEvict, true);
+  same(payload.protectedUrls, ['https://example.test/user-typed']);
+
+  h.tabs.get(first.tabId).pendingUrl = 'https://example.test/still-loading';
+  await h.run('open', { url: 'https://example.test/third' }, P.defaults(), { taskId: 'task-navigated' });
+  const pendingPayload = h.nativeCalls.at(-1)[1].egoTaskSpace;
+  assert.equal(pendingPayload.allowEvict, false, 'a page with a pending navigation is never evicted');
+  same(pendingPayload.protectedUrls, []);
+});
+
 test('an invalid TaskSpace marker falls back without touching a user blank tab', async () => {
   const h=harness('bad-marker');
   const userBlank=h.addTab({url:'about:blank',windowId:777,active:true});

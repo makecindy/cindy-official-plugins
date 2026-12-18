@@ -224,19 +224,25 @@ async function waitForEgoTaskSpaceTab(marker) {
   return null;
 }
 async function egoTaskSpaceProtection() {
-  const claimedIds = new Set();
-  for (const rec of owned.values()) if (rec?.claimed && rec.id != null) claimedIds.add(rec.id);
-  if (!claimedIds.size) return {allowEvict:true, protectedUrls:[]};
+  const candidates = [];
+  for (const rec of owned.values()) {
+    if (rec?.id != null && (rec.claimed || rec.taskSpace)) candidates.push(rec);
+  }
+  if (!candidates.length) return {allowEvict:true, protectedUrls:[]};
   try {
     const tabs = await chrome.tabs.query({});
     const byId = new Map((tabs || []).map(tab => [tab.id, tab]));
     const urls = [];
-    for (const id of claimedIds) {
-      const tab = byId.get(id);
+    for (const rec of candidates) {
+      const tab = byId.get(rec.id);
       if (!tab) continue;
       const current = tab.url || tab.pendingUrl;
       if (typeof current !== 'string' || !current) return {allowEvict:false, protectedUrls:[]};
-      urls.push(current);
+      if (rec.claimed) { urls.push(current); continue; }
+      // A TaskSpace page navigated in the address bar or via a link may leave no
+      // takeover event; protect its live URL whenever it differs from the ledger.
+      if (tab.pendingUrl && tab.pendingUrl !== rec.actualUrl) return {allowEvict:false, protectedUrls:[]};
+      if (typeof tab.url === 'string' && tab.url !== rec.actualUrl) urls.push(current);
     }
     const protectedUrls = [...new Set(urls)];
     if (protectedUrls.length > 16 || protectedUrls.some(url => url.length > 2048) || JSON.stringify(protectedUrls).length > 6000) {
