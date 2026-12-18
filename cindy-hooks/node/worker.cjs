@@ -2,7 +2,7 @@
 
 const readline = require('node:readline');
 const { createHash } = require('node:crypto');
-const { loadConfig, configStatus, stateFilename } = require('./paths.cjs');
+const { configStatus, stateFilename } = require('./paths.cjs');
 const { startExternal, deliver } = require('./commands.cjs');
 
 const { openProducer, dispatchReserved } = require('./producer-counters.cjs');
@@ -47,7 +47,7 @@ function matchingCommands(config, event, audience) {
   return commands;
 }
 
-async function dispatch({ event, audience, eligibleCommands, onlyCommands }, { config, source, cwd }) {
+async function dispatch({ event, audience, eligibleCommands, onlyCommands }, { config, source, cwd, v1Executables }) {
   if (event?.v !== 1 || !eventNames.has(event.hook_event_name)) fail('INVALID_EVENT');
   const input = Buffer.from(JSON.stringify(event), 'utf8');
   if (input.length > 16384) fail('EVENT_TOO_LARGE');
@@ -80,7 +80,10 @@ async function dispatch({ event, audience, eligibleCommands, onlyCommands }, { c
       const remaining = deadline - Date.now();
       if (remaining <= 0) fail('HOOK_TIMEOUT');
       const start = () => {
-        if (!builtin) return startExternal(command, args.map(arg => arg === '${stateFile}' ? stateFile : arg), cwd);
+        if (!builtin) {
+          const file = event.hook_event_name === 'HarnessEvent' ? command : v1Executables?.get(command) ?? command;
+          return startExternal(file, args.map(arg => arg === '${stateFile}' ? stateFile : arg), cwd);
+        }
         if (command !== 'cindy:receiver' || !globalThis.__CINDY_NODE__?.spawnEntry) fail('HOST_CHILD_UNAVAILABLE');
         return globalThis.__CINDY_NODE__.spawnEntry('node/receive.cjs', [stateFile]);
       };
@@ -129,8 +132,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
   busy = true;
   try {
     const params = request.params ?? {};
-    const registration = await loadConfig(params.configPath);
-    const result = await dispatchReserved(params, dispatch, registration);
+    const result = await dispatchReserved(params, dispatch);
     reply(request.id, { result });
   }
   catch (err) { reply(request.id, { result: { ok: false, code: err.hookCode || 'CONFIG_UNAVAILABLE', delivered: 0 } }); }

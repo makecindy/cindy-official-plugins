@@ -202,9 +202,81 @@ async function loadConfig(input, options) {
   }
 }
 
+// Cindy's packaged Worker is an Electron utility process. Its executable is
+// not the system Node that runs a command in hooks.json. Only use a known
+// installation location outside the registration as an independent anchor.
+async function isInstalledNode(actual) {
+  const windows = process.platform === 'win32';
+  if (!/^node(?:\.exe)?$/i.test(path.basename(actual))) return false;
+  let anchors;
+  if (windows) {
+    const root = process.env.SystemRoot || process.env.WINDIR;
+    if (!root || !path.isAbsolute(root)) return false;
+    anchors = ['Program Files', 'Program Files (x86)'].map(dir =>
+      path.join(path.parse(root).root, dir, 'nodejs', 'node.exe'));
+  } else if (process.platform === 'darwin') {
+    anchors = ['/usr/local/bin/node', '/opt/homebrew/bin/node'];
+    // Homebrew's versioned formulae can be keg-only. Require its current opt
+    // link to designate this particular keg; a Cellar-like path isn't proof.
+    const keg = /^(\/opt\/homebrew|\/usr\/local)\/Cellar\/(node(?:@\d+)?)\/\d[\w.-]*\/bin\/node$/.exec(actual);
+    if (keg) anchors.push(path.join(keg[1], 'opt', keg[2], 'bin', 'node'));
+  } else {
+    anchors = ['/usr/bin/node', '/usr/local/bin/node'];
+  }
+  for (const anchor of anchors) {
+    const target = await fs.realpath(anchor).catch(() => null);
+    if (target && (windows ? target.toLowerCase() === actual.toLowerCase() : target === actual))
+      return nativeNodeImage(actual);
+  }
+  return false;
+}
+
+// Exclude scripts/shims even at a standard Node location. Only bounded header
+// reads are needed. The installation itself is part of the OS user's trust.
+async function nativeNodeImage(file) {
+  const handle = await fs.open(file, 'r');
+  try {
+    const hdr = Buffer.alloc(64);
+    if ((await handle.read(hdr, 0, hdr.length, 0)).bytesRead !== hdr.length) return false;
+    if (process.platform === 'linux') return hdr.readUInt32BE(0) === 0x7f454c46;
+    if (process.platform === 'darwin') return [0xfeedfacf, 0xcffaedfe, 0xcafebabe, 0xcafebabf].includes(hdr.readUInt32BE(0));
+    if (hdr.readUInt16BE(0) !== 0x4d5a) return false;
+    const offset = hdr.readUInt32LE(60);
+    return (await handle.read(hdr, 0, 4, offset)).bytesRead === 4 && hdr.readUInt32BE(0) === 0x50450000;
+  } finally { await handle.close(); }
+}
+
+async function trustedHookNode(command, cwd) {
+  const windows = process.platform === 'win32';
+  const names = windows && !path.extname(command) ? [command + '.com', command + '.exe'] : [command];
+  const bare = path.basename(command) === command;
+  const dirs = bare ? (process.env.PATH ?? '').split(path.delimiter) : [''];
+  if (windows && bare) dirs.unshift(cwd);
+  for (const dir of dirs) {
+    for (const name of names) {
+      const file = path.resolve(cwd, dir, name);
+      try {
+        if (!(await fs.stat(file)).isFile()) continue;
+        if (!windows) await fs.access(file, constants.X_OK);
+      } catch (error) {
+        if (!['ENOENT', 'ENOTDIR', 'EACCES'].includes(error.code)) return null;
+        continue;
+      }
+      const actual = await fs.realpath(file);
+      if (!process.versions.electron && /^node(?:\.exe)?$/i.test(path.basename(process.execPath))) {
+        const self = await fs.realpath(process.execPath);
+        if (windows ? actual.toLowerCase() === self.toLowerCase() : actual === self) return actual;
+      }
+      return await isInstalledNode(actual) ? actual : null;
+    }
+  }
+  return null;
+}
+
 // These are the LF-normalized files shipped in 18fa64b. A custom command may
 // use the same argument names but keep a different state format or private store.
-async function publishedV1Scope({ config, cwd, source }) {
+async function publishedV1Scope(registration, verifyRuntime = false) {
+  const { config, cwd, source } = registration;
   if (source === 'builtin') return 'none';
   const commands = ['TaskStateChanged', 'SelectedSessionChanged'].flatMap(name =>
     (config.hooks[name] ?? []).flatMap(group => group.hooks));
@@ -216,8 +288,23 @@ async function publishedV1Scope({ config, cwd, source }) {
     'events.mjs': '66aac8fe08db96442a28ac7fc2e93a5d119dd3354e35707252961ed70d6bbca0',
   };
   try {
+    if (verifyRuntime) {
+      if (registered.length !== commands.length || (process.platform !== 'win32' &&
+          registered.some(hook => hook.args[0] !== './example/receiver.mjs'))) return 'none';
+      const executables = new Map();
+      for (const command of new Set(registered.map(hook => hook.command))) {
+        const node = await trustedHookNode(command, cwd);
+        if (!node) return 'none';
+        executables.set(command, node);
+      }
+      // Keep the checked absolute path for this dispatch. A later PATH lookup
+      // could choose another executable on Windows or after a config edit.
+      registration.v1Executables = executables;
+    }
+    const entry = await fs.realpath(path.join(cwd, 'example', 'receiver.mjs'));
     for (const [name, digest] of Object.entries(hashes)) {
-      const filename = await fs.realpath(path.join(cwd, 'example', name));
+      // Node resolves the receiver's relative import from the real entrypoint.
+      const filename = name === 'receiver.mjs' ? entry : await fs.realpath(path.join(path.dirname(entry), name));
       await checkVolume(filename);
       const stat = await fs.stat(filename);
       if (!stat.isFile() || stat.size > 32768) return 'none';

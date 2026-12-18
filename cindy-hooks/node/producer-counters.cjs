@@ -61,8 +61,24 @@ function validForeground(entries) {
     (row.withdrawalPending === undefined || typeof row.withdrawalPending === 'boolean'), 256);
 }
 
+function validCheckpoint(ledger) {
+  const checkpoint = ledger.v1Checkpoint;
+  if (!positive(checkpoint?.selectionSeq) || checkpoint.selectionSeq > ledger.selectionSeq) return false;
+  const validRow = row => positive(row?.revision) && row.revision <= ledger.revisionHigh &&
+    typeof row.needsSnapshot === 'boolean' &&
+    (row.state === 'unknown' ? row.turnId === null : !row.needsSnapshot && states.has(row.state) && id(row.turnId)) &&
+    (row.withdrawnTerminal === undefined || (row.state === 'unknown' &&
+      terminal.has(row.withdrawnTerminal?.state) && id(row.withdrawnTerminal.turnId)));
+  return validPairs(checkpoint.sessions, validRow) && checkpoint.sessions.length > 0 &&
+    (checkpoint.selectedSessionId === null || checkpoint.sessions.some(([key]) => key === checkpoint.selectedSessionId));
+}
+
 function validLedger(ledger) {
-  return record(ledger) && ledger.schemaVersion === 1 && uuid(ledger.producerId) &&
+  if (!record(ledger)) return false;
+  // v1-only evidence must fail closed for both older readers and incomplete ledgers.
+  if (ledger.schemaVersion === 2 ? !validCheckpoint(ledger) :
+    ledger.schemaVersion !== 1 || Object.hasOwn(ledger, 'v1Checkpoint')) return false;
+  return uuid(ledger.producerId) &&
     count(ledger.revisionHigh) && count(ledger.selectionSeq) && typeof ledger.customHistoryUnknown === 'boolean' &&
     validPairs(ledger.cursors, validCursor, 256) && validPairs(ledger.foregrounds, validForeground) &&
     ledger.foregrounds.every(([, entries]) => entries.every(([, row]) =>
@@ -100,9 +116,10 @@ async function readReceiverForOpen(filename, previous, confirmRestoredState) {
   const archive = filename + '.pre-ledger-corrupt';
   const current = await readFile(filename, false);
   const state = current === null ? null : decodeState(current);
-  const trustedLedger = previous?.revisionHigh > 0 && previous.selectionSeq > 0;
+  const scoped = previous?.schemaVersion === 2;
+  const trustedLedger = !scoped && previous?.revisionHigh > 0 && previous.selectionSeq > 0;
   if (current !== null && trustedLedger) return state;
-  if ((previous || state || current === null) && await readFile(archive, false) === null) return state;
+  if (!scoped && (previous || state || current === null) && await readFile(archive, false) === null) return state;
 
   // Only quarantine and restoration write receiver-side files. Recheck both
   // names under the receiver lock before publishing any bytes by atomic rename.
@@ -113,9 +130,8 @@ async function readReceiverForOpen(filename, previous, confirmRestoredState) {
     // was moved away from a genuinely fresh installation, across restarts.
     const saved = await readFile(archive, false);
     if (saved === null) {
-      if (previous || receiver || bytes === null) return receiver;
-      await writeBytes(archive, bytes, true);
-      fail('COUNTER_RECEIVER_CORRUPT');
+      if (!scoped && (previous || receiver || bytes === null)) return receiver;
+      if (bytes !== null && !receiver) await writeBytes(archive, bytes, true);
     }
     // A file recreated by an older writer may be valid but stale. A manual
     // reload confirms the restored state; its two ordering streams must also
@@ -151,6 +167,65 @@ async function readPublishedV1() {
       turnId: row.view.turnId, needsSnapshot: row.needsSnapshot }]) };
 }
 
+// Scoped recovery establishes history only for the verified receiver. Recheck its
+// registration and independent disk state before reserving any more numbers.
+async function scopedEvidence(registration, previous) {
+  if (!registration || await publishedV1Scope(registration, true) !== 'only') fail('COUNTER_RECEIVER_CORRUPT');
+  return readV1Checkpoint(previous);
+}
+
+async function readV1Checkpoint(previous) {
+  const state = await readPublishedV1().catch(() => null);
+  if (!positive(state?.selectionSeq) || !state.sessions.length) fail('COUNTER_RECEIVER_CORRUPT');
+  const prior = new Map(previous?.sessions);
+  const current = new Map(state.sessions);
+  if (!previous && state.sessions.some(([, row]) => row.needsSnapshot || row.state === 'unknown'))
+    fail('COUNTER_RECEIVER_CORRUPT');
+  if (previous && (state.selectionSeq < previous.selectionSeq ||
+      (state.selectionSeq === previous.selectionSeq && state.selectedSessionId !== previous.selectedSessionId)))
+    fail('COUNTER_RECEIVER_CORRUPT');
+  for (const [key, saved] of prior) {
+    const row = current.get(key);
+    if (!row || row.revision < saved.revision) fail('COUNTER_RECEIVER_CORRUPT');
+    // At an unchanged revision only a pending gap can be repaired by a snapshot.
+    if (row.revision === saved.revision && !(saved.needsSnapshot && !row.needsSnapshot) &&
+        (row.turnId !== saved.turnId || row.state !== saved.state || row.needsSnapshot !== saved.needsSnapshot))
+      fail('COUNTER_RECEIVER_CORRUPT');
+  }
+  // A foreground withdrawal replaces the v1 row with 'unknown'. Retain a
+  // previously observed terminal until the receiver actually sees another turn.
+  const sessions = state.sessions.map(([key, row]) => {
+    const saved = prior.get(key);
+    if (row.state === 'unknown' && saved) {
+      const withdrawnTerminal = terminal.has(saved.state) ?
+        { state: saved.state, turnId: saved.turnId } : saved.withdrawnTerminal;
+      if (withdrawnTerminal) return [key, { ...row, withdrawnTerminal }];
+    }
+    return [key, row];
+  });
+  return { ...state, sessions };
+}
+
+// Counter continuity alone cannot tell whether a host observation belongs to
+// an opaque public turn (e.g. turn-73 after a reused generation). Only the
+// producer's durable cursor can link that ID back to a host generation/start.
+function checkTurnEvidence(rows, cursors) {
+  const saved = new Map(cursors);
+  for (const [key, row] of rows) {
+    const view = row.withdrawnTerminal ?? row;
+    if (view.state === 'unknown') continue;
+    const gen = Number(view.turnId);
+    const time = Date.parse(view.turnId);
+    if ((count(gen) && String(gen) === view.turnId) ||
+        (Number.isFinite(time) && new Date(time).toISOString() === view.turnId)) continue;
+    const cursor = saved.get(key);
+    if (cursor?.lastTurn.id !== view.turnId ||
+        (cursor.lastTurn.terminal ?? null) !== (terminal.has(view.state) ? view.state : null) ||
+        (cursor.confirmed && (cursor.confirmed.id !== view.turnId || cursor.confirmed.state !== view.state)))
+      fail('COUNTER_RECEIVER_CORRUPT');
+  }
+}
+
 function mergeReceiverRows(builtin, legacy) {
   const rows = new Map(builtin?.sessions);
   // With no Web cursor the built-in receiver can still corroborate a terminal
@@ -164,7 +239,9 @@ function mergeReceiverRows(builtin, legacy) {
     rows.set(event.session_id, { ...row, terminalObserved: true });
   }
   for (const [key, row] of legacy?.sessions ?? []) {
-    if (!rows.has(key) || rows.get(key).revision <= row.revision) rows.set(key, row);
+    if (!rows.has(key) || rows.get(key).revision <= row.revision) {
+      rows.set(key, row.withdrawnTerminal ? { ...row, ...row.withdrawnTerminal } : row);
+    }
   }
   return [...rows];
 }
@@ -190,15 +267,25 @@ async function openProducer(params) {
   if (![revisionHigh, selectionSeq].every(n => n === null || count(n))) fail('COUNTER_INVALID_SEED');
   return transaction(async (file, receiverFile) => {
     const previous = await readLedger(file);
-    const receiver = await readReceiverForOpen(receiverFile, previous, params.confirmRestoredState);
+    let receiver;
+    let v1Only = false;
+    try { receiver = await readReceiverForOpen(receiverFile, previous, params.confirmRestoredState); }
+    catch (error) {
+      if (error.hookCode !== 'COUNTER_RECEIVER_CORRUPT') throw error;
+      v1Only = true;
+    }
     // Invalid configuration must still be editable in the settings panel.
     const registration = await loadConfig(params.configPath).catch(() => null);
-    const scope = registration ? await publishedV1Scope(registration) : 'none';
-    const legacy = scope === 'none' ? null : await readPublishedV1();
+    const scope = !v1Only && registration ? await publishedV1Scope(registration) : 'none';
+    const legacy = v1Only ? await scopedEvidence(registration, previous?.v1Checkpoint) :
+      scope === 'none' ? null : await readPublishedV1();
+    if (v1Only) checkTurnEvidence(legacy.sessions, previous?.cursors);
     const receiverSessions = mergeReceiverRows(receiver, legacy);
     const ledger = {
-      schemaVersion: 1, producerId: randomUUID(), revisionHigh: Math.max(previous?.revisionHigh ?? 0, revisionHigh ?? 0),
-      selectionSeq: Math.max(previous?.selectionSeq ?? 0, selectionSeq ?? 0),
+      schemaVersion: v1Only ? 2 : 1, producerId: randomUUID(),
+      ...(v1Only ? { v1Checkpoint: legacy } : {}),
+      revisionHigh: Math.max(previous?.revisionHigh ?? 0, v1Only ? 0 : revisionHigh ?? 0),
+      selectionSeq: Math.max(previous?.selectionSeq ?? 0, v1Only ? 0 : selectionSeq ?? 0),
       // Web values may already have restarted while an opaque consumer retained higher counters.
       customHistoryUnknown: true,
       cursors: previous?.cursors ?? [], foregrounds: previous?.foregrounds ?? [],
@@ -208,7 +295,7 @@ async function openProducer(params) {
     const source = legacy ? 'v1-receiver' : previous ? 'durable' : receiver ? 'builtin-receiver' :
       revisionHigh !== null || selectionSeq !== null ? 'web-storage' : 'new';
     return { ok: true, producerId: ledger.producerId, revisionHigh: ledger.revisionHigh, selectionSeq: ledger.selectionSeq,
-      source, v1Ready: scope !== 'none', legacySelected: legacy?.selectedSessionId, receiverSessions,
+      source, ...(v1Only ? { v1Only: true } : {}), v1Ready: v1Only || scope !== 'none', legacySelected: legacy?.selectedSessionId, receiverSessions,
       cursors: ledger.cursors, foregrounds: ledger.foregrounds };
   }, 23000); // Opening may overlap the prior producer's 16s dispatch budget.
 }
@@ -223,7 +310,7 @@ function upsert(pairs, key, value, limit) {
 
 // Hold the lease lock through the command receipt. Another page cannot open a
 // new epoch between this reservation and the old process writing command stdin.
-async function dispatchReserved(params, dispatch, registration) {
+async function dispatchReserved(params, dispatch) {
   const { producerId, event, cursor, foreground } = params;
   if (!uuid(producerId)) fail('COUNTER_PRODUCER_STALE');
   if (!validEvent(event) ||
@@ -234,9 +321,20 @@ async function dispatchReserved(params, dispatch, registration) {
   return transaction(async file => {
     const ledger = await readLedger(file);
     if (!ledger || ledger.producerId !== producerId) fail('COUNTER_PRODUCER_STALE');
+    const scoped = ledger.schemaVersion === 2;
+    const registration = await loadConfig(params.configPath).catch(error => {
+      if (scoped) fail('COUNTER_RECEIVER_CORRUPT');
+      throw error;
+    });
+    const before = JSON.stringify(ledger);
+    if (scoped) {
+      const checkpoint = await scopedEvidence(registration, ledger.v1Checkpoint);
+      ledger.v1Checkpoint = checkpoint;
+      includeHighs(ledger, checkpoint.sessions, checkpoint.selectionSeq);
+    }
     // A config can change on disk or in the panel after startup. Resume the
     // published stream before allowing its first command to consume stdin.
-    if (!params.v1Ready && await publishedV1Scope(registration) !== 'none') {
+    if (!scoped && !params.v1Ready && await publishedV1Scope(registration) !== 'none') {
       const legacy = await readPublishedV1();
       if (legacy) {
         includeHighs(ledger, legacy.sessions, legacy.selectionSeq);
@@ -246,7 +344,6 @@ async function dispatchReserved(params, dispatch, registration) {
         selectionSeq: ledger.selectionSeq, receiverSessions: legacy?.sessions ?? [],
         legacySelected: legacy?.selectedSessionId, hasLegacyState: Boolean(legacy) };
     }
-    const before = JSON.stringify(ledger);
     if (event.hook_event_name !== 'HarnessEvent' && event.session_id !== null)
       ledger.revisionHigh = Math.max(ledger.revisionHigh, event.revision);
     if (event.hook_event_name === 'SelectedSessionChanged')
@@ -259,7 +356,18 @@ async function dispatchReserved(params, dispatch, registration) {
       ledger.foregrounds = upsert(ledger.foregrounds, foreground.key, foreground.entries, Infinity);
     }
     if (before !== JSON.stringify(ledger)) await writeState(file, ledger, true);
-    return dispatch(params, registration);
+    const result = await dispatch(params, registration);
+    if (scoped) {
+      // Only the receiver can attest what it actually applied. Checkpoint the
+      // resulting state before returning the receipt, including partial delivery.
+      const checkpoint = await readV1Checkpoint(ledger.v1Checkpoint);
+      if (JSON.stringify(checkpoint) !== JSON.stringify(ledger.v1Checkpoint)) {
+        ledger.v1Checkpoint = checkpoint;
+        includeHighs(ledger, checkpoint.sessions, checkpoint.selectionSeq);
+        await writeState(file, ledger, true);
+      }
+    }
+    return result;
   });
 }
 

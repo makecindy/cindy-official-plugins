@@ -6,7 +6,7 @@
   "author": "Alan Z",
   "icon": "assets/icon.png",
   "version": "0.3.3",
-  "releaseNotes": "修复升级后前台仍显示已完成的问题。内置接收器和原版 v1 命令都可从本机保存的版本和选择序号续号。旧网页计数偏低或已丢失时，插件会校验原版命令的 receiver-state.json，恢复当前快照。同一已确认结束的轮次不会因为旧采样重复触发完成动作。",
+  "releaseNotes": "修复首次升级时，未使用的内置状态文件损坏会阻止原版 v1 接收器从可信任务版本、会话选择序号和轮次记录恢复的问题。切换到其他接收器时会重新校验计数适用范围。",
   "locales": {
     "zh-CN": "locales/zh-CN.json",
     "en": "locales/en.json",
