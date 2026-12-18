@@ -1,7 +1,7 @@
 {
   "name": "Figma",
-  "description": "Figma アカウントを接続し、Cindy からデザインの確認、PNG/JPG/SVG/PDF の書き出し、コンポーネントやスタイルの参照、確認付きコメント操作を行います。",
-  "whenToUse": "Figma デザイン、FigJam、Figma Slides を扱うときに使用します。ファイル概要やノード詳細の取得、PNG/JPG/SVG/PDF の書き出し、コンポーネント・スタイル・変数・Dev リソース・履歴・プロジェクト一覧・コメントの参照、コメント投稿・削除に対応します。",
+  "description": "Figma ファイルの検索、デザインの確認、ノードの完全な JSON や画像の保存、公開コンポーネントの参照、コメントの確認ができます。コメントの変更前には毎回確認します。",
+  "whenToUse": "Figma、FigJam、Slides のファイル検索、レイヤーやレイアウトの確認、ノード JSON と PNG/JPG/SVG/PDF の書き出し、画像の塗りの取得、コンポーネントのキーから参照元を特定、スタイル・変数・履歴・開発リンクの確認、コメントの読み書きに使います。",
   "network": {
     "secrets": {
       "figma_token": {
@@ -18,7 +18,7 @@
       "description": "Figma ファイルのメタデータ、ページ一覧、トップレベルフレーム、ブランチ情報、整形済みまたは生のノードツリーを取得します。URL または file key に対応します。"
     },
     "figma_get_nodes": {
-      "description": "指定した Figma ノードやフレームのレイアウト、余白、色、枠線、影、角丸、タイポグラフィ、コンポーネント属性、変数を詳細取得します。"
+      "description": "Figma ノードの階層、配置、色、フォント、コンポーネントを確認します。detail=outline で相対位置を含む簡易表示、full でスタイルを表示します。out_file で作業フォルダーに JSON を保存できます。"
     },
     "figma_render_images": {
       "description": "Figma ノードを PNG/JPG/SVG/PDF にレンダリング、または埋め込み画像を取得します。PNG/JPG は既定で Cindy メディア（xdt_image_urls）に保存され、save_dir 指定でローカル保存できます。"
@@ -36,13 +36,28 @@
       "description": "チーム ID/URL からプロジェクト一覧を、プロジェクト ID/URL からファイル一覧を取得します。"
     },
     "figma_get_comments": {
-      "description": "Figma ファイルのコメントをスレッド形式で取得します。"
+      "description": "返信を含む Figma コメントをスレッド単位で読み取ります。ノード ID、解決状態、最新の件数を指定できます。"
     },
     "figma_post_comment": {
       "description": "Cindy の確認ダイアログ後に Figma ファイルへコメントまたは返信を投稿します。結果不明時は figma_get_comments で状態を確認してください。"
     },
     "figma_delete_comment": {
       "description": "Cindy の確認ダイアログ後に Figma のコメントを完全削除します。結果不明時は figma_get_comments で状態を確認してください。"
+    },
+    "find_files": {
+      "description": "チーム ID または URL を指定し、api.figma.com でサブフォルダーも含めてファイル名とフォルダー名を検索します。確認済みのアカウントごとに名前・ID・日時をローカルに最長24時間キャッシュします。out_file で作業フォルダーに JSON を保存できます。"
+    },
+    "export_nodes_json": {
+      "description": "api.figma.com から非表示レイヤーとコンポーネント情報を含むノードの完全な JSON を取得し、ghost_call の最上位の save_dir に上書きせず保存します。大容量の場合は直接保存するため nodes_checked を確認してください。"
+    },
+    "render_nodes": {
+      "description": "api.figma.com で1～16件の PNG または JPG をレンダリングし、Figma のストレージから ghost_call の最上位の save_dir に保存します。ファイル名にはノード ID、倍率、境界モードを含めます。プレビューには figma_render_images を使います。"
+    },
+    "download_image_fills": {
+      "description": "image_refs を指定して api.figma.com から画像情報を取得し、Figma のストレージから最大16件の元画像を ghost_call の最上位の save_dir に保存します。ファイル名は拡張子なしの imageRef です。"
+    },
+    "lookup_library_components": {
+      "description": "公開済みコンポーネントまたはセットのキーを最大16件まで api.figma.com で検索し、参照元のファイル、ノード、リンクを取得します。ghost_call の最上位の save_dir を指定すると成功した応答を <key>.json として保存します。"
     }
   }
 }

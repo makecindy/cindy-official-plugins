@@ -1,7 +1,7 @@
 {
   "name": "Figma",
-  "description": "连接你的 Figma 账号，在 Cindy 里直接查看设计稿、导出切图、查阅组件与样式，并在确认后读写评论。",
-  "whenToUse": "需要查看 Figma 设计稿、FigJam 白板或 Figma Slides 时使用：读取文件大纲与节点布局、导出 PNG/JPG/SVG/PDF 预览或切图、查询组件/样式/变量/Dev 资源/版本历史/项目文件，或读写设计稿评论（需先在「插件」→「Figma」配置 Personal Access Token）。",
+  "description": "在 Cindy 里按名称找 Figma 文件，查看设计细节，批量保存切图、原图和完整节点 JSON，定位组件来源或查看评论。每次修改评论前都会请你确认。",
+  "whenToUse": "按名称搜索 Figma 文件，查看 Figma 设计稿、FigJam 白板或 Slides 的图层与布局，导出完整节点 JSON、PNG/JPG/SVG/PDF 或指定原图，通过组件 key 查来源文件与节点，查样式、变量、版本、开发链接或读写评论。",
   "network": {
     "secrets": {
       "figma_token": {
@@ -18,7 +18,7 @@
       "description": "读取 Figma 文件元数据、页面大纲、顶层画板、可选分支信息及精简或原始节点树。支持直接传入完整 Figma 链接或 file key。"
     },
     "figma_get_nodes": {
-      "description": "深度读取指定 Figma 节点或画板的设计还原信息（Auto Layout、间距、填充、描边、阴影、圆角、字号排版、组件属性和绑定变量）。"
+      "description": "读取 Figma 节点树、布局、颜色、字体与组件。detail=outline 精简展示图层与相对坐标，full 补充样式。可用 out_file 将 JSON 写到任务工作目录。"
     },
     "figma_render_images": {
       "description": "将 Figma 节点渲染为 PNG、JPG、SVG 或 PDF，或读取文件内嵌图片资源。PNG/JPG 默认存入 Cindy 媒体预览（xdt_image_urls），传入 ghost_call 顶层 save_dir 可直接保存到本地目录。"
@@ -36,13 +36,28 @@
       "description": "按团队 ID/链接列出团队下的项目，或按项目 ID/链接列出项目内的 Figma 文件。"
     },
     "figma_get_comments": {
-      "description": "按讨论线程读取 Figma 文件的评论，包含作者、时间、解决状态与关联节点。"
+      "description": "按讨论串读取 Figma 评论和回复。可按节点 ID、解决状态筛选，或只看最近几条讨论。"
     },
     "figma_post_comment": {
       "description": "经 Cindy 确认弹窗后在 Figma 文件发表新评论或回复。若返回不确定态，请先调用 figma_get_comments 核对远端状态再决定是否重试。"
     },
     "figma_delete_comment": {
       "description": "经 Cindy 危险操作确认弹窗后永久删除 Figma 评论。若返回不确定态，请先调用 figma_get_comments 核对远端状态再决定是否重试。"
+    },
+    "find_files": {
+      "description": "没有具体文件链接时，按文件名、文件夹名在指定的 Figma 团队及子文件夹内搜索。需要团队链接或 ID，会向 api.figma.com 发多次只读请求。核实账号后可在本机缓存名称、ID 和时间，最多 24 小时。可用 out_file 把结果写到任务工作目录。"
+    },
+    "export_nodes_json": {
+      "description": "从 api.figma.com 导出节点的完整 JSON，保留隐藏图层和组件信息。通过 ghost_call 顶层 save_dir 指定保存目录，不覆盖同名文件。大文件直接存盘，nodes_checked=false 时需核对节点是否齐全。"
+    },
+    "render_nodes": {
+      "description": "通过 api.figma.com 批量渲染 1–16 个 PNG 或 JPG，从 Figma 存储下载到 ghost_call 顶层 save_dir 指定的目录，以节点 ID、倍率和边界模式命名。聊天预览用 figma_render_images。"
+    },
+    "download_image_fills": {
+      "description": "按 image_refs 向 api.figma.com 查询图片填充，从 Figma 存储下载最多 16 张指定原图。通过 ghost_call 顶层 save_dir 指定保存目录，文件名为 imageRef，无扩展名。"
+    },
+    "lookup_library_components": {
+      "description": "按已发布组件或组件集的 key 向 api.figma.com 查询来源文件、节点和链接，合计最多 16 个。可选传 ghost_call 顶层 save_dir，将每条成功的原始响应存为 <key>.json。"
     }
   }
 }

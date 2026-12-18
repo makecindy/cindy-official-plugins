@@ -39,7 +39,7 @@
       showSteps: 'Show steps',
       step1Title: 'Generate a Personal Access Token',
       step1Desc: 'In Figma Settings → Security → Personal access tokens',
-      step1Body: 'Create a token with the read scopes you need (recommended: current_user:read, file_content:read, file_metadata:read, file_comments:read, file_versions:read, library_content:read, team_library_content:read, file_dev_resources:read, projects:read). Add file_comments:write only if you want Cindy to post or delete comments, and file_variables:read on Enterprise plans.',
+      step1Body: 'Use current_user:read to verify your account and file_content:read to inspect or export designs. For team search add folders:read, and for component key lookup add library_assets:read. Other optional scopes include file_metadata:read, file_comments:read, file_versions:read, library_content:read, team_library_content:read, file_dev_resources:read, projects:read and file_variables:read (Enterprise). Add file_comments:write only to post or delete comments.',
       openFigmaSettings: 'Open Figma Settings ↗',
       step2Title: 'Save & verify token',
       step2Desc: 'Paste the token starting with figd_',
@@ -87,7 +87,7 @@
       showSteps: '展开步骤',
       step1Title: '生成 Personal Access Token',
       step1Desc: '在 Figma Settings → Security → Personal access tokens 中创建',
-      step1Body: '按需勾选只读权限（推荐：current_user:read、file_content:read、file_metadata:read、file_comments:read、file_versions:read、library_content:read、team_library_content:read、file_dev_resources:read、projects:read）。如需发表或删除评论再勾选 file_comments:write；Enterprise 计划可勾选 file_variables:read。',
+      step1Body: '验证账号用 current_user:read，读稿、导出用 file_content:read。搜团队文件加选 folders:read，按组件 key 查来源加选 library_assets:read。其他权限按需选择，包括 file_metadata:read、file_comments:read、file_versions:read、library_content:read、team_library_content:read、file_dev_resources:read、projects:read 和 file_variables:read（Enterprise）。只有发表或删除评论才需要 file_comments:write。',
       openFigmaSettings: '打开 Figma 账号设置 ↗',
       step2Title: '保存并验证令牌',
       step2Desc: '粘贴以 figd_ 开头的访问令牌',
@@ -311,6 +311,8 @@
   }
 
   async function clearCachedIdentity() {
+    try { localStorage.removeItem('figma.folderIndex.v1'); } catch (e) { /* Optional storage. */ }
+    bc.postMessage({ type: 'clear-folder-index' });
     try {
       var kv = await (await fetch('/kv')).json();
       if (kv && typeof kv === 'object' && Object.prototype.hasOwnProperty.call(kv, 'figmaIdentity')) {

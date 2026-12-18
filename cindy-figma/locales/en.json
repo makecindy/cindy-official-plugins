@@ -1,7 +1,7 @@
 {
   "name": "Figma",
-  "description": "Connect your Figma account to inspect designs, export PNG/JPG/SVG/PDF assets, browse components and styles, and read or reply to comments in Cindy.",
-  "whenToUse": "Use for Figma designs, FigJam boards, or Figma Slides: inspect file outlines and node trees, export PNG/JPG/SVG/PDF renders or embedded images, read components, styles, variables, dev resources, versions, projects, or comments, and post or delete comments.",
+  "description": "Find Figma files, inspect designs, save complete node JSON and image assets, locate published components, and review comments. Cindy confirms each comment change.",
+  "whenToUse": "Figma designs, FigJam and Slides: find files by name, inspect layouts, export raw node JSON, render PNG/JPG/SVG/PDF, download image fills by reference, locate library keys, check styles, variables, versions and Dev Mode links, or read and manage comments.",
   "network": {
     "secrets": {
       "figma_token": {
@@ -18,7 +18,7 @@
       "description": "Read a Figma file's metadata, pages, top-level frames, optional branch list, and compacted or raw node tree. Accepts a full Figma URL or a raw file key."
     },
     "figma_get_nodes": {
-      "description": "Deep-inspect specific Figma nodes or frames for design-to-code implementation (auto-layout, spacing, fills, strokes, shadows, radii, typography, components, and bound variables)."
+      "description": "Inspect a Figma node tree, layout, colors, fonts and components. Use detail=outline for a lighter view with relative positions, or full for styling. Optional out_file writes workspace JSON."
     },
     "figma_render_images": {
       "description": "Render Figma nodes as PNG, JPG, SVG, or PDF, or fetch embedded image fills. PNG/JPG renders are deposited into Cindy media (xdt_image_urls) by default; pass ghost_call save_dir to save files locally."
@@ -36,13 +36,28 @@
       "description": "Browse Figma team projects or files within a project by team ID/URL or project ID/URL."
     },
     "figma_get_comments": {
-      "description": "Read comments on a Figma file, grouped into threaded conversations with author, timestamp, resolved status, and node anchor metadata."
+      "description": "Read Figma comment threads with replies. Filter by node_id or resolved state and optionally limit the newest threads."
     },
     "figma_post_comment": {
       "description": "Post a new comment or reply on a Figma file after user confirmation in Cindy. On an ambiguous failure, verify with figma_get_comments before retrying."
     },
     "figma_delete_comment": {
       "description": "Permanently delete a comment from a Figma file after a destructive confirmation dialog in Cindy. On an ambiguous failure, verify with figma_get_comments before retrying."
+    },
+    "find_files": {
+      "description": "Search file and folder names across a Figma team and its subfolders via api.figma.com. Requires a team ID or URL. Caches names, IDs and dates locally for up to 24 hours per verified account. Optional out_file writes workspace JSON."
+    },
+    "export_nodes_json": {
+      "description": "Save full node JSON from api.figma.com to ghost_call top-level save_dir without overwriting. Retains hidden layers and component metadata. Large responses go directly to disk. Check nodes_checked before use."
+    },
+    "render_nodes": {
+      "description": "Render 1–16 PNG or JPG assets via api.figma.com and download them from Figma storage to ghost_call top-level save_dir. Names include node ID, scale and bounds mode. Use figma_render_images for chat previews."
+    },
+    "download_image_fills": {
+      "description": "Fetch the specified image_refs via api.figma.com and save up to 16 original image fills from Figma storage to ghost_call top-level save_dir. Each filename is its imageRef, without an extension."
+    },
+    "lookup_library_components": {
+      "description": "Resolve up to 16 published component or component set keys via api.figma.com to source files, nodes and links. An optional ghost_call top-level save_dir saves each successful raw response as <key>.json."
     }
   }
 }
