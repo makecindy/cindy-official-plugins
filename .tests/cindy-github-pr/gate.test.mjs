@@ -224,6 +224,48 @@ const outdatedCleanup = (...ids) => ({
   outdatedUnresolvedThreads: ids.map(id => ({ id, path: 'example.js', lastAuthor: 'author' })),
 });
 
+test('reports only the first merge or closure through the supplied file', async (t) => {
+  for (const terminal of ['merged', 'closed']) {
+    await t.test(terminal, async (t) => {
+      const fx = createFixture(t);
+      const file = path.join(fx.root, 'report.json');
+      const time = iso(T0);
+      const sha = 'a'.repeat(40);
+      fx.setSnapshot({
+        ...snap({}), state: terminal.toUpperCase(), merged: terminal === 'merged', closed: true,
+        title: 'Terminal test', url: PR_URL,
+        mergedBy: 'merger', mergedAt: time, closedBy: 'closer', closedAt: time, mergeCommit: sha,
+      });
+      fs.writeFileSync(file, '');
+      const channel = { CINDY_REPORT_FILE: file };
+      const first = await fx.run([], channel);
+      assert.equal(first.code, 0, first.stderr);
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {
+        type: 'pr.' + terminal,
+        summary: 'PR #42 ' + (terminal === 'merged' ? '已合并' : '已关闭') + '：Terminal test',
+        url: PR_URL, actor: terminal === 'merged' ? 'merger' : 'closer', occurredAt: T0,
+        ...(terminal === 'merged' ? { mergeCommit: sha } : {}),
+      });
+      fs.writeFileSync(file, '');
+      await fx.run([], channel);
+      assert.equal(fs.readFileSync(file, 'utf8'), '');
+    });
+  }
+});
+
+test('a missing report channel or a write failure leaves the terminal decision unchanged', async (t) => {
+  for (const badChannel of [false, true]) {
+    const fx = createFixture(t);
+    fx.setSnapshot({ ...snap({}), state: 'MERGED', merged: true, closed: true, mergedAt: iso(T0) });
+    const attempt = await fx.run([], { CINDY_REPORT_FILE: badChannel ? fx.root : undefined });
+    assert.equal(attempt.code, 0);
+    assert.match(attempt.stdout, /reason=terminal\b/);
+    assert.equal(fx.readState().terminalPassCount, 1);
+    assert.equal(attempt.stderr.includes('could not write the terminal report'), badChannel);
+  }
+});
+
+
 test('outdated cleanup wakes once during a human wait and uses head plus unordered thread IDs', async t => {
   const fx = createFixture(t);
   const blocked = snap({

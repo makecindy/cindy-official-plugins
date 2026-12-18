@@ -765,7 +765,10 @@ export async function attemptAutoMerge({
   }
 
   if (res?.data && res.data.merged === true) {
-    return { outcome: 'merged', sha: target.sha, method: target.method, scope: match.scope, actor: target.actor };
+    return {
+      outcome: 'merged', sha: target.sha, method: target.method, scope: match.scope, actor: target.actor,
+      ...(typeof res.data.sha === 'string' ? { mergeCommit: res.data.sha } : {}),
+    };
   }
   const statusStr = res?.statusCode != null ? String(res.statusCode) : '';
   if ((res?.data && res.data.merged === false) || REJECTED_STATUS_RE.test(statusStr)) {

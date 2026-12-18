@@ -273,6 +273,248 @@ test('idle cleanup reclaims its own tabs but preserves restored tabs in a reused
   assert.equal(tabs.has(third.tabId), false, 'newly opened idle tabs are still reclaimed');
 });
 
+function closeHarness({tabCount = 1, sameWindowExtra = 0, otherWindow = false, title = 'Cindy automation', color = 'red', agentGroup = 80, tabGroup = 80, ungroupFails = false, noUngroup = false, onUngroup = null, windowQueryGate = null, ungroupGate = null, onWindowQuery = null, onUngroupEntered = null} = {}) {
+  const tabs = new Map(), groups = new Map(), ungrouped = [], savedGroups = [];
+  const data = agentGroup == null ? {} : {'local:agentGroup': agentGroup};
+  for (let i = 1; i <= tabCount; i++) tabs.set(i, {id:i,windowId:500,url:'https://example.test/'+i,status:'complete',active:i===1,groupId:tabGroup});
+  for (let i = 1; i <= sameWindowExtra; i++) tabs.set(60+i, {id:60+i,windowId:500,url:'https://example.test/extra'+i,status:'complete',active:false,groupId:-1});
+  if (otherWindow) tabs.set(50, {id:50,windowId:600,url:'https://example.test/user',status:'complete',active:true,groupId:-1});
+  groups.set(tabGroup, {id:tabGroup,windowId:500,title,color});
+  const chrome = {
+    action: {onClicked:{addListener(){}}},
+    runtime: {getURL:()=> 'chrome-extension://fixture/',getManifest:()=>({version:'0.4.78'}),onStartup:{addListener(){}},onInstalled:{addListener(){}},onMessage:{addListener(){}}},
+    storage: {
+      local: {get:async key=>typeof key==='string'?{[key]:data['local:'+key]}:{},set:async v=>{for(const [k,val] of Object.entries(v))data['local:'+k]=val;},remove:async keys=>{for(const k of [].concat(keys))delete data['local:'+k];}},
+      session: {get:async key=>({[key]:structuredClone(data[key])}),set:async value=>Object.assign(data,structuredClone(value))},
+    },
+    tabs: {
+      get:async id=>{if(!tabs.has(id))throw new Error('No tab');return {...tabs.get(id)};},
+      query:async q=>{const out=[...tabs.values()].filter(t=>!q?.windowId||t.windowId===q.windowId).map(t=>({...t}));if(q?.windowId&&windowQueryGate){if(onWindowQuery)onWindowQuery();await windowQueryGate;}return out;},
+      create:async({url,windowId=500})=>{const t={id:99,windowId,url,status:'complete',active:false,groupId:-1};tabs.set(t.id,t);return {...t};},
+      remove:async id=>{const tab=tabs.get(id);if(!tab)return;const groupId=tab.groupId;tabs.delete(id);if(groupId!=null&&groupId!==-1&&![...tabs.values()].some(t=>t.groupId===groupId)){groups.delete(groupId);if(![...tabs.values()].some(t=>t.windowId===tab.windowId))savedGroups.push(groupId);}},
+      ungroup:async id=>{if(ungroupFails)throw new Error('ungroup failed');if(ungroupGate){if(onUngroupEntered)onUngroupEntered();await ungroupGate;}ungrouped.push(id);const tab=tabs.get(id);if(!tab)return;const groupId=tab.groupId;tab.groupId=-1;if(groupId!=null&&groupId!==-1&&![...tabs.values()].some(t=>t.groupId===groupId))groups.delete(groupId);if(onUngroup)onUngroup(tab);},
+      onActivated:{addListener(){}},onRemoved:{addListener(){}}
+    },
+    tabGroups: {
+      get:async id=>{if(!groups.has(id))throw new Error('No group');return {...groups.get(id)};},
+      query:async q=>[...groups.values()].filter(g=>!q?.windowId||g.windowId===q.windowId).map(g=>({...g})),
+      update:async(id,props)=>{Object.assign(groups.get(id),props);return {...groups.get(id)};},
+      onRemoved:{addListener(){}}
+    },
+    alarms: {create(){},onAlarm:{addListener(){}}},
+    windows: {get:async id=>({id,state:'normal'}),create:async()=>({id:500,tabs:[]}),update:async()=>({})}
+  };
+  if (noUngroup) delete chrome.tabs.ungroup;
+  const context = {chrome, MyBrowserPolicy:P, MyBrowserNetwork:{create:()=>({assertSupported,document:async()=> 'doc'})}, fetch:async()=>({ok:true,json:async()=>({policy:P.defaults()})}), navigator:{userAgent:'Chrome/140'}, URL, crypto:globalThis.crypto, TextEncoder, btoa, AbortController, setTimeout, clearTimeout};
+  vm.runInNewContext(source.replace(/\nchain\(\);\s*$/,'')+'\nglobalThis.tabTest={removeTabSafely,tabAction};',context);
+  return {tabs,groups,ungrouped,savedGroups,remove:(id,safe,live)=>context.tabTest.removeTabSafely(tabs.get(id),safe,live),tabAction:(job,tab,target)=>context.tabTest.tabAction(job,tab,target)};
+}
+
+test('closing the last tab ungroups it first so Chrome does not save the group', async () => {
+  const h = closeHarness({otherWindow:true});
+  assert.equal(await h.remove(1), true);
+  assert.deepEqual(h.ungrouped, [1]);
+  assert.deepEqual(h.savedGroups, []);
+  assert.equal(h.groups.size, 0);
+  assert.equal(h.tabs.get(1), undefined);
+});
+
+test('closing a tab that is not last leaves the remaining group intact', async () => {
+  const h = closeHarness({tabCount:2,otherWindow:true});
+  await h.remove(1);
+  assert.deepEqual(h.ungrouped, []);
+  assert.equal(h.tabs.get(2).groupId, 80);
+  assert.deepEqual(h.savedGroups, []);
+  await h.remove(2);
+  assert.deepEqual(h.ungrouped, [2]);
+  assert.deepEqual(h.savedGroups, []);
+});
+
+test('the last tab of a user-renamed or untracked group is left grouped', async () => {
+  for (const options of [{title:'User group'}, {color:'blue'}, {agentGroup:null}, {tabGroup:81}]) {
+    options.otherWindow = true;
+    const h = closeHarness(options);
+    await h.remove(1);
+    assert.deepEqual(h.ungrouped, [], JSON.stringify(options));
+    assert.deepEqual(h.savedGroups, [options.tabGroup ?? 80], JSON.stringify(options));
+  }
+});
+
+test('ungroup failure or a missing tabGroups API never blocks tab cleanup', async () => {
+  for (const options of [{ungroupFails:true}, {noUngroup:true}]) {
+    options.otherWindow = true;
+    const h = closeHarness(options);
+    assert.equal(await h.remove(1), true);
+    assert.equal(h.tabs.has(1), false);
+    assert.deepEqual(h.savedGroups, [80]);
+  }
+});
+
+test('closing a group last tab while an ungrouped tab keeps the window open does not ungroup', async () => {
+  const h = closeHarness({sameWindowExtra:1,otherWindow:true});
+  assert.equal(await h.remove(1), true);
+  assert.deepEqual(h.ungrouped, []);
+  assert.deepEqual(h.savedGroups, []);
+  assert.equal(h.tabs.get(61).groupId, -1);
+});
+
+test('a hung window query followed by takeover aborts the close', async () => {
+  let release; const gate = new Promise(r => { release = r; });
+  let entered; const enteredPromise = new Promise(r => { entered = r; });
+  let safe = true;
+  const h = closeHarness({otherWindow:true,windowQueryGate:gate,onWindowQuery:entered});
+  const pending = h.remove(1, async () => safe);
+  await enteredPromise;
+  safe = false;
+  release();
+  assert.equal(await pending, false);
+  assert.equal(h.tabs.has(1), true);
+  assert.equal(h.tabs.get(1).groupId, -1);
+  assert.deepEqual(h.ungrouped, [1]);
+  assert.deepEqual(h.savedGroups, []);
+});
+
+test('navigation during a hung ungroup aborts the close', async () => {
+  let release; const gate = new Promise(r => { release = r; });
+  let entered; const enteredPromise = new Promise(r => { entered = r; });
+  const h = closeHarness({otherWindow:true,ungroupGate:gate,onUngroupEntered:entered});
+  const pending = h.remove(1);
+  await enteredPromise;
+  h.tabs.get(1).url = 'https://example.test/changed';
+  h.tabs.get(1).pendingUrl = 'https://example.test/changed';
+  release();
+  assert.equal(await pending, false);
+  assert.equal(h.tabs.has(1), true);
+  assert.deepEqual(h.savedGroups, []);
+});
+
+test('a new task during a hung ungroup aborts the close', async () => {
+  let release; const gate = new Promise(r => { release = r; });
+  let entered; const enteredPromise = new Promise(r => { entered = r; });
+  let safe = true;
+  const h = closeHarness({otherWindow:true,ungroupGate:gate,onUngroupEntered:entered});
+  const pending = h.remove(1, async () => safe);
+  await enteredPromise;
+  safe = false;
+  release();
+  assert.equal(await pending, false);
+  assert.equal(h.tabs.has(1), true);
+  assert.deepEqual(h.savedGroups, []);
+});
+
+test('live guard denies before ungroup and leaves the tab grouped', async () => {
+  const h = closeHarness({otherWindow:true});
+  assert.equal(await h.remove(1, undefined, () => false), false);
+  assert.deepEqual(h.ungrouped, []);
+  assert.equal(h.tabs.get(1).groupId, 80);
+});
+
+test('live guard re-check after ungroup denies the final remove', async () => {
+  const h = closeHarness({otherWindow:true});
+  let calls = 0;
+  assert.equal(await h.remove(1, undefined, () => ++calls === 1), false);
+  assert.equal(calls, 2);
+  assert.deepEqual(h.ungrouped, [1]);
+  assert.equal(h.tabs.has(1), true);
+});
+
+test('explicit close failure keeps the tab and does not report success', async () => {
+  const h = closeHarness({otherWindow:true,onUngroup:tab=>{tab.url='https://example.test/changed';}});
+  const result = await h.tabAction({action:'close',payload:{}}, h.tabs.get(1), {});
+  assert.equal(result.ok, false);
+  assert.equal(result.execution, 'not_executed');
+  assert.equal(result.error, 'TAB_OR_WINDOW_GONE');
+  assert.equal(h.tabs.has(1), true);
+});
+
+function idleGroupHarness() {
+  const url = 'https://example.test/idle';
+  const tabs = new Map([
+    [1, {id:1,windowId:500,url,status:'complete',active:true,groupId:80}],
+    [50, {id:50,windowId:600,url:'https://example.test/user',status:'complete',active:true,groupId:-1}],
+  ]);
+  const groups = new Map([[80, {id:80,windowId:500,title:'Cindy automation',color:'red'}]]);
+  const data = {'local:agentWindow':500,'local:agentGroup':80,ownedTabs:[[url,{id:1,actualUrl:url,created:true,claimed:false,used:0}]]};
+  const gates = {queryGate:null,ungroupGate:null,onQuery:null,onUngroup:null,finalGetGate:null,onFinalGet:null,afterUngroup:false};
+  let postUngroupGets = 0;
+  let clock = 600001;
+  const chrome = {
+    action: {onClicked:{addListener(){}}},
+    runtime: {getURL:()=> 'chrome-extension://fixture/',getManifest:()=>({version:'0.4.78'}),onStartup:{addListener(){}},onInstalled:{addListener(){}},onMessage:{addListener(){}}},
+    storage: {
+      local: {get:async key=>typeof key==='string'?{[key]:data['local:'+key]}:{clientId:'fixture'},set:async v=>{for(const [k,val] of Object.entries(v))data['local:'+k]=val;},remove:async keys=>{for(const k of [].concat(keys))delete data['local:'+k];}},
+      session: {get:async key=>({[key]:structuredClone(data[key])}),set:async value=>Object.assign(data,structuredClone(value))},
+    },
+    tabs: {
+      get:async id=>{if(!tabs.has(id))throw new Error('No tab');const out={...tabs.get(id)};if(gates.afterUngroup){postUngroupGets++;if(postUngroupGets===2&&gates.finalGetGate){if(gates.onFinalGet)gates.onFinalGet();await gates.finalGetGate;}}return out;},
+      query:async q=>{const out=[...tabs.values()].filter(t=>!q?.windowId||t.windowId===q.windowId).map(t=>({...t}));if(q?.windowId&&gates.queryGate){if(gates.onQuery)gates.onQuery();await gates.queryGate;}return out;},
+      create:async({url,windowId=500})=>{const t={id:99,windowId,url,status:'complete',active:false,groupId:-1};tabs.set(99,t);return {...t};},
+      remove:async id=>{const tab=tabs.get(id);if(!tab)return;const groupId=tab.groupId;tabs.delete(id);if(groupId!=null&&groupId!==-1&&![...tabs.values()].some(t=>t.groupId===groupId))groups.delete(groupId);},
+      group:async({tabIds,groupId})=>{const gid=groupId??81;if(!groups.has(gid))groups.set(gid,{id:gid,windowId:tabs.get(tabIds[0]).windowId,title:'Cindy automation',color:'red'});for(const id of tabIds)tabs.get(id).groupId=gid;return gid;},
+      ungroup:async id=>{if(gates.ungroupGate){if(gates.onUngroup)gates.onUngroup();await gates.ungroupGate;}const tab=tabs.get(id);if(!tab)return;const groupId=tab.groupId;tab.groupId=-1;if(groupId!=null&&groupId!==-1&&![...tabs.values()].some(t=>t.groupId===groupId))groups.delete(groupId);gates.afterUngroup=true;},
+      onActivated:{addListener(){}},onRemoved:{addListener(){}}
+    },
+    tabGroups: {
+      get:async id=>{if(!groups.has(id))throw new Error('No group');return {...groups.get(id)};},
+      query:async q=>[...groups.values()].filter(g=>!q?.windowId||g.windowId===q.windowId).map(g=>({...g})),
+      update:async(id,props)=>{Object.assign(groups.get(id),props);return {...groups.get(id)};},
+    },
+    alarms:{create(){},onAlarm:{addListener(){}}},
+    windows:{get:async id=>({id,state:'minimized'}),create:async()=>({id:500,tabs:[]}),update:async()=>({}),getAll:async()=>[{id:500,state:'minimized'}],getLastFocused:async()=>({id:500})}
+  };
+  const context = {chrome,MyBrowserPolicy:P,MyBrowserNetwork:{create:()=>({assertSupported,isReady:async()=>true,document:async()=> 'doc'})},fetch:async()=>({ok:true,json:async()=>({policy:P.defaults()})}),navigator:{userAgent:'Chrome/140'},URL,crypto:globalThis.crypto,TextEncoder,btoa,AbortController,
+    Date:class extends Date{static now(){return clock;}},setTimeout(fn,ms){const t={cancelled:false};if(ms<1000){clock+=ms;queueMicrotask(()=>{if(!t.cancelled)fn();});}else setImmediate(()=>{if(!t.cancelled){clock+=ms;fn();}});return t;},clearTimeout(t){if(t)t.cancelled=true;}};
+  vm.runInNewContext(source.replace(/\nchain\(\);\s*$/,'')+'\nglobalThis.tabTest={cleanup,owned,setJob:value=>{pageJobActive=value;}};',context);
+  return {tabs,groups,data,gates,setJob:value=>context.tabTest.setJob(value),cleanup:()=>context.tabTest.cleanup(),owned:context.tabTest.owned};
+}
+
+test('real idle cleanup closes the tracked tab and removes the group', async () => {
+  const h = idleGroupHarness();
+  await h.cleanup();
+  assert.equal(h.tabs.has(1), false);
+  assert.equal(h.groups.size, 0);
+  assert.equal(h.owned.size, 0);
+});
+
+test('real idle cleanup cancels when the tab is claimed during the window query', async () => {
+  const h = idleGroupHarness();
+  let entered, release; const enteredPromise = new Promise(r => { entered = r; });
+  h.gates.queryGate = new Promise(r => { release = r; }); h.gates.onQuery = entered;
+  const pending = h.cleanup();
+  await enteredPromise;
+  h.owned.get('https://example.test/idle').claimed = true;
+  release();
+  await pending;
+  assert.equal(h.tabs.has(1), true);
+  assert.equal(h.owned.has('https://example.test/idle'), true);
+});
+
+test('real idle cleanup cancels when a job starts during ungroup', async () => {
+  const h = idleGroupHarness();
+  let entered, release; const enteredPromise = new Promise(r => { entered = r; });
+  h.gates.ungroupGate = new Promise(r => { release = r; }); h.gates.onUngroup = entered;
+  const pending = h.cleanup();
+  await enteredPromise;
+  h.setJob(true);
+  release();
+  await pending;
+  assert.equal(h.tabs.has(1), true);
+  assert.equal(h.owned.has('https://example.test/idle'), true);
+});
+
+test('real idle cleanup cancels when a job starts during the final get', async () => {
+  const h = idleGroupHarness();
+  let entered, release; const enteredPromise = new Promise(r => { entered = r; });
+  h.gates.finalGetGate = new Promise(r => { release = r; }); h.gates.onFinalGet = entered;
+  const pending = h.cleanup();
+  await enteredPromise;
+  h.setJob(true);
+  release();
+  await pending;
+  assert.equal(h.tabs.has(1), true);
+  assert.equal(h.owned.has('https://example.test/idle'), true);
+});
+
 // MV3 Service Worker restart: agentWindowId starts null in memory, so onActivated / tabs / onRemoved
 // must resolve persisted local state instead of treating Cindy's tabs as user tabs.
 test('service worker restart preserves Cindy window ownership across onActivated, tabs, and onRemoved', async () => {
