@@ -340,11 +340,15 @@ function isolationGuard(accountDir, options) {
 async function browserLogin(agyPath, options, state, timeoutMs) {
   const cwd = createIsolatedCwd('cindy-agy-login-');
   if (!cwd) throw new Error('Could not prepare a sign-in directory');
+  // The worker exits as soon as Cindy closes its input; stop the sign-in process and drop the directory then.
+  let onExit = null;
   try {
     const child = spawnAgy(agyPath, ['login'], {
       ...options, accountHome: true, cwd: cwd.dir, stdio: 'ignore',
     });
     state.child = child;
+    onExit = () => { killTree(child, 'SIGKILL'); cwd.dispose(); };
+    process.once('exit', onExit);
     return await new Promise((resolve, reject) => {
       let expired = false;
       const timer = setTimeout(() => {
@@ -363,6 +367,7 @@ async function browserLogin(agyPath, options, state, timeoutMs) {
       });
     });
   } finally {
+    if (onExit) process.removeListener('exit', onExit);
     cwd.dispose();
   }
 }
