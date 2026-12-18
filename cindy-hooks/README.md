@@ -36,3 +36,13 @@ fs.appendFileSync('events.log', event.hostEvent + '\n');
 ```
 
 A command receives one UTF-8 JSON object on standard input for each delivery. Subscribe to `HarnessEvent` for events Cindy observes from Codex, Claude Code, or Pi, `TaskStateChanged` for task updates, or `SelectedSessionChanged` when the active conversation in Cindy changes.
+
+## When delivery pauses after an upgrade
+
+If the built-in receiver’s `state.json` is damaged before a trusted `producer-counters.json` ledger exists, the panel continues sampling and pauses all hook commands. The status reports `observation-only` and `COUNTER_RECEIVER_CORRUPT`. WebView counters can lag behind receivers, so the plugin cannot use them alone to resume delivery safely. It preserves the damaged bytes in `state.json.pre-ledger-corrupt`.
+
+Restore only a backup from this installation that covers the highest task revisions, selection sequence and turn history already seen by **every receiver**, including custom commands. If you cannot verify that history, leave delivery paused. The plugin resumes automatically when it finds a trusted `producer-counters.json` with positive values for both `revisionHigh` and `selectionSeq`. If you restore only `state.json`, select **Confirm restored state and reload** after you verify it.
+
+After recovery, delivery resumes with snapshots of current state. Events observed during the pause are never replayed as commands.
+
+The state directory is `%LOCALAPPDATA%\Cindy-Hooks` on Windows, `~/Library/Application Support/Cindy-Hooks` on macOS, and `$XDG_STATE_HOME/cindy-hooks` on Linux (default `~/.local/state/cindy-hooks`).

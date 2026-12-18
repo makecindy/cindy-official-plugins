@@ -6,7 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { constants } = require('node:fs');
 const { stateFilename, loadConfig, publishedV1Scope } = require('./paths.cjs');
 const { withStateLock } = require('./receiver-lock.cjs');
-const { decodeState, validEvent, writeState } = require('./receiver-state.cjs');
+const { decodeState, validEvent, writeBytes, writeState } = require('./receiver-state.cjs');
 
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const positive = value => count(value) && value > 0;
@@ -96,6 +96,42 @@ async function readLedger(filename) {
   return ledger;
 }
 
+async function readReceiverForOpen(filename, previous, confirmRestoredState) {
+  const archive = filename + '.pre-ledger-corrupt';
+  const current = await readFile(filename, false);
+  const state = current === null ? null : decodeState(current);
+  const trustedLedger = previous?.revisionHigh > 0 && previous.selectionSeq > 0;
+  if (current !== null && trustedLedger) return state;
+  if ((previous || state || current === null) && await readFile(archive, false) === null) return state;
+
+  // Only quarantine and restoration write receiver-side files. Recheck both
+  // names under the receiver lock before publishing any bytes by atomic rename.
+  return withStateLock(filename, async () => {
+    const bytes = await readFile(filename, false);
+    const receiver = bytes === null ? null : decodeState(bytes);
+    // Its presence also distinguishes a quarantined installation whose state
+    // was moved away from a genuinely fresh installation, across restarts.
+    const saved = await readFile(archive, false);
+    if (saved === null) {
+      if (previous || receiver || bytes === null) return receiver;
+      await writeBytes(archive, bytes, true);
+      fail('COUNTER_RECEIVER_CORRUPT');
+    }
+    // A file recreated by an older writer may be valid but stale. A manual
+    // reload confirms the restored state; its two ordering streams must also
+    // have independent positive baselines. Web seeds cannot supply either.
+    const confirmedState = confirmRestoredState === true && receiver?.selectionSeq > 0 && receiver.sessions.length > 0;
+    if (!trustedLedger && !confirmedState) fail('COUNTER_RECEIVER_CORRUPT');
+    if (bytes === null) {
+      // A restored ledger authorizes counters, not a blank receiver. Put the
+      // original bytes back so only a valid snapshot can replace that state.
+      await writeBytes(filename, saved, true);
+      return decodeState(saved);
+    }
+    return receiver;
+  });
+}
+
 // The original external command writes a nested view, unlike the built-in receiver.
 // Validate both independent ordering streams before trusting either of them.
 async function readPublishedV1() {
@@ -154,11 +190,7 @@ async function openProducer(params) {
   if (![revisionHigh, selectionSeq].every(n => n === null || count(n))) fail('COUNTER_INVALID_SEED');
   return transaction(async (file, receiverFile) => {
     const previous = await readLedger(file);
-    const bytes = await readFile(receiverFile, false);
-    const receiver = bytes !== null ? decodeState(bytes) : null;
-    // A validated ledger preserves the counters while the receiver waits for
-    // a snapshot to back up and replace its damaged state.
-    if (bytes !== null && !receiver && !previous) fail('COUNTER_RECEIVER_CORRUPT');
+    const receiver = await readReceiverForOpen(receiverFile, previous, params.confirmRestoredState);
     // Invalid configuration must still be editable in the settings panel.
     const registration = await loadConfig(params.configPath).catch(() => null);
     const scope = registration ? await publishedV1Scope(registration) : 'none';

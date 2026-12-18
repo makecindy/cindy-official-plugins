@@ -114,14 +114,18 @@ async function readState(filename, event) {
   return blank();
 }
 
-async function writeState(filename, state, flush = false) {
+async function writeBytes(filename, bytes, flush = false) {
   const tmp = filename + '.' + randomUUID() + '.tmp';
   try {
-    await fs.writeFile(tmp, JSON.stringify(state), { flag: 'wx', mode: 0o600, flush });
+    await fs.writeFile(tmp, bytes, { flag: 'wx', mode: 0o600, flush });
     await fs.rename(tmp, filename);
   } finally {
     await fs.rm(tmp, { force: true });
   }
 }
 
-module.exports = { readState, writeState, decodeState, validEvent };
+async function writeState(filename, state, flush = false) {
+  return writeBytes(filename, JSON.stringify(state), flush);
+}
+
+module.exports = { readState, writeState, writeBytes, decodeState, validEvent };

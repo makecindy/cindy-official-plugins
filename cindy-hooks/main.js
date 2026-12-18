@@ -37,6 +37,10 @@ let selectionSeq;
 let producerId;
 let v1Ready = false;
 let counterStatus = {};
+let observationOnly = false;
+let recoveryBaseline = false;
+let recoveryTimer;
+let recoveryAttempt;
 let permanentCounterError;
 let blockedSelection;
 
@@ -55,15 +59,15 @@ function increment(value) {
   return Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER ? value + 1 : null;
 }
 
-async function openCounters() {
+async function openCounters(confirmRestoredState = false) {
   const params = { configPath: config.configPath, revisionHigh: legacyCounter('revision-high'),
-    selectionSeq: legacyCounter('selection-seq') };
+    selectionSeq: legacyCounter('selection-seq'), confirmRestoredState };
   const response = await cindy.node.request({ method: 'counter_open', params, timeoutMs: 30000 });
+  if (params.configPath !== config.configPath) throw new Error('COUNTER_CONFIG_CHANGED');
   const ledger = response.result;
   if (!response.ok || !ledger?.ok) throw new Error(ledger?.code || response.errorCode || 'COUNTER_OPEN_FAILED');
   if (!ledger.producerId || !Number.isSafeInteger(ledger.revisionHigh) || ledger.revisionHigh < 0 ||
       !Number.isSafeInteger(ledger.selectionSeq) || ledger.selectionSeq < 0) throw new Error('COUNTER_INVALID_RECEIPT');
-  producerId = ledger.producerId;
   high = ledger.revisionHigh;
   discontinuity = high > 0;
   selectionSeq = ledger.selectionSeq;
@@ -79,6 +83,7 @@ async function openCounters() {
   for (const [id, row] of ledger.receiverSessions) stageReceiver(id, row);
   for (const [key, entries] of ledger.foregrounds ?? []) foregrounds.set(key, new Map(entries));
   if (v1Ready) restoreLegacyForeground(config.configPath, ledger);
+  producerId = ledger.producerId;
 }
 
 function visibleCounters() {
@@ -173,6 +178,7 @@ function checkCounters(event) {
 }
 
 function resync() {
+  if (observationOnly || recoveryBaseline) return;
   clearTimeout(repairTimer);
   repairTimer = null;
   selectionNeedsRepair = false;
@@ -216,6 +222,7 @@ function repairSubscribers() {
 }
 
 function emit(packet) {
+  if (observationOnly || recoveryBaseline) return;
   if (outbox.length >= 272) resync();
   else outbox.push(packet);
   published++;
@@ -492,7 +499,7 @@ function select(id, status) {
   if (id?.includes('::') && poller?.unavailableRows?.has(id)) apply(id, unknown);
   selected = id;
   selectionStatus = status;
-  emit(selectionPacket());
+  if (!observationOnly && !recoveryBaseline) emit(selectionPacket());
   view();
 }
 
@@ -557,6 +564,15 @@ function stageReceiver(id, saved) {
 }
 
 function apply(id, value, eventTime = null, canReportChange = false, eventSeq = null) {
+  if (observationOnly) {
+    // Preview rows never acquire protocol counters or enter the durable turn journal.
+    cache.delete(id);
+    cache.set(id, { state: value.state, turnId: value.turnId });
+    if (cache.size > 256) cache.delete([...cache.keys()].find(key => key !== selected));
+    if (id === selected) view();
+    return;
+  }
+  if (recoveryBaseline) canReportChange = false;
   const prev = cache.get(id);
   let cursor = prev?.lastTurn ? prev : localCursors.get(id);
   const next = value.turn;
@@ -773,7 +789,7 @@ function handleEvent(msg) {
   lastHarnessEvent = packet;
   observed++;
   // Preserve room for task snapshots when a local command is slow.
-  if (outbox.length >= 32) droppedObservations++;
+  if (observationOnly || recoveryBaseline || outbox.length >= 32) droppedObservations++;
   else emit(packet);
   view();
 }
@@ -825,6 +841,43 @@ function loadScript(path) {
   });
 }
 const scripts = Promise.all([loadScript('/poller.js'), loadScript('/harness.js'), loadScript('/panel-messages.js')]);
+function scheduleCounterRecovery() {
+  clearTimeout(recoveryTimer);
+  recoveryTimer = setTimeout(() => { void recoverCounters(); }, 15000);
+}
+
+function recoverCounters(confirmRestoredState = false) {
+  if (recoveryAttempt || !observationOnly) return recoveryAttempt;
+  clearTimeout(recoveryTimer);
+  recoveryAttempt = resumeFromDisk(confirmRestoredState).finally(() => {
+    recoveryAttempt = null;
+    if (observationOnly) scheduleCounterRecovery();
+    view();
+  });
+  return recoveryAttempt;
+}
+
+async function resumeFromDisk(confirmRestoredState) {
+  try { await openCounters(confirmRestoredState); }
+  catch (error) {
+    counterStatus = { source: 'observation-only', error: error.message };
+    return;
+  }
+  // Discard unnumbered previews. Sample the current host view against the recovered
+  // ledger before issuing the selection and task snapshots. No missed actions replay.
+  cache.clear();
+  observationOnly = false;
+  recoveryBaseline = true;
+  poller.stop();
+  poller = createPoller();
+  try { await poller.start(); }
+  finally {
+    recoveryBaseline = false;
+    resync();
+    void drain();
+  }
+}
+
 async function start() {
   await scripts;
   const response = await fetch('/kv');
@@ -832,9 +885,23 @@ async function start() {
   const saved = await response.json();
   if (typeof saved.configPath === 'string') config.configPath = saved.configPath;
   await checkCurrentFile();
-  await openCounters();
+  try { await openCounters(); }
+  catch (error) {
+    if (error.message !== 'COUNTER_RECEIVER_CORRUPT') throw error;
+    observationOnly = true;
+    counterStatus = { source: 'observation-only', error: error.message };
+    deliveryMessage = { key: 'counterStopped', values: { reason: error.message } };
+    scheduleCounterRecovery();
+  }
   if (Number.isInteger(saved.interval) && saved.interval >= 5 && saved.interval <= 120) config.interval = saved.interval;
-  poller = new globalThis.HookPoller({
+  poller = createPoller();
+  select(null, selectionStatus);
+  for (const event of bootEvents.splice(0)) handleEvent(event);
+  poller.start();
+}
+
+function createPoller() {
+  return new globalThis.HookPoller({
     call, getInterval: () => config.interval * 1000, getSelected: () => selected,
     getState: id => cache.get(id)?.state ?? 'unknown',
     getCachedIds: () => cache.keys(),
@@ -853,9 +920,6 @@ async function start() {
       view();
     }
   });
-  select(null, selectionStatus);
-  for (const event of bootEvents.splice(0)) handleEvent(event);
-  poller.start();
 }
 function startupFailed(error) {
   if (!producerId) {
@@ -890,9 +954,13 @@ async function handlePanel(data) {
   if (data.type === 'read' && Date.now() - lastFileCheck >= 10000) await checkCurrentFile();
   if (data.type === 'refresh' || data.type === 'reload') {
     await checkCurrentFile();
+    // A timer may already be probing without permission to adopt a restored
+    // receiver. Let it finish before applying the user's explicit confirmation.
+    if (recoveryAttempt) await recoveryAttempt;
+    if (observationOnly) await recoverCounters(data.type === 'reload' && data.confirmRestoredState === true);
     if (data.type === 'reload') {
-      if (fileStatus.ok) syncSnapshots();
-      channel.postMessage({ type: 'setting-result', requestId: data.requestId, ok: fileStatus.ok, code: fileStatus.code });
+      if (fileStatus.ok && !observationOnly) syncSnapshots();
+      channel.postMessage({ type: 'setting-result', requestId: data.requestId, ok: fileStatus.ok && !observationOnly, code: observationOnly ? counterStatus.error : fileStatus.code });
     }
     poller.refresh();
   }

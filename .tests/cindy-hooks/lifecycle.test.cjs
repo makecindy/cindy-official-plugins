@@ -15,7 +15,7 @@ const plugin = path.resolve(__dirname, '../../cindy-hooks');
 const start = 100000;
 
 async function openPage({ storage = new Map(), request, configPath = '', runtime = {}, ids = ['A'] } = {}) {
-  let nextSeq = 0, receive, panel;
+  let nextSeq = 0, receive, panel, status;
   const packets = [], timers = new Map();
   const api = (name, args) => {
     if (name === 'list_history_devices') return { ok: true, devices: [{ deviceId: 'local', local: true, available: true }] };
@@ -26,7 +26,7 @@ async function openPage({ storage = new Map(), request, configPath = '', runtime
   };
   const ctx = vm.createContext({
     cindy: {
-      onHostMessage(fn) { receive = fn; }, send() {},
+      onHostMessage(fn) { receive = fn; }, send(msg) { status = msg.result; },
       host: { async call(_, name, args) { return { content: [{ type: 'text', text: JSON.stringify(api(name, args)) }] }; } },
       node: { async request({method, params}) {
         if (method === 'dispatch') packets.push(params.event);
@@ -51,6 +51,7 @@ async function openPage({ storage = new Map(), request, configPath = '', runtime
   });
   vm.runInContext(fs.readFileSync(path.join(plugin, 'main.js'), 'utf8'), ctx);
   await receive({type: 'tool-call', tool: 'hooks_status'});
+  assert.ok(vm.runInContext('poller', ctx), 'poller did not start: ' + vm.runInContext('counterStatus.error', ctx));
   async function settled() {
     await tick();
     if (!request) return;
@@ -67,10 +68,22 @@ async function openPage({ storage = new Map(), request, configPath = '', runtime
   }
   const task = () => packets.filter(p => p.hook_event_name === 'TaskStateChanged' && p.session_id === 'A');
   return {
+    packets,
+    async status() {
+      await receive({type: 'tool-call', tool: 'hooks_status'});
+      return status;
+    },
+    async fireTimers() {
+      for (const [id, timer] of [...timers]) {
+        if (timers.delete(id)) await timer.fn();
+      }
+      await settled();
+    },
     select: sessionId => push('did-session-switched', {sessionId}),
     notify: (phase, changedAtMs, fields = {}, sessionId = 'A') => push('did-task-state-changed', {sessionId,
       state: {changedAtMs, activity: {phase, startedAtMs: start, turnGeneration: 4, ...fields}}}),
     async sample(fields) { Object.assign(runtime, fields); await panel.onmessage({data: {type: 'refresh'}}); await settled(); },
+    async reload(fields = {}) { await panel.onmessage({data: {type: 'reload', ...fields}}); await settled(); },
     task, changes: () => task().filter(p => p.kind === 'change').map(p => p.change),
     stopPolling: () => vm.runInContext('poller.stop()', ctx),
     async retry() {
@@ -205,6 +218,124 @@ function openWorker(t, dir) {
       worker.stdin.write(JSON.stringify({id, method, params}) + '\n');
     });
   }};
+}
+
+for (const restore of ['state', 'ledger']) {
+  test('a first upgrade with a damaged receiver observes until trusted ' + restore + ' is restored', async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-first-upgrade-'));
+    t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+    const { stateFilename } = require('../../cindy-hooks/node/paths.cjs');
+    const file = await stateFilename(true, {home: dir, env: {LOCALAPPDATA: dir, XDG_STATE_HOME: dir}});
+    const ledger = path.join(path.dirname(file), 'producer-counters.json');
+    const oldTurn = new Date(start).toISOString();
+    const row = {revision: 87, turnId: oldTurn, state: 'completed', needsSnapshot: false};
+    const original = Buffer.from(JSON.stringify({
+      selectionSeq: 91, selectedSessionId: 'A', selectionStatus: 'selected',
+      view: row, sessions: [['A', row]],
+    }));
+    fs.writeFileSync(file, original);
+    const worker = openWorker(t, dir);
+    let savedLedger;
+    if (restore === 'ledger') {
+      const valid = await worker.request('counter_open', {configPath: '', revisionHigh: null, selectionSeq: null});
+      assert.deepEqual([valid.ok, valid.revisionHigh, valid.selectionSeq], [true, 87, 91]);
+      savedLedger = fs.readFileSync(ledger);
+      fs.unlinkSync(ledger);
+    }
+    const damaged = Buffer.from('{"sessions":[["A",');
+    fs.writeFileSync(file, damaged);
+    const storage = new Map(restore === 'ledger' ? [['revision-high', '2'], ['selection-seq', '1']] : []);
+    const ordering = () => ['revision-high', 'selection-seq', 'local-turn-cursors-v1'].map(k => storage.get(k));
+    const initialOrdering = ordering();
+    const configPath = path.join(dir, 'hooks.json'), trace = path.join(dir, 'events.jsonl');
+    const registration = [{hooks: [{type: 'command', command: process.execPath, args: ['-e',
+      "const f=require('node:fs'); f.appendFileSync('events.jsonl', f.readFileSync(0,'utf8')+'\\n')"]}]}];
+    fs.writeFileSync(configPath, JSON.stringify({hooks: Object.fromEntries(
+      ['TaskStateChanged', 'SelectedSessionChanged', 'HarnessEvent'].map(name => [name, registration])
+    )}));
+    const runtime = {phase: 'completed'};
+    const boot = worker => openPage({configPath, runtime, storage, request: worker.request});
+    let page = await boot(worker);
+    await page.select('A');
+    await page.notify('completed', start + 10);
+    await page.sample({});
+    const status = await page.status();
+    assert.deepEqual([status.taskCount, status.selected, status.state], [1, 'A', 'completed']);
+    assert.equal(status.counterStatus.source, 'observation-only');
+    assert.equal(status.counterStatus.error, 'COUNTER_RECEIVER_CORRUPT');
+    assert.ok(status.observed > 0);
+    assert.equal(page.packets.length, 0);
+    assert.equal(fs.existsSync(trace), false);
+    assert.equal(fs.existsSync(ledger), false);
+    assert.deepEqual(fs.readFileSync(file), damaged);
+    const marker = file + '.pre-ledger-corrupt';
+    assert.deepEqual(fs.readFileSync(marker), damaged);
+    assert.deepEqual(ordering(), initialOrdering);
+
+    // Removing damaged state between boots must not reinitialize counters for old consumers.
+    await worker.stop();
+    fs.unlinkSync(file);
+    page = await boot(openWorker(t, dir));
+    await page.select('A');
+    await page.notify('completed', start + 10);
+    assert.equal((await page.status()).counterStatus.source, 'observation-only');
+    assert.deepEqual(ordering(), initialOrdering);
+    assert.equal(page.packets.length, 0);
+    assert.equal(fs.existsSync(trace), false);
+    assert.equal(fs.existsSync(ledger), false);
+    assert.deepEqual(fs.readFileSync(marker), damaged);
+
+    // Web seeds cannot fill in an ordering stream missing from the disk evidence.
+    for (const [revision, selection] of [[0, 0], [87, 0], [0, 91]]) {
+      const candidate = restore === 'ledger'
+        ? { ...JSON.parse(savedLedger), revisionHigh: revision, selectionSeq: selection }
+        : { selectionSeq: selection, selectedSessionId: null, selectionStatus: 'unknown',
+          view: { state: 'unknown', turnId: null }, sessions: revision ? [['A', row]] : [] };
+      const target = restore === 'ledger' ? ledger : file;
+      const bytes = JSON.stringify(candidate);
+      fs.writeFileSync(target, bytes);
+      await page.reload({confirmRestoredState: true});
+      assert.equal((await page.status()).counterStatus.source, 'observation-only', String([revision, selection]));
+      assert.deepEqual(ordering(), initialOrdering);
+      assert.equal(page.packets.length, 0);
+      assert.equal(fs.existsSync(trace), false);
+      assert.equal(fs.readFileSync(target, 'utf8'), bytes);
+      assert.deepEqual(fs.readFileSync(marker), damaged);
+    }
+
+    if (restore === 'state') {
+      fs.writeFileSync(file, original);
+      await page.sample({});
+      await page.reload(); // A generic Reload request has no recovery confirmation.
+      assert.equal((await page.status()).counterStatus.source, 'observation-only');
+      assert.equal(page.packets.length, 0);
+      assert.equal(fs.existsSync(trace), false);
+      assert.equal(fs.existsSync(ledger), false);
+      await page.reload({confirmRestoredState: true});
+    } else {
+      fs.writeFileSync(ledger, savedLedger);
+      await page.fireTimers(); // No user interaction for automatic recovery.
+    }
+    const deadline = Date.now() + 15000;
+    while (!page.task().some(p => p.state === 'completed') || !fs.existsSync(trace)) {
+      assert.ok(Date.now() < deadline, 'recovery did not publish a fresh task snapshot');
+      await delay(20);
+    }
+    await page.sample({});
+    assert.ok(page.packets.every(p => p.kind === 'snapshot'), 'quarantined events must never reach dispatch');
+    await page.notify('completed', start + 10);
+    const receipts = () => fs.readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse);
+    const recovered = receipts();
+    assert.ok(recovered.some(p => p.hook_event_name === 'SelectedSessionChanged' && p.session_id === 'A'));
+    assert.ok(recovered.filter(p => p.kind !== 'observation').every(p =>
+      p.kind === 'snapshot' && (p.revision === undefined || p.revision > 87) &&
+      (p.selectionSeq === undefined || p.selectionSeq > 91)));
+    const later = {turnGeneration: 5, startedAtMs: start + 1000};
+    await page.notify('running', start + 1001, later);
+    await page.notify('running', start + 1001, later);
+    assert.deepEqual(receipts().filter(p => p.kind === 'change').map(p => p.change), ['start']);
+    assert.deepEqual(fs.readFileSync(marker), damaged);
+  });
 }
 
 for (const legacy of [true, false]) {
