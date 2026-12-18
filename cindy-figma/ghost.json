@@ -497,7 +497,7 @@
     },
     {
       "name": "find_files",
-      "description": "Search file and folder names across a Figma team and its subfolders via api.figma.com. Requires a team ID or URL. Caches names, IDs and dates locally for up to 24 hours per verified account. Optional out_file writes workspace JSON.",
+      "description": "Search file and folder names across a Figma team and its subfolders via api.figma.com. Requires a team ID or URL. Caches name and folder hints locally for up to 24 hours per verified account. Rechecks access before returning results. Optional out_file writes workspace JSON.",
       "parameters": {
         "type": "object",
         "properties": {

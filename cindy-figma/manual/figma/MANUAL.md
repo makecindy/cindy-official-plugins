@@ -4,7 +4,7 @@
 
 Use `find_files` with the team's URL or ID in `team`. Supply words from file or folder names in `keyword`. Omit it to list folders. Search covers nested folders, excludes layer content, prefers matches for all words and marks partial keyword matches. Narrow the search if there are more than 50 results.
 
-The first search can require two Figma requests per folder. The plugin checks team access and account identity before reusing a local index for up to 24 hours. Use `refresh: true` for recent changes. If `remaining` is positive, check the error or rate-limit guidance, then repeat without refresh to resume. The index needs `current_user:read` to be reusable. Check `skipped` before treating an empty result as conclusive.
+The first search can require two Figma requests per folder. For up to 24 hours, a verified account can reuse names and folder IDs to select which folders to check. Even on a cache hit or resume, results and counts come only from live listings of the path and its files. Unverified entries are omitted. Use `refresh: true` for new or renamed files. If `remaining` is positive, check the error or rate-limit guidance, then repeat without refresh to resume. The index needs `current_user:read` to be reusable. Check `list_complete` and `note` before treating an empty result as conclusive. Verification can stop even if discovery has no folders remaining.
 
 ## Recommended Design-to-Code Workflow
 

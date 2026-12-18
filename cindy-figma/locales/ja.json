@@ -45,7 +45,7 @@
       "description": "Cindy の確認ダイアログ後に Figma のコメントを完全削除します。結果不明時は figma_get_comments で状態を確認してください。"
     },
     "find_files": {
-      "description": "チーム ID または URL を指定し、api.figma.com でサブフォルダーも含めてファイル名とフォルダー名を検索します。確認済みのアカウントごとに名前・ID・日時をローカルに最長24時間キャッシュします。out_file で作業フォルダーに JSON を保存できます。"
+      "description": "チーム ID または URL を指定し、api.figma.com でサブフォルダーも含めてファイル名とフォルダー名を検索します。確認済みのアカウントごとに名前とフォルダー ID をローカルに最長24時間キャッシュします。結果を返す前にアクセス権を再確認します。out_file で作業フォルダーに JSON を保存できます。"
     },
     "export_nodes_json": {
       "description": "api.figma.com から非表示レイヤーとコンポーネント情報を含むノードの完全な JSON を取得し、ghost_call の最上位の save_dir に上書きせず保存します。大容量の場合は直接保存するため nodes_checked を確認してください。"

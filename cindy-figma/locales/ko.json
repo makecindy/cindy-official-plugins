@@ -45,7 +45,7 @@
       "description": "Cindy 삭제 확인 대화상자 승인 후 Figma 댓글을 영구 삭제합니다. 결과가 불확실할 때는 figma_get_comments로 먼저 확인하세요."
     },
     "find_files": {
-      "description": "팀 ID 또는 URL을 지정해 api.figma.com에서 하위 폴더까지 파일명과 폴더명을 검색합니다. 확인된 계정별로 이름, ID, 날짜를 로컬에 최대 24시간 저장합니다. out_file로 작업 폴더에 JSON을 저장할 수 있습니다."
+      "description": "팀 ID 또는 URL을 지정해 api.figma.com에서 하위 폴더까지 파일명과 폴더명을 검색합니다. 확인된 계정별로 이름과 폴더 ID를 로컬에 최대 24시간 저장합니다. 결과를 반환하기 전에 접근 권한을 다시 확인합니다. out_file로 작업 폴더에 JSON을 저장할 수 있습니다."
     },
     "export_nodes_json": {
       "description": "api.figma.com에서 숨긴 레이어와 컴포넌트 정보를 포함한 전체 노드 JSON을 받아 ghost_call 최상위 save_dir에 덮어쓰지 않고 저장합니다. 대용량 응답은 디스크에 직접 저장하므로 nodes_checked를 확인하세요."

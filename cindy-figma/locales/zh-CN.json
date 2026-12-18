@@ -45,7 +45,7 @@
       "description": "经 Cindy 危险操作确认弹窗后永久删除 Figma 评论。若返回不确定态，请先调用 figma_get_comments 核对远端状态再决定是否重试。"
     },
     "find_files": {
-      "description": "没有具体文件链接时，按文件名、文件夹名在指定的 Figma 团队及子文件夹内搜索。需要团队链接或 ID，会向 api.figma.com 发多次只读请求。核实账号后可在本机缓存名称、ID 和时间，最多 24 小时。可用 out_file 把结果写到任务工作目录。"
+      "description": "没有具体文件链接时，按文件名、文件夹名在指定的 Figma 团队及子文件夹内搜索。需要团队链接或 ID，会向 api.figma.com 发多次只读请求。核实账号后可在本机缓存名称和文件夹 ID，最多 24 小时。每次返回结果前会重新核对访问权限。可用 out_file 把结果写到任务工作目录。"
     },
     "export_nodes_json": {
       "description": "从 api.figma.com 导出节点的完整 JSON，保留隐藏图层和组件信息。通过 ghost_call 顶层 save_dir 指定保存目录，不覆盖同名文件。大文件直接存盘，nodes_checked=false 时需核对节点是否齐全。"

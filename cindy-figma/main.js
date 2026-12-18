@@ -1617,7 +1617,7 @@ async function figmaGetDevResources(args, callId) {
 }
 
 /* File discovery is scoped to the verified account and the explicitly chosen team.
- * Only names, IDs and dates enter the index; never store signed URLs or tokens. */
+ * Keep traversal and name hints only. Never return an entry from this index. */
 var SEARCH_CACHE = 'figma.folderIndex.v1';
 var lastIndex = null;
 
@@ -1628,11 +1628,10 @@ function readIndex(user, team, roots) {
     if (!index) index = JSON.parse(localStorage.getItem(SEARCH_CACHE));
   } catch (e) { /* Storage can be unavailable in a sandbox. */ }
   if (!index || index.user !== user || index.team !== team || index.roots !== roots ||
-      !(Date.now() - index.started < 86400000) || !Array.isArray(index.folders) || !Array.isArray(index.files)) return null;
-  // A resumed search must not mutate a concurrent caller's cursor or file list.
+      !(Date.now() - index.started < 86400000) || index.version !== 2 || !Array.isArray(index.folders)) return null;
+  // A resumed search must not mutate a concurrent caller's traversal state.
   return Object.assign({}, index, {
     folders: index.folders.map(function (folder) { return Object.assign({}, folder); }),
-    files: index.files.slice(),
   });
 }
 
@@ -1647,17 +1646,33 @@ function keepIndex(index) {
   }
 }
 
-function appendFolders(index, folders, parent, seen) {
-  for (var folder of folders) {
-    var id = folder && String(folder.id || '');
+function appendFolders(folders, entries, parent, seen) {
+  for (var entry of entries) {
+    var id = entry && String(entry.id || '');
     if (!isSafePathToken(id, 1, 64) || seen.has(id)) continue;
     seen.add(id);
-    index.folders.push({ id: id, path: parent + String(folder.name || id), file_count: null });
+    var path = (parent ? parent.path + ' / ' : '') + String(entry.name || id);
+    folders.push({ id: id, path: path, parent: parent && parent.id, names: null });
   }
 }
 
-function searchMatches(index, keyword) {
-  var terms = keyword.toLowerCase().split(/[\s,，、|]+/).filter(Boolean);
+// Use cached names only to select candidate folders. Include partial matches:
+// an exact match may have disappeared since the index was built.
+function searchPlan(folders, terms, firstPending) {
+  var files = new Set();
+  var children = new Set();
+  for (var i = folders.length - 1; i >= 0; i--) {
+    var folder = folders[i];
+    if (folder.names && (i >= firstPending || !terms.length || terms.some(function (term) {
+      return folder.path.toLowerCase().includes(term) ||
+        folder.names.some(function (name) { return name.includes(term); });
+    }))) files.add(folder.id);
+    if (folder.parent && (files.has(folder.id) || children.has(folder.id))) children.add(folder.parent);
+  }
+  return { files: files, children: children };
+}
+
+function searchMatches(index, terms) {
   if (!terms.length) return { folders: index.folders.slice(0, 200), more_folders: Math.max(0, index.folders.length - 200) };
   var matches = [];
   for (var file of index.files) {
@@ -1708,57 +1723,100 @@ async function findFiles(args, callId) {
   var index = args.refresh ? null : readIndex(user, team.id, signature);
   var cached = Boolean(index && index.next === index.folders.length);
   if (!index) {
-    index = { user: user, team: team.id, roots: signature, started: Date.now(), folders: [], files: [], next: 0, skipped: 0 };
-    appendFolders(index, top.data.folders, '', new Set());
+    index = { version: 2, user: user, team: team.id, roots: signature, started: Date.now(), folders: [], next: 0, skipped: 0 };
+    appendFolders(index.folders, top.data.folders, null, new Set());
   }
   var seen = new Set(index.folders.map(function (f) { return f.id; }));
   var start = Date.now();
   var lastProgress = 0;
   var issue;
-  // Resume at the precise request that stopped. Never issue another call after a rate limit.
-  while (index.next < index.folders.length) {
-    if (Date.now() - start > 120000) { issue = 'Search time budget reached.'; break; }
-    var folder = index.folders[index.next];
-    var base = '/folders/' + encodeURIComponent(folder.id);
+  var failure;
+  // Share listings and denials between discovery and verification for this call only.
+  // Never fall back to an older listing on denial, timeout or rate limiting.
+  var live = new Map();
+  async function listing(id, kind) {
+    var path = '/folders/' + encodeURIComponent(id) + '/' + kind;
+    if (live.has(path)) return live.get(path);
+    if (issue || failure) return null;
+    if (Date.now() - start > 120000) { issue = 'Search time budget reached.'; return null; }
     if (Date.now() - lastProgress >= 10000) {
       lastProgress = Date.now();
-      await cindy.send({ type: 'tool-progress', callId: callId, message: 'Reading Figma folder ' + (index.next + 1) + '/' + index.folders.length });
+      await cindy.send({ type: 'tool-progress', callId: callId, message: 'Checking Figma folders…' });
     }
-    if (folder.file_count === null) {
-      var files = await folderRequest(base + '/files');
-      if (!files.ok) {
-        if (files.scopeDenied || files.status === 401) return readFailure(files);
-        if (files.status === 403 || files.status === 404) { index.skipped++; index.next++; continue; }
-        issue = files.err;
-        break;
-      }
-      if (!files.data || !Array.isArray(files.data.files)) return fail('Invalid folder file list.', 'BAD_RESPONSE');
-      folder.file_count = 0;
-      for (var file of files.data.files) {
-        if (!file || !isSafePathToken(file.key, 1, 128)) continue;
-        index.files.push({ file_key: file.key, name: String(file.name || ''), folder: folder.path, last_modified: String(file.last_modified || '') });
-        folder.file_count++;
-      }
+    var res = await folderRequest(path);
+    if (!res.ok) {
+      if (res.scopeDenied || res.status === 401) failure = readFailure(res);
+      else if (res.status === 403 || res.status === 404) live.set(path, null);
+      else issue = res.err;
+      return null;
     }
-    var children = await folderRequest(base + '/folders');
-    if (children.ok) {
-      if (!children.data || !Array.isArray(children.data.folders)) return fail('Invalid subfolder list.', 'BAD_RESPONSE');
-      appendFolders(index, children.data.folders, folder.path + ' / ', seen);
-    } else if (children.scopeDenied || children.status === 401) return readFailure(children);
-    else if (children.status === 403 || children.status === 404) index.skipped++;
-    else { issue = children.err; break; }
+    if (!res.data || !Array.isArray(res.data[kind])) {
+      failure = fail('Invalid folder ' + kind + ' list.', 'BAD_RESPONSE');
+      return null;
+    }
+    var entries = res.data[kind];
+    if (kind === 'files') {
+      entries = entries.filter(function (f) { return f && isSafePathToken(f.key, 1, 128); }).map(function (f) {
+        return { file_key: f.key, name: String(f.name || ''), last_modified: String(f.last_modified || '') };
+      });
+    }
+    live.set(path, entries);
+    return entries;
+  }
+
+  // Advance unfinished discovery before spending requests on earlier results.
+  var firstPending = index.next;
+  while (index.next < index.folders.length) {
+    var folder = index.folders[index.next];
+    if (folder.names === null) {
+      var files = await listing(folder.id, 'files');
+      if (failure) return failure;
+      if (issue) break;
+      if (!files) { index.skipped++; index.next++; continue; }
+      folder.names = files.map(function (file) { return file.name.toLowerCase(); });
+    }
+    var children = await listing(folder.id, 'folders');
+    if (failure) return failure;
+    if (issue) break;
+    if (children) appendFolders(index.folders, children, folder, seen);
+    else index.skipped++;
     index.next++;
   }
   var storage = keepIndex(index);
+  var terms = keyword.toLowerCase().split(/[\s,，、|]+/).filter(Boolean);
+  var plan = searchPlan(index.folders, terms, firstPending);
+  var visible = { folders: [], files: [] };
+  var queue = [];
+  var visited = new Set();
+  var skipped = index.skipped;
+  // Start at the current team roots. A child is reachable only via its parent's
+  // live folder listing, even on resume or when the child itself is readable.
+  appendFolders(queue, top.data.folders, null, visited);
+  for (var current of queue) {
+    if (plan.files.has(current.id)) {
+      var listed = await listing(current.id, 'files');
+      if (failure) return failure;
+      if (listed) {
+        visible.folders.push({ id: current.id, path: current.path, file_count: listed.length });
+        for (var item of listed) visible.files.push(Object.assign({ folder: current.path }, item));
+      } else if (!issue) skipped++;
+    }
+    if (plan.children.has(current.id)) {
+      var subfolders = await listing(current.id, 'folders');
+      if (failure) return failure;
+      if (subfolders) appendFolders(queue, subfolders, current, visited);
+      else if (!issue) skipped++;
+    }
+  }
   var summary = {
     team_id: team.id, team: top.data.name, keyword: keyword,
-    folders_listed: index.next, files_listed: index.files.length, skipped: index.skipped,
-    list_complete: index.next === index.folders.length && !index.skipped,
+    folders_listed: visible.folders.length, files_listed: visible.files.length, skipped: skipped,
+    list_complete: !issue && index.next === index.folders.length && !skipped,
     remaining: index.folders.length - index.next, cached: cached, cache: storage,
     indexed_at: new Date(index.started).toISOString(),
     note: issue && (issue + (user ? ' Call again without refresh to resume.' : ' Enable current_user:read to resume a partial search.')),
   };
-  return deliverResult(Object.assign(summary, searchMatches(index, keyword)), args.out_file, callId);
+  return deliverResult(Object.assign(summary, searchMatches(visible, terms)), args.out_file, callId);
 }
 
 async function figmaListFiles(args, callId) {

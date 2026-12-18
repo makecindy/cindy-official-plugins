@@ -802,13 +802,16 @@ test('find_files searches nested folders, handles cycles, refreshes and isolates
   assert.equal(first.result.matches[0].link, 'https://www.figma.com/design/Account2');
   assert.equal(rt.fetchCalls.length, 6);
   assert.ok(rt.fetchCalls.every(r => r.callId === 'search' && r.method === 'GET'));
-  assert.doesNotMatch([...storage.values()].join(''), /private|example\.test/);
+  assert.doesNotMatch([...storage.values()].join(''), /private|example\.test|Account2|Welcome1|2026-05-01/);
   rt = createFigmaRuntime({ localStorage, respond });
   title = 'Changed';
   const cached = await rt.call('find_files', args);
   assert.equal(cached.result.cached, true);
-  assert.equal(rt.fetchCalls.length, 2);
-  assert.equal(cached.result.matches[0].name, 'Settings');
+  assert.deepEqual(rt.fetchCalls.map(r => new URL(r.url).pathname), [
+    '/v2/teams/42/folders', '/v1/me', '/v2/folders/10/folders', '/v2/folders/20/files',
+  ]);
+  assert.equal(cached.result.matches[0].name, 'Changed');
+  assert.equal(cached.result.partial_keywords, true);
   const updated = await rt.call('find_files', { ...args, refresh: true });
   assert.equal(updated.result.partial_keywords, true);
   assert.equal(updated.result.matches[0].name, 'Changed');
@@ -850,7 +853,125 @@ test('find_files resumes a partial index once after rate limiting and flags inac
   assert.equal(second.result.remaining, 0);
   assert.equal(second.result.list_complete, false);
   assert.equal(second.result.files_listed, 1);
-  assert.equal(rt.fetchCalls.filter(r => r.url.endsWith('/1/files')).length, 1);
+  assert.equal(rt.fetchCalls.filter(r => r.url.endsWith('/1/files')).length, 2);
+  assert.equal(second.result.matches[0].file_key, 'Example1');
+});
+
+test('find_files never returns cached file metadata or stale ancestor names after access changes', async () => {
+  let files = [{ key: 'PrivateKey', name: 'Draft private' }, { key: 'PublicKey', name: 'Draft public' }];
+  let child = 'Secret area';
+  let fileStatus = 200;
+  const rt = createFigmaRuntime({ respond: req => {
+    switch (new URL(req.url).pathname) {
+      case '/v1/me': return jsonReply({ id: 'same' });
+      case '/v2/teams/42/folders': return jsonReply({ folders: [{ id: '1', name: 'Root' }] });
+      case '/v2/folders/1/folders': return jsonReply({ folders: child ? [{ id: '2', name: child }] : [] });
+      case '/v2/folders/2/folders': return jsonReply({ folders: [{ id: '3', name: 'Nested' }] });
+      case '/v2/folders/3/folders': return jsonReply({ folders: [] });
+      case '/v2/folders/1/files':
+      case '/v2/folders/2/files': return jsonReply({ files: [] });
+      case '/v2/folders/3/files': return jsonReply({ files }, fileStatus);
+      default: throw new Error('Unexpected endpoint');
+    }
+  } });
+  const args = { team: '42', keyword: 'draft private' };
+  assert.equal((await rt.call('find_files', args)).result.matches[0].file_key, 'PrivateKey');
+  files = [{ key: 'PublicKey', name: 'Draft revised', last_modified: '2026-06-01' }];
+  child = 'Current area';
+  const fresh = await rt.call('find_files', args);
+  assert.equal(fresh.result.cached, true);
+  assert.equal(fresh.result.files_listed, 1);
+  assert.equal(fresh.result.match_count, 1);
+  assert.equal(fresh.result.partial_keywords, true);
+  assert.equal(fresh.result.matches[0].folder, 'Root / Current area / Nested');
+  assert.equal(fresh.result.matches[0].name, 'Draft revised');
+  assert.equal(fresh.result.matches[0].last_modified, '2026-06-01');
+  assert.doesNotMatch(JSON.stringify(fresh), /PrivateKey|Secret area|Draft private/);
+  for (const status of [403, 404, 429]) {
+    fileStatus = status;
+    const before = rt.fetchCalls.length;
+    const denied = await rt.call('find_files', args);
+    assert.equal(denied.result.match_count, 0);
+    assert.equal(denied.result.files_listed, 0);
+    assert.equal(denied.result.list_complete, false);
+    assert.doesNotMatch(JSON.stringify(denied), /PrivateKey|PublicKey|Secret area|Draft revised/);
+    if (status === 429) {
+      assert.match(denied.result.note, /429/);
+      assert.equal(rt.fetchCalls.slice(before).at(-1).url.endsWith('/3/files'), true);
+    }
+  }
+  fileStatus = 200;
+  child = null;
+  const before = rt.fetchCalls.length;
+  await rt.call('find_files', { ...args, out_file: 'results.json' });
+  const saved = JSON.parse(rt.workdirWrites.at(-1).content);
+  assert.deepEqual(saved.matches, []);
+  assert.equal(saved.files_listed, 0);
+  assert.ok(!rt.fetchCalls.slice(before).some(r => /folders\/[23]\//.test(r.url)));
+  const listing = await rt.call('find_files', { team: '42' });
+  assert.deepEqual(listing.result.folders, [{ id: '1', path: 'Root', file_count: 0 }]);
+  assert.doesNotMatch(JSON.stringify([saved, listing]), /Secret area|Current area|Nested|PrivateKey|PublicKey/);
+});
+
+test('find_files drops a denied ancestor before ranking live matches from other folders', async () => {
+  let denied = false;
+  const rt = createFigmaRuntime({ respond: req => {
+    switch (new URL(req.url).pathname) {
+      case '/v1/me': return jsonReply({ id: 'same' });
+      case '/v2/teams/42/folders': return jsonReply({ folders: [{ id: '1', name: 'Root' }, { id: '2', name: 'Other' }] });
+      case '/v2/folders/1/files': return jsonReply({ files: [] });
+      case '/v2/folders/1/folders': return denied ? jsonReply({}, 403) : jsonReply({ folders: [{ id: '3', name: 'Internal' }] });
+      case '/v2/folders/2/files': return jsonReply({ files: [{ key: 'SharedKey', name: 'Alpha' }] });
+      case '/v2/folders/3/files': return jsonReply({ files: [{ key: 'RestrictedKey', name: 'Alpha Beta' }] });
+      case '/v2/folders/2/folders':
+      case '/v2/folders/3/folders': return jsonReply({ folders: [] });
+      default: throw new Error('Unexpected endpoint');
+    }
+  } });
+  const args = { team: '42', keyword: 'alpha beta' };
+  assert.equal((await rt.call('find_files', args)).result.matches[0].file_key, 'RestrictedKey');
+  denied = true;
+  const before = rt.fetchCalls.length;
+  const result = (await rt.call('find_files', args)).result;
+  assert.equal(result.list_complete, false);
+  assert.equal(result.skipped, 1);
+  assert.equal(result.partial_keywords, true);
+  assert.deepEqual(result.matches.map(m => m.file_key), ['SharedKey']);
+  const listing = (await rt.call('find_files', { team: '42' })).result;
+  assert.deepEqual(listing.folders.map(f => f.id), ['1', '2']);
+  assert.doesNotMatch(JSON.stringify([result, listing]), /RestrictedKey|Internal|Alpha Beta/);
+  assert.ok(!rt.fetchCalls.slice(before).some(r => r.url.includes('/folders/3/')));
+});
+
+test('find_files rechecks cached results after a partial scan and stops on failed verification', async () => {
+  let phase = 0;
+  const rt = createFigmaRuntime({ respond: req => {
+    switch (new URL(req.url).pathname) {
+      case '/v1/me': return jsonReply({ id: 'same' });
+      case '/v2/teams/42/folders': return jsonReply({ folders: [{ id: '1', name: 'Root' }] });
+      case '/v2/folders/1/files': return jsonReply({ files: phase ? [] : [{ key: 'OldKey', name: 'Match old' }] });
+      case '/v2/folders/1/folders': return phase === 2 ? jsonReply({}, 429) : jsonReply({ folders: [{ id: '2', name: 'Child' }] });
+      case '/v2/folders/2/files': return phase ? jsonReply({ files: [{ key: 'NewKey', name: 'Match new' }] }) : jsonReply({}, 429);
+      case '/v2/folders/2/folders': return jsonReply({ folders: [] });
+      default: throw new Error('Unexpected endpoint');
+    }
+  } });
+  const args = { team: '42', keyword: 'match' };
+  const partial = await rt.call('find_files', args);
+  assert.equal(partial.result.remaining, 1);
+  assert.equal(partial.result.matches[0].file_key, 'OldKey');
+  phase = 1;
+  const resumed = await rt.call('find_files', args);
+  assert.equal(resumed.result.list_complete, true);
+  assert.deepEqual(resumed.result.matches.map(m => m.file_key), ['NewKey']);
+  assert.doesNotMatch(JSON.stringify(resumed), /OldKey|Match old/);
+  phase = 2;
+  const limited = await rt.call('find_files', args);
+  assert.equal(limited.result.list_complete, false);
+  assert.match(limited.result.note, /429/);
+  assert.equal(rt.fetchCalls.at(-1).url.endsWith('/1/folders'), true);
+  assert.deepEqual(limited.result.matches, []);
+  assert.doesNotMatch(JSON.stringify(limited), /OldKey|NewKey|Child/);
 });
 
 test('layer details retain source component keys and use relative positions with an explicit tree budget', async () => {
