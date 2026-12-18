@@ -6,9 +6,9 @@
   "description": "Build, preview at TapTap Play review sizes, self-check with the taptap-play CLI, publish without Git, share test links, manage versions, follow recommendation reviews item by item, and read player comments and play data for your games.",
   "icon": "assets/icon.png",
   "whenToUse": "Create, preview, check, publish and manage TapTap Play games, covers, versions, recommendations, comments and stats. Manage TapTap Play review servers as a repository administrator.",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "author": "zqchris",
-  "releaseNotes": "Choose a cover draft by voice or text, on the card, or in Studio. A decision only applies to the draft you chose.",
+  "releaseNotes": "Upload a test build or submit it for review with one confirmation. You can still submit any checked version later.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
@@ -231,7 +231,7 @@
     },
     {
       "name": "publish_game",
-      "description": "Upload a test build only. This leaves the live build and review unchanged. Publish the game folder to TapTap Play without Git: uploads changed files, waits for the red-line check, and shows authorization, creator-terms or publish cards as needed. The result has the version's test link (testBuild: anyone with the link can play this exact version, without waiting for a recommendation review) and a short note on the last local self-check, which is advice only and never blocks. Call it only when the author asks to publish, after they played the preview (or when fixing a review with auto-fix on). Publishing is not applying for recommendation.",
+      "description": "By default, upload a test build without changing the live build or any review. Only when the author also requests review, set submitForReview to true to show one confirmation after checks pass. Publish the game folder to TapTap Play without Git: uploads changed files, waits for the red-line check, and shows authorization, creator-terms or publish cards as needed. The result has the version's test link (testBuild: anyone with the link can play this exact version, without waiting for a recommendation review) and a short note on the last local self-check, which is advice only and never blocks. Call it only when the author asks to publish, after they played the preview (or when fixing a review with auto-fix on). Wait for confirmation and do not apply a second time.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -259,6 +259,11 @@
             "type": "boolean",
             "title": "Auto Follow",
             "description": "If the game has a recommendation or update review in progress, keep following it with the new version (default true)."
+          },
+          "submitForReview": {
+            "type": "boolean",
+            "title": "Submit for review",
+            "description": "Only when the author asks. Show one confirmation for release and recommendation, or update review for a recommended game. Cancel keeps the test build."
           }
         }
       }
@@ -463,6 +468,11 @@
             "type": "integer",
             "title": "Wait (seconds)",
             "description": "recommend_status: wait up to this long (max 600) while the review is queued or running; returns as soon as there is something to act on."
+          },
+          "submitForReview": {
+            "type": "boolean",
+            "title": "Submit for review",
+            "description": "Only when the author asks. Show one confirmation for release and recommendation, or update review for a recommended game. Cancel keeps the test build."
           }
         },
         "required": [

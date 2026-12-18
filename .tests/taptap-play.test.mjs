@@ -899,10 +899,12 @@ test('铁甲车队在 Studio 可恢复 SDK 存档，真人触感进入面板', {
       x: layout.cx + layout.width / 2 - 80 * layout.ui,
       y: layout.cy + layout.height / 2 - 35 * layout.ui,
     }));
-    await frame.locator('canvas').click({ position: boost });
+    // The optional 3D background is a second canvas with pointer events disabled.
+    const controls = frame.locator('canvas:not(#world3d)');
+    await controls.click({ position: boost });
     await frame.waitForFunction(() => state.steam < 100);
     await tab.locator('#hapticList .row:not(.warn)').filter({ hasText: 'impact' }).first().waitFor();
-    await frame.locator('canvas').press('p');
+    await controls.press('p');
     await tab.waitForFunction(() => {
       const saved = JSON.parse(document.querySelector('#saveEditor').value || 'null');
       return JSON.parse(saved?.['iron-convoy.1'] || 'null')?.run?.steam < 100;
@@ -1546,14 +1548,14 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false } =
       return { release, sending };
     },
     store: F.createStore(path.join(tmp, 'follow')),
-    publish(callId, { check = 'pending', live = false, game = {}, report, sessionId = 'sess', autoFollow } = {}) {
+    publish(callId, { check = 'pending', live = false, game = {}, report, sessionId = 'sess', autoFollow, submitForReview } = {}) {
       published = {
         ok: true, gameDir, files: 6,
         game: { id: GID, title: '弹射球星', url: 'https://play.example/g/u-abcdefghjk', live: live ? 's2' : 's1', ...game },
         snapshot: { id: 's2', check, live, ...(report ? { report } : {}) },
         testBuild: { snapshot: 's2', url: 'https://play.example/playtest.html#t-s2', expiresAt: '2026-12-24T00:00:00Z' },
       };
-      return call('publish_game', callId, { autoFollow }, sessionId);
+      return call('publish_game', callId, { autoFollow, submitForReview }, sessionId);
     },
     call,
     click: (callId, actionId, extra = {}) => dispatch({ type: 'event', name: 'card-action', callId, actionId, sessionId: 'sess', ...extra }),
@@ -1967,6 +1969,19 @@ test('较早的作品卡发送已开始时，结束状态在它之后送达', as
   } finally { release(); await h.close(); }
 });
 
+test('copy and open on a submitted update use the candidate link, not the recommended build', async () => {
+  const h = followHarness();
+  try {
+    const url = 'https://play.example/g/abc234-game';
+    const latestUrl = 'https://play.example/p/abc234-game';
+    await h.publish('pub', { check: 'passed', autoFollow: false, game: { recommended: true, url, latestUrl, candidate: { snapshot: 's2' } } });
+    const html = h.card('pub').html;
+    assert.ok(html.includes(`data-ghost-copy-link="${latestUrl}"`));
+    assert.ok(html.includes(`href="${latestUrl}" aria-label="`));
+    assert.ok(!html.includes(url));
+  } finally { await h.close(); }
+});
+
 test('a checked trial finishes independently of an earlier update review', () => {
   const game = { canRelease: true, live: 'v1', recommended: true, candidate: { snapshot: 'v2' } };
   const st = { game, latest: { id: 'v3', check: 'passed' }, testBuild: { snapshot: 'v3', url: 'https://example.org/test', expiresAt: null } };
@@ -1979,7 +1994,10 @@ test('a checked trial finishes independently of an earlier update review', () =>
   assert.equal(obs.testNoExpiry, true);
   assert.equal(F.observe({ ...st, testBuild: { ...st.testBuild, expiresAt: '2027-01-01T00:00:00Z' } }, rv).testNoExpiry, false);
   assert.equal(F.decide(obs, null, {}).wake, 'report');
+  game.latestUrl = 'https://play.example/p/abc234-game';
+  assert.equal(F.observe(st, rv).candidateUrl, null);
   assert.equal(F.observe(st, rv, 'v2').phase, 'reviewing');
+  assert.equal(F.observe(st, rv, 'v2').candidateUrl, game.latestUrl);
   game.live = 'v2';
   assert.equal(F.observe(st, null, 'v2').phase, 'approved');
 });
@@ -2085,17 +2103,85 @@ test('release needs the author card click, binds the preview and never retries a
   const click = actionId => dispatch({ type: 'event', name: 'card-action', actionId, callId: 'release' });
   const card = () => messages.filter(msg => msg.type === 'card-update').at(-1).html;
   await call();
-  assert.match(card(), /confirm_release/);
+  const confirmId = card().match(/data-ghost-action="(confirm_submit:review:[^"]+)"/)[1];
   assert.match(card(), /12345678/);
   assert.equal(requests[0].confirm, undefined);
   await click('cancel_release');
-  await click('confirm_release');
+  await click(confirmId);
   assert.equal(requests.length, 1);
   await click('release:' + snapshot);
-  await click('confirm_release');
-  await click('confirm_release');
+  await click(confirmId);
+  await click(confirmId);
   assert.equal(requests.length, 3);
   assert.equal(requests[2].confirm, snapshot);
   assert.deepEqual(JSON.parse(requests[2].expected), effect);
-  assert.doesNotMatch(card(), /confirm_release/);
+  assert.doesNotMatch(card(), /confirm_submit:/);
+});
+
+test('update and submit: one confirmation for this exact trial, cancellation keeps it playable, no second apply', async () => {
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const messages = [], writes = [];
+  const id = 'abcdef0123456789abcd';
+  const game = { id: 'u-1234567890', title: 'Trial', status: 'draft', canRelease: true, canReleaseAndApply: true };
+  const effect = { game: game.id, snapshot: id, base: null, candidate: null, review: false, apply: true };
+  let dispatch;
+  const cindy = {
+    request: strictHostRequest,
+    send: async msg => { messages.push(msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method, params }) => {
+      if (method === 'game/publish') return { ok: true, result: { ok: true, game, gameDir: '/workspace',
+        snapshot: { id, check: 'passed' }, testBuild: { snapshot: id, url: 'https://play.taptap.com/playtest#abc' },
+        ...(params.submitForReview ? { releasePreview: effect } : {}) } };
+      if (method !== 'game/manage') return { ok: true, result: {} };
+      if (!params.confirm) {
+        assert.equal(params.submitForReview, true);
+        return { ok: true, result: { ok: true, preview: true, game, effect } };
+      }
+      writes.push(params);
+      return { ok: true, result: { ok: true, applied: true, mode: 'live', released: id, dir: '/workspace',
+        game: { ...game, status: 'live', live: id, application: { status: 'queued', snapshot: id } } } };
+    } },
+  };
+  vm.runInNewContext(plugin, { cindy });
+  const publish = submitForReview => dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'trial',
+    args: { submitForReview, autoFollow: false, session_context: localSessionContext() } });
+  const click = actionId => dispatch({ type: 'event', name: 'card-action', actionId, callId: 'trial' });
+  const card = () => messages.filter(msg => msg.type === 'card-update').at(-1).html;
+  await publish(false);
+  assert.match(card(), /apply_release:/);
+  assert.doesNotMatch(card(), /confirm_submit:/);
+  await click('apply_release:' + id);
+  assert.match(card(), /confirm_submit:apply:/);
+  await click('cancel_release');
+  assert.match(card(), /playtest#abc/);
+  await publish(true);
+  const confirm = card().match(/data-ghost-action="(confirm_submit:apply:[^"]+)"/)[1];
+  await click('confirm_release');
+  await click(confirm.replace(id, '0'.repeat(20)));
+  assert.equal(writes.length, 0);
+  await click(confirm);
+  await click(confirm);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].submitForReview, true);
+  assert.equal(writes[0].confirm, id);
+  assert.deepEqual(JSON.parse(writes[0].expected), effect);
+  assert.match(card(), /推荐评审排队中|Review queued/);
+  assert.doesNotMatch(card(), /apply_recommend|confirm_submit:/);
+});
+
+test('delayed check offers confirmation only for the exact upload the author asked to submit', async () => {
+  for (const same of [true, false]) {
+    const h = followHarness();
+    try {
+      await h.publish('pub', { submitForReview: true });
+      const status = st('passed', { game: { canRelease: true, canReleaseAndApply: true } });
+      if (!same) status.latest.id = 's3';
+      h.setStatus(status);
+      const r = await h.call('manage_game', 'ready', { action: 'follow_status' });
+      assert.equal(r.result.phase, 'test_ready');
+      assert.equal(h.card('ready').html.includes('confirm_submit:apply:s2:'), same);
+      assert.doesNotMatch(h.card('ready').html, /confirm_submit:apply:s3:/);
+    } finally { await h.close(); }
+  }
 });

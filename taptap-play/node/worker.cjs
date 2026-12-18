@@ -1158,6 +1158,7 @@ async function handlePublish(params) {
   const key = fs.realpathSync(gameDir);
   const waitSec = Math.min(180, Math.max(0, Number(params.waitSeconds ?? 60)));
   const args = ['publish', '.', '--wait', String(waitSec)];
+  if (params.submitForReview === true) args.push('--submit-review');
   if (params.force) args.push('--force');
   const timeoutMs = (waitSec + 45) * 1000;
   const res = await runProjectCli(args, { cwd: key, server: params.server, timeoutMs }, 325000, timeoutMs);
@@ -1240,6 +1241,7 @@ async function handleManage(params) {
     case 'release': {
       const snap = snapArg(params.snapshot);
       args = ['release', snap, '--dir', '.'];
+      if (params.submitForReview === true) args.push('--submit-review');
       if (params.confirm) {
         if (params.confirm !== snap || !params.expected) throw new Error('请重新预览发布影响');
         args.push('--confirm', snap, '--expected', params.expected);
