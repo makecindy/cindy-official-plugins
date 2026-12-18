@@ -355,6 +355,21 @@ function installV1(dir) {
   return {command, configPath, register, receiver: path.join(dir, 'example/receiver.mjs')};
 }
 
+function traceV1(dir) {
+  const traceFile = path.join(dir, 'receipts.jsonl');
+  // Observe the v1 program's actual decision, including a deduplicated null action.
+  fs.writeFileSync(path.join(dir, 'trace.cjs'), `
+    if (require('node:path').basename(process.argv[1]) === 'receiver.mjs') {
+      const log = console.log;
+      console.log = line => {
+        require('node:fs').appendFileSync(${JSON.stringify(traceFile)}, line + '\\n');
+        log(line);
+      };
+    }
+  `);
+  return () => fs.existsSync(traceFile) ? fs.readFileSync(traceFile, 'utf8').trim().split('\n').map(JSON.parse) : [];
+}
+
 function seedCompleted(receiver, file, turnId = new Date(start).toISOString()) {
   const seed = {v: 1, hook_event_name: 'SelectedSessionChanged', kind: 'snapshot',
     session_id: 'A', revision: 80, selectionSeq: 40, turnId, state: 'running'};
@@ -384,17 +399,7 @@ for (const mode of ['published v1', 'bundled receiver', 'published v1 with a dam
       if (legacy) {
         ({receiver, configPath} = installV1(dir));
       }
-      const traceFile = path.join(dir, 'receipts.jsonl');
-      // Observe the v1 program's actual decision, including a deduplicated null action.
-      fs.writeFileSync(path.join(dir, 'trace.cjs'), `
-        if (require('node:path').basename(process.argv[1]) === 'receiver.mjs') {
-          const log = console.log;
-          console.log = line => {
-            require('node:fs').appendFileSync(${JSON.stringify(traceFile)}, line + '\\n');
-            log(line);
-          };
-        }
-      `);
+      const receipts = traceV1(dir);
       const oldId = new Date(start).toISOString();
       const before = seedCompleted(receiver, stateFile);
       if (legacy) assert.equal(JSON.parse(before).action, 'complete');
@@ -448,8 +453,7 @@ for (const mode of ['published v1', 'bundled receiver', 'published v1 with a dam
       assert.deepEqual(actions, ['start']);
       assert.deepEqual([view().foreground, view().state], ['A', 'running']);
       if (legacy) {
-        const receipts = fs.readFileSync(traceFile, 'utf8').trim().split('\n').map(JSON.parse);
-        assert.deepEqual(receipts.map(r => r.action).filter(Boolean), sampleFirst ? [] : ['start']);
+        assert.deepEqual(receipts().map(r => r.action).filter(Boolean), sampleFirst ? [] : ['start']);
       }
       if (scoped) {
         assert.deepEqual(fs.readFileSync(builtin), damage);
@@ -608,6 +612,33 @@ for (const turnId of [new Date(start).toISOString(), '4']) {
   });
 }
 
+
+test('an opaque v1 turn cannot authorize replay after a first upgrade or restart', async t => {
+  const f = await damagedV1(t, 'turn-73');
+  const receipts = traceV1(f.dir);
+  const original = fs.readFileSync(f.file);
+  for (let boot = 0; boot < 2; boot++) {
+    const worker = openWorker(t, f.dir);
+    const storage = new Map();
+    const page = await openPage({configPath: f.configPath, request: worker.request, storage,
+      runtime: {started_at: undefined, turn_generation: 4}});
+    await page.select('A');
+    await page.notify('completed', start + 10);
+    await page.notify('completed', start + 10);
+    await page.reload({confirmRestoredState: true});
+    assert.deepEqual(receipts().map(r => r.action).filter(Boolean), []);
+    assert.deepEqual(page.changes(), []);
+    const status = await page.status();
+    assert.deepEqual([status.counterStatus.source, status.selected, status.taskCount], ['observation-only', 'A', 1]);
+    assert.equal(page.packets.length, 0);
+    assert.equal(storage.has('revision-high') || storage.has('selection-seq'), false);
+    assert.equal(fs.existsSync(f.ledger), false);
+    assert.deepEqual(fs.readFileSync(f.file), original);
+    assert.deepEqual(fs.readFileSync(f.builtin), f.damage);
+    assert.deepEqual(fs.readFileSync(f.builtin + '.pre-ledger-corrupt'), f.damage);
+    await worker.stop();
+  }
+});
 
 test('restarting rejects a rollback or a contradictory v1 checkpoint even when both counters are positive', async t => {
   const f = await damagedV1(t);

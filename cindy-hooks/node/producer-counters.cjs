@@ -206,6 +206,26 @@ async function readV1Checkpoint(previous) {
   return { ...state, sessions };
 }
 
+// Counter continuity alone cannot tell whether a host observation belongs to
+// an opaque public turn (e.g. turn-73 after a reused generation). Only the
+// producer's durable cursor can link that ID back to a host generation/start.
+function checkTurnEvidence(rows, cursors) {
+  const saved = new Map(cursors);
+  for (const [key, row] of rows) {
+    const view = row.withdrawnTerminal ?? row;
+    if (view.state === 'unknown') continue;
+    const gen = Number(view.turnId);
+    const time = Date.parse(view.turnId);
+    if ((count(gen) && String(gen) === view.turnId) ||
+        (Number.isFinite(time) && new Date(time).toISOString() === view.turnId)) continue;
+    const cursor = saved.get(key);
+    if (cursor?.lastTurn.id !== view.turnId ||
+        (cursor.lastTurn.terminal ?? null) !== (terminal.has(view.state) ? view.state : null) ||
+        (cursor.confirmed && (cursor.confirmed.id !== view.turnId || cursor.confirmed.state !== view.state)))
+      fail('COUNTER_RECEIVER_CORRUPT');
+  }
+}
+
 function mergeReceiverRows(builtin, legacy) {
   const rows = new Map(builtin?.sessions);
   // With no Web cursor the built-in receiver can still corroborate a terminal
@@ -259,6 +279,7 @@ async function openProducer(params) {
     const scope = !v1Only && registration ? await publishedV1Scope(registration) : 'none';
     const legacy = v1Only ? await scopedEvidence(registration, previous?.v1Checkpoint) :
       scope === 'none' ? null : await readPublishedV1();
+    if (v1Only) checkTurnEvidence(legacy.sessions, previous?.cursors);
     const receiverSessions = mergeReceiverRows(receiver, legacy);
     const ledger = {
       schemaVersion: v1Only ? 2 : 1, producerId: randomUUID(),
