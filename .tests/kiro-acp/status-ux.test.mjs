@@ -28,7 +28,7 @@ function tick(ms = 0) {
 }
 
 /** Loads main.js in a vm with stubbed host APIs and returns a driver. */
-async function loadMain({ detect, listModels, kv } = {}) {
+async function loadMain({ detect, listModels, usageDetail, kv } = {}) {
   const { FakeChannel, instances } = makeChannelClass();
   const publishes = [];
   const fetchCalls = [];
@@ -53,8 +53,9 @@ async function loadMain({ detect, listModels, kv } = {}) {
       request: () => Promise.resolve({ ok: true, context: { locale: 'en' } }),
       node: {
         request: (request) => {
-          if (request.method === 'detect') return Promise.resolve({ ok: true, result: detect });
+          if (request.method === 'detect') return Promise.resolve({ ok: true, result: typeof detect === 'function' ? detect() : detect });
           if (request.method === 'listModels') return listModels;
+          if (request.method === 'usageDetail' && usageDetail) return usageDetail();
           return Promise.resolve({ ok: false });
         },
       },
@@ -79,6 +80,16 @@ async function loadMain({ detect, listModels, kv } = {}) {
         await tick(5);
       }
       throw new Error('detect-result not received');
+    },
+    async usageRequest(reqId) {
+      channel.deliver({ type: 'usage-request', reqId, force: true });
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline) {
+        const result = channel.posted.find((m) => m.type === 'usage-result' && m.reqId === reqId);
+        if (result) return result;
+        await tick(5);
+      }
+      throw new Error('usage-result not received');
     },
     snapshots() {
       return channel.posted.filter((m) => m.type === 'snapshot-updated').map((m) => m.snapshot);
@@ -182,6 +193,33 @@ test('main.js keeps cached models across a restart instead of showing an empty p
   assert.deepEqual(driver.publishes.at(-1).harnesses[0].models.map((m) => m.id), ['kimi-k3']);
 });
 
+test('main.js clears quota and ignores an older account response after detection changes', async () => {
+  let account = AVAILABLE;
+  let nextUsage = Promise.resolve({ ok: true, result: { ok: true, detail: { plan: 'KIRO PRO' } } });
+  const driver = await loadMain({
+    detect: () => account,
+    listModels: Promise.resolve({ ok: true, result: { supported: true, models: [] } }),
+    usageDetail: () => nextUsage,
+  });
+  const first = await driver.usageRequest('usage-a');
+  assert.equal(first.snapshot.usageDetail.detail.plan, 'KIRO PRO');
+
+  let finishOld;
+  nextUsage = new Promise((resolve) => { finishOld = resolve; });
+  const old = driver.usageRequest('usage-old');
+  await tick(5);
+  account = { ...AVAILABLE, auth: { ...AVAILABLE.auth, identity: 'other@example.test' } };
+  const switched = await driver.detectRequest('detect-b', false);
+  assert.equal(switched.usageDetail, null);
+  nextUsage = Promise.resolve({ ok: true, result: { ok: true, detail: { plan: 'KIRO FREE' } } });
+  const fresh = await driver.usageRequest('usage-b');
+  assert.equal(fresh.snapshot.usageDetail.detail.plan, 'KIRO FREE');
+  finishOld({ ok: true, result: { ok: true, detail: { plan: 'KIRO PRO' } } });
+  const delayed = await old;
+  assert.equal(delayed.snapshot.usageDetail.detail.plan, 'KIRO FREE');
+  assert.equal(delayed.usageDetail.detail.plan, 'KIRO FREE');
+});
+
 class FakeElement {
   constructor(id) {
     this.id = id;
@@ -237,6 +275,12 @@ async function loadSettings() {
     BroadcastChannel: class extends FakeChannel {
       postMessage(message) {
         posted.push(message);
+        if (message.type === 'usage-request') {
+          setTimeout(() => {
+            this.deliver({ type: 'usage-ack', reqId: message.reqId });
+            this.deliver({ type: 'usage-result', reqId: message.reqId, usageDetail: { ok: false } });
+          }, 1);
+        }
         if (message.type === 'detect-request') {
           detectRequests.push(message);
           setTimeout(() => {

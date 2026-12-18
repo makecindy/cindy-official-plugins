@@ -60,6 +60,14 @@ test('parseWhoamiOutput distinguishes signed-in, signed-out, and unknown', () =>
     resolveKiro.parseWhoamiOutput('Logged in as alice@example.test\nRegion: us-east-1', '', 0),
     { state: 'signed-in', method: 'cli', identity: 'Logged in as alice@example.test' },
   );
+  assert.deepEqual(
+    resolveKiro.parseWhoamiOutput('{"provider":"BuilderId","profile":"default"}', '', 0),
+    { state: 'signed-in', method: 'cli' },
+  );
+  assert.deepEqual(
+    resolveKiro.parseWhoamiOutput('Logged in with AWS Builder ID', '', 0),
+    { state: 'signed-in', method: 'cli' },
+  );
   assert.equal(
     resolveKiro.parseWhoamiOutput('', 'unexpected crash', 2).state,
     'unknown',

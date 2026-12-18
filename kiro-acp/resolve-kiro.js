@@ -439,14 +439,11 @@ function parseWhoamiOutput(stdout, stderr, exitCode) {
     }
     const account = parsed.account && typeof parsed.account === 'object' ? parsed.account : null;
     const identity = cleanText(
-      (account && (account.email || account.username || account.name || account.user || account.label || account.provider))
-      || (typeof parsed.account === 'string' ? parsed.account : undefined)
+      (account && (account.email || account.username || account.user))
       || parsed.email
       || parsed.username
       || parsed.user
-      || parsed.identity
-      || parsed.profile
-      || parsed.provider,
+      || parsed.identity,
       120,
     );
     if (exitCode === 0) {
@@ -461,7 +458,10 @@ function parseWhoamiOutput(stdout, stderr, exitCode) {
     return { state: 'signed-in', method: 'cli' };
   }
   const firstLine = cleanText(stdout.split('\n').find((line) => line.trim()), 120);
-  return { state: 'signed-in', method: 'cli', ...(firstLine ? { identity: firstLine } : {}) };
+  // A login method or profile label is not an account identity. Only accept
+  // an explicit email in legacy text output; other successful logins still work.
+  const hasIdentity = firstLine && /^(?:Logged in as\s+)?[^\s@]+@[^\s@]+$/i.test(firstLine);
+  return { state: 'signed-in', method: 'cli', ...(hasIdentity ? { identity: firstLine } : {}) };
 }
 
 async function probeAuthStatus(kiroPath, options) {

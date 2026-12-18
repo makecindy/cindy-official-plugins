@@ -307,8 +307,8 @@
     }
     el.usageSection.hidden = false;
     var c = t();
-    if (snap && snap.usageDetail && typeof snap.usageDetail === 'object') {
-      lastUsageDetail = snap.usageDetail;
+    if (snap && Object.prototype.hasOwnProperty.call(snap, 'usageDetail')) {
+      lastUsageDetail = snap.usageDetail || null;
     }
 
     var state = lastUsageDetail;
@@ -524,7 +524,8 @@
       el.pathInput.value = res.path;
     }
     renderUsage(snap);
-    if (res && res.available && !autoUsageRequested && (!snap.usageDetail || !snap.usageDetail.ok)) {
+    if (snap.usageDetail === null) autoUsageRequested = false;
+    if (res && res.available && !usageBusy && !autoUsageRequested && (!snap.usageDetail || !snap.usageDetail.ok)) {
       autoUsageRequested = true;
       refreshUsage(false);
     }
@@ -653,7 +654,9 @@
           ok: false,
           error: 'timeout',
           message: t().errTimeout,
-          ...(lastUsageDetail && lastUsageDetail.detail ? { detail: lastUsageDetail.detail, usage: lastUsageDetail.usage || null, stale: true } : {}),
+          // A transport timeout cannot establish that the old account is still active.
+          usage: null,
+          detail: null,
         };
       }
       if (data && data.snapshot) {
@@ -661,7 +664,7 @@
       } else if (lastSnapshot && typeof lastSnapshot === 'object') {
         lastSnapshot = Object.assign({}, lastSnapshot, { usageDetail: lastUsageDetail });
       }
-      renderUsage(lastSnapshot);
+      renderSnapshot(lastSnapshot);
     });
   }
 
