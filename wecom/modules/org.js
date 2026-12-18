@@ -8,7 +8,10 @@
 // mean "no org bot". A lookup that fails (timeout, 5xx, malformed answer) keeps
 // the last answer for the organization, saved on disk, so a shared bot that was
 // identified once stays protected across cache expiry and restarts.
+// Newer hosts name the discovery service for their environment and say whether
+// this computer is linked to the organization bot; older hosts keep the fixed URL.
 const ORG_DISCOVER_URL = 'https://feishu-hook.cindy.app/wecom/plugin/discover';
+const ORG_DISCOVER_HOSTS = new Set(['feishu-hook.cindy.app', 'feishu-hook-dev.cindy.com.cn']);
 const ORG_DISCOVERY_PATH = 'org/discovery.json';
 const ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const ORG_FINGERPRINT = /^[a-f0-9]{64}$/;
@@ -41,11 +44,51 @@ async function currentOrganizationId() {
   } catch { return null; }
 }
 
+// Only a known Cindy discovery endpoint is accepted from the host.
+function orgDiscoverUrl(value) {
+  if (typeof value !== 'string' || value.length > 256) return '';
+  try {
+    const url = new URL(value);
+    const exact = url.protocol === 'https:' && !url.username && !url.password && !url.port && !url.search &&
+      !url.hash && url.pathname === '/wecom/plugin/discover' && ORG_DISCOVER_HOSTS.has(url.hostname);
+    return exact ? url.href : '';
+  } catch { return ''; }
+}
+
+// The host's view of the organization WeCom bot on this computer, or null on older hosts.
+async function hostOrgIm() {
+  let result;
+  try { result = await cindy.request({ kind: 'org-im-status', provider: 'wecom' }); } catch { return null; }
+  if (!object(result) || result.ok !== true) return null;
+  return {
+    discoverUrl: orgDiscoverUrl(result.discoverUrl),
+    enabled: result.enabled === true,
+    linked: result.linked === true,
+    botName: orgLabel(result.botName),
+  };
+}
+
+// What the settings page shows; older hosts add nothing.
+function orgImView(im) {
+  return im ? { im: { enabled: im.enabled, linked: im.linked, botName: im.botName } } : {};
+}
+
+// The settings page asks the host to open its "WeCom (Organization)" card.
+// connect: Cindy's settings card generates and copies a link code as soon as it opens.
+async function openOrgImSettings({ connect = false } = {}) {
+  let result;
+  try {
+    result = await cindy.request({ kind: 'open-org-im-settings', provider: 'wecom', ...(connect ? { intent: 'connect' } : {}) });
+  } catch { result = null; }
+  if (object(result) && result.ok === true) return { opened: true };
+  throw problem(result?.errorCode === 'PERMISSION_DENIED' ? 'PERMISSION_DENIED' : 'UNSUPPORTED_CAPABILITY', '');
+}
+
 // The organization's bots as the service stated them, or null when this lookup could not tell.
-async function queryOrgBots(orgId) {
+async function queryOrgBots(orgId, url) {
   try {
     const response = await cindy.fetch({
-      url: ORG_DISCOVER_URL, method: 'GET', auth: 'none', headers: { 'X-Cindy-Org-Id': orgId }, timeoutMs: 8000,
+      url, method: 'GET', auth: 'none', headers: { 'X-Cindy-Org-Id': orgId }, timeoutMs: 8000,
     });
     if (response?.ok && response.status === 200) {
       const data = typeof response.body === 'string' && response.body.length <= ORG_BODY_LIMIT ? jsonBody(response.body) : null;
@@ -85,14 +128,16 @@ async function lastOrgBots(orgId) {
   return stored && (orgId === null || stored.orgId === orgId) ? stored.orgs : [];
 }
 
-async function discoverOrgBots(refresh = false) {
+// `im` is the host status the caller already read; undefined reads it here.
+async function discoverOrgBots(refresh = false, im) {
   if (!refresh && orgCache && Date.now() - orgCache.at < orgCache.ttl) return orgCache.orgs;
   const orgId = await currentOrganizationId();
   let orgs = [];
   let ttl = ORG_RETRY_MS;
   let cacheOrgId = orgId;
   if (orgId) {
-    const stated = await queryOrgBots(orgId);
+    const host = im === undefined ? await hostOrgIm() : im;
+    const stated = await queryOrgBots(orgId, host?.discoverUrl || ORG_DISCOVER_URL);
     if (stated) {
       await rememberOrgBots(orgId, stated);
       orgs = stated;

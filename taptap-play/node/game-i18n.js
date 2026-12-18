@@ -567,11 +567,18 @@
       return interpolate(val, params);
     }
 
+    var numFormats = new Map();
     function fmtNum(n, fmtOpts) {
       var num = Number(n);
       if (!Number.isFinite(num)) return String(n ?? '');
       try {
-        return new Intl.NumberFormat(currentLang, fmtOpts).format(num);
+        var key = currentLang + JSON.stringify(fmtOpts);
+        var fmt = numFormats.get(key);
+        if (fmt) numFormats.delete(key);
+        else fmt = new Intl.NumberFormat(currentLang, fmtOpts);
+        numFormats.set(key, fmt);
+        if (numFormats.size > 16) numFormats.delete(numFormats.keys().next().value);
+        return fmt.format(num);
       } catch (e) {
         return String(num);
       }

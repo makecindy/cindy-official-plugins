@@ -9,17 +9,22 @@ const wecomUI = {
     connected: 'Connected', connection_failed: 'Connection failed. Check the account or try again later.',
     expired: 'Expired', contacts: 'Contacts', approval: 'Approvals',
     CANCELLED: 'Authorization cancelled.',
-    orgHeading: 'Your organization “{name}” has WeCom set up',
-    orgHeadingNoName: 'Your organization has WeCom set up',
-    orgChatTitle: 'Chat with Cindy in WeCom',
-    orgChatBody: 'In Cindy, open Settings → IM Bots → WeCom (Organization), get a bind code and send it to “{bot}” in WeCom.',
-    orgChatBodyNoBot: 'In Cindy, open Settings → IM Bots → WeCom (Organization), get a bind code and send it to your organization’s bot in WeCom.',
-    orgDataTitle: 'Your own docs, calendar, mail and more',
-    orgDataBody: 'Scan once to create a bot that acts only with your own WeCom permissions.',
+    orgHeading: 'Organization “{name}” has WeCom',
+    orgHeadingNoName: 'Your organization has WeCom',
+    orgChatTitle: 'Chat and tasks',
+    orgChatTitleBot: 'Chat and tasks · organization bot “{bot}”',
+    orgLinked: 'Linked',
+    orgLink: 'Link WeCom',
+    orgLinkBody: 'Link it to give Cindy tasks from WeCom.',
+    orgOpenSettings: 'Settings',
+    orgChatWhere: 'Link it in Cindy Settings → IM Bots → WeCom (Organization).',
+    orgSettingsWhere: 'Open it in Cindy Settings → IM Bots → WeCom (Organization).',
+    orgDataTitle: 'My office data · my own bot',
+    orgDataBody: 'Scan to create a bot just for you. Its visibility can be only yourself.',
     orgDataConnected: 'Your own bot is connected.',
     orgScan: 'Scan to connect',
-    orgBotSaved: 'The connected bot is your organization’s shared bot. Using it here acts as its creator and can disconnect it for everyone, so it is not used for office data and task follow-ups will not start for it. Disconnect it, then scan to create your own bot.',
-    OFFICE_ORG_BOT: 'This is your organization’s shared bot and cannot be used here: it would act as its creator and could disconnect it for everyone. Scan to create your own bot instead.',
+    orgBotSaved: 'This is your organization’s bot and can’t access personal data. Disconnect it and scan to create your own.',
+    OFFICE_ORG_BOT: 'This is your organization’s bot and can’t access personal data. Scan to create your own.',
     otherMethods: 'Other ways to connect',
     officeTitle: 'WeCom',
     officeSubIdle: 'Works for personal, team, and enterprise accounts. Permissions are governed natively by WeCom.',
@@ -34,7 +39,7 @@ const wecomUI = {
     officeSubLinksOnly: 'Connected via authorization links.',
     officeSubError: 'Smart bot connection failed. Check credentials or reconnect.',
     orgBotBadge: 'Organization bot',
-    officeSubOrgBot: 'This is the organization’s shared bot. Office data and task follow-ups are disabled for it.',
+    officeSubOrgBot: 'The organization’s bot can’t access personal data.',
     contact: 'Contacts',
     message: 'Messages',
     checkPermissions: 'Check access',
@@ -135,17 +140,22 @@ const wecomUI = {
     connected: '已连接', connection_failed: '连接失败，请核对账号或稍后重试。',
     expired: '已过期', contacts: '通讯录', approval: '审批',
     CANCELLED: '已取消授权。',
-    orgHeading: '你的组织「{name}」已开通企业微信',
-    orgHeadingNoName: '你的组织已开通企业微信',
-    orgChatTitle: '在企业微信里和 Cindy 聊天',
-    orgChatBody: '在 Cindy「设置 → IM 机器人 → 企业微信（组织）」获取绑定码，发给企业微信里的「{bot}」。',
-    orgChatBodyNoBot: '在 Cindy「设置 → IM 机器人 → 企业微信（组织）」获取绑定码，发给企业微信里的组织机器人。',
-    orgDataTitle: '你自己的文档、日程、邮件等',
-    orgDataBody: '扫码新建一个只按你本人企业微信权限工作的机器人，一次扫码即可。',
+    orgHeading: '组织「{name}」已开通企业微信',
+    orgHeadingNoName: '组织已开通企业微信',
+    orgChatTitle: '聊天与派任务',
+    orgChatTitleBot: '聊天与派任务 · 组织机器人「{bot}」',
+    orgLinked: '已关联',
+    orgLink: '关联企业微信',
+    orgLinkBody: '关联后在企业微信里给 Cindy 派任务。',
+    orgOpenSettings: '去设置',
+    orgChatWhere: '在 Cindy「设置 → IM 机器人 → 企业微信（组织）」关联。',
+    orgSettingsWhere: '在 Cindy「设置 → IM 机器人 → 企业微信（组织）」查看。',
+    orgDataTitle: '我的办公数据 · 我的机器人',
+    orgDataBody: '扫码建一个只给你用的机器人，可见范围设为仅自己即可。',
     orgDataConnected: '已连接你自己的机器人。',
     orgScan: '扫码连接',
-    orgBotSaved: '当前连接的是组织共享机器人。在这里使用会以它的创建者身份操作，还可能让所有人的连接断开，因此不会用它读写办公数据，也不会为它启动任务跟进。请断开后扫码创建你自己的机器人。',
-    OFFICE_ORG_BOT: '这是你所在组织共享的机器人，不能在这里使用：会以它的创建者身份操作，还可能让所有人的连接断开。请改为扫码创建你自己的机器人。',
+    orgBotSaved: '这是组织机器人，不能读写个人数据。请断开后扫码创建你自己的。',
+    OFFICE_ORG_BOT: '这是组织机器人，不能读写个人数据。请扫码创建你自己的。',
     otherMethods: '其他连接方式',
     officeTitle: '企业微信',
     officeSubIdle: '个人、小团队与企业成员通用，权限与审批由企业微信原生管控。',
@@ -160,7 +170,7 @@ const wecomUI = {
     officeSubLinksOnly: '已通过授权链接连接，可按已导入模块使用。',
     officeSubError: '智能机器人连接异常，请核对凭证或重新连接。',
     orgBotBadge: '组织共享机器人',
-    officeSubOrgBot: '这是组织共享机器人，已停用办公数据读写与任务跟进。',
+    officeSubOrgBot: '组织机器人不能读写个人数据。',
     contact: '通讯录',
     message: '消息',
     checkPermissions: '检测权限',
@@ -261,17 +271,22 @@ const wecomUI = {
     connected: '接続済み', connection_failed: '接続できませんでした。アカウントを確認してください。',
     expired: '期限切れ', contacts: '連絡先', approval: '承認',
     CANCELLED: '認可をキャンセルしました。',
-    orgHeading: '組織「{name}」で WeCom が利用できます',
-    orgHeadingNoName: '組織で WeCom が利用できます',
-    orgChatTitle: 'WeCom で Cindy とチャット',
-    orgChatBody: 'Cindy の「設定 → IM ボット → WeCom（組織）」でバインドコードを取得し、WeCom の「{bot}」に送信してください。',
-    orgChatBodyNoBot: 'Cindy の「設定 → IM ボット → WeCom（組織）」でバインドコードを取得し、WeCom の組織ボットに送信してください。',
-    orgDataTitle: '自分の文書・予定・メールなど',
-    orgDataBody: '1 回スキャンするだけで、あなた自身の WeCom 権限だけで動くボットを作成できます。',
+    orgHeading: '組織「{name}」で WeCom を利用できます',
+    orgHeadingNoName: '組織で WeCom を利用できます',
+    orgChatTitle: 'チャットとタスク',
+    orgChatTitleBot: 'チャットとタスク · 組織ボット「{bot}」',
+    orgLinked: '連携済み',
+    orgLink: 'WeCom を連携',
+    orgLinkBody: '連携すると WeCom から Cindy にタスクを頼めます。',
+    orgOpenSettings: '設定',
+    orgChatWhere: 'Cindy の「設定 → IM ボット → WeCom（組織）」で連携してください。',
+    orgSettingsWhere: 'Cindy の「設定 → IM ボット → WeCom（組織）」で確認してください。',
+    orgDataTitle: '自分のオフィスデータ · 自分のボット',
+    orgDataBody: 'スキャンして自分専用のボットを作成します。公開範囲は自分のみで構いません。',
     orgDataConnected: '自分のボットに接続済みです。',
     orgScan: 'スキャンして接続',
-    orgBotSaved: '接続中のボットは組織の共有ボットです。ここで使うと作成者として操作され、全員の接続が切れるおそれがあるため、オフィスデータには使用せず、タスクのフォローアップも開始しません。接続を解除し、スキャンして自分のボットを作成してください。',
-    OFFICE_ORG_BOT: 'これは組織の共有ボットのため、ここでは使用できません。作成者として操作され、全員の接続が切れるおそれがあります。スキャンして自分のボットを作成してください。',
+    orgBotSaved: '組織のボットのため、個人データは扱えません。接続を解除し、スキャンして自分のボットを作成してください。',
+    OFFICE_ORG_BOT: '組織のボットのため、個人データは扱えません。スキャンして自分のボットを作成してください。',
     otherMethods: 'その他の接続方法',
     officeTitle: 'WeCom',
     officeSubIdle: '個人・チーム・企業アカウント共通。権限は WeCom 側で管理されます。',
@@ -286,7 +301,7 @@ const wecomUI = {
     officeSubLinksOnly: '認可リンクで接続済みです。',
     officeSubError: 'スマートボットへの接続に失敗しました。認証情報を確認してください。',
     orgBotBadge: '組織の共有ボット',
-    officeSubOrgBot: '組織の共有ボットです。オフィスデータとタスクのフォローアップには使用できません。',
+    officeSubOrgBot: '組織のボットは個人データを扱えません。',
     contact: '連絡先',
     message: 'メッセージ',
     checkPermissions: '権限を確認',
@@ -389,15 +404,20 @@ const wecomUI = {
     CANCELLED: '인증이 취소되었습니다.',
     orgHeading: '조직 “{name}”에서 WeCom을 사용할 수 있습니다',
     orgHeadingNoName: '조직에서 WeCom을 사용할 수 있습니다',
-    orgChatTitle: 'WeCom에서 Cindy와 채팅',
-    orgChatBody: 'Cindy의 설정 → IM 봇 → WeCom(조직)에서 연결 코드를 받아 WeCom의 “{bot}”에게 보내세요.',
-    orgChatBodyNoBot: 'Cindy의 설정 → IM 봇 → WeCom(조직)에서 연결 코드를 받아 WeCom의 조직 봇에게 보내세요.',
-    orgDataTitle: '내 문서, 일정, 메일 등',
-    orgDataBody: '한 번만 스캔하면 내 WeCom 권한으로만 동작하는 봇이 만들어집니다.',
+    orgChatTitle: '채팅과 작업',
+    orgChatTitleBot: '채팅과 작업 · 조직 봇 “{bot}”',
+    orgLinked: '연결됨',
+    orgLink: 'WeCom 연결',
+    orgLinkBody: '연결하면 WeCom에서 Cindy에게 작업을 맡길 수 있어요.',
+    orgOpenSettings: '설정',
+    orgChatWhere: 'Cindy의 설정 → IM 봇 → WeCom(조직)에서 연결하세요.',
+    orgSettingsWhere: 'Cindy의 설정 → IM 봇 → WeCom(조직)에서 확인하세요.',
+    orgDataTitle: '내 오피스 데이터 · 내 봇',
+    orgDataBody: '스캔해서 나만 쓰는 봇을 만드세요. 공개 범위는 나만으로 두면 됩니다.',
     orgDataConnected: '내 봇이 연결되었습니다.',
     orgScan: '스캔하여 연결',
-    orgBotSaved: '연결된 봇은 조직 공유 봇입니다. 여기서 사용하면 봇을 만든 사람으로 동작하고 모두의 연결이 끊길 수 있어 오피스 데이터에 사용하지 않고 작업 후속 확인도 시작하지 않습니다. 연결을 해제한 뒤 스캔하여 내 봇을 만드세요.',
-    OFFICE_ORG_BOT: '조직 공유 봇이므로 여기서 사용할 수 없습니다. 봇을 만든 사람으로 동작하고 모두의 연결이 끊길 수 있습니다. 대신 스캔하여 내 봇을 만드세요.',
+    orgBotSaved: '조직 봇이라 개인 데이터를 다룰 수 없습니다. 연결을 끊고 스캔해서 내 봇을 만드세요.',
+    OFFICE_ORG_BOT: '조직 봇이라 개인 데이터를 다룰 수 없습니다. 스캔해서 내 봇을 만드세요.',
     otherMethods: '다른 연결 방법',
     officeTitle: 'WeCom',
     officeSubIdle: '개인·팀·기업 계정 모두 지원하며 권한은 WeCom에서 직접 관리합니다.',
@@ -412,7 +432,7 @@ const wecomUI = {
     officeSubLinksOnly: '인증 링크로 연결되었습니다.',
     officeSubError: '스마트 봇 연결에 실패했습니다. 인증 정보를 확인하거나 다시 연결하세요.',
     orgBotBadge: '조직 공유 봇',
-    officeSubOrgBot: '조직 공유 봇입니다. 오피스 데이터와 작업 후속 확인에 사용할 수 없습니다.',
+    officeSubOrgBot: '조직 봇은 개인 데이터를 다룰 수 없습니다.',
     contact: '연락처',
     message: '메시지',
     checkPermissions: '권한 확인',
@@ -1256,7 +1276,10 @@ async function officeOperation(operation, input, callId) {
 // mean "no org bot". A lookup that fails (timeout, 5xx, malformed answer) keeps
 // the last answer for the organization, saved on disk, so a shared bot that was
 // identified once stays protected across cache expiry and restarts.
+// Newer hosts name the discovery service for their environment and say whether
+// this computer is linked to the organization bot; older hosts keep the fixed URL.
 const ORG_DISCOVER_URL = 'https://feishu-hook.cindy.app/wecom/plugin/discover';
+const ORG_DISCOVER_HOSTS = new Set(['feishu-hook.cindy.app', 'feishu-hook-dev.cindy.com.cn']);
 const ORG_DISCOVERY_PATH = 'org/discovery.json';
 const ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const ORG_FINGERPRINT = /^[a-f0-9]{64}$/;
@@ -1289,11 +1312,51 @@ async function currentOrganizationId() {
   } catch { return null; }
 }
 
+// Only a known Cindy discovery endpoint is accepted from the host.
+function orgDiscoverUrl(value) {
+  if (typeof value !== 'string' || value.length > 256) return '';
+  try {
+    const url = new URL(value);
+    const exact = url.protocol === 'https:' && !url.username && !url.password && !url.port && !url.search &&
+      !url.hash && url.pathname === '/wecom/plugin/discover' && ORG_DISCOVER_HOSTS.has(url.hostname);
+    return exact ? url.href : '';
+  } catch { return ''; }
+}
+
+// The host's view of the organization WeCom bot on this computer, or null on older hosts.
+async function hostOrgIm() {
+  let result;
+  try { result = await cindy.request({ kind: 'org-im-status', provider: 'wecom' }); } catch { return null; }
+  if (!object(result) || result.ok !== true) return null;
+  return {
+    discoverUrl: orgDiscoverUrl(result.discoverUrl),
+    enabled: result.enabled === true,
+    linked: result.linked === true,
+    botName: orgLabel(result.botName),
+  };
+}
+
+// What the settings page shows; older hosts add nothing.
+function orgImView(im) {
+  return im ? { im: { enabled: im.enabled, linked: im.linked, botName: im.botName } } : {};
+}
+
+// The settings page asks the host to open its "WeCom (Organization)" card.
+// connect: Cindy's settings card generates and copies a link code as soon as it opens.
+async function openOrgImSettings({ connect = false } = {}) {
+  let result;
+  try {
+    result = await cindy.request({ kind: 'open-org-im-settings', provider: 'wecom', ...(connect ? { intent: 'connect' } : {}) });
+  } catch { result = null; }
+  if (object(result) && result.ok === true) return { opened: true };
+  throw problem(result?.errorCode === 'PERMISSION_DENIED' ? 'PERMISSION_DENIED' : 'UNSUPPORTED_CAPABILITY', '');
+}
+
 // The organization's bots as the service stated them, or null when this lookup could not tell.
-async function queryOrgBots(orgId) {
+async function queryOrgBots(orgId, url) {
   try {
     const response = await cindy.fetch({
-      url: ORG_DISCOVER_URL, method: 'GET', auth: 'none', headers: { 'X-Cindy-Org-Id': orgId }, timeoutMs: 8000,
+      url, method: 'GET', auth: 'none', headers: { 'X-Cindy-Org-Id': orgId }, timeoutMs: 8000,
     });
     if (response?.ok && response.status === 200) {
       const data = typeof response.body === 'string' && response.body.length <= ORG_BODY_LIMIT ? jsonBody(response.body) : null;
@@ -1333,14 +1396,16 @@ async function lastOrgBots(orgId) {
   return stored && (orgId === null || stored.orgId === orgId) ? stored.orgs : [];
 }
 
-async function discoverOrgBots(refresh = false) {
+// `im` is the host status the caller already read; undefined reads it here.
+async function discoverOrgBots(refresh = false, im) {
   if (!refresh && orgCache && Date.now() - orgCache.at < orgCache.ttl) return orgCache.orgs;
   const orgId = await currentOrganizationId();
   let orgs = [];
   let ttl = ORG_RETRY_MS;
   let cacheOrgId = orgId;
   if (orgId) {
-    const stated = await queryOrgBots(orgId);
+    const host = im === undefined ? await hostOrgIm() : im;
+    const stated = await queryOrgBots(orgId, host?.discoverUrl || ORG_DISCOVER_URL);
     if (stated) {
       await rememberOrgBots(orgId, stated);
       orgs = stated;
@@ -2739,11 +2804,14 @@ const settingsActions = {
     return officeRequest('office/run' + slot, { binding, operation: 'check' });
   },
   'org-discover': async () => {
-    const orgs = await discoverOrgBots(true);
+    const im = await hostOrgIm();
+    const orgs = await discoverOrgBots(true, im);
     const shared = orgs.length ? await sharedOrgBot(await officeAccount().catch(() => null), orgs) : null;
     if (shared) await WecomFollow._reconcile().catch(() => {});
-    return { orgs, savedOrgBot: !!shared };
+    return { orgs, savedOrgBot: !!shared, ...orgImView(im) };
   },
+  'org-im': async () => orgImView(await hostOrgIm()),
+  'org-open-im': (data) => openOrgImSettings({ connect: data?.connect === true }),
   'mcp-status': () => mcpModuleStatus(),
   'mcp-test': (message) => mcpModuleStatus(undefined, textField(message.module, 'module', 32)),
   'ws-stop': () => WecomFollow._stop(),

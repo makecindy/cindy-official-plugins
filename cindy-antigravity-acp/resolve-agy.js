@@ -467,7 +467,7 @@ function childEnv(agyPath, options) {
     if (hostModelRoute &&
         (upper.startsWith('AGY_LLM_GATEWAY_') || upper === 'GEMINI_API_KEY' || upper === 'GOOGLE_GEMINI_BASE_URL')) continue;
     if (accountDir && upper === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE') continue;
-    if (accountHome && (upper === 'HOME' || (ctx.win && upper === 'USERPROFILE'))) continue;
+    if (accountHome && (upper === 'HOME' || upper === 'ANTIGRAVITY_HOME' || (ctx.win && upper === 'USERPROFILE'))) continue;
     out[key] = value;
   }
   if (hostModelRoute?.gateway) {

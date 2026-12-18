@@ -31,15 +31,18 @@ function element(tag = '', attrs = {}) {
 }
 
 // `discover` answers the organization discovery GET. Without it the Cindy account is personal.
-async function openSettings({ locale = 'en', uiLocale, kv = {}, offline = false, tokens = {}, send, discover } = {}) {
-  const state = { kv, offline, tokens, send, tested: [], discoverRequests: [], orgResults: [] };
+// `host` answers the newer host's org-IM requests; without it the host is an older one.
+async function openSettings({ locale = 'en', uiLocale, kv = {}, offline = false, tokens = {}, send, discover, host } = {}) {
+  const state = { kv, offline, tokens, send, tested: [], discoverRequests: [], orgResults: [], hostRequests: [] };
   const organization = discover ? {
     context: { locale: 'zh-CN', organization: { id: 'org_example-1' } },
     network: (request) => {
       state.discoverRequests.push(structuredClone(request));
       return discover(request);
     },
+    ...(host ? { hostRequest: (request) => { state.hostRequests.push(request); return host(request); } } : {}),
   } : {};
+  const globalListeners = new Map();
   const nodes = {};
   const texts = [];
   for (const [, tag, source] of read('settings.html').matchAll(/<([a-z][a-z0-9]*)\b([^>]*)>/g)) {
@@ -103,7 +106,7 @@ async function openSettings({ locale = 'en', uiLocale, kv = {}, offline = false,
       postMessage(data) {
         broadcasts.push(structuredClone(data));
         const { type, reqId, ...fields } = data;
-        if (type.startsWith('office-') || type === 'org-discover') {
+        if (type.startsWith('office-') || type.startsWith('org-')) {
           const app = openRuntime({
             kv: state.kv, secrets: Object.keys(state.tokens).map((key) => ({ key, saved: true })),
             ...organization,
@@ -127,11 +130,12 @@ async function openSettings({ locale = 'en', uiLocale, kv = {}, offline = false,
       }
     },
   });
+  sandbox.addEventListener = (type, fn) => globalListeners.set(type, fn);
   for (const path of ['locales/ui.js', 'modules/common.js', 'modules/mcp-wire.js', 'modules/mcp-config.js', 'settings.js']) {
     vm.runInContext(read(path), sandbox, { filename: path });
   }
   await new Promise((done) => setImmediate(done));
-  return { state, nodes, requests, broadcasts, documentElement, sandbox };
+  return { state, nodes, requests, broadcasts, documentElement, sandbox, globalListeners };
 }
 
 function setupScan({ state }, probeHandler) {
@@ -707,12 +711,17 @@ test('an organization bot shows the org panel and makes scanning your own bot th
   assert.deepEqual(state.discoverRequests.map(({ url, method, headers }) => ({ url, method, headers })), [{
     url: 'https://feishu-hook.cindy.app/wecom/plugin/discover', method: 'GET', headers: { 'X-Cindy-Org-Id': 'org_example-1' },
   }]);
-  assert.equal(nodes['org-heading'].textContent, '你的组织「示例科技」已开通企业微信');
-  assert.equal(nodes['org-chat-body'].textContent,
-    '在 Cindy「设置 → IM 机器人 → 企业微信（组织）」获取绑定码，发给企业微信里的「Cindy 助手」。');
-  assert.match(nodes['org-data-body'].textContent, /只按你本人企业微信权限/);
+  assert.equal(nodes['org-heading'].textContent, '组织「示例科技」已开通企业微信');
+  assert.equal(nodes['org-chat-title'].textContent, '聊天与派任务 · 组织机器人「Cindy 助手」');
+  // An older host cannot report the link or open Cindy's settings, so the page says where to link.
+  assert.equal(nodes['org-chat-body'].textContent, '在 Cindy「设置 → IM 机器人 → 企业微信（组织）」关联。');
+  assert.equal(nodes['org-chat-state'].hidden, true);
+  assert.equal(nodes['org-chat-open'].hidden, true);
+  assert.equal(nodes['org-link-actions'].hidden, true);
+  assert.equal(nodes['org-data-body'].textContent, '扫码建一个只给你用的机器人，可见范围设为仅自己即可。');
   assert.equal(nodes['org-warning'].hidden, true);
   assert.equal(nodes['org-actions'].hidden, false);
+  assert.equal(nodes['org-scan'].className, 'primary');
   // QR is the default; the other ways stay one click away.
   assert.equal(nodes['panel-qr'].hidden, false);
   assert.equal(nodes['panel-bot'].hidden, true);
@@ -738,7 +747,7 @@ test('other connection methods stay available in organization mode', async () =>
   const app = await openSettings({ locale: 'en', discover: orgDiscovery() });
   const { nodes } = app;
   await waitFor(() => !nodes['org-zone'].hidden, 'organization panel');
-  assert.equal(nodes['org-heading'].textContent, 'Your organization “示例科技” has WeCom set up');
+  assert.equal(nodes['org-heading'].textContent, 'Organization “示例科技” has WeCom');
   nodes['other-methods'].click();
   assert.equal(nodes['setup-tabs'].hidden, false);
   assert.equal(nodes['other-methods-row'].hidden, true);
@@ -759,7 +768,7 @@ test('the organization shared bot is refused before anything is stored or sent t
   state.send = async (url) => { sent.push(url); throw new Error('Unexpected upstream request'); };
   nodes['other-methods'].click();
   await reuseBot(app, ORG_BOT, 'fixture-org-secret');
-  assert.match(nodes['bot-feedback'].textContent, /组织共享的机器人.*创建者身份.*所有人的连接断开.*扫码创建你自己的机器人/);
+  assert.equal(nodes['bot-feedback'].textContent, '这是组织机器人，不能读写个人数据。请扫码创建你自己的。');
   assert.equal(nodes['bot-id'].value, '');
   assert.equal(nodes['bot-secret'].value, '');
   assert.deepEqual(state.tokens, {});
@@ -790,12 +799,127 @@ test('an already saved organization bot is flagged in settings', async () => {
   await waitFor(() => !nodes['org-warning'].hidden, 'organization bot warning');
   assert.equal(state.orgResults.at(-1).savedOrgBot, true);
   const warning = app.sandbox.document.querySelectorAll('[data-i18n]').find((node) => node.dataset.i18n === 'orgBotSaved');
-  assert.match(warning.textContent, /组织共享机器人.*不会为它启动任务跟进.*扫码创建你自己的机器人/);
-  assert.match(nodes['org-data-body'].textContent, /只按你本人企业微信权限/);
+  assert.equal(warning.textContent, '这是组织机器人，不能读写个人数据。请断开后扫码创建你自己的。');
+  assert.match(nodes['org-data-body'].textContent, /只给你用/);
   assert.equal(nodes['org-actions'].hidden, true);
   assert.doesNotMatch(JSON.stringify(state.orgResults), /fixture-org-/);
   await nodes['office-disconnect'].click();
   assert.equal(nodes['org-warning'].hidden, true);
   assert.equal(nodes['org-actions'].hidden, false);
   assert.equal(nodes['panel-qr'].hidden, false);
+});
+
+const DEV_DISCOVER = 'https://feishu-hook-dev.cindy.com.cn/wecom/plugin/discover';
+const orgImHost = (status, open = () => ({ ok: true })) => (request) => {
+  if (request.kind === 'org-im-status' && request.provider === 'wecom') return { ok: true, provider: 'wecom', ...status() };
+  if (request.kind === 'open-org-im-settings' && request.provider === 'wecom') return open();
+  throw new Error('Unexpected request kind');
+};
+
+test('a newer host puts linking first until linked, then folds it into one line', async () => {
+  let status = { discoverUrl: DEV_DISCOVER, enabled: true, linked: false, botName: null };
+  const app = await openSettings({ locale: 'zh-CN', discover: orgDiscovery(), host: orgImHost(() => status) });
+  const { nodes, state, globalListeners } = app;
+  await waitFor(() => !nodes['org-zone'].hidden, 'organization panel');
+  assert.deepEqual(state.discoverRequests.map(({ url }) => url), [DEV_DISCOVER]);
+  // Unlinked: linking is the page's main action and scanning steps back.
+  assert.equal(nodes['org-chat-title'].hidden, false);
+  assert.equal(nodes['org-chat-title'].textContent, '聊天与派任务 · 组织机器人「Cindy 助手」');
+  assert.equal(nodes['org-chat-state'].hidden, true);
+  assert.equal(nodes['org-chat-body'].textContent, '关联后在企业微信里给 Cindy 派任务。');
+  assert.equal(nodes['org-chat-open'].hidden, true);
+  assert.equal(nodes['org-link-actions'].hidden, false);
+  assert.equal(nodes['org-link'].textContent, '关联企业微信');
+  assert.equal(nodes['org-scan'].className, 'secondary');
+  assert.doesNotMatch(JSON.stringify(state.orgResults), /feishu-hook-dev/);
+
+  // The link button asks Cindy to open the card and make a link code straight away.
+  await nodes['org-link'].click();
+  await waitFor(() => state.hostRequests.some((r) => r.kind === 'open-org-im-settings'), 'open settings');
+  assert.deepEqual(state.hostRequests.find((r) => r.kind === 'open-org-im-settings'),
+    { kind: 'open-org-im-settings', provider: 'wecom', intent: 'connect' });
+  assert.equal(nodes['org-link'].disabled, false);
+
+  // Linking happens in Cindy; showing the page again re-reads the link.
+  status = { ...status, linked: true, botName: 'Cindy 助手' };
+  globalListeners.get('focus')();
+  await waitFor(() => !nodes['org-chat-state'].hidden, 'linked state');
+  assert.equal(nodes['org-chat-title'].hidden, true);
+  assert.equal(nodes['org-chat-body'].textContent, '聊天与派任务 · 组织机器人「Cindy 助手」');
+  assert.equal(nodes['org-chat-open'].hidden, false);
+  assert.equal(nodes['org-chat-open'].textContent, '去设置');
+  assert.equal(nodes['org-link-actions'].hidden, true);
+  assert.equal(nodes['org-scan'].className, 'primary');
+
+  // 「去设置」 only opens the card; it never asks for a new link code.
+  state.hostRequests.length = 0;
+  await nodes['org-chat-open'].click();
+  await waitFor(() => state.hostRequests.some((r) => r.kind === 'open-org-im-settings'), 'open settings again');
+  assert.deepEqual(state.hostRequests.find((r) => r.kind === 'open-org-im-settings'),
+    { kind: 'open-org-im-settings', provider: 'wecom' });
+});
+
+test('a switched-off link still leads with linking, and a refused open falls back to directions', async () => {
+  const app = await openSettings({
+    locale: 'en', discover: orgDiscovery(),
+    // Cindy keeps the confirmed link while its switch is off; the computer still cannot take tasks.
+    host: orgImHost(() => ({ discoverUrl: null, enabled: false, linked: true, botName: 'Cindy Helper' }),
+      () => ({ ok: false, errorCode: 'PERMISSION_DENIED' })),
+  });
+  const { nodes, state } = app;
+  await waitFor(() => !nodes['org-zone'].hidden, 'organization panel');
+  // No discovery service from the host keeps the fixed one.
+  assert.deepEqual(state.discoverRequests.map(({ url }) => url), ['https://feishu-hook.cindy.app/wecom/plugin/discover']);
+  assert.equal(nodes['org-chat-state'].hidden, true);
+  assert.equal(nodes['org-chat-open'].hidden, true);
+  assert.equal(nodes['org-link-actions'].hidden, false);
+  assert.equal(nodes['org-link'].textContent, 'Link WeCom');
+  assert.equal(nodes['org-chat-body'].textContent, 'Link it to give Cindy tasks from WeCom.');
+  await nodes['org-link'].click();
+  await waitFor(() => nodes['org-chat-body'].textContent.startsWith('Link it in'), 'fallback directions');
+  assert.equal(nodes['org-chat-body'].textContent, 'Link it in Cindy Settings → IM Bots → WeCom (Organization).');
+  // The button stays so a later click can still open Cindy's settings.
+  assert.equal(nodes['org-link-actions'].hidden, false);
+  assert.equal(nodes['org-link'].disabled, false);
+});
+
+test('a refused 「去设置」 says where the settings are, and a changed link clears it', async () => {
+  let status = { discoverUrl: null, enabled: true, linked: false, botName: 'Cindy 助手' };
+  let refuse = true;
+  const app = await openSettings({
+    locale: 'zh-CN', discover: orgDiscovery(),
+    host: orgImHost(() => status, () => (refuse ? { ok: false, errorCode: 'PERMISSION_DENIED' } : { ok: true })),
+  });
+  const { nodes, globalListeners } = app;
+  await waitFor(() => !nodes['org-zone'].hidden, 'organization panel');
+  await nodes['org-link'].click();
+  await waitFor(() => nodes['org-chat-body'].textContent.endsWith('关联。'), 'link directions');
+
+  status = { ...status, linked: true };
+  globalListeners.get('focus')();
+  await waitFor(() => !nodes['org-chat-state'].hidden, 'linked state');
+  assert.equal(nodes['org-chat-body'].textContent, '聊天与派任务 · 组织机器人「Cindy 助手」');
+
+  await nodes['org-chat-open'].click();
+  await waitFor(() => nodes['org-chat-body'].textContent.endsWith('查看。'), 'settings directions');
+  assert.equal(nodes['org-chat-body'].textContent, '在 Cindy「设置 → IM 机器人 → 企业微信（组织）」查看。');
+  assert.equal(nodes['org-chat-state'].hidden, false);
+  assert.equal(nodes['org-chat-open'].hidden, false);
+
+  refuse = false;
+  await nodes['org-chat-open'].click();
+  await waitFor(() => nodes['org-chat-body'].textContent.startsWith('聊天与派任务'), 'opened settings');
+  assert.equal(nodes['org-chat-body'].textContent, '聊天与派任务 · 组织机器人「Cindy 助手」');
+});
+
+test('only a known Cindy discovery endpoint from the host is used', async () => {
+  for (const discoverUrl of ['https://evil.example.test/wecom/plugin/discover', 'http://feishu-hook-dev.cindy.com.cn/wecom/plugin/discover',
+    DEV_DISCOVER + '?x=1', 'https://feishu-hook-dev.cindy.com.cn/other', 'https://user@feishu-hook.cindy.app/wecom/plugin/discover', 42]) {
+    const app = await openSettings({
+      locale: 'zh-CN', discover: orgDiscovery(),
+      host: orgImHost(() => ({ discoverUrl, enabled: true, linked: true, botName: 'Cindy 助手' })),
+    });
+    await waitFor(() => !app.nodes['org-zone'].hidden, 'organization panel');
+    assert.deepEqual(app.state.discoverRequests.map(({ url }) => url), ['https://feishu-hook.cindy.app/wecom/plugin/discover']);
+  }
 });

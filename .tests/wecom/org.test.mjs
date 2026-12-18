@@ -288,3 +288,27 @@ test('conflict copy names the organization bot and the desktop personal WeCom IM
   const notify = app.messages.findLast((m) => m.type === 'notify');
   assert.match(notify.text, /组织的企业微信机器人.*个人企微 IM/);
 });
+
+test('older hosts add no link state, and opening Cindy settings reports why it could not', async () => {
+  const { network } = discovering(() => networkJson({ orgs: [orgEntry()] }));
+  const older = openRuntime({ context: orgContext, network });
+  assert.deepEqual(await older.settings('org-im'), {});
+  assert.equal((await older.settings('org-open-im')).errorCode, 'UNSUPPORTED_CAPABILITY');
+
+  const requests = [];
+  const newer = openRuntime({ context: orgContext, network, hostRequest: (request) => {
+    requests.push(request);
+    if (request.kind === 'org-im-status') {
+      return { ok: true, provider: 'wecom', discoverUrl: DISCOVER_URL, enabled: true, linked: true, botName: ' Cindy\n助手 ' };
+    }
+    return { ok: false, errorCode: 'PERMISSION_DENIED' };
+  } });
+  assert.deepEqual(await newer.settings('org-im'), { im: { enabled: true, linked: true, botName: 'Cindy 助手' } });
+  assert.equal((await newer.settings('org-open-im')).errorCode, 'PERMISSION_DENIED');
+  assert.equal((await newer.settings('org-open-im', { connect: true })).errorCode, 'PERMISSION_DENIED');
+  assert.deepEqual(requests, [
+    { kind: 'org-im-status', provider: 'wecom' },
+    { kind: 'open-org-im-settings', provider: 'wecom' },
+    { kind: 'open-org-im-settings', provider: 'wecom', intent: 'connect' },
+  ]);
+});

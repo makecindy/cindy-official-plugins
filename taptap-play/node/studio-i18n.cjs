@@ -144,7 +144,9 @@ const PAIRS = [
   ['真人模式', 'Human mode'],
 
   // 外观
-  ['封面是玩家最先看到的：截一个好看的游戏瞬间，不用加字。可以让 AI 画一张，或者在对话里把图片发给 AI，让它用那张做草稿。草稿会裁成 3:4、压到 300 KB 以内，你点「用这张做封面」才会写进游戏。', 'The cover is the first thing players see: a good-looking moment of the game, no text needed. Ask AI to draw one, or send AI an image in the chat to use as the draft. The draft is cropped to 3:4 and kept under 300 KB, and it goes into the game only when you tap "Use as cover".'],
+  ['可以让 AI 画封面，或在对话里发一张图。草稿会裁成 3:4，压到 300 KB 以内。直接告诉 AI 用不用，或在这里、卡片上选择。', 'Ask AI to draw a cover or send an image in chat. The draft is cropped to 3:4 and kept under 300 KB. Tell AI whether to use it, or choose here or on the card.'],
+  ['草稿已变更，请查看当前封面和草稿。', 'The draft changed. Check the current cover and draft.'],
+  ['未能确认操作结果，请查看当前封面和草稿。', 'Could not confirm the result. Check the current cover and draft.'],
   ['已经请 AI 去画了，草稿好了会显示在上面', 'AI is drawing it. The draft will show above when it is ready'],
   ['让 AI 画一张草稿', 'Ask AI to draw a draft'],
   ['用这张做封面', 'Use as cover'],
@@ -178,6 +180,7 @@ const PAIRS = [
   ['要让旧版本重新上线，在对话里告诉 AI，它会先预览影响，再出卡片给你确认。', 'To bring an older version back, tell AI in the chat. It previews the effect first and then shows a card for you to confirm.'],
   ["'。拿到链接的人能玩这一版，不用等推荐评审，也不会出现在信息流。", "'. Anyone with the link can play this version without waiting for recommendation review, and it will not appear in the feed."],
   ["' 过期'", "' expires'"],
+  ["' · 不设到期时间'", "' · No expiration date'"],
   ['当前没有测试链接。', 'No test link right now.'],
   ['还没有发布过的版本。', 'No published versions yet.'],
   ['AI 根据部分改动写的，可能不准；以文件列表为准。', 'Written by AI from part of the changes and may be inaccurate; the file list is authoritative.'],

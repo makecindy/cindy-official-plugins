@@ -5,7 +5,9 @@ const channel = new BroadcastChannel('cindy-hooks');
 const cache = new Map();
 // Restore ordering evidence only when this boot actually observes the task.
 const cursorKey = 'local-turn-cursors-v1';
-const localCursors = new Map(JSON.parse(localStorage.getItem(cursorKey) || '[]'));
+const localCursors = new Map();
+const receiverSessions = new Map();
+const foregrounds = new Map();
 const terminalStates = new Set(['completed', 'cancelled', 'failed']);
 const unknown = Object.freeze({ state: 'unknown', turnId: null });
 const config = { configPath: '', interval: 15 };
@@ -29,9 +31,94 @@ let hostMissed = 0;
 let lastHarnessEvent = null;
 let observedRemote = 0;
 let lastRemoteSample = null;
-let high = Number(localStorage.getItem('revision-high')) || 0;
-let discontinuity = high > 0;
-let selectionSeq = Number(localStorage.getItem('selection-seq')) || 0;
+let high;
+let discontinuity;
+let selectionSeq;
+let producerId;
+let v1Ready = false;
+let v1Only = false;
+let counterStatus = {};
+let observationOnly = false;
+let recoveryBaseline = false;
+let recoveryTimer;
+let recoveryAttempt;
+let permanentCounterError;
+let blockedSelection;
+const unavailableHistory = new Set(['COUNTER_RECEIVER_CORRUPT', 'COUNTER_V1_RECEIVER_CORRUPT',
+  'COUNTER_CORRUPT', 'COUNTER_NOT_FILE', 'COUNTER_READ_ONLY', 'COUNTER_STORE_UNAVAILABLE']);
+
+function legacyCounter(key) {
+  const raw = localStorage.getItem(key);
+  if (raw == null) return null;
+  const value = Number(raw);
+  if (typeof raw !== 'string' || String(value) !== raw || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error('COUNTER_INVALID_WEB_STORAGE');
+  }
+  return value;
+}
+
+// null is a local exhaustion marker. It never crosses the command boundary.
+function increment(value) {
+  return Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER ? value + 1 : null;
+}
+
+async function openCounters(confirmRestoredState = false) {
+  const params = { configPath: config.configPath, revisionHigh: legacyCounter('revision-high'),
+    selectionSeq: legacyCounter('selection-seq'), confirmRestoredState };
+  const response = await cindy.node.request({ method: 'counter_open', params, timeoutMs: 30000 });
+  if (params.configPath !== config.configPath) throw new Error('COUNTER_CONFIG_CHANGED');
+  const ledger = response.result;
+  if (!response.ok || !ledger?.ok) throw new Error(ledger?.code || response.errorCode || 'COUNTER_OPEN_FAILED');
+  if (!ledger.producerId || !Number.isSafeInteger(ledger.revisionHigh) || ledger.revisionHigh < 0 ||
+      !Number.isSafeInteger(ledger.selectionSeq) || ledger.selectionSeq < 0) throw new Error('COUNTER_INVALID_RECEIPT');
+  high = ledger.revisionHigh;
+  discontinuity = high > 0;
+  selectionSeq = ledger.selectionSeq;
+  v1Only = ledger.v1Only === true;
+  counterStatus = { source: ledger.source };
+  localCursors.clear();
+  receiverSessions.clear();
+  foregrounds.clear();
+  v1Ready = Boolean(ledger.v1Ready);
+  // Prefer the write-ahead record from the worker over the version-local copy.
+  for (const [id, cursor] of v1Only ? [] : JSON.parse(localStorage.getItem(cursorKey) || '[]')) {
+    // Only the validated ledger or the receiver itself can attest to its view.
+    if (cursor) delete cursor.receiverTerminal;
+    localCursors.set(id, cursor);
+  }
+  for (const [id, cursor] of ledger.cursors ?? []) localCursors.set(id, cursor);
+  for (const [id, row] of ledger.receiverSessions) stageReceiver(id, row);
+  for (const [key, entries] of ledger.foregrounds ?? []) foregrounds.set(key, new Map(entries));
+  if (v1Ready) restoreLegacyForeground(config.configPath, ledger);
+  producerId = ledger.producerId;
+}
+
+function visibleCounters() {
+  const custom = ['custom', 'default'].includes(fileStatus?.source);
+  return { ...counterStatus, warning: custom && !(fileStatus.publishedV1 === 'only' && v1Ready)
+    ? 'UNOBSERVED_CUSTOM_COUNTERS' : null };
+}
+
+function foregroundKey(configPath) {
+  const resolved = fileStatus?.configPath || configPath;
+  return 'v1-foreground:' + (fileStatus?.platform === 'win32' ? resolved.toLowerCase() : resolved);
+}
+
+function restoreLegacyForeground(configPath, evidence) {
+  const key = foregroundKey(configPath);
+  const rows = foregrounds.get(key) ?? new Map(v1Only ? [] : JSON.parse(localStorage.getItem(key) || '[]'));
+  for (const [id, state] of evidence.receiverSessions) {
+    const row = rows.get(id);
+    if (id === evidence.legacySelected || (row && row.revision < state.revision)) {
+      // The receiver knows what actually reached its display. Discard lower,
+      // version-local withdrawal reservations before issuing any new snapshot.
+      rows.set(id, { revision: Math.max(row?.revision ?? 0, row?.withdrawRevision ?? 0, state.revision),
+        withdrawn: false });
+    }
+  }
+  foregrounds.set(key, rows);
+}
+
 let outbox = [];
 let sending = false;
 let retryDelay = 0;
@@ -50,7 +137,7 @@ function view() {
   if (Date.now() <= subscriberUntil) channel.postMessage({
     type: 'view', selectedLabel: rows.find(row => row.id === selected)?.title, selected, selectionStatus, interval: config.interval,
     observed, droppedObservations, hostMissed, lastEventName: lastHarnessEvent?.event,
-    configPath: config.configPath, fileStatus, samplingMessage, deliveryMessage, state: cache.get(selected)?.state ?? 'unknown'
+    configPath: config.configPath, fileStatus, samplingMessage, deliveryMessage, counterStatus: visibleCounters(), state: cache.get(selected)?.state ?? 'unknown'
   });
 }
 
@@ -65,9 +152,10 @@ function snapshot(id) {
 
 function remember(id, value, minimumRevision = 1) {
   const old = cache.get(id);
-  const revision = Math.max(minimumRevision, old ? old.revision + 1 : (discontinuity ? high + 1 : 1));
+  const next = increment(old ? old.revision : discontinuity ? high : 0);
+  const revision = next === null || minimumRevision === null ? null : Math.max(minimumRevision, next);
   if (revision > high) {
-    localStorage.setItem('revision-high', String(revision));
+    if (!v1Only) localStorage.setItem('revision-high', String(revision));
     high = revision;
   }
   const row = { ...old, state: value.state, turnId: value.turnId, revision, time: old?.time ?? null };
@@ -84,11 +172,20 @@ function remember(id, value, minimumRevision = 1) {
 function selectionPacket() {
   const body = selected === null ? { v: 1, kind: 'snapshot', session_id: null } : snapshot(selected);
   if (selectionStatus === 'stale' || selectionStatus === 'unknown') body.selectionStatus = selectionStatus;
-  localStorage.setItem('selection-seq', String(++selectionSeq));
+  selectionSeq = increment(selectionSeq);
+  if (!v1Only && selectionSeq !== null) localStorage.setItem('selection-seq', String(selectionSeq));
   return { ...body, hook_event_name: 'SelectedSessionChanged', selectionSeq };
 }
 
+function checkCounters(event) {
+  if (event.hook_event_name === 'SelectedSessionChanged' && event.selectionSeq === null) {
+    throw new Error('SELECTION_SEQ_EXHAUSTED');
+  }
+  if (event.revision === null) throw new Error('REVISION_EXHAUSTED');
+}
+
 function resync() {
+  if (observationOnly || recoveryBaseline) return;
   clearTimeout(repairTimer);
   repairTimer = null;
   selectionNeedsRepair = false;
@@ -132,6 +229,7 @@ function repairSubscribers() {
 }
 
 function emit(packet) {
+  if (observationOnly || recoveryBaseline) return;
   if (outbox.length >= 272) resync();
   else outbox.push(packet);
   published++;
@@ -142,8 +240,12 @@ function emit(packet) {
 // withdrawal. Journal IDs at dispatch time: a queued switch may be discarded
 // by resync, and a partially failed switch may have reached only some commands.
 async function deliverPacket(configPath, packet, outcome) {
-  const resolved = fileStatus?.configPath || configPath;
-  const key = 'v1-foreground:' + (fileStatus?.platform === 'win32' ? resolved.toLowerCase() : resolved);
+  const generation = configGeneration;
+  // If the last switch could not be expressed in v1, the receiver may still
+  // display the former foreground. Hold task updates until a switch succeeds.
+  if (blockedSelection && packet.hook_event_name === 'TaskStateChanged') throw new Error(blockedSelection);
+  checkCounters(packet);
+  const key = foregroundKey(configPath);
   function eligibleFor(event) {
     const selection = lastSelectionDelivery;
     if (event.hook_event_name !== 'TaskStateChanged' || selection?.key !== key ||
@@ -156,10 +258,17 @@ async function deliverPacket(configPath, packet, outcome) {
     // While that matters, only release commands with their own safe selection history.
     if (unsafe.size) return selection.commands.filter(command => !unsafe.has(command));
   }
+  let candidates;
   async function dispatch(event, audience, onlyCommands) {
+    if (generation !== configGeneration) throw new Error('COUNTER_CONFIG_CHANGED');
+    checkCounters(event);
+    const cursor = localCursors.get(event.session_id);
+    const foreground = candidates && { key, entries: [...candidates] };
     const response = await cindy.node.request({ method: 'dispatch', timeoutMs: 30000,
-      params: { configPath, event, audience, onlyCommands, eligibleCommands: eligibleFor(event) } });
+      params: { configPath, event, audience, onlyCommands, producerId, v1Ready, cursor, foreground, eligibleCommands: eligibleFor(event) } });
+    if (generation !== configGeneration) throw new Error('COUNTER_CONFIG_CHANGED');
     const result = response.result;
+    if (result?.code === 'COUNTER_SYNC_REQUIRED') throw Object.assign(new Error(result.code), { counters: result });
     if (!response.ok || (!result?.ok && !(result?.failed > 0))) {
       throw new Error(result?.code ?? response.errorCode ?? 'HOOK_FAILED');
     }
@@ -180,14 +289,21 @@ async function deliverPacket(configPath, packet, outcome) {
   if (packet.kind === 'observation') return dispatch(packet);
   // A hooks.json may appear at the default path between notifications.
   // Journal it even while the bundled receiver is the only subscriber.
-  const candidates = new Map(JSON.parse(localStorage.getItem(key) || '[]'));
-  const saveCandidates = () => localStorage.setItem(key, JSON.stringify([...candidates]));
+  candidates = foregrounds.get(key);
+  if (!candidates) {
+    candidates = new Map(v1Only ? [] : JSON.parse(localStorage.getItem(key) || '[]'));
+    foregrounds.set(key, candidates);
+  }
+  const saveCandidates = () => {
+    if (!v1Only) localStorage.setItem(key, JSON.stringify([...candidates]));
+  };
   const id = packet.session_id;
   const previous = candidates.get(id);
   async function dispatchSelection() {
     let result;
     try {
       result = await dispatch(packet);
+      blockedSelection = null;
     } catch (error) {
       // A missing selection receipt may cover several successful child writes.
       lastSelectionDelivery = null;
@@ -241,7 +357,8 @@ async function deliverPacket(configPath, packet, outcome) {
     for (const [oldId, row] of candidates) {
       if (row.withdrawn && !row.withdrawalPending) continue;
       // Equal-revision snapshots are ignored by the historical receiver.
-      const revision = row.revision + 1;
+      const revision = row.withdrawRevision ?? increment(row.revision);
+      if (revision === null) throw new Error('REVISION_EXHAUSTED');
       row.withdrawRevision = revision;
       row.withdrawalPending = true;
       saveCandidates(); // A timeout can lose the receipt after the child consumed its input.
@@ -258,8 +375,10 @@ async function deliverPacket(configPath, packet, outcome) {
   function latest(oldId, row) {
     const current = snapshot(oldId);
     if (!row.withdrawRevision || current.revision > row.withdrawRevision) return { event: current, bumped: false };
-    remember(oldId, current, row.withdrawRevision + 1);
-    return { event: snapshot(oldId), bumped: true };
+    remember(oldId, current, increment(row.withdrawRevision));
+    const event = snapshot(oldId);
+    checkCounters(event);
+    return { event, bumped: true };
   }
   let selectedRepair;
   if (previous?.withdrawn || previous?.withdrawRevision) {
@@ -297,6 +416,35 @@ async function deliverPacket(configPath, packet, outcome) {
   saveCandidates();
 }
 
+function resumePublishedV1(evidence) {
+  v1Ready = true;
+  selectionSeq = Math.max(selectionSeq, evidence.selectionSeq);
+  high = Math.max(high, evidence.revisionHigh);
+  discontinuity = true;
+  if (evidence.hasLegacyState) counterStatus.source = 'v1-receiver';
+  restoreLegacyForeground(config.configPath, evidence);
+  // Pending packets were numbered for the previous registration. Start
+  // the newly discovered receiver with fresh current views, never actions.
+  const savedRows = new Map(evidence.receiverSessions);
+  for (const [id, row] of savedRows) stageReceiver(id, row);
+  for (const [id, old] of [...cache]) {
+    const row = remember(id, old, increment(high));
+    const saved = savedRows.get(id);
+    if (row.receiverTerminal && row.state !== 'unknown') {
+      Object.assign(row, row.receiverTerminal);
+    } else if (typeof saved?.turnId === 'string' && row.lastTurn?.start != null &&
+        saved.turnId === new Date(row.lastTurn.start).toJSON()) {
+      row.lastTurn.id = row.turnId = saved.turnId;
+      if (terminalStates.has(saved.state)) {
+        row.lastTurn.terminal = row.state = saved.state;
+        row.confirmed = { state: saved.state, id: saved.turnId };
+      }
+      saveCursor(id, row);
+    }
+  }
+  resync();
+}
+
 async function drain() {
   if (sending || retryTimer || !outbox.length) return;
   sending = true;
@@ -308,6 +456,7 @@ async function drain() {
       await deliverPacket(config.configPath, packet, outcome);
       if (generation === configGeneration) {
         retryDelay = 0;
+        if (!permanentCounterError) delete counterStatus.error;
         if (outcome.delivered > 0) delivered++;
         if (outcome.failed) {
           scheduleRepair(packet);
@@ -321,7 +470,21 @@ async function drain() {
       }
     } catch (error) {
       if (generation !== configGeneration) continue;
+      if (error.counters) {
+        resumePublishedV1(error.counters);
+        continue;
+      }
       const reason = String(error.message).slice(0, 100);
+      if (v1Only && unavailableHistory.has(reason)) {
+        pauseDelivery(reason);
+        break;
+      }
+      if (reason.startsWith('COUNTER_')) counterStatus.error = reason;
+      if (['REVISION_EXHAUSTED', 'SELECTION_SEQ_EXHAUSTED', 'COUNTER_PRODUCER_STALE'].includes(reason)) {
+        permanentCounterError = reason;
+        if (packet.hook_event_name === 'SelectedSessionChanged') blockedSelection = reason;
+        continue;
+      }
       if (packet.kind === 'observation') {
         droppedObservations++;
         deliveryMessage = { key: 'observationFailed', values: { reason } };
@@ -338,6 +501,10 @@ async function drain() {
     }
   }
   sending = false;
+  if (permanentCounterError) {
+    counterStatus.error = permanentCounterError;
+    deliveryMessage = { key: 'counterStopped', values: { reason: permanentCounterError } };
+  }
   view();
 }
 
@@ -348,7 +515,7 @@ function select(id, status) {
   if (id?.includes('::') && poller?.unavailableRows?.has(id)) apply(id, unknown);
   selected = id;
   selectionStatus = status;
-  emit(selectionPacket());
+  if (!observationOnly && !recoveryBaseline) emit(selectionPacket());
   view();
 }
 
@@ -385,21 +552,119 @@ function transition(before, after, relation) {
 function saveCursor(id, row) {
   if (id.includes('::') || !row.lastTurn) return;
   const { lastTurn, lastTimedTurn, maxStart, rollbackGen, highGen, confirmed, time, eventCursor } = row;
-  const cursor = { lastTurn, lastTimedTurn, maxStart, rollbackGen, highGen, confirmed, time, eventCursor };
+  const cursor = { lastTurn, lastTimedTurn, maxStart, rollbackGen, highGen, confirmed, time, eventCursor,
+    receiverTerminal: row.receiverTerminal };
   if (JSON.stringify(localCursors.get(id)) === JSON.stringify(cursor)) return;
   localCursors.delete(id);
   localCursors.set(id, cursor);
   if (localCursors.size > 256) localCursors.delete(localCursors.keys().next().value);
   // Persist before enqueueing a change: after a lost receipt a consumer may
   // already have performed its action. Recovery uses snapshots.
-  localStorage.setItem(cursorKey, JSON.stringify([...localCursors]));
+  if (!v1Only) localStorage.setItem(cursorKey, JSON.stringify([...localCursors]));
+}
+
+function stageReceiver(id, saved) {
+  receiverSessions.set(id, saved);
+  const cursor = localCursors.get(id);
+  const prior = cursor?.lastTurn;
+  const start = Date.parse(saved.turnId);
+  if (prior?.start !== null || prior.terminal || !terminalStates.has(saved.state) ||
+      !Number.isFinite(start) || new Date(start).toISOString() !== saved.turnId ||
+      cursor.lastTimedTurn?.start === start) return;
+  // The receiver knows a terminal timestamp. The old page knows a generation.
+  // Keep those independent until a host sample actually relates them.
+  const terminal = { state: saved.state, turnId: saved.turnId };
+  const row = cache.get(id);
+  if (row?.lastTurn) row.receiverTerminal = terminal;
+  saveCursor(id, { ...cursor, receiverTerminal: terminal });
 }
 
 function apply(id, value, eventTime = null, canReportChange = false, eventSeq = null) {
+  if (observationOnly) {
+    // Preview rows never acquire protocol counters or enter the durable turn journal.
+    cache.delete(id);
+    cache.set(id, { state: value.state, turnId: value.turnId });
+    if (cache.size > 256) cache.delete([...cache.keys()].find(key => key !== selected));
+    if (id === selected) view();
+    return;
+  }
+  if (recoveryBaseline) canReportChange = false;
   const prev = cache.get(id);
-  const cursor = prev?.lastTurn ? prev : localCursors.get(id);
-  const prior = cursor?.lastTurn;
+  let cursor = prev?.lastTurn ? prev : localCursors.get(id);
   const next = value.turn;
+  const saved = receiverSessions.get(id);
+  // On a v1-only recovery this receiver is the authoritative history for
+  // the task. Its public turn ID can be either a generation or an ISO time.
+  const terminal = v1Only && !cursor?.lastTurn && terminalStates.has(saved?.state) ? saved : null;
+  const savedTime = terminal ? Date.parse(terminal.turnId) : NaN;
+  const dated = Number.isFinite(savedTime) && new Date(savedTime).toISOString() === terminal.turnId;
+  if (terminal && next) {
+    const gen = Number(terminal.turnId);
+    const numbered = Number.isSafeInteger(gen) && gen >= 0 && String(gen) === terminal.turnId;
+    if (numbered || (dated && next.start !== null)) {
+      cursor = { lastTurn: { id: terminal.turnId, gen: numbered ? gen : null, start: dated ? savedTime : null,
+        terminal: terminal.state }, highGen: numbered ? gen : -1, confirmed: { id: terminal.turnId, state: terminal.state } };
+    }
+  }
+  if (!cursor?.lastTurn && next?.start === null && (saved?.terminalObserved || dated)) {
+    // The old receiver and its last native notification agree on the terminal.
+    // Start a separate generation-only cursor for the first weak observation.
+    cursor = { lastTurn: { ...next, id: value.turnId }, highGen: next.gen,
+      receiverTerminal: { state: saved.state, turnId: saved.turnId } };
+    saveCursor(id, cursor);
+  }
+  // A receiver may know the old public timestamp ID while the current sample
+  // supplies both a generation and the same start time. Link only on evidence.
+  const pending = cursor?.receiverTerminal;
+  const oldReceiver = pending ?? saved;
+  if (pending && next && (next.gen === cursor.lastTurn.gen || next.gen === null)) {
+    const start = Date.parse(pending.turnId);
+    // Repeated observations of only one half cannot reopen the receiver's last
+    // known turn or establish that the two identifiers describe the same turn.
+    if (next.start === null || (next.start === start && next.gen === null)) {
+      if (prev?.turnId !== pending.turnId || prev.state !== pending.state) {
+        remember(id, pending);
+        emit(snapshot(id));
+        if (id === selected) view();
+      }
+      return;
+    }
+    if (next.start < start) return;
+    if (next.start > start) {
+      // A genuinely later timestamp establishes a new turn even when the
+      // generation on the old page was reused.
+      cursor = { ...cursor, lastTurn: { gen: null, start, id: pending.turnId, terminal: pending.state },
+        confirmed: { id: pending.turnId, state: pending.state } };
+    }
+  }
+  if (next && oldReceiver) {
+    const prior = cursor?.lastTurn;
+    // The old page may have saved only the generation. A sample containing
+    // both fields can link that cursor to the receiver's exact timestamp.
+    // A timestamp already retired by a later generation cannot make that link.
+    const retiredStart = prior?.start === null && next.start !== null &&
+      cursor.lastTimedTurn?.start === next.start;
+    const compatible = !prior || (!retiredStart && compareTurns(prior, next) === 'same');
+    const observedStart = next.start ?? prior?.start;
+    if (compatible && typeof oldReceiver.turnId === 'string' &&
+        observedStart != null && oldReceiver.turnId === new Date(observedStart).toJSON()) {
+      value.turnId = oldReceiver.turnId;
+      // A restarted older page may already have sampled running and saved
+      // that lower cursor while its receiver retained this terminal.
+      if (!prior?.terminal && terminalStates.has(oldReceiver.state)) {
+        cursor = { ...cursor,
+          lastTurn: { ...prior, ...next, start: observedStart, gen: next.gen ?? prior?.gen ?? null,
+            id: value.turnId, terminal: oldReceiver.state },
+          highGen: Math.max(cursor?.highGen ?? -1, next.gen ?? -1),
+          confirmed: { id: value.turnId, state: oldReceiver.state },
+        };
+      }
+    }
+    // With a blank Web cache and no corroborating notification, accept the
+    // live baseline but retain the timestamp for a later identifying sample.
+    if (next.start !== null || (prior && compareTurns(prior, next) !== 'same')) receiverSessions.delete(id);
+  }
+  const prior = cursor?.lastTurn;
   const highGen = cursor?.highGen ?? -1;
   const lastTimed = cursor?.lastTimedTurn;
   // Some local runtimes refresh startedAt when an interaction returns.
@@ -443,13 +708,13 @@ function apply(id, value, eventTime = null, canReportChange = false, eventSeq = 
     // newly observed outcome as a baseline while keeping the turn closed.
     const terminalCorrection = prev?.state === 'unknown' && !cursor.confirmed && terminalStates.has(value.state);
     if (prior.terminal && value.state !== prior.terminal && !terminalCorrection) {
-      if (prev?.turnId === prior.id && prev.state === prior.terminal) return;
+      if (!pending && prev?.turnId === prior.id && prev.state === prior.terminal) return;
       value.state = prior.terminal;
       canReportChange = false;
       eventTime = null;
     }
   } else if (next && next.gen !== null && next.gen <= highGen) {
-    value.turnId = 'turn-' + ((prev?.revision ?? high) + 1);
+    value.turnId = 'turn-' + increment(prev ? prev.revision : high);
   }
 
   // Sequence numbers may restart with the host. Only compare a sequence
@@ -475,6 +740,8 @@ function apply(id, value, eventTime = null, canReportChange = false, eventSeq = 
       (relation === 'new' || confirmed.state === value.state)) return;
   const change = canReportChange && transition(confirmed?.state, value.state, fromConfirmed);
   const row = sameView && !change ? prev : remember(id, value);
+  if (pending && !next) row.receiverTerminal = pending;
+  else if (next) delete row.receiverTerminal;
   if (cursor && !row.lastTurn) {
     Object.assign(row, { lastTurn: prior, lastTimedTurn: lastTimed, highGen,
       maxStart: cursor.maxStart, rollbackGen: cursor.rollbackGen, time: cursor.time, eventCursor: lastEvent });
@@ -498,7 +765,7 @@ function apply(id, value, eventTime = null, canReportChange = false, eventSeq = 
   if (canReportChange && next) row.eventCursor = { id: value.turnId, state: value.state, seq: eventSeq, time: eventTime };
   if (relation === 'new' || eventTime !== null) row.time = eventTime;
   saveCursor(id, row);
-  if (sameView && !change) return;
+  if (sameView && !change && !(pending && next)) return;
   const packet = snapshot(id);
   if (change) Object.assign(packet, { kind: 'change', change });
   emit(packet);
@@ -551,7 +818,7 @@ function handleEvent(msg) {
   lastHarnessEvent = packet;
   observed++;
   // Preserve room for task snapshots when a local command is slow.
-  if (outbox.length >= 32) droppedObservations++;
+  if (observationOnly || recoveryBaseline || outbox.length >= 32) droppedObservations++;
   else emit(packet);
   view();
 }
@@ -580,11 +847,14 @@ async function checkCurrentFile() {
   const generation = configGeneration;
   lastFileCheck = Date.now();
   const status = await inspectFile(path);
-  if (generation === configGeneration && path === config.configPath) fileStatus = status;
+  if (generation !== configGeneration || path !== config.configPath) return;
+  fileStatus = status;
+  if (v1Only && !observationOnly && status.publishedV1 !== 'only') pauseDelivery('COUNTER_RECEIVER_CORRUPT');
 }
 
 function syncSnapshots() {
   configGeneration++;
+  v1Ready = false;
   clearTimeout(retryTimer);
   retryTimer = null;
   retryDelay = 0;
@@ -601,15 +871,82 @@ function loadScript(path) {
     document.head.appendChild(script);
   });
 }
-const ready = (async () => {
-  await Promise.all([loadScript('/poller.js'), loadScript('/harness.js'), loadScript('/panel-messages.js')]);
+const scripts = Promise.all([loadScript('/poller.js'), loadScript('/harness.js'), loadScript('/panel-messages.js')]);
+function pauseDelivery(reason) {
+  observationOnly = true;
+  configGeneration++;
+  clearTimeout(retryTimer);
+  clearTimeout(repairTimer);
+  retryTimer = repairTimer = null;
+  retryDelay = 0;
+  selectionNeedsRepair = false;
+  lastSelectionDelivery = blockedSelection = permanentCounterError = null;
+  droppedObservations += outbox.filter(packet => packet.kind === 'observation').length;
+  outbox = [];
+  heldChanges = [];
+  counterStatus = { source: 'observation-only', error: reason };
+  deliveryMessage = { key: 'counterStopped', values: { reason } };
+  scheduleCounterRecovery();
+}
+
+function scheduleCounterRecovery() {
+  clearTimeout(recoveryTimer);
+  recoveryTimer = setTimeout(() => { void recoverCounters(); }, 15000);
+}
+
+function recoverCounters(confirmRestoredState = false) {
+  if (recoveryAttempt || !observationOnly) return recoveryAttempt;
+  clearTimeout(recoveryTimer);
+  recoveryAttempt = resumeFromDisk(confirmRestoredState).finally(() => {
+    recoveryAttempt = null;
+    if (observationOnly) scheduleCounterRecovery();
+    view();
+  });
+  return recoveryAttempt;
+}
+
+async function resumeFromDisk(confirmRestoredState) {
+  try { await openCounters(confirmRestoredState); }
+  catch (error) {
+    counterStatus = { source: 'observation-only', error: error.message };
+    return;
+  }
+  // Discard unnumbered previews. Sample the current host view against the recovered
+  // ledger before issuing the selection and task snapshots. No missed actions replay.
+  cache.clear();
+  observationOnly = false;
+  recoveryBaseline = true;
+  poller.stop();
+  poller = createPoller();
+  try { await poller.start(); }
+  finally {
+    recoveryBaseline = false;
+    resync();
+    void drain();
+  }
+}
+
+async function start() {
+  await scripts;
   const response = await fetch('/kv');
   if (!response.ok) throw new Error('SETTINGS_READ_FAILED');
   const saved = await response.json();
   if (typeof saved.configPath === 'string') config.configPath = saved.configPath;
   await checkCurrentFile();
+  try { await openCounters(); }
+  catch (error) {
+    if (!unavailableHistory.has(error.message)) throw error;
+    pauseDelivery(error.message);
+  }
   if (Number.isInteger(saved.interval) && saved.interval >= 5 && saved.interval <= 120) config.interval = saved.interval;
-  poller = new globalThis.HookPoller({
+  poller = createPoller();
+  select(null, selectionStatus);
+  for (const event of bootEvents.splice(0)) handleEvent(event);
+  poller.start();
+}
+
+function createPoller() {
+  return new globalThis.HookPoller({
     call, getInterval: () => config.interval * 1000, getSelected: () => selected,
     getState: id => cache.get(id)?.state ?? 'unknown',
     getCachedIds: () => cache.keys(),
@@ -628,14 +965,17 @@ const ready = (async () => {
       view();
     }
   });
-  select(null, selectionStatus);
-  for (const event of bootEvents.splice(0)) handleEvent(event);
-  poller.start();
-})().catch(error => {
+}
+function startupFailed(error) {
+  if (!producerId) {
+    counterStatus.error = error.message;
+    deliveryMessage = { key: 'counterStopped', values: { reason: error.message } };
+  }
   coverage = '启动失败（' + error.message + '）';
   samplingMessage = { key: 'startupFailed', values: { reason: error.message } };
   view();
-});
+}
+let ready = start().catch(startupFailed);
 
 async function save(patch) {
   const next = { ...config, ...patch };
@@ -647,13 +987,27 @@ async function save(patch) {
 async function handlePanel(data) {
   await ready;
   subscriberUntil = Date.now() + 30000;
-  if (!poller) return view();
+  if (!poller && ['refresh', 'reload'].includes(data.type)) {
+    ready = start().catch(startupFailed);
+    await ready;
+  }
+  if (!poller) {
+    if (data.type === 'reload') channel.postMessage({ type: 'setting-result', requestId: data.requestId,
+      ok: false, code: counterStatus.error || 'WORKER_UNAVAILABLE' });
+    return view();
+  }
   if (data.type === 'read' && Date.now() - lastFileCheck >= 10000) await checkCurrentFile();
   if (data.type === 'refresh' || data.type === 'reload') {
     await checkCurrentFile();
+    // A timer may already be probing without permission to adopt a restored
+    // receiver. Let it finish before applying the user's explicit confirmation.
+    if (recoveryAttempt) await recoveryAttempt;
+    if (v1Only && !observationOnly && data.type === 'reload') pauseDelivery('COUNTER_RECEIVER_CORRUPT');
+    const recovering = observationOnly;
+    if (recovering) await recoverCounters(data.type === 'reload' && data.confirmRestoredState === true);
     if (data.type === 'reload') {
-      if (fileStatus.ok) syncSnapshots();
-      channel.postMessage({ type: 'setting-result', requestId: data.requestId, ok: fileStatus.ok, code: fileStatus.code });
+      if (fileStatus.ok && !recovering) syncSnapshots();
+      channel.postMessage({ type: 'setting-result', requestId: data.requestId, ok: fileStatus.ok && !observationOnly, code: observationOnly ? counterStatus.error : fileStatus.code });
     }
     poller.refresh();
   }
@@ -678,7 +1032,11 @@ async function handlePanel(data) {
     await save({ configPath, interval: data.interval });
     fileStatus = next;
     lastFileCheck = Date.now();
-    if (changed) syncSnapshots();
+    if (changed && v1Only && !observationOnly) pauseDelivery('COUNTER_RECEIVER_CORRUPT');
+    if (observationOnly) {
+      if (recoveryAttempt) await recoveryAttempt;
+      await recoverCounters();
+    } else if (changed) syncSnapshots();
     poller.refresh();
     channel.postMessage({ type: 'setting-result', requestId: data.requestId, ok: true });
   }
@@ -712,7 +1070,7 @@ cindy.onHostMessage(async msg => {
       observedRemote, lastRemoteSample, selected, selectionStatus, state: cache.get(selected)?.state ?? 'unknown',
       observed, droppedObservations, hostMissed, lastHarnessEvent, fileStatus, interval: config.interval,
       delivery: typeof HookPanelI18n === 'undefined' ? '等待首次投递' : HookPanelI18n.format('zh-CN', deliveryMessage.key, deliveryMessage.values),
-      pending: outbox.length, published, delivered
+      counterStatus: visibleCounters(), pending: outbox.length, published, delivered
     } });
   }
 });

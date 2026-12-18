@@ -6,6 +6,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 
 let CATEGORIES = {};
 try { CATEGORIES = require('./categories.json'); } catch {}
@@ -116,6 +117,12 @@ function storeLook(gameDir) {
   const draftAbs = insideGame(gameDir, path.join(DRAFT_DIR, DRAFT_FILE));
   const draft = fileFacts(draftAbs);
   const draftMeta = draft ? readJson(insideGame(gameDir, path.join(DRAFT_DIR, DRAFT_META))) || {} : null;
+  if (draft) {
+    // 旧版草稿也能直接确认。相同图片重新生成、或复制到另一个游戏，都是另一份草稿。
+    const hash = createHash('sha256').update(JSON.stringify([gameDir, draft.mtimeMs, draft.bytes]));
+    if (draft.bytes <= COVER_MAX) hash.update(fs.readFileSync(draftAbs));
+    draft.id = hash.digest('hex').slice(0, 24);
+  }
   const mark = typeof cfg.mark === 'string' ? cfg.mark : '';
   return {
     title: typeof cfg.title === 'string' ? cfg.title : '',

@@ -551,12 +551,13 @@ function renderZh(studioToken, feedOrigin, mockOrigin) {
           <button class="mini" id="lkDiscardBtn" type="button">不用</button>
           <span class="aux" id="lkDraftMeta"></span>
         </div>
+        <div class="hint" role="status" id="lkResult"></div>
         <div class="lk-facts" id="lkFacts"></div>
         <div id="lkNotes" class="stack"></div>
       </div>
       <div class="card">
         <div class="card-head"><strong>封面草稿</strong></div>
-        <div class="hint">封面是玩家最先看到的：截一个好看的游戏瞬间，不用加字。可以让 AI 画一张，或者在对话里把图片发给 AI，让它用那张做草稿。草稿会裁成 3:4、压到 300 KB 以内，你点「用这张做封面」才会写进游戏。</div>
+        <div class="hint">可以让 AI 画封面，或在对话里发一张图。草稿会裁成 3:4，压到 300 KB 以内。直接告诉 AI 用不用，或在这里、卡片上选择。</div>
         <button class="mini block" id="lkAskBtn" type="button">让 AI 画一张草稿</button>
       </div>
     </div>
@@ -1246,7 +1247,7 @@ function fmtTime(t) { if (!t) return ''; const d = new Date(t); return (d.getMon
 function renderTestBuild(tb, note) {
   if (!tb) return '<div class="empty">' + esc(note || '当前没有测试链接。') + '</div>';
   return '<a class="link" href="' + esc(tb.url) + '" target="_blank" rel="noopener">' + esc(tb.url) + '</a>' +
-    '<div class="hint">版本 ' + esc(shortId(tb.snapshot)) + (tb.check ? ' · ' + esc(CHECK_ZH[tb.check] || tb.check) : '') + (tb.expiresAt ? ' · ' + fmtTime(tb.expiresAt) + ' 过期' : '') + '。拿到链接的人能玩这一版，不用等推荐评审，也不会出现在信息流。</div>';
+    '<div class="hint">版本 ' + esc(shortId(tb.snapshot)) + (tb.check ? ' · ' + esc(CHECK_ZH[tb.check] || tb.check) : '') + (tb.expiresAt ? ' · ' + fmtTime(tb.expiresAt) + ' 过期' : tb.expiresAt === null ? ' · 不设到期时间' : '') + '。拿到链接的人能玩这一版，不用等推荐评审，也不会出现在信息流。</div>';
 }
 let verLoaded = false;
 async function loadVersions() {
@@ -1381,7 +1382,13 @@ async function loadLook() {
 el('lkWhich').addEventListener('click', e => { const b = e.target.closest('[data-which]'); if (!b) return; lookWhich = b.dataset.which; renderLook(lookIssues); });
 async function lookPost(op, btn) {
   btn.disabled = true;
-  try { await studioApi('/_studio/api/look/' + op, { method: 'POST' }).then(x => x.json()); } catch {}
+  const result = el('lkResult');
+  result.textContent = '';
+  try {
+    const response = await studioApi('/_studio/api/look/' + op + '?draft=' + encodeURIComponent(look.draft.id), { method: 'POST' });
+    if (response.status === 409) result.textContent = '草稿已变更，请查看当前封面和草稿。';
+    else if (!response.ok) throw new Error(String(response.status));
+  } catch { result.textContent = '未能确认操作结果，请查看当前封面和草稿。'; }
   btn.disabled = false;
   await loadLook();
 }

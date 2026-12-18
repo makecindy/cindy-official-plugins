@@ -84,6 +84,9 @@ async function probeCapabilities(send, token) {
         if (hints.includes('授权已过期')) state = 'expired';
         else if (hints.includes('向管理员申请') || hints.includes('管理员审批')) state = 'approval';
         else if (hints.includes('服务未开通')) state = 'unopened';
+        // WeCom only lets a member authorize contacts through an administrator, and
+        // its refusal (850002) does not say so.
+        else if (name === 'contact' && code === 850002) state = 'approval';
         return { module: name, state, ...(grant ? { grant } : {}), ...(code !== undefined ? { code } : {}) };
       }
       return { module: name, state: 'unavailable' };
