@@ -762,6 +762,9 @@ test('Studio 仅监听回环，手机试玩和两种工作台预览可用', asyn
       tab.on('requestfailed', req => errors.push(req.failure()?.errorText + ' ' + req.url()));
       fs.mkdirSync(path.join(tmp, '.taptap-play'), { recursive: true });
       fs.copyFileSync(path.join(tmp, 'cover.webp'), path.join(tmp, '.taptap-play', 'cover-draft.webp'));
+      const stale = await fetch(origin + '/_studio/api/look/apply?draft=outdated', { method: 'POST', headers });
+      assert.equal(stale.status, 409);
+      assert.equal((await stale.json()).error, 'draft_changed');
       for (const url of [preview.studioUrl, preview.mockSdkUrl, preview.wallUrl]) {
         const r = await tab.goto(url + '&ui=en', { waitUntil: 'domcontentloaded' });
         assert.equal(r.status(), 200);
@@ -777,7 +780,7 @@ test('Studio 仅监听回环，手机试玩和两种工作台预览可用', asyn
       await tab.keyboard.press('Escape');
       assert.equal(await tab.locator('#phoneModal').isVisible(), false);
       await tab.goto(preview.studioUrl + '&tab=look', { waitUntil: 'domcontentloaded' });
-      const applied = tab.waitForResponse(r => r.url().endsWith('/_studio/api/look/apply'));
+      const applied = tab.waitForResponse(r => new URL(r.url()).pathname === '/_studio/api/look/apply');
       await tab.locator('#lkApplyBtn').click();
       assert.equal((await applied).status(), 200);
       assert.equal(fs.existsSync(path.join(tmp, '.taptap-play', 'cover-draft.webp')), false);
@@ -930,6 +933,100 @@ const strictHostRequest = async req => {
   throw new Error('[INVALID_PARAMS] 未知的宿主请求类型');
 };
 
+test('封面可在对话或卡片上采用、丢弃，旧确认不能处理替换后的草稿', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-cover-choice-'));
+  const game = path.join(tmp, 'game');
+  const cover = path.join(game, 'cover.webp');
+  const draft = path.join(game, '.taptap-play', 'cover-draft.webp');
+  const worker = startWorker(tmp);
+  const messages = [];
+  let dispatch;
+  const cindy = {
+    request: strictHostRequest,
+    send: async msg => { messages.push(msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method, params }) => ({ ok: true, result: await worker.request(method, params) }) },
+  };
+  const load = () => vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy });
+  const sc = localSessionContext({ workdir: tmp });
+  const call = async (callId, args) => {
+    await dispatch({ type: 'tool-call', tool: 'set_cover', callId, args: { session_context: sc, dir: 'game', ...args } });
+    return messages.find(m => m.callId === callId && m.type === 'tool-result').result;
+  };
+  const click = (callId, actionId) => dispatch({ type: 'event', name: 'card-action', callId, actionId });
+  const card = id => messages.findLast(m => m.type === 'card-update' && m.callId === id);
+  const save = (callId, data) => worker.request('card/save', { callId, state: { kind: 'cover', data, workdir: tmp, sessionId: sc.session_id } });
+  const write = text => {
+    fs.mkdirSync(path.dirname(draft), { recursive: true });
+    fs.writeFileSync(draft, text);
+  };
+  try {
+    load();
+    write('first');
+    fs.writeFileSync(path.join(game, 'game.json'), '{"cover":"cover.webp"}');
+    fs.writeFileSync(cover, 'original');
+    const first = await call('first', { action: 'status' });
+    assert.ok(first.draft.id);
+    assert.match(first.note, /口述/);
+    await save('old', first);
+    assert.equal((await call('missing', { action: 'apply' })).error, 'confirmation_required');
+    assert.equal((await call('unknown', { action: 'accept' })).error, 'invalid_action');
+    assert.equal(fs.readFileSync(cover, 'utf8'), 'original');
+    write('second');
+    for (const action of ['apply', 'discard']) {
+      assert.equal((await call('stale-' + action, { action, confirm: first.draft.id })).error, 'draft_changed');
+    }
+    await click('old', 'discard_cover');
+    assert.match(card('old').html, /草稿已失效/);
+    assert.equal(fs.readFileSync(draft, 'utf8'), 'second');
+    const second = await call('second', { action: 'status' });
+    const confirm = second.draft.id;
+    delete second.draft.id; // 升级前生成的卡片
+    await save('saved', second);
+    load();
+    const applied = await call('yes', { action: 'apply', confirm });
+    assert.equal(applied.applied, 'cover.webp');
+    assert.equal(applied.draft, null);
+    assert.equal(fs.readFileSync(cover, 'utf8'), 'second');
+    assert.equal(card('saved').sourceCallId, 'yes');
+    assert.match(card('saved').html, /已换封面/);
+    assert.doesNotMatch(card('saved').html, /apply_cover/);
+    assert.equal((await call('again', { action: 'apply', confirm })).error, 'no_draft');
+    write('third');
+    await click('saved', 'apply_cover');
+    const third = await call('third', { action: 'status' });
+    await save('three', third);
+    assert.equal((await call('no', { action: 'discard', confirm: third.draft.id })).ok, true);
+    assert.match(card('three').html, /没用草稿/);
+    assert.equal(fs.existsSync(draft), false);
+    assert.equal(fs.readFileSync(cover, 'utf8'), 'second');
+    for (const action of ['apply', 'discard']) {
+      write(action);
+      const look = await call('check-' + action, { action: 'status' });
+      if (action === 'apply') delete look.draft.id;
+      await save(action, look);
+      await click(action, action + '_cover');
+      assert.equal(fs.existsSync(draft), false);
+      assert.equal(fs.readFileSync(cover, 'utf8'), 'apply');
+      assert.doesNotMatch(card(action).html, /apply_cover/);
+    }
+    if (BROWSER) {
+      fs.copyFileSync(path.join(PLUGIN, 'assets/icon.png'), path.join(game, 'test.png'));
+      const made = await call('make', { image: 'test.png' });
+      assert.equal(made.action, 'draft');
+      assert.match(card('make').html, /apply_cover/);
+      assert.equal(fs.readFileSync(cover, 'utf8'), 'apply');
+      const expected = fs.readFileSync(draft);
+      assert.equal((await call('choose', { action: 'apply', confirm: made.draft.id })).ok, true);
+      assert.deepEqual(fs.readFileSync(cover), expected);
+      assert.match(card('make').html, /已换封面/);
+    }
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('重复预览默认重新打开指定视图，并复用同一张预览卡', async () => {
   const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
   const opened = [];
@@ -1057,6 +1154,10 @@ test('session_context 透传 sessionId 并按 workdir_is_local 与 workdir_is_re
   await dispatch({ type: 'tool-call', tool: 'verify_game', callId: 'ro-verify', args: { quick: true, session_context: ro } });
   await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'ro-publish', args: { session_context: ro } });
   await dispatch({ type: 'tool-call', tool: 'set_cover', callId: 'ro-cover', args: { action: 'draft', image: 'a.png', session_context: ro } });
+  for (const action of ['apply', 'discard']) {
+    await dispatch({ type: 'tool-call', tool: 'set_cover', callId: action, args: { action, confirm: 'abc', session_context: ro } });
+    assert.equal(results.find(r => r.callId === action).result.error, 'workdir_read_only');
+  }
   await dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'ro-sdk', args: { action: 'sdk', session_context: ro } });
   await dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'ro-status', args: { action: 'status', session_context: ro } });
   await dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'ro-publish-now-preview', args: { action: 'publish_now', session_context: ro } });

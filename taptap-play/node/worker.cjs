@@ -577,7 +577,7 @@ async function ensureStudioServer(gameDir) {
       return;
     }
 
-    // 上架外观：封面、底色、标识；草稿要作者在这里或卡片上点了才写进游戏
+    // 上架外观：Studio、卡片和对话都只处理作者看到的那份草稿。
     if (url.pathname === '/_studio/look/cover' || url.pathname === '/_studio/look/draft') {
       const file = cover.coverFile(key, url.pathname.endsWith('draft') ? 'draft' : 'cover');
       if (!file || !cover.IMAGE_EXT_RE.test(file) || !fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
@@ -591,8 +591,12 @@ async function ensureStudioServer(gameDir) {
       if (op && req.method !== 'POST') { json(405, { ok: false, error: 'method' }); return; }
       try {
         if (!op) { json(200, { ok: true, ...cover.storeLook(key) }); return; }
-        if (op === '/apply') { const r = cover.applyDraft(key); sse('look', {}); json(200, { ok: true, ...r }); return; }
-        if (op === '/discard') { const r = cover.discardDraft(key); sse('look', {}); json(200, { ok: true, ...r }); return; }
+        if (op === '/apply' || op === '/discard') {
+          const r = decideCover(key, op.slice(1), { confirm: url.searchParams.get('draft') });
+          if (r.ok) sse('look', {});
+          json(r.ok ? 200 : 409, r);
+          return;
+        }
         if (op === '/ask') { reply({ jsonrpc: '2.0', method: 'look/ask', params: { gameDir: key, look: cover.storeLook(key) } }); json(200, { ok: true }); return; }
         json(404, { ok: false, error: 'not_found' });
       } catch (e) {
@@ -824,7 +828,6 @@ function handlePreviewStop(params) {
 }
 
 // 封面：status 看现状；draft 把图片（游戏目录里的相对路径，或 main.js 分块送来的 uploadId）做成 600×800 webp 草稿；
-// apply / discard 只给作者在卡片或 Studio 上点
 // 插件交过来的图片：单次请求有 256 KB 上限，main.js 分块送来，拼成一个临时文件
 const UPLOAD_MAX = 48 * 1024 * 1024;
 function uploadPath(id) {
@@ -864,6 +867,20 @@ async function playHostScript(gameDir, gameId) {
   }
 }
 
+function decideCover(key, action, { confirm, legacyDraft, sessionId }) {
+  const draft = cover.storeLook(key).draft;
+  if (!draft) return { ok: false, error: 'no_draft' };
+  // 升级前保存的卡片没有 id，用当时记录的文件信息核对。对话工具只传 confirm。
+  const matches = d => d && (d.id ? d.id === draft.id :
+    d.mtimeMs === draft.mtimeMs && d.bytes === draft.bytes && d.createdAt === draft.createdAt);
+  if (confirm !== draft.id && !matches(legacyDraft)) return { ok: false, error: 'draft_changed' };
+  const look = action === 'apply' ? cover.applyDraft(key) : cover.discardDraft(key);
+  // 对话确认后原地更新同一任务的草稿卡，重启后也能找到。
+  const cardId = sessionId && Object.entries(readPluginState().cards || {}).find(([, st]) =>
+    st.kind === 'cover' && st.sessionId === sessionId && st.data?.gameDir === key && matches(st.data.draft))?.[0];
+  return { ok: true, ...look, ...(cardId ? { cardId } : {}) };
+}
+
 async function handleCover(params) {
   const gameDir = resolveGameDir(params.workdir, params.dir);
   const key = fs.realpathSync(gameDir);
@@ -874,8 +891,10 @@ async function handleCover(params) {
     const image = params.uploadId ? { data: takeUpload(params.uploadId), name: params.imageName } : params.image;
     look = await cover.makeDraft(key, image, { vendorDir: VENDOR_PLAYWRIGHT });
   }
-  else if (action === 'apply') look = cover.applyDraft(key);
-  else if (action === 'discard') look = cover.discardDraft(key);
+  else if (action === 'apply' || action === 'discard') {
+    look = decideCover(key, action, params);
+    if (!look.ok) return look;
+  }
   else throw new Error(`unknown cover action: ${action}`);
   const srv = studios.get(key);
   if (srv && action !== 'status') srv.sse('look', {});

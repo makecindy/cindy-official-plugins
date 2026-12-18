@@ -505,17 +505,18 @@ function renderRollbackCard(r, note, done) {
   });
 }
 
-// 封面草稿：作者点「用这张做封面」才写进游戏
+// 封面草稿：卡片和对话共用同一个确认结果。
 function renderCoverCard(data, note = '', done = '') {
   const d = data.draft || {};
   const size = d.width ? `${d.width}×${d.height} · ${Math.round((d.bytes || 0) / 1024)} KB` : '';
   if (done === 'applied') return card({ title: data.title || L('封面', 'Cover'), status: 'success', statusLabel: L('已换封面', 'Cover updated'), meta: L(`${data.applied || data.coverPath || 'cover.webp'} · 下次发布后生效`, `${data.applied || data.coverPath || 'cover.webp'} · takes effect after the next publish`), note });
   if (done === 'discarded') return card({ title: data.title || L('封面', 'Cover'), status: 'cancelled', statusLabel: L('没用草稿', 'Draft discarded'), meta: L('封面没变', 'Cover unchanged'), note });
+  if (done === 'expired') return card({ title: data.title || L('封面', 'Cover'), status: 'cancelled', statusLabel: L('草稿已失效', 'Draft expired'), note });
   return card({
     title: data.title || L('封面', 'Cover'),
     status: 'waiting',
     statusLabel: L('等你确认', 'Needs your OK'),
-    meta: L(`封面草稿${size ? ' · ' + size : ''} · 在 Studio 的「外观」里能看到效果`, `Cover draft${size ? ' · ' + size : ''} · see it in Studio's Look tab`),
+    meta: L(`封面草稿${size ? ' · ' + size : ''} · 也可以直接说「就用这张」或「不要这张」`, `Cover draft${size ? ' · ' + size : ''} · You can also say “Use this one” or “Discard it”.`),
     actions: [
       btn('apply_cover', L('用这张做封面', 'Use as cover'), { primary: true, pending: L('正在写入…', 'Saving…') }),
       btn('discard_cover', L('不用', 'Discard')),
@@ -523,6 +524,23 @@ function renderCoverCard(data, note = '', done = '') {
     ],
     note,
   });
+}
+
+function coverDecisionError(error) {
+  return error === 'no_draft'
+    ? L('当前没有待确认的封面草稿。', 'There is no pending cover draft.')
+    : L('草稿已更换，未执行操作。请核对新草稿，不能沿用上次的确认。', 'The draft changed. No action taken. Check the new draft before deciding again.');
+}
+
+async function finishCoverCard(id, result, sourceCallId) {
+  const st = await cardState.load(id);
+  if (!st || st.kind !== 'cover') return;
+  if (st.done && !result.ok) return sendCard(id, renderCoverCard(st.data, '', st.done));
+  st.done = result.ok ? (result.action === 'apply' ? 'applied' : 'discarded') : 'expired';
+  st.data = { ...st.data, ...result, draft: null };
+  if (sourceCallId) cardState.set(id, st);
+  await sendCard(id, renderCoverCard(st.data, result.ok ? '' : coverDecisionError(result.error), st.done),
+    { state: 'done', ...(sourceCallId ? { sourceCallId } : {}) });
 }
 
 const COVER_TEMPLATE = [
@@ -555,7 +573,7 @@ async function onLookAsk(p) {
     `给《${look.title || path_basename(gameDir)}》画一张封面草稿：`,
     '1. 用 Cindy 的 media 工具生成一张 3:4 竖图（至少 600×800），画面是这款游戏里一个好看的瞬间，主体清楚，不要文字、Logo 和界面。先看一眼游戏代码和现有封面，让画风、配色和角色跟游戏一致。',
     `2. 调用 taptap-play 插件的 set_cover：action 填 draft，dir 填 ${gameDir}，把上一步生成的图片地址（cindy-media://…）放进 ghost_call 顶层的 attachments 交给插件，不填 image。`,
-    '只做草稿，不要自己改 cover 文件或 game.json；作者会在卡片或 Studio 上决定用不用。完成后用一句话告诉作者去看。',
+    '这次只做草稿，不要自己改 cover 文件或 game.json。完成后告诉作者可以直接说用不用，也可以点卡片或在 Studio 里选。',
   ].join('\n');
   try {
     await cindy.agent.run({ mode: 'continue', trigger: 'background', sessionId, promptTemplate: COVER_TEMPLATE, userMessage, event: { gameDir, title: look.title, category: look.category, poster: look.poster, mark: look.mark, cover: look.coverPath } });
@@ -1192,8 +1210,18 @@ async function handleToolCall(msg) {
     }
 
     if (tool === 'set_cover') {
-      const action = args.action === 'status' ? 'status' : 'draft';
-      const params = { workdir, dir: args.dir, action, image: args.image };
+      const action = args.action ?? 'draft';
+      if (!['draft', 'status', 'apply', 'discard'].includes(action)) {
+        return replyResult(callId, false, { error: 'invalid_action' }, 'set_cover action: draft, status, apply, discard.');
+      }
+      const decision = action === 'apply' || action === 'discard';
+      if (decision && (!workdir || readOnly)) {
+        return replyResult(callId, false, { error: 'workdir_required' }, L('请在游戏所在的可写本地任务里操作。', 'Use a writable local task for this game.'));
+      }
+      if (decision && (typeof args.confirm !== 'string' || !args.confirm.trim())) {
+        return replyResult(callId, false, { error: 'confirmation_required' }, L('作者明确选定草稿后，confirm 填这份草稿的 draft.id，可用 status 查看。', 'After the author decides, pass that draft.id from draft or status as confirm.'));
+      }
+      const params = { workdir, dir: args.dir, action, ...(decision ? { confirm: args.confirm, sessionId } : { image: args.image }) };
       const hash = action === 'draft' && Array.isArray(args.attachments) ? args.attachments.find((h) => typeof h === 'string' && h) : null;
       if (hash) {
         const media = await readOwnMedia(hash);
@@ -1207,13 +1235,21 @@ async function handleToolCall(msg) {
         params.imageName = hash.slice(0, 12);
         delete params.image;
       }
-      const r = await nodeCall('game/cover', params, callId, 90000);
+      const { cardId, ...r } = await nodeCall('game/cover', params, callId, 90000);
       if (r.gameDir && sessionId) lookSessions.set(r.gameDir, sessionId);
+      if (decision) {
+        if (!r.ok) return replyResult(callId, false, r, coverDecisionError(r.error));
+        if (cardId) await finishCoverCard(cardId, r, callId);
+        return replyResult(callId, true, { ...r, note: action === 'apply' ? L('本地封面已更换，下次发布后上线。', 'Local cover updated. It goes live on the next publish.') : L('草稿已丢弃，封面没变。', 'Draft discarded. The cover is unchanged.') });
+      }
       if (action === 'draft' && r.draft) {
         cardState.set(callId, { kind: 'cover', data: r, workdir, sessionId, args });
         await sendCard(callId, renderCoverCard(r));
-        return replyResult(callId, true, { ...r, note: '草稿已做好并出了确认卡。作者点「用这张做封面」（卡片上或 Studio 的「外观」页）才会写进游戏，写进去后要再发布一次才会上线。不要自己改 cover 文件或 game.json。' });
       }
+      if (r.draft) r.note = L(
+        '作者可以口述、打字、点卡片或在 Studio 里决定。对话中已明确采用或丢弃这份草稿时，直接用 set_cover 的 apply 或 discard，confirm 填 draft.id，无需再点卡。采用后下次发布才会上线。',
+        'The author can choose by voice, text, card or Studio. After a clear chat decision, call set_cover with apply or discard and confirm set to this draft.id. No extra click. A new cover goes live on the next publish.',
+      );
       return replyResult(callId, true, r);
     }
 
@@ -1393,6 +1429,7 @@ async function handleCardAction(msg) {
 
   try {
     if (st.kind === 'cover') {
+      if (st.done) return sendCard(callId, renderCoverCard(st.data, '', st.done));
       if (actionId === 'open_look') {
         const opened = await openSidebar(st.data.studioUrl, sessionId || st.sessionId);
         await sendCard(callId, renderCoverCard(st.data, opened?.ok ? L('已在右侧栏打开「外观」', 'Opened the Look tab in the sidebar') : L('在电脑上的 Cindy 里打开 Studio 看效果', 'Open Studio in Cindy on your computer to see it')));
@@ -1400,9 +1437,12 @@ async function handleCardAction(msg) {
       }
       if (actionId === 'apply_cover' || actionId === 'discard_cover') {
         try {
-          const r = await nodeCall('game/cover', { workdir: st.workdir, dir: cardGameDir(st), action: actionId === 'apply_cover' ? 'apply' : 'discard' }, undefined, 30000);
-          st.data = { ...st.data, ...r };
-          await sendCard(callId, renderCoverCard(st.data, '', actionId === 'apply_cover' ? 'applied' : 'discarded'));
+          const draft = st.data.draft;
+          const r = await nodeCall('game/cover', {
+            workdir: st.workdir, dir: cardGameDir(st), action: actionId === 'apply_cover' ? 'apply' : 'discard',
+            ...(draft?.id ? { confirm: draft.id } : { legacyDraft: draft }),
+          }, undefined, 30000);
+          await finishCoverCard(callId, r);
         } catch (e) {
           await sendCard(callId, renderCoverCard(st.data, L(`没成功：${e.message === 'There is no cover draft' ? '草稿已经用掉或丢掉了' : e.message}`, `Did not work: ${e.message === 'There is no cover draft' ? 'the draft was already used or discarded' : e.message}`)));
         }
