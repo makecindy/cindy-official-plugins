@@ -35,4 +35,4 @@ TAPTAP_PLAY_REPO=<taptap-play CLI 源码目录> TAPTAP_PLAY_STUDIO_BROWSER=1 nod
 
 ## 仓库管理员值守
 
-向 Cindy 提问「TapTap Play 审核为什么变慢了？」即可从 `review_fleet` 获取五分钟内有效的确认链接。核对编号，用本人的 GitHub 账号登录，只确认自己发起的请求。回到原对话查看结果。结果未知时先查状态和审计，避免重复操作。此能力需要运维服务已配置，并拥有游戏仓库管理员权限。原有游戏创作和发布流程不变。
+向 Cindy 提问「审核双机现在排队吗？」。只读服务启用后，Cindy 通过已连接的 GitHub 插件核对你是否是 `xindong/xd-games` 管理员。GitHub Actions 启动可能需要等一会，结果只回到原对话。其他操作如需确认，请核对编号，只确认本人发起的请求。结果未知时不要重复操作。

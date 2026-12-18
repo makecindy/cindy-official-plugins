@@ -252,7 +252,7 @@
       }
     },
     "review_fleet": {
-      "description": "審査サーバーの状態確認と単一ノードの保守。リンクと照合番号を表示し、管理者が GitHub で確認後、同じ会話で result を実行します。結果不明の場合は再実行しません。",
+      "description": "接続済みの GitHub で審査状況を確認します。github_status の場合は今回のワークフローを一度だけ実行し、同じ会話で result を確認します。review_url の場合は本人確認用のリンクと番号を表示します。結果不明時は再実行しません。",
       "parameters": {
         "/properties/action": {
           "title": "操作"

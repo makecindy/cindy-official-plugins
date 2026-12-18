@@ -35,4 +35,4 @@ TAPTAP_PLAY_REPO=<taptap-play CLI source checkout> TAPTAP_PLAY_STUDIO_BROWSER=1 
 
 ## Review fleet for repository administrators
 
-Ask Cindy to check the TapTap Play review queue. The optional `review_fleet` tool opens a five-minute request on the operations service. Compare the check code, sign in with your own GitHub account, and confirm only requests you initiated. Return to the same conversation for results. If the outcome is unknown, inspect status and audit before taking further action. This requires a configured service and administrator access to the game repository. Game creation and publishing are unchanged.
+Ask Cindy for review status. With the read-only service configured, Cindy uses the GitHub plugin connected to your account to verify administrator access to `xindong/xd-games`. Results return only to the original conversation. GitHub Actions may take a moment to start. If a confirmation link is shown for a separate operation, check the code and only confirm your own request. Never repeat an operation with an unknown outcome.

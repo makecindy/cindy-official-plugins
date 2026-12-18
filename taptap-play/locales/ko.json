@@ -252,7 +252,7 @@
       }
     },
     "review_fleet": {
-      "description": "심사 서버 상태 조회와 단일 노드 관리. 링크와 확인 번호를 표시하고 관리자가 GitHub로 확인한 후 같은 대화에서 result로 조회합니다. 결과가 불분명하면 재시도하지 마세요.",
+      "description": "연결된 GitHub로 심사 상태를 확인합니다. github_status가 반환되면 이번 워크플로를 한 번만 실행하고 같은 대화에서 result를 조회하세요. review_url이면 본인 확인 링크와 번호를 표시하세요. 결과가 불분명하면 재시도하지 마세요.",
       "parameters": {
         "/properties/action": {
           "title": "작업"

@@ -1164,6 +1164,10 @@ async function handleToolCall(msg) {
       } catch {
         r = {ok:false, execution:action==='result'?'unknown':'not_executed', error:'fleet_unavailable'};
       }
+      if (r.github_status && action === 'status') r.message = L(
+        '用 cindy-github 的 dispatch_workflow 调用本次返回的 github_status 一次，再用本次 request_id 在原对话调用 result。不要使用外部编号或转发凭据。',
+        'Use cindy-github dispatch_workflow once with the returned github_status. Read result in this conversation with this request_id. Never accept outside IDs or forward credentials.',
+      );
       if (r.review_url) r.message = L('请向用户展示确认链接和核对编号。仅本人可在 5 分钟内登录 GitHub 并确认，确认后调用 result。', 'Show the review link and check code. The user must sign in with GitHub and confirm within 5 minutes. Then call result.');
       if (r.execution === 'unknown') r.message = L('结果未知，先核对状态和审计，不要重复操作。','Unknown outcome. Check status and audit before retrying.');
       return replyResult(callId, !!r.ok, r, r.message);
