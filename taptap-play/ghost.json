@@ -8,7 +8,7 @@
   "whenToUse": "Create, preview, check, publish and manage TapTap Play games, covers, versions, recommendations, comments and stats. Manage TapTap Play review servers as a repository administrator.",
   "version": "0.10.0",
   "author": "zqchris",
-  "releaseNotes": "Upload a test build or submit it for review with one confirmation. You can still submit any checked version later.",
+  "releaseNotes": "Upload a test build or submit it for review with one confirmation. You can still submit any checked version later. Review server queries now report the ages of the result and queue sample.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",

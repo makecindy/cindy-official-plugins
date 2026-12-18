@@ -124,3 +124,28 @@ test('status uses a fixed workflow with the fresh request ID only and keeps the 
   assert.equal(posts, 2);
   assert.equal((await run({sessionId:'s',action:'restart',role:'dual-a'})).github_status, undefined);
 });
+
+test('status preserves result and queue ages separately and keeps missing or stale values unknown', async () => {
+  const id = 'c'.repeat(64);
+  for (const [ageSeconds, queue, expected, queueAge] of [
+    [0, { ageSeconds: 0 }, 0, 0],
+    [45, { ageSeconds: 290 }, 45, 290],
+    [275, null, 275, null],
+    [-2, { ageSeconds: 'credential' }, null, null],
+    [undefined, {}, null, null],
+  ]) {
+    const run = createFleet(async (_, opts) => {
+      if (JSON.parse(opts.body).proof) return Response.json({ id, authorization: 'github-actions' });
+      return Response.json({
+        execution: 'read', ageSeconds, queue,
+        nodes: ['dual-a', 'dual-b'].map(role => ({ role, state: 'healthy', claimAgeSeconds: 15 })),
+      });
+    });
+    const start = await run({ sessionId: 'fixture', action: 'status' });
+    const result = await run({ sessionId: 'fixture', action: 'result', request_id: start.request_id });
+    assert.equal(result.ageSeconds, expected);
+    assert.equal(result.nodes[0].claimAgeSeconds, 15);
+    if (queue === null) assert.equal(result.queue, null);
+    else assert.equal(result.queue.ageSeconds, queueAge);
+  }
+});

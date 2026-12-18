@@ -43,6 +43,7 @@ function createFleet(fetchImpl = fetch, now = Date.now) {
         };
         if (['read', 'executed'].includes(result.execution)) {
           if (!Array.isArray(result.nodes) || result.nodes.length !== 2) throw Error();
+          out.ageSeconds = number(result.ageSeconds);
           out.nodes = result.nodes.map((n, i) => {
             if (roles[i] !== n.role || !['unknown', 'paused', 'degraded', 'healthy'].includes(n.state))
               throw Error();
@@ -63,6 +64,7 @@ function createFleet(fetchImpl = fetch, now = Date.now) {
           const q = result.queue;
           out.queue = q
             ? {
+                ageSeconds: number(q.ageSeconds),
                 waiting: number(q.waiting),
                 oldestSeconds: number(q.oldestSeconds),
                 reviewQueued: number(q.reviewQueued),
