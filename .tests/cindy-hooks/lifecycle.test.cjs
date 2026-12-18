@@ -189,17 +189,36 @@ test('a failed foreground switch holds split background commands until the switc
   assert.ok(!trace.some(r => r.foreground === 'A' && r.id === 'A' && r.state === 'completed'));
   assert.deepEqual(trace.filter(r => r.id === 'A' && r.change === 'complete').map(r => r.foreground), ['B']);
 });
-function openWorker(t, dir) {
+function openWorker(t, dir, {hostExecutable, searchPath, systemAlias} = {}) {
   const bridge = path.join(dir, 'worker-bridge.cjs');
   fs.writeFileSync(bridge, `
     const {spawn} = require('node:child_process');
     const path = require('node:path');
+    const node = process.execPath;
+    if (process.env.TEST_UTILITY_EXECUTABLE) {
+      Object.defineProperty(process, 'execPath', {value: process.env.TEST_UTILITY_EXECUTABLE});
+      Object.defineProperty(process.versions, 'electron', {value: '37.0.0'});
+      const cp = require('node:child_process');
+      const fs = require('node:fs');
+      cp.spawn = (file, args, options) => {
+        if (args[0] === './example/receiver.mjs')
+          fs.appendFileSync(path.join(process.env.HOME, 'receiver-launches'), JSON.stringify(file) + '\\n');
+        return spawn(file, args, options);
+      };
+      if (process.env.TEST_SYSTEM_NODE_ALIAS) {
+        const realpath = fs.promises.realpath.bind(fs.promises);
+        fs.promises.realpath = (file, ...args) =>
+          realpath(file === process.env.TEST_SYSTEM_NODE_ALIAS ? node : file, ...args);
+      }
+    }
     global.__CINDY_NODE__ = {spawnEntry(entry, args) {
-      return spawn(process.execPath, [path.join(process.env.PLUGIN_UNDER_TEST, entry), ...args], {windowsHide: true});
+      return spawn(node, [path.join(process.env.PLUGIN_UNDER_TEST, entry), ...args], {windowsHide: true});
     }};
   `);
   const worker = spawn(process.execPath, ['--require', bridge, path.join(plugin, 'node/worker.cjs')], {
     windowsHide: true, env: { ...process.env, USERPROFILE: dir, HOME: dir, LOCALAPPDATA: dir, XDG_STATE_HOME: dir,
+      ...(searchPath === undefined ? {} : {PATH: searchPath}),
+      TEST_UTILITY_EXECUTABLE: hostExecutable ?? '', TEST_SYSTEM_NODE_ALIAS: systemAlias ?? '',
       PLUGIN_UNDER_TEST: plugin, NODE_OPTIONS: fs.existsSync(path.join(dir, 'trace.cjs'))
         ? '--require "' + path.join(dir, 'trace.cjs').replaceAll('\\', '/') + '"' : '' },
   });
@@ -669,4 +688,78 @@ test('restarting rejects a rollback or a contradictory v1 checkpoint even when b
     assert.deepEqual(fs.readFileSync(f.ledger), saved, label);
     assert.deepEqual(fs.readFileSync(f.builtin), f.damage, label);
   }
+});
+
+test('a packaged Worker can recover and resume the genuine external Node receiver', async t => {
+  const f = await damagedV1(t);
+  // Model the Host's utility-process identity while executing the real hook in external Node.
+  const hostExecutable = path.join(f.dir, process.platform === 'win32' ? 'Cindy.exe' : 'Cindy');
+  fs.writeFileSync(hostExecutable, '');
+  const actual = fs.realpathSync(process.execPath);
+  let anchors;
+  if (process.platform === 'win32') {
+    const root = path.parse(process.env.SystemRoot || process.env.WINDIR || actual).root;
+    anchors = ['Program Files', 'Program Files (x86)'].map(dir => path.join(root, dir, 'nodejs', 'node.exe'));
+  } else {
+    anchors = process.platform === 'darwin' ? ['/usr/local/bin/node', '/opt/homebrew/bin/node'] : ['/usr/bin/node', '/usr/local/bin/node'];
+  }
+  const installed = anchors.find(file => fs.existsSync(file) && fs.realpathSync(file) === actual);
+  // Portable test runners may have no system-wide installation. Model only
+  // that OS alias; binary verification and hook lookup/launch remain real.
+  const systemAlias = installed ? undefined : anchors[0];
+  t.diagnostic(installed ? 'Using the installed system Node' : 'Modeled the system Node alias for a portable runner');
+  const nodeDir = path.dirname(installed ?? process.execPath);
+  const shadow = path.join(f.dir, 'shadow');
+  fs.mkdirSync(shadow);
+  const shadowExe = path.join(shadow, process.platform === 'win32' ? 'node.exe' : 'node');
+  const hook = {...f.command, command: 'node'};
+  f.register([hook], [hook]);
+  const boot = async () => {
+    const worker = openWorker(t, f.dir, {hostExecutable, systemAlias, searchPath: [shadow, nodeDir].join(path.delimiter)});
+    const replies = [];
+    const request = async (method, params) => {
+      const reply = await worker.request(method, params);
+      if (method === 'counter_open') replies.push(reply);
+      return reply;
+    };
+    const page = await openPage({configPath: f.configPath, request, runtime: {phase: 'completed'}});
+    return {worker, page, opened: replies[0]};
+  };
+  let {worker, page, opened} = await boot();
+  assert.deepEqual([opened.ok, opened.revisionHigh, opened.selectionSeq], [true, 81, 40]);
+  await page.select('A');
+  const durable = () => JSON.parse(fs.readFileSync(f.file));
+  const first = durable();
+  const launches = fs.readFileSync(path.join(f.dir, 'receiver-launches'), 'utf8').trimEnd().split('\n').map(JSON.parse);
+  assert.ok(launches.length > 0);
+  for (const file of launches) {
+    assert.ok(path.isAbsolute(file));
+    assert.equal(fs.realpathSync(file), actual);
+  }
+  assert.ok(first.selectionSeq > 40 && new Map(first.sessions).get('A').revision > 81);
+  await worker.stop();
+
+  ({worker, page} = await boot());
+  await page.select('A');
+  await page.notify('completed', start + 10);
+  const next = durable();
+  assert.ok(next.selectionSeq > first.selectionSeq);
+  assert.deepEqual(new Map(next.sessions).get('A').view, {state: 'completed', turnId: new Date(start).toISOString()});
+  assert.deepEqual(page.changes(), []);
+
+  // The meaning of the bare name changes in this same Worker without an edit
+  // to hooks.json. A placeholder executable cannot carry the Node receiver's history.
+  const evidence = fs.readFileSync(f.file), ledger = fs.readFileSync(f.ledger);
+  fs.writeFileSync(shadowExe, '', {mode: 0o700});
+  await page.select('B');
+  assert.equal((await page.status()).counterStatus.source, 'observation-only');
+  await worker.stop();
+
+  ({page} = await boot());
+  await page.reload({confirmRestoredState: true});
+  assert.equal((await page.status()).counterStatus.source, 'observation-only');
+  assert.equal(page.packets.length, 0);
+  assert.deepEqual(fs.readFileSync(f.file), evidence);
+  assert.deepEqual(fs.readFileSync(f.ledger), ledger);
+  assert.deepEqual(fs.readFileSync(f.builtin), f.damage);
 });
