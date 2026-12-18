@@ -178,9 +178,40 @@ function card({ title, status, statusLabel, meta, live, callout = [], actions = 
   };
 }
 
-// 所有卡片都从这里发：按内容估高度，只在真正要用户看或点的时候发
+// 所有卡片都从这里发：按内容估高度，只在真正要用户看或点的时候发。
+// 宿主对同一张卡 1 秒内只收一次更新，多的直接丢掉（回执照样是 ok）。比如 follow_status 先画「跟进中」、
+// 紧接着结束跟进再画「跟进已结束」，后一版会丢，卡片就停在「跟进中」。所以间隔不到时先记下最新一版，
+// 间隔满了再发；中途又有新的就只发最新的。调用方照样等到真正发出（工具结果在最终卡片之后才交）。
+// 带 sourceCallId 的（新调用收起旧卡）立刻发：宿主只在那次调用还没结束时接，接的时候也会重新计间隔；
+// 旧卡上攒着的那版同时作废，免得稍后把收起的卡盖回去。
+const CARD_GAP_MS = 1100;
+const cardSentAt = new Map(); // callId → 上次发出的时间
+const cardQueued = new Map(); // callId → { msg: 等着发的最新一版, sent: 发出后结束的 Promise, done }
+function sendCardNow(msg) {
+  if (cardSentAt.size > 200) for (const [id, at] of cardSentAt) if (Date.now() - at > CARD_GAP_MS) cardSentAt.delete(id);
+  cardSentAt.set(msg.callId, Date.now());
+  return cindy.send(msg).catch(() => {});
+}
 function sendCard(callId, c, extra = {}) {
-  return cindy.send({ type: 'card-update', v: 2, callId, html: c.html, height: c.height, ...extra }).catch(() => {});
+  const msg = { type: 'card-update', v: 2, callId, html: c.html, height: c.height, ...extra };
+  const wait = (cardSentAt.get(callId) || 0) + CARD_GAP_MS - Date.now();
+  const pending = cardQueued.get(callId);
+  if (msg.sourceCallId || typeof setTimeout !== 'function' || (wait <= 0 && !pending)) {
+    cardQueued.delete(callId);
+    const sent = sendCardNow(msg);
+    if (pending) sent.then(pending.done);
+    return sent;
+  }
+  if (pending) { pending.msg = msg; return pending.sent; }
+  let done;
+  const entry = { msg, sent: new Promise(r => { done = r; }), done };
+  cardQueued.set(callId, entry);
+  setTimeout(() => {
+    if (cardQueued.get(callId) !== entry) return;
+    cardQueued.delete(callId);
+    sendCardNow(entry.msg).then(done);
+  }, Math.max(wait, 0));
+  return entry.sent;
 }
 
 // 同一任务里每款游戏只留一张预览卡（作品卡见 placeGameCard）
