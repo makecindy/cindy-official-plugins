@@ -1,0 +1,45 @@
+{
+  "name": "Amap",
+  "description": "Search places and nearby POIs in China, compare driving, transit, cycling, and walking routes side by side, check commute delays, rank fair meetup venues, and query live/forecast weather. Bring your own Amap Web Service key.",
+  "whenToUse": "Use for searching places and nearby venues in mainland China, geocoding and reverse geocoding, comparing driving/transit/cycling/walking routes, checking commute delays, picking fair group meetup spots, listing saved places, querying city weather, or looking up a public IPv4 city.",
+  "tools": {
+    "saved_places": {
+      "description": "Read all custom saved place names and addresses/coordinates stored locally in plugin settings (no network call). Call when the user mentions a saved place alias (such as Home, Work, or Gym) and you need its exact name."
+    },
+    "places": {
+      "description": "Search places by keyword or around a GCJ-02 coordinate (or explicit @<saved_place_name>). Returns POI ID, address, coordinates, straight-line distance, and Amap marker link; center distance is not walking distance."
+    },
+    "place_detail": {
+      "description": "Get detailed info by Amap POI ID, including address, coordinates, phone, hours, rating, average cost, and Amap marker link."
+    },
+    "geocode": {
+      "description": "Convert a detailed address into GCJ-02 coordinates and district adcode. Ask the user to confirm when multiple candidates match."
+    },
+    "reverse_geocode": {
+      "description": "Convert a GCJ-02 coordinate (or explicit @<saved_place_name>) into formatted address, province/city/district, and adcode."
+    },
+    "routes": {
+      "description": "Compare driving, transit, cycling, and walking routes in parallel with duration, distance, walking distance, transfers, fare, Amap navigation links, and unavailable modes. Supports fastest/least_walking/fewest_transfers sorting and optional commute delay checks (does not create schedules)."
+    },
+    "distance": {
+      "description": "Measure straight-line, driving, or walking distances and durations from up to 5 origins to one destination."
+    },
+    "meetup": {
+      "description": "Rank 2–4 same-city meetup candidates for 2–4 origins (up to 16 route lookups) by shortest longest-trip first, then total time. Incomplete candidates are reported separately."
+    },
+    "ip_city": {
+      "description": "Look up city-level location and adcode for an explicitly supplied public IPv4 address only. Rejects private IPs and never reads device location."
+    },
+    "weather": {
+      "description": "Query real-time weather and multi-day forecast by Amap district adcode or Chinese city name."
+    }
+  },
+  "node": {
+    "secretBindings": {
+      "amap_key": {
+        "label": "Amap Web Service key",
+        "hint": "Create a Web Service key in the Amap Open Platform console."
+      }
+    }
+  }
+}

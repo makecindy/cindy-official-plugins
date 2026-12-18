@@ -5,8 +5,7 @@
 // script centralizes the API shape and uses execFile-based gh wrappers so shell
 // quoting cannot corrupt long GraphQL queries.
 
-import { ensureBinary, ghGraphQL, ghJson, ghJsonConditional } from './lib/gh.mjs';
-import { execFile } from 'node:child_process';
+import { ensureBinary, execGh, ghGraphQL, ghJson, ghJsonConditional } from './lib/gh.mjs';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -390,25 +389,17 @@ function deriveVerdict({ pr, ghView, checksSummary, reviewThreads, truncated, me
   return { verdict: 'READY', blockers };
 }
 
-function ghPrViewJson(number, repo) {
-  return new Promise((resolve, reject) => {
-    execFile('gh', [
-      'pr',
-      'view',
-      String(number),
-      '--repo',
-      repo,
-      '--json',
-      'statusCheckRollup,commits,headRefOid',
-    ], { encoding: 'utf8', maxBuffer: 50 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) {
-        err.stderr = stderr;
-        reject(err);
-      } else {
-        resolve(JSON.parse(stdout));
-      }
-    });
-  });
+async function ghPrViewJson(number, repo) {
+  const { stdout } = await execGh([
+    'pr',
+    'view',
+    String(number),
+    '--repo',
+    repo,
+    '--json',
+    'statusCheckRollup,commits,headRefOid',
+  ]);
+  return JSON.parse(stdout);
 }
 
 function normalizeCheckRun(x) {
@@ -520,10 +511,16 @@ query($owner: String!, $name: String!, $number: Int!) {
       mergeable
       mergedAt
       closedAt
+      mergedBy { login }
+      mergeCommit { oid }
+      closure: timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {
+        nodes { ... on ClosedEvent { createdAt actor { login } } }
+      }
       createdAt
       updatedAt
       reviewDecision
       mergeStateStatus
+      isCrossRepository
       headRefName
       headRefOid
       baseRefName
@@ -669,7 +666,7 @@ const PROBE_QUERY = `
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      state isDraft mergeable headRefOid updatedAt
+      state isDraft mergeable headRefOid updatedAt baseRefName
       baseRef { target { oid } }
       mergeQueueEntry { state }
       comments(last: 1) { totalCount nodes { updatedAt } }
@@ -735,12 +732,31 @@ function probeFingerprint(pr) {
   };
 }
 
+// Piggyback a single confirmed same-repository dependency on either existing read.
+async function readPull(query, args) {
+  const fix = Number(process.env.CINDY_PR_FIX_NUMBER);
+  const variables = { owner: args.owner, name: args.name, number: args.number };
+  if (Number.isInteger(fix) && fix > 0 && fix <= 2147483647 && fix !== args.number) {
+    const extended = query.replace('pullRequest(number: $number)',
+      'fix: pullRequest(number: ' + fix + ') { number merged baseRefName } pullRequest(number: $number)');
+    try {
+      const result = await ghGraphQL(extended, variables, { includeHeaders: true });
+      if (!result.errors?.some(e => e.path?.[1] === 'fix')) return result;
+    } catch (error) {
+      if (!/Could not resolve to a PullRequest/i.test(error.message)) throw error;
+    }
+  }
+  return ghGraphQL(query, variables, { includeHeaders: true });
+}
+
 async function probe(args) {
-  const gql = await ghGraphQL(PROBE_QUERY, { owner: args.owner, name: args.name, number: args.number }, { includeHeaders: true });
+  const gql = await readPull(PROBE_QUERY, args);
   if (gql.errors?.length) throw new Error('Probe failed: ' + gql.errors.map(e => e.message).join('; '));
   const pr = gql.data?.repository?.pullRequest;
   if (!pr) throw new Error(`Pull request not found: ${args.repo}#${args.number}`);
-  process.stdout.write(JSON.stringify(probeFingerprint(pr)) + '\n');
+  process.stdout.write(JSON.stringify({ ...probeFingerprint(pr),
+    ...(gql.data.repository.fix?.merged && gql.data.repository.fix.baseRefName === pr.baseRefName
+      ? { mergedFix: gql.data.repository.fix.number } : {}) }) + '\n');
 }
 
 async function main() {
@@ -750,11 +766,7 @@ async function main() {
 
   const prView = await fetchPrView(args.repo, args.number, args.stateDir);
   const ghView = prView;
-  const gql = await ghGraphQL(THREAD_QUERY, {
-    owner: args.owner,
-    name: args.name,
-    number: args.number,
-  }, { includeHeaders: true });
+  const gql = await readPull(THREAD_QUERY, args);
   if (gql.errors?.length) throw new Error('Incomplete GraphQL snapshot: ' + gql.errors.map(e => e.message).join('; '));
   const pr = gql.data?.repository?.pullRequest;
   if (!pr) throw new Error(`Pull request not found: ${args.repo}#${args.number}`);
@@ -824,6 +836,13 @@ async function main() {
     checkRollup = [];
     ghView.mergeable = null;
     ghView.mergeable_state = null;
+  } else if (pr.mergeable === 'CONFLICTING') {
+    ghView.mergeable = false;
+  } else if (pr.mergeable === 'MERGEABLE') {
+    ghView.mergeable = true;
+  } else if (pr.mergeable === 'UNKNOWN') {
+    // REST was read before GraphQL and can still describe the old base.
+    ghView.mergeable = null;
   }
 
   const entry = pr.mergeQueueEntry;
@@ -920,6 +939,7 @@ async function main() {
   }
   const strictExitCode = VERDICT_EXIT_CODES[gate.verdict] ?? 50;
 
+  const closure = pr.closure?.nodes?.at(-1);
   const out = {
     fetchedAt: new Date().toISOString(),
     repo: args.repo,
@@ -935,6 +955,9 @@ async function main() {
     isDraft: Boolean(pr.isDraft),
     mergedAt: pr.mergedAt,
     closedAt: pr.closedAt,
+    mergedBy: pr.mergedBy?.login ?? null,
+    closedBy: closure?.createdAt && closure.createdAt === pr.closedAt ? closure.actor?.login ?? null : null,
+    mergeCommit: pr.merged ? pr.mergeCommit?.oid ?? null : null,
     createdAt: pr.createdAt ?? null,
     updatedAt: pr.updatedAt,
     reviewDecision: pr.reviewDecision,
@@ -942,6 +965,9 @@ async function main() {
     mergeable: ghView.mergeable ?? null,
     mergeableState: ghView.mergeable_state ?? null,
     headRefName: pr.headRefName,
+    sameRepoHead: pr.isCrossRepository === false,
+    ...(gql.data.repository.fix?.merged && gql.data.repository.fix.baseRefName === pr.baseRefName
+      ? { mergedFix: gql.data.repository.fix.number } : {}),
     baseRefName: pr.baseRefName,
     // Match the lightweight probe's live base ref. REST pull.base.sha can remain
     // at the PR's old base after the branch advances, hiding baseline fixes.

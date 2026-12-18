@@ -19,6 +19,7 @@
 | GitHub（GitHub, Inc.） | `cindy-github/assets/icon.png`、插件显示名 |
 | GitLab（GitLab B.V.） | `cindy-gitlab/assets/icon.png`、插件显示名 |
 | Notion（Notion Labs, Inc.） | `cindy-notion/assets/icon.png`、插件显示名 |
+| Figma（Figma, Inc.） | `cindy-figma/assets/icon.png` —— Figma 官方应用图标原样使用；插件显示名 |
 | Google Drive（Google LLC） | `google-drive/assets/icon.png` —— 官方标识原样使用；插件显示名 |
 | Google Sheets（Google LLC） | `google-sheets/assets/icon.png` —— 官方标识原样使用；插件显示名 |
 | Gmail（Google LLC） | `google-gmail/assets/icon.png` —— Gmail 的「M」，配色被改为渐变；插件显示名 |
@@ -30,6 +31,7 @@
 | TapTap（心动网络股份有限公司） | `taptap-maker/assets/icon.png`、插件显示名 |
 | Brave Search（Brave Software, Inc.）、Tavily | `cindy-web-search` 文案中的服务名 |
 | Mermaid | `cindy-mermaid` 插件显示名 |
+| 高德地图（高德软件有限公司 / AutoNavi） | `amap/assets/icon.png` —— 高德地图官方应用图标原样使用；插件显示名 |
 
 插件目录名与显示名中使用这些名称，属于**指明性使用**（nominative use）—— 仅用于说明该
 插件对接的是哪个服务，不表示任何隶属或获得授权的关系。

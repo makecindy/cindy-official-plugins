@@ -117,7 +117,7 @@ test('author draft identity survives a lost reply before any task is created',as
  await b.ui('retry','author');assert.equal(b.replies.find(x=>x.id==='retry').ok,true);
  assert.equal(ids.length,2);assert.equal(ids[0],ids[1]);
 });
-function bridge(initial={root:'/selected'},catalog={ok:true,models:[{id:'test-model',name:'Model',agent:'codex',providerId:'own-account',providerName:'My account',efforts:['low','high'],defaultEffort:'low'}]},official=[]){
+function bridge(initial={root:'/selected'},catalog={ok:true,models:[{id:'test-model',name:'Model',agent:'codex',providerId:'own-account',providerName:'My account',efforts:['low','high'],defaultEffort:'low'}]},official=[],defaultEntries=[{key:'audio@v2'}]){
  let onMessage,bc,cfg=structuredClone(initial);const calls=[],replies=[],runs=new Map(),tasks=new Map();let sequence=0;
  const cindy={downloads:{start:async()=>({ok:true,token:'fixture'})},library:async x=>{if(x.op==='write'){cfg=JSON.parse(x.content);return {ok:true};}return {ok:true,content:JSON.stringify(cfg)};},node:{request:async x=>{calls.push(x);let result={ok:true};if(x.method==='author_stage')result={directory:x.params.workspace+'/author'};if(x.method==='defaults')result={root:'/automatic'};if(x.method==='bank')result={questions:[{key:'online:fixture:audio@v2'}]};if(['online_inspect','online_cached'].includes(x.method))result={indexId:'fixture',questions:[{key:'audio@v2',installedKey:'online:fixture:audio@v2'}]};if(x.method==='online_plan')result={artifacts:[]};if(x.method==='online_begin')result={operationId:'install-fixture'};if(x.method==='online_step')result={done:true,result:{bank:'/bank/fixture',key:'audio@v2'}};if(x.method==='grade'||x.method==='reconcile_result')result={status:'graded',scoreExact:'1'};if(x.method==='record_failure')result={status:'failed',score:null,reason:x.params.reason};if(x.method==='coordinator_state')result={path:'/state.json'};if(x.method==='coordinator_plan')result={workspace:x.params.workspace,path:x.params.workspace+'/plan.json',prompt:'Coordinate the plan.'};if(['runs','drafts'].includes(x.method))result=[];if(x.method==='prepare')result={runId:x.params.runId,workspace:x.params.workspace||(x.params.workspaceRoot?x.params.workspaceRoot+'/eval-runs/'+x.params.runId:'/answers/'+x.params.runId),prompt:'Read TASK.md and verify.'};return {ok:true,result};}},tasks:{
  capabilities:async()=>({operations:['create','send','getRun']}),
@@ -127,7 +127,7 @@ function bridge(initial={root:'/selected'},catalog={ok:true,models:[{id:'test-mo
  send:async x=>{calls.push({send:x});const route=tasks.get(x.taskId)?.resolvedConfig;const run={runId:'r'+sequence,taskId:x.taskId,status:'running',acceptedConfig:route,acceptedAt:1,execution:{instanceId:'native',generation:1}};runs.set(run.runId,run);return run;},
  getRun:async x=>runs.get(x.runId),cancel:async x=>{calls.push({cancel:x});return {status:'cancelled'};}
  },onHostMessage:fn=>onMessage=fn,send:async x=>calls.push(x)};
- vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname,'../main.js'),'utf8'),{cindy,crypto,fetch:async url=>url==='agent-models'?{ok:catalog.ok,status:catalog.status||200,json:async()=>catalog}:url==='bank/official.json'?{ok:true,json:async()=>official}:{ok:true,json:async()=>[{key:'audio@v2'}]},BroadcastChannel:class{constructor(){bc=this;}postMessage(x){replies.push(x);}},Map,Error,JSON,Date,Set});
+ vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname,'../main.js'),'utf8'),{cindy,crypto,fetch:async url=>url==='agent-models'?{ok:catalog.ok,status:catalog.status||200,json:async()=>catalog}:url==='bank/official.json'?{ok:true,json:async()=>official}:{ok:true,json:async()=>defaultEntries},BroadcastChannel:class{constructor(){bc=this;}postMessage(x){replies.push(x);}},Map,Error,JSON,Date,Set});
  return {calls,replies,runs,get config(){return cfg;},tool:m=>onMessage(m),ui:(id,action,args={})=>bc.onmessage({data:{type:'request',id,action,args}}),cindy};
 }
 const args={questions:['audio@v2'],configurations:[configuration]};
@@ -157,6 +157,20 @@ test('legacy completed receipts preserve environment-invalid grades across recov
   assert.equal(grades,1);assert.equal(recovered.calls.some(x=>x.method==='grade'||x.send),false);
   assert.equal(recovered.config.batch.items[0].status,status);
  }
+});
+test('start dispatches only the requested configuration indexes for each question',async()=>{
+ const b=bridge(),questions=['online:fixture:q1@v1','online:fixture:q2@v1'];
+ const request=b.cindy.node.request;
+ b.cindy.node.request=async x=>x.method==='bank'?{ok:true,result:{questions:questions.map(key=>({key}))}}:request(x);
+ const parameters={questions,configurations:[configuration,{...configuration,effort:'low'}]};
+ for(const configurationIndexes of [[[1]],[[2],[0]],[[1],[]]]){
+  await b.ui(crypto.randomUUID(),'start',{...parameters,configurationIndexes});
+  assert.equal(b.replies.at(-1).ok,false);
+  assert.equal(b.config.batch,undefined);
+ }
+ await b.ui('missing','start',{...parameters,configurationIndexes:[[1,1],[0]]});
+ assert.equal(b.replies.at(-1).ok,true);
+ assert.deepEqual(b.config.batch.items.map(item=>[item.question,item.config.effort]),[[questions[0],'low'],[questions[1],'high']]);
 });
 test('oversized batches fail before any question download or installation',async()=>{
  const b=bridge();await b.ui('large','start',{questions:Array.from({length:201},(_,i)=>'question-'+i),configurations:[configuration]});
@@ -1058,7 +1072,7 @@ test('status exposes damaged custom bank as an actionable row and keeps history'
 
 const plain=x=>JSON.parse(JSON.stringify(x));
 const OFFICIAL_URL='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-x/index.json';
-const DEFAULT_URL='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json';
+const {DEFAULT_INDEX_URL:DEFAULT_URL}=require('../node/online.cjs');
 const officialBanks=[{id:'cindy-eval-v2-x',name:'Cindy 实战题库 v2（跨平台）',description:'跨平台，数值优化与根因修复，独立验收',indexUrl:OFFICIAL_URL,questions:[{key:'perf-a@v1',title:'Perf A',revision:'v1'}]}];
 function officialBridge(){
  const b=bridge({root:'/selected'},undefined,officialBanks),request=b.cindy.node.request,inspected=[];let installed=false;
@@ -1620,4 +1634,373 @@ test('ACP observed effort, app-exit interruption scan, zero-token defense, stale
  assert.equal(pollJob.items[0].interrupted,true);
  assert.equal(pollJob.items[0].interruptedGapSeconds,300);
  assert.equal(pollJob.items[0].totalTokens,undefined);
+});
+
+test('pinned default catalog resolves unchanged installed questions before online_cached exists and never leaks to custom indexUrl',async()=>{
+ const pinnedEntries=[
+  {key:'same@v1',title:'Same',revision:'v1',releaseHash:'h-same',distributionHash:'h-same',installedKey:'online:samehash:same@v1'},
+  {key:'fresh@v2',title:'Fresh',revision:'v2',releaseHash:'h-fresh',distributionHash:'h-fresh',installedKey:'online:freshhash:fresh@v2'},
+ ];
+ const installedFromV2=[{key:'online:samehash:same@v1',questionId:'same',revision:'v1',releaseHash:'h-same',distributionHash:'h-same',sourceKey:'src-same',sourceIndexUrl:'https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json'}];
+ const b=bridge({root:'/selected'},undefined,[],pinnedEntries),orig=b.cindy.node.request;
+ b.cindy.node.request=async x=>x.method==='bank'?{ok:true,result:{questions:installedFromV2}}:x.method==='online_cached'?{ok:true,result:{questions:[]}}:orig(x);
+ await b.ui('default-pin','status');
+ const qs=b.replies.find(r=>r.id==='default-pin').result.banks[0].questions;
+ assert.equal(qs[0].unresolved,false);assert.equal(qs[0].cached,false);assert.equal(qs[0].installedKey,'online:samehash:same@v1');assert.deepEqual(plain(qs[0].sourceKeys),['src-same']);
+ assert.equal(qs[1].unresolved,false);assert.equal(qs[1].cached,false);assert.equal(qs[1].installedKey,undefined);assert.deepEqual(plain(qs[1].sourceKeys),[]);
+ // Custom indexUrl must NOT inherit built-in default pins when uncached.
+ const custom=bridge({root:'/selected',indexUrl:'https://github.com/makecindy/eval-bank/releases/download/custom-v9/index.json'},undefined,[],pinnedEntries),orig2=custom.cindy.node.request;
+ custom.cindy.node.request=async x=>x.method==='bank'?{ok:true,result:{questions:installedFromV2}}:x.method==='online_cached'?{ok:true,result:{questions:[]}}:orig2(x);
+ await custom.ui('custom-no-pin','status');
+ const cqs=custom.replies.find(r=>r.id==='custom-no-pin').result.banks[0].questions;
+ assert.equal(cqs[0].unresolved,true);assert.equal(cqs[0].releaseHash,undefined);assert.equal(cqs[0].installedKey,undefined);assert.deepEqual(plain(cqs[0].sourceKeys),[]);
+});
+
+test('save_share_image and copy_share_image validate PNG bytes, sanitize filenames, and handle clipboard support cleanly',async()=>{
+ const b=bridge({root:'/selected'});
+ const libOps=[];
+ const origLib=b.cindy.library;
+ b.cindy.library=async x=>{
+  libOps.push(x);
+  if(x.op==='write'&&String(x.path).endsWith('.png'))return {ok:true,path:x.path,bytes:128};
+  if(x.op==='saveAs')return {ok:true,cancelled:false,path:x.path,bytes:128};
+  if(x.op==='clipboardWrite')return {ok:true,bytes:128};
+  return origLib(x);
+ };
+ const samplePng='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+ // Reject non-PNG payloads
+ await b.ui('bad-save','save_share_image',{pngBase64:'not-a-png',name:'evil.png'});
+ assert.equal(b.replies.find(r=>r.id==='bad-save').ok,false);
+ await b.ui('bad-copy','copy_share_image',{pngBase64:'not-a-png'});
+ assert.equal(b.replies.find(r=>r.id==='bad-copy').ok,false);
+ // Valid save sanitizes filename and writes base64 PNG + saveAs
+ await b.ui('good-save','save_share_image',{pngBase64:samplePng,name:'../Cindy 实战题库 / v3.png'});
+ const saveReply=b.replies.find(r=>r.id==='good-save');
+ assert.equal(saveReply.ok,true);
+ assert.equal(saveReply.result.saved,true);
+ assert.doesNotMatch(saveReply.result.name,/\.\.|\/|\\/);
+ assert.match(saveReply.result.name,/\.png$/);
+ const writeOp=libOps.find(x=>x.op==='write'&&String(x.path).endsWith('.png'));
+ assert.equal(writeOp.encoding,'base64');
+ assert.equal(writeOp.content,samplePng);
+ // Valid clipboard copy delegates to library clipboardWrite
+ await b.ui('good-copy','copy_share_image',{pngBase64:samplePng});
+ const copyReply=b.replies.find(r=>r.id==='good-copy');
+ assert.equal(copyReply.ok,true);
+ assert.equal(copyReply.result.copied,true);
+ // Unsupported clipboardWrite returns structured fallback signal without throwing
+ b.cindy.library=async x=>x.op==='clipboardWrite'?{ok:false,errorCode:'UNSUPPORTED',reason:'IMPLEMENTATION_UNSUPPORTED',message:'unsupported'}:origLib(x);
+ await b.ui('unsup-copy','copy_share_image',{pngBase64:samplePng});
+ const unsupReply=b.replies.find(r=>r.id==='unsup-copy');
+ assert.equal(unsupReply.ok,true);
+ assert.equal(unsupReply.result.copied,false);
+ assert.equal(unsupReply.result.unsupported,true);
+});
+
+test('error worker releases via failedAt on new hosts and never pauses other waves when old hosts reject releaseWorker',async()=>{
+ const b=bridge(),low={...configuration,effort:'low'};
+ await b.ui('start','start',{questions:['audio@v2'],configurations:[configuration]});
+ await b.ui('add','batch_add_models',{configurations:[low]});
+ const w0Item=b.config.batch.items[0],w1Item=b.config.batch.items[1];
+ const t0=b.config.batch.coordinator.taskId,t1=b.config.batch.waves[0].coordinator.taskId;
+ const makeW=(item,overrides)=>({label:'eval-'+item.runId.replaceAll('-','').slice(0,27),worker_id:'w-'+item.runId.slice(0,6),session_id:'s-'+item.runId.slice(0,6),model:item.config.model,agent_kind:'codex',effort:item.config.effort,providerId:'own-account',fastMode:false,working_dir:item.prepared.workspace,status:'done',is_working:false,queued_count:0,completedAt:2000,...overrides});
+ // Simulate older Cindy Host: error worker has completedAt=null, lastTurnEndedAt=2500, and releaseWorker rejects with STALE_REVISION.
+ let rejectErrorRelease=true,releaseAttempts=0;
+ const teams=new Map([
+  [t0,{ok:true,leadWorking:false,capacity:{hardLimit:4,remainingSlots:3},workers:[makeW(w0Item,{status:'error',completedAt:null,failedAt:undefined,lastTurnEndedAt:2500})]}],
+  [t1,{ok:true,leadWorking:false,capacity:{hardLimit:4,remainingSlots:4},workers:[]}],
+ ]);
+ b.cindy.tasks.getTeam=async x=>teams.get(x.taskId);
+ b.cindy.tasks.releaseWorker=async x=>{
+  releaseAttempts++;
+  b.calls.push({releaseWorker:x});
+  if(rejectErrorRelease&&x.workerId==='w-'+w0Item.runId.slice(0,6)){
+   throw Object.assign(new Error('Worker has no matching successful completion'),{code:'STALE_REVISION',retryable:false});
+  }
+  return {ok:true};
+ };
+ // Poll 1: Wave 0 error worker hits STALE_REVISION on releaseWorker; must NOT pause the whole batch and must still dispatch Wave 1.
+ await b.ui('poll-old-host','query');
+ assert.notEqual(b.config.batch.phase,'blocked');
+ assert.equal(b.config.batch.items[0].status,'blocked');
+ assert.equal(b.config.batch.items[0].result?.status,'failed');
+ assert.equal(b.config.batch.items[0].released,undefined);
+ assert.equal(b.config.batch.items[0].releaseRejectedAt,2500);
+ assert.equal(releaseAttempts,1);
+ assert.equal(b.calls.filter(c=>c.method==='coordinator_state'&&c.params.id.endsWith('-w1')).at(-1)?.params.assignments.length,1);
+ // Poll 2: Wave 1 completes while Wave 0 error worker stays unreleasable on old Host; Wave 1 grades and releases, no redundant release spam on Wave 0, batch finishes into needs_attention.
+ teams.set(t1,{ok:true,leadWorking:false,capacity:{hardLimit:4,remainingSlots:3},workers:[makeW(w1Item,{status:'done',completedAt:3000,lastTurnEndedAt:3000})]});
+ await b.ui('poll-w1-done','query');
+ assert.equal(b.config.batch.items[1].status,'graded');
+ assert.equal(b.config.batch.items[1].released,true);
+ assert.equal(b.config.batch.status,'needs_attention');
+ assert.equal(b.config.batch.phase,'blocked');
+ assert.equal(b.config.batch.message,'部分作答受阻，已有成绩已保存。');
+ assert.equal(releaseAttempts,2);
+ // Now simulate upgraded Cindy Host exposing failedAt and accepting releaseWorker; resume_coordination clears releaseRejectedAt and releases Wave 0.
+ rejectErrorRelease=false;
+ teams.set(t0,{ok:true,leadWorking:false,capacity:{hardLimit:4,remainingSlots:3},workers:[makeW(w0Item,{status:'error',completedAt:null,failedAt:2500,lastTurnEndedAt:2500})]});
+ await b.ui('resume-after-upgrade','resume_coordination');
+ assert.equal(b.config.batch.items[0].released,true);
+ assert.equal(b.config.batch.items[0].releaseRejectedAt,undefined);
+ assert.equal(b.calls.filter(c=>c.releaseWorker).at(-1)?.releaseWorker?.completedAt,2500);
+});
+
+test('removing or stopping a model with already-failed unreleasable workers completes cleanly on older hosts',async()=>{
+ for(const mode of ['remove','stop']){
+  const b=bridge(),low={...configuration,effort:'low'};
+  await b.ui('start','start',{questions:['audio@v2'],configurations:[configuration]});
+  await b.ui('add','batch_add_models',{configurations:[low]});
+  const w0Item=b.config.batch.items[0],w1Item=b.config.batch.items[1];
+  const t0=b.config.batch.coordinator.taskId,t1=b.config.batch.waves[0].coordinator.taskId;
+  const errWorker={label:'eval-'+w0Item.runId.replaceAll('-','').slice(0,27),worker_id:'w-err',session_id:'s-err',model:w0Item.config.model,agent_kind:'codex',effort:w0Item.config.effort,providerId:'own-account',fastMode:false,working_dir:w0Item.prepared.workspace,status:'error',is_working:false,queued_count:0,completedAt:null,lastTurnEndedAt:2500};
+  b.cindy.tasks.getTeam=async x=>({ok:true,leadWorking:false,capacity:{hardLimit:1,remainingSlots:x.taskId===t0?0:1},workers:x.taskId===t0?[errWorker]:[]});
+  b.cindy.tasks.releaseWorker=async()=>{throw Object.assign(new Error('Worker has no matching successful completion'),{code:'STALE_REVISION',retryable:false});};
+  await b.ui('poll-fail','query');
+  assert.equal(b.config.batch.items[0].result?.status,'failed');
+  if(mode==='remove'){
+   // Simulate batch stuck on the legacy error message before removing the failed model.
+   b.config.batch.phase='blocked';b.config.batch.message='Worker has no matching successful completion';
+   await b.ui('remove-failed','batch_remove_config',configuration);
+   assert.equal(b.replies.find(r=>r.id==='remove-failed')?.ok,true);
+   assert.equal(b.config.batch.items[0].status,'cancelled');
+   assert.notEqual(b.config.batch.phase,'blocked');
+   assert.equal(b.calls.filter(c=>c.method==='coordinator_state'&&c.params.id.endsWith('-w1')).at(-1)?.params.assignments.length,1);
+   assert.equal(w1Item.status,'pending');
+  }else{
+   b.cindy.tasks.getRun=async()=>({status:'completed'});
+   await b.ui('stop','cancel');
+   await b.ui('stop-poll','query');
+   assert.equal(b.config.batch.status,'cancelled');
+   assert.equal(b.config.batch.phase,'cancelled');
+  }
+ }
+});
+
+test('removing an unreleasable failed worker resumes the same wave after the host reports a free slot',async()=>{
+ const b=bridge(),low={...configuration,effort:'low'};
+ let workers=[],releaseAttempts=0,archiveBusy=true,remainingSlots=1;
+ const send=b.cindy.tasks.send;
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,capacity:{hardLimit:1,remainingSlots},workers});
+ b.cindy.tasks.send=async request=>{
+  if(request.requestKey.includes(':cancel-models-')&&archiveBusy){
+   archiveBusy=false;
+   throw Object.assign(new Error('busy'),{code:'TASK_BUSY'});
+  }
+  return send(request);
+ };
+ b.cindy.tasks.releaseWorker=async()=>{
+  releaseAttempts++;
+  throw Object.assign(new Error('Worker has no matching successful completion'),{code:'STALE_REVISION'});
+ };
+ const assignments=()=>plain(b.calls.filter(c=>c.method==='coordinator_state').at(-1).params.assignments.map(x=>x.runId));
+ const archiveSends=()=>b.calls.filter(c=>c.send?.requestKey.includes(':cancel-models-'));
+ await b.ui('start','start',{questions:['audio@v2'],configurations:[configuration,low]});
+ const [failed,pending]=b.config.batch.items;
+ const failedWorker=worker(b,{worker_id:'legacy-failed-worker',status:'error',completedAt:null,lastTurnEndedAt:2500});
+ assert.deepEqual(assignments(),[failed.runId]);
+ workers=[failedWorker];remainingSlots=0;
+ await b.ui('poll-failed','query');
+ assert.equal(b.config.batch.phase,'blocked');
+ assert.equal(b.config.batch.items[0].result.status,'failed');
+ assert.equal(archiveSends().length,0);
+
+ await b.ui('remove-failed','batch_remove_config',configuration);
+ assert.equal(b.replies.find(r=>r.id==='remove-failed').ok,true);
+ assert.equal(b.config.batch.items[0].status,'cancelled');
+ assert.equal(b.config.batch.phase,'coordinating');
+ assert.deepEqual(assignments(),[]);
+
+ await b.ui('archive','query');
+ await b.ui('wait-for-capacity','query');
+ assert.equal(archiveSends().length,1);
+ assert.ok(archiveSends()[0].send.text.includes(failedWorker.worker_id));
+ assert.equal(b.config.batch.phase,'coordinating');
+ assert.deepEqual(assignments(),[]);
+ assert.equal(releaseAttempts,1);
+
+ workers=[];
+ await b.ui('poll-archived','query');
+ assert.deepEqual(assignments(),[]);
+ assert.equal(b.config.batch.items[0].releaseRejectedAt,undefined);
+
+ remainingSlots=1;
+ await b.ui('poll-free-slot','query');
+ assert.deepEqual(assignments(),[pending.runId]);
+ assert.ok(b.calls.some(c=>c.send?.requestKey.includes(':schedule-')));
+ assert.equal(b.config.batch.items[0].result.status,'failed');
+});
+
+test('transient thrown releaseWorker errors on completed workers remain retryable without pausing the batch',async()=>{
+ const b=bridge();
+ await b.ui('start','start',args);
+ let attempts=0;
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,workers:[worker(b)]});
+ b.cindy.tasks.releaseWorker=async()=>{
+  attempts++;
+  if(attempts===1)throw Object.assign(new Error('Worker has active or queued input'),{code:'TASK_BUSY',retryable:true});
+  return {ok:true};
+ };
+ await b.ui('first','query');
+ assert.equal(b.config.batch.phase,'coordinating');
+ assert.equal(b.config.batch.items[0].status,'graded');
+ assert.equal(b.config.batch.items[0].released,undefined);
+ assert.equal(b.config.batch.items[0].releaseRejectedAt,undefined);
+ await b.ui('second','query');
+ assert.equal(attempts,2);
+ assert.equal(b.config.batch.items[0].released,true);
+ assert.equal(b.config.batch.status,'completed');
+});
+
+test('status and read-only tools expose archived online suites newest-first without exposing them as runnable banks',async()=>{
+ const v4Url=DEFAULT_URL;
+ const v3Url='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v3-20261210/index.json';
+ const v2Url='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-v2-20261206/index.json';
+ const v1Url='https://github.com/makecindy/eval-bank/releases/download/eval-bank-20260925/index.json';
+ const installedOnlyUrl='https://github.com/makecindy/eval-bank/releases/download/cindy-eval-opt-v2-20261206/index.json';
+ const v3q1={key:'q1@v1',title:'Q1',revision:'v1',questionId:'q1',releaseHash:'r1',distributionHash:'d1',installedKey:'online:'+'1'.repeat(64)+':q1@v1',expectedSourceKey:'src-v3-1'};
+ const v3q2={key:'q2@v1',title:'Q2',revision:'v1',questionId:'q2',releaseHash:'r2',distributionHash:'d2',installedKey:'online:'+'2'.repeat(64)+':q2@v1',expectedSourceKey:'src-v3-2'};
+ const v2q1={key:'q1@v0',title:'Q1 Old',revision:'v0',questionId:'q1',releaseHash:'r0',distributionHash:'d0',installedKey:'online:'+'0'.repeat(64)+':q1@v0',expectedSourceKey:'src-v2-1'};
+ const v1q1={key:'audio@v2',title:'Audio',revision:'v2',questionId:'audio',releaseHash:'ra',distributionHash:'da',installedKey:'online:'+'3'.repeat(64)+':audio@v2',expectedSourceKey:'src-v1-1'};
+ const bankPayload={
+  questions:[
+   {key:v3q1.installedKey,questionId:'q1',title:'Q1',revision:'v1',releaseHash:'r1',distributionHash:'d1',sourceKey:'src-v3-1',sourceIndexUrl:v3Url,sourceSuite:'cindy-eval-v3-20261210'},
+   {key:'online:'+'4'.repeat(64)+':opt@v1',questionId:'opt',title:'Opt',revision:'v1',releaseHash:'ro',distributionHash:'do',sourceKey:'src-opt-1',sourceIndexUrl:installedOnlyUrl,sourceSuite:'cindy-eval-opt-v2-20261206'},
+  ],
+  onlineSuites:[
+   {indexId:'a'.repeat(64),url:v4Url,suite:'cindy-eval-v4-20261212',mtime:400,questions:[{key:'audio@v2',title:'Audio',revision:'v2',questionId:'audio',releaseHash:'rv4',distributionHash:'dv4',installedKey:'online:fixture:audio@v2',expectedSourceKey:'src-v4-1'}]},
+   {indexId:'b'.repeat(64),url:v2Url,suite:'cindy-eval-v2-20261206',mtime:200,questions:[v2q1]},
+   {indexId:'c'.repeat(64),url:v3Url,suite:'cindy-eval-v3-20261210',mtime:300,questions:[v3q1,v3q2]},
+   {indexId:'d'.repeat(64),url:v1Url,suite:'seven-question-quality-v2',mtime:100,questions:[v1q1]},
+  ],
+ };
+ const runsPayload=[
+  {runId:'r-v3-1',sourceKey:'src-v3-1',questionId:'q1',question:'Q1',revision:'v1',releaseHash:'r1',distributionHash:'d1',model:'m',provider:'p',harness:'codex',effort:'high',status:'graded',scoreExact:'1',gradedAt:'2026-12-10T00:00:00Z'},
+  {runId:'r-v3-2',sourceKey:'src-v3-2',questionId:'q2',question:'Q2',revision:'v1',releaseHash:'r2',distributionHash:'d2',model:'m',provider:'p',harness:'codex',effort:'high',status:'graded',scoreExact:'1',gradedAt:'2026-12-10T01:00:00Z'},
+  {runId:'r-v2-1',sourceKey:'src-v2-1',questionId:'q1',question:'Q1 Old',revision:'v0',releaseHash:'r0',distributionHash:'d0',model:'m',provider:'p',harness:'codex',effort:'high',status:'graded',scoreExact:'1',gradedAt:'2026-12-06T00:00:00Z'},
+  {runId:'r-opt-1',sourceKey:'src-opt-1',questionId:'opt',question:'Opt',revision:'v1',releaseHash:'ro',distributionHash:'do',model:'m',provider:'p',harness:'codex',effort:'high',status:'graded',scoreExact:'1',gradedAt:'2026-12-06T02:00:00Z'},
+ ];
+ const b=bridge({root:'/selected'});const orig=b.cindy.node.request;
+ b.cindy.node.request=async x=>{
+  if(x.method==='bank')return {ok:true,result:bankPayload};
+  if(x.method==='runs')return {ok:true,result:runsPayload};
+  if(x.method==='standings')return {ok:true,result:{title:x.params.title,questionCount:x.params.questions.length}};
+  return orig(x);
+ };
+ await b.ui('st','status');
+ const st=b.replies.find(r=>r.id==='st').result;
+ assert.deepEqual(plain(st.banks.map(x=>x.id)),['default'],'runnable banks must exclude archived suites');
+ // Active v4 and un-run v1 are excluded; remaining archived suites sorted newest-first: v3 -> v2 -> installed opt-v2.
+ assert.deepEqual(plain(st.historicalBanks.map(x=>x.id)),['history-suite:'+'c'.repeat(64),'history-suite:'+'b'.repeat(64),'history-suite:installed:cindy-eval-opt-v2-20261206']);
+ assert.equal(st.historicalBanks[0].name,'Cindy 实战题库 v3 (2026-12-10 · 历史)');
+ assert.equal(st.historicalBanks[0].questions.length,2);
+ assert.equal(st.historicalBanks[2].partialSuite,true);
+ // Read-only tool get_standings can query archived suite; start_evaluation must reject it.
+ const callTool=async(tool,toolArgs)=>{
+  const callId='call-'+tool+'-'+Math.random();
+  await b.tool({type:'tool-call',callId,tool,args:toolArgs});
+  return b.calls.find(m=>m.callId===callId);
+ };
+ const standingsRes=await callTool('get_standings',{bankId:'history-suite:'+'c'.repeat(64)});
+ assert.equal(standingsRes.ok,true);
+ assert.equal(standingsRes.result.questionCount,2);
+ const runsRes=await callTool('list_runs',{bankId:'history-suite:'+'c'.repeat(64)});
+ assert.equal(runsRes.ok,true);
+ assert.deepEqual(plain(runsRes.result.map(r=>r.runId).sort()),['r-v3-1','r-v3-2']);
+ const startRes=await callTool('start_evaluation',{bankId:'history-suite:'+'c'.repeat(64),configurations:[configuration]});
+ assert.equal(startRes.ok,false);
+ assert.match(startRes.message,/未找到题库/);
+});
+
+test('hidden coordinator auto-reveals and surfaces awaiting_confirmation when a Worker waits for user approval while sibling Workers still settle',async()=>{
+ const b=bridge(),hiddenCalls=[];let hiddenState=false;
+ b.cindy.tasks.capabilities=async()=>({operations:['create','send','getRun','setHidden'],hiddenTasks:true});
+ const origCreate=b.cindy.tasks.create,origGet=b.cindy.tasks.get;
+ b.cindy.tasks.create=async x=>{hiddenState=x.hidden===true;const t=await origCreate(x);t.hidden=hiddenState;return t;};
+ b.cindy.tasks.get=async x=>{const t=await origGet(x);return t?{...t,hidden:hiddenState}:t;};
+ b.cindy.tasks.setHidden=async x=>{hiddenCalls.push(x);hiddenState=x.hidden;return {ok:true};};
+ const twoCfg={...args,configurations:[configuration,{...configuration,effort:'low'}],concurrency:2};
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:true,waitingForUser:false,capacity:{hardLimit:2,remainingSlots:2},workers:[]});
+ await b.ui('start','start',twoCfg);
+ assert.equal(b.config.batch.coordinator.hidden,true);
+ assert.equal(hiddenCalls.length,0);
+ const [first,second]=b.config.batch.items;
+ const w1=worker(b,{label:'eval-'+first.runId.replaceAll('-','').slice(0,27),working_dir:first.prepared.workspace,status:'done',lastTurnEndedAt:2000});
+ const w2=worker(b,{worker_id:'w2',session_id:'s2',label:'eval-'+second.runId.replaceAll('-','').slice(0,27),working_dir:second.prepared.workspace,effort:'low',status:'running',is_working:true,waitingForUser:true,lastTurnEndedAt:null});
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,waitingForUser:false,capacity:{hardLimit:2,remainingSlots:0},workers:[w1,w2]});
+ await b.ui('poll','query');
+ assert.equal(hiddenCalls.length,1);
+ assert.equal(hiddenCalls[0].hidden,false);
+ assert.equal(b.config.batch.phase,'awaiting_confirmation');
+ assert.equal(b.config.batch.waitingForUser,true);
+ assert.match(b.config.batch.message,/Worker/);
+ assert.equal(b.config.batch.items[0].status,'graded');
+ assert.equal(b.config.batch.items[1].status,'awaiting_confirmation');
+ assert.equal(b.calls.filter(x=>x.releaseWorker).length,1);
+});
+
+test('cold-start start dispatch sets lastCheckAt so an immediate poll before leadWorking does not send schedule-1',async()=>{
+ const b=bridge();
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,waitingForUser:false,capacity:{hardLimit:4,remainingSlots:4},workers:[]});
+ await b.ui('start','start',args);
+ assert.equal(b.calls.filter(x=>x.send).length,1);
+ assert.ok(Number.isFinite(b.config.batch.lastCheckAt)&&b.config.batch.lastCheckAt>0);
+ await b.ui('poll-immediate','query');
+ assert.equal(b.calls.filter(x=>x.send).length,1);
+ assert.equal(b.calls.some(x=>x.send?.requestKey?.includes(':schedule-')),false);
+});
+
+test('idle Workers without terminal completion occupying all slots reveal coordinator and surface blocked state',async()=>{
+ const b=bridge(),hiddenCalls=[];let hiddenState=false;
+ b.cindy.tasks.capabilities=async()=>({operations:['create','send','getRun','setHidden'],hiddenTasks:true});
+ const origCreate=b.cindy.tasks.create,origGet=b.cindy.tasks.get;
+ b.cindy.tasks.create=async x=>{hiddenState=x.hidden===true;const t=await origCreate(x);t.hidden=hiddenState;return t;};
+ b.cindy.tasks.get=async x=>{const t=await origGet(x);return t?{...t,hidden:hiddenState}:t;};
+ b.cindy.tasks.setHidden=async x=>{hiddenCalls.push(x);hiddenState=x.hidden;return {ok:true};};
+ const twoCfg={...args,configurations:[configuration,{...configuration,effort:'low'}],concurrency:1};
+ await b.ui('start','start',twoCfg);
+ const [first]=b.config.batch.items;
+ const stalledAt=Date.now()-60000;
+ const stalledWorker=worker(b,{
+  label:'eval-'+first.runId.replaceAll('-','').slice(0,27),
+  working_dir:first.prepared.workspace,
+  status:'idle',
+  is_working:false,
+  queued_count:0,
+  queue_paused:false,
+  waitingForUser:false,
+  completedAt:null,
+  failedAt:null,
+  lastTurnStartedAt:stalledAt-5000,
+  lastTurnEndedAt:stalledAt,
+ });
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,waitingForUser:false,capacity:{hardLimit:1,remainingSlots:0},workers:[stalledWorker]});
+ await b.ui('poll-stalled','query');
+ assert.equal(hiddenCalls.length,1);
+ assert.equal(hiddenCalls[0].hidden,false);
+ assert.equal(b.config.batch.phase,'blocked');
+ assert.match(b.config.batch.message,/未产生有效终态/);
+ assert.equal(b.config.batch.items[0].waitReason,'Worker 未返回有效终态，等待检查或处理');
+});
+
+test('advanceCoordinator dispatches non-timing questions ahead of timing-sensitive perf-* questions and reports structured jobView counts',async()=>{
+ const b=bridge(),stateCalls=[];
+ const origNode=b.cindy.node.request;
+ b.cindy.tasks.getTeam=async()=>({ok:true,leadWorking:false,waitingForUser:false,capacity:{hardLimit:2,remainingSlots:2},workers:[]});
+ b.cindy.node.request=async x=>{
+  if(x.method==='bank')return {ok:true,result:{questions:[{key:'online:fixture:perf-mobile-home-heat@v2'},{key:'online:fixture:opt-orca-dag-scheduler@v1'},{key:'online:fixture:perf-github-api-budget@v3'}]}};
+  if(['online_inspect','online_cached'].includes(x.method))return {ok:true,result:{indexId:'fixture',questions:[{key:'perf-mobile-home-heat@v2',installedKey:'online:fixture:perf-mobile-home-heat@v2'},{key:'opt-orca-dag-scheduler@v1',installedKey:'online:fixture:opt-orca-dag-scheduler@v1'},{key:'perf-github-api-budget@v3',installedKey:'online:fixture:perf-github-api-budget@v3'}]}};
+  if(x.method==='coordinator_state'){stateCalls.push(x.params);return origNode(x);}
+  return origNode(x);
+ };
+ await b.ui('start-order','start',{questions:['online:fixture:perf-mobile-home-heat@v2','online:fixture:opt-orca-dag-scheduler@v1','online:fixture:perf-github-api-budget@v3'],configurations:[configuration],concurrency:2});
+ const startRes=b.replies.find(r=>r.id==='start-order').result;
+ assert.equal(b.config.batch.items[0].question,'online:fixture:perf-mobile-home-heat@v2','batch.items preserves original request order');
+ const dispatchedRunIds=stateCalls.at(-1).assignments.map(a=>a.runId);
+ assert.equal(dispatchedRunIds.length,2);
+ const dispatchedQuestions=dispatchedRunIds.map(rid=>b.config.batch.items.find(i=>i.runId===rid).question);
+ assert.deepEqual(plain(dispatchedQuestions),['online:fixture:opt-orca-dag-scheduler@v1','online:fixture:perf-github-api-budget@v3'],'non-timing and deterministic perf questions dispatch before timing-sensitive perf-mobile-home-heat');
+ assert.equal(startRes.counts.pending,3);
+ assert.equal(startRes.counts.deferredTiming,0);
+ assert.equal(startRes.counts.graded,0);
 });

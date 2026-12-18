@@ -1,6 +1,6 @@
 'use strict';
 
-const { resolveAgy, spawnAgy, SESSION_SETTINGS, killTree } = require('./resolve-agy.js');
+const { createIsolatedCwd, resolveAgy, spawnAgy, SESSION_SETTINGS, killTree } = require('./resolve-agy.js');
 
 /** agy's /usage command is answered by the CLI itself, outside a model turn. */
 function usageFromReport(report) {
@@ -35,13 +35,23 @@ async function readUsage(options) {
   const usageEnv = (options?.platform ?? process.platform) === 'win32'
     ? { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }
     : env;
-  const child = spawnAgy(executable, ['--settings', SESSION_SETTINGS, '--output-format', 'json', '--print', '/usage'],
-    { ...options, env: usageEnv, stdio: ['ignore', 'pipe', 'ignore'] });
+  const isolatedCwd = options && typeof options.cwd === 'string' && options.cwd
+    ? null
+    : createIsolatedCwd('cindy-agy-usage-');
+  let child;
+  try {
+    child = spawnAgy(executable, ['--settings', SESSION_SETTINGS, '--output-format', 'json', '--print', '/usage'],
+      { ...options, ...(isolatedCwd ? { cwd: isolatedCwd.dir } : {}), env: usageEnv, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch (error) {
+    isolatedCwd?.dispose();
+    throw error;
+  }
   const chunks = [];
   let length = 0;
   const stop = () => killTree(child, 'SIGKILL');
+  const onExit = () => { stop(); isolatedCwd?.dispose(); };
   const timer = setTimeout(stop, 12000);
-  process.once('exit', stop);
+  process.once('exit', onExit);
   try {
     const code = await new Promise((resolve, reject) => {
       child.on('error', reject);
@@ -55,7 +65,8 @@ async function readUsage(options) {
     return code === 0 && length <= 128 * 1024 ? usageFromReport(JSON.parse(Buffer.concat(chunks).toString('utf8'))) : null;
   } finally {
     clearTimeout(timer);
-    process.removeListener('exit', stop);
+    process.removeListener('exit', onExit);
+    isolatedCwd?.dispose();
   }
 }
 

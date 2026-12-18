@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; padding: 14px; font: 13px/1.5 system-ui, sans-serif; color: var(--color-text-primary, CanvasText); }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 0 0 5px; }
+  p { margin: 0 0 9px; }
+  fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+  label { display: block; margin: 9px 0 4px; }
+  button, textarea {
+    font: inherit; color: inherit; min-height: 32px; border-radius: 7px; padding: 5px 8px;
+    border: 1px solid var(--color-border-primary, color-mix(in srgb, CanvasText 26%, Canvas));
+    background: var(--color-background-primary, Canvas);
+  }
+  textarea { width: 100%; resize: vertical; }
+  button { cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+  .actions { margin-top: 8px; }
+  .muted { color: var(--color-text-secondary, CanvasText); }
+  #topic, #context { white-space: pre-wrap; overflow-wrap: anywhere; }
+  #preview-box { margin-top: 10px; padding: 9px; border: 1px solid var(--color-border-primary, color-mix(in srgb, CanvasText 20%, Canvas)); border-radius: 8px; }
+  #preview-text { min-height: 110px; }
+  #status { margin: 8px 0 0; }
+  #status:empty { display: none; }
+</style>
+</head>
+<body>
+  <h2 data-i18n="helpTitle"></h2>
+  <p id="stage" class="muted" role="status"></p>
+  <div id="form" hidden>
+    <p id="topic"></p>
+    <p id="context"></p>
+    <fieldset id="editor">
+      <label for="note" data-i18n="note"></label>
+      <textarea id="note" maxlength="600" rows="2"></textarea>
+      <div class="row actions"><button id="preview" type="button" data-i18n="preview"></button></div>
+    </fieldset>
+    <section id="preview-box" aria-labelledby="preview-title" hidden>
+      <h3 id="preview-title" data-i18n="previewTitle"></h3>
+      <textarea id="preview-text" aria-labelledby="preview-title" readonly></textarea>
+      <p id="manual-scope" class="muted" data-i18n="manualScope" hidden></p>
+      <div class="row actions">
+        <button id="copy" type="button" data-i18n="copy" hidden></button>
+      </div>
+    </section>
+    <p id="status" role="status"></p>
+    <div class="row actions"><button id="refresh" type="button" data-i18n="reload"></button></div>
+  </div>
+  <button id="reconnect" type="button" data-i18n="reload" hidden></button>
+  <script type="module">
+// <WE_COM_UI>
+  </script>
+</body>
+</html>

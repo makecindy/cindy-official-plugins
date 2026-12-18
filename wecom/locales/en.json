@@ -1,0 +1,68 @@
+{
+  "name": "WeCom",
+  "description": "Connect a WeCom smart bot for contacts, messages, docs, sheets, calendar, meetings, to-dos, mail and Drive. Access is governed by WeCom. Note: Per WeCom limits, chat history cannot be read and messages send only as the bot to active bot chats.",
+  "whenToUse": "Use for WeCom contacts, messages, docs, sheets, calendar, meetings, to-dos, mail, Drive, opening WeCom links directly, inviting colleagues to help, or automatically following up on WeCom replies. Connect a smart bot in plugin settings.",
+  "tools": {
+    "list_tools": {
+      "description": "List WeCom operation categories. Supply a category to see its operations, parameters and rules."
+    },
+    "call_tool": {
+      "description": "Run an operation from list_tools. Connects directly to WeCom via smart bot credentials or authorization links for contacts, messages, docs, sheets, calendars, meetings, to-dos, mail and Drive. Get approval before writing or sending and verify an unknown outcome in WeCom. Results over 50 KiB are written to the task workspace when possible."
+    },
+    "help_prepare": {
+      "description": "Prepare a request for help on the current task. Read the helping manual. Use a UUID v4 and write a two- to four-sentence summary of the issue, progress, reason and help needed. Pass the genuine Cindy invitation in sharing. The user reviews and copies it to forward in WeCom."
+    },
+    "help_attach_invitation": {
+      "description": "Attach the genuine create_shared_task_invitation receipt to the original draft in this task. Map sessionId to sourceSessionId and pass sharedTaskId and invitationLink unchanged."
+    },
+    "help_get": {
+      "description": "Reopen the help draft by its original request ID in the current task."
+    },
+    "help_read_form": {
+      "description": "Help card only. Read the current task form and preview."
+    },
+    "help_review": {
+      "description": "Help card only. Save an optional note and preview the text and task link to copy."
+    },
+    "follow_card": {
+      "description": "Start or update a \"WeCom task follow-up\" card (read the follow-up manual first). Call right after messaging an active WeCom chat or group when you need a reply before continuing the task. Opens the bot WebSocket on demand and stops cleanly with a clear conflict notice if another client holds the same bot. Pass finish=true when done."
+    },
+    "follow_settings": {
+      "description": "Read persisted local WeCom follow-up defaults, active follow-up cards for the current task, and WebSocket listener status."
+    },
+    "set_follow_settings": {
+      "description": "Update persisted local WeCom follow-up defaults (auto_start, max_turns, duration_hours, auto_reply, pause_on_self_reply)."
+    },
+    "follow_read_replies": {
+      "description": "Read recent inbound replies buffered locally over WebSocket during WeCom follow-up (by card_id or chat_id). Call this first after a follow-up wake-up since WeCom has no remote chat history API."
+    }
+  },
+  "node": {
+    "secretBindings": {
+      "wecom_mcp_1": {
+        "label": "WeCom access 1",
+        "hint": "Saved by plugin settings for the local WeCom connection only."
+      },
+      "wecom_mcp_2": {
+        "label": "WeCom access 2",
+        "hint": "Saved by plugin settings for the local WeCom connection only."
+      },
+      "wecom_mcp_3": {
+        "label": "WeCom access 3",
+        "hint": "Saved by plugin settings for the local WeCom connection only."
+      },
+      "wecom_mcp_4": {
+        "label": "WeCom access 4",
+        "hint": "Saved by plugin settings for the local WeCom connection only."
+      }
+    }
+  },
+  "network": {
+    "secrets": {
+      "wecom_mcp_token": {
+        "label": "WeCom MCP bearer token",
+        "hint": "Provide this only if the WeCom MCP endpoint uses bearer authorization."
+      }
+    }
+  }
+}

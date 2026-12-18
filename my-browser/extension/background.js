@@ -78,7 +78,9 @@ async function setKeepAliveTab(id) {
   else await agentStore.set?.({agentKeepAliveTab:id})?.catch?.(() => {});
 }
 const isUntouchedKeepAliveTab = tab => tab?.url === 'about:blank' && (!tab.pendingUrl || tab.pendingUrl === 'about:blank');
-async function removeTabSafely(tab, stillSafeToClose = () => true) {
+const sameTabIdentity = (a, b) => !!(a && b && a.id === b.id && a.windowId === b.windowId &&
+  a.url === b.url && (a.pendingUrl || '') === (b.pendingUrl || ''));
+async function removeTabSafely(tab, stillSafeToClose = () => true, liveGuard = () => true) {
   const allTabs = await chrome.tabs.query({windowType:'normal'}).catch(() => chrome.tabs.query({}));
   const others = (allTabs || []).filter(t => t.id !== tab.id);
   let placeholderId = null;
@@ -98,12 +100,31 @@ async function removeTabSafely(tab, stillSafeToClose = () => true) {
   // Cleanup may have waited for query/create/storage while the page became active again.
   // Read the current tab, then check the caller's live record immediately before removal.
   const current = await chrome.tabs.get(tab.id).catch(() => null);
-  if (!current || !(await stillSafeToClose(current))) {
-    if (placeholderId != null) {
-      const placeholder = await chrome.tabs.get(placeholderId).catch(() => null);
-      if (isUntouchedKeepAliveTab(placeholder)) await chrome.tabs.remove(placeholderId).catch(() => {});
-      await setKeepAliveTab(null);
-    }
+  const discardPlaceholder = async () => {
+    if (placeholderId == null) return;
+    const placeholder = await chrome.tabs.get(placeholderId).catch(() => null);
+    if (isUntouchedKeepAliveTab(placeholder)) await chrome.tabs.remove(placeholderId).catch(() => {});
+    await setKeepAliveTab(null);
+  };
+  if (!current || !sameTabIdentity(tab, current) || !(await stillSafeToClose(current))) {
+    await discardPlaceholder();
+    return false;
+  }
+  // Chrome keeps a named group as a Saved Tab Group when its last tab closes
+  // the window. Ungroup that tab first so the saved copy disappears.
+  const before = {id:current.id,windowId:current.windowId,url:current.url,pendingUrl:current.pendingUrl || '',groupId:current.groupId};
+  const ungrouped = await ungroupLastAgentGroupTab(current, liveGuard);
+  const sameCloseTarget = after => sameTabIdentity(before, after) && after.groupId === (ungrouped ? -1 : before.groupId);
+  const after = await chrome.tabs.get(tab.id).catch(() => null);
+  if (!sameCloseTarget(after) || !(await stillSafeToClose(after, ungrouped))) {
+    await discardPlaceholder();
+    return false;
+  }
+  // canCloseIdleTab is asynchronous. Re-read the tab after it returns so a
+  // user takeover, navigation, window move or task reuse aborts the close.
+  const final = await chrome.tabs.get(tab.id).catch(() => null);
+  if (!sameCloseTarget(final) || !liveGuard(final)) {
+    await discardPlaceholder();
     return false;
   }
   await chrome.tabs.remove(tab.id);
@@ -212,6 +233,23 @@ async function groupAgentTab(tab) {
       await chrome.tabGroups.update(groupId,{title:groupTitle(),color:'red'});
     }
   } catch {}
+}
+async function ungroupLastAgentGroupTab(tab, liveGuard = () => true) {
+  if (!chrome.tabs?.ungroup || !chrome.tabGroups?.get || !tab?.id || tab.groupId == null || tab.groupId === -1) return false;
+  try {
+    if (agentGroupId == null) agentGroupId = (await agentStore.get('agentGroup')).agentGroup ?? null;
+    if (tab.groupId !== agentGroupId) return false;
+    const group = await chrome.tabGroups.get(tab.groupId);
+    if (group?.windowId !== tab.windowId || group?.color !== 'red' || !AGENT_GROUP_TITLES.has(group?.title)) return false;
+    const windowTabs = await chrome.tabs.query({windowId:tab.windowId});
+    if (windowTabs.length !== 1 || windowTabs[0].id !== tab.id) return false;
+    const groupNow = await chrome.tabGroups.get(tab.groupId).catch(() => null);
+    if (groupNow?.windowId !== tab.windowId || groupNow?.color !== 'red' || !AGENT_GROUP_TITLES.has(groupNow?.title)) return false;
+    const fresh = await chrome.tabs.get(tab.id).catch(() => null);
+    if (!sameTabIdentity(tab, fresh) || fresh.groupId !== tab.groupId || !liveGuard(fresh)) return false;
+    await chrome.tabs.ungroup(tab.id);
+    return true;
+  } catch { return false; }
 }
 const agentMarkTimers = new Map();
 // Pages Browser Use opened carry "Opened by Cindy" (in the page and as a toolbar badge) until the user
@@ -825,11 +863,11 @@ async function getTab(id) {
     return null;
   }
 }
-async function canCloseIdleTab(tab) {
+async function canCloseIdleTab(tab, knownAgentWindow = false) {
   if (!tab.active) return true;
   // In Cindy's minimized background window, the newest/last tab is always active even when
   // nobody is viewing it. Keep active tabs protected in any visible or user-owned window.
-  if (!(await isCindyOnlyWindow(tab.windowId))) return false;
+  if (!knownAgentWindow && !(await isCindyOnlyWindow(tab.windowId))) return false;
   const win = await chrome.windows.get(tab.windowId).catch(() => null);
   return win?.state === 'minimized';
 }
@@ -844,9 +882,11 @@ async function closeOwned(url) {
     // Keep protected tabs counted. Deleting only the ledger entry made the old three-tab limit illusory.
     if (!rec.created || rec.claimed || tab.url !== rec.actualUrl || !(await canCloseIdleTab(tab))) return false;
     try {
-      const removed = await removeTabSafely(tab, async current =>
+      const live = current => !pageJobActive && owned.get(url) === rec && Date.now()-rec.used > 600000 &&
+        rec.created && !rec.claimed && current.url === rec.actualUrl;
+      const removed = await removeTabSafely(tab, async (current, afterUngroup = false) =>
         !pageJobActive && owned.get(url) === rec && Date.now()-rec.used > 600000 &&
-        rec.created && !rec.claimed && current.url === rec.actualUrl && await canCloseIdleTab(current));
+        rec.created && !rec.claimed && current.url === rec.actualUrl && await canCloseIdleTab(current, afterUngroup), live);
       if (!removed) return false;
     } catch {return false;}
   }
@@ -1434,7 +1474,15 @@ async function tabAction(job,tab,target) {
     return {ok:true,execution:'executed',tabId:tab.id,handoff:true};
   }
   if (job.action === 'close') {
-    await removeTabSafely(tab); await release(tab.id);
+    if (!(await removeTabSafely(tab))) {
+      const current = await getTab(tab.id).catch(() => undefined);
+      if (current === null) {
+        await release(tab.id);
+        return fail('TAB_CLOSED', 'The tab is already closed.', 'not_executed');
+      }
+      return fail('TAB_OR_WINDOW_GONE', 'The tab changed or was taken over before it could be closed.', 'not_executed');
+    }
+    await release(tab.id);
     return {ok:true,execution:'executed',tabId:tab.id};
   }
   if (job.action === 'resize') {
@@ -2227,25 +2275,71 @@ chrome.tabs.onUpdated?.addListener((tabId,change)=>{
     }
   }
 });
+const iconModes=['auto','light','dark'];
+const iconMenu='cindy-toolbar-icon';
+function createIconMenu(mode){
+  const locale=chrome.i18n?.getUILanguage?.()||'en';
+  const labels=/^zh(-TW|-HK|-Hant)/i.test(locale)?['工具列圖示','自動','淺色圖示','深色圖示']
+    :locale.startsWith('zh')?['工具栏图标','自动','浅色图标','深色图标']
+    :locale.startsWith('ja')?['ツールバーのアイコン','自動','明るいアイコン','暗いアイコン']
+    :locale.startsWith('ko')?['툴바 아이콘','자동','밝은 아이콘','어두운 아이콘']
+    :['Toolbar icon','Automatic','Light icon','Dark icon'];
+  chrome.contextMenus.create({id:iconMenu,title:labels[0],contexts:['action']});
+  iconModes.forEach((value,i)=>chrome.contextMenus.create({
+    id:iconMenu+'-'+value,parentId:iconMenu,title:labels[i+1],contexts:['action'],type:'radio',checked:value===mode
+  }));
+}
+
+let toolbarIcon={mode:'auto',prefersDark:false},appliedIcon;
+async function applyToolbarIcon(){
+  const lightIcon=toolbarIcon.mode==='auto'?toolbarIcon.prefersDark:toolbarIcon.mode==='light';
+  const scheme=lightIcon?'dark':'light';
+  if(appliedIcon===scheme)return;
+  const path={};
+  for(const size of [16,24,32])path[size]='icons/action-'+scheme+'-'+size+'.png';
+  await chrome.action.setIcon({path});
+  appliedIcon=scheme;
+}
+async function restoreToolbarIcon(){
+  if(!chrome.action.setIcon)return;
+  const {toolbarIcon:saved}=await chrome.storage.local.get('toolbarIcon');
+  if(iconModes.includes(saved?.mode))toolbarIcon={mode:saved.mode,prefersDark:saved.prefersDark===true};
+  await applyToolbarIcon();
+}
+let iconUpdates=restoreToolbarIcon().catch(()=>{});
+function updateToolbarIcon(change){
+  iconUpdates=iconUpdates.then(async()=>{
+    const next={...toolbarIcon,...change};
+    if(next.mode!==toolbarIcon.mode||next.prefersDark!==toolbarIcon.prefersDark){
+      toolbarIcon=next;
+      await chrome.storage.local.set({toolbarIcon}).catch(()=>{});
+    }
+    await applyToolbarIcon();
+  }).catch(()=>{});
+}
+chrome.runtime.onMessage.addListener((message,sender)=>{
+  if(message?.type!=='cindy-color-scheme'||sender.id!==chrome.runtime.id||sender.frameId!==0||!sender.tab?.active||typeof message.dark!=='boolean')return;
+  updateToolbarIcon({prefersDark:message.dark});
+});
 if(chrome.contextMenus) {
   chrome.runtime.onInstalled.addListener(()=>{
     chrome.contextMenus.removeAll(()=>{
       chrome.contextMenus.create({id:'cindy-selection',title:'Cindy',contexts:['selection']});
       chrome.contextMenus.create({id:'cindy-page',title:'Cindy · Translate page',contexts:['page']});
+      if(chrome.action.setIcon)iconUpdates.then(()=>createIconMenu(toolbarIcon.mode));
     });
   });
-  chrome.contextMenus.onClicked.addListener((info,tab)=>{if(tab?.id)openOnTab(tab.id,info.menuItemId==='cindy-selection'?'selection':'translate-page');});
+  chrome.contextMenus.onClicked.addListener((info,tab)=>{
+    const mode=iconModes.find(value=>info.menuItemId===iconMenu+'-'+value);
+    if(mode)updateToolbarIcon({mode});
+    else if(tab?.id&&(info.menuItemId==='cindy-selection'||info.menuItemId==='cindy-page')){
+      openOnTab(tab.id,info.menuItemId==='cindy-selection'?'selection':'translate-page');
+    }
+  });
 }
 // Native Chrome panel; page tools remain available from the panel and context menu.
 chrome.sidePanel?.setPanelBehavior({openPanelOnActionClick:true}).catch(()=>{});
 chrome.action.onClicked?.addListener(tab=>{if(!chrome.sidePanel&&tab?.id)openOnTab(tab.id);});
-// Toolbar icon follows the browser's light or dark appearance, reported by open pages.
-let actionScheme=null; // unknown after a worker restart: the first report always applies
-chrome.runtime.onMessage.addListener((m,sender)=>{
-  if(m?.type!=='cindy-color-scheme'||sender.id!==chrome.runtime.id||typeof m.dark!=='boolean')return;
-  const scheme=m.dark?'dark':'light';if(scheme===actionScheme)return;actionScheme=scheme;
-  chrome.action.setIcon?.({path:{16:`icons/action-${scheme}-16.png`,24:`icons/action-${scheme}-24.png`,32:`icons/action-${scheme}-32.png`}})?.catch?.(()=>{});
-});
 chrome.commands?.onCommand.addListener(async command=>{
   const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
   if(command==='open-cindy'&&chrome.sidePanel&&tab?.windowId!=null)await chrome.sidePanel.open({windowId:tab.windowId});

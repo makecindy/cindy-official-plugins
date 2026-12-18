@@ -109,7 +109,7 @@ function createFollowHost(opts = {}) {
   };
 
   const context = vm.createContext({
-    cindy, console, setTimeout, clearTimeout, setInterval, clearInterval, Intl, Date, JSON, Math, Promise,
+    cindy, console, setTimeout, clearTimeout, setInterval, clearInterval, Intl, Date: opts.clock ?? Date, JSON, Math, Promise,
     URL, URLSearchParams, TextEncoder, TextDecoder, crypto: webcrypto,
     BroadcastChannel: class {
       constructor(name) { this.name = name; }
@@ -211,6 +211,59 @@ test('follow-up identity and message reads follow the current default account af
     const published = h.routineCalls.filter((r) => r.action === 'publish').at(-1);
     assert.equal(published?.event?.data?.message_id, 'om_b_own');
     assert.equal(published?.event?.data?.from_self, true);
+  } finally {
+    h.dispose();
+  }
+});
+
+test('chat-only follow-up discovers quoted topic roots and skips in-thread replies', async () => {
+  const now = 1_800_000_000_000;
+  class FixedClock extends Date { static now() { return now; } }
+  const chatId = 'oc_topic_discovery';
+  const message = (messageId, threadId, fields = {}) => ({
+    message_id: messageId, thread_id: threadId, chat_id: chatId, create_time: String(now - 1000),
+    msg_type: 'text', sender: { id: 'ou_sample', sender_type: 'user' }, ...fields,
+  });
+  const quotedRoot = message('om_quoted_root', 'omt_quoted', {
+    root_id: 'om_earlier_quote', parent_id: 'om_earlier_quote',
+    message_position: '20', thread_message_position: '-1',
+  });
+  const reply = message('om_topic_reply', 'omt_quoted', {
+    root_id: quotedRoot.message_id, parent_id: quotedRoot.message_id,
+    message_position: '-3', thread_message_position: '0', create_time: String(now),
+  });
+  const ordinaryRoot = message('om_ordinary_root', 'omt_ordinary', { thread_message_position: '-1' });
+  const legacyRoot = message('om_legacy_root', 'omt_legacy');
+  const repliesWithoutLinks = [
+    message('om_reply_without_links', 'omt_reply_only', { thread_message_position: '1' }),
+    message('om_reply_without_thread_position', 'omt_no_thread_position', { message_position: '-3' }),
+  ];
+  const threadReads = [];
+  const cursorPath = 'follow/cursors.json';
+  const chatKey = 'chat:' + chatId;
+  const h = createFollowHost({
+    clock: FixedClock,
+    files: new Map([[cursorPath, JSON.stringify({ [chatKey]: { lastMs: now - 2000, seen: [] } })]]),
+    fetchHandler: (req) => {
+      const url = new URL(req.url);
+      if (url.pathname !== '/open-apis/im/v1/messages') return undefined;
+      if (url.searchParams.get('container_id_type') === 'chat') {
+        return feishuOk({ items: [quotedRoot, ordinaryRoot, legacyRoot, ...repliesWithoutLinks], has_more: false });
+      }
+      const id = url.searchParams.get('container_id');
+      threadReads.push(id);
+      return feishuOk({ items: id === quotedRoot.thread_id ? [reply, quotedRoot] : [], has_more: false });
+    },
+  });
+  try {
+    await h.pushSubscriptions([{ events: ['im.message.received'], filters: [{ field: 'chat_id', operator: 'equals', value: chatId }] }]);
+    assert.deepEqual(threadReads.sort(), ['omt_legacy', 'omt_ordinary', 'omt_quoted']);
+    const cursors = JSON.parse(h.files.get(cursorPath));
+    assert.equal(cursors[chatKey].topics.omt_quoted.rootId, quotedRoot.message_id);
+    assert.deepEqual(cursors['thread:omt_quoted'].seen, [quotedRoot.message_id, reply.message_id]);
+    const publishedIds = h.routineCalls.filter((r) => r.action === 'publish').map((r) => r.event.data.message_id);
+    assert.equal(publishedIds.filter((id) => id === quotedRoot.message_id).length, 1);
+    assert.ok(publishedIds.includes(reply.message_id));
   } finally {
     h.dispose();
   }

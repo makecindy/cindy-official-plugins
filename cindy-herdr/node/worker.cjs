@@ -1,9 +1,8 @@
 'use strict';
 
 const net = require('node:net');
-const os = require('node:os');
-const path = require('node:path');
 const readline = require('node:readline');
+const { defaultSocketPath, socketEndpoint } = require('./socket-path.cjs');
 
 const DEFAULT_TIMEOUT_MS = 120000;
 // Herdr 自己的等待（参数里的 timeout_ms）先到点并返回 timeout；worker 的 socket
@@ -12,13 +11,7 @@ const WORKER_TIMEOUT_MARGIN_MS = 15000;
 const WORKER_TIMEOUT_MAX_MS = 120000;
 
 function socketPath() {
-  if (process.env.HERDR_SOCKET_PATH) return process.env.HERDR_SOCKET_PATH;
-  const home = os.homedir();
-  const base = path.join(home, '.config', 'herdr');
-  if (process.env.HERDR_SESSION) {
-    return path.join(base, 'sessions', process.env.HERDR_SESSION, 'herdr.sock');
-  }
-  return path.join(base, 'herdr.sock');
+  return defaultSocketPath();
 }
 
 function reply(message) {
@@ -107,7 +100,7 @@ function sentOutcome(method) {
 function callOnce(method, params, timeoutMs) {
   return new Promise(function (resolve, reject) {
     const id = nextId();
-    const socket = net.createConnection(socketPath());
+    const socket = net.createConnection(socketEndpoint(socketPath()));
     // setEncoding 让流按 UTF-8 字符边界解码：中文/emoji 跨 chunk 时
     // 逐块 toString 会在边界插入替换字符（「中」变 ���）。
     socket.setEncoding('utf8');
@@ -399,7 +392,7 @@ async function openSubscription() {
   // 提前覆盖会让下一次重试把新 pane 当旧成员、跳过对账。
   const entries = buildEntries(paneIds);
   const id = nextId();
-  const socket = net.createConnection(socketPath());
+  const socket = net.createConnection(socketEndpoint(socketPath()));
   socket.setEncoding('utf8');   // 事件里的中文/emoji 可能跨 chunk
   // 确认（ACK）之前不把它设成 current：这段时间旧连接仍是 current，
   // 旧连接被动断开时 close 回调要能正常作废基线并触发重连。

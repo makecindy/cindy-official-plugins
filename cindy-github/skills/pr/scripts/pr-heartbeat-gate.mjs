@@ -85,9 +85,11 @@ import { PR_RULES, selectPrEvents } from './lib/pr-rule.mjs';
 import { appendTrace, scrub } from './lib/follow-trace.mjs';
 import { createHash } from 'node:crypto';
 import rateLimitLock from './lib/rate-limit-lock.cjs';
-import { BACKOFF_STEPS_MIN, baseMovedWait, checkOutcome, extendOptionalChecksWait, handledFailure, inspectWait, isOptionalPendingChecksWait, isPassiveRetryWait, isSettledBaselineWait, makeWait, setsAside, uncoveredFailedChecks, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
+import { bindWorktree, observeWorktree } from './lib/follow-worktree.mjs';
+import { BACKOFF_STEPS_MIN, baseMovedWait, checkAttempt, checkKey, checkOutcome, conflictSignal, extendOptionalChecksWait, handledFailure, inspectWait, isOptionalPendingChecksWait, isPassiveRetryWait, isSettledBaselineWait, makeWait, setsAside, uncoveredFailedChecks, waitAbsorbsBase, waitDueAt, waitFacts, waitIsDue, waitNotice } from './lib/follow-wait.mjs';
 import { mergeQueueFingerprint } from './lib/merge-queue.mjs';
-import { SETTLE_MAX_MS, TICK_MS, botKey, breaksSettle, codexHasUnresolvedFindings, computeNextCheckAt, expectedBots, isBareApprovalRemark, isEmptyPass, isPendingTerminalBackoffRetry, pacingDue, parseCodexReviewState, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from './lib/follow-pacing.mjs';
+import { killChild, releaseChild, trackChild } from './lib/gh.mjs';
+import { SETTLE_MAX_MS, TICK_MS, botKey, breaksSettle, codexHasUnresolvedFindings, computeNextCheckAt, expectedBots, isBareApprovalRemark, isEmptyPass, isPendingStuckBackoffRetry, isPendingTerminalBackoffRetry, pacingDue, parseCodexReviewState, resolvePrCheckAppBots, resolvePrReviewerBots, reviewerBotsOf, settleState, updateRepoBots, updateRepoCheckAppBots } from './lib/follow-pacing.mjs';
 import { attemptAutoMerge, hasBlockedAutoMergeAttempt, hasCurrentChangeRequest, isPersistentAutoMergeIneligible, isSnapshotEligibleForAutoMerge, matchAutoMergePolicy, readAutoMergePolicy, resolveReadyActionPolicy, revokePrAutoMergePolicy, shouldBypassProbeForAutoMerge } from './lib/auto-merge.mjs';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -310,6 +312,21 @@ const SCOPE_GROWTH_MIN_RATIO = 1.5;
  */
 const STUCK_NOTIFY_BACKOFF_CYCLES = 3;
 
+/**
+ * 同一批未确认事件在快速重试用尽后最多再走几轮递增退避重试，之后进入 `stuck-silent` 熔断：
+ * 彻底停止唤醒模型（0 token），直到 PR 出现新变化（新提交/新评论/检查或终态变化）或收到
+ * `--ack`/`--wait`/`--resume` 时自动解封。
+ * 退避倍率（基于 retryBackoffMs，默认 30m）：cycle 1 → 30m, cycle 2 → 30m, cycle 3 → 60m,
+ * cycle 4 → 120m, cycle 5 → 最终提醒并置位 stuckSilenced。
+ */
+const MAX_RETRY_BACKOFF_CYCLES = 5;
+const RETRY_BACKOFF_MULTIPLIERS = [1, 1, 2, 4];
+
+function retryBackoffDelayMs(stuckCycles, retryBackoffMs) {
+  const index = Math.max(0, Math.min(stuckCycles - 1, RETRY_BACKOFF_MULTIPLIERS.length - 1));
+  return retryBackoffMs * RETRY_BACKOFF_MULTIPLIERS[index];
+}
+
 /** 快照输出可含全部评论正文,给足缓冲(与 pr-snapshot 自身口径一致)。 */
 const SNAPSHOT_MAX_BUFFER = 50 * 1024 * 1024;
 
@@ -373,7 +390,7 @@ function formatDuration(ms) {
 function usage(err = (text) => process.stderr.write(text)) {
   err(
     'Usage: node pr-heartbeat-gate.mjs <PR_URL|number> [--repo owner/name] ' +
-      '[--ack | --resume <reason> | --wait <plan.json>] [--defer <minutes>] [--last-result] [--ci-retry-status | --reserve-ci-retry <SHA>] [--ci-retry-id <PR-node-ID>] [--ci-retry-failure <diagnosis.json>] [--snapshot <path>] [--state-dir <dir>] ' +
+      '[--ack | --resume <reason> | --wait <plan.json>] [--bind-worktree] [--defer <minutes>] [--last-result] [--ci-retry-status | --reserve-ci-retry <SHA>] [--ci-retry-id <PR-node-ID>] [--ci-retry-failure <diagnosis.json>] [--snapshot <path>] [--state-dir <dir>] ' +
       '[--max-snapshot-failures <n>] [--max-pass-attempts <n>] ' +
       '[--retry-backoff-minutes <n>] [--max-silence-hours <n>] [--json]\n' +
       'CI retry commands require an explicit non-empty --state-dir <dir>; no environment/default fallback.\n',
@@ -403,6 +420,7 @@ export function parseArgs(argv, env = process.env) {
   let minPassSpacingMinutes = DEFAULT_MIN_PASS_SPACING_MINUTES;
   let maxSilenceHours = DEFAULT_MAX_SILENCE_HOURS;
   let json = false;
+  let bindLocal = false;
   let triggered = false;
   let pacing = true;
   let rule;
@@ -425,6 +443,10 @@ export function parseArgs(argv, env = process.env) {
       if (!resumeReason || resumeReason.startsWith('--') || resumeReason.length > 2000) {
         throw new Error('--resume expects a reason (1–2000 characters) describing what was handled or pushed');
       }
+      continue;
+    }
+    if (arg === '--bind-worktree') {
+      bindLocal = true;
       continue;
     }
     if (arg === '--triggered') {
@@ -586,7 +608,7 @@ export function parseArgs(argv, env = process.env) {
     maxSilenceMs: Math.round(maxSilenceHours * 3_600_000),
     json,
     triggered,
-    pacing, rule, ruleFile,
+    bindLocal, pacing, rule, ruleFile,
   };
 }
 
@@ -595,6 +617,7 @@ export function parseArgs(argv, env = process.env) {
 function validateArgs(args) {
   const { ciRetryRequested, ciRetryStatus, reserveCiRetry, ciRetryId, ciRetryFailure,
     ack, suggest, lastResult, waitFile, resumeReason, deferMinutes } = args;
+  if (args.bindLocal && !(ack || waitFile || resumeReason)) throw new Error('--bind-worktree requires a finish action');
   if (ciRetryRequested && !ciRetryStatus && reserveCiRetry === undefined) {
     throw new Error('CI retry status/reservation requires exactly one mode: --ci-retry-status or --reserve-ci-retry');
   }
@@ -930,7 +953,7 @@ function writeState(file, state, { mode } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   // 临时文件 + rename:避免进程被 abort 树杀时留下半截 JSON
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { encoding: 'utf8', mode });
+  fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { encoding: 'utf8', mode: state.local ? 0o600 : mode });
   fs.renameSync(tmp, file);
 }
 
@@ -972,21 +995,12 @@ const MERGE_STATE_BLOCKERS = new Set([
  *   (宁可漏一次冲突提醒 —— 下轮算出后会作为真实变化放行 —— 也不要抖)
  */
 export function normalizeConflicting(snap, lastKnownConflicting = null) {
-  const ms = snap?.mergeStateStatus ?? null;
-  const m = snap?.mergeable ?? null;
-  if (ms === 'DIRTY' || m === false || m === 'CONFLICTING') return true;
-  if (m === true || m === 'MERGEABLE') return false;
-  if (ms !== null && ms !== 'UNKNOWN') return false;
-  return typeof lastKnownConflicting === 'boolean' ? lastKnownConflicting : false;
+  return conflictSignal(snap) ?? Boolean(lastKnownConflicting);
 }
 
 /** 合并态是否已算出(供 main 决定本轮要不要刷新 lastKnownConflicting)。 */
 export function mergeSignalKnown(snap) {
-  const ms = snap?.mergeStateStatus ?? null;
-  const m = snap?.mergeable ?? null;
-  if (ms === 'DIRTY' || m === false || m === 'CONFLICTING') return true;
-  if (m === true || m === 'MERGEABLE') return true;
-  return ms !== null && ms !== 'UNKNOWN';
+  return conflictSignal(snap) !== null;
 }
 
 export function fingerprintPayload(snap, lastKnownConflicting = null) {
@@ -1110,12 +1124,47 @@ function visibleBodyDigest(body) {
   return createHash('sha256').update(visibleBodyText(body)).digest('hex').slice(0, 12);
 }
 
+// The published Codex status comment has fixed prose and a status row. Match
+// the entire visible body so an appended review note cannot be silenced.
+const CODEX_SUMMARY_START = '<details> <summary><strong>Codex Review Summary</strong>: ✅ Completed</summary>'
+  + ' This comment shows the latest Codex review activity on this pull request.'
+  + ' | Review | Status | Commit | Review trigger | | --- | --- | --- | --- | ';
+const CODEX_SUMMARY_END = ' <details> <summary>ℹ️ About Codex in GitHub</summary> <br/>'
+  + ' [Your team has set up Codex to review pull requests in this repo](https://chatgpt.com/codex/cloud/settings/general).'
+  + ' Reviews are triggered when you - Open a pull request for review - Mark a draft as ready'
+  + ' - Comment "@codex review" or "@codex security review".'
+  + ' Codex reacts with 👀 while any review is running, comments if it has suggestions,'
+  + ' and reacts with 👍 once all reviews finish with no findings. </details> </details>';
+
+function isCodexStatusTable(body, head) {
+  if (!body.startsWith(CODEX_SUMMARY_START) || !body.endsWith(CODEX_SUMMARY_END)) return false;
+  const row = body.slice(CODEX_SUMMARY_START.length, -CODEX_SUMMARY_END.length);
+  const match = /^\| 📝 \*\*Code Review\*\* \| ✅ \*\*Completed\*\* <relative-time datetime="([0-9TZ:.+-]+)">\1<\/relative-time> \| `([a-f0-9]{7,40})` \| PR opened \|$/.exec(row);
+  return Boolean(match && head.startsWith(match[2]));
+}
+
 function isCleanCodexSummaryComment(comment, head) {
   if (!comment?.authorIsBot || botKey(comment?.author) !== CODEX_BOT_KEY) return false;
-  const state = parseCodexReviewState(comment.body);
-  if (!state) return false;
-  const tracks = Object.values(state).filter((t) => t && typeof t === 'object' && !Array.isArray(t) && (!head || !t.commit_sha || t.commit_sha === head));
-  return tracks.every((t) => t.has_any_findings !== true && t.has_unresolved_findings !== true);
+  const tracks = Object.values(parseCodexReviewState(comment.body) ?? {});
+  const completed = t => t?.commit_sha === head && t.status === 'completed'
+    && t.has_any_findings === false && t.has_unresolved_findings === false;
+  const inactive = t => t?.commit_sha === null && t.status === null
+    && t.has_any_findings === null && t.has_unresolved_findings === null;
+  const body = visibleBodyText(comment.body);
+  return Boolean(head) && tracks.some(completed) && tracks.every(t => completed(t) || inactive(t))
+    && (comment.body.match(/codex-review-state:v1/g) ?? []).length === 1
+    && (/^(?:### Codex Review\s*)?(?:No (?:findings|issues|suggestions)(?: found)?[.!]?)?$/i.test(body)
+      || (comment.body.includes('<!-- codex-pull-request-review-summary -->') && isCodexStatusTable(body, head)));
+}
+
+function quietCiRemark(r, snap) {
+  if (isBareApprovalRemark(r)) return true;
+  if (r.source !== 'comment' || !r.authorIsBot || !snap.latestCommitOid) return false;
+  if (isCleanCodexSummaryComment(r, snap.latestCommitOid)) return true;
+  return botKey(r.author) === 'greptile-apps' && r.body.includes('<!-- greptile_summary -->')
+    && /^Confidence Score: 5\/5$/i.test(visibleBodyText(r.body))
+    && snap.reviews?.some(review => review.authorIsBot && botKey(review.author) === 'greptile-apps'
+      && review.commitOid === snap.latestCommitOid && isBareApprovalRemark(review));
 }
 
 function effectiveReviewerBotSet(snap, reviewerBots) {
@@ -1133,12 +1182,12 @@ function effectiveReviewerBotSet(snap, reviewerBots) {
 
 export function remarksOf(snap, { reviewerBots } = {}) {
   const out = [];
-  const head = snap?.latestCommitOid ?? null;
   const reviewerBotSet = effectiveReviewerBotSet(snap, reviewerBots);
   for (const c of snap?.comments ?? []) {
     const authorIsBot = Boolean(c?.authorIsBot);
     const isReviewerBot = authorIsBot && reviewerBotSet.has(botKey(c?.author));
-    const trackBotEdit = isReviewerBot && !isCleanCodexSummaryComment(c, head);
+    const codex = authorIsBot && botKey(c.author) === CODEX_BOT_KEY;
+    const trackBotEdit = isReviewerBot || codex || (authorIsBot && botKey(c.author) === 'greptile-apps');
     const at = !authorIsBot || trackBotEdit
       ? (c?.updatedAt ?? c?.createdAt)
       : (c?.createdAt ?? c?.updatedAt);
@@ -1151,7 +1200,7 @@ export function remarksOf(snap, { reviewerBots } = {}) {
       authorAssociation: c?.authorAssociation ?? null,
       at,
       body,
-      bodyDigest: visibleBodyDigest(body),
+      bodyDigest: codex ? createHash('sha256').update(body).digest('hex').slice(0, 12) : visibleBodyDigest(body),
       editRequiresBodyChange: trackBotEdit,
       path: null,
       url: c?.url ?? null,
@@ -1305,17 +1354,31 @@ export function evaluateWatch(watch, snap, now, lastKnownConflicting = null, { r
   let passed = headMoved ? false : Boolean(watch.passed);
   let passedChecks = headMoved ? [] : watch.passedChecks ?? [];
   let owedChecks = headMoved ? [] : watch.owedChecks ?? [];
-  const priorChecks = watch.waitFacts?.complete ? watch.waitFacts.checks ?? [] : [];
+  const priorChecks = !headMoved && watch.waitFacts?.complete ? watch.waitFacts.checks ?? [] : [];
+  const heldFailures = headMoved ? {} : watch.heldFailureAttempts ?? {};
+  let rerunningChecks = headMoved ? [] : watch.rerunningChecks ?? [];
   let failureCompletionOwed = !headMoved && (watch.failureCompletionOwed ??
     (priorChecks.some((c) => c.outcome === 'failed') && priorChecks.some((c) => c.outcome === 'pending')));
   const checksUnavailable = Boolean(snap?.checksSummary?.unavailable);
   const checks = checksUnavailable ? [] : (snap?.checks ?? []).filter((c) => c?.name);
   if (checks.length > 0) {
+    // A pending rerun can still share its Actions run ID with other red jobs.
+    const finished = new Set(priorChecks.filter((c) => c.outcome !== 'pending').map(checkKey));
+    rerunningChecks = checks.filter((c) => {
+      const key = checkKey(c);
+      return checkOutcome(c) === 'pending' &&
+        (finished.has(key) || Object.hasOwn(heldFailures, key) || rerunningChecks.includes(key));
+    }).map(checkKey);
     const failed = checks.filter((c) => checkOutcome(c) === 'failed');
     // Two workflows can each have a check with the same name: remember failures per workflow too.
     // (An entry stored by an older version is a bare name and still matches by name.)
     const failedKey = (c) => (c.workflowName ? `${c.workflowName}\u0000${c.name}` : c.name);
-    const newlyFailed = failed.filter((c) => !failedChecks.includes(failedKey(c)) && !failedChecks.includes(c.name));
+    // A rerun can finish between two reads without ever being observed as pending.
+    const priorFailures = new Map(priorChecks.filter((c) => c.outcome === 'failed').map((c) => [checkKey(c), c.attempt]));
+    const newlyFailed = failed.filter((c) => {
+      const prior = priorFailures.get(checkKey(c));
+      return prior ? prior !== checkAttempt(c) : !failedChecks.includes(failedKey(c)) && !failedChecks.includes(c.name);
+    });
     if (newlyFailed.length > 0) events.push({ kind: 'checks-failed', failed: newlyFailed });
     failedChecks = failed.map(failedKey);
     // Report the end of the batch once if a failure was seen before all checks finished.
@@ -1440,6 +1503,7 @@ export function evaluateWatch(watch, snap, now, lastKnownConflicting = null, { r
       headSha, failedChecks, passed, passedChecks, owedChecks, failureCompletionOwed, remarksThrough, remarkIds, seenRemarks,
       conflicting, isDraft, queueProblems, wakes, checksAwaitedSince, noChecksReminded, everHadChecks, baseSha,
       waitFacts: waitFacts(snap), inventoryRecoveryOwed,
+      ...(rerunningChecks.length ? { rerunningChecks } : {}),
       // A filtered rule may hide substantive feedback from the model, but it
       // must never erase the merge-safety waterline. Keep it until an explicit
       // follow-up state transition handles the feedback.
@@ -1508,6 +1572,8 @@ export function eventReport(events, snap, exhausted = false) {
       lines.push('- The PR was converted to a draft.');
     } else if (e.kind === 'draft-exited') {
       lines.push('- The PR left draft and is ready for review.');
+    } else if (e.kind === 'worktree') {
+      lines.push('- Check the bound worktree: ' + e.reason + '. Verify ownership and activity before acting. No new permissions.');
     } else if (e.kind === 'wait-changed') {
       lines.push(`- The wait condition changed: ${e.changes.join(', ')}. Reassess what can proceed.`);
     } else if (e.kind === 'head-changed') {
@@ -1530,17 +1596,24 @@ export function eventReport(events, snap, exhausted = false) {
   return lines.join('\n');
 }
 
-/** 这次要报的事件的身份:同一批事件重复放行才算重试。 */
-function eventKey(events) {
+function checkEventIdentity(c) {
+  const name = c.workflowName ? `${c.workflowName}\u0000${c.name}` : c.name;
+  return `${name}@${checkAttempt(c)}`;
+}
+
+/** 这次要报的事件的身份:同一批事件重复放行才算重试。纳入提交 SHA 与检查运行身份,确保新提交或重跑同名失败必破静默。 */
+function eventKey(events, headSha = '') {
   const parts = events.map((e) => {
-    if (e.kind === 'checks-failed') return `${e.kind}:${e.failed.map((c) => (c.workflowName ? `${c.workflowName}\u0000${c.name}` : c.name)).sort().join(',')}`;
+    if (e.kind === 'checks-failed') return `${e.kind}:${e.failed.map(checkEventIdentity).sort().join(',')}`;
+    if (e.kind === 'checks-finished') return `${e.kind}:${e.count}:${e.failed.map(checkEventIdentity).sort().join(',')}`;
     if (e.kind === 'remarks') return `${e.kind}:${e.remarks.map((r) => `${r.id}@${r.at}`).sort().join(',')}`;
     if (e.kind === 'merge-queue') return `${e.kind}:${e.blockers.join(',')}`;
     if (e.kind === 'wait-changed') return `${e.kind}:${e.signature}`;
     if (e.kind === 'base-moved') return `${e.kind}:${e.sha}`;
-    if (e.kind === 'auto-merge-notice') return e.key;
+    if (e.kind === 'auto-merge-notice' || e.kind === 'worktree') return e.key;
     return e.kind;
   });
+  if (headSha) parts.push(`head:${headSha}`);
   return createHash('sha256').update(parts.sort().join('\n')).digest('hex').slice(0, 16);
 }
 
@@ -1655,7 +1728,48 @@ function resolveBaselineWatch(previous, snap, now, lastKnownConflicting) {
   return { baseline, legacy };
 }
 
+// Keep the acknowledged checks intact during a burst so every held failure can be delivered.
+// Record their attempts separately so a rerun of a held check is distinguishable from a new shard.
+const FAILURE_BATCH_MS = 20 * 60_000;
+function batchableFailures(baseline, { events, next }, snap, waiting) {
+  if (!baseline.failureCompletionOwed || baseline.headSha !== next.headSha ||
+      !baseline.waitFacts?.complete || !next.waitFacts.complete ||
+      !next.waitFacts.checks.some((c) => c.outcome === 'pending')) return null;
+
+  const added = events.find((e) => e.kind === 'checks-failed')?.failed;
+  if (!added?.length || events.some((e) => !['checks-failed', 'base-moved', 'wait-changed'].includes(e.kind))) return null;
+  // A checks wait may name the very same shards. Never hold a different wait change.
+  if (waiting.changed.length && (!waiting.checksPending || waiting.newlyFailedTargets.length !== waiting.changed.length ||
+      !waiting.newlyFailedTargets.every((key) => added.some((c) => checkKey(c) === key)))) return null;
+
+  const prior = new Map(baseline.waitFacts.checks.map((c) => [checkKey(c), c]));
+  const run = (c) => String(c.detailsUrl ?? '').match(/^https:\/\/[^/]+\/[^/]+\/[^/]+\/actions\/runs\/\d+(?=\/|$)/)?.[0];
+  const anchors = snap.checks.filter(c => {
+    if (!c?.name) return false;
+    const old = prior.get(checkKey(c));
+    return run(c) && old?.outcome === 'failed' && checkOutcome(c) === 'failed' && old.attempt === checkAttempt(c);
+  });
+  // A run can also contain unrelated jobs. Only collect sibling shards and rollups.
+  const shard = / \([^()]*\d+\/\d+\)$/;
+  const family = name => name.replace(/^(Linux|Windows|macOS) /i, '').replace(shard, '');
+  const summary = /^(verify(?:-checks)?|aggregate|summary)$/i;
+  const sameRun = added.every((c) => {
+    const key = checkKey(c);
+    const heldAttempt = baseline.heldFailureAttempts?.[key];
+    const related = anchors.some(old => run(old) === run(c) && old.workflowName === c.workflowName
+      && (family(old.name) === family(c.name) || summary.test(c.name)
+        || (summary.test(old.name) && (shard.test(c.name) || / unit tests$/i.test(c.name)))
+        || (shard.test(old.name) && family(old.name).endsWith(' ' + family(c.name)))));
+    return related && !baseline.rerunningChecks?.includes(key)
+      && (heldAttempt === undefined || heldAttempt === checkAttempt(c))
+      && (!prior.has(key) || prior.get(key).outcome === 'pending')
+      && String(c.conclusion).toUpperCase() !== 'ACTION_REQUIRED';
+  });
+  return sameRun ? added : null;
+}
+
 function decideFollowUp({
+  localEvent,
   snap,
   previous,
   now,
@@ -1720,6 +1834,11 @@ function decideFollowUp({
     }
   }
   const waiting = inspectWait(previous?.wait, snap);
+  if (baseline.localKey) result.next.localKey = baseline.localKey;
+  if (localEvent) {
+    result.next.localKey = localEvent.sample;
+    result.events.push({ kind: 'worktree', reason: localEvent.reason, key: localEvent.sample });
+  }
   const waitingOnWorktree = waiting.wait?.worktree === true;
   // A wait was installed only after ack; base noise must not defeat retries of its deadline.
   if (waiting.wait && waiting.ignoreBase) {
@@ -1809,9 +1928,35 @@ function decideFollowUp({
   const passPending = (reason, detail, report, key, nextWatch) => {
     const decidedRuleIds = ruleResult?.state?.entries.filter(row => row.allow !== undefined).map(row => row.candidate.id);
     const nextPendingWatch = pendingWatch ?? (decidedRuleIds?.length ? { ...nextWatch, decidedRuleIds } : nextWatch);
-    const attempt = pendingKey === key ? Math.max(1, emptyPass ? pendingCount : pendingCount + 1) : 1;
+    const prevHeadSha = previous?.lastResult?.headSha ?? previous?.headOid ?? null;
+    const headMoved = Boolean(snap?.latestCommitOid && prevHeadSha && snap.latestCommitOid !== prevHeadSha);
+    const samePending = pendingKey === key && !headMoved;
+    const prevStuckSilenced = samePending && Boolean(previous?.stuckSilenced);
+    const repeatFinalBackoff = samePending && isPendingStuckBackoffRetry(previous, now, minPassSpacingMs);
+    const attempt = samePending ? Math.max(1, emptyPass ? pendingCount : pendingCount + 1) : 1;
     const pending = { ...base, report, nextWatch: baseline, nextPendingWatch, nextPendingKey: key };
     if (attempt > maxPassAttempts) {
+      const stuckCycles = attempt - maxPassAttempts;
+      if (repeatFinalBackoff) {
+        return {
+          ...pending,
+          exitCode: EXIT_PASS,
+          reason: 'retry-backoff-attempt',
+          detail: `${detail}; attempt=${attempt} (final backoff retry; further unchanged checks stay silent until the PR changes or --ack/--wait/--resume is recorded); ⚠️ the same update has gone unacknowledged for ${stuckCycles} backoff cycles: notify the user (schedule_notify_current_run) with what is stuck; do not keep retrying silently${emptyPassNote}`,
+          nextPendingCount: attempt,
+          nextStuckSilenced: true,
+        };
+      }
+      if (prevStuckSilenced || stuckCycles > MAX_RETRY_BACKOFF_CYCLES) {
+        return {
+          ...pending,
+          exitCode: EXIT_SKIP,
+          reason: 'stuck-silent',
+          detail: `${detail}; unacknowledged after ${pendingCount} attempts — staying silent until the PR changes or --ack/--wait/--resume is recorded`,
+          nextPendingCount: pendingCount,
+          nextStuckSilenced: true,
+        };
+      }
       const backoffUntil = Number(previous?.retryBackoffUntil) || 0;
       if (backoffUntil > now) {
         return {
@@ -1823,7 +1968,17 @@ function decideFollowUp({
           nextRetryBackoffUntil: backoffUntil,
         };
       }
-      const stuckCycles = attempt - maxPassAttempts;
+      if (stuckCycles >= MAX_RETRY_BACKOFF_CYCLES) {
+        return {
+          ...pending,
+          exitCode: EXIT_PASS,
+          reason: 'retry-backoff-attempt',
+          detail: `${detail}; attempt=${attempt} (final backoff retry; further unchanged checks stay silent until the PR changes or --ack/--wait/--resume is recorded); ⚠️ the same update has gone unacknowledged for ${stuckCycles} backoff cycles: notify the user (schedule_notify_current_run) with what is stuck; do not keep retrying silently${emptyPassNote}`,
+          nextPendingCount: attempt,
+          nextStuckSilenced: true,
+        };
+      }
+      const nextDelayMs = retryBackoffDelayMs(stuckCycles, retryBackoffMs);
       const stuckNote = stuckCycles >= STUCK_NOTIFY_BACKOFF_CYCLES
         ? `; ⚠️ the same update has gone unacknowledged for ${stuckCycles} backoff cycles: notify the user (schedule_notify_current_run) with what is stuck; do not keep retrying silently`
         : '';
@@ -1831,9 +1986,9 @@ function decideFollowUp({
         ...pending,
         exitCode: EXIT_PASS,
         reason: 'retry-backoff-attempt',
-        detail: `${detail}; attempt=${attempt} (backoff retry, next in ${Math.round(retryBackoffMs / 60_000)} min)${stuckNote}`,
+        detail: `${detail}; attempt=${attempt} (backoff retry, next in ${Math.round(nextDelayMs / 60_000)} min)${stuckNote}${emptyPassNote}`,
         nextPendingCount: attempt,
-        nextRetryBackoffUntil: now + retryBackoffMs,
+        nextRetryBackoffUntil: now + nextDelayMs,
       };
     }
     return {
@@ -1850,7 +2005,8 @@ function decideFollowUp({
     // may be absorbed when checks change before the assistant confirms it.
     ...(pendingWatch?.filteredNoticeIds
       ? { nextWatch: baseline, nextPendingWatch: pendingWatch, nextPendingKey: pendingKey,
-          nextPendingCount: pendingCount, nextRetryBackoffUntil: previous.retryBackoffUntil }
+          nextPendingCount: pendingCount, nextRetryBackoffUntil: previous.retryBackoffUntil,
+          ...(previous.stuckSilenced ? { nextStuckSilenced: true } : {}) }
       : { nextWatch, nextPendingWatch: null, nextPendingKey: null, nextPendingCount: 0 }),
     ...extra,
   });
@@ -1958,6 +2114,23 @@ function decideFollowUp({
   if (rule === 'default' && legacy && previous?.pendingFingerprint) {
     return passPending('upgraded', 'the follow-up check was upgraded while an update was still unacknowledged; look at the PR once', '', 'upgraded', result.next);
   }
+  const collectingBaseline = waiting.wait?.programPaced && baseline.failureBatchUntil > now
+    && !waiting.wait.baseMovedAt;
+  if (rule === 'default' && !pendingWatch && (!waitIsDue(waiting.wait, now) || collectingBaseline)
+      && (!previous?.nextAllowAt || previous.nextAllowAt > now)) {
+    const until = baseline.failureBatchUntil ?? now + FAILURE_BATCH_MS;
+    const added = now < until ? batchableFailures(baseline, result, snap, waiting) : null;
+    if (added) {
+      const heldFailureAttempts = {
+        ...baseline.heldFailureAttempts,
+        ...Object.fromEntries(added.map((c) => [checkKey(c), checkAttempt(c)])),
+      };
+      if (collectingBaseline && waitIsDue(waiting.wait, now)) base.nextWait = { ...waiting.wait, until };
+      return skip('batching-failures', `additional failures in the same CI run; collect until ${isoAt(until)}`,
+        { ...baseline, failureBatchUntil: until, heldFailureAttempts, rerunningChecks: result.next.rerunningChecks },
+        { keepNextAllowAt: Boolean(previous?.nextAllowAt) });
+    }
+  }
   // 本轮零队列自动入队成功:只由检查通过/无阻塞 bot 评论构成的新事件不再额外唤起模型,推进基线并等待合并队列终态;
   // 若同轮有人工留言、实质审查意见、冲突或队列异常,仍照常唤起。
   if (autoMergeEnqueued && result.events.length > 0 && !pendingWatch && !breaksSettle(result.events)
@@ -1967,7 +2140,10 @@ function decideFollowUp({
   // 推送后收齐再叫醒:新提交上要等的 bot reviewer 还没全部给出结果、也没超过收齐窗口时,
   // 只由 bot 与检查产生的新事件先压着(watch 不推进,下一轮连同新到的一起报);人的留言、
   // 合并队列问题和草稿变化不压。已放行未确认的更新照常走重试,不在这里压。
-  if (result.events.length > 0 && !pendingWatch && settle?.open && !hasAutoMergeNotice && !breaksSettle(result.events)) {
+  const failedRun = result.events.some(e => e.kind === 'checks-failed'
+    && e.failed.some(c => /\/actions\/runs\/\d+/.test(c.detailsUrl)));
+  if (result.events.length > 0 && !pendingWatch && settle?.open && !hasAutoMergeNotice && !failedRun
+      && !waitIsDue(waiting.wait, now) && !breaksSettle(result.events)) {
     const kinds = [...new Set(result.events.map((e) => e.kind))];
     return skip(
       'settling',
@@ -2009,13 +2185,16 @@ function decideFollowUp({
   // CI 运行中（WAITING_CI）收到的无正文纯 APPROVED（例如仓库自动批准机器人或人在 CI 跑完前先点批准）
   // 在所有模式下都不需要唤起大模型；直接并入基线跳过，等 CI 完成后按原策略（notify/merge/silent）处理。
   if (!pendingWatch && !hasAutoMergeNotice && !snap.merged && !snap.closed && !snap.isDraft
-    && snap.verdict === 'WAITING_CI'
+    && snap.verdict === 'WAITING_CI' && rule === 'default' && !waitIsDue(waiting.wait, now)
+    && !snap.commentsOmitted && !snap.reviewThreads?.commentsOmitted && result.next.waitFacts.complete
+    && !snap.gate?.requiredChecksUnavailable && !snap.reviewThreads?.rawUnresolvedCount
+    && !snap.reviewThreads?.nodes?.some(t => !t.isResolved)
     && result.events.length > 0
-    && result.events.every((e) => e.kind === 'remarks' && (e.remarks ?? []).length > 0 && e.remarks.every((r) => isBareApprovalRemark(r)))) {
+    && result.events.every((e) => e.kind === 'remarks' && (e.remarks ?? []).length > 0 && e.remarks.every((r) => quietCiRemark(r, snap)))) {
     const silentNext = { ...result.next, wakes: Math.min(Number(baseline.wakes) || 0, Number(result.next.wakes) || 0) };
     return skip(
       'bare-approval-waiting-ci',
-      'verdict=WAITING_CI; bare approval without actionable feedback absorbed while CI is running',
+      'verdict=WAITING_CI; approval or verified clean review absorbed while CI is running',
       silentNext,
     );
   }
@@ -2048,7 +2227,7 @@ function decideFollowUp({
       reason,
       `events=[${kinds.join(',')}]; verdict=${snap.verdict}${hasAutoMergeNotice ? `; ${autoMergeNotice.reason}: ${autoMergeNotice.detail}` : ''}`,
       eventReport(result.events, snap, result.exhausted),
-      eventKey(result.events),
+      eventKey(result.events, snap.latestCommitOid ?? ''),
       result.next,
     );
     if (delivery.exitCode === EXIT_PASS && kinds.some((kind) => kind === 'checks-failed' || kind === 'checks-finished')
@@ -2234,52 +2413,145 @@ function promotePending(state, now, confirmFilteredNotice) {
   }
   // 旧版 gate 留下的未确认指纹:确认后照旧前进,下一轮按新规则从快照建立基线
   if (state.pendingFingerprint) next.fingerprint = state.pendingFingerprint;
-  for (const key of ['pendingWatch', 'pendingKey', 'pendingFingerprint', 'pendingPassCount', 'retryBackoffUntil']) delete next[key];
+  for (const key of ['pendingWatch', 'pendingKey', 'pendingFingerprint', 'pendingPassCount', 'retryBackoffUntil', 'stuckSilenced']) delete next[key];
   return next;
 }
 
 /** 跑快照。永不 throw:把退出码与输出原样交回,由调用方翻译成协议语义。 */
-function runSnapshot(snapshotPath, repo, number, { stateDir = null, env = process.env } = {}) {
-  return new Promise((resolve) => {
-    // Preserve the legacy CLI argument contract (`<number> --repo <owner/repo>`) for
-    // older/custom `--snapshot` and `PR_SNAPSHOT_SCRIPT` scripts; pass cache location
-    // via `CINDY_PR_STATE_DIR`, and explicitly strip it in diagnostic read-only runs.
-    const childEnv = { ...env };
-    for (const key of Object.keys(childEnv)) {
-      if (key.toUpperCase() === 'CINDY_PR_STATE_DIR') delete childEnv[key];
-    }
-    if (stateDir) childEnv.CINDY_PR_STATE_DIR = stateDir;
-    execFile(
-      process.execPath,
-      [snapshotPath, String(number), '--repo', repo],
-      { encoding: 'utf8', maxBuffer: SNAPSHOT_MAX_BUFFER, env: childEnv },
-      (err, stdout, stderr) => {
-        resolve({
-          code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
-          stdout: stdout ?? '',
-          stderr: stderr ?? '',
-          spawnError: err && typeof err.code !== 'number' ? err.message : undefined,
-        });
-      },
-    );
-  });
+const DEFAULT_SNAPSHOT_TIMEOUT_MS = 90_000;
+const DEFAULT_PROBE_TIMEOUT_MS = 35_000;
+const CHILD_KILL_GRACE_MS = 2_000;
+
+function resolveChildTimeoutMs(env, envKey, fallback) {
+  const raw = env?.[envKey];
+  const parsed = raw !== undefined && String(raw).trim() !== '' ? Number(raw) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
 }
 
-/** 低成本探测(pr-snapshot.mjs --probe)。永不 throw;除明确限流外失败时 gate 照常做完整读取。 */
-function runProbe(snapshotPath, repo, number) {
+function execChildWithTimeout(command, args, options, timeoutMs, label) {
   return new Promise((resolve) => {
-    execFile(process.execPath, [snapshotPath, String(number), '--repo', repo, '--probe'], { encoding: 'utf8' },
-      (err, stdout, stderr) => resolve({
+    let settled = false;
+    let timedOut = false;
+    let timeoutTimer = null;
+    let killTimer = null;
+    let forceSettleTimer = null;
+    let child = null;
+    let untrack = null;
+
+    const cleanup = () => {
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (killTimer) clearTimeout(killTimer);
+      if (forceSettleTimer) clearTimeout(forceSettleTimer);
+      timeoutTimer = null;
+      killTimer = null;
+      forceSettleTimer = null;
+      untrack?.();
+    };
+
+    const finish = (err, stdout = '', stderr = '') => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (timedOut) {
+        const timeoutLine = `[gate] ${label} timed out after ${timeoutMs}ms`;
+        resolve({
+          code: 1,
+          stdout: stdout ?? '',
+          stderr: stderr ? `${String(stderr).trimEnd()}\n${timeoutLine}` : timeoutLine,
+          spawnError: `${label} timed out after ${timeoutMs}ms`,
+          timedOut: true,
+        });
+        return;
+      }
+      resolve({
         code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
         stdout: stdout ?? '',
         stderr: stderr ?? '',
-      }));
+        spawnError: err && typeof err.code !== 'number' ? err.message : undefined,
+      });
+    };
+
+    child = execFile(
+      command,
+      args,
+      {
+        ...options,
+        windowsHide: true,
+      },
+      (err, stdout, stderr) => finish(err, stdout ?? '', stderr ?? ''),
+    );
+    untrack = trackChild(child);
+
+    timeoutTimer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      killChild(child, 'SIGTERM');
+      killTimer = setTimeout(() => {
+        if (!settled) killChild(child, 'SIGKILL');
+      }, CHILD_KILL_GRACE_MS);
+      killTimer.unref?.();
+      forceSettleTimer = setTimeout(() => {
+        releaseChild(child);
+        finish(new Error(`${label} timed out after ${timeoutMs}ms`));
+      }, CHILD_KILL_GRACE_MS + 1_000);
+      forceSettleTimer.unref?.();
+    }, timeoutMs);
+    timeoutTimer.unref?.();
   });
+}
+
+function runSnapshot(snapshotPath, repo, number, { stateDir = null, env = process.env } = {}) {
+  // Preserve the legacy CLI argument contract (`<number> --repo <owner/repo>`) for
+  // older/custom `--snapshot` and `PR_SNAPSHOT_SCRIPT` scripts; pass cache location
+  // via `CINDY_PR_STATE_DIR`, and explicitly strip it in diagnostic read-only runs.
+  const childEnv = { ...env };
+  for (const key of Object.keys(childEnv)) {
+    if (key.toUpperCase() === 'CINDY_PR_STATE_DIR') delete childEnv[key];
+  }
+  if (stateDir) childEnv.CINDY_PR_STATE_DIR = stateDir;
+  const timeoutMs = resolveChildTimeoutMs(childEnv, 'CINDY_PR_SNAPSHOT_TIMEOUT_MS', DEFAULT_SNAPSHOT_TIMEOUT_MS);
+  return execChildWithTimeout(
+    process.execPath,
+    [snapshotPath, String(number), '--repo', repo],
+    { encoding: 'utf8', maxBuffer: SNAPSHOT_MAX_BUFFER, env: childEnv },
+    timeoutMs,
+    'pr-snapshot',
+  );
+}
+
+/** 低成本探测(pr-snapshot.mjs --probe)。永不 throw;限流、鉴权或网络/超时中断直接走快照故障退避，其它失败照常做完整读取。 */
+function runProbe(snapshotPath, repo, number, env = process.env) {
+  const timeoutMs = resolveChildTimeoutMs(env, 'CINDY_PR_PROBE_TIMEOUT_MS', DEFAULT_PROBE_TIMEOUT_MS);
+  return execChildWithTimeout(
+    process.execPath,
+    [snapshotPath, String(number), '--repo', repo, '--probe'],
+    { encoding: 'utf8', env },
+    timeoutMs,
+    'pr-snapshot --probe',
+  );
+}
+
+// A live base observed on any PR invalidates older sibling observations once.
+// Never wake the model for the hint itself. Only a fresh PR read can prove a conflict.
+function rememberBase(repo, name, oid, now) {
+  if (repo.baseHint?.oid !== oid || repo.baseHint.name !== name) repo.baseHint = { name, oid, at: now };
+}
+
+// GitHub recomputes asynchronously. Keep the cheap probe path and bound retries,
+// even when further commits land during the same UNKNOWN episode.
+function mergeRetry(previous, unknown, now) {
+  if (!unknown) return {};
+  const prior = previous?.mergeRetry;
+  if (prior?.at > now) return { mergeRetry: prior };
+  const step = prior?.step ?? 0;
+  const minutes = [1, 5, 15][step];
+  return { mergeRetry: minutes ? { step: step + 1, at: now + minutes * 60_000 } : { step } };
 }
 
 function parseProbeValue(value) {
   return typeof value?.status === 'string' && typeof value?.remarks === 'string'
-    ? { status: value.status, remarks: value.remarks, ...(typeof value.base === 'string' ? { base: value.base } : {}) }
+    ? { status: value.status, remarks: value.remarks,
+      ...(Number.isInteger(value.mergedFix) ? { mergedFix: value.mergedFix } : {}), ...(typeof value.base === 'string' ? { base: value.base } : {}) }
     : null;
 }
 
@@ -2315,7 +2587,7 @@ function probeStatusMatches(previousStatus, currentStatus) {
  */
 export function mustFullReadBeforeProbe(previous, now, maxSilenceMs = DEFAULT_MAX_SILENCE_HOURS * 3_600_000) {
   if (!previous?.watch) return false;
-  if (previous.pendingWatch || previous.inFlight || previous.merged || previous.closed) return true;
+  if ((previous.pendingWatch && !previous.stuckSilenced) || previous.inFlight || previous.merged || previous.closed) return true;
   // After --resume on a conflicting head, verify the next snapshot in full once due
   // so --probe cannot silently skip an unchanged CONFLICTING head.
   if (previous.resumedConflictHead && (Number(previous.resumedConflictBackoffUntil) || 0) <= now) return true;
@@ -2323,11 +2595,12 @@ export function mustFullReadBeforeProbe(previous, now, maxSilenceMs = DEFAULT_MA
   if ((Number(previous.settleUntil) || 0) > 0) return true;
   if ((Number(previous.nextAllowAt) || 0) > 0 && now >= Number(previous.nextAllowAt)) return true;
   if (waitIsDue(previous.wait, now)) return true;
+  if (previous.watch.failureBatchUntil > 0 && now >= previous.watch.failureBatchUntil) return true;
   const awaited = previous.watch.checksAwaitedSince ? Date.parse(previous.watch.checksAwaitedSince) : NaN;
   if (Number.isFinite(awaited) && now - awaited >= NO_CHECKS_MS) return true;
   // Mirror decide(): when silence-guard is suppressed (active non-due wait/defer or human-only wait),
   // do not discard a matching probe and force a full snapshot on every tick.
-  if (previous.wait || (Number(previous.nextAllowAt) || 0) > now || previous.humanOnlyPending === true || waitingOnHumans(previous)) {
+  if (previous.stuckSilenced || previous.wait || (Number(previous.nextAllowAt) || 0) > now || previous.humanOnlyPending === true || waitingOnHumans(previous)) {
     return false;
   }
   const silenceAnchor = silenceAnchorOf(previous);
@@ -2349,6 +2622,7 @@ export function canSkipWithProbe(previous, now, maxSilenceMs = DEFAULT_MAX_SILEN
  */
 export function probeAllowsSkip(previous, probe, now, maxSilenceMs = DEFAULT_MAX_SILENCE_HOURS * 3_600_000) {
   if (!probe || !canSkipWithProbe(previous, now, maxSilenceMs)) return false;
+  if (probe.mergedFix && probe.mergedFix === previous.wait?.fixPr) return false;
   if (!probeStatusMatches(previous.probe.status, probe.status) || probe.remarks !== previous.probe.remarks) return false;
   // 检查失败期间 base 前进要报,探测看到 base 变了就完整读取;
   // 但若显式 wait 已覆盖全部失败检查(且 baseline wait 已记录首次基线移动),后续 base 前进会被吸收。
@@ -2503,6 +2777,27 @@ export function gcStalePrCache(stateDir, now, keepBase = '') {
   return removed;
 }
 
+function writeTerminalReport(filePath, args, snap, previous, err) {
+  if (!filePath || (!snap.merged && !snap.closed) || (snap.merged ? previous?.merged : previous?.closed)) return;
+  const occurredAt = Date.parse(snap.merged ? snap.mergedAt : snap.closedAt);
+  if (!Number.isFinite(occurredAt)) return;
+  const actor = snap.merged ? snap.mergedBy : snap.closedBy;
+  const summary = `PR #${args.number} ${snap.merged ? '已合并' : '已关闭'}${snap.title ? `：${snap.title}` : ''}`;
+  try {
+    fs.writeFileSync(filePath, JSON.stringify({
+      type: snap.merged ? 'pr.merged' : 'pr.closed',
+      summary: summary.slice(0, 400),
+      url: snap.url || `https://github.com/${args.repo}/pull/${args.number}`,
+      ...(typeof actor === 'string' && actor.trim() ? { actor: actor.slice(0, 100) } : {}),
+      occurredAt,
+      ...(snap.merged && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(snap.mergeCommit || '')
+        ? { mergeCommit: snap.mergeCommit } : {}),
+    }), { encoding: 'utf8', flag: 'r+' });
+  } catch {
+    err('[pr-heartbeat-gate] could not write the terminal report\n');
+  }
+}
+
 async function gateMain(args, ctx) {
   const { env, out, err, nodeMajor } = ctx;
   const emitPrecheckOk = () => out(`CINDY_PRECHECK_OK\nCINDY_PR_NODE=${nodeMajor}\n`);
@@ -2631,6 +2926,10 @@ async function gateMain(args, ctx) {
     const wait = args.waitFile ? makeWait(JSON.parse(fs.readFileSync(args.waitFile, 'utf8')),
       facts, now, previous.wait) : null;
     let next = promotePending(previous, now, args.ack || Boolean(args.resumeReason));
+    if (args.bindLocal) {
+      const local = bindWorktree(fs.realpathSync(process.cwd()), args.repo, previous);
+      next.local = observeWorktree({ ...previous, local, wait }, args.repo, now);
+    }
     const acknowledgedHead = next.watch?.headSha ?? facts?.headSha ?? previous.headOid ?? null;
     const conflictAtResume = Boolean(
       args.resumeReason && acknowledgedHead
@@ -2793,6 +3092,11 @@ async function gateMain(args, ctx) {
     return EXIT_SKIP;
   }
   const isReconcileWatch = hookTrigger?.kind === 'watch' && hookTrigger?.reason === 'reconcile';
+  const repoFile = repoStateFilePath(args.stateDir, args.repo);
+  const hint = readState(repoFile)?.baseHint;
+  const lastLook = Math.max(previous?.lastFullReadAt || 0, previous?.lastProbeAt || 0);
+  const baseChanged = hint && hint.at > lastLook && hint.name === previous?.baseName
+    && hint.oid !== previous?.baseOid && !previous?.pendingWatch && !previous?.merged && !previous?.closed;
   const settledBaseline = isSettledBaselineWait(previous);
   const passiveRetry = isPassiveRetryWait(previous);
   const targetedWait = Boolean(previous?.wait) && !passiveRetry
@@ -2820,9 +3124,19 @@ async function gateMain(args, ctx) {
     const ruleAt = ruleFullReadAt(state, args.rule, now);
     return Number.isFinite(ruleAt) ? Math.min(next ?? Infinity, ruleAt) : next;
   };
-  if (args.pacing && !scheduledRetryDue && !ruleFullReadDue && !autoMergeProbeBypass) {
+  // A scheduled hook can run outside the checkout. Never infer ownership from its cwd.
+  const priorLocal = previous?.local;
+  if (priorLocal && previous.followStartId && trigger?.scheduleId === previous.followStartId
+      && !previous.merged && !previous.closed && !diagnostic && args.rule === 'default') {
+    previous.local = observeWorktree(previous, args.repo, now);
+  }
+  const local = previous?.local;
+  const localDue = local?.reason && local.sample !== previous.watch?.localKey
+    && trigger?.scheduleId === previous.followStartId && args.rule === 'default' && !diagnostic;
+  if (args.pacing && !(localDue && !previous.pendingWatch) && !baseChanged && !scheduledRetryDue && !ruleFullReadDue && !autoMergeProbeBypass) {
     const pace = pacingDue(previous, now, { triggered, minPassSpacingMs: args.minPassSpacingMs, webhookHealthy });
     if (!pace.due) {
+      if (local && JSON.stringify(priorLocal) !== JSON.stringify(local)) persist(file, previous);
       const nextCheckAt = nextCheckForRule(previous, {
         fallbackNextAt: pace.nextAt ?? null,
         reason: 'not-due',
@@ -2850,16 +3164,24 @@ async function gateMain(args, ctx) {
   // A merged PR on GitHub is irreversible: once merged is already persisted, evaluate the
   // terminal cleanup / backoff / silence state machine locally with zero GitHub API calls.
   const mergedLocalBypass = Boolean(previous?.merged === true && !diagnostic && !newFollow && !recovering);
-  const skipProbe = mergedLocalBypass || ruleFullReadDue || args.triggered || newFollow || diagnostic || autoMergeProbeBypass
+  const skipProbe = mergedLocalBypass || localDue || ruleFullReadDue || args.triggered || newFollow || diagnostic || autoMergeProbeBypass
     || (hookTrigger?.kind === 'watch' && !isReconcileWatch)
     || targetedWait || recovering
     || mustFullReadBeforeProbe(previous, now, args.maxSilenceMs)
     || (Boolean(previous?.snapshotProvidesProbe) && !canSkipWithProbe(previous, now, args.maxSilenceMs));
-  const probeRun = skipProbe ? null : await ctx.runProbe(args.snapshot, args.repo, args.number);
+  const readEnv = { ...env, CINDY_PR_FIX_NUMBER: String(previous?.wait?.fixPr ?? '') };
+  const probeRun = skipProbe ? null : await ctx.runProbe(args.snapshot, args.repo, args.number, readEnv);
   const probe = parseProbe(probeRun);
   if (!skipProbe && probeAllowsSkip(previous, probe, now, args.maxSilenceMs)) {
     const lastResult = { decision: 'skip', exitCode: EXIT_SKIP, reason: 'unchanged', detail: 'probe matches the last full read', checkedAt: now };
-    const nextState = { ...previous, lastProbeAt: now, lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult };
+    const shared = readState(repoFile) ?? {};
+    if (previous.baseName && probe.base && previous.baseOid !== probe.base) {
+      rememberBase(shared, previous.baseName, probe.base, now);
+      persist(repoFile, shared);
+    }
+    const nextState = { ...previous, mergeRetry: undefined,
+      ...mergeRetry(previous, probe.status.split(' ')[2] === 'UNKNOWN', now),
+      baseOid: probe.base || previous.baseOid, lastProbeAt: now, lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult };
     persist(file, nextState);
     const nextCheckAt = nextCheckForRule(nextState, { reason: lastResult.reason });
     emit(args, { ...lastResult, repo: args.repo, number: args.number, ...(nextCheckAt ? { nextCheckAt } : {}) }, out);
@@ -2868,7 +3190,11 @@ async function gateMain(args, ctx) {
     return EXIT_SKIP;
   }
   const probeFailureKind = probeRun && probeRun.code !== 0 ? snapshotDiagnosis(probeRun.stderr).kind : null;
-  const useProbeFailure = probeFailureKind === 'rate-limit' || probeFailureKind === 'auth';
+  const useProbeFailure = probeFailureKind === 'rate-limit'
+    || probeFailureKind === 'auth'
+    || probeFailureKind === 'dns'
+    || probeFailureKind === 'timeout'
+    || probeFailureKind === 'network';
   if (!mergedLocalBypass && !useProbeFailure && !diagnostic) {
     const sharedRestLimit = readSharedRateLimit(args.stateDir, now, 'rest');
     if (sharedRestLimit) {
@@ -2918,7 +3244,7 @@ async function gateMain(args, ctx) {
       ? { code: probeRun.code, stdout: '', stderr: String(probeRun.stderr ?? '') }
       : await ctx.runSnapshot(args.snapshot, args.repo, args.number, {
           stateDir: diagnostic ? null : args.stateDir,
-          env,
+          env: readEnv,
         });
 
   let snap = syntheticMergedSnap;
@@ -3000,7 +3326,6 @@ async function gateMain(args, ctx) {
   const openedAt = previous?.headOid ? NaN : Date.parse(snap.createdAt ?? '');
   const justOpened = Number.isFinite(openedAt) && now >= openedAt && now - openedAt < SETTLE_MAX_MS;
   const headSeenAt = headFirstSeen ? now : Number(previous?.headSeenAt) || (justOpened ? openedAt : null);
-  const repoFile = repoStateFilePath(args.stateDir, args.repo);
   const repoState = readState(repoFile) ?? {};
   const repoBots = updateRepoBots(repoState.reviewerBots, snap, now);
   const repoCheckAppBots = updateRepoCheckAppBots(repoState.reviewerCheckAppBots, snap, now);
@@ -3054,7 +3379,11 @@ async function gateMain(args, ctx) {
     ? hasBlockingAutoMergeRemarks(preAutoMergeWatch.events, snap, waitFor)
     : false;
   const filteredBlockingIds = preAutoMergeWatch?.next.autoMergeBlockedByFilteredRemarks ?? [];
-  const waitingOnWorktree = previous?.wait?.worktree === true && previous.wait.headSha === snap.latestCommitOid;
+  const ownedBranch = snap.sameRepoHead && snap.viewer && snap.viewer === snap.author ? snap.headRefName : null;
+  const bound = local && ownedBranch === local.branch && !snap.merged && !snap.closed;
+  const localEvent = bound && localDue && previous.headOid === snap.latestCommitOid ? local : null;
+  const waitingOnWorktree = (previous?.wait?.worktree === true && previous.wait.headSha === snap.latestCommitOid)
+    || Boolean(bound && local.sample);
   let autoMergeFilteredNotice = null;
   if (!diagnostic && autoMergePolicy && !waitingOnWorktree && isSnapshotEligibleForAutoMerge(snap, settle)
       && !hasBlockedAutoMergeAttempt({ autoMergeAttempts }, snap.latestCommitOid)) {
@@ -3097,6 +3426,9 @@ async function gateMain(args, ctx) {
           state: 'MERGED',
           merged: true,
           closed: true,
+          mergedAt: mergeRes.mergedAt || new Date(now).toISOString(),
+          mergedBy: mergeRes.alreadyMerged || mergeRes.confirmedByRecheck ? mergeRes.mergedBy : mergeRes.actor,
+          mergeCommit: mergeRes.mergeCommit,
           verdict: 'MERGED_CLEANUP_READY',
           blockers: [],
         };
@@ -3175,6 +3507,7 @@ async function gateMain(args, ctx) {
     : { action: 'notify', scope: 'default', entry: null };
 
   const decision = decide({
+    localEvent,
     snap,
     previous,
     now,
@@ -3215,6 +3548,9 @@ async function gateMain(args, ctx) {
   }
   if (passed && snap.gate?.requiredChecksUnavailable) decision.detail += '; rules unknown: observed check results are not proof the PR is ready to merge';
   const nextRepoState = { ...repoState, reviewerBots: repoBots };
+  if (snap.baseRefName && snap.baseCommitOid && !mergedLocalBypass) {
+    rememberBase(nextRepoState, snap.baseRefName, snap.baseCommitOid, now);
+  }
   if (Object.keys(repoCheckAppBots).length) nextRepoState.reviewerCheckAppBots = repoCheckAppBots;
   else delete nextRepoState.reviewerCheckAppBots;
   persist(repoFile, nextRepoState);
@@ -3284,6 +3620,11 @@ async function gateMain(args, ctx) {
   const persistedState = {
     // watch 只由 --ack / --defer 或「没有新事件」推进,放行时不推进
     watch: decision.nextWatch,
+    ...(ownedBranch ? { ownedBranch } : {}),
+    ...(bound ? { local } : {}),
+    baseName: snap.baseRefName, baseOid: snap.baseCommitOid,
+    ...mergeRetry(previous, !snap.closed && !snap.merged && (snap.mergeable === 'UNKNOWN'
+      || snap.mergeStateStatus === 'UNKNOWN' || snap.blockers?.includes('mergeability_pending')), now),
     ...(args.rule !== 'default' ? { followRule: args.rule, ruleIssue: decision.ruleIssue ?? null } : {}),
     ...(decision.nextRuleState && (decision.ruleIssue || decision.nextPendingWatch || decision.reason === 'settling')
       ? { ruleState: decision.nextRuleState } : {}),
@@ -3310,6 +3651,7 @@ async function gateMain(args, ctx) {
         }
       : {}),
     ...(decision.nextRetryBackoffUntil ? { retryBackoffUntil: decision.nextRetryBackoffUntil } : {}),
+    ...(decision.nextStuckSilenced ? { stuckSilenced: true } : {}),
     ...(decision.nextTerminalPassCount ? { terminalPassCount: decision.nextTerminalPassCount } : {}),
     ...(decision.nextTerminalBackoffUntil ? { terminalBackoffUntil: decision.nextTerminalBackoffUntil } : {}),
     ...(decision.nextTerminalSilenced ? { terminalSilenced: true } : {}),
@@ -3390,6 +3732,9 @@ async function gateMain(args, ctx) {
     ),
   };
   persist(file, persistedState);
+  if (!diagnostic && (decision.exitCode === EXIT_PASS || decision.exitCode === EXIT_SKIP)) {
+    writeTerminalReport(env.CINDY_REPORT_FILE, args, snap, previous, err);
+  }
 
   const nextCheckAt = decision.exitCode === EXIT_SKIP
     ? nextCheckForRule(persistedState, {
@@ -3473,6 +3818,9 @@ export async function readHookTrigger(stdin = process.stdin, timeoutMs = 500) {
       && payload.scheduleId && payload.lastFinishedAt == null) {
       return { ...trigger, firstScheduleId: payload.scheduleId, ...(webhookHealthy ? { webhookHealthy: true } : {}) };
     }
+    if (payload?.event === 'schedule-pre-run' && payload.scheduleId) {
+      return { ...trigger, scheduleId: payload.scheduleId, ...(webhookHealthy ? { webhookHealthy: true } : {}) };
+    }
     if (webhookHealthy) {
       return { ...(trigger ?? {}), webhookHealthy: true };
     }
@@ -3517,10 +3865,11 @@ export async function runGate(argv, {
     if (!args.help && !args.lastResult && !args.suggest && !args.ciRetryRequested && env.CINDY_PR_TRACE !== '0') {
       const file = stateFilePath(args.stateDir, args.repo, args.number);
       traceFile = file + '.trace.jsonl';
-      record = { schema: 1, at, replayable: args.rule !== 'custom', repo: args.repo, number: args.number,
+      const before = readState(file);
+      record = { schema: 1, at, replayable: args.rule !== 'custom' && !args.bindLocal && !before?.local, repo: args.repo, number: args.number,
         argv: argv.filter((v,i) => !['--state-dir','--snapshot','--wait','--rule-file'].includes(v)
           && !['--state-dir','--snapshot','--wait','--rule-file'].includes(argv[i-1])),
-        before: scrub(readState(file), HUMAN_APPROVAL_LANGUAGE),
+        before: scrub(before, HUMAN_APPROVAL_LANGUAGE),
         repoBefore: scrub(readState(repoStateFilePath(args.stateDir,args.repo)), HUMAN_APPROVAL_LANGUAGE),
         ...(args.waitFile ? {waitPlan:{...scrub(JSON.parse(fs.readFileSync(args.waitFile,'utf8')),HUMAN_APPROVAL_LANGUAGE),reason:'recorded wait'}} : {}) };
     }
@@ -3529,7 +3878,14 @@ export async function runGate(argv, {
       runSnapshot: async (...a) => {
         const value = await snapshotRunner(...a);
         if (record) {
-          try { record.snapshot = scrub(JSON.parse(value.stdout), HUMAN_APPROVAL_LANGUAGE); }
+          try {
+            const snap = JSON.parse(value.stdout);
+            record.snapshot = scrub(snap, HUMAN_APPROVAL_LANGUAGE);
+            if (snap.comments?.some(comment => quietCiRemark({ ...comment, source: 'comment' }, snap))) {
+              record.replayable = false;
+              record.omitted = 'review-summary-redacted';
+            }
+          }
           catch { record.replayable = false; record.omitted = 'snapshot-failed'; }
         }
         return value;
@@ -3568,7 +3924,7 @@ export async function runGate(argv, {
           trigger = { ...trigger, webhookHealthy: true };
         }
         if (record) record.trigger = trigger;
-        return trigger;
+        return event?.scheduleId ? { ...trigger, scheduleId: event.scheduleId } : trigger;
       },
     };
     code = await gateMain(args, ctx);

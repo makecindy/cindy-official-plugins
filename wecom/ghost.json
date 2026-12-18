@@ -1,0 +1,416 @@
+{
+  "schemaVersion": 3,
+  "id": "wecom",
+  "name": "企业微信",
+  "description": "连接企业微信智能机器人，在 Cindy 中直接查询和协作处理通讯录、消息、文档、表格、日程、会议、待办、邮件和微盘。支持已有机器人连接、授权链接或扫码新建，权限由企业微信原生管控。注：受企微平台限制，不支持读取个人/群聊历史，发消息仅支持以机器人身份向已互动会话或群发送，不能代本人发私聊。",
+  "whenToUse": "需要操作企业微信通讯录、消息、文档、表格、日程、会议、待办、邮件或微盘，按链接读取企微文档/微盘，邀请同事协助当前会话，或在发消息后自动跟进对方回复时使用。先到插件详情连接企微智能机器人。",
+  "version": "1.1.0",
+  "releaseNotes": "组织用户先关联：还没关联时「关联企业微信」放在最前面，点一下就打开 Cindy 的设置卡片并自动生成、复制关联码；关联后收成一行「已关联 · 组织机器人」，扫码连接自己的机器人变成主按钮。\n组织发现改用 Cindy 当前环境提供的服务地址（测试环境也能识别组织机器人）；旧版 Cindy 维持原有提示。\n权限检测里通讯录未授权时显示「需审批」，提示向管理员申请「通讯录」。",
+  "author": "Cindy plugin contributor",
+  "minCindyVersion": "0.1.176",
+  "icon": "assets/icon.png",
+  "entry": "dist/plugin.js",
+  "command": "wecom",
+  "settingsHtml": "settings.html",
+  "fs": true,
+  "notify": true,
+  "card": {},
+  "sessionContext": true,
+  "setup": { "requires": [] },
+  "agent": {
+    "hostTools": ["scheduler"]
+  },
+  "routineEvents": {
+    "events": [
+      {
+        "type": "im.message.received",
+        "name": "收到企业微信消息",
+        "fields": [
+          "chat_id",
+          "message_id",
+          "sender_id",
+          "chat_type",
+          "from_self",
+          "msg_type"
+        ]
+      }
+    ]
+  },
+  "node": {
+    "entry": "node/wecom-worker.cjs",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "on-demand",
+    "idleTimeoutSeconds": 60,
+    "secretBindings": [
+      {
+        "key": "wecom_mcp_1",
+        "label": "企业微信授权 1",
+        "hint": "由插件设置页保存，仅供本地进程连接企业微信。",
+        "methods": ["mcp/post1", "office/run1", "ws/start1"]
+      },
+      {
+        "key": "wecom_mcp_2",
+        "label": "企业微信授权 2",
+        "hint": "由插件设置页保存，仅供本地进程连接企业微信。",
+        "methods": ["mcp/post2", "office/run2", "ws/start2"]
+      },
+      {
+        "key": "wecom_mcp_3",
+        "label": "企业微信授权 3",
+        "hint": "由插件设置页保存，仅供本地进程连接企业微信。",
+        "methods": ["mcp/post3", "office/run3", "ws/start3"]
+      },
+      {
+        "key": "wecom_mcp_4",
+        "label": "企业微信授权 4",
+        "hint": "由插件设置页保存，仅供本地进程连接企业微信。",
+        "methods": ["mcp/post4", "office/run4", "ws/start4"]
+      }
+    ]
+  },
+  "network": {
+    "hosts": [
+      "work.weixin.qq.com",
+      "mcp.work.weixin.qq.com",
+      "open.work.weixin.qq.com",
+      "qyapi.weixin.qq.com",
+      "openws.work.weixin.qq.com",
+      "feishu-hook.cindy.app",
+      "feishu-hook-dev.cindy.com.cn"
+    ],
+    "secrets": [
+      {
+        "key": "wecom_mcp_token",
+        "label": "企微 MCP Bearer Token",
+        "hint": "仅在企微 MCP 授权链接使用 Bearer 鉴权时填写。",
+        "source": "user",
+        "inject": {
+          "header": "Authorization",
+          "format": "Bearer {value}",
+          "hosts": [
+            "mcp.work.weixin.qq.com",
+            "qyapi.weixin.qq.com"
+          ]
+        }
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_tools",
+      "description": "列出企业微信操作类别。不传 category 查看目录，传类别查看操作、参数和使用规则。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": [
+              "misc",
+              "office",
+              "mcp"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "call_tool",
+      "description": "执行 list_tools 返回的企业微信操作。通过智能机器人凭证或授权链接直连企业微信，支持通讯录、消息、文档、表格、日程、会议、待办、邮件和微盘。写入或发消息前需用户授权，结果未知先核对远端。大于 50 KiB 的结果尝试写入会话工作目录，可用 out_file 指定 JSON 相对路径。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "args": {
+            "type": "object"
+          },
+          "out_file": {
+            "type": "string",
+            "maxLength": 240
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_prepare",
+      "description": "准备邀请同事协助当前会话（先读 helping 手册）。为本次求助建立 UUID v4，Agent 自动整理 summary，用两到四句说明问题、进展、原因和希望对方做什么，不复制历史。将 Cindy 共享工具返回的邀请回执放入 sharing。用户预览后复制到企业微信转发。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "maxLength": 36
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1600
+          },
+          "recipientQuery": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "sharing": {
+            "type": "object",
+            "properties": {
+              "sourceSessionId": {
+                "type": "string",
+                "maxLength": 160
+              },
+              "sharedTaskId": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "invitationLink": {
+                "type": "string",
+                "maxLength": 2048
+              }
+            },
+            "required": [
+              "sourceSessionId",
+              "sharedTaskId",
+              "invitationLink"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "requestId",
+          "summary"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_attach_invitation",
+      "description": "将 Cindy create_shared_task_invitation 真正返回的邀请附入当前会话的原草稿。将 sessionId 映射为 sourceSessionId，原样传 sharedTaskId 和 invitationLink。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "maxLength": 36
+          },
+          "sourceSessionId": {
+            "type": "string",
+            "maxLength": 160
+          },
+          "sharedTaskId": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "invitationLink": {
+            "type": "string",
+            "maxLength": 2048
+          }
+        },
+        "required": [
+          "requestId",
+          "sourceSessionId",
+          "sharedTaskId",
+          "invitationLink"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_get",
+      "description": "按原请求编号重新打开当前会话的求助草稿。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "maxLength": 36
+          }
+        },
+        "required": [
+          "requestId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_read_form",
+      "description": "由求助页面调用，读取当前会话的表单和预览。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "maxLength": 36
+          }
+        },
+        "required": [
+          "requestId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_review",
+      "description": "由求助页面调用，保存补充并预览可复制的转发正文及会话链接。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "maxLength": 36
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 600
+          },
+          "cardTitle": {
+            "type": "string",
+            "maxLength": 80
+          }
+        },
+        "required": [
+          "requestId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "follow_card",
+      "description": "在对话中发起或更新「企业微信任务跟进」卡片（先读 follow-up 手册）。当你刚通过企微智能机器人向已互动会话或群发出请求、需要等待对方回复后继续当前任务时调用。按需建立机器人长连接监听回复，检测到同机器人冲突时停止重连并提示用户；省略可选参数自动继承本机偏好。达成目标传 finish=true 停止监听。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "card_id": { "type": "string", "maxLength": 128 },
+          "chat_id": { "type": "string", "maxLength": 128 },
+          "target_name": { "type": "string", "maxLength": 60 },
+          "goal": { "type": "string", "maxLength": 240 },
+          "auto_start": { "type": "boolean" },
+          "max_turns": { "type": "integer", "minimum": 1, "maximum": 50 },
+          "duration_hours": { "type": "integer", "minimum": 1, "maximum": 168 },
+          "auto_reply": { "type": "boolean" },
+          "pause_on_self_reply": { "type": "boolean" },
+          "status_note": { "type": "string", "maxLength": 200 },
+          "finish": { "type": "boolean" },
+          "to_latest": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "follow_settings",
+      "description": "只读查询本机固化的企业微信任务跟进默认设置、当前任务的跟进卡片列表以及长连接监听状态。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "set_follow_settings",
+      "description": "修改本机固化的企业微信任务跟进默认设置（auto_start / max_turns / duration_hours / auto_reply / pause_on_self_reply）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "auto_start": { "type": "boolean" },
+          "max_turns": { "type": "integer", "minimum": 1, "maximum": 50 },
+          "duration_hours": { "type": "integer", "minimum": 1, "maximum": 168 },
+          "auto_reply": { "type": "boolean" },
+          "pause_on_self_reply": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "follow_read_replies",
+      "description": "读取企微任务跟进期间长连接实时缓存的入站回复内容（按 card_id 或 chat_id 查询）。因企业微信无远程历史消息接口，被跟进事件唤醒后先调用本工具读取回复原文。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "card_id": { "type": "string", "maxLength": 128 },
+          "chat_id": { "type": "string", "maxLength": 128 },
+          "since_ms": { "type": "integer", "minimum": 0 },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+        },
+        "additionalProperties": false
+      }
+    }
+  ],
+  "manual": {
+    "items": [
+      {
+        "dir": "manual/helping",
+        "name": "helping",
+        "description": "在企业微信邀请同事协助当前 Cindy 会话、预览与转发。"
+      },
+      {
+        "dir": "manual/follow-up",
+        "name": "follow-up",
+        "description": "企业微信任务跟进卡片、按需长连接冲突处理与回复读取规范。"
+      },
+      {
+        "dir": "manual/mcp-setup",
+        "name": "mcp-setup",
+        "description": "连接企微智能机器人（组织已开通时扫码连接自己的机器人）、排查权限与企业管理员审批，或导入授权链接。"
+      }
+    ]
+  },
+  "mcpApps": {
+    "ui": {
+      "resources": [
+        {
+          "uri": "ui://wecom/help/v1",
+          "file": "ui/help.html",
+          "prefersBorder": true,
+          "csp": {
+            "connectDomains": [],
+            "resourceDomains": []
+          }
+        }
+      ],
+      "tools": {
+        "help_prepare": {
+          "resourceUri": "ui://wecom/help/v1",
+          "visibility": [
+            "model"
+          ]
+        },
+        "help_attach_invitation": {
+          "resourceUri": "ui://wecom/help/v1",
+          "visibility": [
+            "model"
+          ]
+        },
+        "help_get": {
+          "resourceUri": "ui://wecom/help/v1",
+          "visibility": [
+            "model"
+          ]
+        },
+        "help_read_form": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "help_review": {
+          "visibility": [
+            "app"
+          ]
+        }
+      }
+    }
+  },
+  "locales": {
+    "zh-CN": "locales/zh-CN.json",
+    "en": "locales/en.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  }
+}

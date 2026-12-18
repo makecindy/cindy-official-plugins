@@ -224,6 +224,48 @@ const outdatedCleanup = (...ids) => ({
   outdatedUnresolvedThreads: ids.map(id => ({ id, path: 'example.js', lastAuthor: 'author' })),
 });
 
+test('reports only the first merge or closure through the supplied file', async (t) => {
+  for (const terminal of ['merged', 'closed']) {
+    await t.test(terminal, async (t) => {
+      const fx = createFixture(t);
+      const file = path.join(fx.root, 'report.json');
+      const time = iso(T0);
+      const sha = 'a'.repeat(40);
+      fx.setSnapshot({
+        ...snap({}), state: terminal.toUpperCase(), merged: terminal === 'merged', closed: true,
+        title: 'Terminal test', url: PR_URL,
+        mergedBy: 'merger', mergedAt: time, closedBy: 'closer', closedAt: time, mergeCommit: sha,
+      });
+      fs.writeFileSync(file, '');
+      const channel = { CINDY_REPORT_FILE: file };
+      const first = await fx.run([], channel);
+      assert.equal(first.code, 0, first.stderr);
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {
+        type: 'pr.' + terminal,
+        summary: 'PR #42 ' + (terminal === 'merged' ? '已合并' : '已关闭') + '：Terminal test',
+        url: PR_URL, actor: terminal === 'merged' ? 'merger' : 'closer', occurredAt: T0,
+        ...(terminal === 'merged' ? { mergeCommit: sha } : {}),
+      });
+      fs.writeFileSync(file, '');
+      await fx.run([], channel);
+      assert.equal(fs.readFileSync(file, 'utf8'), '');
+    });
+  }
+});
+
+test('a missing report channel or a write failure leaves the terminal decision unchanged', async (t) => {
+  for (const badChannel of [false, true]) {
+    const fx = createFixture(t);
+    fx.setSnapshot({ ...snap({}), state: 'MERGED', merged: true, closed: true, mergedAt: iso(T0) });
+    const attempt = await fx.run([], { CINDY_REPORT_FILE: badChannel ? fx.root : undefined });
+    assert.equal(attempt.code, 0);
+    assert.match(attempt.stdout, /reason=terminal\b/);
+    assert.equal(fx.readState().terminalPassCount, 1);
+    assert.equal(attempt.stderr.includes('could not write the terminal report'), badChannel);
+  }
+});
+
+
 test('outdated cleanup wakes once during a human wait and uses head plus unordered thread IDs', async t => {
   const fx = createFixture(t);
   const blocked = snap({
@@ -443,6 +485,170 @@ test('host test and self-test preview an existing wait and unacknowledged event 
   assert.equal((await first.runVia(gatePath, [], { event: 'schedule-pre-run',
     scheduleId: 'test', runId: 'test', firedAt: Date.now() })).code, 0);
   assert.equal(fs.existsSync(first.stateFile()), false, 'diagnostics do not create a new follower');
+});
+
+// Reduced client-ci timeline. Keep the actual failure order, with synthetic job URLs and base SHAs.
+const batchNames = ['verify-checks', 'Linux desktop unit tests (1/8)', 'Host regressions (ubuntu-latest, 2/4)',
+  'Windows desktop unit tests (1/8)', 'Windows unit tests', 'verify'];
+function batchSnapshot(failed) {
+  return snap({
+    latestCommitOid: 'c2175c3', baseCommitOid: failed < 3 ? 'base1' : 'base2',
+    verdict: 'NEEDS_WORK', blockers: failed === 6 ? ['ci_failing'] : ['ci_failing', 'pending_checks'],
+    checksSummary: { total: 6, failed, pending: 6 - failed },
+    checks: batchNames.map((name, i) => check(name, i < failed ? 'failed' : 'pending', {
+      workflowName: 'client-ci', detailsUrl: 'https://example.test/acme/widgets/actions/runs/123/job/' + i,
+    })),
+  });
+}
+
+test('PR follow batches the six Dec 12 CI wakes through watch triggers, resume and completion', async (t) => {
+  const fx = createFixture(t);
+  fx.advance((Date.parse('2026-12-12T15:38:00+08:00') - T0) / MIN);
+  fx.setTrigger({ kind: 'watch', source: 'pr-status', detail: PR_URL });
+  const wakes = [];
+  for (const [i, delta] of [0, 4, 6, 4, 15, 15].entries()) {
+    fx.advance(delta);
+    fx.setSnapshot(batchSnapshot(i + 1));
+    const result = await fx.run(['--pacing', '--min-pass-spacing-minutes', '5', '--json']);
+    if (result.code === 2) continue;
+    assert.equal(result.code, 0, result.stderr);
+    wakes.push([iso(fx.now()).slice(11, 16), result.json().detail.match(/events=\[(.*?)\]/)?.[1]]);
+    if (i === 4) for (const name of batchNames.slice(1, 5)) assert.ok(result.json().report.includes(name));
+    if (i === 5) for (const name of batchNames) assert.ok(result.json().report.includes(name));
+    assert.equal((await fx.run(['--resume', 'Inspected this failure batch.'])).code, 0);
+  }
+  assert.deepEqual(wakes, [
+    ['07:38', 'checks-failed'], ['08:07', 'checks-failed,base-moved'], ['08:22', 'checks-failed,checks-finished'],
+  ]);
+  assert.equal((await fx.run()).code, 2);
+});
+
+test('named CI targets share a fixed deadline even with healthy webhooks and no further trigger', async (t) => {
+  const fx = createFixture(t);
+  const red = batchSnapshot(1);
+  await startWait(fx, red, { kind: 'checks', afterMinutes: 30, threads: [],
+    checks: red.checks.slice(1).map(({ name, workflowName }) => ({ name, workflowName })) });
+  const run = () => fx.run(['--json', '--pacing'], { CINDY_PR_WEBHOOK_HEALTHY: '1' });
+  fx.setTrigger({ kind: 'watch', source: 'pr-status', detail: PR_URL });
+  fx.advance(1);
+  fx.setSnapshot(batchSnapshot(2));
+  const deadline = fx.now() + 20 * MIN;
+  const held = await run();
+  assert.equal(held.code, 2, held.stdout);
+  assert.equal(held.json().nextCheckAt, deadline);
+  fx.advance(19);
+  fx.setSnapshot(batchSnapshot(3));
+  assert.equal((await run()).json().nextCheckAt, deadline);
+  assert.equal(fx.readState().wait.until, T0 + 30 * MIN);
+  fx.setTrigger(null);
+  fx.advance(1);
+  const due = await run();
+  assert.equal(due.code, 0, due.stdout);
+  assert.match(due.json().detail, /checks-failed,base-moved,wait-changed/);
+  assert.equal((await fx.run(['--resume', 'Handled partial results.'])).code, 0);
+  assert.equal((await fx.run()).code, 2);
+});
+
+test('a baseline wait deadline wins over batching, including a base fix and an unacknowledged delivery', async (t) => {
+  const fx = createFixture(t);
+  await startWait(fx, batchSnapshot(1), { kind: 'baseline', afterMinutes: 10,
+    checks: [{ name: batchNames[0] }], threads: [] });
+  fx.advance(4);
+  fx.setSnapshot(batchSnapshot(3));
+  assert.equal((await fx.run()).code, 2);
+  fx.advance(6);
+  const due = await fx.run();
+  assert.equal(due.code, 0);
+  assert.match(due.stdout, /checks-failed,base-moved/);
+  assert.match((await fx.run()).stdout, /retry-unacked/);
+});
+
+test('independent events release held failures early and new heads start clean', async (t) => {
+  const red = batchSnapshot(1);
+  const previous = { watch: seenWatch(red), lastPassAt: T0 };
+  const burst = batchSnapshot(2);
+  const held = decide({ previous, snap: burst, now: T0 + MIN });
+  assert.equal(held.exitCode, 2);
+  const follow = (snap) => decide({ previous: { ...previous, watch: held.nextWatch }, snap, now: T0 + 2 * MIN });
+  const changedJob = (i, patch) => ({ ...burst, checks: burst.checks.map((c, j) => i === j ? { ...c, ...patch } : c) });
+  for (const [event, state] of [
+    ['remarks', { ...burst, comments: [comment('r', 'reviewer', iso(T0 + MIN))] }],
+    ['conflicting', { ...burst, mergeable: false, mergeStateStatus: 'DIRTY' }],
+    ['checks-failed', changedJob(1, { detailsUrl: 'https://example.test/acme/widgets/actions/runs/456/job/1' })],
+    ['checks-failed', changedJob(0, { detailsUrl: 'https://example.test/acme/widgets/actions/runs/123/job/99' })],
+    ['checks-failed', changedJob(1, { conclusion: 'ACTION_REQUIRED' })],
+    ['checks-failed', { ...burst, latestCommitOid: 'different' }],
+    ['checks-finished', batchSnapshot(6)],
+  ]) {
+    const result = follow(state);
+    assert.equal(result.exitCode, 0, result.detail);
+    assert.ok(result.detail.includes(event), result.detail);
+    assert.ok(result.report.includes(batchNames[1]));
+    assert.equal(result.nextPendingWatch.failureBatchUntil, undefined);
+  }
+  for (const terminal of ['merged', 'closed']) assert.equal(follow({ ...burst, [terminal]: true }).reason, 'terminal');
+  assert.match(follow({ ...red, baseCommitOid: 'fix' }).detail, /base-moved/);
+  assert.equal(follow(red).nextWatch.failureBatchUntil, undefined);
+
+  // One of two failed jobs reruns while its sibling remains red.
+  const running = evaluateWatch(seenWatch(burst), red, T0 + MIN).next;
+  const retried = decide({ previous: { watch: running }, snap: burst, now: T0 + 2 * MIN });
+  assert.equal(retried.exitCode, 0);
+  assert.match(retried.detail, /checks-failed/);
+});
+
+test('a failed shard rerun during the hold releases outstanding failures from the same run', async (t) => {
+  for (const observeRunning of [false, true]) {
+    await t.test(observeRunning ? 'running attempt observed' : 'ran between reads', async (t) => {
+      const fx = createFixture(t);
+      const initial = batchSnapshot(1);
+      fx.setSnapshot(initial);
+      assert.equal((await fx.run()).code, 0);
+      assert.equal((await fx.run(['--resume', 'Inspected the initial failure.'])).code, 0);
+      const partial = batchSnapshot(3);
+      const rerunUrl = 'https://example.test/acme/widgets/actions/runs/123/job/99';
+      const rerun = (outcome) => ({
+        ...partial,
+        checks: partial.checks.map((c, i) => i === 1 ? { ...c, outcome, detailsUrl: rerunUrl } : c),
+      });
+      fx.advance(1);
+      fx.setSnapshot(partial);
+      assert.match((await fx.run()).stdout, /reason=batching-failures/);
+      fx.advance(1);
+      if (observeRunning) {
+        fx.setSnapshot(rerun('pending'));
+        assert.match((await fx.run()).stdout, /reason=batching-failures/);
+        fx.advance(1);
+      }
+      fx.setSnapshot(rerun('failed'));
+      const result = await fx.run();
+      assert.equal(result.code, 0, result.stdout);
+      assert.ok(result.stdout.includes(rerunUrl));
+      assert.ok(result.stdout.includes(batchNames[2]), 'include the other held failure');
+      assert.equal((await fx.run(['--resume', 'Inspected the rerun and its sibling.'])).code, 0);
+      assert.equal((await fx.run()).code, 2);
+    });
+  }
+});
+
+test('a pending rerun is remembered when the only held failure disappears', async (t) => {
+  const fx = createFixture(t);
+  const initial = batchSnapshot(1);
+  const partial = batchSnapshot(2);
+  fx.setSnapshot(initial);
+  assert.equal((await fx.run()).code, 0);
+  assert.equal((await fx.run(['--resume', 'Inspected the initial failure.'])).code, 0);
+  fx.advance(1);
+  fx.setSnapshot(partial);
+  assert.match((await fx.run()).stdout, /reason=batching-failures/);
+  fx.advance(1);
+  fx.setSnapshot(initial);
+  assert.equal((await fx.run()).code, 2);
+  fx.advance(1);
+  fx.setSnapshot(partial);
+  const result = await fx.run();
+  assert.equal(result.code, 0, result.stdout);
+  assert.ok(result.stdout.includes(batchNames[1]));
 });
 
 test('a partially failed batch reports its final result once even with no new failure', async (t) => {
@@ -5078,10 +5284,10 @@ test('human wait accepts merge_conflict and branch_behind_base as set-aside bloc
   fx.advance(5);
   fx.setSnapshot(snap({
     latestCommitOid: 'ccc1111',
-    mergeable: 'MERGEABLE',
+    mergeable: null,
     mergeStateStatus: 'CLEAN',
-    verdict: 'READY',
-    blockers: [],
+    verdict: 'WAITING_CI',
+    blockers: ['mergeability_pending'],
   }));
   const cleared = await fx.run(['--triggered', '--json']);
   assert.equal(cleared.code, 0, 'clearing merge_conflict must wake immediately');
@@ -5162,4 +5368,632 @@ test('prolonged retry backoff (step >= 3) gently reminds agent to switch to huma
   assert.equal(step3Wake.code, 0);
   assert.equal(step3Wake.json().reason, 'wait-expired');
   assert.match(step3Wake.json().detail, /switch to kind "human" and notify the user/);
+});
+
+test('unacked pending updates escalate backoff (30m -> 30m -> 60m -> 120m), silence after cycle 5, and auto-recover on new PR changes or plugin worker finish', async (t) => {
+  const fx = createFixture(t);
+  const red = snap({
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true })],
+  });
+  fx.setSnapshot(red);
+
+  // 3 fast attempts (spaced >= 6 min).
+  for (let i = 0; i < 3; i += 1) {
+    if (i > 0) fx.advance(10);
+    const res = await fx.run(['--json']);
+    assert.equal(res.code, 0);
+  }
+
+  // Backoff cycle 1 -> next in 30m; cycle 2 -> next in 30m; cycle 3 -> next in 60m; cycle 4 -> next in 120m; cycle 5 -> final + stuckSilenced.
+  const expectedDelays = [30, 30, 60, 120];
+  for (let i = 0; i < expectedDelays.length; i += 1) {
+    fx.advance(i === 0 ? 10 : expectedDelays[i - 1] + 1);
+    const res = await fx.run(['--json']);
+    assert.equal(res.code, 0);
+    assert.equal(res.json().reason, 'retry-backoff-attempt');
+    assert.match(res.json().detail, new RegExp(`next in ${expectedDelays[i]} min`));
+    // Mid-window tick must skip with retry-backoff.
+    fx.advance(Math.floor(expectedDelays[i] / 2));
+    const mid = await fx.run(['--json']);
+    assert.equal(mid.code, 2);
+    assert.equal(mid.json().reason, 'retry-backoff');
+    // Finish remaining half so next iteration advances cleanly past retryBackoffUntil.
+    fx.advance(Math.ceil(expectedDelays[i] / 2));
+  }
+
+  // Cycle 5 (final backoff retry): emits final warning and arms stuckSilenced.
+  fx.advance(1);
+  const finalWake = await fx.run(['--json']);
+  assert.equal(finalWake.code, 0);
+  assert.equal(finalWake.json().reason, 'retry-backoff-attempt');
+  assert.match(finalWake.json().detail, /final backoff retry/);
+  assert.equal(fx.readState().stuckSilenced, true);
+
+  // An empty pass (< 5 min after final reminder) still replays the final reminder without silencing prematurely.
+  fx.advance(2);
+  const emptyReplay = await fx.run(['--min-pass-spacing-minutes', '5', '--json']);
+  assert.equal(emptyReplay.code, 0);
+  assert.equal(emptyReplay.json().reason, 'retry-backoff-attempt');
+  assert.match(emptyReplay.json().detail, /final backoff retry/);
+
+  // After spacing elapses, unchanged PR enters stuck-silent (exit 2, 0 model wakes) across hours.
+  fx.advance(10);
+  const silencedNotDue = await fx.run(['--pacing', '--json']);
+  assert.equal(silencedNotDue.code, 2);
+  assert.equal(silencedNotDue.json().reason, 'not-due');
+  assert.match(silencedNotDue.json().detail, /pace=stuck-silent/);
+
+  fx.advance(70);
+  const silencedFull = await fx.run(['--pacing', '--json']);
+  assert.equal(silencedFull.code, 2);
+  assert.equal(silencedFull.json().reason, 'stuck-silent');
+  assert.equal(fx.readState().stuckSilenced, true);
+
+  // A genuine new PR event (e.g. new human comment) immediately breaks stuck-silent and resets attempts.
+  fx.setSnapshot(snap({
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true })],
+    comments: [comment('c-new-1', 'reviewer', '2026-10-21T12:00:00Z', 'Please fix build')],
+  }));
+  fx.advance(5);
+  const recovered = await fx.run(['--triggered', '--json']);
+  assert.equal(recovered.code, 0);
+  assert.equal(recovered.json().reason, 'changed');
+  assert.equal(fx.readState().stuckSilenced, undefined);
+});
+
+test('stuck-silent breaks when a new commit or rerun fails with the exact same check name', async (t) => {
+  const reachStuckSilent = async (fx, initialSnap) => {
+    fx.setSnapshot(initialSnap);
+    for (let i = 0; i < 3; i += 1) {
+      if (i > 0) fx.advance(10);
+      assert.equal((await fx.run(['--json'])).code, 0);
+    }
+    for (const delay of [10, 31, 31, 61, 121]) {
+      fx.advance(delay);
+      assert.equal((await fx.run(['--json'])).code, 0);
+    }
+    fx.advance(10);
+    const silenced = await fx.run(['--triggered', '--json']);
+    assert.equal(silenced.code, 2);
+    assert.equal(silenced.json().reason, 'stuck-silent');
+    assert.equal(fx.readState().stuckSilenced, true);
+  };
+
+  // Case 1: new commit pushes and the same-named check `build` fails again.
+  const fxNewHead = createFixture(t);
+  await reachStuckSilent(fxNewHead, snap({
+    latestCommitOid: 'aaa1111',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true, detailsUrl: 'https://github.com/acme/widgets/actions/runs/100/job/1' })],
+  }));
+  fxNewHead.setSnapshot(snap({
+    latestCommitOid: 'bbb2222',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true, detailsUrl: 'https://github.com/acme/widgets/actions/runs/100/job/1' })],
+  }));
+  fxNewHead.advance(5);
+  const afterNewHead = await fxNewHead.run(['--triggered', '--json']);
+  assert.equal(afterNewHead.code, 0);
+  assert.equal(afterNewHead.json().reason, 'changed');
+  assert.equal(fxNewHead.readState().stuckSilenced, undefined);
+
+  // Case 2: same commit, but `build` is rerun and fails with a new check run identity.
+  const fxRerun = createFixture(t);
+  await reachStuckSilent(fxRerun, snap({
+    latestCommitOid: 'aaa1111',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true, detailsUrl: 'https://github.com/acme/widgets/actions/runs/100/job/1' })],
+  }));
+  fxRerun.setSnapshot(snap({
+    latestCommitOid: 'aaa1111',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true, detailsUrl: 'https://github.com/acme/widgets/actions/runs/101/job/2' })],
+  }));
+  fxRerun.advance(5);
+  const afterRerun = await fxRerun.run(['--triggered', '--json']);
+  assert.equal(afterRerun.code, 0);
+  assert.equal(afterRerun.json().reason, 'changed');
+  assert.equal(fxRerun.readState().stuckSilenced, undefined);
+});
+
+test('cindy-github node worker runPrGateAction runs in-process without spawning process.execPath', async (t) => {
+  const { createRequire } = await import('node:module');
+  const require = createRequire(import.meta.url);
+  const { runPrGateAction } = require('../../cindy-github/node/follow.cjs');
+
+  const fx = createFixture(t);
+  const failing = snap({
+    latestCommitOid: 'aaa1111',
+    verdict: 'NEEDS_WORK',
+    blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true })],
+  });
+  fx.setSnapshot(failing);
+  const wake = await fx.run(['--json']);
+  assert.equal(wake.code, 0);
+
+  // Simulate packaged Electron where RunAsNode is disabled and process.execPath is not a Node CLI.
+  const origExecPathDesc = Object.getOwnPropertyDescriptor(process, 'execPath');
+  Object.defineProperty(process, 'execPath', {
+    value: path.join(path.dirname(fx.stateFile()), 'nonexistent-electron-binary'),
+    configurable: true,
+    writable: true,
+  });
+  t.after(() => {
+    if (origExecPathDesc) Object.defineProperty(process, 'execPath', origExecPathDesc);
+  });
+
+  const stateDir = path.dirname(fx.stateFile());
+  const last = await runPrGateAction(
+    { repo: REPO, pr: NUMBER, action: 'last_result' },
+    stateDir,
+  );
+  assert.equal(last.ok, true);
+  assert.equal(last.receipt.reason, 'last-result');
+  assert.equal(last.receipt.lastResult.decision, 'run');
+
+  const waited = await runPrGateAction(
+    {
+      repo: REPO,
+      pr: NUMBER,
+      action: 'wait',
+      plan: { kind: 'baseline', headSha: 'aaa1111', reason: 'base CI broken', afterMinutes: null, checks: [{ name: 'build' }], threads: [] },
+    },
+    stateDir,
+  );
+  assert.equal(waited.ok, true, waited.error);
+  assert.equal(waited.receipt.reason, 'wait-set');
+  assert.equal(fx.readState().wait.kind, 'baseline');
+
+  const resumed = await runPrGateAction(
+    { repo: REPO, pr: NUMBER, action: 'resume', reason: 'pushed fix' },
+    stateDir,
+  );
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.receipt.reason, 'resumed');
+  assert.equal(fx.readState().wait, undefined);
+
+  fx.setSnapshot(snap({ latestCommitOid: 'bbb2222', verdict: 'READY', blockers: [] }));
+  fx.advance(10);
+  assert.equal((await fx.run(['--json'])).code, 0);
+
+  const acked = await runPrGateAction(
+    { repo: REPO, pr: NUMBER, action: 'ack' },
+    stateDir,
+  );
+  assert.equal(acked.ok, true);
+  assert.equal(acked.receipt.reason, 'acked');
+  assert.equal(fx.readState().pendingWatch, undefined);
+
+  await assert.rejects(
+    () => runPrGateAction({ repo: 'bad repo', pr: NUMBER, action: 'ack' }, stateDir),
+    /Invalid repo/,
+  );
+  await assert.rejects(
+    () => runPrGateAction({ repo: REPO, pr: NUMBER, action: 'resume', reason: '   ' }, stateDir),
+    /non-empty reason/,
+  );
+});
+
+test('only program-paced baseline expiry can join an existing shard batch', async t => {
+  const fx = createFixture(t);
+  const frame = (count, name = 'verify') => snap({
+    checks: ['Linux suite (1/2)', name, 'Windows suite (1/2)', 'Windows suite'].map((n, i) =>
+      check(n, i < count ? 'failed' : 'pending', { workflowName: 'ci', detailsUrl: 'https://example.test/a/b/actions/runs/1/job/' + i })),
+    verdict: 'NEEDS_WORK', blockers: ['ci_failing'],
+  });
+  const plan = s => waitPlan(s, { kind: 'baseline', failureKey: 'missing-lib', threads: [],
+    checks: s.checks.filter(c => c.outcome === 'failed').map(c => ({ name: c.name })) });
+  const one = frame(1);
+  assert.equal(decide({ snap: one, previous: null, now: T0, settle: { open: true } }).exitCode, 0);
+  await startWait(fx, one, plan(one));
+  const previous = fx.readState();
+  assert.equal(decide({ previous, snap: frame(2, 'lint'), now: T0 + MIN }).exitCode, 0);
+  fx.advance(3);
+  fx.setSnapshot(frame(2));
+  assert.equal((await fx.run(['--json'])).json().reason, 'batching-failures');
+  fx.advance(12);
+  fx.setSnapshot(frame(3));
+  assert.equal((await fx.run(['--json'])).json().reason, 'batching-failures');
+  assert.equal(fx.readState().wait.until, T0 + 23 * MIN);
+  fx.advance(2);
+  fx.setSnapshot(frame(4));
+  assert.match((await fx.run(['--json'])).json().report, /Windows suite/);
+  const renewal = (s, extra = {}) => makeWait({ ...plan(s), ...extra }, waitFacts(s), fx.now(), previous.wait);
+  assert.equal(renewal(frame(4)).step, 1);
+  assert.equal(renewal(frame(4), { failureKey: 'other' }).step, 0);
+  const wait = renewal(frame(4), { fixPr: 23 });
+  const settled = { watch: seenWatch(frame(4)), wait: { ...wait, until: fx.now() + 120 * MIN },
+    lastFullReadAt: fx.now(), probe: { status: 'same', remarks: 'same' } };
+  assert.equal(pacingDue(settled, fx.now() + MIN, { webhookHealthy: true }).due, false);
+  assert.equal(pacingDue(settled, fx.now() + 15 * MIN, { webhookHealthy: true }).due, true);
+  assert.equal(probeAllowsSkip(settled, { ...settled.probe, mergedFix: 23 }, fx.now() + MIN), false);
+  assert.equal(decide({ snap: { ...frame(4), mergedFix: 23 }, previous: { watch: seenWatch(frame(4)), wait },
+    now: fx.now() + MIN }).exitCode, 0);
+  assert.throws(() => renewal(frame(4), { fixPr: '23' }));
+});
+
+test('CI absorbs verified clean summaries with approvals but preserves uncertainty and independent events', () => {
+  const ci = snap({ verdict: 'WAITING_CI', checks: [check('test', 'pending')] });
+  const track = { commit_sha: ci.latestCommitOid, status: 'completed', has_any_findings: false, has_unresolved_findings: false };
+  const body = patch => '<!-- codex-review-state:v1 ' + JSON.stringify({ code_review: { ...track, ...patch } }) + ' -->';
+  const summary = comment('codex', 'chatgpt-codex-connector', iso(T0 + MIN), body(), { authorIsBot: true });
+  const greptile = comment('g', 'greptile-apps', iso(T0 + MIN), '<!-- greptile_summary --> Confidence Score: 5/5', { authorIsBot: true });
+  const approval = { id: 'a', state: 'APPROVED', body: '', author: 'greptile-apps', authorIsBot: true,
+    commitOid: ci.latestCommitOid, submittedAt: iso(T0 + MIN) };
+  const clean = { ...ci, comments: [summary, greptile], reviews: [approval] };
+  const run = (patch, before = ci) => decide({ snap: { ...clean, ...patch }, previous: { watch: seenWatch(before) }, now: T0 + 3 * MIN });
+  assert.equal(run({}).exitCode, 2);
+  for (const patch of [{ reviews: [] }, { commentsOmitted: 1 }, { mergeable: false }, { merged: true },
+    { checks: [check('test', 'failed')] }, { reviews: [{ ...approval, body: 'fix error' }] }]) assert.equal(run(patch).exitCode, 0);
+  for (const text of ['redacted', body({ commit_sha: 'old' }), body({ status: 'running' }),
+    body({ has_any_findings: true }), body() + ' Please fix']) {
+    assert.equal(run({ comments: [{ ...summary, updatedAt: iso(T0 + 2 * MIN), body: text }] }, clean).exitCode, 0, text);
+  }
+});
+
+test('structured Codex status table is quiet during CI and redacted traces declare the gap', async t => {
+  const fx = createFixture(t);
+  const ci = snap({ latestCommitOid: 'e'.repeat(40), verdict: 'WAITING_CI',
+    checks: [check('test', 'pending')], blockers: ['pending_checks'] });
+  fx.setSnapshot(ci);
+  assert.equal((await fx.run()).code, 2);
+  fx.advance(1);
+  const status = { code_review: { commit_sha: ci.latestCommitOid, status: 'completed',
+    has_any_findings: false, has_unresolved_findings: false } };
+  const time = '2026-10-20T10:01:00.000Z';
+  const body = [
+    '<!-- codex-pull-request-review-summary -->',
+    '<!-- codex-review-state:v1 ' + JSON.stringify(status) + ' -->',
+    '<details>',
+    '<summary><strong>Codex Review Summary</strong>: ✅ Completed</summary>',
+    'This comment shows the latest Codex review activity on this pull request.',
+    '| Review | Status | Commit | Review trigger |',
+    '| --- | --- | --- | --- |',
+    '| 📝 **Code Review** | ✅ **Completed** <relative-time datetime="' + time + '">' + time + '</relative-time> | `eeeeeee` | PR opened |',
+    '<details> <summary>ℹ️ About Codex in GitHub</summary>',
+    '<br/>',
+    '[Your team has set up Codex to review pull requests in this repo](https://chatgpt.com/codex/cloud/settings/general).',
+    'Reviews are triggered when you',
+    '- Open a pull request for review',
+    '- Mark a draft as ready',
+    '- Comment "@codex review" or "@codex security review".',
+    'Codex reacts with 👀 while any review is running, comments if it has suggestions, and reacts with 👍 once all reviews finish with no findings.',
+    '</details>',
+    '</details>',
+  ].join('\n');
+  const statusComment = comment('status', 'chatgpt-codex-connector', iso(fx.now()), body, { authorIsBot: true });
+  fx.setSnapshot({ ...ci, comments: [statusComment] });
+  const quiet = await fx.run(['--json'], { CINDY_PR_TRACE: '1' });
+  assert.equal(quiet.json().reason, 'bare-approval-waiting-ci');
+  const trace = fs.readFileSync(fx.stateFile() + '.trace.jsonl', 'utf8');
+  const record = JSON.parse(trace.trimEnd().split('\n').at(-1));
+  assert.equal(record.replayable, false);
+  assert.equal(record.omitted, 'review-summary-redacted');
+  assert.equal(record.snapshot.comments[0].body, 'redacted');
+  assert.ok(!trace.includes('Codex Review Summary'));
+
+  fx.advance(1);
+  fx.setSnapshot({ ...ci, comments: [{ ...statusComment, updatedAt: iso(fx.now()), body: body + '\nPlease add bounds checks.' }] });
+  const substantive = await fx.run(['--json']);
+  assert.equal(substantive.code, 0);
+  assert.match(substantive.json().report, /chatgpt-codex-connector/);
+});
+
+test('a sibling base hint buys one probe and transient UNKNOWN gets a bounded conflict recheck', async t => {
+  const fx = createFixture(t);
+  const probe = { status: 'OPEN false MERGEABLE aaa1111', remarks: 'none', base: 'old' };
+  fx.setSnapshot(snap({ probe, baseCommitOid: 'old' }));
+  await fx.run();
+  await fx.run(['--ack']);
+  fx.advance(1);
+  fx.writeRepoState({ baseHint: { name: 'main', oid: 'next', at: fx.now() } });
+  fx.setProbe({ ...probe, base: 'next', status: 'OPEN false UNKNOWN aaa1111' });
+  const tick = () => fx.run(['--pacing', '--json'], { CINDY_PR_WEBHOOK_HEALTHY: '1' });
+  assert.equal((await tick()).json().nextCheckAt, fx.now() + MIN);
+  const calls = fx.probeRuns();
+  await tick();
+  assert.equal(fx.probeRuns(), calls);
+  fx.advance(1);
+  fx.setProbe({ ...probe, base: 'next', status: 'OPEN false CONFLICTING aaa1111' });
+  fx.setSnapshot(snap({ baseCommitOid: 'next', mergeable: false, mergeStateStatus: 'DIRTY' }));
+  assert.match((await tick()).json().detail, /conflicting/);
+  assert.equal(fx.readState().mergeRetry, undefined);
+});
+
+test('bound linked worktree: stable ahead, active edits, merge/rebase, registered clearance and scope', async t => {
+  const fx = createFixture(t);
+  const root = fs.realpathSync(fx.root);
+  const work = path.join(root, 'task');
+  const git = (cwd, ...args) => {
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8',
+      env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, 'no-config'), GIT_CONFIG_NOSYSTEM: '1' } });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  git(root, 'init', '-b', 'main');
+  git(root, 'config', 'user.name', 'Example');
+  git(root, 'config', 'user.email', 'dev@example.test');
+  git(root, 'remote', 'add', 'origin', 'https://github.com/acme/widgets.git');
+  const commit = (dir, value) => {
+    fs.writeFileSync(path.join(dir, 'f'), value);
+    git(dir, 'add', 'f');
+    git(dir, 'commit', '-m', value);
+  };
+  commit(root, 'base');
+  const head = git(root, 'rev-parse', 'HEAD');
+  git(root, 'worktree', 'add', '-b', 'topic', work);
+  const remote = snap({ headRefName: 'topic', latestCommitOid: head, author: 'me', sameRepoHead: true });
+  fx.setSnapshot(remote);
+  fx.setTrigger({ firstScheduleId: 'own' });
+  await fx.run();
+  const bind = (...args) => spawnSync(process.execPath,
+    [gatePath, PR_URL, '--state-dir', path.dirname(fx.stateFile()), '--bind-worktree', ...args],
+    { cwd: work, encoding: 'utf8' });
+  const bound = bind('--ack');
+  assert.equal(bound.status, 0, bound.stderr);
+  fx.setTrigger({ scheduleId: 'own', webhookHealthy: true });
+  const calls = fx.snapshotRuns() + fx.probeRuns();
+  const quiet = await fx.run(['--json', '--pacing']);
+  assert.equal(quiet.json().nextCheckAt, fx.now() + 15 * MIN);
+  assert.equal(fx.snapshotRuns() + fx.probeRuns(), calls);
+  commit(work, 'mine');
+  fx.setTrigger({ scheduleId: 'other' });
+  await fx.run();
+  assert.equal(fx.readState().local.sample, undefined);
+  fx.setTrigger({ scheduleId: 'own' });
+  const tick = async () => { fx.advance(16); return fx.run(['--json']); };
+  assert.equal((await tick()).code, 2);
+  fs.writeFileSync(path.join(work, 'f'), 'in progress');
+  assert.equal((await tick()).code, 2);
+  fs.writeFileSync(path.join(work, 'f'), 'mine');
+  assert.equal((await tick()).code, 2);
+  const index = path.join(fx.readState().local.dir, 'index');
+  const before = fs.readFileSync(index);
+  assert.match((await tick()).json().report, /ahead of the PR/);
+  assert.deepEqual(fs.readFileSync(index), before);
+  await fx.run(['--resume', 'Handled']);
+  assert.equal((await tick()).code, 2);
+  commit(root, 'theirs');
+  for (const op of ['merge', 'rebase']) {
+    assert.equal(spawnSync('git', [op, 'main'], { cwd: work }).status, 1);
+    assert.equal((await tick()).code, 2);
+    // A conflict edit without staging must restart the quiet window.
+    fs.utimesSync(path.join(work, 'f'), new Date(T0), new Date(T0));
+    assert.equal((await tick()).code, 2);
+    assert.match((await tick()).json().report, new RegExp(op + ' still has conflicts'));
+    git(work, op, '--abort');
+    await fx.run(['--resume', 'Inspected']);
+  }
+  const plan = fx.writeWait(waitPlan(remote, { checks: [], threads: [], worktree: true, afterMinutes: 90 }));
+  assert.equal(bind('--wait', plan).status, 0);
+  git(work, 'reset', '--hard', head);
+  assert.equal((await tick()).code, 2);
+  assert.match((await tick()).json().report, /clean and synced/);
+  await fx.run(['--resume', 'Confirmed clear']);
+  git(work, 'config', 'user.email', 'other@example.test');
+  commit(work, 'not mine');
+  git(work, 'config', 'user.email', 'dev@example.test');
+  for (let i = 0; i < 2; i++) assert.equal((await tick()).code, 2);
+  git(work, 'reset', '--hard', head);
+  commit(work, 'published');
+  const published = git(work, 'rev-parse', 'HEAD');
+  fx.setSnapshot({ ...remote, latestCommitOid: published });
+  await tick();
+  await fx.run(['--resume', 'Confirmed published HEAD']);
+  git(work, 'commit', '--amend', '-m', 'Local amendment');
+  assert.equal((await tick()).code, 2);
+  assert.match((await tick()).json().report, /local commits diverged from the PR/);
+  await fx.run(['--resume', 'Inspected diverged history']);
+  fx.setSnapshot({ ...remote, latestCommitOid: 'a'.repeat(40) });
+  await tick();
+  await fx.run(['--resume', 'Observed new remote head']);
+  for (let i = 0; i < 2; i++) assert.equal((await tick()).code, 2, 'missing remote object proves nothing');
+  git(work, 'switch', '-c', 'other');
+  assert.equal(bind('--resume', 'wrong branch').status, 1);
+  assert.ok(!fs.readFileSync(fx.stateFile() + '.trace.jsonl', 'utf8').includes(work));
+});
+
+test('probe timeout/dns/network short-circuits without spawning full snapshot and respects --max-snapshot-failures', async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-probe-net-shortcircuit-'));
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  let clock = Date.parse('2026-12-15T03:56:00Z');
+  let probeCalls = 0;
+  let snapshotCalls = 0;
+  const probeBaseline = { status: 'OPEN false MERGEABLE aaa1111  SUCCESS:1 ', remarks: '0 0 0 0', base: 'base-1' };
+  const initial = snap({
+    latestCommitOid: 'aaa1111',
+    baseCommitOid: 'base-1',
+    verdict: 'READY',
+    blockers: [],
+    checks: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS', required: true }],
+    probe: probeBaseline,
+  });
+
+  const invoke = async (overrides = {}) => {
+    let stdout = '';
+    const code = await runGate(
+      ['https://github.com/acme/game/pull/19598', '--state-dir', stateDir, '--json'],
+      {
+        now: () => clock,
+        readTrigger: async () => null,
+        out: (s) => { stdout += s; },
+        runProbe: async () => {
+          probeCalls += 1;
+          return { code: 1, stdout: '', stderr: '[pr-snapshot] gh api graphql timed out after 25000ms\n' };
+        },
+        runSnapshot: async () => {
+          snapshotCalls += 1;
+          return { code: 0, stdout: JSON.stringify(initial), stderr: '' };
+        },
+        ...overrides,
+      },
+    );
+    return { code, stdout, json: stdout.trim().startsWith('{') ? JSON.parse(stdout) : null };
+  };
+
+  // Seed initial state (full read + ack so subsequent ticks use --probe).
+  const seeded = await invoke({
+    runProbe: async () => ({ code: 0, stdout: JSON.stringify(probeBaseline), stderr: '' }),
+  });
+  assert.equal(seeded.code, 0);
+  assert.equal(snapshotCalls, 1);
+  const ackCode = await runGate(['https://github.com/acme/game/pull/19598', '--state-dir', stateDir, '--ack'], {
+    now: () => clock,
+    readTrigger: async () => null,
+    out: () => {},
+  });
+  assert.equal(ackCode, 0);
+
+  // 1. Timeout, DNS, and network probe failures each short-circuit without spawning a redundant full snapshot.
+  for (const [kind, stderr] of [
+    ['timeout', '[pr-snapshot] gh api graphql timed out after 25000ms\n'],
+    ['dns', 'Post "https://api.github.com/graphql": dial tcp: lookup api.github.com: no such host\n'],
+    ['network', 'Post "https://api.github.com/graphql": dial tcp 4.237.22.34:443: connect: no route to host\n'],
+  ]) {
+    const subDir = fs.mkdtempSync(path.join(os.tmpdir(), `pr-probe-shortcircuit-${kind}-`));
+    t.after(() => fs.rmSync(subDir, { recursive: true, force: true }));
+    let subProbeCalls = 0;
+    let subSnapshotCalls = 0;
+    let subClock = clock;
+    const subInvoke = async (overrides = {}) => {
+      let stdout = '';
+      const code = await runGate(
+        ['https://github.com/acme/game/pull/19598', '--state-dir', subDir, '--json'],
+        {
+          now: () => subClock,
+          readTrigger: async () => null,
+          out: (s) => { stdout += s; },
+          runProbe: async () => {
+            subProbeCalls += 1;
+            return { code: 1, stdout: '', stderr };
+          },
+          runSnapshot: async () => {
+            subSnapshotCalls += 1;
+            return { code: 0, stdout: JSON.stringify(initial), stderr: '' };
+          },
+          ...overrides,
+        },
+      );
+      return { code, stdout, json: stdout.trim().startsWith('{') ? JSON.parse(stdout) : null };
+    };
+    const subSeeded = await subInvoke({
+      runProbe: async () => ({ code: 0, stdout: JSON.stringify(probeBaseline), stderr: '' }),
+    });
+    assert.equal(subSeeded.code, 0);
+    assert.equal(await runGate(['https://github.com/acme/game/pull/19598', '--state-dir', subDir, '--ack'], {
+      now: () => subClock,
+      readTrigger: async () => null,
+      out: () => {},
+    }), 0);
+    subClock += 5 * MIN;
+    const failed = await subInvoke();
+    assert.equal(failed.code, 2, `${kind}: first failure must silently skip`);
+    assert.equal(failed.json.reason, 'snapshot-failed');
+    assert.match(failed.json.detail, /failures=1\/3/);
+    assert.equal(subProbeCalls, 1);
+    assert.equal(subSnapshotCalls, 1, `${kind}: probe failure must not spawn a redundant full snapshot`);
+  }
+
+  // 2. Across consecutive outage ticks: tick 1 short-circuits on probe timeout (1/3),
+  // recovery ticks 2 & 3 fail on snapshot (2/3 silent, 3/3 blocks).
+  clock += 5 * MIN;
+  const fail1 = await invoke();
+  assert.equal(fail1.code, 2);
+  assert.equal(fail1.json.reason, 'snapshot-failed');
+  assert.match(fail1.json.detail, /failures=1\/3/);
+  assert.equal(probeCalls, 1);
+  assert.equal(snapshotCalls, 1, 'probe timeout must not spawn a redundant full snapshot');
+
+  clock += 5 * MIN;
+  const fail2 = await invoke({
+    runSnapshot: async () => {
+      snapshotCalls += 1;
+      return { code: 2, stdout: '', stderr: '[pr-snapshot] gh api repos/acme/game/pulls/19598 timed out after 25000ms\n' };
+    },
+  });
+  assert.equal(fail2.code, 2);
+  assert.equal(fail2.json.reason, 'snapshot-failed');
+  assert.match(fail2.json.detail, /failures=2\/3/);
+  assert.equal(snapshotCalls, 2);
+
+  clock += 5 * MIN;
+  const fail3 = await invoke({
+    runSnapshot: async () => {
+      snapshotCalls += 1;
+      return { code: 2, stdout: '', stderr: '[pr-snapshot] gh api repos/acme/game/pulls/19598 timed out after 25000ms\n' };
+    },
+  });
+  assert.equal(fail3.code, 1);
+  assert.match(fail3.stdout, /CINDY_PR_CHECK_DIAGNOSIS.*"kind":"timeout"/);
+  assert.equal(snapshotCalls, 3);
+
+  // 3. After recovery, unknown probe failure (e.g. empty stderr) still falls through to full snapshot.
+  clock += 35 * MIN;
+  const recovered = await invoke();
+  assert.equal(recovered.code, 2);
+  assert.equal(snapshotCalls, 4);
+
+  clock += 5 * MIN;
+  const fallback = await invoke({
+    runProbe: async () => {
+      probeCalls += 1;
+      return { code: 1, stdout: '', stderr: '' };
+    },
+  });
+  assert.equal(fallback.code, 2);
+  assert.equal(snapshotCalls, 5, 'unknown probe failure must still fall back to full snapshot');
+});
+
+test('hung snapshot and probe child scripts are killed by bounded timeouts and enter transient tolerance', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-gate-child-timeout-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stateDir = path.join(dir, 'state');
+  const stubSnapshot = path.join(dir, 'hang-snapshot.mjs');
+  fs.writeFileSync(stubSnapshot, 'setTimeout(() => {}, 60_000);\n');
+
+  // 1. Triggered run exercises runSnapshot's CINDY_PR_SNAPSHOT_TIMEOUT_MS directly.
+  let stdout = '';
+  let started = Date.now();
+  const snapCode = await runGate(
+    ['https://github.com/acme/game/pull/19598', '--state-dir', stateDir, '--snapshot', stubSnapshot, '--triggered', '--json'],
+    {
+      env: { ...process.env, CINDY_PR_SNAPSHOT_TIMEOUT_MS: '600' },
+      readTrigger: async () => null,
+      out: (s) => { stdout += s; },
+    },
+  );
+  let elapsedMs = Date.now() - started;
+  assert.equal(snapCode, 2, 'first snapshot timeout should silently skip within max-snapshot-failures=3');
+  assert.ok(elapsedMs < 5_000, `expected bounded snapshot timeout, took ${elapsedMs}ms`);
+  let parsed = JSON.parse(stdout);
+  assert.equal(parsed.reason, 'snapshot-failed');
+  assert.match(parsed.detail, /Connection to GitHub timed out; snapshotExit=1 failures=1\/3/);
+
+  // 2. Non-triggered run on fresh state exercises runProbe's CINDY_PR_PROBE_TIMEOUT_MS and short-circuits before runSnapshot.
+  const probeStateDir = path.join(dir, 'probe-state');
+  stdout = '';
+  started = Date.now();
+  const probeCode = await runGate(
+    ['https://github.com/acme/game/pull/19598', '--state-dir', probeStateDir, '--snapshot', stubSnapshot, '--json'],
+    {
+      env: { ...process.env, CINDY_PR_PROBE_TIMEOUT_MS: '600', CINDY_PR_SNAPSHOT_TIMEOUT_MS: '60000' },
+      readTrigger: async () => null,
+      out: (s) => { stdout += s; },
+    },
+  );
+  elapsedMs = Date.now() - started;
+  assert.equal(probeCode, 2, 'probe timeout should silently skip within max-snapshot-failures=3');
+  assert.ok(elapsedMs < 5_000, `expected bounded probe timeout without falling through to snapshot, took ${elapsedMs}ms`);
+  parsed = JSON.parse(stdout);
+  assert.equal(parsed.reason, 'snapshot-failed');
+  assert.match(parsed.detail, /Connection to GitHub timed out; snapshotExit=1 failures=1\/3/);
 });

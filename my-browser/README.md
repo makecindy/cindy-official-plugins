@@ -665,6 +665,10 @@ Verification: Node unit tests cover the retry after a frame-not-ready failure wh
 
 
 
+## 0.4.77 Chrome toolbar icon
+
+The transparent icon switches between a light silhouette for dark mode and a dark silhouette for light mode. If your Chrome theme differs from the reported color scheme, right-click Cindy in the toolbar and choose **Toolbar icon** → **Light icon** or **Dark icon**. Chrome remembers your choice. Choose **Automatic** to follow the color scheme again.
+
 ## Chat with the current webpage
 
 Click the extension icon (or press Alt+Shift+C) to open Chrome's native side panel and ask about the page you are on. Each send reads the visible page text (up to 18,000 characters, never form inputs); a partial excerpt is noted. Chats are separate per page, and switching pages cancels pending work.

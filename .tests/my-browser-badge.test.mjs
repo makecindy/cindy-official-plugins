@@ -97,17 +97,63 @@ test('an update injects the new content script into pages that are already open'
   assert.deepEqual(injected,[],'browser updates do not re-inject');
 });
 
-test('the toolbar icon follows the light or dark appearance reported by pages',async()=>{
-  const noop={addListener(){}};const listeners=[],icons=[];
-  const chrome={runtime:{id:'fixture',getManifest:()=>({version:'0.4.40'}),onStartup:noop,onInstalled:noop,onMessage:{addListener:fn=>listeners.push(fn)}},
-    storage:{local:{get:async()=>({clientId:'fixture'}),set:async()=>{}},session:{get:async()=>({}),set:async()=>{}}},
-    tabs:{onRemoved:noop,onActivated:noop,onUpdated:noop},alarms:{create(){},onAlarm:noop},
-    action:{async setBadgeText(){},async setBadgeBackgroundColor(){},async setIcon({path}){icons.push(path[16]);}}};
-  vm.runInNewContext(source.replace(/\nchain\(\);\s*$/,''),{chrome,MyBrowserNetwork:{create:()=>({})},navigator:{userAgent:'Chrome'},URL,crypto:globalThis.crypto,setTimeout,clearTimeout});
-  const send=(m,id='fixture')=>{for(const fn of listeners)fn(m,{id},()=>{});};
-  send({type:'cindy-color-scheme',dark:false});send({type:'cindy-color-scheme',dark:true});send({type:'cindy-color-scheme',dark:true});
-  send({type:'cindy-color-scheme',dark:'yes'});send({type:'cindy-color-scheme',dark:false},'other-extension');
-  assert.deepEqual(icons,['icons/action-light-16.png','icons/action-dark-16.png'],'first report applies, repeats and invalid or foreign messages do not');
+test('the toolbar packages both transparent icon sets at each supported scale',()=>{
+  const root=new URL('../my-browser/extension/',import.meta.url);
+  const manifest=JSON.parse(fs.readFileSync(new URL('manifest.json',root),'utf8'));
+  for(const size of [16,24,32]){
+    assert.equal(manifest.action.default_icon[size],'icons/action-light-'+size+'.png');
+    for(const scheme of ['light','dark']){
+      const png=fs.readFileSync(new URL('icons/action-'+scheme+'-'+size+'.png',root));
+      assert.equal(png.readUInt32BE(16),size);
+      assert.equal(png.readUInt32BE(20),size);
+    }
+  }
+});
+
+function toolbarHarness(saved={}){
+  const noop={addListener(){}},listeners=[],menus=[],icons=[],installed=[],tabMessages=[];
+  let click;
+  const chrome={runtime:{id:'fixture',getManifest:()=>({version:'0.4.77'}),onStartup:noop,onInstalled:{addListener:fn=>installed.push(fn)},onMessage:{addListener:fn=>listeners.push(fn)}},
+    storage:{local:{get:async()=>({clientId:'fixture',...saved}),set:async data=>Object.assign(saved,data)},session:{get:async()=>({}),set:async()=>{}}},
+    tabs:{onRemoved:noop,onActivated:noop,onUpdated:noop,sendMessage:async(id,message)=>tabMessages.push(message)},
+    alarms:{create(){},onAlarm:noop},i18n:{getUILanguage:()=>'zh-CN'},
+    contextMenus:{removeAll:fn=>fn(),create:menu=>menus.push(menu),onClicked:{addListener:fn=>{click=fn;}}},
+    action:{async setBadgeText(){},async setBadgeBackgroundColor(){},async setIcon({path}){icons.push({...path});}}};
+  const ctx={chrome,MyBrowserNetwork:{create:()=>({})},navigator:{userAgent:'Chrome'},URL,crypto:globalThis.crypto,setTimeout,clearTimeout};
+  vm.runInNewContext(source.replace(/\nchain\(\);\s*$/,'')+'\nglobalThis.flushed=()=>iconUpdates;',ctx);
+  const send=(dark,extra={})=>{
+    for(const fn of listeners)fn({type:'cindy-color-scheme',dark},{id:'fixture',tab:{active:true},frameId:0,...extra},()=>{});
+  };
+  return {menus,icons,send,tabMessages,flushed:ctx.flushed,install:()=>installed.at(-1)(),select:mode=>click({menuItemId:'cindy-toolbar-icon-'+mode},{id:1})};
+}
+
+test('auto contrasts the preferred scheme, ignoring hidden tabs, frames, invalid and duplicate reports',async()=>{
+  const h=toolbarHarness();
+  h.send(false);h.send(true);h.send(true);h.send(false,{tab:{active:false}});
+  h.send('yes');h.send(false,{id:'other-extension'});h.send(false,{frameId:2});
+  await h.flushed();
+  assert.deepEqual(h.icons.map(p=>p[16]),['icons/action-light-16.png','icons/action-dark-16.png']);
+  assert.deepEqual(h.icons.at(-1),{16:'icons/action-dark-16.png',24:'icons/action-dark-24.png',32:'icons/action-dark-32.png'});
+  h.send(false);await h.flushed();
+  assert.equal(h.icons.at(-1)[16],'icons/action-light-16.png');
+});
+
+test('pinned color survives reports and worker restarts and automatic mode uses the current preference',async()=>{
+  const saved={},h=toolbarHarness(saved);
+  h.install();await h.flushed();
+  assert.deepEqual(h.menus.filter(m=>m.type==='radio').map(m=>[m.title,m.checked,m.contexts[0]]),[
+    ['自动',true,'action'],['浅色图标',false,'action'],['深色图标',false,'action']]);
+  h.select('light');h.send(true);h.send(false);await h.flushed();
+  assert.deepEqual(h.tabMessages,[]);
+  assert.equal(h.icons.at(-1)[16],'icons/action-dark-16.png');
+  const restarted=toolbarHarness(saved);
+  restarted.install();await restarted.flushed();
+  assert.equal(restarted.menus.find(m=>m.checked).title,'浅色图标');
+  assert.equal(restarted.icons[0][16],'icons/action-dark-16.png');
+  restarted.select('dark');restarted.send(true);await restarted.flushed();
+  assert.equal(restarted.icons.at(-1)[16],'icons/action-light-16.png');
+  restarted.select('auto');await restarted.flushed();
+  assert.equal(restarted.icons.at(-1)[16],'icons/action-dark-16.png');
 });
 
 // The real request entry must bind sidepanel questions to the captured document.

@@ -7,7 +7,7 @@
  * agy-acp.js.
  */
 
-const { ACP_ARGS, killTree, resolveAgy, spawnAgy } = require('./resolve-agy.js');
+const { ACP_ARGS, createIsolatedCwd, killTree, resolveAgy, spawnAgy } = require('./resolve-agy.js');
 
 const REQUEST_TIMEOUT_MS = 45_000;
 const STOP_GRACE_MS = 3_000;
@@ -98,7 +98,28 @@ function connect(child) {
 async function openAgy(options) {
   const agyPath = resolveAgy(options);
   if (!agyPath) return null;
-  const child = spawnAgy(agyPath, ACP_ARGS, options);
+  const isolatedCwd = options && typeof options.cwd === 'string' && options.cwd
+    ? null
+    : createIsolatedCwd('cindy-agy-client-');
+  const spawnOptions = isolatedCwd ? { ...options, cwd: isolatedCwd.dir } : options;
+  let child;
+  try {
+    child = spawnAgy(agyPath, ACP_ARGS, spawnOptions);
+  } catch (error) {
+    isolatedCwd?.dispose();
+    throw error;
+  }
+  const cleanupCwd = () => {
+    process.removeListener('exit', cleanupCwd);
+    isolatedCwd?.dispose();
+  };
+  if (isolatedCwd) {
+    process.once('exit', cleanupCwd);
+    child.once('close', cleanupCwd);
+    child.once('error', () => {
+      if (child.pid === undefined) cleanupCwd();
+    });
+  }
   if (options && typeof options.onSpawn === 'function') options.onSpawn(child);
   child.stderr.resume();
   const call = connect(child);

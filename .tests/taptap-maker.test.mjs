@@ -656,7 +656,7 @@ test('account commands retain their existing output limit', async () => {
 test('manifest、手动安装策略和官方 Runtime 版本保持一致', () => {
   assert.equal(manifest.id, 'taptap-maker');
   assert.equal(manifest.author, 'Cindy');
-  assert.equal(manifest.version, '2.1.33');
+  assert.equal(manifest.version, '2.1.36');
   assert.equal(manifest.minCindyVersion, '0.1.64');
   assert.match(
     manifest.tools.find((tool) => tool.name === 'maker_build').description,
@@ -703,7 +703,7 @@ test('manifest、手动安装策略和官方 Runtime 版本保持一致', () => 
   assert.match(consoleTool.description, /不自动构建、提交或安装游戏运行环境/);
   assert.deepEqual(provisioning.ghosts['taptap-maker'], { audience: { emails: [] } });
   assert.equal(vendorPackage.name, '@taptap/maker');
-  assert.equal(vendorPackage.version, '0.0.43');
+  assert.equal(vendorPackage.version, '0.0.46');
   assert.match(makerMcpSource, /TAPTAP_MAKER_DISTRIBUTION = 'cindy_plugin'/);
   assert.match(makerChildSource, /TAPTAP_MAKER_DISTRIBUTION = 'cindy_plugin'/);
   const statusTool = manifest.tools.find((tool) => tool.name === 'maker_status');
@@ -1852,6 +1852,46 @@ test('Maker 明确要求恢复身份时会自动创建身份并重试原调用�
     'get_debug_feedbacks',
   ]);
   assert.equal(result.result.content[0].text, 'feedbacks');
+});
+
+test('长任务等待回执超时按执行状态未知返回，不重试也不当作普通失败（#5854）', async () => {
+  const calledTools = [];
+  const harness = createMainHarness(async (request) => {
+    if (request.method === 'cindy/tools-list') {
+      return { ok: true, result: { tools: [{ name: 'create_video_task' }] } };
+    }
+    calledTools.push(request.params.name);
+    return { ok: false, errorCode: 'TIMEOUT', message: 'Node 请求 tools/call 等待超时' };
+  });
+
+  const result = await harness.call('maker_call_tool', {
+    name: 'create_video_task',
+    args: { model: '2.0', mode: 'first_frame' },
+    session_context: { workdir_is_local: true, workdir: '/tmp/trusted-maker' },
+  });
+
+  assert.deepEqual(calledTools, ['create_video_task']);
+  assert.equal(result.ok, true);
+  assert.equal(result.result.isError, true);
+  assert.equal(result.result.structuredContent.execution_state, 'unknown');
+  assert.equal(result.result.structuredContent.automatic_retry, false);
+  assert.match(result.result.content[0].text, /执行结果不确定/);
+  assert.match(result.result.content[0].text, /未拿到结果或任务编号/);
+  assert.doesNotMatch(JSON.stringify(result.result), /task_id/);
+});
+
+test('短请求超时仍按原失败返回，不标记执行状态未知', async () => {
+  const harness = createMainHarness(async () => (
+    { ok: false, errorCode: 'TIMEOUT', message: 'Node 请求 tools/call 等待超时' }
+  ));
+
+  const result = await harness.call('maker_status', {
+    session_context: { workdir_is_local: true, workdir: '/tmp/trusted-maker' },
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.message, 'Node 请求 tools/call 等待超时');
+  assert.equal(result.execution_state, undefined);
 });
 
 test('执行状态未知的动态工具不会触发身份恢复自动重试', async () => {
@@ -3385,14 +3425,15 @@ test('识图恢复不因超限、未知或查询失败删除原 pendingId', asyn
       new Script(makerBundleFunction('createUiRecognitionUiWithHost')).runInContext(context);
       const node = { id: 'cut', uiRecognition: { pendingId: 'original-request' } };
       const document = { id: 'canvas', nodes: [node] };
-      const ui = context.createUiRecognitionUiWithHost({ current: () => document, store: {
+      const ui = context.createUiRecognitionUiWithHost({ current: () => document, remember() {}, changed() {}, save: async () => true, store: {
         recognitionStatus: async () => {
           if (status === 'lookup-failed') throw new Error('disconnected');
-          return { status, executionState: 'unknown' };
+          return { status, executionState: 'unknown', ...(status === 'unknown' ? { error: '仍在执行' } : {}) };
         },
       } });
-      assert.equal(await ui.recoverForRetry('cut', force), status === 'succeeded' ? 'released'
-        : ['pending', 'running'].includes(status) && !force ? 'waiting' : 'blocked');
+      const waiting = ['pending', 'running'].includes(status);
+      const expected = ['unknown', 'lookup-failed', 'failed'].includes(status) ? (status === 'failed' ? 'blocked' : 'blocked') : status === 'succeeded' ? 'released' : waiting && !force ? 'waiting' : waiting ? 'blocked' : 'released';
+      assert.equal(await ui.recoverForRetry('cut', force), expected, [status, force].join('/'));
       assert.equal(node.uiRecognition.pendingId, 'original-request');
     }
   }

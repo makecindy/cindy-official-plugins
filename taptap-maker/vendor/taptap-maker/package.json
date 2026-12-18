@@ -1,6 +1,6 @@
 {
   "name": "@taptap/maker",
-  "version": "0.0.43",
+  "version": "0.0.46",
   "type": "module",
   "description": "TapTap Maker local development CLI and MCP server",
   "main": "dist/maker.js",
@@ -17,6 +17,8 @@
     "skills/maker-ui-workflow/",
     "skills/maker-ui-bbox-workflow/",
     "skills/maker-scene-furniture-workflow/",
+    "skills/maker-sprite-stack-workflow/",
+    "skills/maker-hd2d-scene-workflow/",
     "skills/lua-ui-to-json/",
     "skills/maker-project-check/",
     "skills/taptap-maker-local/",

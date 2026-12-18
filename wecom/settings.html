@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --ok-fg: var(--status-success, light-dark(#157347, #5ec98f));
+    --ok-bg: color-mix(in srgb, var(--ok-fg) 10%, transparent);
+    --ok-bd: color-mix(in srgb, var(--ok-fg) 26%, transparent);
+    --warn-fg: light-dark(#9a5b13, #f0b45a);
+    --warn-bg: color-mix(in srgb, var(--warn-fg) 11%, transparent);
+    --warn-bd: color-mix(in srgb, var(--warn-fg) 28%, transparent);
+    --err-fg: var(--error-fg, light-dark(#b53333, #f28b82));
+    --err-bg: var(--error-bg, color-mix(in srgb, var(--err-fg) 10%, transparent));
+    --err-bd: var(--error-border, color-mix(in srgb, var(--err-fg) 28%, transparent));
+  }
+  * { box-sizing: border-box; margin: 0; }
+  [hidden] { display: none !important; }
+  body {
+    padding: 2px 0 4px;
+    color: var(--text-primary, #1a1a1a);
+    font: 13px/1.5 Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  ::selection { background: var(--accent-soft, color-mix(in srgb, var(--text-primary, #1a1a1a) 16%, transparent)); }
+  :focus-visible { outline: 2px solid var(--focus-ring, #417cdd); outline-offset: 2px; }
+
+  .card {
+    border: 1px solid var(--border-default, #e4e4e0);
+    border-radius: 12px;
+    background: var(--surface-elevated, #ffffff);
+    overflow: hidden;
+  }
+  .card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 13px 15px;
+  }
+  .head-main { flex: 1 1 auto; min-width: 0; }
+  .title-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  h2 { font-size: 13px; font-weight: 600; line-height: 1.4; letter-spacing: -0.01em; }
+  .sub { margin-top: 3px; font-size: 12px; line-height: 1.5; color: var(--text-secondary, #5c5c58); }
+  .hint { font-size: 11px; line-height: 1.45; color: var(--text-tertiary, #8a8a86); }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.6;
+    background: var(--surface-chip, #efefec);
+    color: var(--text-secondary, #5c5c58);
+  }
+  .badge .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+  .badge.ok { background: var(--ok-bg); color: var(--ok-fg); }
+  .badge.err { background: var(--err-bg); color: var(--err-fg); }
+  .identity-meta {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text-primary, #1f1f1e);
+    line-height: 1.4;
+    word-break: break-word;
+  }
+
+  .row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 0 0 auto; }
+
+  button {
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    border: 1px solid transparent;
+    background: transparent;
+    transition: background-color var(--motion-fast, 120ms) var(--motion-ease-out, ease-out),
+      border-color var(--motion-fast, 120ms) var(--motion-ease-out, ease-out),
+      opacity var(--motion-fast, 120ms) var(--motion-ease-out, ease-out);
+  }
+  button:disabled { opacity: .48; cursor: default; }
+
+  .primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 30px;
+    padding: 4px 14px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    background: var(--accent-cta-bg, var(--text-primary, #1a1a1a));
+    color: var(--accent-pure-cta-fg, var(--surface-elevated, #ffffff));
+  }
+  .primary:hover:not(:disabled) { opacity: .86; }
+
+  .mini {
+    min-height: 26px;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    border-color: var(--border-default, #e4e4e0);
+    color: var(--text-secondary, #5c5c58);
+  }
+  .mini:hover:not(:disabled) { background: var(--surface-chip, #efefec); color: var(--text-primary, #1a1a1a); }
+  .mini.danger:hover:not(:disabled) { border-color: var(--err-bd); background: var(--err-bg); color: var(--err-fg); }
+
+  /* Same shape as .primary, one step quieter: used when another action on the page comes first. */
+  .secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 30px;
+    padding: 4px 14px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    border-color: var(--border-default, #e4e4e0);
+    color: var(--text-primary, #1a1a1a);
+  }
+  .secondary:hover:not(:disabled) { background: var(--surface-chip, #efefec); }
+
+  .link-btn {
+    padding: 2px 6px;
+    border-radius: 6px;
+    font-size: 12px;
+    color: var(--text-secondary, #5c5c58);
+  }
+  .link-btn:hover:not(:disabled) { background: var(--surface-chip, #efefec); color: var(--text-primary, #1a1a1a); }
+  .link-btn.danger:hover:not(:disabled) { background: var(--err-bg); color: var(--err-fg); }
+
+  .zone { padding: 0 15px 14px; }
+  .zone + .zone,
+  .zone + .footer-row {
+    border-top: 1px solid color-mix(in srgb, var(--border-default, #e4e4e0) 70%, transparent);
+    padding-top: 12px;
+  }
+  .card-head + .zone.setup-body {
+    border-top: 1px solid color-mix(in srgb, var(--border-default, #e4e4e0) 70%, transparent);
+    padding-top: 12px;
+  }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 28px;
+    padding: 3px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 500;
+    border: 1px solid var(--border-default, #e4e4e0);
+    background: var(--surface-chip, #efefec);
+    color: var(--text-secondary, #5c5c58);
+  }
+  .chip svg { width: 13px; height: 13px; flex: none; }
+  .chip .chip-state { font-weight: 400; opacity: .88; }
+  .chip.ok { background: var(--ok-bg); border-color: var(--ok-bd); color: var(--ok-fg); }
+  .chip.warn { background: var(--warn-bg); border-color: var(--warn-bd); color: var(--warn-fg); }
+  .chip.err { background: var(--err-bg); border-color: var(--err-bd); color: var(--err-fg); }
+  .chip:hover:not(:disabled) { filter: brightness(0.96); }
+  .chip[aria-expanded="true"] { box-shadow: 0 0 0 1.5px currentColor; }
+
+  .callout {
+    margin-top: 10px;
+    padding: 9px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--border-default, #e4e4e0);
+    background: var(--surface-chip, #f4f4f1);
+  }
+  .callout.ok { background: var(--ok-bg); border-color: var(--ok-bd); }
+  .callout.warn { background: var(--warn-bg); border-color: var(--warn-bd); }
+  .callout.err { background: var(--err-bg); border-color: var(--err-bd); }
+  .callout-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .callout-head strong { font-size: 12px; font-weight: 600; }
+  .callout.ok .callout-head strong { color: var(--ok-fg); }
+  .callout.warn .callout-head strong { color: var(--warn-fg); }
+  .callout.err .callout-head strong { color: var(--err-fg); }
+  .callout p { margin-top: 3px; font-size: 12px; line-height: 1.5; color: var(--text-primary, #1a1a1a); opacity: .86; }
+  .icon-btn {
+    width: 22px; height: 22px; border-radius: 6px; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 15px; line-height: 1; color: var(--text-secondary, #5c5c58);
+  }
+  .icon-btn:hover { background: color-mix(in srgb, var(--text-primary, #1a1a1a) 10%, transparent); }
+  .footnote { margin-top: 8px; font-size: 11px; color: var(--text-tertiary, #8a8a86); }
+
+  .sub-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+  .sub-label { font-size: 12px; font-weight: 500; color: var(--text-secondary, #5c5c58); }
+  .link-list { list-style: none; padding: 0; border: 1px solid var(--border-default, #e4e4e0); border-radius: 9px; overflow: hidden; }
+  .link-list li {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 11px;
+  }
+  .link-list li + li { border-top: 1px solid color-mix(in srgb, var(--border-default, #e4e4e0) 70%, transparent); }
+  .link-list li span { min-width: 0; }
+  .link-list li strong { font-size: 12px; font-weight: 600; }
+  .link-list li small { display: block; font-size: 11px; color: var(--text-secondary, #5c5c58); }
+
+  .footer-row { padding: 8px 15px 10px; }
+  .toggle-btn {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 2px; border-radius: 6px;
+    font-size: 12px; font-weight: 500;
+    color: var(--text-secondary, #5c5c58);
+  }
+  .toggle-btn:hover { color: var(--text-primary, #1a1a1a); }
+  .toggle-btn .chev { transition: transform var(--motion-fast, 140ms) var(--motion-ease-out, ease-out); flex: none; }
+  .toggle-btn[aria-expanded="true"] .chev { transform: rotate(90deg); }
+
+  .seg {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 999px;
+    background: var(--surface-chip, #efefec);
+    margin-bottom: 12px;
+  }
+  .seg-btn {
+    min-height: 26px;
+    padding: 0 11px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary, #5c5c58);
+    white-space: nowrap;
+  }
+  .seg-btn:hover:not(:disabled) { color: var(--text-primary, #1a1a1a); }
+  .seg-btn[aria-selected="true"] {
+    background: var(--surface-elevated, #ffffff);
+    color: var(--text-primary, #1a1a1a);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--border-default, #e4e4e0) 90%, transparent);
+  }
+
+  .tab-panel { display: grid; gap: 10px; }
+  .fields { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); }
+  .fields.three { margin-top: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); }
+  label { display: grid; gap: 4px; min-width: 0; }
+  label > span { font-size: 12px; font-weight: 500; color: var(--text-secondary, #5c5c58); }
+  input, select, textarea {
+    width: 100%;
+    font: inherit;
+    font-size: 12px;
+    color: var(--text-primary, #1a1a1a);
+    background: var(--surface-elevated, #ffffff);
+    border: 1px solid var(--border-default, #e4e4e0);
+    border-radius: 8px;
+    padding: 6px 10px;
+    min-height: 32px;
+  }
+  textarea { resize: vertical; min-height: 58px; -webkit-text-security: disc; }
+
+  .quiet-details summary {
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--text-secondary, #5c5c58);
+    width: fit-content;
+  }
+  .quiet-details summary:hover { color: var(--text-primary, #1a1a1a); }
+  .quiet-details .hint { display: block; margin-top: 6px; }
+
+  .panel-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+  .panel-actions .hint { flex: 1 1 180px; }
+
+  .qr-box {
+    display: flex;
+    justify-content: center;
+    padding: 12px;
+    border-radius: 10px;
+    background: var(--surface-chip, #f4f4f1);
+  }
+  #office-code {
+    background: #ffffff;
+    display: block;
+    max-width: 100%;
+    height: auto;
+    image-rendering: pixelated;
+    border-radius: 8px;
+  }
+
+  .org-panel {
+    display: grid;
+    gap: 10px;
+    padding: 11px 13px;
+    border-radius: 10px;
+    border: 1px solid var(--border-default, #e4e4e0);
+    background: var(--surface-chip, #f4f4f1);
+  }
+  .org-heading { font-size: 12.5px; font-weight: 600; line-height: 1.4; }
+  .org-row { display: grid; gap: 2px; }
+  .org-row > strong { font-size: 12px; font-weight: 600; }
+  .org-row .sub { margin-top: 0; }
+  .org-row .panel-actions { margin-top: 6px; }
+  .org-row .callout { margin-top: 6px; }
+  .org-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+  .org-line .sub { flex: 1 1 160px; }
+  .org-line .sub:empty { display: none; }
+  .org-line .mini { margin-left: auto; }
+  .other-methods { padding-top: 2px; }
+
+  .feedback { font-size: 12px; color: var(--text-secondary, #5c5c58); }
+  .feedback:empty { display: none; }
+  .card-feedback { padding: 0 15px 12px; }
+</style>
+<script defer src="/locales/ui.js"></script>
+<script defer src="/modules/common.js"></script>
+<script defer src="/modules/mcp-wire.js"></script>
+<script defer src="/modules/mcp-config.js"></script>
+<script defer src="/settings.js"></script>
+</head>
+<body>
+  <section id="office-section" class="card" aria-labelledby="office-heading">
+    <div class="card-head">
+      <div class="head-main">
+        <div class="title-line">
+          <h2 id="office-heading" data-i18n="officeTitle"></h2>
+          <span id="office-badge" class="badge" hidden>
+            <span class="dot" aria-hidden="true"></span>
+            <span id="office-badge-text"></span>
+          </span>
+        </div>
+        <p id="office-identity" class="identity-meta" hidden></p>
+        <p id="office-subtitle" class="sub" role="status"></p>
+      </div>
+      <div id="office-head-actions" class="row-actions" hidden>
+        <button id="office-probe" class="mini" type="button" data-i18n="checkPermissions"></button>
+        <button id="office-disconnect" class="mini danger" type="button" data-i18n="disconnect"></button>
+      </div>
+    </div>
+
+    <div id="org-zone" class="zone" hidden>
+      <div class="org-panel" role="region" aria-labelledby="org-heading">
+        <p id="org-heading" class="org-heading"></p>
+        <div class="org-row">
+          <strong id="org-chat-title"></strong>
+          <div class="org-line">
+            <span id="org-chat-state" class="badge ok" hidden>
+              <span class="dot" aria-hidden="true"></span>
+              <span data-i18n="orgLinked"></span>
+            </span>
+            <p id="org-chat-body" class="sub" role="status"></p>
+            <button id="org-chat-open" class="mini" type="button" data-i18n="orgOpenSettings" hidden></button>
+          </div>
+          <div id="org-link-actions" class="panel-actions" hidden>
+            <button id="org-link" class="primary" type="button" data-i18n="orgLink"></button>
+          </div>
+        </div>
+        <div class="org-row">
+          <strong data-i18n="orgDataTitle"></strong>
+          <p id="org-data-body" class="sub" role="status"></p>
+          <div id="org-warning" class="callout warn" role="alert" hidden>
+            <p data-i18n="orgBotSaved"></p>
+          </div>
+          <div id="org-actions" class="panel-actions" hidden>
+            <button id="org-scan" class="primary" type="button">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M1.5 6V1.5H6m4 0h4.5V6m0 4v4.5H10m-4 0H1.5V10M3 8h10"/>
+              </svg>
+              <span data-i18n="orgScan"></span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="capability-zone" class="zone" hidden>
+      <div id="capability-chips" class="chips" role="list"></div>
+      <div id="capability-detail" class="callout" hidden>
+        <div class="callout-head">
+          <strong id="capability-detail-title"></strong>
+          <button id="capability-detail-close" class="icon-btn" type="button" aria-label="Close">×</button>
+        </div>
+        <p id="capability-detail-body"></p>
+      </div>
+      <p id="capability-footnote" class="footnote" data-i18n="capFootnote" hidden></p>
+    </div>
+
+    <div id="mcp-saved-zone" class="zone" hidden>
+      <div class="sub-head">
+        <span class="sub-label" data-i18n="savedLinksTitle"></span>
+        <button id="mcp-clear" class="link-btn danger" type="button" data-i18n="clear" hidden></button>
+      </div>
+      <ul id="mcp-modules" class="link-list"></ul>
+    </div>
+
+    <div id="setup-toggle-row" class="footer-row" hidden>
+      <button id="setup-toggle" class="toggle-btn" type="button" aria-expanded="false">
+        <svg class="chev" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M6 3.5L10.5 8L6 12.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span id="setup-toggle-label" data-i18n="manageConnection"></span>
+      </button>
+    </div>
+
+    <div id="setup-body" class="zone setup-body">
+      <div id="setup-tabs" class="seg" role="tablist">
+        <button id="tab-bot" class="seg-btn" type="button" role="tab" aria-selected="true" data-tab="bot" data-i18n="tabBot"></button>
+        <button id="tab-link" class="seg-btn" type="button" role="tab" aria-selected="false" data-tab="link" data-i18n="tabLink"></button>
+        <button id="tab-qr" class="seg-btn" type="button" role="tab" aria-selected="false" data-tab="qr" data-i18n="tabQr" hidden></button>
+      </div>
+
+      <div id="panel-bot" class="tab-panel" role="tabpanel">
+        <p class="sub" data-i18n="botIntro"></p>
+        <div class="fields">
+          <label for="bot-id">
+            <span>Bot ID</span>
+            <input id="bot-id" type="text" maxlength="512" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="aib_…">
+          </label>
+          <label for="bot-secret">
+            <span>Secret</span>
+            <input id="bot-secret" type="password" maxlength="512" autocomplete="off" aria-describedby="bot-privacy">
+          </label>
+        </div>
+        <div class="panel-actions">
+          <button id="bot-save" class="primary" type="button" data-i18n="botSave"></button>
+          <small id="bot-privacy" class="hint" data-i18n="botPrivacy"></small>
+        </div>
+        <p id="bot-feedback" class="feedback" role="status"></p>
+      </div>
+
+      <div id="panel-link" class="tab-panel" role="tabpanel" hidden>
+        <p class="sub" data-i18n="mcpIntro"></p>
+        <label for="mcp-config">
+          <span data-i18n="config"></span>
+          <textarea id="mcp-config" rows="2" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="mcp-privacy"></textarea>
+        </label>
+        <details id="mcp-advanced" class="quiet-details">
+          <summary data-i18n="advanced"></summary>
+          <div class="fields three">
+            <label for="mcp-expiry"><span data-i18n="expiry"></span><input id="mcp-expiry" type="datetime-local"></label>
+            <label for="mcp-module"><span data-i18n="module"></span><select id="mcp-module"></select></label>
+            <label for="mcp-token">
+              <span data-i18n="token"></span>
+              <input id="mcp-token" type="password" autocomplete="off" maxlength="4096" aria-describedby="mcp-token-hint">
+            </label>
+          </div>
+          <small id="mcp-token-hint" class="hint" data-i18n="tokenHint"></small>
+        </details>
+        <div class="panel-actions">
+          <button id="mcp-save" class="primary" type="button" data-i18n="save"></button>
+          <small id="mcp-privacy" class="hint" data-i18n="privacy"></small>
+        </div>
+        <p id="mcp-feedback" class="feedback" role="status"></p>
+      </div>
+
+      <div id="panel-qr" class="tab-panel" role="tabpanel" hidden>
+        <p id="office-create-info" class="sub" data-i18n="createInfo"></p>
+        <div id="office-qr" class="qr-box" hidden>
+          <canvas id="office-code" role="img" aria-describedby="office-feedback"></canvas>
+        </div>
+        <div class="panel-actions">
+          <button id="office-connect" class="primary" type="button">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M1.5 6V1.5H6m4 0h4.5V6m0 4v4.5H10m-4 0H1.5V10M3 8h10"/>
+            </svg>
+            <span id="office-label" data-i18n="officeConnect"></span>
+          </button>
+          <button id="office-cancel" class="mini" type="button" data-i18n="qrCancel" hidden></button>
+        </div>
+      </div>
+
+      <div id="other-methods-row" class="other-methods" hidden>
+        <button id="other-methods" class="toggle-btn" type="button" aria-expanded="false" aria-controls="setup-tabs">
+          <svg class="chev" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M6 3.5L10.5 8L6 12.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span data-i18n="otherMethods"></span>
+        </button>
+      </div>
+    </div>
+
+    <p id="office-feedback" class="feedback card-feedback" role="status"></p>
+  </section>
+</body>
+</html>

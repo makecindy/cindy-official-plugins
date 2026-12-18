@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Amap</title>
+<link rel="stylesheet" href="/settings.css">
+<script defer src="/settings.js"></script>
+</head>
+<body>
+  <section class="group">
+    <div class="label-row">
+      <label class="title" for="key" data-i18n="keyLabel"></label>
+      <span class="badge" id="keyBadge" data-i18n="badgeSaved"></span>
+    </div>
+    <p class="hint" data-i18n="keyHint"></p>
+    <div class="input-row">
+      <div class="pill">
+        <input id="key" class="field-input" type="password" autocomplete="off" spellcheck="false" maxlength="128">
+        <button id="toggleEye" class="icon-btn hidden" type="button" data-i18n-title="toggleVisibility" data-i18n-aria-label="toggleVisibility">
+          <svg class="eye-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <svg class="eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+        </button>
+      </div>
+      <div class="actions">
+        <button id="saveKey" class="btn primary" type="button" data-i18n="saveKey" disabled></button>
+        <button id="forget" class="btn" type="button" data-i18n="removeKey" hidden></button>
+      </div>
+    </div>
+    <a id="console" class="console-link" href="https://console.amap.com/dev/key/app" data-i18n="consoleLink"></a>
+    <p id="keyStatus" class="status" role="status" aria-live="polite"></p>
+  </section>
+
+  <section class="group">
+    <div class="label-row">
+      <strong class="title" data-i18n="placesTitle"></strong>
+      <span id="placesCount" class="count"></span>
+    </div>
+    <p class="hint" data-i18n="placesHint"></p>
+    <div id="placesList" class="places-list"></div>
+    <div class="actions places-actions">
+      <button id="addPlace" class="btn" type="button" data-i18n="addPlace" disabled></button>
+      <button id="savePlaces" class="btn primary" type="button" data-i18n="savePlaces" disabled></button>
+      <span id="placesStatus" class="status" role="status" aria-live="polite"></span>
+    </div>
+  </section>
+</body>
+</html>
