@@ -8,7 +8,7 @@
   "whenToUse": "Create, preview, check, publish and manage TapTap Play games, covers, versions, recommendations, comments and stats. Manage TapTap Play review servers as a repository administrator.",
   "version": "0.9.0",
   "author": "zqchris",
-  "releaseNotes": "Choose a cover draft by voice or text, on the card, or in Studio. A decision only applies to the draft you chose.",
+  "releaseNotes": "Review server queries now show how old the result and queue sample are when delivered.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
