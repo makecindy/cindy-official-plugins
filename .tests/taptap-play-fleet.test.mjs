@@ -99,3 +99,28 @@ test('Cindy forwards only the requested preview and trusted conversation context
   assert.equal(calls.length, 1);
   assert.equal(answers.at(-1).result.execution, 'not_executed');
 });
+
+test('status uses a fixed workflow with the fresh request ID only and keeps the result local', async () => {
+  const id = 'a'.repeat(64);
+  let posts = 0, ts = 0;
+  const run = createFleet(async (_, opts) => {
+    const body = JSON.parse(opts.body);
+    posts++;
+    if (body.proof) return Response.json({ id, authorization: 'github-actions', repo: 'untrusted', ref: 'bad' });
+    return Response.json({ execution: 'read', nodes: ['dual-a', 'dual-b'].map(role => ({role, state:'healthy'})) });
+  }, () => ts);
+  const args = { action: 'status', sessionId: 's' };
+  assert.equal((await run({ ...args, request_id: id })).execution, 'not_executed');
+  const start = await run(args);
+  assert.equal(start.review_url, undefined);
+  assert.deepEqual(start.github_status, {
+    owner: 'xindong', repo: 'xd-games', workflow: 'fleet-status.yml', ref: 'main', inputs: { request_id: id },
+  });
+  const read = { ...args, action: 'result', request_id: id };
+  assert.equal((await run({...read, sessionId: 'other'})).execution, 'unknown');
+  assert.equal((await run(read)).execution, 'read');
+  ts = 300001;
+  assert.equal((await run(read)).execution, 'unknown');
+  assert.equal(posts, 2);
+  assert.equal((await run({sessionId:'s',action:'restart',role:'dual-a'})).github_status, undefined);
+});

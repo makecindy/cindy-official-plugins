@@ -86,8 +86,20 @@ function createFleet(fetchImpl = fetch, now = Date.now) {
     const key = randomBytes(32).toString('hex');
     try {
       const proof = createHash('sha256').update(key).digest('hex');
-      const { id } = await post('/requests', { proof, action, role: role || 'both' });
+      const { id, authorization } = await post('/requests', { proof, action, role: role || 'both' });
       if (typeof id !== 'string' || !idPattern.test(id) || records.has(id)) throw Error();
+      if (authorization !== undefined) {
+        if (authorization !== 'github-actions' || action !== 'status') throw Error();
+        records.set(id, { key, sessionId, until: now() + 300000 });
+        // The server selects the protocol only. The repository, ref and workflow are fixed here.
+        return {
+          ok: true, execution: 'pending', request_id: id, expires_in: 300,
+          github_status: {
+            owner: 'xindong', repo: 'xd-games', ref: 'main',
+            workflow: 'fleet-status.yml', inputs: { request_id: id },
+          },
+        };
+      }
       records.set(id, { key, sessionId, until: now() + 40 * 60000 });
       return {
         ok: true,

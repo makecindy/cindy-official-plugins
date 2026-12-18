@@ -248,7 +248,7 @@
       }
     },
     "review_fleet": {
-      "description": "查询审核双机或请求对单台执行预设维护操作。展示链接及核对编号，由仓库管理员本人登录 GitHub 确认，随后在原对话调用 result 查结果。结果未知时禁止重试。",
+      "description": "用已连接的 GitHub 插件查审核双机。返回 github_status 时仅触发本次工作流一次，在原对话调用 result。返回 review_url 时展示链接与核对编号，由本人确认。结果未知时禁止重试。",
       "parameters": {
         "/properties/action": {
           "title": "操作"

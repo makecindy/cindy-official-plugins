@@ -463,7 +463,7 @@
     },
     {
       "name": "review_fleet",
-      "description": "Check the two TapTap Play review nodes or request one fixed maintenance action. GitHub Admin confirmation is required in the browser. Show the review link and check code, then use result in the same conversation. Never retry an unknown outcome.",
+      "description": "Check review status via the connected GitHub plugin. For github_status dispatch the returned workflow once, then call result here. For review_url show the link and check code for personal confirmation. Never repeat an unknown operation.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
