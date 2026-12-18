@@ -3,7 +3,7 @@ import * as __node_fs from 'node:fs';
 import * as __node_path from 'node:path';
 import * as __node_crypto from 'node:crypto';
 
-// ---- server/shared/game-rules.js
+// ---- ../../../../../../../var/folders/m8/hy1190n91dj2gt7hbpdw7m900000gn/T/tmpy0xk_kwp/server/shared/game-rules.js
 const __mod4_game_rules_js = (() => {
 
 /* 全平台唯一的游戏规则参数与基础配置校验：
@@ -34,7 +34,6 @@ const GAME_DESKTOP_INPUTS = Object.freeze([
 const GAME_PLATFORMS = Object.freeze(['mobile', 'desktop']);
 const GAME_ORIENTATIONS = Object.freeze(['portrait', 'landscape', 'any']);
 const GAME_DEFAULT_ORIENTATION = 'portrait';
-const GAME_DEFAULT_IDLE_HANDBACK_MS = 6000;
 
 const GAME_POSTER_RE = /^#[0-9a-fA-F]{6}$/;
 const GAME_MARK_MAX_CHARS = 4;
@@ -90,6 +89,11 @@ const GAME_CONFIG_MAX_BYTES = 64 * 1024;
 const GAME_DEMO_MIN_MS = 3000;
 const GAME_DEMO_MAX_MS = 60000;
 const GAME_DEMO_ENDS = Object.freeze(['fail', 'restart', 'loop']);
+// 接手方式：continue 接着演示这一局玩（默认），fresh 接手时当场开真人的新一局，外壳不转发接手那一下。
+const GAME_TAKEOVERS = Object.freeze(['continue', 'fresh']);
+const GAME_DEFAULT_TAKEOVER = 'continue';
+// 没有演示的游戏（ai: false）没有接手，不能写 takeover。
+const validGameTakeover = (takeover, ai) => takeover === undefined || (ai !== false && GAME_TAKEOVERS.includes(takeover));
 
 // 包体与文件限额：GitHub 仓内游戏与开放发布作品的共享阈值和各自边界集中在此。
 const GAME_SIZE_LIMITS = Object.freeze({
@@ -135,6 +139,7 @@ const GAME_PERF_TIERS = Object.freeze(['smooth', 'ok', 'heavy']);
 // 推荐与仓库高标准门禁（仅用于进入平台推荐 / 推荐后更新评审与仓库第一方/改动游戏 CI；
 // 普通开放发布基础红线阶段保持宽松，不启用下列门禁）。
 const GAME_RECOMMEND_LIMITS = Object.freeze({
+  startup: Object.freeze({ coldMs: 1000, warmMs: 100, gapMs: 250, takeoverMs: 200, inputMs: 200 }),
   weakNet: Object.freeze({
     // Fast 3G / 弱 4G：下行 1.6 Mbps、上行 750 Kbps、RTT 150ms
     downloadBps: Math.round(1.6 * 1000 * 1000 / 8),
@@ -222,16 +227,34 @@ function sanitizeGameFit(raw){
   return Object.keys(out).length ? out : null;
 }
 
+// 同一版本复测取较快一次，读不到首屏或看不出演示变化时不给排序加信号。
+function measuredColdStart(samples){
+  if (!Array.isArray(samples) || !samples.length || samples.some(s =>
+      !finiteIn(s?.coldMs, 0, 120_000) || s.uncertain || s.still)) return undefined;
+  return Math.round(Math.min(...samples.map(s => s.coldMs)));
+}
+
 function sanitizeGamePerf(raw){
   if (!isObj(raw)) return null;
   const out = {};
   const bytes = raw.initialBytes !== undefined ? raw.initialBytes : raw.initialTransferBytes;
   if (finiteIn(bytes, 0, 256 * MiB)) out.initialBytes = Math.round(bytes);
+  if (finiteIn(raw.coldStartMs, 0, 120_000)) out.coldStartMs = Math.round(raw.coldStartMs);
   if (finiteIn(raw.weakNetReadyMs, 0, 120_000)) out.weakNetReadyMs = Math.round(raw.weakNetReadyMs);
   if (finiteIn(raw.lowEndFps, 0, 240)) out.lowEndFps = Math.round(raw.lowEndFps * 10) / 10;
   if (finiteIn(raw.p95FrameMs, 0, 10_000)) out.p95FrameMs = Math.round(raw.p95FrameMs * 10) / 10;
   if (typeof raw.tier === 'string' && GAME_PERF_TIERS.includes(raw.tier)) out.tier = raw.tier;
   return Object.keys(out).length ? out : null;
+}
+
+// 目录和推荐请求只传排序需要的两项。旧客户端可能只带档位，缺的字段从站点目录补齐。
+function feedPerf(raw, fallback){
+  const perf = sanitizeGamePerf(raw);
+  const site = fallback && fallback !== raw ? sanitizeGamePerf(fallback) : null;
+  const tier = perf?.tier ?? site?.tier;
+  const coldStartMs = perf?.coldStartMs ?? site?.coldStartMs;
+  if (!tier && coldStartMs === undefined) return undefined;
+  return { ...(tier ? { tier } : {}), ...(coldStartMs !== undefined ? { coldStartMs } : {}) };
 }
 
 // 严格白名单重建评审画像（fit / perf），供评审单元传输、服务端报告入库与推荐流召回共用，防止不可信 JSON 注入。
@@ -334,10 +357,10 @@ function checkGameInputsAndPlatforms(rawInputs, rawPlatforms, { allowFirstParty 
   return { ok: !issues.length, issues, inputs: inputsOk ? inputs : null, platforms: platformsOk ? platforms : null };
 }
 
-return { MiB, GAME_FIRST_PARTY_INPUTS, GAME_OPEN_INPUTS, GAME_INPUTS, GAME_OPEN_MOBILE_INPUTS, GAME_MOBILE_INPUTS, GAME_DESKTOP_INPUTS, GAME_PLATFORMS, GAME_ORIENTATIONS, GAME_DEFAULT_ORIENTATION, GAME_DEFAULT_IDLE_HANDBACK_MS, GAME_POSTER_RE, GAME_MARK_MAX_CHARS, GAME_TEXT_FORBIDDEN_RE, GAME_WIDE_CHAR_RE, textLocale, GAME_TEXT_WIDTH_SCALE, GAME_TEXT_CHAR_LIMITS, GAME_TEXT_WIDTH_LIMITS, GAME_COVER_MAX_BYTES, GAME_COVER_EXTS, GAME_COVER_TYPES, GAME_COVER_PATH_RE, GAME_CONFIG_MAX_BYTES, GAME_DEMO_MIN_MS, GAME_DEMO_MAX_MS, GAME_DEMO_ENDS, GAME_SIZE_LIMITS, GAME_RUNTIME_LIMITS, GAME_FIT_CLASSES, GAME_PERF_TIERS, GAME_RECOMMEND_LIMITS, classifyGamePerfTier, sanitizeGameFit, sanitizeGamePerf, sanitizeGameProfile, GAME_COMPRESSIBLE_PATH_RE, GAME_COMPRESSIBLE_MIME_RE, gameTextWidth, checkGameTextField, checkGameDisplayText, validGameDemo, normalizeGameDemo, checkGameInputsAndPlatforms };
+return { MiB, GAME_FIRST_PARTY_INPUTS, GAME_OPEN_INPUTS, GAME_INPUTS, GAME_OPEN_MOBILE_INPUTS, GAME_MOBILE_INPUTS, GAME_DESKTOP_INPUTS, GAME_PLATFORMS, GAME_ORIENTATIONS, GAME_DEFAULT_ORIENTATION, GAME_POSTER_RE, GAME_MARK_MAX_CHARS, GAME_TEXT_FORBIDDEN_RE, GAME_WIDE_CHAR_RE, textLocale, GAME_TEXT_WIDTH_SCALE, GAME_TEXT_CHAR_LIMITS, GAME_TEXT_WIDTH_LIMITS, GAME_COVER_MAX_BYTES, GAME_COVER_EXTS, GAME_COVER_TYPES, GAME_COVER_PATH_RE, GAME_CONFIG_MAX_BYTES, GAME_DEMO_MIN_MS, GAME_DEMO_MAX_MS, GAME_DEMO_ENDS, GAME_TAKEOVERS, GAME_DEFAULT_TAKEOVER, validGameTakeover, GAME_SIZE_LIMITS, GAME_RUNTIME_LIMITS, GAME_FIT_CLASSES, GAME_PERF_TIERS, GAME_RECOMMEND_LIMITS, classifyGamePerfTier, sanitizeGameFit, measuredColdStart, sanitizeGamePerf, feedPerf, sanitizeGameProfile, GAME_COMPRESSIBLE_PATH_RE, GAME_COMPRESSIBLE_MIME_RE, gameTextWidth, checkGameTextField, checkGameDisplayText, validGameDemo, normalizeGameDemo, checkGameInputsAndPlatforms };
 })();
 
-// ---- server/shared/open-play.js
+// ---- ../../../../../../../var/folders/m8/hy1190n91dj2gt7hbpdw7m900000gn/T/tmpy0xk_kwp/server/shared/open-play.js
 const __mod3_open_play_js = (() => {
 const { GAME_TEXT_WIDTH_SCALE, checkGameTextField } = __mod4_game_rules_js;
 /* 开放作品的平台能力声明：game.json 里可选的 leaderboards、achievements、multiplayer（兼容 realtime: true）和 nearby。
@@ -612,7 +635,7 @@ function checkedOpenPlay(meta){
 return { OPEN_PLAY_FIELDS, OPEN_PLAY_REFEREE, OPEN_PLAY_PERIODS, OPEN_PLAY_BOARD_UNITS, OPEN_PLAY_ACHIEVEMENT_KINDS, OPEN_PLAY_LIMITS, OPEN_PLAY_TEXT_LIMITS, OPEN_PLAY_ICONS, emptyOpenPlay, hasOpenPlay, openPlayTexts, publicOpenPlay, normalizeOpenPlay, storedOpenPlay, checkedOpenPlay };
 })();
 
-// ---- tools/cli/lib/play-features.mjs
+// ---- ../../../../../../../var/folders/m8/hy1190n91dj2gt7hbpdw7m900000gn/T/tmpy0xk_kwp/tools/cli/lib/play-features.mjs
 const __mod2_play_features_mjs = (() => {
 const { hasOpenPlay } = __mod3_open_play_js;
 /* 命令行里用到的平台能力辅助：能力位、给作者看的一句话、publish / status 的 play。
@@ -657,7 +680,7 @@ function playReport(local, game){
 return { capabilitiesFor, describePlay, PLAY_ELIGIBILITY, playReport };
 })();
 
-// ---- tools/cli/lib/play-dev-host.mjs
+// ---- ../../../../../../../var/folders/m8/hy1190n91dj2gt7hbpdw7m900000gn/T/tmpy0xk_kwp/tools/cli/lib/play-dev-host.mjs
 const __mod1_play_dev_host_mjs = (() => {
 const { capabilitiesFor } = __mod2_play_features_mjs;
 /* taptap-play dev 的本地平台能力模拟：注入预览外壳，按 sdk/xd-play.js 的消息格式回答游戏。
@@ -739,13 +762,93 @@ addEventListener('pagehide',function(){if(bc)chans.forEach(function(c){bc.postMe
 return { devPlayHostScript };
 })();
 
-// ---- tools/cli/lib/files.mjs
+// ---- ../../../../../../../var/folders/m8/hy1190n91dj2gt7hbpdw7m900000gn/T/tmpy0xk_kwp/tools/cli/lib/brief.mjs
+const __mod6_brief_mjs = (() => {
+const fs = __node_fs.default;
+const path = __node_path.default;
+/* 设计简报：写代码之前先回答的几个问题。init 把它放进游戏目录的 DESIGN.md，taptap-play brief 给老项目补上并列出还没回答的。
+ * 它是作者和 AI 自己用的工作文件：留在本机，不发布，内容不检查，发布和推荐都不看它。 */
+
+
+
+const BRIEF_FILE = 'DESIGN.md';
+// 各家编程 AI 默认读的项目说明文件名不一样，都指向同一份 AGENTS.md，规则只写一处。
+const POINTER = `# TapTap Play game
+
+The working guide for this game is AGENTS.md in this folder. Read all of it before designing or writing code, then answer ${BRIEF_FILE}.
+
+@AGENTS.md
+`;
+const GUIDE_POINTERS = Object.freeze({ 'CLAUDE.md': POINTER, 'GEMINI.md': POINTER });
+// 游戏目录最外层这些说明文件只留在本机，从不发布。
+const LOCAL_ONLY_FILES = new Set(['AGENTS.md', BRIEF_FILE, ...Object.keys(GUIDE_POINTERS)]);
+
+const BRIEF_QUESTIONS = Object.freeze([
+  { id: 'demo', title: 'The demo',
+    ask: 'A stranger scrolls to the game and the demo is playing. What moves in the first second, what do they understand within three seconds, and which one moment makes them want to play?' },
+  { id: 'takeover', title: 'Taking over',
+    ask: 'Does the player continue the round the demo was playing ("takeover": "continue", the default) or start a new round at once ("takeover": "fresh" in game.json)? Why does that suit this game?' },
+  { id: 'first-second', title: 'The first second of play',
+    ask: 'Right after the tap: what is on screen, what is the first thing the player does, and how does the game answer it? Nothing should need reading first.' },
+  { id: 'mastery', title: 'What skill changes',
+    ask: 'With the same controls, what does a practiced player notice, plan or risk that a newcomer does not? Name two situations where the best choice differs.' },
+  { id: 'arc', title: 'Minute 5, minute 20, minute 60',
+    ask: 'What is new at each point: a rule, a situation or a goal, not only bigger numbers? Say which of these the first version includes.' },
+  { id: 'return', title: 'Coming back',
+    ask: 'Why open it again tomorrow, and what is waiting from the last visit (progress, an unfinished goal, a personal best)?' },
+  { id: 'look', title: 'Subject and camera',
+    ask: 'What is the one thing the eye rests on, from which camera, and what makes a screenshot recognisable with the title hidden? Real-time 3D with procedural models is the default; say so if 2D serves this idea better.' },
+]);
+
+function briefTemplate(){
+  return `# Design brief
+
+Answer every question before writing code, in the creator's language; two or three sentences each. If the creator gave no idea yet, offer three directions first, each with one line on what the demo shows and how the player takes over, and let them choose. Update this file when the design changes. It stays on this computer and is never published.
+
+${BRIEF_QUESTIONS.map((q, i) => `## ${i + 1}. ${q.title}
+
+${q.ask}
+
+Answer:
+`).join('\n')}`;
+}
+
+// 读回答情况：每个「## N.」小节里「Answer:」后面有字就算答了。问题被作者改写或删掉时，按文件里实际有的小节算。
+function briefStatus(dir){
+  const file = path.join(path.resolve(dir), BRIEF_FILE);
+  if (!fs.existsSync(file)) return { file, exists: false, total: BRIEF_QUESTIONS.length, answered: 0, open: BRIEF_QUESTIONS.map((q, i) => `${i + 1}. ${q.title}`) };
+  const text = fs.readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
+  const sections = text.split(/^## /m).slice(1).filter(s => /^Answer:/mi.test(s));
+  const open = [];
+  for (const s of sections) {
+    const answer = s.slice(s.search(/^Answer:/mi)).replace(/^Answer:/i, '').trim();
+    if (!answer) open.push(s.split('\n')[0].trim());
+  }
+  return { file, exists: true, total: sections.length, answered: sections.length - open.length, open };
+}
+
+// 没有就建一份，有就不动。
+function ensureBrief(dir){
+  const root = path.resolve(dir);
+  const file = path.join(root, BRIEF_FILE);
+  const created = !fs.existsSync(file);
+  if (created) fs.writeFileSync(file, briefTemplate());
+  return { created, ...briefStatus(root) };
+}
+
+return { BRIEF_FILE, GUIDE_POINTERS, LOCAL_ONLY_FILES, BRIEF_QUESTIONS, briefTemplate, briefStatus, ensureBrief };
+})();
+
+// ---- ../../../../../../../var/folders/m8/hy1190n91dj2gt7hbpdw7m900000gn/T/tmpy0xk_kwp/tools/cli/lib/files.mjs
 const __mod5_files_mjs = (() => {
 const fs = __node_fs.default;
 const path = __node_path.default;
 const { createHash } = __node_crypto;
+const { LOCAL_ONLY_FILES } = __mod6_brief_mjs;
 /* 列出要推送的文件：跳过以点开头的文件和目录（含 .xd-games.json、.git）、node_modules 以及 .xd-games.json 里 ignore 匹配的路径。
+ * 最外层给 AI 看的说明和设计简报（AGENTS.md、CLAUDE.md、GEMINI.md、DESIGN.md）只留在本机，不管 ignore 怎么写都不发布。
  * 其余文件全部算进清单，类型、路径和大小是否合规由 checkOpenManifest 判断，不在这里悄悄丢掉。 */
+
 
 
 
@@ -808,7 +911,7 @@ function collectFiles(dir, { ignore = [], hash = true } = {}){
       const childRel = rel ? `${rel}/${ent.name}` : ent.name;
       const childAbs = path.join(abs, ent.name);
       if (ent.name.startsWith('.') || ALWAYS_SKIP.has(ent.name)) continue;
-      if (childRel === 'AGENTS.md' || isIgnored(childRel)) { skipped.push({ path: childRel, reason: 'ignored' }); continue; }
+      if (LOCAL_ONLY_FILES.has(childRel) || isIgnored(childRel)) { skipped.push({ path: childRel, reason: 'ignored' }); continue; }
       if (ent.isSymbolicLink()) { skipped.push({ path: childRel, reason: 'symlink' }); continue; }
       if (ent.isDirectory()) { walk(childAbs, childRel); continue; }
       if (!ent.isFile()) { skipped.push({ path: childRel, reason: 'not_a_file' }); continue; }
@@ -830,8 +933,8 @@ function manifestOf(files){
 return { wouldPublishOutput, globToRegExp, makeIgnore, sha256, collectFiles, manifestOf };
 })();
 
-// ---- tools/cli/lib/project.mjs
-const __mod6_project_mjs = (() => {
+// ---- ../../../../../../../var/folders/m8/hy1190n91dj2gt7hbpdw7m900000gn/T/tmpy0xk_kwp/tools/cli/lib/project.mjs
+const __mod7_project_mjs = (() => {
 const fs = __node_fs.default;
 const path = __node_path.default;
 /* 游戏目录里的 .taptap-play.json（兼容旧版 .xd-games.json）：记录游戏 ID、短码、所基于的线上快照和还在检查中的快照。推送、回退、取回成功后更新。 */
@@ -884,11 +987,11 @@ function updateProject(dir, patch){
 return { PROJECT_FILE, LEGACY_PROJECT_FILE, DEFAULT_IGNORE, projectPath, readProject, writeProject, updateProject };
 })();
 
-// ---- tools/cli/.taptap-play-plugin-host.mjs
+// ---- ../../../../../../../var/folders/m8/hy1190n91dj2gt7hbpdw7m900000gn/T/tmpy0xk_kwp/tools/cli/.taptap-play-plugin-host.mjs
 const { devPlayHostScript } = __mod1_play_dev_host_mjs;
 const { normalizeOpenPlay } = __mod3_open_play_js;
 const { collectFiles, makeIgnore } = __mod5_files_mjs;
-const { readProject, DEFAULT_IGNORE } = __mod6_project_mjs;
+const { readProject, DEFAULT_IGNORE } = __mod7_project_mjs;
 
 
 

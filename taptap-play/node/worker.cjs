@@ -278,6 +278,7 @@ const WRITE_STATUS_CHECKS = {
   publish: '先用 manage_game 的 list 或 status 核对作品和版本。',
   hide: '先用 manage_game 的 status 核对作品可见性。',
   show: '先用 manage_game 的 status 核对作品可见性。',
+  release: '先用 manage_game 的 status 核对正式版和更新评审。',
   'publish-now': '先用 manage_game 的 status 核对线上版本。',
   rollback: '先用 manage_game 的 status 核对线上版本和候选版本。',
   'recommend apply': '先用 manage_game 的 recommend_status 核对申请状态。',
@@ -294,7 +295,8 @@ async function runCli(args, { cwd, server, timeoutMs = 180000 } = {}) {
   const cliArgs = [...args, '--json'];
   if (server) cliArgs.push('--server', String(server));
   const command = ['recommend', 'playtest'].includes(args[0]) ? args.slice(0, 2).join(' ') : args[0];
-  const check = cliArgs.includes('--preview') ? null : WRITE_STATUS_CHECKS[command];
+  const preview = cliArgs.includes('--preview') || (command === 'release' && !cliArgs.includes('--confirm'));
+  const check = preview ? null : WRITE_STATUS_CHECKS[command];
   const unknown = () => ({
     ok: false,
     error: 'write_result_unknown',
@@ -1230,6 +1232,15 @@ async function handleManage(params) {
     case 'playtest_revoke': args = ['playtest', 'revoke', '--dir', '.']; if (params.snapshot) args.push('--snapshot', snapArg(params.snapshot)); break;
     case 'playtest_history': args = ['playtest', 'history', snapArg(params.snapshot), '--dir', '.']; break;
     // 回退：默认只预览影响；作者看过后带 confirm（= 要回退到的快照 ID）才执行
+    case 'release': {
+      const snap = snapArg(params.snapshot);
+      args = ['release', snap, '--dir', '.'];
+      if (params.confirm) {
+        if (params.confirm !== snap || !params.expected) throw new Error('请重新预览发布影响');
+        args.push('--confirm', snap, '--expected', params.expected);
+      }
+      break;
+    }
     case 'rollback': {
       const snap = snapArg(params.snapshot);
       if (params.confirm) {
@@ -1255,7 +1266,7 @@ async function handleManage(params) {
       const unpublished = await hasUnpublishedChanges(cwd, params.server);
       if (unpublished?.error) return unpublished;
       if (unpublished) {
-        return { ok: false, error: 'unpublished_changes', request: action, dir: cwd, quality: extra.quality, message: '本地有还没发布的改动。评审看的是线上版本：先 publish_game，再申请推荐；作者明确要用线上版本直接申请时，带 ignoreUnpublished: true。' };
+        return { ok: false, error: 'unpublished_changes', request: action, dir: cwd, quality: extra.quality, message: '本地有还没发布的改动。评审看的是线上版本：先发布试玩版并确认正式发布，再申请推荐；作者明确要用线上版本直接申请时，带 ignoreUnpublished: true。' };
       }
       break;
     }
@@ -1289,7 +1300,7 @@ async function handleManage(params) {
       throw new Error(`不支持的操作：${action}`);
   }
   const options = { cwd, server: params.server, timeoutMs };
-  const res = ['status', 'recommend_leave'].includes(action)
+  const res = ['status', 'recommend_leave', 'release'].includes(action)
     ? await runProjectCli(args, options, timeoutMs - 5000) : await runCli(args, options);
   if ((res.error === 'authorization_pending' || res.status === 'pending') && res.verifyUrl) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);

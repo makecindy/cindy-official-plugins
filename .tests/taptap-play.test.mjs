@@ -516,7 +516,7 @@ test('普通发布新建或更新作品时都不会登记项目里保存的愿�
     const result = {
       'open.game.create': { game },
       'open.push.begin': { push: 'fixture-push', missing: [] },
-      'open.push.commit': { game, snapshot },
+      'open.push.test': { game, snapshot },
       'open.game.get': { game, snapshots: [snapshot] },
     }[op] || {};
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -538,7 +538,7 @@ test('普通发布新建或更新作品时都不会登记项目里保存的愿�
       assert.equal(saved.wishId, '123');
       assert.equal(saved.wishBound, undefined);
     }
-    assert.equal(ops.filter(op => op === 'open.push.commit').length, 2);
+    assert.equal(ops.filter(op => op === 'open.push.test').length, 2);
     assert.equal(ops.filter(op => op === 'open.game.create').length, 1);
     assert.deepEqual(ops.filter(op => op === 'open.game.wish' || op.startsWith('wishes.')), []);
   } finally {
@@ -578,7 +578,7 @@ test('跟进查询先发出时，同目录发布等查询收尾并保留新的�
       result = { snapshot: { id: snapshot, check: 'passed' } };
     } else if (op === 'open.push.begin') {
       result = { push: 'fixture-push', missing: [] };
-    } else if (op === 'open.push.commit') {
+    } else if (op === 'open.push.test') {
       result = { snapshot: { id: newer, check: 'pending' }, game };
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1965,4 +1965,57 @@ test('较早的作品卡发送已开始时，结束状态在它之后送达', as
     await Promise.all([first, last]);
     assert.match(h.card('pub').html, /跟进已结束/);
   } finally { release(); await h.close(); }
+});
+
+test('a checked trial finishes independently of an earlier update review', () => {
+  const game = { canRelease: true, live: 'v1', recommended: true, candidate: { snapshot: 'v2' } };
+  const st = { game, latest: { id: 'v3', check: 'passed' }, testBuild: { snapshot: 'v3', url: 'https://example.org/test' } };
+  const rv = { stage: 'reviewing', action: 'wait', application: { snapshot: 'v2', kind: 'update' } };
+  const obs = F.observe(st, rv);
+  assert.equal(obs.phase, 'test_ready');
+  assert.equal(obs.final, true);
+  assert.equal(obs.review, null);
+  assert.equal(obs.testUrl, st.testBuild.url);
+  assert.equal(F.decide(obs, null, {}).wake, 'report');
+  assert.equal(F.observe(st, rv, 'v2').phase, 'reviewing');
+  game.live = 'v2';
+  assert.equal(F.observe(st, null, 'v2').phase, 'approved');
+});
+
+test('release needs the author card click, binds the preview and never retries a consumed confirmation', async () => {
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const messages = [], requests = [];
+  const snapshot = 'abcdef0123456789abcd';
+  const game = { id: 'u-1234567890', title: 'Trial', canRelease: true, recommended: true };
+  const effect = { game: game.id, snapshot, base: null, candidate: '1234567890abcdefabcd', review: true };
+  let dispatch;
+  const cindy = {
+    request: strictHostRequest,
+    send: async msg => { messages.push(msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method, params }) => {
+      if (method !== 'game/manage') return { ok: true, result: {} };
+      requests.push(params);
+      if (params.confirm) throw new Error('Node connection closed');
+      return { ok: true, result: { ok: true, preview: true, game, dir: '/workspace', effect } };
+    } },
+  };
+  vm.runInNewContext(plugin, { cindy });
+  const call = () => dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'release', args: { action: 'release', snapshot, confirm: snapshot, session_context: localSessionContext() } });
+  const click = actionId => dispatch({ type: 'event', name: 'card-action', actionId, callId: 'release' });
+  const card = () => messages.filter(msg => msg.type === 'card-update').at(-1).html;
+  await call();
+  assert.match(card(), /confirm_release/);
+  assert.match(card(), /12345678/);
+  assert.equal(requests[0].confirm, undefined);
+  await click('cancel_release');
+  await click('confirm_release');
+  assert.equal(requests.length, 1);
+  await click('release:' + snapshot);
+  await click('confirm_release');
+  await click('confirm_release');
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].confirm, snapshot);
+  assert.deepEqual(JSON.parse(requests[2].expected), effect);
+  assert.doesNotMatch(card(), /confirm_release/);
 });
